@@ -17710,3 +17710,67 @@ def ptr_red_dev_d_static_read():
     print('PTR_DEVD_FOCUSED_HOST_STATIC_PASS',sha256(out/'report.json'),flush=True)
 
 # H4M29_R29D_RED_MATCHED_DEV_STATIC_END
+
+# H4M30_PTR_CLEAR_DEV_HELD_BEGIN
+PTR_CLEAR_DEV_SPEC=dict(id='H4-M30-R12-PTR-CLEAR-V1-DEV',policies=('PTR_CLEAR',),
+    seeds=(7331,7357,7601,7613),profiles=('stand','forward_fast','turn_left'),
+    directions=('left','right'),push_step=300,push_magnitude_mps=.50,
+    second_push_step=335,second_push_magnitude_mps=.35,max_steps=1000,
+    max_groups=12,max_logical=60,max_physical=44808,max_reset_lanes=12,
+    optimizer_updates=0,execution_authorized=False,promotion_authorized=False)
+
+
+def ptr_clear_dev_decision(official,r12,m12,fresh):
+    """Host-only exploratory scoring; use original H3 metrics and hard gates."""
+    h4m3_no_runtime_imports()
+    h4m12_req(all(all(a[k]==fresh[k] for k in H4M12_PROTOCOL) for a in (official,r12,m12))
+        and tuple(fresh['frame_columns'])==H4M3_COLUMNS,'CLEAR_DEV_PROTOCOL')
+    h4m12_req(fresh['seeds']==list(PTR_CLEAR_DEV_SPEC['seeds']) and fresh['profiles']==list(PTR_CLEAR_DEV_SPEC['profiles'])
+        and fresh['directions']==['left','right'] and fresh['push_step']==300 and fresh['push_magnitude_mps']==.50
+        and fresh['second_push_step']==335 and fresh['second_push_magnitude_mps']==.35 and fresh['max_steps']==1000
+        and fresh['dt_s']==.02 and fresh['training_performed'] is False and fresh['deterministic_actor'] is True
+        and fresh['domain_randomization_enabled'] is False and fresh['random_source_push_enabled'] is False
+        and fresh['original_reward_PD_termination'] is True and fresh['optimizer_updates']==0,'CLEAR_DEV_FROZEN')
+    groups=fresh['groups']
+    expected={('PTR_CLEAR',s,m) for s in PTR_CLEAR_DEV_SPEC['seeds'] for m in PTR_CLEAR_DEV_SPEC['profiles']}
+    h4m12_req(len(groups)==12 and {(g['policy'],g['seed'],g['profile']) for g in groups}==expected
+        and all(g['complete'] is True for g in groups) and fresh['reset_lanes_attempted']==fresh['reset_lanes_recorded']==12
+        and fresh['logical_trajectories_completed']==60 and fresh['physical_transitions_attempted']==fresh['physical_transitions_recorded']
+        ==sum(g['physical_transitions'] for g in groups)<=44808,'CLEAR_DEV_LEDGER')
+    for g in groups:
+        rows=len(g['nominal_frames'])+sum(len(v['single_suffix'])+len(v['double_suffix']) for v in g['directions'].values())
+        h4m12_req(rows==g['physical_transitions'] and 0<rows<=3734,'CLEAR_DEV_GROUP_ROWS')
+    select=lambda report,label:[g for g in report['groups'] if g['policy']==label]
+    oc,rp,mp=select(official,'CTRL'),select(r12,'R12'),select(m12,'M12')
+    h4m12_req([sum(g['physical_transitions'] for g in v) for v in (oc,rp,mp)]==[41052,42240,42246],'CLEAR_DEV_ARCHIVES')
+    official_pair=ptr_red_dev_pair_view(fresh,oc,groups)
+    r12_pair=ptr_red_dev_pair_view(fresh,rp,groups)
+    m12_pair=ptr_red_dev_pair_view(fresh,mp,groups)
+    h4m12_req(all(v['CTRL']==6 for v in official_pair['primary_stand_double'].values()),'CLEAR_DEV_OFFICIAL_PRIMARY')
+    pairs=r12_pair['paired_cases']
+    def counts(label):
+        return dict(survival=sum(x['survival'][label] for x in pairs),
+            recovery5=sum(x['recovery5'][label] for x in pairs if 'recovery5' in x),
+            forward_double=sum(x['recovery5'][label] for x in pairs if x['case'][1:3]==['forward_fast','double']))
+    baseline,result=counts('CTRL'),counts('CAND')
+    h4m12_req(baseline==dict(survival=56,recovery5=41,forward_double=8),'CLEAR_DEV_R12_BASELINE')
+    losses=[dict(case=p['case'],metric=m) for p in pairs for m in ('survival','recovery5') if m in p and p[m]['CTRL'] and not p[m]['CAND']]
+    moving=[]
+    for profile in ('forward_fast','turn_left'):
+        for kind in ('single','double'):
+            rows=[x for x in pairs if x['case'][1:3]==[profile,kind]]
+            for m in ('survival','recovery5'):
+                if sum(x[m]['CAND'] for x in rows)<sum(x[m]['CTRL'] for x in rows):moving.append([profile,kind,m])
+    checks=dict(official=official_pair['decision']=='DEV_PASS',
+        nominal=official_pair['nominal_survivors']['CAND']==12,
+        stand_double=all(v['CAND']==8 for v in official_pair['primary_stand_double'].values()),
+        survival=result['survival']>=56,recovery5=result['recovery5']>=41,
+        forward_double=result['forward_double']==8,no_r12_case_loss=not losses,
+        no_moving_loss=not moving,r12_hard=not r12_pair['hard_failures'],
+        standing_windows=not official_pair['missing_standing_windows'] and not r12_pair['missing_standing_windows'])
+    return dict(decision='EXPLORATORY_DEV_PASS' if all(checks.values()) else 'NO_GO',
+        checks=checks,counts=result,r12_case_losses=losses,moving_losses=moving,
+        official_cand=official_pair,r12_cand=r12_pair,m12_descriptive=m12_pair,
+        matched_control_available=False,ptr_causal_efficacy_established=False,
+        promotion_authorized=False,holdout_authorized=False,further_training_authorized=False)
+# H4M30_PTR_CLEAR_DEV_HELD_END

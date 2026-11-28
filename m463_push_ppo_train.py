@@ -22150,3 +22150,343 @@ def ptr_r25_focused_main(argv):
         raise
 
 # H4M29_R25_RED_CAND_FOCUSED_HELD_END
+
+# H4M30_PTR_CLEAR_BUDGET_HELD_BEGIN
+# Host-only ledger; no authority to launch native training.
+PTR_CLEAR_ROLLOUTS = (5, 5, 5, 4, 5, 5, 5, 4)
+PTR_CLEAR_START = (15728640, 2400, 416808960)
+PTR_CLEAR_COUNTS = ('training', 'optimizer', 'evaluation', 'train_reset_lanes', 'eval_reset_lanes')
+PTR_CLEAR_CAP = dict(zip(PTR_CLEAR_COUNTS, (9961472, 1520, 4000, 32768, 4)))
+
+
+def ptr_clear_schedule():
+    prefix = ('template_reset_before','template_reset_after','restore_payload',
+              'restore_reset_before','restore_reset_after','initial')
+    epoch = ('epoch',) + ('chunk_before','chunk_after','chunk_ledger')*4 + (
+        'reset_before','reset_after','eval_before','eval_after','checkpoint')
+    return prefix + epoch*2 + ('finish',)
+
+
+def ptr_clear_expected_counters(completed_chunks):
+    if type(completed_chunks) is not int or not 0 <= completed_chunks <= len(PTR_CLEAR_ROLLOUTS):
+        raise RuntimeError('PTR_CLEAR_COUNTER_CHUNK')
+    n = sum(PTR_CLEAR_ROLLOUTS[:completed_chunks])
+    return dict(steps=PTR_CLEAR_START[0]+n*262144, adam=PTR_CLEAR_START[1]+n*40,
+                normalizer=PTR_CLEAR_START[2]+n*262144)
+
+
+class PTRClearBudget:
+    def __init__(self):
+        self.attempted = dict.fromkeys(PTR_CLEAR_COUNTS, 0)
+        self.recorded = dict.fromkeys(PTR_CLEAR_COUNTS, 0)
+        self.events = []
+        self.complete = False
+
+    def advance(self, event):
+        schedule = ptr_clear_schedule()
+        i = len(self.events)
+        if self.complete or i >= len(schedule) or schedule[i] != event:
+            raise RuntimeError('PTR_CLEAR_EVENT_SEQUENCE')
+        target, charge = None, {}
+        if event in ('template_reset_before','restore_reset_before','reset_before'):
+            target, charge = 'attempted', {'train_reset_lanes':8192}
+        elif event in ('template_reset_after','restore_reset_after','reset_after'):
+            target, charge = 'recorded', {'train_reset_lanes':8192}
+        elif event in ('chunk_before','chunk_ledger'):
+            n = PTR_CLEAR_ROLLOUTS[self.events.count('chunk_ledger')]
+            target = 'attempted' if event == 'chunk_before' else 'recorded'
+            charge = {'training':n*262144, 'optimizer':n*40}
+        elif event in ('eval_before','eval_after'):
+            target = 'attempted' if event == 'eval_before' else 'recorded'
+            charge = {'evaluation':2000, 'eval_reset_lanes':2}
+        if target:
+            new = dict(getattr(self,target))
+            for k,v in charge.items():
+                new[k] += v
+                if new[k] > PTR_CLEAR_CAP[k] or (target == 'recorded' and new[k] > self.attempted[k]):
+                    raise RuntimeError('PTR_CLEAR_BUDGET_'+k)
+            setattr(self,target,new)
+        if event == 'finish':
+            if self.attempted != PTR_CLEAR_CAP or self.recorded != PTR_CLEAR_CAP:
+                raise RuntimeError('PTR_CLEAR_FINAL_BUDGET')
+            self.complete = True
+        self.events.append(event)
+
+    def snapshot(self):
+        return dict(attempted=dict(self.attempted),recorded=dict(self.recorded),
+                    events=list(self.events),complete=self.complete)
+# H4M30_PTR_CLEAR_BUDGET_HELD_END
+
+# H4M30_PTR_CLEAR_LEDGER_HELD_BEGIN
+# Pure host helpers. All counts come from actual Transition extras; no padding
+# the final four-rollout chunk or reusing the historical five-rollout verdict.
+def ptr_clear_chunk_size(index):
+    if type(index) is not int or not 1 <= index <= 8:
+        raise RuntimeError('PTR_CLEAR_CHUNK_INDEX')
+    return PTR_CLEAR_ROLLOUTS[index-1]
+
+
+def ptr_clear_epoch_audit(counts, pending):
+    # Other H4 conservation predicates are independent of epoch length.
+    prior = h4_epoch_audit(counts, pending, 'control')
+    checks = dict(prior['checks'])
+    steps = 19*262144
+    checks['step_partition'] = sum(counts[f'm463_h4_class_{i}_steps_per_rollout'] for i in range(4)) == steps
+    checks['nominal_fraction'] = 20*counts['m463_h4_class_0_steps_per_rollout'] >= 3*steps
+    return {'checks':checks, 'passed':all(checks.values())}
+
+
+def ptr_clear_check_rows(index, broad, dcr, clear, dcr_before, dcr_after,
+                         clear_before, clear_after):
+    import math
+    from m463_instrument_brax import R12_SUMS, PTR_COUNTS, PTR_SUMS
+    n = ptr_clear_chunk_size(index); cap = n*262144
+    def req(ok,label):
+        if not ok: raise RuntimeError('PTR_CLEAR_LEDGER_'+label)
+    req(all(type(v) is int and 0<=v<=cap for v in broad.values()),'BROAD_COUNTS')
+    req(sum(broad[f'm463_h4_class_{i}_steps_per_rollout'] for i in range(4))==cap
+        and broad['m463_h4_bad_per_rollout']==0,'BROAD_PARTITION')
+    dcr_expected=set(R12_SUMS)|{'open','close','scored','bad_rows','collected','batch_rejected','batch_committed','nonzero_desired','nonzero_consumed','nominal_nonzero','moving_nonzero','recovery_foot_foot_terminal'}
+    for prefix,ids in (('scored_mode_',range(4)),('consumed_mode_',range(4)),('open_side_',range(1,7)),('scored_side_',range(1,7)),('open_kind_',range(1,3)),('scored_kind_',range(1,3)),('close_reason_',range(1,8))):
+        dcr_expected.update(prefix+str(i) for i in ids)
+    dcr_expected.update(f'tail_{k}_{a}' for k in (1,2) for a in (1,10,25,50,100))
+    dcr_expected.update(p+k for p in ('recovery_','nominal_') for k in ('joint_excess','ctrl_excess','force_excess','foot_foot'))
+    req(set(dcr)==dcr_expected and set(clear)==set(PTR_COUNTS+PTR_SUMS),'METRIC_KEYS')
+    for label,c,sums,before,after in (('DCR',dcr,R12_SUMS,dcr_before,dcr_after),('CLEAR',clear,PTR_SUMS,clear_before,clear_after)):
+        req(all(type(v) in (int,float) and math.isfinite(v) for v in c.values()),label+'_FINITE')
+        req(all(0<=v<=cap and v==int(v) for k,v in c.items() if k not in sums),label+'_COUNT')
+        req(c['collected']==c['batch_committed']==n and c['batch_rejected']==c['bad_rows']==0,label+'_BATCH')
+        req(type(before) is int and type(after) is int and 0<=before<=8192 and 0<=after<=8192 and before+c['open']-c['close']==after,label+'_PENDING')
+        req(c['close_reason_4']==c['close_reason_6']==c['nominal_nonzero']==0,label+'_FORBIDDEN')
+        req(c['open']==c['open_kind_1']+c['open_kind_2'] and c['close']==sum(c[f'close_reason_{j}'] for j in range(1,8)),label+'_EVENT_PARTITION')
+        req(c['nonzero_consumed']<=c['nonzero_desired']<=c['scored']<=100*(before+c['open']),label+'_DOSE')
+    req(dcr['moving_nonzero']==0,'DCR_MOVING')
+    for key,prefix,ids in (('open','open_side_',range(1,7)),('scored','scored_mode_',range(4)),('scored','scored_side_',range(1,7)),('scored','scored_kind_',range(1,3)),('nonzero_consumed','consumed_mode_',range(4))):
+        req(dcr[key]==sum(dcr[prefix+str(i)] for i in ids),'DCR_PARTITION_'+prefix)
+    req(all(dcr['consumed_mode_'+str(m)]<=dcr['scored_mode_'+str(m)] for m in range(4)),'DCR_MODE')
+    dn,da,db,dd,dc,dr,dra=(dcr[k] for k in ('native_sum','native_abs_sum','desired_base_abs_sum','desired_sum','consumed_delta','consumed_reward','consumed_reward_abs_sum'))
+    req(min(da,db,dra)>=0 and max(dd,dc,dcr['delivered_delta'])<=0,'DCR_SIGN')
+    req(abs(dn)<=da+1e-5*max(1.,da) and abs(dr)<=dra+1e-5*max(1.,dra) and db<=da+1e-5*max(1.,da),'DCR_ABS')
+    req(-dd<=.0008*dcr['nonzero_desired']*(1+1e-6) and abs(dc-dd)<=2e-6*(db+abs(dd)+1) and abs(dc-dcr['delivered_delta'])<=1e-6*(abs(dc)+1) and abs(dr-dn-dc)<=5e-6*(da+dra+abs(dc)+1),'DCR_REWARD')
+    req((dcr['nonzero_desired']!=0 or dd==dc==0) and (dcr['nonzero_consumed']==0)==(dc==0),'DCR_ZERO')
+    req(clear['open_kind_1']<=broad['m463_h4_first_events_per_rollout'] and clear['open_kind_2']<=broad['m463_h4_repeat_events_per_rollout'],'CLEAR_EVENT_BIND')
+    for prefix,key in (('consumed','nonzero_consumed'),('scored','scored')):
+        req(sum(clear[f'{prefix}_motion_{m}_kind_{k}'] for m in range(6) for k in (1,2))==clear[key],'CLEAR_MOTION_'+prefix)
+    req(all(clear[f'consumed_motion_{m}_kind_{k}']<=clear[f'scored_motion_{m}_kind_{k}'] for m in range(6) for k in (1,2)),'CLEAR_CELL')
+    req(sum(clear[f'consumed_side_{j}'] for j in range(1,7))==clear['nonzero_consumed'] and sum(clear[f'scored_pre_support_{j}'] for j in range(4))==clear['scored'],'CLEAR_SIDE_SUPPORT')
+    for k in (1,2):
+        req(all(clear[f'tail_{k}_{age}']<=sum(clear[f'scored_motion_{m}_kind_{k}'] for m in range(6)) for age in (1,10,25,50,100)),'CLEAR_TAIL')
+    p,d,total=(clear[k] for k in ('consumed_ptr_delta','consumed_dcr_delta','consumed_total_delta'))
+    native,base,actual=(clear[k] for k in ('native_sum','intermediate_sum','delivered_sum'))
+    na,ba,aa,da=(clear[k] for k in ('native_abs_sum','intermediate_abs_sum','delivered_abs_sum','desired_base_abs_sum'))
+    wanted=clear['desired_sum']
+    req(min(na,ba,aa,da)>=0 and max(p,d,total,wanted)<=0 and 0<=clear['scored_risk_sum']<=clear['scored']*(1+1e-6),'CLEAR_SIGNS')
+    req(all(abs(v)<=s+1e-5*max(1.,s) for v,s in ((native,na),(base,ba),(actual,aa))) and da<=ba+1e-5*max(1.,ba),'CLEAR_ABS')
+    req(-wanted<=.0008*clear['nonzero_desired']*(1+1e-6) and (p==0)==(clear['nonzero_consumed']==0) and (wanted==0)==(clear['nonzero_desired']==0),'CLEAR_ZERO_BOUND')
+    req(abs(p-wanted)<=2e-6*(da+abs(wanted)+1),'CLEAR_ROUNDING')
+    req(abs(total-d-p)<=5e-6*(na+ba+aa+abs(total)+1) and abs(base-native-d)<=5e-6*(na+ba+abs(d)+1) and abs(actual-base-p)<=5e-6*(ba+aa+abs(p)+1) and abs(actual-native-total)<=5e-6*(na+aa+abs(total)+1),'CLEAR_CONSERVATION')
+    for v,w in ((native,dn),(base,dr),(d,dc)):
+        req(abs(v-w)<=1e-5*max(1.,abs(v),abs(w)),'CLEAR_DCR_BIND')
+    return True
+
+
+def ptr_clear_read_ledgers(rows, epochs):
+    """Replay exactly eight committed chunks and two separately reset epochs."""
+    if len(rows)!=8 or len(epochs)!=2: raise RuntimeError('PTR_CLEAR_LEDGER_LENGTH')
+    totals={name:{} for name in ('broad','dcr','clear')}
+    halves={name:[0,0] for name in ('dcr','clear')}
+    dcr_pending=clear_pending=0
+    for j,row in enumerate(rows,1):
+        if row['index']!=j or row['rollouts']!=ptr_clear_chunk_size(j) or row['passed'] is not True:
+            raise RuntimeError('PTR_CLEAR_LEDGER_ORDER')
+        if row['dcr_before']!=dcr_pending or row['clear_before']!=clear_pending:
+            raise RuntimeError('PTR_CLEAR_LEDGER_CARRY')
+        dcr_pending,clear_pending=row['dcr_after'],row['clear_after']
+        ptr_clear_check_rows(j,row['broad'],row['dcr'],row['clear'],row['dcr_before'],dcr_pending,row['clear_before'],clear_pending)
+        for name,out in totals.items():
+            for k,v in row[name].items(): out[k]=out.get(k,0)+v
+        for name in halves: halves[name][(j-1)//4]+=row[name]['nonzero_consumed']
+        if j%4==0:
+            epoch=epochs[j//4-1]
+            if epoch['index']!=j//4 or epoch['dcr_closed']!=dcr_pending or epoch['clear_closed']!=clear_pending:
+                raise RuntimeError('PTR_CLEAR_LEDGER_RESET_CLOSE')
+            counts={k:sum(r['broad'][k] for r in rows[j-4:j]) for k in row['broad']}
+            audit=ptr_clear_epoch_audit(counts,epoch['pending'])
+            if epoch['counts']!=counts or epoch['audit']!=audit or not audit['passed']:
+                raise RuntimeError('PTR_CLEAR_EPOCH_AUDIT')
+            dcr_pending=clear_pending=0
+    for name in ('dcr','clear'):
+        if totals[name]['collected']!=38 or totals[name]['batch_committed']!=38 or totals[name]['open']-totals[name]['close']!=sum(e[name+'_closed'] for e in epochs):
+            raise RuntimeError('PTR_CLEAR_FULL_CARRY_'+name)
+        for k in (1,2):
+            seq=[totals[name][f'open_kind_{k}']]+[totals[name][f'tail_{k}_{a}'] for a in (1,10,25,50,100)]
+            if any(a<b for a,b in zip(seq,seq[1:])):raise RuntimeError('PTR_CLEAR_FULL_TAIL_'+name)
+    b,d,c=totals['broad'],totals['dcr'],totals['clear']
+    nominal=b['m463_h4_class_0_steps_per_rollout']
+    checks={'nominal':nominal>=1741812,'dcr_total':d['nonzero_consumed']>=10000,
+            'clear_total':c['nonzero_consumed']>=10000}
+    for name in halves:
+        for i,v in enumerate(halves[name]): checks[f'{name}_half_{i+1}']=v>=1000
+    for m,floor in enumerate((1271,1286,1360,1309,1368),1):checks[f'broad_motion_{m}']=b[f'm463_h4_broad_motion_{m}_per_rollout']>=floor
+    for m in (1,2,3):checks[f'dcr_mode_{m}']=d[f'consumed_mode_{m}']>0
+    for m in range(6):
+        for k in (1,2):checks[f'clear_motion_{m}_kind_{k}']=c[f'consumed_motion_{m}_kind_{k}']>0
+    for j in range(1,7):checks[f'clear_direction_{j}']=c[f'consumed_side_{j}']>0
+    bins=((0,32),(33,239),(240,308),(309,348),(349,639))
+    for kind,name in ((1,'first'),(2,'repeat')):
+        vals=[b[f'm463_h4_age_{kind}_{lo}_{hi}_per_rollout'] for lo,hi in bins]
+        n=b[f'm463_h4_{name}_events_per_rollout']
+        if sum(vals)!=n:raise RuntimeError('PTR_CLEAR_TIMING_PARTITION')
+        checks[f'{name}_late']=n>0 and 5*sum(vals[2:])>=n
+    return dict(decision='EXPOSURE_PASS' if all(checks.values()) else 'EXPOSURE_INCONCLUSIVE',checks=checks,totals=totals,halves=halves)
+# H4M30_PTR_CLEAR_LEDGER_HELD_END
+
+# H4M30_PTR_CLEAR_CALLBACK_HELD_BEGIN
+def ptr_clear_counters(ts,jax,np,optax,completed_chunks,*,replicated):
+    adam=[v for v in jax.tree_util.tree_leaves(ts.optimizer_state,is_leaf=lambda x:isinstance(x,optax.ScaleByAdamState)) if isinstance(v,optax.ScaleByAdamState)]
+    if len(adam)!=1:raise RuntimeError('PTR_CLEAR_ADAM_LAYOUT')
+    vals=[np.asarray(jax.device_get(v)) for v in (ts.env_steps,adam[0].count,ts.normalizer_params.count)]
+    shape=(1,) if replicated else ()
+    expected=ptr_clear_expected_counters(completed_chunks)
+    n=sum(PTR_CLEAR_ROLLOUTS[:completed_chunks])
+    if not (all(v.shape==shape for v in vals) and vals[0].dtype.kind in 'iu' and vals[1].dtype.kind in 'iu' and vals[2].dtype==np.float32 and [v.item() for v in vals]==[expected['steps'],expected['adam'],h4x_normalizer_expected(np,PTR_CLEAR_START[2],'float32',n).item()]):
+        raise RuntimeError('PTR_CLEAR_COUNTERS')
+    schema=h4x_tree_schema(jax,np,ts)
+    if replicated and schema!=PTR_TRAIN_SCHEMA:raise RuntimeError('PTR_CLEAR_TRAIN_SCHEMA')
+    return dict(steps=int(vals[0].item()),adam=int(vals[1].item()),normalizer=vals[2].item(),training_schema=schema)
+
+
+def ptr_clear_project_state(state,jax,np,*,reset=False):
+    from m463_coverage_env import ptr_clear_init
+    schema=ptr_clear_init(np);info=dict(state.info)
+    if {k for k in info if k.startswith('ptr_clear_')}!=set(schema):raise RuntimeError('PTR_CLEAR_INFO_KEYS')
+    for k,v in schema.items():
+        x=info.pop(k)
+        if x.shape!=(1,8192)+v.shape or np.dtype(x.dtype)!=v.dtype:raise RuntimeError('PTR_CLEAR_INFO_SCHEMA '+k)
+        if reset:
+            x=np.asarray(jax.device_get(x))
+            if not np.isfinite(x).all() or not np.all(x==0):raise RuntimeError('PTR_CLEAR_RESET '+k)
+    return ptr_project_state(state.replace(info=info),jax,np,reset=reset)
+
+
+def ptr_clear_pending_snapshot(info,jax,np):
+    def fetch(k,allowed):
+        v=np.asarray(jax.device_get(info[k]))
+        if v.shape!=(1,8192) or not np.isin(v,allowed).all():raise RuntimeError('PTR_CLEAR_PENDING_'+k)
+        return v
+    fp=fetch('h4_first_pending',(0,1))>0;rp=fetch('h4_repeat_pending',(0,1))>0
+    tail=fetch('h4_tail_kind',(0,1,2));hc=fetch('h4_class',(0,1,2,3))
+    # Match the historical pending-cell contract; inactive sentinel values
+    # do not participate in targeted pending counts.
+    origin=np.asarray(jax.device_get(info['h4_repeat_origin_motion']))
+    direction=np.asarray(jax.device_get(info['m463_direction']))
+    if origin.shape!=hc.shape or direction.shape!=hc.shape:raise RuntimeError('PTR_CLEAR_PENDING_CELL_SCHEMA')
+    cnt=lambda x:int(np.count_nonzero(x))
+    p=dict(first_pending=cnt(fp),repeat_pending=cnt(rp),tail_pending=cnt(tail))
+    for ci in range(4):
+        p[f'class_{ci}_first_pending']=cnt(fp&(hc==ci));p[f'class_{ci}_repeat_pending']=cnt(rp&(hc==ci))
+    for m in (0,3,4):
+        for side in (1,2):p[f'target_{m}_{side}_pending']=cnt(rp&(hc==3)&(origin==m)&(direction==side+1))
+    return p
+
+
+def ptr_clear_chunk_callback(jax,np,optax,monitor,report,persist):
+    rows=report.setdefault('clear_chunks',[]);epochs=report.setdefault('clear_epochs',[])
+    if rows or epochs:raise RuntimeError('PTR_CLEAR_CALLBACK_REUSE')
+    def callback(index,state,env_state,metrics):
+        j=len(rows)+1;n=ptr_clear_chunk_size(j)
+        if index!=(j-1)%4+1:raise RuntimeError('PTR_CLEAR_CALLBACK_INDEX')
+        counters=ptr_clear_counters(state,jax,np,optax,j,replicated=False)
+        ptr_clear_project_state(env_state,jax,np)
+        gpu=monitor.snapshot()
+        if gpu['total_mib']!=12288 or gpu['peak_used_mib'] is None or not 0<gpu['peak_used_mib']<.95*12288 or gpu['sampler_errors']:raise RuntimeError('PTR_CLEAR_CALLBACK_GPU')
+        for v in jax.tree_util.tree_leaves(jax.device_get(state)):
+            if not np.isfinite(np.asarray(v)).all():raise RuntimeError('PTR_CLEAR_CALLBACK_NONFINITE')
+        broad={};dcr={};clear={}
+        for k,v in metrics.items():
+            a=np.asarray(jax.device_get(v))
+            if a.shape!=() or not np.isfinite(a):raise RuntimeError('PTR_CLEAR_METRIC '+k)
+            if k.startswith('m463_h4_') and k.endswith('_per_rollout'):broad[k]=h4_integer_count(a,rollouts=n)
+            elif k.startswith('r12_'):dcr[k[4:]]=float(a)
+            elif k.startswith('ptr_'):clear[k[4:]]=float(a)
+        if dcr.pop('chunk_failed')!=0:raise RuntimeError('PTR_CLEAR_CALLBACK_FAILED')
+        active=np.asarray(jax.device_get(env_state.info['r12_active']))
+        if active.shape!=(1,8192) or active.dtype!=np.int32 or not np.isin(active,(0,1)).all():raise RuntimeError('PTR_CLEAR_DCR_PENDING')
+        da=int(np.count_nonzero(active));ca=ptr_pending(env_state,jax,np)
+        db=rows[-1]['dcr_after'] if j%4!=1 else 0;cb=rows[-1]['clear_after'] if j%4!=1 else 0
+        row=dict(index=j,rollouts=n,counters=counters,gpu=gpu,broad=broad,dcr=dcr,clear=clear,dcr_before=db,dcr_after=da,clear_before=cb,clear_after=ca,passed=False)
+        rows.append(row);persist()
+        ptr_clear_check_rows(j,broad,dcr,clear,db,da,cb,ca)
+        if j%4==0:
+            counts={k:sum(r['broad'][k] for r in rows[-4:]) for k in broad}
+            pending=ptr_clear_pending_snapshot(env_state.info,jax,np)
+            audit=ptr_clear_epoch_audit(counts,pending)
+            ep=dict(index=j//4,counts=counts,pending=pending,audit=audit,dcr_closed=da,clear_closed=ca)
+            epochs.append(ep);persist()
+            if not audit['passed']:raise RuntimeError('PTR_CLEAR_EPOCH_LEDGER')
+        row['passed']=True;persist()
+    return callback
+
+
+PTR_CLEAR_POLICY='m463_easy_repeat_support_ptr_clear_step_025690112.msgpack'
+PTR_CLEAR_FULL='m470_ptr_clear_fullstate_step_025690112.msgpack'
+PTR_CLEAR_MANIFEST='m470_ptr_clear_fullstate_step_025690112.json'
+PTR_CLEAR_PARENT_SHA='b8540c6ab1b282d8605910515af4dc86065beb69417b28752f49178ba617ab1e'
+
+
+def ptr_clear_read_complete(out,r,auth):
+    """Independent host-side replay contract for the new report. Held; no native call."""
+    import re,math
+    out=Path(out)
+    if r['authorization']!=auth or r['status']!='TECHNICAL_PASS' or r['promotion_authorized'] is not False or r['returned_policy_exact'] is not True:
+        raise RuntimeError('PTR_CLEAR_REPORT_STATUS')
+    if r['parent']['parent_pins'][PTR_FULL]!=PTR_CLEAR_PARENT_SHA:raise RuntimeError('PTR_CLEAR_REPORT_PARENT')
+    ledger=PTRClearBudget();n=0
+    for row in r['operational_rows']:
+        ev=row['event'];ledger.advance(ev)
+        if ev=='chunk_ledger':n+=1
+        counter_n=n+int(ev=='chunk_after')
+        if ev in ('initial','epoch','chunk_before','chunk_after','finish'):
+            expected=ptr_clear_expected_counters(counter_n)
+            if any(row[k]!=v for k,v in expected.items()) or row['training_schema']!=PTR_TRAIN_SCHEMA:raise RuntimeError('PTR_CLEAR_READER_COUNTER')
+    if not ledger.complete or ledger.snapshot()!=r['budget'] or n!=8:raise RuntimeError('PTR_CLEAR_READER_BUDGET')
+    restore=next(v for v in r['operational_rows'] if v['event']=='restore_payload')
+    if not (restore['policy_exact'] is True and restore['fullstate_exact'] is True and restore['local_key']==[3994719248,2536063210] and restore['eval_key']==[3826574560,1155328204] and restore['reset_sha256']=='67c2e99b593813442e608ede12e01c7757ca1fb98e7daafaec8c36904280fd36'):
+        raise RuntimeError('PTR_CLEAR_READER_RESTORE')
+    pre=[v for v in r['operational_rows'] if v['event']=='chunk_before'];post=[v for v in r['operational_rows'] if v['event']=='chunk_after']
+    epochs=[v for v in r['operational_rows'] if v['event']=='epoch']
+    if len(pre)!=8 or len(post)!=8 or len(epochs)!=2:raise RuntimeError('PTR_CLEAR_READER_CHUNKS')
+    for i,(p,q,row) in enumerate(zip(pre,post,r['clear_chunks'])):
+        if q['finite'] is not True or p['expected_key']!=q['key'] or p['key']!=(epochs[i//4]['key'] if i%4==0 else post[i-1]['key']):raise RuntimeError('PTR_CLEAR_READER_KEY')
+        if any(row['counters'][k]!=v for k,v in ptr_clear_expected_counters(i+1).items()):raise RuntimeError('PTR_CLEAR_READER_CHUNK_COUNTER')
+    reset_before=[v for v in r['operational_rows'] if v['event'].endswith('reset_before')]
+    reset_after=[v for v in r['operational_rows'] if v['event'].endswith('reset_after')]
+    if len(reset_before)!=4 or len(reset_after)!=4 or not all(v['dr_sha256']==H4M12_DR for v in reset_before) or not all(v['finite'] is True and v['environment_schema']==PTR_ENV_SCHEMA for v in reset_after):raise RuntimeError('PTR_CLEAR_READER_RESETS')
+    if reset_before[1]['local_key']!=restore['local_key'] or reset_before[1]['eval_key']!=restore['eval_key'] or reset_before[1]['keys_sha256']!=restore['reset_sha256']:raise RuntimeError('PTR_CLEAR_READER_RESTORE_RNG')
+    if [(v['r12_host_reset_closed'],v['ptr_host_reset_closed']) for v in reset_after]!=[(0,0),(0,0)]+[(e['dcr_closed'],e['clear_closed']) for e in r['clear_epochs']]:raise RuntimeError('PTR_CLEAR_READER_RESET_CARRY')
+    expected_steps=[20709376,25690112]
+    eb=[v for v in r['operational_rows'] if v['event']=='eval_before'];ea=[v for v in r['operational_rows'] if v['event']=='eval_after']
+    ck=[v for v in r['operational_rows'] if v['event']=='checkpoint']
+    if [v['step'] for v in eb]!=expected_steps or [v['step'] for v in ea]!=expected_steps or [v['step'] for v in ck]!=expected_steps or [v['saved'] for v in ck]!=[False,True]:raise RuntimeError('PTR_CLEAR_READER_EVAL_EDGES')
+    for i,(p,q) in enumerate(zip(eb,ea)):
+        if p['key']!=(restore['eval_key'] if i==0 else ea[i-1]['key']) or q['key']!=p['expected_key'] or q['finite'] is not True:raise RuntimeError('PTR_CLEAR_READER_EVAL_RNG')
+    hist=r['report_history']
+    if [v['additional_steps'] for v in hist]!=expected_steps or not all(type(v) in (int,float) and math.isfinite(v) for row in hist for v in row['metrics'].values()):raise RuntimeError('PTR_CLEAR_READER_HISTORY')
+    legacy=audit_coverage(hist,19)
+    lc=legacy['counts']
+    t,m,f,left,right,repeat=(lc[PREFIX+k+'_per_rollout'] for k in ('repeat_side_targeted','repeat_side_matched','repeat_side_fallback','repeat_side_target_left','repeat_side_target_right','repeat'))
+    if not (legacy['passed'] and t>0 and m>0 and left>0 and right>0 and abs(t-m-f)<.1 and abs(t-left-right)<.1 and t<=repeat):raise RuntimeError('PTR_CLEAR_READER_LEGACY')
+    exposure=ptr_clear_read_ledgers(r['clear_chunks'],r['clear_epochs'])
+    if exposure!=r['clear_exposure']:raise RuntimeError('PTR_CLEAR_READER_EXPOSURE')
+    broad=exposure['totals']['broad']
+    if abs(legacy['push_events_observed']-broad['m463_h4_first_events_per_rollout']-broad['m463_h4_repeat_events_per_rollout'])>=.1:raise RuntimeError('PTR_CLEAR_READER_EVENTS')
+    gpu=r['gpu']
+    if gpu['total_mib']!=12288 or not 0<gpu['peak_used_mib']<.95*12288 or gpu['sampler_errors'] or not gpu['samples']>0:raise RuntimeError('PTR_CLEAR_READER_GPU')
+    files=r['artifacts']
+    if set(files)!={PTR_CLEAR_POLICY,PTR_CLEAR_FULL,PTR_CLEAR_MANIFEST} or any(type(v) is not str or re.fullmatch('[0-9a-f]{64}',v) is None for v in files.values()):raise RuntimeError('PTR_CLEAR_READER_ARTIFACTS')
+    for name,sha in files.items():h4x_file_pin(out/name,sha)
+    manifest=ssrpc_read_json(out/PTR_CLEAR_MANIFEST,65536)
+    if manifest!=dict(authorization=auth,parent_sha256=PTR_CLEAR_PARENT_SHA,policy_sha256=files[PTR_CLEAR_POLICY],fullstate_sha256=files[PTR_CLEAR_FULL],counters=ptr_clear_expected_counters(8),reset_edge=True,optimizer_state_included=True,training_rng_included=True,evaluator_rng_included=True,promotion_authorized=False,h4_resume_forbidden=True):raise RuntimeError('PTR_CLEAR_READER_MANIFEST')
+    h4x_file_pin(out/'m463_brax_ppo_instrumented.py',auth['generated_sha256'])
+    return exposure
+# H4M30_PTR_CLEAR_CALLBACK_HELD_END

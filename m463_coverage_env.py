@@ -2110,3 +2110,64 @@ class PTRRedHeldCoverageJoystick(PTRHeldCoverageJoystick):
         CoverageJoystick.__init__(self,stage='easy_repeat_support',config=config,
             h4_arm='control',r12=True,r12_red_timing=True)
 # H4M29_R18_RED_ENV_END
+
+# H4M30_PTR_CLEAR_HELD_ENV_BEGIN
+# Isolated CAND experiment. Historical PTR-V1 stays byte-identical.
+PTR_CLEAR_FLOATS = ('left_x','left_y','left_z','right_x','right_y','right_z',
+                    'distance','risk','desired','delivered','delta','total_delta')
+PTR_CLEAR_FIELDS = tuple('ptr_clear_'+k for k in PTR_CLEAR_FLOATS)
+
+
+def ptr_clear_init(xp):
+    return {k: xp.asarray(0., xp.float32) for k in PTR_CLEAR_FIELDS}
+
+
+def ptr_clear_risk(xp, left, right):
+    f = xp.float32
+    if left.shape != (3,) or right.shape != (3,) or left.dtype != f or right.dtype != f:
+        raise RuntimeError('PTR_CLEAR_GEOMETRY_SCHEMA')
+    diff = left-right
+    distance = xp.sqrt(diff[0]*diff[0]+diff[1]*diff[1]+diff[2]*diff[2]).astype(f)
+    risk = xp.maximum(xp.asarray(0., f), xp.asarray(1., f)-distance/xp.asarray(.18, f)).astype(f)
+    valid = xp.all(xp.isfinite(left)) & xp.all(xp.isfinite(right)) & xp.isfinite(distance) & xp.isfinite(risk)
+    return distance, risk, valid
+
+
+def ptr_clear_reward(xp, left, right, base, native, scored):
+    f = xp.float32
+    distance, risk, valid = ptr_clear_risk(xp, left, right)
+    desired = xp.where(scored, -xp.asarray(.04, f)*xp.asarray(.02, f)*risk, xp.asarray(0., f)).astype(f)
+    delivered = xp.where(desired < 0, base+desired, base).astype(f)
+    delta = (delivered-base).astype(f)
+    total = (delivered-native).astype(f)
+    valid = valid & xp.isfinite(base) & xp.isfinite(native) & xp.isfinite(delivered) & xp.isfinite(delta) & xp.isfinite(total) & (delta<=0) & (total<=0)
+    values = (*left, *right, distance, risk, desired, delivered, delta, total)
+    return {k: xp.asarray(v, f) for k,v in zip(PTR_CLEAR_FIELDS, values)}, delivered, valid
+
+
+class PTRClearHeldCoverageJoystick(PTRRedHeldCoverageJoystick):
+    """Reuse RED/PTR-V1 CTRL latch only; add clearance reward before AutoReset."""
+    def __init__(self, *, config):
+        raise RuntimeError('PTR_CLEAR_ENVIRONMENT_HELD')
+        # Unreachable until a distinct authorized trainer claims this exact mode.
+        super().__init__(arm='ctrl', config=config)
+
+    def reset(self, rng):
+        state = super().reset(rng)
+        info = dict(state.info)
+        info.update(ptr_clear_init(jp))
+        return state.replace(info=info)
+
+    def step(self, state, action):
+        if self._PTRHeldCoverageJoystick__ptr_arm != 'ctrl':
+            raise RuntimeError('PTR_CLEAR_LEGACY_REWARD_NOT_OFF')
+        after = super().step(state, action)
+        info = dict(after.info)
+        left = after.data.geom_xpos[self._left_foot_geom_id]
+        right = after.data.geom_xpos[self._right_foot_geom_id]
+        fields, reward, valid = ptr_clear_reward(jp, left, right, after.reward,
+                                                  info['r12_native'], info['ptr_scored']==1)
+        info.update(fields)
+        info['ptr_bad'] = ((info['ptr_bad']!=0) | (~valid)).astype(jp.int32)
+        return after.replace(info=info, reward=reward)
+# H4M30_PTR_CLEAR_HELD_ENV_END

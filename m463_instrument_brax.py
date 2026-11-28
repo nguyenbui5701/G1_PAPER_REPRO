@@ -3488,3 +3488,112 @@ def make_r12_ptr_red_ctrl_guarded_source(raw):
     compile(result,'<PTR R12 RED CTRL guarded>','exec')
     return result,original
 # H4M29_R18B_RED_GENERATOR_END
+
+# H4M30_PTR_CLEAR_HELD_INSTRUMENT_BEGIN
+# New checker; do not modify historical PTR-V1 contracts or readers.
+PTR_CLEAR_FLOATS = ('left_x','left_y','left_z','right_x','right_y','right_z',
+                    'distance','risk','desired','delivered','delta','total_delta')
+PTR_CLEAR_FIELDS = tuple('ptr_clear_'+k for k in PTR_CLEAR_FLOATS)
+
+
+def ptr_clear_actual_batch_contract(xp, data, before, after, before_done, after_done):
+    f = xp.float32
+    shape = (8192,32)
+    extras = data.extras['state_extras']
+    actual = data.reward
+    if actual.shape != shape or actual.dtype != f:
+        raise RuntimeError('PTR_CLEAR_REWARD_SCHEMA')
+    for name in PTR_CLEAR_FIELDS:
+        value = extras[name]
+        if value.shape != shape or value.dtype != f:
+            raise RuntimeError('PTR_CLEAR_FIELD_SCHEMA '+name)
+    # Replay unchanged legacy CTRL latch, observation, source clock and R12 reward.
+    # Its reward is the intermediate base, NOT the delivered clearance reward.
+    base = extras['ptr_base']
+    legacy = data._replace(reward=base)
+    bad = ptr_r12_actual_batch_contract(xp, legacy, before, after, before_done, after_done, 'ctrl')
+    x = lambda k: extras['ptr_clear_'+k]
+    exact = lambda a,b: (a==b)&(xp.signbit(a)==xp.signbit(b))
+    for name in PTR_CLEAR_FLOATS:
+        bad = bad | ~xp.isfinite(x(name))
+    dx,dy,dz = (x('left_'+k)-x('right_'+k) for k in ('x','y','z'))
+    distance = xp.sqrt(dx*dx+dy*dy+dz*dz).astype(f)
+    risk = xp.maximum(xp.asarray(0.,f),xp.asarray(1.,f)-distance/xp.asarray(.18,f)).astype(f)
+    delta = (actual-base).astype(f)
+    total = (actual-extras['r12_native']).astype(f)
+    bad = bad | ~exact(x('distance'),distance) | ~exact(x('risk'),risk) | ~xp.isfinite(distance) | ~xp.isfinite(risk)
+    recorded_desired = xp.where(extras['ptr_scored']==1,-xp.asarray(.04,f)*xp.asarray(.02,f)*x('risk'),xp.asarray(0.,f)).astype(f)
+    recorded_delivered = xp.where(recorded_desired<0,base+recorded_desired,base).astype(f)
+    bad = bad | (x('risk')<0) | (x('risk')>1) | (x('distance')<0) | ~xp.isfinite(actual)
+    bad = bad | ~exact(x('desired'),recorded_desired) | ~exact(x('delivered'),recorded_delivered) | ~exact(actual,recorded_delivered)
+    bad = bad | ~exact(x('delta'),delta) | ~exact(x('total_delta'),total) | (delta>0) | (total>0)
+    return bad
+
+
+def ptr_clear_reduce(xp, reward, extras, bad, valid):
+    # Preserve the existing scalar ledger meaning for the NEW reward, never count
+    # historical tilt risk or an uncommitted transition as clearance consumption.
+    view = dict(extras)
+    for name in ('risk','desired','delivered','delta','total_delta'):
+        view['ptr_'+name] = extras['ptr_clear_'+name]
+    return ptr_reduce(xp, reward, view, bad, valid)
+
+# Separate generator projection; the existing RED CTRL generator is the exact
+# frozen base. No change to historical generator or its expected SHA.
+def make_ptr_clear_held_source(raw):
+    base, original = make_r12_ptr_red_ctrl_held_source(raw)
+    fmt = lambda fields: "extra_fields=('truncation', " + ', '.join(repr(k) for k in fields) + '),'
+    old_fields = EXT_FIELDS+H4_EXT_FIELDS+R12_FIELDS+PTR_FIELDS
+    old_call = "    r12_bad=ptr_r12_actual_batch_contract(jnp,data,{**r12_before,**ptr_before},state.info,ptr_before_done,state.done,'ctrl')\n"
+    new_call = "    r12_bad=ptr_clear_actual_batch_contract(jnp,data,{**r12_before,**ptr_before},state.info,ptr_before_done,state.done)\n"
+    hold = "  raise RuntimeError('PTR_R12_RED_GENERATED_EXECUTION_HOLD')\n"
+    new_hold = "  raise RuntimeError('PTR_CLEAR_GENERATED_EXECUTION_HOLD')\n"
+    # Keep 5-rollout scan for the first three chunks of each epoch;
+    # compile a 4-rollout scan for the fourth chunk of each epoch. Static pmap argument is not a traced value.
+    old_chunk = '  def h4_chunk(training_state, state, key):\n'
+    new_chunk = '  def h4_chunk(training_state, state, key, chunk_rollouts):\n'
+    old_scan = '        r12_scan, ((training_state,state,key),jnp.asarray(False)),(),length=5)\n'
+    new_scan = '        r12_scan, ((training_state,state,key),jnp.asarray(False)),(),length=chunk_rollouts)\n'
+    old_pmap = '  h4_chunk = jax.pmap(h4_chunk, axis_name=_PMAP_AXIS_NAME)\n'
+    new_pmap = '  h4_chunk = jax.pmap(h4_chunk, axis_name=_PMAP_AXIS_NAME, static_broadcasted_argnums=(3,))\n'
+    old_loop = '    for idx in range(4):\n'
+    new_loop = '    for idx,chunk_rollouts in enumerate((5,5,5,4)):\n'
+    old_invoke = '      carry, metrics = h4_chunk(*carry)\n'
+    new_invoke = '      carry, metrics = h4_chunk(*carry,chunk_rollouts)\n'
+    # For the legacy per-rollout metrics, the epoch mean must remain weighted
+    # by actual rollouts (5,5,5,4), not by the number of chunks. Compact R12/PTR
+    # count/sum metrics are separately checked at each host chunk boundary.
+    old_epoch = '    metrics = jax.tree_util.tree_map(lambda *xs: jnp.mean(jnp.stack(xs)), *chunks)\n'
+    new_epoch = ('    metrics = jax.tree_util.tree_map(lambda *xs: '
+                 'jnp.sum(jnp.stack(xs)*jnp.asarray((5,5,5,4),dtype=jnp.float32))/19., *chunks)\n')
+    edits = (
+        (hold,new_hold), (fmt(old_fields),fmt(old_fields+PTR_CLEAR_FIELDS)),
+        ('from m463_instrument_brax import ptr_r12_actual_batch_contract,ptr_reduce',
+         'from m463_instrument_brax import ptr_clear_actual_batch_contract,ptr_clear_reduce'),
+        (old_call,new_call),
+        ('coverage.update(ptr_reduce(jnp,data.reward,r12_extra,r12_bad,r12_valid))',
+         'coverage.update(ptr_clear_reduce(jnp,data.reward,r12_extra,r12_bad,r12_valid))'),
+        ('num_timesteps != 5242880 or num_evals != 2', 'num_timesteps != 9961472 or num_evals != 3'),
+        ('num_training_steps_per_epoch != 20 or num_evals != 2', 'num_training_steps_per_epoch != 19 or num_evals != 3'),
+        ('or num_training_steps_per_epoch != 20 or num_resets_per_eval != 1',
+         'or num_training_steps_per_epoch != 19 or num_resets_per_eval != 1'),
+        ('total_steps != 20971520', 'total_steps != 25690112'),
+        (old_chunk,new_chunk),(old_scan,new_scan),(old_pmap,new_pmap),
+        (old_loop,new_loop),(old_invoke,new_invoke),(old_epoch,new_epoch),
+    )
+    result = base
+    for a,b in edits:
+        result = h4c_once(result,a,b)
+    a = 'or num_resets_per_eval != 1 or num_timesteps != 5242880'
+    b = 'or num_resets_per_eval != 1 or num_timesteps != 9961472'
+    if result.count(a) != 1 or b in result:
+        raise RuntimeError('PTR_CLEAR_GENERATOR_BUDGET_ANCHOR')
+    result = result.replace(a,b,1)
+    back = result.replace(b,a,1)
+    for a,b in reversed(edits):
+        back = back.replace(b,a)
+    if back != base or result.count(new_hold)!=1 or 'num_timesteps != 5242880' in result:
+        raise RuntimeError('PTR_CLEAR_GENERATOR_REVERSE')
+    compile(result,'<PTR CLEAR held generated>','exec')
+    return result, original
+# H4M30_PTR_CLEAR_HELD_INSTRUMENT_END
