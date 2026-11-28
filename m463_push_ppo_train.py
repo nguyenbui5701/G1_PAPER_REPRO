@@ -22521,9 +22521,54 @@ def ptr_clear_source_identity(root):
         result[name]=hashlib.sha256(raw).hexdigest()
     return result
 
+# Filled once, after review of actual focused host receipt; no marker issued here.
+PTR_CLEAR_FOCUSED_ACCEPTANCE=None
+PTR_CLEAR_HOST_REPORT=Path('m463_runs/m470_h4_m30_ptr_clear_host_v1.json')
+
+def ptr_clear_root_marker(root,marker):
+    import re,subprocess
+    root=Path(root).resolve()
+    git=lambda *v:subprocess.check_output(['git',*v],cwd=root,timeout=30)
+    raw=(root/'G1_RESEARCH_RULES.md').read_bytes()
+    lines=re.findall(rb'(?m)^[A-Z0-9_]+_GO:.*$',raw)
+    prefix=(marker+': ').encode()
+    h4m12_require(len(lines)==1 and lines[0].startswith(prefix),'CLEAR_MARKER')
+    a=json.loads(lines[0][len(prefix):])
+    before=git('show','HEAD^:G1_RESEARCH_RULES.md')
+    h4m12_require(type(a) is dict and raw==before+prefix+ptr_r7b_canonical(a).encode()+b'\n'
+        and hashlib.sha1(b'blob '+str(len(before)).encode()+b'\0'+before).hexdigest()=='e09c35a82f06a97fe5406ba36bb3fd9664913583'
+        and git('rev-parse','HEAD^').decode().strip()==a['source_head']
+        and git('diff','--name-only','HEAD^','HEAD').splitlines()==[b'G1_RESEARCH_RULES.md']
+        and git('symbolic-ref','--short','HEAD').decode().strip()=='experiment/b1-hardware-scaled'
+        and not git('status','--porcelain','--untracked-files=no'),'CLEAR_ROOT_CHILD')
+    return a
+
+def ptr_clear_acceptance(root):
+    h4m12_require(type(PTR_CLEAR_FOCUSED_ACCEPTANCE) is dict,'PTR_CLEAR_RUNTIME_HELD')
+    a=PTR_CLEAR_FOCUSED_ACCEPTANCE
+    p=Path(root)/PTR_CLEAR_HOST_REPORT
+    h4x_file_pin(p,a['report_sha256'])
+    r=ssrpc_read_json(p,65536)
+    h4m12_require(r['status']=='FOCUSED_HOST_PASS' and r['source_head']==a['source_head']
+        and r['source_sha256']==a['source_sha256'] and r['generated_sha256']==a['generated_sha256']
+        and r['parent_sha256']==PTR_CLEAR_PARENT_SHA and r['zero_native_execution'] is True
+        and r['promotion_authorized'] is False,'CLEAR_STATIC_ACCEPTANCE')
+    return r
+
 def ptr_clear_authorization(root):
-    # Separate reviewed conditional release and root-only Owner GO required.
-    raise RuntimeError('PTR_CLEAR_RUNTIME_HELD')
+    import re
+    r=ptr_clear_acceptance(root)
+    a=ptr_clear_root_marker(root,PTR_CLEAR_MARKER)
+    fields={'id','arm','output','source_head','source_sha256','generated_sha256','parent_sha256','launcher_sha256','static_sha256'}
+    h4m12_require(set(a)==fields and a['id']==PTR_CLEAR_ID and a['arm']=='cand' and a['output']==str(PTR_CLEAR_OUT)
+        and all(type(v) is str for v in a.values()) and re.fullmatch('[0-9a-f]{40}',a['source_head']) is not None
+        and all(re.fullmatch('[0-9a-f]{64}',a[k]) is not None for k in fields-{'id','arm','output','source_head'})
+        and a['parent_sha256']==PTR_CLEAR_PARENT_SHA and a['generated_sha256']==r['generated_sha256']
+        and a['static_sha256']==PTR_CLEAR_FOCUSED_ACCEPTANCE['report_sha256'],'CLEAR_AUTH_SCHEMA')
+    pins=ptr_clear_source_identity(root)
+    h4m12_require(a['source_sha256']==hashlib.sha256(ptr_r7b_canonical(pins).encode()).hexdigest()
+        and a['launcher_sha256']==pins[PTR_CLEAR_LAUNCHER],'CLEAR_AUTH_SOURCE')
+    return a
 
 def ptr_clear_validate_inputs(root,auth):
     h4m12_require(auth['arm']=='cand' and auth['parent_sha256']==PTR_CLEAR_PARENT_SHA,'CLEAR_AUTH_PARENT')
@@ -23091,3 +23136,62 @@ def ptr_clear_runtime_main(argv):
         raise
 
 # H4M30_PTR_CLEAR_SUPERVISOR_HELD_END
+
+# H4M30_PTR_CLEAR_FOCUSED_HOST_BEGIN
+def ptr_clear_focused_host(argv):
+    """Compile and inspect only. No native import, environment, reset or PPO."""
+    import ast,re,subprocess
+    from importlib.machinery import PathFinder
+    from m463_instrument_brax import make_ptr_clear_held_source,PINNED_SHA
+    root=Path(__file__).resolve().parent
+    p=argparse.ArgumentParser(description='CLEAR exact host-only preflight')
+    for name in ('checkpoint','restore-report','reward-report'):p.add_argument('--'+name,type=Path,required=True)
+    a=p.parse_args(argv)
+    h4m12_require(ssrpc_static_no_native() and PTR_CLEAR_FOCUSED_ACCEPTANCE is None,'CLEAR_HOST_ONLY')
+    h4m12_require(not re.findall(rb'(?m)^[A-Z0-9_]+_GO:.*$',(root/'G1_RESEARCH_RULES.md').read_bytes()),'CLEAR_HOST_ROOT')
+    git=lambda *v:subprocess.check_output(['git',*v],cwd=root,timeout=30)
+    h4m12_require(not git('status','--porcelain','--untracked-files=no') and git('symbolic-ref','--short','HEAD').decode().strip()=='experiment/b1-hardware-scaled','CLEAR_HOST_TREE')
+    pins=ptr_clear_source_identity(root);parent=ptr_parent_evidence(root)
+    h4m12_require(parent['parent_pins'][PTR_FULL]==PTR_CLEAR_PARENT_SHA,'CLEAR_HOST_PARENT')
+    ptr_clear_bootstrap(a)
+    boot=ssrpc_bootstrap_identity(root)
+    h4m12_require(boot==PTR_R8A_STATIC_BOOT,'CLEAR_HOST_BOOT')
+    for name in pins:
+        if name.endswith('.py'):compile((root/name).read_bytes(),name,'exec')
+    subprocess.run(['bash','-n',str(root/PTR_CLEAR_LAUNCHER)],check=True,timeout=30)
+    # Resolve the exact pinned file without importing brax or JAX.
+    spec=PathFinder.find_spec('brax',sys.path)
+    h4m12_require(spec is not None and spec.origin is not None,'CLEAR_HOST_BRAX_PATH')
+    raw=(Path(spec.origin).resolve().parent/'training/agents/ppo/train.py').read_bytes()
+    held,original=make_ptr_clear_held_source(raw)
+    guarded,original2=ptr_clear_guarded_generated_source(raw)
+    h4m12_require(original==original2==PINNED_SHA and hashlib.sha256(raw).hexdigest()==PINNED_SHA,'CLEAR_HOST_BRAX_SHA')
+    for name,src in (('held',held),('guarded',guarded)):
+        compile(src,'<CLEAR '+name+'>','exec')
+        ast.parse(src)
+        h4m12_require('num_timesteps != 9961472' in src and 'num_training_steps_per_epoch != 19' in src and 'enumerate((5,5,5,4))' in src and 'length=chunk_rollouts' in src and 'total_steps != 25690112' in src,'CLEAR_HOST_GENERATOR_BUDGET')
+    h4m12_require(held.count("raise RuntimeError('PTR_CLEAR_GENERATED_EXECUTION_HOLD')")==1 and guarded.count('  ptr_clear_generated_guard(')==1,'CLEAR_HOST_GENERATOR_HOLD')
+    b=PTRClearBudget()
+    for event in ptr_clear_schedule():b.advance(event)
+    h4m12_require(b.complete and b.recorded==b.attempted==PTR_CLEAR_CAP and ptr_clear_expected_counters(8)==dict(steps=25690112,adam=3920,normalizer=426770432),'CLEAR_HOST_BUDGET')
+    # Replay the exact runtime marker HOLD and evaluator ledger (no simulation).
+    try:ptr_clear_authorization(root)
+    except RuntimeError as exc:h4m12_require('PTR_CLEAR_RUNTIME_HELD' in str(exc),'CLEAR_HOST_TRAIN_HOLD')
+    else:raise RuntimeError('CLEAR_HOST_TRAIN_NOT_HELD')
+    import m463_gate3_cp_eval as e
+    try:e.ptr_clear_dev_authorize(root)
+    except RuntimeError as exc:h4m12_require('PTR_CLEAR_RUNTIME_HELD' in str(exc),'CLEAR_HOST_DEV_HOLD')
+    else:raise RuntimeError('CLEAR_HOST_DEV_NOT_HELD')
+    empty=dict(groups=[],reset_lanes_attempted=0,reset_lanes_recorded=0,physical_transitions_attempted=0,physical_transitions_recorded=0,logical_trajectories_completed=0)
+    h4m12_require(e.ptr_clear_dev_ledger(empty,partial=True)==dict(physical=0,logical=0,resets=0,groups=0,outstanding_step=0,outstanding_reset=0),'CLEAR_HOST_DEV_LEDGER')
+    h4m12_require(ssrpc_static_no_native(),'CLEAR_HOST_NO_NATIVE')
+    r=dict(status='FOCUSED_HOST_PASS',source_head=ptr_head(root),source_sha256=hashlib.sha256(ptr_r7b_canonical(pins).encode()).hexdigest(),sources=pins,
+        generated_sha256=hashlib.sha256(guarded.encode()).hexdigest(),held_generated_sha256=hashlib.sha256(held.encode()).hexdigest(),
+        brax_sha256=original,parent_sha256=PTR_CLEAR_PARENT_SHA,bootstrap_sha256=boot,budget=b.snapshot(),zero_native_execution=True,promotion_authorized=False)
+    out=root/PTR_CLEAR_HOST_REPORT
+    h4m12_require(out.parent.is_dir() and not out.parent.is_symlink(),'CLEAR_HOST_REPORT_PATH')
+    raw=(ptr_r7b_canonical(r)+'\n').encode()
+    with out.open('xb') as f:f.write(raw);f.flush();os.fsync(f.fileno())
+    print('PTR_CLEAR_FOCUSED_HOST_PASS',hashlib.sha256(raw).hexdigest(),flush=True)
+    print(raw.decode(),end='',flush=True)
+# H4M30_PTR_CLEAR_FOCUSED_HOST_END

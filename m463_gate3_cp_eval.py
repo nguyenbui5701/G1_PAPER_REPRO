@@ -17785,8 +17785,18 @@ PTR_CLEAR_DEV_MARKER='H4PTR_CLEAR_DEV_V1_GO'
 PTR_CLEAR_DEV_R30_SHA='76b6ba0fe9e281612807f416e440031c9b8b0d727476656ac8dbae0e78a9d24e'
 
 def ptr_clear_dev_authorize(root):
-    # Separate Owner-approved DEV authorization after training receipt review.
-    raise RuntimeError('PTR_CLEAR_DEV_RUNTIME_HELD')
+    import re
+    import m463_push_ppo_train as t
+    t.ptr_clear_acceptance(root)
+    a=t.ptr_clear_root_marker(root,PTR_CLEAR_DEV_MARKER)
+    fields={'id','output','source_head','source_sha256','launcher_sha256','provenance_sha256','training_report_sha256','training_terminal_sha256','policy_sha256','training_auth_head','training_closure_head','training_outer_log_sha256','training_outer_receipt_sha256'}
+    h4m12_req(set(a)==fields and a['id']==PTR_CLEAR_DEV_SPEC['id'] and a['output']==str(PTR_CLEAR_DEV_OUT)
+        and all(type(v) is str for v in a.values())
+        and all(re.fullmatch('[0-9a-f]{40}',a[k]) is not None for k in ('source_head','training_auth_head','training_closure_head'))
+        and all(re.fullmatch('[0-9a-f]{64}',a[k]) is not None for k in fields-{'id','output','source_head','training_auth_head','training_closure_head'}),'CLEAR_DEV_AUTH_SCHEMA')
+    pins=t.ptr_clear_source_identity(root)
+    h4m12_req(a['source_sha256']==h4m3_digest(pins) and a['launcher_sha256']==pins[t.PTR_CLEAR_LAUNCHER],'CLEAR_DEV_AUTH_SOURCE')
+    return a
 
 def ptr_clear_dev_assert_live(root,a):
     h4m12_req(ptr_clear_dev_authorize(root)==a,'CLEAR_DEV_AUTH_CHANGED')
@@ -17798,6 +17808,10 @@ def ptr_clear_dev_inputs(root):
     p=root/t.PTR_CLEAR_OUT/'report.json'
     h4m12_req(p.is_file() and not p.is_symlink() and sha256(p)==a['training_report_sha256'],'CLEAR_DEV_TRAIN_REPORT')
     r=json.loads(p.read_bytes())
+    t.ptr_r10b_closed_marker(root,r['authorization']['source_head'],a['training_auth_head'],a['training_closure_head'],t.PTR_CLEAR_MARKER,r['authorization'])
+    outer=ptr_red_dev_pin(root,str(t.PTR_CLEAR_OUT)+'_outer.log',a['training_outer_log_sha256'])
+    receipt=ptr_red_dev_pin(root,str(t.PTR_CLEAR_OUT)+'_outer.receipt.json',a['training_outer_receipt_sha256'])
+    h4m12_req(json.loads(receipt.read_bytes())==dict(status='CAPTURE_COMPLETE',authorization_head=a['training_auth_head'],outer_rc=0,tee_rc=0,stored_log_bytes=outer.stat().st_size,outer_log_sha256=a['training_outer_log_sha256'],promotion_authorized=False),'CLEAR_DEV_TRAIN_OUTER')
     h4m12_req(r['status']=='TECHNICAL_PASS' and r['budget']['complete'] is True and r['authorization']['parent_sha256']==t.PTR_CLEAR_PARENT_SHA,'CLEAR_DEV_TRAIN_COMPLETE')
     h4m12_req(t.ptr_clear_read_complete(p.parent,r,r['authorization'])['decision']=='EXPOSURE_PASS','CLEAR_DEV_TRAIN_EXPOSURE')
     term=ptr_red_dev_pin(root,t.PTR_CLEAR_OUT/'supervisor.terminal.json',a['training_terminal_sha256'])
@@ -17805,7 +17819,7 @@ def ptr_clear_dev_inputs(root):
     h4m12_req(tr['status']=='COMPLETE' and tr['report_sha256']==a['training_report_sha256'] and tr['producer_rc']==tr['reader_rc']==0 and tr['authorization']==r['authorization'],'CLEAR_DEV_TRAIN_TERMINAL')
     h4m12_req(r['artifacts'][t.PTR_CLEAR_POLICY]==a['policy_sha256'],'CLEAR_DEV_POLICY_BIND')
     policy=ptr_red_dev_pin(root,t.PTR_CLEAR_OUT/t.PTR_CLEAR_POLICY,a['policy_sha256'])
-    pins={str(p.relative_to(root)):a['training_report_sha256'],str(term.relative_to(root)):a['training_terminal_sha256'],str(policy.relative_to(root)):a['policy_sha256']}
+    pins={str(p.relative_to(root)):a['training_report_sha256'],str(term.relative_to(root)):a['training_terminal_sha256'],str(policy.relative_to(root)):a['policy_sha256'],str(outer.relative_to(root)):a['training_outer_log_sha256'],str(receipt.relative_to(root)):a['training_outer_receipt_sha256']}
     for rel,h in ((H4_EVAL_OUTPUT,H4CC_ARCHIVE_SHA),
         *[(H4R12_DEV_OUTPUT.parent/n,h) for n,h in PTR_RED_DEV_C_R12_PINS.items()],
         *[(H4M12_EVAL_OUTPUT.parent/n,h) for n,h in H4RED_EVAL_M12_PINS.items()],
@@ -18003,6 +18017,8 @@ def ptr_clear_dev_main(argv):
         os.environ.get('XLA_PYTHON_CLIENT_PREALLOCATE')=='false' and
         out.parent.is_dir() and not out.parent.is_symlink() and
         shutil.disk_usage(out.parent).free>=2*1024**3+512*1024**2,'CLEAR_DEV_PREFLIGHT')
+    outer=Path(str(out)+'_outer.log');receipt=Path(str(out)+'_outer.receipt.json')
+    h4m12_req(outer.is_file() and not outer.is_symlink() and receipt.is_file() and not receipt.is_symlink() and receipt.stat().st_size==0,'CLEAR_DEV_OUTER_RESERVATION')
     out.mkdir(exist_ok=False)
     h4m6_write_bounded(out/'attempt.json',dict(authorization=a,parent_pid=os.getpid()),exclusive=True)
     import signal
@@ -18018,7 +18034,9 @@ def ptr_clear_dev_main(argv):
             and (out/'reader.log').read_bytes().splitlines().count(b'CLEAR_DEV_READER_COMPLETE')==1,
             'CLEAR_DEV_READER')
         accepted=json.loads((out/'decision.json').read_bytes())
-        ptr_red_dev_d_decision_link(accepted,sha256(out/'report.json'))
+        h4m12_req(set(accepted)=={'status','report_sha256','ledger','decision','promotion_authorized','holdout_authorized','further_training_authorized'} and accepted['status']=='READER_COMPLETE'
+            and accepted['report_sha256']==sha256(out/'report.json') and accepted['decision']['decision'] in ('EXPLORATORY_DEV_PASS','NO_GO')
+            and all(accepted[k] is False and accepted['decision'][k] is False for k in ('promotion_authorized','holdout_authorized','further_training_authorized')),'CLEAR_DEV_DECISION_LINK')
         expected={'attempt.json','dispatch.started.json','report.json','worker.log','reader.log','decision.json'}
         h4m12_req({p.name for p in out.iterdir()}==expected and
             all(p.is_file() and not p.is_symlink() for p in out.iterdir()) and

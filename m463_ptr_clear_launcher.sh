@@ -1,12 +1,15 @@
 #!/usr/bin/env bash
 # H4-M30 R12-PTR-CLEAR CAND-only one-use outer capture. HELD until separate Owner GO.
 set -u -o pipefail
+mode=train
+if [[ ${1-} == --dev ]]; then mode=dev; shift; fi
 if [[ $# != 1 || ! $1 =~ ^[0-9a-f]{40}$ ]]; then
   printf 'STOP: exact authorized HEAD required\n' >&2; exit 64
 fi
 expected=$1
 cd -- "$(dirname -- "$(readlink -f -- "$0")")" || exit 65
 out=m463_runs/m470_h4_m30_ptr_clear_v1
+if [[ $mode == dev ]]; then out=m463_runs/m470_h4_m30_ptr_clear_dev_v1; fi
 log=${out}_outer.log
 receipt=${out}_outer.receipt.json
 if [[ ! -d m463_runs || -L m463_runs || -e "$out" || -L "$out" || -e "$log" || -L "$log" || -e "$receipt" || -L "$receipt" ]]; then
@@ -62,12 +65,12 @@ PY
   [[ $(git diff --name-only HEAD^ HEAD) == G1_RESEARCH_RULES.md ]]
   [[ ! -e "$out" && ! -L "$out" ]]
   root=$(pwd -P); base=$(dirname "$root")
-  python3 - "$root" <<'PY'
+  python3 - "$root" "$mode" <<'PY'
 import hashlib,json,re,shutil,sys
 from pathlib import Path
 root=Path(sys.argv[1]); raw=(root/'G1_RESEARCH_RULES.md').read_bytes()
 lines=re.findall(rb'(?m)^[A-Z0-9_]+_GO:.*$',raw)
-prefix=b'H4PTR_CLEAR_V1_GO: '
+prefix=(b'H4PTR_CLEAR_DEV_V1_GO: ' if sys.argv[2]=='dev' else b'H4PTR_CLEAR_V1_GO: ')
 if len(lines)!=1 or not lines[0].startswith(prefix): raise SystemExit('STOP: PTR-CLEAR runtime marker absent')
 a=json.loads(lines[0][len(prefix):]); p=root/'m463_ptr_clear_launcher.sh'
 if p.is_symlink() or hashlib.sha256(p.read_bytes()).hexdigest()!=a.get('launcher_sha256'):
@@ -79,10 +82,14 @@ PY
   export JAX_PLATFORMS=cuda JAX_DEFAULT_MATMUL_PRECISION=highest XLA_PYTHON_CLIENT_PREALLOCATE=false PYTHONNOUSERSITE=1
   unset LD_LIBRARY_PATH PYTHONHOME
   export PYTHONPATH="$base/G1_M3_11E_PPO_CLOUDPICKLE_OVERLAY_V1/overlays/cloudpickle_20261107_111524_3962615:$base/G1_M3_11D_PPO_GYM_ISOLATED_REPAIR_V1/overlays/wheels_20261107_111000_3952924:$base/G1_M3_11C_PPO_MANIFEST_REPAIR_V1/overlays/wheels_20261107_110316_3940764:$base/G1_M3_7_G1_MJX_GPU_ONE_STEP_V1/source/mujoco_playground_2025:$root"
+  if [[ $mode == dev ]]; then
+    "$base/G1_M3_7_G1_MJX_GPU_ONE_STEP_V1/.venv_m37_jax0435_mjx327/bin/python" -B -u -c 'import sys;import m463_gate3_cp_eval as e;e.ptr_clear_dev_main(sys.argv[1:])' supervisor
+  else
   "$base/G1_M3_7_G1_MJX_GPU_ONE_STEP_V1/.venv_m37_jax0435_mjx327/bin/python" -B -u -c 'import sys;import m463_push_ppo_train as t;t.ptr_clear_runtime_main(sys.argv[1:])' \
     --checkpoint m430_seed1/checkpoint_pilot_20261114_120515_1722937_step_401080320.msgpack \
     --restore-report m462_runs/typed_restore_20261120_162901.json \
     --reward-report m463_runs/m470_h3_m1_2_independent_10M_20261124_183319_225465810/report.json
+  fi
   printf 'PTR_CLEAR_SUPERVISOR_EXIT_OK_PENDING_SA_REVIEW\n'
 ) 2>&1 8>&- 9>&- | (ulimit -f 16384 && exec tee -a /proc/self/fd/9) 8>&-
 rcs=("${PIPESTATUS[@]}")
