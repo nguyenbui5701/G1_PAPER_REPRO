@@ -1111,3 +1111,6 @@ Future DEV after training receipt: freeze LAT final policy and reuse M30 CLEAR, 
 
 
 - H4-M31-R2: focused host report SHA256 ce6772d240973eeeee0bca0e2a3d6adec1183f2d74683e80ee474605ad438fda, tested [9cfa37697830f204e27003b874b9d73ec25d7def](https://github.com/nguyenbui5701/G1_PAPER_REPRO/commit/9cfa37697830f204e27003b874b9d73ec25d7def), acceptance [8f046b9774596b7214426eae1509fe92baf7182a](https://github.com/nguyenbui5701/G1_PAPER_REPRO/commit/8f046b9774596b7214426eae1509fe92baf7182a), source aggregate aea45178d0da762855ec51ebfe9e047632d146569af5e52270c872a1e92ee799; detailed pins and limits in CURRENT_STATE/ACTIVE_EXPERIMENT R2.
+
+
+- H4-M31-R3: training ZIP 340aeb054ba16f7169d016faa5d83164f4c3d941fab010733382ba1db5188273, report 52100dcbc36d928f05315cb4153b47aa1d1323c24dacbbe264b7a847231f78bb, closure [b11251fe8f0e93944a7b7c83f9f517f746e1d184](https://github.com/nguyenbui5701/G1_PAPER_REPRO/commit/b11251fe8f0e93944a7b7c83f9f517f746e1d184), evaluator source [a6c70e5b0ae31903fded95de84384d7b810dc99d](https://github.com/nguyenbui5701/G1_PAPER_REPRO/commit/a6c70e5b0ae31903fded95de84384d7b810dc99d), 12-source aggregate 97442308dc9fb398eed92231927e14e9b0ee0f9bbe6ecfffb5e567007fc4f07a, nested DEV provenance 75ee3f38764e185b24406923e451b26372b76045f76514440ff23f50c60132d7; detailed evidence and limits in CURRENT_STATE and ACTIVE_EXPERIMENT R3.

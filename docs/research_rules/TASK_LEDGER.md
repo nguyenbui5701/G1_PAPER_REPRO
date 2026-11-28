@@ -719,3 +719,6 @@ Future DEV after training receipt: freeze LAT final policy and reuse M30 CLEAR, 
 
 
 - H4-M31-R2 (2026-11-28): Owner accepts R1 focused host; exact trainer-only pin 8f046b9774596b7214426eae1509fe92baf7182a; docs-only update, distinct one-use PPO marker required. One CLEAR-parent LAT CAND, 9961472/1520, no CTRL/smoke/static rerun/retry/comparator. Runtime receipt pending; A ACTIVE/B HOLD. See CURRENT_STATE and ACTIVE_EXPERIMENT R2.
+
+
+- H4-M31-R3: R2 accepted technical/exposure 42/42/artifacts11/11; root-only closure b11251fe8f0e93944a7b7c83f9f517f746e1d184; held evaluator/launcher a6c70e5b0ae31903fded95de84384d7b810dc99d, 12/12 source hashes and 30 explicit input pins plus historical M30 provenance. Owner distinct DEV GO only by root-only child; one LAT CAND/60 trajectories, no training/comparator rerun/retry/holdout/promotion. Runtime pending, A ACTIVE/B HOLD.

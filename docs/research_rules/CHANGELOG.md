@@ -743,3 +743,6 @@ Future DEV after training receipt: freeze LAT final policy and reuse M30 CLEAR, 
 
 
 - 2026-11-28 H4-M31-R2: v2.0.1 state/evidence update only; focused host accepted, trainer-only pin 8f046b9774596b7214426eae1509fe92baf7182a, separate root-only authorization lifecycle; no governance or scientific threshold change.
+
+
+- 2026-11-28 H4-M31-R3: v2.0.1 state/evidence update only, accepted and closed R2, scoped evaluator route and separate DEV capture, unchanged prospective scientific gates and separate root-only authorization lifecycle.
