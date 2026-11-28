@@ -23270,7 +23270,7 @@ PTR_CLEAR_LAT_PARENT_MANIFEST_SHA='f99065f8dc2b94318e92c3d263564ca5eb4bf2a80c30c
 PTR_CLEAR_LAT_START=(25690112,3920,426770432)
 PTR_CLEAR_LAT_OUT=Path('m463_runs/m470_h4_m31_ptr_clear_lat_v1')
 PTR_CLEAR_LAT_DEV_OUT=Path('m463_runs/m470_h4_m31_ptr_clear_lat_dev_v1')
-PTR_CLEAR_LAT_FOCUSED_ACCEPTANCE=None
+PTR_CLEAR_LAT_FOCUSED_ACCEPTANCE={'report_sha256': 'ce6772d240973eeeee0bca0e2a3d6adec1183f2d74683e80ee474605ad438fda', 'source_head': '9cfa37697830f204e27003b874b9d73ec25d7def', 'source_sha256': '4f20067d40c4b3c4264bfadbb2b301968e47ca40df7aa448fe8f53060f525ff3', 'generated_sha256': '3d83d769eae6e148bda1bd67df57c0963479f6a262a19e0827b122b8588b7fac'}
 
 
 def ptr_clear_lat_expected_counters(completed_chunks):
