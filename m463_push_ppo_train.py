@@ -22522,7 +22522,7 @@ def ptr_clear_source_identity(root):
     return result
 
 # Filled once, after review of actual focused host receipt; no marker issued here.
-PTR_CLEAR_FOCUSED_ACCEPTANCE=None
+PTR_CLEAR_FOCUSED_ACCEPTANCE={'report_sha256': '33dfe1590fedfb855557fa7d239208127d4071b6934340745b53dc224912e4ee', 'source_head': 'f1e879181b58581f2122617d6fb8348273146a73', 'source_sha256': 'c89c7e48ddede3ff02fc2f554fa56ebc84a296f156794e03fa562426a022e07b', 'generated_sha256': '794c25e2e2b47cd550743b2a788ea507f3d4b49fb432022ca1b5b5a6f00e74b9'}
 PTR_CLEAR_HOST_REPORT=Path('m463_runs/m470_h4_m30_ptr_clear_host_v1.json')
 
 def ptr_clear_root_marker(root,marker):
