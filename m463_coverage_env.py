@@ -2171,3 +2171,62 @@ class PTRClearHeldCoverageJoystick(PTRRedHeldCoverageJoystick):
         info['ptr_bad'] = ((info['ptr_bad']!=0) | (~valid)).astype(jp.int32)
         return after.replace(info=info, reward=reward)
 # H4M30_PTR_CLEAR_HELD_ENV_END
+
+# H4M31_PTR_CLEAR_LAT_HELD_ENV_BEGIN
+# M30 remains frozen. Match the evaluator's root-yaw convention, not full tilt.
+PTR_LAT_FLOATS = ('qw','qx','qy','qz','separation','risk','desired',
+                  'base','delivered','delta','total_delta')
+PTR_LAT_FIELDS = tuple('ptr_lat_'+k for k in PTR_LAT_FLOATS)
+
+
+def ptr_lat_init(xp):
+    return {k: xp.asarray(0., xp.float32) for k in PTR_LAT_FIELDS}
+
+
+def ptr_lat_reward(xp, left, right, quat, base, native, scored):
+    f = xp.float32
+    if (left.shape != (3,) or right.shape != (3,) or quat.shape != (4,) or
+            left.dtype != f or right.dtype != f or quat.dtype != f):
+        raise RuntimeError('PTR_LAT_GEOMETRY_SCHEMA')
+    qw,qx,qy,qz = quat
+    one,two,zero = xp.asarray(1.,f),xp.asarray(2.,f),xp.asarray(0.,f)
+    yaw = xp.arctan2(two*(qw*qz+qx*qy),one-two*(qy*qy+qz*qz))
+    diff = left-right
+    sep = (-xp.sin(yaw)*diff[0]+xp.cos(yaw)*diff[1]).astype(f)
+    risk = xp.clip(one-sep/xp.asarray(.15,f),zero,one).astype(f)
+    desired = xp.where(scored,-xp.asarray(.02,f)*xp.asarray(.02,f)*risk,zero).astype(f)
+    delivered = xp.where(desired<0,base+desired,base).astype(f)
+    delta,total = (delivered-base).astype(f),(delivered-native).astype(f)
+    valid = (xp.all(xp.isfinite(left)) & xp.all(xp.isfinite(right)) &
+             xp.all(xp.isfinite(quat)) & (xp.abs(xp.sum(quat*quat)-one)<xp.asarray(.001,f)) &
+             xp.isfinite(yaw) & xp.isfinite(sep) & xp.isfinite(risk) &
+             xp.isfinite(base) & xp.isfinite(native) & xp.isfinite(delivered) &
+             xp.isfinite(delta) & xp.isfinite(total) & (delta<=0) & (total<=0))
+    values = (*quat,sep,risk,desired,base,delivered,delta,total)
+    return {k:xp.asarray(v,f) for k,v in zip(PTR_LAT_FIELDS,values)},delivered,valid
+
+
+class PTRClearLatHeldCoverageJoystick(PTRClearHeldCoverageJoystick):
+    """Distinct M31 candidate; guarded constructor, acceptance and GO required."""
+    def __init__(self, *, config):
+        from m463_push_ppo_train import ptr_clear_lat_constructor_admission
+        ptr_clear_lat_constructor_admission(config)
+        PTRRedHeldCoverageJoystick.__init__(self,arm='ctrl',config=config)
+
+    def reset(self,rng):
+        state=super().reset(rng)
+        info=dict(state.info)
+        info.update(ptr_lat_init(jp))
+        return state.replace(info=info)
+
+    def step(self,state,action):
+        after=super().step(state,action)
+        info=dict(after.info)
+        fields,reward,valid=ptr_lat_reward(jp,
+            after.data.geom_xpos[self._left_foot_geom_id],
+            after.data.geom_xpos[self._right_foot_geom_id],
+            after.data.qpos[3:7],after.reward,info['r12_native'],info['ptr_scored']==1)
+        info.update(fields)
+        info['ptr_bad']=((info['ptr_bad']!=0)|(~valid)).astype(jp.int32)
+        return after.replace(info=info,reward=reward)
+# H4M31_PTR_CLEAR_LAT_HELD_ENV_END
