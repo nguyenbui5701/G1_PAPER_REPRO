@@ -1907,7 +1907,8 @@ def h3_group(args,env,step_fn,jax,jnp,np,session,name,seed,profile,
         session['reset_lanes_attempted']+=1
         h3_write(args.output,session)
     m12=bool(getattr(args,'h4m12_eval',False))
-    lat_dev=bool(getattr(args,'ptr_clear_lat_dev',False))
+    stand_lat_dev=bool(getattr(args,'ptr_clear_stand_lat_dev',False))
+    lat_dev=bool(getattr(args,'ptr_clear_lat_dev',False)) or stand_lat_dev
     clear_dev=bool(getattr(args,'ptr_clear_dev',False)) or lat_dev
     ptr_dev=bool(getattr(args,'ptr_red_dev_c',False)) or clear_dev
     if ptr_dev:
@@ -2642,10 +2643,12 @@ def h4_shared_frozen_loader(action_size,paper,networks,running_statistics,serial
 
 
 def run(args):
-    lat_dev=bool(getattr(args,'ptr_clear_lat_dev',False))
+    stand_lat_dev=bool(getattr(args,'ptr_clear_stand_lat_dev',False))
+    lat_dev=bool(getattr(args,'ptr_clear_lat_dev',False)) or stand_lat_dev
     clear_dev=bool(getattr(args,'ptr_clear_dev',False)) or lat_dev
     ptr_dev=bool(getattr(args,'ptr_red_dev_c',False)) or clear_dev
-    if lat_dev:ptr_clear_lat_dev_enter(args)
+    if stand_lat_dev:ptr_clear_stand_lat_dev_enter(args)
+    elif lat_dev:ptr_clear_lat_dev_enter(args)
     elif clear_dev:ptr_clear_dev_enter(args)
     elif ptr_dev:ptr_red_dev_c_enter(args)
     m23=bool(getattr(args,'h4m23_rich',False))
@@ -2886,7 +2889,7 @@ def run(args):
         load_policy=h4_shared_frozen_loader(env.action_size,paper,networks,running_statistics,
             serialization,jax,jnp,np)
     if ptr_dev:
-        paths=(ptr_clear_lat_dev_policy_paths if lat_dev else ptr_clear_dev_policy_paths if clear_dev else ptr_red_dev_c_policy_paths)(H4_EVAL_ROOT)
+        paths=(ptr_clear_stand_lat_dev_policy_paths if stand_lat_dev else ptr_clear_lat_dev_policy_paths if lat_dev else ptr_clear_dev_policy_paths if clear_dev else ptr_red_dev_c_policy_paths)(H4_EVAL_ROOT)
         policies={n:load_policy(p) for n,p in paths.items()}
     elif m12:
         red=getattr(args,'h4red_eval',False)
@@ -3273,7 +3276,7 @@ def run(args):
                 if cc:
                     h4cc_eval_require(h4cc_eval_authorization()==session['authorization'],'AUTHORIZATION_CHANGED')
                 if ptr_dev:
-                    (ptr_clear_lat_dev_assert_live if lat_dev else ptr_clear_dev_assert_live if clear_dev else ptr_red_dev_c_assert_live)(H4_EVAL_ROOT,session['authorization'])
+                    (ptr_clear_stand_lat_dev_assert_live if stand_lat_dev else ptr_clear_lat_dev_assert_live if lat_dev else ptr_clear_dev_assert_live if clear_dev else ptr_red_dev_c_assert_live)(H4_EVAL_ROOT,session['authorization'])
                     g=h3_group(args,env,step_fn,jax,jnp,np,session,name,seed,profile,44808 if clear_dev else 89616)
                 elif m6:
                     h4m6_eval_require(trainer.h4m6_authorization(phase='dev')==auth,'DEV_AUTH_CHANGED')
@@ -3290,7 +3293,7 @@ def run(args):
                                H4_EVAL_PHYSICAL if h4_mode else H3_EVAL_PHYSICAL)
                 session['gpu']=h3_gpu_check(args.h3_monitor)
                 if ptr_dev:
-                    (ptr_clear_lat_dev_ledger if lat_dev else ptr_clear_dev_ledger if clear_dev else ptr_red_dev_c_ledger)(session,partial=True)
+                    (ptr_clear_stand_lat_dev_ledger if stand_lat_dev else ptr_clear_lat_dev_ledger if lat_dev else ptr_clear_dev_ledger if clear_dev else ptr_red_dev_c_ledger)(session,partial=True)
                     (ptr_clear_dev_write if clear_dev else ptr_red_dev_c_write)(args.output,session)
                 elif m12:
                     h4m12_ledger(session,partial=True,red=getattr(args,'h4red_eval',False))
@@ -3569,7 +3572,7 @@ def run(args):
         return
     if h3_mode:
         if ptr_dev:
-            (ptr_clear_lat_dev_ledger if lat_dev else ptr_clear_dev_ledger if clear_dev else ptr_red_dev_c_ledger)(args.h3_session,partial=False)
+            (ptr_clear_stand_lat_dev_ledger if stand_lat_dev else ptr_clear_lat_dev_ledger if lat_dev else ptr_clear_dev_ledger if clear_dev else ptr_red_dev_c_ledger)(args.h3_session,partial=False)
             return  # independent host reader owns the scientific decision
         if m12:
             red=getattr(args,'h4red_eval',False)
@@ -18435,3 +18438,365 @@ def ptr_clear_lat_dev_main(argv):
         raise
 
 # H4M31_PTR_CLEAR_LAT_DEV_RUNTIME_HELD_END
+
+# H4M32_PTR_CLEAR_STAND_LAT_DEV_CONTRACT_BEGIN
+PTR_CLEAR_STAND_LAT_DEV_SPEC=dict(PTR_CLEAR_DEV_SPEC,id='H4-M32-PTR-CLEAR-STAND-LAT-V1-DEV',policies=('PTR_CLEAR_STAND_LAT',))
+PTR_CLEAR_STAND_LAT_DEV_LAUNCHER='m463_ptr_clear_stand_lat_dev_launcher.sh'
+PTR_CLEAR_STAND_LAT_DEV_TRAIN_PINS={"attempt.json":"01e819409f474ad30bd639c98b63023e02bc4535eb420109a27a489c97aaef46","attempt_result.json":"b3535e420ac02830c0f395be815a0b162ff7598856b767fdffa5d366517f6169","dispatch.started.json":"e99b516c31965175e59be89cc056e7e540270bf3f8a6fbf2c2a20eb3c9e0dba0","m463_brax_ppo_instrumented.py":"e7b3fb8f078ed11823ad45aaef2685e4014fb69c1b7748c5501d647c50eefd72","m463_easy_repeat_support_longtrain_step_035651584.msgpack":"c4d6f459933f0bd0963bffdda8ee6795bf3c4b7b77a5a3ea030a85b2fe4f03bc","m470_fullstate_step_035651584.json":"64f30537ddd97fa698defec78fd7f4d1a7163bdb6499d672b2302c6ee1125227","m470_fullstate_step_035651584.msgpack":"a86820bc8cdee68d220930a0c523a636b81b5b0e8aef4a1fa3d7643153bada37","report.json":"813b600d0415fc9ce972a14cbb0c89122bdef0e27c52f99fc57f454d1af52392","supervisor.terminal.json":"6a7ab3e1a630ed390585a336e3ae77ec7ef4f3ff138f2786b2cae6f2cc2332f9","worker.log":"4efa73ee734cee358fb7766c6ca43f160dcc1213d49115e5840610f415938ca7","worker.started.json":"82d6c36197042979e6c75f30c15a3cefd3eee762a6839c26347c4893fb937ca5"}
+PTR_CLEAR_STAND_LAT_DEV_TRAIN_OUTER="321d3196bcf6585f5decdce7ba46e02087a95a45f87d851b6c419b5c52109769"
+PTR_CLEAR_STAND_LAT_DEV_TRAIN_RECEIPT="2af7a1b92d0979786158b4d7abc2d865fe6d4166749a402d41949b09e8ff0501"
+PTR_CLEAR_STAND_LAT_DEV_TRAIN_AUTH="e5a1620e56927f7e6f51169c3a33ed1e6855b9c3"
+PTR_CLEAR_STAND_LAT_DEV_TRAIN_CLOSED="9d5c690a91cca5b6e7c66c9981a8bddf5485f158"
+PTR_CLEAR_STAND_LAT_DEV_CLEAR_AUTH='cd68fcf420ca160ba4b0b209a1e7199c37385f19'
+PTR_CLEAR_STAND_LAT_DEV_CLEAR_CLOSED='63516484c8c2fc534b5f4cbdb8792df358c5bb7d'
+PTR_CLEAR_STAND_LAT_DEV_CLEAR_PINS={
+    'report.json':'21310bcccba7fd445b795d76a5197aa28d761da7b6e84f5e6d860f3f71b9f6ed',
+    'decision.json':'46f0a14a3fa34b7c174cbe03ff5ae1f9b895fea073e4dfc0ca94d339d1ab101d',
+    'supervisor.terminal.json':'59640f3ea2430e65a097ce4562e56f89bac359e8b564503e58c2dafe65a0ed31'}
+PTR_CLEAR_STAND_LAT_DEV_CLEAR_OUTER='853f4a1adf1fdebc63457a6c46a02da88adfb9cac77c05b6df4f9defdac6c76a'
+PTR_CLEAR_STAND_LAT_DEV_CLEAR_RECEIPT='221843b9d75fc165c97609d1d1e059c71d7e114a2a1b1a5f41caf4a6944de205'
+PTR_CLEAR_STAND_LAT_DEV_HISTORICAL_PROVENANCE='8942acc3fcd1eaefb69206231a95dd7f1476bd68fb3cdcc0a6a36e5c23c27e52'
+
+def ptr_clear_stand_lat_dev_source_identity(root):
+    import subprocess
+    import m463_push_ppo_train as t
+    root=Path(root).resolve()
+    pins=t.ptr_clear_stand_lat_source_identity(root)
+    p=root/PTR_CLEAR_STAND_LAT_DEV_LAUNCHER
+    h4m12_req(p.is_file() and not p.is_symlink() and p.read_bytes()==subprocess.check_output(
+        ['git','show','HEAD:'+PTR_CLEAR_STAND_LAT_DEV_LAUNCHER],cwd=root,timeout=30),'LAT_DEV_LAUNCHER_TRACKED')
+    pins[PTR_CLEAR_STAND_LAT_DEV_LAUNCHER]=sha256(p)
+    return pins
+
+def ptr_clear_stand_lat_dev_provenance(inputs):
+    return h4m3_digest(dict(sources=inputs['sources'],pins=inputs['pins'],
+        historical_provenance_sha256=PTR_CLEAR_STAND_LAT_DEV_HISTORICAL_PROVENANCE,promotion_authorized=False))
+
+def ptr_clear_stand_lat_dev_decision(official,r12,m12,clear,fresh):
+    """M32 label adapter only; retain all fourteen M31 scientific gates."""
+    h4m12_req(all(g['policy']=='PTR_CLEAR_STAND_LAT' for g in fresh['groups']),'STAND_LAT_DEV_LABEL')
+    projected=dict(fresh,groups=[dict(g,policy='PTR_CLEAR_LAT') for g in fresh['groups']])
+    return ptr_clear_lat_dev_decision(official,r12,m12,clear,projected)
+# H4M32_PTR_CLEAR_STAND_LAT_DEV_CONTRACT_END
+
+# H4M32_PTR_CLEAR_STAND_LAT_DEV_RUNTIME_HELD_BEGIN
+PTR_CLEAR_STAND_LAT_DEV_OUT=Path('m463_runs/m470_h4_m32_ptr_clear_stand_lat_dev_v1')
+PTR_CLEAR_STAND_LAT_DEV_MARKER='H4PTR_CLEAR_STAND_LAT_DEV_V1_GO'
+PTR_CLEAR_STAND_LAT_DEV_R30_SHA='76b6ba0fe9e281612807f416e440031c9b8b0d727476656ac8dbae0e78a9d24e'
+
+def ptr_clear_stand_lat_dev_authorize(root):
+    import re
+    import m463_push_ppo_train as t
+    a=t.ptr_clear_root_marker(root,PTR_CLEAR_STAND_LAT_DEV_MARKER)
+    fields={'id','output','source_head','source_sha256','launcher_sha256','provenance_sha256','training_report_sha256','training_terminal_sha256','policy_sha256','training_auth_head','training_closure_head','training_outer_log_sha256','training_outer_receipt_sha256'}
+    h4m12_req(set(a)==fields and a['id']==PTR_CLEAR_STAND_LAT_DEV_SPEC['id'] and a['output']==str(PTR_CLEAR_STAND_LAT_DEV_OUT)
+        and all(type(v) is str for v in a.values())
+        and all(re.fullmatch('[0-9a-f]{40}',a[k]) is not None for k in ('source_head','training_auth_head','training_closure_head'))
+        and all(re.fullmatch('[0-9a-f]{64}',a[k]) is not None for k in fields-{'id','output','source_head','training_auth_head','training_closure_head'}),'LAT_DEV_AUTH_SCHEMA')
+    pins=ptr_clear_stand_lat_dev_source_identity(root)
+    h4m12_req(a['source_sha256']==h4m3_digest(pins) and a['launcher_sha256']==pins[PTR_CLEAR_STAND_LAT_DEV_LAUNCHER],'LAT_DEV_AUTH_SOURCE')
+    return a
+
+def ptr_clear_stand_lat_dev_assert_live(root,a):
+    h4m12_req(ptr_clear_stand_lat_dev_authorize(root)==a,'LAT_DEV_AUTH_CHANGED')
+
+def ptr_clear_stand_lat_dev_inputs(root):
+    import m463_push_ppo_train as t
+    root=Path(root).resolve();h4m3_no_runtime_imports()
+    a=ptr_clear_stand_lat_dev_authorize(root)
+    import subprocess
+    p=root/t.PTR_CLEAR_STAND_LAT_OUT/'report.json'
+    training=t.PTR_CLEAR_STAND_LAT_OUT
+    h4m12_req(a['training_auth_head']==PTR_CLEAR_STAND_LAT_DEV_TRAIN_AUTH and
+        a['training_closure_head']==PTR_CLEAR_STAND_LAT_DEV_TRAIN_CLOSED and
+        a['training_report_sha256']==PTR_CLEAR_STAND_LAT_DEV_TRAIN_PINS['report.json'] and
+        a['training_terminal_sha256']==PTR_CLEAR_STAND_LAT_DEV_TRAIN_PINS['supervisor.terminal.json'] and
+        a['policy_sha256']==PTR_CLEAR_STAND_LAT_DEV_TRAIN_PINS[t.PTR_CLEAR_STAND_LAT_POLICY] and
+        a['training_outer_log_sha256']==PTR_CLEAR_STAND_LAT_DEV_TRAIN_OUTER and
+        a['training_outer_receipt_sha256']==PTR_CLEAR_STAND_LAT_DEV_TRAIN_RECEIPT,'LAT_DEV_TRAIN_MARKER_PINS')
+    h4m12_req({v.name for v in p.parent.iterdir()}==set(PTR_CLEAR_STAND_LAT_DEV_TRAIN_PINS),'LAT_DEV_TRAIN_INVENTORY')
+    pins={}
+    for name,h in PTR_CLEAR_STAND_LAT_DEV_TRAIN_PINS.items():
+        rel=training/name;ptr_red_dev_pin(root,rel,h);pins[str(rel)]=h
+    r=json.loads(p.read_bytes())
+    t.ptr_r10b_closed_marker(root,r['authorization']['source_head'],a['training_auth_head'],a['training_closure_head'],t.PTR_CLEAR_STAND_LAT_MARKER,r['authorization'])
+    git=lambda *v:subprocess.check_output(['git',*v],cwd=root,timeout=30)
+    train_sources={n:hashlib.sha256(git('show',r['authorization']['source_head']+':'+n)).hexdigest()
+        for n in (*t.PTR_SOURCE_NAMES,t.PTR_CLEAR_LAUNCHER,t.PTR_CLEAR_STAND_LAT_LAUNCHER)}
+    h4m12_req(h4m3_digest(train_sources)==r['authorization']['source_sha256'],'LAT_DEV_TRAIN_SOURCE')
+    host=ptr_red_dev_pin(root,t.PTR_CLEAR_STAND_LAT_HOST_REPORT,r['authorization']['static_sha256'])
+    pins[str(t.PTR_CLEAR_STAND_LAT_HOST_REPORT)]=sha256(host)
+    outer=ptr_red_dev_pin(root,str(training)+'_outer.log',a['training_outer_log_sha256'])
+    receipt=ptr_red_dev_pin(root,str(training)+'_outer.receipt.json',a['training_outer_receipt_sha256'])
+    h4m12_req(json.loads(receipt.read_bytes())==dict(status='CAPTURE_COMPLETE',authorization_head=a['training_auth_head'],outer_rc=0,tee_rc=0,stored_log_bytes=outer.stat().st_size,outer_log_sha256=a['training_outer_log_sha256'],promotion_authorized=False),'LAT_DEV_TRAIN_OUTER')
+    pins[str(training)+'_outer.log']=sha256(outer);pins[str(training)+'_outer.receipt.json']=sha256(receipt)
+    h4m12_req(t.ptr_clear_stand_lat_read_complete(p.parent,r,r['authorization'])['decision']=='EXPOSURE_PASS','LAT_DEV_TRAIN_EXPOSURE')
+    tr=json.loads((p.parent/'supervisor.terminal.json').read_bytes())
+    h4m12_req(tr['status']=='COMPLETE' and tr['report_sha256']==a['training_report_sha256'] and
+        tr['producer_rc']==tr['reader_rc']==0 and tr['authorization']==r['authorization'] and
+        r['artifacts'][t.PTR_CLEAR_STAND_LAT_POLICY]==a['policy_sha256'],'LAT_DEV_TRAIN_TERMINAL')
+    clear=root/PTR_CLEAR_DEV_OUT
+    for name,h in PTR_CLEAR_STAND_LAT_DEV_CLEAR_PINS.items():
+        rel=PTR_CLEAR_DEV_OUT/name;ptr_red_dev_pin(root,rel,h);pins[str(rel)]=h
+    cr=json.loads((clear/'report.json').read_bytes());ca=cr['authorization']
+    t.ptr_r10b_closed_marker(root,ca['source_head'],PTR_CLEAR_STAND_LAT_DEV_CLEAR_AUTH,PTR_CLEAR_STAND_LAT_DEV_CLEAR_CLOSED,PTR_CLEAR_DEV_MARKER,ca)
+    ct=json.loads((clear/'supervisor.terminal.json').read_bytes());cd=json.loads((clear/'decision.json').read_bytes())
+    h4m12_req(ct['status']=='COMPLETE' and ct['authorization']==ca and ct['producer_rc']==ct['reader_rc']==0
+        and ct['files']['report.json']==PTR_CLEAR_STAND_LAT_DEV_CLEAR_PINS['report.json']
+        and ct['files']['decision.json']==PTR_CLEAR_STAND_LAT_DEV_CLEAR_PINS['decision.json']
+        and cd['report_sha256']==ct['files']['report.json'] and cd['decision']['decision']=='NO_GO'
+        and ca['provenance_sha256']==PTR_CLEAR_STAND_LAT_DEV_HISTORICAL_PROVENANCE,'LAT_DEV_CLEAR_TERMINAL')
+    h4m12_req({v.name for v in clear.iterdir()}==set(ct['files'])|{'supervisor.terminal.json'},'LAT_DEV_CLEAR_INVENTORY')
+    for name,h in ct['files'].items():ptr_red_dev_pin(root,PTR_CLEAR_DEV_OUT/name,h)
+    co=ptr_red_dev_pin(root,str(PTR_CLEAR_DEV_OUT)+'_outer.log',PTR_CLEAR_STAND_LAT_DEV_CLEAR_OUTER)
+    ce=ptr_red_dev_pin(root,str(PTR_CLEAR_DEV_OUT)+'_outer.receipt.json',PTR_CLEAR_STAND_LAT_DEV_CLEAR_RECEIPT)
+    h4m12_req(json.loads(ce.read_bytes())==dict(status='CAPTURE_COMPLETE',authorization_head=PTR_CLEAR_STAND_LAT_DEV_CLEAR_AUTH,outer_rc=0,tee_rc=0,stored_log_bytes=co.stat().st_size,outer_log_sha256=PTR_CLEAR_STAND_LAT_DEV_CLEAR_OUTER,promotion_authorized=False),'LAT_DEV_CLEAR_OUTER')
+    pins[str(PTR_CLEAR_DEV_OUT)+'_outer.log']=sha256(co);pins[str(PTR_CLEAR_DEV_OUT)+'_outer.receipt.json']=sha256(ce)
+    common={}
+    for rel,h in ((H4_EVAL_OUTPUT,H4CC_ARCHIVE_SHA),
+        *[(H4R12_DEV_OUTPUT.parent/n,h) for n,h in PTR_RED_DEV_C_R12_PINS.items()],
+        *[(H4M12_EVAL_OUTPUT.parent/n,h) for n,h in H4RED_EVAL_M12_PINS.items()],
+        (PTR_RED_DEV_C_OUT/'report.json',PTR_CLEAR_STAND_LAT_DEV_R30_SHA),
+        (Path('m463_runs/m470_h4_m1_2r_control_v1/report.json'),H4_EVAL_ARTIFACTS['report.json'][0])):
+        ptr_red_dev_pin(root,rel,h);pins[str(rel)]=h;common[str(rel)]=h
+    historical=json.loads((root/PTR_RED_DEV_C_OUT/'report.json').read_bytes())
+    ext=h4m3_external_sources(root)
+    h4m12_req(ext['mjx']==historical['mjx_sources'],'LAT_DEV_MJX_PIN')
+    nvcc=ext['nvcc_compat']
+    h4m12_req(nvcc['sha256']==t.H4R_LOCAL_SHA['nvcc_compat'],'LAT_DEV_NVCC_PIN')
+    deps=historical['input_sha256'];train=Path(historical['brax_source_verification']['path'])
+    h4m12_req(train.is_file() and sha256(train)==TRAIN_SHA,'LAT_DEV_BRAX_PIN')
+    br=train.resolve().parents[3]
+    for k,h in deps.items():
+        n=k.split('/',1)[1];module='brax.envs.wrappers.training' if n=='episode_wrapper' else n
+        f=br.joinpath(*module.split('.')[1:]).with_suffix('.py')
+        h4m12_req(f.is_file() and not f.is_symlink() and sha256(f)==h,'LAT_DEV_DEP_'+n)
+    old_sources={n:hashlib.sha256(git('show',ca['source_head']+':'+n)).hexdigest()
+        for n in (*t.PTR_SOURCE_NAMES,t.PTR_CLEAR_LAUNCHER)}
+    old_pins=dict(common)
+    for rel,k in ((t.PTR_CLEAR_OUT/'report.json','training_report_sha256'),
+            (t.PTR_CLEAR_OUT/'supervisor.terminal.json','training_terminal_sha256'),
+            (t.PTR_CLEAR_OUT/t.PTR_CLEAR_POLICY,'policy_sha256'),
+            (str(t.PTR_CLEAR_OUT)+'_outer.log','training_outer_log_sha256'),
+            (str(t.PTR_CLEAR_OUT)+'_outer.receipt.json','training_outer_receipt_sha256')):
+        ptr_red_dev_pin(root,rel,ca[k]);old_pins[str(rel)]=ca[k]
+    h4m12_req(h4m3_digest(old_sources)==ca['source_sha256'] and
+        h4m3_digest(dict(sources=old_sources,pins=old_pins,dependencies=deps,external=ext,promotion_authorized=False))
+        ==PTR_CLEAR_STAND_LAT_DEV_HISTORICAL_PROVENANCE,'LAT_DEV_HISTORICAL_PROVENANCE')
+    return dict(sources=ptr_clear_stand_lat_dev_source_identity(root),pins=pins,dependencies=deps,external=ext,promotion_authorized=False)
+
+def ptr_clear_stand_lat_dev_policy_paths(root):
+    import m463_push_ppo_train as t
+    a=ptr_clear_stand_lat_dev_authorize(root)
+    return {'PTR_CLEAR_STAND_LAT':ptr_red_dev_pin(root,t.PTR_CLEAR_STAND_LAT_OUT/t.PTR_CLEAR_STAND_LAT_POLICY,a['policy_sha256'])}
+
+def ptr_clear_stand_lat_dev_enter(args):
+    root=H4_EVAL_ROOT;a=ptr_clear_stand_lat_dev_authorize(root);out=root/PTR_CLEAR_STAND_LAT_DEV_OUT;s=args.h3_session
+    h4m12_req(args.output==out/'report.json' and s['authorization']==a and s['status']=='RUNNING' and not s['groups']
+        and json.loads(args.output.read_bytes())==s and json.loads((out/'dispatch.started.json').read_bytes())==dict(authorization=a,pid=os.getpid()),'LAT_DEV_WORKER_ENTRY')
+    h4m3_no_runtime_imports()
+
+def ptr_clear_stand_lat_dev_write(path,session,*,initial=False):
+    return h4m6_write_bounded(path,session,exclusive=initial,cap=PTR_RED_DEV_C_REPORT_CAP)
+
+def ptr_clear_stand_lat_dev_ledger(session,*,partial):
+    order=[(p,s,m) for s in H3_EVAL_SEEDS for m in H3_EVAL_PROFILES for p in PTR_CLEAR_STAND_LAT_DEV_SPEC['policies']]
+    groups=session['groups'];keys=[(g['policy'],g['seed'],g['profile']) for g in groups]
+    complete=sum(g['complete'] is True for g in groups)
+    h4m12_req(keys==order[:len(keys)] and len(groups)<=12 and
+        all(type(g['complete']) is bool for g in groups) and
+        all(g['complete'] is True for g in groups[:complete]) and
+        len(groups)-complete<=(1 if partial else 0),'LAT_DEV_GROUP_ORDER')
+    rows=0
+    for g in groups:
+        n=len(g['nominal_frames'])+sum(len(v['single_suffix'])+len(v['double_suffix'])
+            for v in g['directions'].values())
+        h4m12_req(0<=n<=3734 and (not g['complete'] or n==g['physical_transitions']),'LAT_DEV_ROWS')
+        rows+=n
+    ra,rr,pa,pr=(session[k] for k in ('reset_lanes_attempted','reset_lanes_recorded',
+        'physical_transitions_attempted','physical_transitions_recorded'))
+    h4m12_req(all(type(v) is int for v in (ra,rr,pa,pr)) and rows==pr<=pa<=44808
+        and 0<=complete<=rr<=ra<=len(groups)<=12 and session['logical_trajectories_completed']==5*complete
+        and 0<=ra-rr+pa-pr<=(1 if partial else 0),'LAT_DEV_LEDGER')
+    if not partial:h4m12_req(complete==ra==rr==12 and pa==pr,'LAT_DEV_COMPLETE')
+    return dict(physical=pr,logical=5*complete,resets=rr,groups=complete,
+        outstanding_step=pa-pr,outstanding_reset=ra-rr)
+
+def ptr_clear_stand_lat_dev_session(a,inputs):
+    return dict(status='RUNNING',authorization=a,spec=json.loads(json.dumps(PTR_CLEAR_STAND_LAT_DEV_SPEC)),
+        source_commit=PIN,brax_train_sha256=TRAIN_SHA,
+        evaluator_sha256=inputs['sources']['m463_gate3_cp_eval.py'],
+        input_sha256=inputs['dependencies'],provenance_sha256=ptr_clear_stand_lat_dev_provenance(inputs),
+        seeds=list(H3_EVAL_SEEDS),profiles=list(H3_EVAL_PROFILES),directions=['left','right'],
+        push_step=300,push_magnitude_mps=.50,second_push_step=335,second_push_magnitude_mps=.35,
+        max_steps=1000,dt_s=.02,training_performed=False,deterministic_actor=True,
+        domain_randomization_enabled=False,random_source_push_enabled=False,original_reward_PD_termination=True,
+        expected_logical_trajectories=60,max_physical_transitions=44808,optimizer_updates=0,
+        physical_transitions_attempted=0,physical_transitions_recorded=0,logical_trajectories_completed=0,
+        reset_lanes_attempted=0,reset_lanes_recorded=0,frame_columns=None,groups=[],
+        promotion_authorized=False,further_training_authorized=False,holdout_authorized=False)
+
+def ptr_clear_stand_lat_dev_worker(root,a):
+    from m462_ppo_warmstart_run import GPUMonitor,sample_gpu
+    out=root/PTR_CLEAR_STAND_LAT_DEV_OUT;path=out/'report.json'
+    inputs=ptr_clear_stand_lat_dev_inputs(root)
+    h4m12_req(ptr_clear_stand_lat_dev_provenance(inputs)==a['provenance_sha256'],'LAT_DEV_PROVENANCE')
+    att=json.loads((out/'attempt.json').read_bytes())
+    h4m12_req(att==dict(authorization=a,parent_pid=os.getppid()),'LAT_DEV_WORKER_PARENT')
+    h4m6_write_bounded(out/'dispatch.started.json',dict(authorization=a,pid=os.getpid()),exclusive=True)
+    s=ptr_clear_stand_lat_dev_session(a,inputs);g=sample_gpu()
+    h4m12_req(g['total_mib']==12288 and 0<=g['used_mib']<.95*12288,'LAT_DEV_GPU_INITIAL')
+    s['gpu_initial']=g;ptr_clear_stand_lat_dev_write(path,s,initial=True)
+    args=argparse.Namespace(ptr_clear_stand_lat_dev=True,h2a=False,h2b=False,output=path,
+        seeds=list(H3_EVAL_SEEDS),profiles=list(H3_EVAL_PROFILES),directions=['left','right'],
+        push_step=300,push_magnitude=.50,second_push_step=335,second_push_magnitude=.35,
+        max_steps=1000,max_cases=60,h3_session=s,h4m12_external=inputs['external'],
+        h4m12_archive=json.loads((root/H4_EVAL_OUTPUT).read_bytes()))
+    monitor=GPUMonitor();args.h3_monitor=monitor
+    try:
+        with monitor:run(args)
+        s['gpu']=h3_gpu_check(monitor);s['ledger']=ptr_clear_stand_lat_dev_ledger(s,partial=False)
+        s['status']='RAW_COMPLETE';ptr_clear_stand_lat_dev_write(path,s)
+    except BaseException as exc:
+        s['status']='STOP';s['error']=repr(exc)[:2048]
+        s['gpu']=monitor.snapshot()
+        ptr_clear_stand_lat_dev_write(path,s)
+        raise
+
+def ptr_clear_stand_lat_dev_read(root,a,*,partial):
+    h4m3_no_runtime_imports()
+    out=root/PTR_CLEAR_STAND_LAT_DEV_OUT;path=out/'report.json'
+    h4m12_req(out.is_dir() and not out.is_symlink() and out.resolve()==out,'LAT_DEV_READ_PATH')
+    h4m12_req((out/'attempt.json').is_file() and not (out/'attempt.json').is_symlink(),
+        'LAT_DEV_ATTEMPT_PATH')
+    att=json.loads((out/'attempt.json').read_bytes())
+    h4m12_req(set(att)=={'authorization','parent_pid'} and att['authorization']==a and
+        type(att['parent_pid']) is int and att['parent_pid']>0,'LAT_DEV_ATTEMPT')
+    if not path.exists():
+        h4m12_req(partial and not path.is_symlink(),'LAT_DEV_REPORT_MISSING')
+        return dict(status='STOP_BEFORE_REPORT',promotion_authorized=False)
+    h4m12_req(path.is_file() and not path.is_symlink() and 0<path.stat().st_size<=PTR_RED_DEV_C_REPORT_CAP,
+        'LAT_DEV_REPORT_PATH')
+    s=json.loads(path.read_bytes());inputs=ptr_clear_stand_lat_dev_inputs(root)
+    ptr_red_dev_d_report_shape(s,partial=partial)
+    initial=ptr_clear_stand_lat_dev_session(a,inputs)
+    fixed=set(initial)-{'status','frame_columns','groups','physical_transitions_attempted',
+        'physical_transitions_recorded','logical_trajectories_completed','reset_lanes_attempted','reset_lanes_recorded'}
+    h4m12_req(all(s[k]==initial[k] for k in fixed) and s['provenance_sha256']==a['provenance_sha256'],
+        'LAT_DEV_REPORT_BIND')
+    h4m12_req((out/'dispatch.started.json').is_file() and not (out/'dispatch.started.json').is_symlink(),
+        'LAT_DEV_DISPATCH_PATH')
+    dispatch=json.loads((out/'dispatch.started.json').read_bytes())
+    ptr_red_dev_d_receipt_pair(att,dispatch,a)
+    ledger=ptr_clear_stand_lat_dev_ledger(s,partial=partial)
+    if s['groups']:
+        if ledger['physical']>0:h4m12_req(tuple(s['frame_columns'])==H4M3_COLUMNS,'LAT_DEV_COLUMNS')
+        for g in s['groups']:
+            if g['complete']:h4m12_validate_group(g,s['frame_columns'])
+            else:
+                import numpy as np
+                for rows in [g['nominal_frames']]+[v[k] for v in g['directions'].values()
+                        for k in ('single_suffix','double_suffix')]:
+                    if rows:
+                        ar=np.asarray(rows);h4m12_req(ar.shape==(len(rows),len(H4M3_COLUMNS))
+                            and ar.dtype.kind in 'fiu' and np.isfinite(ar).all(),'LAT_DEV_PARTIAL_ROWS')
+    if partial:
+        h4m12_req(s['status'] in ('RUNNING','STOP','RAW_COMPLETE'),'LAT_DEV_PARTIAL_STATUS')
+        return dict(status='STOP_PARTIAL',ledger=ledger,report_sha256=sha256(path),
+            raw_complete_unaccepted=s['status']=='RAW_COMPLETE',promotion_authorized=False)
+    h4m12_req(s['status']=='RAW_COMPLETE' and ledger==s['ledger'] and s['jax_version']=='0.4.35',
+        'LAT_DEV_RAW_COMPLETE')
+    gpu=s['gpu'];h4m12_req(gpu['total_mib']==12288 and 0<gpu['peak_used_mib']<.95*12288
+        and gpu['samples']>0 and not gpu['sampler_errors'],'LAT_DEV_FINAL_GPU')
+    official=json.loads((root/H4_EVAL_OUTPUT).read_bytes())
+    h4m12_req(s['brax_source_verification']==official['brax_source_verification']
+        and s['mjx_sources']==inputs['external']['mjx'],'LAT_DEV_RUNTIME_SOURCES')
+    r12=json.loads((root/H4R12_DEV_OUTPUT).read_bytes());m12=json.loads((root/H4M12_EVAL_OUTPUT).read_bytes())
+    clear=json.loads((root/PTR_CLEAR_DEV_OUT/'report.json').read_bytes())
+    decision=ptr_clear_stand_lat_dev_decision(official,r12,m12,clear,s)
+    h4m3_no_runtime_imports()
+    return dict(status='READER_COMPLETE',report_sha256=sha256(path),ledger=ledger,decision=decision,
+        promotion_authorized=False,holdout_authorized=False,further_training_authorized=False)
+
+def ptr_clear_stand_lat_dev_child(root,role,log):
+    """Bound only our own subprocess; preserve partial stdout/stderr on STOP."""
+    import selectors,time,signal
+    cmd=[sys.executable,'-B','-u','-c',
+        'import sys;import m463_gate3_cp_eval as e;e.ptr_clear_stand_lat_dev_main(sys.argv[1:])',role]
+    with log.open('xb') as f:
+        p=subprocess.Popen(cmd,cwd=root,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,start_new_session=True)
+        end=time.monotonic()+ (3600 if role=='worker' else 900);n=0
+        try:
+            with selectors.DefaultSelector() as sel:
+                sel.register(p.stdout,selectors.EVENT_READ)
+                while True:
+                    h4m12_req(time.monotonic()<end,'LAT_DEV_WATCHDOG')
+                    if not sel.select(timeout=1):continue
+                    b=os.read(p.stdout.fileno(),65536)
+                    if not b:break
+                    if n+len(b)>PTR_RED_DEV_C_LOG_CAP:
+                        f.write(b[:PTR_RED_DEV_C_LOG_CAP-n]);f.flush()
+                        raise RuntimeError('LAT_DEV_LOG_CAP')
+                    f.write(b);f.flush();n+=len(b)
+                    sys.stdout.buffer.write(b);sys.stdout.buffer.flush()
+            return p.wait(timeout=max(1,end-time.monotonic()))
+        finally:
+            if p.poll() is None:
+                os.killpg(p.pid,signal.SIGKILL);p.wait(timeout=10)
+            p.stdout.close();os.fsync(f.fileno())
+
+def ptr_clear_stand_lat_dev_main(argv):
+    import shutil
+    root=H4_EVAL_ROOT;a=ptr_clear_stand_lat_dev_authorize(root)
+    h4m12_req(argv in (['supervisor'],['worker'],['reader'],['partial']),'LAT_DEV_ROLE')
+    role=argv[0];out=root/PTR_CLEAR_STAND_LAT_DEV_OUT
+    if role=='worker':return ptr_clear_stand_lat_dev_worker(root,a)
+    if role in ('reader','partial'):
+        result=ptr_clear_stand_lat_dev_read(root,a,partial=role=='partial')
+        h4m6_write_bounded(out/('decision.json' if role=='reader' else 'partial.json'),result,
+            exclusive=True,cap=PTR_RED_DEV_C_REPORT_CAP)
+        print('LAT_DEV_'+role.upper()+'_COMPLETE',flush=True)
+        return
+    h4m3_no_runtime_imports()
+    h4m12_req(os.environ.get('JAX_PLATFORMS')=='cuda' and
+        os.environ.get('JAX_DEFAULT_MATMUL_PRECISION')=='highest' and
+        os.environ.get('XLA_PYTHON_CLIENT_PREALLOCATE')=='false' and
+        out.parent.is_dir() and not out.parent.is_symlink() and
+        shutil.disk_usage(out.parent).free>=2*1024**3+512*1024**2,'LAT_DEV_PREFLIGHT')
+    outer=Path(str(out)+'_outer.log');receipt=Path(str(out)+'_outer.receipt.json')
+    h4m12_req(outer.is_file() and not outer.is_symlink() and receipt.is_file() and not receipt.is_symlink() and receipt.stat().st_size==0,'LAT_DEV_OUTER_RESERVATION')
+    out.mkdir(exist_ok=False)
+    h4m6_write_bounded(out/'attempt.json',dict(authorization=a,parent_pid=os.getpid()),exclusive=True)
+    import signal
+    def interrupted(signum,frame):
+        raise RuntimeError('LAT_DEV_SUPERVISOR_SIGNAL_'+str(signum))
+    signal.signal(signal.SIGTERM,interrupted);signal.signal(signal.SIGINT,interrupted)
+    rc=rr=None
+    try:
+        rc=ptr_clear_stand_lat_dev_child(root,'worker',out/'worker.log')
+        h4m12_req(rc==0,'LAT_DEV_PRODUCER')
+        rr=ptr_clear_stand_lat_dev_child(root,'reader',out/'reader.log')
+        h4m12_req(rr==0 and (out/'decision.json').is_file() and not (out/'decision.json').is_symlink()
+            and (out/'reader.log').read_bytes().splitlines().count(b'LAT_DEV_READER_COMPLETE')==1,
+            'LAT_DEV_READER')
+        accepted=json.loads((out/'decision.json').read_bytes())
+        h4m12_req(set(accepted)=={'status','report_sha256','ledger','decision','promotion_authorized','holdout_authorized','further_training_authorized'} and accepted['status']=='READER_COMPLETE'
+            and accepted['report_sha256']==sha256(out/'report.json') and accepted['decision']['decision'] in ('EXPLORATORY_DEV_PASS','NO_GO')
+            and all(accepted[k] is False and accepted['decision'][k] is False for k in ('promotion_authorized','holdout_authorized','further_training_authorized')),'LAT_DEV_DECISION_LINK')
+        expected={'attempt.json','dispatch.started.json','report.json','worker.log','reader.log','decision.json'}
+        h4m12_req({p.name for p in out.iterdir()}==expected and
+            all(p.is_file() and not p.is_symlink() for p in out.iterdir()) and
+            sum(p.stat().st_size for p in out.iterdir())<=512*1024**2,'LAT_DEV_FINAL_INVENTORY')
+        result=dict(status='COMPLETE',authorization=a,producer_rc=rc,reader_rc=rr,
+            files={p.name:sha256(p) for p in sorted(out.iterdir())},promotion_authorized=False)
+        h4m6_write_bounded(out/'supervisor.terminal.json',result,exclusive=True)
+    except BaseException as exc:
+        partial_rc=None
+        try:partial_rc=ptr_clear_stand_lat_dev_child(root,'partial',out/'partial.log')
+        except BaseException:pass
+        h4m6_write_bounded(out/'supervisor.failed.json',dict(status='STOP',authorization=a,
+            producer_rc=rc,reader_rc=rr,partial_rc=partial_rc,error=repr(exc)[:2048],
+            promotion_authorized=False),exclusive=True)
+        raise
+
+# H4M32_PTR_CLEAR_STAND_LAT_DEV_RUNTIME_HELD_END
