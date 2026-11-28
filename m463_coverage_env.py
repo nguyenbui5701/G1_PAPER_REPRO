@@ -2293,7 +2293,9 @@ def ptr_drt_y_reward(xp,vy,cmd_y,base,native,scored):
 class PTRClearDRTYHeldCoverageJoystick(PTRClearHeldCoverageJoystick):
     """Held M33 only. No construction until distinct trainer admission exists."""
     def __init__(self,*,config):
-        raise RuntimeError('PTR_CLEAR_DRT_Y_ENV_EXECUTION_HOLD')
+        from m463_push_ppo_train import ptr_clear_drt_y_constructor_admission
+        ptr_clear_drt_y_constructor_admission(config)
+        PTRRedHeldCoverageJoystick.__init__(self,arm='ctrl',config=config)
 
     def reset(self,rng):
         state=super().reset(rng)
