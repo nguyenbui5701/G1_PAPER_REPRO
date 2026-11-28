@@ -2148,8 +2148,8 @@ def ptr_clear_reward(xp, left, right, base, native, scored):
 class PTRClearHeldCoverageJoystick(PTRRedHeldCoverageJoystick):
     """Reuse RED/PTR-V1 CTRL latch only; add clearance reward before AutoReset."""
     def __init__(self, *, config):
-        raise RuntimeError('PTR_CLEAR_ENVIRONMENT_HELD')
-        # Unreachable until a distinct authorized trainer claims this exact mode.
+        from m463_push_ppo_train import ptr_clear_constructor_admission
+        ptr_clear_constructor_admission(config)
         super().__init__(arm='ctrl', config=config)
 
     def reset(self, rng):

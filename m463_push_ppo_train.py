@@ -19213,6 +19213,9 @@ PTR_R12_RED_OUTPUTS={'ctrl':'m463_runs/m470_h4_m29_ptr_red_ctrl_v1',
 
 def ptr_r12_red_environment_claim(environment,config):
     """No new context, reservation, worker, or authorization in R18A."""
+    from m463_coverage_env import PTRClearHeldCoverageJoystick
+    if type(environment) is PTRClearHeldCoverageJoystick:
+        return ptr_clear_claim_environment(environment,config)
     if getattr(environment,'_PTRHeldCoverageJoystick__ptr_arm',None)=='cand':
         return ptr_r24_cand_claim_reserved_environment(environment,config)
     return ptr_r12_red_claim_reserved_environment(environment,config)
@@ -22490,3 +22493,601 @@ def ptr_clear_read_complete(out,r,auth):
     h4x_file_pin(out/'m463_brax_ppo_instrumented.py',auth['generated_sha256'])
     return exposure
 # H4M30_PTR_CLEAR_CALLBACK_HELD_END
+
+# H4M30_PTR_CLEAR_RUNTIME_HELD_BEGIN
+PTR_CLEAR_ID='H4-M30-R12-PTR-CLEAR-V1'
+PTR_CLEAR_OUT=Path('m463_runs/m470_h4_m30_ptr_clear_v1')
+PTR_CLEAR_ROLE='PTR_CLEAR_V1_CHILD_ROLE'
+PTR_CLEAR_BOOT='PTR_CLEAR_V1_BOOTSTRAP_SHA256'
+PTR_CLEAR_MARKER='H4PTR_CLEAR_V1_GO'
+PTR_CLEAR_LAUNCHER='m463_ptr_clear_launcher.sh'
+_PTR_CLEAR_CONTEXT=None
+
+def ptr_clear_spec():
+    return dict(id=PTR_CLEAR_ID,arm='cand',output=str(PTR_CLEAR_OUT),rollouts=list(PTR_CLEAR_ROLLOUTS),
+                budget=dict(PTR_CLEAR_CAP),parent_sha256=PTR_CLEAR_PARENT_SHA,promotion_authorized=False)
+
+def ptr_clear_source_identity(root):
+    import subprocess
+    root=Path(root).resolve()
+    names=(*PTR_SOURCE_NAMES,PTR_CLEAR_LAUNCHER)
+    result={}
+    for name in names:
+        p=root/name
+        h4m12_require(p.is_file() and not p.is_symlink(),'CLEAR_SOURCE_PATH')
+        raw=p.read_bytes()
+        tracked=subprocess.check_output(['git','show','HEAD:'+name],cwd=root,timeout=30)
+        h4m12_require(raw==tracked,'CLEAR_SOURCE_TRACKED_'+name)
+        result[name]=hashlib.sha256(raw).hexdigest()
+    return result
+
+def ptr_clear_authorization(root):
+    # Separate reviewed conditional release and root-only Owner GO required.
+    raise RuntimeError('PTR_CLEAR_RUNTIME_HELD')
+
+def ptr_clear_validate_inputs(root,auth):
+    h4m12_require(auth['arm']=='cand' and auth['parent_sha256']==PTR_CLEAR_PARENT_SHA,'CLEAR_AUTH_PARENT')
+    h4m12_require(ptr_parent_evidence(root)['parent_pins'][PTR_FULL]==PTR_CLEAR_PARENT_SHA,'CLEAR_PARENT')
+    h4m12_require(hashlib.sha256(ptr_r7b_canonical(ptr_clear_source_identity(root)).encode()).hexdigest()==auth['source_sha256'],'CLEAR_SOURCE')
+
+def ptr_clear_reservation(root,out,auth,*,require_worker):
+    root=Path(root).resolve();out=Path(out)
+    h4m12_require(out==root/PTR_CLEAR_OUT and out.is_dir() and not out.is_symlink() and not out.parent.is_symlink(),'CLEAR_RESERVATION_PATH')
+    att=dict(authorization=auth,authorization_head=ptr_head(root),parent_pid=os.getppid())
+    h4m12_require(ssrpc_read_json(out/'attempt.json',65536)==att and os.getpid()!=os.getppid(),'CLEAR_RESERVATION_PID')
+    h4m12_require(os.environ.get(PTR_CLEAR_ROLE)=='producer' and os.environ.get(PTR_CLEAR_BOOT)==ssrpc_bootstrap_identity(root),'CLEAR_RESERVATION_ROLE')
+    worker=out/'worker.started.json';dispatch=out/'dispatch.started.json'
+    h4m12_require(not dispatch.exists() and not dispatch.is_symlink(),'CLEAR_DISPATCH_USED')
+    if require_worker:
+        h4m12_require(ssrpc_read_json(worker,65536)==dict(authorization=auth,pid=os.getpid()),'CLEAR_WORKER_PID')
+    else:
+        h4m12_require(not worker.exists() and not worker.is_symlink(),'CLEAR_WORKER_USED')
+
+def ptr_clear_prepare_environment(root,out,auth,config):
+    global _PTR_CLEAR_CONTEXT
+    h4m12_require(_PTR_CLEAR_CONTEXT is None and _PTR_R24_CAND_CONTEXT is None and _PTR_R12_RED_CONTEXT is None and ptr_clear_authorization(root)==auth,'CLEAR_CONTEXT')
+    ptr_clear_reservation(root,out,auth,require_worker=True)
+    _PTR_CLEAR_CONTEXT=dict(root=root,out=out,auth=copy.deepcopy(auth),config=config,environment=None,callbacks=None)
+
+def ptr_clear_claim_environment(environment,config):
+    from m463_coverage_env import PTRClearHeldCoverageJoystick
+    c=_PTR_CLEAR_CONTEXT
+    h4m12_require(c is not None and c['environment'] is None and type(environment) is PTRClearHeldCoverageJoystick and c['config'] is config and ptr_clear_authorization(c['root'])==c['auth'],'CLEAR_ENV_CLAIM')
+    ptr_clear_reservation(c['root'],c['out'],c['auth'],require_worker=True)
+    c['environment']=environment
+
+def ptr_clear_make_environment(config):
+    from m463_coverage_env import PTRClearHeldCoverageJoystick
+    c=_PTR_CLEAR_CONTEXT
+    h4m12_require(c is not None and c['environment'] is None and c['config'] is config,'CLEAR_ENV_CONTEXT')
+    env=PTRClearHeldCoverageJoystick(config=config)
+    h4m12_require(c['environment'] is env and type(env) is PTRClearHeldCoverageJoystick,'CLEAR_ENV_ID')
+    return env
+
+def ptr_clear_bind_callbacks(environment,audit,abort,chunk):
+    c=_PTR_CLEAR_CONTEXT
+    h4m12_require(c is not None and c['environment'] is environment and c['callbacks'] is None and all(callable(x) for x in (audit,abort,chunk)),'CLEAR_CALLBACKS')
+    c['callbacks']=(audit,abort,chunk)
+
+def ptr_clear_guarded_generated_source(raw):
+    from m463_instrument_brax import make_ptr_clear_held_source,h4c_once
+    held,original=make_ptr_clear_held_source(raw)
+    hold="  raise RuntimeError('PTR_CLEAR_GENERATED_EXECUTION_HOLD')\n"
+    guard=("  from m463_push_ppo_train import ptr_clear_generated_guard\n"
+           "  ptr_clear_generated_guard(h4x_audit_fn, __file__, environment, m470_resume_state_path, r12_abort_fn, h4_chunk_fn)\n")
+    result=h4c_once(held,hold,guard)
+    h4m12_require(h4c_once(result,guard,hold)==held,'CLEAR_GENERATED_REVERSE')
+    compile(result,'<PTR CLEAR guarded generated>','exec')
+    return result,original
+
+def ptr_clear_generated_guard(audit,generated_file,environment,resume,abort_fn,chunk_fn):
+    from m463_coverage_env import PTRClearHeldCoverageJoystick
+    root=Path(__file__).resolve().parent;auth=ptr_clear_authorization(root);out=root/PTR_CLEAR_OUT
+    ptr_clear_reservation(root,out,auth,require_worker=True)
+    c=_PTR_CLEAR_CONTEXT
+    h4m12_require(c is not None and c['auth']==auth and c['environment'] is environment and type(environment) is PTRClearHeldCoverageJoystick and c['callbacks'] is not None and all(x is y for x,y in zip(c['callbacks'],(audit,abort_fn,chunk_fn))),'CLEAR_GENERATED_BIND')
+    h4m12_require(getattr(environment,'_PTRHeldCoverageJoystick__ptr_arm',None)=='ctrl' and getattr(environment,'_r12_red_timing',False) is True and getattr(environment,'_r12',False) is True and getattr(environment,'_h4_arm',None)=='control','CLEAR_ENV_FLAGS')
+    h4m12_require(getattr(audit,'ptr_auth',None)==auth and Path(generated_file).resolve()==out/'m463_brax_ppo_instrumented.py' and Path(resume).resolve()==root/PTR_PARENT/PTR_FULL,'CLEAR_GENERATED_PATH')
+    h4x_file_pin(Path(generated_file),auth['generated_sha256']);h4x_file_pin(Path(resume),PTR_CLEAR_PARENT_SHA)
+    r=ssrpc_read_json(out/'report.json',H4X_SPEC['other_cap'])
+    h4m12_require(r['status']=='RUNNING' and r['authorization']==auth and r['parent']==ptr_parent_evidence(root) and r['budget']==PTRClearBudget().snapshot() and not r['operational_rows'] and not r['artifacts'] and not r['clear_chunks'] and not r['clear_epochs'],'CLEAR_INITIAL_REPORT')
+    h4x_write_json(out/'dispatch.started.json',ptr_r4b_dispatch_receipt(ssrpc_read_json(out/'attempt.json',65536),ssrpc_read_json(out/'worker.started.json',65536)),exclusive=True)
+
+def ptr_clear_checkpoint_meta(auth,full_sha,policy_sha):
+    return dict(authorization=auth,parent_sha256=PTR_CLEAR_PARENT_SHA,policy_sha256=policy_sha,fullstate_sha256=full_sha,counters=ptr_clear_expected_counters(8),reset_edge=True,optimizer_state_included=True,training_rng_included=True,evaluator_rng_included=True,promotion_authorized=False,h4_resume_forbidden=True)
+
+def ptr_clear_bootstrap_pins(args):
+    from importlib.machinery import PathFinder
+    root=Path(__file__).resolve().parent
+    compat=root.parent/'G1_M4_0_G1_PPO_ONE_UPDATE_SMOKE_V1'
+    paths={}
+    local_pins=dict(H4R_LOCAL_SHA)
+    ptr_clear_source_identity(root)
+    local_pins['m463_coverage_env']=digest(root/'m463_coverage_env.py')
+    for name,expected in local_pins.items():
+        search=[str(compat),*sys.path] if name=='nvcc_compat' else sys.path
+        spec=PathFinder.find_spec(name,search)
+        h4r_require(spec is not None and spec.origin is not None,'MODULE_MISSING '+name)
+        actual=Path(spec.origin).resolve()
+        intended=(compat if name=='nvcc_compat' else root)/(name+'.py')
+        h4r_require(actual==intended.resolve() and digest(actual)==expected,'MODULE_PIN '+name)
+        paths[name]=str(actual)
+    for name,blob in (('train','b36b69a38d2ebb1a218342b3f34386d47624383e'),
+                      ('paper_config','6dc390de5eec3cd0b036b2d766c71e3164e1b17f')):
+        spec=PathFinder.find_spec(name,sys.path)
+        h4r_require(spec is not None and spec.origin is not None,'MODULE_MISSING '+name)
+        actual=Path(spec.origin).resolve()
+        raw=actual.read_bytes()
+        actual_blob=hashlib.sha1(('blob '+str(len(raw))+'\0').encode()+raw).hexdigest()
+        h4r_require(actual==root/(name+'.py') and actual_blob==blob,'MODULE_PIN '+name)
+        paths[name]=str(actual)
+    import subprocess
+    for name in ('m463_instrument_brax','m463_push_ppo_train'):
+        spec=PathFinder.find_spec(name,sys.path)
+        h4r_require(spec is not None and spec.origin is not None,'MODULE_MISSING '+name)
+        actual=Path(spec.origin).resolve()
+        h4r_require(actual==root/(name+'.py'),'MODULE_ORIGIN '+name)
+        tracked=subprocess.check_output(['git','show','HEAD:'+name+'.py'],cwd=root)
+        h4r_require(actual.read_bytes()==tracked,'TRACKED_SOURCE '+name)
+        if name=='m463_instrument_brax':
+            paths[name]=str(actual)
+    h4r_require(digest(root/'paper_config_preflight.json')==H4R_CONFIG_SHA,'PAPER_CONFIG_PIN')
+    for path,sha in ((args.checkpoint,SEED1_SHA),(args.restore_report,H3_CAUSAL_RESTORE_SHA),
+                     (args.h4_readiness_reward_report,H4R_REWARD_SHA)):
+        h4r_require(path.is_file() and not path.is_symlink() and digest(path)==sha,'INPUT_PIN '+str(path))
+    return paths
+
+def ptr_clear_bootstrap(args):
+    from types import SimpleNamespace
+    proxy=SimpleNamespace(checkpoint=args.checkpoint,restore_report=args.restore_report,
+                          h4_readiness_reward_report=args.reward_report)
+    pins=ptr_clear_bootstrap_pins(proxy)
+    # Exact launcher overlay resolution before JAX is imported.
+    from importlib import metadata
+    from importlib.machinery import PathFinder
+    root=Path(__file__).resolve().parent
+    base=root.parent
+    expected=[
+        base/'G1_M3_11E_PPO_CLOUDPICKLE_OVERLAY_V1/overlays/cloudpickle_20261107_111524_3962615',
+        base/'G1_M3_11D_PPO_GYM_ISOLATED_REPAIR_V1/overlays/wheels_20261107_111000_3952924',
+        base/'G1_M3_11C_PPO_MANIFEST_REPAIR_V1/overlays/wheels_20261107_110316_3940764',
+        base/'G1_M3_7_G1_MJX_GPU_ONE_STEP_V1/source/mujoco_playground_2025',root]
+    paths=[Path(p).resolve() for p in os.environ.get('PYTHONPATH','').split(os.pathsep)]
+    h4x_require(paths==[p.resolve() for p in expected],'LAUNCHER_PATH')
+    venv=base/'G1_M3_7_G1_MJX_GPU_ONE_STEP_V1/.venv_m37_jax0435_mjx327'
+    h4x_require(Path(sys.executable)==venv/'bin/python' and
+                Path(sys.prefix).resolve()==venv.resolve(),'LAUNCHER_PYTHON')
+    spec=PathFinder.find_spec('dm_env',sys.path)
+    origin=(expected[2]/'dm_env/__init__.py').resolve()
+    dist=metadata.distribution('dm-env')
+    h4x_require(spec is not None and spec.origin is not None and
+                Path(spec.origin).resolve()==origin and dist.version=='1.6' and
+                Path(dist.locate_file('dm_env/__init__.py')).resolve()==origin,'DM_ENV')
+    return pins
+
+def ptr_clear_worker(a,auth,root,out):
+    """Isolated R12-parent worker; requires a live reserved one-use attempt."""
+    h4m12_require(__name__=='m463_push_ppo_train' and os.environ.get(PTR_CLEAR_ROLE)=='producer' and
+        ssrpc_static_no_native(),'PTR_R4B_WORKER_ENTRY')
+    red=r11=ffe=False;r12=True
+    arm=auth['arm']
+    authorize=lambda root:ptr_clear_authorization(root)
+    parent_check=ptr_parent_evidence
+    h4m12_require(authorize(root)==auth and out==root/PTR_CLEAR_OUT,'PTR_WORKER_AUTH')
+    h4m12_require(arm=='cand','CLEAR_ARM')
+    ptr_clear_validate_inputs(root,auth)
+    import inspect
+    import importlib.util
+    from m463_instrument_brax import make_h4m12_integrated_source,h4c_git_blob
+    h4m12_require(ssrpc_static_no_native(),'PTR_R4_WORKER_NATIVE_IMPORT')
+    ptr_clear_reservation(root,out,auth,require_worker=False)
+    h4x_write_json(out/'worker.started.json',{'authorization':auth,'pid':os.getpid()},exclusive=True)
+    h4m12_require(sys.modules.get('m463_push_ppo_train') is sys.modules[__name__],'PTR_R12_RED_MODULE')
+    h4ffe_mode(red,r11,r12,ffe)
+    parent=parent_check(root)
+    for path,sha in ((a.checkpoint,SEED1_SHA),(a.restore_report,H3_CAUSAL_RESTORE_SHA),(a.reward_report,H4R_REWARD_SHA)):
+        h4x_file_pin(path,sha)
+    a.h4_exploratory_reward_report=a.reward_report
+    pins=ptr_clear_bootstrap(a)
+    old=json.loads((root/H4M12_PARENT/'report.json').read_bytes())
+    for name,sha in old['h4_common_contract']['source_digests'].items():
+        if name not in ('m463_coverage_env.py','m463_instrument_brax.py','m463_push_ppo_train.py'):
+            h4x_file_pin(root/name,sha)
+    from m462_ppo_warmstart_run import read_restore_gate,sample_gpu,GPUMonitor,check_source_and_config
+    gate,_=read_restore_gate(a.restore_report,a.checkpoint)
+    h4m12_require(gate['orbax_dir_sha256']==H4_ORBAX_SHA,'RESTORE_GATE')
+    api=check_source_and_config('A')
+    jax,np=api['jax'],api['numpy']
+    import optax
+    from flax import serialization
+    from brax.envs.wrappers import training as brax_wrapper
+    from m463_coverage_env import PTRHeldCoverageJoystick
+    h4m12_require(jax.__version__=='0.4.35' and jax.default_backend()=='gpu'
+        and jax.process_count()==jax.local_device_count()==1,'CUDA')
+    deps=h4c_dependency_pins(api)
+    h4m12_require(deps==old['h4x_brax_dependencies']==parent['dependencies'],'DEPENDENCIES')
+    wrapper=Path(inspect.getfile(brax_wrapper)).resolve()
+    h4m12_require(h4c_git_blob(wrapper.read_bytes())=='2c09c8268a29d14c832dd07050575e4541ee98af','WRAPPER')
+    for name,path in pins.items():
+        mod=sys.modules.get(name)
+        h4m12_require(mod is not None and Path(mod.__file__).resolve()==Path(path),'MODULE_'+name)
+    source_cfg=api['source_cfg']
+    train_cfg=copy.deepcopy(source_cfg)
+    h4m12_require(bool(source_cfg.push_config.enable),'SOURCE_PUSH')
+    train_cfg.push_config.enable=False
+    h4m12_require(train_cfg.to_dict()['reward_config']==old['train_reward_config']
+        ==json.loads(a.reward_report.read_bytes())['train_reward_config'],'REWARD')
+    ptr_clear_prepare_environment(root,out,auth,train_cfg)
+    env=ptr_clear_make_environment(train_cfg)
+    ev=api['locomotion'].load(api['env_name'],config=source_cfg)
+    h4m12_require(env.action_size==29 and float(env.dt)==.02,'ENV')
+    scaled=api['scaled']
+    scaled.num_timesteps=9961472
+    scaled.num_evals=3
+    cfg=scaled.to_dict()
+    expected=dict(parent['config'],num_timesteps=9961472,num_evals=3)
+    h4m12_require(json.loads(json.dumps(cfg))==expected and m470_fingerprint(cfg)==H3_FP and train_cfg.to_dict()['reward_config']==parent['reward'],'CONFIG')
+    net=cfg.pop('network_factory')
+    cfg.update(seed=1,randomization_fn=api['randomizer'],restore_checkpoint_path=None,
+        m470_resume_state_path=str(root/PTR_PARENT/PTR_FULL),m470_resume_expected_steps=15728640)
+    source,_=ptr_clear_guarded_generated_source(Path(inspect.getfile(api['ppo'].train)).read_bytes())
+    raw=source.encode('utf8')
+    h4m12_require(hashlib.sha256(raw).hexdigest()==auth['generated_sha256'],'GENERATED_SHA')
+    generated=out/'m463_brax_ppo_instrumented.py'
+    h4x_storage(out,len(raw))
+    with generated.open('xb') as stream: stream.write(raw)
+    modspec=importlib.util.spec_from_file_location('m463_ptr_clear_v1_generated',str(generated))
+    h4m12_require(modspec is not None and modspec.loader is not None,'MODULE_SPEC')
+    mod=importlib.util.module_from_spec(modspec)
+    modspec.loader.exec_module(mod)
+    budget=PTRClearBudget()
+    r=dict(status='RUNNING',authorization=auth,spec=ptr_clear_spec(),parent=parent,
+        operational_rows=[],budget=budget.snapshot(),report_history=[],artifacts={},
+        promotion_authorized=False,hardware_scaled_config=expected,
+        reward=old['train_reward_config'],dependencies=deps)
+    def persist():
+        r['budget']=budget.snapshot()
+        h4x_write_json(out/'report.json',r)
+    monitor=GPUMonitor()
+    chunk_fn=ptr_clear_chunk_callback(jax,np,optax,monitor,r,persist)
+    restored_ts=last_reset=last_carry=model_ref=axes_ref=None
+    local=eval_key=env_keys=epoch_keys=next_chunk_key=None
+    policy_template=None
+    def arr(x): return np.asarray(jax.device_get(x))
+    def keyhash(x): return hashlib.sha256(arr(x).tobytes()).hexdigest()
+    def same(x,y,label):
+        x,y=arr(x),arr(y)
+        h4m12_require(x.shape==y.shape and x.dtype==y.dtype and x.tobytes()==y.tobytes(),'KEY_'+label)
+    def keylist(x): return arr(x).tolist()
+    def safe():
+        h4m12_require(authorize(root)==auth,'AUTH_CHANGED')
+        h4x_storage(out)
+        g=sample_gpu(); snap=monitor.snapshot()
+        h4m12_require(g['total_mib']==12288 and 0<=g['used_mib']<.95*12288
+            and not snap['sampler_errors'] and
+            (snap['peak_used_mib'] is None or snap['peak_used_mib']<.95*12288),'GPU')
+    def counters(ts,n,replicated=True):
+        return ptr_clear_counters(ts,jax,np,optax,n,replicated=replicated)
+    def envcheck(state,reset=False):
+        ptr_clear_project_state(state,jax,np,reset=reset)
+    def finite_flag(value):
+        a=arr(value)
+        h4m12_require(a.shape==() and a.dtype.kind=='b' and bool(a),'FINITE_FLAG')
+    def record(event,row):
+        budget.advance(event)
+        r['operational_rows'].append(dict(event=event,**row))
+        persist()
+    def audit(event,**v):
+        nonlocal restored_ts,last_reset,last_carry,model_ref,axes_ref
+        nonlocal local,eval_key,env_keys,epoch_keys,next_chunk_key,policy_template
+        safe()
+        h4m12_require(len(budget.events)<len(ptr_clear_schedule()) and ptr_clear_schedule()[len(budget.events)]==event,'CLEAR_AUDIT_ORDER')
+        n=budget.events.count('chunk_ledger')
+        row={}
+        if event=='template_reset_before':
+            _,local=jax.random.split(jax.random.PRNGKey(1))
+            local=jax.random.fold_in(local,0)
+            local,k,eval_key=jax.random.split(local,3)
+            env_keys=jax.random.split(k,8192).reshape(1,8192,2)
+            model_ref,axes_ref=v['model'],v['axes']
+            ptr_reset_model_check(jax,np,model_ref,axes_ref)
+        if event in ('template_reset_before','restore_reset_before','reset_before'):
+            if event=='reset_before':
+                env_keys=jax.random.split(env_keys[0,0],8192).reshape(1,8192,2)
+            h4m12_require(v['model'] is model_ref and v['axes'] is axes_ref,'DR_CARRY')
+            same(v['local_key'],local,'RESET_LOCAL')
+            same(v['eval_key'],eval_key,'RESET_EVAL')
+            same(v['keys'],env_keys,'RESET_KEYS')
+            row=dict(dr_sha256=H4M12_DR,keys_sha256=keyhash(env_keys),
+                     local_key=keylist(local),eval_key=keylist(eval_key))
+        elif event.endswith('reset_after'):
+            finite_flag(v['finite'])
+            last_reset=v['env_state']; envcheck(last_reset,reset=True)
+            row=dict(finite=True,environment_schema=PTR_ENV_SCHEMA)
+            if event=='reset_after':
+                h4m12_require(n in (4,8) and len(r['clear_chunks'])==n and len(r['clear_epochs'])==n//4,'CLEAR_RESET_CHUNKS')
+                row['r12_host_reset_closed']=r['clear_epochs'][-1]['dcr_closed']
+                row['ptr_host_reset_closed']=r['clear_epochs'][-1]['clear_closed']
+            else:
+                row.update(r12_host_reset_closed=0,ptr_host_reset_closed=0)
+        elif event=='restore_payload':
+            payload=v['payload']
+            ptr_verify_typed_payload(jax,np,optax,serialization,v['template'],payload,root)
+            restored_ts=payload['training_state']
+            counters(restored_ts,0,False)
+            local,env_keys,eval_key=(payload[k] for k in ('local_key','key_envs','eval_key'))
+            policy_template=(restored_ts.normalizer_params,restored_ts.params)
+            row=dict(policy_exact=True,fullstate_exact=True,local_key=keylist(local),
+                     eval_key=keylist(eval_key),reset_sha256=keyhash(env_keys))
+        elif event=='initial':
+            finite_flag(v['finite'])
+            h4m12_require(v['env_state'] is last_reset and restored_ts is not None,'INITIAL_CARRY')
+            ts=v['training_state']
+            h4m12_tree_equal(jax,np,jax.tree_util.tree_map(lambda x:x[0],ts),restored_ts,'REPLICATED_RESTORE')
+            row=counters(ts,0)
+        elif event=='epoch':
+            h4m12_require(v['env_state'] is last_reset,'EPOCH_CARRY')
+            epoch,local=jax.random.split(local)
+            epoch_keys=jax.random.split(epoch,1)
+            same(v['keys'],epoch_keys,'EPOCH');same(v['local_key'],local,'EPOCH_LOCAL')
+            h4m12_require(n in (0,4),'CLEAR_EPOCH_INDEX')
+            row=dict(**counters(v['training_state'],n),key=keylist(epoch_keys))
+        elif event=='chunk_before':
+            carry=v['carry']; h4m12_require(v['index']==n%4+1,'CHUNK_INDEX')
+            if n%4==0: same(carry[2],epoch_keys,'FIRST_CHUNK')
+            else: h4m12_require(carry is last_carry,'CHUNK_CARRY')
+            envcheck(carry[1])
+            if ffe:
+                h4ffe_clock(carry[1],jax,np,n*160)
+            k=carry[2][0]
+            for _ in range(ptr_clear_chunk_size(n+1)): k=jax.random.split(k,3)[2]
+            next_chunk_key=k[None,:]
+            row=dict(**counters(carry[0],n),key=keylist(carry[2]),expected_key=keylist(next_chunk_key))
+        elif event=='chunk_after':
+            carry=v['carry']
+            h4m12_require(v['index']==n%4+1 and arr(v['metrics']['h4x_finite']).dtype==np.float32
+                and arr(v['metrics']['h4x_finite']).shape==()
+                and arr(v['metrics']['h4x_finite']).item()==1.,'CHUNK_FINITE')
+            same(carry[2],next_chunk_key,'NEXT_CHUNK')
+            envcheck(carry[1]);last_carry=carry
+            if ffe:
+                h4ffe_clock(carry[1],jax,np,(n+1)*160)
+            row=dict(**counters(carry[0],n+1),key=keylist(carry[2]),finite=True)
+        elif event=='chunk_ledger':
+            h4m12_require(v['index']==n%4+1 and len(r['clear_chunks'])==n+1 and r['clear_chunks'][-1]['passed'] is True,'CLEAR_CHUNK_LEDGER')
+            row=dict(chunk=n+1)
+        elif event=='eval_before':
+            same(v['key'],eval_key,'EVAL_BEFORE')
+            h4m12_require(n in (4,8) and v['step']==ptr_clear_expected_counters(n)['steps'],'EVAL_STEP')
+            row=dict(step=v['step'],key=keylist(eval_key),expected_key=keylist(jax.random.split(eval_key)[0]))
+        elif event=='eval_after':
+            eval_key=jax.random.split(eval_key)[0]
+            same(v['key'],eval_key,'EVAL_AFTER')
+            h4m12_require(n in (4,8) and v['step']==ptr_clear_expected_counters(n)['steps'] and all(np.isfinite(arr(x)).all() for x in v['metrics'].values()),
+                          'EVAL_METRICS')
+            row=dict(step=v['step'],key=keylist(eval_key),finite=True)
+        elif event=='finish':
+            h4m12_require(v['env_state'] is last_reset and n==8,'FINISH')
+            row=counters(v['training_state'],8)
+        else: raise RuntimeError('M470_H4M12_UNKNOWN_EVENT '+event)
+        record(event,row)
+    audit.ptr_auth=auth
+    pending_policy=None
+    def progress(step,metrics):
+        h4m12_require(len(r['report_history'])<2 and step==(20709376,25690112)[len(r['report_history'])],'PROGRESS_EDGE')
+        values={}
+        for k,v in metrics.items():
+            x=arr(v)
+            h4m12_require(x.shape==() and x.dtype.kind in 'biuf' and np.isfinite(x),'METRIC_SCHEMA')
+            values[k]=float(x)
+        r['report_history'].append(dict(additional_steps=step,metrics=values))
+        if step==25690112:
+            r['clear_exposure']=ptr_clear_read_ledgers(r['clear_chunks'],r['clear_epochs'])
+        persist()
+    def save_policy(step,make_policy,params):
+        nonlocal pending_policy
+        h4m12_require(step in (20709376,25690112) and pending_policy is None,'POLICY_EDGE')
+        pending_policy=jax.device_get(params)
+    def save_full(step,bundle):
+        nonlocal pending_policy
+        safe()
+        h4m12_require(step in (20709376,25690112) and pending_policy is not None and not r['artifacts']
+            and budget.events[-1]=='eval_after','CHECKPOINT_EDGE')
+        bundle=jax.device_get(bundle);ts=bundle['training_state']
+        counters(ts,4 if step==20709376 else 8,False)
+        same(bundle['local_key'],local,'SAVE_LOCAL');same(bundle['key_envs'],env_keys,'SAVE_RESET')
+        same(bundle['eval_key'],eval_key,'SAVE_EVAL')
+        h4m12_tree_equal(jax,np,pending_policy,(ts.normalizer_params,ts.params),'SAVE_POLICY')
+        if step==20709376:
+            record('checkpoint',dict(step=step,saved=False))
+            pending_policy=None
+            return
+        for name,tree,kind in ((PTR_CLEAR_POLICY,pending_policy,'policy'),(PTR_CLEAR_FULL,bundle,'fullstate')):
+            raw=serialization.to_bytes(tree)
+            h4m12_tree_equal(jax,np,tree,serialization.from_bytes(tree,raw),'ROUNDTRIP')
+            h4x_storage(out,len(raw),kind)
+            with (out/name).open('xb') as stream: stream.write(raw)
+            r['artifacts'][name]=digest(out/name)
+            persist()
+        name=Path(PTR_CLEAR_FULL).with_suffix('.json').name
+        h4x_write_json(out/name,ptr_clear_checkpoint_meta(auth,r['artifacts'][PTR_CLEAR_FULL],r['artifacts'][PTR_CLEAR_POLICY]),exclusive=True)
+        r['artifacts'][name]=digest(out/name)
+        record('checkpoint',dict(step=step,saved=True))
+    def ptr_abort(index,carry,metrics):
+        r['ptr_abort']=dict(index=index,metrics={k:float(arr(v)) if np.isfinite(arr(v)) else 'NONFINITE' for k,v in metrics.items() if k.startswith(('r12_','ptr_')) or k=='h4x_finite'},complete=False)
+        persist()
+    cfg['r12_abort_fn']=ptr_abort
+    ptr_clear_bind_callbacks(env,audit,ptr_abort,chunk_fn)
+    persist()
+    try:
+        with monitor:
+            safe()
+            _,params,_=mod.train(environment=env,eval_env=ev,
+                wrap_env_fn=api['wrapper'].wrap_for_brax_training,
+                network_factory=functools.partial(api['networks'].make_ppo_networks,**net),
+                progress_fn=progress,policy_params_fn=save_policy,m470_state_checkpoint_fn=save_full,
+                h4x_audit_fn=audit,h4_chunk_fn=chunk_fn,**cfg)
+            h4m12_tree_equal(jax,np,(params[0],{'policy':params[1],'value':params[2]}),
+                 (pending_policy[0],{'policy':pending_policy[1].policy,'value':pending_policy[1].value}),'RETURNED_POLICY')
+            safe()
+        r['gpu']=monitor.snapshot()
+        h4m12_require(parent_check(root)==parent
+            and ptr_clear_bootstrap(a)==pins and h4c_dependency_pins(api)==deps
+            and h4c_git_blob(wrapper.read_bytes())=='2c09c8268a29d14c832dd07050575e4541ee98af'
+            and authorize(root)==auth,'FINAL_IMMUTABILITY')
+        r.update(status='TECHNICAL_PASS',returned_policy_exact=True)
+        ptr_clear_read_complete(out,r,auth)
+        persist()
+    except BaseException as exc:
+        r.update(status='STOP',error=repr(exc)[:2048])
+        persist()
+        raise
+
+# H4M30_PTR_CLEAR_RUNTIME_HELD_END
+
+# H4M30_PTR_CLEAR_SUPERVISOR_HELD_BEGIN
+def ptr_clear_constructor_admission(config):
+    c=_PTR_CLEAR_CONTEXT
+    h4m12_require(c is not None and c['config'] is config and c['environment'] is None and ptr_clear_authorization(c['root'])==c['auth'],'CLEAR_CONSTRUCTOR')
+    ptr_clear_reservation(c['root'],c['out'],c['auth'],require_worker=True)
+
+def ptr_clear_read_final(root,expected_sha,auth,*,require_terminal=True):
+    root=Path(root).resolve();out=root/PTR_CLEAR_OUT
+    h4m12_require(ssrpc_static_no_native() and out.is_dir() and not out.is_symlink(),'CLEAR_READER_HOST')
+    h4x_file_pin(out/'report.json',expected_sha)
+    r=ssrpc_read_json(out/'report.json',H4X_SPEC['other_cap'])
+    h4m12_require(r['spec']==ptr_clear_spec() and r['parent']==ptr_parent_evidence(root),'CLEAR_READER_PARENT')
+    h4m12_require(r['hardware_scaled_config']==dict(r['parent']['config'],num_timesteps=9961472,num_evals=3) and r['reward']==r['parent']['reward'] and r['dependencies']==r['parent']['dependencies'],'CLEAR_READER_CONFIG')
+    ptr_clear_read_complete(out,r,auth)
+    att=ssrpc_read_json(out/'attempt.json',65536);w=ssrpc_read_json(out/'worker.started.json',65536)
+    h4m12_require(att['authorization']==auth and att['authorization_head']==ptr_head(root) and type(att['parent_pid']) is int and att['parent_pid']>0 and w['authorization']==auth and type(w['pid']) is int and w['pid']>0 and w['pid']!=att['parent_pid'],'CLEAR_READER_PIDS')
+    h4m12_require(ssrpc_read_json(out/'dispatch.started.json',65536)==ptr_r4b_dispatch_receipt(att,w),'CLEAR_READER_DISPATCH')
+    h4m12_require(ssrpc_read_json(out/'attempt_result.json',65536)==dict(status='COMPLETE',authorization=auth,report_sha256=expected_sha,producer_rc=0),'CLEAR_READER_RESULT')
+    names={'attempt.json','worker.started.json','dispatch.started.json','attempt_result.json','worker.log','report.json','m463_brax_ppo_instrumented.py',PTR_CLEAR_POLICY,PTR_CLEAR_FULL,PTR_CLEAR_MANIFEST}
+    if require_terminal:
+        term=ssrpc_read_json(out/'supervisor.terminal.json',65536)
+        h4m12_require(term==dict(status='COMPLETE',authorization=auth,report_sha256=expected_sha,producer_rc=0,reader_rc=0,worker_log_sha256=digest(out/'worker.log'),stored_log_bytes=(out/'worker.log').stat().st_size),'CLEAR_READER_TERMINAL')
+        names.add('supervisor.terminal.json')
+    h4m12_require({p.name for p in out.iterdir()}==names and all(p.is_file() and not p.is_symlink() for p in out.iterdir()),'CLEAR_READER_INVENTORY')
+    return r
+
+def ptr_clear_read_partial(out,auth):
+    out=Path(out);p=out/'report.json'
+    h4m12_require(out.is_dir() and not out.is_symlink(),'CLEAR_PARTIAL_PATH')
+    if not p.exists():
+        h4m12_require(not p.is_symlink(),'CLEAR_PARTIAL_LINK')
+        return dict(status='STOP_BEFORE_REPORT',promotion_authorized=False)
+    r=ssrpc_read_json(p,H4X_SPEC['other_cap'])
+    h4m12_require(r['authorization']==auth and r['promotion_authorized'] is False and r['status'] in ('RUNNING','STOP','TECHNICAL_PASS'),'CLEAR_PARTIAL_STATUS')
+    budget=PTRClearBudget()
+    for row in r['operational_rows']:budget.advance(row['event'])
+    h4m12_require(budget.snapshot()==r['budget'],'CLEAR_PARTIAL_BUDGET')
+    for name,sha in r['artifacts'].items():
+        h4m12_require(name in (PTR_CLEAR_POLICY,PTR_CLEAR_FULL,PTR_CLEAR_MANIFEST),'CLEAR_PARTIAL_FILE')
+        h4x_file_pin(out/name,sha)
+    return dict(status='STOP_PARTIAL',budget=budget.snapshot(),promotion_authorized=False)
+
+def ptr_clear_runtime_main(argv):
+    """Prospective exclusive RED CAND supervisor/producer/independent reader."""
+    import subprocess,selectors,signal
+    root=Path(__file__).resolve().parent
+    auth=ptr_clear_authorization(root)
+    p=argparse.ArgumentParser(description='R12 PTR CLEAR V1 bounded continuation')
+    for name in ('checkpoint','restore-report','reward-report'):p.add_argument('--'+name,type=Path,required=True)
+    a=p.parse_args(argv);out=root/PTR_CLEAR_OUT
+    h4m12_require(auth['arm']=='cand','CLEAR_ARM')
+    ptr_clear_validate_inputs(root,auth)
+    h4m12_require(ssrpc_static_no_native() and all(k not in os.environ for k in
+        (PTR_R12_FOCUSED_ROLE,PTR_R10B_HOST_ROLE,PTR_R10B_ROLE,PTR_R10B_BOOT,
+         PTR_R10B_TERMINAL_CANDIDATE,PTR_R8A2_ROLE,PTR_R8A2_BOOT,
+         'PTR_RUNTIME_BOOTSTRAP_SHA256',PTR_R12_CTRL_ROLE,PTR_R12_CTRL_BOOT,
+         PTR_R12_RED_ROLE,PTR_R12_RED_BOOT,PTR_R12_RED_FOCUSED_ROLE,PTR_R24_CAND_ROLE,PTR_R24_CAND_BOOT)),'PTR_R12_RED_ROLE_CONFLICT')
+    ptr_clear_bootstrap(a);boot=ssrpc_bootstrap_identity(root)
+    h4m12_require(boot==PTR_R8A_STATIC_BOOT,'PTR_CLEAR_BOOT')
+    role=os.environ.get(PTR_CLEAR_ROLE)
+    if role is not None:
+        h4m12_require(role in ('producer','reader') and os.environ.get(PTR_CLEAR_BOOT)==boot,
+            'PTR_R12_RED_CHILD_ROLE')
+        ptr_r4b_output_path(out)
+        att=ssrpc_read_json(out/'attempt.json',65536)
+        h4m12_require(att==dict(authorization=auth,authorization_head=ptr_head(root),parent_pid=os.getppid())
+            and os.getpid()!=att['parent_pid'],'PTR_R12_RED_CHILD_PARENT')
+        if role=='producer':
+            return ptr_clear_worker(a,auth,root,out)
+        worker=ssrpc_read_json(out/'worker.started.json',65536)
+        h4m12_require(worker['pid']!=os.getpid(),'PTR_R12_RED_READER_PID')
+        result=ssrpc_read_json(out/'attempt_result.json',65536)
+        ptr_clear_read_final(root,result['report_sha256'],auth,require_terminal=False)
+        h4m12_require(ptr_clear_authorization(root)==auth and ssrpc_static_no_native()
+            and ssrpc_bootstrap_identity(root)==boot,'PTR_R12_RED_READER_FINAL')
+        print('PTR_CLEAR_INDEPENDENT_READER_PASS',flush=True)
+        return
+    h4m12_require(PTR_CLEAR_BOOT not in os.environ,'PTR_R12_RED_SUPERVISOR_ROLE')
+    outer=Path(str(out)+'_outer.log');receipt=Path(str(out)+'_outer.receipt.json')
+    h4m12_require(outer.is_file() and not outer.is_symlink() and receipt.is_file() and not receipt.is_symlink() and receipt.stat().st_size==0,'PTR_R12_RED_OUTER_RESERVATION')
+    ptr_r4b_unused(out);h4x_storage(out,initial=True);out.mkdir(exist_ok=False)
+    child=None;which=None;rc=rr=None;total=0;producer_pid=None
+    deadline=time.monotonic()+2*H4M12_WATCHDOG_SECONDS
+    def drain(log,child_role):
+        nonlocal child,which,total,producer_pid
+        which=child_role
+        code='import sys;import m463_push_ppo_train as t;t.ptr_clear_runtime_main(sys.argv[1:])'
+        child=subprocess.Popen([sys.executable,'-B','-u','-c',code,*argv],cwd=root,
+            env=dict(os.environ,**{PTR_CLEAR_ROLE:which,PTR_CLEAR_BOOT:boot}),
+            stdout=subprocess.PIPE,stderr=subprocess.STDOUT,start_new_session=True)
+        if which=='producer':producer_pid=child.pid
+        with selectors.DefaultSelector() as sel:
+            sel.register(child.stdout,selectors.EVENT_READ)
+            while True:
+                h4m12_require(time.monotonic()<deadline,'PTR_R12_RED_WATCHDOG')
+                if not sel.select(timeout=1):continue
+                data=os.read(child.stdout.fileno(),65536)
+                if not data:break
+                h4m12_require(total+len(data)<=H4M12_SPEC['external_log_reserve'],'PTR_R12_RED_LOG_CAP')
+                log.write(data);log.flush();total+=len(data)
+                sys.stdout.buffer.write(data);sys.stdout.buffer.flush()
+        value=child.wait(timeout=max(.001,deadline-time.monotonic()))
+        child.stdout.close();child=None;log.flush();os.fsync(log.fileno())
+        return value
+    try:
+        h4x_write_json(out/'attempt.json',dict(authorization=auth,authorization_head=ptr_head(root),
+            parent_pid=os.getpid()),exclusive=True)
+        with (out/'worker.log').open('xb') as log:
+            rc=drain(log,'producer');h4m12_require(rc==0,'PTR_R12_RED_PRODUCER_RC')
+            w=ssrpc_read_json(out/'worker.started.json',65536)
+            ptr_r7b_exact(w,dict(authorization=auth,pid=producer_pid),'PTR_R12_RED_ACTUAL_WORKER_PID')
+            r=ssrpc_read_json(out/'report.json',H4X_SPEC['other_cap'])
+            ptr_clear_read_complete(out,r,auth)
+            report_sha=digest(out/'report.json')
+            h4x_write_json(out/'attempt_result.json',dict(status='COMPLETE',authorization=auth,
+                report_sha256=report_sha,producer_rc=0),exclusive=True)
+            ptr_clear_read_final(root,report_sha,auth,require_terminal=False)
+            rr=drain(log,'reader');h4m12_require(rr==0,'PTR_R12_RED_READER_RC')
+        h4m12_require((out/'worker.log').read_bytes().splitlines().count(
+            b'PTR_CLEAR_INDEPENDENT_READER_PASS')==1,'PTR_R12_RED_READER_LOG')
+        h4m12_require(ptr_clear_authorization(root)==auth and
+            ssrpc_bootstrap_identity(root)==boot and ssrpc_static_no_native(),'PTR_R12_RED_SUPERVISOR_FINAL')
+        h4x_storage(out)
+        h4x_write_json(out/'supervisor.terminal.json',dict(status='COMPLETE',authorization=auth,
+            report_sha256=report_sha,producer_rc=0,reader_rc=0,
+            worker_log_sha256=digest(out/'worker.log'),stored_log_bytes=total),exclusive=True)
+        ptr_clear_read_final(root,report_sha,auth)
+        print('PTR_CLEAR_SUPERVISOR_COMPLETE',flush=True)
+    except BaseException as exc:
+        if child is not None:
+            if child.poll() is None:
+                try:os.killpg(child.pid,signal.SIGKILL)
+                except ProcessLookupError:pass
+            value=child.wait()
+            if which=='producer':rc=value
+            else:rr=value
+            if child.stdout is not None:child.stdout.close()
+        failure=dict(status='STOP',authorization=auth,producer_rc=rc,reader_rc=rr,error=repr(exc)[:2048],promotion_authorized=False)
+        h4x_write_json(out/'supervisor.failed.json',failure,exclusive=True)
+        if ptr_r7b_optional_hash(out,'attempt_result.json') is None:
+            h4x_write_json(out/'attempt_result.json',failure,exclusive=True)
+        try:ptr_clear_read_partial(out,auth)
+        except Exception as reader_error:print('PTR_R12_RED_PARTIAL_READER_STOP',repr(reader_error)[:1024],flush=True)
+        raise
+
+# H4M30_PTR_CLEAR_SUPERVISOR_HELD_END
