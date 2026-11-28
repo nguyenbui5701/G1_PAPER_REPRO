@@ -2257,3 +2257,60 @@ class PTRClearStandLatHeldCoverageJoystick(PTRClearHeldCoverageJoystick):
         info['ptr_bad']=((info['ptr_bad']!=0)|(~valid)).astype(jp.int32)
         return after.replace(info=info,reward=reward)
 # H4M32_PTR_CLEAR_STAND_LAT_HELD_ENV_END
+
+# H4M33_PTR_CLEAR_DRT_Y_HELD_ENV_BEGIN
+# M33 is a source-only extension of M30; LAT is not inherited.
+PTR_DRT_Y_FLOATS = ('vy','cmd_y','error','risk','desired','base',
+                    'delivered','delta','total_delta')
+PTR_DRT_Y_FIELDS = tuple('ptr_drt_y_'+k for k in PTR_DRT_Y_FLOATS)
+
+
+def ptr_drt_y_init(xp):
+    return {k:xp.asarray(0.,xp.float32) for k in PTR_DRT_Y_FIELDS}
+
+
+def ptr_drt_y_reward(xp,vy,cmd_y,base,native,scored):
+    """Native local pelvis Y tracking residual; no new state/physics/RNG."""
+    f=xp.float32
+    for v in (vy,cmd_y,base,native):
+        if v.shape!=() or v.dtype!=f:
+            raise RuntimeError('PTR_DRT_Y_SCALAR_SCHEMA')
+    zero,one=xp.asarray(0.,f),xp.asarray(1.,f)
+    error=xp.abs(vy-cmd_y).astype(f)
+    risk=xp.clip((error-xp.asarray(.15,f))/xp.asarray(.60,f),zero,one).astype(f)
+    desired=xp.where(scored & (risk>zero),
+        -xp.asarray(.02,f)*xp.asarray(.02,f)*risk,zero).astype(f)
+    delivered=xp.where(desired<zero,base+desired,base).astype(f)
+    delta,total=(delivered-base).astype(f),(delivered-native).astype(f)
+    valid=(xp.isfinite(vy)&xp.isfinite(cmd_y)&xp.isfinite(error)&
+        xp.isfinite(risk)&xp.isfinite(desired)&xp.isfinite(base)&
+        xp.isfinite(native)&xp.isfinite(delivered)&xp.isfinite(delta)&
+        xp.isfinite(total)&(delta<=zero)&(total<=zero))
+    values=(vy,cmd_y,error,risk,desired,base,delivered,delta,total)
+    return {k:xp.asarray(v,f) for k,v in zip(PTR_DRT_Y_FIELDS,values)},delivered,valid
+
+
+class PTRClearDRTYHeldCoverageJoystick(PTRClearHeldCoverageJoystick):
+    """Held M33 only. No construction until distinct trainer admission exists."""
+    def __init__(self,*,config):
+        raise RuntimeError('PTR_CLEAR_DRT_Y_ENV_EXECUTION_HOLD')
+
+    def reset(self,rng):
+        state=super().reset(rng)
+        info=dict(state.info)
+        info.update(ptr_drt_y_init(jp))
+        return state.replace(info=info)
+
+    def step(self,state,action):
+        after=super().step(state,action)
+        info=dict(after.info)
+        vel=self.get_local_linvel(after.data,'pelvis')
+        command=info['command']
+        if vel.shape!=(3,) or command.shape!=(3,) or vel.dtype!=jp.float32 or command.dtype!=jp.float32:
+            raise RuntimeError('PTR_DRT_Y_VELOCITY_COMMAND_SCHEMA')
+        fields,reward,valid=ptr_drt_y_reward(jp,vel[1],command[1],
+            after.reward,info['r12_native'],info['ptr_scored']==1)
+        info.update(fields)
+        info['ptr_bad']=((info['ptr_bad']!=0)|(~valid)).astype(jp.int32)
+        return after.replace(info=info,reward=reward)
+# H4M33_PTR_CLEAR_DRT_Y_HELD_ENV_END

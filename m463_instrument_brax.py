@@ -3771,3 +3771,91 @@ def make_ptr_clear_stand_lat_held_source(raw):
     compile(result,'<PTR CLEAR LAT held generated>','exec')
     return result,original
 # H4M32_PTR_CLEAR_STAND_LAT_HELD_INSTRUMENT_END
+
+# H4M33_PTR_CLEAR_DRT_Y_HELD_INSTRUMENT_BEGIN
+PTR_DRT_Y_FLOATS = ('vy','cmd_y','error','risk','desired','base',
+                    'delivered','delta','total_delta')
+PTR_DRT_Y_FIELDS = tuple('ptr_drt_y_'+k for k in PTR_DRT_Y_FLOATS)
+
+
+def ptr_clear_drt_y_actual_batch_contract(xp,data,before,after,before_done,after_done):
+    f=xp.float32
+    shape=(8192,32)
+    extras=data.extras['state_extras']
+    actual=data.reward
+    if actual.shape!=shape or actual.dtype!=f:
+        raise RuntimeError('PTR_DRT_Y_REWARD_SCHEMA')
+    for name in PTR_DRT_Y_FIELDS:
+        if extras[name].shape!=shape or extras[name].dtype!=f:
+            raise RuntimeError('PTR_DRT_Y_FIELD_SCHEMA '+name)
+    x=lambda k:extras['ptr_drt_y_'+k]
+    base=extras['ptr_clear_delivered']
+    native=extras['r12_native']
+    # Preserve M30 checks on the exact intermediate M30 reward.
+    bad=ptr_clear_actual_batch_contract(xp,data._replace(reward=base),
+        before,after,before_done,after_done)
+    exact=lambda a,b:(a==b)&(xp.signbit(a)==xp.signbit(b))
+    for k in PTR_DRT_Y_FLOATS:
+        bad=bad|~xp.isfinite(x(k))
+    zero,one=xp.asarray(0.,f),xp.asarray(1.,f)
+    cmd=extras['ptr_post_native_1']
+    error=xp.abs(x('vy')-cmd).astype(f)
+    risk=xp.clip((error-xp.asarray(.15,f))/xp.asarray(.60,f),zero,one).astype(f)
+    desired=xp.where((extras['ptr_scored']==1)&(risk>zero),
+        -xp.asarray(.02,f)*xp.asarray(.02,f)*risk,zero).astype(f)
+    delivered=xp.where(desired<zero,base+desired,base).astype(f)
+    delta,total=(actual-base).astype(f),(actual-native).astype(f)
+    bad=bad|~xp.isfinite(error)|~xp.isfinite(risk)|~xp.isfinite(actual)
+    for k,value in (('cmd_y',cmd),('error',error),('risk',risk),
+        ('desired',desired),('base',base),('delivered',delivered),
+        ('delta',delta),('total_delta',total)):
+        bad=bad|~exact(x(k),value)
+    return bad|~exact(actual,delivered)|(delta>zero)|(total>zero)
+
+
+def ptr_clear_drt_y_reduce(xp,reward,extras,bad,valid):
+    clear=extras['ptr_clear_delivered']
+    out=ptr_clear_reduce(xp,clear,extras,bad,valid)
+    x=lambda k:extras['ptr_drt_y_'+k]
+    count=lambda v:xp.sum(v.astype(xp.float32))
+    consume=(x('delta')<0)&valid
+    out.update(ptr_drt_y_scored=count(extras['ptr_scored']==1),
+        ptr_drt_y_nonzero_desired=count(x('desired')<0),
+        ptr_drt_y_nonzero_consumed=count(consume),
+        ptr_drt_y_nominal_nonzero=count(consume&(extras['h4_class']==0)),
+        ptr_drt_y_consumed_delta=xp.where(valid,xp.sum(reward-clear),0.),
+        ptr_drt_y_consumed_total_delta=xp.where(valid,xp.sum(reward-extras['r12_native']),0.),
+        ptr_drt_y_desired_sum=xp.sum(x('desired')),
+        ptr_drt_y_delivered_sum=xp.sum(reward))
+    for motion in range(6):
+        for kind in (1,2):
+            out[f'ptr_drt_y_consumed_motion_{motion}_kind_{kind}']=count(
+                consume&(extras['ptr_before_motion']==motion)&(extras['ptr_before_kind']==kind))
+    return out
+
+
+def make_ptr_clear_drt_y_held_source(raw):
+    base,original=make_ptr_clear_held_source(raw)
+    fmt=lambda fields:"extra_fields=('truncation', "+', '.join(repr(k) for k in fields)+'),'
+    fields=EXT_FIELDS+H4_EXT_FIELDS+R12_FIELDS+PTR_FIELDS+PTR_CLEAR_FIELDS
+    old_hold="  raise RuntimeError('PTR_CLEAR_GENERATED_EXECUTION_HOLD')\n"
+    new_hold="  raise RuntimeError('PTR_CLEAR_DRT_Y_GENERATED_EXECUTION_HOLD')\n"
+    edits=((old_hold,new_hold),(fmt(fields),fmt(fields+PTR_DRT_Y_FIELDS)),
+        ('from m463_instrument_brax import ptr_clear_actual_batch_contract,ptr_clear_reduce',
+         'from m463_instrument_brax import ptr_clear_drt_y_actual_batch_contract,ptr_clear_drt_y_reduce'),
+        ('r12_bad=ptr_clear_actual_batch_contract(jnp,data,','r12_bad=ptr_clear_drt_y_actual_batch_contract(jnp,data,'),
+        ('coverage.update(ptr_clear_reduce(jnp,data.reward,r12_extra,r12_bad,r12_valid))',
+         'coverage.update(ptr_clear_drt_y_reduce(jnp,data.reward,r12_extra,r12_bad,r12_valid))'),
+        ('m470_resume_expected_steps != 15728640','m470_resume_expected_steps != 25690112'),
+        ("_m470_sha(m470_raw).hexdigest() != 'b8540c6ab1b282d8605910515af4dc86065beb69417b28752f49178ba617ab1e'",
+         "_m470_sha(m470_raw).hexdigest() != '1e064ae00a56fdde50048a7c31e6519f3dddd904203c354fba4639bf7c78945a'"),
+        ('total_steps != 25690112','total_steps != 35651584'))
+    result=base
+    for a,b in edits:result=h4c_once(result,a,b)
+    back=result
+    for a,b in reversed(edits):back=h4c_once(back,b,a)
+    if back!=base or result.count(new_hold)!=1:
+        raise RuntimeError('PTR_CLEAR_DRT_Y_GENERATOR_REVERSE')
+    compile(result,'<PTR CLEAR DRT Y held generated>','exec')
+    return result,original
+# H4M33_PTR_CLEAR_DRT_Y_HELD_INSTRUMENT_END
