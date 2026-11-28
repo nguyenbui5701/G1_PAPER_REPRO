@@ -3686,3 +3686,88 @@ def make_ptr_clear_lat_held_source(raw):
     compile(result,'<PTR CLEAR LAT held generated>','exec')
     return result,original
 # H4M31_PTR_CLEAR_LAT_HELD_INSTRUMENT_END
+
+# H4M32_PTR_CLEAR_STAND_LAT_HELD_INSTRUMENT_BEGIN
+def ptr_clear_stand_lat_actual_batch_contract(xp,data,before,after,before_done,after_done):
+    f=xp.float32
+    shape=(8192,32)
+    extras=data.extras['state_extras']
+    actual=data.reward
+    if actual.shape!=shape or actual.dtype!=f:
+        raise RuntimeError('PTR_LAT_REWARD_SCHEMA')
+    for name in PTR_LAT_FIELDS:
+        if extras[name].shape!=shape or extras[name].dtype!=f:
+            raise RuntimeError('PTR_LAT_FIELD_SCHEMA '+name)
+    x=lambda k:extras['ptr_lat_'+k]
+    c=lambda k:extras['ptr_clear_'+k]
+    base=c('delivered')
+    bad=ptr_clear_actual_batch_contract(xp,data._replace(reward=base),before,after,before_done,after_done)
+    exact=lambda a,b:(a==b)&(xp.signbit(a)==xp.signbit(b))
+    for name in PTR_LAT_FLOATS:
+        bad=bad|~xp.isfinite(x(name))
+    qw,qx,qy,qz=(x(k) for k in ('qw','qx','qy','qz'))
+    one,two,zero=xp.asarray(1.,f),xp.asarray(2.,f),xp.asarray(0.,f)
+    yaw=xp.arctan2(two*(qw*qz+qx*qy),one-two*(qy*qy+qz*qz))
+    dx,dy=(c('left_'+k)-c('right_'+k) for k in ('x','y'))
+    sep=(-xp.sin(yaw)*dx+xp.cos(yaw)*dy).astype(f)
+    risk=xp.clip(one-sep/xp.asarray(.15,f),zero,one).astype(f)
+    stand=(extras['ptr_scored']==1)&(extras['h4_motion']==0)&(extras['h4_actor_motion']==0)&(extras['ptr_before_motion']==0)
+    desired=xp.where(stand,-xp.asarray(.02,f)*xp.asarray(.02,f)*risk,zero).astype(f)
+    delivered=xp.where(desired<0,base+desired,base).astype(f)
+    delta=(actual-base).astype(f)
+    total=(actual-extras['r12_native']).astype(f)
+    bad=bad|(~xp.isfinite(yaw))|(~xp.isfinite(actual))|(~xp.isfinite(sep))|(~xp.isfinite(risk))
+    bad=bad|(xp.abs(qw*qw+qx*qx+qy*qy+qz*qz-one)>=xp.asarray(.001,f))
+    for key,value in (('separation',sep),('risk',risk),('desired',desired),
+                      ('base',base),('delivered',delivered),('delta',delta),('total_delta',total)):
+        bad=bad|~exact(x(key),value)
+    return bad|~exact(actual,delivered)|(delta>0)|(total>0)
+
+
+def ptr_clear_stand_lat_reduce(xp,reward,extras,bad,valid):
+    # Keep historical CLEAR ledger as CLEAR-only; LAT has its own committed counts.
+    clear=extras['ptr_clear_delivered']
+    out=ptr_clear_reduce(xp,clear,extras,bad,valid)
+    x=lambda k:extras['ptr_lat_'+k]
+    count=lambda v:xp.sum(v.astype(xp.float32))
+    consume=(x('delta')<0)&valid
+    out.update(ptr_lat_scored=count((extras['ptr_scored']==1)&(extras['h4_motion']==0)&(extras['h4_actor_motion']==0)&(extras['ptr_before_motion']==0)),
+        ptr_lat_nonzero_desired=count(x('desired')<0),
+        ptr_lat_nonzero_consumed=count(consume),
+        ptr_lat_nominal_nonzero=count(consume&(extras['h4_class']==0)),
+        ptr_lat_consumed_delta=xp.where(valid,xp.sum(reward-clear),0.),
+        ptr_lat_consumed_total_delta=xp.where(valid,xp.sum(reward-extras['r12_native']),0.),
+        ptr_lat_desired_sum=xp.sum(x('desired')),
+        ptr_lat_delivered_sum=xp.sum(reward))
+    for motion in range(6):
+        for kind in (1,2):
+            out[f'ptr_lat_consumed_motion_{motion}_kind_{kind}']=count(
+                consume&(extras['ptr_before_motion']==motion)&(extras['ptr_before_kind']==kind))
+    return out
+
+
+def make_ptr_clear_stand_lat_held_source(raw):
+    base,original=make_ptr_clear_held_source(raw)
+    fmt=lambda fields:"extra_fields=('truncation', "+', '.join(repr(k) for k in fields)+'),'
+    fields=EXT_FIELDS+H4_EXT_FIELDS+R12_FIELDS+PTR_FIELDS+PTR_CLEAR_FIELDS
+    old_hold="  raise RuntimeError('PTR_CLEAR_GENERATED_EXECUTION_HOLD')\n"
+    new_hold="  raise RuntimeError('PTR_CLEAR_STAND_LAT_GENERATED_EXECUTION_HOLD')\n"
+    edits=((old_hold,new_hold),(fmt(fields),fmt(fields+PTR_LAT_FIELDS)),
+        ('from m463_instrument_brax import ptr_clear_actual_batch_contract,ptr_clear_reduce',
+         'from m463_instrument_brax import ptr_clear_stand_lat_actual_batch_contract,ptr_clear_stand_lat_reduce'),
+        ('r12_bad=ptr_clear_actual_batch_contract(jnp,data,','r12_bad=ptr_clear_stand_lat_actual_batch_contract(jnp,data,'),
+        ('coverage.update(ptr_clear_reduce(jnp,data.reward,r12_extra,r12_bad,r12_valid))',
+         'coverage.update(ptr_clear_stand_lat_reduce(jnp,data.reward,r12_extra,r12_bad,r12_valid))'),
+        ('m470_resume_expected_steps != 15728640','m470_resume_expected_steps != 25690112'),
+        ("_m470_sha(m470_raw).hexdigest() != 'b8540c6ab1b282d8605910515af4dc86065beb69417b28752f49178ba617ab1e'",
+         "_m470_sha(m470_raw).hexdigest() != '1e064ae00a56fdde50048a7c31e6519f3dddd904203c354fba4639bf7c78945a'"),
+        ('total_steps != 25690112','total_steps != 35651584'))
+    result=base
+    for a,b in edits:result=h4c_once(result,a,b)
+    back=result
+    for a,b in reversed(edits):back=h4c_once(back,b,a)
+    if back!=base or result.count(new_hold)!=1:
+        raise RuntimeError('PTR_CLEAR_STAND_LAT_GENERATOR_REVERSE')
+    compile(result,'<PTR CLEAR LAT held generated>','exec')
+    return result,original
+# H4M32_PTR_CLEAR_STAND_LAT_HELD_INSTRUMENT_END

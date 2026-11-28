@@ -2230,3 +2230,30 @@ class PTRClearLatHeldCoverageJoystick(PTRClearHeldCoverageJoystick):
         info['ptr_bad']=((info['ptr_bad']!=0)|(~valid)).astype(jp.int32)
         return after.replace(info=info,reward=reward)
 # H4M31_PTR_CLEAR_LAT_HELD_ENV_END
+
+# H4M32_PTR_CLEAR_STAND_LAT_HELD_ENV_BEGIN
+class PTRClearStandLatHeldCoverageJoystick(PTRClearHeldCoverageJoystick):
+    """Distinct M32 stand-command-only candidate; guarded constructor, acceptance and GO required."""
+    def __init__(self, *, config):
+        from m463_push_ppo_train import ptr_clear_stand_lat_constructor_admission
+        ptr_clear_stand_lat_constructor_admission(config)
+        PTRRedHeldCoverageJoystick.__init__(self,arm='ctrl',config=config)
+
+    def reset(self,rng):
+        state=super().reset(rng)
+        info=dict(state.info)
+        info.update(ptr_lat_init(jp))
+        return state.replace(info=info)
+
+    def step(self,state,action):
+        after=super().step(state,action)
+        info=dict(after.info)
+        fields,reward,valid=ptr_lat_reward(jp,
+            after.data.geom_xpos[self._left_foot_geom_id],
+            after.data.geom_xpos[self._right_foot_geom_id],
+            after.data.qpos[3:7],after.reward,info['r12_native'],((info['ptr_scored']==1) & (info['h4_motion']==0) &
+             (info['h4_actor_motion']==0) & (info['ptr_before_motion']==0)))
+        info.update(fields)
+        info['ptr_bad']=((info['ptr_bad']!=0)|(~valid)).astype(jp.int32)
+        return after.replace(info=info,reward=reward)
+# H4M32_PTR_CLEAR_STAND_LAT_HELD_ENV_END
