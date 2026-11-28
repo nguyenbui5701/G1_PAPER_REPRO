@@ -1907,11 +1907,12 @@ def h3_group(args,env,step_fn,jax,jnp,np,session,name,seed,profile,
         session['reset_lanes_attempted']+=1
         h3_write(args.output,session)
     m12=bool(getattr(args,'h4m12_eval',False))
-    ptr_dev=bool(getattr(args,'ptr_red_dev_c',False))
+    clear_dev=bool(getattr(args,'ptr_clear_dev',False))
+    ptr_dev=bool(getattr(args,'ptr_red_dev_c',False)) or clear_dev
     if ptr_dev:
-        h4m12_req(not m12 and rich is None and session['reset_lanes_attempted']<24,'PTR_DEV_RESET_CAP')
+        h4m12_req(not m12 and rich is None and session['reset_lanes_attempted']<(12 if clear_dev else 24),'PTR_DEV_RESET_CAP')
         session['reset_lanes_attempted']+=1
-        ptr_red_dev_c_write(args.output,session)
+        (ptr_clear_dev_write if clear_dev else ptr_red_dev_c_write)(args.output,session)
     if m12:
         h4m12_req(rich is None and session['reset_lanes_attempted']<12,'RESET_CAP')
         session['reset_lanes_attempted']+=1
@@ -1924,7 +1925,7 @@ def h3_group(args,env,step_fn,jax,jnp,np,session,name,seed,profile,
         h3_write(args.output,session)
     if ptr_dev:
         session['reset_lanes_recorded']+=1
-        ptr_red_dev_c_write(args.output,session)
+        (ptr_clear_dev_write if clear_dev else ptr_red_dev_c_write)(args.output,session)
     if m12:
         session['reset_lanes_recorded']+=1
         h4m12_write(args.output,session)
@@ -2640,8 +2641,10 @@ def h4_shared_frozen_loader(action_size,paper,networks,running_statistics,serial
 
 
 def run(args):
-    ptr_dev=bool(getattr(args,'ptr_red_dev_c',False))
-    if ptr_dev:ptr_red_dev_c_enter(args)
+    clear_dev=bool(getattr(args,'ptr_clear_dev',False))
+    ptr_dev=bool(getattr(args,'ptr_red_dev_c',False)) or clear_dev
+    if clear_dev:ptr_clear_dev_enter(args)
+    elif ptr_dev:ptr_red_dev_c_enter(args)
     m23=bool(getattr(args,'h4m23_rich',False))
     if m23:h4m23_enter(args)
     abs_mode=bool(getattr(args,'h4abs_native',False))
@@ -2880,7 +2883,8 @@ def run(args):
         load_policy=h4_shared_frozen_loader(env.action_size,paper,networks,running_statistics,
             serialization,jax,jnp,np)
     if ptr_dev:
-        policies={n:load_policy(p) for n,p in ptr_red_dev_c_policy_paths(H4_EVAL_ROOT).items()}
+        paths=(ptr_clear_dev_policy_paths if clear_dev else ptr_red_dev_c_policy_paths)(H4_EVAL_ROOT)
+        policies={n:load_policy(p) for n,p in paths.items()}
     elif m12:
         red=getattr(args,'h4red_eval',False)
         policies={h4r11_dev_label(red):load_policy(H4_EVAL_ROOT/h4r11_dev_train_dir(red)/H4M12_POLICY)}
@@ -3266,8 +3270,8 @@ def run(args):
                 if cc:
                     h4cc_eval_require(h4cc_eval_authorization()==session['authorization'],'AUTHORIZATION_CHANGED')
                 if ptr_dev:
-                    ptr_red_dev_c_assert_live(H4_EVAL_ROOT,session['authorization'])
-                    g=h3_group(args,env,step_fn,jax,jnp,np,session,name,seed,profile,89616)
+                    (ptr_clear_dev_assert_live if clear_dev else ptr_red_dev_c_assert_live)(H4_EVAL_ROOT,session['authorization'])
+                    g=h3_group(args,env,step_fn,jax,jnp,np,session,name,seed,profile,44808 if clear_dev else 89616)
                 elif m6:
                     h4m6_eval_require(trainer.h4m6_authorization(phase='dev')==auth,'DEV_AUTH_CHANGED')
                     def capture(label,seed,profile,direction,tick,row,raw):
@@ -3283,8 +3287,8 @@ def run(args):
                                H4_EVAL_PHYSICAL if h4_mode else H3_EVAL_PHYSICAL)
                 session['gpu']=h3_gpu_check(args.h3_monitor)
                 if ptr_dev:
-                    ptr_red_dev_c_ledger(session,partial=True)
-                    ptr_red_dev_c_write(args.output,session)
+                    (ptr_clear_dev_ledger if clear_dev else ptr_red_dev_c_ledger)(session,partial=True)
+                    (ptr_clear_dev_write if clear_dev else ptr_red_dev_c_write)(args.output,session)
                 elif m12:
                     h4m12_ledger(session,partial=True,red=getattr(args,'h4red_eval',False))
                     h4m12_write(args.output,session)
@@ -3562,7 +3566,7 @@ def run(args):
         return
     if h3_mode:
         if ptr_dev:
-            ptr_red_dev_c_ledger(args.h3_session,partial=False)
+            (ptr_clear_dev_ledger if clear_dev else ptr_red_dev_c_ledger)(args.h3_session,partial=False)
             return  # independent host reader owns the scientific decision
         if m12:
             red=getattr(args,'h4red_eval',False)
@@ -17774,3 +17778,261 @@ def ptr_clear_dev_decision(official,r12,m12,fresh):
         matched_control_available=False,ptr_causal_efficacy_established=False,
         promotion_authorized=False,holdout_authorized=False,further_training_authorized=False)
 # H4M30_PTR_CLEAR_DEV_HELD_END
+
+# H4M30_PTR_CLEAR_DEV_RUNTIME_HELD_BEGIN
+PTR_CLEAR_DEV_OUT=Path('m463_runs/m470_h4_m30_ptr_clear_dev_v1')
+PTR_CLEAR_DEV_MARKER='H4PTR_CLEAR_DEV_V1_GO'
+PTR_CLEAR_DEV_R30_SHA='76b6ba0fe9e281612807f416e440031c9b8b0d727476656ac8dbae0e78a9d24e'
+
+def ptr_clear_dev_authorize(root):
+    # Separate Owner-approved DEV authorization after training receipt review.
+    raise RuntimeError('PTR_CLEAR_DEV_RUNTIME_HELD')
+
+def ptr_clear_dev_assert_live(root,a):
+    h4m12_req(ptr_clear_dev_authorize(root)==a,'CLEAR_DEV_AUTH_CHANGED')
+
+def ptr_clear_dev_inputs(root):
+    import m463_push_ppo_train as t
+    root=Path(root).resolve();h4m3_no_runtime_imports()
+    a=ptr_clear_dev_authorize(root)
+    p=root/t.PTR_CLEAR_OUT/'report.json'
+    h4m12_req(p.is_file() and not p.is_symlink() and sha256(p)==a['training_report_sha256'],'CLEAR_DEV_TRAIN_REPORT')
+    r=json.loads(p.read_bytes())
+    h4m12_req(r['status']=='TECHNICAL_PASS' and r['budget']['complete'] is True and r['authorization']['parent_sha256']==t.PTR_CLEAR_PARENT_SHA,'CLEAR_DEV_TRAIN_COMPLETE')
+    h4m12_req(t.ptr_clear_read_complete(p.parent,r,r['authorization'])['decision']=='EXPOSURE_PASS','CLEAR_DEV_TRAIN_EXPOSURE')
+    term=ptr_red_dev_pin(root,t.PTR_CLEAR_OUT/'supervisor.terminal.json',a['training_terminal_sha256'])
+    tr=json.loads(term.read_bytes())
+    h4m12_req(tr['status']=='COMPLETE' and tr['report_sha256']==a['training_report_sha256'] and tr['producer_rc']==tr['reader_rc']==0 and tr['authorization']==r['authorization'],'CLEAR_DEV_TRAIN_TERMINAL')
+    h4m12_req(r['artifacts'][t.PTR_CLEAR_POLICY]==a['policy_sha256'],'CLEAR_DEV_POLICY_BIND')
+    policy=ptr_red_dev_pin(root,t.PTR_CLEAR_OUT/t.PTR_CLEAR_POLICY,a['policy_sha256'])
+    pins={str(p.relative_to(root)):a['training_report_sha256'],str(term.relative_to(root)):a['training_terminal_sha256'],str(policy.relative_to(root)):a['policy_sha256']}
+    for rel,h in ((H4_EVAL_OUTPUT,H4CC_ARCHIVE_SHA),
+        *[(H4R12_DEV_OUTPUT.parent/n,h) for n,h in PTR_RED_DEV_C_R12_PINS.items()],
+        *[(H4M12_EVAL_OUTPUT.parent/n,h) for n,h in H4RED_EVAL_M12_PINS.items()],
+        (PTR_RED_DEV_C_OUT/'report.json',PTR_CLEAR_DEV_R30_SHA),
+        (Path('m463_runs/m470_h4_m1_2r_control_v1/report.json'),H4_EVAL_ARTIFACTS['report.json'][0])):
+        ptr_red_dev_pin(root,rel,h);pins[str(rel)]=h
+    historical=json.loads((root/PTR_RED_DEV_C_OUT/'report.json').read_bytes())
+    ext=h4m3_external_sources(root)
+    h4m12_req(ext['mjx']==historical['mjx_sources'],'CLEAR_DEV_MJX_PIN')
+    nvcc=ext['nvcc_compat']
+    h4m12_req(nvcc['sha256']==t.H4R_LOCAL_SHA['nvcc_compat'],'CLEAR_DEV_NVCC_PIN')
+    deps=historical['input_sha256'];train=Path(historical['brax_source_verification']['path'])
+    h4m12_req(train.is_file() and sha256(train)==TRAIN_SHA,'CLEAR_DEV_BRAX_PIN')
+    br=train.resolve().parents[3]
+    for k,h in deps.items():
+        n=k.split('/',1)[1];module='brax.envs.wrappers.training' if n=='episode_wrapper' else n
+        f=br.joinpath(*module.split('.')[1:]).with_suffix('.py')
+        h4m12_req(f.is_file() and not f.is_symlink() and sha256(f)==h,'CLEAR_DEV_DEP_'+n)
+    return dict(sources=t.ptr_clear_source_identity(root),pins=pins,dependencies=deps,external=ext,promotion_authorized=False)
+
+def ptr_clear_dev_policy_paths(root):
+    import m463_push_ppo_train as t
+    a=ptr_clear_dev_authorize(root)
+    return {'PTR_CLEAR':ptr_red_dev_pin(root,t.PTR_CLEAR_OUT/t.PTR_CLEAR_POLICY,a['policy_sha256'])}
+
+def ptr_clear_dev_enter(args):
+    root=H4_EVAL_ROOT;a=ptr_clear_dev_authorize(root);out=root/PTR_CLEAR_DEV_OUT;s=args.h3_session
+    h4m12_req(args.output==out/'report.json' and s['authorization']==a and s['status']=='RUNNING' and not s['groups']
+        and json.loads(args.output.read_bytes())==s and json.loads((out/'dispatch.started.json').read_bytes())==dict(authorization=a,pid=os.getpid()),'CLEAR_DEV_WORKER_ENTRY')
+    h4m3_no_runtime_imports()
+
+def ptr_clear_dev_write(path,session,*,initial=False):
+    return h4m6_write_bounded(path,session,exclusive=initial,cap=PTR_RED_DEV_C_REPORT_CAP)
+
+def ptr_clear_dev_ledger(session,*,partial):
+    order=[(p,s,m) for s in H3_EVAL_SEEDS for m in H3_EVAL_PROFILES for p in PTR_CLEAR_DEV_SPEC['policies']]
+    groups=session['groups'];keys=[(g['policy'],g['seed'],g['profile']) for g in groups]
+    complete=sum(g['complete'] is True for g in groups)
+    h4m12_req(keys==order[:len(keys)] and len(groups)<=12 and
+        all(type(g['complete']) is bool for g in groups) and
+        all(g['complete'] is True for g in groups[:complete]) and
+        len(groups)-complete<=(1 if partial else 0),'CLEAR_DEV_GROUP_ORDER')
+    rows=0
+    for g in groups:
+        n=len(g['nominal_frames'])+sum(len(v['single_suffix'])+len(v['double_suffix'])
+            for v in g['directions'].values())
+        h4m12_req(0<=n<=3734 and (not g['complete'] or n==g['physical_transitions']),'CLEAR_DEV_ROWS')
+        rows+=n
+    ra,rr,pa,pr=(session[k] for k in ('reset_lanes_attempted','reset_lanes_recorded',
+        'physical_transitions_attempted','physical_transitions_recorded'))
+    h4m12_req(all(type(v) is int for v in (ra,rr,pa,pr)) and rows==pr<=pa<=44808
+        and 0<=complete<=rr<=ra<=len(groups)<=12 and session['logical_trajectories_completed']==5*complete
+        and 0<=ra-rr+pa-pr<=(1 if partial else 0),'CLEAR_DEV_LEDGER')
+    if not partial:h4m12_req(complete==ra==rr==12 and pa==pr,'CLEAR_DEV_COMPLETE')
+    return dict(physical=pr,logical=5*complete,resets=rr,groups=complete,
+        outstanding_step=pa-pr,outstanding_reset=ra-rr)
+
+def ptr_clear_dev_session(a,inputs):
+    return dict(status='RUNNING',authorization=a,spec=json.loads(json.dumps(PTR_CLEAR_DEV_SPEC)),
+        source_commit=PIN,brax_train_sha256=TRAIN_SHA,
+        evaluator_sha256=inputs['sources']['m463_gate3_cp_eval.py'],
+        input_sha256=inputs['dependencies'],provenance_sha256=h4m3_digest(inputs),
+        seeds=list(H3_EVAL_SEEDS),profiles=list(H3_EVAL_PROFILES),directions=['left','right'],
+        push_step=300,push_magnitude_mps=.50,second_push_step=335,second_push_magnitude_mps=.35,
+        max_steps=1000,dt_s=.02,training_performed=False,deterministic_actor=True,
+        domain_randomization_enabled=False,random_source_push_enabled=False,original_reward_PD_termination=True,
+        expected_logical_trajectories=60,max_physical_transitions=44808,optimizer_updates=0,
+        physical_transitions_attempted=0,physical_transitions_recorded=0,logical_trajectories_completed=0,
+        reset_lanes_attempted=0,reset_lanes_recorded=0,frame_columns=None,groups=[],
+        promotion_authorized=False,further_training_authorized=False,holdout_authorized=False)
+
+def ptr_clear_dev_worker(root,a):
+    from m462_ppo_warmstart_run import GPUMonitor,sample_gpu
+    out=root/PTR_CLEAR_DEV_OUT;path=out/'report.json'
+    inputs=ptr_clear_dev_inputs(root)
+    h4m12_req(h4m3_digest(inputs)==a['provenance_sha256'],'CLEAR_DEV_PROVENANCE')
+    att=json.loads((out/'attempt.json').read_bytes())
+    h4m12_req(att==dict(authorization=a,parent_pid=os.getppid()),'CLEAR_DEV_WORKER_PARENT')
+    h4m6_write_bounded(out/'dispatch.started.json',dict(authorization=a,pid=os.getpid()),exclusive=True)
+    s=ptr_clear_dev_session(a,inputs);g=sample_gpu()
+    h4m12_req(g['total_mib']==12288 and 0<=g['used_mib']<.95*12288,'CLEAR_DEV_GPU_INITIAL')
+    s['gpu_initial']=g;ptr_clear_dev_write(path,s,initial=True)
+    args=argparse.Namespace(ptr_clear_dev=True,h2a=False,h2b=False,output=path,
+        seeds=list(H3_EVAL_SEEDS),profiles=list(H3_EVAL_PROFILES),directions=['left','right'],
+        push_step=300,push_magnitude=.50,second_push_step=335,second_push_magnitude=.35,
+        max_steps=1000,max_cases=60,h3_session=s,h4m12_external=inputs['external'],
+        h4m12_archive=json.loads((root/H4_EVAL_OUTPUT).read_bytes()))
+    monitor=GPUMonitor();args.h3_monitor=monitor
+    try:
+        with monitor:run(args)
+        s['gpu']=h3_gpu_check(monitor);s['ledger']=ptr_clear_dev_ledger(s,partial=False)
+        s['status']='RAW_COMPLETE';ptr_clear_dev_write(path,s)
+    except BaseException as exc:
+        s['status']='STOP';s['error']=repr(exc)[:2048]
+        s['gpu']=monitor.snapshot()
+        ptr_clear_dev_write(path,s)
+        raise
+
+def ptr_clear_dev_read(root,a,*,partial):
+    h4m3_no_runtime_imports()
+    out=root/PTR_CLEAR_DEV_OUT;path=out/'report.json'
+    h4m12_req(out.is_dir() and not out.is_symlink() and out.resolve()==out,'CLEAR_DEV_READ_PATH')
+    h4m12_req((out/'attempt.json').is_file() and not (out/'attempt.json').is_symlink(),
+        'CLEAR_DEV_ATTEMPT_PATH')
+    att=json.loads((out/'attempt.json').read_bytes())
+    h4m12_req(set(att)=={'authorization','parent_pid'} and att['authorization']==a and
+        type(att['parent_pid']) is int and att['parent_pid']>0,'CLEAR_DEV_ATTEMPT')
+    if not path.exists():
+        h4m12_req(partial and not path.is_symlink(),'CLEAR_DEV_REPORT_MISSING')
+        return dict(status='STOP_BEFORE_REPORT',promotion_authorized=False)
+    h4m12_req(path.is_file() and not path.is_symlink() and 0<path.stat().st_size<=PTR_RED_DEV_C_REPORT_CAP,
+        'CLEAR_DEV_REPORT_PATH')
+    s=json.loads(path.read_bytes());inputs=ptr_clear_dev_inputs(root)
+    ptr_red_dev_d_report_shape(s,partial=partial)
+    initial=ptr_clear_dev_session(a,inputs)
+    fixed=set(initial)-{'status','frame_columns','groups','physical_transitions_attempted',
+        'physical_transitions_recorded','logical_trajectories_completed','reset_lanes_attempted','reset_lanes_recorded'}
+    h4m12_req(all(s[k]==initial[k] for k in fixed) and s['provenance_sha256']==a['provenance_sha256'],
+        'CLEAR_DEV_REPORT_BIND')
+    h4m12_req((out/'dispatch.started.json').is_file() and not (out/'dispatch.started.json').is_symlink(),
+        'CLEAR_DEV_DISPATCH_PATH')
+    dispatch=json.loads((out/'dispatch.started.json').read_bytes())
+    ptr_red_dev_d_receipt_pair(att,dispatch,a)
+    ledger=ptr_clear_dev_ledger(s,partial=partial)
+    if s['groups']:
+        if ledger['physical']>0:h4m12_req(tuple(s['frame_columns'])==H4M3_COLUMNS,'CLEAR_DEV_COLUMNS')
+        for g in s['groups']:
+            if g['complete']:h4m12_validate_group(g,s['frame_columns'])
+            else:
+                import numpy as np
+                for rows in [g['nominal_frames']]+[v[k] for v in g['directions'].values()
+                        for k in ('single_suffix','double_suffix')]:
+                    if rows:
+                        ar=np.asarray(rows);h4m12_req(ar.shape==(len(rows),len(H4M3_COLUMNS))
+                            and ar.dtype.kind in 'fiu' and np.isfinite(ar).all(),'CLEAR_DEV_PARTIAL_ROWS')
+    if partial:
+        h4m12_req(s['status'] in ('RUNNING','STOP','RAW_COMPLETE'),'CLEAR_DEV_PARTIAL_STATUS')
+        return dict(status='STOP_PARTIAL',ledger=ledger,report_sha256=sha256(path),
+            raw_complete_unaccepted=s['status']=='RAW_COMPLETE',promotion_authorized=False)
+    h4m12_req(s['status']=='RAW_COMPLETE' and ledger==s['ledger'] and s['jax_version']=='0.4.35',
+        'CLEAR_DEV_RAW_COMPLETE')
+    gpu=s['gpu'];h4m12_req(gpu['total_mib']==12288 and 0<gpu['peak_used_mib']<.95*12288
+        and gpu['samples']>0 and not gpu['sampler_errors'],'CLEAR_DEV_FINAL_GPU')
+    official=json.loads((root/H4_EVAL_OUTPUT).read_bytes())
+    h4m12_req(s['brax_source_verification']==official['brax_source_verification']
+        and s['mjx_sources']==inputs['external']['mjx'],'CLEAR_DEV_RUNTIME_SOURCES')
+    r12=json.loads((root/H4R12_DEV_OUTPUT).read_bytes());m12=json.loads((root/H4M12_EVAL_OUTPUT).read_bytes())
+    decision=ptr_clear_dev_decision(official,r12,m12,s)
+    h4m3_no_runtime_imports()
+    return dict(status='READER_COMPLETE',report_sha256=sha256(path),ledger=ledger,decision=decision,
+        promotion_authorized=False,holdout_authorized=False,further_training_authorized=False)
+
+def ptr_clear_dev_child(root,role,log):
+    """Bound only our own subprocess; preserve partial stdout/stderr on STOP."""
+    import selectors,time,signal
+    cmd=[sys.executable,'-B','-u','-c',
+        'import sys;import m463_gate3_cp_eval as e;e.ptr_clear_dev_main(sys.argv[1:])',role]
+    with log.open('xb') as f:
+        p=subprocess.Popen(cmd,cwd=root,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,start_new_session=True)
+        end=time.monotonic()+ (3600 if role=='worker' else 900);n=0
+        try:
+            with selectors.DefaultSelector() as sel:
+                sel.register(p.stdout,selectors.EVENT_READ)
+                while True:
+                    h4m12_req(time.monotonic()<end,'CLEAR_DEV_WATCHDOG')
+                    if not sel.select(timeout=1):continue
+                    b=os.read(p.stdout.fileno(),65536)
+                    if not b:break
+                    if n+len(b)>PTR_RED_DEV_C_LOG_CAP:
+                        f.write(b[:PTR_RED_DEV_C_LOG_CAP-n]);f.flush()
+                        raise RuntimeError('CLEAR_DEV_LOG_CAP')
+                    f.write(b);f.flush();n+=len(b)
+                    sys.stdout.buffer.write(b);sys.stdout.buffer.flush()
+            return p.wait(timeout=max(1,end-time.monotonic()))
+        finally:
+            if p.poll() is None:
+                os.killpg(p.pid,signal.SIGKILL);p.wait(timeout=10)
+            p.stdout.close();os.fsync(f.fileno())
+
+def ptr_clear_dev_main(argv):
+    import shutil
+    root=H4_EVAL_ROOT;a=ptr_clear_dev_authorize(root)
+    h4m12_req(argv in (['supervisor'],['worker'],['reader'],['partial']),'CLEAR_DEV_ROLE')
+    role=argv[0];out=root/PTR_CLEAR_DEV_OUT
+    if role=='worker':return ptr_clear_dev_worker(root,a)
+    if role in ('reader','partial'):
+        result=ptr_clear_dev_read(root,a,partial=role=='partial')
+        h4m6_write_bounded(out/('decision.json' if role=='reader' else 'partial.json'),result,
+            exclusive=True,cap=PTR_RED_DEV_C_REPORT_CAP)
+        print('CLEAR_DEV_'+role.upper()+'_COMPLETE',flush=True)
+        return
+    h4m3_no_runtime_imports()
+    h4m12_req(os.environ.get('JAX_PLATFORMS')=='cuda' and
+        os.environ.get('JAX_DEFAULT_MATMUL_PRECISION')=='highest' and
+        os.environ.get('XLA_PYTHON_CLIENT_PREALLOCATE')=='false' and
+        out.parent.is_dir() and not out.parent.is_symlink() and
+        shutil.disk_usage(out.parent).free>=2*1024**3+512*1024**2,'CLEAR_DEV_PREFLIGHT')
+    out.mkdir(exist_ok=False)
+    h4m6_write_bounded(out/'attempt.json',dict(authorization=a,parent_pid=os.getpid()),exclusive=True)
+    import signal
+    def interrupted(signum,frame):
+        raise RuntimeError('CLEAR_DEV_SUPERVISOR_SIGNAL_'+str(signum))
+    signal.signal(signal.SIGTERM,interrupted);signal.signal(signal.SIGINT,interrupted)
+    rc=rr=None
+    try:
+        rc=ptr_clear_dev_child(root,'worker',out/'worker.log')
+        h4m12_req(rc==0,'CLEAR_DEV_PRODUCER')
+        rr=ptr_clear_dev_child(root,'reader',out/'reader.log')
+        h4m12_req(rr==0 and (out/'decision.json').is_file() and not (out/'decision.json').is_symlink()
+            and (out/'reader.log').read_bytes().splitlines().count(b'CLEAR_DEV_READER_COMPLETE')==1,
+            'CLEAR_DEV_READER')
+        accepted=json.loads((out/'decision.json').read_bytes())
+        ptr_red_dev_d_decision_link(accepted,sha256(out/'report.json'))
+        expected={'attempt.json','dispatch.started.json','report.json','worker.log','reader.log','decision.json'}
+        h4m12_req({p.name for p in out.iterdir()}==expected and
+            all(p.is_file() and not p.is_symlink() for p in out.iterdir()) and
+            sum(p.stat().st_size for p in out.iterdir())<=512*1024**2,'CLEAR_DEV_FINAL_INVENTORY')
+        result=dict(status='COMPLETE',authorization=a,producer_rc=rc,reader_rc=rr,
+            files={p.name:sha256(p) for p in sorted(out.iterdir())},promotion_authorized=False)
+        h4m6_write_bounded(out/'supervisor.terminal.json',result,exclusive=True)
+    except BaseException as exc:
+        partial_rc=None
+        try:partial_rc=ptr_clear_dev_child(root,'partial',out/'partial.log')
+        except BaseException:pass
+        h4m6_write_bounded(out/'supervisor.failed.json',dict(status='STOP',authorization=a,
+            producer_rc=rc,reader_rc=rr,partial_rc=partial_rc,error=repr(exc)[:2048],
+            promotion_authorized=False),exclusive=True)
+        raise
+
+# H4M30_PTR_CLEAR_DEV_RUNTIME_HELD_END
