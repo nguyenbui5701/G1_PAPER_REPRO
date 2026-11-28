@@ -22553,6 +22553,18 @@ def ptr_clear_acceptance(root):
         and r['source_sha256']==a['source_sha256'] and r['generated_sha256']==a['generated_sha256']
         and r['parent_sha256']==PTR_CLEAR_PARENT_SHA and r['zero_native_execution'] is True
         and r['promotion_authorized'] is False,'CLEAR_STATIC_ACCEPTANCE')
+    import subprocess
+    root=Path(root).resolve()
+    for name,h in r['sources'].items():
+        historical=subprocess.check_output(['git','show',r['source_head']+':'+name],cwd=root,timeout=30)
+        h4m12_require(hashlib.sha256(historical).hexdigest()==h,'CLEAR_ACCEPT_SOURCE_PIN')
+        current=(root/name).read_bytes()
+        if name=='m463_push_ppo_train.py':
+            line=('PTR_CLEAR_FOCUSED_ACCEPTANCE='+repr(a)+'\n').encode()
+            held=b'PTR_CLEAR_FOCUSED_ACCEPTANCE='+b'None\n'
+            h4m12_require(current.count(line)==1 and historical.count(held)==1,'CLEAR_ACCEPT_LINE')
+            current=current.replace(line,held,1)
+        h4m12_require(current==historical,'CLEAR_ACCEPT_PROJECTION_'+name)
     return r
 
 def ptr_clear_authorization(root):
@@ -23138,6 +23150,56 @@ def ptr_clear_runtime_main(argv):
 # H4M30_PTR_CLEAR_SUPERVISOR_HELD_END
 
 # H4M30_PTR_CLEAR_FOCUSED_HOST_BEGIN
+
+def ptr_clear_focused_reward(root):
+    """Only CLEAR material/actual-batch checks using the real accepted R12 checker."""
+    import ast
+    import numpy as np
+    from collections import namedtuple
+    import m463_instrument_brax as inst
+    root=Path(root)
+    tree=ast.parse((root/'m463_coverage_env.py').read_bytes())
+    names={'ptr_clear_risk','ptr_clear_reward'}
+    assigns={'PTR_CLEAR_FLOATS','PTR_CLEAR_FIELDS'}
+    nodes=[n for n in tree.body if (isinstance(n,ast.FunctionDef) and n.name in names)
+        or (isinstance(n,ast.Assign) and any(isinstance(q,ast.Name) and q.id in assigns for q in n.targets))]
+    h4m12_require(len(nodes)==4,'CLEAR_HOST_REWARD_AST')
+    ns={};exec(compile(ast.Module(body=nodes,type_ignores=[]),'<CLEAR reward core>','exec'),ns)
+    data,pre,post,done,bad=ptr_r12_fixture_batch(root)
+    h4m12_require(not np.any(bad) and ns['PTR_CLEAR_FIELDS']==inst.PTR_CLEAR_FIELDS,'CLEAR_HOST_LEGACY_FIXTURE')
+    Data=namedtuple('ClearTransition','reward discount extras observation next_observation')
+    data=Data(data.reward,data.discount,data.extras,data.observation,data.next_observation)
+    base=data.extras['state_extras'];scored=base['ptr_scored']==1;f=np.float32;shape=(8192,32)
+    cases=[]
+    for distance in (0.,.06,.12,.18,.25):
+        left=np.asarray([0.,0.,0.],f);right=np.asarray([distance,0.,0.],f)
+        fields=[];rewards=[]
+        for k in range(32):
+            x,y,valid=ns['ptr_clear_reward'](np,left,right,base['ptr_base'][0,k],base['r12_native'][0,k],scored[0,k])
+            h4m12_require(bool(valid),'CLEAR_HOST_REWARD_FINITE')
+            fields.append(x);rewards.append(y)
+        ex=dict(base)
+        for name in inst.PTR_CLEAR_FIELDS:
+            ex[name]=np.broadcast_to(np.asarray([x[name] for x in fields],f),shape).copy()
+        reward=np.broadcast_to(np.asarray(rewards,f),shape).copy()
+        candidate=data._replace(reward=reward,extras={'state_extras':ex})
+        bad=inst.ptr_clear_actual_batch_contract(np,candidate,pre,post,done,done)
+        h4m12_require(not np.any(bad) and np.all(ex['ptr_clear_desired'][~scored]==0)
+            and np.all(ex['ptr_clear_delta'][~scored]==0) and np.all(ex['ptr_clear_delta']<=0),'CLEAR_HOST_REWARD_BATCH')
+        expected=-.0008*max(0.,1-distance/.18)
+        h4m12_require(np.allclose(ex['ptr_clear_desired'][scored],expected,atol=1e-9,rtol=1e-6),'CLEAR_HOST_REWARD_VALUE')
+        m=inst.ptr_clear_reduce(np,reward,ex,bad,np.asarray(True))
+        h4m12_require(m['ptr_batch_committed']==1 and m['ptr_nonzero_consumed']==np.count_nonzero(ex['ptr_clear_delta']<0)
+            and m['ptr_nominal_nonzero']==0,'CLEAR_HOST_REWARD_REDUCER')
+        if distance==.12:
+            dirty=dict(ex);dirty['ptr_clear_distance']=dirty['ptr_clear_distance'].copy();dirty['ptr_clear_distance'][0,1]=f(np.nan)
+            dirty['ptr_clear_desired']=dirty['ptr_clear_desired'].copy();dirty['ptr_clear_desired'][1,1]=f(0.)
+            corrupt=reward.copy();corrupt[2,1]+=f(.001)
+            bad=inst.ptr_clear_actual_batch_contract(np,candidate._replace(reward=corrupt,extras={'state_extras':dirty}),pre,post,done,done)
+            h4m12_require(bad[0,1] and bad[1,1] and bad[2,1] and np.count_nonzero(bad)==3,'CLEAR_HOST_REWARD_MUTATIONS')
+        cases.append(distance)
+    return dict(distances_m=cases,actual_legacy_checker=True,material_mutations_rejected=3)
+
 def ptr_clear_focused_host(argv):
     """Compile and inspect only. No native import, environment, reset or PPO."""
     import ast,re,subprocess
@@ -23184,10 +23246,11 @@ def ptr_clear_focused_host(argv):
     else:raise RuntimeError('CLEAR_HOST_DEV_NOT_HELD')
     empty=dict(groups=[],reset_lanes_attempted=0,reset_lanes_recorded=0,physical_transitions_attempted=0,physical_transitions_recorded=0,logical_trajectories_completed=0)
     h4m12_require(e.ptr_clear_dev_ledger(empty,partial=True)==dict(physical=0,logical=0,resets=0,groups=0,outstanding_step=0,outstanding_reset=0),'CLEAR_HOST_DEV_LEDGER')
+    reward_checks=ptr_clear_focused_reward(root)
     h4m12_require(ssrpc_static_no_native(),'CLEAR_HOST_NO_NATIVE')
     r=dict(status='FOCUSED_HOST_PASS',source_head=ptr_head(root),source_sha256=hashlib.sha256(ptr_r7b_canonical(pins).encode()).hexdigest(),sources=pins,
         generated_sha256=hashlib.sha256(guarded.encode()).hexdigest(),held_generated_sha256=hashlib.sha256(held.encode()).hexdigest(),
-        brax_sha256=original,parent_sha256=PTR_CLEAR_PARENT_SHA,bootstrap_sha256=boot,budget=b.snapshot(),zero_native_execution=True,promotion_authorized=False)
+        brax_sha256=original,parent_sha256=PTR_CLEAR_PARENT_SHA,bootstrap_sha256=boot,budget=b.snapshot(),reward_checks=reward_checks,zero_native_execution=True,promotion_authorized=False)
     out=root/PTR_CLEAR_HOST_REPORT
     h4m12_require(out.parent.is_dir() and not out.parent.is_symlink(),'CLEAR_HOST_REPORT_PATH')
     raw=(ptr_r7b_canonical(r)+'\n').encode()
