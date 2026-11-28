@@ -22428,9 +22428,9 @@ def ptr_clear_chunk_callback(jax,np,optax,monitor,report,persist):
     return callback
 
 
-PTR_CLEAR_POLICY='m463_easy_repeat_support_ptr_clear_step_025690112.msgpack'
-PTR_CLEAR_FULL='m470_ptr_clear_fullstate_step_025690112.msgpack'
-PTR_CLEAR_MANIFEST='m470_ptr_clear_fullstate_step_025690112.json'
+PTR_CLEAR_POLICY='m463_easy_repeat_support_longtrain_step_025690112.msgpack'
+PTR_CLEAR_FULL='m470_fullstate_step_025690112.msgpack'
+PTR_CLEAR_MANIFEST='m470_fullstate_step_025690112.json'
 PTR_CLEAR_PARENT_SHA='b8540c6ab1b282d8605910515af4dc86065beb69417b28752f49178ba617ab1e'
 
 
