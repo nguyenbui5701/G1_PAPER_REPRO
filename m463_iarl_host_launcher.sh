@@ -7,7 +7,7 @@ if [[ ${1-} == --host ]]; then
   [[ $# == 1 && $1 =~ ^[0-9a-f]{40}$ ]] || exit 64
   expected=$1
   cd -- "$(dirname -- "$(readlink -f -- "$0")")" || exit 65
-  out=m463_runs/m470_h4_m37_iarl_host_v1.json
+  out=m463_runs/m470_h4_m37_iarl_host_v1_r1.json
   log=${out%.json}_outer.log
   receipt=${out%.json}_outer.receipt.json
   [[ -d m463_runs && ! -L m463_runs && ! -e "$out" && ! -L "$out" && ! -e "$log" && ! -L "$log" && ! -e "$receipt" && ! -L "$receipt" ]] || exit 66
@@ -17,7 +17,7 @@ if [[ ${1-} == --host ]]; then
   set +C
   (
     set -e
-    printf '===== IARL-V1 HOST PREFLIGHT =====\n'
+    printf '===== IARL-V1 R2A-R1 CORRECTED HOST PREFLIGHT =====\n'
     [[ $(git symbolic-ref --short HEAD) == experiment/b1-hardware-scaled ]]
     [[ -z $(git status --porcelain --untracked-files=no) ]]
     git fetch origin experiment/b1-hardware-scaled

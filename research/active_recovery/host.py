@@ -40,8 +40,31 @@ def source(**kw):
     # np scalar booleans, not Python ~False integer bitwise
     s.update(kw)
     return {k:np.asarray(v,np.bool_) if isinstance(v,(bool,np.bool_)) else v for k,v in s.items()}
+def producer_schema(w,carry,out):
+    # Verify raw producer outputs before stacking/broadcast; never coerce.
+    vals={**w,**carry,**out}
+    require(set(vals)==set(c.WITNESS)|set(c.CARRY)|set(c.OUTPUT),'PRODUCER_KEYS')
+    for k,v in vals.items():
+        sh=c.WITNESS.get(k,(8,) if k=='anchor' else ())
+        dt=np.dtype(i if k in c.INTS+c.INT_WITNESS+c.INT_OUTPUT else f)
+        a=np.asarray(v)
+        if a.shape!=sh or a.dtype!=dt:
+            raise RuntimeError(f'IARL_PRODUCER {k}: observed shape={a.shape}, dtype={a.dtype}; expected shape={sh}, dtype={dt}')
 def run(s,w=None,**kw):
-    return transition(np,s,witness() if w is None else w,source(**kw))
+    w=witness() if w is None else w
+    carry,out=transition(np,s,w,source(**kw))
+    producer_schema(w,carry,out)
+    return carry,out
+def mode_dtype_fixtures():
+    cases=[]
+    for shape in ((),(2,3)):
+        for mode,loads in enumerate(((0,0),(1,0),(0,1),(1,1))):
+            p=np.broadcast_to(packed(loads),(shape+(20,)))
+            shift=np.zeros(shape+(2,),f);valid=np.ones(shape,i)
+            _,m,_,good=risk(np,p,shift,valid)
+            require(m.dtype==np.dtype(i) and m.shape==shape and np.all(m==mode) and np.all(good),'MODE_DTYPE')
+            cases.append({'shape':list(shape),'mode':mode,'dtype':str(m.dtype)})
+    return cases
 def scalar_fixtures(root):
     ns=legacy_core(root);checks=[]
     for loads in ((0,0),(1,0),(0,1),(.5,.5)):
@@ -147,6 +170,7 @@ def batch_fixture(root,motion):
             ex[key][:,k]=val
         scalar={key:v[0,k] for key,v in ex.items()}
         w=witness(prior,geom(k));s,out=transition(np,s,w,source_row(np,scalar))
+        producer_schema(w,s,out)
         require(out['bad']==0,'ROW_VALID_'+str(k))
         rows.append({**w,**s,**out});prior=geom(k)
     for key in (*c.WITNESS,*c.OUTPUT,*c.CARRY):
@@ -167,10 +191,17 @@ def batch_fixture(root,motion):
     observations={'state':actor,'privileged_state':priv}
     data=data._replace(reward=ex['iarl_delivered'].copy(),extras={'state_extras':ex},observation=observations,next_observation=observations)
     bad=actual_batch(np,data,pre,post,done,done)
-    require(not np.any(bad),'ACTUAL_BATCH_'+str(motion))
+    if np.any(bad):
+        indices=np.argwhere(bad)
+        raise RuntimeError(f'IARL_HOST_ACTUAL_BATCH_{motion}: bad_rows={len(indices)}, first_rows={indices[:16].tolist()}')
     m=reduce(np,data.reward,ex,bad,np.asarray(True))
     require(m['iarl_open']-m['iarl_close']==m['iarl_pending_delta'],'BATCH_PENDING')
     require(m['iarl_committed']==1 and m['iarl_positive_transfer']>0 and m['iarl_completion_credit']>0 and m['iarl_stability_pos']>0 and m['iarl_stability_neg']>0 and m['iarl_priority_neg']>0,'MATERIAL_BATCH')
+    # Independently prove the strict schema rejects an int64 mode; never cast it in checker.
+    wrong=dict(ex);wrong['iarl_mode']=ex['iarl_mode'].astype(np.int64)
+    try:actual_batch(np,data._replace(extras={'state_extras':wrong}),pre,post,done,done)
+    except RuntimeError as exc:require(str(exc).startswith('IARL_FIELD mode:'),'MODE_MUTATION_REJECTION')
+    else:raise RuntimeError('IARL_HOST_MODE_MUTATION_ACCEPTED')
     # Mutations batched in distinct lanes; each must be rejected independently.
     changes=(('iarl_risk_post',0,2,f(.123)),('iarl_track_l',1,2,f(.5)),
              ('iarl_age',2,2,i(77)),('iarl_safe',3,2,i(0)),('iarl_positive_used',4,2,f(.20)),
@@ -186,7 +217,7 @@ def batch_fixture(root,motion):
     rejected=reduce(np,reward,dirty,bad,np.asarray(False))
     require(rejected['iarl_committed']==0 and rejected['iarl_rejected']==1 and rejected['iarl_net']==0 and rejected['iarl_delta_sum']==0,'REJECTED_REDUCER')
     return dict(motion=motion,rows=int(np.prod(shape)),mutations_rejected=11,legacy_projection=True,
-                positive_transfer=int(m['iarl_positive_transfer']),completion=int(m['iarl_completion_credit']))
+                positive_transfer=int(m['iarl_positive_transfer']),completion=int(m['iarl_completion_credit']),dtype_mutations_rejected=1)
 
 def main():
     import m463_push_ppo_train as t
@@ -196,6 +227,12 @@ def main():
     for name in ('checkpoint','restore-report','reward-report'):p.add_argument('--'+name,type=Path,required=True)
     args=p.parse_args();root=Path(__file__).resolve().parents[2]
     require(t.ssrpc_static_no_native(),'NATIVE_IMPORT')
+    # Separate corrected attempt, prior STOP artifacts must remain unchanged.
+    previous=root/'m463_runs/m470_h4_m37_iarl_host_v1_outer.log'
+    receipt=root/'m463_runs/m470_h4_m37_iarl_host_v1_outer.receipt.json'
+    require(previous.is_file() and not previous.is_symlink() and previous.stat().st_size==1209 and digest(previous)=='5439b21f81f7b327773fc696d48091392a0e8f5795733963a694e61f45d66599','PREVIOUS_LOG')
+    require(receipt.is_file() and not receipt.is_symlink() and receipt.stat().st_size==310 and digest(receipt)=='15239e96575cff7f6a25b7de6dd220bad975927b5ba0ef445bcab61a8ef14bf3','PREVIOUS_RECEIPT')
+    print('IARL_NUMPY_VERSION',np.__version__,flush=True)
     require(git(root,'rev-parse','HEAD')==args.expected_head and git(root,'symbolic-ref','--short','HEAD')=='experiment/b1-hardware-scaled' and not git(root,'status','--porcelain','--untracked-files=no'),'HEAD')
     require(not re.search(rb'(?m)^[A-Z0-9_]+_GO:.*$',(root/'G1_RESEARCH_RULES.md').read_bytes()),'ACTIVE_MARKER')
     require(git(root,'rev-parse','HEAD:G1_RESEARCH_RULES.md')==git(root,'rev-parse',c.BASE+':G1_RESEARCH_RULES.md'),'ROOT_IDENTITY')
@@ -224,6 +261,9 @@ def main():
     subprocess.run(['bash','-n',str(root/'m463_iarl_host_launcher.sh')],check=True,timeout=30)
     for path in sources:
         if path.endswith('.py'):compile((root/path).read_bytes(),path,'exec')
+    mode_cases=mode_dtype_fixtures()
+    require(len(mode_cases)==8,'MODE_CASE_INVENTORY')
+    print('IARL_MODE_DTYPE_CASES',len(mode_cases),flush=True)
     cases=scalar_fixtures(root)
     require(len(cases)==37 and len(set(cases))==37,'CASE_INVENTORY')
     print('IARL_SCALAR_CASES',len(cases),flush=True)
@@ -235,9 +275,9 @@ def main():
     report=dict(status='FOCUSED_HOST_PASS',source_head=args.expected_head,source_sha256=hashlib.sha256(json.dumps(sources,sort_keys=True,separators=(',',':')).encode()).hexdigest(),
         sources=sources,joystick_sha256=digest(joystick),legacy={k:digest(root/k) for k in legacy},brax_sha256=original,held_generated_sha256=hashlib.sha256(generated.encode()).hexdigest(),
         parent_sha256=c.PARENT_SHA,parent_byte_evidence=True,typed_runtime_restore_verified=False,
-        scalar_cases=cases,batches=batches,zero_native_execution=True,runtime_held=True,promotion_authorized=False)
+        scalar_cases=cases,mode_dtype_cases=mode_cases,numpy_version=np.__version__,previous_stop_head='48d58d6292fca409873fdb6c5916834cd2a3b1fa',batches=batches,zero_native_execution=True,runtime_held=True,promotion_authorized=False)
     raw=(json.dumps(report,sort_keys=True,separators=(',',':'))+'\n').encode()
-    out=root/'m463_runs/m470_h4_m37_iarl_host_v1.json'
+    out=root/'m463_runs/m470_h4_m37_iarl_host_v1_r1.json'
     require(len(raw)<=65536 and out.parent.is_dir() and not out.parent.is_symlink(),'REPORT')
     with out.open('xb') as stream:stream.write(raw);stream.flush();os.fsync(stream.fileno())
     print('IARL_V1_FOCUSED_HOST_PASS '+hashlib.sha256(raw).hexdigest(),flush=True)

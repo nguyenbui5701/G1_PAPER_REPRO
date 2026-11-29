@@ -50,7 +50,7 @@ def risk(xp,packed,shift,valid):
     f=xp.float32
     loads,rects,xi=unpack(packed);xi=xi-shift
     loaded=loads>=f(c.LOAD)
-    mode=loaded[...,0].astype(xp.int32)+2*loaded[...,1].astype(xp.int32)
+    mode=(loaded[...,0].astype(xp.int32)+xp.int32(2)*loaded[...,1].astype(xp.int32)).astype(xp.int32)
     h,hgood=hull_distance(xp,xi,rects)
     dl,dr=(distance(xp,xi,rects[...,i,:]) for i in (0,1))
     d=xp.where(mode==3,h,xp.where(mode==1,dl,xp.where(mode==2,dr,f(0))))

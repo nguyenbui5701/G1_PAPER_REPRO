@@ -21,7 +21,8 @@ def actual_batch(xp,data,before,after,before_done,after_done):
     for k in (*c.WITNESS,*c.OUTPUT,*c.CARRY):
         v=x[c.PREFIX+k];tail=c.WITNESS.get(k,(8,) if k=='anchor' else ())
         dtype=i if k in c.INTS+c.INT_WITNESS+c.INT_OUTPUT else f
-        if v.shape!=sh+tail or v.dtype!=dtype:raise RuntimeError('IARL_FIELD '+k)
+        if v.shape!=sh+tail or v.dtype!=dtype:
+            raise RuntimeError(f'IARL_FIELD {k}: observed shape={v.shape}, dtype={v.dtype}; expected shape={sh+tail}, dtype={xp.dtype(dtype)}')
         values[k]=v
     base=x['ptr_clear_delivered']
     bad=ptr_clear_actual_batch_contract(xp,data._replace(reward=base),before,after,before_done,after_done)
