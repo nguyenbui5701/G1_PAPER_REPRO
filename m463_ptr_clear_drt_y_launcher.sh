@@ -7,7 +7,7 @@ if [[ ${1-} == --host ]]; then
   [[ $# == 1 && $1 =~ ^[0-9a-f]{40}$ ]] || exit 64
   expected=$1
   cd -- "$(dirname -- "$(readlink -f -- "$0")")" || exit 65
-  out=m463_runs/m470_h4_m33_ptr_clear_drt_y_host_v1.json
+  out=m463_runs/m470_h4_m33_ptr_clear_drt_y_host_v1_r1b.json
   log=${out%.json}_outer.log
   receipt=${out%.json}_outer.receipt.json
   [[ -d m463_runs && ! -L m463_runs && ! -e "$out" && ! -L "$out" && ! -e "$log" && ! -L "$log" && ! -e "$receipt" && ! -L "$receipt" ]] || exit 66

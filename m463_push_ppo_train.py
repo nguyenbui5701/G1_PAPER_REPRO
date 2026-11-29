@@ -25586,7 +25586,7 @@ def ptr_clear_drt_y_source_identity(root):
     return result
 
 # Filled once, after review of actual focused host receipt; no marker issued here.
-PTR_CLEAR_DRT_Y_HOST_REPORT=Path('m463_runs/m470_h4_m33_ptr_clear_drt_y_host_v1.json')
+PTR_CLEAR_DRT_Y_HOST_REPORT=Path('m463_runs/m470_h4_m33_ptr_clear_drt_y_host_v1_r1b.json')
 
 def ptr_clear_drt_y_acceptance(root):
     h4m12_require(type(PTR_CLEAR_DRT_Y_FOCUSED_ACCEPTANCE) is dict,'PTR_CLEAR_DRT_Y_RUNTIME_HELD')
@@ -26151,9 +26151,30 @@ def ptr_clear_drt_y_focused_reward(root):
     results=[]
     left=np.asarray([.10,.06,0.],f);right=np.zeros(3,f)
     for index,(motion,residual,boundary,timeout) in enumerate(cases):
+        case_id=index+1
+        print('DRT_Y_HOST_CASE_BEGIN',case_id,'motion',motion,'residual_mps',residual,
+              'initial_boundary',boundary,'timeout',timeout,flush=True)
         data,pre,post,done,bad=ptr_stand_lat_fixture_batch(root,motion=motion,
             initial_boundary=boundary,timeout=timeout)
-        h4m12_require(not np.any(bad),'DRT_Y_HOST_LEGACY_FIXTURE')
+        want_bad=np.zeros(shape,np.bool_)
+        if timeout:want_bad[:,30]=True
+        legacy_rows=int(np.count_nonzero(bad))
+        legacy_steps=np.flatnonzero(np.any(bad,axis=0)).tolist()
+        print('DRT_Y_HOST_LEGACY_MASK',case_id,'bad_rows',legacy_rows,
+              'bad_steps',legacy_steps,'expected_rows',int(np.count_nonzero(want_bad)),flush=True)
+        predicates={}
+        if timeout or np.any(bad):
+            def note(label,mask,actual=None,expected=None):
+                n=int(np.count_nonzero(np.broadcast_to(mask,shape)))
+                if n:predicates[label]=predicates.get(label,0)+n
+                return mask
+            traced=inst._ptr_r12_actual(np,data,pre,post,done,done,'ctrl',note)
+            print('DRT_Y_HOST_LEGACY_PREDICATES',case_id,predicates,flush=True)
+            h4m12_require(np.array_equal(traced,bad),'DRT_Y_HOST_TRACE_MASK')
+        h4m12_require(np.array_equal(data.extras['state_extras']['truncation']!=0,want_bad)
+            and np.array_equal(bad,want_bad)
+            and predicates==({'r12_1754_2':8192} if timeout else {}),
+            'DRT_Y_HOST_LEGACY_FIXTURE_CASE_'+str(case_id))
         data=Data(data.reward,data.discount,data.extras,data.observation,data.next_observation)
         base=data.extras['state_extras'];scored=base['ptr_scored']==1
         rows=[];rewards=[]
@@ -26171,9 +26192,14 @@ def ptr_clear_drt_y_focused_reward(root):
         reward=np.broadcast_to(np.asarray(rewards,f),shape).copy()
         candidate=data._replace(reward=reward,extras={'state_extras':ex})
         bad=inst.ptr_clear_drt_y_actual_batch_contract(np,candidate,pre,post,done,done)
+        candidate_rows=int(np.count_nonzero(bad))
+        candidate_steps=np.flatnonzero(np.any(bad,axis=0)).tolist()
+        print('DRT_Y_HOST_CANDIDATE_MASK',case_id,'bad_rows',candidate_rows,
+              'bad_steps',candidate_steps,flush=True)
         zero=(~scored)|(ex['ptr_drt_y_risk']==0)
         expected=-.0004*min(1.,max(0.,(abs(residual)-.15)/.60))
-        h4m12_require(not np.any(bad) and np.any(scored) and np.any(~scored)
+        h4m12_require(np.array_equal(bad,want_bad) and np.any(scored) and np.any(~scored)
+            and not np.any(scored & want_bad)
             and not np.any(scored&(base['m463_event']==1))
             and np.all(ex['ptr_drt_y_desired'][zero]==0)
             and np.all(ex['ptr_drt_y_delta'][zero]==0)
@@ -26181,15 +26207,21 @@ def ptr_clear_drt_y_focused_reward(root):
             and np.all(ex['ptr_drt_y_delta']<=0)
             and np.allclose(ex['ptr_drt_y_error'],abs(residual),atol=1e-6,rtol=0)
             and np.allclose(ex['ptr_drt_y_desired'][scored],expected,atol=1e-9,rtol=1e-6),
-            'DRT_Y_HOST_BATCH')
-        m=inst.ptr_clear_drt_y_reduce(np,reward,ex,bad,np.asarray(True))
-        h4m12_require(m['ptr_batch_committed']==1 and m['ptr_drt_y_nominal_nonzero']==0
-            and m['ptr_drt_y_nonzero_consumed']==np.count_nonzero(ex['ptr_drt_y_delta']<0)
-            and m['ptr_nonzero_consumed']==np.count_nonzero(ex['ptr_clear_delta']<0),
-            'DRT_Y_HOST_REDUCER')
+            'DRT_Y_HOST_BATCH_CASE_'+str(case_id))
+        valid=np.asarray(not np.any(bad))
+        m=inst.ptr_clear_drt_y_reduce(np,reward,ex,bad,valid)
+        h4m12_require(m['ptr_batch_committed']==int(not timeout)
+            and m['ptr_batch_rejected']==int(timeout) and m['ptr_drt_y_nominal_nonzero']==0
+            and m['ptr_drt_y_nonzero_consumed']==(0 if timeout else np.count_nonzero(ex['ptr_drt_y_delta']<0))
+            and m['ptr_nonzero_consumed']==(0 if timeout else np.count_nonzero(ex['ptr_clear_delta']<0)),
+            'DRT_Y_HOST_REDUCER_CASE_'+str(case_id))
         rejected=inst.ptr_clear_drt_y_reduce(np,reward,ex,bad,np.asarray(False))
-        h4m12_require(rejected['ptr_batch_committed']==0 and rejected['ptr_drt_y_nonzero_consumed']==0
-            and rejected['ptr_drt_y_consumed_delta']==0,'DRT_Y_HOST_REJECTED_REDUCER')
+        for view in ((m,rejected) if timeout else (rejected,)):
+            h4m12_require(view['ptr_batch_committed']==0 and view['ptr_batch_rejected']==1
+                and view['ptr_drt_y_nonzero_consumed']==view['ptr_nonzero_consumed']==0
+                and all(view[k]==0 for k in ('ptr_consumed_ptr_delta','ptr_consumed_dcr_delta',
+                    'ptr_consumed_total_delta','ptr_drt_y_consumed_delta','ptr_drt_y_consumed_total_delta')),
+                'DRT_Y_HOST_REJECTED_REDUCER_CASE_'+str(case_id))
         if index==2:
             dirty=dict(ex)
             mutations=(('ptr_drt_y_cmd_y',0,1,f(.25)),('ptr_drt_y_desired',1,1,f(0.)),
@@ -26201,12 +26233,18 @@ def ptr_clear_drt_y_focused_reward(root):
                 reward=corrupt,extras={'state_extras':dirty}),pre,post,done,done)
             h4m12_require(all(bool(bad[i,1]) for i in range(5)) and np.count_nonzero(bad)==5,
                 'DRT_Y_HOST_MUTATIONS')
-        results.append(dict(motion=motion,residual_mps=residual,initial_boundary=boundary,
+        results.append(dict(case_id=case_id,motion=motion,residual_mps=residual,initial_boundary=boundary,
             timeout=timeout,expected_drt_y_penalty=expected,
-            drt_y_nonzero=int(m['ptr_drt_y_nonzero_consumed']),
+            legacy_bad_rows=legacy_rows,candidate_bad_rows=candidate_rows,
+            bad_steps=candidate_steps,legacy_predicates=predicates,
+            batch_committed=bool(valid),drt_y_nonzero=int(m['ptr_drt_y_nonzero_consumed']),
             clear_nonzero=int(m['ptr_nonzero_consumed'])))
+        print('DRT_Y_HOST_CASE_PASS',case_id,'EXPECTED_REJECTION' if timeout else 'ACCEPTED',flush=True)
+    h4m12_require(len(results)==12 and sum(v['batch_committed'] for v in results)==11
+        and [v['case_id'] for v in results if not v['batch_committed']]==[10],
+        'DRT_Y_HOST_CASE_PARTITION')
     return dict(cases=results,actual_legacy_checker=True,material_mutations_rejected=5,
-                rejected_batch_consumption_zero=True)
+                positive_cases=11,expected_rejection_cases=1,rejected_batch_consumption_zero=True)
 
 
 def ptr_clear_drt_y_focused_host(argv):
