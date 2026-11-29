@@ -4,7 +4,7 @@ import jax.numpy as jp
 from . import config as c
 from .state import fields_init,sample_pack
 from .reward import transition
-from .train import constructor_admission
+from .runtime import constructor_admission
 from .instrumentation import source_row
 
 class IARLHeldCoverageJoystick(PTRClearHeldCoverageJoystick):
