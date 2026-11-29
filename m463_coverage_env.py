@@ -1393,6 +1393,24 @@ class CoverageJoystick(joystick.Joystick):
             # SSRPC_DISPATCH_GAP_END
             repeat_allowed=jp.where(ffe_block,
                 ffe_pick['first']&(ffe_new['phase']==FFE_REPEAT),repeat_allowed)
+        # H4M36_SPRE_REPEAT_HOOK_BEGIN
+        if type(self) is PTRClearSPREHeldCoverageJoystick:
+            # Same actual event and random draws; only the eligible first repeat due changes.
+            stand = (jp.all(pre_command == 0) &
+                jp.all(state.obs['state'][9:12] == 0) &
+                jp.all(state.obs['privileged_state'][9:12] == 0) &
+                jp.all(out['command'] == 0) &
+                jp.all(after.obs['state'][9:12] == 0) &
+                jp.all(after.obs['privileged_state'][9:12] == 0) &
+                (pre_source_step < 500) & (state.done == 0))
+            base_gap = gap
+            gap, eligible = ptr_spre_select_gap(jp, base_gap, event, count,
+                direction, stand, repeat_allowed)
+            out.update(ptr_spre_gap_base=jp.asarray(base_gap,jp.int32),
+                ptr_spre_gap_used=jp.asarray(gap,jp.int32),
+                ptr_spre_draw=jp.asarray(repeat_allowed,jp.int32),
+                ptr_spre_eligible=jp.asarray(eligible,jp.int32))
+        # H4M36_SPRE_REPEAT_HOOK_END
         new_next = jp.where(event & repeat_allowed, age + gap,
                             jp.where(event, jp.asarray(2**30, jp.int32), next_step))
         # If no repeat was sampled, do not allow a second event.
@@ -2478,3 +2496,73 @@ class PTRClearRTRHeldCoverageJoystick(PTRClearHeldCoverageJoystick):
         info['ptr_bad']=((info['ptr_bad']!=0)|(~valid)).astype(jp.int32)
         return after.replace(info=info,reward=reward)
 # H4M35_PTR_CLEAR_RTR_HELD_ENV_END
+
+# H4M36_PTR_CLEAR_SPRE_HELD_ENV_BEGIN
+PTR_SPRE_CARRY = ('pending','due','tail_side','tail_kind','tail_support','tail_coherent')
+PTR_SPRE_ROW = ('gap_base','gap_used','draw','eligible','assigned','reached','cancelled',
+                'tick_side','tick_kind','tick_support','tick_coherent')
+PTR_SPRE_FIELDS = tuple('ptr_spre_'+k for k in PTR_SPRE_CARRY+PTR_SPRE_ROW)
+
+
+def ptr_spre_init(xp):
+    return {k:xp.asarray(0,xp.int32) for k in PTR_SPRE_FIELDS}
+
+
+def ptr_spre_select_gap(xp, base_gap, event, count, direction, stand, repeat_allowed):
+    eligible = event & (count == 0) & ((direction == 2) | (direction == 3)) & stand & repeat_allowed
+    return xp.where(eligible,xp.asarray(30,xp.int32),base_gap),eligible
+
+
+def ptr_spre_transition(xp, old, ex):
+    """Track actual targeted assignment and origin support across committed rows."""
+    x=lambda k:ex[k]
+    prior=lambda k:old['ptr_spre_'+k]
+    boundary=x('h4_boundary')==1
+    terminal=x('r12_terminal')==1
+    event=x('m463_event')==1
+    repeat=x('m463_repeat')==1
+    eligible=x('ptr_spre_eligible')==1
+    assigned=xp.where(eligible,x('m463_direction')-1,0)
+    reached=xp.where(~boundary & repeat,prior('pending'),0)
+    cancelled=xp.where(boundary | (terminal & ~repeat),prior('pending'),0)
+    cancelled=xp.where(eligible & terminal,assigned,cancelled)
+    pending=xp.where(boundary | terminal | repeat,0,prior('pending'))
+    pending=xp.where(eligible & ~terminal,assigned,pending)
+    stand=(x('ptr_coherent')==1)&(x('ptr_pre_live')==1)&(x('h4_motion')==0)
+    tick=(x('h4_tick_kind')>0)&(~boundary)&(prior('tail_side')>0)
+    tick_coherent=tick & (prior('tail_coherent')==1) & stand & (x('h4_tick_same')==1)
+    side=xp.where(eligible,assigned,reached)
+    opened=event & (side>0) & ~terminal
+    keep=tick & (x('h4_tail_kind')>0) & ~terminal
+    vals=(pending,x('m463_next'),
+          xp.where(opened,side,xp.where(keep,prior('tail_side'),0)),
+          xp.where(opened,xp.where(repeat,2,1),xp.where(keep,prior('tail_kind'),0)),
+          xp.where(opened,x('m463_support_side'),xp.where(keep,prior('tail_support'),0)),
+          xp.where(opened,stand,xp.where(keep,tick_coherent,False)),
+          x('ptr_spre_gap_base'),x('ptr_spre_gap_used'),x('ptr_spre_draw'),x('ptr_spre_eligible'),
+          assigned,reached,cancelled,
+          xp.where(tick,prior('tail_side'),0),xp.where(tick,prior('tail_kind'),0),
+          xp.where(tick,prior('tail_support'),0),tick_coherent)
+    return {k:xp.asarray(v,xp.int32) for k,v in zip(PTR_SPRE_FIELDS,vals)}
+
+
+class PTRClearSPREHeldCoverageJoystick(PTRClearHeldCoverageJoystick):
+    """M36 only; constructor requires distinct held admission."""
+    def __init__(self,*,config):
+        from m463_push_ppo_train import ptr_clear_spre_constructor_admission
+        ptr_clear_spre_constructor_admission(config)
+        PTRRedHeldCoverageJoystick.__init__(self,arm='ctrl',config=config)
+
+    def reset(self,rng):
+        state=super().reset(rng)
+        info=dict(state.info)
+        info.update(ptr_spre_init(jp))
+        return state.replace(info=info)
+
+    def step(self,state,action):
+        old={k:state.info[k] for k in PTR_SPRE_FIELDS}
+        after=super().step(state,action)
+        info=dict(after.info)
+        info.update(ptr_spre_transition(jp,old,info))
+        return after.replace(info=info)
+# H4M36_PTR_CLEAR_SPRE_HELD_ENV_END

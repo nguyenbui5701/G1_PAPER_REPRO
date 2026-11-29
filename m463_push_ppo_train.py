@@ -19213,6 +19213,9 @@ PTR_R12_RED_OUTPUTS={'ctrl':'m463_runs/m470_h4_m29_ptr_red_ctrl_v1',
 
 def ptr_r12_red_environment_claim(environment,config):
     """No new context, reservation, worker, or authorization in R18A."""
+    from m463_coverage_env import PTRClearSPREHeldCoverageJoystick
+    if type(environment) is PTRClearSPREHeldCoverageJoystick:
+        raise RuntimeError('PTR_CLEAR_SPRE_RUNTIME_HELD')
     from m463_coverage_env import PTRClearHeldCoverageJoystick, PTRClearLatHeldCoverageJoystick, PTRClearStandLatHeldCoverageJoystick, PTRClearDRTYHeldCoverageJoystick, PTRClearDRTYTRSHeldCoverageJoystick, PTRClearRTRHeldCoverageJoystick
     if type(environment) is PTRClearRTRHeldCoverageJoystick:
         return ptr_clear_rtr_claim_environment(environment,config)
@@ -28313,3 +28316,160 @@ def ptr_clear_rtr_focused_host(argv):
 # H4M35_PTR_CLEAR_RTR_FOCUSED_HOST_END
 
 
+
+# H4M36_PTR_CLEAR_SPRE_HELD_HOST_BEGIN
+PTR_CLEAR_SPRE_FOCUSED_ACCEPTANCE=None
+PTR_CLEAR_SPRE_HOST_REPORT=Path('m463_runs/m470_h4_m36_ptr_clear_spre_host_v1.json')
+PTR_CLEAR_SPRE_LAUNCHER='m463_ptr_clear_spre_launcher.sh'
+
+
+def ptr_clear_spre_constructor_admission(config):
+    raise RuntimeError('PTR_CLEAR_SPRE_RUNTIME_HELD')
+
+
+def ptr_clear_spre_focused_core(root):
+    """Only new scheduler/ledger fixtures. No native environment construction."""
+    import ast
+    import numpy as np
+    import m463_instrument_brax as inst
+    tree=ast.parse((root/'m463_coverage_env.py').read_bytes())
+    names={'ptr_spre_init','ptr_spre_select_gap','ptr_spre_transition'}
+    assigns={'PTR_SPRE_CARRY','PTR_SPRE_ROW','PTR_SPRE_FIELDS'}
+    nodes=[n for n in tree.body if (isinstance(n,ast.FunctionDef) and n.name in names)
+        or (isinstance(n,ast.Assign) and any(isinstance(q,ast.Name) and q.id in assigns for q in n.targets))]
+    h4m12_require(len(nodes)==6,'SPRE_HOST_AST')
+    ns={};exec(compile(ast.Module(body=nodes,type_ignores=[]),'<SPRE exact environment core>','exec'),ns)
+    h4m12_require(ns['PTR_SPRE_FIELDS']==inst.PTR_SPRE_FIELDS and ns['PTR_SPRE_CARRY']==inst.PTR_SPRE_CARRY,'SPRE_HOST_FIELDS')
+    i=np.int32;b=np.bool_
+    select=ns['ptr_spre_select_gap'];step=ns['ptr_spre_transition'];init=lambda:ns['ptr_spre_init'](np)
+    cases=((15,1,0,2,1,1,30,1),(29,1,0,3,1,1,30,1),(30,1,0,2,1,1,30,1),
+        (15,0,0,2,1,1,15,0),(15,1,1,2,1,1,15,0),(15,1,0,0,1,1,15,0),
+        (15,1,0,2,0,1,15,0),(15,1,0,2,1,0,15,0))
+    for gap,event,count,direction,stand,draw,want,eligible in cases:
+        a,q=select(np,i(gap),b(event),i(count),i(direction),b(stand),b(draw))
+        h4m12_require(int(a)==want and int(q)==eligible,'SPRE_HOST_GAP')
+    shape=(8192,32)
+    fields=('h4_boundary','r12_terminal','m463_event','m463_repeat','m463_direction',
+        'ptr_coherent','ptr_pre_live','h4_motion','h4_tick_kind','h4_tick_same',
+        'h4_tail_kind','m463_support_side','h4_repeat_assigned','h4_age','h4_target',
+        'h4_repeat_origin_motion','m463_repeat_gap','m463_repeat_side_target',
+        'm463_repeat_side_matched','m463_repeat_side_fallback','h4_class',
+        'h4_tick_age','h4_tick_survived','m463_next')
+    def fixture(side=1,standing=True,fallback=False,cancel=False):
+        old=init();old['ptr_spre_due']=i(20)
+        before={k:np.full(8192,old[k],i) for k in tuple('ptr_spre_'+v for v in inst.PTR_SPRE_CARRY)}
+        rows=[];src=[];due=20;active=0;age=0
+        for t in range(32):
+            absolute=20+t;event=t==0 or (t==30 and not fallback and not cancel and standing)
+            repeat=event and t!=0;terminal=cancel and t==10
+            # Fallback fixture starts a target, then carries it beyond the rollout;
+            # no fabricated reached event when the deadline lies outside the batch.
+            draw=t==0
+            g,e=select(np,i(15),b(event),i(int(repeat)),i(side+1),b(standing),b(draw))
+            target=due
+            due=absolute+int(g) if event and draw else (2**30 if event else target)
+            tick=active>0 and not event
+            tick_age=age+1 if tick else 0
+            if event:active=2 if repeat else 1;age=0
+            elif terminal:active=0;age=0
+            elif tick:age=tick_age
+            d={k:i(0) for k in fields}
+            d.update(h4_boundary=i(0),r12_terminal=i(terminal),m463_event=i(event),
+                m463_repeat=i(repeat),m463_direction=i(side+1),ptr_coherent=i(1),
+                ptr_pre_live=i(1),h4_motion=i(0 if standing else 2),
+                h4_tick_kind=i(1 if tick and t<=30 else (2 if tick else 0)),
+                h4_tick_same=i(tick),h4_tail_kind=i(active),m463_support_side=i(side),
+                h4_repeat_assigned=i(event and not repeat and draw),h4_age=i(absolute),
+                h4_target=i(target),h4_repeat_origin_motion=i(0 if standing else 2),
+                m463_repeat_gap=i(t if repeat else 0),m463_repeat_side_target=i(side if repeat else 0),
+                m463_repeat_side_matched=i(repeat),m463_repeat_side_fallback=i(0),
+                h4_class=i(1),h4_tick_age=i(tick_age),h4_tick_survived=i(tick and not terminal),
+                m463_next=i(due),ptr_spre_gap_base=i(15),ptr_spre_gap_used=i(g),
+                ptr_spre_draw=i(draw),ptr_spre_eligible=i(e))
+            old=step(np,old,d);rows.append(old);src.append(d)
+        ex={k:np.broadcast_to(np.asarray([v[k] for v in src],i),shape).copy() for k in fields}
+        ex.update({k:np.broadcast_to(np.asarray([v[k] for v in rows],i),shape).copy() for k in inst.PTR_SPRE_FIELDS})
+        after={k:np.full(8192,old[k],i) for k in before}
+        return ex,before,after
+    results=[]
+    for side,standing,fallback,cancel in ((1,True,False,False),(2,True,False,False),
+        (1,False,False,False),(2,True,True,False),(1,True,False,True)):
+        ex,pre,post=fixture(side,standing,fallback,cancel)
+        mask=inst.ptr_clear_spre_contract(np,ex,pre,post)
+        h4m12_require(not bool(np.any(mask)),'SPRE_HOST_LEDGER_CASE')
+        metric=inst.ptr_spre_metrics(np,ex,np.asarray(True))
+        n=8192 if standing else 0
+        h4m12_require(metric[f'ptr_spre_assigned_{side}']==n and metric[f'ptr_spre_retimed_{side}']==n,'SPRE_HOST_ASSIGN')
+        h4m12_require(metric[f'ptr_spre_reached_{side}']==(n if not fallback and not cancel else 0),'SPRE_HOST_REACHED')
+        h4m12_require(metric[f'ptr_spre_cancelled_{side}']==(n if cancel else 0),'SPRE_HOST_CANCEL')
+        h4m12_require(all(v==0 for v in inst.ptr_spre_metrics(np,ex,np.asarray(False)).values()),'SPRE_HOST_REJECTED_CONSUMPTION')
+        results.append(dict(side=side,standing=standing,pending_only=fallback,terminal_cancel=cancel,
+            assigned=int(metric[f'ptr_spre_assigned_{side}']),reached=int(metric[f'ptr_spre_reached_{side}']),
+            cancelled=int(metric[f'ptr_spre_cancelled_{side}'])))
+    ex,pre,post=fixture()
+    for row,k,value in ((0,'ptr_spre_gap_used',29),(1,'ptr_spre_due',99),(2,'ptr_spre_pending',0),
+                        (3,'ptr_spre_tick_coherent',0),(4,'ptr_spre_reached',1),
+                        (5,'ptr_spre_tail_support',3)):
+        dirty=dict(ex);dirty[k]=dirty[k].copy();dirty[k][0,row]=i(value)
+        h4m12_require(bool(inst.ptr_clear_spre_contract(np,dirty,pre,post)[0,row]),'SPRE_HOST_MUTATION_'+k)
+    return dict(gap_cases=len(cases),ledger_cases=results,material_mutations=6,
+        rejected_consumption_zero=True,scope='synthetic scheduler/ledger only; no native or full legacy Transition replay')
+
+
+def ptr_clear_spre_focused_host(argv):
+    """Check current exact held source, M30 lineage and focused new core."""
+    import re,subprocess
+    from importlib.machinery import PathFinder
+    from m463_instrument_brax import make_ptr_clear_held_source,make_ptr_clear_spre_held_source,PINNED_SHA
+    root=Path(__file__).resolve().parent
+    p=argparse.ArgumentParser(description='M36 SPRE host-only focused preflight')
+    for name in ('checkpoint','restore-report','reward-report'):p.add_argument('--'+name,type=Path,required=True)
+    a=p.parse_args(argv)
+    h4m12_require(ssrpc_static_no_native() and PTR_CLEAR_SPRE_FOCUSED_ACCEPTANCE is None,'SPRE_HOST_ONLY')
+    h4m12_require(not re.findall(rb'(?m)^[A-Z0-9_]+_GO:.*$',(root/'G1_RESEARCH_RULES.md').read_bytes()),'SPRE_HOST_ROOT')
+    git=lambda *v:subprocess.check_output(['git',*v],cwd=root,timeout=30)
+    h4m12_require(not git('status','--porcelain','--untracked-files=no') and git('symbolic-ref','--short','HEAD').decode().strip()=='experiment/b1-hardware-scaled','SPRE_HOST_TREE')
+    out=root/PTR_CLEAR_SPRE_HOST_REPORT
+    h4m12_require(out.parent.is_dir() and not out.parent.is_symlink() and not out.exists() and not out.is_symlink(),'SPRE_HOST_REPORT_UNUSED')
+    pins=ptr_clear_rtr_source_identity(root)
+    path=root/PTR_CLEAR_SPRE_LAUNCHER
+    h4m12_require(path.is_file() and not path.is_symlink() and path.read_bytes()==git('show','HEAD:'+PTR_CLEAR_SPRE_LAUNCHER),'SPRE_HOST_LAUNCHER')
+    pins[PTR_CLEAR_SPRE_LAUNCHER]=digest(path)
+    parent=ptr_clear_rtr_parent_evidence(root)
+    h4m12_require(parent['parent_pins'][PTR_CLEAR_FULL]==PTR_CLEAR_RTR_PARENT_SHA,'SPRE_HOST_PARENT')
+    ptr_clear_bootstrap(a);boot=ssrpc_bootstrap_identity(root)
+    h4m12_require(boot==PTR_R8A_STATIC_BOOT,'SPRE_HOST_BOOT')
+    for name in pins:
+        if name.endswith('.py'):compile((root/name).read_bytes(),name,'exec')
+    subprocess.run(['bash','-n',str(path)],check=True,timeout=30)
+    spec=PathFinder.find_spec('brax',sys.path)
+    h4m12_require(spec is not None and spec.origin is not None,'SPRE_HOST_BRAX_PATH')
+    raw=(Path(spec.origin).resolve().parent/'training/agents/ppo/train.py').read_bytes()
+    old,oldsha=make_ptr_clear_held_source(raw);held,original=make_ptr_clear_spre_held_source(raw)
+    h4m12_require(oldsha==original==PINNED_SHA and hashlib.sha256(raw).hexdigest()==PINNED_SHA
+        and hashlib.sha256(old.encode()).hexdigest()=='148f8ba06caf91d9794bcef99075b0b59339227e21cea3f5f1cc949392453fa2','SPRE_HOST_BRAX_BASE')
+    compile(held,'<SPRE held>', 'exec')
+    h4m12_require(held.count("raise RuntimeError('PTR_CLEAR_SPRE_GENERATED_EXECUTION_HOLD')")==1
+        and all(v in held for v in ('num_timesteps != 9961472','num_training_steps_per_epoch != 19','enumerate((5,5,5,4))',
+        'm470_resume_expected_steps != 25690112','total_steps != 35651584',PTR_CLEAR_RTR_PARENT_SHA,
+        'ptr_clear_spre_actual_batch_contract','ptr_clear_spre_reduce')),'SPRE_HOST_GENERATOR')
+    b=PTRClearBudget()
+    for event in ptr_clear_schedule():b.advance(event)
+    h4m12_require(b.complete and b.recorded==b.attempted==PTR_CLEAR_CAP and ptr_clear_rtr_expected_counters(8)==dict(steps=35651584,adam=5440,normalizer=436731904),'SPRE_HOST_BUDGET')
+    try:ptr_clear_spre_constructor_admission(None)
+    except RuntimeError as exc:h4m12_require(str(exc)=='PTR_CLEAR_SPRE_RUNTIME_HELD','SPRE_HOST_HOLD')
+    else:raise RuntimeError('SPRE_HOST_NOT_HELD')
+    checks=ptr_clear_spre_focused_core(root)
+    h4m12_require(ssrpc_static_no_native(),'SPRE_HOST_NO_NATIVE')
+    report=dict(status='FOCUSED_CORE_HOST_PASS',source_head=ptr_head(root),
+        source_sha256=hashlib.sha256(ptr_r7b_canonical(pins).encode()).hexdigest(),sources=pins,
+        held_generated_sha256=hashlib.sha256(held.encode()).hexdigest(),brax_sha256=original,
+        parent_sha256=PTR_CLEAR_RTR_PARENT_SHA,parent=parent,bootstrap_sha256=boot,budget=b.snapshot(),
+        final_counters=ptr_clear_rtr_expected_counters(8),checks=checks,
+        zero_native_execution=True,promotion_authorized=False,ppo_runtime_ready=False)
+    raw=(ptr_r7b_canonical(report)+'\n').encode()
+    h4m12_require(len(raw)<=65536,'SPRE_HOST_REPORT_CAP')
+    with out.open('xb') as f:f.write(raw);f.flush();os.fsync(f.fileno())
+    print('PTR_CLEAR_SPRE_FOCUSED_CORE_HOST_PASS',hashlib.sha256(raw).hexdigest(),flush=True)
+    print(raw.decode(),end='',flush=True)
+# H4M36_PTR_CLEAR_SPRE_HELD_HOST_END

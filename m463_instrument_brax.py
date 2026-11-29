@@ -4068,3 +4068,135 @@ def make_ptr_clear_rtr_held_source(raw):
     compile(result,'<PTR CLEAR RTR held generated>','exec')
     return result,original
 # H4M35_PTR_CLEAR_RTR_HELD_INSTRUMENT_END
+
+# H4M36_PTR_CLEAR_SPRE_HELD_INSTRUMENT_BEGIN
+PTR_SPRE_CARRY = ('pending','due','tail_side','tail_kind','tail_support','tail_coherent')
+PTR_SPRE_ROW = ('gap_base','gap_used','draw','eligible','assigned','reached','cancelled',
+                'tick_side','tick_kind','tick_support','tick_coherent')
+PTR_SPRE_FIELDS = tuple('ptr_spre_'+k for k in PTR_SPRE_CARRY+PTR_SPRE_ROW)
+PTR_SPRE_TAIL_AGES=(10,25,50,100,250)
+
+
+def ptr_clear_spre_contract(xp,ex,before,after):
+    """Reconstruct target due, actual matched repeat and tail carry independently."""
+    shape=(8192,32);i=xp.int32
+    for k in PTR_SPRE_FIELDS:
+        if ex[k].shape!=shape or ex[k].dtype!=i:raise RuntimeError('SPRE_FIELD_SCHEMA '+k)
+    x=lambda k:ex['ptr_spre_'+k]
+    prior={}
+    bad=xp.zeros(shape,dtype=xp.bool_)
+    for k in PTR_SPRE_CARRY:
+        name='ptr_spre_'+k
+        for v in (before[name],after[name]):
+            if v.shape!=(8192,) or v.dtype!=i:raise RuntimeError('SPRE_CARRY_SCHEMA '+name)
+        prior[k]=xp.concatenate((before[name][:,None],x(k)[:,:-1]),axis=1)
+        bad=bad|((x(k)[:,-1:]!=after[name][:,None])&(xp.arange(32)==31))
+    p=lambda k:prior[k]
+    event=ex['m463_event']==1;repeat=ex['m463_repeat']==1
+    boundary=ex['h4_boundary']==1;terminal=ex['r12_terminal']==1
+    direction=ex['m463_direction'];support=ex['m463_support_side']
+    draw=x('draw')==1
+    stand=(ex['ptr_coherent']==1)&(ex['ptr_pre_live']==1)&(ex['h4_motion']==0)
+    eligible=event&~repeat&draw&stand&((direction==2)|(direction==3))
+    gap=xp.where(eligible,30,x('gap_base'))
+    assigned=xp.where(eligible,direction-1,0)
+    reached=xp.where(~boundary&repeat,p('pending'),0)
+    cancelled=xp.where(boundary|(terminal&~repeat),p('pending'),0)
+    cancelled=xp.where(eligible&terminal,assigned,cancelled)
+    pending=xp.where(eligible&~terminal,assigned,xp.where(boundary|terminal|repeat,0,p('pending')))
+    due=xp.where(event&draw,ex['h4_age']+gap,xp.where(event,2**30,ex['h4_target']))
+    side=xp.where(eligible,assigned,reached)
+    opened=event&(side>0)&~terminal
+    tick=(ex['h4_tick_kind']>0)&~boundary&(p('tail_side')>0)
+    coherent=tick&(p('tail_coherent')==1)&stand&(ex['h4_tick_same']==1)
+    keep=tick&(ex['h4_tail_kind']>0)&~terminal
+    values=dict(eligible=eligible,gap_used=gap,assigned=assigned,reached=reached,
+        cancelled=cancelled,pending=pending,due=due,
+        tail_side=xp.where(opened,side,xp.where(keep,p('tail_side'),0)),
+        tail_kind=xp.where(opened,xp.where(repeat,2,1),xp.where(keep,p('tail_kind'),0)),
+        tail_support=xp.where(opened,support,xp.where(keep,p('tail_support'),0)),
+        tail_coherent=xp.where(opened,stand,xp.where(keep,coherent,False)),
+        tick_side=xp.where(tick,p('tail_side'),0),tick_kind=xp.where(tick,p('tail_kind'),0),
+        tick_support=xp.where(tick,p('tail_support'),0),tick_coherent=coherent)
+    for k,v in values.items():bad=bad|(x(k)!=v)
+    bad=bad|((x('draw')!=0)&(x('draw')!=1))|(x('gap_base')<15)|(x('gap_base')>30)
+    bad=bad|((ex['h4_repeat_assigned']==1)!=(event&~repeat&draw))
+    bad=bad|(~boundary&(p('due')!=ex['h4_target']))
+    bad=bad|(p('pending')<0)|(p('pending')>2)|(p('tail_side')<0)|(p('tail_side')>2)
+    bad=bad|(p('tail_kind')<0)|(p('tail_kind')>2)|(p('tail_support')<0)|(p('tail_support')>3)
+    bad=bad|((p('tail_coherent')!=0)&(p('tail_coherent')!=1))|((p('tail_side')==0)&(p('tail_kind')!=0))
+    bad=bad|((reached>0)&((direction!=reached+1)|(ex['h4_repeat_origin_motion']!=0)|
+                         (ex['m463_repeat_gap']<30)|(ex['m463_repeat_gap']>38)))
+    bad=bad|((reached>0)&((ex['m463_repeat_side_target']!=reached)|
+        ((ex['m463_repeat_side_matched']==1)!=(support==reached))|
+        ((ex['m463_repeat_side_fallback']==1)!=(support!=reached))))
+    bad=bad|((reached>0)&(ex['h4_age']<ex['h4_target']))|((reached>0)&(support!=reached)&(ex['h4_age']!=ex['h4_target']+8))
+    bad=bad|(tick&(p('tail_kind')!=ex['h4_tick_kind']))|(eligible&(ex['h4_class']==0))
+    return bad
+
+
+def ptr_clear_spre_actual_batch_contract(xp,data,before,after,before_done,after_done):
+    legacy=ptr_clear_actual_batch_contract(xp,data,before,after,before_done,after_done)
+    return legacy|ptr_clear_spre_contract(xp,data.extras['state_extras'],before,after)
+
+
+def ptr_spre_metrics(xp,extras,valid):
+    """Only counts from the pre-SGD qualified batch; no desired-only exposure."""
+    x=lambda k:extras['ptr_spre_'+k]
+    c=lambda v:xp.sum((v&valid).astype(xp.float32))
+    out={}
+    support=extras['m463_support_side'];motion=extras['h4_motion']
+    stand=(motion==0)&(extras['ptr_coherent']==1)&(extras['ptr_pre_live']==1)
+    for side in (1,2):
+        a=x('assigned')==side;r=x('reached')==side
+        out[f'assigned_{side}']=c(a)
+        out[f'retimed_{side}']=c(a&(x('gap_base')<30))
+        out[f'reached_{side}']=c(r)
+        out[f'cancelled_{side}']=c(x('cancelled')==side)
+        out[f'matched_{side}']=c(r&(support==side))
+        out[f'fallback_{side}']=c(r&(support!=side))
+        out[f'stand_matched_{side}']=c(r&(support==side)&stand)
+        out[f'stand_reached_{side}']=c(r&stand)
+        for m in range(6):out[f'reached_motion_{side}_{m}']=c(r&(motion==m))
+        for kind,mask in ((1,a),(2,r)):
+            for s in range(4):
+                out[f'event_{side}_{kind}_support_{s}']=c(mask&(support==s))
+            for age in PTR_SPRE_TAIL_AGES:
+                tick=(x('tick_side')==side)&(x('tick_kind')==kind)&(extras['h4_tick_age']==age)
+                out[f'tail_{side}_{kind}_{age}']=c(tick)
+                out[f'joint_tail_{side}_{kind}_{age}']=c(tick&(x('tick_coherent')==1)&(extras['h4_tick_survived']==1))
+    return {'ptr_spre_'+k:v for k,v in out.items()}
+
+
+def ptr_clear_spre_reduce(xp,reward,extras,bad,valid):
+    out=ptr_clear_reduce(xp,reward,extras,bad,valid)
+    out.update(ptr_spre_metrics(xp,extras,valid))
+    return out
+
+
+def make_ptr_clear_spre_held_source(raw):
+    base,original=make_ptr_clear_held_source(raw)
+    fmt=lambda fields:"extra_fields=('truncation', "+', '.join(repr(k) for k in fields)+'),'
+    fields=EXT_FIELDS+H4_EXT_FIELDS+R12_FIELDS+PTR_FIELDS+PTR_CLEAR_FIELDS
+    cap="    ptr_before={k:state.info[k] for k in ('ptr_active','ptr_age','ptr_side','ptr_kind','ptr_motion','step')}\n"
+    old_hold="  raise RuntimeError('PTR_CLEAR_GENERATED_EXECUTION_HOLD')\n"
+    new_hold="  raise RuntimeError('PTR_CLEAR_SPRE_GENERATED_EXECUTION_HOLD')\n"
+    edits=((cap,cap+"    ptr_before.update({k:state.info[k] for k in "+repr(tuple('ptr_spre_'+k for k in PTR_SPRE_CARRY))+"})\n"),
+        (old_hold,new_hold),(fmt(fields),fmt(fields+PTR_SPRE_FIELDS)),
+        ('from m463_instrument_brax import ptr_clear_actual_batch_contract,ptr_clear_reduce',
+         'from m463_instrument_brax import ptr_clear_spre_actual_batch_contract,ptr_clear_spre_reduce'),
+        ('r12_bad=ptr_clear_actual_batch_contract(jnp,data,','r12_bad=ptr_clear_spre_actual_batch_contract(jnp,data,'),
+        ('coverage.update(ptr_clear_reduce(jnp,data.reward,r12_extra,r12_bad,r12_valid))',
+         'coverage.update(ptr_clear_spre_reduce(jnp,data.reward,r12_extra,r12_bad,r12_valid))'),
+        ('m470_resume_expected_steps != 15728640','m470_resume_expected_steps != 25690112'),
+        ("_m470_sha(m470_raw).hexdigest() != 'b8540c6ab1b282d8605910515af4dc86065beb69417b28752f49178ba617ab1e'",
+         "_m470_sha(m470_raw).hexdigest() != '1e064ae00a56fdde50048a7c31e6519f3dddd904203c354fba4639bf7c78945a'"),
+        ('total_steps != 25690112','total_steps != 35651584'))
+    result=base
+    for a,b in edits:result=h4c_once(result,a,b)
+    back=result
+    for a,b in reversed(edits):back=h4c_once(back,b,a)
+    if back!=base or result.count(new_hold)!=1:raise RuntimeError('SPRE_GENERATOR_REVERSE')
+    compile(result,'<PTR CLEAR SPRE held generated>','exec')
+    return result,original
+# H4M36_PTR_CLEAR_SPRE_HELD_INSTRUMENT_END
