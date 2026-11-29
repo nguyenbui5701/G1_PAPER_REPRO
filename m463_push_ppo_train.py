@@ -28318,7 +28318,7 @@ def ptr_clear_rtr_focused_host(argv):
 
 
 # H4M36_PTR_CLEAR_SPRE_HELD_HOST_BEGIN
-PTR_CLEAR_SPRE_FOCUSED_ACCEPTANCE=None
+PTR_CLEAR_SPRE_FOCUSED_ACCEPTANCE={'report_sha256': 'cf836c28bf092afc7064b06c2d3dc071ef4a64dbb16258c17db43273454dd77b', 'source_head': '87d0d0875da82502cef2aebdefea70f05d9ca9d4', 'source_sha256': '603d061f90778bfe69ddf9561990cc8da02237c7256a7377c87d7371d1594091', 'generated_sha256': '3e436438ae25e0ae9ac7110401a770d4cce1a13f9a266d36d8198698af2decd9'}
 PTR_CLEAR_SPRE_HOST_REPORT=Path('m463_runs/m470_h4_m36_ptr_clear_spre_host_v1.json')
 PTR_CLEAR_SPRE_LAUNCHER='m463_ptr_clear_spre_launcher.sh'
 
