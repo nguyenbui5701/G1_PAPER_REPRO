@@ -28351,37 +28351,41 @@ def ptr_clear_spre_focused_core(root):
         'h4_repeat_origin_motion','m463_repeat_gap','m463_repeat_side_target',
         'm463_repeat_side_matched','m463_repeat_side_fallback','h4_class',
         'h4_tick_age','h4_tick_survived','m463_next')
-    def fixture(side=1,standing=True,fallback=False,cancel=False,prior_fallback=False):
+    def fixture(side=1,standing=True,fallback=False,cancel=False,prior_fallback=False,tail_start=None,tail_break=False):
         old=init()
         start=50 if prior_fallback else 20
-        old['ptr_spre_due']=i(start)
+        initial_due=2**30 if tail_start is not None else start
+        old['ptr_spre_due']=i(initial_due)
         if prior_fallback:
             old.update(ptr_spre_pending=i(side),ptr_spre_tail_side=i(side),ptr_spre_tail_kind=i(1),
                 ptr_spre_tail_support=i(side),ptr_spre_tail_coherent=i(1))
+        if tail_start is not None:
+            old.update(ptr_spre_tail_side=i(side),ptr_spre_tail_kind=i(2),ptr_spre_tail_support=i(side),ptr_spre_tail_coherent=i(1))
         before={k:np.full(8192,old[k],i) for k in tuple('ptr_spre_'+v for v in inst.PTR_SPRE_CARRY)}
-        rows=[];src=[];due=start;active=1 if prior_fallback else 0;age=29 if prior_fallback else 0
+        rows=[];src=[];due=initial_due;active=2 if tail_start is not None else (1 if prior_fallback else 0);age=tail_start if tail_start is not None else (29 if prior_fallback else 0)
         for t in range(32):
             absolute=start+t
-            event=(t==8) if prior_fallback else (t==0 or (t==30 and not fallback and not cancel and standing) or (t==15 and not standing))
+            event=False if tail_start is not None else ((t==8) if prior_fallback else (t==0 or (t==30 and not fallback and not cancel and standing) or (t==15 and not standing)))
             repeat=event and (prior_fallback or t!=0);terminal=cancel and t==10
+            boundary=cancel and t==11
             # Fallback fixture starts a target, then carries it beyond the rollout;
             # no fabricated reached event when the deadline lies outside the batch.
-            draw=t==0 and not prior_fallback
+            draw=t==0 and not prior_fallback and tail_start is None
             g,e=select(np,i(15),b(event),i(int(repeat)),i(side+1),b(standing),b(draw))
-            target=due
+            target=absolute+20 if boundary else due
             due=absolute+int(g) if event and draw else (2**30 if event else target)
             prior_kind=active
             tick=active>0 and not event
             tick_age=age+1 if tick else 0
             if event:active=2 if repeat else 1;age=0
-            elif terminal:active=0;age=0
+            elif terminal or boundary or tick_age==250:active=0;age=0
             elif tick:age=tick_age
             d={k:i(0) for k in fields}
-            d.update(h4_boundary=i(0),r12_terminal=i(terminal),m463_event=i(event),
-                m463_repeat=i(repeat),m463_direction=i(side+1),ptr_coherent=i(1),
+            d.update(h4_boundary=i(boundary),r12_terminal=i(terminal),m463_event=i(event),
+                m463_repeat=i(repeat),m463_direction=i(side+1),ptr_coherent=i(not (tail_break and t==0)),
                 ptr_pre_live=i(1),h4_motion=i(0 if standing else 2),
                 h4_tick_kind=i(prior_kind if tick else 0),
-                h4_tick_same=i(tick),h4_tail_kind=i(active),m463_support_side=i(3-side if prior_fallback and repeat else side),
+                h4_tick_same=i(tick),h4_tail_kind=i(active),m463_support_side=i(3-side if ((prior_fallback and t<=8) or (fallback and t>=30)) else side),
                 h4_repeat_assigned=i(event and not repeat and draw),h4_age=i(absolute),
                 h4_target=i(target),h4_repeat_origin_motion=i(0 if standing else 2),
                 m463_repeat_gap=i((38 if prior_fallback else t) if repeat else 0),m463_repeat_side_target=i(side if repeat else 0),
@@ -28419,6 +28423,12 @@ def ptr_clear_spre_focused_core(root):
     h4m12_require(not bool(np.any(inst.ptr_clear_spre_contract(np,ex,pre,post))),'SPRE_HOST_FALLBACK')
     met=inst.ptr_spre_metrics(np,ex,np.asarray(True))
     h4m12_require(met['ptr_spre_fallback_2']==8192 and met['ptr_spre_assigned_2']==0,'SPRE_HOST_FALLBACK_COUNT')
+    for tail_start in (99,249):
+        for broken in (False,True):
+            ex,pre,post=fixture(1,True,tail_start=tail_start,tail_break=broken)
+            h4m12_require(not bool(np.any(inst.ptr_clear_spre_contract(np,ex,pre,post))),'SPRE_HOST_LONG_TAIL')
+            met=inst.ptr_spre_metrics(np,ex,np.asarray(True))
+            h4m12_require(met[f'ptr_spre_tail_1_2_{tail_start+1}']==8192 and met[f'ptr_spre_matched_joint_tail_1_2_{tail_start+1}']==(0 if broken else 8192),'SPRE_HOST_LONG_TAIL_COUNT')
     # New combined actual Transition cases using exact inherited synthetic
     # DCR/PTR constructor with event schedule adapted to this intervention.
     import inspect
@@ -28463,7 +28473,7 @@ def ptr_clear_spre_focused_core(root):
         h4m12_require(bool(mask[0,0]),'SPRE_HOST_COMBINED_MUTATION')
         combined.append(dict(motion=motion,repeat_tick=repeat_tick,bad_rows=0,mutation_rejected=True))
     return dict(gap_cases=len(cases),ledger_cases=results,fallback_cases=1,material_mutations=8,
-        combined_actual_batch_cases=combined,rejected_consumption_zero=True,scope='synthetic actual Transition and scheduler/ledger; no native')
+        combined_actual_batch_cases=combined,long_tail_cases=4,rejected_consumption_zero=True,scope='synthetic actual Transition and scheduler/ledger; no native')
 
 
 def ptr_clear_spre_focused_host(argv):

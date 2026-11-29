@@ -4131,6 +4131,10 @@ def ptr_clear_spre_contract(xp,ex,before,after):
         ((ex['m463_repeat_side_matched']==1)!=(support==reached))|
         ((ex['m463_repeat_side_fallback']==1)!=(support!=reached))))
     bad=bad|((reached>0)&(ex['h4_age']<ex['h4_target']))|((reached>0)&(support!=reached)&(ex['h4_age']!=ex['h4_target']+8))
+    waiting=(p('pending')>0)&~boundary
+    expected_repeat=waiting&(ex['h4_age']>=ex['h4_target'])&(
+        (support==p('pending'))|(ex['h4_age']>=ex['h4_target']+8))
+    bad=bad|(waiting&((event&repeat)!=expected_repeat))|(waiting&(direction!=p('pending')+1))
     bad=bad|(tick&(p('tail_kind')!=ex['h4_tick_kind']))|(eligible&(ex['h4_class']==0))
     return bad
 
