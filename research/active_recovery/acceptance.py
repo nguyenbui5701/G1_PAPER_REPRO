@@ -21,7 +21,7 @@ ID='H4-M37-IARL-V1'
 ROLE='IARL_V1_CHILD_ROLE'
 BOOT='IARL_V1_BOOTSTRAP_SHA256'
 # Only a later Owner-approved acceptance commit can fill this line.
-R2B_ACCEPTANCE=None
+R2B_ACCEPTANCE={'report_sha256': '240404051bbd03ba59a7c548b3f2f8799500ad6bff3f21f42dfe50522529ad3e', 'log_sha256': 'd6fb6b9026c05fb49c799e1be5ea80e40f56b9a2b88e08ab69ff05e722d83a08', 'receipt_sha256': '2adcc171277333919ee496f7cdee495056ceae044c2a8eed7a87c99ee6832cf2', 'source_head': '9a89a2a5ffd5be6f63b780f07941051a61d47926', 'source_sha256': 'b66b55375192952d5716365007f6bf4fd9e35f70e3c0a7d4a8897db176d1bd37', 'generated_sha256': '20ff6283d8f898284db4fe5d69aaf065648a235da45ddf4d37a1bcfb0e7c4da0', 'adapter_sha256': '16c79341fbc4c8f5e5ffc4ab180a2ca17f005336134aa5516de10a2abfa42fe8'}
 MODULES=('__init__','config','state','stability','stepping','reward','env','instrumentation',
          'train','host','acceptance','ledger','runtime','binding','qualify')
 
