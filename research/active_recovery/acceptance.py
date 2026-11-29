@@ -90,7 +90,21 @@ def binding_acceptance(root):
         and o['status']=='CAPTURE_COMPLETE' and o['outer_rc']==o['tee_rc']==0 and o['source_head']==a['source_head']
         and o['host_report_sha256']==a['report_sha256'] and o['outer_log_sha256']==a['log_sha256']
         and o['stored_log_bytes']==log.stat().st_size,'R2B_RECEIPT')
-    req(sha(canon(r['sources']).encode())==a['source_sha256'],'R2B_AGGREGATE')
+    req(sha(canon(r['sources']).encode())==a['source_sha256']
+        and sha(canon(r['adapter']).encode())==a['adapter_sha256'] and len(r['adapter'])==6
+        and r['held_generated_sha256']==HELD_SHA and r['parent_sha256']==c.PARENT_SHA
+        and r['core_report_sha256']==R2A_PINS['m470_h4_m37_iarl_host_v1_r1.json']
+        and r['hold_cases']==['authorization_held','constructor_held']
+        and r['runtime_held'] is True and r['typed_runtime_restore_verified'] is False
+        and r['cuda_resource_verified'] is False,'R2B_AGGREGATE')
+    reducer=r['reducer'];callback=r['callback']
+    req(reducer['rows']==262144 and reducer['legacy_projection'] is True
+        and reducer['material'] is True and reducer['rejected_zero'] is True
+        and reducer['mutations']==['missing_key','rejected','forbidden','carry','origin','joint','reward','credit','bound','bad']
+        and callback['chunks']==8 and callback['epochs']==2 and callback['legacy_checks']==35
+        and callback['exposure_checks']==64 and callback['legacy_totals_exact'] is True
+        and callback['zero_iarl_decision']=='EXPOSURE_INCONCLUSIVE' and callback['projection_calls']==8
+        and callback['mutation']=='epoch_reset','R2B_TEST_INVENTORY')
     current=source_identity(root)
     req(set(current)==set(r['sources']),'R2B_SOURCE_KEYS')
     for name,h in r['sources'].items():

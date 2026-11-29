@@ -11,7 +11,18 @@ from . import config as c
 
 def rejection(fn,label):
     try:fn()
-    except RuntimeError:return label
+    except RuntimeError as exc:
+        msg=str(exc)
+        expected={'authorization_held':'IARL_R2B_RUNTIME_HELD','constructor_held':'IARL_V1_RUNTIME_HELD',
+                  'missing_key':'IARL_LEDGER_SCHEMA','rejected':'IARL_LEDGER_BATCH',
+                  'forbidden':'IARL_LEDGER_BATCH','carry':'IARL_LEDGER_CARRY',
+                  'origin':'IARL_LEDGER_ORIGIN','joint':'IARL_LEDGER_JOINT',
+                  'credit':'IARL_LEDGER_DOSE','bound':'IARL_LEDGER_COMPONENT','bad':'IARL_LEDGER_BATCH'}
+        if label=='reward':a.req(msg.startswith(('IARL_LEDGER_ABS','IARL_LEDGER_BASE_FINAL')),'MUTATION_REASON '+label+' '+msg)
+        elif label=='epoch_reset':a.req(msg.startswith('IARL_LEDGER_EPOCH_RESET'),'MUTATION_REASON '+label+' '+msg)
+        elif label=='credit':a.req(msg.startswith(('IARL_LEDGER_DOSE','IARL_LEDGER_CREDIT')),'MUTATION_REASON '+label+' '+msg)
+        else:a.req(msg.startswith(expected[label]),'MUTATION_REASON '+label+' '+msg)
+        return label
     raise RuntimeError('IARL_BINDING_MUTATION_ACCEPTED '+label)
 
 def reducer_fixture(root):
@@ -69,7 +80,6 @@ def callback_fixture(root,ns):
         a.req(state.info['iarl_active'].shape==(1,8192),'CALLBACK_FAKE_SHAPE');box['projection_calls']+=1
     # Copy projected namespace and recompile its single callback definition
     # into it; do not patch historical module or production namespace.
-    src=inspect.getsource(t.ptr_clear_lat_chunk_callback)
     # Use exact code object with a private globals dict (no re-exec worker).
     import types
     private=dict(ns)
@@ -98,7 +108,7 @@ def callback_fixture(root,ns):
         metrics['r12_chunk_failed']=np.asarray(0.,np.float64)
         cb(j%4+1,object(),env,metrics)
     out=ledger.exposure(report['clear_chunks'],report['clear_epochs'])
-    a.req(all(out['checks'][k]==v for k,v in before['checks'].items()) and out['totals']==before['totals']
+    a.req(len(out['checks'])==64 and all(out['checks'][k]==v for k,v in before['checks'].items()) and out['totals']==before['totals']
           and out['halves']==before['halves'] and out['decision']=='EXPOSURE_INCONCLUSIVE'
           and out['checks']['iarl_eligible_total'] is False and box['projection_calls']==8
           and len(report['clear_epochs'])==2,'CALLBACK_RECONCILIATION')
