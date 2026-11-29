@@ -28368,6 +28368,7 @@ def ptr_clear_spre_focused_core(root):
             g,e=select(np,i(15),b(event),i(int(repeat)),i(side+1),b(standing),b(draw))
             target=due
             due=absolute+int(g) if event and draw else (2**30 if event else target)
+            prior_kind=active
             tick=active>0 and not event
             tick_age=age+1 if tick else 0
             if event:active=2 if repeat else 1;age=0
@@ -28377,7 +28378,7 @@ def ptr_clear_spre_focused_core(root):
             d.update(h4_boundary=i(0),r12_terminal=i(terminal),m463_event=i(event),
                 m463_repeat=i(repeat),m463_direction=i(side+1),ptr_coherent=i(1),
                 ptr_pre_live=i(1),h4_motion=i(0 if standing else 2),
-                h4_tick_kind=i(1 if tick and t<=30 else (2 if tick else 0)),
+                h4_tick_kind=i(prior_kind if tick else 0),
                 h4_tick_same=i(tick),h4_tail_kind=i(active),m463_support_side=i(side),
                 h4_repeat_assigned=i(event and not repeat and draw),h4_age=i(absolute),
                 h4_target=i(target),h4_repeat_origin_motion=i(0 if standing else 2),
