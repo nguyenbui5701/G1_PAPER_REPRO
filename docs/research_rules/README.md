@@ -36,3 +36,6 @@ Follow EDIT-FIRST; report evidence, limits, GO/NO-GO and exact next step. No run
 
 
 **Latest revision v2.1.0 (2026-11-29):** [North Star](RESEARCH_NORTH_STAR.md), [Research Memory](RESEARCH_MEMORY.md), [M37 design](M37_IARL_DESIGN.md). Read newest CURRENT_STATE/ACTIVE_EXPERIMENT entries, retrieve relevant history on demand. Integrated hypothesis and modular source exception in CORE_RULES; no gate/runtime/root ABI change.
+
+
+**Active M38 (v2.1.0):** [R1 evidence](M38_IARL_V2_R1.md) and [R2 mathematical contract](M38_IARL_V2_CONTRACT.md). Read latest CURRENT_STATE/ACTIVE_EXPERIMENT. No runtime authority.
