@@ -1,0 +1,113 @@
+"""Actual Transition contract, M30 projection, compact reduction and held generator."""
+from . import config as c
+from .state import exact
+from .reward import transition
+
+def source_row(xp,x):
+    return dict(base=x['ptr_clear_delivered'],
+        command=xp.stack([x['ptr_pre_native_'+str(j)] for j in range(3)],axis=-1),
+        event=x['m463_event']==1,repeat=x['m463_repeat']==1,
+        boundary=x['h4_boundary']==1,nominal=x['m463_no_push']==1,
+        terminal=x['r12_terminal']==1,timeout=x['r12_timeout']==1,
+        coherent=x['ptr_coherent']==1,live=x['ptr_pre_live']==1,
+        motion=x['h4_motion'],direction=x['m463_direction'],tilt=x['ptr_tilt'])
+
+def actual_batch(xp,data,before,after,before_done,after_done):
+    from m463_instrument_brax import ptr_clear_actual_batch_contract
+    x=data.extras['state_extras'];f=xp.float32;i=xp.int32
+    sh=c.SHAPE
+    if data.reward.shape!=sh or data.reward.dtype!=f:raise RuntimeError('IARL_BATCH_SCHEMA')
+    values={}
+    for k in (*c.WITNESS,*c.OUTPUT,*c.CARRY):
+        v=x[c.PREFIX+k];tail=c.WITNESS.get(k,(8,) if k=='anchor' else ())
+        dtype=i if k in c.INTS+c.INT_WITNESS+c.INT_OUTPUT else f
+        if v.shape!=sh+tail or v.dtype!=dtype:raise RuntimeError('IARL_FIELD '+k)
+        values[k]=v
+    base=x['ptr_clear_delivered']
+    bad=ptr_clear_actual_batch_contract(xp,data._replace(reward=base),before,after,before_done,after_done)
+    old={}
+    for k in c.CARRY:
+        v=values[k];b=before[c.PREFIX+k];a=after[c.PREFIX+k]
+        if b.shape!=v.shape[:1]+v.shape[2:] or a.shape!=b.shape or a.dtype!=v.dtype or b.dtype!=v.dtype:
+            raise RuntimeError('IARL_CARRY_SCHEMA '+k)
+        old[k]=xp.concatenate((b[:,None,...],v[:,:-1,...]),axis=1)
+        q=exact(xp,v[:,-1,...],a)
+        if q.ndim>1:q=xp.all(q,axis=-1)
+        bad=bad|~q[:,None]
+    source=source_row(xp,x)
+    w={k:values[k] for k in c.WITNESS}
+    # Native safety flags independently constrain the sampler witness.
+    unsafe=(x['r12_joint_excess']>0)|(x['r12_ctrl_excess']>0)|(x['r12_force_excess']>0)|(x['r12_foot_foot']>0)
+    bad=bad|((w['safe']==1)&unsafe)
+    nxt,out=transition(xp,old,w,source)
+    for k,v in {**nxt,**out}.items():
+        q=exact(xp,v,values[k])
+        if q.ndim>2:q=xp.all(q,axis=-1)
+        bad=bad|~q
+    bad=bad|(out['bad']>0)|~exact(xp,data.reward,out['delivered'])
+    bad=bad|((out['eligible']==0)&~exact(xp,data.reward,base))
+    return bad
+
+def reduce(xp,reward,x,bad,valid):
+    from m463_instrument_brax import ptr_clear_reduce
+    base=x['ptr_clear_delivered'];out=ptr_clear_reduce(xp,base,x,bad,valid)
+    v=lambda k:x[c.PREFIX+k]
+    count=lambda m:xp.where(valid,xp.sum(m.astype(xp.float32)),xp.float32(0))
+    total=lambda a:xp.where(valid,xp.sum(a),xp.float32(0))
+    E=v('eligible')==1;net=v('delta')!=0
+    # Origin attribution from after carry; closing eligible rows retain their
+    # origin via legacy PTR before-kind/motion (same latest actual event).
+    kind=x['ptr_before_kind'];motion=x['ptr_before_motion'];side=x['ptr_before_side']
+    out.update(iarl_eligible=count(E),iarl_net=count(net),iarl_delta_sum=total(v('delta')),
+        iarl_bad=count(v('bad')>0),iarl_forbidden=count(net&~E),
+        iarl_open=count(v('opened')>0),iarl_close=count(v('closed')>0),
+        iarl_confirm=count(v('confirmed')>0),iarl_complete=count(v('complete_event')>0),
+        iarl_positive_transfer=count((v('marginal_placement')>0)&(v('marginal_transfer')>0)),
+        iarl_completion_credit=count(v('marginal_completion')>0))
+    for k in c.COMPONENTS:
+        m=v('marginal_'+k);d=v(k)
+        for sign,mask in [('pos',m>0),('neg',m<0)]:
+            out['iarl_'+k+'_'+sign]=count(mask)
+        out['iarl_'+k+'_desired_pos']=count(d>0)
+        out['iarl_'+k+'_desired_neg']=count(d<0)
+        out['iarl_'+k+'_desired_sum']=total(d)
+        out['iarl_'+k+'_marginal_sum']=total(m)
+    for m in range(6):
+        for k in (1,2):
+            cell=E&(motion==m)&(kind==k)
+            out[f'iarl_net_motion_{m}_kind_{k}']=count(cell&net)
+            out[f'iarl_eligible_motion_{m}_kind_{k}']=count(cell)
+            for age in (1,10,25,50,100):
+                out[f'iarl_tail_{m}_{k}_{age}']=count(cell&(x['ptr_before_age']+1==age))
+    for j in range(1,7):out[f'iarl_side_{j}']=count(E&(side==j))
+    for j in range(4):out[f'iarl_mode_{j}']=count(E&(v('mode')==j))
+    for j in range(4):out[f'iarl_risk_{j}']=count(E&(xp.minimum(3,xp.floor(v('risk_post')*4))==j))
+    return out
+
+def make_held_source(raw):
+    import m463_instrument_brax as b
+    base,original=b.make_ptr_clear_held_source(raw)
+    fmt=lambda fields:"extra_fields=('truncation', "+', '.join(repr(k) for k in fields)+'),'
+    fields=b.EXT_FIELDS+b.H4_EXT_FIELDS+b.R12_FIELDS+b.PTR_FIELDS+b.PTR_CLEAR_FIELDS
+    cap="    ptr_before={k:state.info[k] for k in ('ptr_active','ptr_age','ptr_side','ptr_kind','ptr_motion','step')}\n"
+    before="    r12_bad=ptr_clear_actual_batch_contract(jnp,data,{**r12_before,**ptr_before},state.info,ptr_before_done,state.done)\n"
+    carry=tuple(c.PREFIX+k for k in c.CARRY)
+    edits=(( "  raise RuntimeError('PTR_CLEAR_GENERATED_EXECUTION_HOLD')\n","  raise RuntimeError('IARL_V1_GENERATED_EXECUTION_HOLD')\n"),
+        (fmt(fields),fmt(fields+c.FIELDS)),
+        ('from m463_instrument_brax import ptr_clear_actual_batch_contract,ptr_clear_reduce',
+         'from research.active_recovery.instrumentation import actual_batch,reduce'),
+        (cap,cap+"    iarl_before={k:state.info[k] for k in "+repr(carry)+"}\n"),
+        (before,"    r12_bad=actual_batch(jnp,data,{**r12_before,**ptr_before,**iarl_before},state.info,ptr_before_done,state.done)\n"),
+        ('coverage.update(ptr_clear_reduce(jnp,data.reward,r12_extra,r12_bad,r12_valid))',
+         'coverage.update(reduce(jnp,data.reward,r12_extra,r12_bad,r12_valid))'),
+        ('m470_resume_expected_steps != 15728640','m470_resume_expected_steps != 25690112'),
+        ("_m470_sha(m470_raw).hexdigest() != 'b8540c6ab1b282d8605910515af4dc86065beb69417b28752f49178ba617ab1e'",
+         "_m470_sha(m470_raw).hexdigest() != '"+c.PARENT_SHA+"'"),
+        ('total_steps != 25690112','total_steps != 35651584'))
+    result=base
+    for a,z in edits:result=b.h4c_once(result,a,z)
+    back=result
+    for a,z in reversed(edits):back=b.h4c_once(back,z,a)
+    if back!=base or result.count("raise RuntimeError('IARL_V1_GENERATED_EXECUTION_HOLD')")!=1:raise RuntimeError('IARL_GENERATOR_REVERSE')
+    compile(result,'<IARL held>','exec')
+    return result,original
