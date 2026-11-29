@@ -859,3 +859,7 @@ Governance v2.0.1 unchanged. Owner accepts M36-R3 focused host evidence at 87d0d
 
 
 - 2026-11-29 ICT M36-R4 Owner accepted TECHNICAL_PASS/EXPOSURE_PASS48/48/11 artifacts/464 aggregate reconciliation; consumed marker closed 0799acf11d6c7bfc0554f4b96c684d89fbdaf939. M36-R5 held source 02803506fac830278b4060c14ee3892f2b6e6e43; separate root-only DEV marker after provenance. Governance v2.0.1 unchanged; A ACTIVE/B HOLD; no runtime yet.
+
+
+## H4-M36-R5 closure / H4-M37-R1 direction — 2026-11-29 ICT (v2.1.0)
+M36 TECHNICAL_PASS (artifact7/7 supervisor6/6 per SA review), SCIENTIFIC_NO_GO6/14, survival55/60, recovery5 42/48, actual physical41706, no promotion or continuation. Consumed DEV auth 11d41fd6eb395609db03e5b83e51e8824caad8fc closed adfbd2b1241977b5510e93d99880acaeeeb4057e root-only +0/-1 exact restored parent tree c851c53f804d492a777c3b5710916846625631db. Owner approves IARL direction and new modular files; no locked numeric reward or runtime GO. Governance v2.1.0 in 012ada30d30868b19b66e691245d0df258557cb9; Branch A ACTIVE/B HOLD. H4-M37-R1 OWNER_DIRECTION_APPROVED/DESIGN_IN_PROGRESS; read RESEARCH_NORTH_STAR.md, RESEARCH_MEMORY.md, M37_IARL_DESIGN.md. One coherent integrated hypothesis, M30 fullstate only, 14 gates unchanged. Next finish concrete design/legacy interface audit before held R2 integration. Existing executable code frozen, no new code claimed. No native, PPO, CTRL, smoke, comparator rerun, retry, holdout, promotion. JAX cast/lexer warnings and causal limitations unresolved.
