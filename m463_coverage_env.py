@@ -2365,7 +2365,9 @@ def ptr_trs_transition(xp,old,theta,cmd,base,native,*,opened,scored,active,
 class PTRClearDRTYTRSHeldCoverageJoystick(PTRClearDRTYHeldCoverageJoystick):
     """M34 source-only, no runtime admission in this commit."""
     def __init__(self,*,config):
-        raise RuntimeError('PTR_CLEAR_DRT_Y_TRS_ENV_EXECUTION_HOLD')
+        from m463_push_ppo_train import ptr_clear_trs_constructor_admission
+        ptr_clear_trs_constructor_admission(config)
+        PTRRedHeldCoverageJoystick.__init__(self,arm='ctrl',config=config)
 
     def reset(self,rng):
         state=super().reset(rng)
