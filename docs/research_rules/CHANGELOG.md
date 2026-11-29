@@ -852,3 +852,7 @@ Governance v2.0.1 unchanged; Owner accepts M35-R1 host qualification and authori
 
 
 - 2026-11-29 ICT H4-M36-R3 Owner approves narrow SPRE-R-STAND held integration and focused host only; source 4ead9ad1e4566c582f5f7f73369d9d6ac6eef898 (exact reverse projection3/3, root and old launchers unchanged). New SPRE targeted due30 scheduler, actual Transition checker and committed tail ledger, isolated held CAND supervisor/reader. Archive-derived M30→SPRE held/guarded projection compile PASS, local focused host fixtures PENDING; no native/PPO, no active runtime marker. Parent M30 only, preserve M31–M35 inactive, 35 original +13 prospective exposure checks, 14 scientific gates unchanged. One host-only command, return report/log/receipt, no retry; after accepted host evidence distinct one-use PPO GO. v2.0.1 unchanged, A ACTIVE/B HOLD. See ACTIVE_EXPERIMENT/EVIDENCE_INDEX.
+
+
+## H4-M36-R4 — SPRE-R-STAND bounded PPO fine-tuning (2026-11-29 ICT)
+Governance v2.0.1 unchanged. Owner accepts M36-R3 focused host evidence at 87d0d0875da82502cef2aebdefea70f05d9ca9d4 and authorizes M36-R4 one independent bounded PPO CAND after exact acceptance 5b433dc6ea5ea6eef5fb912dbae428c6159655e3 and separate root-only one-use marker. No scientific thresholds, runtime protocol, or source design changes. See CURRENT_STATE, ACTIVE_EXPERIMENT, TASK_LEDGER, EVIDENCE_INDEX.
