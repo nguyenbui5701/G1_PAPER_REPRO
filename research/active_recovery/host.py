@@ -169,6 +169,7 @@ def batch_fixture(root,motion):
     bad=actual_batch(np,data,pre,post,done,done)
     require(not np.any(bad),'ACTUAL_BATCH_'+str(motion))
     m=reduce(np,data.reward,ex,bad,np.asarray(True))
+    require(m['iarl_open']-m['iarl_close']==m['iarl_pending_delta'],'BATCH_PENDING')
     require(m['iarl_committed']==1 and m['iarl_positive_transfer']>0 and m['iarl_completion_credit']>0 and m['iarl_stability_pos']>0 and m['iarl_stability_neg']>0 and m['iarl_priority_neg']>0,'MATERIAL_BATCH')
     # Mutations batched in distinct lanes; each must be rejected independently.
     changes=(('iarl_risk_post',0,2,f(.123)),('iarl_track_l',1,2,f(.5)),
@@ -219,8 +220,12 @@ def main():
     require(original==b.PINNED_SHA and hashlib.sha256(raw).hexdigest()==b.PINNED_SHA,'BRAX_SHA')
     require("raise RuntimeError('IARL_V1_GENERATED_EXECUTION_HOLD')" in generated and 'm470_resume_expected_steps != 25690112' in generated and 'total_steps != 35651584' in generated,'GENERATOR_HOLD')
     sources={str(x.relative_to(root)):digest(x) for x in sorted((root/'research/active_recovery').glob('*.py'))}
-    for path in sources:compile((root/path).read_bytes(),path,'exec')
+    sources['m463_iarl_host_launcher.sh']=digest(root/'m463_iarl_host_launcher.sh')
+    subprocess.run(['bash','-n',str(root/'m463_iarl_host_launcher.sh')],check=True,timeout=30)
+    for path in sources:
+        if path.endswith('.py'):compile((root/path).read_bytes(),path,'exec')
     cases=scalar_fixtures(root)
+    require(len(cases)==37 and len(set(cases))==37,'CASE_INVENTORY')
     print('IARL_SCALAR_CASES',len(cases),flush=True)
     batches=[]
     for motion in (0,3):

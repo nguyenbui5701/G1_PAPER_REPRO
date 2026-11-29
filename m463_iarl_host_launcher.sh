@@ -48,7 +48,7 @@ ok=(rc==tee==0 and bool(raw) and bool(data) and
     data.splitlines().count(('IARL_V1_FOCUSED_HOST_PASS '+str(sha)).encode())==1)
 r=dict(status='CAPTURE_COMPLETE' if ok else 'STOP',source_head=head,outer_rc=rc,tee_rc=tee,
        stored_log_bytes=len(data),outer_log_sha256=hashlib.sha256(data).hexdigest(),
-       host_report_sha256=sha,zero_native_execution=True,promotion_authorized=False)
+       host_report_sha256=sha,zero_native_execution=True if ok else None,promotion_authorized=False)
 print(json.dumps(r,sort_keys=True),flush=True);os.fsync(sys.stdout.fileno())
 raise SystemExit(0 if ok else 1)
 PY

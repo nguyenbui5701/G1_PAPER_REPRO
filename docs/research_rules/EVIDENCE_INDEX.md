@@ -1264,3 +1264,7 @@ Auth 11d41fd6eb395609db03e5b83e51e8824caad8fc; closure adfbd2b1241977b5510e93d99
 
 ## M37-R1 design source audit
 Base e824cafcc2e61351747fc902aef33add748d4050; directly read m463_coverage_env.py fdff40b997da0c470aa3e2b4e5dc3f5a27d3d55b L398–468,585–645,1035–1100,1330–1416,1615–1655,2010–2205; trainer 1b9dbbeb5720ef74d48f2999c724d88f5dee767c L22309–22370,22616–22665,22738+,23277–23385,28610–28662; instrument 4ccd27e5c0c26708566a610d214c560b8f0febd3 L3499–3580; evaluator 3ddedd2e87b84246811149c53a9b6f28c84cc05e L18114+; paper_config.py 6dc390de5eec3cd0b036b2d766c71e3164e1b17f; m462 typed/weights-only source headers and admission. Upstream exact pinned source: https://github.com/google-deepmind/mujoco_playground/blob/9bcbe736177472ba35d60773e3030a36e37962b7/mujoco_playground/_src/locomotion/g1/joystick.py L54–89,341–359,389,420–507,630–644. R1 design: M37_IARL_V1_CONTRACT.md. Existing historic archive pins unchanged; no fresh raw archive or local binary rehash claimed, no execution.
+
+
+## M37-R2A source evidence
+Owner approval base c183a40f6d30c71b02e6dd409d7edbe81c2304cb; source commits ee52ac7c858bf031a30f281d86c14732bbb54d84, 4cc75a6172a267d5532c27fc8a3e0b9d9eebb09b, e84bfdcbd48ed149ae258eacfd39d4904ff7ca71; final R2A source/ledger in this commit. Review paths research/active_recovery and m463_iarl_host_launcher.sh, docs/research_rules/M37_R2_IMPLEMENTATION.md. No host artifact yet, no native execution, no proof of typed runtime restore. No historical evidence changed.
