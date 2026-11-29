@@ -2316,3 +2316,72 @@ class PTRClearDRTYHeldCoverageJoystick(PTRClearHeldCoverageJoystick):
         info['ptr_bad']=((info['ptr_bad']!=0)|(~valid)).astype(jp.int32)
         return after.replace(info=info,reward=reward)
 # H4M33_PTR_CLEAR_DRT_Y_HELD_ENV_END
+
+# H4M34_PTR_CLEAR_DRT_Y_TRS_HELD_ENV_BEGIN
+# Isolated extension. The M33 reward and all older implementations remain frozen.
+PTR_TRS_CARRY=('count','h0','h1','h2','h3','h4')
+PTR_TRS_FLOATS=PTR_TRS_CARRY+('theta','cmd_yaw','rate','pred','gate','risk','base',
+                             'desired','delivered','delta','total_delta')
+PTR_TRS_FIELDS=tuple('ptr_trs_'+k for k in PTR_TRS_FLOATS)
+
+def ptr_trs_init(xp):
+    return {k:xp.asarray(0.,xp.float32) for k in PTR_TRS_FIELDS}
+
+def ptr_trs_transition(xp,old,theta,cmd,base,native,*,opened,scored,active,
+                       before_active,repeat,same):
+    """Five causal samples within the coherent PTR window; no future state."""
+    f=xp.float32;z=xp.asarray(0.,f);one=xp.asarray(1.,f)
+    c=old['ptr_trs_count']
+    h=tuple(old['ptr_trs_h'+str(i)] for i in range(5))
+    for v in (theta,cmd,base,native,c,*h):
+        if v.shape!=() or v.dtype!=f:
+            raise RuntimeError('PTR_TRS_SCALAR_SCHEMA')
+    valid=(xp.isfinite(theta)&(theta>=z)&(theta<=xp.asarray(180.,f))&
+           xp.isfinite(cmd)&xp.isfinite(base)&xp.isfinite(native)&
+           xp.isfinite(c)&(c==xp.floor(c))&(c>=z)&(c<=xp.asarray(5.,f))&
+           ((c>z)==before_active)&(~scored|before_active)&
+           (~active|opened|scored)&(~(opened&scored)))
+    for i,v in enumerate(h):
+        valid=valid&xp.isfinite(v)&(v>=z)&(v<=xp.asarray(180.,f))&((c>=5-i)|(v==z))
+    ready=scored&(c==xp.asarray(5.,f))
+    rate=xp.where(ready,(theta-h[0])/xp.asarray(.10,f),z).astype(f)
+    pred=(theta+xp.asarray(.20,f)*xp.maximum(rate,z)).astype(f)
+    gate=xp.clip((xp.abs(cmd)-xp.asarray(.20,f))/xp.asarray(.60,f),z,one).astype(f)
+    risk=xp.clip((pred-xp.asarray(15.,f))/xp.asarray(15.,f),z,one).astype(f)
+    desired=xp.where(ready&(gate>z)&(risk>z),
+        -xp.asarray(.02,f)*xp.asarray(.02,f)*gate*risk,z).astype(f)
+    delivered=xp.where(desired<z,base+desired,base).astype(f)
+    delta=(delivered-base).astype(f);total=(delivered-native).astype(f)
+    # A valid repeated push in the same motion keeps causal history. A fresh
+    # window, command boundary, terminal, timeout or expired window cannot
+    # leak older tilt into a new recovery. Event ticks are not scored by PTR.
+    cont=scored|(opened&before_active&repeat&same)
+    nxt_c=xp.where(active,xp.where(cont,xp.minimum(c+one,xp.asarray(5.,f)),one),z).astype(f)
+    nxt_h=tuple(xp.where(active&cont,v,z).astype(f) for v in h[1:])+(xp.where(active,theta,z).astype(f),)
+    valid=valid&xp.isfinite(rate)&xp.isfinite(pred)&xp.isfinite(desired)&xp.isfinite(delivered)&xp.isfinite(delta)&xp.isfinite(total)&(delta<=z)&(total<=z)
+    values=(nxt_c,*nxt_h,theta,cmd,rate,pred,gate,risk,base,desired,delivered,delta,total)
+    return {k:xp.asarray(v,f) for k,v in zip(PTR_TRS_FIELDS,values)},delivered,valid
+
+class PTRClearDRTYTRSHeldCoverageJoystick(PTRClearDRTYHeldCoverageJoystick):
+    """M34 source-only, no runtime admission in this commit."""
+    def __init__(self,*,config):
+        raise RuntimeError('PTR_CLEAR_DRT_Y_TRS_ENV_EXECUTION_HOLD')
+
+    def reset(self,rng):
+        state=super().reset(rng)
+        info=dict(state.info);info.update(ptr_trs_init(jp))
+        return state.replace(info=info)
+
+    def step(self,state,action):
+        old={k:state.info[k] for k in ptr_trs_init(jp)}
+        after=super().step(state,action)
+        info=dict(after.info)
+        fields,reward,valid=ptr_trs_transition(jp,old,info['ptr_tilt'],
+            info['ptr_post_native_2'],after.reward,info['r12_native'],
+            opened=info['ptr_open']==1,scored=info['ptr_scored']==1,
+            active=info['ptr_after_active']==1,before_active=info['ptr_before_active']==1,
+            repeat=info['m463_repeat']==1,same=info['ptr_before_motion']==info['h4_motion'])
+        info.update(fields)
+        info['ptr_bad']=((info['ptr_bad']!=0)|(~valid)).astype(jp.int32)
+        return after.replace(info=info,reward=reward)
+# H4M34_PTR_CLEAR_DRT_Y_TRS_HELD_ENV_END
