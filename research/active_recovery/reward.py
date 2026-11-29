@@ -19,7 +19,7 @@ def transition(xp,old,w,source):
     valid=valid&(~source['repeat']|event)&(~event|((source['direction']>=0)&(source['direction']<6)&~source['nominal']))
     allow=valid&source['coherent']&source['live']&~boundary&~source['terminal']&~source['timeout']&~source['nominal']
     was=s['active']==1
-    chain=s['chain']+1;age=s['age']+1
+    chain=s['chain']+i(1);age=s['age']+i(1)
     same=source['motion']==s['motion']
     E=allow&was&~event&same&(age<=c.WINDOW)&(chain<=c.CHAIN)
     # Repeat cannot extend an already active chain beyond its cap.
@@ -32,7 +32,7 @@ def transition(xp,old,w,source):
     factor=f(1)-f(c.TRACK_REDUCTION)*rho
     U=xp.where(E,f(c.DT)*(factor-f(1))*(l+a),f(0)).astype(f)
     good=E&safe&(mode!=0)&(cn<=f(.20))&(source['tilt']<=f(15))&(l>=xp.exp(f(-.20**2/.25)))&(a>=f(.75)*xp.exp(f(-.30**2/.25)))
-    stable=xp.where(good,s['stable']+1,i(0))
+    stable=xp.where(good,s['stable']+i(1),i(0))
     done=good&(age>=c.STABLE)&(stable>=c.STABLE)
     H=xp.where(done&(s['completed']==0),f(c.COMPLETE),f(0))
     keep=E&~done&(age<c.WINDOW)&(chain<c.CHAIN)
@@ -40,7 +40,7 @@ def transition(xp,old,w,source):
     nxt.update(active=(opened|keep).astype(i),age=xp.where(keep,age,i(0)).astype(i),
         chain=xp.where(keep|(opened&was),chain,i(0)).astype(i),
         kind=xp.where(opened,xp.where(source['repeat'],i(2),i(1)),xp.where(keep,s['kind'],i(0))).astype(i),
-        side=xp.where(opened,source['direction']+1,xp.where(keep,s['side'],i(0))).astype(i),
+        side=xp.where(opened,source['direction']+i(1),xp.where(keep,s['side'],i(0))).astype(i),
         motion=xp.where(opened,source['motion'],xp.where(keep,s['motion'],i(0))).astype(i),
         used=stepcarry['used'],completed=((s['completed']>0)|done).astype(i),
         positive_used=xp.minimum(f(c.POS_CAP),s['positive_used']+xp.maximum(S,f(0))).astype(f),
@@ -60,5 +60,5 @@ def transition(xp,old,w,source):
     delivered=xp.where(bad,base,delivered).astype(f)
     out.update(eligible=E.astype(i),bad=bad.astype(i),opened=(opened&~was).astype(i),restarted=(opened&was).astype(i),before_active=old['active'],
         closed=((old['active']==1)&~keep&~(opened&was)).astype(i),confirmed=confirm.astype(i),complete_event=done.astype(i),
-        origin_motion=xp.where(E,s['motion'],i(0)),origin_kind=xp.where(E,s['kind'],i(0)),origin_side=xp.where(E,s['side'],i(0)),latest_age=xp.where(E,age,i(0)),chain_age=xp.where(E,chain,i(0)),risk_pre=cp,risk_post=cn,mode=mode,quality=Q,base=base,delivered=delivered,delta=(delivered-base).astype(f))
+        origin_motion=xp.where(E,s['motion'],i(0)).astype(i),origin_kind=xp.where(E,s['kind'],i(0)).astype(i),origin_side=xp.where(E,s['side'],i(0)).astype(i),latest_age=xp.where(E,age,i(0)).astype(i),chain_age=xp.where(E,chain,i(0)).astype(i),risk_pre=cp,risk_post=cn,mode=mode,quality=Q,base=base,delivered=delivered,delta=(delivered-base).astype(f))
     return nxt,out

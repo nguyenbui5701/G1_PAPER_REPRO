@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# H4-M36 IARL-V1 CAND-only one-use outer capture. HELD until separate Owner GO.
+# H4-M37 IARL-V1 host-only outer capture. NO RUNTIME.
 set -u -o pipefail
 # Host-only entry uses the same pinned overlays; no runtime marker or dispatch.
 if [[ ${1-} == --host ]]; then

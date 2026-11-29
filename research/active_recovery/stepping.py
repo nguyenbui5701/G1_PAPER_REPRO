@@ -9,7 +9,7 @@ def leg(xp,values,role):
 def step(xp,s,pre,post,xi,risk,eligible,safe):
     f=xp.float32;i=xp.int32
     _,pr,_=unpack(pre);loads,rects,_=unpack(post)
-    stage=s['stage'];role=s['role'];other=1-role
+    stage=s['stage'];role=s['role'];other=i(1)-role
     old=xp.where(role==0,loads[...,0],loads[...,1])
     new=xp.where(role==0,loads[...,1],loads[...,0])
     sole0=(loads[...,0]>=f(c.LOAD))&(loads[...,1]<f(c.LOAD))
@@ -17,13 +17,13 @@ def step(xp,s,pre,post,xi,risk,eligible,safe):
     sole=sole0|sole1; sr=xp.where(sole0,i(0),i(1))
     available=eligible&(s['used']<c.CREDIT_CAP)
     seek=available&(stage==0)
-    nsole=xp.where(seek&sole,xp.where((s['sole']>0)&(sr==role),s['sole']+1,i(1)),i(0))
+    nsole=xp.where(seek&sole,xp.where((s['sole']>0)&(sr==role),s['sole']+i(1),i(1)),i(0))
     arm=seek&(nsole>=c.CONFIRM)
     waiting=available&(stage==1)
     onset=waiting&(old>=f(c.LOAD))&(new>=f(c.LOAD))
     wait=waiting&(old>=f(c.LOAD))&(new<f(c.LOAD))
     touching=available&(stage==2)&(new>=f(c.LOAD))
-    tn=xp.where(onset,i(1),xp.where(touching,s['touch']+1,i(0)))
+    tn=xp.where(onset,i(1),xp.where(touching,s['touch']+i(1),i(0)))
     touched=touching&(tn==c.CONFIRM)
     transfer=available&(stage==3)&(new>=f(c.LOAD))
     frac=new/xp.maximum(old+new,f(1e-6))
@@ -31,7 +31,7 @@ def step(xp,s,pre,post,xi,risk,eligible,safe):
     qualify=transfer&(new>=f(c.ACCEPT_LOAD))&(frac>=f(c.ACCEPT_SHARE))&(xp.sqrt(xp.sum(move*move,axis=-1))<=f(c.SLIP))
     # A physical confirmation consumes the slot even if safety failed in its
     # three-row load-acceptance run; positive reward requires all three safe.
-    fn=xp.where(qualify,s['transfer_n']+1,i(0))
+    fn=xp.where(qualify,s['transfer_n']+i(1),i(0))
     unsafe=qualify&((s['unsafe']>0)|~safe)
     confirm=qualify&(fn==c.CONFIRM)
     anchor=select(xp,onset,leg(xp,rects,role),s['anchor'])

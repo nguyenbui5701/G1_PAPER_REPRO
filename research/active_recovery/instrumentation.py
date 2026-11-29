@@ -71,8 +71,7 @@ def reduce(xp,reward,x,bad,valid):
     count=lambda m:xp.where(valid,xp.sum(m.astype(xp.float32)),xp.float32(0))
     total=lambda a:xp.where(valid,xp.sum(a),xp.float32(0))
     E=v('eligible')==1;net=v('delta')!=0
-    # Origin attribution from after carry; closing eligible rows retain their
-    # origin via legacy PTR before-kind/motion (same latest actual event).
+    # Explicit audited origin survives on the closing eligible row.
     kind=v('origin_kind');motion=v('origin_motion');side=v('origin_side')
     out.update(iarl_eligible=count(E),iarl_net=count(net),iarl_delta_sum=total(v('delta')),
         iarl_bad=count(v('bad')>0),iarl_forbidden=count(net&~E),
@@ -80,6 +79,10 @@ def reduce(xp,reward,x,bad,valid):
         iarl_committed=valid.astype(xp.float32),iarl_rejected=(~valid).astype(xp.float32),
         iarl_pending_delta=total(v('active')[:,-1]-v('before_active')[:,0]),
         iarl_chain_150=count(E&(v('chain_age')==150)),
+        iarl_timeout=count((v('closed')==1)&(x['r12_timeout']==1)),
+        iarl_fallback=count((x['m463_event']==1)&(x['m463_fallback']==1)),
+        iarl_repeat_fallback=count((x['m463_repeat']==1)&(x['m463_repeat_side_fallback']==1)),
+        iarl_unsafe_eligible=count(E&(v('safe')==0)),
         iarl_confirm=count(v('confirmed')>0),iarl_complete=count(v('complete_event')>0),
         iarl_positive_transfer=count((v('marginal_placement')>0)&(v('marginal_transfer')>0)),
         iarl_completion_credit=count(v('marginal_completion')>0))

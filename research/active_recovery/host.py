@@ -55,6 +55,9 @@ def scalar_fixtures(root):
     shift,ok=relative(np,q,np.asarray([.4,0,.8],f))
     require(ok and abs(float(shift[0]))<1e-6 and shift[1]>0,'MOVING_FRAME')
     checks.append('moving_frame')
+    p=packed((1,0),(.35,.1));p2=packed((0,1),(-.35,-.1))
+    x,_,_,a=risk(np,p,np.zeros(2,f),i(1));y,_,_,b=risk(np,p2,np.zeros(2,f),i(1))
+    require(a and b and abs(float(x-y))<=2e-6,'MIRROR');checks.append('mirror')
     s=initial(np);s,o=run(s)
     require(o['eligible']==0 and np.signbit(o['delivered']),'SIGNED_ZERO');checks.append('signed_zero')
     s,o=run(s,event=True);require(s['active']==1 and o['opened']==1 and o['delta']==0,'OPEN');checks.append('open')
@@ -81,6 +84,18 @@ def scalar_fixtures(root):
         s,o=run(s,witness(new,new,track_l=f(.5),track_a=f(.2)))
         require(o['confirmed']==0,'TAP_REARM')
     checks.append('no_tap_rearm')
+    for variant in ('lost_contact','unsafe_transfer','slip','credit_cap'):
+        s,_=run(initial(np),event=True)
+        if variant=='credit_cap':s['used']=i(2)
+        for k in range(1,10):
+            p=old if k<4 else new
+            if variant=='lost_contact' and k==5:p=old
+            if variant=='slip' and k>=7:p=packed((.4,.6),(.20,0),right=.20+.01*(k-6))
+            pre=old if k<=4 else (packed((.4,.6),(.20,0),right=.20+.01*(k-7)) if variant=='slip' and k>=7 else new)
+            s,o=run(s,witness(pre,p,safe=i(0) if variant=='unsafe_transfer' and k==8 else i(1),track_l=f(.5),track_a=f(.2)))
+            require(o['placement']==o['transfer']==0,'NO_CREDIT_'+variant)
+        if variant=='unsafe_transfer':require(s['used']==1,'UNSAFE_SLOT')
+        checks.append(variant)
     s,_=run(initial(np),event=True)
     for k in range(10):
         s,o=run(s,witness(low,low))
@@ -111,6 +126,10 @@ def batch_fixture(root,motion):
     T=namedtuple('Transition','reward discount extras observation next_observation')
     data=T(data.reward,data.discount,data.extras,data.observation,data.next_observation)
     ex=dict(data.extras['state_extras']);shape=c.SHAPE
+    # Existing fixture is intentionally tilted 30deg; set synthetic upright
+    # gravity and matching PTR CTRL witness, then run the unchanged checker.
+    for key,value in (('gx',0.),('gy',0.),('gz',1.),('tilt',0.),('risk',0.)):
+        ex['ptr_'+key]=np.full(shape,value,f)
     command=np.asarray([ex['ptr_pre_native_'+str(j)][0,0] for j in range(3)],f)
     shift,_=relative(np,np.asarray([1,0,0,0],f),command)
     def geom(k):
@@ -132,6 +151,10 @@ def batch_fixture(root,motion):
         rows.append({**w,**s,**out});prior=geom(k)
     for key in (*c.WITNESS,*c.OUTPUT,*c.CARRY):
         a=np.asarray([row[key] for row in rows]);ex[c.PREFIX+key]=np.broadcast_to(a,shape+a.shape[1:]).copy()
+    # Unchanged historical fixture has only required contract extras; add
+    # absent fallback witnesses as synthetic zeros, never on real runtime rows.
+    for key in ('m463_fallback','m463_repeat_side_fallback'):
+        if key not in ex:ex[key]=np.zeros(shape,i)
     for key in c.CARRY:
         a=initial(np)[key]
         pre[c.PREFIX+key]=np.broadcast_to(a,(8192,)+a.shape).copy()
@@ -186,6 +209,10 @@ def main():
     require(parent['parent_pins'][t.PTR_CLEAR_FULL]==c.PARENT_SHA,'PARENT')
     config=parent['reward']
     require(config['scales']['tracking_lin_vel']==1. and config['scales']['tracking_ang_vel']==.75 and config['tracking_sigma']==.25,'TRACKING_CONFIG')
+    upstream=root.parent/'G1_M3_7_G1_MJX_GPU_ONE_STEP_V1/source/mujoco_playground_2025'
+    require(git(upstream,'rev-parse','HEAD')==t.PIN and not git(upstream,'status','--porcelain'),'PLAYGROUND_PIN')
+    joystick=upstream/'mujoco_playground/_src/locomotion/g1/joystick.py'
+    ast.parse(joystick.read_bytes())
     spec=PathFinder.find_spec('brax',sys.path);require(spec is not None and spec.origin is not None,'BRAX_SPEC')
     raw=(Path(spec.origin).resolve().parent/'training/agents/ppo/train.py').read_bytes()
     generated,original=make_held_source(raw)
@@ -194,10 +221,14 @@ def main():
     sources={str(x.relative_to(root)):digest(x) for x in sorted((root/'research/active_recovery').glob('*.py'))}
     for path in sources:compile((root/path).read_bytes(),path,'exec')
     cases=scalar_fixtures(root)
-    batches=[batch_fixture(root,m) for m in (0,3)]
+    print('IARL_SCALAR_CASES',len(cases),flush=True)
+    batches=[]
+    for motion in (0,3):
+        result=batch_fixture(root,motion);batches.append(result)
+        print('IARL_ACTUAL_BATCH',json.dumps(result,sort_keys=True),flush=True)
     require(t.ssrpc_static_no_native(),'NATIVE_IMPORT_END')
     report=dict(status='FOCUSED_HOST_PASS',source_head=args.expected_head,source_sha256=hashlib.sha256(json.dumps(sources,sort_keys=True,separators=(',',':')).encode()).hexdigest(),
-        sources=sources,legacy={k:digest(root/k) for k in legacy},brax_sha256=original,held_generated_sha256=hashlib.sha256(generated.encode()).hexdigest(),
+        sources=sources,joystick_sha256=digest(joystick),legacy={k:digest(root/k) for k in legacy},brax_sha256=original,held_generated_sha256=hashlib.sha256(generated.encode()).hexdigest(),
         parent_sha256=c.PARENT_SHA,parent_byte_evidence=True,typed_runtime_restore_verified=False,
         scalar_cases=cases,batches=batches,zero_native_execution=True,runtime_held=True,promotion_authorized=False)
     raw=(json.dumps(report,sort_keys=True,separators=(',',':'))+'\n').encode()
