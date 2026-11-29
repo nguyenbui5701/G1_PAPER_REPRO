@@ -332,8 +332,12 @@ def constructor_main():
     changed={n for n in sources if (root/n).read_bytes()!=a.git(root,'show',R3_FAILED_HEAD+':'+n)}
     permitted={'research/active_recovery/'+n+'.py' for n in ('acceptance','runtime','env','qualify')}
     a.req(changed==permitted,'R3_SOURCE_DIFF '+str(sorted(changed)))
-    for n in ('research/active_recovery/runtime.py','research/active_recovery/env.py'):
-        a.req((root/n).read_bytes()==a.git(root,'show',R3_REPAIR_HEAD+':'+n),'R3_REPAIR_PIN '+n)
+    # Pin exact repair blobs without requiring the separate repair ref to
+    # exist in the Owner's branch-only fetch history.
+    repair_blobs={'research/active_recovery/runtime.py':'c2705e288090b50cf7378583b47f07706a5d5694',
+                  'research/active_recovery/env.py':'758697d49cc06cdd064d2a2c1526763f76813182'}
+    for n,blob in repair_blobs.items():
+        a.req(a.git(root,'rev-parse','HEAD:'+n).decode().strip()==blob,'R3_REPAIR_PIN '+n)
     lp=root/R3_HOST_LAUNCHER
     a.req(lp.is_file() and not lp.is_symlink() and lp.read_bytes()==a.git(root,'show','HEAD:'+R3_HOST_LAUNCHER),'R3_HOST_LAUNCHER')
     sources[R3_HOST_LAUNCHER]=a.sha(lp.read_bytes())
