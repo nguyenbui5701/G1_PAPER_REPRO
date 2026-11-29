@@ -36,7 +36,7 @@ def read(path):
     req(path.is_file() and not path.is_symlink() and 0<path.stat().st_size<=65536,'JSON '+str(path))
     return json.loads(path.read_bytes())
 
-def core_evidence(root):
+def core_evidence(root,*,source_ref=None):
     root=Path(root).resolve()
     for name,h in R2A_PINS.items():pin(root/'m463_runs'/name,h)
     r=read(root/'m463_runs/m470_h4_m37_iarl_host_v1_r1.json')
@@ -55,7 +55,7 @@ def core_evidence(root):
         old=git(root,'show',R2A_HEAD+':'+name)
         req(sha(old)==h,'CORE_HISTORICAL '+name)
         p=root/name;req(p.is_file() and not p.is_symlink(),'CORE_PATH')
-        now=p.read_bytes()
+        now=p.read_bytes() if source_ref is None else git(root,'show',source_ref+':'+name)
         if name=='research/active_recovery/env.py':
             a=b'from .runtime import constructor_admission\n';b=b'from .train import constructor_admission\n'
             req(now.count(a)==old.count(b)==1,'CORE_ENV_ADAPTER')
@@ -76,7 +76,7 @@ def source_identity(root):
     req(pins['m463_push_ppo_train.py']==LEGACY_TRAIN_SHA,'WORKER_SOURCE')
     return pins
 
-def binding_acceptance(root):
+def binding_acceptance(root,*,source_ref=None):
     req(type(R2B_ACCEPTANCE) is dict,'R2B_RUNTIME_HELD')
     a=R2B_ACCEPTANCE
     req(set(a)=={'report_sha256','log_sha256','receipt_sha256','source_head','source_sha256','generated_sha256','adapter_sha256'},'R2B_PIN_SCHEMA')
@@ -108,7 +108,8 @@ def binding_acceptance(root):
     current=source_identity(root)
     req(set(current)==set(r['sources']),'R2B_SOURCE_KEYS')
     for name,h in r['sources'].items():
-        old=git(root,'show',a['source_head']+':'+name);now=(root/name).read_bytes()
+        old=git(root,'show',a['source_head']+':'+name)
+        now=(root/name).read_bytes() if source_ref is None else git(root,'show',source_ref+':'+name)
         req(sha(old)==h,'R2B_HISTORICAL '+name)
         if name=='research/active_recovery/acceptance.py':
             line=('R2B_ACCEPTANCE='+repr(a)+'\n').encode();held=b'R2B_ACCEPTANCE=None\n'
@@ -118,6 +119,10 @@ def binding_acceptance(root):
     return r
 
 def authorization(root):
+    raise RuntimeError('IARL_R3_R1_RUNTIME_HELD')
+
+def historical_authorization(root):
+    # Historical reader retained for audit only; never used by runtime.
     import m463_push_ppo_train as t
     root=Path(root).resolve()
     r=binding_acceptance(root);core_evidence(root)

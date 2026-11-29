@@ -1,16 +1,15 @@
 """Distinct, deliberately held native adapter. Import only in qualified GPU process."""
-from m463_coverage_env import PTRClearHeldCoverageJoystick,PTRRedHeldCoverageJoystick,r11_sample
+from m463_coverage_env import PTRClearHeldCoverageJoystick,r11_sample
 import jax.numpy as jp
 from . import config as c
 from .state import fields_init,sample_pack
 from .reward import transition
-from .runtime import constructor_admission
+from .runtime import initialize_iarl
 from .instrumentation import source_row
 
 class IARLHeldCoverageJoystick(PTRClearHeldCoverageJoystick):
     def __init__(self,*,config):
-        constructor_admission(self,config)  # unconditional HOLD in R2
-        PTRRedHeldCoverageJoystick.__init__(self,arm='ctrl',config=config)
+        initialize_iarl(self,config)
     def reset(self,rng):
         state=super().reset(rng)
         return state.replace(info={**state.info,**fields_init(jp)})

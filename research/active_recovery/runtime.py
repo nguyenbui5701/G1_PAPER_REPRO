@@ -6,7 +6,10 @@ from . import acceptance as a
 from .train import parent_evidence
 _CONTEXT=None
 
-def authorization(root):return a.authorization(root)
+def authorization(root):
+    # R3 STOP consumed the original authorization. The correction is held
+    # pending distinct qualification and Owner approval of a new namespace.
+    raise RuntimeError('IARL_R3_R1_RUNTIME_HELD')
 
 def validate_inputs(root,auth):
     a.req(authorization(root)==auth and parent_evidence(root)['parent_pins']['m470_fullstate_step_025690112.msgpack']==c.PARENT_SHA,'INPUTS')
@@ -34,9 +37,69 @@ def constructor_admission(environment,config):
     ctx=_CONTEXT
     if ctx is None:raise RuntimeError('IARL_V1_RUNTIME_HELD')
     from .env import IARLHeldCoverageJoystick
-    a.req(type(environment) is IARLHeldCoverageJoystick and ctx['environment'] is None and ctx['config'] is config and authorization(ctx['root'])==ctx['auth'],'CONSTRUCTOR')
+    a.req(type(environment) is IARLHeldCoverageJoystick and ctx['environment'] is None and ctx['config'] is config
+        and getattr(environment,'_PTRHeldCoverageJoystick__ptr_arm',None)=='ctrl'
+        and authorization(ctx['root'])==ctx['auth'],'CONSTRUCTOR')
     reservation(ctx['root'],ctx['out'],ctx['auth'],require_worker=True)
     ctx['environment']=environment
+
+# Exact native constructor projection: no mutation of the legacy module or
+# context. The old RED constructor is retained, including its arm validation.
+COVERAGE_BLOB='fdff40b997da0c470aa3e2b4e5dc3f5a27d3d55b'
+
+def constructor_source(root):
+    import hashlib
+    raw=(Path(root)/'m463_coverage_env.py').read_bytes()
+    blob=hashlib.sha1(b'blob '+str(len(raw)).encode()+b'\0'+raw).hexdigest()
+    a.req(blob==COVERAGE_BLOB,'CONSTRUCTOR_SOURCE')
+    return raw.decode('utf8')
+
+def constructor_definitions(source):
+    import ast,textwrap
+    tree=ast.parse(source)
+    lines=source.splitlines(keepends=True)
+    result={}
+    for name in ('CoverageJoystick','PTRRedHeldCoverageJoystick'):
+        classes=[n for n in tree.body if isinstance(n,ast.ClassDef) and n.name==name]
+        a.req(len(classes)==1,'CONSTRUCTOR_CLASS '+name)
+        methods=[n for n in classes[0].body if isinstance(n,ast.FunctionDef) and n.name=='__init__']
+        a.req(len(methods)==1 and not methods[0].decorator_list,'CONSTRUCTOR_DEF '+name)
+        n=methods[0]
+        result[name]=textwrap.dedent(''.join(lines[n.lineno-1:n.end_lineno]))
+    return result
+
+def project_constructors(defs,legacy_globals,coverage_type,claim):
+    import ast
+    from .binding import patch
+    a.req(legacy_globals.get('CoverageJoystick') is coverage_type and callable(claim),'CONSTRUCTOR_NAMESPACE')
+    # Redirect precisely the original in-constructor claim. Explicit super
+    # preserves the original CoverageJoystick class cell outside class scope.
+    cov=patch(defs['CoverageJoystick'],(
+        ("        from m463_push_ppo_train import ptr_r12_red_environment_claim\n        ptr_r12_red_environment_claim(self,config)",
+         "        _iarl_constructor_claim(self,config)"),
+        ("super().__init__(task=task, config=config)",
+         "super(CoverageJoystick,self).__init__(task=task, config=config)")))
+    red=patch(defs['PTRRedHeldCoverageJoystick'],(
+        ("CoverageJoystick.__init__(self,stage=","_iarl_coverage_init(self,stage="),))
+    ns=dict(legacy_globals,_iarl_constructor_claim=claim)
+    for key,source in (('_iarl_coverage_init',cov),('_iarl_red_init',red)):
+        tree=ast.parse(source)
+        a.req(len(tree.body)==1 and isinstance(tree.body[0],ast.FunctionDef)
+            and tree.body[0].name=='__init__','CONSTRUCTOR_AST')
+        exec(compile(tree,'<IARL '+key+'>','exec'),ns)
+        ns[key]=ns.pop('__init__')
+    return ns['_iarl_red_init']
+
+def initialize_iarl(environment,config):
+    import inspect,textwrap
+    import m463_coverage_env as legacy
+    source=constructor_source(a.ROOT)
+    defs=constructor_definitions(source)
+    for name,definition in defs.items():
+        actual=textwrap.dedent(inspect.getsource(getattr(legacy,name).__init__))
+        a.req(actual.rstrip()==definition.rstrip(),'CONSTRUCTOR_NATIVE_SOURCE '+name)
+    init=project_constructors(defs,vars(legacy),legacy.CoverageJoystick,constructor_admission)
+    init(environment,arm='ctrl',config=config)
 
 def make_environment(config):
     ctx=_CONTEXT
