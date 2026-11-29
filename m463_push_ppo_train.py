@@ -26322,7 +26322,7 @@ PTR_CLEAR_DRT_Y_TRS_PARENT_MANIFEST_SHA='f99065f8dc2b94318e92c3d263564ca5eb4bf2a
 PTR_CLEAR_DRT_Y_TRS_START=(25690112,3920,426770432)
 PTR_CLEAR_DRT_Y_TRS_OUT=Path('m463_runs/m470_h4_m34_ptr_clear_drt_y_trs_v1')
 PTR_CLEAR_DRT_Y_TRS_DEV_OUT=Path('m463_runs/m470_h4_m34_ptr_clear_drt_y_trs_dev_v1')
-PTR_CLEAR_DRT_Y_TRS_FOCUSED_ACCEPTANCE=None
+PTR_CLEAR_DRT_Y_TRS_FOCUSED_ACCEPTANCE={'report_sha256': 'dcd0bd07817aa23ff79679f5d514caed3054fa343b339d0c0a72b944f465ad24', 'source_head': '572b8086c83d31d6ebc153b027a01d0e718c4486', 'source_sha256': '6df9a3b92e4b6f9bc2c1036ecf786457eb5e4ca937ab7e5874e2059355618f60', 'generated_sha256': 'ed094ec7aa7300b7d48f9f0be69ce3a51fd66ced4822a736c127e7c6a2ed5324'}
 
 
 def ptr_clear_trs_expected_counters(completed_chunks):
