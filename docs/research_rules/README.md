@@ -39,3 +39,6 @@ Follow EDIT-FIRST; report evidence, limits, GO/NO-GO and exact next step. No run
 
 
 **Active M38 (v2.1.0):** [R1 evidence](M38_IARL_V2_R1.md) and [R2 mathematical contract](M38_IARL_V2_CONTRACT.md). Read latest CURRENT_STATE/ACTIVE_EXPERIMENT. No runtime authority.
+
+
+**M38-R3:** [held implementation and source manifest](M38_IARL_V2_R3.md). Focused host pending; runtime held.
