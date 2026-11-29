@@ -833,3 +833,6 @@ Output m463_runs/m470_h4_m35_ptr_clear_rtr_v1, one distinct H4PTR_CLEAR_RTR_V1_G
 
 
 - 2026-11-29 ICT H4-M35-R2 accepted by Owner: TECHNICAL_PASS / report EXPOSURE_PASS64/64 / artifact11/11; consumed training closure 749c3eb69331a614c48a6ba21203d9cddf3f075a. H4-M35-R3 single-CAND DEV held integration 298c18d420fbe53c6a15d171af267f46a8f63a2b; distinct root-only marker after provenance; no runtime executed. See CURRENT_STATE and EVIDENCE_INDEX.
+
+
+- 2026-11-29 ICT H4-M36-R1: M35-R3 Owner accepted TECHNICAL_PASS / SCIENTIFIC_NO_GO4/14, closure 5d5102439a5b8c09c167af50b0a5bbc6b74dc8d0 verified root-only. Four offline ZIP/report hashes verified; focused 7601 persistent failure / 7331 new regression analysis in ACTIVE_EXPERIMENT, evidence in EVIDENCE_INDEX. Proposed SPRE design HOLD pending Owner review and actual joint training-exposure feasibility; no source implementation or new runtime GO. v2.0.1 unchanged, A ACTIVE/B HOLD, all 14 gates unchanged. No M35 further training, native/PPO/CTRL/smoke/static reruns/comparator rerun/retry/holdout/promotion.

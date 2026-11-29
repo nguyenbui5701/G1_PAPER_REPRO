@@ -843,3 +843,6 @@ Governance v2.0.1 unchanged; Owner accepts M35-R1 host qualification and authori
 
 
 - 2026-11-29 ICT v2.0.1 unchanged: Owner M35 training acceptance/closure and single-CAND DEV scope, no scientific threshold/governance revision. Evidence and source pins indexed; no runtime by SA.
+
+
+- 2026-11-29 ICT H4-M36-R1: M35-R3 Owner accepted TECHNICAL_PASS / SCIENTIFIC_NO_GO4/14, closure 5d5102439a5b8c09c167af50b0a5bbc6b74dc8d0 verified root-only. Four offline ZIP/report hashes verified; focused 7601 persistent failure / 7331 new regression analysis in ACTIVE_EXPERIMENT, evidence in EVIDENCE_INDEX. Proposed SPRE design HOLD pending Owner review and actual joint training-exposure feasibility; no source implementation or new runtime GO. v2.0.1 unchanged, A ACTIVE/B HOLD, all 14 gates unchanged. No M35 further training, native/PPO/CTRL/smoke/static reruns/comparator rerun/retry/holdout/promotion.
