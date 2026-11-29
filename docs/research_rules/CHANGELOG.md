@@ -836,3 +836,7 @@ Only one M34 CAND DEV: 12 groups/60 logical/max44808 physical/12 reset lanes/0 S
 
 ## H4-M35-R1 state update (2026-11-29 ICT)
 Governance v2.0.1 unchanged. M34 DEV NO_GO accepted and closed ed819b0da1ba8ae11286b9a1511a373a26100f23; held RTR source 4228b24ae61bc69f28d3e5fa73891624b11a75ac. No scientific gate change. One focused host qualification then distinct PPO and DEV authorizations. Branch A ACTIVE/B HOLD. No new runtime marker.
+
+
+## H4-M35-R2 (2026-11-29 ICT)
+Governance v2.0.1 unchanged; Owner accepts M35-R1 host qualification and authorizes one independent bounded M30-parent RTR PPO CAND. Acceptance c6884ef5d51f2dd2dfb234c1a50d36d8d4e89239. Separate root-only marker follows docs; no scientific/operational rule changes. Branch A ACTIVE/B HOLD.
