@@ -1,0 +1,10 @@
+# Autonomous Humanoid Self-Preservation and Active Recovery
+Governance v2.1.0 | Owner-approved direction 2026-11-29 ICT.
+
+Develop a humanoid able to autonomously detect instability, protect physical integrity, actively recover dynamic balance, adapt to unexpected disturbances and resume the original command. Not merely termination avoidance. Priorities: physical safety, dynamic recoverability, active recovery, command resumption, then efficiency. Scalar RL reward cannot guarantee hard safety.
+
+Target skills: predictive balance; autonomous disturbance recognition without deployment push oracle; ankle/hip/protective/multi-step recovery; feasible foot placement and support/load transfer; stability reserve against repeated disturbance; whole-body coordination within actual controllable joints; complete recovery and resumption; skill preservation; failure-driven learning; generalization. Safe falling and genuine physical get-up remain future Branch B goals only, B HOLD, no B design or execution. No reset/teleport as get-up.
+
+One coherent system hypothesis may contain multiple related changes. Declare component contracts, physical semantics, interactions, controls, telemetry, failure modes and rollback before training. Validate individually then together; assess system-level performance first. No weakening safety/termination/frozen gates, reward exploits, privileged actor information, DEV seed fitting, automatic retry, or promotion. Simulator truth may be used for reward/privileged critic if declared. No claim of causality without matched same-budget continuation CTRL; independent holdout for generalization. On-policy PPO preserved. Observation changes need separate compatibility design, not weight-only warmstart.
+
+Progression: integrated reward -> evidence-driven observation/context -> adaptive curriculum -> residual/hierarchical/model-based+RL if justified. Each later change separately authorized. A ACTIVE. Initial direction M37 IARL, see M37_IARL_DESIGN.md. No runtime authority.

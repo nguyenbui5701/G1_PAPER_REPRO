@@ -1,0 +1,26 @@
+# Research memory — compact evidence router
+v2.1.0. Exact historical artifacts, source and modules retained; retrieve details via EVIDENCE_INDEX and applicable ACTIVE_EXPERIMENT ranges. CRC and SHA256 of seven DEV archives rechecked; M30–M35 hashes matched historical pins. Direct decision.json counts:
+
+| Model | Intervention | Survival/60 | Recovery5/48 | Forward double rec5/8 | Gates passed |
+|---|---|---:|---:|---:|---:|
+| M30 | CLEAR | 56 | 43 | 8 | 7/10 historical |
+| M31 | LAT | 56 | 42 | 7 | 5/14 |
+| M32 | STAND-LAT | 55 | 42 | 7 | 4/14 |
+| M33 | DRT-Y | 56 | 43 | 8 | 7/14 |
+| M34 | TRS | 56 | 43 | 7 | 6/14 |
+| M35 | RTR | 54 | 40 | 8 | 4/14 |
+| M36 | SPRE-R-STAND | 55 | 42 | 8 | 6/14 |
+
+All scientific NO_GO; 420 logical outcomes, 32 terminations from survival counts, not independent because repeated DEV seeds. M30 selected parent, not promoted. Prior SA trajectory review: persistent 7601 turn_left right single/double and 7613 stand double left; single/double share first-push prefix. Extended same-leg single support, rising XY error and declining root height before terminal foot-foot flag in turning/right; standing repeat can fail with upright root before second push. See M36-R1 exact prior audit. Association not proof; contact indicator is not load, root is not CoM; no universal single-support deadline or DEV-specific threshold.
+M36 training report exposure48/48, assigned173/reached169/matched66/fallback103, matched joint tails100=28/250=17. No exact M30 joint exposure comparator. Diagnostic reward/length deteriorated. M36 stand double5/8, turning double rec5 7/8, unresolved JAX cast/lexer warnings. No continuation from M36.
+
+Earlier evidence map: H4-M3 foot-placement diagnostic; H4-M7 native reachability; H4-M8 CAM held; H4-M10 observation/temporal credit inventory; M12 typed continuation; M13 RED; R11/R12 actual mass-weighted CoM and capture/support hull; M18/M20 FFE; M28 SSRPC matched NO_GO; M29 PTR; M30 CLEAR. Retrieve exact prior outcomes before reuse; capture-point penalty is not novel. Missing CoM/velocity, loaded support/contact forces, swing timing/reachability, centroidal momentum, joint-specific action/torque limits, PPO advantage/credit evidence in current raw DEV. Prefer existing evidence, new focused diagnostic only if decision-critical and separately authorized.
+
+## Archive SHA256
+M30 13257782b5ff5012860e71026f91e38cea82d120cd30fb04b284b30bd1d63c00
+M31 7a076ac4827f0cabf8e48b1e41c395256b9923cafdaa7ce948496cbd07d38529
+M32 788496a2b72b3495bd2f6b1bd6b60c4f6626ec84c7a8fafa649903875a9a88c8
+M33 81ff815b3e4d02b504fe2e2172944e5d2dec544a07d06cec62971c36652d1f2b
+M34 9e44a89cf384ecf11f97819917cab4ef5d36d0e05d5bbd63bb0a07026e0ea7e8
+M35 69045754de4ffbfc10d65b899bb872113374a4e9f291e8f30effd260b5ba5e24
+M36 059b13c3fec82e928496b727ad4ec01038feb2a59cd18a3cd1eebdf60d4d9915

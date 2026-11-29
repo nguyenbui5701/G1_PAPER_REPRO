@@ -33,3 +33,6 @@ Follow EDIT-FIRST; report evidence, limits, GO/NO-GO and exact next step. No run
 
 
 **Latest governance revision: v2.0.1 (2026-11-28).** Runtime Protocol now requires complete exclusive outer terminal capture with tee and separate pipeline exit receipts; no change to scientific thresholds, root ABI or executable source. Historical v2.0.0 headings remain provenance. Current R16 disposition is recorded at the end of CURRENT_STATE and ACTIVE_EXPERIMENT.
+
+
+**Latest revision v2.1.0 (2026-11-29):** [North Star](RESEARCH_NORTH_STAR.md), [Research Memory](RESEARCH_MEMORY.md), [M37 design](M37_IARL_DESIGN.md). Read newest CURRENT_STATE/ACTIVE_EXPERIMENT entries, retrieve relevant history on demand. Integrated hypothesis and modular source exception in CORE_RULES; no gate/runtime/root ABI change.
