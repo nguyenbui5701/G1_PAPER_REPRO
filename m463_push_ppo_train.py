@@ -28508,6 +28508,8 @@ def ptr_clear_spre_focused_host(argv):
     h4m12_require(oldsha==original==original2==PINNED_SHA and hashlib.sha256(raw).hexdigest()==PINNED_SHA
         and hashlib.sha256(old.encode()).hexdigest()=='148f8ba06caf91d9794bcef99075b0b59339227e21cea3f5f1cc949392453fa2','SPRE_HOST_BRAX_BASE')
     compile(held,'<SPRE held>', 'exec');compile(guarded,'<SPRE guarded>', 'exec')
+    h4m12_require(hashlib.sha256(held.encode()).hexdigest()=='70adc79ba92d7f19c4240de2635a3793f0b3f9b214796d1f1f0fbb69abea723c'
+        and hashlib.sha256(guarded.encode()).hexdigest()=='3e436438ae25e0ae9ac7110401a770d4cce1a13f9a266d36d8198698af2decd9','SPRE_HOST_ARCHIVE_PROJECTION')
     h4m12_require(held.count("raise RuntimeError('PTR_CLEAR_SPRE_GENERATED_EXECUTION_HOLD')")==1
         and all(v in held for v in ('num_timesteps != 9961472','num_training_steps_per_epoch != 19','enumerate((5,5,5,4))',
         'm470_resume_expected_steps != 25690112','total_steps != 35651584',PTR_CLEAR_RTR_PARENT_SHA,
@@ -28519,6 +28521,7 @@ def ptr_clear_spre_focused_host(argv):
     except RuntimeError as exc:h4m12_require('PTR_CLEAR_SPRE_RUNTIME_HELD' in str(exc),'SPRE_HOST_HOLD')
     else:raise RuntimeError('SPRE_HOST_NOT_HELD')
     checks=ptr_clear_spre_focused_core(root)
+    checks['generated_archive_projection_exact']=True
     h4m12_require(ssrpc_static_no_native(),'SPRE_HOST_NO_NATIVE')
     report=dict(status='FOCUSED_HOST_PASS',source_head=ptr_head(root),
         source_sha256=hashlib.sha256(ptr_r7b_canonical(pins).encode()).hexdigest(),sources=pins,
