@@ -7,9 +7,8 @@ from .train import parent_evidence
 _CONTEXT=None
 
 def authorization(root):
-    # R3 STOP consumed the original authorization. The correction is held
-    # pending distinct qualification and Owner approval of a new namespace.
-    raise RuntimeError('IARL_R3_R1_RUNTIME_HELD')
+    # Admission verifies the distinct root-only marker and all accepted evidence.
+    return a.authorization(root)
 
 def validate_inputs(root,auth):
     a.req(authorization(root)==auth and parent_evidence(root)['parent_pins']['m470_fullstate_step_025690112.msgpack']==c.PARENT_SHA,'INPUTS')

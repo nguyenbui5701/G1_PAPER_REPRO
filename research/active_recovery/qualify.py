@@ -194,7 +194,7 @@ def stopped_evidence(root):
     o=a.read(root/'m463_runs/m470_h4_m37_iarl_v1_outer.receipt.json')
     a.req(o==dict(authorization_head=R3_FAILED_HEAD,outer_log_sha256=R3_OUTER['m470_h4_m37_iarl_v1_outer.log'],
         outer_rc=1,promotion_authorized=False,status='STOP',stored_log_bytes=4906,tee_rc=0),'R3_STOP_OUTER')
-    out=root/a.OUT
+    out=root/a.OLD_OUT
     a.req(out.is_dir() and not out.is_symlink() and {p.name for p in out.iterdir()}==set(R3_INNER),'R3_STOP_INVENTORY')
     for n,(size,h) in R3_INNER.items():
         a.pin(out/n,h);a.req((out/n).stat().st_size==size,'R3_STOP_SIZE')
