@@ -3949,3 +3949,122 @@ def make_ptr_clear_trs_held_source(raw):
     compile(result,'<PTR CLEAR DRT Y TRS held generated>','exec')
     return result,original
 # H4M34_PTR_CLEAR_DRT_Y_TRS_HELD_INSTRUMENT_END
+
+# H4M35_PTR_CLEAR_RTR_HELD_INSTRUMENT_BEGIN
+
+PTR_RTR_CARRY=('count',)+tuple('r'+str(i) for i in range(5))+tuple('t'+str(i) for i in range(5))
+PTR_RTR_INPUTS=('gx','gy','wx','wy','wz','vx','vy','vz','cx','cy','cz')
+PTR_RTR_FLOATS=PTR_RTR_CARRY+PTR_RTR_INPUTS+('vr','vt','pr','pt','cr','ct','desired_r','desired_t','desired','base','mid','delivered','delta_r','delta_t','delta','total_delta')
+PTR_RTR_FIELDS=tuple('ptr_rtr_'+k for k in PTR_RTR_FLOATS)
+
+def ptr_rtr_terms(xp,gx,gy,wx,wy,wz,vx,vy,vz,cx,cy,cz):
+    f=xp.float32
+    a=lambda x:xp.asarray(x,f)
+    sat=lambda q:(q/(a(1.)+q)).astype(f)
+    # Same reference/frame conventions as the pinned native G1 rewards.
+    g=sat(xp.square((gx-a(.073))/a(.25))+xp.square(gy/a(.25)))
+    w=sat(xp.square(wx/a(1.))+xp.square(wy/a(1.)))
+    y=sat(xp.square((wz-cz)/a(.8)))
+    vr=((g+w+y)/a(3.)).astype(f)
+    vt=((sat(xp.square((vx-cx)/a(.6)))+sat(xp.square((vy-cy)/a(.6)))+sat(xp.square(vz/a(.5))))/a(3.)).astype(f)
+    return vr,vt
+
+def ptr_clear_rtr_actual_batch_contract(xp,data,before,after,before_done,after_done):
+    f=xp.float32;shape=(8192,32)
+    ex=data.extras['state_extras'];actual=data.reward
+    if actual.shape!=shape or actual.dtype!=f:raise RuntimeError('PTR_RTR_REWARD_SCHEMA')
+    for k in PTR_RTR_FIELDS:
+        if ex[k].shape!=shape or ex[k].dtype!=f:raise RuntimeError('PTR_RTR_FIELD_SCHEMA '+k)
+    x=lambda k:ex['ptr_rtr_'+k]
+    base=ex['ptr_clear_delivered'];native=ex['r12_native']
+    bad=ptr_clear_actual_batch_contract(xp,data._replace(reward=base),before,after,before_done,after_done)
+    exact=lambda a,b:(a==b)&(xp.signbit(a)==xp.signbit(b))
+    a=lambda v:xp.asarray(v,f)
+    z,one,five=a(0.),a(1.),a(5.)
+    prior={}
+    for k in PTR_RTR_CARRY:
+        name='ptr_rtr_'+k
+        for v in (before[name],after[name]):
+            if v.shape!=(8192,) or v.dtype!=f:raise RuntimeError('PTR_RTR_CARRY_SCHEMA '+name)
+        prior[k]=xp.concatenate((before[name][:,None],x(k)[:,:-1]),axis=1)
+        bad=bad|~xp.isfinite(prior[k])|(~exact(x(k)[:,-1:],after[name][:,None])&(xp.arange(32)==31))
+    c=prior['count'];rh=tuple(prior['r'+str(i)] for i in range(5));th=tuple(prior['t'+str(i)] for i in range(5))
+    opened=ex['ptr_open']==1;scored=ex['ptr_scored']==1;active=ex['ptr_after_active']==1
+    was=ex['ptr_before_active']==1;repeat=ex['m463_repeat']==1;same=ex['ptr_before_motion']==ex['h4_motion']
+    bad=bad|(c!=xp.floor(c))|(c<z)|(c>five)|((c>z)!=was)|(scored&~was)|(active&~(opened|scored))|(opened&scored)
+    for h in (rh,th):
+        for i,v in enumerate(h):bad=bad|(v<z)|(v>one)|((c<5-i)&(v!=z))
+    gx,gy,wx,wy,wz,vx,vy,vz=(x(k) for k in PTR_RTR_INPUTS[:8])
+    cx,cy,cz=(ex['ptr_post_native_'+str(i)] for i in range(3))
+    inputs=(gx,gy,wx,wy,wz,vx,vy,vz,cx,cy,cz)
+    vr,vt=ptr_rtr_terms(xp,*inputs)
+    ready=scored&(c==five)
+    pr=xp.where(ready,xp.clip((rh[0]-vr)/a(.1),z,one),z).astype(f)
+    pt=xp.where(ready,xp.clip((th[0]-vt)/a(.1),z,one),z).astype(f)
+    cr=(xp.clip((vr-a(.02))/a(.98),z,one)*(one-a(.5)*pr)).astype(f)
+    ct=(xp.clip((vt-a(.02))/a(.98),z,one)*(one-a(.5)*pt)).astype(f)
+    dr=xp.where(ready&(cr>z),-a(.01)*a(.02)*cr,z).astype(f)
+    dt=xp.where(ready&(ct>z),-a(.01)*a(.02)*ct,z).astype(f)
+    desired=(dr+dt).astype(f)
+    mid=xp.where(dr<z,base+dr,base).astype(f)
+    delivered=xp.where(dt<z,mid+dt,mid).astype(f)
+    delta_r=(mid-base).astype(f);delta_t=(actual-mid).astype(f)
+    delta=(actual-base).astype(f);total=(actual-native).astype(f)
+    cont=scored|(opened&was&repeat&same)
+    count=xp.where(active,xp.where(cont,xp.minimum(c+one,five),one),z).astype(f)
+    hist=lambda h,v:tuple(xp.where(active&cont,q,z).astype(f) for q in h[1:])+(xp.where(active,v,z).astype(f),)
+    values=(count,*hist(rh,vr),*hist(th,vt),*inputs,vr,vt,pr,pt,cr,ct,dr,dt,desired,base,mid,delivered,delta_r,delta_t,delta,total)
+    for k,v in zip(PTR_RTR_FLOATS,values):
+        bad=bad|~xp.isfinite(v)|~xp.isfinite(x(k))|~exact(x(k),v)
+    return bad|~xp.isfinite(actual)|~exact(actual,delivered)|(xp.abs(gx)>a(1.001))|(xp.abs(gy)>a(1.001))|(vr<z)|(vr>one)|(vt<z)|(vt>one)|(delta_r>z)|(delta_t>z)|(delta>z)|(total>z)
+
+def ptr_clear_rtr_reduce(xp,reward,extras,bad,valid):
+    clear=extras['ptr_clear_delivered']
+    out=ptr_clear_reduce(xp,clear,extras,bad,valid)
+    x=lambda k:extras['ptr_rtr_'+k]
+    count=lambda v:xp.sum(v.astype(xp.float32))
+    consume=(x('delta')<0)&valid
+    out.update(ptr_rtr_scored=count(extras['ptr_scored']==1),
+        ptr_rtr_nonzero_desired=count(x('desired')<0),ptr_rtr_nonzero_consumed=count(consume),
+        ptr_rtr_nominal_nonzero=count(consume&(extras['h4_class']==0)),
+        ptr_rtr_consumed_delta=xp.where(valid,xp.sum(reward-clear),0.),
+        ptr_rtr_consumed_total_delta=xp.where(valid,xp.sum(reward-extras['r12_native']),0.),
+        ptr_rtr_desired_sum=xp.sum(x('desired')),ptr_rtr_delivered_sum=xp.sum(reward))
+    for component in ('r','t'):
+        used=(x('delta_'+component)<0)&valid
+        out['ptr_rtr_'+component+'_consumed']=count(used)
+        out['ptr_rtr_'+component+'_delta']=xp.where(valid,xp.sum(x('delta_'+component)),0.)
+        for motion in range(6):
+            for kind in (1,2):
+                out[f'ptr_rtr_{component}_motion_{motion}_kind_{kind}']=count(used&(extras['ptr_before_motion']==motion)&(extras['ptr_before_kind']==kind))
+    for motion in range(6):
+        for kind in (1,2):
+            out[f'ptr_rtr_consumed_motion_{motion}_kind_{kind}']=count(consume&(extras['ptr_before_motion']==motion)&(extras['ptr_before_kind']==kind))
+    return out
+def make_ptr_clear_rtr_held_source(raw):
+    base,original=make_ptr_clear_held_source(raw)
+    fmt=lambda fields:"extra_fields=('truncation', "+', '.join(repr(k) for k in fields)+'),'
+    fields=EXT_FIELDS+H4_EXT_FIELDS+R12_FIELDS+PTR_FIELDS+PTR_CLEAR_FIELDS
+    old_hold="  raise RuntimeError('PTR_CLEAR_GENERATED_EXECUTION_HOLD')\n"
+    new_hold="  raise RuntimeError('PTR_CLEAR_RTR_GENERATED_EXECUTION_HOLD')\n"
+    cap="    ptr_before={k:state.info[k] for k in ('ptr_active','ptr_age','ptr_side','ptr_kind','ptr_motion','step')}\n"
+    more=cap+"    ptr_before.update({k:state.info[k] for k in "+repr(tuple('ptr_rtr_'+k for k in PTR_RTR_CARRY))+"})\n"
+    edits=((cap,more),(old_hold,new_hold),(fmt(fields),fmt(fields+PTR_RTR_FIELDS)),
+        ('from m463_instrument_brax import ptr_clear_actual_batch_contract,ptr_clear_reduce',
+         'from m463_instrument_brax import ptr_clear_rtr_actual_batch_contract,ptr_clear_rtr_reduce'),
+        ('r12_bad=ptr_clear_actual_batch_contract(jnp,data,','r12_bad=ptr_clear_rtr_actual_batch_contract(jnp,data,'),
+        ('coverage.update(ptr_clear_reduce(jnp,data.reward,r12_extra,r12_bad,r12_valid))',
+         'coverage.update(ptr_clear_rtr_reduce(jnp,data.reward,r12_extra,r12_bad,r12_valid))'),
+        ('m470_resume_expected_steps != 15728640','m470_resume_expected_steps != 25690112'),
+        ("_m470_sha(m470_raw).hexdigest() != 'b8540c6ab1b282d8605910515af4dc86065beb69417b28752f49178ba617ab1e'",
+         "_m470_sha(m470_raw).hexdigest() != '1e064ae00a56fdde50048a7c31e6519f3dddd904203c354fba4639bf7c78945a'"),
+        ('total_steps != 25690112','total_steps != 35651584'))
+    result=base
+    for a,b in edits:result=h4c_once(result,a,b)
+    back=result
+    for a,b in reversed(edits):back=h4c_once(back,b,a)
+    if back!=base or result.count(new_hold)!=1:
+        raise RuntimeError('PTR_CLEAR_RTR_GENERATOR_REVERSE')
+    compile(result,'<PTR CLEAR RTR held generated>','exec')
+    return result,original
+# H4M35_PTR_CLEAR_RTR_HELD_INSTRUMENT_END

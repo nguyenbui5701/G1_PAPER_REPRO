@@ -2387,3 +2387,94 @@ class PTRClearDRTYTRSHeldCoverageJoystick(PTRClearDRTYHeldCoverageJoystick):
         info['ptr_bad']=((info['ptr_bad']!=0)|(~valid)).astype(jp.int32)
         return after.replace(info=info,reward=reward)
 # H4M34_PTR_CLEAR_DRT_Y_TRS_HELD_ENV_END
+
+# H4M35_PTR_CLEAR_RTR_HELD_ENV_BEGIN
+
+PTR_RTR_CARRY=('count',)+tuple('r'+str(i) for i in range(5))+tuple('t'+str(i) for i in range(5))
+PTR_RTR_INPUTS=('gx','gy','wx','wy','wz','vx','vy','vz','cx','cy','cz')
+PTR_RTR_FLOATS=PTR_RTR_CARRY+PTR_RTR_INPUTS+('vr','vt','pr','pt','cr','ct','desired_r','desired_t','desired','base','mid','delivered','delta_r','delta_t','delta','total_delta')
+PTR_RTR_FIELDS=tuple('ptr_rtr_'+k for k in PTR_RTR_FLOATS)
+
+def ptr_rtr_terms(xp,gx,gy,wx,wy,wz,vx,vy,vz,cx,cy,cz):
+    f=xp.float32
+    a=lambda x:xp.asarray(x,f)
+    sat=lambda q:(q/(a(1.)+q)).astype(f)
+    # Same reference/frame conventions as the pinned native G1 rewards.
+    g=sat(xp.square((gx-a(.073))/a(.25))+xp.square(gy/a(.25)))
+    w=sat(xp.square(wx/a(1.))+xp.square(wy/a(1.)))
+    y=sat(xp.square((wz-cz)/a(.8)))
+    vr=((g+w+y)/a(3.)).astype(f)
+    vt=((sat(xp.square((vx-cx)/a(.6)))+sat(xp.square((vy-cy)/a(.6)))+sat(xp.square(vz/a(.5))))/a(3.)).astype(f)
+    return vr,vt
+
+def ptr_rtr_init(xp):
+    return {k:xp.asarray(0.,xp.float32) for k in PTR_RTR_FIELDS}
+
+def ptr_rtr_transition(xp,old,gx,gy,wx,wy,wz,vx,vy,vz,cx,cy,cz,base,native,*,opened,scored,active,before_active,repeat,same):
+    f=xp.float32;z=xp.asarray(0.,f);one=xp.asarray(1.,f);five=xp.asarray(5.,f)
+    a=lambda x:xp.asarray(x,f)
+    c=old['ptr_rtr_count']
+    rh=tuple(old['ptr_rtr_r'+str(i)] for i in range(5))
+    th=tuple(old['ptr_rtr_t'+str(i)] for i in range(5))
+    inputs=(gx,gy,wx,wy,wz,vx,vy,vz,cx,cy,cz)
+    valid=(c==xp.floor(c))&(c>=z)&(c<=five)&((c>z)==before_active)&(~scored|before_active)&(~active|opened|scored)&(~(opened&scored))
+    for v in (*inputs,base,native,c,*rh,*th):
+        if v.shape!=() or v.dtype!=f:raise RuntimeError('PTR_RTR_SCALAR_SCHEMA')
+        valid=valid&xp.isfinite(v)
+    valid=valid&(xp.abs(gx)<=a(1.001))&(xp.abs(gy)<=a(1.001))
+    for h in (rh,th):
+        for i,v in enumerate(h):
+            valid=valid&(v>=z)&(v<=one)&((c>=5-i)|(v==z))
+    vr,vt=ptr_rtr_terms(xp,*inputs)
+    ready=scored&(c==five)
+    pr=xp.where(ready,xp.clip((rh[0]-vr)/a(.1),z,one),z).astype(f)
+    pt=xp.where(ready,xp.clip((th[0]-vt)/a(.1),z,one),z).astype(f)
+    cr=(xp.clip((vr-a(.02))/a(.98),z,one)*(one-a(.5)*pr)).astype(f)
+    ct=(xp.clip((vt-a(.02))/a(.98),z,one)*(one-a(.5)*pt)).astype(f)
+    dr=xp.where(ready&(cr>z),-a(.01)*a(.02)*cr,z).astype(f)
+    dt=xp.where(ready&(ct>z),-a(.01)*a(.02)*ct,z).astype(f)
+    desired=(dr+dt).astype(f)
+    mid=xp.where(dr<z,base+dr,base).astype(f)
+    delivered=xp.where(dt<z,mid+dt,mid).astype(f)
+    delta_r=(mid-base).astype(f);delta_t=(delivered-mid).astype(f)
+    delta=(delivered-base).astype(f);total=(delivered-native).astype(f)
+    cont=scored|(opened&before_active&repeat&same)
+    count=xp.where(active,xp.where(cont,xp.minimum(c+one,five),one),z).astype(f)
+    hist=lambda h,v:tuple(xp.where(active&cont,q,z).astype(f) for q in h[1:])+(xp.where(active,v,z).astype(f),)
+    values=(count,*hist(rh,vr),*hist(th,vt),*inputs,vr,vt,pr,pt,cr,ct,dr,dt,desired,base,mid,delivered,delta_r,delta_t,delta,total)
+    for v in values:valid=valid&xp.isfinite(v)
+    valid=valid&(vr>=z)&(vr<=one)&(vt>=z)&(vt<=one)&(delta_r<=z)&(delta_t<=z)&(delta<=z)&(total<=z)
+    return {k:a(v) for k,v in zip(PTR_RTR_FIELDS,values)},delivered,valid
+
+class PTRClearRTRHeldCoverageJoystick(PTRClearHeldCoverageJoystick):
+    """M35 isolated candidate; admission and exact distinct authorization required."""
+    def __init__(self,*,config):
+        from m463_push_ppo_train import ptr_clear_rtr_constructor_admission
+        ptr_clear_rtr_constructor_admission(config)
+        PTRRedHeldCoverageJoystick.__init__(self,arm='ctrl',config=config)
+
+    def reset(self,rng):
+        state=super().reset(rng)
+        info=dict(state.info);info.update(ptr_rtr_init(jp))
+        return state.replace(info=info)
+
+    def step(self,state,action):
+        old={k:state.info[k] for k in ptr_rtr_init(jp)}
+        after=super().step(state,action)
+        info=dict(after.info)
+        gravity=self.get_gravity(after.data,'torso')
+        ang=self.get_global_angvel(after.data,'torso')
+        gyro=self.get_gyro(after.data,'pelvis')
+        vel=self.get_local_linvel(after.data,'pelvis')
+        global_vel=self.get_global_linvel(after.data,'pelvis')
+        cmd=info['command']
+        for v in (gravity,ang,gyro,vel,global_vel,cmd):
+            if v.shape!=(3,) or v.dtype!=jp.float32:raise RuntimeError('PTR_RTR_SENSOR_SCHEMA')
+        fields,reward,valid=ptr_rtr_transition(jp,old,gravity[0],gravity[1],ang[0],ang[1],gyro[2],vel[0],vel[1],global_vel[2],cmd[0],cmd[1],cmd[2],
+            after.reward,info['r12_native'],opened=info['ptr_open']==1,scored=info['ptr_scored']==1,
+            active=info['ptr_after_active']==1,before_active=info['ptr_before_active']==1,
+            repeat=info['m463_repeat']==1,same=info['ptr_before_motion']==info['h4_motion'])
+        info.update(fields)
+        info['ptr_bad']=((info['ptr_bad']!=0)|(~valid)).astype(jp.int32)
+        return after.replace(info=info,reward=reward)
+# H4M35_PTR_CLEAR_RTR_HELD_ENV_END
