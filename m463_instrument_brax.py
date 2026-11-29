@@ -4165,6 +4165,7 @@ def ptr_spre_metrics(xp,extras,valid):
                 tick=(x('tick_side')==side)&(x('tick_kind')==kind)&(extras['h4_tick_age']==age)
                 out[f'tail_{side}_{kind}_{age}']=c(tick)
                 out[f'joint_tail_{side}_{kind}_{age}']=c(tick&(x('tick_coherent')==1)&(extras['h4_tick_survived']==1))
+                out[f'matched_joint_tail_{side}_{kind}_{age}']=c(tick&(x('tick_support')==side)&(x('tick_coherent')==1)&(extras['h4_tick_survived']==1))
     return {'ptr_spre_'+k:v for k,v in out.items()}
 
 

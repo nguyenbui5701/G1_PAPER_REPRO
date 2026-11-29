@@ -28329,11 +28329,11 @@ def ptr_clear_spre_focused_core(root):
     import numpy as np
     import m463_instrument_brax as inst
     tree=ast.parse((root/'m463_coverage_env.py').read_bytes())
-    names={'ptr_spre_init','ptr_spre_select_gap','ptr_spre_transition'}
-    assigns={'PTR_SPRE_CARRY','PTR_SPRE_ROW','PTR_SPRE_FIELDS'}
+    names={'ptr_spre_init','ptr_spre_select_gap','ptr_spre_transition','ptr_clear_reward','ptr_clear_risk'}
+    assigns={'PTR_SPRE_CARRY','PTR_SPRE_ROW','PTR_SPRE_FIELDS','PTR_CLEAR_FLOATS','PTR_CLEAR_FIELDS'}
     nodes=[n for n in tree.body if (isinstance(n,ast.FunctionDef) and n.name in names)
         or (isinstance(n,ast.Assign) and any(isinstance(q,ast.Name) and q.id in assigns for q in n.targets))]
-    h4m12_require(len(nodes)==6,'SPRE_HOST_AST')
+    h4m12_require(len(nodes)==10,'SPRE_HOST_AST')
     ns={};exec(compile(ast.Module(body=nodes,type_ignores=[]),'<SPRE exact environment core>','exec'),ns)
     h4m12_require(ns['PTR_SPRE_FIELDS']==inst.PTR_SPRE_FIELDS and ns['PTR_SPRE_CARRY']==inst.PTR_SPRE_CARRY,'SPRE_HOST_FIELDS')
     i=np.int32;b=np.bool_
@@ -28351,16 +28351,22 @@ def ptr_clear_spre_focused_core(root):
         'h4_repeat_origin_motion','m463_repeat_gap','m463_repeat_side_target',
         'm463_repeat_side_matched','m463_repeat_side_fallback','h4_class',
         'h4_tick_age','h4_tick_survived','m463_next')
-    def fixture(side=1,standing=True,fallback=False,cancel=False):
-        old=init();old['ptr_spre_due']=i(20)
+    def fixture(side=1,standing=True,fallback=False,cancel=False,prior_fallback=False):
+        old=init()
+        start=50 if prior_fallback else 20
+        old['ptr_spre_due']=i(start)
+        if prior_fallback:
+            old.update(ptr_spre_pending=i(side),ptr_spre_tail_side=i(side),ptr_spre_tail_kind=i(1),
+                ptr_spre_tail_support=i(side),ptr_spre_tail_coherent=i(1))
         before={k:np.full(8192,old[k],i) for k in tuple('ptr_spre_'+v for v in inst.PTR_SPRE_CARRY)}
-        rows=[];src=[];due=20;active=0;age=0
+        rows=[];src=[];due=start;active=1 if prior_fallback else 0;age=29 if prior_fallback else 0
         for t in range(32):
-            absolute=20+t;event=t==0 or (t==30 and not fallback and not cancel and standing)
-            repeat=event and t!=0;terminal=cancel and t==10
+            absolute=start+t
+            event=(t==8) if prior_fallback else (t==0 or (t==30 and not fallback and not cancel and standing) or (t==15 and not standing))
+            repeat=event and (prior_fallback or t!=0);terminal=cancel and t==10
             # Fallback fixture starts a target, then carries it beyond the rollout;
             # no fabricated reached event when the deadline lies outside the batch.
-            draw=t==0
+            draw=t==0 and not prior_fallback
             g,e=select(np,i(15),b(event),i(int(repeat)),i(side+1),b(standing),b(draw))
             target=due
             due=absolute+int(g) if event and draw else (2**30 if event else target)
@@ -28375,11 +28381,11 @@ def ptr_clear_spre_focused_core(root):
                 m463_repeat=i(repeat),m463_direction=i(side+1),ptr_coherent=i(1),
                 ptr_pre_live=i(1),h4_motion=i(0 if standing else 2),
                 h4_tick_kind=i(prior_kind if tick else 0),
-                h4_tick_same=i(tick),h4_tail_kind=i(active),m463_support_side=i(side),
+                h4_tick_same=i(tick),h4_tail_kind=i(active),m463_support_side=i(3-side if prior_fallback and repeat else side),
                 h4_repeat_assigned=i(event and not repeat and draw),h4_age=i(absolute),
                 h4_target=i(target),h4_repeat_origin_motion=i(0 if standing else 2),
-                m463_repeat_gap=i(t if repeat else 0),m463_repeat_side_target=i(side if repeat else 0),
-                m463_repeat_side_matched=i(repeat),m463_repeat_side_fallback=i(0),
+                m463_repeat_gap=i((38 if prior_fallback else t) if repeat else 0),m463_repeat_side_target=i(side if repeat else 0),
+                m463_repeat_side_matched=i(repeat and not prior_fallback),m463_repeat_side_fallback=i(repeat and prior_fallback),
                 h4_class=i(1),h4_tick_age=i(tick_age),h4_tick_survived=i(tick and not terminal),
                 m463_next=i(due),ptr_spre_gap_base=i(15),ptr_spre_gap_used=i(g),
                 ptr_spre_draw=i(draw),ptr_spre_eligible=i(e))
@@ -28409,8 +28415,55 @@ def ptr_clear_spre_focused_core(root):
                         (5,'ptr_spre_tail_support',3)):
         dirty=dict(ex);dirty[k]=dirty[k].copy();dirty[k][0,row]=i(value)
         h4m12_require(bool(inst.ptr_clear_spre_contract(np,dirty,pre,post)[0,row]),'SPRE_HOST_MUTATION_'+k)
-    return dict(gap_cases=len(cases),ledger_cases=results,material_mutations=6,
-        rejected_consumption_zero=True,scope='synthetic scheduler/ledger only; no native or full legacy Transition replay')
+    ex,pre,post=fixture(2,True,prior_fallback=True)
+    h4m12_require(not bool(np.any(inst.ptr_clear_spre_contract(np,ex,pre,post))),'SPRE_HOST_FALLBACK')
+    met=inst.ptr_spre_metrics(np,ex,np.asarray(True))
+    h4m12_require(met['ptr_spre_fallback_2']==8192 and met['ptr_spre_assigned_2']==0,'SPRE_HOST_FALLBACK_COUNT')
+    # New combined actual Transition cases using exact inherited synthetic
+    # DCR/PTR constructor with event schedule adapted to this intervention.
+    import inspect
+    from collections import namedtuple
+    Data=namedtuple('SPRETransition','reward discount extras observation next_observation')
+    fixture_source=inspect.getsource(ptr_stand_lat_fixture_batch)
+    def replace_once(s,a,b):
+        h4m12_require(s.count(a)==1,'SPRE_HOST_LEGACY_FIXTURE_ANCHOR')
+        return s.replace(a,b,1)
+    combined=[]
+    for motion,repeat_tick in ((0,30),(2,15)):
+        src=replace_once(fixture_source,'ev=k in (0,15)','ev=k in (0,'+str(repeat_tick)+')')
+        src=replace_once(src,'rep=k==15;term=k==30;bound=k==31 or (initial_boundary and k==0)',
+            'rep=k=='+str(repeat_tick)+';term=False;bound=(initial_boundary and k==0)')
+        local={};exec(compile(src,'<SPRE combined synthetic fixture>','exec'),globals(),local)
+        data,pre0,post0,done,legacy_bad=local['ptr_stand_lat_fixture_batch'](root,motion=motion)
+        h4m12_require(not bool(np.any(legacy_bad)),'SPRE_HOST_LEGACY_MASK')
+        ex0,pre1,post1=fixture(1,motion==0)
+        base=dict(data.extras['state_extras'])
+        for k,v in ex0.items():
+            if k in base:h4m12_require(np.array_equal(base[k],v),'SPRE_HOST_COMBINED_WITNESS_'+k)
+        base.update(ex0)
+        clear=[];reward=[]
+        for t in range(32):
+            row,rew,ok=ns['ptr_clear_reward'](np,np.asarray([.10,.06,0.],np.float32),
+                np.zeros(3,np.float32),base['ptr_base'][0,t],base['r12_native'][0,t],base['ptr_scored'][0,t]==1)
+            h4m12_require(bool(ok),'SPRE_HOST_CLEAR_ROW');clear.append(row);reward.append(rew)
+        for k in inst.PTR_CLEAR_FIELDS:base[k]=np.broadcast_to(np.asarray([row[k] for row in clear],np.float32),shape).copy()
+        candidate=Data(np.broadcast_to(np.asarray(reward,np.float32),shape).copy(),data.discount,
+            {'state_extras':base},data.observation,data.next_observation)
+        pre={**pre0,**pre1};post={**post0,**post1}
+        oldbad=inst.ptr_clear_actual_batch_contract(np,candidate,pre,post,done,done)
+        bad=inst.ptr_clear_spre_actual_batch_contract(np,candidate,pre,post,done,done)
+        h4m12_require(not bool(np.any(oldbad)) and not bool(np.any(bad)),'SPRE_HOST_COMBINED_BATCH')
+        reduced=inst.ptr_clear_spre_reduce(np,candidate.reward,base,bad,np.asarray(True))
+        original=inst.ptr_clear_reduce(np,candidate.reward,base,bad,np.asarray(True))
+        h4m12_require(all(reduced[k]==v for k,v in original.items()),'SPRE_HOST_CLEAR_REDUCER_PROJECTION')
+        denied=inst.ptr_clear_spre_reduce(np,candidate.reward,base,bad,np.asarray(False))
+        h4m12_require(all(v==0 for k,v in denied.items() if k.startswith('ptr_spre_')),'SPRE_HOST_DENIED')
+        corrupted=dict(base);corrupted['ptr_spre_due']=base['ptr_spre_due'].copy();corrupted['ptr_spre_due'][0,0]+=1
+        mask=inst.ptr_clear_spre_actual_batch_contract(np,candidate._replace(extras={'state_extras':corrupted}),pre,post,done,done)
+        h4m12_require(bool(mask[0,0]),'SPRE_HOST_COMBINED_MUTATION')
+        combined.append(dict(motion=motion,repeat_tick=repeat_tick,bad_rows=0,mutation_rejected=True))
+    return dict(gap_cases=len(cases),ledger_cases=results,fallback_cases=1,material_mutations=8,
+        combined_actual_batch_cases=combined,rejected_consumption_zero=True,scope='synthetic actual Transition and scheduler/ledger; no native')
 
 
 def ptr_clear_spre_focused_host(argv):
@@ -28457,7 +28510,7 @@ def ptr_clear_spre_focused_host(argv):
     else:raise RuntimeError('SPRE_HOST_NOT_HELD')
     checks=ptr_clear_spre_focused_core(root)
     h4m12_require(ssrpc_static_no_native(),'SPRE_HOST_NO_NATIVE')
-    report=dict(status='FOCUSED_CORE_HOST_PASS',source_head=ptr_head(root),
+    report=dict(status='FOCUSED_HOST_PASS',source_head=ptr_head(root),
         source_sha256=hashlib.sha256(ptr_r7b_canonical(pins).encode()).hexdigest(),sources=pins,
         held_generated_sha256=hashlib.sha256(held.encode()).hexdigest(),generated_sha256=hashlib.sha256(guarded.encode()).hexdigest(),brax_sha256=original,
         parent_sha256=PTR_CLEAR_RTR_PARENT_SHA,parent=parent,bootstrap_sha256=boot,budget=b.snapshot(),
@@ -28466,7 +28519,7 @@ def ptr_clear_spre_focused_host(argv):
     raw=(ptr_r7b_canonical(report)+'\n').encode()
     h4m12_require(len(raw)<=65536,'SPRE_HOST_REPORT_CAP')
     with out.open('xb') as f:f.write(raw);f.flush();os.fsync(f.fileno())
-    print('PTR_CLEAR_SPRE_FOCUSED_CORE_HOST_PASS',hashlib.sha256(raw).hexdigest(),flush=True)
+    print('PTR_CLEAR_SPRE_FOCUSED_HOST_PASS',hashlib.sha256(raw).hexdigest(),flush=True)
     print(raw.decode(),end='',flush=True)
 # H4M36_PTR_CLEAR_SPRE_HELD_HOST_END
 
@@ -28510,7 +28563,7 @@ def ptr_clear_spre_check_rows(index,row):
         for kind in (1,2):
             keys.update(f'event_{side}_{kind}_support_{s}' for s in range(4))
             for age in PTR_SPRE_TAIL_AGES:
-                keys.update((f'tail_{side}_{kind}_{age}',f'joint_tail_{side}_{kind}_{age}'))
+                keys.update((f'tail_{side}_{kind}_{age}',f'joint_tail_{side}_{kind}_{age}',f'matched_joint_tail_{side}_{kind}_{age}'))
     h4m12_require(set(d)==keys and all(type(v) in (int,float) and math.isfinite(v) and 0<=v<=cap and v==int(v) for v in d.values()),'SPRE_LEDGER_SCHEMA')
     for label in ('spre_before','spre_after'):
         a=row[label];h4m12_require(type(a) is list and len(a)==2 and all(type(v) is int and 0<=v<=8192 for v in a) and sum(a)<=8192,'SPRE_PENDING_COUNTS')
@@ -28521,7 +28574,7 @@ def ptr_clear_spre_check_rows(index,row):
             and sum(d[f'reached_motion_{side}_{m}'] for m in range(6))==r,'SPRE_LEDGER_CONSERVATION')
         for kind,n in ((1,a),(2,r)):
             h4m12_require(sum(d[f'event_{side}_{kind}_support_{z}'] for z in range(4))==n,'SPRE_LEDGER_EVENT_PARTITION')
-            h4m12_require(all(d[f'joint_tail_{side}_{kind}_{age}']<=d[f'tail_{side}_{kind}_{age}'] for age in PTR_SPRE_TAIL_AGES),'SPRE_LEDGER_TAIL_INTERSECTION')
+            h4m12_require(all(d[f'matched_joint_tail_{side}_{kind}_{age}']<=d[f'joint_tail_{side}_{kind}_{age}']<=d[f'tail_{side}_{kind}_{age}'] for age in PTR_SPRE_TAIL_AGES),'SPRE_LEDGER_TAIL_INTERSECTION')
     for key,kind in (('assigned','first'),('reached','repeat')):
         h4m12_require(sum(d[f'{key}_{side}'] for side in (1,2))<=row['broad'][f'm463_h4_{kind}_events_per_rollout'],'SPRE_LEDGER_BROAD_BIND')
     return True
@@ -28543,12 +28596,12 @@ def ptr_clear_spre_read_ledgers(rows,epochs):
     for side in (1,2):
         h4m12_require(totals[f'assigned_{side}']-totals[f'reached_{side}']-totals[f'cancelled_{side}']==sum(e['spre_closed'][side-1] for e in epochs),'SPRE_FULL_CONSERVATION')
         for kind,event in ((1,'assigned'),(2,'reached')):
-            for prefix in ('tail','joint_tail'):
+            for prefix in ('tail','joint_tail','matched_joint_tail'):
                 seq=[totals[f'{event}_{side}']]+[totals[f'{prefix}_{side}_{kind}_{age}'] for age in PTR_SPRE_TAIL_AGES]
                 h4m12_require(all(a>=b for a,b in zip(seq,seq[1:])),'SPRE_FULL_TAIL')
         for j,half in enumerate(halves,1):
             for metric in ('retimed','stand_matched','joint_tail'):
-                k=f'joint_tail_{side}_2_100' if metric=='joint_tail' else f'{metric}_{side}'
+                k=f'matched_joint_tail_{side}_2_100' if metric=='joint_tail' else f'{metric}_{side}'
                 r['checks'][f'spre_{metric}_side{side}_half{j}']=half[k]>0
     r['checks']['spre_nominal_floor']=r['totals']['broad']['m463_h4_class_0_steps_per_rollout']>=1977625
     r['totals']['spre']=totals;r['halves']['spre']=halves

@@ -45,7 +45,7 @@ data=log.read_bytes();raw=p.read_bytes() if p.is_file() and not p.is_symlink() a
 sha=hashlib.sha256(raw).hexdigest() if raw else None
 ok=(rc==tee==0 and bool(raw) and bool(data) and
     data.splitlines().count(b'PTR_CLEAR_SPRE_HOST_EXIT_OK')==1 and
-    data.splitlines().count(('PTR_CLEAR_SPRE_FOCUSED_CORE_HOST_PASS '+str(sha)).encode())==1)
+    data.splitlines().count(('PTR_CLEAR_SPRE_FOCUSED_HOST_PASS '+str(sha)).encode())==1)
 r=dict(status='CAPTURE_COMPLETE' if ok else 'STOP',source_head=head,outer_rc=rc,tee_rc=tee,
        stored_log_bytes=len(data),outer_log_sha256=hashlib.sha256(data).hexdigest(),
        host_report_sha256=sha,zero_native_execution=True,promotion_authorized=False)
