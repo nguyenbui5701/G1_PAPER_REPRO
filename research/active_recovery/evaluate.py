@@ -152,7 +152,7 @@ def build(root):
     end=old.index('    clear=root/PTR_CLEAR_DEV_OUT')
     # Only replace the M36 training-admission block; CLEAR/R12/Official/M12 and
     # historical dependency/provenance checks remain exactly the original body.
-    pairs={'ptr_clear_spre_dev_inputs':((old[start:end],'    pins=iarl_train_inputs(root,a)\n'),),
+    pairs={'ptr_clear_spre_dev_inputs':((old[start:end],'    pins=iarl_train_inputs(root,a)\n    git=lambda *v:subprocess.check_output([\'git\',*v],cwd=root,timeout=30)\n'),),
         'ptr_clear_spre_dev_child':(("import sys;import m463_gate3_cp_eval as e;e.ptr_clear_spre_dev_main(sys.argv[1:])",
            "import sys;from research.active_recovery.evaluate import main;main(sys.argv[1:])"),),
         'ptr_clear_spre_dev_main':(("print('SPRE_DEV_'+role.upper()+'_COMPLETE',flush=True)",
