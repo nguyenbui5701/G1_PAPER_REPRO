@@ -27287,7 +27287,7 @@ PTR_CLEAR_RTR_PARENT_MANIFEST_SHA='f99065f8dc2b94318e92c3d263564ca5eb4bf2a80c30c
 PTR_CLEAR_RTR_START=(25690112,3920,426770432)
 PTR_CLEAR_RTR_OUT=Path('m463_runs/m470_h4_m35_ptr_clear_rtr_v1')
 PTR_CLEAR_RTR_DEV_OUT=Path('m463_runs/m470_h4_m35_ptr_clear_rtr_dev_v1')
-PTR_CLEAR_RTR_FOCUSED_ACCEPTANCE=None
+PTR_CLEAR_RTR_FOCUSED_ACCEPTANCE={'report_sha256': 'a8d27c5f636de4531afd9c66b723a532e2a2508f56348762180d9981e74cad9b', 'source_head': '2f80bab38ec5d2f9429aa2234ce96bb7c36e222a', 'source_sha256': '05107273842ff2a6ee9815c9496d71bc3674c263f4b6ed4361621a45deb008ff', 'generated_sha256': '23c867f07f2447a668a2e3ce9db54b3ed5249dace17a52a88a4f5a30fac1bcc1'}
 
 
 def ptr_clear_rtr_expected_counters(completed_chunks):
