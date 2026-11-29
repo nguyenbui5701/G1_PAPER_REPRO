@@ -856,3 +856,6 @@ Governance v2.0.1 unchanged; Owner accepts M35-R1 host qualification and authori
 
 ## H4-M36-R4 — SPRE-R-STAND bounded PPO fine-tuning (2026-11-29 ICT)
 Governance v2.0.1 unchanged. Owner accepts M36-R3 focused host evidence at 87d0d0875da82502cef2aebdefea70f05d9ca9d4 and authorizes M36-R4 one independent bounded PPO CAND after exact acceptance 5b433dc6ea5ea6eef5fb912dbae428c6159655e3 and separate root-only one-use marker. No scientific thresholds, runtime protocol, or source design changes. See CURRENT_STATE, ACTIVE_EXPERIMENT, TASK_LEDGER, EVIDENCE_INDEX.
+
+
+- 2026-11-29 ICT M36-R4 Owner accepted TECHNICAL_PASS/EXPOSURE_PASS48/48/11 artifacts/464 aggregate reconciliation; consumed marker closed 0799acf11d6c7bfc0554f4b96c684d89fbdaf939. M36-R5 held source 02803506fac830278b4060c14ee3892f2b6e6e43; separate root-only DEV marker after provenance. Governance v2.0.1 unchanged; A ACTIVE/B HOLD; no runtime yet.
