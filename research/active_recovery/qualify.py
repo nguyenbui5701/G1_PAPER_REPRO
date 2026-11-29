@@ -172,3 +172,75 @@ def main():
     with (root/a.QUAL).open('xb') as stream:stream.write(data);stream.flush();os.fsync(stream.fileno())
     print('IARL_V1_FOCUSED_BINDING_PASS '+a.sha(data),flush=True)
 if __name__=='__main__':main()
+
+
+def constructor_claim_fixture(root):
+    """Focused R3-R1 constructor path; actual pinned defs, fake native base.
+    No JAX, MuJoCo, native construction, optimizer or runtime authorization.
+    """
+    import sys,types
+    from unittest.mock import patch as mock
+    from types import SimpleNamespace as S
+    source=rt.constructor_source(root)
+    defs=rt.constructor_definitions(source)
+    tree=ast.parse(source)
+    stage_nodes=[n.value for n in tree.body if isinstance(n,ast.Assign)
+        and any(isinstance(v,ast.Name) and v.id=='STAGES' for v in n.targets)]
+    a.req(len(stage_nodes)==1,'CONSTRUCTOR_FIXTURE_STAGES')
+    stages=ast.literal_eval(stage_nodes[0])
+    native=[]; reserved=[]
+    class Base:
+        def __init__(self,*,task,config):
+            native.append((self,task,config))
+    class Coverage(Base):pass
+    class Red(Coverage):pass
+    class Clear(Red):pass
+    class IARL(Clear):pass
+    class Wrong(IARL):pass
+    module=types.ModuleType('research.active_recovery.env')
+    module.IARLHeldCoverageJoystick=IARL
+    cfg=S(push_config=S(enable=False),reward_config=S(scales={str(i):0 for i in range(24)}),
+          episode_length=1000,ctrl_dt=.02,action_repeat=1)
+    auth={'id':'fixture-only'}
+    ns={'CoverageJoystick':Coverage,'STAGES':stages}
+    init=rt.project_constructors(defs,ns,Coverage,rt.constructor_admission)
+    IARL.__init__=lambda self,config: init(self,arm='ctrl',config=config)
+    def reservation(root,out,authorization,*,require_worker):
+        a.req(require_worker and authorization==auth,'CONSTRUCTOR_FIXTURE_RESERVATION')
+        reserved.append((root,out))
+    def context(config=cfg):
+        return dict(root=root,out=root/'fixture-only',auth=auth,config=config,environment=None,callbacks=None)
+    def rejected(fn,label):
+        before=(len(native),len(reserved))
+        try:fn()
+        except RuntimeError as exc:
+            a.req(str(exc).startswith(label),'CONSTRUCTOR_FIXTURE_REASON '+str(exc))
+        else:raise RuntimeError('CONSTRUCTOR_FIXTURE_ACCEPTED '+label)
+        a.req(before==(len(native),len(reserved)),'CONSTRUCTOR_FIXTURE_SIDE_EFFECT')
+    with mock.dict(sys.modules,{'research.active_recovery.env':module}), \
+            mock.object(rt,'authorization',return_value=auth), \
+            mock.object(rt,'reservation',side_effect=reservation),mock.object(rt,'_CONTEXT',None):
+        rejected(lambda:IARL(cfg),'IARL_V1_RUNTIME_HELD')
+        rt._CONTEXT=context()
+        rejected(lambda:Wrong(cfg),'IARL_CONSTRUCTOR')
+        rejected(lambda:IARL(S(**vars(cfg))),'IARL_CONSTRUCTOR')
+        rejected(lambda:init(IARL.__new__(IARL),arm='cand',config=cfg),'IARL_CONSTRUCTOR')
+        with mock.object(rt,'authorization',return_value={'id':'wrong'}):
+            rejected(lambda:IARL(cfg),'IARL_CONSTRUCTOR')
+        with mock.object(rt,'reservation',side_effect=RuntimeError('fixture reservation denial')):
+            rejected(lambda:IARL(cfg),'fixture reservation denial')
+        instance=IARL(cfg)
+        a.req(rt._CONTEXT['environment'] is instance and native==[(instance,'flat_terrain',cfg)]
+            and reserved==[(root,root/'fixture-only')]
+            and instance._r12 is True and instance._r12_red_timing is True
+            and instance._h4_arm=='control' and instance._m463_stage=='easy_repeat_support'
+            and (instance._m463_min_mag,instance._m463_max_mag,instance._m463_repeat_probability)
+                ==stages['easy_repeat_support'],'CONSTRUCTOR_FIXTURE_ROUTE')
+        rejected(lambda:IARL(cfg),'IARL_CONSTRUCTOR')
+    changed=dict(defs)
+    changed['CoverageJoystick']=changed['CoverageJoystick'].replace(
+        'ptr_r12_red_environment_claim(self,config)','ptr_r12_red_environment_claim(self, config)',1)
+    rejected(lambda:rt.project_constructors(changed,ns,Coverage,rt.constructor_admission),'IARL_ADAPTER_ANCHOR')
+    a.req(ns=={'CoverageJoystick':Coverage,'STAGES':stages},'CONSTRUCTOR_FIXTURE_NO_GLOBAL_MUTATION')
+    return dict(status='FOCUSED_CONSTRUCTOR_PASS',coverage_blob=rt.COVERAGE_BLOB,
+        positive=1,rejected=8,native_simulation=False,optimizer_updates=0,promotion_authorized=False)
