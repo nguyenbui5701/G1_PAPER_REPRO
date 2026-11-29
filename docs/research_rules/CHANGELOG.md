@@ -840,3 +840,6 @@ Governance v2.0.1 unchanged. M34 DEV NO_GO accepted and closed ed819b0da1ba8ae11
 
 ## H4-M35-R2 (2026-11-29 ICT)
 Governance v2.0.1 unchanged; Owner accepts M35-R1 host qualification and authorizes one independent bounded M30-parent RTR PPO CAND. Acceptance c6884ef5d51f2dd2dfb234c1a50d36d8d4e89239. Separate root-only marker follows docs; no scientific/operational rule changes. Branch A ACTIVE/B HOLD.
+
+
+- 2026-11-29 ICT v2.0.1 unchanged: Owner M35 training acceptance/closure and single-CAND DEV scope, no scientific threshold/governance revision. Evidence and source pins indexed; no runtime by SA.
