@@ -16,11 +16,11 @@ class IARLHeldCoverageJoystick(PTRClearHeldCoverageJoystick):
         return state.replace(info={**state.info,**fields_init(jp)})
     def step(self,state,action):
         old={k:state.info[c.PREFIX+k] for k in c.CARRY}
-        pre,_,pg=sample_pack(jp,r11_sample(jp,self.mjx_model,state.data,self._feet_geom_id,self._floor_geom_id))
+        pre,_,pg=sample_pack(jp,r11_sample(jp,self.mjx_model,state.data,(self._left_foot_geom_id,self._right_foot_geom_id),self._floor_geom_id))
         quat=state.data.qpos[3:7]
         after=super().step(state,action)
         info=dict(after.info)
-        post,safe,ng=sample_pack(jp,r11_sample(jp,self.mjx_model,after.data,self._feet_geom_id,self._floor_geom_id))
+        post,safe,ng=sample_pack(jp,r11_sample(jp,self.mjx_model,after.data,(self._left_foot_geom_id,self._right_foot_geom_id),self._floor_geom_id))
         safe=safe&~(info['r12_foot_foot']>0)
         w=dict(pre_sample=pre,post_sample=post,quat=quat,
                pre_valid=pg.astype(jp.int32),post_valid=ng.astype(jp.int32),safe=safe.astype(jp.int32),

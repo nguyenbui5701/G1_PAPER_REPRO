@@ -33,9 +33,9 @@ CARRY=INTS+FLOATS+('anchor',)
 WITNESS={'pre_sample':(20,), 'post_sample':(20,), 'quat':(4,),
          'pre_valid':(), 'post_valid':(), 'safe':(), 'track_l':(), 'track_a':()}
 OUTPUT={'eligible':(), 'bad':(), 'opened':(), 'closed':(), 'confirmed':(),
-        'complete_event':(), 'risk_pre':(), 'risk_post':(), 'mode':(),
+        'complete_event':(), 'restarted':(), 'before_active':(), 'origin_motion':(), 'origin_kind':(), 'origin_side':(), 'latest_age':(), 'chain_age':(), 'risk_pre':(), 'risk_post':(), 'mode':(),
         'quality':(), 'base':(), 'delivered':(), 'delta':(),
         **{k:() for k in COMPONENTS}, **{'marginal_'+k:() for k in COMPONENTS}}
 INT_WITNESS=('pre_valid','post_valid','safe')
-INT_OUTPUT=('eligible','bad','opened','closed','confirmed','complete_event','mode')
+INT_OUTPUT=('eligible','bad','opened','closed','confirmed','complete_event','restarted','before_active','origin_motion','origin_kind','origin_side','latest_age','chain_age','mode')
 FIELDS=tuple(PREFIX+k for k in (*WITNESS,*OUTPUT,*CARRY))

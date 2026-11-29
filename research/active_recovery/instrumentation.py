@@ -38,7 +38,23 @@ def actual_batch(xp,data,before,after,before_done,after_done):
     w={k:values[k] for k in c.WITNESS}
     # Native safety flags independently constrain the sampler witness.
     unsafe=(x['r12_joint_excess']>0)|(x['r12_ctrl_excess']>0)|(x['r12_force_excess']>0)|(x['r12_foot_foot']>0)
-    bad=bad|((w['safe']==1)&unsafe)
+    bad=bad|((w['safe']==1)!=~unsafe)
+    # The M30 clearance witness contains the same actual post foot centers.
+    for j,leg in enumerate(('left','right')):
+        for k,axis in enumerate(('x','y')):
+            bad=bad|~exact(xp,w['post_sample'][...,2+8*j+k],x['ptr_clear_'+leg+'_'+axis])
+    # Same retained native state between adjacent live transitions; reset
+    # edges are exempt (physical AutoReset data changes, carry still audited).
+    mismatch=xp.any(~exact(xp,w['pre_sample'][:,1:],w['post_sample'][:,:-1]),axis=-1)
+    mismatch=mismatch&~source['boundary'][:,1:]&(data.discount[:,:-1]!=0)
+    bad=bad|xp.concatenate((xp.zeros((sh[0],1),xp.bool_),mismatch),axis=1)
+    # Pinned privileged observation contains exact pelvis gyro and linvel.
+    # Check actual tracking metrics against same-row native observation on E.
+    obs=data.next_observation['privileged_state']
+    if obs.shape[:2]!=sh or obs.shape[-1]<115 or obs.dtype!=f:raise RuntimeError('IARL_TRACK_OBS_SCHEMA')
+    u=source['command'];lin=xp.exp(-xp.sum((u[...,:2]-obs[...,112:114])**2,axis=-1)/f(.25))
+    ang=f(.75)*xp.exp(-(u[...,2]-obs[...,105])**2/f(.25))
+    bad=bad|((values['eligible']==1)&((xp.abs(lin-w['track_l'])>f(2e-6))|(xp.abs(ang-w['track_a'])>f(2e-6))))
     nxt,out=transition(xp,old,w,source)
     for k,v in {**nxt,**out}.items():
         q=exact(xp,v,values[k])
@@ -57,10 +73,13 @@ def reduce(xp,reward,x,bad,valid):
     E=v('eligible')==1;net=v('delta')!=0
     # Origin attribution from after carry; closing eligible rows retain their
     # origin via legacy PTR before-kind/motion (same latest actual event).
-    kind=x['ptr_before_kind'];motion=x['ptr_before_motion'];side=x['ptr_before_side']
+    kind=v('origin_kind');motion=v('origin_motion');side=v('origin_side')
     out.update(iarl_eligible=count(E),iarl_net=count(net),iarl_delta_sum=total(v('delta')),
         iarl_bad=count(v('bad')>0),iarl_forbidden=count(net&~E),
-        iarl_open=count(v('opened')>0),iarl_close=count(v('closed')>0),
+        iarl_open=count(v('opened')>0),iarl_close=count(v('closed')>0),iarl_restart=count(v('restarted')>0),
+        iarl_committed=valid.astype(xp.float32),iarl_rejected=(~valid).astype(xp.float32),
+        iarl_pending_delta=total(v('active')[:,-1]-v('before_active')[:,0]),
+        iarl_chain_150=count(E&(v('chain_age')==150)),
         iarl_confirm=count(v('confirmed')>0),iarl_complete=count(v('complete_event')>0),
         iarl_positive_transfer=count((v('marginal_placement')>0)&(v('marginal_transfer')>0)),
         iarl_completion_credit=count(v('marginal_completion')>0))
@@ -78,7 +97,7 @@ def reduce(xp,reward,x,bad,valid):
             out[f'iarl_net_motion_{m}_kind_{k}']=count(cell&net)
             out[f'iarl_eligible_motion_{m}_kind_{k}']=count(cell)
             for age in (1,10,25,50,100):
-                out[f'iarl_tail_{m}_{k}_{age}']=count(cell&(x['ptr_before_age']+1==age))
+                out[f'iarl_tail_{m}_{k}_{age}']=count(cell&(v('latest_age')==age))
     for j in range(1,7):out[f'iarl_side_{j}']=count(E&(side==j))
     for j in range(4):out[f'iarl_mode_{j}']=count(E&(v('mode')==j))
     for j in range(4):out[f'iarl_risk_{j}']=count(E&(xp.minimum(3,xp.floor(v('risk_post')*4))==j))
@@ -96,6 +115,7 @@ def make_held_source(raw):
         (fmt(fields),fmt(fields+c.FIELDS)),
         ('from m463_instrument_brax import ptr_clear_actual_batch_contract,ptr_clear_reduce',
          'from research.active_recovery.instrumentation import actual_batch,reduce'),
+        ("      if k.startswith(('r12_','ptr_')):\n","      if k.startswith(('r12_','ptr_','iarl_')):\n"),
         (cap,cap+"    iarl_before={k:state.info[k] for k in "+repr(carry)+"}\n"),
         (before,"    r12_bad=actual_batch(jnp,data,{**r12_before,**ptr_before,**iarl_before},state.info,ptr_before_done,state.done)\n"),
         ('coverage.update(ptr_clear_reduce(jnp,data.reward,r12_extra,r12_bad,r12_valid))',

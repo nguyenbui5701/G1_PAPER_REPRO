@@ -23,6 +23,21 @@ def exposure(rows,epochs):
     if any(set(z)!=keys or any(type(v) not in (int,float) or not math.isfinite(v) for v in z.values()) for z in ledgers):
         raise RuntimeError('IARL_LEDGER_SCHEMA')
     sums=lambda a:{k:sum(z[k] for z in a) for k in keys}
+    for idx,z in enumerate(ledgers):
+        cap=(5,5,5,4)[idx%4]*262144
+        if z['iarl_committed']!=(5,5,5,4)[idx%4] or z['iarl_rejected']!=0 or z['iarl_bad']!=0 or z['iarl_forbidden']!=0:
+            raise RuntimeError('IARL_LEDGER_BATCH')
+        if any(v!=int(v) or not 0<=v<=cap for k,v in z.items() if not k.endswith('_sum') and k!='iarl_pending_delta'):
+            raise RuntimeError('IARL_LEDGER_COUNT')
+        if z['iarl_open']-z['iarl_close']!=z['iarl_pending_delta']:
+            raise RuntimeError('IARL_LEDGER_CARRY')
+        if sum(z[f'iarl_eligible_motion_{m}_kind_{k}'] for m in range(6) for k in (1,2))!=z['iarl_eligible'] or sum(z[f'iarl_net_motion_{m}_kind_{k}'] for m in range(6) for k in (1,2))!=z['iarl_net']:
+            raise RuntimeError('IARL_LEDGER_PARTITION')
+        if any(sum(z[f'iarl_{name}_{j}'] for j in ids)!=z['iarl_eligible'] for name,ids in (('side',range(1,7)),('mode',range(4)),('risk',range(4)))):
+            raise RuntimeError('IARL_LEDGER_RISK_PARTITION')
+        marg=sum(z['iarl_'+k+'_marginal_sum'] for k in c.COMPONENTS)
+        if abs(marg-z['iarl_delta_sum'])>1e-5*(1+sum(abs(z['iarl_'+k+'_marginal_sum']) for k in c.COMPONENTS)):
+            raise RuntimeError('IARL_LEDGER_REWARD')
     total=sums(ledgers);halves=[sums(ledgers[:4]),sums(ledgers[4:])]
     checks=report['checks']
     checks['iarl_nominal_floor']=report['totals']['broad']['m463_h4_class_0_steps_per_rollout']>=1977625

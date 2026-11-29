@@ -58,7 +58,7 @@ def transition(xp,old,w,source):
     valid=valid&carry_valid(xp,nxt)&xp.isfinite(delivered)&xp.isfinite(acc)&(acc>=f(-.002751))&(acc<=f(.071001))
     bad=~valid
     delivered=xp.where(bad,base,delivered).astype(f)
-    out.update(eligible=E.astype(i),bad=bad.astype(i),opened=opened.astype(i),
-        closed=(was&~keep&~(opened&was)).astype(i),confirmed=confirm.astype(i),complete_event=done.astype(i),
-        risk_pre=cp,risk_post=cn,mode=mode,quality=Q,base=base,delivered=delivered,delta=(delivered-base).astype(f))
+    out.update(eligible=E.astype(i),bad=bad.astype(i),opened=(opened&~was).astype(i),restarted=(opened&was).astype(i),before_active=old['active'],
+        closed=((old['active']==1)&~keep&~(opened&was)).astype(i),confirmed=confirm.astype(i),complete_event=done.astype(i),
+        origin_motion=xp.where(E,s['motion'],i(0)),origin_kind=xp.where(E,s['kind'],i(0)),origin_side=xp.where(E,s['side'],i(0)),latest_age=xp.where(E,age,i(0)),chain_age=xp.where(E,chain,i(0)),risk_pre=cp,risk_post=cn,mode=mode,quality=Q,base=base,delivered=delivered,delta=(delivered-base).astype(f))
     return nxt,out
