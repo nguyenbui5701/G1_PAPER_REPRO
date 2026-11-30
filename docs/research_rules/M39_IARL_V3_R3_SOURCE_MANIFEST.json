@@ -1,0 +1,141 @@
+{
+  "schema": "H4-M39-R3-held-v1",
+  "base": "8d871b3f1338151ecd350297a6e009b0e78db03d",
+  "contract_blob": "14e0cee41ac4ba54ea2e332481ecc132ddb1ba6f",
+  "status": "PARTIAL_HELD_SOURCE / NO_RUNTIME",
+  "new_sources": [
+    {
+      "path": "research/active_recovery/v3/__init__.py",
+      "blob": "bf575077f24bc3c18b11e7f9007e0dddd639d5ce",
+      "sha256": "474b05b747ca0437d8c5de6c0ba457a7badb20e608dc5e418ca16606cb9bea92",
+      "bytes": 49
+    },
+    {
+      "path": "research/active_recovery/v3/config.py",
+      "blob": "75ad2c97665bedc1c3c9cbea5ac83c513f5e8581",
+      "sha256": "f7979c8c6e16e481f3359ddd165825dcc45ca89e79a9acb6a6069bfa691d89f7",
+      "bytes": 1657
+    },
+    {
+      "path": "research/active_recovery/v3/env.py",
+      "blob": "b1d02f12364375855c2131b254ca1cc9752a48d6",
+      "sha256": "ca626a295ac3aec72f817a5bb3e98ef275ca8fa10c3b319aa392c430c59e2e02",
+      "bytes": 2798
+    },
+    {
+      "path": "research/active_recovery/v3/fixtures.py",
+      "blob": "a002c9e2bc87101a7ff8e38282f11404c7436e5b",
+      "sha256": "76c0c2470d5e1037b399ead10cf120dc07ae37523794df54bc6aa094ee2a2b20",
+      "bytes": 1521
+    },
+    {
+      "path": "research/active_recovery/v3/instrumentation.py",
+      "blob": "4d435ec3cb5dbfcf853c9d66832e72fac1b0482a",
+      "sha256": "25917bc433a4dbe1360c3b00e2dade91cc55081d265effe56cb63e74be9df0b8",
+      "bytes": 6739
+    },
+    {
+      "path": "research/active_recovery/v3/ledger.py",
+      "blob": "c8c23a6e0cec0986a40bbff9e96d2707cf2428b4",
+      "sha256": "eba7232cd54ad32ebcebeb5bfd109773c14e43c58da47647d127a313aaa2795f",
+      "bytes": 24691
+    },
+    {
+      "path": "research/active_recovery/v3/predict.py",
+      "blob": "1d20874a4bfadab0c72908ce7b3685a404c606b9",
+      "sha256": "68262b0fcfb7bfef5a8c930711fe2974e8d2de7ea8bd54031ddbe68d9e137b1c",
+      "bytes": 2153
+    },
+    {
+      "path": "research/active_recovery/v3/reward.py",
+      "blob": "8b1ddc45b8c7a9bd6ef2e3ac1b60b2d2664e28cf",
+      "sha256": "7d65fcc598789303782b48169d71531c4f780804f01538568771a7051c6d0b4f",
+      "bytes": 14199
+    },
+    {
+      "path": "research/active_recovery/v3/state.py",
+      "blob": "cacbd130b19744346c70e1eeb0ad79152232bf44",
+      "sha256": "581b39fe59f33c14ff9525de5af28c9087e18c2a20ea3cca8c58592c5f9ce72f",
+      "bytes": 1311
+    }
+  ],
+  "immutable_dependencies": [
+    {
+      "path": "research/active_recovery/config.py",
+      "blob": "d920b6faf451f53644afccd700c0309460b53e0f",
+      "bytes": 1763
+    },
+    {
+      "path": "research/active_recovery/state.py",
+      "blob": "914773fae5b9801bc9627e26f8074e902b4385cf",
+      "bytes": 2109
+    },
+    {
+      "path": "research/active_recovery/stepping.py",
+      "blob": "3765ace50f10fd88bf1708524b7eca646ab1c24b",
+      "bytes": 2940
+    },
+    {
+      "path": "research/active_recovery/stability.py",
+      "blob": "6407c0e7261362f760d2ffe0e2d7bebeb3b2a18e",
+      "bytes": 3229
+    },
+    {
+      "path": "research/active_recovery/instrumentation.py",
+      "blob": "929100f29faaea7bd98fa8e8cc4bdd89ebe51152",
+      "bytes": 8381
+    },
+    {
+      "path": "research/active_recovery/v2/config.py",
+      "blob": "ea246c06ee860d878d1706f308ba65e2d65abdd3",
+      "bytes": 1842
+    },
+    {
+      "path": "research/active_recovery/v2/state.py",
+      "blob": "0968705fac8604123672eba1f0d0c0ae820595da",
+      "bytes": 2247
+    },
+    {
+      "path": "research/active_recovery/v2/reserve.py",
+      "blob": "8020073a4be012040970a16b446f757e880f60d9",
+      "bytes": 2989
+    },
+    {
+      "path": "research/active_recovery/v2/instrumentation.py",
+      "blob": "0ce17e78a420afff70f0a9c50f56ada00ed35ad4",
+      "bytes": 5421
+    },
+    {
+      "path": "m463_coverage_env.py",
+      "blob": "fdff40b997da0c470aa3e2b4e5dc3f5a27d3d55b",
+      "bytes": 141185
+    },
+    {
+      "path": "m463_instrument_brax.py",
+      "blob": "4ccd27e5c0c26708566a610d214c560b8f0febd3",
+      "bytes": 247097
+    },
+    {
+      "path": "m463_push_ppo_train.py",
+      "blob": "1b9dbbeb5720ef74d48f2999c724d88f5dee767c",
+      "bytes": 1891175
+    },
+    {
+      "path": "m463_gate3_cp_eval.py",
+      "blob": "3ddedd2e87b84246811149c53a9b6f28c84cc05e",
+      "bytes": 1302272
+    },
+    {
+      "path": "docs/research_rules/M39_IARL_V3_CONTRACT.md",
+      "blob": "14e0cee41ac4ba54ea2e332481ecc132ddb1ba6f",
+      "bytes": 26044
+    }
+  ],
+  "raw_scalar_equivalents": 124,
+  "raw_bytes": 130023424,
+  "ledger_metric_names_static_count": 1038,
+  "prospective_exposure_total": 86,
+  "host_execution": false,
+  "constructor_hold": true,
+  "generated_execution_hold": true
+}

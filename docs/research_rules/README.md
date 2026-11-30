@@ -54,3 +54,6 @@ Follow EDIT-FIRST; report evidence, limits, GO/NO-GO and exact next step. No run
 
 
 **Active M39-R2 (v2.1.0):** M38 DEV closed/consumed; [R1 evidence/design](M39_IARL_V3_R1.md), [R2 numerical contract](M39_IARL_V3_CONTRACT.md). Numerical design proposed, source and runtime HOLD. Read latest CURRENT_STATE/ACTIVE_EXPERIMENT.
+
+
+**M39-R3 (v2.1.0):** [partial held implementation](M39_IARL_V3_R3.md) and [source manifest](M39_IARL_V3_R3_SOURCE_MANIFEST.json). R4 and runtime HOLD; read latest CURRENT_STATE/ACTIVE_EXPERIMENT.
