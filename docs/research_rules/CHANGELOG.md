@@ -978,3 +978,6 @@ Owner expands learning-to-recover North Star and initiates M40 IARL-LC. M39 cons
 
 ## v2.1.2 — 2026-11-30 ICT
 Persist Owner-approved recoverability, repeated recovery, safety-cause and actual/base-shadow credit attribution objectives. No changes to frozen controls, thresholds, root ABI or authorization protocol.
+
+## M40-R5B — LC1 held integration
+Held integration.py added (blob 4993aed1a2c0eeb91aa41fcb3837b023ef5ccff8), 8/8 generated source reversible edits and compile, 2/2 exact Brax shadow-loss anchor checks, 407 metric schema and full-shape NumPy synthetic visit conservation (1,310,720/rollout, 6,553,600/5-rollout chunk), 8/8 ledger mutation rejection. LC1 exposure proposed exact 90 = 35 common+55 LC, all14 frozen scientific gates unchanged. Actual native/Brax loss/gradient/update equivalence, resource and production worker/reader binding pending, hard HOLD/no GO. See M40_IARL_LC for exact hashes/limits; M30 typed parent, 9961472/1520/60 DEV, A ACTIVE/B HOLD. NEXT focused qualification and production binding only, then distinct runtime GO.
