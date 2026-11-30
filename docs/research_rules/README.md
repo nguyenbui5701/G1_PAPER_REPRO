@@ -48,3 +48,6 @@ Follow EDIT-FIRST; report evidence, limits, GO/NO-GO and exact next step. No run
 
 
 **M38-R5B:** [R5A acceptance and one-use PPO provenance](M38_IARL_V2_R5B.md). Runtime authorization requires separate root-only child.
+
+
+**M38-R6:** [training acceptance and DEV provenance](M38_IARL_V2_R6.md). DEV requires distinct root-only marker.
