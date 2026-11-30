@@ -60,3 +60,6 @@ Follow EDIT-FIRST; report evidence, limits, GO/NO-GO and exact next step. No run
 
 
 **M39-R3 completion (v2.1.0):** [held completion](M39_IARL_V3_R3_COMPLETION.md) and [completion manifest](M39_IARL_V3_R3_COMPLETION_MANIFEST.json). Focused host pending Owner GO; runtime HOLD.
+
+
+**M39-R4 (v2.1.0):** [focused host authorization](M39_IARL_V3_R4.md) and [R4 source manifest](M39_IARL_V3_R4_SOURCE_MANIFEST.json). Host only, not executed; runtime HOLD.

@@ -443,48 +443,9 @@ def main():
     check(t.ssrpc_static_no_native(),'NATIVE_IMPORT')
     check(git(root,'rev-parse','HEAD')==args.expected_head and git(root,'symbolic-ref','--short','HEAD')=='experiment/b1-hardware-scaled'
           and not git(root,'status','--porcelain','--untracked-files=no'),'HEAD')
-    check(not re.search(rb'(?m)^[A-Z0-9_]+_GO:.*
-    manifest_path=root/'docs/research_rules/M39_IARL_V3_R3_COMPLETION_MANIFEST.json'
-    manifest=json.loads(manifest_path.read_bytes());sources=source_provenance(root,manifest)
-    t.ptr_clear_bootstrap(args)
-    from ..v2.admission import parent_evidence
-    parent=parent_evidence(root);config=parent['reward']
-    check(config['scales']['tracking_lin_vel']==1. and config['scales']['tracking_ang_vel']==.75 and config['tracking_sigma']==.25,'TRACKING_CONFIG')
-    upstream=root.parent/'G1_M3_7_G1_MJX_GPU_ONE_STEP_V1/source/mujoco_playground_2025'
-    check(git(upstream,'rev-parse','HEAD')==t.PIN and not git(upstream,'status','--porcelain'),'PLAYGROUND_PIN')
-    upstream_report=upstream_provenance(upstream,manifest)
-    joystick=upstream/'mujoco_playground/_src/locomotion/g1/joystick.py';ast.parse(joystick.read_bytes())
-    spec=PathFinder.find_spec('brax',sys.path);check(spec is not None and spec.origin is not None,'BRAX_SPEC')
-    raw=(Path(spec.origin).resolve().parent/'training/agents/ppo/train.py').read_bytes()
-    check(hashlib.sha256(raw).hexdigest()==b.PINNED_SHA,'BRAX_SHA')
-    check(c.scalar_equivalents()==124 and len(c.FIELDS)==68 and len(added_check_names())==51,'SCHEMA')
-    check(len(metric_names())==manifest['ledger_metric_names_static_count'],'METRIC_INVENTORY')
-    geometry=geometry_cases();prediction_checks=prediction_cases();cycles=cycle_cases();rewards=reward_cases()
-    extra,generated_hash=additional_cases(root,raw)
-    batches=[]
-    for motion in (0,3):
-        result=batch_fixture(root,motion);batches.append(result);print('IARL3_ACTUAL_BATCH',json.dumps(result,sort_keys=True),flush=True)
-    extra.append('root_endpoint_terminal')
-    check(set(extra)==set(ADDITIONAL) and len(extra)==len(ADDITIONAL),'ADDITIONAL_INVENTORY')
-    check(t.ssrpc_static_no_native(),'NATIVE_IMPORT_END')
-    # Explicit limitation: synthetic layout admission is not actual model metadata.
-    report=dict(status='FOCUSED_HOST_PASS_PENDING_SA_REVIEW',source_head=args.expected_head,source_manifest_sha256=digest(manifest_path),
-        sources=sources,dependency_count=len(manifest['immutable_dependencies']),geometry=geometry,prediction=prediction_checks,
-        cycles=cycles,reward=rewards,additional=extra,batches=batches,scalar_equivalents=124,metric_key_count=len(metric_names()),
-        exposure_checks=sorted(added_check_names()),total_exposure_gate_count=86,brax_sha256=b.PINNED_SHA,
-        joystick_sha256=digest(joystick),upstream_static_model=upstream_report,held_generated_sha256=generated_hash,numpy_version=np.__version__,
-        actual_native_model_layout_verified=False,terminal_native_root_endpoint_independent=False,typed_runtime_restore_verified=False,
-        zero_native_execution=True,zero_optimizer_updates=True,runtime_held=True,promotion_authorized=False)
-    out=args.output
-    check(out.parent.is_dir() and not out.parent.is_symlink() and not out.exists(),'REPORT_PATH')
-    raw=(json.dumps(report,sort_keys=True,separators=(',',':'))+'\n').encode()
-    check(len(raw)<=65536,'REPORT_CAP')
-    with out.open('xb') as stream:stream.write(raw);stream.flush();os.fsync(stream.fileno())
-    print('IARL_V3_FOCUSED_HOST_PASS_PENDING_SA_REVIEW '+hashlib.sha256(raw).hexdigest(),flush=True)
-if __name__=='__main__':main()
-,(root/'G1_RESEARCH_RULES.md').read_bytes()),'ACTIVE_RUNTIME_MARKER')
+    check(not re.search(rb'(?m)^[A-Z0-9_]+_GO:.*$',(root/'G1_RESEARCH_RULES.md').read_bytes()),'ACTIVE_RUNTIME_MARKER')
     check(git(root,'rev-parse','HEAD:G1_RESEARCH_RULES.md')=='e09c35a82f06a97fe5406ba36bb3fd9664913583','ROOT_IDENTITY')
-    manifest_path=root/'docs/research_rules/M39_IARL_V3_R3_COMPLETION_MANIFEST.json'
+    manifest_path=root/'docs/research_rules/M39_IARL_V3_R4_SOURCE_MANIFEST.json'
     manifest=json.loads(manifest_path.read_bytes());sources=source_provenance(root,manifest)
     t.ptr_clear_bootstrap(args)
     from ..v2.admission import parent_evidence

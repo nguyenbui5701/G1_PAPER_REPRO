@@ -1335,3 +1335,7 @@ Governance v2.1.0; A ACTIVE/B HOLD. Owner accepts R5B TECHNICAL_PASS / EXPOSURE_
 
 ## H4-M39-R3 completion evidence
 - [Accepted partial source](https://github.com/nguyenbui5701/G1_PAPER_REPRO/commit/8f78da52df702d5aed3d44aec91fd5c9400f5b43); prior R3 manifest SHA256 ba33678a71bf8c5b925999ae9dab5436d3e9b9beba73864a5b9a2600cf4f1223. [Completion manifest](M39_IARL_V3_R3_COMPLETION_MANIFEST.json) SHA256 73ec6f23761b840041f2375c3f3939cb6f8b82ac51c37c0797adf68e8fde6490; 9 V3 hashes,25 frozen dependency pins and four upstream source pins at 9bcbe736177472ba35d60773e3030a36e37962b7; [completion report](M39_IARL_V3_R3_COMPLETION.md). Source snapshot 2fec7408c2ff7ae1e89d1cea43b57ae0a453c4b4; no host receipt/runtime authorization.
+
+
+## H4-M39-R4 acceptance/provenance
+- [Accepted R3 HEAD](https://github.com/nguyenbui5701/G1_PAPER_REPRO/commit/95e1b57455e098433ececfcaa02ea4394fbe57a6); completion report/manifest unchanged. [R4 authorization](M39_IARL_V3_R4.md), [R4 exact source manifest](M39_IARL_V3_R4_SOURCE_MANIFEST.json) SHA256 b221edd34f8d61da353cf237c66fe387b98a3bee83da90d9fa71ab981981de32; host launcher SHA256 b694ca983fb304b9a324630159db31eec801cd4dc7198382ff213a9ab09e15ae. Mechanical main repair only; no runtime or host receipt yet.
