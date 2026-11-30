@@ -24,3 +24,6 @@ M33 81ff815b3e4d02b504fe2e2172944e5d2dec544a07d06cec62971c36652d1f2b
 M34 9e44a89cf384ecf11f97819917cab4ef5d36d0e05d5bbd63bb0a07026e0ea7e8
 M35 69045754de4ffbfc10d65b899bb872113374a4e9f291e8f30effd260b5ba5e24
 M36 059b13c3fec82e928496b727ad4ec01038feb2a59cd18a3cd1eebdf60d4d9915
+
+## M37–M39 / M40 consolidated update
+V1 56/60 survival,44/48 rec5,10/14; V2 55/60,42/48,5/14; V3 54/60,42/48,5/14. All NO_GO. M30 still parent. Six actual archives rehashed (see M40_IARL_LC.md). V3 27203 physical confirms but only1 strict safe cycle (27202 unsafe); 537441 eligible pending rows withheld ordinary progress/reserve, net shadow -51.8334184/-21.6138309; 12232 cross-rollout confirms; 279 timeouts of21278 non-confirm aborts. 2319553 unsafe eligible rows. Do not diagnose all as falls or assume 30-tick timeout primary. No actual per-row advantage or first unsafe native cause available. M40 proposes dense safe signed progress with strict final and step safety unchanged; no runtime authority.
