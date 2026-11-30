@@ -4,12 +4,14 @@ from . import config as c
 from .. import train as v1
 
 def constructor_admission(environment,config):
-    raise RuntimeError('IARL_V2_RUNTIME_HELD')
+    from .runtime import constructor_admission as claim
+    return claim(environment,config)
 
 def require_runtime_context():
     # No context setter, reservation or marker in R3. Even a V1 GO cannot
     # change this gate. Later distinct binding requires explicit Owner GO.
-    raise RuntimeError('IARL_V2_RUNTIME_HELD')
+    from .runtime import require_runtime_context as check
+    return check()
 
 def constructor_projection(root,legacy_globals,coverage_type):
     from ..runtime import constructor_source,constructor_definitions,project_constructors
