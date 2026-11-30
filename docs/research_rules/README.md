@@ -51,3 +51,6 @@ Follow EDIT-FIRST; report evidence, limits, GO/NO-GO and exact next step. No run
 
 
 **M38-R6:** [training acceptance and DEV provenance](M38_IARL_V2_R6.md). DEV requires distinct root-only marker.
+
+
+**Active M39-R2 (v2.1.0):** M38 DEV closed/consumed; [R1 evidence/design](M39_IARL_V3_R1.md), [R2 numerical contract](M39_IARL_V3_CONTRACT.md). Numerical design proposed, source and runtime HOLD. Read latest CURRENT_STATE/ACTIVE_EXPERIMENT.
