@@ -975,3 +975,6 @@ Governance v2.1.0; A ACTIVE/B HOLD. Owner accepts R5B-R2 TECHNICAL_PASS / EXPOSU
 
 ## v2.1.1 — 2026-11-30 ICT
 Owner expands learning-to-recover North Star and initiates M40 IARL-LC. M39 consumed marker closed separately; six archive offline review and held direction recorded. Consolidate redundant offline tasks; no change to frozen scientific/runtime gates, root ABI, source, checkpoints or authorization requirements. M40 runtime held.
+
+## v2.1.2 — 2026-11-30 ICT
+Persist Owner-approved recoverability, repeated recovery, safety-cause and actual/base-shadow credit attribution objectives. No changes to frozen controls, thresholds, root ABI or authorization protocol.
