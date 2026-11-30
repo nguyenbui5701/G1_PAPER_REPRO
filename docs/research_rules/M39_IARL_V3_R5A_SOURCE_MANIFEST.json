@@ -1,0 +1,292 @@
+{
+  "schema": "H4-M39-R5A-held-binding-v1",
+  "accepted_r4b_head": "7c5a4cc6db5b07baf04e81d5809edc47fd564d8a",
+  "source_snapshot": "1870af12035c07ea49a553f87b0438f1833bf521",
+  "original_r4_manifest_sha256": "b221edd34f8d61da353cf237c66fe387b98a3bee83da90d9fa71ab981981de32",
+  "new_source_and_evidence": [
+    {
+      "path": "docs/research_rules/evidence/M39_R4B/m470_h4_m39_iarl_v3_r4b_upstream_outer.log",
+      "blob": "b09d4c6f2e2b16ec9ac64d79911c51bbc3fd06b2",
+      "bytes": 5207,
+      "sha256": "50bb0fc20f4e3c37b7db2bff9afad431a9c9e7a6d9899c824883823736bbdf8a"
+    },
+    {
+      "path": "docs/research_rules/evidence/M39_R4B/m470_h4_m39_iarl_v3_r4b_upstream_outer.receipt.json",
+      "blob": "e3bceee1e03ff286d8ce57dc4a3147659d1608a5",
+      "bytes": 404,
+      "sha256": "35875dc0e12a56b2c1f4037df4c281d343a149eee45a0d1569124ed5c29aa055"
+    },
+    {
+      "path": "m463_iarl_v3_binding_host_launcher.sh",
+      "blob": "30ea8ed60536e601db9076520076b7893bb47189",
+      "bytes": 3723,
+      "sha256": "f5a19ef4f54fd0bbd3b06723ddc4f068a06d67347afff15bc168671cdd560bcb"
+    },
+    {
+      "path": "m463_iarl_v3_runtime_launcher.sh",
+      "blob": "fd1dd2972da1a9a914615e70eab2f9b9df28394c",
+      "bytes": 5359,
+      "sha256": "72913245cbf1e87b339b2a44491d203e3b8bab23552447ad1da55b81ee7dbee6"
+    },
+    {
+      "path": "research/active_recovery/v3/acceptance.py",
+      "blob": "70eedbbd8064fbed217a8289ec3faf62c0a8a52b",
+      "bytes": 10570,
+      "sha256": "76e376b6d9df93278ab4ef5b86f0224772c2861596744a4e6341ed5672bffec2"
+    },
+    {
+      "path": "research/active_recovery/v3/admission.py",
+      "blob": "4aa92dea6712ac1ccd41e116da62008767019f7b",
+      "bytes": 2462,
+      "sha256": "cc81051f0c6eae32c003ce1145096dc9d3e96a4fee1c5abe8541e388cc0ddc57"
+    },
+    {
+      "path": "research/active_recovery/v3/binding.py",
+      "blob": "34663805b897fbb0d78a79510c833db9b0c0a894",
+      "bytes": 6179,
+      "sha256": "8a3ad809fcb601a572be777c5943a4bba20312e54db9f520b7336f32a6e0525a"
+    },
+    {
+      "path": "research/active_recovery/v3/qualify.py",
+      "blob": "7a63403b815c8869c5a7ce63d1791d8c2b318861",
+      "bytes": 15262,
+      "sha256": "f98ddbe061ed0ced75691fdcc1a6890378b2aabdad0395d271b25a1c44bdcfe5"
+    },
+    {
+      "path": "research/active_recovery/v3/runtime.py",
+      "blob": "f2c583b059a0b5cd2ac9ff4df0f4d44eb6935cdc",
+      "bytes": 8269,
+      "sha256": "cc9485e23e23fbd36628eab4951397da92d6fac534890560f048032344f8f5a4"
+    }
+  ],
+  "prior_v3_sources": [
+    {
+      "path": "research/active_recovery/v3/__init__.py",
+      "blob": "bf575077f24bc3c18b11e7f9007e0dddd639d5ce",
+      "sha256": "474b05b747ca0437d8c5de6c0ba457a7badb20e608dc5e418ca16606cb9bea92",
+      "bytes": 49
+    },
+    {
+      "path": "research/active_recovery/v3/config.py",
+      "blob": "75ad2c97665bedc1c3c9cbea5ac83c513f5e8581",
+      "sha256": "f7979c8c6e16e481f3359ddd165825dcc45ca89e79a9acb6a6069bfa691d89f7",
+      "bytes": 1657
+    },
+    {
+      "path": "research/active_recovery/v3/env.py",
+      "blob": "75edda0bd11461e2380fb013a9c4a5be3d73a059",
+      "sha256": "056d5756bb3c13f8f8151e2f91f1413eeb00885aac5a4c930b353c7d5c644717",
+      "bytes": 4557
+    },
+    {
+      "path": "research/active_recovery/v3/fixtures.py",
+      "blob": "ec3076a1277c5ee1618552647d07a4d6ba05b3be",
+      "sha256": "23b18fa17c3e9849dff6f4be0e4b22de251ae1445695f398cc19fc763278c88e",
+      "bytes": 34094
+    },
+    {
+      "path": "research/active_recovery/v3/instrumentation.py",
+      "blob": "6ed594581b4ef88e6f601e05c4e4182f08c3db2e",
+      "sha256": "3f1132a3a2947e4542e141121fec95de2baa96b3b626a8b6115fc500fa6b3f18",
+      "bytes": 9549
+    },
+    {
+      "path": "research/active_recovery/v3/ledger.py",
+      "blob": "b0ec85a90c6bb3c5de5df581a710da89b6ff04a6",
+      "sha256": "d7fe3b103bdf44899f59ff2c352ab55352c7503d188b738a392af0665c40d9d3",
+      "bytes": 29799
+    },
+    {
+      "path": "research/active_recovery/v3/predict.py",
+      "blob": "1d20874a4bfadab0c72908ce7b3685a404c606b9",
+      "sha256": "68262b0fcfb7bfef5a8c930711fe2974e8d2de7ea8bd54031ddbe68d9e137b1c",
+      "bytes": 2153
+    },
+    {
+      "path": "research/active_recovery/v3/reward.py",
+      "blob": "4b12ad082c9ae8808d680bf52cc01a79d5469c68",
+      "sha256": "c78c057f6ebdcc6e4e31e28c05d712befd8d8ae84ead11e1ac7838f0971a2f82",
+      "bytes": 14263
+    },
+    {
+      "path": "research/active_recovery/v3/state.py",
+      "blob": "cacbd130b19744346c70e1eeb0ad79152232bf44",
+      "sha256": "581b39fe59f33c14ff9525de5af28c9087e18c2a20ea3cca8c58592c5f9ce72f",
+      "bytes": 1311
+    }
+  ],
+  "prior_immutable_dependencies": [
+    {
+      "path": "research/active_recovery/config.py",
+      "blob": "d920b6faf451f53644afccd700c0309460b53e0f",
+      "bytes": 1763
+    },
+    {
+      "path": "research/active_recovery/state.py",
+      "blob": "914773fae5b9801bc9627e26f8074e902b4385cf",
+      "bytes": 2109
+    },
+    {
+      "path": "research/active_recovery/stepping.py",
+      "blob": "3765ace50f10fd88bf1708524b7eca646ab1c24b",
+      "bytes": 2940
+    },
+    {
+      "path": "research/active_recovery/stability.py",
+      "blob": "6407c0e7261362f760d2ffe0e2d7bebeb3b2a18e",
+      "bytes": 3229
+    },
+    {
+      "path": "research/active_recovery/instrumentation.py",
+      "blob": "929100f29faaea7bd98fa8e8cc4bdd89ebe51152",
+      "bytes": 8381
+    },
+    {
+      "path": "research/active_recovery/v2/config.py",
+      "blob": "ea246c06ee860d878d1706f308ba65e2d65abdd3",
+      "bytes": 1842
+    },
+    {
+      "path": "research/active_recovery/v2/state.py",
+      "blob": "0968705fac8604123672eba1f0d0c0ae820595da",
+      "bytes": 2247
+    },
+    {
+      "path": "research/active_recovery/v2/reserve.py",
+      "blob": "8020073a4be012040970a16b446f757e880f60d9",
+      "bytes": 2989
+    },
+    {
+      "path": "research/active_recovery/v2/instrumentation.py",
+      "blob": "0ce17e78a420afff70f0a9c50f56ada00ed35ad4",
+      "bytes": 5421
+    },
+    {
+      "path": "m463_coverage_env.py",
+      "blob": "fdff40b997da0c470aa3e2b4e5dc3f5a27d3d55b",
+      "bytes": 141185
+    },
+    {
+      "path": "m463_instrument_brax.py",
+      "blob": "4ccd27e5c0c26708566a610d214c560b8f0febd3",
+      "bytes": 247097
+    },
+    {
+      "path": "m463_push_ppo_train.py",
+      "blob": "1b9dbbeb5720ef74d48f2999c724d88f5dee767c",
+      "bytes": 1891175
+    },
+    {
+      "path": "m463_gate3_cp_eval.py",
+      "blob": "3ddedd2e87b84246811149c53a9b6f28c84cc05e",
+      "bytes": 1302272
+    },
+    {
+      "path": "docs/research_rules/M39_IARL_V3_CONTRACT.md",
+      "blob": "14e0cee41ac4ba54ea2e332481ecc132ddb1ba6f",
+      "bytes": 26044
+    },
+    {
+      "path": "research/active_recovery/__init__.py",
+      "blob": "5f670619412d3b985b41a5d3f5031fdf58d7388f",
+      "bytes": 76
+    },
+    {
+      "path": "research/active_recovery/v2/__init__.py",
+      "blob": "f21af24e42a2b38c3d407560c12cd915143b8720",
+      "bytes": 72
+    },
+    {
+      "path": "research/active_recovery/host.py",
+      "blob": "a53515f72b4bd0f83bc844244cba1df20da319ad",
+      "bytes": 18983
+    },
+    {
+      "path": "research/active_recovery/reward.py",
+      "blob": "da87372ef3ac225206fc19f12f176a6136f01008",
+      "bytes": 4291
+    },
+    {
+      "path": "research/active_recovery/train.py",
+      "blob": "6f9d17f3011604e2da517ef83c48e5a0efb15cd7",
+      "bytes": 4449
+    },
+    {
+      "path": "research/active_recovery/runtime.py",
+      "blob": "25641fb2d1d41256eb3e4bc34ffdcb3d60db784a",
+      "bytes": 10193
+    },
+    {
+      "path": "research/active_recovery/ledger.py",
+      "blob": "9ed46da0167fa5d46c57d967fa81c73cd66cfa75",
+      "bytes": 6623
+    },
+    {
+      "path": "research/active_recovery/v2/admission.py",
+      "blob": "f00ae83c64780f2a81e47e157ae4a7a81774a007",
+      "bytes": 3214
+    },
+    {
+      "path": "research/active_recovery/v2/runtime.py",
+      "blob": "2171e9e11324f7d5019db9ca90637f637871e11a",
+      "bytes": 7386
+    },
+    {
+      "path": "paper_config.py",
+      "blob": "6dc390de5eec3cd0b036b2d766c71e3164e1b17f",
+      "bytes": 3838
+    },
+    {
+      "path": "G1_RESEARCH_RULES.md",
+      "blob": "e09c35a82f06a97fe5406ba36bb3fd9664913583",
+      "bytes": 2344717
+    }
+  ],
+  "upstream_sources": [
+    {
+      "path": "mujoco_playground/_src/locomotion/g1/joystick.py",
+      "blob": "561a18948e3467ab924468eaf362150dadb9d4a6",
+      "sha256": "9d3b6d04fbc86c99f1ebf69bb7e3fc7ae11dbd8588ec3fd2daf4d8e28a41a5a4",
+      "bytes": 26678
+    },
+    {
+      "path": "mujoco_playground/_src/locomotion/g1/g1_constants.py",
+      "blob": "59cce8046fd9995fc9d2d87bd0c0fa713ef13c69",
+      "sha256": "42b433da8547fd7b7d71472c79dc64c465f7a7e6ce404084f7f64746919c9179",
+      "bytes": 2355
+    },
+    {
+      "path": "mujoco_playground/_src/locomotion/g1/xmls/scene_mjx_feetonly_flat_terrain.xml",
+      "blob": "99b32be5b1a951d4ae148addcbe4ad0f4501fa25",
+      "sha256": "e68d68fdaf3163fc45cc9a9a67e129f4a53b50451dfb278add16dbadb2fe0513",
+      "bytes": 1640
+    },
+    {
+      "path": "mujoco_playground/_src/locomotion/g1/xmls/g1_mjx_feetonly.xml",
+      "blob": "4a7c00cdc92e245914d39b86b69b9329a26c35f5",
+      "sha256": "fae73d06ae6957ab38e59c67cac5b3665db6de27cd741602dd93951e3f82b72c",
+      "bytes": 33663
+    }
+  ],
+  "adapter_projection": {
+    "functions": 6,
+    "patch_pairs": 18,
+    "reversible": true,
+    "method": "independent static string anchor/reversal against frozen trainer blob"
+  },
+  "offline_re_admission": {
+    "ordered_occurrences": 55,
+    "unique_labels": 54,
+    "expected_XML_KEYFRAME": 2,
+    "unexpected_duplicates": 0,
+    "negative_inventory_mutations": 3,
+    "original_stop_preserved": true
+  },
+  "binding_acceptance": null,
+  "native_execution": false,
+  "host_qualification_executed": false,
+  "ppo_authorized": false,
+  "raw_bytes": 130023424,
+  "exposure_gates": 86,
+  "scientific_gates": 14
+}

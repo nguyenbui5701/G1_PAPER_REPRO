@@ -69,3 +69,6 @@ Follow EDIT-FIRST; report evidence, limits, GO/NO-GO and exact next step. No run
 
 
 **M39-R4B (v2.1.0):** [supplemental read-only upstream authorization](M39_IARL_V3_R4B.md). Original STOP preserved; local provenance pending, runtime HOLD.
+
+
+**M39-R5A (v2.1.0):** [held production binding](M39_IARL_V3_R5A.md), [source manifest](M39_IARL_V3_R5A_SOURCE_MANIFEST.json). Focused binding pending; runtime HOLD.

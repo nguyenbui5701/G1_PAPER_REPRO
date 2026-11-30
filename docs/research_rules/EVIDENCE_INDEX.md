@@ -1351,3 +1351,7 @@ Governance v2.1.0; A ACTIVE/B HOLD. Owner accepts R5B TECHNICAL_PASS / EXPOSURE_
 
 ## H4-M39-R4B provenance authorization
 - Accepted [R4A HEAD](https://github.com/nguyenbui5701/G1_PAPER_REPRO/commit/05e9c3c29441ff8233c1412e980ad767589f95d0); [original archive](evidence/M39_R4/) unchanged and [R4 manifest](M39_IARL_V3_R4_SOURCE_MANIFEST.json) unchanged. [R4B authorization](M39_IARL_V3_R4B.md), new read-only launcher SHA256 cbdfdb820682a72cbc30181a8920edffada9391ffc325faa9208f2ceab54960f, blob f82f8afe763892d69738faa322ae664c7eba1b95, 11640 bytes; exact upstream helper reused via AST, no fixture run, supplemental receipt pending.
+
+
+## H4-M39-R5A acceptance/provenance
+- [Accepted R4B HEAD](https://github.com/nguyenbui5701/G1_PAPER_REPRO/commit/7c5a4cc6db5b07baf04e81d5809edc47fd564d8a); [original R4B log and STOP receipt](evidence/M39_R4B/) preserved; ordered checks55/55, exact multiplicity accepted, original R4 archive unchanged. [R5A held implementation](M39_IARL_V3_R5A.md) and [source manifest](M39_IARL_V3_R5A_SOURCE_MANIFEST.json) SHA256 182c40728c4ad1b11c9c35fde97b4f276e6e6dbce425856f1f22ce426d6e9c7f; no binding receipt yet.
