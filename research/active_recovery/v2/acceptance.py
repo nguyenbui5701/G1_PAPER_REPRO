@@ -21,7 +21,7 @@ ID='H4-M38-IARL-V2'
 ROLE='IARL_V2_CHILD_ROLE'
 BOOT='IARL_V2_BOOTSTRAP_SHA256'
 # Only a subsequent explicit Owner acceptance may replace this line.
-BINDING_ACCEPTANCE=None
+BINDING_ACCEPTANCE={'source_head': '996fec756aec67450c3499cfb09572fca2474d57', 'source_sha256': '8ea3fc6845151d1c1ea6359a1b3079fde77bde9bc3c72dc8c43bca070296641a', 'report_sha256': 'd3dfaf582998f129e4de12da8bcaa43955b7fbbe2ef6cfc84517efc335339df9', 'log_sha256': '2b76ea814b8e6cfabdb2818e53c220ada803449c726417cb37aedb735255e077', 'receipt_sha256': '7dcc16c52c0e100f1e4ad0aa00729f0b126ca3f1103be7ad20784ddbce503594', 'generated_sha256': '3e7a61d6b6207babb733b3d3f431710e151821efb52f109eabcbe0c8405b9155', 'adapter_sha256': '16f125cff2ab51581ef864a4fe97f54d35e1298a03e3c0d23cbb3f2704323f8a'}
 NEW_MODULES=('acceptance','runtime','binding','qualify')
 ADMISSION='research/active_recovery/v2/admission.py'
 

@@ -45,3 +45,6 @@ Follow EDIT-FIRST; report evidence, limits, GO/NO-GO and exact next step. No run
 
 
 **M38-R5A:** [R4 acceptance and held production binding](M38_IARL_V2_R5A.md). Focused binding pending; no runtime authority.
+
+
+**M38-R5B:** [R5A acceptance and one-use PPO provenance](M38_IARL_V2_R5B.md). Runtime authorization requires separate root-only child.
