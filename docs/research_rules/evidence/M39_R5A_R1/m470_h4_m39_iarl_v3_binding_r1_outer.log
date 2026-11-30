@@ -1,0 +1,8 @@
+===== IARL-V3 R5A FOCUSED BINDING PREFLIGHT =====
+From https://github.com/nguyenbui5701/G1_PAPER_REPRO
+ * branch            experiment/b1-hardware-scaled -> FETCH_HEAD
+Already up to date.
+IARL3_BINDING_CONSTRUCTOR {"actual_projected_constructor": true, "inert_base_calls": 2, "native_layout_fixture": true, "negative": 6, "negative_cases": ["no_context", "wrong_type", "wrong_config", "wrong_auth", "duplicate", "bad_layout"], "positive": 1}
+IARL3_BINDING_CALLBACK {"chunks": 8, "epoch_chain_closures": [1, 1], "epoch_cycle_closures": [1, 1], "epoch_tail_censored": [1, 1], "epochs": 2, "exposure_checks": 86, "extrema": [0.2, 0.6], "legacy_checks": 35, "legacy_totals_exact": true, "metric_keys": 1254, "mutations": ["iarl3_closed", "iarl3_cycle_closed", "iarl3_epoch_tail_censored_0_1_50", "missing_metric", "bad_extrema", "scalar_collapse"], "projection_calls": 9, "zero_exposure_decision": "EXPOSURE_INCONCLUSIVE"}
+IARL_V3_FOCUSED_BINDING_PASS 2879c1fdf3dbd4bb297d1b8dbb61ad3c6cee760fbcc6cf1c9ef345865007533b
+IARL_V3_BINDING_HOST_EXIT_OK
