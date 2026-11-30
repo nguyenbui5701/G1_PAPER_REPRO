@@ -66,3 +66,6 @@ Follow EDIT-FIRST; report evidence, limits, GO/NO-GO and exact next step. No run
 
 
 **M39-R4A (v2.1.0):** [offline re-admission and original evidence pins](M39_IARL_V3_R4A.md). Producer schema explained, original STOP preserved, local upstream provenance incomplete; R5A HOLD.
+
+
+**M39-R4B (v2.1.0):** [supplemental read-only upstream authorization](M39_IARL_V3_R4B.md). Original STOP preserved; local provenance pending, runtime HOLD.

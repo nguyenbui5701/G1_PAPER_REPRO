@@ -1347,3 +1347,7 @@ Governance v2.1.0; A ACTIVE/B HOLD. Owner accepts R5B TECHNICAL_PASS / EXPOSURE_
 - [m470_h4_m39_iarl_v3_host_v1_outer.log](evidence/M39_R4/m470_h4_m39_iarl_v3_host_v1_outer.log) SHA256 2d265cb4c0c8dfffef9b282199dc68f0ef0f3762a6c1ba1991c9524924f68985 / 1017 bytes / blob 4537f34b5b6ae83184a286c03d8b647dbeb9e56e
 - [m470_h4_m39_iarl_v3_host_v1_outer.receipt.json](evidence/M39_R4/m470_h4_m39_iarl_v3_host_v1_outer.receipt.json) SHA256 34bed5309677f6ef41c69d86c1a6ad10202a73ba7e8ec266cf5681786c8ffa00 / 531 bytes / blob eed3c60979759e6dacf89433044fa35e270dc385
 - Original STOP preserved, remote upstream pins4/4, local provenance incomplete, no retry or runtime authority.
+
+
+## H4-M39-R4B provenance authorization
+- Accepted [R4A HEAD](https://github.com/nguyenbui5701/G1_PAPER_REPRO/commit/05e9c3c29441ff8233c1412e980ad767589f95d0); [original archive](evidence/M39_R4/) unchanged and [R4 manifest](M39_IARL_V3_R4_SOURCE_MANIFEST.json) unchanged. [R4B authorization](M39_IARL_V3_R4B.md), new read-only launcher SHA256 cbdfdb820682a72cbc30181a8920edffada9391ffc325faa9208f2ceab54960f, blob f82f8afe763892d69738faa322ae664c7eba1b95, 11640 bytes; exact upstream helper reused via AST, no fixture run, supplemental receipt pending.
