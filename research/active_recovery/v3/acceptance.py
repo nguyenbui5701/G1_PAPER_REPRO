@@ -10,9 +10,13 @@ R4A_HEAD='05e9c3c29441ff8233c1412e980ad767589f95d0'
 R4_MANIFEST='b221edd34f8d61da353cf237c66fe387b98a3bee83da90d9fa71ab981981de32'
 HELD_SHA='374ac8e86746e44f0f7d51687465e7bfa8e754e2fdf550e757448ba42812866d'
 OUT=Path('m463_runs/m470_h4_m39_iarl_v3')
-QUAL=Path('m463_runs/m470_h4_m39_iarl_v3_binding_v1.json')
+QUAL=Path('m463_runs/m470_h4_m39_iarl_v3_binding_r1.json')
 LAUNCHER='m463_iarl_v3_runtime_launcher.sh'
-QUAL_LAUNCHER='m463_iarl_v3_binding_host_launcher.sh'
+QUAL_LAUNCHER='m463_iarl_v3_binding_host_r1_launcher.sh'
+ORIGINAL_QUAL_LAUNCHER='m463_iarl_v3_binding_host_launcher.sh'
+R5A_STOP_PINS={
+ 'docs/research_rules/evidence/M39_R5A/m470_h4_m39_iarl_v3_binding_v1_outer.log':'b3303c5f1a38fc4cd987c145c0fcd3318b88bae541f8322abee9c5acad9fbc68',
+ 'docs/research_rules/evidence/M39_R5A/m470_h4_m39_iarl_v3_binding_v1_outer.receipt.json':'dc862e3c3539a1c0d5a36fc8155511c59cd275adaf80e2cb958c359c420064db'}
 MARKER='H4IARL_V3_GO'
 ID='H4-M39-IARL-V3'
 ROLE='IARL_V3_CHILD_ROLE'
@@ -91,6 +95,10 @@ def source_identity(root):
     names.update(x['path'] for x in m['new_sources']+m['immutable_dependencies'] if x['path']!='G1_RESEARCH_RULES.md')
     names.update('research/active_recovery/v3/'+k+'.py' for k in ('acceptance','admission','binding','runtime','qualify'))
     names.update(EVIDENCE+n for n in PINS)
+    names.add(ORIGINAL_QUAL_LAUNCHER)
+    for n,digest in R5A_STOP_PINS.items():
+        pin(root/n,digest)
+        names.add(n)
     result={}
     for n in sorted(names):
         p=root/n;req(p.is_file() and not p.is_symlink(),'SOURCE_PATH '+n)

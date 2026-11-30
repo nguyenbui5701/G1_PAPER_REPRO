@@ -85,7 +85,7 @@ def callback_fixture(root,ns):
     monitor=S(snapshot=lambda:rows[box['j']]['gpu']);report={}
     def persist():box['persist_calls']+=1
     cb=fn(jax,np,None,monitor,report,persist)
-    last_metrics=None
+    first_metrics=first_env=None
     for j,r in enumerate(rows):
         box['j']=j;n=r['rollouts']
         dcr=np.zeros((1,8192),np.int32);dcr[0,:r['dcr_after']]=1
@@ -122,8 +122,10 @@ def callback_fixture(root,ns):
         metrics.update({'ptr_'+k:np.asarray(v,np.float64) for k,v in r['clear'].items()})
         metrics.update({k:np.asarray([z[k] for z in rolls],np.float64) for k in ledger.metric_names()})
         metrics['r12_chunk_failed']=np.asarray(0.,np.float64)
+        if j==0:
+            first_metrics=copy.deepcopy(metrics)
+            first_env=copy.deepcopy(env)
         cb(j%4+1,object(),env,metrics)
-        last_metrics=metrics
     rr,ee=report['clear_chunks'],report['clear_epochs'];result=ns['ptr_clear_lat_read_ledgers'](rr,ee)
     pre='iarl3_shadow_all_foot_dist_pre_'
     a.req(len(result['checks'])==86 and all(result['checks'][k]==v for k,v in baseline['checks'].items())
@@ -143,11 +145,14 @@ def callback_fixture(root,ns):
     reject(lambda:ns['ptr_clear_lat_read_ledgers'](bad,ee),'IARL3_');mutations.append('bad_extrema')
     # Actual callback's scalar collapse must fail before append.
     box['j']=0
-    fresh=fn(jax,np,None,monitor,{},lambda:None)
-    bad=dict(last_metrics,iarl3_committed=np.asarray(4.,np.float64))
-    # Use five-slot vectors for all non-mutated V3 fields in first chunk.
-    bad.update({k:np.zeros(5,np.float64) for k in ledger.metric_names() if k!='iarl3_committed'})
-    reject(lambda:fresh(1,object(),env,bad),'IARL3_ROLLOUT_METRIC');mutations.append('scalar_collapse')
+    fresh_report={};fresh_persists=[]
+    fresh=fn(jax,np,None,monitor,fresh_report,lambda:fresh_persists.append(True))
+    a.req(first_metrics is not None and first_env is not None
+          and first_metrics['iarl3_committed'].shape==(rows[0]['rollouts'],),'FIRST_CHUNK_FIXTURE')
+    bad=dict(first_metrics,iarl3_committed=np.asarray(4.,np.float64))
+    reject(lambda:fresh(1,object(),first_env,bad),'IARL3_ROLLOUT_METRIC iarl3_committed')
+    a.req(not fresh_report.get('clear_chunks') and not fresh_persists,'SCALAR_COLLAPSE_SIDE_EFFECT')
+    mutations.append('scalar_collapse')
     return dict(chunks=8,epochs=2,metric_keys=len(ledger.metric_names()),legacy_checks=35,exposure_checks=86,
         legacy_totals_exact=True,zero_exposure_decision=result['decision'],projection_calls=box['projection_calls'],
         extrema=[.2,.6],epoch_chain_closures=[1,1],epoch_cycle_closures=[1,1],epoch_tail_censored=[1,1],mutations=mutations)

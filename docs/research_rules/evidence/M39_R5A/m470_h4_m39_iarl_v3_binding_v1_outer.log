@@ -1,0 +1,34 @@
+===== IARL-V3 R5A FOCUSED BINDING PREFLIGHT =====
+From https://github.com/nguyenbui5701/G1_PAPER_REPRO
+ * branch            experiment/b1-hardware-scaled -> FETCH_HEAD
+Already up to date.
+IARL3_BINDING_CONSTRUCTOR {"actual_projected_constructor": true, "inert_base_calls": 2, "native_layout_fixture": true, "negative": 6, "negative_cases": ["no_context", "wrong_type", "wrong_config", "wrong_auth", "duplicate", "bad_layout"], "positive": 1}
+Traceback (most recent call last):
+  File "/home/labrobot/nguyenbui/humanoid/G1_PAPER_REPRO/research/active_recovery/v3/qualify.py", line 14, in reject
+    try:fn()
+  File "/home/labrobot/nguyenbui/humanoid/G1_PAPER_REPRO/research/active_recovery/v3/qualify.py", line 150, in <lambda>
+    reject(lambda:fresh(1,object(),env,bad),'IARL3_ROLLOUT_METRIC');mutations.append('scalar_collapse')
+  File "<IARL ptr_clear_lat_chunk_callback>", line 22, in callback
+  File "/home/labrobot/nguyenbui/humanoid/G1_PAPER_REPRO/m463_push_ppo_train.py", line 102, in h4_integer_count
+    raise RuntimeError('M470_H4_NONINTEGER_COUNT')
+RuntimeError: M470_H4_NONINTEGER_COUNT
+
+During handling of the above exception, another exception occurred:
+
+Traceback (most recent call last):
+  File "<string>", line 1, in <module>
+  File "/usr/lib/python3.10/runpy.py", line 227, in run_module
+    return _run_code(code, {}, init_globals, run_name, mod_spec)
+  File "/usr/lib/python3.10/runpy.py", line 86, in _run_code
+    exec(code, run_globals)
+  File "/home/labrobot/nguyenbui/humanoid/G1_PAPER_REPRO/research/active_recovery/v3/qualify.py", line 207, in <module>
+    if __name__=='__main__':main()
+  File "/home/labrobot/nguyenbui/humanoid/G1_PAPER_REPRO/research/active_recovery/v3/qualify.py", line 193, in main
+    callback=callback_fixture(root,ns);print('IARL3_BINDING_CALLBACK',json.dumps(callback,sort_keys=True),flush=True)
+  File "/home/labrobot/nguyenbui/humanoid/G1_PAPER_REPRO/research/active_recovery/v3/qualify.py", line 150, in callback_fixture
+    reject(lambda:fresh(1,object(),env,bad),'IARL3_ROLLOUT_METRIC');mutations.append('scalar_collapse')
+  File "/home/labrobot/nguyenbui/humanoid/G1_PAPER_REPRO/research/active_recovery/v3/qualify.py", line 16, in reject
+    a.req(str(e).startswith(prefix),'QUAL_REJECTION '+str(e))
+  File "/home/labrobot/nguyenbui/humanoid/G1_PAPER_REPRO/research/active_recovery/acceptance.py", line 31, in req
+    if not ok:raise RuntimeError('IARL_'+label)
+RuntimeError: IARL_QUAL_REJECTION M470_H4_NONINTEGER_COUNT
