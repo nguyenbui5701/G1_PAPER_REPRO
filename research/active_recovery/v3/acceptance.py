@@ -9,19 +9,22 @@ R4B_HEAD='7c5a4cc6db5b07baf04e81d5809edc47fd564d8a'
 R4A_HEAD='05e9c3c29441ff8233c1412e980ad767589f95d0'
 R4_MANIFEST='b221edd34f8d61da353cf237c66fe387b98a3bee83da90d9fa71ab981981de32'
 HELD_SHA='374ac8e86746e44f0f7d51687465e7bfa8e754e2fdf550e757448ba42812866d'
-OUT=Path('m463_runs/m470_h4_m39_iarl_v3')
-QUAL=Path('m463_runs/m470_h4_m39_iarl_v3_binding_r1.json')
-LAUNCHER='m463_iarl_v3_runtime_launcher.sh'
-QUAL_LAUNCHER='m463_iarl_v3_binding_host_r1_launcher.sh'
+OUT=Path('m463_runs/m470_h4_m39_iarl_v3_r1')
+QUAL=Path('m463_runs/m470_h4_m39_iarl_v3_r5b_r1_scope.json')
+PREVIOUS_LAUNCHER='m463_iarl_v3_runtime_launcher.sh'
+LAUNCHER='m463_iarl_v3_runtime_r1_launcher.sh'
+PREVIOUS_QUAL_LAUNCHER='m463_iarl_v3_binding_host_r1_launcher.sh'
+QUAL_LAUNCHER='m463_iarl_v3_scope_r1_launcher.sh'
 ORIGINAL_QUAL_LAUNCHER='m463_iarl_v3_binding_host_launcher.sh'
 R5A_STOP_PINS={
  'docs/research_rules/evidence/M39_R5A/m470_h4_m39_iarl_v3_binding_v1_outer.log':'b3303c5f1a38fc4cd987c145c0fcd3318b88bae541f8322abee9c5acad9fbc68',
  'docs/research_rules/evidence/M39_R5A/m470_h4_m39_iarl_v3_binding_v1_outer.receipt.json':'dc862e3c3539a1c0d5a36fc8155511c59cd275adaf80e2cb958c359c420064db'}
-MARKER='H4IARL_V3_GO'
-ID='H4-M39-IARL-V3'
-ROLE='IARL_V3_CHILD_ROLE'
-BOOT='IARL_V3_BOOTSTRAP_SHA256'
-BINDING_ACCEPTANCE={'report_sha256': '2879c1fdf3dbd4bb297d1b8dbb61ad3c6cee760fbcc6cf1c9ef345865007533b', 'log_sha256': 'edb358984dd23c97afe50ee85706300e21fe6e5b1980f4f351018671f34e481b', 'receipt_sha256': '75998e8e1814ff9743430517858908a3cdce221361bd684487eec56f6814ced0', 'source_head': 'bb8c5d8d9ea5c8d43142cc82956e47e6c91afdd9', 'source_sha256': 'ec5632a6b012afdfa0fe27eaafe90f6005dc7201f7926fed11a7e03c731a0001', 'generated_sha256': '1843207896823c1e82fae41b73b31c3096f80616a3e2a6973055a141f23e8e13', 'adapter_sha256': '8359d465c96c9c3d3cb8e739a481047207412a387f7dc89a4db48aee37ee1435'}
+MARKER='H4IARL_V3_R1_GO'
+ID='H4-M39-IARL-V3-R1'
+ROLE='IARL_V3_R1_CHILD_ROLE'
+BOOT='IARL_V3_R1_BOOTSTRAP_SHA256'
+PREVIOUS_BINDING_ACCEPTANCE={'report_sha256': '2879c1fdf3dbd4bb297d1b8dbb61ad3c6cee760fbcc6cf1c9ef345865007533b', 'log_sha256': 'edb358984dd23c97afe50ee85706300e21fe6e5b1980f4f351018671f34e481b', 'receipt_sha256': '75998e8e1814ff9743430517858908a3cdce221361bd684487eec56f6814ced0', 'source_head': 'bb8c5d8d9ea5c8d43142cc82956e47e6c91afdd9', 'source_sha256': 'ec5632a6b012afdfa0fe27eaafe90f6005dc7201f7926fed11a7e03c731a0001', 'generated_sha256': '1843207896823c1e82fae41b73b31c3096f80616a3e2a6973055a141f23e8e13', 'adapter_sha256': '8359d465c96c9c3d3cb8e739a481047207412a387f7dc89a4db48aee37ee1435'}
+BINDING_ACCEPTANCE=None
 EVIDENCE='docs/research_rules/evidence/'
 PINS={
  'M39_R4/m470_h4_m39_iarl_v3_host_v1.json':'5f07189c9b970952049e153e529e8ba3b5d62a8ddbc0cfa6846beb005ea5e6a4',
@@ -84,9 +87,36 @@ def r4_evidence(root):
         if 'sha256' in row:req(sha(raw)==row['sha256'],'R4_SHA '+rel)
     return report,q
 
+def previous_binding(root):
+    root=Path(root)
+    p=root/EVIDENCE/'M39_R5A_R1/m470_h4_m39_iarl_v3_binding_r1.json'
+    log=p.with_name(p.stem+'_outer.log');receipt=p.with_name(p.stem+'_outer.receipt.json')
+    b=PREVIOUS_BINDING_ACCEPTANCE
+    for path,key in ((p,'report_sha256'),(log,'log_sha256'),(receipt,'receipt_sha256')):pin(path,b[key])
+    r=read(p);o=read(receipt)
+    req(r['status']=='FOCUSED_BINDING_PASS' and all(r[k]==b[k] for k in ('source_head','source_sha256','generated_sha256','adapter_sha256'))
+        and sha(canon(r['sources']).encode())==b['source_sha256'] and sha(canon(r['adapter']).encode())==b['adapter_sha256']
+        and r['held_generated_sha256']==HELD_SHA and r['parent_sha256']==c.PARENT_SHA
+        and r['callback']['chunks']==8 and r['callback']['epochs']==2 and r['callback']['metric_keys']==1254
+        and r['callback']['exposure_checks']==86 and r['constructor']['positive']==1 and r['constructor']['negative']==6
+        and r['runtime_held'] is True and r['zero_native_execution'] is True and r['zero_optimizer_updates'] is True,'PREVIOUS_BINDING')
+    req(o['status']=='CAPTURE_COMPLETE' and o['source_head']==b['source_head'] and o['outer_rc']==o['tee_rc']==0
+        and o['outer_log_sha256']==b['log_sha256'] and o['host_report_sha256']==b['report_sha256']
+        and log.read_bytes().splitlines().count(('IARL_V3_FOCUSED_BINDING_PASS '+b['report_sha256']).encode())==1
+        and log.read_bytes().splitlines().count(b'IARL_V3_BINDING_HOST_EXIT_OK')==1,'PREVIOUS_RECEIPT')
+    changed={'research/active_recovery/v3/'+n+'.py' for n in ('runtime','acceptance','qualify')}
+    for n,digest in r['sources'].items():
+        if n not in changed:pin(root/n,digest)
+    return r
+
+R5B_STOP_PINS={
+ 'docs/research_rules/evidence/M39_R5B/m470_h4_m39_iarl_v3_outer.log':'aaa99b0f6b48ef9c0d9a8625fe78bdeee869157a3c2b7af087eb32ede5cfa7fd',
+ 'docs/research_rules/evidence/M39_R5B/m470_h4_m39_iarl_v3_outer.receipt.json':'76f89d67c0773cd2fdbb0d4f2a840069266d33273fa53eb96c61b6b7ae669032'}
+SCOPE_REGRESSION=dict(original_late_import_rejected=True,corrected={'replay':1,'reduce_replay':1,'root_endpoint':2},material_mutations=2)
+
 def source_identity(root):
     import m463_push_ppo_train as t
-    root=Path(root);r4_evidence(root)
+    root=Path(root);r4_evidence(root);prior=previous_binding(root)
     m=read(root/'docs/research_rules/M39_IARL_V3_R4_SOURCE_MANIFEST.json')
     names=set(t.PTR_SOURCE_NAMES)|{t.PTR_CLEAR_LAUNCHER,LAUNCHER,QUAL_LAUNCHER,
         'research/active_recovery/acceptance.py','research/active_recovery/binding.py',
@@ -95,7 +125,12 @@ def source_identity(root):
     names.update(x['path'] for x in m['new_sources']+m['immutable_dependencies'] if x['path']!='G1_RESEARCH_RULES.md')
     names.update('research/active_recovery/v3/'+k+'.py' for k in ('acceptance','admission','binding','runtime','qualify'))
     names.update(EVIDENCE+n for n in PINS)
-    names.add(ORIGINAL_QUAL_LAUNCHER)
+    names.update((ORIGINAL_QUAL_LAUNCHER,PREVIOUS_LAUNCHER,PREVIOUS_QUAL_LAUNCHER))
+    names.update(prior['sources'])
+    for suffix in ('.json','_outer.log','_outer.receipt.json'):
+        names.add(EVIDENCE+'M39_R5A_R1/m470_h4_m39_iarl_v3_binding_r1'+suffix)
+    for n,digest in R5B_STOP_PINS.items():
+        pin(root/n,digest);names.add(n)
     for n,digest in R5A_STOP_PINS.items():
         pin(root/n,digest)
         names.add(n)
@@ -113,7 +148,9 @@ def binding_acceptance(root):
     b=BINDING_ACCEPTANCE;req(type(b) is dict,'IARL3_R5A_RUNTIME_HELD')
     p=root/QUAL;log=p.with_name(p.stem+'_outer.log');receipt=p.with_name(p.stem+'_outer.receipt.json')
     for path,key in ((p,'report_sha256'),(log,'log_sha256'),(receipt,'receipt_sha256')):pin(path,b[key])
-    r=read(p);o=read(receipt);pins=source_identity(root)
+    r=read(p);o=read(receipt);pins=source_identity(root);prior=previous_binding(root)
+    req(r['scope_regression']==SCOPE_REGRESSION and r['reused_binding_report_sha256']==PREVIOUS_BINDING_ACCEPTANCE['report_sha256']
+        and r['constructor']==prior['constructor'] and r['callback']==prior['callback'] and r['adapter']==prior['adapter'], 'SCOPE_REPAIR_REPORT')
     req(r['status']=='FOCUSED_BINDING_PASS' and all(r[k]==b[k] for k in ('source_head','source_sha256','generated_sha256','adapter_sha256'))
         and r['sources']==pins and sha(canon(pins).encode())==r['source_sha256'] and sha(canon(r['adapter']).encode())==r['adapter_sha256']
         and r['parent_sha256']==c.PARENT_SHA and r['held_generated_sha256']==HELD_SHA and r['callback']['chunks']==8 and r['callback']['epochs']==2

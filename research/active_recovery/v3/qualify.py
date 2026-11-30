@@ -194,14 +194,20 @@ def main():
     for path in sources:
         if path.startswith('research/active_recovery/') and path.endswith('.py'):compile((root/path).read_bytes(),path,'exec')
     for path in (a.LAUNCHER,a.QUAL_LAUNCHER):subprocess.run(['bash','-n',str(root/path)],check=True,timeout=30)
-    constructor=constructor_fixture(root);print('IARL3_BINDING_CONSTRUCTOR',json.dumps(constructor,sort_keys=True),flush=True)
-    callback=callback_fixture(root,ns);print('IARL3_BINDING_CALLBACK',json.dumps(callback,sort_keys=True),flush=True)
+    prior=a.previous_binding(root)
+    a.req(adapter==prior['adapter'],'PREVIOUS_ADAPTER_UNCHANGED')
+    constructor=prior['constructor'];callback=prior['callback']
+    scope=rt.endpoint_scope_regression(generated)
+    a.req(scope==a.SCOPE_REGRESSION,'SCOPE_REGRESSION')
+    print('IARL3_SCOPE_REGRESSION',json.dumps(scope,sort_keys=True),flush=True)
+    print('IARL3_PRIOR_BINDING_REUSED',a.PREVIOUS_BINDING_ACCEPTANCE['report_sha256'],flush=True)
     a.req(t.ssrpc_static_no_native() and rt._CONTEXT is None and c.scalar_equivalents()==124,'NATIVE_END')
     report=dict(status='FOCUSED_BINDING_PASS',source_head=args.expected_head,sources=sources,
          source_sha256=a.sha(a.canon(sources).encode()),generated_sha256=a.sha(generated.encode()),
          adapter=adapter,adapter_sha256=a.sha(a.canon(adapter).encode()),held_generated_sha256=a.HELD_SHA,
          parent_sha256=c.PARENT_SHA,brax_sha256=original,original_evidence_pins=a.PINS,
          hold_cases=['authorization','constructor','generated_guard'],constructor=constructor,callback=callback,
+         scope_regression=scope,reused_binding_report_sha256=a.PREVIOUS_BINDING_ACCEPTANCE['report_sha256'],
          raw_extra_scalar_width=c.scalar_equivalents(),raw_extra_bytes_per_rollout=c.scalar_equivalents()*262144*4,
          runtime_held=True,typed_runtime_restore_verified=False,cuda_resource_verified=False,
          native_compiled_model_verified=False,terminal_native_root_endpoint_independent=False,

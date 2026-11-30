@@ -62,6 +62,55 @@ def bind_callbacks(env,audit,abort,chunk):
     a.req(ctx is not None and ctx['environment'] is env and ctx['callbacks'] is None and all(callable(x) for x in (audit,abort,chunk)),'CALLBACK_BIND')
     ctx['callbacks']=(audit,abort,chunk)
 
+def endpoint_binding_scope(source):
+    import ast
+    tree=ast.parse(source)
+    trains=[n for n in tree.body if isinstance(n,ast.FunctionDef) and n.name=='train']
+    a.req(len(trains)==1,'IARL3_ENDPOINT_TRAIN')
+    steps=[n for n in trains[0].body if isinstance(n,ast.FunctionDef) and n.name=='training_step']
+    a.req(len(steps)==1,'IARL3_ENDPOINT_STEP')
+    step=steps[0]
+    names=('replay','reduce_replay','root_endpoint')
+    imports=[n for n in ast.walk(step) if isinstance(n,ast.ImportFrom) and n.module=='research.active_recovery.v3.instrumentation']
+    a.req(len(imports)==1 and imports[0] in step.body and
+          [(x.name,x.asname) for x in imports[0].names]==[(n,None) for n in names],'IARL3_ENDPOINT_IMPORT')
+    counts={}
+    for name,nuse in zip(names,(1,1,2)):
+        uses=[n for n in ast.walk(step) if isinstance(n,ast.Name) and n.id==name]
+        a.req(len(uses)==nuse and all(isinstance(n.ctx,ast.Load) and n.lineno>imports[0].lineno for n in uses),
+              'IARL3_ENDPOINT_ORDER '+name)
+        counts[name]=len(uses)
+    return counts
+
+def repair_endpoint_binding(source):
+    from ..binding import patch
+    line="    from research.active_recovery.v3.instrumentation import replay,reduce_replay,root_endpoint\n"
+    first="    iarl_before.update(iarl3_root_endpoint=root_endpoint("
+    late="    r12_bad,iarl_derived=replay("
+    try:
+        endpoint_binding_scope(source)
+    except RuntimeError as exc:
+        a.req(str(exc)=='IARL_IARL3_ENDPOINT_ORDER root_endpoint','IARL3_ENDPOINT_ORIGINAL_FAILURE')
+    else:
+        raise RuntimeError('IARL3_ENDPOINT_ORIGINAL_UNEXPECTED_PASS')
+    fixed=patch(source,((first,line+first),(line+late,late)))
+    endpoint_binding_scope(fixed)
+    return fixed
+
+def endpoint_scope_regression(source):
+    counts=endpoint_binding_scope(source)
+    line="    from research.active_recovery.v3.instrumentation import replay,reduce_replay,root_endpoint\n"
+    a.req(source.count(line)==1,'IARL3_ENDPOINT_MUTATION_ANCHOR')
+    for mutant in (source.replace(line,'',1),source.replace(line,line+line,1)):
+        compile(mutant,'<IARL-V3 scope mutant>','exec')
+        try:
+            endpoint_binding_scope(mutant)
+        except RuntimeError as exc:
+            a.req(str(exc)=='IARL_IARL3_ENDPOINT_IMPORT','IARL3_ENDPOINT_MUTATION_TARGET')
+        else:
+            raise RuntimeError('IARL3_ENDPOINT_MUTATION_ACCEPTED')
+    return dict(original_late_import_rejected=True,corrected=counts,material_mutations=2)
+
 def generated_source(raw):
     from .instrumentation import make_held_source
     from ..binding import patch
@@ -79,6 +128,8 @@ def generated_source(raw):
          '      h4_chunk_fn(idx+1, _unpmap(carry[0]), carry[1], {**metrics,**iarl_rollouts})\n'))
     result=patch(held,pairs)
     a.req(patch(result,tuple((z,x) for x,z in reversed(pairs)))==held,'GENERATOR_REVERSE')
+    a.req(a.sha(result.encode())==a.PREVIOUS_BINDING_ACCEPTANCE['generated_sha256'],'IARL3_PREVIOUS_GENERATED_PIN')
+    result=repair_endpoint_binding(result)
     compile(result,'<IARL-V3 guarded generated>','exec')
     return result,original
 
@@ -113,7 +164,7 @@ def role_conflicts():
     from .. import acceptance as v1a
     keys.update((v1a.ROLE,v1a.BOOT,'IARL_V1_CHILD_ROLE','IARL_V1_BOOTSTRAP_SHA256'))
     from ..v2 import acceptance as v2a
-    keys.update((v2a.ROLE,v2a.BOOT))
+    keys.update((v2a.ROLE,v2a.BOOT,'IARL_V3_CHILD_ROLE','IARL_V3_BOOTSTRAP_SHA256'))
     a.req(not keys.intersection(os.environ),'ROLE_CONFLICT')
 
 def runtime_main(argv):

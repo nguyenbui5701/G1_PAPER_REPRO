@@ -1,0 +1,70 @@
+===== IARL-V3 PREFLIGHT =====
+From https://github.com/nguyenbui5701/G1_PAPER_REPRO
+ * branch            experiment/b1-hardware-scaled -> FETCH_HEAD
+Already up to date.
+IARL_V3_MARKER_PREFLIGHT_PASS
+M462_NVCC_COMPAT {'pin': {'jax': '0.4.35', 'jaxlib': '0.4.35', 'jax-cuda12-plugin': '0.4.35', 'jax-cuda12-pjrt': '0.4.35'}, 'nvcc_path': '/home/labrobot/nguyenbui/humanoid/G1_M3_7_G1_MJX_GPU_ONE_STEP_V1/.venv_m37_jax0435_mjx327/lib/python3.10/site-packages/nvidia/cuda_nvcc', 'original_file': None, 'process_memory_only': True, 'metadata_attribute_patched': True}
+PAPER_CONFIG_VERIFIED=YES
+/home/labrobot/nguyenbui/humanoid/G1_M3_7_G1_MJX_GPU_ONE_STEP_V1/.venv_m37_jax0435_mjx327/lib/python3.10/site-packages/jax/_src/interpreters/xla.py:133: RuntimeWarning: overflow encountered in cast
+  return np.asarray(x, dtypes.canonicalize_dtype(x.dtype))
+jax.errors.SimplifiedTraceback: For simplicity, JAX has removed its internal frames from the traceback of the following exception. Set JAX_TRACEBACK_FILTERING=off to include these.
+
+The above exception was the direct cause of the following exception:
+
+Traceback (most recent call last):
+  File "<string>", line 1, in <module>
+  File "/home/labrobot/nguyenbui/humanoid/G1_PAPER_REPRO/research/active_recovery/v3/runtime.py", line 133, in runtime_main
+    return ns['ptr_clear_lat_runtime_main'](argv)
+  File "<IARL ptr_clear_lat_runtime_main>", line 27, in ptr_clear_lat_runtime_main
+  File "<IARL ptr_clear_lat_worker>", line 260, in ptr_clear_lat_worker
+  File "/home/labrobot/nguyenbui/humanoid/G1_PAPER_REPRO/m463_runs/m470_h4_m39_iarl_v3/m463_brax_ppo_instrumented.py", line 961, in train
+    training_epoch_with_timing(training_state, env_state, epoch_keys)
+  File "/home/labrobot/nguyenbui/humanoid/G1_PAPER_REPRO/m463_runs/m470_h4_m39_iarl_v3/m463_brax_ppo_instrumented.py", line 767, in training_epoch_with_timing
+    carry, metrics = h4_chunk(*carry,chunk_rollouts)
+  File "/home/labrobot/nguyenbui/humanoid/G1_PAPER_REPRO/m463_runs/m470_h4_m39_iarl_v3/m463_brax_ppo_instrumented.py", line 745, in h4_chunk
+    (carry,failed), metrics = jax.lax.scan(
+  File "/home/labrobot/nguyenbui/humanoid/G1_PAPER_REPRO/m463_runs/m470_h4_m39_iarl_v3/m463_brax_ppo_instrumented.py", line 744, in r12_scan
+    return jax.lax.cond(failed,skip,collect,original)
+  File "/home/labrobot/nguyenbui/humanoid/G1_PAPER_REPRO/m463_runs/m470_h4_m39_iarl_v3/m463_brax_ppo_instrumented.py", line 741, in skip
+    meta = jax.eval_shape(training_step,c,None)[1]
+  File "/home/labrobot/nguyenbui/humanoid/G1_PAPER_REPRO/m463_runs/m470_h4_m39_iarl_v3/m463_brax_ppo_instrumented.py", line 447, in training_step
+    iarl_before.update(iarl3_root_endpoint=root_endpoint(jnp,state.data),ptr_clear_left_z=state.info['ptr_clear_left_z'],ptr_clear_right_z=state.info['ptr_clear_right_z'])
+UnboundLocalError: local variable 'root_endpoint' referenced before assignment
+Traceback (most recent call last):
+  File "<string>", line 1, in <module>
+  File "/home/labrobot/nguyenbui/humanoid/G1_PAPER_REPRO/research/active_recovery/v3/runtime.py", line 133, in runtime_main
+    return ns['ptr_clear_lat_runtime_main'](argv)
+  File "<IARL ptr_clear_lat_runtime_main>", line 67, in ptr_clear_lat_runtime_main
+  File "/home/labrobot/nguyenbui/humanoid/G1_PAPER_REPRO/m463_push_ppo_train.py", line 6131, in h4m12_require
+    raise RuntimeError('M470_H4M12_'+label)
+RuntimeError: M470_H4M12_PTR_R12_RED_PRODUCER_RC
+===== ARTIFACT INVENTORY =====
+ARTIFACT_BYTES 728 c424709b09d20506ab6e8c22c8c2a76881054206e082b3241fe6780849562165 m463_runs/m470_h4_m39_iarl_v3/attempt.json
+ARTIFACT_BYTES 794 c4114bef63c544878a19ea0ee64c7053b2d04e67f3fea05b5d583b781e3ee8f6 m463_runs/m470_h4_m39_iarl_v3/attempt_result.json
+ARTIFACT_BYTES 746 775c6dc0b80ff2841ce501e971d7c7fdba5933eb0c121650541492e98f56039f m463_runs/m470_h4_m39_iarl_v3/dispatch.started.json
+ARTIFACT_BYTES 48561 1843207896823c1e82fae41b73b31c3096f80616a3e2a6973055a141f23e8e13 m463_runs/m470_h4_m39_iarl_v3/m463_brax_ppo_instrumented.py
+ARTIFACT_BYTES 13744 3e0c0abda0c283651b6d04f1ebca536a4f577ea546e86608273d97f2188b4d4e m463_runs/m470_h4_m39_iarl_v3/report.json
+ARTIFACT_BYTES 794 c4114bef63c544878a19ea0ee64c7053b2d04e67f3fea05b5d583b781e3ee8f6 m463_runs/m470_h4_m39_iarl_v3/supervisor.failed.json
+ARTIFACT_BYTES 2687 64e874bd80e1b11bac36bce5f7fbad1a35991558bcabc4a5900d801f56da1213 m463_runs/m470_h4_m39_iarl_v3/worker.log
+ARTIFACT_BYTES 653 a0985c9a6216a1ba2600668a6fbb4aae8245c198f4237f800211d6c3893fdd09 m463_runs/m470_h4_m39_iarl_v3/worker.started.json
+===== supervisor.failed.json =====
+{
+  "status": "STOP",
+  "authorization": {
+    "arm": "cand",
+    "generated_sha256": "1843207896823c1e82fae41b73b31c3096f80616a3e2a6973055a141f23e8e13",
+    "id": "H4-M39-IARL-V3",
+    "launcher_sha256": "72913245cbf1e87b339b2a44491d203e3b8bab23552447ad1da55b81ee7dbee6",
+    "output": "m463_runs/m470_h4_m39_iarl_v3",
+    "parent_sha256": "1e064ae00a56fdde50048a7c31e6519f3dddd904203c354fba4639bf7c78945a",
+    "source_head": "14fa2fb495cf97c8df5da79146180cb14f67ab3a",
+    "source_sha256": "ec5632a6b012afdfa0fe27eaafe90f6005dc7201f7926fed11a7e03c731a0001",
+    "static_sha256": "2879c1fdf3dbd4bb297d1b8dbb61ad3c6cee760fbcc6cf1c9ef345865007533b"
+  },
+  "producer_rc": 1,
+  "reader_rc": null,
+  "error": "RuntimeError('M470_H4M12_PTR_R12_RED_PRODUCER_RC')",
+  "promotion_authorized": false
+}
+
+IARL_V3_OUTER_BODY_RC=1
