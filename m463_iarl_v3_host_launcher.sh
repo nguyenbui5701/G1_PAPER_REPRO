@@ -85,7 +85,7 @@ try:
         data.splitlines().count(('IARL_V3_FOCUSED_HOST_PASS_PENDING_SA_REVIEW '+sha(raw)).encode())==1 and
         r['status']=='FOCUSED_HOST_PASS_PENDING_SA_REVIEW' and r['source_head']==head and r['source_manifest_sha256']==md and
         r['sources']=={x['path']:x['sha256'] for x in m['new_sources']} and r['dependency_count']==25 and
-        all(r[k]==inv[k] for k in ('geometry','prediction','reward') if k!='reward') and r['rewards']==inv['reward'] and r['cycles']==inv['cycle'] and
+        all(r[k]==inv[k] for k in ('geometry','prediction','reward') if k!='reward') and r['reward']==inv['reward'] and r['cycles']==inv['cycle'] and
         len(r['additional'])==len(inv['additional']) and set(r['additional'])==set(inv['additional']) and
         r['scalar_equivalents']==124 and r['metric_key_count']==1254 and r['total_exposure_gate_count']==86 and len(set(r['exposure_checks']))==51 and
         r['upstream_static_model']['source_pins']==4 and r['brax_sha256']=='e20613d42bf0868a13003e0312998816cc8d3593bb5ccaf9f1d070fd09c44bd7' and

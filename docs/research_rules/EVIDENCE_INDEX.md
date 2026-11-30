@@ -1339,3 +1339,11 @@ Governance v2.1.0; A ACTIVE/B HOLD. Owner accepts R5B TECHNICAL_PASS / EXPOSURE_
 
 ## H4-M39-R4 acceptance/provenance
 - [Accepted R3 HEAD](https://github.com/nguyenbui5701/G1_PAPER_REPRO/commit/95e1b57455e098433ececfcaa02ea4394fbe57a6); completion report/manifest unchanged. [R4 authorization](M39_IARL_V3_R4.md), [R4 exact source manifest](M39_IARL_V3_R4_SOURCE_MANIFEST.json) SHA256 b221edd34f8d61da353cf237c66fe387b98a3bee83da90d9fa71ab981981de32; host launcher SHA256 b694ca983fb304b9a324630159db31eec801cd4dc7198382ff213a9ab09e15ae. Mechanical main repair only; no runtime or host receipt yet.
+
+
+## H4-M39-R4A original evidence pins
+- [Exact R4 execution source](https://github.com/nguyenbui5701/G1_PAPER_REPRO/commit/7b65fd4e2e444cd7939c9271aedbbc0d2803519f), original launcher blob 0878a2c398ec79c9b9932a13502204c4b023d500 and corrected launcher blob 57bc57d4ec51981eb2fac5b0d6ab4a5eaf64ce41; fixture main omitted upstream call/field. [R4A offline review](M39_IARL_V3_R4A.md).
+- [m470_h4_m39_iarl_v3_host_v1.json](evidence/M39_R4/m470_h4_m39_iarl_v3_host_v1.json) SHA256 5f07189c9b970952049e153e529e8ba3b5d62a8ddbc0cfa6846beb005ea5e6a4 / 4831 bytes / blob c7090b3c3477db09520b1ad8c204ea1e87b1177c
+- [m470_h4_m39_iarl_v3_host_v1_outer.log](evidence/M39_R4/m470_h4_m39_iarl_v3_host_v1_outer.log) SHA256 2d265cb4c0c8dfffef9b282199dc68f0ef0f3762a6c1ba1991c9524924f68985 / 1017 bytes / blob 4537f34b5b6ae83184a286c03d8b647dbeb9e56e
+- [m470_h4_m39_iarl_v3_host_v1_outer.receipt.json](evidence/M39_R4/m470_h4_m39_iarl_v3_host_v1_outer.receipt.json) SHA256 34bed5309677f6ef41c69d86c1a6ad10202a73ba7e8ec266cf5681786c8ffa00 / 531 bytes / blob eed3c60979759e6dacf89433044fa35e270dc385
+- Original STOP preserved, remote upstream pins4/4, local provenance incomplete, no retry or runtime authority.

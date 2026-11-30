@@ -1,0 +1,11 @@
+===== IARL-V3 R4 FOCUSED HOST PREFLIGHT =====
+From https://github.com/nguyenbui5701/G1_PAPER_REPRO
+ * branch            experiment/b1-hardware-scaled -> FETCH_HEAD
+Already up to date.
+EXPECTED_HEAD=7b65fd4e2e444cd7939c9271aedbbc0d2803519f
+MANIFEST_SHA256=b221edd34f8d61da353cf237c66fe387b98a3bee83da90d9fa71ab981981de32
+IARL3_PREFLIGHT_SOURCE_PASS 9/9 DEPENDENCIES 25/25 AST 9/9
+IARL3_ACTUAL_BATCH {"additional_lane_mutations": 10, "dtype_mutations": 68, "field_mutations": 68, "final_credit": 8192, "ledger_mutations": 68, "legacy_projection": true, "motion": 0, "positive_transfer": 8192, "rejected_reducer": true, "rows": 262144}
+IARL3_ACTUAL_BATCH {"additional_lane_mutations": 10, "dtype_mutations": 68, "field_mutations": 68, "final_credit": 8192, "ledger_mutations": 68, "legacy_projection": true, "motion": 3, "positive_transfer": 8192, "rejected_reducer": true, "rows": 262144}
+IARL_V3_FOCUSED_HOST_PASS_PENDING_SA_REVIEW 5f07189c9b970952049e153e529e8ba3b5d62a8ddbc0cfa6846beb005ea5e6a4
+IARL_V3_HOST_EXIT_OK

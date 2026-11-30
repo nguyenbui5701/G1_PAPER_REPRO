@@ -63,3 +63,6 @@ Follow EDIT-FIRST; report evidence, limits, GO/NO-GO and exact next step. No run
 
 
 **M39-R4 (v2.1.0):** [focused host authorization](M39_IARL_V3_R4.md) and [R4 source manifest](M39_IARL_V3_R4_SOURCE_MANIFEST.json). Host only, not executed; runtime HOLD.
+
+
+**M39-R4A (v2.1.0):** [offline re-admission and original evidence pins](M39_IARL_V3_R4A.md). Producer schema explained, original STOP preserved, local upstream provenance incomplete; R5A HOLD.
