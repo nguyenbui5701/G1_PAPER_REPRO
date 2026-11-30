@@ -1,0 +1,8 @@
+===== IARL-V3 R5B-R1 FOCUSED SCOPE PREFLIGHT =====
+From https://github.com/nguyenbui5701/G1_PAPER_REPRO
+ * branch            experiment/b1-hardware-scaled -> FETCH_HEAD
+Already up to date.
+IARL3_SCOPE_REGRESSION {"corrected": {"reduce_replay": 1, "replay": 1, "root_endpoint": 2}, "material_mutations": 2, "original_late_import_rejected": true}
+IARL3_PRIOR_BINDING_REUSED 2879c1fdf3dbd4bb297d1b8dbb61ad3c6cee760fbcc6cf1c9ef345865007533b
+IARL_V3_FOCUSED_BINDING_PASS 21ef53dd650b2542277844d07f2a7a12018d035ea9da4bb803c571d5d7d0568e
+IARL_V3_BINDING_HOST_EXIT_OK

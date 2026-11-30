@@ -1,0 +1,1 @@
+{"host_report_sha256": "21ef53dd650b2542277844d07f2a7a12018d035ea9da4bb803c571d5d7d0568e", "outer_log_sha256": "e8f6cd01fe8a2f2227c847d255b9718b6bb501973b8c24e50a68e13f23ed60b4", "outer_rc": 0, "promotion_authorized": false, "source_head": "89919b07bb5f4843b70f13222c81601d50dd319a", "status": "CAPTURE_COMPLETE", "stored_log_bytes": 560, "tee_rc": 0, "zero_native_execution": true}
