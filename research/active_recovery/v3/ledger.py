@@ -2,25 +2,32 @@
 No native execution. V1 and M30 decisions remain immutable."""
 import math
 from . import config as c
+TAIL_AGES=(1,10,25,30,35,50,100)
+PHASES=range(6) # none, sole seek, swing, touch, transfer, settled/resume shadow
+CELLS=tuple((m,k) for m in range(6) for k in (1,2))
 EXTRA_COUNTS=('pred_available','pred_only_open','pred_condition','pred_clipped','pred_unavailable',
     'cycle_starts','cycle_safe','cycle_unsafe','cycle_aborts','cycle_cancels','cycle_cross_rollout',
     'cycle_progress_marginal_pos','cycle_reserve_marginal_pos','cycle_overlap_m1','cycle_overlap_m2',
-    'cycle_overlap_final','cycle_pending_rows','progress_cap_rows','reserve_cap_rows')
+    'cycle_overlap_final','cycle_pending_rows','progress_cap_rows','reserve_cap_rows',
+    'pred_streak2','pred_shadow_streak2','root_endpoint_exempt','abort_overlap_m1','abort_overlap_m2','abort_overlap_final')
 EXTRA_SUMS=('cycle_pending_delta','q1_sum','target_factor_sum','cycle_c0_sum','cycle_q0_sum','cycle_cend_sum',
     'cycle_qend_sum','cycle_share_sum','cycle_new_load_sum','ordinary_s_sum','ordinary_b_sum',
-    'cycle_progress_sum','cycle_reserve_sum','abort_risk_change_sum','abort_reserve_change_sum')
+    'cycle_progress_sum','cycle_reserve_sum','abort_risk_change_sum','abort_reserve_change_sum',
+    'ordinary_s_pos_sum','ordinary_s_neg_sum','ordinary_b_pos_sum','ordinary_b_neg_sum')
 SHADOWS=('foot_dist_pre','foot_dist_post','foot_dist_change','foot_rel_speed','pre_root_z','post_root_z',
     'pre_root_ang_norm','post_root_ang_norm')
 def shadow_groups():
-    return ('all',*(f'motion_{m}' for m in range(6)),*(f'phase_{m}' for m in range(5)), 'unsafe','confirm')
+    return ('all',*(f'motion_{m}' for m in range(6)),*(f'phase_{m}' for m in PHASES), 'unsafe','confirm')
 def extra_names():
     z=set(EXTRA_COUNTS+EXTRA_SUMS)
     z.update(f'cycle_code_{j}' for j in range(10))
     z.update(f'cycle_elapsed_{j}' for j in range(1,31))
-    z.update(f'phase_{j}' for j in range(5))
+    z.update(f'phase_{j}' for j in PHASES)
     z.update(f'pred_unavailable_reason_{j}' for j in range(1,6))
     z.update(f'pred_shadow_{m}_{j}' for m in range(6) for j in range(2))
-    z.update(f'tail_censored_{m}_{k}_{a}' for m in range(6) for k in (1,2) for a in (1,10,25,30,35,50,100))
+    for m,k in CELLS:
+        z.add(f'tail_started_{m}_{k}')
+        z.update(f'tail_{kind}_{m}_{k}_{a}' for kind in ('observed','censored','pending_delta') for a in TAIL_AGES)
     for m in range(6):
         for k in range(3):
             for key in ('pred_available','pred_condition','pred_only_open'):
@@ -31,8 +38,7 @@ def extra_names():
     for g in shadow_groups():
         z.add(f'shadow_{g}_n')
         for key in SHADOWS:
-            # Extrema are per-rollout extrema sums, not global extrema.
-            z.update(f'shadow_{g}_{key}_{a}_sum' for a in ('value','min','max'))
+            z.update((f'shadow_{g}_{key}_value_sum',f'shadow_{g}_{key}_min',f'shadow_{g}_{key}_max'))
     return z
 
 def metric_names():
@@ -138,20 +144,26 @@ def reduce_v3(xp,reward,x,bad,valid,o,values,old):
         cycle_overlap_m2=count(pending&((v('attain')&i(2))!=0)),
         cycle_overlap_final=count(pending&complete),cycle_pending_rows=count(E&pending),
         progress_cap_rows=count(E&(v('positive_used')>=f(.05))),reserve_cap_rows=count(E&(v('reserve_used')>=f(.03))),
-        cycle_pending_delta=total(v('cycle_after')[:,-1].astype(i)-v('cycle_before')[:,0].astype(i)))
+        cycle_pending_delta=total(v('cycle_after')[:,-1].astype(i)-v('cycle_before')[:,0].astype(i)),
+        pred_streak2=count(E&((v('pred_trace')&i(4))!=0)),pred_shadow_streak2=count((v('pred_trace')&i(8))!=0),
+        root_endpoint_exempt=count(v('root_endpoint_exempt')),
+        abort_overlap_m1=count(abort&((v('attain')&i(1))!=0)),abort_overlap_m2=count(abort&((v('attain')&i(2))!=0)),
+        abort_overlap_final=count(abort&complete))
     for key,val,mask in (
         ('q1_sum',v('q1'),conf),('target_factor_sum',v('target_factor'),conf),
         ('cycle_c0_sum',v('cycle_c0'),conf),('cycle_q0_sum',v('cycle_q0'),conf),
         ('cycle_cend_sum',v('cycle_cend'),conf),('cycle_qend_sum',v('cycle_qend'),conf),
         ('cycle_share_sum',v('load_share'),conf),('cycle_new_load_sum',v('new_load'),conf),
         ('ordinary_s_sum',v('ordinary_s'),E&pending),('ordinary_b_sum',v('ordinary_b'),E&pending),
+        ('ordinary_s_pos_sum',xp.maximum(v('ordinary_s'),f(0)),E&pending),('ordinary_s_neg_sum',xp.minimum(v('ordinary_s'),f(0)),E&pending),
+        ('ordinary_b_pos_sum',xp.maximum(v('ordinary_b'),f(0)),E&pending),('ordinary_b_neg_sum',xp.minimum(v('ordinary_b'),f(0)),E&pending),
         ('cycle_progress_sum',v('marginal_progress'),sc),('cycle_reserve_sum',v('marginal_reserve'),sc),
         ('abort_risk_change_sum',v('risk_post')-v('cycle_c0'),abort&~uc),
         ('abort_reserve_change_sum',v('reserve_post')-v('cycle_q0'),abort&~uc)):
         out[key]=total(xp.where(mask,val,f(0)))
     for j in range(10):out[f'cycle_code_{j}']=count(v('cycle_code')==j)
     for j in range(1,31):out[f'cycle_elapsed_{j}']=count(ended&(v('cycle_elapsed')==j))
-    for j in range(5):out[f'phase_{j}']=count(E&(v('step_phase')==j))
+    for j in PHASES:out[f'phase_{j}']=count(E&(v('step_phase')==j))
     for j in range(1,6):out[f'pred_unavailable_reason_{j}']=count(E&(v('pred_reason')==j))
     for m in range(6):
         for j in range(2):out[f'pred_shadow_{m}_{j}']=count(((v('pred_trace')&i(8))!=0)&(motion==m)&(nom==bool(j)))
@@ -159,10 +171,18 @@ def reduce_v3(xp,reward,x,bad,valid,o,values,old):
     # Count only thresholds not yet observed before a physical/event interruption.
     oldkind=old['event_kind'];oldmotion=old['event_motion'];oldage=old['event_age']
     ended_assoc=(oldkind>0)&((assoc==0)|event)
-    for m in range(6):
-        for k in (1,2):
-            for a in (1,10,25,30,35,50,100):
-                out[f'tail_censored_{m}_{k}_{a}']=count(ended_assoc&(oldmotion==m)&(oldkind==k)&(oldage<a))
+    # Full passive association accounting independent of E. The existing
+    # eligible tail gates are unchanged and are a subset of observed ages.
+    for m,k in CELLS:
+        cell=(assoc==k)&(v('event_motion')==m)
+        oldcell=(oldkind==k)&(oldmotion==m)
+        out[f'tail_started_{m}_{k}']=count(event&cell&(v('event_age')==0))
+        for a in TAIL_AGES:
+            out[f'tail_observed_{m}_{k}_{a}']=count(cell&(v('event_age')==a))
+            out[f'tail_censored_{m}_{k}_{a}']=count(ended_assoc&oldcell&(oldage<a))
+            newpending=cell[:,-1]&(v('event_age')[:,-1]<a)
+            oldpending=oldcell[:,0]&(oldage[:,0]<a)
+            out[f'tail_pending_delta_{m}_{k}_{a}']=total(newpending.astype(i)-oldpending.astype(i))
     for m in range(6):
         for k in range(3):
             cell=(assoc_motion==m)&(assoc==k)
@@ -172,15 +192,15 @@ def reduce_v3(xp,reward,x,bad,valid,o,values,old):
         for key,mask in (('pred_available',actual_pred),('pred_condition',E&v('pred_condition'))):
             out[f'{key}_mode_{j}']=count(mask&(v('pre_mode')==j))
     groups=[('all',E),*((f'motion_{m}',E&(motion==m)) for m in range(6)),
-            *((f'phase_{m}',E&(v('step_phase')==m)) for m in range(5)),('unsafe',E&~safe),('confirm',conf)]
+            *((f'phase_{m}',E&(v('step_phase')==m)) for m in PHASES),('unsafe',E&~safe),('confirm',conf)]
     for name,mask in groups:
         out[f'shadow_{name}_n']=count(mask)
         for key in SHADOWS:
             val=v('foot_dist_post')-v('foot_dist_pre') if key=='foot_dist_change' else v(key)
             pre=f'shadow_{name}_{key}_'
             out[pre+'value_sum']=total(xp.where(mask,val,f(0)))
-            out[pre+'min_sum']=xp.where(valid&xp.any(mask),xp.min(xp.where(mask,val,f(xp.inf))),f(0))
-            out[pre+'max_sum']=xp.where(valid&xp.any(mask),xp.max(xp.where(mask,val,f(-xp.inf))),f(0))
+            out[pre+'min']=xp.where(valid&xp.any(mask),xp.min(xp.where(mask,val,f(xp.inf))),f(0))
+            out[pre+'max']=xp.where(valid&xp.any(mask),xp.max(xp.where(mask,val,f(-xp.inf))),f(0))
     result={c.PREFIX+k:v for k,v in out.items()}
     if set(result)!=metric_names():raise RuntimeError('IARL3_LEDGER_SCHEMA')
     return result
@@ -193,15 +213,43 @@ def epoch_closure(xp,carry):
     active=carry['active']==1
     pending=(carry['stage']>0)|(carry['sole']>0)
     return {'iarl3_cycle_closed':xp.sum(pending.astype(xp.int32)),'iarl3_closed':xp.sum(active.astype(xp.int32)),
+            **{f'iarl3_epoch_tail_censored_{m}_{k}_{a}':xp.sum(((carry['event_kind']==k)&(carry['event_motion']==m)&(carry['event_age']<a)).astype(xp.int32)) for m,k in CELLS for a in TAIL_AGES},
             **{f'iarl3_epoch_max_streak_{j}':xp.sum((active&(carry['maxf']==j)).astype(xp.int32)) for j in range(10)},
             **{f'iarl3_epoch_age_{j}':xp.sum((active&(carry['age']>=j)).astype(xp.int32)) for j in (1,10,25,30,35,50,100)}}
+
+def extrema_key(k):
+    return k.startswith(c.PREFIX+'shadow_') and k.endswith(('_min','_max'))
+
+def signed_key(k):
+    return k in ('iarl3_pending_delta','iarl3_cycle_pending_delta') or k.startswith('iarl3_tail_pending_delta_')
+
+def aggregate_metrics(seq):
+    """Aggregate committed rollout/chunk maps with exact nonadditive extrema.
+    Empty groups have zero extrema; never take min with an empty-group zero.
+    """
+    seq=tuple(seq);req(bool(seq),'EMPTY_AGGREGATE')
+    names=metric_names()
+    for z in seq:
+        req(set(z)==names and all(math.isfinite(float(x)) for x in z.values()),'AGGREGATE_SCHEMA')
+    out={k:sum(float(z[k]) for z in seq) for k in names if not extrema_key(k)}
+    for g in shadow_groups():
+        den=c.PREFIX+f'shadow_{g}_n'
+        present=[z for z in seq if z[den]>0]
+        for key in SHADOWS:
+            pre=c.PREFIX+f'shadow_{g}_{key}_'
+            out[pre+'min']=min((float(z[pre+'min']) for z in present),default=0.)
+            out[pre+'max']=max((float(z[pre+'max']) for z in present),default=0.)
+    req(set(out)==names,'AGGREGATE_KEYS')
+    return out
 
 def check_chunk(row):
     z=row['iarl3'];v=lambda k:z[c.PREFIX+k]
     idx=row['index'];req(type(idx) is int and 1<=idx<=8,'CHUNK_INDEX')
     n=(5,5,5,4)[(idx-1)%4];cap=n*262144
     req(set(z)==metric_names() and all(type(a) in (int,float) and math.isfinite(a) for a in z.values()),'LEDGER_SCHEMA')
-    req(all(a==int(a) and 0<=a<=cap for k,a in z.items() if not k.endswith('_sum') and k not in ('iarl3_pending_delta','iarl3_cycle_pending_delta')),'LEDGER_COUNTS')
+    req(all(a==int(a) and 0<=a<=cap for k,a in z.items() if not k.endswith('_sum') and not extrema_key(k) and not signed_key(k)),'LEDGER_COUNTS')
+    req(all(a==int(a) and abs(a)<=8192 for k,a in z.items() if signed_key(k)),'SIGNED_DELTAS')
+    req(v('root_endpoint_exempt')<=n*8192,'ENDPOINT_EXEMPT')
     req(v('committed')==n and v('rejected')==v('rejected_bad_rows')==v('bad')==v('forbidden')==0,'COMMITTED_BATCH')
     before,after=row['iarl3_before'],row['iarl3_after']
     req(type(before) is int and type(after) is int and 0<=before<=8192 and 0<=after<=8192 and after-before==v('pending_delta')==v('open')-v('close'),'CARRY')
@@ -214,24 +262,33 @@ def check_chunk(row):
         v('cycle_reserve_marginal_pos')<=v('cycle_safe'),'CYCLE_CREDIT')
     req(v('pred_available')+v('pred_unavailable')==E and v('pred_condition')<=v('pred_available') and
         v('pred_clipped')<=v('pred_available') and v('pred_only_open')<=v('open_reason_4'),'PREDICTOR')
-    req(sum(v(f'cycle_code_{j}') for j in range(10))==cap and sum(v(f'phase_{j}') for j in range(5))==E,'CYCLE_PARTITION')
+    req(sum(v(f'cycle_code_{j}') for j in range(10))==cap and sum(v(f'phase_{j}') for j in PHASES)==E,'CYCLE_PARTITION')
     req(v('cycle_code_3')==v('cycle_safe') and v('cycle_code_4')==v('cycle_unsafe') and
         sum(v(f'cycle_code_{j}') for j in (5,6,7))==v('cycle_aborts') and
         sum(v(f'cycle_code_{j}') for j in (8,9))==v('cycle_cancels'),'CYCLE_REASON')
     req(v('abort_cost_desired_neg')==v('cycle_aborts')+v('cycle_unsafe'),'ABORT_COST')
-    req(sum(v(f'cycle_elapsed_{j}') for j in range(1,31))<=v('confirmed')+v('cycle_aborts')+v('cycle_cancels'),'CYCLE_ELAPSED')
+    req(sum(v(f'cycle_elapsed_{j}') for j in range(1,31))==v('confirmed')+v('cycle_aborts')+v('cycle_cancels'),'CYCLE_ELAPSED')
     for key in ('pred_available','pred_condition','pred_only_open'):
         req(sum(v(f'{key}_{m}_{k}') for m in range(6) for k in range(3))==v(key),'PRED_CELL_'+key)
     for key in ('pred_available','pred_condition'):
         req(sum(v(f'{key}_mode_{j}') for j in range(4))==v(key),'PRED_MODE_'+key)
     req(sum(v(f'pred_unavailable_reason_{j}') for j in range(1,6))==v('pred_unavailable'),'PRED_REASON')
+    req(v('pred_streak2')<=v('pred_condition') and v('pred_shadow_streak2')<=cap,'PRED_STREAK')
+    for key in ('m1','m2','final'):
+        req(v('abort_overlap_'+key)<=v('cycle_aborts')+v('cycle_unsafe'),'ABORT_OVERLAP')
+    for m,k in CELLS:
+        starts=v(f'tail_started_{m}_{k}')
+        for a in TAIL_AGES:
+            obs=v(f'tail_observed_{m}_{k}_{a}');cens=v(f'tail_censored_{m}_{k}_{a}')
+            req(v(f'tail_{m}_{k}_{a}')<=obs and starts-obs-cens==v(f'tail_pending_delta_{m}_{k}_{a}'),'TAIL_CONSERVATION')
     req(v('shadow_all_n')==E and sum(v(f'shadow_motion_{j}_n') for j in range(6))==E and
-        sum(v(f'shadow_phase_{j}_n') for j in range(5))==E and v('shadow_confirm_n')==v('confirmed'),'SHADOW_PARTITION')
+        sum(v(f'shadow_phase_{j}_n') for j in PHASES)==E and v('shadow_confirm_n')==v('confirmed'),'SHADOW_PARTITION')
     for g in shadow_groups():
         for key in SHADOWS:
             pre=f'shadow_{g}_{key}_'
-            req(v(pre+'min_sum')<=v(pre+'max_sum') and (v(f'shadow_{g}_n')>0 or
-                v(pre+'value_sum')==v(pre+'min_sum')==v(pre+'max_sum')==0),'SHADOW_RANGE')
+            nobs=v(f'shadow_{g}_n');lo,hi,total=v(pre+'min'),v(pre+'max'),v(pre+'value_sum')
+            tol=5e-6*(1+abs(total)+nobs*max(abs(lo),abs(hi)))
+            req(lo<=hi and (nobs>0 or total==lo==hi==0) and lo*nobs-tol<=total<=hi*nobs+tol,'SHADOW_RANGE')
     req(v('net')<=E<=cap and v('positive_transfer')<=v('confirmed')<=E and v('complete')<=E and v('open_noevent')<=v('open'),'DOSE')
     for name,ids,den in (('open_reason',range(1,5),v('open')),('close_reason',range(1,9),v('close')),
        ('mode',range(4),E),('risk',range(4),E),('reserve_bin',range(4),E),('assoc',range(3),E),
@@ -266,6 +323,9 @@ def check_chunk(row):
     req(v('step_6')==v('confirmed') and v('quality_sum')>=0 and v('quality_sum')<=v('confirmed')*(1+1e-6),'STEP')
     req(all(0<=v(f'step_{j}_elapsed_sum')<=150*v(f'step_{j}') for j in range(1,9)),'STEP_TIME')
     def near(a,b,scale):return abs(a-b)<=5e-6*(1+scale)
+    for key in ('ordinary_s','ordinary_b'):
+        pos,neg=v(key+'_pos_sum'),v(key+'_neg_sum')
+        req(pos>=0 and neg<=0 and near(pos+neg,v(key+'_sum'),pos-neg),'ORDINARY_SHADOW_'+key)
     bounds=dict(progress=(.001,.001),unsafe_cost=(0,.002),placement=(.01,0),transfer=(.02,0),priority=(0,.0035),abort_cost=(0,.001),
                 reserve=(.0005,.0005),milestone1=(.01,0),milestone2=(.01,0),final=(.04,0))
     for k,(p,n) in bounds.items():
@@ -286,12 +346,16 @@ def check_chunk(row):
     req(near(sum(marginal),v('delta_sum'),sum(map(abs,marginal))),'MARGINAL_SUM')
     return True
 
-def attach_chunk(row,metrics,before,after,cycle_before,cycle_after):
+def attach_chunk(row,rollouts,before,after,cycle_before,cycle_after):
     """Held callback interface; attach only already committed aggregate scalars.
     Production callback binding/receipt admission is a separate future task.
     """
     if any(k in row for k in ('iarl3','iarl3_before','iarl3_after','iarl3_cycle_before','iarl3_cycle_after')):raise RuntimeError('IARL3_CHUNK_REUSE')
-    z={k:float(metrics[k]) for k in metric_names()}
+    rollouts=tuple(rollouts)
+    req(len(rollouts)==(5,5,5,4)[(row['index']-1)%4],'ROLLOUT_COUNT')
+    for m in rollouts:
+        req(m['iarl3_committed']==1 and all(m['iarl3_'+k]==0 for k in ('rejected','rejected_bad_rows','bad','forbidden')),'UNCOMMITTED_ROLLOUT')
+    z=aggregate_metrics(({k:m[k] for k in metric_names()} for m in rollouts))
     out=dict(row,iarl3=z,iarl3_before=before,iarl3_after=after,iarl3_cycle_before=cycle_before,iarl3_cycle_after=cycle_after)
     check_chunk(out)
     return out
@@ -311,25 +375,45 @@ def added_check_names():
         f'iarl3_{k}_half_{h}' for h in (1,2) for k in ('eligible',*HALF_NONZERO)} | {
         f'iarl3_net_{m}_{k}' for m in (0,3) for k in (1,2)}
 
-def exposure(rows,epochs):
-    from m463_push_ppo_train import ptr_clear_read_ledgers
+def validate_epochs(rows,epochs):
     req(len(rows)==8 and len(epochs)==2,'CHUNK_EPOCH_COUNT')
     pending=0;cycle_pending=0
+    tails={(m,k,a):0 for m,k in CELLS for a in TAIL_AGES}
     for idx,row in enumerate(rows):
         req(row['index']==idx+1 and row['iarl3_before']==pending,'CHUNK_ORDER')
         req(row['iarl3_cycle_before']==cycle_pending,'CYCLE_CHUNK_ORDER')
         check_chunk(row);pending=row['iarl3_after'];cycle_pending=row['iarl3_cycle_after']
+        for m,k,a in tails:
+            tails[m,k,a]+=row['iarl3'][f'iarl3_tail_pending_delta_{m}_{k}_{a}']
+            req(0<=tails[m,k,a]<=8192,'TAIL_PENDING_BOUNDS')
+        for a in TAIL_AGES:req(sum(tails[m,k,a] for m,k in CELLS)<=8192,'TAIL_PENDING_TOTAL')
+        for m,k in CELLS:req(all(tails[m,k,a]<=tails[m,k,b] for a,b in zip(TAIL_AGES,TAIL_AGES[1:])),'TAIL_PENDING_ORDER')
         if idx%4==3:
             ep=epochs[idx//4];req(ep['iarl3_closed']==pending and ep['iarl3_cycle_closed']==cycle_pending,'EPOCH_CLOSE')
             bins=[ep[f'iarl3_epoch_max_streak_{j}'] for j in range(10)]
             ages=[ep[f'iarl3_epoch_age_{j}'] for j in (1,10,25,30,35,50,100)]
             req(all(type(q) is int and 0<=q<=pending for q in bins+ages) and sum(bins)==pending and
                 all(a>=b for a,b in zip(ages,ages[1:])),'EPOCH_CENSOR')
+            for m,k,a in tails:
+                v=ep[f'iarl3_epoch_tail_censored_{m}_{k}_{a}']
+                req(type(v) is int and v==tails[m,k,a],'EPOCH_TAIL_CENSOR')
+                tails[m,k,a]=0
             pending=0;cycle_pending=0
+    sums=lambda seq:aggregate_metrics(r['iarl3'] for r in seq)
+    total=sums(rows);halves=[sums(rows[:4]),sums(rows[4:])]
+    req(total['iarl3_open']-total['iarl3_close']==sum(e['iarl3_closed'] for e in epochs),'FINAL_CARRY')
+    req(total['iarl3_cycle_pending_delta']==sum(e['iarl3_cycle_closed'] for e in epochs),'FINAL_CYCLE_CARRY')
+    for m,k in CELLS:
+        for a in TAIL_AGES:
+            cens=sum(e[f'iarl3_epoch_tail_censored_{m}_{k}_{a}'] for e in epochs)
+            req(total[f'iarl3_tail_started_{m}_{k}']==total[f'iarl3_tail_observed_{m}_{k}_{a}']+total[f'iarl3_tail_censored_{m}_{k}_{a}']+cens,'FINAL_TAIL_CONSERVATION')
+    return total,halves
+
+def exposure(rows,epochs):
+    from m463_push_ppo_train import ptr_clear_read_ledgers
+    total,halves=validate_epochs(rows,epochs)
     report=ptr_clear_read_ledgers(rows,epochs)
     checks=report['checks'];req(len(checks)==35 and not set(checks)&added_check_names(),'CORE_GATE_INVENTORY')
-    sums=lambda seq:{k:sum(r['iarl3'][k] for r in seq) for k in metric_names()}
-    total=sums(rows);halves=[sums(rows[:4]),sums(rows[4:])]
     new={'iarl3_nominal_floor':report['totals']['broad']['m463_h4_class_0_steps_per_rollout']>=1977625,
          'iarl3_eligible_total':total['iarl3_eligible']>=10000,
          'iarl3_forbidden_zero':all(total['iarl3_'+k]==0 for k in ('bad','forbidden','rejected','rejected_bad_rows'))}
@@ -339,8 +423,6 @@ def exposure(rows,epochs):
     for m in (0,3):
         for k in (1,2):new[f'iarl3_net_{m}_{k}']=total[f'iarl3_net_{m}_{k}']>0
     req(set(new)==added_check_names() and len(new)==51,'NEW_GATE_INVENTORY')
-    req(total['iarl3_open']-total['iarl3_close']==sum(e['iarl3_closed'] for e in epochs),'FINAL_CARRY')
-    req(total['iarl3_cycle_pending_delta']==sum(e['iarl3_cycle_closed'] for e in epochs),'FINAL_CYCLE_CARRY')
     checks.update(new);req(len(checks)==86,'TOTAL_GATE_INVENTORY')
     report.update(iarl3=total,iarl3_halves=halves,decision='EXPOSURE_PASS' if all(checks.values()) else 'EXPOSURE_INCONCLUSIVE')
     return report

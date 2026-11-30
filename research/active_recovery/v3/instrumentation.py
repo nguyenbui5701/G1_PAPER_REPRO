@@ -1,4 +1,4 @@
-"""V2 exact actual-Transition replay. M30 checker preserved via reward projection."""
+"""V3 exact actual-Transition replay. M30 checker preserved via reward projection."""
 from . import config as c
 from .state import exact
 from .reward import transition
@@ -12,6 +12,45 @@ def source_row(xp,x):
     s['live']=s['live']&(clock>=0)&(clock<500)
     s['clock']=clock
     return s
+
+def root_endpoint(xp,native):
+    """Independent retained physical endpoint, not an info/witness echo."""
+    q,v=native.qpos,native.qvel
+    if q.shape[-1:]!=(36,) or v.shape!=q.shape[:-1]+(35,) or q.dtype!=xp.float32 or v.dtype!=xp.float32:
+        raise RuntimeError('IARL3_ROOT_ENDPOINT_SCHEMA')
+    return xp.stack((q[...,2],xp.sqrt(xp.sum(v[...,3:6]**2,axis=-1))),axis=-1).astype(xp.float32)
+
+def endpoint_mask(xp,w,before,after,before_done,after_done,discount):
+    """Check independent pre and live post roots; terminal last post uses retained info.
+    No additional per-transition witnesses. Last AutoReset physical state is not
+    the terminal state; never compare it as if it were the terminal post.
+    """
+    f=xp.float32;sh=c.SHAPE
+    roots=(before['iarl3_root_endpoint'],after['iarl3_root_endpoint'])
+    for q in roots:
+        if q.shape!=(sh[0],2) or q.dtype!=f:raise RuntimeError('IARL3_ROOT_ENDPOINT_SCHEMA')
+    if before_done.shape!=(sh[0],) or after_done.shape!=(sh[0],):raise RuntimeError('IARL3_ENDPOINT_DONE_SCHEMA')
+    first=xp.stack((w['pre_root_z'][:,0],w['pre_root_ang_norm'][:,0]),axis=-1)
+    last=xp.stack((w['post_root_z'][:,-1],w['post_root_ang_norm'][:,-1]),axis=-1)
+    a=~xp.all(exact(xp,first,roots[0])&xp.isfinite(roots[0]),axis=-1)
+    live=(after_done==0)&(discount[:,-1]!=0)
+    b=live&~xp.all(exact(xp,last,roots[1])&xp.isfinite(roots[1]),axis=-1)
+    # Prior M30 post foot witness is an independent check on a continuing
+    # rollout's first pre Z. No prior actual step exists on a fresh/reset edge.
+    for j,leg in enumerate(('left','right')):
+        q=before['ptr_clear_'+leg+'_z']
+        if q.shape!=(sh[0],) or q.dtype!=f:raise RuntimeError('IARL3_PRE_Z_ENDPOINT_SCHEMA')
+        a=a|((before_done==0)&(before['step']>0)&~exact(xp,w['pre_foot_z'][:,0,j],q))
+    # Last row retained witness matches the returned wrapper info, even if
+    # native root endpoint cannot be independently checked after AutoReset.
+    for key in ('post_foot_z','post_root_z','post_root_ang_norm'):
+        q=after[c.PREFIX+key];z=w[key][:,-1]
+        if q.shape!=z.shape or q.dtype!=z.dtype:raise RuntimeError('IARL3_RETAINED_ENDPOINT_SCHEMA '+key)
+        neq=~exact(xp,q,z)
+        if neq.ndim==2:neq=xp.any(neq,axis=-1)
+        b=b|neq
+    col=xp.arange(sh[1])[None,:]
+    return (a[:,None]&(col==0))|(b[:,None]&(col==sh[1]-1)),~live
 
 def replay(xp,data,before,after,before_done,after_done):
     from m463_instrument_brax import ptr_clear_actual_batch_contract
@@ -38,6 +77,8 @@ def replay(xp,data,before,after,before_done,after_done):
         bad=bad|~q[:,None]
     source=source_row(xp,x)
     w={k:values[k] for k in c.WITNESS}
+    endpoint_bad,endpoint_exempt=endpoint_mask(xp,w,before,after,before_done,after_done,data.discount)
+    bad=bad|endpoint_bad
     # Native safety flags independently constrain the sampler witness.
     unsafe=(x['r12_joint_excess']>0)|(x['r12_ctrl_excess']>0)|(x['r12_force_excess']>0)|(x['r12_foot_foot']>0)
     bad=bad|((w['safe']==1)!=~unsafe)
@@ -72,6 +113,7 @@ def replay(xp,data,before,after,before_done,after_done):
         bad=bad|~q
     bad=bad|(out['bad']>0)|~exact(xp,data.reward,out['delivered'])
     bad=bad|((out['eligible']==0)&~exact(xp,data.reward,base))
+    out['root_endpoint_exempt']=endpoint_exempt
     return bad,(out,values,old)
 
 
@@ -101,12 +143,13 @@ def make_held_source(raw):
         ("  raise RuntimeError('IARL_V2_GENERATED_EXECUTION_HOLD')\n","  raise RuntimeError('IARL_V3_GENERATED_EXECUTION_HOLD')\n"),
         (fmt(fields+prev.FIELDS),fmt(fields+c.FIELDS)),
         ('from research.active_recovery.v2.instrumentation import actual_batch,reduce',
-         'from research.active_recovery.v3.instrumentation import replay,reduce_replay'),
+         'from research.active_recovery.v3.instrumentation import replay,reduce_replay,root_endpoint'),
         ("      if k.startswith(('r12_','ptr_','iarl2_')):\n","      if k.startswith(('r12_','ptr_','iarl3_')):\n"),
         ("    iarl_before={k:state.info[k] for k in "+repr(tuple(prev.PREFIX+k for k in prev.CARRY))+"}\n",
-         "    iarl_before={k:state.info[k] for k in "+repr(tuple(c.PREFIX+k for k in c.CARRY))+"}\n"),
+         "    iarl_before={k:state.info[k] for k in "+repr(tuple(c.PREFIX+k for k in c.CARRY))+"}\n"+
+         "    iarl_before.update(iarl3_root_endpoint=root_endpoint(jnp,state.data),ptr_clear_left_z=state.info[\'ptr_clear_left_z\'],ptr_clear_right_z=state.info[\'ptr_clear_right_z\'])\n"),
         ("    r12_bad=actual_batch(jnp,data,{**r12_before,**ptr_before,**iarl_before},state.info,ptr_before_done,state.done)\n",
-         "    r12_bad,iarl_derived=replay(jnp,data,{**r12_before,**ptr_before,**iarl_before},state.info,ptr_before_done,state.done)\n"),
+         "    r12_bad,iarl_derived=replay(jnp,data,{**r12_before,**ptr_before,**iarl_before},{**state.info,'iarl3_root_endpoint':root_endpoint(jnp,state.data)},ptr_before_done,state.done)\n"),
         ('coverage.update(reduce(jnp,data.reward,r12_extra,r12_bad,r12_valid))',
          'coverage.update(reduce_replay(jnp,data.reward,r12_extra,r12_bad,r12_valid,iarl_derived))'))
     result=base

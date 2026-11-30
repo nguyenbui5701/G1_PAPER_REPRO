@@ -200,7 +200,8 @@ def transition(xp,old,w,source):
         cycle_confirm_safe=safe_confirm,cycle_confirm_unsafe=bad_confirm,cycle_abort=abort,cycle_cancel=canceled,
         cycle_elapsed=xp.where(boundary&was_pending,old['age']-old['step_start']+i(2),elapsed),cycle_c0=s['cycle_c0'],cycle_q0=s['cycle_q0'],cycle_cend=end_c,cycle_qend=end_q,
         q1=Q1,target_factor=g,load_share=share,new_load=new_load,
-        step_phase=xp.where(pending,xp.where(s['stage']==0,i(1),s['stage']+i(1)),i(0)),
+        step_phase=xp.where(pending,xp.where(s['stage']==0,i(1),s['stage']+i(1)),
+            xp.where(start,i(1),xp.where(good,i(5),i(0)))).astype(i),
         ordinary_s=ordinary_s,ordinary_b=ordinary_b,foot_dist_pre=d0,foot_dist_post=d1,foot_rel_speed=speed)
     shadowgood=xp.isfinite(d0)&xp.isfinite(d1)&xp.isfinite(speed)
     valid=valid&shadowgood

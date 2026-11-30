@@ -1331,3 +1331,7 @@ Governance v2.1.0; A ACTIVE/B HOLD. Owner accepts R5B TECHNICAL_PASS / EXPOSURE_
 
 ## H4-M39-R3 source evidence
 - [R2 exact base](https://github.com/nguyenbui5701/G1_PAPER_REPRO/commit/8d871b3f1338151ecd350297a6e009b0e78db03d); immutable [R2 contract](https://github.com/nguyenbui5701/G1_PAPER_REPRO/blob/8d871b3f1338151ecd350297a6e009b0e78db03d/docs/research_rules/M39_IARL_V3_CONTRACT.md) blob 14e0cee41ac4ba54ea2e332481ecc132ddb1ba6f. [R3 source manifest](M39_IARL_V3_R3_SOURCE_MANIFEST.json) SHA256 ba33678a71bf8c5b925999ae9dab5436d3e9b9beba73864a5b9a2600cf4f1223, source draft 99bed5d39840fd6383e9be4bb2a689aecd7090e5, nine V3 source hashes and dependency blob pins; [R3 review and remaining gaps](M39_IARL_V3_R3.md). No host receipt or runtime authority.
+
+
+## H4-M39-R3 completion evidence
+- [Accepted partial source](https://github.com/nguyenbui5701/G1_PAPER_REPRO/commit/8f78da52df702d5aed3d44aec91fd5c9400f5b43); prior R3 manifest SHA256 ba33678a71bf8c5b925999ae9dab5436d3e9b9beba73864a5b9a2600cf4f1223. [Completion manifest](M39_IARL_V3_R3_COMPLETION_MANIFEST.json) SHA256 73ec6f23761b840041f2375c3f3939cb6f8b82ac51c37c0797adf68e8fde6490; 9 V3 hashes,25 frozen dependency pins and four upstream source pins at 9bcbe736177472ba35d60773e3030a36e37962b7; [completion report](M39_IARL_V3_R3_COMPLETION.md). Source snapshot 2fec7408c2ff7ae1e89d1cea43b57ae0a453c4b4; no host receipt/runtime authorization.
