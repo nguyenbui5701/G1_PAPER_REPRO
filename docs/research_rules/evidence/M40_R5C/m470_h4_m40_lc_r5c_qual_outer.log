@@ -1,0 +1,12 @@
+===== IARL-LC R5C FOCUSED QUALIFICATION =====
+EXPECTED_HEAD=c04537203cd2302dacf442a238830d8eabb6a300
+From https://github.com/nguyenbui5701/G1_PAPER_REPRO
+ * branch            experiment/b1-hardware-scaled -> FETCH_HEAD
+Already up to date.
+LC_CALLBACK_PASS {"chunks": 8, "epoch_chain_closures": [1, 1], "epoch_cycle_closures": [1, 1], "epoch_tail_censored": [1, 1], "epochs": 2, "exposure_checks": 90, "extrema": [0.2, 0.6], "legacy_checks": 35, "legacy_totals_exact": true, "metric_keys": 1254, "mutations": ["iarl3_closed", "iarl3_cycle_closed", "iarl3_epoch_tail_censored_0_1_50", "missing_metric", "bad_extrema", "scalar_collapse", "missing_lc", "scalar_lc", "lc_visit_count"], "projection_calls": 10, "zero_exposure_decision": "EXPOSURE_INCONCLUSIVE"}
+LC_NVCC_COMPAT {'pin': {'jax': '0.4.35', 'jaxlib': '0.4.35', 'jax-cuda12-plugin': '0.4.35', 'jax-cuda12-pjrt': '0.4.35'}, 'nvcc_path': '/home/labrobot/nguyenbui/humanoid/G1_M3_7_G1_MJX_GPU_ONE_STEP_V1/.venv_m37_jax0435_mjx327/lib/python3.10/site-packages/nvidia/cuda_nvcc', 'original_file': None, 'process_memory_only': True, 'metadata_attribute_patched': True}
+LC_LOSS_CASE_PASS normalized
+LC_LOSS_CASE_PASS zero_delta
+LC_LOSS_CASE_PASS unnormalized
+LC_FOCUSED_QUALIFICATION_PASS c8253a92d96bec0609c70f0edc3dd1d5c8c13f860f83d879e1e66e72b27ffedf
+LC_QUAL_HOST_EXIT_OK

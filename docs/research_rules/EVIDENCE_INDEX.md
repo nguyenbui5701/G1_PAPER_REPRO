@@ -1390,3 +1390,11 @@ Held integration.py added (blob 4993aed1a2c0eeb91aa41fcb3837b023ef5ccff8), 8/8 g
 
 ## M40-R5C — qualification ready, not yet executed
 Added held LC callback bridge and focused qualification module+launcher; exact-byte local bridge compile/mock positive1 negative5 no append, existing 407 metric NumPy and8/8 ledger mutations PASS, actual historical generated source8/8 anchors, projected historical callback fixture5/5 anchor checks, launcher bash -n PASS. Actual pinned Brax CUDA loss/gradient/Adam identity and real callback fixture execution pending Owner; 3 synthetic cases/6 paired disposable updates, no physical transitions/training/checkpoint mutation. See M40_IARL_LC for source pins and limitations. Production worker/constructor/supervisor/reader, typed restore and resource admission remain unqualified; no runtime GO. A ACTIVE/B HOLD; unchanged M30 parent,9961472/1520/60 DEV,90 exposure,14 scientific gates. NEXT Owner focused qualification with exclusive tee/receipt, SA review then finish production binding and distinct one-use PPO authorization.
+
+
+## M40-R5C — focused CUDA synthetic and callback qualification (2026-12-03 ICT)
+Source c04537203cd2302dacf442a238830d8eabb6a300. Original byte-identical evidence:
+- [Qualification report](evidence/M40_R5C/m470_h4_m40_lc_r5c_qual.json) SHA256 c8253a92d96bec0609c70f0edc3dd1d5c8c13f860f83d879e1e66e72b27ffedf (3463 B).
+- [Outer log](evidence/M40_R5C/m470_h4_m40_lc_r5c_qual_outer.log) SHA256 e1c279ae400c63f929678aaad7d00010fe46681d5b1147793f38a2ae7e3ab87f (1323 B).
+- [Receipt](evidence/M40_R5C/m470_h4_m40_lc_r5c_qual_outer.receipt.json) SHA256 c63537022d7bc0553e64023e869bc0c7accb360a9671748820c2f78472edf6fb (425 B).
+R5C focused qualification PASS; no actual training/physical transitions, native/typed restore/peak VRAM unverified. R5D held production source and limitations: M40_IARL_LC.md. No runtime authority.
