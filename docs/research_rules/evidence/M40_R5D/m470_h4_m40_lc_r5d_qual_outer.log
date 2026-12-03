@@ -1,0 +1,11 @@
+===== IARL-LC R5D PRODUCTION QUALIFICATION =====
+EXPECTED_HEAD=189c618880f37b93fae0e0a674ee50763d6444ef
+From https://github.com/nguyenbui5701/G1_PAPER_REPRO
+ * branch            experiment/b1-hardware-scaled -> FETCH_HEAD
+Already up to date.
+LC_R5D_GENERATED_SCOPE_PASS 1107b31d5a5f53329be161bdc1e72d8559418ba9548d0d28d07e433cdac5e59f
+LC_R5D_CONSTRUCTOR_PASS {"actual_projected_constructor": true, "inert_base_calls": 2, "native_layout_fixture": true, "negative": 6, "negative_cases": ["no_context", "wrong_type", "wrong_config", "wrong_auth", "duplicate", "bad_layout"], "positive": 1}
+LC_R5D_READER_PASS {"chunks": 8, "epochs": 2, "exposure_checks": 90, "half_visits": [24903680, 24903680], "lc_metrics": 407, "new_reader_mutations": ["prefix_carry", "scalar_type", "missing_lc_metric", "partial_visits"], "partial_positive": true, "visits": 49807360, "zero_exposure_decision": "EXPOSURE_INCONCLUSIVE"}
+LC_R5D_GUARD_PASS {"actual_reservation": true, "fixture_only": true, "negative": 5, "negative_cases": ["callback_identity", "resume_path", "worker_pid", "report_status", "duplicate_dispatch"], "positive": 1}
+LC_PRODUCTION_QUALIFICATION_PASS 225e74a290b9ea178e3712a38345fbfa381322c6cbaaf3e2316a843a5a51826f
+LC_R5D_HOST_EXIT_OK

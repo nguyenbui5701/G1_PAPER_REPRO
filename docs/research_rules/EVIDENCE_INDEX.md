@@ -1402,3 +1402,7 @@ R5C focused qualification PASS; no actual training/physical transitions, native/
 
 ## M40-R5D — prospective qualification (2026-12-03 ICT)
 Exact R5C evidence unchanged. Source parent 269ed2042f101872bd0476c002ce9b76453bb5e0; [M40 IARL-LC details](M40_IARL_LC.md). R5D artifacts pending Owner; do not infer PASS from source or create runtime marker. Source inventory and exact blobs recorded in M40 document.
+
+
+## M40-R5D — accepted production host qualification (2026-12-03 ICT)
+Exact source 189c618880f37b93fae0e0a674ee50763d6444ef. Original [report](evidence/M40_R5D/m470_h4_m40_lc_r5d_qual.json), [log](evidence/M40_R5D/m470_h4_m40_lc_r5d_qual_outer.log), [receipt](evidence/M40_R5D/m470_h4_m40_lc_r5d_qual_outer.receipt.json) archived byte-identically; SHA256 and limitations in M40_IARL_LC.md. Host PASS, no actual training, R6 HOLD pending explicit Owner GO.
