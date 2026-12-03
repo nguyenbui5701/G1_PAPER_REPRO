@@ -1,0 +1,13 @@
+===== IARL-RAC R5B NUMERICAL MODEL QUALIFICATION =====
+EXPECTED_HEAD=d0dfa4fd5707952a46544277f150e964d1b153c4
+From https://github.com/nguyenbui5701/G1_PAPER_REPRO
+ * branch            experiment/b1-hardware-scaled -> FETCH_HEAD
+Already up to date.
+M462_NVCC_COMPAT {'pin': {'jax': '0.4.35', 'jaxlib': '0.4.35', 'jax-cuda12-plugin': '0.4.35', 'jax-cuda12-pjrt': '0.4.35'}, 'nvcc_path': '/home/labrobot/nguyenbui/humanoid/G1_M3_7_G1_MJX_GPU_ONE_STEP_V1/.venv_m37_jax0435_mjx327/lib/python3.10/site-packages/nvidia/cuda_nvcc', 'original_file': None, 'process_memory_only': True, 'metadata_attribute_patched': True}
+PAPER_CONFIG_VERIFIED=YES
+RAC_R5B_LAYOUT_PASS {"action_fixture_rows":4,"actuators":29,"audit_mutations":3,"compiled_model":true,"dr_fields":17,"dr_lanes":8,"dr_negative":1,"native_step_witness_verified":false,"physical_transitions":0,"private_constructor":true}
+RAC_LOSS_CASE_PASS normalized
+RAC_LOSS_CASE_PASS zero_delta
+RAC_LOSS_CASE_PASS unnormalized
+RAC_R5B_NUMERICAL_MODEL_QUALIFICATION_PASS 07989743ea2cfd138b9dc9d2e5f20a6798c4ba305eb82dd37f4b16ff053d4d31
+RAC_R5B_HOST_EXIT_OK
