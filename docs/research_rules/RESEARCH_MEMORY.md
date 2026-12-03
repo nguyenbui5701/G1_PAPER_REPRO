@@ -30,3 +30,6 @@ V1 56/60 survival,44/48 rec5,10/14; V2 55/60,42/48,5/14; V3 54/60,42/48,5/14. Al
 
 ## M40-R5B — Owner-approved supplemental objectives (2026-11-30 ICT)
 Governance v2.1.2; A ACTIVE/B HOLD. Owner approved five competencies and added first-unsafe phase/magnitude, dynamic recoverability, base-reward shadow advantage, repeated recovery chain/cap exhaustion, no-step recovery and anti-exploitation analysis; North Star and M40_IARL_LC updated. No additional active reward beyond approved dense signed S/D, no new observation/network/physics/termination, no weaker safety or scientific thresholds. M30 typed parent, 9961472/1520/60 DEV unchanged. Proceed held integration without repeated historical suites; production binding and focused qualification still required; no runtime GO. Exact source parent 75aad8b6d21f72df384cd3681226cff3104a802f.
+
+## M41-R8A evidence update
+RAC1 DEV 53/60 survival,41/48 rec5,8/8 forward double,5/14, NO_GO. No new CLEAR survival/recovery5 gain; 3 survival and2 rec5 lost. Two first-push turn failure pairs and three standing repeat-only failures, all terminal foot-foot. Ctrl excess also common in success; investigate early feasibility, safe exploration, predictive recoverability and credit attribution. See M41 master R8A for exact evidence and limitations; M30 parent retained. No newly validated capability, no new treatment/runtime.
