@@ -1113,3 +1113,6 @@ EDIT-FIRST: isolated root files m463_iarl_rac1_c1_dev.py and m463_iarl_rac1_c1_d
 
 ## M41-R8A documentation entry (2026-12-03 ICT)
 Owner continuation and independent offline DEV failure screen recorded in M41 master/current/active/task/evidence. Governance v2.1.5 unchanged; no rule, root, executable or runtime authorization change.
+
+## v2.1.6 — Owner capability-first alignment (2026-12-03 ICT)
+Added mandatory prospective A01–A07 gate to CORE_RULES, reinforced North Star, audited C01–C12 and held functional integrated design in M41 master. Preserve historical gates and all runtime/authorization controls. No numeric candidate, executable or marker mutation.

@@ -102,3 +102,5 @@ Governance v2.1.0; A ACTIVE/B HOLD. Owner accepts R5B-R2 TECHNICAL_PASS / EXPOSU
 
 
 **Latest governance v2.1.4:** Owner-specific M41-R6-C3 technical recovery exception, one corrected bounded candidate only; all other rules unchanged. Read CORE_RULES and latest CURRENT_STATE/ACTIVE_EXPERIMENT; no general retry permission.
+
+**Latest revision v2.1.6 (2026-12-03 ICT):** mandatory capability-first Objective–Implementation–Learning Alignment A01–A07 in CORE_RULES and North Star. [M41 R8B/C/D/E](M41_IARL_RAC.md): source audit and held functional design; numerical alignment and executable M42 HOLD. No runtime authority or changes to frozen gates.
