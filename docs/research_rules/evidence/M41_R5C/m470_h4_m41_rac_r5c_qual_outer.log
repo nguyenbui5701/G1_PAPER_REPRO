@@ -1,0 +1,11 @@
+===== IARL-RAC R5C GUARD FIXTURE QUALIFICATION =====
+EXPECTED_HEAD=0f80ee954ed5ecc29a5431148c0a16cb0fb288e4
+From https://github.com/nguyenbui5701/G1_PAPER_REPRO
+ * branch            experiment/b1-hardware-scaled -> FETCH_HEAD
+Already up to date.
+RAC_R5C_HELD_ADAPTER_PASS e64dd34f8f9e0949d519ef2c4e759f66a4cdc16442da2a98ce0ec6a305996ef6
+M462_NVCC_COMPAT {'pin': {'jax': '0.4.35', 'jaxlib': '0.4.35', 'jax-cuda12-plugin': '0.4.35', 'jax-cuda12-pjrt': '0.4.35'}, 'nvcc_path': '/home/labrobot/nguyenbui/humanoid/G1_M3_7_G1_MJX_GPU_ONE_STEP_V1/.venv_m37_jax0435_mjx327/lib/python3.10/site-packages/nvidia/cuda_nvcc', 'original_file': None, 'process_memory_only': True, 'metadata_attribute_patched': True}
+PAPER_CONFIG_VERIFIED=YES
+RAC_R5C_STICKY_FIXTURE_PASS 11
+RAC_R5C_GUARD_FIXTURE_PASS b30f26e028a7ad7305b0cddee2346f7dac5e9ddce04460431a036b4e7ba3dadd
+RAC_R5C_HOST_EXIT_OK

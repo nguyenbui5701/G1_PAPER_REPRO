@@ -434,3 +434,151 @@ def qualification_main():
     with out.open('xb') as stream:
         stream.write(payload);stream.flush();os.fsync(stream.fileno())
     print('RAC_R5A_SOURCE_QUALIFICATION_PASS '+lc.sha(payload),flush=True)
+
+
+# R5D: production binding, still hard-held by authorization=held above.
+# No root marker or acceptance is created here. The old source prefix is exact.
+import copy
+import os
+from ..v3 import runtime as v3rt
+
+ROOT=Path(__file__).resolve().parents[3]
+ROLE='IARL_RAC1_CHILD_ROLE'
+BOOT='IARL_RAC1_BOOTSTRAP_SHA256'
+MARKER='H4IARL_RAC1_GO'
+LAUNCHER='m463_iarl_rac1_runtime_launcher.sh'
+MODULE='research.active_recovery.rac.production'
+_CONTEXT=None
+R5C_GUARD_BLOB='2e967c5de1c535dd009ac95c681e59fcb4178870'
+R5C_ADAPTER_SHA='e64dd34f8f9e0949d519ef2c4e759f66a4cdc16442da2a98ce0ec6a305996ef6'
+HELD_GENERATED_SHA='17692cab3c6812c192fed1953d588db826070c426879dceb65140283def121f3'
+
+
+def require(ok,label):
+    if not bool(ok):
+        raise RuntimeError('RAC_PRODUCTION_'+label)
+
+
+def guarded_source(raw):
+    source,original=generated_source(raw)
+    require(lc.sha(source.encode())==HELD_GENERATED_SHA,'HELD_GENERATED_PIN')
+    result=h.project(source,((
+        "  raise RuntimeError('IARL_RAC_GENERATED_EXECUTION_HOLD')\n",
+        '  from research.active_recovery.rac.production import generated_guard\n'
+        '  generated_guard(h4x_audit_fn, __file__, environment, m470_resume_state_path, r12_abort_fn, h4_chunk_fn)\n',
+    ),))
+    compile(result,'<RAC1 guarded generated>','exec')
+    return result,original
+
+
+def validate_inputs(root,auth):
+    from ..v3.admission import parent_evidence
+    require(authorization(root)==auth and auth_schema(auth)==auth and
+            parent_evidence(root)['parent_pins']['m470_fullstate_step_025690112.msgpack']==PARENT,'INPUTS')
+
+
+def reservation(root,out,auth,*,require_worker):
+    import m463_push_ppo_train as t
+    root=Path(root).resolve();out=Path(out)
+    require(out==root/OUT and out.is_dir() and not out.is_symlink() and not out.parent.is_symlink(),'RESERVATION')
+    require(v3rt.a.read(out/'attempt.json')==dict(authorization=auth,authorization_head=t.ptr_head(root),parent_pid=os.getppid())
+        and os.getpid()!=os.getppid() and os.environ.get(ROLE)=='producer'
+        and os.environ.get(BOOT)==t.ssrpc_bootstrap_identity(root),'RESERVATION_PID')
+    w=out/'worker.started.json';d=out/'dispatch.started.json'
+    require(not d.exists() and not d.is_symlink(),'DISPATCH_USED')
+    if require_worker:
+        require(v3rt.a.read(w)==dict(authorization=auth,pid=os.getpid()),'WORKER_PID')
+    else:
+        require(not w.exists() and not w.is_symlink(),'WORKER_USED')
+
+
+def prepare_environment(root,out,auth,config):
+    import m463_push_ppo_train as t
+    from .. import runtime as v1rt
+    from ..v2 import runtime as v2rt
+    global _CONTEXT
+    require(_CONTEXT is None and all(m._CONTEXT is None for m in (v1rt,v2rt,v3rt,lc))
+        and all(v is None for k,v in vars(t).items() if k.startswith('_PTR') and k.endswith('_CONTEXT'))
+        and authorization(root)==auth,'CONTEXT')
+    reservation(root,out,auth,require_worker=True)
+    _CONTEXT=dict(root=Path(root).resolve(),out=Path(out),auth=copy.deepcopy(auth),config=config,
+                  environment=None,callbacks=None,env_type=None)
+
+
+def require_context():
+    ctx=_CONTEXT
+    if ctx is None:
+        held()
+    require(authorization(ctx['root'])==ctx['auth'],'CONTEXT_AUTH')
+    reservation(ctx['root'],ctx['out'],ctx['auth'],require_worker=True)
+    return ctx
+
+
+def bind_callbacks(env,audit,abort,chunk):
+    ctx=require_context()
+    require(ctx['environment'] is env and ctx['callbacks'] is None and
+            all(callable(x) for x in (audit,abort,chunk)),'CALLBACK_BIND')
+    ctx['callbacks']=(audit,abort,chunk)
+
+
+def generated_guard(audit,generated_file,environment,resume,abort_fn,chunk_fn):
+    ctx=require_context()
+    import m463_push_ppo_train as t
+    from ..v3.admission import parent_evidence
+    root=ctx['root'];out=ctx['out'];auth=ctx['auth']
+    require(ctx['environment'] is environment and type(environment) is ctx['env_type']
+        and ctx['callbacks'] is not None and all(x is y for x,y in zip(ctx['callbacks'],(audit,abort_fn,chunk_fn))),'GENERATED_BIND')
+    layout=getattr(environment,'_rac_layout',None)
+    require(type(layout) is tuple and len(layout)==4 and
+        getattr(environment,'_iarl3_native_layout',None)==(environment._left_foot_geom_id,environment._right_foot_geom_id,environment._floor_geom_id),'NATIVE_LAYOUT')
+    require(getattr(environment,'_PTRHeldCoverageJoystick__ptr_arm',None)=='ctrl' and
+        getattr(environment,'_r12_red_timing',False) is True and getattr(environment,'_r12',False) is True and
+        getattr(environment,'_h4_arm',None)=='control','ENV_FLAGS')
+    require(getattr(audit,'ptr_auth',None)==auth and Path(generated_file).resolve()==out/'m463_brax_ppo_instrumented.py'
+        and Path(resume).resolve()==root/t.PTR_CLEAR_LAT_PARENT/t.PTR_CLEAR_FULL,'GENERATED_PATH')
+    v3rt.a.pin(Path(generated_file),auth['generated_sha256']);v3rt.a.pin(Path(resume),PARENT)
+    r=t.ssrpc_read_json(out/'report.json',t.H4X_SPEC['other_cap'])
+    require(r['status']=='RUNNING' and r['authorization']==auth and r['spec']==spec()
+        and r['parent']==parent_evidence(root) and r['budget']==t.PTRClearBudget().snapshot()
+        and not r['operational_rows'] and not r['artifacts'] and not r['clear_chunks'] and not r['clear_epochs'],'INITIAL_REPORT')
+    t.h4x_write_json(out/'dispatch.started.json',t.ptr_r4b_dispatch_receipt(v3rt.a.read(out/'attempt.json'),
+                      v3rt.a.read(out/'worker.started.json')),exclusive=True)
+
+
+def build(root):
+    """Exact R5C adapter source; bind into private RAC production namespace."""
+    from . import qualify_guard as q
+    factory=h._build(q,'held_worker_projection',R5C_GUARD_BLOB,(
+        ('    del ns\n    return sources\n','    return ns,sources\n'),
+    ))
+    ns,sources=factory(Path(root))
+    require(lc.sha(lc.canonical(sources).encode())==R5C_ADAPTER_SHA,'ADAPTER_PIN')
+    ns.update(__name__=MODULE,PTR_CLEAR_LAT_OUT=OUT,PTR_CLEAR_LAT_ROLE=ROLE,PTR_CLEAR_LAT_BOOT=BOOT,
+        ptr_clear_lat_authorization=authorization,ptr_clear_lat_validate_inputs=validate_inputs,
+        ptr_clear_lat_reservation=reservation,ptr_clear_lat_prepare_environment=prepare_environment,
+        ptr_clear_lat_make_environment=make_environment,ptr_clear_lat_bind_callbacks=bind_callbacks,
+        ptr_clear_lat_guarded_generated_source=guarded_source,ptr_clear_lat_spec=spec,
+        ptr_clear_lat_project_state=project_state,ptr_clear_lat_read_ledgers=ledger.exposure,
+        lc_check_prefix=ledger.check_prefix,rac_wrap_audit=wrap_audit)
+    ns['_rac_raw_callback']=ns['ptr_clear_lat_chunk_callback']
+    ns['ptr_clear_lat_chunk_callback']=binding.callback_factory(ns)
+    require(all(ns[n].__globals__ is ns for n in sources if n!='ptr_clear_lat_chunk_callback'),'NAMESPACE')
+    return ns,sources
+
+
+def runtime_main(argv):
+    # No real dispatch while authorization=held. Later explicit GO must bind
+    # accepted R5D evidence, exact runtime manifest and root-only marker.
+    auth=authorization(ROOT)
+    v3rt.role_conflicts()
+    require(lc.ROLE not in os.environ and lc.BOOT not in os.environ,'LC_ROLE_CONFLICT')
+    ns,sources=build(ROOT)
+    from importlib.machinery import PathFinder
+    brax=PathFinder.find_spec('brax')
+    require(brax is not None and brax.origin is not None,'BRAX_SPEC')
+    base=Path(brax.origin).resolve().parent
+    for rel,blob in lc.qualification(ROOT)['dependency_blobs'].items():
+        require(h.git_blob((base/rel).read_bytes())==blob,'DEPENDENCY '+rel)
+    source,_=guarded_source((base/'training/agents/ppo/train.py').read_bytes())
+    require(lc.sha(source.encode())==auth['generated_sha256'],'GUARDED_GENERATED_PIN')
+    return ns['ptr_clear_lat_runtime_main'](argv)
