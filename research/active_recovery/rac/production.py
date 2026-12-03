@@ -145,7 +145,7 @@ def source_identity(root):
     if not t.ssrpc_static_no_native():
         raise RuntimeError('RAC_SOURCE_NATIVE_IMPORT')
     root=Path(root).resolve()
-    fixed=set(t.PTR_SOURCE_NAMES)|{str(Path('research/active_recovery/rac')/n) for n in RAC_FILES}
+    fixed=set(t.PTR_SOURCE_NAMES)|{str(Path('research/active_recovery/rac')/n) for n in RAC_FILES}|{'m463_iarl_rac_r5a_launcher.sh'}
     # Pin accepted LC qualification artifacts as immutable inputs, not RAC qualification.
     fixed|=set(lc.QUALIFIED_FILES)|{lc.LAUNCHER,lc.QUAL_LAUNCHER}
     fixed|={str(lc.EVIDENCE/(lc.STEM+s)) for s in lc.PINS}
@@ -230,3 +230,207 @@ def host_source_preflight(root):
     return dict(source=pins,generated_sha256=hashlib.sha256(source.encode()).hexdigest(),
                 raw_extra_bytes=core.RAW_EXTRA_BYTES,runtime_held=True,
                 native_execution=False,training_authorized=False)
+
+
+# R5A: focused source/host qualification only. No native, CUDA or SGD dispatch.
+QUAL_OUT=Path('m463_runs/m470_h4_m41_rac_r5a_qual.json')
+QUAL_ROOT_BLOB='5f38f631c0fb5b5b8fcc1b771350e7de0288767f'
+V3_QUAL_BLOB='3bcd6d9742eb5d7c2800987403bba8664a97f6e8'
+
+
+def qual_require(ok,label):
+    if not bool(ok):
+        raise RuntimeError('RAC_R5A_'+label)
+
+
+def qual_reject(fn,prefix):
+    try:
+        fn()
+    except RuntimeError as exc:
+        qual_require(str(exc).startswith(prefix),'WRONG_REJECTION '+str(exc))
+        return
+    raise RuntimeError('RAC_R5A_ACCEPTED '+prefix)
+
+
+def generated_scope_fixture(source):
+    """Inspect actual generated trainer; never execute it."""
+    import ast
+    tree=ast.parse(source)
+    train=[n for n in tree.body if isinstance(n,ast.FunctionDef) and n.name=='train']
+    qual_require(len(train)==1,'TRAIN')
+    step=[n for n in train[0].body if isinstance(n,ast.FunctionDef) and n.name=='training_step']
+    qual_require(len(step)==1,'STEP')
+    for name in ('replay_and_bind','census','reduce_replay','root_endpoint'):
+        imports=[n for n in step[0].body if isinstance(n,ast.ImportFrom) and
+                 any(x.name==name and x.asname is None for x in n.names)]
+        uses=[n for n in ast.walk(step[0]) if isinstance(n,ast.Name) and n.id==name]
+        qual_require(len(imports)==1 and bool(uses) and
+                     all(isinstance(n.ctx,ast.Load) and n.lineno>imports[0].lineno for n in uses),
+                     'SCOPE '+name)
+    hold="raise RuntimeError('IARL_RAC_GENERATED_EXECUTION_HOLD')"
+    qual_require(source.count(hold)==1 and 'IARL_LC_GENERATED_EXECUTION_HOLD' not in source and
+                 any(isinstance(n,ast.Raise) and ast.get_source_segment(source,n)==hold for n in train[0].body),
+                 'GENERATED_HOLD')
+    qual_require(source.index('data,r12_bad,iarl_derived,lc_tag,lc_reason,rac_feedback=replay_and_bind(')<
+                 source.index('r12_valid=~jnp.any(r12_bad)')<
+                 source.index('jax.lax.cond(r12_valid,r12_update,r12_reject,None)'),'PRE_SGD_ORDER')
+    qual_require("reduce_replay(jnp,r12_extra['iarl3_delivered']" in source and
+                 "if k.startswith(('lc_loss_','rac_loss_')):" in source and
+                 "metrics['rac_loss_shadow_nonfinite_visits']==0" in source and
+                 "if k.startswith(('iarl3_','lc_','rac_'))}" in source,'METRIC_ROUTE')
+    return dict(scope_symbols=4,held_raise=True,pre_sgd_source_order=True,
+                actual_sticky_execution_verified=False)
+
+
+def fixture_rac_metrics(row):
+    """Zero-feedback synthetic callback fixture, never claimed as exposure."""
+    r=dict.fromkeys(ledger.metric_schema(),0)
+    e=int(row['iarl3_eligible']);pending=int(row['iarl3_cycle_pending_rows'])
+    r.update(rac_all_rows=core.ROWS,rac_eligible_rows=e,rac_noneligible_rows=core.ROWS-e,
+             rac_pending_rows=pending,rac_not_pending_rows=e-pending,rac_net_zero_rows=e)
+    for group,n in (('phase',6),('motion',6),('assoc',3)):
+        for j in range(n):
+            r[f'rac_{group}_{j}_rows']=int(row[f'iarl3_{group}_{j}'])
+    return r
+
+
+def callback_reader_fixture(root):
+    """Exercise the new RAC bridge and reducers with pinned inert V3 fixture inputs."""
+    import copy
+    import inspect
+    import json
+    import tempfile
+    import numpy as np
+    import m463_push_ppo_train as t
+    from ..v3 import qualify as q
+    from ..lc import qualify as old, integration as lc_integration
+    ns,adapters=v3b.build(root)
+    qual_require(adapters==lc.ADAPTER,'ADAPTER_PINS')
+    ns=dict(ns,ptr_clear_lat_read_ledgers=ledger.exposure)
+    src=inspect.getsource(q.callback_fixture)
+    tail=src[src.index('    mutations=[]\n'):]
+    pairs=(
+        ("    fn=types.FunctionType(ns['ptr_clear_lat_chunk_callback'].__code__,private)\n",
+         "    fn=rac_callback_factory(ns,private)\n"),
+        ("        metrics['r12_chunk_failed']=np.asarray(0.,np.float64)\n",
+         "        new_rolls=[{**lc_fixture_metrics(np,z),**rac_fixture_metrics(z)} for z in rolls]\n"
+         "        metrics.update({k:np.asarray([z[k] for z in new_rolls],np.float64) for k in new_rolls[0]})\n"
+         "        metrics['r12_chunk_failed']=np.asarray(0.,np.float64)\n"),
+        ("len(result['checks'])==86","len(result['checks'])==110"),
+        (tail,
+         "    box['j']=0\n"
+         "    fresh_report={};fresh_persists=[]\n"
+         "    fresh=fn(jax,np,None,monitor,fresh_report,lambda:fresh_persists.append(True))\n"
+         "    bad=dict(first_metrics);del bad['rac_all_rows']\n"
+         "    rac_reject(lambda:fresh(1,object(),first_env,bad),'RAC_CALLBACK_METRICS')\n"
+         "    bad=dict(first_metrics,rac_all_rows=np.asarray(1.,np.float64))\n"
+         "    rac_reject(lambda:fresh(1,object(),first_env,bad),'RAC_CALLBACK_METRICS')\n"
+         "    bad=dict(first_metrics);bad['rac_all_rows']=bad['rac_all_rows'].copy();bad['rac_all_rows'][0]-=1\n"
+         "    rac_reject(lambda:fresh(1,object(),first_env,bad),'RAC_METRIC_LC_CROSS')\n"
+         "    a.req(not fresh_report.get('clear_chunks') and not fresh_persists,'RAC_REJECT_SIDE_EFFECT')\n"
+         "    return report\n"),
+    )
+    fixture=h._build(q,'callback_fixture',V3_QUAL_BLOB,pairs,
+        {'rac_callback_factory':binding.callback_factory,'lc_fixture_metrics':old.fixture_metrics,
+         'rac_fixture_metrics':fixture_rac_metrics,'rac_reject':qual_reject})
+    report=fixture(root,ns)
+    rows,epochs=report['clear_chunks'],report['clear_epochs']
+    result=ledger.exposure(rows,epochs)
+    qual_require(len(rows)==8 and len(epochs)==2 and len(result['checks'])==110 and
+                 result['decision']=='EXPOSURE_INCONCLUSIVE' and
+                 result['rac']['rac_all_rows']==9961472 and
+                 result['rac']['rac_negative_rows']==0,'READER_TOTAL')
+    for n in range(9):
+        qual_require(len(ledger.check_prefix({'clear_chunks':rows[:n]}))==n,'PREFIX')
+    bad=copy.deepcopy(rows);bad[0]['rac']['rac_all_rows']-=1
+    qual_reject(lambda:ledger.exposure(bad,epochs),'RAC_METRIC_LC_CROSS')
+    bad=copy.deepcopy(rows);del bad[0]['rac']['rac_all_rows']
+    qual_reject(lambda:ledger.check_prefix({'clear_chunks':bad}),'RAC_METRIC_SCHEMA')
+    bad=copy.deepcopy(rows);bad[0]['passed']=False
+    qual_reject(lambda:ledger.check_prefix({'clear_chunks':bad}),'RAC_PREFIX_STATUS')
+    # Actual projected STOP reader in an isolated temporary root, never runtime OUT.
+    with tempfile.TemporaryDirectory(prefix='rac_r5a_reader_',dir=root/'m463_runs') as tmp:
+        # Reader source must be bound to the real checkout. Rebind only the
+        # read-only wrapper's output root via its underlying exact namespace is
+        # deliberately avoided here; test the real partial adapter on a fixture
+        # directory by building a private, projected reader function.
+        out=Path(tmp)
+        source=inspect.getsource(t.ptr_clear_lat_read_partial)
+        qual_require(lc.sha(source.encode())==lc.ADAPTER['ptr_clear_lat_read_partial'],'PARTIAL_PIN')
+        projected=lc.project_adapter('ptr_clear_lat_read_partial',source)
+        scope=dict(vars(t),lc_check_prefix=ledger.check_prefix)
+        exec(compile(projected,'<RAC R5A partial fixture>','exec'),scope)
+        read=scope['ptr_clear_lat_read_partial']
+        auth=dict(id='fixture-only')
+        budget=t.PTRClearBudget()
+        events=list(t.ptr_clear_schedule())[:10]
+        for event in events:
+            budget.advance(event)
+        r=dict(status='STOP',authorization=auth,promotion_authorized=False,
+               operational_rows=[dict(event=e) for e in events],budget=budget.snapshot(),
+               artifacts={},clear_chunks=rows[:1])
+        f=out/'report.json'
+        f.write_text(json.dumps(r,allow_nan=False))
+        qual_require(read(out,auth)==dict(status='STOP_PARTIAL',budget=budget.snapshot(),
+                     promotion_authorized=False),'PARTIAL_POSITIVE')
+        r['clear_chunks'][0]=copy.deepcopy(rows[0])
+        r['clear_chunks'][0]['rac']['rac_all_rows']-=1
+        f.write_text(json.dumps(r,allow_nan=False))
+        qual_reject(lambda:read(out,auth),'RAC_METRIC_LC_CROSS')
+    return dict(chunks=8,epochs=2,exposure_checks=110,metric_keys=len(ledger.metric_schema()),
+                prefix_lengths=9,callback_mutations=3,reader_mutations=4,
+                decision=result['decision'],fixture_only=True,final_artifact_reader_verified=False)
+
+
+def qualification_main():
+    import argparse
+    import json
+    import os
+    import sys
+    from importlib.machinery import PathFinder
+    import m463_push_ppo_train as t
+    parser=argparse.ArgumentParser()
+    parser.add_argument('--expected-head',required=True)
+    args=parser.parse_args()
+    root=Path(__file__).resolve().parents[3]
+    git=lambda *a:subprocess.check_output(['git','-C',str(root),*a],timeout=45).decode().strip()
+    qual_require(re.fullmatch('[0-9a-f]{40}',args.expected_head) is not None and
+                 git('rev-parse','HEAD')==args.expected_head and
+                 git('symbolic-ref','--short','HEAD')=='experiment/b1-hardware-scaled' and
+                 not git('status','--porcelain','--untracked-files=no') and
+                 git('rev-parse','HEAD:G1_RESEARCH_RULES.md')==QUAL_ROOT_BLOB,'HEAD')
+    out=root/QUAL_OUT
+    qual_require(out.parent.is_dir() and not out.parent.is_symlink() and
+                 not out.exists() and not out.is_symlink() and
+                 not (root/OUT).exists() and not (root/OUT).is_symlink() and
+                 t.ssrpc_static_no_native(),'HOLD')
+    for fn in (authorization,runtime_main,generated_guard,prepare_environment,reservation,require_context,
+               lambda:make_environment(None),lambda:environment_class()):
+        qual_reject(fn,'RAC_PRODUCTION_RUNTIME_HELD')
+    pre=host_source_preflight(root)
+    brax=PathFinder.find_spec('brax',sys.path)
+    raw=(Path(brax.origin).resolve().parent/'training/agents/ppo/train.py').read_bytes()
+    source,_=generated_source(raw)
+    qual_require(lc.sha(source.encode())==pre['generated_sha256'],'GENERATED_REPEAT')
+    scope=generated_scope_fixture(source)
+    for path in pre['source']:
+        if path.endswith('.py'):
+            compile((root/path).read_bytes(),path,'exec')
+    print('RAC_R5A_GENERATED_SCOPE_PASS '+pre['generated_sha256'],flush=True)
+    fixture=callback_reader_fixture(root)
+    print('RAC_R5A_CALLBACK_READER_PASS '+lc.canonical(fixture),flush=True)
+    qual_require(t.ssrpc_static_no_native() and source_identity(root)==pre['source'] and
+                 git('rev-parse','HEAD')==args.expected_head and
+                 not git('status','--porcelain','--untracked-files=no'),'FINAL_HOLD')
+    report=dict(pre,status='RAC_R5A_SOURCE_QUALIFICATION_PASS',source_head=args.expected_head,
+                source_sha256=lc.sha(lc.canonical(pre['source']).encode()),scope=scope,
+                callback_reader=fixture,hold_rejections=8,zero_native_execution=True,
+                zero_physical_transitions=True,zero_training_optimizer_updates=True,
+                loss_gradient_verified=False,native_compiled_model_verified=False,
+                dr_actual_verified=False,typed_restore_verified=False,peak_vram_verified=False,
+                full_r5_complete=False,promotion_authorized=False)
+    payload=(lc.canonical(report)+'\n').encode()
+    qual_require(len(payload)<=65536,'REPORT_CAP')
+    with out.open('xb') as stream:
+        stream.write(payload);stream.flush();os.fsync(stream.fileno())
+    print('RAC_R5A_SOURCE_QUALIFICATION_PASS '+lc.sha(payload),flush=True)
