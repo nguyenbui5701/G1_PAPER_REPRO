@@ -1,0 +1,11 @@
+===== IARL-RAC R6C2 PACKED TELEMETRY FIXTURE QUALIFICATION =====
+EXPECTED_HEAD=32dd61a3c49cde74e176630a476dcc431af5f84a
+From https://github.com/nguyenbui5701/G1_PAPER_REPRO
+ * branch            experiment/b1-hardware-scaled -> FETCH_HEAD
+Already up to date.
+RAC_R6C2_NVCC {'pin': {'jax': '0.4.35', 'jaxlib': '0.4.35', 'jax-cuda12-plugin': '0.4.35', 'jax-cuda12-pjrt': '0.4.35'}, 'nvcc_path': '/home/labrobot/nguyenbui/humanoid/G1_M3_7_G1_MJX_GPU_ONE_STEP_V1/.venv_m37_jax0435_mjx327/lib/python3.10/site-packages/nvidia/cuda_nvcc', 'original_file': None, 'process_memory_only': True, 'metadata_attribute_patched': True}
+RAC_R6C2_STICKY_PASS 11
+RAC_R6C2_NESTED_SCAN_PASS {'cases': 2, 'metric_keys': 236, 'synthetic_only': True}
+RAC_R6C2_WIDE_PASS {'schema_keys': 2471, 'packed_leaves': 81, 'stablehlo_bytes': 563333, 'stablehlo_sha256': '5001a20a9e5c441be1d61d0ee59b84a65d45511c82aa93f592ff9345af551404', 'synthetic_only': True, 'actual_kernel_argument_count_verified': False}
+RAC_R6C2_PACKED_FIXTURE_PASS 589b01c7c6758b9f9f546e6132b99fd508a6770a6d98775b1c0822e35156e4ce
+RAC_R6C2_HOST_EXIT_OK
