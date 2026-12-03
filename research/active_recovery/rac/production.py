@@ -582,3 +582,116 @@ def runtime_main(argv):
     source,_=guarded_source((base/'training/agents/ppo/train.py').read_bytes())
     require(lc.sha(source.encode())==auth['generated_sha256'],'GUARDED_GENERATED_PIN')
     return ns['ptr_clear_lat_runtime_main'](argv)
+
+
+# Pre-R6 provenance admission. No authorization is activated by this section.
+# The sole future activation is the final assignment, in a separately approved
+# source commit before the distinct root-only RAC1 marker.
+R5D_HEAD='43ebea4aee041d5c7915d478a2def3292e558e75'
+R5D_SOURCE_SHA='37b9544bade78d2ce4bc4fc903471125e0142bca05c421a54478b5f67861145e'
+R5D_GENERATED_SHA='ffe1aeba6593f4a08c3c3655c66718952e1eb77bf6e694312d29c4705794236f'
+R5D_EVIDENCE=Path('docs/research_rules/evidence/M41_R5D')
+R5D_STEM='m470_h4_m41_rac_r5d_qual'
+R5D_PINS={
+    '.json':'a7378addecddd216a0ea07f6a1d9a08b61f574bb84e04bde2b3e097e8826f957',
+    '_outer.log':'30099c2da079d1f267e8716be26295601bf9930b7b9b61c692c36604ede86bb7',
+    '_outer.receipt.json':'3325be33385a5a307fe0719187494e757f6a878ac52e762dd463d7e36c7d61b0',
+}
+R5D_PRODUCTION='research/active_recovery/rac/production.py'
+
+
+def r5d_evidence(root):
+    """Read-only archived evidence, valid even after native imports."""
+    import json
+    root=Path(root).resolve()
+    raw={}
+    for suffix,sha in R5D_PINS.items():
+        f=root/R5D_EVIDENCE/(R5D_STEM+suffix)
+        require(f.is_file() and not f.is_symlink(),'R5D_EVIDENCE_PATH')
+        raw[suffix]=f.read_bytes()
+        require(lc.sha(raw[suffix])==sha,'R5D_EVIDENCE_PIN')
+    q=json.loads(raw['.json']);o=json.loads(raw['_outer.receipt.json'])
+    log=raw['_outer.log'].splitlines()
+    require(q['status']=='RAC_R5D_PRODUCTION_QUALIFICATION_PASS'
+        and q['source_head']==o['source_head']==R5D_HEAD
+        and q['source_sha256']==R5D_SOURCE_SHA
+        and len(q['source'])==95
+        and lc.sha(lc.canonical(q['source']).encode())==R5D_SOURCE_SHA
+        and q['generated_sha256']==R5D_GENERATED_SHA
+        and q['held_generated_sha256']==HELD_GENERATED_SHA
+        and q['parent_sha256']==PARENT
+        and q['r5c_report_sha256']=='b30f26e028a7ad7305b0cddee2346f7dac5e9ddce04460431a036b4e7ba3dadd'
+        and set(q['adapter'])==set(lc.ADAPTER)
+        and lc.sha(lc.canonical(q['adapter']).encode())==R5C_ADAPTER_SHA,
+        'R5D_REPORT')
+    require(q['guard']==dict(dr_edges=3,dr_reject_before_audit=True,fixture_only=True,negative=6,positive=1)
+        and q['reader']==dict(complete_positive=True,exposure_checks=110,fixture_only=True,negative=5,
+                             preterminal_positive=True,real_checkpoint_reader_verified=False),'R5D_FIXTURE')
+    require(all(q[k] is True for k in ('runtime_held','zero_native_execution','zero_physical_transitions','zero_training_optimizer_updates'))
+        and all(q[k] is False for k in ('training_authorized','promotion_authorized','full_r5_complete',
+                    'typed_restore_verified','native_step_witness_verified','full_rollout_peak_vram_verified')),
+        'R5D_HOLD_FLAGS')
+    require(o['status']=='CAPTURE_COMPLETE' and o['outer_rc']==o['tee_rc']==0
+        and o['host_report_sha256']==R5D_PINS['.json'] and o['outer_log_sha256']==R5D_PINS['_outer.log']
+        and o['stored_log_bytes']==len(raw['_outer.log'])
+        and o['zero_native_execution'] is True and o['zero_training_optimizer_updates'] is True
+        and o['promotion_authorized'] is False
+        and log.count(('RAC_R5D_PRODUCTION_QUALIFICATION_PASS '+R5D_PINS['.json']).encode())==1
+        and log[-1:]==[b'RAC_R5D_HOST_EXIT_OK'],'R5D_RECEIPT')
+    return q
+
+
+def runtime_manifest(root):
+    """Pin actual tracked runtime bytes, not a normalized or host-only hash.
+    No static_no_native call: the worker rechecks authorization after imports.
+    Only this production module may extend its exact R5D byte prefix.
+    """
+    root=Path(root).resolve();q=r5d_evidence(root)
+    expected=dict(q['source'])
+    expected.update({str(R5D_EVIDENCE/(R5D_STEM+s)):v for s,v in R5D_PINS.items()})
+    require(len(expected)==98 and R5D_PRODUCTION in expected and LAUNCHER in expected,'RUNTIME_INVENTORY')
+    def git(*args):
+        return subprocess.check_output(['git',*args],cwd=root,timeout=45)
+    tree=git('ls-tree','-r','-z','HEAD','--','research/active_recovery',*sorted(expected))
+    blobs={}
+    for entry in tree.split(b'\0'):
+        if not entry:continue
+        meta,name=entry.split(b'\t',1);mode,kind,blob=meta.decode().split()
+        name=name.decode()
+        if name not in expected and not (name.startswith('research/active_recovery/') and name.endswith('.py')):
+            continue
+        require(kind=='blob' and mode in ('100644','100755') and name not in blobs,'RUNTIME_TREE')
+        blobs[name]=blob
+    require(set(blobs)==set(expected),'RUNTIME_INVENTORY')
+    actual={str(f.relative_to(root)) for f in (root/'research/active_recovery').rglob('*.py')}
+    require(actual=={n for n in expected if n.startswith('research/active_recovery/') and n.endswith('.py')},
+            'RUNTIME_PY_INVENTORY')
+    pins={}
+    for name,sha in expected.items():
+        f=root/name
+        require(f.is_file() and not f.is_symlink(),'RUNTIME_PATH '+name)
+        data=f.read_bytes()
+        require(h.git_blob(data)==blobs[name],'RUNTIME_TRACKED '+name)
+        pins[name]=lc.sha(data)
+        if name==R5D_PRODUCTION:
+            before=git('show',R5D_HEAD+':'+name)
+            require(lc.sha(before)==sha and data.startswith(before),'RUNTIME_PRODUCTION_PREFIX')
+        else:
+            require(pins[name]==sha,'RUNTIME_R5D_SOURCE '+name)
+    return q,dict(sorted(pins.items()))
+
+
+def prospective_authorization(root):
+    """Requires a separate exact root-only RAC1 GO; never grants GO itself."""
+    import m463_push_ppo_train as t
+    root=Path(root).resolve()
+    auth=auth_schema(t.ptr_clear_root_marker(root,MARKER))
+    q,pins=runtime_manifest(root)
+    require(auth['source_sha256']==lc.sha(lc.canonical(pins).encode())
+        and auth['generated_sha256']==q['generated_sha256']==R5D_GENERATED_SHA
+        and auth['launcher_sha256']==pins[LAUNCHER]
+        and auth['static_sha256']==R5D_PINS['.json'],'RUNTIME_AUTH_SOURCE')
+    return auth
+
+
+authorization=held
