@@ -1,0 +1,9 @@
+===== IARL-RAC R5D PRODUCTION QUALIFICATION =====
+EXPECTED_HEAD=43ebea4aee041d5c7915d478a2def3292e558e75
+From https://github.com/nguyenbui5701/G1_PAPER_REPRO
+ * branch            experiment/b1-hardware-scaled -> FETCH_HEAD
+Already up to date.
+RAC_R5D_GUARD_PASS {"dr_edges":3,"dr_reject_before_audit":true,"fixture_only":true,"negative":6,"positive":1}
+RAC_R5D_FINAL_READER_FIXTURE_PASS {"complete_positive":true,"exposure_checks":110,"fixture_only":true,"negative":5,"preterminal_positive":true,"real_checkpoint_reader_verified":false}
+RAC_R5D_PRODUCTION_QUALIFICATION_PASS a7378addecddd216a0ea07f6a1d9a08b61f574bb84e04bde2b3e097e8826f957
+RAC_R5D_HOST_EXIT_OK
