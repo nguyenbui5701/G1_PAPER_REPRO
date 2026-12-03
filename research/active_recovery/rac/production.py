@@ -807,3 +807,148 @@ def r6_selective_held_source(source):
     return out
 
 authorization=held
+
+
+# R6-C3: Owner-approved single infrastructure recovery, distinct one-use
+# identity. Historical R6 remains consumed; qualified C2 prefix stays exact.
+C2_HEAD='32dd61a3c49cde74e176630a476dcc431af5f84a'
+C2_PRODUCTION_BLOB='7be80c25f5249e6f818b119f00bc8e7890fb7429'
+C2_EVIDENCE=Path('docs/research_rules/evidence/M41_R6C2')
+C2_STEM='m470_h4_m41_rac_r6c2_qual'
+C2_PINS={
+    '.json':'589b01c7c6758b9f9f546e6132b99fd508a6770a6d98775b1c0822e35156e4ce',
+    '_outer.log':'5a8c09ab3f22132a98b702bf9b38e4169270a35fcc0fbbb86a9ae152ba2d8c60',
+    '_outer.receipt.json':'ab00ee3c41c0b97622ec124a22eb17e43b840bb803f8a20f5a439ceb05299b55',
+}
+C2_HELD_SHA='7acac75777034a4dc9d74257805704855c7bda699bb5e78713495fb120c4cbf9'
+C3_GENERATED_SHA='e6fa1e34b849817da5d5ce56d8318f9183c14ecbf73172eedd6c815a409d59fe'
+C2_FIXED=('research/active_recovery/rac/qualify_packed.py','m463_iarl_rac_r6c2_launcher.sh')
+C3_ID='H4-M41-IARL-RAC1-C1'
+C3_OUT=Path('m463_runs/m470_h4_m41_iarl_rac1_c1')
+C3_ROLE='IARL_RAC1_C1_CHILD_ROLE'
+C3_BOOT='IARL_RAC1_C1_BOOTSTRAP_SHA256'
+C3_MARKER='H4IARL_RAC1_C1_GO'
+C3_LAUNCHER='m463_iarl_rac1_c1_runtime_launcher.sh'
+_r6_guarded_source=guarded_source
+_r6_runtime_main=runtime_main
+
+def c2_evidence(root):
+    import json
+    root=Path(root).resolve()
+    raw={}
+    for suffix,sha in C2_PINS.items():
+        f=root/C2_EVIDENCE/(C2_STEM+suffix)
+        require(f.is_file() and not f.is_symlink(),'C2_EVIDENCE_PATH')
+        raw[suffix]=f.read_bytes()
+        require(lc.sha(raw[suffix])==sha,'C2_EVIDENCE_PIN')
+    q=json.loads(raw['.json']);o=json.loads(raw['_outer.receipt.json'])
+    log=raw['_outer.log'].splitlines()
+    require(q['status']=='RAC_R6C2_PACKED_FIXTURE_PASS' and
+        q['source_head']==o['source_head']==C2_HEAD and
+        q['original_sha256']==R5D_GENERATED_SHA and q['corrected_sha256']==C2_HELD_SHA and
+        q['jax']==q['jaxlib']=='0.4.35' and q['backend']=='gpu' and q['sticky_cases']==11 and
+        q['loss_scan']==dict(cases=2,metric_keys=236,synthetic_only=True) and
+        q['wide']==dict(schema_keys=2471,packed_leaves=81,stablehlo_bytes=563333,
+            stablehlo_sha256='5001a20a9e5c441be1d61d0ee59b84a65d45511c82aa93f592ff9345af551404',
+            synthetic_only=True,actual_kernel_argument_count_verified=False),'C2_REPORT')
+    require(len(q['gpu_samples'])==4 and all(g['name']=='NVIDIA GeForce RTX 3060' and
+        g['total_mib']==12288 and 0<=g['used_mib']<.95*12288 for g in q['gpu_samples']),'C2_GPU')
+    require(all(q[k] is True for k in ('runtime_held','zero_native_execution',
+        'zero_physical_transitions','zero_training_optimizer_updates')) and
+        all(q[k] is False for k in ('training_authorized','promotion_authorized',
+        'full_production_lowering_verified','actual_production_metric_shapes_verified',
+        'actual_reader_verified','full_rollout_peak_vram_verified')),'C2_HOLD_FLAGS')
+    require(o['status']=='CAPTURE_COMPLETE' and o['outer_rc']==o['tee_rc']==0 and
+        o['host_report_sha256']==C2_PINS['.json'] and o['outer_log_sha256']==C2_PINS['_outer.log'] and
+        o['stored_log_bytes']==len(raw['_outer.log']) and o['zero_native_execution'] is True and
+        o['zero_training_optimizer_updates'] is True and o['promotion_authorized'] is False and
+        log.count(('RAC_R6C2_PACKED_FIXTURE_PASS '+C2_PINS['.json']).encode())==1 and
+        log[-1:]==[b'RAC_R6C2_HOST_EXIT_OK'],'C2_RECEIPT')
+    return q
+
+def c3_guarded_source(raw):
+    original_guarded,original=_r6_guarded_source(raw)
+    held_source=r6_selective_held_source(original_guarded)
+    require(lc.sha(held_source.encode())==C2_HELD_SHA,'C3_HELD_PIN')
+    hold="  raise RuntimeError('RAC_R6_PACKED_EXECUTION_HOLD')\n"
+    guard=('  from research.active_recovery.rac.production import generated_guard\n'
+           '  generated_guard(h4x_audit_fn, __file__, environment, m470_resume_state_path, r12_abort_fn, h4_chunk_fn)\n')
+    result=h.project(held_source,((hold,guard),))
+    require(h.project(result,((guard,hold),))==held_source and
+            lc.sha(result.encode())==C3_GENERATED_SHA,'C3_GENERATED_PIN')
+    compile(result,'<RAC C3 guarded generated>','exec')
+    return result,original
+
+def c3_manifest(root):
+    """Original R5D source inventory + exact C2 additions + new launcher.
+    Read-only after native imports; every tracked byte and inventory is checked.
+    """
+    root=Path(root).resolve();q=r5d_evidence(root);c2_evidence(root)
+    expected=dict(q['source'])
+    expected.update({str(R5D_EVIDENCE/(R5D_STEM+s)):v for s,v in R5D_PINS.items()})
+    expected.update({str(C2_EVIDENCE/(C2_STEM+s)):v for s,v in C2_PINS.items()})
+    require(len(expected)==101,'C3_BASE_INVENTORY')
+    def git(*args):
+        return subprocess.check_output(['git',*args],cwd=root,timeout=45)
+    for name in C2_FIXED:
+        expected[name]=lc.sha(git('show',C2_HEAD+':'+name))
+    expected[C3_LAUNCHER]=None
+    require(len(expected)==104 and R5D_PRODUCTION in expected,'C3_INVENTORY')
+    tree=git('ls-tree','-r','-z','HEAD','--','research/active_recovery',*sorted(expected))
+    blobs={}
+    for entry in tree.split(b'\0'):
+        if not entry:continue
+        meta,name=entry.split(b'\t',1);mode,kind,blob=meta.decode().split()
+        name=name.decode()
+        if name not in expected and not (name.startswith('research/active_recovery/') and name.endswith('.py')):
+            continue
+        require(kind=='blob' and mode in ('100644','100755') and name not in blobs,'C3_TREE')
+        blobs[name]=blob
+    require(set(blobs)==set(expected),'C3_INVENTORY')
+    actual={str(f.relative_to(root)) for f in (root/'research/active_recovery').rglob('*.py')}
+    require(actual=={n for n in expected if n.startswith('research/active_recovery/') and n.endswith('.py')},
+            'C3_PY_INVENTORY')
+    pins={}
+    for name,sha in expected.items():
+        f=root/name
+        require(f.is_file() and not f.is_symlink(),'C3_PATH '+name)
+        data=f.read_bytes()
+        require(h.git_blob(data)==blobs[name],'C3_TRACKED '+name)
+        pins[name]=lc.sha(data)
+        if name==R5D_PRODUCTION:
+            before=git('show',R5D_HEAD+':'+name)
+            c2=git('show',C2_HEAD+':'+name)
+            require(lc.sha(before)==sha and h.git_blob(c2)==C2_PRODUCTION_BLOB and
+                c2.startswith(before) and data.startswith(c2),'C3_PRODUCTION_PREFIX')
+        elif name!=C3_LAUNCHER:
+            require(pins[name]==sha,'C3_SOURCE '+name)
+    return dict(sorted(pins.items()))
+
+def c3_authorization(root):
+    import m463_push_ppo_train as t
+    root=Path(root).resolve()
+    auth=auth_schema(t.ptr_clear_root_marker(root,C3_MARKER))
+    pins=c3_manifest(root)
+    require(auth['source_sha256']==lc.sha(lc.canonical(pins).encode()) and
+        auth['generated_sha256']==C3_GENERATED_SHA and
+        auth['launcher_sha256']==pins[C3_LAUNCHER] and
+        auth['static_sha256']==C2_PINS['.json'],'C3_AUTH_SOURCE')
+    return auth
+
+def c3_runtime_main(argv):
+    require('IARL_RAC1_CHILD_ROLE' not in os.environ and
+            'IARL_RAC1_BOOTSTRAP_SHA256' not in os.environ,'C3_OLD_ROLE_CONFLICT')
+    return _r6_runtime_main(argv)
+
+# Same production worker/adapters/reader, exact R5D adapter digest; all new
+# identity fields are resolved through module globals and private namespace.
+ID=C3_ID
+OUT=C3_OUT
+ROLE=C3_ROLE
+BOOT=C3_BOOT
+MARKER=C3_MARKER
+LAUNCHER=C3_LAUNCHER
+guarded_source=c3_guarded_source
+runtime_main=c3_runtime_main
+# Exact root-only marker is still required; this assignment cannot issue GO.
+authorization=c3_authorization
