@@ -1,0 +1,9 @@
+===== IARL-RAC R5A SOURCE QUALIFICATION =====
+EXPECTED_HEAD=9a8bf1352d83b2a5275219a37a62e0198bc685fc
+From https://github.com/nguyenbui5701/G1_PAPER_REPRO
+ * branch            experiment/b1-hardware-scaled -> FETCH_HEAD
+Already up to date.
+RAC_R5A_GENERATED_SCOPE_PASS 17692cab3c6812c192fed1953d588db826070c426879dceb65140283def121f3
+RAC_R5A_CALLBACK_READER_PASS {"callback_mutations":3,"chunks":8,"decision":"EXPOSURE_INCONCLUSIVE","epochs":2,"exposure_checks":110,"final_artifact_reader_verified":false,"fixture_only":true,"metric_keys":810,"prefix_lengths":9,"reader_mutations":4}
+RAC_R5A_SOURCE_QUALIFICATION_PASS c26e9036cef788d61075a287fadd3e85a3cb9bdf4643d3a07cead021a6717889
+RAC_R5A_HOST_EXIT_OK
