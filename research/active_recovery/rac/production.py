@@ -779,3 +779,31 @@ def r6_packed_held_source(source):
 
 # Fail closed after consumed R6; no marker closure or new permission.
 authorization=held
+
+
+# R6-C2: pack only recovery ledger groups; ordinary reductions retain layout.
+def r6_selective_held_source(source):
+    out=r6_packed_held_source(source)
+    edits=(
+        ("sig = (mode, str(v.dtype), tuple(v.shape), bool(getattr(v,'weak_type',False)))",
+         "sig = (mode, str(v.dtype), tuple(v.shape), bool(getattr(v,'weak_type',False)), "
+         "'' if name.startswith(('iarl3_','lc_','rac_')) else name)"),
+        ("      if zeros:\n        v = metrics[names[0]]\n",
+         "      if len(names)==1:\n        v = metrics[names[0]]\n"
+         "        packed[names]=jnp.zeros(v.shape,v.dtype) if zeros else v\n"
+         "      elif zeros:\n        v = metrics[names[0]]\n"),
+        ("n:v[...,i] for names,v in packed.items() for i,n in enumerate(names)",
+         "n:(v if len(names)==1 else v[...,i]) for names,v in packed.items() for i,n in enumerate(names)"),
+        ("jax.vmap(lambda x:jnp.sum(x,axis=0),in_axes=-1,out_axes=-1)(v)","jnp.sum(v,axis=0)"),
+        ("jax.vmap(jnp.mean,in_axes=-1,out_axes=-1)(v)","jnp.mean(v)"),
+        ("metrics[('r12_chunk_failed',)]=failed.astype(jnp.float32)[None]",
+         "metrics[('r12_chunk_failed',)]=failed.astype(jnp.float32)"),
+    )
+    for old,new in edits:
+        require(out.count(old)==1,'R6_SELECTIVE_ANCHOR')
+        out=out.replace(old,new,1)
+    compile(out,'<RAC R6 selective held>','exec')
+    require(out.count("raise RuntimeError('RAC_R6_PACKED_EXECUTION_HOLD')")==1,'R6_HOLD')
+    return out
+
+authorization=held
