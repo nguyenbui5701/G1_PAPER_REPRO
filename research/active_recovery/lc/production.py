@@ -11,6 +11,8 @@ import os
 import textwrap
 import json
 import math
+import re
+import subprocess
 from pathlib import Path
 from . import held as h, integration as lc, binding as bridge
 from ..v3 import binding as v3b, ledger as v3l, runtime as v3rt
@@ -42,6 +44,12 @@ ROLE = 'IARL_LC1_CHILD_ROLE'
 BOOT = 'IARL_LC1_BOOTSTRAP_SHA256'
 MODULE = 'research.active_recovery.lc.production'
 ID = 'H4-M40-IARL-LC1'
+MARKER = 'H4IARL_LC1_GO'
+LAUNCHER = 'm463_iarl_lc1_runtime_launcher.sh'
+QUAL_LAUNCHER = 'm463_iarl_lc_r5d_launcher.sh'
+QUAL_EVIDENCE = Path('docs/research_rules/evidence/M40_R5D')
+QUAL_STEM = 'm470_h4_m40_lc_r5d_qual'
+BINDING_ACCEPTANCE=None
 ROOT = Path(__file__).resolve().parents[3]
 _CONTEXT = None
 
@@ -119,10 +127,92 @@ def guarded_source(raw):
     return result, original
 
 
+def canonical(value):
+    return json.dumps(value, sort_keys=True, separators=(',', ':'), allow_nan=False)
+
+
+def source_identity(root):
+    """Exact tracked-byte manifest; normalize only the future acceptance line."""
+    import m463_push_ppo_train as t
+    root=Path(root)
+    fixed=set(t.PTR_SOURCE_NAMES)|QUALIFIED_FILES|{LAUNCHER,QUAL_LAUNCHER}
+    fixed.update(str(EVIDENCE/(STEM+suffix)) for suffix in PINS)
+    raw=subprocess.check_output(['git','ls-tree','-r','-z','HEAD','--',
+        'research/active_recovery',*sorted(fixed)],cwd=root,timeout=45)
+    inventory={}
+    for entry in raw.split(b'\0'):
+        if not entry:
+            continue
+        meta, name=entry.split(b'\t',1); mode,kind,blob=meta.decode().split()
+        name=name.decode()
+        if name not in fixed and not (name.startswith('research/active_recovery/') and name.endswith('.py')):
+            continue
+        req(kind=='blob' and mode in ('100644','100755') and name not in inventory,'SOURCE_TREE '+name)
+        path=root/name
+        req(path.is_file() and not path.is_symlink(),'SOURCE_PATH '+name)
+        data=path.read_bytes()
+        req(h.git_blob(data)==blob,'SOURCE_TRACKED '+name)
+        if name=='research/active_recovery/lc/production.py' and BINDING_ACCEPTANCE is not None:
+            line=('BINDING_ACCEPTANCE='+repr(BINDING_ACCEPTANCE)+'\n').encode()
+            req(data.count(line)==1,'ACCEPTANCE_LINE')
+            data=data.replace(line,b'BINDING_ACCEPTANCE=None\n',1)
+        inventory[name]=sha(data)
+    req(fixed.issubset(inventory) and {'research/active_recovery/lc/production.py',
+        'research/active_recovery/lc/qualify_production.py'}.issubset(inventory),'SOURCE_INVENTORY')
+    return inventory
+
+
+def binding_acceptance(root):
+    """Future accepted R5D report, never a substitute for the root-only GO."""
+    b=BINDING_ACCEPTANCE
+    if b is None:
+        held()
+    req(type(b) is dict and set(b)=={'source_head','report_sha256','log_sha256',
+        'receipt_sha256','source_sha256','generated_sha256','adapter_sha256'},'ACCEPTANCE_SCHEMA')
+    root=Path(root)
+    paths={k:root/QUAL_EVIDENCE/(QUAL_STEM+suffix) for k,suffix in
+           (('report_sha256','.json'),('log_sha256','_outer.log'),('receipt_sha256','_outer.receipt.json'))}
+    for k,path in paths.items():
+        v3rt.a.pin(path,b[k])
+    q=v3rt.a.read(paths['report_sha256']); o=v3rt.a.read(paths['receipt_sha256'])
+    log=paths['log_sha256'].read_bytes().splitlines()
+    req(q['status']=='LC_PRODUCTION_QUALIFICATION_PASS'
+        and all(q[k]==b[k] for k in ('source_head','source_sha256','generated_sha256','adapter_sha256'))
+        and q['r5c_report_sha256']==PINS['.json'] and q['runtime_held'] is True
+        and q['zero_native_execution'] is True and q['zero_physical_transitions'] is True
+        and q['zero_training_optimizer_updates'] is True and q['promotion_authorized'] is False,
+        'ACCEPTANCE_REPORT')
+    req(o['status']=='CAPTURE_COMPLETE' and o['source_head']==b['source_head']
+        and o['outer_rc']==o['tee_rc']==0 and o['host_report_sha256']==b['report_sha256']
+        and o['outer_log_sha256']==b['log_sha256'] and o['stored_log_bytes']==paths['log_sha256'].stat().st_size
+        and log.count(('LC_PRODUCTION_QUALIFICATION_PASS '+b['report_sha256']).encode())==1
+        and log[-1:]==[b'LC_R5D_HOST_EXIT_OK'],'ACCEPTANCE_RECEIPT')
+    pins=source_identity(root)
+    req(pins==q['source'] and sha(canonical(pins).encode())==b['source_sha256']
+        and set(q['adapter'])==set(ADAPTER)
+        and sha(canonical(q['adapter']).encode())==b['adapter_sha256'],'ACCEPTANCE_SOURCE')
+    return q,pins
+
+
 def authorization(root):
-    # No accepted production source manifest or distinct Owner runtime marker.
-    # Do not infer authority from the qualified R5C report.
-    held()
+    if BINDING_ACCEPTANCE is None:
+        held()
+    import m463_push_ppo_train as t
+    from ..v3.config import PARENT_SHA
+    root=Path(root).resolve()
+    a=t.ptr_clear_root_marker(root,MARKER)
+    fields={'id','arm','output','source_head','source_sha256','generated_sha256',
+            'parent_sha256','launcher_sha256','static_sha256'}
+    req(set(a)==fields and all(type(v) is str for v in a.values())
+        and a['id']==ID and a['arm']=='cand' and a['output']==str(OUT)
+        and re.fullmatch('[0-9a-f]{40}',a['source_head'])
+        and all(re.fullmatch('[0-9a-f]{64}',a[k]) for k in fields-{'id','arm','output','source_head'})
+        and a['parent_sha256']==PARENT_SHA,'AUTH_SCHEMA')
+    q,pins=binding_acceptance(root)
+    req(a['generated_sha256']==q['generated_sha256'] and a['source_sha256']==q['source_sha256']
+        and a['launcher_sha256']==pins[LAUNCHER] and a['static_sha256']==BINDING_ACCEPTANCE['report_sha256'],
+        'AUTH_SOURCE')
+    return a
 
 
 def validate_inputs(root, auth):
@@ -195,12 +285,17 @@ def bound_factory():
     ), {'initialize_lc':initialize, 'transition':lc.transition()})
 
 
+def environment_class():
+    require_context()
+    import m463_coverage_env as legacy
+    import jax.numpy as xp
+    return bound_factory()(legacy.PTRClearHeldCoverageJoystick,xp,legacy.r11_sample)
+
+
 def make_environment(config):
     ctx=require_context()
     req(ctx['environment'] is None and ctx['config'] is config, 'ENV_CONTEXT')
-    import m463_coverage_env as legacy
-    import jax.numpy as xp
-    ctx['env_type']=bound_factory()(legacy.PTRClearHeldCoverageJoystick,xp,legacy.r11_sample)
+    ctx['env_type']=environment_class()
     env=ctx['env_type'](config=config)
     req(ctx['environment'] is env and type(env) is ctx['env_type'], 'ENV_ID')
     return env
@@ -254,7 +349,11 @@ def check_prefix(report):
     for i,row in enumerate(rows):
         n=(5,5,5,4)[i%4]
         req(row['index']==i+1 and row['rollouts']==n, 'PREFIX_ORDER')
+        before=rows[i-1] if i%4 else None
+        req(row['iarl3_before']==(before['iarl3_after'] if before else 0)
+            and row['iarl3_cycle_before']==(before['iarl3_cycle_after'] if before else 0), 'PREFIX_CARRY')
         v3l.check_chunk(row)
+        req('lc' in row and all(type(v) in (int,float) for v in row['lc'].values()), 'PREFIX_LC_TYPES')
         lc.validate_lc(row['lc'],row['iarl3'],n)
     return rows
 
@@ -319,13 +418,16 @@ def runtime_main(argv):
     v3rt.role_conflicts()
     req(v3rt.a.ROLE not in os.environ and v3rt.a.BOOT not in os.environ, 'V3_ROLE_CONFLICT')
     ns, sources=build(ROOT)
-    # Future authorization must bind the canonical exact production source inventory,
-    # including all six projected adapter hashes, before this can be reached.
+    q,_=binding_acceptance(ROOT)
+    req(sources==q['adapter'] and sha(canonical(sources).encode())==q['adapter_sha256'],'ADAPTER_PIN')
     import sys
     from importlib.machinery import PathFinder
     brax=PathFinder.find_spec('brax',sys.path)
     req(brax is not None and brax.origin is not None, 'BRAX_SPEC')
-    raw=(Path(brax.origin).resolve().parent/'training/agents/ppo/train.py').read_bytes()
+    brax_root=Path(brax.origin).resolve().parent
+    for rel,blob in qualification(ROOT)['dependency_blobs'].items():
+        req(h.git_blob((brax_root/rel).read_bytes())==blob,'DEPENDENCY '+rel)
+    raw=(brax_root/'training/agents/ppo/train.py').read_bytes()
     generated,_=guarded_source(raw)
     req(sha(generated.encode())==auth['generated_sha256'], 'GUARDED_GENERATED_PIN')
     return ns['ptr_clear_lat_runtime_main'](argv)

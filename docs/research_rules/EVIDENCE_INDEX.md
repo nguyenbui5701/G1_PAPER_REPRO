@@ -1398,3 +1398,7 @@ Source c04537203cd2302dacf442a238830d8eabb6a300. Original byte-identical evidenc
 - [Outer log](evidence/M40_R5C/m470_h4_m40_lc_r5c_qual_outer.log) SHA256 e1c279ae400c63f929678aaad7d00010fe46681d5b1147793f38a2ae7e3ab87f (1323 B).
 - [Receipt](evidence/M40_R5C/m470_h4_m40_lc_r5c_qual_outer.receipt.json) SHA256 c63537022d7bc0553e64023e869bc0c7accb360a9671748820c2f78472edf6fb (425 B).
 R5C focused qualification PASS; no actual training/physical transitions, native/typed restore/peak VRAM unverified. R5D held production source and limitations: M40_IARL_LC.md. No runtime authority.
+
+
+## M40-R5D — prospective qualification (2026-12-03 ICT)
+Exact R5C evidence unchanged. Source parent 269ed2042f101872bd0476c002ce9b76453bb5e0; [M40 IARL-LC details](M40_IARL_LC.md). R5D artifacts pending Owner; do not infer PASS from source or create runtime marker. Source inventory and exact blobs recorded in M40 document.
