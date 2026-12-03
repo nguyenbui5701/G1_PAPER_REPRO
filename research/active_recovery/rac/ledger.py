@@ -68,12 +68,23 @@ def validate_rac(r,v,c,n):
             and f('nominal')<=f('noneligible') and f('first')<=f('pending'),'PARTITION '+k)
         for g,nn in (('phase',6),('motion',6),('assoc',3)):
             req(sum(f(g+'_'+str(j)) for j in range(nn))==f('eligible'),'STRATA '+g+' '+k)
+    # Severity sums are float32 reductions; allow only a documented sum tolerance,
+    # never relax binary flag, count, reward or scientific gates.
+    near=lambda x,y:abs(x-y)<=2e-6*(1+abs(x)+abs(y))
+    for g,nn in (('phase',6),('motion',6),('assoc',3)):
+        req(near(sum(a(g+'_'+str(j)+'_z_sum') for j in range(nn)),a('eligible_z_sum')),
+            'SEVERITY_STRATA '+g)
+    req(near(a('all_z_sum'),a('eligible_z_sum')+a('noneligible_z_sum'))
+        and near(a('eligible_z_sum'),a('pending_z_sum')+a('not_pending_z_sum')),
+        'SEVERITY_PARTITION')
+    req(near(a('desired_sum'),-.002*a('eligible_z_sum')),'DESIRED_SUM')
     req(a('forbidden_rows')==0 and a('negative_rows')<=a('desired_negative_rows')<=a('eligible_violations')
         and a('desired_sum')<=0 and a('delivered_sum')<=0,'FEEDBACK')
     req((a('desired_negative_rows')!=0 or a('desired_sum')==0)
         and (a('negative_rows')!=0 or a('delivered_sum')==0),'EMPTY_FEEDBACK')
     req(a('net_pos_rows')+a('net_neg_rows')+a('net_zero_rows')==a('eligible_rows')
-        and a('net_pos_rows')<=c['lc_tag_net_pos_rows'],'NET_PARTITION')
+        and a('net_pos_rows')<=c['lc_tag_net_pos_rows']
+        and a('net_neg_rows')>=c['lc_tag_net_neg_rows'],'NET_PARTITION')
     req(a('loss_shadow_nonfinite_visits')==0 and a('loss_negative_visits')==5*a('negative_rows')
         and a('loss_negative_positive')<=a('loss_negative_visits')
         and a('loss_negative_clipped')<=a('loss_negative_visits'),'LOSS_NEGATIVE')
@@ -151,7 +162,10 @@ def from_chunks(rows):
 
 
 def exposure(rows,epochs):
-    from ..lc.integration import exposure as original
+    from ..lc.production import read_ledgers as original
+    check_prefix({'clear_chunks':rows})
+    if len(rows)!=8 or any(r['passed'] is not True for r in rows):
+        raise RuntimeError('RAC_FULL_PREFIX')
     report=original(rows,epochs)
     old=report['checks']
     if len(old)!=90 or any(k.startswith('rac_') for k in old):
@@ -159,6 +173,29 @@ def exposure(rows,epochs):
     extra=checks(from_chunks(rows))
     if len(extra)!=20 or set(extra)&set(old):
         raise RuntimeError('RAC_GATE_INVENTORY')
-    report=dict(report,checks={**old,**extra},rac_halves=from_chunks(rows))
+    total=aggregate(rows); halves=[aggregate(rows[:4]),aggregate(rows[4:])]
+    if any(total[k]!=sum(h[k] for h in halves) for k in total if not k.endswith('_sum')):
+        raise RuntimeError('RAC_HALF_COUNT')
+    report=dict(report,checks={**old,**extra},rac=total,rac_halves=halves,
+                rac_research_halves=from_chunks(rows),iarl_rac_schema='RAC1')
     report['decision']='EXPOSURE_PASS' if all(report['checks'].values()) else 'EXPOSURE_INCONCLUSIVE'
     return report
+
+
+def aggregate(rows):
+    keys=sorted(metric_schema())
+    if any(set(row['rac'])!=set(keys) for row in rows):
+        raise RuntimeError('RAC_AGGREGATE_SCHEMA')
+    return {k:math.fsum(float(r['rac'][k]) for r in rows) if k.endswith('_sum')
+            else sum(int(r['rac'][k]) for r in rows) for k in keys}
+
+
+def check_prefix(report):
+    """Validate only persisted prefix, even on STOP; never infer full exposure."""
+    from ..lc.production import check_prefix as original
+    rows=original(report)
+    for i,row in enumerate(rows):
+        if type(row['passed']) is not bool or (i<len(rows)-1 and not row['passed']):
+            raise RuntimeError('RAC_PREFIX_STATUS')
+        validate_rac(row['rac'],row['iarl3'],row['lc'],(5,5,5,4)[i%4])
+    return rows

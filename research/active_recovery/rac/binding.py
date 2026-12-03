@@ -50,5 +50,11 @@ def build_held_callback(root):
     """Only callback/reader helpers returned; original runtime remains inaccessible."""
     ns,source=v3_binding.build(root)
     private=dict(ns)
+    from .production import project_state, held
     private['ptr_clear_lat_read_ledgers']=rac.exposure
+    private['ptr_clear_lat_project_state']=project_state
+    for k in ('ptr_clear_lat_authorization','ptr_clear_lat_reservation',
+              'ptr_clear_lat_prepare_environment','ptr_clear_lat_make_environment',
+              'ptr_clear_lat_worker','ptr_clear_lat_runtime_main'):
+        private[k]=held
     return callback_factory(ns,private),source

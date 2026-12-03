@@ -34,16 +34,27 @@ def layout_from_model(environment, model, clampctrl_bit):
             or not np.array_equal(np.asarray(model.jnt_qposadr)[1:], np.arange(7,36))
             or not np.array_equal(np.asarray(model.jnt_dofadr)[1:], np.arange(6,35))
             or not np.all(np.asarray(model.jnt_type)[1:] == 3)
-            or type(clampctrl_bit) is not int or clampctrl_bit <= 0
-            or clampctrl_bit & (clampctrl_bit-1)
+            or type(clampctrl_bit) is not int or clampctrl_bit != 128
             or int(model.opt.disableflags) & clampctrl_bit):
         raise RuntimeError('RAC_NATIVE_TRANSMISSION')
+    # Pinned MuJoCo 3.2.7: joint transmission, fixed gain and affine bias.
+    gear,gain,bias=(np.asarray(getattr(model,k)) for k in
+                    ('actuator_gear','actuator_gainprm','actuator_biasprm'))
+    if (gear.shape!=(29,6) or not np.array_equal(gear[:,0],np.ones(29))
+            or np.any(gear[:,1:]!=0) or gain.shape!=(29,10) or bias.shape!=(29,10)
+            or not np.isfinite(gain).all() or not np.isfinite(bias).all()
+            or not np.all(gain[:,0]>0) or np.any(bias[:,0]!=0)
+            or not np.array_equal(bias[:,1],-gain[:,0]) or np.any(bias[:,2:]!=0)
+            or not np.all(np.asarray(model.actuator_dyntype)==0)
+            or not np.all(np.asarray(model.actuator_gaintype)==0)
+            or not np.all(np.asarray(model.actuator_biastype)==1)):
+        raise RuntimeError('RAC_POSITION_SERVO')
     bounds = np.asarray(model.actuator_ctrlrange, dtype=f)
     limited = np.asarray(model.actuator_ctrllimited)
     pose = np.asarray(environment._default_pose)
     scale = np.asarray(environment._config.action_scale, dtype=f)
     if (pose.shape != (core.N,) or pose.dtype != f or not np.isfinite(pose).all()
-            or scale.shape != () or not np.isfinite(scale) or scale <= 0):
+            or scale.shape != () or not np.isfinite(scale) or scale != f(.5)):
         raise RuntimeError('RAC_NATIVE_CALIBRATION')
     for prefix, count in (('actuator_ctrl',29),('actuator_force',29),('jnt_',30)):
         # jnt_range/jnt_limited versus actuator_*range/limited.
@@ -55,11 +66,56 @@ def layout_from_model(environment, model, clampctrl_bit):
     m,z,ok = core.envelope(np, pose, bounds, limited)
     if not bool(ok):
         raise RuntimeError('RAC_NATIVE_ENVELOPE')
-    # Only immutable calibration; prove DR axes/range invariance on actual host in R5.
+    # Immutable calibration; the actual randomizer axes also need separate admission.
     result = tuple(np.array(a, copy=True) for a in (pose,scale,bounds,limited.astype(np.int32)))
     for a in result:
         a.setflags(write=False)
     return result
+
+
+def bind_layout(environment, model, clampctrl_bit):
+    """Bind once to the actual compiled host model, never construct an environment."""
+    if getattr(environment,'_rac_layout',None) is not None:
+        raise RuntimeError('RAC_LAYOUT_REUSE')
+    from ..v3.env import bind_native_layout
+    bind_native_layout(environment,model)
+    layout=layout_from_model(environment,model,clampctrl_bit)
+    environment._rac_layout=layout
+    return layout
+
+
+def check_dr_layout(environment, model, axes):
+    """All range/mapping fields must be unbatched and unchanged by randomization."""
+    import numpy as np
+    if getattr(environment,'_rac_layout',None) is None:
+        raise RuntimeError('RAC_DR_NO_LAYOUT')
+    fields=('actuator_ctrlrange','actuator_ctrllimited','actuator_forcerange',
+            'actuator_forcelimited','actuator_trnid','actuator_trntype',
+            'actuator_dyntype','actuator_gaintype','actuator_biastype',
+            'actuator_gainprm','actuator_biasprm','actuator_gear',
+            'jnt_range','jnt_limited','jnt_type','jnt_qposadr','jnt_dofadr')
+    # MJX 3.2.7 dataclasses: only jax.Array fields are pytree leaves.
+    # Static ndarray metadata is copied into the axes tree, not replaced by None.
+    dynamic={'actuator_ctrlrange','actuator_forcerange','actuator_gainprm',
+             'actuator_biasprm','actuator_gear','jnt_range'}
+    for k in fields:
+        a=np.asarray(getattr(environment.mjx_model,k))
+        b=np.asarray(getattr(model,k))
+        axis=getattr(axes,k)
+        if k in dynamic:
+            axis_ok=axis is None
+        else:
+            q=np.asarray(axis)
+            axis_ok=q.shape==a.shape and q.dtype==a.dtype and q.tobytes()==a.tobytes()
+        if not axis_ok or a.shape!=b.shape or a.dtype!=b.dtype or a.tobytes()!=b.tobytes():
+            raise RuntimeError('RAC_DR_FIELD '+k)
+    flag=int(environment.mjx_model.opt.disableflags)
+    if int(axes.opt.disableflags)!=flag or int(model.opt.disableflags)!=flag or flag&128:
+        raise RuntimeError('RAC_DR_DISABLEFLAGS')
+    _,_,bounds,limited=environment._rac_layout
+    if not np.array_equal(np.asarray(model.actuator_ctrlrange),bounds) or not np.array_equal(np.asarray(model.actuator_ctrllimited),limited):
+        raise RuntimeError('RAC_DR_CALIBRATION')
+    return fields
 
 
 def make_environment(base, xp, r11_sample):
