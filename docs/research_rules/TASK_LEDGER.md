@@ -1128,3 +1128,6 @@ R8E2 design/reference PASS,24/24 synthetic tests, all proposed curriculum and pr
 
 ## M41-R8E3 (2026-12-03 ICT)
 Offline predictive representation contract and timing correction,13/13 synthetic gradient/clock fixture PASS. Native binding, numeric gate/resource contract and Owner decision pending; A03–A07 HOLD. No runtime or frozen gate change.
+
+## M41-R8E4 (2026-12-03 ICT)
+Numerical M42-CAP1 design proposal complete for Owner decision; exact source/epoch and sampling arithmetic reviewed, revised held mastery, nonlinear predictor, gate inventory and source admission in M41 master. No executable changes, tests, model fitting or runtime. A03–A07 HOLD, no new authorization.

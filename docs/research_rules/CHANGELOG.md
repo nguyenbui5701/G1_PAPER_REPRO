@@ -1125,3 +1125,6 @@ Governance2.1.6 unchanged. Added isolated offline census/mastery reference and s
 
 ## M41-R8E3 (2026-12-03 ICT)
 Governance2.1.6 unchanged. Added isolated auxiliary gradient and cohort clock reference, documented R8E2 timing correction and proposed shared actor representation. No actual scheduler, reward, PPO, physics, gate or authorization change.
+
+## M41-R8E4 (2026-12-03 ICT)
+Governance2.1.6 unchanged. Corrected held E2/E3 cohort, interaction model and sample arithmetic before candidate; explicit proposed CAP1 gate inventory and execution scope. Documentation only; no historical source, gate, root or runtime mutation.

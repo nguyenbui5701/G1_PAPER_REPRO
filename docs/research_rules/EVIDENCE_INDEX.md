@@ -1537,3 +1537,6 @@ Exact base 8828f519131e4a6c30a5bf6094b59f2bb36c70a7; source pins and held curric
 
 ## M41-R8E3 (2026-12-03 ICT)
 Exact base bf4a77e568d10a7a22e008c928b0990c95756047; upstream Brax source pins and R8E3 design in M41 master. Local offline_auxiliary.py SHA256 7b37ed954f2eafc55d705988df1224339b4eccdf44f634cdb589267d3255cdc7, test_offline_auxiliary.py SHA256 ad9b22b09c0978330c2284614658a4a29f9dc7bfd1cb90271d81b7711598b792;13/13 actual synthetic NumPy unittest PASS, Git blob match. No model fitting, native execution or optimizer update.
+
+## M41-R8E4 (2026-12-03 ICT)
+Exact base b08212b22f147a010df322eaacc7b09326efa356; source pins and arithmetic in M41 master. Actual host Python integer/rational arithmetic confirmed budget, role counts, head parameter count, sidecar bytes and historical physical thresholds. No new native/SGD, model fit or fixture tests. Numerical proposal remains held.
