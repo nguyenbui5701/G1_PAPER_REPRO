@@ -1531,3 +1531,6 @@ Source audit at 0ba7e95db7ad458e2eb1ca226e05be24cdcc9549 (exact blob pins in M41
 
 ## M41-R8E1 (2026-12-03 ICT)
 Exact base 96ecf64c6ac7e40c1f26bbaeed5d217981600a0f; actual scheduler and action chronology source pins in M41 master R8E1. Offline reference research/iarl_offline/offline_labels.py SHA256 f94f21d4c572243f2221c2abc606f94d71dcfd2ed2a55318d7914eae89855966, test_offline_labels.py SHA256 17003cd22cd5f8150b9c016a98fe5c01ee993cd0fd204a7c9f2638bda210b5d9, local unittest 13/13 PASS, Git blob identity matched. Synthetic only; no original aligned training data, predictor fitting, source binding or native test.
+
+## M41-R8E2 (2026-12-03 ICT)
+Exact base 8828f519131e4a6c30a5bf6094b59f2bb36c70a7; source pins and held curriculum in M41 master. Local reference offline_mastery.py SHA256 4c4e9b9e1b0134ccf3bb87241e88fb9ae72298f382f1352777553604953d919f, test_offline_mastery.py SHA256 84a2a28491c7956e8e8e89d6377145074b7265f9cd0b0af95c51483fe17dbd01; actual 24/24 unittest PASS; Git blob identity matched. No real cohort data or fitted predictor, no native execution.

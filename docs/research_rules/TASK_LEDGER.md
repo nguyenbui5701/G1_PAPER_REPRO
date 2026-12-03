@@ -1122,3 +1122,6 @@ Owner approved direction and alignment gate A01–A07, not numeric treatment or 
 
 ## M41-R8E1 — offline causal data contract and label reference (2026-12-03 ICT)
 Source actual RED schedule and push-after-action chronology audited; mathematical label and bounded sidecar proposal, rare outcome blocker, 13/13 synthetic unit tests PASS, exact blobs recorded in M41 master. A03–A07 remain HOLD for candidate. R8E2 collection and learning admission next. No runtime/marker change, no numeric treatment, A ACTIVE/B HOLD.
+
+## M41-R8E2 — Offline safe experience design and fixture (2026-12-03 ICT)
+R8E2 design/reference PASS,24/24 synthetic tests, all proposed curriculum and predictor-support numerical treatment HOLD. Exact source evidence and limitations in M41 master. R8E3 next. No runtime or gate change, A ACTIVE/B HOLD.

@@ -1119,3 +1119,6 @@ Added mandatory prospective A01–A07 gate to CORE_RULES, reinforced North Star,
 
 ## M41-R8E1 (2026-12-03 ICT)
 Governance v2.1.6 unchanged. Added isolated offline label/split reference and fixture only, documented causal data and proposed resource contract. No historical source, rule threshold, policy, root or runtime change.
+
+## M41-R8E2 (2026-12-03 ICT)
+Governance2.1.6 unchanged. Added isolated offline census/mastery reference and synthetic fixture; held design for safe learning experiences and data support. No scheduler, PPO, reward, physics, gate or authorization change.
