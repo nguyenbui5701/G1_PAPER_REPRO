@@ -1122,3 +1122,6 @@ Governance v2.1.6 unchanged. Added isolated offline label/split reference and fi
 
 ## M41-R8E2 (2026-12-03 ICT)
 Governance2.1.6 unchanged. Added isolated offline census/mastery reference and synthetic fixture; held design for safe learning experiences and data support. No scheduler, PPO, reward, physics, gate or authorization change.
+
+## M41-R8E3 (2026-12-03 ICT)
+Governance2.1.6 unchanged. Added isolated auxiliary gradient and cohort clock reference, documented R8E2 timing correction and proposed shared actor representation. No actual scheduler, reward, PPO, physics, gate or authorization change.

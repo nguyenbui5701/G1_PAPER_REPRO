@@ -1125,3 +1125,6 @@ Source actual RED schedule and push-after-action chronology audited; mathematica
 
 ## M41-R8E2 — Offline safe experience design and fixture (2026-12-03 ICT)
 R8E2 design/reference PASS,24/24 synthetic tests, all proposed curriculum and predictor-support numerical treatment HOLD. Exact source evidence and limitations in M41 master. R8E3 next. No runtime or gate change, A ACTIVE/B HOLD.
+
+## M41-R8E3 (2026-12-03 ICT)
+Offline predictive representation contract and timing correction,13/13 synthetic gradient/clock fixture PASS. Native binding, numeric gate/resource contract and Owner decision pending; A03–A07 HOLD. No runtime or frozen gate change.

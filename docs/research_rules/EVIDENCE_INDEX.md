@@ -1534,3 +1534,6 @@ Exact base 96ecf64c6ac7e40c1f26bbaeed5d217981600a0f; actual scheduler and action
 
 ## M41-R8E2 (2026-12-03 ICT)
 Exact base 8828f519131e4a6c30a5bf6094b59f2bb36c70a7; source pins and held curriculum in M41 master. Local reference offline_mastery.py SHA256 4c4e9b9e1b0134ccf3bb87241e88fb9ae72298f382f1352777553604953d919f, test_offline_mastery.py SHA256 84a2a28491c7956e8e8e89d6377145074b7265f9cd0b0af95c51483fe17dbd01; actual 24/24 unittest PASS; Git blob identity matched. No real cohort data or fitted predictor, no native execution.
+
+## M41-R8E3 (2026-12-03 ICT)
+Exact base bf4a77e568d10a7a22e008c928b0990c95756047; upstream Brax source pins and R8E3 design in M41 master. Local offline_auxiliary.py SHA256 7b37ed954f2eafc55d705988df1224339b4eccdf44f634cdb589267d3255cdc7, test_offline_auxiliary.py SHA256 ad9b22b09c0978330c2284614658a4a29f9dc7bfd1cb90271d81b7711598b792;13/13 actual synthetic NumPy unittest PASS, Git blob match. No model fitting, native execution or optimizer update.
