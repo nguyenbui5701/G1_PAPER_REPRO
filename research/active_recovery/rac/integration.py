@@ -130,6 +130,9 @@ def census(xp, data, derived, tag, reason, feedback):
     out = {'rac_negative_rows':count(delta<0),'rac_desired_negative_rows':count(desired<0),
            'rac_desired_sum':total(e,desired),'rac_delivered_sum':total(e,delta),
            'rac_forbidden_rows':count((~e)&(delta!=0) | (delta>0) | ((delta<0)&(reason==0)))}
+    net = data.reward - x['ptr_clear_delivered']
+    out.update(rac_net_pos_rows=count(e&(net>0)),rac_net_neg_rows=count(e&(net<0)),
+               rac_net_zero_rows=count(e&(net==0)))
     for name,q in groups.items():
         stem = 'rac_'+name+'_'
         out.update({stem+'rows':count(q),stem+'violations':count(q&(m!=0)),
@@ -143,6 +146,20 @@ def lc_only_shadow(xp, stop_gradient, tag, raw, normalized, lc_raw, lc_normalize
     """Same samples and critic, separately normalized; never enters PPO loss."""
     return {k.replace('lc_loss_','rac_loss_',1).replace('base_raw','lc_raw').replace('base_normalized','lc_normalized'):v
             for k,v in lc.shadow_metrics(xp,stop_gradient,tag,raw,normalized,lc_raw,lc_normalized).items()}
+
+
+def actual_feedback_metrics(xp, stop_gradient, reward, lc_reward, raw, normalized, rho, epsilon):
+    """Actual RAC-negative subgroup; auxiliary statistics only."""
+    reward,lc_reward,raw,normalized,rho = map(stop_gradient,(reward,lc_reward,raw,normalized,rho))
+    if not (reward.shape==lc_reward.shape==raw.shape==normalized.shape==rho.shape):
+        raise RuntimeError('RAC_LOSS_SCHEMA')
+    q=reward<lc_reward
+    clip=((normalized>0)&(rho>1+epsilon))|((normalized<0)&(rho<1-epsilon))
+    count=lambda b:xp.sum(b,dtype=xp.int32)
+    total=lambda v:xp.sum(xp.where(q,v,xp.float32(0)),dtype=xp.float32)
+    return dict(rac_loss_negative_visits=count(q),rac_loss_negative_positive=count(q&(normalized>0)),
+                rac_loss_negative_clipped=count(q&clip),rac_loss_negative_raw_sum=total(raw),
+                rac_loss_negative_normalized_sum=total(normalized))
 
 
 @lru_cache(maxsize=1)
@@ -166,10 +183,13 @@ def build_shadow_loss():
         '  credit_aux.update(_rac_shadow(jnp, jax.lax.stop_gradient,\n'
         "      data.extras['state_extras']['iarl_lc_credit_tag'], raw_advantages,\n"
         '      advantages, lc_raw, lc_normalized))\n'
+        '  credit_aux.update(_rac_actual(jnp, jax.lax.stop_gradient, data.reward,\n'
+        "      data.extras['state_extras']['iarl3_delivered'], raw_advantages,\n"
+        '      advantages, rho_s, clipping_epsilon))\n'
         '  return total_loss, {\n',1)
     return h._build(losses,'compute_ppo_loss',h.BRAX_LOSSES_BLOB,
                     ((old,first),(old2,second)),{'_lc_metrics':h.credit_metrics,
-                    '_lc_shadow':lc.shadow_metrics,'_rac_shadow':lc_only_shadow})
+                    '_lc_shadow':lc.shadow_metrics,'_rac_shadow':lc_only_shadow,'_rac_actual':actual_feedback_metrics})
 
 
 def runtime(*args, **kwargs):
