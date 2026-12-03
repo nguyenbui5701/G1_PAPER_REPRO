@@ -695,3 +695,87 @@ def prospective_authorization(root):
 
 
 authorization=prospective_authorization
+
+
+# R6 STOP correction: held source-only projection of exact failed trainer.
+# Never attach this to a runtime or a consumed marker.
+def r6_packed_held_source(source):
+    """Preserve metric keys/dtypes/values, reducing wide scan/cond interfaces.
+    This is a proposed transport correction, not native CUDA qualification.
+    """
+    if hashlib.sha256(source.encode()).hexdigest() != R5D_GENERATED_SHA:
+        raise RuntimeError('RAC_R6_FAILED_GENERATED_PIN')
+    helpers = """  def rac_metric_groups(metrics, by_reduction=False):
+    groups = {}
+    for name in sorted(metrics):
+      v = metrics[name]
+      mode = ('keep' if name.startswith(('iarl3_','lc_','rac_')) else
+              'sum' if name.startswith(('r12_','ptr_')) else 'mean') if by_reduction else 'keep'
+      sig = (mode, str(v.dtype), tuple(v.shape), bool(getattr(v,'weak_type',False)))
+      groups.setdefault(sig, []).append(name)
+    for sig, names in sorted(groups.items()):
+      for start in range(0,len(names),32):
+        yield sig[0], tuple(names[start:start+32])
+
+  def rac_pack(metrics, by_reduction=False, zeros=False):
+    packed = {}
+    for mode, names in rac_metric_groups(metrics, by_reduction):
+      if zeros:
+        v = metrics[names[0]]
+        packed[names] = jnp.zeros(v.shape+(len(names),),v.dtype)
+      else:
+        packed[names] = jnp.stack([metrics[n] for n in names],axis=-1)
+    return packed
+
+  def rac_unpack(packed):
+    return {n:v[...,i] for names,v in packed.items() for i,n in enumerate(names)}
+
+"""
+    edits = (
+        ('  def minibatch_step(\n', helpers+'  def minibatch_step(\n'),
+        ('    return (optimizer_state, params, key), metrics\n\n  def sgd_step(',
+         '    return (optimizer_state, params, key), rac_pack(metrics)\n\n  def sgd_step('),
+        ('    optimizer_state,params,normalizer_params,metrics=jax.lax.cond(r12_valid,r12_update,r12_reject,None)\n',
+         '    optimizer_state,params,normalizer_params,metrics=jax.lax.cond(r12_valid,r12_update,r12_reject,None)\n'
+         '    metrics=rac_unpack(metrics)\n'),
+        ('        return (out,stop),met\n','        return (out,stop),rac_pack(met,True)\n'),
+        ('        met = jax.tree_util.tree_map(lambda x:jnp.zeros(x.shape,x.dtype),meta)\n',
+         '        met = rac_pack(meta,True,zeros=True)\n'),
+        ("""    reduced = jax.tree_util.tree_map(jnp.mean,metrics)
+    for k,v in metrics.items():
+      if k.startswith(('iarl3_','lc_','rac_')):
+        reduced[k] = v
+      elif k.startswith(('r12_','ptr_')):
+        reduced[k] = jnp.sum(v,axis=0)
+    metrics = reduced
+    metrics['r12_chunk_failed'] = failed.astype(jnp.float32)
+""",
+         """    reduced = {}
+    for names,v in metrics.items():
+      k=names[0]
+      if k.startswith(('iarl3_','lc_','rac_')):
+        reduced[names]=v
+      elif k.startswith(('r12_','ptr_')):
+        reduced[names]=jax.vmap(lambda x:jnp.sum(x,axis=0),in_axes=-1,out_axes=-1)(v)
+      else:
+        reduced[names]=jax.vmap(jnp.mean,in_axes=-1,out_axes=-1)(v)
+    metrics=reduced
+    metrics[('r12_chunk_failed',)]=failed.astype(jnp.float32)[None]
+"""),
+        ('      carry, metrics = h4_chunk(*carry,chunk_rollouts)\n',
+         '      carry, packed_metrics = h4_chunk(*carry,chunk_rollouts)\n'
+         '      metrics = rac_unpack(packed_metrics)\n'),
+        ('  from research.active_recovery.rac.production import generated_guard\n'
+         '  generated_guard(h4x_audit_fn, __file__, environment, m470_resume_state_path, r12_abort_fn, h4_chunk_fn)\n',
+         "  raise RuntimeError('RAC_R6_PACKED_EXECUTION_HOLD')\n"),
+    )
+    result=source
+    for old,new in edits:
+        if result.count(old)!=1:
+            raise RuntimeError('RAC_R6_PACKED_ANCHOR')
+        result=result.replace(old,new,1)
+    compile(result,'<RAC R6 packed held>','exec')
+    return result
+
+# Fail closed after consumed R6; no marker closure or new permission.
+authorization=held
