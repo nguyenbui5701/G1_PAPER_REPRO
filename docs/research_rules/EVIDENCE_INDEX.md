@@ -1406,3 +1406,7 @@ Exact R5C evidence unchanged. Source parent 269ed2042f101872bd0476c002ce9b76453b
 
 ## M40-R5D — accepted production host qualification (2026-12-03 ICT)
 Exact source 189c618880f37b93fae0e0a674ee50763d6444ef. Original [report](evidence/M40_R5D/m470_h4_m40_lc_r5d_qual.json), [log](evidence/M40_R5D/m470_h4_m40_lc_r5d_qual_outer.log), [receipt](evidence/M40_R5D/m470_h4_m40_lc_r5d_qual_outer.receipt.json) archived byte-identically; SHA256 and limitations in M40_IARL_LC.md. Host PASS, no actual training, R6 HOLD pending explicit Owner GO.
+
+
+## H4-M40-R6 — Owner GO / normalized R5D acceptance pin (2026-12-03 ICT)
+See M40_IARL_LC.md for exact accepted evidence, source/guarded/adapter/launcher/parent SHA256 and risk boundaries. R5D original artifacts unchanged; production acceptance-line-only change, reverse qualified blob identity. Separate root-only child required before one-use execution; no actual runtime evidence yet.

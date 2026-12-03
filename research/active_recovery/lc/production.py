@@ -49,7 +49,7 @@ LAUNCHER = 'm463_iarl_lc1_runtime_launcher.sh'
 QUAL_LAUNCHER = 'm463_iarl_lc_r5d_launcher.sh'
 QUAL_EVIDENCE = Path('docs/research_rules/evidence/M40_R5D')
 QUAL_STEM = 'm470_h4_m40_lc_r5d_qual'
-BINDING_ACCEPTANCE=None
+BINDING_ACCEPTANCE={'source_head': '189c618880f37b93fae0e0a674ee50763d6444ef', 'report_sha256': '225e74a290b9ea178e3712a38345fbfa381322c6cbaaf3e2316a843a5a51826f', 'log_sha256': '66b7027ad39eac86bfb8639f448de30b2dde8af319003d276d4bf39d44428f59', 'receipt_sha256': 'a84f83c3acd16ccc20d58ba2ae20249f6ae01cc21cda904bdc7318ea46457fed', 'source_sha256': 'd426f81c468bf5b22b32b4a516fade46eaff02ae3737afa433fe7ad68a785f0d', 'generated_sha256': '1107b31d5a5f53329be161bdc1e72d8559418ba9548d0d28d07e433cdac5e59f', 'adapter_sha256': '7b5f9c419eba1bfbd21928e25ef19efda917b4180a90edc29fdedeb6e5cea7a9'}
 ROOT = Path(__file__).resolve().parents[3]
 _CONTEXT = None
 
