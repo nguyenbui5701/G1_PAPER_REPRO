@@ -96,3 +96,6 @@ Governance v2.1.0; A ACTIVE/B HOLD. Owner accepts R5B-R2 TECHNICAL_PASS / EXPOSU
 **Latest governance revision v2.1.1 (2026-11-30):** Owner-approved learning-to-recover North Star extension and [M40 IARL-LC](M40_IARL_LC.md). Consolidated R1–R3 offline review and R4 held direction, material qualification and distinct runtime GO remain. M39 closed; A ACTIVE/B HOLD.
 
 **Latest governance v2.1.2:** Owner approved supplemental M40 recoverability/credit objectives; see North Star and M40 IARL-LC. Held integration, no runtime authority.
+
+
+**Latest governance v2.1.3 (2026-12-03):** Owner-approved [M41 IARL-RAC Master Research Plan](M41_IARL_RAC.md), persistent C01–C12 ledger; R1 partial source audit, offline work only. Read latest CURRENT_STATE/ACTIVE_EXPERIMENT. Consumed LC1 marker not executable; separate closure pending. No new runtime authority.
