@@ -99,3 +99,6 @@ Governance v2.1.0; A ACTIVE/B HOLD. Owner accepts R5B-R2 TECHNICAL_PASS / EXPOSU
 
 
 **Latest governance v2.1.3 (2026-12-03):** Owner-approved [M41 IARL-RAC Master Research Plan](M41_IARL_RAC.md), persistent C01–C12 ledger; R1 partial source audit, offline work only. Read latest CURRENT_STATE/ACTIVE_EXPERIMENT. Consumed LC1 marker not executable; separate closure pending. No new runtime authority.
+
+
+**Latest governance v2.1.4:** Owner-specific M41-R6-C3 technical recovery exception, one corrected bounded candidate only; all other rules unchanged. Read CORE_RULES and latest CURRENT_STATE/ACTIVE_EXPERIMENT; no general retry permission.
