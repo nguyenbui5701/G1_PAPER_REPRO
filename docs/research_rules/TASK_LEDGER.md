@@ -1137,3 +1137,6 @@ Owner approves R8E4 numerical design and held source scope only. Actual source p
 
 ## M42-CAP1 held scheduler and trajectory adapter (2026-12-03 ICT)
 Six exact source anchors verified; isolated held adapter and5/5 synthetic host tests PASS. Actual runtime wrapper/constructor/SGD binding and qualification remain HOLD. See M41 master for scope, source pins and limitations.
+
+## M42-CAP1 held predictive gradient bridge (2026-12-03 ICT)
+JAX autodiff/shared gradient and staged minibatch bridge implemented; actual10/10 synthetic CPU tests PASS. Exact source and limitations in M41 master. Native actor, optimizer/scan binding and whole-rollout commit pending; A03–A07 HOLD. No runtime.

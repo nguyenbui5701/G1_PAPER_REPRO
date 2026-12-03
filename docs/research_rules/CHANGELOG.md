@@ -1134,3 +1134,6 @@ Governance2.1.6 unchanged; record Owner numerical design approval, add isolated 
 
 ## M42-CAP1 adapter update (2026-12-03 ICT)
 Governance2.1.6 unchanged. Added isolated scheduler projection, lane and permutation adapter and focused tests; no historical source, numerical treatment, root, gate or runtime mutation.
+
+## M42-CAP1 predictive gradient bridge (2026-12-03 ICT)
+Governance2.1.6 unchanged. Added isolated JAX learning kernel and focused fixtures; no historical executable, numerical treatment, gate, root or runtime mutation.

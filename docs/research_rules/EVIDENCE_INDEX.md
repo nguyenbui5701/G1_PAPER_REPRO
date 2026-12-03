@@ -1546,3 +1546,6 @@ Exact base cd2ed84f69ead0ca93ff5d0907494980244a453a; pinned source observations 
 
 ## M42-CAP1 scheduler/trajectory adapters (2026-12-03 ICT)
 Exact base e6fe7d5b88460f5d691c7a09d124ec599e9afc9f; six original source anchors verified and source pins in M41 master. adapters.py SHA256 6a76434a5250d9e6bd5083ca5114f6eaa0a33a4b99fbeedda756f7790aef9e50, test_adapters.py SHA256 cef6a83919e63b09553050ae14c8b2c2717e7afb08364ae709c5f08275af316b. Local py_compile and5/5 synthetic NumPy unittest PASS, Git blobs matched. No actual native or SGD execution.
+
+## M42-CAP1 predictive gradient bridge (2026-12-03 ICT)
+Base 1af183d26c64422af3ccb7980de2bf35681d96ff; pinned Brax gradient/network/train source and exact local/Git identities in M41 master. learning.py SHA256 09630b4d02e80a1f6051de82e34e621236625b0dbfcf83a0fe9f98926d9a3116; test_learning.py SHA256 2884e526d5e3e601884a74561badeb59d76c15a4afc8e0987af65704427c077c. Actual CPU JAX0.9.0.1 synthetic10/10 PASS, exact core blob; no native/Optax/PPO/model training.
