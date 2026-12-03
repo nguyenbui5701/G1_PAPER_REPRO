@@ -6593,4 +6593,3 @@ for name in ("report.json","attempt.json","dispatch.started.json","attempt_resul
         print("H4FFE2_DEV_ARTIFACT",str(p),p.stat().st_size,digest(p),flush=True)
 raise SystemExit(0 if ok else 1)
 # H4FFE2_DEV_OWNER_LAUNCHER_END
-H4IARL_RAC1_C1_GO: {"arm":"cand","generated_sha256":"e6fa1e34b849817da5d5ce56d8318f9183c14ecbf73172eedd6c815a409d59fe","id":"H4-M41-IARL-RAC1-C1","launcher_sha256":"61583f6190f3586bb5e66cb5cb449bf7f967c819e3109b9377eab6c7967631f0","output":"m463_runs/m470_h4_m41_iarl_rac1_c1","parent_sha256":"1e064ae00a56fdde50048a7c31e6519f3dddd904203c354fba4639bf7c78945a","source_head":"ec7b66700d0996384123c3c11bc8b63c9c55d8ef","source_sha256":"fbe6bee03449747e409f11e3cfb52c5ff5ca74578ccc5c915cee02eb939e134c","static_sha256":"589b01c7c6758b9f9f546e6132b99fd508a6770a6d98775b1c0822e35156e4ce"}
