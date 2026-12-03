@@ -1134,3 +1134,6 @@ Numerical M42-CAP1 design proposal complete for Owner decision; exact source/epo
 
 ## M42-CAP1 held source partial (2026-12-03 ICT)
 Owner approves R8E4 numerical design and held source scope only. Actual source pins, isolated CAP1 primitives and 7/7 synthetic host tests, lane counts and remaining adapter blockers recorded in M41 master. A03–A07 HOLD; no runtime, marker or frozen gate change.
+
+## M42-CAP1 held scheduler and trajectory adapter (2026-12-03 ICT)
+Six exact source anchors verified; isolated held adapter and5/5 synthetic host tests PASS. Actual runtime wrapper/constructor/SGD binding and qualification remain HOLD. See M41 master for scope, source pins and limitations.

@@ -1543,3 +1543,6 @@ Exact base b08212b22f147a010df322eaacc7b09326efa356; source pins and arithmetic 
 
 ## M42-CAP1 held source partial (2026-12-03 ICT)
 Exact base cd2ed84f69ead0ca93ff5d0907494980244a453a; pinned source observations and wrapper proof and actual deterministic lane arithmetic in M41 master. cap1/core.py SHA256 373effe8627be52c1e13367e92df0fa01e065d08390db531b4b32891e1b577ef, test_core.py SHA256 85ff713fc0d5e2c83e988aed5c8510e7dd8ab86e9670ee8411e36588ff45d60b; actual 7/7 NumPy unittest PASS, local/Git blob identity match. No native integration or optimizer qualification.
+
+## M42-CAP1 scheduler/trajectory adapters (2026-12-03 ICT)
+Exact base e6fe7d5b88460f5d691c7a09d124ec599e9afc9f; six original source anchors verified and source pins in M41 master. adapters.py SHA256 6a76434a5250d9e6bd5083ca5114f6eaa0a33a4b99fbeedda756f7790aef9e50, test_adapters.py SHA256 cef6a83919e63b09553050ae14c8b2c2717e7afb08364ae709c5f08275af316b. Local py_compile and5/5 synthetic NumPy unittest PASS, Git blobs matched. No actual native or SGD execution.

@@ -1131,3 +1131,6 @@ Governance2.1.6 unchanged. Corrected held E2/E3 cohort, interaction model and sa
 
 ## M42-CAP1 (2026-12-03 ICT)
 Governance2.1.6 unchanged; record Owner numerical design approval, add isolated held CAP1 primitives and focused synthetic tests. Historical source, scheduler, PPO, root, gates and runtime unchanged. Integration partial, not executable candidate.
+
+## M42-CAP1 adapter update (2026-12-03 ICT)
+Governance2.1.6 unchanged. Added isolated scheduler projection, lane and permutation adapter and focused tests; no historical source, numerical treatment, root, gate or runtime mutation.
