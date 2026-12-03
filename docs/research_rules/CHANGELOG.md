@@ -1116,3 +1116,6 @@ Owner continuation and independent offline DEV failure screen recorded in M41 ma
 
 ## v2.1.6 — Owner capability-first alignment (2026-12-03 ICT)
 Added mandatory prospective A01–A07 gate to CORE_RULES, reinforced North Star, audited C01–C12 and held functional integrated design in M41 master. Preserve historical gates and all runtime/authorization controls. No numeric candidate, executable or marker mutation.
+
+## M41-R8E1 (2026-12-03 ICT)
+Governance v2.1.6 unchanged. Added isolated offline label/split reference and fixture only, documented causal data and proposed resource contract. No historical source, rule threshold, policy, root or runtime change.

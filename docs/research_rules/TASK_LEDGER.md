@@ -1119,3 +1119,6 @@ Owner continuation; R7 technical complete, scientific NO_GO5/14,53/60 survival,4
 
 ## v2.1.6 — M41-R8B/C/D capability-first realignment (2026-12-03 ICT)
 Owner approved direction and alignment gate A01–A07, not numeric treatment or runtime. See M41_IARL_RAC.md R8B/C/D/E; source audit and functional design complete, scheduler/credit detail and A03–A07 numerical alignment HOLD, M42 executable HOLD. Original 14 scientific gates, historical 110 exposure gates and M30 typed parent unchanged, no newly learned capability. No new penalty, architecture or curriculum activation, no native/GPU/SGD/CTRL/smoke/retry/comparator rerun/holdout/promotion/B. Consumed root marker retained, A ACTIVE/B HOLD. Governance2.1.6 documentation only.
+
+## M41-R8E1 — offline causal data contract and label reference (2026-12-03 ICT)
+Source actual RED schedule and push-after-action chronology audited; mathematical label and bounded sidecar proposal, rare outcome blocker, 13/13 synthetic unit tests PASS, exact blobs recorded in M41 master. A03–A07 remain HOLD for candidate. R8E2 collection and learning admission next. No runtime/marker change, no numeric treatment, A ACTIVE/B HOLD.

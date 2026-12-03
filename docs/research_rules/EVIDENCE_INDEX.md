@@ -1528,3 +1528,6 @@ Authorized e902e81ea32c7981ddcdc3cfe963df069c710844; original mounted ZIP 069c49
 
 ## M41-R8B/C/D — capability-first audit (2026-12-03 ICT)
 Source audit at 0ba7e95db7ad458e2eb1ca226e05be24cdcc9549 (exact blob pins in M41 master R8B); original R7 DEV report and ZIP rehashed, CRC PASS; per-profile nominal ctrl excess and single/double branch counts recomputed from raw frames. Source V3 predict lacks proposed action input; RAC apply post-native negative-only; toy scalar clipping calculation not native test. Missing aligned actor/action and force/contact arrays; original training ZIP not recovered, no new shadow replay or fitted predictor. See master R8B/C/D/E for exact design and gate status.
+
+## M41-R8E1 (2026-12-03 ICT)
+Exact base 96ecf64c6ac7e40c1f26bbaeed5d217981600a0f; actual scheduler and action chronology source pins in M41 master R8E1. Offline reference research/iarl_offline/offline_labels.py SHA256 f94f21d4c572243f2221c2abc606f94d71dcfd2ed2a55318d7914eae89855966, test_offline_labels.py SHA256 17003cd22cd5f8150b9c016a98fe5c01ee993cd0fd204a7c9f2638bda210b5d9, local unittest 13/13 PASS, Git blob identity matched. Synthetic only; no original aligned training data, predictor fitting, source binding or native test.
