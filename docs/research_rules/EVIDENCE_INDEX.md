@@ -1549,3 +1549,6 @@ Exact base e6fe7d5b88460f5d691c7a09d124ec599e9afc9f; six original source anchors
 
 ## M42-CAP1 predictive gradient bridge (2026-12-03 ICT)
 Base 1af183d26c64422af3ccb7980de2bf35681d96ff; pinned Brax gradient/network/train source and exact local/Git identities in M41 master. learning.py SHA256 09630b4d02e80a1f6051de82e34e621236625b0dbfcf83a0fe9f98926d9a3116; test_learning.py SHA256 2884e526d5e3e601884a74561badeb59d76c15a4afc8e0987af65704427c077c. Actual CPU JAX0.9.0.1 synthetic10/10 PASS, exact core blob; no native/Optax/PPO/model training.
+
+## M42-CAP1 actor/transaction (2026-12-04 ICT)
+Base f1b12593b4ae3519713e740a378932cd0b2465d8; upstream source pins, four exact Git/SHA256 identities and 11/11 actual CPU JAX synthetic tests in M41 master. No actual Flax/Optax/typed M30 restore, PPO or native qualification.

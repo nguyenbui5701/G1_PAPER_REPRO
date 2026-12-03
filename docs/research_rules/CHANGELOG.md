@@ -1137,3 +1137,6 @@ Governance2.1.6 unchanged. Added isolated scheduler projection, lane and permuta
 
 ## M42-CAP1 predictive gradient bridge (2026-12-03 ICT)
 Governance2.1.6 unchanged. Added isolated JAX learning kernel and focused fixtures; no historical executable, numerical treatment, gate, root or runtime mutation.
+
+## M42-CAP1 actor/transaction (2026-12-04 ICT)
+Governance2.1.6 unchanged. Added isolated actor and transaction modules plus focused fixtures; no historical source, numerical treatment, gate, root or runtime mutation.

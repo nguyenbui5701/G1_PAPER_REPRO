@@ -1,0 +1,89 @@
+"""Held source-matched Brax actor binding; actual typed M30 admission required."""
+import hashlib
+import inspect
+from pathlib import Path
+import jax
+import jax.numpy as jnp
+
+PINS = {'brax.training.networks':'ee63e0b5aa964ac9800b797d095a80a628eaf00e',
+        'brax.training.agents.ppo.networks':'1922bad3499988bc664c3024f9640332d66982d5',
+        'brax.training.acme.running_statistics':'4361e185b49917543dfa759feb521be14aeaa487'}
+SHAPES=((103,512),(512,256),(256,64),(64,58))
+NAMES=tuple('hidden_'+str(i) for i in range(4))
+
+
+def verify_source(module):
+    raw=Path(inspect.getfile(module)).read_bytes()
+    blob=hashlib.sha1(b'blob '+str(len(raw)).encode()+b'\0'+raw).hexdigest()
+    if PINS.get(module.__name__)!=blob:
+        raise ValueError('CAP1_ACTOR_SOURCE '+module.__name__)
+
+
+def shared_get(params):
+    p=params.policy
+    if set(p)!={'params'} or set(p['params'])!=set(NAMES):
+        raise ValueError('CAP1_POLICY_TREE')
+    layers=p['params']
+    for name,shape in zip(NAMES,SHAPES):
+        layer=layers[name]
+        if set(layer)!={'kernel','bias'} or layer['kernel'].shape!=shape or layer['bias'].shape!=(shape[1],) or any(v.dtype!=jnp.float32 for v in layer.values()):
+            raise ValueError('CAP1_POLICY_LEAF '+name)
+    return tuple(layers[n] for n in NAMES[:3])
+
+
+def replace_mapping(original,updates):
+    if type(original) is dict:
+        return dict(original,**updates)
+    # Flax FrozenDict supports copy(add_or_replace=...), not dict mutation.
+    new=original.copy(add_or_replace=updates)
+    if type(new) is not type(original):
+        raise ValueError('CAP1_POLICY_CONTAINER')
+    return new
+
+
+def shared_put(params,shared):
+    old=shared_get(params)
+    if jax.tree_util.tree_structure(shared)!=jax.tree_util.tree_structure(old):
+        raise ValueError('CAP1_SHARED_TREE')
+    for x,y in zip(jax.tree_util.tree_leaves(shared),jax.tree_util.tree_leaves(old)):
+        if x.shape!=y.shape or x.dtype!=y.dtype:
+            raise ValueError('CAP1_SHARED_LEAF')
+    p=params.policy
+    new=replace_mapping(p['params'],dict(zip(NAMES[:3],shared)))
+    result=params.replace(policy=replace_mapping(p,{'params':new}))
+    if jax.tree_util.tree_structure(result)!=jax.tree_util.tree_structure(params):
+        raise ValueError('CAP1_PPO_TREE')
+    return result
+
+
+def bind_latent(networks, ppo_networks, statistics, linen, *, normalize_observations):
+    """Use the same source MLP and Swish, no approximation of Dense arithmetic.
+
+    Caller must pass actual source modules after original dependency admission.
+    Require normalized M30 policy and compare against actual full policy logits.
+    """
+    for module in (networks,ppo_networks,statistics): verify_source(module)
+    if normalize_observations is not True:
+        raise ValueError('CAP1_NORMALIZER_MODE')
+    model=networks.MLP(layer_sizes=(512,256,64),activation=linen.swish,activate_final=True)
+    def latent(shared,norm,obs):
+        if obs.shape[-1]!=103 or norm.mean['state'].shape!=(103,) or norm.std['state'].shape!=(103,):
+            raise ValueError('CAP1_NORMALIZER_SHAPE')
+        x=statistics.normalize(obs,networks.normalizer_select(norm,'state'))
+        return model.apply({'params':dict(zip(NAMES[:3],shared))},x)
+    return latent
+
+
+def logits_witness(params,norm,obs,policy_apply,latent,linen):
+    """Compare against native original policy (not a self-comparison).
+
+    Host admission must reject nonfinite or mismatch. This returns raw values;
+    no tolerance or typed M30 acceptance is silently decided by this helper.
+    """
+    z=latent(shared_get(params),norm,obs['state'])
+    tail=params.policy['params'][NAMES[3]]
+    projected=linen.Dense(58).apply({'params':tail},z)
+    reference=policy_apply(norm,params.policy,obs)
+    if projected.shape!=reference.shape or projected.shape[-1]!=58:
+        raise ValueError('CAP1_LOGITS_SHAPE')
+    return reference,projected

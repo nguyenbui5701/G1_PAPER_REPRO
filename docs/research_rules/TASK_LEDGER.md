@@ -1140,3 +1140,6 @@ Six exact source anchors verified; isolated held adapter and5/5 synthetic host t
 
 ## M42-CAP1 held predictive gradient bridge (2026-12-03 ICT)
 JAX autodiff/shared gradient and staged minibatch bridge implemented; actual10/10 synthetic CPU tests PASS. Exact source and limitations in M41 master. Native actor, optimizer/scan binding and whole-rollout commit pending; A03–A07 HOLD. No runtime.
+
+## M42-CAP1 actor/transaction (2026-12-04 ICT)
+Source-matched Brax actor selector and held 5x8 atomic transaction implemented; 11/11 actual synthetic CPU tests PASS. Actual latent/typed parent and generated callsite/reader/native qualification HOLD. Exact evidence and limitations in M41 master. No runtime.
