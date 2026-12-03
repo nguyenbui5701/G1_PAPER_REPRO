@@ -1128,3 +1128,6 @@ Governance2.1.6 unchanged. Added isolated auxiliary gradient and cohort clock re
 
 ## M41-R8E4 (2026-12-03 ICT)
 Governance2.1.6 unchanged. Corrected held E2/E3 cohort, interaction model and sample arithmetic before candidate; explicit proposed CAP1 gate inventory and execution scope. Documentation only; no historical source, gate, root or runtime mutation.
+
+## M42-CAP1 (2026-12-03 ICT)
+Governance2.1.6 unchanged; record Owner numerical design approval, add isolated held CAP1 primitives and focused synthetic tests. Historical source, scheduler, PPO, root, gates and runtime unchanged. Integration partial, not executable candidate.

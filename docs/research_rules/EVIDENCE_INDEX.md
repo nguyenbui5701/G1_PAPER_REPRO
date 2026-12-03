@@ -1540,3 +1540,6 @@ Exact base bf4a77e568d10a7a22e008c928b0990c95756047; upstream Brax source pins a
 
 ## M41-R8E4 (2026-12-03 ICT)
 Exact base b08212b22f147a010df322eaacc7b09326efa356; source pins and arithmetic in M41 master. Actual host Python integer/rational arithmetic confirmed budget, role counts, head parameter count, sidecar bytes and historical physical thresholds. No new native/SGD, model fit or fixture tests. Numerical proposal remains held.
+
+## M42-CAP1 held source partial (2026-12-03 ICT)
+Exact base cd2ed84f69ead0ca93ff5d0907494980244a453a; pinned source observations and wrapper proof and actual deterministic lane arithmetic in M41 master. cap1/core.py SHA256 373effe8627be52c1e13367e92df0fa01e065d08390db531b4b32891e1b577ef, test_core.py SHA256 85ff713fc0d5e2c83e988aed5c8510e7dd8ab86e9670ee8411e36588ff45d60b; actual 7/7 NumPy unittest PASS, local/Git blob identity match. No native integration or optimizer qualification.

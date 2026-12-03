@@ -1131,3 +1131,6 @@ Offline predictive representation contract and timing correction,13/13 synthetic
 
 ## M41-R8E4 (2026-12-03 ICT)
 Numerical M42-CAP1 design proposal complete for Owner decision; exact source/epoch and sampling arithmetic reviewed, revised held mastery, nonlinear predictor, gate inventory and source admission in M41 master. No executable changes, tests, model fitting or runtime. A03–A07 HOLD, no new authorization.
+
+## M42-CAP1 held source partial (2026-12-03 ICT)
+Owner approves R8E4 numerical design and held source scope only. Actual source pins, isolated CAP1 primitives and 7/7 synthetic host tests, lane counts and remaining adapter blockers recorded in M41 master. A03–A07 HOLD; no runtime, marker or frozen gate change.
