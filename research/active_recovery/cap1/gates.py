@@ -148,6 +148,58 @@ def verify_online_overlap(bits,dense_meta,online,dense):
     return len(pairs)
 
 
+def r5f_replay_online_raw(raw,meta,raw_action,source_flags,bits,membership,unique,visits,kl,
+                          *,rollout,postprocess,last=None):
+    """Held prospective independent replay; requires persisted full online rows.
+
+    source_flags order: discount, seven row_mask invalid flags, truncation,
+    h4_source_terminal. The actual native postprocess must be separately pinned
+    at admission; a supplied callable alone is not provenance or release proof.
+    This helper is not connected to the V4 producer or current disk ABI.
+    """
+    import hashlib
+    import numpy as np
+    from .core import lane_plan
+    plan=lane_plan();ids=np.asarray(plan['online'],np.int32)
+    require(type(rollout) is int and 0<=rollout<38 and callable(postprocess),'R5F_RAW_CONTEXT')
+    require(len(ids)==len(set(ids.tolist()))==128 and all(plan['split'][int(i)]=='train' for i in ids),'R5F_RAW_ROLES')
+    require(raw.shape==(128,32,235) and raw.dtype==np.float32 and meta.shape==(128,32,12) and meta.dtype==np.int32 and
+            raw_action.shape==(128,32,29) and raw_action.dtype==np.float32 and
+            source_flags.shape==(128,32,10) and source_flags.dtype==np.int32 and
+            bits.shape==(11,128) and bits.dtype==np.int32 and
+            membership.shape==(5,128) and membership.dtype==np.int32 and
+            visits.shape==kl.shape==(5,8) and visits.dtype==kl.dtype==np.int32,'R5F_RAW_SCHEMA')
+    require(np.isfinite(raw).all() and np.isfinite(raw_action).all() and
+            np.all((source_flags==0)|(source_flags==1)) and np.all((membership>=0)&(membership<8)),'R5F_RAW_VALUES')
+    require(np.array_equal(meta[...,0],np.broadcast_to(ids[:,None],(128,32))) and
+            np.all(meta[...,1]==1+rollout//19) and np.all(meta[...,3]==(rollout%19)*32+np.arange(32)),'R5F_RAW_IDS')
+    o=raw[...,:103];a=raw[...,103:132];n=raw[...,132:]
+    same=lambda x,y:x.shape==y.shape and x.dtype==y.dtype and x.tobytes()==y.tobytes()
+    require(same(n[:,:-1],o[:,1:]),'R5F_RAW_CHAIN')
+    if rollout%19:require(last is not None and same(last,o[:,0]),'R5F_RAW_PREVIOUS')
+    expected=np.asarray(postprocess(raw_action))
+    require(np.all(np.abs(a)<=1) and same(expected,a),'R5F_RAW_ACTION')
+    discount=source_flags[...,0]==1;trunc=source_flags[...,8]==1;terminal=source_flags[...,9]==1
+    require(np.all(~(trunc&terminal)) and np.array_equal(~discount,trunc|terminal),'R5F_RAW_TERMINAL')
+    planes=[discount,np.all(o[...,9:12]==n[...,9:12],axis=-1)]
+    planes.extend(source_flags[...,i]==0 for i in range(1,9))
+    valid=np.logical_and.reduce(planes);planes.append(valid)
+    powers=np.left_shift(np.uint32(1),np.arange(32,dtype=np.uint32))
+    packed=np.stack([np.sum(p.astype(np.uint32)*powers,axis=-1,dtype=np.uint32) for p in planes]).view(np.int32)
+    require(np.array_equal(packed,bits) and np.array_equal(valid,(meta[...,9]&1)!=0),'R5F_RAW_MASK')
+    require(type(unique) is int and unique==int(valid.sum()),'R5F_RAW_UNIQUE')
+    rows=valid.sum(axis=1);present=valid.any(axis=1)
+    for i,slots in enumerate(membership):
+        er=np.bincount(slots,weights=rows,minlength=8);ek=np.bincount(slots,weights=present,minlength=8)
+        require(np.array_equal(visits[i],er if rollout else np.zeros(8)) and
+                np.array_equal(kl[i],ek if rollout else np.zeros(8)),'R5F_RAW_MEMBERSHIP')
+    delta=n-o;target=np.concatenate((delta[...,:9],delta[...,12:70]),axis=-1)
+    require(np.isfinite(target).all(),'R5F_RAW_TARGET')
+    return n[:,-1].copy(),dict(raw_rows=128*32,valid_rows=unique,valid_trajectories=int(present.sum()),
+        unscaled_target_sha256=hashlib.sha256(target.tobytes()).hexdigest(),
+        training_integrity_verified=False)
+
+
 def independent_learning_prefix(root,numeric,experience,checkpoints):
     """Reopen pinned receipt/experience/sidecar triples for half/full review.
 

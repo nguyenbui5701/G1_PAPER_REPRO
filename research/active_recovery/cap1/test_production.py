@@ -458,4 +458,24 @@ class Tests(unittest.TestCase):
                 p.r5f_wrapped_differential(None,None,None,None)
 
 
+
+    def test_r5f_trace_replay_and_budget(self):
+        h='1'*64
+        trace=[[h,h,255,0,0,0,0]]+[[h,h,0,0,0,0,0] for _ in range(607)]
+        counts,status=p.r5f_replay_trace(trace)
+        self.assertEqual(status,'WRAPPED_COVERAGE_HOLD')
+        self.assertEqual(counts['ordinary'],607*8)
+        trace[1]=[h,h,0,1,0,0,0];trace[2]=[h,h,0,1,1,0,1];trace[3]=[h,h,1,0,0,0,0]
+        counts,status=p.r5f_replay_trace(trace)
+        self.assertEqual(status,'WRAPPED_DIFFERENTIAL_PASS')
+        self.assertEqual(counts['after_done'],1)
+        for idx,val in [(0,'x'),(1,'2'*64),(2,256),(4,2),(5,2),(6,2)]:
+            bad=[row.copy() for row in trace];bad[2][idx]=val
+            with self.assertRaises(RuntimeError):p.r5f_replay_trace(bad)
+        budget=p.r5f_evidence_budget({'online':tuple(range(128)),'dense':tuple(range(118,246))})
+        self.assertEqual(budget['minimum_payload'],317648384)
+        self.assertEqual(budget['proposed_required_payload'],323874304)
+        self.assertFalse(budget['storage_change_authorized'])
+
+
 if __name__=='__main__':unittest.main()

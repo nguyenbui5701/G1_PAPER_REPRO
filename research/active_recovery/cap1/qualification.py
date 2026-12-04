@@ -360,7 +360,7 @@ def native_environment_bootstrap(root,args,ctx):
     from . import production
     require(production.require_context(root) is ctx and ctx.get('args') is args
             and ctx.get('training_authorized') is False
-            and ctx.get('qualification_role') in ('CAP1_DISPOSABLE_LEARNING','CAP1_NATIVE_EDGE')
+            and ctx.get('qualification_role') in ('CAP1_DISPOSABLE_LEARNING','CAP1_NATIVE_EDGE','CAP1_WRAPPED_DIFFERENTIAL')
             and ctx.get('constructor_attempted') is False and ctx.get('environment') is None
             and ctx.get('env_type') is None,'BOOTSTRAP_CONTEXT')
     import copy

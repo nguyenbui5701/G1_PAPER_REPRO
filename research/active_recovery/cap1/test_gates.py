@@ -128,4 +128,26 @@ class Tests(unittest.TestCase):
         r,n,e,l=fixture();l['checks']['fixture_0']=1
         with self.assertRaises(ValueError):g._merge(l,n)
 
+
+    def test_r5f_full_online_raw_replay(self):
+        import numpy as np
+        from .core import lane_plan
+        ids=np.asarray(lane_plan()['online'],np.int32)
+        raw=np.zeros((128,32,235),np.float32);meta=np.zeros((128,32,12),np.int32)
+        meta[...,0]=ids[:,None];meta[...,1]=1;meta[...,3]=np.arange(32);meta[...,9]=1
+        act=np.zeros((128,32,29),np.float32);flags=np.zeros((128,32,10),np.int32);flags[...,0]=1
+        bits=np.full((11,128),-1,np.int32)
+        m=np.broadcast_to(np.arange(128,dtype=np.int32)%8,(5,128)).copy()
+        v=np.zeros((5,8),np.int32);k=v.copy();args=[raw,meta,act,flags,bits,m,4096,v,k]
+        last,result=g.r5f_replay_online_raw(*args,rollout=0,postprocess=np.tanh)
+        self.assertFalse(result['training_integrity_verified'])
+        meta[...,3]+=32;v[:]=512;k[:]=16
+        last,result=g.r5f_replay_online_raw(*args,rollout=1,postprocess=np.tanh,last=last)
+        self.assertEqual(result['valid_trajectories'],128)
+        for i,index,value in [(0,(0,0,132),1),(1,(0,0,0),-1),(2,(0,0,0),1),(3,(0,0,1),1),
+                             (4,(0,0),0),(5,(0,0),1),(7,(0,0),511),(8,(0,0),15)]:
+            bad=args.copy();bad[i]=bad[i].copy();bad[i][index]=value
+            with self.assertRaises(ValueError):
+                g.r5f_replay_online_raw(*bad,rollout=1,postprocess=np.tanh,last=last)
+
 if __name__=='__main__':unittest.main()

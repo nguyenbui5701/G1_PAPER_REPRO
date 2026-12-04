@@ -200,8 +200,10 @@ def read_integrated_evidence(root):
 def require_context(root):
     # Qualification and production contexts must never coexist.
     from . import qualification_admission, edge_admission
-    active=(qualification_admission._CONTEXT,edge_admission._CONTEXT,_PRODUCTION_CONTEXT)
+    active=(qualification_admission._CONTEXT,edge_admission._CONTEXT,_PRODUCTION_CONTEXT,_R5F_CONTEXT)
     require(sum(x is not None for x in active)<=1,'CONTEXT_COLLISION')
+    if _R5F_CONTEXT is not None:
+        return r5f_require_context(root)
     if _PRODUCTION_CONTEXT is not None:
         return production_require_context(root)
     if edge_admission._CONTEXT is not None:
@@ -481,6 +483,7 @@ def r5f_wrapped_differential(root,wrapped,initial,policy):
     key=jax.random.PRNGKey(4204)
     act=jax.jit(lambda obs,t:policy(obs,jax.random.fold_in(key,t))[0])
     counts=dict(ordinary=0,first_push=0,repeat_push=0,done=0,truncation=0,after_done=0,boundary=0)
+    trace=[]
     previous_episode=np.full(R5F_LANES,-1,np.int32);previous_done=np.zeros(R5F_LANES,np.bool_)
     for tick in range(1,R5F_TICKS+1):
         action=act(ref.obs,jp.int32(tick-1))
@@ -491,13 +494,238 @@ def r5f_wrapped_differential(root,wrapped,initial,policy):
         a,b=jax.device_get((ref,got))
         require(compare(a,strip_scheduler_fields(b,FIELDS),'R5F_STEP_'+str(tick))==leaves,'R5F_LEAVES')
         row=r5f_step_counts(np,a,b,ids,tick,previous_episode,previous_done)
+        trace.append(r5f_tick_record(jax,np,a,b,FIELDS))
         for k,v in row.items():counts[k]+=v
         previous_episode=b.info['cap1_episode'].copy();previous_done=np.asarray(a.done,dtype=np.bool_)
-    coverage=all(counts[k]>0 for k in ('ordinary','first_push','repeat_push','done','after_done'))
-    return dict(status='WRAPPED_DIFFERENTIAL_PASS' if coverage else 'WRAPPED_COVERAGE_HOLD',
+    replay,status=r5f_replay_trace(trace)
+    require(replay==counts,'R5F_TRACE_RECONCILE')
+    return dict(status=status,trace=trace,
         scope=r5f_scope(),lane_ids=list(ids),compared_leaves=leaves,counts=counts,
         reduced_lane_diagnostic=True,production_native_scheduler_verified=False,
         production_peak_vram_verified=False,training_authorized=False,promotion_authorized=False)
+
+
+R5F_OUT = Path('m463_runs/m470_h4_m42_cap1_r5f')
+R5F_LAUNCHER = 'm463_iarl_cap1_r5f_launcher.sh'
+R5F_MARKER = b'H4IARL_CAP1_R5F_GO: '
+_R5F_CONTEXT = None
+
+
+def r5f_marker(old,new,source,launcher):
+    import re
+    from .qualification_admission import canonical
+    from .checkpoint import PARENT_SHA
+    active=lambda raw:re.findall(rb'(?m)^[A-Z0-9_]+_GO:.*$',raw)
+    prior=active(old)
+    require(type(source) is str and re.fullmatch('[0-9a-f]{40}',source) and
+            type(launcher) is str and re.fullmatch('[0-9a-f]{64}',launcher),'R5F_PINS')
+    require(len(prior)==1 and prior[0].startswith(PRODUCTION_OLD) and
+            PRODUCTION_CLOSED not in old and R5F_MARKER not in old and old.endswith(b'\n'),'R5F_OLD_MARKER')
+    auth=dict(id='H4-M42-CAP1-R5F',source_head=source,launcher_sha256=launcher,
+              parent_sha256=PARENT_SHA,output=str(R5F_OUT),scope=r5f_scope(),
+              training_authorized=False)
+    expected=old.replace(prior[0],PRODUCTION_CLOSED+prior[0][len(PRODUCTION_OLD):],1)+R5F_MARKER+canonical(auth)
+    require(new==expected and active(new)==[(R5F_MARKER+canonical(auth)).rstrip(b'\n')],'R5F_ROOT_DELTA')
+    return auth
+
+
+def r5f_release_admission(root,head):
+    from .qualification_admission import git,sha
+    root=Path(root).resolve()
+    parents=git(root,'rev-list','--parents','-n','1',head).decode().split()
+    require(len(parents)==2 and parents[0]==head,'R5F_RELEASE_PARENT')
+    source=parents[1]
+    evidence=production_source_admission(root,source,head)
+    lp=root/R5F_LAUNCHER
+    require(lp.is_file() and not lp.is_symlink() and lp.resolve()==lp and
+            lp.read_bytes()==git(root,'show',source+':'+R5F_LAUNCHER),'R5F_LAUNCHER')
+    auth=r5f_marker(git(root,'show',source+':'+PRODUCTION_ROOT),
+                    (root/PRODUCTION_ROOT).read_bytes(),source,sha(lp.read_bytes()))
+    return auth,evidence
+
+
+def r5f_require_context(root):
+    import os
+    from .qualification_admission import git,sha
+    ctx=_R5F_CONTEXT
+    require(ctx is not None and ctx['root']==Path(root).resolve() and ctx['pid']==os.getpid() and
+            ctx['qualification_role']=='CAP1_WRAPPED_DIFFERENTIAL' and ctx['training_authorized'] is False,
+            'R5F_CONTEXT')
+    out=ctx['out'];p=out/'attempt.json'
+    require(out.is_dir() and not out.is_symlink() and p.is_file() and not p.is_symlink() and
+            p.stat().st_size<=65536 and sha(p.read_bytes())==ctx['attempt_sha256'] and
+            git(root,'rev-parse','HEAD').decode().strip()==ctx['release_head'] and
+            (Path(root)/PRODUCTION_ROOT).read_bytes()==git(root,'show',ctx['release_head']+':'+PRODUCTION_ROOT),
+            'R5F_ATTEMPT')
+    return ctx
+
+
+def r5f_evidence_budget(plan):
+    """Prospective full raw union plus pre-tanh actions; no storage authorization."""
+    base=r5f_raw_budget(plan)
+    extra_raw_action=128*32*38*29*4
+    total=base['union_max_payload']+extra_raw_action
+    # Ten separately stored int32 source fields, including source terminal.
+    flags_bytes=128*32*38*10*4
+    required=total+flags_bytes
+    # V4 predicate/membership evidence and sidecars still require separate overhead.
+    return dict(base,raw_action_bytes=extra_raw_action,minimum_payload=total,
+        source_flags_bytes=flags_bytes,proposed_required_payload=required,
+        current_payload_fits=required<=base['payload_cap'],proposed_payload_cap=320*1024**2,
+        proposed_disk_cap=336*1024**2,proposed_chunk_cap=48*1024**2,
+        proposed_total_output_cap=848*1024**2,storage_change_authorized=False)
+
+
+def r5f_check_gpu(v):
+    require(v['total_mib']==12288 and 0<=v['used_mib']<.95*12288,'R5F_GPU')
+    return v
+
+
+def r5f_run(root,args,ctx,evidence):
+    import functools
+    import inspect
+    from . import qualification,checkpoint
+    from .core import lane_plan
+    from .qualification_admission import sha
+    import m463_push_ppo_train as t
+    require(r5f_require_context(root) is ctx and ctx['run_attempted'] is False and
+            t.ssrpc_static_no_native(),'R5F_RUN')
+    ctx['run_attempted']=True
+    raw=production_dependency_source(root)
+    source,_=production_generated_source(raw)
+    require(sha(source.encode())=='2fc9b2f33a80e9f30f15ded388f443d1a43129cd26a6963bcae9ea43257aadcb',
+            'R5F_GENERATED_PIN')
+    from m462_ppo_warmstart_run import GPUMonitor,sample_gpu
+    before=r5f_check_gpu(sample_gpu())
+    with GPUMonitor() as monitor:
+        api,cfg,env=qualification.native_environment_bootstrap(root,args,ctx)
+        import jax
+        import jax.numpy as jp
+        import numpy as np
+        import optax
+        from flax import serialization
+        from brax.training.acme import running_statistics as rs
+        from mujoco_playground import registry
+        from paper_config import ENV
+        require(api['randomizer'] is registry.get_domain_randomizer(ENV),'R5F_RANDOMIZER')
+        ppo=api['ppo'];original_model=env._mjx_model
+        projected=qualification.template_source(Path(inspect.getfile(ppo.train)).read_bytes())
+        scope=dict(vars(ppo));exec(compile(projected,'<CAP1 R5F typed template>','exec'),scope)
+        try:
+            template,abstract=scope['native_template'](env,functools.partial(api['networks'].make_ppo_networks,**cfg['network_factory']),
+                api['randomizer'],api['wrapper'].wrap_for_brax_training,cfg['learning_rate'],cfg.get('max_grad_norm'),
+                cfg['normalize_observations'],cfg['episode_length'],cfg['action_repeat'])
+        finally:
+            env._mjx_model=original_model
+        sizes=qualification.validate_reset_schema(abstract)
+        require(sizes=={'state':103,'privileged_state':216},'R5F_TYPED_SHAPE')
+        raw_parent=(Path(root)/t.PTR_CLEAR_LAT_PARENT/t.PTR_CLEAR_FULL).read_bytes()
+        require(sha(raw_parent)==checkpoint.PARENT_SHA,'R5F_PARENT_BYTES')
+        payload=serialization.from_bytes(template,raw_parent)
+        checkpoint.verify_m30(root,jax,np,optax,serialization,template,payload)
+        ts=payload['training_state'];keys=payload['key_envs']
+        require(keys.shape==(1,8192,2) and str(keys.dtype)=='uint32','R5F_PARENT_KEYS')
+        net=api['networks'].make_ppo_networks({k:v.shape for k,v in ts.normalizer_params.mean.items()},29,
+            preprocess_observations_fn=rs.normalize,**cfg['network_factory'])
+        policy=api['networks'].make_inference_fn(net)((ts.normalizer_params,ts.params.policy),deterministic=True)
+        ids=r5f_protected_ids(lane_plan());ix=jp.asarray(ids,jp.int32)
+        # Original seed-1 Brax DR key derivation; select fixed lane IDs, no new draw stream.
+        _,local=jax.random.split(jax.random.PRNGKey(1));local=jax.random.fold_in(local,0)
+        _,key_env,_=jax.random.split(local,3)
+        drkeys=jax.random.split(key_env,8192)[ix]
+        randomizer=functools.partial(api['randomizer'],rng=drkeys)
+        wrapped=api['wrapper'].wrap_for_brax_training(env,episode_length=cfg['episode_length'],
+                    action_repeat=cfg['action_repeat'],randomization_fn=randomizer)
+        require(ctx['reset_attempted'] is False,'R5F_RESET_ONCE');ctx['reset_attempted']=True
+        initial=jax.jit(wrapped.reset)(keys[0,ix])
+        dr=wrapped.env.env
+        ctx.update(r5f_wrapper=wrapped,r5f_reset_state=initial,r5f_policy=policy,r5f_ids=ids,
+                   r5f_dr_model=dr._mjx_model_v,r5f_dr_axes=dr._in_axes,r5f_typed_parent_verified=True)
+        result=r5f_wrapped_differential(root,wrapped,initial,policy)
+        after=r5f_check_gpu(sample_gpu())
+    gpu=monitor.snapshot()
+    require(gpu['samples']>0 and gpu['total_mib']==12288 and not gpu['sampler_errors'] and
+            gpu['peak_used_mib'] is not None and 0<=gpu['peak_used_mib']<.95*12288,'R5F_GPU_MONITOR')
+    require(ctx['constructor_attempted'] and ctx['reset_attempted'] and ctx['r5f_attempted'],'R5F_SCOPE')
+    return dict(result,source=evidence,typed_parent_sha256=checkpoint.PARENT_SHA,
+                typed_parent_verified=True,abstract_reset_traces=1,constructor_calls=1,
+                gpu=dict(before=before,after=after,sampled=gpu),raw_budget=r5f_evidence_budget(lane_plan()))
+
+
+def r5f_main(argv=None):
+    import argparse
+    import os
+    import shutil
+    from .qualification_admission import write_once
+    from . import edge_admission,qualification_admission
+    global _R5F_CONTEXT
+    parser=argparse.ArgumentParser()
+    parser.add_argument('--expected-head',required=True)
+    for flag in ('checkpoint','restore-report','reward-report'):parser.add_argument('--'+flag,type=Path,required=True)
+    args=parser.parse_args(argv);root=Path(__file__).resolve().parents[3]
+    require(Path.cwd().resolve()==root and all(x is None for x in
+        (_R5F_CONTEXT,_PRODUCTION_CONTEXT,edge_admission._CONTEXT,qualification_admission._CONTEXT)), 'R5F_ENTRY')
+    auth,evidence=r5f_release_admission(root,args.expected_head)
+    production_static_compile(root)
+    out=root/R5F_OUT
+    require(out.parent.is_dir() and not out.parent.is_symlink() and not out.exists() and not out.is_symlink() and
+            not (root/OUT).exists() and not (root/OUT).is_symlink(),'R5F_OUTPUT')
+    require(shutil.disk_usage(out.parent).free>=2*1024**3+17*1024**2,'R5F_DISK')
+    out.mkdir(exist_ok=False)
+    pin=write_once(out/'attempt.json',dict(authorization=auth,release_head=args.expected_head,pid=os.getpid()))
+    fd=os.open(out,os.O_RDONLY|os.O_DIRECTORY)
+    try:os.fsync(fd)
+    finally:os.close(fd)
+    ctx=dict(root=root,out=out,pid=os.getpid(),authorization=auth,release_head=args.expected_head,
+        attempt_sha256=pin,args=args,qualification_role='CAP1_WRAPPED_DIFFERENTIAL',training_authorized=False,
+        run_attempted=False,constructor_attempted=False,reset_attempted=False,r5f_attempted=False,
+        r5f_scope=r5f_scope(),r5f_typed_parent_verified=False,environment=None,env_type=None,config=None)
+    _R5F_CONTEXT=ctx
+    try:
+        result=r5f_run(root,args,ctx,evidence)
+        require(r5f_require_context(root) is ctx and result['status'] in ('WRAPPED_DIFFERENTIAL_PASS','WRAPPED_COVERAGE_HOLD') and
+                result['scope']==r5f_scope() and result['training_authorized'] is result['promotion_authorized'] is False,'R5F_RESULT')
+        result.update(authorization=auth,release_head=args.expected_head,attempt_sha256=pin)
+        digest=write_once(out/'report.json',result)
+        print('CAP1_R5F_RESULT '+digest,flush=True)
+    except BaseException as exc:
+        write_once(out/'stop.json',dict(status='STOP',release_head=args.expected_head,attempt_sha256=pin,
+            error=repr(exc)[:2048],training_authorized=False))
+        raise
+    finally:_R5F_CONTEXT=None
+
+
+def r5f_tick_record(jax,np,ref,got,fields):
+    """Bounded trace of actual compared native state bytes and per-lane flags."""
+    import hashlib
+    def digest(state):
+        leaves,tree=jax.tree_util.tree_flatten(state)
+        h=hashlib.sha256(str(tree).encode())
+        for leaf in leaves:
+            v=np.asarray(leaf)
+            h.update(str((v.shape,v.dtype.str)).encode()+b'\0'+v.tobytes())
+        return h.hexdigest()
+    bits=lambda v:sum(int(bool(x))<<i for i,x in enumerate(v))
+    f=[bits(ref.info[k]) for k in ('h4_boundary','m463_event','m463_repeat','truncation')]
+    return [digest(ref),digest(strip_scheduler_fields(got,fields)),*f,bits(ref.done)]
+
+
+def r5f_replay_trace(trace):
+    """Independent host replay of persisted event masks and equality digests."""
+    import re
+    require(type(trace) is list and len(trace)==R5F_TICKS,'R5F_TRACE_LENGTH')
+    mask=(1<<R5F_LANES)-1;previous=0
+    counts=dict(ordinary=0,first_push=0,repeat_push=0,done=0,truncation=0,after_done=0,boundary=0)
+    for i,row in enumerate(trace):
+        require(type(row) is list and len(row)==7 and all(type(x) is str and re.fullmatch('[0-9a-f]{64}',x) for x in row[:2])
+                and row[0]==row[1] and all(type(x) is int and 0<=x<=mask for x in row[2:]),'R5F_TRACE_ROW')
+        b,e,r,t,d=row[2:]
+        require(not (r&~e) and not (t&~d) and not (previous&~b) and (i!=0 or b==mask),'R5F_TRACE_FLAGS')
+        for k,v in zip(counts,(mask&~(e|d|b),e&~r,r,d,t,previous&b,b)):
+            counts[k]+=v.bit_count()
+        previous=d
+    status='WRAPPED_DIFFERENTIAL_PASS' if all(counts[k]>0 for k in ('ordinary','first_push','repeat_push','done','after_done')) else 'WRAPPED_COVERAGE_HOLD'
+    return counts,status
 
 
 class _Constructor:
@@ -675,7 +903,7 @@ PRODUCTION_GO = b'H4IARL_CAP1_GO: '
 PRODUCTION_LAUNCHER = 'm463_iarl_cap1_runtime_launcher.sh'
 PRODUCTION_CODE = frozenset('research/active_recovery/cap1/'+n for n in (
     'production.py','projection.py','rollout_binding.py','receipt.py','gates.py','transaction.py',
-    'test_production.py','test_binding.py','test_receipt.py','test_gates.py','test_transaction.py'))
+    'test_production.py','test_binding.py','test_receipt.py','test_gates.py','test_transaction.py','qualification.py'))
 PRODUCTION_DOCS = frozenset('docs/research_rules/'+n+'.md' for n in (
     'CURRENT_STATE','ACTIVE_EXPERIMENT','M41_IARL_RAC','TASK_LEDGER','CHANGELOG','EVIDENCE_INDEX'))
 
@@ -684,7 +912,7 @@ def production_delta(changed, deleted):
     """Allow only reviewed production wiring; never change frozen science."""
     paths=set(changed)
     require(not deleted and 'research/active_recovery/cap1/production.py' in paths
-            and paths <= PRODUCTION_CODE|PRODUCTION_DOCS|{PRODUCTION_LAUNCHER},
+            and paths <= PRODUCTION_CODE|PRODUCTION_DOCS|{PRODUCTION_LAUNCHER,R5F_LAUNCHER},
             'RELEASE_SOURCE_DELTA')
 
 
@@ -860,7 +1088,7 @@ def production_prepare_environment(root,out,auth,config):
     from ..lc import production as lc
     production_ready()
     root=Path(root).resolve();out=Path(out)
-    require(_PRODUCTION_CONTEXT is None and all(m._CONTEXT is None for m in
+    require(_R5F_CONTEXT is None and _PRODUCTION_CONTEXT is None and all(m._CONTEXT is None for m in
             (qualification_admission,edge_admission,v1,v2,v3,lc)) and
             all(v is None for k,v in vars(t).items() if k.startswith('_PTR') and k.endswith('_CONTEXT')),
             'PRODUCTION_CONTEXT_COLLISION')
@@ -1244,7 +1472,7 @@ def production_entry(root,argv):
     from ..v3 import runtime as v3
     from ..lc import production as lc
     root=Path(root).resolve()
-    require(_PRODUCTION_CONTEXT is None and t.ssrpc_static_no_native(),'PRODUCTION_ENTRY')
+    require(_R5F_CONTEXT is None and _PRODUCTION_CONTEXT is None and t.ssrpc_static_no_native(),'PRODUCTION_ENTRY')
     v3.role_conflicts()
     require(all(k not in os.environ for k in (lc.ROLE,lc.BOOT,v3.a.ROLE,v3.a.BOOT)),
             'PRODUCTION_ROLE_CONFLICT')
