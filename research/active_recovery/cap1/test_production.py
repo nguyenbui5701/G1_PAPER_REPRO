@@ -576,6 +576,14 @@ class Tests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError,'RELEASE_SOURCE_DELTA'):
                 p.production_delta({required,frozen},[])
 
+    def test_r5g3_host_log_rejects_mutation(self):
+        for name in p.R5G3_HOST_LOGS:
+            for raw in (b'',b'corrupt',b'x'*p.R5G3_HOST_LOGS[name][0]):
+                with self.assertRaisesRegex(RuntimeError,'R5G3_HOST_LOG_PIN'):
+                    p.r5g3_host_log_check(name,raw)
+        with self.assertRaisesRegex(RuntimeError,'R5G3_HOST_LOG_NAME'):
+            p.r5g3_host_log_check('unreviewed.log',b'PASS')
+
     def test_production_marker(self):
         import json
         from .checkpoint import PARENT_SHA

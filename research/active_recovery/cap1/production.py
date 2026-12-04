@@ -2928,7 +2928,9 @@ def production_static_compile(root):
         require(p.is_file() and not p.is_symlink() and p.resolve()==p,'RELEASE_COMPILE_PATH')
         compile(p.read_bytes(),name,'exec')
     launcher=root/PRODUCTION_LAUNCHER
-    require(launcher.is_file() and not launcher.is_symlink() and launcher.resolve()==launcher,'RELEASE_LAUNCHER_PATH')
+    import os
+    require(launcher.is_file() and not launcher.is_symlink() and launcher.resolve()==launcher
+            and os.access(launcher,os.X_OK),'RELEASE_LAUNCHER_PATH')
     subprocess.run(['bash','-n',str(launcher)],check=True,timeout=45)
     return len(paths)
 
@@ -2950,6 +2952,93 @@ def production_receipt_preflight():
     return result.testsRun
 
 
+R5G3_HOST_LOGS = {
+    'm470_h4_m42_cap1_r5g3_host_Uq0Hpb.log': (15422,
+        '5383ff4ad9af42344c4b65aa36084b9f29e85b2db4d94a3b8f5172b24c692758'),
+    'm470_h4_m42_cap1_r5g3_learning_r1_VJyYnv.log': (4567,
+        'b7bbb4301a3d81e2088b9dcec6f34522cca98c046b79160c366f183716ddad17'),
+}
+R5G3_TESTED_HEAD = 'c4fbfcf2dc1f1cf1fc1ba5a8a1176d119246205a'
+R5G3_TESTED_TREE = '426d4818fbdfad4bb15195ff87c5a83e2d63fac9'
+
+
+def r5g3_host_log_check(name, raw):
+    """Admit only exact reviewed host log bytes, never a caller PASS flag."""
+    import hashlib
+    require(name in R5G3_HOST_LOGS,'R5G3_HOST_LOG_NAME')
+    size,pin=R5G3_HOST_LOGS[name]
+    require(type(raw) is bytes and len(raw)==size and
+            hashlib.sha256(raw).hexdigest()==pin,'R5G3_HOST_LOG_PIN '+name)
+    lines=raw.decode('utf8').splitlines()
+    if name.endswith('_VJyYnv.log'):
+        expected=('EXPECTED_HEAD='+R5G3_TESTED_HEAD,'JAX_VERSION 0.4.35',
+            'OPTAX_VERSION 0.2.4','BACKEND cpu','CAP1_CPU_BOOTSTRAP_PASS',
+            'EXPECTED_TESTS 37','CAP1_LEARNING_FIXTURE_BEGIN',
+            'Ran 37 tests in 11.943s','OK','FIXTURE_TESTS_PASS 37',
+            'CAP1_R5G3_LEARNING_FIXTURE_PASS','PRODUCTION_TRAINING_NOT_EXECUTED',
+            'CAP1_R5G3_LEARNING_R1_HOST_EXIT_OK','HOST_RC=0','TEE_RC=0')
+        require(all(lines.count(x)==1 for x in expected) and
+                sum(x.endswith('... ok') for x in lines)==37,
+                'R5G3_LEARNING_LOG')
+        require([lines.index(x) for x in expected]==sorted(lines.index(x) for x in expected),
+                'R5G3_LEARNING_CHRONOLOGY')
+    else:
+        require(lines.count('CAP1_R5G3_HOST_EXIT_OK')==1 and
+                any('CAP1_RELEASE_PREFLIGHT_ONLY' in x for x in lines),
+                'R5G3_PREFLIGHT_LOG')
+    return pin
+
+
+def r5g3_host_evidence(root, source_head):
+    """Bind the accepted fixtures to unchanged tested learning source.
+
+    Only subsequent release admission/launcher plumbing, tests of that
+    plumbing and governance may differ; no learning math or fixture edits.
+    """
+    import subprocess
+    root=Path(root).resolve()
+    g=lambda *a:subprocess.check_output(['git','-C',str(root),*a],timeout=45)
+    require(g('rev-parse',R5G3_TESTED_HEAD+'^{tree}').decode().strip()==R5G3_TESTED_TREE
+            and g('merge-base',R5G3_TESTED_HEAD,source_head).decode().strip()==R5G3_TESTED_HEAD,
+            'R5G3_TESTED_LINEAGE')
+    changed=set(g('diff','--name-only','--no-renames',R5G3_TESTED_HEAD,source_head).decode().splitlines())
+    allowed=R5G3_DOCS|{CAP_PREFIX+'production.py',CAP_PREFIX+'test_production.py',PRODUCTION_LAUNCHER}
+    require(changed<=allowed and not g('diff','--name-only','--no-renames','--diff-filter=D',
+            R5G3_TESTED_HEAD,source_head),'R5G3_TESTED_DELTA')
+    pins={}
+    for name,(size,_) in R5G3_HOST_LOGS.items():
+        path=root/'m463_runs'/name
+        require(path.is_file() and not path.is_symlink() and path.resolve()==path
+                and path.stat().st_size==size,'R5G3_HOST_LOG_FILE '+name)
+        pins[name]=r5g3_host_log_check(name,path.read_bytes())
+    return dict(status='R5G3_HOST_FIXTURES_ACCEPTED',tested_head=R5G3_TESTED_HEAD,
+        pins=pins,host_preflight_tests=8,v4_receipt_tests=2,learning_fixture_tests=37,
+        host_preflight_exit_codes_supplied=False,learning_outer_rc=0,learning_tee_rc=0,
+        jax='0.4.35',optax='0.2.4',backend='cpu',actual_ppo_verified=False,
+        production_peak_vram_verified=False,training_authorized=False,promotion_authorized=False)
+
+
+def production_prior_qualification(root, source_head, generated):
+    """Read-only admission at both held preflight and future runtime entry.
+
+    Replay existing raw evidence, not simulation or learning. Never mark
+    production execution, learned capability, or full GPU resource PASS.
+    """
+    import hashlib
+    from . import r5g2_admission as evidence, r5g2_scan as scan
+    host=r5g3_host_evidence(root,source_head)
+    scheduler=evidence.read_evidence(root)
+    reduced=r5g_r4_evidence(root)
+    prior_stop=scan.review_stop(root)
+    collection=evidence.read_r3_evidence(root)
+    require(hashlib.sha256(generated.encode()).hexdigest()==R5G3_GENERATED_SHA
+            ==collection['generated_sha256'],'RELEASE_R3_GENERATED')
+    projected=scan.static_preflight(root,generated)
+    require(projected==collection['static_collection'],'RELEASE_R3_PROJECTION')
+    return dict(host=host,scheduler_diagnostic=scheduler,reduced_scheduler_diagnostic=reduced,
+        prior_stop=prior_stop,collection_diagnostic=collection,projection=projected)
+
+
 def production_release_candidate(root,expected_head):
     """Read-only pre-marker identity check, not a release or training authority."""
     import hashlib
@@ -2967,16 +3056,8 @@ def production_release_candidate(root,expected_head):
     from .storage import check as storage_check
     storage_check(out,t.H4X_SPEC,initial=True,extended=True)
     receipt_tests=production_receipt_preflight()
-    from . import r5g2_admission as evidence, r5g2_scan as scan
-    scheduler=evidence.read_evidence(root)
-    reduced=r5g_r4_evidence(root)
-    prior_stop=scan.review_stop(root)
-    collection=evidence.read_r3_evidence(root)
     source,_=production_generated_source(production_dependency_source(root))
-    require(hashlib.sha256(source.encode()).hexdigest()==R5G3_GENERATED_SHA
-            ==collection['generated_sha256'],'RELEASE_R3_GENERATED')
-    projected=scan.static_preflight(root,source)
-    require(projected==collection['static_collection'],'RELEASE_R3_PROJECTION')
+    prior=production_prior_qualification(root,expected_head,source)
     ns,pins=build(root)
     require(pins==CAP_ADAPTER and ns['ptr_clear_lat_authorization'] is held and
             ns['ptr_clear_lat_prepare_environment'] is held and t.ssrpc_static_no_native(),
@@ -2996,9 +3077,7 @@ def production_release_candidate(root,expected_head):
         launcher_sha256=hashlib.sha256((root/PRODUCTION_LAUNCHER).read_bytes()).hexdigest(),
         parent_sha256=PARENT_SHA,production_release_ready=PRODUCTION_RELEASE_READY,
         native_execution=False,training_authorized=False,fit_authorized=False,
-        scheduler_diagnostic=scheduler,reduced_scheduler_diagnostic=reduced,
-        prior_stop=prior_stop,collection_diagnostic=collection,
-        projection=projected,learning_fixture_status='TARGET_SYNTHETIC_JAX_PENDING',
+        **prior,learning_fixture_status='TARGET_SYNTHETIC_JAX_ACCEPTED',
         blockers=['production_learning_integrity','integrity_gate_release',
                   'target_production_resource_peak','A03_A07_alignment','L2_mastery',
                   'distinct_owner_training_authorization'])
@@ -3023,7 +3102,10 @@ def production_entry(root,argv):
              and os.environ[BOOT]==t.PTR_R8A_STATIC_BOOT),'PRODUCTION_ENTRY_ROLE')
     auth=production_authorization(root)
     production_static_compile(root)
-    production_generated_preflight(root,auth)
+    generated=production_generated_preflight(root,auth)
+    prior=production_prior_qualification(root,auth['source_head'],generated.decode('utf8'))
+    require(t.ssrpc_static_no_native() and prior['host']['learning_fixture_tests']==37,
+            'PRODUCTION_PRIOR_QUALIFICATION')
     ns,_=build(root)
     bind_production_namespace(ns,root,auth)
     return ns['ptr_clear_lat_runtime_main'](argv)
