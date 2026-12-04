@@ -24,6 +24,16 @@ class Tests(unittest.TestCase):
             ok=(opt!=fail)&jnp.all(row_valid==((data%2)==0))&jnp.all(selected==(data[:,0]<128))&(norm==6)&provenance_ok
             return (opt+1,params+2,jax.random.split(key)[0],head+enabled.astype(jnp.int32)),dict(cap1_commit=ok,rows=jnp.sum(row_valid&selected[:,None]),key=key)
         return stage_rollout(self.before,data=self.data,row_valid=self.mask,selected=self.selected,expected_selected=jnp.roll(self.selected,1) if wrong_selection else self.selected,key_sgd=self.key,next_key=jax.random.PRNGKey(11),next_environment=jnp.int32(8),next_env_steps=jnp.int32(100+8192*32),next_scale=jnp.full(67,2.) if calibrating else self.before.scale,valid=jnp.asarray(valid),normalize=lambda n,d:n+1,minibatch=mb,enabled=jnp.asarray(not calibrating),calibrating=jnp.asarray(calibrating))
+    def test_online_membership(self):
+        from .transaction import online_minibatches
+        p=np.random.default_rng(42).permutation(8192).astype(np.int32)
+        ids=np.arange(128,dtype=np.int32)
+        expected=np.argsort(p)[ids]//1024
+        np.testing.assert_array_equal(online_minibatches(np,p,ids),expected)
+        np.testing.assert_array_equal(jax.jit(lambda p,i:online_minibatches(jnp,p,i))(p,ids),expected)
+        with self.assertRaisesRegex(ValueError,'ONLINE_SHUFFLE_SCHEMA'):
+            online_minibatches(np,p,ids.astype(np.int64))
+
     def test_normalizer_gate_rejects_before_sgd(self):
         from unittest.mock import patch
         from . import transaction as t

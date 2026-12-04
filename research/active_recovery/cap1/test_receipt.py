@@ -35,6 +35,28 @@ def read(a, stop=None):
 
 
 class Tests(unittest.TestCase):
+    def test_online_v4_support(self):
+        from .receipt import ONLINE_KEY,ONLINE_MB,online_masks,_decode_metrics,_encode,RECEIPT_CAP
+        a=fixture()
+        bits=np.full((5,11,128),-1,np.int32)
+        bits[:,0,:]=0;bits[:,0,:8]=1;bits[:,10,:]=bits[:,0,:]
+        a[ONLINE_KEY]=bits
+        a[ONLINE_MB]=np.broadcast_to(np.arange(128,dtype=np.int32)%8,(5,5,128)).copy()
+        self.assertTrue(read(a)['online_witness'])
+        encoded={k:dict(dtype=str(v.dtype),values=v.tolist()) for k,v in a.items()}
+        self.assertLess(len(_encode(encoded)),RECEIPT_CAP)
+        self.assertTrue(read(_decode_metrics(encoded))['online_witness'])
+        for index in ((1,0,0),(1,10,0)):
+            bad=bits.copy();bad[index]^=1
+            with self.assertRaisesRegex(ValueError,'ONLINE_MASK_REPLAY'):read(dict(a,**{ONLINE_KEY:bad}))
+        wrong=a[ONLINE_MB].copy();wrong[1,0,0]=1
+        with self.assertRaisesRegex(ValueError,'ONLINE_MINIBATCH_REPLAY'):read(dict(a,**{ONLINE_MB:wrong}))
+        b=fixture(2);b[ONLINE_KEY]=bits.copy();b[ONLINE_KEY][2:]=0
+        b[ONLINE_MB]=a[ONLINE_MB].copy();b[ONLINE_MB][2:]=0
+        self.assertTrue(read(b,2)['online_witness'])
+        b[ONLINE_KEY][2,0,0]=1
+        with self.assertRaisesRegex(ValueError,'ONLINE_REJECT'):read(b,2)
+
     def test_commit(self):
         r=read(fixture()); self.assertEqual(r['collected_rows'],5*262144)
         self.assertEqual(r['valid_visits'],160); self.assertEqual(r['unique_valid_rows'],40)

@@ -31,9 +31,24 @@ def shuffle_pass(data, row_valid, selected, permutation):
     return jax.tree_util.tree_map(gather,data),gather(row_valid),gather(selected),ok
 
 
+def online_minibatches(xp,permutation,ids):
+    """Record actual shuffled minibatch index for each selected original lane."""
+    if permutation.shape!=(8192,) or permutation.dtype!=xp.int32 or ids.shape!=(128,) or ids.dtype!=xp.int32:
+        raise ValueError('CAP1_ONLINE_SHUFFLE_SCHEMA')
+    # The existing permutation bijection and exact selected-lane gate decide
+    # admission; clip only to keep rejected traces safe.
+    pos=xp.zeros(8192,xp.int32)
+    safe=xp.clip(permutation,0,8191)
+    if xp is jnp:
+        pos=pos.at[safe].set(xp.arange(8192,dtype=xp.int32))
+    else:
+        pos[safe]=xp.arange(8192,dtype=xp.int32)
+    return pos[xp.clip(ids,0,8191)]//1024
+
+
 def stage_rollout(before, *, data, row_valid, selected, expected_selected, key_sgd, next_key,
                   next_environment, next_env_steps, next_scale, valid,
-                  normalize, minibatch, enabled, calibrating, normalizer_ok=None):
+                  normalize, minibatch, enabled, calibrating, normalizer_ok=None, online_ids=None):
     """One held 5 x 8 SGD transaction, with immutable pre-rollout snapshot.
 
     normalize(old_norm, original_data) must be the original Brax reducer.
@@ -50,6 +65,12 @@ def stage_rollout(before, *, data, row_valid, selected, expected_selected, key_s
     if next_scale.shape != (67,) or before.scale.shape != (67,):
         raise ValueError('CAP1_ROLLOUT_SCALE')
     valid = valid & (jnp.sum(selected)==128) & jnp.all(selected==expected_selected) & (~calibrating | ~enabled) & (calibrating | jnp.all(next_scale==before.scale)) & jnp.all(jnp.isfinite(next_scale)) & jnp.all(next_scale>=1e-6)
+    if online_ids is not None:
+        if online_ids.shape!=(128,) or online_ids.dtype!=jnp.int32:
+            raise ValueError('CAP1_ONLINE_IDS_SCHEMA')
+        safe_ids=jnp.clip(online_ids,0,8191)
+        valid=valid&jnp.all((online_ids>=0)&(online_ids<8192))&jnp.all(
+            selected==jnp.zeros(8192,jnp.bool_).at[safe_ids].set(True))
     t=before.training
     # Original Brax uses a new norm once per rollout, before all five passes.
     norm=jax.lax.cond(valid,lambda _:normalize(t.normalizer_params,data),lambda _:t.normalizer_params,None)
@@ -83,9 +104,12 @@ def stage_rollout(before, *, data, row_valid, selected, expected_selected, key_s
         ((opt,params,_,head),ok,attempted,failed),metrics=jax.lax.scan(
             step,((opt,params,key_grad,head),ok,attempted,failed),(shuffled,masks,roles))
         # Original sgd_step returns its outer split key, not minibatch-final key.
+        if online_ids is not None:
+            return (opt,params,key_next,head,ok,attempted,failed),(metrics,online_minibatches(jnp,permutation,online_ids))
         return (opt,params,key_next,head,ok,attempted,failed),metrics
     start=(*initial,valid,jnp.int32(0),jnp.int32(-1))
-    (opt,params,_,head,ok,attempted,failed),metrics=jax.lax.scan(sgd_pass,start,None,length=5)
+    (opt,params,_,head,ok,attempted,failed),scanned=jax.lax.scan(sgd_pass,start,None,length=5)
+    metrics,membership=scanned if online_ids is not None else (scanned,None)
     commit=ok & (attempted==40) & jnp.all(metrics['cap1_commit'])
     candidate=Snapshot(t.replace(optimizer_state=opt,params=params,normalizer_params=norm,
                                  env_steps=next_env_steps),next_environment,next_key,head,next_scale)
@@ -93,4 +117,6 @@ def stage_rollout(before, *, data, row_valid, selected, expected_selected, key_s
     committed=jax.tree_util.tree_map(lambda x:jnp.where(commit,x,jnp.zeros_like(x)),metrics)
     receipt=dict(cap1_rollout_commit=commit,cap1_attempted_minibatches=attempted,
                  cap1_first_failed_minibatch=failed,cap1_committed_minibatches=jnp.where(commit,40,0))
+    if online_ids is not None:
+        receipt=dict(receipt,cap1_online_mb=jnp.where(commit,membership,jnp.zeros_like(membership)))
     return result,committed,receipt

@@ -431,7 +431,7 @@ def _host_callbacks(out,read_report):
     """
     from .receipt import make_callback
     from .gates import first_half
-    chunk=make_callback(out,include_experience=True,include_checkpoint=True)
+    chunk=make_callback(out,include_experience=True,include_checkpoint=True,include_online_witness=True)
     def guard(first_epoch_census):
         # The existing epoch_binding.epoch2_tiers independently consumes the
         # census after this guard; no labels from held predictor test are used.
@@ -849,6 +849,31 @@ def production_learning_projection(source):
     return result
 
 
+EVIDENCE_EDITS=(
+    ('        minibatch=cap1_mb)\n','        minibatch=cap1_mb,source_witness=True,\n'
+     "        action_postprocess=loss_fn.keywords['ppo_network'].parametric_action_distribution.postprocess)\n"),
+    ("        'cap1_first_failed_minibatch':cap_receipt['cap1_first_failed_minibatch'],\n",
+     "        'cap1_first_failed_minibatch':cap_receipt['cap1_first_failed_minibatch'],\n"
+     "        'cap1_online_bits':cap_receipt['cap1_online_bits'],\n"
+     "        'cap1_online_mb':cap_receipt['cap1_online_mb'],\n"),
+)
+
+
+def production_evidence_projection(source):
+    """Production-only compact witness; do not change historical held SHA."""
+    result=source
+    for old,new in EVIDENCE_EDITS:
+        require(result.count(old)==1 and new not in result,'ONLINE_GENERATED_ANCHOR')
+        result=result.replace(old,new,1)
+    back=result
+    for old,new in reversed(EVIDENCE_EDITS):
+        require(back.count(new)==1,'ONLINE_GENERATED_REVERSE')
+        back=back.replace(new,old,1)
+    require(back==source,'ONLINE_GENERATED_IDENTITY')
+    compile(result,'<CAP1 production online evidence>','exec')
+    return result
+
+
 def production_generated_source(raw):
     """Pure generation; does not authorize execution of the resulting train."""
     import hashlib
@@ -859,7 +884,8 @@ def production_generated_source(raw):
     source,original=generated_source(raw)
     require(hashlib.sha256(source.encode()).hexdigest()==PRODUCTION_HELD_GENERATED_SHA,
             'PRODUCTION_HELD_GENERATED_PIN')
-    return production_learning_projection(production_wrapper_projection(production_guard_projection(source))),original
+    return production_evidence_projection(production_learning_projection(
+        production_wrapper_projection(production_guard_projection(source)))),original
 
 
 def production_dependency_source(root):
@@ -889,6 +915,14 @@ def production_dependency_source(root):
             mod=sys.modules[name]
             require(mod is not None and getattr(mod,'__file__',None) is not None and
                     Path(mod.__file__).resolve()==path,'PRODUCTION_DEPENDENCY_MODULE '+name)
+    playground=PathFinder.find_spec('mujoco_playground',sys.path)
+    require(playground is not None and playground.origin is not None,'PRODUCTION_PLAYGROUND_SPEC')
+    wrapper=Path(playground.origin).resolve().parent/'_src/wrapper.py'
+    require(wrapper.is_file() and not wrapper.is_symlink() and wrapper.resolve()==wrapper and
+            h.git_blob(wrapper.read_bytes())==report['playground_wrapper_blob']==
+            '62e2823b80b692befe29e4640d0b7a816e52271c','PRODUCTION_PLAYGROUND_WRAPPER')
+    loaded=sys.modules.get('mujoco_playground._src.wrapper')
+    require(loaded is None or Path(loaded.__file__).resolve()==wrapper,'PRODUCTION_PLAYGROUND_MODULE')
     return raw['training/agents/ppo/train.py']
 
 
@@ -965,6 +999,66 @@ def production_restore_dispatch(ctx):
             ctx['dispatch_receipt'] is not None and
             t.ssrpc_read_json(ctx['out']/'dispatch.started.json',65536)==ctx['dispatch_receipt'],
             'PRODUCTION_RESTORE_DISPATCH')
+    out=ctx['out'];auth=ctx['authorization'];boot=t.ssrpc_bootstrap_identity(ctx['root'])
+    require(out==ctx['root']/OUT and out.is_dir() and not out.is_symlink() and
+            out.resolve()==out and not out.parent.is_symlink() and
+            os.environ.get(ROLE)=='producer' and os.environ.get(BOOT)==boot==t.PTR_R8A_STATIC_BOOT,
+            'PRODUCTION_RESTORE_ROLE')
+    att=t.ssrpc_read_json(out/'attempt.json',65536)
+    worker=t.ssrpc_read_json(out/'worker.started.json',65536)
+    require(att==dict(authorization=auth,authorization_head=ctx['release_head'],parent_pid=os.getppid()) and
+            worker==dict(authorization=auth,pid=os.getpid()) and
+            t.ptr_r4b_dispatch_receipt(att,worker)==ctx['dispatch_receipt'],'PRODUCTION_RESTORE_RESERVATION')
+
+
+def production_static_compile(root):
+    """Compile exact tracked CAP1 modules and held launcher, without imports."""
+    import subprocess
+    root=Path(root).resolve()
+    paths=subprocess.check_output(['git','-C',str(root),'ls-files',CAP_PREFIX],timeout=45).decode().splitlines()
+    paths=sorted(p for p in paths if p.endswith('.py'))
+    require(len(paths)==41,'RELEASE_COMPILE_INVENTORY')
+    for name in paths:
+        p=root/name
+        require(p.is_file() and not p.is_symlink() and p.resolve()==p,'RELEASE_COMPILE_PATH')
+        compile(p.read_bytes(),name,'exec')
+    launcher=root/PRODUCTION_LAUNCHER
+    require(launcher.is_file() and not launcher.is_symlink() and launcher.resolve()==launcher,'RELEASE_LAUNCHER_PATH')
+    subprocess.run(['bash','-n',str(launcher)],check=True,timeout=45)
+    return len(paths)
+
+
+def production_release_candidate(root,expected_head):
+    """Read-only pre-marker identity check, not a release or training authority."""
+    import hashlib
+    import os
+    import m463_push_ppo_train as t
+    root=Path(root).resolve()
+    require(t.ssrpc_static_no_native() and ROLE not in os.environ and BOOT not in os.environ,
+            'RELEASE_CANDIDATE_ROLE')
+    out=root/OUT
+    require(all(not p.exists() and not p.is_symlink() for p in
+                (out,Path(str(out)+'_outer.log'),Path(str(out)+'_outer.receipt.json'))),
+            'RELEASE_CANDIDATE_NAMESPACE')
+    admission=production_source_admission(root,expected_head)
+    n=production_static_compile(root)
+    source,_=production_generated_source(production_dependency_source(root))
+    ns,pins=build(root)
+    require(pins==CAP_ADAPTER and ns['ptr_clear_lat_authorization'] is held and
+            ns['ptr_clear_lat_prepare_environment'] is held and t.ssrpc_static_no_native(),
+            'RELEASE_CANDIDATE_HELD')
+    from ..v3.admission import parent_evidence
+    parent=parent_evidence(root)
+    from .checkpoint import PARENT_SHA
+    require(parent['parent_pins']['m470_fullstate_step_025690112.msgpack']==PARENT_SHA,
+            'RELEASE_CANDIDATE_PARENT')
+    return dict(admission,status='CAP1_RELEASE_PREFLIGHT_ONLY',compiled_modules=n,
+        generated_sha256=hashlib.sha256(source.encode()).hexdigest(),
+        launcher_sha256=hashlib.sha256((root/PRODUCTION_LAUNCHER).read_bytes()).hexdigest(),
+        parent_sha256=PARENT_SHA,production_release_ready=PRODUCTION_RELEASE_READY,
+        native_execution=False,training_authorized=False,fit_authorized=False,
+        blockers=['native_scheduler_equivalence','actual_transition_provenance',
+                  'integrity_gate_release','target_production_resource_peak'])
 
 
 def production_entry(root,argv):
@@ -984,6 +1078,7 @@ def production_entry(root,argv):
             (role in ('producer','reader') and os.environ.get(BOOT)==t.ssrpc_bootstrap_identity(root)
              and os.environ[BOOT]==t.PTR_R8A_STATIC_BOOT),'PRODUCTION_ENTRY_ROLE')
     auth=production_authorization(root)
+    production_static_compile(root)
     production_generated_preflight(root,auth)
     ns,_=build(root)
     bind_production_namespace(ns,root,auth)
@@ -1022,11 +1117,52 @@ def artifact_names():
             for kind,ext in (('chunk','json'),('experience','npz'),('sidecar','npz'))}
 
 
+def artifact_names_for_prefix(n):
+    require(type(n) is int and 0<=n<=8,'PARTIAL_PREFIX_COUNT')
+    return {f'cap1_{kind}_{i:02d}.{ext}' for i in range(1,n+1)
+            for kind,ext in (('chunk','json'),('experience','npz'),('sidecar','npz'))}
+
+
 def partial_evidence(out):
     from .receipt import read_prefix
     from .experience_store import read_all
     from .checkpoint import read_prefix as read_sidecars
-    numeric=read_prefix(out);experience=read_all(out)
+    from . import checkpoint,experience_store as store
+    import hashlib
+    out=Path(out)
+    numeric=read_prefix(out)
+    families=[]
+    for kind,ext in (('experience','npz'),('sidecar','npz')):
+        names={p.name for p in out.glob('cap1_'+kind+'_*.'+ext)}
+        expected={f'cap1_{kind}_{j:02d}.{ext}' for j in range(1,len(names)+1)}
+        require(names==expected and len(names)<=len(numeric),'PARTIAL_PAIRING')
+        families.append(len(names))
+    ne,ns=families
+    require(0<=ns<=ne<=len(numeric)<=ns+1,'PARTIAL_WRITE_ORDER')
+    if ns!=len(numeric):
+        # Preserve a verified complete prefix if interrupted between exclusive
+        # writes. Do not fabricate missing evidence or claim a complete run.
+        state=store._empty_state();previous=None;verified=[]
+        for row in numeric[:ne]:
+            j=row['index'];path=store._path(out,j)
+            require(path.is_file() and not path.is_symlink() and path.stat().st_size<=store.CHUNK_CAP,'PARTIAL_EXPERIENCE')
+            pin=store._sha_file(path)
+            arrays=store._read_file(path,row['sha256'])
+            state,_=store.replay(arrays,row,state)
+            require(store._sha_file(path)==pin,'PARTIAL_EXPERIENCE_CHANGED')
+            if j<=ns:
+                sp=checkpoint._path(out,j)
+                require(sp.is_file() and not sp.is_symlink() and sp.stat().st_size<=checkpoint.CAP,'PARTIAL_SIDECAR')
+                pin_side=hashlib.sha256(sp.read_bytes()).hexdigest()
+                previous=checkpoint.read(sp,row,pin,checkpoint.digest(state[0]),previous)
+                require(hashlib.sha256(sp.read_bytes()).hexdigest()==pin_side,'PARTIAL_SIDECAR_CHANGED')
+                verified.append(dict(index=j,receipt_sha256=row['sha256'],
+                    experience_sha256=pin,sidecar_sha256=pin_side))
+        missing=sorted(artifact_names_for_prefix(len(numeric))-
+            {p.name for p in out.iterdir()})
+        return dict(status='PREFIX_INCOMPLETE',numeric_chunks=len(numeric),experience_chunks=ne,
+                    verified_triples=verified,missing=missing,promotion_authorized=False)
+    experience=read_all(out)
     sidecars=read_sidecars(out,numeric,experience)
     return dict(status='PREFIX_ONLY',numeric_chunks=len(numeric),experience=experience,
                 checkpoints=sidecars,promotion_authorized=False)
@@ -1301,9 +1437,13 @@ def main():
     mode=parser.add_mutually_exclusive_group(required=True)
     mode.add_argument('--qualify-source',action='store_true')
     mode.add_argument('--qualify-integrated-source',action='store_true')
+    mode.add_argument('--release-preflight',action='store_true')
     parser.add_argument('--expected-head',required=True)
     a=parser.parse_args()
     root=Path(__file__).resolve().parents[3]
+    if a.release_preflight:
+        print(json.dumps(production_release_candidate(root,a.expected_head),sort_keys=True,allow_nan=False),flush=True)
+        return
     out=root/('m463_runs/m470_h4_m42_cap1_integrated_source_qual.json' if a.qualify_integrated_source
               else 'm463_runs/m470_h4_m42_cap1_source_qual.json')
     require(out.parent.is_dir() and not out.parent.is_symlink() and not out.exists() and not out.is_symlink(),'QUAL_OUTPUT')

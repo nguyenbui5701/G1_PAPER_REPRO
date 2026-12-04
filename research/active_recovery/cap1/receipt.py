@@ -21,6 +21,42 @@ def require(ok, label):
         raise ValueError('CAP1_RECEIPT_' + label)
 
 
+ONLINE_KEY='cap1_online_bits'
+ONLINE_MB='cap1_online_mb'
+ONLINE_KEYS=frozenset((ONLINE_KEY,ONLINE_MB))
+
+
+def online_masks(bits):
+    """Reconstruct every selected lane's mask from independent predicate planes."""
+    require(bits.shape==(11,128) and bits.dtype==np.int32,'ONLINE_BITS_SCHEMA')
+    u=bits.view(np.uint32)
+    require(np.array_equal(np.bitwise_and.reduce(u[:10],axis=0),u[10]),'ONLINE_MASK_REPLAY')
+    return ((u[10,:,None]>>np.arange(32,dtype=np.uint32))&np.uint32(1)).astype(bool)
+
+
+def online_support(bits,unique,visits,kl,calibration):
+    mask=online_masks(bits)
+    rows=int(mask.sum());lanes=int(mask.any(axis=1).sum())
+    require(rows==unique and np.all(visits.sum(axis=1)==(0 if calibration else rows))
+            and np.all(kl.sum(axis=1)==(0 if calibration else lanes)),'ONLINE_SUPPORT_REPLAY')
+    return mask
+
+
+def online_minibatch_support(bits,membership,unique,visits,kl,calibration):
+    mask=online_support(bits,unique,visits,kl,calibration)
+    require(membership.shape==(5,128) and membership.dtype==np.int32 and
+            np.all((membership>=0)&(membership<8)),'ONLINE_MEMBERSHIP_SCHEMA')
+    rows=mask.sum(axis=1,dtype=np.int32)
+    present=(rows>0).astype(np.int32)
+    for i,slots in enumerate(membership):
+        expected_rows=np.bincount(slots,weights=rows,minlength=8)
+        expected_kl=np.bincount(slots,weights=present,minlength=8)
+        require(np.array_equal(visits[i],np.zeros(8) if calibration else expected_rows) and
+                np.array_equal(kl[i],np.zeros(8) if calibration else expected_kl),
+                'ONLINE_MINIBATCH_REPLAY')
+    return mask
+
+
 def read_chunk(metrics, *, index, previous_rollouts, previous_head,
                sidecar_rollouts, sidecar_head, status):
     """Replay one actual callback's unreplicated per-rollout arrays.
@@ -37,7 +73,13 @@ def read_chunk(metrics, *, index, previous_rollouts, previous_head,
     j = starts.index(previous_rollouts)
     require(type(index) is int and index == j % 4 + 1 and status in ('COMMITTED', 'STOP'), 'ORDER')
     n = SCHEDULE[j]
-    require(set(metrics) == {'cap1_'+k for k in SCALARS+VECTORS}, 'KEYS')
+    expected={'cap1_'+k for k in SCALARS+VECTORS}
+    has_online=bool(ONLINE_KEYS&set(metrics))
+    require(set(metrics)==expected|(ONLINE_KEYS if has_online else set()),'KEYS')
+    bits=np.asarray(metrics[ONLINE_KEY]) if has_online else None
+    membership=np.asarray(metrics[ONLINE_MB]) if has_online else None
+    if has_online:require(bits.shape==(n,11,128) and bits.dtype==np.int32 and
+        membership.shape==(n,5,128) and membership.dtype==np.int32,'ONLINE_CHUNK_SCHEMA')
     a = {k: np.asarray(metrics['cap1_'+k]) for k in SCALARS+VECTORS}
     for k, v in a.items():
         shape = (n,) if k in SCALARS else (n,5,8)
@@ -56,6 +98,7 @@ def read_chunk(metrics, *, index, previous_rollouts, previous_head,
         v = {k: a[k][i] for k in VECTORS}
         if rejected:
             require(all(x == 0 for x in s.values()) and all(not np.any(x) for x in v.values()), 'POST_STOP')
+            if has_online:require(not np.any(bits[i]) and not np.any(membership[i]),'ONLINE_POST_STOP')
             continue
         require(s['collected_rows'] == 262144 and s['rollout_committed'] in (0,1)
                 and s['scheduler_invalid'] in (0,1) and s['wrapper_invalid'] in (0,1), 'COLLECT')
@@ -69,6 +112,7 @@ def read_chunk(metrics, *, index, previous_rollouts, previous_head,
             require(s['first_failed_minibatch'] == expected_fail and all(s[k] == 0 for k in
                     ('committed_updates','head_updates','active_updates','valid_visits','unique_valid_rows'))
                     and all(not np.any(x) for x in v.values()), 'REJECT_ROLLBACK')
+            if has_online:require(not np.any(bits[i]) and not np.any(membership[i]),'ONLINE_REJECT')
             rejected = True
             continue
         require(not s['scheduler_invalid'] and not s['wrapper_invalid'] and s['attempted_updates'] == s['committed_updates'] == 40
@@ -82,6 +126,7 @@ def read_chunk(metrics, *, index, previous_rollouts, previous_head,
         require(not calibration or u > 0, 'CALIBRATION_SUPPORT')
         require(np.all((m >= 0) & (m <= 4096)) and np.all(m.sum(axis=1) == (0 if calibration else u)), 'VISITS')
         require(np.array_equal(h, (m > 0).astype(np.int32)), 'HEAD_MASK')
+        if has_online:online_minibatch_support(bits[i],membership[i],u,m,v['mb_kl_rows'],calibration)
         require(np.all((pn >= 0) & (an >= 0) & (alpha >= 0) & (alpha <= 1)
                        & (contribution >= 0) & (loss >= 0)), 'NUMERIC_RANGE')
         cosine,kl,kr=(v[k] for k in ('mb_grad_cosine','mb_policy_kl','mb_kl_rows'))
@@ -105,7 +150,8 @@ def read_chunk(metrics, *, index, previous_rollouts, previous_head,
     require(sidecar_rollouts == previous_rollouts+committed and
             sidecar_head == previous_head+totals['head_updates'], 'SIDECAR_COUNTER')
     return dict(index=j+1, status=status, committed_rollouts=committed,
-                sidecar_rollouts=sidecar_rollouts, sidecar_head=sidecar_head, **totals)
+                sidecar_rollouts=sidecar_rollouts, sidecar_head=sidecar_head, **totals,
+                **({'online_witness':True} if has_online else {}))
 
 
 # The numeric receipt is small; this is not the dense/sparse experience store
@@ -144,11 +190,12 @@ def _root(path):
 
 
 def _decode_metrics(payload):
-    require(type(payload) is dict and set(payload) == {'cap1_'+k for k in SCALARS+VECTORS}, 'DISK_KEYS')
+    expected={'cap1_'+k for k in SCALARS+VECTORS}
+    require(type(payload) is dict and set(payload) in (expected,expected|ONLINE_KEYS),'DISK_KEYS')
     result = {}
     for k, value in payload.items():
         name = k[5:]
-        integer = name in SCALARS or name in INT_VECTORS
+        integer = name in SCALARS or name in INT_VECTORS or k in ONLINE_KEYS
         require(type(value) is dict and set(value) == {'dtype','values'} and
                 value['dtype'] == ('int32' if integer else 'float32'), 'DISK_DTYPE '+k)
         raw = np.asarray(value['values'])
@@ -179,8 +226,11 @@ def read_prefix(path):
         require(len(raw) <= RECEIPT_CAP, 'DISK_CAP')
         obj = json.loads(raw,object_pairs_hook=_json_pairs)
         require(type(obj) is dict and set(obj) == {'schema','index','status','sidecar_rollouts','sidecar_head','metrics'}
-                and obj['schema'] == 'CAP1_RECEIPT_V3' and type(obj['index']) is int and obj['index'] == i
+                and obj['schema'] in ('CAP1_RECEIPT_V3','CAP1_RECEIPT_V4') and type(obj['index']) is int and obj['index'] == i
                 and _encode(obj) == raw, 'DISK_SCHEMA')
+        require((obj['schema']=='CAP1_RECEIPT_V4')==(ONLINE_KEYS<=set(obj['metrics'])) and
+                (not rows or rows[-1].get('online_witness',False)==(obj['schema']=='CAP1_RECEIPT_V4')),
+                'ONLINE_DISK_VERSION')
         row = read_chunk(_decode_metrics(obj['metrics']),index=(i-1)%4+1,
             previous_rollouts=previous_rollouts,previous_head=previous_head,
             sidecar_rollouts=obj['sidecar_rollouts'],sidecar_head=obj['sidecar_head'],status=obj['status'])
@@ -189,7 +239,7 @@ def read_prefix(path):
     return rows
 
 
-def make_callback(path, *, include_experience=False, include_checkpoint=False):
+def make_callback(path, *, include_experience=False, include_checkpoint=False, include_online_witness=False):
     """Bind the generated chunk/STOP ABI to immutable raw numeric receipts.
 
     New run only; never resume or overwrite. Does not authorize dispatch,
@@ -203,6 +253,7 @@ def make_callback(path, *, include_experience=False, include_checkpoint=False):
     require(not read_prefix(root), 'FRESH_ROOT')
     expected = []
     require(type(include_experience) is bool and type(include_checkpoint) is bool and (not include_checkpoint or include_experience), 'EXPERIENCE_MODE')
+    require(type(include_online_witness) is bool and (not include_online_witness or include_checkpoint),'ONLINE_MODE')
     require(not list(root.glob('cap1_sidecar_*.npz')), 'FRESH_CHECKPOINT')
     checkpoint_previous=None
     checkpoint_pins=[]
@@ -224,6 +275,7 @@ def make_callback(path, *, include_experience=False, include_checkpoint=False):
                 p=checkpoint._path(root,j)
                 require(p.is_file() and not p.is_symlink() and p.stat().st_size<=checkpoint.CAP and hashlib.sha256(p.read_bytes()).hexdigest()==pin,'CHECKPOINT_CHANGED')
         require((experience is not None)==include_experience, 'EXPERIENCE_ABI')
+        require((ONLINE_KEYS<=set(metrics))==include_online_witness,'ONLINE_CALLBACK_ABI')
         prefix = read_prefix(root)
         require(prefix == expected and len(prefix) < 8 and
                 (not prefix or prefix[-1]['status'] == 'COMMITTED'), 'CALLBACK_PREFIX')
@@ -240,7 +292,7 @@ def make_callback(path, *, include_experience=False, include_checkpoint=False):
             if include_checkpoint:
                 checkpoint.validate(checkpoint.arrays(sidecar),row,checkpoint.digest(staged[0]),checkpoint_previous)
             del arrays
-        obj = dict(schema='CAP1_RECEIPT_V3',index=row['index'],status=status,
+        obj = dict(schema='CAP1_RECEIPT_V4' if include_online_witness else 'CAP1_RECEIPT_V3',index=row['index'],status=status,
                    sidecar_rollouts=nr,sidecar_head=nh,
                    metrics={k:dict(dtype=str(np.asarray(v).dtype),values=np.asarray(v).tolist()) for k,v in metrics.items()})
         raw = _encode(obj)

@@ -135,6 +135,37 @@ class Tests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,'CAP1_PROTECTED_ENDPOINT_SCHEMA'):
             protected_row_witness(np,before,after,learning)
 
+    def test_pack_online_witness(self):
+        from .rollout_binding import pack_online_witness
+        from .receipt import online_masks
+        ids=np.arange(128,dtype=np.int32)
+        shape=(128,32)
+        o=np.zeros(shape+(103,),np.float32);n=o.copy()
+        discount=np.ones(shape,np.float32);discount[0,0]=0;n[0,1,9]=1
+        flags={k:np.zeros(shape,np.int32) for k in (*FLAGS,'truncation')}
+        for i,k in enumerate(flags):flags[k][0,i+2]=1
+        data=SimpleNamespace(observation={'state':o},next_observation={'state':n},
+                             discount=discount,extras={'state_extras':flags})
+        mask=np.ones((8192,32),bool);mask[0,:10]=False
+        packed=pack_online_witness(np,data,mask,ids)
+        np.testing.assert_array_equal(online_masks(packed),mask[ids])
+        self.assertEqual(int(packed[-1,1]),-1)
+        for i in range(11):
+            bad=packed.copy();bad[i,1]^=1
+            with self.assertRaisesRegex(ValueError,'ONLINE_MASK_REPLAY'):online_masks(bad)
+
+    def test_online_action_witness(self):
+        from .rollout_binding import online_action_witness
+        ids=np.arange(128,dtype=np.int32)
+        base=np.zeros((8192,1,29),np.float32);base[0,0,0]=.25
+        raw=np.broadcast_to(base,(8192,32,29))
+        action=np.broadcast_to(np.tanh(base),raw.shape)
+        data=SimpleNamespace(action=action,extras={'policy_extras':{'raw_action':raw}})
+        self.assertTrue(online_action_witness(np,data,ids,np.tanh))
+        wrong=np.tanh(base);wrong[0,0,0]=0
+        data.action=np.broadcast_to(wrong,raw.shape)
+        self.assertFalse(online_action_witness(np,data,ids,np.tanh))
+
     def test_continuation_witness(self):
         from .rollout_binding import continuation_witness
         for n in (0,1,19,37):

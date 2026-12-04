@@ -134,6 +134,20 @@ def census_summary(snapshot,tag):
                 mastery_checks=checks.tolist(),eligible_if_protected=checks.all(axis=0).tolist())
 
 
+def verify_online_overlap(bits,dense_meta,online,dense):
+    """Exact cross-check of recorded online masks on independently stored lanes."""
+    import numpy as np
+    from .receipt import online_masks
+    require(bits.shape==(len(dense_meta),11,128),'ONLINE_PREFIX_SHAPE')
+    slots={l:i for i,l in enumerate(online)}
+    pairs=[(i,slots[l]) for i,l in enumerate(dense) if l in slots]
+    for b,m in zip(bits,dense_meta):
+        valid=online_masks(b)
+        require(all(np.array_equal(valid[j],(m[i,:,9]&1)!=0) for i,j in pairs),
+                'ONLINE_DENSE_MISMATCH')
+    return len(pairs)
+
+
 def independent_learning_prefix(root,numeric,experience,checkpoints):
     """Reopen pinned receipt/experience/sidecar triples for half/full review.
 
@@ -154,7 +168,7 @@ def independent_learning_prefix(root,numeric,experience,checkpoints):
         require(row['index']==exp['index']==side['index']==j and
                 side['receipt_sha256']==row['sha256']==exp['receipt_sha256'] and
                 side['experience_sha256']==exp['sha256'],'LEARNING_TRIPLE_PIN')
-        require(row['status']=='COMMITTED','LEARNING_COMMITTED')
+        require(row['status']=='COMMITTED' and row.get('online_witness') is True,'LEARNING_COMMITTED_ONLINE')
         rp=receipt._path(root,j)
         require(rp.is_file() and not rp.is_symlink() and rp.stat().st_size<=receipt.RECEIPT_CAP,'LEARNING_RECEIPT_FILE')
         raw=rp.read_bytes()
@@ -169,6 +183,8 @@ def independent_learning_prefix(root,numeric,experience,checkpoints):
         last,w=dense_learning_witness(arrays['dense_raw'],arrays['dense_meta'],
                 met['cap1_unique_valid_rows'][:c],met['cap1_mb_valid_rows'][:c],
                 met['cap1_mb_kl_rows'][:c],plan['online'],plan['dense'],start=start,last=last)
+        overlap=verify_online_overlap(met[receipt.ONLINE_KEY][:c],arrays['dense_meta'],plan['online'],plan['dense'])
+        require(overlap==w['overlap_lanes'],'ONLINE_OVERLAP_COUNT')
         snap=checkpoint.read(sp,row,exp['sha256'],exp['seen_sha256'],previous)
         require(store._sha_file(ep)==exp['sha256'] and hashlib.sha256(sp.read_bytes()).hexdigest()==side['sha256'],'LEARNING_FILE_CHANGED')
         # The existing first-half guard remains false; no L2 on partial evidence.
@@ -190,7 +206,7 @@ def independent_learning_prefix(root,numeric,experience,checkpoints):
                 valid_visits=sum(x['valid_visits'] for x in q)))
         del arrays
     return dict(chunks=chunks,halves=halves,typed_sidecar_replay=True,
-                dense_overlap_only=True,native_equivalence_verified=False,
+                full_online_mask_accounting=True,dense_overlap_only=True,native_equivalence_verified=False,
                 mastery_release=False,predictor=dict(D01=experience['D01'],
                 D02=None,D03=None,D04=None,status='FIT_NOT_AUTHORIZED'),
                 capability_validated=False)

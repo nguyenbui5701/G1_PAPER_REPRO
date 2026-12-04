@@ -72,6 +72,16 @@ class Tests(unittest.TestCase):
                                       last=np.zeros((128,103),np.float32))
         self.assertEqual(q['known_valid_rows'],128)
 
+    def test_online_dense_overlap(self):
+        import numpy as np
+        online=tuple(range(128));dense=tuple(range(126,254))
+        bits=np.full((1,11,128),-1,np.int32)
+        m=np.zeros((1,128,32,12),np.int32);m[0,:2,:,9]=1
+        self.assertEqual(g.verify_online_overlap(bits,m,online,dense),2)
+        m[0,1,31,9]=0
+        with self.assertRaisesRegex(ValueError,'ONLINE_DENSE_MISMATCH'):
+            g.verify_online_overlap(bits,m,online,dense)
+
     def test_census_summary(self):
         import numpy as np
         from .core import lane_plan

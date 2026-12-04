@@ -321,6 +321,23 @@ class Tests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError,'LEARNING_ANCHOR'):
                 p.production_learning_projection(bad)
 
+    def test_production_evidence_projection(self):
+        raw=("def train():\n    result=f(\n        minibatch=cap1_mb)\n"
+             "    cap_counts={\n        'cap1_first_failed_minibatch':cap_receipt['cap1_first_failed_minibatch'],\n    }\n")
+        out=p.production_evidence_projection(raw)
+        for old,new in reversed(p.EVIDENCE_EDITS):out=out.replace(new,old,1)
+        self.assertEqual(out,raw)
+        for old,new in p.EVIDENCE_EDITS:
+            with self.assertRaisesRegex(RuntimeError,'ONLINE_GENERATED_ANCHOR'):
+                p.production_evidence_projection(raw.replace(old,''))
+            with self.assertRaisesRegex(RuntimeError,'ONLINE_GENERATED_ANCHOR'):
+                p.production_evidence_projection(raw+old)
+
+    def test_artifact_prefix_inventory(self):
+        self.assertEqual(p.artifact_names_for_prefix(0),set())
+        self.assertEqual(p.artifact_names_for_prefix(8),p.artifact_names())
+        with self.assertRaisesRegex(RuntimeError,'PARTIAL_PREFIX_COUNT'):p.artifact_names_for_prefix(9)
+
     def test_production_generated_preflight(self):
         import hashlib
         from unittest.mock import patch

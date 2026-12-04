@@ -154,6 +154,36 @@ def row_mask(data):
     return keep,ok
 
 
+def online_action_witness(xp,data,ids,postprocess):
+    """Match actual bounded actor action to the admitted raw-action transform."""
+    raw=data.extras['policy_extras']['raw_action'];action=data.action
+    if raw.shape!=action.shape or action.shape!=(8192,32,29) or raw.dtype!=xp.float32 or action.dtype!=xp.float32:
+        raise ValueError('CAP1_ONLINE_ACTION_SCHEMA')
+    a=action[ids];r=raw[ids];expected=postprocess(r)
+    if expected.shape!=a.shape or expected.dtype!=a.dtype:
+        raise ValueError('CAP1_ONLINE_ACTION_TRANSFORM')
+    return xp.all(xp.isfinite(r)&xp.isfinite(a)&(xp.abs(a)<=1)&
+                  (expected==a)&(xp.signbit(expected)==xp.signbit(a)))
+
+
+def pack_online_witness(xp,data,mask,ids):
+    """Eleven 32-bit planes per selected trajectory, exact online order.
+
+    First ten are the original validity predicates; last is the actual mask.
+    This records no new observations, actions, gradients or native steps.
+    """
+    if ids.shape!=(128,) or ids.dtype!=xp.int32 or mask.shape!=(8192,32) or mask.dtype!=xp.bool_:
+        raise ValueError('CAP1_ONLINE_WITNESS_SCHEMA')
+    o=data.observation['state'][ids];n=data.next_observation['state'][ids]
+    ex=data.extras['state_extras']
+    planes=[data.discount[ids]==1,xp.all(o[...,9:12]==n[...,9:12],axis=-1)]
+    planes.extend(ex[k][ids]==0 for k in (*FLAGS,'truncation'))
+    planes.append(mask[ids])
+    bits=xp.left_shift(xp.uint32(1),xp.arange(32,dtype=xp.uint32))
+    return xp.stack([xp.sum(p.astype(xp.uint32)*bits,axis=-1,dtype=xp.uint32)
+                     for p in planes]).astype(xp.int32)
+
+
 def calibration(obs,next_obs,mask):
     """Population std of first committed selected valid residuals, float32.
 
@@ -182,7 +212,7 @@ def initial(head_optimizer):
 
 
 def stage(before_training,before_env,key,sidecar,*,data,derived,next_env,key_sgd,next_key,
-          env_step_increment,lc_valid,normalize,minibatch):
+          env_step_increment,lc_valid,normalize,minibatch,source_witness=False,action_postprocess=None):
     """Bridge actual LC replay to CAP1 transaction; sidecar survives host resets."""
     from . import transaction, census, experience
     from .core import lane_plan
@@ -211,6 +241,10 @@ def stage(before_training,before_env,key,sidecar,*,data,derived,next_env,key_sgd
         lambda _:(sidecar.scale,jnp.asarray(True)),None)
     # Enforce the original continuation budget and calibration once only.
     valid=lc_valid&flags_ok&wrapper_ok&scale_ok&source_ok&identity_ok&experience_ok&~c1.bad&(sidecar.epoch_started==epoch)&(sidecar.rollouts>=0)&(sidecar.rollouts<38)
+    if type(source_witness) is not bool or (source_witness and not callable(action_postprocess)):
+        raise ValueError('CAP1_ONLINE_WITNESS_MODE')
+    if source_witness:
+        valid=valid&online_action_witness(jnp,data,ids,action_postprocess)
     import optax
     valid=valid&(env_step_increment==262144)&continuation_witness(jnp,
         before_training.env_steps,adam_count(before_training.optimizer_state,optax.ScaleByAdamState),
@@ -222,7 +256,8 @@ def stage(before_training,before_env,key,sidecar,*,data,derived,next_env,key_sgd
         next_env_steps=before_training.env_steps+env_step_increment,next_scale=new_scale,valid=valid,
         normalize=normalize,minibatch=minibatch,enabled=~first,calibrating=first,
         normalizer_ok=lambda norm:(norm.count.shape==() and norm.count.dtype==jnp.float32)&
-            (norm.count==before_training.normalizer_params.count+jnp.float32(262144)))
+            (norm.count==before_training.normalizer_params.count+jnp.float32(262144)),
+        online_ids=ids if source_witness else None)
     committed=receipt['cap1_rollout_commit']
     accepted=jax.lax.cond(committed,lambda _:c1,lambda _:sidecar.census,None)
     first_epoch=jax.lax.cond(committed&(sidecar.rollouts==18),lambda _:c1,lambda _:sidecar.first_epoch,None)
@@ -233,6 +268,9 @@ def stage(before_training,before_env,key,sidecar,*,data,derived,next_env,key_sgd
         cap1_scheduler_invalid=(~identity_ok).astype(jnp.int32),
         cap1_wrapper_invalid=(~wrapper_ok).astype(jnp.int32),
         cap1_unique_valid_rows=jnp.where(committed,jnp.sum(mask[ids],dtype=jnp.int32),0).astype(jnp.int32))
+    if source_witness:
+        packed=pack_online_witness(jnp,data,mask,ids)
+        receipt=dict(receipt,cap1_online_bits=jnp.where(committed,packed,jnp.zeros_like(packed)))
     metrics={**metrics,**{'cap1_x_'+k:v for k,v in experience_payload.items()}}
     return out,following,metrics,receipt
 
