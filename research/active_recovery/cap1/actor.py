@@ -57,6 +57,30 @@ def shared_put(params,shared):
     return result
 
 
+
+def checked_shared_put(ppo_grad, shared):
+    """Production raw-gradient wiring guard, before clipping/Adam.
+
+    Preserve the exact original tracer/array objects on all forbidden leaves,
+    and use the actual capped shared-gradient leaves on the permitted path.
+    This is structural provenance at trace time, not an Adam-displacement test.
+    """
+    mixed=shared_put(ppo_grad,shared)
+    permitted=jax.tree_util.tree_leaves(shared)
+    received=jax.tree_util.tree_leaves(shared_get(mixed))
+    original_forbidden=(ppo_grad.policy['params'][NAMES[-1]],ppo_grad.value)
+    mixed_forbidden=(mixed.policy['params'][NAMES[-1]],mixed.value)
+    before,old_tree=jax.tree_util.tree_flatten(original_forbidden)
+    after,new_tree=jax.tree_util.tree_flatten(mixed_forbidden)
+    if (len(permitted)!=6 or len(received)!=6 or
+            any(a is not b for a,b in zip(permitted,received))):
+        raise ValueError('CAP1_SHARED_GRADIENT_WIRING')
+    if (old_tree!=new_tree or len(before)!=12 or len(after)!=12 or
+            any(a is not b for a,b in zip(before,after))):
+        raise ValueError('CAP1_FORBIDDEN_GRADIENT_WIRING')
+    return mixed
+
+
 def bind_latent(networks, ppo_networks, statistics, linen, *, normalize_observations):
     """Use the same source MLP and Swish, no approximation of Dense arithmetic.
 

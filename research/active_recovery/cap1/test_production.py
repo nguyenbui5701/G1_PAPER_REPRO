@@ -135,4 +135,21 @@ class Tests(unittest.TestCase):
                 p.read_edge_r1_evidence(tmp)
 
 
+
+    def test_integrated_delta(self):
+        code=p.INTEGRATED_CODE
+        docs=p.INTEGRATED_DOCS
+        evidence={p.EDGE_R1_EVIDENCE+'/'+n for n in p.EDGE_R1_PINS}
+        changed=code|docs|evidence
+        recent={p.CAP_PREFIX+n for n in ('actor.py','rollout_binding.py','production.py',
+            'test_binding.py','test_production.py')}|docs
+        p.integrated_delta(changed,recent)
+        for a,b in ((changed|{'G1_RESEARCH_RULES.md'},recent),
+                    (changed-{'research/active_recovery/cap1/actor.py'},recent),
+                    (changed,recent|{'m463_push_ppo_train.py'}),
+                    (changed,recent-{'research/active_recovery/cap1/test_binding.py'})):
+            with self.assertRaisesRegex(RuntimeError,'CAP1_PRODUCTION_INTEGRATED_'):
+                p.integrated_delta(a,b)
+
+
 if __name__=='__main__':unittest.main()

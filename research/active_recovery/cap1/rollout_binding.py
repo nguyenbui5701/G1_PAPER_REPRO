@@ -221,7 +221,7 @@ def callbacks(*,loss_fn,optimizer,gradients,optax,axis,networks,ppo_networks,sta
         return (jnp.where(ok,loss,jnp.nan),metrics),g
     mb=partial(learning.stage_lc_minibatch,
         loss_and_pgrad=checked_pgrad,
-        shared_get=actor.shared_get,shared_put=actor.shared_put,latent_apply=latent,
+        shared_get=actor.shared_get,shared_put=actor.checked_shared_put,latent_apply=latent,
         ppo_optimizer=optimizer,head_optimizer=head_opt,apply_updates=optax.apply_updates,
         policy_kl_fn=policy_kl)
     return head_opt,mb

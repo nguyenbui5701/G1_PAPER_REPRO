@@ -111,4 +111,36 @@ class Tests(unittest.TestCase):
         self.assertTrue(jax.jit(lambda:wrapped_transition_witness(jnp,data,before,after))())
 
 
+
+    def test_production_gradient_wiring(self):
+        from typing import NamedTuple
+        from unittest.mock import patch
+        from . import actor
+        class Params(NamedTuple):
+            policy: object
+            value: object
+            def replace(self,**kw):return self._replace(**kw)
+        p=Params({'params':{n:{'kernel':jnp.zeros(s,jnp.float32),
+                    'bias':jnp.zeros(s[1],jnp.float32)} for n,s in zip(actor.NAMES,actor.SHAPES)}},
+                    tuple(jnp.zeros(2,jnp.float32) for _ in range(10)))
+        shared=jax.tree_util.tree_map(lambda x:x+1,actor.shared_get(p))
+        result=actor.checked_shared_put(p,shared)
+        self.assertIs(result.value,p.value)
+        self.assertIs(result.policy['params']['hidden_3'],p.policy['params']['hidden_3'])
+        got=jax.jit(actor.checked_shared_put)(p,shared)
+        for x,y in zip(jax.tree_util.tree_leaves(got),jax.tree_util.tree_leaves(result)):
+            np.testing.assert_array_equal(x,y)
+        real=actor.shared_put
+        def wrong_value(g,s):
+            return real(g,s).replace(value=tuple(x+1 for x in g.value))
+        def wrong_shared(g,s):
+            return real(g,jax.tree_util.tree_map(lambda x:x+1,s))
+        for bad,label in ((wrong_value,'FORBIDDEN'),(wrong_shared,'SHARED')):
+            with patch.object(actor,'shared_put',bad):
+                with self.assertRaisesRegex(ValueError,'CAP1_'+label+'_GRADIENT_WIRING'):
+                    actor.checked_shared_put(p,shared)
+        with self.assertRaisesRegex(ValueError,'CAP1_FORBIDDEN_GRADIENT_WIRING'):
+            actor.checked_shared_put(p.replace(value=p.value[:-1]),shared)
+
+
 if __name__=='__main__':unittest.main()
