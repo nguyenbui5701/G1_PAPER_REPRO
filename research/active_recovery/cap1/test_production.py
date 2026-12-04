@@ -21,6 +21,46 @@ def fixture():
 class Tests(unittest.TestCase):
 
 
+
+    def test_r5f_r4_held_coverage_scope(self):
+        from unittest.mock import patch
+        from .qualification import blob
+        from .qualification_admission import canonical
+        from .checkpoint import PARENT_SHA
+        from .core import lane_plan
+        plan=lane_plan()
+        old_ids=p.r5f_protected_ids(plan)
+        ids=p.r5f_protected_ids(plan,offset=8)
+        self.assertEqual(len(ids),8)
+        self.assertFalse(set(ids)&(set(old_ids)|set(plan['learning'])))
+        self.assertEqual(ids,tuple(i for i in range(8192) if i not in set(plan['learning']))[8:16])
+        with self.assertRaises(RuntimeError):p.r5f_protected_ids(plan,offset=1)
+        scope=dict(reset_lanes=8,ticks=1536,paired_native_steps=24576,
+                   optimizer_updates=0,prephysics_prefix_pairs=1,protected_offset=8)
+        self.assertEqual(p.r5f_revision_scope('R4'),scope)
+        self.assertEqual(p.r5f_r3_scope()['ticks'],608)
+        old=b'header\n'+p.R5F_R3_MARKER+b'{"historical":true}\n'
+        source='1'*40;launcher='2'*64
+        auth=dict(id='H4-M42-CAP1-R5F-R4',source_head=source,launcher_sha256=launcher,
+            parent_sha256=PARENT_SHA,output=str(p.R5F_R4_OUT),scope=scope,training_authorized=False)
+        new=old.replace(p.R5F_R3_MARKER,p.R5F_R4_CLOSED)+p.R5F_R4_MARKER+canonical(auth)
+        with patch.object(p,'R5F_R4_ROOT_BLOB',blob(old)):
+            self.assertEqual(p.r5f_r4_marker(old,new,source,launcher),auth)
+            for bad in (old,new+b'OTHER_GO: x\n',new.replace(b'false',b'true'),new+b'\n'):
+                with self.assertRaises(RuntimeError):p.r5f_r4_marker(old,bad,source,launcher)
+        d='a'*64
+        trace=[[d,d,0,0,0,0,0] for _ in range(1536)]
+        trace[0][2]=255
+        trace[1][3]=1
+        trace[2][6]=2
+        trace[3][2]=2
+        self.assertEqual(p.r5f_replay_trace(trace,ticks=1536)[1],'WRAPPED_COVERAGE_HOLD')
+        trace[4][3]=trace[4][4]=1
+        self.assertEqual(p.r5f_replay_trace(trace,ticks=1536)[1],'WRAPPED_DIFFERENTIAL_PASS')
+        with self.assertRaises(RuntimeError):p.r5f_replay_trace(trace)
+        trace[-1][1]='b'*64
+        with self.assertRaises(RuntimeError):p.r5f_replay_trace(trace,ticks=1536)
+
     def test_r5f_r3_held_marker_scope(self):
         from unittest.mock import patch
         from .qualification import blob
