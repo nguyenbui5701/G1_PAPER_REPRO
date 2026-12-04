@@ -428,6 +428,50 @@ def r5f_raw_budget(plan):
         disk_cap=160*1024**2,raw_union_fits=current+added<=151*1024**2)
 
 
+
+def r5f_stop_witness(jax,np,ref,got,fields,action,tick):
+    """Bounded host-only failure forensics; never a replacement equality gate."""
+    import hashlib
+    left,lt=jax.tree_util.tree_flatten_with_path(ref)
+    right,rt=jax.tree_util.tree_flatten_with_path(strip_scheduler_fields(got,fields))
+    result=dict(tick=tick,tree_equal=lt==rt,reference_leaves=len(left),
+                protected_leaves=len(right),groups={},scheduler={},
+                action_sha256=hashlib.sha256(np.asarray(action).tobytes()).hexdigest())
+    def compare(a,b):
+        x=np.asarray(a);y=np.asarray(b)
+        if x.shape!=y.shape or x.dtype!=y.dtype:
+            return dict(equal=False,schema_equal=False)
+        a_bytes=x.tobytes();b_bytes=y.tobytes()
+        z=np.frombuffer(a_bytes,np.uint8)!=np.frombuffer(b_bytes,np.uint8)
+        detail=dict(equal=not bool(z.any()),schema_equal=True,
+                    finite=bool(np.isfinite(x).all() and np.isfinite(y).all()),
+                    different_bytes=int(z.sum()))
+        if x.ndim and x.shape[0]==R5F_LANES:
+            detail['different_lanes']=np.flatnonzero(z.reshape(R5F_LANES,-1).any(axis=1)).tolist()
+        return detail
+    if lt==rt and len(left)==len(right):
+        for (path,x),(_,y) in zip(left,right):
+            name=jax.tree_util.keystr(path)
+            group=name.split('.')[1].split('[')[0] if name.startswith('.') else 'other'
+            d=compare(x,y)
+            g=result['groups'].setdefault(group,dict(leaves=0,mismatched=0,nonfinite=0,first_mismatch=None))
+            g['leaves']+=1
+            if not d['equal']:
+                g['mismatched']+=1
+                if g['first_mismatch'] is None:g['first_mismatch']=dict(path=name,**d)
+            if d.get('finite') is False:g['nonfinite']+=1
+    for name in ('rng','steps','h4_boundary','m463_event','m463_repeat','m463_next',
+                 'm463_direction','m463_phase_target','m463_no_push','m463_push_count',
+                 'm463_magnitude','truncation'):
+        if name in ref.info and name in got.info:
+            result['scheduler'][name]=compare(ref.info[name],got.info[name])
+        else:result['scheduler'][name]=dict(missing=True)
+    for name in ('cap1_bad','cap1_checked','cap1_learning','cap1_episode','cap1_lane'):
+        x=np.asarray(got.info[name]) if name in got.info else None
+        result['scheduler'][name]=(x.tolist() if x is not None and x.shape==(R5F_LANES,)
+                                    and x.dtype.kind in 'biu' else None)
+    return result
+
 def r5f_wrapped_differential(root,wrapped,initial,policy):
     """Held paired actual wrapper trajectory; admission/typed policy binding required.
 
@@ -492,7 +536,18 @@ def r5f_wrapped_differential(root,wrapped,initial,policy):
                 np.all(np.isfinite(a)) and np.all(np.abs(a)<=1),'R5F_ACTION')
         ref,got=run(ref,got,action)
         a,b=jax.device_get((ref,got))
-        require(compare(a,strip_scheduler_fields(b,FIELDS),'R5F_STEP_'+str(tick))==leaves,'R5F_LEAVES')
+        try:
+            require(compare(a,strip_scheduler_fields(b,FIELDS),'R5F_STEP_'+str(tick))==leaves,'R5F_LEAVES')
+        except RuntimeError:
+            # Capture existing outputs only; no extra step, tolerance, or retry.
+            try:
+                import json
+                print('CAP1_R5F_STOP_WITNESS '+json.dumps(
+                    r5f_stop_witness(jax,np,a,b,FIELDS,action,tick),
+                    sort_keys=True,allow_nan=False),flush=True)
+            except Exception as exc:
+                print('CAP1_R5F_STOP_WITNESS_ERROR '+repr(exc)[:512],flush=True)
+            raise
         row=r5f_step_counts(np,a,b,ids,tick,previous_episode,previous_done)
         trace.append(r5f_tick_record(jax,np,a,b,FIELDS))
         for k,v in row.items():counts[k]+=v

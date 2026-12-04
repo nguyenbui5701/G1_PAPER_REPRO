@@ -19,6 +19,33 @@ def fixture():
 
 
 class Tests(unittest.TestCase):
+    def test_r5f_stop_witness(self):
+        import numpy as np
+        from types import SimpleNamespace as S
+        class State:
+            def __init__(self,info,data):
+                self.info=info;self.data=data
+            def replace(self,**kw):
+                return State(kw.get('info',self.info),self.data)
+        def flatten(x):
+            return ([('.data.qpos',x.data)]+[(".info['"+k+"']",v)
+                    for k,v in sorted(x.info.items())],tuple(sorted(x.info)))
+        fake=S(tree_util=S(tree_flatten_with_path=flatten,keystr=lambda x:x))
+        x=np.zeros((8,36),np.float32);y=x.copy();y[2,4]=1
+        info={'m463_event':np.zeros(8,np.int32)}
+        got=State(dict(info,cap1_bad=np.zeros(8,np.bool_),cap1_checked=np.ones(8,np.int32)),y)
+        fields=('cap1_bad','cap1_checked')
+        v=p.r5f_stop_witness(fake,np,State(info,x),got,fields,np.zeros((8,29),np.float32),1)
+        self.assertTrue(v['tree_equal'])
+        self.assertEqual(v['groups']['data']['mismatched'],1)
+        self.assertEqual(v['groups']['data']['first_mismatch']['different_lanes'],[2])
+        self.assertTrue(v['scheduler']['m463_event']['equal'])
+        self.assertEqual(v['scheduler']['cap1_bad'],[False]*8)
+        self.assertTrue(v['scheduler']['rng']['missing'])
+        self.assertEqual(v['scheduler']['cap1_checked'],[1]*8)
+        self.assertIsNone(v['scheduler']['cap1_lane'])
+        self.assertEqual(len(v['action_sha256']),64)
+
     def test_claim_once(self):
         c,e,cfg,ctx,calls,init,layout=fixture();c.initialize(ctx,e,cfg,init,layout)
         self.assertIs(ctx['environment'],e);self.assertIsNone(c.context);self.assertEqual(calls,['init','layout'])
