@@ -1,7 +1,7 @@
 """Held focused CAP1 qualification: accepted-source delta and disposable Adam.
 
-No CLI, native constructor, rollout, training dispatch, or authority. The
-future admitted caller must supply the actual typed production template.
+No CLI, rollout, training dispatch, or authority. Native template and learning
+paths remain hard held pending distinct one-use admission.
 """
 import hashlib
 import json
@@ -100,6 +100,7 @@ def qualify_learning(root,template):
     from .production import require_context
     ctx=require_context(root)
     require(ctx.get('qualification_role')=='CAP1_DISPOSABLE_LEARNING' and ctx.get('training_authorized') is False and ctx.get('learning_qualification_attempted') is False,'QUAL_CONTEXT')
+    require(ctx.get('template_attempted') is True and template is not None and ctx.get('template') is template,'LEARNING_TEMPLATE_IDENTITY')
     ctx['learning_qualification_attempted']=True
     import functools
     import jax
@@ -183,3 +184,132 @@ def qualify_learning(root,template):
     nbad=compare_tree(jax,np,bad,args[0],'CAP1_REJECT_STATE')
     require(sha((Path(root)/legacy.PTR_CLEAR_LAT_PARENT/legacy.PTR_CLEAR_FULL).read_bytes())==checkpoint.PARENT_SHA,'PARENT_UNCHANGED')
     return dict(status='DISPOSABLE_LEARNING_PASS',shape=[B,T],typed_parent_verified=True,disabled_state_leaves=n0,active_state_leaves=n1,forbidden_raw_gradient_leaves=forbidden,reject_state_leaves=nbad,reference_updates=2,cap1_proposals=3,physical_transitions=0,training_optimizer_updates=0,peak_vram_verified=False,native_scheduler_verified=False,training_authorized=False)
+
+
+TRAIN_BLOB='66ee2308cc015f51d6f3fc3d98fc1830b89cfe53'
+
+
+def template_source(raw):
+    """Project only the original Brax initialization blocks; never call train."""
+    import ast
+    require(blob(raw)==TRAIN_BLOB,'TEMPLATE_TRAIN_PIN')
+    s=raw.decode('utf8')
+    def block(a,b):
+        require(s.count(a)==s.count(b)==1 and s.index(a)<s.index(b),'TEMPLATE_ANCHOR')
+        return s[s.index(a):s.index(b)]
+    start=block('  key = jax.random.PRNGKey(seed)\n','  loss_fn = functools.partial(\n')
+    init=block('  # Initialize model params and training state.\n','  if (\n      restore_checkpoint_path is not None\n')
+    old='  env_state = reset_fn(key_envs)\n'
+    new='  env_state = jax.eval_shape(reset_fn,key_envs)\n'
+    require(start.count(old)==1,'TEMPLATE_RESET_ANCHOR')
+    projected=start.replace(old,new)
+    require(projected.replace(new,old)==start,'TEMPLATE_REVERSE')
+    header='''def native_template(environment,network_factory,randomization_fn,wrap_env_fn,learning_rate,max_grad_norm,normalize_observations,episode_length,action_repeat):
+  seed=1
+  num_envs=8192
+  process_id=0
+  process_count=local_device_count=local_devices_to_use=device_count=1
+  wrap_env=True
+'''
+    tail='''  return dict(training_state=training_state.replace(env_steps=jnp.asarray(training_state.env_steps)),local_key=local_key,key_envs=key_envs,eval_key=eval_key),env_state
+'''
+    out=header+projected+init+tail
+    tree=ast.parse(out)
+    require(len(tree.body)==1 and isinstance(tree.body[0],ast.FunctionDef),'TEMPLATE_AST')
+    compile(out,'<CAP1 native template>','exec')
+    return out
+
+
+def validate_reset_schema(state):
+    """Check the abstract native reset, not fabricated observation widths."""
+    require(state.done.shape==(1,8192) and set(state.obs)=={'state','privileged_state'},'TEMPLATE_RESET')
+    require(not any(k.startswith('cap1_') for k in state.info),'TEMPLATE_PREMATURE_LANES')
+    sizes={}
+    for name,v in state.obs.items():
+        require(len(v.shape)==3 and v.shape[:2]==(1,8192) and v.shape[2]>0 and str(v.dtype)=='float32','TEMPLATE_OBS '+name)
+        sizes[name]=v.shape[2]
+    require(sizes['state']==103,'TEMPLATE_STATE_WIDTH')
+    return sizes
+
+
+def qualify_native_template(root,args):
+    """Held one constructor and one abstract wrapped reset; no physical step.
+
+    The future distinct one-use admission must bind args and exact source HEAD.
+    No training, policy restore fallback, generated train call or output writes.
+    """
+    from . import production
+    ctx=production.require_context(root)
+    require(ctx.get('qualification_role')=='CAP1_DISPOSABLE_LEARNING' and ctx.get('training_authorized') is False and ctx.get('template_attempted') is False and ctx.get('args') is args and ctx.get('template') is None and ctx.get('constructor_attempted') is False and ctx.get('environment') is None and ctx.get('env_type') is None,'TEMPLATE_CONTEXT')
+    ctx['template_attempted']=True
+    delta=qualify_delta(root,ctx['source_head'])
+    import copy
+    import functools
+    import inspect
+    import sys
+    import m463_push_ppo_train as legacy
+    from ..v3.admission import parent_evidence
+    from m462_ppo_warmstart_run import read_restore_gate,check_source_and_config
+    root=Path(root).resolve()
+    parent=parent_evidence(root)
+    legacy.h4ffe_mode(False,False,True,False)
+    for path,pin in ((args.checkpoint,legacy.SEED1_SHA),(args.restore_report,legacy.H3_CAUSAL_RESTORE_SHA),(args.reward_report,legacy.H4R_REWARD_SHA)):
+        legacy.h4x_file_pin(path,pin)
+    pins=legacy.ptr_clear_bootstrap(args)
+    old=json.loads((root/legacy.H4M12_PARENT/'report.json').read_bytes())
+    for name,pin in old['h4_common_contract']['source_digests'].items():
+        if name not in ('m463_coverage_env.py','m463_instrument_brax.py','m463_push_ppo_train.py'):
+            legacy.h4x_file_pin(root/name,pin)
+    gate,_=read_restore_gate(args.restore_report,args.checkpoint)
+    require(gate['orbax_dir_sha256']==legacy.H4_ORBAX_SHA,'RESTORE_GATE')
+    api=check_source_and_config('A');jax=api['jax']
+    require(jax.__version__=='0.4.35' and jax.default_backend()=='gpu' and jax.process_count()==jax.local_device_count()==1,'CUDA')
+    from brax.envs.wrappers import training as brax_wrapper
+    import m463_coverage_env  # same module admission as the original worker
+    require(blob(Path(inspect.getfile(brax_wrapper)).read_bytes())=='2c09c8268a29d14c832dd07050575e4541ee98af','WRAPPER')
+    require(legacy.h4c_dependency_pins(api)==old['h4x_brax_dependencies']==parent['dependencies'],'DEPENDENCIES')
+    for name,path in pins.items():
+        mod=sys.modules.get(name)
+        require(mod is not None and Path(mod.__file__).resolve()==Path(path),'MODULE '+name)
+    source_cfg=api['source_cfg'];train_cfg=copy.deepcopy(source_cfg)
+    require(bool(source_cfg.push_config.enable),'SOURCE_PUSH')
+    train_cfg.push_config.enable=False
+    require(train_cfg.to_dict()['reward_config']==old['train_reward_config']==json.loads(args.reward_report.read_bytes())['train_reward_config']==parent['reward'],'REWARD')
+    scaled=api['scaled'];scaled.num_timesteps=9961472;scaled.num_evals=3
+    cfg=scaled.to_dict();expected=dict(parent['config'],num_timesteps=9961472,num_evals=3)
+    require(json.loads(json.dumps(cfg))==expected and legacy.m470_fingerprint(cfg)==legacy.H3_FP,'CONFIG')
+    ctx['config']=train_cfg
+    environment=production.make_environment(root,train_cfg)
+    require(environment is ctx['environment'] and environment.action_size==29 and float(environment.dt)==.02,'ENV')
+    ppo=api['ppo'];raw=Path(inspect.getfile(ppo.train)).read_bytes()
+    source=template_source(raw);scope=dict(vars(ppo))
+    exec(compile(source,'<CAP1 native template>','exec'),scope)
+    template,state=scope['native_template'](environment,functools.partial(api['networks'].make_ppo_networks,**cfg['network_factory']),api['randomizer'],api['wrapper'].wrap_for_brax_training,cfg['learning_rate'],cfg.get('max_grad_norm'),cfg['normalize_observations'],cfg['episode_length'],cfg['action_repeat'])
+    sizes=validate_reset_schema(state)
+    ts=template['training_state']
+    require({k:v.shape for k,v in ts.normalizer_params.mean.items()}=={k:(v,) for k,v in sizes.items()},'TEMPLATE_NORM_SHAPE')
+    require(template['local_key'].shape==template['eval_key'].shape==(2,) and template['key_envs'].shape==(1,8192,2) and all(str(template[k].dtype)=='uint32' for k in ('local_key','eval_key','key_envs')),'TEMPLATE_KEYS')
+    require(ctx['constructor_attempted'] is True and ctx['template'] is None,'TEMPLATE_ONCE')
+    ctx['template']=template
+    return template,dict(status='NATIVE_TEMPLATE_PASS',source_delta=delta,template_source_sha256=sha(source.encode()),observation_widths=sizes,constructor_calls=1,abstract_reset_traces=1,physical_transitions=0,training_optimizer_updates=0,typed_restore_verified=False,native_scheduler_verified=False,training_authorized=False)
+
+
+def qualify_pretraining(root,args):
+    """Consolidated held template + disposable learning, not a PPO entrypoint."""
+    from .production import require_context
+    ctx=require_context(root)
+    require(ctx.get('qualification_role')=='CAP1_DISPOSABLE_LEARNING' and ctx.get('training_authorized') is False and ctx.get('pretraining_attempted') is False and ctx.get('args') is args,'PRETRAIN_CONTEXT')
+    ctx['pretraining_attempted']=True
+    from m462_ppo_warmstart_run import GPUMonitor,sample_gpu
+    def check_gpu(v):
+        require(v['total_mib']==12288 and 0<=v['used_mib']<.95*12288,'GPU_BUDGET')
+        return v
+    before=check_gpu(sample_gpu())
+    with GPUMonitor() as monitor:
+        template,native=qualify_native_template(root,args)
+        middle=check_gpu(sample_gpu())
+        learning=qualify_learning(root,template)
+        after=check_gpu(sample_gpu())
+    gpu=monitor.snapshot()
+    require(gpu['samples']>0 and gpu['total_mib']==12288 and not gpu['sampler_errors'] and gpu['peak_used_mib'] is not None and 0<=gpu['peak_used_mib']<.95*12288,'GPU_MONITOR')
+    return dict(status='FOCUSED_TEMPLATE_LEARNING_PASS',native=native,learning=learning,gpu=dict(before=before,after_template=middle,after_learning=after,sampled=gpu),production_peak_vram_verified=False,native_scheduler_verified=False,training_authorized=False,promotion_authorized=False)
