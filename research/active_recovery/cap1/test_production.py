@@ -105,4 +105,34 @@ class Tests(unittest.TestCase):
         for f in (lambda:p.require_context(None),lambda:p.make_environment(None,None),lambda:p.bind_callbacks(None,None,None,None,None),p.runtime_main):
             with self.assertRaisesRegex(RuntimeError,'CAP1_PRODUCTION_RUNTIME_HELD'):f()
 
+
+    def test_edge_r1_evidence(self):
+        import shutil
+        import tempfile
+        from pathlib import Path
+        root = Path(p.__file__).resolve().parents[3]
+        accepted = p.read_edge_r1_evidence(root)
+        self.assertEqual(accepted['status'],'R5B_R1_EVIDENCE_ACCEPTED')
+        self.assertEqual((accepted['protected_cases'],accepted['learning_cases'],accepted['compared_leaves']),(10,4,5220))
+        for k in ('wrapper_step_verified','production_native_scheduler_verified','production_typed_restore_verified',
+                  'production_peak_vram_verified','training_authorized','promotion_authorized'):
+            self.assertIs(accepted[k],False)
+        with tempfile.TemporaryDirectory() as tmp:
+            dest = Path(tmp)/p.EDGE_R1_EVIDENCE
+            dest.parent.mkdir(parents=True)
+            shutil.copytree(root/p.EDGE_R1_EVIDENCE,dest)
+            for name in p.EDGE_R1_PINS:
+                target = dest/name
+                raw = target.read_bytes()
+                target.write_bytes(raw+b'x')
+                with self.assertRaisesRegex(RuntimeError,'EDGE_R1_SHA'):
+                    p.read_edge_r1_evidence(tmp)
+                target.write_bytes(raw)
+            target = dest/'attempt.json'
+            target.unlink()
+            target.symlink_to(root/p.EDGE_R1_EVIDENCE/'attempt.json')
+            with self.assertRaisesRegex(RuntimeError,'EDGE_R1_FILE'):
+                p.read_edge_r1_evidence(tmp)
+
+
 if __name__=='__main__':unittest.main()

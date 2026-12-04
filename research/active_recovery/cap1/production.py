@@ -56,6 +56,84 @@ def read_r4_evidence(root):
                 promotion_authorized=False)
 
 
+
+EDGE_R1_EVIDENCE = 'docs/research_rules/evidence/M42_NATIVE_EDGE_R1'
+EDGE_R1_PINS = {
+    'm470_h4_m42_cap1_native_edge_r1_outer.receipt.json': '56020e7718a1318351e24d035118f884e5411bd02db12db9e9f5b8d51b28a22a',
+    'm470_h4_m42_cap1_native_edge_r1_outer.log': 'b3b65c3501fe4cc1c9fbe72528bfa61af5d220f0663c9a888aea1d14a9d20b9c',
+    'report.json': 'acf2797fdeb7535bd1de2e58c9e02737642dee547c64de0237d0a1e20a61612b',
+    'attempt.json': 'f3996cce5832b0844b28381a786d93060503d332e42ed061c6ffebe99f07138d',
+}
+
+
+def read_edge_r1_evidence(root):
+    """Held R5C prerequisite; never promotes direct-step evidence to production."""
+    import hashlib
+    import json
+    base = Path(root)/EDGE_R1_EVIDENCE
+    require(base.is_dir() and not base.is_symlink(), 'EDGE_R1_DIR')
+    raw = {}
+    for name, pin in EDGE_R1_PINS.items():
+        p = base/name
+        require(p.is_file() and not p.is_symlink(), 'EDGE_R1_FILE '+name)
+        with p.open('rb') as f:
+            data = f.read(256*1024+1)
+        require(len(data)<=256*1024 and hashlib.sha256(data).hexdigest()==pin, 'EDGE_R1_SHA '+name)
+        raw[name] = data
+    receipt = json.loads(raw['m470_h4_m42_cap1_native_edge_r1_outer.receipt.json'])
+    log = raw['m470_h4_m42_cap1_native_edge_r1_outer.log']
+    report = json.loads(raw['report.json'])
+    attempt = json.loads(raw['attempt.json'])
+    require(receipt['status']=='CAPTURE_COMPLETE' and receipt['outer_rc']==receipt['tee_rc']==0
+            and receipt['stop_sha256'] is None and receipt['stored_log_bytes']==len(log)
+            and receipt['outer_log_sha256']==EDGE_R1_PINS['m470_h4_m42_cap1_native_edge_r1_outer.log']
+            and receipt['report_sha256']==EDGE_R1_PINS['report.json']
+            and receipt['attempt_sha256']==report['attempt_sha256']==EDGE_R1_PINS['attempt.json'],
+            'EDGE_R1_RECEIPT')
+    require(receipt['release_head']==report['release_head']==attempt['release_head']=='fae27f92ad43f2ef14846ccac04f65cfa8337941'
+            and report['authorization']==attempt['authorization']
+            and report['authorization']['source_head']=='1949dd15c3fe4755d270a6779190f626f804e35f'
+            and report['authorization']['id']=='H4-M42-CAP1-NATIVE-EDGE-R1'
+            and report['authorization']['scope']==dict(constructor_calls=1,reset_lanes=1,native_steps=24,optimizer_updates=0),
+            'EDGE_R1_AUTH')
+    require(report['status']=='NATIVE_EDGE_FIXTURES_PASS'
+            and report['source']['status']=='EDGE_SOURCE_PASS' and report['source']['compile_pass']==41
+            and report['consumed_stop']['status']=='CONSUMED_STOP_VERIFIED'
+            and (report['constructor_calls'],report['reset_lanes'],report['native_steps'],report['optimizer_updates'])==(1,1,24,0)
+            and report['diagnostic_dr'] is False and report['wrapper_step_verified'] is False,
+            'EDGE_R1_SCOPE')
+    scheduler = report['scheduler']
+    require(scheduler['status']=='NATIVE_SCHEDULER_FIXTURES_PASS'
+            and (scheduler['reset_lanes'],scheduler['native_steps'],scheduler['optimizer_updates'])==(1,24,0)
+            and scheduler['r4_report_sha256']==report['source']['r4_report_sha256']==R4_PINS['report.json'],
+            'EDGE_R1_SCHEDULER')
+    expected = [(c[0],c[-2],c[-1]) for c in scheduler_cases(scheduler['phase'],scheduler['support'])]
+    protected = scheduler['protected_cases']
+    require([(c['case'],c['event'],c['repeat']) for c in protected]==expected
+            and all(type(c['compared_leaves']) is int and c['compared_leaves']==522 for c in protected),
+            'EDGE_R1_PROTECTED')
+    learning = scheduler['learning_cases']
+    require(len(learning)==4,'EDGE_R1_LEARNING_COUNT')
+    for c,(tier,boundary) in zip(learning,((1,True),(1,False),(2,True),(2,False))):
+        lo,hi = (.20,.30) if tier==1 else (.30,.40)
+        require(c['tier']==tier and c['boundary'] is boundary and c['event']==int(not boundary)
+                and (12<=c['due']<=96 and c['magnitude']==0 if boundary else c['due']==2**30 and lo<=c['magnitude']<hi),
+                'EDGE_R1_LEARNING')
+    require(all(x['training_authorized'] is False for x in (receipt,report,report['authorization'],report['source'],scheduler))
+            and all(x['promotion_authorized'] is False for x in (receipt,report,scheduler))
+            and all(x['production_native_scheduler_verified'] is x['production_peak_vram_verified'] is False for x in (report,scheduler)),
+            'EDGE_R1_HOLD')
+    require(('CAP1_NATIVE_EDGE_PASS '+EDGE_R1_PINS['report.json']).encode() in log
+            and log.rstrip().endswith(b'CAP1_NATIVE_EDGE_HOST_EXIT_OK'),'EDGE_R1_LOG')
+    return dict(status='R5B_R1_EVIDENCE_ACCEPTED',release_head=report['release_head'],
+                report_sha256=EDGE_R1_PINS['report.json'],protected_cases=10,learning_cases=4,
+                compared_leaves=5220,native_steps=24,optimizer_updates=0,
+                native_scheduler_fixtures_verified=True,wrapper_step_verified=False,
+                production_native_scheduler_verified=False,production_typed_restore_verified=False,
+                production_peak_vram_verified=False,training_authorized=False,promotion_authorized=False)
+
+
+
 def require_context(root):
     # Only the separately admitted disposable qualification can use the
     # constructor. This does not grant production callback or train access.
