@@ -1160,3 +1160,7 @@ Governance2.1.6 unchanged. Corrected CAP1 projection and source receipt, added i
 
 ## M42-CAP1 — committed dense/sparse experience capture and independent support reader (2026-12-04 ICT)
 Governance2.1.6 unchanged. Added CAP1 bounded capture/reader/test, edited existing rollout binding/projection/receipt and related fixtures. No historical source, numerical treatment, gates, root or runtime mutation.
+
+
+## M42-CAP1 — held frozen predictor probes and independent numerical D02–D04 reader (2026-12-04 ICT)
+Governance2.1.6 unchanged. Added isolated held predictor diagnostic and numerical reader test. No historical source, numerical treatment, gates, root or runtime mutation.

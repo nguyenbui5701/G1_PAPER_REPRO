@@ -1572,3 +1572,7 @@ Base 8a1077881589a2bc9a59bc3c117c9c69c42a0c6a; exact source/test identities, 7/7
 
 ## M42-CAP1 — committed dense/sparse experience capture and independent support reader (2026-12-04 ICT)
 Base cf034073855443568059082c2f568d3b6a5f60cc; exact source identities and 13/13 CPU synthetic capture/reader tests, payload limits and verification gaps in M41 master. No native evidence or actual D01.
+
+
+## M42-CAP1 — held frozen predictor probes and independent numerical D02–D04 reader (2026-12-04 ICT)
+Base cf0ee4b622b2a8746b7e9d440024ceec193ad0e5; exact source/test identities, 6/6 actual numerical fixture results and limitations in M41 master. No actual fitting or D01–D04 evidence.
