@@ -350,6 +350,156 @@ def qualify_native_scheduler(root, state):
         production_peak_vram_verified=False)
 
 
+R5F_LANES = 8
+R5F_TICKS = 608
+
+
+def r5f_scope():
+    return dict(reset_lanes=R5F_LANES, ticks=R5F_TICKS,
+                paired_native_steps=2*R5F_LANES*R5F_TICKS,
+                optimizer_updates=0)
+
+
+def r5f_protected_ids(plan):
+    """Fixed diagnostic subset, never choose lanes based on outcomes."""
+    learning=set(plan['learning'])
+    require(len(learning)==512 and all(type(i) is int and 0<=i<8192 for i in learning),
+            'R5F_ROLE_PLAN')
+    return tuple(i for i in range(8192) if i not in learning)[:R5F_LANES]
+
+
+def r5f_pair_metadata(xp,state,ids):
+    """Diagnostic-only subset; do not change the 8192-lane training ABI."""
+    require(state.done.shape==(R5F_LANES,) and len(ids)==len(set(ids))==R5F_LANES
+            and not any(k.startswith('cap1_') for k in state.info),'R5F_RESET')
+    n=R5F_LANES
+    info=dict(state.info,cap1_lane=xp.asarray(ids,dtype=xp.int32),
+        cap1_learning=xp.zeros(n,dtype=xp.bool_),cap1_epoch=xp.ones(n,dtype=xp.int32),
+        cap1_tiers=xp.ones((n,6),dtype=xp.int32),cap1_tier=xp.zeros(n,dtype=xp.int32),
+        cap1_episode=xp.full(n,-1,dtype=xp.int32),cap1_bad=xp.zeros(n,dtype=xp.bool_),
+        cap1_checked=xp.zeros(n,dtype=xp.int32))
+    return state.replace(info=info)
+
+
+def r5f_step_counts(np, ref, got, ids, tick, previous_episode, previous_done):
+    """Check actual protected metadata and boundary/event evidence, not assumed coverage."""
+    n=R5F_LANES; x=got.info; y=ref.info
+    require(type(tick) is int and 1<=tick<=R5F_TICKS and
+            not any(k.startswith('cap1_') for k in y),'R5F_TICK')
+    for k in ('cap1_lane','cap1_epoch','cap1_tier','cap1_episode','cap1_checked'):
+        require(x[k].shape==(n,) and x[k].dtype==np.int32,'R5F_META '+k)
+    for k in ('cap1_learning','cap1_bad'):
+        require(x[k].shape==(n,) and x[k].dtype==np.bool_,'R5F_META '+k)
+    require(x['cap1_tiers'].shape==(n,6) and x['cap1_tiers'].dtype==np.int32 and
+            np.array_equal(x['cap1_lane'],np.asarray(ids,dtype=np.int32)) and
+            np.all(x['cap1_epoch']==1) and np.all(x['cap1_tiers']==1) and
+            np.all(x['cap1_tier']==1) and not np.any(x['cap1_learning']) and
+            not np.any(x['cap1_bad']) and np.all(x['cap1_checked']==tick),'R5F_PROTECTED')
+    require(previous_episode.shape==previous_done.shape==(n,) and
+            previous_episode.dtype==np.int32 and previous_done.dtype==np.bool_,'R5F_PREVIOUS')
+    vals=[np.asarray(y[k]) for k in ('h4_boundary','m463_event','m463_repeat','truncation')]
+    vals.append(np.asarray(ref.done))
+    require(all(v.shape==(n,) and np.all((v==0)|(v==1)) for v in vals),'R5F_FLAGS')
+    boundary,event,repeat,truncation,done=(v.astype(np.bool_) for v in vals)
+    require(np.all(~repeat|event) and np.all(~truncation|done) and
+            np.all(~previous_done|boundary) and
+            np.array_equal(x['cap1_episode'],previous_episode+boundary.astype(np.int32)),
+            'R5F_CHRONOLOGY')
+    if tick==1:require(np.all(boundary),'R5F_FIRST_BOUNDARY')
+    return dict(ordinary=int((~event&~done&~boundary).sum()),first_push=int((event&~repeat).sum()),
+                repeat_push=int(repeat.sum()),done=int(done.sum()),truncation=int(truncation.sum()),
+                after_done=int((previous_done&boundary).sum()),boundary=int(boundary.sum()))
+
+
+def r5f_raw_budget(plan):
+    """Worst-case raw payload only; no compression ratio or resource waiver assumed."""
+    online=tuple(plan['online']);dense=tuple(plan['dense'])
+    require(len(online)==len(set(online))==len(dense)==len(set(dense))==128 and
+            all(type(i) is int and 0<=i<8192 for i in online+dense),'R5F_CAPTURE_PLAN')
+    overlap=len(set(online)&set(dense));missing=128-overlap
+    rows=missing*32*38
+    current=(128*32*38+4096)*988
+    added=rows*988
+    return dict(overlap=overlap,missing=missing,additional_rows=rows,
+        existing_max_payload=current,additional_raw_bytes=added,
+        union_max_payload=current+added,payload_cap=151*1024**2,
+        disk_cap=160*1024**2,raw_union_fits=current+added<=151*1024**2)
+
+
+def r5f_wrapped_differential(root,wrapped,initial,policy):
+    """Held paired actual wrapper trajectory; admission/typed policy binding required.
+
+    The metadata-free projected hook delegates to exact CoverageJoystick.step.
+    Compare against the protected path under identical DR, state and action.
+    A reduced-lane diagnostic is not full production-shape or learning evidence.
+    """
+    ctx=require_context(root)
+    require(ctx.get('qualification_role')=='CAP1_WRAPPED_DIFFERENTIAL' and
+            ctx.get('training_authorized') is False and ctx.get('r5f_scope')==r5f_scope() and
+            ctx.get('r5f_attempted') is False and ctx.get('r5f_wrapper') is wrapped and
+            ctx.get('r5f_reset_state') is initial and ctx.get('r5f_policy') is policy and
+            ctx.get('r5f_typed_parent_verified') is True,'R5F_CONTEXT')
+    ctx['r5f_attempted']=True
+    import jax
+    import jax.numpy as jp
+    import numpy as np
+    from mujoco_playground._src import wrapper
+    from brax.envs.wrappers import training
+    from .qualification import blob,compare_with_diagnostic
+    from ..lc.qualify import compare_tree
+    from .adapters import FIELDS
+    from .core import lane_plan
+    require(jax.__version__=='0.4.35' and jax.default_backend()=='gpu' and
+            jax.process_count()==jax.local_device_count()==1,'R5F_CUDA')
+    require(blob(Path(inspect.getfile(wrapper)).read_bytes())=='62e2823b80b692befe29e4640d0b7a816e52271c' and
+            blob(Path(inspect.getfile(training)).read_bytes())=='2c09c8268a29d14c832dd07050575e4541ee98af',
+            'R5F_WRAPPER_PIN')
+    ep=wrapped.env; dr=ep.env; env=ctx['environment']
+    require(type(wrapped) is wrapper.BraxAutoResetWrapper and type(ep) is training.EpisodeWrapper and
+            type(dr) is wrapper.BraxDomainRandomizationVmapWrapper and dr.env is env and
+            wrapped.unwrapped is env and ep.episode_length==1000 and ep.action_repeat==1 and
+            env.action_size==29 and ctx['r5f_dr_model'] is dr._mjx_model_v and
+            ctx['r5f_dr_axes'] is dr._in_axes,'R5F_WRAPPER_CHAIN')
+    axes,ta=jax.tree_util.tree_flatten(dr._in_axes,is_leaf=lambda x:x is None)
+    models,tb=jax.tree_util.tree_flatten(dr._mjx_model_v,is_leaf=lambda x:x is None)
+    require(ta==tb and any(x is not None for x in axes) and all(
+        a is None or (type(a) is int and a==0 and hasattr(v,'shape') and v.shape and v.shape[0]==R5F_LANES)
+        for a,v in zip(axes,models)),'R5F_DR_AXES')
+    ids=r5f_protected_ids(lane_plan())
+    require(ctx['r5f_ids']==ids and initial.obs['state'].shape==(R5F_LANES,103) and
+            initial.obs['privileged_state'].shape==(R5F_LANES,216) and
+            initial.done.shape==(R5F_LANES,) and np.all(np.asarray(initial.done)==0) and
+            np.all(np.asarray(initial.info['steps'])==0),'R5F_INITIAL')
+    # Rebuild mutable pytree containers before either call: AutoReset mutates info.
+    clone=lambda s:jax.tree_util.tree_map(lambda x:x,s)
+    ref=clone(initial);got=r5f_pair_metadata(jp,clone(initial),ids)
+    compare= lambda a,b,label:compare_with_diagnostic(jax,np,a,b,label,compare_tree)
+    leaves=compare(ref,strip_scheduler_fields(got,FIELDS),'R5F_INITIAL')
+    def pair(a,b,action):
+        return wrapped.step(clone(a),action),wrapped.step(clone(b),action)
+    run=jax.jit(pair)
+    key=jax.random.PRNGKey(4204)
+    act=jax.jit(lambda obs,t:policy(obs,jax.random.fold_in(key,t))[0])
+    counts=dict(ordinary=0,first_push=0,repeat_push=0,done=0,truncation=0,after_done=0,boundary=0)
+    previous_episode=np.full(R5F_LANES,-1,np.int32);previous_done=np.zeros(R5F_LANES,np.bool_)
+    for tick in range(1,R5F_TICKS+1):
+        action=act(ref.obs,jp.int32(tick-1))
+        a=np.asarray(action)
+        require(a.shape==(R5F_LANES,29) and a.dtype==np.float32 and
+                np.all(np.isfinite(a)) and np.all(np.abs(a)<=1),'R5F_ACTION')
+        ref,got=run(ref,got,action)
+        a,b=jax.device_get((ref,got))
+        require(compare(a,strip_scheduler_fields(b,FIELDS),'R5F_STEP_'+str(tick))==leaves,'R5F_LEAVES')
+        row=r5f_step_counts(np,a,b,ids,tick,previous_episode,previous_done)
+        for k,v in row.items():counts[k]+=v
+        previous_episode=b.info['cap1_episode'].copy();previous_done=np.asarray(a.done,dtype=np.bool_)
+    coverage=all(counts[k]>0 for k in ('ordinary','first_push','repeat_push','done','after_done'))
+    return dict(status='WRAPPED_DIFFERENTIAL_PASS' if coverage else 'WRAPPED_COVERAGE_HOLD',
+        scope=r5f_scope(),lane_ids=list(ids),compared_leaves=leaves,counts=counts,
+        reduced_lane_diagnostic=True,production_native_scheduler_verified=False,
+        production_peak_vram_verified=False,training_authorized=False,promotion_authorized=False)
+
+
 class _Constructor:
     """One-use exact class/config claim; no native calls in the claim itself."""
     def __init__(self):

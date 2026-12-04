@@ -417,4 +417,45 @@ class Tests(unittest.TestCase):
                 p.integrated_delta(a,b)
 
 
+
+    def test_r5f_protected_metadata_and_budget(self):
+        import numpy as np
+        from dataclasses import dataclass,replace
+        @dataclass(frozen=True)
+        class S:
+            done:object
+            info:dict
+            def replace(self,**kw):return replace(self,**kw)
+        plan={'learning':tuple(range(512)), 'online':tuple(range(128)), 'dense':tuple(range(118,246))}
+        ids=p.r5f_protected_ids(plan);n=8
+        self.assertEqual(ids,tuple(range(512,520)))
+        self.assertEqual(p.r5f_scope()['paired_native_steps'],9728)
+        raw=p.r5f_raw_budget(plan)
+        self.assertEqual(raw['overlap'],10)
+        self.assertEqual(raw['additional_raw_bytes'],141766144)
+        self.assertFalse(raw['raw_union_fits'])
+        z=np.zeros(n,np.int32);b=np.ones(n,np.int32)
+        s=S(z.copy(),{'h4_boundary':b,'m463_event':z,'m463_repeat':z,'truncation':z})
+        got=p.r5f_pair_metadata(np,s,ids)
+        self.assertFalse(any(k.startswith('cap1_') for k in s.info))
+        got=got.replace(info=dict(got.info,cap1_tier=b,cap1_episode=z,cap1_checked=b))
+        prior=np.full(n,-1,np.int32);prev=np.zeros(n,np.bool_)
+        self.assertEqual(p.r5f_step_counts(np,s,got,ids,1,prior,prev)['boundary'],8)
+        for key,val in [('cap1_checked',z),('cap1_bad',np.ones(n,np.bool_)),
+                        ('cap1_lane',np.arange(n,dtype=np.int32)),('cap1_episode',b),
+                        ('cap1_tier',z),('cap1_epoch',z),('cap1_learning',np.ones(n,np.bool_)),
+                        ('cap1_tiers',np.zeros((n,6),np.int32))]:
+            with self.subTest(key=key),self.assertRaises(RuntimeError):
+                p.r5f_step_counts(np,s,got.replace(info=dict(got.info,**{key:val})),ids,1,prior,prev)
+        for key,val in [('m463_repeat',b),('truncation',b),('h4_boundary',z),('m463_event',b*2)]:
+            with self.subTest(key=key),self.assertRaises(RuntimeError):
+                p.r5f_step_counts(np,s.replace(info=dict(s.info,**{key:val})),got,ids,1,prior,prev)
+
+    def test_r5f_driver_held_before_native_import(self):
+        from unittest.mock import patch
+        with patch.object(p,'require_context',return_value={'qualification_role':'CAP1_NATIVE_EDGE'}):
+            with self.assertRaisesRegex(RuntimeError,'R5F_CONTEXT'):
+                p.r5f_wrapped_differential(None,None,None,None)
+
+
 if __name__=='__main__':unittest.main()
