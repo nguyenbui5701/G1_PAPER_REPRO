@@ -1164,3 +1164,7 @@ Governance2.1.6 unchanged. Added CAP1 bounded capture/reader/test, edited existi
 
 ## M42-CAP1 — held frozen predictor probes and independent numerical D02–D04 reader (2026-12-04 ICT)
 Governance2.1.6 unchanged. Added isolated held predictor diagnostic and numerical reader test. No historical source, numerical treatment, gates, root or runtime mutation.
+
+
+## M42-CAP1 — held production constructor/callback binding and 110-gate ledger reconciliation (2026-12-04 ICT)
+Governance2.1.6 unchanged. Added isolated held constructor/callback binding and gate reconciliation with tests. No legacy code, numeric treatment, root, historical gates or runtime mutation.

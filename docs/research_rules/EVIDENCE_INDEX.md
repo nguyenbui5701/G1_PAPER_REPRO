@@ -1576,3 +1576,7 @@ Base cf034073855443568059082c2f568d3b6a5f60cc; exact source identities and 13/13
 
 ## M42-CAP1 — held frozen predictor probes and independent numerical D02–D04 reader (2026-12-04 ICT)
 Base cf0ee4b622b2a8746b7e9d440024ceec193ad0e5; exact source/test identities, 6/6 actual numerical fixture results and limitations in M41 master. No actual fitting or D01–D04 evidence.
+
+
+## M42-CAP1 — held production constructor/callback binding and 110-gate ledger reconciliation (2026-12-04 ICT)
+Base 60fc1eb57d267e5af1ce94a893751adcc1234ffa; exact four source/test identities and 11/11 CPU synthetic test evidence, source binding and admission limits in M41 master. No actual native/SGD or exposure evidence.
