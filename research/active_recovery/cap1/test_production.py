@@ -136,6 +136,40 @@ class Tests(unittest.TestCase):
 
 
 
+    def test_integrated_evidence(self):
+        import shutil
+        import tempfile
+        from pathlib import Path
+        root = Path(p.__file__).resolve().parents[3]
+        accepted = p.read_integrated_evidence(root)
+        self.assertEqual(accepted['status'],'INTEGRATED_SOURCE_EVIDENCE_ACCEPTED')
+        self.assertEqual(accepted['source_head'],p.INTEGRATED_HEAD)
+        self.assertEqual(accepted['compile_pass'],41)
+        for k in ('production_native_scheduler_verified','production_typed_restore_verified',
+                  'production_peak_vram_verified','training_authorized','promotion_authorized'):
+            self.assertIs(accepted[k],False)
+        with tempfile.TemporaryDirectory() as tmp:
+            dest = Path(tmp)/p.INTEGRATED_EVIDENCE
+            dest.parent.mkdir(parents=True)
+            shutil.copytree(root/p.INTEGRATED_EVIDENCE,dest)
+            for name in p.INTEGRATED_PINS:
+                target = dest/name
+                raw = target.read_bytes()
+                target.write_bytes(raw+b'x')
+                with self.assertRaisesRegex(RuntimeError,'CAP1_PRODUCTION_INTEGRATED_EVIDENCE_SHA'):
+                    p.read_integrated_evidence(tmp)
+                target.write_bytes(raw)
+            name = 'm470_h4_m42_cap1_integrated_source_qual_outer.receipt.json'
+            target = dest/name
+            target.unlink()
+            target.symlink_to(root/p.INTEGRATED_EVIDENCE/name)
+            with self.assertRaisesRegex(RuntimeError,'CAP1_PRODUCTION_INTEGRATED_EVIDENCE_FILE'):
+                p.read_integrated_evidence(tmp)
+            target.unlink()
+            with self.assertRaisesRegex(RuntimeError,'CAP1_PRODUCTION_INTEGRATED_EVIDENCE_FILE'):
+                p.read_integrated_evidence(tmp)
+
+
     def test_integrated_delta(self):
         code=p.INTEGRATED_CODE
         docs=p.INTEGRATED_DOCS

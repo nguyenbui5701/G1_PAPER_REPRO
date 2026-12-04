@@ -134,6 +134,69 @@ def read_edge_r1_evidence(root):
 
 
 
+INTEGRATED_EVIDENCE = 'docs/research_rules/evidence/M42_INTEGRATED_SOURCE_QUAL'
+INTEGRATED_HEAD = '262fb4c9d285ae60386e662caccaf00112086bfa'
+INTEGRATED_PINS = {
+    'm470_h4_m42_cap1_integrated_source_qual_outer.receipt.json': '6257d7d75f222076090c564682302cba893c6f9fa576897f0eacefe00d681271',
+    'm470_h4_m42_cap1_integrated_source_qual_outer.log': 'bb56714b8ed71887414162bc9fa4e808d9fc0d6273fc13a23d642a70af94ac73',
+    'm470_h4_m42_cap1_integrated_source_qual.json': '09343e086e77c0f899660453eb326315614d3a18245e61822fe2d3c5e4a898ca',
+}
+
+
+def read_integrated_evidence(root):
+    """Admit the historical integrated source capture, never runtime authority."""
+    import hashlib
+    import json
+    base = Path(root)/INTEGRATED_EVIDENCE
+    require(base.is_dir() and not base.is_symlink(), 'INTEGRATED_EVIDENCE_DIR')
+    raw = {}
+    for name, pin in INTEGRATED_PINS.items():
+        p = base/name
+        require(p.is_file() and not p.is_symlink(), 'INTEGRATED_EVIDENCE_FILE '+name)
+        with p.open('rb') as f:
+            data = f.read(256*1024+1)
+        require(len(data)<=256*1024 and hashlib.sha256(data).hexdigest()==pin,
+                'INTEGRATED_EVIDENCE_SHA '+name)
+        raw[name] = data
+    stem = 'm470_h4_m42_cap1_integrated_source_qual'
+    receipt = json.loads(raw[stem+'_outer.receipt.json'])
+    log = raw[stem+'_outer.log']
+    report = json.loads(raw[stem+'.json'])
+    require(receipt['status']=='CAPTURE_COMPLETE'
+            and type(receipt['outer_rc']) is type(receipt['tee_rc']) is int
+            and receipt['outer_rc']==receipt['tee_rc']==0
+            and receipt['stored_log_bytes']==len(log)==381
+            and receipt['outer_log_sha256']==INTEGRATED_PINS[stem+'_outer.log']
+            and receipt['host_report_sha256']==INTEGRATED_PINS[stem+'.json'],
+            'INTEGRATED_EVIDENCE_RECEIPT')
+    require(receipt['source_head']==report['source_head']==INTEGRATED_HEAD
+            and report['status']=='CAP1_INTEGRATED_SOURCE_PASS'
+            and log.splitlines().count(('EXPECTED_HEAD='+INTEGRATED_HEAD).encode())==1
+            and log.splitlines().count(('CAP1_INTEGRATED_SOURCE_PASS '+INTEGRATED_PINS[stem+'.json']).encode())==1
+            and log.rstrip().endswith(b'CAP1_INTEGRATED_SOURCE_QUAL_HOST_EXIT_OK'),
+            'INTEGRATED_EVIDENCE_SCOPE')
+    canonical = json.dumps(report['source'],sort_keys=True,separators=(',',':'),allow_nan=False).encode()
+    require(len(report['source'])==139 and report['compile_pass']==41
+            and len(report['dependency_blobs'])==9 and report['adapters']==CAP_ADAPTER
+            and hashlib.sha256(canonical).hexdigest()==report['source_sha256']
+            and report['r4_report_sha256']==R4_PINS['report.json']
+            and report['edge_report_sha256']==EDGE_R1_PINS['report.json'],
+            'INTEGRATED_EVIDENCE_BINDING')
+    require(all(x[k] is True for x in (receipt,report) for k in
+                ('zero_native_execution','zero_training_optimizer_updates'))
+            and report['zero_physical_transitions'] is True
+            and all(x[k] is False for x in (receipt,report) for k in
+                ('training_authorized','promotion_authorized'))
+            and all(report[k] is False for k in ('production_native_scheduler_verified',
+                'production_typed_restore_verified','production_peak_vram_verified')),
+            'INTEGRATED_EVIDENCE_HOLD')
+    return dict(status='INTEGRATED_SOURCE_EVIDENCE_ACCEPTED',source_head=INTEGRATED_HEAD,
+                report_sha256=INTEGRATED_PINS[stem+'.json'],source_sha256=report['source_sha256'],
+                generated_sha256=report['generated_sha256'],compile_pass=41,
+                production_native_scheduler_verified=False,production_typed_restore_verified=False,
+                production_peak_vram_verified=False,training_authorized=False,promotion_authorized=False)
+
+
 def require_context(root):
     # Only the separately admitted disposable qualification can use the
     # constructor. This does not grant production callback or train access.
