@@ -142,3 +142,14 @@ def online_mask(xp, lanes):
     ok=xp.all((lanes>=0)&(lanes<8192))
     safe=xp.clip(lanes,0,8191)
     return table[safe]&ok,ok
+
+
+def held_environment_class(raw, legacy, xp):
+    """Compose the exact LC1 held reward factory with the CAP1 scheduler.
+
+    The LC1 constructor remains hard-held; no old authorization is reused.
+    Actual CAP1 constructor admission is a separate production edge.
+    """
+    from ..lc.integration import make_environment
+    lc_class=make_environment(legacy.PTRClearHeldCoverageJoystick,xp,legacy.r11_sample)
+    return projected_environment(raw,legacy,lc_class)

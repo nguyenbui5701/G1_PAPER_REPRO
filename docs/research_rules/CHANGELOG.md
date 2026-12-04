@@ -1146,3 +1146,6 @@ Governance2.1.6 unchanged. Added isolated held projection, rollout binding and f
 
 ## M42-CAP1 learning census (2026-12-04 ICT)
 Governance2.1.6 unchanged. Added CAP1 census/fixture, updated existing CAP1 rollout binding and projection. No historical executable, numerical treatment, frozen gate, root or runtime mutation.
+
+## M42-CAP1 epoch reset/mastery (2026-12-04 ICT)
+Governance2.1.6 unchanged. Added isolated epoch binding and fixture, updated existing CAP1 adapters/projection/rollout binding/test. No historical source, numerical treatment, gates, root or runtime mutation.

@@ -53,11 +53,13 @@ SETUP='''  from brax.training import networks as cap_base_networks
   cap_head_opt,cap1_mb=cap_callbacks(loss_fn=loss_fn,optimizer=optimizer,gradients=gradients,
       optax=optax,axis=_PMAP_AXIS_NAME,networks=cap_base_networks,ppo_networks=cap_ppo_networks,
       statistics=running_statistics,linen=cap_linen,normalize_observations=normalize_observations)
+  from research.active_recovery.cap1.epoch_binding import enter_epoch as cap_enter_epoch, legacy_state as cap_legacy_state, legacy_carry as cap_legacy_carry, legacy_metrics as cap_legacy_metrics
   cap_host_sidecar=None
 
 '''
 EDITS=(
     (OLD_HOLD,HOLD),
+    ('    r12_abort_fn=None,\n','    r12_abort_fn=None,\n    cap1_epoch_guard_fn=None,\n    cap1_chunk_fn=None,\n'),
     ('    training_state, state, key = carry\n','    training_state, state, key, cap_sidecar = carry\n    cap_before_env=state\n'),
     (OLD_UPDATE,UPDATE),
     ('    return (new_training_state, state, new_key), metrics\n','    return (cap_out.training, cap_out.environment, cap_out.key, cap_sidecar_next), metrics\n'),
@@ -65,11 +67,12 @@ EDITS=(
     ('        r12_scan, ((training_state,state,key),jnp.asarray(False)),(),length=chunk_rollouts)\n','        r12_scan, ((training_state,state,key,cap_sidecar),jnp.asarray(False)),(),length=chunk_rollouts)\n'),
     ('static_broadcasted_argnums=(3,))\n','static_broadcasted_argnums=(4,))\n'),
     ('    nonlocal training_walltime\n','    nonlocal training_walltime,cap_host_sidecar\n'),
-    ('    carry = (training_state, env_state, key)\n','    if cap_host_sidecar is None:\n      cap_host_sidecar=jax.device_put_replicated(cap_initial(cap_head_opt),jax.local_devices()[:1])\n    carry = (training_state, env_state, key, cap_host_sidecar)\n'),
-    ("      h4x_audit_fn('chunk_before', index=idx+1, carry=carry)\n","      h4x_audit_fn('chunk_before', index=idx+1, carry=carry[:3])\n"),
-    ("          r12_abort_fn(idx+1,carry,metrics)\n","          r12_abort_fn(idx+1,carry[:3],metrics)\n"),
-    ("      h4x_audit_fn('chunk_after', index=idx+1, carry=carry, metrics=metrics)\n","      h4x_audit_fn('chunk_after', index=idx+1, carry=carry[:3], metrics=metrics)\n"),
-    ('    training_state, env_state, _ = _strip_weak_type(carry)\n','    training_state, env_state, _, cap_host_sidecar = _strip_weak_type(carry)\n'),
+    ('    carry = (training_state, env_state, key)\n','    if cap_host_sidecar is None:\n      cap_host_sidecar=jax.device_put_replicated(cap_initial(cap_head_opt),jax.local_devices()[:1])\n    if not callable(cap1_chunk_fn):\n      raise RuntimeError("CAP1_CHUNK_CALLBACK_MISSING")\n    env_state, cap_unreplicated, cap_mastery_report = cap_enter_epoch(env_state,_unpmap(cap_host_sidecar),cap1_epoch_guard_fn)\n    cap_host_sidecar=jax.device_put_replicated(cap_unreplicated,jax.local_devices()[:1])\n    carry = (training_state, env_state, key, cap_host_sidecar)\n'),
+    ("      h4x_audit_fn('chunk_before', index=idx+1, carry=carry)\n","      h4x_audit_fn('chunk_before', index=idx+1, carry=cap_legacy_carry(carry))\n"),
+    ("          r12_abort_fn(idx+1,carry,metrics)\n","          r12_abort_fn(idx+1,cap_legacy_carry(carry),metrics)\n"),
+    ("      h4x_audit_fn('chunk_after', index=idx+1, carry=carry, metrics=metrics)\n","      h4x_audit_fn('chunk_after', index=idx+1, carry=cap_legacy_carry(carry), metrics=cap_legacy_metrics(metrics))\n"),
+    ("      h4_chunk_fn(idx+1, _unpmap(carry[0]), carry[1], metrics)\n","      h4_chunk_fn(idx+1, _unpmap(carry[0]), cap_legacy_state(carry[1]), cap_legacy_metrics(metrics))\n      cap1_chunk_fn(idx+1, _unpmap(carry[3]), carry[1], metrics, cap_mastery_report)\n"),
+    ('    training_state, env_state, _ = _strip_weak_type(carry)\n','    training_state, env_state, _, cap_host_sidecar = _strip_weak_type(carry)\n    env_state=cap_legacy_state(env_state)\n'),
     ("      if k.startswith(('r12_','ptr_','iarl3_')):\n","      if k.startswith(('r12_','ptr_','iarl3_','cap1_')):\n"),
 )
 

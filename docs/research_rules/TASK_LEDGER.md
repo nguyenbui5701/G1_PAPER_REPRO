@@ -1149,3 +1149,6 @@ Source projection and LC rollout binding implemented;5/5 focused synthetic CPU t
 
 ## M42-CAP1 committed learning census (2026-12-04 ICT)
 Historical alignment reviewed. First-assignment episode census and held rollout sidecar integration; 10 new+5 focused regression CPU JAX tests PASS, source partial. Native constructor/reset/guard, protected witness, full reader and qualification HOLD. See M41 master. No runtime.
+
+## M42-CAP1 epoch reset/mastery (2026-12-04 ICT)
+Held LC class composition, training epoch entry, audit isolation, half1 reader and generated CAP1 callback callsites; 5 new+5 regression CPU JAX tests PASS. Native constructor/actual readers/protected witness/host callbacks/sidecar persistence remain HOLD. See M41 master. No runtime.

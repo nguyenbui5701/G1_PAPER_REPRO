@@ -12,6 +12,7 @@ class Sidecar(NamedTuple):
     census: object
     first_epoch: object
     tiers: object
+    epoch_started: object
 
 
 FLAGS = ('m463_event','h4_boundary','r12_terminal','r12_timeout',
@@ -65,7 +66,7 @@ def calibration(obs,next_obs,mask):
 def initial(head_optimizer):
     from . import learning, census
     return Sidecar(learning.init_head(head_optimizer),jnp.ones(67,jnp.float32),jnp.int32(0),
-        census.initial(),census.initial(),jnp.ones(6,jnp.int32))
+        census.initial(),census.initial(),jnp.ones(6,jnp.int32),jnp.int32(0))
 
 
 def stage(before_training,before_env,key,sidecar,*,data,derived,next_env,key_sgd,next_key,
@@ -93,7 +94,7 @@ def stage(before_training,before_env,key,sidecar,*,data,derived,next_env,key_sgd
         lambda _:calibration(data.observation['state'][ids],data.next_observation['state'][ids],mask[ids]),
         lambda _:(sidecar.scale,jnp.asarray(True)),None)
     # Enforce the original continuation budget and calibration once only.
-    valid=lc_valid&flags_ok&scale_ok&source_ok&identity_ok&~c1.bad&(sidecar.rollouts>=0)&(sidecar.rollouts<38)
+    valid=lc_valid&flags_ok&scale_ok&source_ok&identity_ok&~c1.bad&(sidecar.epoch_started==epoch)&(sidecar.rollouts>=0)&(sidecar.rollouts<38)
     valid=valid&(env_step_increment==262144)&(before_training.env_steps==15728640+262144*sidecar.rollouts)
     before=transaction.Snapshot(before_training,before_env,key,sidecar.head,sidecar.scale)
     out,metrics,receipt=transaction.stage_rollout(before,data=data,row_valid=mask,selected=selected,
@@ -104,7 +105,7 @@ def stage(before_training,before_env,key,sidecar,*,data,derived,next_env,key_sgd
     accepted=jax.lax.cond(committed,lambda _:c1,lambda _:sidecar.census,None)
     first_epoch=jax.lax.cond(committed&(sidecar.rollouts==18),lambda _:c1,lambda _:sidecar.first_epoch,None)
     following=Sidecar(out.head,out.scale,sidecar.rollouts+committed.astype(jnp.int32),
-        accepted,first_epoch,sidecar.tiers)
+        accepted,first_epoch,sidecar.tiers,sidecar.epoch_started)
     return out,following,metrics,receipt
 
 

@@ -6,7 +6,7 @@ from .rollout_binding import calibration, row_mask, FLAGS
 from .projection import _project, OLD_HOLD, HOLD, OLD_UPDATE
 
 # Scaffold of exact LC generator anchors. Does not execute generated training.
-SOURCE='def train():\n'+OLD_HOLD+'''  training_walltime=0
+SOURCE='def train(\n    r12_abort_fn=None,\n):\n'+OLD_HOLD+'''  training_walltime=0
   def training_step(carry):
     training_state, state, key = carry
 '''+OLD_UPDATE+'''    return (new_training_state, state, new_key), metrics
@@ -28,6 +28,7 @@ SOURCE='def train():\n'+OLD_HOLD+'''  training_walltime=0
         if r12_abort_fn is not None:
           r12_abort_fn(idx+1,carry,metrics)
       h4x_audit_fn('chunk_after', index=idx+1, carry=carry, metrics=metrics)
+      h4_chunk_fn(idx+1, _unpmap(carry[0]), carry[1], metrics)
     training_state, env_state, _ = _strip_weak_type(carry)
 '''
 
