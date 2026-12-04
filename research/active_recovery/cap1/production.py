@@ -142,3 +142,218 @@ def bind_callbacks(root,environment,audit,abort,legacy_chunk):
 
 def runtime_main(*args,**kwargs):
     raise RuntimeError('CAP1_PRODUCTION_RUNTIME_HELD')
+
+
+# Exact historical LC production projection, not the consumed LC authorization.
+LC_PRODUCTION_BLOB = 'a72cf60275110a5553e912b6640d6cad7b2e77d0'
+LC_ADAPTER = {
+    'ptr_clear_lat_chunk_callback':'3618754a2455a1066cc7e1735a306b20d505428438e653310488a1ea20134e24',
+    'ptr_clear_lat_read_complete':'ece2995545e9c4a0fb6cb6ec026e1e2899f2deb879f53f5ddf6f6ec37b2e316c',
+    'ptr_clear_lat_read_final':'1e07904161fdb63c473af3f182c525422a9c92899fb672e9167204f7af814b93',
+    'ptr_clear_lat_read_partial':'f36d70e19ad785eda146007ac0d9e6869f373d6a004601f3beda9d5f5194d3ca',
+    'ptr_clear_lat_runtime_main':'7029bff205b4682ddef96faf76ae3b5cbc622f8f1a8866845ab76f89a3ca4465',
+    'ptr_clear_lat_worker':'17586bba229f8d751056b2732749a6969c7e497cbe9c61c5364ce5fd9e74ceb7',
+}
+CAP_ADAPTER = {
+    'ptr_clear_lat_chunk_callback':LC_ADAPTER['ptr_clear_lat_chunk_callback'],
+    'ptr_clear_lat_worker':'008aa28533a9c0fa063a47e5c1dcd2cd1f1d606a5e3f6e77dbf9d79d5bf443ee',
+    'ptr_clear_lat_read_complete':'0e8733072ba621d18a1007ae28e89f9d509f268c8209aa927ba2534bbe1844ca',
+    'ptr_clear_lat_read_final':'32830253ec87eeb272fd4b2a1df3b04171fce436020d94f53da8a13452825cd3',
+    'ptr_clear_lat_read_partial':'8ddba418342896cfe61d944ae351132ebf8be821ad64c6a7e2b46e18a8644d74',
+    'ptr_clear_lat_runtime_main':'a9e8e65d985dfcb9f34be90755c3b926d6b1c80828c4c0398eadc3be7b1315f4',
+}
+OUT=Path('m463_runs/m470_h4_m42_iarl_cap1')
+ROLE='IARL_CAP1_CHILD_ROLE'
+BOOT='IARL_CAP1_BOOTSTRAP_SHA256'
+MODULE='research.active_recovery.cap1.production'
+ID='H4-M42-IARL-CAP1'
+
+
+def held(*args,**kwargs):
+    raise RuntimeError('CAP1_PRODUCTION_RUNTIME_HELD')
+
+
+def spec():
+    import m463_push_ppo_train as t
+    from .checkpoint import PARENT_SHA
+    return dict(id=ID,arm='cand',output=str(OUT),rollouts=list(t.PTR_CLEAR_ROLLOUTS),
+                budget=dict(t.PTR_CLEAR_CAP),parent_sha256=PARENT_SHA,
+                objective='IARL-CAP1',promotion_authorized=False)
+
+
+def artifact_names():
+    return {f'cap1_{kind}_{i:02d}.{ext}' for i in range(1,9)
+            for kind,ext in (('chunk','json'),('experience','npz'),('sidecar','npz'))}
+
+
+def partial_evidence(out):
+    from .receipt import read_prefix
+    from .experience_store import read_all
+    from .checkpoint import read_prefix as read_sidecars
+    numeric=read_prefix(out);experience=read_all(out)
+    sidecars=read_sidecars(out,numeric,experience)
+    return dict(status='PREFIX_ONLY',numeric_chunks=len(numeric),experience=experience,
+                checkpoints=sidecars,promotion_authorized=False)
+
+
+def project_worker(name,source):
+    """Project the six exact R5D LC functions, preserve original math/reader."""
+    import ast
+    import hashlib
+    from ..lc.held import project
+    require(name in LC_ADAPTER and hashlib.sha256(source.encode()).hexdigest()==LC_ADAPTER[name],
+            'LC_ADAPTER_PIN '+name)
+    edits={
+        'ptr_clear_lat_worker':(
+            ("__name__=='research.active_recovery.lc.production'", "__name__=='research.active_recovery.cap1.production'"),
+            ("'m463_iarl_lc1_generated'", "'m463_iarl_cap1_generated'"),
+            ("    ptr_clear_lat_bind_callbacks(env,audit,ptr_abort,chunk_fn)\n",
+             "    cap_kwargs=cap_bind_callbacks(root,env,audit,ptr_abort,chunk_fn)\n"),
+            ("                h4x_audit_fn=audit,h4_chunk_fn=chunk_fn,**cfg)\n",
+             "                h4_chunk_fn=chunk_fn,**cap_kwargs,**cfg)\n"),
+            ("        r.update(status='TECHNICAL_PASS',returned_policy_exact=True)\n",
+             "        r['cap1_evidence']=cap_read_full(out,r)\n        r.update(status='TECHNICAL_PASS',returned_policy_exact=True)\n"),
+        ),
+        'ptr_clear_lat_read_complete':(
+            ("    return exposure\n","    if cap_read_full(out,r)!=r['cap1_evidence']:raise RuntimeError('CAP1_READER_EVIDENCE')\n    return exposure\n"),
+        ),
+        'ptr_clear_lat_read_final':(
+            ("    if require_terminal:\n","    names.update(cap_artifact_names())\n    if require_terminal:\n"),
+        ),
+        'ptr_clear_lat_read_partial':(
+            ("    return dict(status='STOP_PARTIAL',budget=budget.snapshot(),promotion_authorized=False)\n",
+             "    return dict(status='STOP_PARTIAL',budget=budget.snapshot(),cap1=cap_partial_evidence(out),promotion_authorized=False)\n"),
+        ),
+        'ptr_clear_lat_runtime_main':(
+            ('from research.active_recovery.lc.production import runtime_main;', 'from research.active_recovery.cap1.production import runtime_main;'),
+            ("print('IARL_LC1_INDEPENDENT_READER_PASS',flush=True)", "print('IARL_CAP1_INDEPENDENT_READER_PASS',flush=True)"),
+            ("b'IARL_LC1_INDEPENDENT_READER_PASS'", "b'IARL_CAP1_INDEPENDENT_READER_PASS'"),
+            ("print('IARL_LC1_SUPERVISOR_COMPLETE',flush=True)", "print('IARL_CAP1_SUPERVISOR_COMPLETE',flush=True)"),
+        ),
+    }.get(name,())
+    result=project(source,edits)
+    require(hashlib.sha256(result.encode()).hexdigest()==CAP_ADAPTER[name],'CAP_ADAPTER_PIN '+name)
+    tree=ast.parse(result)
+    require(len(tree.body)==1 and isinstance(tree.body[0],ast.FunctionDef) and tree.body[0].name==name,'ADAPTER_AST')
+    compile(result,'<CAP1 held '+name+'>','exec')
+    return result
+
+
+def build(root):
+    """Construct a private static worker/reader namespace; no dispatch authority."""
+    from ..lc import production as lc, held as h
+    from ..v3 import binding as v3b, runtime as v3rt
+    from .projection import generated_source
+    from .gates import read_full
+    root=Path(root).resolve()
+    prior=dict(vars(v3b))
+    def cap_project(name,source):
+        return project_worker(name,lc.project_adapter(name,source))
+    factory=h._build(lc,'build',LC_PRODUCTION_BLOB,(
+        ("{'lc_project_adapter':project_adapter}", "{'lc_project_adapter':cap_project}"),
+    ),{'cap_project':cap_project})
+    ns,sources=factory(root)
+    ns.update(__name__=MODULE,PTR_CLEAR_LAT_OUT=OUT,PTR_CLEAR_LAT_ROLE=ROLE,PTR_CLEAR_LAT_BOOT=BOOT,
+              ptr_clear_lat_authorization=held,ptr_clear_lat_validate_inputs=held,
+              ptr_clear_lat_reservation=held,ptr_clear_lat_prepare_environment=held,
+              ptr_clear_lat_make_environment=lambda cfg:make_environment(root,cfg),
+              ptr_clear_lat_bind_callbacks=held,ptr_clear_lat_guarded_generated_source=generated_source,
+              ptr_clear_lat_spec=spec,cap_bind_callbacks=bind_callbacks,cap_read_full=read_full,
+              cap_artifact_names=artifact_names,cap_partial_evidence=partial_evidence)
+    require(sources==CAP_ADAPTER and all(ns[n].__globals__ is ns for n in sources if n!='ptr_clear_lat_chunk_callback'),'NAMESPACE')
+    require(vars(v3b)==prior and v3rt._CONTEXT is None and lc._CONTEXT is None,'HISTORICAL_UNCHANGED')
+    return ns,sources
+
+
+def qualify_source(root,expected_head):
+    """Run only static production generation on the pinned local environment.
+
+    No module import of Brax/JAX/MuJoCo, native constructor, restore, optimizer
+    update or rollout. This is a source qualification, never training GO.
+    """
+    import ast
+    import hashlib
+    import json
+    import re
+    import subprocess
+    import sys
+    from importlib.machinery import PathFinder
+    from ..lc import production as lc, held as h, qualify as old
+    from ..v3.admission import parent_evidence
+    from .projection import generated_source,HOLD,OLD_HOLD
+    from .checkpoint import PARENT_SHA
+    import m463_push_ppo_train as t
+    root=Path(root).resolve()
+    git=lambda *a:subprocess.check_output(['git','-C',str(root),*a],timeout=45).decode().strip()
+    require(re.fullmatch('[0-9a-f]{40}',expected_head) is not None and git('rev-parse','HEAD')==expected_head and git('symbolic-ref','--short','HEAD')=='experiment/b1-hardware-scaled' and not git('status','--porcelain','--untracked-files=no'),'QUAL_HEAD')
+    require(git('rev-parse','HEAD:G1_RESEARCH_RULES.md')=='0b0cdb98fec91a1723274f8861305cdd9e7c1168','ROOT_RULES')
+    require(t.ssrpc_static_no_native() and not (root/OUT).exists() and not (root/OUT).is_symlink(),'QUAL_HOLD')
+    require(all(k not in __import__('os').environ for k in (ROLE,BOOT,lc.ROLE,lc.BOOT,lc.v3rt.a.ROLE,lc.v3rt.a.BOOT)),'QUAL_ROLE')
+    bs=PathFinder.find_spec('brax',sys.path)
+    require(bs is not None and bs.origin is not None,'BRAX_SPEC')
+    b=Path(bs.origin).resolve().parent
+    deps=dict(old.DEPS,**{'training/agents/ppo/train.py':'66ee2308cc015f51d6f3fc3d98fc1830b89cfe53',
+        'training/networks.py':'ee63e0b5aa964ac9800b797d095a80a628eaf00e','envs/wrappers/training.py':'2c09c8268a29d14c832dd07050575e4541ee98af'})
+    for rel,pin in deps.items():
+        require(h.git_blob((b/rel).read_bytes())==pin,'DEPENDENCY '+rel)
+    generated,original=generated_source((b/'training/agents/ppo/train.py').read_bytes())
+    require(generated.count(HOLD)==1 and OLD_HOLD not in generated,'GENERATED_HOLD')
+    tree=ast.parse(generated)
+    trains=[n for n in tree.body if isinstance(n,ast.FunctionDef) and n.name=='train']
+    require(len(trains)==1,'TRAIN_AST')
+    train=trains[0]
+    names={n.arg for n in train.args.args+train.args.kwonlyargs}
+    require({'cap1_epoch_guard_fn','cap1_chunk_fn','h4x_audit_fn','h4_chunk_fn','r12_abort_fn'}<=names,'CALLBACK_ARGS')
+    require(generated.index('data,lc_bad,lc_tag,lc_reason=bind_credit(')<generated.index('cap_out,cap_sidecar_next,metrics,cap_receipt=cap1_stage('),'LC_BEFORE_AUX')
+    require("status='STOP', experience=cap_experience" in generated and "status='COMMITTED', experience=cap_experience" in generated,'CALLBACK_EDGES')
+    ns,adapters=build(root)
+    require(ns['ptr_clear_lat_authorization'] is held and ns['ptr_clear_lat_prepare_environment'] is held and ns['ptr_clear_lat_guarded_generated_source'] is generated_source,'WORKER_HOLD')
+    for fn in (lambda:ns['ptr_clear_lat_authorization'](root),lambda:require_context(root),lambda:runtime_main([])):
+        try:fn()
+        except RuntimeError as e:require(str(e)=='CAP1_PRODUCTION_RUNTIME_HELD','HOLD_REASON')
+        else:raise RuntimeError('CAP1_QUAL_UNEXPECTED_RELEASE')
+    parent=parent_evidence(root)
+    require(parent['parent_pins'][t.PTR_CLEAR_FULL]==PARENT_SHA and parent['historical_exposure']=='EXPOSURE_PASS','PARENT_BYTES')
+    pins=lc.source_identity(root)
+    launcher='m463_iarl_cap1_source_qual_launcher.sh'
+    data=(root/launcher).read_bytes()
+    require(h.git_blob(data)==git('rev-parse','HEAD:'+launcher),'LAUNCHER_PIN')
+    pins[launcher]=hashlib.sha256(data).hexdigest()
+    compiled=[]
+    for rel in sorted(pins):
+        if rel.startswith('research/active_recovery/cap1/') and rel.endswith('.py'):
+            compile((root/rel).read_bytes(),rel,'exec');compiled.append(rel)
+    require(len(compiled)>=20,'CAP_SOURCE_INVENTORY')
+    require(t.ssrpc_static_no_native() and lc._CONTEXT is None and lc.v3rt._CONTEXT is None,'FINAL_HOLD')
+    canonical=lambda v:json.dumps(v,sort_keys=True,separators=(',',':'),allow_nan=False).encode()
+    return dict(status='CAP1_STATIC_PRODUCTION_QUALIFICATION_PASS',source_head=expected_head,
+                source_sha256=hashlib.sha256(canonical(pins)).hexdigest(),source=pins,
+                dependency_blobs=deps,original_train_sha256=original,
+                held_generated_sha256=hashlib.sha256(generated.encode()).hexdigest(),
+                adapters=adapters,adapter_sha256=hashlib.sha256(canonical(adapters)).hexdigest(),compiled_cap1=compiled,
+                parent_sha256=PARENT_SHA,parent_pins=parent['parent_pins'],
+                zero_native_execution=True,zero_physical_transitions=True,zero_training_optimizer_updates=True,
+                runtime_held=True,typed_restore_verified=False,native_scheduler_verified=False,
+                peak_vram_verified=False,training_authorized=False,promotion_authorized=False)
+
+
+def main():
+    import argparse
+    import hashlib
+    import json
+    import os
+    parser=argparse.ArgumentParser()
+    parser.add_argument('--qualify-source',action='store_true',required=True)
+    parser.add_argument('--expected-head',required=True)
+    a=parser.parse_args()
+    root=Path(__file__).resolve().parents[3]
+    out=root/'m463_runs/m470_h4_m42_cap1_source_qual.json'
+    require(out.parent.is_dir() and not out.parent.is_symlink() and not out.exists() and not out.is_symlink(),'QUAL_OUTPUT')
+    report=qualify_source(root,a.expected_head)
+    raw=(json.dumps(report,sort_keys=True,separators=(',',':'),allow_nan=False)+'\n').encode()
+    require(len(raw)<=256*1024,'QUAL_REPORT_CAP')
+    with out.open('xb') as f:f.write(raw);f.flush();os.fsync(f.fileno())
+    print('CAP1_STATIC_PRODUCTION_QUALIFICATION_PASS '+hashlib.sha256(raw).hexdigest(),flush=True)
+
+
+if __name__=='__main__':main()

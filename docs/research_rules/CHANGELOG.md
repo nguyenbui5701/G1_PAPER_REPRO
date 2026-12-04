@@ -1172,3 +1172,7 @@ Governance2.1.6 unchanged. Added isolated held constructor/callback binding and 
 
 ## M42-CAP1 — typed parent audit and bounded predictor/Adam/census persistence (2026-12-04 ICT)
 Governance2.1.6 unchanged. Added isolated typed sidecar storage/test, edited receipt, experience reader, production/gate/projection and scaffold. No legacy source, numerical treatment, root, historical gates or runtime mutation.
+
+
+## M42-CAP1 — held worker/supervisor/reader namespace and source-only production preflight (2026-12-04 ICT)
+Governance2.1.6 unchanged. Extended existing held production adapter and added separately named static qualification launcher. No legacy code, root, numerical treatment, historical gate or runtime authority changes.

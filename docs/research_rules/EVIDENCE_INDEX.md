@@ -1584,3 +1584,7 @@ Base 60fc1eb57d267e5af1ce94a893751adcc1234ffa; exact four source/test identities
 
 ## M42-CAP1 — typed parent audit and bounded predictor/Adam/census persistence (2026-12-04 ICT)
 Base bd04694f7d670f986b08bc93e2c51fee706cc583; exact source identities, 7/7 actual CPU checkpoint fixture tests and bounded serialization; verification limitations in M41 master. No actual typed M30/native evidence.
+
+
+## M42-CAP1 — held worker/supervisor/reader namespace and source-only production preflight (2026-12-04 ICT)
+Base 0141ed068f1293542b9920f97889714cd26a9087; five exact LC text pins, 12 reversible CAP1 anchors and exact launcher shell syntax evidence in M41 master. Source qualification report pending, no native/training evidence.
