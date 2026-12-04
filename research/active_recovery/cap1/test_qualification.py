@@ -50,6 +50,29 @@ class Tests(unittest.TestCase):
                 with self.assertRaisesRegex(RuntimeError,'LC_ACCEPTANCE_LINE'):q.historical_sha(k,bad)
         self.assertEqual(q.historical_sha('other.py',raw),q.sha(raw))
 
+    def test_bitwise_diagnostic_preserves_gate(self):
+        import contextlib,io,json
+        import numpy as np
+        from types import SimpleNamespace as S
+        # No JAX import/dispatch required for the diagnostic metadata fixture.
+        fake=S(device_get=lambda x:x,tree_util=S(
+            tree_flatten_with_path=lambda x:([(('optimizer','mu'),x)],'tree'),
+            keystr=lambda p:'.'.join(p)))
+        def strict(jax,np,a,b,label):
+            if a.shape!=b.shape or a.dtype!=b.dtype or not np.isfinite(a).all() or not np.isfinite(b).all() or a.tobytes()!=b.tobytes():
+                raise RuntimeError('strict '+label)
+            return 1
+        x=np.array([1.],np.float32);y=np.nextafter(x,np.float32(2.))
+        self.assertEqual(q.compare_with_diagnostic(fake,np,x,x,'active',strict),1)
+        for bad in (y,np.array([np.nan],np.float32),x.astype(np.float64),np.array([1.,2.],np.float32)):
+            stream=io.StringIO()
+            with contextlib.redirect_stdout(stream),self.assertRaisesRegex(RuntimeError,'strict active'):
+                q.compare_with_diagnostic(fake,np,x,bad,'active',strict)
+            detail=json.loads(stream.getvalue().split(' ',1)[1])
+            self.assertEqual(detail['index'],0)
+            self.assertEqual(detail['path'],'optimizer.mu')
+        self.assertNotEqual(x.tobytes(),y.tobytes())
+
     def test_compile(self):
         k=q.PREFIX+q.NEW[0];self.files[k]=b'def :\n';self.tracked[k]=q.blob(self.files[k])
         with self.assertRaises(SyntaxError):self.verify()

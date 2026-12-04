@@ -34,7 +34,7 @@ DELTA={
  'transaction.py':'520155c9b4854c49014c0259da4ce3d5ee879464',
 }
 NEW=('qualification.py','test_qualification.py','qualification_admission.py','test_qualification_admission.py')
-EXTRA=('m463_iarl_cap1_pretrain_qual_launcher.sh','m463_iarl_cap1_pretrain_qual_r1_launcher.sh','m463_iarl_cap1_pretrain_qual_r2_launcher.sh','m463_iarl_cap1_pretrain_qual_r3_launcher.sh')
+EXTRA=('m463_iarl_cap1_pretrain_qual_launcher.sh','m463_iarl_cap1_pretrain_qual_r1_launcher.sh','m463_iarl_cap1_pretrain_qual_r2_launcher.sh','m463_iarl_cap1_pretrain_qual_r3_launcher.sh','m463_iarl_cap1_pretrain_qual_r4_launcher.sh')
 DOCS=tuple('docs/research_rules/'+n+'.md' for n in ('ACTIVE_EXPERIMENT','CHANGELOG','CURRENT_STATE','EVIDENCE_INDEX','M41_IARL_RAC','TASK_LEDGER'))
 R1_STOP_PINS={
     'docs/research_rules/evidence/M42_PRETRAIN_QUAL_R1_STOP/attempt.json':'d64b3b403f9e5d25ddcc363b770bd754da3333c801eb0e27f664d0216c364728',
@@ -48,7 +48,14 @@ R2_STOP_PINS={
     "docs/research_rules/evidence/M42_PRETRAIN_QUAL_R2_STOP/m470_h4_m42_cap1_pretrain_qual_r2_outer.receipt.json": "f9c3b428425fccae9fcddf2d68bbce9ed627c600ff4fec3fb3a5425ebc7408b8",
     "docs/research_rules/evidence/M42_PRETRAIN_QUAL_R2_STOP/m470_h4_m42_cap1_pretrain_qual_r2_outer.log": "a77df84b56deff0c6a625d1c892bf9d7b45dcd1b3fb3a0aac4f7b8c5283a3926"
 }
+R3_STOP_PINS={
+    "docs/research_rules/evidence/M42_PRETRAIN_QUAL_R3_STOP/attempt.json": "ad5cab50fcdd2e1047a58b02153c63bcac3d87473d3a6cc479ba335113ccb677",
+    "docs/research_rules/evidence/M42_PRETRAIN_QUAL_R3_STOP/stop.json": "cabe6e4c787579469ecef6dc7f028b1fe783c246886ea375adbff65cf976ff61",
+    "docs/research_rules/evidence/M42_PRETRAIN_QUAL_R3_STOP/m470_h4_m42_cap1_pretrain_qual_r3_outer.log": "2ce940bc7ce8a91b5a2952ad9735ea6f79ea82c18a6cc6cc772f545a0db0b292",
+    "docs/research_rules/evidence/M42_PRETRAIN_QUAL_R3_STOP/m470_h4_m42_cap1_pretrain_qual_r3_outer.receipt.json": "87f9b4c0a2ed1728f3d28c65bd5ac53c5dd6da539d4064d7aa9bfb89e4ea0649"
+}
 STOP_PINS={
+    **R3_STOP_PINS,
     **R2_STOP_PINS,
     **R1_STOP_PINS,
     "docs/research_rules/evidence/M42_PRETRAIN_QUAL_STOP/stop.json": "546d7b212487e1b6a8b634e7c34d9144267fec0b0e6bfc04c57f98eec169b8e8",
@@ -58,9 +65,9 @@ STOP_PINS={
 }
 ARCHIVE=(EVIDENCE,EVIDENCE.replace('.json','_outer.log'),EVIDENCE.replace('.json','_outer.receipt.json'))+tuple(STOP_PINS)
 ROOT_PATH='G1_RESEARCH_RULES.md'
-ROOT_BLOB='de4c66fee4b422b3b75a35fcf7953079d85b939d'
-REPAIR_BASE='b7e54db41925178c1972b473273bf7e802a26b00'
-REPAIR_PATHS={PREFIX+n for n in ('actor.py','test_actor.py','qualification.py','qualification_admission.py','test_qualification_admission.py')}|{EXTRA[3]}|set(DOCS)|set(R2_STOP_PINS)
+ROOT_BLOB='e119d796d0980b7bfe008851e64074fb0750fd87'
+REPAIR_BASE='63ee43fceba4c0ac73a6126c4455d0c3daf8c67b'
+REPAIR_PATHS={PREFIX+n for n in NEW}|{EXTRA[-1]}|set(DOCS)|set(R3_STOP_PINS)
 LC_SOURCE='research/active_recovery/lc/production.py'
 LC_RAW_BLOB='a72cf60275110a5553e912b6640d6cad7b2e77d0'
 
@@ -140,6 +147,29 @@ def qualify_delta(root,expected_head):
     return dict(status='DELTA_SOURCE_PASS',head=expected_head,source=pins,dependencies=dep,generated_sha256=sha(generated.encode()),scheduler_projection_sha256=sha(scheduler.encode()),adapters=adapters,zero_native_execution=True,training_authorized=False)
 
 
+def compare_with_diagnostic(jax,np,a,b,label,compare):
+    """Preserve the existing strict byte gate; report only bounded mismatch metadata."""
+    try:
+        return compare(jax,np,a,b,label)
+    except RuntimeError:
+        la,ta=jax.tree_util.tree_flatten_with_path(a)
+        lb,tb=jax.tree_util.tree_flatten_with_path(b)
+        info=dict(label=label,tree_equal=ta==tb,actual_leaves=len(la),reference_leaves=len(lb))
+        if ta==tb and len(la)==len(lb):
+            for i,((path,x),(_,y)) in enumerate(zip(la,lb)):
+                x=np.asarray(jax.device_get(x));y=np.asarray(jax.device_get(y))
+                same=x.shape==y.shape and x.dtype==y.dtype
+                finite_x=bool(np.isfinite(x).all());finite_y=bool(np.isfinite(y).all())
+                if not (same and finite_x and finite_y and x.tobytes()==y.tobytes()):
+                    info.update(index=i,path=jax.tree_util.keystr(path),actual_shape=list(x.shape),reference_shape=list(y.shape),actual_dtype=str(x.dtype),reference_dtype=str(y.dtype),actual_finite=finite_x,reference_finite=finite_y)
+                    if same and finite_x and finite_y:
+                        info['different_bytes']=int(np.count_nonzero(np.frombuffer(x.tobytes(),np.uint8)!=np.frombuffer(y.tobytes(),np.uint8)))
+                        info['max_abs_difference']=float(np.max(np.abs(x.astype(np.float64)-y.astype(np.float64)))) if x.size else 0.
+                    break
+        print('CAP1_BITWISE_DIAGNOSTIC '+json.dumps(info,sort_keys=True,allow_nan=False),flush=True)
+        raise
+
+
 def qualify_learning(root,template):
     """One bounded actual loss/Adam differential on a disposable M30 copy.
 
@@ -165,6 +195,8 @@ def qualify_learning(root,template):
     from ..lc import held,integration
     from ..lc.qualify import compare_tree
     from . import actor,learning,rollout_binding,checkpoint
+    from .diagnostics import cosine
+    from brax.training import distribution
     import m463_push_ppo_train as legacy
     require(jax.__version__=='0.4.35' and jax.default_backend()=='gpu' and jax.process_count()==jax.local_device_count()==1,'CUDA')
     for mod,pin in ((gradients,'185419fb4ea35d232be50ebf3561e850f74ea692'),(losses,held.BRAX_LOSSES_BLOB)):
@@ -211,28 +243,63 @@ def qualify_learning(root,template):
     def proposal(c,d,n,v,s,z,enabled,provenance):return mb(c,d,n,row_valid=v,selected=s,scale=z,enabled=enabled,provenance_ok=provenance)
     step=jax.pmap(proposal,axis_name=axis,in_axes=(0,0,0,0,0,0,None,None))
     original=gradients.gradient_update_fn(loss,optim,pmap_axis_name=axis,has_aux=True)
-    def reference(c,d,n,v,s,z,active):
+    def reference_disabled(c,d,n,v,s,z):
         o,p,k,h=c;kn,kl=jax.random.split(k)
-        if not active:
-            (_,m),p1,o1=original(p,n,d,kl,optimizer_state=o)
-            return (o1,p1,kn,h),m
-        (_,m),g=gradients.loss_and_pgrad(loss,axis,has_aux=True)(p,n,d,kl)
-        x,a,y,mask,_=learning.gather_rows(d.observation['state'],d.action,d.next_observation['state'],v,s)
-        (_,(_,_)),(sg,hg)=jax.value_and_grad(lambda sh,hp:learning.auxiliary(sh,hp,x,a,y,mask,z,lambda sh,ob:lat(sh,n,ob)),argnums=(0,1),has_aux=True)(actor.shared_get(p),h.params)
-        mixed,_=learning.combine(actor.shared_get(g),sg,jp.asarray(True));combined=actor.shared_put(g,mixed)
-        # This is checked before global clipping, not on the final Adam delta.
+        (_,m),p1,o1=original(p,n,d,kl,optimizer_state=o)
+        return (o1,p1,kn,h),m
+    policy_kl=actor.bind_policy_kl(net,distribution)
+    pgrad=gradients.loss_and_pgrad(loss,axis,has_aux=True)
+    def reference_active(c,d,n,v,s,z,enabled,provenance):
+        # Independent orchestration of the same reviewed arithmetic, with
+        # dynamic staging boundaries matching the production transaction.
+        # A straight-line reference can be compiled into a different fused
+        # float32 graph. Do not change production or the byte comparator.
+        o,p,k,h=c;kn,kl=jax.random.split(k)
+        (raw,m),g=pgrad(p,n,d,kl)
+        loss_ok=(m['lc_loss_nonfinite_visits']==0)&(m['lc_loss_shadow_nonfinite_visits']==0)
+        raw=jp.where(loss_ok,raw,jp.nan)
+        x,a,y,mask,gather_ok=learning.gather_rows(d.observation['state'],d.action,d.next_observation['state'],v,s)
+        shared=actor.shared_get(p)
+        active=enabled&jp.any(mask)
+        def derivative(_):
+            (al,(count,ok)),(sg,hg)=jax.value_and_grad(lambda sh,hp:learning.auxiliary(sh,hp,x,a,y,mask,z,lambda sh,ob:lat(sh,n,ob)),argnums=(0,1),has_aux=True)(shared,h.params)
+            return al,count,ok,sg,hg
+        def skip(_):
+            return (jp.asarray(0.,jp.float32),jp.asarray(0,jp.int32),jp.asarray(True),
+                    jax.tree_util.tree_map(jp.zeros_like,shared),jax.tree_util.tree_map(jp.zeros_like,h.params))
+        al,count,aux_ok,sg,hg=jax.lax.cond(active,derivative,skip,None)
+        mixed,(pn,an,alpha,contribution,cap_ok)=learning.combine(actor.shared_get(g),sg,active)
+        _,direction_ok=cosine(actor.shared_get(g),sg,pn,an)
+        combined=actor.shared_put(g,mixed)
+        # Compare forbidden raw gradient leaves before global clipping.
         forbidden=(g.policy['params']['hidden_3'],g.value,combined.policy['params']['hidden_3'],combined.value)
-        u,o1=optim.update(combined,o);hu,ho=head_opt.update(hg,h.optimizer,h.params)
-        return (o1,optax.apply_updates(p,u),kn,learning.HeadState(optax.apply_updates(h.params,hu),ho,h.count+1)),forbidden
-    ref0=jax.pmap(lambda *a:reference(*a,False),axis_name=axis)(*args)
+        good=(provenance&gather_ok&jp.isfinite(raw))&aux_ok&cap_ok&direction_ok&learning.finite((p,o,h,g,m,hg,combined,al))
+        def propose(_):
+            u,o1=optim.update(combined,o)
+            p1=optax.apply_updates(p,u)
+            def head_step(_):
+                hu,ho=head_opt.update(hg,h.optimizer,h.params)
+                return learning.HeadState(optax.apply_updates(h.params,hu),ho,h.count+1)
+            h1=jax.lax.cond(active,head_step,lambda _:h,None)
+            kl_value,kl_rows,kl_ok=jax.lax.cond(active,lambda _:policy_kl(p,p1,n,x,mask),
+                lambda _:(jp.float32(0),jp.int32(0),jp.asarray(True)),None)
+            return p1,o1,h1,learning.finite((p1,o1,h1))&kl_ok,kl_value,kl_rows
+        p1,o1,h1,post_ok,kl_value,kl_rows=jax.lax.cond(good,propose,
+            lambda _:(p,o,h,jp.asarray(False),jp.float32(0),jp.int32(0)),None)
+        commit=good&post_ok
+        p1,o1,h1=jax.lax.cond(commit,lambda _:(p1,o1,h1),lambda _:(p,o,h),None)
+        key=jax.lax.cond(commit,lambda _:kn,lambda _:k,None)
+        return (o1,p1,key,h1),forbidden,commit
+    ref0=jax.pmap(reference_disabled,axis_name=axis)(*args)
     got0,met0=step(*args,False,True)
     require(bool(np.asarray(met0['cap1_commit']).all()),'DISABLED_COMMIT')
     n0=compare_tree(jax,np,got0,ref0[0],'CAP1_DISABLED_STATE')
     compare_tree(jax,np,{k:met0[k] for k in ref0[1]},ref0[1],'CAP1_DISABLED_METRICS')
-    ref1=jax.pmap(lambda *a:reference(*a,True),axis_name=axis)(*args)
+    ref1=jax.pmap(reference_active,axis_name=axis,in_axes=(0,0,0,0,0,0,None,None))(*args,True,True)
+    require(bool(np.asarray(ref1[2]).all()),'ACTIVE_REFERENCE_COMMIT')
     got1,met1=step(*args,True,True)
     require(bool(np.asarray(met1['cap1_commit']&met1['cap1_aux_active']&met1['cap1_head_update']).all()),'ACTIVE_COMMIT')
-    n1=compare_tree(jax,np,got1,ref1[0],'CAP1_ACTIVE_STATE')
+    n1=compare_with_diagnostic(jax,np,got1,ref1[0],'CAP1_ACTIVE_STATE',compare_tree)
     forbidden=compare_tree(jax,np,ref1[1][:2],ref1[1][2:],'CAP1_FORBIDDEN_RAW_GRADIENT')
     require(int(np.asarray(met1['cap1_valid_rows']).item())==128*31 and int(np.asarray(met1['cap1_kl_rows']).item())==128,'ACTIVE_SUPPORT')
     bad,mbad=step(*args,True,False)

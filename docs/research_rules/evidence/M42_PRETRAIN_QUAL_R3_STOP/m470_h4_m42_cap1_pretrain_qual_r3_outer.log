@@ -1,0 +1,17 @@
+===== CAP1 R3 DISPOSABLE PRETRAIN QUALIFICATION =====
+EXPECTED_HEAD=63ee43fceba4c0ac73a6126c4455d0c3daf8c67b
+M462_NVCC_COMPAT {'pin': {'jax': '0.4.35', 'jaxlib': '0.4.35', 'jax-cuda12-plugin': '0.4.35', 'jax-cuda12-pjrt': '0.4.35'}, 'nvcc_path': '/home/labrobot/nguyenbui/humanoid/G1_M3_7_G1_MJX_GPU_ONE_STEP_V1/.venv_m37_jax0435_mjx327/lib/python3.10/site-packages/nvidia/cuda_nvcc', 'original_file': None, 'process_memory_only': True, 'metadata_attribute_patched': True}
+PAPER_CONFIG_VERIFIED=YES
+Traceback (most recent call last):
+  File "<string>", line 1, in <module>
+  File "/home/labrobot/nguyenbui/humanoid/G1_PAPER_REPRO/research/active_recovery/cap1/qualification_admission.py", line 114, in main
+    report=qualify_pretraining(root,args)
+  File "/home/labrobot/nguyenbui/humanoid/G1_PAPER_REPRO/research/active_recovery/cap1/qualification.py", line 367, in qualify_pretraining
+    learning=qualify_learning(root,template)
+  File "/home/labrobot/nguyenbui/humanoid/G1_PAPER_REPRO/research/active_recovery/cap1/qualification.py", line 235, in qualify_learning
+    n1=compare_tree(jax,np,got1,ref1[0],'CAP1_ACTIVE_STATE')
+  File "/home/labrobot/nguyenbui/humanoid/G1_PAPER_REPRO/research/active_recovery/lc/qualify.py", line 92, in compare_tree
+    req(x.shape==y.shape and x.dtype==y.dtype and np.isfinite(x).all() and np.isfinite(y).all()
+  File "/home/labrobot/nguyenbui/humanoid/G1_PAPER_REPRO/research/active_recovery/lc/qualify.py", line 30, in req
+    raise RuntimeError('LC_QUAL_'+label)
+RuntimeError: LC_QUAL_BITWISE_CAP1_ACTIVE_STATE_1
