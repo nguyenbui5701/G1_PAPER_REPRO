@@ -3,7 +3,7 @@ import math
 from .core import physical_gates
 
 SCHEDULE=(5,5,5,4,5,5,5,4)
-START=(15728640,2400,416808960)
+START=(25690112,3920,426770432)  # exact admitted M30 endpoint; not M30 start
 MISSING_INTEGRITY=('native_scheduler_equivalence','actual_transition_provenance',
     'typed_parent_and_optimizer_identity','aux_train_only_and_shuffle_alignment',
     'forbidden_gradient_and_reward_identity','typed_sidecar_persistence')

@@ -132,3 +132,46 @@ class PrecheckEvidenceTests(unittest.TestCase):
         value,counts=f(np.asarray([-1,1,4]))
         np.testing.assert_array_equal(value,[True,False,True])
         self.assertEqual(list(counts.values()),[1,1])
+
+
+class ContinuationContractRegression(unittest.TestCase):
+    def test_actual_m30_counter_contract_without_jax(self):
+        import ast
+        import numpy as np
+        from pathlib import Path
+        path=Path(s.__file__).with_name('rollout_binding.py')
+        tree=ast.parse(path.read_text())
+        node=next(n for n in tree.body if isinstance(n,ast.FunctionDef) and n.name=='continuation_witness')
+        ns={}
+        exec(compile(ast.Module(body=[node],type_ignores=[]),str(path),'exec'),ns)
+        f=ns['continuation_witness']
+        def counters(n):
+            return [np.int32(25690112+262144*n),np.int32(3920+40*n),
+                np.float32(426770432+262144*n),np.int32(max(n-1,0)*40),
+                np.int32(max(n-1,0)*40),np.int32(n)]
+        for n in range(38):
+            x=counters(n)
+            self.assertTrue(f(np,*x))
+            for i,d in ((0,1),(1,1),(2,32),(3,1),(4,1)):
+                bad=x.copy();bad[i]=x[i].dtype.type(x[i]+d)
+                self.assertFalse(f(np,*bad))
+        self.assertFalse(f(np,*counters(38)))
+        self.assertFalse(f(np,np.int32(15728640),np.int32(2400),np.float32(416808960),
+            np.int32(0),np.int32(0),np.int32(0)))
+
+    def test_reader_and_adam_endpoints_without_jax(self):
+        import ast
+        from pathlib import Path
+        from . import gates
+        self.assertEqual(gates.START,(25690112,3920,426770432))
+        self.assertEqual(tuple(x+d*38 for x,d in zip(gates.START,(262144,40,262144))),
+            (35651584,5440,436731904))
+        path=Path(s.__file__).with_name('rollout_binding.py')
+        node=next(n for n in ast.parse(path.read_text()).body
+            if isinstance(n,ast.FunctionDef) and n.name=='checked_minibatch')
+        prior=next(n.value for n in node.body if isinstance(n,ast.Assign)
+            and any(isinstance(t,ast.Name) and t.id=='prior_ok' for t in n.targets))
+        check=compile(ast.Expression(body=prior),str(path),'eval')
+        from types import SimpleNamespace
+        for before,expected in ((2400,False),(3919,False),(3920,True),(5439,True),(5440,False)):
+            self.assertEqual(eval(check,{},dict(before=before,hb=0,head=SimpleNamespace(count=0))),expected)

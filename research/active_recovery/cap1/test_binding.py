@@ -169,15 +169,19 @@ class Tests(unittest.TestCase):
     def test_continuation_witness(self):
         from .rollout_binding import continuation_witness
         for n in (0,1,19,37):
-            x=[np.int32(15728640+262144*n),np.int32(2400+40*n),
-               np.float32(416808960+262144*n),np.int32(max(0,n-1)*40),
+            x=[np.int32(25690112+262144*n),np.int32(3920+40*n),
+               np.float32(426770432+262144*n),np.int32(max(0,n-1)*40),
                np.int32(max(0,n-1)*40),np.int32(n)]
             self.assertTrue(continuation_witness(np,*x))
             for i,delta in ((0,1),(1,1),(2,262144),(3,1),(4,1)):
                 bad=x.copy();bad[i]=x[i].dtype.type(x[i]+delta)
                 self.assertFalse(continuation_witness(np,*bad))
+        self.assertFalse(continuation_witness(np,np.int32(15728640),np.int32(2400),
+            np.float32(416808960),np.int32(0),np.int32(0),np.int32(0)))
+        self.assertFalse(continuation_witness(np,np.int32(35651584),np.int32(5440),
+            np.float32(436731904),np.int32(0),np.int32(0),np.int32(38)))
         with self.assertRaisesRegex(ValueError,'COUNTER_SCHEMA'):
-            continuation_witness(np,np.int32(15728640),np.int64(2400),np.float32(416808960),
+            continuation_witness(np,np.int32(25690112),np.int64(3920),np.float32(426770432),
                                  np.int32(0),np.int32(0),np.int32(0))
 
     def test_minibatch_support_witness(self):
@@ -243,7 +247,7 @@ class Tests(unittest.TestCase):
         class Head(NamedTuple):
             optimizer: object
             count: object
-        base=(Adam(jnp.int32(2400)),jnp.int32(7),jnp.int32(8),
+        base=(Adam(jnp.int32(3920)),jnp.int32(7),jnp.int32(8),
               Head(Adam(jnp.int32(0)),jnp.int32(0)))
         def run(mode,enabled=True,valid=True,carry=base):
             def mb(c,*,provenance_ok):
@@ -259,7 +263,7 @@ class Tests(unittest.TestCase):
         for enabled in (True,False):
             out,m=run(0,enabled)
             self.assertTrue(m['cap1_commit'])
-            self.assertEqual(int(out[0].count),2401)
+            self.assertEqual(int(out[0].count),3921)
             self.assertEqual(int(out[3].count),int(enabled))
         for mode in (1,2,3):
             out,m=run(mode)
@@ -268,14 +272,20 @@ class Tests(unittest.TestCase):
                 np.testing.assert_array_equal(x,y)
         out,m=run(0,valid=False)
         self.assertFalse(m['cap1_commit'])
-        self.assertEqual(int(out[0].count),2400)
-        out,m=run(0,carry=(Adam(jnp.int32(3920)),*base[1:]))
-        self.assertFalse(m['cap1_commit'])
         self.assertEqual(int(out[0].count),3920)
+        out,m=run(0,carry=(Adam(jnp.int32(5440)),*base[1:]))
+        self.assertFalse(m['cap1_commit'])
+        self.assertEqual(int(out[0].count),5440)
+        out,m=run(0,carry=(Adam(jnp.int32(5439)),*base[1:]))
+        self.assertTrue(m['cap1_commit'])
+        self.assertEqual(int(out[0].count),5440)
+        out,m=run(0,carry=(Adam(jnp.int32(2400)),*base[1:]))
+        self.assertFalse(m['cap1_commit'])
+        self.assertEqual(int(out[0].count),2400)
         with self.assertRaisesRegex(ValueError,'CAP1_ADAM_STATE_COUNT'):
             adam_count((base[0],base[0]),Adam)
         with self.assertRaisesRegex(ValueError,'CAP1_ADAM_COUNTER_SCHEMA'):
-            adam_count(Adam(jnp.float32(2400)),Adam)
+            adam_count(Adam(jnp.float32(3920)),Adam)
 
 
 if __name__=='__main__':unittest.main()

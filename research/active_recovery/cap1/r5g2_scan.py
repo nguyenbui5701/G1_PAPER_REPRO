@@ -13,15 +13,15 @@ import textwrap
 
 from . import r5g2_admission as evidence
 
-BASE = 'bb2ac876bdd33b898792b56d6b5f83e73e0b7737'
+BASE = '9a652715f2090cdd3d6b4da2a44a3e92e82935b9'
 ROOT = 'G1_RESEARCH_RULES.md'
-ROOT_BLOB = 'e1bcd9e5e22298b756ba6c3ba64a2e85af0160fa'
-OUT = Path('m463_runs/m470_h4_m42_cap1_r5g2_r2')
-LAUNCHER = 'm463_iarl_cap1_r5g2_r2_launcher.sh'
-ID = 'H4-M42-CAP1-R5G2-R2'
-OLD = b'H4IARL_CAP1_R5G2_R1_GO: '
-CLOSED = b'H4IARL_CAP1_R5G2_R1_CONSUMED: '
-MARKER = b'H4IARL_CAP1_R5G2_R2_GO: '
+ROOT_BLOB = 'c4ee41d1ddf8b4e87e3171710e2031f0d92244cc'
+OUT = Path('m463_runs/m470_h4_m42_cap1_r5g2_r3')
+LAUNCHER = 'm463_iarl_cap1_r5g2_r3_launcher.sh'
+ID = 'H4-M42-CAP1-R5G2-R3'
+OLD = b'H4IARL_CAP1_R5G2_R2_GO: '
+CLOSED = b'H4IARL_CAP1_R5G2_R2_CONSUMED: '
+MARKER = b'H4IARL_CAP1_R5G2_R3_GO: '
 GENERATED_SHA = '2fc9b2f33a80e9f30f15ded388f443d1a43129cd26a6963bcae9ea43257aadcb'
 SCOPE = dict(reset_lanes=8192, ticks=32, native_steps=262144, optimizer_updates=0,
              protected_lanes=7680, learning_lanes=512, online_lanes=128)
@@ -29,7 +29,8 @@ PREFIX = 'research/active_recovery/cap1/'
 DOCS = {'docs/research_rules/'+n+'.md' for n in
         ('CURRENT_STATE','ACTIVE_EXPERIMENT','TASK_LEDGER','CHANGELOG','EVIDENCE_INDEX','M42_CAP1_R5G2')}
 CHANGED = DOCS | {PREFIX+'r5g2_scan.py',
-                  PREFIX+'test_r5g2_scan.py', LAUNCHER}
+                  PREFIX+'test_r5g2_scan.py', PREFIX+'rollout_binding.py', PREFIX+'gates.py',
+                  PREFIX+'test_binding.py', PREFIX+'test_gates.py', LAUNCHER}
 
 
 def require(ok, label):
@@ -88,6 +89,42 @@ def review_stop(root):
                 and 0<path.stat().st_size<=256*1024,'R1_STOP_FILE '+suffix)
         require(sha(path.read_bytes())==pin,'R1_STOP_PIN '+suffix)
     require(not (old/'report.json').exists() and not (old/'report.json').is_symlink(),'R1_STOP_REPORT')
+    prior=dict(status='CONSUMED_STOP_ACCEPTED',
+        release_head='bb2ac876bdd33b898792b56d6b5f83e73e0b7737',pins=pins,previous=prior)
+    old=Path(root)/'m463_runs/m470_h4_m42_cap1_r5g2_r2'
+    pins={
+        '/attempt.json':'353371315129ab160157eae20e77f6ad355fbea5016be0a1f64e619722d09001',
+        '/stop.json':'6d9723e9f616be65477bf77b9e3d1fdaca9f298eacdc4b698865881541fd237c',
+        '/actual_precheck.json':'6f22ab261e5fb9b43a6217dd05717af854f5f62e8491dd2609ff7bf5e2934580',
+        '_outer.log':'acee037ceeedc65bcf55b8fb10b0f1f7fe75d641c47d9832f52e987475c90726',
+        '_outer.receipt.json':'ce6c4d86534382d191e8226f00fbf2f0099bed99b682578f2219456e06a147d4',
+    }
+    raw={}
+    for suffix,pin in pins.items():
+        path=Path(str(old)+suffix)
+        require(path.is_file() and not path.is_symlink() and path.resolve()==path
+                and 0<path.stat().st_size<=256*1024,'R2_STOP_FILE '+suffix)
+        raw[suffix]=path.read_bytes()
+        require(sha(raw[suffix])==pin,'R2_STOP_PIN '+suffix)
+    require(not (old/'report.json').exists() and not (old/'report.json').is_symlink(),'R2_STOP_REPORT')
+    w=json.loads(raw['/actual_precheck.json'])
+    a=json.loads(raw['/attempt.json'])
+    q=json.loads(raw['_outer.receipt.json'])
+    stop=json.loads(raw['/stop.json'])
+    require(a['release_head']==w['release_head']==q['release_head']==stop['release_head']==BASE
+        and a['authorization']['id']=='H4-M42-CAP1-R5G2-R2'
+        and a['authorization']['scope']==SCOPE
+        and w['attempt_sha256']==q['attempt_sha256']==stop['attempt_sha256']==pins['/attempt.json']
+        and q['actual_precheck_sha256']==stop['actual_precheck_sha256']==pins['/actual_precheck.json']
+        and q['outer_log_sha256']==pins['_outer.log'] and q['stop_sha256']==pins['/stop.json']
+        and q['status']==stop['status']=='STOP' and q['outer_rc']==1 and q['tee_rc']==0
+        and q['report_sha256'] is None and w['valid'] is False
+        and all(x['training_authorized'] is False for x in (w,q,stop,a['authorization']))
+        and w['optimizer_updates']==w['production_committed_rollouts']==0
+        and len(w['checks'])==15 and {k for k,v in w['checks'].items() if v is not True}=={'continuation_ok'}
+        and len(w['details'])==181 and all(v==0 for v in w['details'].values())
+        and w['counters']==dict(adam=3920,env_steps=25690112,epoch_started=1,head=0,
+            head_adam=0,normalizer=426770432.0,rollouts=0),'R2_STOP_RECONCILE')
     return dict(status='CONSUMED_STOP_ACCEPTED',release_head=BASE,pins=pins,previous=prior)
 
 
@@ -434,6 +471,13 @@ def run(root,ctx,source,ppo,net,payload,wrapped,initial,cfg):
     rep=lambda x:jax.device_put_replicated(x,device)
     state,side,_=epoch_binding.enter_epoch(rep(initial),side,lambda _:False)
     ts=payload['training_state']
+    # Exact restored counters checked before generated native collection; no rebasing/reset.
+    scalar=lambda v:np.asarray(jax.device_get(v))
+    require(rb.continuation_witness(np,scalar(ts.env_steps),
+        scalar(rb.adam_count(ts.optimizer_state,optax.ScaleByAdamState)),
+        scalar(ts.normalizer_params.count),scalar(side.head.count),
+        scalar(rb.adam_count(side.head.optimizer,optax.ScaleByAdamState)),
+        scalar(side.rollouts)),'RESTORED_CONTINUATION')
     epoch_key,_=jax.random.split(payload['local_key'])
     key=jax.random.split(epoch_key,1)
     pre=project_precheck(inspect.getsource(rb.stage))
@@ -460,7 +504,8 @@ def run(root,ctx,source,ppo,net,payload,wrapped,initial,cfg):
     ctx['actual_precheck_sha256']=witness_pin
     print('CAP1_R5G2_ACTUAL_PRECHECK '+witness_pin+' '+json.dumps(witness['checks'],sort_keys=True),flush=True)
     require(witness['valid']==all(v for k,v in witness['checks'].items() if k!='protected_ok'),'ACTUAL_PRECHECK_RECONCILE')
-    require(all(bool(host[k]) for k in ('valid','lc_valid','wrapper_ok','identity_ok')) and
+    require(all(witness['checks'].values()) and
+        all(bool(host[k]) for k in ('valid','lc_valid','wrapper_ok','identity_ok')) and
         int(host['protected_rows'])==245760 and int(host['learning_rows'])==16384,'ACTUAL_PRECHECK')
     summary=dict(status='DIAGNOSTIC_RAW_DESCRIPTOR',attempt_sha256=ctx['attempt_sha256'],
         generated_sha256=sha(source.encode()),projection_sha256=sha(projected.encode()),

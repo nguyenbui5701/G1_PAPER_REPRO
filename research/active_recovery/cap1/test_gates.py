@@ -7,7 +7,7 @@ def fixture():
     rows=[];numeric=[];files=[];n=nh=0
     for j,k in enumerate(g.SCHEDULE,1):
         n+=k;nh+=40*k
-        rows.append(dict(index=j,passed=True,rollouts=k,counters=dict(steps=g.START[0]+262144*n,adam=g.START[1]+40*n,normalizer=g.START[2]+262144*n)))
+        rows.append(dict(index=j,passed=True,rollouts=k,counters=dict(steps=25690112+262144*n,adam=3920+40*n,normalizer=426770432+262144*n)))
         numeric.append(dict(index=j,status='COMMITTED',committed_rollouts=k,sidecar_rollouts=n,collected_rows=k*262144,committed_rows=k*262144,protected_rows=k*245760,attempted_updates=k*40,committed_updates=k*40,head_updates=k*40,active_updates=k*20,sidecar_head=nh,sha256=f'{j:064x}'))
         files.append(dict(index=j,receipt_sha256=numeric[-1]['sha256']))
     exp=dict(dense_rows=n*4096,files=files,complete=True)

@@ -301,7 +301,7 @@ def checked_minibatch(mb, adam_type, carry, *args, **kwargs):
     hb=adam_count(head.optimizer,adam_type)
     if head.count.shape!=() or head.count.dtype!=jnp.int32:
         raise ValueError('CAP1_HEAD_COUNTER_SCHEMA')
-    prior_ok=(before>=2400)&(before<3920)&(hb>=0)&(hb==head.count)
+    prior_ok=(before>=3920)&(before<5440)&(hb>=0)&(hb==head.count)
     kw=dict(kwargs,provenance_ok=kwargs['provenance_ok']&prior_ok)
     proposed,metrics=mb(carry,*args,**kw)
     after=adam_count(proposed[0],adam_type)
@@ -324,8 +324,8 @@ def continuation_witness(xp, env_steps, adam, norm, head, head_adam, rollouts):
             raise ValueError('CAP1_CONTINUATION_COUNTER_SCHEMA')
     if env_steps.shape!=() or env_steps.dtype.kind not in 'iu' or norm.shape!=() or norm.dtype!=xp.float32:
         raise ValueError('CAP1_CONTINUATION_STATE_SCHEMA')
-    return ((rollouts>=0)&(rollouts<38)&(env_steps==15728640+262144*rollouts)
-            &(adam==2400+40*rollouts)&(norm==xp.float32(416808960)+xp.float32(262144)*rollouts)
+    return ((rollouts>=0)&(rollouts<38)&(env_steps==25690112+262144*rollouts)
+            &(adam==3920+40*rollouts)&(norm==xp.float32(426770432)+xp.float32(262144)*rollouts)
             &(head==head_adam)&(head>=0)&(head<=40*xp.maximum(rollouts-1,0)))
 
 
