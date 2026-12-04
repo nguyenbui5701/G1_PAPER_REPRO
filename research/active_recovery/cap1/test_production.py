@@ -67,6 +67,34 @@ class Tests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError,'CAP1_PRODUCTION_R4_FILE'):
                 p.read_r4_evidence(tmp)
 
+    def test_scheduler_cases(self):
+        for support,phase in ((0,0),(1,1),(2,1),(3,2)):
+            cases=p.scheduler_cases(phase,support)
+            self.assertEqual(len(cases),10)
+            for name,boundary,age,count,due,direction,target,nominal,event,repeat in cases:
+                side={2:1,3:2}.get(direction,0)
+                matched=support==side if count and side else target in (0,phase)
+                actual=not boundary and not nominal and age>=due and (matched or age>=due+8) and count<2
+                self.assertEqual(int(actual),event,(support,name))
+                self.assertEqual(int(actual and count>0),repeat)
+        for phase,support in ((2,1),(1,3),(3,0),(0,4)):
+            with self.assertRaises(ValueError):p.scheduler_cases(phase,support)
+    def test_scheduler_strip(self):
+        from dataclasses import dataclass,replace
+        @dataclass
+        class State:
+            info:dict
+            def replace(self,**kw):return replace(self,**kw)
+        s=State({'rng':object(),'cap1_lane':1})
+        out=p.strip_scheduler_fields(s,('cap1_lane',))
+        self.assertIs(out.info['rng'],s.info['rng'])
+        self.assertIn('cap1_lane',s.info)
+        for fields in ((),('cap1_lane','cap1_epoch')):
+            with self.assertRaises(ValueError):p.strip_scheduler_fields(s,fields)
+    def test_scheduler_runtime_hold(self):
+        with self.assertRaisesRegex(RuntimeError,'CAP1_PRODUCTION_RUNTIME_HELD'):
+            p.qualify_native_scheduler(None,None)
+
     def test_holds(self):
         for f in (lambda:p.require_context(None),lambda:p.make_environment(None,None),lambda:p.bind_callbacks(None,None,None,None,None),p.runtime_main):
             with self.assertRaisesRegex(RuntimeError,'CAP1_PRODUCTION_RUNTIME_HELD'):f()

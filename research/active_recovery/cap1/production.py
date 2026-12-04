@@ -63,6 +63,147 @@ def require_context(root):
     return qualification_context(root)
 
 
+def scheduler_cases(phase, support):
+    """Fixed diagnostic scheduler clocks on one native reset, not training rows."""
+    if type(phase) is not int or phase not in (0, 1, 2) or type(support) is not int or support not in (0, 1, 2, 3):
+        raise ValueError('CAP1_EDGE_CONTACT')
+    if phase != (0 if support == 0 else 2 if support == 3 else 1):
+        raise ValueError('CAP1_EDGE_CONTACT_IDENTITY')
+    mismatch = 2 if phase == 1 else 1
+    wrong_side = 3 if support == 1 else 2
+    # name, boundary, age, count, due, direction, phase target, nominal, event, repeat
+    return (
+        ('boundary', True, 0, 0, 12, 0, 0, 0, 0, 0),
+        ('nominal', False, 12, 0, 12, 0, 0, 1, 0, 0),
+        ('not_due', False, 11, 0, 12, 0, 0, 0, 0, 0),
+        ('first', False, 12, 0, 12, 0, 0, 0, 1, 0),
+        ('phase_wait', False, 12, 0, 12, 0, mismatch, 0, 0, 0),
+        ('phase_fallback', False, 20, 0, 12, 0, mismatch, 0, 1, 0),
+        ('repeat', False, 50, 1, 50, 0, 0, 0, 1, 1),
+        ('side_wait', False, 50, 1, 50, wrong_side, 0, 0, 0, 0),
+        ('side_fallback', False, 58, 1, 50, wrong_side, 0, 0, 1, 1),
+        ('exhausted', False, 58, 2, 50, 0, 0, 0, 0, 0),
+    )
+
+
+def strip_scheduler_fields(state, fields):
+    """Strip exactly the admitted scalar CAP1 metadata, never native leaves."""
+    if {k for k in state.info if k.startswith('cap1_')} != set(fields):
+        raise ValueError('CAP1_EDGE_FIELDS')
+    return state.replace(info={k:v for k,v in state.info.items() if k not in fields})
+
+
+def qualify_native_scheduler(root, state):
+    """Held native differential; a future one-use edge admission supplies state.
+
+    One actual wrapped reset lane, ten protected pairs and four learning
+    fixtures, 24 direct native environment steps, zero SGD. Scheduler clocks
+    are deliberately constructed on the reset state; no exposure/skill claim.
+    This does not certify the outer wrapper step or full rollout.
+    """
+    ctx=require_context(root)
+    require(ctx.get('qualification_role')=='CAP1_NATIVE_EDGE' and
+            ctx.get('training_authorized') is False and
+            ctx.get('scheduler_attempted') is False and
+            ctx.get('scheduler_reset_state') is state and
+            ctx.get('scheduler_scope')==dict(reset_lanes=1,native_steps=24,optimizer_updates=0),
+            'SCHEDULER_CONTEXT')
+    ctx['scheduler_attempted']=True
+    r4=read_r4_evidence(root)
+    import jax
+    import jax.numpy as jp
+    import numpy as np
+    import m463_coverage_env as legacy
+    from .adapters import FIELDS,COVERAGE_BLOB
+    from .core import lane_plan
+    from .qualification import blob,compare_with_diagnostic
+    from ..lc.qualify import compare_tree
+    require(jax.__version__=='0.4.35' and jax.default_backend()=='gpu' and
+            jax.process_count()==jax.local_device_count()==1,'SCHEDULER_CUDA')
+    require(blob(Path(legacy.__file__).read_bytes())==COVERAGE_BLOB,'SCHEDULER_SOURCE')
+    env=ctx['environment']
+    require(type(env) is ctx['env_type'] and ctx['constructor_attempted'] is True and
+            env.action_size==29 and float(env.dt)==.02,'SCHEDULER_ENV')
+    require(state.done.shape==() and int(state.done)==int(state.info['steps'])==0 and
+            state.obs['state'].shape==(103,) and state.obs['privileged_state'].shape==(216,) and
+            not any(k.startswith('cap1_') for k in state.info),'SCHEDULER_RESET')
+    contacts=[bool(legacy.geoms_colliding(state.data,g,env._floor_geom_id)) for g in env._feet_geom_id]
+    require(len(contacts)==2,'SCHEDULER_CONTACT')
+    phase=sum(contacts);support=int(contacts[0])+2*int(contacts[1])
+    cases=scheduler_cases(phase,support)
+    plan=lane_plan()
+    protected=next(i for i in range(8192) if i not in plan['learning'])
+    learner=plan['learning'][0]
+    action=jp.zeros(29,jp.float32)
+    def fixture(case):
+        name,boundary,age,count,due,direction,target,nominal,_,_=case
+        # Only scheduler history is constructed, never robot pose, command,
+        # action or RNG. Each fixture is forked independently from one reset.
+        updates=dict(steps=0 if boundary else age,m463_age=age,m463_push_count=count,
+            m463_next=due,m463_direction=direction,m463_phase_target=target,
+            m463_no_push=nominal,m463_recent=80 if count else 0,
+            m463_last_event_age=age-20 if count else -1,h4_class=0 if nominal else 1)
+        info=dict(state.info)
+        for k,v in updates.items():
+            require(k in info and info[k].shape==(),'SCHEDULER_FIELD '+k)
+            info[k]=jp.asarray(v,dtype=info[k].dtype)
+        return state.replace(info=info)
+    def attach(s,lane,learning,tier,boundary):
+        fields=dict(cap1_lane=jp.int32(lane),cap1_learning=jp.asarray(learning),
+            cap1_epoch=jp.int32(tier if learning else 1),
+            cap1_tiers=jp.full((6,),tier,jp.int32),
+            cap1_tier=jp.int32(0 if boundary else tier),
+            cap1_episode=jp.int32(-1 if boundary else 0),
+            cap1_bad=jp.asarray(False),cap1_checked=jp.int32(0))
+        require(set(fields)==set(FIELDS),'SCHEDULER_METADATA')
+        return s.replace(info={**s.info,**fields})
+    def pair(a,b):
+        return env.step(a,action),env.step(b,action)
+    run_pair=jax.jit(pair)
+    run_one=jax.jit(lambda s:env.step(s,action))
+    report=[]
+    for case in cases:
+        name,boundary,_,_,_,_,_,_,event,repeat=case
+        plain=fixture(case)
+        ref,got=run_pair(plain,attach(plain,protected,False,1,boundary))
+        leaves=compare_with_diagnostic(jax,np,ref,strip_scheduler_fields(got,FIELDS),
+            'CAP1_SCHEDULER_'+name,compare_tree)
+        require(int(ref.info['m463_event'])==event and int(ref.info['m463_repeat'])==repeat and
+                bool(ref.info['h4_boundary'])==boundary and
+                (name!='phase_fallback' or bool(ref.info['m463_fallback'])) and
+                (name!='side_fallback' or bool(ref.info['m463_repeat_side_fallback'])) and
+                not any(k.startswith('cap1_') for k in ref.info) and
+                int(got.info['cap1_checked'])==1 and not bool(got.info['cap1_bad']) and
+                int(got.info['cap1_episode'])==0 and int(got.info['cap1_lane'])==protected,
+                'SCHEDULER_EXPECTED '+name)
+        report.append(dict(case=name,compared_leaves=leaves,event=event,repeat=repeat))
+    learning_report=[]
+    for tier in (1,2):
+        for case in (cases[0],cases[3]):
+            boundary=case[1]
+            got=run_one(attach(fixture(case),learner,True,tier,boundary))
+            x=got.info
+            require(not bool(x['cap1_bad']) and int(x['cap1_checked'])==0 and
+                    int(x['cap1_tier'])==tier and int(x['cap1_episode'])==0 and
+                    int(x['cap1_lane'])==learner and bool(x['cap1_learning']) and
+                    int(x['m463_repeat'])==0,'SCHEDULER_LEARNING')
+            if boundary:
+                require(12<=int(x['m463_next'])<=96 and int(x['m463_event'])==0,'SCHEDULER_EARLY')
+            else:
+                lo,hi=((.20,.30) if tier==1 else (.30,.40))
+                require(int(x['m463_event'])==1 and int(x['m463_push_count'])==2 and
+                        int(x['m463_next'])==2**30 and np.float32(lo)<=np.float32(x['m463_magnitude'])<np.float32(hi),
+                        'SCHEDULER_LEARNING_PUSH')
+            learning_report.append(dict(tier=tier,boundary=boundary,event=int(x['m463_event']),
+                due=int(x['m463_next']),magnitude=float(x['m463_magnitude'])))
+    require(len(report)==10 and len(learning_report)==4,'SCHEDULER_COUNTS')
+    return dict(status='NATIVE_SCHEDULER_FIXTURES_PASS',r4_report_sha256=r4['report_sha256'],
+        protected_cases=report,learning_cases=learning_report,phase=phase,support=support,
+        reset_lanes=1,native_steps=24,optimizer_updates=0,training_authorized=False,
+        promotion_authorized=False,production_native_scheduler_verified=False,
+        production_peak_vram_verified=False)
+
+
 class _Constructor:
     """One-use exact class/config claim; no native calls in the claim itself."""
     def __init__(self):
