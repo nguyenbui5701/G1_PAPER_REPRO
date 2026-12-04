@@ -122,6 +122,41 @@ class DiskTests(unittest.TestCase):
                 p=Path(d)/'cap1_chunk_01.json'
                 p.write_bytes(p.read_bytes()+b' ')
                 with self.assertRaises(ValueError):read_prefix(d)
+    def test_v4_disk_prefix(self):
+        """Exercise the production V4 disk reader, not a substitute helper."""
+        from tempfile import TemporaryDirectory
+        from pathlib import Path
+        import hashlib
+        from .receipt import ONLINE_KEY,ONLINE_MB,_encode,RECEIPT_CAP
+        for stop in (None,2):
+            with self.subTest(stop=stop), TemporaryDirectory() as d:
+                a=fixture(stop)
+                bits=np.full((5,11,128),-1,np.int32)
+                bits[:,0,:]=0;bits[:,0,:8]=1;bits[:,10,:]=bits[:,0,:]
+                a[ONLINE_KEY]=bits
+                a[ONLINE_MB]=np.broadcast_to(np.arange(128,dtype=np.int32)%8,(5,5,128)).copy()
+                if stop is not None:
+                    for key in (ONLINE_KEY,ONLINE_MB):a[key][stop:]=0
+                expected=read(a,stop)
+                obj=dict(schema='CAP1_RECEIPT_V4',index=1,status=expected['status'],
+                         sidecar_rollouts=expected['sidecar_rollouts'],sidecar_head=expected['sidecar_head'],
+                         metrics={k:dict(dtype=str(v.dtype),values=v.tolist()) for k,v in a.items()})
+                path=Path(d)/'cap1_chunk_01.json'
+                raw=_encode(obj);self.assertLessEqual(len(raw),RECEIPT_CAP)
+                path.write_bytes(raw)
+                self.assertEqual(read_prefix(d),[dict(expected,sha256=hashlib.sha256(raw).hexdigest())])
+                path.write_bytes(raw+b' ')
+                with self.assertRaisesRegex(ValueError,'DISK_SCHEMA'):read_prefix(d)
+                path.write_bytes(_encode(dict(obj,schema='CAP1_RECEIPT_V3')))
+                with self.assertRaisesRegex(ValueError,'ONLINE_DISK_VERSION'):read_prefix(d)
+                broken=dict(obj['metrics']);del broken[ONLINE_MB]
+                path.write_bytes(_encode(dict(obj,metrics=broken)))
+                with self.assertRaises(ValueError):read_prefix(d)
+                path.write_bytes(raw)
+                if stop is not None:
+                    (Path(d)/'cap1_chunk_02.json').write_bytes(raw)
+                    with self.assertRaisesRegex(ValueError,'DISK_AFTER_STOP'):read_prefix(d)
+
     def test_prefix_hole(self):
         from tempfile import TemporaryDirectory
         from pathlib import Path

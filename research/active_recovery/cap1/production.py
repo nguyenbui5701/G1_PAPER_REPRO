@@ -1028,6 +1028,23 @@ def production_static_compile(root):
     return len(paths)
 
 
+def production_receipt_preflight():
+    """Execute the new V4 disk ABI checks only, on temporary host files."""
+    import io
+    import unittest
+    from . import test_receipt
+    suite=unittest.TestSuite((
+        test_receipt.Tests('test_online_v4_support'),
+        test_receipt.DiskTests('test_v4_disk_prefix'),
+    ))
+    output=io.StringIO()
+    result=unittest.TextTestRunner(stream=output,verbosity=2).run(suite)
+    require(result.testsRun==2 and result.wasSuccessful() and not result.skipped
+            and not result.expectedFailures and not result.unexpectedSuccesses,
+            'RELEASE_V4_RECEIPT '+output.getvalue()[-4096:])
+    return result.testsRun
+
+
 def production_release_candidate(root,expected_head):
     """Read-only pre-marker identity check, not a release or training authority."""
     import hashlib
@@ -1042,6 +1059,9 @@ def production_release_candidate(root,expected_head):
             'RELEASE_CANDIDATE_NAMESPACE')
     admission=production_source_admission(root,expected_head)
     n=production_static_compile(root)
+    from .storage import check as storage_check
+    storage_check(out,t.H4X_SPEC,initial=True)
+    receipt_tests=production_receipt_preflight()
     source,_=production_generated_source(production_dependency_source(root))
     ns,pins=build(root)
     require(pins==CAP_ADAPTER and ns['ptr_clear_lat_authorization'] is held and
@@ -1052,7 +1072,12 @@ def production_release_candidate(root,expected_head):
     from .checkpoint import PARENT_SHA
     require(parent['parent_pins']['m470_fullstate_step_025690112.msgpack']==PARENT_SHA,
             'RELEASE_CANDIDATE_PARENT')
+    require(t.ssrpc_static_no_native() and PRODUCTION_RELEASE_READY is False and
+            all(not p.exists() and not p.is_symlink() for p in
+                (out,Path(str(out)+'_outer.log'),Path(str(out)+'_outer.receipt.json'))),
+            'RELEASE_PREFLIGHT_FINAL_HOLD')
     return dict(admission,status='CAP1_RELEASE_PREFLIGHT_ONLY',compiled_modules=n,
+        v4_receipt_tests=receipt_tests,storage_initial_verified=True,
         generated_sha256=hashlib.sha256(source.encode()).hexdigest(),
         launcher_sha256=hashlib.sha256((root/PRODUCTION_LAUNCHER).read_bytes()).hexdigest(),
         parent_sha256=PARENT_SHA,production_release_ready=PRODUCTION_RELEASE_READY,
@@ -1085,6 +1110,25 @@ def production_entry(root,argv):
     return ns['ptr_clear_lat_runtime_main'](argv)
 
 
+def production_partial_reader(reader):
+    """Preserve the verified STOP prefix in the existing bounded worker log.
+
+    The historical supervisor discards the returned partial-reader object.
+    Emit it once on the STOP path; never create or overwrite a run artifact.
+    """
+    import json
+    def read(out,auth):
+        report=reader(out,auth)
+        require(type(report) is dict and report.get('promotion_authorized') is False and
+                report.get('status') in ('STOP_BEFORE_REPORT','STOP_PARTIAL'),
+                'PARTIAL_REPORT_STATUS')
+        raw=json.dumps(report,sort_keys=True,separators=(',',':'),allow_nan=False)
+        require(len(raw.encode())<=256*1024,'PARTIAL_REPORT_CAP')
+        print('CAP1_STOP_PREFIX '+raw,flush=True)
+        return report
+    return read
+
+
 def bind_production_namespace(ns,root,auth):
     """Bind prospective generated guard in the private namespace only."""
     production_ready()
@@ -1093,7 +1137,9 @@ def bind_production_namespace(ns,root,auth):
             all(ns[k] is held for k in ('ptr_clear_lat_authorization','ptr_clear_lat_validate_inputs',
                 'ptr_clear_lat_reservation','ptr_clear_lat_prepare_environment','ptr_clear_lat_bind_callbacks')),
             'PRODUCTION_NAMESPACE_HELD')
-    ns.update(ptr_clear_lat_authorization=production_authorization,
+    require(callable(ns.get('ptr_clear_lat_read_partial')),'PRODUCTION_PARTIAL_READER')
+    ns.update(ptr_clear_lat_read_partial=production_partial_reader(ns['ptr_clear_lat_read_partial']),
+              ptr_clear_lat_authorization=production_authorization,
               ptr_clear_lat_validate_inputs=production_validate_inputs,
               ptr_clear_lat_reservation=production_worker_reservation,
               ptr_clear_lat_prepare_environment=production_prepare_environment,

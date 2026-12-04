@@ -245,6 +245,7 @@ class Tests(unittest.TestCase):
               'ptr_clear_lat_reservation','ptr_clear_lat_prepare_environment','ptr_clear_lat_bind_callbacks')
         ns={k:p.held for k in keys}
         ns['cap_bind_callbacks']=p.bind_callbacks
+        ns['ptr_clear_lat_read_partial']=lambda *a:dict(status='STOP_PARTIAL',promotion_authorized=False)
         with patch.object(p,'PRODUCTION_RELEASE_READY',True),patch.object(p,'production_authorization',return_value=auth) as a:
             self.assertIs(p.bind_production_namespace(ns,Path.cwd(),auth),ns)
             self.assertIs(ns['ptr_clear_lat_authorization'],a)
@@ -255,6 +256,24 @@ class Tests(unittest.TestCase):
             self.assertIs(ns['ptr_clear_lat_guarded_generated_source'],p.production_generated_source)
             with self.assertRaisesRegex(RuntimeError,'PRODUCTION_NAMESPACE_HELD'):
                 p.bind_production_namespace(ns,Path.cwd(),auth)
+
+    def test_production_partial_reader(self):
+        import io
+        import json
+        from contextlib import redirect_stdout
+        result=dict(status='STOP_PARTIAL',promotion_authorized=False,cap1={'numeric_chunks':2})
+        calls=[]
+        def reader(*args):
+            calls.append(args)
+            return result
+        with redirect_stdout(io.StringIO()) as output:
+            self.assertIs(p.production_partial_reader(reader)('out','auth'),result)
+        self.assertEqual(calls,[('out','auth')])
+        self.assertEqual(json.loads(output.getvalue().split(' ',1)[1]),result)
+        with self.assertRaisesRegex(RuntimeError,'PARTIAL_REPORT_STATUS'):
+            p.production_partial_reader(lambda *a:dict(status='COMPLETE',promotion_authorized=False))(None,None)
+        with self.assertRaisesRegex(RuntimeError,'PARTIAL_REPORT_CAP'):
+            p.production_partial_reader(lambda *a:dict(status='STOP_PARTIAL',promotion_authorized=False,data='x'*(256*1024)))(None,None)
 
     def test_production_context_routes(self):
         from unittest.mock import patch
