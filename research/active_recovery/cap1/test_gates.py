@@ -46,6 +46,72 @@ class Tests(unittest.TestCase):
         with self.assertRaises(ValueError):g.reconcile(r,n,e)
         r,n,e,l=fixture();e['dense_rows']-=1
         with self.assertRaises(ValueError):g.reconcile(r,n,e)
+    def test_dense_learning_witness(self):
+        import numpy as np
+        dense=tuple(range(128));online=tuple(range(126,254))
+        raw=np.zeros((2,128,32,235),np.float32)
+        meta=np.zeros((2,128,32,12),np.int32)
+        meta[...,0]=np.arange(128)[None,:,None];meta[:,126:,:,9]=1
+        u=np.array([64,64],np.int32);v=np.zeros((2,5,8),np.int32);k=v.copy()
+        v[1,:,0]=64;k[1,:,0]=2
+        def run():return g.dense_learning_witness(raw,meta,u,v,k,online,dense,start=0)
+        _,q=run()
+        self.assertEqual(q['overlap_lanes'],2)
+        self.assertEqual(q['known_valid_rows'],128)
+        self.assertEqual(q['maximum_valid_rows'],8192)
+        for a,i,value,label in ((u,0,63,'ROWS'),(u,0,4097,'ROWS'),
+                (v,(1,0,0),63,'VISITS'),(k,(1,0,0),1,'KL'),
+                (k,(0,0,0),1,'KL'),(meta,(0,0,0,0),999,'LANE'),
+                (raw,(0,0,0,132),1,'STATE_CHAIN'),(raw,(0,0,31,132),1,'ROLLOUT_CHAIN'),
+                (raw,(0,0,0,132),-0.0,'STATE_CHAIN')):
+            old=a[i].copy();a[i]=value
+            with self.assertRaisesRegex(ValueError,label):run()
+            a[i]=old
+        raw[0,0,31,132]=1;v[0,:,0]=64;k[0,:,0]=2
+        _,q=g.dense_learning_witness(raw,meta,u,v,k,online,dense,start=18,
+                                      last=np.zeros((128,103),np.float32))
+        self.assertEqual(q['known_valid_rows'],128)
+
+    def test_census_summary(self):
+        import numpy as np
+        from .core import lane_plan
+        p=lane_plan()
+        a={'census_counts':np.zeros((512,6,9),np.int32),
+           'census_phase':np.zeros(512,np.int32),
+           'census_first_motion':np.full(512,-1,np.int32),
+           'census_first_status':np.zeros(512,np.int32),
+           'census_first_reached':np.zeros(512,bool)}
+        for group in (0,1):
+            ids=[i for i,l in enumerate(p['learning']) if p['groups'].get(l)==group][:24]
+            a['census_counts'][ids,0,0]=1;a['census_counts'][ids,0,1]=1
+            a['census_counts'][ids,0,6]=1;a['census_first_motion'][ids]=0
+            a['census_first_status'][ids]=1;a['census_first_reached'][ids]=True
+        q=g.census_summary(a,'census')
+        self.assertEqual(q['motion']['success'][0],48)
+        self.assertEqual(q['eligible_if_protected'],[True]+[False]*5)
+        a['census_counts'][0,0,0]+=1
+        with self.assertRaisesRegex(ValueError,'CLOSED'):g.census_summary(a,'census')
+
+    def test_predictor_input_pins(self):
+        from tempfile import TemporaryDirectory
+        from pathlib import Path
+        import hashlib
+        with TemporaryDirectory() as d:
+            root=Path(d);artifacts={}
+            for name in ('m463_easy_repeat_support_longtrain_step_035651584.msgpack',
+                         'm470_fullstate_step_035651584.msgpack'):
+                (root/name).write_bytes(name.encode())
+                artifacts[name]=hashlib.sha256(name.encode()).hexdigest()
+            side=dict(complete=True,files=[dict(index=i,sha256=f'{i:064x}') for i in range(1,9)])
+            learning=dict(chunks=[dict(index=i,head_sha256=['a'*64]*4,scale_sha256='b'*64) for i in range(1,9)])
+            q=g.predictor_input_pins(root,dict(artifacts=artifacts),side,learning)
+            self.assertEqual(q['artifacts'],artifacts)
+            self.assertFalse(q['fit_authorized'])
+            self.assertFalse(q['typed_final_model_verified'])
+            (root/next(iter(artifacts))).write_bytes(b'changed')
+            with self.assertRaisesRegex(ValueError,'MODEL_PIN'):
+                g.predictor_input_pins(root,dict(artifacts=artifacts),side,learning)
+
     def test_inventory(self):
         r,n,e,l=fixture();l['checks'].pop('fixture_0')
         with self.assertRaises(ValueError):g._merge(l,n)
