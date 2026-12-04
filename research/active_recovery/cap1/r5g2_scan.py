@@ -13,23 +13,22 @@ import textwrap
 
 from . import r5g2_admission as evidence
 
-BASE = '3a403b31dfc4b9b8edac96c404b32f13fbe6b3c2'
-IMPLEMENTATION = 'c4e69d2e411b9d30a54f74da6941daef10462bb6'
+BASE = '2d1576446a8feee6f561c4acc0c51576b930058b'
 ROOT = 'G1_RESEARCH_RULES.md'
-ROOT_BLOB = '39b3fa5e07b6d2a3f31cd3349ea444cc93c23142'
-OUT = Path('m463_runs/m470_h4_m42_cap1_r5g2')
-LAUNCHER = 'm463_iarl_cap1_r5g2_launcher.sh'
-ID = 'H4-M42-CAP1-R5G2'
-OLD = b'H4IARL_CAP1_R5G1_GO: '
-CLOSED = b'H4IARL_CAP1_R5G1_CONSUMED: '
-MARKER = b'H4IARL_CAP1_R5G2_GO: '
+ROOT_BLOB = 'a24b53d8d05d9afee624da9ce69ef3abdac335b6'
+OUT = Path('m463_runs/m470_h4_m42_cap1_r5g2_r1')
+LAUNCHER = 'm463_iarl_cap1_r5g2_r1_launcher.sh'
+ID = 'H4-M42-CAP1-R5G2-R1'
+OLD = b'H4IARL_CAP1_R5G2_GO: '
+CLOSED = b'H4IARL_CAP1_R5G2_CONSUMED: '
+MARKER = b'H4IARL_CAP1_R5G2_R1_GO: '
 GENERATED_SHA = '2fc9b2f33a80e9f30f15ded388f443d1a43129cd26a6963bcae9ea43257aadcb'
 SCOPE = dict(reset_lanes=8192, ticks=32, native_steps=262144, optimizer_updates=0,
              protected_lanes=7680, learning_lanes=512, online_lanes=128)
 PREFIX = 'research/active_recovery/cap1/'
 DOCS = {'docs/research_rules/'+n+'.md' for n in
-        ('CURRENT_STATE','ACTIVE_EXPERIMENT','TASK_LEDGER','CHANGELOG','EVIDENCE_INDEX','M41_IARL_RAC','M42_CAP1_R5G2')}
-CHANGED = DOCS | {PREFIX+'production.py', PREFIX+'r5g2_scan.py',
+        ('CURRENT_STATE','ACTIVE_EXPERIMENT','TASK_LEDGER','CHANGELOG','EVIDENCE_INDEX','M42_CAP1_R5G2')}
+CHANGED = DOCS | {PREFIX+'experience.py', PREFIX+'r5g2_scan.py',
                   PREFIX+'test_r5g2_scan.py', LAUNCHER}
 
 
@@ -59,6 +58,25 @@ def marker(old, new, source, launcher):
     return auth
 
 
+def review_stop(root):
+    """Rehash the consumed R5G2 attempt before distinct native dispatch."""
+    old=Path(root)/'m463_runs/m470_h4_m42_cap1_r5g2'
+    pins={
+        '/attempt.json':'fb2023065e9c4b4d8cdac1d4d8a1b1fa47cdaf58ea786f6addb8d8c33a28c64f',
+        '/stop.json':'7b0a359b38cce34d2dc853da189b8a3324e430972bbb17c20792e4ce1ed74b9d',
+        '_outer.log':'a03b87a801b677b65c9965adc7f3eaf41bd9652d196de2be5c0c50a2f38451d5',
+        '_outer.receipt.json':'873c84a245594a412789551da2072e3122a585b9a0d4ae6e57c0788ad3a1bc9b',
+    }
+    for suffix,pin in pins.items():
+        path=Path(str(old)+suffix)
+        require(path.is_file() and not path.is_symlink() and path.resolve()==path
+                and 0<path.stat().st_size<=256*1024,'PRIOR_STOP_FILE '+suffix)
+        require(sha(path.read_bytes())==pin,'PRIOR_STOP_PIN '+suffix)
+    require(not (old/'report.json').exists() and not (old/'report.json').is_symlink(),
+            'PRIOR_STOP_REPORT')
+    return dict(status='CONSUMED_STOP_ACCEPTED',release_head=BASE,pins=pins)
+
+
 def admission(root, head):
     from .qualification_admission import git
     from . import production as p
@@ -73,8 +91,7 @@ def admission(root, head):
     parents=v('rev-list','--parents','-n','1',head).split()
     require(len(parents)==2 and parents[0]==head,'PARENT')
     source=parents[1]
-    require(v('rev-list','--parents','-n','1',source).split()==[source,IMPLEMENTATION]
-        and v('rev-list','--parents','-n','1',IMPLEMENTATION).split()==[IMPLEMENTATION,BASE]
+    require(v('rev-list','--parents','-n','1',source).split()==[source,BASE]
         and v('rev-parse',source+':'+ROOT)==ROOT_BLOB
         and v('diff','--name-only','--no-renames',source,head)==ROOT
         and set(v('diff','--name-only','--no-renames',BASE,source).splitlines())==CHANGED
@@ -84,7 +101,9 @@ def admission(root, head):
         require(path.is_file() and not path.is_symlink() and path.resolve()==path
             and path.read_bytes()==g('show',(head if name==ROOT else source)+':'+name),'SOURCE '+name)
     auth=marker(g('show',source+':'+ROOT),(root/ROOT).read_bytes(),source,sha((root/LAUNCHER).read_bytes()))
+    prior_stop=review_stop(root)
     accepted=evidence.prepare_generated(root)
+    accepted['prior_stop']=prior_stop
     require(accepted['generated_sha256']==GENERATED_SHA,'GENERATED_PIN')
     generated,_=p.production_generated_source(p.production_dependency_source(root))
     accepted['static_collection']=static_preflight(root,generated)
@@ -159,7 +178,7 @@ def static_preflight(root,generated):
     from .qualification_admission import git
     paths=sorted(n for n in git(root,'ls-files',PREFIX).decode().splitlines() if n.endswith('.py'))
     prior=sorted(n for n in git(root,'ls-tree','-r','--name-only',BASE,'--',PREFIX).decode().splitlines() if n.endswith('.py'))
-    require(len(prior)==43 and len(paths)==45 and set(paths)==set(prior)|{PREFIX+'r5g2_scan.py',PREFIX+'test_r5g2_scan.py'},'COMPILE_INVENTORY')
+    require(len(prior)==45 and len(paths)==45 and paths==prior,'COMPILE_INVENTORY')
     for name in paths:
         path=root/name
         require(path.is_file() and not path.is_symlink() and path.resolve()==path,'COMPILE_PATH')

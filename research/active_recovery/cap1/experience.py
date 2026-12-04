@@ -113,7 +113,7 @@ def collect_online(xp,data,derived,before,rollout,mask):
     if len(missing)!=118 or len(plan['online'])!=128:
         raise ValueError('CAP1_ONLINE_CAPTURE_PLAN')
     ids=xp.asarray(plan['online'],xp.int32);mid=xp.asarray(missing,xp.int32)
-    meta,_,_,_,ok=_meta(xp,data,derived,before,mid,rollout,mask)
+    meta,_,_,_,_,ok=_meta(xp,data,derived,before,mid,rollout,mask)
     raw=_raw(xp,data,mid[:,None],xp.arange(32,dtype=xp.int32)[None,:])
     a=data.extras['policy_extras']['raw_action'][ids]
     state=data.extras['state_extras']
