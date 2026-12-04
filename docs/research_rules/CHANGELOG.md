@@ -1188,3 +1188,7 @@ Governance2.1.6 unchanged. Objective audit; one explicit permutation and true wi
 
 ## M42-CAP1 — R8E4 gradient direction and native policy-displacement evidence (2026-12-04 ICT)
 Governance2.1.6 unchanged. Added read-only R8E4 diagnostics and fixtures, edited existing learning/actor/binding/projection/receipt/source preflight. CAP1 receipt V2 before first runtime; no original code, numerical treatment, root, gates or authorization changes.
+
+
+## M42-CAP1 — held focused source-delta and disposable learning qualification (2026-12-04 ICT)
+Governance2.1.6 unchanged. Added held source-delta/disposable-learning qualification module and focused tests only; no runner, historical code, numerical treatment, root, gates or authorization changes.

@@ -1600,3 +1600,7 @@ Exact base 3612cd719d7802626226484eb5fbe150b206849d; source C01–C12 and A01–
 
 ## M42-CAP1 — R8E4 gradient direction and native policy-displacement evidence (2026-12-04 ICT)
 Exact base a2423fe83d87f85e99eeadca16988c51fd23f98a; six tested blobs, 26/26 CPU focused tests, source-only binding identities and limits in M41 master. No actual native/training evidence.
+
+
+## M42-CAP1 — held focused source-delta and disposable learning qualification (2026-12-04 ICT)
+Exact base b8353557366c30c43a7c2effb6f2db018bbf6a7d; two tested blobs, 8/8 CPU source/context fixture tests, held actual loss/Adam differential and limitations in M41 master. No native/learning evidence.
