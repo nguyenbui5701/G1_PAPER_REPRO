@@ -1176,3 +1176,7 @@ Governance2.1.6 unchanged. Added isolated typed sidecar storage/test, edited rec
 
 ## M42-CAP1 — held worker/supervisor/reader namespace and source-only production preflight (2026-12-04 ICT)
 Governance2.1.6 unchanged. Extended existing held production adapter and added separately named static qualification launcher. No legacy code, root, numerical treatment, historical gate or runtime authority changes.
+
+
+## M42-CAP1 — static production acceptance and held additive storage correction (2026-12-04 ICT)
+Governance2.1.6 unchanged. Accepted exact static source qualification evidence, introduced held additive CAP1 storage adapter/test and namespace binding. Resource cap proposal pending Owner acceptance; no historical code/root/numerical treatment/gate/runtime authorization change.

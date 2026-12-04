@@ -260,6 +260,8 @@ def build(root):
               ptr_clear_lat_bind_callbacks=held,ptr_clear_lat_guarded_generated_source=generated_source,
               ptr_clear_lat_spec=spec,cap_bind_callbacks=bind_callbacks,cap_read_full=read_full,
               cap_artifact_names=artifact_names,cap_partial_evidence=partial_evidence)
+    from .storage import bind as bind_storage
+    bind_storage(ns)  # proposed CAP1 envelope; runtime remains held
     require(sources==CAP_ADAPTER and all(ns[n].__globals__ is ns for n in sources if n!='ptr_clear_lat_chunk_callback'),'NAMESPACE')
     require(vars(v3b)==prior and v3rt._CONTEXT is None and lc._CONTEXT is None,'HISTORICAL_UNCHANGED')
     return ns,sources

@@ -1588,3 +1588,7 @@ Base bd04694f7d670f986b08bc93e2c51fee706cc583; exact source identities, 7/7 actu
 
 ## M42-CAP1 — held worker/supervisor/reader namespace and source-only production preflight (2026-12-04 ICT)
 Base 0141ed068f1293542b9920f97889714cd26a9087; five exact LC text pins, 12 reversible CAP1 anchors and exact launcher shell syntax evidence in M41 master. Source qualification report pending, no native/training evidence.
+
+
+## M42-CAP1 — static production acceptance and held additive storage correction (2026-12-04 ICT)
+Exact accepted host evidence archived in [M42_SOURCE_QUAL](evidence/M42_SOURCE_QUAL); raw hash reconciliation and independent Git inventory/adapter checks in M41 master. 9/9 actual storage fixtures; no native/training evidence.
