@@ -7,6 +7,7 @@ class Tests(unittest.TestCase):
     def setUp(self):
         self.delta={q.PREFIX+'modified.py':b'x=2\n',q.PREFIX+'added.py':b'y=3\n'}
         self.new={q.PREFIX+k:b'z=4\n' for k in q.NEW}
+        self.new.update({k:b'#!/bin/bash\n' for k in q.EXTRA})
         self.old={'old.py':q.sha(b'x=1\n'),q.PREFIX+'modified.py':q.sha(b'x=0\n')}
         self.files={'old.py':b'x=1\n',**self.delta,**self.new}
         self.tracked={k:q.blob(v) for k,v in self.files.items()}

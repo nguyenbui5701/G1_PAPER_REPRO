@@ -16,7 +16,7 @@ DELTA={
  'actor.py':'41b701abc6eadeefa27b8c93c889d9b3d033ac26',
  'diagnostics.py':'2e4dab0bfafbbffd9bc5559adb9b8773a87adeb8',
  'learning.py':'12da984a289a8b59d3518d8ea84fde2412c9edcb',
- 'production.py':'549b2948f7ae918174a8e9023393b4f63a6a06fc',
+ 'production.py':'13b6c3c389fde48283328f43cf8efbf33676c43a',
  'projection.py':'ab3f421ecc17d4c19978e0e84b6a497111f4781e',
  'receipt.py':'a3cf3dffe5bc56dd10a8285d7bc6b1777f6a44de',
  'rollout_binding.py':'dbcd1089a33b9646c007d5bf6823f7b7906d6cab',
@@ -29,7 +29,8 @@ DELTA={
  'test_transaction.py':'cba420f2ebdd1753c6ea485dfaac56d0c319cd5f',
  'transaction.py':'520155c9b4854c49014c0259da4ce3d5ee879464',
 }
-NEW=('qualification.py','test_qualification.py')
+NEW=('qualification.py','test_qualification.py','qualification_admission.py','test_qualification_admission.py')
+EXTRA=('m463_iarl_cap1_pretrain_qual_launcher.sh',)
 DOCS=tuple('docs/research_rules/'+n+'.md' for n in ('ACTIVE_EXPERIMENT','CHANGELOG','CURRENT_STATE','EVIDENCE_INDEX','M41_IARL_RAC','TASK_LEDGER'))
 ARCHIVE=(EVIDENCE,EVIDENCE.replace('.json','_outer.log'),EVIDENCE.replace('.json','_outer.receipt.json'))
 
@@ -47,7 +48,7 @@ def blob(raw):return hashlib.sha1(b'blob '+str(len(raw)).encode()+b'\0'+raw).hex
 def verify_sources(old,changed,read,tracked):
     """Check every historical source byte or exact reviewed replacement."""
     delta={PREFIX+k:v for k,v in DELTA.items()}
-    new={PREFIX+k for k in NEW}
+    new={PREFIX+k for k in NEW}|set(EXTRA)
     require(set(changed)==set(delta)|new|set(DOCS)|set(ARCHIVE),'DELTA_INVENTORY')
     pins={}
     for name in sorted(set(old)|set(delta)|new):
@@ -55,7 +56,7 @@ def verify_sources(old,changed,read,tracked):
         if name in delta:require(blob(raw)==delta[name],'DELTA_PIN '+name)
         elif name not in new:require(sha(raw)==old[name],'OLD_PIN '+name)
         require(blob(raw)==tracked(name),'TRACKED_PIN '+name)
-        if name in set(delta)|new:compile(raw,name,'exec')
+        if name in set(delta)|new and name.endswith('.py'):compile(raw,name,'exec')
         pins[name]=sha(raw)
     return pins
 
@@ -69,14 +70,18 @@ def qualify_delta(root,expected_head):
     import m463_push_ppo_train as legacy
     root=Path(root).resolve()
     git=lambda *a:subprocess.check_output(['git','-C',str(root),*a],timeout=45).decode().strip()
-    require(re.fullmatch('[0-9a-f]{40}',expected_head) and git('rev-parse','HEAD')==expected_head and git('symbolic-ref','--short','HEAD')=='experiment/b1-hardware-scaled' and not git('status','--porcelain','--untracked-files=no'),'HEAD')
-    require(git('rev-parse','HEAD:G1_RESEARCH_RULES.md')=='0b0cdb98fec91a1723274f8861305cdd9e7c1168','ROOT')
+    require(re.fullmatch('[0-9a-f]{40}',expected_head) and git('symbolic-ref','--short','HEAD')=='experiment/b1-hardware-scaled' and not git('status','--porcelain','--untracked-files=no'),'HEAD')
+    current=git('rev-parse','HEAD')
+    if current!=expected_head:
+        from .qualification_admission import validate_release
+        require(validate_release(root,current)['source_head']==expected_head,'RELEASE_SOURCE')
+    require(git('rev-parse',expected_head+':G1_RESEARCH_RULES.md')=='0b0cdb98fec91a1723274f8861305cdd9e7c1168','ROOT')
     require(legacy.ssrpc_static_no_native() and not (root/production.OUT).exists() and not (root/production.OUT).is_symlink(),'HOLD')
     def read(name):
         p=root/name;require(p.is_file() and not p.is_symlink(),'FILE '+name);return p.read_bytes()
     report=read(EVIDENCE);require(sha(report)==REPORT_SHA,'ACCEPTED_REPORT')
     old=json.loads(report);require(old['source_head']==BASE and old['runtime_held'] is True and old['training_authorized'] is False,'ACCEPTED_SCOPE')
-    pins=verify_sources(old['source'],git('diff','--name-only',BASE,expected_head).splitlines(),read,lambda n:git('rev-parse','HEAD:'+n))
+    pins=verify_sources(old['source'],git('diff','--name-only',BASE,expected_head).splitlines(),read,lambda n:git('rev-parse',expected_head+':'+n))
     dep=dict(old['dependency_blobs'],**{'training/distribution.py':'971a4a9abd0a9145eecec387a203ab7be8261a98'})
     spec=PathFinder.find_spec('brax',sys.path);require(spec is not None and spec.origin is not None,'BRAX_SPEC')
     brax=Path(spec.origin).resolve().parent

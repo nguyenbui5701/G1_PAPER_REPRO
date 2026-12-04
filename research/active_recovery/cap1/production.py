@@ -10,9 +10,10 @@ def require(ok,key):
 
 
 def require_context(root):
-    # Deliberately not an LC1/RAC1 context or historical authorization marker.
-    # A separate reviewed admission must bind the new exact-source context.
-    raise RuntimeError('CAP1_PRODUCTION_RUNTIME_HELD')
+    # Only the separately admitted disposable qualification can use the
+    # constructor. This does not grant production callback or train access.
+    from .qualification_admission import require_context as qualification_context
+    return qualification_context(root)
 
 
 class _Constructor:
@@ -131,6 +132,7 @@ def _parent_audit(root,audit):
 
 def bind_callbacks(root,environment,audit,abort,legacy_chunk):
     ctx=require_context(root)
+    require(ctx.get('training_authorized') is True,'TRAINING_CALLBACKS_HELD')
     require(ctx['environment'] is environment and ctx['callbacks'] is None and all(callable(x) for x in (audit,abort,legacy_chunk)),'CALLBACK_BIND')
     import m463_push_ppo_train as t
     out=Path(ctx['out'])
