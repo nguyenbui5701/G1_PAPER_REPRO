@@ -2564,8 +2564,9 @@ def production_worker_reservation(root,out,auth,*,require_worker):
         require(not w.exists() and not w.is_symlink(),'RELEASE_WORKER_USED')
 
 
-# No release until generated guard and the remaining material gates are bound.
-PRODUCTION_RELEASE_READY = False
+# Owner R6 conditional release: exact marker and all technical checks are still required.
+# This is dispatch readiness, not actual-learning, exposure, L2 or promotion admission.
+PRODUCTION_RELEASE_READY = True
 _PRODUCTION_CONTEXT = None
 
 
@@ -2828,7 +2829,7 @@ def production_generated_preflight(root,auth):
 
 def production_generated_guard(audit,generated_file,environment,resume,abort_fn,
                                legacy_chunk,cap_chunk,epoch_guard):
-    """Prospective one-use dispatch; production_ready remains hard false."""
+    """One-use conditional dispatch; exact authorization and runtime checks remain mandatory."""
     import hashlib
     import m463_push_ppo_train as t
     from ..v3.admission import parent_evidence
@@ -3084,8 +3085,8 @@ def production_release_candidate(root,expected_head):
 
 
 def production_entry(root,argv):
-    """Future released supervisor/producer/reader, using the same private LC projection."""
-    production_ready()  # before native import, output reservation or subprocess
+    """Conditional R6 supervisor/producer/reader; no empirical gate is pre-passed."""
+    production_ready()  # conditional source gate, before native import or reservation
     import os
     r5f_r2e_flag(os.environ)  # exact accepted deterministic scatter fallback
     import m463_push_ppo_train as t
@@ -3106,8 +3107,11 @@ def production_entry(root,argv):
     prior=production_prior_qualification(root,auth['source_head'],generated.decode('utf8'))
     require(t.ssrpc_static_no_native() and prior['host']['learning_fixture_tests']==37,
             'PRODUCTION_PRIOR_QUALIFICATION')
-    ns,_=build(root)
+    ns,pins=build(root)
+    require(pins==CAP_ADAPTER and t.ssrpc_static_no_native(),'PRODUCTION_RELEASE_ADAPTER')
     bind_production_namespace(ns,root,auth)
+    print('CAP1_R6_CONDITIONAL_ENTRY',role or 'supervisor',
+          'actual_learning=NOT_VERIFIED integrity=NOT_VERIFIED L2=HOLD promotion=False',flush=True)
     return ns['ptr_clear_lat_runtime_main'](argv)
 
 

@@ -45,7 +45,7 @@ class Tests(unittest.TestCase):
         self.assertFalse(p.r5g1_leaf_ok(np,a,b,mask))
         b=a.copy();b[1,0]=np.nan
         self.assertFalse(p.r5g1_leaf_ok(np,a,b,mask))
-        self.assertIs(p.PRODUCTION_RELEASE_READY,False)
+        self.assertIs(p.PRODUCTION_RELEASE_READY,True)
 
     def test_r5g1_trace_replay(self):
         import base64
@@ -88,7 +88,7 @@ class Tests(unittest.TestCase):
                     dict(qualification_role='CAP1_WRAPPED_DIFFERENTIAL',training_authorized=True,r5f_revision='R4')):
             with self.assertRaises(RuntimeError):
                 p.scheduler_revision_for_context(ctx)
-        self.assertIs(p.PRODUCTION_RELEASE_READY,False)
+        self.assertIs(p.PRODUCTION_RELEASE_READY,True)
 
     def test_r5f_r4_held_coverage_scope(self):
         from unittest.mock import patch
@@ -484,8 +484,10 @@ class Tests(unittest.TestCase):
             p.qualify_native_scheduler(None,None)
 
     def test_holds(self):
-        for f in (lambda:p.require_context(None),lambda:p.make_environment(None,None),lambda:p.bind_callbacks(None,None,None,None,None),p.runtime_main):
-            with self.assertRaisesRegex(RuntimeError,'CAP1_PRODUCTION_RUNTIME_HELD'):f()
+        from unittest.mock import patch
+        with patch.object(p,'PRODUCTION_RELEASE_READY',False):
+            for f in (lambda:p.require_context(None),lambda:p.make_environment(None,None),lambda:p.bind_callbacks(None,None,None,None,None),p.runtime_main):
+                with self.assertRaisesRegex(RuntimeError,'CAP1_PRODUCTION_RUNTIME_HELD'):f()
 
 
     def test_edge_r1_evidence(self):
@@ -636,12 +638,27 @@ class Tests(unittest.TestCase):
 
     def test_production_default_hold(self):
         from unittest.mock import patch
-        self.assertIs(p.PRODUCTION_RELEASE_READY,False)
-        with patch.object(p,'production_release_admission') as admit, patch.object(p,'build') as build:
+        self.assertIs(p.PRODUCTION_RELEASE_READY,True)
+        with patch.object(p,'PRODUCTION_RELEASE_READY',False), \
+             patch.object(p,'production_release_admission') as admit, patch.object(p,'build') as build:
             for fn in (lambda:p.runtime_main([]),lambda:p.production_authorization(None),
                        lambda:p.bind_production_namespace({},None,{})):
                 with self.assertRaisesRegex(RuntimeError,'CAP1_PRODUCTION_RUNTIME_HELD'):fn()
             admit.assert_not_called();build.assert_not_called()
+
+    def test_r6_ready_requires_exact_authorization(self):
+        from unittest.mock import patch
+        from pathlib import Path
+        import m463_push_ppo_train as legacy
+        root=Path.cwd()
+        self.assertIs(p.PRODUCTION_RELEASE_READY,True)
+        with patch.object(legacy,'ptr_head',return_value='1'*40), \
+             patch.object(p,'production_release_admission',side_effect=RuntimeError('fixture marker absent')) as admit, \
+             patch.object(p,'build') as build:
+            with self.assertRaisesRegex(RuntimeError,'fixture marker absent'):
+                p.production_authorization(root)
+            admit.assert_called_once_with(root,'1'*40)
+            build.assert_not_called()
 
     def test_production_private_namespace(self):
         from unittest.mock import patch
@@ -785,7 +802,8 @@ class Tests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError,'fixture dispatch'):wrapped('restore_payload')
         self.assertIs(ctx['typed_restore_attempted'],False)
         self.assertIs(ctx['typed_restore_verified'],False)
-        with self.assertRaisesRegex(RuntimeError,'CAP1_PRODUCTION_RUNTIME_HELD'):
+        with patch.object(p,'PRODUCTION_RELEASE_READY',False), \
+             self.assertRaisesRegex(RuntimeError,'CAP1_PRODUCTION_RUNTIME_HELD'):
             p.production_restore_dispatch(ctx)
 
     def test_production_generated_guard_callback_identity(self):
