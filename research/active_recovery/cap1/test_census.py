@@ -69,8 +69,8 @@ class Tests(unittest.TestCase):
     def test_lane_witness(self):
         from types import SimpleNamespace
         ids=jnp.arange(512);roles=jnp.arange(8192)<512;tiers=jnp.ones(6,jnp.int32)
-        x=dict(cap1_lane=jnp.arange(8192),cap1_learning=roles,cap1_epoch=jnp.ones(8192,jnp.int32),cap1_episode=jnp.full(8192,-1),cap1_tier=jnp.zeros(8192,jnp.int32),cap1_bad=jnp.zeros(8192,bool),cap1_tiers=jnp.broadcast_to(tiers,(8192,6)))
-        y=dict(x,cap1_episode=jnp.zeros(8192,jnp.int32),cap1_tier=jnp.ones(8192,jnp.int32))
+        x=dict(cap1_lane=jnp.arange(8192),cap1_learning=roles,cap1_epoch=jnp.ones(8192,jnp.int32),cap1_episode=jnp.full(8192,-1),cap1_tier=jnp.zeros(8192,jnp.int32),cap1_bad=jnp.zeros(8192,bool),cap1_checked=jnp.zeros(8192,jnp.int32),cap1_tiers=jnp.broadcast_to(tiers,(8192,6)))
+        y=dict(x,cap1_episode=jnp.zeros(8192,jnp.int32),cap1_tier=jnp.ones(8192,jnp.int32),cap1_checked=32*(~roles).astype(jnp.int32))
         b=jnp.zeros((8192,32),jnp.int32).at[:,0].set(1);m=jnp.zeros_like(b)
         data=SimpleNamespace(extras={'state_extras':{'h4_boundary':b,'h4_motion':m}})
         before=SimpleNamespace(info=x);after=SimpleNamespace(info=y)

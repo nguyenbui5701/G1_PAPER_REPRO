@@ -1149,3 +1149,6 @@ Governance2.1.6 unchanged. Added CAP1 census/fixture, updated existing CAP1 roll
 
 ## M42-CAP1 epoch reset/mastery (2026-12-04 ICT)
 Governance2.1.6 unchanged. Added isolated epoch binding and fixture, updated existing CAP1 adapters/projection/rollout binding/test. No historical source, numerical treatment, gates, root or runtime mutation.
+
+## M42-CAP1 Protected scheduler witness (2026-12-04 ICT)
+Governance2.1.6 unchanged. Edited existing CAP1 adapters/census/test_census/rollout_binding/projection; added focused witness test. Historical source, numerical treatment, gates, root and runtime unchanged.

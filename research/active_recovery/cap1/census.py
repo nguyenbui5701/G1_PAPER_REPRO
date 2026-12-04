@@ -171,13 +171,18 @@ def lane_witness(before, after, data, ids, learning, epoch, tiers):
     """
     x=before.info;y=after.info
     for a in (x,y):
-        for k in ('cap1_lane','cap1_learning','cap1_epoch','cap1_episode','cap1_tier','cap1_bad'):
+        for k in ('cap1_lane','cap1_learning','cap1_epoch','cap1_episode','cap1_tier','cap1_bad','cap1_checked'):
             if a[k].shape!=(8192,):raise ValueError('CAP1_CENSUS_LANE '+k)
         if a['cap1_tiers'].shape!=(8192,6):raise ValueError('CAP1_CENSUS_TIERS')
     ok=jnp.asarray(True)
     for a in (x,y):
         ok=ok&jnp.all(a['cap1_lane']==jnp.arange(8192))&jnp.all(a['cap1_learning']==learning)
         ok=ok&jnp.all(a['cap1_epoch']==epoch)&jnp.all(a['cap1_tiers']==tiers)&jnp.all(~a['cap1_bad'])
+    for a in (x,y):
+        if a['cap1_checked'].dtype!=jnp.int32:
+            raise ValueError('CAP1_CHECKED_DTYPE')
+        ok=ok&jnp.all(a['cap1_checked']>=0)&jnp.all(jnp.where(learning,a['cap1_checked']==0,True))
+    ok=ok&jnp.all(y['cap1_checked']==x['cap1_checked']+32*(~learning).astype(jnp.int32))
     ex=data.extras['state_extras'];b=ex['h4_boundary'];m=ex['h4_motion']
     if b.shape!=(8192,32) or m.shape!=b.shape:raise ValueError('CAP1_CENSUS_BOUNDARY')
     ok=ok&jnp.all((b==0)|(b==1))&jnp.all((m>=0)&(m<6))

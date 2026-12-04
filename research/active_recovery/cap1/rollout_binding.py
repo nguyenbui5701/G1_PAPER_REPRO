@@ -85,6 +85,7 @@ def stage(before_training,before_env,key,sidecar,*,data,derived,next_env,key_sgd
     rows,source_ok=census.project(data,derived,learn_ids)
     identity_ok=census.lane_witness(before_env,next_env,data,learn_ids,learning,epoch,sidecar.tiers)
     identity_ok=identity_ok&(~boundary|jnp.all(before_env.info['cap1_episode']==-1))
+    identity_ok=identity_ok&jnp.all(before_env.info['cap1_checked']==jnp.where(learning,0,32*(sidecar.rollouts%19)))
     c1=census.scan(c0,rows,(sidecar.rollouts%19)==18)
     selected=jnp.zeros(8192,jnp.bool_).at[ids].set(True)
     expected_ids=set(lane_plan()['online'])
@@ -106,6 +107,8 @@ def stage(before_training,before_env,key,sidecar,*,data,derived,next_env,key_sgd
     first_epoch=jax.lax.cond(committed&(sidecar.rollouts==18),lambda _:c1,lambda _:sidecar.first_epoch,None)
     following=Sidecar(out.head,out.scale,sidecar.rollouts+committed.astype(jnp.int32),
         accepted,first_epoch,sidecar.tiers,sidecar.epoch_started)
+    receipt=dict(receipt,cap1_protected_rows=jnp.where(identity_ok,7680*32,0).astype(jnp.int32),
+        cap1_scheduler_invalid=(~identity_ok).astype(jnp.int32))
     return out,following,metrics,receipt
 
 

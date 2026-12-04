@@ -1561,3 +1561,6 @@ Exact base 8961c0aead4d4702f4561cdf5854343dad2135e9; four Git/SHA256 identities 
 
 ## M42-CAP1 epoch reset/mastery (2026-12-04 ICT)
 Exact base 971fdd42a7dede2c6007ca6d591c76005f709d85; six Git/SHA256 identities, actual source pins and 10/10 synthetic CPU JAX tests in M41 master. Full generated/native/real half1 reader not executed; fixture validators only. No learned capability evidence.
+
+## M42-CAP1 Protected scheduler witness (2026-12-04 ICT)
+Base 57f041b696e1a0a8154ef70160db9cf5518d4626; seven actual source anchors, six Git/SHA256 identities and 24/24 actual CPU JAX synthetic tests documented in M41 master. No actual native projected step or full generated run; no observed native equivalence or learned capability.

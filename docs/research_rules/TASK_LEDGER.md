@@ -1152,3 +1152,6 @@ Historical alignment reviewed. First-assignment episode census and held rollout 
 
 ## M42-CAP1 epoch reset/mastery (2026-12-04 ICT)
 Held LC class composition, training epoch entry, audit isolation, half1 reader and generated CAP1 callback callsites; 5 new+5 regression CPU JAX tests PASS. Native constructor/actual readers/protected witness/host callbacks/sidecar persistence remain HOLD. See M41 master. No runtime.
+
+## M42-CAP1 Protected scheduler witness (2026-12-04 ICT)
+Source-local reference, exact comparison and per-lane count/receipt implemented;4 new+20 regression JAX CPU tests PASS. Actual native equivalence, host reader and generated qualification HOLD. See M41 master. No runtime.
