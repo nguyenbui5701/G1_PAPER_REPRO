@@ -1156,3 +1156,7 @@ Governance2.1.6 unchanged. Edited existing CAP1 adapters/census/test_census/roll
 
 ## M42-CAP1 — per-rollout evidence, independent numeric receipt and LC anchor correction (2026-12-04 ICT)
 Governance2.1.6 unchanged. Corrected CAP1 projection and source receipt, added independent bounded numeric receipt reader/callback and focused test. No historical source, numerical treatment, gates, root or runtime mutation.
+
+
+## M42-CAP1 — committed dense/sparse experience capture and independent support reader (2026-12-04 ICT)
+Governance2.1.6 unchanged. Added CAP1 bounded capture/reader/test, edited existing rollout binding/projection/receipt and related fixtures. No historical source, numerical treatment, gates, root or runtime mutation.

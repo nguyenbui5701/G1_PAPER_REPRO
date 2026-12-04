@@ -16,7 +16,7 @@ class State(NamedTuple):
 class Tests(unittest.TestCase):
     def setUp(self):
         self.env=State(jnp.zeros((1,8192)),{'rng':jnp.arange(16384).reshape(1,8192,2)},jnp.ones((1,8192,3)))
-        c=census.initial();self.side=Sidecar(jnp.int32(7),jnp.ones(67),jnp.int32(0),c,c,jnp.ones(6,jnp.int32),jnp.int32(0))
+        c=census.initial();self.side=Sidecar(jnp.int32(7),jnp.ones(67),jnp.int32(0),c,c,jnp.ones(6,jnp.int32),jnp.int32(0),jnp.zeros((2048,2),jnp.bool_))
     def second(self):
         s=census.initial();counts=s.counts.at[:,0,0].set(1).at[:,0,1].set(1).at[:,0,6].set(1)
         s=s._replace(first_motion=jnp.zeros(512,jnp.int32),first_status=jnp.ones(512,jnp.int32),first_reached=jnp.ones(512,bool),counts=counts)

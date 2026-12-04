@@ -13,6 +13,7 @@ SOURCE='def train(\n    r12_abort_fn=None,\n):\n'+OLD_HOLD+'''  training_walltim
   def h4_chunk(training_state, state, key, chunk_rollouts):
     (carry,failed), metrics = jax.lax.scan(
         r12_scan, ((training_state,state,key),jnp.asarray(False)),(),length=chunk_rollouts)
+    reduced = jax.tree_util.tree_map(jnp.mean,metrics)
     for k,v in metrics.items():
       if k.startswith(('iarl3_','lc_')):
         reduced[k] = v
@@ -45,6 +46,8 @@ class Tests(unittest.TestCase):
         self.assertIn("if k.startswith(('iarl3_','lc_','cap1_')):",p)
         self.assertIn("{**cap_legacy_metrics(metrics),**iarl_rollouts}",p)
         self.assertIn("status='STOP'",p);self.assertIn("status='COMMITTED'",p)
+        self.assertIn("experience=cap_experience",p)
+        self.assertIn("reduced.update({k:v for k,v in metrics.items() if k.startswith('cap1_x_')})",p)
     def test_anchor_reject(self):
         with self.assertRaises(ValueError):_project(SOURCE.replace(OLD_UPDATE,'    pass\n'))
         with self.assertRaises(ValueError):_project(SOURCE+OLD_HOLD)

@@ -1568,3 +1568,7 @@ Base 57f041b696e1a0a8154ef70160db9cf5518d4626; seven actual source anchors, six 
 
 ## M42-CAP1 — per-rollout evidence, independent numeric receipt and LC anchor correction (2026-12-04 ICT)
 Base 8a1077881589a2bc9a59bc3c117c9c69c42a0c6a; exact source/test identities, 7/7 actual numeric reader tests and qualification limits recorded in M41 master. No native evidence or learned capability claim.
+
+
+## M42-CAP1 — committed dense/sparse experience capture and independent support reader (2026-12-04 ICT)
+Base cf034073855443568059082c2f568d3b6a5f60cc; exact source identities and 13/13 CPU synthetic capture/reader tests, payload limits and verification gaps in M41 master. No native evidence or actual D01.

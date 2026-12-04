@@ -183,19 +183,30 @@ def read_prefix(path):
     return rows
 
 
-def make_callback(path):
+def make_callback(path, *, include_experience=False):
     """Bind the generated chunk/STOP ABI to immutable raw numeric receipts.
 
     New run only; never resume or overwrite. Does not authorize dispatch,
-    persist model/census/experience tensors, or certify historical LC ledgers.
+    persist model/census tensors, or certify historical LC ledgers.
+    The future CAP1 runtime must explicitly select include_experience=True;
+    numeric-only fixtures may retain their original ABI.
     """
     import os
     import tempfile
     root = _root(path)
     require(not read_prefix(root), 'FRESH_ROOT')
     expected = []
+    require(type(include_experience) is bool, 'EXPERIENCE_MODE')
+    require(not list(root.glob('cap1_experience_*.npz')), 'FRESH_EXPERIENCE')
+    if include_experience:
+        from . import experience_store
+        experience_state=experience_store._empty_state()
+    else:
+        experience_state=None
 
-    def callback(index, sidecar, env, metrics, mastery, *, status):
+    def callback(index, sidecar, env, metrics, mastery, *, status, experience=None):
+        nonlocal experience_state
+        require((experience is not None)==include_experience, 'EXPERIENCE_ABI')
         prefix = read_prefix(root)
         require(prefix == expected and len(prefix) < 8 and
                 (not prefix or prefix[-1]['status'] == 'COMMITTED'), 'CALLBACK_PREFIX')
@@ -205,6 +216,11 @@ def make_callback(path):
             previous_rollouts=prefix[-1]['sidecar_rollouts'] if prefix else 0,
             previous_head=prefix[-1]['sidecar_head'] if prefix else 0,
             sidecar_rollouts=nr,sidecar_head=nh,status=status)
+        if include_experience:
+            # Validate before writing numeric receipt; persistence below pins its digest.
+            arrays=experience_store.compact(experience,row,experience_state[0],sidecar.sparse_seen)
+            experience_store.replay(arrays,row,experience_state)
+            del arrays
         obj = dict(schema='CAP1_RECEIPT_V1',index=row['index'],status=status,
                    sidecar_rollouts=nr,sidecar_head=nh,
                    metrics={k:dict(dtype=str(np.asarray(v).dtype),values=np.asarray(v).tolist()) for k,v in metrics.items()})
@@ -226,6 +242,8 @@ def make_callback(path):
         new = read_prefix(root)
         require(new[:-1] == prefix and len(new) == len(prefix)+1 and
                 all(new[-1][k] == v for k,v in row.items()), 'WRITE_REPLAY')
+        if include_experience:
+            experience_state,_=experience_store.persist(root,new[-1],experience,experience_state,sidecar.sparse_seen)
         expected[:] = new
         return new[-1]
 

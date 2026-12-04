@@ -13,6 +13,7 @@ class Sidecar(NamedTuple):
     first_epoch: object
     tiers: object
     epoch_started: object
+    sparse_seen: object
 
 
 FLAGS = ('m463_event','h4_boundary','r12_terminal','r12_timeout',
@@ -66,13 +67,13 @@ def calibration(obs,next_obs,mask):
 def initial(head_optimizer):
     from . import learning, census
     return Sidecar(learning.init_head(head_optimizer),jnp.ones(67,jnp.float32),jnp.int32(0),
-        census.initial(),census.initial(),jnp.ones(6,jnp.int32),jnp.int32(0))
+        census.initial(),census.initial(),jnp.ones(6,jnp.int32),jnp.int32(0),jnp.zeros((2048,2),jnp.bool_))
 
 
 def stage(before_training,before_env,key,sidecar,*,data,derived,next_env,key_sgd,next_key,
           env_step_increment,lc_valid,normalize,minibatch):
     """Bridge actual LC replay to CAP1 transaction; sidecar survives host resets."""
-    from . import transaction, census
+    from . import transaction, census, experience
     from .core import lane_plan
     mask,flags_ok=row_mask(data)
     plan=lane_plan()
@@ -87,6 +88,7 @@ def stage(before_training,before_env,key,sidecar,*,data,derived,next_env,key_sgd
     identity_ok=identity_ok&(~boundary|jnp.all(before_env.info['cap1_episode']==-1))
     identity_ok=identity_ok&jnp.all(before_env.info['cap1_checked']==jnp.where(learning,0,32*(sidecar.rollouts%19)))
     c1=census.scan(c0,rows,(sidecar.rollouts%19)==18)
+    seen_candidate,experience_payload,experience_ok=experience.collect(jnp,data,derived,before_env,sidecar.rollouts,mask,sidecar.sparse_seen)
     selected=jnp.zeros(8192,jnp.bool_).at[ids].set(True)
     expected_ids=set(lane_plan()['online'])
     expected=jnp.asarray([i in expected_ids for i in range(8192)],jnp.bool_)
@@ -95,7 +97,7 @@ def stage(before_training,before_env,key,sidecar,*,data,derived,next_env,key_sgd
         lambda _:calibration(data.observation['state'][ids],data.next_observation['state'][ids],mask[ids]),
         lambda _:(sidecar.scale,jnp.asarray(True)),None)
     # Enforce the original continuation budget and calibration once only.
-    valid=lc_valid&flags_ok&scale_ok&source_ok&identity_ok&~c1.bad&(sidecar.epoch_started==epoch)&(sidecar.rollouts>=0)&(sidecar.rollouts<38)
+    valid=lc_valid&flags_ok&scale_ok&source_ok&identity_ok&experience_ok&~c1.bad&(sidecar.epoch_started==epoch)&(sidecar.rollouts>=0)&(sidecar.rollouts<38)
     valid=valid&(env_step_increment==262144)&(before_training.env_steps==15728640+262144*sidecar.rollouts)
     before=transaction.Snapshot(before_training,before_env,key,sidecar.head,sidecar.scale)
     out,metrics,receipt=transaction.stage_rollout(before,data=data,row_valid=mask,selected=selected,
@@ -105,11 +107,13 @@ def stage(before_training,before_env,key,sidecar,*,data,derived,next_env,key_sgd
     committed=receipt['cap1_rollout_commit']
     accepted=jax.lax.cond(committed,lambda _:c1,lambda _:sidecar.census,None)
     first_epoch=jax.lax.cond(committed&(sidecar.rollouts==18),lambda _:c1,lambda _:sidecar.first_epoch,None)
+    seen,experience_payload=experience.accept(jnp,sidecar.sparse_seen,seen_candidate,experience_payload,committed)
     following=Sidecar(out.head,out.scale,sidecar.rollouts+committed.astype(jnp.int32),
-        accepted,first_epoch,sidecar.tiers,sidecar.epoch_started)
+        accepted,first_epoch,sidecar.tiers,sidecar.epoch_started,seen)
     receipt=dict(receipt,cap1_protected_rows=jnp.where(identity_ok,7680*32,0).astype(jnp.int32),
         cap1_scheduler_invalid=(~identity_ok).astype(jnp.int32),
         cap1_unique_valid_rows=jnp.where(committed,jnp.sum(mask[ids],dtype=jnp.int32),0).astype(jnp.int32))
+    metrics={**metrics,**{'cap1_x_'+k:v for k,v in experience_payload.items()}}
     return out,following,metrics,receipt
 
 
