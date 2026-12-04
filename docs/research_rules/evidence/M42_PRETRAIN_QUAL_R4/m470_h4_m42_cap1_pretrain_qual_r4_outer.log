@@ -1,0 +1,6 @@
+===== CAP1 R4 DISPOSABLE PRETRAIN QUALIFICATION =====
+EXPECTED_HEAD=fa7189040c81e2536ca0eeedd6991a32f9aedaeb
+M462_NVCC_COMPAT {'pin': {'jax': '0.4.35', 'jaxlib': '0.4.35', 'jax-cuda12-plugin': '0.4.35', 'jax-cuda12-pjrt': '0.4.35'}, 'nvcc_path': '/home/labrobot/nguyenbui/humanoid/G1_M3_7_G1_MJX_GPU_ONE_STEP_V1/.venv_m37_jax0435_mjx327/lib/python3.10/site-packages/nvidia/cuda_nvcc', 'original_file': None, 'process_memory_only': True, 'metadata_attribute_patched': True}
+PAPER_CONFIG_VERIFIED=YES
+CAP1_PRETRAIN_QUAL_PASS 46b432648092a9719b1dea7be56737121a8539edea4cd37431d47d0cbec95683
+CAP1_PRETRAIN_QUAL_HOST_EXIT_OK

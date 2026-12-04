@@ -9,6 +9,53 @@ def require(ok,key):
         raise RuntimeError('CAP1_PRODUCTION_'+key)
 
 
+R4_EVIDENCE = 'docs/research_rules/evidence/M42_PRETRAIN_QUAL_R4'
+R4_PINS = {
+    'm470_h4_m42_cap1_pretrain_qual_r4_outer.receipt.json': '0cfb46af56dd9cc214872fb1f88948362dc14d85588f1d4c69f37a6959521c99',
+    'm470_h4_m42_cap1_pretrain_qual_r4_outer.log': '54c521116441d864f4570b2876ee03ca0567d0d50c8563ca6593941c9ecb01fd',
+    'report.json': '46b432648092a9719b1dea7be56737121a8539edea4cd37431d47d0cbec95683',
+    'attempt.json': '56c01e40374878e4a8b20fa2abbe371f9c48a38e6dcd24e5f75b08ecdc04b33c',
+}
+
+
+def read_r4_evidence(root):
+    """Admit exact historical R4 evidence, never runtime authority."""
+    import hashlib
+    import json
+    base=Path(root)/R4_EVIDENCE
+    require(base.is_dir() and not base.is_symlink(),'R4_EVIDENCE_DIR')
+    raw={}
+    for name,pin in R4_PINS.items():
+        p=base/name
+        require(p.is_file() and not p.is_symlink() and p.stat().st_size<=256*1024,'R4_FILE '+name)
+        data=p.read_bytes()
+        require(hashlib.sha256(data).hexdigest()==pin,'R4_SHA '+name)
+        raw[name]=data
+    receipt=json.loads(raw['m470_h4_m42_cap1_pretrain_qual_r4_outer.receipt.json'])
+    report=json.loads(raw['report.json'])
+    attempt=json.loads(raw['attempt.json'])
+    require(receipt['status']=='CAPTURE_COMPLETE' and receipt['outer_rc']==receipt['tee_rc']==0
+            and receipt['stop_sha256'] is None and receipt['stored_log_bytes']==len(raw['m470_h4_m42_cap1_pretrain_qual_r4_outer.log'])
+            and receipt['report_sha256']==R4_PINS['report.json']
+            and receipt['attempt_sha256']==report['attempt_sha256']==R4_PINS['attempt.json']
+            and receipt['outer_log_sha256']==R4_PINS['m470_h4_m42_cap1_pretrain_qual_r4_outer.log'],'R4_RECEIPT')
+    require(receipt['release_head']==report['release_head']==attempt['release_head']=='fa7189040c81e2536ca0eeedd6991a32f9aedaeb'
+            and report['authorization']==attempt['authorization']
+            and report['status']=='FOCUSED_TEMPLATE_LEARNING_PASS'
+            and report['learning']['status']=='DISPOSABLE_LEARNING_PASS'
+            and report['native']['status']=='NATIVE_TEMPLATE_PASS','R4_SCOPE')
+    require(all(x['training_authorized'] is False for x in (receipt,report,report['authorization'],report['native'],report['learning']))
+            and receipt['promotion_authorized'] is report['promotion_authorized'] is False
+            and report['native_scheduler_verified'] is report['production_peak_vram_verified'] is False
+            and report['native']['typed_restore_verified'] is False
+            and report['learning']['typed_parent_verified'] is True,'R4_HOLD')
+    return dict(status='R4_EVIDENCE_ACCEPTED',release_head=report['release_head'],
+                report_sha256=R4_PINS['report.json'],disposable_learning_verified=True,
+                native_scheduler_verified=False,production_typed_restore_verified=False,
+                production_peak_vram_verified=False,training_authorized=False,
+                promotion_authorized=False)
+
+
 def require_context(root):
     # Only the separately admitted disposable qualification can use the
     # constructor. This does not grant production callback or train access.

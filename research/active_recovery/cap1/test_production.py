@@ -40,6 +40,33 @@ class Tests(unittest.TestCase):
         def bad(*a,**k):init(*a,**k);e._ffe=True
         with self.assertRaises(RuntimeError):c.initialize(ctx,e,cfg,bad,layout)
         self.assertEqual(calls,['init']);self.assertIsNone(c.context)
+    def test_r4_evidence(self):
+        import tempfile
+        import shutil
+        from pathlib import Path
+        root=Path(p.__file__).resolve().parents[3]
+        accepted=p.read_r4_evidence(root)
+        self.assertEqual(accepted['status'],'R4_EVIDENCE_ACCEPTED')
+        self.assertTrue(accepted['disposable_learning_verified'])
+        for key in ('native_scheduler_verified','production_typed_restore_verified','production_peak_vram_verified','training_authorized','promotion_authorized'):
+            self.assertIs(accepted[key],False)
+        with tempfile.TemporaryDirectory() as tmp:
+            dest=Path(tmp)/p.R4_EVIDENCE
+            dest.parent.mkdir(parents=True)
+            shutil.copytree(root/p.R4_EVIDENCE,dest)
+            for name in p.R4_PINS:
+                target=dest/name
+                raw=target.read_bytes()
+                target.write_bytes(raw+b'x')
+                with self.assertRaisesRegex(RuntimeError,'CAP1_PRODUCTION_R4_SHA'):
+                    p.read_r4_evidence(tmp)
+                target.write_bytes(raw)
+            target=dest/'attempt.json'
+            target.unlink()
+            target.symlink_to(root/p.R4_EVIDENCE/'attempt.json')
+            with self.assertRaisesRegex(RuntimeError,'CAP1_PRODUCTION_R4_FILE'):
+                p.read_r4_evidence(tmp)
+
     def test_holds(self):
         for f in (lambda:p.require_context(None),lambda:p.make_environment(None,None),lambda:p.bind_callbacks(None,None,None,None,None),p.runtime_main):
             with self.assertRaisesRegex(RuntimeError,'CAP1_PRODUCTION_RUNTIME_HELD'):f()
