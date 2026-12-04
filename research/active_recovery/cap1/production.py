@@ -2376,11 +2376,13 @@ def held(*args,**kwargs):
     raise RuntimeError('CAP1_PRODUCTION_RUNTIME_HELD')
 
 
-PRODUCTION_BASE = 'eca0d87c11f4eea4b5494704908f2674b59caaac'
+PRODUCTION_BASE = 'ed0f15aabe8772729b8630bba3e3438d52685f5e'
+PRODUCTION_BASE_TREE = '96bc571a27f9390ef7be010125273aa4a991e2fa'
+PRODUCTION_HISTORICAL_BASE = 'eca0d87c11f4eea4b5494704908f2674b59caaac'
 PRODUCTION_ROOT = 'G1_RESEARCH_RULES.md'
-PRODUCTION_ROOT_BLOB = 'ca01329f01796fccf3f2960453118feef2b4a4ee'
-PRODUCTION_OLD = b'H4IARL_CAP1_NATIVE_EDGE_R1_GO: '
-PRODUCTION_CLOSED = b'H4IARL_CAP1_NATIVE_EDGE_R1_CONSUMED: '
+PRODUCTION_ROOT_BLOB = 'c768c8e9d49c4457f6e23d21300bec3ada6e0206'
+PRODUCTION_OLD = b'H4IARL_CAP1_R5G2_R3_GO: '
+PRODUCTION_CLOSED = b'H4IARL_CAP1_R5G2_R3_CONSUMED: '
 PRODUCTION_GO = b'H4IARL_CAP1_GO: '
 PRODUCTION_LAUNCHER = 'm463_iarl_cap1_runtime_launcher.sh'
 PRODUCTION_CODE = frozenset('research/active_recovery/cap1/'+n for n in (
@@ -2391,16 +2393,36 @@ PRODUCTION_DOCS = frozenset('docs/research_rules/'+n+'.md' for n in (
     'CURRENT_STATE','ACTIVE_EXPERIMENT','M41_IARL_RAC','TASK_LEDGER','CHANGELOG','EVIDENCE_INDEX'))
 
 
+# Separate the historical integrated-source exceptions from new release edits.
+R5G3_CODE = frozenset('research/active_recovery/cap1/'+n for n in (
+    'production.py','test_production.py','r5g2_admission.py'))
+R5G3_DOCS = PRODUCTION_DOCS|{'docs/research_rules/M42_CAP1_R5G2.md'}
+R5G3_ALLOWED = R5G3_CODE|R5G3_DOCS|{PRODUCTION_LAUNCHER}
+R5G3_GENERATED_SHA = '2fc9b2f33a80e9f30f15ded388f443d1a43129cd26a6963bcae9ea43257aadcb'
+
+
 def production_delta(changed, deleted):
-    """Allow only reviewed production wiring; never change frozen science."""
+    """Allow only reviewed release wiring relative to the accepted R5G3 tree."""
     paths=set(changed)
     require(not deleted and 'research/active_recovery/cap1/production.py' in paths
-            and paths <= PRODUCTION_CODE|PRODUCTION_DOCS|{PRODUCTION_LAUNCHER,R5F_LAUNCHER},
-            'RELEASE_SOURCE_DELTA')
+            and paths <= R5G3_ALLOWED,'RELEASE_SOURCE_DELTA')
+
+
+def production_prior_marker():
+    """Exact consumed R3 payload, not merely its marker name."""
+    import json
+    from . import r5g2_admission as a, r5g2_scan as scan
+    from .checkpoint import PARENT_SHA
+    auth=dict(id=scan.ID,source_head=a.R3_SOURCE,
+        launcher_sha256='981120e75f3b1cfa4fff2a7fcb5203b796b9f7b669e3eb3937632b22cd28f2c7',
+        parent_sha256=PARENT_SHA,output=str(a.R3_OUT),scope=scan.SCOPE,
+        training_authorized=False)
+    return PRODUCTION_OLD+json.dumps(auth,sort_keys=True,separators=(',',':'),
+        allow_nan=False).encode()
 
 
 def production_marker(old, new, auth):
-    """Exact prospective consumed-edge closure and new CAP1 root-only release."""
+    """Exact prospective consumed-R3 closure and new CAP1 root-only release."""
     import json
     import re
     from .checkpoint import PARENT_SHA
@@ -2412,11 +2434,12 @@ def production_marker(old, new, auth):
             and all(re.fullmatch('[0-9a-f]{64}',auth[k]) is not None
                     for k in keys-{'id','arm','output','source_head'})
             and auth['parent_sha256']==PARENT_SHA
+            and auth['generated_sha256']==R5G3_GENERATED_SHA
             and auth['static_sha256']==INTEGRATED_PINS['m470_h4_m42_cap1_integrated_source_qual.json'],
             'RELEASE_MARKER_SCHEMA')
     active=lambda raw:re.findall(rb'(?m)^[A-Z0-9_]+_GO:.*$',raw)
     prior=active(old)
-    require(len(prior)==1 and prior[0].startswith(PRODUCTION_OLD)
+    require(prior==[production_prior_marker()]
             and PRODUCTION_CLOSED not in old and PRODUCTION_GO not in old and old.endswith(b'\n'),
             'RELEASE_OLD_MARKER')
     raw=json.dumps(auth,sort_keys=True,separators=(',',':'),allow_nan=False).encode()
@@ -2443,8 +2466,13 @@ def production_source_admission(root, source_head, release_head=None):
             and not g('status','--porcelain','--untracked-files=no')
             and not g('ls-files','--others','--exclude-standard','--','research/active_recovery'),
             'RELEASE_HEAD')
-    require(s('merge-base',PRODUCTION_BASE,source_head)==PRODUCTION_BASE
+    require(s('rev-parse',PRODUCTION_BASE+'^{tree}')==PRODUCTION_BASE_TREE
+            and s('merge-base',PRODUCTION_HISTORICAL_BASE,PRODUCTION_BASE)==PRODUCTION_HISTORICAL_BASE
+            and s('merge-base',PRODUCTION_BASE,source_head)==PRODUCTION_BASE
             and s('rev-parse',source_head+':'+PRODUCTION_ROOT)==PRODUCTION_ROOT_BLOB,'RELEASE_LINEAGE')
+    root_before=g('show',source_head+':'+PRODUCTION_ROOT)
+    require(re.findall(rb'(?m)^[A-Z0-9_]+_GO:.*$',root_before)==[production_prior_marker()],
+            'RELEASE_PRIOR_MARKER')
     if release_head is not None:
         require(s('rev-list','--parents','-n','1',head).split()==[head,source_head]
                 and s('diff','--name-only','--no-renames',source_head,head)==PRODUCTION_ROOT,
@@ -2459,7 +2487,7 @@ def production_source_admission(root, source_head, release_head=None):
     old=json.loads((root/INTEGRATED_EVIDENCE/'m470_h4_m42_cap1_integrated_source_qual.json').read_bytes())
     # Compare all accepted source paths to exact tracked bytes, including
     # reviewed edits. No compilation, native imports or historical replay.
-    inventory=set(old['source'])|set(changed)|{INTEGRATED_EVIDENCE+'/'+n for n in INTEGRATED_PINS}
+    inventory=set(old['source'])|set(changed)|set(production_module_inventory(root))|{INTEGRATED_EVIDENCE+'/'+n for n in INTEGRATED_PINS}
     for name in sorted(inventory):
         p=root/name
         require(p.is_file() and not p.is_symlink() and p.resolve()==p,'RELEASE_SOURCE_FILE '+name)
@@ -2473,7 +2501,9 @@ def production_source_admission(root, source_head, release_head=None):
     return dict(status='CAP1_PRODUCTION_SOURCE_ADMITTED',source_head=source_head,
                 source_sha256=hashlib.sha256(g('ls-tree','-r','-z',source_head)).hexdigest(),
                 static_sha256=integrated['report_sha256'],r4_sha256=r4['report_sha256'],
-                edge_sha256=edge['report_sha256'],training_authorized=False,promotion_authorized=False)
+                edge_sha256=edge['report_sha256'],lineage_base=PRODUCTION_BASE,
+                lineage_tree=PRODUCTION_BASE_TREE,source_delta=sorted(changed),
+                training_authorized=False,promotion_authorized=False)
 
 
 def production_release_admission(root, release_head):
@@ -2872,13 +2902,27 @@ def production_restore_dispatch(ctx):
             t.ptr_r4b_dispatch_receipt(att,worker)==ctx['dispatch_receipt'],'PRODUCTION_RESTORE_RESERVATION')
 
 
+def production_inventory_gate(paths, baseline):
+    require(len(paths)==len(baseline)==45 and paths==baseline and
+            len(set(paths))==45,'RELEASE_COMPILE_INVENTORY')
+    return paths
+
+
+def production_module_inventory(root):
+    """Require exact current module names, not just count."""
+    import subprocess
+    root=Path(root).resolve()
+    g=lambda *a:subprocess.check_output(['git','-C',str(root),*a],timeout=45).decode().splitlines()
+    modules=lambda names:sorted(p for p in names if p.endswith('.py'))
+    return production_inventory_gate(modules(g('ls-files',CAP_PREFIX)),
+        modules(g('ls-tree','-r','--name-only',PRODUCTION_BASE,'--',CAP_PREFIX)))
+
+
 def production_static_compile(root):
     """Compile exact tracked CAP1 modules and held launcher, without imports."""
     import subprocess
     root=Path(root).resolve()
-    paths=subprocess.check_output(['git','-C',str(root),'ls-files',CAP_PREFIX],timeout=45).decode().splitlines()
-    paths=sorted(p for p in paths if p.endswith('.py'))
-    require(len(paths)==41,'RELEASE_COMPILE_INVENTORY')
+    paths=production_module_inventory(root)
     for name in paths:
         p=root/name
         require(p.is_file() and not p.is_symlink() and p.resolve()==p,'RELEASE_COMPILE_PATH')
@@ -2923,7 +2967,16 @@ def production_release_candidate(root,expected_head):
     from .storage import check as storage_check
     storage_check(out,t.H4X_SPEC,initial=True,extended=True)
     receipt_tests=production_receipt_preflight()
+    from . import r5g2_admission as evidence, r5g2_scan as scan
+    scheduler=evidence.read_evidence(root)
+    reduced=r5g_r4_evidence(root)
+    prior_stop=scan.review_stop(root)
+    collection=evidence.read_r3_evidence(root)
     source,_=production_generated_source(production_dependency_source(root))
+    require(hashlib.sha256(source.encode()).hexdigest()==R5G3_GENERATED_SHA
+            ==collection['generated_sha256'],'RELEASE_R3_GENERATED')
+    projected=scan.static_preflight(root,source)
+    require(projected==collection['static_collection'],'RELEASE_R3_PROJECTION')
     ns,pins=build(root)
     require(pins==CAP_ADAPTER and ns['ptr_clear_lat_authorization'] is held and
             ns['ptr_clear_lat_prepare_environment'] is held and t.ssrpc_static_no_native(),
@@ -2943,14 +2996,19 @@ def production_release_candidate(root,expected_head):
         launcher_sha256=hashlib.sha256((root/PRODUCTION_LAUNCHER).read_bytes()).hexdigest(),
         parent_sha256=PARENT_SHA,production_release_ready=PRODUCTION_RELEASE_READY,
         native_execution=False,training_authorized=False,fit_authorized=False,
-        blockers=['native_scheduler_equivalence','actual_transition_provenance',
-                  'integrity_gate_release','target_production_resource_peak'])
+        scheduler_diagnostic=scheduler,reduced_scheduler_diagnostic=reduced,
+        prior_stop=prior_stop,collection_diagnostic=collection,
+        projection=projected,learning_fixture_status='TARGET_SYNTHETIC_JAX_PENDING',
+        blockers=['production_learning_integrity','integrity_gate_release',
+                  'target_production_resource_peak','A03_A07_alignment','L2_mastery',
+                  'distinct_owner_training_authorization'])
 
 
 def production_entry(root,argv):
     """Future released supervisor/producer/reader, using the same private LC projection."""
     production_ready()  # before native import, output reservation or subprocess
     import os
+    r5f_r2e_flag(os.environ)  # exact accepted deterministic scatter fallback
     import m463_push_ppo_train as t
     from ..v3 import runtime as v3
     from ..lc import production as lc

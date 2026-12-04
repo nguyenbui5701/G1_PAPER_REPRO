@@ -562,20 +562,36 @@ class Tests(unittest.TestCase):
                 with self.assertRaisesRegex(RuntimeError,'RELEASE_SOURCE_DELTA'):
                     p.production_delta(changed,deleted)
 
+    def test_r5g3_exact_inventory(self):
+        baseline=['module_%02d.py'%i for i in range(45)]
+        self.assertEqual(p.production_inventory_gate(baseline,baseline),baseline)
+        for changed in (baseline[:-1],baseline[:-1]+['unknown.py'],
+                        baseline[:-1]+[baseline[0]],list(reversed(baseline))):
+            with self.assertRaisesRegex(RuntimeError,'RELEASE_COMPILE_INVENTORY'):
+                p.production_inventory_gate(changed,baseline)
+        required='research/active_recovery/cap1/production.py'
+        for frozen in ('research/active_recovery/cap1/learning.py',
+                       'research/active_recovery/cap1/rollout_binding.py',
+                       'm463_iarl_cap1_r5g2_r3_launcher.sh'):
+            with self.assertRaisesRegex(RuntimeError,'RELEASE_SOURCE_DELTA'):
+                p.production_delta({required,frozen},[])
+
     def test_production_marker(self):
         import json
         from .checkpoint import PARENT_SHA
         auth=dict(id=p.ID,arm='cand',output=str(p.OUT),source_head='1'*40,
-                  source_sha256='2'*64,generated_sha256='3'*64,parent_sha256=PARENT_SHA,
+                  source_sha256='2'*64,generated_sha256=p.R5G3_GENERATED_SHA,parent_sha256=PARENT_SHA,
                   launcher_sha256='4'*64,
                   static_sha256=p.INTEGRATED_PINS['m470_h4_m42_cap1_integrated_source_qual.json'])
-        old=b'fixture\n'+p.PRODUCTION_OLD+b'{}\n'
+        old=b'fixture\n'+p.production_prior_marker()+b'\n'
         marker=lambda a:old.replace(p.PRODUCTION_OLD,p.PRODUCTION_CLOSED,1)+p.PRODUCTION_GO+json.dumps(a,sort_keys=True,separators=(',',':')).encode()+b'\n'
         self.assertEqual(p.production_marker(old,marker(auth),auth),auth)
         for mutation in (dict(auth,parent_sha256='0'*64),dict(auth,arm='ctrl'),
-                         dict(auth,static_sha256='0'*64),dict(auth,unexpected='x')):
+                         dict(auth,static_sha256='0'*64),dict(auth,generated_sha256='0'*64),dict(auth,unexpected='x')):
             with self.assertRaisesRegex(RuntimeError,'RELEASE_MARKER_SCHEMA'):
                 p.production_marker(old,marker(mutation),mutation)
+        with self.assertRaisesRegex(RuntimeError,'RELEASE_OLD_MARKER'):
+            p.production_marker(old.replace(b'262144',b'262145'),marker(auth),auth)
         for altered in (marker(auth)+b'extra\n',marker(auth).replace(p.PRODUCTION_CLOSED,p.PRODUCTION_OLD)):
             with self.assertRaisesRegex(RuntimeError,'RELEASE_ROOT_DELTA'):
                 p.production_marker(old,altered,auth)

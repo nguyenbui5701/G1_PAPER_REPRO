@@ -210,6 +210,8 @@ def read_r3_evidence(root):
     return dict(status='GENERATED_COLLECTION_ACCEPTED',pins=dict(R3_PINS),
         actual_transition_provenance_verified=True,physical_transitions=262144,
         valid_rows=3943,sparse_rows=2130,diagnostic_peak_mib=4823,
+        generated_sha256=report['generated_sha256'],
+        static_collection=report['source']['static_collection'],
         unresolved_overflow_warnings=2,production_scan_executed=False,
         production_native_scheduler_verified=False,production_peak_vram_verified=False,
         production_committed_rollouts=0,production_optimizer_updates=0,

@@ -38,7 +38,7 @@ total=0
 for f in sorted(p.iterdir()):
     if not f.is_file() or f.is_symlink(): raise SystemExit(1)
     n=f.stat().st_size; total+=n
-    if total>672*1024**2: raise SystemExit(1)
+    if total>848*1024**2: raise SystemExit(1)
     h=hashlib.sha256()
     with f.open('rb') as s:
         for b in iter(lambda:s.read(1024**2),b''): h.update(b)
@@ -76,11 +76,13 @@ if len(lines)!=1 or not lines[0].startswith(prefix): raise SystemExit('STOP: IAR
 a=json.loads(lines[0][len(prefix):]); p=root/'m463_iarl_cap1_runtime_launcher.sh'
 if p.is_symlink() or hashlib.sha256(p.read_bytes()).hexdigest()!=a.get('launcher_sha256'):
     raise SystemExit('STOP: launcher identity')
-if shutil.disk_usage(root/'m463_runs').free < (2*1024**3+672*1024**2+16*1024**2):
+if shutil.disk_usage(root/'m463_runs').free < (2*1024**3+848*1024**2+17*1024**2):
     raise SystemExit('STOP: disk reserve')
 print('IARL_CAP1_MARKER_PREFLIGHT_PASS')
 PY
   export JAX_PLATFORMS=cuda JAX_DEFAULT_MATMUL_PRECISION=highest XLA_PYTHON_CLIENT_PREALLOCATE=false PYTHONNOUSERSITE=1
+  export XLA_FLAGS='--xla_gpu_deterministic_ops=true --xla_disable_hlo_passes=scatter_determinism_expander'
+  ulimit -c 0
   unset LD_LIBRARY_PATH PYTHONHOME
   export PYTHONPATH="$base/G1_M3_11E_PPO_CLOUDPICKLE_OVERLAY_V1/overlays/cloudpickle_20261107_111524_3962615:$base/G1_M3_11D_PPO_GYM_ISOLATED_REPAIR_V1/overlays/wheels_20261107_111000_3952924:$base/G1_M3_11C_PPO_MANIFEST_REPAIR_V1/overlays/wheels_20261107_110316_3940764:$base/G1_M3_7_G1_MJX_GPU_ONE_STEP_V1/source/mujoco_playground_2025:$root"
   "$base/G1_M3_7_G1_MJX_GPU_ONE_STEP_V1/.venv_m37_jax0435_mjx327/bin/python" -B -u -c 'import sys;from research.active_recovery.cap1.production import runtime_main;runtime_main(sys.argv[1:])' \
