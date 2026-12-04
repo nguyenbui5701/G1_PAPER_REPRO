@@ -17,6 +17,20 @@ class Snapshot(NamedTuple):
     scale: object
 
 
+def shuffle_pass(data, row_valid, selected, permutation):
+    """One explicit trajectory permutation for every tensor and both masks.
+
+    Require an exact bijection. Clipped indices keep rejected traces in bounds;
+    the returned witness must gate the transaction, never certify bad indices.
+    """
+    if permutation.shape!=(8192,) or permutation.dtype!=jnp.int32:
+        raise ValueError('CAP1_PERMUTATION_SCHEMA')
+    ok=jnp.all(jnp.sort(permutation)==jnp.arange(8192,dtype=jnp.int32))
+    ids=jnp.clip(permutation,0,8191).reshape(8,1024)
+    def gather(x):return x[ids]
+    return jax.tree_util.tree_map(gather,data),gather(row_valid),gather(selected),ok
+
+
 def stage_rollout(before, *, data, row_valid, selected, expected_selected, key_sgd, next_key,
                   next_environment, next_env_steps, next_scale, valid,
                   normalize, minibatch, enabled, calibrating):
@@ -42,28 +56,25 @@ def stage_rollout(before, *, data, row_valid, selected, expected_selected, key_s
     for leaf in jax.tree_util.tree_leaves(norm):
         valid=valid & jnp.all(jnp.isfinite(leaf))
     initial=(t.optimizer_state,t.params,key_sgd,before.head)
-    def invoke(c,x):
+    def invoke(c,x,provenance_ok):
         d,m,s=x
         return minibatch(c,d,norm,row_valid=m,selected=s,scale=next_scale,
-                         enabled=enabled,provenance_ok=jnp.asarray(True))
+                         enabled=enabled,provenance_ok=provenance_ok)
     # Infer metric shapes without executing updates. Reject and later skipped
     # minibatches carry zero metrics, not synthetic successful visits.
     sample=jax.tree_util.tree_map(lambda x:x[:1024],data)
-    meta=jax.eval_shape(invoke,initial,(sample,row_valid[:1024],selected[:1024]))[1]
+    meta=jax.eval_shape(invoke,initial,(sample,row_valid[:1024],selected[:1024]),jnp.asarray(True))[1]
     zero=jax.tree_util.tree_map(lambda x:jnp.zeros(x.shape,x.dtype),meta)
     def sgd_pass(carry,_):
         opt,params,key,head,ok,attempted,failed=carry
         key_next,key_perm,key_grad=jax.random.split(key,3)
-        def convert(x):
-            x=jax.random.permutation(key_perm,x)
-            return x.reshape((8,1024)+x.shape[1:])
-        shuffled=jax.tree_util.tree_map(convert,data)
-        masks=convert(row_valid); roles=convert(selected)
+        permutation=jax.random.permutation(key_perm,jnp.arange(8192,dtype=jnp.int32))
+        shuffled,masks,roles,permutation_ok=shuffle_pass(data,row_valid,selected,permutation)
         def step(c,x):
             state,live,n,first=c
             def run(_):
-                proposed,metrics=invoke(state,x)
-                success=metrics['cap1_commit']
+                proposed,metrics=invoke(state,x,permutation_ok)
+                success=metrics['cap1_commit']&permutation_ok
                 retained=jax.lax.cond(success,lambda _:proposed,lambda _:state,None)
                 return (retained,success,n+1,jnp.where(success,first,n)),metrics
             return jax.lax.cond(live,run,lambda _:(c,zero),None)

@@ -3,7 +3,7 @@ from typing import NamedTuple
 import numpy as np
 import jax
 import jax.numpy as jnp
-from transaction import Snapshot,stage_rollout
+from .transaction import Snapshot,stage_rollout,shuffle_pass
 
 class Training(NamedTuple):
     optimizer_state: object
@@ -36,6 +36,31 @@ class Tests(unittest.TestCase):
         self.assertFalse(r['cap1_rollout_commit']);self.assertEqual(int(r['cap1_attempted_minibatches']),n);self.assertEqual(int(r['cap1_first_failed_minibatch']),fail);self.assertEqual(int(r['cap1_committed_minibatches']),0)
         for x,y in zip(jax.tree_util.tree_leaves(out),jax.tree_util.tree_leaves(self.before)):np.testing.assert_array_equal(x,y)
         for x in jax.tree_util.tree_leaves(m):self.assertFalse(np.any(x))
+    def test_single_permutation_matches_original(self):
+        data={'ids':self.data,'features':jnp.broadcast_to(self.data[...,None],(8192,32,3)).astype(jnp.float32),
+              'flags':(self.data%3)==0}
+        k=self.key
+        for _ in range(5):
+            k,kp,_=jax.random.split(k,3)
+            ids=jax.random.permutation(kp,jnp.arange(8192,dtype=jnp.int32))
+            d,m,s,ok=shuffle_pass(data,self.mask,self.selected,ids)
+            self.assertTrue(ok)
+            for x,y in zip(jax.tree_util.tree_leaves((data,self.mask,self.selected)),jax.tree_util.tree_leaves((d,m,s))):
+                old=jax.random.permutation(kp,x).reshape((8,1024)+x.shape[1:])
+                np.testing.assert_array_equal(y,old)
+    def test_permutation_mutations(self):
+        p=jnp.arange(8192,dtype=jnp.int32)
+        for bad in (p.at[0].set(1),p.at[0].set(-1),p.at[0].set(8192)):
+            self.assertFalse(shuffle_pass(self.data,self.mask,self.selected,bad)[3])
+        with self.assertRaises(ValueError):shuffle_pass(self.data,self.mask,self.selected,p.astype(jnp.float32))
+    def test_transaction_rejects_corrupt_shuffle(self):
+        from unittest.mock import patch
+        from . import transaction as t
+        real=t.shuffle_pass
+        def corrupt(data,valid,selected,permutation):
+            return real(data,valid,selected,permutation.at[0].set(permutation[1]))
+        with patch.object(t,'shuffle_pass',corrupt):
+            self.assert_reject(*self.run_stage(),1,0)
     def test_mid_failure(self):self.assert_reject(*self.run_stage(fail=13),14,13)
     def test_last_failure(self):self.assert_reject(*self.run_stage(fail=39),40,39)
     def test_pre_reject(self):self.assert_reject(*self.run_stage(valid=False),0,-1)

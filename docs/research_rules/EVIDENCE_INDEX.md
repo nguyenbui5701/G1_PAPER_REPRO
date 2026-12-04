@@ -1592,3 +1592,7 @@ Base 0141ed068f1293542b9920f97889714cd26a9087; five exact LC text pins, 12 rever
 
 ## M42-CAP1 — static production acceptance and held additive storage correction (2026-12-04 ICT)
 Exact accepted host evidence archived in [M42_SOURCE_QUAL](evidence/M42_SOURCE_QUAL); raw hash reconciliation and independent Git inventory/adapter checks in M41 master. 9/9 actual storage fixtures; no native/training evidence.
+
+
+## M42-CAP1 — objective-alignment audit and explicit SGD trajectory provenance (2026-12-04 ICT)
+Exact base 3612cd719d7802626226484eb5fbe150b206849d; source C01–C12 and A01–A07 alignment review, exact two tested blobs, 11/11 CPU transaction tests and qualification limits in M41 master. No actual native or training evidence.

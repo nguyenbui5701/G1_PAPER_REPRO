@@ -1180,3 +1180,7 @@ Governance2.1.6 unchanged. Extended existing held production adapter and added s
 
 ## M42-CAP1 — static production acceptance and held additive storage correction (2026-12-04 ICT)
 Governance2.1.6 unchanged. Accepted exact static source qualification evidence, introduced held additive CAP1 storage adapter/test and namespace binding. Resource cap proposal pending Owner acceptance; no historical code/root/numerical treatment/gate/runtime authorization change.
+
+
+## M42-CAP1 — objective-alignment audit and explicit SGD trajectory provenance (2026-12-04 ICT)
+Governance2.1.6 unchanged. Objective audit; one explicit permutation and true witness in existing CAP1 transaction, focused tests. No historical source, numeric treatment, marker or runtime release.
