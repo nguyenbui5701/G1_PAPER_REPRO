@@ -21,6 +21,43 @@ def fixture():
 class Tests(unittest.TestCase):
 
 
+    def test_r5f_r2d_witness_gate(self):
+        import copy
+        row=lambda n:dict(exact=True,tree_equal=True,first_leaves=n,second_leaves=n,
+            byte_mismatches=0,schema_mismatches=0,first_nonfinite=0,second_nonfinite=0)
+        w=dict(status='OUTPUT_EXACT_FINITE',input_first=row(729),input_second=row(729),output=row(522))
+        self.assertTrue(p.r5f_r2d_witness_gate(w))
+        for key,field,value in (('input_first','first_leaves',728),
+                ('input_second','byte_mismatches',1),('output','second_leaves',521),
+                ('output','first_nonfinite',1),('output','exact',False)):
+            bad=copy.deepcopy(w);bad[key][field]=value
+            with self.assertRaisesRegex(RuntimeError,'R5F_R2D_STRICT_WITNESS'):
+                p.r5f_r2d_witness_gate(bad)
+
+
+    def test_r5f_r2d_marker_and_flag(self):
+        from unittest.mock import patch
+        from .qualification import blob
+        from .qualification_admission import canonical
+        from .checkpoint import PARENT_SHA
+        old=b'header\n'+p.R5F_R2C_MARKER+b'{"historical":true}\n'
+        source='1'*40;launcher='2'*64;scope=p.r5f_r2d_scope()
+        self.assertEqual(scope,p.r5f_r2_scope())
+        self.assertEqual(p.r5f_revision_scope('R2D'),scope)
+        auth=dict(id='H4-M42-CAP1-R5F-R2D',source_head=source,launcher_sha256=launcher,
+            parent_sha256=PARENT_SHA,output=str(p.R5F_R2D_OUT),scope=scope,training_authorized=False)
+        new=old.replace(p.R5F_R2C_MARKER,p.R5F_R2D_CLOSED)+p.R5F_R2D_MARKER+canonical(auth)
+        with patch.object(p,'R5F_R2D_ROOT_BLOB',blob(old)):
+            self.assertEqual(p.r5f_r2d_marker(old,new,source,launcher),auth)
+            for bad in (old,new+b'OTHER_GO: x\n',new.replace(b'false',b'true'),new+b'\n',
+                        new.replace(b'"reference_native_steps":16',b'"reference_native_steps":17')):
+                with self.assertRaises(RuntimeError):p.r5f_r2d_marker(old,bad,source,launcher)
+        self.assertEqual(p.r5f_r2d_flag({'XLA_FLAGS':p.R5F_R2D_FLAG}),p.R5F_R2D_FLAG)
+        for bad in ({},{'XLA_FLAGS':''},{'XLA_FLAGS':'--xla_gpu_deterministic_ops=false'},
+                    {'XLA_FLAGS':p.R5F_R2D_FLAG+' --other=true'}):
+            with self.assertRaisesRegex(RuntimeError,'R5F_R2D_EXECUTION_FLAG'):p.r5f_r2d_flag(bad)
+
+
     def test_r5f_r2c_model_lifetime(self):
         from types import SimpleNamespace as S
         class Tracer: pass
