@@ -673,6 +673,185 @@ def r5f_r1_release_admission(root,head):
         training_authorized=False,promotion_authorized=False)
 
 
+# Distinct R2 diagnostic. Historical R1 namespace and launcher stay frozen.
+R5F_R2_BASE='9f0596cc0c9aba23967c5a54cb4d9c7e8921b755'
+R5F_R2_ROOT_BLOB='efdc02455114b13df7373a10ab8750ce42b4bd94'
+R5F_R2_OUT=Path('m463_runs/m470_h4_m42_cap1_r5f_r2')
+R5F_R2_LAUNCHER='m463_iarl_cap1_r5f_r2_launcher.sh'
+R5F_R2_MARKER=b'H4IARL_CAP1_R5F_R2_GO: '
+R5F_R2_CLOSED=b'H4IARL_CAP1_R5F_R1_CONSUMED: '
+R5F_R1_RELEASE='4d3fa749a8bb394c746136e03ddbf45719f73a97'
+R5F_R1_STOP_SHA={
+    '_outer.log':'b8a52473163225df086e4c926573e1cae4d80dafee95e82723e38b2f7f0e3f2b',
+    '_outer.receipt.json':'1ee0b109344ac8554883a501dddead4877e2b3fbb8fceaad83a111aa5b04f6f2',
+    '/attempt.json':'567d6c60411dd0013261d049c851621fb4d06672b94d1b5080aa2bd344d5f150',
+    '/stop.json':'4104fef7a96a981a8722ec6a1b646777cfc38da6272fe32b762de5e5e2448f1c',
+}
+
+
+def r5f_r2_scope():
+    return dict(reset_lanes=8,reference_native_steps=16,paired_native_steps=0,
+                prephysics_prefix_pairs=0,optimizer_updates=0,ticks=1)
+
+
+def r5f_revision_scope(revision):
+    require(revision in (None,'R1','R2'),'R5F_REVISION_SCOPE')
+    return r5f_r2_scope() if revision=='R2' else r5f_r1_scope() if revision=='R1' else r5f_scope()
+
+
+def r5f_r2_old_evidence(root):
+    """Rehash original Owner STOP files locally before any new native call."""
+    import json
+    from .qualification_admission import sha
+    raws={}
+    for suffix,pin in R5F_R1_STOP_SHA.items():
+        path=Path(str(root/R5F_R1_OUT)+suffix)
+        require(path.is_file() and not path.is_symlink() and path.resolve()==path and
+                0<path.stat().st_size<=256*1024,'R5F_R2_OLD_FILE '+suffix)
+        raws[suffix]=path.read_bytes()
+        require(sha(raws[suffix])==pin,'R5F_R2_OLD_SHA '+suffix)
+    receipt=json.loads(raws['_outer.receipt.json']);attempt=json.loads(raws['/attempt.json'])
+    stop=json.loads(raws['/stop.json']);log=raws['_outer.log']
+    require(receipt['status']=='STOP' and receipt['outer_rc']==1 and receipt['tee_rc']==0 and
+            receipt['stored_log_bytes']==len(log)==3135 and receipt['report_sha256'] is None and
+            receipt['outer_log_sha256']==R5F_R1_STOP_SHA['_outer.log'] and
+            receipt['attempt_sha256']==stop['attempt_sha256']==R5F_R1_STOP_SHA['/attempt.json'] and
+            receipt['stop_sha256']==R5F_R1_STOP_SHA['/stop.json'] and
+            receipt['release_head']==attempt['release_head']==stop['release_head']==R5F_R1_RELEASE and
+            receipt['training_authorized'] is receipt['promotion_authorized'] is stop['training_authorized'] is False and
+            stop['status']=='STOP' and stop['error']=="RuntimeError('LC_QUAL_BITWISE_R5F_R1_SAME_PATH_REPEAT_2')" and
+            attempt['authorization']['id']=='H4-M42-CAP1-R5F-R1' and
+            attempt['authorization']['scope']==r5f_r1_scope() and
+            attempt['authorization']['training_authorized'] is False,'R5F_R2_OLD_RECEIPT')
+    key=b'CAP1_BITWISE_DIAGNOSTIC '
+    rows=[json.loads(line[len(key):]) for line in log.splitlines() if line.startswith(key)]
+    require(log.splitlines().count(b'CAP1_R5F_R1_ISOLATED_PREPHYSICS_PASS 531')==1 and len(rows)==1,'R5F_R2_OLD_DIAGNOSTIC')
+    q=rows[0]
+    require(q['label']=='R5F_R1_SAME_PATH_REPEAT' and q['path']=='.data.qpos' and
+            q['actual_shape']==q['reference_shape']==[8,36] and
+            q['actual_dtype']==q['reference_dtype']=='float32' and
+            q['actual_finite'] is q['reference_finite'] is q['tree_equal'] is True and
+            q['actual_leaves']==q['reference_leaves']==522 and q['index']==2 and
+            q['different_bytes']==376 and q['max_abs_difference']==6.145983934402466e-05,'R5F_R2_OLD_QPOS')
+    report=root/R5F_R1_OUT/'report.json'
+    require(not report.exists() and not report.is_symlink(),'R5F_R2_OLD_REPORT')
+    return dict(pins=R5F_R1_STOP_SHA,diagnostic=q,prephysics_leaves=531)
+
+
+def r5f_r2_marker(old,new,source,launcher):
+    import re
+    from .qualification_admission import canonical
+    from .qualification import blob
+    from .checkpoint import PARENT_SHA
+    require(blob(old)==R5F_R2_ROOT_BLOB and re.fullmatch('[0-9a-f]{40}',source) and
+            re.fullmatch('[0-9a-f]{64}',launcher),'R5F_R2_MARKER_PINS')
+    active=lambda raw:re.findall(rb'(?m)^[A-Z0-9_]+_GO:.*$',raw)
+    prior=active(old)
+    require(len(prior)==1 and prior[0].startswith(R5F_R1_MARKER) and
+            R5F_R2_CLOSED not in old and R5F_R2_MARKER not in old and old.endswith(b'\n'),'R5F_R2_OLD_MARKER')
+    auth=dict(id='H4-M42-CAP1-R5F-R2',source_head=source,launcher_sha256=launcher,
+              parent_sha256=PARENT_SHA,output=str(R5F_R2_OUT),scope=r5f_r2_scope(),training_authorized=False)
+    expected=old.replace(prior[0],R5F_R2_CLOSED+prior[0][len(R5F_R1_MARKER):],1)+R5F_R2_MARKER+canonical(auth)
+    require(new==expected and active(new)==[(R5F_R2_MARKER+canonical(auth)).rstrip(b'\n')],'R5F_R2_ROOT_DELTA')
+    return auth
+
+
+def r5f_r2_release_admission(root,head):
+    import re
+    from .qualification_admission import git,sha
+    root=Path(root).resolve();g=lambda *a:git(root,*a);v=lambda *a:g(*a).decode().strip()
+    require(type(head) is str and re.fullmatch('[0-9a-f]{40}',head) and v('rev-parse','HEAD')==head and
+            v('symbolic-ref','--short','HEAD')=='experiment/b1-hardware-scaled' and
+            not g('status','--porcelain','--untracked-files=no') and
+            not g('ls-files','--others','--exclude-standard','--','research/active_recovery'),'R5F_R2_HEAD')
+    parents=v('rev-list','--parents','-n','1',head).split()
+    require(len(parents)==2 and parents[0]==head,'R5F_R2_PARENT')
+    source=parents[1]
+    require(v('rev-list','--parents','-n','1',source).split()==[source,R5F_R2_BASE] and
+            v('rev-parse',source+':'+PRODUCTION_ROOT)==R5F_R2_ROOT_BLOB and
+            v('diff','--name-only','--no-renames',source,head)==PRODUCTION_ROOT,'R5F_R2_LINEAGE')
+    changed=set(v('diff','--name-only','--no-renames',R5F_R2_BASE,source).splitlines())
+    expected={'research/active_recovery/cap1/production.py','research/active_recovery/cap1/test_production.py',R5F_R2_LAUNCHER}|PRODUCTION_DOCS
+    require(changed==expected and not v('diff','--name-only','--no-renames','--diff-filter=D',R5F_R2_BASE,source),'R5F_R2_DELTA')
+    for name in changed|{PRODUCTION_ROOT}:
+        path=root/name
+        require(path.is_file() and not path.is_symlink() and path.resolve()==path and
+                path.read_bytes()==g('show',(head if name==PRODUCTION_ROOT else source)+':'+name),'R5F_R2_SOURCE '+name)
+    auth=r5f_r2_marker(g('show',source+':'+PRODUCTION_ROOT),(root/PRODUCTION_ROOT).read_bytes(),source,
+                       sha((root/R5F_R2_LAUNCHER).read_bytes()))
+    old=r5f_r2_old_evidence(root);r4=read_r4_evidence(root);edge=read_edge_r1_evidence(root);integrated=read_integrated_evidence(root)
+    return auth,dict(status='CAP1_R5F_R2_SOURCE_ADMITTED',source_head=source,source_sha256=sha(g('ls-tree','-r','-z',source)),
+        old_stop=old,r4_sha256=r4['report_sha256'],edge_sha256=edge['report_sha256'],static_sha256=integrated['report_sha256'],
+        training_authorized=False,promotion_authorized=False)
+
+
+def r5f_r2_reference(root,ctx,jax,jp,np,wrapped,initial,policy,dr,env,compare):
+    """Two synchronized calls of one compiled reference; zero protected steps."""
+    import hashlib
+    import json
+    import os
+    import re
+    from .adapters import FIELDS
+    from .qualification_admission import write_once
+    require(r5f_require_context(root) is ctx and ctx['r5f_revision']=='R2' and
+            ctx['r5f_scope']==r5f_r2_scope() and ctx['r5f_attempted'] is True and
+            ctx.get('r5f_r2_dispatched') is None and not any(k in initial.info for k in FIELDS),'R5F_R2_CONTEXT')
+    ctx['r5f_r2_dispatched']=0
+    clone=lambda state:jax.tree_util.tree_map(lambda x:x,state)
+    ref=clone(initial);key=jax.random.PRNGKey(4204)
+    action=jax.jit(lambda obs,t:policy(obs,jax.random.fold_in(key,t))[0])(ref.obs,jp.int32(0))
+    a=np.asarray(jax.device_get(action))
+    require(a.shape==(8,29) and a.dtype==np.float32 and np.isfinite(a).all() and np.all(np.abs(a)<=1),'R5F_R2_ACTION')
+    inputs=lambda:r5f_repeat_snapshot(jax,np,(ref,action,dr._mjx_model_v,env._mjx_model))
+    def persist(witness,**extra):
+        result=dict(witness=witness,lane_ids=list(ctx['r5f_ids']),reference_native_steps=ctx['r5f_r2_dispatched'],
+            protected_native_steps=0,optimizer_updates=0,release_head=ctx['release_head'],
+            attempt_sha256=ctx['attempt_sha256'],training_authorized=False,promotion_authorized=False,**extra)
+        pin=write_once(ctx['out']/'witness.json',result)
+        print('CAP1_R5F_R2_WITNESS '+pin,flush=True)
+        print('CAP1_R5F_R2_CLASSIFICATION '+json.dumps(dict(status=witness['status'],**extra),sort_keys=True,allow_nan=False),flush=True)
+        return pin
+    before_compile=inputs()
+    executable=jax.jit(lambda state,act:wrapped.step(clone(state),act)).lower(ref,action).compile()
+    before=inputs()
+    if before_compile!=before:
+        persist(r5f_repeat_witness(before_compile,before,before,before,before),stage='compile')
+        require(False,'R5F_R2_COMPILE_INPUT_MUTATION')
+    hlo=executable.as_text()
+    require(isinstance(hlo,str) and bool(hlo),'R5F_R2_HLO')
+    hlo_info=dict(sha256=hashlib.sha256(hlo.encode()).hexdigest(),chars=len(hlo),
+        scatter=len(re.findall(r'\bscatter\(',hlo)),reduce=len(re.findall(r'\breduce\(',hlo)),
+        custom_call=len(re.findall(r'\bcustom-call\(',hlo)),
+        xla_flags_sha256=hashlib.sha256(os.environ.get('XLA_FLAGS','').encode()).hexdigest())
+    del hlo
+    ctx['r5f_r2_dispatched']+=8
+    first=executable(ref,action)
+    first_snap=r5f_repeat_snapshot(jax,np,first)
+    first_q=np.array(jax.device_get(first.data.qpos),copy=True)
+    between=inputs()
+    if before!=between:
+        persist(r5f_repeat_witness(before,between,between,first_snap,first_snap),stage='first',hlo=hlo_info)
+        require(False,'R5F_R2_FIRST_INPUT_MUTATION')
+    ctx['r5f_r2_dispatched']+=8
+    second=executable(ref,action)
+    second_snap=r5f_repeat_snapshot(jax,np,second)
+    second_q=np.array(jax.device_get(second.data.qpos),copy=True)
+    after=inputs()
+    witness=r5f_repeat_witness(before,between,after,first_snap,second_snap)
+    qpos=dict(shape=list(first_q.shape),reference_shape=list(second_q.shape),dtype=str(first_q.dtype),
+              reference_dtype=str(second_q.dtype),finite=bool(np.isfinite(first_q).all() and np.isfinite(second_q).all()))
+    if first_q.shape==second_q.shape==(8,36) and first_q.dtype==second_q.dtype==np.float32 and qpos['finite']:
+        diff=np.abs(first_q.astype(np.float64)-second_q.astype(np.float64))
+        qpos.update(per_lane_max_abs=diff.max(axis=1).tolist(),max_abs=float(diff.max()),
+                    different_bytes=int(np.count_nonzero(np.frombuffer(first_q.tobytes(),np.uint8)!=np.frombuffer(second_q.tobytes(),np.uint8))))
+    pin=persist(witness,stage='second',qpos=qpos,hlo=hlo_info)
+    leaves=compare(first,second,'R5F_R2_SYNCHRONIZED_REFERENCE')
+    require(witness['status']=='OUTPUT_EXACT_FINITE' and leaves==522 and ctx['r5f_r2_dispatched']==16,'R5F_R2_STRICT_WITNESS')
+    return dict(status='REFERENCE_REPEAT_EXACT',witness_sha256=pin,compared_leaves=leaves,scope=ctx['r5f_scope'],
+        reduced_lane_diagnostic=True,production_native_scheduler_verified=False,production_peak_vram_verified=False,
+        training_authorized=False,promotion_authorized=False)
+
+
 def r5f_wrapped_differential(root,wrapped,initial,policy):
     """Held paired actual wrapper trajectory; admission/typed policy binding required.
 
@@ -682,7 +861,7 @@ def r5f_wrapped_differential(root,wrapped,initial,policy):
     """
     ctx=require_context(root)
     require(ctx.get('qualification_role')=='CAP1_WRAPPED_DIFFERENTIAL' and
-            ctx.get('training_authorized') is False and ctx.get('r5f_scope')==(r5f_r1_scope() if ctx.get('r5f_revision')=='R1' else r5f_scope()) and
+            ctx.get('training_authorized') is False and ctx.get('r5f_scope')==r5f_revision_scope(ctx.get('r5f_revision')) and
             ctx.get('r5f_attempted') is False and ctx.get('r5f_wrapper') is wrapped and
             ctx.get('r5f_reset_state') is initial and ctx.get('r5f_policy') is policy and
             ctx.get('r5f_typed_parent_verified') is True,'R5F_CONTEXT')
@@ -717,6 +896,9 @@ def r5f_wrapped_differential(root,wrapped,initial,policy):
             initial.obs['privileged_state'].shape==(R5F_LANES,216) and
             initial.done.shape==(R5F_LANES,) and np.all(np.asarray(initial.done)==0) and
             np.all(np.asarray(initial.info['steps'])==0),'R5F_INITIAL')
+    if ctx.get('r5f_revision')=='R2':
+        compare=lambda a,b,label:compare_with_diagnostic(jax,np,a,b,label,compare_tree)
+        return r5f_r2_reference(root,ctx,jax,jp,np,wrapped,initial,policy,dr,env,compare)
     # Rebuild mutable pytree containers before either call: AutoReset mutates info.
     clone=lambda s:jax.tree_util.tree_map(lambda x:x,s)
     ref=clone(initial);got=r5f_pair_metadata(jp,clone(initial),ids)
@@ -938,11 +1120,11 @@ def r5f_main(argv=None,*,revision=None):
     args=parser.parse_args(argv);root=Path(__file__).resolve().parents[3]
     require(Path.cwd().resolve()==root and all(x is None for x in
         (_R5F_CONTEXT,_PRODUCTION_CONTEXT,edge_admission._CONTEXT,qualification_admission._CONTEXT)), 'R5F_ENTRY')
-    require(revision in (None,'R1'),'R5F_ENTRY_REVISION')
-    admission=r5f_r1_release_admission if revision=='R1' else r5f_release_admission
+    require(revision in (None,'R1','R2'),'R5F_ENTRY_REVISION')
+    admission=r5f_r2_release_admission if revision=='R2' else r5f_r1_release_admission if revision=='R1' else r5f_release_admission
     auth,evidence=admission(root,args.expected_head)
     production_static_compile(root)
-    out=root/(R5F_R1_OUT if revision=='R1' else R5F_OUT)
+    out=root/(R5F_R2_OUT if revision=='R2' else R5F_R1_OUT if revision=='R1' else R5F_OUT)
     require(out.parent.is_dir() and not out.parent.is_symlink() and not out.exists() and not out.is_symlink() and
             not (root/OUT).exists() and not (root/OUT).is_symlink(),'R5F_OUTPUT')
     require(shutil.disk_usage(out.parent).free>=2*1024**3+17*1024**2,'R5F_DISK')
@@ -958,7 +1140,7 @@ def r5f_main(argv=None,*,revision=None):
     _R5F_CONTEXT=ctx
     try:
         result=r5f_run(root,args,ctx,evidence)
-        require(r5f_require_context(root) is ctx and result['status'] in ('WRAPPED_DIFFERENTIAL_PASS','WRAPPED_COVERAGE_HOLD') and
+        require(r5f_require_context(root) is ctx and result['status'] in (('REFERENCE_REPEAT_EXACT',) if revision=='R2' else ('WRAPPED_DIFFERENTIAL_PASS','WRAPPED_COVERAGE_HOLD')) and
                 result['scope']==auth['scope'] and result['training_authorized'] is result['promotion_authorized'] is False,'R5F_RESULT')
         result.update(authorization=auth,release_head=args.expected_head,attempt_sha256=pin)
         digest=write_once(out/'report.json',result)
@@ -1072,8 +1254,8 @@ def make_environment(root,config):
     import m463_coverage_env as legacy
     import jax.numpy as xp
     revision=ctx.get('r5f_revision')
-    require(revision is None or (revision=='R1' and ctx.get('qualification_role')=='CAP1_WRAPPED_DIFFERENTIAL' and ctx.get('training_authorized') is False),'ENV_R5F_REVISION')
-    ctx['env_type']=environment_class(root,legacy,xp,scheduler_revision=revision) if revision else environment_class(root,legacy,xp)
+    require(revision is None or (revision in ('R1','R2') and ctx.get('qualification_role')=='CAP1_WRAPPED_DIFFERENTIAL' and ctx.get('training_authorized') is False),'ENV_R5F_REVISION')
+    ctx['env_type']=environment_class(root,legacy,xp,scheduler_revision='R1') if revision else environment_class(root,legacy,xp)
     result=ctx['env_type'](config=config)
     require(ctx['environment'] is result and type(result) is ctx['env_type'],'ENV_ID')
     return result
