@@ -14,6 +14,7 @@ import textwrap
 from . import r5g2_admission as evidence
 
 BASE = '3a403b31dfc4b9b8edac96c404b32f13fbe6b3c2'
+IMPLEMENTATION = 'c4e69d2e411b9d30a54f74da6941daef10462bb6'
 ROOT = 'G1_RESEARCH_RULES.md'
 ROOT_BLOB = '39b3fa5e07b6d2a3f31cd3349ea444cc93c23142'
 OUT = Path('m463_runs/m470_h4_m42_cap1_r5g2')
@@ -72,7 +73,8 @@ def admission(root, head):
     parents=v('rev-list','--parents','-n','1',head).split()
     require(len(parents)==2 and parents[0]==head,'PARENT')
     source=parents[1]
-    require(v('rev-list','--parents','-n','1',source).split()==[source,BASE]
+    require(v('rev-list','--parents','-n','1',source).split()==[source,IMPLEMENTATION]
+        and v('rev-list','--parents','-n','1',IMPLEMENTATION).split()==[IMPLEMENTATION,BASE]
         and v('rev-parse',source+':'+ROOT)==ROOT_BLOB
         and v('diff','--name-only','--no-renames',source,head)==ROOT
         and set(v('diff','--name-only','--no-renames',BASE,source).splitlines())==CHANGED
@@ -84,6 +86,8 @@ def admission(root, head):
     auth=marker(g('show',source+':'+ROOT),(root/ROOT).read_bytes(),source,sha((root/LAUNCHER).read_bytes()))
     accepted=evidence.prepare_generated(root)
     require(accepted['generated_sha256']==GENERATED_SHA,'GENERATED_PIN')
+    generated,_=p.production_generated_source(p.production_dependency_source(root))
+    accepted['static_collection']=static_preflight(root,generated)
     return auth,accepted
 
 
@@ -150,6 +154,59 @@ def bind(source, scope, name):
     return ns[name]
 
 
+def static_preflight(root,generated):
+    import subprocess
+    from .qualification_admission import git
+    paths=sorted(n for n in git(root,'ls-files',PREFIX).decode().splitlines() if n.endswith('.py'))
+    prior=sorted(n for n in git(root,'ls-tree','-r','--name-only',BASE,'--',PREFIX).decode().splitlines() if n.endswith('.py'))
+    require(len(prior)==43 and len(paths)==45 and set(paths)==set(prior)|{PREFIX+'r5g2_scan.py',PREFIX+'test_r5g2_scan.py'},'COMPILE_INVENTORY')
+    for name in paths:
+        path=root/name
+        require(path.is_file() and not path.is_symlink() and path.resolve()==path,'COMPILE_PATH')
+        compile(path.read_bytes(),name,'exec')
+    subprocess.run(['bash','-n',str(root/LAUNCHER)],check=True,timeout=45)
+    raw=(root/(PREFIX+'rollout_binding.py')).read_text()
+    stage=[n for n in ast.parse(raw).body if isinstance(n,ast.FunctionDef) and n.name=='stage']
+    require(len(stage)==1,'STATIC_STAGE')
+    pre=project_precheck(ast.get_source_segment(raw,stage[0]))
+    projected=project_scan(generated)
+    return dict(compiled_modules=len(paths),projection_sha256=sha(projected.encode()),
+                precheck_sha256=sha(pre.encode()),native_execution=False)
+
+
+def read_diagnostic(out,pin):
+    """Replay persisted native predicate planes and raw V4 rows without JAX."""
+    import numpy as np
+    from . import experience_store as store, receipt
+    out=Path(out)
+    desc=out/'diagnostic_raw_descriptor.json'
+    require(desc.is_file() and not desc.is_symlink() and 0<desc.stat().st_size<=256*1024,'DESCRIPTOR')
+    raw=desc.read_bytes()
+    require(sha(raw)==pin,'DESCRIPTOR_PIN')
+    d=json.loads(raw)
+    require(d['status']=='DIAGNOSTIC_RAW_DESCRIPTOR' and d['training_authorized'] is False
+        and d['production_committed_rollouts']==d['optimizer_updates']==0
+        and d['native_steps']==262144 and d['generated_sha256']==GENERATED_SHA,'DESCRIPTOR_SCHEMA')
+    bits=np.asarray(d['online_bits'])
+    require(bits.shape==(11,128) and bits.dtype.kind=='i' and np.all(bits>=-2**31) and np.all(bits<2**31),'DESCRIPTOR_BITS')
+    bits=bits.astype(np.int32)
+    descriptor=dict(index=1,committed_rollouts=1,sidecar_rollouts=1,sha256=pin)
+    arrays=store._read_file(store._path(out,1),pin)
+    _,report=store.replay(arrays,descriptor,store._empty_state())
+    online,meta,raw_action,flags=store.online_rows(arrays,0)
+    mask=receipt.online_masks(bits)
+    require(np.array_equal(mask,store._flag(meta,'valid')),'DISK_MASK')
+    planes=[flags[...,0]==1,np.all(online[...,9:12]==online[...,141:144],axis=-1)]
+    planes.extend(flags[...,i]==0 for i in range(1,9))
+    planes.append(mask)
+    packed=np.stack([np.sum(p.astype(np.uint32)*np.left_shift(np.uint32(1),np.arange(32,dtype=np.uint32)),axis=1,dtype=np.uint32) for p in planes]).view(np.int32)
+    require(np.array_equal(packed,bits) and np.isfinite(raw_action).all() and int(mask.sum())==d['valid_rows'],'DISK_PREDICATES')
+    support=report.pop('support')
+    return dict(report,sha256=store._sha_file(store._path(out,1)),online_rows=4096,
+        valid_rows=int(mask.sum()),online_lanes=128,support_rows=len(support),diagnostic_only=True,
+        production_committed_rollouts=0)
+
+
 def _diagnostic_row(payload, seen, bits, out, pin):
     """Use V4 compact/replay/persist for diagnostic rows, never a PPO receipt."""
     import numpy as np
@@ -178,8 +235,9 @@ def _diagnostic_row(payload, seen, bits, out, pin):
     disk=store._read_file(store._path(out,1),pin)
     _,again=store.replay(disk,descriptor,state)
     require(again==report and all(np.array_equal(disk[k],compact[k]) for k in compact),'V4_READBACK')
-    return dict(saved,online_rows=4096,valid_rows=int(mask.sum()),online_lanes=128,
-                diagnostic_only=True,production_committed_rollouts=0)
+    independent=read_diagnostic(out,pin)
+    require(independent['sha256']==saved['sha256'] and independent['valid_rows']==int(mask.sum()),'V4_INDEPENDENT')
+    return independent
 
 
 def run(root,ctx,source,ppo,net,payload,wrapped,initial,cfg):
@@ -198,8 +256,11 @@ def run(root,ctx,source,ppo,net,payload,wrapped,initial,cfg):
     import m463_push_ppo_train as t
     require(jax.default_backend()=='gpu' and jax.local_device_count()==1 and
         cfg['num_envs']==8192 and cfg['unroll_length']==32 and cfg['batch_size']*cfg['num_minibatches']==8192,'SHAPE')
-    rb.validate_training_wrapper(wrapped,ctx['environment'],__import__('mujoco_playground',fromlist=['wrapper']).wrapper.wrap_for_brax_training,
-        lambda _:None,cfg['episode_length'],cfg['action_repeat'],8192)
+    from mujoco_playground._src import wrapper
+    from mujoco_playground import registry
+    from paper_config import ENV
+    rb.validate_training_wrapper(wrapped,ctx['environment'],wrapper.wrap_for_brax_training,
+        registry.get_domain_randomizer(ENV),cfg['episode_length'],cfg['action_repeat'],8192)
     # Exact production actor factory, original checkpoint seed stream and first epoch key.
     make_policy=ppo_networks.make_inference_fn(net)
     head_opt=optax.adam(1e-4,b1=.9,b2=.999,eps=1e-8)
@@ -213,6 +274,8 @@ def run(root,ctx,source,ppo,net,payload,wrapped,initial,cfg):
     pre=project_precheck(inspect.getsource(rb.stage))
     precheck=bind(pre,vars(rb),'stage')
     projected=project_scan(source)
+    static=ctx['static_collection']
+    require(sha(projected.encode())==static['projection_sha256'] and sha(pre.encode())==static['precheck_sha256'],'PROJECTION_RUNTIME_PIN')
     scope=dict(vars(ppo),env=wrapped,make_policy=make_policy,unroll_length=32,
         batch_size=cfg['batch_size'],num_minibatches=cfg['num_minibatches'],num_envs=8192,
         env_step_per_training_step=262144,cap1_precheck=precheck,
@@ -231,7 +294,8 @@ def run(root,ctx,source,ppo,net,payload,wrapped,initial,cfg):
     summary=dict(status='DIAGNOSTIC_RAW_DESCRIPTOR',attempt_sha256=ctx['attempt_sha256'],
         generated_sha256=sha(source.encode()),projection_sha256=sha(projected.encode()),
         precheck_sha256=sha(pre.encode()),native_steps=262144,optimizer_updates=0,
-        training_authorized=False,production_committed_rollouts=0)
+        training_authorized=False,production_committed_rollouts=0,
+        online_bits=host['bits'].tolist(),valid_rows=int(host['valid_rows']))
     from .qualification_admission import write_once
     pin=write_once(out/'diagnostic_raw_descriptor.json',summary)
     saved=_diagnostic_row(host['payload'],host['seen'],host['bits'],out,pin)
@@ -262,8 +326,10 @@ def main(argv=None):
         (p._R5F_CONTEXT,p._PRODUCTION_CONTEXT,qa._CONTEXT,edge_admission._CONTEXT))
         and p.PRODUCTION_RELEASE_READY is False and t.ssrpc_static_no_native(),'ENTRY')
     auth,accepted=admission(root,args.expected_head)
-    p.production_static_compile(root)
+    require(t.ssrpc_static_no_native(),'PREFLIGHT_NATIVE')
     out=root/OUT
+    from .storage import check as storage_check
+    storage_check(out,t.H4X_SPEC,initial=True,extended=True)
     require(out.parent.is_dir() and not out.parent.is_symlink() and not out.exists() and not out.is_symlink()
         and not (root/p.OUT).exists() and not (root/p.OUT).is_symlink()
         and shutil.disk_usage(out.parent).free>=2*1024**3+(848+17)*1024**2,'RESERVATION')
@@ -276,7 +342,7 @@ def main(argv=None):
         attempt_sha256=pin,args=args,qualification_role='CAP1_WRAPPED_DIFFERENTIAL',training_authorized=False,
         run_attempted=False,constructor_attempted=False,reset_attempted=False,r5f_attempted=False,
         r5f_scope=SCOPE.copy(),r5f_revision='G1',r5g2_scan=run,r5f_typed_parent_verified=False,
-        environment=None,env_type=None,config=None)
+        environment=None,env_type=None,config=None,static_collection=accepted['static_collection'])
     p._R5F_CONTEXT=ctx
     try:
         result=p.r5f_run(root,args,ctx,accepted)
@@ -284,6 +350,7 @@ def main(argv=None):
             and result['scope']==SCOPE and result['training_authorized'] is False
             and result['production_optimizer_updates']==0 and p.PRODUCTION_RELEASE_READY is False,'RESULT')
         result.update(authorization=auth,release_head=args.expected_head,attempt_sha256=pin)
+        storage_check(out,t.H4X_SPEC,extra=len(qa.canonical(result)),extended=True)
         digest=qa.write_once(out/'report.json',result)
         print('CAP1_R5G2_RESULT '+digest,flush=True)
     except BaseException as exc:
