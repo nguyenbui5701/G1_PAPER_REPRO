@@ -135,6 +135,43 @@ class Tests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,'CAP1_PROTECTED_ENDPOINT_SCHEMA'):
             protected_row_witness(np,before,after,learning)
 
+    def test_continuation_witness(self):
+        from .rollout_binding import continuation_witness
+        for n in (0,1,19,37):
+            x=[np.int32(15728640+262144*n),np.int32(2400+40*n),
+               np.float32(416808960+262144*n),np.int32(max(0,n-1)*40),
+               np.int32(max(0,n-1)*40),np.int32(n)]
+            self.assertTrue(continuation_witness(np,*x))
+            for i,delta in ((0,1),(1,1),(2,262144),(3,1),(4,1)):
+                bad=x.copy();bad[i]=x[i].dtype.type(x[i]+delta)
+                self.assertFalse(continuation_witness(np,*bad))
+        with self.assertRaisesRegex(ValueError,'COUNTER_SCHEMA'):
+            continuation_witness(np,np.int32(15728640),np.int64(2400),np.float32(416808960),
+                                 np.int32(0),np.int32(0),np.int32(0))
+
+    def test_minibatch_support_witness(self):
+        from .rollout_binding import minibatch_support_witness
+        selected=np.arange(1024)<2
+        mask=np.zeros((1024,32),bool);mask[0,:3]=True;mask[1,:5]=True;mask[2,:]=True
+        m=dict(cap1_valid_rows=np.int32(8),cap1_kl_rows=np.int32(2),cap1_commit=np.bool_(True),
+               cap1_head_update=np.bool_(True),cap1_aux_active=np.bool_(True),
+               cap1_aux_loss=np.float32(.25),cap1_aux_norm=np.float32(2),
+               cap1_ppo_norm=np.float32(1),cap1_alpha=np.float32(.05),
+               cap1_contribution=np.float32(.1),cap1_policy_kl=np.float32(.01))
+        self.assertTrue(minibatch_support_witness(np,mask,selected,np.bool_(True),m))
+        for k,v in (('cap1_valid_rows',np.int32(40)),('cap1_kl_rows',np.int32(3)),
+                    ('cap1_head_update',np.bool_(False)),('cap1_aux_active',np.bool_(False)),
+                    ('cap1_contribution',np.float32(.2)),('cap1_alpha',np.float32(2)),
+                    ('cap1_aux_loss',np.float32(np.nan))):
+            self.assertFalse(minibatch_support_witness(np,mask,selected,np.bool_(True),dict(m,**{k:v})))
+        off=dict(m,cap1_valid_rows=np.int32(0),cap1_kl_rows=np.int32(0),
+                 cap1_head_update=np.bool_(False),cap1_aux_active=np.bool_(False),
+                 cap1_aux_loss=np.float32(0),cap1_aux_norm=np.float32(0),cap1_alpha=np.float32(0),
+                 cap1_contribution=np.float32(0),cap1_policy_kl=np.float32(0))
+        self.assertTrue(minibatch_support_witness(np,mask,selected,np.bool_(False),off))
+        self.assertFalse(minibatch_support_witness(np,mask,selected,np.bool_(False),m))
+        self.assertTrue(minibatch_support_witness(np,mask,np.zeros_like(selected),np.bool_(True),off))
+
     def test_production_gradient_wiring(self):
         from typing import NamedTuple
         from unittest.mock import patch

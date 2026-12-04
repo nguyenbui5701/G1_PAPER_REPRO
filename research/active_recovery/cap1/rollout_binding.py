@@ -211,12 +211,18 @@ def stage(before_training,before_env,key,sidecar,*,data,derived,next_env,key_sgd
         lambda _:(sidecar.scale,jnp.asarray(True)),None)
     # Enforce the original continuation budget and calibration once only.
     valid=lc_valid&flags_ok&wrapper_ok&scale_ok&source_ok&identity_ok&experience_ok&~c1.bad&(sidecar.epoch_started==epoch)&(sidecar.rollouts>=0)&(sidecar.rollouts<38)
-    valid=valid&(env_step_increment==262144)&(before_training.env_steps==15728640+262144*sidecar.rollouts)
+    import optax
+    valid=valid&(env_step_increment==262144)&continuation_witness(jnp,
+        before_training.env_steps,adam_count(before_training.optimizer_state,optax.ScaleByAdamState),
+        before_training.normalizer_params.count,sidecar.head.count,
+        adam_count(sidecar.head.optimizer,optax.ScaleByAdamState),sidecar.rollouts)
     before=transaction.Snapshot(before_training,before_env,key,sidecar.head,sidecar.scale)
     out,metrics,receipt=transaction.stage_rollout(before,data=data,row_valid=mask,selected=selected,
         expected_selected=expected,key_sgd=key_sgd,next_key=next_key,next_environment=next_env,
         next_env_steps=before_training.env_steps+env_step_increment,next_scale=new_scale,valid=valid,
-        normalize=normalize,minibatch=minibatch,enabled=~first,calibrating=first)
+        normalize=normalize,minibatch=minibatch,enabled=~first,calibrating=first,
+        normalizer_ok=lambda norm:(norm.count.shape==() and norm.count.dtype==jnp.float32)&
+            (norm.count==before_training.normalizer_params.count+jnp.float32(262144)))
     committed=receipt['cap1_rollout_commit']
     accepted=jax.lax.cond(committed,lambda _:c1,lambda _:sidecar.census,None)
     first_epoch=jax.lax.cond(committed&(sidecar.rollouts==18),lambda _:c1,lambda _:sidecar.first_epoch,None)
@@ -271,7 +277,69 @@ def checked_minibatch(mb, adam_type, carry, *args, **kwargs):
         cap1_head_update=head_update&accepted,cap1_aux_active=metrics['cap1_aux_active']&accepted)
 
 
-def callbacks(*,loss_fn,optimizer,gradients,optax,axis,networks,ppo_networks,statistics,linen,normalize_observations):
+def continuation_witness(xp, env_steps, adam, norm, head, head_adam, rollouts):
+    """Exact frozen M30 continuation counters at each actual rollout edge."""
+    for v in (adam,head,head_adam,rollouts):
+        if v.shape!=() or v.dtype!=xp.int32:
+            raise ValueError('CAP1_CONTINUATION_COUNTER_SCHEMA')
+    if env_steps.shape!=() or env_steps.dtype.kind not in 'iu' or norm.shape!=() or norm.dtype!=xp.float32:
+        raise ValueError('CAP1_CONTINUATION_STATE_SCHEMA')
+    return ((rollouts>=0)&(rollouts<38)&(env_steps==15728640+262144*rollouts)
+            &(adam==2400+40*rollouts)&(norm==xp.float32(416808960)+xp.float32(262144)*rollouts)
+            &(head==head_adam)&(head>=0)&(head<=40*xp.maximum(rollouts-1,0)))
+
+
+def minibatch_support_witness(xp, row_valid, selected, enabled, metrics):
+    """Recompute actual auxiliary and KL support from the shuffled masks.
+
+    No new loss, gradient or stochastic sample. Calibration and empty support
+    must leave the predictor inactive. The KL counts trajectories, not ticks.
+    """
+    if (row_valid.shape!=(1024,32) or row_valid.dtype!=xp.bool_ or
+            selected.shape!=(1024,) or selected.dtype!=xp.bool_ or
+            enabled.shape!=() or enabled.dtype!=xp.bool_):
+        raise ValueError('CAP1_MINIBATCH_SUPPORT_SCHEMA')
+    for k in ('cap1_valid_rows','cap1_kl_rows'):
+        v=metrics[k]
+        if v.shape!=() or v.dtype!=xp.int32:
+            raise ValueError('CAP1_MINIBATCH_SUPPORT_COUNT '+k)
+    for k in ('cap1_commit','cap1_head_update','cap1_aux_active'):
+        v=metrics[k]
+        if v.shape!=() or v.dtype!=xp.bool_:
+            raise ValueError('CAP1_MINIBATCH_SUPPORT_FLAG '+k)
+    for k in ('cap1_aux_loss','cap1_aux_norm','cap1_ppo_norm','cap1_alpha','cap1_contribution','cap1_policy_kl'):
+        v=metrics[k]
+        if v.shape!=() or v.dtype!=xp.float32:
+            raise ValueError('CAP1_MINIBATCH_SUPPORT_FLOAT '+k)
+    mask=row_valid&selected[:,None]
+    n=xp.where(enabled,xp.sum(mask,dtype=xp.int32),xp.int32(0))
+    kl=xp.where(enabled,xp.sum(xp.any(mask,axis=1),dtype=xp.int32),xp.int32(0))
+    active=n>0
+    c=metrics['cap1_contribution']
+    ok=(xp.sum(selected,dtype=xp.int32)<=128)&(metrics['cap1_valid_rows']==n)&(metrics['cap1_kl_rows']==kl)
+    ok=ok&(metrics['cap1_head_update']==active)&(metrics['cap1_aux_active']==(c>0))
+    for k in ('cap1_aux_loss','cap1_aux_norm','cap1_ppo_norm','cap1_alpha','cap1_contribution','cap1_policy_kl'):
+        v=metrics[k];ok=ok&xp.isfinite(v)&(v>=0)
+    ok=ok&((metrics['cap1_alpha']<=1))&(c<=.1*metrics['cap1_ppo_norm']+1e-6*xp.maximum(1.,metrics['cap1_ppo_norm']))
+    for k in ('cap1_aux_loss','cap1_aux_norm','cap1_alpha','cap1_contribution','cap1_policy_kl'):
+        ok=ok&(active|(metrics[k]==0))
+    return ok
+
+
+def checked_learning_minibatch(mb, adam_type, carry, data, norm, **kwargs):
+    """Commit only the real minibatch with exact mask support and original RNG."""
+    proposed,metrics=checked_minibatch(mb,adam_type,carry,data,norm,**kwargs)
+    ok=minibatch_support_witness(jnp,kwargs['row_valid'],kwargs['selected'],kwargs['enabled'],metrics)
+    key_next,_=jax.random.split(carry[2])
+    ok=ok&jnp.all(proposed[2]==key_next)
+    accepted=metrics['cap1_commit']&ok
+    retained=jax.lax.cond(accepted,lambda _:proposed,lambda _:carry,None)
+    return retained,dict(metrics,cap1_commit=accepted,
+        cap1_head_update=metrics['cap1_head_update']&accepted,
+        cap1_aux_active=metrics['cap1_aux_active']&accepted)
+
+
+def callbacks(*,loss_fn,optimizer,gradients,optax,axis,networks,ppo_networks,statistics,linen,normalize_observations,production_integrity=False):
     """Use the original LC loss/reduction/optimizer; separate head Adam."""
     from . import actor, learning
     from brax.training import distribution
@@ -290,7 +358,10 @@ def callbacks(*,loss_fn,optimizer,gradients,optax,axis,networks,ppo_networks,sta
         shared_get=actor.shared_get,shared_put=actor.checked_shared_put,latent_apply=latent,
         ppo_optimizer=optimizer,head_optimizer=head_opt,apply_updates=optax.apply_updates,
         policy_kl_fn=policy_kl)
-    return head_opt,partial(checked_minibatch,mb,optax.ScaleByAdamState)
+    if type(production_integrity) is not bool:
+        raise ValueError('CAP1_LEARNING_BINDING_MODE')
+    guard=checked_learning_minibatch if production_integrity else checked_minibatch
+    return head_opt,partial(guard,mb,optax.ScaleByAdamState)
 
 
 def epoch2_tiers(sidecar, protected_ok):

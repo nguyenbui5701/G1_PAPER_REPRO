@@ -24,6 +24,15 @@ class Tests(unittest.TestCase):
             ok=(opt!=fail)&jnp.all(row_valid==((data%2)==0))&jnp.all(selected==(data[:,0]<128))&(norm==6)&provenance_ok
             return (opt+1,params+2,jax.random.split(key)[0],head+enabled.astype(jnp.int32)),dict(cap1_commit=ok,rows=jnp.sum(row_valid&selected[:,None]),key=key)
         return stage_rollout(self.before,data=self.data,row_valid=self.mask,selected=self.selected,expected_selected=jnp.roll(self.selected,1) if wrong_selection else self.selected,key_sgd=self.key,next_key=jax.random.PRNGKey(11),next_environment=jnp.int32(8),next_env_steps=jnp.int32(100+8192*32),next_scale=jnp.full(67,2.) if calibrating else self.before.scale,valid=jnp.asarray(valid),normalize=lambda n,d:n+1,minibatch=mb,enabled=jnp.asarray(not calibrating),calibrating=jnp.asarray(calibrating))
+    def test_normalizer_gate_rejects_before_sgd(self):
+        from unittest.mock import patch
+        from . import transaction as t
+        real=t.stage_rollout
+        def gated(*args,**kwargs):
+            return real(*args,**kwargs,normalizer_ok=lambda norm:norm==7)
+        with patch(__name__+'.stage_rollout',gated):
+            self.assert_reject(*self.run_stage(),0,-1)
+
     def test_commit(self):
         out,m,r=self.run_stage();self.assertTrue(r['cap1_rollout_commit']);self.assertEqual(int(out.training.optimizer_state),40);self.assertEqual(int(out.head),40);self.assertEqual(int(out.training.params),80);self.assertEqual(int(out.training.normalizer_params),6);self.assertEqual(int(out.environment),8);self.assertEqual(int(out.training.env_steps),262244);self.assertEqual(int(m['rows'].sum()),5*64*32);np.testing.assert_array_equal(out.scale,self.before.scale)
     def test_original_keys(self):

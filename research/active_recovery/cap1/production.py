@@ -524,8 +524,8 @@ PRODUCTION_CLOSED = b'H4IARL_CAP1_NATIVE_EDGE_R1_CONSUMED: '
 PRODUCTION_GO = b'H4IARL_CAP1_GO: '
 PRODUCTION_LAUNCHER = 'm463_iarl_cap1_runtime_launcher.sh'
 PRODUCTION_CODE = frozenset('research/active_recovery/cap1/'+n for n in (
-    'production.py','projection.py','rollout_binding.py','receipt.py','gates.py',
-    'test_production.py','test_binding.py','test_receipt.py','test_gates.py'))
+    'production.py','projection.py','rollout_binding.py','receipt.py','gates.py','transaction.py',
+    'test_production.py','test_binding.py','test_receipt.py','test_gates.py','test_transaction.py'))
 PRODUCTION_DOCS = frozenset('docs/research_rules/'+n+'.md' for n in (
     'CURRENT_STATE','ACTIVE_EXPERIMENT','M41_IARL_RAC','TASK_LEDGER','CHANGELOG','EVIDENCE_INDEX'))
 
@@ -834,6 +834,21 @@ def production_wrapper_audit(ctx,event,values):
                         for k in state.obs),'WRAPPER_RESET_SCHEMA')
 
 
+LEARNING_OLD = '      statistics=running_statistics,linen=cap_linen,normalize_observations=normalize_observations)\n'
+LEARNING_NEW = ('      statistics=running_statistics,linen=cap_linen,normalize_observations=normalize_observations,\n'
+                '      production_integrity=True)\n')
+
+
+def production_learning_projection(source):
+    """Bind production-only learning guards without altering the historical generator."""
+    require(source.count(LEARNING_OLD)==1 and LEARNING_NEW not in source,'LEARNING_ANCHOR')
+    result=source.replace(LEARNING_OLD,LEARNING_NEW,1)
+    require(result.count(LEARNING_NEW)==1 and result.replace(LEARNING_NEW,LEARNING_OLD,1)==source,
+            'LEARNING_REVERSE')
+    compile(result,'<CAP1 production learning>','exec')
+    return result
+
+
 def production_generated_source(raw):
     """Pure generation; does not authorize execution of the resulting train."""
     import hashlib
@@ -844,7 +859,7 @@ def production_generated_source(raw):
     source,original=generated_source(raw)
     require(hashlib.sha256(source.encode()).hexdigest()==PRODUCTION_HELD_GENERATED_SHA,
             'PRODUCTION_HELD_GENERATED_PIN')
-    return production_wrapper_projection(production_guard_projection(source)),original
+    return production_learning_projection(production_wrapper_projection(production_guard_projection(source))),original
 
 
 def production_dependency_source(root):

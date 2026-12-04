@@ -33,7 +33,7 @@ def shuffle_pass(data, row_valid, selected, permutation):
 
 def stage_rollout(before, *, data, row_valid, selected, expected_selected, key_sgd, next_key,
                   next_environment, next_env_steps, next_scale, valid,
-                  normalize, minibatch, enabled, calibrating):
+                  normalize, minibatch, enabled, calibrating, normalizer_ok=None):
     """One held 5 x 8 SGD transaction, with immutable pre-rollout snapshot.
 
     normalize(old_norm, original_data) must be the original Brax reducer.
@@ -55,6 +55,8 @@ def stage_rollout(before, *, data, row_valid, selected, expected_selected, key_s
     norm=jax.lax.cond(valid,lambda _:normalize(t.normalizer_params,data),lambda _:t.normalizer_params,None)
     for leaf in jax.tree_util.tree_leaves(norm):
         valid=valid & jnp.all(jnp.isfinite(leaf))
+    if normalizer_ok is not None:
+        valid=valid & normalizer_ok(norm)
     initial=(t.optimizer_state,t.params,key_sgd,before.head)
     def invoke(c,x,provenance_ok):
         d,m,s=x

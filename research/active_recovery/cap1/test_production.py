@@ -311,6 +311,16 @@ class Tests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError,'WRAPPER_RESET_SCHEMA'):
             p.production_wrapper_audit(ctx,'reset_after',dict(env_state=state))
 
+    def test_production_learning_projection(self):
+        raw='def train():\n    cap_callbacks(\n'+p.LEARNING_OLD+'  return 1\n'
+        # Use uniform two-space indentation at the function body.
+        raw=raw.replace('    cap_callbacks','  cap_callbacks')
+        out=p.production_learning_projection(raw)
+        self.assertEqual(out.replace(p.LEARNING_NEW,p.LEARNING_OLD),raw)
+        for bad in ('def train():\n  pass\n',raw+p.LEARNING_OLD,raw+p.LEARNING_NEW):
+            with self.assertRaisesRegex(RuntimeError,'LEARNING_ANCHOR'):
+                p.production_learning_projection(bad)
+
     def test_production_generated_preflight(self):
         import hashlib
         from unittest.mock import patch
