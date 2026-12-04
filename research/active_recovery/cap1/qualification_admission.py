@@ -8,12 +8,12 @@ import shutil
 import subprocess
 
 ROOT='G1_RESEARCH_RULES.md'
-ROOT_BLOB='833cfb6d58d4e9de10ec1408f331165e735705ab'
-OLD=b'H4IARL_CAP1_PRETRAIN_QUAL_R1_GO: '
-CLOSED=b'H4IARL_CAP1_PRETRAIN_QUAL_R1_CONSUMED: '
-MARKER=b'H4IARL_CAP1_PRETRAIN_QUAL_R2_GO: '
-LAUNCHER='m463_iarl_cap1_pretrain_qual_r2_launcher.sh'
-OUT=Path('m463_runs/m470_h4_m42_cap1_pretrain_qual_r2')
+ROOT_BLOB='de4c66fee4b422b3b75a35fcf7953079d85b939d'
+OLD=b'H4IARL_CAP1_PRETRAIN_QUAL_R2_GO: '
+CLOSED=b'H4IARL_CAP1_PRETRAIN_QUAL_R2_CONSUMED: '
+MARKER=b'H4IARL_CAP1_PRETRAIN_QUAL_R3_GO: '
+LAUNCHER='m463_iarl_cap1_pretrain_qual_r3_launcher.sh'
+OUT=Path('m463_runs/m470_h4_m42_cap1_pretrain_qual_r3')
 PARENT='1e064ae00a56fdde50048a7c31e6519f3dddd904203c354fba4639bf7c78945a'
 SCOPE={'constructor_calls':1,'abstract_reset_traces':1,'reference_updates':2,
        'cap1_proposals':3,'physical_transitions':0,'production_optimizer_updates':0}
@@ -32,7 +32,7 @@ def canonical(value):return (json.dumps(value,sort_keys=True,separators=(',',':'
 
 def expected_marker(source_head,launcher_sha):
     require(re.fullmatch('[0-9a-f]{40}',source_head) and re.fullmatch('[0-9a-f]{64}',launcher_sha),'PIN_SCHEMA')
-    return dict(id='H4-M42-CAP1-PRETRAIN-QUAL-R2',source_head=source_head,launcher_sha256=launcher_sha,
+    return dict(id='H4-M42-CAP1-PRETRAIN-QUAL-R3',source_head=source_head,launcher_sha256=launcher_sha,
                 parent_sha256=PARENT,output=str(OUT),scope=SCOPE.copy(),training_authorized=False)
 
 

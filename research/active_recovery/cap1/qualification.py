@@ -16,7 +16,8 @@ PREFIX='research/active_recovery/cap1/'
 DELTA={
  'adapters.py':'616184bc93f09943e48518491157a1778bc1b681',
  'test_adapters.py':'d3a5cb66fc16733399c1bef66e21ac012b4c17f0',
- 'actor.py':'41b701abc6eadeefa27b8c93c889d9b3d033ac26',
+ 'actor.py':'40b6bd952af98d02c0a238f33be0a0808482feec',
+ 'test_actor.py':'1115a5cc45adec34fbfdccf6ebe9940bfcce87f3',
  'diagnostics.py':'2e4dab0bfafbbffd9bc5559adb9b8773a87adeb8',
  'learning.py':'12da984a289a8b59d3518d8ea84fde2412c9edcb',
  'production.py':'13b6c3c389fde48283328f43cf8efbf33676c43a',
@@ -33,7 +34,7 @@ DELTA={
  'transaction.py':'520155c9b4854c49014c0259da4ce3d5ee879464',
 }
 NEW=('qualification.py','test_qualification.py','qualification_admission.py','test_qualification_admission.py')
-EXTRA=('m463_iarl_cap1_pretrain_qual_launcher.sh','m463_iarl_cap1_pretrain_qual_r1_launcher.sh','m463_iarl_cap1_pretrain_qual_r2_launcher.sh')
+EXTRA=('m463_iarl_cap1_pretrain_qual_launcher.sh','m463_iarl_cap1_pretrain_qual_r1_launcher.sh','m463_iarl_cap1_pretrain_qual_r2_launcher.sh','m463_iarl_cap1_pretrain_qual_r3_launcher.sh')
 DOCS=tuple('docs/research_rules/'+n+'.md' for n in ('ACTIVE_EXPERIMENT','CHANGELOG','CURRENT_STATE','EVIDENCE_INDEX','M41_IARL_RAC','TASK_LEDGER'))
 R1_STOP_PINS={
     'docs/research_rules/evidence/M42_PRETRAIN_QUAL_R1_STOP/attempt.json':'d64b3b403f9e5d25ddcc363b770bd754da3333c801eb0e27f664d0216c364728',
@@ -41,7 +42,14 @@ R1_STOP_PINS={
     'docs/research_rules/evidence/M42_PRETRAIN_QUAL_R1_STOP/m470_h4_m42_cap1_pretrain_qual_r1_outer.receipt.json':'04a8c07740a844224905832258ea528d284adfca277e7966a68590cd646760bd',
     'docs/research_rules/evidence/M42_PRETRAIN_QUAL_R1_STOP/m470_h4_m42_cap1_pretrain_qual_r1_outer.log':'9533e93e990fd85ea5842b72e6478a6b685818799688d0cbe5c3ab0bcece2d8c',
 }
+R2_STOP_PINS={
+    "docs/research_rules/evidence/M42_PRETRAIN_QUAL_R2_STOP/stop.json": "333a2415c329d06ff1c5ca591d4de5d1fdc519f66f501cb2ba7e4e87a9a73ae2",
+    "docs/research_rules/evidence/M42_PRETRAIN_QUAL_R2_STOP/attempt.json": "7244dab05cefa2d0cd12ec726baea1af3250290ae6b50848f8fec59d6d658ee8",
+    "docs/research_rules/evidence/M42_PRETRAIN_QUAL_R2_STOP/m470_h4_m42_cap1_pretrain_qual_r2_outer.receipt.json": "f9c3b428425fccae9fcddf2d68bbce9ed627c600ff4fec3fb3a5425ebc7408b8",
+    "docs/research_rules/evidence/M42_PRETRAIN_QUAL_R2_STOP/m470_h4_m42_cap1_pretrain_qual_r2_outer.log": "a77df84b56deff0c6a625d1c892bf9d7b45dcd1b3fb3a0aac4f7b8c5283a3926"
+}
 STOP_PINS={
+    **R2_STOP_PINS,
     **R1_STOP_PINS,
     "docs/research_rules/evidence/M42_PRETRAIN_QUAL_STOP/stop.json": "546d7b212487e1b6a8b634e7c34d9144267fec0b0e6bfc04c57f98eec169b8e8",
     "docs/research_rules/evidence/M42_PRETRAIN_QUAL_STOP/attempt.json": "c631fd17623b40cd2c7ab86797e288d7968536f3da89007589a4da9b3a6c27eb",
@@ -50,9 +58,9 @@ STOP_PINS={
 }
 ARCHIVE=(EVIDENCE,EVIDENCE.replace('.json','_outer.log'),EVIDENCE.replace('.json','_outer.receipt.json'))+tuple(STOP_PINS)
 ROOT_PATH='G1_RESEARCH_RULES.md'
-ROOT_BLOB='833cfb6d58d4e9de10ec1408f331165e735705ab'
-REPAIR_BASE='27ab682983419354717294fb39c227c7bedf3cd9'
-REPAIR_PATHS={PREFIX+n for n in ('adapters.py','test_adapters.py','qualification.py','qualification_admission.py','test_qualification_admission.py')}|{EXTRA[2]}|set(DOCS)|set(R1_STOP_PINS)
+ROOT_BLOB='de4c66fee4b422b3b75a35fcf7953079d85b939d'
+REPAIR_BASE='b7e54db41925178c1972b473273bf7e802a26b00'
+REPAIR_PATHS={PREFIX+n for n in ('actor.py','test_actor.py','qualification.py','qualification_admission.py','test_qualification_admission.py')}|{EXTRA[3]}|set(DOCS)|set(R2_STOP_PINS)
 LC_SOURCE='research/active_recovery/lc/production.py'
 LC_RAW_BLOB='a72cf60275110a5553e912b6640d6cad7b2e77d0'
 
@@ -183,7 +191,12 @@ def qualify_learning(root,template):
     obs={k:jp.broadcast_to(norm.mean[k],(B,T)+s)+jax.random.normal(keys[i],(B,T)+s,dtype=jp.float32)*jp.maximum(norm.std[k],1e-3)*.1 for i,(k,s) in enumerate(sizes.items())}
     nxt={k:jp.roll(v,-1,axis=1) for k,v in obs.items()}
     lat=actor.bind_latent(base_networks,networks,rs,linen,normalize_observations=True)
-    p,q=actor.logits_witness(params,norm,{'state':obs['state'][:2,0]},net.policy_network.apply,lat,linen)
+    witness={k:v[:2,0] for k,v in obs.items()}
+    p,q=actor.logits_witness(params,norm,witness,net.policy_network.apply,lat,linen)
+    neutral=actor.native_policy_observation(norm,witness['state'])
+    compare_tree(jax,np,p,net.policy_network.apply(norm,params.policy,neutral),'CAP1_NATIVE_KL_LOGITS')
+    perturbed=dict(witness,privileged_state=witness['privileged_state']+jp.maximum(norm.std['privileged_state'],1e-3))
+    compare_tree(jax,np,p,net.policy_network.apply(norm,params.policy,perturbed),'CAP1_PRIVILEGED_INVARIANCE')
     compare_tree(jax,np,p,q,'CAP1_LOGITS')
     dist=net.parametric_action_distribution;logits=net.policy_network.apply(norm,params.policy,obs)
     action=dist.sample_no_postprocessing(logits,keys[2]);logp=dist.log_prob(logits,action)
@@ -226,7 +239,7 @@ def qualify_learning(root,template):
     require(not bool(np.asarray(mbad['cap1_commit']).any()),'REJECT_COMMIT')
     nbad=compare_tree(jax,np,bad,args[0],'CAP1_REJECT_STATE')
     require(sha((Path(root)/legacy.PTR_CLEAR_LAT_PARENT/legacy.PTR_CLEAR_FULL).read_bytes())==checkpoint.PARENT_SHA,'PARENT_UNCHANGED')
-    return dict(status='DISPOSABLE_LEARNING_PASS',shape=[B,T],typed_parent_verified=True,disabled_state_leaves=n0,active_state_leaves=n1,forbidden_raw_gradient_leaves=forbidden,reject_state_leaves=nbad,reference_updates=2,cap1_proposals=3,physical_transitions=0,training_optimizer_updates=0,peak_vram_verified=False,native_scheduler_verified=False,training_authorized=False)
+    return dict(status='DISPOSABLE_LEARNING_PASS',shape=[B,T],typed_parent_verified=True,native_kl_logits_verified=True,privileged_invariance_verified=True,disabled_state_leaves=n0,active_state_leaves=n1,forbidden_raw_gradient_leaves=forbidden,reject_state_leaves=nbad,reference_updates=2,cap1_proposals=3,physical_transitions=0,training_optimizer_updates=0,peak_vram_verified=False,native_scheduler_verified=False,training_authorized=False)
 
 
 TRAIN_BLOB='66ee2308cc015f51d6f3fc3d98fc1830b89cfe53'

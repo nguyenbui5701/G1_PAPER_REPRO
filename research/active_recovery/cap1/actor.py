@@ -90,6 +90,23 @@ def logits_witness(params,norm,obs,policy_apply,latent,linen):
     return reference,projected
 
 
+def native_policy_observation(norm, state):
+    """Supply the unused native privileged leaf with checkpoint mean, not simulator data."""
+    if set(norm.mean)!={'state','privileged_state'} or set(norm.std)!=set(norm.mean):
+        raise ValueError('CAP1_POLICY_OBS_TREE')
+    if state.ndim<1 or state.shape[-1]!=103 or state.dtype!=jnp.float32:
+        raise ValueError('CAP1_POLICY_OBS_STATE')
+    for k in norm.mean:
+        m,v=norm.mean[k],norm.std[k]
+        if m.ndim!=1 or m.shape!=v.shape or m.dtype!=jnp.float32 or v.dtype!=jnp.float32:
+            raise ValueError('CAP1_POLICY_OBS_NORM '+k)
+    if norm.mean['state'].shape!=(103,) or norm.mean['privileged_state'].size==0:
+        raise ValueError('CAP1_POLICY_OBS_WIDTH')
+    return {'state':state,'privileged_state':jnp.broadcast_to(
+        jax.lax.stop_gradient(norm.mean['privileged_state']),
+        state.shape[:-1]+norm.mean['privileged_state'].shape)}
+
+
 def bind_policy_kl(ppo_network, distribution):
     """Use the original admitted policy and distribution, not a second actor."""
     from .diagnostics import policy_displacement
@@ -101,5 +118,5 @@ def bind_policy_kl(ppo_network, distribution):
         raise ValueError('CAP1_KL_DISTRIBUTION')
     def measure(old,new,norm,obs,valid):
         return policy_displacement(old.policy,new.policy,obs,valid,
-            lambda p,o:ppo_network.policy_network.apply(norm,p,{'state':o}),dist)
+            lambda p,o:ppo_network.policy_network.apply(norm,p,native_policy_observation(norm,o)),dist)
     return measure
