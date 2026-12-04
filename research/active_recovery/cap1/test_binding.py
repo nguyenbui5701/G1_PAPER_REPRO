@@ -112,6 +112,29 @@ class Tests(unittest.TestCase):
 
 
 
+    def test_protected_row_witness(self):
+        from .rollout_binding import protected_row_witness
+        learning=np.arange(8192)<512
+        x=np.where(learning,0,576).astype(np.int32)
+        y=np.where(learning,0,608).astype(np.int32)
+        def state(c):
+            return SimpleNamespace(info=dict(cap1_checked=c.copy(),
+                cap1_bad=np.zeros(8192,bool),cap1_learning=learning.copy()))
+        before=state(x)
+        rows,ok=protected_row_witness(np,before,state(y),learning)
+        self.assertTrue(ok);self.assertEqual(int(rows),245760)
+        for key,i,value in (('cap1_checked',512,607),('cap1_checked',512,609),
+                ('cap1_checked',0,32),('cap1_bad',512,True),('cap1_learning',512,True)):
+            after=state(y);after.info[key][i]=value
+            rows,ok=protected_row_witness(np,before,after,learning)
+            self.assertFalse(ok);self.assertEqual(int(rows),0)
+        after=state(y);after.info['cap1_checked'][512]-=1;after.info['cap1_checked'][513]+=1
+        rows,ok=protected_row_witness(np,before,after,learning)
+        self.assertFalse(ok);self.assertEqual(int(rows),0)
+        after=state(y);after.info['cap1_checked']=after.info['cap1_checked'].astype(np.int64)
+        with self.assertRaisesRegex(ValueError,'CAP1_PROTECTED_ENDPOINT_SCHEMA'):
+            protected_row_witness(np,before,after,learning)
+
     def test_production_gradient_wiring(self):
         from typing import NamedTuple
         from unittest.mock import patch

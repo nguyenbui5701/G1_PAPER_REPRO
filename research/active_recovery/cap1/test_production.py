@@ -278,6 +278,39 @@ class Tests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError,'PRODUCTION_GENERATED_ANCHOR'):
                 p.production_guard_projection(bad)
 
+    def test_production_wrapper_projection(self):
+        raw='def train():\n'+p.WRAPPER_OLD+'  return 1\n'
+        result=p.production_wrapper_projection(raw)
+        self.assertEqual(result.replace(p.WRAPPER_NEW,p.WRAPPER_OLD),raw)
+        for bad in ('def train():\n  pass\n',raw+p.WRAPPER_OLD,raw+p.WRAPPER_NEW):
+            with self.assertRaisesRegex(RuntimeError,'WRAPPER_ANCHOR'):
+                p.production_wrapper_projection(bad)
+
+    def test_production_wrapper_audit(self):
+        from types import SimpleNamespace as S
+        import numpy as np
+        env=object();model=object();axes=object()
+        dr=S(env=env,_mjx_model_v=model,_in_axes=axes)
+        ep=S(env=dr,episode_length=1000,action_repeat=1)
+        wrapped=S(env=ep,unwrapped=env)
+        ctx=dict(environment=env,wrapper_binding=(wrapped,ep,dr,env,model,axes))
+        p.production_wrapper_audit(ctx,'template_reset_before',dict(model=model,axes=axes))
+        with self.assertRaisesRegex(RuntimeError,'WRAPPER_REQUIRED'):
+            p.production_wrapper_audit({},'epoch',{})
+        with self.assertRaisesRegex(RuntimeError,'WRAPPER_RESET_DR'):
+            p.production_wrapper_audit(ctx,'reset_before',dict(model=object(),axes=axes))
+        dr._mjx_model_v=object()
+        with self.assertRaisesRegex(RuntimeError,'WRAPPER_IDENTITY'):
+            p.production_wrapper_audit(ctx,'chunk_before',{})
+        dr._mjx_model_v=model
+        obs={'state':np.zeros((1,8192,103),np.float32)}
+        state=S(done=np.zeros((1,8192)),obs=obs,
+                info={'steps':np.zeros((1,8192)),'first_obs':obs.copy()})
+        p.production_wrapper_audit(ctx,'reset_after',dict(env_state=state))
+        state.info['cap1_lane']=0
+        with self.assertRaisesRegex(RuntimeError,'WRAPPER_RESET_SCHEMA'):
+            p.production_wrapper_audit(ctx,'reset_after',dict(env_state=state))
+
     def test_production_generated_preflight(self):
         import hashlib
         from unittest.mock import patch

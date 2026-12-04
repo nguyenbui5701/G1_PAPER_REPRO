@@ -450,6 +450,7 @@ def _parent_audit(root,audit,ctx):
             production_restore_dispatch(ctx)
             require(not verified and ctx['typed_restore_attempted'] is False and
                     ctx['typed_restore_verified'] is False,'PARENT_ONCE')
+            production_wrapper_audit(ctx,event,v)
             ctx['typed_restore_attempted']=True
             import jax
             import numpy as np
@@ -464,6 +465,7 @@ def _parent_audit(root,audit,ctx):
         if event in ('restore_reset_before','restore_reset_after','initial','epoch','chunk_before',
                      'chunk_after','chunk_ledger','eval_before','eval_after','finish'):
             require(verified and ctx['typed_restore_verified'] is True,'PARENT_REQUIRED')
+        production_wrapper_audit(ctx,event,v)
         return audit(event,**v)
     wrapped.ptr_auth=getattr(audit,'ptr_auth',None)
     return wrapped
@@ -718,7 +720,7 @@ def production_prepare_environment(root,out,auth,config):
         release_head=t.ptr_head(root),pid=os.getpid(),training_authorized=True,
         qualification_role='CAP1_PRODUCTION',config=config,constructor_attempted=False,
         environment=None,env_type=None,callbacks=None,dispatch_receipt=None,
-        typed_restore_attempted=False,typed_restore_verified=False)
+        typed_restore_attempted=False,typed_restore_verified=False,wrapper_binding=None)
 
 
 def production_require_context(root):
@@ -766,6 +768,72 @@ def production_guard_projection(source):
     return result
 
 
+WRAPPER_OLD = (
+    '  from research.active_recovery.cap1.rollout_binding import validate_training_wrapper\n'
+    '  validate_training_wrapper(env,environment,wrap_env_fn,randomization_fn,episode_length,action_repeat,num_envs)\n'
+)
+WRAPPER_NEW = (
+    '  from research.active_recovery.cap1.production import production_bind_wrapper\n'
+    '  production_bind_wrapper(env,environment,wrap_env_fn,randomization_fn,episode_length,action_repeat,num_envs)\n'
+)
+
+
+def production_wrapper_projection(source):
+    """Production-only projection, preserving the historical held generator."""
+    require(source.count(WRAPPER_OLD)==1 and WRAPPER_NEW not in source,'WRAPPER_ANCHOR')
+    result=source.replace(WRAPPER_OLD,WRAPPER_NEW,1)
+    require(result.count(WRAPPER_NEW)==1 and
+            result.replace(WRAPPER_NEW,WRAPPER_OLD,1)==source,'WRAPPER_REVERSE')
+    compile(result,'<CAP1 production wrapper>','exec')
+    return result
+
+
+def production_bind_wrapper(wrapped,environment,wrap_fn,randomization_fn,
+                            episode_length,action_repeat,num_envs):
+    """Bind the actual training wrapper after dispatch, before its first reset."""
+    ctx=_PRODUCTION_CONTEXT
+    production_ready()
+    require(ctx is not None,'WRAPPER_CONTEXT')
+    production_restore_dispatch(ctx)
+    require(ctx['environment'] is environment and ctx['wrapper_binding'] is None
+            and ctx['typed_restore_attempted'] is False and
+            (episode_length,action_repeat,num_envs)==(1000,1,8192),'WRAPPER_BIND')
+    from mujoco_playground import registry
+    from paper_config import ENV
+    from .rollout_binding import validate_training_wrapper
+    require(randomization_fn is registry.get_domain_randomizer(ENV),'WRAPPER_RANDOMIZER')
+    validate_training_wrapper(wrapped,environment,wrap_fn,randomization_fn,
+                              episode_length,action_repeat,num_envs)
+    episode=wrapped.env
+    dr=episode.env
+    ctx['wrapper_binding']=(wrapped,episode,dr,environment,dr._mjx_model_v,dr._in_axes)
+
+
+def production_wrapper_audit(ctx,event,values):
+    """Check retained DR identities at real audit edges, without extra steps.
+
+    Original worker still verifies the exact model digest and reset RNG.
+    These object witnesses are not full native trajectory equivalence.
+    """
+    binding=ctx.get('wrapper_binding')
+    require(binding is not None,'WRAPPER_REQUIRED')
+    wrapped,episode,dr,environment,model,axes=binding
+    require(wrapped.env is episode and episode.env is dr and dr.env is environment
+            and wrapped.unwrapped is environment and ctx['environment'] is environment
+            and dr._mjx_model_v is model and dr._in_axes is axes
+            and episode.episode_length==1000 and episode.action_repeat==1,'WRAPPER_IDENTITY')
+    if event in ('template_reset_before','restore_reset_before','reset_before'):
+        require(values['model'] is model and values['axes'] is axes,'WRAPPER_RESET_DR')
+    if event in ('template_reset_after','restore_reset_after','reset_after'):
+        state=values['env_state']
+        require(state.done.shape==(1,8192) and state.info['steps'].shape==(1,8192)
+                and not any(k.startswith('cap1_') for k in state.info)
+                and set(state.obs)==set(state.info['first_obs'])
+                and all(state.obs[k].shape==state.info['first_obs'][k].shape
+                        and state.obs[k].dtype==state.info['first_obs'][k].dtype
+                        for k in state.obs),'WRAPPER_RESET_SCHEMA')
+
+
 def production_generated_source(raw):
     """Pure generation; does not authorize execution of the resulting train."""
     import hashlib
@@ -776,7 +844,7 @@ def production_generated_source(raw):
     source,original=generated_source(raw)
     require(hashlib.sha256(source.encode()).hexdigest()==PRODUCTION_HELD_GENERATED_SHA,
             'PRODUCTION_HELD_GENERATED_PIN')
-    return production_guard_projection(source),original
+    return production_wrapper_projection(production_guard_projection(source)),original
 
 
 def production_dependency_source(root):

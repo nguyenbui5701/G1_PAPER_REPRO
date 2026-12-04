@@ -106,6 +106,31 @@ def wrapped_transition_witness(xp, data, before, after):
     return ok
 
 
+def protected_row_witness(xp, before, after, learning):
+    """Count actual protected scheduler checks, not an assumed row total.
+
+    The native scheduler sets a sticky mismatch bit on each protected step;
+    this counts its retained endpoint increments. No counterfactual step.
+    """
+    if learning.shape!=(8192,) or learning.dtype!=xp.bool_:
+        raise ValueError('CAP1_PROTECTED_ROLE_SCHEMA')
+    x=before.info;y=after.info
+    for a in (x,y):
+        if (a['cap1_checked'].shape!=(8192,) or a['cap1_checked'].dtype!=xp.int32
+                or a['cap1_bad'].shape!=(8192,) or a['cap1_bad'].dtype!=xp.bool_
+                or a['cap1_learning'].shape!=(8192,) or a['cap1_learning'].dtype!=xp.bool_):
+            raise ValueError('CAP1_PROTECTED_ENDPOINT_SCHEMA')
+    delta=y['cap1_checked']-x['cap1_checked']
+    expected=xp.where(learning,0,32)
+    rows=xp.sum(delta,dtype=xp.int32)
+    ok=(xp.sum(learning,dtype=xp.int32)==512)&(rows==245760)
+    ok=ok&xp.all(x['cap1_learning']==learning)&xp.all(y['cap1_learning']==learning)
+    ok=ok&xp.all(x['cap1_checked']>=0)&xp.all(y['cap1_checked']<=608)
+    ok=ok&xp.all(xp.where(learning,x['cap1_checked']==0,True))
+    ok=ok&xp.all(delta==expected)&xp.all(~x['cap1_bad'])&xp.all(~y['cap1_bad'])
+    return xp.where(ok,rows,xp.int32(0)),ok
+
+
 def row_mask(data):
     """Use actual LC-replayed source flags and observed command continuity.
 
@@ -171,7 +196,8 @@ def stage(before_training,before_env,key,sidecar,*,data,derived,next_env,key_sgd
     boundary=sidecar.rollouts%19==0
     c0=jax.lax.cond(boundary,lambda _:census.initial(),lambda _:sidecar.census,None)
     rows,source_ok=census.project(data,derived,learn_ids)
-    identity_ok=census.lane_witness(before_env,next_env,data,learn_ids,learning,epoch,sidecar.tiers)
+    protected_rows,protected_ok=protected_row_witness(jnp,before_env,next_env,learning)
+    identity_ok=protected_ok&census.lane_witness(before_env,next_env,data,learn_ids,learning,epoch,sidecar.tiers)
     identity_ok=identity_ok&(~boundary|jnp.all(before_env.info['cap1_episode']==-1))
     identity_ok=identity_ok&jnp.all(before_env.info['cap1_checked']==jnp.where(learning,0,32*(sidecar.rollouts%19)))
     c1=census.scan(c0,rows,(sidecar.rollouts%19)==18)
@@ -197,7 +223,7 @@ def stage(before_training,before_env,key,sidecar,*,data,derived,next_env,key_sgd
     seen,experience_payload=experience.accept(jnp,sidecar.sparse_seen,seen_candidate,experience_payload,committed)
     following=Sidecar(out.head,out.scale,sidecar.rollouts+committed.astype(jnp.int32),
         accepted,first_epoch,sidecar.tiers,sidecar.epoch_started,seen)
-    receipt=dict(receipt,cap1_protected_rows=jnp.where(identity_ok,7680*32,0).astype(jnp.int32),
+    receipt=dict(receipt,cap1_protected_rows=jnp.where(identity_ok,protected_rows,0).astype(jnp.int32),
         cap1_scheduler_invalid=(~identity_ok).astype(jnp.int32),
         cap1_wrapper_invalid=(~wrapper_ok).astype(jnp.int32),
         cap1_unique_valid_rows=jnp.where(committed,jnp.sum(mask[ids],dtype=jnp.int32),0).astype(jnp.int32))
