@@ -473,6 +473,69 @@ def r5f_stop_witness(jax,np,ref,got,fields,action,tick):
     return result
 
 
+def r5f_repeat_snapshot(jax,np,tree):
+    """Held host witness: copy no device buffers, retain only immutable hashes.
+
+    device_get synchronizes each captured leaf. Capture the first output before
+    submitting the second native call; capture input state/action/DR model on
+    both sides of each invocation. No step, compilation, or admission here.
+    """
+    import hashlib
+    leaves,treedef=jax.tree_util.tree_flatten_with_path(tree)
+    rows=[]
+    for path,value in leaves:
+        a=np.asarray(jax.device_get(value))
+        require(not a.dtype.hasobject,'R5F_REPEAT_OBJECT')
+        finite=int(np.count_nonzero(~np.isfinite(a)))
+        rows.append((jax.tree_util.keystr(path),tuple(a.shape),str(a.dtype),
+                     a.dtype.str,hashlib.sha256(a.tobytes(order='C')).hexdigest(),
+                     finite))
+    require(len({row[0] for row in rows})==len(rows),'R5F_REPEAT_PATHS')
+    return treedef,tuple(rows)
+
+
+def r5f_repeat_witness(before,between,after,first,second):
+    """Compare immutable snapshots; diagnostic only, never a runtime gate.
+
+    Input model may contain nonfinite sentinels: require exact input bytes,
+    while every output must remain finite as in the frozen LC comparator.
+    Count every mismatch but bound emitted path metadata to 16 entries.
+    """
+    def delta(a,b):
+        ta,ra=a;tb,rb=b
+        schema_equal=ta==tb and len(ra)==len(rb)
+        schema_mismatch=byte_mismatch=0
+        details=[]
+        if schema_equal:
+            for x,y in zip(ra,rb):
+                schema=x[:4]==y[:4]
+                same=x[4]==y[4]
+                schema_mismatch+=int(not schema)
+                byte_mismatch+=int(schema and not same)
+                if (not schema or not same or x[5] or y[5]) and len(details)<16:
+                    details.append(dict(path=x[0],reference_path=y[0],
+                        schema_equal=schema,bytes_equal=schema and same,
+                        first_nonfinite=x[5],second_nonfinite=y[5]))
+        return dict(tree_equal=schema_equal,first_leaves=len(ra),second_leaves=len(rb),
+            schema_mismatches=schema_mismatch,byte_mismatches=byte_mismatch,
+            first_nonfinite=sum(x[5] for x in ra),second_nonfinite=sum(y[5] for y in rb),
+            exact=schema_equal and schema_mismatch==byte_mismatch==0,details=details)
+    left=delta(before,between);right=delta(between,after);out=delta(first,second)
+    if not left['exact'] or not right['exact']:
+        status='INPUT_CHANGED'
+    elif not out['tree_equal'] or out['schema_mismatches']:
+        status='OUTPUT_SCHEMA_MISMATCH'
+    elif out['first_nonfinite'] or out['second_nonfinite']:
+        status='OUTPUT_NONFINITE'
+    elif not out['exact']:
+        status='OUTPUT_BYTES_DIFFER'
+    else:
+        status='OUTPUT_EXACT_FINITE'
+    return dict(status=status,input_first=left,input_second=right,output=out,
+                diagnostic_only=True,training_authorized=False)
+
+
+
 # R1 is separate from the immutable historical projection/authorization.
 R5F_R1_BASE='fa5e053bc0554f7706de0ed3c10ca95d59c21613'
 R5F_R1_ROOT_BLOB='c36936d7955442962217bc13baf3994ef774633c'

@@ -19,6 +19,45 @@ def fixture():
 
 
 class Tests(unittest.TestCase):
+
+    def test_r5f_repeat_witness_held(self):
+        import json
+        import numpy as np
+        from types import SimpleNamespace as S
+        fake=S(device_get=lambda x:x,tree_util=S(
+            tree_flatten_with_path=lambda x:(sorted(x.items()),tuple(sorted(x))),
+            keystr=lambda x:x))
+        snap=lambda x:p.r5f_repeat_snapshot(fake,np,x)
+        a=np.array([0.,1.],np.float32)
+        inp=snap({'state':a,'model':np.array([np.inf],np.float32)})
+        first=snap({'qpos':a,'empty':np.zeros((8,0),np.float32)})
+        self.assertEqual(p.r5f_repeat_witness(inp,inp,inp,first,first)['status'],'OUTPUT_EXACT_FINITE')
+        a[0]=-0.
+        changed=snap({'state':a,'model':np.array([np.inf],np.float32)})
+        second=snap({'qpos':a,'empty':np.zeros((8,0),np.float32)})
+        self.assertEqual(p.r5f_repeat_witness(inp,changed,inp,first,first)['status'],'INPUT_CHANGED')
+        result=p.r5f_repeat_witness(inp,inp,inp,first,second)
+        self.assertEqual(result['status'],'OUTPUT_BYTES_DIFFER')
+        self.assertEqual(result['output']['byte_mismatches'],1)
+        self.assertEqual(result['output']['details'][0]['path'],'qpos')
+        self.assertFalse(result['training_authorized'])
+        json.dumps(result,allow_nan=False)
+        bad=snap({'qpos':np.array([np.nan,np.inf],np.float32),'empty':np.zeros((8,0),np.float32)})
+        result=p.r5f_repeat_witness(inp,inp,inp,bad,bad)
+        self.assertEqual(result['status'],'OUTPUT_NONFINITE')
+        self.assertEqual(result['output']['first_nonfinite'],2)
+        schema=snap({'qpos':a.astype(np.float64),'empty':np.zeros((8,0),np.float32)})
+        self.assertEqual(p.r5f_repeat_witness(inp,inp,inp,first,schema)['status'],'OUTPUT_SCHEMA_MISMATCH')
+        self.assertEqual(p.r5f_repeat_witness(inp,inp,inp,first,snap({'qpos':a}))['status'],'OUTPUT_SCHEMA_MISMATCH')
+        many=snap({str(i):np.int32(i) for i in range(20)})
+        other=snap({str(i):np.int32(i+1) for i in range(20)})
+        result=p.r5f_repeat_witness(inp,inp,inp,many,other)
+        self.assertEqual(result['output']['byte_mismatches'],20)
+        self.assertEqual(len(result['output']['details']),16)
+        with self.assertRaisesRegex(RuntimeError,'R5F_REPEAT_OBJECT'):
+            snap({'bad':np.array([object()],dtype=object)})
+
+
     def test_r5f_r1_projection_and_prefix(self):
         from unittest.mock import patch
         from . import adapters
