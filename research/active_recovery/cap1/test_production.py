@@ -170,6 +170,64 @@ class Tests(unittest.TestCase):
                 p.read_integrated_evidence(tmp)
 
 
+    def test_production_delta(self):
+        required='research/active_recovery/cap1/production.py'
+        p.production_delta({required,p.PRODUCTION_LAUNCHER},[])
+        for changed,deleted in (({required,'m463_push_ppo_train.py'},[]),
+                                ({required,p.PRODUCTION_ROOT},[]),
+                                ({required},[required]),(set(),[])):
+            with self.subTest(changed=changed,deleted=deleted):
+                with self.assertRaisesRegex(RuntimeError,'RELEASE_SOURCE_DELTA'):
+                    p.production_delta(changed,deleted)
+
+    def test_production_marker(self):
+        import json
+        from .checkpoint import PARENT_SHA
+        auth=dict(id=p.ID,arm='cand',output=str(p.OUT),source_head='1'*40,
+                  source_sha256='2'*64,generated_sha256='3'*64,parent_sha256=PARENT_SHA,
+                  launcher_sha256='4'*64,
+                  static_sha256=p.INTEGRATED_PINS['m470_h4_m42_cap1_integrated_source_qual.json'])
+        old=b'fixture\n'+p.PRODUCTION_OLD+b'{}\n'
+        marker=lambda a:old.replace(p.PRODUCTION_OLD,p.PRODUCTION_CLOSED,1)+p.PRODUCTION_GO+json.dumps(a,sort_keys=True,separators=(',',':')).encode()+b'\n'
+        self.assertEqual(p.production_marker(old,marker(auth),auth),auth)
+        for mutation in (dict(auth,parent_sha256='0'*64),dict(auth,arm='ctrl'),
+                         dict(auth,static_sha256='0'*64),dict(auth,unexpected='x')):
+            with self.assertRaisesRegex(RuntimeError,'RELEASE_MARKER_SCHEMA'):
+                p.production_marker(old,marker(mutation),mutation)
+        for altered in (marker(auth)+b'extra\n',marker(auth).replace(p.PRODUCTION_CLOSED,p.PRODUCTION_OLD)):
+            with self.assertRaisesRegex(RuntimeError,'RELEASE_ROOT_DELTA'):
+                p.production_marker(old,altered,auth)
+
+    def test_production_worker_reservation(self):
+        import json
+        import os
+        import tempfile
+        from pathlib import Path
+        from unittest.mock import patch
+        import m463_push_ppo_train as t
+        auth={'id':'synthetic'}
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp).resolve();out=root/p.OUT;out.mkdir(parents=True)
+            attempt=dict(authorization=auth,authorization_head='synthetic',parent_pid=10)
+            (out/'attempt.json').write_text(json.dumps(attempt))
+            with patch.dict(os.environ,{p.ROLE:'producer',p.BOOT:'boot'},clear=True), \
+                 patch.object(os,'getpid',return_value=20),patch.object(os,'getppid',return_value=10), \
+                 patch.object(t,'PTR_R8A_STATIC_BOOT','boot'), \
+                 patch.object(t,'ssrpc_bootstrap_identity',return_value='boot'), \
+                 patch.object(t,'ptr_head',return_value='synthetic'):
+                p.production_worker_reservation(root,out,auth,require_worker=False)
+                w=out/'worker.started.json';w.write_text(json.dumps(dict(authorization=auth,pid=20)))
+                p.production_worker_reservation(root,out,auth,require_worker=True)
+                with self.assertRaisesRegex(RuntimeError,'RELEASE_WORKER_USED'):
+                    p.production_worker_reservation(root,out,auth,require_worker=False)
+                w.write_text(json.dumps(dict(authorization=auth,pid=21)))
+                with self.assertRaisesRegex(RuntimeError,'RELEASE_WORKER_PID'):
+                    p.production_worker_reservation(root,out,auth,require_worker=True)
+                (out/'dispatch.started.json').symlink_to(out/'missing')
+                with self.assertRaisesRegex(RuntimeError,'RELEASE_DISPATCH_USED'):
+                    p.production_worker_reservation(root,out,auth,require_worker=True)
+
+
     def test_integrated_delta(self):
         code=p.INTEGRATED_CODE
         docs=p.INTEGRATED_DOCS
