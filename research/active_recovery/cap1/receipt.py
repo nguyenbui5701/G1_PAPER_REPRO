@@ -318,7 +318,8 @@ def make_callback(path, *, include_experience=False, include_checkpoint=False, i
         if include_experience:
             experience_state,exp_report=experience_store.persist(root,new[-1],experience,experience_state,sidecar.sparse_seen)
         if include_checkpoint:
-            checkpoint_previous=checkpoint.persist(root,sidecar,new[-1],exp_report['sha256'],checkpoint.digest(experience_state[0]),checkpoint_previous)
+            require(exp_report['online_raw'] is include_raw_online,'CHECKPOINT_STORAGE_MODE')
+            checkpoint_previous=checkpoint.persist(root,sidecar,new[-1],exp_report['sha256'],checkpoint.digest(experience_state[0]),checkpoint_previous,extended=include_raw_online)
             checkpoint_pins.append(hashlib.sha256(checkpoint._path(root,new[-1]['index']).read_bytes()).hexdigest())
         expected[:] = new
         return new[-1]

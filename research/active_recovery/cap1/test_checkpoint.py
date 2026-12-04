@@ -2,6 +2,7 @@ import unittest
 from collections import namedtuple
 from tempfile import TemporaryDirectory
 from pathlib import Path
+from unittest.mock import patch
 import numpy as np
 from . import checkpoint as c
 
@@ -71,6 +72,48 @@ class Tests(unittest.TestCase):
             with self.assertRaises(ValueError):c.read(c._path(root,1),r,'b'*64,seen)
             c._path(root,1).unlink()
             with self.assertRaises(ValueError):c.read_prefix(root,[r],e)
+    def test_extended_storage_persist_and_reader(self):
+        # Size-only sparse fixture; typed sidecar and pins remain real.
+        a,r=fixture();seen=c.digest(a['sparse_seen']);exp='a'*64
+        with TemporaryDirectory() as root:
+            for j in range(1,6):
+                with (Path(root)/f'cap1_experience_{j:02d}.npz').open('xb') as f:
+                    f.truncate(40*1024**2)
+            with self.assertRaisesRegex(ValueError,'CAP1_CHECKPOINT_CAP'):
+                c.persist(root,typed(a),r,exp,seen)
+            self.assertFalse(c._path(root,1).exists())
+            c.persist(root,typed(a),r,exp,seen,extended=True)
+            e=dict(files=[dict(index=1,sha256=exp,receipt_sha256=r['sha256'],seen_sha256=seen)])
+            with self.assertRaisesRegex(ValueError,'CAP1_CHECKPOINT_TOTAL_CAP'):
+                c.read_prefix(root,[r],e)
+            got=c.read_prefix(root,[r],dict(e,online_raw=True))
+            self.assertGreater(got['bytes'],c.TOTAL_CAP)
+            self.assertLess(got['bytes'],c.EXTENDED_CAP)
+            self.assertFalse(got['complete'])
+            with self.assertRaisesRegex(ValueError,'CAP1_CHECKPOINT_STORAGE_MODE'):
+                c.read_prefix(root,[r],dict(e,online_raw=1))
+
+    def test_extended_storage_exact_boundary(self):
+        a,r=fixture();seen=c.digest(a['sparse_seen']);exp='a'*64
+        with TemporaryDirectory() as root:
+            c.persist(root,typed(a),r,exp,seen,extended=True)
+            size=c._path(root,1).stat().st_size
+        for offset in (0,1):
+            with self.subTest(offset=offset), TemporaryDirectory() as root:
+                with patch.object(c,'total_bytes',return_value=c.EXTENDED_CAP-size+offset):
+                    if offset:
+                        with self.assertRaisesRegex(ValueError,'CAP1_CHECKPOINT_CAP'):
+                            c.persist(root,typed(a),r,exp,seen,extended=True)
+                        self.assertFalse(c._path(root,1).exists())
+                    else:
+                        c.persist(root,typed(a),r,exp,seen,extended=True)
+                        self.assertEqual(c._path(root,1).stat().st_size,size)
+                self.assertFalse(list(Path(root).glob('.cap1_sidecar_*')))
+        self.assertEqual(c.total_cap(False),160*1024**2)
+        self.assertEqual(c.total_cap(True),336*1024**2)
+        with self.assertRaisesRegex(ValueError,'CAP1_CHECKPOINT_STORAGE_MODE'):
+            c.total_cap(1)
+
     def test_first_epoch_frozen(self):
         a,r=fixture(19,10,4);b,q=fixture(24,20,5);q['head_updates']=10
         c.validate(b,q,c.digest(b['sparse_seen']),a)

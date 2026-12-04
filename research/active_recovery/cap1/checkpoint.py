@@ -5,10 +5,11 @@ from pathlib import Path
 import tempfile
 import zipfile
 import numpy as np
+from .storage import CAP as LEGACY_TOTAL_CAP, EXTENDED_CAP
 
 PARENT_SHA = '1e064ae00a56fdde50048a7c31e6519f3dddd904203c354fba4639bf7c78945a'
 CAP = 512*1024
-TOTAL_CAP = 160*1024**2
+TOTAL_CAP = LEGACY_TOTAL_CAP  # Legacy mode; V4 explicitly selects EXTENDED_CAP.
 SHAPES = ((93,64),(64,),(64,67),(67,))
 CENSUS = ('phase','motion','last_age','event_age','prebad','first_motion',
           'first_status','first_reached','first_preterminal','counts','bad')
@@ -123,7 +124,13 @@ def total_bytes(root):
     return sum(p.stat().st_size for pattern in ('cap1_chunk_*.json','cap1_experience_*.npz','cap1_sidecar_*.npz') for p in Path(root).glob(pattern))
 
 
-def persist(root,sidecar,row,experience_sha,seen_sha,previous=None):
+def total_cap(extended=False):
+    require(type(extended) is bool,'STORAGE_MODE')
+    return EXTENDED_CAP if extended else TOTAL_CAP
+
+
+def persist(root,sidecar,row,experience_sha,seen_sha,previous=None,*,extended=False):
+    limit=total_cap(extended)
     a=arrays(sidecar);validate(a,row,seen_sha,previous)
     root=Path(root);require(root.is_dir() and not root.is_symlink(),'ROOT')
     path=_path(root,row['index'])
@@ -131,7 +138,7 @@ def persist(root,sidecar,row,experience_sha,seen_sha,previous=None):
     try:
         with os.fdopen(fd,'wb') as f:
             np.savez(f,**a,receipt_sha=_pin(row['sha256']),experience_sha=_pin(experience_sha),parent_sha=_pin(PARENT_SHA));f.flush();os.fsync(f.fileno())
-        require(os.stat(tmp).st_size<=CAP and total_bytes(root)+os.stat(tmp).st_size<=TOTAL_CAP,'CAP')
+        require(os.stat(tmp).st_size<=CAP and total_bytes(root)+os.stat(tmp).st_size<=limit,'CAP')
         os.link(tmp,path)
         dfd=os.open(root,os.O_RDONLY|os.O_DIRECTORY)
         try:os.fsync(dfd)
@@ -152,7 +159,7 @@ def read_prefix(root,rows,experience):
         require(row['index']==f['index']==j and row['sha256']==f['receipt_sha256'],'PREFIX_PIN')
         p=_path(root,j);previous=read(p,row,f['sha256'],f['seen_sha256'],previous)
         files.append(dict(index=j,sha256=hashlib.sha256(p.read_bytes()).hexdigest(),receipt_sha256=row['sha256'],experience_sha256=f['sha256']))
-    require(total_bytes(root)<=TOTAL_CAP,'TOTAL_CAP')
+    require(total_bytes(root)<=total_cap(experience.get('online_raw',False)),'TOTAL_CAP')
     return dict(files=files,bytes=total_bytes(root),complete=len(rows)==8 and all(r['status']=='COMMITTED' for r in rows),native_verified=False)
 
 
