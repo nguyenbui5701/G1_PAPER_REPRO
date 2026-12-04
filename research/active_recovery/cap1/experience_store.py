@@ -192,9 +192,12 @@ def read_all(root):
     state=_empty_state();dense=sparse=payload=0;support=[];files=[]
     for row in rows:
         path=_path(root,row['index'])
+        require(path.is_file() and not path.is_symlink() and path.stat().st_size<=CHUNK_CAP,'FILE')
+        pin=_sha_file(path)
         arrays=_read_file(path,row['sha256'])
-        files.append(dict(index=row['index'],sha256=_sha_file(path),receipt_sha256=row['sha256']))
         state,r=replay(arrays,row,state)
+        require(_sha_file(path)==pin,'EXPERIENCE_CHANGED')
+        files.append(dict(index=row['index'],sha256=pin,receipt_sha256=row['sha256'],seen_sha256=hashlib.sha256(np.ascontiguousarray(state[0]).tobytes()).hexdigest()))
         dense+=r['dense_rows'];sparse+=r['sparse_rows'];payload+=r['payload_bytes'];support.extend(r['support'])
     disk=sum(p.stat().st_size for p in root.glob('cap1_experience_*.npz'))+sum(p.stat().st_size for p in root.glob('cap1_chunk_*.json'))
     require(dense<=155648 and sparse<=4096 and payload<=PAYLOAD_CAP and disk<=DISK_CAP,'TOTAL_CAP')

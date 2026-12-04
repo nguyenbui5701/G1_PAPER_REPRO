@@ -1580,3 +1580,7 @@ Base cf0ee4b622b2a8746b7e9d440024ceec193ad0e5; exact source/test identities, 6/6
 
 ## M42-CAP1 — held production constructor/callback binding and 110-gate ledger reconciliation (2026-12-04 ICT)
 Base 60fc1eb57d267e5af1ce94a893751adcc1234ffa; exact four source/test identities and 11/11 CPU synthetic test evidence, source binding and admission limits in M41 master. No actual native/SGD or exposure evidence.
+
+
+## M42-CAP1 — typed parent audit and bounded predictor/Adam/census persistence (2026-12-04 ICT)
+Base bd04694f7d670f986b08bc93e2c51fee706cc583; exact source identities, 7/7 actual CPU checkpoint fixture tests and bounded serialization; verification limitations in M41 master. No actual typed M30/native evidence.

@@ -47,6 +47,9 @@ class Tests(unittest.TestCase):
         self.assertIn("{**cap_legacy_metrics(metrics),**iarl_rollouts}",p)
         self.assertIn("status='STOP'",p);self.assertIn("status='COMMITTED'",p)
         self.assertIn("experience=cap_experience",p)
+        self.assertIn("elif carry is not cap_raw_carry:",p)
+        self.assertIn("h4x_audit_fn('chunk_before', index=idx+1, carry=cap_legacy_view)",p)
+        self.assertIn("h4x_audit_fn('chunk_after', index=idx+1, carry=cap_legacy_view",p)
         self.assertIn("reduced.update({k:v for k,v in metrics.items() if k.startswith('cap1_x_')})",p)
     def test_anchor_reject(self):
         with self.assertRaises(ValueError):_project(SOURCE.replace(OLD_UPDATE,'    pass\n'))

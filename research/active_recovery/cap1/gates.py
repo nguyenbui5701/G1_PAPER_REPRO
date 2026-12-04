@@ -82,11 +82,14 @@ def read_full(root,report):
     lc=read_ledgers(rows,epochs)
     numeric=read_prefix(root);experience=read_all(root)
     joined=reconcile(rows,numeric,experience)
+    from .checkpoint import read_prefix as read_checkpoints
+    checkpoints=read_checkpoints(root,numeric,experience)
+    require(checkpoints['complete'],'CHECKPOINT_COMPLETE')
     result=_merge(lc,numeric)
-    return dict(result,accounting=joined,experience=experience,integrity_status='NOT_VERIFIED')
+    return dict(result,accounting=joined,experience=experience,checkpoints=checkpoints,integrity_status='NOT_VERIFIED')
 
 
-def first_half(root,report):
+def first_half(root,report,first_epoch_census):
     """Reconcile actual prefix before the epoch-2 mastery decision.
 
     Existing LC epoch reader is reused. The numeric protected witness alone
@@ -101,6 +104,14 @@ def first_half(root,report):
     numeric=read_prefix(root);experience=read_all(root)
     joined=reconcile(rows,numeric,experience)
     require(joined['rollouts']==19 and joined['protected_witness_rows']==19*245760,'HALF_PROTECTED_COUNT')
+    from . import checkpoint
+    import numpy as np
+    snapshots=checkpoint.read_prefix(root,numeric,experience)
+    # Compare the actual live first-epoch census against persisted evidence.
+    previous=None
+    for row,f in zip(numeric,experience['files']):
+        previous=checkpoint.read(checkpoint._path(root,row['index']),row,f['sha256'],f['seen_sha256'],previous)
+    require(getattr(first_epoch_census,'_fields',None)==checkpoint.CENSUS and all(np.array_equal(np.asarray(getattr(first_epoch_census,k)),previous['first_epoch_'+k]) for k in checkpoint.CENSUS),'MASTERY_CENSUS_PIN')
     ok,checks=verified_half1(rows,epochs[0],protected_ok=False)
     require(ok is False and checks['protected_schedule'] is False,'NATIVE_HOLD')
-    return False,dict(checks=checks,accounting=joined,protected_status='NOT_VERIFIED')
+    return False,dict(checks=checks,accounting=joined,checkpoints=snapshots,protected_status='NOT_VERIFIED')

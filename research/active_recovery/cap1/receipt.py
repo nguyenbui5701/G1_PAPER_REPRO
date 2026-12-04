@@ -183,20 +183,25 @@ def read_prefix(path):
     return rows
 
 
-def make_callback(path, *, include_experience=False):
+def make_callback(path, *, include_experience=False, include_checkpoint=False):
     """Bind the generated chunk/STOP ABI to immutable raw numeric receipts.
 
     New run only; never resume or overwrite. Does not authorize dispatch,
-    persist model/census tensors, or certify historical LC ledgers.
-    The future CAP1 runtime must explicitly select include_experience=True;
-    numeric-only fixtures may retain their original ABI.
+    or certify historical LC ledgers. Production must explicitly select both
+    include_experience=True and include_checkpoint=True; older isolated fixtures
+    may retain their original ABI. Checkpoint evidence is never a resume path.
     """
     import os
     import tempfile
     root = _root(path)
     require(not read_prefix(root), 'FRESH_ROOT')
     expected = []
-    require(type(include_experience) is bool, 'EXPERIENCE_MODE')
+    require(type(include_experience) is bool and type(include_checkpoint) is bool and (not include_checkpoint or include_experience), 'EXPERIENCE_MODE')
+    require(not list(root.glob('cap1_sidecar_*.npz')), 'FRESH_CHECKPOINT')
+    checkpoint_previous=None
+    checkpoint_pins=[]
+    if include_checkpoint:
+        from . import checkpoint
     require(not list(root.glob('cap1_experience_*.npz')), 'FRESH_EXPERIENCE')
     if include_experience:
         from . import experience_store
@@ -205,7 +210,13 @@ def make_callback(path, *, include_experience=False):
         experience_state=None
 
     def callback(index, sidecar, env, metrics, mastery, *, status, experience=None):
-        nonlocal experience_state
+        nonlocal experience_state, checkpoint_previous
+        if include_checkpoint:
+            import hashlib
+            require({p.name for p in root.glob('cap1_sidecar_*.npz')}=={checkpoint._path(root,j).name for j in range(1,len(checkpoint_pins)+1)}, 'CHECKPOINT_PREFIX')
+            for j,pin in enumerate(checkpoint_pins,1):
+                p=checkpoint._path(root,j)
+                require(p.is_file() and not p.is_symlink() and p.stat().st_size<=checkpoint.CAP and hashlib.sha256(p.read_bytes()).hexdigest()==pin,'CHECKPOINT_CHANGED')
         require((experience is not None)==include_experience, 'EXPERIENCE_ABI')
         prefix = read_prefix(root)
         require(prefix == expected and len(prefix) < 8 and
@@ -219,7 +230,9 @@ def make_callback(path, *, include_experience=False):
         if include_experience:
             # Validate before writing numeric receipt; persistence below pins its digest.
             arrays=experience_store.compact(experience,row,experience_state[0],sidecar.sparse_seen)
-            experience_store.replay(arrays,row,experience_state)
+            staged,_=experience_store.replay(arrays,row,experience_state)
+            if include_checkpoint:
+                checkpoint.validate(checkpoint.arrays(sidecar),row,checkpoint.digest(staged[0]),checkpoint_previous)
             del arrays
         obj = dict(schema='CAP1_RECEIPT_V1',index=row['index'],status=status,
                    sidecar_rollouts=nr,sidecar_head=nh,
@@ -243,7 +256,10 @@ def make_callback(path, *, include_experience=False):
         require(new[:-1] == prefix and len(new) == len(prefix)+1 and
                 all(new[-1][k] == v for k,v in row.items()), 'WRITE_REPLAY')
         if include_experience:
-            experience_state,_=experience_store.persist(root,new[-1],experience,experience_state,sidecar.sparse_seen)
+            experience_state,exp_report=experience_store.persist(root,new[-1],experience,experience_state,sidecar.sparse_seen)
+        if include_checkpoint:
+            checkpoint_previous=checkpoint.persist(root,sidecar,new[-1],exp_report['sha256'],checkpoint.digest(experience_state[0]),checkpoint_previous)
+            checkpoint_pins.append(hashlib.sha256(checkpoint._path(root,new[-1]['index']).read_bytes()).hexdigest())
         expected[:] = new
         return new[-1]
 

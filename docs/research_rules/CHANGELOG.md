@@ -1168,3 +1168,7 @@ Governance2.1.6 unchanged. Added isolated held predictor diagnostic and numerica
 
 ## M42-CAP1 — held production constructor/callback binding and 110-gate ledger reconciliation (2026-12-04 ICT)
 Governance2.1.6 unchanged. Added isolated held constructor/callback binding and gate reconciliation with tests. No legacy code, numeric treatment, root, historical gates or runtime mutation.
+
+
+## M42-CAP1 — typed parent audit and bounded predictor/Adam/census persistence (2026-12-04 ICT)
+Governance2.1.6 unchanged. Added isolated typed sidecar storage/test, edited receipt, experience reader, production/gate/projection and scaffold. No legacy source, numerical treatment, root, historical gates or runtime mutation.

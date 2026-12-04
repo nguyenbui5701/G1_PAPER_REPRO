@@ -96,14 +96,37 @@ def _host_callbacks(out,read_report):
     """
     from .receipt import make_callback
     from .gates import first_half
-    chunk=make_callback(out,include_experience=True)
+    chunk=make_callback(out,include_experience=True,include_checkpoint=True)
     def guard(first_epoch_census):
         # The existing epoch_binding.epoch2_tiers independently consumes the
         # census after this guard; no labels from held predictor test are used.
-        ok,_=first_half(out,read_report())
+        ok,_=first_half(out,read_report(),first_epoch_census)
         require(type(ok) is bool,'EPOCH_GUARD')
         return ok
     return chunk,guard
+
+
+def _parent_audit(root,audit):
+    """Bind the exact M30 restore verifier before the original audit event."""
+    verified=False
+    def wrapped(event,**v):
+        nonlocal verified
+        if event=='restore_payload':
+            require(not verified,'PARENT_ONCE')
+            import jax
+            import numpy as np
+            import optax
+            from flax import serialization
+            from .checkpoint import verify_m30
+            verify_m30(root,jax,np,optax,serialization,v['template'],v['payload'])
+            result=audit(event,**v)
+            verified=True
+            return result
+        if event in ('initial','epoch','chunk_before','chunk_after','finish'):
+            require(verified,'PARENT_REQUIRED')
+        return audit(event,**v)
+    wrapped.ptr_auth=getattr(audit,'ptr_auth',None)
+    return wrapped
 
 
 def bind_callbacks(root,environment,audit,abort,legacy_chunk):
@@ -112,8 +135,9 @@ def bind_callbacks(root,environment,audit,abort,legacy_chunk):
     import m463_push_ppo_train as t
     out=Path(ctx['out'])
     chunk,guard=_host_callbacks(out,lambda:t.ssrpc_read_json(out/'report.json',t.H4X_SPEC['other_cap']))
-    ctx['callbacks']=(audit,abort,legacy_chunk,chunk,guard)
-    return dict(cap1_chunk_fn=chunk,cap1_epoch_guard_fn=guard)
+    parent_audit=_parent_audit(root,audit)
+    ctx['callbacks']=(parent_audit,abort,legacy_chunk,chunk,guard)
+    return dict(h4x_audit_fn=parent_audit,cap1_chunk_fn=chunk,cap1_epoch_guard_fn=guard)
 
 
 def runtime_main(*args,**kwargs):
