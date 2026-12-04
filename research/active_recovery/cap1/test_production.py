@@ -21,6 +21,57 @@ def fixture():
 class Tests(unittest.TestCase):
 
 
+    def test_r5f_r2c_model_lifetime(self):
+        from types import SimpleNamespace as S
+        class Tracer: pass
+        fake=S(core=S(Tracer=Tracer),tree_util=S(
+            tree_flatten_with_path=lambda x: (list(enumerate(x)),None),keystr=str))
+        model=object();batch=object()
+        env=S(_mjx_model=model);dr=S(_mjx_model_v=batch)
+        def trace():
+            env._mjx_model=Tracer()
+            return 'result'
+        for label in ('reset','compile'):
+            self.assertEqual(p.r5f_model_call(fake,env,dr,trace,label),'result')
+            self.assertIs(env._mjx_model,model)
+            self.assertIs(dr._mjx_model_v,batch)
+        def failure():
+            trace()
+            raise ValueError('original')
+        with self.assertRaisesRegex(ValueError,'original'):
+            p.r5f_model_call(fake,env,dr,failure,'compile')
+        self.assertIs(env._mjx_model,model)
+        with self.assertRaisesRegex(RuntimeError,'R5F_R2C_TRACER fixture 1'):
+            p.r5f_require_concrete(fake,(model,Tracer()),'fixture')
+        env._mjx_model=Tracer()
+        with self.assertRaisesRegex(RuntimeError,'R5F_R2C_TRACER reset before'):
+            p.r5f_model_call(fake,env,dr,lambda:self.fail('called'),'reset')
+        env._mjx_model=model
+        def bad_dr():
+            trace()
+            dr._mjx_model_v=object()
+        with self.assertRaisesRegex(RuntimeError,'R5F_R2C_DR_IDENTITY'):
+            p.r5f_model_call(fake,env,dr,bad_dr,'compile')
+        self.assertIs(env._mjx_model,model)
+
+    def test_r5f_r2c_marker_and_scope(self):
+        from unittest.mock import patch
+        from .qualification import blob
+        from .qualification_admission import canonical
+        from .checkpoint import PARENT_SHA
+        old=b'header\n'+p.R5F_R2_MARKER+b'{"historical":true}\n'
+        source='1'*40;launcher='2'*64;scope=p.r5f_r2c_scope()
+        self.assertEqual(scope,p.r5f_r2_scope())
+        self.assertEqual(p.r5f_revision_scope('R2C'),scope)
+        auth=dict(id='H4-M42-CAP1-R5F-R2C',source_head=source,launcher_sha256=launcher,
+            parent_sha256=PARENT_SHA,output=str(p.R5F_R2C_OUT),scope=scope,training_authorized=False)
+        new=old.replace(p.R5F_R2_MARKER,p.R5F_R2C_CLOSED)+p.R5F_R2C_MARKER+canonical(auth)
+        with patch.object(p,'R5F_R2C_ROOT_BLOB',blob(old)):
+            self.assertEqual(p.r5f_r2c_marker(old,new,source,launcher),auth)
+            for bad in (old,new+b'OTHER_GO: x\n',new.replace(b'false',b'true'),new+b'\n',
+                        new.replace(b'"reference_native_steps":16',b'"reference_native_steps":17')):
+                with self.assertRaises(RuntimeError):p.r5f_r2c_marker(old,bad,source,launcher)
+
     def test_r5f_r2_marker_and_scope(self):
         from unittest.mock import patch
         from .qualification import blob
