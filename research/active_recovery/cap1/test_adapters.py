@@ -4,6 +4,9 @@ import numpy as np
 from .adapters import (attach_training_lanes, lane_integrity, minibatch_lanes,
                        online_mask, _project, project_step, EDITS)
 from .core import lane_plan
+from pathlib import Path
+import ast
+import textwrap
 
 @dataclass
 class State:
@@ -44,6 +47,27 @@ class Tests(unittest.TestCase):
     def test_bad_lane(self):
         a=np.arange(1024); a[0]=-1
         mask,ok=online_mask(np,a); self.assertFalse(ok); self.assertFalse(mask.any())
+    def test_real_pinned_scheduler(self):
+        # Static only: never import or execute the legacy environment.
+        raw = (Path(__file__).resolve().parents[3] / 'm463_coverage_env.py').read_bytes()
+        source = raw.decode('utf-8')
+        cls, = [n for n in ast.parse(source).body if isinstance(n, ast.ClassDef) and n.name == 'CoverageJoystick']
+        fn, = [n for n in cls.body if isinstance(n, ast.FunctionDef) and n.name == 'step']
+        method = ''.join(source.splitlines(keepends=True)[fn.lineno-1:fn.end_lineno])
+        self.assertIn('\t', method)
+        with self.assertRaises(IndentationError):
+            compile(textwrap.dedent(method), '<R1 regression>', 'exec')
+        projected = project_step(raw)
+        compile(projected, '<R2 real scheduler>', 'exec')
+        restored = projected
+        for before, after in reversed(EDITS):
+            self.assertEqual(restored.count(after), 1)
+            restored = restored.replace(after, before, 1)
+        self.assertEqual(ast.dump(ast.parse(restored).body[0], include_attributes=False),
+                         ast.dump(fn, include_attributes=False))
+        with self.assertRaisesRegex(ValueError, 'CAP1_COVERAGE_PIN'):
+            project_step(raw + b'\\n')
+
     def test_projection_anchors(self):
         # Minimal synthetic scaffold exercises reversible source edits, not native code.
         old='def step(self,state,action):\n'+''.join(a+('    ])\n' if a.endswith('jp.asarray([\n') else '                        next_step)\n' if a.endswith('age + gap,\n') else '') for a,b in EDITS)

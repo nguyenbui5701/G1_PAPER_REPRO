@@ -91,7 +91,14 @@ def project_step(raw):
     source = raw.decode('utf-8')
     cls, = [n for n in ast.parse(source).body if isinstance(n,ast.ClassDef) and n.name=='CoverageJoystick']
     fn, = [n for n in cls.body if isinstance(n,ast.FunctionDef) and n.name=='step']
-    old = textwrap.dedent(''.join(source.splitlines(keepends=True)[fn.lineno-1:fn.end_lineno]))
+    method = ''.join(source.splitlines(keepends=True)[fn.lineno-1:fn.end_lineno])
+    # Pinned source mixes tabs/spaces on implicit continuation lines.
+    # Normalize Python's 8-column tabs before dedent, then prove the
+    # extracted function AST is identical to the original class method.
+    old = textwrap.dedent(method.expandtabs(8))
+    extracted = ast.parse(old).body
+    if len(extracted) != 1 or ast.dump(extracted[0], include_attributes=False) != ast.dump(fn, include_attributes=False):
+        raise ValueError('CAP1_STEP_EXTRACT_IDENTITY')
     return _project(old)
 
 

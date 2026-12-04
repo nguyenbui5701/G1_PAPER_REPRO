@@ -14,6 +14,8 @@ EVIDENCE='docs/research_rules/evidence/M42_SOURCE_QUAL/m470_h4_m42_cap1_source_q
 REPORT_SHA='edcf6affd243c7781e445835425020d3fd6434cc3eaf76a7d1018e1b7c90fc91'
 PREFIX='research/active_recovery/cap1/'
 DELTA={
+ 'adapters.py':'616184bc93f09943e48518491157a1778bc1b681',
+ 'test_adapters.py':'d3a5cb66fc16733399c1bef66e21ac012b4c17f0',
  'actor.py':'41b701abc6eadeefa27b8c93c889d9b3d033ac26',
  'diagnostics.py':'2e4dab0bfafbbffd9bc5559adb9b8773a87adeb8',
  'learning.py':'12da984a289a8b59d3518d8ea84fde2412c9edcb',
@@ -31,9 +33,16 @@ DELTA={
  'transaction.py':'520155c9b4854c49014c0259da4ce3d5ee879464',
 }
 NEW=('qualification.py','test_qualification.py','qualification_admission.py','test_qualification_admission.py')
-EXTRA=('m463_iarl_cap1_pretrain_qual_launcher.sh','m463_iarl_cap1_pretrain_qual_r1_launcher.sh')
+EXTRA=('m463_iarl_cap1_pretrain_qual_launcher.sh','m463_iarl_cap1_pretrain_qual_r1_launcher.sh','m463_iarl_cap1_pretrain_qual_r2_launcher.sh')
 DOCS=tuple('docs/research_rules/'+n+'.md' for n in ('ACTIVE_EXPERIMENT','CHANGELOG','CURRENT_STATE','EVIDENCE_INDEX','M41_IARL_RAC','TASK_LEDGER'))
+R1_STOP_PINS={
+    'docs/research_rules/evidence/M42_PRETRAIN_QUAL_R1_STOP/attempt.json':'d64b3b403f9e5d25ddcc363b770bd754da3333c801eb0e27f664d0216c364728',
+    'docs/research_rules/evidence/M42_PRETRAIN_QUAL_R1_STOP/stop.json':'baeeceade31b8d87859491fb92b57dad2e4f77d68a2b3273e01a58124d92916e',
+    'docs/research_rules/evidence/M42_PRETRAIN_QUAL_R1_STOP/m470_h4_m42_cap1_pretrain_qual_r1_outer.receipt.json':'04a8c07740a844224905832258ea528d284adfca277e7966a68590cd646760bd',
+    'docs/research_rules/evidence/M42_PRETRAIN_QUAL_R1_STOP/m470_h4_m42_cap1_pretrain_qual_r1_outer.log':'9533e93e990fd85ea5842b72e6478a6b685818799688d0cbe5c3ab0bcece2d8c',
+}
 STOP_PINS={
+    **R1_STOP_PINS,
     "docs/research_rules/evidence/M42_PRETRAIN_QUAL_STOP/stop.json": "546d7b212487e1b6a8b634e7c34d9144267fec0b0e6bfc04c57f98eec169b8e8",
     "docs/research_rules/evidence/M42_PRETRAIN_QUAL_STOP/attempt.json": "c631fd17623b40cd2c7ab86797e288d7968536f3da89007589a4da9b3a6c27eb",
     "docs/research_rules/evidence/M42_PRETRAIN_QUAL_STOP/m470_h4_m42_cap1_pretrain_qual_outer.receipt.json": "64b63bfe6fdbff7fb0d1424c5ab80b53a8582ca85eda1b5763edd72f34f86fa0",
@@ -41,9 +50,9 @@ STOP_PINS={
 }
 ARCHIVE=(EVIDENCE,EVIDENCE.replace('.json','_outer.log'),EVIDENCE.replace('.json','_outer.receipt.json'))+tuple(STOP_PINS)
 ROOT_PATH='G1_RESEARCH_RULES.md'
-ROOT_BLOB='ef3730dce9af28dd55d87597113927f13c9c8346'
-REPAIR_BASE='82ed1e02a39ab93aabfb5b5d979b80376479cda3'
-REPAIR_PATHS={PREFIX+n for n in NEW}|{EXTRA[1]}|set(DOCS)|set(STOP_PINS)
+ROOT_BLOB='833cfb6d58d4e9de10ec1408f331165e735705ab'
+REPAIR_BASE='27ab682983419354717294fb39c227c7bedf3cd9'
+REPAIR_PATHS={PREFIX+n for n in ('adapters.py','test_adapters.py','qualification.py','qualification_admission.py','test_qualification_admission.py')}|{EXTRA[2]}|set(DOCS)|set(R1_STOP_PINS)
 LC_SOURCE='research/active_recovery/lc/production.py'
 LC_RAW_BLOB='a72cf60275110a5553e912b6640d6cad7b2e77d0'
 
@@ -108,6 +117,9 @@ def qualify_delta(root,expected_head):
     report=read(EVIDENCE);require(sha(report)==REPORT_SHA,'ACCEPTED_REPORT')
     old=json.loads(report);require(old['source_head']==BASE and old['runtime_held'] is True and old['training_authorized'] is False,'ACCEPTED_SCOPE')
     pins=verify_sources(old['source'],git('diff','--name-only',BASE,expected_head).splitlines(),read,lambda n:git('rev-parse',expected_head+':'+n))
+    # Exercise the actual pinned mixed-indentation method before native imports.
+    from .adapters import project_step
+    scheduler=project_step(read('m463_coverage_env.py'))
     dep=dict(old['dependency_blobs'],**{'training/distribution.py':'971a4a9abd0a9145eecec387a203ab7be8261a98'})
     spec=PathFinder.find_spec('brax',sys.path);require(spec is not None and spec.origin is not None,'BRAX_SPEC')
     brax=Path(spec.origin).resolve().parent
@@ -117,7 +129,7 @@ def qualify_delta(root,expected_head):
     require(all(generated.count("'cap1_mb_"+n+"':")==1 for n in ('grad_cosine','policy_kl','kl_rows')),'DIAGNOSTIC_BINDING')
     ns,adapters=production.build(root)
     require(adapters==old['adapters'] and ns['ptr_clear_lat_authorization'] is production.held and ns['ptr_clear_lat_prepare_environment'] is production.held and legacy.ssrpc_static_no_native(),'NAMESPACE_HOLD')
-    return dict(status='DELTA_SOURCE_PASS',head=expected_head,source=pins,dependencies=dep,generated_sha256=sha(generated.encode()),adapters=adapters,zero_native_execution=True,training_authorized=False)
+    return dict(status='DELTA_SOURCE_PASS',head=expected_head,source=pins,dependencies=dep,generated_sha256=sha(generated.encode()),scheduler_projection_sha256=sha(scheduler.encode()),adapters=adapters,zero_native_execution=True,training_authorized=False)
 
 
 def qualify_learning(root,template):
