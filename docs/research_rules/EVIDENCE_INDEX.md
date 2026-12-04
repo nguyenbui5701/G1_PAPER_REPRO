@@ -1552,3 +1552,6 @@ Base 1af183d26c64422af3ccb7980de2bf35681d96ff; pinned Brax gradient/network/trai
 
 ## M42-CAP1 actor/transaction (2026-12-04 ICT)
 Base f1b12593b4ae3519713e740a378932cd0b2465d8; upstream source pins, four exact Git/SHA256 identities and 11/11 actual CPU JAX synthetic tests in M41 master. No actual Flax/Optax/typed M30 restore, PPO or native qualification.
+
+## M42-CAP1 held callsite (2026-12-04 ICT)
+Exact base 4ab617c781db4d3d18fd9898ac5b23d05fb70f7b; source pins and three local/Git/SHA256 identities, actual5/5 CPU JAX tests recorded in M41 master. Scaffold projection and synthetic flag/calibration only, no complete generated source or native/optimizer execution.

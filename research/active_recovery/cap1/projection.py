@@ -1,0 +1,99 @@
+"""Reversible CAP1 projection of exact LC1 HELD generated source.
+
+No runtime authorization. The old generator and original checkpoint ABI stay
+unchanged. Native scheduler/constructor, checkpoint sidecar I/O and reader
+must still be bound before the unconditional CAP1 execution HOLD is removed.
+"""
+import hashlib
+
+LC_SHA='50805c2f4ad077aea94effc4467303103a9c2baea23e4f8d437d62de9aa08e75'
+OLD_HOLD="  raise RuntimeError('IARL_LC_GENERATED_EXECUTION_HOLD')\n"
+HOLD="  raise RuntimeError('CAP1_GENERATED_EXECUTION_HOLD')\n"
+OLD_UPDATE='''    def r12_update(_):
+      norm=running_statistics.update(training_state.normalizer_params,
+          _remove_pixels(data.observation),pmap_axis_name=_PMAP_AXIS_NAME)
+      (opt,par,_),met=jax.lax.scan(
+          functools.partial(sgd_step,data=data,normalizer_params=norm),
+          (training_state.optimizer_state,training_state.params,key_sgd),(),
+          length=num_updates_per_batch)
+      return opt,par,norm,met
+    def r12_reject(_):
+      meta=jax.eval_shape(r12_update,None)[3]
+      met=jax.tree_util.tree_map(lambda x:jnp.zeros(x.shape,x.dtype),meta)
+      return training_state.optimizer_state,training_state.params,training_state.normalizer_params,met
+    optimizer_state,params,normalizer_params,metrics=jax.lax.cond(r12_valid,r12_update,r12_reject,None)
+'''
+UPDATE='''    cap_out,cap_sidecar_next,metrics,cap_receipt=cap1_stage(
+        training_state,cap_before_env,key,cap_sidecar,data=data,next_env=state,
+        key_sgd=key_sgd,next_key=new_key,env_step_increment=env_step_per_training_step,
+        lc_valid=r12_valid,normalize=lambda norm,d:running_statistics.update(
+            norm,_remove_pixels(d.observation),pmap_axis_name=_PMAP_AXIS_NAME),
+        minibatch=cap1_mb)
+    r12_valid=cap_receipt['cap1_rollout_commit']
+    optimizer_state=cap_out.training.optimizer_state
+    params=cap_out.training.params
+    normalizer_params=cap_out.training.normalizer_params
+    # Preserve original LC raw minibatch metrics; CAP1 scalar counts are exact.
+    cap_counts={'cap1_collected_rows':jnp.int32(262144),
+        'cap1_rollout_committed':r12_valid.astype(jnp.int32),
+        'cap1_attempted_updates':cap_receipt['cap1_attempted_minibatches'],
+        'cap1_committed_updates':cap_receipt['cap1_committed_minibatches'],
+        'cap1_head_updates':jnp.sum(metrics['cap1_head_update'],dtype=jnp.int32),
+        'cap1_active_updates':jnp.sum(metrics['cap1_aux_active'],dtype=jnp.int32),
+        'cap1_valid_visits':jnp.sum(metrics['cap1_valid_rows'],dtype=jnp.int32)}
+    metrics={k:v for k,v in metrics.items() if not k.startswith('cap1_')}
+    metrics.update(cap_counts)
+'''
+SETUP='''  from brax.training import networks as cap_base_networks
+  from brax.training.agents.ppo import networks as cap_ppo_networks
+  from flax import linen as cap_linen
+  from research.active_recovery.cap1.rollout_binding import callbacks as cap_callbacks, initial as cap_initial, stage as cap1_stage
+  if augment_pixels or num_envs!=8192 or num_minibatches!=8 or num_updates_per_batch!=5 or unroll_length!=32 or local_devices_to_use!=1:
+    raise RuntimeError('CAP1_CONFIG')
+  cap_head_opt,cap1_mb=cap_callbacks(loss_fn=loss_fn,optimizer=optimizer,gradients=gradients,
+      optax=optax,axis=_PMAP_AXIS_NAME,networks=cap_base_networks,ppo_networks=cap_ppo_networks,
+      statistics=running_statistics,linen=cap_linen,normalize_observations=normalize_observations)
+  cap_host_sidecar=None
+
+'''
+EDITS=(
+    (OLD_HOLD,HOLD),
+    ('    training_state, state, key = carry\n','    training_state, state, key, cap_sidecar = carry\n    cap_before_env=state\n'),
+    (OLD_UPDATE,UPDATE),
+    ('    return (new_training_state, state, new_key), metrics\n','    return (cap_out.training, cap_out.environment, cap_out.key, cap_sidecar_next), metrics\n'),
+    ('  def h4_chunk(training_state, state, key, chunk_rollouts):\n',SETUP+'  def h4_chunk(training_state, state, key, cap_sidecar, chunk_rollouts):\n'),
+    ('        r12_scan, ((training_state,state,key),jnp.asarray(False)),(),length=chunk_rollouts)\n','        r12_scan, ((training_state,state,key,cap_sidecar),jnp.asarray(False)),(),length=chunk_rollouts)\n'),
+    ('static_broadcasted_argnums=(3,))\n','static_broadcasted_argnums=(4,))\n'),
+    ('    nonlocal training_walltime\n','    nonlocal training_walltime,cap_host_sidecar\n'),
+    ('    carry = (training_state, env_state, key)\n','    if cap_host_sidecar is None:\n      cap_host_sidecar=jax.device_put_replicated(cap_initial(cap_head_opt),jax.local_devices()[:1])\n    carry = (training_state, env_state, key, cap_host_sidecar)\n'),
+    ("      h4x_audit_fn('chunk_before', index=idx+1, carry=carry)\n","      h4x_audit_fn('chunk_before', index=idx+1, carry=carry[:3])\n"),
+    ("          r12_abort_fn(idx+1,carry,metrics)\n","          r12_abort_fn(idx+1,carry[:3],metrics)\n"),
+    ("      h4x_audit_fn('chunk_after', index=idx+1, carry=carry, metrics=metrics)\n","      h4x_audit_fn('chunk_after', index=idx+1, carry=carry[:3], metrics=metrics)\n"),
+    ('    training_state, env_state, _ = _strip_weak_type(carry)\n','    training_state, env_state, _, cap_host_sidecar = _strip_weak_type(carry)\n'),
+    ("      if k.startswith(('r12_','ptr_','iarl3_')):\n","      if k.startswith(('r12_','ptr_','iarl3_','cap1_')):\n"),
+)
+
+
+def _project(source):
+    out=source
+    for old,new in EDITS:
+        if out.count(old)!=1:
+            raise ValueError('CAP1_LC_ANCHOR '+old[:90])
+        out=out.replace(old,new,1)
+    back=out
+    for old,new in reversed(EDITS):
+        if back.count(new)!=1:
+            raise ValueError('CAP1_LC_REVERSE')
+        back=back.replace(new,old,1)
+    if back!=source or out.count(HOLD)!=1 or OLD_HOLD in out:
+        raise ValueError('CAP1_LC_HOLD')
+    compile(out,'<CAP1 held generated>','exec')
+    return out
+
+
+def generated_source(raw):
+    from ..lc.production import generated_source as legacy
+    source,original=legacy(raw)
+    if hashlib.sha256(source.encode()).hexdigest()!=LC_SHA:
+        raise ValueError('CAP1_LC_PIN')
+    return _project(source),original

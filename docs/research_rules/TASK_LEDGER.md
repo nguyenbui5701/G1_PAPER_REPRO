@@ -1143,3 +1143,6 @@ JAX autodiff/shared gradient and staged minibatch bridge implemented; actual10/1
 
 ## M42-CAP1 actor/transaction (2026-12-04 ICT)
 Source-matched Brax actor selector and held 5x8 atomic transaction implemented; 11/11 actual synthetic CPU tests PASS. Actual latent/typed parent and generated callsite/reader/native qualification HOLD. Exact evidence and limitations in M41 master. No runtime.
+
+## M42-CAP1 held generated PPO callsite (2026-12-04 ICT)
+Source projection and LC rollout binding implemented;5/5 focused synthetic CPU tests PASS. Full generated projection/actual callbacks, native wrapper/constructor, sidecar I/O, census and reader HOLD; A03–A07 HOLD. See M41 master for exact evidence. No runtime.
