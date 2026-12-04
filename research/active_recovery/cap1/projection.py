@@ -74,6 +74,10 @@ SETUP='''  from brax.training import networks as cap_base_networks
 '''
 EDITS=(
     (OLD_HOLD,HOLD),
+    ('  reset_fn = jax.jit(jax.vmap(env.reset))\\n',
+     '  from research.active_recovery.cap1.rollout_binding import validate_training_wrapper\\n'
+     '  validate_training_wrapper(env,environment,wrap_env_fn,randomization_fn,episode_length,action_repeat,num_envs)\\n'
+     '  reset_fn = jax.jit(jax.vmap(env.reset))\\n'),
     ('    r12_abort_fn=None,\n','    r12_abort_fn=None,\n    cap1_epoch_guard_fn=None,\n    cap1_chunk_fn=None,\n'),
     ('    training_state, state, key = carry\n','    training_state, state, key, cap_sidecar = carry\n    cap_before_env=state\n'),
     (OLD_UPDATE,UPDATE),

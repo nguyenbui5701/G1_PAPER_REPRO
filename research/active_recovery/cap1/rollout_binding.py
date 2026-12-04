@@ -20,6 +20,92 @@ FLAGS = ('m463_event','h4_boundary','r12_terminal','r12_timeout',
          'h4_changed','h4_refresh','h4_command_mismatch')
 
 
+
+def validate_training_wrapper(wrapped, environment, wrap_fn, randomization_fn,
+                              episode_length, action_repeat, num_envs):
+    """Exact production DR/AutoReset chain before the original native reset.
+
+    No extra wrapper, reset, random draw or physical transition. Source
+    identity and chain checks are prerequisites, not native equivalence proof.
+    """
+    import hashlib
+    import inspect
+    from pathlib import Path
+    from mujoco_playground._src import wrapper
+    from brax.envs.wrappers import training
+    def blob(module):
+        raw=Path(inspect.getfile(module)).read_bytes()
+        return hashlib.sha1(b'blob '+str(len(raw)).encode()+b'\\0'+raw).hexdigest()
+    if (blob(wrapper)!='62e2823b80b692befe29e4640d0b7a816e52271c'
+            or blob(training)!='2c09c8268a29d14c832dd07050575e4541ee98af'):
+        raise ValueError('CAP1_WRAPPER_SOURCE')
+    if (wrap_fn is not wrapper.wrap_for_brax_training or not callable(randomization_fn)
+            or type(wrapped) is not wrapper.BraxAutoResetWrapper
+            or type(wrapped.env) is not training.EpisodeWrapper
+            or type(wrapped.env.env) is not wrapper.BraxDomainRandomizationVmapWrapper):
+        raise ValueError('CAP1_WRAPPER_CHAIN')
+    episode=wrapped.env
+    dr=episode.env
+    if (dr.env is not environment or wrapped.unwrapped is not environment
+            or episode.episode_length!=episode_length or episode.action_repeat!=action_repeat
+            or action_repeat!=1 or num_envs!=8192):
+        raise ValueError('CAP1_WRAPPER_CONFIG')
+    # The actual DR wrapper owns the randomized model and its vmap axes.
+    # Verify each mapped leaf without materializing or re-randomizing the model.
+    axes,tree=jax.tree_util.tree_flatten(dr._in_axes,is_leaf=lambda x:x is None)
+    models,model_tree=jax.tree_util.tree_flatten(dr._mjx_model_v,is_leaf=lambda x:x is None)
+    if tree!=model_tree or not any(axis is not None for axis in axes):
+        raise ValueError('CAP1_WRAPPER_DR_TREE')
+    for axis,value in zip(axes,models):
+        if axis is not None and (type(axis) is not int or axis!=0 or
+                not hasattr(value,'shape') or not value.shape or value.shape[0]!=num_envs):
+            raise ValueError('CAP1_WRAPPER_DR_AXIS')
+
+
+def wrapped_transition_witness(xp, data, before, after):
+    """Bind actual actor_step transitions to retained wrapper endpoints.
+
+    Brax actor_step records the returned AutoReset observation, even on done.
+    Compare that observation to the next input (including reset edges), and
+    never treat the reset observation as the terminal physical successor.
+    No extra model step, action, label, reward or transition storage.
+    """
+    o=data.observation['state']; n=data.next_observation['state']
+    d=data.discount; ex=data.extras['state_extras']
+    if o.ndim!=3 or n.shape!=o.shape or d.shape!=o.shape[:2] or o.shape[1]<1:
+        raise ValueError('CAP1_WRAPPED_TRANSITION_SHAPE')
+    lanes,ticks,width=o.shape
+    if width!=103 or o.dtype!=xp.float32 or n.dtype!=o.dtype or d.dtype!=xp.float32:
+        raise ValueError('CAP1_WRAPPED_TRANSITION_DTYPE')
+    for state in (before,after):
+        if (state.done.shape!=(lanes,) or state.info['steps'].shape!=(lanes,)
+                or state.obs['state'].shape!=(lanes,width)
+                or state.info['first_obs']['state'].shape!=(lanes,width)
+                or state.obs['state'].dtype!=o.dtype
+                or state.info['first_obs']['state'].dtype!=o.dtype):
+            raise ValueError('CAP1_WRAPPED_ENDPOINT_SCHEMA')
+    boundary=ex['h4_boundary']; terminal=ex['h4_source_terminal']; truncation=ex['truncation']
+    if any(v.shape!=d.shape for v in (boundary,terminal,truncation)):
+        raise ValueError('CAP1_WRAPPED_FLAG_SHAPE')
+    def same(a,b):
+        return (a==b)&(xp.signbit(a)==xp.signbit(b))&xp.isfinite(a)&xp.isfinite(b)
+    done=d==0
+    first=before.info['first_obs']['state']
+    ok=xp.all((d==0)|(d==1))
+    for v in (boundary,terminal,truncation,before.done,after.done):
+        ok=ok&xp.all((v==0)|(v==1))
+    ok=ok&xp.all(done==((terminal==1)|(truncation==1)))
+    ok=ok&xp.all(~((terminal==1)&(truncation==1)))
+    ok=ok&xp.all(boundary[:,0]==((before.done==1)|(before.info['steps']==0)))
+    ok=ok&xp.all(boundary[:,1:]==done[:,:-1])
+    ok=ok&xp.all(done[:,-1]==(after.done==1))
+    ok=ok&xp.all(same(o[:,0],before.obs['state']))&xp.all(same(n[:,-1],after.obs['state']))
+    ok=ok&xp.all(same(o[:,1:],n[:,:-1]))
+    ok=ok&xp.all(same(first,after.info['first_obs']['state']))
+    ok=ok&xp.all((~done[...,None])|same(n,first[:,None,:]))
+    return ok
+
+
 def row_mask(data):
     """Use actual LC-replayed source flags and observed command continuity.
 
@@ -76,6 +162,7 @@ def stage(before_training,before_env,key,sidecar,*,data,derived,next_env,key_sgd
     from . import transaction, census, experience
     from .core import lane_plan
     mask,flags_ok=row_mask(data)
+    wrapper_ok=wrapped_transition_witness(jnp,data,before_env,next_env)
     plan=lane_plan()
     ids=jnp.asarray(plan['online'],jnp.int32)
     learn_ids=jnp.asarray(plan['learning'],jnp.int32)
@@ -97,7 +184,7 @@ def stage(before_training,before_env,key,sidecar,*,data,derived,next_env,key_sgd
         lambda _:calibration(data.observation['state'][ids],data.next_observation['state'][ids],mask[ids]),
         lambda _:(sidecar.scale,jnp.asarray(True)),None)
     # Enforce the original continuation budget and calibration once only.
-    valid=lc_valid&flags_ok&scale_ok&source_ok&identity_ok&experience_ok&~c1.bad&(sidecar.epoch_started==epoch)&(sidecar.rollouts>=0)&(sidecar.rollouts<38)
+    valid=lc_valid&flags_ok&wrapper_ok&scale_ok&source_ok&identity_ok&experience_ok&~c1.bad&(sidecar.epoch_started==epoch)&(sidecar.rollouts>=0)&(sidecar.rollouts<38)
     valid=valid&(env_step_increment==262144)&(before_training.env_steps==15728640+262144*sidecar.rollouts)
     before=transaction.Snapshot(before_training,before_env,key,sidecar.head,sidecar.scale)
     out,metrics,receipt=transaction.stage_rollout(before,data=data,row_valid=mask,selected=selected,

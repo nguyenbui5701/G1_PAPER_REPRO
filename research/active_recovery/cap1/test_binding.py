@@ -1,12 +1,14 @@
 import unittest
 from types import SimpleNamespace
 import numpy as np
+import jax
 import jax.numpy as jnp
-from .rollout_binding import calibration, row_mask, FLAGS
+from .rollout_binding import calibration, row_mask, FLAGS, wrapped_transition_witness
 from .projection import _project, OLD_HOLD, HOLD, OLD_UPDATE
 
 # Scaffold of exact LC generator anchors. Does not execute generated training.
-SOURCE='def train(\n    r12_abort_fn=None,\n):\n'+OLD_HOLD+'''  training_walltime=0
+SOURCE='def train(\n    r12_abort_fn=None,\n):\n'+OLD_HOLD+'''  reset_fn = jax.jit(jax.vmap(env.reset))
+  training_walltime=0
   def training_step(carry):
     training_state, state, key = carry
 '''+OLD_UPDATE+'''    return (new_training_state, state, new_key), metrics
@@ -41,6 +43,7 @@ class Tests(unittest.TestCase):
         p=_project(SOURCE)
         self.assertEqual(p.count(HOLD),1);self.assertNotIn(OLD_HOLD,p)
         self.assertIn('cap_out,cap_sidecar_next,metrics,cap_receipt=cap1_stage(',p)
+        self.assertLess(p.index('  validate_training_wrapper(env,'),p.index('  reset_fn ='))
         self.assertIn('_, cap_host_sidecar = _strip_weak_type(carry)',p)
         self.assertIn('static_broadcasted_argnums=(4,)',p)
         self.assertIn("if k.startswith(('iarl3_','lc_','cap1_')):",p)
@@ -72,5 +75,40 @@ class Tests(unittest.TestCase):
         data=SimpleNamespace(observation={'state':o},next_observation={'state':o},action=a,discount=d,extras={'state_extras':flags})
         mask,ok=row_mask(data);self.assertTrue(ok);self.assertEqual(int(mask.sum()),8192*32-len(flags)-1)
         flags['m463_event'][0,0]=2;self.assertFalse(row_mask(data)[1])
+
+
+    def test_wrapped_transition_witness(self):
+        # Two lanes, three actual actor observation edges; lane 0 terminates
+        # and AutoReset returns first_obs. Lane 1 reaches a time limit at end.
+        o=np.zeros((2,3,103),np.float32)
+        first=np.zeros((2,103),np.float32)
+        o[0,1]=1; o[1,1]=3; o[1,2]=4
+        n=np.zeros_like(o); n[:,:-1]=o[:,1:]; n[0,2]=2
+        d=np.array([[1,0,1],[1,1,0]],np.float32)
+        b=np.array([[1,0,1],[1,0,0]],np.int32)
+        term=np.array([[0,1,0],[0,0,0]],np.int32)
+        trunc=np.array([[0,0,0],[0,0,1]],np.float32)
+        ex=dict(h4_boundary=b,h4_source_terminal=term,truncation=trunc)
+        data=SimpleNamespace(observation={'state':o},next_observation={'state':n},discount=d,extras={'state_extras':ex})
+        before=SimpleNamespace(obs={'state':o[:,0].copy()},done=np.zeros(2,np.float32),
+            info={'steps':np.zeros(2,np.float32),'first_obs':{'state':first.copy()}})
+        after=SimpleNamespace(obs={'state':n[:,-1].copy()},done=np.array([0,1],np.float32),
+            info={'steps':np.array([1,3],np.float32),'first_obs':{'state':first.copy()}})
+        def ok():return bool(wrapped_transition_witness(np,data,before,after))
+        self.assertTrue(ok())
+        # Source/discount, chronology, terminal reset, and endpoint mutation.
+        for arr,index,value in ((b,(0,2),0),(term,(0,1),0),(trunc,(1,2),0),
+              (d,(0,1),1),(o,(0,1,0),7),(n,(0,1,0),7),
+              (after.obs['state'],(0,0),7),(after.info['first_obs']['state'],(0,0),7)):
+            old=arr[index].copy();arr[index]=value
+            self.assertFalse(ok());arr[index]=old
+        # Both adjacent observations changed together: only AutoReset guard
+        # can distinguish the wrong terminal successor.
+        n[0,1,0]=o[0,2,0]=5
+        self.assertFalse(ok())
+        n[0,1,0]=o[0,2,0]=0
+        self.assertTrue(ok())
+        self.assertTrue(jax.jit(lambda:wrapped_transition_witness(jnp,data,before,after))())
+
 
 if __name__=='__main__':unittest.main()
