@@ -19,6 +19,47 @@ def fixture():
 
 
 class Tests(unittest.TestCase):
+    def test_r5f_r1_projection_and_prefix(self):
+        from unittest.mock import patch
+        from . import adapters
+        source=("def step(self,state,action):\n"
+                "    info = dict(state.info)\n"
+                "    if 'cap1_lane' not in info:\n"
+                "        return CoverageJoystick.step(self,state,action)\n"
+                "    after = super(CoverageJoystick,self).step(state, action)\n"
+                "    return after\n")
+        with patch.object(adapters,'project_step',return_value=source):
+            out=p.r5f_r1_projection(b'fixture')
+        line="    state = state.replace(info={k:v for k,v in state.info.items() if k not in _cap1_fields})\n"
+        self.assertEqual(out.replace(line,''),source)
+        prefix=p.r5f_r1_prefix(out,'    after = super(CoverageJoystick,self).step(state, action)\n',True)
+        self.assertNotIn('CoverageJoystick.step(',prefix)
+        self.assertNotIn('super(',prefix)
+        self.assertIn('world_delta=world_delta',prefix)
+        self.assertIn('if k not in _cap1_fields',prefix)
+        for bad in ('def step(): pass\n',source+source):
+            with patch.object(adapters,'project_step',return_value=bad):
+                with self.assertRaises(RuntimeError):p.r5f_r1_projection(b'fixture')
+        self.assertEqual(p.r5f_r1_scope()['paired_native_steps'],9728)
+        self.assertEqual(p.r5f_r1_scope()['repeatability_native_steps'],8)
+        self.assertEqual(p.r5f_r1_scope()['optimizer_updates'],0)
+
+    def test_r5f_r1_marker(self):
+        from unittest.mock import patch
+        from .qualification import blob
+        from .qualification_admission import canonical
+        from .checkpoint import PARENT_SHA
+        old=b'header\n'+p.R5F_MARKER+b'{"historical":true}\n'
+        source='1'*40;launcher='2'*64
+        auth=dict(id='H4-M42-CAP1-R5F-R1',source_head=source,launcher_sha256=launcher,
+            parent_sha256=PARENT_SHA,output=str(p.R5F_R1_OUT),scope=p.r5f_r1_scope(),training_authorized=False)
+        new=old.replace(p.R5F_MARKER,p.R5F_R1_CLOSED)+p.R5F_R1_MARKER+canonical(auth)
+        with patch.object(p,'R5F_R1_ROOT_BLOB',blob(old)):
+            self.assertEqual(p.r5f_r1_marker(old,new,source,launcher),auth)
+            for bad in (old,new+b'OTHER_GO: x\n',new.replace(b'false',b'true'),new+b'\n'):
+                with self.assertRaises(RuntimeError):p.r5f_r1_marker(old,bad,source,launcher)
+        with self.assertRaises(RuntimeError):p.r5f_r1_marker(old,new,source,launcher)
+
     def test_r5f_stop_witness(self):
         import numpy as np
         from types import SimpleNamespace as S

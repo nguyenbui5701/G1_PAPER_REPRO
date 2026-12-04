@@ -472,6 +472,144 @@ def r5f_stop_witness(jax,np,ref,got,fields,action,tick):
                                     and x.dtype.kind in 'biu' else None)
     return result
 
+
+# R1 is separate from the immutable historical projection/authorization.
+R5F_R1_BASE='fa5e053bc0554f7706de0ed3c10ca95d59c21613'
+R5F_R1_ROOT_BLOB='c36936d7955442962217bc13baf3994ef774633c'
+R5F_R1_OUT=Path('m463_runs/m470_h4_m42_cap1_r5f_r1')
+R5F_R1_LAUNCHER='m463_iarl_cap1_r5f_r1_launcher.sh'
+R5F_R1_MARKER=b'H4IARL_CAP1_R5F_R1_GO: '
+R5F_R1_CLOSED=b'H4IARL_CAP1_R5F_CONSUMED: '
+
+
+def r5f_r1_scope():
+    return dict(r5f_scope(),repeatability_native_steps=R5F_LANES,
+                prephysics_prefix_pairs=1)
+
+
+def r5f_r1_projection(raw):
+    """Restore native info schema at the precise physical step boundary."""
+    from .adapters import project_step
+    old=project_step(raw)
+    anchor='    after = super(CoverageJoystick,self).step(state, action)\n'
+    line='    state = state.replace(info={k:v for k,v in state.info.items() if k not in _cap1_fields})\n'
+    require(old.count(anchor)==1 and '_cap1_fields' not in old,'R5F_R1_BOUNDARY_ANCHOR')
+    new=old.replace(anchor,line+anchor,1)
+    require(new.count(line+anchor)==1 and new.replace(line+anchor,anchor,1)==old,
+            'R5F_R1_BOUNDARY_REVERSE')
+    compile(new,'<CAP1 R5F R1 scheduler>','exec')
+    return new
+
+
+def r5f_r1_environment(raw,legacy,lc_class):
+    from .adapters import FIELDS,protected_reference,same_values
+    ns=dict(vars(legacy),_cap1_protected_reference=protected_reference,
+            _cap1_same=same_values,_cap1_fields=FIELDS)
+    exec(compile(r5f_r1_projection(raw),'<CAP1 R5F R1 scheduler>','exec'),ns)
+    base=legacy.CoverageJoystick
+    hook=type('CAP1R5FR1CoverageHook',(base,),{'step':ns['step']})
+    cls=type('CAP1R5FR1HeldEnvironment',(lc_class,hook),{})
+    mro=cls.__mro__
+    require(mro.index(lc_class)<mro.index(hook) and mro[mro.index(hook)+1] is base,'R5F_R1_MRO')
+    return cls
+
+
+def r5f_r1_prefix(source,anchor,protected):
+    """Isolated scheduler prefix, never dispatch native step."""
+    require(source.count(anchor)==1,'R5F_R1_PREFIX_ANCHOR')
+    prefix=source.split(anchor,1)[0]
+    fallback=("    if 'cap1_lane' not in info:\n"
+              "        return CoverageJoystick.step(self,state,action)\n")
+    if protected:
+        require(prefix.count(fallback)==1,'R5F_R1_PREFIX_FALLBACK')
+        prefix=prefix.replace(fallback,"    if 'cap1_lane' not in info:\n        raise RuntimeError('R5F_R1_PREFIX_METADATA')\n",1)
+    result=prefix+("    return dict(state=state,action=action,event=event,rng=rng,"
+        "next_step=next_step,direction=direction,phase_target=phase_target,"
+        "disabled=disabled,magnitude=magnitude,world_delta=world_delta)\n")
+    compile(result,'<CAP1 R5F R1 prephysics>','exec')
+    return result
+
+
+def r5f_r1_prephysics(root,jax,env,dr,ref,got,action,compare):
+    """Separate prefix probe, not proof of the fused wrapper's inputs."""
+    import m463_coverage_env as legacy
+    from .adapters import FIELDS,protected_reference,same_values
+    raw=(Path(root)/'m463_coverage_env.py').read_bytes()
+    projected=r5f_r1_projection(raw)
+    original=textwrap.dedent(inspect.getsource(legacy.CoverageJoystick.step).expandtabs(8))
+    ns=dict(vars(legacy),_cap1_protected_reference=protected_reference,
+            _cap1_same=same_values,_cap1_fields=FIELDS)
+    def build(source,anchor,protected):
+        local=dict(ns)
+        exec(compile(r5f_r1_prefix(source,anchor,protected),'<CAP1 R5F R1 prephysics>','exec'),local)
+        fn=local['step']
+        def one(model,state,act):
+            prior=env._mjx_model
+            try:
+                env._mjx_model=model
+                return fn(env,state,act)
+            finally:
+                env._mjx_model=prior
+        return jax.jit(jax.vmap(one,in_axes=(dr._in_axes,0,0)))
+    a=build(original,'    after = super().step(state, action)\n',False)(dr._mjx_model_v,ref,action)
+    b=build(projected,'    after = super(CoverageJoystick,self).step(state, action)\n',True)(dr._mjx_model_v,got,action)
+    n=compare(a,b,'R5F_R1_ISOLATED_PREPHYSICS')
+    require(n>0,'R5F_R1_PREFIX_LEAVES')
+    print('CAP1_R5F_R1_ISOLATED_PREPHYSICS_PASS',n,flush=True)
+    return n
+
+
+def r5f_r1_marker(old,new,source,launcher):
+    import re
+    from .qualification_admission import canonical
+    from .checkpoint import PARENT_SHA
+    from .qualification import blob
+    require(blob(old)==R5F_R1_ROOT_BLOB and re.fullmatch('[0-9a-f]{40}',source)
+            and re.fullmatch('[0-9a-f]{64}',launcher),'R5F_R1_MARKER_PINS')
+    active=lambda raw:re.findall(rb'(?m)^[A-Z0-9_]+_GO:.*$',raw)
+    prior=active(old)
+    require(len(prior)==1 and prior[0].startswith(R5F_MARKER) and R5F_R1_CLOSED not in old
+            and R5F_R1_MARKER not in old and old.endswith(b'\n'),'R5F_R1_OLD_MARKER')
+    auth=dict(id='H4-M42-CAP1-R5F-R1',source_head=source,launcher_sha256=launcher,
+              parent_sha256=PARENT_SHA,output=str(R5F_R1_OUT),scope=r5f_r1_scope(),training_authorized=False)
+    expected=old.replace(prior[0],R5F_R1_CLOSED+prior[0][len(R5F_MARKER):],1)+R5F_R1_MARKER+canonical(auth)
+    require(new==expected and active(new)==[(R5F_R1_MARKER+canonical(auth)).rstrip(b'\n')],'R5F_R1_ROOT_DELTA')
+    return auth
+
+
+def r5f_r1_release_admission(root,head):
+    """Separate root-only release based on exactly one reviewed source commit."""
+    from .qualification_admission import git,sha
+    import re
+    root=Path(root).resolve()
+    g=lambda *a:git(root,*a)
+    v=lambda *a:g(*a).decode().strip()
+    require(type(head) is str and re.fullmatch('[0-9a-f]{40}',head) and v('rev-parse','HEAD')==head
+            and v('symbolic-ref','--short','HEAD')=='experiment/b1-hardware-scaled'
+            and not g('status','--porcelain','--untracked-files=no')
+            and not g('ls-files','--others','--exclude-standard','--','research/active_recovery'),'R5F_R1_HEAD')
+    parents=v('rev-list','--parents','-n','1',head).split()
+    require(len(parents)==2 and parents[0]==head,'R5F_R1_PARENT')
+    source=parents[1]
+    require(v('rev-list','--parents','-n','1',source).split()==[source,R5F_R1_BASE]
+            and v('rev-parse',source+':'+PRODUCTION_ROOT)==R5F_R1_ROOT_BLOB
+            and v('diff','--name-only','--no-renames',source,head)==PRODUCTION_ROOT,'R5F_R1_LINEAGE')
+    changed=set(v('diff','--name-only','--no-renames',R5F_R1_BASE,source).splitlines())
+    expected={'research/active_recovery/cap1/production.py','research/active_recovery/cap1/test_production.py',R5F_R1_LAUNCHER}
+    require(expected<=changed and changed<=expected|PRODUCTION_DOCS
+            and not v('diff','--name-only','--no-renames','--diff-filter=D',R5F_R1_BASE,source),'R5F_R1_DELTA')
+    for name in changed|{PRODUCTION_ROOT}:
+        p=root/name
+        require(p.is_file() and not p.is_symlink() and p.resolve()==p
+                and p.read_bytes()==g('show',(head if name==PRODUCTION_ROOT else source)+':'+name),'R5F_R1_SOURCE '+name)
+    auth=r5f_r1_marker(g('show',source+':'+PRODUCTION_ROOT),(root/PRODUCTION_ROOT).read_bytes(),source,
+                      sha((root/R5F_R1_LAUNCHER).read_bytes()))
+    r4=read_r4_evidence(root);edge=read_edge_r1_evidence(root);integrated=read_integrated_evidence(root)
+    return auth,dict(status='CAP1_R5F_R1_SOURCE_ADMITTED',source_head=source,source_sha256=sha(g('ls-tree','-r','-z',source)),
+        r4_sha256=r4['report_sha256'],edge_sha256=edge['report_sha256'],static_sha256=integrated['report_sha256'],
+        training_authorized=False,promotion_authorized=False)
+
+
 def r5f_wrapped_differential(root,wrapped,initial,policy):
     """Held paired actual wrapper trajectory; admission/typed policy binding required.
 
@@ -481,7 +619,7 @@ def r5f_wrapped_differential(root,wrapped,initial,policy):
     """
     ctx=require_context(root)
     require(ctx.get('qualification_role')=='CAP1_WRAPPED_DIFFERENTIAL' and
-            ctx.get('training_authorized') is False and ctx.get('r5f_scope')==r5f_scope() and
+            ctx.get('training_authorized') is False and ctx.get('r5f_scope')==(r5f_r1_scope() if ctx.get('r5f_revision')=='R1' else r5f_scope()) and
             ctx.get('r5f_attempted') is False and ctx.get('r5f_wrapper') is wrapped and
             ctx.get('r5f_reset_state') is initial and ctx.get('r5f_policy') is policy and
             ctx.get('r5f_typed_parent_verified') is True,'R5F_CONTEXT')
@@ -524,6 +662,10 @@ def r5f_wrapped_differential(root,wrapped,initial,policy):
     def pair(a,b,action):
         return wrapped.step(clone(a),action),wrapped.step(clone(b),action)
     run=jax.jit(pair)
+    revision=ctx.get('r5f_revision')
+    require(revision in (None,'R1'),'R5F_REVISION')
+    standalone=jax.jit(lambda state,action:wrapped.step(clone(state),action)) if revision=='R1' else None
+    prefix_leaves=repeat_leaves=0
     key=jax.random.PRNGKey(4204)
     act=jax.jit(lambda obs,t:policy(obs,jax.random.fold_in(key,t))[0])
     counts=dict(ordinary=0,first_push=0,repeat_push=0,done=0,truncation=0,after_done=0,boundary=0)
@@ -534,7 +676,17 @@ def r5f_wrapped_differential(root,wrapped,initial,policy):
         a=np.asarray(action)
         require(a.shape==(R5F_LANES,29) and a.dtype==np.float32 and
                 np.all(np.isfinite(a)) and np.all(np.abs(a)<=1),'R5F_ACTION')
-        ref,got=run(ref,got,action)
+        if revision=='R1':
+            if tick==1:
+                prefix_leaves=r5f_r1_prephysics(root,jax,env,dr,ref,got,action,compare)
+                first=standalone(ref,action)
+                repeat=standalone(ref,action)
+                repeat_leaves=compare(first,repeat,'R5F_R1_SAME_PATH_REPEAT')
+                require(repeat_leaves==leaves,'R5F_R1_REPEAT_LEAVES')
+                print('CAP1_R5F_R1_SAME_PATH_REPEAT_PASS',repeat_leaves,flush=True)
+            else:first=standalone(ref,action)
+            got=standalone(got,action);ref=first
+        else:ref,got=run(ref,got,action)
         a,b=jax.device_get((ref,got))
         try:
             require(compare(a,strip_scheduler_fields(b,FIELDS),'R5F_STEP_'+str(tick))==leaves,'R5F_LEAVES')
@@ -554,10 +706,13 @@ def r5f_wrapped_differential(root,wrapped,initial,policy):
         previous_episode=b.info['cap1_episode'].copy();previous_done=np.asarray(a.done,dtype=np.bool_)
     replay,status=r5f_replay_trace(trace)
     require(replay==counts,'R5F_TRACE_RECONCILE')
-    return dict(status=status,trace=trace,
-        scope=r5f_scope(),lane_ids=list(ids),compared_leaves=leaves,counts=counts,
+    result=dict(status=status,trace=trace,
+        scope=ctx['r5f_scope'],lane_ids=list(ids),compared_leaves=leaves,counts=counts,
         reduced_lane_diagnostic=True,production_native_scheduler_verified=False,
         production_peak_vram_verified=False,training_authorized=False,promotion_authorized=False)
+    if revision=='R1':
+        result.update(scheduler_revision='R1',isolated_prephysics_leaves=prefix_leaves,repeatability_compared_leaves=repeat_leaves)
+    return result
 
 
 R5F_OUT = Path('m463_runs/m470_h4_m42_cap1_r5f')
@@ -707,7 +862,7 @@ def r5f_run(root,args,ctx,evidence):
                 gpu=dict(before=before,after=after,sampled=gpu),raw_budget=r5f_evidence_budget(lane_plan()))
 
 
-def r5f_main(argv=None):
+def r5f_main(argv=None,*,revision=None):
     import argparse
     import os
     import shutil
@@ -720,9 +875,11 @@ def r5f_main(argv=None):
     args=parser.parse_args(argv);root=Path(__file__).resolve().parents[3]
     require(Path.cwd().resolve()==root and all(x is None for x in
         (_R5F_CONTEXT,_PRODUCTION_CONTEXT,edge_admission._CONTEXT,qualification_admission._CONTEXT)), 'R5F_ENTRY')
-    auth,evidence=r5f_release_admission(root,args.expected_head)
+    require(revision in (None,'R1'),'R5F_ENTRY_REVISION')
+    admission=r5f_r1_release_admission if revision=='R1' else r5f_release_admission
+    auth,evidence=admission(root,args.expected_head)
     production_static_compile(root)
-    out=root/R5F_OUT
+    out=root/(R5F_R1_OUT if revision=='R1' else R5F_OUT)
     require(out.parent.is_dir() and not out.parent.is_symlink() and not out.exists() and not out.is_symlink() and
             not (root/OUT).exists() and not (root/OUT).is_symlink(),'R5F_OUTPUT')
     require(shutil.disk_usage(out.parent).free>=2*1024**3+17*1024**2,'R5F_DISK')
@@ -734,12 +891,12 @@ def r5f_main(argv=None):
     ctx=dict(root=root,out=out,pid=os.getpid(),authorization=auth,release_head=args.expected_head,
         attempt_sha256=pin,args=args,qualification_role='CAP1_WRAPPED_DIFFERENTIAL',training_authorized=False,
         run_attempted=False,constructor_attempted=False,reset_attempted=False,r5f_attempted=False,
-        r5f_scope=r5f_scope(),r5f_typed_parent_verified=False,environment=None,env_type=None,config=None)
+        r5f_scope=auth['scope'],r5f_revision=revision,r5f_typed_parent_verified=False,environment=None,env_type=None,config=None)
     _R5F_CONTEXT=ctx
     try:
         result=r5f_run(root,args,ctx,evidence)
         require(r5f_require_context(root) is ctx and result['status'] in ('WRAPPED_DIFFERENTIAL_PASS','WRAPPED_COVERAGE_HOLD') and
-                result['scope']==r5f_scope() and result['training_authorized'] is result['promotion_authorized'] is False,'R5F_RESULT')
+                result['scope']==auth['scope'] and result['training_authorized'] is result['promotion_authorized'] is False,'R5F_RESULT')
         result.update(authorization=auth,release_head=args.expected_head,attempt_sha256=pin)
         digest=write_once(out/'report.json',result)
         print('CAP1_R5F_RESULT '+digest,flush=True)
@@ -815,7 +972,7 @@ class _Constructor:
             self.context=None
 
 
-def environment_class(root,legacy,xp):
+def environment_class(root,legacy,xp,*,scheduler_revision=None):
     """Build an unconstructed class from exact frozen constructor/reward sources.
 
     The projected LC constructor calls CAP1's own hard-held context boundary.
@@ -838,7 +995,9 @@ def environment_class(root,legacy,xp):
     factory=h._build(env,'make_environment',lc.ENV_BLOB,(
         ("            raise RuntimeError('IARL_V3_CONSTRUCTOR_HOLD')\n",'            initialize_cap1(self,config)\n'),
     ),{'initialize_cap1':initialize,'transition':lc.transition()})
-    cls=projected_environment(raw,legacy,factory(legacy.PTRClearHeldCoverageJoystick,xp,legacy.r11_sample))
+    require(scheduler_revision in (None,'R1'),'ENV_SCHEDULER_REVISION')
+    compose=r5f_r1_environment if scheduler_revision=='R1' else projected_environment
+    cls=compose(raw,legacy,factory(legacy.PTRClearHeldCoverageJoystick,xp,legacy.r11_sample))
     binder.env_type=cls
     require(cls.__init__ is not legacy.PTRClearHeldCoverageJoystick.__init__ and cls.__mro__.count(legacy.CoverageJoystick)==1,'CONSTRUCTOR_MRO')
     return cls
@@ -849,7 +1008,9 @@ def make_environment(root,config):
     require(ctx['config'] is config and ctx['env_type'] is None and ctx['environment'] is None and ctx['constructor_attempted'] is False,'ENV_CONTEXT')
     import m463_coverage_env as legacy
     import jax.numpy as xp
-    ctx['env_type']=environment_class(root,legacy,xp)
+    revision=ctx.get('r5f_revision')
+    require(revision is None or (revision=='R1' and ctx.get('qualification_role')=='CAP1_WRAPPED_DIFFERENTIAL' and ctx.get('training_authorized') is False),'ENV_R5F_REVISION')
+    ctx['env_type']=environment_class(root,legacy,xp,scheduler_revision=revision) if revision else environment_class(root,legacy,xp)
     result=ctx['env_type'](config=config)
     require(ctx['environment'] is result and type(result) is ctx['env_type'],'ENV_ID')
     return result
