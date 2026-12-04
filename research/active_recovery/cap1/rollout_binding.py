@@ -35,7 +35,7 @@ def validate_training_wrapper(wrapped, environment, wrap_fn, randomization_fn,
     from brax.envs.wrappers import training
     def blob(module):
         raw=Path(inspect.getfile(module)).read_bytes()
-        return hashlib.sha1(b'blob '+str(len(raw)).encode()+b'\\0'+raw).hexdigest()
+        return hashlib.sha1(b'blob '+str(len(raw)).encode()+b'\0'+raw).hexdigest()
     if (blob(wrapper)!='62e2823b80b692befe29e4640d0b7a816e52271c'
             or blob(training)!='2c09c8268a29d14c832dd07050575e4541ee98af'):
         raise ValueError('CAP1_WRAPPER_SOURCE')
