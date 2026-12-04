@@ -11,9 +11,9 @@ class Tests(unittest.TestCase):
         self.assertFalse(auth['training_authorized'])
         for bad in (old,new+b'x',new.replace(b'"native_steps":24',b'"native_steps":25'),
                     new.replace(b'"training_authorized":false',b'"training_authorized":true')):
-            with self.assertRaisesRegex(RuntimeError,'ROOT_DELTA'):a.validate_marker(old,bad,'a'*40,'b'*64')
+            with self.assertRaisesRegex(RuntimeError,'ROOT_DELTA'):a.validate_marker(old,bad,'a'*40,'b'*64)
         with self.assertRaisesRegex(RuntimeError,'OLD_MARKER'):
-            a.validate_marker(old+b'OTHER_GO: {}\n',new,'a'*40,'b'*64')
+            a.validate_marker(old+b'OTHER_GO: {}\n',new,'a'*40,'b'*64)
     def test_no_context(self):
         with self.assertRaisesRegex(RuntimeError,'CAP1_PRODUCTION_RUNTIME_HELD'):a.require_context(None)
 
