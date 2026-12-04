@@ -363,3 +363,97 @@ def persist_pair(path,reference,candidate):
     with p.open('xb') as f:f.write(raw)
     pin=sha256(raw).hexdigest()
     return pin,read_pair_file(p,pin)
+
+def run_pair(root,ctx,network,payload,wrapped,initial):
+    """Held private callback for a future distinct native authorization.
+
+    No currently admitted route sets these R6B4 context fields. Do not call
+    directly or create an ad hoc context. Bootstrap, numeric approval,
+    resource watchdog, outer receipt and root-only release are separate.
+    """
+    from . import production as p
+    require(p.r5f_require_context(root) is ctx
+            and ctx.get('authorization',{}).get('id')=='H4IARL_CAP1_R6B4_GO'
+            and ctx.get('r6b4_pair') is run_pair and ctx.get('r5f_attempted') is False
+            and ctx.get('training_authorized') is False
+            and ctx.get('r5f_typed_parent_verified') is True
+            and ctx.get('r6b4_payload') is payload and ctx.get('r6b4_network') is network
+            and ctx.get('r5f_wrapper') is wrapped and ctx.get('r5f_reset_state') is initial
+            and tuple(ctx.get('r5f_ids',()))==online_identity()[0],
+            'PAIR_CONTEXT')
+    # This exact numeric contract must be supplied by the future authenticated
+    # admission; no defaults or Owner authorization inferred from this source.
+    approved=ctx.get('r6b4_numeric_approval')
+    require(isinstance(approved,dict) and set(approved)=={'band','sha256'}
+            and isinstance(approved['sha256'],str) and len(approved['sha256'])==64,'NUMERIC_CONTEXT')
+    ctx['r5f_attempted']=True
+    import jax
+    import jax.numpy as jp
+    from brax.training import distribution
+    from brax.training.agents.ppo import networks as ppo_networks
+    from flax import serialization
+    from hashlib import sha256
+    from mujoco_playground._src import wrapper
+    from brax.envs.wrappers import training
+    from .qualification import blob
+    import inspect
+    from pathlib import Path
+    require(jax.__version__=='0.4.35' and jax.default_backend()=='gpu'
+            and jax.local_device_count()==jax.process_count()==1,'PAIR_DEVICE')
+    require(blob(Path(inspect.getfile(wrapper)).read_bytes())=='62e2823b80b692befe29e4640d0b7a816e52271c'
+            and blob(Path(inspect.getfile(training)).read_bytes())=='2c09c8268a29d14c832dd07050575e4541ee98af','PAIR_WRAPPER_PIN')
+    env=ctx['environment']; ep=wrapped.env;dr=ep.env
+    require(type(wrapped) is wrapper.BraxAutoResetWrapper and type(ep) is training.EpisodeWrapper
+            and type(dr) is wrapper.BraxDomainRandomizationVmapWrapper and dr.env is env
+            and wrapped.unwrapped is env and ep.episode_length==1000 and ep.action_repeat==1
+            and ctx['r5f_dr_model'] is dr._mjx_model_v and ctx['r5f_dr_axes'] is dr._in_axes,'PAIR_WRAPPER')
+    require(initial.obs['state'].shape==(N,103) and initial.obs['privileged_state'].shape==(N,216),'PAIR_RESET')
+    p.r5f_require_concrete(jax,initial,'R6B4 reset')
+    layout,dr_fields=native_layout(env,dr)
+    ts=payload['training_state'];params=(ts.normalizer_params,ts.params.policy)
+    identity=lambda:sha256(serialization.to_bytes(payload)).hexdigest()
+    frozen=identity()
+    pair=bind_pair(jax,network,params,distribution,ppo_networks,layout,band=approved['band'])
+    old,new,policy_ref,policy_candidate,_,_,cal=pair
+    clone=lambda a:jax.tree_util.tree_map(lambda x:x,a)
+    base=attach_online(jp,clone(initial),online_identity()[0])
+    states=[clone(base),clone(base)]
+    # New fixed common diagnostic stream derived from the restored M30 key,
+    # not a claim of exact generated PPO RNG continuation.
+    local=payload['local_key']
+    require(local.shape==(2,) and local.dtype==jp.uint32,'PAIR_RNG')
+    first=same_state_witness(jax,pair,params,base.obs,jax.random.fold_in(local,0),layout)
+    def make_act(net,policy):
+        d=net.parametric_action_distribution
+        def act(obs,key):
+            a,x=policy(obs,key); z=x['raw_action']
+            l=net.policy_network.apply(*params,obs); prob=d.log_prob(l,z)
+            def same(u,v):
+                return jp.all(jp.isfinite(u)&jp.isfinite(v)&(u==v)&(jp.signbit(u)==jp.signbit(v)))
+            ok=same(a,d.postprocess(z))&same(prob,x['log_prob'])&jp.all(jp.isfinite(l))
+            return a,ok
+        return jax.jit(act)
+    actors=[make_act(old,policy_ref),make_act(new,policy_candidate)]
+    step=jax.jit(lambda state,action:wrapped.step(clone(state),action))
+    traces=[{k:[] for k in TRACE_FIELDS} for _ in range(2)]
+    witnesses=[dict(live_ctrl_rows=0,terminal_ctrl_unobserved=0,source_reconstruction_discordant=0) for _ in range(2)]
+    for tick in range(TICKS):
+        key=jax.random.fold_in(local,tick)
+        for arm in (0,1):
+            before=states[arm];action,ok=actors[arm](before.obs,key)
+            require(bool(ok),'PAIR_ACTUAL_INFERENCE')
+            after=p.r5f_model_call(jax,env,dr,lambda:jax.block_until_ready(step(before,action)),'R6B4 step')
+            row,w=project_tick(jax,before,after,action,layout,env.mjx_model)
+            for k,v in row.items():traces[arm][k].append(v)
+            for k,v in w.items():witnesses[arm][k]+=v
+            states[arm]=after
+        if tick==0 or (tick+1)%64==0 or tick+1==TICKS:
+            print('CAP1_R6B4_PAIRED_TICK',tick+1,flush=True)
+    require(identity()==frozen,'PAIR_FROZEN_M30')
+    a,b=({k:np.stack(v,axis=0) for k,v in arm.items()} for arm in traces)
+    pin,report=persist_pair(ctx['out']/'r6b4_trace.npz',a,b)
+    return dict(report,trace_sha256=pin,parent_sha256=PARENT_SHA,
+        typed_payload_unchanged=True,typed_payload_serialized_sha256=frozen,
+        same_state=first,calibration_sha256=cal.digest,dr_fields=list(dr_fields),
+        native_endpoint_witnesses=witnesses,optimizer_updates=0,normalizer_updates=0,
+        production_committed_rollouts=0,qualification='DESCRIPTIVE_ONLY')
