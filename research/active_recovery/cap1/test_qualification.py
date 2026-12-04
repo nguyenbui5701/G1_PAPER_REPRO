@@ -11,7 +11,7 @@ class Tests(unittest.TestCase):
         self.old={'old.py':q.sha(b'x=1\n'),q.PREFIX+'modified.py':q.sha(b'x=0\n')}
         self.files={'old.py':b'x=1\n',**self.delta,**self.new}
         self.tracked={k:q.blob(v) for k,v in self.files.items()}
-        self.changed=set(self.delta)|set(self.new)|set(q.DOCS)|set(q.ARCHIVE)
+        self.changed=set(self.delta)|set(self.new)|set(q.DOCS)|set(q.ARCHIVE)|{q.ROOT_PATH}
         p=patch.object(q,'DELTA',{k[len(q.PREFIX):]:q.blob(v) for k,v in self.delta.items()});p.start();self.addCleanup(p.stop)
     def verify(self):return q.verify_sources(self.old,self.changed,self.files.__getitem__,self.tracked.__getitem__)
     def test_exact(self):self.assertEqual(self.verify(),{k:q.sha(v) for k,v in self.files.items()})
@@ -30,6 +30,26 @@ class Tests(unittest.TestCase):
     def test_untracked_mutation(self):
         self.files[q.PREFIX+q.NEW[0]]=b'z=9\n'
         with self.assertRaisesRegex(RuntimeError,'TRACKED_PIN'):self.verify()
+    def test_lc_historical_pin(self):
+        raw=b'x=1\nBINDING_ACCEPTANCE={"approved": True}\ny=2\n'
+        normal=b'x=1\nBINDING_ACCEPTANCE=None\ny=2\n'
+        k=q.LC_SOURCE
+        self.old[k]=q.sha(normal);self.files[k]=raw;self.tracked[k]=q.blob(raw)
+        with patch.object(q,'LC_RAW_BLOB',q.blob(raw)):
+            self.assertEqual(self.verify()[k],q.sha(raw))
+            self.assertNotEqual(q.sha(raw),self.old[k])
+            for bad in (raw.replace(b'y=2',b'y=3'),raw.replace(b'True',b'False')):
+                self.files[k]=bad;self.tracked[k]=q.blob(bad)
+                with self.assertRaisesRegex(RuntimeError,'LC_RAW_PIN'):self.verify()
+            self.files[k]=raw;self.tracked[k]=q.blob(b'other')
+            with self.assertRaisesRegex(RuntimeError,'TRACKED_PIN'):self.verify()
+            self.tracked[k]=q.blob(raw);self.old[k]=q.sha(b'wrong')
+            with self.assertRaisesRegex(RuntimeError,'OLD_PIN'):self.verify()
+        for bad in (raw+b'BINDING_ACCEPTANCE=None\n',b'x=1\ny=2\n'):
+            with patch.object(q,'LC_RAW_BLOB',q.blob(bad)):
+                with self.assertRaisesRegex(RuntimeError,'LC_ACCEPTANCE_LINE'):q.historical_sha(k,bad)
+        self.assertEqual(q.historical_sha('other.py',raw),q.sha(raw))
+
     def test_compile(self):
         k=q.PREFIX+q.NEW[0];self.files[k]=b'def :\n';self.tracked[k]=q.blob(self.files[k])
         with self.assertRaises(SyntaxError):self.verify()

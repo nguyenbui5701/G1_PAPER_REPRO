@@ -13,6 +13,17 @@ class Tests(unittest.TestCase):
         self.auth=a.expected_marker(self.source,self.launcher)
         self.new=self.old.replace(a.OLD,a.CLOSED)+a.MARKER+a.canonical(self.auth)
     def test_exact(self):self.assertEqual(a.validate_marker(self.old,self.new,self.source,self.launcher),self.auth)
+    def test_distinct_repair_scope(self):
+        self.assertEqual(a.OLD,b'H4IARL_CAP1_PRETRAIN_QUAL_GO: ')
+        self.assertEqual(a.CLOSED,b'H4IARL_CAP1_PRETRAIN_QUAL_CONSUMED: ')
+        self.assertEqual(a.MARKER,b'H4IARL_CAP1_PRETRAIN_QUAL_R1_GO: ')
+        self.assertEqual(a.LAUNCHER,'m463_iarl_cap1_pretrain_qual_r1_launcher.sh')
+        self.assertEqual(self.auth['id'],'H4-M42-CAP1-PRETRAIN-QUAL-R1')
+        self.assertEqual(self.auth['output'],'m463_runs/m470_h4_m42_cap1_pretrain_qual_r1')
+        self.assertEqual(self.auth['scope'],dict(constructor_calls=1,abstract_reset_traces=1,reference_updates=2,cap1_proposals=3,physical_transitions=0,production_optimizer_updates=0))
+        self.assertIs(self.auth['training_authorized'],False)
+        with self.assertRaisesRegex(RuntimeError,'ROOT_DELTA'):a.validate_marker(self.old,self.old,self.source,self.launcher)
+
     def test_mutations(self):
         for bad in (self.old,self.new+b'x',self.new.replace(b'training_authorized":false',b'training_authorized":true'),self.new.replace(b'"cap1_proposals":3',b'"cap1_proposals":4'),self.new.replace(a.CLOSED,a.OLD),self.new.replace(b'# Rules',b'# Changed')):
             with self.assertRaisesRegex(RuntimeError,'ROOT_DELTA'):a.validate_marker(self.old,bad,self.source,self.launcher)

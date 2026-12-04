@@ -5,6 +5,7 @@ paths remain hard held pending distinct one-use admission.
 """
 import hashlib
 import json
+import re
 from pathlib import Path
 import subprocess
 
@@ -30,9 +31,21 @@ DELTA={
  'transaction.py':'520155c9b4854c49014c0259da4ce3d5ee879464',
 }
 NEW=('qualification.py','test_qualification.py','qualification_admission.py','test_qualification_admission.py')
-EXTRA=('m463_iarl_cap1_pretrain_qual_launcher.sh',)
+EXTRA=('m463_iarl_cap1_pretrain_qual_launcher.sh','m463_iarl_cap1_pretrain_qual_r1_launcher.sh')
 DOCS=tuple('docs/research_rules/'+n+'.md' for n in ('ACTIVE_EXPERIMENT','CHANGELOG','CURRENT_STATE','EVIDENCE_INDEX','M41_IARL_RAC','TASK_LEDGER'))
-ARCHIVE=(EVIDENCE,EVIDENCE.replace('.json','_outer.log'),EVIDENCE.replace('.json','_outer.receipt.json'))
+STOP_PINS={
+    "docs/research_rules/evidence/M42_PRETRAIN_QUAL_STOP/stop.json": "546d7b212487e1b6a8b634e7c34d9144267fec0b0e6bfc04c57f98eec169b8e8",
+    "docs/research_rules/evidence/M42_PRETRAIN_QUAL_STOP/attempt.json": "c631fd17623b40cd2c7ab86797e288d7968536f3da89007589a4da9b3a6c27eb",
+    "docs/research_rules/evidence/M42_PRETRAIN_QUAL_STOP/m470_h4_m42_cap1_pretrain_qual_outer.receipt.json": "64b63bfe6fdbff7fb0d1424c5ab80b53a8582ca85eda1b5763edd72f34f86fa0",
+    "docs/research_rules/evidence/M42_PRETRAIN_QUAL_STOP/m470_h4_m42_cap1_pretrain_qual_outer.log": "bee413aaf63f4aa0206be2da6c6cc110dbb5a180c6f07ff91420f47a5f30a17a"
+}
+ARCHIVE=(EVIDENCE,EVIDENCE.replace('.json','_outer.log'),EVIDENCE.replace('.json','_outer.receipt.json'))+tuple(STOP_PINS)
+ROOT_PATH='G1_RESEARCH_RULES.md'
+ROOT_BLOB='ef3730dce9af28dd55d87597113927f13c9c8346'
+REPAIR_BASE='82ed1e02a39ab93aabfb5b5d979b80376479cda3'
+REPAIR_PATHS={PREFIX+n for n in NEW}|{EXTRA[1]}|set(DOCS)|set(STOP_PINS)
+LC_SOURCE='research/active_recovery/lc/production.py'
+LC_RAW_BLOB='a72cf60275110a5553e912b6640d6cad7b2e77d0'
 
 
 def require(ok,label):
@@ -45,16 +58,26 @@ def sha(raw):return hashlib.sha256(raw).hexdigest()
 def blob(raw):return hashlib.sha1(b'blob '+str(len(raw)).encode()+b'\0'+raw).hexdigest()
 
 
+def historical_sha(name,raw):
+    """Replay the accepted LC manifest domain, never normalize arbitrary source."""
+    if name==LC_SOURCE:
+        require(blob(raw)==LC_RAW_BLOB,'LC_RAW_PIN '+name)
+        normalized,n=re.subn(rb'(?m)^BINDING_ACCEPTANCE=[^\n]+\n',b'BINDING_ACCEPTANCE=None\n',raw)
+        require(n==1,'LC_ACCEPTANCE_LINE')
+        return sha(normalized)
+    return sha(raw)
+
+
 def verify_sources(old,changed,read,tracked):
     """Check every historical source byte or exact reviewed replacement."""
     delta={PREFIX+k:v for k,v in DELTA.items()}
     new={PREFIX+k for k in NEW}|set(EXTRA)
-    require(set(changed)==set(delta)|new|set(DOCS)|set(ARCHIVE),'DELTA_INVENTORY')
+    require(set(changed)==set(delta)|new|set(DOCS)|set(ARCHIVE)|{ROOT_PATH},'DELTA_INVENTORY')
     pins={}
     for name in sorted(set(old)|set(delta)|new):
         raw=read(name)
         if name in delta:require(blob(raw)==delta[name],'DELTA_PIN '+name)
-        elif name not in new:require(sha(raw)==old[name],'OLD_PIN '+name)
+        elif name not in new:require(historical_sha(name,raw)==old[name],'OLD_PIN '+name)
         require(blob(raw)==tracked(name),'TRACKED_PIN '+name)
         if name in set(delta)|new and name.endswith('.py'):compile(raw,name,'exec')
         pins[name]=sha(raw)
@@ -75,10 +98,13 @@ def qualify_delta(root,expected_head):
     if current!=expected_head:
         from .qualification_admission import validate_release
         require(validate_release(root,current)['source_head']==expected_head,'RELEASE_SOURCE')
-    require(git('rev-parse',expected_head+':G1_RESEARCH_RULES.md')=='0b0cdb98fec91a1723274f8861305cdd9e7c1168','ROOT')
+    require(git('rev-parse',expected_head+':'+ROOT_PATH)==ROOT_BLOB,'ROOT')
+    require(git('rev-list','--parents','-n','1',expected_head).split()==[expected_head,REPAIR_BASE],'REPAIR_PARENT')
+    require(set(git('diff','--name-only',REPAIR_BASE,expected_head).splitlines())==REPAIR_PATHS,'REPAIR_INVENTORY')
     require(legacy.ssrpc_static_no_native() and not (root/production.OUT).exists() and not (root/production.OUT).is_symlink(),'HOLD')
     def read(name):
         p=root/name;require(p.is_file() and not p.is_symlink(),'FILE '+name);return p.read_bytes()
+    for name,pin in STOP_PINS.items():require(sha(read(name))==pin,'STOP_ARCHIVE '+name)
     report=read(EVIDENCE);require(sha(report)==REPORT_SHA,'ACCEPTED_REPORT')
     old=json.loads(report);require(old['source_head']==BASE and old['runtime_held'] is True and old['training_authorized'] is False,'ACCEPTED_SCOPE')
     pins=verify_sources(old['source'],git('diff','--name-only',BASE,expected_head).splitlines(),read,lambda n:git('rev-parse',expected_head+':'+n))

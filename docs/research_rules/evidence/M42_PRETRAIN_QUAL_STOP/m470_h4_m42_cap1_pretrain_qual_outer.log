@@ -1,0 +1,17 @@
+===== CAP1 DISPOSABLE PRETRAIN QUALIFICATION =====
+EXPECTED_HEAD=82ed1e02a39ab93aabfb5b5d979b80376479cda3
+Traceback (most recent call last):
+  File "<string>", line 1, in <module>
+  File "/home/labrobot/nguyenbui/humanoid/G1_PAPER_REPRO/research/active_recovery/cap1/qualification_admission.py", line 114, in main
+    report=qualify_pretraining(root,args)
+  File "/home/labrobot/nguyenbui/humanoid/G1_PAPER_REPRO/research/active_recovery/cap1/qualification.py", line 314, in qualify_pretraining
+    template,native=qualify_native_template(root,args)
+  File "/home/labrobot/nguyenbui/humanoid/G1_PAPER_REPRO/research/active_recovery/cap1/qualification.py", line 250, in qualify_native_template
+    delta=qualify_delta(root,ctx['source_head'])
+  File "/home/labrobot/nguyenbui/humanoid/G1_PAPER_REPRO/research/active_recovery/cap1/qualification.py", line 84, in qualify_delta
+    pins=verify_sources(old['source'],git('diff','--name-only',BASE,expected_head).splitlines(),read,lambda n:git('rev-parse',expected_head+':'+n))
+  File "/home/labrobot/nguyenbui/humanoid/G1_PAPER_REPRO/research/active_recovery/cap1/qualification.py", line 57, in verify_sources
+    elif name not in new:require(sha(raw)==old[name],'OLD_PIN '+name)
+  File "/home/labrobot/nguyenbui/humanoid/G1_PAPER_REPRO/research/active_recovery/cap1/qualification.py", line 39, in require
+    if not bool(ok):raise RuntimeError('CAP1_QUAL_'+label)
+RuntimeError: CAP1_QUAL_OLD_PIN research/active_recovery/lc/production.py
