@@ -205,6 +205,46 @@ def stage(before_training,before_env,key,sidecar,*,data,derived,next_env,key_sgd
     return out,following,metrics,receipt
 
 
+
+def adam_count(opt_state, adam_type):
+    """Exact scalar Adam counter, with no optimizer reconstruction."""
+    states=[v for v in jax.tree_util.tree_leaves(opt_state,
+        is_leaf=lambda x:isinstance(x,adam_type)) if isinstance(v,adam_type)]
+    if len(states)!=1:
+        raise ValueError('CAP1_ADAM_STATE_COUNT')
+    count=states[0].count
+    if count.shape!=() or count.dtype!=jnp.int32:
+        raise ValueError('CAP1_ADAM_COUNTER_SCHEMA')
+    return count
+
+
+def checked_minibatch(mb, adam_type, carry, *args, **kwargs):
+    """Bind committed updates to the real original/head Adam counters.
+
+    No additional gradient or optimizer update. The existing transaction
+    discards a whole rollout if any minibatch fails this witness.
+    """
+    opt,_,_,head=carry
+    before=adam_count(opt,adam_type)
+    hb=adam_count(head.optimizer,adam_type)
+    if head.count.shape!=() or head.count.dtype!=jnp.int32:
+        raise ValueError('CAP1_HEAD_COUNTER_SCHEMA')
+    prior_ok=(before>=2400)&(before<3920)&(hb>=0)&(hb==head.count)
+    kw=dict(kwargs,provenance_ok=kwargs['provenance_ok']&prior_ok)
+    proposed,metrics=mb(carry,*args,**kw)
+    after=adam_count(proposed[0],adam_type)
+    ha=adam_count(proposed[3].optimizer,adam_type)
+    commit=metrics['cap1_commit']
+    head_update=metrics['cap1_head_update']
+    expected_head=hb+head_update.astype(jnp.int32)
+    ok=prior_ok&(after==before+commit.astype(jnp.int32))&(~head_update|commit)
+    ok=ok&(ha==expected_head)&(proposed[3].count==expected_head)
+    accepted=commit&ok
+    retained=jax.lax.cond(accepted,lambda _:proposed,lambda _:carry,None)
+    return retained,dict(metrics,cap1_commit=accepted,
+        cap1_head_update=head_update&accepted,cap1_aux_active=metrics['cap1_aux_active']&accepted)
+
+
 def callbacks(*,loss_fn,optimizer,gradients,optax,axis,networks,ppo_networks,statistics,linen,normalize_observations):
     """Use the original LC loss/reduction/optimizer; separate head Adam."""
     from . import actor, learning
@@ -224,7 +264,7 @@ def callbacks(*,loss_fn,optimizer,gradients,optax,axis,networks,ppo_networks,sta
         shared_get=actor.shared_get,shared_put=actor.checked_shared_put,latent_apply=latent,
         ppo_optimizer=optimizer,head_optimizer=head_opt,apply_updates=optax.apply_updates,
         policy_kl_fn=policy_kl)
-    return head_opt,mb
+    return head_opt,partial(checked_minibatch,mb,optax.ScaleByAdamState)
 
 
 def epoch2_tiers(sidecar, protected_ok):

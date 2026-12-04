@@ -140,9 +140,9 @@ class Tests(unittest.TestCase):
         code=p.INTEGRATED_CODE
         docs=p.INTEGRATED_DOCS
         evidence={p.EDGE_R1_EVIDENCE+'/'+n for n in p.EDGE_R1_PINS}
-        changed=code|docs|evidence
+        changed=code|docs|evidence|{p.INTEGRATED_LAUNCHER}
         recent={p.CAP_PREFIX+n for n in ('actor.py','rollout_binding.py','production.py',
-            'test_binding.py','test_production.py')}|docs
+            'test_binding.py','test_production.py')}|docs|{p.INTEGRATED_LAUNCHER}
         p.integrated_delta(changed,recent)
         for a,b in ((changed|{'G1_RESEARCH_RULES.md'},recent),
                     (changed-{'research/active_recovery/cap1/actor.py'},recent),

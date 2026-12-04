@@ -545,16 +545,17 @@ CAP_PREFIX = 'research/active_recovery/cap1/'
 INTEGRATED_CODE = frozenset(CAP_PREFIX+n for n in (
     'actor.py','production.py','projection.py','receipt.py','rollout_binding.py',
     'test_binding.py','test_production.py','test_receipt.py'))
+INTEGRATED_LAUNCHER = 'm463_iarl_cap1_integrated_source_qual_launcher.sh'
 INTEGRATED_DOCS = frozenset('docs/research_rules/'+n+'.md' for n in (
     'CURRENT_STATE','ACTIVE_EXPERIMENT','M41_IARL_RAC','TASK_LEDGER','CHANGELOG','EVIDENCE_INDEX'))
 
 
 def integrated_delta(changed, recent):
     """Exact additive scope, not an authorization token."""
-    expected=INTEGRATED_CODE|INTEGRATED_DOCS|{EDGE_R1_EVIDENCE+'/'+n for n in EDGE_R1_PINS}
+    expected=INTEGRATED_CODE|INTEGRATED_DOCS|{INTEGRATED_LAUNCHER}|{EDGE_R1_EVIDENCE+'/'+n for n in EDGE_R1_PINS}
     require(set(changed)==expected,'INTEGRATED_DELTA')
     require(set(recent)=={CAP_PREFIX+n for n in (
-        'actor.py','rollout_binding.py','production.py','test_binding.py','test_production.py')}|INTEGRATED_DOCS,
+        'actor.py','rollout_binding.py','production.py','test_binding.py','test_production.py')}|INTEGRATED_DOCS|{INTEGRATED_LAUNCHER},
         'INTEGRATED_RECENT_DELTA')
 
 
@@ -611,7 +612,7 @@ def qualify_integrated_source(root,expected_head):
     inventory=sorted(n for n in g('ls-files',CAP_PREFIX).splitlines() if n.endswith('.py'))
     require(len(inventory)==41 and set(inventory)<=set(pins),'INTEGRATED_INVENTORY')
     for name in inventory:compile(read(name),name,'exec')
-    for name in sorted(INTEGRATED_DOCS|{EDGE_R1_EVIDENCE+'/'+n for n in EDGE_R1_PINS}):
+    for name in sorted(INTEGRATED_DOCS|{INTEGRATED_LAUNCHER}|{EDGE_R1_EVIDENCE+'/'+n for n in EDGE_R1_PINS}):
         pins[name]=hashlib.sha256(read(name)).hexdigest()
     bs=PathFinder.find_spec('brax',sys.path)
     ms=PathFinder.find_spec('mujoco_playground',sys.path)

@@ -143,4 +143,48 @@ class Tests(unittest.TestCase):
             actor.checked_shared_put(p.replace(value=p.value[:-1]),shared)
 
 
+
+    def test_production_adam_counters(self):
+        from typing import NamedTuple
+        from .rollout_binding import checked_minibatch,adam_count
+        class Adam(NamedTuple):
+            count: object
+        class Head(NamedTuple):
+            optimizer: object
+            count: object
+        base=(Adam(jnp.int32(2400)),jnp.int32(7),jnp.int32(8),
+              Head(Adam(jnp.int32(0)),jnp.int32(0)))
+        def run(mode,enabled=True,valid=True,carry=base):
+            def mb(c,*,provenance_ok):
+                opt,p,key,head=c
+                commit=provenance_ok
+                active=commit&jnp.asarray(enabled)
+                n=commit.astype(jnp.int32)
+                hn=active.astype(jnp.int32)
+                out=(Adam(opt.count+n+(mode==1)*n),p+n,key,
+                    Head(Adam(head.optimizer.count+hn+(mode==2)*n),head.count+hn+(mode==3)*n))
+                return out,dict(cap1_commit=commit,cap1_head_update=active,cap1_aux_active=active)
+            return checked_minibatch(mb,Adam,carry,provenance_ok=jnp.asarray(valid))
+        for enabled in (True,False):
+            out,m=run(0,enabled)
+            self.assertTrue(m['cap1_commit'])
+            self.assertEqual(int(out[0].count),2401)
+            self.assertEqual(int(out[3].count),int(enabled))
+        for mode in (1,2,3):
+            out,m=run(mode)
+            self.assertFalse(m['cap1_commit'])
+            for x,y in zip(jax.tree_util.tree_leaves(out),jax.tree_util.tree_leaves(base)):
+                np.testing.assert_array_equal(x,y)
+        out,m=run(0,valid=False)
+        self.assertFalse(m['cap1_commit'])
+        self.assertEqual(int(out[0].count),2400)
+        out,m=run(0,carry=(Adam(jnp.int32(3920)),*base[1:]))
+        self.assertFalse(m['cap1_commit'])
+        self.assertEqual(int(out[0].count),3920)
+        with self.assertRaisesRegex(ValueError,'CAP1_ADAM_STATE_COUNT'):
+            adam_count((base[0],base[0]),Adam)
+        with self.assertRaisesRegex(ValueError,'CAP1_ADAM_COUNTER_SCHEMA'):
+            adam_count(Adam(jnp.float32(2400)),Adam)
+
+
 if __name__=='__main__':unittest.main()
