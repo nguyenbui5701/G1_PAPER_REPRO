@@ -21,6 +21,37 @@ def fixture():
 class Tests(unittest.TestCase):
 
 
+    def test_r5f_r2e_held_marker_flag_phases(self):
+        from unittest.mock import patch
+        from .qualification import blob
+        from .qualification_admission import canonical
+        from .checkpoint import PARENT_SHA
+        old=b'header\n'+p.R5F_R2D_MARKER+b'{"historical":true}\n'
+        source='1'*40;launcher='2'*64
+        auth=dict(id='H4-M42-CAP1-R5F-R2E',source_head=source,launcher_sha256=launcher,
+            parent_sha256=PARENT_SHA,output=str(p.R5F_R2E_OUT),scope=p.r5f_r2_scope(),training_authorized=False)
+        new=old.replace(p.R5F_R2D_MARKER,p.R5F_R2E_CLOSED)+p.R5F_R2E_MARKER+canonical(auth)
+        with patch.object(p,'R5F_R2E_ROOT_BLOB',blob(old)):
+            self.assertEqual(p.r5f_r2e_marker(old,new,source,launcher),auth)
+            for bad in (old,new+b'OTHER_GO: x\n',new.replace(b'false',b'true'),new+b'\n'):
+                with self.assertRaises(RuntimeError):p.r5f_r2e_marker(old,bad,source,launcher)
+        self.assertEqual(p.r5f_revision_scope('R2E'),p.r5f_r2_scope())
+        self.assertEqual(p.r5f_r2e_flag({'XLA_FLAGS':p.R5F_R2E_FLAG}),p.R5F_R2E_FLAG)
+        for bad in ({},{'XLA_FLAGS':p.R5F_R2D_FLAG},
+                    {'XLA_FLAGS':p.R5F_R2E_FLAG+',scatter_expander'},
+                    {'XLA_FLAGS':p.R5F_R2E_FLAG.replace('true','false')}):
+            with self.assertRaisesRegex(RuntimeError,'R5F_R2E_EXECUTION_FLAG'):p.r5f_r2e_flag(bad)
+        ctx=dict(r5f_revision='R2E')
+        with patch('builtins.print'):
+            for stage in p.R5F_R2E_PHASES:p.r5f_r2e_phase(ctx,stage)
+            with self.assertRaises(RuntimeError):p.r5f_r2e_phase(ctx,p.R5F_R2E_PHASES[-1])
+            p.r5f_r2e_phase(dict(r5f_revision='R2D'),'ignored')
+        raw=b''.join(('CAP1_R5F_R2E_PHASE '+s+'\n').encode() for s in p.R5F_R2E_PHASES)
+        self.assertEqual(p.r5f_r2e_log_phases(raw),p.R5F_R2E_PHASES)
+        self.assertEqual(p.r5f_r2e_log_phases(b''),())
+        with self.assertRaises(RuntimeError):p.r5f_r2e_log_phases(raw+raw)
+
+
     def test_r5f_r2d_witness_gate(self):
         import copy
         row=lambda n:dict(exact=True,tree_equal=True,first_leaves=n,second_leaves=n,
