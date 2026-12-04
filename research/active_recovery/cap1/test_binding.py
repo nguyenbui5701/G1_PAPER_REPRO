@@ -239,6 +239,85 @@ class Tests(unittest.TestCase):
 
 
 
+    def test_r5g3_active_adam_bridge(self):
+        """Synthetic active bridge with actual Optax Adam; no native PPO."""
+        from typing import NamedTuple
+        from functools import partial
+        import optax
+        from . import actor, learning
+        from .rollout_binding import checked_learning_minibatch, adam_count
+        class Params(NamedTuple):
+            policy: object
+            value: object
+            def replace(self,**kw):return self._replace(**kw)
+        params=Params({'params':{n:{'kernel':jnp.full(s,.01,jnp.float32),
+            'bias':jnp.full(s[1],.01,jnp.float32)} for n,s in zip(actor.NAMES,actor.SHAPES)}},
+            tuple(jnp.ones(2,jnp.float32) for _ in range(10)))
+        optimizer=optax.adam(3e-4)
+        head_opt=optax.adam(1e-4,b1=.9,b2=.999,eps=1e-8)
+        opt=optimizer.init(params)
+        opt=(opt[0]._replace(count=jnp.int32(3920)),*opt[1:])
+        head=learning.init_head(head_opt)
+        key=jax.random.PRNGKey(42)
+        carry=(opt,params,key,head)
+        grad=jax.tree_util.tree_map(lambda x:jnp.full_like(x,.001),params)
+        obs=jnp.full((1024,32,103),.1,jnp.float32)
+        data=SimpleNamespace(observation={'state':obs},next_observation={'state':obs+.2},
+            action=jnp.full((1024,32,29),.2,jnp.float32))
+        selected=jnp.arange(1024)<2
+        mask=jnp.zeros((1024,32),bool).at[0,:3].set(True).at[1,:5].set(True).at[2,:].set(True)
+        # A small synthetic latent isolates the real checked gradient/update path.
+        def latent(shared,norm,x):
+            z=jnp.mean(shared[0]['kernel'],axis=0)[:64]
+            return jnp.broadcast_to(z,x.shape[:-1]+(64,))
+        def pgrad(p,n,d,k):
+            return (jnp.float32(1),{'fixture_loss':jnp.float32(1)}),grad
+        def kl(old,new,n,o,v):
+            return jnp.float32(.01),jnp.sum(jnp.any(v,axis=1),dtype=jnp.int32),jnp.asarray(True)
+        mb=partial(learning.stage_lc_minibatch,loss_and_pgrad=pgrad,
+            shared_get=actor.shared_get,shared_put=actor.checked_shared_put,
+            latent_apply=latent,ppo_optimizer=optimizer,head_optimizer=head_opt,
+            apply_updates=optax.apply_updates,policy_kl_fn=kl)
+        kw=dict(row_valid=mask,selected=selected,scale=jnp.ones(67,jnp.float32),
+            enabled=jnp.asarray(True),provenance_ok=jnp.asarray(True))
+        def run(callback=mb,**changes):
+            return checked_learning_minibatch(callback,optax.ScaleByAdamState,carry,data,None,
+                **dict(kw,**changes))
+        def exact(a,b):
+            self.assertEqual(jax.tree_util.tree_structure(a),jax.tree_util.tree_structure(b))
+            for x,y in zip(jax.tree_util.tree_leaves(a),jax.tree_util.tree_leaves(b)):
+                np.testing.assert_array_equal(x,y)
+        updates,ref_opt=optimizer.update(grad,opt)
+        ref_params=optax.apply_updates(params,updates)
+        active,m=run()
+        self.assertTrue(m['cap1_commit'])
+        self.assertTrue(m['cap1_aux_active'])
+        self.assertEqual(int(m['cap1_valid_rows']),8)
+        self.assertEqual(int(m['cap1_kl_rows']),2)
+        self.assertGreater(float(m['cap1_contribution']),0)
+        self.assertEqual(int(adam_count(active[0],optax.ScaleByAdamState)),3921)
+        self.assertEqual(int(adam_count(active[3].optimizer,optax.ScaleByAdamState)),1)
+        self.assertEqual(int(active[3].count),1)
+        exact(active[1].value,ref_params.value)
+        exact(active[1].policy['params']['hidden_3'],ref_params.policy['params']['hidden_3'])
+        self.assertFalse(np.array_equal(active[0][0].mu.policy['params']['hidden_0']['kernel'],
+                                        ref_opt[0].mu.policy['params']['hidden_0']['kernel']))
+        exact(active[2],jax.random.split(key)[0])
+        for changes in (dict(enabled=jnp.asarray(False)),dict(selected=jnp.zeros_like(selected))):
+            off,m=run(**changes)
+            self.assertTrue(m['cap1_commit'])
+            self.assertFalse(m['cap1_aux_active'])
+            exact(off,(ref_opt,ref_params,jax.random.split(key)[0],head))
+        def corrupt(c,*a,**k):
+            out,m=mb(c,*a,**k)
+            return out,dict(m,cap1_valid_rows=m['cap1_valid_rows']+jnp.int32(1))
+        rejected,m=run(corrupt)
+        self.assertFalse(m['cap1_commit'])
+        exact(rejected,carry)
+        rejected,m=run(provenance_ok=jnp.asarray(False))
+        self.assertFalse(m['cap1_commit'])
+        exact(rejected,carry)
+
     def test_production_adam_counters(self):
         from typing import NamedTuple
         from .rollout_binding import checked_minibatch,adam_count

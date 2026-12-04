@@ -2395,7 +2395,7 @@ PRODUCTION_DOCS = frozenset('docs/research_rules/'+n+'.md' for n in (
 
 # Separate the historical integrated-source exceptions from new release edits.
 R5G3_CODE = frozenset('research/active_recovery/cap1/'+n for n in (
-    'production.py','test_production.py','r5g2_admission.py'))
+    'production.py','test_production.py','r5g2_admission.py','test_binding.py'))
 R5G3_DOCS = PRODUCTION_DOCS|{'docs/research_rules/M42_CAP1_R5G2.md'}
 R5G3_ALLOWED = R5G3_CODE|R5G3_DOCS|{PRODUCTION_LAUNCHER}
 R5G3_GENERATED_SHA = '2fc9b2f33a80e9f30f15ded388f443d1a43129cd26a6963bcae9ea43257aadcb'
