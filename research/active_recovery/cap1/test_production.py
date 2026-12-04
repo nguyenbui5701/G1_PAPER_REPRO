@@ -22,6 +22,26 @@ class Tests(unittest.TestCase):
 
 
 
+    def test_r5g_r4_rejects_unpinned_evidence(self):
+        with self.assertRaisesRegex(RuntimeError,'R5G_R4_SHA'):
+            p.r5g_r4_bytes_gate({})
+        raw={k:b'changed' for k in p.R5G_R4_PASS_SHA}
+        with self.assertRaisesRegex(RuntimeError,'R5G_R4_SHA'):
+            p.r5g_r4_bytes_gate(raw)
+
+    def test_r5g_production_scheduler_route_is_held(self):
+        self.assertEqual(p.scheduler_revision_for_context(dict(
+            qualification_role='CAP1_PRODUCTION',training_authorized=True)),'R1')
+        self.assertEqual(p.scheduler_revision_for_context(dict(
+            qualification_role='CAP1_WRAPPED_DIFFERENTIAL',training_authorized=False,r5f_revision='R4')),'R1')
+        self.assertIsNone(p.scheduler_revision_for_context(dict(qualification_role='CAP1_NATIVE_EDGE')))
+        for ctx in (dict(qualification_role='CAP1_PRODUCTION',training_authorized=False),
+                    dict(qualification_role='CAP1_PRODUCTION',training_authorized=True,r5f_revision='R4'),
+                    dict(qualification_role='CAP1_WRAPPED_DIFFERENTIAL',training_authorized=True,r5f_revision='R4')):
+            with self.assertRaises(RuntimeError):
+                p.scheduler_revision_for_context(ctx)
+        self.assertIs(p.PRODUCTION_RELEASE_READY,False)
+
     def test_r5f_r4_held_coverage_scope(self):
         from unittest.mock import patch
         from .qualification import blob

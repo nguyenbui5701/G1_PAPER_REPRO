@@ -1934,14 +1934,116 @@ def environment_class(root,legacy,xp,*,scheduler_revision=None):
     return cls
 
 
+
+# R5G: exact R5F-R4 evidence admission, separate from production runtime GO.
+R5G_R4_RELEASE = '8a1e9f39871332fc2a4fbe094ca6d6b684d03580'
+R5G_R4_SOURCE = 'c43f037df706208b1e5b301aa78250332d997e35'
+R5G_R4_PASS_SHA = {
+    '_outer.receipt.json': '0e62b5803f460f1583442226777134dbf8ea3d0fc9db9623bd7f135ad821de90',
+    '_outer.log': '6e7291a7f1600b74dad926b11718acc0ec2929ec7dfadceb323b1b31462a13ab',
+    '/report.json': '4d1d344e222736c9d6349662cb24d4dde18756b73ae7c44590b3694be428e246',
+    '/attempt.json': 'a5f69c3b7be32d818ad4ffb0c87f6b19b2cc4e7c7d47a8f9c1583a8d55655b0e',
+}
+
+
+def r5g_r4_bytes_gate(raw):
+    """Rehash and replay the immutable accepted reduced-lane result, no native calls."""
+    import json
+    from .qualification_admission import sha
+    from .checkpoint import PARENT_SHA
+    from .core import lane_plan
+    require(set(raw)==set(R5G_R4_PASS_SHA) and all(
+        type(raw[k]) is bytes and 0<len(raw[k])<=256*1024 and
+        sha(raw[k])==v for k,v in R5G_R4_PASS_SHA.items()),'R5G_R4_SHA')
+    receipt=json.loads(raw['_outer.receipt.json'])
+    report=json.loads(raw['/report.json'])
+    attempt=json.loads(raw['/attempt.json'])
+    log=raw['_outer.log']
+    require(receipt['status']=='CAPTURE_COMPLETE' and
+        type(receipt['outer_rc']) is type(receipt['tee_rc']) is int and
+        receipt['outer_rc']==receipt['tee_rc']==0 and
+        receipt['stored_log_bytes']==len(log)==3049 and receipt['stop_sha256'] is None and
+        all(receipt[k]==R5G_R4_PASS_SHA[s] for k,s in (
+            ('outer_log_sha256','_outer.log'),('report_sha256','/report.json'),
+            ('attempt_sha256','/attempt.json'))),'R5G_R4_RECEIPT')
+    auth=dict(id='H4-M42-CAP1-R5F-R4',source_head=R5G_R4_SOURCE,
+        launcher_sha256='01cd8d84d609fbf00730153a262360bea0cf01f83aa16685bf060360499c1e8b',
+        parent_sha256=PARENT_SHA,output=str(R5F_R4_OUT),scope=r5f_r4_scope(),
+        training_authorized=False)
+    counts,status=r5f_replay_trace(report['trace'],ticks=R5F_R4_TICKS)
+    require(all(x['release_head']==R5G_R4_RELEASE for x in (receipt,report,attempt)) and
+        report['authorization']==attempt['authorization']==auth and
+        report['scope']==auth['scope'] and report['attempt_sha256']==R5G_R4_PASS_SHA['/attempt.json'] and
+        report['status']==status=='WRAPPED_DIFFERENTIAL_PASS' and
+        report['counts']==counts==dict(ordinary=12241,first_push=15,repeat_push=6,
+            done=9,truncation=8,after_done=9,boundary=17) and
+        report['lane_ids']==list(r5f_protected_ids(lane_plan(),offset=8)) and
+        report['scheduler_revision']=='R4' and report['compared_leaves']==522 and
+        report['isolated_prephysics_leaves']==531 and report['paired_native_steps']==24576 and
+        report['typed_parent_verified'] is True and report['typed_parent_sha256']==PARENT_SHA and
+        report['constructor_calls']==report['abstract_reset_traces']==1 and
+        report['reduced_lane_diagnostic'] is True and
+        report['production_native_scheduler_verified'] is report['production_peak_vram_verified'] is False and
+        report['xla_flags']==report['source']['xla_flags']==R5F_R2E_FLAG and
+        report['prior_r3_report_sha256']==R5F_R3_HOLD_SHA['/report.json'] and
+        report['prior_reference_repeatability_sha256']==R5F_R2E_PASS_SHA['/report.json'] and
+        report['raw_budget']==r5f_evidence_budget(lane_plan()) and
+        all(x['training_authorized'] is x['promotion_authorized'] is False for x in (receipt,report)),
+        'R5G_R4_REPORT')
+    lines=log.splitlines()
+    require(lines.count(b'CAP1_R5F_R4_TICK_EXACT 1536')==1 and
+        lines.count(b'CAP1_R5F_HOST_EXIT_OK')==1 and
+        lines.count(('CAP1_R5F_RESULT '+R5G_R4_PASS_SHA['/report.json']).encode())==1,
+        'R5G_R4_LOG')
+    gpu=report['gpu']['sampled']
+    require(gpu['total_mib']==12288 and gpu['peak_used_mib']==700 and
+        gpu['samples']==298 and gpu['sampler_errors']==[],'R5G_R4_GPU')
+    return dict(status='REDUCED_PROTECTED_DIFFERENTIAL_ACCEPTED',pins=dict(R5G_R4_PASS_SHA),
+        counts=counts,paired_native_steps=24576,compared_leaves=522,
+        production_native_scheduler_verified=False,production_peak_vram_verified=False,
+        training_authorized=False,promotion_authorized=False)
+
+
+def r5g_r4_evidence(root):
+    """Read the Owner's original local artifacts; never repeat a consumed run."""
+    root=Path(root).resolve()
+    raw={}
+    for suffix in R5G_R4_PASS_SHA:
+        path=Path(str(root/R5F_R4_OUT)+suffix)
+        require(path.is_file() and not path.is_symlink() and path.resolve()==path and
+            0<path.stat().st_size<=256*1024,'R5G_R4_FILE '+suffix)
+        raw[suffix]=path.read_bytes()
+    result=r5g_r4_bytes_gate(raw)
+    stop=root/R5F_R4_OUT/'stop.json'
+    require(not stop.exists() and not stop.is_symlink(),'R5G_R4_STOP')
+    result['prior_r3_acceptance']=r5f_r4_old_evidence(root)
+    return result
+
+
+def scheduler_revision_for_context(ctx):
+    """Route future production to the exact projection tested in R3/R4.
+    
+    The production context itself remains hard-held; this does not qualify
+    mixed-role execution or allow training.
+    """
+    revision=ctx.get('r5f_revision')
+    role=ctx.get('qualification_role')
+    if role=='CAP1_PRODUCTION':
+        require(revision is None and ctx.get('training_authorized') is True,'PRODUCTION_SCHEDULER_CONTEXT')
+        return 'R1'
+    require(revision is None or (revision in ('R1','R2','R2C','R2D','R2E','R3','R4')
+        and role=='CAP1_WRAPPED_DIFFERENTIAL' and ctx.get('training_authorized') is False),
+        'ENV_R5F_REVISION')
+    return 'R1' if revision else None
+
+
 def make_environment(root,config):
     ctx=require_context(root)  # distinct future CAP1 admission only
     require(ctx['config'] is config and ctx['env_type'] is None and ctx['environment'] is None and ctx['constructor_attempted'] is False,'ENV_CONTEXT')
     import m463_coverage_env as legacy
     import jax.numpy as xp
-    revision=ctx.get('r5f_revision')
-    require(revision is None or (revision in ('R1','R2','R2C','R2D','R2E','R3','R4') and ctx.get('qualification_role')=='CAP1_WRAPPED_DIFFERENTIAL' and ctx.get('training_authorized') is False),'ENV_R5F_REVISION')
-    ctx['env_type']=environment_class(root,legacy,xp,scheduler_revision='R1') if revision else environment_class(root,legacy,xp)
+    scheduler_revision=scheduler_revision_for_context(ctx)
+    ctx['env_type']=environment_class(root,legacy,xp,scheduler_revision=scheduler_revision)
     result=ctx['env_type'](config=config)
     require(ctx['environment'] is result and type(result) is ctx['env_type'],'ENV_ID')
     return result
