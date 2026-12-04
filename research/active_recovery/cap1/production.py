@@ -1791,7 +1791,12 @@ def r5f_run(root,args,ctx,evidence):
             r5f_r2e_phase(ctx,'RESET_SYNC_DONE')
         ctx.update(r5f_wrapper=wrapped,r5f_reset_state=initial,r5f_policy=policy,r5f_ids=ids,
                    r5f_dr_model=dr._mjx_model_v,r5f_dr_axes=dr._in_axes,r5f_typed_parent_verified=True)
-        result=r5g1_full_shape(root,wrapped,initial,policy) if full else r5f_wrapped_differential(root,wrapped,initial,policy)
+        if ctx.get('r5g2_scan') is not None:
+            from . import r5g2_scan
+            require(full and ctx['r5g2_scan'] is r5g2_scan.run and ctx['authorization']['id']==r5g2_scan.ID and ctx['r5f_scope']==r5g2_scan.SCOPE,'R5G2_ROUTE')
+            result=r5g2_scan.run(root,ctx,source,ppo,net,payload,wrapped,initial,cfg)
+        else:
+            result=r5g1_full_shape(root,wrapped,initial,policy) if full else r5f_wrapped_differential(root,wrapped,initial,policy)
         after=r5f_check_gpu(sample_gpu())
     gpu=monitor.snapshot()
     require(gpu['samples']>0 and gpu['total_mib']==12288 and not gpu['sampler_errors'] and
