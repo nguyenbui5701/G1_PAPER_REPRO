@@ -91,6 +91,12 @@ class Tests(unittest.TestCase):
         self.assertIn('cap1_lane',s.info)
         for fields in ((),('cap1_lane','cap1_epoch')):
             with self.assertRaises(ValueError):p.strip_scheduler_fields(s,fields)
+    def test_edge_context_collision(self):
+        from unittest.mock import patch
+        from . import edge_admission,qualification_admission
+        with patch.object(edge_admission,'_CONTEXT',{}),patch.object(qualification_admission,'_CONTEXT',{}):
+            with self.assertRaisesRegex(RuntimeError,'CONTEXT_COLLISION'):p.require_context(None)
+
     def test_scheduler_runtime_hold(self):
         with self.assertRaisesRegex(RuntimeError,'CAP1_PRODUCTION_RUNTIME_HELD'):
             p.qualify_native_scheduler(None,None)

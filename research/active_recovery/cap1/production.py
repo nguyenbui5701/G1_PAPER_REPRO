@@ -59,8 +59,11 @@ def read_r4_evidence(root):
 def require_context(root):
     # Only the separately admitted disposable qualification can use the
     # constructor. This does not grant production callback or train access.
-    from .qualification_admission import require_context as qualification_context
-    return qualification_context(root)
+    from . import qualification_admission, edge_admission
+    if edge_admission._CONTEXT is not None:
+        require(qualification_admission._CONTEXT is None,'CONTEXT_COLLISION')
+        return edge_admission.require_context(root)
+    return qualification_admission.require_context(root)
 
 
 def scheduler_cases(phase, support):

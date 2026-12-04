@@ -355,17 +355,14 @@ def validate_reset_schema(state):
     return sizes
 
 
-def qualify_native_template(root,args):
-    """Held one constructor and one abstract wrapped reset; no physical step.
-
-    The future distinct one-use admission must bind args and exact source HEAD.
-    No training, policy restore fallback, generated train call or output writes.
-    """
+def native_environment_bootstrap(root,args,ctx):
+    """Shared exact R4 source/config/constructor admission; no reset or SGD."""
     from . import production
-    ctx=production.require_context(root)
-    require(ctx.get('qualification_role')=='CAP1_DISPOSABLE_LEARNING' and ctx.get('training_authorized') is False and ctx.get('template_attempted') is False and ctx.get('args') is args and ctx.get('template') is None and ctx.get('constructor_attempted') is False and ctx.get('environment') is None and ctx.get('env_type') is None,'TEMPLATE_CONTEXT')
-    ctx['template_attempted']=True
-    delta=qualify_delta(root,ctx['source_head'])
+    require(production.require_context(root) is ctx and ctx.get('args') is args
+            and ctx.get('training_authorized') is False
+            and ctx.get('qualification_role') in ('CAP1_DISPOSABLE_LEARNING','CAP1_NATIVE_EDGE')
+            and ctx.get('constructor_attempted') is False and ctx.get('environment') is None
+            and ctx.get('env_type') is None,'BOOTSTRAP_CONTEXT')
     import copy
     import functools
     import inspect
@@ -404,6 +401,23 @@ def qualify_native_template(root,args):
     ctx['config']=train_cfg
     environment=production.make_environment(root,train_cfg)
     require(environment is ctx['environment'] and environment.action_size==29 and float(environment.dt)==.02,'ENV')
+    return api,cfg,environment
+
+
+def qualify_native_template(root,args):
+    """Held one constructor and one abstract wrapped reset; no physical step.
+
+    The future distinct one-use admission must bind args and exact source HEAD.
+    No training, policy restore fallback, generated train call or output writes.
+    """
+    from . import production
+    ctx=production.require_context(root)
+    require(ctx.get('qualification_role')=='CAP1_DISPOSABLE_LEARNING' and ctx.get('training_authorized') is False and ctx.get('template_attempted') is False and ctx.get('args') is args and ctx.get('template') is None and ctx.get('constructor_attempted') is False and ctx.get('environment') is None and ctx.get('env_type') is None,'TEMPLATE_CONTEXT')
+    ctx['template_attempted']=True
+    delta=qualify_delta(root,ctx['source_head'])
+    api,cfg,environment=native_environment_bootstrap(root,args,ctx)
+    import functools
+    import inspect
     ppo=api['ppo'];raw=Path(inspect.getfile(ppo.train)).read_bytes()
     source=template_source(raw);scope=dict(vars(ppo))
     exec(compile(source,'<CAP1 native template>','exec'),scope)
