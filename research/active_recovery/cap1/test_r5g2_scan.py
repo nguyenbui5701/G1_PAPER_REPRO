@@ -104,3 +104,31 @@ class OnlineCaptureRegression(unittest.TestCase):
             self.assertEqual(result,s.read_diagnostic(out,pin))
             with self.assertRaisesRegex(RuntimeError,'DESCRIPTOR_PIN'):
                 s.read_diagnostic(out,'0'*64)
+
+
+class PrecheckEvidenceTests(unittest.TestCase):
+    def test_independent_predicate_counts(self):
+        import numpy as np
+        from .r5g2_scan import predicate_projection,bind
+        raw="""def f(x):
+    def nested(y):return y>0
+    ok=np.asarray(True)
+    ok=ok&nested(x)&(x<3)
+    return ok
+"""
+        f=bind(predicate_projection(raw,'f','ok'),{'np':np,'jnp':np},'f')
+        value,counts=f(np.asarray([-1,1,4]))
+        np.testing.assert_array_equal(value,[False,True,False])
+        self.assertEqual(list(counts.values()),[0,1,1])
+
+    def test_bad_predicate_counts(self):
+        import numpy as np
+        from .r5g2_scan import predicate_projection,bind
+        raw="""def f(x):
+    bad=(x<0)|(x>3)
+    return bad
+"""
+        f=bind(predicate_projection(raw,'f','bad',True),{'jnp':np},'f')
+        value,counts=f(np.asarray([-1,1,4]))
+        np.testing.assert_array_equal(value,[True,False,True])
+        self.assertEqual(list(counts.values()),[1,1])

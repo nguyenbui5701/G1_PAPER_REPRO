@@ -13,22 +13,22 @@ import textwrap
 
 from . import r5g2_admission as evidence
 
-BASE = '2d1576446a8feee6f561c4acc0c51576b930058b'
+BASE = 'bb2ac876bdd33b898792b56d6b5f83e73e0b7737'
 ROOT = 'G1_RESEARCH_RULES.md'
-ROOT_BLOB = 'a24b53d8d05d9afee624da9ce69ef3abdac335b6'
-OUT = Path('m463_runs/m470_h4_m42_cap1_r5g2_r1')
-LAUNCHER = 'm463_iarl_cap1_r5g2_r1_launcher.sh'
-ID = 'H4-M42-CAP1-R5G2-R1'
-OLD = b'H4IARL_CAP1_R5G2_GO: '
-CLOSED = b'H4IARL_CAP1_R5G2_CONSUMED: '
-MARKER = b'H4IARL_CAP1_R5G2_R1_GO: '
+ROOT_BLOB = 'e1bcd9e5e22298b756ba6c3ba64a2e85af0160fa'
+OUT = Path('m463_runs/m470_h4_m42_cap1_r5g2_r2')
+LAUNCHER = 'm463_iarl_cap1_r5g2_r2_launcher.sh'
+ID = 'H4-M42-CAP1-R5G2-R2'
+OLD = b'H4IARL_CAP1_R5G2_R1_GO: '
+CLOSED = b'H4IARL_CAP1_R5G2_R1_CONSUMED: '
+MARKER = b'H4IARL_CAP1_R5G2_R2_GO: '
 GENERATED_SHA = '2fc9b2f33a80e9f30f15ded388f443d1a43129cd26a6963bcae9ea43257aadcb'
 SCOPE = dict(reset_lanes=8192, ticks=32, native_steps=262144, optimizer_updates=0,
              protected_lanes=7680, learning_lanes=512, online_lanes=128)
 PREFIX = 'research/active_recovery/cap1/'
 DOCS = {'docs/research_rules/'+n+'.md' for n in
         ('CURRENT_STATE','ACTIVE_EXPERIMENT','TASK_LEDGER','CHANGELOG','EVIDENCE_INDEX','M42_CAP1_R5G2')}
-CHANGED = DOCS | {PREFIX+'experience.py', PREFIX+'r5g2_scan.py',
+CHANGED = DOCS | {PREFIX+'r5g2_scan.py',
                   PREFIX+'test_r5g2_scan.py', LAUNCHER}
 
 
@@ -74,7 +74,21 @@ def review_stop(root):
         require(sha(path.read_bytes())==pin,'PRIOR_STOP_PIN '+suffix)
     require(not (old/'report.json').exists() and not (old/'report.json').is_symlink(),
             'PRIOR_STOP_REPORT')
-    return dict(status='CONSUMED_STOP_ACCEPTED',release_head=BASE,pins=pins)
+    prior=dict(status='CONSUMED_STOP_ACCEPTED',release_head='2d1576446a8feee6f561c4acc0c51576b930058b',pins=pins)
+    old=Path(root)/'m463_runs/m470_h4_m42_cap1_r5g2_r1'
+    pins={
+        '/attempt.json':'cf8a4622b375a0cc4c35b9c3ed7a15cec6bf1a4526bcba1346dc264f47be4eaf',
+        '/stop.json':'59a9a0fd4de9af069637ad2a5db70b4ff309521b8e8270830fa35674267ff4ab',
+        '_outer.log':'fd3c4b6215f9e6da5495af38589edf61ad3d3bc33851bb1bcc4ffa8e37a584b2',
+        '_outer.receipt.json':'a0ec183a0c8ec5358df3b535e81c990752e94846ccad3aa10d33e8bf7be081fe',
+    }
+    for suffix,pin in pins.items():
+        path=Path(str(old)+suffix)
+        require(path.is_file() and not path.is_symlink() and path.resolve()==path
+                and 0<path.stat().st_size<=256*1024,'R1_STOP_FILE '+suffix)
+        require(sha(path.read_bytes())==pin,'R1_STOP_PIN '+suffix)
+    require(not (old/'report.json').exists() and not (old/'report.json').is_symlink(),'R1_STOP_REPORT')
+    return dict(status='CONSUMED_STOP_ACCEPTED',release_head=BASE,pins=pins,previous=prior)
 
 
 def admission(root, head):
@@ -134,9 +148,12 @@ def project_scan(source):
     require(type(source) is str and sha(source.encode())==GENERATED_SHA,'SCAN_SOURCE_PIN')
     prefix=_extract(source,'training_step','cap1_stage')
     out='def cap1_collect_only(carry, unused_t):\n'+prefix+(
-        '    return cap1_precheck(training_state,cap_before_env,key,cap_sidecar,data=data,derived=iarl_derived,\n'
+        '    result=cap1_precheck(training_state,cap_before_env,key,cap_sidecar,data=data,derived=iarl_derived,\n'
         '        next_env=state,key_sgd=key_sgd,next_key=new_key,env_step_increment=env_step_per_training_step,\n'
-        '        lc_valid=r12_valid,normalize=None,minibatch=None,source_witness=True,action_postprocess=cap1_postprocess)\n')
+        '        lc_valid=r12_valid,normalize=None,minibatch=None,source_witness=True,action_postprocess=cap1_postprocess)\n'
+        '    result["lc_bad_rows"]=jnp.sum(lc_bad,dtype=jnp.int32)\n'
+        '    result["replay_bad_rows"]=jnp.sum(r12_bad,dtype=jnp.int32)\n'
+        '    return result\n')
     compile(out,'<CAP1 generated collection only>','exec')
     return out
 
@@ -149,9 +166,34 @@ def project_precheck(raw):
     require('continuation_witness(' in head and 'experience.collect_online(' in head
             and 'online_action_witness(' in head and 'wrapped_transition_witness(' in head
             and 'transaction.stage_rollout(' not in head,'PRECHECK_ANCHORS')
-    out=head+'''    bits=pack_online_witness(jnp,data,mask,ids)
+    out=head+'''    checks=dict(lc_valid=lc_valid,flags_ok=flags_ok,wrapper_ok=wrapper_ok,
+        scale_ok=scale_ok,source_ok=source_ok,identity_ok=identity_ok,
+        protected_ok=protected_ok,experience_ok=experience_ok,census_ok=~c1.bad,
+        epoch_ok=sidecar.epoch_started==epoch,rollout_ok=(sidecar.rollouts>=0)&(sidecar.rollouts<38),
+        online_ok=online_ok,action_ok=online_action_witness(jnp,data,ids,action_postprocess),
+        increment_ok=jnp.asarray(env_step_increment==262144),
+        continuation_ok=continuation_witness(jnp,before_training.env_steps,
+            adam_count(before_training.optimizer_state,optax.ScaleByAdamState),
+            before_training.normalizer_params.count,sidecar.head.count,
+            adam_count(sidecar.head.optimizer,optax.ScaleByAdamState),sidecar.rollouts))
+    details=cap1_details(data,derived,before_env,next_env,learning,ids,learn_ids,mask,sidecar,epoch,c0,rows)
+    a=data.action[ids];raw=data.extras['policy_extras']['raw_action'][ids];expected_action=action_postprocess(raw)
+    count=lambda q:jnp.sum(q,dtype=jnp.int32)
+    details.update(action_numeric_mismatch=count(expected_action!=a),
+        action_nonfinite=count(~jnp.isfinite(a)|~jnp.isfinite(raw)|~jnp.isfinite(expected_action)),
+        action_out_of_range=count(jnp.abs(a)>1),
+        identity_epoch_boundary_bad=count(boundary&(before_env.info['cap1_episode']!=-1)),
+        identity_initial_checked_bad=count(before_env.info['cap1_checked']!=jnp.where(learning,0,32*(sidecar.rollouts%19))),
+        scale_nonfinite=count(~jnp.isfinite(new_scale)))
+    counters=dict(env_steps=before_training.env_steps,
+        adam=adam_count(before_training.optimizer_state,optax.ScaleByAdamState),
+        normalizer=before_training.normalizer_params.count,head=sidecar.head.count,
+        head_adam=adam_count(sidecar.head.optimizer,optax.ScaleByAdamState),
+        rollouts=sidecar.rollouts,epoch_started=sidecar.epoch_started)
+    bits=pack_online_witness(jnp,data,mask,ids)
     events=data.extras['state_extras']['m463_event']==1
     return dict(valid=valid,lc_valid=lc_valid,wrapper_ok=wrapper_ok,identity_ok=identity_ok,
+        checks=checks,details=details,counters=counters,
         protected_rows=protected_rows,learning_rows=jnp.sum(learning,dtype=jnp.int32)*32,
         protected_events=jnp.sum(events&~learning[:,None],dtype=jnp.int32),
         learning_events=jnp.sum(events&learning[:,None],dtype=jnp.int32),
@@ -173,6 +215,106 @@ def bind(source, scope, name):
     return ns[name]
 
 
+DETAIL_TARGETS=(('rollout_binding','wrapped_transition_witness','ok',False),
+    ('rollout_binding','protected_row_witness','ok',False),('rollout_binding','row_mask','ok',False),
+    ('census','lane_witness','ok',False),('census','project','ok',False),
+    ('experience','_meta','ok',False),('census','tick','bad',True))
+
+
+def predicate_projection(raw,name,accumulator,bad=False):
+    """Preserve the original predicate and additionally count each constituent."""
+    tree=ast.parse(textwrap.dedent(raw))
+    require(len(tree.body)==1 and isinstance(tree.body[0],ast.FunctionDef)
+            and tree.body[0].name==name,'DETAIL_AST '+name)
+    fn=tree.body[0];op=ast.BitOr if bad else ast.BitAnd
+    class Rewrite(ast.NodeTransformer):
+        def __init__(self):self.n=0
+        def term(self,node):
+            if isinstance(node,ast.BinOp) and isinstance(node.op,op):
+                node.left=self.term(node.left);node.right=self.term(node.right)
+                return node
+            if isinstance(node,ast.Name) and node.id==accumulator:return node
+            self.n+=1
+            label=f'{name}_L{node.lineno}_{self.n}'
+            return ast.copy_location(ast.Call(func=ast.Name(id='_cap1_note',ctx=ast.Load()),
+                args=[node,ast.Constant(label)],keywords=[]),node)
+        def visit_FunctionDef(self,node):return node
+        def visit_Assign(self,node):
+            if len(node.targets)==1 and isinstance(node.targets[0],ast.Name) and node.targets[0].id==accumulator:
+                node.value=self.term(node.value)
+            return node
+        def visit_Return(self,node):
+            node.value=ast.Tuple(elts=[node.value,ast.Name(id='_cap1_counts',ctx=ast.Load())],ctx=ast.Load())
+            return node
+    rw=Rewrite();fn.body=[rw.visit(n) for n in fn.body]
+    require(rw.n>0,'DETAIL_TERMS '+name)
+    helper=ast.parse("""_cap1_counts={}
+def _cap1_note(v,label):
+    q=jnp.asarray(v)
+    _cap1_counts[label+'_'+str(len(_cap1_counts))]=jnp.sum(q if CAP1_BAD else ~q,dtype=jnp.int32)
+    return v
+""".replace('CAP1_BAD',str(bool(bad)))).body
+    fn.body=helper+fn.body;ast.fix_missing_locations(tree)
+    return ast.unparse(tree)
+
+
+def detail_source(raw,name,acc,bad):
+    nodes=[n for n in ast.parse(raw).body if isinstance(n,ast.FunctionDef) and n.name==name]
+    require(len(nodes)==1,'DETAIL_SOURCE '+name)
+    projected=predicate_projection(ast.get_source_segment(raw,nodes[0]),name,acc,bad)
+    compile(projected,'<CAP1 detail '+name+'>','exec')
+    return projected
+
+
+def make_details(expected):
+    from . import rollout_binding as rb,census,experience
+    jax,jnp=rb.jax,rb.jnp
+    modules=dict(rollout_binding=rb,census=census,experience=experience)
+    f={}
+    for module,name,acc,bad in DETAIL_TARGETS:
+        m=modules[module];projected=detail_source(inspect.getsource(m),name,acc,bad)
+        require(sha(projected.encode())==expected[module+'.'+name],'DETAIL_RUNTIME_PIN '+name)
+        f[name]=bind(projected,dict(vars(m),jnp=jnp),name)
+    def details(data,derived,before,after,learning,ids,learn_ids,mask,side,epoch,c0,rows):
+        from .core import lane_plan
+        result={}
+        def put(label,counts):result.update({label+'_'+k:v for k,v in counts.items()})
+        _,c=f['wrapped_transition_witness'](jnp,data,before,after);put('wrapper',c)
+        _,c=f['protected_row_witness'](jnp,before,after,learning);put('protected',c)
+        _,c=f['row_mask'](data);put('mask',c)
+        _,c=f['lane_witness'](before,after,data,learn_ids,learning,epoch,side.tiers);put('lane',c)
+        _,c=f['project'](data,derived,learn_ids);put('source',c)
+        plan=lane_plan();dense=set(plan['dense'])
+        for label,group in (('dense',plan['dense']),('sparse',plan['sparse']),
+                ('online_missing',tuple(i for i in plan['online'] if i not in dense))):
+            _,c=f['_meta'](jnp,data,derived,before,jnp.asarray(group,jnp.int32),side.rollouts,mask)
+            put(label,c)
+        def tick_scan(state,row):
+            (following,_),counts=f['tick'](state,row)
+            return following,counts
+        _,counts=jax.lax.scan(tick_scan,c0,rows)
+        put('census',{k:jnp.sum(v,dtype=jnp.int32) for k,v in counts.items()})
+        return result
+    return details
+
+
+def precheck_evidence(host,ctx,source_pin,projection_pin,precheck_pin):
+    import numpy as np
+    def scalar(v):
+        a=np.asarray(v)
+        require(a.shape==() and a.dtype.kind in 'bifu','EVIDENCE_SCALAR')
+        value=a.item()
+        return str(value) if a.dtype.kind=='f' and not np.isfinite(a) else value
+    fields=('valid','lc_valid','wrapper_ok','identity_ok','protected_rows','learning_rows',
+        'protected_events','learning_events','valid_rows','lc_bad_rows','replay_bad_rows')
+    return dict(status='ACTUAL_PRECHECK_CAPTURE',release_head=ctx['release_head'],
+        attempt_sha256=ctx['attempt_sha256'],generated_sha256=source_pin,
+        source_projection_sha256=projection_pin,precheck_sha256=precheck_pin,
+        optimizer_updates=0,production_committed_rollouts=0,training_authorized=False,
+        **{k:scalar(host[k]) for k in fields},
+        **{k:{n:scalar(v) for n,v in host[k].items()} for k in ('checks','details','counters')})
+
+
 def static_preflight(root,generated):
     import subprocess
     from .qualification_admission import git
@@ -189,8 +331,12 @@ def static_preflight(root,generated):
     require(len(stage)==1,'STATIC_STAGE')
     pre=project_precheck(ast.get_source_segment(raw,stage[0]))
     projected=project_scan(generated)
+    detail_pins={}
+    for module,name,acc,bad in DETAIL_TARGETS:
+        raw=(root/(PREFIX+module+'.py')).read_text()
+        detail_pins[module+'.'+name]=sha(detail_source(raw,name,acc,bad).encode())
     return dict(compiled_modules=len(paths),projection_sha256=sha(projected.encode()),
-                precheck_sha256=sha(pre.encode()),native_execution=False)
+                precheck_sha256=sha(pre.encode()),detail_pins=detail_pins,native_execution=False)
 
 
 def read_diagnostic(out,pin):
@@ -291,7 +437,7 @@ def run(root,ctx,source,ppo,net,payload,wrapped,initial,cfg):
     epoch_key,_=jax.random.split(payload['local_key'])
     key=jax.random.split(epoch_key,1)
     pre=project_precheck(inspect.getsource(rb.stage))
-    precheck=bind(pre,vars(rb),'stage')
+    precheck=bind(pre,dict(vars(rb),cap1_details=make_details(ctx['static_collection']['detail_pins'])),'stage')
     projected=project_scan(source)
     static=ctx['static_collection']
     require(sha(projected.encode())==static['projection_sha256'] and sha(pre.encode())==static['precheck_sha256'],'PROJECTION_RUNTIME_PIN')
@@ -307,9 +453,15 @@ def run(root,ctx,source,ppo,net,payload,wrapped,initial,cfg):
         lambda:jax.block_until_ready(execute((rep(ts),state,key,rep(side)))),'G2 generated scan')
     print('CAP1_R5G2_SCAN_SYNC_DONE',flush=True)
     host=jax.tree_util.tree_map(lambda a:np.asarray(jax.device_get(a))[0],got)
+    out=ctx['out']
+    from .qualification_admission import write_once
+    witness=precheck_evidence(host,ctx,sha(source.encode()),sha(projected.encode()),sha(pre.encode()))
+    witness_pin=write_once(out/'actual_precheck.json',witness)
+    ctx['actual_precheck_sha256']=witness_pin
+    print('CAP1_R5G2_ACTUAL_PRECHECK '+witness_pin+' '+json.dumps(witness['checks'],sort_keys=True),flush=True)
+    require(witness['valid']==all(v for k,v in witness['checks'].items() if k!='protected_ok'),'ACTUAL_PRECHECK_RECONCILE')
     require(all(bool(host[k]) for k in ('valid','lc_valid','wrapper_ok','identity_ok')) and
         int(host['protected_rows'])==245760 and int(host['learning_rows'])==16384,'ACTUAL_PRECHECK')
-    out=ctx['out']
     summary=dict(status='DIAGNOSTIC_RAW_DESCRIPTOR',attempt_sha256=ctx['attempt_sha256'],
         generated_sha256=sha(source.encode()),projection_sha256=sha(projected.encode()),
         precheck_sha256=sha(pre.encode()),native_steps=262144,optimizer_updates=0,
@@ -328,7 +480,7 @@ def run(root,ctx,source,ppo,net,payload,wrapped,initial,cfg):
         production_peak_vram_verified=False,actual_transition_provenance_verified=True,
         production_optimizer_updates=0,production_committed_rollouts=0,physical_transitions=262144,
         source_projection_sha256=summary['projection_sha256'],precheck_sha256=summary['precheck_sha256'],
-        generated_sha256=summary['generated_sha256'],raw_descriptor_sha256=pin,
+        generated_sha256=summary['generated_sha256'],raw_descriptor_sha256=pin,actual_precheck_sha256=witness_pin,
         raw=saved,events=events,protected_rows=245760,learning_rows=16384,
         training_authorized=False,promotion_authorized=False)
 
@@ -374,6 +526,6 @@ def main(argv=None):
         print('CAP1_R5G2_RESULT '+digest,flush=True)
     except BaseException as exc:
         qa.write_once(out/'stop.json',dict(status='STOP',release_head=args.expected_head,attempt_sha256=pin,
-            error=repr(exc)[:2048],training_authorized=False))
+            error=repr(exc)[:2048],actual_precheck_sha256=ctx.get('actual_precheck_sha256'),training_authorized=False))
         raise
     finally:p._R5F_CONTEXT=None
