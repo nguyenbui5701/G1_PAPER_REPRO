@@ -1564,3 +1564,7 @@ Exact base 971fdd42a7dede2c6007ca6d591c76005f709d85; six Git/SHA256 identities, 
 
 ## M42-CAP1 Protected scheduler witness (2026-12-04 ICT)
 Base 57f041b696e1a0a8154ef70160db9cf5518d4626; seven actual source anchors, six Git/SHA256 identities and 24/24 actual CPU JAX synthetic tests documented in M41 master. No actual native projected step or full generated run; no observed native equivalence or learned capability.
+
+
+## M42-CAP1 — per-rollout evidence, independent numeric receipt and LC anchor correction (2026-12-04 ICT)
+Base 8a1077881589a2bc9a59bc3c117c9c69c42a0c6a; exact source/test identities, 7/7 actual numeric reader tests and qualification limits recorded in M41 master. No native evidence or learned capability claim.

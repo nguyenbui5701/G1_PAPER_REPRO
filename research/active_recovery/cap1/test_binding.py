@@ -14,8 +14,10 @@ SOURCE='def train(\n    r12_abort_fn=None,\n):\n'+OLD_HOLD+'''  training_walltim
     (carry,failed), metrics = jax.lax.scan(
         r12_scan, ((training_state,state,key),jnp.asarray(False)),(),length=chunk_rollouts)
     for k,v in metrics.items():
-      if k.startswith(('r12_','ptr_','iarl3_')):
-        pass
+      if k.startswith(('iarl3_','lc_')):
+        reduced[k] = v
+      elif k.startswith(('r12_','ptr_')):
+        reduced[k] = jnp.sum(v,axis=0)
     return carry, metrics
   h4_chunk = jax.pmap(h4_chunk, axis_name=_PMAP_AXIS_NAME, static_broadcasted_argnums=(3,))
   def training_epoch_with_timing(training_state,env_state,key):
@@ -24,11 +26,12 @@ SOURCE='def train(\n    r12_abort_fn=None,\n):\n'+OLD_HOLD+'''  training_walltim
     for idx in range(4):
       h4x_audit_fn('chunk_before', index=idx+1, carry=carry)
       carry,metrics=h4_chunk(*carry,5)
-      if failed:
+      iarl_rollouts={k:metrics.pop(k)[0] for k in tuple(metrics) if k.startswith(('iarl3_','lc_'))}
+      if float(metrics['r12_chunk_failed']) != 0.:
         if r12_abort_fn is not None:
           r12_abort_fn(idx+1,carry,metrics)
       h4x_audit_fn('chunk_after', index=idx+1, carry=carry, metrics=metrics)
-      h4_chunk_fn(idx+1, _unpmap(carry[0]), carry[1], metrics)
+      h4_chunk_fn(idx+1, _unpmap(carry[0]), carry[1], {**metrics,**iarl_rollouts})
     training_state, env_state, _ = _strip_weak_type(carry)
 '''
 
@@ -39,6 +42,9 @@ class Tests(unittest.TestCase):
         self.assertIn('cap_out,cap_sidecar_next,metrics,cap_receipt=cap1_stage(',p)
         self.assertIn('_, cap_host_sidecar = _strip_weak_type(carry)',p)
         self.assertIn('static_broadcasted_argnums=(4,)',p)
+        self.assertIn("if k.startswith(('iarl3_','lc_','cap1_')):",p)
+        self.assertIn("{**cap_legacy_metrics(metrics),**iarl_rollouts}",p)
+        self.assertIn("status='STOP'",p);self.assertIn("status='COMMITTED'",p)
     def test_anchor_reject(self):
         with self.assertRaises(ValueError):_project(SOURCE.replace(OLD_UPDATE,'    pass\n'))
         with self.assertRaises(ValueError):_project(SOURCE+OLD_HOLD)

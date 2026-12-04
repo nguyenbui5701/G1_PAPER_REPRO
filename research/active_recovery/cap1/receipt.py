@@ -1,0 +1,232 @@
+"""Independent host replay of CAP1 rollout receipts (held, no dispatch).
+
+This checks accounting and numerical receipt consistency, not native source
+provenance, physical outcomes, checkpoint identity or the 110-gate inventory.
+"""
+import numpy as np
+
+SCHEDULE = (5, 5, 5, 4, 5, 5, 5, 4)
+SCALARS = ('collected_rows', 'protected_rows', 'scheduler_invalid',
+           'rollout_committed', 'attempted_updates', 'committed_updates',
+           'head_updates', 'active_updates', 'valid_visits', 'unique_valid_rows',
+           'first_failed_minibatch')
+VECTORS = ('mb_valid_rows', 'mb_head_update', 'mb_aux_active', 'mb_aux_loss',
+           'mb_ppo_norm', 'mb_aux_norm', 'mb_alpha', 'mb_contribution')
+
+
+def require(ok, label):
+    if not bool(ok):
+        raise ValueError('CAP1_RECEIPT_' + label)
+
+
+def read_chunk(metrics, *, index, previous_rollouts, previous_head,
+               sidecar_rollouts, sidecar_head, status):
+    """Replay one actual callback's unreplicated per-rollout arrays.
+
+    index is the original 1..4 host chunk index within each epoch. Previous
+    counters must be from the independent persisted prefix (initially zero).
+    On STOP, collected physical rows are charged even for a rejected rollout;
+    skipped scan slots must be all zero. No retry or implicit PASS.
+    """
+    require(all(type(v) is int and v >= 0 for v in
+                (previous_rollouts, previous_head, sidecar_rollouts, sidecar_head)), 'COUNTER_TYPE')
+    starts = tuple(sum(SCHEDULE[:i]) for i in range(8))
+    require(previous_rollouts in starts and previous_head <= 40*previous_rollouts, 'PREFIX')
+    j = starts.index(previous_rollouts)
+    require(type(index) is int and index == j % 4 + 1 and status in ('COMMITTED', 'STOP'), 'ORDER')
+    n = SCHEDULE[j]
+    require(set(metrics) == {'cap1_'+k for k in SCALARS+VECTORS}, 'KEYS')
+    a = {k: np.asarray(metrics['cap1_'+k]) for k in SCALARS+VECTORS}
+    for k, v in a.items():
+        shape = (n,) if k in SCALARS else (n,5,8)
+        require(v.shape == shape and np.isfinite(v).all(), 'SHAPE_FINITE '+k)
+        if k in SCALARS or k in ('mb_valid_rows', 'mb_head_update', 'mb_aux_active'):
+            require(v.dtype == np.dtype('int32'), 'INT_DTYPE '+k)
+        else:
+            require(v.dtype == np.dtype('float32'), 'FLOAT_DTYPE '+k)
+    totals = dict(collected_rows=0, committed_rows=0, protected_rows=0,
+                  attempted_updates=0, committed_updates=0, head_updates=0,
+                  active_updates=0, unique_valid_rows=0, valid_visits=0)
+    committed = 0
+    rejected = False
+    for i in range(n):
+        s = {k: int(a[k][i]) for k in SCALARS}
+        v = {k: a[k][i] for k in VECTORS}
+        if rejected:
+            require(all(x == 0 for x in s.values()) and all(not np.any(x) for x in v.values()), 'POST_STOP')
+            continue
+        require(s['collected_rows'] == 262144 and s['rollout_committed'] in (0,1)
+                and s['scheduler_invalid'] in (0,1), 'COLLECT')
+        require(s['protected_rows'] == (0 if s['scheduler_invalid'] else 245760), 'PROTECTED')
+        require(0 <= s['attempted_updates'] <= 40, 'ATTEMPT')
+        totals['collected_rows'] += s['collected_rows']
+        totals['attempted_updates'] += s['attempted_updates']
+        if not s['rollout_committed']:
+            expected_fail = s['attempted_updates']-1 if s['attempted_updates'] else -1
+            require(s['first_failed_minibatch'] == expected_fail and all(s[k] == 0 for k in
+                    ('committed_updates','head_updates','active_updates','valid_visits','unique_valid_rows'))
+                    and all(not np.any(x) for x in v.values()), 'REJECT_ROLLBACK')
+            rejected = True
+            continue
+        require(not s['scheduler_invalid'] and s['attempted_updates'] == s['committed_updates'] == 40
+                and s['first_failed_minibatch'] == -1, 'COMMIT')
+        u = s['unique_valid_rows']
+        require(0 <= u <= 4096, 'UNIQUE_ROWS')
+        m, h, z = (v[k] for k in ('mb_valid_rows','mb_head_update','mb_aux_active'))
+        pn, an, alpha, contribution, loss = (v[k].astype(np.float64) for k in
+            ('mb_ppo_norm','mb_aux_norm','mb_alpha','mb_contribution','mb_aux_loss'))
+        calibration = previous_rollouts+i == 0
+        require(not calibration or u > 0, 'CALIBRATION_SUPPORT')
+        require(np.all((m >= 0) & (m <= 4096)) and np.all(m.sum(axis=1) == (0 if calibration else u)), 'VISITS')
+        require(np.array_equal(h, (m > 0).astype(np.int32)), 'HEAD_MASK')
+        require(np.all((pn >= 0) & (an >= 0) & (alpha >= 0) & (alpha <= 1)
+                       & (contribution >= 0) & (loss >= 0)), 'NUMERIC_RANGE')
+        enabled = (m > 0) & (pn > 0) & (an > 0)
+        expected = np.zeros_like(alpha)
+        expected[enabled] = np.minimum(1., .1*pn[enabled]/an[enabled])
+        require(np.allclose(alpha, expected, rtol=2e-6, atol=0) and
+                np.all(contribution <= .1*pn + 1e-6*np.maximum(1.,pn)) and
+                np.all(contribution[~enabled] == 0), 'GRADIENT_CAP')
+        require(np.all(an[m == 0] == 0) and np.all(loss[m == 0] == 0) and
+                np.array_equal(z, (contribution > 0).astype(np.int32)), 'AUX_MASK')
+        require((s['head_updates'],s['active_updates'],s['valid_visits']) ==
+                (int(h.sum()),int(z.sum()),int(m.sum())), 'AGGREGATE')
+        for k in ('protected_rows','committed_updates','head_updates','active_updates','unique_valid_rows','valid_visits'):
+            totals[k] += s[k]
+        totals['committed_rows'] += s['collected_rows']
+        committed += 1
+    require(rejected == (status == 'STOP'), 'STATUS')
+    require(sidecar_rollouts == previous_rollouts+committed and
+            sidecar_head == previous_head+totals['head_updates'], 'SIDECAR_COUNTER')
+    return dict(index=j+1, status=status, committed_rollouts=committed,
+                sidecar_rollouts=sidecar_rollouts, sidecar_head=sidecar_head, **totals)
+
+
+# The numeric receipt is small; this is not the dense/sparse experience store
+# or the model checkpoint. A future authorized runtime must reserve the root.
+RECEIPT_CAP = 256*1024
+
+
+def _path(root, index):
+    return root / f'cap1_chunk_{index:02d}.json'
+
+
+def _counter(value):
+    v = np.asarray(value)
+    require(v.shape == () and v.dtype == np.dtype('int32') and v >= 0, 'DEVICE_COUNTER')
+    return int(v)
+
+
+def _json_pairs(pairs):
+    obj = {}
+    for k, v in pairs:
+        require(k not in obj, 'JSON_DUPLICATE')
+        obj[k] = v
+    return obj
+
+
+def _encode(payload):
+    import json
+    return (json.dumps(payload, sort_keys=True, separators=(',', ':'), allow_nan=False)+'\n').encode()
+
+
+def _root(path):
+    from pathlib import Path
+    root = Path(path)
+    require(root.is_dir() and not root.is_symlink(), 'ROOT')
+    return root
+
+
+def _decode_metrics(payload):
+    require(type(payload) is dict and set(payload) == {'cap1_'+k for k in SCALARS+VECTORS}, 'DISK_KEYS')
+    result = {}
+    for k, value in payload.items():
+        name = k[5:]
+        integer = name in SCALARS or name in ('mb_valid_rows','mb_head_update','mb_aux_active')
+        require(type(value) is dict and set(value) == {'dtype','values'} and
+                value['dtype'] == ('int32' if integer else 'float32'), 'DISK_DTYPE '+k)
+        raw = np.asarray(value['values'])
+        require(raw.dtype.kind in ('iu' if integer else 'iuf') and np.isfinite(raw).all(), 'DISK_VALUES '+k)
+        if integer:
+            require(np.all((raw >= -2147483648)&(raw <= 2147483647)), 'DISK_INT_RANGE '+k)
+        arr = raw.astype(value['dtype'])
+        require(np.array_equal(raw,arr.astype(raw.dtype)), 'DISK_ROUNDTRIP '+k)
+        result[k] = arr
+    return result
+
+
+def read_prefix(path):
+    """Reopen the immutable raw receipts and recompute every summary."""
+    import json
+    import hashlib
+    root = _root(path)
+    names = {p.name for p in root.glob('cap1_chunk_*.json')}
+    require(len(names) <= 8 and names == {_path(root,i).name for i in range(1,len(names)+1)}, 'DISK_PREFIX')
+    rows = []
+    previous_rollouts = previous_head = 0
+    for i in range(1,len(names)+1):
+        require(not rows or rows[-1]['status'] == 'COMMITTED', 'DISK_AFTER_STOP')
+        p = _path(root,i)
+        require(p.is_file() and not p.is_symlink() and p.stat().st_size <= RECEIPT_CAP, 'DISK_FILE')
+        with p.open('rb') as f:
+            raw = f.read(RECEIPT_CAP+1)
+        require(len(raw) <= RECEIPT_CAP, 'DISK_CAP')
+        obj = json.loads(raw,object_pairs_hook=_json_pairs)
+        require(type(obj) is dict and set(obj) == {'schema','index','status','sidecar_rollouts','sidecar_head','metrics'}
+                and obj['schema'] == 'CAP1_RECEIPT_V1' and type(obj['index']) is int and obj['index'] == i
+                and _encode(obj) == raw, 'DISK_SCHEMA')
+        row = read_chunk(_decode_metrics(obj['metrics']),index=(i-1)%4+1,
+            previous_rollouts=previous_rollouts,previous_head=previous_head,
+            sidecar_rollouts=obj['sidecar_rollouts'],sidecar_head=obj['sidecar_head'],status=obj['status'])
+        rows.append(dict(row,sha256=hashlib.sha256(raw).hexdigest()))
+        previous_rollouts,previous_head = row['sidecar_rollouts'],row['sidecar_head']
+    return rows
+
+
+def make_callback(path):
+    """Bind the generated chunk/STOP ABI to immutable raw numeric receipts.
+
+    New run only; never resume or overwrite. Does not authorize dispatch,
+    persist model/census/experience tensors, or certify historical LC ledgers.
+    """
+    import os
+    import tempfile
+    root = _root(path)
+    require(not read_prefix(root), 'FRESH_ROOT')
+    expected = []
+
+    def callback(index, sidecar, env, metrics, mastery, *, status):
+        prefix = read_prefix(root)
+        require(prefix == expected and len(prefix) < 8 and
+                (not prefix or prefix[-1]['status'] == 'COMMITTED'), 'CALLBACK_PREFIX')
+        nr = _counter(sidecar.rollouts)
+        nh = _counter(sidecar.head.count)
+        row = read_chunk(metrics,index=index,
+            previous_rollouts=prefix[-1]['sidecar_rollouts'] if prefix else 0,
+            previous_head=prefix[-1]['sidecar_head'] if prefix else 0,
+            sidecar_rollouts=nr,sidecar_head=nh,status=status)
+        obj = dict(schema='CAP1_RECEIPT_V1',index=row['index'],status=status,
+                   sidecar_rollouts=nr,sidecar_head=nh,
+                   metrics={k:dict(dtype=str(np.asarray(v).dtype),values=np.asarray(v).tolist()) for k,v in metrics.items()})
+        raw = _encode(obj)
+        require(len(raw) <= RECEIPT_CAP, 'WRITE_CAP')
+        # Exclusive link: no overwrite even if another writer wins a race.
+        fd, temp = tempfile.mkstemp(prefix='.cap1_receipt_',dir=root)
+        try:
+            with os.fdopen(fd,'wb') as f:
+                f.write(raw); f.flush(); os.fsync(f.fileno())
+            os.link(temp,_path(root,row['index']))
+            dfd = os.open(root,os.O_RDONLY|os.O_DIRECTORY)
+            try:
+                os.fsync(dfd)
+            finally:
+                os.close(dfd)
+        finally:
+            os.unlink(temp)
+        new = read_prefix(root)
+        require(new[:-1] == prefix and len(new) == len(prefix)+1 and
+                all(new[-1][k] == v for k,v in row.items()), 'WRITE_REPLAY')
+        expected[:] = new
+        return new[-1]
+
+    return callback

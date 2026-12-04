@@ -42,7 +42,17 @@ UPDATE='''    cap_out,cap_sidecar_next,metrics,cap_receipt=cap1_stage(
         'cap1_committed_updates':cap_receipt['cap1_committed_minibatches'],
         'cap1_head_updates':jnp.sum(metrics['cap1_head_update'],dtype=jnp.int32),
         'cap1_active_updates':jnp.sum(metrics['cap1_aux_active'],dtype=jnp.int32),
-        'cap1_valid_visits':jnp.sum(metrics['cap1_valid_rows'],dtype=jnp.int32)}
+        'cap1_valid_visits':jnp.sum(metrics['cap1_valid_rows'],dtype=jnp.int32),
+        'cap1_unique_valid_rows':cap_receipt['cap1_unique_valid_rows'],
+        'cap1_first_failed_minibatch':cap_receipt['cap1_first_failed_minibatch'],
+        'cap1_mb_valid_rows':metrics['cap1_valid_rows'].astype(jnp.int32),
+        'cap1_mb_head_update':metrics['cap1_head_update'].astype(jnp.int32),
+        'cap1_mb_aux_active':metrics['cap1_aux_active'].astype(jnp.int32),
+        'cap1_mb_aux_loss':metrics['cap1_aux_loss'],
+        'cap1_mb_ppo_norm':metrics['cap1_ppo_norm'],
+        'cap1_mb_aux_norm':metrics['cap1_aux_norm'],
+        'cap1_mb_alpha':metrics['cap1_alpha'],
+        'cap1_mb_contribution':metrics['cap1_contribution']}
     metrics={k:v for k,v in metrics.items() if not k.startswith('cap1_')}
     metrics.update(cap_counts)
 '''
@@ -71,11 +81,15 @@ EDITS=(
     ('    nonlocal training_walltime\n','    nonlocal training_walltime,cap_host_sidecar\n'),
     ('    carry = (training_state, env_state, key)\n','    if cap_host_sidecar is None:\n      cap_host_sidecar=jax.device_put_replicated(cap_initial(cap_head_opt),jax.local_devices()[:1])\n    if not callable(cap1_chunk_fn):\n      raise RuntimeError("CAP1_CHUNK_CALLBACK_MISSING")\n    env_state, cap_unreplicated, cap_mastery_report = cap_enter_epoch(env_state,_unpmap(cap_host_sidecar),cap1_epoch_guard_fn)\n    cap_host_sidecar=jax.device_put_replicated(cap_unreplicated,jax.local_devices()[:1])\n    carry = (training_state, env_state, key, cap_host_sidecar)\n'),
     ("      h4x_audit_fn('chunk_before', index=idx+1, carry=carry)\n","      h4x_audit_fn('chunk_before', index=idx+1, carry=cap_legacy_carry(carry))\n"),
-    ("          r12_abort_fn(idx+1,carry,metrics)\n","          r12_abort_fn(idx+1,cap_legacy_carry(carry),metrics)\n"),
+    ("      iarl_rollouts={k:metrics.pop(k)[0] for k in tuple(metrics) if k.startswith(('iarl3_','lc_'))}\n",
+     "      iarl_rollouts={k:metrics.pop(k)[0] for k in tuple(metrics) if k.startswith(('iarl3_','lc_'))}\n      cap_rollouts={k:metrics.pop(k)[0] for k in tuple(metrics) if k.startswith('cap1_')}\n"),
+    ("      if float(metrics['r12_chunk_failed']) != 0.:\n        if r12_abort_fn is not None:\n          r12_abort_fn(idx+1,carry,metrics)\n",
+     "      if float(metrics['r12_chunk_failed']) != 0.:\n        try:\n          cap1_chunk_fn(idx+1, _unpmap(carry[3]), carry[1], cap_rollouts, cap_mastery_report, status='STOP')\n        finally:\n          if r12_abort_fn is not None:\n            r12_abort_fn(idx+1,cap_legacy_carry(carry),metrics)\n"),
     ("      h4x_audit_fn('chunk_after', index=idx+1, carry=carry, metrics=metrics)\n","      h4x_audit_fn('chunk_after', index=idx+1, carry=cap_legacy_carry(carry), metrics=cap_legacy_metrics(metrics))\n"),
-    ("      h4_chunk_fn(idx+1, _unpmap(carry[0]), carry[1], metrics)\n","      h4_chunk_fn(idx+1, _unpmap(carry[0]), cap_legacy_state(carry[1]), cap_legacy_metrics(metrics))\n      cap1_chunk_fn(idx+1, _unpmap(carry[3]), carry[1], metrics, cap_mastery_report)\n"),
+    ("      h4_chunk_fn(idx+1, _unpmap(carry[0]), carry[1], {**metrics,**iarl_rollouts})\n",
+     "      h4_chunk_fn(idx+1, _unpmap(carry[0]), cap_legacy_state(carry[1]), {**cap_legacy_metrics(metrics),**iarl_rollouts})\n      cap1_chunk_fn(idx+1, _unpmap(carry[3]), carry[1], cap_rollouts, cap_mastery_report, status='COMMITTED')\n"),
     ('    training_state, env_state, _ = _strip_weak_type(carry)\n','    training_state, env_state, _, cap_host_sidecar = _strip_weak_type(carry)\n    env_state=cap_legacy_state(env_state)\n'),
-    ("      if k.startswith(('r12_','ptr_','iarl3_')):\n","      if k.startswith(('r12_','ptr_','iarl3_','cap1_')):\n"),
+    ("      if k.startswith(('iarl3_','lc_')):\n","      if k.startswith(('iarl3_','lc_','cap1_')):\n"),
 )
 
 

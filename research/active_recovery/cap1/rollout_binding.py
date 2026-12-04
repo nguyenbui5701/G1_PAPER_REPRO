@@ -108,7 +108,8 @@ def stage(before_training,before_env,key,sidecar,*,data,derived,next_env,key_sgd
     following=Sidecar(out.head,out.scale,sidecar.rollouts+committed.astype(jnp.int32),
         accepted,first_epoch,sidecar.tiers,sidecar.epoch_started)
     receipt=dict(receipt,cap1_protected_rows=jnp.where(identity_ok,7680*32,0).astype(jnp.int32),
-        cap1_scheduler_invalid=(~identity_ok).astype(jnp.int32))
+        cap1_scheduler_invalid=(~identity_ok).astype(jnp.int32),
+        cap1_unique_valid_rows=jnp.where(committed,jnp.sum(mask[ids],dtype=jnp.int32),0).astype(jnp.int32))
     return out,following,metrics,receipt
 
 

@@ -1155,3 +1155,7 @@ Held LC class composition, training epoch entry, audit isolation, half1 reader a
 
 ## M42-CAP1 Protected scheduler witness (2026-12-04 ICT)
 Source-local reference, exact comparison and per-lane count/receipt implemented;4 new+20 regression JAX CPU tests PASS. Actual native equivalence, host reader and generated qualification HOLD. See M41 master. No runtime.
+
+
+## M42-CAP1 — per-rollout evidence, independent numeric receipt and LC anchor correction (2026-12-04 ICT)
+Owner continuation, governance2.1.6. Corrected actual LC reducer/callback source anchors; preserve frozen iarl3/LC per-rollout metrics, export separate CAP1 raw per-rollout and per-minibatch receipt on COMMITTED/STOP. New host receipt callback exclusive bounded persistence and independent prefix replay; exact NumPy/Linux fixture 7/7 PASS (reader/callback only). Actual complete generated source, native constructor/wrapper/scheduler, dense/sparse experience capture, real checkpoint/Adam/VRAM, complete110-gate and predictor D01–D04 reader still unqualified. Source PARTIAL; A03–A07 HOLD. No learned capability claim. M30/LC1,9961472/1520, historical110/frozen14 science, root and A ACTIVE/B HOLD unchanged. No native/runtime/CTRL/smoke/retry/comparator rerun/holdout/promotion/B.
