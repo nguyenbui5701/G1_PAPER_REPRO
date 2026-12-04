@@ -149,19 +149,21 @@ def verify_online_overlap(bits,dense_meta,online,dense):
 
 
 def r5f_replay_online_raw(raw,meta,raw_action,source_flags,bits,membership,unique,visits,kl,
-                          *,rollout,postprocess,last=None):
+                          *,rollout,postprocess,last=None,accounting_only=False):
     """Held prospective independent replay; requires persisted full online rows.
 
     source_flags order: discount, seven row_mask invalid flags, truncation,
     h4_source_terminal. The actual native postprocess must be separately pinned
     at admission; a supplied callable alone is not provenance or release proof.
-    This helper is not connected to the V4 producer or current disk ABI.
+    The CPU reader may explicitly select accounting_only=True; that never
+    verifies the native transform or releases the learning integrity gate.
     """
     import hashlib
     import numpy as np
     from .core import lane_plan
     plan=lane_plan();ids=np.asarray(plan['online'],np.int32)
-    require(type(rollout) is int and 0<=rollout<38 and callable(postprocess),'R5F_RAW_CONTEXT')
+    require(type(rollout) is int and 0<=rollout<38 and type(accounting_only) is bool and
+            ((accounting_only and postprocess is None) or (not accounting_only and callable(postprocess))),'R5F_RAW_CONTEXT')
     require(len(ids)==len(set(ids.tolist()))==128 and all(plan['split'][int(i)]=='train' for i in ids),'R5F_RAW_ROLES')
     require(raw.shape==(128,32,235) and raw.dtype==np.float32 and meta.shape==(128,32,12) and meta.dtype==np.int32 and
             raw_action.shape==(128,32,29) and raw_action.dtype==np.float32 and
@@ -177,8 +179,10 @@ def r5f_replay_online_raw(raw,meta,raw_action,source_flags,bits,membership,uniqu
     same=lambda x,y:x.shape==y.shape and x.dtype==y.dtype and x.tobytes()==y.tobytes()
     require(same(n[:,:-1],o[:,1:]),'R5F_RAW_CHAIN')
     if rollout%19:require(last is not None and same(last,o[:,0]),'R5F_RAW_PREVIOUS')
-    expected=np.asarray(postprocess(raw_action))
-    require(np.all(np.abs(a)<=1) and same(expected,a),'R5F_RAW_ACTION')
+    require(np.all(np.abs(a)<=1),'R5F_RAW_ACTION_BOUNDS')
+    if not accounting_only:
+        expected=np.asarray(postprocess(raw_action))
+        require(same(expected,a),'R5F_RAW_ACTION')
     discount=source_flags[...,0]==1;trunc=source_flags[...,8]==1;terminal=source_flags[...,9]==1
     require(np.all(~(trunc&terminal)) and np.array_equal(~discount,trunc|terminal),'R5F_RAW_TERMINAL')
     planes=[discount,np.all(o[...,9:12]==n[...,9:12],axis=-1)]
@@ -197,7 +201,7 @@ def r5f_replay_online_raw(raw,meta,raw_action,source_flags,bits,membership,uniqu
     require(np.isfinite(target).all(),'R5F_RAW_TARGET')
     return n[:,-1].copy(),dict(raw_rows=128*32,valid_rows=unique,valid_trajectories=int(present.sum()),
         unscaled_target_sha256=hashlib.sha256(target.tobytes()).hexdigest(),
-        training_integrity_verified=False)
+        action_transform_checked=not accounting_only,training_integrity_verified=False)
 
 
 def independent_learning_prefix(root,numeric,experience,checkpoints):
@@ -215,7 +219,7 @@ def independent_learning_prefix(root,numeric,experience,checkpoints):
     root=Path(root);plan=lane_plan()
     require(len(numeric)==len(experience['files'])==len(checkpoints['files']) and
             len(numeric) in (4,8),'LEARNING_PREFIX_LENGTH')
-    previous=None;last=None;chunks=[];halves=[]
+    previous=None;last=None;online_last=None;chunks=[];halves=[]
     for j,(row,exp,side) in enumerate(zip(numeric,experience['files'],checkpoints['files']),1):
         require(row['index']==exp['index']==side['index']==j and
                 side['receipt_sha256']==row['sha256']==exp['receipt_sha256'] and
@@ -237,6 +241,16 @@ def independent_learning_prefix(root,numeric,experience,checkpoints):
                 met['cap1_mb_kl_rows'][:c],plan['online'],plan['dense'],start=start,last=last)
         overlap=verify_online_overlap(met[receipt.ONLINE_KEY][:c],arrays['dense_meta'],plan['online'],plan['dense'])
         require(overlap==w['overlap_lanes'],'ONLINE_OVERLAP_COUNT')
+        raw_replay=[]
+        if experience.get('online_raw') is True:
+            for i in range(c):
+                online_last,proof=r5f_replay_online_raw(*store.online_rows(arrays,i),
+                    met[receipt.ONLINE_KEY][i],met[receipt.ONLINE_MB][i],int(met['cap1_unique_valid_rows'][i]),
+                    met['cap1_mb_valid_rows'][i],met['cap1_mb_kl_rows'][i],rollout=start+i,
+                    postprocess=None,last=online_last,accounting_only=True)
+                raw_replay.append(proof)
+        else:
+            require(not any(k in arrays for k in store.ONLINE_FIELDS),'ONLINE_RAW_SCHEMA')
         snap=checkpoint.read(sp,row,exp['sha256'],exp['seen_sha256'],previous)
         require(store._sha_file(ep)==exp['sha256'] and hashlib.sha256(sp.read_bytes()).hexdigest()==side['sha256'],'LEARNING_FILE_CHANGED')
         # The existing first-half guard remains false; no L2 on partial evidence.
@@ -247,7 +261,7 @@ def independent_learning_prefix(root,numeric,experience,checkpoints):
         require(delta is None or math.isfinite(delta),'LEARNING_HEAD_DELTA')
         chunks.append(dict(index=j,**w,head_count=int(snap['head_count']),
             head_sha256=[checkpoint.digest(snap[f'param_{i}']) for i in range(4)],
-            scale_sha256=checkpoint.digest(snap['scale']),head_delta_l2=delta))
+            scale_sha256=checkpoint.digest(snap['scale']),head_delta_l2=delta,online_raw_replay=raw_replay))
         previous=snap
         if j in (4,8):
             q=numeric[j-4:j]
@@ -258,7 +272,9 @@ def independent_learning_prefix(root,numeric,experience,checkpoints):
                 valid_visits=sum(x['valid_visits'] for x in q)))
         del arrays
     return dict(chunks=chunks,halves=halves,typed_sidecar_replay=True,
-                full_online_mask_accounting=True,dense_overlap_only=True,native_equivalence_verified=False,
+                full_online_mask_accounting=True,dense_overlap_only=not experience.get('online_raw',False),
+                full_online_raw_accounting=experience.get('online_raw',False),
+                independent_native_action_transform_verified=False,native_equivalence_verified=False,
                 mastery_release=False,predictor=dict(D01=experience['D01'],
                 D02=None,D03=None,D04=None,status='FIT_NOT_AUTHORIZED'),
                 capability_validated=False)

@@ -475,7 +475,7 @@ class Tests(unittest.TestCase):
         budget=p.r5f_evidence_budget({'online':tuple(range(128)),'dense':tuple(range(118,246))})
         self.assertEqual(budget['minimum_payload'],317648384)
         self.assertEqual(budget['proposed_required_payload'],323874304)
-        self.assertFalse(budget['storage_change_authorized'])
+        self.assertTrue(budget['storage_change_authorized'])
 
 
 if __name__=='__main__':unittest.main()

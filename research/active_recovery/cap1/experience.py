@@ -106,6 +106,28 @@ def collect(xp,data,derived,before,rollout,mask,seen):
     return following,payload,ok
 
 
+def collect_online(xp,data,derived,before,rollout,mask):
+    """Retain missing online rows, actual pre-tanh actions and source flags."""
+    plan=lane_plan();dense=set(plan['dense'])
+    missing=tuple(i for i in plan['online'] if i not in dense)
+    if len(missing)!=118 or len(plan['online'])!=128:
+        raise ValueError('CAP1_ONLINE_CAPTURE_PLAN')
+    ids=xp.asarray(plan['online'],xp.int32);mid=xp.asarray(missing,xp.int32)
+    meta,_,_,_,ok=_meta(xp,data,derived,before,mid,rollout,mask)
+    raw=_raw(xp,data,mid[:,None],xp.arange(32,dtype=xp.int32)[None,:])
+    a=data.extras['policy_extras']['raw_action'][ids]
+    state=data.extras['state_extras']
+    names=('m463_event','h4_boundary','r12_terminal','r12_timeout','h4_changed',
+           'h4_refresh','h4_command_mismatch','truncation','h4_source_terminal')
+    flags=[data.discount[ids]]+[state[k][ids] for k in names]
+    if a.shape!=(128,32,29) or a.dtype!=xp.float32 or any(v.shape!=(128,32) for v in flags):
+        raise ValueError('CAP1_ONLINE_CAPTURE_SCHEMA')
+    for v in flags:ok=ok&xp.all((v==0)|(v==1))
+    ok=ok&xp.all(xp.isfinite(raw))&xp.all(xp.isfinite(a))&xp.all(xp.abs(raw[...,103:132])<=1)
+    return dict(online_missing_raw=raw,online_missing_meta=meta,online_raw_action=a,
+                online_source_flags=xp.stack(flags,axis=-1).astype(xp.int32)),ok
+
+
 def accept(xp,seen,following,payload,committed):
     """Rejected and skipped rollouts supply no diagnostic rows or first-hit credit."""
     return xp.where(committed,following,seen),{

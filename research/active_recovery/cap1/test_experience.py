@@ -132,4 +132,25 @@ class Tests(unittest.TestCase):
         _,_,ok=e.collect(np,data,derived,before,np.int32(0),mask,seen)
         self.assertFalse(ok)
 
+    def test_r5f_online_layout(self):
+        from .core import lane_plan
+        plan=lane_plan()
+        missing=[l for l in plan['online'] if l not in set(plan['dense'])]
+        self.assertEqual(len(missing),118)
+        d=np.asarray(plan['dense'],np.int32);m=np.asarray(missing,np.int32)
+        arrays=dict(dense_raw=np.broadcast_to(d[None,:,None,None],(1,128,32,235)).astype(np.float32),
+            dense_meta=np.broadcast_to(d[None,:,None,None],(1,128,32,12)).copy(),
+            online_missing_raw=np.broadcast_to(m[None,:,None,None],(1,118,32,235)).astype(np.float32),
+            online_missing_meta=np.broadcast_to(m[None,:,None,None],(1,118,32,12)).copy(),
+            online_raw_action=np.zeros((1,128,32,29),np.float32),
+            online_source_flags=np.zeros((1,128,32,10),np.int32))
+        raw,meta,action,flags=store.online_rows(arrays,0)
+        np.testing.assert_array_equal(meta[:,0,0],plan['online'])
+        np.testing.assert_array_equal(raw[:,0,0],plan['online'])
+        self.assertEqual(raw.shape,(128,32,235))
+        self.assertEqual(action.shape,(128,32,29))
+        self.assertEqual(flags.shape,(128,32,10))
+        arrays.pop('online_source_flags')
+        with self.assertRaisesRegex(ValueError,'ONLINE_LAYOUT'):store.online_rows(arrays,0)
+
 if __name__=='__main__':unittest.main()

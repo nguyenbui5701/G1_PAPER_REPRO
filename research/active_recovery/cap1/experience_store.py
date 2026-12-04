@@ -10,9 +10,12 @@ from .experience import WIDTH, META, FLAGS, first_hits
 
 FIELDS = ('dense_raw','dense_meta','sparse_raw','sparse_meta','sparse_selected','sparse_first')
 DISK = ('dense_raw','dense_meta','sparse_raw','sparse_meta','sparse_first','receipt_sha')
-CHUNK_CAP = 24*1024**2
-PAYLOAD_CAP = 151*1024**2
-DISK_CAP = 160*1024**2
+LEGACY_CHUNK_CAP = 24*1024**2
+LEGACY_PAYLOAD_CAP = 151*1024**2
+LEGACY_DISK_CAP = 160*1024**2
+from .storage import EXTENDED_CAP as DISK_CAP, EXTENDED_PAYLOAD as PAYLOAD_CAP, EXTENDED_LIMITS
+CHUNK_CAP = EXTENDED_LIMITS['experience']
+ONLINE_FIELDS = ('online_missing_raw','online_missing_meta','online_raw_action','online_source_flags')
 
 
 def require(ok, key):
@@ -48,7 +51,8 @@ def _empty_state():
 
 def compact(payload, row, previous_seen, sidecar_seen):
     """Discard only rejected/skipped padding; never discard committed dense rows."""
-    require(set(payload)==set(FIELDS), 'PAYLOAD_KEYS')
+    extended=set(payload)==set(FIELDS)|set(ONLINE_FIELDS)
+    require(extended or set(payload)==set(FIELDS), 'PAYLOAD_KEYS')
     a={k:np.asarray(v) for k,v in payload.items()}
     n=(5,5,5,4,5,5,5,4)[row['index']-1]
     c=row['committed_rollouts']
@@ -58,7 +62,12 @@ def compact(payload, row, previous_seen, sidecar_seen):
             'sparse_selected':(n,2048,2),'sparse_first':(n,2048,2)}
     dtypes={'dense_raw':np.float32,'dense_meta':np.int32,'sparse_raw':np.float32,
             'sparse_meta':np.int32,'sparse_selected':np.bool_,'sparse_first':np.uint8}
-    for k in FIELDS:
+    if extended:
+        shapes.update(online_missing_raw=(n,118,32,WIDTH),online_missing_meta=(n,118,32,12),
+                      online_raw_action=(n,128,32,29),online_source_flags=(n,128,32,10))
+        dtypes.update(online_missing_raw=np.float32,online_missing_meta=np.int32,
+                      online_raw_action=np.float32,online_source_flags=np.int32)
+    for k in shapes:
         require(a[k].shape==shapes[k] and a[k].dtype==dtypes[k] and not np.any(a[k][c:]), 'PAYLOAD_SCHEMA '+k)
     seen=np.array(previous_seen,copy=True)
     require(seen.shape==(2048,2) and seen.dtype==np.bool_, 'SEEN')
@@ -72,9 +81,23 @@ def compact(payload, row, previous_seen, sidecar_seen):
     side=np.asarray(sidecar_seen)
     require(side.dtype==np.bool_ and side.shape==seen.shape and np.array_equal(side,seen), 'SIDECAR_SEEN')
     sel=a['sparse_selected'][:c]
-    return dict(dense_raw=a['dense_raw'][:c],dense_meta=a['dense_meta'][:c],
+    result=dict(dense_raw=a['dense_raw'][:c],dense_meta=a['dense_meta'][:c],
                 sparse_raw=a['sparse_raw'][:c][sel],sparse_meta=a['sparse_meta'][:c][sel],
                 sparse_first=a['sparse_first'][:c])
+    if extended:result.update({k:a[k][:c] for k in ONLINE_FIELDS})
+    return result
+
+
+def online_rows(arrays,i):
+    """Reconstruct all 128 online rows in fixed lane order, without duplication."""
+    plan=lane_plan();dense={l:j for j,l in enumerate(plan['dense'])}
+    missing={l:j for j,l in enumerate(l for l in plan['online'] if l not in dense)}
+    require(len(missing)==118 and all(k in arrays for k in ONLINE_FIELDS),'ONLINE_LAYOUT')
+    raw=np.stack([arrays['dense_raw'][i,dense[l]] if l in dense else
+                  arrays['online_missing_raw'][i,missing[l]] for l in plan['online']])
+    meta=np.stack([arrays['dense_meta'][i,dense[l]] if l in dense else
+                   arrays['online_missing_meta'][i,missing[l]] for l in plan['online']])
+    return raw,meta,arrays['online_raw_action'][i],arrays['online_source_flags'][i]
 
 
 def replay(arrays,row,state):
@@ -84,7 +107,9 @@ def replay(arrays,row,state):
     source rows. Only overlapping dense lanes permit independent earliest-row
     recomputation; native provenance still requires actual source qualification.
     """
-    require(set(arrays)==set(DISK)-{'receipt_sha'}, 'DISK_KEYS')
+    base=set(DISK)-{'receipt_sha'}
+    extended=set(arrays)==base|set(ONLINE_FIELDS)
+    require(extended or set(arrays)==base, 'DISK_KEYS')
     seen,last=state;seen=seen.copy()
     c=row['committed_rollouts']; start=row['sidecar_rollouts']-c
     d,dm,s,sm,f=(arrays[k] for k in ('dense_raw','dense_meta','sparse_raw','sparse_meta','sparse_first'))
@@ -93,6 +118,11 @@ def replay(arrays,row,state):
             s.ndim==2 and s.shape[1]==WIDTH and sm.shape==(len(s),12), 'DISK_SHAPE')
     require(d.dtype==s.dtype==np.float32 and dm.dtype==sm.dtype==np.int32, 'DISK_DTYPE')
     plan=lane_plan(); dense=np.asarray(plan['dense'],np.int32); sparse=np.asarray(plan['sparse'],np.int32)
+    if extended:
+        shapes=((c,118,32,WIDTH),(c,118,32,12),(c,128,32,29),(c,128,32,10))
+        dtypes=(np.float32,np.int32,np.float32,np.int32)
+        require(all(arrays[k].shape==shape and arrays[k].dtype==dtype for k,shape,dtype in zip(ONLINE_FIELDS,shapes,dtypes)),'ONLINE_DISK_SCHEMA')
+        require(np.isfinite(arrays['online_raw_action']).all() and np.all((arrays['online_source_flags']==0)|(arrays['online_source_flags']==1)),'ONLINE_DISK_VALUES')
     pos={int(l):j for j,l in enumerate(dense)}
     overlap=np.asarray([j for j,l in enumerate(sparse) if int(l) in pos],np.int32)
     di=np.asarray([pos[int(sparse[j])] for j in overlap],np.int32)
@@ -101,6 +131,12 @@ def replay(arrays,row,state):
         roll=start+i;epoch=1+roll//19;tick=(roll%19)*32
         m=dm[i];raw=d[i]
         _validate(raw,m,dense[:,None],epoch,np.arange(tick,tick+32)[None,:])
+        if extended:
+            online,om,_,flags=online_rows(arrays,i)
+            _validate(online,om,np.asarray(plan['online'],np.int32)[:,None],epoch,np.arange(tick,tick+32)[None,:])
+            predicates=[flags[...,0]==1,np.all(online[...,9:12]==online[...,141:144],axis=-1)]
+            predicates.extend(flags[...,k]==0 for k in range(1,9))
+            require(np.array_equal(np.logical_and.reduce(predicates),_flag(om,'valid')),'ONLINE_DISK_MASK')
         boundary=_flag(m,'boundary')
         if tick==0:
             require(np.all(boundary[:,0]) and np.all(m[:,0,2]==0) and np.all(m[:,0,4]==0), 'EPOCH_BOUNDARY')
@@ -130,7 +166,7 @@ def replay(arrays,row,state):
         seen|=select;at+=n
     require(at==len(s), 'SPARSE_TRAILING')
     size=sum(v.nbytes for v in arrays.values())
-    return (seen,last),dict(dense_rows=c*4096,sparse_rows=at,payload_bytes=size,support=support)
+    return (seen,last),dict(dense_rows=c*4096,sparse_rows=at,payload_bytes=size,support=support,online_raw=extended)
 
 
 def _path(root,index):
@@ -149,14 +185,18 @@ def _read_file(path,sha):
     require(path.is_file() and not path.is_symlink() and path.stat().st_size<=CHUNK_CAP,'FILE')
     with zipfile.ZipFile(path) as z:
         info=z.infolist()
-        require(len(info)==len(DISK) and {v.filename for v in info}=={k+'.npy' for k in DISK}
+        names={v.filename for v in info};base={k+'.npy' for k in DISK}
+        extended=names==base|{k+'.npy' for k in ONLINE_FIELDS}
+        cap=CHUNK_CAP if extended else LEGACY_CHUNK_CAP
+        require((extended or names==base) and len(info)==len(names) and path.stat().st_size<=cap
                 and all(v.compress_type==zipfile.ZIP_STORED for v in info)
-                and sum(v.file_size for v in info)<=CHUNK_CAP,'ZIP')
+                and sum(v.file_size for v in info)<=cap,'ZIP')
     with np.load(path,allow_pickle=False) as a:
-        require(set(a.files)==set(DISK),'NPZ')
+        keys=DISK+ONLINE_FIELDS if extended else DISK
+        require(set(a.files)==set(keys),'NPZ')
         h=a['receipt_sha']
         require(h.dtype==np.uint8 and h.shape==(32,) and h.tobytes().hex()==sha,'RECEIPT_PIN')
-        return {k:a[k] for k in DISK if k!='receipt_sha'}
+        return {k:a[k] for k in keys if k!='receipt_sha'}
 
 
 def persist(root,row,payload,state,sidecar_seen):
@@ -169,10 +209,13 @@ def persist(root,row,payload,state,sidecar_seen):
         with os.fdopen(fd,'wb') as f:
             np.savez(f,**arrays,receipt_sha=np.frombuffer(bytes.fromhex(row['sha256']),np.uint8))
             f.flush();os.fsync(f.fileno())
-        require(os.stat(tmp).st_size<=CHUNK_CAP,'WRITE_CAP')
+        cap=CHUNK_CAP if report['online_raw'] else LEGACY_CHUNK_CAP
+        disk_cap=DISK_CAP if report['online_raw'] else LEGACY_DISK_CAP
+        require(os.stat(tmp).st_size<=cap,'WRITE_CAP')
         require(sum(p.stat().st_size for p in root.glob('cap1_experience_*.npz'))+
                 sum(p.stat().st_size for p in root.glob('cap1_chunk_*.json'))+
-                os.stat(tmp).st_size<=DISK_CAP,'TOTAL_DISK_CAP')
+                sum(p.stat().st_size for p in root.glob('cap1_sidecar_*.npz'))+
+                os.stat(tmp).st_size<=disk_cap,'TOTAL_DISK_CAP')
         os.link(tmp,path)
         dfd=os.open(root,os.O_RDONLY|os.O_DIRECTORY)
         try:os.fsync(dfd)
@@ -189,7 +232,7 @@ def read_all(root):
     root=Path(root);rows=read_prefix(root)
     require({p.name for p in root.glob('cap1_experience_*.npz')}==
             {_path(root,r['index']).name for r in rows},'PAIRING')
-    state=_empty_state();dense=sparse=payload=0;support=[];files=[]
+    state=_empty_state();dense=sparse=payload=0;support=[];files=[];modes=[]
     for row in rows:
         path=_path(root,row['index'])
         require(path.is_file() and not path.is_symlink() and path.stat().st_size<=CHUNK_CAP,'FILE')
@@ -198,9 +241,13 @@ def read_all(root):
         state,r=replay(arrays,row,state)
         require(_sha_file(path)==pin,'EXPERIENCE_CHANGED')
         files.append(dict(index=row['index'],sha256=pin,receipt_sha256=row['sha256'],seen_sha256=hashlib.sha256(np.ascontiguousarray(state[0]).tobytes()).hexdigest()))
+        modes.append(r['online_raw'])
         dense+=r['dense_rows'];sparse+=r['sparse_rows'];payload+=r['payload_bytes'];support.extend(r['support'])
-    disk=sum(p.stat().st_size for p in root.glob('cap1_experience_*.npz'))+sum(p.stat().st_size for p in root.glob('cap1_chunk_*.json'))
-    require(dense<=155648 and sparse<=4096 and payload<=PAYLOAD_CAP and disk<=DISK_CAP,'TOTAL_CAP')
+    require(len(set(modes))<=1,'MIXED_ONLINE_SCHEMA')
+    extended=bool(modes and modes[0]);payload_cap=PAYLOAD_CAP if extended else LEGACY_PAYLOAD_CAP
+    disk_cap=DISK_CAP if extended else LEGACY_DISK_CAP
+    disk=sum(p.stat().st_size for p in root.glob('cap1_experience_*.npz'))+sum(p.stat().st_size for p in root.glob('cap1_chunk_*.json'))+sum(p.stat().st_size for p in root.glob('cap1_sidecar_*.npz'))
+    require(dense<=155648 and sparse<=4096 and payload<=payload_cap and disk<=disk_cap,'TOTAL_CAP')
     require(not support or len({(s,t,l) for s,t,e,l,p,m in support})==len(support),'DUPLICATE_ANCHOR')
     plan=lane_plan();learning=set(plan['learning'])
     require(all(plan['split'][l]=='train' for l in plan['online']),'AUX_SPLIT')
@@ -218,4 +265,4 @@ def read_all(root):
     d01=all(g['ordinary']['episodes']>=256 and g['recovery']['episodes']>=32 for g in groups.values())
     complete=len(rows)==8 and all(r['status']=='COMMITTED' for r in rows) and dense==155648
     return dict(complete=complete,dense_rows=dense,sparse_rows=sparse,payload_bytes=payload,disk_bytes=disk,
-                support=groups,files=files,D01=complete and d01)
+                support=groups,files=files,D01=complete and d01,online_raw=extended)

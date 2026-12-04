@@ -51,4 +51,23 @@ class Tests(unittest.TestCase):
         self.assertIs(scope['h4x_storage'],old_storage)
         with self.assertRaises(AssertionError):original(self.out/'report.json',{})
 
+    def test_r5f_extended_envelope(self):
+        free=self.spec['disk_reserve']+self.spec['output_cap']+s.EXTENDED_CAP
+        self.assertEqual(s.EXTENDED_CAP,336*s.MIB)
+        self.assertEqual(s.EXTENDED_LIMITS['experience'],48*s.MIB)
+        self.assertEqual(s.EXTENDED_PAYLOAD,320*s.MIB)
+        s.check(self.out,self.spec,initial=True,free=free,extended=True)
+        with self.assertRaisesRegex(RuntimeError,'DISK_INITIAL'):
+            s.check(self.out,self.spec,initial=True,free=free-1,extended=True)
+        self.out.mkdir()
+        for j in range(1,8):self.file(f'cap1_experience_{j:02d}.npz',48*s.MIB)
+        self.assertEqual(s.check(self.out,self.spec,free=free,extended=True)['cap1'],336*s.MIB)
+        self.file('cap1_chunk_01.json',1)
+        with self.assertRaisesRegex(RuntimeError,'CAP1_STORAGE_CAP'):
+            s.check(self.out,self.spec,free=free,extended=True)
+        with self.assertRaisesRegex(RuntimeError,'CAP1_FILE'):
+            s.check(self.out,self.spec,free=free)
+        with self.assertRaisesRegex(RuntimeError,'EXTENDED_MODE'):
+            s.check(self.out,self.spec,free=free,extended=1)
+
 if __name__=='__main__':unittest.main()

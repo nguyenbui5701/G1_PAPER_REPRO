@@ -244,7 +244,9 @@ def stage(before_training,before_env,key,sidecar,*,data,derived,next_env,key_sgd
     if type(source_witness) is not bool or (source_witness and not callable(action_postprocess)):
         raise ValueError('CAP1_ONLINE_WITNESS_MODE')
     if source_witness:
-        valid=valid&online_action_witness(jnp,data,ids,action_postprocess)
+        online_payload,online_ok=experience.collect_online(jnp,data,derived,before_env,sidecar.rollouts,mask)
+        experience_payload.update(online_payload)
+        valid=valid&online_ok&online_action_witness(jnp,data,ids,action_postprocess)
     import optax
     valid=valid&(env_step_increment==262144)&continuation_witness(jnp,
         before_training.env_steps,adam_count(before_training.optimizer_state,optax.ScaleByAdamState),

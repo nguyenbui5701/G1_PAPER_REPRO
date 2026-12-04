@@ -239,7 +239,7 @@ def read_prefix(path):
     return rows
 
 
-def make_callback(path, *, include_experience=False, include_checkpoint=False, include_online_witness=False):
+def make_callback(path, *, include_experience=False, include_checkpoint=False, include_online_witness=False, include_raw_online=False):
     """Bind the generated chunk/STOP ABI to immutable raw numeric receipts.
 
     New run only; never resume or overwrite. Does not authorize dispatch,
@@ -254,6 +254,7 @@ def make_callback(path, *, include_experience=False, include_checkpoint=False, i
     expected = []
     require(type(include_experience) is bool and type(include_checkpoint) is bool and (not include_checkpoint or include_experience), 'EXPERIENCE_MODE')
     require(type(include_online_witness) is bool and (not include_online_witness or include_checkpoint),'ONLINE_MODE')
+    require(type(include_raw_online) is bool and (not include_raw_online or include_online_witness),'RAW_ONLINE_MODE')
     require(not list(root.glob('cap1_sidecar_*.npz')), 'FRESH_CHECKPOINT')
     checkpoint_previous=None
     checkpoint_pins=[]
@@ -287,6 +288,7 @@ def make_callback(path, *, include_experience=False, include_checkpoint=False, i
             sidecar_rollouts=nr,sidecar_head=nh,status=status)
         if include_experience:
             # Validate before writing numeric receipt; persistence below pins its digest.
+            require(set(experience)==set(experience_store.FIELDS)|(set(experience_store.ONLINE_FIELDS) if include_raw_online else set()),'RAW_ONLINE_ABI')
             arrays=experience_store.compact(experience,row,experience_state[0],sidecar.sparse_seen)
             staged,_=experience_store.replay(arrays,row,experience_state)
             if include_checkpoint:

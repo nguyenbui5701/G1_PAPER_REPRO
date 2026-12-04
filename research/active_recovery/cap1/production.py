@@ -561,7 +561,7 @@ def r5f_require_context(root):
 
 
 def r5f_evidence_budget(plan):
-    """Prospective full raw union plus pre-tanh actions; no storage authorization."""
+    """Full raw union budget; Owner-approved disk-only extension, not runtime GO."""
     base=r5f_raw_budget(plan)
     extra_raw_action=128*32*38*29*4
     total=base['union_max_payload']+extra_raw_action
@@ -573,7 +573,7 @@ def r5f_evidence_budget(plan):
         source_flags_bytes=flags_bytes,proposed_required_payload=required,
         current_payload_fits=required<=base['payload_cap'],proposed_payload_cap=320*1024**2,
         proposed_disk_cap=336*1024**2,proposed_chunk_cap=48*1024**2,
-        proposed_total_output_cap=848*1024**2,storage_change_authorized=False)
+        proposed_total_output_cap=848*1024**2,storage_change_authorized=True)
 
 
 def r5f_check_gpu(v):
@@ -809,7 +809,7 @@ def _host_callbacks(out,read_report):
     """
     from .receipt import make_callback
     from .gates import first_half
-    chunk=make_callback(out,include_experience=True,include_checkpoint=True,include_online_witness=True)
+    chunk=make_callback(out,include_experience=True,include_checkpoint=True,include_online_witness=True,include_raw_online=True)
     def guard(first_epoch_census):
         # The existing epoch_binding.epoch2_tiers independently consumes the
         # census after this guard; no labels from held predictor test are used.
@@ -903,7 +903,8 @@ PRODUCTION_GO = b'H4IARL_CAP1_GO: '
 PRODUCTION_LAUNCHER = 'm463_iarl_cap1_runtime_launcher.sh'
 PRODUCTION_CODE = frozenset('research/active_recovery/cap1/'+n for n in (
     'production.py','projection.py','rollout_binding.py','receipt.py','gates.py','transaction.py',
-    'test_production.py','test_binding.py','test_receipt.py','test_gates.py','test_transaction.py','qualification.py'))
+    'test_production.py','test_binding.py','test_receipt.py','test_gates.py','test_transaction.py','qualification.py',
+    'storage.py','test_storage.py','experience.py','experience_store.py','test_experience.py'))
 PRODUCTION_DOCS = frozenset('docs/research_rules/'+n+'.md' for n in (
     'CURRENT_STATE','ACTIVE_EXPERIMENT','M41_IARL_RAC','TASK_LEDGER','CHANGELOG','EVIDENCE_INDEX'))
 
@@ -1438,7 +1439,7 @@ def production_release_candidate(root,expected_head):
     admission=production_source_admission(root,expected_head)
     n=production_static_compile(root)
     from .storage import check as storage_check
-    storage_check(out,t.H4X_SPEC,initial=True)
+    storage_check(out,t.H4X_SPEC,initial=True,extended=True)
     receipt_tests=production_receipt_preflight()
     source,_=production_generated_source(production_dependency_source(root))
     ns,pins=build(root)
@@ -1657,7 +1658,7 @@ def build(root):
               ptr_clear_lat_spec=spec,cap_bind_callbacks=bind_callbacks,cap_read_full=read_full,
               cap_artifact_names=artifact_names,cap_partial_evidence=partial_evidence)
     from .storage import bind as bind_storage
-    bind_storage(ns)  # proposed CAP1 envelope; runtime remains held
+    bind_storage(ns,extended=True)  # Owner-approved disk envelope; runtime remains held
     require(sources==CAP_ADAPTER and all(ns[n].__globals__ is ns for n in sources if n!='ptr_clear_lat_chunk_callback'),'NAMESPACE')
     require(vars(v3b)==prior and v3rt._CONTEXT is None and lc._CONTEXT is None,'HISTORICAL_UNCHANGED')
     return ns,sources
