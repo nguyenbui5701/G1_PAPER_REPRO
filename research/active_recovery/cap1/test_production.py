@@ -21,6 +21,25 @@ def fixture():
 class Tests(unittest.TestCase):
 
 
+    def test_r5f_r3_held_marker_scope(self):
+        from unittest.mock import patch
+        from .qualification import blob
+        from .qualification_admission import canonical
+        from .checkpoint import PARENT_SHA
+        old=b'header\n'+p.R5F_R2E_MARKER+b'{"historical":true}\n'
+        source='1'*40;launcher='2'*64
+        scope=dict(reset_lanes=8,ticks=608,paired_native_steps=9728,optimizer_updates=0,prephysics_prefix_pairs=1)
+        self.assertEqual(p.r5f_revision_scope('R3'),scope)
+        auth=dict(id='H4-M42-CAP1-R5F-R3',source_head=source,launcher_sha256=launcher,
+            parent_sha256=PARENT_SHA,output=str(p.R5F_R3_OUT),scope=scope,training_authorized=False)
+        new=old.replace(p.R5F_R2E_MARKER,p.R5F_R3_CLOSED)+p.R5F_R3_MARKER+canonical(auth)
+        with patch.object(p,'R5F_R3_ROOT_BLOB',blob(old)):
+            self.assertEqual(p.r5f_r3_marker(old,new,source,launcher),auth)
+            for bad in (old,new+b'OTHER_GO: x\n',new.replace(b'false',b'true'),new+b'\n'):
+                with self.assertRaises(RuntimeError):p.r5f_r3_marker(old,bad,source,launcher)
+        self.assertEqual(len(p.R5F_R2E_PASS_SHA),5)
+        self.assertNotEqual(p.R5F_R3_OUT,p.R5F_R2E_OUT)
+
     def test_r5f_r2e_held_marker_flag_phases(self):
         from unittest.mock import patch
         from .qualification import blob
@@ -153,7 +172,7 @@ class Tests(unittest.TestCase):
         self.assertEqual(p.r5f_revision_scope('R2'),scope)
         self.assertEqual(p.r5f_revision_scope('R1'),p.r5f_r1_scope())
         self.assertEqual(p.r5f_revision_scope(None),p.r5f_scope())
-        with self.assertRaises(RuntimeError):p.r5f_revision_scope('R3')
+        with self.assertRaises(RuntimeError):p.r5f_revision_scope('INVALID')
         auth=dict(id='H4-M42-CAP1-R5F-R2',source_head=source,launcher_sha256=launcher,
             parent_sha256=PARENT_SHA,output=str(p.R5F_R2_OUT),scope=scope,training_authorized=False)
         new=old.replace(p.R5F_R1_MARKER,p.R5F_R2_CLOSED)+p.R5F_R2_MARKER+canonical(auth)
