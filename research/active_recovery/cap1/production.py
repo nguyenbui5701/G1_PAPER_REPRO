@@ -732,17 +732,20 @@ def main():
     import json
     import os
     parser=argparse.ArgumentParser()
-    parser.add_argument('--qualify-source',action='store_true',required=True)
+    mode=parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument('--qualify-source',action='store_true')
+    mode.add_argument('--qualify-integrated-source',action='store_true')
     parser.add_argument('--expected-head',required=True)
     a=parser.parse_args()
     root=Path(__file__).resolve().parents[3]
-    out=root/'m463_runs/m470_h4_m42_cap1_source_qual.json'
+    out=root/('m463_runs/m470_h4_m42_cap1_integrated_source_qual.json' if a.qualify_integrated_source
+              else 'm463_runs/m470_h4_m42_cap1_source_qual.json')
     require(out.parent.is_dir() and not out.parent.is_symlink() and not out.exists() and not out.is_symlink(),'QUAL_OUTPUT')
-    report=qualify_source(root,a.expected_head)
+    report=(qualify_integrated_source if a.qualify_integrated_source else qualify_source)(root,a.expected_head)
     raw=(json.dumps(report,sort_keys=True,separators=(',',':'),allow_nan=False)+'\n').encode()
     require(len(raw)<=256*1024,'QUAL_REPORT_CAP')
     with out.open('xb') as f:f.write(raw);f.flush();os.fsync(f.fileno())
-    print('CAP1_STATIC_PRODUCTION_QUALIFICATION_PASS '+hashlib.sha256(raw).hexdigest(),flush=True)
+    print(report['status']+' '+hashlib.sha256(raw).hexdigest(),flush=True)
 
 
 if __name__=='__main__':main()
