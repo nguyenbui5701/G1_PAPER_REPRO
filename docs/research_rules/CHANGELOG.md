@@ -1143,3 +1143,6 @@ Governance2.1.6 unchanged. Added isolated actor and transaction modules plus foc
 
 ## M42-CAP1 generated PPO callsite (2026-12-04 ICT)
 Governance2.1.6 unchanged. Added isolated held projection, rollout binding and focused fixtures. No historical executable, numeric treatment, gate, root or runtime change.
+
+## M42-CAP1 learning census (2026-12-04 ICT)
+Governance2.1.6 unchanged. Added CAP1 census/fixture, updated existing CAP1 rollout binding and projection. No historical executable, numerical treatment, frozen gate, root or runtime mutation.

@@ -24,7 +24,7 @@ OLD_UPDATE='''    def r12_update(_):
     optimizer_state,params,normalizer_params,metrics=jax.lax.cond(r12_valid,r12_update,r12_reject,None)
 '''
 UPDATE='''    cap_out,cap_sidecar_next,metrics,cap_receipt=cap1_stage(
-        training_state,cap_before_env,key,cap_sidecar,data=data,next_env=state,
+        training_state,cap_before_env,key,cap_sidecar,data=data,derived=iarl_derived,next_env=state,
         key_sgd=key_sgd,next_key=new_key,env_step_increment=env_step_per_training_step,
         lc_valid=r12_valid,normalize=lambda norm,d:running_statistics.update(
             norm,_remove_pixels(d.observation),pmap_axis_name=_PMAP_AXIS_NAME),

@@ -1555,3 +1555,6 @@ Base f1b12593b4ae3519713e740a378932cd0b2465d8; upstream source pins, four exact 
 
 ## M42-CAP1 held callsite (2026-12-04 ICT)
 Exact base 4ab617c781db4d3d18fd9898ac5b23d05fb70f7b; source pins and three local/Git/SHA256 identities, actual5/5 CPU JAX tests recorded in M41 master. Scaffold projection and synthetic flag/calibration only, no complete generated source or native/optimizer execution.
+
+## M42-CAP1 learning census (2026-12-04 ICT)
+Exact base 8961c0aead4d4702f4561cdf5854343dad2135e9; four Git/SHA256 identities and source pins in M41 master. 15/15 actual CPU JAX synthetic focused tests (10 new+5 related regression). Original RAC1 DEV archive SHA/CRC and decision reviewed; no native execution, actual optimizer/reader or capability proof.

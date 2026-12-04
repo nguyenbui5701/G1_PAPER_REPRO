@@ -9,6 +9,9 @@ class Sidecar(NamedTuple):
     head: object
     scale: object
     rollouts: object
+    census: object
+    first_epoch: object
+    tiers: object
 
 
 FLAGS = ('m463_event','h4_boundary','r12_terminal','r12_timeout',
@@ -60,17 +63,28 @@ def calibration(obs,next_obs,mask):
 
 
 def initial(head_optimizer):
-    from . import learning
-    return Sidecar(learning.init_head(head_optimizer),jnp.ones(67,jnp.float32),jnp.int32(0))
+    from . import learning, census
+    return Sidecar(learning.init_head(head_optimizer),jnp.ones(67,jnp.float32),jnp.int32(0),
+        census.initial(),census.initial(),jnp.ones(6,jnp.int32))
 
 
-def stage(before_training,before_env,key,sidecar,*,data,next_env,key_sgd,next_key,
+def stage(before_training,before_env,key,sidecar,*,data,derived,next_env,key_sgd,next_key,
           env_step_increment,lc_valid,normalize,minibatch):
     """Bridge actual LC replay to CAP1 transaction; sidecar survives host resets."""
-    from . import transaction
+    from . import transaction, census
     from .core import lane_plan
     mask,flags_ok=row_mask(data)
-    ids=jnp.asarray(lane_plan()['online'],jnp.int32)
+    plan=lane_plan()
+    ids=jnp.asarray(plan['online'],jnp.int32)
+    learn_ids=jnp.asarray(plan['learning'],jnp.int32)
+    learning=jnp.zeros(8192,jnp.bool_).at[learn_ids].set(True)
+    epoch=1+sidecar.rollouts//19
+    boundary=sidecar.rollouts%19==0
+    c0=jax.lax.cond(boundary,lambda _:census.initial(),lambda _:sidecar.census,None)
+    rows,source_ok=census.project(data,derived,learn_ids)
+    identity_ok=census.lane_witness(before_env,next_env,data,learn_ids,learning,epoch,sidecar.tiers)
+    identity_ok=identity_ok&(~boundary|jnp.all(before_env.info['cap1_episode']==-1))
+    c1=census.scan(c0,rows,(sidecar.rollouts%19)==18)
     selected=jnp.zeros(8192,jnp.bool_).at[ids].set(True)
     expected_ids=set(lane_plan()['online'])
     expected=jnp.asarray([i in expected_ids for i in range(8192)],jnp.bool_)
@@ -79,7 +93,7 @@ def stage(before_training,before_env,key,sidecar,*,data,next_env,key_sgd,next_ke
         lambda _:calibration(data.observation['state'][ids],data.next_observation['state'][ids],mask[ids]),
         lambda _:(sidecar.scale,jnp.asarray(True)),None)
     # Enforce the original continuation budget and calibration once only.
-    valid=lc_valid&flags_ok&scale_ok&(sidecar.rollouts>=0)&(sidecar.rollouts<38)
+    valid=lc_valid&flags_ok&scale_ok&source_ok&identity_ok&~c1.bad&(sidecar.rollouts>=0)&(sidecar.rollouts<38)
     valid=valid&(env_step_increment==262144)&(before_training.env_steps==15728640+262144*sidecar.rollouts)
     before=transaction.Snapshot(before_training,before_env,key,sidecar.head,sidecar.scale)
     out,metrics,receipt=transaction.stage_rollout(before,data=data,row_valid=mask,selected=selected,
@@ -87,7 +101,10 @@ def stage(before_training,before_env,key,sidecar,*,data,next_env,key_sgd,next_ke
         next_env_steps=before_training.env_steps+env_step_increment,next_scale=new_scale,valid=valid,
         normalize=normalize,minibatch=minibatch,enabled=~first,calibrating=first)
     committed=receipt['cap1_rollout_commit']
-    following=Sidecar(out.head,out.scale,sidecar.rollouts+committed.astype(jnp.int32))
+    accepted=jax.lax.cond(committed,lambda _:c1,lambda _:sidecar.census,None)
+    first_epoch=jax.lax.cond(committed&(sidecar.rollouts==18),lambda _:c1,lambda _:sidecar.first_epoch,None)
+    following=Sidecar(out.head,out.scale,sidecar.rollouts+committed.astype(jnp.int32),
+        accepted,first_epoch,sidecar.tiers)
     return out,following,metrics,receipt
 
 
@@ -106,3 +123,19 @@ def callbacks(*,loss_fn,optimizer,gradients,optax,axis,networks,ppo_networks,sta
         shared_get=actor.shared_get,shared_put=actor.shared_put,latent_apply=latent,
         ppo_optimizer=optimizer,head_optimizer=head_opt,apply_updates=optax.apply_updates)
     return head_opt,mb
+
+
+def epoch2_tiers(sidecar, protected_ok):
+    """Host admission at exact epoch boundary, with independent half1 guard.
+
+    Return sidecar and report; no implicit tier change on a missing guard.
+    Actual native epoch reset/guard callback binding remains HOLD.
+    """
+    from . import census
+    from .core import lane_plan
+    if int(sidecar.rollouts)!=19 or type(protected_ok) is not bool:
+        raise ValueError('CAP1_MASTERY_BOUNDARY')
+    plan=lane_plan()
+    groups=jnp.asarray([plan['groups'].get(i,-1) for i in plan['learning']],jnp.int32)
+    tiers,report=census.mastery(sidecar.first_epoch,groups,jnp.asarray(protected_ok))
+    return sidecar._replace(tiers=tiers),report

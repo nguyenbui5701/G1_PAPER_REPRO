@@ -1146,3 +1146,6 @@ Source-matched Brax actor selector and held 5x8 atomic transaction implemented; 
 
 ## M42-CAP1 held generated PPO callsite (2026-12-04 ICT)
 Source projection and LC rollout binding implemented;5/5 focused synthetic CPU tests PASS. Full generated projection/actual callbacks, native wrapper/constructor, sidecar I/O, census and reader HOLD; A03–A07 HOLD. See M41 master for exact evidence. No runtime.
+
+## M42-CAP1 committed learning census (2026-12-04 ICT)
+Historical alignment reviewed. First-assignment episode census and held rollout sidecar integration; 10 new+5 focused regression CPU JAX tests PASS, source partial. Native constructor/reset/guard, protected witness, full reader and qualification HOLD. See M41 master. No runtime.
