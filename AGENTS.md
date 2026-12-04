@@ -14,3 +14,7 @@ For every task: document hypothesis, inputs/SHAs, unchanged controls, risk/stop 
 
 ## v2.1.0 Owner direction
 For M37 read docs/research_rules/{RESEARCH_NORTH_STAR,RESEARCH_MEMORY,M37_IARL_DESIGN}.md. Owner permits functionally justified new modular source and integrated coherent hypotheses. Preserve legacy routes, use minimal reviewed adapters, no runtime authority.
+
+
+## v2.1.8 — IARL MASTER DIRECTIVE
+Owner shorthand **Thực thi IARL MASTER DIRECTIVE** invokes [CORE_RULES.md v2.1.8](docs/research_rules/CORE_RULES.md). Before CAP work enforce C01–C12, A01–A07 and the persistent issue ledger in M41_IARL_RAC.md; do not release production PPO with material learning HOLD, repeat sufficient evidence, or treat technical success as learned capability. No new runtime authority.
