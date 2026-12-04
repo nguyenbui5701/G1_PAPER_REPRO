@@ -198,11 +198,13 @@ def read_integrated_evidence(root):
 
 
 def require_context(root):
-    # Only the separately admitted disposable qualification can use the
-    # constructor. This does not grant production callback or train access.
+    # Qualification and production contexts must never coexist.
     from . import qualification_admission, edge_admission
+    active=(qualification_admission._CONTEXT,edge_admission._CONTEXT,_PRODUCTION_CONTEXT)
+    require(sum(x is not None for x in active)<=1,'CONTEXT_COLLISION')
+    if _PRODUCTION_CONTEXT is not None:
+        return production_require_context(root)
     if edge_admission._CONTEXT is not None:
-        require(qualification_admission._CONTEXT is None,'CONTEXT_COLLISION')
         return edge_admission.require_context(root)
     return qualification_admission.require_context(root)
 
@@ -474,8 +476,8 @@ def bind_callbacks(root,environment,audit,abort,legacy_chunk):
     return dict(h4x_audit_fn=parent_audit,cap1_chunk_fn=chunk,cap1_epoch_guard_fn=guard)
 
 
-def runtime_main(*args,**kwargs):
-    raise RuntimeError('CAP1_PRODUCTION_RUNTIME_HELD')
+def runtime_main(argv=None):
+    return production_entry(Path(__file__).resolve().parents[3],argv)
 
 
 # Exact historical LC production projection, not the consumed LC authorization.
@@ -544,313 +546,7 @@ def production_marker(old, new, auth):
             and auth['parent_sha256']==PARENT_SHA
             and auth['static_sha256']==INTEGRATED_PINS['m470_h4_m42_cap1_integrated_source_qual.json'],
             'RELEASE_MARKER_SCHEMA')
-    active=lambda raw:re.findall(rb'(?m)^[A-Z0-9_]+_GO:.*
-    import m463_push_ppo_train as t
-    from .checkpoint import PARENT_SHA
-    return dict(id=ID,arm='cand',output=str(OUT),rollouts=list(t.PTR_CLEAR_ROLLOUTS),
-                budget=dict(t.PTR_CLEAR_CAP),parent_sha256=PARENT_SHA,
-                objective='IARL-CAP1',promotion_authorized=False)
-
-
-def artifact_names():
-    return {f'cap1_{kind}_{i:02d}.{ext}' for i in range(1,9)
-            for kind,ext in (('chunk','json'),('experience','npz'),('sidecar','npz'))}
-
-
-def partial_evidence(out):
-    from .receipt import read_prefix
-    from .experience_store import read_all
-    from .checkpoint import read_prefix as read_sidecars
-    numeric=read_prefix(out);experience=read_all(out)
-    sidecars=read_sidecars(out,numeric,experience)
-    return dict(status='PREFIX_ONLY',numeric_chunks=len(numeric),experience=experience,
-                checkpoints=sidecars,promotion_authorized=False)
-
-
-def project_worker(name,source):
-    """Project the six exact R5D LC functions, preserve original math/reader."""
-    import ast
-    import hashlib
-    from ..lc.held import project
-    require(name in LC_ADAPTER and hashlib.sha256(source.encode()).hexdigest()==LC_ADAPTER[name],
-            'LC_ADAPTER_PIN '+name)
-    edits={
-        'ptr_clear_lat_worker':(
-            ("__name__=='research.active_recovery.lc.production'", "__name__=='research.active_recovery.cap1.production'"),
-            ("'m463_iarl_lc1_generated'", "'m463_iarl_cap1_generated'"),
-            ("    ptr_clear_lat_bind_callbacks(env,audit,ptr_abort,chunk_fn)\n",
-             "    cap_kwargs=cap_bind_callbacks(root,env,audit,ptr_abort,chunk_fn)\n"),
-            ("                h4x_audit_fn=audit,h4_chunk_fn=chunk_fn,**cfg)\n",
-             "                h4_chunk_fn=chunk_fn,**cap_kwargs,**cfg)\n"),
-            ("        r.update(status='TECHNICAL_PASS',returned_policy_exact=True)\n",
-             "        r['cap1_evidence']=cap_read_full(out,r)\n        r.update(status='TECHNICAL_PASS',returned_policy_exact=True)\n"),
-        ),
-        'ptr_clear_lat_read_complete':(
-            ("    return exposure\n","    if cap_read_full(out,r)!=r['cap1_evidence']:raise RuntimeError('CAP1_READER_EVIDENCE')\n    return exposure\n"),
-        ),
-        'ptr_clear_lat_read_final':(
-            ("    if require_terminal:\n","    names.update(cap_artifact_names())\n    if require_terminal:\n"),
-        ),
-        'ptr_clear_lat_read_partial':(
-            ("    return dict(status='STOP_PARTIAL',budget=budget.snapshot(),promotion_authorized=False)\n",
-             "    return dict(status='STOP_PARTIAL',budget=budget.snapshot(),cap1=cap_partial_evidence(out),promotion_authorized=False)\n"),
-        ),
-        'ptr_clear_lat_runtime_main':(
-            ('from research.active_recovery.lc.production import runtime_main;', 'from research.active_recovery.cap1.production import runtime_main;'),
-            ("print('IARL_LC1_INDEPENDENT_READER_PASS',flush=True)", "print('IARL_CAP1_INDEPENDENT_READER_PASS',flush=True)"),
-            ("b'IARL_LC1_INDEPENDENT_READER_PASS'", "b'IARL_CAP1_INDEPENDENT_READER_PASS'"),
-            ("print('IARL_LC1_SUPERVISOR_COMPLETE',flush=True)", "print('IARL_CAP1_SUPERVISOR_COMPLETE',flush=True)"),
-        ),
-    }.get(name,())
-    result=project(source,edits)
-    require(hashlib.sha256(result.encode()).hexdigest()==CAP_ADAPTER[name],'CAP_ADAPTER_PIN '+name)
-    tree=ast.parse(result)
-    require(len(tree.body)==1 and isinstance(tree.body[0],ast.FunctionDef) and tree.body[0].name==name,'ADAPTER_AST')
-    compile(result,'<CAP1 held '+name+'>','exec')
-    return result
-
-
-def build(root):
-    """Construct a private static worker/reader namespace; no dispatch authority."""
-    from ..lc import production as lc, held as h
-    from ..v3 import binding as v3b, runtime as v3rt
-    from .projection import generated_source
-    from .gates import read_full
-    root=Path(root).resolve()
-    prior=dict(vars(v3b))
-    def cap_project(name,source):
-        return project_worker(name,lc.project_adapter(name,source))
-    factory=h._build(lc,'build',LC_PRODUCTION_BLOB,(
-        ("{'lc_project_adapter':project_adapter}", "{'lc_project_adapter':cap_project}"),
-    ),{'cap_project':cap_project})
-    ns,sources=factory(root)
-    ns.update(__name__=MODULE,PTR_CLEAR_LAT_OUT=OUT,PTR_CLEAR_LAT_ROLE=ROLE,PTR_CLEAR_LAT_BOOT=BOOT,
-              ptr_clear_lat_authorization=held,ptr_clear_lat_validate_inputs=held,
-              ptr_clear_lat_reservation=held,ptr_clear_lat_prepare_environment=held,
-              ptr_clear_lat_make_environment=lambda cfg:make_environment(root,cfg),
-              ptr_clear_lat_bind_callbacks=held,ptr_clear_lat_guarded_generated_source=generated_source,
-              ptr_clear_lat_spec=spec,cap_bind_callbacks=bind_callbacks,cap_read_full=read_full,
-              cap_artifact_names=artifact_names,cap_partial_evidence=partial_evidence)
-    from .storage import bind as bind_storage
-    bind_storage(ns)  # proposed CAP1 envelope; runtime remains held
-    require(sources==CAP_ADAPTER and all(ns[n].__globals__ is ns for n in sources if n!='ptr_clear_lat_chunk_callback'),'NAMESPACE')
-    require(vars(v3b)==prior and v3rt._CONTEXT is None and lc._CONTEXT is None,'HISTORICAL_UNCHANGED')
-    return ns,sources
-
-
-
-INTEGRATED_BASE = '136a2b187e711168340fe55879102ea0e885d159'
-EDGE_RELEASE = 'fae27f92ad43f2ef14846ccac04f65cfa8337941'
-CAP_PREFIX = 'research/active_recovery/cap1/'
-INTEGRATED_CODE = frozenset(CAP_PREFIX+n for n in (
-    'actor.py','production.py','projection.py','receipt.py','rollout_binding.py',
-    'test_binding.py','test_production.py','test_receipt.py'))
-INTEGRATED_LAUNCHER = 'm463_iarl_cap1_integrated_source_qual_launcher.sh'
-INTEGRATED_DOCS = frozenset('docs/research_rules/'+n+'.md' for n in (
-    'CURRENT_STATE','ACTIVE_EXPERIMENT','M41_IARL_RAC','TASK_LEDGER','CHANGELOG','EVIDENCE_INDEX'))
-
-
-def integrated_delta(changed, recent):
-    """Exact additive scope, not an authorization token."""
-    expected=INTEGRATED_CODE|INTEGRATED_DOCS|{INTEGRATED_LAUNCHER}|{EDGE_R1_EVIDENCE+'/'+n for n in EDGE_R1_PINS}
-    require(set(changed)==expected,'INTEGRATED_DELTA')
-    require(set(recent)=={CAP_PREFIX+n for n in (
-        'actor.py','rollout_binding.py','production.py','test_binding.py','test_production.py')}|INTEGRATED_DOCS|{INTEGRATED_LAUNCHER},
-        'INTEGRATED_RECENT_DELTA')
-
-
-def qualify_integrated_source(root,expected_head):
-    """Read-only R5C/R5D source admission; never consumes a runtime marker.
-
-    Reuse the two accepted native reports, not their old launchers. Expected
-    HEAD is supplied by SA after review; no runtime permission follows.
-    """
-    import ast
-    import hashlib
-    import json
-    import os
-    import re
-    import subprocess
-    import sys
-    from importlib.machinery import PathFinder
-    from . import projection,adapters,qualification
-    from ..lc import production as lc
-    import m463_push_ppo_train as legacy
-    root=Path(root).resolve()
-    g=lambda *a:subprocess.check_output(['git','-C',str(root),*a],timeout=45).decode().strip()
-    require(re.fullmatch('[0-9a-f]{40}',expected_head) is not None and
-            g('rev-parse','HEAD')==expected_head and
-            g('symbolic-ref','--short','HEAD')=='experiment/b1-hardware-scaled' and
-            not g('status','--porcelain','--untracked-files=no'),'INTEGRATED_HEAD')
-    require(legacy.ssrpc_static_no_native() and all(k not in os.environ for k in
-        (ROLE,BOOT,lc.ROLE,lc.BOOT,lc.v3rt.a.ROLE,lc.v3rt.a.BOOT)) and
-        not (root/OUT).exists() and not (root/OUT).is_symlink(),'INTEGRATED_HOLD')
-    require(g('rev-parse',expected_head+':G1_RESEARCH_RULES.md')==
-            g('rev-parse',EDGE_RELEASE+':G1_RESEARCH_RULES.md'),'INTEGRATED_ROOT')
-    integrated_delta(g('diff','--name-only',EDGE_RELEASE,expected_head).splitlines(),
-        g('diff','--name-only',INTEGRATED_BASE,expected_head).splitlines())
-    require(g('merge-base',EDGE_RELEASE,expected_head)==EDGE_RELEASE and
-        g('merge-base',INTEGRATED_BASE,expected_head)==INTEGRATED_BASE,'INTEGRATED_ANCESTOR')
-    r4=read_r4_evidence(root)
-    edge=read_edge_r1_evidence(root)
-    prior=json.loads((root/EDGE_R1_EVIDENCE/'report.json').read_bytes())['source']
-    native=json.loads((root/R4_EVIDENCE/'report.json').read_bytes())['native']['source_delta']
-    require(len(prior['source'])==128 and prior['dependency_blobs']==native['dependencies']
-        and len(prior['dependency_blobs'])==9,'INTEGRATED_PRIOR')
-    def read(name):
-        p=root/name
-        require(p.is_file() and not p.is_symlink() and p.resolve()==p,'INTEGRATED_FILE '+name)
-        raw=p.read_bytes()
-        require(qualification.blob(raw)==g('rev-parse',expected_head+':'+name),'INTEGRATED_TRACKED '+name)
-        return raw
-    pins={}
-    for name,pin in sorted(prior['source'].items()):
-        raw=read(name);digest=hashlib.sha256(raw).hexdigest()
-        if name not in INTEGRATED_CODE:
-            require(digest==pin,'INTEGRATED_PRIOR_SOURCE '+name)
-        pins[name]=digest
-    inventory=sorted(n for n in g('ls-files',CAP_PREFIX).splitlines() if n.endswith('.py'))
-    require(len(inventory)==41 and set(inventory)<=set(pins),'INTEGRATED_INVENTORY')
-    for name in inventory:compile(read(name),name,'exec')
-    for name in sorted(INTEGRATED_DOCS|{INTEGRATED_LAUNCHER}|{EDGE_R1_EVIDENCE+'/'+n for n in EDGE_R1_PINS}):
-        pins[name]=hashlib.sha256(read(name)).hexdigest()
-    bs=PathFinder.find_spec('brax',sys.path)
-    ms=PathFinder.find_spec('mujoco_playground',sys.path)
-    require(bs is not None and bs.origin is not None and ms is not None and ms.origin is not None,
-            'INTEGRATED_PACKAGE')
-    b=Path(bs.origin).resolve().parent
-    for name,pin in prior['dependency_blobs'].items():
-        require(qualification.blob((b/name).read_bytes())==pin,'INTEGRATED_DEP '+name)
-    playground=Path(ms.origin).resolve().parent/'_src/wrapper.py'
-    require(qualification.blob(playground.read_bytes())=='62e2823b80b692befe29e4640d0b7a816e52271c',
-            'INTEGRATED_PLAYGROUND_WRAPPER')
-    source,_=projection.generated_source((b/'training/agents/ppo/train.py').read_bytes())
-    require(source.count(projection.HOLD)==1 and projection.OLD_HOLD not in source,'INTEGRATED_GENERATED_HOLD')
-    tree=ast.parse(source)
-    train=[n for n in tree.body if isinstance(n,ast.FunctionDef) and n.name=='train']
-    require(len(train)==1,'INTEGRATED_TRAIN_AST')
-    anchors=('validate_training_wrapper(env,environment,wrap_env_fn,randomization_fn,episode_length,action_repeat,num_envs)',
-             'reset_fn = jax.jit(jax.vmap(env.reset))','data,lc_bad,lc_tag,lc_reason=bind_credit(',
-             'cap_out,cap_sidecar_next,metrics,cap_receipt=cap1_stage(')
-    require(all(source.count(x)==1 for x in anchors) and
-            [source.index(x) for x in anchors]==sorted(source.index(x) for x in anchors),'INTEGRATED_ORDER')
-    require(source.count("'cap1_wrapper_invalid':cap_receipt['cap1_wrapper_invalid']")==1,'INTEGRATED_RECEIPT')
-    scheduler=adapters.project_step(read('m463_coverage_env.py'))
-    require(hashlib.sha256(scheduler.encode()).hexdigest()==prior['scheduler_projection_sha256'],
-            'INTEGRATED_SCHEDULER')
-    ns,worker=build(root)
-    require(worker==native['adapters'] and ns['ptr_clear_lat_authorization'] is held and
-        ns['ptr_clear_lat_prepare_environment'] is held and legacy.ssrpc_static_no_native(),'INTEGRATED_WORKER_HOLD')
-    canonical=json.dumps(pins,sort_keys=True,separators=(',',':'),allow_nan=False).encode()
-    return dict(status='CAP1_INTEGRATED_SOURCE_PASS',source_head=expected_head,source=pins,
-        source_sha256=hashlib.sha256(canonical).hexdigest(),compile_pass=len(inventory),
-        dependency_blobs=prior['dependency_blobs'],playground_wrapper_blob='62e2823b80b692befe29e4640d0b7a816e52271c',
-        generated_sha256=hashlib.sha256(source.encode()).hexdigest(),adapters=worker,
-        scheduler_projection_sha256=prior['scheduler_projection_sha256'],
-        r4_report_sha256=r4['report_sha256'],edge_report_sha256=edge['report_sha256'],
-        zero_native_execution=True,zero_physical_transitions=True,zero_training_optimizer_updates=True,
-        production_native_scheduler_verified=False,production_typed_restore_verified=False,
-        production_peak_vram_verified=False,training_authorized=False,promotion_authorized=False)
-
-
-
-def qualify_source(root,expected_head):
-    """Run only static production generation on the pinned local environment.
-
-    No module import of Brax/JAX/MuJoCo, native constructor, restore, optimizer
-    update or rollout. This is a source qualification, never training GO.
-    """
-    import ast
-    import hashlib
-    import json
-    import re
-    import subprocess
-    import sys
-    from importlib.machinery import PathFinder
-    from ..lc import production as lc, held as h, qualify as old
-    from ..v3.admission import parent_evidence
-    from .projection import generated_source,HOLD,OLD_HOLD
-    from .checkpoint import PARENT_SHA
-    import m463_push_ppo_train as t
-    root=Path(root).resolve()
-    git=lambda *a:subprocess.check_output(['git','-C',str(root),*a],timeout=45).decode().strip()
-    require(re.fullmatch('[0-9a-f]{40}',expected_head) is not None and git('rev-parse','HEAD')==expected_head and git('symbolic-ref','--short','HEAD')=='experiment/b1-hardware-scaled' and not git('status','--porcelain','--untracked-files=no'),'QUAL_HEAD')
-    require(git('rev-parse','HEAD:G1_RESEARCH_RULES.md')=='0b0cdb98fec91a1723274f8861305cdd9e7c1168','ROOT_RULES')
-    require(t.ssrpc_static_no_native() and not (root/OUT).exists() and not (root/OUT).is_symlink(),'QUAL_HOLD')
-    require(all(k not in __import__('os').environ for k in (ROLE,BOOT,lc.ROLE,lc.BOOT,lc.v3rt.a.ROLE,lc.v3rt.a.BOOT)),'QUAL_ROLE')
-    bs=PathFinder.find_spec('brax',sys.path)
-    require(bs is not None and bs.origin is not None,'BRAX_SPEC')
-    b=Path(bs.origin).resolve().parent
-    deps=dict(old.DEPS,**{'training/agents/ppo/train.py':'66ee2308cc015f51d6f3fc3d98fc1830b89cfe53',
-        'training/networks.py':'ee63e0b5aa964ac9800b797d095a80a628eaf00e',
-        'training/distribution.py':'971a4a9abd0a9145eecec387a203ab7be8261a98','envs/wrappers/training.py':'2c09c8268a29d14c832dd07050575e4541ee98af'})
-    for rel,pin in deps.items():
-        require(h.git_blob((b/rel).read_bytes())==pin,'DEPENDENCY '+rel)
-    generated,original=generated_source((b/'training/agents/ppo/train.py').read_bytes())
-    require(generated.count(HOLD)==1 and OLD_HOLD not in generated,'GENERATED_HOLD')
-    tree=ast.parse(generated)
-    trains=[n for n in tree.body if isinstance(n,ast.FunctionDef) and n.name=='train']
-    require(len(trains)==1,'TRAIN_AST')
-    train=trains[0]
-    names={n.arg for n in train.args.args+train.args.kwonlyargs}
-    require({'cap1_epoch_guard_fn','cap1_chunk_fn','h4x_audit_fn','h4_chunk_fn','r12_abort_fn'}<=names,'CALLBACK_ARGS')
-    require(generated.index('data,lc_bad,lc_tag,lc_reason=bind_credit(')<generated.index('cap_out,cap_sidecar_next,metrics,cap_receipt=cap1_stage('),'LC_BEFORE_AUX')
-    require("status='STOP', experience=cap_experience" in generated and "status='COMMITTED', experience=cap_experience" in generated,'CALLBACK_EDGES')
-    ns,adapters=build(root)
-    require(ns['ptr_clear_lat_authorization'] is held and ns['ptr_clear_lat_prepare_environment'] is held and ns['ptr_clear_lat_guarded_generated_source'] is generated_source,'WORKER_HOLD')
-    for fn in (lambda:ns['ptr_clear_lat_authorization'](root),lambda:require_context(root),lambda:runtime_main([])):
-        try:fn()
-        except RuntimeError as e:require(str(e)=='CAP1_PRODUCTION_RUNTIME_HELD','HOLD_REASON')
-        else:raise RuntimeError('CAP1_QUAL_UNEXPECTED_RELEASE')
-    parent=parent_evidence(root)
-    require(parent['parent_pins'][t.PTR_CLEAR_FULL]==PARENT_SHA and parent['historical_exposure']=='EXPOSURE_PASS','PARENT_BYTES')
-    pins=lc.source_identity(root)
-    launcher='m463_iarl_cap1_source_qual_launcher.sh'
-    data=(root/launcher).read_bytes()
-    require(h.git_blob(data)==git('rev-parse','HEAD:'+launcher),'LAUNCHER_PIN')
-    pins[launcher]=hashlib.sha256(data).hexdigest()
-    compiled=[]
-    for rel in sorted(pins):
-        if rel.startswith('research/active_recovery/cap1/') and rel.endswith('.py'):
-            compile((root/rel).read_bytes(),rel,'exec');compiled.append(rel)
-    require(len(compiled)>=20,'CAP_SOURCE_INVENTORY')
-    require(t.ssrpc_static_no_native() and lc._CONTEXT is None and lc.v3rt._CONTEXT is None,'FINAL_HOLD')
-    canonical=lambda v:json.dumps(v,sort_keys=True,separators=(',',':'),allow_nan=False).encode()
-    return dict(status='CAP1_STATIC_PRODUCTION_QUALIFICATION_PASS',source_head=expected_head,
-                source_sha256=hashlib.sha256(canonical(pins)).hexdigest(),source=pins,
-                dependency_blobs=deps,original_train_sha256=original,
-                held_generated_sha256=hashlib.sha256(generated.encode()).hexdigest(),
-                adapters=adapters,adapter_sha256=hashlib.sha256(canonical(adapters)).hexdigest(),compiled_cap1=compiled,
-                parent_sha256=PARENT_SHA,parent_pins=parent['parent_pins'],
-                zero_native_execution=True,zero_physical_transitions=True,zero_training_optimizer_updates=True,
-                runtime_held=True,typed_restore_verified=False,native_scheduler_verified=False,
-                peak_vram_verified=False,training_authorized=False,promotion_authorized=False)
-
-
-def main():
-    import argparse
-    import hashlib
-    import json
-    import os
-    parser=argparse.ArgumentParser()
-    mode=parser.add_mutually_exclusive_group(required=True)
-    mode.add_argument('--qualify-source',action='store_true')
-    mode.add_argument('--qualify-integrated-source',action='store_true')
-    parser.add_argument('--expected-head',required=True)
-    a=parser.parse_args()
-    root=Path(__file__).resolve().parents[3]
-    out=root/('m463_runs/m470_h4_m42_cap1_integrated_source_qual.json' if a.qualify_integrated_source
-              else 'm463_runs/m470_h4_m42_cap1_source_qual.json')
-    require(out.parent.is_dir() and not out.parent.is_symlink() and not out.exists() and not out.is_symlink(),'QUAL_OUTPUT')
-    report=(qualify_integrated_source if a.qualify_integrated_source else qualify_source)(root,a.expected_head)
-    raw=(json.dumps(report,sort_keys=True,separators=(',',':'),allow_nan=False)+'\n').encode()
-    require(len(raw)<=256*1024,'QUAL_REPORT_CAP')
-    with out.open('xb') as f:f.write(raw);f.flush();os.fsync(f.fileno())
-    print(report['status']+' '+hashlib.sha256(raw).hexdigest(),flush=True)
-
-
-if __name__=='__main__':main()
-,raw)
+    active=lambda raw:re.findall(rb'(?m)^[A-Z0-9_]+_GO:.*$',raw)
     prior=active(old)
     require(len(prior)==1 and prior[0].startswith(PRODUCTION_OLD)
             and PRODUCTION_CLOSED not in old and PRODUCTION_GO not in old and old.endswith(b'\n'),
@@ -968,6 +664,110 @@ def production_worker_reservation(root,out,auth,*,require_worker):
                 and row==dict(authorization=auth,pid=os.getpid()),'RELEASE_WORKER_PID')
     else:
         require(not w.exists() and not w.is_symlink(),'RELEASE_WORKER_USED')
+
+
+# No release until generated guard and the remaining material gates are bound.
+PRODUCTION_RELEASE_READY = False
+_PRODUCTION_CONTEXT = None
+
+
+def production_ready():
+    if PRODUCTION_RELEASE_READY is not True:
+        held()
+
+
+def production_authorization(root):
+    production_ready()
+    import m463_push_ppo_train as t
+    return production_release_admission(root,t.ptr_head(root))
+
+
+def production_validate_inputs(root,auth):
+    from ..v3.admission import parent_evidence
+    from .checkpoint import PARENT_SHA
+    require(production_authorization(root)==auth and
+            parent_evidence(root)['parent_pins']['m470_fullstate_step_025690112.msgpack']==PARENT_SHA,
+            'PRODUCTION_INPUTS')
+
+
+def production_prepare_environment(root,out,auth,config):
+    """One authenticated producer owns the constructor, never a reader."""
+    global _PRODUCTION_CONTEXT
+    import os
+    import copy
+    import m463_push_ppo_train as t
+    from . import qualification_admission,edge_admission
+    from .. import runtime as v1
+    from ..v2 import runtime as v2
+    from ..v3 import runtime as v3
+    from ..lc import production as lc
+    production_ready()
+    root=Path(root).resolve();out=Path(out)
+    require(_PRODUCTION_CONTEXT is None and all(m._CONTEXT is None for m in
+            (qualification_admission,edge_admission,v1,v2,v3,lc)) and
+            all(v is None for k,v in vars(t).items() if k.startswith('_PTR') and k.endswith('_CONTEXT')),
+            'PRODUCTION_CONTEXT_COLLISION')
+    production_validate_inputs(root,auth)
+    production_worker_reservation(root,out,auth,require_worker=True)
+    _PRODUCTION_CONTEXT=dict(root=root,out=out,authorization=copy.deepcopy(auth),
+        release_head=t.ptr_head(root),pid=os.getpid(),training_authorized=True,
+        qualification_role='CAP1_PRODUCTION',config=config,constructor_attempted=False,
+        environment=None,env_type=None,callbacks=None)
+
+
+def production_require_context(root):
+    import os
+    import m463_push_ppo_train as t
+    production_ready()
+    ctx=_PRODUCTION_CONTEXT
+    require(ctx is not None and Path(root).resolve()==ctx['root'] and ctx['pid']==os.getpid()
+            and ctx['qualification_role']=='CAP1_PRODUCTION' and ctx['training_authorized'] is True,
+            'PRODUCTION_CONTEXT')
+    require(t.ptr_head(ctx['root'])==ctx['release_head'] and
+            production_authorization(ctx['root'])==ctx['authorization'],'PRODUCTION_CONTEXT_AUTH')
+    production_worker_reservation(ctx['root'],ctx['out'],ctx['authorization'],require_worker=True)
+    return ctx
+
+
+def production_entry(root,argv):
+    """Future released supervisor/producer/reader, using the same private LC projection."""
+    production_ready()  # before native import, output reservation or subprocess
+    import os
+    import m463_push_ppo_train as t
+    from ..v3 import runtime as v3
+    from ..lc import production as lc
+    root=Path(root).resolve()
+    require(_PRODUCTION_CONTEXT is None and t.ssrpc_static_no_native(),'PRODUCTION_ENTRY')
+    v3.role_conflicts()
+    require(all(k not in os.environ for k in (lc.ROLE,lc.BOOT,v3.a.ROLE,v3.a.BOOT)),
+            'PRODUCTION_ROLE_CONFLICT')
+    role=os.environ.get(ROLE)
+    require((role is None and BOOT not in os.environ) or
+            (role in ('producer','reader') and os.environ.get(BOOT)==t.ssrpc_bootstrap_identity(root)
+             and os.environ[BOOT]==t.PTR_R8A_STATIC_BOOT),'PRODUCTION_ENTRY_ROLE')
+    auth=production_authorization(root)
+    ns,_=build(root)
+    bind_production_namespace(ns,root,auth)
+    return ns['ptr_clear_lat_runtime_main'](argv)
+
+
+def bind_production_namespace(ns,root,auth):
+    """Replace only private globals; generated execution remains hard-held."""
+    production_ready()
+    root=Path(root).resolve()
+    require(production_authorization(root)==auth and
+            all(ns[k] is held for k in ('ptr_clear_lat_authorization','ptr_clear_lat_validate_inputs',
+                'ptr_clear_lat_reservation','ptr_clear_lat_prepare_environment','ptr_clear_lat_bind_callbacks')),
+            'PRODUCTION_NAMESPACE_HELD')
+    ns.update(ptr_clear_lat_authorization=production_authorization,
+              ptr_clear_lat_validate_inputs=production_validate_inputs,
+              ptr_clear_lat_reservation=production_worker_reservation,
+              ptr_clear_lat_prepare_environment=production_prepare_environment,
+              ptr_clear_lat_guarded_generated_source=held)
+    # The projected worker uses cap_bind_callbacks, not the legacy callback binder.
+    require(ns['cap_bind_callbacks'] is bind_callbacks and ns['ptr_clear_lat_bind_callbacks'] is held,
+            'PRODUCTION_NAMESPACE_CALLBACK')
+    return ns
 
 
 def spec():

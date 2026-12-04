@@ -228,6 +228,47 @@ class Tests(unittest.TestCase):
                     p.production_worker_reservation(root,out,auth,require_worker=True)
 
 
+    def test_production_default_hold(self):
+        from unittest.mock import patch
+        self.assertIs(p.PRODUCTION_RELEASE_READY,False)
+        with patch.object(p,'production_release_admission') as admit, patch.object(p,'build') as build:
+            for fn in (lambda:p.runtime_main([]),lambda:p.production_authorization(None),
+                       lambda:p.bind_production_namespace({},None,{})):
+                with self.assertRaisesRegex(RuntimeError,'CAP1_PRODUCTION_RUNTIME_HELD'):fn()
+            admit.assert_not_called();build.assert_not_called()
+
+    def test_production_private_namespace(self):
+        from unittest.mock import patch
+        from pathlib import Path
+        auth={'id':'fixture'}
+        keys=('ptr_clear_lat_authorization','ptr_clear_lat_validate_inputs',
+              'ptr_clear_lat_reservation','ptr_clear_lat_prepare_environment','ptr_clear_lat_bind_callbacks')
+        ns={k:p.held for k in keys}
+        ns['cap_bind_callbacks']=p.bind_callbacks
+        with patch.object(p,'PRODUCTION_RELEASE_READY',True),patch.object(p,'production_authorization',return_value=auth) as a:
+            self.assertIs(p.bind_production_namespace(ns,Path.cwd(),auth),ns)
+            self.assertIs(ns['ptr_clear_lat_authorization'],a)
+            self.assertIs(ns['ptr_clear_lat_validate_inputs'],p.production_validate_inputs)
+            self.assertIs(ns['ptr_clear_lat_reservation'],p.production_worker_reservation)
+            self.assertIs(ns['ptr_clear_lat_prepare_environment'],p.production_prepare_environment)
+            self.assertIs(ns['ptr_clear_lat_bind_callbacks'],p.held)
+            self.assertIs(ns['ptr_clear_lat_guarded_generated_source'],p.held)
+            with self.assertRaisesRegex(RuntimeError,'PRODUCTION_NAMESPACE_HELD'):
+                p.bind_production_namespace(ns,Path.cwd(),auth)
+
+    def test_production_context_routes(self):
+        from unittest.mock import patch
+        from . import qualification_admission,edge_admission
+        ctx={'fixture':True}
+        with patch.object(p,'_PRODUCTION_CONTEXT',ctx),patch.object(p,'production_require_context',return_value=ctx) as f:
+            self.assertIs(p.require_context(None),ctx)
+            f.assert_called_once_with(None)
+            with patch.object(edge_admission,'_CONTEXT',{}):
+                with self.assertRaisesRegex(RuntimeError,'CONTEXT_COLLISION'):p.require_context(None)
+            with patch.object(qualification_admission,'_CONTEXT',{}):
+                with self.assertRaisesRegex(RuntimeError,'CONTEXT_COLLISION'):p.require_context(None)
+
+
     def test_integrated_delta(self):
         code=p.INTEGRATED_CODE
         docs=p.INTEGRATED_DOCS
