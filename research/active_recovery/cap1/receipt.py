@@ -11,7 +11,9 @@ SCALARS = ('collected_rows', 'protected_rows', 'scheduler_invalid',
            'head_updates', 'active_updates', 'valid_visits', 'unique_valid_rows',
            'first_failed_minibatch')
 VECTORS = ('mb_valid_rows', 'mb_head_update', 'mb_aux_active', 'mb_aux_loss',
-           'mb_ppo_norm', 'mb_aux_norm', 'mb_alpha', 'mb_contribution')
+           'mb_ppo_norm', 'mb_aux_norm', 'mb_alpha', 'mb_contribution',
+           'mb_grad_cosine', 'mb_policy_kl', 'mb_kl_rows')
+INT_VECTORS = ('mb_valid_rows','mb_head_update','mb_aux_active','mb_kl_rows')
 
 
 def require(ok, label):
@@ -40,7 +42,7 @@ def read_chunk(metrics, *, index, previous_rollouts, previous_head,
     for k, v in a.items():
         shape = (n,) if k in SCALARS else (n,5,8)
         require(v.shape == shape and np.isfinite(v).all(), 'SHAPE_FINITE '+k)
-        if k in SCALARS or k in ('mb_valid_rows', 'mb_head_update', 'mb_aux_active'):
+        if k in SCALARS or k in INT_VECTORS:
             require(v.dtype == np.dtype('int32'), 'INT_DTYPE '+k)
         else:
             require(v.dtype == np.dtype('float32'), 'FLOAT_DTYPE '+k)
@@ -81,6 +83,9 @@ def read_chunk(metrics, *, index, previous_rollouts, previous_head,
         require(np.array_equal(h, (m > 0).astype(np.int32)), 'HEAD_MASK')
         require(np.all((pn >= 0) & (an >= 0) & (alpha >= 0) & (alpha <= 1)
                        & (contribution >= 0) & (loss >= 0)), 'NUMERIC_RANGE')
+        cosine,kl,kr=(v[k] for k in ('mb_grad_cosine','mb_policy_kl','mb_kl_rows'))
+        require(np.all(np.abs(cosine)<=1) and np.all(cosine[(pn==0)|(an==0)]==0),'COSINE_RANGE')
+        require(np.all((kl>=0)&(kr>=(m+31)//32)&(kr<=np.minimum(m,128))) and np.all(kl[kr==0]==0),'KL_SUPPORT')
         enabled = (m > 0) & (pn > 0) & (an > 0)
         expected = np.zeros_like(alpha)
         expected[enabled] = np.minimum(1., .1*pn[enabled]/an[enabled])
@@ -142,7 +147,7 @@ def _decode_metrics(payload):
     result = {}
     for k, value in payload.items():
         name = k[5:]
-        integer = name in SCALARS or name in ('mb_valid_rows','mb_head_update','mb_aux_active')
+        integer = name in SCALARS or name in INT_VECTORS
         require(type(value) is dict and set(value) == {'dtype','values'} and
                 value['dtype'] == ('int32' if integer else 'float32'), 'DISK_DTYPE '+k)
         raw = np.asarray(value['values'])
@@ -173,7 +178,7 @@ def read_prefix(path):
         require(len(raw) <= RECEIPT_CAP, 'DISK_CAP')
         obj = json.loads(raw,object_pairs_hook=_json_pairs)
         require(type(obj) is dict and set(obj) == {'schema','index','status','sidecar_rollouts','sidecar_head','metrics'}
-                and obj['schema'] == 'CAP1_RECEIPT_V1' and type(obj['index']) is int and obj['index'] == i
+                and obj['schema'] == 'CAP1_RECEIPT_V2' and type(obj['index']) is int and obj['index'] == i
                 and _encode(obj) == raw, 'DISK_SCHEMA')
         row = read_chunk(_decode_metrics(obj['metrics']),index=(i-1)%4+1,
             previous_rollouts=previous_rollouts,previous_head=previous_head,
@@ -234,7 +239,7 @@ def make_callback(path, *, include_experience=False, include_checkpoint=False):
             if include_checkpoint:
                 checkpoint.validate(checkpoint.arrays(sidecar),row,checkpoint.digest(staged[0]),checkpoint_previous)
             del arrays
-        obj = dict(schema='CAP1_RECEIPT_V1',index=row['index'],status=status,
+        obj = dict(schema='CAP1_RECEIPT_V2',index=row['index'],status=status,
                    sidecar_rollouts=nr,sidecar_head=nh,
                    metrics={k:dict(dtype=str(np.asarray(v).dtype),values=np.asarray(v).tolist()) for k,v in metrics.items()})
         raw = _encode(obj)

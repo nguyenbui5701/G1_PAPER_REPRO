@@ -1184,3 +1184,7 @@ Governance2.1.6 unchanged. Accepted exact static source qualification evidence, 
 
 ## M42-CAP1 — objective-alignment audit and explicit SGD trajectory provenance (2026-12-04 ICT)
 Governance2.1.6 unchanged. Objective audit; one explicit permutation and true witness in existing CAP1 transaction, focused tests. No historical source, numeric treatment, marker or runtime release.
+
+
+## M42-CAP1 — R8E4 gradient direction and native policy-displacement evidence (2026-12-04 ICT)
+Governance2.1.6 unchanged. Added read-only R8E4 diagnostics and fixtures, edited existing learning/actor/binding/projection/receipt/source preflight. CAP1 receipt V2 before first runtime; no original code, numerical treatment, root, gates or authorization changes.

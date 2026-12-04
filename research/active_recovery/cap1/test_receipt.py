@@ -1,12 +1,11 @@
 import unittest
 import numpy as np
-from .receipt import read_chunk, SCALARS, VECTORS, make_callback, read_prefix
+from .receipt import read_chunk, SCALARS, VECTORS, INT_VECTORS, make_callback, read_prefix
 
 
 def fixture(stop=None):
     a = {'cap1_'+k:np.zeros(5,np.int32) for k in SCALARS}
-    a.update({'cap1_'+k:np.zeros((5,5,8),np.int32 if k in
-              ('mb_valid_rows','mb_head_update','mb_aux_active') else np.float32) for k in VECTORS})
+    a.update({'cap1_'+k:np.zeros((5,5,8),np.int32 if k in INT_VECTORS else np.float32) for k in VECTORS})
     for i in range(5 if stop is None else stop+1):
         for k,v in dict(collected_rows=262144, protected_rows=245760,
                         attempted_updates=40, first_failed_minibatch=-1).items():
@@ -18,9 +17,10 @@ def fixture(stop=None):
         for k,v in dict(rollout_committed=1, committed_updates=40, unique_valid_rows=8).items():
             a['cap1_'+k][i] = v
         if i:
-            for k in ('mb_valid_rows','mb_head_update','mb_aux_active'):
+            for k in INT_VECTORS:
                 a['cap1_'+k][i] = 1
-            for k,v in dict(mb_aux_loss=.5,mb_ppo_norm=1,mb_aux_norm=1,mb_alpha=.1,mb_contribution=.1).items():
+            for k,v in dict(mb_aux_loss=.5,mb_ppo_norm=1,mb_aux_norm=1,mb_alpha=.1,mb_contribution=.1,
+                            mb_grad_cosine=-.25,mb_policy_kl=.125).items():
                 a['cap1_'+k][i] = v
             for k in ('head_updates','active_updates','valid_visits'):
                 a['cap1_'+k][i] = 40
@@ -49,7 +49,9 @@ class Tests(unittest.TestCase):
             ('mb_contribution',(1,0,0),.2),('mb_alpha',(1,0,0),.2),
             ('mb_valid_rows',(0,0,0),1),('mb_aux_loss',(1,0,0),np.nan),
             ('mb_head_update',(1,0,0),0),('mb_aux_active',(1,0,0),0),
-            ('first_failed_minibatch',1,0)]:
+            ('first_failed_minibatch',1,0),('mb_grad_cosine',(1,0,0),1.1),
+            ('mb_policy_kl',(1,0,0),-.1),('mb_kl_rows',(1,0,0),0),
+            ('mb_kl_rows',(0,0,0),1),('mb_grad_cosine',(0,0,0),.1)]:
             with self.subTest(key=key):
                 a=fixture();a['cap1_'+key][idx]=value
                 with self.assertRaises(ValueError):read(a)
@@ -81,6 +83,11 @@ class DiskTests(unittest.TestCase):
                 row=cb(1,side,None,fixture(stop),None,status='COMMITTED' if stop is None else 'STOP')
                 self.assertEqual(read_prefix(d),[row])
                 self.assertEqual(len(row['sha256']),64)
+                import json
+                raw=json.loads((Path(d)/'cap1_chunk_01.json').read_bytes())
+                self.assertEqual(raw['schema'],'CAP1_RECEIPT_V2')
+                self.assertEqual(raw['metrics']['cap1_mb_grad_cosine']['values'][1][0][0],-.25)
+                self.assertEqual(raw['metrics']['cap1_mb_policy_kl']['values'][1][0][0],.125)
                 with self.assertRaises(ValueError):make_callback(d)
                 with self.assertRaises(ValueError):cb(1,side,None,fixture(stop),None,status=row['status'])
                 p=Path(d)/'cap1_chunk_01.json'

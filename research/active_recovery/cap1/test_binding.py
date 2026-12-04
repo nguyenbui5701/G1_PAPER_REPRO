@@ -47,6 +47,8 @@ class Tests(unittest.TestCase):
         self.assertIn("{**cap_legacy_metrics(metrics),**iarl_rollouts}",p)
         self.assertIn("status='STOP'",p);self.assertIn("status='COMMITTED'",p)
         self.assertIn("experience=cap_experience",p)
+        for k in ('grad_cosine','policy_kl','kl_rows'):
+            self.assertIn('cap1_mb_'+k,p)
         self.assertIn("elif carry is not cap_raw_carry:",p)
         self.assertIn("h4x_audit_fn('chunk_before', index=idx+1, carry=cap_legacy_view)",p)
         self.assertIn("h4x_audit_fn('chunk_after', index=idx+1, carry=cap_legacy_view",p)

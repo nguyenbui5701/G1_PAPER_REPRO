@@ -1596,3 +1596,7 @@ Exact accepted host evidence archived in [M42_SOURCE_QUAL](evidence/M42_SOURCE_Q
 
 ## M42-CAP1 — objective-alignment audit and explicit SGD trajectory provenance (2026-12-04 ICT)
 Exact base 3612cd719d7802626226484eb5fbe150b206849d; source C01–C12 and A01–A07 alignment review, exact two tested blobs, 11/11 CPU transaction tests and qualification limits in M41 master. No actual native or training evidence.
+
+
+## M42-CAP1 — R8E4 gradient direction and native policy-displacement evidence (2026-12-04 ICT)
+Exact base a2423fe83d87f85e99eeadca16988c51fd23f98a; six tested blobs, 26/26 CPU focused tests, source-only binding identities and limits in M41 master. No actual native/training evidence.

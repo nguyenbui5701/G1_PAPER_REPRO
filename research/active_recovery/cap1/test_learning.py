@@ -13,6 +13,9 @@ def apply(p,u): return jax.tree.map(lambda x,y:x+y,p,u)
 def get(p): return p['hidden']
 def put(p,h): return dict(p,hidden=h)
 def latent(h,o): return jnp.tanh(o@h)
+def kl(old,new,o,v):
+    # Synthetic witness only; actual Gaussian math tested separately.
+    return jnp.float32(.25),jnp.sum(v if v.ndim==1 else jnp.any(v,axis=1),dtype=jnp.int32),jnp.asarray(True)
 
 class Tests(unittest.TestCase):
     def setUp(self):
@@ -21,12 +24,30 @@ class Tests(unittest.TestCase):
         self.g=jax.tree.map(jnp.ones_like,self.p)
         self.obs=jnp.ones((2,103));self.a=jnp.full((2,29),.2);self.n=self.obs+.1
         self.valid=jnp.array([True,False]);self.scale=jnp.ones(67)
-    def run_update(self,enabled=True,ok=True):
-        return update_minibatch(self.p,jnp.int32(0),self.head,ppo_grad=self.g,ppo_metrics={'loss':jnp.float32(1)},obs=self.obs,action=self.a,next_obs=self.n,valid=self.valid,scale=self.scale,enabled=jnp.asarray(enabled),provenance_ok=jnp.asarray(ok),shared_get=get,shared_put=put,latent_fn=latent,ppo_optimizer=self.opt,head_optimizer=self.opt,apply_updates=apply)
+    def run_update(self,enabled=True,ok=True,kl_fn=kl):
+        return update_minibatch(self.p,jnp.int32(0),self.head,ppo_grad=self.g,ppo_metrics={'loss':jnp.float32(1)},obs=self.obs,action=self.a,next_obs=self.n,valid=self.valid,scale=self.scale,enabled=jnp.asarray(enabled),provenance_ok=jnp.asarray(ok),shared_get=get,shared_put=put,latent_fn=latent,ppo_optimizer=self.opt,head_optimizer=self.opt,apply_updates=apply,policy_kl_fn=kl_fn)
     def test_active(self):
         p,o,h,m=self.run_update(); self.assertTrue(m['cap1_commit']);self.assertTrue(m['cap1_aux_active']);self.assertEqual(int(o),1);self.assertEqual(int(h.count),1)
         ref=apply(self.p,jax.tree.map(lambda x:-.01*x,self.g))
         np.testing.assert_array_equal(p['critic'],ref['critic']);np.testing.assert_array_equal(p['output'],ref['output']); self.assertFalse(np.array_equal(p['hidden'],ref['hidden']))
+    def test_diagnostic_reject(self):
+        p,o,h,m=self.run_update(kl_fn=lambda *args:(jnp.float32(0),jnp.int32(1),jnp.asarray(False)))
+        self.assertFalse(m['cap1_commit']);self.assertEqual(int(o),0);self.assertEqual(int(h.count),0)
+        for x,y in zip(jax.tree.leaves(p),jax.tree.leaves(self.p)):np.testing.assert_array_equal(x,y)
+    def test_diagnostic_metrics(self):
+        m=self.run_update()[3];self.assertEqual(int(m['cap1_kl_rows']),1);self.assertEqual(float(m['cap1_policy_kl']),.25)
+        self.assertLessEqual(abs(float(m['cap1_grad_cosine'])),1.)
+        m=self.run_update(False)[3];self.assertEqual(int(m['cap1_kl_rows']),0);self.assertEqual(float(m['cap1_policy_kl']),0.);self.assertEqual(float(m['cap1_grad_cosine']),0.)
+    def test_real_diagnostic_bridge(self):
+        from .diagnostics import policy_displacement
+        from .test_diagnostics import Distribution
+        def policy(p,o):return latent(p['hidden'],o)@p['output']
+        def measure(old,new,o,v):return policy_displacement(old,new,o,v,policy,Distribution())
+        p,o,h,m=self.run_update(kl_fn=measure)
+        self.assertTrue(m['cap1_commit']);self.assertGreater(float(m['cap1_policy_kl']),0.)
+        expected=measure(self.p,p,self.obs,self.valid)
+        np.testing.assert_allclose(m['cap1_policy_kl'],expected[0],rtol=2e-6)
+        self.assertEqual(int(m['cap1_kl_rows']),int(expected[1]))
     def test_disabled(self):
         p,o,h,m=self.run_update(False);self.assertTrue(m['cap1_commit']);self.assertEqual(int(h.count),0);self.assertEqual(int(o),1)
         for x,y in zip(jax.tree.leaves(p),jax.tree.leaves(apply(self.p,jax.tree.map(lambda x:-.01*x,self.g)))):np.testing.assert_array_equal(x,y)
@@ -57,7 +78,7 @@ class Tests(unittest.TestCase):
         def pgrad(p,n,d,k):
             np.testing.assert_array_equal(k,key_loss)
             return (jnp.float32(1),{'loss':jnp.float32(1)}),self.g
-        kw=dict(loss_and_pgrad=pgrad,row_valid=jnp.ones((1024,32),bool),selected=jnp.zeros(1024,bool),scale=self.scale,enabled=jnp.asarray(False),shared_get=get,shared_put=put,latent_apply=lambda h,n,x:latent(h,x),ppo_optimizer=self.opt,head_optimizer=self.opt,apply_updates=apply)
+        kw=dict(loss_and_pgrad=pgrad,row_valid=jnp.ones((1024,32),bool),selected=jnp.zeros(1024,bool),scale=self.scale,enabled=jnp.asarray(False),shared_get=get,shared_put=put,latent_apply=lambda h,n,x:latent(h,x),ppo_optimizer=self.opt,head_optimizer=self.opt,apply_updates=apply,policy_kl_fn=lambda old,new,n,o,v:kl(old,new,o,v))
         carry=(jnp.int32(0),self.p,key,self.head)
         got,met=stage_lc_minibatch(carry,data,None,provenance_ok=jnp.asarray(True),**kw)
         self.assertTrue(met['cap1_commit']);np.testing.assert_array_equal(got[2],key_next)

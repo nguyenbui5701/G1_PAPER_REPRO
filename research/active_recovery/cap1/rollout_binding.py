@@ -120,6 +120,10 @@ def stage(before_training,before_env,key,sidecar,*,data,derived,next_env,key_sgd
 def callbacks(*,loss_fn,optimizer,gradients,optax,axis,networks,ppo_networks,statistics,linen,normalize_observations):
     """Use the original LC loss/reduction/optimizer; separate head Adam."""
     from . import actor, learning
+    from brax.training import distribution
+    if not isinstance(loss_fn,partial) or 'ppo_network' not in loss_fn.keywords:
+        raise ValueError('CAP1_KL_LOSS_BINDING')
+    policy_kl=actor.bind_policy_kl(loss_fn.keywords['ppo_network'],distribution)
     latent=actor.bind_latent(networks,ppo_networks,statistics,linen,normalize_observations=normalize_observations)
     head_opt=optax.adam(1e-4,b1=.9,b2=.999,eps=1e-8)
     original_pgrad=gradients.loss_and_pgrad(loss_fn,axis,has_aux=True)
@@ -130,7 +134,8 @@ def callbacks(*,loss_fn,optimizer,gradients,optax,axis,networks,ppo_networks,sta
     mb=partial(learning.stage_lc_minibatch,
         loss_and_pgrad=checked_pgrad,
         shared_get=actor.shared_get,shared_put=actor.shared_put,latent_apply=latent,
-        ppo_optimizer=optimizer,head_optimizer=head_opt,apply_updates=optax.apply_updates)
+        ppo_optimizer=optimizer,head_optimizer=head_opt,apply_updates=optax.apply_updates,
+        policy_kl_fn=policy_kl)
     return head_opt,mb
 
 

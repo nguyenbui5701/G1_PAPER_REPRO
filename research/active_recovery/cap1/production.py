@@ -295,7 +295,8 @@ def qualify_source(root,expected_head):
     require(bs is not None and bs.origin is not None,'BRAX_SPEC')
     b=Path(bs.origin).resolve().parent
     deps=dict(old.DEPS,**{'training/agents/ppo/train.py':'66ee2308cc015f51d6f3fc3d98fc1830b89cfe53',
-        'training/networks.py':'ee63e0b5aa964ac9800b797d095a80a628eaf00e','envs/wrappers/training.py':'2c09c8268a29d14c832dd07050575e4541ee98af'})
+        'training/networks.py':'ee63e0b5aa964ac9800b797d095a80a628eaf00e',
+        'training/distribution.py':'971a4a9abd0a9145eecec387a203ab7be8261a98','envs/wrappers/training.py':'2c09c8268a29d14c832dd07050575e4541ee98af'})
     for rel,pin in deps.items():
         require(h.git_blob((b/rel).read_bytes())==pin,'DEPENDENCY '+rel)
     generated,original=generated_source((b/'training/agents/ppo/train.py').read_bytes())

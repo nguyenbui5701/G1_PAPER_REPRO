@@ -52,7 +52,10 @@ UPDATE='''    cap_out,cap_sidecar_next,metrics,cap_receipt=cap1_stage(
         'cap1_mb_ppo_norm':metrics['cap1_ppo_norm'],
         'cap1_mb_aux_norm':metrics['cap1_aux_norm'],
         'cap1_mb_alpha':metrics['cap1_alpha'],
-        'cap1_mb_contribution':metrics['cap1_contribution']}
+        'cap1_mb_contribution':metrics['cap1_contribution'],
+        'cap1_mb_grad_cosine':metrics['cap1_grad_cosine'],
+        'cap1_mb_policy_kl':metrics['cap1_policy_kl'],
+        'cap1_mb_kl_rows':metrics['cap1_kl_rows'].astype(jnp.int32)}
     metrics={k:v for k,v in metrics.items() if not k.startswith('cap1_') or k.startswith('cap1_x_')}
     metrics.update(cap_counts)
 '''

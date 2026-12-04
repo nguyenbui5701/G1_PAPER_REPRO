@@ -7,6 +7,7 @@ from typing import NamedTuple
 import jax
 import jax.numpy as jnp
 from .core import masked_huber, target_delta
+from .diagnostics import cosine
 
 
 class HeadState(NamedTuple):
@@ -76,7 +77,7 @@ def auxiliary(shared, head, obs, action, next_obs, valid, scale, latent_fn):
 def update_minibatch(params, optimizer_state, head, *, ppo_grad, ppo_metrics,
                      obs, action, next_obs, valid, scale, enabled, provenance_ok,
                      shared_get, shared_put, latent_fn, ppo_optimizer,
-                     head_optimizer, apply_updates):
+                     head_optimizer, apply_updates, policy_kl_fn):
     """Exactly one proposed original optimizer update; separate head state.
 
     ppo_grad is the original already-reduced LC gradient, same pre-update params.
@@ -96,8 +97,9 @@ def update_minibatch(params, optimizer_state, head, *, ppo_grad, ppo_metrics,
     loss,count,aux_ok,sg,hg=jax.lax.cond(active,learn,skip,None)
     g,stats=combine(shared_get(ppo_grad),sg,active)
     pn,an,alpha,contribution,cap_ok=stats
+    direction,direction_ok=cosine(shared_get(ppo_grad),sg,pn,an)
     mixed=shared_put(ppo_grad,g)
-    good=provenance_ok & aux_ok & cap_ok & finite((params,optimizer_state,head,ppo_grad,ppo_metrics,hg,mixed,loss))
+    good=provenance_ok & aux_ok & cap_ok & direction_ok & finite((params,optimizer_state,head,ppo_grad,ppo_metrics,hg,mixed,loss))
     def proposed(_):
         updates,opt=ppo_optimizer.update(mixed,optimizer_state)
         par=apply_updates(params,updates)
@@ -105,14 +107,19 @@ def update_minibatch(params, optimizer_state, head, *, ppo_grad, ppo_metrics,
             u,s=head_optimizer.update(hg,head.optimizer,head.params)
             return HeadState(apply_updates(head.params,u),s,head.count+1)
         new_head=jax.lax.cond(active,head_step,lambda _:head,None)
-        return par,opt,new_head,finite((par,opt,new_head))
-    par,opt,hs,post_ok=jax.lax.cond(good,proposed,lambda _:(params,optimizer_state,head,jnp.asarray(False)),None)
+        kl,kl_rows,kl_ok=jax.lax.cond(active,
+            lambda _:policy_kl_fn(params,par,obs,valid),
+            lambda _:(jnp.float32(0),jnp.int32(0),jnp.asarray(True)),None)
+        return par,opt,new_head,finite((par,opt,new_head))&kl_ok,kl,kl_rows
+    par,opt,hs,post_ok,kl,kl_rows=jax.lax.cond(good,proposed,
+        lambda _:(params,optimizer_state,head,jnp.asarray(False),jnp.float32(0),jnp.int32(0)),None)
     commit=good & post_ok
     par,opt,hs=jax.lax.cond(commit,lambda _:(par,opt,hs),lambda _:(params,optimizer_state,head),None)
     metrics=dict(cap1_commit=commit,cap1_head_update=commit & active,
                  cap1_aux_active=commit & (contribution>0),cap1_valid_rows=count,
                  cap1_aux_loss=loss,cap1_ppo_norm=pn,cap1_aux_norm=an,
-                 cap1_alpha=alpha,cap1_contribution=contribution)
+                 cap1_alpha=alpha,cap1_contribution=contribution,
+                 cap1_grad_cosine=direction,cap1_policy_kl=kl,cap1_kl_rows=kl_rows)
     return par,opt,hs,metrics
 
 
@@ -131,7 +138,7 @@ def gather_rows(obs, action, next_obs, row_valid, selected):
 def stage_lc_minibatch(carry, data, normalizer_params, *, loss_and_pgrad,
                        row_valid, selected, scale, enabled, provenance_ok,
                        shared_get, shared_put, latent_apply, ppo_optimizer,
-                       head_optimizer, apply_updates):
+                       head_optimizer, apply_updates, policy_kl_fn):
     """Brax minibatch-compatible staged bridge, pending generated scan binding.
 
     loss_and_pgrad must be pinned gradients.loss_and_pgrad(LC loss, axis,
@@ -146,6 +153,7 @@ def stage_lc_minibatch(carry, data, normalizer_params, *, loss_and_pgrad,
         obs=o,action=a,next_obs=n,valid=m,scale=scale,enabled=enabled,
         provenance_ok=provenance_ok & gather_ok & jnp.isfinite(loss),shared_get=shared_get,
         shared_put=shared_put,latent_fn=lambda s,x:latent_apply(s,normalizer_params,x),
-        ppo_optimizer=ppo_optimizer,head_optimizer=head_optimizer,apply_updates=apply_updates)
+        ppo_optimizer=ppo_optimizer,head_optimizer=head_optimizer,apply_updates=apply_updates,
+        policy_kl_fn=lambda old,new,o,v:policy_kl_fn(old,new,normalizer_params,o,v))
     key_out=jax.lax.cond(cap['cap1_commit'],lambda _:key_next,lambda _:key,None)
     return (opt_new,par,key_out,hs),{**ppo_metrics,**cap}

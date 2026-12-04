@@ -7,7 +7,8 @@ import jax.numpy as jnp
 
 PINS = {'brax.training.networks':'ee63e0b5aa964ac9800b797d095a80a628eaf00e',
         'brax.training.agents.ppo.networks':'1922bad3499988bc664c3024f9640332d66982d5',
-        'brax.training.acme.running_statistics':'4361e185b49917543dfa759feb521be14aeaa487'}
+        'brax.training.acme.running_statistics':'4361e185b49917543dfa759feb521be14aeaa487',
+        'brax.training.distribution':'971a4a9abd0a9145eecec387a203ab7be8261a98'}
 SHAPES=((103,512),(512,256),(256,64),(64,58))
 NAMES=tuple('hidden_'+str(i) for i in range(4))
 
@@ -87,3 +88,18 @@ def logits_witness(params,norm,obs,policy_apply,latent,linen):
     if projected.shape!=reference.shape or projected.shape[-1]!=58:
         raise ValueError('CAP1_LOGITS_SHAPE')
     return reference,projected
+
+
+def bind_policy_kl(ppo_network, distribution):
+    """Use the original admitted policy and distribution, not a second actor."""
+    from .diagnostics import policy_displacement
+    verify_source(distribution)
+    dist=ppo_network.parametric_action_distribution
+    if (type(dist) is not distribution.NormalTanhDistribution or dist.param_size!=58
+            or dist._min_std!=.001 or dist._var_scale!=1
+            or type(dist._postprocessor) is not distribution.TanhBijector):
+        raise ValueError('CAP1_KL_DISTRIBUTION')
+    def measure(old,new,norm,obs,valid):
+        return policy_displacement(old.policy,new.policy,obs,valid,
+            lambda p,o:ppo_network.policy_network.apply(norm,p,{'state':o}),dist)
+    return measure
