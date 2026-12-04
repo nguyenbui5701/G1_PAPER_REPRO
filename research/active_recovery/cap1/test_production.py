@@ -22,6 +22,54 @@ class Tests(unittest.TestCase):
 
 
 
+    def test_r5g1_scope_marker_and_exact_leaf(self):
+        import numpy as np
+        from unittest.mock import patch
+        from .qualification import blob
+        from .qualification_admission import canonical
+        from .checkpoint import PARENT_SHA
+        scope=p.r5g1_scope()
+        self.assertEqual(scope['paired_native_steps'],524288)
+        old=b'header\n'+p.R5F_R4_MARKER+b'{"old":true}\n'
+        auth=dict(id='H4-M42-CAP1-R5G1',source_head='1'*40,launcher_sha256='2'*64,
+                  parent_sha256=PARENT_SHA,output=str(p.R5G1_OUT),scope=scope,training_authorized=False)
+        new=old.replace(p.R5F_R4_MARKER,p.R5G1_CLOSED)+p.R5G1_MARKER+canonical(auth)
+        with patch.object(p,'R5G1_ROOT_BLOB',blob(old)):
+            self.assertEqual(p.r5g1_marker(old,new,'1'*40,'2'*64),auth)
+            for bad in (old,new+b'OTHER_GO: x\n',new.replace(b'false',b'true')):
+                with self.assertRaises(RuntimeError):p.r5g1_marker(old,bad,'1'*40,'2'*64)
+        mask=np.array([True,False])
+        a=np.array([[0.,1.],[2.,3.]],np.float32);b=a.copy();b[1,0]=4.
+        self.assertTrue(p.r5g1_leaf_ok(np,a,b,mask))
+        b[0,0]=-0.
+        self.assertFalse(p.r5g1_leaf_ok(np,a,b,mask))
+        b=a.copy();b[1,0]=np.nan
+        self.assertFalse(p.r5g1_leaf_ok(np,a,b,mask))
+        self.assertIs(p.PRODUCTION_RELEASE_READY,False)
+
+    def test_r5g1_trace_replay(self):
+        import base64
+        from .core import lane_plan
+        enc=lambda n:base64.b64encode(n.to_bytes(1024,'little')).decode('ascii')
+        z=enc(0);full=enc((1<<8192)-1)
+        rows=[dict(tick=i,protected_rows=7680,learning_rows=512,
+            protected_events=0,learning_events=0,protected_repeat=0,learning_repeat=0,
+            boundary=8192 if i==1 else 0,done=0,truncation=0,
+            learning_boundary=512 if i==1 else 0,compared_leaves=522,
+            masks=[full if i==1 else z,z,z,z,z]) for i in range(1,33)]
+        self.assertEqual(p.r5g1_replay(rows)[1],'FULL_SHAPE_COVERAGE_HOLD')
+        l=set(lane_plan()['learning']);one=next(iter(l));other=next(i for i in range(8192) if i not in l)
+        rows[16].update(protected_events=1,learning_events=1)
+        rows[16]['masks'][1]=enc((1<<one)|(1<<other))
+        counts,status=p.r5g1_replay(rows)
+        self.assertEqual(status,'FULL_SHAPE_SCHEDULER_PASS')
+        self.assertEqual(counts['protected_rows'],245760)
+        for key,val in [('protected_rows',7679),('learning_repeat',1),('compared_leaves',521),('boundary',1),
+                        ('learning_events',0),('masks',[z]*5)]:
+            bad=[dict(row) for row in rows];bad[16][key]=val
+            with self.assertRaises(RuntimeError):p.r5g1_replay(bad)
+
+
     def test_r5g_r4_rejects_unpinned_evidence(self):
         with self.assertRaisesRegex(RuntimeError,'R5G_R4_SHA'):
             p.r5g_r4_bytes_gate({})
