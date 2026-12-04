@@ -252,7 +252,7 @@ class Tests(unittest.TestCase):
             self.assertIs(ns['ptr_clear_lat_reservation'],p.production_worker_reservation)
             self.assertIs(ns['ptr_clear_lat_prepare_environment'],p.production_prepare_environment)
             self.assertIs(ns['ptr_clear_lat_bind_callbacks'],p.held)
-            self.assertIs(ns['ptr_clear_lat_guarded_generated_source'],p.held)
+            self.assertIs(ns['ptr_clear_lat_guarded_generated_source'],p.production_generated_source)
             with self.assertRaisesRegex(RuntimeError,'PRODUCTION_NAMESPACE_HELD'):
                 p.bind_production_namespace(ns,Path.cwd(),auth)
 
@@ -268,6 +268,59 @@ class Tests(unittest.TestCase):
             with patch.object(qualification_admission,'_CONTEXT',{}):
                 with self.assertRaisesRegex(RuntimeError,'CONTEXT_COLLISION'):p.require_context(None)
 
+
+    def test_production_guard_projection(self):
+        from .projection import HOLD,OLD_HOLD
+        raw='def train():\n'+HOLD+'  return 1\n'
+        out=p.production_guard_projection(raw)
+        self.assertEqual(out.replace(p.PRODUCTION_GUARD,HOLD),raw)
+        for bad in (raw.replace(HOLD,''),raw+HOLD,raw+OLD_HOLD,raw+p.PRODUCTION_GUARD):
+            with self.assertRaisesRegex(RuntimeError,'PRODUCTION_GENERATED_ANCHOR'):
+                p.production_guard_projection(bad)
+
+    def test_production_generated_preflight(self):
+        import hashlib
+        from unittest.mock import patch
+        raw=b'fixture'
+        with patch.object(p,'production_dependency_source',return_value=raw), \
+             patch.object(p,'production_generated_source',return_value=('fixture',None)) as gen:
+            self.assertEqual(p.production_generated_preflight(None,dict(generated_sha256=hashlib.sha256(raw).hexdigest())),raw)
+            gen.assert_called_once_with(raw)
+            with self.assertRaisesRegex(RuntimeError,'PRODUCTION_GUARDED_GENERATED_PIN'):
+                p.production_generated_preflight(None,dict(generated_sha256='0'*64))
+
+    def test_production_restore_requires_dispatch(self):
+        from unittest.mock import patch
+        ctx={'typed_restore_attempted':False,'typed_restore_verified':False}
+        audit=lambda *a,**k:None
+        wrapped=p._parent_audit(None,audit,ctx)
+        for event in ('initial','epoch','chunk_before','chunk_after','chunk_ledger','eval_before','finish'):
+            with self.assertRaisesRegex(RuntimeError,'PARENT_REQUIRED'):wrapped(event)
+        with patch.object(p,'production_restore_dispatch',side_effect=RuntimeError('fixture dispatch')):
+            with self.assertRaisesRegex(RuntimeError,'fixture dispatch'):wrapped('restore_payload')
+        self.assertIs(ctx['typed_restore_attempted'],False)
+        self.assertIs(ctx['typed_restore_verified'],False)
+        with self.assertRaisesRegex(RuntimeError,'CAP1_PRODUCTION_RUNTIME_HELD'):
+            p.production_restore_dispatch(ctx)
+
+    def test_production_generated_guard_callback_identity(self):
+        from unittest.mock import patch
+        auth={'id':'fixture'}
+        env=object()
+        def audit(*a,**kw):pass
+        audit.ptr_auth=auth
+        abort,legacy,chunk,epoch=(lambda:None for _ in range(4))
+        ctx=dict(out=None,authorization=auth,environment=env,env_type=type(env),
+                 constructor_attempted=True,callbacks=(audit,abort,legacy,chunk,epoch),
+                 dispatch_receipt=None,typed_restore_attempted=False,typed_restore_verified=False)
+        with patch.object(p,'production_require_context',return_value=ctx), \
+             patch.object(p,'production_worker_reservation') as reservation:
+            for i in range(5):
+                c=list(ctx['callbacks']);c[i]=lambda:None
+                with self.assertRaisesRegex(RuntimeError,'PRODUCTION_GENERATED_CALLBACKS'):
+                    p.production_generated_guard(c[0],None,env,None,*c[1:])
+            reservation.assert_not_called()
+        self.assertIsNone(ctx['dispatch_receipt'])
 
     def test_integrated_delta(self):
         code=p.INTEGRATED_CODE

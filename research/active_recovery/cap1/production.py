@@ -441,13 +441,16 @@ def _host_callbacks(out,read_report):
     return chunk,guard
 
 
-def _parent_audit(root,audit):
+def _parent_audit(root,audit,ctx):
     """Bind the exact M30 restore verifier before the original audit event."""
     verified=False
     def wrapped(event,**v):
         nonlocal verified
         if event=='restore_payload':
-            require(not verified,'PARENT_ONCE')
+            production_restore_dispatch(ctx)
+            require(not verified and ctx['typed_restore_attempted'] is False and
+                    ctx['typed_restore_verified'] is False,'PARENT_ONCE')
+            ctx['typed_restore_attempted']=True
             import jax
             import numpy as np
             import optax
@@ -456,9 +459,11 @@ def _parent_audit(root,audit):
             verify_m30(root,jax,np,optax,serialization,v['template'],v['payload'])
             result=audit(event,**v)
             verified=True
+            ctx['typed_restore_verified']=True
             return result
-        if event in ('initial','epoch','chunk_before','chunk_after','finish'):
-            require(verified,'PARENT_REQUIRED')
+        if event in ('restore_reset_before','restore_reset_after','initial','epoch','chunk_before',
+                     'chunk_after','chunk_ledger','eval_before','eval_after','finish'):
+            require(verified and ctx['typed_restore_verified'] is True,'PARENT_REQUIRED')
         return audit(event,**v)
     wrapped.ptr_auth=getattr(audit,'ptr_auth',None)
     return wrapped
@@ -471,7 +476,7 @@ def bind_callbacks(root,environment,audit,abort,legacy_chunk):
     import m463_push_ppo_train as t
     out=Path(ctx['out'])
     chunk,guard=_host_callbacks(out,lambda:t.ssrpc_read_json(out/'report.json',t.H4X_SPEC['other_cap']))
-    parent_audit=_parent_audit(root,audit)
+    parent_audit=_parent_audit(root,audit,ctx)
     ctx['callbacks']=(parent_audit,abort,legacy_chunk,chunk,guard)
     return dict(h4x_audit_fn=parent_audit,cap1_chunk_fn=chunk,cap1_epoch_guard_fn=guard)
 
@@ -712,7 +717,8 @@ def production_prepare_environment(root,out,auth,config):
     _PRODUCTION_CONTEXT=dict(root=root,out=out,authorization=copy.deepcopy(auth),
         release_head=t.ptr_head(root),pid=os.getpid(),training_authorized=True,
         qualification_role='CAP1_PRODUCTION',config=config,constructor_attempted=False,
-        environment=None,env_type=None,callbacks=None)
+        environment=None,env_type=None,callbacks=None,dispatch_receipt=None,
+        typed_restore_attempted=False,typed_restore_verified=False)
 
 
 def production_require_context(root):
@@ -727,6 +733,155 @@ def production_require_context(root):
             production_authorization(ctx['root'])==ctx['authorization'],'PRODUCTION_CONTEXT_AUTH')
     production_worker_reservation(ctx['root'],ctx['out'],ctx['authorization'],require_worker=True)
     return ctx
+
+
+PRODUCTION_HELD_GENERATED_SHA = '3fc00b53dc43a57d8a4bf59257102f75b469c1af79b51b8ddb30178547a014e3'
+PRODUCTION_DEPENDENCIES = {
+    'envs/wrappers/training.py':'2c09c8268a29d14c832dd07050575e4541ee98af',
+    'training/acme/running_statistics.py':'4361e185b49917543dfa759feb521be14aeaa487',
+    'training/acting.py':'ec6f81d3e3c48e96a22f7df292fb1a98b63f938d',
+    'training/agents/ppo/losses.py':'93d0b1e39a610d55a5a8ed5d5027fc8684945417',
+    'training/agents/ppo/networks.py':'1922bad3499988bc664c3024f9640332d66982d5',
+    'training/agents/ppo/train.py':'66ee2308cc015f51d6f3fc3d98fc1830b89cfe53',
+    'training/distribution.py':'971a4a9abd0a9145eecec387a203ab7be8261a98',
+    'training/gradients.py':'185419fb4ea35d232be50ebf3561e850f74ea692',
+    'training/networks.py':'ee63e0b5aa964ac9800b797d095a80a628eaf00e',
+}
+PRODUCTION_GUARD = (
+    '  from research.active_recovery.cap1.production import production_generated_guard\n'
+    '  production_generated_guard(h4x_audit_fn, __file__, environment, m470_resume_state_path, '
+    'r12_abort_fn, h4_chunk_fn, cap1_chunk_fn, cap1_epoch_guard_fn)\n'
+)
+
+
+def production_guard_projection(source):
+    """Replace only the exact generated HOLD, with a reversible runtime guard."""
+    from .projection import HOLD, OLD_HOLD
+    require(source.count(HOLD)==1 and OLD_HOLD not in source and
+            PRODUCTION_GUARD not in source,'PRODUCTION_GENERATED_ANCHOR')
+    result=source.replace(HOLD,PRODUCTION_GUARD,1)
+    require(result.count(PRODUCTION_GUARD)==1 and HOLD not in result and
+            result.replace(PRODUCTION_GUARD,HOLD,1)==source,'PRODUCTION_GENERATED_REVERSE')
+    compile(result,'<CAP1 guarded generated>','exec')
+    return result
+
+
+def production_generated_source(raw):
+    """Pure generation; does not authorize execution of the resulting train."""
+    import hashlib
+    from ..lc import held as h
+    from .projection import generated_source
+    require(type(raw) is bytes and h.git_blob(raw)==
+            PRODUCTION_DEPENDENCIES['training/agents/ppo/train.py'],'PRODUCTION_TRAIN_SOURCE')
+    source,original=generated_source(raw)
+    require(hashlib.sha256(source.encode()).hexdigest()==PRODUCTION_HELD_GENERATED_SHA,
+            'PRODUCTION_HELD_GENERATED_PIN')
+    return production_guard_projection(source),original
+
+
+def production_dependency_source(root):
+    """Bind all nine accepted Brax bytes, and loaded module paths if present."""
+    import json
+    import sys
+    from importlib.machinery import PathFinder
+    from ..lc import held as h
+    accepted=read_integrated_evidence(root)
+    report=json.loads((Path(root)/INTEGRATED_EVIDENCE/
+        'm470_h4_m42_cap1_integrated_source_qual.json').read_bytes())
+    require(report['dependency_blobs']==PRODUCTION_DEPENDENCIES and
+            accepted['generated_sha256']==PRODUCTION_HELD_GENERATED_SHA,
+            'PRODUCTION_DEPENDENCY_EVIDENCE')
+    spec=PathFinder.find_spec('brax',sys.path)
+    require(spec is not None and spec.origin is not None,'PRODUCTION_BRAX_SPEC')
+    base=Path(spec.origin).resolve().parent
+    raw={}
+    for rel,pin in PRODUCTION_DEPENDENCIES.items():
+        path=base/rel
+        require(path.is_file() and not path.is_symlink() and path.resolve()==path,
+                'PRODUCTION_DEPENDENCY_PATH '+rel)
+        raw[rel]=path.read_bytes()
+        require(h.git_blob(raw[rel])==pin,'PRODUCTION_DEPENDENCY '+rel)
+        name='brax.'+rel[:-3].replace('/','.')
+        if name in sys.modules:
+            mod=sys.modules[name]
+            require(mod is not None and getattr(mod,'__file__',None) is not None and
+                    Path(mod.__file__).resolve()==path,'PRODUCTION_DEPENDENCY_MODULE '+name)
+    return raw['training/agents/ppo/train.py']
+
+
+def production_generated_preflight(root,auth):
+    import hashlib
+    source,_=production_generated_source(production_dependency_source(root))
+    raw=source.encode('utf8')
+    require(hashlib.sha256(raw).hexdigest()==auth['generated_sha256'],
+            'PRODUCTION_GUARDED_GENERATED_PIN')
+    return raw
+
+
+def production_generated_guard(audit,generated_file,environment,resume,abort_fn,
+                               legacy_chunk,cap_chunk,epoch_guard):
+    """Prospective one-use dispatch; production_ready remains hard false."""
+    import hashlib
+    import m463_push_ppo_train as t
+    from ..v3.admission import parent_evidence
+    from .checkpoint import PARENT_SHA
+    root=Path(__file__).resolve().parents[3]
+    ctx=production_require_context(root)
+    out=ctx['out'];auth=ctx['authorization']
+    callbacks=(audit,abort_fn,legacy_chunk,cap_chunk,epoch_guard)
+    require(ctx['environment'] is environment and type(environment) is ctx['env_type'] and
+            ctx['constructor_attempted'] is True and ctx['callbacks'] is not None and
+            len(ctx['callbacks'])==len(callbacks) and
+            all(x is y for x,y in zip(ctx['callbacks'],callbacks)) and
+            getattr(audit,'ptr_auth',None)==auth and ctx['dispatch_receipt'] is None and
+            ctx['typed_restore_attempted'] is False and ctx['typed_restore_verified'] is False,
+            'PRODUCTION_GENERATED_CALLBACKS')
+    require(getattr(environment,'_iarl3_native_layout',None)==
+            (environment._left_foot_geom_id,environment._right_foot_geom_id,environment._floor_geom_id)
+            and getattr(environment,'_PTRHeldCoverageJoystick__ptr_arm',None)=='ctrl'
+            and environment._r12_red_timing is True and environment._r12 is True
+            and environment._h4_arm=='control' and environment._m463_stage=='easy_repeat_support'
+            and not environment._ffe,'PRODUCTION_GENERATED_ENV')
+    generated=Path(generated_file);parent=Path(resume)
+    require(generated==out/'m463_brax_ppo_instrumented.py' and generated.is_file()
+            and not generated.is_symlink() and generated.resolve()==generated and
+            parent==root/t.PTR_CLEAR_LAT_PARENT/t.PTR_CLEAR_FULL and parent.is_file()
+            and not parent.is_symlink() and parent.resolve()==parent,'PRODUCTION_GENERATED_PATH')
+    require(generated.read_bytes()==production_generated_preflight(root,auth) and
+            hashlib.sha256(parent.read_bytes()).hexdigest()==auth['parent_sha256']==PARENT_SHA,
+            'PRODUCTION_GENERATED_BYTES')
+    report=t.ssrpc_read_json(out/'report.json',t.H4X_SPEC['other_cap'])
+    expected_parent=parent_evidence(root)
+    require(report['status']=='RUNNING' and report['authorization']==auth and
+            report['spec']==spec() and report['parent']==expected_parent and
+            report['dependencies']==expected_parent['dependencies'] and
+            report['hardware_scaled_config']==dict(expected_parent['config'],num_timesteps=9961472,num_evals=3)
+            and report['reward']==expected_parent['reward'] and
+            report['budget']==t.PTRClearBudget().snapshot() and report['promotion_authorized'] is False
+            and not report['operational_rows'] and not report['artifacts'] and not report['report_history']
+            and not report.get('clear_chunks') and not report.get('clear_epochs'),
+            'PRODUCTION_INITIAL_REPORT')
+    production_worker_reservation(root,out,auth,require_worker=True)
+    attempt=t.ssrpc_read_json(out/'attempt.json',65536)
+    worker=t.ssrpc_read_json(out/'worker.started.json',65536)
+    receipt=t.ptr_r4b_dispatch_receipt(attempt,worker)
+    t.h4x_write_json(out/'dispatch.started.json',receipt,exclusive=True)
+    require(t.ssrpc_read_json(out/'dispatch.started.json',65536)==receipt,
+            'PRODUCTION_DISPATCH_RECEIPT')
+    ctx['dispatch_receipt']=receipt
+
+
+def production_restore_dispatch(ctx):
+    """Do not reuse the pre-dispatch reservation after it has been consumed."""
+    import os
+    import m463_push_ppo_train as t
+    production_ready()
+    require(_PRODUCTION_CONTEXT is ctx and ctx['pid']==os.getpid() and
+            t.ptr_head(ctx['root'])==ctx['release_head'] and
+            production_authorization(ctx['root'])==ctx['authorization'] and
+            ctx['dispatch_receipt'] is not None and
+            t.ssrpc_read_json(ctx['out']/'dispatch.started.json',65536)==ctx['dispatch_receipt'],
+            'PRODUCTION_RESTORE_DISPATCH')
 
 
 def production_entry(root,argv):
@@ -746,13 +901,14 @@ def production_entry(root,argv):
             (role in ('producer','reader') and os.environ.get(BOOT)==t.ssrpc_bootstrap_identity(root)
              and os.environ[BOOT]==t.PTR_R8A_STATIC_BOOT),'PRODUCTION_ENTRY_ROLE')
     auth=production_authorization(root)
+    production_generated_preflight(root,auth)
     ns,_=build(root)
     bind_production_namespace(ns,root,auth)
     return ns['ptr_clear_lat_runtime_main'](argv)
 
 
 def bind_production_namespace(ns,root,auth):
-    """Replace only private globals; generated execution remains hard-held."""
+    """Bind prospective generated guard in the private namespace only."""
     production_ready()
     root=Path(root).resolve()
     require(production_authorization(root)==auth and
@@ -763,7 +919,7 @@ def bind_production_namespace(ns,root,auth):
               ptr_clear_lat_validate_inputs=production_validate_inputs,
               ptr_clear_lat_reservation=production_worker_reservation,
               ptr_clear_lat_prepare_environment=production_prepare_environment,
-              ptr_clear_lat_guarded_generated_source=held)
+              ptr_clear_lat_guarded_generated_source=production_generated_source)
     # The projected worker uses cap_bind_callbacks, not the legacy callback binder.
     require(ns['cap_bind_callbacks'] is bind_callbacks and ns['ptr_clear_lat_bind_callbacks'] is held,
             'PRODUCTION_NAMESPACE_CALLBACK')
