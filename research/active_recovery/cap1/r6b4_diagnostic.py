@@ -183,7 +183,7 @@ def native_layout(environment,dr):
     fields=check_dr_layout(proxy,dr._mjx_model_v,dr._in_axes)
     return layout,fields
 
-def project_tick(jax,before,after,action,layout):
+def project_tick(jax,before,after,action,layout,native_model):
     """Read actual wrapper endpoints and replay the unchanged LC transition.
 
     No extra environment step. On done, after.data/obs are AutoReset values;
@@ -236,10 +236,22 @@ def project_tick(jax,before,after,action,layout):
     live=~(term|trunc)
     ctrl=after.data.ctrl
     native_bad=jp.any((limited!=0)&((ctrl<limits[:,0])|(ctrl>limits[:,1])),axis=-1)
-    require(ctrl.shape==(N,29) and jp.all(jp.where(live[:,None],jp.isfinite(ctrl),True))
-            and jp.all(jp.where(live,native_bad==causes[1],True))
-            and jp.all(jp.where(live,jp.max(jp.abs(ctrl-request),axis=-1)<=jp.float32(1e-6),True)),
-            'NATIVE_CTRL')
+    # Accept only the two exact IEEE float32 rounding paths, no tolerance.
+    aq=np.asarray(jax.device_get(action)); pose,scale,_,_=layout
+    separate=pose+scale*aq
+    fused=(pose.astype(np.float64)+float(scale)*aq.astype(np.float64)).astype(np.float32)
+    actual=np.asarray(jax.device_get(ctrl)); mask=np.asarray(jax.device_get(live))
+    require(ctrl.shape==(N,29) and actual.dtype==np.float32 and np.isfinite(actual[mask]).all()
+            and np.all((actual[mask]==separate[mask])|(actual[mask]==fused[mask]))
+            and jp.all(jp.where(live,native_bad==causes[1],True)),'NATIVE_CTRL')
+    force=after.data.actuator_force; positions=after.data.qpos[:,7:]
+    for values,ranges,limited_flags,flagged in (
+        (force,native_model.actuator_forcerange,native_model.actuator_forcelimited,causes[2]),
+        (positions,native_model.jnt_range[1:],native_model.jnt_limited[1:],causes[0])):
+        ranges=jp.asarray(ranges); limited_flags=jp.asarray(limited_flags)
+        require(values.shape==(N,29) and jp.all(jp.where(live[:,None],jp.isfinite(values),True)), 'NATIVE_RANGE_SCHEMA')
+        v=jp.any((limited_flags!=0)&((values<ranges[:,0])|(values>ranges[:,1])),axis=-1)
+        require(jp.all(jp.where(live,v==flagged,True)),'NATIVE_RANGE_FLAG')
     # Native tracking source is pinned privileged observation, not actor noise.
     cmd=source['command']; obs=after.obs['privileged_state']
     require(obs.shape==(N,216),'TRACKING_OBS')
@@ -293,6 +305,61 @@ def compare_traces(reference,candidate):
                 events=len(events),strict_h10=sum(e['h10']=='SAFE' for e in events),
                 full_h10=sum(e['h10']!='CENSORED' for e in events),
                 ctrl_rows=sum(v['ctrl_rows'] for v in q),other_unsafe_rows=sum(v['other_unsafe_rows'] for v in q))
+    matched=[]; discordant=[]
+    for u,v in zip(a,b):
+        # Exact first-event pairing only. Never force equal exposure after
+        # state divergence; retain all unmatched and censored cases.
+        e,f=u['events'],v['events']
+        if not e and not f:continue
+        same=e and f and all(e[0][k]==f[0][k] for k in ('motion','direction','phase','dose','repeat'))
+        item=dict(lane=u['lane'],learning=u['learning'],reference=e[0] if e else None,candidate=f[0] if f else None)
+        (matched if same else discordant).append(item)
     return dict(lost_nominal_lanes=lost,paired_nominal_windows=by_motion,counts=counts,
+        matched_first_events=matched,discordant_first_events=discordant,
         physical_transitions=MAX_TRANSITIONS,qualification='DESCRIPTIVE_ONLY',
         exposure_matching_verified=False,native_provenance_verified=False,training_authorized=False)
+
+TRACE_FIELDS=BOOL_FIELDS+INT_FIELDS+FLOAT_FIELDS
+TRACE_MAX_BYTES=16*1024**2
+
+def read_pair_file(path,expected_sha):
+    """Independently reopen complete fixed-schema compact evidence.
+
+    A digest proves file identity only; source provenance must be admitted
+    separately. Reader never accepts an incomplete/oversized trace.
+    """
+    from pathlib import Path
+    from hashlib import sha256
+    from zipfile import ZipFile
+    p=Path(path)
+    require(p.is_file() and not p.is_symlink() and p.stat().st_size<=TRACE_MAX_BYTES,'TRACE_FILE')
+    raw=p.read_bytes()
+    require(sha256(raw).hexdigest()==expected_sha,'TRACE_SHA')
+    from io import BytesIO
+    names={arm+'_'+k for arm in ('reference','candidate') for k in TRACE_FIELDS}
+    with ZipFile(BytesIO(raw)) as z:
+        entries=z.infolist()
+        require(len(entries)==len(names) and {a.filename for a in entries}=={k+'.npy' for k in names}
+                and sum(a.file_size for a in entries)<=TRACE_MAX_BYTES,'TRACE_ZIP')
+    with np.load(BytesIO(raw),allow_pickle=False) as z:
+        require(set(z.files)==names,'TRACE_KEYS')
+        arms=[{k:z[arm+'_'+k] for k in TRACE_FIELDS} for arm in ('reference','candidate')]
+    return compare_traces(*arms)
+
+def persist_pair(path,reference,candidate):
+    """Exclusive bounded diagnostic write plus independent readback."""
+    from pathlib import Path
+    from hashlib import sha256
+    from io import BytesIO
+    _validate_trace(reference);_validate_trace(candidate)
+    p=Path(path)
+    require(p.parent.is_dir() and not p.parent.is_symlink() and not p.exists() and not p.is_symlink(),
+            'TRACE_PATH')
+    buf=BytesIO()
+    np.savez(buf,**{arm+'_'+k:v for arm,rows in [('reference',reference),('candidate',candidate)]
+                    for k,v in rows.items()})
+    raw=buf.getvalue()
+    require(len(raw)<=TRACE_MAX_BYTES,'TRACE_CAP')
+    with p.open('xb') as f:f.write(raw)
+    pin=sha256(raw).hexdigest()
+    return pin,read_pair_file(p,pin)
