@@ -37,6 +37,7 @@ UPDATE='''    cap_out,cap_sidecar_next,metrics,cap_receipt=cap1_stage(
     cap_counts={'cap1_collected_rows':jnp.int32(262144),
         'cap1_protected_rows':cap_receipt['cap1_protected_rows'],
         'cap1_scheduler_invalid':cap_receipt['cap1_scheduler_invalid'],
+        'cap1_wrapper_invalid':cap_receipt['cap1_wrapper_invalid'],
         'cap1_rollout_committed':r12_valid.astype(jnp.int32),
         'cap1_attempted_updates':cap_receipt['cap1_attempted_minibatches'],
         'cap1_committed_updates':cap_receipt['cap1_committed_minibatches'],

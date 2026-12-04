@@ -44,7 +44,7 @@ class Tests(unittest.TestCase):
             self.assertEqual(r['attempted_updates'],i*40+13)
             self.assertEqual(r['committed_rows'],i*262144)
     def test_mutations(self):
-        for key,idx,value in [('scheduler_invalid',1,1),('protected_rows',1,0),
+        for key,idx,value in [('scheduler_invalid',1,1),('wrapper_invalid',1,1),('protected_rows',1,0),
             ('attempted_updates',1,39),('unique_valid_rows',1,9),('valid_visits',1,41),
             ('mb_contribution',(1,0,0),.2),('mb_alpha',(1,0,0),.2),
             ('mb_valid_rows',(0,0,0),1),('mb_aux_loss',(1,0,0),np.nan),
@@ -61,6 +61,13 @@ class Tests(unittest.TestCase):
             with self.subTest(key=key):
                 a=fixture(2);a['cap1_'+key][idx]=value
                 with self.assertRaises(ValueError):read(a,2)
+    def test_wrapper_stop_before_sgd(self):
+        a=fixture(2)
+        a['cap1_wrapper_invalid'][2]=1
+        with self.assertRaises(ValueError):read(a,2)
+        a['cap1_attempted_updates'][2]=0
+        a['cap1_first_failed_minibatch'][2]=-1
+        self.assertEqual(read(a,2)['attempted_updates'],80)
     def test_schema_and_counters(self):
         a=fixture();a['cap1_head_updates']=a['cap1_head_updates'].astype(np.int64)
         with self.assertRaises(ValueError):read(a)
@@ -85,7 +92,7 @@ class DiskTests(unittest.TestCase):
                 self.assertEqual(len(row['sha256']),64)
                 import json
                 raw=json.loads((Path(d)/'cap1_chunk_01.json').read_bytes())
-                self.assertEqual(raw['schema'],'CAP1_RECEIPT_V2')
+                self.assertEqual(raw['schema'],'CAP1_RECEIPT_V3')
                 self.assertEqual(raw['metrics']['cap1_mb_grad_cosine']['values'][1][0][0],-.25)
                 self.assertEqual(raw['metrics']['cap1_mb_policy_kl']['values'][1][0][0],.125)
                 with self.assertRaises(ValueError):make_callback(d)

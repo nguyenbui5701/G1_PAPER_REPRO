@@ -6,7 +6,7 @@ provenance, physical outcomes, checkpoint identity or the 110-gate inventory.
 import numpy as np
 
 SCHEDULE = (5, 5, 5, 4, 5, 5, 5, 4)
-SCALARS = ('collected_rows', 'protected_rows', 'scheduler_invalid',
+SCALARS = ('collected_rows', 'protected_rows', 'scheduler_invalid', 'wrapper_invalid',
            'rollout_committed', 'attempted_updates', 'committed_updates',
            'head_updates', 'active_updates', 'valid_visits', 'unique_valid_rows',
            'first_failed_minibatch')
@@ -58,19 +58,20 @@ def read_chunk(metrics, *, index, previous_rollouts, previous_head,
             require(all(x == 0 for x in s.values()) and all(not np.any(x) for x in v.values()), 'POST_STOP')
             continue
         require(s['collected_rows'] == 262144 and s['rollout_committed'] in (0,1)
-                and s['scheduler_invalid'] in (0,1), 'COLLECT')
+                and s['scheduler_invalid'] in (0,1) and s['wrapper_invalid'] in (0,1), 'COLLECT')
         require(s['protected_rows'] == (0 if s['scheduler_invalid'] else 245760), 'PROTECTED')
         require(0 <= s['attempted_updates'] <= 40, 'ATTEMPT')
         totals['collected_rows'] += s['collected_rows']
         totals['attempted_updates'] += s['attempted_updates']
         if not s['rollout_committed']:
+            require(not (s['scheduler_invalid'] or s['wrapper_invalid']) or s['attempted_updates']==0,'PRE_SGD_REJECT')
             expected_fail = s['attempted_updates']-1 if s['attempted_updates'] else -1
             require(s['first_failed_minibatch'] == expected_fail and all(s[k] == 0 for k in
                     ('committed_updates','head_updates','active_updates','valid_visits','unique_valid_rows'))
                     and all(not np.any(x) for x in v.values()), 'REJECT_ROLLBACK')
             rejected = True
             continue
-        require(not s['scheduler_invalid'] and s['attempted_updates'] == s['committed_updates'] == 40
+        require(not s['scheduler_invalid'] and not s['wrapper_invalid'] and s['attempted_updates'] == s['committed_updates'] == 40
                 and s['first_failed_minibatch'] == -1, 'COMMIT')
         u = s['unique_valid_rows']
         require(0 <= u <= 4096, 'UNIQUE_ROWS')
@@ -178,7 +179,7 @@ def read_prefix(path):
         require(len(raw) <= RECEIPT_CAP, 'DISK_CAP')
         obj = json.loads(raw,object_pairs_hook=_json_pairs)
         require(type(obj) is dict and set(obj) == {'schema','index','status','sidecar_rollouts','sidecar_head','metrics'}
-                and obj['schema'] == 'CAP1_RECEIPT_V2' and type(obj['index']) is int and obj['index'] == i
+                and obj['schema'] == 'CAP1_RECEIPT_V3' and type(obj['index']) is int and obj['index'] == i
                 and _encode(obj) == raw, 'DISK_SCHEMA')
         row = read_chunk(_decode_metrics(obj['metrics']),index=(i-1)%4+1,
             previous_rollouts=previous_rollouts,previous_head=previous_head,
@@ -239,7 +240,7 @@ def make_callback(path, *, include_experience=False, include_checkpoint=False):
             if include_checkpoint:
                 checkpoint.validate(checkpoint.arrays(sidecar),row,checkpoint.digest(staged[0]),checkpoint_previous)
             del arrays
-        obj = dict(schema='CAP1_RECEIPT_V2',index=row['index'],status=status,
+        obj = dict(schema='CAP1_RECEIPT_V3',index=row['index'],status=status,
                    sidecar_rollouts=nr,sidecar_head=nh,
                    metrics={k:dict(dtype=str(np.asarray(v).dtype),values=np.asarray(v).tolist()) for k,v in metrics.items()})
         raw = _encode(obj)
