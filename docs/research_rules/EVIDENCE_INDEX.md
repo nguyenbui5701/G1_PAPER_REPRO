@@ -1320,3 +1320,9 @@ Owner accepts H4-M37-R3-R2 TECHNICAL_PASS / EXPOSURE_INCONCLUSIVE 63/64; only ia
 
 ## C04–C06 outcome-credit reference (v2.2.0)
 [Source commit](https://github.com/nguyenbui5701/G1_PAPER_REPRO/commit/c10104bdb73848392e3b695796cbeed70051cbcc), reward_extension.py cb9079a436a30b57f6247799266504f8280754cc and test_reward_extension.py 24538403c087f36d26e65b29664aff8bc58e9b19. Local NumPy18/18 PASS; exact remote blobs. C01–C03 limits retained, C04–C06 only held reference, no native binding/numeric approval/learned capability. See CURRENT_STATE/ACTIVE_EXPERIMENT latest.
+
+
+
+
+## RAP-01 revision and REC read-only audit (v2.2.0)
+[Source commit](https://github.com/nguyenbui5701/G1_PAPER_REPRO/commit/69488e972b1c8f20f7e993108764d1a98c324128); exact tested source/test blobs 005f84ec539390fbca8e75c802db7e0a6597e362/373b3d5bd18f2a6f5d830fc624113845943afb8c. Fresh NumPy baseline18/18, revision21/21, CPU JAX0.9.0.1 JIT4/4; five REC synthetic risk probes documented in CURRENT_STATE. REC bytes unchanged. No native/production or scientific claim.
