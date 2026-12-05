@@ -1315,3 +1315,8 @@ Owner accepts H4-M37-R3-R2 TECHNICAL_PASS / EXPOSURE_INCONCLUSIVE 63/64; only ia
 
 ## C01–C03 RAP reference (v2.2.0)
 [Source commit](https://github.com/nguyenbui5701/G1_PAPER_REPRO/commit/7eb432687832217e4851dd2315eb278d378e1c5c); reward_extension.py a62d08ef924ae141ba0e2d130048497dcf5d58ed, test_reward_extension.py 98c89ba258e4be15655f9012c2e8956b5429fdbe. Local NumPy10/10, exact remote blobs; no native integration/approved numeric treatment/learned capability evidence. See CURRENT_STATE/ACTIVE_EXPERIMENT latest. No +10M.
+
+
+
+## C04–C06 outcome-credit reference (v2.2.0)
+[Source commit](https://github.com/nguyenbui5701/G1_PAPER_REPRO/commit/c10104bdb73848392e3b695796cbeed70051cbcc), reward_extension.py cb9079a436a30b57f6247799266504f8280754cc and test_reward_extension.py 24538403c087f36d26e65b29664aff8bc58e9b19. Local NumPy18/18 PASS; exact remote blobs. C01–C03 limits retained, C04–C06 only held reference, no native binding/numeric approval/learned capability. See CURRENT_STATE/ACTIVE_EXPERIMENT latest.
