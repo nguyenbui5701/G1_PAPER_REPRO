@@ -585,3 +585,104 @@ def binding_replay(xp, reward, discount, obs, next_obs, fields, before, after,
     permitted=active&(v1['eligible']!=0)&(v1['closed']==0)&(w['safe']==1)&physical['requested_ok']&enabled
     bad=bad|(~permitted&~exact(xp,reward,v1['delivered']))
     return bad
+
+# Offline evidence only. No reward, policy feature, native or optimizer change.
+def recovery_outcome_audit(xp, trace, *, reward, v1_reward, command, original_command,
+                           velocity, terminal):
+    """Assess independent physical outcome alongside actual marginal credit.
+
+    Caller supplies complete pre-push-to-assessment trace from independent
+    native witnesses. Velocity is pelvis local vx,vy,yaw gyro; command is the
+    actual native command each row. Reuse V1 tracking tolerances and duration
+    as a descriptive resumption witness, NOT the frozen recovery5 evaluator.
+    Incomplete/changed-command outcomes are censored, not failed successes.
+    """
+    from . import config as c
+    f, b = xp.float32, xp.bool_
+    n = trace['loads'].shape[0]
+    if (reward.shape != (n,) or v1_reward.shape != (n,) or terminal.shape != (n,)
+            or command.shape != (n,3) or velocity.shape != (n,3)
+            or original_command.shape != (3,) or terminal.dtype != b
+            or any(x.dtype != f for x in (reward,v1_reward,command,velocity,original_command))
+            or not all(bool(xp.all(xp.isfinite(x))) for x in (reward,v1_reward,command,velocity,original_command))
+            or bool(xp.any(terminal[:-1]))):
+        raise ValueError('OUTCOME_TRACE_SCHEMA')
+    delta = reward.astype(xp.float64)-v1_reward.astype(xp.float64)
+    if bool(xp.any(delta<0)):
+        raise ValueError('OUTCOME_NEGATIVE_EXTENSION')
+    same = xp.all(command==original_command,axis=-1)
+    err = velocity-original_command
+    track = (xp.linalg.norm(err[:,:2],axis=-1)<=f(.20)) & (xp.abs(err[:,2])<=f(.30))
+    qualified = track & same & trace['safe'] & trace['valid'] & ~terminal
+    tail=0
+    for ok in qualified:
+        tail=tail+1 if bool(ok) else 0
+    resumed = tail>=c.STABLE and bool(xp.all(same)) and bool(trace['complete'])
+    wbc = coordination_audit(xp,**dict(trace,resumed=resumed))
+    if not wbc['valid']:
+        outcome='INVALID'
+    elif bool(terminal[-1]):
+        outcome='TERMINATED'
+    elif not bool(trace['complete']) or not bool(xp.all(same)):
+        outcome='CENSORED'
+    elif not bool(xp.all(trace['safe'])) or wbc['force_limit_exceeded']:
+        outcome='UNSAFE'
+    elif wbc['safe_resumption']:
+        outcome='SAFE_RESUMPTION'
+    else:
+        outcome='NOT_RESUMED'
+    return dict(outcome=outcome,actual_credit=float(xp.sum(delta)),
+                credited_rows=int(xp.sum(delta>0)),tracking_tail=tail,wbc=wbc)
+
+
+def temporal_credit_shadow(xp, reward, v1_reward, discount, truncation, *, gamma, scaling, gae_lambda):
+    """Fixed-trajectory, fixed-critic descriptive sensitivity; not actual PPO.
+
+    Time last. Inputs are actual float32 delivered rewards, NOT proposals.
+    Truncation masks the TD contribution and recursion as in masked GAE;
+    termination prevents future propagation. No optimizer, no normalization,
+    no critic fitting; gamma/scaling/lambda are explicit caller inputs.
+    """
+    f=xp.float32
+    if (reward.ndim<1 or reward.shape[-1]<1 or any(x.shape!=reward.shape for x in (v1_reward,discount,truncation))
+            or any(x.dtype!=f for x in (reward,v1_reward,discount,truncation))
+            or not all(bool(xp.all(xp.isfinite(x))) for x in (reward,v1_reward,discount,truncation))
+            or not bool(xp.all(((discount==0)|(discount==1))&((truncation==0)|(truncation==1))))
+            or not all(math.isfinite(x) for x in (gamma,scaling,gae_lambda))
+            or not 0<=gamma<=1 or not 0<=gae_lambda<=1 or scaling<=0):
+        raise ValueError('TEMPORAL_SHADOW_SCHEMA')
+    # Compute scaled reward difference AFTER the actual float32 multiply.
+    dr=(reward*f(scaling)).astype(xp.float64)-(v1_reward*f(scaling)).astype(xp.float64)
+    if bool(xp.any(dr<0)):raise ValueError('TEMPORAL_NEGATIVE_EXTENSION')
+    mask=1-truncation.astype(xp.float64)
+    continuation=1-(1-discount.astype(xp.float64))*mask
+    td=dr*mask
+    acc=xp.zeros(reward.shape[:-1],xp.float64); terms=[]
+    for t in reversed(range(reward.shape[-1])):
+        acc=td[...,t]+gamma*gae_lambda*continuation[...,t]*mask[...,t]*acc
+        terms.append(acc)
+    value=xp.stack(terms[::-1],axis=-1)
+    following=xp.concatenate((value[...,1:],xp.zeros_like(value[...,:1])),axis=-1)
+    advantage=(dr+gamma*continuation*following)*mask
+    return dict(scaled_delta=dr,value_target_delta=value,raw_advantage_delta=advantage)
+
+
+def actor_alias_audit(xp, obs_a, obs_b, action_a, action_b, outcome_a, outcome_b):
+    """Exact paired observable/action collision; no predictor or new feature.
+
+    Caller must match actual disturbance/command/phase and episode provenance.
+    A synthetic collision demonstrates a logical limit only, not real frequency.
+    Equal action/observation with different outcomes cannot prove a causal
+    action ranking; unequal observations do not establish sufficiency either.
+    """
+    f=xp.float32
+    if (obs_a.shape!=(103,) or obs_b.shape!=(103,) or action_a.shape!=(29,) or action_b.shape!=(29,)
+            or any(x.dtype!=f for x in (obs_a,obs_b,action_a,action_b))
+            or not all(bool(xp.all(xp.isfinite(x))) for x in (obs_a,obs_b,action_a,action_b))):
+        raise ValueError('ACTOR_ALIAS_SCHEMA')
+    admissible={'SAFE_RESUMPTION','NOT_RESUMED','UNSAFE','TERMINATED'}
+    same_obs=bool(xp.all(obs_a==obs_b));same_action=bool(xp.all(action_a==action_b))
+    known=outcome_a in admissible and outcome_b in admissible
+    return dict(same_observation=same_obs,same_action=same_action,known=known,
+                outcome_disagreement=bool(known and outcome_a!=outcome_b),
+                alias_counterexample=bool(known and same_obs and same_action and outcome_a!=outcome_b))

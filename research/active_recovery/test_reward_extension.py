@@ -800,4 +800,53 @@ class BindingEdgeTests(unittest.TestCase):
             namespace={};exec(compile(source,'<held fixture>','exec'),namespace)
             with self.assertRaisesRegex(RuntimeError,'IARL_EXTENSION_GENERATED_EXECUTION_HOLD'):namespace['train']()
 
+
+import unittest
+import numpy as np
+from .reward_extension import recovery_outcome_audit,temporal_credit_shadow,actor_alias_audit
+F=np.float32
+
+class RiskEvidenceTests(unittest.TestCase):
+    def outcome(self, a=None, velocity=None, command=None, terminal=None):
+        a=trace() if a is None else a;n=len(a['loads']);z=reward_trace(a)
+        cmd=np.tile(F([.6,0,0]),(n,1));vel=cmd.copy() if velocity is None else velocity
+        return recovery_outcome_audit(np,a,reward=z[:,3],v1_reward=np.full(n,F(-0.)),
+            command=cmd if command is None else command,original_command=cmd[0],velocity=vel,
+            terminal=np.zeros(n,bool) if terminal is None else terminal)
+    def test_actual_credit_not_physical_outcome(self):
+        a=self.outcome();b=self.outcome(velocity=np.zeros((24,3),F))
+        self.assertEqual(a['outcome'],'SAFE_RESUMPTION');self.assertEqual(b['outcome'],'NOT_RESUMED')
+        self.assertEqual(a['actual_credit'],b['actual_credit']);self.assertGreater(a['actual_credit'],0)
+    def test_unsafe_and_terminal_separate_from_censor(self):
+        a=trace();a['force_ratio'][7,0]=F(1.1);self.assertEqual(self.outcome(a)['outcome'],'UNSAFE')
+        t=np.zeros(24,bool);t[-1]=True;self.assertEqual(self.outcome(terminal=t)['outcome'],'TERMINATED')
+        a=trace();a['complete']=False;self.assertEqual(self.outcome(a)['outcome'],'CENSORED')
+        cmd=np.tile(F([.6,0,0]),(24,1));cmd[-3:]=0;self.assertEqual(self.outcome(command=cmd)['outcome'],'CENSORED')
+    def test_tracking_tail_uses_existing_duration(self):
+        v=np.zeros((24,3),F);v[-9:,0]=.6;self.assertEqual(self.outcome(velocity=v)['outcome'],'NOT_RESUMED')
+        v[-10:,0]=.6;self.assertEqual(self.outcome(velocity=v)['outcome'],'SAFE_RESUMPTION')
+    def test_credit_uses_delivered_and_scaling(self):
+        z=build_batch();r=z['reward'];b=z['v1']['delivered'];d=z['discount'];t=np.zeros_like(d)
+        s=temporal_credit_shadow(np,r,b,d,t,gamma=.98,scaling=.1,gae_lambda=.95)
+        self.assertGreater(s['raw_advantage_delta'].max(),0)
+        self.assertEqual(s['raw_advantage_delta'][0,4],0)
+        zero=temporal_credit_shadow(np,b,b,d,t,gamma=.98,scaling=.1,gae_lambda=.95)
+        self.assertTrue(all(np.all(x==0) for x in zero.values()))
+    def test_temporal_analytic_impulse_and_boundary(self):
+        r=F([0,0,.001,0]);b=F([0,0,0,0]);d=F([1,1,1,1]);t=F([0,0,0,0]);kw=dict(gamma=.98,scaling=.1,gae_lambda=.95)
+        s=temporal_credit_shadow(np,r,b,d,t,**kw);x=float(s['scaled_delta'][2]);np.testing.assert_allclose(s['value_target_delta'],[x*(.98*.95)**2,x*.98*.95,x,0]);np.testing.assert_allclose(s['raw_advantage_delta'],[x*.98**2*.95,x*.98,x,0])
+        d[1]=0;s=temporal_credit_shadow(np,r,b,d,t,**kw);self.assertTrue(np.all(s['raw_advantage_delta'][:2]==0))
+        d[1]=1;t[1]=1;s=temporal_credit_shadow(np,r,b,d,t,**kw);self.assertTrue(np.all(s['raw_advantage_delta'][:2]==0))
+    def test_rounding_and_truncation(self):
+        b=F([1e6,1e6]);r=(b+F(.0005)).astype(F);d=F([1,1]);t=F([0,1]);s=temporal_credit_shadow(np,r,b,d,t,gamma=.98,scaling=.1,gae_lambda=.95);self.assertTrue(all(np.all(x==0) for x in s.values()))
+        r=F([0,.001]);b=F([0,0]);s=temporal_credit_shadow(np,r,b,d,t,gamma=.98,scaling=.1,gae_lambda=.95);self.assertTrue(np.all(s['raw_advantage_delta']==0))
+    def test_actor_alias_independent_outcome(self):
+        a=np.zeros(103,F);a[9]=.6;u=np.zeros(29,F)
+        s=actor_alias_audit(np,a,a.copy(),u,u.copy(),'SAFE_RESUMPTION','NOT_RESUMED');self.assertTrue(s['alias_counterexample'])
+        b=a.copy();b[3]=.01;self.assertFalse(actor_alias_audit(np,a,b,u,u,'SAFE_RESUMPTION','NOT_RESUMED')['alias_counterexample'])
+        self.assertFalse(actor_alias_audit(np,a,a,u,u,'SAFE_RESUMPTION','CENSORED')['alias_counterexample'])
+    def test_bad_schema(self):
+        with self.assertRaises(ValueError): actor_alias_audit(np,np.zeros(104,F),np.zeros(103,F),np.zeros(29,F),np.zeros(29,F),'SAFE_RESUMPTION','NOT_RESUMED')
+        with self.assertRaises(ValueError): temporal_credit_shadow(np,F([1]),F([0]),F([.5]),F([0]),gamma=.98,scaling=.1,gae_lambda=.95)
+
 if __name__=='__main__': unittest.main()
