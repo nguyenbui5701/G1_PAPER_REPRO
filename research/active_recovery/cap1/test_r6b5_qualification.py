@@ -129,9 +129,28 @@ class Tests(unittest.TestCase):
 
 
     def test_reset_slice_and_dr_axis_mutations(self):
+        # Existing pinned G1 import contract: compatibility must precede JAX.
+        # Array/tree checks only; no simulator, optimizer or native step.
+        import os
+        import sys
+        from pathlib import Path
+        from types import SimpleNamespace
+        self.assertEqual(os.environ.get('JAX_PLATFORMS'),'cuda')
+        self.assertNotIn('jax',sys.modules)
+        compat_dir=Path(__file__).resolve().parents[4]/'G1_M4_0_G1_PPO_ONE_UPDATE_SMOKE_V1'
+        compat_file=compat_dir/'nvcc_compat.py'
+        self.assertTrue(compat_file.is_file(),str(compat_file))
+        sys.path.insert(0,str(compat_dir))
+        import nvcc_compat
+        self.assertEqual(Path(nvcc_compat.__file__).resolve(),compat_file.resolve())
+        print('R6B5_NVCC_COMPAT',nvcc_compat.apply(),flush=True)
         import jax
         import jax.numpy as jp
-        from types import SimpleNamespace
+        self.assertEqual(jax.__version__,'0.4.35')
+        self.assertEqual(jax.default_backend(),'gpu')
+        self.assertEqual(jax.local_device_count(),1)
+        self.assertEqual(jax.process_count(),1)
+        print('R6B5_JAX_BACKEND',jax.default_backend(),jax.devices(),flush=True)
         x={'obs':jp.arange(12).reshape(4,3),
            'info':{'first_obs':jp.arange(12).reshape(4,3),'steps':jp.zeros(4)}}
         y=q.take_reset(jax,jp,x,(3,1),4)
