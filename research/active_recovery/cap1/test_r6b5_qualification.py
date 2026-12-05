@@ -128,5 +128,85 @@ class Tests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError,'EXECUTION_HOLD'):q.runtime()
 
 
+    def test_reset_slice_and_dr_axis_mutations(self):
+        import jax
+        import jax.numpy as jp
+        from types import SimpleNamespace
+        x={'obs':jp.arange(12).reshape(4,3),
+           'info':{'first_obs':jp.arange(12).reshape(4,3),'steps':jp.zeros(4)}}
+        y=q.take_reset(jax,jp,x,(3,1),4)
+        np.testing.assert_array_equal(y['obs'],np.array([[9,10,11],[3,4,5]]))
+        np.testing.assert_array_equal(y['info']['first_obs'],y['obs'])
+        for ids in ((1,1),(4,),()):
+            with self.assertRaises(ValueError):q.take_reset(jax,jp,x,ids,4)
+        with self.assertRaises(ValueError):q.take_reset(jax,jp,{'a':jp.ones(2)},(1,),4)
+        a=SimpleNamespace(_mjx_model_v={'batched':jp.arange(12).reshape(4,3),
+            'static':jp.array([2.,3.])},_in_axes={'batched':0,'static':None})
+        b=SimpleNamespace(_mjx_model_v={'batched':a._mjx_model_v['batched'][jp.array([3,1])],
+            'static':jp.array([2.,3.])},_in_axes={'batched':0,'static':None})
+        self.assertTrue(q.check_selected_dr(jax,jp,a,b,(3,1),4))
+        with self.assertRaises(ValueError):q.check_selected_dr(jax,jp,a,b,(1,3),4)
+        b._mjx_model_v['static']=jp.array([2.,4.])
+        with self.assertRaises(ValueError):q.check_selected_dr(jax,jp,a,b,(3,1),4)
+        b._mjx_model_v['static']=jp.array([2.,3.]);b._in_axes['static']=0
+        with self.assertRaises(ValueError):q.check_selected_dr(jax,jp,a,b,(3,1),4)
+
+    def test_capture_exclusive_and_budget(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from hashlib import sha256
+        with TemporaryDirectory() as root:
+            p=Path(root)/'x.npz';arrays={'x':np.array([0.,-0.,2.],np.float32),'y':np.array([True])}
+            digest=q.write_capture(p,arrays,65536)
+            self.assertEqual(digest,sha256(p.read_bytes()).hexdigest())
+            with self.assertRaises(ValueError):q.write_capture(p,arrays,65536)
+            with self.assertRaises(ValueError):q.write_capture(Path(root)/'y.npz',arrays,1)
+            with self.assertRaises(ValueError):q.write_capture(Path(root)/'z.npz',{'x':np.array([np.nan])},65536)
+            self.assertFalse((Path(root)/'y.npz').exists())
+            self.assertFalse((Path(root)/'z.npz').exists())
+
+    def test_exact_bootstrap_and_nominal_projection(self):
+        import inspect
+        from . import production as p,r6b4_diagnostic as d
+        q.pin(p,q.BOOTSTRAP_BLOB)
+        source=q.project_native_bootstrap(inspect.getsource(p.r5f_run))
+        compile(source,'<test R6B5 bootstrap>','exec')
+        self.assertIn('result=r6b5_native(root,ctx,source,ppo,net,payload,wrapped,initial,cfg)',source)
+        self.assertNotIn('r5g2_scan.run(',source)
+        self.assertNotIn('r5g1_full_shape(',source)
+        with self.assertRaises((RuntimeError,ValueError)):q.project_native_bootstrap(source)
+        f=q.project_nominal_tick(q.complement_pool()[:2])
+        self.assertEqual(f.__globals__['N'],2)
+        self.assertEqual(f.__globals__['online_identity']()[0],q.complement_pool()[:2])
+        self.assertEqual(d.N,128)
+        self.assertEqual(d.online_identity()[0],tuple(lane_plan()['online']))
+
+    def test_fresh_generated_source_projection(self):
+        from pathlib import Path
+        from hashlib import sha256
+        from . import production as p,r5g2_scan as g
+        root=Path(__file__).resolve().parents[3]
+        generated,_=p.production_generated_source(p.production_dependency_source(root))
+        self.assertEqual(sha256(generated.encode()).hexdigest(),q.GENERATED_SHA)
+        old=g.project_scan(generated);new=q.project_fresh_scan(generated)
+        anchor='    result["fresh"]=cap1_capture(data,key_sgd,result["scale"],result["valid"])\n'
+        self.assertEqual(new.count(anchor),1)
+        self.assertEqual(new.replace(anchor,'',1),old)
+        compile(new,'<test fresh collection>','exec')
+        with self.assertRaises(ValueError):q.project_fresh_scan(generated+'\n')
+
+    def test_distinct_native_scope_marker(self):
+        from .r6b4_diagnostic import numeric_digest
+        a=q.marker_payload('1'*40,'2'*64)
+        self.assertEqual(a['id'],q.NATIVE_ID)
+        self.assertEqual(a['scope']['native_steps_max'],270144)
+        self.assertEqual(a['scope']['optimizer_updates'],0)
+        self.assertEqual(a['scope']['normalizer_updates'],0)
+        self.assertEqual(a['numeric']['sha256'],numeric_digest(.02))
+        self.assertFalse(a['training_authorized'])
+        self.assertFalse(a['promotion_authorized'])
+        with self.assertRaises(ValueError):q.marker_payload('x','2'*64)
+
+
 if __name__=='__main__':
     unittest.main()
