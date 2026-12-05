@@ -1,0 +1,128 @@
+"""Held integrated physical utility and batched guided discovery.
+
+No standalone launcher. All rollouts must come from the private Native binding.
+No sequence result is a single-action Q label.
+"""
+from hashlib import sha256
+import numpy as np
+from . import r6b13_qualification as q, r6b13_native as n
+from .r6b11_curriculum import cohorts
+
+
+def maximum_charge(prefix_ticks,anchors,rounds,candidates,intervention):
+    """Count actual compact axes; prefix, shape-specific duplicate, all arms.
+
+    For O: 1 duplicate, 249 ON, 250 OFF. For F: duplicate witnesses
+    in sizes 1/candidates/3; 2 OFF x250; baseline+search+3 x249.
+    A 2/5s metric is computed from the same 250 rows, not another rollout.
+    """
+    q.require(all(type(v) is int and v>0 for v in
+        (prefix_ticks,anchors,rounds,candidates,intervention))
+        and anchors<=12 and candidates>=2 and intervention<250,'BUDGET')
+    per=1+249+250+(1+candidates+3)+2*250+(1+rounds*candidates+3)*249
+    return dict(prefix=2*n.N*prefix_ticks,per_anchor=per,anchors=anchors,
+                total=2*n.N*prefix_ticks+anchors*per,runtime_authorized=False)
+
+
+def evaluate(native,prefix,policy,lane,event,offsets,stream,off_window,metric):
+    rows,sides,cap=native.rollout(policy,lane,event,offsets,stream)
+    receipts=[]
+    for i,offset in enumerate(offsets):
+        label=n.strict_label(native.d,prefix,rows,lane,i,event)
+        win=n.window(rows,sides,i,event['tick'],label)
+        result=q.paired_window(off_window,win,metric)
+        two=q.paired_window({k:v[:100] if isinstance(v,np.ndarray) else v for k,v in off_window.items()},
+                            {k:v[:100] if isinstance(v,np.ndarray) else v for k,v in win.items()},metric,horizon=100)
+        # Retain actual causal obs/actions plus compact native physical windows.
+        # No privileged actor features or PPO sampling interpretation of shifts.
+        receipts.append(dict(offset_sha=q.offset_pin(offset),result=result,recovery2=two,
+            window=win,actor_obs=np.stack([x['pre'][i] for x in cap]),
+            raw=np.stack([x['raw'][i] for x in cap]),executed=np.stack([x['action'][i] for x in cap]),
+            shifted=np.stack([x['shifted'][i] for x in cap]),keys=np.stack([x['keys'][i] for x in cap])))
+    return receipts
+
+
+def off(native,policy,lane,event,zero,stream):
+    rows,sides,_=native.rollout(policy,lane,event,zero[None],stream,off=True)
+    return n.window(rows,sides,0,event['tick'],'NOT_APPLICABLE')
+
+
+def run_held(native,metric,*,prefix_ticks,rounds,candidates,elites,intervention,radius,initial_std,
+             std_floor,linear_limit,yaw_limit,seed):
+    """Actual native driver design, callable only with privately admitted Native.
+
+    Numeric contract and exact outer artifact/receipt admission are still HOLD.
+    """
+    q.require(type(native) is n.Native and prefix_ticks==608 and 2<=elites<=candidates
+              and 0<std_floor<=initial_std<=radius,'DRIVER_CONTRACT')
+    expected=maximum_charge(prefix_ticks,12,rounds,candidates,intervention)
+    q.require(native.charge.cap==expected['total'],'EXACT_CAP')
+    _,groups=cohorts()
+    o=native.prefix('O',prefix_ticks,131)
+    f=native.prefix('F',prefix_ticks,131)
+    selected=n.select_cells(f['events'],groups)
+    zero=np.zeros((intervention,29),np.float32)
+    limits=dict(linear_limit=linear_limit,yaw_limit=yaw_limit)
+    report=[]
+    for (group,motion),lane in selected.items():
+        entry=dict(group=group,motion=motion,lane=lane)
+        report.append(entry)
+        if lane is None:entry['status']='MISSING_EVENT';continue
+        fe=f['events'][lane];oe=o['events'].get(lane)
+        entry['f_stratum']={k:fe[k] for k in ('tick','episode','motion','direction','phase','dose')}
+        if oe is not None:
+            entry['o_stratum']={k:oe[k] for k in entry['f_stratum']}
+            entry['matched_event_stratum']=entry['o_stratum']==entry['f_stratum']
+            native.duplicate_event('O',lane,oe,1)
+            oo=off(native,'O',lane,oe,zero,132)
+            entry['original']=evaluate(native,o['trace'],'O',lane,oe,zero[None],132,oo,metric)[0]
+            entry['original_off']=oo
+        else:entry['matched_event_stratum']=False
+        # Both policies' denominator remains in the report, no substitution.
+        # A first unsafe/changed/terminal event cannot become positive credit.
+        native.duplicate_event('F',lane,fe,1)
+        fo=off(native,'F',lane,fe,zero,132)
+        base=evaluate(native,f['trace'],'F',lane,fe,zero[None],132,fo,metric)[0]
+        entry.update(feasible=base,feasible_off=fo,discovery=[],confirmation=None)
+        if any(bool(fe['row'][k][0]) for k in set(q.BAD+q.BREAK)):
+            entry['status']='EVENT_UNSAFE_OR_CENSORED';continue
+        if base['result']['comparable'] is not True:
+            entry['status']='BASE_CENSORED';continue
+        native.duplicate_event('F',lane,fe,candidates)
+        mean=zero.copy();std=np.full_like(mean,initial_std)
+        winner=None;winner_offset=None
+        for r in range(rounds):
+            offsets=q.offsets(seed+lane*rounds+r,mean,std,count=candidates,radius=radius)
+            batch=evaluate(native,f['trace'],'F',lane,fe,offsets,132,fo,metric)
+            entry['discovery'].append(batch)
+            for i,c in enumerate(batch):
+                if q.strict_improvement(base['result'],c['result'],**limits) and (
+                    winner is None or q.strict_improvement(winner['result'],c['result'],**limits)):
+                    winner=c;winner_offset=offsets[i].copy()
+            elite=q.update_elites(offsets,[c['result'] for c in batch],elites=elites,
+                                  radius=radius,std_floor=std_floor,**limits)
+            if elite is None:break
+            mean,std=elite['mean'],elite['std']
+        if winner is None:entry['status']='NO_SAFE_WINNER_HOLD';continue
+        native.duplicate_event('F',lane,fe,3)
+        fc=off(native,'F',lane,fe,zero,133)
+        arms=evaluate(native,f['trace'],'F',lane,fe,
+              np.stack((zero,winner_offset,q.first_action_only(winner_offset))),133,fc,metric)
+        stamp=n.tree_digest(native.jax,fe['post'])
+        def identity(receipt,stream):
+            return dict(receipt,anchor_sha=stamp,
+                key_sha=sha256(np.asarray(native.keys(fe['tick']+1,(lane,),stream)).tobytes()).hexdigest())
+        confirm=q.confirmation(identity(base,132),identity(winner,132),
+                    *(identity(c,133) for c in arms),winner_offset,**limits)
+        entry.update(status='DIAGNOSTIC_ONLY',confirmation=confirm,confirmation_off=fc,
+                     confirmation_arms=arms,winner_offset=winner_offset)
+    native.frozen()
+    return dict(rows=report,original_first_events=len(o['events']),feasible_first_events=len(f['events']),
+                original_assigned=len(o['assigned']),feasible_assigned=len(f['assigned']),
+                original_prefix=o['trace'],feasible_prefix=f['trace'],
+                actual_transitions=native.charge.used,planned_max=expected,
+                **q.DENIALS)
+
+
+def runtime(*args,**kwargs):
+    raise RuntimeError('R6B13_EXACT_NUMERIC_RUNTIME_ADMISSION_HOLD')

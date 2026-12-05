@@ -77,10 +77,11 @@ def guided_action(xp,distribution,raw,offset):
 
 
 def capture_physical(jax,env,before,after,action,layout,native_model,*,lc_replay,off,
-                     failure_path=None,tick=-1,arm=-1):
-    """Supplement frozen primary row replay; no environment step in this helper."""
+                     failure_path=None,tick=-1,arm=-1,project_tick=None):
+    """Supplement the exact primary row replay; no environment step here."""
     from . import r6b4_diagnostic as d
-    row,w,raw=d.project_tick(jax,before,after,action,layout,native_model,lc_replay=lc_replay,
+    producer=d.project_tick if project_tick is None else project_tick
+    row,w,raw=producer(jax,before,after,action,layout,native_model,lc_replay=lc_replay,
                              failure_path=failure_path,tick=tick,arm=arm)
     live=~(row['terminal']|row['truncation'])
     frames=np.asarray(jax.device_get(jax.vmap(lambda data:q.physical_frame(jax.numpy,env,data))(after.data)))
