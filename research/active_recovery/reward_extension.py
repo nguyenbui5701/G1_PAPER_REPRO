@@ -315,3 +315,111 @@ def combine_step(xp, base, old, *, rap, rec, opened, eligible, boundary,
     carry = dict(rap_sum=a,rec_sum=b,used=xp.where(boundary,zero,xp.minimum(f(episode_cap),old['used']+desired)))
     carry = {k:xp.where(good,v,old[k]).astype(f) for k,v in carry.items()}
     return dict(carry=carry,desired=xp.where(good,desired,zero).astype(f),delivered=xp.where(good,delivered,base).astype(f),bad=~good)
+
+
+def coordination_audit(xp, *, loads, contacts, group_hxy, total_hxy, mass, ref_height,
+                       force_ratio, tracking, safe, valid, complete, resumed,
+                       load_threshold, accept_load, confirm_ticks):
+    """Held host-side C07/C08 evidence, not a reward or native adapter.
+
+    Time-major event trace, from pre-push sample through actual close. Loads
+    use V1 normalized units; contacts are independent physical foot contacts.
+    group_hxy contains world-horizontal angular momentum about the system
+    CoM for disjoint exhaustive body groups (including orbital terms).
+    total_hxy is an independently computed total angular momentum witness.
+    force_ratio is actual per-actuator absolute force / applicable limit;
+    missing/unlimited force evidence must make valid false, not fabricate zero.
+    complete and resumed require independently verified event/command history.
+    A step here is a witnessed contact loss followed by sustained loaded
+    recontact, not a V1 P/T confirmation. Simultaneous foot returns are reported
+    separately. No count, momentum or force statistic is a reward target.
+    """
+    f, b = xp.float32, xp.bool_
+    arrays = (loads, contacts, group_hxy, total_hxy, force_ratio, tracking, safe, valid)
+    if any(not hasattr(x, 'shape') for x in arrays):
+        raise ValueError('COORD_ARRAY_SCHEMA')
+    n = loads.shape[0] if loads.ndim == 2 else 0
+    if (n < 2 or loads.shape != (n, 2) or contacts.shape != (n, 2)
+            or group_hxy.ndim != 3 or group_hxy.shape[0] != n
+            or group_hxy.shape[1] < 2 or group_hxy.shape[2] != 2
+            or total_hxy.shape != (n, 2) or force_ratio.shape != (n, 29) or tracking.shape != (n, 2)
+            or safe.shape != (n,) or valid.shape != (n,)
+            or any(x.dtype != f for x in (loads, group_hxy, total_hxy, force_ratio, tracking))
+            or any(x.dtype != b for x in (contacts, safe, valid))
+            or type(complete) is not bool or type(resumed) is not bool):
+        raise ValueError('COORD_ARRAY_SCHEMA')
+    if (type(confirm_ticks) is not int or not 1 <= confirm_ticks <= 100
+            or not all(math.isfinite(x) for x in (mass, ref_height, load_threshold, accept_load))
+            or mass <= 0 or ref_height <= 0 or not 0 < load_threshold <= accept_load):
+        raise ValueError('COORD_SPEC')
+    good = bool(xp.all(valid) and xp.all(xp.isfinite(loads) & (loads >= 0))
+                and xp.all(xp.isfinite(group_hxy)) and xp.all(xp.isfinite(total_hxy))
+                and xp.all(xp.isfinite(force_ratio) & (force_ratio >= 0))
+                and xp.all(xp.isfinite(tracking) & (tracking >= 0) & (tracking <= 1))
+                and not xp.any((loads >= load_threshold) & ~contacts))
+    if not good:
+        return dict(valid=False, step_class='UNKNOWN', safe_resumption=False,
+                    step_count=None, reason='INVALID_WITNESS')
+    loaded = contacts & (loads >= load_threshold)
+    accepted = contacts & (loads >= accept_load)
+    left_censored = not bool(xp.all(contacts[0]))
+    ambiguous_recontact = False
+    pending = [False, False]
+    seen_loaded = [bool(loaded[0, j]) for j in range(2)]
+    streak = [0, 0]
+    counts = [0, 0]
+    returns = []
+    for t in range(1, n):
+        row_returns = []
+        for j in range(2):
+            if not bool(contacts[t, j]):
+                if seen_loaded[j] and bool(contacts[t-1, j]):
+                    ambiguous_recontact = ambiguous_recontact or pending[j]
+                    pending[j] = True
+                elif not pending[j]:
+                    left_censored = True
+                streak[j] = 0
+            elif pending[j]:
+                streak[j] = streak[j] + 1 if bool(accepted[t, j]) else 0
+                if streak[j] == confirm_ticks:
+                    counts[j] += 1
+                    row_returns.append(j)
+                    pending[j], streak[j] = False, 0
+            seen_loaded[j] = seen_loaded[j] or bool(loaded[t, j])
+        if row_returns:
+            returns.append((t, tuple(row_returns)))
+    right_censored = any(pending)
+    known = complete and not left_censored and not right_censored and not ambiguous_recontact
+    count = sum(counts)
+    step_class = ('NO_STEP' if count == 0 else 'ONE_STEP' if count == 1 else 'MULTI_STEP') if known else 'UNKNOWN'
+    # Use float64 host arithmetic for the descriptive physical statistics.
+    norm = mass * math.sqrt(9.81 * ref_height) * ref_height
+    groups = xp.asarray(group_hxy, xp.float64)
+    total = xp.asarray(total_hxy, xp.float64)
+    rounding = 8 * xp.finfo(f).eps * xp.sum(xp.abs(groups), axis=1)
+    if (not math.isfinite(norm) or norm <= 0
+            or not bool(xp.all(xp.abs(xp.sum(groups, axis=1) - total) <= rounding))):
+        return dict(valid=False, step_class='UNKNOWN', safe_resumption=False,
+                    step_count=None, reason='INVALID_MOMENTUM')
+    h = groups / norm
+    net = xp.linalg.norm(total / norm, axis=-1)
+    group = xp.linalg.norm(h, axis=-1)
+    if not bool(xp.all(xp.isfinite(net)) & xp.all(xp.isfinite(group))):
+        return dict(valid=False, step_class='UNKNOWN', safe_resumption=False,
+                    step_count=None, reason='INVALID_MOMENTUM')
+    force_exceeded = bool(xp.any(force_ratio > f(1)))
+    return dict(valid=True, step_class=step_class, step_count=count if known else None,
+                observed_returns=count, per_foot_returns=tuple(counts), return_rows=tuple(returns),
+                simultaneous_returns=sum(len(js) == 2 for _, js in returns),
+                left_censored=left_censored, right_censored=right_censored,
+                ambiguous_recontact=ambiguous_recontact,
+                safe_resumption=bool(complete and resumed and xp.all(safe) and xp.any(loaded[-1])
+                                     and not force_exceeded),
+                force_limit_exceeded=force_exceeded,
+                peak_net_h=float(xp.max(net)), final_net_h=float(net[-1]),
+                peak_group_h=tuple(float(x) for x in xp.max(group, axis=0)),
+                peak_force_ratio=float(xp.max(force_ratio)),
+                max_force_ratio_by_joint=tuple(float(x) for x in xp.max(force_ratio, axis=0)),
+                airborne_rows=int(xp.sum(~xp.any(contacts, axis=1))),
+                minimum_tracking=tuple(float(x) for x in xp.min(tracking, axis=0)),
+                final_tracking=tuple(float(x) for x in tracking[-1]))

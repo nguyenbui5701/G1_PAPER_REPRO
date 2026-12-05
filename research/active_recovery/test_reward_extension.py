@@ -386,4 +386,103 @@ class CombinedTests(unittest.TestCase):
         self.assertTrue(np.all(positives>0)); self.assertGreater(overlaps,0)
 
 
+
+
+from .reward_extension import coordination_audit
+RAP = RAPSpec(.002,.25,.01,.35,1.,.06,np.deg2rad(30),.5,0.,0.)
+
+def trace(n=24, swings=()):
+    contacts=np.ones((n,2),bool)
+    for j,a,z in swings: contacts[a:z,j]=False
+    loads=F(contacts)*F(.5)
+    h=np.zeros((n,4,2),F); h[:,0,0]=np.linspace(4,0,n,dtype=F); h[:,1,0]=-h[:,0,0]*F(.5)
+    return dict(loads=loads, contacts=contacts, group_hxy=h,total_hxy=h.sum(1),mass=35.,ref_height=.7,
+                force_ratio=np.full((n,29),.5,F),tracking=np.full((n,2),.8,F),safe=np.ones(n,bool),
+                valid=np.ones(n,bool),complete=True,resumed=True,load_threshold=.05,accept_load=.20,confirm_ticks=3)
+
+class CoordinationTests(unittest.TestCase):
+    def test_step_classes(self):
+        for swings,count,label in [((),0,'NO_STEP'), ([(0,3,6)],1,'ONE_STEP'), ([(0,3,6),(1,10,13)],2,'MULTI_STEP'), ([(1,3,6),(1,11,14)],2,'MULTI_STEP')]:
+            z=coordination_audit(np,**trace(swings=swings)); self.assertEqual((z['step_count'],z['step_class']),(count,label)); self.assertTrue(z['safe_resumption'])
+    def test_no_step_without_loading_change_or_p_t(self):
+        a=trace(); a['loads'][2:8,1]=.01; z=coordination_audit(np,**a); self.assertEqual(z['step_class'],'NO_STEP')
+    def test_censored(self):
+        for a in [trace(swings=[(0,0,3)]),trace(swings=[(0,21,23)]),dict(trace(),complete=False),trace(swings=[(0,4,24)])]:
+            z=coordination_audit(np,**a); self.assertEqual(z['step_class'],'UNKNOWN'); self.assertIsNone(z['step_count'])
+    def test_interrupted_recontact_is_not_known_step_count(self):
+        a=trace(swings=[(0,3,6),(0,7,10)]); z=coordination_audit(np,**a)
+        self.assertTrue(z['ambiguous_recontact']); self.assertEqual(z['step_class'],'UNKNOWN')
+    def test_simultaneous_and_airborne(self):
+        z=coordination_audit(np,**trace(swings=[(0,3,6),(1,3,6)])); self.assertEqual(z['simultaneous_returns'],1); self.assertEqual(z['airborne_rows'],3)
+    def test_contact_not_acceptance(self):
+        a=trace(swings=[(0,3,6)]); a['loads'][6:,0]=.1; z=coordination_audit(np,**a); self.assertTrue(z['right_censored']); self.assertEqual(z['observed_returns'],0)
+    def test_safety_and_resumption(self):
+        for kind in ('unsafe','no_resume','no_load','force'):
+            a=trace()
+            if kind=='unsafe': a['safe'][7]=False
+            elif kind=='no_resume': a['resumed']=False
+            elif kind=='no_load': a['loads'][-1]=0
+            else: a['force_ratio'][7,13]=1.1
+            self.assertFalse(coordination_audit(np,**a)['safe_resumption'])
+    def test_invalid(self):
+        for key,idx,value in [('loads',(2,0),-1),('group_hxy',(2,0,0),np.nan),('total_hxy',(2,0),99),('force_ratio',(2,0),np.inf),('tracking',(2,0),1.1),('valid',2,False),('contacts',(2,0),False)]:
+            a=trace(); a[key][idx]=value; z=coordination_audit(np,**a); self.assertFalse(z['valid']); self.assertIsNone(z['step_count'])
+    def test_momentum_cancellation_not_zero_effort(self):
+        a=trace(); a['group_hxy'][:,1]=-a['group_hxy'][:,0]; a['total_hxy']=a['group_hxy'].sum(1); z=coordination_audit(np,**a); self.assertEqual(z['peak_net_h'],0); self.assertGreater(z['peak_group_h'][0],0)
+    def test_shape_dtype(self):
+        for key,val in [('contacts',np.ones((24,2),np.int32)),('force_ratio',np.ones((24,28),F)),('group_hxy',np.ones((24,4,3),F))]:
+            with self.assertRaises(ValueError): coordination_audit(np,**dict(trace(),**{key:val}))
+    def test_random_known_cycles(self):
+        rng=np.random.default_rng(708); counts=np.zeros(3,int)
+        for _ in range(512):
+            swings=[]; expected=int(rng.integers(0,5))
+            for k in range(expected):
+                start=2+6*k; swings.append((int(rng.integers(0,2)),start,start+int(rng.integers(1,3))))
+            z=coordination_audit(np,**trace(n=32,swings=swings)); self.assertEqual(z['step_count'],expected); counts[min(expected,2)]+=1
+        self.assertTrue(np.all(counts>0))
+
+
+def reward_trace(a, enabled=True, base_value=-0.):
+    n=len(a['loads']); rs=rap_initial(np); cs=recovery_initial(np); js=combined_initial(np)
+    theta=F(.4*np.exp(-np.arange(n)/4)+.06); cp=F(.65*np.exp(-np.arange(n)/4)+.04)
+    if 'theta' in a: theta=a['theta']
+    if 'capture' in a: cp=a['capture']
+    track=a['tracking']; rp=np.array([posture_risk(np,F([np.sin(x),0,-np.cos(x)]),F([0,0,0]),RAP)[0] for x in theta],F)
+    out=[]
+    for t in range(n):
+        j=max(t-1,0); base=F(base_value); bd=t==n-1; op=t==0; el=not(op or bd)
+        flags={k:np.bool_(v) for k,v in dict(opened=op,eligible=el,boundary=bd,safe=a['safe'][t],valid=a['valid'][t]).items()}
+        supported=np.bool_(np.any(a['contacts'][t] & (a['loads'][t]>=.05)))
+        rr=rap_step(np,base,**rs,risk_pre=rp[j],risk=rp[t],tilt_pre=theta[j],tilt_post=theta[t],capture_pre=cp[j],capture_post=cp[t],requested_ok=np.bool_(True),supported=supported,**flags,enabled=enabled,spec=RAP)
+        rc=recovery_step(np,base,cs,scores=F([cp[t],np.sin(theta[t]/2)**2,*track[t]]),supported=supported,**flags,enabled=enabled,spec=REC)
+        z=combine_step(np,base,js,rap=rr['desired'],rec=rc['desired'],**flags,enabled=enabled,episode_cap=.01)
+        assert not bool(rr['bad']|rc['bad']|z['bad'])
+        rs={k:rr[k] for k in rs}; cs=rc['carry']; js=z['carry']; out.append((rr['desired'],rc['desired'],z['desired'],z['delivered']))
+    return F(out)
+
+class CoupledCoordinationTests(unittest.TestCase):
+    def test_same_trace_three_strategies_and_shared_cap(self):
+        for swings in [(),[(0,3,6)],[(0,3,6),(1,10,13)]]:
+            a=trace(swings=swings); before=reward_trace(a); audit=coordination_audit(np,**a); after=reward_trace(a)
+            self.assertEqual(before.tobytes(),after.tobytes()); self.assertTrue(audit['safe_resumption']); s=before[:,:3].sum(0)
+            self.assertTrue(np.all(s>0)); self.assertAlmostEqual(float(s[2]),float(max(s[:2])),places=8); self.assertLessEqual(s[2],.01)
+    def test_counterexample_proxy_good_momentum_bad(self):
+        a=trace(); b=trace(); b['group_hxy'][-4:,2,0]=100; b['total_hxy']=b['group_hxy'].sum(1)
+        self.assertEqual(reward_trace(a).tobytes(),reward_trace(b).tobytes()); self.assertGreater(coordination_audit(np,**b)['final_net_h'],coordination_audit(np,**a)['final_net_h'])
+    def test_tracking_starvation_despite_external_resume(self):
+        a=trace(); a['tracking'][0]=.95; a['tracking'][1:-1]=.7; a['tracking'][-1]=.95
+        z=reward_trace(a); self.assertEqual(float(z[:,1].sum()),0); self.assertTrue(coordination_audit(np,**a)['safe_resumption'])
+    def test_safety_and_disabled_exact(self):
+        a=trace(swings=[(0,3,6),(1,3,6)]); a['safe'][8]=False; z=reward_trace(a); self.assertTrue(np.all(z[8,:3]==0)); self.assertFalse(coordination_audit(np,**a)['safe_resumption'])
+        z=reward_trace(a,False); self.assertTrue(np.all(z[:,:3]==0)); self.assertTrue(np.signbit(z[:,3]).all())
+    def test_float32_reward_rounding(self):
+        a=trace(); z=reward_trace(a,base_value=1e6); self.assertGreater(float(z[:,2].sum()),0); self.assertTrue(np.all(z[:,3]==F(1e6)))
+    def test_randomized_no_interference(self):
+        rng=np.random.default_rng(90708)
+        for _ in range(128):
+            j=int(rng.integers(0,2)); a=trace(swings=[(j,3,6),(1-j,10,13)] if rng.random()>.5 else [(j,3,6)])
+            a['safe'][1:-1]=rng.random(22)>.07; a['tracking'][1:-1]=rng.uniform(.2,1,(22,2)).astype(F)
+            a['group_hxy']+=rng.normal(0,.5,a['group_hxy'].shape).astype(F); a['total_hxy']=a['group_hxy'].sum(1)
+            z=reward_trace(a); d=coordination_audit(np,**a); self.assertTrue(d['valid']); self.assertEqual(z.tobytes(),reward_trace(a).tobytes()); self.assertTrue(np.all(z[~a['safe'],:3]==0)); self.assertTrue(np.signbit(z[z[:,2]==0,3]).all()); self.assertLessEqual(float(z[:,2].sum()),.01)
+
 if __name__=='__main__': unittest.main()
