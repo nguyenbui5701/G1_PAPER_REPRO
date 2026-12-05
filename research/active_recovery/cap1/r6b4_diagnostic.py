@@ -200,7 +200,53 @@ def native_layout(environment,dr):
     fields=check_dr_layout(proxy,dr._mjx_model_v,dr._in_axes)
     return layout,fields
 
-def project_tick(jax,before,after,action,layout,native_model):
+LC_FAILURE_MAX_BYTES=4*1024**2
+
+
+class LCRowReplayError(ValueError):
+    def __init__(self,witness):
+        super().__init__('CAP1_R6B4_LC_ROW_REPLAY')
+        self.witness=witness
+
+
+def lc_replay_diff(expected,observed):
+    """Exact finite, dtype, shape and signed-zero witness; no tolerance."""
+    require(set(expected)==set(observed),'LC_DIFF_KEYS')
+    report={}
+    for k in sorted(expected):
+        a,b=np.asarray(expected[k]),np.asarray(observed[k])
+        if a.shape!=b.shape or a.dtype!=b.dtype:
+            report[k]=dict(expected_shape=list(a.shape),observed_shape=list(b.shape),
+                expected_dtype=str(a.dtype),observed_dtype=str(b.dtype))
+            continue
+        eq=np.isfinite(a)&np.isfinite(b)&(a==b)
+        if a.dtype.kind=='f':eq&=np.signbit(a)==np.signbit(b)
+        if not np.all(eq):
+            indices=np.argwhere(~eq)
+            report[k]=dict(elements=int(len(indices)),first_index=indices[0].tolist(),
+                nonfinite=int(np.count_nonzero(~np.isfinite(a)|~np.isfinite(b))))
+    return report
+
+
+def capture_lc_failure(path,*,tick,arm,old,w,source,expected,observed):
+    """Persist the first actual failing batch, not a new simulator transition."""
+    import os
+    from pathlib import Path
+    path=Path(path)
+    witness=dict(tick=int(tick),arm=int(arm),fields=lc_replay_diff(expected,observed),
+        training_authorized=False)
+    groups=dict(old=old,witness=w,source=source,expected=expected,observed=observed)
+    arrays={group+'__'+k:np.asarray(v) for group,values in groups.items() for k,v in values.items()}
+    require(all(a.dtype.kind in 'biuf' for a in arrays.values()),'LC_FAILURE_DTYPE')
+    require(sum(a.nbytes+1024 for a in arrays.values())<=LC_FAILURE_MAX_BYTES,'LC_FAILURE_BUDGET')
+    with path.open('xb') as f:
+        np.savez(f,**arrays);f.flush();os.fsync(f.fileno())
+    require(path.stat().st_size<=LC_FAILURE_MAX_BYTES,'LC_FAILURE_SIZE')
+    witness.update(bundle=path.name,bundle_sha256=file_digest(path),bundle_bytes=path.stat().st_size)
+    return witness
+
+
+def project_tick(jax,before,after,action,layout,native_model,*,failure_path=None,tick=-1,arm=-1):
     """Read actual wrapper endpoints and replay the unchanged LC transition.
 
     No extra environment step. On done, after.data/obs are AutoReset values;
@@ -236,8 +282,23 @@ def project_tick(jax,before,after,action,layout,native_model):
     def exact(a,b):
         return a.shape==b.shape and a.dtype==b.dtype and bool(jp.all(jp.isfinite(a)&jp.isfinite(b)&(a==b)&
             ((jp.signbit(a)==jp.signbit(b)) if jp.issubdtype(a.dtype,jp.floating) else True)))
-    require(all(exact(v,x[c.PREFIX+k]) for k,v in {**nxt,**{k:out[k] for k in c.OUTPUT}}.items())
-            and exact(after.reward,out['delivered']) and not jp.any(out['bad']>0),'LC_ROW_REPLAY')
+    expected={**nxt,**{k:out[k] for k in c.OUTPUT}}
+    if not (all(exact(v,x[c.PREFIX+k]) for k,v in expected.items())
+            and exact(after.reward,out['delivered']) and not jp.any(out['bad']>0)):
+        # Do not turn an alternative arithmetic path or tolerance into PASS.
+        actual={k:x[c.PREFIX+k] for k in expected}
+        expected=dict(expected,__reward=out['delivered'],__bad_positive=jp.zeros_like(out['bad'],dtype=jp.bool_))
+        actual=dict(actual,__reward=after.reward,__bad_positive=out['bad']>0)
+        witness=dict(tick=int(tick),arm=int(arm),training_authorized=False)
+        try:
+            if failure_path is None:
+                witness['fields']=lc_replay_diff(*jax.device_get((expected,actual)))
+            else:
+                a,b,d,e,f=jax.device_get((old,w,source,expected,actual))
+                witness=capture_lc_failure(failure_path,tick=tick,arm=arm,old=a,w=b,source=d,expected=e,observed=f)
+        except Exception as exc:
+            witness['capture_error']=repr(exc)[:1024]
+        raise LCRowReplayError(witness)
     causes=[]
     for k in ('r12_joint_excess','r12_ctrl_excess','r12_force_excess','r12_foot_foot'):
         v=x[k]; require(v.shape==(N,) and jp.all(jp.isfinite(v)&(v>=0)),'SAFETY_'+k)
@@ -483,7 +544,12 @@ def run_pair(root,ctx,network,payload,wrapped,initial):
             before=states[arm];action,ok,logits,latent,logprob=actors[arm](before.obs,key)
             require(bool(ok),'PAIR_ACTUAL_INFERENCE')
             after=p.r5f_model_call(jax,env,dr,lambda:jax.block_until_ready(step(before,action)),'R6B4 step')
-            row,w,raw=project_tick(jax,before,after,action,layout,env.mjx_model)
+            try:
+                row,w,raw=project_tick(jax,before,after,action,layout,env.mjx_model,
+                    failure_path=ctx['out']/'r6b4_lc_failure.npz',tick=tick,arm=arm)
+            except LCRowReplayError:
+                raw_buffer.flush()
+                raise
             raw.update(jax.device_get(dict(action=action,logits=logits,latent=latent,logprob=logprob)))
             raw_buffer[arm,tick]=pack_raw(raw)
             for k,v in row.items():traces[arm][k].append(v)
@@ -882,7 +948,8 @@ def diagnostic_storage(out):
     import shutil
     out=Path(out)
     allowed={'attempt.json':65536,'r6b4_trace.npz':TRACE_MAX_BYTES,'r6b4_raw.npy':RAW_MAX_BYTES,
-        'r6b4_raw_manifest.json':65536,'report.json':256*1024,'stop.json':256*1024}
+        'r6b4_raw_manifest.json':65536,'report.json':256*1024,'stop.json':256*1024,
+        'r6b4_lc_failure.npz':LC_FAILURE_MAX_BYTES}
     total=0
     for p in out.iterdir():
         require(p.name in allowed and p.is_file() and not p.is_symlink()
@@ -941,8 +1008,10 @@ def main(argv=None):
         diagnostic_storage(out)
         print('CAP1_R6B4_RESULT '+digest,flush=True)
     except BaseException as exc:
-        qa.write_once(out/'stop.json',dict(status='STOP',release_head=args.expected_head,
-            attempt_sha256=pin,error=repr(exc)[:2048],training_authorized=False))
+        stop=dict(status='STOP',release_head=args.expected_head,
+            attempt_sha256=pin,error=repr(exc)[:2048],training_authorized=False)
+        if isinstance(exc,LCRowReplayError):stop['lc_row_replay']=exc.witness
+        qa.write_once(out/'stop.json',stop)
         raise
     finally:p._R5F_CONTEXT=None
 

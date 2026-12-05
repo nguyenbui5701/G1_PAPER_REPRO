@@ -29,6 +29,28 @@ def trace():
     return x
 
 class Tests(unittest.TestCase):
+    def test_lc_replay_failure_capture(self):
+        a=dict(f=np.array([1.,0.,np.nan],np.float32),i=np.array([0,1],np.int32))
+        b=dict(f=np.array([1.,-0.,np.nan],np.float32),i=np.array([0,2],np.int32))
+        got=d.lc_replay_diff(a,b)
+        self.assertEqual(set(got),{'f','i'})
+        self.assertEqual(got['f']['elements'],2)
+        self.assertEqual(got['f']['first_index'],[1])
+        self.assertEqual(got['f']['nonfinite'],1)
+        self.assertEqual(got['i']['first_index'],[1])
+        self.assertEqual(d.lc_replay_diff({'x':np.ones(1,np.float32)},{'x':np.ones(1,np.float32)}),{})
+        self.assertEqual(d.lc_replay_diff({'x':np.ones(1,np.int32)},{'x':np.ones(1,np.int64)})['x']['observed_dtype'],'int64')
+        with TemporaryDirectory() as root:
+            p=Path(root)/'fail.npz'
+            kwargs=dict(tick=1,arm=0,old={'a':a['i']},w={'a':a['f']},source={'a':b['i']},expected=a,observed=b)
+            result=d.capture_lc_failure(p,**kwargs)
+            self.assertEqual(result['bundle_sha256'],d.file_digest(p))
+            self.assertEqual((result['tick'],result['arm']),(1,0))
+            with np.load(p,allow_pickle=False) as z:
+                np.testing.assert_array_equal(z['observed__i'],b['i'])
+                self.assertEqual(len(z.files),7)
+            with self.assertRaises(FileExistsError):d.capture_lc_failure(p,**kwargs)
+
     def test_fixed_mixed_subset(self):
         ids,role=d.online_identity()
         self.assertEqual(len(set(ids)),128)
