@@ -21,8 +21,11 @@ def callback(root,ctx,network,payload,wrapped,initial):
         native.frozen()
     finally:journal.close()
     jp=a.digest(journal.path,a.JOURNAL_CAP)
-    independent=replay.replay(sink,jp,cfg,metric)
-    q.require(all(result[k]==v for k,v in independent.items()) and result['actual_transitions']==ctx['charged_steps'],'REPLAY_RESULT')
+    independent=replay.replay(sink,jp,cfg,auth['decision'],metric)
+    summarized=[{k:x[k] for k in ('group','motion','lane','status')} for x in independent['rows']]
+    q.require(result['rows']==summarized and all(result[k]==independent[k] for k in result.keys()&independent.keys() if k!='rows')
+              and result['actual_transitions']==ctx['charged_steps'],'REPLAY_RESULT')
+    result.update(independent)
     return dict(result,status='PHYSICAL_UTILITY_DIAGNOSTIC_HOLD',artifact_pins=sink.pins,
         journal_sha256=jp,artifact_raw_bytes=sink.raw,artifact_stored_bytes=sink.size,
         typed_parent_unchanged=True,actual_resets=1,probe_optimizer_updates=0,ppo_optimizer_updates=0,

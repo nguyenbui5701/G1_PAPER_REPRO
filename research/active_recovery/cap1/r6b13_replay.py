@@ -77,7 +77,34 @@ def arm(x,prefix,off,metric,d,lane,event,offset,policy):
     require(result==x['result'] and two==x['recovery2'],'METRIC_REPLAY')
     return result
 
-def replay(sink,journal_pin,config,metric):
+def material_gain(base,candidate,limits,decision):
+    """Prospective diagnostic screening only, not a frozen scientific gate."""
+    if not q.strict_improvement(base,candidate,**limits):return False
+    if candidate['linear_rms']>base['linear_rms']+decision['linear_noninferiority'] or candidate['yaw_rms']>base['yaw_rms']+decision['yaw_noninferiority']:return False
+    if q.utility_key(base,**limits) is None:return True
+    bt,ct=(round(x['recovery_s']/.02) for x in (base,candidate))
+    return bool((bt-ct>=decision['min_recovery_gain_ticks']
+                 and candidate['error']<=base['error']*(1+decision['relative_error_noninferiority']))
+                or (ct<=bt and base['error']>0
+                    and candidate['error']<=base['error']*(1-decision['min_relative_error_gain'])))
+
+def transport_summary(original,feasible,decision):
+    if original is None or not original['comparable'] or not feasible['comparable']:
+        return dict(comparable=False,original_recovered=None,feasible_recovered=None,noninferior=None)
+    o,f=original,feasible
+    ok=None
+    if o['physical_recovered']:
+        ok=bool(f['physical_recovered'] and f['stable_tail']
+            and (not o['strict_safe'] or f['strict_safe'])
+            and f['linear_rms']<=o['linear_rms']+decision['linear_noninferiority']
+            and f['yaw_rms']<=o['yaw_rms']+decision['yaw_noninferiority']
+            and round(f['recovery_s']/.02)-round(o['recovery_s']/.02)<=decision['max_transport_delay_ticks'])
+    return dict(comparable=True,original_recovered=o['physical_recovered'],feasible_recovered=f['physical_recovered'],
+        noninferior=ok,original_strict_safe=o['strict_safe'],feasible_strict_safe=f['strict_safe'],
+        linear_delta=f['linear_rms']-o['linear_rms'],yaw_delta=f['yaw_rms']-o['yaw_rms'],
+        original_lc=o['lc_label'],feasible_lc=f['lc_label'])
+
+def replay(sink,journal_pin,config,decision,metric):
     from . import r6b4_diagnostic as d
     require(set(sink.pins)==a.NAMES,'ARTIFACT_SET')
     o,f=sink.read('prefix_O'),sink.read('prefix_F')
@@ -100,6 +127,7 @@ def replay(sink,journal_pin,config,metric):
     summaries=[]
     for (g,m),lane in selected.items():
         e=sink.read('cell_%d_%d'%(g,m));before=charged
+        transport=None;sequence_material=False;first_material=False;original_result=None;feasible_result=None
         require((e['group'],e['motion'],e['tier'],e['lane'])==(g,m,(g+m)%3-1,lane),'CELL_SELECTION')
         duplicate_specs=[]
         def duplicate(policy,event,count):
@@ -119,11 +147,13 @@ def replay(sink,journal_pin,config,metric):
                 require(e['o_stratum']==original,'O_STRATUM')
                 duplicate('O',original,1);off_calls('O',original);on_calls('O',original,1)
                 off_replay(e['original_off'],o,original,lane,d,e['o_event_key'],e['o_event_action'])
-                arm(e['original'],o,e['original_off'],metric,d,lane,original,zero,'O')
+                original_result=arm(e['original'],o,e['original_off'],metric,d,lane,original,zero,'O')
             else:require('original' not in e,'MISSING_ORIGINAL')
             duplicate('F',event,1);off_calls('F',event);on_calls('F',event,1)
             off_replay(e['feasible_off'],f,event,lane,d,e['f_event_key'],e['f_event_action'])
             base=arm(e['feasible'],f,e['feasible_off'],metric,d,lane,event,zero,'F')
+            feasible_result=base
+            transport=transport_summary(original_result,base,decision) if original==event else dict(comparable=False,noninferior=None)
             bad=any(bool(f['trace'][k][event['tick'],lane]) for k in set(q.BAD+q.BREAK))
             winner=None;win_offset=None
             if bad or base['comparable'] is not True:
@@ -168,6 +198,8 @@ def replay(sink,journal_pin,config,metric):
                     confirmed=q.confirmation(identity(e['feasible']),identity(winner),
                         *(identity(x) for x in arms),win_offset,**limits)
                     require(e['confirmation']==confirmed,'CONFIRM_REPLAY')
+                    sequence_material=bool(confirmed['sequence_improved'] and material_gain(arms[0]['result'],arms[1]['result'],limits,decision))
+                    first_material=bool(sequence_material and confirmed['first_action_improved'] and material_gain(arms[0]['result'],arms[2]['result'],limits,decision))
             require(e['status']==status and e['charged']==charged-before,'CELL_CHARGE')
             require(len(e['duplicates'])==len(duplicate_specs),'DUPLICATE_COUNT')
             for w,(policy,ev,count) in zip(e['duplicates'],duplicate_specs):
@@ -175,9 +207,18 @@ def replay(sink,journal_pin,config,metric):
                 require(w==dict(policy=policy,lane=lane,count=count,tick=ev['tick'],
                     pre_sha=st['pre'],post_sha=st['post'],duplicate_sha=st['post'])
                     and all(pin(st[k]) for k in ('pre','post')),'DUPLICATE_WITNESS')
-        summaries.append(dict(group=g,motion=m,lane=lane,status=e['status']))
+        summaries.append(dict(group=g,motion=m,lane=lane,status=e['status'],tier=(g+m)%3-1,
+            transport=transport,original=original_result,feasible=feasible_result,
+            sequence_material=sequence_material,first_action_material=first_material))
     require(pos==len(calls) and charged==used<=expected['total'],'TOTAL_REPLAY')
-    return dict(rows=summaries,actual_transitions=used,planned_max=expected,initial_sha=o['initial_sha'],
+    winners=[x for x in summaries if x['first_action_material']]
+    group_counts={str(g):sum(x['group']==g for x in winners) for g in range(2)}
+    tier_counts={str(t):sum(x['tier']==t for x in winners) for t in (-1,0,1)}
+    support=(len(winners)>=decision['min_material_cells_total'] and min(group_counts.values())>=decision['min_material_cells_per_group']
+             and min(tier_counts.values())>=decision['min_material_cells_per_tier'])
+    return dict(rows=summaries,material_first_action_cells=len(winners),material_group_counts=group_counts,
+        material_tier_counts=tier_counts,diagnostic_support_floor=bool(support),
+        actual_transitions=used,planned_max=expected,initial_sha=o['initial_sha'],
         original_first_events=len(oe),feasible_first_events=len(fe),
         original_assigned=sum(x['assigned_episode'] is not None for x in o['census']),
         feasible_assigned=sum(x['assigned_episode'] is not None for x in f['census']),

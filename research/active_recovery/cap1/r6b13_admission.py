@@ -70,8 +70,8 @@ def source_admit(root,head,*,native=False):
                 source_only=not native,runtime_authorized=False,**q.DENIALS)
     _,projection=boot.held_bindings();evidence['bootstrap_projection']=projection
     if native:
-        q.require(APPROVED_SEARCH is not None,'OWNER_NUMERIC_CONTRACT_HOLD')
-        auth=marker_payload(evidence,APPROVED_SEARCH)
+        q.require(APPROVED_SEARCH is not None and APPROVED_DECISION is not None,'OWNER_NUMERIC_CONTRACT_HOLD')
+        auth=marker_payload(evidence,APPROVED_SEARCH,APPROVED_DECISION)
         validate_release(git('show',source+':G1_RESEARCH_RULES.md'),git('show',head+':G1_RESEARCH_RULES.md'),auth)
     return evidence
 
@@ -90,6 +90,7 @@ def focused_regression():
 # This constant is intentionally unset. A distinct reviewed source commit must
 # freeze the Owner-approved numerical contract, then a root-only release.
 APPROVED_SEARCH=None
+APPROVED_DECISION=None
 OUT='m463_runs/m470_h4_m42_cap_r6b13_native'
 ID='H4IARL_CAP1_R6B13_NATIVE_GO'
 LAUNCHER='m463_iarl_cap1_r6b13_launcher.sh'
@@ -111,9 +112,24 @@ def validate_search(c):
               and min(c['linear_limit'],c['yaw_limit'])>=0,'SEARCH_NUMERIC')
     return dict(c)
 
-def marker_payload(evidence,search):
+def validate_decision(c):
+    ints={'min_recovery_gain_ticks','max_transport_delay_ticks','min_material_cells_total',
+          'min_material_cells_per_group','min_material_cells_per_tier'}
+    floats={'linear_noninferiority','yaw_noninferiority','relative_error_noninferiority','min_relative_error_gain'}
+    import math
+    q.require(isinstance(c,dict) and set(c)==ints|floats,'DECISION_KEYS')
+    q.require(all(type(c[k]) is int and c[k]>=0 for k in ints)
+              and 1<=c['min_recovery_gain_ticks']<=250 and c['max_transport_delay_ticks']<=250
+              and 1<=c['min_material_cells_total']<=12
+              and 1<=c['min_material_cells_per_group']<=6
+              and 1<=c['min_material_cells_per_tier']<=4,'DECISION_COUNTS')
+    q.require(all(type(c[k]) in (int,float) and math.isfinite(c[k]) and c[k]>=0 for k in floats)
+              and 0<c['min_relative_error_gain']<=1 and c['relative_error_noninferiority']<=1,'DECISION_MARGINS')
+    return dict(c)
+
+def marker_payload(evidence,search,decision):
     from . import r6b4_diagnostic as d,r6b11_curriculum as curriculum
-    search=validate_search(search)
+    search=validate_search(search);decision=validate_decision(decision)
     cap=i.maximum_charge(608,12,2,8,8)['total']
     return dict(id=ID,source_head=evidence['source_head'],output=OUT,
         launcher_sha256=evidence['source_pins'][LAUNCHER]['sha256'],
@@ -121,7 +137,7 @@ def marker_payload(evidence,search):
         on_projection_sha256=evidence['projection_pins']['on'],
         off_projection_sha256=evidence['projection_pins']['off'],
         parent_sha256=d.PARENT_SHA,numeric=dict(band=.02,sha256=d.numeric_digest(.02)),
-        curriculum=curriculum.CONTRACT.copy(),search=search,
+        curriculum=curriculum.CONTRACT.copy(),search=search,decision=decision,
         scope=dict(native_steps_max=cap,constructor_calls=1,abstract_reset_traces=1,actual_resets=1,
                    probe_optimizer_updates=0,ppo_optimizer_updates=0,normalizer_updates=0,
                    production_committed_rollouts=0,watchdog_seconds=3600),
@@ -160,7 +176,7 @@ def main(argv=None):
     q.require(Path.cwd().resolve()==root and all(x is None for x in
               (p._R5F_CONTEXT,p._PRODUCTION_CONTEXT,qa._CONTEXT,edge_admission._CONTEXT))
               and t.ssrpc_static_no_native(),'ENTRY')
-    if native:q.require(APPROVED_SEARCH is not None,'OWNER_NUMERIC_CONTRACT_HOLD')
+    if native:q.require(APPROVED_SEARCH is not None and APPROVED_DECISION is not None,'OWNER_NUMERIC_CONTRACT_HOLD')
     evidence=source_admit(root,args.expected_head,native=native)
     bootstrap,projection=boot.held_bindings()
     q.require(evidence['bootstrap_projection']==projection,'BOOTSTRAP_REGEN')
@@ -169,7 +185,7 @@ def main(argv=None):
               and t.ssrpc_static_no_native(),'NO_NATIVE_STATIC')
     print('CAP1_R6B13_SOURCE_PASS '+sha256(artifact.canonical(evidence)).hexdigest(),flush=True)
     if not native:return
-    auth=marker_payload(evidence,APPROVED_SEARCH)
+    auth=marker_payload(evidence,APPROVED_SEARCH,APPROVED_DECISION)
     p.r5f_r2e_flag(os.environ)
     q.require(all(getattr(args,k) is not None for k in ('checkpoint','restore_report','reward_report')),'INPUTS')
     out=root/OUT

@@ -45,6 +45,21 @@ class TestRelease(unittest.TestCase):
             ad.validate_release(closed,valid,auth)
             with self.assertRaises(ValueError):ad.validate_release(closed,valid+b'\n',auth)
             with self.assertRaises(ValueError):ad.validate_release(closed,closed,auth)
+    def test_material_gain_requires_physical_margin(self):
+        from . import r6b13_replay as rp
+        from .test_r6b13_qualification import result
+        decision=dict(min_recovery_gain_ticks=2,max_transport_delay_ticks=2,min_material_cells_total=3,
+            min_material_cells_per_group=1,min_material_cells_per_tier=1,linear_noninferiority=.02,
+            yaw_noninferiority=.02,relative_error_noninferiority=.05,min_relative_error_gain=.05)
+        self.assertEqual(ad.validate_decision(decision),decision)
+        with self.assertRaises(ValueError):ad.validate_decision(dict(decision,min_material_cells_per_tier=0))
+        base=result(60);candidate=dict(base,recovery_s=base['recovery_s']-.02,error=base['error']*.999)
+        limits=dict(linear_limit=1,yaw_limit=1)
+        self.assertFalse(rp.material_gain(base,candidate,limits,decision))
+        candidate['recovery_s']=base['recovery_s']-.06
+        self.assertTrue(rp.material_gain(base,candidate,limits,decision))
+        candidate['linear_rms']=base['linear_rms']+.1
+        self.assertFalse(rp.material_gain(base,candidate,limits,decision))
     def test_numeric_owner_hold_and_schema(self):
         # The same suite must remain valid after a separate Owner freeze.
         if ad.APPROVED_SEARCH is not None:ad.validate_search(ad.APPROVED_SEARCH)
