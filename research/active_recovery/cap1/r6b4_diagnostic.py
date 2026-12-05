@@ -144,10 +144,20 @@ def read_trace(trace):
             end=t+11
             full=end<=TICKS and np.all(x['episode'][t:end,lane]==ep) and not np.any(
                 (x['timeout']|x['changed'])[t:end,lane])
-            h10='SAFE' if full and not np.any(unsafe[t:end,lane]) else 'UNSAFE' if full else 'CENSORED'
+            # A witnessed unsafe row before censoring cannot become unknown.
+            # Stop at a changed episode/command; safety on the timeout/change
+            # row takes precedence, as in the existing strict census.
+            observed=[]
+            for u in range(t,min(end,TICKS)):
+                if x['episode'][u,lane]!=ep:break
+                observed.append(u)
+                if x['timeout'][u,lane] or x['changed'][u,lane]:break
+            seen_unsafe=bool(np.any(unsafe[observed,lane]))
+            seen_other=bool(np.any(other[observed,lane]))
+            h10='UNSAFE' if seen_unsafe else 'SAFE' if full else 'CENSORED'
             events.append(dict(tick=t,episode=ep,motion=motion,direction=int(x['direction'][t,lane]),
                 phase=int(x['phase'][t,lane]),dose=float(x['dose'][t,lane]),repeat=bool(x['repeat'][t,lane]),h10=h10,
-                other_unsafe_h10=bool(np.any(other[t:end,lane])) if full else None))
+                full_h10=bool(full),other_unsafe_h10=True if seen_other else False if full else None))
             if first_start<0 or ep!=int(x['episode'][first_start,lane]) or first_reached:
                 continue
             first_reached=True;first_status='CENSORED'
@@ -273,8 +283,14 @@ def project_tick(jax,before,after,action,layout,native_model):
         dtype=np.bool_ if k in BOOL_FIELDS else np.int32 if k in INT_FIELDS else np.float32
         require(a.shape==(N,) and np.isfinite(a).all() and np.all(a==a.astype(dtype)),'PROJECT_'+k)
         result[k]=a.astype(dtype)
+    # Capture actual endpoint arrays only where the wrapper did not auto-reset.
+    # Zero placeholders are explicitly masked and never physical successors.
+    raw=dict(actor_obs=before.obs['state'], command=cmd, reward=after.reward,
+        previous_action=jp.where(live[:,None],after.obs['state'][:,70:99],0),
+        ctrl=jp.where(live[:,None],ctrl,0),force=jp.where(live[:,None],force,0),
+        joint=jp.where(live[:,None],positions,0))
     return result,dict(live_ctrl_rows=int(jp.sum(live)),terminal_ctrl_unobserved=int(jp.sum(~live)),
-        source_reconstruction_discordant=int(jp.sum(expected_ctrl!=causes[1])))
+        source_reconstruction_discordant=int(jp.sum(expected_ctrl!=causes[1]))),jax.device_get(raw)
 
 def compare_traces(reference,candidate):
     """Prospective R6B.3 metrics; no acceptance or numerical approval here."""
@@ -303,7 +319,7 @@ def compare_traces(reference,candidate):
                 not_reached=sum(v['first_status']=='NOT_REACHED' for v in q),
                 incomplete=sum(v['first_status']=='INCOMPLETE' for v in q),
                 events=len(events),strict_h10=sum(e['h10']=='SAFE' for e in events),
-                full_h10=sum(e['h10']!='CENSORED' for e in events),
+                full_h10=sum(e['full_h10'] for e in events),
                 ctrl_rows=sum(v['ctrl_rows'] for v in q),other_unsafe_rows=sum(v['other_unsafe_rows'] for v in q))
     matched=[]; discordant=[]
     for u,v in zip(a,b):
@@ -322,7 +338,7 @@ def compare_traces(reference,candidate):
 TRACE_FIELDS=BOOL_FIELDS+INT_FIELDS+FLOAT_FIELDS
 TRACE_MAX_BYTES=16*1024**2
 
-def read_pair_file(path,expected_sha):
+def _load_pair_file(path,expected_sha):
     """Independently reopen complete fixed-schema compact evidence.
 
     A digest proves file identity only; source provenance must be admitted
@@ -344,7 +360,10 @@ def read_pair_file(path,expected_sha):
     with np.load(BytesIO(raw),allow_pickle=False) as z:
         require(set(z.files)==names,'TRACE_KEYS')
         arms=[{k:z[arm+'_'+k] for k in TRACE_FIELDS} for arm in ('reference','candidate')]
-    return compare_traces(*arms)
+    return arms
+
+def read_pair_file(path,expected_sha):
+    return compare_traces(*_load_pair_file(path,expected_sha))
 
 def persist_pair(path,reference,candidate):
     """Exclusive bounded diagnostic write plus independent readback."""
@@ -360,7 +379,9 @@ def persist_pair(path,reference,candidate):
                     for k,v in rows.items()})
     raw=buf.getvalue()
     require(len(raw)<=TRACE_MAX_BYTES,'TRACE_CAP')
-    with p.open('xb') as f:f.write(raw)
+    import os
+    with p.open('xb') as f:
+        f.write(raw);f.flush();os.fsync(f.fileno())
     pin=sha256(raw).hexdigest()
     return pin,read_pair_file(p,pin)
 
@@ -385,7 +406,9 @@ def run_pair(root,ctx,network,payload,wrapped,initial):
     # admission; no defaults or Owner authorization inferred from this source.
     approved=ctx.get('r6b4_numeric_approval')
     require(isinstance(approved,dict) and set(approved)=={'band','sha256'}
-            and isinstance(approved['sha256'],str) and len(approved['sha256'])==64,'NUMERIC_CONTEXT')
+            and approved==ctx['authorization'].get('numeric')
+            and type(approved['band']) is float and 0<approved['band']<1
+            and approved['sha256']==numeric_digest(approved['band']),'NUMERIC_CONTEXT')
     ctx['r5f_attempted']=True
     import jax
     import jax.numpy as jp
@@ -431,19 +454,24 @@ def run_pair(root,ctx,network,payload,wrapped,initial):
             def same(u,v):
                 return jp.all(jp.isfinite(u)&jp.isfinite(v)&(u==v)&(jp.signbit(u)==jp.signbit(v)))
             ok=same(a,d.postprocess(z))&same(prob,x['log_prob'])&jp.all(jp.isfinite(l))
-            return a,ok
+            return a,ok,l,z,x['log_prob']
         return jax.jit(act)
     actors=[make_act(old,policy_ref),make_act(new,policy_candidate)]
     step=jax.jit(lambda state,action:wrapped.step(clone(state),action))
     traces=[{k:[] for k in TRACE_FIELDS} for _ in range(2)]
     witnesses=[dict(live_ctrl_rows=0,terminal_ctrl_unobserved=0,source_reconstruction_discordant=0) for _ in range(2)]
+    raw_path=ctx['out']/'r6b4_raw.npy'
+    raw_buffer=reserve_raw(raw_path)
+    raw_layout=layout_record(layout,env.mjx_model,approved['band'],cal.digest)
     for tick in range(TICKS):
         key=jax.random.fold_in(local,tick)
         for arm in (0,1):
-            before=states[arm];action,ok=actors[arm](before.obs,key)
+            before=states[arm];action,ok,logits,latent,logprob=actors[arm](before.obs,key)
             require(bool(ok),'PAIR_ACTUAL_INFERENCE')
             after=p.r5f_model_call(jax,env,dr,lambda:jax.block_until_ready(step(before,action)),'R6B4 step')
-            row,w=project_tick(jax,before,after,action,layout,env.mjx_model)
+            row,w,raw=project_tick(jax,before,after,action,layout,env.mjx_model)
+            raw.update(jax.device_get(dict(action=action,logits=logits,latent=latent,logprob=logprob)))
+            raw_buffer[arm,tick]=pack_raw(raw)
             for k,v in row.items():traces[arm][k].append(v)
             for k,v in w.items():witnesses[arm][k]+=v
             states[arm]=after
@@ -452,8 +480,233 @@ def run_pair(root,ctx,network,payload,wrapped,initial):
     require(identity()==frozen,'PAIR_FROZEN_M30')
     a,b=({k:np.stack(v,axis=0) for k,v in arm.items()} for arm in traces)
     pin,report=persist_pair(ctx['out']/'r6b4_trace.npz',a,b)
-    return dict(report,trace_sha256=pin,parent_sha256=PARENT_SHA,
+    raw_buffer.flush()
+    del raw_buffer
+    import os
+    with raw_path.open('rb') as fd:os.fsync(fd.fileno())
+    raw_pin=file_digest(raw_path)
+    from .qualification_admission import write_once
+    manifest=dict(raw_sha256=raw_pin,trace_sha256=pin,attempt_sha256=ctx['attempt_sha256'],
+        release_head=ctx['release_head'],numeric_sha256=approved['sha256'],layout=raw_layout)
+    manifest_pin=write_once(ctx['out']/'r6b4_raw_manifest.json',manifest)
+    independent=read_raw_bundle(ctx['out'],manifest_pin,ctx['attempt_sha256'],ctx['release_head'])
+    return dict(report,trace_sha256=pin,raw_manifest_sha256=manifest_pin,independent_raw=independent,
+        parent_sha256=PARENT_SHA,
         typed_payload_unchanged=True,typed_payload_serialized_sha256=frozen,
         same_state=first,calibration_sha256=cal.digest,dr_fields=list(dr_fields),
         native_endpoint_witnesses=witnesses,optimizer_updates=0,normalizer_updates=0,
         production_committed_rollouts=0,qualification='DESCRIPTIVE_ONLY')
+
+
+# A fixed-width raw artifact is separate from the 16 MiB outcome trace.
+# 2*608*128*340*4 = 211681280 payload bytes; no additional native calls.
+RAW_FIELDS=(('logits',58),('latent',29),('action',29),('logprob',1),('actor_obs',103),
+    ('previous_action',29),('ctrl',29),('force',29),('joint',29),('command',3),('reward',1))
+RAW_WIDTH=sum(w for _,w in RAW_FIELDS)
+RAW_MAX_BYTES=208*1024**2
+RAW_SHAPE=(2,TICKS,N,RAW_WIDTH)
+
+
+def numeric_digest(band):
+    # This describes only the transport parameter; acceptance tolerances and
+    # runtime authority still require a distinct Owner-approved release.
+    from hashlib import sha256
+    import json
+    require(type(band) is float and 0<band<1,'BAND')
+    return sha256((json.dumps({'band':band},sort_keys=True,separators=(',',':'),
+        allow_nan=False)+'\n').encode()).hexdigest()
+
+
+def file_digest(path):
+    from hashlib import sha256
+    h=sha256()
+    with path.open('rb') as f:
+        for b in iter(lambda:f.read(1024**2),b''):h.update(b)
+    return h.hexdigest()
+
+
+def reserve_raw(path):
+    require(path.parent.is_dir() and not path.parent.is_symlink()
+            and not path.exists() and not path.is_symlink(),'RAW_PATH')
+    require(int(np.prod(RAW_SHAPE))*4+4096<=RAW_MAX_BYTES,'RAW_BUDGET')
+    with path.open('xb'):pass
+    return np.lib.format.open_memmap(path,mode='w+',dtype='<f4',shape=RAW_SHAPE)
+
+
+def pack_raw(fields):
+    require(set(fields)=={k for k,_ in RAW_FIELDS},'RAW_FIELDS')
+    rows=[]
+    for k,w in RAW_FIELDS:
+        a=np.asarray(fields[k])
+        shape=(N,) if k in ('logprob','reward') else (N,w)
+        require(a.shape==shape and a.dtype==np.float32 and np.isfinite(a).all(),'RAW_FIELD_'+k)
+        rows.append(a.reshape(N,w))
+    return np.concatenate(rows,axis=-1)
+
+
+def unpack_raw(row):
+    require(row.shape==(N,RAW_WIDTH) and row.dtype==np.float32
+            and np.isfinite(row).all(),'RAW_ROW')
+    out={};start=0
+    for k,w in RAW_FIELDS:
+        out[k]=row[:,start:start+w];start+=w
+    return out
+
+
+def layout_record(layout,model,band,digest):
+    q,s,b,m=layout
+    return dict(pose=q.tolist(),scale=float(s),ctrlrange=b.tolist(),ctrllimited=m.tolist(),
+        forcerange=np.asarray(model.actuator_forcerange,dtype=np.float32).tolist(),
+        forcelimited=np.asarray(model.actuator_forcelimited,dtype=np.int32).tolist(),
+        jointrange=np.asarray(model.jnt_range[1:],dtype=np.float32).tolist(),
+        jointlimited=np.asarray(model.jnt_limited[1:],dtype=np.int32).tolist(),
+        band=band,calibration_sha256=digest)
+
+
+def read_layout(record):
+    from .feasible_distribution import calibrate
+    require(set(record)=={'pose','scale','ctrlrange','ctrllimited','forcerange','forcelimited',
+        'jointrange','jointlimited','band','calibration_sha256'},'RAW_LAYOUT_FIELDS')
+    q=np.asarray(record['pose'],np.float32);s=np.asarray(record['scale'],np.float32)
+    pairs={}
+    for key in ('ctrl','force','joint'):
+        r=np.asarray(record[key+'range'],np.float32);m=np.asarray(record[key+'limited'])
+        require(r.shape==(29,2) and m.shape==(29,) and np.isfinite(r).all()
+                and np.all((m==0)|(m==1)) and np.all(r[m!=0,0]<r[m!=0,1]),'RAW_LAYOUT_'+key)
+        pairs[key]=(r,m.astype(np.int32))
+    c=calibrate(q,s,*pairs['ctrl'],band=record['band'])
+    require(c.digest==record['calibration_sha256'],'RAW_CALIBRATION')
+    return q,s,pairs,c
+
+
+def independent_policy_math(logits,latent,calibration=None):
+    # Float64 independent mathematical reconstruction, not an exact XLA
+    # equivalence test. Compare residuals without choosing post-data tolerance.
+    z=latent.astype(np.float64)
+    loc=logits[:,:29].astype(np.float64)
+    sd=np.logaddexp(0.,logits[:,29:].astype(np.float64))+.001
+    t=np.tanh(z)
+    jac=2*(np.log(2.)-z-np.logaddexp(0.,-2*z))
+    if calibration is not None:
+        lo,hi,kl,ku,sl,su=(np.asarray(v,np.float64) for v in calibration[:6])
+        slope=np.where(t<kl,sl,np.where(t>ku,su,1.))
+        jac+=np.log(slope)
+        t=np.where(t<kl,kl+sl*(t-kl),np.where(t>ku,ku+su*(t-ku),t))
+    lp=np.sum(-.5*((z-loc)/sd)**2-np.log(sd)-.5*np.log(2*np.pi)-jac,axis=-1)
+    require(np.isfinite(lp).all() and np.isfinite(t).all(),'RAW_POLICY_MATH')
+    return t,lp
+
+
+def raw_row_metrics(row,trace,tick,record,arm):
+    q,s,ranges,c=record;d=unpack_raw(row)
+    live=~(trace['terminal'][tick]|trace['truncation'][tick])
+    for k in ('ctrl','force','joint','previous_action'):
+        require(np.all(d[k][~live]==0),'RAW_TERMINAL_PLACEHOLDER_'+k)
+    a=d['action']
+    require(np.all(np.abs(a)<=1),'RAW_ACTION_SUPPORT')
+    t,lp=independent_policy_math(d['logits'],d['latent'],c if arm else None)
+    separate=q+s*a
+    fused=(q.astype(np.float64)+float(s)*a.astype(np.float64)).astype(np.float32)
+    require(np.all((d['ctrl'][live]==separate[live])|(d['ctrl'][live]==fused[live])),'RAW_CTRL_VALUE')
+    for k,(r,m) in ranges.items():
+        bad=np.any((m!=0)&((d[k]<r[:,0])|(d[k]>r[:,1])),axis=-1)
+        require(np.array_equal(bad[live],trace[k][tick,live]),'RAW_FLAG_'+k)
+    return dict(live=int(live.sum()),
+        action_residual=float(np.max(np.abs(a-t))),
+        logprob_residual=float(np.max(np.abs(d['logprob'][:,0]-lp))),
+        previous_action_delta=float(np.max(np.abs(d['previous_action'][live]-a[live]))) if live.any() else 0.,
+        reward_sum=float(d['reward'].astype(np.float64).sum()))
+
+
+def read_raw_bundle(out,manifest_sha,attempt_sha,release_head):
+    """Reopen actual saved evidence, independently reconstruct flags and math.
+    
+    Exact native flag replay on live rows is distinct from descriptive
+    cross-implementation likelihood residuals. No actor/SGD/gate acceptance.
+    """
+    import json
+    from pathlib import Path
+    out=Path(out);p=out/'r6b4_raw_manifest.json';raw=out/'r6b4_raw.npy'
+    require(p.is_file() and not p.is_symlink() and p.stat().st_size<=65536
+            and file_digest(p)==manifest_sha,'RAW_MANIFEST')
+    m=json.loads(p.read_bytes())
+    require(set(m)=={'raw_sha256','trace_sha256','attempt_sha256','release_head','numeric_sha256','layout'}
+        and m['attempt_sha256']==attempt_sha and m['release_head']==release_head
+        and m['numeric_sha256']==numeric_digest(m['layout']['band']),'RAW_LINEAGE')
+    require(raw.is_file() and not raw.is_symlink() and raw.stat().st_size<=RAW_MAX_BYTES
+        and file_digest(raw)==m['raw_sha256'],'RAW_FILE')
+    arms=_load_pair_file(out/'r6b4_trace.npz',m['trace_sha256'])
+    for tr in arms:_validate_trace(tr)
+    data=np.load(raw,mmap_mode='r',allow_pickle=False)
+    require(data.shape==RAW_SHAPE and data.dtype==np.float32 and data.flags.c_contiguous
+        and raw.stat().st_size==data.offset+data.nbytes,'RAW_SHAPE')
+    record=read_layout(m['layout'])
+    totals=[]
+    for arm,tr in enumerate(arms):
+        counts=dict(live=0,action_residual=0.,logprob_residual=0.,previous_action_delta=0.,reward_sum=0.)
+        for tick in range(TICKS):
+            row=raw_row_metrics(data[arm,tick],tr,tick,record,arm)
+            for k,v in row.items():
+                counts[k]=counts[k]+v if k in ('live','reward_sum') else max(counts[k],v)
+        counts['terminal_unobserved']=N*TICKS-counts['live']
+        totals.append(counts)
+    a,b=(unpack_raw(data[k,0]) for k in (0,1))
+    require(all(np.array_equal(a[k].view(np.uint32),b[k].view(np.uint32))
+        for k in ('actor_obs','logits','latent')),'RAW_SAME_STATE')
+    q,s,ranges,_=record;limits,limited=ranges['ctrl']
+    eff=np.where(limited!=0,np.clip(q+s*a['action'],limits[:,0],limits[:,1]),q+s*a['action'])
+    requested=q+s*b['action']
+    cmd_start=sum(w for k,w in RAW_FIELDS[:9]);cmd_end=cmd_start+3
+    # Full command equality is necessary in addition to same motion label.
+    cmds=data[:,:500,:,cmd_start:cmd_end]
+    same_cmd=np.all(cmds[0].view(np.uint32)==cmds[1].view(np.uint32),axis=(0,2))
+    lanes=[read_trace(tr)['lanes'] for tr in arms]
+    matched=[v['lane'] for i,(u,v) in enumerate(zip(*lanes))
+        if same_cmd[i] and u['nominal_full'] and v['nominal_full']]
+    return dict(arms=totals,same_state_exact=True,
+        same_state_target_delta=float(np.max(np.abs(requested-eff))),
+        exact_command_nominal_lanes=matched,raw_sha256=m['raw_sha256'],
+        native_live_flags_recomputed=True,likelihood_residuals_descriptive=True,
+        full_actor_replay_verified=False,qualification='DESCRIPTIVE_ONLY',training_authorized=False)
+
+
+# Held EDIT-FIRST projection of the existing typed R5F bootstrap. It does not
+# mutate production.py, set any context, or grant runtime authority.
+BOOTSTRAP_BLOB='97014e14acf0569ea80a7c5b6cb7f68cb30e35ea'
+
+
+def project_bootstrap(source):
+    import ast
+    def edit(a,b):
+        nonlocal source
+        require(source.count(a)==1,'BOOTSTRAP_ANCHOR')
+        source=source.replace(a,b,1)
+    edit("def r5f_run(root,args,ctx,evidence):","def r6b4_bootstrap(root,args,ctx,evidence):")
+    edit("    if ctx.get('r5f_revision')=='G1':\n        from .storage import check as storage_check\n        storage_check(root/OUT,t.H4X_SPEC,initial=True,extended=True)\n        import shutil\n        require(shutil.disk_usage(root/OUT.parent).free>=2*1024**3+(848+17)*1024**2,'R5G1_DISK_RESERVE')",
+        "    require(ctx.get('r5f_revision')=='G1' and ctx['authorization']['id']=='H4IARL_CAP1_R6B4_GO','R6B4_SCOPE')\n    import shutil\n    require(shutil.disk_usage(ctx['out']).free>=2*1024**3+(336+17)*1024**2,'R6B4_DISK')")
+    edit("        full=ctx.get('r5f_revision')=='G1'\n        ids=tuple(range(8192)) if full else r5f_protected_ids(lane_plan(),offset=8 if ctx.get('r5f_revision')=='R4' else 0)",
+        "        full=False\n        ids=r6b4_online_identity()[0]")
+    start="        if ctx.get('r5g2_scan') is not None:"
+    end="        after=r5f_check_gpu(sample_gpu())"
+    require(source.count(start)==source.count(end)==1,'BOOTSTRAP_ROUTE')
+    i=source.index(start);j=source.index(end)
+    require(i<j,'BOOTSTRAP_ORDER')
+    source=source[:i]+("        ctx.update(r6b4_payload=payload,r6b4_network=net,r6b4_pair=r6b4_run_pair)\n"
+        "        result=r6b4_run_pair(root,ctx,net,payload,wrapped,initial)\n")+source[j:]
+    tree=ast.parse(source)
+    require(len(tree.body)==1 and isinstance(tree.body[0],ast.FunctionDef)
+        and tree.body[0].name=='r6b4_bootstrap','BOOTSTRAP_AST')
+    compile(tree,'<held R6B4 bootstrap>','exec')
+    return source
+
+
+def held_bootstrap():
+    from . import production as p
+    from .qualification import blob
+    import inspect
+    from pathlib import Path
+    require(blob(Path(inspect.getfile(p)).read_bytes())==BOOTSTRAP_BLOB,'BOOTSTRAP_SOURCE')
+    source=project_bootstrap(inspect.getsource(p.r5f_run))
+    scope=dict(vars(p),r6b4_online_identity=online_identity,r6b4_run_pair=run_pair)
+    exec(compile(source,'<held R6B4 bootstrap>','exec'),scope)
+    return scope['r6b4_bootstrap']
