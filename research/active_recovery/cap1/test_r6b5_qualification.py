@@ -170,6 +170,31 @@ class Tests(unittest.TestCase):
         b._mjx_model_v['static']=jp.array([2.,3.]);b._in_axes['static']=0
         with self.assertRaises(ValueError):q.check_selected_dr(jax,jp,a,b,(3,1),4)
 
+        # Mixed dynamic/static native-shaped pytree, including absent metadata.
+        a._mjx_model_v.update(optional=None,label=np.array(['world','robot']),
+                             tag=b'fixed',signed=jp.array([-0.,3.]))
+        b._mjx_model_v.update(optional=None,label=np.array(['world','robot']),
+                             tag=b'fixed',signed=jp.array([-0.,3.]))
+        a._in_axes.update(optional=None,label=None,tag=None,signed=None)
+        b._in_axes=dict(a._in_axes)
+        self.assertTrue(q.check_selected_dr(jax,jp,a,b,(3,1),4))
+        for k,v in [('optional',0),('label',np.array(['world','wrong'])),
+                    ('tag',b'other'),('signed',jp.array([0.,3.])),
+                    ('signed',jp.array([np.nan,3.])),
+                    ('label',np.array(['world','robot'],dtype=object)),
+                    ('batched',a._mjx_model_v['batched'][jp.array([1,3])])]:
+            old=b._mjx_model_v[k];b._mjx_model_v[k]=v
+            try:
+                with self.assertRaisesRegex(ValueError,'DR_LEAF'):
+                    q.check_selected_dr(jax,jp,a,b,(3,1),4)
+            finally:b._mjx_model_v[k]=old
+        self.assertFalse(q.dr_leaf_exact(None,np.array([None],object),np.array([None],object)))
+        self.assertFalse(q.dr_leaf_exact(0,np.array(['x']),np.array(['x'])))
+        self.assertFalse(q.dr_leaf_exact(None,np.array([np.inf]),np.array([np.inf])))
+        self.assertFalse(q.dr_leaf_exact(None,np.array([1],np.int32),np.array([1],np.int64)))
+        self.assertFalse(q.dr_leaf_exact(None,np.array([1]),np.array([[1]])))
+        self.assertFalse(q.exact(np.array([-0.]),np.array([0.])))
+
     def test_capture_exclusive_and_budget(self):
         from pathlib import Path
         from tempfile import TemporaryDirectory

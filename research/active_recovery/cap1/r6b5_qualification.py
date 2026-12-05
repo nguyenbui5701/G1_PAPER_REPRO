@@ -482,7 +482,7 @@ R5G2_BLOB='79047db0e2740e43b224f641e8f6d798b939c110'
 R6B4_BLOB='2bc94ed575a6e3f9af1e42d19386aa9c573bbe63'
 WRAPPER_BLOB='62e2823b80b692befe29e4640d0b7a816e52271c'
 BRA_WRAPPER_BLOB='2c09c8268a29d14c832dd07050575e4541ee98af'
-NATIVE_ID='H4IARL_CAP1_R6B5_NATIVE_GO'
+NATIVE_ID='H4IARL_CAP1_R6B5_NATIVE_R1_GO'
 NATIVE_SCOPE=dict(reset_lanes=8192,collection_ticks=32,collection_steps=262144,
     complement_pool=256,complement_lanes_max=8,complement_ticks=500,
     complement_steps_max=8000,native_steps_max=270144,constructor_calls=1,
@@ -524,6 +524,21 @@ def take_reset(jax,jp,initial,positions,total):
     return jax.tree_util.tree_map(take,initial)
 
 
+def dr_leaf_exact(axis, x, y):
+    """Typed equality for DR only: never coerce metadata to physical numbers."""
+    if x is None or y is None:
+        return axis is None and x is None and y is None
+    a,b=np.asarray(x),np.asarray(y)
+    if a.shape!=b.shape or a.dtype!=b.dtype:
+        return False
+    if a.dtype.kind in 'bifu':
+        return exact(a,b)
+    if axis is None and a.dtype.kind in 'SU':
+        return np.array_equal(a,b)
+    # Unknown/object/structured leaves are not silently accepted.
+    return False
+
+
 def check_selected_dr(jax,jp,full_dr,selected_dr,positions,total):
     """Compare every dynamic MJX leaf against original full reset DR rows.
 
@@ -533,20 +548,25 @@ def check_selected_dr(jax,jp,full_dr,selected_dr,positions,total):
     ix=jp.asarray(positions,jp.int32)
     a,b=full_dr._mjx_model_v,selected_dr._mjx_model_v
     ax,bx=full_dr._in_axes,selected_dr._in_axes
-    require(jax.tree_util.tree_structure(a)==jax.tree_util.tree_structure(b)
+    leaf=lambda x:x is None
+    require(jax.tree_util.tree_structure(a,is_leaf=leaf)==jax.tree_util.tree_structure(b,is_leaf=leaf)
             and jax.tree_util.tree_structure(ax,is_leaf=lambda x:x is None)==
                 jax.tree_util.tree_structure(bx,is_leaf=lambda x:x is None),'DR_TREE')
     aa=jax.tree_util.tree_leaves(ax,is_leaf=lambda x:x is None)
     bb=jax.tree_util.tree_leaves(bx,is_leaf=lambda x:x is None)
     require(len(aa)==len(bb) and all(x==y and (x is None or type(x) is int and x==0)
                                     for x,y in zip(aa,bb)),'DR_AXES')
-    def compare(axis,x,y):
+    def compare(path,axis,x,y):
+        label=jax.tree_util.keystr(path)
         if axis==0:
-            require(x.ndim>0 and x.shape[0]==total,'DR_BATCH')
+            require(x is not None and hasattr(x,'ndim') and x.ndim>0
+                    and x.shape[0]==total,'DR_BATCH '+label)
             x=x[ix]
-        require(exact(x,y),'DR_LEAF')
+        require(dr_leaf_exact(axis,x,y),'DR_LEAF '+label+' '+
+                str(type(x).__name__)+'/'+str(type(y).__name__)+' '+
+                str(getattr(x,'dtype',None))+'/'+str(getattr(y,'dtype',None)))
         return True
-    jax.tree_util.tree_map(compare,ax,a,b,is_leaf=lambda x:x is None)
+    jax.tree_util.tree_map_with_path(compare,ax,a,b,is_leaf=leaf)
     return True
 
 
@@ -929,14 +949,14 @@ def held_native_bootstrap():
 
 
 
-SOURCE_BASE='bef1ef83d299725d34ce85ce4188fbd72befb1d8'
+SOURCE_BASE='7bac794b013f0d8ca2e22af4c793c8f69c192aa5'
 ROOT='G1_RESEARCH_RULES.md'
-ROOT_BLOB='5a3c10d8b130c2f945db48efe7997df42459466f'
-OLD=b'H4IARL_CAP1_R6B4_R2_GO: '
-CLOSED=b'H4IARL_CAP1_R6B4_R2_CONSUMED: '
-MARKER=b'H4IARL_CAP1_R6B5_NATIVE_GO: '
-OUT='m463_runs/m470_h4_m42_cap_r6b5_native'
-LAUNCHER='m463_iarl_cap1_r6b5_native_launcher.sh'
+ROOT_BLOB='09b3a8c0cf77ccd0433544f4448fb30566d743d7'
+OLD=b'H4IARL_CAP1_R6B5_NATIVE_GO: '
+CLOSED=b'H4IARL_CAP1_R6B5_NATIVE_CONSUMED: '
+MARKER=b'H4IARL_CAP1_R6B5_NATIVE_R1_GO: '
+OUT='m463_runs/m470_h4_m42_cap_r6b5_native_r1'
+LAUNCHER='m463_iarl_cap1_r6b5_native_r1_launcher.sh'
 SOURCE_FILES={'research/active_recovery/cap1/r6b5_qualification.py',
               'research/active_recovery/cap1/test_r6b5_qualification.py',LAUNCHER}
 ALLOWED=SOURCE_FILES|{'docs/research_rules/'+k+'.md' for k in
@@ -996,6 +1016,35 @@ def prior_evidence(root):
     return dict(release_head=R2_RELEASE,pins=pins,prior_status=r['status'],repeated_native_steps=0)
 
 
+def prior_failed_native(root):
+    """Bind the consumed R6B5 STOP without replay or deleting evidence."""
+    import json
+    from .r6b4_diagnostic import file_digest
+    base=Path(root)/'m463_runs/m470_h4_m42_cap_r6b5_native'
+    pins={'/attempt.json':'47b6f4e6b2fb3bf00c59f0e7e8c40190c0e2a49b2e59fc47369e1e477b384e92',
+          '/stop.json':'bc4c0caa697dc4f7f195f39aebcf324e74db6c8fbc32e88722bcffa94ed95acb',
+          '_outer.log':'c9d3dfd69e0b8110617305f4d1a584763f3a3bba4e0bba19023e49fd5d77d23e',
+          '_outer.receipt.json':'85d3552afff35d0de841c8d3b1c943a6966e8ae562ef42981de97fb80cda3a62'}
+    for suffix,digest in pins.items():
+        path=Path(str(base)+suffix)
+        require(path.is_file() and not path.is_symlink() and path.resolve()==path
+                and file_digest(path)==digest,'FAILED_NATIVE_PIN '+suffix)
+    attempt=json.loads((base/'attempt.json').read_bytes())
+    stop=json.loads((base/'stop.json').read_bytes())
+    receipt=json.loads(Path(str(base)+'_outer.receipt.json').read_bytes())
+    require(attempt['release_head']==stop['release_head']==receipt['release_head']==SOURCE_BASE
+            and attempt['authorization']['id']=='H4IARL_CAP1_R6B5_NATIVE_GO'
+            and stop['attempt_sha256']==receipt['files']['attempt.json']==pins['/attempt.json']
+            and receipt['files']['stop.json']==pins['/stop.json']
+            and receipt['outer_log_sha256']==pins['_outer.log']
+            and stop['status']==receipt['status']=='STOP'
+            and receipt['outer_rc']==1 and receipt['tee_rc']==0
+            and stop['training_authorized'] is receipt['training_authorized'] is False
+            and all(v is None for k,v in receipt['files'].items()
+                    if k not in ('attempt.json','stop.json')),'FAILED_NATIVE_RECONCILE')
+    return dict(release_head=SOURCE_BASE,pins=pins,status='STOP_CONSUMED')
+
+
 def release_admission(root,head):
     import re
     from .qualification_admission import git
@@ -1029,7 +1078,8 @@ def release_admission(root,head):
     raw=p.production_dependency_source(root);generated,_=p.production_generated_source(raw)
     projected=project_fresh_scan(generated)
     prior=prior_evidence(root)
-    return auth,dict(source_head=source,source_delta=sorted(changes),prior=prior,
+    failed=prior_failed_native(root)
+    return auth,dict(source_head=source,source_delta=sorted(changes),prior=prior,failed_native=failed,
         generated_sha256=sha256(generated.encode()).hexdigest(),
         fresh_projection_sha256=sha256(projected.encode()).hexdigest())
 
