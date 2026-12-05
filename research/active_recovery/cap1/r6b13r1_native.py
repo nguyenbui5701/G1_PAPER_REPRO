@@ -153,7 +153,8 @@ def run_held(native,retained):
     native.frozen()
     result.update(status=classify(full_ok,
                     bool(result['compact'] and result['compact']['exact']),
-                    bool(result['fixed'] and result['fixed']['exact']),\n                    bool(result.get('compact_inference',{}).get('exact'))),
+                    bool(result['fixed'] and result['fixed']['exact']),
+                    bool(result.get('compact_inference',{}).get('exact'))),
                   actual_transitions=native.charge.used,duplicate_gate_closed=False,
                   diagnostic_only=True,typed_parent_unchanged=True,actual_resets=1,
                   probe_optimizer_updates=0,ppo_optimizer_updates=0,normalizer_updates=0,
