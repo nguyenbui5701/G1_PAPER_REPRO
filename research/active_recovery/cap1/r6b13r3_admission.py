@@ -403,11 +403,16 @@ class TestNativeEntry(unittest.TestCase):
                 log.write_text('CAP1_R6B13R3_SOURCE_PASS fixture\nCAP1_R6B13R3_RESULT '+report_pin+
                                '\nCAP1_R6B13R3_HOST_EXIT_OK\n')
                 command=[sys.executable,'-c',reader,r.OUT,str(log),args.expected_head,'native','0','0']
-                got=subprocess.run(command,cwd=root,capture_output=True,text=True,timeout=30)
-                self.assertEqual(got.returncode,0,got.stderr+got.stdout)
-                self.assertEqual(json.loads(got.stdout)['status'],'CAPTURE_COMPLETE')
-                got=subprocess.run(command[:-1]+['1'],cwd=root,capture_output=True,text=True,timeout=30)
-                self.assertEqual(got.returncode,1)
-                self.assertEqual(json.loads(got.stdout)['status'],'STOP')
+                # Launcher writes to an exclusive regular receipt file; stdout
+                # must not be a pipe because the reader fsyncs its descriptor.
+                for label,argv,rc,expected in (
+                    ('complete',command,0,'CAPTURE_COMPLETE'),
+                    ('bad_tee',command[:-1]+['1'],1,'STOP')):
+                    receipt=root/(label+'.receipt.json')
+                    with receipt.open('xb') as output:
+                        got=subprocess.run(argv,cwd=root,stdout=output,stderr=subprocess.PIPE,
+                                           text=True,timeout=30)
+                    self.assertEqual(got.returncode,rc,got.stderr+receipt.read_text())
+                    self.assertEqual(json.loads(receipt.read_bytes())['status'],expected)
 
 if __name__=='__main__':main()
