@@ -164,59 +164,59 @@ def rap_step(xp, base, floor, used, armed, *, risk_pre, risk, tilt_pre, tilt_pos
 
 @dataclass(frozen=True)
 class RecoverySpec:
-    """Held outcome-credit parameters; no active defaults."""
-    ticks: int
+    """Held physical outcome credit; no production defaults."""
     tail_ticks: int
     weight: float
     progress_cap: float
+    event_cap: float
     episode_cap: float
     risk_limit: float
     tilt_limit: float
     risk_slack: float
     tilt_slack: float
+    track_floor: float
+    track_slack: float
 
     def __post_init__(self):
-        v = (self.weight, self.progress_cap, self.episode_cap,
-             self.risk_limit, self.tilt_limit, self.risk_slack, self.tilt_slack)
-        if not (type(self.ticks) is int and type(self.tail_ticks) is int
-                and 2 <= self.tail_ticks <= self.ticks <= 100
+        v = tuple(vars(self).values())
+        if not (type(self.tail_ticks) is int and 2 <= self.tail_ticks <= 100
                 and all(math.isfinite(x) for x in v)
-                and 1e-9 <= self.weight <= 1 and 0 < self.progress_cap <= 1
-                and 1e-9 <= self.episode_cap <= 1
-                and 0 < self.risk_limit <= .20 and 0 < self.tilt_limit <= math.sin(math.radians(7.5))**2
-                and 0 <= self.risk_slack <= 1 and 0 <= self.tilt_slack <= 1):
+                and 1e-9 <= self.weight <= 1 and 1e-9 <= self.progress_cap <= 1
+                and 1e-9 <= self.event_cap <= self.episode_cap <= 1
+                and 0 < self.risk_limit <= .20
+                and 0 < self.tilt_limit <= math.sin(math.radians(7.5))**2
+                and 0 <= self.risk_slack <= 1 and 0 <= self.tilt_slack <= 1
+                and 0 < self.track_floor <= 1 and 0 <= self.track_slack <= .10):
             raise ValueError('RECOVERY_SPEC')
 
 
-# Scores: V1 capture risk, tilt cost=(1+down_z)/2, native linear and yaw
-# tracking (yaw divided by .75). Window must use a common command reference.
+# C, tilt cost=(1+down_z)/2, native linear and yaw tracking (yaw / .75).
 def recovery_quality(xp, scores):
+    """Physical proxy ONLY; tracking is a gate, not a bonus."""
     f = xp.float32
     angle_fraction = f(2 / math.pi) * xp.arcsin(xp.sqrt(xp.clip(scores[..., 1], f(0), f(1))))
-    return (f(.25) * (f(2) - scores[..., 0] - angle_fraction
-                      + scores[..., 2] + scores[..., 3])).astype(f)
+    return (f(.5) * (f(2) - scores[..., 0] - angle_fraction)).astype(f)
 
 
 def recovery_initial(xp, shape=()):
-    z = {k: xp.zeros(shape, xp.float32) for k in ('used', 'best')}
+    z = {k: xp.zeros(shape, xp.float32) for k in ('used', 'event_used', 'best')}
     z.update(anchor=xp.zeros(shape + (4,), xp.float32),
-             tail=xp.broadcast_to(xp.asarray([0, 0, 1, 1], xp.float32), shape + (4,)),
-             ticks=xp.zeros(shape, xp.int32), armed=xp.zeros(shape, xp.bool_),
-             block_safe=xp.zeros(shape, xp.bool_), tail_support=xp.ones(shape, xp.bool_))
+             worst=xp.ones(shape, xp.float32), ticks=xp.zeros(shape, xp.int32),
+             armed=xp.zeros(shape, xp.bool_))
     return z
 
 
 def recovery_step(xp, base, old, *, scores, supported, opened, eligible, boundary,
                   safe, valid, enabled, spec):
-    """Delayed reward for a safe, supported physical and tracking outcome.
+    """Credit sustained safe physical improvement on actual post-push rows.
 
-    Allow temporary risk before the final tail. All rows must be safe; all
-    tail rows must have actual load-qualified support. Absolute endpoint
-    bounds are no looser than V1 completion proxies, not a viability proof.
-    Only qualifying blocks update the episode-wide quality record. Actual
-    repeats reanchor the comparison but cannot reset this record or budget.
-    No future information, strategy selection, or new controller. Caller
-    binds a common capture reference, native safety, support and chronology.
+    Each completed tail of consecutive qualified rows can advance the event
+    record. A failed row clears the tail, not the record. No payout on opening,
+    close, terminal/reset or incomplete tails. Only an actual external event
+    may reanchor the record; episode cap remains across events. Endpoint
+    bounds are V1 proxies, not a viability proof. Tracking tolerance is small
+    and absolute tracking floor is required; no tracking-only bonus.
+    Caller binds coherent command/reference, native safety and loaded support.
     """
     f, i = xp.float32, xp.int32
     zero = xp.zeros_like(base, dtype=f)
@@ -232,52 +232,86 @@ def recovery_step(xp, base, old, *, scores, supported, opened, eligible, boundar
     for flag in (supported, opened, eligible, boundary, safe, valid):
         if flag.shape != base.shape or flag.dtype != xp.bool_:
             raise ValueError('RECOVERY_FLAG_SCHEMA')
-    bounded = lambda x: xp.isfinite(x) & (x >= 0) & (x <= 1)
+    bounded = lambda x, high=f(1): xp.isfinite(x) & (x >= 0) & (x <= high)
     relevant = opened | eligible
-    good = (xp.isfinite(base) & bounded(old['best'])
-            & xp.isfinite(old['used']) & (old['used'] >= 0)
-            & (old['used'] <= f(spec.episode_cap))
-            & xp.all(bounded(old['anchor']) & bounded(old['tail']), axis=-1)
-            & (old['ticks'] >= 0) & (old['ticks'] < spec.ticks)
+    good = (xp.isfinite(base) & bounded(old['best']) & bounded(old['worst'])
+            & bounded(old['used'], f(spec.episode_cap))
+            & bounded(old['event_used'], f(spec.event_cap))
+            & (old['event_used'] <= old['used'])
+            & xp.all(bounded(old['anchor']), axis=-1)
+            & (old['ticks'] >= 0) & (old['ticks'] < spec.tail_ticks)
             & (old['armed'] | (old['ticks'] == 0))
             & ~(opened & eligible) & ~(boundary & relevant)
             & (~eligible | old['armed'])
             & (~relevant | (valid & xp.all(bounded(scores), axis=-1))))
-    ticks = old['ticks'] + i(1)
-    end = eligible & (ticks == spec.ticks)
-    tail_row = eligible & (ticks > spec.ticks - spec.tail_ticks)
-    select = lambda mask, a, b: xp.where(mask[..., None], a, b)
-    candidate = xp.concatenate((xp.maximum(old['tail'][..., :2], scores[..., :2]),
-                                xp.minimum(old['tail'][..., 2:], scores[..., 2:])), axis=-1)
-    tail = select(tail_row, candidate, old['tail'])
-    tail_support = old['tail_support'] & (~tail_row | supported)
+    scores = xp.where((relevant & good)[..., None], scores, f(0))
     anchor = old['anchor']
-    q = recovery_quality(xp, tail)
-    threshold = xp.maximum(old['best'], recovery_quality(xp, anchor))
-    acceptable = ((tail[..., 0] <= f(spec.risk_limit))
-                  & (tail[..., 1] <= f(spec.tilt_limit))
-                  & (tail[..., 0] <= anchor[..., 0] + f(spec.risk_slack))
-                  & (tail[..., 1] <= anchor[..., 1] + f(spec.tilt_slack))
-                  & xp.all(tail[..., 2:] >= anchor[..., 2:], axis=-1))
-    block_safe = old['block_safe'] & safe
-    qualified = good & end & acceptable & block_safe & tail_support
-    gain = xp.clip(q - threshold, f(0), f(spec.progress_cap))
-    want = xp.minimum(f(spec.weight) * gain,
-                      xp.maximum(f(0), f(spec.episode_cap) - old['used']))
-    desired = xp.where(qualified, want, zero).astype(f)
+    q = recovery_quality(xp, scores)
+    acceptable = (good & eligible & safe & supported
+                  & (scores[..., 0] <= f(spec.risk_limit))
+                  & (scores[..., 1] <= f(spec.tilt_limit))
+                  & (scores[..., 0] <= anchor[..., 0] + f(spec.risk_slack))
+                  & (scores[..., 1] <= anchor[..., 1] + f(spec.tilt_slack))
+                  & xp.all(scores[..., 2:] >= xp.maximum(f(spec.track_floor), anchor[..., 2:] - f(spec.track_slack)), axis=-1))
+    ticks = xp.where(acceptable, old['ticks'] + i(1), i(0))
+    worst = xp.minimum(old['worst'], q)
+    end = acceptable & (ticks == spec.tail_ticks)
+    gain = xp.clip(worst - old['best'], f(0), f(spec.progress_cap))
+    remaining = xp.maximum(f(0), xp.minimum(f(spec.event_cap) - old['event_used'],
+                                            f(spec.episode_cap) - old['used']))
+    desired = xp.where(end, xp.minimum(f(spec.weight)*gain, remaining), zero).astype(f)
     delivered = xp.where(desired != 0, base + desired, base).astype(f)
     good = good & xp.isfinite(delivered)
-    keep = eligible & ~end
+    keep = acceptable & ~end
+    select = lambda mask, a, b: xp.where(mask[..., None], a, b)
     carry = dict(used=xp.where(boundary, zero, xp.minimum(f(spec.episode_cap), old['used'] + desired)),
-                 best=xp.where(boundary, zero, xp.where(qualified, xp.maximum(old['best'], q), old['best'])),
+                 event_used=xp.where(boundary | opened, zero, xp.minimum(f(spec.event_cap), old['event_used'] + desired)),
+                 best=xp.where(boundary, zero, xp.where(opened, q, xp.where(end, xp.maximum(old['best'], worst), old['best']))),
                  anchor=select(opened, scores, select(eligible, anchor, init['anchor'])),
-                 tail=select(keep, tail, init['tail']),
-                 ticks=xp.where(keep, ticks, i(0)),
-                 armed=relevant & ~boundary,
-                 block_safe=xp.where(opened | end, safe, keep & block_safe),
-                 tail_support=xp.where(keep, tail_support, init['tail_support']))
+                 worst=xp.where(keep, worst, f(1)), ticks=xp.where(keep, ticks, i(0)), armed=relevant & ~boundary)
     carry = {k: (select(good, v, old[k]) if v.ndim > good.ndim
-                 else xp.where(good, v, old[k])).astype(old[k].dtype)
-             for k, v in carry.items()}
+                 else xp.where(good, v, old[k])).astype(old[k].dtype) for k,v in carry.items()}
     return dict(carry=carry, desired=xp.where(good, desired, zero).astype(f),
                 delivered=xp.where(good, delivered, base).astype(f), bad=~good)
+
+
+def combined_initial(xp, shape=()):
+    return {k: xp.zeros(shape, xp.float32) for k in ('rap_sum', 'rec_sum', 'used')}
+
+
+def combine_step(xp, base, old, *, rap, rec, opened, eligible, boundary,
+                 safe, valid, enabled, episode_cap):
+    """Reference conservative overlap envelope; not a native adapter.
+
+    Both proposals must be computed independently from the same V1 base.
+    For each actual event, credit increases in max(cumulative RAP, cumulative
+    REC), not their sum, and apply a shared episode budget. Never repay clipped
+    credit. Do not change either candidate's internal accounting. This can
+    suppress complementary credit; it is an explicit held conservative choice,
+    not proof of causal overlap. Caller rejects bad rows before SGD.
+    """
+    f = xp.float32
+    zero = xp.zeros_like(base, dtype=f)
+    if not enabled:
+        return dict(carry=old, desired=zero, delivered=base, bad=xp.zeros_like(base,dtype=xp.bool_))
+    if not math.isfinite(episode_cap) or not 1e-9 <= episode_cap <= 1:
+        raise ValueError('COMBINED_CAP')
+    for x in (base, rap, rec, *old.values()):
+        if x.shape != base.shape or x.dtype != f: raise ValueError('COMBINED_FLOAT_SCHEMA')
+    for flag in (opened, eligible, boundary, safe, valid):
+        if flag.shape != base.shape or flag.dtype != xp.bool_: raise ValueError('COMBINED_FLAG_SCHEMA')
+    nonneg = lambda x: xp.isfinite(x)&(x>=0)&(x<=f(1))
+    good = (xp.isfinite(base)&nonneg(rap)&nonneg(rec)&nonneg(old['rap_sum'])&nonneg(old['rec_sum'])
+            &nonneg(old['used'])&(old['used']<=f(episode_cap))
+            &~(opened&eligible)&~(boundary&(opened|eligible))
+            &((eligible&safe&valid)|((rap==0)&(rec==0)))&(~(opened|eligible)|valid))
+    reset = boundary|opened
+    a = xp.where(reset, zero, old['rap_sum']+rap)
+    b = xp.where(reset, zero, old['rec_sum']+rec)
+    gain = xp.maximum(zero, xp.maximum(a,b)-xp.maximum(old['rap_sum'],old['rec_sum']))
+    desired = xp.where(good&eligible&safe, xp.minimum(gain, xp.maximum(zero,f(episode_cap)-old['used'])),zero).astype(f)
+    delivered = xp.where(desired!=0,base+desired,base).astype(f)
+    good = good&nonneg(a)&nonneg(b)&xp.isfinite(delivered)
+    carry = dict(rap_sum=a,rec_sum=b,used=xp.where(boundary,zero,xp.minimum(f(episode_cap),old['used']+desired)))
+    carry = {k:xp.where(good,v,old[k]).astype(f) for k,v in carry.items()}
+    return dict(carry=carry,desired=xp.where(good,desired,zero).astype(f),delivered=xp.where(good,delivered,base).astype(f),bad=~good)

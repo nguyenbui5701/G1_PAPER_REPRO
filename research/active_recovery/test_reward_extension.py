@@ -202,193 +202,188 @@ class RAPTests(unittest.TestCase):
         with self.assertRaises(ValueError): row(supported=np.int32(1))
         self.assertTrue(row(risk_pre=F(np.nan))['bad'])
 
-class RecoveryAuditTests(unittest.TestCase):
-    """Read-only REC probes; expected limitations are not capability passes."""
-    def test_known_tracking_and_repeat_limitations(self):
-        weak = block(opening(scores=(.9,.3,.01,.01)),[(.1,.01,.02,.02)]*5)
-        self.assertGreater(weak['desired'],0)  # poor absolute tracking still qualifies
-        sacrifice = block(opening(scores=(.8,.3,.95,.95)),[(.05,.002,.94,.95)]*5)
-        self.assertEqual(sacrifice['desired'],0)  # even small tracking loss blocks reward
-        first = block(opening(scores=(.9,.3,.1,.1)),[(.01,.001,.99,.99)]*5)
-        second = rec(first['carry'],scores=(.95,.3,.05,.05),opened=True,eligible=False)
-        harder = block(second['carry'],[(.1,.01,.85,.85)]*5)
-        self.assertGreater(first['desired'],0); self.assertEqual(harder['desired'],0)
-        old=opening()
-        for _ in range(4): old=rec(old,GOOD)['carry']
-        self.assertEqual(rec(old,GOOD,eligible=False)['desired'],0)  # censored tail
-        tracking_only=block(opening(scores=(.1,.01,.2,.2)),[(.1,.01,.8,.8)]*5)
-        self.assertGreater(tracking_only['desired'],0)  # overlaps native tracking
 
-    def test_randomized_rec_trace_against_independent_oracle(self):
-        rng=np.random.default_rng(40406); n=128
-        old=recovery_initial(np,(n,)); base=F(np.full(n,-0.))
-        best=np.zeros(n); used=np.zeros(n); anchor=np.zeros((n,4))
-        block_rows=[]; block_safe=np.ones(n,bool); supported_rows=[]; count=0; positives=0
-        quality=lambda z: (2-z[:,0]-2/np.pi*np.arcsin(np.sqrt(z[:,1]))+z[:,2]+z[:,3])/4
-        for t in range(100):
-            op=t in (0,50); bd=t==99; el=not(op or bd)
-            if op: scores=F(np.column_stack([rng.uniform(.3,.9,n),rng.uniform(.03,.4,n),rng.uniform(.05,.4,n),rng.uniform(.05,.4,n)]))
-            else: scores=F(np.column_stack([rng.uniform(0,.24,n),rng.uniform(0,.021,n),rng.uniform(.3,1,n),rng.uniform(.3,1,n)]))
-            safe=rng.random(n)>.06; supported=rng.random(n)>.08
-            out=recovery_step(np,base,old,scores=scores,supported=supported,opened=np.full(n,op),eligible=np.full(n,el),boundary=np.full(n,bd),safe=safe,valid=np.ones(n,bool),enabled=True,spec=REC)
-            self.assertFalse(out['bad'].any()); expected=np.zeros(n)
-            if op:
-                anchor=scores.astype(np.float64); block_rows=[]; supported_rows=[]; block_safe=safe.copy(); count=0
-            elif bd:
-                best[:]=0; used[:]=0; count=0
-            else:
-                count+=1; block_rows.append(scores.astype(np.float64)); supported_rows.append(supported.copy()); block_safe &= safe
-                if count==REC.ticks:
-                    tail=np.stack(block_rows[-REC.tail_ticks:]); z=np.concatenate([tail[:,:,:2].max(0),tail[:,:,2:].min(0)],axis=-1)
-                    q=quality(z); ok=block_safe & np.stack(supported_rows[-REC.tail_ticks:]).all(0)
-                    ok &= (z[:,0]<=F(REC.risk_limit))&(z[:,1]<=F(REC.tilt_limit))&(z[:,0]<=anchor[:,0])&(z[:,1]<=anchor[:,1])&(z[:,2:]>=anchor[:,2:]).all(-1)
-                    expected=np.where(ok,np.minimum(REC.weight*np.clip(q-np.maximum(best,quality(anchor)),0,REC.progress_cap),np.maximum(0,REC.episode_cap-used)),0)
-                    best=np.where(ok,np.maximum(best,q),best); used+=expected
-                    count=0; block_rows=[]; supported_rows=[]; block_safe=safe.copy()
-            np.testing.assert_allclose(out['desired'],expected,atol=3e-9,rtol=1e-5)
-            np.testing.assert_allclose(out['carry']['best'],best,atol=2e-7,rtol=1e-6)
-            self.assertTrue(np.all(out['carry']['used']<=F(REC.episode_cap)))
-            self.assertTrue(np.all(np.signbit(out['delivered'][out['desired']==0])))
-            positives+=np.count_nonzero(out['desired']>0); old=out['carry']
-        self.assertGreater(positives,0)
+from .reward_extension import (RecoverySpec, recovery_initial, recovery_step,
+                               combined_initial, combine_step)
 
-    def test_rap_rec_overlap_probe(self):
-        angles=[.4,.3,.24,.19,.16,.12]; speeds=[1.5,1.,.5,.2,.1,0.]
-        captures=[.6,.4,.18,.14,.12,.1]; track=[.3,.32,.45,.55,.6,.7]
-        def risk(th,w): return posture_risk(np,F([np.sin(th),0,-np.cos(th)]),F([0,w,0]),SPEC)[0]
-        old=opening(scores=(captures[0],np.sin(angles[0]/2)**2,track[0],track[0])); state=rap_initial(np)
-        flags={k:np.bool_(v) for k,v in dict(requested_ok=True,supported=True,boundary=False,safe=True,valid=True).items()}
-        for i in range(6):
-            j=max(0,i-1); th=angles[i]
-            rr=rap_step(np,F(-0.),**state,risk_pre=risk(angles[j],speeds[j]),risk=risk(th,speeds[i]),tilt_pre=F(angles[j]),tilt_post=F(th),capture_pre=F(captures[j]),capture_post=F(captures[i]),opened=np.bool_(i==0),eligible=np.bool_(i!=0),**flags,enabled=True,spec=SPEC)
-            state={k:rr[k] for k in state}
-            if i: out=rec(old,(captures[i],np.sin(th/2)**2,track[i],track[i])); old=out['carry']
-        self.assertGreater(rr['desired'],0); self.assertGreater(out['desired'],0)
-        self.assertGreater(float(rr['desired'])+float(out['desired']),.0005)
+REC = RecoverySpec(3,.002,.25,.002,.01,.20,np.sin(np.deg2rad(7.5))**2,0.,0.,.2,.03)
+GOOD = (.1,.01,.6,.7)
 
 
-from .reward_extension import RecoverySpec, recovery_initial, recovery_step
-
-# Illustrative only; absolute caps reuse V1 completion proxy limits.
-REC = RecoverySpec(5, 3, .002, .25, .01, .20, np.sin(np.deg2rad(7.5))**2, 0., 0.)
-GOOD = (.1, .01, .6, .7)
-
-
-def rec(old=None, scores=(.6, .2, .3, .4), **kw):
-    args = dict(supported=True, opened=False, eligible=True, boundary=False,
-                safe=True, valid=True, enabled=True, spec=REC)
+def rec(old=None, scores=(.6,.2,.3,.4), **kw):
+    args = dict(supported=True,opened=False,eligible=True,boundary=False,safe=True,valid=True,enabled=True,spec=REC)
     args.update(kw)
-    args = {k: np.asarray(v, np.bool_) if isinstance(v, bool) else v for k, v in args.items()}
-    return recovery_step(np, F(-0.), recovery_initial(np) if old is None else old,
-                         scores=F(scores), **args)
+    args = {k:np.asarray(v,np.bool_) if isinstance(v,bool) else v for k,v in args.items()}
+    return recovery_step(np,F(-0.),recovery_initial(np) if old is None else old,scores=F(scores),**args)
 
 
-def opening(**kw):
-    return rec(opened=True, eligible=False, **kw)['carry']
+def opening(**kw): return rec(opened=True,eligible=False,**kw)['carry']
 
 
-def block(old, rows=None, **kw):
-    out = None
-    for s in [GOOD]*REC.ticks if rows is None else rows:
-        out = rec(old, s, **kw); old = out['carry']
+def tail(old, scores=GOOD, **kw):
+    for _ in range(REC.tail_ticks):
+        out=rec(old,scores,**kw); old=out['carry']
     return out
 
 
+def combined(old=None, rap=0., rec=0., **kw):
+    args=dict(opened=False,eligible=True,boundary=False,safe=True,valid=True,enabled=True,episode_cap=.01)
+    args.update(kw)
+    args={k:np.bool_(v) if isinstance(v,bool) and k!='enabled' else v for k,v in args.items()}
+    return combine_step(np,F(-0.),combined_initial(np) if old is None else old,rap=F(rap),rec=F(rec),**args)
+
+
 class RecoveryTests(unittest.TestCase):
-    def test_delayed_useful_progress(self):
-        old = opening()
-        for s in [(.9,.3,.1,.2)]*2 + [GOOD]*2:
-            a = rec(old, s); old = a['carry']; self.assertEqual(a['desired'], 0)
-        c = rec(old, GOOD)
-        self.assertGreater(c['desired'], 0); self.assertFalse(c['bad'])
-        self.assertLessEqual(c['desired'], F(.0005))
+    def test_transient_and_short_tail(self):
+        old=opening()
+        a=rec(old,(.9,.3,.1,.2)); self.assertEqual(a['desired'],0)
+        b=tail(a['carry']); self.assertGreater(b['desired'],0) # paid at tick 4, before old K=5
+        self.assertEqual(rec(b['carry'],eligible=False)['desired'],0)
 
-    def test_high_risk_no_tracking_windfall(self):
-        a = block(opening(scores=(1,.8,.2,.2)), [(1,.8,.8,.8)]*5)
-        self.assertEqual(a['desired'], 0); self.assertEqual(a['carry']['best'], 0)
+    def test_high_risk_unsupported_and_weak_tracking(self):
+        for scores,kw in [((1,.8,.8,.8),{}),((.1,.02,.8,.8),{}),(GOOD,dict(supported=False)),((.1,.01,.02,.02),{})]:
+            a=tail(opening(scores=(.9,.3,.01,.01)),scores,**kw)
+            self.assertEqual(a['desired'],0); self.assertFalse(a['bad'])
 
-    def test_physical_progress_when_tracking_already_max(self):
-        a = block(opening(scores=(.8,.4,1,1)), [(.1,.01,1,1)]*5)
-        self.assertGreater(a['desired'], 0)
+    def test_physical_progress_and_tracking_sacrifice(self):
+        for track in [(.94,.95),(1.,1.)]:
+            a=tail(opening(scores=(.8,.3,.95,.95)),(.05,.002,*track))
+            self.assertGreater(a['desired'],0)
+        self.assertEqual(tail(opening(scores=(.8,.3,.95,.95)),(.05,.002,.91,.95))['desired'],0)
 
-    def test_single_tracking_axis_improvement(self):
-        a = block(opening(scores=(.1,.01,.2,.4)), [(.1,.01,.2,.9)]*5)
-        self.assertGreater(a['desired'], 0)
+    def test_tracking_only_no_credit(self):
+        self.assertEqual(tail(opening(scores=(.1,.01,.2,.2)),(.1,.01,.9,.9))['desired'],0)
 
-    def test_tail_persistence_and_absolute_bounds(self):
-        for rows in [[GOOD]*2+[(.3,.01,.6,.7)]+[GOOD]*2,
-                     [(.1,.02,.6,.7)]*5, [(.1,.01,.8,.35)]*5]:
-            a = block(opening(), rows)
-            self.assertEqual(a['desired'], 0); self.assertFalse(a['bad'])
+    def test_tail_break_and_recovery(self):
+        for kw in [dict(safe=False),dict(supported=False)]:
+            old=rec(opening(),GOOD)['carry']; a=rec(old,GOOD,**kw)
+            self.assertEqual(a['carry']['ticks'],0); self.assertEqual(a['desired'],0)
+            b=rec(a['carry'],GOOD); c=rec(b['carry'],GOOD)
+            self.assertEqual(c['desired'],0); self.assertGreater(rec(c['carry'],GOOD)['desired'],0)
 
-    def test_loaded_support_tail_only(self):
-        old = opening()
-        for n in range(5):
-            a = rec(old, GOOD, supported=n != 2); old = a['carry']
-        self.assertEqual(a['desired'], 0)
-        old = opening()
-        for n in range(5):
-            a = rec(old, GOOD, supported=n >= 2); old = a['carry']
-        self.assertGreater(a['desired'], 0)
+    def test_no_oscillation_or_static_credit(self):
+        a=tail(opening()); b=tail(a['carry'],(.18,.015,.6,.7)); c=tail(b['carry'])
+        self.assertGreater(a['desired'],0); self.assertEqual(b['desired'],0); self.assertEqual(c['desired'],0)
 
-    def test_unsafe_does_not_consume_safe_opportunity(self):
-        a = rec(opening(), GOOD, safe=False)
-        b = block(a['carry'], [GOOD]*4)
-        self.assertEqual(b['desired'], 0); self.assertEqual(b['carry']['best'], 0)
-        c = block(b['carry']); self.assertGreater(c['desired'], 0)
-        self.assertEqual(block(c['carry'])['desired'], 0)
+    def test_harder_repeat_and_event_cap(self):
+        a=tail(opening(scores=(.9,.3,.1,.1)),(.01,.001,.99,.99))
+        b=rec(a['carry'],scores=(.95,.3,.05,.05),opened=True,eligible=False)
+        c=tail(b['carry'],(.1,.01,.85,.85))
+        self.assertGreater(a['desired'],0); self.assertGreater(c['desired'],0)
+        self.assertEqual(b['carry']['event_used'],0); self.assertEqual(b['carry']['used'],a['carry']['used'])
+        self.assertEqual(tail(c['carry'],(.1,.01,.85,.85))['desired'],0)
 
-    def test_unsafe_open_and_end(self):
-        a = block(opening(safe=False)); self.assertEqual(a['desired'], 0)
-        old = block(opening(), [GOOD]*4)['carry']
-        b = rec(old, GOOD, safe=False); self.assertEqual(b['desired'], 0)
-        c = block(b['carry']); self.assertEqual(c['desired'], 0)
+    def test_partial_and_boundary_no_windfall(self):
+        a=rec(opening(),GOOD); b=rec(a['carry'],GOOD); c=rec(b['carry'],eligible=False)
+        self.assertEqual(c['desired'],0); self.assertEqual(c['carry']['ticks'],0)
+        d=rec(c['carry'],eligible=False,boundary=True)
+        for k,v in recovery_initial(np).items(): np.testing.assert_array_equal(d['carry'][k],v)
+        self.assertTrue(rec(d['carry'])['bad'])
 
-    def test_repeat_no_recredit_episode_record(self):
-        a = block(opening()); self.assertGreater(a['desired'], 0)
-        b = rec(a['carry'], opened=True, eligible=False)
-        self.assertEqual(b['carry']['best'], a['carry']['best'])
-        self.assertEqual(b['carry']['used'], a['carry']['used'])
-        self.assertEqual(block(b['carry'])['desired'], 0)
-        self.assertGreater(block(b['carry'], [(.05,.005,.9,.9)]*5)['desired'], 0)
+    def test_invalid_and_disabled_identity(self):
+        for a in [rec(enabled=False,scores=(np.nan,0,0,0)),rec(opening(),scores=(np.nan,0,0,0)),rec(opening(),valid=False),rec(opening(),boundary=True)]:
+            self.assertEqual(a['delivered'].tobytes(),F(-0.).tobytes())
+        self.assertTrue(rec(opening(),valid=False)['bad'])
+        with self.assertRaises(ValueError): rec(opening(),supported=np.int32(1))
 
-    def test_partial_close_and_reset(self):
-        a = rec(opening(), GOOD)
-        b = rec(a['carry'], opened=True, eligible=False)
-        self.assertEqual(b['desired'], 0); self.assertEqual(b['carry']['ticks'], 0)
-        paid = block(b['carry'])['carry']
-        c = rec(paid, eligible=False)
-        self.assertEqual(c['carry']['best'], paid['best'])
-        d = rec(c['carry'], eligible=False, boundary=True)
-        self.assertFalse(d['carry']['armed']); self.assertEqual(d['carry']['used'], 0)
-        self.assertEqual(d['carry']['best'], 0); self.assertTrue(rec(d['carry'])['bad'])
-
-    def test_disabled_invalid_identity(self):
-        for a in (rec(enabled=False, scores=(np.nan,0,0,0)),
-                  rec(opening(), scores=(np.nan,0,0,0)), rec(opening(), valid=False),
-                  rec(opening(), boundary=True)):
-            self.assertEqual(a['delivered'].tobytes(), F(-0.).tobytes())
-        self.assertTrue(rec(opening(), valid=False)['bad'])
-        with self.assertRaises(ValueError): rec(opening(), supported=np.int32(1))
-
-    def test_cap_and_spec(self):
-        old = opening(); old['used'] = np.asarray(.0099, F)
-        a = block(old); self.assertLessEqual(a['carry']['used'], F(.01))
-        self.assertLessEqual(a['desired'], F(.000101))
-        with self.assertRaises(ValueError): RecoverySpec(5,3,.002,.25,.01,1,.8,0,0)
+    def test_caps(self):
+        old=opening(); old['used']=np.asarray(.00995,F); old['event_used']=np.asarray(.00198,F)
+        a=tail(old); self.assertLessEqual(a['carry']['used'],F(.01)); self.assertLessEqual(a['carry']['event_used'],F(.002)); self.assertLessEqual(a['desired'],F(.000021))
+        with self.assertRaises(ValueError): RecoverySpec(3,.002,.25,.002,.01,1,.8,0,0,.2,.03)
 
     def test_vector_scalar(self):
-        old = block(opening(), [GOOD]*4)['carry']
-        bat = {k: np.stack([v,v]) for k,v in old.items()}
-        a = recovery_step(np, F([-0.,-0.]), bat, scores=F([GOOD,GOOD]),
-                          supported=np.array([True,True]), opened=np.array([False,False]),
-                          eligible=np.array([True,True]), boundary=np.array([False,False]),
-                          safe=np.array([True,False]), valid=np.array([True,True]), enabled=True, spec=REC)
-        b = rec(old, GOOD); c = rec(old, GOOD, safe=False)
-        for k in a['carry']:
-            np.testing.assert_array_equal(a['carry'][k], np.stack([b['carry'][k],c['carry'][k]]))
-        np.testing.assert_array_equal(a['desired'], [b['desired'],c['desired']])
+        old=rec(rec(opening(),GOOD)['carry'],GOOD)['carry']; bat={k:np.stack([v,v]) for k,v in old.items()}
+        a=recovery_step(np,F([-0.,-0.]),bat,scores=F([GOOD,GOOD]),supported=np.ones(2,bool),opened=np.zeros(2,bool),eligible=np.ones(2,bool),boundary=np.zeros(2,bool),safe=np.array([True,False]),valid=np.ones(2,bool),enabled=True,spec=REC)
+        b=rec(old,GOOD); c=rec(old,GOOD,safe=False)
+        for k in a['carry']: np.testing.assert_array_equal(a['carry'][k],np.stack([b['carry'][k],c['carry'][k]]))
+        np.testing.assert_array_equal(a['desired'],[b['desired'],c['desired']])
+
+    def test_random_trace_against_independent_oracle(self):
+        rng=np.random.default_rng(60406); n=128; old=recovery_initial(np,(n,)); base=F(np.full(n,-0.))
+        anchor=np.zeros((n,4)); best=np.zeros(n); used=np.zeros(n); event_used=np.zeros(n); runs=[[] for _ in range(n)]; positives=0
+        quality=lambda z: (2-z[0]-2/np.pi*np.arcsin(np.sqrt(z[1])))/2
+        for t in range(128):
+            op=t in (0,42,84); bd=t==127; el=not(op or bd)
+            scores=F(np.column_stack([rng.uniform(.3,.9,n),rng.uniform(.03,.4,n),rng.uniform(.05,.4,n),rng.uniform(.05,.4,n)])) if op else F(np.column_stack([rng.uniform(0,.24,n),rng.uniform(0,.021,n),rng.uniform(.18,1,n),rng.uniform(.18,1,n)]))
+            safe=rng.random(n)>.04; supported=rng.random(n)>.06
+            out=recovery_step(np,base,old,scores=scores,supported=supported,opened=np.full(n,op),eligible=np.full(n,el),boundary=np.full(n,bd),safe=safe,valid=np.ones(n,bool),enabled=True,spec=REC)
+            expected=np.zeros(n)
+            for j,z in enumerate(scores.astype(np.float64)):
+                if op: anchor[j]=z; best[j]=quality(z); event_used[j]=0; runs[j]=[]
+                elif bd: best[j]=used[j]=event_used[j]=0; runs[j]=[]
+                else:
+                    ok=safe[j] and supported[j] and z[0]<=F(REC.risk_limit) and z[1]<=F(REC.tilt_limit) and z[0]<=anchor[j,0] and z[1]<=anchor[j,1] and np.all(z[2:]>=np.maximum(F(REC.track_floor),anchor[j,2:]-F(REC.track_slack)))
+                    if not ok: runs[j]=[]; continue
+                    runs[j].append(quality(z))
+                    if len(runs[j])==REC.tail_ticks:
+                        q=min(runs[j]); expected[j]=min(REC.weight*max(0,min(q-best[j],REC.progress_cap)),max(0,min(REC.event_cap-event_used[j],REC.episode_cap-used[j])))
+                        best[j]=max(best[j],q); used[j]+=expected[j]; event_used[j]+=expected[j]; runs[j]=[]
+            self.assertFalse(out['bad'].any()); np.testing.assert_allclose(out['desired'],expected,atol=3e-9,rtol=1e-5)
+            np.testing.assert_allclose(out['carry']['best'],best,atol=2e-7,rtol=1e-6)
+            self.assertTrue(np.all(np.signbit(out['delivered'][out['desired']==0]))); positives+=np.count_nonzero(out['desired']>0); old=out['carry']
+        self.assertGreater(positives,0)
 
 
-if __name__ == '__main__':
-    unittest.main()
+class CombinedTests(unittest.TestCase):
+    def test_overlap_across_time(self):
+        a=combined(rap=.0004); b=combined(a['carry'],rec=.0003); c=combined(b['carry'],rec=.0003)
+        self.assertAlmostEqual(float(a['desired']),.0004,places=9); self.assertEqual(b['desired'],0)
+        self.assertAlmostEqual(float(c['desired']),.0002,places=9); self.assertAlmostEqual(float(c['carry']['used']),.0006,places=9)
+
+    def test_same_row_and_shared_cap(self):
+        a=combined(rap=.0005,rec=.0004,episode_cap=.0006); b=combined(a['carry'],rap=.0005,rec=.0008,episode_cap=.0006)
+        self.assertAlmostEqual(float(a['desired']),.0005,places=9); self.assertLessEqual(b['carry']['used'],F(.0006))
+        c=combined(b['carry'],rec=.0002,episode_cap=.0006); self.assertEqual(c['desired'],0)
+
+    def test_repeat_budget_reset_only_boundary(self):
+        a=combined(rap=.0005); b=combined(a['carry'],opened=True,eligible=False); c=combined(b['carry'],rec=.0005)
+        self.assertEqual(b['carry']['used'],a['carry']['used']); self.assertGreater(c['desired'],0)
+        d=combined(c['carry'],boundary=True,eligible=False)
+        for k,v in combined_initial(np).items(): np.testing.assert_array_equal(d['carry'][k],v)
+
+    def test_invalid_unsafe_disabled(self):
+        for kw in [dict(safe=False),dict(valid=False),dict(eligible=False),dict(opened=True,eligible=False),dict(boundary=True,eligible=False)]:
+            a=combined(rap=.0004,**kw); self.assertTrue(a['bad']); self.assertEqual(a['delivered'].tobytes(),F(-0.).tobytes())
+        a=combined(rap=np.nan,enabled=False); self.assertFalse(a['bad']); self.assertEqual(a['delivered'].tobytes(),F(-0.).tobytes())
+
+    def test_joint_physical_trace(self):
+        angles=[.4,.3,.24,.19,.16,.12]; speeds=[1.5,1.,.5,.2,.1,0.]; captures=[.6,.4,.18,.14,.12,.1]; track=[.3,.32,.45,.55,.6,.7]
+        def risk(th,w): return posture_risk(np,F([np.sin(th),0,-np.cos(th)]),F([0,w,0]),SPEC)[0]
+        state=rap_initial(np); recstate=recovery_initial(np); joint=combined_initial(np); sums=np.zeros(3)
+        flags={k:np.bool_(v) for k,v in dict(requested_ok=True,supported=True,boundary=False,safe=True,valid=True).items()}
+        for i in range(6):
+            j=max(0,i-1); th=angles[i]; op=np.bool_(i==0); el=~op
+            rr=rap_step(np,F(-0.),**state,risk_pre=risk(angles[j],speeds[j]),risk=risk(th,speeds[i]),tilt_pre=F(angles[j]),tilt_post=F(th),capture_pre=F(captures[j]),capture_post=F(captures[i]),opened=op,eligible=el,**flags,enabled=True,spec=SPEC)
+            state={k:rr[k] for k in state}; rc=rec(recstate,(captures[i],np.sin(th/2)**2,track[i],track[i]),opened=op,eligible=el); recstate=rc['carry']
+            z=combined(joint,rap=rr['desired'],rec=rc['desired'],opened=op,eligible=el); joint=z['carry']; self.assertFalse(z['bad']); sums+=[rr['desired'],rc['desired'],z['desired']]
+        self.assertTrue(np.all(sums[:2]>0)); self.assertAlmostEqual(sums[2],max(sums[:2]),places=8); self.assertLess(sums[2],sum(sums[:2]))
+
+    def test_randomized_shared_envelope(self):
+        rng=np.random.default_rng(10102); n=256; old=combined_initial(np,(n,)); base=F(np.full(n,-0.)); a=np.zeros(n); b=np.zeros(n); used=np.zeros(n)
+        for t in range(128):
+            op=t in (0,40,80); bd=t==127; el=not(op or bd); safe=rng.random(n)>.1
+            rap=F(rng.uniform(0,.0005,n)*safe*el); rec=F(rng.uniform(0,.0005,n)*safe*el)
+            prev=np.maximum(a,b); a=np.zeros(n) if op or bd else a+rap; b=np.zeros(n) if op or bd else b+rec
+            expected=np.minimum(np.maximum(0,np.maximum(a,b)-prev),np.maximum(0,.01-used)); used=np.zeros(n) if bd else used+expected
+            out=combine_step(np,base,old,rap=rap,rec=rec,opened=np.full(n,op),eligible=np.full(n,el),boundary=np.full(n,bd),safe=safe,valid=np.ones(n,bool),enabled=True,episode_cap=.01)
+            self.assertFalse(out['bad'].any()); np.testing.assert_allclose(out['desired'],expected,atol=2e-8,rtol=1e-4); self.assertTrue(np.all(out['carry']['used']<=F(.01))); self.assertTrue(np.all(np.signbit(out['delivered'][out['desired']==0]))); old=out['carry']
+
+
+    def test_randomized_coupled_rap_rec(self):
+        rng=np.random.default_rng(708); n=128; base=F(np.full(n,-0.)); rs=rap_initial(np,(n,)); cs=recovery_initial(np,(n,)); js=combined_initial(np,(n,))
+        a=np.zeros(n); b=np.zeros(n); total=np.zeros(n); positives=np.zeros(3,int); overlaps=0
+        theta=F(np.zeros(n)); risk=F(np.zeros(n)); capture=F(np.zeros(n))
+        for t in range(100):
+            op=t in (0,35,70); bd=t==99; el=not(op or bd); flags=dict(opened=np.full(n,op),eligible=np.full(n,el),boundary=np.full(n,bd),safe=rng.random(n)>.04,valid=np.ones(n,bool)); supported=rng.random(n)>.06
+            age=t-max(x for x in (0,35,70) if x<=t); factor=np.exp(-age/4)
+            th=F(.08+.42*factor+rng.uniform(0,.025,n)); cp=F(.04+.65*factor+rng.uniform(0,.025,n)); tr=F(.25+.65*(1-factor)+rng.uniform(0,.04,n)); g=np.stack([np.sin(th),np.zeros(n,F),-np.cos(th)],axis=-1); w=np.stack([np.zeros(n,F),F(1.5*factor*np.ones(n)),np.zeros(n,F)],axis=-1); rp=posture_risk(np,g,w,SPEC)[0]
+            rr=rap_step(np,base,**rs,risk_pre=risk,risk=rp,tilt_pre=theta,tilt_post=th,capture_pre=capture,capture_post=cp,requested_ok=np.ones(n,bool),supported=supported,**flags,enabled=True,spec=SPEC)
+            rc=recovery_step(np,base,cs,scores=F(np.stack([cp,np.sin(th/2)**2,tr,tr],axis=-1)),supported=supported,**flags,enabled=True,spec=REC)
+            out=combine_step(np,base,js,rap=rr['desired'],rec=rc['desired'],**flags,enabled=True,episode_cap=.01)
+            self.assertFalse(np.any(rr['bad']|rc['bad']|out['bad'])); prev=np.maximum(a,b); a=np.zeros(n) if op or bd else a+rr['desired']; b=np.zeros(n) if op or bd else b+rc['desired']; expected=np.minimum(np.maximum(0,np.maximum(a,b)-prev),np.maximum(0,.01-total)); total=np.zeros(n) if bd else total+expected
+            np.testing.assert_allclose(out['desired'],expected,atol=5e-9,rtol=1e-4); self.assertTrue(np.all(out['desired'][~flags['safe']]==0)); self.assertTrue(np.all(out['carry']['used']<=F(.01))); positives += [np.count_nonzero(x['desired']>0) for x in (rr,rc,out)]; overlaps+=np.count_nonzero((rr['desired']>0)&(rc['desired']>0))
+            rs={k:rr[k] for k in rs}; cs=rc['carry']; js=out['carry']; theta,risk,capture=th,rp,cp
+        self.assertTrue(np.all(positives>0)); self.assertGreater(overlaps,0)
+
+
+if __name__=='__main__': unittest.main()
