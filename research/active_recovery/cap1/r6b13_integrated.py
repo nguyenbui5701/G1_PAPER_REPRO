@@ -28,15 +28,17 @@ def evaluate(native,prefix,policy,lane,event,offsets,stream,off_window,metric):
     rows,sides,cap=native.rollout(policy,lane,event,offsets,stream)
     receipts=[]
     for i,offset in enumerate(offsets):
-        label=n.strict_label(native.d,prefix,rows,lane,i,event)
+        label=n.strict_label(native.d,prefix,rows,sides,lane,i,event)
         win=n.window(rows,sides,i,event['tick'],label)
         result=q.paired_window(off_window,win,metric)
         two=q.paired_window({k:v[:100] if isinstance(v,np.ndarray) else v for k,v in off_window.items()},
                             {k:v[:100] if isinstance(v,np.ndarray) else v for k,v in win.items()},metric,horizon=100)
         # Retain actual causal obs/actions plus compact native physical windows.
         # No privileged actor features or PPO sampling interpretation of shifts.
-        receipts.append(dict(offset_sha=q.offset_pin(offset),result=result,recovery2=two,
-            window=win,actor_obs=np.stack([x['pre'][i] for x in cap]),
+        receipts.append(dict(offset_sha=q.offset_pin(offset),offset=offset.copy(),result=result,recovery2=two,
+            window=win,strict_trace={k:np.asarray([r[k][i] for r in rows]) for k in rows[0]},
+            chain_trace={k:np.asarray([r[k][i] for r in sides]) for k in n.chain.FIELDS},
+            actor_obs=np.stack([x['pre'][i] for x in cap]),
             raw=np.stack([x['raw'][i] for x in cap]),executed=np.stack([x['action'][i] for x in cap]),
             shifted=np.stack([x['shifted'][i] for x in cap]),keys=np.stack([x['keys'][i] for x in cap])))
     return receipts
@@ -57,32 +59,37 @@ def run_held(native,metric,*,prefix_ticks,rounds,candidates,elites,intervention,
               and 0<std_floor<=initial_std<=radius,'DRIVER_CONTRACT')
     expected=maximum_charge(prefix_ticks,12,rounds,candidates,intervention)
     q.require(native.charge.cap==expected['total'],'EXACT_CAP')
-    _,groups=cohorts()
+    tiers,groups=cohorts()
     o=native.prefix('O',prefix_ticks,131)
     f=native.prefix('F',prefix_ticks,131)
-    selected=n.select_cells(f['events'],groups)
+    q.require(o['initial_sha']==f['initial_sha'],'INITIAL_FULLSTATE_PAIR')
+    selected=n.select_cells(f['events'],groups,tiers)
     zero=np.zeros((intervention,29),np.float32)
     limits=dict(linear_limit=linear_limit,yaw_limit=yaw_limit)
     report=[]
     for (group,motion),lane in selected.items():
-        entry=dict(group=group,motion=motion,lane=lane)
+        entry=dict(group=group,motion=motion,tier=(group+motion)%3-1,lane=lane)
         report.append(entry)
         if lane is None:entry['status']='MISSING_EVENT';continue
         fe=f['events'][lane];oe=o['events'].get(lane)
         entry['f_stratum']={k:fe[k] for k in ('tick','episode','motion','direction','phase','dose')}
+        entry['f_fullstate']={k:n.tree_digest(native.jax,fe[k]) for k in ('pre','post')}
+        entry['f_event_key']=fe['key'].copy()
         if oe is not None:
             entry['o_stratum']={k:oe[k] for k in entry['f_stratum']}
+            entry['o_fullstate']={k:n.tree_digest(native.jax,oe[k]) for k in ('pre','post')}
+            entry['o_event_key']=oe['key'].copy()
             entry['matched_event_stratum']=entry['o_stratum']==entry['f_stratum']
             native.duplicate_event('O',lane,oe,1)
             oo=off(native,'O',lane,oe,zero,132)
-            entry['original']=evaluate(native,o['trace'],'O',lane,oe,zero[None],132,oo,metric)[0]
+            entry['original']=evaluate(native,o,'O',lane,oe,zero[None],132,oo,metric)[0]
             entry['original_off']=oo
         else:entry['matched_event_stratum']=False
         # Both policies' denominator remains in the report, no substitution.
         # A first unsafe/changed/terminal event cannot become positive credit.
         native.duplicate_event('F',lane,fe,1)
         fo=off(native,'F',lane,fe,zero,132)
-        base=evaluate(native,f['trace'],'F',lane,fe,zero[None],132,fo,metric)[0]
+        base=evaluate(native,f,'F',lane,fe,zero[None],132,fo,metric)[0]
         entry.update(feasible=base,feasible_off=fo,discovery=[],confirmation=None)
         if any(bool(fe['row'][k][0]) for k in set(q.BAD+q.BREAK)):
             entry['status']='EVENT_UNSAFE_OR_CENSORED';continue
@@ -93,7 +100,7 @@ def run_held(native,metric,*,prefix_ticks,rounds,candidates,elites,intervention,
         winner=None;winner_offset=None
         for r in range(rounds):
             offsets=q.offsets(seed+lane*rounds+r,mean,std,count=candidates,radius=radius)
-            batch=evaluate(native,f['trace'],'F',lane,fe,offsets,132,fo,metric)
+            batch=evaluate(native,f,'F',lane,fe,offsets,132,fo,metric)
             entry['discovery'].append(batch)
             for i,c in enumerate(batch):
                 if q.strict_improvement(base['result'],c['result'],**limits) and (
@@ -106,7 +113,7 @@ def run_held(native,metric,*,prefix_ticks,rounds,candidates,elites,intervention,
         if winner is None:entry['status']='NO_SAFE_WINNER_HOLD';continue
         native.duplicate_event('F',lane,fe,3)
         fc=off(native,'F',lane,fe,zero,133)
-        arms=evaluate(native,f['trace'],'F',lane,fe,
+        arms=evaluate(native,f,'F',lane,fe,
               np.stack((zero,winner_offset,q.first_action_only(winner_offset))),133,fc,metric)
         stamp=n.tree_digest(native.jax,fe['post'])
         def identity(receipt,stream):
@@ -117,7 +124,13 @@ def run_held(native,metric,*,prefix_ticks,rounds,candidates,elites,intervention,
         entry.update(status='DIAGNOSTIC_ONLY',confirmation=confirm,confirmation_off=fc,
                      confirmation_arms=arms,winner_offset=winner_offset)
     native.frozen()
-    return dict(rows=report,original_first_events=len(o['events']),feasible_first_events=len(f['events']),
+    def census(x):
+        return [dict(lane=l,tier=int(tiers[l]),group=int(groups[l]),assigned_episode=x['assigned'].get(l),
+                     event={k:x['events'][l][k] for k in ('tick','episode','motion','direction','phase','dose')}
+                     if l in x['events'] else None) for l in range(n.N)]
+    return dict(original_census=census(o),feasible_census=census(f),initial_sha=o['initial_sha'],
+                dr_sha=native.modelstamp,typed_parent_sha=native.parentstamp,off_projection_sha=native.off_sha,
+                original_chain=o['chain'],feasible_chain=f['chain'],rows=report,original_first_events=len(o['events']),feasible_first_events=len(f['events']),
                 original_assigned=len(o['assigned']),feasible_assigned=len(f['assigned']),
                 original_prefix=o['trace'],feasible_prefix=f['trace'],
                 actual_transitions=native.charge.used,planned_max=expected,

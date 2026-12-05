@@ -98,6 +98,10 @@ def capture_physical(jax,env,before,after,action,layout,native_model,*,lc_replay
     frames=np.where(live[:,None],frames,np.float32(0))
     side=dict(frames=frames,command=command,scheduled=row['event'].copy(),delta=delta,
               live=live,off_sham=bool(off))
+    if project_tick is not None:
+        from .r6b12_binding import FIELDS
+        q.require(set(FIELDS)<=set(raw),'CHAIN_WITNESS')
+        side.update({k:np.asarray(raw[k]).copy() for k in FIELDS})
     return row,w,side
 
 

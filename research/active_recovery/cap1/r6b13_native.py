@@ -48,16 +48,20 @@ def gather_model(jax, model, axes, indices, size):
     return jax.tree_util.tree_map(take,axes,model,is_leaf=lambda x:x is None)
 
 
-def select_cells(events,groups):
+def select_cells(events,groups,tiers):
     """Prospective first actual event per motion/group; unsafe stays selected.
 
     Events contain only event-row facts; future labels never enter selection.
     Deterministic tie is fixed original lane index. No replacement or fill.
     """
+    require(groups.shape==tiers.shape==(N,) and np.isin(groups,(0,1)).all()
+            and np.isin(tiers,(-1,0,1)).all(),'COHORTS')
     cells={(g,m):None for g in (0,1) for m in range(6)}
     for lane,e in sorted(events.items(),key=lambda kv:(kv[1]['tick'],kv[0])):
         key=(int(groups[lane]),int(e['motion']))
         require(key in cells,'CELL')
+        # Proposed balanced tier plan, not an approved numerical floor.
+        if int(tiers[lane])!=(key[0]+key[1])%3-1:continue
         if cells[key] is None:cells[key]=lane
     return cells
 
@@ -175,7 +179,11 @@ class Native:
         self.initial=d.attach_online(jp,initial,self.ids)
         self.key=payload['local_key']
         require(self.key.shape==(2,) and self.key.dtype==jp.uint32,'PARENT_KEY')
+        from . import r6b11_curriculum as curriculum
+        expected_source=curriculum.project_scheduler((Path(root)/'m463_coverage_env.py').read_bytes())
+        require(source==expected_source and sha256(source.encode()).hexdigest()==ctx['authorization'].get('on_projection_sha256'),'ON_PROJECTION_PIN')
         self.off,self.off_sha=off_environment(env,source)
+        require(self.off_sha==ctx['authorization'].get('off_projection_sha256'),'OFF_PROJECTION_PIN')
         self.charge=b.Charge(cap);self.counter=0;self.graphs={}
         self.projectors={}
 
@@ -228,13 +236,14 @@ class Native:
     def prefix(self,policy,ticks,stream):
         """Capture the first actual event in the first assigned episode, even unsafe."""
         j=self.jax;ids=tuple(range(N));state=j.tree_util.tree_map(lambda x:x,self.initial)
-        assigned={};events={};rows=[]
+        assigned={};events={};rows=[];chain_rows=[]
+        initial_stamp=tree_digest(j,state)
         for tick in range(ticks):
             # Snapshot before step: wrapper may update Python info dictionaries.
             before=j.tree_util.tree_map(lambda x:x,state)
             keys=self.keys(tick,ids,stream)
             state,row,side,cap=self.dispatch(policy,state,ids,keys,np.zeros((N,29),np.float32),tick=tick)
-            rows.append(row)
+            rows.append(row);chain_rows.append({k:side[k].copy() for k in chain.FIELDS})
             for i in np.flatnonzero(row['assigned']):
                 assigned.setdefault(int(i),int(row['episode'][i]))
             for i in np.flatnonzero(np.any(side['delta']!=0,axis=1)):
@@ -247,7 +256,10 @@ class Native:
                     side={k:v[i:i+1].copy() if isinstance(v,np.ndarray) else v for k,v in side.items()},
                     action=cap['action'][i:i+1].copy(),key=np.asarray(keys[i:i+1]))
         self.frozen()
-        return dict(events=events,assigned=assigned,trace={k:np.stack([r[k] for r in rows]) for k in rows[0]})
+        trace={k:np.stack([r[k] for r in rows]) for k in rows[0]}
+        carry={k:np.stack([r[k] for r in chain_rows]) for k in chain.FIELDS}
+        chain.identities(trace,carry)
+        return dict(events=events,assigned=assigned,trace=trace,chain=carry,initial_sha=initial_stamp)
 
     def duplicate_event(self,policy,lane,event,count):
         """Actual full-to-compact and sibling duplicate proof before search.
@@ -311,7 +323,7 @@ def window(rows,sides,index,tick,label):
     return result
 
 
-def strict_label(d,prefix,rows,lane,index,event):
+def strict_label(d,prefix,rows,sides,lane,index,event):
     """Original strict reader on first-episode prefix + actual branch rows.
 
     Only cardinality and original lane identity are projected, not the
@@ -320,7 +332,10 @@ def strict_label(d,prefix,rows,lane,index,event):
     from . import r6b11_curriculum as curriculum
     tick=event['tick']
     trace={k:np.concatenate((v[:tick,lane:lane+1],
-          np.stack([r[k][index:index+1] for r in rows]))) for k,v in prefix.items()}
+          np.stack([r[k][index:index+1] for r in rows]))) for k,v in prefix['trace'].items()}
+    carry={k:np.concatenate((v[:tick,lane:lane+1],
+          np.stack([r[k][index:index+1] for r in sides]))) for k,v in prefix['chain'].items()}
+    chain.identities(trace,carry)
     ids,roles=d.online_identity()
     scope=dict(vars(d),N=1,TICKS=len(trace['episode']),online_identity=lambda:((ids[lane],),roles[lane:lane+1]))
     for fn in (d._validate_trace,d.read_trace):

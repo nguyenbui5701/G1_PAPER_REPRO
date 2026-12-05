@@ -8,7 +8,8 @@ class TestIntegrated(unittest.TestCase):
         groups=np.zeros(128,np.int32);groups[6]=1
         events={5:dict(tick=10,motion=2),3:dict(tick=10,motion=2),
                 2:dict(tick=11,motion=2),6:dict(tick=20,motion=2)}
-        cells=n.select_cells(events,groups)
+        tiers=np.ones(128,np.int32);tiers[6]=-1
+        cells=n.select_cells(events,groups,tiers)
         self.assertEqual(len(cells),12)
         self.assertEqual(cells[0,2],3)
         self.assertEqual(cells[1,2],6)
