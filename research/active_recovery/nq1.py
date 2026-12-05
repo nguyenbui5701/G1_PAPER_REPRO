@@ -8,7 +8,7 @@ from types import SimpleNamespace
 from . import acceptance as a, runtime as rt, nq1_core as n
 from .reward_extension import coordination_audit
 
-MARKER='H4IARL_EXT_NQ1_R1_GO'
+MARKER='H4IARL_EXT_NQ1_R2_GO'
 LAUNCHER='m463_iarl_ext_nq1_launcher.sh'
 ROOT=a.ROOT
 BRANCH='experiment/iarl-v1-recovery'
@@ -78,6 +78,17 @@ def legacy_bindings(t):
 def verify_wrapper(wrapper):
     from m463_instrument_brax import h4c_git_blob
     n.require(h4c_git_blob(wrapper.read_bytes())=='2c09c8268a29d14c832dd07050575e4541ee98af','WRAPPER')
+
+def bind_native_modules(pins):
+    # Native imports only after check_source_and_config has applied nvcc_compat.
+    from importlib import import_module
+    n.require('m463_coverage_env' in pins,'MODULE_PIN m463_coverage_env')
+    import_module('m463_coverage_env')
+    for name,path in pins.items():
+        mod=sys.modules.get(name)
+        actual=getattr(mod,'__file__',None)
+        n.require(actual is not None and Path(actual).resolve()==Path(path).resolve(),
+                  'MODULE '+name+' expected='+str(path)+' actual='+str(actual))
 
 def admission(root,auth):
     import m463_push_ppo_train as t
@@ -199,8 +210,7 @@ def producer(args,auth,out):
     n.require(deps==old['h4x_brax_dependencies']==parent['dependencies'],'DEPENDENCIES')
     wrapper=Path(inspect.getfile(brax_wrapper)).resolve()
     verify_wrapper(wrapper)
-    for name,path in pins.items():
-        mod=sys.modules.get(name);n.require(mod is not None and Path(mod.__file__).resolve()==Path(path),'MODULE '+name)
+    bind_native_modules(pins)
     train_cfg=copy.deepcopy(api['source_cfg']);n.require(bool(train_cfg.push_config.enable),'SOURCE_PUSH')
     train_cfg.push_config.enable=False
     n.require(train_cfg.to_dict()['reward_config']==old['train_reward_config']==parent['reward']==json.loads(args.reward_report.read_bytes())['train_reward_config'],'REWARD')

@@ -22,7 +22,7 @@ setup_env() {
   unset LD_LIBRARY_PATH PYTHONHOME
   export PYTHONPATH="$base/G1_M3_11E_PPO_CLOUDPICKLE_OVERLAY_V1/overlays/cloudpickle_20261107_111524_3962615:$base/G1_M3_11D_PPO_GYM_ISOLATED_REPAIR_V1/overlays/wheels_20261107_111000_3952924:$base/G1_M3_11C_PPO_MANIFEST_REPAIR_V1/overlays/wheels_20261107_110316_3940764:$base/G1_M3_7_G1_MJX_GPU_ONE_STEP_V1/source/mujoco_playground_2025:$root"
 }
-out=m463_runs/m470_h4_iarl_v1_ext_nq1_r1
+out=m463_runs/m470_h4_iarl_v1_ext_nq1_r2
 log=${out}_outer.log
 receipt=${out}_outer.receipt.json
 if [[ ! -d m463_runs || -L m463_runs || -e "$out" || -L "$out" || -e "$log" || -L "$log" || -e "$receipt" || -L "$receipt" ]]; then
@@ -73,7 +73,7 @@ PY
   [[ $(git rev-parse HEAD) == "$expected" ]]
   [[ $(git diff --name-only HEAD^ HEAD) == G1_RESEARCH_RULES.md ]]
   setup_env
-  "$base/G1_M3_7_G1_MJX_GPU_ONE_STEP_V1/.venv_m37_jax0435_mjx327/bin/python" -B -u -m unittest -v research.active_recovery.test_nq1_core.TestLegacyBindings
+  "$base/G1_M3_7_G1_MJX_GPU_ONE_STEP_V1/.venv_m37_jax0435_mjx327/bin/python" -B -u -m unittest -v research.active_recovery.test_nq1_core.TestLegacyBindings research.active_recovery.test_nq1_core.TestNativeModuleBinding
   "$base/G1_M3_7_G1_MJX_GPU_ONE_STEP_V1/.venv_m37_jax0435_mjx327/bin/python" -B -u -m research.active_recovery.nq1 supervisor \
     --checkpoint m430_seed1/checkpoint_pilot_20261114_120515_1722937_step_401080320.msgpack \
     --restore-report m462_runs/typed_restore_20261120_162901.json \

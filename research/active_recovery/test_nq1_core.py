@@ -95,4 +95,54 @@ class TestLegacyBindings(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError,'NQ1_WRAPPER'):
                 nq1.verify_wrapper(p)
 
+
+class TestNativeModuleBinding(unittest.TestCase):
+    def setUp(self):
+        from types import SimpleNamespace
+        self.pins={'m463_coverage_env':'/pinned/m463_coverage_env.py','train':'/pinned/train.py'}
+        self.mods={'train':SimpleNamespace(__file__=self.pins['train'])}
+
+    def bind(self,coverage):
+        import importlib
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        from . import nq1
+        def load(name):
+            self.assertEqual(name,'m463_coverage_env')
+            self.mods[name]=coverage
+            return coverage
+        with patch.object(nq1,'sys',SimpleNamespace(modules=self.mods)),patch.object(importlib,'import_module',side_effect=load) as imp:
+            nq1.bind_native_modules(self.pins)
+            imp.assert_called_once_with('m463_coverage_env')
+
+    def test_missing_coverage_is_loaded_before_check(self):
+        from types import SimpleNamespace
+        self.bind(SimpleNamespace(__file__=self.pins['m463_coverage_env']))
+
+    def test_wrong_coverage_origin(self):
+        from types import SimpleNamespace
+        with self.assertRaisesRegex(RuntimeError,'NQ1_MODULE m463_coverage_env'):
+            self.bind(SimpleNamespace(__file__='/wrong/m463_coverage_env.py'))
+
+    def test_missing_origin(self):
+        from types import SimpleNamespace
+        with self.assertRaisesRegex(RuntimeError,'NQ1_MODULE m463_coverage_env'):
+            self.bind(SimpleNamespace())
+
+    def test_other_pin_missing(self):
+        from types import SimpleNamespace
+        self.mods.pop('train')
+        with self.assertRaisesRegex(RuntimeError,'NQ1_MODULE train'):
+            self.bind(SimpleNamespace(__file__=self.pins['m463_coverage_env']))
+
+    def test_missing_coverage_pin(self):
+        import importlib
+        from unittest.mock import patch
+        from . import nq1
+        self.pins.pop('m463_coverage_env')
+        with patch.object(importlib,'import_module') as imp:
+            with self.assertRaisesRegex(RuntimeError,'NQ1_MODULE_PIN m463_coverage_env'):
+                nq1.bind_native_modules(self.pins)
+            imp.assert_not_called()
+
 if __name__=='__main__':unittest.main()
