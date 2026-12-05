@@ -252,9 +252,11 @@ def native_callback(root,ctx,network,payload,wrapped,initial,scale):
     a0,c0=sample(anchor,keys[0]); a1,c1=sample(anchor,keys[1]); captures=[c0,c1]
     require(tree_digest(jax,anchor)==stamp,'ANCHOR_MUTATION')
     s0,r0=dispatch(clone(anchor),a0,PREFIX,0)
+    first_stamp=tree_digest(jax,s0)
     require(tree_digest(jax,anchor)==stamp,'ANCHOR_MUTATION')
     duplicate,rd=dispatch(clone(anchor),a0,PREFIX,2)
     require(tree_digest(jax,s0)==tree_digest(jax,duplicate) and all(exact(r0[k],rd[k]) for k in r0),'DUPLICATE')
+    duplicate_stamp=tree_digest(jax,duplicate)
     del duplicate
     require(tree_digest(jax,anchor)==stamp and tree_digest(jax,dr._mjx_model_v)==modelstamp,'FORK_IDENTITY')
     s1,r1=dispatch(clone(anchor),a1,PREFIX,1)
@@ -275,6 +277,7 @@ def native_callback(root,ctx,network,payload,wrapped,initial,scale):
     result=summarize(prefix,arms,pre,post,actions,z,scale,head,probe.predict_host,scope['read_trace'],roles)
     # Preserve auditable numeric inputs, actual LC-derived traces and the sampled fork keys.
     arrays=dict(pre=pre,post=post,z=z,scale=scale,roles=roles,**{k:np.stack([c[k] for c in captures]) for k in c0})
+    arrays.update({'duplicate_'+k:v for k,v in rd.items()})
     for name,trace in zip(('prefix','a','b'),(prefix,*arms)):
         arrays.update({name+'_'+k:v for k,v in trace.items()})
     path=ctx['out']/'r6b9_pairs.npz'; require(sum(v.nbytes+1024 for v in arrays.values())<=16*1024**2,'ARTIFACT_CAP')
@@ -285,4 +288,7 @@ def native_callback(root,ctx,network,payload,wrapped,initial,scale):
         check=summarize(read('prefix'),[read('a'),read('b')],saved['pre'],saved['post'],saved['action'],saved['z'],saved['scale'],head,probe.predict_host,scope['read_trace'],saved['roles'])
     require(check==result and d.file_digest(path)==pin,'REPORT_REPLAY')
     return dict(result,artifact_sha256=pin,full_state_sha256=stamp,dr_sha256=modelstamp,duplicate_exact=True,
-                physical_transitions=charge,typed_parent_unchanged=True,scope=SCOPE.copy())
+                physical_transitions=charge,typed_parent_unchanged=True,scope=SCOPE.copy(),
+                first_state_sha256=first_stamp,duplicate_state_sha256=duplicate_stamp,
+                actual_resets=1,probe_optimizer_updates=0,ppo_optimizer_updates=0,
+                normalizer_updates=0,production_committed_rollouts=0)
