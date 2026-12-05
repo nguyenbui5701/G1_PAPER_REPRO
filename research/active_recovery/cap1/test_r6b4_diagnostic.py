@@ -96,4 +96,112 @@ class Tests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError,'TRACE_SHA'):d.read_pair_file(p,'0'*64)
             with self.assertRaisesRegex(ValueError,'TRACE_PATH'):d.persist_pair(p,a,b)
 
+    def test_early_unsafe_is_not_censored(self):
+        x=trace()
+        x['terminal'][301,0]=True
+        x['boundary'][302,0]=True
+        x['age'][302:,0]=np.arange(d.TICKS-302,dtype=np.int32)
+        x['episode'][302:,0]=1
+        x['nominal'][302:,0]=True
+        x['eligible'][302:,0]=False
+        x['attain'][302,0]=0;x['close_reason'][302,0]=0
+        got=d.read_trace(x)['lanes'][0]
+        self.assertEqual(got['first_status'],'UNSAFE')
+        self.assertEqual(got['events'][0]['h10'],'UNSAFE')
+        self.assertFalse(got['events'][0]['full_h10'])
+        self.assertTrue(got['events'][0]['other_unsafe_h10'])
+
+    def test_raw_endpoint_and_math_mutations(self):
+        record=raw_layout()
+        q,s,ranges,c=d.read_layout(record)
+        tr=trace();row=raw_row()
+        good=d.raw_row_metrics(row,tr,0,(q,s,ranges,c),1)
+        self.assertEqual(good['live'],d.N)
+        self.assertEqual(good['requested_excess_rows'],0)
+        self.assertLess(good['action_residual'],1e-6)
+        self.assertLess(good['logprob_residual'],1e-5)
+        offsets={k:sum(w for _,w in d.RAW_FIELDS[:i]) for i,(k,_) in enumerate(d.RAW_FIELDS)}
+        z=row.copy();z[0,offsets['ctrl']]=.2
+        with self.assertRaisesRegex(ValueError,'RAW_CTRL_VALUE'):
+            d.raw_row_metrics(z,tr,0,(q,s,ranges,c),1)
+        z=row.copy();z[0,offsets['force']]=3
+        with self.assertRaisesRegex(ValueError,'RAW_FLAG_force'):
+            d.raw_row_metrics(z,tr,0,(q,s,ranges,c),1)
+        tr['terminal'][0,0]=True
+        with self.assertRaisesRegex(ValueError,'RAW_TERMINAL_PLACEHOLDER_force'):
+            d.raw_row_metrics(z,tr,0,(q,s,ranges,c),1)
+        record['calibration_sha256']='0'*64
+        with self.assertRaisesRegex(ValueError,'RAW_CALIBRATION'):d.read_layout(record)
+
+    def test_bootstrap_and_held_marker(self):
+        from . import production as p
+        import inspect
+        src=inspect.getsource(p.r5f_run)
+        projected=d.project_bootstrap(src)
+        self.assertIn('ids=r6b4_online_identity()[0]',projected)
+        self.assertNotIn('r5g2_scan.run(',projected)
+        self.assertEqual(d.held_bootstrap().__name__,'r6b4_bootstrap')
+        with self.assertRaisesRegex(ValueError,'BOOTSTRAP_ANCHOR'):
+            d.project_bootstrap(src.replace('def r5f_run','def unexpected'))
+        auth=d.marker_payload('a'*40,'b'*64)
+        self.assertEqual(auth['numeric']['sha256'],d.numeric_digest(.02))
+        self.assertEqual(auth['scope']['native_steps'],155648)
+        self.assertFalse(auth['training_authorized'])
+        with self.assertRaisesRegex(ValueError,'PROPOSED_BAND'):d.numeric_digest(.03)
+        with self.assertRaisesRegex(ValueError,'ROOT_PIN'):
+            d.release_marker(b'not the pinned root',b'','a'*40,'b'*64)
+
+    def test_full_raw_readback_and_nonpromotion(self):
+        from .qualification_admission import write_once
+        a=trace();b=trace()
+        with TemporaryDirectory() as root:
+            root=Path(root)
+            pin,report=d.persist_pair(root/'r6b4_trace.npz',a,b)
+            raw=root/'r6b4_raw.npy'
+            buf=d.reserve_raw(raw)
+            # Synthetic exact-width fixture, no native claim.
+            row=raw_row()
+            for arm in (0,1):
+                for tick in range(d.TICKS):buf[arm,tick]=row
+            buf.flush();del buf
+            manifest=dict(raw_sha256=d.file_digest(raw),trace_sha256=pin,
+                attempt_sha256='a'*64,release_head='b'*40,numeric_sha256=d.numeric_digest(.02),
+                layout=raw_layout())
+            m=write_once(root/'r6b4_raw_manifest.json',manifest)
+            got=d.read_raw_bundle(root,m,'a'*64,'b'*40)
+            self.assertTrue(got['native_live_flags_recomputed'])
+            self.assertEqual([q['live'] for q in got['arms']],[d.N*d.TICKS]*2)
+            self.assertFalse(got['full_actor_replay_verified'])
+            self.assertFalse(got['training_authorized'])
+            self.assertEqual(d.diagnostic_decision(report,got,.02)['status'],'DIAGNOSTIC_INCONCLUSIVE')
+            with self.assertRaisesRegex(ValueError,'RAW_LINEAGE'):
+                d.read_raw_bundle(root,m,'c'*64,'b'*40)
+            with self.assertRaisesRegex(ValueError,'RAW_PATH'):d.reserve_raw(raw)
+            with raw.open('r+b') as f:f.seek(-1,2);f.write(b'\\x01')
+            with self.assertRaisesRegex(ValueError,'RAW_FILE'):
+                d.read_raw_bundle(root,m,'a'*64,'b'*40)
+
+
+def raw_layout():
+    from .feasible_distribution import calibrate
+    q=np.zeros(29,np.float32);s=np.array(.5,np.float32)
+    bounds=np.tile(np.array([-2,2],np.float32),(29,1));bounds[[5,11]]=[-.25,.25]
+    limited=np.ones(29,np.int32)
+    cal=calibrate(q,s,bounds,limited,band=.02)
+    record=dict(pose=q.tolist(),scale=float(s),ctrlrange=bounds.tolist(),
+        ctrllimited=limited.tolist(),band=.02,calibration_sha256=cal.digest)
+    for k in ('force','joint'):
+        record[k+'range']=np.tile(np.array([-2,2],np.float32),(29,1)).tolist()
+        record[k+'limited']=limited.tolist()
+    return record
+
+
+def raw_row():
+    fields={k:np.zeros((d.N,) if k in ('logprob','reward') else (d.N,w),np.float32)
+        for k,w in d.RAW_FIELDS}
+    _,lp=d.independent_policy_math(fields['logits'],fields['latent'])
+    fields['logprob']=lp.astype(np.float32)
+    return d.pack_raw(fields)
+
+
 if __name__=='__main__':unittest.main()
