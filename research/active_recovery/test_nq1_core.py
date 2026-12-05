@@ -243,4 +243,73 @@ class TestIntegratedLegacy(unittest.TestCase):
         self.assertEqual((env._m463_min_mag,env._m463_max_mag,env._m463_repeat_probability),stages['easy_repeat_support'])
         self.assertEqual(set(legacy),{'CoverageJoystick','STAGES'})
 
+class TestPhysicalProjection(unittest.TestCase):
+    def test_numpy_schema(self):
+        expected={'nq1_contacts':((2,),'bool'),'nq1_group_hxy':((3,2),'float32'),
+                  'nq1_total_hxy':((2,),'float32'),'nq1_force_ratio':((29,),'float32'),
+                  'nq1_mass':((),'float32'),'nq1_velocity':((3,),'float32'),'nq1_valid':((),'bool')}
+        schema=n.physical_schema(np)
+        self.assertEqual(set(schema),set(expected))
+        for k,(shape,dtype) in expected.items():
+            self.assertEqual((schema[k].shape,schema[k].dtype),(shape,np.dtype(dtype)))
+            self.assertFalse(schema[k].any())
+
+    def test_backend_without_dtype_aliases(self):
+        from types import SimpleNamespace as S
+        schema=n.physical_schema(S(zeros=np.zeros))
+        for k,v in n.physical_schema(np).items():
+            np.testing.assert_array_equal(schema[k],v)
+
+    @staticmethod
+    def state_fixture():
+        from .state import fields_init
+        from .reward_extension import binding_fields
+        class State:
+            def __init__(self,info):self.info=info
+            def replace(self,*,info):return State(info)
+        schema={**fields_init(np),**binding_fields(np),**n.physical_schema(np)}
+        info={k:np.zeros((1,8192)+v.shape,dtype=v.dtype) for k,v in schema.items()}
+        for k,v in schema.items():info[k][...]=v
+        info['legacy_sentinel']=object()
+        return State(info)
+
+    def test_project_reset_and_live(self):
+        from types import SimpleNamespace as S
+        from unittest.mock import patch
+        from . import nq1
+        import m463_push_ppo_train as legacy
+        state=self.state_fixture();jax=S(device_get=lambda x:x)
+        original=dict(state.info)
+        with patch.object(legacy,'ptr_clear_project_state',side_effect=lambda s,*a,**kw:s) as downstream:
+            result=nq1.project_state(state,jax,np,True)
+            self.assertEqual(result.info,{'legacy_sentinel':original['legacy_sentinel']})
+            downstream.assert_called_once()
+            self.assertTrue(downstream.call_args.kwargs['reset'])
+            state.info['nq1_valid'][...]=True
+            result=nq1.project_state(state,jax,np,False)
+            self.assertEqual(result.info,{'legacy_sentinel':original['legacy_sentinel']})
+            self.assertFalse(downstream.call_args.kwargs['reset'])
+        self.assertEqual(set(state.info),set(original))
+
+    def test_project_rejects_mutations(self):
+        from types import SimpleNamespace as S
+        from unittest.mock import patch
+        from . import nq1
+        import m463_push_ppo_train as legacy
+        jax=S(device_get=lambda x:x)
+        for key,value,error in (
+            ('nq1_valid',None,'STATE_KEYS'),
+            ('nq1_extra',np.zeros(1),'STATE_KEYS'),
+            ('nq1_contacts',np.zeros((8192,2),bool),'STATE_SCHEMA'),
+            ('nq1_valid',np.zeros((1,8192),np.int32),'STATE_SCHEMA'),
+            ('nq1_valid',np.ones((1,8192),bool),'STATE_RESET')):
+            with self.subTest(key=key,error=error):
+                state=self.state_fixture()
+                if value is None:del state.info[key]
+                else:state.info[key]=value
+                with patch.object(legacy,'ptr_clear_project_state') as downstream:
+                    with self.assertRaisesRegex(RuntimeError,'NQ1_'+error):
+                        nq1.project_state(state,jax,np,True)
+                    downstream.assert_not_called()
+
 if __name__=='__main__':unittest.main()

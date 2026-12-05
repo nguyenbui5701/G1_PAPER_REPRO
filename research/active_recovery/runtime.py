@@ -180,8 +180,8 @@ def runtime_main(argv):
 
 
 # Successor reference routing only. Historical authorization is never reused.
-EXT_ID='H4-IARL-V1-EXT-NQ1-R2'
-EXT_OUT=Path('m463_runs/m470_h4_iarl_v1_ext_nq1_r2')
+EXT_ID='H4-IARL-V1-EXT-NQ1-R3'
+EXT_OUT=Path('m463_runs/m470_h4_iarl_v1_ext_nq1_r3')
 EXT_ROLE='IARL_EXT_NQ1_CHILD_ROLE'
 EXT_BOOT='IARL_EXT_NQ1_BOOTSTRAP_SHA256'
 EXT_PARENT_POLICY='05db7c7e53fc203e8a0f305ae353c547d7d9d4f1e7067e7c4dbd4e7db8dc722a'

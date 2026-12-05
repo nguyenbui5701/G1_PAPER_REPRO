@@ -34,7 +34,8 @@ def read_json(path,cap=REPORT_CAP):
     return json.loads(p.read_bytes())
 
 def physical_schema(xp):
-    return {k:xp.zeros(shape,dtype=getattr(xp,dtype)) for k,(shape,dtype) in PHYS.items()}
+    # NumPy and JAX both accept canonical dtype strings; never resolve np.bool.
+    return {k:xp.zeros(shape,dtype=dtype) for k,(shape,dtype) in PHYS.items()}
 
 def physical_witness(xp,m,d,feet,floor,groups,velocity):
     """Native last-forward/solve epoch, same convention as r11_sample.

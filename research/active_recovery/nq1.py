@@ -8,7 +8,7 @@ from types import SimpleNamespace
 from . import acceptance as a, runtime as rt, nq1_core as n
 from .reward_extension import coordination_audit
 
-MARKER='H4IARL_EXT_NQ1_R2_GO'
+MARKER='H4IARL_EXT_NQ1_R3_GO'
 LAUNCHER='m463_iarl_ext_nq1_launcher.sh'
 ROOT=a.ROOT
 BRANCH='experiment/iarl-v1-recovery'
