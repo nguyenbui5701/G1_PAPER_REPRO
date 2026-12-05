@@ -185,7 +185,7 @@ class Native:
         self.off,self.off_sha=off_environment(env,source)
         require(self.off_sha==ctx['authorization'].get('off_projection_sha256'),'OFF_PROJECTION_PIN')
         self.charge=b.Charge(cap);self.counter=0;self.graphs={}
-        self.projectors={}
+        self.projectors={};self.duplicates=[]
 
     def keys(self,tick,indices,stream):
         j=self.jax
@@ -203,6 +203,7 @@ class Native:
             wrapped,dr=compact_wrapper(self.wrapped,env,model)
         step=j.jit(lambda s,a:wrapped.step(j.tree_util.tree_map(lambda x:x,s),a))
         projector,pin=compact_projector(self.d,[self.ids[i] for i in ids],[self.roles[i] for i in ids])
+        require(len(self.graphs)<6,'GRAPH_CACHE_CAP')
         self.graphs[key]=(step,env,dr,projector,pin)
         return self.graphs[key]
 
@@ -218,6 +219,7 @@ class Native:
         self.p.r5f_check_gpu(self.gpu())
         self.charge.reserve(str(self.counter),n,1);self.counter+=1
         self.ctx['charged_steps']=self.charge.used
+        self.ctx['r6b13_journal'].reserve(policy,tuple(indices),tick,off,self.charge.used)
         after=self.p.r5f_model_call(self.jax,env,dr,
             lambda:self.jax.block_until_ready(step(state,action)),'R6B13 compact step')
         self.p.r5f_check_gpu(self.gpu())
@@ -227,6 +229,7 @@ class Native:
         require(not (policy=='F' and np.any(row['ctrl'])),'FEASIBLE_CTRL')
         capture=dict(pre=np.asarray(state.obs['state']),action=np.asarray(action),raw=np.asarray(z),
                      shifted=np.asarray(shift),logprob=np.asarray(lp),keys=np.asarray(keys))
+        self.ctx['r6b13_journal'].complete()
         return after,row,side,capture
 
     def frozen(self):
@@ -236,7 +239,7 @@ class Native:
     def prefix(self,policy,ticks,stream):
         """Capture the first actual event in the first assigned episode, even unsafe."""
         j=self.jax;ids=tuple(range(N));state=j.tree_util.tree_map(lambda x:x,self.initial)
-        assigned={};events={};rows=[];chain_rows=[]
+        assigned={};events={};rows=[];chain_rows=[];delta_rows=[]
         initial_stamp=tree_digest(j,state)
         for tick in range(ticks):
             # Snapshot before step: wrapper may update Python info dictionaries.
@@ -244,6 +247,7 @@ class Native:
             keys=self.keys(tick,ids,stream)
             state,row,side,cap=self.dispatch(policy,state,ids,keys,np.zeros((N,29),np.float32),tick=tick)
             rows.append(row);chain_rows.append({k:side[k].copy() for k in chain.FIELDS})
+            delta_rows.append(side['delta'].copy())
             for i in np.flatnonzero(row['assigned']):
                 assigned.setdefault(int(i),int(row['episode'][i]))
             for i in np.flatnonzero(np.any(side['delta']!=0,axis=1)):
@@ -259,7 +263,7 @@ class Native:
         trace={k:np.stack([r[k] for r in rows]) for k in rows[0]}
         carry={k:np.stack([r[k] for r in chain_rows]) for k in chain.FIELDS}
         chain.identities(trace,carry)
-        return dict(events=events,assigned=assigned,trace=trace,chain=carry,initial_sha=initial_stamp)
+        return dict(events=events,assigned=assigned,trace=trace,chain=carry,delta=np.stack(delta_rows),initial_sha=initial_stamp)
 
     def duplicate_event(self,policy,lane,event,count):
         """Actual full-to-compact and sibling duplicate proof before search.
@@ -277,9 +281,19 @@ class Native:
                     and all(exact(v[i:i+1],event['row'][k]) for k,v in row.items())
                     and exact(cap['action'][i:i+1],event['action'])
                     and exact(side['frames'][i:i+1],event['side']['frames'])
-                    and exact(side['delta'][i:i+1],event['side']['delta']),'FULLSTATE_DUPLICATE')
+                    and exact(side['delta'][i:i+1],event['side']['delta'])
+                    and all(exact(side[k][i:i+1],event['side'][k]) for k in chain.FIELDS),'FULLSTATE_DUPLICATE')
         self.frozen()
+        self.duplicates.append(dict(policy=policy,lane=lane,count=count,tick=event['tick'],
+            pre_sha=tree_digest(j,event['pre']),post_sha=stamp,duplicate_sha=stamp))
         return stamp
+
+    def release_compact(self):
+        # Bound cached compact JITs to the current cell, retain the prefix graph.
+        for key in list(self.graphs):
+            if key[0]!=tuple(range(N)):
+                step,*_=self.graphs.pop(key)
+                step.clear_cache()
 
     def rollout(self,policy,lane,event,offsets,stream,*,off=False):
         """Batched candidates share exact fullstate and per-lane noise keys.

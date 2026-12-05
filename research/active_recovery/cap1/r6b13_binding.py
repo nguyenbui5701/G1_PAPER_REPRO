@@ -109,12 +109,12 @@ class Charge:
     """Reserve full padded branch cost before invocation; actual charge is future native witness."""
     def __init__(self,cap):
         q.require(type(cap) is int and cap>0,'CHARGE_CAP')
-        self.cap=cap;self.used=0;self.rows=[]
+        self.cap=cap;self.used=0;self.rows=[];self.labels=set()
 
     def reserve(self,label,lanes,ticks):
         q.require(type(lanes) is int and lanes>0 and type(ticks) is int and ticks>0
-                  and self.used+lanes*ticks<=self.cap and label not in {r[0] for r in self.rows},'CHARGE')
-        self.used+=lanes*ticks;self.rows.append((label,lanes,ticks))
+                  and self.used+lanes*ticks<=self.cap and label not in self.labels,'CHARGE')
+        self.used+=lanes*ticks;self.labels.add(label);self.rows.append((label,lanes,ticks))
 
 
 def guided_search(evaluate,*,anchor_sha,discovery_key,confirm_key,seed,horizon,intervention,
