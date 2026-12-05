@@ -147,7 +147,9 @@ def summarize(trace,reader):
            'INCOMPLETE':'known_incomplete','NOT_REACHED':'not_reached'}[label]]+=1
         detail.append(dict(lane=i,tier=int(tier[i]),group=int(group[i]),motion=m,episode=ep,
              event=event,anchor=int(anchors[i]) if has_anchor else -1,strict=status,
-             window=window,label=label,dose=float(ev[0]['dose']) if reached else None))
+             window=window,label=label,dose=float(ev[0]['dose']) if reached else None,
+             direction=int(ev[0]['direction']) if reached else None,
+             phase=int(ev[0]['phase']) if reached else None))
     for g in groups.values():
         require(g['assigned']==sum(g[k] for k in ('safe_success','unsafe','unknown','known_incomplete','not_reached'))
                 and g['reached']==g['assigned']-g['not_reached'] and g['anchor']<=g['reached'],'CONSERVATION')

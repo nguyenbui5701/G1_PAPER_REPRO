@@ -1,4 +1,4 @@
-"""Held R6B11 exact source projections. No launcher or runtime admission."""
+"""R6B11 isolated exact source projections; runtime requires private admission."""
 from hashlib import sha256
 from pathlib import Path
 import inspect
@@ -76,7 +76,23 @@ def replay_capture(arrays):
     trace={k:arrays[k] for k in d.TRACE_FIELDS}
     validate,reader=n.readers(q.TICKS);validate(trace)
     q.require(not trace['ctrl'].any(),'CTRL')
-    return q.summarize(trace,reader)
+    result=q.summarize(trace,reader)
+    # Independently check actual observation commands; invalid rows never
+    # become learning successors. Keep all attempts and strict outcomes.
+    invalid=np.logical_or.reduce([trace[k] for k in
+        ('boundary','event','terminal','timeout','changed','truncation')])
+    same_command=np.all(arrays['pre'][...,9:12]==arrays['post'][...,9:12],axis=-1)
+    valid=~invalid & same_command & (trace['motion']==trace['actor_motion'])
+    tier,group=q.cohorts()
+    result['valid_transition_rows']={f'{t}:{g}':int(valid[:,(tier==t)&(group==g)].sum())
+        for t in (-1,0,1) for g in (0,1)}
+    for row in result['rows']:
+        tick,lane=row['anchor'],row['lane']
+        row['anchor_transition_valid']=bool(tick>=0 and valid[tick,lane])
+        if row['label']=='SAFE_SUCCESS' and tick>=0:
+            q.require(row['anchor_transition_valid'],'SAFE_ANCHOR_ENDPOINT')
+    result['diagnostic_rows_not_ppo']=True
+    return result
 
 def read_capture(path,pin_sha):
     import zipfile
@@ -95,9 +111,15 @@ def project_callback(source):
     """Reuse prior actor/math/typed parent/native row guards; replace fork loop only."""
     cut="    prefix=[]; used=np.zeros(LANES,bool); arrays=dict(scale=scale,roles=roles)\n"
     q.require(source.count(cut)==1,'CALLBACK_CUT')
-    code=source.split(cut,1)[0].replace('r6b10_','r6b11_')
+    code=source.split(cut,1)[0]
+    for token in ('r6b10_admitted','r6b10_callback','r6b10_payload','r6b10_network',
+                  'r6b10_lc_failure.npz'):
+        code=replace(code,token,token.replace('r6b10','r6b11'))
+    code=replace(code,'R6B10 reset','R6B11 reset')
     code=replace(code,"and ctx['authorization'].get('heads_sha256')==HEAD_PIN",
-                 "and ctx['authorization'].get('curriculum')==CURRICULUM")
+                 "and ctx['authorization'].get('curriculum')==CURRICULUM"
+                 "\n            and ctx.get('r6b11_scale') is scale"
+                 "\n            and type(ctx['environment']).__name__=='CAP1R6B11HeldEnvironment'")
     code=replace(code,"    heads=fit.read_artifact(Path(root)/fit.OUT/'heads.npz',HEAD_PIN)\n    (_, _),(head,_)=fit.unpack_arrays(heads)\n",
                  "    # No fit or predictor evaluation in this experience qualification.\n")
     code+= '''    rows=[]; samples={k:[] for k in ('pre','post','action','raw_action','logprob','key')}
