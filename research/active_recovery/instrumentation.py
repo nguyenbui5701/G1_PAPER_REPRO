@@ -283,6 +283,8 @@ def nq1_evidence(jax,xp,ppo_network,training_state,data,before,after,before_done
         'iarl_pre_sample','iarl_post_sample','iarl_safe','iarl_pre_valid','iarl_post_valid',
         'iarl_risk_pre','iarl_risk_post','iarl_eligible','iarl_complete_event',
         EXT_PREFIX+'rap',EXT_PREFIX+'rec',EXT_PREFIX+'desired')}
+    from .nq1_core import PHYS
+    sample.update({k:x[k][lanes] for k in PHYS})
     sample.update(actor=data.observation['state'][lanes],action=data.action[lanes],
         pre_physical=data.observation['privileged_state'][lanes,:,103:115],
         post_physical=data.next_observation['privileged_state'][lanes,:,103:115],
@@ -295,7 +297,16 @@ def make_nq1_held_source(raw,**spec):
     Hard HOLD is retained. No optimizer/normalizer update, eval or checkpoint.
     """
     import m463_instrument_brax as b
+    from .nq1_core import PHYS
+    from .reward_extension import binding_fields
+    import numpy as np
     base,original=make_extension_held_source(raw,**spec)
+    fields=b.EXT_FIELDS+b.H4_EXT_FIELDS+b.R12_FIELDS+b.PTR_FIELDS+b.PTR_CLEAR_FIELDS+c.FIELDS+tuple(binding_fields(np))
+    fmt=lambda fs:"extra_fields=('truncation', "+', '.join(repr(k) for k in fs)+'),'
+    original_base=base
+    base=b.h4c_once(base,fmt(fields),fmt(fields+tuple(PHYS)))
+    if b.h4c_once(base,fmt(fields+tuple(PHYS)),fmt(fields))!=original_base:
+        raise RuntimeError('NQ1_PHYSICAL_FIELDS_REVERSE')
     def section(a,z):
         if base.count(a)!=1 or base.count(z)!=1 or base.index(a)>=base.index(z):
             raise RuntimeError('NQ1_GENERATOR_ANCHOR '+a[:80])

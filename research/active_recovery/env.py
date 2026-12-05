@@ -94,11 +94,19 @@ def extension_native_step(xp, environment, state, action, v1_step, *, enabled,
 class IARLExtensionHeldCoverageJoystick(IARLHeldCoverageJoystick):
     """Distinct successor type; construction remains blocked until new admission."""
     def __init__(self,*,config):
-        from .runtime import extension_authorization
-        extension_authorization()
-        raise RuntimeError('EXT_CONSTRUCTOR_UNREACHABLE')
+        from .nq1 import initialize_environment
+        initialize_environment(self,config)
     def reset(self,rng):
-        return extension_reset(jp,super().reset(rng))
+        from .nq1_core import physical_schema
+        state=extension_reset(jp,super().reset(rng))
+        return state.replace(info={**state.info,**physical_schema(jp)})
     def step(self,state,action):
         from .runtime import extension_specs
-        return extension_native_step(jp,self,state,action,super().step,**extension_specs())
+        from .nq1_core import physical_witness
+        after=extension_native_step(jp,self,state,action,super().step,**extension_specs())
+        # Sample the retained native solve epoch BEFORE the external AutoReset.
+        d=after.data
+        velocity=jp.concatenate((self.get_local_linvel(d,'pelvis')[:2],self.get_gyro(d,'pelvis')[2:3]))
+        witness=physical_witness(jp,self.mjx_model,d,(self._left_foot_geom_id,self._right_foot_geom_id),
+                                 self._floor_geom_id,self._nq1_groups,velocity)
+        return after.replace(info={**after.info,**witness})

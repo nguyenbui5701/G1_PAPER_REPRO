@@ -1,0 +1,59 @@
+import unittest,tempfile
+from pathlib import Path
+import numpy as np
+from . import nq1_core as n
+
+def fixture():
+    z={k:np.zeros((n.LANES,n.TICKS)+tail,dtype=d) for k,(tail,d) in n.sample_schema().items()}
+    for k in ('discount','iarl_safe','iarl_pre_valid','iarl_post_valid','nq1_valid'):z[k][...]=1
+    z['nq1_contacts'][...]=True;z['iarl_post_sample'][...,:2]=.5;z['iarl_pre_sample'][...,:2]=.5;z['nq1_mass'][...]=35
+    return z
+class TestCore(unittest.TestCase):
+    def test_chain_across_unrolls(self):
+        z=[fixture() for _ in range(4)];z[0]['m463_event'][0,20]=1
+        z[1]['iarl_eligible'][0,0]=1;z[1]['reward'][0,0]=.001
+        r=n.trace_summary(np,z);self.assertEqual(r['counts']['SAFE_RESUMPTION'],1);self.assertEqual(r['positive_credit_events']['SAFE_RESUMPTION'],1)
+    def test_censor_repeat(self):
+        z=fixture();z['m463_event'][0,20]=1;z['m463_event'][0,25]=1;z['m463_repeat'][0,25]=1
+        self.assertEqual(n.trace_summary(np,[z])['counts']['CENSORED'],2)
+    def test_terminal_and_unsafe(self):
+        z=fixture();z['m463_event'][0,2]=1;z['r12_terminal'][0,5]=1;z['discount'][0,5]=0
+        z['m463_event'][1,2]=1;z['nq1_force_ratio'][1,3,0]=1.1;z['r12_force_excess'][1,3]=1
+        r=n.trace_summary(np,[z]);self.assertEqual(r['counts']['TERMINATED'],1);self.assertEqual(r['counts']['UNSAFE'],1)
+    def test_mutations(self):
+        for k,v in [('discount',.5),('reward',1.),('nq1_mass',np.nan)]:
+            z=fixture();z[k][0,0]=v
+            with self.assertRaises(RuntimeError):n.check_sample(np,z)
+    def test_schema(self):
+        z=fixture();z['actor']=z['actor'][...,:102]
+        with self.assertRaises(RuntimeError):n.check_sample(np,z)
+    def test_receipt_exclusive(self):
+        with tempfile.TemporaryDirectory() as d:
+            p=Path(d)/'x.json';n.write_json(p,{'n':1});self.assertEqual(n.read_json(p),{'n':1})
+            with self.assertRaises(FileExistsError):n.write_json(p,{'n':2})
+    def test_evidence(self):
+        e=dict(valid=np.bool_(True),bad_rows=np.int32(0),gae=np.zeros((8,7),np.float32),lanes=np.arange(0,8192,128,dtype=np.int32),ledger={'a':np.float32(0)},sample=fixture());e['gae'][:,6]=1
+        self.assertTrue(n.check_evidence(np,e));e['gae'][0,4]=32769
+        with self.assertRaises(RuntimeError):n.check_evidence(np,e)
+
+class ReplayTests(unittest.TestCase):
+    def test_roundtrip_and_tamper(self):
+        e=dict(valid=np.bool_(True),bad_rows=np.int32(0),gae=np.zeros((8,7),np.float32),lanes=np.arange(0,8192,128,dtype=np.int32),ledger={'a':np.float32(0)},sample=fixture());e['gae'][:,6]=1
+        with tempfile.TemporaryDirectory() as d:
+            p=Path(d);r=n.save_unroll(np,p,1,e);self.assertEqual(n.replay_unrolls(np,p,[r])['native_rows'],262144)
+            with (p/'unroll_01.npz').open('ab') as f:f.write(b'bad')
+            with self.assertRaisesRegex(RuntimeError,'REPLAY_PIN'):n.replay_unrolls(np,p,[r])
+    def test_physical_witness(self):
+        from types import SimpleNamespace as S
+        F=np.float32;m=S(body_mass=F([0]+[1]*30),body_inertia=np.ones((31,3),F),actuator_forcerange=np.tile(F([-2,4]),(29,1)),actuator_forcelimited=np.ones(29,np.int32))
+        d=S(xipos=np.zeros((31,3),F),cvel=np.zeros((31,6),F),subtree_com=np.zeros((31,3),F),ximat=np.tile(np.eye(3,dtype=F),(31,1,1)),contact=S(geom=np.array([[0,1],[2,0]],np.int32),efc_address=np.array([0,4]),dist=F([0,0]),includemargin=F([0,0])),actuator_force=F([-1]+[2]*28))
+        d.cvel[1:,0]=1;v=n.physical_witness(np,m,d,(1,2),0,np.repeat(np.arange(3),10),F([0,0,0]));self.assertTrue(v['nq1_valid']);np.testing.assert_allclose(v['nq1_total_hxy'],[30,0]);np.testing.assert_allclose(v['nq1_group_hxy'],[[10,0]]*3);np.testing.assert_allclose(v['nq1_force_ratio'],.5);self.assertTrue(v['nq1_contacts'].all())
+        m.actuator_forcelimited[0]=0;self.assertFalse(n.physical_witness(np,m,d,(1,2),0,np.repeat(np.arange(3),10),F([0,0,0]))['nq1_valid'])
+
+class EdgeTests(unittest.TestCase):
+    def test_cross_unroll_mutation(self):
+        a,b=fixture(),fixture();b['iarl_pre_sample'][0,0,0]=.4
+        with self.assertRaisesRegex(RuntimeError,'TRACE_UNROLL_EDGE'):n.trace_summary(np,[a,b])
+        b['h4_boundary'][0,0]=1;self.assertEqual(n.trace_summary(np,[a,b])['ticks'],64)
+
+if __name__=='__main__':unittest.main()

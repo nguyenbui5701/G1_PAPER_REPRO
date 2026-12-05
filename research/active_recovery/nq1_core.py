@@ -1,0 +1,169 @@
+"""NQ1 read-only evidence contract; no native imports at module import."""
+import hashlib,json,math,os
+from pathlib import Path
+
+LANES=64
+TICKS=32
+UNROLLS=19
+ROWS=8192*32
+ARTIFACT_CAP=64*1024**2
+REPORT_CAP=256*1024
+LOG_CAP=16*1024**2
+WATCHDOG=3600
+PREFIX=('template_reset_before','template_reset_after','restore_payload','restore_reset_before','restore_reset_after','initial','epoch')
+PHYS={'nq1_contacts':((2,),'bool'),'nq1_group_hxy':((3,2),'float32'),
+      'nq1_total_hxy':((2,),'float32'),'nq1_force_ratio':((29,),'float32'),
+      'nq1_mass':((),'float32'),'nq1_velocity':((3,),'float32'),'nq1_valid':((),'bool')}
+
+def require(ok,tag):
+    if not ok:raise RuntimeError('NQ1_'+tag)
+
+def sha(path):
+    h=hashlib.sha256()
+    with Path(path).open('rb') as f:
+        for chunk in iter(lambda:f.read(1024**2),b''):h.update(chunk)
+    return h.hexdigest()
+
+def write_json(path,data,cap=REPORT_CAP):
+    raw=(json.dumps(data,sort_keys=True,separators=(',',':'),allow_nan=False)+'\n').encode()
+    require(len(raw)<=cap,'JSON_CAP')
+    with Path(path).open('xb') as f:f.write(raw);f.flush();os.fsync(f.fileno())
+
+def read_json(path,cap=REPORT_CAP):
+    p=Path(path);require(p.is_file() and not p.is_symlink() and 0<p.stat().st_size<=cap,'JSON_PATH')
+    return json.loads(p.read_bytes())
+
+def physical_schema(xp):
+    return {k:xp.zeros(shape,dtype=getattr(xp,dtype)) for k,(shape,dtype) in PHYS.items()}
+
+def physical_witness(xp,m,d,feet,floor,groups,velocity):
+    """Native last-forward/solve epoch, same convention as r11_sample.
+    Groups: left leg, right leg, remaining bodies. No reward dependence.
+    """
+    f=xp.float32;mass=xp.asarray(m.body_mass)[1:];p=d.xipos[1:]
+    w=d.cvel[1:,:3];v=d.cvel[1:,3:]+xp.cross(w,p-d.subtree_com[1]);R=d.ximat[1:].reshape((30,3,3))
+    inertia=xp.asarray(m.body_inertia)[1:];M=xp.sum(mass);com=xp.sum(mass[:,None]*p,axis=0)/xp.maximum(M,f(1e-6))
+    mom=mass[:,None]*v;spin=(R@(inertia*(xp.swapaxes(R,-1,-2)@w[...,None])[...,0])[...,None])[...,0]
+    h=spin+xp.cross(p-com,mom);group=xp.asarray(groups)
+    total=xp.sum(h,axis=0)[:2];group_h=xp.stack([xp.sum(xp.where((group==k)[:,None],h,f(0)),axis=0)[:2] for k in range(3)])
+    co=d.contact;g=co.geom;adr=co.efc_address
+    contacts=xp.stack([xp.any((((g[:,0]==floor)&(g[:,1]==foot))|((g[:,1]==floor)&(g[:,0]==foot)))&(adr>=0)&(co.dist<=co.includemargin)) for foot in feet])
+    force=d.actuator_force;limits=xp.asarray(m.actuator_forcerange);limited=xp.asarray(m.actuator_forcelimited)
+    den=xp.where(force>=0,limits[:,1],-limits[:,0]);good=(M>0)&xp.all(mass>0)&xp.all(inertia>0)&xp.all((group>=0)&(group<3))
+    good=good&xp.all(limited==1)&xp.all(den>0)&xp.all(limits[:,0]<0)&xp.all(limits[:,1]>0)
+    ratio=xp.abs(force)/xp.where(den>0,den,f(1))
+    for arr in (p,w,v,R,mass,inertia,group_h,total,ratio,velocity):good=good&xp.all(xp.isfinite(arr))
+    return dict(nq1_contacts=contacts,nq1_group_hxy=group_h,nq1_total_hxy=total,nq1_force_ratio=ratio,
+                nq1_mass=M,nq1_velocity=velocity,nq1_valid=good)
+
+def sample_schema():
+    ints=('m463_event','m463_repeat','m463_direction','h4_motion','h4_boundary','h4_refresh','r12_terminal','r12_timeout',
+          'r12_joint_excess','r12_ctrl_excess','r12_force_excess','r12_foot_foot','iarl_safe','iarl_pre_valid','iarl_post_valid','iarl_eligible','iarl_complete_event')
+    floats=('m463_magnitude','iarl_risk_pre','iarl_risk_post','iarlex_rap','iarlex_rec','iarlex_desired','reward','v1_reward','discount')
+    return {**{k:((),'int32') for k in ints},**{k:((),'float32') for k in floats},
+            'iarl_pre_sample':((20,),'float32'),'iarl_post_sample':((20,),'float32'),
+            'actor':((103,),'float32'),'action':((29,),'float32'),
+            'pre_physical':((12,),'float32'),'post_physical':((12,),'float32'),**PHYS}
+
+def check_sample(np,z):
+    spec=sample_schema();require(set(z)==set(spec),'SAMPLE_KEYS')
+    for k,(tail,dtype) in spec.items():
+        a=z[k];require(a.shape==(LANES,TICKS)+tail and a.dtype==np.dtype(dtype) and np.isfinite(a).all(),'SAMPLE_SCHEMA '+k)
+    for k in ('m463_event','m463_repeat','h4_boundary','h4_refresh','r12_terminal','r12_timeout','r12_joint_excess','r12_ctrl_excess','r12_force_excess','r12_foot_foot','iarl_safe','iarl_pre_valid','iarl_post_valid','iarl_eligible','iarl_complete_event','discount'):
+        require(np.isin(z[k],(0,1)).all(),'SAMPLE_FLAG '+k)
+    require(np.array_equal(z['r12_terminal']==1,z['discount']==0),'SAMPLE_TERMINAL')
+    require(np.all(z['reward']>=z['v1_reward']),'SAMPLE_REWARD_SIGN')
+    d=z['reward']-z['v1_reward'];require(not np.any((d>0)&((z['iarl_safe']==0)|(z['iarl_eligible']==0)|(z['r12_terminal']==1))),'SAMPLE_UNSAFE_CREDIT')
+    good=z['nq1_valid'];live=good&(z['r12_terminal']==0)
+    velocity=z['post_physical'][...,[9,10,2]]
+    require(np.array_equal(z['nq1_velocity'][live],velocity[live]),'SAMPLE_VELOCITY')
+    require(np.all(z['nq1_mass'][good]>0) and np.all(z['nq1_force_ratio'][good]>=0),'SAMPLE_PHYSICAL_RANGE')
+    require(np.array_equal(np.any(z['nq1_force_ratio'][good]>1,axis=-1),z['r12_force_excess'][good]==1),'SAMPLE_FORCE_FLAG')
+    require(not np.any(good[...,None]&(z['iarl_post_sample'][...,:2]>=.05)&~z['nq1_contacts']),'SAMPLE_CONTACT_LOAD')
+    return True
+
+def check_evidence(np,e):
+    require(set(e)=={'valid','bad_rows','gae','lanes','ledger','sample'},'EVIDENCE_KEYS')
+    require(np.asarray(e['valid']).shape==() and np.asarray(e['valid']).dtype==np.bool_ and bool(e['valid']) and int(e['bad_rows'])==0,'ACTUAL_BATCH')
+    require(np.array_equal(e['lanes'],np.arange(0,8192,128,dtype=np.int32)),'LANE_IDS')
+    g=e['gae'];require(g.shape==(8,7) and g.dtype==np.float32 and np.isfinite(g).all() and np.all(g>=0) and np.all(g[:,6]==1),'GAE_SCHEMA')
+    require(np.all(g[:,4:6]<=1024*32) and np.all(g[:,4:6]==np.floor(g[:,4:6])),'GAE_COUNTS')
+    require(all(np.asarray(v).shape==() and np.isfinite(v) for v in e['ledger'].values()),'LEDGER_FINITE')
+    check_sample(np,e['sample']);return True
+
+def trace_summary(np,blocks,*,coordination=None):
+    """Independent sampled outcome, not frozen recovery5 or efficacy.
+    Use actual post-native velocity even on terminal, and censor incomplete chains.
+    """
+    require(0<len(blocks)<=UNROLLS,'TRACE_BLOCKS')
+    for z in blocks:check_sample(np,z)
+    for prev,cur in zip(blocks,blocks[1:]):
+        live=(prev['r12_terminal'][:,-1]==0)&(cur['h4_boundary'][:,0]==0)
+        for after,before in (('iarl_post_sample','iarl_pre_sample'),('post_physical','pre_physical')):
+            p,q=prev[after][live,-1],cur[before][live,0]
+            require(p.tobytes()==q.tobytes(),'TRACE_UNROLL_EDGE '+after)
+    x={k:np.concatenate([z[k] for z in blocks],axis=1) for k in blocks[0]};n=x['reward'].shape[1]
+    counts={k:0 for k in ('SAFE_RESUMPTION','NOT_RESUMED','TERMINATED','UNSAFE','CENSORED','INVALID')};credit={k:0. for k in counts};positive={k:0 for k in counts};aliases={};alias_conflicts=0;alias_pairs=0;wbc=dict(complete=0,invalid=0,unknown=0,no_step=0,one_step=0,multi_step=0)
+    for lane in range(LANES):
+        events=np.flatnonzero(x['m463_event'][lane]);
+        for j,start in enumerate(events):
+            # Repeat is a separate latest-event diagnostic, never duplicate credit.
+            stop=min(start+101,n,int(events[j+1]) if j+1<len(events) else n)
+            cmd=x['actor'][lane,start,9:12];tail=0;outcome=None;invalid=False;unsafe=False
+            if x['h4_boundary'][lane,start] or x['h4_refresh'][lane,start]:
+                counts['CENSORED']+=1;continue
+            for t in range(start,stop):
+                if x['r12_terminal'][lane,t]:outcome='TERMINATED';stop=t+1;break
+                if t>start and (x['h4_boundary'][lane,t] or x['h4_refresh'][lane,t] or not np.array_equal(x['actor'][lane,t,9:12],cmd)):
+                    outcome='CENSORED';stop=t;break
+                invalid=invalid or not (x['nq1_valid'][lane,t] and x['iarl_post_valid'][lane,t])
+                unsafe=unsafe or not x['iarl_safe'][lane,t] or np.any(x['nq1_force_ratio'][lane,t]>1)
+                err=x['nq1_velocity'][lane,t]-cmd;support=np.any(x['nq1_contacts'][lane,t]&(x['iarl_post_sample'][lane,t,:2]>=.05))
+                tail=tail+1 if t>start and support and np.linalg.norm(err[:2])<=.20 and abs(err[2])<=.30 else 0
+            if invalid:outcome='INVALID'
+            elif outcome!='TERMINATED' and unsafe:outcome='UNSAFE'
+            elif outcome is None:outcome=('SAFE_RESUMPTION' if tail>=10 else 'NOT_RESUMED') if stop==start+101 else 'CENSORED'
+            delta=float(np.sum(x['reward'][lane,start:stop].astype(np.float64)-x['v1_reward'][lane,start:stop].astype(np.float64)))
+            counts[outcome]+=1;credit[outcome]+=delta;positive[outcome]+=int(delta>0)
+            if outcome not in ('INVALID','CENSORED'):
+                key=tuple(x[k][lane,start].tobytes() for k in ('actor','action','m463_repeat','m463_direction','m463_magnitude','h4_motion'))
+                previous=aliases.get(key,[])
+                alias_pairs+=len(previous);alias_conflicts+=sum(o!=outcome for o in previous);aliases.setdefault(key,[]).append(outcome)
+            if start>0 and stop==start+101 and not x['r12_terminal'][lane,start-1] and not x['h4_boundary'][lane,start]:
+                sl=slice(start-1,stop);mass=x['nq1_mass'][lane,sl]
+                if not np.all(mass==mass[0]) or not np.all(x['nq1_valid'][lane,sl]):wbc['invalid']+=1;continue
+                # Independently reported outcome; WBC is diagnostic only.
+                if coordination is None:wbc['unknown']+=1;continue
+                err=x['nq1_velocity'][lane,sl]-cmd;tracking=np.stack((np.exp(-np.sum(err[:,:2]**2,axis=-1)/np.float32(.25)),np.exp(-err[:,2]**2/np.float32(.25))),axis=-1)
+                a=coordination(np,loads=x['iarl_post_sample'][lane,sl,:2],contacts=x['nq1_contacts'][lane,sl],group_hxy=x['nq1_group_hxy'][lane,sl],total_hxy=x['nq1_total_hxy'][lane,sl],mass=float(mass[0]),ref_height=.70,force_ratio=x['nq1_force_ratio'][lane,sl],tracking=tracking,safe=x['iarl_safe'][lane,sl]==1,valid=x['nq1_valid'][lane,sl],complete=True,resumed=outcome=='SAFE_RESUMPTION',load_threshold=.05,accept_load=.20,confirm_ticks=3)
+                if not a['valid']:wbc['invalid']+=1
+                else:wbc['complete']+=1;wbc[a['step_class'].lower()]+=1
+    return dict(counts=counts,actual_credit=credit,positive_credit_events=positive,sampled_lanes=LANES,ticks=n,
+                causal_efficacy='UNPROVEN',actor_sufficiency='UNPROVEN',exact_alias_pairs=alias_pairs,alias_outcome_disagreements=alias_conflicts,wbc=wbc)
+
+def save_unroll(np,out,index,e):
+    require(type(index) is int and 1<=index<=UNROLLS,'INDEX')
+    check_evidence(np,e)
+    out=Path(out);p=out/f'unroll_{index:02d}.npz'
+    z={**e['sample'],'gae':e['gae'],'lanes':e['lanes']}
+    with p.open('xb') as f:
+        np.savez(f,**z);f.flush();os.fsync(f.fileno())
+    require(sum(x.stat().st_size for x in out.glob('unroll_*.npz'))<=ARTIFACT_CAP,'ARTIFACT_CAP')
+    return dict(index=index,rows=index*ROWS,bytes=p.stat().st_size,sha256=sha(p),
+                ledger={k:float(v) for k,v in e['ledger'].items()})
+
+def replay_unrolls(np,out,records,*,coordination=None):
+    from zipfile import ZipFile
+    out=Path(out);require(0<len(records)<=UNROLLS,'REPLAY_COUNT');blocks=[];total=0;gae=[]
+    for i,r in enumerate(records,1):
+        p=out/f'unroll_{i:02d}.npz';require(r['index']==i and r['rows']==i*ROWS and p.is_file() and not p.is_symlink(),'REPLAY_ORDER')
+        total+=p.stat().st_size;require(total<=ARTIFACT_CAP and r['bytes']==p.stat().st_size and r['sha256']==sha(p),'REPLAY_PIN')
+        with ZipFile(p) as f:
+            names={k+'.npy' for k in (*sample_schema(),'gae','lanes')}
+            require(len(f.infolist())==len(names) and set(f.namelist())==names and sum(q.file_size for q in f.infolist())<=ARTIFACT_CAP,'REPLAY_ZIP')
+        with np.load(p,allow_pickle=False) as z:
+            e=dict(valid=np.bool_(True),bad_rows=np.int32(0),gae=z['gae'],lanes=z['lanes'],ledger=r['ledger'],sample={k:z[k] for k in sample_schema()})
+            check_evidence(np,e);blocks.append(e['sample']);gae.append(e['gae'])
+    require({p.name for p in out.glob('unroll_*.npz')}=={f'unroll_{i:02d}.npz' for i in range(1,len(records)+1)},'REPLAY_INVENTORY')
+    g=np.stack(gae);return dict(outcomes=trace_summary(np,blocks,coordination=coordination),gae_max=g[:,:,:4].max(axis=(0,1)).tolist(),
+        nonzero_advantage_rows=g[:,:,4:6].sum(axis=(0,1)).tolist(),native_rows=len(records)*ROWS,bytes=total)

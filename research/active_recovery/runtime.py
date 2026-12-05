@@ -231,15 +231,17 @@ def extension_generated_source(raw):
           'EXT_EXECUTION_HOLD')
     return result,original
 
-def extension_authorization(*args,**kwargs):
-    raise RuntimeError('IARL_EXTENSION_NQ1_EXECUTION_HELD')
+def extension_authorization(root=None):
+    from .nq1 import authorize
+    return authorize(a.ROOT if root is None else root)
 
 def extension_spec():
     return extension_contract()
 
 def extension_runtime_main(argv):
-    # No legacy marker, constructor claim or generated dispatch can authorize NQ1.
-    return extension_authorization()
+    # Dedicated NQ1 only; no historical PPO worker or marker.
+    from .nq1 import main
+    return main(argv)
 
 
 def extension_qualification_source(raw):
