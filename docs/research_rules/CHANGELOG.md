@@ -1585,3 +1585,7 @@ Governance v2.1.8 IARL MASTER DIRECTIVE; A ACTIVE/B HOLD. Owner explicitly appro
 
 ## M42-CAP R6B.10 — consumed review / R6B.11 held feasible-experience curriculum redesign (2026-12-05 ICT)
 Documentation-only consumed R6B10 review and R6B11 held prospective curriculum direction. No governance revision, executable/root ABI/marker/numerical change or runtime authority. See M41_IARL_RAC.md.
+
+
+## M42-CAP R6B.11 — Held feasible curriculum / event-relative experience (2026-12-05 ICT)
+Governance v2.1.8; Owner source-only NEXT. Source 6f06e4504151e3ecc1c7bdf09ad120a02bb20834; three isolated files, historical code/root marker unchanged. ZERO FIT / ZERO NATIVE / ZERO PPO SGD. Proposed only: 128 lanes, 64 protected, 32 easier, 32 original learning tier; 608 continuous ticks, 77824 transitions, no forks. Six focused methods authored, not executed against exact repo; no empirical PASS or production authorization. A01/A02 scoped PASS; A03–A07 HOLD. Exact source regression, admission, outer launcher and separate numeric/marker/runtime GO pending. See M41_IARL_RAC.md for pins, design and C01–C12 / CAP-I04/I06 reconciliation.
