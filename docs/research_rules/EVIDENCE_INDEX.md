@@ -1309,3 +1309,9 @@ Owner accepts H4-M37-R3-R2 TECHNICAL_PASS / EXPOSURE_INCONCLUSIVE 63/64; only ia
 - Exact V1 design [M37_IARL_V1_CONTRACT.md](M37_IARL_V1_CONTRACT.md); executable [reward.py](https://github.com/nguyenbui5701/G1_PAPER_REPRO/blob/c5343ec51d1b49f4de0867d74761360a93d426e2/research/active_recovery/reward.py), [stability.py](https://github.com/nguyenbui5701/G1_PAPER_REPRO/blob/c5343ec51d1b49f4de0867d74761360a93d426e2/research/active_recovery/stability.py), [stepping.py](https://github.com/nguyenbui5701/G1_PAPER_REPRO/blob/c5343ec51d1b49f4de0867d74761360a93d426e2/research/active_recovery/stepping.py).
 - Historical [M41 capability/issue ledger](https://github.com/nguyenbui5701/G1_PAPER_REPRO/blob/61c1ac12916274d65b0cac5b4f74b1f8e592aa07/docs/research_rules/M41_IARL_RAC.md), [research memory](https://github.com/nguyenbui5701/G1_PAPER_REPRO/blob/61c1ac12916274d65b0cac5b4f74b1f8e592aa07/docs/research_rules/RESEARCH_MEMORY.md), [v2.1.8](https://github.com/nguyenbui5701/G1_PAPER_REPRO/blob/61c1ac12916274d65b0cac5b4f74b1f8e592aa07/docs/research_rules/CORE_RULES.md). Original V1 64 and historical CAP1 110 exposure requirements and frozen14 science preserved as recorded; applicability reviewed under new contract, no outcome reclassification.
 - Active [v2.2.0 CORE_RULES](https://github.com/nguyenbui5701/G1_PAPER_REPRO/blob/c3476fb23922083542e47010d5cbed10889cf672/docs/research_rules/CORE_RULES.md). No new artifact/checkpoint rehash or runtime.
+
+
+
+
+## C01–C03 RAP reference (v2.2.0)
+[Source commit](https://github.com/nguyenbui5701/G1_PAPER_REPRO/commit/7eb432687832217e4851dd2315eb278d378e1c5c); reward_extension.py a62d08ef924ae141ba0e2d130048497dcf5d58ed, test_reward_extension.py 98c89ba258e4be15655f9012c2e8956b5429fdbe. Local NumPy10/10, exact remote blobs; no native integration/approved numeric treatment/learned capability evidence. See CURRENT_STATE/ACTIVE_EXPERIMENT latest. No +10M.
