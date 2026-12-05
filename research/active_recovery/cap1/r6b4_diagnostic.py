@@ -86,7 +86,7 @@ def same_state_witness(jax,pair,params,obs,key,layout):
 
 BOOL_FIELDS=('boundary','assigned','nominal','event','repeat','terminal','timeout','changed',
              'joint','ctrl','force','foot','eligible','truncation')
-INT_FIELDS=('episode','age','motion','direction','phase','attain','close_reason')
+INT_FIELDS=('episode','age','motion','actor_motion','assign_motion','direction','phase','attain','close_reason')
 FLOAT_FIELDS=('dose','linear_error','yaw_error')
 
 def _validate_trace(trace):
@@ -109,6 +109,9 @@ def _validate_trace(trace):
             and np.all(x['age'][b]==0) and np.all(x['age'][1:][~b[1:]]==(x['age'][:-1]+1)[~b[1:]]),
             'TRACE_CHRONOLOGY')
     require(np.all((x['motion']>=0)&(x['motion']<6)) and np.array_equal(x['assigned'],b&~x['nominal'])
+            and np.all((x['actor_motion']>=0)&(x['actor_motion']<6))
+            and np.all(x['assign_motion'][x['assigned']]==x['motion'][x['assigned']])
+            and np.array_equal(x['nominal'][1:][~b[1:]],x['nominal'][:-1][~b[1:]])
             and not np.any(event&x['nominal']) and not np.any(x['repeat']&~event) and not np.any(x['repeat'][:,64:])
             and np.all((x['attain']>=0)&(x['attain']<=7)) and np.all((x['close_reason']>=0)&(x['close_reason']<=8))
             and np.all(x['dose'][event]>0) and np.all(x['linear_error']>=0) and np.all(x['yaw_error']>=0),
@@ -126,16 +129,17 @@ def read_trace(trace):
     x=trace
     unsafe=x['joint']|x['ctrl']|x['force']|x['foot']|x['terminal']
     other=x['joint']|x['force']|x['foot']|x['terminal']
+    changed=x['changed']|(x['motion']!=x['actor_motion'])
     out=[]; ids,_=online_identity()
     for lane in range(N):
         events=[]
         nominal_survived=bool(x['nominal'][0,lane] and not np.any((x['terminal']|x['truncation'])[:500,lane])
                               and not np.any(x['boundary'][1:500,lane]))
-        nominal_full=nominal_survived and not np.any((x['timeout']|x['changed']|x['event'])[:500,lane])
+        nominal_full=nominal_survived and not np.any((x['timeout']|changed|x['event'])[:500,lane])
         nominal_full=nominal_full and np.all(x['motion'][:500,lane]==x['motion'][0,lane])
         assigned=np.flatnonzero(x['assigned'][:,lane])
         first_status='UNASSIGNED'
-        first_reached=False
+        first_reached=False;first_preterminal=False
         first_start=int(assigned[0]) if len(assigned) else -1
         if first_start>=0:
             first_status='NOT_REACHED'
@@ -143,7 +147,7 @@ def read_trace(trace):
             t=int(t); ep=int(x['episode'][t,lane]); motion=int(x['motion'][t,lane])
             end=t+11
             full=end<=TICKS and np.all(x['episode'][t:end,lane]==ep) and not np.any(
-                (x['timeout']|x['changed'])[t:end,lane])
+                (x['timeout']|changed)[t:end,lane]) and np.all(x['motion'][t:end,lane]==motion)
             # A witnessed unsafe row before censoring cannot become unknown.
             # Stop at a changed episode/command; safety on the timeout/change
             # row takes precedence, as in the existing strict census.
@@ -151,7 +155,7 @@ def read_trace(trace):
             for u in range(t,min(end,TICKS)):
                 if x['episode'][u,lane]!=ep:break
                 observed.append(u)
-                if x['timeout'][u,lane] or x['changed'][u,lane]:break
+                if x['timeout'][u,lane] or changed[u,lane] or x['motion'][u,lane]!=motion:break
             seen_unsafe=bool(np.any(unsafe[observed,lane]))
             seen_other=bool(np.any(other[observed,lane]))
             h10='UNSAFE' if seen_unsafe else 'SAFE' if full else 'CENSORED'
@@ -161,19 +165,22 @@ def read_trace(trace):
             if first_start<0 or ep!=int(x['episode'][first_start,lane]) or first_reached:
                 continue
             first_reached=True;first_status='CENSORED'
-            prechanged=np.any(x['changed'][first_start:t+1,lane]) or np.any(x['motion'][first_start:t+1,lane]!=motion)
+            prechanged=np.any(changed[first_start:t+1,lane]) or np.any(x['motion'][first_start:t+1,lane]!=motion)
             for u in range(t,min(t+101,TICKS)):
                 if x['episode'][u,lane]!=ep:break
                 if unsafe[u,lane]:
                     first_status='UNSAFE';break
-                if prechanged or x['timeout'][u,lane] or x['changed'][u,lane] or x['motion'][u,lane]!=motion:break
+                if prechanged or x['timeout'][u,lane] or changed[u,lane] or x['motion'][u,lane]!=motion:break
                 if u==t+1 and not x['eligible'][u,lane]:break
                 if u>t and x['event'][u,lane]:break
                 if u>t and x['eligible'][u,lane] and (x['attain'][u,lane]&4):
                     first_status='SUCCESS';break
                 if u==t+100:first_status='INCOMPLETE'
+        if first_start>=0 and not first_reached:
+            same_episode=x['episode'][:,lane]==x['episode'][first_start,lane]
+            first_preterminal=bool(np.any(same_episode&x['terminal'][:,lane]))
         out.append(dict(lane=ids[lane],learning=lane>=64,events=events,
-            first_status=first_status,first_reached=first_reached,nominal_full=bool(nominal_full),nominal_survived=nominal_survived,
+            first_status=first_status,first_reached=first_reached,first_preterminal=first_preterminal,nominal_full=bool(nominal_full),nominal_survived=nominal_survived,
             initial_nominal=bool(x['nominal'][0,lane]),initial_motion=int(x['motion'][0,lane]),
             ctrl_rows=int(x['ctrl'][:,lane].sum()),other_unsafe_rows=int(other[:,lane].sum()),
             linear_rms=float(np.sqrt(np.mean(x['linear_error'][:500,lane].astype(np.float64)**2))) if nominal_full else None,
@@ -273,6 +280,7 @@ def project_tick(jax,before,after,action,layout,native_model):
         timeout=flag('r12_timeout')|trunc,truncation=trunc,changed=changed,
         joint=causes[0],ctrl=causes[1],force=causes[2],foot=causes[3],eligible=out['eligible']==1,
         episode=x['cap1_episode'],age=x['h4_age'],motion=x['h4_motion'],
+        actor_motion=x['h4_actor_motion'],assign_motion=x['h4_assign_motion'],
         direction=x['m463_direction'],phase=x['m463_phase_actual'],
         attain=out['attain'],close_reason=out['close_reason'],dose=x['m463_magnitude'],
         linear_error=jp.where(live,lin,0),yaw_error=jp.where(live,yaw,0))
@@ -288,7 +296,8 @@ def project_tick(jax,before,after,action,layout,native_model):
     raw=dict(actor_obs=before.obs['state'], command=cmd, reward=after.reward,
         previous_action=jp.where(live[:,None],after.obs['state'][:,70:99],0),
         ctrl=jp.where(live[:,None],ctrl,0),force=jp.where(live[:,None],force,0),
-        joint=jp.where(live[:,None],positions,0))
+        joint=jp.where(live[:,None],positions,0),
+        tracking=jp.where(live[:,None],jp.concatenate((obs[:,112:114],obs[:,105:106]),axis=-1),0))
     return result,dict(live_ctrl_rows=int(jp.sum(live)),terminal_ctrl_unobserved=int(jp.sum(~live)),
         source_reconstruction_discordant=int(jp.sum(expected_ctrl!=causes[1]))),jax.device_get(raw)
 
@@ -313,6 +322,7 @@ def compare_traces(reference,candidate):
             counts[name]['learning' if role else 'protected']=dict(
                 assigned=sum(v['first_status']!='UNASSIGNED' for v in q),
                 first_reached=sum(v['first_reached'] for v in q),
+                first_preterminal=sum(v['first_preterminal'] for v in q),
                 success=sum(v['first_status']=='SUCCESS' for v in q),
                 unsafe=sum(v['first_status']=='UNSAFE' for v in q),
                 censored=sum(v['first_status']=='CENSORED' for v in q),
@@ -445,7 +455,10 @@ def run_pair(root,ctx,network,payload,wrapped,initial):
     # not a claim of exact generated PPO RNG continuation.
     local=payload['local_key']
     require(local.shape==(2,) and local.dtype==jp.uint32,'PAIR_RNG')
+    bound=transport_target_bound(layout,cal)
+    require(bound<=numeric_contract(approved['band'])['target_delta_rad'],'PAIR_LAYOUT_DELTA_BOUND')
     first=same_state_witness(jax,pair,params,base.obs,jax.random.fold_in(local,0),layout)
+    first['layout_target_delta_bound_rad']=bound
     require(first['max_effective_target_delta_rad']<=numeric_contract(approved['band'])['target_delta_rad'],'PAIR_INITIAL_DELTA')
     def make_act(net,policy):
         d=net.parametric_action_distribution
@@ -503,9 +516,9 @@ def run_pair(root,ctx,network,payload,wrapped,initial):
 
 
 # A fixed-width raw artifact is separate from the 16 MiB outcome trace.
-# 2*608*128*340*4 = 211681280 payload bytes; no additional native calls.
+# 2*608*128*343*4 = 213549056 payload bytes; no additional native calls.
 RAW_FIELDS=(('logits',58),('latent',29),('action',29),('logprob',1),('actor_obs',103),
-    ('previous_action',29),('ctrl',29),('force',29),('joint',29),('command',3),('reward',1))
+    ('previous_action',29),('ctrl',29),('force',29),('joint',29),('command',3),('reward',1),('tracking',3))
 RAW_WIDTH=sum(w for _,w in RAW_FIELDS)
 RAW_MAX_BYTES=208*1024**2
 RAW_SHAPE=(2,TICKS,N,RAW_WIDTH)
@@ -604,7 +617,7 @@ def independent_policy_math(logits,latent,calibration=None):
 def raw_row_metrics(row,trace,tick,record,arm):
     q,s,ranges,c=record;d=unpack_raw(row)
     live=~(trace['terminal'][tick]|trace['truncation'][tick])
-    for k in ('ctrl','force','joint','previous_action'):
+    for k in ('ctrl','force','joint','previous_action','tracking'):
         require(np.all(d[k][~live]==0),'RAW_TERMINAL_PLACEHOLDER_'+k)
     a=d['action']
     require(np.all(np.abs(a)<=1),'RAW_ACTION_SUPPORT')
@@ -618,7 +631,12 @@ def raw_row_metrics(row,trace,tick,record,arm):
     r,m=ranges['ctrl']
     requested_bad=np.any((m!=0)&((separate<r[:,0])|(separate>r[:,1])|
         (fused<r[:,0])|(fused>r[:,1])),axis=-1)
+    delta=d['command'].astype(np.float64)-d['tracking'].astype(np.float64)
+    lin=np.sqrt(np.sum(delta[:,:2]**2,axis=-1));yaw=np.abs(delta[:,2])
+    lin=np.where(live,lin,0);yaw=np.where(live,yaw,0)
     return dict(live=int(live.sum()),requested_excess_rows=int(requested_bad.sum()),
+        tracking_residual=max(float(np.max(np.abs(lin-trace['linear_error'][tick]))),
+                              float(np.max(np.abs(yaw-trace['yaw_error'][tick])))),
         action_residual=float(np.max(np.abs(a-t))),
         logprob_residual=float(np.max(np.abs(d['logprob'][:,0]-lp))),
         previous_action_delta=float(np.max(np.abs(d['previous_action'][live]-a[live]))) if live.any() else 0.,
@@ -650,7 +668,7 @@ def read_raw_bundle(out,manifest_sha,attempt_sha,release_head):
     record=read_layout(m['layout'])
     totals=[]
     for arm,tr in enumerate(arms):
-        counts=dict(live=0,requested_excess_rows=0,action_residual=0.,logprob_residual=0.,previous_action_delta=0.,reward_sum=0.)
+        counts=dict(live=0,requested_excess_rows=0,tracking_residual=0.,action_residual=0.,logprob_residual=0.,previous_action_delta=0.,reward_sum=0.)
         for tick in range(TICKS):
             row=raw_row_metrics(data[arm,tick],tr,tick,record,arm)
             for k,v in row.items():
@@ -666,7 +684,8 @@ def read_raw_bundle(out,manifest_sha,attempt_sha,release_head):
     cmd_start=sum(w for k,w in RAW_FIELDS[:9]);cmd_end=cmd_start+3
     # Full command equality is necessary in addition to same motion label.
     cmds=data[:,:500,:,cmd_start:cmd_end]
-    same_cmd=np.all(cmds[0].view(np.uint32)==cmds[1].view(np.uint32),axis=(0,2))
+    bits=cmds.view(np.uint32)
+    same_cmd=np.all(bits[0]==bits[1],axis=(0,2)) & np.all(bits[0]==bits[0,0:1],axis=(0,2))
     lanes=[read_trace(tr)['lanes'] for tr in arms]
     matched=[];windows={}
     for i,(u,v) in enumerate(zip(*lanes)):
@@ -707,6 +726,7 @@ def project_bootstrap(source):
     require(i<j,'BOOTSTRAP_ORDER')
     source=source[:i]+("        ctx.update(r6b4_payload=payload,r6b4_network=net,r6b4_pair=r6b4_run_pair)\n"
         "        result=r6b4_run_pair(root,ctx,net,payload,wrapped,initial)\n")+source[j:]
+    edit('raw_budget=r5f_evidence_budget(lane_plan())','diagnostic_budget=r6b4_scope.copy()')
     tree=ast.parse(source)
     require(len(tree.body)==1 and isinstance(tree.body[0],ast.FunctionDef)
         and tree.body[0].name=='r6b4_bootstrap','BOOTSTRAP_AST')
@@ -721,7 +741,7 @@ def held_bootstrap():
     from pathlib import Path
     require(blob(Path(inspect.getfile(p)).read_bytes())==BOOTSTRAP_BLOB,'BOOTSTRAP_SOURCE')
     source=project_bootstrap(inspect.getsource(p.r5f_run))
-    scope=dict(vars(p),r6b4_online_identity=online_identity,r6b4_run_pair=run_pair)
+    scope=dict(vars(p),r6b4_online_identity=online_identity,r6b4_run_pair=run_pair,r6b4_scope=SCOPE)
     exec(compile(source,'<held R6B4 bootstrap>','exec'),scope)
     return scope['r6b4_bootstrap']
 
@@ -732,7 +752,7 @@ def held_bootstrap():
 def numeric_contract(band):
     require(type(band) is float and band==.02,'PROPOSED_BAND')
     return dict(band=band,target_delta_rad=.01001,action_residual=5e-6,
-        logprob_residual=5e-4,nominal_ticks=500,nominal_common_min=12,
+        logprob_residual=5e-4,tracking_residual=5e-6,nominal_ticks=500,nominal_common_min=12,
         nominal_motion_min=1,linear_multiplier=1.05,linear_add=.02,
         yaw_multiplier=1.05,yaw_add=.03,reached_per_role=24,
         strict_h10_per_role=1,strict_first_success=1,common_known_per_role=1)
@@ -763,15 +783,19 @@ def diagnostic_decision(report,raw,band):
             and all(b[role]['ctrl_rows']==0 for role in roles),
         initial_target=raw['same_state_target_delta']<=c['target_delta_rad'],
         policy_math=all(a['action_residual']<=c['action_residual']
-            and a['logprob_residual']<=c['logprob_residual'] for a in raw['arms']),
+            and a['logprob_residual']<=c['logprob_residual']
+            and a['tracking_residual']<=c['tracking_residual'] for a in raw['arms']),
         nominal_survival=not report['lost_nominal_lanes'],
         nominal_tracking=all(w['candidate_linear']<=c['linear_multiplier']*w['reference_linear']+c['linear_add']
             and w['candidate_yaw']<=c['yaw_multiplier']*w['reference_yaw']+c['yaw_add'] for w in win.values()),
         common_other_safety=all(w[2]<=w[1] for w in strata.values()),
         strict_h10=all(b[role]['strict_h10']>=c['strict_h10_per_role'] for role in roles),
         strict_first_success=sum(b[role]['success'] for role in roles)>=c['strict_first_success'])
-    status=('DIRECTIONAL_EVIDENCE_ONLY' if all(coverage.values()) and all(checks.values()) else
-        'DIAGNOSTIC_HOLD' if all(coverage.values()) else 'DIAGNOSTIC_INCONCLUSIVE')
+    hard=('request_support','initial_target','policy_math','nominal_survival',
+          'nominal_tracking','common_other_safety')
+    status=('DIAGNOSTIC_HOLD' if any(not checks[k] for k in hard) else
+        'DIAGNOSTIC_INCONCLUSIVE' if not all(coverage.values()) else
+        'DIRECTIONAL_EVIDENCE_ONLY' if all(checks.values()) else 'DIAGNOSTIC_HOLD')
     return dict(status=status,coverage=coverage,checks=checks,known_common_by_role=support,
         unknown_matched_first=unknown,common_safety_strata=[dict(role=k[0],motion=k[1],direction=k[2],
             phase=k[3],dose=k[4],repeat=k[5],pairs=w[0],reference_unsafe=w[1],candidate_unsafe=w[2])
@@ -921,3 +945,18 @@ def main(argv=None):
             attempt_sha256=pin,error=repr(exc)[:2048],training_authorized=False))
         raise
     finally:p._R5F_CONTEXT=None
+
+
+def transport_target_bound(layout,c):
+    """Guard-adjusted piecewise-linear bound before any paired native step."""
+    q,s,b,m=layout
+    q=np.asarray(q,np.float64);s=float(s);b=np.asarray(b,np.float64)
+    lo,hi,kl,ku,sl,su=(np.asarray(v,np.float64) for v in c[:6])
+    oldlo=np.where(m!=0,np.clip((b[:,0]-q)/s,-1,1),-1.)
+    oldhi=np.where(m!=0,np.clip((b[:,1]-q)/s,-1,1),1.)
+    t=np.stack((-np.ones(29),np.ones(29),kl,ku,oldlo,oldhi))
+    y=np.where(t<kl,lo+sl*(t+1),np.where(t>ku,hi-su*(1-t),t))
+    ref=np.clip(t,oldlo,oldhi)
+    # Bound arithmetic rounding separately; endpoints were inward calibrated.
+    guard=8*np.finfo(np.float32).eps*np.maximum(1.,np.maximum(np.abs(q)+s,np.max(np.abs(b),axis=1)))
+    return float(np.max(s*np.abs(y-ref)+guard))
