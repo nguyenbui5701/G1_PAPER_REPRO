@@ -446,6 +446,7 @@ def run_pair(root,ctx,network,payload,wrapped,initial):
     local=payload['local_key']
     require(local.shape==(2,) and local.dtype==jp.uint32,'PAIR_RNG')
     first=same_state_witness(jax,pair,params,base.obs,jax.random.fold_in(local,0),layout)
+    require(first['max_effective_target_delta_rad']<=numeric_contract(approved['band'])['target_delta_rad'],'PAIR_INITIAL_DELTA')
     def make_act(net,policy):
         d=net.parametric_action_distribution
         def act(obs,key):
@@ -490,7 +491,10 @@ def run_pair(root,ctx,network,payload,wrapped,initial):
         release_head=ctx['release_head'],numeric_sha256=approved['sha256'],layout=raw_layout)
     manifest_pin=write_once(ctx['out']/'r6b4_raw_manifest.json',manifest)
     independent=read_raw_bundle(ctx['out'],manifest_pin,ctx['attempt_sha256'],ctx['release_head'])
-    return dict(report,trace_sha256=pin,raw_manifest_sha256=manifest_pin,independent_raw=independent,
+    decision=diagnostic_decision(report,independent,approved['band'])
+    return dict(report,status=decision['status'],diagnostic_decision=decision,scope=SCOPE.copy(),
+        promotion_authorized=False,production_optimizer_updates=0,
+        trace_sha256=pin,raw_manifest_sha256=manifest_pin,independent_raw=independent,
         parent_sha256=PARENT_SHA,
         typed_payload_unchanged=True,typed_payload_serialized_sha256=frozen,
         same_state=first,calibration_sha256=cal.digest,dr_fields=list(dr_fields),
@@ -513,7 +517,7 @@ def numeric_digest(band):
     from hashlib import sha256
     import json
     require(type(band) is float and 0<band<1,'BAND')
-    return sha256((json.dumps({'band':band},sort_keys=True,separators=(',',':'),
+    return sha256((json.dumps(numeric_contract(band),sort_keys=True,separators=(',',':'),
         allow_nan=False)+'\n').encode()).hexdigest()
 
 
@@ -611,7 +615,10 @@ def raw_row_metrics(row,trace,tick,record,arm):
     for k,(r,m) in ranges.items():
         bad=np.any((m!=0)&((d[k]<r[:,0])|(d[k]>r[:,1])),axis=-1)
         require(np.array_equal(bad[live],trace[k][tick,live]),'RAW_FLAG_'+k)
-    return dict(live=int(live.sum()),
+    r,m=ranges['ctrl']
+    requested_bad=np.any((m!=0)&((separate<r[:,0])|(separate>r[:,1])|
+        (fused<r[:,0])|(fused>r[:,1])),axis=-1)
+    return dict(live=int(live.sum()),requested_excess_rows=int(requested_bad.sum()),
         action_residual=float(np.max(np.abs(a-t))),
         logprob_residual=float(np.max(np.abs(d['logprob'][:,0]-lp))),
         previous_action_delta=float(np.max(np.abs(d['previous_action'][live]-a[live]))) if live.any() else 0.,
@@ -643,11 +650,11 @@ def read_raw_bundle(out,manifest_sha,attempt_sha,release_head):
     record=read_layout(m['layout'])
     totals=[]
     for arm,tr in enumerate(arms):
-        counts=dict(live=0,action_residual=0.,logprob_residual=0.,previous_action_delta=0.,reward_sum=0.)
+        counts=dict(live=0,requested_excess_rows=0,action_residual=0.,logprob_residual=0.,previous_action_delta=0.,reward_sum=0.)
         for tick in range(TICKS):
             row=raw_row_metrics(data[arm,tick],tr,tick,record,arm)
             for k,v in row.items():
-                counts[k]=counts[k]+v if k in ('live','reward_sum') else max(counts[k],v)
+                counts[k]=counts[k]+v if k in ('live','reward_sum','requested_excess_rows') else max(counts[k],v)
         counts['terminal_unobserved']=N*TICKS-counts['live']
         totals.append(counts)
     a,b=(unpack_raw(data[k,0]) for k in (0,1))
@@ -661,11 +668,18 @@ def read_raw_bundle(out,manifest_sha,attempt_sha,release_head):
     cmds=data[:,:500,:,cmd_start:cmd_end]
     same_cmd=np.all(cmds[0].view(np.uint32)==cmds[1].view(np.uint32),axis=(0,2))
     lanes=[read_trace(tr)['lanes'] for tr in arms]
-    matched=[v['lane'] for i,(u,v) in enumerate(zip(*lanes))
-        if same_cmd[i] and u['nominal_full'] and v['nominal_full']]
+    matched=[];windows={}
+    for i,(u,v) in enumerate(zip(*lanes)):
+        if not (same_cmd[i] and u['nominal_full'] and v['nominal_full']):continue
+        matched.append(v['lane'])
+        windows.setdefault(str(v['initial_motion']),[]).append(
+            (u['linear_rms'],v['linear_rms'],u['yaw_rms'],v['yaw_rms']))
+    common={k:dict(n=len(rows),reference_linear=float(np.mean(rows,axis=0)[0]),
+        candidate_linear=float(np.mean(rows,axis=0)[1]),reference_yaw=float(np.mean(rows,axis=0)[2]),
+        candidate_yaw=float(np.mean(rows,axis=0)[3])) for k,rows in windows.items()}
     return dict(arms=totals,same_state_exact=True,
         same_state_target_delta=float(np.max(np.abs(requested-eff))),
-        exact_command_nominal_lanes=matched,raw_sha256=m['raw_sha256'],
+        exact_command_nominal_lanes=matched,exact_command_nominal_windows=common,raw_sha256=m['raw_sha256'],
         native_live_flags_recomputed=True,likelihood_residuals_descriptive=True,
         full_actor_replay_verified=False,qualification='DESCRIPTIVE_ONLY',training_authorized=False)
 
@@ -710,3 +724,200 @@ def held_bootstrap():
     scope=dict(vars(p),r6b4_online_identity=online_identity,r6b4_run_pair=run_pair)
     exec(compile(source,'<held R6B4 bootstrap>','exec'),scope)
     return scope['r6b4_bootstrap']
+
+
+# Prospective diagnostic thresholds from R6B.3, plus explicit numerical
+# reconstruction tolerances proposed before any native evidence. This is
+# neither a governance revision nor an approval. No production release.
+def numeric_contract(band):
+    require(type(band) is float and band==.02,'PROPOSED_BAND')
+    return dict(band=band,target_delta_rad=.01001,action_residual=5e-6,
+        logprob_residual=5e-4,nominal_ticks=500,nominal_common_min=12,
+        nominal_motion_min=1,linear_multiplier=1.05,linear_add=.02,
+        yaw_multiplier=1.05,yaw_add=.03,reached_per_role=24,
+        strict_h10_per_role=1,strict_first_success=1,common_known_per_role=1)
+
+
+def diagnostic_decision(report,raw,band):
+    c=numeric_contract(band)
+    roles=('protected','learning')
+    r=report['counts']['reference'];b=report['counts']['candidate']
+    win=raw['exact_command_nominal_windows']
+    strata={};unknown=0
+    for item in report['matched_first_events']:
+        a,z=item['reference'],item['candidate']
+        u,v=a['other_unsafe_h10'],z['other_unsafe_h10']
+        if u is None or v is None:
+            unknown+=1;continue
+        role='learning' if item['learning'] else 'protected'
+        key=(role,a['motion'],a['direction'],a['phase'],a['dose'],a['repeat'])
+        w=strata.setdefault(key,[0,0,0])
+        w[0]+=1;w[1]+=int(u);w[2]+=int(v)
+    support={role:sum(w[0] for k,w in strata.items() if k[0]==role) for role in roles}
+    coverage=dict(reached=all(q[role]['first_reached']>=c['reached_per_role']
+        for q in (r,b) for role in roles),
+        nominal_windows=sum(w['n'] for w in win.values())>=c['nominal_common_min']
+            and all(win.get(str(i),{}).get('n',0)>=c['nominal_motion_min'] for i in range(6)),
+        common_other_safety=all(n>=c['common_known_per_role'] for n in support.values()))
+    checks=dict(request_support=raw['arms'][1]['requested_excess_rows']==0
+            and all(b[role]['ctrl_rows']==0 for role in roles),
+        initial_target=raw['same_state_target_delta']<=c['target_delta_rad'],
+        policy_math=all(a['action_residual']<=c['action_residual']
+            and a['logprob_residual']<=c['logprob_residual'] for a in raw['arms']),
+        nominal_survival=not report['lost_nominal_lanes'],
+        nominal_tracking=all(w['candidate_linear']<=c['linear_multiplier']*w['reference_linear']+c['linear_add']
+            and w['candidate_yaw']<=c['yaw_multiplier']*w['reference_yaw']+c['yaw_add'] for w in win.values()),
+        common_other_safety=all(w[2]<=w[1] for w in strata.values()),
+        strict_h10=all(b[role]['strict_h10']>=c['strict_h10_per_role'] for role in roles),
+        strict_first_success=sum(b[role]['success'] for role in roles)>=c['strict_first_success'])
+    status=('DIRECTIONAL_EVIDENCE_ONLY' if all(coverage.values()) and all(checks.values()) else
+        'DIAGNOSTIC_HOLD' if all(coverage.values()) else 'DIAGNOSTIC_INCONCLUSIVE')
+    return dict(status=status,coverage=coverage,checks=checks,known_common_by_role=support,
+        unknown_matched_first=unknown,common_safety_strata=[dict(role=k[0],motion=k[1],direction=k[2],
+            phase=k[3],dose=k[4],repeat=k[5],pairs=w[0],reference_unsafe=w[1],candidate_unsafe=w[2])
+            for k,w in sorted(strata.items())],learning_verified=False,production_release_ready=False)
+
+
+SOURCE_BASE='8856c5d98dd10a7cb546d00c86c8e7faa144ab64'
+ROOT='G1_RESEARCH_RULES.md'
+ROOT_BLOB='9c7ec43650880de823e196b56c367559fb6b9a08'
+OLD=b'H4IARL_CAP1_GO: '
+CLOSED=b'H4IARL_CAP1_CONSUMED: '
+MARKER=b'H4IARL_CAP1_R6B4_GO: '
+ID='H4IARL_CAP1_R6B4_GO'
+OUT='m463_runs/m470_h4_m42_cap_r6b4'
+LAUNCHER='m463_iarl_cap1_r6b4_launcher.sh'
+SCOPE=dict(reset_lanes=N,protected_lanes=64,learning_lanes=64,ticks=TICKS,arms=2,
+    native_steps=MAX_TRANSITIONS,optimizer_updates=0,normalizer_updates=0,
+    constructor_calls=1,abstract_reset_traces=1,watchdog_seconds=3600,
+    raw_max_bytes=RAW_MAX_BYTES,trace_max_bytes=TRACE_MAX_BYTES)
+SOURCE_FILES={'research/active_recovery/cap1/r6b4_diagnostic.py',
+    'research/active_recovery/cap1/test_r6b4_diagnostic.py',LAUNCHER}
+ALLOWED=SOURCE_FILES|{'docs/research_rules/'+k+'.md' for k in
+    ('CURRENT_STATE','ACTIVE_EXPERIMENT','TASK_LEDGER','CHANGELOG','EVIDENCE_INDEX','M41_IARL_RAC')}
+
+
+def marker_payload(source_head,launcher_sha):
+    import re
+    require(re.fullmatch('[0-9a-f]{40}',source_head) and re.fullmatch('[0-9a-f]{64}',launcher_sha),
+        'MARKER_PINS')
+    return dict(id=ID,source_head=source_head,launcher_sha256=launcher_sha,
+        parent_sha256=PARENT_SHA,output=OUT,scope=SCOPE.copy(),
+        numeric=dict(band=.02,sha256=numeric_digest(.02)),training_authorized=False,
+        promotion_authorized=False)
+
+
+def release_marker(old,new,source_head,launcher_sha):
+    import re
+    from hashlib import sha1
+    from .qualification_admission import canonical
+    require(sha1(b'blob '+str(len(old)).encode()+b'\0'+old).hexdigest()==ROOT_BLOB,'ROOT_PIN')
+    active=lambda raw:re.findall(rb'(?m)^[A-Z0-9_]+_GO:.*$',raw)
+    prior=active(old)
+    require(len(prior)==1 and prior[0].startswith(OLD) and CLOSED not in old
+        and MARKER not in old and old.endswith(b'\n'),'OLD_MARKER')
+    auth=marker_payload(source_head,launcher_sha)
+    expected=old.replace(prior[0],CLOSED+prior[0][len(OLD):],1)+MARKER+canonical(auth)
+    require(new==expected and active(new)==[(MARKER+canonical(auth)).rstrip(b'\n')],'ROOT_DELTA')
+    return auth
+
+
+def release_admission(root,head):
+    import re
+    from pathlib import Path
+    from .qualification_admission import git
+    root=Path(root).resolve()
+    require(re.fullmatch('[0-9a-f]{40}',head) and git(root,'rev-parse','HEAD').decode().strip()==head
+        and git(root,'symbolic-ref','--short','HEAD').decode().strip()=='experiment/b1-hardware-scaled'
+        and not git(root,'status','--porcelain','--untracked-files=no'),'RELEASE_HEAD')
+    parents=git(root,'rev-list','--parents','-n','1',head).decode().split()
+    require(len(parents)==2 and parents[0]==head,'RELEASE_PARENT')
+    source=parents[1]
+    require(git(root,'diff','--name-only',source,head).decode().splitlines()==[ROOT]
+        and git(root,'rev-parse',source+':'+ROOT).decode().strip()==ROOT_BLOB,'ROOT_ONLY')
+    require(git(root,'merge-base',SOURCE_BASE,source).decode().strip()==SOURCE_BASE,'SOURCE_LINEAGE')
+    delta=git(root,'diff','--name-status',SOURCE_BASE,source).decode().splitlines()
+    changes={}
+    for line in delta:
+        parts=line.split('\t')
+        require(len(parts)==2 and parts[0] in ('A','M') and parts[1] in ALLOWED,'SOURCE_DELTA')
+        changes[parts[1]]=parts[0]
+    require(SOURCE_FILES<=set(changes) and changes[LAUNCHER]=='A','SOURCE_SCOPE')
+    for name in SOURCE_FILES|{ROOT}:
+        p=root/name
+        require(p.is_file() and not p.is_symlink() and p.resolve()==p,'SOURCE_PATH')
+        require(p.read_bytes()==git(root,'show',head+':'+name),'SOURCE_BYTES')
+        if name.endswith('.py'):compile(p.read_bytes(),name,'exec')
+    old=git(root,'show',source+':'+ROOT);new=(root/ROOT).read_bytes()
+    auth=release_marker(old,new,source,file_digest(root/LAUNCHER))
+    return auth,dict(source_head=source,source_delta=sorted(changes),bootstrap_blob=BOOTSTRAP_BLOB)
+
+
+def diagnostic_storage(out):
+    from pathlib import Path
+    import shutil
+    out=Path(out)
+    allowed={'attempt.json':65536,'r6b4_trace.npz':TRACE_MAX_BYTES,'r6b4_raw.npy':RAW_MAX_BYTES,
+        'r6b4_raw_manifest.json':65536,'report.json':256*1024,'stop.json':256*1024}
+    total=0
+    for p in out.iterdir():
+        require(p.name in allowed and p.is_file() and not p.is_symlink()
+            and p.stat().st_size<=allowed[p.name],'DIAGNOSTIC_FILE')
+        total+=p.stat().st_size
+    require(total<=336*1024**2 and shutil.disk_usage(out).free>=2*1024**3,'DIAGNOSTIC_STORAGE')
+    return total
+
+
+def main(argv=None):
+    """Future one-use zero-SGD route. No root authorization exists yet."""
+    import argparse
+    import os
+    import shutil
+    from pathlib import Path
+    from . import production as p,qualification_admission as qa,edge_admission
+    import m463_push_ppo_train as t
+    parser=argparse.ArgumentParser()
+    parser.add_argument('--expected-head',required=True)
+    for name in ('checkpoint','restore-report','reward-report'):
+        parser.add_argument('--'+name,type=Path,required=True)
+    args=parser.parse_args(argv);root=Path(__file__).resolve().parents[3]
+    require(Path.cwd().resolve()==root and all(x is None for x in
+        (p._R5F_CONTEXT,p._PRODUCTION_CONTEXT,qa._CONTEXT,edge_admission._CONTEXT))
+        and t.ssrpc_static_no_native(),'ENTRY')
+    auth,evidence=release_admission(root,args.expected_head)
+    bootstrap=held_bootstrap()
+    require(t.ssrpc_static_no_native(),'PREFLIGHT_NATIVE')
+    out=root/OUT
+    require(out.parent.is_dir() and not out.parent.is_symlink() and not out.exists()
+        and not out.is_symlink() and shutil.disk_usage(out.parent).free>=2*1024**3+(336+17)*1024**2,'RESERVATION')
+    out.mkdir(exist_ok=False)
+    pin=qa.write_once(out/'attempt.json',dict(authorization=auth,release_head=args.expected_head,pid=os.getpid()))
+    fd=os.open(out,os.O_RDONLY|os.O_DIRECTORY)
+    try:os.fsync(fd)
+    finally:os.close(fd)
+    # G1 is only the existing scheduler/DR lifetime selector, not an old
+    # authorization. The private projected route selects exactly online128.
+    ctx=dict(root=root,out=out,pid=os.getpid(),authorization=auth,release_head=args.expected_head,
+        attempt_sha256=pin,args=args,qualification_role='CAP1_WRAPPED_DIFFERENTIAL',
+        training_authorized=False,run_attempted=False,constructor_attempted=False,reset_attempted=False,
+        r5f_attempted=False,r5f_scope=SCOPE.copy(),r5f_revision='G1',r5f_typed_parent_verified=False,
+        environment=None,env_type=None,config=None,r6b4_numeric_approval=auth['numeric'])
+    p._R5F_CONTEXT=ctx
+    try:
+        result=bootstrap(root,args,ctx,evidence)
+        require(result['status'] in ('DIRECTIONAL_EVIDENCE_ONLY','DIAGNOSTIC_HOLD','DIAGNOSTIC_INCONCLUSIVE')
+            and result['scope']==SCOPE and result['physical_transitions']==MAX_TRANSITIONS
+            and result['optimizer_updates']==result['production_optimizer_updates']==result['normalizer_updates']==0
+            and result['production_committed_rollouts']==0
+            and result['training_authorized'] is result['promotion_authorized'] is False
+            and result['typed_payload_unchanged'] is True and p.r5f_require_context(root) is ctx,'RESULT')
+        result.update(authorization=auth,release_head=args.expected_head,attempt_sha256=pin,
+            diagnostic_bytes_before_report=diagnostic_storage(out))
+        digest=qa.write_once(out/'report.json',result)
+        diagnostic_storage(out)
+        print('CAP1_R6B4_RESULT '+digest,flush=True)
+    except BaseException as exc:
+        qa.write_once(out/'stop.json',dict(status='STOP',release_head=args.expected_head,
+            attempt_sha256=pin,error=repr(exc)[:2048],training_authorized=False))
+        raise
+    finally:p._R5F_CONTEXT=None
