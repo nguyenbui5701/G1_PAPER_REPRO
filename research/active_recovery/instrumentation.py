@@ -337,7 +337,7 @@ def make_nq1_held_source(raw,**spec):
   h4x_audit_fn('epoch', keys=epoch_keys, local_key=local_key,
                 training_state=training_state, env_state=env_state)
   carry=_strip_weak_type((training_state,env_state,epoch_keys))
-  for nq1_index in range(19):
+  for nq1_index in range(6):
     carry,evidence=diagnostic_step(carry,None)
     evidence=jax.device_get(_unpmap(evidence))
     h4x_audit_fn('extension_nq1_unroll',index=nq1_index+1,evidence=evidence,

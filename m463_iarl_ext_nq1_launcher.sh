@@ -22,7 +22,7 @@ setup_env() {
   unset LD_LIBRARY_PATH PYTHONHOME
   export PYTHONPATH="$base/G1_M3_11E_PPO_CLOUDPICKLE_OVERLAY_V1/overlays/cloudpickle_20261107_111524_3962615:$base/G1_M3_11D_PPO_GYM_ISOLATED_REPAIR_V1/overlays/wheels_20261107_111000_3952924:$base/G1_M3_11C_PPO_MANIFEST_REPAIR_V1/overlays/wheels_20261107_110316_3940764:$base/G1_M3_7_G1_MJX_GPU_ONE_STEP_V1/source/mujoco_playground_2025:$root"
 }
-out=m463_runs/m470_h4_iarl_v1_ext_nq1_r3
+out=m463_runs/m470_h4_iarl_v1_ext_nq1_r4
 log=${out}_outer.log
 receipt=${out}_outer.receipt.json
 if [[ ! -d m463_runs || -L m463_runs || -e "$out" || -L "$out" || -e "$log" || -L "$log" || -e "$receipt" || -L "$receipt" ]]; then
