@@ -8,7 +8,7 @@ from types import SimpleNamespace
 from . import acceptance as a, runtime as rt, nq1_core as n
 from .reward_extension import coordination_audit
 
-MARKER='H4IARL_EXT_NQ1_GO'
+MARKER='H4IARL_EXT_NQ1_R1_GO'
 LAUNCHER='m463_iarl_ext_nq1_launcher.sh'
 ROOT=a.ROOT
 BRANCH='experiment/iarl-v1-recovery'
@@ -66,9 +66,24 @@ def source_projection(root):
     return ready,dict(held_sha256=a.sha(held.encode()),generated_sha256=a.sha(ready.encode()),
         contract_sha256=a.sha(a.canon(contract()).encode()),launcher_sha256=n.sha(root/LAUNCHER))
 
+CALLS=('h4c_dependency_pins','h4m12_tree_equal','h4x_file_pin','m470_fingerprint','ptr_clear_bootstrap','ptr_clear_lat_counters','ptr_clear_lat_verify_typed_payload','ptr_reset_model_check','ssrpc_static_no_native')
+CONSTS=('H3_CAUSAL_RESTORE_SHA','H3_FP','H4M12_PARENT','H4R_REWARD_SHA','H4_ORBAX_SHA','SEED1_SHA')
+
+def legacy_bindings(t):
+    from m463_instrument_brax import h4c_git_blob
+    for name in CALLS:n.require(callable(getattr(t,name,None)),'LEGACY_BINDING '+name)
+    for name in CONSTS:n.require(hasattr(t,name),'LEGACY_BINDING '+name)
+    n.require(h4c_git_blob(b'')=='e69de29bb2d1d6434b8b29ae775ad8c2e48c5391','GIT_BLOB_HELPER')
+
+def verify_wrapper(wrapper):
+    from m463_instrument_brax import h4c_git_blob
+    n.require(h4c_git_blob(wrapper.read_bytes())=='2c09c8268a29d14c832dd07050575e4541ee98af','WRAPPER')
+
 def admission(root,auth):
     import m463_push_ppo_train as t
     n.require(t.ssrpc_static_no_native() and authorize(root)==auth,'STATIC_ENTRY')
+    legacy_bindings(t)
+    n.require(t.ssrpc_static_no_native(),'STATIC_BINDINGS_NATIVE_IMPORT')
     n.require(shutil.disk_usage(root/'m463_runs').free>=2*1024**3+n.ARTIFACT_CAP+n.LOG_CAP,'DISK')
     ready,pins=source_projection(root)
     n.require(t.ssrpc_static_no_native() and all(auth[k]==v for k,v in pins.items()),'GENERATED_PIN')
@@ -183,7 +198,7 @@ def producer(args,auth,out):
     deps=t.h4c_dependency_pins(api)
     n.require(deps==old['h4x_brax_dependencies']==parent['dependencies'],'DEPENDENCIES')
     wrapper=Path(inspect.getfile(brax_wrapper)).resolve()
-    n.require(t.h4c_git_blob(wrapper.read_bytes())=='2c09c8268a29d14c832dd07050575e4541ee98af','WRAPPER')
+    verify_wrapper(wrapper)
     for name,path in pins.items():
         mod=sys.modules.get(name);n.require(mod is not None and Path(mod.__file__).resolve()==Path(path),'MODULE '+name)
     train_cfg=copy.deepcopy(api['source_cfg']);n.require(bool(train_cfg.push_config.enable),'SOURCE_PUSH')
@@ -334,6 +349,7 @@ def main(argv=None):
     if args.role=='describe':
         import m463_push_ppo_train as t
         n.require(t.ssrpc_static_no_native(),'DESCRIBE_NATIVE_IMPORT')
+        legacy_bindings(t)
         n.require(git(ROOT,'symbolic-ref','--short','HEAD')==BRANCH
             and not git(ROOT,'status','--porcelain','--untracked-files=no'),'DESCRIBE_HEAD')
         for path in (ROOT/'research/active_recovery').glob('*.py'):

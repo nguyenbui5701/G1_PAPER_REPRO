@@ -56,4 +56,43 @@ class EdgeTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError,'TRACE_UNROLL_EDGE'):n.trace_summary(np,[a,b])
         b['h4_boundary'][0,0]=1;self.assertEqual(n.trace_summary(np,[a,b])['ticks'],64)
 
+class TestLegacyBindings(unittest.TestCase):
+    def fixture(self):
+        from types import SimpleNamespace
+        from . import nq1
+        return SimpleNamespace(**{k:(lambda:None) for k in nq1.CALLS},
+                               **{k:'x' for k in nq1.CONSTS})
+
+    def test_known_blob_and_real_exports(self):
+        from . import nq1
+        import m463_push_ppo_train as t
+        from m463_instrument_brax import h4c_git_blob
+        self.assertTrue(t.ssrpc_static_no_native())
+        self.assertEqual(h4c_git_blob(b''),'e69de29bb2d1d6434b8b29ae775ad8c2e48c5391')
+        nq1.legacy_bindings(t)
+        self.assertTrue(t.ssrpc_static_no_native())
+
+    def test_complete_fixture(self):
+        from . import nq1
+        nq1.legacy_bindings(self.fixture())
+
+    def test_missing_binding(self):
+        from . import nq1
+        t=self.fixture();del t.ptr_clear_bootstrap
+        with self.assertRaisesRegex(RuntimeError,'LEGACY_BINDING ptr_clear_bootstrap'):
+            nq1.legacy_bindings(t)
+
+    def test_noncallable_binding(self):
+        from . import nq1
+        t=self.fixture();t.h4x_file_pin=3
+        with self.assertRaisesRegex(RuntimeError,'LEGACY_BINDING h4x_file_pin'):
+            nq1.legacy_bindings(t)
+
+    def test_wrong_wrapper_fails_closed(self):
+        from . import nq1
+        with tempfile.TemporaryDirectory() as d:
+            p=Path(d)/'wrapper.py';p.write_bytes(b'bad')
+            with self.assertRaisesRegex(RuntimeError,'NQ1_WRAPPER'):
+                nq1.verify_wrapper(p)
+
 if __name__=='__main__':unittest.main()
