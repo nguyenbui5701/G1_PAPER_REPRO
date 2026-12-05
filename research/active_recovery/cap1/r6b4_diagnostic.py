@@ -280,7 +280,67 @@ def lc_failure_differential(jax,jp,transition,old,w,source,actual,eager):
     return result
 
 
-def project_tick(jax,before,after,action,layout,native_model,*,failure_path=None,tick=-1,arm=-1):
+def make_lc_row_replay(jax,jp,transition):
+    """Fixed compiled scalar-vmapped LC replay; never an acceptance fallback."""
+    return jax.jit(jax.vmap(lambda old,w,source: transition(jp,old,w,source)))
+
+
+def lc_primary_diff(expected,actual):
+    """Exact finite carry/output/reward and independent native bad witness."""
+    diff=lc_replay_diff(expected,actual)
+    for name,fields in (('expected',expected),('native',actual)):
+        bad=np.asarray(fields['bad'])
+        positive=np.asarray(fields['__bad_positive'])
+        if (bad.dtype!=np.int32 or positive.dtype!=np.bool_
+                or bad.shape!=positive.shape or np.any(bad!=0) or np.any(positive)):
+            diff['__'+name+'_bad_nonzero']=int(np.count_nonzero(bad))
+    return diff
+
+
+RETAINED_LC_FAILURE_SHA='ae63ec0cddc3821b7775e2117ace0ed18d54fef22fd79a070d8cae39325af1d1'
+
+
+def qualify_retained_lc_failure(jax,path):
+    """Read-only same-input CUDA qualification; no environment or SGD.
+    Requires distinct Owner qualification authority. No eager fallback.
+    """
+    from pathlib import Path
+    import jax.numpy as jp
+    from ..lc.integration import transition
+    from ..v3 import config as c
+    path=Path(path)
+    require(jax.__version__=='0.4.35' and jax.default_backend()=='gpu'
+            and jax.local_device_count()==jax.process_count()==1,'LC_FIXTURE_DEVICE')
+    require(path.is_file() and not path.is_symlink() and path.stat().st_size==182868
+            and file_digest(path)==RETAINED_LC_FAILURE_SHA,'LC_FIXTURE_PIN')
+    with np.load(path,allow_pickle=False) as z:
+        groups={name:{k.split('__',1)[1]:z[k] for k in z.files if k.startswith(name+'__')}
+                for name in ('old','witness','source','expected','observed')}
+        require(sum(map(len,groups.values()))==len(z.files),'LC_FIXTURE_GROUPS')
+    old,w,source,eager,actual=(groups[k] for k in ('old','witness','source','expected','observed'))
+    require(set(old)==set(c.CARRY) and set(w)==set(c.WITNESS)
+            and set(eager)==set(actual)==(set(c.CARRY)|set(c.OUTPUT)|{'__reward','__bad_positive'}),
+            'LC_FIXTURE_SCHEMA')
+    require(all(a.shape[0]==N and np.isfinite(a).all() for g in groups.values() for a in g.values()),
+            'LC_FIXTURE_FINITE')
+    historic=lc_replay_diff(eager,actual)
+    require(set(historic)=={'trend','shadow_trend'} and historic['trend']['elements']==23
+            and historic['shadow_trend']['elements']==27,'LC_FIXTURE_HISTORY')
+    require(not np.any(actual['bad']) and not np.any(eager['bad']),'LC_FIXTURE_BAD')
+    # R1 recorded the replay predicate twice; recover actual from native int bad.
+    actual['__bad_positive']=actual['bad']>0
+    nxt,out=jax.device_get(jax.block_until_ready(make_lc_row_replay(jax,jp,transition())(
+        *jax.tree_util.tree_map(jp.asarray,(old,w,source)))))
+    expected=dict(nxt,**{k:out[k] for k in c.OUTPUT},
+                  __reward=out['delivered'],__bad_positive=out['bad']>0)
+    mismatch=lc_primary_diff(expected,actual)
+    require(not mismatch,'LC_FIXTURE_PRIMARY '+repr(mismatch)[:1024])
+    return dict(status='RETAINED_LC_EXACT_PASS',fixture_sha256=RETAINED_LC_FAILURE_SHA,
+                primary='jit_vmap_scalar',native_fields=len(actual),native_difference=mismatch,
+                native_steps=0,optimizer_updates=0,training_authorized=False)
+
+
+def project_tick(jax,before,after,action,layout,native_model,*,lc_replay,failure_path=None,tick=-1,arm=-1):
     """Read actual wrapper endpoints and replay the unchanged LC transition.
 
     No extra environment step. On done, after.data/obs are AutoReset values;
@@ -312,31 +372,32 @@ def project_tick(jax,before,after,action,layout,native_model,*,failure_path=None
     old={k:previous[c.PREFIX+k] for k in c.CARRY}
     w={k:x[c.PREFIX+k] for k in c.WITNESS}
     source=source_row(jp,x)
-    nxt,out=transition()(jp,old,w,source)
-    def exact(a,b):
-        return a.shape==b.shape and a.dtype==b.dtype and bool(jp.all(jp.isfinite(a)&jp.isfinite(b)&(a==b)&
-            ((jp.signbit(a)==jp.signbit(b)) if jp.issubdtype(a.dtype,jp.floating) else True)))
-    expected={**nxt,**{k:out[k] for k in c.OUTPUT}}
-    if not (all(exact(v,x[c.PREFIX+k]) for k,v in expected.items())
-            and exact(after.reward,out['delivered']) and not jp.any(out['bad']>0)):
-        # Do not turn an alternative arithmetic path or tolerance into PASS.
-        actual={k:x[c.PREFIX+k] for k in expected}
-        expected=dict(expected,__reward=out['delivered'],__bad_positive=jp.zeros_like(out['bad'],dtype=jp.bool_))
-        actual=dict(actual,__reward=after.reward,__bad_positive=out['bad']>0)
+    nxt,out=jax.block_until_ready(lc_replay(old,w,source))
+    expected=dict(nxt,**{k:out[k] for k in c.OUTPUT},
+                  __reward=out['delivered'],__bad_positive=out['bad']>0)
+    actual={k:x[c.PREFIX+k] for k in (*c.CARRY,*c.OUTPUT)}
+    actual=dict(actual,__reward=after.reward,__bad_positive=actual['bad']>0)
+    expected_host,actual_host=jax.device_get((expected,actual))
+    primary=lc_primary_diff(expected_host,actual_host)
+    if primary:
+        # Primary mismatch remains STOP; no alternative acceptance.
         witness=dict(tick=int(tick),arm=int(arm),training_authorized=False)
         try:
             if failure_path is None:
-                witness['fields']=lc_replay_diff(*jax.device_get((expected,actual)))
+                witness['fields']=primary
             else:
-                a,b,d,e,f=jax.device_get((old,w,source,expected,actual))
-                witness=capture_lc_failure(failure_path,tick=tick,arm=arm,old=a,w=b,source=d,expected=e,observed=f)
+                a,b,captured=jax.device_get((old,w,source))
+                witness=capture_lc_failure(failure_path,tick=tick,arm=arm,old=a,w=b,source=captured,
+                    expected=expected_host,observed=actual_host)
         except Exception as exc:
             witness['capture_error']=repr(exc)[:1024]
-        # Persist the eager failure before any optional compilation; never
-        # allow a differential error or exact match to bypass the STOP.
+        witness.update(primary_replay='jit_vmap_scalar',primary_difference=primary)
         try:
+            eager_nxt,eager_out=transition()(jp,old,w,source)
+            eager=dict(eager_nxt,**{k:eager_out[k] for k in c.OUTPUT},
+                __reward=eager_out['delivered'],__bad_positive=eager_out['bad']>0)
             witness['same_input_differential']=lc_failure_differential(
-                jax,jp,transition(),old,w,source,actual,expected)
+                jax,jp,transition(),old,w,source,actual,eager)
         except Exception as exc:
             witness['differential_error']=repr(exc)[:1024]
         raise LCRowReplayError(witness)
@@ -506,7 +567,7 @@ def run_pair(root,ctx,network,payload,wrapped,initial):
     """
     from . import production as p
     require(p.r5f_require_context(root) is ctx
-            and ctx.get('authorization',{}).get('id')=='H4IARL_CAP1_R6B4_R1_GO'
+            and ctx.get('authorization',{}).get('id')=='H4IARL_CAP1_R6B4_R2_GO'
             and ctx.get('r6b4_pair') is run_pair and ctx.get('r5f_attempted') is False
             and ctx.get('training_authorized') is False
             and ctx.get('r5f_typed_parent_verified') is True
@@ -574,6 +635,8 @@ def run_pair(root,ctx,network,payload,wrapped,initial):
         return jax.jit(act)
     actors=[make_act(old,policy_ref),make_act(new,policy_candidate)]
     step=jax.jit(lambda state,action:wrapped.step(clone(state),action))
+    from ..lc.integration import transition
+    lc_replay=make_lc_row_replay(jax,jp,transition())
     traces=[{k:[] for k in TRACE_FIELDS} for _ in range(2)]
     witnesses=[dict(live_ctrl_rows=0,terminal_ctrl_unobserved=0,source_reconstruction_discordant=0) for _ in range(2)]
     raw_path=ctx['out']/'r6b4_raw.npy'
@@ -587,7 +650,7 @@ def run_pair(root,ctx,network,payload,wrapped,initial):
             after=p.r5f_model_call(jax,env,dr,lambda:jax.block_until_ready(step(before,action)),'R6B4 step')
             try:
                 row,w,raw=project_tick(jax,before,after,action,layout,env.mjx_model,
-                    failure_path=ctx['out']/'r6b4_lc_failure.npz',tick=tick,arm=arm)
+                    lc_replay=lc_replay,failure_path=ctx['out']/'r6b4_lc_failure.npz',tick=tick,arm=arm)
             except LCRowReplayError:
                 raw_buffer.flush()
                 raise
@@ -823,7 +886,7 @@ def project_bootstrap(source):
         source=source.replace(a,b,1)
     edit("def r5f_run(root,args,ctx,evidence):","def r6b4_bootstrap(root,args,ctx,evidence):")
     edit("    if ctx.get('r5f_revision')=='G1':\n        from .storage import check as storage_check\n        storage_check(root/OUT,t.H4X_SPEC,initial=True,extended=True)\n        import shutil\n        require(shutil.disk_usage(root/OUT.parent).free>=2*1024**3+(848+17)*1024**2,'R5G1_DISK_RESERVE')",
-        "    require(ctx.get('r5f_revision')=='G1' and ctx['authorization']['id']=='H4IARL_CAP1_R6B4_R1_GO','R6B4_SCOPE')\n    import shutil\n    require(shutil.disk_usage(ctx['out']).free>=2*1024**3+(336+17)*1024**2,'R6B4_DISK')")
+        "    require(ctx.get('r5f_revision')=='G1' and ctx['authorization']['id']=='H4IARL_CAP1_R6B4_R2_GO','R6B4_SCOPE')\n    import shutil\n    require(shutil.disk_usage(ctx['out']).free>=2*1024**3+(336+17)*1024**2,'R6B4_DISK')")
     edit("        full=ctx.get('r5f_revision')=='G1'\n        ids=tuple(range(8192)) if full else r5f_protected_ids(lane_plan(),offset=8 if ctx.get('r5f_revision')=='R4' else 0)",
         "        full=False\n        ids=r6b4_online_identity()[0]")
     start="        if ctx.get('r5g2_scan') is not None:"
@@ -909,15 +972,15 @@ def diagnostic_decision(report,raw,band):
             for k,w in sorted(strata.items())],learning_verified=False,production_release_ready=False)
 
 
-SOURCE_BASE='595ead52841107c9c32aa4372fdee4d9cd623b81'
+SOURCE_BASE='0a9e9e8650fdbb829b3fc174c28d207689818c5b'
 ROOT='G1_RESEARCH_RULES.md'
-ROOT_BLOB='ba5d2fa5a6aa148ca54d87e8e3462ed589b03fcf'
-OLD=b'H4IARL_CAP1_R6B4_GO: '
-CLOSED=b'H4IARL_CAP1_R6B4_CONSUMED: '
-MARKER=b'H4IARL_CAP1_R6B4_R1_GO: '
-ID='H4IARL_CAP1_R6B4_R1_GO'
-OUT='m463_runs/m470_h4_m42_cap_r6b4_r1'
-LAUNCHER='m463_iarl_cap1_r6b4_r1_launcher.sh'
+ROOT_BLOB='adced935f920c3a3e3e6216df6e383ad10a296e1'
+OLD=b'H4IARL_CAP1_R6B4_R1_GO: '
+CLOSED=b'H4IARL_CAP1_R6B4_R1_CONSUMED: '
+MARKER=b'H4IARL_CAP1_R6B4_R2_GO: '
+ID='H4IARL_CAP1_R6B4_R2_GO'
+OUT='m463_runs/m470_h4_m42_cap_r6b4_r2'
+LAUNCHER='m463_iarl_cap1_r6b4_r2_launcher.sh'
 SCOPE=dict(reset_lanes=N,protected_lanes=64,learning_lanes=64,ticks=TICKS,arms=2,
     native_steps=MAX_TRANSITIONS,optimizer_updates=0,normalizer_updates=0,
     constructor_calls=1,abstract_reset_traces=1,watchdog_seconds=3600,

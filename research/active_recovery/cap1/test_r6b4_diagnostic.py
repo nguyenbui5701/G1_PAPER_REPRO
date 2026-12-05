@@ -51,7 +51,7 @@ class Tests(unittest.TestCase):
                 self.assertEqual(len(z.files),7)
             with self.assertRaises(FileExistsError):d.capture_lc_failure(p,**kwargs)
 
-    def test_lc_variant_summary_and_r1_scope(self):
+    def test_lc_variant_summary_and_r2_scope(self):
         actual=dict(f=np.array([1.,0.],np.float32),bad=np.zeros(2,np.int32),
             __reward=np.ones(2,np.float32),__bad_positive=np.zeros(2,np.bool_))
         eager=dict(actual,f=np.array([1.,-0.],np.float32))
@@ -64,11 +64,28 @@ class Tests(unittest.TestCase):
         self.assertEqual(got['replay_bad_nonzero'],2)
         self.assertIn('bad',got['native_difference'])
         auth=d.marker_payload('a'*40,'b'*64)
-        self.assertEqual(auth['id'],'H4IARL_CAP1_R6B4_R1_GO')
-        self.assertTrue(auth['output'].endswith('_r6b4_r1'))
+        self.assertEqual(auth['id'],'H4IARL_CAP1_R6B4_R2_GO')
+        self.assertTrue(auth['output'].endswith('_r6b4_r2'))
         self.assertEqual(auth['scope']['native_steps'],155648)
         self.assertEqual(auth['scope']['lc_failure_max_bytes'],4*1024**2)
         self.assertFalse(auth['training_authorized'])
+
+    def test_lc_primary_strict(self):
+        a=dict(f=np.array([1.,0.],np.float32),bad=np.zeros(2,np.int32),
+               __reward=np.ones(2,np.float32),__bad_positive=np.zeros(2,np.bool_))
+        self.assertEqual(d.lc_primary_diff(a,a),{})
+        for b,key in ((dict(a,f=np.array([1.,-0.],np.float32)),'f'),
+                      (dict(a,f=np.nextafter(a['f'],np.float32(2))),'f'),
+                      (dict(a,f=a['f'].astype(np.float64)),'f'),
+                      (dict(a,f=np.array([1.,np.nan],np.float32)),'f'),
+                      (dict(a,__reward=np.zeros(2,np.float32)),'__reward'),
+                      (dict(a,bad=np.array([1,0],np.int32)),'bad'),
+                      (dict(a,__bad_positive=np.array([True,False])),'__bad_positive')):
+            self.assertIn(key,d.lc_primary_diff(a,b))
+        bad=dict(a,bad=np.ones(2,np.int32))
+        self.assertIn('__native_bad_nonzero',d.lc_primary_diff(bad,bad))
+        negative=dict(a,bad=-np.ones(2,np.int32))
+        self.assertIn('__expected_bad_nonzero',d.lc_primary_diff(negative,negative))
 
     def test_fixed_mixed_subset(self):
         ids,role=d.online_identity()
