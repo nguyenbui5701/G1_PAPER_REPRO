@@ -111,7 +111,7 @@ class TestNativeModuleBinding(unittest.TestCase):
             self.assertEqual(name,'m463_coverage_env')
             self.mods[name]=coverage
             return coverage
-        with patch.object(nq1,'sys',SimpleNamespace(modules=self.mods)),patch.object(importlib,'import_module',side_effect=load) as imp:
+        with patch.object(nq1,'sys',SimpleNamespace(modules=self.mods)),patch.object(nq1,'resolve_module'),patch.object(importlib,'import_module',side_effect=load) as imp:
             nq1.bind_native_modules(self.pins)
             imp.assert_called_once_with('m463_coverage_env')
 
@@ -144,5 +144,103 @@ class TestNativeModuleBinding(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError,'NQ1_MODULE_PIN m463_coverage_env'):
                 nq1.bind_native_modules(self.pins)
             imp.assert_not_called()
+
+class TestIntegratedLegacy(unittest.TestCase):
+    def test_real_static_surface(self):
+        from . import nq1
+        t=nq1.static_legacy_admission(nq1.ROOT)
+        self.assertTrue(t.ssrpc_static_no_native())
+
+    def test_signature_keyword_contract(self):
+        from . import nq1
+        def good(x,*,reset):pass
+        def bad(x,reset_missing):pass
+        nq1.signature_bind(good,'fixture',1,('reset',))
+        with self.assertRaisesRegex(RuntimeError,'NQ1_LEGACY_SIGNATURE fixture'):
+            nq1.signature_bind(bad,'fixture',1,('reset',))
+
+    def test_shadow_rejected_before_import(self):
+        import importlib
+        from types import SimpleNamespace as S
+        from unittest.mock import patch
+        from . import nq1
+        with patch.object(nq1,'sys',S(path=[],modules={})),patch.object(nq1.PathFinder,'find_spec',return_value=S(origin='/wrong.py')),patch.object(importlib,'import_module') as imp:
+            with self.assertRaisesRegex(RuntimeError,'NQ1_MODULE coverage'):
+                nq1.import_pinned('coverage','/pinned.py')
+            imp.assert_not_called()
+
+    def test_cached_shadow_rejected(self):
+        from types import SimpleNamespace as S
+        from unittest.mock import patch
+        from . import nq1
+        with patch.object(nq1,'sys',S(path=[],modules={'coverage':S(__file__='/wrong.py')})),patch.object(nq1.PathFinder,'find_spec',return_value=S(origin='/pinned.py')):
+            with self.assertRaisesRegex(RuntimeError,'NQ1_MODULE coverage'):
+                nq1.resolve_module('coverage','/pinned.py')
+
+    def test_native_mro_and_sample(self):
+        from types import SimpleNamespace as S
+        from . import nq1
+        class C:pass
+        class P(C):pass
+        class R(P):pass
+        class M(R):pass
+        legacy=S(CoverageJoystick=C,PTRHeldCoverageJoystick=P,PTRRedHeldCoverageJoystick=R,
+                 PTRClearHeldCoverageJoystick=M,r11_sample=lambda a,b,c,d,e:None)
+        self.assertIs(nq1.native_coverage_surface(legacy),M)
+        legacy.PTRClearHeldCoverageJoystick=P
+        with self.assertRaisesRegex(RuntimeError,'NQ1_COVERAGE_MRO'):
+            nq1.native_coverage_surface(legacy)
+
+    def test_generated_import_wrong_owner(self):
+        from types import SimpleNamespace as S
+        from unittest.mock import patch
+        from . import nq1
+        with patch.object(nq1.rt,'constructor_source',return_value='def r11_sample(): pass'),patch.object(nq1,'sys',S(modules={'m463_push_ppo_train':S(),'m463_instrument_brax':S(h4c_git_blob=lambda x:None)})):
+            nq1.generated_legacy_imports('from m463_instrument_brax import h4c_git_blob',None)
+            with self.assertRaisesRegex(RuntimeError,'NQ1_GENERATED_LEGACY_IMPORT'):
+                nq1.generated_legacy_imports('from m463_push_ppo_train import h4c_git_blob',None)
+            with self.assertRaisesRegex(RuntimeError,'NQ1_GENERATED_LEGACY_IMPORT'):
+                nq1.generated_legacy_imports('from m463_coverage_env import missing',None)
+
+    def test_generated_callback_contract(self):
+        from . import nq1
+        source='\n'.join('h4x_audit_fn('+repr(event)+','+','.join(k+'=None' for k in fields)+')'
+                         for event,fields in nq1.CALLBACK_FIELDS.items())
+        nq1.verify_generated_callbacks(source)
+        with self.assertRaisesRegex(RuntimeError,'NQ1_GENERATED_CALLBACK_FIELDS'):
+            nq1.verify_generated_callbacks(source.replace('keys=None,','',1))
+        with self.assertRaisesRegex(RuntimeError,'NQ1_GENERATED_CALLBACK_ORDER'):
+            nq1.verify_generated_callbacks('\n'.join(reversed(source.splitlines())))
+
+    def test_real_constructor_projection(self):
+        import ast
+        from types import SimpleNamespace as S
+        from . import nq1
+        rt=nq1.rt
+        source=rt.constructor_source(nq1.ROOT)
+        tree=ast.parse(source)
+        stages=next(ast.literal_eval(node.value) for node in tree.body
+                    if isinstance(node,ast.Assign) and any(isinstance(k,ast.Name) and k.id=='STAGES' for k in node.targets))
+        calls=[]
+        class Base:
+            def __init__(self,*,task,config):
+                calls.append(('base',self,task,config))
+        class C(Base):pass
+        class P(C):pass
+        class R(P):pass
+        class M(R):pass
+        cfg=S(push_config=S(enable=False),reward_config=S(scales={str(i):0 for i in range(24)}),
+              episode_length=1000,ctrl_dt=.02,action_repeat=1)
+        legacy={'CoverageJoystick':C,'STAGES':stages}
+        init=rt.project_constructors(rt.constructor_definitions(source),legacy,C,
+                                     lambda env,config:calls.append(('claim',env,config)))
+        env=M.__new__(M)
+        init(env,arm='ctrl',config=cfg)
+        self.assertEqual(calls,[('claim',env,cfg),('base',env,'flat_terrain',cfg)])
+        self.assertEqual(env._PTRHeldCoverageJoystick__ptr_arm,'ctrl')
+        self.assertEqual(env._h4_arm,'control')
+        self.assertTrue(env._r12 and env._r12_red_timing)
+        self.assertEqual((env._m463_min_mag,env._m463_max_mag,env._m463_repeat_probability),stages['easy_repeat_support'])
+        self.assertEqual(set(legacy),{'CoverageJoystick','STAGES'})
 
 if __name__=='__main__':unittest.main()

@@ -1,7 +1,7 @@
 """NQ1 dedicated one-use zero-update native producer and independent reader.
 No authority from historical markers. No native import on supervisor/reader.
 """
-import argparse,copy,functools,hashlib,inspect,json,os,re,selectors,shutil,signal,subprocess,sys,time
+import argparse,ast,copy,functools,hashlib,inspect,json,os,re,selectors,shutil,signal,subprocess,sys,time
 from importlib.machinery import PathFinder
 from pathlib import Path
 from types import SimpleNamespace
@@ -63,10 +63,25 @@ def source_projection(root):
         ("  raise RuntimeError('IARL_EXTENSION_NQ1_TERMINAL_HOLD')\n",
          "  h4x_audit_fn('extension_nq1_finish',training_state=carry[0])\n  return None\n")))
     compile(ready,'<NQ1 guarded>','exec')
+    verify_generated_callbacks(ready)
     return ready,dict(held_sha256=a.sha(held.encode()),generated_sha256=a.sha(ready.encode()),
         contract_sha256=a.sha(a.canon(contract()).encode()),launcher_sha256=n.sha(root/LAUNCHER))
 
-CALLS=('h4c_dependency_pins','h4m12_tree_equal','h4x_file_pin','m470_fingerprint','ptr_clear_bootstrap','ptr_clear_lat_counters','ptr_clear_lat_verify_typed_payload','ptr_reset_model_check','ssrpc_static_no_native')
+# Exact legacy exports used by NQ1 directly or by its parent/state adapters.
+TRAIN_CALLS={
+    'h4c_dependency_pins':(1,()),'h4m12_tree_equal':(5,()),
+    'h4x_file_pin':(2,()),'m470_fingerprint':(1,()),'ptr_clear_bootstrap':(1,()),
+    'ptr_clear_lat_counters':(5,('replicated',)),
+    'ptr_clear_lat_verify_typed_payload':(7,()),'ptr_reset_model_check':(4,()),
+    'ssrpc_static_no_native':(0,()),'ptr_clear_lat_parent_evidence':(1,()),
+    'ptr_clear_project_state':(3,('reset',)),
+}
+INSTR_CALLS={
+    'h4c_git_blob':(1,()),'h4c_once':(3,()),'make_ptr_clear_held_source':(1,()),
+    'ptr_clear_actual_batch_contract':(6,()),'ptr_clear_reduce':(5,()),
+}
+INSTR_FIELDS=('EXT_FIELDS','H4_EXT_FIELDS','R12_FIELDS','PTR_FIELDS','PTR_CLEAR_FIELDS')
+CALLS=tuple(TRAIN_CALLS)
 CONSTS=('H3_CAUSAL_RESTORE_SHA','H3_FP','H4M12_PARENT','H4R_REWARD_SHA','H4_ORBAX_SHA','SEED1_SHA')
 
 def legacy_bindings(t):
@@ -79,24 +94,142 @@ def verify_wrapper(wrapper):
     from m463_instrument_brax import h4c_git_blob
     n.require(h4c_git_blob(wrapper.read_bytes())=='2c09c8268a29d14c832dd07050575e4541ee98af','WRAPPER')
 
+def require_module_path(name,path,actual):
+    n.require(actual is not None and Path(actual).resolve()==Path(path).resolve(),
+              'MODULE '+name+' expected='+str(path)+' actual='+str(actual))
+
+def resolve_module(name,path):
+    # Reject a shadow source before importing it, and reject a stale cached
+    # module even if the current search path would resolve correctly.
+    spec=PathFinder.find_spec(name,sys.path)
+    require_module_path(name,path,getattr(spec,'origin',None))
+    if name in sys.modules:
+        require_module_path(name,path,getattr(sys.modules[name],'__file__',None))
+
+def import_pinned(name,path):
+    from importlib import import_module
+    resolve_module(name,path)
+    mod=import_module(name)
+    require_module_path(name,path,getattr(mod,'__file__',None))
+    n.require(sys.modules.get(name) is mod,'MODULE_IDENTITY '+name)
+    return mod
+
+def signature_bind(fn,label,count,keywords=()):
+    n.require(callable(fn),'LEGACY_BINDING '+label)
+    try:inspect.signature(fn).bind(*([None]*count),**dict.fromkeys(keywords))
+    except (TypeError,ValueError) as exc:
+        raise RuntimeError('NQ1_LEGACY_SIGNATURE '+label) from exc
+
+def verify_exports(module,calls):
+    for name,(count,keywords) in calls.items():
+        signature_bind(getattr(module,name,None),name,count,keywords)
+
+def static_legacy_admission(root):
+    # No coverage/native import in admission. Preserve immutable legacy bytes.
+    root=Path(root).resolve()
+    blobs={'m463_push_ppo_train':'1b9dbbeb5720ef74d48f2999c724d88f5dee767c',
+           'm463_instrument_brax':'4ccd27e5c0c26708566a610d214c560b8f0febd3',
+           'm463_coverage_env':rt.COVERAGE_BLOB}
+    for name,blob in blobs.items():
+        path=root/(name+'.py')
+        resolve_module(name,path)
+        n.require(path.is_file() and not path.is_symlink(),'LEGACY_PATH '+name)
+        raw=path.read_bytes()
+        n.require(hashlib.sha1(b'blob '+str(len(raw)).encode()+bytes(1)+raw).hexdigest()==blob,
+                  'LEGACY_SOURCE '+name)
+    t=import_pinned('m463_push_ppo_train',root/'m463_push_ppo_train.py')
+    n.require(t.ssrpc_static_no_native(),'STATIC_TRAIN_IMPORT')
+    b=import_pinned('m463_instrument_brax',root/'m463_instrument_brax.py')
+    legacy_bindings(t)
+    verify_exports(t,TRAIN_CALLS)
+    verify_exports(b,INSTR_CALLS)
+    for name in INSTR_FIELDS:
+        fields=getattr(b,name,None)
+        n.require(type(fields) is tuple and all(type(k) is str for k in fields),'LEGACY_FIELDS '+name)
+    n.require(all(isinstance(getattr(t,k),str) and re.fullmatch('[0-9a-f]{64}',getattr(t,k))
+                  for k in CONSTS if k!='H4M12_PARENT') and isinstance(t.H4M12_PARENT,Path),
+              'LEGACY_CONSTANTS')
+    source=rt.constructor_source(root)
+    tree=ast.parse(source)
+    exports={node.name for node in tree.body if isinstance(node,(ast.ClassDef,ast.FunctionDef))}
+    n.require({'CoverageJoystick','PTRHeldCoverageJoystick','PTRRedHeldCoverageJoystick',
+               'PTRClearHeldCoverageJoystick','r11_sample'}<=exports,'COVERAGE_EXPORTS')
+    # Compile the same projected constructors without instantiating an environment.
+    stub=type('CoverageJoystick',(),{})
+    init=rt.project_constructors(rt.constructor_definitions(source),{'CoverageJoystick':stub},stub,lambda *a:None)
+    signature_bind(init,'projected_constructor',1,('arm','config'))
+    n.require(t.ssrpc_static_no_native(),'STATIC_BINDINGS_NATIVE_IMPORT')
+    return t
+
+def generated_legacy_imports(source,root):
+    # Inspect the actual generated source, not all historical generator branches.
+    coverage=ast.parse(rt.constructor_source(root))
+    coverage_names={node.name for node in coverage.body if isinstance(node,(ast.ClassDef,ast.FunctionDef))}
+    for node in coverage.body:
+        if isinstance(node,ast.Assign):
+            coverage_names.update(x.id for x in node.targets if isinstance(x,ast.Name))
+    for node in ast.walk(ast.parse(source)):
+        if isinstance(node,ast.ImportFrom) and (node.module or '').startswith('m463_'):
+            n.require(node.module in ('m463_push_ppo_train','m463_instrument_brax','m463_coverage_env'),
+                      'GENERATED_LEGACY_MODULE '+str(node.module))
+            for alias in node.names:
+                ok=(alias.name in coverage_names if node.module=='m463_coverage_env'
+                    else hasattr(sys.modules.get(node.module),alias.name))
+                n.require(alias.name!='*' and ok,'GENERATED_LEGACY_IMPORT '+node.module+'.'+alias.name)
+        elif isinstance(node,ast.Import):
+            for alias in node.names:
+                if alias.name.startswith('m463_'):
+                    n.require(alias.name in ('m463_push_ppo_train','m463_instrument_brax','m463_coverage_env'),
+                              'GENERATED_LEGACY_MODULE '+alias.name)
+
+CALLBACK_FIELDS={
+    'template_reset_before':('keys','local_key','eval_key','model','axes'),
+    'template_reset_after':('env_state','finite'),
+    'restore_payload':('template','payload'),
+    'restore_reset_before':('keys','local_key','eval_key','model','axes'),
+    'restore_reset_after':('env_state','finite'),
+    'initial':('training_state','env_state','finite'),
+    'epoch':('keys','local_key','training_state','env_state'),
+    'extension_nq1_unroll':('index','evidence','training_state','collected','optimizer_updates','normalizer_updates'),
+    'extension_nq1_finish':('training_state',),
+}
+
+def verify_generated_callbacks(source):
+    calls=[node for node in ast.walk(ast.parse(source))
+           if isinstance(node,ast.Call) and isinstance(node.func,ast.Name) and node.func.id=='h4x_audit_fn']
+    calls.sort(key=lambda node:(node.lineno,node.col_offset))
+    events=[]
+    for node in calls:
+        n.require(len(node.args)==1 and isinstance(node.args[0],ast.Constant)
+                  and type(node.args[0].value) is str,'GENERATED_CALLBACK_EVENT')
+        event=node.args[0].value;events.append(event)
+        n.require(event in CALLBACK_FIELDS and set(CALLBACK_FIELDS[event])<={k.arg for k in node.keywords},
+                  'GENERATED_CALLBACK_FIELDS '+event)
+    n.require(tuple(events)==n.PREFIX+('extension_nq1_unroll','extension_nq1_finish'),
+              'GENERATED_CALLBACK_ORDER')
+
 def bind_native_modules(pins):
     # Native imports only after check_source_and_config has applied nvcc_compat.
-    from importlib import import_module
     n.require('m463_coverage_env' in pins,'MODULE_PIN m463_coverage_env')
-    import_module('m463_coverage_env')
+    legacy=import_pinned('m463_coverage_env',pins['m463_coverage_env'])
     for name,path in pins.items():
-        mod=sys.modules.get(name)
-        actual=getattr(mod,'__file__',None)
-        n.require(actual is not None and Path(actual).resolve()==Path(path).resolve(),
-                  'MODULE '+name+' expected='+str(path)+' actual='+str(actual))
+        require_module_path(name,path,getattr(sys.modules.get(name),'__file__',None))
+    return legacy
+
+def native_coverage_surface(legacy):
+    signature_bind(getattr(legacy,'r11_sample',None),'r11_sample',5)
+    classes=[getattr(legacy,k,None) for k in ('CoverageJoystick','PTRHeldCoverageJoystick',
+                                               'PTRRedHeldCoverageJoystick','PTRClearHeldCoverageJoystick')]
+    n.require(all(isinstance(k,type) for k in classes)
+        and all(b.__bases__==(a,) for a,b in zip(classes,classes[1:])), 'COVERAGE_MRO')
+    return classes[-1]
 
 def admission(root,auth):
-    import m463_push_ppo_train as t
-    n.require(t.ssrpc_static_no_native() and authorize(root)==auth,'STATIC_ENTRY')
-    legacy_bindings(t)
-    n.require(t.ssrpc_static_no_native(),'STATIC_BINDINGS_NATIVE_IMPORT')
+    n.require(authorize(root)==auth,'STATIC_ENTRY')
+    t=static_legacy_admission(root)
     n.require(shutil.disk_usage(root/'m463_runs').free>=2*1024**3+n.ARTIFACT_CAP+n.LOG_CAP,'DISK')
     ready,pins=source_projection(root)
+    generated_legacy_imports(ready,root)
     n.require(t.ssrpc_static_no_native() and all(auth[k]==v for k,v in pins.items()),'GENERATED_PIN')
     parent=rt.extension_parent_evidence(root)
     return ready,parent
@@ -185,11 +318,11 @@ def checked_ledger(row):
 
 def producer(args,auth,out):
     global _CONTEXT
-    import m463_push_ppo_train as t
-    n.require(os.environ.get(rt.EXT_ROLE)=='producer' and t.ssrpc_static_no_native(),'PRODUCER_ROLE')
+    n.require(os.environ.get(rt.EXT_ROLE)=='producer','PRODUCER_ROLE')
     att=n.read_json(out/'attempt.json')
     n.require(att==dict(authorization=auth,supervisor_pid=os.getppid()) and out==ROOT/rt.EXT_OUT,'RESERVATION')
     ready,parent=admission(ROOT,auth)
+    t=sys.modules['m463_push_ppo_train']
     n.write_json(out/'worker.started.json',dict(authorization=auth,pid=os.getpid()))
     for path,digest in ((args.checkpoint,t.SEED1_SHA),(args.restore_report,t.H3_CAUSAL_RESTORE_SHA),(args.reward_report,t.H4R_REWARD_SHA)):
         t.h4x_file_pin(path,digest)
@@ -210,7 +343,8 @@ def producer(args,auth,out):
     n.require(deps==old['h4x_brax_dependencies']==parent['dependencies'],'DEPENDENCIES')
     wrapper=Path(inspect.getfile(brax_wrapper)).resolve()
     verify_wrapper(wrapper)
-    bind_native_modules(pins)
+    legacy=bind_native_modules(pins)
+    base_type=native_coverage_surface(legacy)
     train_cfg=copy.deepcopy(api['source_cfg']);n.require(bool(train_cfg.push_config.enable),'SOURCE_PUSH')
     train_cfg.push_config.enable=False
     n.require(train_cfg.to_dict()['reward_config']==old['train_reward_config']==parent['reward']==json.loads(args.reward_report.read_bytes())['train_reward_config'],'REWARD')
@@ -221,13 +355,17 @@ def producer(args,auth,out):
                m470_resume_state_path=str(ROOT/rt.extension_contract()['parent']),m470_resume_expected_steps=25690112)
     n.require(_CONTEXT is None,'CONTEXT')
     _CONTEXT=dict(auth=auth,out=out,env=None,config=train_cfg,audit=None)
-    from .env import IARLExtensionHeldCoverageJoystick
+    from .env import IARLExtensionHeldCoverageJoystick,IARLHeldCoverageJoystick
+    n.require(IARLHeldCoverageJoystick.__bases__==(base_type,) and
+              IARLExtensionHeldCoverageJoystick.__bases__==(IARLHeldCoverageJoystick,), 'NATIVE_ADAPTER_MRO')
     env=IARLExtensionHeldCoverageJoystick(config=train_cfg)
     n.require(_CONTEXT['env'] is env and env.action_size==29 and float(env.dt)==.02,'ENV')
     gen=out/'generated.py'
     with gen.open('xb') as f:f.write(ready.encode());f.flush();os.fsync(f.fileno())
     import importlib.util
-    spec=importlib.util.spec_from_file_location('m463_iarl_ext_nq1_generated',gen);mod=importlib.util.module_from_spec(spec);spec.loader.exec_module(mod)
+    spec=importlib.util.spec_from_file_location('m463_iarl_ext_nq1_generated',gen)
+    n.require(spec is not None and spec.loader is not None,'GENERATED_MODULE_SPEC')
+    mod=importlib.util.module_from_spec(spec);spec.loader.exec_module(mod)
     monitor=GPUMonitor();events=[];records=[];restored=None;finished=False;model_ref=axes_ref=last_reset=None
     local=eval_key=keys=None
     def arr(x):return np.asarray(jax.device_get(x))
@@ -272,12 +410,14 @@ def producer(args,auth,out):
         else:raise RuntimeError('NQ1_UNKNOWN_EVENT '+event)
     _CONTEXT['audit']=audit
     def forbidden(*args,**kwargs):raise RuntimeError('NQ1_FORBIDDEN_CALLBACK')
+    train_kwargs=dict(environment=env,eval_env=None,wrap_env_fn=api['wrapper'].wrap_for_brax_training,
+        network_factory=functools.partial(api['networks'].make_ppo_networks,**net),
+        progress_fn=forbidden,policy_params_fn=forbidden,m470_state_checkpoint_fn=forbidden,
+        h4x_audit_fn=audit,h4_chunk_fn=forbidden,r12_abort_fn=forbidden,**cfg)
+    signature_bind(getattr(mod,'train',None),'generated.train',0,tuple(train_kwargs))
     with monitor:
         gpu_check(monitor)
-        result=mod.train(environment=env,eval_env=None,wrap_env_fn=api['wrapper'].wrap_for_brax_training,
-            network_factory=functools.partial(api['networks'].make_ppo_networks,**net),
-            progress_fn=forbidden,policy_params_fn=forbidden,m470_state_checkpoint_fn=forbidden,
-            h4x_audit_fn=audit,h4_chunk_fn=forbidden,r12_abort_fn=forbidden,**cfg)
+        result=mod.train(**train_kwargs)
         n.require(result is None and finished,'FINISH_RETURN');gpu_check(monitor)
     gpu=monitor.snapshot();n.require(gpu['samples']>0 and gpu['total_mib']==12288 and 0<gpu['peak_used_mib']<.95*12288 and not gpu['sampler_errors'],'FINAL_GPU')
     n.require(rt.extension_parent_evidence(ROOT)==parent and t.ptr_clear_bootstrap(args)==pins and t.h4c_dependency_pins(api)==deps and authorize(ROOT)==auth,'IMMUTABILITY')
@@ -289,8 +429,9 @@ def producer(args,auth,out):
 
 def reader(auth,out):
     import numpy as np
-    import m463_push_ppo_train as t
-    n.require(os.environ.get(rt.EXT_ROLE)=='reader' and t.ssrpc_static_no_native(),'READER_ROLE')
+    n.require(os.environ.get(rt.EXT_ROLE)=='reader','READER_ROLE')
+    t=static_legacy_admission(ROOT)
+    n.require(t.ssrpc_static_no_native(),'READER_NATIVE_IMPORT')
     n.require(authorize(ROOT)==auth,'READER_AUTH')
     n.require(n.sha(out/'generated.py')==auth['generated_sha256'],'READER_SOURCE')
     rt.extension_parent_evidence(ROOT)
@@ -313,8 +454,8 @@ def reader(auth,out):
     print('NQ1_INDEPENDENT_READER_PASS',flush=True)
 
 def supervisor(args,auth):
-    rt.role_conflicts();n.require(rt.EXT_ROLE not in os.environ,'ROLE_CONFLICT')
-    admission(ROOT,auth);out=ROOT/rt.EXT_OUT
+    n.require(rt.EXT_ROLE not in os.environ,'ROLE_CONFLICT')
+    admission(ROOT,auth);rt.role_conflicts();out=ROOT/rt.EXT_OUT
     n.require(out.parent.is_dir() and not out.parent.is_symlink(),'OUTPUT_PARENT')
     out.mkdir(exist_ok=False)
     n.write_json(out/'attempt.json',dict(authorization=auth,supervisor_pid=os.getpid()))
@@ -357,14 +498,13 @@ def main(argv=None):
     for key in ('checkpoint','restore-report','reward-report'):p.add_argument('--'+key,type=Path)
     args=p.parse_args(argv)
     if args.role=='describe':
-        import m463_push_ppo_train as t
-        n.require(t.ssrpc_static_no_native(),'DESCRIBE_NATIVE_IMPORT')
-        legacy_bindings(t)
+        t=static_legacy_admission(ROOT)
         n.require(git(ROOT,'symbolic-ref','--short','HEAD')==BRANCH
             and not git(ROOT,'status','--porcelain','--untracked-files=no'),'DESCRIBE_HEAD')
         for path in (ROOT/'research/active_recovery').glob('*.py'):
             compile(path.read_bytes(),str(path),'exec')
-        _,pins=source_projection(ROOT)
+        ready,pins=source_projection(ROOT)
+        generated_legacy_imports(ready,ROOT)
         n.require(t.ssrpc_static_no_native(),'DESCRIBE_NATIVE_IMPORT_END')
         print(a.canon(dict(pins,source_head=git(ROOT,'rev-parse','HEAD'),id=rt.EXT_ID)),flush=True)
         return

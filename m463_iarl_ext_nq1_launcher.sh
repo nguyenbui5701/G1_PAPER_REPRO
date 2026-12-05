@@ -73,7 +73,7 @@ PY
   [[ $(git rev-parse HEAD) == "$expected" ]]
   [[ $(git diff --name-only HEAD^ HEAD) == G1_RESEARCH_RULES.md ]]
   setup_env
-  "$base/G1_M3_7_G1_MJX_GPU_ONE_STEP_V1/.venv_m37_jax0435_mjx327/bin/python" -B -u -m unittest -v research.active_recovery.test_nq1_core.TestLegacyBindings research.active_recovery.test_nq1_core.TestNativeModuleBinding
+  "$base/G1_M3_7_G1_MJX_GPU_ONE_STEP_V1/.venv_m37_jax0435_mjx327/bin/python" -B -u -m unittest -v research.active_recovery.test_nq1_core.TestIntegratedLegacy research.active_recovery.test_nq1_core.TestLegacyBindings research.active_recovery.test_nq1_core.TestNativeModuleBinding
   "$base/G1_M3_7_G1_MJX_GPU_ONE_STEP_V1/.venv_m37_jax0435_mjx327/bin/python" -B -u -m research.active_recovery.nq1 supervisor \
     --checkpoint m430_seed1/checkpoint_pilot_20261114_120515_1722937_step_401080320.msgpack \
     --restore-report m462_runs/typed_restore_20261120_162901.json \
