@@ -208,5 +208,29 @@ class Tests(unittest.TestCase):
         with self.assertRaises(ValueError):q.marker_payload('x','2'*64)
 
 
+    def test_release_marker_exact_delta(self):
+        """Catch malformed regex and prove unrelated markers/bytes reject."""
+        from unittest.mock import patch
+        from ..lc.held import git_blob
+        from .qualification_admission import canonical
+        source,launcher='1'*40,'2'*64
+        old=b'# fixture\n'+q.OLD+b'{}\n'
+        auth=q.marker_payload(source,launcher)
+        expected=b'# fixture\n'+q.CLOSED+b'{}\n'+q.MARKER+canonical(auth)
+        with patch.object(q,'ROOT_BLOB',git_blob(old)):
+            self.assertEqual(q.release_marker(old,expected,source,launcher),auth)
+            for bad in (expected+b'\n', expected.replace(q.CLOSED,q.OLD,1),
+                        expected+b'UNRELATED_GO: {}\n'):
+                with self.assertRaises(ValueError):
+                    q.release_marker(old,bad,source,launcher)
+        extra=old+b'UNRELATED_GO: {}\n'
+        with patch.object(q,'ROOT_BLOB',git_blob(extra)):
+            with self.assertRaises(ValueError):
+                q.release_marker(extra,expected,source,launcher)
+        with patch.object(q,'ROOT_BLOB','0'*40):
+            with self.assertRaises(ValueError):
+                q.release_marker(old,expected,source,launcher)
+
+
 if __name__=='__main__':
     unittest.main()

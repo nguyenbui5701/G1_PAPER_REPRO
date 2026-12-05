@@ -960,9 +960,7 @@ def release_marker(old,new,source_head,launcher_sha):
     from ..lc.held import git_blob
     from .qualification_admission import canonical
     require(git_blob(old)==ROOT_BLOB,'ROOT_PIN')
-    active=lambda raw:re.findall(rb'(?m)^[A-Z0-9_]+_GO:.*
-    raise RuntimeError('CAP1_R6B5_EXECUTION_HOLD')
-,raw)
+    active=lambda raw:re.findall(rb'(?m)^[A-Z0-9_]+_GO:.*$',raw)
     prior=active(old)
     require(len(prior)==1 and prior[0].startswith(OLD) and CLOSED not in old
             and MARKER not in old and old.endswith(b'\n'),'OLD_MARKER')
