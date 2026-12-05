@@ -73,3 +73,19 @@ def exposure(rows,epochs):
         for k in (1,2):checks[f'iarl_net_{m}_{k}']=total[f'iarl_net_motion_{m}_kind_{k}']>0
     report.update(iarl=total,iarl_halves=halves,decision='EXPOSURE_PASS' if all(checks.values()) else 'EXPOSURE_INCONCLUSIVE')
     return report
+
+
+def extension_project_state(state,jax,np,*,reset=False):
+    """Strip only validated successor fields before the unchanged V1 projection."""
+    from .reward_extension import binding_fields,EXT_PREFIX
+    from .state import exact
+    schema=binding_fields(np);info=dict(state.info)
+    if {k for k in info if k.startswith(EXT_PREFIX)}!=set(schema):
+        raise RuntimeError('EXT_STATE_KEYS')
+    for k,v in schema.items():
+        q=info.pop(k)
+        if q.shape!=(1,c.SHAPE[0])+v.shape or np.dtype(q.dtype)!=v.dtype:
+            raise RuntimeError('EXT_STATE_SCHEMA '+k)
+        if reset and not np.all(exact(np,np.asarray(jax.device_get(q)),v)):
+            raise RuntimeError('EXT_STATE_RESET '+k)
+    return project_state(state.replace(info=info),jax,np,reset=reset)

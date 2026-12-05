@@ -89,3 +89,16 @@ def extension_native_step(xp, environment, state, action, v1_step, *, enabled,
     fields,reward=binding_row(xp,v1,old,w,source,physical,enabled=enabled,
                               rap_spec=rap_spec,rec_spec=rec_spec,episode_cap=episode_cap)
     return after.replace(info={**info,**fields},reward=reward)
+
+
+class IARLExtensionHeldCoverageJoystick(IARLHeldCoverageJoystick):
+    """Distinct successor type; construction remains blocked until new admission."""
+    def __init__(self,*,config):
+        from .runtime import extension_authorization
+        extension_authorization()
+        raise RuntimeError('EXT_CONSTRUCTOR_UNREACHABLE')
+    def reset(self,rng):
+        return extension_reset(jp,super().reset(rng))
+    def step(self,state,action):
+        from .runtime import extension_specs
+        return extension_native_step(jp,self,state,action,super().step,**extension_specs())

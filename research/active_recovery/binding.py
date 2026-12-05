@@ -16,7 +16,7 @@ def patch(src,pairs):
     a.req(back==src,'ADAPTER_REVERSE')
     return out
 
-def build(root):
+def build(root,*,extension=False):
     import m463_push_ppo_train as t
     a.req(a.sha((root/'m463_push_ppo_train.py').read_bytes())==a.LEGACY_TRAIN_SHA and t.ssrpc_static_no_native(),'ADAPTER_SOURCE')
     # The historical trainer's globals are copied, not modified. All changed
@@ -59,6 +59,40 @@ def build(root):
     p[1:2]=[("print('PTR_CLEAR_LAT_INDEPENDENT_READER_PASS',flush=True)","print('IARL_V1_INDEPENDENT_READER_PASS',flush=True)"),
             ("b'PTR_CLEAR_LAT_INDEPENDENT_READER_PASS'","b'IARL_V1_INDEPENDENT_READER_PASS'")]
     patches['ptr_clear_lat_runtime_main']=tuple(p)
+    if extension:
+        from .train import extension_project_state
+        # Project the held successor route, not a new authorization path.
+        ns.update(PTR_CLEAR_LAT_OUT=rt.EXT_OUT,PTR_CLEAR_LAT_ROLE=rt.EXT_ROLE,
+            PTR_CLEAR_LAT_BOOT=rt.EXT_BOOT,PTR_CLEAR_LAT_ID=rt.EXT_ID,
+            ptr_clear_lat_authorization=rt.extension_authorization,
+            ptr_clear_lat_validate_inputs=rt.extension_authorization,
+            ptr_clear_lat_reservation=rt.extension_authorization,
+            ptr_clear_lat_prepare_environment=rt.extension_authorization,
+            ptr_clear_lat_make_environment=rt.extension_authorization,
+            ptr_clear_lat_bind_callbacks=rt.extension_authorization,
+            ptr_clear_lat_guarded_generated_source=rt.extension_generated_source,
+            ptr_clear_lat_project_state=extension_project_state,
+            ptr_clear_lat_read_ledgers=ledger.extension_exposure,
+            ptr_clear_lat_spec=rt.extension_spec,iarl_check_chunk=ledger.extension_check_chunk)
+        cp=[]
+        for old,new in patches['ptr_clear_lat_chunk_callback']:
+            if new=='clear={};iarl={}':new='clear={};iarl={};iarlex={}'
+            elif new=="elif k.startswith('iarl_'):iarl[k]=float(a)":
+                new+="\n            elif k.startswith('iarlex_'):iarlex[k]=float(a)"
+            elif new=='clear=clear,iarl=iarl,iarl_before=ib,iarl_after=ia,':
+                new='clear=clear,iarl=iarl,iarlex=iarlex,iarl_before=ib,iarl_after=ia,'
+            cp.append((old,new))
+        patches['ptr_clear_lat_chunk_callback']=tuple(cp)
+        wp=[]
+        for old,new in patches['ptr_clear_lat_worker']:
+            new=new.replace('m463_iarl_v1_generated','m463_iarl_extension_held_generated')
+            new=new.replace("('r12_','ptr_','iarl_')","('r12_','ptr_','iarl_','iarlex_')")
+            wp.append((old,new))
+        patches['ptr_clear_lat_worker']=tuple(wp)
+        patches['ptr_clear_lat_runtime_main']=tuple((old,new.replace(
+            'from research.active_recovery.runtime import runtime_main;runtime_main(sys.argv[1:])',
+            'from research.active_recovery.runtime import extension_runtime_main;extension_runtime_main(sys.argv[1:])'))
+            for old,new in patches['ptr_clear_lat_runtime_main'])
     import ast
     sources={}
     for name,pairs in patches.items():

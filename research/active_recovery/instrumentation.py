@@ -176,7 +176,7 @@ def extension_reduce(xp,reward,x,bad,valid):
              rap_sum=total(v('rap')),rec_sum=total(v('rec')),
              desired_sum=total(v('desired')),actual_sum=total(marginal),
              withheld_sum=total(v('rap')+v('rec')-v('desired')),
-             rounding_sum=total(marginal-v('desired')))
+             rounding_sum=total(marginal-v('desired')),final_sum=total(reward))
     for m in range(6):
         for k in (1,2):
             cell=eligible&(x[c.PREFIX+'origin_motion']==m)&(x[c.PREFIX+'origin_kind']==k)
@@ -228,4 +228,125 @@ def make_extension_held_source(raw, *, enabled, rap_spec, rec_spec, episode_cap)
     if back!=base or result.count("raise RuntimeError('IARL_EXTENSION_GENERATED_EXECUTION_HOLD')")!=1:
         raise RuntimeError('EXT_GENERATOR_REVERSE')
     compile(result,'<IARL extension held>','exec')
+    return result,original
+
+
+def nq1_evidence(jax,xp,ppo_network,training_state,data,before,after,before_done,after_done,
+                 key_sgd,*,gamma,scaling,gae_lambda,normalize_advantage,environment_finite,**spec):
+    """One actual Transition batch, read-only frozen-parent GAE and bounded sample.
+    Only for the separate held zero-update projection; not a PPO update.
+    """
+    from brax.training.agents.ppo import losses
+    from .reward_extension import EXT_PREFIX
+    if (data.reward.shape!=c.SHAPE or data.observation['state'].shape!=c.SHAPE+(103,)
+            or data.action.shape!=c.SHAPE+(29,) or gamma!=.98 or scaling!=.1
+            or gae_lambda!=.95 or normalize_advantage is not True):
+        raise RuntimeError('NQ1_EFFECTIVE_CONFIG')
+    bad=extension_actual_batch(xp,data,before,after,before_done,after_done,**spec)
+    x=data.extras['state_extras'];base=x[c.PREFIX+'delivered']
+    finite=xp.asarray(True)
+    for leaf in jax.tree_util.tree_leaves((data,training_state)):
+        finite=finite&xp.all(xp.isfinite(leaf))
+    valid=~xp.any(bad)&finite&environment_finite
+    # Same first SGD permutation and minibatch layout, without updating the
+    # normalizer/critic/optimizer or taking a gradient. Parent normalizer fixed.
+    _,key_perm,_=jax.random.split(key_sgd,3)
+    ids=jax.random.permutation(key_perm,xp.arange(c.SHAPE[0])).reshape(8,1024)
+    value=ppo_network.value_network.apply
+    def one(index):
+        obs=jax.tree_util.tree_map(lambda a:xp.swapaxes(a[index],0,1),data.observation)
+        terminal=jax.tree_util.tree_map(lambda a:a[index,-1],data.next_observation)
+        val=value(training_state.normalizer_params,training_state.params.value,obs)
+        boot=value(training_state.normalizer_params,training_state.params.value,terminal)
+        trunc=xp.swapaxes(x['truncation'][index],0,1)
+        term=(1-xp.swapaxes(data.discount[index],0,1))*(1-trunc)
+        def gae(r):
+            return losses.compute_gae(truncation=trunc,termination=term,
+                rewards=xp.swapaxes(r[index],0,1)*scaling,values=val,
+                bootstrap_value=boot,lambda_=gae_lambda,discount=gamma)
+        v0,a0=gae(base);v1,a1=gae(data.reward)
+        z=lambda a:(a-a.mean())/(a.std()+1e-8)
+        av=a1-a0;nv=z(a1)-z(a0)
+        return xp.stack((xp.max(xp.abs(v1-v0)),xp.max(xp.abs(av)),
+                         xp.max(xp.abs(nv)),xp.sqrt(xp.mean(nv*nv)),
+                         xp.sum((av!=0).astype(xp.float32)),
+                         xp.sum((nv!=0).astype(xp.float32)),
+                         xp.all(xp.isfinite(v0)&xp.isfinite(v1)&xp.isfinite(a0)&xp.isfinite(a1)).astype(xp.float32)))
+    gae=jax.lax.map(one,ids)
+    valid=valid&xp.all(xp.isfinite(gae))&xp.all(gae[:,6]==1)
+    # Fixed 64 lane IDs, independent of outcome; actual privileged and actor
+    # observations only. Terminal next observation may be AutoReset.
+    lanes=xp.arange(0,c.SHAPE[0],128,dtype=xp.int32)
+    sample={k:x[k][lanes] for k in ('m463_event','m463_repeat','m463_direction','m463_magnitude',
+        'h4_motion','h4_boundary','h4_refresh','r12_terminal','r12_timeout',
+        'r12_joint_excess','r12_ctrl_excess','r12_force_excess','r12_foot_foot',
+        'iarl_pre_sample','iarl_post_sample','iarl_safe','iarl_pre_valid','iarl_post_valid',
+        'iarl_risk_pre','iarl_risk_post','iarl_eligible','iarl_complete_event',
+        EXT_PREFIX+'rap',EXT_PREFIX+'rec',EXT_PREFIX+'desired')}
+    sample.update(actor=data.observation['state'][lanes],action=data.action[lanes],
+        pre_physical=data.observation['privileged_state'][lanes,:,103:115],
+        post_physical=data.next_observation['privileged_state'][lanes,:,103:115],
+        reward=data.reward[lanes],v1_reward=base[lanes],discount=data.discount[lanes])
+    return dict(valid=valid,bad_rows=xp.sum(bad.astype(xp.int32)),gae=gae,lanes=lanes,
+                ledger=extension_reduce(xp,data.reward,x,bad,valid),sample=sample)
+
+def make_nq1_held_source(raw,**spec):
+    """Read-only actual unroll projection, using the existing R7 diagnostic pattern.
+    Hard HOLD is retained. No optimizer/normalizer update, eval or checkpoint.
+    """
+    import m463_instrument_brax as b
+    base,original=make_extension_held_source(raw,**spec)
+    def section(a,z):
+        if base.count(a)!=1 or base.count(z)!=1 or base.index(a)>=base.index(z):
+            raise RuntimeError('NQ1_GENERATOR_ANCHOR '+a[:80])
+        return base[base.index(a):base.index(z)]
+    remove=section('  gradient_update_fn = gradients.gradient_update_fn(','  def training_step(')
+    tail=section('    from research.active_recovery.instrumentation import extension_actual_batch,extension_reduce as reduce\n',
+                 '  if (num_training_steps_per_epoch != 19 or num_evals != 3')
+    last=base.index("  if not eval_env:\n",base.index("  h4x_audit_fn('initial',"))
+    rest=base[last:]
+    # Retain the exact generated checker spec imports/partial in the tail by
+    # taking their existing four lines, not reintroducing a different contract.
+    prefix=tail.splitlines(keepends=True)[:4]
+    if len(prefix)!=4 or 'actual_batch=_ext_partial' not in prefix[3]:
+        raise RuntimeError('NQ1_SPEC_ANCHOR')
+    diagnostic=''.join(prefix)+"""    from research.active_recovery.instrumentation import nq1_evidence
+    evidence=nq1_evidence(jax,jnp,ppo_network,training_state,data,
+        {**r12_before,**ptr_before,**iarl_before,**iarlex_before},state.info,
+        ptr_before_done,state.done,key_sgd,gamma=discounting,scaling=reward_scaling,
+        gae_lambda=gae_lambda,normalize_advantage=normalize_advantage,
+        environment_finite=pre_environment_finite&h4x_dynamic_finite(state),**actual_batch.keywords)
+    return (training_state,state,new_key),evidence
+
+  diagnostic_step=jax.pmap(training_step,axis_name=_PMAP_AXIS_NAME,in_axes=(0,None))
+
+"""
+    final="""  epoch_key, local_key = jax.random.split(local_key)
+  epoch_keys = jax.random.split(epoch_key, local_devices_to_use)
+  h4x_audit_fn('epoch', keys=epoch_keys, local_key=local_key,
+                training_state=training_state, env_state=env_state)
+  carry=_strip_weak_type((training_state,env_state,epoch_keys))
+  for nq1_index in range(19):
+    carry,evidence=diagnostic_step(carry,None)
+    evidence=jax.device_get(_unpmap(evidence))
+    h4x_audit_fn('extension_nq1_unroll',index=nq1_index+1,evidence=evidence,
+        training_state=carry[0],collected=(nq1_index+1)*262144,
+        optimizer_updates=0,normalizer_updates=0)
+    if not bool(evidence['valid']):
+      raise RuntimeError('NQ1_INVALID_ACTUAL_BATCH')
+  raise RuntimeError('IARL_EXTENSION_NQ1_TERMINAL_HOLD')
+"""
+    before='    training_state, state, key = carry\n'
+    edits=((remove+'  def training_step(','  def training_step('),(tail,diagnostic),(rest,final),
+           (before,before+'    pre_environment_finite=h4x_dynamic_finite(state)\n'))
+    result=base
+    for old,new in edits:result=b.h4c_once(result,old,new)
+    back=result
+    for old,new in reversed(edits):back=b.h4c_once(back,new,old)
+    if back!=base or result.count("raise RuntimeError('IARL_EXTENSION_GENERATED_EXECUTION_HOLD')")!=1:
+        raise RuntimeError('NQ1_REVERSE_OR_HOLD')
+    if any(k in result for k in ('gradient_update_fn(', 'running_statistics.update (','running_statistics.update(',
+                                 'evaluator.run_evaluation(', 'm470_state_checkpoint_fn(current_step')):
+        raise RuntimeError('NQ1_FORBIDDEN_PATH')
+    compile(result,'<IARL NQ1 held>','exec')
     return result,original

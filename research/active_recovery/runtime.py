@@ -177,3 +177,76 @@ def runtime_main(argv):
     generated,original=generated_source(raw)
     a.req(a.sha(generated.encode())==auth['generated_sha256'],'GUARDED_GENERATED_PIN')
     return ns['ptr_clear_lat_runtime_main'](argv)
+
+
+# Successor reference routing only. Historical authorization is never reused.
+EXT_ID='H4-IARL-V1-EXT-NQ1'
+EXT_OUT=Path('m463_runs/m470_h4_iarl_v1_ext_nq1')
+EXT_ROLE='IARL_EXT_NQ1_CHILD_ROLE'
+EXT_BOOT='IARL_EXT_NQ1_BOOTSTRAP_SHA256'
+EXT_PARENT_POLICY='05db7c7e53fc203e8a0f305ae353c547d7d9d4f1e7067e7c4dbd4e7db8dc722a'
+EXT_PARENT_MANIFEST='f99065f8dc2b94318e92c3d263564ca5eb4bf2a80c30cd811a58e68b30ef6d49'
+
+def extension_contract():
+    """Proposed unchanged reference coefficients and one-epoch native ceiling."""
+    import math
+    return dict(id=EXT_ID,output=str(EXT_OUT),parent_kind='M30_TYPED_FULLSTATE_RESET_EDGE',
+        parent='m463_runs/m470_h4_m30_ptr_clear_v1/m470_fullstate_step_025690112.msgpack',
+        parent_sha256=c.PARENT_SHA,policy_sha256=EXT_PARENT_POLICY,manifest_sha256=EXT_PARENT_MANIFEST,
+        counters=dict(steps=25690112,adam=3920,normalizer=426770432),
+        rap=(.002,.25,.01,.35,1.,.06,math.radians(30),.5),
+        rec=(3,.002,.25,.002,.01,.20,math.sin(math.radians(7.5))**2),
+        shared_cap=.01,enabled=True,shape=c.SHAPE,unrolls_max=19,
+        native_transitions_max=19*c.SHAPE[0]*c.SHAPE[1],
+        ppo_sgd=0,fit=0,discounting=.98,reward_scaling=.1,
+        gae_lambda='PINNED_EFFECTIVE_PPO_CONFIG',normalize_advantage='PINNED_EFFECTIVE_PPO_CONFIG',
+        promotion_authorized=False,runtime_authorized=False)
+
+def extension_specs():
+    from .reward_extension import RAPSpec,RecoverySpec
+    s=extension_contract()
+    return dict(enabled=s['enabled'],rap_spec=RAPSpec(*s['rap']),
+                rec_spec=RecoverySpec(*s['rec']),episode_cap=s['shared_cap'])
+
+def extension_parent_evidence(root):
+    # Reuse complete M30 inventory and historical independent reader.
+    p=parent_evidence(root)
+    pins=p['parent_pins']
+    a.req(pins['m470_fullstate_step_025690112.msgpack']==c.PARENT_SHA
+          and EXT_PARENT_POLICY in pins.values() and EXT_PARENT_MANIFEST in pins.values(),
+          'EXT_PARENT_PINS')
+    a.req(p['historical_exposure']=='EXPOSURE_PASS' and p['execution_authorized'] is False,
+          'EXT_PARENT_PROVENANCE')
+    edge=p['edge']
+    a.req(all(edge[k]==v for k,v in extension_contract()['counters'].items()),
+          'EXT_PARENT_COUNTERS')
+    return p
+
+def extension_generated_source(raw):
+    from .instrumentation import make_held_source,make_extension_held_source
+    held,original=make_held_source(raw)
+    a.req(a.sha(held.encode())==a.HELD_SHA,'EXT_LEGACY_HELD_PIN')
+    result,source_pin=make_extension_held_source(raw,**extension_specs())
+    a.req(original==source_pin and result.count("raise RuntimeError('IARL_EXTENSION_GENERATED_EXECUTION_HOLD')")==1,
+          'EXT_EXECUTION_HOLD')
+    return result,original
+
+def extension_authorization(*args,**kwargs):
+    raise RuntimeError('IARL_EXTENSION_NQ1_EXECUTION_HELD')
+
+def extension_spec():
+    return extension_contract()
+
+def extension_runtime_main(argv):
+    # No legacy marker, constructor claim or generated dispatch can authorize NQ1.
+    return extension_authorization()
+
+
+def extension_qualification_source(raw):
+    """Exact held native diagnostic projection, not the historical PPO worker."""
+    from .instrumentation import make_nq1_held_source
+    _,original=extension_generated_source(raw)
+    source,pin=make_nq1_held_source(raw,**extension_specs())
+    a.req(pin==original and source.count("raise RuntimeError('IARL_EXTENSION_GENERATED_EXECUTION_HOLD')")==1,
+          'NQ1_SOURCE_HOLD')
+    return source,pin

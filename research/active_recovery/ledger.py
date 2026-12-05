@@ -104,3 +104,46 @@ def exposure(rows,epochs):
     z=r['iarl']
     req(z['iarl_open']-z['iarl_close']==sum(e['iarl_closed'] for e in epochs),'LEDGER_FINAL_CARRY')
     return r
+
+
+def extension_names():
+    names={'eligible','safe','unsafe','rap_rows','rec_rows','desired_rows','actual_rows','zero_actual',
+           'rap_sum','rec_sum','desired_sum','actual_sum','withheld_sum','rounding_sum','final_sum'}
+    names.update(f'{k}_{m}_{t}' for k in ('eligible','safe','actual') for m in range(6) for t in (1,2))
+    return {'iarlex_'+k for k in names}
+
+def extension_check_chunk(row):
+    """Reconcile the successor ledger without changing the accepted V1 gates."""
+    check_chunk(row)
+    z=row['iarlex'];v=lambda k:z['iarlex_'+k]
+    req(set(z)==extension_names() and all(type(x) in (int,float) and math.isfinite(x) for x in z.values()),
+        'EXT_LEDGER_SCHEMA')
+    cap=row['iarl']['iarl_committed']*c.SHAPE[0]*c.SHAPE[1]
+    req(all(0<=x<=cap and int(x)==x for k,x in z.items() if not k.endswith('_sum')),
+        'EXT_LEDGER_COUNTS')
+    req(v('eligible')<=row['iarl']['iarl_eligible'] and v('safe')+v('unsafe')==v('eligible')
+        and max(v('rap_rows'),v('rec_rows'),v('desired_rows'))<=v('safe')
+        and v('actual_rows')+v('zero_actual')==v('desired_rows'),'EXT_LEDGER_DOSE')
+    for name,count in (('eligible','eligible'),('safe','safe'),('actual','actual_rows')):
+        req(sum(v(f'{name}_{m}_{t}') for m in range(6) for t in (1,2))==v(count),
+            'EXT_LEDGER_ORIGIN')
+    for m in range(6):
+        for t in (1,2):
+            req(v(f'actual_{m}_{t}')<=v(f'safe_{m}_{t}')<=v(f'eligible_{m}_{t}'),'EXT_LEDGER_CELL')
+    near=lambda a,b,s:abs(a-b)<=5e-6*(1+s)
+    r,b,d,w,a,e=(v(k+'_sum') for k in ('rap','rec','desired','withheld','actual','rounding'))
+    req(min(r,b,d,a)>=0 and w>=-5e-6*(1+r+b)
+        and near(r+b,d+w,r+b) and near(a,d+e,abs(a)+abs(d))
+        and near(v('final_sum'),row['iarl']['iarl_final_sum']+a,
+                 row['iarl']['iarl_final_abs_sum']+abs(a)), 'EXT_LEDGER_CONSERVATION')
+    return True
+
+def extension_exposure(rows,epochs):
+    # Preserve the original independent report and its exact 64 checks.
+    for row in rows:extension_check_chunk(row)
+    report=exposure(rows,epochs)
+    keys=extension_names()
+    sums=lambda xs:{k:sum(row['iarlex'][k] for row in xs) for k in sorted(keys)}
+    report.update(iarlex=sums(rows),iarlex_halves=[sums(rows[:4]),sums(rows[4:])],
+                  extension_scientific_status='UNPROVEN',extension_promotion_authorized=False)
+    return report
