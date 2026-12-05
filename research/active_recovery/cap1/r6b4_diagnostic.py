@@ -246,6 +246,40 @@ def capture_lc_failure(path,*,tick,arm,old,w,source,expected,observed):
     return witness
 
 
+def lc_variant_summary(candidate,actual,eager):
+    """Classify a comparison, not an authorization or alternate acceptance."""
+    fields=set(actual)-{'__bad_positive'}
+    require(fields==set(candidate)-{'__bad_positive'}==set(eager)-{'__bad_positive'},'LC_VARIANT_KEYS')
+    diff=lambda a,b:lc_replay_diff({k:a[k] for k in fields},{k:b[k] for k in fields})
+    native_bad=np.asarray(actual['bad'])
+    replay_bad=np.asarray(candidate['bad'])
+    eager_bad=np.asarray(eager['bad'])
+    return dict(native_difference=diff(candidate,actual),eager_difference=diff(candidate,eager),
+        native_bad_nonzero=int(np.count_nonzero(native_bad)),
+        replay_bad_nonzero=int(np.count_nonzero(replay_bad)),
+        eager_bad_nonzero=int(np.count_nonzero(eager_bad)),
+        acceptance_authorized=False)
+
+
+def lc_failure_differential(jax,jp,transition,old,w,source,actual,eager):
+    """Same captured inputs; no extra native step, no alternative PASS path."""
+    from ..v3 import config as c
+    def replay(o,v,s):
+        nxt,out=transition(jp,o,v,s)
+        return dict(nxt,**{k:out[k] for k in c.OUTPUT},
+            __reward=out['delivered'],__bad_positive=out['bad']>0)
+    result={}
+    actual,eager=jax.device_get((actual,eager))
+    for name,fn in (('jit_batch',lambda:jax.jit(replay)),
+                    ('jit_vmap_scalar',lambda:jax.jit(jax.vmap(replay)))):
+        try:
+            candidate=jax.device_get(jax.block_until_ready(fn()(old,w,source)))
+            result[name]=lc_variant_summary(candidate,actual,eager)
+        except Exception as exc:
+            result[name]=dict(error=repr(exc)[:1024],acceptance_authorized=False)
+    return result
+
+
 def project_tick(jax,before,after,action,layout,native_model,*,failure_path=None,tick=-1,arm=-1):
     """Read actual wrapper endpoints and replay the unchanged LC transition.
 
@@ -298,6 +332,13 @@ def project_tick(jax,before,after,action,layout,native_model,*,failure_path=None
                 witness=capture_lc_failure(failure_path,tick=tick,arm=arm,old=a,w=b,source=d,expected=e,observed=f)
         except Exception as exc:
             witness['capture_error']=repr(exc)[:1024]
+        # Persist the eager failure before any optional compilation; never
+        # allow a differential error or exact match to bypass the STOP.
+        try:
+            witness['same_input_differential']=lc_failure_differential(
+                jax,jp,transition(),old,w,source,actual,expected)
+        except Exception as exc:
+            witness['differential_error']=repr(exc)[:1024]
         raise LCRowReplayError(witness)
     causes=[]
     for k in ('r12_joint_excess','r12_ctrl_excess','r12_force_excess','r12_foot_foot'):
@@ -465,7 +506,7 @@ def run_pair(root,ctx,network,payload,wrapped,initial):
     """
     from . import production as p
     require(p.r5f_require_context(root) is ctx
-            and ctx.get('authorization',{}).get('id')=='H4IARL_CAP1_R6B4_GO'
+            and ctx.get('authorization',{}).get('id')=='H4IARL_CAP1_R6B4_R1_GO'
             and ctx.get('r6b4_pair') is run_pair and ctx.get('r5f_attempted') is False
             and ctx.get('training_authorized') is False
             and ctx.get('r5f_typed_parent_verified') is True
@@ -782,7 +823,7 @@ def project_bootstrap(source):
         source=source.replace(a,b,1)
     edit("def r5f_run(root,args,ctx,evidence):","def r6b4_bootstrap(root,args,ctx,evidence):")
     edit("    if ctx.get('r5f_revision')=='G1':\n        from .storage import check as storage_check\n        storage_check(root/OUT,t.H4X_SPEC,initial=True,extended=True)\n        import shutil\n        require(shutil.disk_usage(root/OUT.parent).free>=2*1024**3+(848+17)*1024**2,'R5G1_DISK_RESERVE')",
-        "    require(ctx.get('r5f_revision')=='G1' and ctx['authorization']['id']=='H4IARL_CAP1_R6B4_GO','R6B4_SCOPE')\n    import shutil\n    require(shutil.disk_usage(ctx['out']).free>=2*1024**3+(336+17)*1024**2,'R6B4_DISK')")
+        "    require(ctx.get('r5f_revision')=='G1' and ctx['authorization']['id']=='H4IARL_CAP1_R6B4_R1_GO','R6B4_SCOPE')\n    import shutil\n    require(shutil.disk_usage(ctx['out']).free>=2*1024**3+(336+17)*1024**2,'R6B4_DISK')")
     edit("        full=ctx.get('r5f_revision')=='G1'\n        ids=tuple(range(8192)) if full else r5f_protected_ids(lane_plan(),offset=8 if ctx.get('r5f_revision')=='R4' else 0)",
         "        full=False\n        ids=r6b4_online_identity()[0]")
     start="        if ctx.get('r5g2_scan') is not None:"
@@ -868,19 +909,19 @@ def diagnostic_decision(report,raw,band):
             for k,w in sorted(strata.items())],learning_verified=False,production_release_ready=False)
 
 
-SOURCE_BASE='8856c5d98dd10a7cb546d00c86c8e7faa144ab64'
+SOURCE_BASE='595ead52841107c9c32aa4372fdee4d9cd623b81'
 ROOT='G1_RESEARCH_RULES.md'
-ROOT_BLOB='9c7ec43650880de823e196b56c367559fb6b9a08'
-OLD=b'H4IARL_CAP1_GO: '
-CLOSED=b'H4IARL_CAP1_CONSUMED: '
-MARKER=b'H4IARL_CAP1_R6B4_GO: '
-ID='H4IARL_CAP1_R6B4_GO'
-OUT='m463_runs/m470_h4_m42_cap_r6b4'
-LAUNCHER='m463_iarl_cap1_r6b4_launcher.sh'
+ROOT_BLOB='ba5d2fa5a6aa148ca54d87e8e3462ed589b03fcf'
+OLD=b'H4IARL_CAP1_R6B4_GO: '
+CLOSED=b'H4IARL_CAP1_R6B4_CONSUMED: '
+MARKER=b'H4IARL_CAP1_R6B4_R1_GO: '
+ID='H4IARL_CAP1_R6B4_R1_GO'
+OUT='m463_runs/m470_h4_m42_cap_r6b4_r1'
+LAUNCHER='m463_iarl_cap1_r6b4_r1_launcher.sh'
 SCOPE=dict(reset_lanes=N,protected_lanes=64,learning_lanes=64,ticks=TICKS,arms=2,
     native_steps=MAX_TRANSITIONS,optimizer_updates=0,normalizer_updates=0,
     constructor_calls=1,abstract_reset_traces=1,watchdog_seconds=3600,
-    raw_max_bytes=RAW_MAX_BYTES,trace_max_bytes=TRACE_MAX_BYTES)
+    raw_max_bytes=RAW_MAX_BYTES,trace_max_bytes=TRACE_MAX_BYTES,lc_failure_max_bytes=LC_FAILURE_MAX_BYTES)
 SOURCE_FILES={'research/active_recovery/cap1/r6b4_diagnostic.py',
     'research/active_recovery/cap1/test_r6b4_diagnostic.py',LAUNCHER}
 ALLOWED=SOURCE_FILES|{'docs/research_rules/'+k+'.md' for k in
