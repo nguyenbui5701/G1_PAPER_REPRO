@@ -503,4 +503,103 @@ class CoupledCoordinationTests(unittest.TestCase):
             a['group_hxy']+=rng.normal(0,.5,a['group_hxy'].shape).astype(F); a['total_hxy']=a['group_hxy'].sum(1)
             z=reward_trace(a); d=coordination_audit(np,**a); self.assertTrue(d['valid']); self.assertEqual(z.tobytes(),reward_trace(a).tobytes()); self.assertTrue(np.all(z[~a['safe'],:3]==0)); self.assertTrue(np.signbit(z[z[:,2]==0,3]).all()); self.assertLessEqual(float(z[:,2].sum()),.01)
 
+import unittest
+import numpy as np
+from .reward import transition
+from .state import initial
+from .reward_extension import (RAPSpec, RecoverySpec, integrated_initial, integrated_step,
+                               coordination_audit)
+F=np.float32
+RAP=RAPSpec(.002,.25,.01,.35,1.,.06,np.deg2rad(30),.5)
+REC=RecoverySpec(3,.002,.25,.002,.01,.20,np.sin(np.deg2rad(7.5))**2)
+
+def pack(x, loads=(.5,.5)):
+    return F([*loads,-.1,0,1,0,0,1,.08,.06,.1,0,1,0,0,1,.08,.06,x,0])
+
+def fixture(x0,x1,t0,t1,*,event=False,repeat=False,nominal=False,boundary=False,
+            terminal=False,timeout=False,safe=True,valid=True,requested=True,track=.6,
+            motion=0,enabled=True,base=-0.,coherent=True,loads=(.5,.5)):
+    down=lambda a:F([np.sin(a),0,-np.cos(a)])
+    w=dict(pre_sample=pack(x0),post_sample=pack(x1,loads),quat=F([1,0,0,0]),
+           pre_valid=np.int32(1),post_valid=np.int32(1),safe=np.int32(safe),
+           track_l=F(track),track_a=F(.75*track))
+    s=dict(base=F(base),boundary=np.bool_(boundary),event=np.bool_(event),
+           repeat=np.bool_(repeat),nominal=np.bool_(nominal),terminal=np.bool_(terminal),
+           timeout=np.bool_(timeout),coherent=np.bool_(coherent),live=np.bool_(True),
+           command=F([0,0,0]),motion=np.int32(motion),direction=np.int32(0),tilt=F(np.rad2deg(t1)))
+    p=dict(pre_down=down(t0),post_down=down(t1),pre_gyro=F([0,0,0]),post_gyro=F([0,0,0]),
+           requested_ok=np.bool_(requested),valid=np.bool_(valid))
+    return w,s,p
+
+def run(v1,old,row,enabled=True):
+    w,s,p=row
+    return integrated_step(np,v1,old,w,s,p,enabled=enabled,rap_spec=RAP,rec_spec=REC,episode_cap=.01)
+
+def fresh(): return initial(np),integrated_initial(np)
+
+def advance(out): return out['v1_carry'],out['carry']
+
+class IntegratedTests(unittest.TestCase):
+    def test_exact_v1_disabled(self):
+        v,e=fresh()
+        for row in [fixture(.4,.4,.5,.5,event=True),fixture(.4,.3,.5,.3),fixture(.3,.3,.3,.3,terminal=True),fixture(.3,.3,.3,.3,boundary=True)]:
+            n,b=transition(np,v,*row[:2]); out=run(v,e,row,False)
+            for k in n: np.testing.assert_array_equal(n[k],out['v1_carry'][k])
+            for k in b: np.testing.assert_array_equal(b[k],out['v1'][k])
+            self.assertEqual(out['delivered'].tobytes(),b['delivered'].tobytes())
+            self.assertEqual(out['actual_delta'],0); self.assertFalse(out['bad']); v,e=advance(out)
+
+    def test_nominal_open_and_terminal_identity(self):
+        for kw in [dict(nominal=True),dict(event=True),dict(terminal=True),dict(timeout=True),dict(boundary=True),dict(coherent=False)]:
+            v,e=fresh(); o=run(v,e,fixture(.4,.2,.4,.2,**kw)); self.assertFalse(o['bad']); self.assertEqual(o['desired'],0)
+            self.assertEqual(o['delivered'].tobytes(),o['v1']['delivered'].tobytes())
+
+    def test_repeat_retains_episode_budget(self):
+        v,e=fresh(); totals=[]
+        for i,xx,tt in [(0,.45,.65),(1,.50,.70)]:
+            o=run(v,e,fixture(xx,xx,tt,tt,event=True,repeat=bool(i))); self.assertFalse(o['bad']);self.assertEqual(o['desired'],0);v,e=advance(o)
+            prior=e['combined']['used']; d=[];a=[];b=[]
+            end=.22 if i==0 else .30; et=.15 if i==0 else .28
+            for x,t in [(end,et)]*3:
+                o=run(v,e,fixture(xx,x,tt,t));self.assertFalse(o['bad']);d.append(float(o['desired']));a.append(float(o['rap']));b.append(float(o['rec']));v,e=advance(o);xx,tt=x,t
+            self.assertGreater(sum(d),0); self.assertGreater(sum(b),0); self.assertGreaterEqual(e['combined']['used'],prior);totals.append((sum(a),sum(b),sum(d)))
+        self.assertEqual(totals[1][0],0); self.assertLessEqual(e['combined']['used'],F(.01)); print('repeat totals:',totals)
+
+    def test_v1_completion_close_no_extension(self):
+        v,e=fresh();o=run(v,e,fixture(.4,.4,.4,.4,event=True,track=.99));v,e=advance(o)
+        prev=.4; tilt=.4
+        for k in range(10):
+            x=.1; t=.05
+            o=run(v,e,fixture(prev,x,tilt,t,track=.99));self.assertFalse(o['bad']);v,e=advance(o);prev=x;tilt=t
+        self.assertEqual(o['v1']['complete_event'],1);self.assertGreater(o['v1']['completion'],0)
+        self.assertEqual(o['desired'],0);self.assertEqual(o['delivered'].tobytes(),o['v1']['delivered'].tobytes());self.assertFalse(e['rap']['armed']);self.assertFalse(e['rec']['armed'])
+
+    def test_unsafe_and_invalid_atomic(self):
+        o=run(*fresh(),fixture(.4,.4,.5,.5,event=True));v,e=advance(o)
+        for kw in [dict(safe=False),dict(requested=False)]:
+            z=run(v,e,fixture(.4,.2,.5,.1,**kw));self.assertEqual(z['desired'],0);self.assertFalse(z['bad']);self.assertEqual(z['rap'],0);self.assertEqual(z['rec'],0)
+        z=run(v,e,fixture(.4,.2,.5,.1,valid=False));self.assertTrue(z['bad']); self.assertEqual(z['delivered'].tobytes(),z['v1']['delivered'].tobytes())
+        for g in e:
+            for k in e[g]:np.testing.assert_array_equal(e[g][k],z['carry'][g][k])
+
+    def test_batch_and_rounding(self):
+        rng=np.random.default_rng(61206); n=8;v=initial(np,(n,));e=integrated_initial(np,(n,));sv=[fresh() for _ in range(n)];xx=np.full(n,.4);tt=np.full(n,.5)
+        for i in range(36):
+            rows=[]
+            for j in range(n):
+                event=i in (0,18);boundary=i==35;x=float(rng.uniform(.18,.50));t=float(rng.uniform(.08,.65));rows.append(fixture(xx[j],x,tt[j],t,event=event,repeat=i==18,boundary=boundary,safe=rng.random()>.15,track=.6,base=[-0.,.01,1.,1e6][j%4]));xx[j],tt[j]=x,t
+            batch=tuple({k:np.stack([r[h][k] for r in rows]) for k in rows[0][h]} for h in range(3));o=run(v,e,batch);self.assertFalse(o['bad'].any())
+            for j in range(n):
+                z=run(*sv[j],rows[j]);sv[j]=advance(z)
+                for k in ('delivered','actual_delta','desired','rap','rec','bad'):np.testing.assert_array_equal(o[k][j],z[k])
+                self.assertEqual(o['delivered'][j].tobytes(),F(o['v1']['delivered'][j]+o['desired'][j] if o['desired'][j]!=0 else o['v1']['delivered'][j]).tobytes())
+            v,e=advance(o)
+        self.assertTrue(np.all(e['combined']['used']==0))
+
+    def test_wbc_no_reward_gate(self):
+        o=run(*fresh(),fixture(.4,.4,.5,.5,event=True));v,e=advance(o)
+        a=run(v,e,fixture(.4,.2,.5,.1)); b=run(v,e,fixture(.4,.2,.5,.1)); self.assertEqual(a['delivered'].tobytes(),b['delivered'].tobytes())
+        trace=dict(loads=np.full((4,2),.5,F),contacts=np.ones((4,2),bool),group_hxy=np.zeros((4,2,2),F),total_hxy=np.zeros((4,2),F),mass=35.,ref_height=.7,force_ratio=np.full((4,29),.8,F),tracking=np.ones((4,2),F),safe=np.ones(4,bool),valid=np.ones(4,bool),complete=True,load_threshold=.05,accept_load=.2,confirm_ticks=3)
+        good=coordination_audit(np,**trace,resumed=True);bad=coordination_audit(np,**trace,resumed=False);self.assertTrue(good['safe_resumption']);self.assertFalse(bad['safe_resumption'])
+
 if __name__=='__main__': unittest.main()

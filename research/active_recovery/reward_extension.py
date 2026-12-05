@@ -411,3 +411,77 @@ def coordination_audit(xp, *, loads, contacts, group_hxy, total_hxy, mass, ref_h
                 airborne_rows=int(xp.sum(~xp.any(contacts, axis=1))),
                 minimum_tracking=tuple(float(x) for x in xp.min(tracking, axis=0)),
                 final_tracking=tuple(float(x) for x in tracking[-1]))
+
+
+def integrated_initial(xp, shape=()):
+    """Held reward-side state only; V1 carry stays separate and immutable."""
+    return dict(rap=rap_initial(xp, shape), rec=recovery_initial(xp, shape),
+                combined=combined_initial(xp, shape))
+
+
+def integrated_step(xp, v1_old, old, w, source, physical, *, enabled,
+                    rap_spec, rec_spec, episode_cap):
+    """Host reference composition with exact V1 transition; NOT native binding.
+
+    physical supplies coherent same-row pre/post body-frame down and gyro,
+    requested-range feasibility and a boolean validity witness. Native binding
+    must independently prove frame, chronology, actual limits and safety.
+    WBC remains an independent trace audit; it is never a reward gate.
+    The enable flag is static per run, not a dynamic policy control.
+    """
+    from .reward import transition
+    f = xp.float32
+    v1_next, v1 = transition(xp, v1_old, w, source)
+    base = v1['delivered']
+    zero = xp.zeros_like(base, dtype=f)
+    bad_v1 = v1['bad'] != 0
+    if not enabled:
+        return dict(v1_carry=v1_next, v1=v1, carry=old, delivered=base,
+                    rap=zero, rec=zero, desired=zero, actual_delta=zero, bad=bad_v1)
+    if base.dtype != f:
+        raise ValueError('INTEGRATED_BASE_SCHEMA')
+    for key in ('valid', 'requested_ok'):
+        x = physical[key]
+        if x.shape != base.shape or x.dtype != xp.bool_:
+            raise ValueError('INTEGRATED_FLAG_SCHEMA ' + key)
+    for key in ('pre_down', 'post_down', 'pre_gyro', 'post_gyro'):
+        x = physical[key]
+        if x.shape != base.shape + (3,) or x.dtype != f:
+            raise ValueError('INTEGRATED_PHYSICAL_SCHEMA ' + key)
+    pre, tpre, vp = posture_risk(xp, physical['pre_down'], physical['pre_gyro'], rap_spec)
+    post, tpost, vn = posture_risk(xp, physical['post_down'], physical['post_gyro'], rap_spec)
+    opened = ((v1['opened'] != 0) | (v1['restarted'] != 0)) & ~bad_v1
+    # A V1 completion/expiry close may still be eligible for V1. The held
+    # extension explicitly excludes that closing row, not V1's H payout.
+    eligible = (v1['eligible'] != 0) & (v1['closed'] == 0) & ~bad_v1
+    boundary = source['boundary']
+    safe = w['safe'] == 1
+    supported = v1['mode'] != 0
+    valid = physical['valid'] & vp & vn & ~bad_v1
+    flags = dict(opened=opened, eligible=eligible, boundary=boundary,
+                 safe=safe, valid=valid, enabled=True)
+    a = rap_step(xp, base, **old['rap'], risk_pre=pre, risk=post,
+                 tilt_pre=tpre, tilt_post=tpost, capture_pre=v1['risk_pre'],
+                 capture_post=v1['risk_post'], requested_ok=physical['requested_ok'],
+                 supported=supported, spec=rap_spec, **flags)
+    # Same safety and requested-range feasibility for REC; preserve native
+    # V1 safety rather than allowing a bad requested target to get REC credit.
+    rec_flags = {**flags, 'safe': safe & physical['requested_ok']}
+    scores = xp.stack((v1['risk_post'], xp.sin(tpost / f(2))**2,
+                       w['track_l'], w['track_a'] / f(.75)), axis=-1).astype(f)
+    b = recovery_step(xp, base, old['rec'], scores=scores, supported=supported,
+                      spec=rec_spec, **rec_flags)
+    z = combine_step(xp, base, old['combined'], rap=a['desired'], rec=b['desired'],
+                     episode_cap=episode_cap, **rec_flags)
+    bad = bad_v1 | a['bad'] | b['bad'] | z['bad']
+    # One bad component rejects the whole extension row, including its carry.
+    # A future actual-batch checker must reject the unroll before SGD.
+    new = dict(rap={k:a[k] for k in old['rap']}, rec=b['carry'], combined=z['carry'])
+    carry = {g:{k:xp.where(bad, old[g][k], v).astype(v.dtype)
+                for k,v in values.items()} for g,values in new.items()}
+    delivered = xp.where(bad, base, z['delivered']).astype(f)
+    return dict(v1_carry=v1_next, v1=v1, carry=carry, delivered=delivered,
+                rap=xp.where(bad, zero, a['desired']).astype(f),
+                rec=xp.where(bad, zero, b['desired']).astype(f),
+                desired=xp.where(bad, zero, z['desired']).astype(f),
+                actual_delta=(delivered-base).astype(f), bad=bad)
