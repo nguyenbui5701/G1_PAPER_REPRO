@@ -1332,3 +1332,8 @@ Owner accepts H4-M37-R3-R2 TECHNICAL_PASS / EXPOSURE_INCONCLUSIVE 63/64; only ia
 
 ## REC-01 revision / RAP residual risk audit (v2.2.0)
 [Source] (https://github.com/nguyenbui5701/G1_PAPER_REPRO/commit/b7266b6b062788fcc9497d8ec3eeb6b10d39f293); exact local/remote tested blobs 6ea171c8187faf8ef330f1a1724ed8446f593ad0 / 8650f40fdec8e6dd6e9aaa27c9550ce8ef0db677. Fresh NumPy21/21 baseline,26/26 revised, CPU JAX JIT1/1. RAP unchanged, five synthetic residual probes documented in CURRENT_STATE. No production or native evidence.
+
+
+
+## 2026-12-05 — RAP-01 refinement / REC-01 expanded audit (v2.2.0)
+Base aa459e67e01cad5821c2cef91e0273b6ea9f5915. RAP-only implementation change; REC code and previous REC tests unchanged. New separate audit tests. Exact source/test blobs 1db63d45174cdd5d2781339ea353c56b58f66ba7/dfa54bb09ad26f2ad41b03117882809b047aaeb2. Fresh NumPy baseline26/26, revision37/37, CPU JAX0.9.0.1 JIT4/4; 32768 RAP and12800 REC synthetic sequence rows, analytic posture sweeps. See latest CURRENT_STATE for formulas, parameters (fixture only), known REC risk probes and RAP residual limitations. Reference VERIFIED only, actual native/learning and A04–A07 HOLD. No production/runtime approval or rule change.

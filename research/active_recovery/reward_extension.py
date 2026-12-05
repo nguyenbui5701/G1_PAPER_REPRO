@@ -15,42 +15,60 @@ class RAPSpec:
     episode_cap: float
     tilt_ref: float
     rate_ref: float
+    projection_dt: float
+    tilt_limit: float
+    capture_limit: float
     tilt_slack: float
     capture_slack: float
 
     def __post_init__(self):
         v = (self.weight, self.progress_cap, self.episode_cap, self.tilt_ref,
-             self.rate_ref, self.tilt_slack, self.capture_slack)
+             self.rate_ref, self.projection_dt, self.tilt_limit, self.capture_limit,
+             self.tilt_slack, self.capture_slack)
         if not (all(math.isfinite(x) for x in v)
-                and 1e-9 <= self.weight <= 1 and 0 < self.progress_cap <= 1
+                and 1e-9 <= self.weight <= 1 and 1e-9 <= self.progress_cap <= 1
                 and 1e-9 <= self.episode_cap <= 1
                 and 1e-6 <= self.tilt_ref <= math.pi
                 and 1e-6 <= self.rate_ref <= 100
+                and .001 <= self.projection_dt <= .25
+                and 1e-6 <= self.tilt_limit < math.pi / 2
+                and 1e-6 <= self.capture_limit < 1
                 and 0 <= self.tilt_slack <= math.pi and 0 <= self.capture_slack <= 1):
             raise ValueError('RAP_SPEC')
 
 
 def posture_risk(xp, down, gyro, spec):
-    """Absolute tilt (rad) and outward angular trend, not a viability model.
+    """Continuous short-horizon gravity-direction proxy, not a predictor.
 
-    down is unit WORLD-DOWN in the same body frame as gyro (rad/s).
-    At upright, use the tilt speed norm (rotation about gravity is neutral).
+    Rotate gravity with constant body gyro over a bounded short interval.
+    This kinematic projection (angle capped at pi/2) is not a native rollout.
+    down is world-down in the same body frame as gyro (rad/s).
     """
     f = xp.float32
     down, gyro = xp.asarray(down, f), xp.asarray(gyro, f)
     if down.shape != gyro.shape or down.shape[-1:] != (3,):
         raise ValueError('RAP_FRAME_SHAPE')
+    norm = xp.hypot(xp.hypot(down[..., 0], down[..., 1]), down[..., 2])
     valid = (xp.all(xp.isfinite(down) & xp.isfinite(gyro), axis=-1)
-             & (xp.abs(xp.sum(down * down, axis=-1) - f(1)) <= f(.001)))
-    sin_tilt = xp.hypot(down[..., 0], down[..., 1])
-    tilt = xp.arctan2(sin_tilt, -down[..., 2]).astype(f)
-    derivative = gyro[..., 1] * down[..., 0] - gyro[..., 0] * down[..., 1]
-    regular = sin_tilt > f(1e-6)
-    outward = xp.where(regular, xp.maximum(f(0), derivative / xp.where(regular, sin_tilt, f(1))),
-                       xp.where(down[..., 2] < 0, xp.hypot(gyro[..., 0], gyro[..., 1]), f(0)))
+             & xp.isfinite(norm) & (xp.abs(norm - f(1)) <= f(.0005)))
+    # Substitute finite witnesses before computing the proxy on invalid rows.
+    g = xp.where(valid[..., None], down, xp.asarray([0, 0, -1], f))
+    w = xp.where(valid[..., None], gyro, f(0))
+    tilt = xp.arctan2(xp.hypot(g[..., 0], g[..., 1]), -g[..., 2]).astype(f)
+    speed = xp.hypot(xp.hypot(w[..., 0], w[..., 1]), w[..., 2])
+    valid = valid & xp.isfinite(speed)
+    speed = xp.where(valid, speed, f(0))
+    w = xp.where(valid[..., None], w, f(0))
+    axis = w / xp.where(speed > 0, speed, f(1))[..., None]
+    phi = xp.minimum(speed, f(math.pi / (2 * spec.projection_dt))) * f(spec.projection_dt)
+    cos_phi, sin_phi = xp.cos(phi)[..., None], xp.sin(phi)[..., None]
+    projected = (g * cos_phi + xp.cross(g, axis) * sin_phi
+                 + axis * xp.sum(g * axis, axis=-1, keepdims=True) * (f(1) - cos_phi))
+    next_tilt = xp.arctan2(xp.hypot(projected[..., 0], projected[..., 1]), -projected[..., 2])
+    outward = xp.maximum(f(0), next_tilt - tilt) / f(spec.projection_dt)
     risk = f(.5) * (tilt / (tilt + f(spec.tilt_ref))
                      + outward / (outward + f(spec.rate_ref)))
-    valid = valid & xp.isfinite(derivative) & xp.isfinite(outward) & xp.isfinite(risk)
+    valid = valid & xp.all(xp.isfinite(projected), axis=-1) & xp.isfinite(risk)
     return (xp.where(valid, risk, f(0)).astype(f),
             xp.where(valid, tilt, f(0)).astype(f), valid)
 
@@ -87,44 +105,55 @@ def requested_reserve(xp, ctrl, lo, hi, limited):
     return xp.where(valid, reserve, f(0)).astype(f), feasible, valid
 
 
-def rap_step(xp, base, floor, used, armed, *, risk, tilt_pre, tilt_post,
-             capture_pre, capture_post, requested_ok, opened, eligible,
-             boundary, safe, valid, enabled, spec):
-    """Positive complementary credit only; no penalty or action change.
+def rap_initial(xp, shape=()):
+    """Episode record; only a real boundary resets it."""
+    return dict(floor=xp.ones(shape, xp.float32), used=xp.zeros(shape, xp.float32),
+                armed=xp.zeros(shape, xp.bool_))
 
-    Pre/post tilt and V1 capture risk must use coherent native states and
-    the SAME command/reference on each row. safe includes both endpoints and
-    native safety. requested_ok is independently measured range feasibility.
-    No control-magnitude preference; necessary strong safe actions can earn
-    equal credit. Consume new risk lows even when no payout is allowed.
+
+def rap_step(xp, base, floor, used, armed, *, risk_pre, risk, tilt_pre, tilt_post,
+             capture_pre, capture_post, requested_ok, supported, opened, eligible,
+             boundary, safe, valid, enabled, spec):
+    """Reward only novel, same-row, safe posture progress in a proxy envelope.
+
+    Real push openings lower (never reset upward) the episode record without
+    payout. Only qualified local progress can advance it thereafter. Credit
+    is limited by BOTH local improvement and novel record improvement, so
+    earlier blocked progress cannot be paid on a static or worsening row.
+    Pre/post witnesses must be coherent native states at a common reference;
+    supported must come from actual load-qualified post support, and safe
+    from native transition and endpoint checks. No actuator magnitude bias.
     """
     f = xp.float32
     zero = xp.zeros_like(base, dtype=f)
     if not enabled:
         return dict(delivered=base, desired=zero, floor=floor, used=used,
                     armed=armed, bad=xp.zeros_like(base, dtype=xp.bool_))
-    for value in (base, floor, used, risk, tilt_pre, tilt_post, capture_pre, capture_post):
+    for value in (base, floor, used, risk_pre, risk, tilt_pre, tilt_post, capture_pre, capture_post):
         if value.shape != base.shape or value.dtype != f:
             raise ValueError('RAP_FLOAT_SCHEMA')
-    for flag in (armed, requested_ok, opened, eligible, boundary, safe, valid):
+    for flag in (armed, requested_ok, supported, opened, eligible, boundary, safe, valid):
         if flag.shape != base.shape or flag.dtype != xp.bool_:
             raise ValueError('RAP_FLAG_SCHEMA')
     bounded = lambda x, high: xp.isfinite(x) & (x >= 0) & (x <= high)
     relevant = opened | eligible
     good = (xp.isfinite(base) & bounded(floor, f(1)) & bounded(used, f(spec.episode_cap))
             & ~(opened & eligible) & ~(boundary & relevant) & (~eligible | armed)
-            & (~relevant | (valid & bounded(risk, f(1))
+            & (~relevant | (valid & bounded(risk_pre, f(1)) & bounded(risk, f(1))
                             & bounded(tilt_pre, f(math.pi)) & bounded(tilt_post, f(math.pi))
                             & bounded(capture_pre, f(1)) & bounded(capture_post, f(1)))))
     compatible = ((tilt_post <= tilt_pre + f(spec.tilt_slack))
-                  & (capture_post <= capture_pre + f(spec.capture_slack)))
-    progress = xp.clip(floor - risk, f(0), f(spec.progress_cap))
+                  & (capture_post <= capture_pre + f(spec.capture_slack))
+                  & (tilt_post <= f(spec.tilt_limit))
+                  & (capture_post <= f(spec.capture_limit)))
+    progress = xp.clip(xp.minimum(floor - risk, risk_pre - risk), f(0), f(spec.progress_cap))
+    qualified = good & eligible & safe & requested_ok & supported & compatible & (progress > 0)
     remaining = xp.maximum(f(0), f(spec.episode_cap) - used)
     want = xp.minimum(f(spec.weight) * progress, remaining)
-    desired = xp.where(good & eligible & safe & requested_ok & compatible, want, zero).astype(f)
+    desired = xp.where(qualified, want, zero).astype(f)
     delivered = xp.where(desired != 0, base + desired, base).astype(f)
     good = good & xp.isfinite(delivered)
-    next_floor = xp.where(opened, risk, xp.where(eligible, xp.minimum(floor, risk), zero))
+    next_floor = xp.where(boundary, f(1), xp.where(opened | qualified, xp.minimum(floor, risk), floor))
     next_used = xp.where(boundary, zero, xp.minimum(f(spec.episode_cap), used + desired))
     return dict(delivered=xp.where(good, delivered, base).astype(f),
                 desired=xp.where(good, desired, zero).astype(f),
