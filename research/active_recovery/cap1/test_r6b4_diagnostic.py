@@ -13,6 +13,8 @@ def trace():
     x['boundary'][0]=True
     x['age'][:]=np.arange(d.TICKS,dtype=np.int32)[:,None]
     x['motion'][:]=np.arange(d.N,dtype=np.int32)[None,:]%6
+    x['actor_motion'][:]=x['motion']
+    x['assign_motion'][:]=x['motion']
     x['nominal'][:]=True
     for lane,tick in ((0,300),(64,20)):
         x['nominal'][:,lane]=False
@@ -114,12 +116,14 @@ class Tests(unittest.TestCase):
     def test_raw_endpoint_and_math_mutations(self):
         record=raw_layout()
         q,s,ranges,c=d.read_layout(record)
+        self.assertLessEqual(d.transport_target_bound((q,s,*ranges['ctrl']),c),.01001)
         tr=trace();row=raw_row()
         good=d.raw_row_metrics(row,tr,0,(q,s,ranges,c),1)
         self.assertEqual(good['live'],d.N)
         self.assertEqual(good['requested_excess_rows'],0)
         self.assertLess(good['action_residual'],1e-6)
         self.assertLess(good['logprob_residual'],1e-5)
+        self.assertEqual(good['tracking_residual'],0.)
         offsets={k:sum(w for _,w in d.RAW_FIELDS[:i]) for i,(k,_) in enumerate(d.RAW_FIELDS)}
         z=row.copy();z[0,offsets['ctrl']]=.2
         with self.assertRaisesRegex(ValueError,'RAW_CTRL_VALUE'):
