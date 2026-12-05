@@ -5,7 +5,7 @@ from .reward_extension import RAPSpec, posture_risk, requested_reserve, rap_step
 
 F = np.float32
 # Illustrative fixture parameters only; not an approved production treatment.
-SPEC = RAPSpec(.002, .25, .01, .35, 1., .06, np.deg2rad(30), .5, 0., 0.)
+SPEC = RAPSpec(.002, .25, .01, .35, 1., .06, np.deg2rad(30), .5)
 
 
 def row(floor=.8, used=0., armed=True, **kw):
@@ -70,10 +70,13 @@ class RAPTests(unittest.TestCase):
         self.assertGreater(x['desired'], 0); self.assertEqual(x['desired'], y['desired'])
         self.assertLessEqual(y['desired'], F(.0005)); self.assertFalse(y['bad'])
 
-    def test_worsening_no_credit_and_no_delayed_recredit(self):
-        for kw in (dict(tilt_post=F(.4)), dict(capture_post=F(.6)), dict(requested_ok=False)):
-            a = row(**kw); self.assertEqual(a['desired'], 0); self.assertFalse(a['bad'])
+    def test_proxy_tradeoff_and_no_delayed_recredit(self):
+        for kw in (dict(tilt_post=F(.4)), dict(capture_post=F(.6))):
+            a = row(**kw); self.assertGreater(a['desired'], 0); self.assertFalse(a['bad'])
+            self.assertLessEqual(a['desired'], row()['desired'])
             self.assertEqual(row(floor=a['floor'], used=a['used'], risk_pre=F(.6))['desired'], 0)
+        for kw in (dict(requested_ok=False), dict(risk=F(.9))):
+            self.assertEqual(row(**kw)['desired'], 0)
 
     def test_oscillation_no_recredit(self):
         a = row(); b = row(floor=a['floor'], used=a['used'], risk=F(.9))
@@ -139,10 +142,12 @@ class RAPTests(unittest.TestCase):
         stationary = posture_risk(np, g, np.zeros_like(g), SPEC)[0]
         np.testing.assert_allclose(posture_risk(np,g,yaw,SPEC)[0], stationary, atol=2e-6, rtol=1e-5)
 
-    def test_absolute_envelope_and_support(self):
+    def test_soft_envelope_and_support(self):
         for kw in (dict(tilt_pre=F(1),tilt_post=F(1)), dict(capture_pre=F(1),capture_post=F(1)),
-                   dict(supported=False), dict(risk_pre=F(.5))):
-            self.assertEqual(row(**kw)['desired'], 0)
+                   dict(supported=False)):
+            self.assertGreater(row(**kw)['desired'], 0)
+            self.assertLessEqual(row(**kw)['desired'], row()['desired'])
+        self.assertEqual(row(risk_pre=F(.5))['desired'], 0)
         self.assertGreater(row(tilt_pre=F(.7),tilt_post=F(.3),capture_pre=F(.8),capture_post=F(.4))['desired'], 0)
 
     def test_blocked_progress_not_repaid_but_next_safe_delta_credited(self):
@@ -186,9 +191,12 @@ class RAPTests(unittest.TestCase):
                 requested_ok=requested_ok,supported=supported,opened=opened,eligible=eligible,
                 boundary=boundary,safe=safe,valid=valid,enabled=True,spec=SPEC)
             self.assertFalse(out['bad'].any()); reward=out['desired']; total+=reward
-            permitted=eligible&safe&supported&requested_ok&(tilt_post<=tilt_pre)&(capture_post<=capture_pre)&(tilt_post<=F(SPEC.tilt_limit))&(capture_post<=F(SPEC.capture_limit))
+            permitted=eligible&safe&requested_ok
             self.assertTrue(np.all(reward[~permitted]==0)); self.assertTrue(np.all(reward>=0))
             ceiling=F(SPEC.weight)*np.maximum(0,np.minimum(np.minimum(old['floor']-post,prev-post),F(SPEC.progress_cap)))
+            factor=np.minimum(SPEC.tilt_limit/np.maximum(SPEC.tilt_limit,tilt_post.astype(float)),SPEC.capture_limit/np.maximum(SPEC.capture_limit,capture_post.astype(float)))
+            expected=np.minimum(ceiling*factor,np.maximum(0,SPEC.episode_cap-old['used'].astype(float)))*permitted
+            np.testing.assert_allclose(reward,expected,atol=3e-9,rtol=1e-5)
             self.assertTrue(np.all(reward<=ceiling+1e-9)); self.assertTrue(np.all(total<=SPEC.episode_cap+1e-8))
             self.assertTrue(np.all(np.signbit(out['delivered'][reward==0])))
             if not boundary.any(): self.assertTrue(np.all(out['floor']<=old['floor']))
@@ -206,7 +214,7 @@ class RAPTests(unittest.TestCase):
 from .reward_extension import (RecoverySpec, recovery_initial, recovery_step,
                                combined_initial, combine_step)
 
-REC = RecoverySpec(3,.002,.25,.002,.01,.20,np.sin(np.deg2rad(7.5))**2,0.,0.,.2,.03)
+REC = RecoverySpec(3,.002,.25,.002,.01,.20,np.sin(np.deg2rad(7.5))**2)
 GOOD = (.1,.01,.6,.7)
 
 
@@ -240,16 +248,19 @@ class RecoveryTests(unittest.TestCase):
         b=tail(a['carry']); self.assertGreater(b['desired'],0) # paid at tick 4, before old K=5
         self.assertEqual(rec(b['carry'],eligible=False)['desired'],0)
 
-    def test_high_risk_unsupported_and_weak_tracking(self):
-        for scores,kw in [((1,.8,.8,.8),{}),((.1,.02,.8,.8),{}),(GOOD,dict(supported=False)),((.1,.01,.02,.02),{})]:
+    def test_soft_physical_envelope_and_unsupported(self):
+        for scores,kw in [((1,.8,.8,.8),{}),(GOOD,dict(supported=False)),(GOOD,dict(safe=False))]:
             a=tail(opening(scores=(.9,.3,.01,.01)),scores,**kw)
             self.assertEqual(a['desired'],0); self.assertFalse(a['bad'])
+        a=tail(opening(scores=(.9,.3,.01,.01)),(.4,.04,.1,.1))
+        b=tail(opening(scores=(.9,.3,.01,.01)),(.1,.01,.1,.1))
+        self.assertGreater(a['desired'],0); self.assertLess(a['desired'],b['desired'])
 
-    def test_physical_progress_and_tracking_sacrifice(self):
-        for track in [(.94,.95),(1.,1.)]:
-            a=tail(opening(scores=(.8,.3,.95,.95)),(.05,.002,*track))
-            self.assertGreater(a['desired'],0)
-        self.assertEqual(tail(opening(scores=(.8,.3,.95,.95)),(.05,.002,.91,.95))['desired'],0)
+    def test_physical_progress_and_tracking_independence(self):
+        values=[tail(opening(scores=(.8,.3,.95,.95)),(.05,.002,*track))['desired']
+                for track in [(0.,0.),(.02,.02),(.7,.7),(.94,.95),(1.,1.)]]
+        self.assertGreater(values[0],0)
+        np.testing.assert_array_equal(values,np.full(len(values),values[0],F))
 
     def test_tracking_only_no_credit(self):
         self.assertEqual(tail(opening(scores=(.1,.01,.2,.2)),(.1,.01,.9,.9))['desired'],0)
@@ -289,7 +300,7 @@ class RecoveryTests(unittest.TestCase):
     def test_caps(self):
         old=opening(); old['used']=np.asarray(.00995,F); old['event_used']=np.asarray(.00198,F)
         a=tail(old); self.assertLessEqual(a['carry']['used'],F(.01)); self.assertLessEqual(a['carry']['event_used'],F(.002)); self.assertLessEqual(a['desired'],F(.000021))
-        with self.assertRaises(ValueError): RecoverySpec(3,.002,.25,.002,.01,1,.8,0,0,.2,.03)
+        with self.assertRaises(ValueError): RecoverySpec(3,.002,.25,.002,.01,1,.8)
 
     def test_vector_scalar(self):
         old=rec(rec(opening(),GOOD)['carry'],GOOD)['carry']; bat={k:np.stack([v,v]) for k,v in old.items()}
@@ -300,7 +311,7 @@ class RecoveryTests(unittest.TestCase):
 
     def test_random_trace_against_independent_oracle(self):
         rng=np.random.default_rng(60406); n=128; old=recovery_initial(np,(n,)); base=F(np.full(n,-0.))
-        anchor=np.zeros((n,4)); best=np.zeros(n); used=np.zeros(n); event_used=np.zeros(n); runs=[[] for _ in range(n)]; positives=0
+        best=np.zeros(n); used=np.zeros(n); event_used=np.zeros(n); runs=[[] for _ in range(n)]; positives=0
         quality=lambda z: (2-z[0]-2/np.pi*np.arcsin(np.sqrt(z[1])))/2
         for t in range(128):
             op=t in (0,42,84); bd=t==127; el=not(op or bd)
@@ -309,14 +320,16 @@ class RecoveryTests(unittest.TestCase):
             out=recovery_step(np,base,old,scores=scores,supported=supported,opened=np.full(n,op),eligible=np.full(n,el),boundary=np.full(n,bd),safe=safe,valid=np.ones(n,bool),enabled=True,spec=REC)
             expected=np.zeros(n)
             for j,z in enumerate(scores.astype(np.float64)):
-                if op: anchor[j]=z; best[j]=quality(z); event_used[j]=0; runs[j]=[]
+                if op: best[j]=quality(z); event_used[j]=0; runs[j]=[]
                 elif bd: best[j]=used[j]=event_used[j]=0; runs[j]=[]
                 else:
-                    ok=safe[j] and supported[j] and z[0]<=F(REC.risk_limit) and z[1]<=F(REC.tilt_limit) and z[0]<=anchor[j,0] and z[1]<=anchor[j,1] and np.all(z[2:]>=np.maximum(F(REC.track_floor),anchor[j,2:]-F(REC.track_slack)))
+                    ok=safe[j] and supported[j] and quality(z)>best[j]
                     if not ok: runs[j]=[]; continue
                     runs[j].append(quality(z))
                     if len(runs[j])==REC.tail_ticks:
-                        q=min(runs[j]); expected[j]=min(REC.weight*max(0,min(q-best[j],REC.progress_cap)),max(0,min(REC.event_cap-event_used[j],REC.episode_cap-used[j])))
+                        q=min(runs[j]); angle=2*np.arcsin(np.sqrt(z[1])); ref=2*np.arcsin(np.sqrt(REC.tilt_limit))
+                        factor=min(ref/max(ref,angle),REC.risk_limit/max(REC.risk_limit,z[0]))
+                        expected[j]=min(REC.weight*max(0,min(q-best[j],REC.progress_cap))*factor,max(0,min(REC.event_cap-event_used[j],REC.episode_cap-used[j])))
                         best[j]=max(best[j],q); used[j]+=expected[j]; event_used[j]+=expected[j]; runs[j]=[]
             self.assertFalse(out['bad'].any()); np.testing.assert_allclose(out['desired'],expected,atol=3e-9,rtol=1e-5)
             np.testing.assert_allclose(out['carry']['best'],best,atol=2e-7,rtol=1e-6)
@@ -389,7 +402,7 @@ class CombinedTests(unittest.TestCase):
 
 
 from .reward_extension import coordination_audit
-RAP = RAPSpec(.002,.25,.01,.35,1.,.06,np.deg2rad(30),.5,0.,0.)
+RAP = RAPSpec(.002,.25,.01,.35,1.,.06,np.deg2rad(30),.5)
 
 def trace(n=24, swings=()):
     contacts=np.ones((n,2),bool)
@@ -469,9 +482,14 @@ class CoupledCoordinationTests(unittest.TestCase):
     def test_counterexample_proxy_good_momentum_bad(self):
         a=trace(); b=trace(); b['group_hxy'][-4:,2,0]=100; b['total_hxy']=b['group_hxy'].sum(1)
         self.assertEqual(reward_trace(a).tobytes(),reward_trace(b).tobytes()); self.assertGreater(coordination_audit(np,**b)['final_net_h'],coordination_audit(np,**a)['final_net_h'])
-    def test_tracking_starvation_despite_external_resume(self):
+    def test_tracking_sacrifice_keeps_credit(self):
         a=trace(); a['tracking'][0]=.95; a['tracking'][1:-1]=.7; a['tracking'][-1]=.95
-        z=reward_trace(a); self.assertEqual(float(z[:,1].sum()),0); self.assertTrue(coordination_audit(np,**a)['safe_resumption'])
+        z=reward_trace(a); self.assertGreater(float(z[:,1].sum()),0); self.assertTrue(coordination_audit(np,**a)['safe_resumption'])
+    def test_wbc_reports_tracking_without_reward_interference(self):
+        a=trace(); b=trace(); b['tracking'][1:-1]=0
+        np.testing.assert_array_equal(reward_trace(a),reward_trace(b))
+        self.assertNotEqual(coordination_audit(np,**a)['minimum_tracking'],coordination_audit(np,**b)['minimum_tracking'])
+
     def test_safety_and_disabled_exact(self):
         a=trace(swings=[(0,3,6),(1,3,6)]); a['safe'][8]=False; z=reward_trace(a); self.assertTrue(np.all(z[8,:3]==0)); self.assertFalse(coordination_audit(np,**a)['safe_resumption'])
         z=reward_trace(a,False); self.assertTrue(np.all(z[:,:3]==0)); self.assertTrue(np.signbit(z[:,3]).all())

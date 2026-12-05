@@ -18,13 +18,10 @@ class RAPSpec:
     projection_dt: float
     tilt_limit: float
     capture_limit: float
-    tilt_slack: float
-    capture_slack: float
 
     def __post_init__(self):
         v = (self.weight, self.progress_cap, self.episode_cap, self.tilt_ref,
-             self.rate_ref, self.projection_dt, self.tilt_limit, self.capture_limit,
-             self.tilt_slack, self.capture_slack)
+             self.rate_ref, self.projection_dt, self.tilt_limit, self.capture_limit)
         if not (all(math.isfinite(x) for x in v)
                 and 1e-9 <= self.weight <= 1 and 1e-9 <= self.progress_cap <= 1
                 and 1e-9 <= self.episode_cap <= 1
@@ -32,8 +29,7 @@ class RAPSpec:
                 and 1e-6 <= self.rate_ref <= 100
                 and .001 <= self.projection_dt <= .25
                 and 1e-6 <= self.tilt_limit < math.pi / 2
-                and 1e-6 <= self.capture_limit < 1
-                and 0 <= self.tilt_slack <= math.pi and 0 <= self.capture_slack <= 1):
+                and 1e-6 <= self.capture_limit < 1):
             raise ValueError('RAP_SPEC')
 
 
@@ -105,6 +101,13 @@ def requested_reserve(xp, ctrl, lo, hi, limited):
     return xp.where(valid, reserve, f(0)).astype(f), feasible, valid
 
 
+def soft_envelope(xp, tilt, capture, tilt_ref, capture_ref):
+    """Existing positive proxy references attenuate credit, not native safety."""
+    f = xp.float32
+    return xp.minimum(f(tilt_ref) / xp.maximum(f(tilt_ref), tilt),
+                      f(capture_ref) / xp.maximum(f(capture_ref), capture))
+
+
 def rap_initial(xp, shape=()):
     """Episode record; only a real boundary resets it."""
     return dict(floor=xp.ones(shape, xp.float32), used=xp.zeros(shape, xp.float32),
@@ -114,15 +117,16 @@ def rap_initial(xp, shape=()):
 def rap_step(xp, base, floor, used, armed, *, risk_pre, risk, tilt_pre, tilt_post,
              capture_pre, capture_post, requested_ok, supported, opened, eligible,
              boundary, safe, valid, enabled, spec):
-    """Reward only novel, same-row, safe posture progress in a proxy envelope.
+    """Reward novel, same-row, safe posture progress with a soft proxy envelope.
 
     Real push openings lower (never reset upward) the episode record without
     payout. Only qualified local progress can advance it thereafter. Credit
     is limited by BOTH local improvement and novel record improvement, so
     earlier blocked progress cannot be paid on a static or worsening row.
     Pre/post witnesses must be coherent native states at a common reference;
-    supported must come from actual load-qualified post support, and safe
-    from native transition and endpoint checks. No actuator magnitude bias.
+    safe must include native transition and endpoint checks. Support and
+    individual pre/post proxy changes do not veto safe posture progress.
+    No actuator magnitude bias; requested feasibility is retained.
     """
     f = xp.float32
     zero = xp.zeros_like(base, dtype=f)
@@ -142,14 +146,11 @@ def rap_step(xp, base, floor, used, armed, *, risk_pre, risk, tilt_pre, tilt_pos
             & (~relevant | (valid & bounded(risk_pre, f(1)) & bounded(risk, f(1))
                             & bounded(tilt_pre, f(math.pi)) & bounded(tilt_post, f(math.pi))
                             & bounded(capture_pre, f(1)) & bounded(capture_post, f(1)))))
-    compatible = ((tilt_post <= tilt_pre + f(spec.tilt_slack))
-                  & (capture_post <= capture_pre + f(spec.capture_slack))
-                  & (tilt_post <= f(spec.tilt_limit))
-                  & (capture_post <= f(spec.capture_limit)))
+    factor = soft_envelope(xp, tilt_post, capture_post, spec.tilt_limit, spec.capture_limit)
     progress = xp.clip(xp.minimum(floor - risk, risk_pre - risk), f(0), f(spec.progress_cap))
-    qualified = good & eligible & safe & requested_ok & supported & compatible & (progress > 0)
+    qualified = good & eligible & safe & requested_ok & (progress > 0)
     remaining = xp.maximum(f(0), f(spec.episode_cap) - used)
-    want = xp.minimum(f(spec.weight) * progress, remaining)
+    want = xp.minimum(f(spec.weight) * progress * factor, remaining)
     desired = xp.where(qualified, want, zero).astype(f)
     delivered = xp.where(desired != 0, base + desired, base).astype(f)
     good = good & xp.isfinite(delivered)
@@ -172,10 +173,6 @@ class RecoverySpec:
     episode_cap: float
     risk_limit: float
     tilt_limit: float
-    risk_slack: float
-    tilt_slack: float
-    track_floor: float
-    track_slack: float
 
     def __post_init__(self):
         v = tuple(vars(self).values())
@@ -184,15 +181,13 @@ class RecoverySpec:
                 and 1e-9 <= self.weight <= 1 and 1e-9 <= self.progress_cap <= 1
                 and 1e-9 <= self.event_cap <= self.episode_cap <= 1
                 and 0 < self.risk_limit <= .20
-                and 0 < self.tilt_limit <= math.sin(math.radians(7.5))**2
-                and 0 <= self.risk_slack <= 1 and 0 <= self.tilt_slack <= 1
-                and 0 < self.track_floor <= 1 and 0 <= self.track_slack <= .10):
+                and 0 < self.tilt_limit <= math.sin(math.radians(7.5))**2):
             raise ValueError('RECOVERY_SPEC')
 
 
 # C, tilt cost=(1+down_z)/2, native linear and yaw tracking (yaw / .75).
 def recovery_quality(xp, scores):
-    """Physical proxy ONLY; tracking is a gate, not a bonus."""
+    """Physical proxy ONLY; V1 U/H and M30 own tracking."""
     f = xp.float32
     angle_fraction = f(2 / math.pi) * xp.arcsin(xp.sqrt(xp.clip(scores[..., 1], f(0), f(1))))
     return (f(.5) * (f(2) - scores[..., 0] - angle_fraction)).astype(f)
@@ -200,8 +195,7 @@ def recovery_quality(xp, scores):
 
 def recovery_initial(xp, shape=()):
     z = {k: xp.zeros(shape, xp.float32) for k in ('used', 'event_used', 'best')}
-    z.update(anchor=xp.zeros(shape + (4,), xp.float32),
-             worst=xp.ones(shape, xp.float32), ticks=xp.zeros(shape, xp.int32),
+    z.update(worst=xp.ones(shape, xp.float32), ticks=xp.zeros(shape, xp.int32),
              armed=xp.zeros(shape, xp.bool_))
     return z
 
@@ -214,8 +208,9 @@ def recovery_step(xp, base, old, *, scores, supported, opened, eligible, boundar
     record. A failed row clears the tail, not the record. No payout on opening,
     close, terminal/reset or incomplete tails. Only an actual external event
     may reanchor the record; episode cap remains across events. Endpoint
-    bounds are V1 proxies, not a viability proof. Tracking tolerance is small
-    and absolute tracking floor is required; no tracking-only bonus.
+    references are V1 proxies, not a viability proof. Soft attenuation uses
+    existing references at the confirming row; no tracking or per-axis anchor
+    gate. Keep a loaded, safe tail as outcome evidence, not a motion rule.
     Caller binds coherent command/reference, native safety and loaded support.
     """
     f, i = xp.float32, xp.int32
@@ -238,39 +233,32 @@ def recovery_step(xp, base, old, *, scores, supported, opened, eligible, boundar
             & bounded(old['used'], f(spec.episode_cap))
             & bounded(old['event_used'], f(spec.event_cap))
             & (old['event_used'] <= old['used'])
-            & xp.all(bounded(old['anchor']), axis=-1)
             & (old['ticks'] >= 0) & (old['ticks'] < spec.tail_ticks)
             & (old['armed'] | (old['ticks'] == 0))
             & ~(opened & eligible) & ~(boundary & relevant)
             & (~eligible | old['armed'])
             & (~relevant | (valid & xp.all(bounded(scores), axis=-1))))
     scores = xp.where((relevant & good)[..., None], scores, f(0))
-    anchor = old['anchor']
     q = recovery_quality(xp, scores)
-    acceptable = (good & eligible & safe & supported
-                  & (scores[..., 0] <= f(spec.risk_limit))
-                  & (scores[..., 1] <= f(spec.tilt_limit))
-                  & (scores[..., 0] <= anchor[..., 0] + f(spec.risk_slack))
-                  & (scores[..., 1] <= anchor[..., 1] + f(spec.tilt_slack))
-                  & xp.all(scores[..., 2:] >= xp.maximum(f(spec.track_floor), anchor[..., 2:] - f(spec.track_slack)), axis=-1))
+    acceptable = good & eligible & safe & supported & (q > old['best'])
+    angle = f(2) * xp.arcsin(xp.sqrt(scores[..., 1]))
+    factor = soft_envelope(xp, angle, scores[..., 0],
+                           2 * math.asin(math.sqrt(spec.tilt_limit)), spec.risk_limit)
     ticks = xp.where(acceptable, old['ticks'] + i(1), i(0))
     worst = xp.minimum(old['worst'], q)
     end = acceptable & (ticks == spec.tail_ticks)
     gain = xp.clip(worst - old['best'], f(0), f(spec.progress_cap))
     remaining = xp.maximum(f(0), xp.minimum(f(spec.event_cap) - old['event_used'],
                                             f(spec.episode_cap) - old['used']))
-    desired = xp.where(end, xp.minimum(f(spec.weight)*gain, remaining), zero).astype(f)
+    desired = xp.where(end, xp.minimum(f(spec.weight)*gain*factor, remaining), zero).astype(f)
     delivered = xp.where(desired != 0, base + desired, base).astype(f)
     good = good & xp.isfinite(delivered)
     keep = acceptable & ~end
-    select = lambda mask, a, b: xp.where(mask[..., None], a, b)
     carry = dict(used=xp.where(boundary, zero, xp.minimum(f(spec.episode_cap), old['used'] + desired)),
                  event_used=xp.where(boundary | opened, zero, xp.minimum(f(spec.event_cap), old['event_used'] + desired)),
                  best=xp.where(boundary, zero, xp.where(opened, q, xp.where(end, xp.maximum(old['best'], worst), old['best']))),
-                 anchor=select(opened, scores, select(eligible, anchor, init['anchor'])),
                  worst=xp.where(keep, worst, f(1)), ticks=xp.where(keep, ticks, i(0)), armed=relevant & ~boundary)
-    carry = {k: (select(good, v, old[k]) if v.ndim > good.ndim
-                 else xp.where(good, v, old[k])).astype(old[k].dtype) for k,v in carry.items()}
+    carry = {k: xp.where(good, v, old[k]).astype(old[k].dtype) for k,v in carry.items()}
     return dict(carry=carry, desired=xp.where(good, desired, zero).astype(f),
                 delivered=xp.where(good, delivered, base).astype(f), bad=~good)
 
