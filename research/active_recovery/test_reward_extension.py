@@ -116,13 +116,14 @@ class RAPTests(unittest.TestCase):
 
 from .reward_extension import RecoverySpec, recovery_initial, recovery_step
 
-# Short illustrative block; no production constants approved.
-REC = RecoverySpec(3, .002, .25, .01, 0., 0.)
+# Illustrative only; absolute caps reuse V1 completion proxy limits.
+REC = RecoverySpec(5, 3, .002, .25, .01, .20, np.sin(np.deg2rad(7.5))**2, 0., 0.)
+GOOD = (.1, .01, .6, .7)
 
 
 def rec(old=None, scores=(.6, .2, .3, .4), **kw):
-    args = dict(opened=False, eligible=True, boundary=False, safe=True,
-                valid=True, enabled=True, spec=REC)
+    args = dict(supported=True, opened=False, eligible=True, boundary=False,
+                safe=True, valid=True, enabled=True, spec=REC)
     args.update(kw)
     args = {k: np.asarray(v, np.bool_) if isinstance(v, bool) else v for k, v in args.items()}
     return recovery_step(np, F(-0.), recovery_initial(np) if old is None else old,
@@ -133,9 +134,9 @@ def opening(**kw):
     return rec(opened=True, eligible=False, **kw)['carry']
 
 
-def block(old, rows, **kw):
+def block(old, rows=None, **kw):
     out = None
-    for s in rows:
+    for s in [GOOD]*REC.ticks if rows is None else rows:
         out = rec(old, s, **kw); old = out['carry']
     return out
 
@@ -143,63 +144,94 @@ def block(old, rows, **kw):
 class RecoveryTests(unittest.TestCase):
     def test_delayed_useful_progress(self):
         old = opening()
-        a = rec(old, (.9, .3, .1, .2))  # necessary transient allowed
-        b = rec(a['carry'], (.5, .1, .6, .7))
-        c = rec(b['carry'], (.5, .1, .6, .7))
-        self.assertEqual(a['desired'], 0); self.assertEqual(b['desired'], 0)
+        for s in [(.9,.3,.1,.2)]*2 + [GOOD]*2:
+            a = rec(old, s); old = a['carry']; self.assertEqual(a['desired'], 0)
+        c = rec(old, GOOD)
         self.assertGreater(c['desired'], 0); self.assertFalse(c['bad'])
         self.assertLessEqual(c['desired'], F(.0005))
 
-    def test_nonpersistent_or_harmful_no_credit(self):
-        for rows in [[(.5,.1,.6,.7),(.5,.1,.3,.4),(.5,.1,.6,.7)],
-                     [(.7,.1,.6,.7)]*3, [(.5,.3,.6,.7)]*3,
-                     [(.5,.1,.8,.35)]*3]:
+    def test_high_risk_no_tracking_windfall(self):
+        a = block(opening(scores=(1,.8,.2,.2)), [(1,.8,.8,.8)]*5)
+        self.assertEqual(a['desired'], 0); self.assertEqual(a['carry']['best'], 0)
+
+    def test_physical_progress_when_tracking_already_max(self):
+        a = block(opening(scores=(.8,.4,1,1)), [(.1,.01,1,1)]*5)
+        self.assertGreater(a['desired'], 0)
+
+    def test_single_tracking_axis_improvement(self):
+        a = block(opening(scores=(.1,.01,.2,.4)), [(.1,.01,.2,.9)]*5)
+        self.assertGreater(a['desired'], 0)
+
+    def test_tail_persistence_and_absolute_bounds(self):
+        for rows in [[GOOD]*2+[(.3,.01,.6,.7)]+[GOOD]*2,
+                     [(.1,.02,.6,.7)]*5, [(.1,.01,.8,.35)]*5]:
             a = block(opening(), rows)
             self.assertEqual(a['desired'], 0); self.assertFalse(a['bad'])
 
-    def test_unsafe_block_consumes_record(self):
-        a = rec(opening(), safe=False)
-        b = block(a['carry'], [(.5,.1,.6,.7)]*2)
-        c = block(b['carry'], [(.5,.1,.6,.7)]*3)
-        self.assertEqual(b['desired'], 0); self.assertEqual(c['desired'], 0)
-        self.assertEqual(b['carry']['best'], F(.6))
-
-    def test_no_recredit(self):
-        a = block(opening(), [(.5,.1,.6,.7)]*3)
-        b = block(a['carry'], [(.6,.2,.3,.4)]*3)
-        c = block(b['carry'], [(.5,.1,.6,.7)]*3)
+    def test_loaded_support_tail_only(self):
+        old = opening()
+        for n in range(5):
+            a = rec(old, GOOD, supported=n != 2); old = a['carry']
+        self.assertEqual(a['desired'], 0)
+        old = opening()
+        for n in range(5):
+            a = rec(old, GOOD, supported=n >= 2); old = a['carry']
         self.assertGreater(a['desired'], 0)
-        self.assertEqual(b['desired'], 0); self.assertEqual(c['desired'], 0)
 
-    def test_partial_repeat_boundary(self):
-        a = rec(opening(), (.5,.1,.6,.7))
+    def test_unsafe_does_not_consume_safe_opportunity(self):
+        a = rec(opening(), GOOD, safe=False)
+        b = block(a['carry'], [GOOD]*4)
+        self.assertEqual(b['desired'], 0); self.assertEqual(b['carry']['best'], 0)
+        c = block(b['carry']); self.assertGreater(c['desired'], 0)
+        self.assertEqual(block(c['carry'])['desired'], 0)
+
+    def test_unsafe_open_and_end(self):
+        a = block(opening(safe=False)); self.assertEqual(a['desired'], 0)
+        old = block(opening(), [GOOD]*4)['carry']
+        b = rec(old, GOOD, safe=False); self.assertEqual(b['desired'], 0)
+        c = block(b['carry']); self.assertEqual(c['desired'], 0)
+
+    def test_repeat_no_recredit_episode_record(self):
+        a = block(opening()); self.assertGreater(a['desired'], 0)
+        b = rec(a['carry'], opened=True, eligible=False)
+        self.assertEqual(b['carry']['best'], a['carry']['best'])
+        self.assertEqual(b['carry']['used'], a['carry']['used'])
+        self.assertEqual(block(b['carry'])['desired'], 0)
+        self.assertGreater(block(b['carry'], [(.05,.005,.9,.9)]*5)['desired'], 0)
+
+    def test_partial_close_and_reset(self):
+        a = rec(opening(), GOOD)
         b = rec(a['carry'], opened=True, eligible=False)
         self.assertEqual(b['desired'], 0); self.assertEqual(b['carry']['ticks'], 0)
-        c = rec(b['carry'], eligible=False, boundary=True)
-        self.assertFalse(c['carry']['armed']); self.assertEqual(c['carry']['used'], 0)
-        self.assertTrue(rec(c['carry'])['bad'])
+        paid = block(b['carry'])['carry']
+        c = rec(paid, eligible=False)
+        self.assertEqual(c['carry']['best'], paid['best'])
+        d = rec(c['carry'], eligible=False, boundary=True)
+        self.assertFalse(d['carry']['armed']); self.assertEqual(d['carry']['used'], 0)
+        self.assertEqual(d['carry']['best'], 0); self.assertTrue(rec(d['carry'])['bad'])
 
     def test_disabled_invalid_identity(self):
         for a in (rec(enabled=False, scores=(np.nan,0,0,0)),
-                  rec(opening(), scores=(np.nan,0,0,0)),
-                  rec(opening(), valid=False)):
+                  rec(opening(), scores=(np.nan,0,0,0)), rec(opening(), valid=False),
+                  rec(opening(), boundary=True)):
             self.assertEqual(a['delivered'].tobytes(), F(-0.).tobytes())
         self.assertTrue(rec(opening(), valid=False)['bad'])
+        with self.assertRaises(ValueError): rec(opening(), supported=np.int32(1))
 
-    def test_cap(self):
+    def test_cap_and_spec(self):
         old = opening(); old['used'] = np.asarray(.0099, F)
-        a = block(old, [(.5,.1,.6,.7)]*3)
-        self.assertLessEqual(a['carry']['used'], F(.01))
-        b = rec(a['carry'], opened=True, eligible=False)
-        self.assertEqual(b['carry']['used'], a['carry']['used'])
+        a = block(old); self.assertLessEqual(a['carry']['used'], F(.01))
+        self.assertLessEqual(a['desired'], F(.000101))
+        with self.assertRaises(ValueError): RecoverySpec(5,3,.002,.25,.01,1,.8,0,0)
 
     def test_vector_scalar(self):
-        old = opening(); bat = {k: np.stack([v,v]) for k,v in old.items()}
-        a = recovery_step(np, F([-0.,-0.]), bat, scores=F([[.5,.1,.6,.7]]*2),
-                          opened=np.array([False,False]), eligible=np.array([True,True]),
-                          boundary=np.array([False,False]), safe=np.array([True,False]),
-                          valid=np.array([True,True]), enabled=True, spec=REC)
-        b = rec(old, (.5,.1,.6,.7)); c = rec(old, (.5,.1,.6,.7), safe=False)
+        old = block(opening(), [GOOD]*4)['carry']
+        bat = {k: np.stack([v,v]) for k,v in old.items()}
+        a = recovery_step(np, F([-0.,-0.]), bat, scores=F([GOOD,GOOD]),
+                          supported=np.array([True,True]), opened=np.array([False,False]),
+                          eligible=np.array([True,True]), boundary=np.array([False,False]),
+                          safe=np.array([True,False]), valid=np.array([True,True]), enabled=True, spec=REC)
+        b = rec(old, GOOD); c = rec(old, GOOD, safe=False)
         for k in a['carry']:
             np.testing.assert_array_equal(a['carry'][k], np.stack([b['carry'][k],c['carry'][k]]))
         np.testing.assert_array_equal(a['desired'], [b['desired'],c['desired']])
