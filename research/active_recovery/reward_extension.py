@@ -430,13 +430,21 @@ def integrated_step(xp, v1_old, old, w, source, physical, *, enabled,
     The enable flag is static per run, not a dynamic policy control.
     """
     from .reward import transition
-    f = xp.float32
     v1_next, v1 = transition(xp, v1_old, w, source)
+    out = extension_from_v1(xp, v1, old, w, source, physical, enabled=enabled,
+                            rap_spec=rap_spec, rec_spec=rec_spec, episode_cap=episode_cap)
+    return dict(v1_carry=v1_next, v1=v1, **out)
+
+
+def extension_from_v1(xp, v1, old, w, source, physical, *, enabled,
+                      rap_spec, rec_spec, episode_cap):
+    """Compose once from the exact delivered V1 output; no V1 recomputation."""
+    f = xp.float32
     base = v1['delivered']
     zero = xp.zeros_like(base, dtype=f)
     bad_v1 = v1['bad'] != 0
     if not enabled:
-        return dict(v1_carry=v1_next, v1=v1, carry=old, delivered=base,
+        return dict(carry=old, delivered=base,
                     rap=zero, rec=zero, desired=zero, actual_delta=zero, bad=bad_v1)
     if base.dtype != f:
         raise ValueError('INTEGRATED_BASE_SCHEMA')
@@ -480,8 +488,100 @@ def integrated_step(xp, v1_old, old, w, source, physical, *, enabled,
     carry = {g:{k:xp.where(bad, old[g][k], v).astype(v.dtype)
                 for k,v in values.items()} for g,values in new.items()}
     delivered = xp.where(bad, base, z['delivered']).astype(f)
-    return dict(v1_carry=v1_next, v1=v1, carry=carry, delivered=delivered,
+    return dict(carry=carry, delivered=delivered,
                 rap=xp.where(bad, zero, a['desired']).astype(f),
                 rec=xp.where(bad, zero, b['desired']).astype(f),
                 desired=xp.where(bad, zero, z['desired']).astype(f),
                 actual_delta=(delivered-base).astype(f), bad=bad)
+
+
+# Held native-binding schema; separate namespace, never used by historical V1.
+EXT_PREFIX = 'iarlex_'
+PHYSICAL_KEYS = ('pre_down', 'post_down', 'pre_gyro', 'post_gyro', 'requested_ok', 'valid')
+EXT_OUTPUT = ('rap', 'rec', 'desired', 'actual_delta', 'delivered', 'bad')
+
+
+def binding_fields(xp, shape=()):
+    out = {EXT_PREFIX+k:xp.zeros(shape+(3,),xp.float32) for k in PHYSICAL_KEYS[:4]}
+    out.update({EXT_PREFIX+k:xp.zeros(shape,xp.bool_) for k in PHYSICAL_KEYS[4:]})
+    out.update({EXT_PREFIX+k:xp.zeros(shape,xp.bool_ if k=='bad' else xp.float32)
+                for k in EXT_OUTPUT})
+    for group, values in integrated_initial(xp,shape).items():
+        out.update({EXT_PREFIX+group+'_'+k:v for k,v in values.items()})
+    return out
+
+
+def binding_carry(xp, fields):
+    return {g:{k:fields[EXT_PREFIX+g+'_'+k] for k in values}
+            for g,values in integrated_initial(xp).items()}
+
+
+def binding_row(xp, v1, old, w, source, physical, *, enabled, rap_spec, rec_spec, episode_cap):
+    """Pack actual native witnesses and extension output without changing V1."""
+    result = extension_from_v1(xp,v1,old,w,source,physical,enabled=enabled,
+                               rap_spec=rap_spec,rec_spec=rec_spec,episode_cap=episode_cap)
+    fields = {EXT_PREFIX+k:physical[k] for k in PHYSICAL_KEYS}
+    fields.update({EXT_PREFIX+k:result[k] for k in EXT_OUTPUT})
+    for g,values in result['carry'].items():
+        fields.update({EXT_PREFIX+g+'_'+k:v for k,v in values.items()})
+    return fields,result['delivered']
+
+
+def binding_replay(xp, reward, discount, obs, next_obs, fields, before, after,
+                   v1, w, source, ctrl_excess, v1_bad, *, enabled, rap_spec,
+                   rec_spec, episode_cap):
+    """Held actual Transition guard; caller MUST independently validate V1 first.
+
+    Time is axis 1. Reconstruct previous carry including unroll edges, verify
+    exact output and committed reward, use the pinned privileged observation
+    gyro/gravity slices as independent witnesses. Terminal next_obs can be
+    AutoReset: no extension on those rows, do not compare reset to pre-reset.
+    A true mask means reject the complete unroll before SGD.
+    """
+    from .state import exact
+    f = xp.float32
+    if reward.ndim!=2 or reward.dtype!=f or discount.shape!=reward.shape:
+        raise ValueError('EXT_BATCH_SCHEMA')
+    sh=reward.shape
+    schema=binding_fields(xp,sh)
+    edge=binding_fields(xp,(sh[0],))
+    for mapping,expected in ((fields,schema),(before,edge),(after,edge)):
+        if {k for k in mapping if k.startswith(EXT_PREFIX)}!=set(expected):
+            raise ValueError('EXT_FIELD_KEYS')
+        for k,v in expected.items():
+            a=mapping[k]
+            if a.shape!=v.shape or a.dtype!=v.dtype:
+                raise ValueError('EXT_FIELD_SCHEMA '+k)
+    if v1_bad.shape!=sh or v1_bad.dtype!=xp.bool_:
+        raise ValueError('EXT_V1_BAD_SCHEMA')
+    if (obs.shape!=next_obs.shape or obs.shape[:2]!=sh or obs.ndim!=3
+            or obs.shape[-1]<115 or obs.dtype!=f or next_obs.dtype!=f):
+        raise ValueError('EXT_OBSERVATION_SCHEMA')
+    if ctrl_excess.shape!=sh or ctrl_excess.dtype!=xp.int32:
+        raise ValueError('EXT_CONTROL_SCHEMA')
+    physical={k:fields[EXT_PREFIX+k] for k in PHYSICAL_KEYS}
+    old={g:{k:xp.concatenate((before[EXT_PREFIX+g+'_'+k][:,None],
+                              fields[EXT_PREFIX+g+'_'+k][:,:-1]),axis=1)
+            for k in values} for g,values in integrated_initial(xp).items()}
+    expected,delivered=binding_row(xp,v1,old,w,source,physical,enabled=enabled,
+                                   rap_spec=rap_spec,rec_spec=rec_spec,episode_cap=episode_cap)
+    bad=v1_bad|expected[EXT_PREFIX+'bad']|~exact(xp,reward,delivered)
+    for k in schema:
+        same=exact(xp,fields[k],expected[k]); end=exact(xp,fields[k][:,-1],after[k])
+        if same.ndim==3: same=xp.all(same,axis=-1); end=xp.all(end,axis=-1)
+        bad=bad|~same|~end[:,None]
+    active=((v1['opened']!=0)|(v1['restarted']!=0)|
+            ((v1['eligible']!=0)&(v1['closed']==0))) & (v1['bad']==0)
+    # Exact source gyro and gravity are appended at [103:106], [109:112].
+    # This is the pelvis frame, distinct from V1's torso tilt witness.
+    if enabled:
+        pre_match=xp.all(exact(xp,physical['pre_gyro'],obs[...,103:106]) &
+                         exact(xp,physical['pre_down'],obs[...,109:112]),axis=-1)
+        post_match=xp.all(exact(xp,physical['post_gyro'],next_obs[...,103:106]) &
+                          exact(xp,physical['post_down'],next_obs[...,109:112]),axis=-1)
+        bad=bad|(active&(~pre_match|~post_match|~physical['valid']|
+                         (discount==0)|((ctrl_excess!=0)&(ctrl_excess!=1))|
+                         (physical['requested_ok']!=(ctrl_excess==0))))
+    permitted=active&(v1['eligible']!=0)&(v1['closed']==0)&(w['safe']==1)&physical['requested_ok']&enabled
+    bad=bad|(~permitted&~exact(xp,reward,v1['delivered']))
+    return bad

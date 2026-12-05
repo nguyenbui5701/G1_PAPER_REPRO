@@ -135,3 +135,97 @@ def make_held_source(raw):
     if back!=base or result.count("raise RuntimeError('IARL_V1_GENERATED_EXECUTION_HOLD')")!=1:raise RuntimeError('IARL_GENERATOR_REVERSE')
     compile(result,'<IARL held>','exec')
     return result,original
+
+
+def extension_actual_batch(xp,data,before,after,before_done,after_done,*,enabled,
+                           rap_spec,rec_spec,episode_cap):
+    """Held successor guard: preserve independent V1 audit and audit final reward.
+
+    Do not route the historical generated trainer here. A distinct admission
+    must bind this checker, fields, carry and ledger before any native SGD.
+    """
+    from .reward_extension import binding_replay
+    x=data.extras['state_extras']
+    # Check M30 and V1 exactly as before, on the stored V1 shadow reward.
+    bad=actual_batch(xp,data._replace(reward=x[c.PREFIX+'delivered']),
+                     before,after,before_done,after_done)
+    v1={k:x[c.PREFIX+k] for k in c.OUTPUT}
+    w={k:x[c.PREFIX+k] for k in c.WITNESS}
+    return binding_replay(xp,data.reward,data.discount,data.observation['privileged_state'],
+                          data.next_observation['privileged_state'],x,before,after,
+                          v1,w,source_row(xp,x),x['r12_ctrl_excess'],bad,enabled=enabled,
+                          rap_spec=rap_spec,rec_spec=rec_spec,episode_cap=episode_cap)
+
+
+def extension_reduce(xp,reward,x,bad,valid):
+    """Keep the accepted V1 ledger on V1 shadow; add compact extension counts."""
+    from .ledger import reduce as v1_reduce
+    from .reward_extension import EXT_PREFIX
+    f=xp.float32
+    out=v1_reduce(xp,x[c.PREFIX+'delivered'],x,bad,valid)
+    v=lambda k:x[EXT_PREFIX+k]
+    count=lambda mask:xp.where(valid,xp.sum(mask.astype(f)),f(0))
+    total=lambda a:xp.where(valid,xp.sum(a),f(0))
+    eligible=(x[c.PREFIX+'eligible']==1)&(x[c.PREFIX+'closed']==0)
+    safe=eligible&(x[c.PREFIX+'safe']==1)&v('requested_ok')&v('valid')
+    marginal=(reward-x[c.PREFIX+'delivered']).astype(f)
+    new=dict(eligible=count(eligible),safe=count(safe),unsafe=count(eligible&~safe),
+             rap_rows=count(v('rap')>0),rec_rows=count(v('rec')>0),
+             desired_rows=count(v('desired')>0),actual_rows=count(marginal>0),
+             zero_actual=count((v('desired')>0)&(marginal==0)),
+             rap_sum=total(v('rap')),rec_sum=total(v('rec')),
+             desired_sum=total(v('desired')),actual_sum=total(marginal),
+             withheld_sum=total(v('rap')+v('rec')-v('desired')),
+             rounding_sum=total(marginal-v('desired')))
+    for m in range(6):
+        for k in (1,2):
+            cell=eligible&(x[c.PREFIX+'origin_motion']==m)&(x[c.PREFIX+'origin_kind']==k)
+            new[f'eligible_{m}_{k}']=count(cell)
+            new[f'safe_{m}_{k}']=count(cell&safe)
+            new[f'actual_{m}_{k}']=count(cell&(marginal>0))
+    out.update({EXT_PREFIX+k:v for k,v in new.items()})
+    return out
+
+
+def make_extension_held_source(raw, *, enabled, rap_spec, rec_spec, episode_cap):
+    """Reversible generated-source projection; ALWAYS execution-held.
+
+    Explicit reference specs only; no defaults, authorization, parent selection,
+    callback/report acceptance or runtime routing. Original generator unchanged.
+    """
+    import math
+    import numpy as np
+    import m463_instrument_brax as b
+    from .reward_extension import binding_fields,RAPSpec,RecoverySpec
+    if (type(enabled) is not bool or type(rap_spec) is not RAPSpec
+            or type(rec_spec) is not RecoverySpec or not math.isfinite(episode_cap)
+            or not 1e-9<=episode_cap<=1):
+        raise ValueError('EXT_HELD_SPEC')
+    base,original=make_held_source(raw)
+    fields=b.EXT_FIELDS+b.H4_EXT_FIELDS+b.R12_FIELDS+b.PTR_FIELDS+b.PTR_CLEAR_FIELDS+c.FIELDS
+    ext=tuple(binding_fields(np))
+    fmt=lambda fs:"extra_fields=('truncation', "+', '.join(repr(k) for k in fs)+'),'
+    old_import='from research.active_recovery.instrumentation import actual_batch,reduce'
+    line=next(v for v in base.splitlines() if old_import in v)
+    indent=line[:len(line)-len(line.lstrip())]
+    rp=tuple(float(v) for v in vars(rap_spec).values())
+    rc=tuple(int(v) if k=='tail_ticks' else float(v) for k,v in vars(rec_spec).items())
+    new_import=('from research.active_recovery.instrumentation import extension_actual_batch,extension_reduce as reduce\n'+indent+
+        'from research.active_recovery.reward_extension import RAPSpec,RecoverySpec\n'+indent+
+        'from functools import partial as _ext_partial\n'+indent+
+        f'actual_batch=_ext_partial(extension_actual_batch,enabled={enabled!r},rap_spec=RAPSpec{rp!r},rec_spec=RecoverySpec{rc!r},episode_cap={float(episode_cap)!r})')
+    prior="    iarl_before={k:state.info[k] for k in "+repr(tuple(c.PREFIX+k for k in c.CARRY))+"}\n"
+    audit="    r12_bad=actual_batch(jnp,data,{**r12_before,**ptr_before,**iarl_before},state.info,ptr_before_done,state.done)\n"
+    edits=(("  raise RuntimeError('IARL_V1_GENERATED_EXECUTION_HOLD')\n","  raise RuntimeError('IARL_EXTENSION_GENERATED_EXECUTION_HOLD')\n"),
+           (fmt(fields),fmt(fields+ext)),(old_import,new_import),
+           ("      if k.startswith(('r12_','ptr_','iarl_')):\n","      if k.startswith(('r12_','ptr_','iarl_','iarlex_')):\n"),
+           (prior,prior+"    iarlex_before={k:state.info[k] for k in "+repr(ext)+"}\n"),
+           (audit,audit.replace('**iarl_before}','**iarl_before,**iarlex_before}')))
+    result=base
+    for a,z in edits:result=b.h4c_once(result,a,z)
+    back=result
+    for a,z in reversed(edits):back=b.h4c_once(back,z,a)
+    if back!=base or result.count("raise RuntimeError('IARL_EXTENSION_GENERATED_EXECUTION_HOLD')")!=1:
+        raise RuntimeError('EXT_GENERATOR_REVERSE')
+    compile(result,'<IARL extension held>','exec')
+    return result,original

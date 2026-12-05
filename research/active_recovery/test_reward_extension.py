@@ -602,4 +602,202 @@ class IntegratedTests(unittest.TestCase):
         trace=dict(loads=np.full((4,2),.5,F),contacts=np.ones((4,2),bool),group_hxy=np.zeros((4,2,2),F),total_hxy=np.zeros((4,2),F),mass=35.,ref_height=.7,force_ratio=np.full((4,29),.8,F),tracking=np.ones((4,2),F),safe=np.ones(4,bool),valid=np.ones(4,bool),complete=True,load_threshold=.05,accept_load=.2,confirm_ticks=3)
         good=coordination_audit(np,**trace,resumed=True);bad=coordination_audit(np,**trace,resumed=False);self.assertTrue(good['safe_resumption']);self.assertFalse(bad['safe_resumption'])
 
+
+
+"""Host-only reference binding tests: no native physics or SGD."""
+import unittest
+from collections import namedtuple
+from dataclasses import dataclass,replace
+from types import SimpleNamespace,ModuleType
+import ast,sys
+from pathlib import Path
+from unittest.mock import patch
+import numpy as np
+from . import config as c
+from .reward import transition
+from .state import initial
+from .reward_extension import (binding_fields,binding_carry,binding_row,binding_replay,
+                               EXT_PREFIX,PHYSICAL_KEYS)
+def extract_held(name,functions):
+    path=Path(__file__).with_name(name+'.py')
+    module=ModuleType(__package__+'._held_'+name);module.__package__=__package__;module.c=c
+    tree=ast.parse(path.read_text());nodes=[n for n in tree.body if isinstance(n,ast.FunctionDef) and n.name in functions]
+    if {n.name for n in nodes}!=set(functions):raise RuntimeError('HELD_AST')
+    exec(compile(ast.Module(body=nodes,type_ignores=[]),str(path),'exec'),module.__dict__)
+    return module
+
+ins=extract_held('instrumentation',('source_row','extension_actual_batch','extension_reduce','make_extension_held_source'))
+held_env=extract_held('env',('extension_native_step','extension_reset'))
+extension_native_step,extension_reset=held_env.extension_native_step,held_env.extension_reset
+
+BIND_SPEC=dict(rap_spec=RAP,rec_spec=REC,episode_cap=.01)
+I=np.int32
+T=namedtuple('Transition','reward discount extras observation next_observation')
+
+
+def build_batch(enabled=True):
+    rows=[fixture(.45,.45,.65,.65,event=True),fixture(.45,.25,.65,.20),
+          fixture(.25,.24,.20,.18),fixture(.24,.22,.18,.15),
+          fixture(.22,.22,.15,.15,terminal=True),fixture(.3,.3,.1,.1,boundary=True,nominal=True),
+          fixture(.3,.3,.1,.1,nominal=True)]
+    initial_fields=binding_fields(np);f=initial_fields;v=initial(np)
+    record=[];rewards=[];ws=[];ss=[];vs=[];ob=[];nb=[];discount=[];control=[]
+    for w,s,p in rows:
+        v,out=transition(np,v,w,s)
+        f,r=binding_row(np,out,binding_carry(np,f),w,s,p,enabled=enabled,**BIND_SPEC)
+        obs=np.zeros(115,F);nxt=obs.copy();obs[103:106]=p['pre_gyro'];obs[109:112]=p['pre_down']
+        nxt[103:106]=p['post_gyro'];nxt[109:112]=p['post_down']
+        if s['terminal']:nxt[109:112]=F([1,0,0]) # hypothetical AutoReset
+        record.append(f);rewards.append(r);ws.append(w);ss.append(s);vs.append(out);ob.append(obs);nb.append(nxt)
+        discount.append(F(not s['terminal']));control.append(I(not p['requested_ok']))
+    stack=lambda rs:{k:np.stack([r[k] for r in rs])[None,...] for k in rs[0]}
+    fields=stack(record);v1=stack(vs);w=stack(ws);s=stack(ss)
+    before={k:x[None,...] for k,x in initial_fields.items()};after={k:x[None,...] for k,x in f.items()}
+    return dict(reward=F(rewards)[None,:],discount=F(discount)[None,:],obs=F(ob)[None,:],next_obs=F(nb)[None,:],fields=fields,before=before,after=after,v1=v1,w=w,source=s,ctrl_excess=I(control)[None,:],v1_bad=np.zeros((1,len(rows)),bool))
+
+
+def check(z,enabled=True): return binding_replay(np,**z,enabled=enabled,**BIND_SPEC)
+
+
+class BindingReplayTests(unittest.TestCase):
+    def test_actual_reward_and_v1_shadow(self):
+        z=build_batch();self.assertFalse(check(z).any());self.assertTrue(np.any(z['reward']!=z['v1']['delivered']))
+        for j in [0,4,5,6]:self.assertEqual(z['reward'][0,j].tobytes(),z['v1']['delivered'][0,j].tobytes())
+        # Exercise held wrapper's actual_batch handoff (legacy checker mocked).
+        s=z['source'];ex={**z['fields'],**{c.PREFIX+k:v for k,v in z['v1'].items()},**{c.PREFIX+k:v for k,v in z['w'].items()}}
+        for dst,k in [('ptr_clear_delivered','base'),('m463_event','event'),('m463_repeat','repeat'),('h4_boundary','boundary'),('m463_no_push','nominal'),('r12_terminal','terminal'),('r12_timeout','timeout'),('ptr_coherent','coherent'),('ptr_pre_live','live'),('h4_motion','motion'),('m463_direction','direction'),('ptr_tilt','tilt')]:ex[dst]=s[k]
+        for j in range(3):ex['ptr_pre_native_'+str(j)]=s['command'][...,j]
+        ex['r12_ctrl_excess']=z['ctrl_excess'];d=T(z['reward'],z['discount'],{'state_extras':ex},{'privileged_state':z['obs']},{'privileged_state':z['next_obs']})
+        def legacy(xp,data,*args):
+            self.assertEqual(data.reward.tobytes(),z['v1']['delivered'].tobytes());return z['v1_bad']
+        with patch.object(ins,'actual_batch',legacy,create=True):
+            self.assertFalse(ins.extension_actual_batch(np,d,z['before'],z['after'],None,None,enabled=True,**BIND_SPEC).any())
+            z['v1_bad'][0,2]=True;self.assertTrue(ins.extension_actual_batch(np,d,z['before'],z['after'],None,None,enabled=True,**BIND_SPEC)[0,2])
+
+    def test_reject_reward_and_telemetry_mutations(self):
+        for field in ['rap','rec','desired','actual_delta','delivered','rap_floor','rec_best','combined_used']:
+            z=build_batch();z['fields'][EXT_PREFIX+field][0,1]+=F(.0001);self.assertTrue(check(z).any(),field)
+        z=build_batch();z['reward'][0,1]+=F(.0001);self.assertTrue(check(z)[0,1])
+        z=build_batch();z['after'][EXT_PREFIX+'combined_used'][0]+=F(.0001);self.assertTrue(check(z).all())
+        z=build_batch();z['fields'][EXT_PREFIX+'bad'][0,1]=True;self.assertTrue(check(z)[0,1])
+
+    def test_reject_actual_imu_control_witness_mutations(self):
+        for location in ['obs','next_obs']:
+            for idx in [103,109]:
+                z=build_batch();z[location][0,1,idx]+=F(.01);self.assertTrue(check(z)[0,1])
+        z=build_batch();z['ctrl_excess'][0,1]=1;self.assertTrue(check(z)[0,1])
+        z=build_batch();z['fields'][EXT_PREFIX+'valid'][0,1]=False;self.assertTrue(check(z)[0,1])
+        z=build_batch();z['discount'][0,1]=0;self.assertTrue(check(z)[0,1])
+
+    def test_disabled_no_witness_dependency(self):
+        z=build_batch(False);self.assertFalse(check(z,False).any());self.assertEqual(z['reward'].tobytes(),z['v1']['delivered'].tobytes())
+        z['obs'][...,103:112]=np.nan;z['next_obs'][...,103:112]=np.nan
+        self.assertFalse(check(z,False).any())
+        z['reward'][0,6]=F(.01);self.assertTrue(check(z,False)[0,6])
+
+    def test_schema_reject(self):
+        z=build_batch();z['fields'][EXT_PREFIX+'pre_gyro']=np.zeros((1,7,3),np.float64)
+        with self.assertRaises(ValueError):check(z)
+        z=build_batch();z['before'].pop(EXT_PREFIX+'rap_floor')
+        with self.assertRaises(ValueError):check(z)
+
+
+@dataclass
+class State:
+    data:object;obs:object;reward:object;done:object;metrics:object;info:dict
+    def replace(self,**kw):return replace(self,**kw)
+
+
+def native_data(theta):
+    co,si=F(np.cos(theta)),F(np.sin(theta));rot=F([[co,0,si],[0,1,0],[-si,0,co]])
+    return SimpleNamespace(site_xmat=rot[None,...],gyro=F([0,0,0]),ctrl=np.zeros(29,F))
+
+
+def native_fixture(row,*,corrupt=False,nominal=False):
+    w,s,p=row;theta0=float(np.arctan2(p['pre_down'][0],-p['pre_down'][2]));theta1=float(np.arctan2(p['post_down'][0],-p['post_down'][2]))
+    before=extension_reset(np,State(native_data(theta0),object(),F(-0.),F(0),object(),{}))
+    _,v1=transition(np,initial(np),w,s)
+    info={**{c.PREFIX+k:v for k,v in v1.items()},**{c.PREFIX+k:v for k,v in w.items()},'motor_targets':np.zeros(29,F),'r12_ctrl_excess':I(0)}
+    for dst,k in [('ptr_clear_delivered','base'),('m463_event','event'),('m463_repeat','repeat'),('h4_boundary','boundary'),('m463_no_push','nominal'),('r12_terminal','terminal'),('r12_timeout','timeout'),('ptr_coherent','coherent'),('ptr_pre_live','live'),('h4_motion','motion'),('m463_direction','direction'),('ptr_tilt','tilt')]:info[dst]=s[k]
+    for j in range(3):info['ptr_pre_native_'+str(j)]=s['command'][j]
+    after=State(native_data(theta1),object(),v1['delivered'],F(0),object(),info)
+    if corrupt:after.data.ctrl[0]=F(.1)
+    env=SimpleNamespace(_pelvis_imu_site_id=0,get_gyro=lambda data,frame:data.gyro,mjx_model=SimpleNamespace(actuator_ctrlrange=F([[-1,1]]*29),actuator_ctrllimited=np.ones(29,I)))
+    return before,after,env
+
+
+class NativeAdapterHostTests(unittest.TestCase):
+    def test_one_v1_step_and_unchanged_state(self):
+        for enabled in [True,False]:
+            before,after,env=native_fixture(fixture(.2,.2,.1,.1,nominal=True));action=F(np.arange(29));calls=[]
+            def step(state,a):calls.append((state,a));return after
+            out=extension_native_step(np,env,before,action,step,enabled=enabled,**BIND_SPEC)
+            self.assertEqual(len(calls),1);self.assertIs(calls[0][0],before);self.assertIs(calls[0][1],action)
+            for k in ['data','obs','done','metrics']:self.assertIs(getattr(out,k),getattr(after,k))
+            self.assertEqual(out.reward.tobytes(),after.reward.tobytes());self.assertFalse(out.info[EXT_PREFIX+'bad'])
+            for k,x in after.info.items():self.assertIs(out.info[k],x)
+            self.assertEqual(set(out.info)-set(after.info),set(binding_fields(np)))
+    def test_requested_target_disagreement_fails_closed(self):
+        before,after,env=native_fixture(fixture(.45,.45,.6,.6,event=True),corrupt=True)
+        out=extension_native_step(np,env,before,np.zeros(29,F),lambda *args:after,enabled=True,**BIND_SPEC)
+        self.assertTrue(out.info[EXT_PREFIX+'bad']);self.assertEqual(out.reward.tobytes(),after.reward.tobytes())
+    def test_disabled_bypasses_extra_sensor_reads(self):
+        before,after,env=native_fixture(fixture(.45,.45,.6,.6,event=True))
+        out=extension_native_step(np,object(),before,np.zeros(29,F),lambda *args:after,enabled=False,**BIND_SPEC)
+        self.assertEqual(out.reward.tobytes(),after.reward.tobytes())
+
+
+class BindingEdgeTests(unittest.TestCase):
+    def test_cross_unroll_carry(self):
+        z=build_batch();split=2
+        edge={k:v[:,split-1].copy() for k,v in z['fields'].items()}
+        tail={k:({kk:vv[:,split:].copy() for kk,vv in v.items()} if k in ('fields','v1','w','source') else v[:,split:].copy() if k in ('reward','discount','obs','next_obs','ctrl_excess','v1_bad') else v) for k,v in z.items()}
+        tail['before']=edge;self.assertFalse(check(tail).any())
+        edge[EXT_PREFIX+'rec_ticks'][0]=I(0);self.assertTrue(check(tail).any())
+
+    def test_moving_nominal_preservation(self):
+        for motion,command in [(3,[.6,0,0]),(4,[0,0,.5]),(5,[0,0,-.5])]:
+            row=fixture(.2,.21,.1,.12,nominal=True,motion=motion);row[1]['command']=F(command)
+            before,after,env=native_fixture(row);action=F(np.linspace(-1,1,29));calls=[]
+            def step(s,a):calls.append(a);return after
+            out=extension_native_step(np,env,before,action,step,enabled=True,**BIND_SPEC)
+            self.assertEqual(len(calls),1);self.assertIs(calls[0],action);self.assertIs(out.obs,after.obs);self.assertIs(out.data,after.data)
+            self.assertEqual(out.reward.tobytes(),after.reward.tobytes())
+            self.assertEqual(out.info[EXT_PREFIX+'desired'],0)
+            for k,v in after.info.items():self.assertIs(out.info[k],v)
+
+    def test_shadow_reduction_and_marginal_accounting(self):
+        z=build_batch();x={**z['fields'],**{c.PREFIX+k:v for k,v in z['v1'].items()},**{c.PREFIX+k:v for k,v in z['w'].items()}}
+        def legacy(xp,reward,*args):
+            self.assertEqual(reward.tobytes(),z['v1']['delivered'].tobytes());return {'iarl_keep':F(3)}
+        fake=ModuleType(__package__+'.ledger');fake.reduce=legacy
+        with patch.dict(sys.modules,{fake.__name__:fake}):
+            d=ins.extension_reduce(np,z['reward'],x,z['v1_bad'],np.bool_(True))
+            self.assertEqual(d['iarl_keep'],3)
+            self.assertAlmostEqual(float(d['iarlex_actual_sum']),float(np.sum(z['reward']-z['v1']['delivered'])),places=9)
+            self.assertAlmostEqual(float(d['iarlex_withheld_sum']+d['iarlex_desired_sum']),float(d['iarlex_rap_sum']+d['iarlex_rec_sum']),places=9)
+            self.assertTrue(d['iarlex_actual_rows']>0)
+            d=ins.extension_reduce(np,z['reward'],x,z['v1_bad'],np.bool_(False));self.assertTrue(all(v==0 for k,v in d.items() if k.startswith(EXT_PREFIX)))
+
+    def test_generated_projection_keeps_execution_hold(self):
+        fake=ModuleType('m463_instrument_brax')
+        for k in ('EXT_FIELDS','H4_EXT_FIELDS','R12_FIELDS','PTR_FIELDS','PTR_CLEAR_FIELDS'):setattr(fake,k,(k.lower(),))
+        def once(s,a,b):
+            if s.count(a)!=1:raise RuntimeError('ANCHOR')
+            return s.replace(a,b,1)
+        fake.h4c_once=once
+        fs=fake.EXT_FIELDS+fake.H4_EXT_FIELDS+fake.R12_FIELDS+fake.PTR_FIELDS+fake.PTR_CLEAR_FIELDS+c.FIELDS
+        base=("def train():\n  raise RuntimeError('IARL_V1_GENERATED_EXECUTION_HOLD')\n  def unroll():\n"
+              "    from research.active_recovery.instrumentation import actual_batch,reduce\n"
+              "    foo(extra_fields=('truncation', "+', '.join(repr(k) for k in fs)+"),)\n"
+              "    iarl_before={k:state.info[k] for k in "+repr(tuple(c.PREFIX+k for k in c.CARRY))+"}\n"
+              "    r12_bad=actual_batch(jnp,data,{**r12_before,**ptr_before,**iarl_before},state.info,ptr_before_done,state.done)\n"
+              "    for k in state.info:\n      if k.startswith(('r12_','ptr_','iarl_')):\n        pass\n")
+        with patch.dict(sys.modules,{'m463_instrument_brax':fake}),patch.object(ins,'make_held_source',lambda raw:(base,'pin'),create=True):
+            source,pin=ins.make_extension_held_source(b'',enabled=True,**BIND_SPEC)
+            self.assertEqual(pin,'pin');self.assertIn('IARL_EXTENSION_GENERATED_EXECUTION_HOLD',source);self.assertNotIn('IARL_V1_GENERATED_EXECUTION_HOLD',source)
+            self.assertIn('**iarlex_before',source);self.assertIn('extension_actual_batch',source)
+            namespace={};exec(compile(source,'<held fixture>','exec'),namespace)
+            with self.assertRaisesRegex(RuntimeError,'IARL_EXTENSION_GENERATED_EXECUTION_HOLD'):namespace['train']()
+
 if __name__=='__main__': unittest.main()
