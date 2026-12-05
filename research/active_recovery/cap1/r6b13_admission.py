@@ -131,11 +131,9 @@ def marker_payload(evidence,search):
 
 def validate_release(closed,new,auth):
     q.require(q.blob(closed)==b.ROOT_BLOB and closed.endswith(b'\n')
-              and not re.findall(rb'(?m)^[A-Z0-9_]+_GO:.*
-,closed),'CLOSED_ROOT')
+              and not re.findall(rb'(?m)^[A-Z0-9_]+_GO:.*$',closed),'CLOSED_ROOT')
     row=MARKER+artifact.canonical(auth)
-    q.require(new==closed+row and re.findall(rb'(?m)^[A-Z0-9_]+_GO:.*
-,new)==[row.rstrip(b'\n')],'ROOT_RELEASE')
+    q.require(new==closed+row and re.findall(rb'(?m)^[A-Z0-9_]+_GO:.*$',new)==[row.rstrip(b'\n')],'ROOT_RELEASE')
 
 def storage(out,final=False):
     caps={'attempt.json':65536,'report.json':256*1024,'stop.json':256*1024,

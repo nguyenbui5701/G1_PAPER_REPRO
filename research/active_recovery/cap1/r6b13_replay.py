@@ -32,6 +32,23 @@ def prefix_replay(x,d,policy):
     require(census==x['census'],'PREFIX_CENSUS')
     return events
 
+def off_replay(x,prefix,event,lane,d,event_key,event_action):
+    require(set(x)=={'window','strict_trace','chain_trace','keys','executed'},'OFF_SCHEMA')
+    w=x['window'];tr=x['strict_trace'];carry=x['chain_trace'];t=event['tick']
+    require(set(tr)==set(d.TRACE_FIELDS) and set(carry)==set(n.chain.FIELDS)
+            and all(v.shape==(250,) for v in list(tr.values())+list(carry.values()))
+            and w['lc_label']=='NOT_APPLICABLE' and not np.any(w['delta'])
+            and np.array_equal(w['tick'],np.arange(t,t+250,dtype=np.int32))
+            and all(n.exact(w[k],tr['event' if k=='scheduled' else k]) for k in set(q.BAD+q.BREAK+('episode','scheduled'))),'OFF_TRACE')
+    rows=[{k:v[j:j+1] for k,v in tr.items()} for j in range(250)]
+    sides=[{k:v[j:j+1] for k,v in carry.items()} for j in range(250)]
+    # Verify unchanged primary chronology and LC carry; sham LC label is never exported.
+    n.strict_label(d,prefix,rows,sides,lane,0,event)
+    require(x['keys'].shape==(250,2) and x['keys'].dtype==np.uint32
+            and x['executed'].shape==(250,29) and x['executed'].dtype==np.float32
+            and n.exact(x['keys'][:1],event_key) and n.exact(x['executed'][:1],event_action)
+            and np.all(np.abs(x['executed'])<=1),'OFF_PAIR_ACTION_KEYS')
+
 def arm(x,prefix,off,metric,d,lane,event,offset,policy):
     require(set(x)=={'offset_sha','offset','result','recovery2','window','strict_trace','chain_trace',
                      'actor_obs','raw','executed','shifted','keys','unshifted_logprob'},'ARM_SCHEMA')
@@ -53,9 +70,10 @@ def arm(x,prefix,off,metric,d,lane,event,offset,policy):
     pad=np.zeros_like(x['raw']);pad[:len(offset)]=offset
     require(n.exact(x['shifted'],np.where(pad==0,x['raw'],x['raw']+pad)) and np.all(np.abs(x['executed'])<=1)
             and (policy=='O' or not tr['ctrl'].any()),'ACTION_SHIFT')
-    result=q.paired_window(off,w,metric)
+    require(n.exact(x['keys'],off['keys'][1:]),'OFF_MATCHED_KEYS')
+    result=q.paired_window(off['window'],w,metric)
     cut=lambda y:{k:v[:100] if isinstance(v,np.ndarray) else v for k,v in y.items()}
-    two=q.paired_window(cut(off),cut(w),metric,horizon=100)
+    two=q.paired_window(cut(off['window']),cut(w),metric,horizon=100)
     require(result==x['result'] and two==x['recovery2'],'METRIC_REPLAY')
     return result
 
@@ -100,9 +118,11 @@ def replay(sink,journal_pin,config,metric):
             if original is not None:
                 require(e['o_stratum']==original,'O_STRATUM')
                 duplicate('O',original,1);off_calls('O',original);on_calls('O',original,1)
+                off_replay(e['original_off'],o,original,lane,d,e['o_event_key'],e['o_event_action'])
                 arm(e['original'],o,e['original_off'],metric,d,lane,original,zero,'O')
             else:require('original' not in e,'MISSING_ORIGINAL')
             duplicate('F',event,1);off_calls('F',event);on_calls('F',event,1)
+            off_replay(e['feasible_off'],f,event,lane,d,e['f_event_key'],e['f_event_action'])
             base=arm(e['feasible'],f,e['feasible_off'],metric,d,lane,event,zero,'F')
             bad=any(bool(f['trace'][k][event['tick'],lane]) for k in set(q.BAD+q.BREAK))
             winner=None;win_offset=None
@@ -136,6 +156,7 @@ def replay(sink,journal_pin,config,metric):
                     status='DIAGNOSTIC_ONLY'
                     require(n.exact(e['winner_offset'],win_offset),'WINNER_OFFSET')
                     duplicate('F',event,3);off_calls('F',event);on_calls('F',event,3)
+                    off_replay(e['confirmation_off'],f,event,lane,d,e['f_event_key'],e['f_event_action'])
                     arms=e['confirmation_arms'];require(len(arms)==3,'CONFIRM_ARMS')
                     for x,off in zip(arms,(zero,win_offset,q.first_action_only(win_offset))):
                         arm(x,f,e['confirmation_off'],metric,d,lane,event,off,'F')

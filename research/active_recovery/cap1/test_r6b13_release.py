@@ -34,8 +34,17 @@ class TestRelease(unittest.TestCase):
         with self.assertRaises(ValueError):c.reserve('x',1,1)
         c.reserve('y',1,1)
         with self.assertRaises(ValueError):c.reserve('z',1,1)
+    def test_exact_root_only_release(self):
+        from unittest.mock import patch
+        closed=b'closed root\n';auth={'id':ad.ID,'fit_authorized':False}
+        with patch.object(b,'ROOT_BLOB',ad.q.blob(closed)):
+            valid=closed+ad.MARKER+a.canonical(auth)
+            ad.validate_release(closed,valid,auth)
+            with self.assertRaises(ValueError):ad.validate_release(closed,valid+b'\n',auth)
+            with self.assertRaises(ValueError):ad.validate_release(closed,closed,auth)
     def test_numeric_owner_hold_and_schema(self):
-        self.assertIsNone(ad.APPROVED_SEARCH)
+        # The same suite must remain valid after a separate Owner freeze.
+        if ad.APPROVED_SEARCH is not None:ad.validate_search(ad.APPROVED_SEARCH)
         sample=dict(prefix_ticks=608,rounds=2,candidates=8,elites=2,intervention=8,
                     radius=.2,initial_std=.1,std_floor=.01,linear_limit=.4,yaw_limit=.4,seed=1)
         self.assertEqual(ad.validate_search(sample),sample)

@@ -255,7 +255,7 @@ class Native:
                 if i in events or assigned.get(i)!=int(row['episode'][i]):continue
                 events[i]=dict(tick=tick,motion=int(row['motion'][i]),episode=int(row['episode'][i]),
                     direction=int(row['direction'][i]),phase=int(row['phase'][i]),dose=float(row['dose'][i]),
-                    pre=gather_state(j,before,[i],N),post=gather_state(j,state,[i],N),
+                    pre=j.device_get(gather_state(j,before,[i],N)),post=j.device_get(gather_state(j,state,[i],N)),
                     row={k:v[i:i+1].copy() for k,v in row.items()},
                     side={k:v[i:i+1].copy() if isinstance(v,np.ndarray) else v for k,v in side.items()},
                     action=cap['action'][i:i+1].copy(),key=np.asarray(keys[i:i+1]))
@@ -307,14 +307,14 @@ class Native:
         if off:
             require(not np.any(offsets),'OFF_OFFSET')
             state=gather_state(j,event['pre'],[0]*count,1)
-            state,row,side,cap=self.dispatch(policy,state,ids,self.jp.asarray(np.repeat(event['key'],count,0)),
+            state,row,side,event_cap=self.dispatch(policy,state,ids,self.jp.asarray(np.repeat(event['key'],count,0)),
                 np.zeros((count,29),np.float32),off=True,tick=event['tick'])
-            require(not np.any(side['delta']),'OFF_ACTUAL')
+            require(not np.any(side['delta']) and exact(event_cap['action'],np.repeat(event['action'],count,0)),'OFF_ACTUAL_ACTION')
         else:
             state=gather_state(j,event['post'],[0]*count,1)
             row={k:np.repeat(v,count,axis=0) for k,v in event['row'].items()}
             side={k:np.repeat(v,count,axis=0) if isinstance(v,np.ndarray) else v for k,v in event['side'].items()}
-        rows=[row];sides=[side];captures=[]
+        rows=[row];sides=[side];captures=[event_cap] if off else []
         for u in range(1,H):
             offset=offsets[:,u-1] if u<=offsets.shape[1] else np.zeros((count,29),np.float32)
             # Same key for all siblings; independent stream for confirmation.

@@ -30,8 +30,9 @@ def evaluate(native,prefix,policy,lane,event,offsets,stream,off_window,metric):
     for i,offset in enumerate(offsets):
         label=n.strict_label(native.d,prefix,rows,sides,lane,i,event)
         win=n.window(rows,sides,i,event['tick'],label)
-        result=q.paired_window(off_window,win,metric)
-        two=q.paired_window({k:v[:100] if isinstance(v,np.ndarray) else v for k,v in off_window.items()},
+        q.require(n.exact(np.stack([x['keys'][i] for x in cap]),off_window['keys'][1:]),'MATCHED_OFF_KEYS')
+        result=q.paired_window(off_window['window'],win,metric)
+        two=q.paired_window({k:v[:100] if isinstance(v,np.ndarray) else v for k,v in off_window['window'].items()},
                             {k:v[:100] if isinstance(v,np.ndarray) else v for k,v in win.items()},metric,horizon=100)
         # Retain actual causal obs/actions plus compact native physical windows.
         # No privileged actor features or PPO sampling interpretation of shifts.
@@ -46,8 +47,11 @@ def evaluate(native,prefix,policy,lane,event,offsets,stream,off_window,metric):
 
 
 def off(native,policy,lane,event,zero,stream):
-    rows,sides,_=native.rollout(policy,lane,event,zero[None],stream,off=True)
-    return n.window(rows,sides,0,event['tick'],'NOT_APPLICABLE')
+    rows,sides,cap=native.rollout(policy,lane,event,zero[None],stream,off=True)
+    return dict(window=n.window(rows,sides,0,event['tick'],'NOT_APPLICABLE'),
+        strict_trace={k:np.asarray([r[k][0] for r in rows]) for k in rows[0]},
+        chain_trace={k:np.asarray([r[k][0] for r in sides]) for k in n.chain.FIELDS},
+        keys=np.stack([x['keys'][0] for x in cap]),executed=np.stack([x['action'][0] for x in cap]))
 
 
 def run_held(native,metric,*,prefix_ticks,rounds,candidates,elites,intervention,radius,initial_std,
