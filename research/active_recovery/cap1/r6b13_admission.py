@@ -87,10 +87,14 @@ def focused_regression():
                 runtime_authorized=False,physical_transitions=0,fit_updates=0,ppo_optimizer_updates=0)
 
 
-# This constant is intentionally unset. A distinct reviewed source commit must
-# freeze the Owner-approved numerical contract, then a root-only release.
-APPROVED_SEARCH=None
-APPROVED_DECISION=None
+# Owner GO 2026-12-05: exact R6B13 diagnostic numerical contract. No fit/PPO.
+# Runtime additionally requires the distinct root-only release.
+APPROVED_SEARCH=dict(prefix_ticks=608,rounds=2,candidates=8,elites=2,intervention=8,
+    radius=.20,initial_std=.10,std_floor=.01,linear_limit=.50,yaw_limit=.50,seed=42013)
+APPROVED_DECISION=dict(min_recovery_gain_ticks=2,max_transport_delay_ticks=2,
+    linear_noninferiority=.02,yaw_noninferiority=.02,relative_error_noninferiority=.05,
+    min_relative_error_gain=.05,min_material_cells_total=3,min_material_cells_per_group=1,
+    min_material_cells_per_tier=1)
 OUT='m463_runs/m470_h4_m42_cap_r6b13_native'
 ID='H4IARL_CAP1_R6B13_NATIVE_GO'
 LAUNCHER='m463_iarl_cap1_r6b13_launcher.sh'
