@@ -312,4 +312,25 @@ class TestPhysicalProjection(unittest.TestCase):
                         nq1.project_state(state,jax,np,True)
                     downstream.assert_not_called()
 
+class TestRetainedPhysicalAudit(unittest.TestCase):
+    def test_all_invalid_not_reclassified(self):
+        z=fixture();z['nq1_valid'][...]=False
+        z['nq1_force_ratio'][...,0]=2
+        z['iarl_eligible'][0,0]=1;z['reward'][0,0]=.001
+        r=n.retained_physical_audit(np,[z])
+        self.assertTrue(r['all_invalid'])
+        self.assertEqual(r['ratio_flag_disagreements'],n.LANES*n.TICKS)
+        self.assertEqual(r['invalid_credit_rows'],1)
+        self.assertFalse(z['nq1_valid'].any())
+    def test_valid_and_mixed(self):
+        z=fixture()
+        self.assertFalse(n.retained_physical_audit(np,[z])['all_invalid'])
+        z['nq1_valid'][0,0]=False;z['nq1_force_ratio'][0,0,0]=2
+        r=n.retained_physical_audit(np,[z])
+        self.assertEqual(r['valid_rows'],n.LANES*n.TICKS-1)
+        self.assertEqual(r['ratio_flag_disagreements'],1)
+    def test_empty_rejected(self):
+        with self.assertRaisesRegex(RuntimeError,'AUDIT_BLOCKS'):
+            n.retained_physical_audit(np,[])
+
 if __name__=='__main__':unittest.main()

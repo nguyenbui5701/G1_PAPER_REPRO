@@ -168,3 +168,36 @@ def replay_unrolls(np,out,records,*,coordination=None):
     require({p.name for p in out.glob('unroll_*.npz')}=={f'unroll_{i:02d}.npz' for i in range(1,len(records)+1)},'REPLAY_INVENTORY')
     g=np.stack(gae);return dict(outcomes=trace_summary(np,blocks,coordination=coordination),gae_max=g[:,:,:4].max(axis=(0,1)).tolist(),
         nonzero_advantage_rows=g[:,:,4:6].sum(axis=(0,1)).tolist(),native_rows=len(records)*ROWS,bytes=total)
+
+def retained_physical_audit(np, blocks):
+    """Read-only NQ1 forensic audit; never upgrades historical validity."""
+    require(0 < len(blocks) <= UNROLLS, 'AUDIT_BLOCKS')
+    result = dict(rows=0, valid_rows=0, v1_pre_valid_rows=0,
+                  v1_post_valid_rows=0, force_excess_rows=0,
+                  ratio_gt_one_rows=0, ratio_flag_disagreements=0,
+                  live_velocity_mismatch_rows=0, contact_load_mismatch_entries=0,
+                  credit_rows=0, invalid_credit_rows=0, unsafe_credit_rows=0,
+                  completion_rows=0)
+    for z in blocks:
+        check_sample(np, z)
+        good = z['nq1_valid']
+        live = z['r12_terminal'] == 0
+        ratio = np.any(z['nq1_force_ratio'] > 1, axis=-1)
+        force = z['r12_force_excess'] == 1
+        credit = z['reward'] > z['v1_reward']
+        fields = dict(rows=good.size, valid_rows=good,
+                      v1_pre_valid_rows=z['iarl_pre_valid'],
+                      v1_post_valid_rows=z['iarl_post_valid'],
+                      force_excess_rows=force, ratio_gt_one_rows=ratio,
+                      ratio_flag_disagreements=ratio != force,
+                      live_velocity_mismatch_rows=live & np.any(
+                          z['nq1_velocity'] != z['post_physical'][..., [9, 10, 2]], axis=-1),
+                      contact_load_mismatch_entries=(z['iarl_post_sample'][..., :2] >= .05)
+                          & ~z['nq1_contacts'],
+                      credit_rows=credit, invalid_credit_rows=credit & ~good,
+                      unsafe_credit_rows=credit & (z['iarl_safe'] == 0),
+                      completion_rows=z['iarl_complete_event'])
+        for k, v in fields.items():
+            result[k] += int(v) if k == 'rows' else int(np.count_nonzero(v))
+    result['all_invalid'] = result['valid_rows'] == 0
+    return result
