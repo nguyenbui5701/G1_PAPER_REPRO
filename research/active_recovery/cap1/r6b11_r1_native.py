@@ -5,6 +5,8 @@ from . import r6b11_curriculum as q
 
 ID='H4IARL_CAP1_R6B11_R1_NATIVE_GO'
 replace=base.replace
+replay_capture=base.replay_capture
+read_capture=base.read_capture
 
 def project_callback(source):
     code=base.project_callback(source)
