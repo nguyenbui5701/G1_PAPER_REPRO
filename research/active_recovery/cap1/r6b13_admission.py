@@ -63,6 +63,7 @@ def source_admit(root,head,*,native=False):
         raw=path.read_bytes()
         q.require(raw==git('show',head+':'+name),'SOURCE_BYTES')
         if name.endswith('.py'):compile(raw,name,'exec')
+        else:subprocess.run(['bash','-n',str(path)],cwd=root,check=True,timeout=30)
         pins[name]=dict(blob=q.blob(raw),sha256=sha256(raw).hexdigest())
     evidence=dict(source_head=source,source_delta=sorted(delta),source_pins=pins,
                 frozen_pins=HISTORICAL.copy(),projection_pins=projected['source_sha256'],

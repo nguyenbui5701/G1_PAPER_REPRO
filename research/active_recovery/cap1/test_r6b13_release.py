@@ -29,6 +29,9 @@ class TestRelease(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             j=a.Journal(Path(tmp).resolve(),1);j.reserve('F',(0,),0,False,1);j.close()
             with self.assertRaises(ValueError):a.read_journal(j.path,a.digest(j.path,a.JOURNAL_CAP),1)
+    def test_source_regex_is_exact(self):
+        import re
+        self.assertEqual(re.findall(rb'(?m)^[A-Z0-9_]+_GO:.*$',b'X_GO: {}\nX_CONSUMED: {}\n'),[b'X_GO: {}'])
     def test_charge_cap_and_duplicate(self):
         c=b.Charge(2);c.reserve('x',1,1)
         with self.assertRaises(ValueError):c.reserve('x',1,1)
