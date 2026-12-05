@@ -36,3 +36,5 @@ Follow EDIT-FIRST; report evidence, limits, GO/NO-GO and exact next step. No run
 
 
 **Latest revision v2.1.0 (2026-11-29):** [North Star](RESEARCH_NORTH_STAR.md), [Research Memory](RESEARCH_MEMORY.md), [M37 design](M37_IARL_DESIGN.md). Read newest CURRENT_STATE/ACTIVE_EXPERIMENT entries, retrieve relevant history on demand. Integrated hypothesis and modular source exception in CORE_RULES; no gate/runtime/root ABI change.
+
+**Latest active revision v2.2.0 (2026-12-05):** [IARL MASTER DIRECTIVE](CORE_RULES.md) establishes V1-preserving reward-only learning on `experiment/iarl-v1-recovery`. Prior CAP1 direction superseded; [v2.1.8](https://github.com/nguyenbui5701/G1_PAPER_REPRO/blob/61c1ac12916274d65b0cac5b4f74b1f8e592aa07/docs/research_rules/CORE_RULES.md) remains historical evidence. C01–C12/A01–A07 mandatory, no runtime authority. Read latest CURRENT_STATE and ACTIVE_EXPERIMENT. Discussion only.
