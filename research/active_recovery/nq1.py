@@ -403,6 +403,7 @@ def producer(args,auth,out):
             frozen(v['training_state']);n.check_evidence(np,v['evidence'])
             row=n.save_unroll(np,out,i,v['evidence']);checked_ledger(row)
             n.write_json(out/f'unroll_{i:02d}.json',row);records.append(row);events.append(event)
+            print('NQ1_PHYSICAL',i,n.physical_qualification(np,v['evidence']['sample']),flush=True)
             print('NQ1_UNROLL',i,'ROWS',i*n.ROWS,flush=True)
         elif event=='extension_nq1_finish':
             n.require(not finished and len(records)==n.UNROLLS,'FINISH_BUDGET')

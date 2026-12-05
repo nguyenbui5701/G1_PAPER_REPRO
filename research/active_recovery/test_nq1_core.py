@@ -7,6 +7,8 @@ def fixture():
     z={k:np.zeros((n.LANES,n.TICKS)+tail,dtype=d) for k,(tail,d) in n.sample_schema().items()}
     for k in ('discount','iarl_safe','iarl_pre_valid','iarl_post_valid','nq1_valid'):z[k][...]=1
     z['nq1_contacts'][...]=True;z['iarl_post_sample'][...,:2]=.5;z['iarl_pre_sample'][...,:2]=.5;z['nq1_mass'][...]=35
+    z['nq1_force_limits'][...]=[-2,4];z['nq1_force_limited'][...]=1;z['nq1_force_known'][...]=True
+    z['nq1_force_meta_valid'][...]=True;z['nq1_momentum_valid'][...]=True
     return z
 class TestCore(unittest.TestCase):
     def test_chain_across_unrolls(self):
@@ -18,7 +20,7 @@ class TestCore(unittest.TestCase):
         self.assertEqual(n.trace_summary(np,[z])['counts']['CENSORED'],2)
     def test_terminal_and_unsafe(self):
         z=fixture();z['m463_event'][0,2]=1;z['r12_terminal'][0,5]=1;z['discount'][0,5]=0
-        z['m463_event'][1,2]=1;z['nq1_force_ratio'][1,3,0]=1.1;z['r12_force_excess'][1,3]=1
+        z['m463_event'][1,2]=1;z['nq1_force_ratio'][1,3,0]=1.1;z['nq1_force_raw'][1,3,0]=4.4;z['r12_force_excess'][1,3]=1
         r=n.trace_summary(np,[z]);self.assertEqual(r['counts']['TERMINATED'],1);self.assertEqual(r['counts']['UNSAFE'],1)
     def test_mutations(self):
         for k,v in [('discount',.5),('reward',1.),('nq1_mass',np.nan)]:
@@ -48,7 +50,8 @@ class ReplayTests(unittest.TestCase):
         F=np.float32;m=S(body_mass=F([0]+[1]*30),body_inertia=np.ones((31,3),F),actuator_forcerange=np.tile(F([-2,4]),(29,1)),actuator_forcelimited=np.ones(29,np.int32))
         d=S(xipos=np.zeros((31,3),F),cvel=np.zeros((31,6),F),subtree_com=np.zeros((31,3),F),ximat=np.tile(np.eye(3,dtype=F),(31,1,1)),contact=S(geom=np.array([[0,1],[2,0]],np.int32),efc_address=np.array([0,4]),dist=F([0,0]),includemargin=F([0,0])),actuator_force=F([-1]+[2]*28))
         d.cvel[1:,0]=1;v=n.physical_witness(np,m,d,(1,2),0,np.repeat(np.arange(3),10),F([0,0,0]));self.assertTrue(v['nq1_valid']);np.testing.assert_allclose(v['nq1_total_hxy'],[30,0]);np.testing.assert_allclose(v['nq1_group_hxy'],[[10,0]]*3);np.testing.assert_allclose(v['nq1_force_ratio'],.5);self.assertTrue(v['nq1_contacts'].all())
-        m.actuator_forcelimited[0]=0;self.assertFalse(n.physical_witness(np,m,d,(1,2),0,np.repeat(np.arange(3),10),F([0,0,0]))['nq1_valid'])
+        m.actuator_forcelimited[0]=0;v=n.physical_witness(np,m,d,(1,2),0,np.repeat(np.arange(3),10),F([0,0,0]))
+        self.assertTrue(v['nq1_valid']);self.assertTrue(v['nq1_force_meta_valid']);self.assertFalse(v['nq1_force_known'][0]);self.assertEqual(v['nq1_force_ratio'][0],-1)
 
 class EdgeTests(unittest.TestCase):
     def test_cross_unroll_mutation(self):
@@ -247,7 +250,10 @@ class TestPhysicalProjection(unittest.TestCase):
     def test_numpy_schema(self):
         expected={'nq1_contacts':((2,),'bool'),'nq1_group_hxy':((3,2),'float32'),
                   'nq1_total_hxy':((2,),'float32'),'nq1_force_ratio':((29,),'float32'),
-                  'nq1_mass':((),'float32'),'nq1_velocity':((3,),'float32'),'nq1_valid':((),'bool')}
+                  'nq1_mass':((),'float32'),'nq1_velocity':((3,),'float32'),'nq1_valid':((),'bool'),
+                   'nq1_force_raw':((29,),'float32'),'nq1_force_limits':((29,2),'float32'),
+      'nq1_force_limited':((29,),'int32'),'nq1_force_known':((29,),'bool'),
+      'nq1_force_meta_valid':((),'bool'),'nq1_momentum_valid':((),'bool')}
         schema=n.physical_schema(np)
         self.assertEqual(set(schema),set(expected))
         for k,(shape,dtype) in expected.items():
@@ -332,5 +338,41 @@ class TestRetainedPhysicalAudit(unittest.TestCase):
     def test_empty_rejected(self):
         with self.assertRaisesRegex(RuntimeError,'AUDIT_BLOCKS'):
             n.retained_physical_audit(np,[])
+
+class TestPhysicalSemanticCorrection(unittest.TestCase):
+    def test_bounds(self):
+        force=np.zeros(29,np.float32);limits=np.tile(np.float32([-2,4]),(29,1));limited=np.ones(29,np.int32)
+        force[:5]=[78,-3,4,2,2];limited[0]=0;limits[0]=[0,0];limits[3]=[1,2];limits[4]=[2,2]
+        ratio,known,meta,excess=n.force_witness(np,force,limits,limited)
+        self.assertTrue(meta);self.assertTrue(excess)
+        np.testing.assert_array_equal(known[:5],[False,True,True,False,False])
+        np.testing.assert_allclose(ratio[:5],[-1,1.5,1,-1,-1])
+        force[1]=-2;self.assertFalse(n.force_witness(np,force,limits,limited)[3])
+        force[4]=3;self.assertTrue(n.force_witness(np,force,limits,limited)[3])
+    def test_invalid_metadata(self):
+        force=np.zeros(29,np.float32);limits=np.tile(np.float32([-2,4]),(29,1));limited=np.ones(29,np.int32)
+        limited[0]=2;self.assertFalse(n.force_witness(np,force,limits,limited)[2])
+        limited[0]=1;limits[0]=[4,-2];self.assertFalse(n.force_witness(np,force,limits,limited)[2])
+    def test_nonvacuous_and_tamper(self):
+        z=fixture();self.assertEqual(n.physical_qualification(np,z)['geometry_valid'],n.LANES*n.TICKS)
+        z['nq1_valid'][...]=False
+        with self.assertRaisesRegex(RuntimeError,'PHYSICAL_ALL_INVALID'):n.physical_qualification(np,z)
+        z['nq1_valid'][0,0]=True;z['r12_force_excess'][1,1]=1
+        with self.assertRaisesRegex(RuntimeError,'FORCE_NATIVE_FLAG'):n.physical_qualification(np,z)
+        z['r12_force_excess'][1,1]=0;z['nq1_velocity'][1,1,0]=1
+        with self.assertRaisesRegex(RuntimeError,'PHYSICAL_LIVE_VELOCITY'):n.physical_qualification(np,z)
+    def test_unknown_reserve(self):
+        z=fixture();z['nq1_force_limited'][...,0]=0;z['nq1_force_known'][...,0]=False;z['nq1_force_ratio'][...,0]=-1
+        r=n.physical_qualification(np,z)
+        self.assertEqual(r['geometry_valid'],n.LANES*n.TICKS);self.assertEqual(r['full_force_reserve'],0)
+        z['nq1_force_ratio'][0,0,0]=0
+        with self.assertRaisesRegex(RuntimeError,'FORCE_RATIO'):n.physical_qualification(np,z)
+    def test_terminal_not_hidden(self):
+        z=fixture();z['m463_event'][0,2]=1;z['nq1_valid'][0,3]=False
+        z['r12_terminal'][0,4]=1;z['discount'][0,4]=0
+        r=n.trace_summary(np,[z]);self.assertEqual(r['counts']['TERMINATED'],1);self.assertEqual(r['invalid_chains'],1)
+    def test_legacy(self):
+        z={k:v for k,v in fixture().items() if k in n.sample_schema(legacy=True)}
+        z['nq1_valid'][...]=False;self.assertTrue(n.retained_physical_audit(np,[z])['all_invalid'])
 
 if __name__=='__main__':unittest.main()
