@@ -460,3 +460,92 @@ class TestUH02(unittest.TestCase):
         self.assertEqual(r['desired'][0],0.);self.assertEqual(r['highwater'][0],0)
         with self.assertRaisesRegex(RuntimeError,'UH_H_BUDGET_GATE'):
             n.h_budget_shadow(np,m,np.array([5],np.int32),yes,no,no,no,no,advance=.01)
+
+
+class TestUH03(unittest.TestCase):
+    def fixture(self, stable, completed, done, boundary=None):
+        from . import config as c
+        f,i=np.float32,np.int32
+        s=np.asarray(stable,i)[None,:]; shape=s.shape
+        d=np.asarray(done,i)[None,:]; p=np.asarray(completed,i)[None,:]
+        z=np.zeros(shape,i); one=np.ones(shape,i)
+        b=z if boundary is None else np.asarray(boundary,i)[None,:]
+        E=1-b
+        x={'h4_boundary':b,'ptr_tilt':np.zeros(shape,f)}
+        def setv(k,a):x[c.PREFIX+k]=a
+        for k,a in dict(base=np.full(shape,1.,f),eligible=E,safe=one,mode=one,
+                        risk_post=np.zeros(shape,f),track_l=np.ones(shape,f),
+                        track_a=np.full(shape,.75,f),stable=s,completed=p,
+                        complete_event=d,latest_age=np.where(E,10,0).astype(i),
+                        chain_age=np.where(E,10,0).astype(i)).items():setv(k,a)
+        for k in c.COMPONENTS:setv(k,np.zeros(shape,f))
+        setv('priority',np.where(E,f(-.001),f(0)))
+        first=(d==1)&(np.concatenate((np.zeros((1,1),i),p[:,:-1]),axis=1)==0)
+        setv('completion',np.where(first,f(.04),f(0)))
+        setv('delivered',(x['iarl_base']+(x['iarl_priority']+x['iarl_completion'])).astype(f))
+        return x,{'iarl_stable':np.zeros(1,i),'iarl_completed':np.zeros(1,i)}
+
+    def test_uh03_cross_unroll_and_budget(self):
+        import jax
+        import jax.numpy as jp
+        from .instrumentation import uh_shadow_batch
+        x,b=self.fixture(list(range(1,10))+[0],[0]*9+[1],[0]*9+[1])
+        # Exact same fixture in one block or split after 4 ticks.
+        call=jax.jit(lambda a,z,m:uh_shadow_batch(jax,jp,a,z,m,advance=.01))
+        full=call(x,b,np.zeros(1,np.int32))
+        self.assertTrue(full['valid']);self.assertAlmostEqual(float(full['h_credit'].sum()),.04,places=7)
+        a=call({k:v[:,:4] for k,v in x.items()},b,np.zeros(1,np.int32))
+        b2={k:x[k][:,3] for k in b}
+        q=call({k:v[:,4:] for k,v in x.items()},b2,a['watermark'])
+        self.assertTrue(a['valid'] and q['valid']);self.assertEqual(int(q['watermark'][0]),10)
+        np.testing.assert_array_equal(np.concatenate((a['h_credit'],q['h_credit']),axis=1),full['h_credit'])
+        self.assertTrue(np.all(np.asarray(full['u0'])>=x['iarl_delivered']))
+
+    def test_uh03_h_gate_and_invalid_completion(self):
+        import jax
+        import jax.numpy as jp
+        from .instrumentation import uh_shadow_batch
+        x,b=self.fixture([1,0,1],[0]*3,[0]*3)
+        x['ptr_tilt'][0,1]=16
+        q=uh_shadow_batch(jax,jp,x,b,np.zeros(1,np.int32),advance=.01)
+        self.assertTrue(q['valid']);self.assertEqual(int(q['blockers'][0,1,3]),1)
+        self.assertAlmostEqual(float(q['h_credit'].sum()),.001,places=7)
+        x['iarl_complete_event'][0,1]=1
+        self.assertFalse(uh_shadow_batch(jax,jp,x,b,np.zeros(1,np.int32),advance=.01)['valid'])
+
+    def test_uh03_control_witness(self):
+        from types import SimpleNamespace as S
+        m=S(actuator_ctrlrange=np.tile(np.float32([-1,1]),(29,1)),actuator_ctrllimited=np.ones(29,np.int32),
+            jnt_range=np.tile(np.float32([-2,2]),(30,1)),jnt_limited=np.ones(30,np.int32))
+        ctrl=np.zeros(29,np.float32);ctrl[0]=2
+        d=S(ctrl=ctrl,qpos=np.zeros(36,np.float32));targets=ctrl.copy()
+        r=n.uh_control_witness(np,m,d,targets,0,1)
+        self.assertTrue(r['valid'] and r['target_ctrl_match'])
+        targets[0]=1
+        r=n.uh_control_witness(np,m,d,targets,0,1)
+        self.assertTrue(r['valid']);self.assertFalse(r['target_ctrl_match'])
+        self.assertFalse(n.uh_control_witness(np,m,d,targets,0,0)['valid'])
+
+    def test_uh03_signed_gae_lane_restore(self):
+        import jax
+        import jax.numpy as jp
+        from types import SimpleNamespace as S
+        from .instrumentation import uh_signed_gae
+        from . import config as c
+        # Test-double GAE validates argument/axis/permutation/normalization only.
+        # Actual Brax loss is deliberately NOT substituted in native admission.
+        base=jp.arange(c.SHAPE[0],dtype=jp.float32)[:,None]*jp.ones(c.SHAPE,jp.float32)*.0001
+        shadow=dict(valid=jp.asarray(True),u0=base+base*.2,h_budget=base-base*.1)
+        obs={'state':jp.zeros(c.SHAPE+(1,),jp.float32)}
+        data=S(reward=base,observation=obs,next_observation=obs,discount=jp.ones_like(base),
+               extras={'state_extras':{'iarl_delivered':base,'truncation':jp.zeros_like(base)}})
+        ts=S(normalizer_params=None,params=S(value=None))
+        net=S(value_network=S(apply=lambda n,p,o:jp.zeros(o['state'].shape[:-1],jp.float32)))
+        def fake_gae(**kw):
+            self.assertEqual(kw['lambda_'],.95);self.assertEqual(kw['discount'],.98)
+            return kw['rewards'],kw['rewards']
+        q=uh_signed_gae(jax,jp,net,ts,data,jax.random.PRNGKey(7),shadow,compute_gae=fake_gae,
+                         gamma=.98,scaling=.1,gae_lambda=.95,normalize_advantage=True)
+        self.assertTrue(q['valid']);self.assertEqual(q['signed'].shape,c.SHAPE+(8,))
+        np.testing.assert_allclose(q['signed'][...,2],(shadow['u0']*.1-base*.1),atol=1e-8,rtol=1e-5)
+        np.testing.assert_allclose(q['signed'][...,4],(shadow['h_budget']*.1-base*.1),atol=1e-8,rtol=1e-5)
