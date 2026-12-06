@@ -137,9 +137,10 @@ class IARLUHHeldCoverageJoystick(IARLExtensionHeldCoverageJoystick):
 
 
 class IARLHBudgetHeldCoverageJoystick(IARLHeldCoverageJoystick):
-    """Actual candidate reward route. Distinct constructor is still hard-held."""
+    """Actual candidate reward route; distinct matched authorization required."""
     def __init__(self,*,config):
-        raise RuntimeError('IARL_H_BUDGET_CONSTRUCTOR_HOLD')
+        from .runtime import uhp_initialize_environment
+        uhp_initialize_environment(self,config,arm='cand')
     def reset(self,rng):
         from .reward import uhp_fields
         state=super().reset(rng)
@@ -153,3 +154,10 @@ class IARLHBudgetHeldCoverageJoystick(IARLHeldCoverageJoystick):
         after=super().step(state,action)
         fields=uhp_row(jp,after.info,m,prev,paid,advance=.01)
         return after.replace(info={**after.info,**fields},reward=fields['uhp_delivered'])
+
+
+class IARLUHPControlHeldCoverageJoystick(IARLHeldCoverageJoystick):
+    """Exact original V1 reward; distinct matched authorization required."""
+    def __init__(self,*,config):
+        from .runtime import uhp_initialize_environment
+        uhp_initialize_environment(self,config,arm='ctrl')

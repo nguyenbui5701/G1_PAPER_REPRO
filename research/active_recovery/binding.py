@@ -16,7 +16,7 @@ def patch(src,pairs):
     a.req(back==src,'ADAPTER_REVERSE')
     return out
 
-def build(root,*,extension=False):
+def build(root,*,extension=False,uhp_arm=None):
     import m463_push_ppo_train as t
     a.req(a.sha((root/'m463_push_ppo_train.py').read_bytes())==a.LEGACY_TRAIN_SHA and t.ssrpc_static_no_native(),'ADAPTER_SOURCE')
     # The historical trainer's globals are copied, not modified. All changed
@@ -93,6 +93,60 @@ def build(root,*,extension=False):
             'from research.active_recovery.runtime import runtime_main;runtime_main(sys.argv[1:])',
             'from research.active_recovery.runtime import extension_runtime_main;extension_runtime_main(sys.argv[1:])'))
             for old,new in patches['ptr_clear_lat_runtime_main'])
+    if uhp_arm is not None:
+        from functools import partial
+        from .train import uhp_project_state,uhp_matched_contract
+        a.req(not extension and uhp_arm in ('ctrl','cand'),'UHP_ADAPTER_ARM')
+        cand=uhp_arm=='cand';contract=uhp_matched_contract()
+        ns.update(PTR_CLEAR_LAT_OUT=rt.uhp_output(uhp_arm),
+            PTR_CLEAR_LAT_ROLE=rt.uhp_role(uhp_arm),PTR_CLEAR_LAT_BOOT=rt.uhp_boot(uhp_arm),
+            PTR_CLEAR_LAT_ID=contract['id']+'-'+uhp_arm.upper(),UHP_ARM=uhp_arm,
+            ptr_clear_lat_authorization=partial(rt.uhp_authorization,arm=uhp_arm),
+            ptr_clear_lat_validate_inputs=rt.uhp_validate_inputs,
+            ptr_clear_lat_reservation=rt.uhp_reservation,
+            ptr_clear_lat_prepare_environment=rt.uhp_prepare_environment,
+            ptr_clear_lat_make_environment=partial(rt.uhp_make_environment,arm=uhp_arm),
+            ptr_clear_lat_bind_callbacks=rt.uhp_bind_callbacks,
+            ptr_clear_lat_guarded_generated_source=partial(rt.uhp_generated_source,arm=uhp_arm),
+            ptr_clear_lat_project_state=uhp_project_state if cand else project_state,
+            ptr_clear_lat_read_ledgers=ledger.uhp_exposure if cand else ledger.exposure,
+            ptr_clear_lat_spec=partial(rt.uhp_spec,arm=uhp_arm),
+            iarl_check_chunk=ledger.uhp_check_chunk if cand else ledger.check_chunk)
+        if cand:
+            cp=[]
+            for old,new in patches['ptr_clear_lat_chunk_callback']:
+                if new=='clear={};iarl={}':new='clear={};iarl={};uhp={}'
+                elif new=="elif k.startswith('iarl_'):iarl[k]=float(a)":
+                    new+="\n            elif k.startswith('uhp_'):uhp[k]=float(a)"
+                elif new=='clear=clear,iarl=iarl,iarl_before=ib,iarl_after=ia,':
+                    new='clear=clear,iarl=iarl,uhp=uhp,iarl_before=ib,iarl_after=ia,'
+                cp.append((old,new))
+            patches['ptr_clear_lat_chunk_callback']=tuple(cp)
+        wp=[]
+        for old,new in patches['ptr_clear_lat_worker']:
+            new=new.replace('m463_iarl_v1_generated','m463_iarl_uhp_'+uhp_arm+'_generated')
+            if cand:new=new.replace("('r12_','ptr_','iarl_')","('r12_','ptr_','iarl_','uhp_')")
+            wp.append((old,new))
+        wp.append(("h4m12_require(arm=='cand','CLEAR_ARM')","h4m12_require(arm==UHP_ARM,'CLEAR_ARM')"))
+        patches['ptr_clear_lat_worker']=tuple(wp)
+        sp=[]
+        for old,new in patches['ptr_clear_lat_runtime_main']:
+            new=new.replace('from research.active_recovery.runtime import runtime_main;runtime_main(sys.argv[1:])',
+                'from research.active_recovery.runtime import uhp_runtime_main;uhp_runtime_main(['+repr(uhp_arm)+',*sys.argv[1:]])')
+            # The child program is inside a single-quoted Python string.
+            if 'uhp_runtime_main([' in new:
+                new=new.replace(repr(uhp_arm),'"'+uhp_arm+'"')
+            new=new.replace('IARL_V1_INDEPENDENT_READER_PASS','IARL_UHP_INDEPENDENT_READER_PASS')
+            new=new.replace('IARL_V1_SUPERVISOR_COMPLETE','IARL_UHP_SUPERVISOR_COMPLETE')
+            sp.append((old,new))
+        sp.append(("h4m12_require(auth['arm']=='cand','CLEAR_ARM')","h4m12_require(auth['arm']==UHP_ARM,'CLEAR_ARM')"))
+        patches['ptr_clear_lat_runtime_main']=tuple(sp)
+        if cand:
+            # Even partial evidence must retain actual candidate row validation.
+            # Validate only passed rows: a failed row is retained as STOP evidence.
+            patches['ptr_clear_lat_read_partial']=((
+                "    return dict(status='STOP_PARTIAL',budget=budget.snapshot(),promotion_authorized=False)",
+                "    for row in r.get('clear_chunks',[]):\n        if row.get('passed') is True:iarl_check_chunk(row)\n    return dict(status='STOP_PARTIAL',budget=budget.snapshot(),promotion_authorized=False)"),)
     import ast
     sources={}
     for name,pairs in patches.items():

@@ -1166,3 +1166,5 @@ Owner requests independent review and conditional GO Q1-R1 if source is satisfac
 - **2026-12-06 — V1-UH held H-budget integration (v2.2.1 unchanged):** Q1-R1 technical acceptance and evidence-supported retain-U/H-budget candidate; append held native candidate row, distinct constructor/generator guards, pre-SGD replay, separate V1/UHP ledgers, projection and focused tests. No runtime/marker/production admission or scientific PASS. See CURRENT_STATE.
 
 - **2026-12-06 — H-budget held matched contract and exposure mapping:** verified retained sample JAX CPU replay; actual candidate ledger checker and eight affected predicate mappings, fixed matched seed/budget, no thresholds relaxed or runtime authority.
+
+- **2026-12-06 — V1-UH final source review (v2.2.1 unchanged):** add isolated matched arm binding/guard/constructor/reader routes; exact generated and runtime admission remains HOLD. No marker or PPO.

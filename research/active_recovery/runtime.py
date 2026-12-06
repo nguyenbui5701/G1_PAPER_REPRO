@@ -252,3 +252,212 @@ def extension_qualification_source(raw):
     a.req(pin==original and source.count("raise RuntimeError('IARL_EXTENSION_GENERATED_EXECUTION_HOLD')")==1,
           'NQ1_SOURCE_HOLD')
     return source,pin
+
+
+# Matched V1/H-budget route. Neither historical V1 nor Q1 authority can open it.
+UHP_MARKER='H4IARL_V1_UH_PPO_GO'
+UHP_LAUNCHER='m463_iarl_v1_uh_ppo_launcher.sh'
+_UHP_CONTEXT=None
+
+def uhp_output(arm):
+    from .train import uhp_matched_contract
+    a.req(arm in ('ctrl','cand'),'UHP_ARM')
+    return Path(uhp_matched_contract()['arms'][arm]['output'])
+
+def uhp_role(arm):
+    a.req(arm in ('ctrl','cand'),'UHP_ARM')
+    return 'IARL_UHP_'+arm.upper()+'_CHILD_ROLE'
+
+def uhp_boot(arm):
+    a.req(arm in ('ctrl','cand'),'UHP_ARM')
+    return 'IARL_UHP_'+arm.upper()+'_BOOTSTRAP_SHA256'
+
+def uhp_pair_authorization(root):
+    import json,re
+    from .train import uhp_matched_contract
+    root=Path(root).resolve()
+    raw=(root/'G1_RESEARCH_RULES.md').read_bytes()
+    markers=re.findall(rb'(?m)^[A-Z0-9_]+_GO:.*$',raw)
+    prefix=(UHP_MARKER+': ').encode()
+    a.req(len(markers)==1 and markers[0].startswith(prefix),'UHP_EXECUTION_HELD')
+    auth=json.loads(markers[0][len(prefix):])
+    keys={'id','source_head','contract_sha256','launcher_sha256','arms'}
+    h=lambda s:type(s) is str and re.fullmatch('[0-9a-f]{64}',s) is not None
+    a.req(set(auth)==keys and auth['id']==uhp_matched_contract()['id']
+          and type(auth['source_head']) is str and re.fullmatch('[0-9a-f]{40}',auth['source_head'])
+          and h(auth['contract_sha256']) and h(auth['launcher_sha256'])
+          and set(auth['arms'])=={'ctrl','cand'},'UHP_AUTH_SCHEMA')
+    for pins in auth['arms'].values():
+        a.req(set(pins)=={'held_sha256','generated_sha256','adapter_sha256'}
+              and all(h(v) for v in pins.values()),'UHP_ARM_PINS')
+    def git(*args):return a.git(root,*args).decode().strip()
+    a.req(git('symbolic-ref','--short','HEAD')=='experiment/iarl-v1-recovery'
+          and git('rev-parse','HEAD^')==auth['source_head']
+          and git('diff','--name-only','HEAD^','HEAD')=='G1_RESEARCH_RULES.md'
+          and not git('status','--porcelain','--untracked-files=no'),'UHP_AUTH_HEAD')
+    old=a.git(root,'show',auth['source_head']+':G1_RESEARCH_RULES.md')
+    a.req(raw==old+(b'' if old.endswith(b'\n') else b'\n')+markers[0]+b'\n','UHP_AUTH_APPEND')
+    a.req(a.sha(a.canon(uhp_matched_contract()).encode())==auth['contract_sha256'],'UHP_CONTRACT_PIN')
+    a.pin(root/UHP_LAUNCHER,auth['launcher_sha256'])
+    return auth
+
+def uhp_authorization(root,*,arm):
+    pair=uhp_pair_authorization(root)
+    a.req(arm in pair['arms'],'UHP_ARM')
+    return dict(id=pair['id']+'-'+arm.upper(),arm=arm,output=str(uhp_output(arm)),
+        source_head=pair['source_head'],contract_sha256=pair['contract_sha256'],
+        launcher_sha256=pair['launcher_sha256'],pair_sha256=a.sha(a.canon(pair).encode()),
+        parent_sha256=c.PARENT_SHA,**pair['arms'][arm])
+
+def uhp_validate_inputs(root,auth):
+    a.req(uhp_authorization(root,arm=auth['arm'])==auth
+        and parent_evidence(root)['parent_pins']['m470_fullstate_step_025690112.msgpack']==c.PARENT_SHA,'UHP_INPUTS')
+
+def uhp_reservation(root,out,auth,*,require_worker):
+    import m463_push_ppo_train as t
+    arm=auth['arm'];root=Path(root).resolve();out=Path(out)
+    a.req(out==root/uhp_output(arm) and out.is_dir() and not out.is_symlink()
+        and not out.parent.is_symlink(),'UHP_RESERVATION')
+    att=a.read(out/'attempt.json')
+    a.req(att==dict(authorization=auth,authorization_head=t.ptr_head(root),parent_pid=os.getppid())
+        and os.getpid()!=os.getppid() and os.environ.get(uhp_role(arm))=='producer'
+        and os.environ.get(uhp_boot(arm))==t.ssrpc_bootstrap_identity(root),'UHP_RESERVATION_PID')
+    w=out/'worker.started.json';d=out/'dispatch.started.json'
+    a.req(not d.exists() and not d.is_symlink(),'UHP_DISPATCH_USED')
+    if require_worker:a.req(a.read(w)==dict(authorization=auth,pid=os.getpid()),'UHP_WORKER_PID')
+    else:a.req(not w.exists() and not w.is_symlink(),'UHP_WORKER_USED')
+
+def uhp_prepare_environment(root,out,auth,config):
+    import m463_push_ppo_train as t
+    global _UHP_CONTEXT
+    a.req(_UHP_CONTEXT is None and _CONTEXT is None
+        and all(v is None for k,v in vars(t).items() if k.startswith('_PTR') and k.endswith('_CONTEXT'))
+        and uhp_authorization(root,arm=auth['arm'])==auth,'UHP_CONTEXT')
+    uhp_reservation(root,out,auth,require_worker=True)
+    _UHP_CONTEXT=dict(root=root,out=out,auth=copy.deepcopy(auth),config=config,environment=None,callbacks=None)
+
+def uhp_environment_type(arm):
+    from .env import IARLHBudgetHeldCoverageJoystick,IARLUHPControlHeldCoverageJoystick
+    a.req(arm in ('ctrl','cand'),'UHP_ARM')
+    return IARLHBudgetHeldCoverageJoystick if arm=='cand' else IARLUHPControlHeldCoverageJoystick
+
+def uhp_constructor_claim(environment,config):
+    ctx=_UHP_CONTEXT
+    a.req(ctx is not None,'UHP_CONSTRUCTOR_HELD')
+    arm=ctx['auth']['arm']
+    a.req(type(environment) is uhp_environment_type(arm) and ctx['environment'] is None
+        and ctx['config'] is config and getattr(environment,'_PTRHeldCoverageJoystick__ptr_arm',None)=='ctrl'
+        and uhp_authorization(ctx['root'],arm=arm)==ctx['auth'],'UHP_CONSTRUCTOR')
+    uhp_reservation(ctx['root'],ctx['out'],ctx['auth'],require_worker=True)
+    ctx['environment']=environment
+
+def uhp_initialize_environment(environment,config,*,arm):
+    import inspect,textwrap
+    ctx=_UHP_CONTEXT
+    a.req(ctx is not None and ctx['auth']['arm']==arm and type(environment) is uhp_environment_type(arm),
+        'UHP_CONSTRUCTOR_HELD')
+    import m463_coverage_env as legacy
+    defs=constructor_definitions(constructor_source(ctx['root']))
+    for name,definition in defs.items():
+        a.req(textwrap.dedent(inspect.getsource(getattr(legacy,name).__init__)).rstrip()==definition.rstrip(),
+            'UHP_CONSTRUCTOR_NATIVE_SOURCE '+name)
+    init=project_constructors(defs,vars(legacy),legacy.CoverageJoystick,uhp_constructor_claim)
+    init(environment,arm='ctrl',config=config)
+
+def uhp_make_environment(config,*,arm):
+    ctx=_UHP_CONTEXT
+    a.req(ctx is not None and ctx['auth']['arm']==arm and ctx['environment'] is None and ctx['config'] is config,
+        'UHP_ENV_CONTEXT')
+    typ=uhp_environment_type(arm);env=typ(config=config)
+    a.req(ctx['environment'] is env and type(env) is typ,'UHP_ENV_ID')
+    return env
+
+def uhp_bind_callbacks(env,audit,abort,chunk):
+    ctx=_UHP_CONTEXT
+    a.req(ctx is not None and ctx['environment'] is env and ctx['callbacks'] is None
+        and all(callable(x) for x in (audit,abort,chunk)),'UHP_CALLBACK_BIND')
+    ctx['callbacks']=(audit,abort,chunk)
+
+def uhp_source_projection(raw,*,arm):
+    from .instrumentation import make_held_source,make_uhp_held_source
+    from .binding import patch
+    import m463_instrument_brax as b
+    a.req(arm in ('ctrl','cand') and a.sha(raw)==b.PINNED_SHA,'UHP_BRAX_PIN')
+    original_held,original=make_held_source(raw)
+    a.req(original==b.PINNED_SHA and a.sha(original_held.encode())==a.HELD_SHA,'UHP_V1_HELD_PIN')
+    if arm=='cand':
+        held,source_pin=make_uhp_held_source(raw)
+        a.req(source_pin==original,'UHP_ORIGINAL_PIN')
+        hold="  raise RuntimeError('IARL_H_BUDGET_GENERATED_EXECUTION_HOLD')\n"
+        edits=[]
+    else:
+        held=original_held;hold="  raise RuntimeError('IARL_V1_GENERATED_EXECUTION_HOLD')\n"
+        old='from research.active_recovery.instrumentation import actual_batch,reduce'
+        line=next(v for v in held.splitlines() if old in v)
+        indent=line[:len(line)-len(line.lstrip())]
+        edits=[(old,'from research.active_recovery.instrumentation import actual_batch\n'+indent+
+                    'from research.active_recovery.ledger import reduce')]
+    guard=("  from research.active_recovery.runtime import uhp_generated_guard\n"
+           "  uhp_generated_guard(h4x_audit_fn,__file__,environment,m470_resume_state_path,r12_abort_fn,h4_chunk_fn,arm="+repr(arm)+")\n")
+    ready=patch(held,((hold,guard),*edits))
+    compile(ready,'<IARL UHP guarded '+arm+'>','exec')
+    a.req(ready.count('def r12_update(_):')==ready.count('def r12_reject(_):')==1
+          and ready.count('jax.lax.cond(r12_valid,r12_update,r12_reject,None)')==1,'UHP_UPDATE_GUARD')
+    return ready,original,dict(held_sha256=a.sha(held.encode()),generated_sha256=a.sha(ready.encode()))
+
+def uhp_generated_source(raw,*,arm):
+    source,original,pins=uhp_source_projection(raw,arm=arm)
+    auth=uhp_authorization(a.ROOT,arm=arm)
+    a.req(all(auth[k]==v for k,v in pins.items()),'UHP_GENERATED_PIN')
+    return source,original
+
+def uhp_generated_guard(audit,generated_file,environment,resume,abort_fn,chunk_fn,*,arm):
+    import m463_push_ppo_train as t
+    ctx=_UHP_CONTEXT;root=a.ROOT;auth=uhp_authorization(root,arm=arm);out=root/uhp_output(arm)
+    uhp_reservation(root,out,auth,require_worker=True)
+    a.req(ctx is not None and ctx['auth']==auth and ctx['environment'] is environment
+        and type(environment) is uhp_environment_type(arm) and ctx['callbacks'] is not None
+        and all(x is y for x,y in zip(ctx['callbacks'],(audit,abort_fn,chunk_fn))),'UHP_GENERATED_BIND')
+    a.req(getattr(environment,'_PTRHeldCoverageJoystick__ptr_arm',None)=='ctrl'
+        and getattr(environment,'_r12_red_timing',False) is True
+        and getattr(environment,'_r12',False) is True
+        and getattr(environment,'_h4_arm',None)=='control','UHP_ENV_FLAGS')
+    a.req(getattr(audit,'ptr_auth',None)==auth and Path(generated_file).resolve()==out/'m463_brax_ppo_instrumented.py'
+        and Path(resume).resolve()==root/t.PTR_CLEAR_LAT_PARENT/t.PTR_CLEAR_FULL,'UHP_GENERATED_PATH')
+    a.pin(Path(generated_file),auth['generated_sha256']);a.pin(Path(resume),c.PARENT_SHA)
+    r=t.ssrpc_read_json(out/'report.json',t.H4X_SPEC['other_cap'])
+    a.req(r['status']=='RUNNING' and r['authorization']==auth and r['parent']==parent_evidence(root)
+        and r['budget']==t.PTRClearBudget().snapshot() and not r['operational_rows']
+        and not r['artifacts'] and not r['clear_chunks'] and not r['clear_epochs'],'UHP_INITIAL_REPORT')
+    t.h4x_write_json(out/'dispatch.started.json',t.ptr_r4b_dispatch_receipt(a.read(out/'attempt.json'),
+        a.read(out/'worker.started.json')),exclusive=True)
+
+def uhp_spec(*,arm):
+    import m463_push_ppo_train as t
+    from .train import uhp_matched_contract
+    contract=uhp_matched_contract()
+    return dict(id=contract['id']+'-'+arm.upper(),arm=arm,output=str(uhp_output(arm)),
+        rollouts=list(t.PTR_CLEAR_ROLLOUTS),budget=dict(t.PTR_CLEAR_CAP),parent_sha256=c.PARENT_SHA,
+        objective=contract['arms'][arm]['reward'],promotion_authorized=False)
+
+def uhp_runtime_main(argv):
+    # No active marker currently exists. Do not use as a host preparation run.
+    import sys,hashlib
+    from importlib.machinery import PathFinder
+    from .binding import build
+    from .nq1 import LOSS_BLOB
+    a.req(bool(argv) and argv[0] in ('ctrl','cand'),'UHP_CLI_ARM')
+    arm=argv[0];root=a.ROOT;auth=uhp_authorization(root,arm=arm)
+    role_conflicts()
+    other='cand' if arm=='ctrl' else 'ctrl'
+    a.req(uhp_role(other) not in os.environ and uhp_boot(other) not in os.environ,'UHP_CROSS_ARM_ROLE')
+    uhp_validate_inputs(root,auth)
+    ns,adapter=build(root,uhp_arm=arm)
+    a.req(a.sha(a.canon(adapter).encode())==auth['adapter_sha256'],'UHP_ADAPTER_PIN')
+    spec=PathFinder.find_spec('brax',sys.path)
+    a.req(spec is not None and spec.origin is not None,'UHP_BRAX_SPEC')
+    directory=Path(spec.origin).resolve().parent/'training/agents/ppo'
+    raw=(directory/'train.py').read_bytes();loss=(directory/'losses.py').read_bytes()
+    a.req(hashlib.sha1(b'blob '+str(len(loss)).encode()+b'\0'+loss).hexdigest()==LOSS_BLOB,'UHP_LOSS_PIN')
+    uhp_generated_source(raw,arm=arm)
+    return ns['ptr_clear_lat_runtime_main'](argv[1:])
