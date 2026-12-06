@@ -13,7 +13,9 @@ INT_FIELDS = PRE+POST+ROWS+('ext_gap','ext_draw_direction','ext_risk_valid_row')
 FIELDS = INT_FIELDS+('ext_risk_row',)
 CELLS = tuple((p,m) for p,ms in e.MOTIONS.items() for m in ms)
 ORDINALS = ('assigned','executed','closed')
-COUNTS = tuple(f'{k}_{i}' for k in ORDINALS for i in (1,2,3))+('success','failed','censored','censored_exposed','failed_final','censored_final')
+OUTCOMES = ('success','failed','censored','censored_exposed','failed_final','censored_final')
+DIRECTIONS = tuple(f'dir_{i}_{d}' for i in (1,2,3) for d in range(6))
+COUNTS = tuple(f'{k}_{i}' for k in ORDINALS for i in (1,2,3))+DIRECTIONS+('tail_second_100',)+OUTCOMES
 
 
 def init_fields(xp):
@@ -69,7 +71,8 @@ def lifecycle_bad(xp,x,before,after,discount,actor,critic,*,risk_fn=None):
     matched=xp.where((pre['count']>0)&(side>0),x['m463_support_side']==side,phase)
     risk_fn=e.risk_pre if risk_fn is None else risk_fn
     risk,rv=risk_fn(xp,x['iarl_pre_sample'],x['iarl_quat'],native,x['iarl_pre_valid'])
-    bad=bad|(hard&((x['ext_risk_valid_row']!=rv)|(rv&(~xp.isfinite(x['ext_risk_row'])|(xp.abs(x['ext_risk_row']-risk)>f(2e-6))))))
+    bad=bad|(hard&((x['ext_risk_valid_row']!=rv)|~xp.isfinite(x['ext_risk_row'])|xp.where(rv,xp.abs(x['ext_risk_row']-risk)>f(2e-6),x['ext_risk_row']!=0)))
+    bad=bad|(hard&((x['ext_gap']<15)|(x['ext_gap']>30)|(x['ext_draw_direction']<0)|(x['ext_draw_direction']>=6)))
     plan=e.plan_row(xp,pre,matched=matched,live=x['ptr_pre_live']==1,coherent=pre_coh,risk=risk,risk_valid=rv)
     nxt,row=e.finish_row(xp,pre,plan,actual=event,gap=x['ext_gap'],terminal=terminal,timeout=timeout,coherent=pre_coh&(x['ptr_coherent']==1),refresh=refresh,actual_direction=x['m463_direction'],draw_direction=x['ext_draw_direction'])
     bad=bad|(hard&row['bad'])|(repeat&~event)
@@ -101,6 +104,9 @@ def cell_metrics(xp,x,valid):
         def count(mask):return xp.where(valid,xp.sum((cell&mask).astype(xp.int32)),xp.int32(0))
         for k,z in (('assigned',assigned),('executed',executed),('closed',x['ext_row_closed'])):
             for ordinal in (1,2,3):out[prefix+f'{k}_{ordinal}']=count(z==ordinal)
+        for ordinal in (1,2,3):
+            for d in range(6):out[prefix+f'dir_{ordinal}_{d}']=count((executed==ordinal)&(x['ext_row_actual_direction']==d))
+        out[prefix+'tail_second_100']=count((pre['count']==2)&(x['h4_tick_kind']==2)&(x['h4_tick_age']==100)&(x['h4_tick_survived']==1))
         for k,mask in (('success',outcome==e.SUCCESS),('failed',outcome==e.FAILED),('censored',outcome==e.CENSORED),('censored_exposed',(outcome==e.CENSORED)&exposed),('failed_final',(outcome==e.FAILED)&final),('censored_final',(outcome==e.CENSORED)&final)):
             out[prefix+k]=count(mask)
     return out
@@ -140,7 +146,10 @@ def read_chunk(metrics,before,after,cap):
         o=dict(before=a['pending'],after=b['pending'],**{k:[v(f'{k}_{i}') for i in (1,2,3)] for k in ORDINALS})
         e.check_ordinal_chunk(o,cap)
         if p!=4:e.require(all(o[k][2]==0 for k in o),'E2_THIRD_PROFILE')
-        s,f,c,ce,ff,cf=(v(k) for k in COUNTS[-6:]);last=3 if p==4 else 2
+        for ordinal in (1,2,3):
+            e.require(sum(v(f'dir_{ordinal}_{d}') for d in range(6))==v(f'executed_{ordinal}'),'E2_DIRECTION_PARTITION')
+            if ordinal==1 or p!=4:e.require(all(v(f'dir_{ordinal}_{d}')==0 for d in (0,1,4,5)),'E2_DIRECTION_PROFILE')
+        s,f,c,ce,ff,cf=(v(k) for k in OUTCOMES);last=3 if p==4 else 2
         e.require(ce<=c and ff<=f and cf<=ce,'E2_OUTCOME_SUBSET')
         e.require(a['live']+v('assigned_1')==b['live']+s+f+c,'E2_LIVE_BALANCE')
         e.require(a['exposed']+v('executed_1')==b['exposed']+s+f+ce,'E2_EXPOSED_BALANCE')
@@ -182,7 +191,8 @@ def reduce(xp,reward,x,bad,valid):
 
 def apply_epoch_cdf(jax,xp,state,cdf):
     """Dynamic CDF at already-budgeted reset edge; no extra native reset."""
-    from .hard30_e2_binding import prepare_batch
+    try: from .hard30_e2_binding import prepare_batch
+    except ImportError: from hard30_e2_binding import prepare_batch
     e.validate_cdf(cdf)
     # Reset initially prepares with the neutral CDF. Restore cached baseline
     # observations before preparing again, including hard->ordinary changes.
@@ -252,3 +262,129 @@ def cdf_for_epoch(rows,epoch):
     for j in range(1,epoch):
         result=read_epoch(rows[(j-1)*4:j*4],j)
     return result['cdf']
+
+
+def hard_checks(rows,ext_rows):
+    """Map old56 prospective hard gates; new cells are additional, not substitutes."""
+    e.require(len(rows)==len(ext_rows)==24,'E2_FULL_ROWS')
+    old={};new={}
+    for half in (1,2):
+        lo=(half-1)*12;rr=rows[lo:lo+12];ee=ext_rows[lo:lo+12]
+        b=lambda k:sum(v['broad'][f'm463_h4_{k}_per_rollout'] for v in rr)
+        c=lambda p,m,k:sum(v['metrics'][f'ext_cell_{p}_{m}_{k}'] for v in ee)
+        hard=sum(c(p,m,'assigned_1') for p,m in CELLS)
+        nominal=b('class_0_assign');total=nominal+b('class_1_assign')
+        ordinary=total-nominal-hard
+        e.require(ordinary>=0,'E2_ASSIGN_PARTITION')
+        e.require(sum(c(p,m,'executed_1') for p,m in CELLS)<=b('first_events') and sum(c(p,m,f'executed_{k}') for p,m in CELLS for k in (2,3))<=b('repeat_events'),'E2_EVENT_PARTITION')
+        for g,(n,target) in enumerate(zip((nominal,ordinary,hard),(.20,.48,.32))):old[f'half_{half}_assignment_{g}']=total>0 and abs(n/total-target)<=.03
+        for m in range(6):
+            for d in (2,3):
+                for k in (1,2):old[f'half_{half}_hard_cell_{m}_{d}_{k}']=sum(c(p,m,f'dir_{k}_{d}') for p in (2,4,5))>0
+        tails=sum(c(p,m,'tail_second_100') for p,m in CELLS)
+        e.require(tails<=b('tail_2_100_survived'),'E2_TAIL_PARTITION')
+        old[f'half_{half}_hard_repeat_tail100']=tails>0
+        for p,m in CELLS:
+            for k in range(1,4 if p==4 else 3):new[f'half_{half}_profile_{p}_motion_{m}_ordinal_{k}']=c(p,m,f'executed_{k}')>0
+    e.require(len(old)==56,'E2_HARD56')
+    return old,new
+
+
+def exact_replace_all(source,old,new,count):
+    e.require(source.count(old)==count and new not in source,'E2_DOMAIN_ANCHORS')
+    result=source.replace(old,new)
+    e.require(result.count(new)==count and result.replace(new,old)==source,'E2_DOMAIN_REVERSE')
+    compile(result,'<E2 domain projection>','exec')
+    return result
+
+
+def expanded_legacy_ledger(root):
+    """Private host validators, twelve-ID partitions, original 64 gate inventory."""
+    from . import hard30_admission as a
+    from .hard30_e2_binding import project_guard_sources,patch
+    import m463_instrument_brax as b
+    old=a.ledger_projection(root);ln=old.__globals__;vn=ln['core_exposure'].__globals__;tn=vn['hard30_base_read'].__globals__
+    tp='m463_push_ppo_train.py';vp='research/active_recovery/train.py';lp='research/active_recovery/ledger.py'
+    t,v,l=(a.source(root,p,a.LEGACY[p]) for p in (tp,vp,lp))
+    def bind(ns,source,name,edits=(),domain_count=None):
+        z=patch(a.definition(source,name),edits)
+        if domain_count is not None:z=exact_replace_all(z,'range(6)','range(12)',domain_count)
+        exec(compile(z,'<E2 '+name+'>','exec'),ns)
+    tn.update(R12_SUMS=b.R12_SUMS,PTR_SUMS=b.PTR_SUMS,PTR_COUNTS=b.PTR_COUNTS+tuple(f'{p}_motion_{m}_kind_{k}' for p in ('consumed','scored') for m in range(6,12) for k in (1,2)))
+    bind(tn,t,'ptr_clear_check_rows',(('    from m463_instrument_brax import R12_SUMS, PTR_COUNTS, PTR_SUMS\n','    # Private twelve-motion metric inventory.\n'),),3)
+    bind(tn,t,'h4_epoch_audit',(("sum(c(f'broad_{k}_{j}') for j in range(6))","sum(c(f'broad_{k}_{j}') for j in range(12 if k=='motion' else 6))"),))
+    bind(tn,t,'ptr_clear_epoch_audit')
+    bind(tn,t,'audit_coverage',(("sum(counters.get(PREFIX+f'motion_{i}_per_rollout',0) for i in range(6))","sum(counters.get(PREFIX+f'motion_{i}_per_rollout',0) for i in range(12))"),))
+    bind(vn,v,'exposure',(('from m463_push_ppo_train import ptr_clear_read_ledgers','ptr_clear_read_ledgers=hard30_base_read'),('ledgers[:4]','ledgers[:12]'),('ledgers[4:]','ledgers[12:]'),('>=1977625','>=5932875'),("total['iarl_eligible']>=10000","total['iarl_eligible']>=30000"),("h['iarl_eligible']>=1000","h['iarl_eligible']>=3000")),2)
+    exec(compile(project_guard_sources(root)['ledger_names'],'<E2 ledger names>','exec'),ln)
+    bind(ln,l,'check_chunk',(('    import m463_push_ppo_train as t\n','    # Private extended chunk contract.\n'),('t.ptr_clear_chunk_size(j)','hard30_chunk_size(j)')),4)
+    return ln,tn
+
+
+def full_exposure(root,rows,epochs):
+    e.require(len(rows)==24 and len(epochs)==6,'E2_FULL_LENGTH')
+    ln,tn=expanded_legacy_ledger(root);report=ln['exposure'](rows,epochs)
+    e.require(len(report['checks'])==64,'E2_V1_64')
+    ext=[row['extended'] for row in rows]
+    for j,ep in enumerate(epochs,1):
+        read=read_epoch(ext[(j-1)*4:j*4],j)
+        e.require(ep['extended_reset_pending']==read['host_reset_censored'] and ep['extended_next_cdf']==[list(r) for r in read['cdf']],'E2_EPOCH_READER_BIND')
+    old,new=hard_checks(rows,ext)
+    report.update(hard30_checks=old,extended_checks=new,hard30_exposure_status='PROSPECTIVE_PASS' if all(old.values()) else 'PROSPECTIVE_INCONCLUSIVE',extended_exposure_status='PROSPECTIVE_PASS' if all(new.values()) else 'PROSPECTIVE_INCONCLUSIVE',promotion_authorized=False)
+    return report
+
+
+def project_state(state,jax,np,*,reset=False):
+    from . import hard30_admission as a
+    from .hard30_e2_binding import initial_cdf
+    info=dict(state.info);extra=set(FIELDS)|{'ext_prepared','ext_carry','ext_baseline_command','ext_cdf','ext_prepare_bad','ext_risk','ext_risk_valid'}
+    e.require({k for k in info if k.startswith('ext_')}==extra,'E2_STATE_KEYS')
+    arrays=lambda v:np.asarray(jax.device_get(v))
+    for key in ('ext_prepared','ext_carry'):
+        s={k:arrays(v) for k,v in info.pop(key).items()}
+        e.require(set(s)==set(e.CARRY) and all(v.shape==(1,8192) and v.dtype==np.int32 for v in s.values()),'E2_STATE_CARRY')
+        if key=='ext_carry':
+            edge=snapshot(np,{k:v[0] for k,v in s.items()})
+            if reset:e.require(edge==empty_edge(),'E2_RESET_CARRY')
+    for k in FIELDS:
+        v=info.pop(k);e.require(v.shape==(1,8192) and v.dtype==(np.int32 if k in INT_FIELDS else np.float32),'E2_STATE_ROW')
+    for k,tail,dtype in (('ext_baseline_command',(3,),np.float32),('ext_cdf',(6,12),np.float32),('ext_prepare_bad',(),np.bool_),('ext_risk',(),np.float32),('ext_risk_valid',(),np.bool_)):
+        v=info.pop(k);e.require(v.shape==(1,8192)+tail and v.dtype==dtype,'E2_STATE_FIELD '+k)
+    return a.project_state(state.replace(info=info),jax,np,reset=reset)
+
+
+def extended_wrap(train_env,module,jax,xp):
+    """Apply only to candidate training env, never the diagnostic evaluator."""
+    import inspect
+    from .hard30_e2_binding import wrapper_type
+    raw=Path(inspect.getfile(module)).read_text()
+    cls=wrapper_type(jax,xp,module.BraxAutoResetWrapper,raw)
+    def wrap(env,*args,**kwargs):
+        original=module.wrap_for_brax_training(env,*args,**kwargs)
+        if env is not train_env:return original
+        e.require(type(original) is module.BraxAutoResetWrapper,'E2_WRAPPER_TYPE')
+        return cls(original.env)
+    return wrap
+
+
+def held_worker_namespace(root):
+    """Integrate callback and generator with the held Hard30 worker. No dispatch."""
+    from functools import partial
+    from . import hard30_admission as a
+    from .hard30_e2_binding import patch
+    ns=a.held_worker_namespace(root);ln,tn=expanded_legacy_ledger(root)
+    src=a.held_worker_sources(root)
+    callback=patch(src['ptr_clear_lat_chunk_callback'],(
+        ('iarl_check_chunk(row);check_exposure(row)',"iarl_check_chunk(row)\n        row['extended']=collect_committed(np,jax,j,env_state,metrics,rows[-2]['extended']['after'] if j%4!=1 else None)"),
+        ('hard30_pending=hard_pending(env_state.info,jax,np)',"extended_reset_pending=row['extended']['after']"),
+        ("            check_epoch_lifecycle({k:sum(r['hard30'][k] for r in rows[-4:]) for k in hard30},ep)","            ext=read_epoch([r['extended'] for r in rows[-4:]],j//4)\n            ep['extended_next_cdf']=[list(v) for v in ext['cdf']]"),
+    ))
+    worker=patch(src['ptr_clear_lat_worker'],(
+        ("    cfg['r12_abort_fn']=ptr_abort\n","    cfg['r12_abort_fn']=ptr_abort\n    cfg['ext_epoch_fn']=lambda epoch:cdf_for_epoch([z['extended'] for z in r['clear_chunks']],epoch)\n"),
+        ("wrap_env_fn=api['wrapper'].wrap_for_brax_training,","wrap_env_fn=extended_wrap(env,api['wrapper'],jax,api['jax'].numpy),"),
+    ))
+    reader=patch(src['ptr_clear_lat_read_partial'],(('if row.get(\'passed\') is True:iarl_check_chunk(row);check_exposure(row)',"if row.get('passed') is True:\n            iarl_check_chunk(row)\n            z=row['extended'];read_chunk(z['metrics'],z['before'],z['after'],row['rollouts']*262144)"),))
+    ns.update(ptr_clear_check_rows=tn['ptr_clear_check_rows'],ptr_clear_epoch_audit=tn['ptr_clear_epoch_audit'],audit_coverage=tn['audit_coverage'],iarl_check_chunk=ln['check_chunk'],ptr_clear_lat_read_ledgers=partial(full_exposure,root),ptr_clear_lat_project_state=project_state,ptr_clear_lat_guarded_generated_source=generated_held_source,collect_committed=collect_committed,read_epoch=read_epoch,read_chunk=read_chunk,cdf_for_epoch=cdf_for_epoch,extended_wrap=extended_wrap)
+    for code in (callback,worker,reader):exec(compile(code,'<E2 held worker>','exec'),ns)
+    e.require("HARD30_WORKER_EXECUTION_HELD" in worker,'E2_WORKER_HOLD')
+    return ns
