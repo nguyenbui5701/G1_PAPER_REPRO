@@ -1292,3 +1292,6 @@ Owner reported SyntaxError during read-only --describe at f71250e2532695bf6104b7
 
 ### 2026-12-06 — V1-Hard30M E2 STOP review / held counter correction
 Reviewed uploaded ZIP/outer receipt/log; verified SHA and generated source; 8/24 chunks recorded, failed chunk 9 with legacy 40-unroll limit. E2 private projection corrected, full counter-boundary test added and 4/4 admission receipt synchronized. Source commits 416de980d6af170a0bb2eb18e6ab14f3b44c66f2, 73eb369347db71df882cc15b97d58745ea25240a, 9502de62962fbcdaeeef8ae34f8037f2eaf5863b. Isolated copied NumPy fixture PASS (50 valid/11 rejected); exact target suite/pins pending. No native/SGD by SA, no new authorization. Preserve STOP outputs; no retry/promotion.
+
+### 2026-12-06 — E2-R1 source review, correction and fresh namespace
+Owner directs retraining; corrected previously missed NATIVE_REVERSE_ANCHOR in counter projection, independently reproduced old failure, new reversible compile and copied counter fixture 50/50 positive +11/11 negative PASS; 10/10 original STOP byte pins verified. Source d215e0df8af60f5a1e0d14f40f25417320cbdf8b, 5d83e1a5143da7f21476e7ae08939b928e33106c, 1fc0d0f741209b1cf7bb5b6094d580b2e570da58. New production namespace/ID/marker, old output immutable. Target --describe/pins and integrated target 4/4 pending; no GPU/PPO by SA, no auto retry.
