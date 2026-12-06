@@ -1558,3 +1558,5 @@ Owner requests independent review and conditional GO Q1-R1 if source is satisfac
 - **V1-UH matched source admission:** exact legacy source and independently reconstructed historical/CTRL/candidate adapter hashes in CURRENT_STATE; launcher and focused candidate pre-SGD fixture staged. No native/PPO result.
 
 - **V1-UH candidate-only reference:** [review base de18173](https://github.com/nguyenbui5701/G1_PAPER_REPRO/commit/de18173a103f4d2a503830e8b06fd24b98d1a383), [M37 historical acceptance](https://github.com/nguyenbui5701/G1_PAPER_REPRO/blob/61c1ac12916274d65b0cac5b4f74b1f8e592aa07/docs/research_rules/CURRENT_STATE.md#L920-L929); accepted report/terminal/log/receipt pins in train.py. Source changes only, no fresh execution.
+
+- Candidate-only readback and 7/7 isolated host fixtures: [source correction](https://github.com/nguyenbui5701/G1_PAPER_REPRO/commit/3f0a855b1d3197e72939bb5d10dd68381ea5934b), limits recorded in CURRENT_STATE; no full repository or CUDA execution.
