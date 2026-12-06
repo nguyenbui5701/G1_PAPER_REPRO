@@ -604,13 +604,15 @@ class TestUH04(unittest.TestCase):
         norm=lambda a,j:(a-stat[j,0])/(stat[j,1]+f(1e-8))
         z['uh_signed']=np.stack((a0,norm(a0,0),au-a0,norm(au,1)-norm(a0,0),
             ah-a0,norm(ah,2)-norm(a0,0),vu-v0,vh-v0,ab-a0,norm(ab,3)-norm(a0,0),vb-v0),axis=-1)
-        ledger={}
-        for j,label in enumerate(n.UH_STRATA):
-            ledger['uh_'+label+'_rows']=n.ROWS if j==0 else 0
-            for tr in ('u0','h','both'):
-                for metric in ('reward_delta','raw_delta','norm_delta'):
-                    ledger['uh_'+label+'_'+tr+'_'+metric+'_sum']=0.
-                    ledger['uh_'+label+'_'+tr+'_'+metric+'_positive']=0.
+        # Synthetic unsampled rows are nominal with zero shadow deltas.
+        safe=z['iarl_safe']==1;nom=z['m463_no_push']==1
+        ledger={'iarl_eligible':int(E.sum()),'iarl_unsafe_eligible':int((E&~safe).sum())}
+        for j,(label,mask) in enumerate(zip(n.UH_STRATA,(nom,~nom&E&safe,~nom&E&~safe,~nom&~E))):
+            ledger['uh_'+label+'_rows']=int(mask.sum())+(n.ROWS-E.size if j==0 else 0)
+            for tr,k,l,reward in (('u0',2,3,'uh_u0'),('h',4,5,'uh_h_budget'),('both',8,9,'uh_combined')):
+                for metric,val in (('reward_delta',z[reward]-z['v1_reward']),('raw_delta',z['uh_signed'][...,k]),('norm_delta',z['uh_signed'][...,l])):
+                    ledger['uh_'+label+'_'+tr+'_'+metric+'_sum']=float(val[mask].sum())
+                    ledger['uh_'+label+'_'+tr+'_'+metric+'_positive']=int((mask&(val>0)).sum())
         m=np.zeros(8192,i);m[0]=10
         return dict(valid=np.bool_(True),bad_rows=np.int32(0),lanes=np.arange(0,8192,128,dtype=i),
                     ledger=ledger,sample=z,watermark=m,watermark_before=np.zeros_like(m),
@@ -621,6 +623,14 @@ class TestUH04(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             row=n.uh_save_unroll(np,Path(d),1,e)
             self.assertEqual(row['sha256'],n.sha(Path(d)/'unroll_01.npz'))
+        ledger=e['ledger']
+        for changes,tag in (
+            ({'iarl_eligible':ledger['iarl_eligible']+1},'UH_STRATA_V1_BIND'),
+            ({'uh_other_rows':ledger['uh_other_rows']-1,'uh_nominal_rows':ledger['uh_nominal_rows']+1},'UH_STRATA_SAMPLE_COUNT'),
+            ({'uh_eligible_safe_u0_reward_delta_positive':0},'UH_STRATA_SAMPLE_POSITIVE'),
+            ({'uh_eligible_safe_u0_reward_delta_positive':ledger['uh_eligible_safe_rows']+1},'UH_STRATA_SAMPLE_POSITIVE')):
+            with self.assertRaisesRegex(RuntimeError,tag):
+                n.uh_check_evidence(np,{**e,'ledger':{**ledger,**changes}})
         e['sample']['uh_signed'][0,4,2]+=.01
         with self.assertRaisesRegex(RuntimeError,'UH_GAE_DELTA_REPLAY'):n.uh_check_evidence(np,e)
 
@@ -635,6 +645,7 @@ class TestUH04(unittest.TestCase):
         e=self.evidence();z=e['sample'];f=np.float32
         m={k:np.zeros(t,f) for k,t in n.UH_MODEL_FIELDS.items()}
         m['actuator_trnid'][:,0]=np.arange(1,30)
+        m['actuator_trnid'][[0,1],0]=m['actuator_trnid'][[1,0],0]
         m['jnt_qposadr'][1:]=np.arange(7,36);m['jnt_dofadr'][1:]=np.arange(6,35)
         m['actuator_ctrlrange'][...]=[-1,1];m['jnt_range'][...]=[-1,1]
         m['actuator_forcerange'][...]=[-2,4]
@@ -643,6 +654,12 @@ class TestUH04(unittest.TestCase):
         m['actuator_gainprm']=np.zeros((8192,29,10),f)
         with tempfile.TemporaryDirectory() as d:
             p=Path(d);pin=n.uh_model_snapshot(S(device_get=lambda a:a),np,S(**m),S(actuator_gainprm=0),p)
-            self.assertTrue(n.uh_model_replay(np,p,pin,[z])['joint_transmission_mapping_verified'])
+            audit=n.uh_model_replay(np,p,pin,[z])
+            self.assertTrue(audit['joint_transmission_mapping_verified'])
+            self.assertEqual(audit['actuator_to_joint_ids'][:2],[2,1])
+            ids=np.tile(m['actuator_trnid'][:,0],(n.LANES,1))
+            ids[1,[0,1]]=ids[1,[1,0]]
+            with self.assertRaisesRegex(RuntimeError,'UH_MODEL_MAPPING_LANE_DRIFT'):
+                n.uh_ordered_mapping(np,ids)
             z['uh_ctrl_range'][0,0,0,1]=2
             with self.assertRaisesRegex(RuntimeError,'UH_MODEL_TRANSITION'):n.uh_model_replay(np,p,pin,[z])

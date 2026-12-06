@@ -456,6 +456,24 @@ def uh_sample_schema():
 def uh_control_schema(xp):
     return {k:xp.zeros(shape,dtype=dtype) for k,(shape,dtype) in UH_CONTROL.items()}
 
+def uh_strata_reconcile(np,z,ledger):
+    """Bind full-batch counts to V1 and necessary sampled-subset bounds."""
+    E=z['iarl_eligible']==1;safe=z['iarl_safe']==1;nominal=z['m463_no_push']==1
+    masks=(nominal,~nominal&E&safe,~nominal&E&~safe,~nominal&~E)
+    unsampled=ROWS-E.size
+    counts=[ledger['uh_'+label+'_rows'] for label in UH_STRATA]
+    require(all(0<=v<=ROWS and v==int(v) for v in counts) and sum(counts)==ROWS,'UH_STRATA_PARTITION')
+    require(counts[1]+counts[2]==ledger['iarl_eligible'] and counts[2]==ledger['iarl_unsafe_eligible'],'UH_STRATA_V1_BIND')
+    for label,mask,count in zip(UH_STRATA,masks,counts):
+        observed=int(np.count_nonzero(mask))
+        require(observed<=count<=observed+unsampled,'UH_STRATA_SAMPLE_COUNT '+label)
+        for treatment,k,l,reward in (('u0',2,3,'uh_u0'),('h',4,5,'uh_h_budget'),('both',8,9,'uh_combined')):
+            for metric,val in (('reward_delta',z[reward]-z['v1_reward']),('raw_delta',z['uh_signed'][...,k]),('norm_delta',z['uh_signed'][...,l])):
+                q=ledger['uh_'+label+'_'+treatment+'_'+metric+'_positive']
+                positive=int(np.count_nonzero(mask&(val>0)))
+                require(q==int(q) and positive<=q<=positive+count-observed,'UH_STRATA_SAMPLE_POSITIVE '+label+' '+treatment+' '+metric)
+    return True
+
 def uh_check_evidence(np,e):
     require(set(e)=={'valid','bad_rows','lanes','ledger','sample','watermark','watermark_before',*UH_GAE_META},'UH_EVIDENCE_KEYS')
     require(np.asarray(e['valid']).shape==() and np.asarray(e['valid']).dtype==np.bool_
@@ -516,14 +534,7 @@ def uh_check_evidence(np,e):
     uh_gae_replay(np,z,e['gae_bootstrap'],e['gae_batch_id'],e['gae_stats'])
     ledger=e['ledger']
     require(all(np.asarray(v).shape==() and np.isfinite(v) for v in ledger.values()),'UH_LEDGER_FINITE')
-    require(sum(ledger['uh_'+k+'_rows'] for k in UH_STRATA)==ROWS,'UH_STRATA_PARTITION')
-    for label in UH_STRATA:
-        count=ledger['uh_'+label+'_rows'];require(0<=count<=ROWS and count==int(count),'UH_STRATA_COUNT')
-        for treatment in ('u0','h','both'):
-            for metric in ('reward_delta','raw_delta','norm_delta'):
-                q=ledger['uh_'+label+'_'+treatment+'_'+metric+'_positive']
-                require(0<=q<=count and q==int(q),'UH_STRATA_POSITIVE')
-    return True
+    return uh_strata_reconcile(np,z,ledger)
 
 def uh_save_unroll(np,out,index,e):
     require(type(index) is int and 1<=index<=UNROLLS,'UH_INDEX')
@@ -606,6 +617,10 @@ def uh_model_snapshot(jax,np,model,axes,out):
     require(path.stat().st_size<=2*1024**2,'UH_MODEL_CAP')
     return dict(sha256=sha(path),bytes=path.stat().st_size,batched=batched,keys=sorted(z))
 
+def uh_ordered_mapping(np,ids):
+    require(np.all(ids==ids[:1]),'UH_MODEL_MAPPING_LANE_DRIFT')
+    return ids[0].astype(np.int32).tolist()
+
 def uh_model_replay(np,out,snapshot,blocks):
     path=Path(out)/'uh_model.npz'
     require(path.is_file() and not path.is_symlink() and path.stat().st_size==snapshot['bytes']
@@ -633,7 +648,8 @@ def uh_model_replay(np,out,snapshot,blocks):
             and np.all(z['jnt_qposadr'][:,1:]==np.arange(7,36)[None,:])
             and np.all(z['jnt_dofadr'][:,1:]==np.arange(6,35)[None,:]))
         require(mapped,'UH_MODEL_JOINT_MAPPING')
-        return dict(joint_transmission_mapping_verified=True,model_metadata='RETAINED',
+        return dict(joint_transmission_mapping_verified=True,actuator_to_joint_ids=uh_ordered_mapping(np,ids),
+                    model_metadata='RETAINED',
                     joint_force_limit_metadata=all(k in keys for k in UH_MODEL_OPTIONAL),
                     effective_force_reserve='UNKNOWN_UNLESS_PHYSICALLY_QUALIFIED')
 
