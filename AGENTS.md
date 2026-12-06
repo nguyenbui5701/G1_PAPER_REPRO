@@ -27,3 +27,6 @@ Follow CORE_RULES.md v2.3.0 for the active M37 typed continuation, exact origina
 
 ## v2.3.1 — Active execution directive
 The shorthand **Thực thi IARL MASTER DIRECTIVE** means CORE_RULES v2.3.1 with v2.3.0 inherited: V1-Hard30M only, M37 original V1 typed fullstate, unchanged reward/PPO/physics, scheduler-only treatment. Held source integration is not production GO. No native, SGD, marker closure/issuance, retry or promotion until distinct Owner approval. Older experiment-specific instructions remain historical evidence, not active dispatch authority.
+
+## v2.3.2 — Hard30M exact held qualification
+Apply CORE_RULES v2.3.2 with v2.3.0–1 inherited. Qualification is exact source/parent/bootstrap/CPU host only; production, native and SGD remain held until separately authorized. No legacy marker changes.

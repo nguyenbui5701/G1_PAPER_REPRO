@@ -1199,3 +1199,6 @@ Owner-authorized change of active hypothesis from V1-UH to V1-Hard30M: original 
 
 ### v2.3.1 — 2026-12-06 ICT
 Explicit active MASTER DIRECTIVE shorthand and V1-Hard30M held integration review. Preserve v2.3.0 treatment and training cap, all scientific gates. Add isolated admission, actual-transition telemetry/guards, typed restore logic, six-epoch projections; prospective auxiliary resource/floor mapping. No production authorization; target qualification pending.
+
+### v2.3.2 — 2026-12-06 ICT
+Hard30M R3 held qualification preparation, per-stratum actual lifecycle checks and proposed independent hard coverage gates, exact target CPU qualification entrypoint. No change to approved training contract or historical gates. Runtime HOLD.

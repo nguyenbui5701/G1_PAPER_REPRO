@@ -18,6 +18,10 @@ LEGACY = {
 CAP = dict(training=29884416, optimizer=4560, evaluation=12000,
            train_reset_lanes=65536, eval_reset_lanes=12)
 SHAPE = (8192, 32)
+LIFECYCLE = ('first_due','repeat_due','event_terminal','close_repeat','close_terminal','close_complete','close_boundary')
+TAIL_WINDOWS = (10,25,50,100,250)
+# Proposed prospective floors, not authority to run or modify the frozen 64/14.
+WATCHDOG_SECONDS_PROPOSED = 10800
 
 
 def schedule():
@@ -186,6 +190,8 @@ def exposure_counts(xp,x,valid):
         q=g==j; prefix='hard30_'+str(j)+'_'
         for name,mask in (('rows',q),('assign',q&(x['h4_boundary']==1)),('first',q&e&~rep),('repeat',q&rep),('repeat_assigned',q&(x['h4_repeat_assigned']==1)),('first_closed',q&(x['h4_first_closed']==1)),('repeat_closed',q&(x['h4_repeat_closed']==1))):
             out[prefix+name]=count(mask)
+        for name in LIFECYCLE:
+            out[prefix+name]=count(q&(x['h4_'+name]==1))
         for m in range(6):
             for d in range(6):
                 for k,mask in ((1,e&~rep),(2,rep)):
@@ -274,16 +280,21 @@ def check_exposure(row):
     idx=row['index']; h.require(type(idx) is int and 1<=idx<=24,'EXPOSURE_INDEX')
     cap=h.ROLLOUTS[idx-1]*262144; z=row['hard30']; broad=row['broad']
     names=('rows','assign','first','repeat','repeat_assigned','first_closed','repeat_closed')
-    expected={f'hard30_{g}_{n}' for g in range(3) for n in names}
+    expected={f'hard30_{g}_{n}' for g in range(3) for n in (*names,*LIFECYCLE)}
     expected|={f'hard30_{g}_event_{m}_{d}_{k}' for g in range(3) for m in range(6) for d in range(6) for k in (1,2)}
     expected|={f'hard30_{g}_tail_{k}_{tick}' for g in range(3) for k in (1,2) for tick in (10,25,50,100,250)}
     h.require(set(z)==expected and all(type(v) in (int,float) and math.isfinite(v) and 0<=v<=cap and int(v)==v for v in z.values()),'EXPOSURE_SCHEMA')
     v=lambda g,n:z[f'hard30_{g}_{n}']
     h.require(sum(v(g,'rows') for g in range(3))==cap,'EXPOSURE_ROWS')
-    for n,bn in (('rows','steps'),('assign','assign'),('first','first_events'),('repeat','repeat_events'),('repeat_assigned','repeat_assigned'),('first_closed','first_closed'),('repeat_closed','repeat_closed')):
+    for n,bn in (('rows','steps'),('assign','assign'),('first','first_events'),('repeat','repeat_events'),('repeat_assigned','repeat_assigned'),('first_closed','first_closed'),('repeat_closed','repeat_closed'),('first_due','first_due'),('repeat_due','repeat_due')):
         for j,groups in ((0,(0,)),(1,(1,2))):
             h.require(sum(v(g,n) for g in groups)==broad[f'm463_h4_class_{j}_{bn}_per_rollout'],'EXPOSURE_BROAD '+n)
-    h.require(all(v(0,n)==0 for n in names if n not in ('rows','assign')),'NOMINAL_LEAK')
+    h.require(all(v(0,n)==0 for n in (*names,*LIFECYCLE) if n not in ('rows','assign')),'NOMINAL_LEAK')
+    for n in LIFECYCLE[2:]:
+        h.require(sum(v(g,n) for g in range(3))==broad[f'm463_h4_{n}_per_rollout'],'EXPOSURE_CLOSE '+n)
+    for k in (1,2):
+        for tick in TAIL_WINDOWS:
+            h.require(sum(v(g,f'tail_{k}_{tick}') for g in range(3))==broad[f'm463_h4_tail_{k}_{tick}_survived_per_rollout'] and v(0,f'tail_{k}_{tick}')==0,'EXPOSURE_TAIL')
     h.require(v(2,'repeat_assigned')==v(2,'first'),'HARD_REPEAT_ASSIGN')
     for g in range(3):
         for k,n in ((1,'first'),(2,'repeat')):
@@ -293,15 +304,70 @@ def check_exposure(row):
     return True
 
 
+
+def hard_pending(info,jax,np):
+    """Actual pre-host-reset pending state, partitioned by latched stratum."""
+    def get(key,allowed):
+        q=np.asarray(jax.device_get(info[key]))
+        h.require(q.shape==(1,8192) and q.dtype==np.int32 and np.isin(q,allowed).all(),'HARD_PENDING_SCHEMA '+key)
+        return q
+    g=get(h.FIELD,(0,1,2))
+    fp=get('h4_first_pending',(0,1))
+    rp=get('h4_repeat_pending',(0,1))
+    tail=get('h4_tail_kind',(0,1,2))
+    return {f'{j}_{name}':int(np.count_nonzero((g==j)&(v>0)))
+            for j in range(3) for name,v in (('first',fp),('repeat',rp),('tail',tail))}
+
+
+def check_epoch_lifecycle(z,epoch):
+    """Each epoch starts from actual clean reset. Do not count pending as events."""
+    p=epoch['hard30_pending']; broad=epoch['pending']
+    keys={f'{j}_{name}' for j in range(3) for name in ('first','repeat','tail')}
+    h.require(set(p)==keys and all(type(v) is int and 0<=v<=8192 for v in p.values()),'PENDING_KEYS')
+    v=lambda g,n:z[f'hard30_{g}_{n}']
+    for name in ('first','repeat','tail'):
+        h.require(sum(p[f'{j}_{name}'] for j in range(3))==broad[name+'_pending'] and p['0_'+name]==0,'PENDING_PARTITION '+name)
+    for j in range(3):
+        assigned=v(j,'assign') if j else 0
+        first=v(j,'first');repeat=v(j,'repeat');ra=v(j,'repeat_assigned')
+        h.require(assigned==first+v(j,'first_closed')+p[f'{j}_first'] and first<=v(j,'first_due')<=assigned,'FIRST_CONSERVATION')
+        h.require(ra==repeat+v(j,'repeat_closed')+p[f'{j}_repeat'] and repeat<=v(j,'repeat_due')<=ra,'REPEAT_CONSERVATION')
+        h.require(first+repeat==sum(v(j,n) for n in LIFECYCLE[2:])+p[f'{j}_tail'],'TAIL_CONSERVATION')
+        h.require(v(j,'close_repeat')==repeat and v(j,'close_boundary')==0,'TAIL_CLOSE')
+        for k,n in ((1,first),(2,repeat)):
+            seq=[n]+[v(j,f'tail_{k}_{t}') for t in TAIL_WINDOWS]
+            h.require(all(a>=b for a,b in zip(seq,seq[1:])),'TAIL_MONOTONIC')
+        h.require(v(j,'close_complete')==v(j,'tail_1_250')+v(j,'tail_2_250'),'TAIL_COMPLETE')
+    return True
+
+
+def hard_exposure_checks(halves):
+    """Proposed nonzero coverage only; never relabel the original 64 checks."""
+    checks={}
+    for i,z in enumerate(halves,1):
+        v=lambda n:z['hard30_2_'+n]
+        n=sum(z[f'hard30_{g}_assign'] for g in range(3))
+        for g,p in enumerate((.20,.48,.32)):
+            checks[f'half_{i}_assignment_{g}']=n>0 and abs(z[f'hard30_{g}_assign']/n-p)<=.03
+        for m in range(6):
+            for d in (2,3):
+                for k in (1,2):
+                    checks[f'half_{i}_hard_cell_{m}_{d}_{k}']=v(f'event_{m}_{d}_{k}')>0
+        checks[f'half_{i}_hard_repeat_tail100']=v('tail_2_100')>0
+    return checks
+
 def exposure(root,rows,epochs):
     h.require(len(rows)==24 and len(epochs)==6,'EXPOSURE_LENGTH')
     for row in rows:check_exposure(row)
     report=ledger_projection(root)(rows,epochs)
     h.require(len(report['checks'])==64,'V1_64_INVENTORY')
     sums=lambda rr:{k:sum(row['hard30'][k] for row in rr) for k in sorted(rows[0]['hard30'])}
-    report.update(hard30=sums(rows),hard30_halves=[sums(rows[:12]),sums(rows[12:])],
-                  hard30_epochs=[sums(rows[i:i+4]) for i in range(0,24,4)],
-                  hard30_exposure_status='DESCRIPTIVE_PENDING_ADMISSION',promotion_authorized=False)
+    half=[sums(rows[:12]),sums(rows[12:])]
+    ep=[sums(rows[i:i+4]) for i in range(0,24,4)]
+    for z,e in zip(ep,epochs):check_epoch_lifecycle(z,e)
+    checks=hard_exposure_checks(half)
+    report.update(hard30=sums(rows),hard30_halves=half,hard30_epochs=ep,
+                  hard30_checks=checks,hard30_exposure_status='PROSPECTIVE_PASS' if all(checks.values()) else 'PROSPECTIVE_INCONCLUSIVE',promotion_authorized=False)
     return report
 
 
@@ -323,7 +389,8 @@ def held_worker_sources(root):
             ('        row=dict(index=j,','        ia_raw=np.asarray(jax.device_get(env_state.info[\'iarl_active\']))\n        if ia_raw.shape!=(1,8192) or ia_raw.dtype!=np.int32 or not np.isin(ia_raw,(0,1)).all():raise RuntimeError(\'HARD30_IARL_PENDING\')\n        ia=int(np.count_nonzero(ia_raw));ib=rows[-1][\'iarl_after\'] if j%4!=1 else 0\n        row=dict(index=j,'),
             ('clear=clear,lat=lat,','clear=clear,iarl=iarl,hard30=hard30,iarl_before=ib,iarl_after=ia,'),
             ('ptr_clear_lat_check_rows(j,clear,lat)','iarl_check_chunk(row);check_exposure(row)'),
-            ('dcr_closed=da,clear_closed=ca)','dcr_closed=da,clear_closed=ca,iarl_closed=ia)')),
+            ('dcr_closed=da,clear_closed=ca)','dcr_closed=da,clear_closed=ca,iarl_closed=ia,hard30_pending=hard_pending(env_state.info,jax,np))'),
+            ("            epochs.append(ep);persist()","            check_epoch_lifecycle({k:sum(r['hard30'][k] for r in rows[-4:]) for k in hard30},ep)\n            epochs.append(ep);persist()")), 
         'ptr_clear_lat_worker':(
             ('    h4m12_require(__name__==\'m463_push_ppo_train\'',"    raise RuntimeError('HARD30_WORKER_EXECUTION_HELD')\n    h4m12_require(__name__=='research.active_recovery.hard30_admission'"),
             ("sys.modules.get('m463_push_ppo_train') is sys.modules[__name__]","sys.modules.get('m463_push_ppo_train') is legacy_module"),
@@ -355,6 +422,13 @@ def held_worker_sources(root):
         'ptr_clear_lat_checkpoint_meta':(('ptr_clear_lat_expected_counters(8)','ptr_clear_lat_expected_counters(24)'),),
         'ptr_clear_lat_read_final':(('num_timesteps=9961472,num_evals=3','num_timesteps=29884416,num_evals=7'),),
         'ptr_clear_lat_read_partial':(("    return dict(status='STOP_PARTIAL',budget=budget.snapshot(),promotion_authorized=False)","    for row in r.get('clear_chunks',[]):\n        if row.get('passed') is True:iarl_check_chunk(row);check_exposure(row)\n    return dict(status='STOP_PARTIAL',budget=budget.snapshot(),promotion_authorized=False)"),),
+        'ptr_clear_lat_runtime_main':(
+            ("    root=Path(__file__).resolve().parent","    raise RuntimeError('HARD30_SUPERVISOR_EXECUTION_HELD')\n    root=Path(__file__).resolve().parent"),
+            ("code='import sys;import m463_push_ppo_train as t;t.ptr_clear_lat_runtime_main(sys.argv[1:])'","code='import sys;from research.active_recovery.hard30_admission import production_main;production_main(sys.argv[1:])'"),
+            ("deadline=time.monotonic()+2*H4M12_WATCHDOG_SECONDS","deadline=time.monotonic()+HARD30_WATCHDOG_SECONDS"),
+            ("print('PTR_CLEAR_LAT_INDEPENDENT_READER_PASS',flush=True)","print('HARD30_INDEPENDENT_READER_PASS',flush=True)"),
+            ("b'PTR_CLEAR_LAT_INDEPENDENT_READER_PASS'","b'HARD30_INDEPENDENT_READER_PASS'"),
+            ("print('PTR_CLEAR_LAT_SUPERVISOR_COMPLETE',flush=True)","print('HARD30_SUPERVISOR_COMPLETE',flush=True)")),
     }
     result={}
     for fn,pairs in edits.items():
@@ -383,11 +457,12 @@ def held_worker_namespace(root):
         PTR_CLEAR_LAT_PARENT_SHA=h.PINS[h.FULL],PTR_CLEAR_LAT_POLICY='m463_easy_repeat_support_longtrain_step_065536000.msgpack',
         PTR_CLEAR_LAT_FULL='m470_fullstate_step_065536000.msgpack',PTR_CLEAR_LAT_MANIFEST='m470_fullstate_step_065536000.json',
         PTR_CLEAR_LAT_ROLE='IARL_V1_HARD30M_CHILD_ROLE',PTR_CLEAR_LAT_BOOT='IARL_V1_HARD30M_BOOTSTRAP_SHA256',
-        PTRClearBudget=Budget,ptr_clear_schedule=schedule,ptr_clear_lat_expected_counters=h.counters,
+        PTRClearBudget=Budget,ptr_clear_schedule=schedule,HARD30_WATCHDOG_SECONDS=WATCHDOG_SECONDS_PROPOSED,ptr_clear_lat_expected_counters=h.counters,
         ptr_clear_chunk_size=tn['ptr_clear_chunk_size'],ptr_clear_check_rows=tn['ptr_clear_check_rows'],
         ptr_clear_lat_parent_evidence=h.parent_evidence,ptr_clear_lat_verify_typed_payload=verify_typed_payload,
         ptr_clear_lat_project_state=project_state,ptr_clear_lat_read_ledgers=partial(exposure,root),
         iarl_check_chunk=ln['check_chunk'],check_exposure=check_exposure,epoch_steps=epoch_steps,
+        hard_pending=hard_pending,check_epoch_lifecycle=check_epoch_lifecycle,
         ptr_clear_lat_spec=spec,ptr_clear_lat_authorization=held,ptr_clear_lat_validate_inputs=held,
         ptr_clear_lat_reservation=held,ptr_clear_lat_prepare_environment=held,ptr_clear_lat_make_environment=held,
         ptr_clear_lat_bind_callbacks=held,ptr_clear_lat_guarded_generated_source=generated_held_source,
@@ -397,3 +472,90 @@ def held_worker_namespace(root):
         exec(compile(code,'<Hard30 held '+name+'>','exec'),ns)
     h.require(t.ssrpc_static_no_native() and all(ns[name].__globals__ is ns for name in sources),'WORKER_NAMESPACE')
     return ns
+
+
+def production_main(argv):
+    raise RuntimeError('HARD30_PRODUCTION_AUTHORIZATION_HELD')
+
+
+def qualification_main(argv=None):
+    """Exact target HOST qualification. No MJX reset/step, fit, SGD or marker."""
+    import argparse, json, os, subprocess, sys, unittest
+    from importlib.machinery import PathFinder
+    from . import runtime
+    import m463_push_ppo_train as t
+    root=Path(__file__).resolve().parents[2]
+    parser=argparse.ArgumentParser()
+    parser.add_argument('--head',required=True)
+    args=parser.parse_args(argv)
+    git=lambda *a:subprocess.check_output(['git',*a],cwd=root,timeout=30).decode().strip()
+    h.require(git('rev-parse','HEAD')==args.head and git('symbolic-ref','--short','HEAD')=='experiment/iarl-v1-recovery' and not git('status','--porcelain','--untracked-files=no'),'QUAL_HEAD')
+    h.require(t.ssrpc_static_no_native(),'QUAL_PREIMPORT')
+    h.require(os.environ.get('JAX_PLATFORMS')=='cpu','QUAL_CPU_ONLY')
+    from types import SimpleNamespace
+    boot_args=SimpleNamespace(checkpoint=root/'m430_seed1/checkpoint_pilot_20261114_120515_1722937_step_401080320.msgpack',
+        restore_report=root/'m462_runs/typed_restore_20261120_162901.json',
+        reward_report=root/'m463_runs/m470_h3_m1_2_independent_10M_20261124_183319_225465810/report.json')
+    boot_pins=t.ptr_clear_bootstrap(boot_args)
+    boot=t.ssrpc_bootstrap_identity(root)
+    h.require(boot==t.PTR_R8A_STATIC_BOOT,'QUAL_BOOTSTRAP')
+    names={**h.SOURCE_BLOBS,**LEGACY}
+    for name,blob in names.items():source(root,name,blob)
+    for name in ('hard30.py','hard30_admission.py','test_hard30.py','test_hard30_admission.py'):
+        path='research/active_recovery/'+name
+        raw=(root/path).read_bytes()
+        h.require(hashlib.sha1(('blob %d\0'%len(raw)).encode()+raw).hexdigest()==git('rev-parse','HEAD:'+path),'QUAL_TRACKED '+path)
+    steps=h.projected_sources(root)
+    defs=runtime.constructor_definitions(runtime.constructor_source(root))
+    class CoverageFixture: pass
+    runtime.project_constructors(defs,{'CoverageJoystick':CoverageFixture},CoverageFixture,lambda *a:None)
+    ns=held_worker_namespace(root)
+    h.require('ptr_clear_lat_runtime_main' in ns and t.ssrpc_static_no_native(),'QUAL_NAMESPACE')
+    spec=PathFinder.find_spec('brax',sys.path)
+    h.require(spec is not None and spec.origin is not None,'QUAL_BRAX')
+    brax=Path(spec.origin).resolve().parent/'training/agents/ppo/train.py'
+    generated,original=generated_held_source(brax.read_bytes())
+    parent=h.parent_evidence(root)
+    budget=Budget()
+    for e in schedule():budget.advance(e)
+    h.require(budget.complete,'QUAL_BUDGET')
+    suite=unittest.defaultTestLoader.loadTestsFromNames([
+        'research.active_recovery.test_hard30','research.active_recovery.test_hard30_admission'])
+    h.require(suite.countTestCases()>0,'QUAL_TEST_INVENTORY')
+    result=unittest.TextTestRunner(verbosity=2,failfast=True).run(suite)
+    h.require(result.wasSuccessful() and not result.skipped and not result.expectedFailures,'QUAL_TESTS')
+    import jax
+    h.require(jax.__version__=='0.4.35' and jax.default_backend()=='cpu','QUAL_CPU_PIN')
+    import numpy as np
+    from flax import serialization
+    # Untyped byte-level inspection on CPU only: do not substitute this for
+    # serialization.from_bytes(native training template, raw) before SGD.
+    bundle=serialization.msgpack_restore(h.pin(root/h.PARENT/h.FULL,h.PINS[h.FULL]))
+    h.require(isinstance(bundle,dict) and set(bundle)=={'training_state','local_key','key_envs','eval_key'},'QUAL_MSGPACK_KEYS')
+    ts=bundle['training_state']
+    h.require(isinstance(ts,dict) and {'params','optimizer_state','normalizer_params','env_steps'}<=set(ts),'QUAL_MSGPACK_STATE')
+    env_steps=np.asarray(ts['env_steps']);norm=np.asarray(ts['normalizer_params']['count'])
+    h.require(env_steps.shape==norm.shape==() and env_steps.dtype.kind in 'iu' and norm.dtype==np.float32 and env_steps.item()==h.INITIAL['steps'] and norm.item()==h.INITIAL['normalizer'],'QUAL_MSGPACK_COUNTERS')
+    local,keys,ev=(np.asarray(bundle[k]) for k in ('local_key','key_envs','eval_key'))
+    h.require(local.dtype==keys.dtype==ev.dtype==np.uint32 and local.shape==ev.shape==(2,) and keys.shape==(1,8192,2) and local.tolist()==parent['rng']['local_key'] and ev.tolist()==parent['rng']['eval_key'] and hashlib.sha256(keys.tobytes()).hexdigest()==parent['rng']['reset_sha256'],'QUAL_MSGPACK_RNG')
+    def finite_tree(v):
+        if isinstance(v,dict):
+            return all(finite_tree(a) for a in v.values())
+        if isinstance(v,(list,tuple)):
+            return all(finite_tree(a) for a in v)
+        q=np.asarray(v)
+        return q.dtype.kind in 'biuf' and bool(np.isfinite(q).all())
+    h.require(finite_tree(bundle),'QUAL_MSGPACK_FINITE')
+    report=dict(status='EXACT_HOST_QUALIFICATION_PASS',head=args.head,
+        bootstrap_sha256=boot,bootstrap_pins=boot_pins,jax_version=jax.__version__,untyped_fullstate_verified=True,
+        source_blobs=names,step_sha256={k:hashlib.sha256(v.encode()).hexdigest() for k,v in steps.items()},
+        generated_sha256=hashlib.sha256(generated.encode()).hexdigest(),brax_sha256=original,
+        worker_sha256={k:hashlib.sha256(v.encode()).hexdigest() for k,v in held_worker_sources(root).items()},
+        parent_pins=parent['pins'],budget=budget.snapshot(),tests=result.testsRun,
+        typed_restore_verified=False,native_verified=False,optimizer_updates=0,
+        production_authorized=False,promotion_authorized=False)
+    print(json.dumps(report,sort_keys=True,allow_nan=False),flush=True)
+
+
+if __name__=='__main__':
+    qualification_main()
