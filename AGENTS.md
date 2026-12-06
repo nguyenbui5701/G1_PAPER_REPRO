@@ -30,3 +30,6 @@ The shorthand **Thực thi IARL MASTER DIRECTIVE** means CORE_RULES v2.3.1 with 
 
 ## v2.3.2 — Hard30M exact held qualification
 Apply CORE_RULES v2.3.2 with v2.3.0–1 inherited. Qualification is exact source/parent/bootstrap/CPU host only; production, native and SGD remain held until separately authorized. No legacy marker changes.
+
+## v2.3.3 — Active Hard30M Extended curriculum
+Follow CORE_RULES v2.3.3, latest CURRENT_STATE and ACTIVE_EXPERIMENT. Held E1 pure kernels implemented; E2 native binding/ledger/reader pending. Original Hard30M 18/18 receipt is historical, not extended readiness. No native or training authority; keep Branch A active, Branch B held.

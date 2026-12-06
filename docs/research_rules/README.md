@@ -50,3 +50,5 @@ Follow EDIT-FIRST; report evidence, limits, GO/NO-GO and exact next step. No run
 **Latest active revision v2.3.1 (2026-12-06 ICT):** V1-Hard30M integrated held admission review. See CORE_RULES v2.3.1 and latest ACTIVE_EXPERIMENT entry; target qualification and production authority remain HOLD.
 
 **Latest active revision v2.3.2 (2026-12-06 ICT):** V1-Hard30M exact held qualification and per-stratum lifecycle ledger. CPU/source qualification is not runtime GO; see CORE_RULES and latest ACTIVE_EXPERIMENT.
+
+**Latest active revision v2.3.3 (2026-12-06 ICT):** V1-Hard30M Extended Failure-Driven Experience Curriculum; see CORE_RULES and latest CURRENT_STATE/ACTIVE_EXPERIMENT. Held E1 pure implementation only; final production admission remains HOLD until E2 integration and review.

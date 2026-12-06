@@ -1206,3 +1206,5 @@ Hard30M R3 held qualification preparation, per-stratum actual lifecycle checks a
 - v2.3.2 R3-R1 correction: apply existing pinned NVCC repair before any JAX import, exact 18-test inventory and unambiguous planned-versus-actual budget receipt. No governance or scientific contract change.
 
 - v2.3.2 evidence update: R3-R1 target 18/18 host PASS, exact parent byte/untyped inspection and held projections verified by target report. No rule/algorithm change or runtime authority; native typed restore remains HOLD.
+
+- v2.3.3: Owner NEXT extends Hard30M experience treatment; EDIT-FIRST 0bbd88b8, isolated E1 source 7d6fcf2e, 7/7 SA CPU pure tests (JAX 0.9.0.1; target 0.4.35 unverified). Historical original V1 and Hard30M R3-R1 unchanged; E2 integration and final admission HOLD. No runtime or marker authority.
