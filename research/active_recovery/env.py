@@ -110,3 +110,27 @@ class IARLExtensionHeldCoverageJoystick(IARLHeldCoverageJoystick):
         witness=physical_witness(jp,self.mjx_model,d,(self._left_foot_geom_id,self._right_foot_geom_id),
                                  self._floor_geom_id,self._nq1_groups,velocity)
         return after.replace(info={**after.info,**witness})
+
+
+class IARLUHHeldCoverageJoystick(IARLExtensionHeldCoverageJoystick):
+    """V1-only native collection; separate authorization and diagnostic fields."""
+    def reset(self,rng):
+        from .nq1_core import uh_control_schema
+        state=super().reset(rng)
+        return state.replace(info={**state.info,**uh_control_schema(jp)})
+
+    def step(self,state,action):
+        from .runtime import extension_specs
+        from .nq1_core import physical_witness,uh_control_witness
+        # Reuse the disabled extension transport only for the exact old schema.
+        # RAP/REC never participate in actual reward or the shadow comparisons.
+        spec=dict(extension_specs(),enabled=False)
+        after=extension_native_step(jp,self,state,action,
+            lambda s,a:IARLHeldCoverageJoystick.step(self,s,a),**spec)
+        d=after.data;info=after.info
+        velocity=jp.concatenate((self.get_local_linvel(d,'pelvis')[:2],self.get_gyro(d,'pelvis')[2:3]))
+        physical=physical_witness(jp,self.mjx_model,d,(self._left_foot_geom_id,self._right_foot_geom_id),
+                                  self._floor_geom_id,self._nq1_groups,velocity)
+        control=uh_control_witness(jp,self.mjx_model,d,info['motor_targets'],
+                                   info['r12_joint_excess'],info['r12_ctrl_excess'])
+        return after.replace(info={**info,**physical,**{'uh_'+k:v for k,v in control.items()}})
