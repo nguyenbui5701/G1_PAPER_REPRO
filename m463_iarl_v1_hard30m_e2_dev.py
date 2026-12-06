@@ -1,0 +1,258 @@
+"""Hard30M E2-R2 candidate-only controlled DEV; distinct exact root GO required."""
+import inspect, ast, json, re, os
+from pathlib import Path
+from research.active_recovery import acceptance as a
+from research.active_recovery.binding import patch
+from research.active_recovery.evaluate import digest
+
+OUT=Path('m463_runs/m470_h4_iarl_v1_hard30m_e2_r2_dev')
+TRAIN=Path('m463_runs/m470_h4_iarl_v1_hard30m_e2_r2')
+MARKER='H4IARL_V1_HARD30M_E2_R2_DEV_GO'
+TRAIN_MARKER='H4IARL_V1_HARD30M_E2_R2_GO'
+ID='H4-IARL-V1-HARD30M-E2-R2-DEV'
+LABEL='IARL_V1_HARD30M_E2_R2'
+LAUNCHER='m463_iarl_v1_hard30m_e2_dev_launcher.sh'
+MODULE='m463_iarl_v1_hard30m_e2_dev.py'
+TRAIN_AUTH='098983923a355f4027878f808a865f3138376d91'
+TRAIN_SOURCE='92c2b1998d75a74f0978e638c0a782ea1cc9d5fe'
+TRAIN_CONTRACT='1e129cf1464ff0a1d7688a08643225ed4ce4f1938c6e509fe10a6eae983084f2'
+HISTORICAL='8942acc3fcd1eaefb69206231a95dd7f1476bd68fb3cdcc0a6a36e5c23c27e52'
+POLICY='m463_easy_repeat_support_longtrain_step_065536000.msgpack'
+PINS={
+  "attempt.json": "f9866c5210f2424e821a7eb96ce203b2f6de7be280f5f9d965a2eca781b2dedb",
+  "worker.log": "224a3c7c5844948e37e6e396ad5879e3c0ef3a443f38ebf2e120ae9991f6e64b",
+  "worker.started.json": "51351efae124aa7cfce13010e49f7f880c6c659337c5f181942c71788ad22450",
+  "m463_brax_ppo_instrumented.py": "cf29145f04013708912e26299aaf0020b3d140f2f8187dfc3c9e9acc246ba1e1",
+  "m463_easy_repeat_support_longtrain_step_065536000.msgpack": "243cc302cf16ba7d4c6105e9be9189b2ca17276efba9f2253491d03e888c462c",
+  "dispatch.started.json": "7f51ca68a6f0ece83a4111b0e469b7cd74220b4a00bd9d99667216b8072ba226",
+  "m470_fullstate_step_065536000.msgpack": "ef53774ce99faee4b6320eb2d03fda3e79c8f5a9659f6c56f7d988aaaa21e324",
+  "m470_fullstate_step_065536000.json": "32e86fcb828ac0f54d33e369e7c520b3c59e5d1fbc439a6712568422c3269df4",
+  "attempt_result.json": "065d63bd7cd005e68d03e295ace6c6e1541483d34dd2a4d63790b5a4645deec6",
+  "report.json": "6ede56ec95bfecccc17e92468f09ed7ac1f2fd21e3dbf4a2685b175b64f828d8",
+  "supervisor.terminal.json": "6c3af6087ddfcf19638f99ea775559d1e05b1544e974604d22c374e692b8a72a"
+}
+OUTER='c005f0b9c6429e81675563ca0092c8283222828ee63ca89dfb541af5e77d1310'
+RECEIPT='e19a4c19a76b5ea44c3671f6dc1477284be1699cf34ac82fb401cb94d4d42e9a'
+M37=Path('m463_runs/m470_h4_m37_iarl_v1_r2_dev')
+M37_PINS={
+    'report.json':'f952d09bec7211ff8b75163d9bbfd72142ae5e90e3d70930d427e3e3722abde9',
+    'decision.json':'3ccff22732f98ffd55649879b83829b0f828e18330e6717153fd903512e79bcc',
+    'supervisor.terminal.json':'c197213fb7cbaa7d8a6ac285692032519d7aac0cbd8dd50f90325f504f0fbe59',
+}
+
+def source_identity(root):
+    root=Path(root).resolve()
+    changes=a.git(root,'diff','--name-only',TRAIN_AUTH,'HEAD').decode().splitlines()
+    a.req(all(n in (MODULE,LAUNCHER,'G1_RESEARCH_RULES.md') or n.startswith('docs/research_rules/') for n in changes),'HARD30DEV_SOURCE_SCOPE')
+    pins=a.runtime_source_identity(root)
+    names=[n for n in a.git(root,'ls-files','research/active_recovery').decode().splitlines() if n.endswith('.py')]
+    for n in (*names,MODULE,LAUNCHER,'m463_gate3_cp_eval.py','m463_iarl_v1_hard30m_e2_launcher.sh'):
+        pins[n]=a.tracked_sha(root,n)
+    return pins
+
+def source_commitment(pins):
+    return digest(pins)
+
+def provenance(inputs):
+    return digest(dict(source_sha256=source_commitment(inputs['sources']),
+        training_pins=PINS,training_outer=OUTER,training_receipt=RECEIPT,m37_pins=M37_PINS,
+        historical_provenance_sha256=HISTORICAL,promotion_authorized=False))
+
+def authorize(root):
+    root=Path(root).resolve();raw=(root/'G1_RESEARCH_RULES.md').read_bytes()
+    lines=re.findall(rb'(?m)^[A-Z0-9_]+_GO:.*$',raw);prefix=(MARKER+': ').encode()
+    a.req(len(lines)==1 and lines[0].startswith(prefix),'HARD30DEV_HELD')
+    auth=json.loads(lines[0][len(prefix):])
+    fields={'id','output','source_head','source_sha256','launcher_sha256','provenance_sha256',
+        'training_report_sha256','training_terminal_sha256','policy_sha256','training_auth_head',
+        'training_closure_head','training_outer_log_sha256','training_outer_receipt_sha256'}
+    a.req(set(auth)==fields and all(type(v) is str for v in auth.values())
+        and auth['id']==ID and auth['output']==str(OUT) and auth['training_auth_head']==TRAIN_AUTH
+        and auth['training_report_sha256']==PINS['report.json'] and auth['training_terminal_sha256']==PINS['supervisor.terminal.json']
+        and auth['policy_sha256']==PINS[POLICY] and auth['training_outer_log_sha256']==OUTER and auth['training_outer_receipt_sha256']==RECEIPT
+        and all(re.fullmatch('[0-9a-f]{40}',auth[k]) for k in ('source_head','training_auth_head','training_closure_head'))
+        and all(re.fullmatch('[0-9a-f]{64}',auth[k]) for k in fields-{'id','output','source_head','training_auth_head','training_closure_head'}),'HARD30DEV_AUTH_SCHEMA')
+    before=a.git(root,'show','HEAD^:G1_RESEARCH_RULES.md')
+    a.req(raw==before+prefix+a.canon(auth).encode()+b'\n'
+        and a.git(root,'symbolic-ref','--short','HEAD').strip()==b'experiment/iarl-v1-recovery'
+        and a.git(root,'rev-parse','HEAD^').decode().strip()==auth['source_head']
+        and a.git(root,'diff','--name-only','HEAD^','HEAD').splitlines()==[b'G1_RESEARCH_RULES.md']
+        and not a.git(root,'status','--porcelain','--untracked-files=no'),'HARD30DEV_ROOT_CHILD')
+    pins=source_identity(root)
+    a.req(auth['source_sha256']==source_commitment(pins) and auth['launcher_sha256']==pins[LAUNCHER]
+        and auth['provenance_sha256']==provenance(dict(sources=pins)),'HARD30DEV_AUTH_SOURCE')
+    return auth
+
+def assert_live(root,auth):
+    a.req(authorize(root)==auth,'HARD30DEV_AUTH_CHANGED')
+
+def check_training_closure(root,closure,ta):
+    """Historical marker must be removed in a distinct exact root-only commit."""
+    p='G1_RESEARCH_RULES.md'
+    old=a.git(root,'show',TRAIN_SOURCE+':'+p)
+    marked=a.git(root,'show',TRAIN_AUTH+':'+p)
+    prefix=old+(b'' if old.endswith(b'\n') else b'\n')
+    line=marked[len(prefix):]
+    a.req(marked.startswith(prefix) and line.startswith((TRAIN_MARKER+': ').encode())
+        and line.endswith(b'\n') and len(line.splitlines())==1
+        and json.loads(line.split(b': ',1)[1])==ta,'HARD30DEV_TRAIN_MARKER_BYTES')
+    a.req(a.git(root,'rev-list','--parents','-n','1',TRAIN_AUTH).decode().split()==[TRAIN_AUTH,TRAIN_SOURCE]
+        and a.git(root,'diff','--name-only',TRAIN_SOURCE,TRAIN_AUTH).splitlines()==[p.encode()],
+        'HARD30DEV_TRAIN_MARKER_CHILD')
+    row=a.git(root,'rev-list','--parents','-n','1',closure).decode().split()
+    a.req(len(row)==2 and row[0]==closure,'HARD30DEV_CLOSURE_PARENT')
+    parent=row[1]
+    a.req(a.git(root,'show',parent+':'+p)==marked and a.git(root,'show',closure+':'+p)==old
+        and a.git(root,'diff','--name-only',parent,closure).splitlines()==[p.encode()],
+        'HARD30DEV_ROOT_ONLY_CLOSURE')
+    for start,stop in ((parent,TRAIN_AUTH),(a.git(root,'rev-parse','HEAD^').decode().strip(),closure)):
+        current=start
+        while current!=stop:
+            row=a.git(root,'rev-list','--parents','-n','1',current).decode().split()
+            a.req(len(row)==2 and row[0]==current,'HARD30DEV_LINEAGE')
+            changes=a.git(root,'diff','--name-only',row[1],current).decode().splitlines()
+            a.req(all(n in (MODULE,LAUNCHER) or n.startswith('docs/research_rules/') for n in changes),'HARD30DEV_HELD_SCOPE')
+            current=row[1]
+
+def historical_reader(root,ta):
+    """Private E2 host reader, never build or dispatch a production namespace."""
+    from research.active_recovery import hard30 as h, hard30_e2_ledger as e2, hard30_admission as ha
+    import m463_push_ppo_train as t
+    a.req(t.ssrpc_static_no_native(),'HARD30DEV_READER_PREIMPORT')
+    a.req(ta['id']==e2.PRODUCTION_ID and ta['output']==str(TRAIN) and ta['arm']=='cand'
+        and ta['source_head']==TRAIN_SOURCE and ta['contract_sha256']==TRAIN_CONTRACT
+        and digest(e2.production_contract())==TRAIN_CONTRACT and ta['generated_sha256']==PINS['m463_brax_ppo_instrumented.py']
+        and ta['parent_sha256']==h.PINS[h.FULL],'HARD30DEV_E2_CONTRACT')
+    ns=e2.held_worker_namespace(root)
+    # The reader needs historical identity, not the active training GO.
+    ns['PTR_CLEAR_LAT_OUT']=TRAIN
+    ns['ptr_head']=lambda _root: TRAIN_AUTH
+    ns['ptr_clear_lat_spec']=lambda:dict(id=e2.PRODUCTION_ID,arm='cand',output=str(TRAIN),
+        rollouts=list(h.ROLLOUTS),budget=dict(ha.CAP),parent_sha256=h.PINS[h.FULL],promotion_authorized=False)
+    # Explicitly leave every training entry point closed, even inside this private namespace.
+    def held(*args,**kwargs):raise RuntimeError('HARD30DEV_ZERO_SGD')
+    for name in ('ptr_clear_lat_runtime_main','ptr_clear_lat_worker','ptr_clear_lat_authorization',
+        'ptr_clear_lat_validate_inputs','ptr_clear_lat_reservation','ptr_clear_lat_prepare_environment',
+        'ptr_clear_lat_make_environment','ptr_clear_lat_bind_callbacks','ptr_clear_lat_guarded_generated_source'):
+        ns[name]=held
+    r=ns['ptr_clear_lat_read_final'](root,PINS['report.json'],ta,require_terminal=True)
+    x=r['clear_exposure']
+    a.req(r['status']=='TECHNICAL_PASS' and len(r['clear_chunks'])==24 and len(r['clear_epochs'])==6
+        and x['decision']=='EXPOSURE_PASS' and all(len(x[k])==n and all(v is True for v in x[k].values())
+            for k,n in (('checks',64),('hard30_checks',56),('extended_checks',108)))
+        and x['hard30_exposure_status']==x['extended_exposure_status']=='PROSPECTIVE_PASS'
+        and r['artifacts'][POLICY]==PINS[POLICY] and t.ssrpc_static_no_native(),'HARD30DEV_E2_READER')
+    return r
+
+def train_inputs(root,auth):
+    import m463_gate3_cp_eval as e
+    root=Path(root).resolve();e.h4m3_no_runtime_imports();out=root/TRAIN
+    a.req(out.is_dir() and not out.is_symlink() and {p.name for p in out.iterdir()}==set(PINS),'HARD30DEV_INVENTORY')
+    pins={}
+    for name,h in PINS.items():
+        rel=TRAIN/name;e.ptr_red_dev_pin(root,rel,h);pins[str(rel)]=h
+    for suffix,h in (('_outer.log',OUTER),('_outer.receipt.json',RECEIPT)):
+        rel=str(TRAIN)+suffix;e.ptr_red_dev_pin(root,rel,h);pins[rel]=h
+    r=json.loads((out/'report.json').read_bytes());ta=r['authorization']
+    check_training_closure(root,auth['training_closure_head'],ta)
+    log=root/(str(TRAIN)+'_outer.log')
+    a.req(json.loads((root/(str(TRAIN)+'_outer.receipt.json')).read_bytes())==
+        dict(status='CAPTURE_COMPLETE',head=TRAIN_AUTH,outer_rc=0,tee_rc=0,stored_log_bytes=log.stat().st_size,
+            outer_log_sha256=OUTER,promotion_authorized=False),'HARD30DEV_OUTER')
+    # No active production authorization or generated trainer import is used.
+    historical_reader(root,ta)
+    for name,h in M37_PINS.items():
+        rel=M37/name;e.ptr_red_dev_pin(root,rel,h);pins[str(rel)]=h
+    m=json.loads((root/M37/'supervisor.terminal.json').read_bytes())
+    d=json.loads((root/M37/'decision.json').read_bytes())
+    a.req(m['status']=='COMPLETE' and m['producer_rc']==m['reader_rc']==0
+        and all(m['files'][k]==M37_PINS[k] for k in ('report.json','decision.json'))
+        and d['report_sha256']==M37_PINS['report.json'] and d['decision']['decision']=='NO_GO'
+        and len(d['decision']['checks'])==14 and sum(d['decision']['checks'].values())==10,
+        'HARD30DEV_M37_REFERENCE')
+    e.h4m3_no_runtime_imports()
+    return pins
+
+def policy_paths(root):
+    import m463_gate3_cp_eval as e
+    auth=authorize(root)
+    return {LABEL:e.ptr_red_dev_pin(root,TRAIN/POLICY,auth['policy_sha256'])}
+
+def decision(official,r12,m12,clear,fresh):
+    import m463_gate3_cp_eval as e
+    from research.active_recovery.train import uhp_matched_contract
+    a.req(all(g['policy']==LABEL for g in fresh['groups']),'HARD30DEV_LABEL')
+    projected=dict(fresh,groups=[dict(g,policy='PTR_CLEAR_LAT') for g in fresh['groups']])
+    d=e.ptr_clear_lat_dev_decision(official,r12,m12,clear,projected)
+    contract=uhp_matched_contract()['evaluation_contract']
+    a.req(len(d['checks'])==14 and set(d['checks'])==set(contract['frozen_gates']),'HARD30DEV_GATE_COUNT')
+    old=json.loads(e.ptr_red_dev_pin(a.ROOT,M37/'report.json',M37_PINS['report.json']).read_bytes())
+    a.req(all(old[k]==fresh[k] for k in e.H4M12_PROTOCOL)
+        and old['frame_columns']==fresh['frame_columns'] and old['status']=='RAW_COMPLETE'
+        and len(old['groups'])==12 and all(g['policy']=='IARL_V1' for g in old['groups']),
+        'HARD30DEV_M37_PROTOCOL')
+    pair=e.ptr_red_dev_pair_view(fresh,old['groups'],fresh['groups'])
+    d.update(training_exposure='EXPOSURE_PASS',exposure_passed=228,exposure_total=228,
+        exposure_breakdown=dict(v1=64,hard30=56,extended=108),owner_exception=False,
+        descriptive_only=dict(reference='M37-R4 historical same-case; no fresh replication',
+            M37=contract['historical_counts'],M37_failed=contract['historical_failed'],
+            M37_report_sha256=M37_PINS['report.json'],matched_cases=pair),
+        promotion_authorized=False,holdout_authorized=False,further_training_authorized=False)
+    return d
+
+def build(root):
+    import m463_gate3_cp_eval as e
+    e.h4m3_no_runtime_imports()
+    source_identity(root)
+    a.req(e.PTR_CLEAR_SPRE_DEV_HISTORICAL_PROVENANCE==HISTORICAL,'DEV_HISTORICAL_PIN')
+    ns=dict(vars(e))
+    ns.update(PTR_CLEAR_SPRE_DEV_OUT=OUT,PTR_CLEAR_SPRE_DEV_MARKER=MARKER,
+        PTR_CLEAR_SPRE_DEV_SPEC=dict(e.PTR_CLEAR_SPRE_DEV_SPEC,id=ID,policies=(LABEL,)),
+        ptr_clear_spre_dev_authorize=authorize,ptr_clear_spre_dev_assert_live=assert_live,
+        ptr_clear_spre_dev_source_identity=source_identity,ptr_clear_spre_dev_provenance=provenance,
+        ptr_clear_spre_dev_policy_paths=policy_paths,ptr_clear_spre_dev_decision=decision,
+        iarl_train_inputs=train_inputs)
+    old=inspect.getsource(e.ptr_clear_spre_dev_inputs)
+    start=old.index("    p=root/t.PTR_CLEAR_SPRE_OUT/'report.json'")
+    end=old.index('    clear=root/PTR_CLEAR_DEV_OUT')
+    # Only replace the M36 training-admission block; CLEAR/R12/Official/M12 and
+    # historical dependency/provenance checks remain exactly the original body.
+    pairs={'ptr_clear_spre_dev_inputs':((old[start:end],'    pins=iarl_train_inputs(root,a)\n    git=lambda *v:subprocess.check_output([\'git\',*v],cwd=root,timeout=30)\n'),),
+        'ptr_clear_spre_dev_child':(("import sys;import m463_gate3_cp_eval as e;e.ptr_clear_spre_dev_main(sys.argv[1:])",
+           "import sys;from m463_iarl_v1_hard30m_e2_dev import main;main(sys.argv[1:])"),),
+        'ptr_clear_spre_dev_main':(("print('SPRE_DEV_'+role.upper()+'_COMPLETE',flush=True)",
+           "print('IARL_HARD30DEV_'+role.upper()+'_COMPLETE',flush=True)"),
+           ("b'SPRE_DEV_READER_COMPLETE'","b'IARL_HARD30DEV_READER_COMPLETE'"))}
+    # Rebind the original run() and only the M36 functions whose globals
+    # include the experiment namespace. Existing physics/group functions are
+    # called unchanged from the legacy module.
+    names=('run','ptr_clear_spre_dev_inputs','ptr_clear_spre_dev_enter','ptr_clear_spre_dev_ledger',
+        'ptr_clear_spre_dev_session','ptr_clear_spre_dev_worker','ptr_clear_spre_dev_read',
+        'ptr_clear_spre_dev_child','ptr_clear_spre_dev_main')
+    for name in names:
+        raw=inspect.getsource(getattr(e,name))
+        src=patch(raw,pairs.get(name,()))
+        tree=ast.parse(src)
+        a.req(len(tree.body)==1 and isinstance(tree.body[0],ast.FunctionDef)
+            and tree.body[0].name==name,'DEV_PROJECTION_AST '+name)
+        exec(compile(tree,'<IARL DEV '+name+'>','exec'),ns)
+    a.req(all(ns[n].__globals__ is ns for n in names)
+        and e.PTR_CLEAR_SPRE_DEV_OUT!=OUT,'DEV_ISOLATION')
+    e.h4m3_no_runtime_imports()
+    return ns
+
+def main(argv):
+    root=a.ROOT
+    authorize(root)
+    from research.active_recovery.runtime import role_conflicts
+    role_conflicts()
+    a.req(not any(k in os.environ for k in ('IARL_V1_HARD30M_CHILD_ROLE','IARL_V1_HARD30M_BOOTSTRAP_SHA256',
+        'IARL_UHP_CAND_CHILD_ROLE','IARL_UHP_CTRL_CHILD_ROLE','IARL_EXT_NQ1_CHILD_ROLE',
+        'IARL_UHP_CAND_BOOTSTRAP_SHA256','IARL_UHP_CTRL_BOOTSTRAP_SHA256','IARL_EXT_NQ1_BOOTSTRAP_SHA256',
+        'IARL_V1_R2_CHILD_ROLE','IARL_V1_R2_BOOTSTRAP_SHA256')),'HARD30DEV_ROLE_CONFLICT')
+    ns=build(root)
+    # Admission before reservation: no native work if inputs mismatch.
+    if argv==['supervisor']:
+        ns['ptr_clear_spre_dev_inputs'](root)
+        print('HARD30DEV_E2_HISTORICAL_READER_PASS 228/228; ZERO NATIVE / ZERO SGD',flush=True)
+    return ns['ptr_clear_spre_dev_main'](argv)
