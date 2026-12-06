@@ -1212,3 +1212,5 @@ Hard30M R3 held qualification preparation, per-stratum actual lifecycle checks a
 - v2.3.3 E2 held source: exact 19/19 local CPU fixtures and 13/13 carry-domain check; partial integration, actual native wrapper/guard/generated PPO remain HOLD. No runtime/marker authority; see CURRENT_STATE and EVIDENCE_INDEX.
 
 - v2.3.3 E2 continued: EDIT-FIRST 72915dfc; held native/AutoReset/refresh and 12-motion reward projection, strict per-cell reader, corrected numeric/carry bugs. Exact 24/24 SA CPU tests, target/native/generated PPO unverified and production remains HOLD; see CURRENT_STATE and EVIDENCE_INDEX.
+
+- v2.3.3 E2 actual-transition continuation: held actual-row guard/ordinal-final balance, expanded legacy ledger and generated callback source integration; 33/33 SA CPU focused tests (synthetic), 56 mapped +108 new prospective hard checks, exact target qualification and constructor/worker execution remain HOLD. See CURRENT_STATE/EVIDENCE_INDEX.
