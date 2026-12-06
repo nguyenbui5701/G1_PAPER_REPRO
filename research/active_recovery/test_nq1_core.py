@@ -406,3 +406,57 @@ class TestR03R05Audit(unittest.TestCase):
         z=fixture();z['m463_event'][0,1]=1;z['iarl_eligible'][0,2]=1;z['r12_ctrl_excess'][0,2]=1
         z['reward'][0,2]=.001
         with self.assertRaisesRegex(RuntimeError,'R35_UNSAFE_CREDIT'):n.retained_r03_r05_audit(np,[z])
+
+class TestUH02(unittest.TestCase):
+    def test_u_recomposition_and_signed_zero(self):
+        b=np.array([1.,-0.,2.],np.float32);e=np.array([True,False,True])
+        s=np.array([.001,0,.001],np.float32);z=np.zeros_like(b);u=np.array([-.0015,0,-.001],np.float32)
+        actual=np.where(e&((s+u)!=0),b+(s+u),b).astype(np.float32)
+        q=n.u_zero_shadow(np,b,(s,z,z,u,z),actual,e)
+        np.testing.assert_array_equal(q,np.where(e,b+s,b));self.assertTrue(np.signbit(q[1]))
+        with self.assertRaisesRegex(RuntimeError,'UH_U_V1_IDENTITY'):
+            n.u_zero_shadow(np,b,(s,z,z,u,z),actual+np.float32(.1),e)
+
+    def test_h_interrupted_streak_and_no_farming(self):
+        b=np.array([0,1,2,0,1,2],np.int32);a=np.array([1,2,0,1,2,0],np.int32)
+        e=np.ones(6,bool);safe=a!=0;z=np.zeros(6,bool)
+        r=n.h_progress_shadow(np,b,a,e,safe,z,z,scale=.01)
+        self.assertTrue(np.all(r['delta'][~safe]<0))
+        self.assertAlmostEqual(float(np.sum(.98**np.arange(6)*r['delta'])),0.,places=14)
+
+    def test_h_completion_and_repeat(self):
+        b=np.array([9,9],np.int32);a=np.zeros_like(b);e=np.ones(2,bool)
+        r=n.h_progress_shadow(np,b,a,e,e,e,np.array([False,True]),scale=.01)
+        np.testing.assert_array_equal(r['completion_paid'],[True,False])
+        np.testing.assert_array_equal(r['completion_suppressed'],[False,True])
+        self.assertTrue(np.all(r['delta']<0))
+
+    def test_h_ineligible_cancellation_and_invalid(self):
+        b=np.array([3],np.int32);a=np.array([0],np.int32);z=np.zeros(1,bool)
+        r=n.h_progress_shadow(np,b,a,z,z,z,z,scale=.01)
+        self.assertTrue(r['identity_conflict'][0]);self.assertLess(r['delta'][0],0)
+        with self.assertRaisesRegex(RuntimeError,'UH_H_CHRONOLOGY'):
+            n.h_progress_shadow(np,b,np.array([4],np.int32),z,z,z,z,scale=.01)
+
+    def test_h_budget_novel_progress_and_completion(self):
+        m=np.array([0],np.int32);yes=np.ones(1,bool);no=~yes;total=0.
+        # 1..5, interruption, repeated 1..5, then 6..9 and true completion.
+        seq=[1,2,3,4,5,0,1,2,3,4,5,6,7,8,9,0]
+        for i,k in enumerate(seq):
+            done=i==len(seq)-1
+            r=n.h_budget_shadow(np,m,np.array([k],np.int32),yes,yes if k or done else no,
+                                yes if done else no,no,no,advance=.01)
+            if 5<=i<=10:self.assertEqual(float(r['desired'][0]),0.)
+            total+=float(r['desired'][0]);m=r['highwater']
+        self.assertAlmostEqual(total,.04,places=14);self.assertEqual(m[0],10)
+        r=n.h_budget_shadow(np,m,np.array([1],np.int32),yes,yes,no,yes,no,advance=.01)
+        self.assertEqual(r['desired'][0],0.)
+
+    def test_h_budget_boundary_and_unsafe(self):
+        m=np.array([4],np.int32);zero=np.zeros(1,np.int32);yes=np.ones(1,bool);no=~yes
+        r=n.h_budget_shadow(np,m,zero,yes,no,no,no,no,advance=.01)
+        self.assertEqual(r['desired'][0],0.);self.assertEqual(r['highwater'][0],4)
+        r=n.h_budget_shadow(np,m,zero,no,no,no,no,yes,advance=.01)
+        self.assertEqual(r['desired'][0],0.);self.assertEqual(r['highwater'][0],0)
+        with self.assertRaisesRegex(RuntimeError,'UH_H_BUDGET_GATE'):
+            n.h_budget_shadow(np,m,np.array([5],np.int32),yes,no,no,no,no,advance=.01)
