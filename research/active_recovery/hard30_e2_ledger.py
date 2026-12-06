@@ -680,12 +680,12 @@ if __name__=='__main__':
     prefix=(PRODUCTION_MARKER+': ').encode()
     e.require(len(markers)==1 and markers[0].startswith(prefix),'E2_PRODUCTION_AUTHORIZATION_HELD')
     auth=json.loads(markers[0][len(prefix):])
-    keys={'id','arm','output','source_head','contract_sha256','generated_sha256','launcher_sha256','parent_sha256'}
+    keys={'id','arm','output','source_head','contract_sha256','generated_sha256','projection_sha256','launcher_sha256','parent_sha256'}
     e.require(set(auth)==keys and auth['id']==production_contract()['id'] and auth['arm']=='cand'
               and auth['output']==h.OUT and auth['parent_sha256']==h.PINS[h.FULL]
               and type(auth['source_head']) is str and re.fullmatch('[0-9a-f]{40}',auth['source_head']) is not None
               and all(type(auth[k]) is str and re.fullmatch('[0-9a-f]{64}',auth[k]) is not None
-                      for k in ('contract_sha256','generated_sha256','launcher_sha256','parent_sha256')),'E2_PRODUCTION_AUTH_SCHEMA')
+                      for k in ('contract_sha256','generated_sha256','projection_sha256','launcher_sha256','parent_sha256')),'E2_PRODUCTION_AUTH_SCHEMA')
     git=lambda *args:subprocess.check_output(['git',*args],cwd=root,timeout=30)
     e.require(git('symbolic-ref','--short','HEAD').strip()==b'experiment/iarl-v1-recovery'
               and git('rev-parse','HEAD^').decode().strip()==auth['source_head']
@@ -822,17 +822,25 @@ def production_main(argv):
     auth=production_authorization(root)
     e.require(t.ssrpc_static_no_native(),'E2_PRODUCTION_PREIMPORT')
     validate_production_inputs(root,auth)
-    e.require(t.ssrpc_bootstrap_identity(root)==t.PTR_R8A_STATIC_BOOT,'E2_PRODUCTION_BOOT')
-    spec=PathFinder.find_spec('brax',sys.path)
-    e.require(spec is not None and spec.origin is not None,'E2_PRODUCTION_BRAX')
-    source,_=production_generated_source((Path(spec.origin).resolve().parent/'training/agents/ppo/train.py').read_bytes())
-    e.require(hashlib.sha256(source.encode()).hexdigest()==auth['generated_sha256'],'E2_PRODUCTION_GENERATED_SHA')
+    pins=production_describe()
+    for k in ('contract_sha256','generated_sha256','projection_sha256','launcher_sha256'):
+        e.require(pins[k]==auth[k],'E2_PRODUCTION_PIN '+k)
+    from . import acceptance as acc
+    import re
+    allowed={'IARL_V1_HARD30M_CHILD_ROLE','IARL_V1_HARD30M_BOOTSTRAP_SHA256'}
+    legacy={v for k,v in vars(t).items() if type(v) is str and re.fullmatch('[A-Z0-9_]+',v)
+            and (k.endswith('_ROLE') or k.endswith('_BOOT') or v.endswith('_ROLE') or v.endswith('_BOOTSTRAP_SHA256'))}
+    legacy.update(('IARL_V1_R2_CHILD_ROLE','IARL_V1_R2_BOOTSTRAP_SHA256',
+                   'IARL_UHP_CAND_CHILD_ROLE','IARL_UHP_CAND_BOOTSTRAP_SHA256',
+                   'IARL_EXT_NQ1_CHILD_ROLE','IARL_EXT_NQ1_BOOTSTRAP_SHA256'))
+    e.require(not (legacy-allowed).intersection(os.environ),'E2_PRODUCTION_ROLE_CONFLICT')
     # No replay of the accepted 38 tests. New tests are pure host delta checks.
     if os.environ.get('IARL_V1_HARD30M_CHILD_ROLE') is None:
         suite=unittest.defaultTestLoader.loadTestsFromName('research.active_recovery.test_hard30_e2_ledger.FinalAdmissionDeltaTest')
         e.require(suite.countTestCases()==3,'E2_DELTA_INVENTORY')
         result=unittest.TextTestRunner(verbosity=2,failfast=True).run(suite)
-        e.require(result.wasSuccessful() and result.testsRun==3 and not result.skipped,'E2_DELTA_TESTS')
+        e.require(result.wasSuccessful() and result.testsRun==3 and not result.skipped and not result.expectedFailures,'E2_DELTA_TESTS')
+        print('E2_FINAL_DELTA_PASS 3/3',flush=True)
     ns=production_worker_namespace(root,auth)
     e.require(t.ssrpc_static_no_native(),'E2_PRODUCTION_PRE_DISPATCH')
     return ns['ptr_clear_lat_runtime_main'](argv)
@@ -840,19 +848,34 @@ def production_main(argv):
 
 def production_describe():
     """Read-only exact prospective source inventory; never authorizes execution."""
-    import hashlib,json,sys
+    import hashlib,sys
     from importlib.machinery import PathFinder
-    from . import acceptance as a
+    from . import acceptance as a,runtime
+    from .hard30_e2_binding import patch
+    import m463_push_ppo_train as t
     root=Path(__file__).resolve().parents[2]
+    e.require(t.ssrpc_static_no_native() and t.ssrpc_bootstrap_identity(root)==t.PTR_R8A_STATIC_BOOT,'E2_DESCRIBE_BOOT')
     spec=PathFinder.find_spec('brax',sys.path)
     e.require(spec is not None and spec.origin is not None,'E2_DESCRIBE_BRAX')
     source,original=production_generated_source((Path(spec.origin).resolve().parent/'training/agents/ppo/train.py').read_bytes())
     steps=exact_target_sources(root,sys.path);workers=production_worker_sources(root)
+    defs=runtime.constructor_definitions(runtime.constructor_source(root))
+    constructors={
+        'CoverageJoystick':patch(defs['CoverageJoystick'],(
+            ("        from m463_push_ppo_train import ptr_r12_red_environment_claim\n        ptr_r12_red_environment_claim(self,config)",
+             "        _iarl_constructor_claim(self,config)"),
+            ("super().__init__(task=task, config=config)","super(CoverageJoystick,self).__init__(task=task, config=config)"))),
+        'PTRRedHeldCoverageJoystick':patch(defs['PTRRedHeldCoverageJoystick'],(
+            ("CoverageJoystick.__init__(self,stage=","_iarl_coverage_init(self,stage="),))}
+    held_worker_namespace(root)
+    e.require(t.ssrpc_static_no_native(),'E2_DESCRIBE_NO_NATIVE')
     sha=lambda v:hashlib.sha256(v.encode()).hexdigest()
-    return dict(contract_sha256=sha(a.canon(production_contract())),
+    projection=dict(step_sha256={k:sha(v) for k,v in steps.items()},
+                    worker_sha256={k:sha(v) for k,v in workers.items()},
+                    constructor_sha256={k:sha(v) for k,v in constructors.items()})
+    return dict(head=t.ptr_head(root),contract_sha256=sha(a.canon(production_contract())),
                 generated_sha256=sha(source),brax_sha256=original,
-                step_sha256={k:sha(v) for k,v in steps.items()},
-                worker_sha256={k:sha(v) for k,v in workers.items()},
+                projection_sha256=sha(a.canon(projection)),**projection,
                 launcher_sha256=hashlib.sha256((root/PRODUCTION_LAUNCHER).read_bytes()).hexdigest(),
                 production_authorized=False)
 

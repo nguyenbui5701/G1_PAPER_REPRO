@@ -14,6 +14,10 @@ RECEIPT="${OUT}_outer.receipt.json"
 test -x "$PY"
 test "$(git branch --show-current)" = experiment/iarl-v1-recovery
 test -z "$(git status --porcelain --untracked-files=no)"
+if [[ ${1-} == --describe && $# == 1 ]]; then
+  exec "$PY" -B -u -c 'import json;from research.active_recovery.hard30_e2_ledger import production_describe;print(json.dumps(production_describe(),sort_keys=True,allow_nan=False))'
+fi
+test $# == 0
 # No attempt reservation or output creation without exact Owner authority.
 "$PY" -B -u -c 'from pathlib import Path;from research.active_recovery.hard30_e2_ledger import production_authorization;production_authorization(Path.cwd())'
 test ! -e "$OUT" && test ! -L "$OUT"
@@ -36,7 +40,7 @@ import hashlib,json,pathlib,sys
 out=pathlib.Path(sys.argv[1]);head=sys.argv[2];p,t=map(int,sys.argv[3:])
 log=pathlib.Path(str(out)+'_outer.log');receipt=pathlib.Path(str(out)+'_outer.receipt.json')
 raw=log.read_bytes()
-ok=p==t==0 and 0<len(raw)<=16*1024**2 and raw.splitlines().count(b'HARD30_SUPERVISOR_COMPLETE')==1
+ok=p==t==0 and 0<len(raw)<=16*1024**2 and raw.splitlines().count(b'HARD30_SUPERVISOR_COMPLETE')==1 and raw.splitlines().count(b'E2_FINAL_DELTA_PASS 3/3')==1
 r=dict(status='CAPTURE_COMPLETE' if ok else 'STOP',head=head,outer_rc=p,tee_rc=t,
        stored_log_bytes=len(raw),outer_log_sha256=hashlib.sha256(raw).hexdigest(),promotion_authorized=False)
 if not receipt.is_file() or receipt.is_symlink() or receipt.stat().st_size!=0:raise RuntimeError('E2_OUTER_RECEIPT_RESERVATION')
