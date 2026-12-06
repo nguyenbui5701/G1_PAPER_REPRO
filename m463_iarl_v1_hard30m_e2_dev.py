@@ -114,7 +114,7 @@ def check_training_closure(root,closure,ta):
             a.req(all(n in (MODULE,LAUNCHER) or n.startswith('docs/research_rules/') for n in changes),'HARD30DEV_HELD_SCOPE')
             current=row[1]
 
-def historical_reader(root,ta):
+def historical_namespace(root,ta):
     """Private E2 host reader, never build or dispatch a production namespace."""
     from research.active_recovery import hard30 as h, hard30_e2_ledger as e2, hard30_admission as ha
     import m463_push_ppo_train as t
@@ -135,6 +135,13 @@ def historical_reader(root,ta):
         'ptr_clear_lat_validate_inputs','ptr_clear_lat_reservation','ptr_clear_lat_prepare_environment',
         'ptr_clear_lat_make_environment','ptr_clear_lat_bind_callbacks','ptr_clear_lat_guarded_generated_source'):
         ns[name]=held
+    a.req(all(ns[n].__globals__ is ns for n in ('ptr_clear_lat_read_final','ptr_clear_lat_read_complete')),
+        'HARD30DEV_HISTORICAL_NAMESPACE')
+    return ns
+
+def historical_reader(root,ta):
+    import m463_push_ppo_train as t
+    ns=historical_namespace(root,ta)
     r=ns['ptr_clear_lat_read_final'](root,PINS['report.json'],ta,require_terminal=True)
     x=r['clear_exposure']
     a.req(r['status']=='TECHNICAL_PASS' and len(r['clear_chunks'])==24 and len(r['clear_epochs'])==6
@@ -241,9 +248,72 @@ def build(root):
     e.h4m3_no_runtime_imports()
     return ns
 
+def focused_regression(root,ns,auth):
+    """Exact local host-only delta tests, integrated before native reservation."""
+    import copy, unittest
+    import m463_gate3_cp_eval as e
+    import m463_push_ppo_train as t
+    r=json.loads((root/TRAIN/'report.json').read_bytes());ta=r['authorization']
+    hn=historical_namespace(root,ta)
+    class Delta(unittest.TestCase):
+        def test_historical_identity(self):
+            self.assertEqual(hn['PTR_CLEAR_LAT_OUT'],TRAIN)
+            self.assertEqual(hn['ptr_head'](root),TRAIN_AUTH)
+            self.assertEqual(hn['ptr_clear_lat_spec'](),r['spec'])
+            self.assertEqual(hn['ptr_clear_lat_expected_counters'](24),
+                dict(steps=65536000,adam=10000,normalizer=466616320))
+        def test_historical_contract_rejects_old_or_wrong_policy(self):
+            for field,value in (('id','H4-M37-IARL-V1-R2'),('output',str(M37)),
+                    ('generated_sha256','0'*64),('contract_sha256','0'*64),('arm','ctrl')):
+                with self.subTest(field=field):
+                    with self.assertRaisesRegex(RuntimeError,'HARD30DEV_E2_CONTRACT'):
+                        historical_namespace(root,dict(ta,**{field:value}))
+        def test_all_training_entries_held(self):
+            for name in ('ptr_clear_lat_runtime_main','ptr_clear_lat_worker','ptr_clear_lat_authorization',
+                    'ptr_clear_lat_validate_inputs','ptr_clear_lat_reservation','ptr_clear_lat_prepare_environment',
+                    'ptr_clear_lat_make_environment','ptr_clear_lat_bind_callbacks','ptr_clear_lat_guarded_generated_source'):
+                with self.subTest(name=name):
+                    with self.assertRaisesRegex(RuntimeError,'HARD30DEV_ZERO_SGD'):hn[name]()
+        def test_historical_reader_rejects_wrong_status_and_counter(self):
+            reader=hn['ptr_clear_lat_read_complete']
+            with self.assertRaisesRegex(RuntimeError,'PTR_CLEAR_REPORT_STATUS'):
+                reader(root/TRAIN,dict(r,status='STOP'),ta)
+            bad=copy.deepcopy(r)
+            next(v for v in bad['operational_rows'] if v['event']=='initial')['steps']+=1
+            with self.assertRaisesRegex(RuntimeError,'PTR_CLEAR_READER_COUNTER'):
+                reader(root/TRAIN,bad,ta)
+        def test_eval_namespace_and_child_routing(self):
+            self.assertEqual(ns['PTR_CLEAR_SPRE_DEV_OUT'],OUT)
+            self.assertEqual(ns['PTR_CLEAR_SPRE_DEV_MARKER'],MARKER)
+            self.assertEqual(ns['PTR_CLEAR_SPRE_DEV_SPEC']['policies'],(LABEL,))
+            self.assertEqual(policy_paths(root),{LABEL:root/TRAIN/POLICY})
+            self.assertTrue(all(ns[n].__globals__ is ns for n in
+                ('run','ptr_clear_spre_dev_worker','ptr_clear_spre_dev_read','ptr_clear_spre_dev_child','ptr_clear_spre_dev_main')))
+            self.assertTrue(any(isinstance(v,str) and 'from '+MODULE[:-3]+' import main' in v
+                for v in ns['ptr_clear_spre_dev_child'].__code__.co_consts))
+            self.assertIn(b'IARL_HARD30DEV_READER_COMPLETE',ns['ptr_clear_spre_dev_main'].__code__.co_consts)
+            self.assertIsNot(ns['run'],e.run)
+        def test_frozen_protocol_and_bootstrap(self):
+            spec=ns['PTR_CLEAR_SPRE_DEV_SPEC']
+            self.assertEqual((spec['max_groups'],spec['max_logical'],spec['max_physical'],
+                spec['max_reset_lanes'],spec['optimizer_updates']),(12,60,44808,12,0))
+            self.assertEqual(spec['seeds'],(7331,7357,7601,7613))
+            self.assertEqual(spec['profiles'],('stand','forward_fast','turn_left'))
+            self.assertEqual((spec['push_step'],spec['push_magnitude_mps'],
+                spec['second_push_step'],spec['second_push_magnitude_mps'],spec['max_steps']),(300,.50,335,.35,1000))
+            src=inspect.getsource(e.run)
+            self.assertLess(src.index("print('M463_GATE3_NVCC',apply()"),src.index('    import jax\n'))
+            self.assertTrue(t.ssrpc_static_no_native())
+    suite=unittest.defaultTestLoader.loadTestsFromTestCase(Delta)
+    a.req(suite.countTestCases()==6,'HARD30DEV_DELTA_INVENTORY')
+    result=unittest.TextTestRunner(verbosity=2,failfast=True).run(suite)
+    a.req(result.wasSuccessful() and result.testsRun==6 and not result.skipped and
+        not result.expectedFailures and t.ssrpc_static_no_native(),'HARD30DEV_DELTA_TESTS')
+    print('HARD30DEV_FOCUSED_REGRESSION_PASS 6/6; ZERO NATIVE / ZERO SGD',flush=True)
+
 def main(argv):
     root=a.ROOT
-    authorize(root)
+    auth=authorize(root)
     from research.active_recovery.runtime import role_conflicts
     role_conflicts()
     a.req(not any(k in os.environ for k in ('IARL_V1_HARD30M_CHILD_ROLE','IARL_V1_HARD30M_BOOTSTRAP_SHA256',
@@ -255,4 +325,5 @@ def main(argv):
     if argv==['supervisor']:
         ns['ptr_clear_spre_dev_inputs'](root)
         print('HARD30DEV_E2_HISTORICAL_READER_PASS 228/228; ZERO NATIVE / ZERO SGD',flush=True)
+        focused_regression(root,ns,auth)
     return ns['ptr_clear_spre_dev_main'](argv)
