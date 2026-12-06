@@ -15,11 +15,11 @@ BRANCH='experiment/iarl-v1-recovery'
 LOSS_BLOB='93d0b1e39a610d55a5a8ed5d5027fc8684945417'
 _CONTEXT=None
 _UH=False
-UH_ID='H4-IARL-V1-UH-Q1'
-UH_MARKER='H4IARL_V1_UH_Q1_GO'
+UH_ID='H4-IARL-V1-UH-Q1-R1'
+UH_MARKER='H4IARL_V1_UH_Q1_R1_GO'
 UH_LAUNCHER='m463_iarl_v1_uh_launcher.sh'
-UH_OUT=Path('m463_runs/m470_h4_iarl_v1_uh_q1')
-UH_ROLE='IARL_V1_UH_Q1_CHILD_ROLE'
+UH_OUT=Path('m463_runs/m470_h4_iarl_v1_uh_q1_r1')
+UH_ROLE='IARL_V1_UH_Q1_R1_CHILD_ROLE'
 
 def experiment_id():return UH_ID if _UH else rt.EXT_ID
 def marker_name():return UH_MARKER if _UH else MARKER
@@ -347,11 +347,67 @@ def checked_ledger(row):
     n.require(min(r,b,d,x)>=0 and near(r+b,d+w,r+b) and near(x,d+e,abs(x)+abs(d))
         and near(v('final_sum'),z['iarl_final_sum']+x,z['iarl_final_abs_sum']+abs(x)),'LEDGER_CONSERVATION')
 
+def regression_gpu_ok(gpu):
+    return (gpu['samples']>0 and gpu['total_mib']==12288
+            and 0<gpu['peak_used_mib']<.95*12288 and not gpu['sampler_errors'])
+
+def uh_regression_receipt(auth,out):
+    r=n.read_json(out/'regression.json')
+    n.require(set(r)=={'status','authorization','pid','tests','jax_version','backend','bootstrap_sha256','gpu'}
+        and r['status']=='PASS' and r['authorization']==auth
+        and type(r['pid']) is int and r['pid']>0 and r['tests']==14
+        and r['jax_version']=='0.4.35' and r['backend']=='gpu'
+        and re.fullmatch('[0-9a-f]{64}',r['bootstrap_sha256']) is not None
+        and regression_gpu_ok(r['gpu']),'UH_REGRESSION_RECEIPT')
+    return r
+
+def uh_regression(args,auth,out):
+    # Separate child: never import JAX in supervisor or independent reader.
+    n.require(_UH and os.environ.get(child_role())=='regression','UH_REGRESSION_ROLE')
+    n.require(out==ROOT/output_dir() and n.read_json(out/'attempt.json')==
+              dict(authorization=auth,supervisor_pid=os.getppid()),'UH_REGRESSION_RESERVATION')
+    admission(ROOT,auth)
+    t=sys.modules['m463_push_ppo_train']
+    pins=t.ptr_clear_bootstrap(args)
+    bootstrap=t.ssrpc_bootstrap_identity(ROOT)
+    n.require(t.ssrpc_static_no_native(),'UH_REGRESSION_PREIMPORT')
+    compat=Path(pins['nvcc_compat']).resolve()
+    n.require(compat==ROOT.parent/'G1_M4_0_G1_PPO_ONE_UPDATE_SMOKE_V1/nvcc_compat.py'
+              and n.sha(compat)==t.H4R_LOCAL_SHA['nvcc_compat'],'UH_NVCC_PIN')
+    sys.path.insert(0,str(compat.parent))
+    from m462_ppo_warmstart_run import GPUMonitor
+    n.require(t.ssrpc_static_no_native(),'UH_REGRESSION_PREIMPORT')
+    monitor=GPUMonitor()
+    with monitor:
+        shim=import_pinned('nvcc_compat',compat)
+        print('NQ1_UH_NVCC_COMPAT',shim.apply(),flush=True)
+        import jax
+        n.require(jax.__version__=='0.4.35' and jax.default_backend()=='gpu'
+                  and jax.process_count()==jax.local_device_count()==1,'UH_REGRESSION_CUDA')
+        print('NQ1_UH_REGRESSION_CUDA',jax.__version__,jax.devices(),flush=True)
+        import unittest
+        suite=unittest.defaultTestLoader.loadTestsFromNames([
+            'research.active_recovery.test_nq1_core.'+name
+            for name in ('TestUH02','TestUH03','TestUH04')])
+        n.require(suite.countTestCases()==14,'UH_REGRESSION_COUNT')
+        result=unittest.TextTestRunner(verbosity=2,failfast=True).run(suite)
+        n.require(result.wasSuccessful() and result.testsRun==14 and not result.skipped
+                  and not result.expectedFailures,'UH_REGRESSION_FAILED')
+    gpu=monitor.snapshot()
+    n.require(regression_gpu_ok(gpu),'UH_REGRESSION_GPU')
+    n.write_json(out/'regression.json',dict(status='PASS',authorization=auth,pid=os.getpid(),
+        tests=14,jax_version=jax.__version__,backend=jax.default_backend(),
+        bootstrap_sha256=bootstrap,gpu=gpu))
+    print('NQ1_UH_REGRESSION_PASS',flush=True)
+
 def producer(args,auth,out):
     global _CONTEXT
     n.require(os.environ.get(child_role())=='producer','PRODUCER_ROLE')
     att=n.read_json(out/'attempt.json')
     n.require(att==dict(authorization=auth,supervisor_pid=os.getppid()) and out==ROOT/output_dir(),'RESERVATION')
+    if _UH:
+        reg=uh_regression_receipt(auth,out)
+        n.require(reg['pid'] not in (os.getpid(),os.getppid()),'UH_REGRESSION_PID')
     ready,parent=admission(ROOT,auth)
     t=sys.modules['m463_push_ppo_train']
     n.write_json(out/'worker.started.json',dict(authorization=auth,pid=os.getpid()))
@@ -462,7 +518,7 @@ def producer(args,auth,out):
     n.write_json(out/'report.json',dict(status='TECHNICAL_PASS',authorization=auth,contract=contract(),
         events=events,unroll_receipts=receipts,parent_sha256=rt.c.PARENT_SHA,typed_restore_verified=True,frozen_training_state=True,
         optimizer_updates=0,normalizer_updates=0,summary=summary,gpu=gpu,promotion_authorized=False,
-        **({'uh_model_snapshot':model_snapshot} if _UH else {})))
+        **({'uh_model_snapshot':model_snapshot,'regression_sha256':n.sha(out/'regression.json')} if _UH else {})))
 
 def reader(auth,out):
     import numpy as np
@@ -488,13 +544,17 @@ def reader(auth,out):
         and gpu['samples']>0 and gpu['total_mib']==12288 and 0<gpu['peak_used_mib']<.95*12288 and not gpu['sampler_errors'],'READER_REPORT')
     names={'attempt.json','worker.started.json','dispatch.started.json','generated.py','report.json','worker.log'}
     names.update(f'unroll_{i:02d}.{ext}' for i in range(1,n.UNROLLS+1) for ext in ('npz','json'))
-    if _UH:names.add('uh_model.npz')
+    if _UH:
+        reg=uh_regression_receipt(auth,out)
+        n.require(reg['pid'] not in (att['supervisor_pid'],worker['pid'],os.getpid())
+                  and r['regression_sha256']==n.sha(out/'regression.json'),'UH_REGRESSION_READER')
+        names.update(('uh_model.npz','regression.json'))
     n.require({p.name for p in out.iterdir()}==names and all(p.is_file() and not p.is_symlink() for p in out.iterdir()),'READER_INVENTORY')
     n.write_json(out/'reader.json',dict(status='READER_PASS',report_sha256=n.sha(out/'report.json'),summary=summary,promotion_authorized=False))
     print('NQ1_INDEPENDENT_READER_PASS',flush=True)
 
 def supervisor(args,auth):
-    n.require(not ({rt.EXT_ROLE,UH_ROLE}&set(os.environ)),'ROLE_CONFLICT')
+    n.require(not ({rt.EXT_ROLE,UH_ROLE,'IARL_V1_UH_Q1_CHILD_ROLE'}&set(os.environ)),'ROLE_CONFLICT')
     admission(ROOT,auth);rt.role_conflicts();out=ROOT/output_dir()
     n.require(out.parent.is_dir() and not out.parent.is_symlink(),'OUTPUT_PARENT')
     out.mkdir(exist_ok=False)
@@ -502,7 +562,7 @@ def supervisor(args,auth):
     deadline=time.monotonic()+n.WATCHDOG;child=None;rcs={};total=0;role=None
     try:
         with (out/'worker.log').open('xb') as log:
-            for role in ('producer','reader'):
+            for role in (('regression','producer','reader') if _UH else ('producer','reader')):
                 env=dict(os.environ);env[child_role()]=role
                 cmd=[sys.executable,'-B','-u','-m','research.active_recovery.nq1',role,*(['--uh'] if _UH else []),'--checkpoint',str(args.checkpoint),
                      '--restore-report',str(args.restore_report),'--reward-report',str(args.reward_report)]
@@ -535,7 +595,7 @@ def supervisor(args,auth):
 
 def main(argv=None):
     global _UH
-    p=argparse.ArgumentParser();p.add_argument('role',choices=('describe','supervisor','producer','reader'))
+    p=argparse.ArgumentParser();p.add_argument('role',choices=('describe','supervisor','regression','producer','reader'))
     p.add_argument('--uh',action='store_true')
     for key in ('checkpoint','restore-report','reward-report'):p.add_argument('--'+key,type=Path)
     args=p.parse_args(argv)
@@ -555,6 +615,7 @@ def main(argv=None):
     n.require(all(getattr(args,k) is not None for k in ('checkpoint','restore_report','reward_report')),'INPUT_ARGS')
     out=ROOT/output_dir()
     if args.role=='supervisor':return supervisor(args,auth)
+    if args.role=='regression':return uh_regression(args,auth,out)
     if args.role=='producer':return producer(args,auth,out)
     return reader(auth,out)
 
