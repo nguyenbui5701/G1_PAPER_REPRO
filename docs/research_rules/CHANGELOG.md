@@ -1192,3 +1192,7 @@ Held integration e60b7ca44b5fb70d72be5437fba86f4926489b3c precedes the separatel
 
 ### 2026-12-06 — Owner GO V1-UH R1 exploratory DEV
 Owner explicitly accepts TECHNICAL_PASS / EXPOSURE_INCONCLUSIVE 62/64, both completion gates absent, and authorizes root-only consumed R1 closure after held DEV commits and distinct H4IARL_V1_UH_DEV_GO. Exact approved base 1e6bb94b5dbb2171741e8c4880389c5e8d6c190b. Pre-authorization review identified historical R1 marker authored JSON order differs from sorted canonical serialization; corrected only new adapter closure check to verify immutable exact historical bytes, exact append, parsed pair and frozen canonical digest, no relaxation of root-only scope/lineage. Rehashed uploaded R1 ZIP and three outer files, receipt schema/spec confirmed; no additional native or training. Retain frozen 14/64, candidate-only 60 logical/max44808 physical/12 resets/ZERO SGD, no Q1/CTRL/retry/holdout/promotion. Actual target runtime not executed by SA. Distinct root-only commits follow; no source changes to historical trainer/evaluator, reward, PPO, physics, or numerical contract.
+
+
+### v2.3.0 — 2026-12-06 ICT
+Owner-authorized change of active hypothesis from V1-UH to V1-Hard30M: original V1 reward preserved, parent M37 typed fullstate, scheduler-only 20/48/32 and 29,884,416 additional transitions. C01–C12/A01–A07 and 14 scientific gates retained. Isolated held implementation and focused host checks, no production authorization or legacy root modifications.

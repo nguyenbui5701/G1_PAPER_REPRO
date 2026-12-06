@@ -20,3 +20,7 @@ Owner shorthand **Thực thi IARL MASTER DIRECTIVE** invokes [CORE_RULES.md v2.2
 
 ## v2.2.2 — Owner clarification
 V1-UH trains candidate only; reuse accepted M37-R3-R2/R4 historical reference. Follow CORE_RULES v2.2.2; all separate numerical/marker/runtime gates remain mandatory.
+
+
+## v2.3.0 — Owner direction V1-Hard30M
+Follow CORE_RULES.md v2.3.0 for the active M37 typed continuation, exact original V1 reward and scheduler-only Hard30M treatment. Separate source implementation from runtime admission; no marker issuance/closure or production dispatch on design GO. Historical V1, V1-UH, M30 and prior evidence remain immutable.
