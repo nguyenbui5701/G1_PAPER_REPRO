@@ -14,6 +14,25 @@ RECEIPT="${OUT}_outer.receipt.json"
 test -x "$PY"
 test "$(git branch --show-current)" = experiment/iarl-v1-recovery
 test -z "$(git status --porcelain --untracked-files=no)"
+# Compile the exact active Python sources before any project import, without
+# bytecode writes, JAX, native transitions or consumption of runtime authority.
+"$PY" -I -B - <<'PY_SYNTAX'
+from pathlib import Path
+paths = (
+    'research/active_recovery/hard30.py',
+    'research/active_recovery/hard30_admission.py',
+    'research/active_recovery/hard30_extended.py',
+    'research/active_recovery/hard30_e2_binding.py',
+    'research/active_recovery/hard30_e2_ledger.py',
+    'research/active_recovery/test_hard30_e2_ledger.py',
+    'research/active_recovery/test_hard30_extended.py',
+    'm463_push_ppo_train.py',
+    'm463_instrument_brax.py',
+    'm463_coverage_env.py',
+)
+for name in paths:
+    compile(Path(name).read_bytes(), name, 'exec')
+PY_SYNTAX
 if [[ ${1-} == --describe && $# == 1 ]]; then
   exec "$PY" -B -u -c 'import json;from research.active_recovery.hard30_e2_ledger import production_describe;print(json.dumps(production_describe(),sort_keys=True,allow_nan=False))'
 fi

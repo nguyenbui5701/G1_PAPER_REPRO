@@ -646,37 +646,7 @@ def production_authorization(root):
     import hashlib,json,re,subprocess
     from . import hard30 as h,acceptance as a
     root=Path(root).resolve();raw=(root/'G1_RESEARCH_RULES.md').read_bytes()
-    markers=re.findall(rb'(?m)^[A-Z0-9_]+_GO:.*
-    """E2 exact target HOST only. Reuse the proven bootstrap, not old test receipt."""
-    from . import hard30_admission as a
-    from .hard30_e2_binding import patch
-    root=Path(__file__).resolve().parents[2]
-    name='research/active_recovery/hard30_admission.py'
-    original=a.source(root,name,'aaeaf57555c077668cad088c05c66a0267d51b70')
-    code=patch(a.definition(original,'qualification_main'),(
-        ("    steps=h.projected_sources(root)","    steps=exact_target_sources(root,sys.path)"),
-        ("'test_hard30.py','test_hard30_admission.py')",
-         "'test_hard30.py','test_hard30_admission.py','hard30_extended.py','hard30_e2_binding.py','hard30_e2_ledger.py','test_hard30_extended.py','test_hard30_e2_ledger.py')"),
-        ("        'research.active_recovery.test_hard30','research.active_recovery.test_hard30_admission'])",
-         "        'research.active_recovery.test_hard30_extended','research.active_recovery.test_hard30_e2_ledger'])"),
-        ("suite.countTestCases()==18","suite.countTestCases()==E2_TEST_COUNT"),
-        ("result.testsRun==18","result.testsRun==E2_TEST_COUNT"),
-        ("status='EXACT_HOST_QUALIFICATION_PASS'","status='E2_EXACT_HOST_QUALIFICATION_PASS'"),
-        ("source_blobs=names,step_sha256=",
-         "source_blobs=names,extended_source_blobs={k:git('rev-parse','HEAD:research/active_recovery/'+k) for k in ('hard30_extended.py','hard30_e2_binding.py','hard30_e2_ledger.py','test_hard30_extended.py','test_hard30_e2_ledger.py')},step_sha256="),
-        ("production_authorized=False,promotion_authorized=False)","production_authorized=False,final_admission_authorized=False,promotion_authorized=False,admission_contract=admission_contract())"),
-    ))
-    ns=dict(vars(a),__name__=__name__,exact_target_sources=exact_target_sources,
-            held_worker_namespace=held_worker_namespace,held_worker_sources=held_worker_sources,
-            generated_held_source=generated_held_source,E2_TEST_COUNT=E2_TEST_COUNT,
-            admission_contract=admission_contract)
-    exec(compile(code,'<E2 exact host qualification>','exec'),ns)
-    return ns['qualification_main'](argv)
-
-
-if __name__=='__main__':
-    qualification_main()
-,raw)
+    markers=re.findall(rb'(?m)^[A-Z0-9_]+_GO:.*$',raw)
     prefix=(PRODUCTION_MARKER+': ').encode()
     e.require(len(markers)==1 and markers[0].startswith(prefix),'E2_PRODUCTION_AUTHORIZATION_HELD')
     auth=json.loads(markers[0][len(prefix):])
