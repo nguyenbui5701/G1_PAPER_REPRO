@@ -46,3 +46,5 @@ Follow EDIT-FIRST; report evidence, limits, GO/NO-GO and exact next step. No run
 
 
 **Latest active revision v2.3.0 (2026-12-06):** Owner-approved V1-Hard30M uses M37 original V1 typed fullstate parent, unchanged V1 reward, 20/48/32 nominal/ordinary/hard episode assignment and 29,884,416 additional transitions. See CORE_RULES, CURRENT_STATE and ACTIVE_EXPERIMENT. Held source integration only; no runtime authority.
+
+**Latest active revision v2.3.1 (2026-12-06 ICT):** V1-Hard30M integrated held admission review. See CORE_RULES v2.3.1 and latest ACTIVE_EXPERIMENT entry; target qualification and production authority remain HOLD.

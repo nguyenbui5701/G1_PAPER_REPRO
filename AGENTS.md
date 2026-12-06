@@ -24,3 +24,6 @@ V1-UH trains candidate only; reuse accepted M37-R3-R2/R4 historical reference. F
 
 ## v2.3.0 — Owner direction V1-Hard30M
 Follow CORE_RULES.md v2.3.0 for the active M37 typed continuation, exact original V1 reward and scheduler-only Hard30M treatment. Separate source implementation from runtime admission; no marker issuance/closure or production dispatch on design GO. Historical V1, V1-UH, M30 and prior evidence remain immutable.
+
+## v2.3.1 — Active execution directive
+The shorthand **Thực thi IARL MASTER DIRECTIVE** means CORE_RULES v2.3.1 with v2.3.0 inherited: V1-Hard30M only, M37 original V1 typed fullstate, unchanged reward/PPO/physics, scheduler-only treatment. Held source integration is not production GO. No native, SGD, marker closure/issuance, retry or promotion until distinct Owner approval. Older experiment-specific instructions remain historical evidence, not active dispatch authority.

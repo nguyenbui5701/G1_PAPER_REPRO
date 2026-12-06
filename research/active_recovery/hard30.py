@@ -74,7 +74,10 @@ def schedule(xp, group, boundary, next_step, direction, late, lateral):
 
 
 def magnitude(xp, group, count, ordinary, hard_first, hard_repeat):
-    return xp.where(group == 2, xp.where(count == 0, hard_first, hard_repeat), ordinary)
+    # Float32 exclusive upper bound; never alter the ordinary draw.
+    upper = xp.nextafter(xp.asarray(.60,xp.float32),xp.asarray(0.,xp.float32))
+    selected = xp.minimum(xp.where(count == 0, hard_first, hard_repeat),upper).astype(xp.float32)
+    return xp.where(group == 2, selected, ordinary)
 
 
 def repeat_allowed(xp, group, ordinary):
@@ -135,15 +138,15 @@ def project_coverage(src):
     edits = (
         ('    # 0 = any, 1 = one foot contact, 2 = both foot contacts.\n',
          '    hard30_group = hard30.stratum(jp, boundary, disabled, info[hard30.FIELD],\n'
-         '        jax.random.uniform(jax.random.fold_in(k_start, 30001), ()))\n'
+         '        jax.random.uniform(jax.random.fold_in(k_start, 30001), (), dtype=jp.float32))\n'
          '    next_step, direction = hard30.schedule(jp, hard30_group, boundary, next_step, direction,\n'
-         '        jax.random.randint(jax.random.fold_in(k_time, 30002), (), 240, 301),\n'
-         '        jax.random.randint(jax.random.fold_in(k_dir, 30003), (), 2, 4))\n'
+         '        jax.random.randint(jax.random.fold_in(k_time, 30002), (), 240, 301, dtype=jp.int32),\n'
+         '        jax.random.randint(jax.random.fold_in(k_dir, 30003), (), 2, 4, dtype=jp.int32))\n'
          '    # 0 = any, 1 = one foot contact, 2 = both foot contacts.\n'),
         ('    body_delta = PUSH_UNIT_BODY[direction] * magnitude\n',
          '    magnitude = hard30.magnitude(jp, hard30_group, count, magnitude,\n'
-         '        jax.random.uniform(jax.random.fold_in(k_mag, 30004), (), minval=.45, maxval=.60),\n'
-         '        jax.random.uniform(jax.random.fold_in(k_mag, 30005), (), minval=.35, maxval=.60))\n'
+         '        jax.random.uniform(jax.random.fold_in(k_mag, 30004), (), dtype=jp.float32, minval=.45, maxval=.60),\n'
+         '        jax.random.uniform(jax.random.fold_in(k_mag, 30005), (), dtype=jp.float32, minval=.35, maxval=.60))\n'
          '    body_delta = PUSH_UNIT_BODY[direction] * magnitude\n'),
         ('    # H4M36_SPRE_REPEAT_HOOK_BEGIN\n',
          '    repeat_allowed = hard30.repeat_allowed(jp, hard30_group, repeat_allowed)\n'

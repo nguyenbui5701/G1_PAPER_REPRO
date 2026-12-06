@@ -1196,3 +1196,6 @@ Owner explicitly accepts TECHNICAL_PASS / EXPOSURE_INCONCLUSIVE 62/64, both comp
 
 ### v2.3.0 — 2026-12-06 ICT
 Owner-authorized change of active hypothesis from V1-UH to V1-Hard30M: original V1 reward preserved, parent M37 typed fullstate, scheduler-only 20/48/32 and 29,884,416 additional transitions. C01–C12/A01–A07 and 14 scientific gates retained. Isolated held implementation and focused host checks, no production authorization or legacy root modifications.
+
+### v2.3.1 — 2026-12-06 ICT
+Explicit active MASTER DIRECTIVE shorthand and V1-Hard30M held integration review. Preserve v2.3.0 treatment and training cap, all scientific gates. Add isolated admission, actual-transition telemetry/guards, typed restore logic, six-epoch projections; prospective auxiliary resource/floor mapping. No production authorization; target qualification pending.
