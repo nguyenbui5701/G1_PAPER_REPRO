@@ -462,10 +462,24 @@ def uh_signed_gae(jax,xp,ppo_network,training_state,data,key_sgd,shadow,*,
         if include_combined:
             vb,ab=gae(shadow['combined'])
             vals+= (ab-a0,z(ab)-z(a0),vb-v0)
-        return xp.stack(tuple(xp.swapaxes(a,0,1) for a in vals),axis=-1)
-    packed=jax.lax.map(one,ids).reshape(c.SHAPE+((11 if include_combined else 8),))
+        signed=xp.stack(tuple(xp.swapaxes(a,0,1) for a in vals),axis=-1)
+        if include_combined:
+            stats=xp.stack(tuple(xp.stack((a.mean(),a.std())) for a in (a0,au,ah,ab)))
+            return signed,xp.swapaxes(val,0,1),boot,stats
+        return signed
+    packed=jax.lax.map(one,ids)
     # Each row index is unique; inverse permutation restores physical lane IDs.
-    result=packed[xp.argsort(ids.reshape(-1))]
+    inv=xp.argsort(ids.reshape(-1))
+    if include_combined:
+        signed,val,boot,stats=packed
+        result=signed.reshape(c.SHAPE+(11,))[inv]
+        values=val.reshape(c.SHAPE)[inv]
+        bootstrap=boot.reshape((c.SHAPE[0],))[inv]
+        batch_id=(inv//1024).astype(xp.int32)
+        valid=shadow['valid']&xp.all(xp.isfinite(result))&xp.all(xp.isfinite(values))&xp.all(xp.isfinite(bootstrap))&xp.all(xp.isfinite(stats))
+        return dict(valid=valid,signed=result,values=values,bootstrap=bootstrap,
+                    batch_id=batch_id,stats=stats)
+    result=packed.reshape(c.SHAPE+(8,))[inv]
     return dict(valid=shadow['valid']&xp.all(xp.isfinite(result)),signed=result)
 
 
@@ -519,9 +533,10 @@ def uh_native_evidence(jax,xp,ppo_network,training_state,data,before,after,befor
         uh_combined=shadow['combined'][lanes],uh_h_credit=shadow['h_credit'][lanes],
         uh_blockers=shadow['blockers'][lanes],uh_completion_suppressed=shadow['completion_suppressed'][lanes],
         uh_stable_before=shadow['stable_before'][lanes],uh_paid_before=shadow['paid_before'][lanes],
-        uh_signed=gae['signed'][lanes])
+        uh_signed=gae['signed'][lanes],uh_values=gae['values'][lanes])
     return dict(valid=valid,bad_rows=xp.sum(bad.astype(xp.int32)),lanes=lanes,ledger=ledger,sample=sample,
-                watermark=shadow['watermark'],watermark_before=watermark)
+                watermark=shadow['watermark'],watermark_before=watermark,
+                gae_bootstrap=gae['bootstrap'][lanes],gae_batch_id=gae['batch_id'][lanes],gae_stats=gae['stats'])
 
 
 def uh_project_generated(source):
