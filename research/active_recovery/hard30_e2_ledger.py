@@ -440,6 +440,39 @@ def extended_wrap(train_env,module,jax,xp):
     return wrap
 
 
+def durable_checkpoint_write(path,raw):
+    """Exclusive, durable, byte-verified checkpoint write; never grants authority."""
+    import hashlib,os
+    e.require(type(raw) is bytes and len(raw)>0,'E2_CHECKPOINT_BYTES')
+    path=Path(path)
+    with path.open('xb') as stream:
+        e.require(stream.write(raw)==len(raw),'E2_CHECKPOINT_SHORT_WRITE')
+        stream.flush()
+        os.fsync(stream.fileno())
+    expected=hashlib.sha256(raw).hexdigest()
+    with path.open('rb') as stream:
+        got=hashlib.sha256()
+        for block in iter(lambda:stream.read(1024*1024),b''):got.update(block)
+    e.require(got.hexdigest()==expected,'E2_CHECKPOINT_WRITE_VERIFY')
+    fd=os.open(str(path.parent),os.O_RDONLY|os.O_DIRECTORY)
+    try:os.fsync(fd)
+    finally:os.close(fd)
+    return expected
+
+
+def adjudicate_saved_final(out,r,budget,names,read_ledgers,file_pin):
+    """Host-only adjudication after final checkpoint and finish; preserve on STOP."""
+    e.require(r['status']=='RUNNING' and r['promotion_authorized'] is False
+              and budget.complete and budget.snapshot()==r['budget'],'E2_FINAL_SAVED_BUDGET')
+    checkpoints=[v for v in r['operational_rows'] if v['event']=='checkpoint']
+    e.require([v['saved'] for v in checkpoints]==[False]*5+[True]
+              and checkpoints[-1]['step']==65536000,'E2_FINAL_SAVED_EDGE')
+    e.require(set(r['artifacts'])==set(names) and len(names)==3,'E2_FINAL_SAVED_FILES')
+    for name in names:file_pin(Path(out)/name,r['artifacts'][name])
+    report=read_ledgers(r['clear_chunks'],r['clear_epochs'])
+    r['clear_exposure']=report
+
+
 def held_worker_sources(root):
     """Project exact held source for qualification and later admission."""
     from . import hard30_admission as a
@@ -474,6 +507,15 @@ def held_worker_sources(root):
         ("row.update(r12_host_reset_closed=0,ptr_host_reset_closed=0,iarl_host_reset_closed=0)",
          "row.update(r12_host_reset_closed=0,ptr_host_reset_closed=0,iarl_host_reset_closed=0,extended_host_reset_closed=empty_edge())"),
     ))
+    worker=patch(worker,(
+        ("        if step==epoch_steps()[-1]:\n            r['clear_exposure']=ptr_clear_lat_read_ledgers(r['clear_chunks'],r['clear_epochs'])\n","        # E2-R2: adjudicate exposure only after final checkpoint and finish.\n"),
+        ("            with (out/name).open('xb') as stream: stream.write(raw)\n            r['artifacts'][name]=digest(out/name)",
+         "            r['artifacts'][name]=durable_checkpoint_write(out/name,raw)"),
+        ("        h4x_write_json(out/name,ptr_clear_lat_checkpoint_meta(auth,r['artifacts'][PTR_CLEAR_LAT_FULL],r['artifacts'][PTR_CLEAR_LAT_POLICY]),exclusive=True)\n        r['artifacts'][name]=digest(out/name)",
+         "        meta=ptr_clear_lat_checkpoint_meta(auth,r['artifacts'][PTR_CLEAR_LAT_FULL],r['artifacts'][PTR_CLEAR_LAT_POLICY])\n        raw=(json.dumps(meta,indent=2,allow_nan=False)+'\\n').encode()\n        h4x_storage(out,len(raw))\n        r['artifacts'][name]=durable_checkpoint_write(out/name,raw)"),
+        ("        r.update(status='TECHNICAL_PASS',returned_policy_exact=True)",
+         "        adjudicate_saved_final(out,r,budget,(PTR_CLEAR_LAT_POLICY,PTR_CLEAR_LAT_FULL,PTR_CLEAR_LAT_MANIFEST),ptr_clear_lat_read_ledgers,h4x_file_pin)\n        r.update(status='TECHNICAL_PASS',returned_policy_exact=True)"),
+    ))
     reader=patch(src['ptr_clear_lat_read_partial'],(
         ("    for row in r.get('clear_chunks',[]):\n        if row.get('passed') is True:iarl_check_chunk(row);check_exposure(row)",
          "    check_partial_prefix(r.get('clear_chunks',[]),iarl_check_chunk)"),))
@@ -492,7 +534,7 @@ def held_worker_namespace(root):
     from . import hard30_admission as a
     ns=a.held_worker_namespace(root);ln,tn=expanded_legacy_ledger(root)
     src=held_worker_sources(root)
-    ns.update(ptr_pending=extended_ptr_pending,ptr_clear_check_rows=tn['ptr_clear_check_rows'],ptr_clear_epoch_audit=tn['ptr_clear_epoch_audit'],audit_coverage=tn['audit_coverage'],iarl_check_chunk=ln['check_chunk'],ptr_clear_lat_read_ledgers=partial(full_exposure,root),ptr_clear_lat_project_state=project_state,ptr_clear_lat_guarded_generated_source=generated_held_source,collect_committed=collect_committed,read_epoch=read_epoch,read_chunk=read_chunk,cdf_for_epoch=cdf_for_epoch,extended_wrap=extended_wrap,epoch_application_receipt=epoch_application_receipt,check_epoch_application=check_epoch_application,empty_edge=empty_edge,check_partial_prefix=check_partial_prefix)
+    ns.update(ptr_pending=extended_ptr_pending,ptr_clear_check_rows=tn['ptr_clear_check_rows'],ptr_clear_epoch_audit=tn['ptr_clear_epoch_audit'],audit_coverage=tn['audit_coverage'],iarl_check_chunk=ln['check_chunk'],ptr_clear_lat_read_ledgers=partial(full_exposure,root),ptr_clear_lat_project_state=project_state,ptr_clear_lat_guarded_generated_source=generated_held_source,collect_committed=collect_committed,read_epoch=read_epoch,read_chunk=read_chunk,cdf_for_epoch=cdf_for_epoch,extended_wrap=extended_wrap,epoch_application_receipt=epoch_application_receipt,check_epoch_application=check_epoch_application,empty_edge=empty_edge,check_partial_prefix=check_partial_prefix,durable_checkpoint_write=durable_checkpoint_write,adjudicate_saved_final=adjudicate_saved_final)
     for name,code in src.items():
         exec(compile(code,'<E2 held '+name+'>','exec'),ns)
     e.require(all(ns[name].__globals__ is ns for name in src),'E2_WORKER_NAMESPACE')
@@ -517,7 +559,7 @@ def exact_target_sources(root,search_path):
     return projected
 
 
-E2_TEST_COUNT=43
+E2_TEST_COUNT=45
 E2_FILES=('hard30_extended.py','hard30_e2_binding.py','hard30_e2_ledger.py',
           'test_hard30_extended.py','test_hard30_e2_ledger.py')
 
@@ -614,9 +656,25 @@ def independent_host_reader(log,head):
 # Final candidate-only production projection. No root marker is issued here.
 # The accepted 38-test host receipt is evidence for the OLD exact source;
 # Final admission delta regressions include the full Hard30 counter schedule.
-PRODUCTION_MARKER='H4IARL_V1_HARD30M_E2_R1_GO'
-PRODUCTION_ID='H4-IARL-V1-HARD30M-E2-R1'
-PRODUCTION_OUTPUT='m463_runs/m470_h4_iarl_v1_hard30m_e2_r1'
+PRODUCTION_MARKER='H4IARL_V1_HARD30M_E2_R2_GO'
+PRODUCTION_ID='H4-IARL-V1-HARD30M-E2-R2'
+PRODUCTION_OUTPUT='m463_runs/m470_h4_iarl_v1_hard30m_e2_r2'
+R1_OUTPUT='m463_runs/m470_h4_iarl_v1_hard30m_e2_r1'
+R1_HEAD='cf71688356c478de9b7a18a02b60240f40565249'
+R1_PINS={
+    'attempt.json':'2e0c5aadc2cccfd4d8137be2e9cb2a1a4d51bd73da172695f8cdb6768233169f',
+    'worker.log':'b28277d0b4be7c505ecd22d6356aa2b675dbfe6d82fb6db82b00a05eab02e31e',
+    'worker.started.json':'8a4d5613099c1e1deb47bfb3173342dd79ef05e67e6490e25bd5a9e289399dd1',
+    'm463_brax_ppo_instrumented.py':'cf29145f04013708912e26299aaf0020b3d140f2f8187dfc3c9e9acc246ba1e1',
+    'supervisor.failed.json':'f2ead370e1c8d5fd55fea4c08f5e0cfad047559be8b032eccaab01d9a6ec39b5',
+    'dispatch.started.json':'a099f33cb3d510ea7ae094a73475f28aa6c6cb955172ed34d8ca9190999ca60d',
+    'report.json':'f96d233b4a387b16c67c38abe7a85efb61a2cbf5ec9dfdd75bf05dde2680e897',
+    'attempt_result.json':'f2ead370e1c8d5fd55fea4c08f5e0cfad047559be8b032eccaab01d9a6ec39b5',
+}
+R1_OUTER={
+    '_outer.log':'6109a40e7f47d0fe2d45c62376a68c0822858e4016679a1e3359a7856014a9e7',
+    '_outer.receipt.json':'ca01bddac50d3683546b49ed2f02ebf8e9748a37590e0cd4203914a51dd6213d',
+}
 PRIOR_STOP_HEAD='42d63c40a48f965a4ccd9117164fea37016b1c9a'
 PRIOR_STOP_PINS={
     'report.json':'9adf59f9dc45607fefd57c6216c46751df840fb4605fd0eb0b8a862c2aed3573',
@@ -648,7 +706,9 @@ def production_contract():
              accepted_host_head=ACCEPTED_HOST_HEAD,accepted_host_tests=38,
              accepted_host_log_sha256=ACCEPTED_HOST_LOG,
              accepted_host_receipt_sha256=ACCEPTED_HOST_RECEIPT,
-             held_generated_sha256=ACCEPTED_HELD_SHA,delta_tests=5,
+             held_generated_sha256=ACCEPTED_HELD_SHA,delta_tests=7,
+             r1_stop_head=R1_HEAD,r1_stop_pins=dict(R1_PINS),r1_stop_outer=dict(R1_OUTER),
+             final_checkpoint_before_exposure=True,checkpoint_fsync_and_readback=True,
              additional_native_diagnostic_transitions=0,
              watchdog_seconds=a.WATCHDOG_SECONDS_PROPOSED,
              gpu_total_mib=12288,gpu_peak_fraction_exclusive=.95,
@@ -676,7 +736,7 @@ def production_generated_source(raw):
 
 
 def production_authorization(root):
-    """Exact R1 root-only marker; rejects every earlier consumed marker."""
+    """Exact R2 root-only marker; rejects every earlier consumed marker."""
     import hashlib,json,re,subprocess
     from . import hard30 as h,acceptance as a
     root=Path(root).resolve();raw=(root/'G1_RESEARCH_RULES.md').read_bytes()
@@ -710,6 +770,11 @@ def validate_prior_stop(root):
               and {p.name for p in old.iterdir()}==set(PRIOR_STOP_PINS),'E2_R1_PRIOR_INVENTORY')
     for name,sha in PRIOR_STOP_PINS.items():h.pin(old/name,sha)
     for suffix,sha in PRIOR_STOP_OUTER.items():h.pin(Path(str(old)+suffix),sha)
+    r1=Path(root).resolve()/R1_OUTPUT
+    e.require(r1.is_dir() and not r1.is_symlink() and not r1.parent.is_symlink()
+              and {p.name for p in r1.iterdir()}==set(R1_PINS),'E2_R2_PRIOR_INVENTORY')
+    for name,sha in R1_PINS.items():h.pin(r1/name,sha)
+    for suffix,sha in R1_OUTER.items():h.pin(Path(str(r1)+suffix),sha)
 
 
 def validate_production_inputs(root,auth):
@@ -873,10 +938,10 @@ def production_main(argv):
     # No replay of the accepted 38 tests. New tests are pure host delta checks.
     if os.environ.get('IARL_V1_HARD30M_CHILD_ROLE') is None:
         suite=unittest.defaultTestLoader.loadTestsFromName('research.active_recovery.test_hard30_e2_ledger.FinalAdmissionDeltaTest')
-        e.require(suite.countTestCases()==5,'E2_DELTA_INVENTORY')
+        e.require(suite.countTestCases()==7,'E2_DELTA_INVENTORY')
         result=unittest.TextTestRunner(verbosity=2,failfast=True).run(suite)
-        e.require(result.wasSuccessful() and result.testsRun==5 and not result.skipped and not result.expectedFailures,'E2_DELTA_TESTS')
-        print('E2_FINAL_DELTA_PASS 5/5',flush=True)
+        e.require(result.wasSuccessful() and result.testsRun==7 and not result.skipped and not result.expectedFailures,'E2_DELTA_TESTS')
+        print('E2_FINAL_DELTA_PASS 7/7',flush=True)
     ns=production_worker_namespace(root,auth)
     e.require(t.ssrpc_static_no_native(),'E2_PRODUCTION_PRE_DISPATCH')
     return ns['ptr_clear_lat_runtime_main'](argv)

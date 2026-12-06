@@ -350,6 +350,101 @@ class FinalAdmissionDeltaTest(unittest.TestCase):
             l.full_exposure(root,bad,epochs)
         print('E2_R1_REPLAY_228_PASS; ZERO NATIVE / ZERO SGD',flush=True)
 
+    def test_r2_checkpoint_preservation_order_and_fault(self):
+        """Real projected callback order plus injected adjudication STOP."""
+        import ast,hashlib,tempfile
+        from pathlib import Path
+        from . import hard30_admission as a
+        root=Path(__file__).resolve().parents[2]
+        source=l.production_worker_sources(root)['ptr_clear_lat_worker']
+        worker=ast.parse(source).body[0]
+        funcs={n.name:n for n in worker.body if isinstance(n,ast.FunctionDef)}
+        progress=ast.get_source_segment(source,funcs['progress'])
+        save=ast.get_source_segment(source,funcs['save_full'])
+        self.assertNotIn('ptr_clear_lat_read_ledgers',progress)
+        self.assertEqual(save.count('durable_checkpoint_write'),2)
+        self.assertLess(source.index("record('checkpoint',dict(step=step,saved=True))"),
+                        source.index('adjudicate_saved_final(out,r,budget,'))
+        self.assertLess(source.index('_,params,_=mod.train('),
+                        source.index('adjudicate_saved_final(out,r,budget,'))
+        self.assertLess(source.index('adjudicate_saved_final(out,r,budget,'),
+                        source.index("r.update(status='TECHNICAL_PASS'"))
+        b=a.Budget()
+        for event in a.schedule():b.advance(event)
+        names=('policy.msgpack','fullstate.msgpack','manifest.json')
+        with tempfile.TemporaryDirectory() as d:
+            out=Path(d)
+            raw={n:('FIXTURE '+n).encode() for n in names}
+            files={n:l.durable_checkpoint_write(out/n,v) for n,v in raw.items()}
+            def pin(p,sha):
+                if hashlib.sha256(p.read_bytes()).hexdigest()!=sha:raise RuntimeError('FIXTURE_PIN')
+            r=dict(status='RUNNING',promotion_authorized=False,budget=b.snapshot(),
+                   artifacts=files,operational_rows=[dict(event='checkpoint',saved=i==5,step=v)
+                       for i,v in enumerate(a.epoch_steps())],clear_chunks=[],clear_epochs=[])
+            def fail(*args):raise RuntimeError('INJECTED_EXPOSURE_STOP')
+            with self.assertRaisesRegex(RuntimeError,'INJECTED_EXPOSURE_STOP'):
+                l.adjudicate_saved_final(out,r,b,names,fail,pin)
+            self.assertNotIn('clear_exposure',r)
+            self.assertEqual(r['status'],'RUNNING') # worker except sets STOP
+            self.assertFalse(r['promotion_authorized'])
+            for n in names:
+                self.assertEqual((out/n).read_bytes(),raw[n])
+                with self.assertRaises(FileExistsError):l.durable_checkpoint_write(out/n,b'overwrite')
+            l.adjudicate_saved_final(out,r,b,names,lambda *args:dict(fixture=True),pin)
+            self.assertEqual(r['clear_exposure'],dict(fixture=True))
+            (out/names[0]).write_bytes(b'tampered')
+            with self.assertRaisesRegex(RuntimeError,'FIXTURE_PIN'):
+                l.adjudicate_saved_final(out,r,b,names,fail,pin)
+
+    def test_r2_complete_reader_with_r1_prefix_fixture(self):
+        """Actual 24-chunk R1 prefix; synthetic final suffix/artifacts ONLY in tempdir."""
+        import hashlib,tempfile
+        from pathlib import Path
+        from . import hard30 as h,hard30_admission as a
+        root=Path(__file__).resolve().parents[2]
+        l.validate_prior_stop(root)
+        old=root/l.R1_OUTPUT
+        r=json.loads((old/'report.json').read_bytes())
+        self.assertEqual(r['status'],'STOP')
+        self.assertEqual(r['budget']['events'][-1],'eval_after')
+        self.assertFalse(r['artifacts'])
+        ns=l.held_worker_namespace(root)
+        b=a.Budget()
+        for row in r['operational_rows']:b.advance(row['event'])
+        self.assertEqual(b.snapshot(),r['budget'])
+        last=next(v for v in reversed(r['operational_rows']) if v['event']=='chunk_after')
+        suffix=[dict(event='checkpoint',step=65536000,saved=True),
+                dict(event='finish',**h.counters(24),training_schema=last['training_schema'])]
+        for row in suffix:b.advance(row['event'])
+        r['operational_rows'].extend(suffix)
+        r['budget']=b.snapshot()
+        r['status']='RUNNING'
+        auth=r['authorization']
+        names=tuple(ns[k] for k in ('PTR_CLEAR_LAT_POLICY','PTR_CLEAR_LAT_FULL','PTR_CLEAR_LAT_MANIFEST'))
+        with tempfile.TemporaryDirectory() as d:
+            out=Path(d)
+            for name in names[:2]:r['artifacts'][name]=l.durable_checkpoint_write(out/name,b'READER TEST FIXTURE ONLY '+name.encode())
+            meta=ns['ptr_clear_lat_checkpoint_meta'](auth,r['artifacts'][names[1]],r['artifacts'][names[0]])
+            r['artifacts'][names[2]]=l.durable_checkpoint_write(out/names[2],json.dumps(meta,allow_nan=False).encode())
+            gen=(old/'m463_brax_ppo_instrumented.py').read_bytes()
+            l.durable_checkpoint_write(out/'m463_brax_ppo_instrumented.py',gen)
+            l.adjudicate_saved_final(out,r,b,names,ns['ptr_clear_lat_read_ledgers'],ns['h4x_file_pin'])
+            r.update(status='TECHNICAL_PASS',returned_policy_exact=True,
+                     gpu=dict(total_mib=12288,peak_used_mib=9000,sampler_errors=[],samples=1))
+            read=ns['ptr_clear_lat_read_complete']
+            self.assertEqual(read(out,r,auth),r['clear_exposure'])
+            for key,count in (('checks',64),('hard30_checks',56),('extended_checks',108)):
+                self.assertEqual(len(r['clear_exposure'][key]),count)
+            r['status']='STOP'
+            with self.assertRaises(RuntimeError):read(out,r,auth)
+            r['status']='TECHNICAL_PASS'
+            r['operational_rows'][-1]['adam']-=1
+            with self.assertRaises(RuntimeError):read(out,r,auth)
+            r['operational_rows'][-1]['adam']+=1
+            (out/names[0]).write_bytes(b'TAMPERED')
+            with self.assertRaises(RuntimeError):read(out,r,auth)
+        print('E2_R2_FINAL_READER_FIXTURE_PASS; ZERO NATIVE / ZERO SGD',flush=True)
+
     def test_generated_guard_projection(self):
         source="def train():\n  raise RuntimeError('HARD30_EXT_GENERATED_EXECUTION_HOLD')\n"
         out=l.guarded_generated_projection(source)
