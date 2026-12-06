@@ -361,3 +361,105 @@ def make_nq1_held_source(raw,**spec):
         raise RuntimeError('NQ1_FORBIDDEN_PATH')
     compile(result,'<IARL NQ1 held>','exec')
     return result,original
+
+
+# V1-UH: held read-only qualification kernels. Not called by NQ1/R4.
+def uh_shadow_batch(jax, xp, x, before, watermark, *, advance):
+    """Isolated U0 and H-budget rewards on exact V1 Transition witnesses.
+
+    watermark is a diagnostic-only per-lane carry, initialized at the typed
+    reset edge and preserved across unrolls. Never replace data.reward.
+    The existing actual_batch checker is mandatory before using this result.
+    """
+    import math
+    from .state import exact
+    if not math.isfinite(advance) or not 0 < advance < c.COMPLETE:
+        raise ValueError('UH_ADVANCE')
+    f, i = xp.float32, xp.int32
+    v = lambda k: x[c.PREFIX+k]
+    base = v('base'); E = v('eligible') == 1; safe = v('safe') == 1
+    boundary = x['h4_boundary'] == 1
+    if (base.ndim != 2 or base.dtype != f or watermark.shape != base.shape[:1]
+            or watermark.dtype != i):
+        raise ValueError('UH_BATCH_SCHEMA')
+    def prior(k):
+        return xp.concatenate((before[c.PREFIX+k][:,None],v(k)[:,:-1]),axis=1)
+    old_stable = xp.where(boundary,i(0),prior('stable'))
+    paid = xp.where(boundary,False,prior('completed')==1)
+    done = v('complete_event')==1
+    gates = (safe, v('mode')!=0, v('risk_post')<=f(.20), x['ptr_tilt']<=f(15),
+             v('track_l')>=xp.exp(f(-.20**2/.25)),
+             v('track_a')>=f(.75)*xp.exp(f(-.30**2/.25)))
+    good=E
+    for gate in gates: good=good&gate
+    streak=xp.where(good,old_stable+i(1),i(0))
+    expected_done=good&(v('latest_age')>=c.STABLE)&(streak>=c.STABLE)
+    keep=E&~expected_done&(v('latest_age')<c.WINDOW)&(v('chain_age')<c.CHAIN)
+    good_h=xp.all((done==expected_done)&(v('stable')==xp.where(keep,streak,i(0)))
+                  &(v('completed')==(paid|done).astype(i))
+                  &exact(xp,v('completion'),xp.where(done&~paid,f(c.COMPLETE),f(0))))
+    def one(m, row):
+        n,eligible,safe_row,finished,was_paid,reset=row
+        valid=(reset|((m==c.STABLE)==was_paid))&(m>=0)&(m<=c.STABLE)
+        m=xp.where(reset,i(0),m)
+        active=eligible&safe_row&~was_paid&~reset
+        novel=xp.where(active&~finished,xp.maximum(n-m,i(0)),i(0))
+        early=novel.astype(f)*f(advance/c.STABLE)
+        finish=xp.where(active&finished,f(c.COMPLETE)-m.astype(f)*f(advance/c.STABLE),f(0))
+        valid=valid&(~(active&finished)|(m==c.STABLE-1))
+        nxt=xp.where(active&finished,i(c.STABLE),m+novel)
+        return nxt,(early+finish,valid)
+    rows=(v('stable'),E,safe,done,paid,boundary)
+    final,(h,valid)=jax.lax.scan(one,watermark,tuple(xp.swapaxes(a,0,1) for a in rows))
+    h=xp.swapaxes(h,0,1)
+    components=tuple(v(k) for k in c.COMPONENTS)
+    def compose(parts):
+        acc=xp.zeros_like(base)
+        for a in parts: acc=(acc+a).astype(f)
+        return xp.where(E&(acc!=0),base+acc,base).astype(f)
+    actual=compose(components)
+    u0=compose((*components[:3],xp.zeros_like(base),components[4]))
+    hb=compose((*components[:4],h))
+    ok=good_h&xp.all(valid)&xp.all(exact(xp,actual,v('delivered')))&xp.all(components[3]<=0)
+    ok=ok&xp.all(xp.isfinite(u0)&xp.isfinite(hb))&xp.all(u0>=actual)
+    ok=ok&xp.all(E| (exact(xp,u0,actual)&exact(xp,hb,actual)))&xp.all((h==0)|(E&safe))
+    # All blockers are measured independently; overlap is intentional.
+    blockers=xp.stack(tuple(E&~gate for gate in gates),axis=-1)
+    return dict(valid=ok,u0=u0,h_budget=hb,h_credit=h,watermark=final,
+                blockers=blockers,completion_suppressed=done&paid,
+                stable_before=old_stable,paid_before=paid)
+
+
+def uh_signed_gae(jax,xp,ppo_network,training_state,data,key_sgd,shadow,*,
+                  compute_gae,gamma,scaling,gae_lambda,normalize_advantage):
+    """Fixed-critic comparison in original first-SGD minibatch order.
+
+    compute_gae must be the pinned Brax losses.compute_gae at native admission.
+    Return signed deltas in original lane/tick order, not an optimizer update.
+    """
+    if (data.reward.shape!=c.SHAPE or gamma!=.98 or scaling!=.1 or
+            gae_lambda!=.95 or normalize_advantage is not True):
+        raise ValueError('UH_GAE_CONFIG')
+    x=data.extras['state_extras'];base=x[c.PREFIX+'delivered']
+    _,key_perm,_=jax.random.split(key_sgd,3)
+    ids=jax.random.permutation(key_perm,xp.arange(c.SHAPE[0])).reshape(8,1024)
+    value=ppo_network.value_network.apply
+    def one(index):
+        obs=jax.tree_util.tree_map(lambda a:xp.swapaxes(a[index],0,1),data.observation)
+        terminal=jax.tree_util.tree_map(lambda a:a[index,-1],data.next_observation)
+        val=value(training_state.normalizer_params,training_state.params.value,obs)
+        boot=value(training_state.normalizer_params,training_state.params.value,terminal)
+        trunc=xp.swapaxes(x['truncation'][index],0,1)
+        term=(1-xp.swapaxes(data.discount[index],0,1))*(1-trunc)
+        def gae(r):
+            return compute_gae(truncation=trunc,termination=term,
+                rewards=xp.swapaxes(r[index],0,1)*scaling,values=val,
+                bootstrap_value=boot,lambda_=gae_lambda,discount=gamma)
+        v0,a0=gae(base);vu,au=gae(shadow['u0']);vh,ah=gae(shadow['h_budget'])
+        z=lambda a:(a-a.mean())/(a.std()+1e-8)
+        vals=(a0,z(a0),au-a0,z(au)-z(a0),ah-a0,z(ah)-z(a0),vu-v0,vh-v0)
+        return xp.stack(tuple(xp.swapaxes(a,0,1) for a in vals),axis=-1)
+    packed=jax.lax.map(one,ids).reshape(c.SHAPE+(8,))
+    # Each row index is unique; inverse permutation restores physical lane IDs.
+    result=packed[xp.argsort(ids.reshape(-1))]
+    return dict(valid=shadow['valid']&xp.all(xp.isfinite(result)),signed=result)
