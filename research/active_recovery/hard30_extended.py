@@ -100,7 +100,7 @@ def check_scenario(p, motion_id, first_due, directions, gaps, magnitudes):
     require(all(type(g) is int and 15 <= g <= 30 for g in gaps), 'SCENARIO_GAP')
     # Compare actual float32 endpoints, not a Python decimal lower bound.
     f32=lambda v:struct.unpack("f",struct.pack("f",v))[0]
-    require(all(type(v) in (float,int) and math.isfinite(v) and f32(.45 if i == 0 else .35) <= v < .60 for i,v in enumerate(magnitudes)), 'SCENARIO_MAG')
+    require(all(type(v) in (float,int) and math.isfinite(v) and 0 <= v < .60 and f32(.45 if i == 0 else .35) <= f32(v) < f32(.60) for i,v in enumerate(magnitudes)), 'SCENARIO_MAG')
     return True
 
 
@@ -167,8 +167,9 @@ def deliver_command(xp,p,m,native,actor,critic):
 def begin(xp,p,m,due,direction=2):
     """Hard-profile start; first pending ordinal is 1, age starts at zero."""
     i=xp.int32
-    return dict(profile=xp.asarray(p,i),motion=xp.asarray(m,i),age=xp.asarray(0,i),
-                count=xp.asarray(0,i),due=xp.asarray(due,i),last=xp.asarray(-1,i),outcome=xp.asarray(LIVE,i),direction=xp.asarray(direction,i))
+    p,m,due,direction=xp.broadcast_arrays(*(xp.asarray(v,i) for v in (p,m,due,direction)))
+    z=xp.zeros_like(p,dtype=i)
+    return dict(profile=p,motion=m,age=z,count=z,due=due,last=z-1,outcome=z,direction=direction)
 
 
 def plan_row(xp,s,*,matched,live,coherent,risk,risk_valid):
@@ -208,6 +209,8 @@ def finish_row(xp,s,plan,*,actual,gap,terminal,timeout,coherent,refresh,actual_d
     bad=(~valid_profile)|(count<0)|(count>limit)|(old<LIVE)|(old>CENSORED)|(age<0)
     bad=bad|((actual!=plan['event']))|(e&(~plan['pending']))|(assigned&((gap<15)|(gap>30)))
     bad=bad|((count==0)!=(s['last']==-1))|((old!=LIVE)&(due!=-1))
+    bad=bad|((count>0)&((s['last']<240)|(s['last']>=age)))
+    bad=bad|(active&(count>0)&(count<limit)&((due-s['last']<15)|(due-s['last']>30)))
     bad=bad|(active&((count<limit)!=(due>=0)))|(active&(count==0)&((due<240)|(due>300)))
     bad=bad|(plan['pending']&(plan['ordinal']!=count+1))
     direction=s['direction']
@@ -296,3 +299,93 @@ def project_v1_motion(state_source,reward_source):
     st=project(state_source,'kind=2,motion=5,side=6','kind=2,motion=11,side=6')
     rw=project(reward_source,'from .state import initial,carry_valid,select','from .state import initial,select\n# carry_valid is supplied by the private E2 namespace')
     return st,rw
+
+# E2 native-facing integration: independent pre-policy preparation and
+# strict per-cell evidence. Old kernel/reader remains a historical fixture.
+def prepare_assignment(jax,xp,rng,legacy_motion,cdf):
+    """Preview original scheduler split; do not consume or replace RNG."""
+    _,ks,kd,_,kt,_,_,_=jax.random.split(rng,8)
+    disabled=jax.random.bernoulli(ks,p=.20)
+    g=xp.where(disabled,0,xp.where(jax.random.uniform(jax.random.fold_in(ks,30001),(),dtype=xp.float32)<.40,2,1)).astype(xp.int32)
+    p=profile(xp,True,g,0,jax.random.uniform(jax.random.fold_in(ks,30006),(),dtype=xp.float32))
+    d=jax.random.uniform(jax.random.fold_in(ks,30007),(),dtype=xp.float32)
+    m=motion(xp,p,legacy_motion,d,cdf)
+    due=jax.random.randint(jax.random.fold_in(kt,30002),(),240,301,dtype=xp.int32)
+    direction=jax.random.randint(jax.random.fold_in(kd,30003),(),2,4,dtype=xp.int32)
+    return begin(xp,p,m,due,direction),selection_valid(xp,p,m,d)
+
+
+def pre_policy(jax,xp,info,obs,cdf,boundary):
+    """Called after wrapper reset/AutoReset, before actor; committed carry untouched.
+
+    Separate prepared fields are returned for the NEXT action. Baseline shadow
+    is the command the pinned sampler would have produced without curriculum.
+    No modification to data, cached first_obs, RNG or reward.
+    """
+    old=info['ext_prepared'];shadow=info['ext_baseline_command']
+    legacy_id=xp.argmin(xp.sum(xp.abs(xp.asarray(COMMANDS[:6],xp.float32)-shadow),axis=-1)).astype(xp.int32)
+    new,valid=prepare_assignment(jax,xp,info['rng'],legacy_id,cdf)
+    prepared={k:xp.where(boundary,new[k],old[k]) for k in CARRY}
+    # At hard->ordinary reset the wrapper has already restored cached baseline
+    # observation. Restore only the native shadow, not the cached observation.
+    native=xp.where(boundary,shadow,info['command'])
+    u,a,c,good=deliver_command(xp,prepared['profile'],prepared['motion'],native,obs['state'],obs['privileged_state'])
+    hard_boundary=boundary&(prepared['profile']>=2)
+    out=dict(obs,state=xp.where(hard_boundary,a,obs['state']),privileged_state=xp.where(hard_boundary,c,obs['privileged_state']))
+    out_info=dict(info,command=xp.where(hard_boundary,u,native),ext_prepared=prepared,
+                  ext_prepare_bad=xp.where(boundary,~(valid&good),False))
+    return out_info,out
+
+
+def risk_pre(xp,packed,quat,command,valid):
+    """Exact V1 geometric proxy, computed from current pre-push state."""
+    from .stability import relative,risk
+    shift,yok=relative(xp,quat,command)
+    value,_,_,good=risk(xp,packed,shift,valid)
+    return value,yok&good
+
+
+def strict_epoch_weights(chunks,epoch):
+    """Per-cell ordinal conservation plus exposed/outcome bounds.
+
+    Only accepts compact counters from the separately validated transition
+    replay. This does not make producer attestations independent evidence.
+    Cell pending includes an unresolved outcome even after the final push.
+    """
+    keys={(p,m) for p,ms in MOTIONS.items() for m in ms}
+    require(len(chunks)==4,'STRICT_EPOCH_LENGTH')
+    previous={k:((0,0,0),0,0) for k in keys}; base=[]
+    for j,chunk in enumerate(chunks):
+        require(set(chunk)=={'summary','cells'},'STRICT_CHUNK_KEYS')
+        row=chunk['summary'];cells=chunk['cells'];cap=(5,5,5,4)[j]*262144
+        require(set(cells)==keys,'STRICT_CELL_KEYS')
+        sums={k:[0,0,0] for k in ('before','assigned','executed','closed','after')}
+        for key,v in cells.items():
+            p,m=key
+            require(set(v)=={'ordinal','before_live','after_live','before_exposed','after_exposed','success','failed','censored','censored_exposed'},'STRICT_CELL_SCHEMA')
+            vals=[v[k] for k in ('before_live','after_live','before_exposed','after_exposed','success','failed','censored','censored_exposed')]
+            require(all(type(n) is int and 0<=n<=cap for n in vals),'STRICT_CELL_COUNTS')
+            bl,al,be,ae,success,failed,censored,ce=vals
+            require(max(bl,al)<=8192 and be<=bl and ae<=al and ce<=censored,'STRICT_CELL_PENDING')
+            o=v['ordinal'];prior,pl,pe=previous[key]
+            end=check_ordinal_chunk(o,cap,prior)
+            require((bl,be)==(pl,pe),'STRICT_CELL_EDGE')
+            if p!=4:require(all(o[k][2]==0 for k in sums),'STRICT_THIRD_PROFILE')
+            require(bl+o['assigned'][0]==al+success+failed+censored,'STRICT_OUTCOME_BALANCE')
+            require(be+o['executed'][0]==ae+success+failed+ce,'STRICT_EXPOSED_BALANCE')
+            require(sum(o['before'])<=bl and sum(o['after'])<=al,'STRICT_PENDING_LIVE')
+            # A resolved success must have reached the final event; carry of
+            # exposed lanes bounds earlier final events conservatively.
+            require(success<=be+o['executed'][2 if p==4 else 1],'STRICT_SUCCESS_FINAL')
+            for name,n in zip(('success','failed','censored'),(success,failed,censored)):
+                require(row['counts'][f'{p}_{m}_{name}']==n,'STRICT_COUNT_BIND')
+            for k in sums:
+                for i in range(3):sums[k][i]+=o[k][i]
+            previous[key]=(end,al,ae)
+        require(all(tuple(sums[k])==tuple(row['ordinal'][k]) for k in sums),'STRICT_ORDINAL_BIND')
+        require(sum(v[1] for v in previous.values())<=8192,'STRICT_LIVE_CAP')
+        base.append(row)
+    result=epoch_weights(base,epoch)
+    result['live_pending']=sum(v[1] for v in previous.values())
+    result['exposed_pending']=sum(v[2] for v in previous.values())
+    return result
