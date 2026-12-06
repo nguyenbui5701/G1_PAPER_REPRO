@@ -178,4 +178,63 @@ class E2QualificationRegression(unittest.TestCase):
         with self.assertRaises(RuntimeError):l.check_epoch_application(np,rows,ops)
 
 
+class E2TargetAdmissionTest(unittest.TestCase):
+    def test_actual_replicated_epoch_cdf_application(self):
+        import jax,jax.numpy as jp
+        from typing import NamedTuple
+        from .hard30_e2_binding import init_info,initial_cdf
+        class S(NamedTuple):
+            info:dict;obs:dict;done:object;reward:object
+            def replace(self,**kw):return self._replace(**kw)
+        u=jp.asarray([.2,0.,0.],jp.float32)
+        a=jp.arange(103,dtype=jp.float32).at[9:12].set(u)
+        c=jp.arange(180,dtype=jp.float32).at[9:12].set(u)
+        keys=jax.random.split(jax.random.PRNGKey(91),256).reshape(1,256,2)
+        s=jax.vmap(jax.vmap(lambda rng:S(init_info(jp,dict(command=u,rng=rng)),
+                 dict(state=a,privileged_state=c),jp.float32(0),jp.float32(2))))(keys)
+        s=s.replace(info={**s.info,'first_obs':s.obs})
+        n=dict.fromkeys(l.CELLS,128);f=dict.fromkeys(l.CELLS,0);f[4,3]=128
+        cdf=e.epoch_cdf(n,f)
+        self.assertNotEqual(cdf,initial_cdf())
+        out=l.apply_epoch_cdf(jax,jp,s,cdf)
+        p=np.asarray(out.info['ext_prepared']['profile']);m=np.asarray(out.info['ext_prepared']['motion'])
+        self.assertEqual(set(p.ravel()),set(range(6)))
+        np.testing.assert_array_equal(out.info['rng'],s.info['rng'])
+        np.testing.assert_array_equal(out.info['ext_carry']['profile'],s.info['ext_carry']['profile'])
+        np.testing.assert_array_equal(out.reward,s.reward)
+        np.testing.assert_array_equal(out.info['ext_cdf'],np.broadcast_to(np.asarray(cdf,np.float32),(1,256,6,12)))
+        np.testing.assert_array_equal(out.obs['state'][p<2],s.obs['state'][p<2])
+        np.testing.assert_array_equal(out.info['command'][p>=2],np.asarray(e.COMMANDS,np.float32)[m[p>=2]])
+        np.testing.assert_array_equal(out.obs['state'][p>=2,9:12],out.info['command'][p>=2])
+        np.testing.assert_array_equal(out.obs['privileged_state'][p>=2,9:12],out.info['command'][p>=2])
+
+    def test_admission_contract_and_report_mutations(self):
+        from . import hard30 as h,hard30_admission as a
+        contract=l.admission_contract()
+        self.assertEqual(contract['planned_caps']['training'],29884416)
+        self.assertEqual(contract['planned_caps']['optimizer'],4560)
+        self.assertEqual(contract['final']['steps'],65536000)
+        self.assertEqual(contract['credit_cap'],2)
+        self.assertFalse(contract['production_authorized'])
+        self.assertEqual(contract['tests'],38)
+        b=a.Budget()
+        for event in a.schedule():b.advance(event)
+        head='a'*40;ext={'held':'b'*40};steps={'step':'c'*64};workers={'worker':'d'*64}
+        report=dict(status='E2_EXACT_HOST_QUALIFICATION_PASS',head=head,
+             source_blobs={**h.SOURCE_BLOBS,**a.LEGACY},extended_source_blobs=ext,
+             step_sha256=steps,generated_sha256='e'*64,brax_sha256='f'*64,
+             worker_sha256=workers,bootstrap_sha256='1'*64,jax_version='0.4.35',
+             fixture_backend='cpu',untyped_fullstate_verified=True,parent_pins=h.PINS,
+             tests=38,physical_transitions=0,optimizer_updates=0,typed_restore_verified=False,
+             native_verified=False,production_authorized=False,final_admission_authorized=False,
+             promotion_authorized=False,admission_contract=contract,planned_budget_fixture=b.snapshot())
+        args=(head,ext,steps,'e'*64,'f'*64,workers,'1'*64)
+        self.assertTrue(l.validate_host_report(report,*args))
+        for k,v in [('tests',36),('jax_version','0.9.0.1'),('physical_transitions',1),
+                    ('production_authorized',True),('native_verified',True),
+                    ('typed_restore_verified',True),('generated_sha256','0'*64),
+                    ('optimizer_updates',False),('final_admission_authorized',True)]:
+            with self.assertRaises(RuntimeError):l.validate_host_report(dict(report,**{k:v}),*args)
+
+
 if __name__=='__main__':unittest.main()

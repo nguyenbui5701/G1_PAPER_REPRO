@@ -489,6 +489,100 @@ def exact_target_sources(root,search_path):
     return projected
 
 
+E2_TEST_COUNT=38
+E2_FILES=('hard30_extended.py','hard30_e2_binding.py','hard30_e2_ledger.py',
+          'test_hard30_extended.py','test_hard30_e2_ledger.py')
+
+
+def admission_contract():
+    """Held numerical and evidence contract. Not an authorization."""
+    from . import hard30 as h,hard30_admission as a,config as c
+    return dict(id='H4-IARL-V1-HARD30M-E2',arm='cand',parent=h.PARENT,
+                parent_sha256=h.PINS[h.FULL],output=h.OUT,
+                planned_caps=dict(a.CAP),rollouts=list(h.ROLLOUTS),
+                initial=dict(h.INITIAL),final=h.counters(24),
+                profiles=list(e.PROFILES),fractions=list(e.FRACTIONS),
+                commands=[list(v) for v in e.COMMANDS],
+                first_ticks=[240,300],first_magnitude=[.45,.60],
+                subsequent_magnitude=[.35,.60],gap_ticks=[15,30],
+                fallback_ticks=8,multi_max=3,other_hard_max=2,
+                adaptive_risk=.6,min_resolved=e.MIN_RESOLVED,
+                reward='ORIGINAL_V1',credit_cap=c.CREDIT_CAP,
+                stability_positive_cap=c.POS_CAP,chain_cap=c.CHAIN,
+                window=c.WINDOW,tests=E2_TEST_COUNT,scientific_gates=14,
+                original_exposure=64,prospective_hard=56,prospective_extended=108,
+                remaining=['native_constructor_reset_step_and_autoreset',
+                           'actual_third_event_reward_and_credit_chain',
+                           'typed_M37_restore_policy_optimizer_normalizer_rng',
+                           'native_actual_guard_cdf_and_legacy_reader_parity',
+                           'scenario_regeneration_and_resource_limits',
+                           'owner_exact_production_authorization'],
+                native_authorized=False,optimizer_authorized=False,
+                production_authorized=False,promotion_authorized=False)
+
+
+def validate_host_report(report,head,source_blobs,steps,generated,brax,workers,bootstrap):
+    """Independent structural comparison. A host PASS can NEVER be a production GO."""
+    from . import hard30 as h,hard30_admission as a
+    required=dict(status='E2_EXACT_HOST_QUALIFICATION_PASS',head=head,
+                  source_blobs={**h.SOURCE_BLOBS,**a.LEGACY},
+                  extended_source_blobs=source_blobs,step_sha256=steps,
+                  generated_sha256=generated,brax_sha256=brax,
+                  worker_sha256=workers,bootstrap_sha256=bootstrap,
+                  jax_version='0.4.35',fixture_backend='cpu',
+                  untyped_fullstate_verified=True,parent_pins=h.PINS,
+                  tests=E2_TEST_COUNT,physical_transitions=0,optimizer_updates=0,
+                  typed_restore_verified=False,native_verified=False,
+                  production_authorized=False,final_admission_authorized=False,
+                  promotion_authorized=False,admission_contract=admission_contract())
+    for k,v in required.items():
+        e.require(k in report and type(report[k]) is type(v) and report[k]==v,'E2_HOST_REPORT '+k)
+    budget=a.Budget()
+    for event in a.schedule():budget.advance(event)
+    e.require(report['planned_budget_fixture']==budget.snapshot(),'E2_HOST_BUDGET')
+    return True
+
+
+def independent_host_reader(log,head):
+    """Fresh JAX-free reader; independently reconstruct exact source digests."""
+    import hashlib,json,subprocess,sys
+    from importlib.machinery import PathFinder
+    from . import hard30_admission as a
+    import m463_push_ppo_train as t
+    root=Path(__file__).resolve().parents[2]
+    git=lambda *args:subprocess.check_output(['git',*args],cwd=root,timeout=30).decode().strip()
+    e.require(git('rev-parse','HEAD')==head and git('symbolic-ref','--short','HEAD')=='experiment/iarl-v1-recovery' and not git('status','--porcelain','--untracked-files=no'),'E2_READER_HEAD')
+    e.require(t.ssrpc_static_no_native(),'E2_READER_PREIMPORT')
+    log=Path(log)
+    e.require(log.is_file() and not log.is_symlink() and 0<log.stat().st_size<=16*1024*1024,'E2_READER_LOG')
+    matches=[]
+    for line in log.read_bytes().splitlines():
+        if line.startswith(b'{'):
+            try: value=json.loads(line)
+            except (ValueError,UnicodeError):continue
+            if isinstance(value,dict) and value.get('status')=='E2_EXACT_HOST_QUALIFICATION_PASS':matches.append(value)
+    e.require(len(matches)==1,'E2_READER_REPORT_COUNT')
+    report=matches[0]
+    boot=t.ssrpc_bootstrap_identity(root)
+    e.require(boot==t.PTR_R8A_STATIC_BOOT,'E2_READER_BOOT')
+    source_blobs={k:git('rev-parse','HEAD:research/active_recovery/'+k) for k in E2_FILES}
+    for k,v in source_blobs.items():a.source(root,'research/active_recovery/'+k,v)
+    steps=exact_target_sources(root,sys.path)
+    workers=held_worker_sources(root)
+    spec=PathFinder.find_spec('brax',sys.path)
+    e.require(spec is not None and spec.origin is not None,'E2_READER_BRAX')
+    generated,brax=generated_held_source((Path(spec.origin).resolve().parent/'training/agents/ppo/train.py').read_bytes())
+    sha=lambda value:hashlib.sha256(value.encode()).hexdigest()
+    validate_host_report(report,head,source_blobs,{k:sha(v) for k,v in steps.items()},
+                         sha(generated),brax,{k:sha(v) for k,v in workers.items()},boot)
+    e.require(report['nvcc_compat_sha256']==t.H4R_LOCAL_SHA['nvcc_compat'],'E2_READER_NVCC_PIN')
+    e.require(t.ssrpc_static_no_native(),'E2_READER_POSTIMPORT')
+    print(json.dumps(dict(status='E2_INDEPENDENT_HOST_READER_PASS',head=head,
+          production_authorized=False,native_verified=False,typed_restore_verified=False,
+          final_admission_authorized=False,admission_status='HOLD'),
+          sort_keys=True,allow_nan=False),flush=True)
+
+
 def qualification_main(argv=None):
     """E2 exact target HOST only. Reuse the proven bootstrap, not old test receipt."""
     from . import hard30_admission as a
@@ -502,16 +596,17 @@ def qualification_main(argv=None):
          "'test_hard30.py','test_hard30_admission.py','hard30_extended.py','hard30_e2_binding.py','hard30_e2_ledger.py','test_hard30_extended.py','test_hard30_e2_ledger.py')"),
         ("        'research.active_recovery.test_hard30','research.active_recovery.test_hard30_admission'])",
          "        'research.active_recovery.test_hard30_extended','research.active_recovery.test_hard30_e2_ledger'])"),
-        ("suite.countTestCases()==18","suite.countTestCases()==36"),
-        ("result.testsRun==18","result.testsRun==36"),
+        ("suite.countTestCases()==18","suite.countTestCases()==E2_TEST_COUNT"),
+        ("result.testsRun==18","result.testsRun==E2_TEST_COUNT"),
         ("status='EXACT_HOST_QUALIFICATION_PASS'","status='E2_EXACT_HOST_QUALIFICATION_PASS'"),
         ("source_blobs=names,step_sha256=",
          "source_blobs=names,extended_source_blobs={k:git('rev-parse','HEAD:research/active_recovery/'+k) for k in ('hard30_extended.py','hard30_e2_binding.py','hard30_e2_ledger.py','test_hard30_extended.py','test_hard30_e2_ledger.py')},step_sha256="),
-        ("production_authorized=False,promotion_authorized=False)","production_authorized=False,final_admission_authorized=False,promotion_authorized=False)"),
+        ("production_authorized=False,promotion_authorized=False)","production_authorized=False,final_admission_authorized=False,promotion_authorized=False,admission_contract=admission_contract())"),
     ))
     ns=dict(vars(a),__name__=__name__,exact_target_sources=exact_target_sources,
             held_worker_namespace=held_worker_namespace,held_worker_sources=held_worker_sources,
-            generated_held_source=generated_held_source)
+            generated_held_source=generated_held_source,E2_TEST_COUNT=E2_TEST_COUNT,
+            admission_contract=admission_contract)
     exec(compile(code,'<E2 exact host qualification>','exec'),ns)
     return ns['qualification_main'](argv)
 
