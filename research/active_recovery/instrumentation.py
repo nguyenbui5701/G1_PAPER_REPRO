@@ -399,8 +399,8 @@ def uh_shadow_batch(jax, xp, x, before, watermark, *, advance):
                   &(v('completed')==(paid|done).astype(i))
                   &exact(xp,v('completion'),xp.where(done&~paid,f(c.COMPLETE),f(0))))
     def one(m, row):
-        n,eligible,safe_row,finished,was_paid,reset=row
-        valid=(reset|((m==c.STABLE)==was_paid))&(m>=0)&(m<=c.STABLE)
+        n,prev,eligible,safe_row,finished,was_paid,reset=row
+        valid=(reset|(((m==c.STABLE)==was_paid)&(m>=prev)))&(m>=0)&(m<=c.STABLE)
         m=xp.where(reset,i(0),m)
         active=eligible&safe_row&~was_paid&~reset
         novel=xp.where(active&~finished,xp.maximum(n-m,i(0)),i(0))
@@ -409,7 +409,7 @@ def uh_shadow_batch(jax, xp, x, before, watermark, *, advance):
         valid=valid&(~(active&finished)|(m==c.STABLE-1))
         nxt=xp.where(active&finished,i(c.STABLE),m+novel)
         return nxt,(early+finish,valid)
-    rows=(v('stable'),E,safe,done,paid,boundary)
+    rows=(v('stable'),old_stable,E,safe,done,paid,boundary)
     final,(h,valid)=jax.lax.scan(one,watermark,tuple(xp.swapaxes(a,0,1) for a in rows))
     h=xp.swapaxes(h,0,1)
     components=tuple(v(k) for k in c.COMPONENTS)
