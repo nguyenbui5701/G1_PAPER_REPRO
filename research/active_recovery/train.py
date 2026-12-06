@@ -108,18 +108,27 @@ def uhp_project_state(state,jax,np,*,reset=False):
 
 
 def uhp_matched_contract():
-    """Prospective matched contract only; does not authorize either arm."""
+    """Held single candidate; historical M37 is reference, not a runnable arm."""
     return dict(id='H4-IARL-V1-UH-PPO',parent_sha256=c.PARENT_SHA,
         parent_kind='M30_TYPED_FULLSTATE_RESET_EDGE',seed=1,
         shape=list(c.SHAPE),rollouts=[5,5,5,4,5,5,5,4],
         per_arm=dict(training=9961472,optimizer=1520,evaluation=4000,
                      train_reset_lanes=32768,eval_reset_lanes=4),
-        arms=dict(ctrl=dict(reward='V1',output='m463_runs/m470_h4_iarl_v1_uh_ctrl'),
-                  cand=dict(reward='V1_H_BUDGET',output='m463_runs/m470_h4_iarl_v1_uh_h_budget')),
+        arms=dict(cand=dict(reward='V1_H_BUDGET',output='m463_runs/m470_h4_iarl_v1_uh_h_budget')),
+        historical_control=dict(id='H4-M37-R3-R2/R4',source_ref='61c1ac12916274d65b0cac5b4f74b1f8e592aa07',
+            parent_sha256=c.PARENT_SHA,seed=1,training=9961472,optimizer=1520,unrolls=38,
+            exposure_pass=63,exposure_total=64,scientific_pass=10,scientific_total=14,
+            completion_credit=[1,0],training_status='TECHNICAL_PASS',
+            exposure_status='EXPOSURE_INCONCLUSIVE',scientific_status='SCIENTIFIC_NO_GO',
+            report_sha256='04077ab7a1aaf0c29bad2e6c250aeda8e3c0975bbfcace458f788c96c1107d5e',
+            terminal_sha256='528019b02197cf9981078c7eff17de22e695f8d6992293197b9d15a97dd7dd0d',
+            outer_log_sha256='52a260612d201570354b6b6888c9d85b0309d52e4269d3d03884d9a91e5d2ed3',
+            outer_receipt_sha256='fe61e9923e5a7322db094626d773fdadbd316e2690c03d0617c18f8d2ed155c5',
+            reference_kind='HISTORICAL_MATCHED_CONFIGURATION_NOT_FRESH_REPLICATION'),
         h=dict(episode_budget=.04,advance=.01,strict_ticks=10),u='UNCHANGED_V1',
         initial=dict(steps=25690112,adam=3920,normalizer=426770432),
         final=dict(steps=35651584,adam=5440,normalizer=436731904),
-        arm_order=['ctrl','cand'],regression_tests=14,
+        arm_order=['cand'],regression_tests=15,
         resources=dict(gpu_total_mib=12288,gpu_peak_fraction_max=.95,watchdog_seconds_per_arm=7200,
             regression_watchdog_seconds=3600,output_cap_per_arm=512*1024**2,
             log_cap_per_arm=16*1024**2,disk_reserve=2*1024**3),

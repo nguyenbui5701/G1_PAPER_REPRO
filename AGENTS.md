@@ -17,3 +17,6 @@ For M37 read docs/research_rules/{RESEARCH_NORTH_STAR,RESEARCH_MEMORY,M37_IARL_D
 
 ## v2.2.1 — Active IARL MASTER DIRECTIVE (V1-UH)
 Owner shorthand **Thực thi IARL MASTER DIRECTIVE** invokes [CORE_RULES.md v2.2.1](docs/research_rules/CORE_RULES.md). Preserve M30, S/P/T and original V1 reference; only separately numerically approved U0/H-budget interventions after Q1. C01–C12/A01–A07 mandatory. No RAP/REC/WBC reward additions, LC/RAC/CAP1 or architecture changes. Finish Q1 then matched bounded PPO/evaluation; no unnecessary diagnostic stages. Separate exact runtime and marker authority remains mandatory.
+
+## v2.2.2 — Owner clarification
+V1-UH trains candidate only; reuse accepted M37-R3-R2/R4 historical reference. Follow CORE_RULES v2.2.2; all separate numerical/marker/runtime gates remain mandatory.

@@ -757,3 +757,25 @@ class TestUHPBatch(unittest.TestCase):
                 z={**x,k:x[k].at[0,0].set(0)}
                 self.assertTrue(bool(jp.any(audit(data._replace(extras={'state_extras':z})))))
             self.assertTrue(bool(jp.any(audit(data,{**after,'uhp_watermark':jp.zeros(1,jp.int32)}))))
+
+class TestUHPCandidateOnly(unittest.TestCase):
+    def test_no_new_control_route(self):
+        from pathlib import Path
+        from unittest.mock import patch
+        from . import runtime as rt
+        from .train import uhp_matched_contract
+        contract=uhp_matched_contract()
+        self.assertEqual(set(contract['arms']),{'cand'})
+        self.assertEqual(contract['arm_order'],['cand'])
+        self.assertEqual(contract['historical_control']['parent_sha256'],contract['parent_sha256'])
+        self.assertEqual(contract['historical_control']['training'],contract['per_arm']['training'])
+        self.assertEqual(contract['historical_control']['optimizer'],contract['per_arm']['optimizer'])
+        self.assertEqual(rt.uhp_regression_path(Path('/tmp')),Path('/tmp')/(
+            contract['arms']['cand']['output']+'_regression.json'))
+        self.assertEqual(set(rt.UHP_ADAPTER_PINS),{'cand'})
+        with self.assertRaisesRegex(RuntimeError,'UHP_ARM'):
+            rt.uhp_output('ctrl')
+        with patch.object(rt,'uhp_authorization') as auth:
+            with self.assertRaisesRegex(RuntimeError,'UHP_CLI_ARM'):
+                rt.uhp_runtime_main(['ctrl'])
+            auth.assert_not_called()

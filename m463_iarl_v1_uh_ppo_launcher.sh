@@ -1,16 +1,15 @@
 #!/usr/bin/env bash
-# V1-UH matched two-arm bounded PPO, one invocation, no retry.
+# V1-UH candidate-only bounded PPO, one invocation, no retry.
 set -u -o pipefail
 if [[ $# != 1 || ! $1 =~ ^[0-9a-f]{40}$ ]]; then
   printf 'STOP: exact authorized HEAD required\n' >&2; exit 64
 fi
 expected=$1
 cd -- "$(dirname -- "$(readlink -f -- "$0")")" || exit 65
-# Both namespaces must be unused before the first one-use reservation.
-ctrl=m463_runs/m470_h4_iarl_v1_uh_ctrl
+# Only the new candidate namespace must be unused. M37 is historical.
 cand=m463_runs/m470_h4_iarl_v1_uh_h_budget
-for p in "$ctrl" "$cand" "${ctrl}_outer.log" "${cand}_outer.log" "${ctrl}_outer.receipt.json" "${cand}_outer.receipt.json" "${ctrl}_regression.json"; do
-  if [[ -e "$p" || -L "$p" ]]; then printf 'STOP: matched namespace already used: %s\n' "$p" >&2; exit 66; fi
+for p in "$cand" "${cand}_outer.log" "${cand}_outer.receipt.json" "${cand}_regression.json"; do
+  if [[ -e "$p" || -L "$p" ]]; then printf 'STOP: candidate namespace already used: %s\n' "$p" >&2; exit 66; fi
 done
 run_arm() {
 local arm=$1 out=$2 log receipt
@@ -90,9 +89,7 @@ PY
   args=(--checkpoint m430_seed1/checkpoint_pilot_20261114_120515_1722937_step_401080320.msgpack
         --restore-report m462_runs/typed_restore_20261120_162901.json
         --reward-report m463_runs/m470_h3_m1_2_independent_10M_20261124_183319_225465810/report.json)
-  if [[ "$arm" == ctrl ]]; then
-    timeout --signal=TERM --kill-after=10s 3600s "$py" -B -u -c 'import sys;from research.active_recovery.runtime import uhp_regression_main;uhp_regression_main(sys.argv[1:])' "${args[@]}"
-  fi
+  timeout --signal=TERM --kill-after=10s 3600s "$py" -B -u -c 'import sys;from research.active_recovery.runtime import uhp_regression_main;uhp_regression_main(sys.argv[1:])' "${args[@]}"
   "$py" -B -u -c 'import sys;from research.active_recovery.runtime import uhp_runtime_main;uhp_runtime_main(sys.argv[1:])' "$arm" "${args[@]}"
   printf 'IARL_UHP_%s_SUPERVISOR_EXIT_OK_PENDING_SA_REVIEW\n' "${arm^^}"
 ) 2>&1 8>&- 9>&- | (ulimit -f 16384 && exec tee -a /proc/self/fd/9) 8>&-
@@ -123,8 +120,5 @@ if (( rcs[0] != 0 || rcs[1] != 0 || receipt_rc != 0 )); then return 1; fi
 return 0
 }
 # Intentionally not an OR-list/if invocation: retain errexit inside the body.
-run_arm ctrl "$ctrl"
-rc=$?
-if (( rc != 0 )); then exit "$rc"; fi
 run_arm cand "$cand"
 exit $?

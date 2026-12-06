@@ -41,3 +41,5 @@ Follow EDIT-FIRST; report evidence, limits, GO/NO-GO and exact next step. No run
 
 
 **Latest active revision v2.2.1 (2026-12-06):** [IARL MASTER DIRECTIVE — V1-UH](CORE_RULES.md) supersedes the additive-only intervention scope of v2.2.0. Preserve M30/S/P/T, original V1 control and C01–C12/A01–A07. Complete Q1 then matched PPO/evaluation, only U/H candidate changes subject to separate numerical/runtime approval. No new native or marker authority.
+
+**Latest active revision v2.2.2 (2026-12-06):** [CORE_RULES](CORE_RULES.md) clarifies Owner-directed candidate-only PPO with retained M37 historical control; no fresh CTRL, no new runtime authority. All other v2.2.1 requirements preserved.

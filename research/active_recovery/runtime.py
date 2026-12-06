@@ -257,14 +257,13 @@ def extension_qualification_source(raw):
 # Matched V1/H-budget route. Neither historical V1 nor Q1 authority can open it.
 UHP_MARKER='H4IARL_V1_UH_PPO_GO'
 UHP_LAUNCHER='m463_iarl_v1_uh_ppo_launcher.sh'
-UHP_ADAPTER_PINS={'ctrl':'acc37857b75dd9c67014536fc679b3ee8eaff20c7515fa50dcd348b2b22a8b44',
-                  'cand':'9ce73ee4136d6d076c2b139c08516adc204f1fb720d6e40343e0136921134c76'}
-UHP_REGRESSION_COUNT=14
+UHP_ADAPTER_PINS={'cand':'9ce73ee4136d6d076c2b139c08516adc204f1fb720d6e40343e0136921134c76'}
+UHP_REGRESSION_COUNT=15
 _UHP_CONTEXT=None
 
 def uhp_output(arm):
     from .train import uhp_matched_contract
-    a.req(arm in ('ctrl','cand'),'UHP_ARM')
+    a.req(arm=='cand','UHP_ARM')
     return Path(uhp_matched_contract()['arms'][arm]['output'])
 
 def uhp_role(arm):
@@ -289,12 +288,12 @@ def uhp_pair_authorization(root):
     a.req(set(auth)==keys and auth['id']==uhp_matched_contract()['id']
           and type(auth['source_head']) is str and re.fullmatch('[0-9a-f]{40}',auth['source_head'])
           and h(auth['contract_sha256']) and h(auth['launcher_sha256'])
-          and set(auth['arms'])=={'ctrl','cand'},'UHP_AUTH_SCHEMA')
+          and set(auth['arms'])=={'cand'},'UHP_AUTH_SCHEMA')
     for pins in auth['arms'].values():
         a.req(set(pins)=={'held_sha256','generated_sha256','adapter_sha256'}
               and all(h(v) for v in pins.values()),'UHP_ARM_PINS')
-    a.req({arm:pins['adapter_sha256'] for arm,pins in auth['arms'].items()}==UHP_ADAPTER_PINS
-        and auth['arms']['ctrl']['held_sha256']==a.HELD_SHA,'UHP_FROZEN_ADAPTER_PINS')
+    a.req({arm:pins['adapter_sha256'] for arm,pins in auth['arms'].items()}==UHP_ADAPTER_PINS,
+        'UHP_FROZEN_ADAPTER_PINS')
     def git(*args):return a.git(root,*args).decode().strip()
     a.req(git('symbolic-ref','--short','HEAD')=='experiment/iarl-v1-recovery'
           and git('rev-parse','HEAD^')==auth['source_head']
@@ -317,7 +316,28 @@ def uhp_authorization(root,*,arm):
 def uhp_validate_inputs(root,auth):
     a.req(uhp_authorization(root,arm=auth['arm'])==auth
         and parent_evidence(root)['parent_pins']['m470_fullstate_step_025690112.msgpack']==c.PARENT_SHA,'UHP_INPUTS')
+    uhp_historical_reference(root,auth)
     uhp_regression_receipt(root,auth)
+
+def uhp_historical_reference(root,auth):
+    """Validate accepted historical ledger; never start or require a fresh CTRL."""
+    from .train import uhp_matched_contract
+    ref=uhp_matched_contract()['historical_control']
+    # The accepted history is copied in this experiment's tracked immutable base.
+    # The historical branch is not a local runtime dependency.
+    history=a.git(root,'show',auth['source_head']+':docs/research_rules/CURRENT_STATE.md')
+    a.req(all(ref[k].encode() in history for k in
+        ('report_sha256','terminal_sha256','outer_log_sha256','outer_receipt_sha256')),
+        'UHP_HISTORICAL_LEDGER')
+    # If retained raw training files are present, mismatches are material.
+    # Missing local copies do not force retraining; claims remain ledger-only.
+    out=Path(root)/'m463_runs/m470_h4_m37_iarl_v1_r2'
+    for p,k in ((out/'report.json','report_sha256'),(out/'supervisor.terminal.json','terminal_sha256'),
+                (Path(str(out)+'_outer.log'),'outer_log_sha256'),
+                (Path(str(out)+'_outer.receipt.json'),'outer_receipt_sha256')):
+        if p.exists() or p.is_symlink():
+            a.pin(p,ref[k])
+    return ref
 
 def uhp_reservation(root,out,auth,*,require_worker):
     import m463_push_ppo_train as t
@@ -444,7 +464,8 @@ def uhp_spec(*,arm):
     contract=uhp_matched_contract()
     return dict(id=contract['id']+'-'+arm.upper(),arm=arm,output=str(uhp_output(arm)),
         rollouts=list(t.PTR_CLEAR_ROLLOUTS),budget=dict(t.PTR_CLEAR_CAP),parent_sha256=c.PARENT_SHA,
-        objective=contract['arms'][arm]['reward'],regression_sha256=uhp_regression_receipt(a.ROOT,
+        objective=contract['arms'][arm]['reward'],historical_control=contract['historical_control'],
+        regression_sha256=uhp_regression_receipt(a.ROOT,
             uhp_authorization(a.ROOT,arm=arm)),promotion_authorized=False)
 
 def uhp_admit_arm(root,arm,auth):
@@ -468,7 +489,7 @@ def uhp_admit_arm(root,arm,auth):
     return ns
 
 def uhp_regression_path(root):
-    return Path(str(Path(root)/uhp_output('ctrl'))+'_regression.json')
+    return Path(str(Path(root)/uhp_output('cand'))+'_regression.json')
 
 def uhp_regression_receipt(root,auth):
     import m463_push_ppo_train as t
@@ -483,15 +504,15 @@ def uhp_regression_receipt(root,auth):
     return a.sha(p.read_bytes())
 
 def uhp_regression_main(argv):
-    """Single fresh CUDA regression inside the one-use outer CTRL command."""
+    """Single fresh CUDA regression inside the one-use candidate command."""
     import argparse,sys,unittest
     from .nq1 import import_pinned,regression_gpu_ok
     import m463_push_ppo_train as t
-    root=a.ROOT;auth=uhp_authorization(root,arm='ctrl')
+    root=a.ROOT;auth=uhp_authorization(root,arm='cand')
     role_conflicts()
     a.req(all(k not in os.environ for arm in ('ctrl','cand') for k in (uhp_role(arm),uhp_boot(arm))),
         'UHP_REGRESSION_ROLE')
-    out=root/uhp_output('ctrl')
+    out=root/uhp_output('cand')
     log=Path(str(out)+'_outer.log');receipt=Path(str(out)+'_outer.receipt.json')
     p=uhp_regression_path(root)
     a.req(not out.exists() and not out.is_symlink() and log.is_file() and not log.is_symlink()
@@ -503,8 +524,8 @@ def uhp_regression_main(argv):
     args=parser.parse_args(argv)
     pins=t.ptr_clear_bootstrap(args);boot=t.ssrpc_bootstrap_identity(root)
     a.req(boot==t.PTR_R8A_STATIC_BOOT,'UHP_BOOTSTRAP')
-    for arm in ('ctrl','cand'):
-        uhp_admit_arm(root,arm,uhp_authorization(root,arm=arm))
+    uhp_historical_reference(root,auth)
+    uhp_admit_arm(root,'cand',auth)
     compat=Path(pins['nvcc_compat']).resolve()
     a.req(compat==root.parent/'G1_M4_0_G1_PPO_ONE_UPDATE_SMOKE_V1/nvcc_compat.py','UHP_NVCC_PATH')
     a.pin(compat,t.H4R_LOCAL_SHA['nvcc_compat'])
@@ -519,7 +540,7 @@ def uhp_regression_main(argv):
               and jax.process_count()==jax.local_device_count()==1,'UHP_REGRESSION_CUDA')
         suite=unittest.defaultTestLoader.loadTestsFromNames([
             'research.active_recovery.test_nq1_core.'+name
-            for name in ('TestUH02','TestUH03','TestUHPHeld','TestUHPLedger','TestUHPBatch')])
+            for name in ('TestUH02','TestUH03','TestUHPHeld','TestUHPLedger','TestUHPBatch','TestUHPCandidateOnly')])
         a.req(suite.countTestCases()==UHP_REGRESSION_COUNT,'UHP_REGRESSION_COUNT')
         result=unittest.TextTestRunner(verbosity=2,failfast=True).run(suite)
         a.req(result.wasSuccessful() and result.testsRun==UHP_REGRESSION_COUNT and not result.skipped
@@ -531,33 +552,11 @@ def uhp_regression_main(argv):
         bootstrap_sha256=boot,gpu=gpu),exclusive=True)
     print('UHP_REGRESSION_PASS',flush=True)
 
-def uhp_control_complete(root):
-    """Candidate cannot start without accepted technical CTRL terminal evidence."""
-    import m463_push_ppo_train as t
-    auth=uhp_authorization(root,arm='ctrl');out=Path(root)/uhp_output('ctrl')
-    log=Path(str(out)+'_outer.log');receipt=Path(str(out)+'_outer.receipt.json')
-    r=a.read(receipt)
-    a.req(set(r)=={'status','arm','authorization_head','outer_rc','tee_rc','stored_log_bytes',
-        'outer_log_sha256','promotion_authorized'} and r['status']=='CAPTURE_COMPLETE'
-        and r['arm']=='ctrl' and r['authorization_head']==t.ptr_head(root)
-        and r['outer_rc']==r['tee_rc']==0 and r['promotion_authorized'] is False
-        and log.is_file() and not log.is_symlink() and 0<log.stat().st_size<=16*1024**2
-        and r['stored_log_bytes']==log.stat().st_size,'UHP_CTRL_RECEIPT')
-    a.pin(log,r['outer_log_sha256'])
-    lines=log.read_bytes().splitlines()
-    a.req(lines.count(b'IARL_UHP_SUPERVISOR_COMPLETE')==1 and
-        lines.count(b'IARL_UHP_CTRL_OUTER_BODY_RC=0')==1,'UHP_CTRL_LOG')
-    ns=uhp_admit_arm(root,'ctrl',auth)
-    result=a.read(out/'attempt_result.json')
-    return ns['ptr_clear_lat_read_final'](root,result['report_sha256'],auth)
-
 def uhp_runtime_main(argv):
-    a.req(bool(argv) and argv[0] in ('ctrl','cand'),'UHP_CLI_ARM')
+    a.req(bool(argv) and argv[0]=='cand','UHP_CLI_ARM')
     arm=argv[0];root=a.ROOT;auth=uhp_authorization(root,arm=arm)
     role_conflicts()
-    other='cand' if arm=='ctrl' else 'ctrl'
-    a.req(uhp_role(other) not in os.environ and uhp_boot(other) not in os.environ,'UHP_CROSS_ARM_ROLE')
+    a.req(uhp_role('ctrl') not in os.environ and uhp_boot('ctrl') not in os.environ,'UHP_CROSS_ARM_ROLE')
     uhp_validate_inputs(root,auth)
-    if arm=='cand':uhp_control_complete(root)
     ns=uhp_admit_arm(root,arm,auth)
     return ns['ptr_clear_lat_runtime_main'](argv[1:])
