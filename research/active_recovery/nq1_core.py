@@ -428,3 +428,147 @@ def uh_control_witness(xp, model, data, targets, joint_excess, ctrl_excess):
     return dict(targets=targets.astype(f),ctrl=ctrl.astype(f),ctrl_range=cr.astype(f),
                 ctrl_limited=cm.astype(i),joint=q.astype(f),joint_range=qr.astype(f),
                 joint_limited=qm.astype(i),target_ctrl_match=match,valid=valid)
+
+
+# V1-UH native qualification uses a separate artifact schema; NQ1 is unchanged.
+UH_ADVANCE=.01
+UH_STRATA=('nominal','eligible_safe','eligible_unsafe','other')
+UH_CONTROL={**{'uh_'+k:((29,),'float32') for k in ('targets','ctrl','joint')},
+            **{'uh_'+k:((29,2),'float32') for k in ('ctrl_range','joint_range')},
+            **{'uh_'+k:((29,),'int32') for k in ('ctrl_limited','joint_limited')},
+            'uh_valid':((),'bool'),'uh_target_ctrl_match':((),'bool')}
+UH_COMPONENTS=('stability','placement','transfer','priority','completion')
+UH_EXTRA={**{k:((),'float32') for k in ('ptr_tilt','iarl_base','iarl_track_l','iarl_track_a','truncation')},
+          **{'iarl_'+k:((),'float32') for k in (*UH_COMPONENTS,*('marginal_'+k for k in UH_COMPONENTS))},
+          **{k:((),'int32') for k in ('m463_no_push','iarl_stable','iarl_completed','iarl_mode','iarl_latest_age','iarl_chain_age')}}
+UH_DERIVED={**{k:((),'float32') for k in ('uh_u0','uh_h_budget','uh_combined','uh_h_credit')},
+            'uh_blockers':((6,),'bool'),'uh_completion_suppressed':((),'bool'),
+            'uh_stable_before':((),'int32'),'uh_paid_before':((),'bool'),'uh_signed':((11,),'float32')}
+# Actual Brax truncation is float32 in the pinned wrapper.
+UH_X_FIELDS=tuple(k for k in sample_schema() if k not in
+    ('actor','action','pre_physical','post_physical','reward','v1_reward','discount'))+tuple(UH_EXTRA)+tuple(UH_CONTROL)
+
+def uh_sample_schema():
+    return {**sample_schema(),**UH_EXTRA,**UH_CONTROL,**UH_DERIVED}
+
+def uh_control_schema(xp):
+    return {k:xp.zeros(shape,dtype=dtype) for k,(shape,dtype) in UH_CONTROL.items()}
+
+def uh_check_evidence(np,e):
+    require(set(e)=={'valid','bad_rows','lanes','ledger','sample','watermark','watermark_before'},'UH_EVIDENCE_KEYS')
+    require(np.asarray(e['valid']).shape==() and np.asarray(e['valid']).dtype==np.bool_
+            and bool(e['valid']) and int(e['bad_rows'])==0,'UH_ACTUAL_BATCH')
+    require(np.array_equal(e['lanes'],np.arange(0,8192,128,dtype=np.int32)),'UH_LANES')
+    for k in ('watermark','watermark_before'):
+        a=e[k];require(a.shape==(8192,) and a.dtype==np.int32 and np.all((a>=0)&(a<=10)),'UH_WATERMARK')
+    z=e['sample'];spec=uh_sample_schema()
+    require(set(z)==set(spec),'UH_SAMPLE_KEYS')
+    for k,(tail,dtype) in spec.items():
+        a=z[k];require(a.shape==(LANES,TICKS)+tail and a.dtype==np.dtype(dtype) and np.isfinite(a).all(),'UH_SAMPLE_SCHEMA '+k)
+    original={k:z[k] for k in sample_schema()}
+    physical_qualification(np,original)
+    require(z['reward'].tobytes()==z['v1_reward'].tobytes() and all(np.all(z[k]==0) for k in
+            ('iarlex_rap','iarlex_rec','iarlex_desired')),'UH_ACTUAL_V1_ONLY')
+    require(np.all(z['uh_valid']&z['uh_target_ctrl_match']) and z['uh_targets'].tobytes()==z['uh_ctrl'].tobytes(),'UH_CTRL_BINDING')
+    requested_control_audit(np,z['uh_ctrl'],z['uh_ctrl_range'],z['uh_ctrl_limited'],z['r12_ctrl_excess'])
+    requested_control_audit(np,z['uh_joint'],z['uh_joint_range'],z['uh_joint_limited'],z['r12_joint_excess'])
+    E=z['iarl_eligible']==1;safe=z['iarl_safe']==1;boundary=z['h4_boundary']==1;done=z['iarl_complete_event']==1
+    require(all(np.isin(z[k],(0,1)).all() for k in ('m463_no_push','iarl_completed','truncation'))
+            and np.all((z['iarl_stable']>=0)&(z['iarl_stable']<10)),'UH_CARRY_RANGE')
+    require(np.all(~E|(z['m463_no_push']==0)) and not np.any((z['uh_h_credit']>0)&(~E|~safe|boundary)),'UH_H_GATE')
+    base=z['iarl_base'];parts=tuple(z['iarl_'+k] for k in UH_COMPONENTS)
+    u0=u_zero_shadow(np,base,parts,z['v1_reward'],E)
+    require(u0.tobytes()==z['uh_u0'].tobytes(),'UH_U0_REPLAY')
+    # Independent sampled H accounting, including exact reset and cross-unroll watermark.
+    prev=z['uh_stable_before'];paid=z['uh_paid_before'];after=z['iarl_stable']
+    require(np.array_equal(prev[:,1:],np.where(boundary[:,1:],0,after[:,:-1]))
+            and np.array_equal(paid[:,1:],~boundary[:,1:]&(z['iarl_completed'][:,:-1]==1)),'UH_ROW_EDGE')
+    f=np.float32
+    gates=np.stack((safe,z['iarl_mode']!=0,z['iarl_risk_post']<=f(.20),z['ptr_tilt']<=f(15),
+                    z['iarl_track_l']>=np.exp(f(-.20**2/.25)),
+                    z['iarl_track_a']>=f(.75)*np.exp(f(-.30**2/.25))),axis=-1)
+    require(np.array_equal(z['uh_blockers'],E[...,None]&~gates),'UH_H_BLOCKERS')
+    streak=np.where(E&gates.all(axis=-1),prev+1,0)
+    want_done=(streak>=10)&(z['iarl_latest_age']>=10)
+    keep=E&~want_done&(z['iarl_latest_age']<100)&(z['iarl_chain_age']<150)
+    require(np.array_equal(done,want_done) and np.array_equal(after,np.where(keep,streak,0))
+            and np.array_equal(z['iarl_completed']==1,paid|done)
+            and np.array_equal(z['uh_completion_suppressed'],paid&done),'UH_H_CHRONOLOGY')
+    m=e['watermark_before'][e['lanes']].copy();h=np.zeros_like(base)
+    for t in range(TICKS):
+        require(np.all(boundary[:,t]|(m>=prev[:,t])),'UH_WATERMARK_LOST')
+        q=h_budget_shadow(np,m,after[:,t],E[:,t],safe[:,t],done[:,t],paid[:,t],boundary[:,t],advance=UH_ADVANCE)
+        # Repeat the explicitly float32 native arithmetic, independent of JAX.
+        m0=np.where(boundary[:,t],0,m);novel=np.maximum(q['highwater']-m0,0)
+        h[:,t]=np.where(done[:,t]&~paid[:,t],f(.04)-m0.astype(f)*f(UH_ADVANCE/10),
+                         novel.astype(f)*f(UH_ADVANCE/10))
+        m=q['highwater']
+    require(np.array_equal(m,e['watermark'][e['lanes']]) and np.allclose(h,z['uh_h_credit'],rtol=0,atol=4e-9),'UH_H_REPLAY')
+    def compose(parts):
+        acc=np.zeros_like(base)
+        for a in parts:acc=(acc+a).astype(f)
+        return np.where(E&(acc!=0),base+acc,base).astype(f)
+    for name,part in (('uh_h_budget',(*parts[:4],z['uh_h_credit'])),
+                      ('uh_combined',(*parts[:3],np.zeros_like(base),z['uh_h_credit']))):
+        require(compose(part).tobytes()==z[name].tobytes(),'UH_SHADOW_REPLAY '+name)
+    ledger=e['ledger']
+    require(all(np.asarray(v).shape==() and np.isfinite(v) for v in ledger.values()),'UH_LEDGER_FINITE')
+    require(sum(ledger['uh_'+k+'_rows'] for k in UH_STRATA)==ROWS,'UH_STRATA_PARTITION')
+    for label in UH_STRATA:
+        count=ledger['uh_'+label+'_rows'];require(0<=count<=ROWS and count==int(count),'UH_STRATA_COUNT')
+        for treatment in ('u0','h','both'):
+            for metric in ('reward_delta','raw_delta','norm_delta'):
+                q=ledger['uh_'+label+'_'+treatment+'_'+metric+'_positive']
+                require(0<=q<=count and q==int(q),'UH_STRATA_POSITIVE')
+    return True
+
+def uh_save_unroll(np,out,index,e):
+    require(type(index) is int and 1<=index<=UNROLLS,'UH_INDEX')
+    uh_check_evidence(np,e)
+    p=Path(out)/f'unroll_{index:02d}.npz'
+    z={**e['sample'],**{k:e[k] for k in ('lanes','watermark','watermark_before')}}
+    with p.open('xb') as f:
+        np.savez(f,**z);f.flush();os.fsync(f.fileno())
+    require(sum(x.stat().st_size for x in Path(out).glob('*.npz'))<=ARTIFACT_CAP,'UH_ARTIFACT_CAP')
+    return dict(index=index,rows=index*ROWS,bytes=p.stat().st_size,sha256=sha(p),
+                ledger={k:float(v) for k,v in e['ledger'].items()})
+
+def uh_replay_unrolls(np,out,records,*,coordination=None):
+    from zipfile import ZipFile
+    out=Path(out);require(0<len(records)<=UNROLLS,'UH_REPLAY_COUNT')
+    blocks=[];all_blocks=[];total=0;m=np.zeros(8192,np.int32);prev=None
+    for i,r in enumerate(records,1):
+        p=out/f'unroll_{i:02d}.npz';require(r['index']==i and r['rows']==i*ROWS and p.is_file() and not p.is_symlink(),'UH_REPLAY_ORDER')
+        total+=p.stat().st_size;require(total<=ARTIFACT_CAP and r['bytes']==p.stat().st_size and r['sha256']==sha(p),'UH_REPLAY_PIN')
+        keys=(*uh_sample_schema(),'lanes','watermark','watermark_before')
+        with ZipFile(p) as f:
+            require(len(f.infolist())==len(keys) and set(f.namelist())=={k+'.npy' for k in keys}
+                    and sum(q.file_size for q in f.infolist())<=ARTIFACT_CAP,'UH_REPLAY_ZIP')
+        with np.load(p,allow_pickle=False) as z:
+            e=dict(valid=np.bool_(True),bad_rows=np.int32(0),ledger=r['ledger'],
+                   sample={k:z[k] for k in uh_sample_schema()},**{k:z[k] for k in keys if k in ('lanes','watermark','watermark_before')})
+        uh_check_evidence(np,e);require(np.array_equal(e['watermark_before'],m),'UH_UNROLL_WATERMARK')
+        m=e['watermark'];x=e['sample'];b=x['h4_boundary'][:,0]==1
+        old_stable=np.zeros(LANES,np.int32) if prev is None else prev['iarl_stable'][:,-1]
+        old_paid=np.zeros(LANES,bool) if prev is None else prev['iarl_completed'][:,-1]==1
+        require(np.array_equal(x['uh_stable_before'][:,0],np.where(b,0,old_stable))
+                and np.array_equal(x['uh_paid_before'][:,0],~b&old_paid),'UH_UNROLL_H_CARRY')
+        prev=x;all_blocks.append(x);blocks.append({k:x[k] for k in sample_schema()})
+    require({p.name for p in out.glob('unroll_*.npz')}=={f'unroll_{i:02d}.npz' for i in range(1,len(records)+1)},'UH_REPLAY_INVENTORY')
+    x={k:np.concatenate([b[k] for b in all_blocks],axis=1) for k in uh_sample_schema()}
+    physical=retained_r03_r05_audit(np,blocks);events=physical['events']
+    for event in events:
+        lane=event['lane'];start=event['start'];sl=slice(start,start+event['ticks'])
+        event['shadow_gae_sums']=x['uh_signed'][lane,sl].astype(np.float64).sum(axis=0).tolist()
+        event['shadow_reward_sums']=[float((x[k][lane,sl].astype(np.float64)-x['v1_reward'][lane,sl]).sum())
+                                     for k in ('uh_u0','uh_h_budget','uh_combined')]
+    return dict(native_rows=len(records)*ROWS,bytes=total,
+        outcomes=trace_summary(np,blocks,coordination=coordination),events=events,
+        control=requested_control_audit(np,x['uh_ctrl'],x['uh_ctrl_range'],x['uh_ctrl_limited'],x['r12_ctrl_excess']),
+        joint=requested_control_audit(np,x['uh_joint'],x['uh_joint_range'],x['uh_joint_limited'],x['r12_joint_excess']),
+        h_blockers=x['uh_blockers'].sum(axis=(0,1)).tolist(),h_positive=int((x['uh_h_credit']>0).sum()),
+        h_suppressed=int(x['uh_completion_suppressed'].sum()),h_credit=float(x['uh_h_credit'].astype(np.float64).sum()),
+        signed_columns=['baseline_raw','baseline_norm','u0_raw_delta','u0_norm_delta','h_raw_delta','h_norm_delta',
+                        'u0_value_delta','h_value_delta','both_raw_delta','both_norm_delta','both_value_delta'],
+        full_batch_strata={k:sum(r['ledger'][k] for r in records) for k in records[0]['ledger'] if k.startswith('uh_')},
+        actual_signed_native_gae='SAMPLED_FIXED_CRITIC',learning_efficacy='UNPROVEN')
