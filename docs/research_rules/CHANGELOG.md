@@ -1260,3 +1260,7 @@ Owner authorizes distinct exact consumed R2 root-only closure, separate DEV mark
 
 ## v2.3.4 — V1-SCPHC: State-Conditioned Progressive Hard Curriculum (Owner NEXT, 2026-12-07 ICT)
 Documentation-only revision: supersede active v2.3.3 hard-stratum research direction; preserve prior evidence, 20/48/32 and frozen controls, no marker or runtime authority. See CORE_RULES for R1–R3, ACTIVE_EXPERIMENT for next design. Reviewed revert only.
+
+
+### V1-SCPHC R1–R3 — integrated research design (2026-12-07 ICT)
+Design-only record under v2.3.4; no new rules version or authorization. Detailed R1–R3 proposed numerical defaults, source path audit and bounded diagnostic in ACTIVE_EXPERIMENT. No root or executable changes.
