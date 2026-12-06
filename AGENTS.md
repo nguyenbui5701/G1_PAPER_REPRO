@@ -33,3 +33,6 @@ Apply CORE_RULES v2.3.2 with v2.3.0–1 inherited. Qualification is exact source
 
 ## v2.3.3 — Active Hard30M Extended curriculum
 Follow CORE_RULES v2.3.3, latest CURRENT_STATE and ACTIVE_EXPERIMENT. Held E1 pure kernels implemented; E2 native binding/ledger/reader pending. Original Hard30M 18/18 receipt is historical, not extended readiness. No native or training authority; keep Branch A active, Branch B held.
+
+## v2.3.4 — Active V1-SCPHC research
+**Thực thi IARL MASTER DIRECTIVE** invokes CORE_RULES v2.3.4. Owner approves progressive state-conditioned research only within the 32% hard curriculum; preserve nominal/ordinary, M37 original V1 and all frozen science. Latest CURRENT_STATE/ACTIVE_EXPERIMENT govern. Historical DEV consumed; no new marker, native or SGD authority.

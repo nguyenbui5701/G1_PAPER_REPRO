@@ -52,3 +52,5 @@ Follow EDIT-FIRST; report evidence, limits, GO/NO-GO and exact next step. No run
 **Latest active revision v2.3.2 (2026-12-06 ICT):** V1-Hard30M exact held qualification and per-stratum lifecycle ledger. CPU/source qualification is not runtime GO; see CORE_RULES and latest ACTIVE_EXPERIMENT.
 
 **Latest active revision v2.3.3 (2026-12-06 ICT):** V1-Hard30M Extended Failure-Driven Experience Curriculum; see CORE_RULES and latest CURRENT_STATE/ACTIVE_EXPERIMENT. Held E1 pure implementation only; final production admission remains HOLD until E2 integration and review.
+
+**Latest active revision v2.3.4 (2026-12-07 ICT):** [V1-SCPHC MASTER DIRECTIVE](CORE_RULES.md), state-conditioned progressive hard curriculum research, only 32% hard stratum affected; exact numerical design and runtime HOLD. Read newest CURRENT_STATE and ACTIVE_EXPERIMENT.

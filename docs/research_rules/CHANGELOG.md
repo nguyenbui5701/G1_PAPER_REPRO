@@ -1256,3 +1256,7 @@ Owner requests immediate progress to evaluation under MASTER DIRECTIVE v2.3.3. E
 
 ### V1-Hard30M E2-R2 DEV — Owner explicit runtime GO / focused integrated delta (2026-12-07 ICT)
 Owner authorizes distinct exact consumed R2 root-only closure, separate DEV marker, one candidate-only 12 groups/60 logical/max44808 physical/12 resets/zero SGD, all 14 frozen gates and same-case M37 comparison, no preparation run/CTRL/retrain/retry/promotion/holdout. Reopened actual uploaded ZIP CRC and 11+2 SHA256 match, 228/228 in completed report. Add six focused host-only checks in adapter before reservation: historical identity and final counters, wrong old contract/arm/generated rejection, nine locked training routes, historical reader bad status/counter rejection, exact evaluator/subprocess/policy routing, frozen protocol and pre-JAX bootstrap ordering. Positive full E2 historical reader and archived comparators required in same command. No native target execution or full local target tests by SA; owner runtime pending. Branch A ACTIVE/B HOLD. Preserve frozen training/evaluator sources. Reviewed revert only.
+
+
+## v2.3.4 — V1-SCPHC: State-Conditioned Progressive Hard Curriculum (Owner NEXT, 2026-12-07 ICT)
+Documentation-only revision: supersede active v2.3.3 hard-stratum research direction; preserve prior evidence, 20/48/32 and frozen controls, no marker or runtime authority. See CORE_RULES for R1–R3, ACTIVE_EXPERIMENT for next design. Reviewed revert only.
