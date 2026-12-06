@@ -452,7 +452,7 @@ def held_worker_sources(root):
          '        normalizer=h4x_normalizer_expected(np,normalizer,"float32",min(40,n-start))\n'
          '    if normalizer.item()!=expected["normalizer"]:raise RuntimeError("E2_NORMALIZER_CONTRACT")\n'),
         ("h4x_normalizer_expected(np,PTR_CLEAR_LAT_START[2],'float32',n).item()",
-         "normalizer.item()"),
+         "float(normalizer)"),
     ))
     callback=patch(src['ptr_clear_lat_chunk_callback'],(
         ('iarl_check_chunk(row);check_exposure(row)',"iarl_check_chunk(row)\n        row['extended']=collect_committed(np,jax,j,env_state,metrics,rows[-2]['extended']['after'] if j%4!=1 else None)"),
@@ -611,7 +611,24 @@ def independent_host_reader(log,head):
 # Final candidate-only production projection. No root marker is issued here.
 # The accepted 38-test host receipt is evidence for the OLD exact source;
 # Final admission delta regressions include the full Hard30 counter schedule.
-PRODUCTION_MARKER='H4IARL_V1_HARD30M_E2_GO'
+PRODUCTION_MARKER='H4IARL_V1_HARD30M_E2_R1_GO'
+PRODUCTION_ID='H4-IARL-V1-HARD30M-E2-R1'
+PRODUCTION_OUTPUT='m463_runs/m470_h4_iarl_v1_hard30m_e2_r1'
+PRIOR_STOP_HEAD='42d63c40a48f965a4ccd9117164fea37016b1c9a'
+PRIOR_STOP_PINS={
+    'report.json':'9adf59f9dc45607fefd57c6216c46751df840fb4605fd0eb0b8a862c2aed3573',
+    'supervisor.failed.json':'8f73bdf2fa6094d24f2a52f1d9352f9393603d46f1bfefb20f232bb1d9de1d1f',
+    'attempt_result.json':'8f73bdf2fa6094d24f2a52f1d9352f9393603d46f1bfefb20f232bb1d9de1d1f',
+    'attempt.json':'7f4c96776aeae8d34bc48afc949252abcc57ac90d5622c8e9ce4c593797cbf9a',
+    'worker.started.json':'9d897043840dc94bba9e0d32a72df3be2e7bb403814b9c3d55d3e1a13b0bceab',
+    'dispatch.started.json':'8328d64f20cf518cf818ab4fd7ad60b2078b00afbe4d3dfdff592c90b40d3b8d',
+    'worker.log':'263e58b883a1196c01a662c209cfe8eaa46b6c234d06cda7c0342ab5790d93c7',
+    'm463_brax_ppo_instrumented.py':'cf29145f04013708912e26299aaf0020b3d140f2f8187dfc3c9e9acc246ba1e1',
+}
+PRIOR_STOP_OUTER={
+    '_outer.log':'428b454c5338ca85c86a0ea8309d4835a46bc0ba505c484f1e055246f26b9eb4',
+    '_outer.receipt.json':'136a8f7c59f649d3c4a6d030dbc7180273b30502f095083fb03249cdb28005d5',
+}
 PRODUCTION_LAUNCHER='m463_iarl_v1_hard30m_e2_launcher.sh'
 ACCEPTED_HOST_HEAD='446c1e2efd3f7c57ec8be7be89c0afe53f4cf6f0'
 ACCEPTED_HOST_LOG='5036bab82ed05c82348e7453b6594198a406d67dc751cbd2db1c53f0ec0c68c7'
@@ -623,7 +640,9 @@ _PRODUCTION_CONTEXT=None
 def production_contract():
     from . import hard30_admission as a
     q=admission_contract()
-    q.update(accepted_host_head=ACCEPTED_HOST_HEAD,accepted_host_tests=38,
+    q.update(id=PRODUCTION_ID,output=PRODUCTION_OUTPUT,prior_stop_head=PRIOR_STOP_HEAD,
+             prior_stop_pins=dict(PRIOR_STOP_PINS),prior_stop_outer=dict(PRIOR_STOP_OUTER),
+             accepted_host_head=ACCEPTED_HOST_HEAD,accepted_host_tests=38,
              accepted_host_log_sha256=ACCEPTED_HOST_LOG,
              accepted_host_receipt_sha256=ACCEPTED_HOST_RECEIPT,
              held_generated_sha256=ACCEPTED_HELD_SHA,delta_tests=4,
@@ -654,7 +673,7 @@ def production_generated_source(raw):
 
 
 def production_authorization(root):
-    """Exact future root-only marker; rejects the old consumed UHP marker."""
+    """Exact R1 root-only marker; rejects every earlier consumed marker."""
     import hashlib,json,re,subprocess
     from . import hard30 as h,acceptance as a
     root=Path(root).resolve();raw=(root/'G1_RESEARCH_RULES.md').read_bytes()
@@ -664,7 +683,7 @@ def production_authorization(root):
     auth=json.loads(markers[0][len(prefix):])
     keys={'id','arm','output','source_head','contract_sha256','generated_sha256','projection_sha256','launcher_sha256','parent_sha256'}
     e.require(set(auth)==keys and auth['id']==production_contract()['id'] and auth['arm']=='cand'
-              and auth['output']==h.OUT and auth['parent_sha256']==h.PINS[h.FULL]
+              and auth['output']==PRODUCTION_OUTPUT and auth['parent_sha256']==h.PINS[h.FULL]
               and type(auth['source_head']) is str and re.fullmatch('[0-9a-f]{40}',auth['source_head']) is not None
               and all(type(auth[k]) is str and re.fullmatch('[0-9a-f]{64}',auth[k]) is not None
                       for k in ('contract_sha256','generated_sha256','projection_sha256','launcher_sha256','parent_sha256')),'E2_PRODUCTION_AUTH_SCHEMA')
@@ -680,10 +699,21 @@ def production_authorization(root):
     return auth
 
 
+def validate_prior_stop(root):
+    """Preserve the exact failed E2 attempt; never reuse its namespace."""
+    from . import hard30 as h
+    old=Path(root).resolve()/h.OUT
+    e.require(old.is_dir() and not old.is_symlink() and not old.parent.is_symlink()
+              and {p.name for p in old.iterdir()}==set(PRIOR_STOP_PINS),'E2_R1_PRIOR_INVENTORY')
+    for name,sha in PRIOR_STOP_PINS.items():h.pin(old/name,sha)
+    for suffix,sha in PRIOR_STOP_OUTER.items():h.pin(Path(str(old)+suffix),sha)
+
+
 def validate_production_inputs(root,auth):
     from . import hard30 as h
     root=Path(root).resolve()
     e.require(production_authorization(root)==auth,'E2_PRODUCTION_INPUT_AUTH')
+    validate_prior_stop(root)
     path=root/'m463_runs/m470_h4_iarl_v1_hard30m_e2_host_446c1e2'
     h.pin(path/'_outer.log',ACCEPTED_HOST_LOG)
     h.pin(path/'_outer.receipt.json',ACCEPTED_HOST_RECEIPT)
@@ -717,6 +747,7 @@ def production_worker_namespace(root,auth):
     root=Path(root).resolve()
     e.require(production_authorization(root)==auth,'E2_NAMESPACE_AUTH')
     ns=held_worker_namespace(root)
+    ns['PTR_CLEAR_LAT_OUT']=Path(PRODUCTION_OUTPUT)
     legacy=a.source(root,'m463_push_ppo_train.py',a.LEGACY['m463_push_ppo_train.py'])
     # This reservation is generic after its globals are rebound to the
     # unique Hard30 output, role and bootstrap variables.
@@ -726,7 +757,7 @@ def production_worker_namespace(root,auth):
         e.require(production_authorization(root)==auth,'E2_ENTRY_AUTH')
     def worker_gate(r,out,got):
         entry_gate()
-        e.require(Path(r)==root and out==root/h.OUT and got==auth
+        e.require(Path(r)==root and out==root/PRODUCTION_OUTPUT and got==auth
                   and os.environ.get(ns['PTR_CLEAR_LAT_ROLE'])=='producer','E2_WORKER_GATE')
     def prepare(r,out,got,config):
         global _PRODUCTION_CONTEXT
@@ -756,7 +787,7 @@ def production_worker_namespace(root,auth):
         ctx['callbacks']=(audit,abort,chunk);ctx['epoch_fn']=epoch_fn
     def spec():
         q=production_contract()
-        return dict(id=q['id'],arm='cand',output=h.OUT,rollouts=list(h.ROLLOUTS),
+        return dict(id=q['id'],arm='cand',output=PRODUCTION_OUTPUT,rollouts=list(h.ROLLOUTS),
                     budget=dict(a.CAP),parent_sha256=h.PINS[h.FULL],promotion_authorized=False)
     ns.update(ptr_clear_lat_authorization=production_authorization,
               ptr_clear_lat_validate_inputs=validate_production_inputs,
@@ -857,6 +888,7 @@ def production_describe():
     import m463_push_ppo_train as t
     root=Path(__file__).resolve().parents[2]
     e.require(t.ssrpc_static_no_native() and t.ssrpc_bootstrap_identity(root)==t.PTR_R8A_STATIC_BOOT,'E2_DESCRIBE_BOOT')
+    validate_prior_stop(root)
     spec=PathFinder.find_spec('brax',sys.path)
     e.require(spec is not None and spec.origin is not None,'E2_DESCRIBE_BRAX')
     source,original=production_generated_source((Path(spec.origin).resolve().parent/'training/agents/ppo/train.py').read_bytes())
@@ -875,7 +907,8 @@ def production_describe():
     projection=dict(step_sha256={k:sha(v) for k,v in steps.items()},
                     worker_sha256={k:sha(v) for k,v in workers.items()},
                     constructor_sha256={k:sha(v) for k,v in constructors.items()})
-    return dict(head=t.ptr_head(root),contract_sha256=sha(a.canon(production_contract())),
+    return dict(head=t.ptr_head(root),id=PRODUCTION_ID,output=PRODUCTION_OUTPUT,
+                contract_sha256=sha(a.canon(production_contract())),
                 generated_sha256=sha(source),brax_sha256=original,
                 projection_sha256=sha(a.canon(projection)),**projection,
                 launcher_sha256=hashlib.sha256((root/PRODUCTION_LAUNCHER).read_bytes()).hexdigest(),
