@@ -1204,3 +1204,5 @@ Explicit active MASTER DIRECTIVE shorthand and V1-Hard30M held integration revie
 Hard30M R3 held qualification preparation, per-stratum actual lifecycle checks and proposed independent hard coverage gates, exact target CPU qualification entrypoint. No change to approved training contract or historical gates. Runtime HOLD.
 
 - v2.3.2 R3-R1 correction: apply existing pinned NVCC repair before any JAX import, exact 18-test inventory and unambiguous planned-versus-actual budget receipt. No governance or scientific contract change.
+
+- v2.3.2 evidence update: R3-R1 target 18/18 host PASS, exact parent byte/untyped inspection and held projections verified by target report. No rule/algorithm change or runtime authority; native typed restore remains HOLD.
