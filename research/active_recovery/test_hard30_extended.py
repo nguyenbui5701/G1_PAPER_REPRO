@@ -183,6 +183,7 @@ class E2BindingTest(unittest.TestCase):
         s=h.begin(np,np.array([2,4]),np.array([0,3]),240,2)
         self.assertTrue(all(v.shape==(2,) and v.dtype==np.int32 for v in s.values()))
         s['count'][:]=1;s['last'][:]=300;s['age'][:]=250
+        np.testing.assert_array_equal(s['outcome'],[h.LIVE,h.LIVE]);np.testing.assert_array_equal(s['count'],[1,1])
         plan=h.plan_row(np,s,matched=True,live=True,coherent=True,risk=.7,risk_valid=True)
         _,row=h.finish_row(np,s,plan,actual=plan['event'],gap=15,terminal=False,timeout=False,coherent=True,refresh=False)
         self.assertTrue(row['bad'].all())
