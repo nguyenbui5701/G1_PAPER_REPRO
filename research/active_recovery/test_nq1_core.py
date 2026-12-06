@@ -551,3 +551,96 @@ class TestUH03(unittest.TestCase):
         self.assertTrue(q['valid']);self.assertEqual(q['signed'].shape,c.SHAPE+(8,))
         np.testing.assert_allclose(q['signed'][...,2],(shadow['u0']*.1-base*.1),atol=1e-8,rtol=1e-5)
         np.testing.assert_allclose(q['signed'][...,4],(shadow['h_budget']*.1-base*.1),atol=1e-8,rtol=1e-5)
+
+
+class TestUH04(unittest.TestCase):
+    def test_exact_generated_projection(self):
+        from unittest.mock import patch
+        from . import nq1
+        with patch.object(nq1,'_UH',True):
+            ready,pins=nq1.source_projection(nq1.ROOT)
+            self.assertEqual(pins['held_sha256'],'29737809f669f0940d1b6c1908dd2e5d1762e47426be1b4fd64900474315bf64')
+            self.assertEqual(pins['generated_sha256'],'e7a727db097dd6f5711833c66d1fd564337f9b6fbcd2a7df6761de00ba497215')
+            self.assertEqual(ready.count('for nq1_index in range(6):'),1)
+            self.assertIn('watermark=watermark',ready)
+            self.assertIn('extension_actual_batch,enabled=False,',ready)
+            self.assertFalse(nq1.contract()['enabled'])
+
+    def evidence(self):
+        from brax.training.agents.ppo.losses import compute_gae
+        import jax.numpy as jp
+        f,i=np.float32,np.int32
+        z=fixture();sh=(n.LANES,n.TICKS)
+        for k,(tail,dtype) in n.uh_sample_schema().items():
+            if k not in z:z[k]=np.zeros(sh+tail,dtype)
+        z['uh_valid'][...]=z['uh_target_ctrl_match'][...]=True
+        for k in ('uh_ctrl_range','uh_joint_range'):z[k][...]=[-1,1]
+        for k in ('uh_ctrl_limited','uh_joint_limited'):z[k][...]=1
+        z['iarl_mode'][...]=3;z['iarl_track_l'][...]=1;z['iarl_track_a'][...]=.75
+        z['iarl_base'][...]=1;z['iarl_eligible'][0,1:11]=1;z['m463_event'][0,0]=1
+        z['iarl_latest_age'][0,1:11]=z['iarl_chain_age'][0,1:11]=np.arange(1,11)
+        z['iarl_stable'][0,1:10]=np.arange(1,10);z['iarl_complete_event'][0,10]=1
+        z['iarl_completed'][0,10:]=1;z['iarl_completion'][0,10]=f(.04)
+        z['iarl_priority'][0,1:11]=f(-.001)
+        z['uh_stable_before'][:,1:]=z['iarl_stable'][:,:-1]
+        z['uh_paid_before'][:,1:]=z['iarl_completed'][:,:-1]==1
+        z['uh_h_credit'][0,1:10]=f(.001);z['uh_h_credit'][0,10]=f(.04)-f(9)*f(.001)
+        E=z['iarl_eligible']==1;b=z['iarl_base'];u=z['iarl_priority'];h=z['iarl_completion'];hb=z['uh_h_credit']
+        def compose(a):return np.where(E&(a!=0),b+a,b).astype(f)
+        z['reward']=z['v1_reward']=compose(u+h);z['uh_u0']=compose(h)
+        z['uh_h_budget']=compose(u+hb);z['uh_combined']=compose(hb)
+        z['uh_values'][...]=np.linspace(-.2,.4,n.TICKS,dtype=f)[None,:]
+        z['truncation'][1,-1]=1;z['discount'][1,-1]=0;z['r12_terminal'][1,-1]=1
+        bootstrap=np.full(n.LANES,.4,f);vals=jp.asarray(z['uh_values'].T)
+        trunc=jp.asarray(z['truncation'].T);term=(1-jp.asarray(z['discount'].T))*(1-trunc)
+        def gae(k):
+            v,a=compute_gae(truncation=trunc,termination=term,rewards=jp.asarray(z[k].T)*.1,
+                           values=vals,bootstrap_value=jp.asarray(bootstrap),lambda_=.95,discount=.98)
+            return np.asarray(v.T),np.asarray(a.T)
+        v0,a0=gae('v1_reward');vu,au=gae('uh_u0');vh,ah=gae('uh_h_budget');vb,ab=gae('uh_combined')
+        stat=np.array([[a.mean(),a.std()] for a in (a0,au,ah,ab)],f);stats=np.tile(stat[None,...],(8,1,1))
+        norm=lambda a,j:(a-stat[j,0])/(stat[j,1]+f(1e-8))
+        z['uh_signed']=np.stack((a0,norm(a0,0),au-a0,norm(au,1)-norm(a0,0),
+            ah-a0,norm(ah,2)-norm(a0,0),vu-v0,vh-v0,ab-a0,norm(ab,3)-norm(a0,0),vb-v0),axis=-1)
+        ledger={}
+        for j,label in enumerate(n.UH_STRATA):
+            ledger['uh_'+label+'_rows']=n.ROWS if j==0 else 0
+            for tr in ('u0','h','both'):
+                for metric in ('reward_delta','raw_delta','norm_delta'):
+                    ledger['uh_'+label+'_'+tr+'_'+metric+'_sum']=0.
+                    ledger['uh_'+label+'_'+tr+'_'+metric+'_positive']=0.
+        m=np.zeros(8192,i);m[0]=10
+        return dict(valid=np.bool_(True),bad_rows=np.int32(0),lanes=np.arange(0,8192,128,dtype=i),
+                    ledger=ledger,sample=z,watermark=m,watermark_before=np.zeros_like(m),
+                    gae_bootstrap=bootstrap,gae_batch_id=np.zeros(n.LANES,i),gae_stats=stats)
+
+    def test_reader_pinned_gae_and_mutations(self):
+        e=self.evidence();self.assertTrue(n.uh_check_evidence(np,e))
+        with tempfile.TemporaryDirectory() as d:
+            row=n.uh_save_unroll(np,Path(d),1,e)
+            self.assertEqual(row['sha256'],n.sha(Path(d)/'unroll_01.npz'))
+        e['sample']['uh_signed'][0,4,2]+=.01
+        with self.assertRaisesRegex(RuntimeError,'UH_GAE_DELTA_REPLAY'):n.uh_check_evidence(np,e)
+
+    def test_reader_h_and_ctrl_mutations(self):
+        e=self.evidence();e['sample']['uh_h_credit'][0,4]+=.01
+        with self.assertRaisesRegex(RuntimeError,'UH_H_REPLAY'):n.uh_check_evidence(np,e)
+        e=self.evidence();e['sample']['uh_ctrl'][0,1,0]=2
+        with self.assertRaisesRegex(RuntimeError,'UH_CTRL_BINDING'):n.uh_check_evidence(np,e)
+
+    def test_actual_model_snapshot_and_range_replay(self):
+        from types import SimpleNamespace as S
+        e=self.evidence();z=e['sample'];f=np.float32
+        m={k:np.zeros(t,f) for k,t in n.UH_MODEL_FIELDS.items()}
+        m['actuator_trnid'][:,0]=np.arange(1,30)
+        m['jnt_qposadr'][1:]=np.arange(7,36);m['jnt_dofadr'][1:]=np.arange(6,35)
+        m['actuator_ctrlrange'][...]=[-1,1];m['jnt_range'][...]=[-1,1]
+        m['actuator_forcerange'][...]=[-2,4]
+        for k in ('actuator_ctrllimited','actuator_forcelimited','jnt_limited'):m[k][...]=1
+        # Both shared and genuinely batched model fields are exercised.
+        m['actuator_gainprm']=np.zeros((8192,29,10),f)
+        with tempfile.TemporaryDirectory() as d:
+            p=Path(d);pin=n.uh_model_snapshot(S(device_get=lambda a:a),np,S(**m),S(actuator_gainprm=0),p)
+            self.assertTrue(n.uh_model_replay(np,p,pin,[z])['joint_transmission_mapping_verified'])
+            z['uh_ctrl_range'][0,0,0,1]=2
+            with self.assertRaisesRegex(RuntimeError,'UH_MODEL_TRANSITION'):n.uh_model_replay(np,p,pin,[z])
