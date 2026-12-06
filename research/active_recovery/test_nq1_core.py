@@ -376,3 +376,33 @@ class TestPhysicalSemanticCorrection(unittest.TestCase):
         z['nq1_valid'][...]=False;self.assertTrue(n.retained_physical_audit(np,[z])['all_invalid'])
 
 if __name__=='__main__':unittest.main()
+
+
+class TestR03R05Audit(unittest.TestCase):
+    def test_requested_range(self):
+        c=np.zeros((2,29),np.float32);lim=np.tile(np.float32([-1,1]),(2,29,1));mask=np.ones((2,29),np.int32)
+        c[0,0]=2;c[1,0]=100;mask[1,0]=0;c[1,1]=1
+        r=n.requested_control_audit(np,c,lim,mask,np.array([1,0]))
+        self.assertEqual(r['excess_entries'],1);self.assertEqual(r['unknown_entries'],1)
+        self.assertEqual(r['effective_force_reserve'],'UNKNOWN')
+
+    def test_requested_mismatch_and_metadata(self):
+        c=np.zeros(29,np.float32);lim=np.tile(np.float32([-1,1]),(29,1));mask=np.ones(29,np.int32)
+        c[0]=2
+        for flag in (0,2):
+            with self.assertRaises(RuntimeError):n.requested_control_audit(np,c,lim,mask,np.array(flag))
+        lim[0]=[2,-1]
+        with self.assertRaises(RuntimeError):n.requested_control_audit(np,c,lim,mask,np.array(1))
+
+    def test_censor_unsafe_separate(self):
+        z=fixture();z['m463_event'][0,1]=1;z['r12_ctrl_excess'][0,2]=1;z['iarl_safe'][0,2]=0
+        z['iarl_eligible'][0,3]=1;z['reward'][0,3]=.001
+        r=n.retained_r03_r05_audit(np,[z]);e=r['events'][0]
+        self.assertEqual(e['horizon'],'ARTIFACT_END');self.assertTrue(e['unsafe'])
+        self.assertFalse(e['full_safe_resumption']);self.assertGreater(e['credit_after_unsafe'],0)
+        self.assertEqual(r['credit']['unlinked'],0);self.assertEqual(r['actual_event_aligned_gae'],'NOT_RETAINED')
+
+    def test_unsafe_credit_rejected(self):
+        z=fixture();z['m463_event'][0,1]=1;z['iarl_eligible'][0,2]=1;z['r12_ctrl_excess'][0,2]=1
+        z['reward'][0,2]=.001
+        with self.assertRaisesRegex(RuntimeError,'R35_UNSAFE_CREDIT'):n.retained_r03_r05_audit(np,[z])
