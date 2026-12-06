@@ -522,3 +522,42 @@ def uh_native_evidence(jax,xp,ppo_network,training_state,data,before,after,befor
         uh_signed=gae['signed'][lanes])
     return dict(valid=valid,bad_rows=xp.sum(bad.astype(xp.int32)),lanes=lanes,ledger=ledger,sample=sample,
                 watermark=shadow['watermark'],watermark_before=watermark)
+
+
+def uh_project_generated(source):
+    """Reversible opt-in projection of the already qualified NQ1 generator."""
+    import ast
+    from .nq1_core import UH_CONTROL
+    line=[l for l in source.splitlines(keepends=True) if l.lstrip().startswith('extra_fields=(')]
+    if len(line)!=1 or not line[0].endswith(',\n'):
+        raise RuntimeError('UH_FIELDS_ANCHOR')
+    old_fields=line[0]
+    indent=old_fields[:len(old_fields)-len(old_fields.lstrip())]
+    fields=ast.literal_eval(old_fields.strip()[len('extra_fields='):-1])
+    if type(fields) is not tuple or set(fields)&set(UH_CONTROL):
+        raise RuntimeError('UH_FIELDS_SCHEMA')
+    new_fields=indent+'extra_fields=('+', '.join(repr(k) for k in fields+tuple(UH_CONTROL))+'),\n'
+    edits=((old_fields,new_fields),
+           ('    training_state, state, key = carry\n','    training_state, state, key, watermark = carry\n'),
+           ('actual_batch=_ext_partial(extension_actual_batch,enabled=True,',
+            'actual_batch=_ext_partial(extension_actual_batch,enabled=False,'),
+           ('from research.active_recovery.instrumentation import nq1_evidence\n    evidence=nq1_evidence(',
+            'from research.active_recovery.instrumentation import uh_native_evidence\n    evidence=uh_native_evidence('),
+           ('environment_finite=pre_environment_finite&h4x_dynamic_finite(state),**actual_batch.keywords)',
+            'environment_finite=pre_environment_finite&h4x_dynamic_finite(state),watermark=watermark,**actual_batch.keywords)'),
+           ('return (training_state,state,new_key),evidence','return (training_state,state,new_key,evidence[\'watermark\']),evidence'),
+           ('carry=_strip_weak_type((training_state,env_state,epoch_keys))',
+            'carry=_strip_weak_type((training_state,env_state,epoch_keys,jnp.zeros((local_devices_to_use,8192),jnp.int32)))'))
+    result=source
+    for old,new in edits:
+        if result.count(old)!=1:raise RuntimeError('UH_GENERATOR_ANCHOR '+old[:70])
+        result=result.replace(old,new)
+    back=result
+    for old,new in reversed(edits):
+        if back.count(new)!=1:raise RuntimeError('UH_REVERSE_ANCHOR '+new[:70])
+        back=back.replace(new,old)
+    if back!=source:raise RuntimeError('UH_GENERATOR_REVERSE')
+    if any(k in result for k in ('gradient_update_fn(', 'running_statistics.update(', 'evaluator.run_evaluation(')):
+        raise RuntimeError('UH_FORBIDDEN_PATH')
+    compile(result,'<V1-UH projection>','exec')
+    return result
