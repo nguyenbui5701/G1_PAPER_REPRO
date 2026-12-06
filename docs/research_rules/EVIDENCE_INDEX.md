@@ -1562,3 +1562,5 @@ Owner requests independent review and conditional GO Q1-R1 if source is satisfac
 - Candidate-only readback and 7/7 isolated host fixtures: [source correction](https://github.com/nguyenbui5701/G1_PAPER_REPRO/commit/3f0a855b1d3197e72939bb5d10dd68381ea5934b), limits recorded in CURRENT_STATE; no full repository or CUDA execution.
 
 - V1-UH final candidate-only pins and actual retained evidence review: [review base](https://github.com/nguyenbui5701/G1_PAPER_REPRO/commit/81335a8da9aad27abe9610ca6ba3d857bd782c9e); see CURRENT_STATE for M37/Q1-R1/DEV artifact hashes, exact source reconstruction and 72/72 isolated ledger fixtures; no runtime authority.
+
+- V1-UH final source review and conditional GO: [review base](https://github.com/nguyenbui5701/G1_PAPER_REPRO/commit/9f32aceaa97621b4930c207e209ce61fa24b65c5); exact launcher, contract and adapter pins and fresh local isolated checks in CURRENT_STATE. Owner native execution pending.
