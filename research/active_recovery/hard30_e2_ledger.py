@@ -442,6 +442,18 @@ def held_worker_sources(root):
     from . import hard30_admission as a
     from .hard30_e2_binding import patch
     src=a.held_worker_sources(root)
+    # Keep the historical normalizer helper's 40-unroll contract intact.
+    # Replay the approved cumulative Hard30 schedule in bounded segments.
+    counter=patch(src['ptr_clear_lat_counters'],(
+        ('    n=sum(PTR_CLEAR_ROLLOUTS[:completed_chunks])\n',
+         '    n=sum(PTR_CLEAR_ROLLOUTS[:completed_chunks])\n'
+         '    normalizer=np.asarray(PTR_CLEAR_LAT_START[2],dtype=np.float32)\n'
+         '    for start in range(0,n,40):\n'
+         '        normalizer=h4x_normalizer_expected(np,normalizer,"float32",min(40,n-start))\n'
+         '    if normalizer.item()!=expected["normalizer"]:raise RuntimeError("E2_NORMALIZER_CONTRACT")\n'),
+        ("h4x_normalizer_expected(np,PTR_CLEAR_LAT_START[2],'float32',n).item()",
+         "normalizer.item()"),
+    ))
     callback=patch(src['ptr_clear_lat_chunk_callback'],(
         ('iarl_check_chunk(row);check_exposure(row)',"iarl_check_chunk(row)\n        row['extended']=collect_committed(np,jax,j,env_state,metrics,rows[-2]['extended']['after'] if j%4!=1 else None)"),
         ('hard30_pending=hard_pending(env_state.info,jax,np)',"extended_reset_pending=row['extended']['after']"),
@@ -465,7 +477,7 @@ def held_worker_sources(root):
     final=patch(src['ptr_clear_lat_read_complete'],(
         ("    expected_steps=epoch_steps()",
          "    if [v['extended_host_reset_closed'] for v in reset_after]!=[empty_edge(),empty_edge()]+[z['extended_reset_pending'] for z in r['clear_epochs']]:raise RuntimeError('E2_READER_RESET_CARRY')\n    import numpy as np\n    check_epoch_application(np,[z['extended'] for z in r['clear_chunks']],r['operational_rows'])\n    expected_steps=epoch_steps()"),))
-    src.update(ptr_clear_lat_chunk_callback=callback,ptr_clear_lat_worker=worker,
+    src.update(ptr_clear_lat_counters=counter,ptr_clear_lat_chunk_callback=callback,ptr_clear_lat_worker=worker,
                ptr_clear_lat_read_partial=reader,ptr_clear_lat_read_complete=final)
     e.require("HARD30_WORKER_EXECUTION_HELD" in worker,'E2_WORKER_HOLD')
     return src
@@ -598,7 +610,7 @@ def independent_host_reader(log,head):
 
 # Final candidate-only production projection. No root marker is issued here.
 # The accepted 38-test host receipt is evidence for the OLD exact source;
-# only the three new delta regressions are required in the prospective launch.
+# Final admission delta regressions include the full Hard30 counter schedule.
 PRODUCTION_MARKER='H4IARL_V1_HARD30M_E2_GO'
 PRODUCTION_LAUNCHER='m463_iarl_v1_hard30m_e2_launcher.sh'
 ACCEPTED_HOST_HEAD='446c1e2efd3f7c57ec8be7be89c0afe53f4cf6f0'
@@ -614,7 +626,7 @@ def production_contract():
     q.update(accepted_host_head=ACCEPTED_HOST_HEAD,accepted_host_tests=38,
              accepted_host_log_sha256=ACCEPTED_HOST_LOG,
              accepted_host_receipt_sha256=ACCEPTED_HOST_RECEIPT,
-             held_generated_sha256=ACCEPTED_HELD_SHA,delta_tests=3,
+             held_generated_sha256=ACCEPTED_HELD_SHA,delta_tests=4,
              additional_native_diagnostic_transitions=0,
              watchdog_seconds=a.WATCHDOG_SECONDS_PROPOSED,
              gpu_total_mib=12288,gpu_peak_fraction_exclusive=.95,
@@ -827,10 +839,10 @@ def production_main(argv):
     # No replay of the accepted 38 tests. New tests are pure host delta checks.
     if os.environ.get('IARL_V1_HARD30M_CHILD_ROLE') is None:
         suite=unittest.defaultTestLoader.loadTestsFromName('research.active_recovery.test_hard30_e2_ledger.FinalAdmissionDeltaTest')
-        e.require(suite.countTestCases()==3,'E2_DELTA_INVENTORY')
+        e.require(suite.countTestCases()==4,'E2_DELTA_INVENTORY')
         result=unittest.TextTestRunner(verbosity=2,failfast=True).run(suite)
-        e.require(result.wasSuccessful() and result.testsRun==3 and not result.skipped and not result.expectedFailures,'E2_DELTA_TESTS')
-        print('E2_FINAL_DELTA_PASS 3/3',flush=True)
+        e.require(result.wasSuccessful() and result.testsRun==4 and not result.skipped and not result.expectedFailures,'E2_DELTA_TESTS')
+        print('E2_FINAL_DELTA_PASS 4/4',flush=True)
     ns=production_worker_namespace(root,auth)
     e.require(t.ssrpc_static_no_native(),'E2_PRODUCTION_PRE_DISPATCH')
     return ns['ptr_clear_lat_runtime_main'](argv)
