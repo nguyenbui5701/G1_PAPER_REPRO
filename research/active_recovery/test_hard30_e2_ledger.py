@@ -28,7 +28,7 @@ def fixture():
         z=l.flatten(np,s,state,row,np.full(2,15,np.int32),draw,r,rv)
         f=np.float32;i=np.int32;zero=np.zeros(2,i);ones=np.ones(2,i)
         mag=np.where(event,np.where(s['count']==0,f(.5),f(.4)),f(0)).astype(f)
-        z.update(h4_boundary=zero,m463_event=event.astype(i),m463_repeat=(event&(s['count']>0)).astype(i),r12_terminal=zero,r12_timeout=zero,h4_refresh=zero,ptr_pre_live=ones,ptr_coherent=ones,hard30_stratum=2*ones,m463_no_push=zero,h4_age=s['age'],h4_motion=s['motion'],ptr_pre_step=s['age'],m463_phase_target=zero,m463_phase_actual=ones,m463_support_side=np.where(direction==2,1,2).astype(i),iarl_pre_sample=np.tile(r[:,None],(1,20)),iarl_quat=np.tile(np.array([1,0,0,0],f),(2,1)),iarl_pre_valid=ones,m463_direction=direction,m463_magnitude=mag,h4_actual_dx=np.zeros(2,f),h4_actual_dy=np.where(direction==2,mag,-mag).astype(f),h4_first_pending=((state['due']>=0)&(state['count']==0)).astype(i),h4_repeat_pending=((state['due']>=0)&(state['count']>0)).astype(i),h4_repeat_assigned=(row['assigned']>0).astype(i),h4_first_closed=(row['closed']==1).astype(i),h4_repeat_closed=(row['closed']>=2).astype(i))
+        z.update(h4_boundary=zero,m463_event=event.astype(i),m463_repeat=(event&(s['count']>0)).astype(i),r12_terminal=zero,r12_timeout=zero,h4_refresh=zero,ptr_pre_live=ones,ptr_coherent=ones,hard30_stratum=2*ones,m463_no_push=zero,h4_age=s['age'],h4_motion=s['motion'],ptr_pre_step=s['age'],m463_phase_target=zero,m463_phase_actual=ones,m463_support_side=np.where(direction==2,1,2).astype(i),iarl_pre_sample=np.tile(r[:,None],(1,20)),iarl_quat=np.tile(np.array([1,0,0,0],f),(2,1)),iarl_pre_valid=ones,m463_direction=direction,m463_magnitude=mag,h4_actual_dx=np.zeros(2,f),h4_actual_dy=np.where(direction==2,mag,-mag).astype(f),h4_first_pending=((state['due']>=0)&(state['count']==0)).astype(i),h4_repeat_pending=((state['due']>=0)&(state['count']>0)).astype(i),h4_repeat_assigned=(row['assigned']>0).astype(i),h4_first_closed=(row['closed']==1).astype(i),h4_repeat_closed=(row['closed']>=2).astype(i),h4_tick_kind=zero,h4_tick_age=zero,h4_tick_survived=zero)
         z.update({f'ptr_pre_native_{j}':u[:,j] for j in range(3)})
         rows.append(z);a=np.zeros((2,12),f);a[:,9:12]=u;obs.append(a)
     x={k:np.stack([r[k] for r in rows],axis=1) for k in rows[0]};a=np.stack(obs,axis=1)
@@ -65,11 +65,11 @@ class E2LifecycleTest(unittest.TestCase):
         # without proof of its third push. New final-event balance rejects it.
         wrong=keys|{'ext_cell_4_3_closed_3':1,'ext_cell_4_3_success':1}
         with self.assertRaises(RuntimeError):l.read_chunk(wrong,a,b,32)
-        good=keys|{'ext_cell_4_3_executed_3':1,'ext_cell_4_3_success':1}
+        good=keys|{'ext_cell_4_3_executed_3':1,'ext_cell_4_3_dir_3_3':1,'ext_cell_4_3_success':1}
         self.assertEqual(l.read_chunk(good,a,b,32)[4,3],(1,0,0))
         # A final event may be pending outcome across a chunk boundary.
         z=l.empty_edge();z['4_3']=dict(pending=[0,0,0],live=1,exposed=1,final=1)
-        self.assertTrue(l.read_chunk(keys|{'ext_cell_4_3_executed_3':1},a,z,32))
+        self.assertTrue(l.read_chunk(keys|{'ext_cell_4_3_executed_3':1,'ext_cell_4_3_dir_3_3':1},a,z,32))
         self.assertTrue(l.read_chunk(keys|{'ext_cell_4_3_success':1},z,b,32))
 
     def test_epoch_provenance_and_json(self):
@@ -85,5 +85,56 @@ class E2LifecycleTest(unittest.TestCase):
         result=l.snapshot(np,s);self.assertEqual(result['2_0']['pending'],[1,0,0])
         s['outcome'][0]=e.SUCCESS
         with self.assertRaises(RuntimeError):l.snapshot(np,s)
+
+class E2IntegrationTest(unittest.TestCase):
+    def test_generator_projection_fixture(self):
+        # Exact anchors in a synthetic compilable source, not pinned Brax bytes.
+        src = """def train(
+    h4x_audit_fn: Optional[Callable[..., None]] = None,
+):
+  raise RuntimeError('HARD30_GENERATED_EXECUTION_HOLD')
+  def step():
+    iarl_before={k:state.info[k] for k in ('hard30_stratum',)}
+    from research.active_recovery.hard30_admission import actual_batch,reduce
+    acting(extra_fields=('truncation', 'hard30_stratum'),)
+    jax.lax.cond(r12_valid,r12_update,r12_reject,None)
+    for k in metrics:
+      if k.startswith(('r12_','ptr_','iarl_','hard30_')): pass
+    for j in range(6):
+        coverage[f'm463_h4_broad_motion_{j}_per_rollout'] = 1
+        coverage[f'm463_h4_broad_direction_{j}_per_rollout'] = 1
+    for idx in range(6):
+        coverage[f'm463_direction_{idx}_per_rollout'] = 1
+        coverage[f'm463_motion_{idx}_per_rollout'] = 1
+  h4x_audit_fn('initial', training_state=training_state, env_state=env_state,
+                finite=True)
+  for k in range(6):
+      h4x_audit_fn('epoch', keys=epoch_keys, local_key=local_key,
+                    training_state=training_state, env_state=env_state)
+"""
+        out=l.generator_projection(src,('hard30_stratum',),('hard30_stratum',))
+        self.assertIn('HARD30_EXT_GENERATED_EXECUTION_HOLD',out)
+        self.assertIn('ext_epoch_fn(ext_epoch_index)',out)
+        self.assertIn("'ext_pre_profile'",out)
+        self.assertIn('for j in range(12):',out)
+        self.assertIn('for idx in range(12):',out)
+        self.assertIn('jax.lax.cond(r12_valid,r12_update,r12_reject,None)',out)
+        with self.assertRaises(RuntimeError):l.generator_projection(src.replace('ext_epoch_index','bad').replace('HARD30_GENERATED_EXECUTION_HOLD','bad'),('hard30_stratum',),('hard30_stratum',))
+
+    def test_hard_coverage_inventory(self):
+        keys={f'ext_cell_{p}_{m}_{k}':0 for p,m in l.CELLS for k in l.COUNTS}
+        broad={f'm463_h4_{k}_per_rollout':v for k,v in [('class_0_assign',20),('class_1_assign',80),('first_events',32),('repeat_events',32),('tail_2_100_survived',1)]}
+        keys['ext_cell_2_0_assigned_1']=32
+        rows=[dict(broad=broad) for _ in range(24)];ext=[dict(metrics=keys) for _ in rows]
+        old,new=l.hard_checks(rows,ext)
+        self.assertEqual((len(old),len(new)),(56,108));self.assertTrue(old['half_1_assignment_2']);self.assertFalse(old['half_1_hard_cell_0_2_1'])
+        bad=[dict(metrics=keys|{'ext_cell_2_0_tail_second_100':2}) for _ in rows]
+        with self.assertRaises(RuntimeError):l.hard_checks(rows,bad)
+
+    def test_domain_projection(self):
+        src='def f():\n    return sum(range(6))+sum(range(6))\n'
+        self.assertIn('range(12)',l.exact_replace_all(src,'range(6)','range(12)',2))
+        with self.assertRaises(RuntimeError):l.exact_replace_all(src,'range(6)','range(12)',1)
+
 
 if __name__=='__main__':unittest.main()
