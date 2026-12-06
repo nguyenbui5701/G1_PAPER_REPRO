@@ -443,7 +443,9 @@ UH_EXTRA={**{k:((),'float32') for k in ('ptr_tilt','iarl_base','iarl_track_l','i
           **{k:((),'int32') for k in ('m463_no_push','iarl_stable','iarl_completed','iarl_mode','iarl_latest_age','iarl_chain_age')}}
 UH_DERIVED={**{k:((),'float32') for k in ('uh_u0','uh_h_budget','uh_combined','uh_h_credit')},
             'uh_blockers':((6,),'bool'),'uh_completion_suppressed':((),'bool'),
-            'uh_stable_before':((),'int32'),'uh_paid_before':((),'bool'),'uh_signed':((11,),'float32')}
+            'uh_stable_before':((),'int32'),'uh_paid_before':((),'bool'),'uh_signed':((11,),'float32'),
+            'uh_values':((),'float32')}
+UH_GAE_META=('gae_bootstrap','gae_batch_id','gae_stats')
 # Actual Brax truncation is float32 in the pinned wrapper.
 UH_X_FIELDS=tuple(k for k in sample_schema() if k not in
     ('actor','action','pre_physical','post_physical','reward','v1_reward','discount'))+tuple(UH_EXTRA)+tuple(UH_CONTROL)
@@ -455,7 +457,7 @@ def uh_control_schema(xp):
     return {k:xp.zeros(shape,dtype=dtype) for k,(shape,dtype) in UH_CONTROL.items()}
 
 def uh_check_evidence(np,e):
-    require(set(e)=={'valid','bad_rows','lanes','ledger','sample','watermark','watermark_before'},'UH_EVIDENCE_KEYS')
+    require(set(e)=={'valid','bad_rows','lanes','ledger','sample','watermark','watermark_before',*UH_GAE_META},'UH_EVIDENCE_KEYS')
     require(np.asarray(e['valid']).shape==() and np.asarray(e['valid']).dtype==np.bool_
             and bool(e['valid']) and int(e['bad_rows'])==0,'UH_ACTUAL_BATCH')
     require(np.array_equal(e['lanes'],np.arange(0,8192,128,dtype=np.int32)),'UH_LANES')
@@ -511,6 +513,7 @@ def uh_check_evidence(np,e):
     for name,part in (('uh_h_budget',(*parts[:4],z['uh_h_credit'])),
                       ('uh_combined',(*parts[:3],np.zeros_like(base),z['uh_h_credit']))):
         require(compose(part).tobytes()==z[name].tobytes(),'UH_SHADOW_REPLAY '+name)
+    uh_gae_replay(np,z,e['gae_bootstrap'],e['gae_batch_id'],e['gae_stats'])
     ledger=e['ledger']
     require(all(np.asarray(v).shape==() and np.isfinite(v) for v in ledger.values()),'UH_LEDGER_FINITE')
     require(sum(ledger['uh_'+k+'_rows'] for k in UH_STRATA)==ROWS,'UH_STRATA_PARTITION')
@@ -526,7 +529,7 @@ def uh_save_unroll(np,out,index,e):
     require(type(index) is int and 1<=index<=UNROLLS,'UH_INDEX')
     uh_check_evidence(np,e)
     p=Path(out)/f'unroll_{index:02d}.npz'
-    z={**e['sample'],**{k:e[k] for k in ('lanes','watermark','watermark_before')}}
+    z={**e['sample'],**{k:e[k] for k in ('lanes','watermark','watermark_before',*UH_GAE_META)}}
     with p.open('xb') as f:
         np.savez(f,**z);f.flush();os.fsync(f.fileno())
     require(sum(x.stat().st_size for x in Path(out).glob('*.npz'))<=ARTIFACT_CAP,'UH_ARTIFACT_CAP')
@@ -540,13 +543,13 @@ def uh_replay_unrolls(np,out,records,*,coordination=None,model_snapshot):
     for i,r in enumerate(records,1):
         p=out/f'unroll_{i:02d}.npz';require(r['index']==i and r['rows']==i*ROWS and p.is_file() and not p.is_symlink(),'UH_REPLAY_ORDER')
         total+=p.stat().st_size;require(total<=ARTIFACT_CAP and r['bytes']==p.stat().st_size and r['sha256']==sha(p),'UH_REPLAY_PIN')
-        keys=(*uh_sample_schema(),'lanes','watermark','watermark_before')
+        keys=(*uh_sample_schema(),'lanes','watermark','watermark_before',*UH_GAE_META)
         with ZipFile(p) as f:
             require(len(f.infolist())==len(keys) and set(f.namelist())=={k+'.npy' for k in keys}
                     and sum(q.file_size for q in f.infolist())<=ARTIFACT_CAP,'UH_REPLAY_ZIP')
         with np.load(p,allow_pickle=False) as z:
             e=dict(valid=np.bool_(True),bad_rows=np.int32(0),ledger=r['ledger'],
-                   sample={k:z[k] for k in uh_sample_schema()},**{k:z[k] for k in keys if k in ('lanes','watermark','watermark_before')})
+                   sample={k:z[k] for k in uh_sample_schema()},**{k:z[k] for k in keys if k in ('lanes','watermark','watermark_before',*UH_GAE_META)})
         uh_check_evidence(np,e);require(np.array_equal(e['watermark_before'],m),'UH_UNROLL_WATERMARK')
         m=e['watermark'];x=e['sample'];b=x['h4_boundary'][:,0]==1
         old_stable=np.zeros(LANES,np.int32) if prev is None else prev['iarl_stable'][:,-1]
@@ -633,3 +636,48 @@ def uh_model_replay(np,out,snapshot,blocks):
         return dict(joint_transmission_mapping_verified=True,model_metadata='RETAINED',
                     joint_force_limit_metadata=all(k in keys for k in UH_MODEL_OPTIONAL),
                     effective_force_reserve='UNKNOWN_UNLESS_PHYSICALLY_QUALIFIED')
+
+
+def uh_gae_replay(np,z,bootstrap,batch_id,stats):
+    """Sampled independent NumPy replay of pinned Brax losses.py 93d0b1e.
+
+    Same float32 reward scaling and masks, frozen critic. Full minibatch
+    moments are producer witnesses (not independently re-estimated on 64 lanes).
+    Numerical tolerances cover float32 fusion/reduction roundoff, not evidence
+    that arbitrarily tiny advantage changes have a reliable sign.
+    """
+    f=np.float32
+    require(bootstrap.shape==(LANES,) and bootstrap.dtype==f and np.isfinite(bootstrap).all()
+            and batch_id.shape==(LANES,) and batch_id.dtype==np.int32 and np.all((batch_id>=0)&(batch_id<8))
+            and stats.shape==(8,4,2) and stats.dtype==f and np.isfinite(stats).all()
+            and np.all(stats[...,1]>=0),'UH_GAE_META')
+    v=z['uh_values'];mask=f(1)-z['truncation'];term=(f(1)-z['discount'])*mask
+    nv=np.concatenate((v[:,1:],bootstrap[:,None]),axis=1)
+    def gae(reward):
+        r=reward*f(.1)
+        delta=(r+f(.98)*(f(1)-term)*nv-v)*mask
+        acc=np.zeros(LANES,f);vs=np.empty_like(v)
+        for t in range(TICKS-1,-1,-1):
+            acc=delta[:,t]+f(.98)*(f(1)-term[:,t])*mask[:,t]*f(.95)*acc
+            vs[:,t]=acc+v[:,t]
+        nxt=np.concatenate((vs[:,1:],bootstrap[:,None]),axis=1)
+        return vs,(r+f(.98)*(f(1)-term)*nxt-v)*mask
+    vs0,a0=gae(z['v1_reward']);s=z['uh_signed']
+    scale=1+max(float(np.abs(v).max()),float(np.abs(vs0).max()),float(np.abs(bootstrap).max()))
+    tolerance=8e-6*scale
+    require(np.max(np.abs(a0-s[...,0]))<=tolerance,'UH_GAE_BASE_REPLAY')
+    def normalize(a,j):
+        mean=stats[batch_id,j,0][:,None];std=stats[batch_id,j,1][:,None]
+        return (a-mean)/(std+f(1e-8))
+    z0=normalize(s[...,0],0)
+    require(np.allclose(z0,s[...,1],atol=8e-6,rtol=8e-6),'UH_GAE_NORM_BASE')
+    for j,name,raw,norm,value in ((1,'uh_u0',2,3,6),(2,'uh_h_budget',4,5,7),(3,'uh_combined',8,9,10)):
+        vs,a=gae(z[name])
+        require(np.max(np.abs((a-a0)-s[...,raw]))<=2*tolerance and
+                np.max(np.abs((vs-vs0)-s[...,value]))<=2*tolerance,'UH_GAE_DELTA_REPLAY '+name)
+        # Use captured actual baseline and signed delta for normalization;
+        # tolerance includes cancellation when reconstructing actual raw A.
+        alt=s[...,0]+s[...,raw];q=normalize(alt,j)-z0
+        norm_tol=8e-6*(1+np.abs(q)+np.abs(z0))
+        require(np.all(np.abs(q-s[...,norm])<=norm_tol),'UH_GAE_NORM_REPLAY '+name)
+    return True
