@@ -115,6 +115,8 @@ class E2IntegrationTest(unittest.TestCase):
         out=l.generator_projection(src,('hard30_stratum',),('hard30_stratum',))
         self.assertIn('HARD30_EXT_GENERATED_EXECUTION_HOLD',out)
         self.assertIn('ext_epoch_fn(ext_epoch_index)',out)
+        self.assertIn('ext_reset_state=ext_reset_state',out)
+        self.assertLess(out.index('ext_reset_state = env_state'),out.index('env_state = apply_epoch_cdf'))
         self.assertIn("'ext_pre_profile'",out)
         self.assertIn('for j in range(12):',out)
         self.assertIn('for idx in range(12):',out)
@@ -135,6 +137,45 @@ class E2IntegrationTest(unittest.TestCase):
         src='def f():\n    return sum(range(6))+sum(range(6))\n'
         self.assertIn('range(12)',l.exact_replace_all(src,'range(6)','range(12)',2))
         with self.assertRaises(RuntimeError):l.exact_replace_all(src,'range(6)','range(12)',1)
+
+
+class E2QualificationRegression(unittest.TestCase):
+    def test_epoch_applied_receipt(self):
+        from types import SimpleNamespace as S
+        from .hard30_e2_binding import initial_cdf
+        jax=S(device_get=lambda x:x)
+        cdf=initial_cdf();data,reward,done,metrics=(object() for _ in range(4))
+        info={k:object() for k in ('ext_carry','first_obs','first_state','hard30_stratum')}
+        info.update(rng=np.zeros((1,2,2),np.uint32),ext_baseline_command=np.zeros((1,2,3),np.float32))
+        reset=S(data=data,reward=reward,done=done,metrics=metrics,info=info)
+        actual=np.broadcast_to(np.asarray(cdf,np.float32),(1,2,6,12)).copy()
+        new=S(data=data,reward=reward,done=done,metrics=metrics,info=dict(info,ext_cdf=actual,ext_prepare_bad=np.zeros((1,2),bool)))
+        receipt=l.epoch_application_receipt(np,jax,reset,new,cdf,lanes=2)
+        self.assertEqual(receipt['extended_applied_cdf'],[list(x) for x in cdf])
+        actual[0,1,2,0]=0
+        with self.assertRaises(RuntimeError):l.epoch_application_receipt(np,jax,reset,new,cdf,lanes=2)
+
+    def test_partial_prefix_rejects_forged_edge(self):
+        zero={f'ext_cell_{p}_{m}_{k}':0 for p,m in l.CELLS for k in l.COUNTS}
+        def row(j):
+            return dict(index=j,rollouts=5,passed=True,extended=dict(index=j,source='TRAIN',committed=True,metrics=dict(zero),before=l.empty_edge(),after=l.empty_edge()))
+        a,b=row(1),row(2)
+        self.assertTrue(l.check_partial_prefix([a,b],lambda _:True))
+        z=l.empty_edge();z['4_3']=dict(pending=[1,0,0],live=1,exposed=0,final=0)
+        b['extended']['before']=z;b['extended']['after']=z
+        with self.assertRaises(RuntimeError):l.check_partial_prefix([a,b],lambda _:True)
+
+    def test_epoch_application_reader(self):
+        import hashlib
+        zero={f'ext_cell_{p}_{m}_{k}':0 for p,m in l.CELLS for k in l.COUNTS}
+        rows=[dict(index=j,source='TRAIN',committed=True,metrics=dict(zero),before=l.empty_edge(),after=l.empty_edge()) for j in range(1,25)]
+        ops=[]
+        for j in range(1,7):
+            cdf=l.cdf_for_epoch(rows[:4*(j-1)],j)
+            ops.append(dict(event='epoch',extended_applied_cdf=[list(v) for v in cdf],extended_applied_cdf_sha256=hashlib.sha256(np.asarray(cdf,np.float32).tobytes()).hexdigest()))
+        l.check_epoch_application(np,rows,ops)
+        ops[2]['extended_applied_cdf_sha256']='0'*64
+        with self.assertRaises(RuntimeError):l.check_epoch_application(np,rows,ops)
 
 
 if __name__=='__main__':unittest.main()

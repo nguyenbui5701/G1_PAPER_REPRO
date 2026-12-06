@@ -191,13 +191,70 @@ def reduce(xp,reward,x,bad,valid):
 
 def apply_epoch_cdf(jax,xp,state,cdf):
     """Dynamic CDF at already-budgeted reset edge; no extra native reset."""
-    try: from .hard30_e2_binding import prepare_batch
-    except ImportError: from hard30_e2_binding import prepare_batch
     e.validate_cdf(cdf)
-    # Reset initially prepares with the neutral CDF. Restore cached baseline
-    # observations before preparing again, including hard->ordinary changes.
-    state=state.replace(obs=state.info['first_obs'])
-    return jax.vmap(lambda s:prepare_batch(jax,xp,s,xp.ones_like(s.done,dtype=xp.bool_),cdf))(state)
+    # Only prepare the policy input and lane metadata. Do not vmap the
+    # complete MJX state or replace the reset/physics/RNG witnesses.
+    names=('ext_prepared','ext_baseline_command','command','rng')
+    info={k:state.info[k] for k in names}
+    active=xp.broadcast_to(xp.asarray(cdf,xp.float32),state.info['ext_cdf'].shape)
+    boundary=xp.ones_like(state.done,dtype=xp.bool_)
+    e.require(boundary.ndim==2 and active.shape==boundary.shape+(6,12),'E2_EPOCH_CDF_SHAPE')
+    fn=lambda i,o,c,b:e.pre_policy(jax,xp,i,o,c,b)
+    out,obs=jax.vmap(jax.vmap(fn))(info,state.info['first_obs'],active,boundary)
+    return state.replace(info={**state.info,**out,'ext_cdf':active},obs=obs)
+
+
+def epoch_application_receipt(np,jax,reset,prepared,cdf,lanes=8192):
+    """Check actual applied CDF and unchanged reset witnesses before PPO."""
+    import hashlib
+    e.validate_cdf(cdf)
+    e.require(reset is not prepared,'E2_EPOCH_PREPARED_IDENTITY')
+    for k in ('data','reward','done','metrics'):
+        e.require(getattr(reset,k) is getattr(prepared,k),'E2_EPOCH_UNCHANGED '+k)
+    for k in ('ext_carry','first_obs','first_state','hard30_stratum'):
+        e.require(reset.info[k] is prepared.info[k],'E2_EPOCH_INFO_UNCHANGED '+k)
+    arr=lambda v:np.asarray(jax.device_get(v))
+    for k in ('rng','ext_baseline_command'):
+        a,b=arr(reset.info[k]),arr(prepared.info[k])
+        e.require(a.dtype==b.dtype and a.shape==b.shape and np.array_equal(a,b),'E2_EPOCH_VALUE '+k)
+    want=np.asarray(cdf,np.float32);actual=arr(prepared.info['ext_cdf'])
+    e.require(actual.shape==(1,lanes,6,12) and actual.dtype==np.float32 and np.all(actual==want),'E2_EPOCH_CDF_APPLIED')
+    bad=arr(prepared.info['ext_prepare_bad'])
+    e.require(bad.shape==(1,lanes) and bad.dtype==np.bool_ and not bad.any(),'E2_EPOCH_PREPARE_BAD')
+    return dict(extended_applied_cdf=[list(v) for v in cdf],
+                extended_applied_cdf_sha256=hashlib.sha256(actual[0,0].tobytes()).hexdigest())
+
+
+def check_epoch_application(np,rows,operational):
+    """Independent receipt replay; epoch 1 neutral, later epochs previous TRAIN only."""
+    import hashlib
+    epochs=[v for v in operational if v['event']=='epoch']
+    e.require(len(epochs)==6,'E2_APPLIED_EPOCH_COUNT')
+    for j,row in enumerate(epochs,1):
+        expected=cdf_for_epoch(rows[:4*(j-1)],j)
+        e.require(row['extended_applied_cdf']==[list(v) for v in expected] and
+                  row['extended_applied_cdf_sha256']==hashlib.sha256(np.asarray(expected,np.float32).tobytes()).hexdigest(),
+                  'E2_APPLIED_EPOCH_RECEIPT')
+
+
+def check_partial_prefix(rows,check_iarl):
+    """Replay the complete accepted prefix, not isolated forged chunk edges."""
+    e.require(len(rows)<=24,'E2_PARTIAL_LENGTH')
+    edge=empty_edge()
+    for j,row in enumerate(rows,1):
+        n=(5,5,5,4)[(j-1)%4]
+        e.require(type(row['index']) is int and row['index']==j and row['rollouts']==n,'E2_PARTIAL_ORDER')
+        if row['passed'] is not True:
+            e.require(row['passed'] is False and j==len(rows),'E2_PARTIAL_UNCOMMITTED')
+            break
+        check_iarl(row)
+        z=row['extended']
+        e.require(set(z)=={'index','source','committed','metrics','before','after'} and
+                  z['index']==j and z['source']=='TRAIN' and z['committed'] is True and
+                  z['before']==edge,'E2_PARTIAL_PROVENANCE')
+        read_chunk(z['metrics'],edge,z['after'],n*262144)
+        edge=empty_edge() if j%4==0 else z['after']
+    return True
 
 
 def generator_projection(base,fields,carry):
@@ -221,7 +278,7 @@ def generator_projection(base,fields,carry):
         (general,'    for idx in range(12):\n'+general),
         (sig,'    ext_epoch_fn=None,\n'+sig),
         (initial,'  ext_epoch_index = 0\n'+initial),
-        (epoch,"      from research.active_recovery.hard30_e2_ledger import apply_epoch_cdf\n      ext_epoch_index += 1\n      if ext_epoch_fn is None: raise RuntimeError('HARD30_EXT_EPOCH_CALLBACK_REQUIRED')\n      env_state = apply_epoch_cdf(jax,jnp,env_state,ext_epoch_fn(ext_epoch_index))\n"+epoch),
+        (epoch,"      from research.active_recovery.hard30_e2_ledger import apply_epoch_cdf\n      ext_epoch_index += 1\n      if ext_epoch_fn is None: raise RuntimeError('HARD30_EXT_EPOCH_CALLBACK_REQUIRED')\n      ext_reset_state = env_state\n      env_state = apply_epoch_cdf(jax,jnp,env_state,ext_epoch_fn(ext_epoch_index))\n"+epoch.replace("local_key=local_key,","local_key=local_key, ext_reset_state=ext_reset_state,")),
     ))
     e.require(result.count("raise RuntimeError('HARD30_EXT_GENERATED_EXECUTION_HOLD')")==1 and result.count('jax.lax.cond(r12_valid,r12_update,r12_reject,None)')==1,'E2_GENERATOR_HOLD')
     return result
@@ -367,12 +424,10 @@ def extended_wrap(train_env,module,jax,xp):
     return wrap
 
 
-def held_worker_namespace(root):
-    """Integrate callback and generator with the held Hard30 worker. No dispatch."""
-    from functools import partial
+def held_worker_sources(root):
+    """Project exact held source for qualification and later admission."""
     from . import hard30_admission as a
     from .hard30_e2_binding import patch
-    ns=a.held_worker_namespace(root);ln,tn=expanded_legacy_ledger(root)
     src=a.held_worker_sources(root)
     callback=patch(src['ptr_clear_lat_chunk_callback'],(
         ('iarl_check_chunk(row);check_exposure(row)',"iarl_check_chunk(row)\n        row['extended']=collect_committed(np,jax,j,env_state,metrics,rows[-2]['extended']['after'] if j%4!=1 else None)"),
@@ -382,9 +437,84 @@ def held_worker_namespace(root):
     worker=patch(src['ptr_clear_lat_worker'],(
         ("    cfg['r12_abort_fn']=ptr_abort\n","    cfg['r12_abort_fn']=ptr_abort\n    cfg['ext_epoch_fn']=lambda epoch:cdf_for_epoch([z['extended'] for z in r['clear_chunks']],epoch)\n"),
         ("wrap_env_fn=api['wrapper'].wrap_for_brax_training,","wrap_env_fn=extended_wrap(env,api['wrapper'],jax,api['jax'].numpy),"),
+        ("h4m12_require(v['env_state'] is last_reset,'EPOCH_CARRY')",
+         "h4m12_require(v['ext_reset_state'] is last_reset,'EPOCH_CARRY')"),
+        ("row=dict(**counters(v['training_state'],n),key=keylist(epoch_keys))",
+         "row=dict(**counters(v['training_state'],n),key=keylist(epoch_keys))\n            row.update(epoch_application_receipt(np,jax,last_reset,v['env_state'],cdf_for_epoch([z['extended'] for z in r['clear_chunks']],n//4+1)))"),
+        ("row['iarl_host_reset_closed']=r['clear_epochs'][-1]['iarl_closed']",
+         "row['iarl_host_reset_closed']=r['clear_epochs'][-1]['iarl_closed']\n                row['extended_host_reset_closed']=r['clear_epochs'][-1]['extended_reset_pending']"),
+        ("row.update(r12_host_reset_closed=0,ptr_host_reset_closed=0,iarl_host_reset_closed=0)",
+         "row.update(r12_host_reset_closed=0,ptr_host_reset_closed=0,iarl_host_reset_closed=0,extended_host_reset_closed=empty_edge())"),
     ))
-    reader=patch(src['ptr_clear_lat_read_partial'],(('if row.get(\'passed\') is True:iarl_check_chunk(row);check_exposure(row)',"if row.get('passed') is True:\n            iarl_check_chunk(row)\n            z=row['extended'];read_chunk(z['metrics'],z['before'],z['after'],row['rollouts']*262144)"),))
-    ns.update(ptr_clear_check_rows=tn['ptr_clear_check_rows'],ptr_clear_epoch_audit=tn['ptr_clear_epoch_audit'],audit_coverage=tn['audit_coverage'],iarl_check_chunk=ln['check_chunk'],ptr_clear_lat_read_ledgers=partial(full_exposure,root),ptr_clear_lat_project_state=project_state,ptr_clear_lat_guarded_generated_source=generated_held_source,collect_committed=collect_committed,read_epoch=read_epoch,read_chunk=read_chunk,cdf_for_epoch=cdf_for_epoch,extended_wrap=extended_wrap)
-    for code in (callback,worker,reader):exec(compile(code,'<E2 held worker>','exec'),ns)
+    reader=patch(src['ptr_clear_lat_read_partial'],(
+        ("    for row in r.get('clear_chunks',[]):\n        if row.get('passed') is True:iarl_check_chunk(row);check_exposure(row)",
+         "    check_partial_prefix(r.get('clear_chunks',[]),iarl_check_chunk)"),))
+    final=patch(src['ptr_clear_lat_read_complete'],(
+        ("    expected_steps=epoch_steps()",
+         "    if [v['extended_host_reset_closed'] for v in reset_after]!=[empty_edge(),empty_edge()]+[z['extended_reset_pending'] for z in r['clear_epochs']]:raise RuntimeError('E2_READER_RESET_CARRY')\n    import numpy as np\n    check_epoch_application(np,[z['extended'] for z in r['clear_chunks']],r['operational_rows'])\n    expected_steps=epoch_steps()"),))
+    src.update(ptr_clear_lat_chunk_callback=callback,ptr_clear_lat_worker=worker,
+               ptr_clear_lat_read_partial=reader,ptr_clear_lat_read_complete=final)
     e.require("HARD30_WORKER_EXECUTION_HELD" in worker,'E2_WORKER_HOLD')
+    return src
+
+
+def held_worker_namespace(root):
+    """Integrate callback and generator with the held Hard30 worker. No dispatch."""
+    from functools import partial
+    from . import hard30_admission as a
+    ns=a.held_worker_namespace(root);ln,tn=expanded_legacy_ledger(root)
+    src=held_worker_sources(root)
+    ns.update(ptr_clear_check_rows=tn['ptr_clear_check_rows'],ptr_clear_epoch_audit=tn['ptr_clear_epoch_audit'],audit_coverage=tn['audit_coverage'],iarl_check_chunk=ln['check_chunk'],ptr_clear_lat_read_ledgers=partial(full_exposure,root),ptr_clear_lat_project_state=project_state,ptr_clear_lat_guarded_generated_source=generated_held_source,collect_committed=collect_committed,read_epoch=read_epoch,read_chunk=read_chunk,cdf_for_epoch=cdf_for_epoch,extended_wrap=extended_wrap,epoch_application_receipt=epoch_application_receipt,check_epoch_application=check_epoch_application,empty_edge=empty_edge,check_partial_prefix=check_partial_prefix)
+    for name,code in src.items():
+        exec(compile(code,'<E2 held '+name+'>','exec'),ns)
+    e.require(all(ns[name].__globals__ is ns for name in src),'E2_WORKER_NAMESPACE')
     return ns
+
+
+def exact_target_sources(root,search_path):
+    """Read the real pinned Playground bytes without importing native modules."""
+    from importlib.machinery import PathFinder
+    from . import hard30_e2_binding as b
+    spec=PathFinder.find_spec('mujoco_playground',search_path)
+    e.require(spec is not None and spec.origin is not None,'E2_PLAYGROUND_ORIGIN')
+    package=Path(spec.origin).resolve().parent
+    js=package/'_src/locomotion/g1/joystick.py';wr=package/'_src/wrapper.py'
+    e.require(js.is_file() and wr.is_file(),'E2_PLAYGROUND_PATHS')
+    joystick,wrapper=(p.read_bytes().decode('utf8') for p in (js,wr))
+    e.require(b.blob(joystick)==b.JOYSTICK_BLOB and b.blob(wrapper)==b.WRAPPER_BLOB,'E2_PLAYGROUND_PINS')
+    compile(wrapper,'<E2 exact wrapper source>','exec')
+    projected=b.project_sources(root,joystick)
+    projected.update(b.project_guard_sources(root))
+    projected['wrapper']=wrapper
+    return projected
+
+
+def qualification_main(argv=None):
+    """E2 exact target HOST only. Reuse the proven bootstrap, not old test receipt."""
+    from . import hard30_admission as a
+    from .hard30_e2_binding import patch
+    root=Path(__file__).resolve().parents[2]
+    name='research/active_recovery/hard30_admission.py'
+    original=a.source(root,name,'aaeaf57555c077668cad088c05c66a0267d51b70')
+    code=patch(a.definition(original,'qualification_main'),(
+        ("    steps=h.projected_sources(root)","    steps=exact_target_sources(root,sys.path)"),
+        ("'test_hard30.py','test_hard30_admission.py')",
+         "'test_hard30.py','test_hard30_admission.py','hard30_extended.py','hard30_e2_binding.py','hard30_e2_ledger.py','test_hard30_extended.py','test_hard30_e2_ledger.py')"),
+        ("        'research.active_recovery.test_hard30','research.active_recovery.test_hard30_admission'])",
+         "        'research.active_recovery.test_hard30_extended','research.active_recovery.test_hard30_e2_ledger'])"),
+        ("suite.countTestCases()==18","suite.countTestCases()==36"),
+        ("result.testsRun==18","result.testsRun==36"),
+        ("status='EXACT_HOST_QUALIFICATION_PASS'","status='E2_EXACT_HOST_QUALIFICATION_PASS'"),
+        ("source_blobs=names,step_sha256=",
+         "source_blobs=names,extended_source_blobs={k:git('rev-parse','HEAD:research/active_recovery/'+k) for k in ('hard30_extended.py','hard30_e2_binding.py','hard30_e2_ledger.py','test_hard30_extended.py','test_hard30_e2_ledger.py')},step_sha256="),
+        ("production_authorized=False,promotion_authorized=False)","production_authorized=False,final_admission_authorized=False,promotion_authorized=False)"),
+    ))
+    ns=dict(vars(a),__name__=__name__,exact_target_sources=exact_target_sources,
+            held_worker_namespace=held_worker_namespace,held_worker_sources=held_worker_sources,
+            generated_held_source=generated_held_source)
+    exec(compile(code,'<E2 exact host qualification>','exec'),ns)
+    return ns['qualification_main'](argv)
+
+
+if __name__=='__main__':
+    qualification_main()
