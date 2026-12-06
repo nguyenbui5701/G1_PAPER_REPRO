@@ -491,7 +491,9 @@ def qualification_main(argv=None):
     git=lambda *a:subprocess.check_output(['git',*a],cwd=root,timeout=30).decode().strip()
     h.require(git('rev-parse','HEAD')==args.head and git('symbolic-ref','--short','HEAD')=='experiment/iarl-v1-recovery' and not git('status','--porcelain','--untracked-files=no'),'QUAL_HEAD')
     h.require(t.ssrpc_static_no_native(),'QUAL_PREIMPORT')
-    h.require(os.environ.get('JAX_PLATFORMS')=='cpu','QUAL_CPU_ONLY')
+    # Check the exact historical CUDA launcher identity without importing JAX.
+    # Switch to CPU before any native/package import or fixture execution.
+    h.require(os.environ.get('JAX_PLATFORMS')=='cuda','QUAL_BOOT_ENV')
     from types import SimpleNamespace
     boot_args=SimpleNamespace(checkpoint=root/'m430_seed1/checkpoint_pilot_20261114_120515_1722937_step_401080320.msgpack',
         restore_report=root/'m462_runs/typed_restore_20261120_162901.json',
@@ -519,6 +521,8 @@ def qualification_main(argv=None):
     budget=Budget()
     for e in schedule():budget.advance(e)
     h.require(budget.complete,'QUAL_BUDGET')
+    h.require(t.ssrpc_static_no_native(),'QUAL_BEFORE_CPU_SWITCH')
+    os.environ['JAX_PLATFORMS']='cpu'
     suite=unittest.defaultTestLoader.loadTestsFromNames([
         'research.active_recovery.test_hard30','research.active_recovery.test_hard30_admission'])
     h.require(suite.countTestCases()>0,'QUAL_TEST_INVENTORY')
@@ -547,7 +551,7 @@ def qualification_main(argv=None):
         return q.dtype.kind in 'biuf' and bool(np.isfinite(q).all())
     h.require(finite_tree(bundle),'QUAL_MSGPACK_FINITE')
     report=dict(status='EXACT_HOST_QUALIFICATION_PASS',head=args.head,
-        bootstrap_sha256=boot,bootstrap_pins=boot_pins,jax_version=jax.__version__,untyped_fullstate_verified=True,
+        bootstrap_sha256=boot,bootstrap_pins=boot_pins,jax_version=jax.__version__,fixture_backend='cpu',untyped_fullstate_verified=True,
         source_blobs=names,step_sha256={k:hashlib.sha256(v.encode()).hexdigest() for k,v in steps.items()},
         generated_sha256=hashlib.sha256(generated.encode()).hexdigest(),brax_sha256=original,
         worker_sha256={k:hashlib.sha256(v.encode()).hexdigest() for k,v in held_worker_sources(root).items()},
