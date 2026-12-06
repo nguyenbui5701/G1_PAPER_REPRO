@@ -334,3 +334,69 @@ def retained_r03_r05_audit(np, blocks):
     credit['linked']=float(delta[covered].sum());credit['unlinked']=float(delta[~covered].sum())
     return dict(physical=physical,credit=credit,events=events,
                 actual_event_aligned_gae='NOT_RETAINED',causal_efficacy='UNPROVEN')
+
+# UH-02: held offline treatment references, never a runtime reward adapter.
+def u_zero_shadow(np, base, components, delivered, eligible):
+    """Exact V1 composition on a fixed trajectory; omit U only in the shadow."""
+    require(len(components)==5, 'UH_U_COMPONENTS')
+    arrays=(base,delivered,*components)
+    require(all(a.shape==base.shape and a.dtype==np.float32 and np.isfinite(a).all() for a in arrays)
+            and eligible.shape==base.shape and eligible.dtype==np.bool_, 'UH_U_SCHEMA')
+    require(np.all(components[3]<=0) and all(np.all(a[~eligible]==0) for a in components), 'UH_U_GATE')
+    def compose(skip):
+        acc=np.zeros_like(base)
+        for i,a in enumerate(components):
+            if i!=skip:acc=(acc+a).astype(np.float32)
+        return np.where(eligible&(acc!=0),base+acc,base).astype(np.float32)
+    actual=compose(-1)
+    require(np.array_equal(actual.view(np.uint32),delivered.view(np.uint32)), 'UH_U_V1_IDENTITY')
+    shadow=compose(3)
+    require(np.isfinite(shadow).all() and np.all(shadow>=delivered), 'UH_U_SHADOW')
+    return shadow
+
+
+def h_progress_shadow(np, before, after, eligible, safe, done, paid_before, *, scale):
+    """Hypothesis only: discounted potential on the existing V1 stable streak.
+
+    H completion remains unchanged. No new threshold, payout or relaxation.
+    Negative cancellation on an ineligible close is reported, NOT masked:
+    that conflicts with V1 nominal/ineligible identity and blocks admission.
+    Inputs are actual pre/post V1 carry; scale must be explicitly selected.
+    """
+    require(np.isfinite(scale) and 0<scale<=.04, 'UH_H_SCALE')
+    require(all(a.shape==before.shape and a.dtype==np.bool_ for a in (eligible,safe,done,paid_before))
+            and before.dtype==after.dtype==np.int32 and before.shape==after.shape
+            and np.all((before>=0)&(before<10)&(after>=0)&(after<10)), 'UH_H_SCHEMA')
+    require(np.all((after==0)|((after==before+1)&eligible&safe&~done))
+            and np.all(~done|((before==9)&(after==0)&eligible&safe)), 'UH_H_CHRONOLOGY')
+    # Float64 analytical reference, not production float32 composition.
+    p=before.astype(np.float64)*(float(scale)/10)
+    q=after.astype(np.float64)*(float(scale)/10)
+    delta=.98*q-p
+    require(not np.any((delta>0)&(~eligible|~safe)), 'UH_H_UNSAFE_CREDIT')
+    return dict(delta=delta, completion_paid=done&~paid_before,
+                completion_suppressed=done&paid_before,
+                identity_conflict=(~eligible)&(delta!=0))
+
+
+def h_budget_shadow(np, highwater, after, eligible, safe, done, paid_before, boundary, *, advance):
+    """Alternative held H redesign: allocate existing .04, never add a reward.
+
+    Monotone episode watermark pays only novel safe streak progress. Genuine
+    V1 completion pays the remainder. Partial unsuccessful episodes retain
+    advance credit, so this is NOT policy-invariant; no production approval.
+    """
+    require(np.isfinite(advance) and 0<advance<.04, 'UH_H_ADVANCE')
+    require(highwater.dtype==after.dtype==np.int32 and highwater.shape==after.shape
+            and all(a.shape==after.shape and a.dtype==np.bool_ for a in (eligible,safe,done,paid_before,boundary))
+            and np.all((highwater>=0)&(highwater<=10)&(after>=0)&(after<10)), 'UH_H_BUDGET_SCHEMA')
+    require(np.all(boundary|((highwater==10)==paid_before))
+            and not np.any(boundary&(eligible|done|(after!=0)))
+            and not np.any(done&(~eligible|~safe|(after!=0)|(~paid_before&(highwater!=9))))
+            and not np.any((after>0)&(~eligible|~safe|done)), 'UH_H_BUDGET_GATE')
+    m=np.where(boundary,0,highwater);active=eligible&safe&~paid_before&~boundary
+    novel=np.where(active&~done,np.maximum(m,after)-m,0)
+    early=novel.astype(np.float64)*(float(advance)/10)
+    finish=np.where(active&done,.04-m.astype(np.float64)*(float(advance)/10),0.)
+    nxt=np.where(boundary,0,np.where(active&done,10,m+novel)).astype(np.int32)
+    return dict(early=early,finish=finish,highwater=nxt,desired=early+finish)
