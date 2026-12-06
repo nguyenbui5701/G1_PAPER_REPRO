@@ -214,3 +214,63 @@ def held_native_type(root):
         def step(self,state,action):
             return vn['hard30_v1_step'](self,state,action)
     return HeldExtendedJoystick
+
+# Independent legacy reward replay for the extended motion domain. Exact
+# source is projected, not modified in place. Do not activate a partial guard.
+GUARD_PINS={
+    'm463_instrument_brax.py':'4ccd27e5c0c26708566a610d214c560b8f0febd3',
+    'research/active_recovery/instrumentation.py':'c81127b6f2116f9089145ddeb4a2a7975d091eb7',
+    'research/active_recovery/ledger.py':'c7ac90d8256097a13ba23a8ed0f90a5363181a86',
+}
+
+
+def extract_function(source,name):
+    nodes=[n for n in ast.parse(source).body if isinstance(n,ast.FunctionDef) and n.name==name]
+    e.require(len(nodes)==1 and not nodes[0].decorator_list,'GUARD_FUNCTION '+name)
+    n=nodes[0]
+    return '\n'.join(source.splitlines()[n.lineno-1:n.end_lineno])+'\n'
+
+
+def project_guard_sources(root):
+    src={}
+    for name,pin in GUARD_PINS.items():
+        text=(Path(root)/name).read_bytes().decode('utf8')
+        e.require(blob(text)==pin,'GUARD_SOURCE_PIN '+name);src[name]=text
+    legacy=src['m463_instrument_brax.py'];iarl=src['research/active_recovery/instrumentation.py'];ledger=src['research/active_recovery/ledger.py']
+    out={}
+    def put(prefix,source,name,edits=()):
+        out[prefix+name]=patch(extract_function(source,name),edits)
+    put('legacy_',legacy,'ptr_batch_contract',(('(motion>=6)','(motion>=12)'),("(x('before_motion')>=6)","(x('before_motion')>=12)")))
+    put('legacy_',legacy,'ptr_r12_actual_batch_contract',(
+        ("command=xp.asarray([[0.,0.,0.],[.2,0.,0.],[.6,0.,0.],[.4,0.,.8],\n                        [.4,0.,-.8],[0.,.35,0.]],f)","command=xp.asarray(ext.COMMANDS,f)"),
+        ('xp.clip(motion,0,5)','xp.clip(motion,0,11)')))
+    put('legacy_',legacy,'ptr_clear_actual_batch_contract')
+    put('legacy_',legacy,'ptr_reduce',(('for motion in range(6):','for motion in range(12):'),))
+    put('legacy_',legacy,'ptr_clear_reduce')
+    put('iarl_',iarl,'actual_batch',(('    from m463_instrument_brax import ptr_clear_actual_batch_contract\n','    # Private exact extended-domain checker.\n'),))
+    put('iarl_',iarl,'reduce',(('    from m463_instrument_brax import ptr_clear_reduce\n','    # Private exact extended-domain reducer.\n'),('for m in range(6):','for m in range(12):')))
+    for name in ('names','extra_reduce'):
+        put('ledger_',ledger,name,(('for m in range(6):','for m in range(12):'),))
+    put('ledger_',ledger,'reduce')
+    # Keep the existing original check_chunk/reader untouched. The twelve-ID
+    # producer must be reconciled with expanded independent readers before GO.
+    return out
+
+
+def held_reward_replay(root):
+    """Return isolated V1 actual-reward guard/reducer, never a complete PPO gate."""
+    import m463_instrument_brax as legacy
+    from . import state,reward,instrumentation,ledger
+    sources=project_guard_sources(root)
+    st,rw=e.project_v1_motion((Path(root)/'research/active_recovery/state.py').read_text(),(Path(root)/'research/active_recovery/reward.py').read_text())
+    sn=dict(vars(state));exec(compile(st,'<E2 carry>','exec'),sn)
+    rn=dict(vars(reward),carry_valid=sn['carry_valid']);exec(compile(rw,'<E2 reward>','exec'),rn)
+    def run(ns,prefix,names):
+        for name in names:exec(compile(sources[prefix+name],'<E2 '+prefix+name+'>','exec'),ns)
+    ln=dict(vars(legacy),ext=e)
+    run(ln,'legacy_',('ptr_batch_contract','ptr_r12_actual_batch_contract','ptr_clear_actual_batch_contract','ptr_reduce','ptr_clear_reduce'))
+    vn=dict(vars(instrumentation),transition=rn['transition'],ptr_clear_actual_batch_contract=ln['ptr_clear_actual_batch_contract'],ptr_clear_reduce=ln['ptr_clear_reduce'])
+    run(vn,'iarl_',('actual_batch','reduce'))
+    dn=dict(vars(ledger),core_reduce=vn['reduce'])
+    run(dn,'ledger_',('names','extra_reduce','reduce'))
+    return vn['actual_batch'],dn['reduce']
