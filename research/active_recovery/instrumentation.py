@@ -576,3 +576,68 @@ def uh_project_generated(source):
         raise RuntimeError('UH_FORBIDDEN_PATH')
     compile(result,'<V1-UH projection>','exec')
     return result
+
+
+# Distinct, hard-held production projection. Q1 and original V1 remain unchanged.
+def uhp_actual_batch(jax,xp,data,before,after,before_done,after_done):
+    from .reward import uhp_fields,uhp_row
+    x=data.extras['state_extras'];sh=c.SHAPE
+    if data.reward.shape!=sh or data.reward.dtype!=xp.float32:
+        raise RuntimeError('UHP_REWARD_SCHEMA')
+    bad=actual_batch(xp,data._replace(reward=x['iarl_delivered']),before,after,before_done,after_done)
+    for k,v in uhp_fields(xp).items():
+        a,b,z=before[k],after[k],x[k]
+        if a.shape!=sh[:1] or b.shape!=a.shape or z.shape!=sh or any(q.dtype!=v.dtype for q in (a,b,z)):
+            raise RuntimeError('UHP_FIELD_SCHEMA '+k)
+        bad=bad|~exact(xp,z[:,-1],b)[:,None]
+    prior=lambda k:xp.concatenate((before[k][:,None],x[k][:,:-1]),axis=1)
+    q=uhp_row(xp,x,prior('uhp_watermark'),prior('iarl_stable'),prior('iarl_completed')==1,advance=.01)
+    for k,a in q.items():
+        bad=bad|~exact(xp,x[k],a)
+    # Independent full-trajectory replay using the qualified Q1 scan.
+    shadow=uh_shadow_batch(jax,xp,x,before,before['uhp_watermark'],advance=.01)
+    bad=bad|~shadow['valid']|~x['uhp_valid']|~q['uhp_valid']
+    bad=bad|~exact(xp,x['uhp_credit'],shadow['h_credit'])|~exact(xp,data.reward,shadow['h_budget'])
+    bad=bad|~exact(xp,data.reward,x['uhp_delivered'])|~exact(xp,after['uhp_watermark'],shadow['watermark'])[:,None]
+    return bad
+
+
+def uhp_reduce(xp,reward,x,bad,valid):
+    """Keep historical V1 ledger semantics; record actual candidate separately."""
+    from .ledger import reduce as v1_reduce
+    f=xp.float32;v1=x['iarl_delivered'];h=x['uhp_credit'];d=reward-v1
+    out=v1_reduce(xp,v1,x,bad,valid)
+    count=lambda m:xp.where(valid,xp.sum(m.astype(f)),f(0))
+    total=lambda a:xp.where(valid,xp.sum(a),f(0))
+    done=x['iarl_complete_event']==1
+    out.update(uhp_early=count((h>0)&~done),uhp_finish=count((h>0)&done),
+        uhp_credit_sum=total(h),uhp_unsafe=count((h>0)&(x['iarl_safe']!=1)),
+        uhp_forbidden=count((d!=0)&(x['iarl_eligible']!=1)),
+        uhp_delta_pos=count(d>0),uhp_delta_neg=count(d<0),uhp_delta_sum=total(d),
+        uhp_delta_abs_sum=total(xp.abs(d)),uhp_final_sum=total(reward),
+        uhp_final_abs_sum=total(xp.abs(reward)))
+    return out
+
+
+def make_uhp_held_source(raw):
+    """Reversible V1 PPO projection; executable guard intentionally not lifted."""
+    from .reward import UHP_FIELDS
+    from .binding import patch
+    import m463_instrument_brax as b
+    held,original=make_held_source(raw)
+    fmt=lambda fields:"extra_fields=('truncation', "+', '.join(repr(k) for k in fields)+'),'
+    fields=b.EXT_FIELDS+b.H4_EXT_FIELDS+b.R12_FIELDS+b.PTR_FIELDS+b.PTR_CLEAR_FIELDS+c.FIELDS
+    cap="    iarl_before={k:state.info[k] for k in "+repr(tuple(c.PREFIX+k for k in c.CARRY))+"}\n"
+    old="    r12_bad=actual_batch(jnp,data,{**r12_before,**ptr_before,**iarl_before},state.info,ptr_before_done,state.done)\n"
+    result=patch(held,(
+        ("  raise RuntimeError('IARL_V1_GENERATED_EXECUTION_HOLD')\n","  raise RuntimeError('IARL_H_BUDGET_GENERATED_EXECUTION_HOLD')\n"),
+        (fmt(fields),fmt(fields+UHP_FIELDS)),
+        (cap,cap+"    uhp_before={k:state.info[k] for k in "+repr(UHP_FIELDS)+"}\n"),
+        ('from research.active_recovery.instrumentation import actual_batch,reduce',
+         'from research.active_recovery.instrumentation import uhp_actual_batch,uhp_reduce'),
+        (old,"    r12_bad=uhp_actual_batch(jax,jnp,data,{**r12_before,**ptr_before,**iarl_before,**uhp_before},state.info,ptr_before_done,state.done)\n"),
+        ('coverage.update(reduce(jnp,data.reward,r12_extra,r12_bad,r12_valid))',
+         'coverage.update(uhp_reduce(jnp,data.reward,r12_extra,r12_bad,r12_valid))'),
+        ("      if k.startswith(('r12_','ptr_','iarl_')):\n","      if k.startswith(('r12_','ptr_','iarl_','uhp_')):\n")))
+    compile(result,'<IARL H-budget held>','exec')
+    return result,original

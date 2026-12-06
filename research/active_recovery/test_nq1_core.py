@@ -663,3 +663,36 @@ class TestUH04(unittest.TestCase):
                 n.uh_ordered_mapping(np,ids)
             z['uh_ctrl_range'][0,0,0,1]=2
             with self.assertRaisesRegex(RuntimeError,'UH_MODEL_TRANSITION'):n.uh_model_replay(np,p,pin,[z])
+
+
+class TestUHPHeld(unittest.TestCase):
+    def test_row_matches_qualified_scan_and_preserves_u(self):
+        import jax
+        import jax.numpy as jp
+        from .reward import uhp_row
+        from .instrumentation import uh_shadow_batch
+        x,b=TestUH03().fixture(list(range(1,10))+[0],[0]*9+[1],[0]*9+[1])
+        x['iarl_bad']=np.zeros_like(x['iarl_stable'])
+        shadow=uh_shadow_batch(jax,jp,x,b,jp.zeros(1,jp.int32),advance=.01)
+        m=jp.zeros(1,jp.int32);prev=jp.zeros(1,jp.int32);paid=jp.zeros(1,jp.bool_)
+        call=jax.jit(lambda row,m,prev,paid:uhp_row(jp,row,m,prev,paid,advance=.01))
+        for t in range(10):
+            row={k:v[:,t] for k,v in x.items()}
+            q=call(row,m,prev,paid)
+            self.assertTrue(bool(q['uhp_valid'].all()))
+            np.testing.assert_array_equal(q['uhp_credit'],shadow['h_credit'][:,t])
+            np.testing.assert_array_equal(q['uhp_delivered'],shadow['h_budget'][:,t])
+            m=q['uhp_watermark'];prev=row['iarl_stable'];paid=row['iarl_completed']==1
+        np.testing.assert_array_equal(m,shadow['watermark'])
+
+    def test_row_rejects_lost_watermark_and_preserves_signed_zero(self):
+        from .reward import uhp_row
+        x,b=TestUH03().fixture([0],[0],[0],[1])
+        x['iarl_bad']=np.zeros_like(x['iarl_stable'])
+        x['iarl_base'][:]=np.float32(-0.0);x['iarl_delivered'][:]=np.float32(-0.0)
+        q=uhp_row(np,x,np.zeros((1,1),np.int32),np.zeros((1,1),np.int32),np.zeros((1,1),bool))
+        self.assertTrue(bool(q['uhp_valid'].all()))
+        self.assertTrue(bool(np.signbit(q['uhp_delivered']).all()))
+        x['h4_boundary'][:]=0;x['iarl_eligible'][:]=1
+        q=uhp_row(np,x,np.zeros((1,1),np.int32),np.ones((1,1),np.int32),np.zeros((1,1),bool))
+        self.assertFalse(bool(q['uhp_valid'].any()))

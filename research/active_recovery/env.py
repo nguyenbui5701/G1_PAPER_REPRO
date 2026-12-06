@@ -134,3 +134,22 @@ class IARLUHHeldCoverageJoystick(IARLExtensionHeldCoverageJoystick):
         control=uh_control_witness(jp,self.mjx_model,d,info['motor_targets'],
                                    info['r12_joint_excess'],info['r12_ctrl_excess'])
         return after.replace(info={**info,**physical,**{'uh_'+k:v for k,v in control.items()}})
+
+
+class IARLHBudgetHeldCoverageJoystick(IARLHeldCoverageJoystick):
+    """Actual candidate reward route. Distinct constructor is still hard-held."""
+    def __init__(self,*,config):
+        raise RuntimeError('IARL_H_BUDGET_CONSTRUCTOR_HOLD')
+    def reset(self,rng):
+        from .reward import uhp_fields
+        state=super().reset(rng)
+        return state.replace(info={**state.info,**uhp_fields(jp)})
+    def step(self,state,action):
+        from .reward import uhp_row
+        # Snapshot prior carry before the single unchanged native V1 step.
+        m=state.info['uhp_watermark']
+        prev=state.info['iarl_stable']
+        paid=state.info['iarl_completed']==1
+        after=super().step(state,action)
+        fields=uhp_row(jp,after.info,m,prev,paid,advance=.01)
+        return after.replace(info={**after.info,**fields},reward=fields['uhp_delivered'])

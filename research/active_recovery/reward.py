@@ -62,3 +62,38 @@ def transition(xp,old,w,source):
         closed=((old['active']==1)&~keep&~(opened&was)).astype(i),confirmed=confirm.astype(i),complete_event=done.astype(i),
         origin_motion=xp.where(E,s['motion'],i(0)).astype(i),origin_kind=xp.where(E,s['kind'],i(0)).astype(i),origin_side=xp.where(E,s['side'],i(0)).astype(i),latest_age=xp.where(E,age,i(0)).astype(i),chain_age=xp.where(E,chain,i(0)).astype(i),risk_pre=cp,risk_post=cn,mode=mode,quality=Q,base=base,delivered=delivered,delta=(delivered-base).astype(f))
     return nxt,out
+
+# Held V1-H-budget candidate; no runtime authorization is implied.
+UHP_FIELDS=('uhp_watermark','uhp_credit','uhp_delivered','uhp_valid')
+
+def uhp_fields(xp):
+    return dict(uhp_watermark=xp.asarray(0,xp.int32),uhp_credit=xp.asarray(0,xp.float32),
+                uhp_delivered=xp.asarray(0,xp.float32),uhp_valid=xp.asarray(False,xp.bool_))
+
+def uhp_row(xp,x,watermark,prev,paid,*,advance=.01):
+    """Native scalar or vector row: only replace H, preserve all V1 witnesses.
+    Invalid rows preserve V1 reward and are rejected before optimizer update.
+    """
+    f,i=xp.float32,xp.int32
+    v=lambda k:x['iarl_'+k]
+    E=v('eligible')==1;safe=v('safe')==1;done=v('complete_event')==1
+    boundary=x['h4_boundary']==1;n=v('stable');base=v('base')
+    prev=xp.where(boundary,i(0),prev);paid=xp.where(boundary,False,paid)
+    valid=(watermark>=0)&(watermark<=10)&(boundary|(((watermark==10)==paid)&(watermark>=prev)))
+    valid=valid&(n>=0)&(n<10)&(v('bad')==0)&(~boundary|(~E&~done&(n==0)))
+    valid=valid&((n==0)|(E&safe&~done))&(~done|(E&safe&(n==0)))
+    m=xp.where(boundary,i(0),watermark);active=E&safe&~paid&~boundary
+    novel=xp.where(active&~done,xp.maximum(n-m,i(0)),i(0))
+    early=novel.astype(f)*f(advance/10)
+    finish=xp.where(active&done,f(.04)-m.astype(f)*f(advance/10),f(0))
+    valid=valid&(~(active&done)|(m==9))
+    h=(early+finish).astype(f);nxt=xp.where(active&done,i(10),m+novel).astype(i)
+    acc=xp.zeros_like(base)
+    for k in ('stability','placement','transfer','priority'):
+        acc=(acc+v(k)).astype(f)
+    acc=(acc+h).astype(f)
+    delivered=xp.where(E&(acc!=0),base+acc,base).astype(f)
+    valid=valid&xp.isfinite(delivered)&xp.isfinite(h)&((h==0)|(E&safe&~boundary))
+    return dict(uhp_watermark=xp.where(valid,nxt,watermark).astype(i),
+                uhp_credit=xp.where(valid,h,f(0)).astype(f),
+                uhp_delivered=xp.where(valid,delivered,v('delivered')).astype(f),uhp_valid=valid)

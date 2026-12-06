@@ -89,3 +89,19 @@ def extension_project_state(state,jax,np,*,reset=False):
         if reset and not np.all(exact(np,np.asarray(jax.device_get(q)),v)):
             raise RuntimeError('EXT_STATE_RESET '+k)
     return project_state(state.replace(info=info),jax,np,reset=reset)
+
+
+def uhp_project_state(state,jax,np,*,reset=False):
+    """Validate candidate state independently before the original V1 projection."""
+    from .reward import uhp_fields
+    from .state import exact
+    schema=uhp_fields(np);info=dict(state.info)
+    if {k for k in info if k.startswith('uhp_')}!=set(schema):
+        raise RuntimeError('UHP_STATE_KEYS')
+    for k,v in schema.items():
+        q=info.pop(k)
+        if q.shape!=(1,c.SHAPE[0])+v.shape or np.dtype(q.dtype)!=v.dtype:
+            raise RuntimeError('UHP_STATE_SCHEMA '+k)
+        if reset and not np.all(exact(np,np.asarray(jax.device_get(q)),v)):
+            raise RuntimeError('UHP_STATE_RESET '+k)
+    return project_state(state.replace(info=info),jax,np,reset=reset)
