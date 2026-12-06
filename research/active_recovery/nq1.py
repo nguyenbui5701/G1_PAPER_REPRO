@@ -14,14 +14,32 @@ ROOT=a.ROOT
 BRANCH='experiment/iarl-v1-recovery'
 LOSS_BLOB='93d0b1e39a610d55a5a8ed5d5027fc8684945417'
 _CONTEXT=None
+_UH=False
+UH_ID='H4-IARL-V1-UH-Q1'
+UH_MARKER='H4IARL_V1_UH_Q1_GO'
+UH_LAUNCHER='m463_iarl_v1_uh_launcher.sh'
+UH_OUT=Path('m463_runs/m470_h4_iarl_v1_uh_q1')
+UH_ROLE='IARL_V1_UH_Q1_CHILD_ROLE'
+
+def experiment_id():return UH_ID if _UH else rt.EXT_ID
+def marker_name():return UH_MARKER if _UH else MARKER
+def launcher_name():return UH_LAUNCHER if _UH else LAUNCHER
+def output_dir():return UH_OUT if _UH else rt.EXT_OUT
+def child_role():return UH_ROLE if _UH else rt.EXT_ROLE
 
 def canonical(x):
     return json.loads(a.canon(x))
 
 def contract():
-    return canonical(dict(rt.extension_contract(),sample_lanes=64,artifact_cap=n.ARTIFACT_CAP,
+    result=dict(rt.extension_contract(),sample_lanes=64,artifact_cap=n.ARTIFACT_CAP,
         log_cap=n.LOG_CAP,report_cap=n.REPORT_CAP,watchdog=n.WATCHDOG,reset_lanes_max=16384,
-        gae_lambda=.95,normalize_advantage=True,evaluation=0,normalizer_updates=0))
+        gae_lambda=.95,normalize_advantage=True,evaluation=0,normalizer_updates=0)
+    if _UH:
+        result.update(id=experiment_id(),output=str(output_dir()),enabled=False,
+            actual_reward='UNCHANGED_V1',shadow_variants=['U0','H_BUDGET','U0_H_BUDGET'],
+            h_advance=n.UH_ADVANCE,h_episode_budget=.04,h_stable_ticks=10,
+            physical_schema='UH_Q1',optimizer_updates=0)
+    return canonical(result)
 
 def git(root,*args):
     return a.git(root,*args).decode().strip()
@@ -30,11 +48,11 @@ def authorize(root):
     root=Path(root).resolve()
     raw=(root/'G1_RESEARCH_RULES.md').read_bytes()
     markers=re.findall(rb'(?m)^[A-Z0-9_]+_GO:.*$',raw)
-    prefix=(MARKER+': ').encode()
+    prefix=(marker_name()+': ').encode()
     n.require(len(markers)==1 and markers[0].startswith(prefix),'EXECUTION_HELD')
     auth=json.loads(markers[0][len(prefix):])
     keys={'id','source_head','contract_sha256','held_sha256','generated_sha256','launcher_sha256'}
-    n.require(set(auth)==keys and auth['id']==rt.EXT_ID and re.fullmatch('[0-9a-f]{40}',auth['source_head'])
+    n.require(set(auth)==keys and auth['id']==experiment_id() and re.fullmatch('[0-9a-f]{40}',auth['source_head'])
         and all(re.fullmatch('[0-9a-f]{64}',auth[k]) for k in keys-{'id','source_head'}),'AUTH_SCHEMA')
     n.require(git(root,'symbolic-ref','--short','HEAD')==BRANCH and git(root,'rev-parse','HEAD^')==auth['source_head']
         and git(root,'diff','--name-only','HEAD^','HEAD')=='G1_RESEARCH_RULES.md'
@@ -42,7 +60,7 @@ def authorize(root):
     old=a.git(root,'show',auth['source_head']+':G1_RESEARCH_RULES.md')
     n.require(raw==old+(b'' if old.endswith(b'\n') else b'\n')+markers[0]+b'\n','AUTH_APPEND')
     n.require(a.sha(a.canon(contract()).encode())==auth['contract_sha256']
-        and n.sha(root/LAUNCHER)==auth['launcher_sha256'],'AUTH_PINS')
+        and n.sha(root/launcher_name())==auth['launcher_sha256'],'AUTH_PINS')
     return auth
 
 def source_projection(root):
@@ -57,6 +75,11 @@ def source_projection(root):
     n.require(hashlib.sha1(b'blob '+str(len(loss)).encode()+b'\0'+loss).hexdigest()==LOSS_BLOB,'BRAX_LOSS')
     held,original=rt.extension_qualification_source(raw)
     n.require(original==b.PINNED_SHA,'ORIGINAL_PIN')
+    if _UH:
+        from .instrumentation import uh_project_generated
+        n.require(a.sha(held.encode())=='a3f89be29ebd72302810b1709ab54943dc765e84d65d119e873232150fbeab46',
+                  'UH_R4_HELD_PIN')
+        held=uh_project_generated(held)
     ready=patch(held,(
         ("  raise RuntimeError('IARL_EXTENSION_GENERATED_EXECUTION_HOLD')\n",
          "  from research.active_recovery.nq1 import generated_guard\n  generated_guard(h4x_audit_fn,__file__,environment,m470_resume_state_path)\n"),
@@ -65,7 +88,7 @@ def source_projection(root):
     compile(ready,'<NQ1 guarded>','exec')
     verify_generated_callbacks(ready)
     return ready,dict(held_sha256=a.sha(held.encode()),generated_sha256=a.sha(ready.encode()),
-        contract_sha256=a.sha(a.canon(contract()).encode()),launcher_sha256=n.sha(root/LAUNCHER))
+        contract_sha256=a.sha(a.canon(contract()).encode()),launcher_sha256=n.sha(root/launcher_name()))
 
 # Exact legacy exports used by NQ1 directly or by its parent/state adapters.
 TRAIN_CALLS={
@@ -236,8 +259,9 @@ def admission(root,auth):
 
 def claim(environment,config):
     ctx=_CONTEXT
-    from .env import IARLExtensionHeldCoverageJoystick
-    n.require(ctx is not None and type(environment) is IARLExtensionHeldCoverageJoystick
+    from .env import IARLExtensionHeldCoverageJoystick,IARLUHHeldCoverageJoystick
+    expected=IARLUHHeldCoverageJoystick if _UH else IARLExtensionHeldCoverageJoystick
+    n.require(ctx is not None and type(environment) is expected
         and ctx['env'] is None and ctx['config'] is config and authorize(ROOT)==ctx['auth']
         and getattr(environment,'_PTRHeldCoverageJoystick__ptr_arm',None)=='ctrl','CONSTRUCTOR')
     ctx['env']=environment
@@ -278,6 +302,13 @@ def generated_guard(audit,generated_file,environment,resume):
 def project_state(state,jax,np,reset=False):
     from .train import extension_project_state
     info=dict(state.info)
+    if _UH:
+        schema=n.uh_control_schema(np)
+        n.require({k for k in info if k.startswith('uh_')}==set(schema),'UH_STATE_KEYS')
+        for k,v in schema.items():
+            q=info.pop(k)
+            n.require(q.shape==(1,8192)+v.shape and np.dtype(q.dtype)==v.dtype,'UH_STATE_SCHEMA '+k)
+            if reset:n.require(np.all(np.asarray(jax.device_get(q))==v),'UH_STATE_RESET '+k)
     n.require({k for k in info if k.startswith('nq1_')}==set(n.PHYS),'STATE_KEYS')
     for k,v in n.physical_schema(np).items():
         q=info.pop(k)
@@ -318,9 +349,9 @@ def checked_ledger(row):
 
 def producer(args,auth,out):
     global _CONTEXT
-    n.require(os.environ.get(rt.EXT_ROLE)=='producer','PRODUCER_ROLE')
+    n.require(os.environ.get(child_role())=='producer','PRODUCER_ROLE')
     att=n.read_json(out/'attempt.json')
-    n.require(att==dict(authorization=auth,supervisor_pid=os.getppid()) and out==ROOT/rt.EXT_OUT,'RESERVATION')
+    n.require(att==dict(authorization=auth,supervisor_pid=os.getppid()) and out==ROOT/output_dir(),'RESERVATION')
     ready,parent=admission(ROOT,auth)
     t=sys.modules['m463_push_ppo_train']
     n.write_json(out/'worker.started.json',dict(authorization=auth,pid=os.getpid()))
@@ -355,10 +386,11 @@ def producer(args,auth,out):
                m470_resume_state_path=str(ROOT/rt.extension_contract()['parent']),m470_resume_expected_steps=25690112)
     n.require(_CONTEXT is None,'CONTEXT')
     _CONTEXT=dict(auth=auth,out=out,env=None,config=train_cfg,audit=None)
-    from .env import IARLExtensionHeldCoverageJoystick,IARLHeldCoverageJoystick
+    from .env import IARLExtensionHeldCoverageJoystick,IARLHeldCoverageJoystick,IARLUHHeldCoverageJoystick
     n.require(IARLHeldCoverageJoystick.__bases__==(base_type,) and
-              IARLExtensionHeldCoverageJoystick.__bases__==(IARLHeldCoverageJoystick,), 'NATIVE_ADAPTER_MRO')
-    env=IARLExtensionHeldCoverageJoystick(config=train_cfg)
+              IARLExtensionHeldCoverageJoystick.__bases__==(IARLHeldCoverageJoystick,)
+              and IARLUHHeldCoverageJoystick.__bases__==(IARLExtensionHeldCoverageJoystick,), 'NATIVE_ADAPTER_MRO')
+    env=(IARLUHHeldCoverageJoystick if _UH else IARLExtensionHeldCoverageJoystick)(config=train_cfg)
     n.require(_CONTEXT['env'] is env and env.action_size==29 and float(env.dt)==.02,'ENV')
     gen=out/'generated.py'
     with gen.open('xb') as f:f.write(ready.encode());f.flush();os.fsync(f.fileno())
@@ -367,7 +399,7 @@ def producer(args,auth,out):
     n.require(spec is not None and spec.loader is not None,'GENERATED_MODULE_SPEC')
     mod=importlib.util.module_from_spec(spec);spec.loader.exec_module(mod)
     monitor=GPUMonitor();events=[];records=[];restored=None;finished=False;model_ref=axes_ref=last_reset=None
-    local=eval_key=keys=None
+    local=eval_key=keys=None;model_snapshot=None
     def arr(x):return np.asarray(jax.device_get(x))
     def same(x,y):
         x,y=arr(x),arr(y);n.require(x.shape==y.shape and x.dtype==y.dtype and x.tobytes()==y.tobytes(),'RNG')
@@ -375,7 +407,7 @@ def producer(args,auth,out):
         t.h4m12_tree_equal(jax,np,jax.tree_util.tree_map(lambda x:x[0],ts),restored,'NQ1_FROZEN')
         t.ptr_clear_lat_counters(ts,jax,np,optax,0,replicated=True)
     def audit(event,**v):
-        nonlocal restored,finished,model_ref,axes_ref,last_reset,local,eval_key,keys
+        nonlocal restored,finished,model_ref,axes_ref,last_reset,local,eval_key,keys,model_snapshot
         gpu_check(monitor);n.require(authorize(ROOT)==auth,'AUTH_CHANGED')
         if len(events)<len(n.PREFIX):
             n.require(event==n.PREFIX[len(events)],'AUDIT_ORDER')
@@ -383,6 +415,7 @@ def producer(args,auth,out):
                 _,local=jax.random.split(jax.random.PRNGKey(1));local=jax.random.fold_in(local,0)
                 local,k,eval_key=jax.random.split(local,3);keys=jax.random.split(k,8192).reshape(1,8192,2)
                 model_ref,axes_ref=v['model'],v['axes'];t.ptr_reset_model_check(jax,np,model_ref,axes_ref)
+                if _UH:model_snapshot=n.uh_model_snapshot(jax,np,model_ref,axes_ref,out)
             if event.endswith('reset_before'):
                 same(v['local_key'],local);same(v['eval_key'],eval_key);same(v['keys'],keys)
                 n.require(v['model'] is model_ref and v['axes'] is axes_ref,'DR_IDENTITY')
@@ -400,10 +433,11 @@ def producer(args,auth,out):
         elif event=='extension_nq1_unroll':
             i=len(records)+1;n.require(not finished and i<=n.UNROLLS and v['index']==i and v['collected']==i*n.ROWS
                 and v['optimizer_updates']==v['normalizer_updates']==0,'UNROLL_BUDGET')
-            frozen(v['training_state']);n.check_evidence(np,v['evidence'])
-            row=n.save_unroll(np,out,i,v['evidence']);checked_ledger(row)
+            frozen(v['training_state'])
+            row=(n.uh_save_unroll if _UH else n.save_unroll)(np,out,i,v['evidence']);checked_ledger(row)
             n.write_json(out/f'unroll_{i:02d}.json',row);records.append(row);events.append(event)
-            print('NQ1_PHYSICAL',i,n.physical_qualification(np,v['evidence']['sample']),flush=True)
+            physical={k:v['evidence']['sample'][k] for k in n.sample_schema()}
+            print('NQ1_PHYSICAL',i,n.physical_qualification(np,physical),flush=True)
             print('NQ1_UNROLL',i,'ROWS',i*n.ROWS,flush=True)
         elif event=='extension_nq1_finish':
             n.require(not finished and len(records)==n.UNROLLS,'FINISH_BUDGET')
@@ -422,15 +456,17 @@ def producer(args,auth,out):
         n.require(result is None and finished,'FINISH_RETURN');gpu_check(monitor)
     gpu=monitor.snapshot();n.require(gpu['samples']>0 and gpu['total_mib']==12288 and 0<gpu['peak_used_mib']<.95*12288 and not gpu['sampler_errors'],'FINAL_GPU')
     n.require(rt.extension_parent_evidence(ROOT)==parent and t.ptr_clear_bootstrap(args)==pins and t.h4c_dependency_pins(api)==deps and authorize(ROOT)==auth,'IMMUTABILITY')
-    summary=n.replay_unrolls(np,out,records,coordination=coordination_audit)
+    summary=(n.uh_replay_unrolls(np,out,records,coordination=coordination_audit,model_snapshot=model_snapshot)
+             if _UH else n.replay_unrolls(np,out,records,coordination=coordination_audit))
     receipts=[n.sha(out/f'unroll_{i:02d}.json') for i in range(1,n.UNROLLS+1)]
     n.write_json(out/'report.json',dict(status='TECHNICAL_PASS',authorization=auth,contract=contract(),
         events=events,unroll_receipts=receipts,parent_sha256=rt.c.PARENT_SHA,typed_restore_verified=True,frozen_training_state=True,
-        optimizer_updates=0,normalizer_updates=0,summary=summary,gpu=gpu,promotion_authorized=False))
+        optimizer_updates=0,normalizer_updates=0,summary=summary,gpu=gpu,promotion_authorized=False,
+        **({'uh_model_snapshot':model_snapshot} if _UH else {})))
 
 def reader(auth,out):
     import numpy as np
-    n.require(os.environ.get(rt.EXT_ROLE)=='reader','READER_ROLE')
+    n.require(os.environ.get(child_role())=='reader','READER_ROLE')
     t=static_legacy_admission(ROOT)
     n.require(t.ssrpc_static_no_native(),'READER_NATIVE_IMPORT')
     n.require(authorize(ROOT)==auth,'READER_AUTH')
@@ -440,7 +476,9 @@ def reader(auth,out):
     n.require(att['authorization']==auth and worker['authorization']==auth and dispatch==worker and worker['pid']!=att['supervisor_pid'],'READER_RECEIPTS')
     records=[n.read_json(out/f'unroll_{i:02d}.json') for i in range(1,n.UNROLLS+1)]
     for r in records:checked_ledger(r)
-    r=n.read_json(out/'report.json');summary=n.replay_unrolls(np,out,records,coordination=coordination_audit)
+    r=n.read_json(out/'report.json')
+    summary=(n.uh_replay_unrolls(np,out,records,coordination=coordination_audit,model_snapshot=r['uh_model_snapshot'])
+             if _UH else n.replay_unrolls(np,out,records,coordination=coordination_audit))
     gpu=r['gpu']
     n.require(r['unroll_receipts']==[n.sha(out/f'unroll_{i:02d}.json') for i in range(1,n.UNROLLS+1)],'READER_UNROLL_RECEIPTS')
     n.require(r['status']=='TECHNICAL_PASS' and r['authorization']==auth and r['contract']==contract()
@@ -450,13 +488,14 @@ def reader(auth,out):
         and gpu['samples']>0 and gpu['total_mib']==12288 and 0<gpu['peak_used_mib']<.95*12288 and not gpu['sampler_errors'],'READER_REPORT')
     names={'attempt.json','worker.started.json','dispatch.started.json','generated.py','report.json','worker.log'}
     names.update(f'unroll_{i:02d}.{ext}' for i in range(1,n.UNROLLS+1) for ext in ('npz','json'))
+    if _UH:names.add('uh_model.npz')
     n.require({p.name for p in out.iterdir()}==names and all(p.is_file() and not p.is_symlink() for p in out.iterdir()),'READER_INVENTORY')
     n.write_json(out/'reader.json',dict(status='READER_PASS',report_sha256=n.sha(out/'report.json'),summary=summary,promotion_authorized=False))
     print('NQ1_INDEPENDENT_READER_PASS',flush=True)
 
 def supervisor(args,auth):
-    n.require(rt.EXT_ROLE not in os.environ,'ROLE_CONFLICT')
-    admission(ROOT,auth);rt.role_conflicts();out=ROOT/rt.EXT_OUT
+    n.require(not ({rt.EXT_ROLE,UH_ROLE}&set(os.environ)),'ROLE_CONFLICT')
+    admission(ROOT,auth);rt.role_conflicts();out=ROOT/output_dir()
     n.require(out.parent.is_dir() and not out.parent.is_symlink(),'OUTPUT_PARENT')
     out.mkdir(exist_ok=False)
     n.write_json(out/'attempt.json',dict(authorization=auth,supervisor_pid=os.getpid()))
@@ -464,8 +503,8 @@ def supervisor(args,auth):
     try:
         with (out/'worker.log').open('xb') as log:
             for role in ('producer','reader'):
-                env=dict(os.environ);env[rt.EXT_ROLE]=role
-                cmd=[sys.executable,'-B','-u','-m','research.active_recovery.nq1',role,'--checkpoint',str(args.checkpoint),
+                env=dict(os.environ);env[child_role()]=role
+                cmd=[sys.executable,'-B','-u','-m','research.active_recovery.nq1',role,*(['--uh'] if _UH else []),'--checkpoint',str(args.checkpoint),
                      '--restore-report',str(args.restore_report),'--reward-report',str(args.reward_report)]
                 child=subprocess.Popen(cmd,cwd=ROOT,env=env,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,start_new_session=True)
                 with selectors.DefaultSelector() as sel:
@@ -495,9 +534,12 @@ def supervisor(args,auth):
         raise
 
 def main(argv=None):
+    global _UH
     p=argparse.ArgumentParser();p.add_argument('role',choices=('describe','supervisor','producer','reader'))
+    p.add_argument('--uh',action='store_true')
     for key in ('checkpoint','restore-report','reward-report'):p.add_argument('--'+key,type=Path)
     args=p.parse_args(argv)
+    _UH=args.uh
     if args.role=='describe':
         t=static_legacy_admission(ROOT)
         n.require(git(ROOT,'symbolic-ref','--short','HEAD')==BRANCH
@@ -507,11 +549,11 @@ def main(argv=None):
         ready,pins=source_projection(ROOT)
         generated_legacy_imports(ready,ROOT)
         n.require(t.ssrpc_static_no_native(),'DESCRIBE_NATIVE_IMPORT_END')
-        print(a.canon(dict(pins,source_head=git(ROOT,'rev-parse','HEAD'),id=rt.EXT_ID)),flush=True)
+        print(a.canon(dict(pins,source_head=git(ROOT,'rev-parse','HEAD'),id=experiment_id())),flush=True)
         return
     auth=authorize(ROOT)
     n.require(all(getattr(args,k) is not None for k in ('checkpoint','restore_report','reward_report')),'INPUT_ARGS')
-    out=ROOT/rt.EXT_OUT
+    out=ROOT/output_dir()
     if args.role=='supervisor':return supervisor(args,auth)
     if args.role=='producer':return producer(args,auth,out)
     return reader(auth,out)
