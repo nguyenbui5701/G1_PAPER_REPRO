@@ -168,8 +168,8 @@ def begin(xp,p,m,due,direction=2):
     """Hard-profile start; first pending ordinal is 1, age starts at zero."""
     i=xp.int32
     p,m,due,direction=xp.broadcast_arrays(*(xp.asarray(v,i) for v in (p,m,due,direction)))
-    z=xp.zeros_like(p,dtype=i)
-    return dict(profile=p,motion=m,age=z,count=z,due=due,last=z-1,outcome=z,direction=direction)
+    zero=lambda:xp.zeros_like(p,dtype=i)
+    return dict(profile=p,motion=m,age=zero(),count=zero(),due=due,last=zero()-1,outcome=zero(),direction=direction)
 
 
 def plan_row(xp,s,*,matched,live,coherent,risk,risk_valid):
