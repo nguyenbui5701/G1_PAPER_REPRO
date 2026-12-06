@@ -88,7 +88,14 @@ def check_training_closure(root,closure,pair):
     import m463_push_ppo_train as t
     p='G1_RESEARCH_RULES.md'
     old=a.git(root,'show',TRAIN_SOURCE+':'+p)
-    marked=old+(TRAIN_MARKER+': '+a.canon(pair)+'\n').encode()
+    # R1 was admitted using its authored JSON order, not sorted serialization.
+    # Verify the exact immutable historical bytes and the canonical pair separately.
+    marked=a.git(root,'show',TRAIN_AUTH+':'+p)
+    line=marked[len(old):]
+    prefix=(TRAIN_MARKER+': ').encode()
+    a.req(marked.startswith(old) and line.startswith(prefix) and line.endswith(b'\n')
+        and len(line.splitlines())==1 and json.loads(line[len(prefix):])==pair
+        and digest(pair)==PAIR,'UHDEV_HISTORICAL_MARKER_BYTES')
     a.req(a.git(root,'rev-parse',TRAIN_SOURCE+':'+p).strip()==b'e09c35a82f06a97fe5406ba36bb3fd9664913583'
         and a.git(root,'rev-list','--parents','-n','1',TRAIN_AUTH).decode().split()==[TRAIN_AUTH,TRAIN_SOURCE]
         and a.git(root,'diff','--name-only',TRAIN_SOURCE,TRAIN_AUTH).splitlines()==[p.encode()]
