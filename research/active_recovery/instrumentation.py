@@ -420,18 +420,19 @@ def uh_shadow_batch(jax, xp, x, before, watermark, *, advance):
     actual=compose(components)
     u0=compose((*components[:3],xp.zeros_like(base),components[4]))
     hb=compose((*components[:4],h))
+    both=compose((*components[:3],xp.zeros_like(base),h))
     ok=good_h&xp.all(valid)&xp.all(exact(xp,actual,v('delivered')))&xp.all(components[3]<=0)
-    ok=ok&xp.all(xp.isfinite(u0)&xp.isfinite(hb))&xp.all(u0>=actual)
-    ok=ok&xp.all(E| (exact(xp,u0,actual)&exact(xp,hb,actual)))&xp.all((h==0)|(E&safe))
+    ok=ok&xp.all(xp.isfinite(u0)&xp.isfinite(hb)&xp.isfinite(both))&xp.all(u0>=actual)
+    ok=ok&xp.all(E| (exact(xp,u0,actual)&exact(xp,hb,actual)&exact(xp,both,actual)))&xp.all((h==0)|(E&safe))
     # All blockers are measured independently; overlap is intentional.
     blockers=xp.stack(tuple(E&~gate for gate in gates),axis=-1)
-    return dict(valid=ok,u0=u0,h_budget=hb,h_credit=h,watermark=final,
+    return dict(valid=ok,u0=u0,h_budget=hb,combined=both,h_credit=h,watermark=final,
                 blockers=blockers,completion_suppressed=done&paid,
                 stable_before=old_stable,paid_before=paid)
 
 
 def uh_signed_gae(jax,xp,ppo_network,training_state,data,key_sgd,shadow,*,
-                  compute_gae,gamma,scaling,gae_lambda,normalize_advantage):
+                  compute_gae,gamma,scaling,gae_lambda,normalize_advantage,include_combined=False):
     """Fixed-critic comparison in original first-SGD minibatch order.
 
     compute_gae must be the pinned Brax losses.compute_gae at native admission.
@@ -458,8 +459,66 @@ def uh_signed_gae(jax,xp,ppo_network,training_state,data,key_sgd,shadow,*,
         v0,a0=gae(base);vu,au=gae(shadow['u0']);vh,ah=gae(shadow['h_budget'])
         z=lambda a:(a-a.mean())/(a.std()+1e-8)
         vals=(a0,z(a0),au-a0,z(au)-z(a0),ah-a0,z(ah)-z(a0),vu-v0,vh-v0)
+        if include_combined:
+            vb,ab=gae(shadow['combined'])
+            vals+= (ab-a0,z(ab)-z(a0),vb-v0)
         return xp.stack(tuple(xp.swapaxes(a,0,1) for a in vals),axis=-1)
-    packed=jax.lax.map(one,ids).reshape(c.SHAPE+(8,))
+    packed=jax.lax.map(one,ids).reshape(c.SHAPE+((11 if include_combined else 8),))
     # Each row index is unique; inverse permutation restores physical lane IDs.
     result=packed[xp.argsort(ids.reshape(-1))]
     return dict(valid=shadow['valid']&xp.all(xp.isfinite(result)),signed=result)
+
+
+def uh_native_evidence(jax,xp,ppo_network,training_state,data,before,after,before_done,after_done,
+                       key_sgd,*,gamma,scaling,gae_lambda,normalize_advantage,
+                       environment_finite,watermark,**spec):
+    """V1-only actual native batch; alternatives are read-only shadow rewards."""
+    from brax.training.agents.ppo import losses
+    from . import nq1_core as n
+    from .state import exact
+    if spec['enabled'] is not False:
+        raise RuntimeError('UH_EXTENSION_MUST_BE_DISABLED')
+    x=data.extras['state_extras'];base=x['iarl_delivered']
+    bad=extension_actual_batch(xp,data,before,after,before_done,after_done,**spec)
+    bad=bad|~exact(xp,data.reward,base)|~x['uh_valid']|~x['uh_target_ctrl_match']
+    for a,r,m,flag in (('uh_ctrl','uh_ctrl_range','uh_ctrl_limited','r12_ctrl_excess'),
+                       ('uh_joint','uh_joint_range','uh_joint_limited','r12_joint_excess')):
+        value,limits,mask=x[a],x[r],x[m];lo,hi=limits[...,0],limits[...,1]
+        metadata=xp.all(xp.isfinite(value)&xp.isfinite(lo)&xp.isfinite(hi)&
+                        ((mask==0)|(mask==1))&((mask==0)|(lo<=hi)),axis=-1)
+        excess=xp.any((mask!=0)&((value<lo)|(value>hi)),axis=-1)
+        bad=bad|~metadata|(excess!=(x[flag]==1))
+    bad=bad|~xp.all(exact(xp,x['uh_targets'],x['uh_ctrl']),axis=-1)
+    shadow=uh_shadow_batch(jax,xp,x,before,watermark,advance=n.UH_ADVANCE)
+    gae=uh_signed_gae(jax,xp,ppo_network,training_state,data,key_sgd,shadow,
+        compute_gae=losses.compute_gae,gamma=gamma,scaling=scaling,gae_lambda=gae_lambda,
+        normalize_advantage=normalize_advantage,include_combined=True)
+    finite=xp.asarray(True)
+    for leaf in jax.tree_util.tree_leaves((data,training_state)):
+        finite=finite&xp.all(xp.isfinite(leaf))
+    valid=~xp.any(bad)&finite&environment_finite&gae['valid']
+    ledger=extension_reduce(xp,data.reward,x,bad,valid)
+    E=x['iarl_eligible']==1;safe=x['iarl_safe']==1;nominal=x['m463_no_push']==1
+    masks=(nominal,~nominal&E&safe,~nominal&E&~safe,~nominal&~E)
+    f=xp.float32
+    for label,mask in zip(n.UH_STRATA,masks):
+        ledger['uh_'+label+'_rows']=xp.sum(mask.astype(f))
+        for name,k,l,reward in (('u0',2,3,shadow['u0']),('h',4,5,shadow['h_budget']),
+                                ('both',8,9,shadow['combined'])):
+            for suffix,val in (('reward_delta',reward-base),('raw_delta',gae['signed'][...,k]),
+                               ('norm_delta',gae['signed'][...,l])):
+                ledger['uh_'+label+'_'+name+'_'+suffix+'_sum']=xp.sum(xp.where(mask,val,f(0)))
+                ledger['uh_'+label+'_'+name+'_'+suffix+'_positive']=xp.sum((mask&(val>0)).astype(f))
+    lanes=xp.arange(0,c.SHAPE[0],128,dtype=xp.int32)
+    sample={k:x[k][lanes] for k in n.UH_X_FIELDS}
+    sample.update(actor=data.observation['state'][lanes],action=data.action[lanes],
+        pre_physical=data.observation['privileged_state'][lanes,:,103:115],
+        post_physical=data.next_observation['privileged_state'][lanes,:,103:115],
+        reward=data.reward[lanes],v1_reward=base[lanes],discount=data.discount[lanes],
+        uh_u0=shadow['u0'][lanes],uh_h_budget=shadow['h_budget'][lanes],
+        uh_combined=shadow['combined'][lanes],uh_h_credit=shadow['h_credit'][lanes],
+        uh_blockers=shadow['blockers'][lanes],uh_completion_suppressed=shadow['completion_suppressed'][lanes],
+        uh_stable_before=shadow['stable_before'][lanes],uh_paid_before=shadow['paid_before'][lanes],
+        uh_signed=gae['signed'][lanes])
+    return dict(valid=valid,bad_rows=xp.sum(bad.astype(xp.int32)),lanes=lanes,ledger=ledger,sample=sample,
+                watermark=shadow['watermark'],watermark_before=watermark)
