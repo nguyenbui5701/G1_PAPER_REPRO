@@ -76,5 +76,103 @@ class ExtendedTest(unittest.TestCase):
         self.assertTrue(bool(jax.jit(h.ready,static_argnums=(0,))(jp,5,308,300,1,False,True,True,.5,True)))
 
 
+class E2Test(unittest.TestCase):
+    def scalar_row(self,s,*,risk=.7,valid=True,terminal=False,timeout=False,refresh=False,coherent=True,matched=True,gap=15):
+        plan=h.plan_row(np,s,matched=matched,live=True,coherent=coherent,risk=risk,risk_valid=valid)
+        nxt,row=h.finish_row(np,s,plan,actual=plan['event'],gap=gap,terminal=terminal,timeout=timeout,coherent=coherent,refresh=refresh)
+        self.assertFalse(row['bad'])
+        return nxt,row
+
+    def test_float32_descriptor_boundaries(self):
+        self.assertTrue(h.check_scenario(4,3,240,(2,3,4),(15,30),(float(np.float32(.45)),float(np.float32(.35)),float(np.float32(.35)))))
+        for x in (float(np.nextafter(np.float32(.45),np.float32(0))),.60,float('nan')):
+            with self.assertRaises(RuntimeError): h.check_scenario(2,0,240,(2,2),(15,),(x,.4))
+
+    def test_cdf_guard(self):
+        c=h.epoch_cdf({(p,m):0 for p,ms in h.MOTIONS.items() for m in ms},{(p,m):0 for p,ms in h.MOTIONS.items() for m in ms})
+        self.assertTrue(h.validate_cdf(c))
+        a=[list(r) for r in c];a[3][0]=.001
+        with self.assertRaises(RuntimeError):h.validate_cdf(a)
+        self.assertFalse(h.selection_valid(np,3,5,.5));self.assertFalse(h.selection_valid(np,4,6,.5));self.assertFalse(h.selection_valid(np,4,1,1.))
+
+    def test_command_bridge(self):
+        p=np.array([0,1,3,3],np.int32);m=np.array([0,1,6,11],np.int32)
+        native=np.arange(12,dtype=np.float32).reshape(4,3);a=np.arange(4*103,dtype=np.float32).reshape(4,103);c=np.arange(4*180,dtype=np.float32).reshape(4,180)
+        u,b,d,good=h.deliver_command(np,p,m,native,a,c)
+        self.assertTrue(good.all());np.testing.assert_array_equal(u[:2],native[:2]);np.testing.assert_array_equal(b[:2],a[:2]);np.testing.assert_array_equal(d[:2],c[:2]);np.testing.assert_array_equal(b[2:,9:12],u[2:]);np.testing.assert_array_equal(d[2:,9:12],u[2:]);np.testing.assert_array_equal(b[:,12:],a[:,12:]);np.testing.assert_array_equal(d[:,:9],c[:,:9])
+        m[2]=99;u,b,d,good=h.deliver_command(np,p,m,native,a,c);self.assertFalse(good[2]);np.testing.assert_array_equal(b[2],a[2])
+
+    def test_three_push_lifecycle_success(self):
+        s=h.begin(np,4,3,240);events=[];assigned=[1];resolved=[]
+        for i in range(400):
+            s,row=self.scalar_row(s)
+            if row['executed']:events.append((i,int(row['executed'])))
+            if row['assigned']:assigned.append(int(row['assigned']))
+            if row['outcome']:resolved.append((i,int(row['outcome'])))
+        self.assertEqual(events,[(240,1),(255,2),(270,3)]);self.assertEqual(assigned,[1,2,3]);self.assertEqual(resolved,[(370,h.SUCCESS)])
+
+    def test_adaptive_expiry_and_failure(self):
+        s=h.begin(np,5,0,240)
+        for i in range(264):
+            s,row=self.scalar_row(s,valid=(i<241))
+        self.assertEqual(int(s['count']),1);self.assertEqual(int(row['closed']),2);self.assertEqual(int(row['outcome']),h.CENSORED)
+        s=h.begin(np,4,0,240)
+        for i in range(256):
+            s,row=self.scalar_row(s,terminal=i==255)
+        self.assertEqual(int(row['executed']),2);self.assertEqual(int(row['assigned']),0);self.assertEqual(int(row['outcome']),h.FAILED)
+
+    def test_censored_and_no_double_count(self):
+        for kwargs in ({'terminal':True},{'timeout':True},{'refresh':True},{'coherent':False}):
+            s,row=self.scalar_row(h.begin(np,2,0,240),**kwargs);self.assertEqual(int(row['closed']),1);self.assertEqual(int(row['outcome']),h.CENSORED)
+            s,row=self.scalar_row(s,terminal=True);self.assertEqual(int(row['outcome']),0);self.assertEqual(int(row['closed']),0)
+        s=h.begin(np,4,0,240);edge=h.host_reset_pending({k:int(v) for k,v in s.items()});self.assertEqual(edge,{'closed':1,'outcome':h.CENSORED})
+
+    def test_actual_event_mismatch(self):
+        s=h.begin(np,4,0,240);plan=h.plan_row(np,s,matched=True,live=True,coherent=True,risk=.8,risk_valid=True)
+        _,row=h.finish_row(np,s,plan,actual=np.bool_(True),gap=15,terminal=False,timeout=False,coherent=True,refresh=False);self.assertTrue(row['bad'])
+
+    def test_epoch_reader(self):
+        cells=h.cell_counts(np,np.array([3,3,3]),np.array([6,6,7]),np.array([h.FAILED,h.CENSORED,h.SUCCESS]),True)
+        z={k:int(v) for k,v in cells.items()};self.assertEqual(z['3_6_failed'],1);self.assertEqual(z['3_6_censored'],1)
+        rows=[dict(epoch=1,chunk=i,source='TRAIN',committed=True,lifecycle_verified=True,counts=dict(z),ordinal={k:[0,0,0] for k in ('before','assigned','executed','closed','after')}) for i in range(1,5)]
+        rows[0]['counts']['3_6_failed']=100;rows[0]['counts']['3_7_success']=100
+        with self.assertRaises(RuntimeError): h.epoch_weights(rows,1)
+        rows[0]['ordinal'].update(assigned=[220,120,0],executed=[216,120,0],closed=[4,0,0])
+        result=h.epoch_weights(rows,1);self.assertEqual(result['apply_epoch'],2);self.assertGreater(result['cdf'][3][6],result['cdf'][3][7]-result['cdf'][3][6])
+        rows[0]['ordinal']['assigned'][2]=1
+        with self.assertRaises(RuntimeError): h.epoch_weights(rows,1)
+        rows[0]['ordinal']['assigned'][2]=0
+        rows[0]['source']='DEV'
+        with self.assertRaises(RuntimeError): h.epoch_weights(rows,1)
+        rows[0]['source']='TRAIN';rows[0]['committed']=False
+        with self.assertRaises(RuntimeError): h.epoch_weights(rows,1)
+        self.assertTrue(all(int(v)==0 for v in h.cell_counts(np,np.array([3]),np.array([6]),np.array([h.FAILED]),False).values()))
+
+    def test_actual_direction_and_next_direction(self):
+        s=h.begin(np,4,0,240,2);s['age']=np.int32(240)
+        plan=h.plan_row(np,s,matched=True,live=True,coherent=True,risk=.7,risk_valid=True)
+        args=dict(actual=True,gap=15,terminal=False,timeout=False,coherent=True,refresh=False,draw_direction=5)
+        nxt,row=h.finish_row(np,s,plan,actual_direction=2,**args)
+        self.assertFalse(row['bad']);self.assertEqual(int(row['actual_direction']),2);self.assertEqual(int(nxt['direction']),5)
+        _,row=h.finish_row(np,s,plan,actual_direction=5,**args);self.assertTrue(row['bad'])
+
+    def test_ordinal_conservation(self):
+        row=dict(before=[0,0,0],assigned=[10,7,3],executed=[8,5,2],closed=[1,1,0],after=[1,1,1])
+        self.assertEqual(h.check_ordinal_chunk(row,32,[0,0,0]),(1,1,1))
+        row['closed'][2]=1
+        with self.assertRaises(RuntimeError): h.check_ordinal_chunk(row,32)
+
+    def test_jit_lifecycle(self):
+        import jax,jax.numpy as jp
+        s=h.begin(jp,4,3,240);s['age']=jp.int32(240)
+        def step(s):
+            plan=h.plan_row(jp,s,matched=True,live=True,coherent=True,risk=.7,risk_valid=True)
+            return h.finish_row(jp,s,plan,actual=plan['event'],gap=15,terminal=False,timeout=False,coherent=True,refresh=False)
+        nxt,row=jax.jit(step)(s);self.assertEqual(int(row['executed']),1);self.assertEqual(int(nxt['due']),255);self.assertFalse(bool(row['bad']))
+
+    def test_projection_rejects_unpinned(self):
+        with self.assertRaises(RuntimeError): h.project_v1_motion('kind=2,motion=5,side=6','from .state import initial,carry_valid,select')
+
+
 if __name__ == '__main__':
     unittest.main()
