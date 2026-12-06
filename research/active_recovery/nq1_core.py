@@ -400,3 +400,31 @@ def h_budget_shadow(np, highwater, after, eligible, safe, done, paid_before, bou
     finish=np.where(active&done,.04-m.astype(np.float64)*(float(advance)/10),0.)
     nxt=np.where(boundary,0,np.where(active&done,10,m+novel)).astype(np.int32)
     return dict(early=early,finish=finish,highwater=nxt,desired=early+finish)
+
+
+# Read-only same-epoch control/joint witness for a future held V1-UH adapter.
+def uh_control_witness(xp, model, data, targets, joint_excess, ctrl_excess):
+    """Keep requested targets, retained ctrl and joint bounds distinct.
+
+    No inference of effective applied torque or reserve from position targets.
+    Capture before AutoReset; source/model actuator mapping remains an
+    independent admission prerequisite.
+    """
+    f,i=xp.float32,xp.int32
+    ctrl=data.ctrl; q=data.qpos[7:]
+    cr=xp.asarray(model.actuator_ctrlrange); cm=xp.asarray(model.actuator_ctrllimited)
+    qr=xp.asarray(model.jnt_range)[1:]; qm=xp.asarray(model.jnt_limited)[1:]
+    if (any(a.shape!=(29,) for a in (targets,ctrl,q,cm,qm)) or
+            cr.shape!=(29,2) or qr.shape!=(29,2)):
+        raise ValueError('UH_CONTROL_SCHEMA')
+    def audit(a,r,mask,flag):
+        lo,hi=r[:,0],r[:,1]
+        valid=xp.all(xp.isfinite(a)&xp.isfinite(lo)&xp.isfinite(hi)&
+                     ((mask==0)|(mask==1))&((mask==0)|(lo<=hi)))
+        excess=xp.any((mask!=0)&((a<lo)|(a>hi)))
+        return valid&((flag==0)|(flag==1))&(excess==(flag==1))
+    valid=audit(ctrl,cr,cm,ctrl_excess)&audit(q,qr,qm,joint_excess)&xp.all(xp.isfinite(targets))
+    match=xp.all((targets==ctrl)&(xp.signbit(targets)==xp.signbit(ctrl)))
+    return dict(targets=targets.astype(f),ctrl=ctrl.astype(f),ctrl_range=cr.astype(f),
+                ctrl_limited=cm.astype(i),joint=q.astype(f),joint_range=qr.astype(f),
+                joint_limited=qm.astype(i),target_ctrl_match=match,valid=valid)
