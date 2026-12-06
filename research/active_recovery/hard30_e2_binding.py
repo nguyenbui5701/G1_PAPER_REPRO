@@ -236,6 +236,7 @@ def production_native_type(root,claim):
     """Constructor projection with a caller-owned, reservation-bound claim.
     The held class is never constructed directly. No legacy global mutation.
     """
+    el.production_constructor_precheck(root,claim)
     import inspect
     from . import runtime
     import m463_coverage_env as legacy

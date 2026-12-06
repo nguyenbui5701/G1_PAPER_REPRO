@@ -716,6 +716,8 @@ def production_worker_sources(root):
         ("    raise RuntimeError('HARD30_WORKER_EXECUTION_HELD')\n","    production_worker_gate(root,out,auth)\n"),
         ("k.startswith(('r12_','ptr_','iarl_','hard30_')) or k=='h4x_finite'",
          "k.startswith(('r12_','ptr_','iarl_','hard30_','ext_cell_')) or k=='h4x_finite'"),
+        ("ptr_clear_lat_bind_callbacks(env,audit,ptr_abort,chunk_fn)",
+         "ptr_clear_lat_bind_callbacks(env,audit,ptr_abort,chunk_fn,cfg['ext_epoch_fn'])"),
     ))
     src['ptr_clear_lat_runtime_main']=patch(src['ptr_clear_lat_runtime_main'],(
         ("    raise RuntimeError('HARD30_SUPERVISOR_EXECUTION_HELD')\n","    production_entry_gate()\n"),
@@ -747,9 +749,10 @@ def production_worker_namespace(root,auth):
     def prepare(r,out,got,config):
         global _PRODUCTION_CONTEXT
         worker_gate(r,out,got);reservation(r,out,got,require_worker=True)
-        e.require(_PRODUCTION_CONTEXT is None,'E2_CONTEXT_REUSE')
+        e.require(_PRODUCTION_CONTEXT is None and all(v is None for k,v in vars(ns['legacy_module']).items()
+                  if k.startswith('_PTR') and k.endswith('_CONTEXT')),'E2_CONTEXT_REUSE')
         _PRODUCTION_CONTEXT=dict(root=root,out=out,auth=copy.deepcopy(got),config=config,
-                                 environment=None,callbacks=None,typ=None,epoch_fn=None)
+                                 environment=None,callbacks=None,typ=None,claim=claim,epoch_fn=None,dispatched=False)
     def claim(environment,config):
         ctx=_PRODUCTION_CONTEXT
         e.require(ctx is not None and ctx['environment'] is None and type(environment) is ctx['typ']
@@ -764,11 +767,11 @@ def production_worker_namespace(root,auth):
         environment=ctx['typ'](config=config)
         e.require(ctx['environment'] is environment,'E2_ENV_ID')
         return environment
-    def bind(environment,audit,abort,chunk):
+    def bind(environment,audit,abort,chunk,epoch_fn):
         ctx=_PRODUCTION_CONTEXT
         e.require(ctx is not None and ctx['environment'] is environment and ctx['callbacks'] is None
-                  and all(callable(v) for v in (audit,abort,chunk)),'E2_CALLBACK_BIND')
-        ctx['callbacks']=(audit,abort,chunk)
+                  and ctx['epoch_fn'] is None and all(callable(v) for v in (audit,abort,chunk,epoch_fn)),'E2_CALLBACK_BIND')
+        ctx['callbacks']=(audit,abort,chunk);ctx['epoch_fn']=epoch_fn
     def spec():
         q=production_contract()
         return dict(id=q['id'],arm='cand',output=h.OUT,rollouts=list(h.ROLLOUTS),
@@ -783,13 +786,29 @@ def production_worker_namespace(root,auth):
     return ns
 
 
+def production_constructor_precheck(root,claim):
+    """Fail closed before importing a native constructor, including direct calls."""
+    import os
+    import m463_push_ppo_train as t
+    ctx=_PRODUCTION_CONTEXT
+    e.require(ctx is not None and ctx['claim'] is claim and ctx['root']==Path(root).resolve()
+              and ctx['environment'] is None and ctx['dispatched'] is False,'E2_NATIVE_CONSTRUCTOR_HELD')
+    auth=production_authorization(root);out=ctx['out']
+    e.require(auth==ctx['auth'] and os.environ.get('IARL_V1_HARD30M_CHILD_ROLE')=='producer'
+              and os.environ.get('IARL_V1_HARD30M_BOOTSTRAP_SHA256')==t.ssrpc_bootstrap_identity(root),'E2_CONSTRUCTOR_ROLE')
+    e.require(t.ssrpc_read_json(out/'attempt.json',65536)==dict(authorization=auth,authorization_head=t.ptr_head(root),parent_pid=os.getppid())
+              and t.ssrpc_read_json(out/'worker.started.json',65536)==dict(authorization=auth,pid=os.getpid())
+              and not (out/'dispatch.started.json').exists() and not (out/'dispatch.started.json').is_symlink(),'E2_CONSTRUCTOR_RESERVATION')
+
+
 def production_generated_guard(audit,generated_file,environment,resume,abort_fn,chunk_fn,epoch_fn):
     """No dispatch unless a unique authorized producer owns all callbacks."""
     import os
     from . import hard30 as h,hard30_admission as a
     import m463_push_ppo_train as t
     ctx=_PRODUCTION_CONTEXT
-    e.require(ctx is not None and callable(epoch_fn) and ctx['epoch_fn'] is None,'E2_GENERATED_CONTEXT')
+    e.require(ctx is not None and callable(epoch_fn) and ctx['epoch_fn'] is epoch_fn
+              and ctx['dispatched'] is False,'E2_GENERATED_CONTEXT')
     root,out,auth=(ctx[k] for k in ('root','out','auth'))
     e.require(production_authorization(root)==auth and os.environ.get('IARL_V1_HARD30M_CHILD_ROLE')=='producer'
               and os.environ.get('IARL_V1_HARD30M_BOOTSTRAP_SHA256')==t.ssrpc_bootstrap_identity(root),'E2_GENERATED_ROLE')
@@ -809,8 +828,8 @@ def production_generated_guard(audit,generated_file,environment,resume,abort_fn,
     e.require(r['status']=='RUNNING' and r['authorization']==auth and r['parent']==h.parent_evidence(root)
               and r['budget']==a.Budget().snapshot() and not r['operational_rows'] and not r['artifacts']
               and not r['clear_chunks'] and not r['clear_epochs'],'E2_GENERATED_REPORT')
-    ctx['epoch_fn']=epoch_fn
     t.h4x_write_json(out/'dispatch.started.json',t.ptr_r4b_dispatch_receipt(att,w),exclusive=True)
+    ctx['dispatched']=True
 
 
 def production_main(argv):
@@ -832,6 +851,7 @@ def production_main(argv):
             and (k.endswith('_ROLE') or k.endswith('_BOOT') or v.endswith('_ROLE') or v.endswith('_BOOTSTRAP_SHA256'))}
     legacy.update(('IARL_V1_R2_CHILD_ROLE','IARL_V1_R2_BOOTSTRAP_SHA256',
                    'IARL_UHP_CAND_CHILD_ROLE','IARL_UHP_CAND_BOOTSTRAP_SHA256',
+                   'IARL_UHP_CTRL_CHILD_ROLE','IARL_UHP_CTRL_BOOTSTRAP_SHA256',
                    'IARL_EXT_NQ1_CHILD_ROLE','IARL_EXT_NQ1_BOOTSTRAP_SHA256'))
     e.require(not (legacy-allowed).intersection(os.environ),'E2_PRODUCTION_ROLE_CONFLICT')
     # No replay of the accepted 38 tests. New tests are pure host delta checks.
