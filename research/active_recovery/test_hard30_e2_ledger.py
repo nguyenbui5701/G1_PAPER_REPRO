@@ -216,7 +216,7 @@ class E2TargetAdmissionTest(unittest.TestCase):
         self.assertEqual(contract['final']['steps'],65536000)
         self.assertEqual(contract['credit_cap'],2)
         self.assertFalse(contract['production_authorized'])
-        self.assertEqual(contract['tests'],38)
+        self.assertEqual(contract['tests'],l.E2_TEST_COUNT)
         b=a.Budget()
         for event in a.schedule():b.advance(event)
         head='a'*40;ext={'held':'b'*40};steps={'step':'c'*64};workers={'worker':'d'*64}
@@ -225,7 +225,7 @@ class E2TargetAdmissionTest(unittest.TestCase):
              step_sha256=steps,generated_sha256='e'*64,brax_sha256='f'*64,
              worker_sha256=workers,bootstrap_sha256='1'*64,jax_version='0.4.35',
              fixture_backend='cpu',untyped_fullstate_verified=True,parent_pins=h.PINS,
-             tests=38,physical_transitions=0,optimizer_updates=0,typed_restore_verified=False,
+             tests=l.E2_TEST_COUNT,physical_transitions=0,optimizer_updates=0,typed_restore_verified=False,
              native_verified=False,production_authorized=False,final_admission_authorized=False,
              promotion_authorized=False,admission_contract=contract,planned_budget_fixture=b.snapshot())
         args=(head,ext,steps,'e'*64,'f'*64,workers,'1'*64)
@@ -235,6 +235,56 @@ class E2TargetAdmissionTest(unittest.TestCase):
                     ('typed_restore_verified',True),('generated_sha256','0'*64),
                     ('optimizer_updates',False),('final_admission_authorized',True)]:
             with self.assertRaises(RuntimeError):l.validate_host_report(dict(report,**{k:v}),*args)
+
+
+class FinalAdmissionDeltaTest(unittest.TestCase):
+    def test_native_ptr_domain_and_name_mangling(self):
+        from pathlib import Path
+        from . import hard30 as h,hard30_admission as a
+        from .hard30_e2_binding import project_native_ptr
+        root=Path(__file__).resolve().parents[2]
+        raw=a.source(root,'m463_coverage_env.py',h.SOURCE_BLOBS['m463_coverage_env.py'])
+        fn,step=project_native_ptr(raw,h.projected_sources(root)['ptr'])
+        self.assertIn('arm=self._PTRHeldCoverageJoystick__ptr_arm,',step)
+        self.assertNotIn('self.__ptr_arm',step)
+        carry=('active','age','side','kind','motion')
+        ns=dict(PTR_CARRY=carry,ptr_init=lambda xp:{'ptr_'+k:xp.asarray(0,xp.int32) for k in carry})
+        exec(compile(a.definition(raw,'ptr_risk'),'<delta ptr risk>','exec'),ns)
+        exec(compile(fn,'<delta native ptr transition>','exec'),ns)
+        f=np.float32;i=np.int32
+        def run(m,old,repeat=False):
+            return ns['ptr_transition'](np,old,arm='ctrl',gravity=np.asarray([0,0,1],f),
+                 base=f(.1),native=f(.1),event=np.bool_(True),repeat=np.bool_(repeat),
+                 direction=i(2),motion=i(m),boundary=np.bool_(False),coherent=np.bool_(True),
+                 pre_live=np.bool_(True),pre_step=i(260),terminal=np.bool_(False),
+                 timeout=np.bool_(False),nominal=np.bool_(False),support_pre=i(1))
+        for m in range(12):
+            old=ns['ptr_init'](np)
+            out,reward=run(m,old);self.assertEqual(int(out['ptr_bad']),0)
+            self.assertEqual(int(out['ptr_motion']),m);self.assertEqual(reward,f(.1))
+            out,reward=run(m,out,True);self.assertEqual(int(out['ptr_bad']),0)
+            self.assertEqual(int(out['ptr_kind']),2);self.assertEqual(reward,f(.1))
+        out,_=run(12,ns['ptr_init'](np));self.assertEqual(int(out['ptr_bad']),1)
+
+    def test_extended_pending_domain(self):
+        from types import SimpleNamespace as S
+        names=('active','age','side','kind','motion')
+        info={'ptr_'+k:np.zeros((1,8192),np.int32) for k in names}
+        for k,v in zip(names,(1,99,6,2,11)):info['ptr_'+k][0,0]=v
+        self.assertEqual(l.extended_ptr_pending(S(info=info),S(device_get=lambda v:v),np),1)
+        info['ptr_motion'][0,0]=12
+        with self.assertRaises(RuntimeError):l.extended_ptr_pending(S(info=info),S(device_get=lambda v:v),np)
+        info['ptr_motion'][0,0]=11;info['ptr_active'][0,0]=0
+        with self.assertRaises(RuntimeError):l.extended_ptr_pending(S(info=info),S(device_get=lambda v:v),np)
+
+    def test_generated_guard_projection(self):
+        source="def train():\n  raise RuntimeError('HARD30_EXT_GENERATED_EXECUTION_HOLD')\n"
+        out=l.guarded_generated_projection(source)
+        self.assertIn('production_generated_guard(h4x_audit_fn',out)
+        self.assertNotIn('HARD30_EXT_GENERATED_EXECUTION_HOLD',out)
+        self.assertFalse(l.production_contract()['production_authorized'])
+        self.assertEqual(l.production_contract()['additional_native_diagnostic_transitions'],0)
+        with self.assertRaises(RuntimeError):l.guarded_generated_projection(source.replace('HARD30_EXT_GENERATED_EXECUTION_HOLD','DRIFT'))
 
 
 if __name__=='__main__':unittest.main()

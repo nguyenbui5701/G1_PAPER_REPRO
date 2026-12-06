@@ -173,12 +173,27 @@ COVERAGE_EDITS=(
 )
 
 
+def project_native_ptr(source,step):
+    """Fix only the native motion domain and class-cell extraction boundary."""
+    e.require(blob(source)=='fdff40b997da0c470aa3e2b4e5dc3f5a27d3d55b','E2_PTR_NATIVE_PIN')
+    fn=patch(extract_function(source,'ptr_transition'),(
+        ("(x('motion')<6)","(x('motion')<12)"),
+        ("(motion<6)","(motion<12)"),
+    ))
+    step=patch(step,(('arm=self.__ptr_arm,','arm=self._PTRHeldCoverageJoystick__ptr_arm,'),))
+    e.require(not any(isinstance(n,ast.Attribute) and n.attr=='__ptr_arm'
+                      for n in ast.walk(ast.parse(step))),'E2_PTR_UNMANGLED')
+    return fn,step
+
+
 def project_sources(root,joystick_source):
     from . import hard30 as h
     old=h.projected_sources(root)
     out=dict(old)
     out['native']=project_joystick(joystick_source)
     out['coverage']=patch(old['coverage'],COVERAGE_EDITS)
+    legacy=(Path(root)/'m463_coverage_env.py').read_bytes().decode('utf8')
+    out['ptr_transition'],out['ptr']=project_native_ptr(legacy,old['ptr'])
     out['v1']=patch(old['v1'],(('    after=hard30_clear_step(self,state,action)\n',
        '''    ext_r,ext_ok=ext.risk_pre(jp,pre,quat,state.info['command'],pg.astype(jp.int32))
     state=state.replace(info={**state.info,'ext_risk':ext_r,'ext_risk_valid':ext_ok})
@@ -203,7 +218,7 @@ def held_native_type(root):
     sn=dict(vars(state));exec(compile(code['state'],'<E2 state>','exec'),sn)
     rn=dict(vars(reward),carry_valid=sn['carry_valid']);exec(compile(code['reward'],'<E2 reward>','exec'),rn)
     ln=dict(vars(legacy),hard30=hard30,ext=e,ext_ledger=el,COMMANDS=jp.asarray(e.COMMANDS,jp.float32),ext_native_step=n['ext_native_step'])
-    for key in ('coverage','ptr','clear'):exec(compile(code[key],'<E2 '+key+'>','exec'),ln)
+    for key in ('ptr_transition','coverage','ptr','clear'):exec(compile(code[key],'<E2 '+key+'>','exec'),ln)
     vn=dict(vars(env),ext=e,transition=rn['transition'],hard30_clear_step=ln['hard30_clear_step'])
     exec(compile(code['v1'],'<E2 V1>','exec'),vn)
     class HeldExtendedJoystick(env.IARLHeldCoverageJoystick):
@@ -215,6 +230,27 @@ def held_native_type(root):
         def step(self,state,action):
             return vn['hard30_v1_step'](self,state,action)
     return HeldExtendedJoystick
+
+
+def production_native_type(root,claim):
+    """Constructor projection with a caller-owned, reservation-bound claim.
+    The held class is never constructed directly. No legacy global mutation.
+    """
+    import inspect
+    from . import runtime
+    import m463_coverage_env as legacy
+    e.require(callable(claim),'E2_CONSTRUCTOR_CLAIM')
+    source=runtime.constructor_source(root)
+    defs=runtime.constructor_definitions(source)
+    for name,definition in defs.items():
+        e.require(textwrap.dedent(inspect.getsource(getattr(legacy,name).__init__)).rstrip()==definition.rstrip(),
+                  'E2_NATIVE_CONSTRUCTOR_SOURCE '+name)
+    base=held_native_type(root)
+    init=runtime.project_constructors(defs,vars(legacy),legacy.CoverageJoystick,claim)
+    class ProductionExtendedJoystick(base):
+        def __init__(self,*,config):
+            init(self,arm='ctrl',config=config)
+    return ProductionExtendedJoystick
 
 # Independent legacy reward replay for the extended motion domain. Exact
 # source is projected, not modified in place. Do not activate a partial guard.

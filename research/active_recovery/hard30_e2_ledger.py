@@ -355,6 +355,19 @@ def exact_replace_all(source,old,new,count):
     return result
 
 
+def extended_ptr_pending(state,jax,np):
+    """Same legacy pending check with exactly twelve admitted motion IDs."""
+    names=('active','age','side','kind','motion')
+    arrays={k:np.asarray(jax.device_get(state.info['ptr_'+k])) for k in names}
+    e.require(all(v.shape==(1,8192) and v.dtype==np.int32 for v in arrays.values()),'E2_PTR_PENDING_SCHEMA')
+    a=arrays['active'];on=a==1
+    e.require(np.isin(a,(0,1)).all(),'E2_PTR_PENDING_ACTIVE')
+    for k,lo,hi in (('age',0,99),('side',1,6),('kind',1,2),('motion',0,11)):
+        v=arrays[k]
+        e.require(np.where(on,(v>=lo)&(v<=hi),v==0).all(),'E2_PTR_PENDING '+k)
+    return int(np.count_nonzero(on))
+
+
 def expanded_legacy_ledger(root):
     """Private host validators, twelve-ID partitions, original 64 gate inventory."""
     from . import hard30_admission as a
@@ -464,7 +477,7 @@ def held_worker_namespace(root):
     from . import hard30_admission as a
     ns=a.held_worker_namespace(root);ln,tn=expanded_legacy_ledger(root)
     src=held_worker_sources(root)
-    ns.update(ptr_clear_check_rows=tn['ptr_clear_check_rows'],ptr_clear_epoch_audit=tn['ptr_clear_epoch_audit'],audit_coverage=tn['audit_coverage'],iarl_check_chunk=ln['check_chunk'],ptr_clear_lat_read_ledgers=partial(full_exposure,root),ptr_clear_lat_project_state=project_state,ptr_clear_lat_guarded_generated_source=generated_held_source,collect_committed=collect_committed,read_epoch=read_epoch,read_chunk=read_chunk,cdf_for_epoch=cdf_for_epoch,extended_wrap=extended_wrap,epoch_application_receipt=epoch_application_receipt,check_epoch_application=check_epoch_application,empty_edge=empty_edge,check_partial_prefix=check_partial_prefix)
+    ns.update(ptr_pending=extended_ptr_pending,ptr_clear_check_rows=tn['ptr_clear_check_rows'],ptr_clear_epoch_audit=tn['ptr_clear_epoch_audit'],audit_coverage=tn['audit_coverage'],iarl_check_chunk=ln['check_chunk'],ptr_clear_lat_read_ledgers=partial(full_exposure,root),ptr_clear_lat_project_state=project_state,ptr_clear_lat_guarded_generated_source=generated_held_source,collect_committed=collect_committed,read_epoch=read_epoch,read_chunk=read_chunk,cdf_for_epoch=cdf_for_epoch,extended_wrap=extended_wrap,epoch_application_receipt=epoch_application_receipt,check_epoch_application=check_epoch_application,empty_edge=empty_edge,check_partial_prefix=check_partial_prefix)
     for name,code in src.items():
         exec(compile(code,'<E2 held '+name+'>','exec'),ns)
     e.require(all(ns[name].__globals__ is ns for name in src),'E2_WORKER_NAMESPACE')
@@ -489,7 +502,7 @@ def exact_target_sources(root,search_path):
     return projected
 
 
-E2_TEST_COUNT=38
+E2_TEST_COUNT=41
 E2_FILES=('hard30_extended.py','hard30_e2_binding.py','hard30_e2_ledger.py',
           'test_hard30_extended.py','test_hard30_e2_ledger.py')
 
@@ -581,6 +594,267 @@ def independent_host_reader(log,head):
           production_authorized=False,native_verified=False,typed_restore_verified=False,
           final_admission_authorized=False,admission_status='HOLD'),
           sort_keys=True,allow_nan=False),flush=True)
+
+
+# Final candidate-only production projection. No root marker is issued here.
+# The accepted 38-test host receipt is evidence for the OLD exact source;
+# only the three new delta regressions are required in the prospective launch.
+PRODUCTION_MARKER='H4IARL_V1_HARD30M_E2_GO'
+PRODUCTION_LAUNCHER='m463_iarl_v1_hard30m_e2_launcher.sh'
+ACCEPTED_HOST_HEAD='446c1e2efd3f7c57ec8be7be89c0afe53f4cf6f0'
+ACCEPTED_HOST_LOG='5036bab82ed05c82348e7453b6594198a406d67dc751cbd2db1c53f0ec0c68c7'
+ACCEPTED_HOST_RECEIPT='d275c1b232556a75e71354a042f6ad5d6625d9788e2e238a3438514840a28755'
+ACCEPTED_HELD_SHA='0bb16ae11d02455ba9ddfc9a1d7ddb869064b3c7667cbfec8e7f742671c00794'
+_PRODUCTION_CONTEXT=None
+
+
+def production_contract():
+    from . import hard30_admission as a
+    q=admission_contract()
+    q.update(accepted_host_head=ACCEPTED_HOST_HEAD,accepted_host_tests=38,
+             accepted_host_log_sha256=ACCEPTED_HOST_LOG,
+             accepted_host_receipt_sha256=ACCEPTED_HOST_RECEIPT,
+             held_generated_sha256=ACCEPTED_HELD_SHA,delta_tests=3,
+             additional_native_diagnostic_transitions=0,
+             watchdog_seconds=a.WATCHDOG_SECONDS_PROPOSED,
+             gpu_total_mib=12288,gpu_peak_fraction_exclusive=.95,
+             output_cap_bytes=512*1024**2,log_cap_bytes=16*1024**2,
+             disk_reserve_bytes=2*1024**3)
+    return q
+
+
+def guarded_generated_projection(held):
+    from .hard30_e2_binding import patch
+    return patch(held,(
+        ("  raise RuntimeError('HARD30_EXT_GENERATED_EXECUTION_HOLD')\n",
+         "  from research.active_recovery.hard30_e2_ledger import production_generated_guard\n"
+         "  production_generated_guard(h4x_audit_fn, __file__, environment, m470_resume_state_path, r12_abort_fn, h4_chunk_fn, ext_epoch_fn)\n"),
+    ))
+
+
+def production_generated_source(raw):
+    import hashlib
+    held,original=generated_held_source(raw)
+    e.require(hashlib.sha256(held.encode()).hexdigest()==ACCEPTED_HELD_SHA,'E2_ACCEPTED_HELD_SHA')
+    source=guarded_generated_projection(held)
+    e.require(source.count('jax.lax.cond(r12_valid,r12_update,r12_reject,None)')==1,'E2_PRODUCTION_PRE_SGD_GUARD')
+    return source,original
+
+
+def production_authorization(root):
+    """Exact future root-only marker; rejects the old consumed UHP marker."""
+    import hashlib,json,re,subprocess
+    from . import hard30 as h,acceptance as a
+    root=Path(root).resolve();raw=(root/'G1_RESEARCH_RULES.md').read_bytes()
+    markers=re.findall(rb'(?m)^[A-Z0-9_]+_GO:.*
+    """E2 exact target HOST only. Reuse the proven bootstrap, not old test receipt."""
+    from . import hard30_admission as a
+    from .hard30_e2_binding import patch
+    root=Path(__file__).resolve().parents[2]
+    name='research/active_recovery/hard30_admission.py'
+    original=a.source(root,name,'aaeaf57555c077668cad088c05c66a0267d51b70')
+    code=patch(a.definition(original,'qualification_main'),(
+        ("    steps=h.projected_sources(root)","    steps=exact_target_sources(root,sys.path)"),
+        ("'test_hard30.py','test_hard30_admission.py')",
+         "'test_hard30.py','test_hard30_admission.py','hard30_extended.py','hard30_e2_binding.py','hard30_e2_ledger.py','test_hard30_extended.py','test_hard30_e2_ledger.py')"),
+        ("        'research.active_recovery.test_hard30','research.active_recovery.test_hard30_admission'])",
+         "        'research.active_recovery.test_hard30_extended','research.active_recovery.test_hard30_e2_ledger'])"),
+        ("suite.countTestCases()==18","suite.countTestCases()==E2_TEST_COUNT"),
+        ("result.testsRun==18","result.testsRun==E2_TEST_COUNT"),
+        ("status='EXACT_HOST_QUALIFICATION_PASS'","status='E2_EXACT_HOST_QUALIFICATION_PASS'"),
+        ("source_blobs=names,step_sha256=",
+         "source_blobs=names,extended_source_blobs={k:git('rev-parse','HEAD:research/active_recovery/'+k) for k in ('hard30_extended.py','hard30_e2_binding.py','hard30_e2_ledger.py','test_hard30_extended.py','test_hard30_e2_ledger.py')},step_sha256="),
+        ("production_authorized=False,promotion_authorized=False)","production_authorized=False,final_admission_authorized=False,promotion_authorized=False,admission_contract=admission_contract())"),
+    ))
+    ns=dict(vars(a),__name__=__name__,exact_target_sources=exact_target_sources,
+            held_worker_namespace=held_worker_namespace,held_worker_sources=held_worker_sources,
+            generated_held_source=generated_held_source,E2_TEST_COUNT=E2_TEST_COUNT,
+            admission_contract=admission_contract)
+    exec(compile(code,'<E2 exact host qualification>','exec'),ns)
+    return ns['qualification_main'](argv)
+
+
+if __name__=='__main__':
+    qualification_main()
+,raw)
+    prefix=(PRODUCTION_MARKER+': ').encode()
+    e.require(len(markers)==1 and markers[0].startswith(prefix),'E2_PRODUCTION_AUTHORIZATION_HELD')
+    auth=json.loads(markers[0][len(prefix):])
+    keys={'id','arm','output','source_head','contract_sha256','generated_sha256','launcher_sha256','parent_sha256'}
+    e.require(set(auth)==keys and auth['id']==production_contract()['id'] and auth['arm']=='cand'
+              and auth['output']==h.OUT and auth['parent_sha256']==h.PINS[h.FULL]
+              and type(auth['source_head']) is str and re.fullmatch('[0-9a-f]{40}',auth['source_head']) is not None
+              and all(type(auth[k]) is str and re.fullmatch('[0-9a-f]{64}',auth[k]) is not None
+                      for k in ('contract_sha256','generated_sha256','launcher_sha256','parent_sha256')),'E2_PRODUCTION_AUTH_SCHEMA')
+    git=lambda *args:subprocess.check_output(['git',*args],cwd=root,timeout=30)
+    e.require(git('symbolic-ref','--short','HEAD').strip()==b'experiment/iarl-v1-recovery'
+              and git('rev-parse','HEAD^').decode().strip()==auth['source_head']
+              and git('diff','--name-only','HEAD^','HEAD').strip()==b'G1_RESEARCH_RULES.md'
+              and not git('status','--porcelain','--untracked-files=no').strip(),'E2_PRODUCTION_AUTH_HEAD')
+    old=git('show',auth['source_head']+':G1_RESEARCH_RULES.md')
+    e.require(raw==old+(b'' if old.endswith(b'\n') else b'\n')+markers[0]+b'\n','E2_PRODUCTION_AUTH_APPEND')
+    e.require(auth['contract_sha256']==hashlib.sha256(a.canon(production_contract()).encode()).hexdigest(),'E2_PRODUCTION_CONTRACT')
+    a.pin(root/PRODUCTION_LAUNCHER,auth['launcher_sha256'])
+    return auth
+
+
+def validate_production_inputs(root,auth):
+    from . import hard30 as h
+    root=Path(root).resolve()
+    e.require(production_authorization(root)==auth,'E2_PRODUCTION_INPUT_AUTH')
+    path=root/'m463_runs/m470_h4_iarl_v1_hard30m_e2_host_446c1e2'
+    h.pin(path/'_outer.log',ACCEPTED_HOST_LOG)
+    h.pin(path/'_outer.receipt.json',ACCEPTED_HOST_RECEIPT)
+    h.parent_evidence(root)
+
+
+def production_worker_sources(root):
+    """Exact held worker/supervisor projection; gated by distinct authorization."""
+    from .hard30_e2_binding import patch
+    src=held_worker_sources(root)
+    src['ptr_clear_lat_worker']=patch(src['ptr_clear_lat_worker'],(
+        ("    raise RuntimeError('HARD30_WORKER_EXECUTION_HELD')\n","    production_worker_gate(root,out,auth)\n"),
+        ("k.startswith(('r12_','ptr_','iarl_','hard30_')) or k=='h4x_finite'",
+         "k.startswith(('r12_','ptr_','iarl_','hard30_','ext_cell_')) or k=='h4x_finite'"),
+    ))
+    src['ptr_clear_lat_runtime_main']=patch(src['ptr_clear_lat_runtime_main'],(
+        ("    raise RuntimeError('HARD30_SUPERVISOR_EXECUTION_HELD')\n","    production_entry_gate()\n"),
+        ("from research.active_recovery.hard30_admission import production_main;production_main(sys.argv[1:])",
+         "from research.active_recovery.hard30_e2_ledger import production_main;production_main(sys.argv[1:])"),
+    ))
+    return src
+
+
+def production_worker_namespace(root,auth):
+    """Bind private exact legacy reservation and E2 constructor/worker routes."""
+    import copy,os
+    from . import hard30 as h,hard30_admission as a
+    from .hard30_e2_binding import production_native_type
+    root=Path(root).resolve()
+    e.require(production_authorization(root)==auth,'E2_NAMESPACE_AUTH')
+    ns=held_worker_namespace(root)
+    legacy=a.source(root,'m463_push_ppo_train.py',a.LEGACY['m463_push_ppo_train.py'])
+    # This reservation is generic after its globals are rebound to the
+    # unique Hard30 output, role and bootstrap variables.
+    exec(compile(a.definition(legacy,'ptr_clear_lat_reservation'),'<E2 production reservation>','exec'),ns)
+    reservation=ns['ptr_clear_lat_reservation']
+    def entry_gate():
+        e.require(production_authorization(root)==auth,'E2_ENTRY_AUTH')
+    def worker_gate(r,out,got):
+        entry_gate()
+        e.require(Path(r)==root and out==root/h.OUT and got==auth
+                  and os.environ.get(ns['PTR_CLEAR_LAT_ROLE'])=='producer','E2_WORKER_GATE')
+    def prepare(r,out,got,config):
+        global _PRODUCTION_CONTEXT
+        worker_gate(r,out,got);reservation(r,out,got,require_worker=True)
+        e.require(_PRODUCTION_CONTEXT is None,'E2_CONTEXT_REUSE')
+        _PRODUCTION_CONTEXT=dict(root=root,out=out,auth=copy.deepcopy(got),config=config,
+                                 environment=None,callbacks=None,typ=None,epoch_fn=None)
+    def claim(environment,config):
+        ctx=_PRODUCTION_CONTEXT
+        e.require(ctx is not None and ctx['environment'] is None and type(environment) is ctx['typ']
+                  and config is ctx['config'] and getattr(environment,'_PTRHeldCoverageJoystick__ptr_arm',None)=='ctrl',
+                  'E2_CONSTRUCTOR_CLAIM')
+        entry_gate();reservation(root,ctx['out'],auth,require_worker=True)
+        ctx['environment']=environment
+    def make(config):
+        ctx=_PRODUCTION_CONTEXT
+        e.require(ctx is not None and ctx['environment'] is None and ctx['config'] is config and ctx['typ'] is None,'E2_MAKE_CONTEXT')
+        ctx['typ']=production_native_type(root,claim)
+        environment=ctx['typ'](config=config)
+        e.require(ctx['environment'] is environment,'E2_ENV_ID')
+        return environment
+    def bind(environment,audit,abort,chunk):
+        ctx=_PRODUCTION_CONTEXT
+        e.require(ctx is not None and ctx['environment'] is environment and ctx['callbacks'] is None
+                  and all(callable(v) for v in (audit,abort,chunk)),'E2_CALLBACK_BIND')
+        ctx['callbacks']=(audit,abort,chunk)
+    def spec():
+        q=production_contract()
+        return dict(id=q['id'],arm='cand',output=h.OUT,rollouts=list(h.ROLLOUTS),
+                    budget=dict(a.CAP),parent_sha256=h.PINS[h.FULL],promotion_authorized=False)
+    ns.update(ptr_clear_lat_authorization=production_authorization,
+              ptr_clear_lat_validate_inputs=validate_production_inputs,
+              ptr_clear_lat_prepare_environment=prepare,ptr_clear_lat_make_environment=make,
+              ptr_clear_lat_bind_callbacks=bind,ptr_clear_lat_guarded_generated_source=production_generated_source,
+              ptr_clear_lat_spec=spec,production_worker_gate=worker_gate,production_entry_gate=entry_gate)
+    for name,code in production_worker_sources(root).items():
+        exec(compile(code,'<E2 production '+name+'>','exec'),ns)
+    return ns
+
+
+def production_generated_guard(audit,generated_file,environment,resume,abort_fn,chunk_fn,epoch_fn):
+    """No dispatch unless a unique authorized producer owns all callbacks."""
+    import os
+    from . import hard30 as h,hard30_admission as a
+    import m463_push_ppo_train as t
+    ctx=_PRODUCTION_CONTEXT
+    e.require(ctx is not None and callable(epoch_fn) and ctx['epoch_fn'] is None,'E2_GENERATED_CONTEXT')
+    root,out,auth=(ctx[k] for k in ('root','out','auth'))
+    e.require(production_authorization(root)==auth and os.environ.get('IARL_V1_HARD30M_CHILD_ROLE')=='producer'
+              and os.environ.get('IARL_V1_HARD30M_BOOTSTRAP_SHA256')==t.ssrpc_bootstrap_identity(root),'E2_GENERATED_ROLE')
+    att=t.ssrpc_read_json(out/'attempt.json',65536);w=t.ssrpc_read_json(out/'worker.started.json',65536)
+    e.require(att==dict(authorization=auth,authorization_head=t.ptr_head(root),parent_pid=os.getppid())
+              and w==dict(authorization=auth,pid=os.getpid())
+              and not (out/'dispatch.started.json').exists() and not (out/'dispatch.started.json').is_symlink(),'E2_GENERATED_RESERVATION')
+    e.require(ctx['environment'] is environment and type(environment) is ctx['typ'] and ctx['callbacks'] is not None
+              and all(x is y for x,y in zip(ctx['callbacks'],(audit,abort_fn,chunk_fn))) and getattr(audit,'ptr_auth',None)==auth,'E2_GENERATED_CALLBACKS')
+    e.require(getattr(environment,'_PTRHeldCoverageJoystick__ptr_arm',None)=='ctrl'
+              and getattr(environment,'_r12_red_timing',False) is True and getattr(environment,'_r12',False) is True
+              and getattr(environment,'_h4_arm',None)=='control','E2_GENERATED_FLAGS')
+    e.require(Path(generated_file).resolve()==out/'m463_brax_ppo_instrumented.py'
+              and Path(resume).resolve()==root/h.PARENT/h.FULL,'E2_GENERATED_PATH')
+    h.pin(Path(generated_file),auth['generated_sha256']);h.pin(Path(resume),h.PINS[h.FULL])
+    r=t.ssrpc_read_json(out/'report.json',t.H4X_SPEC['other_cap'])
+    e.require(r['status']=='RUNNING' and r['authorization']==auth and r['parent']==h.parent_evidence(root)
+              and r['budget']==a.Budget().snapshot() and not r['operational_rows'] and not r['artifacts']
+              and not r['clear_chunks'] and not r['clear_epochs'],'E2_GENERATED_REPORT')
+    ctx['epoch_fn']=epoch_fn
+    t.h4x_write_json(out/'dispatch.started.json',t.ptr_r4b_dispatch_receipt(att,w),exclusive=True)
+
+
+def production_main(argv):
+    """Future one-use supervisor/producer/reader; no native import before GO."""
+    import hashlib,os,sys,unittest
+    from importlib.machinery import PathFinder
+    import m463_push_ppo_train as t
+    root=Path(__file__).resolve().parents[2]
+    auth=production_authorization(root)
+    e.require(t.ssrpc_static_no_native(),'E2_PRODUCTION_PREIMPORT')
+    validate_production_inputs(root,auth)
+    e.require(t.ssrpc_bootstrap_identity(root)==t.PTR_R8A_STATIC_BOOT,'E2_PRODUCTION_BOOT')
+    spec=PathFinder.find_spec('brax',sys.path)
+    e.require(spec is not None and spec.origin is not None,'E2_PRODUCTION_BRAX')
+    source,_=production_generated_source((Path(spec.origin).resolve().parent/'training/agents/ppo/train.py').read_bytes())
+    e.require(hashlib.sha256(source.encode()).hexdigest()==auth['generated_sha256'],'E2_PRODUCTION_GENERATED_SHA')
+    # No replay of the accepted 38 tests. New tests are pure host delta checks.
+    if os.environ.get('IARL_V1_HARD30M_CHILD_ROLE') is None:
+        suite=unittest.defaultTestLoader.loadTestsFromName('research.active_recovery.test_hard30_e2_ledger.FinalAdmissionDeltaTest')
+        e.require(suite.countTestCases()==3,'E2_DELTA_INVENTORY')
+        result=unittest.TextTestRunner(verbosity=2,failfast=True).run(suite)
+        e.require(result.wasSuccessful() and result.testsRun==3 and not result.skipped,'E2_DELTA_TESTS')
+    ns=production_worker_namespace(root,auth)
+    e.require(t.ssrpc_static_no_native(),'E2_PRODUCTION_PRE_DISPATCH')
+    return ns['ptr_clear_lat_runtime_main'](argv)
+
+
+def production_describe():
+    """Read-only exact prospective source inventory; never authorizes execution."""
+    import hashlib,json,sys
+    from importlib.machinery import PathFinder
+    from . import acceptance as a
+    root=Path(__file__).resolve().parents[2]
+    spec=PathFinder.find_spec('brax',sys.path)
+    e.require(spec is not None and spec.origin is not None,'E2_DESCRIBE_BRAX')
+    source,original=production_generated_source((Path(spec.origin).resolve().parent/'training/agents/ppo/train.py').read_bytes())
+    steps=exact_target_sources(root,sys.path);workers=production_worker_sources(root)
+    sha=lambda v:hashlib.sha256(v.encode()).hexdigest()
+    return dict(contract_sha256=sha(a.canon(production_contract())),
+                generated_sha256=sha(source),brax_sha256=original,
+                step_sha256={k:sha(v) for k,v in steps.items()},
+                worker_sha256={k:sha(v) for k,v in workers.items()},
+                launcher_sha256=hashlib.sha256((root/PRODUCTION_LAUNCHER).read_bytes()).hexdigest(),
+                production_authorized=False)
 
 
 def qualification_main(argv=None):
