@@ -522,14 +522,26 @@ def qualification_main(argv=None):
     for e in schedule():budget.advance(e)
     h.require(budget.complete,'QUAL_BUDGET')
     h.require(t.ssrpc_static_no_native(),'QUAL_BEFORE_CPU_SWITCH')
+    # Reuse the exact historical Q1/UHP pre-import NVCC repair. CPU backend
+    # selection does not prevent JAX 0.4.35 probing nvidia.cuda_nvcc on import.
+    from .nq1 import import_pinned
+    compat=Path(boot_pins['nvcc_compat']).resolve()
+    h.require(compat==root.parent/'G1_M4_0_G1_PPO_ONE_UPDATE_SMOKE_V1/nvcc_compat.py','QUAL_NVCC_PATH')
+    h.pin(compat,t.H4R_LOCAL_SHA['nvcc_compat'])
+    sys.path.insert(0,str(compat.parent))
+    h.require(t.ssrpc_static_no_native(),'QUAL_NVCC_PREIMPORT')
+    shim=import_pinned('nvcc_compat',compat)
+    nvcc_receipt=shim.apply()
+    print('HARD30_QUAL_NVCC_COMPAT',nvcc_receipt,flush=True)
+    h.require(t.ssrpc_static_no_native(),'QUAL_NVCC_POST_SHIM')
     os.environ['JAX_PLATFORMS']='cpu'
+    import jax
+    h.require(jax.__version__=='0.4.35' and jax.default_backend()=='cpu' and jax.process_count()==jax.local_device_count()==1,'QUAL_CPU_PIN')
     suite=unittest.defaultTestLoader.loadTestsFromNames([
         'research.active_recovery.test_hard30','research.active_recovery.test_hard30_admission'])
-    h.require(suite.countTestCases()>0,'QUAL_TEST_INVENTORY')
+    h.require(suite.countTestCases()==18,'QUAL_TEST_INVENTORY')
     result=unittest.TextTestRunner(verbosity=2,failfast=True).run(suite)
-    h.require(result.wasSuccessful() and not result.skipped and not result.expectedFailures,'QUAL_TESTS')
-    import jax
-    h.require(jax.__version__=='0.4.35' and jax.default_backend()=='cpu','QUAL_CPU_PIN')
+    h.require(result.wasSuccessful() and result.testsRun==18 and not result.skipped and not result.expectedFailures,'QUAL_TESTS')
     import numpy as np
     from flax import serialization
     # Untyped byte-level inspection on CPU only: do not substitute this for
@@ -551,11 +563,11 @@ def qualification_main(argv=None):
         return q.dtype.kind in 'biuf' and bool(np.isfinite(q).all())
     h.require(finite_tree(bundle),'QUAL_MSGPACK_FINITE')
     report=dict(status='EXACT_HOST_QUALIFICATION_PASS',head=args.head,
-        bootstrap_sha256=boot,bootstrap_pins=boot_pins,jax_version=jax.__version__,fixture_backend='cpu',untyped_fullstate_verified=True,
+        bootstrap_sha256=boot,bootstrap_pins=boot_pins,jax_version=jax.__version__,fixture_backend='cpu',nvcc_compat_sha256=t.H4R_LOCAL_SHA['nvcc_compat'],untyped_fullstate_verified=True,
         source_blobs=names,step_sha256={k:hashlib.sha256(v.encode()).hexdigest() for k,v in steps.items()},
         generated_sha256=hashlib.sha256(generated.encode()).hexdigest(),brax_sha256=original,
         worker_sha256={k:hashlib.sha256(v.encode()).hexdigest() for k,v in held_worker_sources(root).items()},
-        parent_pins=parent['pins'],budget=budget.snapshot(),tests=result.testsRun,
+        parent_pins=parent['pins'],planned_budget_fixture=budget.snapshot(),tests=result.testsRun,physical_transitions=0,
         typed_restore_verified=False,native_verified=False,optimizer_updates=0,
         production_authorized=False,promotion_authorized=False)
     print(json.dumps(report,sort_keys=True,allow_nan=False),flush=True)
