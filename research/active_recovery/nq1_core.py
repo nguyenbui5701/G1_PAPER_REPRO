@@ -533,7 +533,7 @@ def uh_save_unroll(np,out,index,e):
     return dict(index=index,rows=index*ROWS,bytes=p.stat().st_size,sha256=sha(p),
                 ledger={k:float(v) for k,v in e['ledger'].items()})
 
-def uh_replay_unrolls(np,out,records,*,coordination=None):
+def uh_replay_unrolls(np,out,records,*,coordination=None,model_snapshot):
     from zipfile import ZipFile
     out=Path(out);require(0<len(records)<=UNROLLS,'UH_REPLAY_COUNT')
     blocks=[];all_blocks=[];total=0;m=np.zeros(8192,np.int32);prev=None
@@ -556,13 +556,15 @@ def uh_replay_unrolls(np,out,records,*,coordination=None):
         prev=x;all_blocks.append(x);blocks.append({k:x[k] for k in sample_schema()})
     require({p.name for p in out.glob('unroll_*.npz')}=={f'unroll_{i:02d}.npz' for i in range(1,len(records)+1)},'UH_REPLAY_INVENTORY')
     x={k:np.concatenate([b[k] for b in all_blocks],axis=1) for k in uh_sample_schema()}
+    model=uh_model_replay(np,out,model_snapshot,all_blocks)
+    require(total+model_snapshot['bytes']<=ARTIFACT_CAP,'UH_TOTAL_ARTIFACT_CAP')
     physical=retained_r03_r05_audit(np,blocks);events=physical['events']
     for event in events:
         lane=event['lane'];start=event['start'];sl=slice(start,start+event['ticks'])
         event['shadow_gae_sums']=x['uh_signed'][lane,sl].astype(np.float64).sum(axis=0).tolist()
         event['shadow_reward_sums']=[float((x[k][lane,sl].astype(np.float64)-x['v1_reward'][lane,sl]).sum())
                                      for k in ('uh_u0','uh_h_budget','uh_combined')]
-    return dict(native_rows=len(records)*ROWS,bytes=total,
+    return dict(native_rows=len(records)*ROWS,bytes=total,model=model,
         outcomes=trace_summary(np,blocks,coordination=coordination),events=events,
         control=requested_control_audit(np,x['uh_ctrl'],x['uh_ctrl_range'],x['uh_ctrl_limited'],x['r12_ctrl_excess']),
         joint=requested_control_audit(np,x['uh_joint'],x['uh_joint_range'],x['uh_joint_limited'],x['r12_joint_excess']),
@@ -572,3 +574,62 @@ def uh_replay_unrolls(np,out,records,*,coordination=None):
                         'u0_value_delta','h_value_delta','both_raw_delta','both_norm_delta','both_value_delta'],
         full_batch_strata={k:sum(r['ledger'][k] for r in records) for k in records[0]['ledger'] if k.startswith('uh_')},
         actual_signed_native_gae='SAMPLED_FIXED_CRITIC',learning_efficacy='UNPROVEN')
+
+
+# Bounded snapshot of the actual pinned randomized model used by the wrapper.
+# Static fields and axis-0 randomized fields are distinguished explicitly.
+UH_MODEL_FIELDS={
+    'actuator_trnid':(29,2),'actuator_gear':(29,6),'actuator_gainprm':(29,10),'actuator_biasprm':(29,10),
+    'actuator_trntype':(29,),'actuator_gaintype':(29,),'actuator_biastype':(29,),'actuator_dyntype':(29,),
+    'actuator_ctrlrange':(29,2),'actuator_ctrllimited':(29,),
+    'actuator_forcerange':(29,2),'actuator_forcelimited':(29,),
+    'jnt_range':(30,2),'jnt_limited':(30,),'jnt_qposadr':(30,),'jnt_dofadr':(30,),'jnt_type':(30,)}
+UH_MODEL_OPTIONAL={'jnt_actfrcrange':(30,2),'jnt_actfrclimited':(30,)}
+
+def uh_model_snapshot(jax,np,model,axes,out):
+    lanes=np.arange(0,8192,128,dtype=np.int32);z={'lanes':lanes};batched=[]
+    for key,tail in {**UH_MODEL_FIELDS,**UH_MODEL_OPTIONAL}.items():
+        if key in UH_MODEL_OPTIONAL and not hasattr(model,key):continue
+        a=getattr(model,key)
+        if tuple(a.shape)==tail:
+            v=np.broadcast_to(np.asarray(jax.device_get(a)),(LANES,)+tail).copy()
+        else:
+            require(tuple(a.shape)==(8192,)+tail and getattr(axes,key,None)==0,'UH_MODEL_AXIS '+key)
+            v=np.asarray(jax.device_get(a[lanes]));batched.append(key)
+        require(v.dtype.kind in 'biuf' and np.isfinite(v).all(),'UH_MODEL_DTYPE '+key)
+        z[key]=v
+    path=Path(out)/'uh_model.npz'
+    with path.open('xb') as f:np.savez(f,**z);f.flush();os.fsync(f.fileno())
+    require(path.stat().st_size<=2*1024**2,'UH_MODEL_CAP')
+    return dict(sha256=sha(path),bytes=path.stat().st_size,batched=batched,keys=sorted(z))
+
+def uh_model_replay(np,out,snapshot,blocks):
+    path=Path(out)/'uh_model.npz'
+    require(path.is_file() and not path.is_symlink() and path.stat().st_size==snapshot['bytes']
+            and path.stat().st_size<=2*1024**2 and sha(path)==snapshot['sha256'],'UH_MODEL_PIN')
+    with np.load(path,allow_pickle=False) as z:
+        keys=set(z.files)-{'lanes'}
+        require(set(UH_MODEL_FIELDS)<=keys<=set(UH_MODEL_FIELDS)|set(UH_MODEL_OPTIONAL)
+                and sorted(z.files)==snapshot['keys'] and set(snapshot['batched'])<=keys
+                and np.array_equal(z['lanes'],np.arange(0,8192,128,dtype=np.int32)),'UH_MODEL_KEYS')
+        for key in keys:
+            a=z[key];tail={**UH_MODEL_FIELDS,**UH_MODEL_OPTIONAL}[key]
+            require(a.shape==(LANES,)+tail and a.dtype.kind in 'biuf' and np.isfinite(a).all(),'UH_MODEL_SCHEMA '+key)
+            if key not in snapshot['batched']:
+                require(np.all(a==a[:1]),'UH_MODEL_SHARED '+key)
+        for x in blocks:
+            for field,model_field,joint in (
+                ('uh_ctrl_range','actuator_ctrlrange',False),('uh_ctrl_limited','actuator_ctrllimited',False),
+                ('uh_joint_range','jnt_range',True),('uh_joint_limited','jnt_limited',True),
+                ('nq1_force_limits','actuator_forcerange',False),('nq1_force_limited','actuator_forcelimited',False)):
+                a=z[model_field][:,1:] if joint else z[model_field]
+                require(np.all(x[field]==a[:,None,...]),'UH_MODEL_TRANSITION '+field)
+        # Verify actual mapping, not just sizes. MuJoCo joint transmission enum=0.
+        trn=z['actuator_trntype'];ids=z['actuator_trnid'][...,0]
+        mapped=bool(np.all(trn==0) and np.all(np.sort(ids,axis=1)==np.arange(1,30)[None,:])
+            and np.all(z['jnt_qposadr'][:,1:]==np.arange(7,36)[None,:])
+            and np.all(z['jnt_dofadr'][:,1:]==np.arange(6,35)[None,:]))
+        require(mapped,'UH_MODEL_JOINT_MAPPING')
+        return dict(joint_transmission_mapping_verified=True,model_metadata='RETAINED',
+                    joint_force_limit_metadata=all(k in keys for k in UH_MODEL_OPTIONAL),
+                    effective_force_reserve='UNKNOWN_UNLESS_PHYSICALLY_QUALIFIED')
