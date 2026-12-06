@@ -386,6 +386,9 @@ def expanded_legacy_ledger(root):
     bind(tn,t,'ptr_clear_epoch_audit')
     bind(tn,t,'audit_coverage',(("sum(counters.get(PREFIX+f'motion_{i}_per_rollout',0) for i in range(6))","sum(counters.get(PREFIX+f'motion_{i}_per_rollout',0) for i in range(12))"),))
     bind(vn,v,'exposure',(('from m463_push_ppo_train import ptr_clear_read_ledgers','ptr_clear_read_ledgers=hard30_base_read'),('ledgers[:4]','ledgers[:12]'),('ledgers[4:]','ledgers[12:]'),('>=1977625','>=5932875'),("total['iarl_eligible']>=10000","total['iarl_eligible']>=30000"),("h['iarl_eligible']>=1000","h['iarl_eligible']>=3000")),2)
+    # exec replaced vn['exposure'], not the function captured by the wrapper.
+    ln['core_exposure']=vn['exposure']
+    e.require(ln['core_exposure'].__globals__ is vn,'E2_CORE_EXPOSURE_BIND')
     exec(compile(project_guard_sources(root)['ledger_names'],'<E2 ledger names>','exec'),ln)
     bind(ln,l,'check_chunk',(('    import m463_push_ppo_train as t\n','    # Private extended chunk contract.\n'),('t.ptr_clear_chunk_size(j)','hard30_chunk_size(j)')),4)
     return ln,tn
@@ -514,7 +517,7 @@ def exact_target_sources(root,search_path):
     return projected
 
 
-E2_TEST_COUNT=41
+E2_TEST_COUNT=43
 E2_FILES=('hard30_extended.py','hard30_e2_binding.py','hard30_e2_ledger.py',
           'test_hard30_extended.py','test_hard30_e2_ledger.py')
 
@@ -645,7 +648,7 @@ def production_contract():
              accepted_host_head=ACCEPTED_HOST_HEAD,accepted_host_tests=38,
              accepted_host_log_sha256=ACCEPTED_HOST_LOG,
              accepted_host_receipt_sha256=ACCEPTED_HOST_RECEIPT,
-             held_generated_sha256=ACCEPTED_HELD_SHA,delta_tests=4,
+             held_generated_sha256=ACCEPTED_HELD_SHA,delta_tests=5,
              additional_native_diagnostic_transitions=0,
              watchdog_seconds=a.WATCHDOG_SECONDS_PROPOSED,
              gpu_total_mib=12288,gpu_peak_fraction_exclusive=.95,
@@ -870,10 +873,10 @@ def production_main(argv):
     # No replay of the accepted 38 tests. New tests are pure host delta checks.
     if os.environ.get('IARL_V1_HARD30M_CHILD_ROLE') is None:
         suite=unittest.defaultTestLoader.loadTestsFromName('research.active_recovery.test_hard30_e2_ledger.FinalAdmissionDeltaTest')
-        e.require(suite.countTestCases()==4,'E2_DELTA_INVENTORY')
+        e.require(suite.countTestCases()==5,'E2_DELTA_INVENTORY')
         result=unittest.TextTestRunner(verbosity=2,failfast=True).run(suite)
-        e.require(result.wasSuccessful() and result.testsRun==4 and not result.skipped and not result.expectedFailures,'E2_DELTA_TESTS')
-        print('E2_FINAL_DELTA_PASS 4/4',flush=True)
+        e.require(result.wasSuccessful() and result.testsRun==5 and not result.skipped and not result.expectedFailures,'E2_DELTA_TESTS')
+        print('E2_FINAL_DELTA_PASS 5/5',flush=True)
     ns=production_worker_namespace(root,auth)
     e.require(t.ssrpc_static_no_native(),'E2_PRODUCTION_PRE_DISPATCH')
     return ns['ptr_clear_lat_runtime_main'](argv)

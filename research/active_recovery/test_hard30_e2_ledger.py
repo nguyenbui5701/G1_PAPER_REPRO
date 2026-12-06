@@ -318,6 +318,38 @@ class FinalAdmissionDeltaTest(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             legacy.h4x_normalizer_expected(np,h.INITIAL['normalizer'],'float32',41)
 
+    def test_r1_actual_full_exposure_replay(self):
+        """Reproduce the failed final callback on exact retained R1 TRAIN rows."""
+        import copy,hashlib,json
+        from pathlib import Path
+        from . import train as legacy_train
+        root=Path(__file__).resolve().parents[2]
+        path=root/'m463_runs/m470_h4_iarl_v1_hard30m_e2_r1/report.json'
+        self.assertTrue(path.is_file() and not path.is_symlink())
+        raw=path.read_bytes()
+        self.assertEqual(hashlib.sha256(raw).hexdigest(),
+                         'f96d233b4a387b16c67c38abe7a85efb61a2cbf5ec9dfdd75bf05dde2680e897')
+        report=json.loads(raw)
+        self.assertEqual(report['status'],'STOP')
+        self.assertFalse(report['artifacts'])
+        self.assertEqual(report['budget']['recorded']['training'],29884416)
+        self.assertEqual(report['budget']['recorded']['optimizer'],4560)
+        rows,epochs=report['clear_chunks'],report['clear_epochs']
+        old=legacy_train.exposure
+        ln,_=l.expanded_legacy_ledger(root)
+        self.assertIs(ln['core_exposure'],ln['core_exposure'].__globals__['exposure'])
+        result=l.full_exposure(root,rows,epochs)
+        for key,count in (('checks',64),('hard30_checks',56),('extended_checks',108)):
+            self.assertEqual(len(result[key]),count)
+            self.assertTrue(all(result[key].values()),key)
+        l.check_epoch_application(np,[r['extended'] for r in rows],report['operational_rows'])
+        self.assertIs(legacy_train.exposure,old)
+        bad=copy.deepcopy(rows)
+        bad[1]['iarl']['iarl_eligible_motion_6_kind_1']+=1
+        with self.assertRaises(RuntimeError):
+            l.full_exposure(root,bad,epochs)
+        print('E2_R1_REPLAY_228_PASS; ZERO NATIVE / ZERO SGD',flush=True)
+
     def test_generated_guard_projection(self):
         source="def train():\n  raise RuntimeError('HARD30_EXT_GENERATED_EXECUTION_HOLD')\n"
         out=l.guarded_generated_projection(source)
