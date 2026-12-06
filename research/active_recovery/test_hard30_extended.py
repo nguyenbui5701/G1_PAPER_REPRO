@@ -173,6 +173,76 @@ class E2Test(unittest.TestCase):
     def test_projection_rejects_unpinned(self):
         with self.assertRaises(RuntimeError): h.project_v1_motion('kind=2,motion=5,side=6','from .state import initial,carry_valid,select')
 
+class E2BindingTest(unittest.TestCase):
+    def test_rounded_upper_bound(self):
+        for v in (.60, .599999999, float(np.float32(.60))):
+            with self.assertRaises(RuntimeError): h.check_scenario(2,0,240,(2,2),(15,),(v,.4))
+        self.assertTrue(h.check_scenario(2,0,240,(2,2),(15,),(float(np.nextafter(np.float32(.60),np.float32(0))),.4)))
+
+    def test_vector_begin_and_invalid_carry(self):
+        s=h.begin(np,np.array([2,4]),np.array([0,3]),240,2)
+        self.assertTrue(all(v.shape==(2,) and v.dtype==np.int32 for v in s.values()))
+        s['count'][:]=1;s['last'][:]=300;s['age'][:]=250
+        plan=h.plan_row(np,s,matched=True,live=True,coherent=True,risk=.7,risk_valid=True)
+        _,row=h.finish_row(np,s,plan,actual=plan['event'],gap=15,terminal=False,timeout=False,coherent=True,refresh=False)
+        self.assertTrue(row['bad'].all())
+
+    def test_pre_policy_and_rng(self):
+        import jax,jax.numpy as jp
+        from typing import NamedTuple
+        try: from . import hard30_e2_binding as b
+        except ImportError: import hard30_e2_binding as b
+        class S(NamedTuple):
+            info:dict;obs:dict;done:object;reward:object
+            def replace(self,**kw):return self._replace(**kw)
+        u=jp.asarray([.2,0.,0.],jp.float32);a=jp.arange(103,dtype=jp.float32).at[9:12].set(u);c=jp.arange(180,dtype=jp.float32).at[9:12].set(u)
+        keys=jax.random.split(jax.random.PRNGKey(42),256)
+        state=jax.vmap(lambda rng:S(b.init_info(jp,dict(command=u,rng=rng)),dict(state=a,privileged_state=c),jp.float32(0),jp.float32(2)))(keys)
+        state=state.replace(info={**state.info,'first_obs':state.obs})
+        out=jax.jit(lambda s:b.prepare_batch(jax,jp,s,jp.ones_like(s.done,dtype=jp.bool_)))(state)
+        p=np.asarray(out.info['ext_prepared']['profile']);self.assertEqual(set(p),set(range(6)))
+        np.testing.assert_array_equal(out.info['rng'],state.info['rng']);np.testing.assert_array_equal(out.reward,state.reward)
+        np.testing.assert_array_equal(out.info['first_obs']['state'],state.obs['state']);np.testing.assert_array_equal(out.info['ext_carry']['profile'],state.info['ext_carry']['profile'])
+        np.testing.assert_array_equal(out.obs['state'][p<2],state.obs['state'][p<2]);np.testing.assert_array_equal(out.info['command'][p>=2],out.obs['state'][p>=2,9:12]);np.testing.assert_array_equal(out.info['command'][p>=2],out.obs['privileged_state'][p>=2,9:12])
+        def original_group(key):
+            _,ks,*_=jax.random.split(key,8)
+            return jp.where(jax.random.bernoulli(ks,p=.20),0,jp.where(jax.random.uniform(jax.random.fold_in(ks,30001),())<.40,2,1))
+        np.testing.assert_array_equal(h.base_group(jp,p),jax.vmap(original_group)(keys))
+        # AutoReset cached observation stays baseline; restore native shadow on
+        # the next assignment and keep the old committed row unchanged.
+        shadow=out.info['ext_baseline_command'];newkeys=jax.random.split(jax.random.PRNGKey(99),256)
+        reset=out.replace(info={**out.info,'rng':newkeys},obs=state.obs,done=jp.ones_like(out.done))
+        new=b.prepare_batch(jax,jp,reset,reset.done!=0)
+        q=np.asarray(new.info['ext_prepared']['profile']);mask=(p>=2)&(q<2);self.assertTrue(mask.any());np.testing.assert_array_equal(new.info['command'][mask],shadow[mask]);np.testing.assert_array_equal(new.obs['state'][mask],state.obs['state'][mask])
+        np.testing.assert_array_equal(new.info['ext_row_executed'],out.info['ext_row_executed'])
+
+    def test_strict_reader_rejects_cell_reallocation(self):
+        import copy
+        keys={(p,m) for p,ms in h.MOTIONS.items() for m in ms}
+        def ordinal():return {k:[0,0,0] for k in ('before','assigned','executed','closed','after')}
+        def cell():return dict(ordinal=ordinal(),before_live=0,after_live=0,before_exposed=0,after_exposed=0,success=0,failed=0,censored=0,censored_exposed=0)
+        rows=[]
+        for i in range(1,5):
+            counts={f'{p}_{m}_{k}':0 for p,m in keys for k in ('success','failed','censored')}
+            rows.append(dict(summary=dict(epoch=1,chunk=i,source='TRAIN',committed=True,lifecycle_verified=True,counts=counts,ordinal=ordinal()),cells={k:cell() for k in keys}))
+        v=rows[0]['cells'][3,6];v['ordinal'].update(assigned=[40,0,0],executed=[40,0,0]);v['failed']=40
+        rows[0]['summary']['ordinal']=copy.deepcopy(v['ordinal']);rows[0]['summary']['counts']['3_6_failed']=40
+        # A terminal first event needs no subsequent assignment.
+        self.assertEqual(h.strict_epoch_weights(rows,1)['apply_epoch'],2)
+        bad=copy.deepcopy(rows);bad[0]['summary']['counts']['3_6_failed']=0;bad[0]['summary']['counts']['3_7_failed']=40
+        self.assertEqual(h.epoch_weights([x['summary'] for x in bad],1)['apply_epoch'],2)
+        with self.assertRaises(RuntimeError):h.strict_epoch_weights(bad,1)
+        bad=copy.deepcopy(rows);bad[0]['cells'][3,6]['failed']=39
+        with self.assertRaises(RuntimeError):h.strict_epoch_weights(bad,1)
+
+    def test_projection_native_refresh_fixture(self):
+        try: from . import hard30_e2_binding as b
+        except ImportError: import hard30_e2_binding as b
+        fixture='def step(self,state,action):\n'+b.REFRESH_OLD+'  return state\n'
+        result=b.patch(fixture,(('def step(','def ext_native_step('),(b.REFRESH_OLD,b.REFRESH_NEW)))
+        self.assertIn('ext_baseline_command',result);self.assertIn('ext_p>=2',result)
+        with self.assertRaises(RuntimeError):b.project_joystick('untrusted')
+
 
 if __name__ == '__main__':
     unittest.main()
