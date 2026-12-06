@@ -251,3 +251,86 @@ def retained_physical_audit(np, blocks):
             result[k] += int(v) if k == 'rows' else int(np.count_nonzero(v))
     result['all_invalid'] = result['valid_rows'] == 0
     return result
+
+
+# Offline R03/R05 diagnostics only; historical NQ1 schema/replay unchanged.
+def requested_control_audit(np, ctrl, limits, limited, native_excess):
+    """Requested target feasibility, NOT measured effective torque/reserve."""
+    ctrl, limits, limited, native_excess = map(np.asarray, (ctrl, limits, limited, native_excess))
+    require(ctrl.shape[-1:] == (29,) and limits.shape == ctrl.shape+(2,)
+            and limited.shape == ctrl.shape and native_excess.shape == ctrl.shape[:-1], 'CTRL_AUDIT_SCHEMA')
+    lo, hi = limits[..., 0], limits[..., 1]
+    mask = limited == 1
+    require(np.isin(limited, (0,1)).all() and np.isin(native_excess,(0,1)).all()
+            and np.isfinite(ctrl).all() and np.isfinite(limits).all()
+            and np.all(~mask | (lo <= hi)), 'CTRL_AUDIT_METADATA')
+    outside = mask & ((ctrl < lo) | (ctrl > hi))
+    excess = np.any(outside, axis=-1)
+    require(np.array_equal(excess, native_excess == 1), 'CTRL_AUDIT_NATIVE_FLAG')
+    # Distance in requested-target units, not torque. Unlimited axes remain unknown.
+    distance = np.where(mask, np.maximum(lo-ctrl, ctrl-hi), 0.)
+    return dict(rows=int(excess.size), excess_rows=int(excess.sum()),
+                limited_entries=int(mask.sum()), unknown_entries=int((~mask).sum()),
+                excess_entries=int(outside.sum()), max_excess=float(np.maximum(distance,0).max()),
+                effective_control='UNKNOWN', effective_force_reserve='UNKNOWN')
+
+
+def retained_r03_r05_audit(np, blocks):
+    """Separate exposure/chronology/credit without changing historical outcomes.
+
+    Actual marginal credit only, no per-event actual GAE in retained NQ1 data.
+    Short/changed-command windows stay censored even if unsafe was observed.
+    """
+    require(0 < len(blocks) <= UNROLLS, 'R35_BLOCKS')
+    for z in blocks:
+        physical_qualification(np,z)
+    x = {k:np.concatenate([z[k] for z in blocks],axis=1) for k in blocks[0]}
+    delta = x['reward'].astype(np.float64)-x['v1_reward'].astype(np.float64)
+    ctrl = x['r12_ctrl_excess']==1
+    other = (x['r12_joint_excess']==1)|(x['r12_force_excess']==1)|(x['r12_foot_foot']==1)|(x['r12_terminal']==1)
+    safe = (x['iarl_safe']==1)&~ctrl&~other
+    eligible = x['iarl_eligible']==1
+    require(not np.any((delta>0)&~safe), 'R35_UNSAFE_CREDIT')
+    physical = dict(rows=int(delta.size), ctrl_excess=int(ctrl.sum()),
+                    ctrl_only=int((ctrl&~other).sum()), eligible=int(eligible.sum()),
+                    eligible_ctrl=int((eligible&ctrl).sum()), eligible_safe=int((eligible&safe).sum()),
+                    ineligible_ctrl=int((~eligible&ctrl).sum()),
+                    known_force_entries=int(x['nq1_force_known'].sum()),
+                    requested_control_raw='NOT_RETAINED', effective_force_reserve='UNKNOWN')
+    credit = dict(total=float(delta.sum()), rows=int((delta>0).sum()),
+                  rap_proposal_rows=int((x['iarlex_rap']>0).sum()), rec_proposal_rows=int((x['iarlex_rec']>0).sum()),
+                  proposal_overlap_rows=int(((x['iarlex_rap']>0)&(x['iarlex_rec']>0)).sum()),
+                  desired_zero_actual_rows=int(((x['iarlex_desired']>0)&(delta==0)).sum()),
+                  rap_proposed=float(x['iarlex_rap'].astype(np.float64).sum()),
+                  rec_proposed=float(x['iarlex_rec'].astype(np.float64).sum()),
+                  desired=float(x['iarlex_desired'].astype(np.float64).sum()))
+    events=[]; covered=np.zeros(delta.shape,bool); n=delta.shape[1]
+    for lane in range(delta.shape[0]):
+        starts=np.flatnonzero(x['m463_event'][lane])
+        for j,start in enumerate(starts):
+            start=int(start); end=min(start+101,n,int(starts[j+1]) if j+1<len(starts) else n)
+            command=x['actor'][lane,start,9:12]; reason='FULL' if end==start+101 else ('REPEAT_OR_NEW_PUSH' if j+1<len(starts) and end==starts[j+1] else 'ARTIFACT_END')
+            tail=0
+            if x['h4_boundary'][lane,start] or x['h4_refresh'][lane,start]:
+                end=start;reason='OPENING_BOUNDARY_OR_REFRESH'
+            for t in range(start,end):
+                if x['r12_terminal'][lane,t]:
+                    end=t+1;reason='TERMINATED';tail=0;break
+                if t>start and (x['h4_boundary'][lane,t] or x['h4_refresh'][lane,t] or not np.array_equal(x['actor'][lane,t,9:12],command)):
+                    end=t;reason='BOUNDARY_REFRESH_OR_COMMAND';break
+                err=x['nq1_velocity'][lane,t]-command
+                supported=np.any(x['nq1_contacts'][lane,t]&(x['iarl_post_sample'][lane,t,:2]>=.05))
+                valid=x['nq1_valid'][lane,t] and x['iarl_post_valid'][lane,t] and x['nq1_force_meta_valid'][lane,t]
+                tail=tail+1 if t>start and valid and safe[lane,t] and supported and np.linalg.norm(err[:2])<=.20 and abs(err[2])<=.30 else 0
+            sl=slice(start,end); covered[lane,sl]=True
+            d=delta[lane,sl]; bad=np.flatnonzero(~safe[lane,sl]); first=int(bad[0]) if bad.size else None
+            valid=bool(np.all(x['nq1_valid'][lane,sl]& (x['iarl_post_valid'][lane,sl]==1)&x['nq1_force_meta_valid'][lane,sl])) if end>start else False
+            before=float(d[:first].sum()) if first is not None else float(d.sum())
+            after=float(d[first+1:].sum()) if first is not None else 0.
+            events.append(dict(lane=lane,start=start,ticks=end-start,horizon=reason,unsafe=bool(bad.size),
+                               valid=valid,first_unsafe=first,tracking_safe_tail=tail,
+                               actual_credit=float(d.sum()),credit_before_unsafe=before,credit_after_unsafe=after,
+                               full_safe_resumption=bool(reason=='FULL' and valid and not bad.size and tail>=10)))
+    credit['linked']=float(delta[covered].sum());credit['unlinked']=float(delta[~covered].sum())
+    return dict(physical=physical,credit=credit,events=events,
+                actual_event_aligned_gae='NOT_RETAINED',causal_efficacy='UNPROVEN')
