@@ -83,6 +83,35 @@ def authorize(root):
 def assert_live(root,auth):
     a.req(authorize(root)==auth,'UHDEV_AUTH_CHANGED')
 
+def check_training_closure(root,closure,pair):
+    """Exact root-only closure after held DEV preparation; no historical helper edits."""
+    import m463_push_ppo_train as t
+    p='G1_RESEARCH_RULES.md'
+    old=a.git(root,'show',TRAIN_SOURCE+':'+p)
+    marked=old+(TRAIN_MARKER+': '+a.canon(pair)+'\n').encode()
+    a.req(a.git(root,'rev-parse',TRAIN_SOURCE+':'+p).strip()==b'e09c35a82f06a97fe5406ba36bb3fd9664913583'
+        and a.git(root,'rev-list','--parents','-n','1',TRAIN_AUTH).decode().split()==[TRAIN_AUTH,TRAIN_SOURCE]
+        and a.git(root,'diff','--name-only',TRAIN_SOURCE,TRAIN_AUTH).splitlines()==[p.encode()]
+        and a.git(root,'show',TRAIN_AUTH+':'+p)==marked,'UHDEV_HISTORICAL_MARKER')
+    chain=a.git(root,'rev-list','--parents','-n','1',closure).decode().split()
+    a.req(len(chain)==2 and chain[0]==closure,'UHDEV_CLOSURE_PARENT')
+    parent=chain[1]
+    t.ptr_r4b_lineage(root,TRAIN_AUTH,parent)
+    t.ptr_r4b_lineage(root,closure,a.git(root,'rev-parse','HEAD').decode().strip())
+    a.req(a.git(root,'show',parent+':'+p)==marked and a.git(root,'show',closure+':'+p)==old
+        and a.git(root,'diff','--name-only',parent,closure).splitlines()==[p.encode()]
+        and not a.git(root,'log','--format=%H',TRAIN_AUTH+'..'+parent,'--',p).strip(),'UHDEV_ROOT_ONLY_CLOSURE')
+    # Intervening commits may only prepare this held evaluator/governance; no
+    # runtime source drift or root-marker edit before the distinct closure.
+    current=parent
+    while current!=TRAIN_AUTH:
+        row=a.git(root,'rev-list','--parents','-n','1',current).decode().split()
+        a.req(len(row)==2 and row[0]==current,'UHDEV_HELD_LINEAGE')
+        changes=a.git(root,'diff','--name-only',row[1],current).decode().splitlines()
+        a.req(all(n in (MODULE,LAUNCHER) or n.startswith('docs/research_rules/') for n in changes),
+            'UHDEV_HELD_SCOPE')
+        current=row[1]
+
 def historical_pair(root,auth):
     import m463_push_ppo_train as t
     from research.active_recovery.train import uhp_matched_contract
@@ -94,7 +123,7 @@ def historical_pair(root,auth):
     a.req(digest(pair)==PAIR and pair['source_head']==TRAIN_SOURCE
         and pair['contract_sha256']==TRAIN_CONTRACT==digest(uhp_matched_contract())
         and set(pair['arms'])=={'cand'},'UHDEV_TRAIN_CONTRACT')
-    t.ptr_r10b_closed_marker(root,TRAIN_SOURCE,TRAIN_AUTH,auth['training_closure_head'],TRAIN_MARKER,pair)
+    check_training_closure(root,auth['training_closure_head'],pair)
     return dict(id=pair['id']+'-CAND',arm='cand',output=str(TRAIN),
         source_head=TRAIN_SOURCE,contract_sha256=TRAIN_CONTRACT,
         launcher_sha256=pair['launcher_sha256'],pair_sha256=PAIR,
