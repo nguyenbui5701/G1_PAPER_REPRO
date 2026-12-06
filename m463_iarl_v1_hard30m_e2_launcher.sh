@@ -8,7 +8,7 @@ PY="$BASE/G1_M3_7_G1_MJX_GPU_ONE_STEP_V1/.venv_m37_jax0435_mjx327/bin/python"
 export PYTHONPATH="$BASE/G1_M3_11E_PPO_CLOUDPICKLE_OVERLAY_V1/overlays/cloudpickle_20261107_111524_3962615:$BASE/G1_M3_11D_PPO_GYM_ISOLATED_REPAIR_V1/overlays/wheels_20261107_111000_3952924:$BASE/G1_M3_11C_PPO_MANIFEST_REPAIR_V1/overlays/wheels_20261107_110316_3940764:$BASE/G1_M3_7_G1_MJX_GPU_ONE_STEP_V1/source/mujoco_playground_2025:$ROOT"
 export JAX_PLATFORMS=cuda JAX_DEFAULT_MATMUL_PRECISION=highest XLA_PYTHON_CLIENT_PREALLOCATE=false PYTHONNOUSERSITE=1 PYTHONDONTWRITEBYTECODE=1
 unset LD_LIBRARY_PATH PYTHONHOME
-OUT="$ROOT/m463_runs/m470_h4_iarl_v1_hard30m"
+OUT="$ROOT/m463_runs/m470_h4_iarl_v1_hard30m_e2_r1"
 LOG="${OUT}_outer.log"
 RECEIPT="${OUT}_outer.receipt.json"
 test -x "$PY"
@@ -47,7 +47,7 @@ HEAD=$(git rev-parse HEAD)
 set +e
 (
   set -euo pipefail
-  echo "E2_PRODUCTION_START HEAD=$HEAD"
+  echo "E2_R1_PRODUCTION_START HEAD=$HEAD"
   "$PY" -B -u -c 'import sys;from research.active_recovery.hard30_e2_ledger import production_main;production_main(sys.argv[1:])' \
     --checkpoint "$ROOT/m430_seed1/checkpoint_pilot_20261114_120515_1722937_step_401080320.msgpack" \
     --restore-report "$ROOT/m462_runs/typed_restore_20261120_162901.json" \
