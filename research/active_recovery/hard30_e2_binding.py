@@ -9,9 +9,10 @@ import textwrap
 from pathlib import Path
 
 try:
-    from . import hard30_extended as e
+    from . import hard30_extended as e, hard30_e2_ledger as el
 except ImportError:
     import hard30_extended as e
+    import hard30_e2_ledger as el
 
 JOYSTICK_BLOB='561a18948e3467ab924468eaf362150dadb9d4a6'
 WRAPPER_BLOB='62e2823b80b692befe29e4640d0b7a816e52271c'
@@ -50,11 +51,10 @@ def initial_cdf():
 
 def init_info(xp,info):
     z=e.begin(xp,0,0,-1)
-    row={k:xp.asarray(-1 if k=='actual_direction' else 0,xp.int32) for k in e.WITNESS}
     return dict(info,ext_prepared=z,ext_carry=z,ext_baseline_command=info['command'],
                 ext_cdf=xp.asarray(initial_cdf(),xp.float32),ext_prepare_bad=xp.asarray(False),
                 ext_risk=xp.asarray(0.,xp.float32),ext_risk_valid=xp.asarray(False),
-                **{'ext_row_'+k:v for k,v in row.items()})
+                **el.init_fields(xp))
 
 
 def prepare_batch(jax,xp,state,boundary,cdf=None):
@@ -138,7 +138,8 @@ COVERAGE_EDITS=(
      '    after = ext_native_step(self,state,action)\n'),
     ('    # H4M36_SPRE_REPEAT_HOOK_BEGIN\n',
      '''    ext_post_coherent = ext_coherent&jp.all(pre_command==out['command'])&jp.all(pre_command==after.obs['state'][9:12])&jp.all(pre_command==after.obs['privileged_state'][9:12])
-    ext_nxt,ext_row = ext.finish_row(jp,ext_s,ext_plan,actual=event,gap=gap,terminal=after.done>0,timeout=r12_timeout,coherent=ext_post_coherent,refresh=pre_source_step>=500,actual_direction=direction,draw_direction=jax.random.randint(jax.random.fold_in(k_dir,30008),(),0,6,dtype=jp.int32))
+    ext_draw_dir = jax.random.randint(jax.random.fold_in(k_dir,30008),(),0,6,dtype=jp.int32)
+    ext_nxt,ext_row = ext.finish_row(jp,ext_s,ext_plan,actual=event,gap=gap,terminal=after.done>0,timeout=r12_timeout,coherent=ext_post_coherent,refresh=pre_source_step>=500,actual_direction=direction,draw_direction=ext_draw_dir)
     repeat_allowed = jp.where(ext_hard,ext_row['assigned']>0,repeat_allowed)
     # H4M36_SPRE_REPEAT_HOOK_BEGIN
 '''),
@@ -166,8 +167,8 @@ COVERAGE_EDITS=(
     ('    out[hard30.FIELD] = hard30_group\n',
      '''    out[hard30.FIELD] = hard30_group
     out['ext_carry'] = {k:jp.where(ext_hard,ext_nxt[k],ext_s[k]) for k in ext.CARRY}
-    for ext_k,ext_v in ext_row.items():
-        out['ext_row_'+ext_k] = jp.asarray(jp.where(ext_hard,ext_v,-1 if ext_k=='actual_direction' else 0),jp.int32)
+    ext_committed = {k:jp.where(ext_hard,v,-1 if k=='actual_direction' else 0) for k,v in ext_row.items()}
+    out.update(ext_ledger.flatten(jp,ext_s,out['ext_carry'],ext_committed,gap,ext_draw_dir,info['ext_risk'],info['ext_risk_valid']))
 '''),
 )
 
@@ -201,7 +202,7 @@ def held_native_type(root):
     n=dict(vars(joystick),ext=e);exec(compile(code['native'],'<E2 native>','exec'),n)
     sn=dict(vars(state));exec(compile(code['state'],'<E2 state>','exec'),sn)
     rn=dict(vars(reward),carry_valid=sn['carry_valid']);exec(compile(code['reward'],'<E2 reward>','exec'),rn)
-    ln=dict(vars(legacy),hard30=hard30,ext=e,COMMANDS=jp.asarray(e.COMMANDS,jp.float32),ext_native_step=n['ext_native_step'])
+    ln=dict(vars(legacy),hard30=hard30,ext=e,ext_ledger=el,COMMANDS=jp.asarray(e.COMMANDS,jp.float32),ext_native_step=n['ext_native_step'])
     for key in ('coverage','ptr','clear'):exec(compile(code[key],'<E2 '+key+'>','exec'),ln)
     vn=dict(vars(env),ext=e,transition=rn['transition'],hard30_clear_step=ln['hard30_clear_step'])
     exec(compile(code['v1'],'<E2 V1>','exec'),vn)
