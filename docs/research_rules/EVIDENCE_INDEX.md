@@ -1554,3 +1554,5 @@ Owner requests independent review and conditional GO Q1-R1 if source is satisfac
 - **H-budget held admission:** kernel fragment retained sample bitwise replay in NumPy and JAX CPU, separate actual candidate ledger fixtures and prospective matched contract; see CURRENT_STATE. Prior source [cc5c901](https://github.com/nguyenbui5701/G1_PAPER_REPRO/commit/cc5c90128e8febad62ce98d4fb2394603a6ed7bd).
 
 - **V1-UH matched route review:** base [014c4e4](https://github.com/nguyenbui5701/G1_PAPER_REPRO/commit/014c4e4d4860bf5cc9725980862c1b3436e73029); fresh retained Q1-R1 NPZ NumPy/JAX CPU JIT row replay 12288/12288, 6/6 watermark endpoints, exact new source routing in runtime/binding/env. Full installed-runtime admission pending.
+
+- **V1-UH matched source admission:** exact legacy source and independently reconstructed historical/CTRL/candidate adapter hashes in CURRENT_STATE; launcher and focused candidate pre-SGD fixture staged. No native/PPO result.

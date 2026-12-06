@@ -119,4 +119,8 @@ def uhp_matched_contract():
         h=dict(episode_budget=.04,advance=.01,strict_ticks=10),u='UNCHANGED_V1',
         initial=dict(steps=25690112,adam=3920,normalizer=426770432),
         final=dict(steps=35651584,adam=5440,normalizer=436731904),
+        arm_order=['ctrl','cand'],regression_tests=14,
+        resources=dict(gpu_total_mib=12288,gpu_peak_fraction_max=.95,watchdog_seconds_per_arm=7200,
+            regression_watchdog_seconds=3600,output_cap_per_arm=512*1024**2,
+            log_cap_per_arm=16*1024**2,disk_reserve=2*1024**3),
         runtime_authorized=False,promotion_authorized=False)

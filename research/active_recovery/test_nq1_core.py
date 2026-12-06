@@ -722,3 +722,38 @@ class TestUHPLedger(unittest.TestCase):
                 ('uhp_credit_sum',.1),('uhp_final_sum',1.5)]:
                 q=copy.deepcopy(r);q['uhp'][key]=value
                 with self.assertRaises(RuntimeError):ledger.uhp_check_chunk(q)
+
+
+class TestUHPBatch(unittest.TestCase):
+    def test_candidate_actual_reward_and_mutations_rejected(self):
+        import jax
+        import jax.numpy as jp
+        from collections import namedtuple
+        from unittest.mock import patch
+        from . import instrumentation as ins, config as c
+        from .reward import uhp_row,uhp_fields
+        x,b=TestUH03().fixture(list(range(1,10))+[0],[0]*9+[1],[0]*9+[1])
+        x['iarl_bad']=np.zeros_like(x['iarl_stable'])
+        before={**b,**{k:np.broadcast_to(v,(1,)).copy() for k,v in uhp_fields(np).items()}}
+        m=before['uhp_watermark'];prev=b['iarl_stable'];paid=b['iarl_completed']==1
+        parts={k:[] for k in uhp_fields(np)}
+        for t in range(10):
+            row={k:v[:,t] for k,v in x.items()}
+            q=uhp_row(jp,row,m,prev,paid)
+            for k,v in q.items():parts[k].append(v)
+            m=q['uhp_watermark'];prev=row['iarl_stable'];paid=row['iarl_completed']==1
+        x.update({k:jp.stack(v,axis=1) for k,v in parts.items()})
+        after={k:v[:,-1] for k,v in x.items() if k.startswith('uhp_')}
+        D=namedtuple('Transition','reward extras')
+        data=D(x['uhp_delivered'],{'state_extras':x})
+        def original_checker(xp,d,*args):
+            return d.reward!=d.extras['state_extras']['iarl_delivered']
+        with patch.object(c,'SHAPE',(1,10)),patch.object(ins,'actual_batch',side_effect=original_checker):
+            def audit(d,a=after):
+                return ins.uhp_actual_batch(jax,jp,d,before,a,jp.zeros(1),jp.zeros(1))
+            self.assertFalse(bool(jp.any(audit(data))))
+            self.assertTrue(bool(jp.any(audit(data._replace(reward=data.reward.at[0,0].add(.01))))))
+            for k in ('uhp_credit','uhp_watermark'):
+                z={**x,k:x[k].at[0,0].set(0)}
+                self.assertTrue(bool(jp.any(audit(data._replace(extras={'state_extras':z})))))
+            self.assertTrue(bool(jp.any(audit(data,{**after,'uhp_watermark':jp.zeros(1,jp.int32)}))))
