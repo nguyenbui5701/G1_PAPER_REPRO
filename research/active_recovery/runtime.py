@@ -258,6 +258,10 @@ def extension_qualification_source(raw):
 UHP_MARKER='H4IARL_V1_UH_PPO_GO'
 UHP_LAUNCHER='m463_iarl_v1_uh_ppo_launcher.sh'
 UHP_ADAPTER_PINS={'cand':'9ce73ee4136d6d076c2b139c08516adc204f1fb720d6e40343e0136921134c76'}
+UHP_SOURCE_PINS={
+    'held_sha256':'c1622cac696d736ba1d7cfba99a80ec4da239468a57f45bb7af2f838c2325315',
+    'generated_sha256':'1c3d5e74ef2902aa063471e26844c3577b36dd460c9a44e8ed954e790b01758e',
+    'adapter_sha256':UHP_ADAPTER_PINS['cand']}
 UHP_REGRESSION_COUNT=15
 _UHP_CONTEXT=None
 
@@ -292,8 +296,7 @@ def uhp_pair_authorization(root):
     for pins in auth['arms'].values():
         a.req(set(pins)=={'held_sha256','generated_sha256','adapter_sha256'}
               and all(h(v) for v in pins.values()),'UHP_ARM_PINS')
-    a.req({arm:pins['adapter_sha256'] for arm,pins in auth['arms'].items()}==UHP_ADAPTER_PINS,
-        'UHP_FROZEN_ADAPTER_PINS')
+    a.req(auth['arms']['cand']==UHP_SOURCE_PINS,'UHP_FROZEN_SOURCE_PINS')
     def git(*args):return a.git(root,*args).decode().strip()
     a.req(git('symbolic-ref','--short','HEAD')=='experiment/iarl-v1-recovery'
           and git('rev-parse','HEAD^')==auth['source_head']
@@ -314,10 +317,23 @@ def uhp_authorization(root,*,arm):
         parent_sha256=c.PARENT_SHA,**pair['arms'][arm])
 
 def uhp_validate_inputs(root,auth):
-    a.req(uhp_authorization(root,arm=auth['arm'])==auth
-        and parent_evidence(root)['parent_pins']['m470_fullstate_step_025690112.msgpack']==c.PARENT_SHA,'UHP_INPUTS')
+    a.req(uhp_authorization(root,arm=auth['arm'])==auth,'UHP_INPUTS')
+    uhp_parent_match(root)
     uhp_historical_reference(root,auth)
     uhp_regression_receipt(root,auth)
+
+def uhp_parent_match(root):
+    """Bind the actual candidate parent configuration to the accepted M37 report."""
+    from .train import uhp_matched_contract
+    ref=uhp_matched_contract()['historical_control']
+    parent=parent_evidence(root)
+    a.req(parent['parent_pins']['m470_fullstate_step_025690112.msgpack']==c.PARENT_SHA,
+        'UHP_PARENT')
+    values=dict(config=dict(parent['config'],num_timesteps=9961472,num_evals=3),
+        reward=parent['reward'],dependencies=parent['dependencies'])
+    a.req(all(a.sha(a.canon(v).encode())==ref[k+'_sha256'] for k,v in values.items()),
+        'UHP_HISTORICAL_CONFIG')
+    return parent
 
 def uhp_historical_reference(root,auth):
     """Validate accepted historical ledger; never start or require a fresh CTRL."""
@@ -476,7 +492,7 @@ def uhp_admit_arm(root,arm,auth):
     from .nq1 import LOSS_BLOB
     import m463_push_ppo_train as t
     a.req(uhp_authorization(root,arm=arm)==auth and t.ssrpc_static_no_native(),'UHP_STATIC_ENTRY')
-    a.req(parent_evidence(root)['parent_pins']['m470_fullstate_step_025690112.msgpack']==c.PARENT_SHA,'UHP_PARENT')
+    uhp_parent_match(root)
     ns,adapter=build(root,uhp_arm=arm)
     a.req(a.sha(a.canon(adapter).encode())==auth['adapter_sha256']==UHP_ADAPTER_PINS[arm],'UHP_ADAPTER_PIN')
     spec=PathFinder.find_spec('brax',sys.path)

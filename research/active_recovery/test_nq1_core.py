@@ -709,7 +709,8 @@ class TestUHPLedger(unittest.TestCase):
            'iarl_final_sum':1.,'iarl_final_abs_sum':2.}
         for m in range(6):
             for k in (1,2):
-                z[f'uhp_net_motion_{m}_{k}']=0;v[f'iarl_eligible_motion_{m}_{k}']=10
+                z[f'uhp_net_motion_{m}_{k}']=0
+                v[f'iarl_eligible_motion_{m}_kind_{k}']=10 if (m,k)==(0,1) else (40 if (m,k)==(1,1) else 0)
         z.update(uhp_early=9,uhp_finish=1,uhp_early_marginal=9,uhp_finish_marginal=1,
                  uhp_delta_pos=9,uhp_delta_neg=1,uhp_credit_sum=.04,uhp_delta_sum=0.,
                  uhp_delta_abs_sum=.018,uhp_final_sum=1.,uhp_final_abs_sum=2.,
@@ -722,6 +723,10 @@ class TestUHPLedger(unittest.TestCase):
                 ('uhp_credit_sum',.1),('uhp_final_sum',1.5)]:
                 q=copy.deepcopy(r);q['uhp'][key]=value
                 with self.assertRaises(RuntimeError):ledger.uhp_check_chunk(q)
+            # Aggregate counts still reconcile, but the actual V1 origin cell is too small.
+            q=copy.deepcopy(r);q['uhp'].update(uhp_net=11,uhp_net_motion_0_1=11)
+            with self.assertRaisesRegex(RuntimeError,'UHP_LEDGER_ORIGIN'):
+                ledger.uhp_check_chunk(q)
 
 
 class TestUHPBatch(unittest.TestCase):
@@ -773,6 +778,23 @@ class TestUHPCandidateOnly(unittest.TestCase):
         self.assertEqual(rt.uhp_regression_path(Path('/tmp')),Path('/tmp')/(
             contract['arms']['cand']['output']+'_regression.json'))
         self.assertEqual(set(rt.UHP_ADAPTER_PINS),{'cand'})
+        self.assertEqual(rt.UHP_SOURCE_PINS['adapter_sha256'],rt.UHP_ADAPTER_PINS['cand'])
+        self.assertEqual(len(contract['evaluation_contract']['frozen_gates']),14)
+        self.assertFalse(contract['evaluation_contract']['evaluation_authorized'])
+        # Exercise actual parent-comparison path using synthetic immutable fingerprints.
+        from . import train
+        from . import acceptance as acc
+        parent=dict(parent_pins={'m470_fullstate_step_025690112.msgpack':contract['parent_sha256']},
+            config={'num_timesteps':1,'num_evals':1},reward={'r':1},dependencies={'d':'pin'})
+        ref={k+'_sha256':acc.sha(acc.canon(v).encode()) for k,v in
+             dict(config=dict(parent['config'],num_timesteps=9961472,num_evals=3),
+                  reward=parent['reward'],dependencies=parent['dependencies']).items()}
+        with patch.object(train,'uhp_matched_contract',return_value={'historical_control':ref}), \
+             patch.object(rt,'parent_evidence',return_value=parent):
+            self.assertIs(rt.uhp_parent_match(Path('/tmp')),parent)
+            parent['reward']={'r':2}
+            with self.assertRaisesRegex(RuntimeError,'UHP_HISTORICAL_CONFIG'):
+                rt.uhp_parent_match(Path('/tmp'))
         with self.assertRaisesRegex(RuntimeError,'UHP_ARM'):
             rt.uhp_output('ctrl')
         with patch.object(rt,'uhp_authorization') as auth:

@@ -163,8 +163,9 @@ def uhp_check_chunk(row):
     req(get('finish')==v['iarl_completion_desired_pos'] and get('early_marginal')<=get('early')
         and get('finish_marginal')<=get('finish') and get('delta_pos')<=get('early')
         and get('delta_neg')<=get('finish'),'UHP_LEDGER_CREDIT')
-    req(sum(get(k) for k in cells)==get('net') and all(get(k)<=v['iarl_eligible_'+k[4:]] for k in cells),
-        'UHP_LEDGER_ORIGIN')
+    req(sum(get(k) for k in cells)==get('net') and all(
+        get(f'net_motion_{m}_{k}')<=v[f'iarl_eligible_motion_{m}_kind_{k}']
+        for m in range(6) for k in (1,2)), 'UHP_LEDGER_ORIGIN')
     near=lambda a,b,s:abs(a-b)<=5e-6*(1+s)
     credit=.001*get('early')+.031*get('finish')
     req(near(get('credit_sum'),credit,credit),'UHP_LEDGER_BUDGET')
