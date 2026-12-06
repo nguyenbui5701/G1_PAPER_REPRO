@@ -342,7 +342,8 @@ def risk_pre(xp,packed,quat,command,valid):
     from .stability import relative,risk
     shift,yok=relative(xp,quat,command)
     value,_,_,good=risk(xp,packed,shift,valid)
-    return value,yok&good
+    good=yok&good
+    return xp.where(good,value,xp.float32(0)),good
 
 
 def strict_epoch_weights(chunks,epoch):
