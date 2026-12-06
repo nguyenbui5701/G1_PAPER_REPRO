@@ -147,3 +147,50 @@ def extension_exposure(rows,epochs):
     report.update(iarlex=sums(rows),iarlex_halves=[sums(rows[:4]),sums(rows[4:])],
                   extension_scientific_status='UNPROVEN',extension_promotion_authorized=False)
     return report
+
+# Candidate telemetry must not be interpreted as original V1 completion credit.
+def uhp_check_chunk(row):
+    check_chunk(row)
+    z=row['uhp'];v=row['iarl'];get=lambda k:z['uhp_'+k]
+    counts={'early','finish','unsafe','forbidden','delta_pos','delta_neg','early_marginal','finish_marginal','net'}
+    cells={f'net_motion_{m}_{k}' for m in range(6) for k in (1,2)}
+    sums={'credit_sum','delta_sum','delta_abs_sum','final_sum','final_abs_sum'}
+    req(set(z)=={'uhp_'+k for k in counts|cells|sums},'UHP_LEDGER_KEYS')
+    req(all(type(a) in (int,float) and math.isfinite(a) for a in z.values()),'UHP_LEDGER_FINITE')
+    E=v['iarl_eligible'];safe=E-v['iarl_unsafe_eligible']
+    req(all(0<=get(k)<=E and get(k)==int(get(k)) for k in counts|cells),'UHP_LEDGER_COUNT')
+    req(get('unsafe')==get('forbidden')==0 and get('early')+get('finish')<=safe,'UHP_LEDGER_SAFE')
+    req(get('finish')==v['iarl_completion_desired_pos'] and get('early_marginal')<=get('early')
+        and get('finish_marginal')<=get('finish') and get('delta_pos')<=get('early')
+        and get('delta_neg')<=get('finish'),'UHP_LEDGER_CREDIT')
+    req(sum(get(k) for k in cells)==get('net') and all(get(k)<=v['iarl_eligible_'+k[4:]] for k in cells),
+        'UHP_LEDGER_ORIGIN')
+    near=lambda a,b,s:abs(a-b)<=5e-6*(1+s)
+    credit=.001*get('early')+.031*get('finish')
+    req(near(get('credit_sum'),credit,credit),'UHP_LEDGER_BUDGET')
+    req(min(get('credit_sum'),get('delta_abs_sum'),get('final_abs_sum'))>=0
+        and abs(get('delta_sum'))<=get('delta_abs_sum')+1e-5
+        and abs(get('final_sum'))<=get('final_abs_sum')+1e-5,'UHP_LEDGER_ABS')
+    req(near(get('final_sum')-v['iarl_final_sum'],get('delta_sum'),get('final_abs_sum')+v['iarl_final_abs_sum']),
+        'UHP_LEDGER_FINAL')
+    return True
+
+
+def uhp_exposure(rows,epochs):
+    """Map only affected V1 exposure predicates to actually delivered candidate H."""
+    for row in rows:uhp_check_chunk(row)
+    report=exposure(rows,epochs);report['v1_shadow_checks']=dict(report['checks'])
+    ledgers=[r['uhp'] for r in rows]
+    sums=lambda zz:{k:sum(z[k] for z in zz) for k in ledgers[0]}
+    total=sums(ledgers);halves=[sums(ledgers[:4]),sums(ledgers[4:])]
+    mapped={}
+    for j,h in enumerate(halves,1):
+        mapped[f'iarl_net_half_{j}']=h['uhp_net']>0
+        mapped[f'iarl_completion_credit_half_{j}']=h['uhp_finish_marginal']>0
+    for m in (0,3):
+        for k in (1,2):mapped[f'iarl_net_{m}_{k}']=total[f'uhp_net_motion_{m}_{k}']>0
+    req(set(mapped)<=set(report['checks']),'UHP_EXPOSURE_MAP')
+    report['checks'].update(mapped)
+    report.update(uhp=total,uhp_halves=halves,uhp_mapped_checks=sorted(mapped),
+                  decision='EXPOSURE_PASS' if all(report['checks'].values()) else 'EXPOSURE_INCONCLUSIVE')
+    return report

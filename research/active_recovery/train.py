@@ -105,3 +105,18 @@ def uhp_project_state(state,jax,np,*,reset=False):
         if reset and not np.all(exact(np,np.asarray(jax.device_get(q)),v)):
             raise RuntimeError('UHP_STATE_RESET '+k)
     return project_state(state.replace(info=info),jax,np,reset=reset)
+
+
+def uhp_matched_contract():
+    """Prospective matched contract only; does not authorize either arm."""
+    return dict(id='H4-IARL-V1-UH-PPO',parent_sha256=c.PARENT_SHA,
+        parent_kind='M30_TYPED_FULLSTATE_RESET_EDGE',seed=1,
+        shape=list(c.SHAPE),rollouts=[5,5,5,4,5,5,5,4],
+        per_arm=dict(training=9961472,optimizer=1520,evaluation=4000,
+                     train_reset_lanes=32768,eval_reset_lanes=4),
+        arms=dict(ctrl=dict(reward='V1',output='m463_runs/m470_h4_iarl_v1_uh_ctrl'),
+                  cand=dict(reward='V1_H_BUDGET',output='m463_runs/m470_h4_iarl_v1_uh_h_budget')),
+        h=dict(episode_budget=.04,advance=.01,strict_ticks=10),u='UNCHANGED_V1',
+        initial=dict(steps=25690112,adam=3920,normalizer=426770432),
+        final=dict(steps=35651584,adam=5440,normalizer=436731904),
+        runtime_authorized=False,promotion_authorized=False)

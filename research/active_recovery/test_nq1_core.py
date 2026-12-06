@@ -696,3 +696,29 @@ class TestUHPHeld(unittest.TestCase):
         x['h4_boundary'][:]=0;x['iarl_eligible'][:]=1
         q=uhp_row(np,x,np.zeros((1,1),np.int32),np.ones((1,1),np.int32),np.zeros((1,1),bool))
         self.assertFalse(bool(q['uhp_valid'].any()))
+
+
+class TestUHPLedger(unittest.TestCase):
+    def test_actual_early_credit_not_completion_and_mutations(self):
+        from unittest.mock import patch
+        from . import ledger
+        import copy
+        z={f'uhp_{k}':0 for k in ('early','finish','unsafe','forbidden','delta_pos','delta_neg',
+            'early_marginal','finish_marginal','net','credit_sum','delta_sum','delta_abs_sum','final_sum','final_abs_sum')}
+        v={'iarl_eligible':50,'iarl_unsafe_eligible':10,'iarl_completion_desired_pos':1,
+           'iarl_final_sum':1.,'iarl_final_abs_sum':2.}
+        for m in range(6):
+            for k in (1,2):
+                z[f'uhp_net_motion_{m}_{k}']=0;v[f'iarl_eligible_motion_{m}_{k}']=10
+        z.update(uhp_early=9,uhp_finish=1,uhp_early_marginal=9,uhp_finish_marginal=1,
+                 uhp_delta_pos=9,uhp_delta_neg=1,uhp_credit_sum=.04,uhp_delta_sum=0.,
+                 uhp_delta_abs_sum=.018,uhp_final_sum=1.,uhp_final_abs_sum=2.,
+                 uhp_net=10,uhp_net_motion_0_1=10)
+        r=dict(iarl=v,uhp=z)
+        with patch.object(ledger,'check_chunk',return_value=True):
+            self.assertTrue(ledger.uhp_check_chunk(r))
+            for key,value in [('uhp_unsafe',1),('uhp_forbidden',1),('uhp_finish',2),
+                ('uhp_early_marginal',10),('uhp_delta_neg',2),('uhp_net',11),
+                ('uhp_credit_sum',.1),('uhp_final_sum',1.5)]:
+                q=copy.deepcopy(r);q['uhp'][key]=value
+                with self.assertRaises(RuntimeError):ledger.uhp_check_chunk(q)

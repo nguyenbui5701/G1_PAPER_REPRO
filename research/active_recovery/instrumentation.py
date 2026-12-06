@@ -610,6 +610,16 @@ def uhp_reduce(xp,reward,x,bad,valid):
     count=lambda m:xp.where(valid,xp.sum(m.astype(f)),f(0))
     total=lambda a:xp.where(valid,xp.sum(a),f(0))
     done=x['iarl_complete_event']==1
+    E=x['iarl_eligible']==1; base=x['iarl_base'];acc=xp.zeros_like(base)
+    for k in ('stability','placement','transfer','priority'):
+        acc=(acc+x['iarl_'+k]).astype(f)
+    prefix=xp.where(E&(acc!=0),base+acc,base).astype(f)
+    marginal=reward-prefix;net=reward!=base
+    out.update(uhp_early_marginal=count((h>0)&~done&(marginal>0)),
+               uhp_finish_marginal=count((h>0)&done&(marginal>0)),uhp_net=count(net))
+    for m in range(6):
+        for k in (1,2):
+            out[f'uhp_net_motion_{m}_{k}']=count(net&E&(x['iarl_origin_motion']==m)&(x['iarl_origin_kind']==k))
     out.update(uhp_early=count((h>0)&~done),uhp_finish=count((h>0)&done),
         uhp_credit_sum=total(h),uhp_unsafe=count((h>0)&(x['iarl_safe']!=1)),
         uhp_forbidden=count((d!=0)&(x['iarl_eligible']!=1)),
