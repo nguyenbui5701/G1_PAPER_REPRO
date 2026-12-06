@@ -325,6 +325,12 @@ class FinalAdmissionDeltaTest(unittest.TestCase):
         self.assertNotIn('HARD30_EXT_GENERATED_EXECUTION_HOLD',out)
         self.assertFalse(l.production_contract()['production_authorized'])
         self.assertEqual(l.production_contract()['additional_native_diagnostic_transitions'],0)
+        from . import hard30 as h
+        self.assertNotEqual(l.PRODUCTION_OUTPUT,h.OUT)
+        self.assertEqual(l.production_contract()['output'],l.PRODUCTION_OUTPUT)
+        self.assertEqual(l.production_contract()['id'],l.PRODUCTION_ID)
+        self.assertEqual(l.production_contract()['prior_stop_pins'],l.PRIOR_STOP_PINS)
+        self.assertEqual(l.admission_contract()['output'],h.OUT)
         with self.assertRaises(RuntimeError):l.guarded_generated_projection(source.replace('HARD30_EXT_GENERATED_EXECUTION_HOLD','DRIFT'))
 
 
