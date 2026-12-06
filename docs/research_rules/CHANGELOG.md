@@ -1210,3 +1210,5 @@ Hard30M R3 held qualification preparation, per-stratum actual lifecycle checks a
 - v2.3.3: Owner NEXT extends Hard30M experience treatment; EDIT-FIRST 0bbd88b8, isolated E1 source 7d6fcf2e, 7/7 SA CPU pure tests (JAX 0.9.0.1; target 0.4.35 unverified). Historical original V1 and Hard30M R3-R1 unchanged; E2 integration and final admission HOLD. No runtime or marker authority.
 
 - v2.3.3 E2 held source: exact 19/19 local CPU fixtures and 13/13 carry-domain check; partial integration, actual native wrapper/guard/generated PPO remain HOLD. No runtime/marker authority; see CURRENT_STATE and EVIDENCE_INDEX.
+
+- v2.3.3 E2 continued: EDIT-FIRST 72915dfc; held native/AutoReset/refresh and 12-motion reward projection, strict per-cell reader, corrected numeric/carry bugs. Exact 24/24 SA CPU tests, target/native/generated PPO unverified and production remains HOLD; see CURRENT_STATE and EVIDENCE_INDEX.
