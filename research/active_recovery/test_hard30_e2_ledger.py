@@ -1,0 +1,89 @@
+"""Synthetic row/edge regressions; no native or PPO execution."""
+import copy
+import json
+import unittest
+import numpy as np
+try:
+    from . import hard30_extended as e, hard30_e2_ledger as l
+except ImportError:
+    import hard30_extended as e
+    import hard30_e2_ledger as l
+
+
+def risk(xp,packed,quat,command,valid):
+    return packed[...,0],valid==1
+
+
+def fixture():
+    # Two hard lanes, 160 rows, starting at age 239. First lane receives
+    # three events; second adaptive lane receives two events. Both survive.
+    state=e.begin(np,np.array([4,5],np.int32),np.array([3,0],np.int32),240,2)
+    state['age'][:]=239
+    before={'ext_carry':copy.deepcopy(state)};rows=[];obs=[]
+    for t in range(160):
+        s=state;u=e.command(np,s['motion']);rv=np.ones(2,bool);r=np.full(2,.7,np.float32)
+        plan=e.plan_row(np,s,matched=True,live=True,coherent=True,risk=r,risk_valid=rv)
+        event=plan['event'];direction=s['direction'];draw=np.array([3,2],np.int32)
+        state,row=e.finish_row(np,s,plan,actual=event,gap=15,terminal=False,timeout=False,coherent=True,refresh=False,actual_direction=direction,draw_direction=draw)
+        z=l.flatten(np,s,state,row,np.full(2,15,np.int32),draw,r,rv)
+        f=np.float32;i=np.int32;zero=np.zeros(2,i);ones=np.ones(2,i)
+        mag=np.where(event,np.where(s['count']==0,f(.5),f(.4)),f(0)).astype(f)
+        z.update(h4_boundary=zero,m463_event=event.astype(i),m463_repeat=(event&(s['count']>0)).astype(i),r12_terminal=zero,r12_timeout=zero,h4_refresh=zero,ptr_pre_live=ones,ptr_coherent=ones,hard30_stratum=2*ones,m463_no_push=zero,h4_age=s['age'],h4_motion=s['motion'],ptr_pre_step=s['age'],m463_phase_target=zero,m463_phase_actual=ones,m463_support_side=np.where(direction==2,1,2).astype(i),iarl_pre_sample=np.tile(r[:,None],(1,20)),iarl_quat=np.tile(np.array([1,0,0,0],f),(2,1)),iarl_pre_valid=ones,m463_direction=direction,m463_magnitude=mag,h4_actual_dx=np.zeros(2,f),h4_actual_dy=np.where(direction==2,mag,-mag).astype(f),h4_first_pending=((state['due']>=0)&(state['count']==0)).astype(i),h4_repeat_pending=((state['due']>=0)&(state['count']>0)).astype(i),h4_repeat_assigned=(row['assigned']>0).astype(i),h4_first_closed=(row['closed']==1).astype(i),h4_repeat_closed=(row['closed']>=2).astype(i))
+        z.update({f'ptr_pre_native_{j}':u[:,j] for j in range(3)})
+        rows.append(z);a=np.zeros((2,12),f);a[:,9:12]=u;obs.append(a)
+    x={k:np.stack([r[k] for r in rows],axis=1) for k in rows[0]};a=np.stack(obs,axis=1)
+    return x,before,{'ext_carry':state},np.ones((2,160),np.float32),a
+
+
+class E2LifecycleTest(unittest.TestCase):
+    def test_replay_and_mutations(self):
+        x,b,a,d,o=fixture()
+        self.assertFalse(l.lifecycle_bad(np,x,b,a,d,o,o,risk_fn=risk).any())
+        self.assertEqual(x['ext_row_executed'][0].max(),3)
+        self.assertEqual(int((x['ext_row_outcome']==e.SUCCESS).sum()),2)
+        for k,idx,val in [('ext_post_count',(0,5),2),('ext_row_outcome',(0,2),e.SUCCESS),('ext_risk_row',(1,16),.1),('m463_direction',(0,16),2),('h4_actual_dy',(0,16),.4),('ext_draw_direction',(0,1),9),('h4_repeat_pending',(0,20),0),('ext_pre_motion',(0,3),4)]:
+            y={**x,k:x[k].copy()};y[k][idx]=val
+            self.assertTrue(l.lifecycle_bad(np,y,b,a,d,o,o,risk_fn=risk).any(),k)
+
+    def test_jit(self):
+        import jax,jax.numpy as jp
+        x,b,a,d,o=fixture()
+        fn=jax.jit(lambda x,b,a,d,o:l.lifecycle_bad(jp,x,b,a,d,o,o,risk_fn=risk))
+        self.assertFalse(bool(fn(x,b,a,d,o).any()))
+
+    def test_counts_and_rejection(self):
+        x,b,a,d,o=fixture()
+        c={k:int(v) for k,v in l.cell_metrics(np,x,True).items()}
+        self.assertEqual(c['ext_cell_4_3_executed_3'],1)
+        self.assertEqual(c['ext_cell_5_0_executed_3'],0)
+        self.assertTrue(all(int(v)==0 for v in l.cell_metrics(np,x,False).values()))
+
+    def test_final_pending_conservation(self):
+        keys={f'ext_cell_{p}_{m}_{k}':0 for p,m in l.CELLS for k in l.COUNTS}
+        a=l.empty_edge();b=l.empty_edge();a['4_3']=dict(pending=[0,0,1],live=1,exposed=1,final=0)
+        # Old conservative reader could credit a success from an exposed lane
+        # without proof of its third push. New final-event balance rejects it.
+        wrong=keys|{'ext_cell_4_3_closed_3':1,'ext_cell_4_3_success':1}
+        with self.assertRaises(RuntimeError):l.read_chunk(wrong,a,b,32)
+        good=keys|{'ext_cell_4_3_executed_3':1,'ext_cell_4_3_success':1}
+        self.assertEqual(l.read_chunk(good,a,b,32)[4,3],(1,0,0))
+        # A final event may be pending outcome across a chunk boundary.
+        z=l.empty_edge();z['4_3']=dict(pending=[0,0,0],live=1,exposed=1,final=1)
+        self.assertTrue(l.read_chunk(keys|{'ext_cell_4_3_executed_3':1},a,z,32))
+        self.assertTrue(l.read_chunk(keys|{'ext_cell_4_3_success':1},z,b,32))
+
+    def test_epoch_provenance_and_json(self):
+        zero={f'ext_cell_{p}_{m}_{k}':0 for p,m in l.CELLS for k in l.COUNTS}
+        rows=[dict(index=j,source='TRAIN',committed=True,metrics=dict(zero),before=l.empty_edge(),after=l.empty_edge()) for j in range(1,5)]
+        result=l.read_epoch(json.loads(json.dumps(rows)),1)
+        self.assertEqual(result['apply_epoch'],2)
+        rows[0]['source']='DEV'
+        with self.assertRaises(RuntimeError):l.read_epoch(rows,1)
+
+    def test_snapshot(self):
+        s=e.begin(np,np.array([2,4],np.int32),np.array([0,3],np.int32),240,2)
+        result=l.snapshot(np,s);self.assertEqual(result['2_0']['pending'],[1,0,0])
+        s['outcome'][0]=e.SUCCESS
+        with self.assertRaises(RuntimeError):l.snapshot(np,s)
+
+if __name__=='__main__':unittest.main()
