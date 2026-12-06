@@ -1237,3 +1237,6 @@ Owner reported SyntaxError during read-only --describe at f71250e2532695bf6104b7
 
 ### 2026-12-06 — v2.3.3 evidence / held implementation correction (no governance revision)
 Hard30M E2 technical STOP at chunk 9 due to inherited normalizer <=40 unrolls limit. Isolated bounded segment replay preserves exact float32 count and historical helper guard; focused delta inventory 4/4 replaces 3/3 for future admission. No change to scientific/resource/budget rules, root marker, legacy source, reward or physics. No runtime authority.
+
+### 2026-12-06 — v2.3.3 E2-R1 source correction (governance unchanged)
+Unique reversible counter projection, exact prior STOP evidence pins, new production-only ID/marker/output; original historical admission, generated PPO algorithm, reward, physics, budget, safety and legacy bounds preserved. Owner requests one new same-budget attempt; exact fresh target pins and separate root-only marker still required. No automatic retry or promotion.
