@@ -1,5 +1,6 @@
 """Held experience kernels; no native binding or runtime authorization."""
 import math
+import struct
 
 COMMANDS = ((0.,0.,0.),(.2,0.,0.),(.6,0.,0.),(.4,0.,.8),
             (.4,0.,-.8),(0.,.35,0.),(-.2,0.,0.),(0.,-.35,0.),
@@ -97,7 +98,9 @@ def check_scenario(p, motion_id, first_due, directions, gaps, magnitudes):
     require(all(type(d) is int and 0 <= d < 6 for d in directions) and directions[0] in (2,3), 'SCENARIO_DIRECTION')
     require(p == 4 or len(set(directions)) == 1, 'SCENARIO_DIRECTION_CHANGE')
     require(all(type(g) is int and 15 <= g <= 30 for g in gaps), 'SCENARIO_GAP')
-    require(all(type(v) in (float,int) and math.isfinite(v) and (.45 if i == 0 else .35) <= v < .60 for i,v in enumerate(magnitudes)), 'SCENARIO_MAG')
+    # Compare actual float32 endpoints, not a Python decimal lower bound.
+    f32=lambda v:struct.unpack("f",struct.pack("f",v))[0]
+    require(all(type(v) in (float,int) and math.isfinite(v) and f32(.45 if i == 0 else .35) <= v < .60 for i,v in enumerate(magnitudes)), 'SCENARIO_MAG')
     return True
 
 
@@ -117,3 +120,179 @@ def replay_descriptor(seed, p, motion_id, first_due, directions, gaps, magnitude
     check_scenario(p,motion_id,first_due,directions,gaps,magnitudes)
     return dict(seed=seed,profile=p,motion_id=motion_id,first_due=first_due,
                 directions=tuple(directions),gaps=tuple(gaps),magnitudes=tuple(magnitudes))
+
+
+# E2 held integration primitives. No source/native dispatch from these helpers.
+# All lifecycle fields have a fixed scalar int32 shape per lane.
+LIVE, SUCCESS, FAILED, CENSORED = range(4)
+CARRY = ('profile','motion','age','count','due','last','outcome','direction')
+WITNESS = ('ordinal','assigned','executed','closed','outcome','actual_direction','bad')
+
+
+def validate_cdf(cdf):
+    """Host-side fail-closed CDF validation before conversion to device arrays."""
+    require(len(cdf)==6, 'CDF_ROWS')
+    for p,row in enumerate(cdf):
+        ms=MOTIONS.get(p,tuple(range(6)))
+        require(len(row)==12 and all(math.isfinite(v) and 0<=v<=1 for v in row), 'CDF_VALUES')
+        prev=0.
+        for m,v in enumerate(row):
+            require(v>prev if m in ms else v==prev,'CDF_SUPPORT')
+            prev=v
+        require(prev==1.,'CDF_END')
+    return True
+
+
+def selection_valid(xp,p,m,draw):
+    return (p>=0)&(p<6)&xp.isfinite(draw)&(draw>=0)&(draw<1)&xp.where(p==3,(m>=6)&(m<12),(m>=0)&(m<6))
+
+
+def deliver_command(xp,p,m,native,actor,critic):
+    """Before-policy hard-lane command bridge; never overwrite cached first_obs.
+
+    Caller must prove boundary assignment and baseline-shadow restoration when
+    switching hard->ordinary. This function does not perform native reset.
+    """
+    require(native.shape[-1:]==(3,) and actor.shape[-1]>=12 and critic.shape[-1]>=12,'COMMAND_SHAPE')
+    require(native.dtype==actor.dtype==critic.dtype==xp.float32,'COMMAND_DTYPE')
+    good=selection_valid(xp,p,m,xp.zeros_like(m,dtype=xp.float32))
+    hard=(p>=2)&good
+    u=xp.where(hard[...,None],command(xp,xp.clip(m,0,11)),native)
+    def obs(v):
+        cmd=xp.where(hard[...,None],u,v[...,9:12])
+        return xp.concatenate((v[...,:9],cmd,v[...,12:]),axis=-1)
+    return u,obs(actor),obs(critic),good
+
+
+def begin(xp,p,m,due,direction=2):
+    """Hard-profile start; first pending ordinal is 1, age starts at zero."""
+    i=xp.int32
+    return dict(profile=xp.asarray(p,i),motion=xp.asarray(m,i),age=xp.asarray(0,i),
+                count=xp.asarray(0,i),due=xp.asarray(due,i),last=xp.asarray(-1,i),outcome=xp.asarray(LIVE,i),direction=xp.asarray(direction,i))
+
+
+def plan_row(xp,s,*,matched,live,coherent,risk,risk_valid):
+    """Causal scheduling decision, before the single native step."""
+    p=s['profile']; age=s['age']; count=s['count']; due=s['due']
+    matched,live,coherent,risk_valid=(xp.asarray(v,dtype=xp.bool_) for v in (matched,live,coherent,risk_valid))
+    limit=push_limit(xp,p,2)
+    pending=(s['outcome']==LIVE)&(count<limit)&(due>=0)
+    event=pending&ready(xp,p,age,due,count,matched,live,coherent,risk,risk_valid)
+    expire=pending&~event&(age>=due+8)
+    return dict(event=event,expire=expire,ordinal=xp.where(pending,count+1,0).astype(xp.int32),pending=pending,direction=s['direction'])
+
+
+def finish_row(xp,s,plan,*,actual,gap,terminal,timeout,coherent,refresh,actual_direction=None,draw_direction=None):
+    """Consume real event once; schedule next only if a live row executed.
+
+    Failure/success labels are survival-based sampling outcomes, NOT V1 H credit.
+    A native terminal after exposure is failure unless censored by timeout or
+    command change. Before any exposure terminal is censored. A completed
+    outcome is latched until real reset. No reward/physics modification.
+    """
+    i=xp.int32;p=s['profile'];age=s['age'];count=s['count'];due=s['due'];old=s['outcome']
+    actual,terminal,timeout,coherent,refresh=(xp.asarray(v,dtype=xp.bool_) for v in (actual,terminal,timeout,coherent,refresh))
+    limit=push_limit(xp,p,2); active=old==LIVE; e=actual&active
+    new_count=count+e.astype(i)
+    last=xp.where(e,age,s['last'])
+    censor=active&(timeout|refresh|~coherent|(terminal&(new_count==0)))
+    fail=active&~censor&terminal&(new_count>0)
+    censor=censor|(active&~fail&plan['expire'])
+    success=active&~censor&~terminal&(new_count==limit)&(last>=0)&(age-last>=100)
+    outcome=xp.where(censor,CENSORED,xp.where(fail,FAILED,xp.where(success,SUCCESS,old))).astype(i)
+    resolved=active&(outcome!=LIVE)
+    assigned=e&(new_count<limit)&~resolved
+    pending_close=plan['pending']&~e&resolved
+    next_due=xp.where(assigned,age+gap,xp.where(e|resolved,-1,due)).astype(i)
+    valid_profile=(p>=2)&(p<=5)&selection_valid(xp,p,s['motion'],xp.zeros_like(age,dtype=xp.float32))
+    bad=(~valid_profile)|(count<0)|(count>limit)|(old<LIVE)|(old>CENSORED)|(age<0)
+    bad=bad|((actual!=plan['event']))|(e&(~plan['pending']))|(assigned&((gap<15)|(gap>30)))
+    bad=bad|((count==0)!=(s['last']==-1))|((old!=LIVE)&(due!=-1))
+    bad=bad|(active&((count<limit)!=(due>=0)))|(active&(count==0)&((due<240)|(due>300)))
+    bad=bad|(plan['pending']&(plan['ordinal']!=count+1))
+    direction=s['direction']
+    actual_direction=direction if actual_direction is None else xp.asarray(actual_direction,i)
+    draw_direction=direction if draw_direction is None else xp.asarray(draw_direction,i)
+    bad=bad|((old!=LIVE)&plan['event'])|(direction<0)|(direction>=6)|((count==0)&(direction!=2)&(direction!=3))
+    bad=bad|(plan['direction']!=direction)|(e&(actual_direction!=direction))|(assigned&(p==4)&((draw_direction<0)|(draw_direction>=6)))
+    d=next_direction(xp,p,assigned,count,direction,draw_direction)
+    nxt=dict(s,age=(age+1).astype(i),count=new_count.astype(i),last=last.astype(i),due=next_due,outcome=outcome,direction=d)
+    row=dict(ordinal=xp.where(e,count+1,0).astype(i),assigned=xp.where(assigned,new_count+1,0).astype(i),
+             executed=xp.where(e,count+1,0).astype(i),closed=xp.where(pending_close,count+1,0).astype(i),
+             outcome=xp.where(resolved,outcome,LIVE).astype(i),actual_direction=xp.where(e,actual_direction,-1).astype(i),bad=bad)
+    return nxt,row
+
+
+def host_reset_pending(s):
+    """Host-side edge: censor unresolved lane and close its actual pending slot."""
+    require(all(type(s[k]) is int for k in CARRY),'RESET_SCHEMA')
+    p,m,count,outcome,due=(s[k] for k in ('profile','motion','count','outcome','due'))
+    require(p in MOTIONS and m in MOTIONS[p] and 0<=count<=(3 if p==4 else 2) and outcome in range(4) and 0<=s['direction']<6,'RESET_STATE')
+    require((due>=0)==(outcome==LIVE and count<(3 if p==4 else 2)),'RESET_PENDING')
+    return dict(closed=count+1 if due>=0 else 0,outcome=CENSORED if outcome==LIVE else LIVE)
+
+
+def cell_counts(xp,p,m,outcome,valid):
+    """Compact committed PPO row reduction; rejected batches emit zero counts."""
+    out={}
+    for q,ms in MOTIONS.items():
+        for j in ms:
+            for name,k in (('success',SUCCESS),('failed',FAILED),('censored',CENSORED)):
+                out[f'{q}_{j}_{name}']=xp.where(valid,xp.sum(((p==q)&(m==j)&(outcome==k)).astype(xp.int32)),xp.int32(0))
+    return out
+
+
+def check_ordinal_chunk(row,cap,previous=None):
+    """Independent pending-slot conservation across committed chunk edges."""
+    fields=('before','assigned','executed','closed','after')
+    require(set(row)==set(fields),'ORDINAL_KEYS')
+    for k in fields:
+        v=row[k];limit=8192 if k in ('before','after') else cap
+        require(len(v)==3 and all(type(n) is int and 0<=n<=limit for n in v) and sum(v)<=limit,'ORDINAL_COUNTS '+k)
+    if previous is not None:require(tuple(row['before'])==tuple(previous),'ORDINAL_CARRY')
+    for i in range(3):
+        require(row['before'][i]+row['assigned'][i]==row['executed'][i]+row['closed'][i]+row['after'][i],'ORDINAL_CONSERVATION')
+        if i:require(row['assigned'][i]<=row['executed'][i-1],'ORDINAL_ASSIGNMENT')
+    return tuple(row['after'])
+
+
+def epoch_weights(chunks,epoch):
+    """Independent host reader: exact preceding committed four chunks only.
+
+    Requires producer to attest committed rows and independently checked
+    lifecycle. It does not create that evidence or accept DEV counts.
+    """
+    require(type(epoch) is int and 1<=epoch<=6 and len(chunks)==4,'EPOCH_INDEX')
+    keys={(p,m) for p,ms in MOTIONS.items() for m in ms}
+    fields={f'{p}_{m}_{k}' for p,m in keys for k in ('success','failed','censored')}
+    total=dict.fromkeys(fields,0);pending=(0,0,0);first_assigned=first_executed=final_events=0
+    for j,row in enumerate(chunks):
+        require(set(row)=={'epoch','chunk','source','committed','lifecycle_verified','counts','ordinal'} and type(row['epoch']) is int and type(row['chunk']) is int and row['epoch']==epoch and row['chunk']==(epoch-1)*4+j+1 and row['source']=='TRAIN' and row['committed'] is True and row['lifecycle_verified'] is True,'EPOCH_PROVENANCE')
+        z=row['counts'];cap=(5,5,5,4)[j]*262144
+        require(set(z)==fields and all(type(v) is int and 0<=v<=cap for v in z.values()) and sum(z.values())<=cap,'EPOCH_COUNTS')
+        o=row['ordinal'];pending=check_ordinal_chunk(o,cap,pending)
+        first_assigned+=o['assigned'][0];first_executed+=o['executed'][0];final_events+=sum(o['executed'][1:])
+        for k,v in z.items():total[k]+=v
+    failed={(p,m):total[f'{p}_{m}_failed'] for p,m in keys}
+    resolved={(p,m):failed[p,m]+total[f'{p}_{m}_success'] for p,m in keys}
+    require(sum(total.values())<=first_assigned and sum(resolved.values())<=first_executed and sum(resolved.values())-sum(failed.values())<=final_events,'EPOCH_OUTCOME_CONSERVATION')
+    cdf=epoch_cdf(resolved,failed);validate_cdf(cdf)
+    return dict(epoch=epoch,apply_epoch=epoch+1 if epoch<6 else None,cdf=cdf,counts=total,pending=pending)
+
+
+def project_v1_motion(state_source,reward_source):
+    """Exact reversible isolated projection only, not mutation of V1 modules.
+
+    Caller supplies pinned source bytes. Reward source imports the projected
+    carry checker via injected private binding; equations remain unchanged.
+    """
+    import hashlib
+    def blob(s):
+        b=s.encode('utf8');return hashlib.sha1(('blob %d\0'%len(b)).encode()+b).hexdigest()
+    require(blob(state_source)=='914773fae5b9801bc9627e26f8074e902b4385cf' and blob(reward_source)=='c447a4026c4d93eeab42a22333962d6795c6ee65','V1_SOURCE_PIN')
+    def project(s,a,b):
+        require(s.count(a)==1,'V1_ANCHOR');z=s.replace(a,b,1)
+        require(z.count(b)==1 and z.replace(b,a,1)==s,'V1_REVERSE');compile(z,'<hard30 E2 held>','exec');return z
+    st=project(state_source,'kind=2,motion=5,side=6','kind=2,motion=11,side=6')
+    rw=project(reward_source,'from .state import initial,carry_valid,select','from .state import initial,select\n# carry_valid is supplied by the private E2 namespace')
+    return st,rw
