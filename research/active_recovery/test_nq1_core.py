@@ -498,6 +498,8 @@ class TestUH03(unittest.TestCase):
         b2={k:x[k][:,3] for k in b}
         q=call({k:v[:,4:] for k,v in x.items()},b2,a['watermark'])
         self.assertTrue(a['valid'] and q['valid']);self.assertEqual(int(q['watermark'][0]),10)
+        lost=call({k:v[:,4:] for k,v in x.items()},b2,np.zeros(1,np.int32))
+        self.assertFalse(lost['valid'])
         np.testing.assert_array_equal(np.concatenate((a['h_credit'],q['h_credit']),axis=1),full['h_credit'])
         self.assertTrue(np.all(np.asarray(full['u0'])>=x['iarl_delivered']))
 
