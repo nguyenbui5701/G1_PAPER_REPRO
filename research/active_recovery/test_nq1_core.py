@@ -764,6 +764,40 @@ class TestUHPBatch(unittest.TestCase):
             self.assertTrue(bool(jp.any(audit(data,{**after,'uhp_watermark':jp.zeros(1,jp.int32)}))))
 
 class TestUHPCandidateOnly(unittest.TestCase):
+    def test_external_receipt_storage(self):
+        from unittest.mock import patch
+        from types import SimpleNamespace
+        from . import runtime as rt
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d);out=root/rt.uhp_output('cand');out.parent.mkdir()
+            historical=out.parent/'historical.msgpack'
+            with historical.open('wb') as f:f.truncate(600*1024**2)
+            p=rt.uhp_regression_path(root)
+            with patch('shutil.disk_usage',return_value=SimpleNamespace(free=4*1024**3)):
+                rt.uhp_write_regression_receipt(root,{'status':'PASS'})
+                self.assertEqual(n.read_json(p,cap=65536),{'status':'PASS'})
+                self.assertEqual(historical.stat().st_size,600*1024**2)
+                with self.assertRaisesRegex(RuntimeError,'UHP_REGRESSION_STORAGE_PATH'):
+                    rt.uhp_write_regression_receipt(root,{'status':'STOP'})
+                p.unlink();p.symlink_to(historical)
+                with self.assertRaisesRegex(RuntimeError,'UHP_REGRESSION_STORAGE_PATH'):
+                    rt.uhp_write_regression_receipt(root,{})
+                p.unlink()
+                with self.assertRaisesRegex(RuntimeError,'NQ1_JSON_CAP'):
+                    rt.uhp_write_regression_receipt(root,{'x':'x'*65536})
+                self.assertFalse(p.exists())
+                with self.assertRaises(ValueError):rt.uhp_write_regression_receipt(root,{'x':float('nan')})
+                self.assertFalse(p.exists())
+                out.mkdir()
+                with self.assertRaisesRegex(RuntimeError,'UHP_REGRESSION_STORAGE_PATH'):
+                    rt.uhp_write_regression_receipt(root,{})
+                out.rmdir()
+            with patch('shutil.disk_usage',return_value=SimpleNamespace(free=0)):
+                with self.assertRaisesRegex(RuntimeError,'UHP_REGRESSION_DISK_RESERVE'):
+                    rt.uhp_write_regression_receipt(root,{})
+            self.assertFalse(p.exists());self.assertFalse(out.exists())
+            self.assertEqual(historical.stat().st_size,600*1024**2)
+
     def test_no_new_control_route(self):
         from pathlib import Path
         from unittest.mock import patch
@@ -772,6 +806,7 @@ class TestUHPCandidateOnly(unittest.TestCase):
         contract=uhp_matched_contract()
         self.assertEqual(set(contract['arms']),{'cand'})
         self.assertEqual(contract['arm_order'],['cand'])
+        self.assertEqual(contract['regression_tests'],rt.UHP_REGRESSION_COUNT)
         self.assertEqual(contract['historical_control']['parent_sha256'],contract['parent_sha256'])
         self.assertEqual(contract['historical_control']['training'],contract['per_arm']['training'])
         self.assertEqual(contract['historical_control']['optimizer'],contract['per_arm']['optimizer'])

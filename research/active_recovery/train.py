@@ -109,12 +109,12 @@ def uhp_project_state(state,jax,np,*,reset=False):
 
 def uhp_matched_contract():
     """Held single candidate; historical M37 is reference, not a runnable arm."""
-    return dict(id='H4-IARL-V1-UH-PPO',parent_sha256=c.PARENT_SHA,
+    return dict(id='H4-IARL-V1-UH-PPO-R1',parent_sha256=c.PARENT_SHA,
         parent_kind='M30_TYPED_FULLSTATE_RESET_EDGE',seed=1,
         shape=list(c.SHAPE),rollouts=[5,5,5,4,5,5,5,4],
         per_arm=dict(training=9961472,optimizer=1520,evaluation=4000,
                      train_reset_lanes=32768,eval_reset_lanes=4),
-        arms=dict(cand=dict(reward='V1_H_BUDGET',output='m463_runs/m470_h4_iarl_v1_uh_h_budget')),
+        arms=dict(cand=dict(reward='V1_H_BUDGET',output='m463_runs/m470_h4_iarl_v1_uh_h_budget_r1')),
         historical_control=dict(id='H4-M37-R3-R2/R4',source_ref='61c1ac12916274d65b0cac5b4f74b1f8e592aa07',
             parent_sha256=c.PARENT_SHA,seed=1,training=9961472,optimizer=1520,unrolls=38,
             exposure_pass=63,exposure_total=64,scientific_pass=10,scientific_total=14,
@@ -150,7 +150,7 @@ def uhp_matched_contract():
         h=dict(episode_budget=.04,advance=.01,strict_ticks=10),u='UNCHANGED_V1',
         initial=dict(steps=25690112,adam=3920,normalizer=426770432),
         final=dict(steps=35651584,adam=5440,normalizer=436731904),
-        arm_order=['cand'],regression_tests=15,
+        arm_order=['cand'],regression_tests=16,
         resources=dict(gpu_total_mib=12288,gpu_peak_fraction_max=.95,watchdog_seconds_per_arm=7200,
             regression_watchdog_seconds=3600,output_cap_per_arm=512*1024**2,
             log_cap_per_arm=16*1024**2,disk_reserve=2*1024**3),

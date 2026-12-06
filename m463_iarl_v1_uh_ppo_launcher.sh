@@ -7,7 +7,7 @@ fi
 expected=$1
 cd -- "$(dirname -- "$(readlink -f -- "$0")")" || exit 65
 # Only the new candidate namespace must be unused. M37 is historical.
-cand=m463_runs/m470_h4_iarl_v1_uh_h_budget
+cand=m463_runs/m470_h4_iarl_v1_uh_h_budget_r1
 for p in "$cand" "${cand}_outer.log" "${cand}_outer.receipt.json" "${cand}_regression.json"; do
   if [[ -e "$p" || -L "$p" ]]; then printf 'STOP: candidate namespace already used: %s\n' "$p" >&2; exit 66; fi
 done
@@ -73,12 +73,12 @@ import hashlib,json,re,shutil,sys
 from pathlib import Path
 root=Path(sys.argv[1]); raw=(root/'G1_RESEARCH_RULES.md').read_bytes()
 lines=re.findall(rb'(?m)^[A-Z0-9_]+_GO:.*$',raw)
-prefix=b'H4IARL_V1_UH_PPO_GO: '
+prefix=b'H4IARL_V1_UH_PPO_R1_GO: '
 if len(lines)!=1 or not lines[0].startswith(prefix): raise SystemExit('STOP: IARL-V1 runtime marker absent')
 a=json.loads(lines[0][len(prefix):]); p=root/'m463_iarl_v1_uh_ppo_launcher.sh'
 if p.is_symlink() or hashlib.sha256(p.read_bytes()).hexdigest()!=a.get('launcher_sha256'):
     raise SystemExit('STOP: launcher identity')
-if shutil.disk_usage(root/'m463_runs').free < (2*1024**3+512*1024**2+16*1024**2):
+if shutil.disk_usage(root/'m463_runs').free < (2*1024**3+512*1024**2+16*1024**2+65536):
     raise SystemExit('STOP: disk reserve')
 print('IARL_UHP_MARKER_PREFLIGHT_PASS')
 PY

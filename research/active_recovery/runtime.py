@@ -255,14 +255,15 @@ def extension_qualification_source(raw):
 
 
 # Matched V1/H-budget route. Neither historical V1 nor Q1 authority can open it.
-UHP_MARKER='H4IARL_V1_UH_PPO_GO'
+UHP_MARKER='H4IARL_V1_UH_PPO_R1_GO'
 UHP_LAUNCHER='m463_iarl_v1_uh_ppo_launcher.sh'
 UHP_ADAPTER_PINS={'cand':'9ce73ee4136d6d076c2b139c08516adc204f1fb720d6e40343e0136921134c76'}
 UHP_SOURCE_PINS={
     'held_sha256':'c1622cac696d736ba1d7cfba99a80ec4da239468a57f45bb7af2f838c2325315',
     'generated_sha256':'1c3d5e74ef2902aa063471e26844c3577b36dd460c9a44e8ed954e790b01758e',
     'adapter_sha256':UHP_ADAPTER_PINS['cand']}
-UHP_REGRESSION_COUNT=15
+UHP_REGRESSION_COUNT=16
+UHP_REGRESSION_RECEIPT_CAP=65536
 _UHP_CONTEXT=None
 
 def uhp_output(arm):
@@ -507,6 +508,21 @@ def uhp_admit_arm(root,arm,auth):
 def uhp_regression_path(root):
     return Path(str(Path(root)/uhp_output('cand'))+'_regression.json')
 
+def uhp_write_regression_receipt(root,value):
+    """Bound only this external receipt; never scan sibling historical runs."""
+    import shutil
+    from . import nq1_core as n
+    from .train import uhp_matched_contract
+    out=Path(root)/uhp_output('cand');p=uhp_regression_path(root)
+    a.req(out.parent.is_dir() and not out.parent.is_symlink()
+        and not out.exists() and not out.is_symlink()
+        and not p.exists() and not p.is_symlink(),'UHP_REGRESSION_STORAGE_PATH')
+    resources=uhp_matched_contract()['resources']
+    required=(resources['disk_reserve']+resources['output_cap_per_arm']
+        +resources['log_cap_per_arm']+UHP_REGRESSION_RECEIPT_CAP)
+    a.req(shutil.disk_usage(out.parent).free>=required,'UHP_REGRESSION_DISK_RESERVE')
+    n.write_json(p,value,cap=UHP_REGRESSION_RECEIPT_CAP)
+
 def uhp_regression_receipt(root,auth):
     import m463_push_ppo_train as t
     from .nq1 import regression_gpu_ok
@@ -563,9 +579,9 @@ def uhp_regression_main(argv):
             and not result.expectedFailures,'UHP_REGRESSION_FAILED')
     gpu=monitor.snapshot()
     a.req(regression_gpu_ok(gpu),'UHP_REGRESSION_GPU')
-    t.h4x_write_json(p,dict(status='PASS',pair_sha256=auth['pair_sha256'],pid=os.getpid(),
+    uhp_write_regression_receipt(root,dict(status='PASS',pair_sha256=auth['pair_sha256'],pid=os.getpid(),
         tests=UHP_REGRESSION_COUNT,jax_version=jax.__version__,backend=jax.default_backend(),
-        bootstrap_sha256=boot,gpu=gpu),exclusive=True)
+        bootstrap_sha256=boot,gpu=gpu))
     print('UHP_REGRESSION_PASS',flush=True)
 
 def uhp_runtime_main(argv):

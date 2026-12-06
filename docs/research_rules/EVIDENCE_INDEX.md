@@ -1564,3 +1564,5 @@ Owner requests independent review and conditional GO Q1-R1 if source is satisfac
 - V1-UH final candidate-only pins and actual retained evidence review: [review base](https://github.com/nguyenbui5701/G1_PAPER_REPRO/commit/81335a8da9aad27abe9610ca6ba3d857bd782c9e); see CURRENT_STATE for M37/Q1-R1/DEV artifact hashes, exact source reconstruction and 72/72 isolated ledger fixtures; no runtime authority.
 
 - V1-UH final source review and conditional GO: [review base](https://github.com/nguyenbui5701/G1_PAPER_REPRO/commit/9f32aceaa97621b4930c207e209ce61fa24b65c5); exact launcher, contract and adapter pins and fresh local isolated checks in CURRENT_STATE. Owner native execution pending.
+
+- V1-UH PPO STOP / R1 held correction: [consumed authorization](https://github.com/nguyenbui5701/G1_PAPER_REPRO/commit/c4ee41500f8b2e14a7e44d685a8703b62cbe4a2b); Owner-pasted outer receipt SHA d9ae809f8610fa11c995bc3f5fa268daa181039a84574977ba466c61aa5d7c52 (outer log), 15/15 CUDA tests, zero PPO; source and isolated filesystem fixture scope in CURRENT_STATE. No new authorization.
