@@ -277,6 +277,47 @@ class FinalAdmissionDeltaTest(unittest.TestCase):
         info['ptr_motion'][0,0]=11;info['ptr_active'][0,0]=0
         with self.assertRaises(RuntimeError):l.extended_ptr_pending(S(info=info),S(device_get=lambda v:v),np)
 
+    def test_full_hard30_counter_schedule(self):
+        from pathlib import Path
+        from types import SimpleNamespace as S
+        from . import hard30 as h
+        import m463_push_ppo_train as legacy
+        root=Path(__file__).resolve().parents[2]
+        source=l.held_worker_sources(root)['ptr_clear_lat_counters']
+        class Adam:
+            def __init__(self,count): self.count=count
+        jax=S(tree_util=S(tree_leaves=lambda x,**kw:[x]),device_get=lambda x:x)
+        optax=S(ScaleByAdamState=Adam)
+        ns=dict(PTR_CLEAR_ROLLOUTS=h.ROLLOUTS,
+                PTR_CLEAR_LAT_START=tuple(h.INITIAL.values()),
+                ptr_clear_lat_expected_counters=h.counters,
+                h4x_normalizer_expected=legacy.h4x_normalizer_expected,
+                h4x_tree_schema=lambda *args:'fixture',PTR_TRAIN_SCHEMA='fixture')
+        exec(compile(source,'<E2 full counter schedule>','exec'),ns)
+        fn=ns['ptr_clear_lat_counters']
+        def state(c,replicated=False,offset=0,dtype=np.float32):
+            shape=(1,) if replicated else ()
+            return S(env_steps=np.full(shape,c['steps'],np.int32),
+                     optimizer_state=Adam(np.full(shape,c['adam'],np.int32)),
+                     normalizer_params=S(count=np.full(shape,c['normalizer']+offset,dtype)))
+        for i in range(25):
+            c=h.counters(i)
+            for replicated in (False,True):
+                self.assertEqual(fn(state(c,replicated),jax,np,optax,i,replicated=replicated),
+                                 dict(c,training_schema='fixture'))
+        self.assertEqual(h.counters(9)['normalizer'],448004096)
+        self.assertEqual(h.counters(24),dict(steps=65536000,adam=10000,normalizer=466616320))
+        for i in (9,24):
+            c=h.counters(i)
+            for bad in (state(c,offset=32),state(c,dtype=np.float64),state(c,True)):
+                with self.assertRaises(RuntimeError):
+                    fn(bad,jax,np,optax,i,replicated=False)
+        for i in (-1,25,True,9.0):
+            with self.assertRaises(RuntimeError):
+                fn(state(h.counters(0)),jax,np,optax,i,replicated=False)
+        with self.assertRaises(RuntimeError):
+            legacy.h4x_normalizer_expected(np,h.INITIAL['normalizer'],'float32',41)
+
     def test_generated_guard_projection(self):
         source="def train():\n  raise RuntimeError('HARD30_EXT_GENERATED_EXECUTION_HOLD')\n"
         out=l.guarded_generated_projection(source)
