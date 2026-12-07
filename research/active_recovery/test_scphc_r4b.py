@@ -83,4 +83,16 @@ class TestR4B(unittest.TestCase):
         post=[dict(row=row(i,track_l=math.exp(-.3**2/.25)),motion=0,command=(0.,0.,0.),velocity=(.3,0.,0.)) for i in range(91,101)]
         x=b.motion_comparison(pre,post,0); self.assertLess(x['post']['linear']['mean'],x['pre']['linear']['mean']); self.assertFalse(x['post_strict']); self.assertIsNone(x['mastery'])
 
+    def test_actuator_window_counts(self):
+        def record(i,over):
+            v=[2. if over else 0.]+[0.]*28
+            kw=dict(request=v,stored=v,control_range=[(-1.,1.)]*29,control_limited=[True]*28+[False],
+                    joint=[0.]*29,joint_range=[(-1.,1.)]*29,joint_limited=[True]*29,
+                    force=[1.]+[0.]*28,force_range=[(-1.,1.)]*29,force_limited=[True]*29,clamp_enabled=True)
+            return dict(row=row(i,control=over,iarl_safe=not over),actuator=kw)
+        records=[record(i,i in (91,92)) for i in range(91,101)]
+        x=b.actuator_window(records,'post'); self.assertTrue(x['complete']); self.assertFalse(x['strict'])
+        self.assertEqual(x['axes']['control'][0]['excess_ticks'],2); self.assertEqual(x['axes']['force'][0]['bound_ticks'],10)
+        self.assertIsNone(x['axes']['control'][28]['max_overshoot']); self.assertFalse(b.actuator_window(records[:2],'post')['complete'])
+
 if __name__=='__main__': unittest.main()
