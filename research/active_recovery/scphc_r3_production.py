@@ -101,7 +101,7 @@ def generated_projection(held):
 
 def generated_source(raw):
     req(sha(raw)==BRAX_SHA,'BRAX_PIN');held,original=b.generated_held_source(raw)
-    req(original==BRAX_SHA,'BRA X_ORIGINAL');result=generated_projection(held)
+    req(original==BRAX_SHA,'BRAX_ORIGINAL');result=generated_projection(held)
     req(result.count('jax.lax.cond(r12_valid,r12_update,r12_reject,None)')==1,'PRE_SGD_GUARD');return result,original
 
 
@@ -240,5 +240,9 @@ def production_main(argv):
         req(suite.countTestCases()==30,'FOCUSED_INVENTORY');result=unittest.TextTestRunner(verbosity=2,failfast=True).run(suite)
         req(result.wasSuccessful() and result.testsRun==30 and not result.skipped and not result.expectedFailures,'FOCUSED_TESTS')
         print('SCPHC_R3_FOCUSED_PASS 30/30',flush=True)
+        delta=unittest.defaultTestLoader.loadTestsFromName('research.active_recovery.test_scphc_r3_production')
+        req(delta.countTestCases()==8,'PRODUCTION_DELTA_INVENTORY');result=unittest.TextTestRunner(verbosity=2,failfast=True).run(delta)
+        req(result.wasSuccessful() and result.testsRun==8 and not result.skipped and not result.expectedFailures,'PRODUCTION_DELTA_TESTS')
+        print('SCPHC_R3_PRODUCTION_DELTA_PASS 8/8',flush=True)
         print('SCPHC_R3_TARGET_SOURCE_PASS',canon(auth),flush=True)
     ns=namespace(root,auth);req(t.ssrpc_static_no_native(),'PRE_DISPATCH');return ns['ptr_clear_lat_runtime_main'](argv)
