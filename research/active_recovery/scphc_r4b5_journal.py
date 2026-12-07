@@ -95,7 +95,7 @@ def replay_recovery(rows,key,model):
     _,_,profile,motion,_,_=key
     limit=len(d['directions']);due=d['due'];count=0;last=-1
     pre=[];post=[];outcome='pending';request_ticks=demand_ticks=unknown_ticks=0
-    masks=np.zeros(256,np.int64)
+    masks=np.zeros(256,np.int64);pre_invalid_ticks=0
     command=np.asarray(ext.COMMANDS[motion],np.float32)
     phase=int(rows[0]['phase_target']);req(np.all(rows['phase_target']==phase),'PHASE_DRIFT')
     for x in rows:
@@ -106,8 +106,11 @@ def replay_recovery(rows,key,model):
         post_sync=bool(np.all(x['post_commands']==command))
         req(flags['pre_coherent']==pre_sync and flags['sync']==(pre_sync and post_sync),'COMMAND_SYNC')
         req(flags['pre_live'],'PRESTATE')
-        if not flags['terminal'] and not flags['timeout'] and not flags['refresh']:
+        req(flags['changed']==bool(np.any(x['pre_commands'][0]!=x['post_commands'][0])),'CHANGED_BIND')
+        req(flags['refresh']==(int(x['pre_step'])>=500),'REFRESH_BIND')
+        if not flags['terminal'] and not flags['refresh']:
             req(int(x['post_step'])==age+1,'POST_CLOCK')
+        pre_invalid_ticks+=not flags['pre_valid']
         risk,risk_valid=ext.risk_pre(np,x['pre_sample'],x['pre_quat'],command,np.asarray(flags['pre_valid']))
         req(bool(risk_valid)==flags['risk_valid'] and 0<=x['risk']<=1 and
             (flags['risk_valid'] or x['risk']==0),'RISK_REPLAY')
@@ -159,7 +162,7 @@ def replay_recovery(rows,key,model):
     comparison=b3.motion_comparison(pre,post,motion) if baseline['complete'] and tail['complete'] else None
     return dict(key=key,rows=len(rows),push_count=count,outcome=outcome,baseline=baseline,tail=tail,
                 motion=comparison,reason_hist=masks.tolist(),request_ticks=request_ticks,
-                demand_ticks=demand_ticks,unknown_limit_ticks=unknown_ticks,mastery=None,
+                demand_ticks=demand_ticks,unknown_limit_ticks=unknown_ticks,pre_invalid_ticks=pre_invalid_ticks,mastery=None,
                 native_provenance_verified=False,calibration_authorized=False,numerical_approved=False)
 
 
@@ -181,3 +184,92 @@ def read_inventory(folder,receipts,excluded_seeds,model):
     return dict(status='REPLAY_COMPLETE_HELD',groups=len(results),rows=total,bytes=size,
                 results=results,native_provenance_verified=False,seed_registry_verified=False,
                 calibration_authorized=False,numerical_approved=False,promotion_authorized=False)
+
+
+# Event evidence lives outside the fixed-size row. No extra native step.
+EVENT_TOL=2e-6  # Existing native injection tolerance, not a new safety limit.
+
+def verify_event_rows(rows,events):
+    """Bind every actual event to its exact row and full pre/injected qvel.
+    Does not by itself prove the origin of either retained array.
+    """
+    req(type(events) is list and len(events)<=3,'EVENT_COUNT')
+    idx=np.flatnonzero(rows['ordinal'])
+    req(len(idx)==len(events),'EVENT_INVENTORY')
+    for i,(k,e) in enumerate(zip(idx,events),1):
+        r=rows[k]
+        req(type(e) is dict and set(e)=={'age','ordinal','before','injected'},'EVENT_SCHEMA')
+        req(type(e['age']) is int and type(e['ordinal']) is int and
+            e['age']==int(r['age']) and e['ordinal']==int(r['ordinal'])==i,'EVENT_ID')
+        def vector(name):
+            v=e[name]
+            req(type(v) is list and len(v)==35 and all(type(x) is float for x in v),'EVENT_VECTOR')
+            a=np.asarray(v,np.float32)
+            req(np.isfinite(a).all() and a.astype(np.float64).tolist()==v,'EVENT_FLOAT32')
+            return a
+        before,after=vector('before'),vector('injected')
+        req(np.array_equal(before[2:].view(np.uint32),after[2:].view(np.uint32)),'EVENT_OTHER_DOF')
+        side=int(r['direction']);req(side in (2,3),'EVENT_SIDE')
+        q=r['pre_quat'].astype(np.float64);w,x,y,z=q
+        req(abs(float(q@q)-1)<=.001,'EVENT_QUAT')
+        yaw=np.arctan2(2*(w*z+x*y),1-2*(y*y+z*z))
+        mag=float(r['magnitude']);req(0<mag<.6,'EVENT_MAG')
+        want=np.array([-np.sin(yaw),np.cos(yaw)])*mag*(1 if side==2 else -1)
+        delta=after[:2].astype(np.float64)-before[:2].astype(np.float64)
+        req(np.all(np.abs(delta-want)<=EVENT_TOL),'EVENT_DELTA')
+    return len(events)
+
+
+def canonical_json(value):
+    import json
+    return (json.dumps(value,sort_keys=True,separators=(',',':'),allow_nan=False)+'\n').encode()
+
+
+def write_sidecar(folder,name,value,cap):
+    """Commit immutable metadata and directory entry before manifest reference."""
+    import shutil
+    req(type(name) is str and Path(name).name==name and name.endswith('.json'),'SIDE_NAME')
+    req(type(cap) is int and 0<cap<=16*1024**2,'SIDE_CAP')
+    folder=Path(folder);req(folder.is_dir() and not folder.is_symlink(),'FOLDER')
+    raw=canonical_json(value);req(0<len(raw)<=cap,'SIDE_SIZE')
+    req(shutil.disk_usage(folder).free>=DISK_RESERVE+len(raw),'DISK')
+    fd=os.open(folder/name,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o600)
+    with os.fdopen(fd,'wb') as f:f.write(raw);f.flush();os.fsync(f.fileno())
+    fd=os.open(folder,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
+    try:os.fsync(fd)
+    finally:os.close(fd)
+    return dict(name=name,bytes=len(raw),sha256=digest(raw))
+
+
+def read_sidecar(folder,receipt,name,cap):
+    import json
+    req(type(name) is str and Path(name).name==name and name.endswith('.json'),'SIDE_NAME')
+    req(type(receipt) is dict and set(receipt)=={'name','bytes','sha256'} and receipt['name']==name and
+        type(receipt['bytes']) is int and 0<receipt['bytes']<=cap<=16*1024**2,'SIDE_RECEIPT')
+    folder=Path(folder);req(folder.is_dir() and not folder.is_symlink(),'FOLDER')
+    fd=os.open(folder/name,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK)
+    with os.fdopen(fd,'rb') as f:
+        st=os.fstat(f.fileno());req(stat.S_ISREG(st.st_mode) and st.st_size==receipt['bytes'],'SIDE_SIZE')
+        raw=f.read(receipt['bytes']+1)
+    req(len(raw)==receipt['bytes'] and digest(raw)==receipt['sha256'],'SIDE_DIGEST')
+    value=json.loads(raw);req(canonical_json(value)==raw,'SIDE_CANONICAL')
+    return value
+
+
+def group_evidence(rows,receipt,key,model_sha,events,phase_rng):
+    req(type(key) is tuple and len(key)==6 and all(type(x) is int for x in key),'GROUP_KEY')
+    req(type(model_sha) is str and len(model_sha)==64 and all(c in '0123456789abcdef' for c in model_sha),'MODEL_SHA')
+    req(type(phase_rng) is list and len(phase_rng)==2 and all(type(x) is int and 0<=x<2**32 for x in phase_rng),'PHASE_RNG')
+    req(receipt['rows']==len(rows) and receipt['sha256']==digest(rows.tobytes()),'GROUP_DIGEST')
+    verify_event_rows(rows,events)
+    return dict(key=list(key),row_sha256=receipt['sha256'],model_sha256=model_sha,
+                phase_target=int(rows[0]['phase_target']),phase_rng=phase_rng,events=events)
+
+
+def read_bound_group(folder,receipt,sidecar,index,key,cap,model_sha):
+    rows=read_group(folder,receipt,index,cap)
+    evidence=read_sidecar(folder,sidecar,'events_%03d.json'%index,32768)
+    req(type(evidence) is dict and set(evidence)=={'key','row_sha256','model_sha256','phase_target','phase_rng','events'},'GROUP_SCHEMA')
+    req(evidence==group_evidence(rows,receipt,key,model_sha,evidence['events'],evidence['phase_rng']),'GROUP_BIND')
+    req(np.all(rows['phase_target']==evidence['phase_target']),'PHASE_DRIFT')
+    return rows,evidence
