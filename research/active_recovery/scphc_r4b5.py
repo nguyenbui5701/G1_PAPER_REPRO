@@ -103,3 +103,93 @@ def capture_effort(xp,model,data):
     require(all(result[k].dtype==xp.float32 for k in ('force','moment','gravcomp','applied','joint_range')),'CAPTURE_DTYPE')
     result.update(ngravcomp=int(model.ngravcomp),actuation_disabled=bool(flags&ACTUATION_BIT))
     return dict(effort=result,disableflags=flags,clamp_enabled=not bool(flags&CLAMPCTRL_BIT))
+
+
+# Held prospective contract; this is not an admission marker or a native route.
+M37_FULL_SHA256='e1d50ae82a1ace09ebc4c14767b51eae0adb7ff996e49050b23840d1fb54c7b7'
+M37_POLICY_SHA256='1a24ea02572b57e61f809bb035ca84f7e4e8f45714dc34708ade80c54df61c66'
+MJX_FORWARD_SHA256='ea072d433a40b012293781735859d67d1ceadc5b41394ec80d40272202141597'
+
+
+def descriptor(key):
+    """Fixed proposed due/gap; actual events still require original ready/expire.
+    This is a diagnostic design, not a modification of the TRAIN sampler.
+    Multi-push uses a bounded lateral alternating subset, not full direction coverage.
+    """
+    require(type(key) is tuple and len(key)==6 and all(type(x) is int for x in key),'DESCRIPTOR_KEY')
+    split,seed,p,m,level,side=key
+    require(0<=split<len(SEEDS) and seed==SEEDS[split] and (p,m) in CELLS and 0<=level<5 and side in (2,3),'DESCRIPTOR_DOMAIN')
+    n=3 if p==4 else 2
+    first,later=LEVELS[level]
+    return dict(key=key,due=300,gaps=(30,)*(n-1),
+                directions=(side,5-side,side) if n==3 else (side,side),
+                magnitudes=(first,)+(later,)*(n-1),
+                cap=300+8+(n-1)*(30+8)+101)
+
+
+def held_contract(excluded_seeds):
+    """Seed list is caller evidence, not independently authenticated registry.
+    A two-seed pilot is descriptive; do not fit or approve numerical thresholds.
+    """
+    import hashlib,json
+    keys=plan(excluded_seeds);rows=tuple(descriptor(k) for k in keys)
+    reg=sorted(set(excluded_seeds))
+    require(all(0<=x<2**32 for x in reg),'REGISTRY_DOMAIN')
+    digest=hashlib.sha256(json.dumps(reg,separators=(',',':')).encode()).hexdigest()
+    return dict(id='H4-IARL-V1-SCPHC-R4-B5',marker='H4IARL_V1_SCPHC_R4_B5_GO',
+        output='m463_runs/m470_h4_iarl_v1_scphc_r4_b5',parent_sha256=M37_FULL_SHA256,
+        policy_sha256=M37_POLICY_SHA256,mjx_forward_sha256=MJX_FORWARD_SHA256,
+        excluded_seed_list_sha256=digest,seed_registry_verified=False,
+        groups=len(rows),resets=len(rows),physical_cap=len(rows)*HORIZON,
+        schedule_cap=sum(r['cap'] for r in rows),horizon=HORIZON,plan=rows,
+        fit=0,ppo_sgd=0,normalizer_updates=0,deterministic_actor=True,domain_randomization=False,
+        native_authorized=False,numerical_approved=False,calibration_authorized=False,
+        numerical_unset=('control_overshoot','overshoot_duration','joint_reserve','relative_tracking','phase_bounds'))
+
+
+def replay_bound_unit_effort(model,*,request,ctrl,force,moment,gravcomp,applied):
+    """Exact unit-hinge specialization; fail closed on unsupported actual model.
+    Independently bind retained moment to model transmission, not just qfrc.
+    All input arrays must already be retained from the same solve. No authenticity,
+    effective control measurement, raw actuator force or hardware reserve claim.
+    """
+    def integer(name,shape):
+        a=np.asarray(model[name]);require(a.shape==shape and a.dtype.kind in 'iu','MODEL_'+name);return a
+    ids=integer('actuator_joint_ids',(29,))
+    require(np.array_equal(np.sort(ids),np.arange(1,30)),'JOINT_MAP')
+    require(np.all(integer('actuator_trntype',(29,))==0) and
+            np.array_equal(integer('jnt_type',(30,)),[0]+[3]*29) and
+            np.array_equal(integer('jnt_dofadr',(30,)),[0]+list(range(6,35))),'HINGE')
+    gear=_float(model['actuator_gear'],(29,6),'gear')
+    require(np.all(gear==np.array([1,0,0,0,0,0],np.float32)),'GEAR')
+    want=np.zeros((29,35),np.float32);want[np.arange(29),ids+5]=1
+    observed=_float(moment,(29,35),'moment')
+    require(np.array_equal(observed,want),'MOMENT_BIND')
+    request=_float(request,(29,),'request');ctrl=_float(ctrl,(29,),'ctrl')
+    require(np.array_equal(request.view(np.uint32),ctrl.view(np.uint32)),'REQUEST_BIND')
+    f=_float(force,(29,),'force')
+    cr=_float(model['actuator_ctrlrange'],(29,2),'ctrlrange');cl=_flag(model['actuator_ctrllimited'],(29,),'ctrllimited')
+    fr=_float(model['actuator_forcerange'],(29,2),'forcerange');fl=_flag(model['actuator_forcelimited'],(29,),'forcelimited')
+    require(np.all(~cl|(cr[:,0]<=cr[:,1])) and np.all(~fl|(fr[:,0]<=fr[:,1])),'ACTUATOR_RANGE')
+    require(not np.any(fl&((f<fr[:,0])|(f>fr[:,1]))),'ACTUATOR_FORCE_RANGE')
+    flags=model['disableflags'];require(type(flags) is int and 0<=flags<2**16,'MODEL_DISABLEFLAGS')
+    require(not flags&ACTUATION_BIT,'ACTUATION_DISABLED')
+    result=replay_effort(force=f,moment=observed,gravcomp=gravcomp,applied=applied,
+        dof_jntid=model['dof_jntid'],joint_range=model['jnt_actfrcrange'],joint_limited=model['jnt_actfrclimited'],
+        joint_actgravcomp=model['jnt_actgravcomp'],ngravcomp=model['ngravcomp'],actuation_disabled=False)
+    # Unit moment has one nonzero term per actuated DOF. Avoid a generic dot
+    # error interval turning exact equality at the limit into possible excess.
+    d=np.zeros(35,np.float32);d[ids+5]=f
+    jids=np.asarray(model['dof_jntid']);g=_float(gravcomp,(35,),'gravcomp')
+    if model['ngravcomp']:
+        d=d+np.where(_flag(model['jnt_actgravcomp'],(30,),'gravmask')[jids],g,np.float32(0))
+    require(np.isfinite(d).all(),'UNIT_DEMAND_FINITE')
+    lim=_flag(model['jnt_actfrclimited'],(30,),'limited')[jids];bounds=_float(model['jnt_actfrcrange'],(30,2),'range')[jids]
+    expected=np.where(lim,np.clip(d,bounds[:,0],bounds[:,1]),d)
+    require(np.array_equal(expected,_float(applied,(35,),'applied')),'UNIT_APPLIED_BIND')
+    result.update(request_excess=(cl&((ctrl<cr[:,0])|(ctrl>cr[:,1]))).tolist(),
+                  control_clamp_enabled=not bool(flags&CLAMPCTRL_BIT),
+                  exact_unit_demand=d.tolist(),unit_demand_excess=(lim&((d<bounds[:,0])|(d>bounds[:,1]))).tolist(),
+                  all_actuated_joint_limits_known=bool(np.all(lim[6:])),
+                  effective_control_verified=False,mastery=None,calibration_authorized=False)
+    return result
