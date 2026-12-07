@@ -259,6 +259,10 @@ def episode_attribution(records,identity,first_due):
         require(outcome=='pending','EPISODE_AFTER_CLOSE')
         require(type(x['tick']) is int and x['tick']==start+age and type(x['due']) is int and x['due']==due and x['row']['age']==age,'EPISODE_CLOCK')
         a=row_attribution(x['row']); event=x['ordinal']; gap=x['gap']
+        # R3 guard also binds tracking on coherent live nonterminal rows.
+        # Do not let matching pre/post windows hide mid-episode command drift.
+        if a['usable']:
+            motion_row(dict(row=x['row'],motion=m,command=x['command'],velocity=x['velocity']),m)
         require(type(event) is int and 0<=event<=limit,'EPISODE_ORDINAL')
         if event:
             require(event==n+1 and due>=0 and due<=age<=due+8,'EPISODE_EVENT')
@@ -286,6 +290,8 @@ def episode_attribution(records,identity,first_due):
     motion=None
     if len(pre)==10 and len(post)==10 and outcome in ('safe','live_unsafe','live_other'):
         motion=motion_comparison(pre,post,m)
+    baseline=window_attribution([z['row'] for z in pre],'pre')
     return dict(identity=identity,outcome=outcome,exposed=n>0,push_count=n,
-                pre_complete=len(pre)==10,post_complete=outcome in ('safe','live_unsafe','live_other'),
+                pre_complete=baseline['complete'],pre_strict=baseline['strict'],
+                post_complete=outcome in ('safe','live_unsafe','live_other'),
                 motion=motion,mastery=None,actual_provenance_verified=False)
