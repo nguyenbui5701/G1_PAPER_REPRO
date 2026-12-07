@@ -36,19 +36,19 @@ META_CAP = 4 * 1024**2
 JOURNAL = 'groups.jsonl'
 ROOT_RULE = 'G1_RESEARCH_RULES.md'
 SRC_NAMES = ('m463_gate3_cp_eval.py', 'm463_coverage_env.py',
-    'm463_push_ppo_train.py', 'train.py', 'paper_config.py',
+    'm463_push_ppo_train.py', 'train.py', 'paper_config.py', 'paper_config_preflight.json',
     'm462_ppo_warmstart_run.py', 'm462_typed_orbax_stage.py',
     'research/active_recovery/scphc_diagnostic.py',
     'research/active_recovery/hard30.py', 'research/active_recovery/acceptance.py',
     'research/active_recovery/evaluate.py', 'research/active_recovery/binding.py',
     'research/active_recovery/runtime.py', 'research/active_recovery/state.py',
-    'research/active_recovery/stability.py', 'research/active_recovery/config.py',
-    MODULE, LAUNCHER)
+    'research/active_recovery/stability.py', 'research/active_recovery/config.py', 'research/active_recovery/__init__.py',
+    'research/active_recovery/train.py', MODULE, LAUNCHER)
 SAMPLE_KEYS = tuple('sc_sample_%02d' % i for i in range(20))
 QUAT_KEYS = tuple('sc_quat_%d' % i for i in range(4))
 CMD_KEYS = tuple('sc_command_%d' % i for i in range(3))
 EXTRA = SAMPLE_KEYS + QUAT_KEYS + CMD_KEYS + (
-    'sc_valid', 'sc_safe', 'sc_speed', 'sc_qvel_x', 'sc_qvel_y', 'sc_command_sync')
+    'sc_valid', 'sc_safe', 'sc_speed', 'sc_qvel_x', 'sc_qvel_y', 'sc_pre_sync', 'sc_command_sync')
 
 
 def req(ok, label):
@@ -155,6 +155,7 @@ def inputs(root,auth):
     req(old['brax_source_verification']==archive['brax_source_verification'],'BRAX_REFERENCE')
     for name in ('train.py','paper_config.py','m462_ppo_warmstart_run.py','m462_typed_orbax_stage.py'):
         req(pins[name]==archive['input_sha256']['source/'+name],'BOOTSTRAP_SOURCE '+name)
+    req(pins['paper_config_preflight.json']==t.H4R_CONFIG_SHA,'PAPER_CONFIG_PIN')
     ext=e.h4m3_external_sources(root)
     req(ext['mjx']==old['mjx_sources'] and ext['nvcc_compat']['sha256']==t.H4R_LOCAL_SHA['nvcc_compat'],
         'EXTERNAL_PIN')
@@ -199,12 +200,12 @@ def columns():
     return sorted(tuple(e.H4M3_COLUMNS)+EXTRA)
 
 
-def witness(env,after,cmd,jnp,pre_sync,foot_foot):
+def witness(env,after,cmd,jnp,pre_sync,foot_foot,sample_fn):
     # Called inside the already-jitted legacy one_step, after the only env.step.
-    from m463_coverage_env import r11_sample
+    # Native sampler module is imported before tracing, after NVCC bootstrap.
     from .state import sample_pack
     d=after.data
-    raw=r11_sample(jnp,env.mjx_model,d,(env._left_foot_geom_id,env._right_foot_geom_id),env._floor_geom_id)
+    raw=sample_fn(jnp,env.mjx_model,d,(env._left_foot_geom_id,env._right_foot_geom_id),env._floor_geom_id)
     packed,safe,valid=sample_pack(jnp,raw)
     post_cmd=after.info['command']
     out={k:packed[i] for i,k in enumerate(SAMPLE_KEYS)}
@@ -212,6 +213,7 @@ def witness(env,after,cmd,jnp,pre_sync,foot_foot):
     out.update({k:post_cmd[i] for i,k in enumerate(CMD_KEYS)})
     out.update(sc_valid=valid.astype(jnp.float32),sc_safe=(safe&~foot_foot).astype(jnp.float32),
         sc_speed=raw[3],sc_qvel_x=d.qvel[0],sc_qvel_y=d.qvel[1],
+        sc_pre_sync=pre_sync.astype(jnp.float32),
         sc_command_sync=(pre_sync&jnp.all(post_cmd==cmd)).astype(jnp.float32))
     return out
 
@@ -234,7 +236,7 @@ def row_dict(cols,values):
     req(type(values) is list and len(values)==len(cols)
         and all(type(v) in (int,float) and math.isfinite(v) for v in values),'ROW_FINITE')
     r=dict(zip(cols,values))
-    for k in ('done','lf_ground_contact','rf_ground_contact','sc_valid','sc_safe','sc_command_sync',*e.H3_EVAL_FLAGS):
+    for k in ('done','lf_ground_contact','rf_ground_contact','sc_valid','sc_safe','sc_pre_sync','sc_command_sync',*e.H3_EVAL_FLAGS):
         req(r[k] in (0,1),'ROW_FLAG '+k)
     req(r['h2a_state_finite']==r['h3_finite']==1
         and bool(r['done'])==any(bool(r[k]) for k in e.H3_EVAL_FLAGS),'ROW_TERMINAL')
@@ -344,7 +346,7 @@ def run_group(s,args,env,step_fn,jax,jnp,np,session):
 
 
 def native_groups(args,env,step_fn,jax,jnp,np,session,name,seed,profile,physical_cap):
-    req(name==LABEL,'POLICY_ROUTE')
+    req(name==LABEL and physical_cap==c.PHYSICAL_CAP,'POLICY_ROUTE_CAP')
     selected=[s for s in c.scenarios() if (s.seed,s.motion)==(seed,profile)]
     req(len(selected)==14,'BLOCK_INVENTORY')
     return {'physical_transitions':sum(run_group(s,args,env,step_fn,jax,jnp,np,session) for s in selected)}
@@ -466,7 +468,8 @@ def read_group(s,g,cols):
     command=[f32(v) for v in g['command']]
     for trace in (off,suf,ds):
         for r in trace:
-            req(bool(r['sc_command_sync'])==([r[k] for k in CMD_KEYS]==command),'COMMAND_WITNESS')
+            req(bool(r['sc_command_sync'])==(bool(r['sc_pre_sync']) and
+                [r[k] for k in CMD_KEYS]==command),'COMMAND_WITNESS')
     endcheck(off)
     first=validate_event(s,g['first'],off,1)
     req((first is None)==(not suf),'SINGLE_SUFFIX')
@@ -518,7 +521,7 @@ def summarize(results):
             x=r[kind];key='/'.join(map(str,(motion,direction,level,arm,kind)))
             z=cells.setdefault(key,dict(assigned=0,exposed=0,survived=0,recovery2=0,
                 recovery5=0,comparable2=0,comparable5=0,safe_resumption=0,
-                complete_safe_window=0,valid_safe_window=0,fallback=0))
+                complete_safe_window=0,valid_safe_window=0,valid_prestate=0,fallback=0))
             z['assigned']+=1;z['exposed']+=int(x['exposed']);z['survived']+=int(x['survived'])
             if x['exposed']:
                 z['recovery2']+=int(x['recovery2']['recovered'])
@@ -528,6 +531,7 @@ def summarize(results):
                 z['complete_safe_window']+=int(x['safe_window_complete'])
                 z['safe_resumption']+=int(x['safe_resumption'])
                 z['valid_safe_window']+=int(x['safe_window_valid'])
+                z['valid_prestate']+=int(x['prestate']['valid'])
                 z['fallback']+=int(x['event']['reason']=='DEADLINE')
     idx={tuple(r['key']):r for r in results};pairs=[]
     for r in results:
@@ -553,6 +557,7 @@ def read(root,auth,*,partial):
     e.h4m3_no_runtime_imports()
     out=root/OUT;path=out/'report.json';journal=out/JOURNAL
     req(out.is_dir() and out.resolve()==out and not out.is_symlink(),'READ_PATH')
+    req((out/'attempt.json').is_file() and not (out/'attempt.json').is_symlink(),'ATTEMPT_PATH')
     att=json.loads((out/'attempt.json').read_bytes())
     req(set(att)=={'authorization','parent_pid'} and att['authorization']==auth
         and type(att['parent_pid']) is int and att['parent_pid']>0,'ATTEMPT')
@@ -577,6 +582,7 @@ def read(root,auth,*,partial):
         return dict(status='STOP_PARTIAL',persisted_groups=count,persisted_physical=physical,
             metadata_ledger=l,truncated_tail=truncated,report_sha256=e.sha256(path),
             journal_sha256=e.sha256(journal),promotion_authorized=False)
+    req((out/'dispatch.started.json').is_file() and not (out/'dispatch.started.json').is_symlink(),'DISPATCH_PATH')
     dispatch=json.loads((out/'dispatch.started.json').read_bytes())
     e.ptr_red_dev_d_receipt_pair(att,dispatch,auth)
     req(s['status']=='RAW_COMPLETE' and l==s['ledger'] and s['jax_version']=='0.4.35'
@@ -585,6 +591,7 @@ def read(root,auth,*,partial):
         and s['gpu']['samples']>0 and not s['gpu']['sampler_errors']
         and s['brax_source_verification']==inp['archive']['brax_source_verification']
         and s['mjx_sources']==inp['external']['mjx']
+        and s['frame_columns']==columns()
         and s['journal_bytes']==journal.stat().st_size and s['journal_sha256']==e.sha256(journal)
         and physical==l['physical'] and count==l['groups'],'FINAL_BIND')
     result=summarize(results);e.h4m3_no_runtime_imports()
@@ -626,11 +633,16 @@ def project(fn,edits,ns):
 
 
 RUN_EDITS=(
+    ('    from mujoco_playground._src import collision\n',
+     '    from mujoco_playground._src import collision\n'
+     '    from m463_coverage_env import r11_sample as sc_sample_fn\n'),
+    ('g=h3_group(args,env,step_fn,jax,jnp,np,session,name,seed,profile,44808 if clear_dev else 89616)',
+     'g=h3_group(args,env,step_fn,jax,jnp,np,session,name,seed,profile,SCPHC_PHYSICAL_CAP)'),
     ('                next_state=env.step(state,action)\n',
      '                sc_pre_sync=(jnp.all(state.info["command"]==cmd)&jnp.all(state.obs["state"][9:12]==cmd)&jnp.all(state.obs["privileged_state"][9:12]==cmd))\n'
      '                next_state=env.step(state,action)\n'),
     ('                if placement_capture:\n                    if probe_residual is not None:\n',
-     '                diag.update(scphc_witness(env,next_state,cmd,jnp,sc_pre_sync,cff))\n'
+     '                diag.update(scphc_witness(env,next_state,cmd,jnp,sc_pre_sync,cff,sc_sample_fn))\n'
      '                if placement_capture:\n                    if probe_residual is not None:\n'),
 )
 CHILD_EDITS=(
@@ -639,6 +651,9 @@ CHILD_EDITS=(
     ('(3600 if role==\'worker\' else 900)','(14400 if role==\'worker\' else 1200)'),
 )
 MAIN_EDITS=(
+    ("accepted['report_sha256']==sha256(out/'report.json')",
+     "accepted['report_sha256']==sha256(out/'report.json')"
+     " and json.loads((out/'report.json').read_bytes())['journal_sha256']==sha256(out/'groups.jsonl')"),
     ("print('SPRE_DEV_'+role.upper()+'_COMPLETE',flush=True)",
      "print('SCPHC_DIAG_'+role.upper()+'_COMPLETE',flush=True)"),
     ("b'SPRE_DEV_READER_COMPLETE'","b'SCPHC_DIAG_READER_COMPLETE'"),
@@ -657,7 +672,8 @@ def build():
         ptr_clear_spre_dev_authorize=authorize,ptr_clear_spre_dev_assert_live=assert_live,
         ptr_clear_spre_dev_enter=enter,ptr_clear_spre_dev_policy_paths=policy_paths,
         ptr_clear_spre_dev_ledger=ledger,ptr_clear_dev_write=write,h3_group=native_groups,
-        scphc_witness=witness,ptr_clear_spre_dev_worker=worker,ptr_clear_spre_dev_read=read,
+        scphc_witness=witness,SCPHC_PHYSICAL_CAP=c.PHYSICAL_CAP,
+        ptr_clear_spre_dev_worker=worker,ptr_clear_spre_dev_read=read,
         PTR_RED_DEV_C_REPORT_CAP=c.REPORT_CAP)
     for name,edits in (('run',RUN_EDITS),('ptr_clear_spre_dev_child',CHILD_EDITS),
                        ('ptr_clear_spre_dev_main',MAIN_EDITS)):
@@ -709,7 +725,7 @@ def focused():
     s=c.scenarios()[0]
     cols=columns();values={k:0. for k in cols}
     values.update(h2a_state_finite=1.,h3_finite=1.,sc_valid=1.,sc_safe=1.,
-        sc_command_sync=1.,lf_ground_contact=1.,rf_ground_contact=1.,
+        sc_pre_sync=1.,sc_command_sync=1.,lf_ground_contact=1.,rf_ground_contact=1.,
         sc_quat_0=1.,sc_sample_00=.5,sc_sample_01=.5)
     row=row_dict(cols,[values[k] for k in cols]);trace=[row]*(s.due_age+1)
     event=dict(age=s.due_age,tick=c.tick(s.due_age),reason='MATCH',heading=0.,
@@ -742,7 +758,10 @@ def focused():
     req(result['single']['safe_resumption'] and result['double']['safe_resumption']
         and result['single']['recovery5']['recovered'] and result['double']['recovery5']['recovered'],
         'FULL_READER_FIXTURE')
-    for bad in (dict(group,physical=group['physical']+1),
+    wrong_sync=dict(values,sc_pre_sync=0.)
+    wrong_row=[wrong_sync[k] for k in cols]
+    for bad in (dict(group,off=[wrong_row]+group['off'][1:]),
+                dict(group,physical=group['physical']+1),
                 dict(group,double=group['double'][:-1]),
                 dict(group,second=dict(event2,reason='MATCH'))):
         try:read_group(s,bad,cols)
