@@ -6593,4 +6593,3 @@ for name in ("report.json","attempt.json","dispatch.started.json","attempt_resul
         print("H4FFE2_DEV_ARTIFACT",str(p),p.stat().st_size,digest(p),flush=True)
 raise SystemExit(0 if ok else 1)
 # H4FFE2_DEV_OWNER_LAUNCHER_END
-H4IARL_V1_SCPHC_R1R2_DIAG_A2_GO: {"contract_sha256":"45df6fed2d71fbdb1ebefba7c4350eb8ccd2244633db8aa6e2bae679b9f2f1f3","id":"H4-IARL-V1-SCPHC-R1R2-DIAG-A2","launcher_sha256":"fbb2e4172f46089d9d66a3e5a4390b9de7e696feb3759dafb7b7f3546de1e6c1","output":"m463_runs/m470_h4_iarl_v1_scphc_r1r2_diag_a2","policy_sha256":"1a24ea02572b57e61f809bb035ca84f7e4e8f45714dc34708ade80c54df61c66","provenance_sha256":"6414726157032a796567403781e651b038c9305853fe3c5849fced9ed22bb33b","seed_registry":"OWNER_CONFIRMED_DIAGNOSTIC_ONLY","source_head":"485c4109c1d7c16ab8dcd5f5c6917286b411e67d","source_sha256":"1d2410cd695c7ed00fac384004a7c58b0cc904ddebbcaed8e559195d2b87c15c"}
