@@ -13,7 +13,7 @@ class TestR4B(unittest.TestCase):
     def test_strict_pre_post(self):
         for phase,start in [('pre',190),('post',91)]:
             x=b.window_attribution([row(i) for i in range(start,start+10)],phase)
-            self.assertTrue(x['strict']); self.assertEqual(x['r3_tail_label'],'safe')
+            self.assertTrue(x['strict']); self.assertEqual(x['r3_tail_label'],'safe' if phase=='post' else None)
     def test_control_only(self):
         x=b.row_attribution(row(99,control=True,iarl_safe=False))
         self.assertEqual(x['mask'],1); self.assertTrue(x['no_physical_flag']); self.assertFalse(x['strict']); self.assertFalse(x['request_feasible'])
@@ -45,5 +45,42 @@ class TestR4B(unittest.TestCase):
     def test_exact_thresholds(self):
         x=b.row_attribution(row(99,left_load=b.LOAD,tilt=15.,track_l=b.TRACK_L,track_a=b.TRACK_A))
         self.assertTrue(x['strict'])
+
+    def test_close_precedence_and_no_postclose(self):
+        for flags,status in [({'valid':False,'terminal':True},'invalid'),({'terminal':True,'timeout':True},'censored'),({'terminal':True,'ext_censored':True},'terminal'),({'terminal':True},'terminal')]:
+            x=b.window_attribution([row(i) for i in range(91,100)]+[row(100,**flags)],'post')
+            self.assertEqual(x[status],1); self.assertIsNone(x['r3_tail_label'])
+        with self.assertRaisesRegex(ValueError,'WINDOW_AFTER_CLOSE'): b.window_attribution([row(91,terminal=True),row(92)],'post')
+    def test_f32_overflow_signed_zero_and_domain(self):
+        with self.assertRaisesRegex(ValueError,'F32_RANGE'): b.f32(1e100)
+        with self.assertRaisesRegex(ValueError,'RAW_DOMAIN'): b.row_attribution(row(91,left_load=-1e-100))
+        with self.assertRaisesRegex(ValueError,'REQUEST_STORED_BIND'): b.control_witness([-0.]+[0.]*28,[0.]*29,[(-1.,1.)]*29,[True]*29,True)
+    def test_range_semantics(self):
+        x=b.range_diagnostics([2.,1.,0.,0.]+[0.]*25,[(-1.,1.),(-1.,1.),(0.,0.),(0.,0.)]+[(-2.,2.)]*25,[True,True,True,False]+[True]*25)
+        self.assertEqual(x[0]['overshoot'],1.); self.assertEqual(x[0]['relative_overshoot'],.5)
+        self.assertEqual(x[1]['signed_utilization'],1.); self.assertTrue(x[1]['at_bound']); self.assertFalse(x[1]['excess'])
+        self.assertIsNone(x[2]['relative_overshoot']); self.assertIsNone(x[3]['overshoot']); self.assertIsNone(x[3]['at_bound'])
+    def test_actuation_flag_binding(self):
+        kw=dict(request=[2.]+[0.]*28,stored=[2.]+[0.]*28,control_range=[(-1.,1.)]*29,control_limited=[True]*29,
+                joint=[0.]*29,joint_range=[(-1.,1.)]*29,joint_limited=[True]*29,force=[1.]+[0.]*28,force_range=[(-1.,1.)]*29,force_limited=[True]*29,clamp_enabled=True)
+        x=b.actuator_attribution(row(99,control=True,iarl_safe=False),**kw)
+        self.assertTrue(x['ranges']['force'][0]['at_bound']); self.assertFalse(x['ranges']['force'][0]['excess']); self.assertFalse(x['hardware_reserve_verified'])
+        with self.assertRaisesRegex(ValueError,'RANGE_FLAG_BIND_control'): b.actuator_attribution(row(99),**kw)
+    def test_motion_all_ids_and_tracking_tamper(self):
+        for m,u in enumerate(b.COMMANDS):
+            pre=[dict(row=row(i),motion=m,command=u,velocity=u) for i in range(190,200)]
+            post=[dict(row=row(i),motion=m,command=u,velocity=u) for i in range(91,101)]
+            x=b.motion_comparison(pre,post,m); self.assertTrue(x['support_comparable']); self.assertEqual(x['post']['linear']['max'],0.); self.assertIsNone(x['mastery'])
+        with self.assertRaisesRegex(ValueError,'TRACK_BIND'): b.motion_row(dict(row=row(91),motion=0,command=(0.,0.,0.),velocity=(1.,0.,0.)),0)
+        with self.assertRaisesRegex(ValueError,'COMMAND_BIND'): b.motion_row(dict(row=row(91),motion=0,command=(.2,0.,0.),velocity=(.2,0.,0.)),0)
+    def test_motion_unsafe_baseline_and_unmatched_support(self):
+        pre=[dict(row=row(i,control=True,iarl_safe=False),motion=0,command=(0.,0.,0.),velocity=(0.,0.,0.)) for i in range(190,200)]
+        post=[dict(row=row(i,left_load=0.,right_load=.1),motion=0,command=(0.,0.,0.),velocity=(0.,0.,0.)) for i in range(91,101)]
+        x=b.motion_comparison(pre,post,0); self.assertEqual(x['baseline_status'],'BASELINE_UNQUALIFIED'); self.assertFalse(x['support_comparable']); self.assertIsNone(x['mastery'])
+    def test_motion_relative_not_mastery(self):
+        import math
+        pre=[dict(row=row(i,track_l=math.exp(-.4**2/.25)),motion=0,command=(0.,0.,0.),velocity=(.4,0.,0.)) for i in range(190,200)]
+        post=[dict(row=row(i,track_l=math.exp(-.3**2/.25)),motion=0,command=(0.,0.,0.),velocity=(.3,0.,0.)) for i in range(91,101)]
+        x=b.motion_comparison(pre,post,0); self.assertLess(x['post']['linear']['mean'],x['pre']['linear']['mean']); self.assertFalse(x['post_strict']); self.assertIsNone(x['mastery'])
 
 if __name__=='__main__': unittest.main()
