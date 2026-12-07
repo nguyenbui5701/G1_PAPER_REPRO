@@ -39,6 +39,7 @@ paths = (
     'research/active_recovery/scphc_r3_binding.py',
     'research/active_recovery/scphc_r3_production.py',
     'research/active_recovery/test_scphc_r3_binding.py',
+    'research/active_recovery/test_scphc_r3_production.py',
     'm463_push_ppo_train.py',
     'm463_instrument_brax.py',
     'm463_coverage_env.py',
@@ -59,7 +60,7 @@ out=pathlib.Path(sys.argv[1]);head=sys.argv[2];p,t=map(int,sys.argv[3:])
 log=pathlib.Path(str(out)+'_outer.log');receipt=pathlib.Path(str(out)+'_outer.receipt.json')
 if not log.is_file() or log.is_symlink() or not receipt.is_file() or receipt.is_symlink() or receipt.stat().st_size!=0:raise RuntimeError('SCPHC_R3_OUTER_RESERVATION')
 raw=log.read_bytes()
-ok=p==t==0 and 0<len(raw)<=16*1024**2 and all(raw.splitlines().count(v)==1 for v in (b'SCPHC_R3_SYNTAX_PASS',b'SCPHC_R3_FOCUSED_PASS 30/30',b'SCPHC_R3_SUPERVISOR_COMPLETE'))
+ok=p==t==0 and 0<len(raw)<=16*1024**2 and all(raw.splitlines().count(v)==1 for v in (b'SCPHC_R3_SYNTAX_PASS',b'SCPHC_R3_FOCUSED_PASS 30/30',b'SCPHC_R3_PRODUCTION_DELTA_PASS 8/8',b'SCPHC_R3_SUPERVISOR_COMPLETE'))
 r=dict(status='CAPTURE_COMPLETE' if ok else 'STOP',head=head,outer_rc=p,tee_rc=t,
        stored_log_bytes=len(raw),outer_log_sha256=hashlib.sha256(raw).hexdigest(),promotion_authorized=False)
 with receipt.open('a',encoding='utf8') as f:
