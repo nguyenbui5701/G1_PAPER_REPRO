@@ -79,7 +79,6 @@ def replay_effort(*,force,moment,gravcomp,applied,dof_jntid,joint_range,joint_li
                 measured_applied=a.tolist(),joint_limit_known=mask.tolist(),
                 actual_provenance_verified=False,hardware_reserve_verified=False)
 
-
 # Exact MuJoCo 3.2.7 mjmodel.h enum values; check installed enum at admission.
 CLAMPCTRL_BIT=1<<7
 ACTUATION_BIT=1<<10
