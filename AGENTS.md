@@ -36,3 +36,6 @@ Follow CORE_RULES v2.3.3, latest CURRENT_STATE and ACTIVE_EXPERIMENT. Held E1 pu
 
 ## v2.3.4 — Active V1-SCPHC research
 **Thực thi IARL MASTER DIRECTIVE** invokes CORE_RULES v2.3.4. Owner approves progressive state-conditioned research only within the 32% hard curriculum; preserve nominal/ordinary, M37 original V1 and all frozen science. Latest CURRENT_STATE/ACTIVE_EXPERIMENT govern. Historical DEV consumed; no new marker, native or SGD authority.
+
+## v2.3.5 — Active V1-SCPHC R4
+**Thực thi IARL MASTER DIRECTIVE** invokes CORE_RULES v2.3.5 with v2.3.4 inherited. R4-A temporal correction held implementation; R4-B strict-safe correction and R4-C multi-reason progression mandatory before training. Read latest CURRENT_STATE/ACTIVE_EXPERIMENT. No runtime or marker authority.
