@@ -140,4 +140,15 @@ class TestR4B3(unittest.TestCase):
         records[-1]['actuator']['force_range'][0]=(-2.,2.)
         with self.assertRaisesRegex(ValueError,'MODEL_WINDOW_DRIFT'): b.actuator_window(records,'post')
 
+    def test_mid_episode_command_and_tracking_drift(self):
+        k,r=self.fixture();r[50]['command']=(.2,0.,0.)
+        with self.assertRaisesRegex(ValueError,'COMMAND_BIND'): b.episode_attribution(r,k,240)
+        k,r=self.fixture();r[50]['velocity']=(1.,0.,0.)
+        with self.assertRaisesRegex(ValueError,'TRACK_BIND'): b.episode_attribution(r,k,240)
+    def test_pre_window_retained_on_later_terminal(self):
+        k,r=self.fixture();r[241]['row']['terminal']=True
+        x=b.episode_attribution(r[:242],k,240)
+        self.assertTrue(x['pre_complete']);self.assertTrue(x['pre_strict'])
+        self.assertEqual(x['outcome'],'terminal');self.assertIsNone(x['motion'])
+
 if __name__=='__main__': unittest.main()
