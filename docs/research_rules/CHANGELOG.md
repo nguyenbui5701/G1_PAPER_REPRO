@@ -1268,3 +1268,7 @@ Design-only record under v2.3.4; no new rules version or authorization. Detailed
 
 ### V1-SCPHC R1–R2 — Frozen M37 diagnostic admission contract (2026-12-07 ICT)
 v2.3.4 task record; one held pure contract added, no legacy executable changes, no root edits/authority. 138600 shared-prefix cap replaces loose 201600 ceiling for prospective diagnostic only; 336 logical unchanged.
+
+
+### V1-SCPHC R1–R2 integrated binding (2026-12-07 ICT)
+Add private native inference adapter, independent reader, bounded one-use launcher under directive v2.3.4. Frozen M37 and prior executable/authorization files untouched. Runtime admission HELD; no FIT/native/SGD; no change to scientific gates.

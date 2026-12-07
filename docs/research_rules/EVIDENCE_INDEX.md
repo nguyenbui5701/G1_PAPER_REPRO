@@ -1656,3 +1656,7 @@ Source baseline e3b291e8620835bc6b28e568d23f2ba6e7f5fc79; hard30.py::projected_s
 
 ### V1-SCPHC R1–R2 — Frozen M37 diagnostic admission contract (2026-12-07 ICT)
 Exact source base bcc8a46d1ea76ba125a9a6a0e336dd60061282e4; evaluator blob 3ddedd2e87b84246811149c53a9b6f28c84cc05e, M37 pins above in ACTIVE_EXPERIMENT, pure host contract blob 22f627b56a755a579aefea3bf0b47bd36976c995. Local standard-library selftest on identical bytes PASS; no target or native evidence. No archive rehash in this task.
+
+
+### V1-SCPHC R1–R2 — integrated adapter source evidence (2026-12-07 ICT)
+Baseline b363c0d2159de6a69e24c7d19cc535ca2594935f; new runtime blob 14c1d791c91dd0cb50e7c8f7ffa19b370eb6e3f6; launcher blob fb51730948daa706a3796e23623c9cce34437b0f. Nine exact legacy projection anchors inspected; target embedded focused fixture not yet executed. Future receipt inventory attempt.json, dispatch.started.json, report.json, groups.jsonl, worker.log, reader.log, decision.json, supervisor.terminal.json and external outer log/receipt, or failure/partial artifacts. No target runtime evidence in this commit.

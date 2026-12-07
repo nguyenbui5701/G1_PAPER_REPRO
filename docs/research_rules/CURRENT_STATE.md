@@ -1356,3 +1356,7 @@ R1–R3 integrated research design COMPLETE, numerical contract/admission HOLD. 
 
 ### V1-SCPHC R1–R2 — Frozen M37 diagnostic admission contract (2026-12-07 ICT)
 R1–R2 numerical diagnostic plan frozen for held integration; pure contract selftest PASS locally, target native adapter/independent reader/launcher/resource pins HOLD; 112 groups/336 logical/112 resets/138600 physical cap, M37 only, 4 predeclared diagnostic seeds. Existing DEV marker consumed and unchanged, new marker name reserved only. No FIT/native/SGD. See ACTIVE_EXPERIMENT exact design.
+
+
+### V1-SCPHC R1–R2 — integrated binding (2026-12-07 ICT)
+Native adapter/independent reader/launcher source added; numerical contract unchanged. Host anchor review only; target fixture, runtime/source evidence and final execution admission HOLD. No native/FIT/SGD, no new marker. 112 groups/336 logical/138600 physical cap. Need separate Owner seed-registry confirmation and exact root-only closure/GO; no old marker reuse. See ACTIVE_EXPERIMENT.
