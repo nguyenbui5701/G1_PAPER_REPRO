@@ -18,11 +18,15 @@ import sys
 from . import scphc_diagnostic as c, hard30 as h, acceptance as a
 
 MODULE = 'research/active_recovery/scphc_runtime.py'
-LAUNCHER = 'm463_iarl_v1_scphc_diag_launcher.sh'
+LEGACY_LAUNCHER = 'm463_iarl_v1_scphc_diag_launcher.sh'
+LAUNCHER = 'm463_iarl_v1_scphc_diag_a2_launcher.sh'
 BASE = 'b363c0d2159de6a69e24c7d19cc535ca2594935f'
-OLD_AUTH = 'd1ee41da601f350b4c0bbe95ed770f6c8153a928'
-OLD_MARKER = b'H4IARL_V1_HARD30M_E2_R2_DEV_GO: '
-OUT = Path(c.OUT)
+OLD_AUTH = 'c4e87ed7808734c4985db558781fed683be71fe9'
+OLD_MARKER = (c.MARKER+': ').encode()
+ID = c.ID+'-A2'
+OUT_NAME = c.OUT+'_a2'
+MARKER = 'H4IARL_V1_SCPHC_R1R2_DIAG_A2_GO'
+OUT = Path(OUT_NAME)
 LABEL = 'IARL_V1'
 HIST = Path('m463_runs/m470_h4_m37_iarl_v1_r2_dev')
 HIST_PINS = {
@@ -43,7 +47,7 @@ SRC_NAMES = ('m463_gate3_cp_eval.py', 'm463_coverage_env.py',
     'research/active_recovery/evaluate.py', 'research/active_recovery/binding.py',
     'research/active_recovery/runtime.py', 'research/active_recovery/state.py',
     'research/active_recovery/stability.py', 'research/active_recovery/config.py', 'research/active_recovery/__init__.py',
-    'research/active_recovery/train.py', MODULE, LAUNCHER)
+    'research/active_recovery/train.py', MODULE, LEGACY_LAUNCHER, LAUNCHER)
 SAMPLE_KEYS = tuple('sc_sample_%02d' % i for i in range(20))
 QUAT_KEYS = tuple('sc_quat_%d' % i for i in range(4))
 CMD_KEYS = tuple('sc_command_%d' % i for i in range(3))
@@ -60,7 +64,7 @@ def digest(x):
 
 
 def spec():
-    return dict(id=c.ID, policy=LABEL, output=c.OUT, groups=c.GROUPS,
+    return dict(id=ID, policy=LABEL, output=OUT_NAME, groups=c.GROUPS,
         logical=c.LOGICAL, resets=c.RESETS, physical_cap=c.PHYSICAL_CAP,
         horizon=c.HORIZON, dt=c.DT, worker_seconds=WORKER_SECONDS,
         reader_seconds=READER_SECONDS, journal_cap=c.REPORT_CAP,
@@ -71,11 +75,13 @@ def spec():
 def source_identity(root):
     root=Path(root).resolve()
     changes=a.git(root,'diff','--name-only',BASE,'HEAD').decode().splitlines()
-    req(all(n in (MODULE,LAUNCHER,ROOT_RULE) or n.startswith('docs/research_rules/')
+    req(all(n in (MODULE,LEGACY_LAUNCHER,LAUNCHER,ROOT_RULE) or n.startswith('docs/research_rules/')
         for n in changes),'SOURCE_SCOPE')
     pins={n:a.tracked_sha(root,n) for n in SRC_NAMES}
     for n in SRC_NAMES:
-        if n not in (MODULE,LAUNCHER):
+        if n == LEGACY_LAUNCHER:
+            req(a.sha(a.git(root,'show',OLD_AUTH+':'+n))==pins[n], 'FROZEN_SOURCE '+n)
+        elif n not in (MODULE,LAUNCHER):
             req(a.sha(a.git(root,'show',BASE+':'+n))==pins[n], 'FROZEN_SOURCE '+n)
     return pins
 
@@ -85,17 +91,37 @@ def provenance(pins):
         parent_outer=h.OUTER, m37_dev=HIST_PINS, promotion_authorized=False))
 
 
+def marker_payload(root, source_head):
+    """Single canonical payload builder; source_head is the root-only GO parent.
+
+    Read-only; does not issue a marker or dispatch native code.
+    """
+    pins=source_identity(root)
+    return dict(id=ID, output=OUT_NAME, source_head=source_head,
+        source_sha256=digest(pins), launcher_sha256=pins[LAUNCHER],
+        contract_sha256=digest(spec()), provenance_sha256=provenance(pins),
+        policy_sha256=h.PINS[h.POLICY], seed_registry='OWNER_CONFIRMED_DIAGNOSTIC_ONLY')
+
+
+def compare_payload(auth, expected):
+    req(set(auth)==set(expected), 'AUTH_SCHEMA')
+    for field in ('id','output','source_head','policy_sha256','seed_registry',
+                  'source_sha256','launcher_sha256','contract_sha256','provenance_sha256'):
+        req(auth[field]==expected[field], 'AUTH_'+field.upper()+
+            ' expected='+str(expected[field])+' actual='+str(auth[field]))
+
+
 def authorize(root):
     root=Path(root).resolve()
     raw=(root/ROOT_RULE).read_bytes()
-    prefix=(c.MARKER+': ').encode()
+    prefix=(MARKER+': ').encode()
     lines=re.findall(rb'(?m)^[A-Z0-9_]+_GO:.*$',raw)
     req(len(lines)==1 and lines[0].startswith(prefix),'HELD')
     auth=json.loads(lines[0][len(prefix):])
     fields={'id','output','source_head','source_sha256','launcher_sha256',
             'provenance_sha256','contract_sha256','policy_sha256','seed_registry'}
     req(set(auth)==fields and all(type(v) is str for v in auth.values())
-        and auth['id']==c.ID and auth['output']==c.OUT
+        and auth['id']==ID and auth['output']==OUT_NAME
         and auth['policy_sha256']==h.PINS[h.POLICY]
         and auth['seed_registry']=='OWNER_CONFIRMED_DIAGNOSTIC_ONLY','AUTH_SCHEMA')
     old=a.git(root,'show',OLD_AUTH+':'+ROOT_RULE)
@@ -111,10 +137,7 @@ def authorize(root):
         and a.git(root,'show',parent+'^:'+ROOT_RULE)==old
         and a.git(root,'show',parent+':'+ROOT_RULE)==closed
         and raw==closed+prefix+a.canon(auth).encode()+b'\n','ROOT_ONLY_AUTH')
-    pins=source_identity(root)
-    req(auth['source_sha256']==digest(pins) and auth['launcher_sha256']==pins[LAUNCHER]
-        and auth['contract_sha256']==digest(spec()) and auth['provenance_sha256']==provenance(pins),
-        'AUTH_SOURCE')
+    compare_payload(auth,marker_payload(root,parent))
     return auth
 
 
@@ -719,6 +742,16 @@ def focused():
     """Host-only test of new paths, before supervisor reserves native output."""
     import m463_gate3_cp_eval as e
     c.selftest();ns=build()
+    # Exact runtime payload and independent per-field mutation rejection.
+    auth=authorize(a.ROOT)
+    expected=marker_payload(a.ROOT,auth['source_head'])
+    compare_payload(auth,expected)
+    for field in ('source_sha256','launcher_sha256','contract_sha256','provenance_sha256'):
+        bad=dict(auth);bad[field]='0'*64 if auth[field]!='0'*64 else '1'*64
+        try:compare_payload(bad,expected)
+        except ValueError as exc:
+            req(str(exc).startswith('SCPHC_DIAG_AUTH_'+field.upper()+' '),'AUTH_MUTATION_LABEL')
+        else:raise RuntimeError('SCPHC_DIAG_AUTH_MUTATION_ACCEPTED '+field)
     req(ns['h3_group'] is native_groups and ns['ptr_clear_spre_dev_worker'] is worker
         and ns['ptr_clear_spre_dev_read'] is read and ns['ptr_clear_spre_dev_policy_paths'] is policy_paths,
         'ROUTE_FIXTURE')
