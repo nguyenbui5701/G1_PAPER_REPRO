@@ -95,4 +95,49 @@ class TestR4B(unittest.TestCase):
         self.assertEqual(x['axes']['control'][0]['excess_ticks'],2); self.assertEqual(x['axes']['force'][0]['bound_ticks'],10)
         self.assertIsNone(x['axes']['control'][28]['max_overshoot']); self.assertFalse(b.actuator_window(records[:2],'post')['complete'])
 
+
+
+class TestR4B3(unittest.TestCase):
+    def fixture(self,profile=2):
+        key=(1,0,0,profile,0,1); n=3 if profile==4 else 2
+        events={240+i*15:i+1 for i in range(n)}; final=max(events); due=240; rows=[]
+        for age in range(final+101):
+            event=events.get(age,0);gap=15 if event and event<n else None
+            rows.append(dict(identity=key,tick=age,ordinal=event,due=due,gap=gap,row=row(age),command=(0.,0.,0.),velocity=(0.,0.,0.)))
+            if event:due=age+gap if gap is not None else -1
+        return key,rows
+    def test_full_double_and_triple(self):
+        for p in (2,4):
+            k,r=self.fixture(p);x=b.episode_attribution(r,k,240)
+            self.assertEqual(x['outcome'],'safe');self.assertTrue(x['pre_complete']);self.assertTrue(x['post_complete']);self.assertIsNone(x['mastery']);self.assertFalse(x['actual_provenance_verified'])
+    def test_identity_and_clock(self):
+        k,r=self.fixture();r[-1]['identity']=(2,*k[1:]);
+        with self.assertRaisesRegex(ValueError,'EPISODE_ROW_KEY'): b.episode_attribution(r,k,240)
+        k,r=self.fixture();r[201]['tick']+=1
+        with self.assertRaisesRegex(ValueError,'EPISODE_CLOCK'): b.episode_attribution(r,k,240)
+    def test_early_terminal_and_missing_tail(self):
+        k,r=self.fixture();r[241]['row']['terminal']=True
+        x=b.episode_attribution(r[:242],k,240);self.assertEqual(x['outcome'],'terminal');self.assertIsNone(x['motion']);self.assertFalse(x['post_complete'])
+        with self.assertRaisesRegex(ValueError,'EPISODE_AFTER_CLOSE'): b.episode_attribution(r,k,240)
+        k,r=self.fixture();self.assertEqual(b.episode_attribution(r[:-1],k,240)['outcome'],'pending')
+    def test_invalid_prior_tail_and_expiry(self):
+        k,r=self.fixture();r[50]['row']['valid']=False
+        self.assertEqual(b.episode_attribution(r[:51],k,240)['outcome'],'invalid')
+        k,r=self.fixture();r[240]['ordinal']=0;r[240]['gap']=None
+        for z in r[241:249]:z['due']=240
+        with self.assertRaisesRegex(ValueError,'EPISODE_EXPIRY_MISSING'): b.episode_attribution(r[:249],k,240)
+    def test_preexposure_terminal_and_censor(self):
+        k,r=self.fixture();r[50]['row']['terminal']=True
+        self.assertEqual(b.episode_attribution(r[:51],k,240)['outcome'],'nonexposed')
+        k,r=self.fixture();r[241]['row'].update(terminal=True,timeout=True)
+        self.assertEqual(b.episode_attribution(r[:242],k,240)['outcome'],'censored')
+    def test_model_metadata_drift(self):
+        import copy
+        kw=dict(request=[0.]*29,stored=[0.]*29,control_range=[(-1.,1.)]*29,control_limited=[True]*29,
+                joint=[0.]*29,joint_range=[(-1.,1.)]*29,joint_limited=[True]*29,
+                force=[0.]*29,force_range=[(-1.,1.)]*29,force_limited=[True]*29,clamp_enabled=True)
+        records=[dict(row=row(i),actuator=copy.deepcopy(kw)) for i in range(91,101)]
+        records[-1]['actuator']['force_range'][0]=(-2.,2.)
+        with self.assertRaisesRegex(ValueError,'MODEL_WINDOW_DRIFT'): b.actuator_window(records,'post')
+
 if __name__=='__main__': unittest.main()
