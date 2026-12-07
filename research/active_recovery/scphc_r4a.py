@@ -42,11 +42,20 @@ def _index(p, m, level, half, cohort, eligible):
     return CELLS.index((p, m)), level, half - 1, cohort, int(eligible)
 
 
+def _bind_edge(np, edge, witness, lanes):
+    old=np.asarray(witness)
+    require(old.shape==(288,2) and old.dtype.kind in 'iu' and np.all((old>=0)&(old<=lanes)), 'R3_EDGE_SCHEMA')
+    require(int(old.sum())<=lanes and np.array_equal(edge.sum(axis=(3,4)).reshape(288,2),old), 'R3_EDGE_BIND')
+
+
 def replay_epoch(np, chunks, *, lanes=LANES):
     """Independent host event-witness replay, held fixture only.
-    Four chunk dicts: index (1..4), records (ordered event dicts), r3_counts.
+    Four chunk dicts: index (1..4), records (ordered event dicts), r3_counts,
+    r3_before and r3_after independently committed R3 edge inventories.
     Assignment record: tick,lane,kind='assign',profile,motion,level,remaining.
-    Actual push: tick,lane,kind='expose',ordinal (1..3). Closure: tick,lane,kind='close',outcome.
+    Actual push: tick,lane,kind='expose',ordinal (1..3). Closure: tick,lane,
+    kind='close',outcome and flags (valid, sync, terminal, timeout, refresh,
+    changed, ext_censored). Tail outcome still needs R4-B row witness binding.
     Native provenance/clock/remaining and event extraction are NOT supplied here.
     A complete future extractor must bind these records to actual guarded rows.
     """
@@ -61,6 +70,7 @@ def replay_epoch(np, chunks, *, lanes=LANES):
                 a[key + (int(n > 0),)] += 1
             return a
         before = edge()
+        _bind_edge(np,before,chunk['r3_before'],lanes)
         for record in chunk['records']:
             tick, lane, kind = (record[k] for k in ('tick', 'lane', 'kind'))
             require(type(tick) is int and type(lane) is int and start <= tick < stop
@@ -88,14 +98,31 @@ def replay_epoch(np, chunks, *, lanes=LANES):
                 key, assigned, remaining, last, n = pending.pop(lane); outcome = record['outcome']
                 require(type(outcome) is int and outcome in (SAFE,UNSAFE,OTHER,TERMINAL,CENSORED,NONEXPOSED), 'OUTCOME')
                 require((n > 0) == (outcome != NONEXPOSED), 'CLOSE_EXPOSURE')
+                flags=record['flags']
+                keys=('valid','sync','terminal','timeout','refresh','changed','ext_censored')
+                require(set(flags)==set(keys) and all(type(flags[k]) is bool for k in keys), 'CLOSE_FLAGS')
+                valid,sync,terminal,timeout,refresh,changed,cens=(flags[k] for k in keys)
+                # Exact R3 advance precedence; invalid never enters committed ledger.
+                require(valid and (sync or refresh or timeout or changed), 'INVALID_ROW')
+                if refresh or timeout or changed:
+                    want=CENSORED if n else NONEXPOSED
+                elif terminal:
+                    want=TERMINAL if n else NONEXPOSED
+                elif cens:
+                    want=CENSORED if n else NONEXPOSED
+                else:
+                    require(n>0 and outcome in (SAFE,UNSAFE,OTHER),'CLOSE_CAUSE')
+                    want=outcome  # R4-B must independently reconstruct tail classification.
+                require(outcome==want,'CLOSE_CAUSE')
                 if outcome in (SAFE,UNSAFE,OTHER):
                     limit = 3 if CELLS[key[0]][0] == 4 else 2
                     require(n == limit and tick == last+100 and tick-assigned < remaining, 'RECOVERY_TAIL')
                 counts[key + ({NONEXPOSED:2,SAFE:3,UNSAFE:4,OTHER:5,TERMINAL:6,CENSORED:8}[outcome],)] += 1
             else:
                 raise ValueError('SCPHC_R4A_EVENT_KIND')
-        after = edge(); old = np.asarray(chunk['r3_counts'])
-        require(old.shape == (288,9) and old.dtype.kind in 'iu' and np.all(old >= 0), 'R3_SCHEMA')
+        after = edge(); _bind_edge(np,after,chunk['r3_after'],lanes)
+        old = np.asarray(chunk['r3_counts'])
+        require(old.shape == (288,9) and old.dtype.kind in 'iu' and np.all((old>=0)&(old<=length*lanes)) and not np.any(old[:,7]), 'R3_SCHEMA')
         require(np.array_equal(counts.sum(axis=(3,4)).reshape(288,9), old), 'R3_PROJECTION')
         a,e,no,s,u,o,t,iv,c = np.moveaxis(counts,-1,0)
         require(np.array_equal(before[...,0]+a,e+no+after[...,0]), 'UNEXPOSED_BALANCE')
