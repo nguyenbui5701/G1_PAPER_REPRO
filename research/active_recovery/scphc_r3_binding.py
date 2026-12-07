@@ -464,8 +464,9 @@ def read_prefix(np,report,old_reader):
     data=report.get('scphc_r3');old_rows=[x['extended'] for x in report.get('clear_chunks',[]) if 'extended' in x]
     if data is None:
         r.require(not old_rows,'MISSING_R3_REPORT');return dict(committed=0,old_only=0)
-    r.require(set(data)=={'initial','rows','summary'} and len(data['initial'])==24,'REPORT_SCHEMA')
-    active=dict(zip(_keys(),data['initial']));r.require(all(type(v) is int and 0<=v<5 for v in active.values()),'INITIAL')
+    r.require(set(data)=={'initial','rows','summary','contract_sha256'} and len(data['initial'])==24,'REPORT_SCHEMA')
+    r.require(data['contract_sha256']==_json_sha(numerical_contract()),'REPORT_CONTRACT')
+    active=dict(zip(_keys(),data['initial']));r.require(active==initial_levels(),'INITIAL')
     rows=data['rows'];r.require(0<=len(rows)<=len(old_rows)<=24 and len(old_rows)-len(rows)<=1,'PREFIX_LENGTH')
     edge=np.zeros((288,2),np.int64)
     for j,(row,old) in enumerate(zip(rows,old_rows)):
@@ -489,18 +490,21 @@ def read_prefix(np,report,old_reader):
 
 def report_summary(np,report,old_reader):
     data=report['scphc_r3'];initial=dict(zip(_keys(),data['initial']))
-    r.require(len(data['initial'])==24,'REPORT_INITIAL')
-    return read_training(np,data['rows'],[x['extended'] for x in report['clear_chunks']],initial,old_reader)
+    r.require(len(data['initial'])==24 and initial==initial_levels(),'REPORT_INITIAL')
+    r.require(data['contract_sha256']==_json_sha(numerical_contract()),'REPORT_CONTRACT')
+    summary=read_training(np,data['rows'],[x['extended'] for x in report['clear_chunks']],initial,old_reader)
+    summary['exposure']=combined_exposure(report['clear_exposure'],summary['legacy_dose'])
+    return summary
 
 def held_worker_sources(root,initial):
     """Project E2's held host worker and readers. No authorization or dispatch.
     Preserve E2 save-before-adjudication and the original independent reader.
     """
     from . import hard30_e2_ledger as e2
-    r.require(set(initial)==set(_keys()) and all(type(v) is int and 0<=v<5 for v in initial.values()),'WORKER_INITIAL')
+    r.require(initial==initial_levels(),'WORKER_INITIAL')
     src=e2.held_worker_sources(root)
     anchor="    cfg['ext_epoch_fn']=lambda epoch:cdf_for_epoch([z['extended'] for z in r['clear_chunks']],epoch)\n"
-    extra=("    r['scphc_r3']=dict(initial="+repr([initial[k] for k in _keys()])+",rows=[],summary=None)\n"
+    extra=("    r['scphc_r3']=dict(initial="+repr([initial[k] for k in _keys()])+",rows=[],summary=None,contract_sha256="+repr(_json_sha(numerical_contract()))+")\n"
            "    def sc3_publish(row):\n        r['scphc_r3']['rows'].append(row);persist()\n"
            "    cfg['sc3_controller']=sc3_controller_type(np,jax,"+repr(dict(initial))+",lambda index:r['clear_chunks'][index-1]['extended'],read_chunk,sc3_publish)\n")
     save="        adjudicate_saved_final(out,r,budget,(PTR_CLEAR_LAT_POLICY,PTR_CLEAR_LAT_FULL,PTR_CLEAR_LAT_MANIFEST),ptr_clear_lat_read_ledgers,h4x_file_pin)\n"
@@ -514,7 +518,13 @@ def held_worker_namespace(root,initial):
     """No production constructor, marker, or worker authority is supplied."""
     from . import hard30_e2_ledger as e2
     ns=e2.held_worker_namespace(root);src=held_worker_sources(root,initial)
-    ns.update(ptr_clear_lat_project_state=project_state,ptr_clear_lat_guarded_generated_source=generated_held_source,
+    from pathlib import Path
+    q=numerical_contract()
+    def spec():
+        return dict(id=q['id'],arm='cand',output=q['output'],rollouts=q['rollouts'],budget=q['budget'],parent_sha256=q['parent_sha256'],promotion_authorized=False)
+    ns.update(PTR_CLEAR_LAT_OUT=Path(q['output']),PTR_CLEAR_LAT_ROLE='IARL_V1_SCPHC_R3_CHILD_ROLE',
+              PTR_CLEAR_LAT_BOOT='IARL_V1_SCPHC_R3_BOOTSTRAP_SHA256',ptr_clear_lat_spec=spec,
+              ptr_clear_lat_project_state=project_state,ptr_clear_lat_guarded_generated_source=generated_held_source,
               sc3_controller_type=HeldController,sc3_report_summary=report_summary,sc3_read_prefix=read_prefix)
     for name,code in src.items():exec(compile(code,'<R3 held '+name+'>','exec'),ns)
     r.require(all(ns[name].__globals__ is ns for name in src),'WORKER_NAMESPACE')
@@ -532,6 +542,10 @@ def numerical_contract():
         parent_sha256='e1d50ae82a1ace09ebc4c14767b51eae0adb7ff996e49050b23840d1fb54c7b7',
         output='m463_runs/m470_h4_iarl_v1_scphc_r3',training=29884416,optimizer=4560,
         rollouts=[5,5,5,4]*6,lanes=8192,unroll=32,seed=1,
+        budget=dict(training=29884416,optimizer=4560,evaluation=12000,train_reset_lanes=65536,eval_reset_lanes=12),
+        final=dict(steps=65536000,adam=10000,normalizer=466616320),
+        resource=dict(watchdog_seconds=10800,gpu_total_mib=12288,gpu_peak_fraction_exclusive=.95,
+                      output_cap_bytes=512*1024**2,log_cap_bytes=16*1024**2,disk_reserve_bytes=2*1024**3),
         fractions=[.20,.48,.16,.08,.04,.04],initial=[list(k)+[v] for k,v in initial_levels().items()],
         levels=[list(v) for v in r.LEVELS],cdf=[list(r.level_cdf(k)) for k in range(5)],
         legacy_reserve=.20,legacy_first=[.45,.60],legacy_repeat=[.35,.60],upper_floor=.55,
@@ -581,13 +595,23 @@ def held_admission_manifest(root,search_path):
     No import of JAX/MJX, no reservation or execution. Target caller must
     use the pinned historical environment/bootstrap and verify parent archive.
     """
-    import sys
+    import subprocess
     from pathlib import Path
     from importlib.machinery import PathFinder
     from . import hard30 as h,hard30_e2_binding as e2,hard30_e2_ledger as el
     import m463_push_ppo_train as trainer
     r.require(trainer.ssrpc_static_no_native(),'ADMISSION_PREIMPORT')
     root=Path(root).resolve()
+    git=lambda *args:subprocess.check_output(['git',*args],cwd=root,timeout=30).decode().strip()
+    r.require(root==Path(__file__).resolve().parents[2] and git('symbolic-ref','--short','HEAD')=='experiment/iarl-v1-recovery'
+              and not git('status','--porcelain','--untracked-files=no'),'ADMISSION_HEAD')
+    bootstrap=trainer.ssrpc_bootstrap_identity(root)
+    r.require(bootstrap==trainer.PTR_R8A_STATIC_BOOT,'ADMISSION_BOOTSTRAP')
+    sources={}
+    for name in ('scphc_r3_held.py','scphc_r3_binding.py','test_scphc_r3_binding.py'):
+        path='research/active_recovery/'+name
+        value=(root/path).read_bytes().decode('utf8');pin=git('rev-parse','HEAD:'+path)
+        r.require(blob(value)==pin,'ADMISSION_SOURCE '+path);compile(value,'<R3 '+name+'>','exec');sources[name]=pin
     paths={}
     for package,relative in (('mujoco_playground','_src/locomotion/g1/joystick.py'),('brax','training/agents/ppo/train.py')):
         spec=PathFinder.find_spec(package,search_path)
@@ -602,7 +626,19 @@ def held_admission_manifest(root,search_path):
     workers=held_worker_sources(root,initial_levels())
     sha=lambda x:hashlib.sha256(x.encode('utf8')).hexdigest()
     r.require(trainer.ssrpc_static_no_native(),'ADMISSION_POSTIMPORT')
-    return dict(status='SCPHC_R3_SOURCE_MANIFEST_HELD',contract=numerical_contract(),contract_sha256=_json_sha(numerical_contract()),
+    return dict(status='SCPHC_R3_SOURCE_MANIFEST_HELD',head=git('rev-parse','HEAD'),bootstrap=bootstrap,source_blobs=sources,contract=numerical_contract(),contract_sha256=_json_sha(numerical_contract()),
                 steps={k:sha(v) for k,v in steps.items()},workers={k:sha(v) for k,v in workers.items()},
                 generated_sha256=sha(generated),brax_sha256=brax,parent=h.parent_evidence(root),
                 typed_restore_verified=False,native_verified=False,resource_verified=False,production_authorized=False)
+
+
+def combined_exposure(old,new):
+    """Final scientific-material status, not technical success or promotion."""
+    for key,n in (('checks',64),('hard30_checks',56),('extended_checks',108)):
+        r.require(len(old[key])==n and all(type(v) is bool for v in old[key].values()),'EXPOSURE_INVENTORY '+key)
+    r.require(len(new['checks'])==164 and all(type(v) is bool for v in new['checks'].values()),'EXPOSURE_DOSE_INVENTORY')
+    passed=all(all(old[k].values()) for k in ('checks','hard30_checks','extended_checks')) and all(new['checks'].values())
+    return dict(status='EXPOSURE_PASS' if passed else 'EXPOSURE_INCONCLUSIVE',
+                frozen_v1=sum(old['checks'].values()),legacy_hard=sum(old['hard30_checks'].values()),
+                extended=sum(old['extended_checks'].values()),actual_dose=sum(new['checks'].values()),
+                promotion_authorized=False)
