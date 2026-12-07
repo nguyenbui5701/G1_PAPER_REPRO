@@ -61,4 +61,33 @@ class TestBoundEvents(unittest.TestCase):
             r=j.write_group(d,0,x,447);meta=j.write_sidecar(d,'events_000.json',j.group_evidence(x,r,key,model,e,[1,2]),32768)
             with self.assertRaisesRegex(ValueError,'PHASE_DRIFT'):j.read_bound_group(d,r,meta,0,key,447,model)
 
+class TestModelSidecar(unittest.TestCase):
+    def fixture(self):
+        m={k:np.zeros(shape,np.float32) for k,shape in j.MODEL_FLOATS.items()}
+        m.update({k:np.zeros(shape,np.int32) for k,shape in j.MODEL_INTS.items()})
+        m['actuator_joint_ids']=np.arange(1,30,dtype=np.int32)
+        m['jnt_qposadr']=np.array([0]+list(range(7,36)),np.int32)
+        m['actuator_gear'][0,0]=-0.
+        m.update(disableflags=0,ngravcomp=0)
+        names=dict(actuators=['a%d'%i for i in range(29)],joints=['j%d'%i for i in range(30)])
+        return m,names
+    def test_model_roundtrip(self):
+        m,n=self.fixture();r=j.model_record(m,n);d=j.decode_model(r)
+        for k in j.MODEL_FLOATS: self.assertEqual(d[k].tobytes(),m[k].tobytes())
+        with tempfile.TemporaryDirectory() as path:
+            rec=j.write_sidecar(path,'model.json',r,65536)
+            self.assertEqual(j.read_sidecar(path,rec,'model.json',65536),r)
+    def test_model_dtype(self):
+        m,n=self.fixture();m['actuator_gear']=m['actuator_gear'].astype(np.float64)
+        with self.assertRaisesRegex(ValueError,'MODEL_FLOAT'):j.model_record(m,n)
+    def test_model_order(self):
+        m,n=self.fixture();m['actuator_joint_ids'][0]=2
+        with self.assertRaisesRegex(ValueError,'MODEL_R11_MAPPING'):j.model_record(m,n)
+    def test_model_flags(self):
+        m,n=self.fixture();m['jnt_limited'][0]=2
+        with self.assertRaisesRegex(ValueError,'MODEL_FLAG'):j.model_record(m,n)
+    def test_model_names(self):
+        m,n=self.fixture();n['joints'][1]=n['joints'][0]
+        with self.assertRaisesRegex(ValueError,'MODEL_NAMES'):j.model_record(m,n)
+
 if __name__=='__main__':unittest.main()

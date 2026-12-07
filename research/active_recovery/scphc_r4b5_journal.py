@@ -98,6 +98,10 @@ def replay_recovery(rows,key,model):
     masks=np.zeros(256,np.int64);pre_invalid_ticks=0
     command=np.asarray(ext.COMMANDS[motion],np.float32)
     phase=int(rows[0]['phase_target']);req(np.all(rows['phase_target']==phase),'PHASE_DRIFT')
+    # The previous post-state is the next pre-state: no AutoReset between rows.
+    req(np.array_equal(rows['pre_sample'][1:].view(np.uint32),rows['post_sample'][:-1].view(np.uint32)),'SAMPLE_CHAIN')
+    req(np.array_equal(rows['pre_commands'][1:].view(np.uint32),rows['post_commands'][:-1].view(np.uint32)),'COMMAND_CHAIN')
+    demands=[];usable_ticks=[];final_event=-1
     for x in rows:
         req(outcome=='pending','AFTER_CLOSE')
         age=int(x['age']);flags=dict(zip(FLAGS,map(bool,x['flags'])))
@@ -108,12 +112,13 @@ def replay_recovery(rows,key,model):
         req(flags['pre_live'],'PRESTATE')
         req(flags['changed']==bool(np.any(x['pre_commands'][0]!=x['post_commands'][0])),'CHANGED_BIND')
         req(flags['refresh']==(int(x['pre_step'])>=500),'REFRESH_BIND')
-        if not flags['terminal'] and not flags['refresh']:
-            req(int(x['post_step'])==age+1,'POST_CLOCK')
+        # The admitted wrapper length is strictly greater than the 500-tick horizon.
+        req(not flags['timeout'],'TIMEOUT_IMPOSSIBLE')
+        req(int(x['post_step'])==(0 if flags['terminal'] or flags['refresh'] else age+1),'POST_CLOCK')
         pre_invalid_ticks+=not flags['pre_valid']
         risk,risk_valid=ext.risk_pre(np,x['pre_sample'],x['pre_quat'],command,np.asarray(flags['pre_valid']))
         req(bool(risk_valid)==flags['risk_valid'] and 0<=x['risk']<=1 and
-            (flags['risk_valid'] or x['risk']==0),'RISK_REPLAY')
+            (abs(float(risk)-float(x['risk']))<=2e-6 if flags['risk_valid'] else x['risk']==0),'RISK_REPLAY')
         # Reject ambiguous adaptive risk at the decision boundary rather than
         # manufacture a categorical event from numerically divergent replay.
         if profile==5 and count>0 and due<=age<due+8 and due>=0 and bool(risk_valid):
@@ -126,7 +131,9 @@ def replay_recovery(rows,key,model):
         req(int(x['ordinal'])==(count+1 if event else 0),'ORDINAL')
         req(int(x['direction'])==(side if event else -1),'DIRECTION')
         req(x['magnitude']==np.float32(d['magnitudes'][count] if event else 0),'DOSE')
-        if event:count+=1;last=age
+        if event:
+            count+=1;last=age
+            if count==limit:final_event=age
         censor=flags['timeout'] or flags['refresh'] or not flags['sync'] or (flags['terminal'] and count==0)
         fail=not censor and flags['terminal'] and count>0
         req(flags['ext_censored']==(censor or (not fail and expire)),'EXPIRY')
@@ -143,10 +150,12 @@ def replay_recovery(rows,key,model):
         effort=b5.replay_bound_unit_effort(model,**{k:x[k] for k in ('request','ctrl','force','moment','gravcomp','applied')})
         request_ticks+=any(effort['request_excess']);demand_ticks+=any(effort['unit_demand_excess'])
         unknown_ticks+=not effort['all_actuated_joint_limits_known']
+        demands.append(effort['exact_unit_demand'][6:]);usable_ticks.append(a['usable'])
         rec=dict(row=row,motion=motion,command=command.tolist(),velocity=x['velocity'].tolist())
         if a['usable']:
             b3.motion_row(rec,motion);masks[a['mask']]+=1
-            if count==0 and 190<=age<=199:pre.append(rec)
+        # Retain a terminal/invalid/censored closing row in the baseline window.
+        if count==0 and 190<=age<=199:pre.append(rec)
         if count==limit and 91<=age-last<=100:
             post.append(dict(rec,row=dict(row,age=age-last)))
         if a['status']=='invalid':outcome='invalid'
@@ -160,7 +169,8 @@ def replay_recovery(rows,key,model):
     baseline=b3.window_attribution([z['row'] for z in pre],'pre')
     tail=b3.window_attribution([z['row'] for z in post],'post')
     comparison=b3.motion_comparison(pre,post,motion) if baseline['complete'] and tail['complete'] else None
-    return dict(key=key,rows=len(rows),push_count=count,outcome=outcome,baseline=baseline,tail=tail,
+    physical=physical_windows(rows,model,np.asarray(demands,np.float32),np.asarray(usable_ticks,bool),final_event)
+    return dict(key=key,rows=len(rows),push_count=count,outcome=outcome,baseline=baseline,tail=tail,physical=physical,
                 motion=comparison,reason_hist=masks.tolist(),request_ticks=request_ticks,
                 demand_ticks=demand_ticks,unknown_limit_ticks=unknown_ticks,pre_invalid_ticks=pre_invalid_ticks,mastery=None,
                 native_provenance_verified=False,calibration_authorized=False,numerical_approved=False)
@@ -273,3 +283,159 @@ def read_bound_group(folder,receipt,sidecar,index,key,cap,model_sha):
     req(evidence==group_evidence(rows,receipt,key,model_sha,evidence['events'],evidence['phase_rng']),'GROUP_BIND')
     req(np.all(rows['phase_target']==evidence['phase_target']),'PHASE_DRIFT')
     return rows,evidence
+
+
+MODEL_FLOATS={'actuator_gear':(29,6),'actuator_ctrlrange':(29,2),'actuator_forcerange':(29,2),
+              'jnt_actfrcrange':(30,2),'jnt_range':(30,2)}
+MODEL_INTS={'actuator_joint_ids':(29,),'actuator_trntype':(29,),'jnt_type':(30,),
+            'jnt_dofadr':(30,),'jnt_qposadr':(30,),'dof_jntid':(35,),
+            'actuator_ctrllimited':(29,),'actuator_forcelimited':(29,),
+            'jnt_actfrclimited':(30,),'jnt_actgravcomp':(30,),'jnt_limited':(30,)}
+MODEL_BITS=('actuator_ctrllimited','actuator_forcelimited','jnt_actfrclimited','jnt_actgravcomp','jnt_limited')
+
+def model_record(model,names):
+    """Canonical typed static model sidecar. No silent float64-to-float32 cast."""
+    req(set(model)==set(MODEL_FLOATS)|set(MODEL_INTS)|{'disableflags','ngravcomp'},'MODEL_KEYS')
+    req(type(names) is dict and set(names)=={'actuators','joints'},'MODEL_NAMES')
+    for k,n in (('actuators',29),('joints',30)):
+        v=names[k];req(type(v) is list and len(v)==n and len(set(v))==n and
+                       all(type(x) is str and 0<len(x)<=256 for x in v),'MODEL_NAMES')
+    fields={}
+    for k,shape in {**MODEL_FLOATS,**MODEL_INTS}.items():
+        a=np.asarray(model[k]);req(a.shape==shape,'MODEL_SHAPE_'+k)
+        if k in MODEL_FLOATS:
+            req(a.dtype==np.float32 and np.isfinite(a).all(),'MODEL_FLOAT_'+k);a=a.astype('<f4',copy=False)
+        else:
+            req(a.dtype.kind in 'biu' and np.all((a>=0)&(a<=2**31-1)),'MODEL_INT_'+k)
+            if k in MODEL_BITS:req(np.all(a<=1),'MODEL_FLAG_'+k)
+            a=a.astype('<i4')
+        fields[k]=a.tobytes().hex()
+    for k in ('disableflags','ngravcomp'):req(type(model[k]) is int and model[k]>=0,'MODEL_SCALAR')
+    req(model['disableflags']<2**16 and model['ngravcomp']<=2**31-1,'MODEL_SCALAR')
+    req(np.array_equal(model['jnt_qposadr'],[0]+list(range(7,36))) and
+        np.array_equal(model['actuator_joint_ids'],np.arange(1,30)),'MODEL_R11_MAPPING')
+    return dict(fields=fields,names=names,disableflags=model['disableflags'],ngravcomp=model['ngravcomp'])
+
+
+def decode_model(record):
+    req(type(record) is dict and set(record)=={'fields','names','disableflags','ngravcomp'},'MODEL_RECORD')
+    fields=record['fields'];req(type(fields) is dict and set(fields)==set(MODEL_FLOATS)|set(MODEL_INTS),'MODEL_FIELDS')
+    m={}
+    for k,shape in {**MODEL_FLOATS,**MODEL_INTS}.items():
+        raw=fields[k];req(type(raw) is str and len(raw)==8*int(np.prod(shape)),'MODEL_BYTES')
+        m[k]=np.frombuffer(bytes.fromhex(raw),dtype='<f4' if k in MODEL_FLOATS else '<i4').reshape(shape).copy()
+    m.update(disableflags=record['disableflags'],ngravcomp=record['ngravcomp'])
+    req(model_record(m,record['names'])==record,'MODEL_CANONICAL')
+    return m
+
+
+def validate_effort_model(model):
+    """Use the existing exact effort contract on a neutral synthetic row.
+    Verifies supported unit transmission, DOF map and limit ordering before resets;
+    not evidence of any actual physical solve. A nonzero-clamped zero is valid.
+    """
+    from . import scphc_r4b5 as b5
+    ids=np.asarray(model['actuator_joint_ids']);moment=np.zeros((29,35),np.float32)
+    moment[np.arange(29),ids+5]=1
+    ctrl_bounds=model['actuator_ctrlrange'];ctrl_limited=model['actuator_ctrllimited'].astype(bool)
+    force_bounds=model['actuator_forcerange'];force_limited=model['actuator_forcelimited'].astype(bool)
+    ctrl=np.where(ctrl_limited,np.clip(np.zeros(29,np.float32),ctrl_bounds[:,0],ctrl_bounds[:,1]),np.float32(0))
+    force=np.where(force_limited,np.clip(np.zeros(29,np.float32),force_bounds[:,0],force_bounds[:,1]),np.float32(0))
+    demand=np.zeros(35,np.float32);demand[ids+5]=force
+    jids=model['dof_jntid'];lim=model['jnt_actfrclimited'][jids].astype(bool);bounds=model['jnt_actfrcrange'][jids]
+    applied=np.where(lim,np.clip(demand,bounds[:,0],bounds[:,1]),demand)
+    return b5.replay_bound_unit_effort(model,request=ctrl,ctrl=ctrl,force=force,moment=moment,gravcomp=np.zeros(35,np.float32),applied=applied)
+
+
+def bind_native_outcome(label,actual):
+    """E2 survival closure vs strict recovery. Invalid evidence cannot pass."""
+    from . import hard30_extended as ext
+    expected={'safe':ext.SUCCESS,'live_unsafe':ext.SUCCESS,'live_other':ext.SUCCESS,
+              'terminal':ext.FAILED,'nonexposed':ext.CENSORED,'censored':ext.CENSORED}
+    req(type(actual) is int and label in expected and actual==expected[label],'NATIVE_REPLAY_OUTCOME')
+    return True
+
+
+def _threefry(key,x0,x1):
+    """Scalar unsigned-32 Threefry2x32, independent of JAX/XLA."""
+    mask=(1<<32)-1;k0,k1=key;ks=(k0,k1,k0^k1^0x1BD11BDA)
+    a=(x0+k0)&mask;b=(x1+k1)&mask
+    for block in range(5):
+        for r in ((13,15,26,6) if block%2==0 else (17,29,16,24)):
+            a=(a+b)&mask;b=(((b<<r)|(b>>(32-r)))&mask)^a
+        a=(a+ks[(block+1)%3])&mask;b=(b+ks[(block+2)%3]+block+1)&mask
+    return a,b
+
+
+def _split_key(key,n,partitionable):
+    if partitionable:return [_threefry(key,0,i) for i in range(n)]
+    pairs=[_threefry(key,i,i+n) for i in range(n)]
+    words=[p[0] for p in pairs]+[p[1] for p in pairs]
+    return list(zip(words[::2],words[1::2]))
+
+
+def phase_from_reset(reset_rng,partitionable):
+    """Pinned JAX 0.4.35 split(...,8)[3], then randint(0,3,int32).
+    Both Threefry modes explicit; no JAX imports in reader.
+    Full seed-to-reset derivation is bound separately by bind_reset_seed().
+    """
+    req(type(partitionable) is bool and type(reset_rng) is list and len(reset_rng)==2 and
+        all(type(x) is int and 0<=x<2**32 for x in reset_rng),'PHASE_RESET_RNG')
+    phase=_split_key(reset_rng,8,partitionable)[3]
+    k1,k2=_split_key(phase,2,partitionable)
+    def bits(key):
+        a,b=_threefry(key,0,0)
+        return a^b if partitionable else a
+    # For span 3, 2**32 mod 3 == 1.
+    return list(phase),(bits(k1)%3+bits(k2)%3)%3
+
+
+def bind_phase(reset_rng,partitionable,evidence):
+    key,target=phase_from_reset(reset_rng,partitionable)
+    req(evidence['phase_rng']==key and evidence['phase_target']==target,'PHASE_REPLAY')
+    return True
+
+
+def bind_reset_seed(seed,reset_rng,partitionable):
+    """Pinned Joystick.reset: 7 split calls, then _get_obs: 5 split calls.
+    Coverage/IARL/episode reset and descriptor bridge do not consume RNG.
+    """
+    req(type(seed) is int and 0<=seed<2**32 and type(partitionable) is bool,'RESET_SEED')
+    key=(0,seed)
+    for _ in range(12):key=_split_key(key,2,partitionable)[0]
+    req(reset_rng==list(key),'RESET_SEED_REPLAY')
+    return True
+
+
+def physical_windows(rows,model,demand,usable,final_event):
+    """Descriptive observed-range severity, duration and reserve. No new gate.
+    Distinguish requested position, stored force, reconstructed demand and
+    measured generalized applied effort. Unlimited axes report None, not zero.
+    Durations are contiguous *control ticks*, not MJX substep saturation.
+    """
+    axes=(('request',rows['request'],model['actuator_ctrlrange'],model['actuator_ctrllimited']),
+          ('joint_position',rows['joint'],model['jnt_range'][1:],model['jnt_limited'][1:]),
+          ('actuator_force',rows['force'],model['actuator_forcerange'],model['actuator_forcelimited']),
+          ('joint_demand',demand,model['jnt_actfrcrange'][1:],model['jnt_actfrclimited'][1:]),
+          ('joint_applied',rows['applied'][:,6:],model['jnt_actfrcrange'][1:],model['jnt_actfrclimited'][1:]))
+    age=rows['age'].astype(np.int32)
+    selections={'all_usable':usable,'baseline':usable&(age>=190)&(age<=199),
+                'tail':usable&(final_event>=0)&(age>=final_event+91)&(age<=final_event+100)}
+    result={}
+    for window,mask in selections.items():
+        summary=dict(usable_ticks=int(mask.sum()),ranges={})
+        for name,values,bounds,limited in axes:
+            x=values.astype(np.float64);b=np.asarray(bounds,np.float64);known=np.asarray(limited,bool)
+            req(x.shape==(len(rows),29) and b.shape==(29,2) and known.shape==(29,) and np.all(~known|(b[:,0]<=b[:,1])),'WINDOW_RANGE')
+            margin=np.minimum(x-b[:,0],b[:,1]-x);over=np.maximum(-margin,0.)
+            excess=mask[:,None]&known&(over>0);at_bound=mask[:,None]&known&(margin==0)
+            run=np.zeros(29,np.int32);longest=run.copy()
+            for flags in excess:
+                run=np.where(flags,run+1,0);longest=np.maximum(longest,run)
+            def vector(v):return [v[k].item() if known[k] and mask.any() else None for k in range(29)]
+            summary['ranges'][name]=dict(excess_ticks=vector(excess.sum(0)),longest_excess_ticks=vector(longest),
+                at_bound_ticks=vector(at_bound.sum(0)),max_excess=vector(np.max(np.where(mask[:,None],over,0.),axis=0)),
+                min_signed_margin=vector(np.min(np.where(mask[:,None],margin,np.inf),axis=0)))
+        result[window]=summary
+    return dict(windows=result,hardware_reserve_verified=False,thresholds_approved=False,
+                duration_unit='control_ticks_0.02s',force_epoch='last_forward_solve',joint_position_epoch='post_integration')
