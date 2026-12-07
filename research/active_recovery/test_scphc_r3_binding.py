@@ -111,9 +111,30 @@ class Tests(unittest.TestCase):
         rows,old,_=ReaderTests().rows();a=np.asarray(rows[0]['before']);a[0,0]=1
         with self.assertRaises(ValueError):b.bind_edges(np,a,np.asarray(rows[0]['after']),old[0])
 
+
+    def test_epoch_promotes_only_on_committed_calibrated_recovery(self):
+        import copy
+        rows,_,active=ReaderTests().rows();part=copy.deepcopy(rows[:4]);level=active[2,0]
+        for j in (0,2):
+            half=j//2;counts=np.asarray(part[j]['counts']);counts[level*2+half,[0,1,3]]=16;part[j]['counts']=counts.tolist()
+            cal=np.asarray(part[j]['cal']);cal[half]=[16,16];part[j]['cal']=cal.tolist()
+            dose=np.asarray(part[j]['dose']);dose[6:8,2]=16;part[j]['dose']=dose.tolist()
+            old=part[j]['old_metrics'].copy()
+            for key in ('assigned_1','executed_1','success','dir_1_2','dir_2_2'):old['ext_cell_2_0_'+key]=16
+            part[j]['old_metrics']=old
+        out=b.epoch_counters(np,part,1,active)
+        self.assertEqual(out[2,0]['next'],level+1);self.assertEqual(out[2,0]['reason'],'PROMOTE')
+        part[2]['cal'][1][1]=0;out=b.epoch_counters(np,part,1,active)
+        self.assertEqual(out[2,0]['next'],level);self.assertEqual(out[2,0]['reason'],'HOLD_CALIBRATION')
+    def test_combined_exposure_cannot_hide_dose_failure(self):
+        old={k:{str(i):True for i in range(n)} for k,n in (('checks',64),('hard30_checks',56),('extended_checks',108))}
+        new={'checks':{str(i):True for i in range(164)}}
+        self.assertEqual(b.combined_exposure(old,new)['status'],'EXPOSURE_PASS')
+        new['checks']['0']=False;self.assertEqual(b.combined_exposure(old,new)['status'],'EXPOSURE_INCONCLUSIVE')
+
 class ReaderTests(unittest.TestCase):
     def rows(self):
-        keys=b._keys();active=dict.fromkeys(keys,2);want=np.array([2]*24,dtype='<i4');sha=b.hashlib.sha256(want.tobytes()).hexdigest();oldmetrics={};oldedge={}
+        keys=b._keys();active=b.initial_levels();want=np.array([active[k] for k in keys],dtype='<i4');sha=b.hashlib.sha256(want.tobytes()).hexdigest();oldmetrics={};oldedge={}
         for p,m in keys:
             k=f'{p}_{m}';oldedge[k]=dict(pending=[0,0,0],live=0,exposed=0,final=0);prefix='ext_cell_'+k+'_'
             oldmetrics.update({prefix+v:0 for v in ('assigned_1','executed_1','success','failed','censored','censored_exposed','tail_second_100')})
@@ -134,7 +155,7 @@ class ReaderTests(unittest.TestCase):
         rows,olds,active=self.rows();olds[2]=dict(olds[2],source='DEV')
         with self.assertRaises(ValueError):b.read_training(np,rows,olds,active,lambda *args:None)
     def test_partial_prefix(self):
-        rows,olds,active=self.rows();report=dict(scphc_r3=dict(initial=[2]*24,rows=rows[:4],summary=None),clear_chunks=[dict(extended=x) for x in olds[:5]])
+        rows,olds,active=self.rows();report=dict(scphc_r3=dict(initial=[active[k] for k in b._keys()],rows=rows[:4],summary=None,contract_sha256=b._json_sha(b.numerical_contract())),clear_chunks=[dict(extended=x) for x in olds[:5]])
         self.assertEqual(b.read_prefix(np,report,lambda *args:None),dict(committed=4,old_only=1))
         report['clear_chunks'].append(dict(extended=olds[5]))
         with self.assertRaises(ValueError):b.read_prefix(np,report,lambda *args:None)
