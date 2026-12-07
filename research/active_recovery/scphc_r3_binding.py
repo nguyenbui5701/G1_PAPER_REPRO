@@ -9,14 +9,14 @@ except ImportError:
     import scphc_r3_held as r
 
 PENDING, SAFE, UNSAFE, OTHER, TERMINAL, INVALID, CENSORED, NONEXPOSED, INACTIVE = range(9)
-CARRY = ('level','half','outcome','streak','unsafe','old_chain')
+CARRY = ('level','half','outcome','streak','unsafe','old_chain','cal_streak')
 FIELDS = tuple('sc3_'+side+'_'+k for side in ('pre','post') for k in CARRY)+('sc3_draw','sc3_active','sc3_legacy_mag')
 PINS = {'hard30.py':'7c6a37fa497ff42a30d489efaf06810c4c36aa90',
         'hard30_e2_binding.py':'5fdb47ea56f97de43dc58da69122ef39bc06e5e5',
         'hard30_e2_ledger.py':'2e479f56b2459b6c141e4c7f336056597c0a95ab'}
 
 def blank(xp,shape=()):
-    return {k:xp.full(shape,v,xp.int32) for k,v in zip(CARRY,(-1,0,INACTIVE,0,0,0))}
+    return {k:xp.full(shape,v,xp.int32) for k,v in zip(CARRY,(-1,0,INACTIVE,0,0,0,0))}
 
 def init_info(xp,info):
     s=blank(xp)
@@ -42,7 +42,7 @@ def assignment(xp,old,boundary,p,m,active,half,draw):
     table=xp.asarray([r.level_cdf(k) for k in range(5)],xp.float32)
     level=xp.sum(draw[...,None]>=table[xp.clip(active,0,4)],axis=-1).astype(i)
     start=dict(level=xp.where(hard,level,-1),half=xp.where(hard,half,0),
-               outcome=xp.where(hard,PENDING,INACTIVE),streak=xp.zeros_like(p),unsafe=xp.zeros_like(p),old_chain=xp.where(hard,1,0))
+               outcome=xp.where(hard,PENDING,INACTIVE),streak=xp.zeros_like(p),unsafe=xp.zeros_like(p),old_chain=xp.where(hard,1,0),cal_streak=xp.zeros_like(p))
     return {k:xp.where(boundary,start[k],old[k]).astype(i) for k in CARRY}
 
 def prepare(xp,info,boundary,ext_s,event,magnitude,draw):
@@ -69,7 +69,9 @@ def advance(xp,pre,x):
     valid=(x['iarl_post_valid']==1)&xp.all(xp.isfinite(sample),axis=-1)&xp.all(sample[...,:2]>=0,axis=-1)
     valid=valid&xp.isfinite(tilt)&(tilt>=0)&(tilt<=180)&xp.isfinite(lin)&(lin>=0)&(lin<=1)&xp.isfinite(ang)&(ang>=0)&(ang<=f(.75))
     valid=valid&((x['iarl_safe']==0)|(x['iarl_safe']==1))
-    bad=live&(~valid|(~sync&~refresh&~timeout))
+    # Native command change is a recorded censor, not a proxy success.
+    changed=x['h4_changed']==1
+    bad=live&(~valid|(~sync&~refresh&~timeout&~changed))
     tick=live&~event&(n==limit);k=age-last
     tail=tick&(k>=91)&(k<=100)
     good=safe&(xp.max(sample[...,:2],axis=-1)>=f(r.LOAD))&(tilt<=15)&(lin>=f(r.TRACK_L))&(ang>=f(r.TRACK_A))
@@ -78,12 +80,15 @@ def advance(xp,pre,x):
     old,_,_=r.actual_dose_masks(xp,hard,event,pre['level'],x['ext_pre_count']+i(1),x['m463_magnitude'])
     chain=xp.where(live&event,((pre['old_chain']==1)&old).astype(i),pre['old_chain'])
     done=tick&(k==100)
-    outcome=xp.where(bad,INVALID,xp.where(refresh|timeout,xp.where(n>0,CENSORED,NONEXPOSED),
+    outcome=xp.where(bad,INVALID,xp.where(refresh|timeout|changed,xp.where(n>0,CENSORED,NONEXPOSED),
               xp.where(terminal,xp.where(n>0,TERMINAL,NONEXPOSED),xp.where(cens,xp.where(n>0,CENSORED,NONEXPOSED),
               xp.where(done,xp.where(unsafe==1,UNSAFE,xp.where(streak==10,SAFE,OTHER)),PENDING)))))
     outcome=xp.where(live,outcome,pre['outcome']).astype(i)
     bad=bad|(hard&event&~live)|(tick&((k<1)|(k>100)))
-    return dict(pre,outcome=outcome,streak=streak.astype(i),unsafe=unsafe.astype(i),old_chain=chain.astype(i)),bad
+    cal_tick=live&~event&(n==0)&(age>=190)&(age<=199)
+    cal_good=valid&sync&good&~terminal&~timeout&~refresh&~changed
+    cal_streak=xp.where(cal_tick,xp.where(cal_good,xp.minimum(pre['cal_streak']+1,10),0),pre['cal_streak'])
+    return dict(pre,outcome=outcome,streak=streak.astype(i),unsafe=unsafe.astype(i),old_chain=chain.astype(i),cal_streak=cal_streak.astype(i)),bad
 
 def finish(xp,info):
     pre={k:info['sc3_pre_'+k] for k in CARRY};post,_=advance(xp,pre,info)
@@ -115,7 +120,7 @@ def recovery_bad(xp,data,before,after):
     want=assignment(xp,previous,b,p,m,active,half[:,None],draw)
     for k in CARRY:bad=bad|(pre[k]!=want[k])
     bad=bad|(b&(previous['outcome']==PENDING))
-    bad=bad|(hard&((pre['half']<1)|(pre['half']>2)|(pre['outcome']<PENDING)|(pre['outcome']>NONEXPOSED)|(pre['streak']<0)|(pre['streak']>10)|(pre['unsafe']<0)|(pre['unsafe']>1)|(pre['old_chain']<0)|(pre['old_chain']>1)))
+    bad=bad|(hard&((pre['half']<1)|(pre['half']>2)|(pre['outcome']<PENDING)|(pre['outcome']>NONEXPOSED)|(pre['streak']<0)|(pre['streak']>10)|(pre['unsafe']<0)|(pre['unsafe']>1)|(pre['old_chain']<0)|(pre['old_chain']>1)|(pre['cal_streak']<0)|(pre['cal_streak']>10)))
     bad=bad|(~hard&(pre['outcome']!=INACTIVE))
     bad=bad|r.actual_dose_bad(xp,hard,event,pre['level'],x['ext_pre_count']+i(1),x['sc3_legacy_mag'],x['m463_magnitude'])
     expected,invalid=advance(xp,pre,x);bad=bad|invalid|(expected['outcome']==INVALID)
@@ -193,8 +198,12 @@ def compact_reduce(xp,x,valid):
     old,sentinel,light=r.actual_dose_masks(xp,hard,event,level,ordinal,x['m463_magnitude'])
     dose_idx=(cell*6+x['m463_direction'])*3+ordinal-1
     dose=xp.stack([histogram(xp,dose_idx,z&valid,432) for z in (old,sentinel,light)],axis=-1)
-    tail=hard&(x['sc3_pre_old_chain']==1)&(x['h4_tick_kind']==2)&(x['h4_tick_age']==100)&(x['h4_tick_survived']==1)
-    return dict(sc3_counts=counts,sc3_dose=dose,sc3_old_tail=histogram(xp,cell,tail&valid,24))
+    tail=hard&(x['ext_pre_count']==2)&(x['sc3_pre_old_chain']==1)&(x['h4_tick_kind']==2)&(x['h4_tick_age']==100)&(x['h4_tick_survived']==1)
+    cal=hard&(x['sc3_pre_outcome']==PENDING)&(x['sc3_post_outcome']==PENDING)&(x['ext_pre_age']==199)&(x['ext_post_count']==0)&~event
+    ci=cell*2+half-1
+    cal_counts=xp.stack([histogram(xp,ci,z&valid,48) for z in (cal,cal&(x['sc3_post_cal_streak']==10))],axis=-1)
+    upper=histogram(xp,dose_idx,sentinel&(x['m463_magnitude']>=xp.float32(.55))&valid,432)
+    return dict(sc3_counts=counts,sc3_dose=dose,sc3_old_tail=histogram(xp,cell,tail&valid,24),sc3_cal=cal_counts,sc3_upper=upper)
 
 def snapshot(np,info):
     """Host edge from committed state, not prepared next episode."""
@@ -231,14 +240,14 @@ def read_chunk(np,counts,dose,tail,before,after,old_metrics,cap,half):
     for j,(p,m) in enumerate(keys):
         v=lambda k:old_metrics[f'ext_cell_{p}_{m}_{k}']
         r.require(int(z[j,0])==v('assigned_1') and int(z[j,1])==v('executed_1'),'E2_ASSIGN_BIND')
-        r.require(int(z[j,3:6].sum())==v('success') and int(z[j,6])==v('failed') and int(z[j,2]+z[j,8])==v('censored'),'E2_OUTCOME_BIND')
+        r.require(int(z[j,3:6].sum())==v('success') and int(z[j,6])==v('failed') and int(z[j,2]+z[j,8])==v('censored') and int(z[j,8])==v('censored_exposed'),'E2_OUTCOME_BIND')
         for direction in range(6):
             for ordinal in range(3):
                 r.require(int(d[j,direction,ordinal,0]+d[j,direction,ordinal,2])==v(f'dir_{ordinal+1}_{direction}'),'E2_DOSE_BIND')
         r.require(int(tail[j])<=v('tail_second_100'),'E2_TAIL_BIND')
     return True
 
-def epoch_counters(np,rows,epoch,active,calibration):
+def epoch_counters(np,rows,epoch,active):
     """Rebuild R3 cohort counters from accepted E2-linked chunks. Caller must
     independently verify the actual E2 committed chunk and persist its identity.
     Pending lanes at final reset stay unresolved in progression denominator.
@@ -254,6 +263,7 @@ def epoch_counters(np,rows,epoch,active,calibration):
         for k,key in enumerate(r.CELLS):
             x=dict(zip(COUNT_NAMES,map(int,total[k])));x.update(pending_unexposed=int(edge[k,0]),pending_exposed=int(edge[k,1]));cells[key]=x
         chunks.append(dict(epoch=epoch,index=row['index'],source='TRAIN',committed=True,guarded=True,cells=cells))
+    calibration=calibration_from_rows(np,rows)
     return r.epoch_reference(chunks,epoch,active,calibration)
 
 # Private native namespace; importing this module never imports JAX.
@@ -293,7 +303,7 @@ def reduce(xp,reward,x,bad,valid):
     from . import hard30_e2_ledger as e2
     out=e2.reduce(xp,reward,x,bad,valid);out.update(compact_reduce(xp,x,valid));return out
 
-PACKED=('sc3_counts','sc3_dose','sc3_old_tail')
+PACKED=('sc3_counts','sc3_dose','sc3_old_tail','sc3_cal','sc3_upper')
 CONTEXT_KEYS=('sc3_carry','sc3_active_table','sc3_half_now')
 
 def generator_projection(base,fields,carry):
@@ -313,7 +323,7 @@ def generator_projection(base,fields,carry):
         ('from research.active_recovery.hard30_e2_ledger import actual_batch,reduce','from research.active_recovery.scphc_r3_binding import actual_batch,reduce'),
         ("k.startswith(('r12_','ptr_','iarl_','hard30_','ext_cell_'))","k.startswith(('r12_','ptr_','iarl_','hard30_','ext_cell_','sc3_'))"),
         ('    ext_epoch_fn=None,\n','    ext_epoch_fn=None,\n    sc3_controller=None,\n'),
-        (before,"      if sc3_controller is None: raise RuntimeError('SCPHC_R3_CONTROLLER_HELD')\n      carry=(carry[0],sc3_controller.prepare(jnp,carry[1],ext_epoch_index,idx+1),carry[2])\n"+before),
+        (before,before+"      if sc3_controller is None: raise RuntimeError('SCPHC_R3_CONTROLLER_HELD')\n      carry=(carry[0],sc3_controller.prepare(jnp,carry[1],ext_epoch_index,idx+1),carry[2])\n"),
         (old,new),
         (after,"      sc3_controller.commit(carry[1],ext_epoch_index,idx+1,metrics,sc3_payload)\n"+after)))
     r.require(s.count("raise RuntimeError('SCPHC_R3_GENERATED_EXECUTION_HELD')")==1 and s.count('jax.lax.cond(r12_valid,r12_update,r12_reject,None)')==1,'GENERATOR_HOLD')
@@ -339,7 +349,7 @@ def project_state(state,jax,np,*,reset=False):
     r.require(table.shape==(1,8192,24) and table.dtype==np.int32 and half.shape==(1,8192) and half.dtype==np.int32,'STATE_CONTEXT')
     if reset:
         vals={k:np.asarray(jax.device_get(v)) for k,v in carry.items()}
-        r.require(all(np.all(vals[k]==v) for k,v in zip(CARRY,(-1,0,INACTIVE,0,0,0))),'RESET_CARRY')
+        r.require(all(np.all(vals[k]==v) for k,v in zip(CARRY,(-1,0,INACTIVE,0,0,0,0))),'RESET_CARRY')
         r.require(np.all(np.asarray(jax.device_get(table))==-1) and np.all(np.asarray(jax.device_get(half))==0),'RESET_CONTEXT')
     return e2.project_state(state.replace(info=info),jax,np,reset=reset)
 
@@ -354,9 +364,15 @@ def legacy_dose_report(np,rows):
                 for ordinal in (1,2):
                     checks[f'half_{half}_old_dose_{m}_{direction}_{ordinal}']=bool(sum(d[(p-2)*6+m,direction,ordinal-1,0] for p in (2,4,5))>0)
         checks[f'half_{half}_old_dose_tail100']=bool(tail.sum()>0)
-    return dict(checks=checks,all_subset_covered=all(checks.values()),full_exposure_authorized=False)
+        for j,(p,m) in enumerate(_keys()):
+            for ordinal in range(1,4 if p==4 else 3):
+                checks[f'half_{half}_old_dose_profile_{p}_{m}_{ordinal}']=bool(d[j,:,ordinal-1,0].sum()>0)
+        upper=sum((np.asarray(x['upper']) for x in part),np.zeros(432,np.int64)).reshape(24,6,3)
+        for ordinal in (1,2,3):checks[f'half_{half}_upper_055_{ordinal}']=bool(upper[:,:,ordinal-1].sum()>0)
+    r.require(len(checks)==164,'DOSE_FLOOR_INVENTORY')
+    return dict(checks=checks,all_subset_covered=all(checks.values()),status='PROSPECTIVE_PASS' if all(checks.values()) else 'PROSPECTIVE_INCONCLUSIVE',full_exposure_authorized=False)
 
-# Host-only callbacks. Numerical calibration is deliberately not authorized here.
+# Host-only callbacks. Numerical contract remains HELD until separate Owner GO.
 def _json_sha(value):
     import json
     return hashlib.sha256(json.dumps(value,sort_keys=True,separators=(',',':'),allow_nan=False).encode()).hexdigest()
@@ -380,7 +396,7 @@ def verified_old(np,old,index,reader):
 
 class HeldController:
     """Generated host hook implementation. No production admission or dispatch.
-    Calibration remains UNKNOWN until an approved TRAIN-only algorithm exists.
+    Calibration is derived only from prior committed TRAIN pre-push windows.
     publish must durably persist records; no implicit file/marker mutations.
     """
     def __init__(self,np,jax,initial,old_provider,old_reader,publish):
@@ -393,7 +409,7 @@ class HeldController:
         r.require(type(epoch) is int and 1<=epoch<=6 and type(chunk) is int and 1<=chunk<=4 and self.pending is None,'CHUNK_PREPARE')
         index=(epoch-1)*4+chunk;r.require(index==len(self.rows)+1,'CHUNK_ORDER')
         if chunk==1 and epoch>1:
-            res=epoch_counters(np,self.rows[-4:],epoch-1,self.active,dict.fromkeys(_keys(),'UNKNOWN'))
+            res=epoch_counters(np,self.rows[-4:],epoch-1,self.active)
             self.active={k:v['next'] for k,v in res.items()}
         half=1 if chunk<=2 else 2;edge=state_edge(np,self.jax,state)
         expected=np.zeros((288,2),np.int32) if chunk==1 else np.asarray(self.rows[-1]['after'])
@@ -411,11 +427,13 @@ class HeldController:
         n=(5,5,5,4)[chunk-1]
         r.require(float(metrics['r12_chunk_failed'])==0 and float(metrics['iarl_committed'])==n and float(metrics['iarl_rejected'])==0,'COMMIT_REJECTED')
         old=self.old_provider(index);sha=verified_old(np,old,index,self.old_reader)
-        counts,dose,tail=(np.asarray(self.jax.device_get(payload[k])) for k in PACKED)
+        counts,dose,tail,cal,upper=(np.asarray(self.jax.device_get(payload[k])) for k in PACKED)
         after=state_edge(np,self.jax,state)
         r.require(context_receipt(np,self.jax,state,self.active,q['half'])==q['context_sha'],'COMMIT_CONTEXT')
         read_chunk(np,counts,dose,tail,np.asarray(q['before']),after,old['metrics'],n*262144,q['half'])
-        row=dict(q,source='TRAIN',committed=True,guarded=True,committed_rollouts=n,old_sha=sha,old_metrics=old['metrics'],counts=counts.tolist(),dose=dose.tolist(),tail=tail.tolist(),after=after.tolist())
+        bind_edges(np,np.asarray(q['before']),after,old)
+        row=dict(q,source='TRAIN',committed=True,guarded=True,committed_rollouts=n,old_sha=sha,old_metrics=old['metrics'],counts=counts.tolist(),dose=dose.tolist(),tail=tail.tolist(),cal=cal.tolist(),upper=upper.tolist(),after=after.tolist())
+        calibration_from_rows(np,self.rows[(index-1)//4*4:]+[row])
         # Publish only after old and new ledgers agree. Exceptions stop the path.
         self.publish(row);self.rows.append(row);self.pending=None
 
@@ -432,12 +450,13 @@ def read_training(np,rows,old_rows,initial,old_reader):
             r.require(row['old_sha']==verified_old(np,old,index,old_reader) and row['old_metrics']==old['metrics'],'OLD_BIND')
             if j: r.require(old['before']==oldpart[j-1]['after'],'OLD_EDGE_CHAIN')
             else: r.require(all(not any(v['pending']) and v['live']==v['exposed']==v['final']==0 for v in old['before'].values()),'OLD_RESET_EDGE')
+            bind_edges(np,np.asarray(row['before']),np.asarray(row['after']),old)
             want=np.asarray([active[k] for k in _keys()],dtype='<i4')
             r.require(row['active']==want.tolist() and row['context_sha']==hashlib.sha256(want.tobytes()).hexdigest() and row['half']==(1 if j<2 else 2) and row['committed_rollouts']==(5,5,5,4)[j],'APPLIED_CONTEXT_BIND')
-        result=epoch_counters(np,part,epoch,active,dict.fromkeys(_keys(),'UNKNOWN'))
-        epochs.append(dict(epoch=epoch,host_reset_unresolved=part[-1]['after'],next_active=[result[k]['next'] for k in _keys()],reasons=[result[k]['reason'] for k in _keys()]))
+        result=epoch_counters(np,part,epoch,active)
+        epochs.append(dict(epoch=epoch,host_reset_unresolved=part[-1]['after'],next_active=[result[k]['next'] for k in _keys()],reasons=[result[k]['reason'] for k in _keys()],calibration=[calibration_from_rows(np,part)[k] for k in _keys()]))
         if epoch<6:active={k:result[k]['next'] for k in _keys()}
-    return dict(epochs=epochs,legacy_dose=legacy_dose_report(np,rows),calibration='UNKNOWN',production_authorized=False,promotion_authorized=False)
+    return dict(epochs=epochs,legacy_dose=legacy_dose_report(np,rows),calibration='TRAIN_PRE_PUSH_100_199',production_authorized=False,promotion_authorized=False)
 
 def read_prefix(np,report,old_reader):
     """Validate persisted complete R3 prefix; a one-chunk old-only STOP is
@@ -454,7 +473,7 @@ def read_prefix(np,report,old_reader):
         if chunk==1:
             edge=np.zeros((288,2),np.int64)
             if epoch>1:
-                res=epoch_counters(np,rows[j-4:j],epoch-1,active,dict.fromkeys(_keys(),'UNKNOWN'))
+                res=epoch_counters(np,rows[j-4:j],epoch-1,active)
                 active={k:v['next'] for k,v in res.items()}
         r.require(row['index']==index and row['source']=='TRAIN' and row['committed'] is True and row['guarded'] is True,'PREFIX_PROVENANCE')
         r.require(row['old_sha']==verified_old(np,old,index,old_reader) and row['old_metrics']==old['metrics'],'PREFIX_OLD_BIND')
@@ -464,7 +483,8 @@ def read_prefix(np,report,old_reader):
         r.require(row['active']==want.tolist() and row['context_sha']==hashlib.sha256(want.tobytes()).hexdigest() and row['half']==half and row['committed_rollouts']==n,'PREFIX_CONTEXT')
         counts,dose,tail,before,after=(np.asarray(row[k]) for k in ('counts','dose','tail','before','after'))
         r.require(np.array_equal(before,edge),'PREFIX_EDGE')
-        read_chunk(np,counts,dose,tail,before,after,old['metrics'],n*262144,half);edge=after
+        read_chunk(np,counts,dose,tail,before,after,old['metrics'],n*262144,half)
+        bind_edges(np,before,after,old);calibration_from_rows(np,rows[(j//4)*4:j+1]);edge=after
     return dict(committed=len(rows),old_only=len(old_rows)-len(rows))
 
 def report_summary(np,report,old_reader):
@@ -499,3 +519,90 @@ def held_worker_namespace(root,initial):
     for name,code in src.items():exec(compile(code,'<R3 held '+name+'>','exec'),ns)
     r.require(all(ns[name].__globals__ is ns for name in src),'WORKER_NAMESPACE')
     return ns
+
+
+# Proposed exact numerical contract; no runtime authority or launch command.
+def initial_levels():
+    # L3 only for the two double-push motions investigated in A2. Other
+    # cells L2 is a conservative design choice, not a diagnostic ranking.
+    return {(p,m):2 if p==2 and m in (0,3) else 1 for p,m in _keys()}
+
+def numerical_contract():
+    return dict(id='H4-IARL-V1-SCPHC-R3',arm='cand',parent='m463_runs/m470_h4_m37_iarl_v1_r2',
+        parent_sha256='e1d50ae82a1ace09ebc4c14767b51eae0adb7ff996e49050b23840d1fb54c7b7',
+        output='m463_runs/m470_h4_iarl_v1_scphc_r3',training=29884416,optimizer=4560,
+        rollouts=[5,5,5,4]*6,lanes=8192,unroll=32,seed=1,
+        fractions=[.20,.48,.16,.08,.04,.04],initial=[list(k)+[v] for k,v in initial_levels().items()],
+        levels=[list(v) for v in r.LEVELS],cdf=[list(r.level_cdf(k)) for k in range(5)],
+        legacy_reserve=.20,legacy_first=[.45,.60],legacy_repeat=[.35,.60],upper_floor=.55,
+        calibration=dict(window=[100,199],last_ten=[190,199],resolved=24,half_resolved=8,
+                         coverage=.80,safe=.70,half_safe=.50,source='TRAIN_COMMITTED_PRE_PUSH'),
+        recovery=dict(ticks=100,consecutive=10,load=r.LOAD,tilt=15,track_l=r.TRACK_L,track_a=r.TRACK_A,
+                      survival=.85,safe=.70,half_safe=.50,demote_safe_below=.30,demote_survival_below=.85,
+                      resolved=24,half_resolved=8,exposure=.80,censor_max=.20),
+        exposure_inventory=[64,56,108],additional_dose_floors=164,scientific_gates=14,
+        native_authorized=False,optimizer_authorized=False,production_authorized=False,promotion_authorized=False)
+
+def bind_edges(np,before,after,old):
+    for z,edge in ((before,old['before']),(after,old['after'])):
+        v=np.asarray(z).reshape(24,12,2).sum(axis=1)
+        for j,(p,m) in enumerate(_keys()):
+            q=edge[f'{p}_{m}']
+            r.require(int(v[j,1])==q['exposed'] and int(v[j].sum())==q['live'],'E2_R3_EDGE_BIND')
+
+def calibration_from_rows(np,rows):
+    """Reconstruct calibration from committed chunk histograms; no A2/DEV counts.
+    Each assignment contributes at most one complete pre-push window. Incomplete
+    windows stay in the assignment denominator (including epoch-reset lanes).
+    No claim of matched counterfactual OFF or phase causality.
+    """
+    r.require(1<=len(rows)<=4,'CAL_CHUNKS')
+    a=np.zeros((24,2),np.int64);c=np.zeros((24,2,2),np.int64)
+    for row in rows:
+        r.require(row['source']=='TRAIN' and row['committed'] is True and row['guarded'] is True,'CAL_PROVENANCE')
+        cap=(5,5,5,4)[(row['index']-1)%4]*262144
+        counts=np.asarray(row['counts']);cal=np.asarray(row['cal']);upper=np.asarray(row['upper']);dose=np.asarray(row['dose'])
+        for x,shape in ((counts,(288,9)),(cal,(48,2)),(upper,(432,)),(dose,(432,3))):
+            r.require(x.shape==shape and x.dtype.kind in 'iu' and bool(np.all((x>=0)&(x<=cap))),'CAL_SCHEMA')
+        r.require(bool(np.all(upper<=dose[:,1])),'UPPER_SENTINEL_BIND')
+        r.require(bool(np.all(cal[:,1]<=cal[:,0])),'CAL_SAFE_SUBSET')
+        a+=counts[:,0].reshape(24,6,2).sum(axis=1);c+=cal.reshape(24,2,2)
+        r.require(bool(np.all(c[:,:,0]<=a)),'CAL_ASSIGN_BOUND')
+    out={}
+    for j,key in enumerate(_keys()):
+        n,s=map(int,c[j].sum(axis=0));ns=c[j,:,0];ss=c[j,:,1];assigned=int(a[j].sum())
+        if n<24 or min(ns)<8 or 5*n<4*assigned:out[key]='UNKNOWN'
+        elif 10*s<7*n or np.any(2*ss<ns):out[key]='PROXY_LIMITED'
+        else:out[key]='QUALIFIED'
+    return out
+
+def held_admission_manifest(root,search_path):
+    """Exact read-only dependency/source projection and compile contract.
+    No import of JAX/MJX, no reservation or execution. Target caller must
+    use the pinned historical environment/bootstrap and verify parent archive.
+    """
+    import sys
+    from pathlib import Path
+    from importlib.machinery import PathFinder
+    from . import hard30 as h,hard30_e2_binding as e2,hard30_e2_ledger as el
+    import m463_push_ppo_train as trainer
+    r.require(trainer.ssrpc_static_no_native(),'ADMISSION_PREIMPORT')
+    root=Path(root).resolve()
+    paths={}
+    for package,relative in (('mujoco_playground','_src/locomotion/g1/joystick.py'),('brax','training/agents/ppo/train.py')):
+        spec=PathFinder.find_spec(package,search_path)
+        r.require(spec is not None and spec.origin is not None,'ADMISSION_PACKAGE '+package)
+        paths[package]=Path(spec.origin).resolve().parent/relative
+    js=paths['mujoco_playground'].read_bytes().decode('utf8')
+    wrapper=paths['mujoco_playground'].parents[2]/'wrapper.py'
+    r.require(e2.blob(wrapper.read_bytes().decode('utf8'))==e2.WRAPPER_BLOB,'ADMISSION_WRAPPER')
+    steps=project_sources(root,js);steps.update(e2.project_guard_sources(root))
+    steps['dose_lifecycle']=project_lifecycle((root/'research/active_recovery/hard30_e2_ledger.py').read_bytes().decode('utf8'))
+    generated,brax=generated_held_source(paths['brax'].read_bytes())
+    workers=held_worker_sources(root,initial_levels())
+    sha=lambda x:hashlib.sha256(x.encode('utf8')).hexdigest()
+    r.require(trainer.ssrpc_static_no_native(),'ADMISSION_POSTIMPORT')
+    return dict(status='SCPHC_R3_SOURCE_MANIFEST_HELD',contract=numerical_contract(),contract_sha256=_json_sha(numerical_contract()),
+                steps={k:sha(v) for k,v in steps.items()},workers={k:sha(v) for k,v in workers.items()},
+                generated_sha256=sha(generated),brax_sha256=brax,parent=h.parent_evidence(root),
+                typed_restore_verified=False,native_verified=False,resource_verified=False,production_authorized=False)
