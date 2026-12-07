@@ -1264,3 +1264,7 @@ Documentation-only revision: supersede active v2.3.3 hard-stratum research direc
 
 ### V1-SCPHC R1–R3 — integrated research design (2026-12-07 ICT)
 Design-only record under v2.3.4; no new rules version or authorization. Detailed R1–R3 proposed numerical defaults, source path audit and bounded diagnostic in ACTIVE_EXPERIMENT. No root or executable changes.
+
+
+### V1-SCPHC R1–R2 — Frozen M37 diagnostic admission contract (2026-12-07 ICT)
+v2.3.4 task record; one held pure contract added, no legacy executable changes, no root edits/authority. 138600 shared-prefix cap replaces loose 201600 ceiling for prospective diagnostic only; 336 logical unchanged.

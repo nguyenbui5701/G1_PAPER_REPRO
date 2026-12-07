@@ -1652,3 +1652,7 @@ Source baseline d1ee41da601f350b4c0bbe95ed770f6c8153a928; research/active_recove
 
 ### V1-SCPHC R1–R3 — integrated research design (2026-12-07 ICT)
 Source baseline e3b291e8620835bc6b28e568d23f2ba6e7f5fc79; hard30.py::projected_sources/magnitude, hard30_extended.py, hard30_e2_binding.py, hard30_e2_ledger.py, m463_coverage_env.py, state.py/config.py/reward.py/stability.py; prior DEV report/decision pins in v2.3.4. ZIP CRC checked, 42,255 recorded transitions, fixed .50/.35 results only; training archive not reopened. Design not empirical evidence.
+
+
+### V1-SCPHC R1–R2 — Frozen M37 diagnostic admission contract (2026-12-07 ICT)
+Exact source base bcc8a46d1ea76ba125a9a6a0e336dd60061282e4; evaluator blob 3ddedd2e87b84246811149c53a9b6f28c84cc05e, M37 pins above in ACTIVE_EXPERIMENT, pure host contract blob 22f627b56a755a579aefea3bf0b47bd36976c995. Local standard-library selftest on identical bytes PASS; no target or native evidence. No archive rehash in this task.

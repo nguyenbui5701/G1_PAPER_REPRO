@@ -1352,3 +1352,7 @@ Owner selects V1-SCPHC as next research under v2.3.4; see CORE_RULES. Previous D
 
 ### V1-SCPHC R1–R3 — integrated research design (2026-12-07 ICT)
 R1–R3 integrated research design COMPLETE, numerical contract/admission HOLD. Source reviewed at e3b291e8620835bc6b28e568d23f2ba6e7f5fc79 and DEV ZIP reopened, no fresh physical evidence; prior training aggregates accepted as history. Proposed diagnostic 112 groups/336 logical/max201600 native transitions, frozen M37 only, ZERO FIT/SGD, separate Owner GO required. No executable changes or new marker; DEV marker remains consumed. See ACTIVE_EXPERIMENT latest design. Branch A ACTIVE/B HOLD.
+
+
+### V1-SCPHC R1–R2 — Frozen M37 diagnostic admission contract (2026-12-07 ICT)
+R1–R2 numerical diagnostic plan frozen for held integration; pure contract selftest PASS locally, target native adapter/independent reader/launcher/resource pins HOLD; 112 groups/336 logical/112 resets/138600 physical cap, M37 only, 4 predeclared diagnostic seeds. Existing DEV marker consumed and unchanged, new marker name reserved only. No FIT/native/SGD. See ACTIVE_EXPERIMENT exact design.
