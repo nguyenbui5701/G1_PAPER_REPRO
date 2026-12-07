@@ -198,3 +198,25 @@ def motion_comparison(pre,post,motion):
                 support_bins=bins,support_comparable=comparable,phase_verified=False,
                 baseline_status='R3_STRICT_BASELINE' if a['strict'] else 'BASELINE_UNQUALIFIED',
                 mastery=None,numerical_contract='HELD')
+
+
+def actuator_window(records,phase):
+    """Bounded ten-row diagnostic, counts in control ticks (not substeps).
+    Missing/unlimited axes remain unknown; partial windows are not successes.
+    Actual same-assignment/solve provenance must be verified by a future reader.
+    """
+    require(all(set(x)=={'row','actuator'} for x in records),'ACTUATOR_WINDOW_SCHEMA')
+    w=window_attribution([x['row'] for x in records],phase)
+    rows=[actuator_attribution(x['row'],**x['actuator']) for x in records]
+    result={}
+    for k in ('control','joint','force'):
+        axes=[]
+        for i in range(29):
+            observed=[r['ranges'][k][i] for r in rows if r['usable']]
+            bounded=[r for r in observed if r['overshoot'] is not None]
+            axes.append(dict(usable_ticks=len(observed),bounded_ticks=len(bounded),
+                excess_ticks=sum(r['excess'] for r in bounded),bound_ticks=sum(r['at_bound'] for r in bounded),
+                max_overshoot=max((r['overshoot'] for r in bounded),default=None)))
+        result[k]=tuple(axes)
+    return dict(complete=w['complete'],strict=w['strict'],status_counts={k:w[k] for k in ('invalid','terminal','censored')},
+                axes=result,actual_effective_verified=False,hardware_reserve_verified=False)
