@@ -1279,3 +1279,7 @@ Owner explicitly authorizes frozen M37 diagnostic only, 112 groups/336 logical/1
 
 ### 2026-12-07 — V1-SCPHC R1–R2 A2 held admission correction (v2.3.4 unchanged)
 A1 technical STOP on provenance mismatch, source/contract matched. Preserve consumed A1; edit existing runtime canonical authorization builder and per-field checks; separate A2 launcher/output only. No numerical or science/reward changes. Root marker unchanged; explicit Owner closure and distinct GO required. See ACTIVE_EXPERIMENT / EVIDENCE_INDEX.
+
+
+### V1-SCPHC R3 — offline proxy decomposition and held host reference (2026-12-07 ICT)
+Owner NEXT under MASTER DIRECTIVE v2.3.4. See [SCPHC_R3_HELD_DESIGN.md](SCPHC_R3_HELD_DESIGN.md) and [A2 offline review](SCPHC_A2_OFFLINE_REVIEW.md). A2 remains immutable STOP, consumed marker unchanged. 168/168 exposed safe-result host replay, 56 nonexposed separate; strict safe ON15/168 vs own-group OFF16/168, turn_left0/42 each ON/OFF ordinal; control-limit excess dominates. Host reference commit bee529be9c0414051eb23648bd0e5c69ff52c8f9, 20 local assertions/negative fixtures PASS, exact Git blob verified. Proposed magnitude-level/legacy reserve and recovery-conditioned progression HELD, exact native binding/actual-row guard/epoch ledger/CDF/independent reader/calibration/dose floors not integrated; no target qualification or runtime authorization. Design commit 9c742f090de130efd169324a80bf1a1fbb0ebf34. ZERO FIT/NATIVE/PPO SGD; no retry, marker change, promotion, holdout or Branch B.
