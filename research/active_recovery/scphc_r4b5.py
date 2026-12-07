@@ -136,8 +136,8 @@ def held_contract(excluded_seeds):
     reg=sorted(set(excluded_seeds))
     require(all(0<=x<2**32 for x in reg),'REGISTRY_DOMAIN')
     digest=hashlib.sha256(json.dumps(reg,separators=(',',':')).encode()).hexdigest()
-    return dict(id='H4-IARL-V1-SCPHC-R4-B5',marker='H4IARL_V1_SCPHC_R4_B5_GO',
-        output='m463_runs/m470_h4_iarl_v1_scphc_r4_b5',parent_sha256=M37_FULL_SHA256,
+    return dict(id='H4-IARL-V1-SCPHC-R4B5',marker='H4IARL_V1_SCPHC_R4B5_GO',
+        output='m463_runs/m470_h4_iarl_v1_scphc_r4b5',parent_sha256=M37_FULL_SHA256,
         policy_sha256=M37_POLICY_SHA256,mjx_forward_sha256=MJX_FORWARD_SHA256,
         excluded_seed_list_sha256=digest,seed_registry_verified=False,
         groups=len(rows),resets=len(rows),physical_cap=len(rows)*HORIZON,
