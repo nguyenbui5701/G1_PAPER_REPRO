@@ -187,3 +187,36 @@ def epoch_reference(chunks,epoch,active,calibration):
         nxt,why=propose_level(l,[prev[p,m,l,h] for h in (1,2)],calibration=calibration[p,m])
         result[p,m]=dict(active=l,next=nxt if epoch<6 else None,reason=why,cdf=level_cdf(nxt) if epoch<6 else None)
     return result
+
+# JIT-shape-safe arithmetic helpers; xp is injected by caller. No JAX import.
+def native_dose(xp,hard,event,level,ordinal,legacy):
+    """Prospective splice immediately before actual body_delta. Preserve the
+    original magnitude for every non-treatment row, including legacy sentinel.
+    Invalid IDs are rejected separately by actual_dose_bad before any SGD.
+    """
+    shape=legacy.shape
+    require(legacy.dtype==xp.float32 and all(v.shape==shape for v in (hard,event,level,ordinal)) and hard.dtype==event.dtype==xp.bool_ and level.dtype==ordinal.dtype==xp.int32,'DOSE_ARRAY_SCHEMA')
+    table=xp.asarray(LEVELS,xp.float32)
+    row=table[xp.clip(level,0,4)]
+    v=xp.where(ordinal==1,row[...,0],row[...,1])
+    return xp.where(hard&event&(level>=0)&(level<LEGACY),v,legacy)
+
+def actual_dose_bad(xp,hard,event,level,ordinal,legacy,actual):
+    """Check selected actual magnitude against the independently retained old
+    draw. Not a substitute for scheduler, qvel-delta or direction validation.
+    """
+    expected=native_dose(xp,hard,event,level,ordinal,legacy)
+    require(actual.shape==legacy.shape and actual.dtype==legacy.dtype,'ACTUAL_DOSE_SCHEMA')
+    lower=xp.where(ordinal==1,xp.float32(.45),xp.float32(.35))
+    bad=(hard&((level<0)|(level>LEGACY)))|(~hard&(level!=-1))
+    bad=bad|(hard&event&((ordinal<1)|(ordinal>3)|~xp.isfinite(legacy)|(legacy<lower)|(legacy>=xp.float32(.60))))
+    return bad|~xp.isfinite(actual)|(actual!=expected)|(xp.signbit(actual)!=xp.signbit(expected))
+
+def actual_dose_masks(xp,hard,event,level,ordinal,actual):
+    """Separate physically legacy-sized events from legacy-sentinel draws;
+    never count light events toward the original hard-dose coverage.
+    Caller must first pass actual_dose_bad and native event/direction checks.
+    """
+    lower=xp.where(ordinal==1,xp.float32(.45),xp.float32(.35))
+    old=hard&event&xp.isfinite(actual)&(actual>=lower)&(actual<xp.float32(.60))
+    return old,old&(level==LEGACY),hard&event&~old
