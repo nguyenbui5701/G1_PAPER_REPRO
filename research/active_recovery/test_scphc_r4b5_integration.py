@@ -208,4 +208,13 @@ class TestStableRisk(unittest.TestCase):
                 j.check_risk_reference(r,cmd,f,stable_reference=True,adaptive_boundary=True)
 
 
+class TestSupplement(unittest.TestCase):
+    def test_supplement_budget(self):
+        from research.active_recovery import scphc_r4b5_runtime as rt
+        c=rt.supplement_contract([1])
+        self.assertEqual((c['groups'],c['resets'],c['schedule_cap'],c['physical_cap'],c['plan_offset']),(273,273,124311,136500,207))
+        self.assertEqual(tuple(c['plan'][0]['key']),(0,18425001,5,2,3,3))
+        self.assertEqual(c['historical_native_rows']+c['schedule_cap'],215968)
+        self.assertEqual(c['historical_native_rows']+c['physical_cap'],228157)
+
 if __name__=='__main__':unittest.main()

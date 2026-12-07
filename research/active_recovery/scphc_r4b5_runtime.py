@@ -19,6 +19,17 @@ BRANCH='experiment/iarl-v1-recovery'
 ROLE='IARL_SCPHC_R4B5_ROLE'
 RULE='G1_RESEARCH_RULES.md'
 LAUNCHER='m463_iarl_v1_scphc_r4b5_launcher.sh'
+# Historical default path remains unchanged. Only the distinct launcher selects R2.
+R2=os.environ.get('IARL_SCPHC_R4B5_R2')=='1'
+OLD_AUTH_HEAD='6154ec35fd6ac4120c7166ebd452a81d868d3969'
+OLD_OUT=OUT
+OLD_LOG_SHA='3d01259d30ea73daba7b683537c8b05e4f2e411df7faacc31d417ba8df3186fe'
+OLD_RECEIPT_SHA='f1ef63610c7b84d5f70945d5edfe823b9c8f0b3df7b25fc9db9c97704aa4372e'
+OLD_GROUP207_SHA='21ba57f69025588cdc0bcdb41576067f8375e5b79486eccf8ae2fc5ce004507a'
+if R2:
+    OUT=Path(str(OLD_OUT)+'_r2')
+    MARKER='H4IARL_V1_SCPHC_R4B5_R2_GO'
+    LAUNCHER='m463_iarl_v1_scphc_r4b5_r2_launcher.sh'
 _CTX=None
 req=j.req
 # Explicitly bind every added source and direct historical B5 dependency as bytes.
@@ -35,10 +46,30 @@ def markers(raw):return re.findall(rb'(?m)^[A-Z0-9_]+_GO:.*$',raw)
 def sha_json(value):return j.digest(j.canonical_json(value))
 
 
+def supplement_contract(excluded_seeds):
+    base=b5.held_contract(excluded_seeds)
+    plan=base['plan'][207:]
+    return dict(base,id='H4-IARL-V1-SCPHC-R4B5-R2',
+        marker='H4IARL_V1_SCPHC_R4B5_R2_GO',output=str(OLD_OUT)+'_r2',
+        plan=plan,plan_offset=207,groups=len(plan),resets=len(plan),
+        schedule_cap=sum(x['cap'] for x in plan),physical_cap=len(plan)*base['horizon'],
+        historical_authorization_head=OLD_AUTH_HEAD,historical_outer_log_sha256=OLD_LOG_SHA,
+        historical_outer_receipt_sha256=OLD_RECEIPT_SHA,historical_group207_sha256=OLD_GROUP207_SHA,
+        historical_committed_groups=207,historical_committed_rows=91226,
+        historical_native_rows=91657,historical_resets=208,
+        combined_reset_cap=481,risk_reference='SINGLE_SUPPORT_RELATIVE_FLOAT64_V1')
+
+
+def qualification_contract(excluded_seeds):
+    return supplement_contract(excluded_seeds) if R2 else b5.held_contract(excluded_seeds)
+
+
 def marker_payload(root,source_head,excluded_seeds):
     """Read-only exact payload; calling this never authorizes execution."""
     req(type(excluded_seeds) is list and excluded_seeds==sorted(set(excluded_seeds)),'REGISTRY_ORDER')
-    contract=b5.held_contract(excluded_seeds)
+    contract=qualification_contract(excluded_seeds)
+    if R2:
+        req(contract['excluded_seed_list_sha256']=='a527c8cc3de4f08ad065ca9b25acb501cfa0f9a24d8ed0088f9e062c9762301b','REGISTRY_PIN')
     return dict(id=contract['id'],output=str(OUT),source_head=source_head,
         source_tree=git(root,'rev-parse',source_head+'^{tree}'),
         contract_sha256=sha_json(contract),launcher_sha256=j.digest(a.git(root,'show',source_head+':'+LAUNCHER)),
@@ -53,7 +84,9 @@ def authorize(root):
     req(git(root,'symbolic-ref','--short','HEAD')==BRANCH and not git(root,'status','--porcelain','--untracked-files=no'),'BRANCH')
     req(git(root,'diff','--name-only','HEAD^','HEAD')==RULE and git(root,'diff','--name-only','HEAD^^','HEAD^')==RULE,'ROOT_ONLY')
     old=a.git(root,'show',head+':'+RULE);prior=markers(old)
-    req(len(prior)==1 and prior[0].startswith(b'H4IARL_V1_SCPHC_R3_DEV_GO: '),'OLD_MARKER')
+    old_prefix=b'H4IARL_V1_SCPHC_R4B5_GO: ' if R2 else b'H4IARL_V1_SCPHC_R3_DEV_GO: '
+    req(len(prior)==1 and prior[0].startswith(old_prefix),'OLD_MARKER')
+    if R2:req(old==a.git(root,'show',OLD_AUTH_HEAD+':'+RULE),'OLD_AUTH_PIN')
     line=prior[0]+b'\n';req(old.count(line)==1,'OLD_LINE')
     closed=old.replace(line,b'',1)
     req(a.git(root,'show','HEAD^:'+RULE)==closed,'CLOSURE')
@@ -171,6 +204,83 @@ def fingerprint(jax,np,tree):
     return s.hexdigest()
 
 
+def file_sha(path,cap):
+    import hashlib
+    req(path.is_file() and not path.is_symlink() and 0<path.stat().st_size<=cap,'HISTORICAL_FILE')
+    h=hashlib.sha256()
+    with path.open('rb') as f:
+        for chunk in iter(lambda:f.read(1024**2),b''):h.update(chunk)
+    return h.hexdigest()
+
+
+def prefix_reader(root,auth):
+    """Separate CPU-only process, same invocation, before any native reset.
+    No receipt is synthesized for old group 207; no final old fingerprint exists.
+    """
+    req(R2,'PREFIX_HELD')
+    import numpy as np
+    import m463_gate3_cp_eval as e
+    out=child_gate(root,auth,'prefix');target_inputs(root,auth)
+    old=root/OLD_OUT;log=Path(str(old)+'_outer.log');outer=Path(str(old)+'_outer.receipt.json')
+    req(file_sha(log,16*1024**2)==OLD_LOG_SHA and file_sha(outer,65536)==OLD_RECEIPT_SHA,'HISTORICAL_OUTER')
+    receipt=json.loads(outer.read_bytes())
+    req(receipt['authorization_head']==OLD_AUTH_HEAD and receipt['status']=='STOP' and receipt['outer_rc']==1 and
+        receipt['tee_rc']==0 and receipt['outer_log_sha256']==OLD_LOG_SHA and receipt['stored_log_bytes']==log.stat().st_size,'HISTORICAL_STOP')
+    req(old.is_dir() and not old.is_symlink(),'HISTORICAL_DIR')
+    inventory={}
+    for line in log.read_text().splitlines():
+        if line.startswith('ARTIFACT_BYTES '):
+            _,n,sha,name=line.split(' ',3)
+            path=Path(name);req(path.parent==OLD_OUT and path.name not in inventory,'HISTORICAL_PATH')
+            inventory[path.name]=(int(n),sha)
+    req(len(inventory)==838 and {p.name for p in old.iterdir()}==set(inventory),'HISTORICAL_INVENTORY')
+    for name,(size,sha) in inventory.items():
+        f=old/name;req(f.stat().st_size==size and file_sha(f,j.ARCHIVE_CAP)==sha,'HISTORICAL_HASH_'+name)
+    old_auth=read_json(old/'attempt.json')['authorization']
+    old_marker=markers(a.git(root,'show',OLD_AUTH_HEAD+':'+RULE))
+    req(len(old_marker)==1 and old_auth==json.loads(old_marker[0].split(b': ',1)[1]) and old_auth['excluded_seeds']==auth['excluded_seeds'],'HISTORICAL_AUTH')
+    stop=read_json(old/'supervisor.failed.json')
+    req(stop['status']=='STOP' and stop['partial']==dict(status='STOP_TRANSPORT_PREFIX_ONLY',groups=207,rows=91226,recovery_verified=False),'HISTORICAL_PARTIAL')
+    meta=read_json(old/'model.json',65536);model=j.decode_model(meta);model_sha=inventory['model.json'][1]
+    bind_plant(model,meta,read_json(old/'plant.json',262144));j.validate_effort_model(model)
+    base=b5.held_contract(auth['excluded_seeds']);results=[];total=0;mode=None;seed_rng={}
+    for i,d in enumerate(base['plan'][:207]):
+        key=d['key'];g=read_json(old/('group_%03d.receipt.json'%i),65536)
+        req(set(g)=={'row','event','key','reset_rng','native_outcome'} and g['key']==list(key) and
+            read_json(old/('attempt_%03d.json'%i),65536)==dict(key=list(key),cap=d['cap']),'HISTORICAL_KEY')
+        rows,ev=j.read_bound_group(old,g['row'],g['event'],i,key,d['cap'],model_sha)
+        if mode is None:
+            candidates=[]
+            for test_mode in (False,True):
+                try:j.bind_reset_seed(key[1],g['reset_rng'],test_mode)
+                except ValueError:continue
+                candidates.append(test_mode)
+            req(len(candidates)==1,'HISTORICAL_RNG_MODE');mode=candidates[0]
+        req(seed_rng.setdefault(key[1],g['reset_rng'])==g['reset_rng'],'HISTORICAL_RNG')
+        j.bind_reset_seed(key[1],g['reset_rng'],mode);j.bind_phase(g['reset_rng'],mode,ev)
+        v=j.replay_recovery(rows,key,model,stable_reference=True)
+        j.bind_native_outcome(v['outcome'],g['native_outcome']);results.append(v);total+=len(rows)
+    req(total==91226,'HISTORICAL_ROWS')
+    d=base['plan'][207];raw=(old/'group_207.bin').read_bytes()
+    req(j.digest(raw)==OLD_GROUP207_SHA and len(raw)==431*j.ROW.itemsize and
+        'group_207.receipt.json' not in inventory and read_json(old/'attempt_207.json')==dict(key=list(d['key']),cap=d['cap']),'UNCOMMITTED_BIND')
+    rows=j.validate_rows(np.frombuffer(raw,dtype=j.ROW).copy(),d['cap'])
+    ev=read_json(old/'events_207.json',32768)
+    rr=dict(index=207,name='group_207.bin',rows=len(rows),bytes=len(raw),sha256=OLD_GROUP207_SHA)
+    req(ev==j.group_evidence(rows,rr,d['key'],model_sha,ev['events'],ev['phase_rng']),'UNCOMMITTED_EVENT')
+    j.bind_phase(seed_rng[d['key'][1]],mode,ev)
+    v=j.replay_recovery(rows,d['key'],model,stable_reference=True)
+    req(v['outcome']!='pending','UNCOMMITTED_REPLAY')
+    record(out,'historical_replay.json',dict(status='STOP_PREFIX_REPLAY_ONLY',historical_authorization_head=OLD_AUTH_HEAD,
+        outer_log_sha256=OLD_LOG_SHA,outer_receipt_sha256=OLD_RECEIPT_SHA,groups=len(results),rows=total,
+        model_sha256=model_sha,plant_sha256=inventory['plant.json'][1],threefry_partitionable=mode,
+        results=results,uncommitted=dict(key=list(d['key']),rows=len(rows),outcome=v['outcome'],committed=False),
+        final_policy_fingerprint_verified=False,native_provenance_verified=False,numerical_approved=False,
+        calibration_authorized=False,promotion_authorized=False))
+    e.h4m3_no_runtime_imports()
+    print('R4B5_R2_HISTORICAL_REPLAY_PASS',len(results),total,flush=True)
+
+
 def worker(root,auth):
     global _CTX
     from . import scphc_r4b5_native as native, hard30_extended as ext
@@ -224,10 +334,15 @@ def worker(root,auth):
         policy=networks.make_inference_fn(nets)((params[0],params[1]),deterministic=True)
         model=model_record(env,np,mujoco);mr=record(out,'model.json',model,65536)
         plant=e.h4m3_manifest(env,np);pr=record(out,'plant.json',plant,262144)
+        if R2:
+            historical=read_json(out/'historical_replay.json')
+            req(historical['status']=='STOP_PREFIX_REPLAY_ONLY' and historical['groups']==207 and historical['rows']==91226 and
+                historical['model_sha256']==mr['sha256'] and historical['plant_sha256']==pr['sha256'] and
+                historical['threefry_partitionable']==partitionable,'HISTORICAL_FRESH_PLANT')
         decoded=j.decode_model(model)
         bind_plant(decoded,model,plant);j.validate_effort_model(decoded)
         reset=jax.jit(wrap.reset);step=jax.jit(lambda s:native.tick(jp,jax,env,wrap,policy,s))
-        receipts=[];total=0;seed_rng={};contract=b5.held_contract(auth['excluded_seeds'])
+        receipts=[];total=0;seed_rng={};contract=qualification_contract(auth['excluded_seeds'])
         for index,d in enumerate(contract['plan']):
             req(authorize(root)==auth,'LIVE_AUTH');key=d['key']
             record(out,'attempt_%03d.json'%index,dict(key=list(key),cap=d['cap']),65536)
@@ -252,7 +367,7 @@ def worker(root,auth):
             # Persist raw evidence first, then verify lifecycle before committing receipt.
             r=j.write_group(out,index,rows,d['cap'])
             side=j.group_evidence(rows,r,key,mr['sha256'],events,phase);sr=record(out,'events_%03d.json'%index,side,32768)
-            replay=j.replay_recovery(rows,key,decoded)
+            replay=j.replay_recovery(rows,key,decoded,stable_reference=R2)
             actual=int(meta['outcome']);j.bind_native_outcome(replay['outcome'],actual)
             receipts.append(record(out,'group_%03d.receipt.json'%index,dict(row=r,event=sr,key=list(key),reset_rng=reset_rng,native_outcome=actual),65536))
             print('B5_GROUP',index+1,len(rows),total,flush=True)
@@ -263,6 +378,7 @@ def worker(root,auth):
         manifest=dict(authorization=auth,model=mr,plant=pr,groups=receipts,rows=total,gpu=gpu,policy_before=fp,policy_after=fp_after,
             projection_sha256=inp['projection_sha256'],b5_sources=inp['b5_sources'],worker_pid=os.getpid(),
             threefry_partitionable=partitionable,fit=0,ppo_sgd=0,normalizer_updates=0,deterministic_actor=True,domain_randomization=False)
+        if R2:manifest.update(plan_offset=207,historical_replay_sha256=file_sha(out/'historical_replay.json',16*1024**2))
         record(out,'manifest.json',manifest)
 
 
@@ -276,7 +392,7 @@ def reader(root,auth):
         m['fit']==m['ppo_sgd']==m['normalizer_updates']==0 and m['deterministic_actor'] is True and m['domain_randomization'] is False,'MANIFEST')
     gpu=m['gpu'];req(gpu['total_mib']==12288 and 'RTX 3060' in gpu['gpu_name'] and 0<gpu['peak_used_mib']<.95*12288 and gpu['samples']>0 and not gpu['sampler_errors'],'GPU')
     model_meta=j.read_sidecar(out,m['model'],'model.json',65536);model=j.decode_model(model_meta)
-    bind_plant(model,model_meta,j.read_sidecar(out,m['plant'],'plant.json',262144));j.validate_effort_model(model);c=b5.held_contract(auth['excluded_seeds'])
+    bind_plant(model,model_meta,j.read_sidecar(out,m['plant'],'plant.json',262144));j.validate_effort_model(model);c=qualification_contract(auth['excluded_seeds'])
     req(len(m['groups'])==c['groups'] and type(m['threefry_partitionable']) is bool,'GROUP_COUNT');results=[];total=0;seed_rng={}
     for i,(receipt,d) in enumerate(zip(m['groups'],c['plan'])):
         att=read_json(out/('attempt_%03d.json'%i),65536);req(att==dict(key=list(d['key']),cap=d['cap']),'GROUP_ATTEMPT')
@@ -286,14 +402,26 @@ def reader(root,auth):
         req(seed_rng.setdefault(d['key'][1],g['reset_rng'])==g['reset_rng'],'RESET_SEED_REPRODUCIBILITY')
         j.bind_reset_seed(d['key'][1],g['reset_rng'],m['threefry_partitionable'])
         j.bind_phase(g['reset_rng'],m['threefry_partitionable'],evidence)
-        v=j.replay_recovery(rows,d['key'],model);j.bind_native_outcome(v['outcome'],g['native_outcome']);results.append(v);total+=len(rows)
+        v=j.replay_recovery(rows,d['key'],model,stable_reference=R2);j.bind_native_outcome(v['outcome'],g['native_outcome']);results.append(v);total+=len(rows)
     req(total==m['rows'] and total<=c['schedule_cap'] and total<=c['physical_cap'],'TOTAL')
     # Bound all metadata before serialization of the full result.
     expected={'attempt.json','dispatch.started.json','model.json','plant.json','manifest.json','focused.log','worker.log','reader.log'}
+    if R2:expected.update(('prefix.log','historical_replay.json'))
     for i in range(c['groups']):expected.update((f'attempt_{i:03d}.json',f'group_{i:03d}.bin',f'events_{i:03d}.json',f'group_{i:03d}.receipt.json'))
     req({p.name for p in out.iterdir()}==expected and all(p.is_file() and not p.is_symlink() for p in out.iterdir()) and sum(p.stat().st_size for p in out.iterdir())<=j.ARCHIVE_CAP,'ARCHIVE')
-    record(out,'decision.json',dict(status='REPLAY_COMPLETE_HELD',manifest_sha256=e.sha256(out/'manifest.json'),rows=total,groups=len(results),results=results,
-        numerical_approved=False,calibration_authorized=False,promotion_authorized=False,native_provenance_verified=False))
+    decision=dict(status='REPLAY_COMPLETE_HELD',manifest_sha256=e.sha256(out/'manifest.json'),rows=total,groups=len(results),results=results,
+        numerical_approved=False,calibration_authorized=False,promotion_authorized=False,native_provenance_verified=False)
+    if R2:
+        historical=read_json(out/'historical_replay.json')
+        req(m['plan_offset']==207 and m['historical_replay_sha256']==file_sha(out/'historical_replay.json',16*1024**2) and
+            historical['status']=='STOP_PREFIX_REPLAY_ONLY' and historical['groups']==207 and historical['rows']==91226 and
+            len(historical['results'])==207 and historical['model_sha256']==m['model']['sha256'] and
+            historical['plant_sha256']==m['plant']['sha256'] and historical['threefry_partitionable']==m['threefry_partitionable'],'HISTORICAL_REPORT')
+        req(len(results)+historical['groups']==480 and total+91657<=219120 and total+91657<=240000,'COMBINED_CAP')
+        decision.update(plan_offset=207,historical_replay_sha256=m['historical_replay_sha256'],
+            combined_descriptive_groups=480,combined_committed_rows=total+91226,combined_observed_rows_including_uncommitted=total+91657,
+            historical_final_policy_fingerprint_verified=False)
+    record(out,'decision.json',decision)
     e.h4m3_no_runtime_imports()
 
 
@@ -317,7 +445,7 @@ def run_child(out,name,args,seconds,role):
 
 def partial_reader(out,auth):
     """Only committed prefix; a reserved group is not a measured reset/row."""
-    c=b5.held_contract(auth['excluded_seeds']);paths=sorted(out.glob('group_*.receipt.json'))
+    c=qualification_contract(auth['excluded_seeds']);paths=sorted(out.glob('group_*.receipt.json'))
     if not paths:return dict(status='STOP_NO_COMMITTED_GROUP',groups=0,rows=0)
     meta=read_json(out/'model.json',65536);model=j.decode_model(meta);model_sha=j.digest((out/'model.json').read_bytes())
     import time
@@ -343,6 +471,7 @@ def supervisor(root,auth):
     try:
         target_inputs(root,auth)
         run_child(out,'focused.log',['-m','unittest','discover','-s','research/active_recovery','-p','test_scphc_r4b*.py'],300,'focused')
+        if R2:run_child(out,'prefix.log',['-m','research.active_recovery.scphc_r4b5_runtime','prefix'],3600,'prefix')
         run_child(out,'worker.log',['-m','research.active_recovery.scphc_r4b5_runtime','worker'],14400,'worker')
         run_child(out,'reader.log',['-m','research.active_recovery.scphc_r4b5_runtime','reader'],3600,'reader')
         decision=read_json(out/'decision.json');req(decision['status']=='REPLAY_COMPLETE_HELD','DECISION')
@@ -355,8 +484,10 @@ def supervisor(root,auth):
 
 
 def main(argv):
-    req(len(argv)==1 and argv[0] in ('supervisor','worker','reader'),'CLI');auth=authorize(ROOT)
-    {'supervisor':supervisor,'worker':worker,'reader':reader}[argv[0]](ROOT,auth)
+    roles={'supervisor':supervisor,'worker':worker,'reader':reader}
+    if R2:roles['prefix']=prefix_reader
+    req(len(argv)==1 and argv[0] in roles,'CLI');auth=authorize(ROOT)
+    roles[argv[0]](ROOT,auth)
 
 if __name__=='__main__':
     # Run the canonical module; -m must not create a second constructor context.
