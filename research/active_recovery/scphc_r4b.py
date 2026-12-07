@@ -195,7 +195,8 @@ def motion_comparison(pre,post,motion):
     comparable=complete and all(x['comparable'] for x in bins.values() if x['pre_n'] or x['post_n'])
     return dict(motion=motion,pre_strict=a['strict'],post_strict=b['strict'],
                 pre=summary(p) if complete else None,post=summary(q) if complete else None,
-                support_bins=bins,support_comparable=comparable,phase_verified=False,
+                support_bins=bins,support_comparable=comparable,
+                support_counts_equal=complete and all(x['pre_n']==x['post_n'] for x in bins.values()),phase_verified=False,
                 baseline_status='R3_STRICT_BASELINE' if a['strict'] else 'BASELINE_UNQUALIFIED',
                 mastery=None,numerical_contract='HELD')
 
@@ -207,6 +208,8 @@ def actuator_window(records,phase):
     """
     require(all(set(x)=={'row','actuator'} for x in records),'ACTUATOR_WINDOW_SCHEMA')
     w=window_attribution([x['row'] for x in records],phase)
+    keys=[model_window_key(x['actuator']) for x in records]
+    require(not keys or all(k==keys[0] for k in keys),'MODEL_WINDOW_DRIFT')
     rows=[actuator_attribution(x['row'],**x['actuator']) for x in records]
     result={}
     for k in ('control','joint','force'):
@@ -220,3 +223,69 @@ def actuator_window(records,phase):
         result[k]=tuple(axes)
     return dict(complete=w['complete'],strict=w['strict'],status_counts={k:w[k] for k in ('invalid','terminal','censored')},
                 axes=result,actual_effective_verified=False,hardware_reserve_verified=False)
+
+
+def model_window_key(actuator):
+    """Exact in-episode range/limit identity; not proof of target model origin."""
+    key=[]
+    for name in ('control','joint','force'):
+        ranges,limits=actuator[name+'_range'],actuator[name+'_limited']
+        require(len(ranges)==len(limits)==29,'MODEL_WINDOW_SHAPE')
+        for bounds,lim in zip(ranges,limits):
+            require(len(bounds)==2 and type(lim) is bool,'MODEL_WINDOW_DOMAIN')
+            key.append((struct.pack('<2f',*map(f32,bounds)),lim))
+    clamp=actuator['clamp_enabled']
+    require(clamp is None or type(clamp) is bool,'CLAMP_FLAG')
+    return tuple(key),clamp
+
+
+def episode_attribution(records,identity,first_due):
+    """Held complete-lifecycle reference. Input rows must already be actual,
+    independently guarded observations, never reconstructed from counts.
+    identity=(epoch, lane, assignment epoch tick, profile, motion, level).
+    Row schema: identity,tick,ordinal,due,gap,row,command,velocity.
+    No native provenance, phase match, new mastery, or sampler authorization.
+    """
+    require(type(identity) is tuple and len(identity)==6 and all(type(x) is int for x in identity),'EPISODE_KEY')
+    epoch,lane,start,p,m,level=identity
+    require(1<=epoch<=6 and 0<=lane<8192 and 0<=start<608 and p in (2,3,4,5) and
+            m in (range(6,12) if p==3 else range(6)) and 0<=level<6,'EPISODE_DOMAIN')
+    require(type(first_due) is int and 240<=first_due<=300 and 0<len(records)<=608-start,'EPISODE_LENGTH')
+    limit=3 if p==4 else 2
+    n,last,due,outcome=0,-1,first_due,'pending'
+    pre,post=[],[]
+    for age,x in enumerate(records):
+        require(set(x)=={'identity','tick','ordinal','due','gap','row','command','velocity'} and x['identity']==identity,'EPISODE_ROW_KEY')
+        require(outcome=='pending','EPISODE_AFTER_CLOSE')
+        require(type(x['tick']) is int and x['tick']==start+age and type(x['due']) is int and x['due']==due and x['row']['age']==age,'EPISODE_CLOCK')
+        a=row_attribution(x['row']); event=x['ordinal']; gap=x['gap']
+        require(type(event) is int and 0<=event<=limit,'EPISODE_ORDINAL')
+        if event:
+            require(event==n+1 and due>=0 and due<=age<=due+8,'EPISODE_EVENT')
+            n,last=n+1,age
+        elif due>=0:
+            require(age<=due+8,'EPISODE_DEADLINE')
+        if a['usable'] and not event and n==0 and 190<=age<=199:
+            pre.append(dict(row=x['row'],motion=m,command=x['command'],velocity=x['velocity']))
+        if not event and n==limit and 91<=age-last<=100:
+            post.append(dict(row=dict(x['row'],age=age-last),motion=m,command=x['command'],velocity=x['velocity']))
+        if a['status']=='invalid': outcome='invalid'
+        elif a['status']=='terminal': outcome='terminal' if n else 'nonexposed'
+        elif a['status']=='censored': outcome='censored' if n else 'nonexposed'
+        elif n==limit and not event and age-last==100:
+            outcome=window_attribution([z['row'] for z in post],'post')['r3_tail_label']
+            require(outcome is not None,'EPISODE_TAIL')
+        if outcome=='pending' and event and n<limit:
+            require(type(gap) is int and 15<=gap<=30,'EPISODE_GAP')
+            due=age+gap
+        else:
+            require(gap is None,'EPISODE_GAP_UNUSED')
+            if event or outcome!='pending':due=-1
+            elif due>=0:require(age<due+8,'EPISODE_EXPIRY_MISSING')
+    # Incomplete evidence is not a completed result, even at host horizon.
+    motion=None
+    if len(pre)==10 and len(post)==10 and outcome in ('safe','live_unsafe','live_other'):
+        motion=motion_comparison(pre,post,m)
+    return dict(identity=identity,outcome=outcome,exposed=n>0,push_count=n,
+                pre_complete=len(pre)==10,post_complete=outcome in ('safe','live_unsafe','live_other'),
+                motion=motion,mastery=None,actual_provenance_verified=False)
