@@ -39,3 +39,7 @@ Follow CORE_RULES v2.3.3, latest CURRENT_STATE and ACTIVE_EXPERIMENT. Held E1 pu
 
 ## v2.3.5 — Active V1-SCPHC R4
 **Thực thi IARL MASTER DIRECTIVE** invokes CORE_RULES v2.3.5 with v2.3.4 inherited. R4-A temporal correction held implementation; R4-B strict-safe correction and R4-C multi-reason progression mandatory before training. Read latest CURRENT_STATE/ACTIVE_EXPERIMENT. No runtime or marker authority.
+
+
+## v2.3.6 — Active IARL MASTER DIRECTIVE
+**Thực thi IARL MASTER DIRECTIVE** invokes CORE_RULES v2.3.6 with v2.3.5 inherited. Mandatory integrated WP1–WP3 and held evidence contract; no numerical approval or runtime authority.
