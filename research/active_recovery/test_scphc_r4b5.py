@@ -1,6 +1,6 @@
 import unittest
 import numpy as np
-from scphc_r4b5 import plan,replay_effort,HORIZON
+from scphc_r4b5 import plan,replay_effort,capture_effort,HORIZON,CLAMPCTRL_BIT
 
 
 def fixture():
@@ -44,5 +44,18 @@ class TestB5(unittest.TestCase):
     def test_nan(self):
         k=fixture();k['moment'][0,6]=np.nan
         with self.assertRaisesRegex(ValueError,'FLOAT_moment'):replay_effort(**k)
+
+    def test_capture_same_arrays(self):
+        from types import SimpleNamespace as N
+        k=fixture();m=N(nu=29,nv=35,njnt=30,opt=N(disableflags=CLAMPCTRL_BIT),ngravcomp=0,
+            dof_jntid=k['dof_jntid'],jnt_actfrcrange=k['joint_range'],jnt_actfrclimited=k['joint_limited'],jnt_actgravcomp=k['joint_actgravcomp'])
+        d=N(actuator_force=k['force'],actuator_moment=k['moment'],qfrc_gravcomp=k['gravcomp'],qfrc_actuator=k['applied'])
+        x=capture_effort(np,m,d);self.assertFalse(x['clamp_enabled'])
+        self.assertTrue(replay_effort(**x['effort'])['definite_demand_excess'][6])
+        d.actuator_moment=d.actuator_moment.flatten()
+        with self.assertRaisesRegex(ValueError,'CAPTURE_SHAPE'):capture_effort(np,m,d)
+    def test_dot_overflow_risk(self):
+        k=fixture();k['moment'][0,6]=np.float32(1e30);k['force'][0]=np.float32(1e30)
+        with self.assertRaisesRegex(ValueError,'DOT_OVERFLOW_RISK'):replay_effort(**k)
 
 if __name__=='__main__':unittest.main()
