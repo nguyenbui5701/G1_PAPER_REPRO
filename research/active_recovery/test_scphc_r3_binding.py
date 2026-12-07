@@ -9,10 +9,10 @@ except ImportError:
 
 I=np.int32;F=np.float32
 
-def fixture(profile=2,level=2,terminal_at=None,unsafe_at=None,refresh_at=None):
+def fixture(profile=2,level=2,terminal_at=None,unsafe_at=None,refresh_at=None,start=0):
     # Synthetic valid scheduler witnesses only: not native execution.
-    events={0:1,16:2}
-    if profile==4:events[32]=3
+    events={start:1,start+16:2}
+    if profile==4:events[start+32]=3
     final=max(events);n=0;last=-1;rows=[];old=b.blank(np)
     half=I(1);table=np.full((24,),level,I)
     # draw .30 selects active level for all active levels (including endpoints)
@@ -24,7 +24,7 @@ def fixture(profile=2,level=2,terminal_at=None,unsafe_at=None,refresh_at=None):
         else:stop=False
         pre=b.assignment(np,old,np.asarray(age==0),np.asarray(profile,I),np.asarray(0,I),np.asarray(level,I),np.asarray(half,I),np.asarray(.3,F))
         x=dict(ext_pre_profile=profile,ext_pre_motion=0,ext_pre_age=age,ext_pre_count=prior,ext_post_count=n,ext_post_last=last,
-            m463_event=bool(ev),m463_direction=2,ext_row_outcome=3 if refresh else 0,r12_terminal=terminal,r12_timeout=False,h4_refresh=refresh,
+            m463_event=bool(ev),m463_direction=2,ext_row_outcome=3 if refresh else 0,r12_terminal=terminal,r12_timeout=False,h4_refresh=refresh,h4_changed=False,
             ptr_coherent=not refresh,iarl_safe=age!=unsafe_at,iarl_post_valid=1,h4_boundary=age==0,
             h4_tick_kind=2 if n>=2 and not ev else 0,h4_tick_age=age-last if n and not ev else 0,h4_tick_survived=not terminal and not ev)
         x={k:np.asarray(v,I) for k,v in x.items()}
@@ -68,7 +68,7 @@ class Tests(unittest.TestCase):
     def test_read_chunk(self):
         d,a,z=fixture();c=b.compact_reduce(np,d.extras['state_extras'],True);old={}
         for p,m in sorted({(p,m) for p,m,_,_ in r.CELLS}):
-            prefix=f'ext_cell_{p}_{m}_';old.update({prefix+k:0 for k in ('assigned_1','executed_1','success','failed','censored','tail_second_100')});old.update({prefix+f'dir_{i}_{j}':0 for i in (1,2,3) for j in range(6)})
+            prefix=f'ext_cell_{p}_{m}_';old.update({prefix+k:0 for k in ('assigned_1','executed_1','success','failed','censored','censored_exposed','tail_second_100')});old.update({prefix+f'dir_{i}_{j}':0 for i in (1,2,3) for j in range(6)})
         for k in ('assigned_1','executed_1','success','dir_1_2','dir_2_2','tail_second_100'):old['ext_cell_2_0_'+k]=1
         e=np.zeros((288,2),I);self.assertTrue(b.read_chunk(np,c['sc3_counts'],c['sc3_dose'],c['sc3_old_tail'],e,e,old,262144,1))
         c['sc3_dose'][6,0]+=1
@@ -79,17 +79,49 @@ class Tests(unittest.TestCase):
         self.assertEqual(b.patch('def f():\n    return 1\n',(('    return 1\n','    return 2\n'),)),'def f():\n    return 2\n')
         with self.assertRaises(ValueError):b.patch('def f():\n    return 1\n',(('x','y'),))
 
+
+    def test_train_only_calibration_window(self):
+        d,a,z=fixture(start=240);c=b.compact_reduce(np,d.extras['state_extras'],True)
+        self.assertEqual(c['sc3_cal'].sum(axis=0).tolist(),[1,1]);self.assertFalse(b.recovery_bad(np,d,a,z).any())
+        d,a,z=fixture(start=240,unsafe_at=195);c=b.compact_reduce(np,d.extras['state_extras'],True)
+        self.assertEqual(c['sc3_cal'].sum(axis=0).tolist(),[1,0]);self.assertFalse(b.recovery_bad(np,d,a,z).any())
+        d,a,z=fixture(start=240,terminal_at=180);self.assertFalse(b.compact_reduce(np,d.extras['state_extras'],True)['sc3_cal'].any())
+    def test_third_does_not_count_second_tail(self):
+        d,a,z=fixture(profile=4,level=4);c=b.compact_reduce(np,d.extras['state_extras'],True)
+        self.assertEqual(int(c['sc3_old_tail'].sum()),0)
+    def test_calibration_decision_and_provenance(self):
+        rows,_,_=ReaderTests().rows();part=rows[:4]
+        import copy
+        part=copy.deepcopy(part)
+        for j in (0,2):
+            a=np.asarray(part[j]['counts']);a[4+j//2,0]=12;part[j]['counts']=a.tolist()
+            c=np.asarray(part[j]['cal']);c[j//2]=[12,12];part[j]['cal']=c.tolist()
+        self.assertEqual(b.calibration_from_rows(np,part)[(2,0)],'QUALIFIED')
+        part[2]['cal'][1][1]=0;self.assertEqual(b.calibration_from_rows(np,part)[(2,0)],'PROXY_LIMITED')
+        part[2]['cal'][1][0]=13
+        with self.assertRaises(ValueError):b.calibration_from_rows(np,part)
+    def test_numerical_contract(self):
+        q=b.numerical_contract();self.assertEqual(sum(q['rollouts'])*q['lanes']*q['unroll'],q['training']);self.assertEqual(sum(q['rollouts'])*40,q['optimizer']);self.assertEqual(len(q['initial']),24);self.assertEqual(sum(v[-1]==2 for v in q['initial']),2);self.assertFalse(q['production_authorized'])
+    def test_legacy_floors(self):
+        rows,_,_=ReaderTests().rows();q=b.legacy_dose_report(np,rows);self.assertEqual(len(q['checks']),164);self.assertEqual(q['status'],'PROSPECTIVE_INCONCLUSIVE')
+    def test_bad_upper_receipt(self):
+        rows,_,_=ReaderTests().rows();rows[0]['upper']=list(rows[0]['upper']);rows[0]['upper'][0]=1
+        with self.assertRaises(ValueError):b.calibration_from_rows(np,rows[:4])
+    def test_edge_mismatch(self):
+        rows,old,_=ReaderTests().rows();a=np.asarray(rows[0]['before']);a[0,0]=1
+        with self.assertRaises(ValueError):b.bind_edges(np,a,np.asarray(rows[0]['after']),old[0])
+
 class ReaderTests(unittest.TestCase):
     def rows(self):
         keys=b._keys();active=dict.fromkeys(keys,2);want=np.array([2]*24,dtype='<i4');sha=b.hashlib.sha256(want.tobytes()).hexdigest();oldmetrics={};oldedge={}
         for p,m in keys:
             k=f'{p}_{m}';oldedge[k]=dict(pending=[0,0,0],live=0,exposed=0,final=0);prefix='ext_cell_'+k+'_'
-            oldmetrics.update({prefix+v:0 for v in ('assigned_1','executed_1','success','failed','censored','tail_second_100')})
+            oldmetrics.update({prefix+v:0 for v in ('assigned_1','executed_1','success','failed','censored','censored_exposed','tail_second_100')})
             oldmetrics.update({prefix+f'dir_{i}_{j}':0 for i in (1,2,3) for j in range(6)})
         rows=[];olds=[];edge=np.zeros((288,2),I).tolist();counts=np.zeros((288,9),I).tolist();dose=np.zeros((432,3),I).tolist();tail=np.zeros(24,I).tolist()
         for index in range(1,25):
             old=dict(index=index,source='TRAIN',committed=True,metrics=oldmetrics,before=oldedge,after=oldedge);olds.append(old)
-            rows.append(dict(index=index,source='TRAIN',committed=True,guarded=True,half=1 if (index-1)%4<2 else 2,active=want.tolist(),context_sha=sha,committed_rollouts=(5,5,5,4)[(index-1)%4],old_sha=b._json_sha(old),old_metrics=oldmetrics,counts=counts,dose=dose,tail=tail,before=edge,after=edge))
+            rows.append(dict(index=index,source='TRAIN',committed=True,guarded=True,half=1 if (index-1)%4<2 else 2,active=want.tolist(),context_sha=sha,committed_rollouts=(5,5,5,4)[(index-1)%4],old_sha=b._json_sha(old),old_metrics=oldmetrics,counts=counts,dose=dose,tail=tail,cal=np.zeros((48,2),I).tolist(),upper=np.zeros(432,I).tolist(),before=edge,after=edge))
         return rows,olds,active
     def test_full_reader(self):
         rows,olds,active=self.rows();calls=[]
@@ -138,6 +170,6 @@ class ReaderTests(unittest.TestCase):
         # Signature anchor includes 4 leading spaces, as in the actual E2 generator.
         base=base.replace('def train(ext_epoch_fn=None,\n','def train(\n    ext_epoch_fn=None,\n')
         got=b.generator_projection(base,fields,carry)
-        self.assertIn('SCPHC_R3_GENERATED_EXECUTION_HELD',got);self.assertIn('sc3_controller.prepare',got);self.assertIn('sc3_controller.commit',got);self.assertIn('metrics.pop(k)[0]',got)
+        self.assertIn('SCPHC_R3_GENERATED_EXECUTION_HELD',got);self.assertIn('sc3_controller.prepare',got);self.assertIn('sc3_controller.commit',got);self.assertIn('metrics.pop(k)[0]',got);self.assertLess(got.index("h4x_audit_fn('chunk_before'"),got.index('sc3_controller.prepare'))
 
 if __name__=='__main__':unittest.main(verbosity=2)
