@@ -63,7 +63,9 @@ def replay_effort(*,force,moment,gravcomp,applied,dof_jntid,joint_range,joint_li
     demand=product.sum(0)+add
     # Conservative rounding bound for 29 multiply-add terms and gravity add.
     u=np.finfo(np.float32).eps/2; gamma=64*u/(1-64*u)
-    err=gamma*(np.abs(product).sum(0)+np.abs(add))+64*np.finfo(np.float32).tiny
+    magnitude=np.abs(product).sum(0)+np.abs(add)
+    require(np.all(magnitude<np.finfo(np.float32).max/2),'DOT_OVERFLOW_RISK')
+    err=gamma*magnitude+64*np.finfo(np.float32).tiny
     lo,hi=bounds[ids,0],bounds[ids,1];mask=limited[ids]
     expected=np.where(mask,np.clip(demand,lo,hi),demand)
     require(np.all(np.abs(a.astype(np.float64)-expected)<=err),'QFRC_REPLAY')
@@ -76,3 +78,29 @@ def replay_effort(*,force,moment,gravcomp,applied,dof_jntid,joint_range,joint_li
                 applied_at_bound=(mask&((a==lo)|(a==hi))).tolist(),
                 measured_applied=a.tolist(),joint_limit_known=mask.tolist(),
                 actual_provenance_verified=False,hardware_reserve_verified=False)
+
+
+# Exact MuJoCo 3.2.7 mjmodel.h enum values; check installed enum at admission.
+CLAMPCTRL_BIT=1<<7
+ACTUATION_BIT=1<<10
+
+
+def capture_effort(xp,model,data):
+    """Read-only native field adapter; caller binds last solve before AutoReset.
+    Pure array extraction, no extra forward/step. Static model flags must be
+    verified against exact installed enum/source. Does not establish provenance.
+    """
+    require((model.nu,model.nv,model.njnt)==(29,35,30),'CAPTURE_MODEL')
+    flags=int(model.opt.disableflags)
+    require(flags>=0,'CAPTURE_FLAGS')
+    values=dict(force=data.actuator_force,moment=data.actuator_moment,
+                gravcomp=data.qfrc_gravcomp,applied=data.qfrc_actuator,
+                dof_jntid=model.dof_jntid,joint_range=model.jnt_actfrcrange,
+                joint_limited=model.jnt_actfrclimited,joint_actgravcomp=model.jnt_actgravcomp)
+    shapes=dict(force=(29,),moment=(29,35),gravcomp=(35,),applied=(35,),
+                dof_jntid=(35,),joint_range=(30,2),joint_limited=(30,),joint_actgravcomp=(30,))
+    result={k:xp.asarray(v) for k,v in values.items()}
+    require(all(result[k].shape==shape for k,shape in shapes.items()),'CAPTURE_SHAPE')
+    require(all(result[k].dtype==xp.float32 for k in ('force','moment','gravcomp','applied','joint_range')),'CAPTURE_DTYPE')
+    result.update(ngravcomp=int(model.ngravcomp),actuation_disabled=bool(flags&ACTUATION_BIT))
+    return dict(effort=result,disableflags=flags,clamp_enabled=not bool(flags&CLAMPCTRL_BIT))
