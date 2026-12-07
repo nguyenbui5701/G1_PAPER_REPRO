@@ -156,4 +156,56 @@ class TestLifecycle(unittest.TestCase):
             with self.assertRaisesRegex(ValueError,'PHASE_REPLAY'):j.bind_phase(reset,mode,dict(phase_rng=key,phase_target=(phase+1)%3))
             with self.assertRaisesRegex(ValueError,'RESET_SEED_REPLAY'):j.bind_reset_seed(seed+1,reset,mode)
 
+class TestStableRisk(unittest.TestCase):
+    def row(self):
+        r=np.zeros((),dtype=j.ROW)
+        r['age']=393;r['due']=-1;r['risk']=np.float32(.32370296120643616)
+        r['pre_sample']=[.955778181552887,0.,-3.555994749069214,2.602917194366455,
+            -.5150735378265381,.8571460843086243,-.8571460843086243,-.5150735378265381,
+            .09001661837100983,.0300292931497097,-3.3925578594207764,2.7902915477752686,
+            -.5131018757820129,.8583278059959412,-.8583278059959412,-.5131018757820129,
+            .09009279310703278,.030727915465831757,-3.562098741531372,2.8063457012176514]
+        r['pre_quat']=[.493023157119751,-.01785249263048172,-.046722304075956345,.8685773015022278]
+        return r,np.asarray(ext.COMMANDS[2],np.float32),dict(pre_valid=True,risk_valid=True)
+
+    def test_native_tick393(self):
+        r,cmd,f=self.row()
+        v,ok=j.check_risk_reference(r,cmd,f,stable_reference=True)
+        self.assertTrue(ok)
+        self.assertLessEqual(abs(float(v)-float(r['risk'])),2e-6)
+        self.assertAlmostEqual(float(v),.3237018585205078,places=7)
+
+    def test_tamper_and_validity(self):
+        r,cmd,f=self.row();r['risk']+=np.float32(.001)
+        with self.assertRaisesRegex(ValueError,'RISK_REPLAY age=393'):
+            j.check_risk_reference(r,cmd,f,stable_reference=True)
+        r,cmd,f=self.row();f['risk_valid']=False
+        with self.assertRaisesRegex(ValueError,'RISK_REPLAY'):
+            j.check_risk_reference(r,cmd,f,stable_reference=True)
+
+    def test_support_symmetry_and_invalid(self):
+        r,cmd,f=self.row();p=r['pre_sample'].copy()
+        v,ok,old=j.stable_risk_reference(p,r['pre_quat'],cmd,True)
+        p[:2]=p[:2][::-1];p[2:18]=p[2:18].reshape(2,8)[::-1].ravel()
+        w,good,_=j.stable_risk_reference(p,r['pre_quat'],cmd,True)
+        self.assertTrue(ok and good);self.assertEqual(v,w)
+        p[8]=0.
+        w,good,old=j.stable_risk_reference(p,r['pre_quat'],cmd,True)
+        self.assertFalse(good);self.assertEqual(w,old)
+
+    def test_double_and_unloaded_identity(self):
+        r,cmd,f=self.row()
+        for loads in ((.5,.5),(0.,0.)):
+            p=r['pre_sample'].copy();p[:2]=loads
+            v,ok,old=j.stable_risk_reference(p,r['pre_quat'],cmd,True)
+            self.assertEqual(v,old)
+
+    def test_boundary_ambiguity(self):
+        from unittest.mock import patch
+        r,cmd,f=self.row();r['risk']=np.float32(.6)
+        with patch.object(j,'stable_risk_reference',return_value=(np.float32(.6),True,np.nextafter(np.float32(.6),np.float32(0)))):
+            with self.assertRaisesRegex(ValueError,'RISK_BOUNDARY'):
+                j.check_risk_reference(r,cmd,f,stable_reference=True,adaptive_boundary=True)
+
+
 if __name__=='__main__':unittest.main()

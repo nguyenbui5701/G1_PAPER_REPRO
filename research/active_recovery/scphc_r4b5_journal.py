@@ -84,7 +84,47 @@ def read_group(folder,receipt,index,cap):
     return validate_rows(np.frombuffer(raw,dtype=ROW).copy(),cap)
 
 
-def replay_recovery(rows,key,model):
+def stable_risk_reference(packed,quat,command,pre_valid):
+    """Reader-only reference; keep V1 validity and native scheduler unchanged."""
+    from . import hard30_extended as ext, config as c
+    old,valid=ext.risk_pre(np,packed,quat,command,np.asarray(pre_valid))
+    loaded=packed[:2]>=np.float32(c.LOAD)
+    if not bool(valid) or int(loaded.sum())!=1:
+        return old,valid,old
+    # All inputs are retained float32. Promote BEFORE subtracting world positions.
+    p=packed.astype(np.float64);w,x,y,z=quat.astype(np.float64)
+    u,v=command[:2].astype(np.float64)
+    yaw=np.arctan2(2*(w*z+x*y),1-2*(y*y+z*z))
+    a,b=np.cos(yaw),np.sin(yaw)
+    shift=np.array([a*u-b*v,b*u+a*v])/np.sqrt(float(np.float32(c.OMEGA2)))
+    rect=p[2:18].reshape(2,8)[0 if loaded[0] else 1]
+    q=(p[18:20]-rect[:2])-shift
+    delta=np.maximum(np.abs(rect[2:6].reshape(2,2)@q)-rect[6:],0.)
+    ds=float(delta@delta);scale=float(np.float32(.10))
+    risk=np.float32(ds/(ds+scale*scale))
+    req(np.isfinite(risk) and 0<=risk<=1,'STABLE_RISK_DOMAIN')
+    return risk,valid,old
+
+
+def check_risk_reference(x,command,flags,*,adaptive_boundary=False,stable_reference=False):
+    from . import hard30_extended as ext
+    if stable_reference:
+        risk,valid,old=stable_risk_reference(x['pre_sample'],x['pre_quat'],command,flags['pre_valid'])
+    else:
+        risk,valid=ext.risk_pre(np,x['pre_sample'],x['pre_quat'],command,np.asarray(flags['pre_valid']))
+        old=risk
+    native=float(x['risk']);diff=abs(float(risk)-native)
+    req(bool(valid)==flags['risk_valid'] and 0<=native<=1 and
+        (diff<=2e-6 if flags['risk_valid'] else native==0),
+        'RISK_REPLAY age=%d native=%.10g reference=%.10g old=%.10g diff=%.10g valid=%s/%s'%
+        (int(x['age']),native,float(risk),float(old),diff,flags['risk_valid'],bool(valid)))
+    if adaptive_boundary and bool(valid):
+        threshold=np.float32(.6)
+        req((risk>=threshold)==(x['risk']>=threshold)==(old>=threshold),'RISK_BOUNDARY')
+    return risk,valid
+
+
+def replay_recovery(rows,key,model,*,stable_reference=False):
     """Recompute historical strict result and effort from retained typed rows.
     Schedule eligibility is independently recomputed; physical push-injection
     and source/model provenance MUST be bound by a separate native admission.
@@ -116,13 +156,9 @@ def replay_recovery(rows,key,model):
         req(not flags['timeout'],'TIMEOUT_IMPOSSIBLE')
         req(int(x['post_step'])==(0 if flags['terminal'] or flags['refresh'] else age+1),'POST_CLOCK')
         pre_invalid_ticks+=not flags['pre_valid']
-        risk,risk_valid=ext.risk_pre(np,x['pre_sample'],x['pre_quat'],command,np.asarray(flags['pre_valid']))
-        req(bool(risk_valid)==flags['risk_valid'] and 0<=x['risk']<=1 and
-            (abs(float(risk)-float(x['risk']))<=2e-6 if flags['risk_valid'] else x['risk']==0),'RISK_REPLAY')
-        # Reject ambiguous adaptive risk at the decision boundary rather than
-        # manufacture a categorical event from numerically divergent replay.
-        if profile==5 and count>0 and due<=age<due+8 and due>=0 and bool(risk_valid):
-            req((risk>=np.float32(.6))==(x['risk']>=np.float32(.6)),'RISK_BOUNDARY')
+        risk,risk_valid=check_risk_reference(x,command,flags,
+            adaptive_boundary=profile==5 and count>0 and due>=0 and due<=age<due+8,
+            stable_reference=stable_reference)
         side=d['directions'][min(count,limit-1)]
         contact=int(x['pre_contact']);n_contact=(contact&1)+((contact>>1)&1)
         matched=(contact==(1 if side==2 else 2)) if count>0 else (phase==0 or phase==n_contact)
