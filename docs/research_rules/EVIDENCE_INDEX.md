@@ -1759,3 +1759,6 @@ Owner NEXT; IARL MASTER DIRECTIVE v2.3.6 unchanged. Reviewed exact base 8d759049
 
 
 - 2026-12-08 ICT — R4-B7 recovered M37 raw MTR archive f57107f16444d053391914564bc7b6e949e7573d8874e264c34afd4895a095c0; receipt b682df422aeeba062e6cf1fbe76dd853768ee5228a178d31ea2786cb35443631; decision4cdb3c93d9c44974dcafdae05f5dafddb09bfd2704433ffcd5e1b186fe8fcfc0; actual offline report0feef68339d95b39bd922488f4900617b4c99ccecc138f536003cb6ba449f801; 1162/1162,126985 rows,146 matched,46 unmatched. See SCPHC_R4_AB_REVIEW.md. No new native/fit/SGD or numerical approval.
+
+
+- 2026-12-08 ICT — R4-B8 actual held report SHA256 6572a42364023e3612affd07a0a9b91b4a82f55dc9fddf5d914294aefdbe8f2c; input MTR decision4cdb3c93d9c44974dcafdae05f5dafddb09bfd2704433ffcd5e1b186fe8fcfc0 and raw audit0feef68339d95b39bd922488f4900617b4c99ccecc138f536003cb6ba449f801; source89455f4a4576284f21a3ee27b4be722453356f95; 192 PUSH, strict4, matched146, no mastery. See SCPHC_R4_AB_REVIEW.md.
