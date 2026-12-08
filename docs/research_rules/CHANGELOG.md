@@ -1377,3 +1377,6 @@ Owner NEXT; IARL MASTER DIRECTIVE v2.3.6 unchanged. Reviewed exact base 8d759049
 
 
 - 2026-12-08 ICT — Recorded actual R4-B6 execution acceptance and initial R4-B7 offline mechanism analysis under unchanged v2.3.6; documentation only, no executable or root marker change. Evidence hashes and scope/limitations in SCPHC_R4_AB_REVIEW.md. B6 complete held, B7 offline partial, B8/R4-C held.
+
+
+- 2026-12-08 ICT — R4-B7.1 offline mechanism evidence and B7.2 held treatment design recorded under unchanged v2.3.6; documentation only, no executable/authorization/numerical changes.
