@@ -147,7 +147,7 @@ def progression_inputs(np, replay, active):
     return out
 
 
-def compact_eligible_batch(jax, xp, rows, carry, old_counts, *, start_tick):
+def compact_eligible_batch(jax, xp, rows, carry, old_counts, *, start_tick, variant=None):
     """HELD device replay of the R4-A assignment latch from guarded R3 rows.
 
     Rows are lane-major (global lane order, one device). start_tick is an
@@ -209,6 +209,60 @@ def compact_eligible_batch(jax, xp, rows, carry, old_counts, *, start_tick):
         return xp.zeros((1152,),i).at[xp.clip(idx.reshape(-1),0,1151)].add(mask.reshape(-1).astype(i))
     counts=xp.stack([hist(mask) for mask in masks],axis=-1).reshape(SHAPE+(9,))
     bad=bad|xp.any(counts.sum(axis=(3,4)).reshape(288,9)!=old_counts)|xp.any(counts[...,7]!=0)
-    return dict(bad=bad,counts=xp.where(bad,xp.zeros_like(counts),counts),
+    result={}
+    if variant is not None:
+        require(variant.shape==sh and variant.dtype==i,'DEVICE_VARIANT_SCHEMA')
+        allowed=(variant==0)|((level>=0)&(level<4)&eligible&(((variant==12)&(p==2)&(m==5))|((variant==14)&(p==3)&(m==7))))
+        bad=bad|xp.any(~allowed)
+        split=partition_histograms(xp,idx,masks,variant,xp.asarray(True))
+        bad=bad|xp.any(split.sum(axis=0)!=counts)
+        result['identity_counts']=xp.where(bad,xp.zeros_like(split),split)
+    return dict(result,bad=bad,counts=xp.where(bad,xp.zeros_like(counts),counts),
                 carry={k:xp.where(bad,carry[k],v) for k,v in zip(('assigned','remaining'),end)},
                 native_verified=False,production_authorized=False)
+
+
+def partition_histograms(xp,idx,masks,variant,valid):
+    """Separate original and bridge histograms on the same eligibility bins."""
+    i=xp.int32
+    require(variant.shape==idx.shape and variant.dtype==i,'PARTITION_ID_SCHEMA')
+    def hist(mask):
+        return xp.zeros((1152,),i).at[xp.clip(idx.reshape(-1),0,1151)].add(mask.reshape(-1).astype(i))
+    return xp.stack([xp.stack([hist(mask&kind&valid) for mask in masks],axis=-1).reshape(SHAPE+(9,))
+                     for kind in (variant==0,variant!=0)])
+
+
+def compact_partition_edge(xp,info,carry,variant,*,tick):
+    """Pending edges at a batch boundary, from actual post-state and latched assignment.
+
+    tick is the next epoch tick. At epoch reset tick=0, the native carry
+    must contain no pending hard episode. No new eligibility is inferred
+    from the recovery outcome. The transaction guard owns variant provenance.
+    """
+    i=xp.int32
+    e,z=info['ext_carry'],info['sc3_carry']
+    p,m,n=e['profile'],e['motion'],e['count'];l,h,o=z['level'],z['half'],z['outcome']
+    assigned,remaining=carry['assigned'],carry['remaining'];sh=p.shape
+    require(len(sh)==1 and 0<sh[0]<=LANES and all(v.shape==sh and v.dtype==i for v in (p,m,n,l,h,o,assigned,remaining,variant)), 'PARTITION_EDGE_SCHEMA')
+    require(tick.shape==() and tick.dtype==i,'PARTITION_EDGE_CLOCK')
+    hard=p>=2;pending=hard&(o==PENDING)
+    need=xp.where(p==4,485,447)
+    eligible=(assigned>=0)&(assigned+need<=EPOCH_STEPS)&(remaining>=need)
+    domain=(p>=0)&(p<=5)&xp.where(p==3,(m>=6)&(m<12),(m>=0)&(m<6))
+    identity=(variant==0)|((l>=0)&(l<4)&eligible&(((variant==12)&(p==2)&(m==5))|((variant==14)&(p==3)&(m==7))))
+    bad=(tick<0)|(tick>EPOCH_STEPS)|xp.any(~domain)
+    bad=bad|xp.any(pending&(~identity|(assigned<0)|(assigned>=tick)|(remaining<0)|(remaining>500)|(l<0)|(l>5)|(h!=xp.where(assigned<320,1,2))|(n<0)|(n>xp.where(p==4,3,2))))
+    bad=bad|((tick==0)&xp.any(pending))
+    cell=xp.clip((p-2)*6+m%6,0,23)
+    idx=(((cell*6+l)*2+h-1)*2+xp.arange(sh[0],dtype=i)%2)*2+eligible.astype(i)
+    def hist(mask):
+        return xp.zeros((1152,),i).at[xp.clip(idx,0,1151)].add(mask.astype(i))
+    edge=xp.stack([xp.stack([hist(pending&kind&mask) for mask in (n==0,n>0)],axis=-1).reshape(SHAPE+(2,)) for kind in (variant==0,variant!=0)])
+    return dict(bad=bad,edge=xp.where(bad,xp.zeros_like(edge),edge))
+
+
+def partition_balance_bad(xp,counts,before,after):
+    """Per identity, cell, level, half, lane cohort and eligibility conservation."""
+    require(counts.shape==(2,)+SHAPE+(9,) and before.shape==after.shape==(2,)+SHAPE+(2,), 'PARTITION_BALANCE_SCHEMA')
+    a,e,no,s,u,o,t,iv,c=(counts[...,j] for j in range(9))
+    return xp.any(before[...,0]+a!=e+no+after[...,0])|xp.any(before[...,1]+e!=s+u+o+t+iv+c+after[...,1])|xp.any(iv!=0)

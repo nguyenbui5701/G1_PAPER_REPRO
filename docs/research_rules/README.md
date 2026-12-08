@@ -87,3 +87,5 @@ Follow EDIT-FIRST; report evidence, limits, GO/NO-GO and exact next step. No run
 **Latest R4 collector / atomic candidate (2026-12-08 ICT):** [private collector and held native binding](SCPHC_R4_B73_HELD_TREATMENT.md). Focused CPU/JAX5/5 mock; generated outer scan/host commit/full392/target/native/B8/production remain pending or HOLD.
 
 **Latest R4 generated collector projection:** [atomic return and mixed callback separation](SCPHC_R4_B73_HELD_TREATMENT.md). Source fixture3/3, exact pinned target projection and callback/392/B8 admission pending; unconditional HOLD.
+
+**Latest R4 identity-specific eligibility:** [partition and pending-edge conservation](SCPHC_R4_B73_HELD_TREATMENT.md). Scoped CPU/JAX4/4, integrated target and host392/controller/B8 remain pending or HOLD.

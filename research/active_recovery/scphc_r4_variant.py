@@ -480,14 +480,32 @@ def bind_approved_collector(root,joystick_source):
         start=context['start_tick']
         empty={k:xp.full_like(z,-1) for k,z in carry['eligible'].items()}
         eligible_in={k:xp.where(start==0,empty[k],z) for k,z in carry['eligible'].items()}
-        eligible=a.compact_eligible_batch(jax,xp,x,eligible_in,all_counts,start_tick=start)
-        part=tr.compact_partition(xp,x,x['r4_variant'],all_counts)
-        bad=bad|eligible['bad']|part['bad']
+        ids=x['r4_variant']
+        eligible=a.compact_eligible_batch(jax,xp,x,eligible_in,all_counts,start_tick=start,variant=ids)
+        part=tr.compact_partition(xp,x,ids,all_counts)
+        split=eligible['identity_counts']
+        left=a.compact_partition_edge(xp,state.info,eligible_in,carry['treatment']['variant'],tick=start)
+        right=a.compact_partition_edge(xp,nxt.info,eligible['carry'],tx['variant'],tick=start+xp.int32(32))
+        bad=bad|eligible['bad']|part['bad']|left['bad']|right['bad']
+        bad=bad|a.partition_balance_bad(xp,split,left['edge'],right['edge'])
+        bad=bad|xp.any(split.sum(axis=(4,5)).reshape(2,288,9)!=xp.stack((part['original_counts'],part['variant_counts'])))
+        original_packed=rb.compact_reduce(xp,x,ids==0)
+        bridge_packed=rb.compact_reduce(xp,x,ids!=0)
+        all_packed=rb.compact_reduce(xp,x,xp.asarray(True))
+        for k in rb.PACKED:
+            bad=bad|xp.any(original_packed[k]+bridge_packed[k]!=all_packed[k])
+        bad=bad|xp.any(original_packed['sc3_counts']!=part['original_counts'])|xp.any(bridge_packed['sc3_counts']!=part['variant_counts'])
+        bad=bad|xp.any(original_packed['sc3_dose'][:,0]+original_packed['sc3_dose'][:,2]!=part['original_events'])
+        bad=bad|xp.any(bridge_packed['sc3_dose'][:,0]+bridge_packed['sc3_dose'][:,2]!=part['variant_events'])
+        bad=bad|xp.any(bridge_packed['sc3_dose'][:,1]!=0)|xp.any(bridge_packed['sc3_upper']!=0)
         candidate={'treatment':tx,'eligible':eligible['carry']}
         candidate=tr.atomic_batch_carry(jax,xp,~bad,carry,candidate)
         payload=dict(all_hard_eligible=eligible['counts'],original_counts=part['original_counts'],
                      variant_counts=part['variant_counts'],original_events=part['original_events'],
                      variant_events=part['variant_events'])
+        payload.update(identity_counts=split)
+        payload.update({'original_'+k:original_packed[k] for k in rb.PACKED if k!='sc3_counts'})
+        payload.update({'variant_'+k:bridge_packed[k] for k in rb.PACKED if k!='sc3_counts'})
         payload={k:xp.where(bad,xp.zeros_like(z),z) for k,z in payload.items()}
         return dict(environment=nxt,data=data,carry=candidate,bad=bad,payload=payload)
     return collect

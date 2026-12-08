@@ -142,4 +142,35 @@ class TestCompactEligibility(unittest.TestCase):
             q=self.run_batch(tick,x);self.assertTrue(q['bad']);self.assertEqual(q['counts'].sum(),0)
 
 
+
+
+import jax
+import jax.numpy as xp
+
+class TestEligiblePartition(unittest.TestCase):
+    def test_hist_identity(self):
+        ids=xp.array([[0],[12]],xp.int32);idx=xp.array([[249],[251]],xp.int32)
+        masks=[xp.ones((2,1),bool)]+[xp.zeros((2,1),bool)]*8
+        fn=jax.jit(lambda v:a.partition_histograms(xp,idx,masks,v,xp.asarray(True)))
+        q=fn(ids);self.assertEqual(q.shape,(2,24,6,2,2,2,9));np.testing.assert_array_equal(q.sum(axis=(1,2,3,4,5,6)),[1,1])
+        self.assertEqual(int(q[0,...,0].sum()),1);self.assertEqual(int(q[1,...,0].sum()),1)
+    def edge_fixture(self):
+        i=xp.int32
+        info=dict(ext_carry=dict(profile=xp.array([2,2],i),motion=xp.array([5,5],i),count=xp.array([0,1],i)),sc3_carry=dict(level=xp.ones(2,i),half=xp.ones(2,i),outcome=xp.zeros(2,i)))
+        carry=dict(assigned=xp.zeros(2,i),remaining=xp.full(2,500,i));v=xp.array([0,12],i)
+        return info,carry,v
+    def test_pending_edges(self):
+        info,c,v=self.edge_fixture();fn=jax.jit(lambda info,c,v,t:a.compact_partition_edge(xp,info,c,v,tick=t))
+        q=fn(info,c,v,xp.int32(300));self.assertFalse(q['bad']);self.assertEqual(int(q['edge'][0,...,0].sum()),1);self.assertEqual(int(q['edge'][1,...,1].sum()),1)
+        self.assertTrue(fn(info,c,v,xp.int32(0))['bad'])
+        self.assertTrue(fn(info,c,v.at[1].set(13),xp.int32(300))['bad'])
+        self.assertTrue(fn(info,dict(c,remaining=c['remaining'].at[1].set(446)),v,xp.int32(300))['bad'])
+    def test_balance_rejects_identity_swap(self):
+        info,c,v=self.edge_fixture();edge=a.compact_partition_edge(xp,info,c,v,tick=xp.int32(300))['edge'];counts=xp.zeros((2,)+a.SHAPE+(9,),xp.int32)
+        fn=jax.jit(lambda x,y,z:a.partition_balance_bad(xp,x,y,z))
+        self.assertFalse(fn(counts,edge,edge));self.assertTrue(fn(counts,edge,edge[::-1]));self.assertTrue(fn(counts.at[0,0,0,0,0,0,7].set(1),edge,edge))
+    def test_closed_variant_not_pending(self):
+        info,c,v=self.edge_fixture();info['sc3_carry']['outcome']=xp.array([0,1],xp.int32)
+        q=a.compact_partition_edge(xp,info,c,v,tick=xp.int32(355));self.assertFalse(q['bad']);self.assertEqual(int(q['edge'].sum()),1)
+
 if __name__=='__main__': unittest.main()
