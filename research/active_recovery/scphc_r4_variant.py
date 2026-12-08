@@ -653,3 +653,48 @@ def held_original_admission_manifest(root,search_path):
                 variant_native_verified=False,native_verified=False,full_regression_verified=False,
                 numerical_approved=False,resource_verified=False,production_authorized=False,
                 fit=0,native=0,ppo_sgd=0)
+
+
+def read_partition_chunk(np,chunk,all_packed,payload,before,after):
+    """Independent host arithmetic on compact committed payload and actual edges.
+
+    Edges must be independently obtained from the batch-boundary state/carry,
+    not summed rollout metrics. No native or full exposure-gate authority.
+    """
+    require(type(chunk) is int and 1<=chunk<=4,'HOST_CHUNK')
+    cap=(160,160,160,128)[chunk-1]*8192
+    shapes={'sc3_counts':(288,9),'sc3_dose':(432,3),'sc3_old_tail':(24,),
+            'sc3_cal':(48,2),'sc3_upper':(432,)}
+    keys={'all_hard_eligible','identity_counts','original_counts','variant_counts','original_events','variant_events'}|{prefix+k for prefix in ('original_','variant_') for k in shapes if k!='sc3_counts'}
+    require(set(payload)==keys and set(all_packed)==set(shapes),'HOST_PAYLOAD_KEYS')
+    def array(value,shape,bound):
+        q=np.asarray(value);require(q.shape==shape and q.dtype.kind in 'iu' and np.all((q>=0)&(q<=bound)),'HOST_PAYLOAD_SCHEMA')
+        return q.astype(np.int64)
+    split=array(payload['identity_counts'],(2,)+a.SHAPE+(9,),cap)
+    whole=array(payload['all_hard_eligible'],a.SHAPE+(9,),cap)
+    left,right=(array(x,(2,)+a.SHAPE+(2,),8192) for x in (before,after))
+    require(left.sum()<=8192 and right.sum()<=8192 and (chunk!=1 or not left.any()),'HOST_EDGE_CAP')
+    require(np.array_equal(split.sum(axis=0),whole),'HOST_ELIGIBLE_SUM')
+    require(not split[:,:,:,1 if chunk<=2 else 0,:,:,0].any(),'HOST_ASSIGN_HALF')
+    require(not split[1,:,:, :, :,0,:].any() and not split[1,:,4:,:,:,:,:].any(),'HOST_BRIDGE_ELIGIBILITY')
+    allowed=np.zeros(24,bool);allowed[[5,7]]=True
+    require(not split[1,~allowed].any() and not left[1,~allowed].any() and not right[1,~allowed].any(),'HOST_BRIDGE_ANCHOR')
+    for edge in (left,right):
+        require(not edge[1,:,:,:,:,0,:].any() and not edge[1,:,4:].any(),'HOST_BRIDGE_EDGE')
+    assigned,exposed,nonexposed,safe,unsafe,other,terminal,invalid,censored=np.moveaxis(split,-1,0)
+    require(not invalid.any() and assigned.sum()<=cap,'HOST_INVALID')
+    require(np.array_equal(left[...,0]+assigned,exposed+nonexposed+right[...,0]) and np.array_equal(left[...,1]+exposed,safe+unsafe+other+terminal+censored+right[...,1]),'HOST_PARTITION_BALANCE')
+    for k,shape in shapes.items():
+        total=array(all_packed[k],shape,cap)
+        suffix='counts' if k=='sc3_counts' else k
+        original,bridge=(array(payload[prefix+suffix],shape,cap) for prefix in ('original_','variant_'))
+        require(np.array_equal(original+bridge,total),'HOST_PACKED_SUM '+k)
+        if k=='sc3_counts':require(np.array_equal(np.stack((original,bridge)),split.sum(axis=(4,5)).reshape(2,288,9)),'HOST_COUNT_BIND')
+        if k=='sc3_dose':
+            require(not bridge[:,1].any(),'HOST_BRIDGE_SENTINEL')
+            for name,z in (('original_events',original),('variant_events',bridge)):
+                require(np.array_equal(array(payload[name],(432,),cap),z[:,0]+z[:,2]) and np.all(z[:,1]<=z[:,0]),'HOST_DOSE_BIND')
+        if k=='sc3_upper':require(not bridge.any(),'HOST_BRIDGE_UPPER')
+        if k=='sc3_cal':require(np.all(original[:,1]<=original[:,0]) and np.all(bridge[:,1]<=bridge[:,0]),'HOST_CAL_PARTITION')
+    return dict(index=chunk,original_counts=split[0],variant_counts=split[1],before=left,after=right,
+                native_verified=False,production_authorized=False)

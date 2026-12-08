@@ -303,4 +303,29 @@ class TestWorkerBind(unittest.TestCase):
         ns,workers,old=self.fixture()
         with self.assertRaisesRegex(ValueError,'WORKER_GENERATOR'):v.bind_held_original_namespace(ns,workers,lambda x:x)
 
+
+
+class TestPartitionReader(unittest.TestCase):
+    def fixture(self):
+        i=np.int64;split=np.zeros((2,24,6,2,2,2,9),i);split[0,5,1,0,0,1,0]=1;split[1,5,1,0,1,1,0]=1
+        left=np.zeros((2,24,6,2,2,2,2),i);right=left.copy();right[0,5,1,0,0,1,0]=1;right[1,5,1,0,1,1,0]=1
+        shapes={'sc3_counts':(288,9),'sc3_dose':(432,3),'sc3_old_tail':(24,),'sc3_cal':(48,2),'sc3_upper':(432,)}
+        total={k:np.zeros(sh,i) for k,sh in shapes.items()};counts=split.sum(axis=(4,5)).reshape(2,288,9);total['sc3_counts']=counts.sum(axis=0)
+        p=dict(identity_counts=split,all_hard_eligible=split.sum(axis=0),original_counts=counts[0],variant_counts=counts[1],original_events=np.zeros(432,i),variant_events=np.zeros(432,i))
+        for k in shapes:
+            if k!='sc3_counts':
+                for prefix in ('original_','variant_'):p[prefix+k]=np.zeros(shapes[k],i)
+        return total,p,left,right
+    def test_read(self):
+        q=v.read_partition_chunk(np,1,*self.fixture());self.assertEqual(int(q['original_counts'].sum()),1);self.assertEqual(int(q['variant_counts'].sum()),1);self.assertFalse(q['production_authorized'])
+    def test_edge_swap(self):
+        t,p,l,r=self.fixture()
+        with self.assertRaisesRegex(ValueError,'HOST_PARTITION_BALANCE'):v.read_partition_chunk(np,1,t,p,l,r[::-1])
+    def test_packed_mutation(self):
+        t,p,l,r=self.fixture();p['original_sc3_cal'][0,0]=1
+        with self.assertRaisesRegex(ValueError,'HOST_PACKED_SUM'):v.read_partition_chunk(np,1,t,p,l,r)
+    def test_bridge_sentinel(self):
+        t,p,l,r=self.fixture();p['variant_sc3_dose'][0,0:2]=1;t['sc3_dose'][0,0:2]=1
+        with self.assertRaisesRegex(ValueError,'HOST_BRIDGE_SENTINEL'):v.read_partition_chunk(np,1,t,p,l,r)
+
 if __name__=='__main__':unittest.main()
