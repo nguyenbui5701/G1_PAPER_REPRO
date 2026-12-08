@@ -791,5 +791,62 @@ def target_controlled_draft(root, search_path):
     controlled_reservation_status(root)
     boot=ssrpc_bootstrap_identity(root)
     require(boot=='afd9a7f1f1cc82040267b9099112b3fbb015e401ecc8677db1f03ccbfdf9d7c1','ROUTE_BOOT_PIN')
+    from importlib.machinery import PathFinder
+    pg=PathFinder.find_spec('mujoco_playground',search_path)
+    require(pg is not None and pg.origin,'ROUTE_TARGET_PLAYGROUND')
+    js=(Path(pg.origin).resolve().parent/'_src/locomotion/g1/joystick.py').read_text()
+    ns,workers=held_controlled_namespace(root,js)
+    require(ns['ptr_clear_lat_spec']()['output']==L1_OUTPUT and ns['r4_constructor_context'].out==root/L1_OUTPUT,'ROUTE_TARGET_NAMESPACE')
+    manifest=dict(manifest,controlled_worker_sha256={k:hashlib.sha256(v.encode()).hexdigest() for k,v in workers.items()})
     return controlled_route_draft(manifest,(root/'G1_RESEARCH_RULES.md').read_bytes(),git('rev-parse','HEAD^{tree}'),boot,
                                   parent_sha256=h.PINS[h.FULL],policy_sha256=h.PINS[h.POLICY])
+
+L1_ROLE='IARL_V1_SCPHC_R4_L1_CHILD_ROLE'
+L1_BOOT='IARL_V1_SCPHC_R4_L1_BOOTSTRAP_SHA256'
+
+
+def project_controlled_workers(sources):
+    """Separate held worker/supervisor names. Never project a live entry here."""
+    import ast
+    out=dict(sources)
+    for name, old, new in (
+        ('ptr_clear_lat_worker','SCPHC_R4_MIXED_WORKER_EXECUTION_HELD','SCPHC_R4_L1_WORKER_EXECUTION_HELD'),
+        ('ptr_clear_lat_runtime_main','SCPHC_R4_MIXED_SUPERVISOR_EXECUTION_HELD','SCPHC_R4_L1_SUPERVISOR_EXECUTION_HELD')):
+        src=out[name];before=f"raise RuntimeError('{old}')";after=f"raise RuntimeError('{new}')"
+        require(src.count(before)==1 and after not in src,'ROUTE_WORKER_HOLD')
+        changed=src.replace(before,after,1);require(changed.replace(after,before,1)==src,'ROUTE_WORKER_REVERSE')
+        tree=ast.parse(changed); require(len(tree.body)==1 and isinstance(tree.body[0],ast.FunctionDef) and tree.body[0].name==name,'ROUTE_WORKER_SCOPE')
+        body=tree.body[0].body[1:] if ast.get_docstring(tree.body[0]) is not None else tree.body[0].body
+        raise_node=body[0]; require(isinstance(raise_node,ast.Raise) and isinstance(raise_node.exc,ast.Call)
+            and isinstance(raise_node.exc.func,ast.Name) and raise_node.exc.func.id=='RuntimeError'
+            and len(raise_node.exc.args)==1 and isinstance(raise_node.exc.args[0],ast.Constant)
+            and raise_node.exc.args[0].value==new,'ROUTE_WORKER_ENTRY')
+        compile(tree,'<R4-L1 held worker>','exec');out[name]=changed
+    return out
+
+
+def bind_controlled_namespace(root,ns,sources):
+    """Isolate the future L1 route from inherited authorizations and output.
+    Compile only; no execution of the worker, no constructor or reservation.
+    """
+    from pathlib import Path
+    root=Path(root).resolve();ctx=ns['r4_constructor_context']
+    require(ctx.root==root and ctx.environment is ctx.config is ctx.callbacks is None and not ctx.failed,'ROUTE_CONTEXT')
+    original=ns['ptr_clear_lat_spec'];contract=controlled_contract()
+    def spec(): return dict(original(),id=contract['id'],output=L1_OUTPUT)
+    def authorization(*args,**kwargs): raise RuntimeError('SCPHC_R4_L1_AUTHORIZATION_HELD')
+    def reservation(*args,**kwargs): raise RuntimeError('SCPHC_R4_L1_RESERVATION_HELD')
+    ctx.out=root/L1_OUTPUT;ctx.authorize=authorization;ctx.reservation=reservation
+    ns.update(PTR_CLEAR_LAT_OUT=Path(L1_OUTPUT),PTR_CLEAR_LAT_ROLE=L1_ROLE,PTR_CLEAR_LAT_BOOT=L1_BOOT,
+              ptr_clear_lat_spec=spec,ptr_clear_lat_authorization=authorization,ptr_clear_lat_reservation=reservation,
+              ptr_clear_lat_validate_inputs=authorization)
+    workers=project_controlled_workers(sources)
+    for name in ('ptr_clear_lat_worker','ptr_clear_lat_runtime_main'):
+        exec(compile(workers[name],'<R4-L1 held '+name+'>','exec'),ns)
+        require(ns[name].__globals__ is ns,'ROUTE_WORKER_NAMESPACE')
+    return ns,workers
+
+
+def held_controlled_namespace(root,joystick_source):
+    ns,sources=held_learning_namespace(root,joystick_source)
+    return bind_controlled_namespace(root,ns,sources)
