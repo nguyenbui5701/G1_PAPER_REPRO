@@ -248,8 +248,9 @@ def preview_original_pre_policy(jax, xp, info, obs, done, *, active_table, half_
     n=clock.shape[0]; boundary=(clock==0)|(done!=0)
     require(info['sc3_active_table'].shape==(n,24) and info['sc3_active_table'].dtype==i and
             info['sc3_half_now'].shape==(n,) and info['sc3_half_now'].dtype==i, 'PRE_CONTEXT_SCHEMA')
+    half_now=xp.asarray(half_now,i) if type(half_now) is int else xp.asarray(half_now)
     require(active_table.shape==(24,) and active_table.dtype==i and
-            type(half_now) is int and half_now in (1,2), 'EXPECTED_CONTEXT_SCHEMA')
+            half_now.shape==() and half_now.dtype==i, 'EXPECTED_CONTEXT_SCHEMA')
     shadow=info['ext_baseline_command']; native=info['command']
     actor,critic=obs['state'],obs['privileged_state']
     require(shadow.shape==native.shape==(n,3) and shadow.dtype==native.dtype==f and
@@ -415,6 +416,83 @@ def bind_approved_identity_guard(root,joystick_source):
     return guard
 
 
+
+def held_approved_native_type(root):
+    """Bind exact projected steps in a private class; constructor stays HELD."""
+    import inspect
+    import jax.numpy as jp
+    import m463_coverage_env as legacy
+    from pathlib import Path
+    from mujoco_playground._src.locomotion.g1 import joystick
+    from . import env,hard30,state,reward,hard30_e2_binding as e2,hard30_e2_ledger as el,scphc_r3_binding as rb,scphc_r4_treatment as tr
+    code,_,_=project_approved_identity_sources(root,Path(inspect.getfile(joystick)).read_text())
+    n=dict(vars(joystick),ext=ext);exec(compile(code['native'],'<R4 native>','exec'),n)
+    sn=dict(vars(state),r4t=tr);exec(compile(code['state'],'<R4 state>','exec'),sn)
+    rn=dict(vars(reward),carry_valid=sn['carry_valid']);exec(compile(code['reward'],'<R4 reward>','exec'),rn)
+    ln=dict(vars(legacy),hard30=hard30,ext=ext,ext_ledger=el,sc3=rb,r4t=tr,
+            COMMANDS=jp.asarray(ext.COMMANDS,jp.float32),ext_native_step=n['ext_native_step'])
+    for k in ('ptr_transition','coverage','ptr','clear'):
+        exec(compile(code[k],'<R4 '+k+'>','exec'),ln)
+    vn=dict(vars(env),ext=ext,sc3=rb,transition=rn['transition'],hard30_clear_step=ln['hard30_clear_step'])
+    exec(compile(code['v1'],'<R4 V1>','exec'),vn)
+    class HeldApprovedJoystick(env.IARLHeldCoverageJoystick):
+        def __init__(self,*,config):
+            raise RuntimeError('SCPHC_R4_NATIVE_CONSTRUCTOR_HELD')
+        def reset(self,rng):
+            s=super().reset(rng)
+            info=rb.init_info(jp,e2.init_info(jp,{**s.info,hard30.FIELD:jp.asarray(0,jp.int32)}))
+            return s.replace(info={**info,'r4_variant_prepared':jp.asarray(0,jp.int32),
+                'r4_variant':jp.asarray(0,jp.int32),'r4_variant_draw':jp.asarray(0.,jp.float32)})
+        def step(self,state,action):
+            return vn['hard30_v1_step'](self,state,action)
+    return HeldApprovedJoystick
+
+
+def bind_approved_collector(root,joystick_source):
+    """Private single-device, 32-tick candidate batch path.
+
+    Uses pinned Brax actor_step and all existing actual physical guards.
+    Eligibility payload is ALL-hard research accounting, NOT original
+    progression evidence. No generated PPO, host controller or dispatch
+    authority; caller must attach the exact atomic optimizer branch.
+    """
+    import inspect
+    import jax
+    import jax.numpy as xp
+    from pathlib import Path
+    from brax.training import acting
+    from . import scphc_r3_binding as rb,scphc_r4_treatment as tr
+    raw=Path(inspect.getfile(acting)).read_bytes().decode('utf8')
+    require(rb.blob(raw)=='ec6f81d3e3c48e96a22f7df292fb1a98b63f938d','COLLECT_ACTING_PIN')
+    physical=bind_approved_identity_guard(root,joystick_source)
+    def collect(env,state,policy,key,extra_fields,carry,context):
+        require(state.done.shape==(8192,) and set(carry)=={'treatment','eligible'},'COLLECT_BATCH_SCHEMA')
+        require(len(set(extra_fields))==len(extra_fields),'COLLECT_DUPLICATE_FIELDS')
+        fields=tuple(extra_fields)+('r4_variant','r4_variant_draw')
+        require(len(set(fields))==len(fields),'COLLECT_DUPLICATE_SIDECAR')
+        nxt,rows,tx,bad=tr.collect_held_unroll(jax,xp,acting.actor_step,env,state,policy,key,32,fields,
+                            carry['treatment'],context,prepare_approved_pre_policy,finish_approved_transaction)
+        # Match the existing Brax lane-major Transition contract (one unroll).
+        data=jax.tree_util.tree_map(lambda z:xp.swapaxes(z,0,1),rows)
+        x=data.extras['state_extras']
+        bad=bad|xp.any(physical(xp,data,state.info,nxt.info,state.done,nxt.done))
+        all_counts=rb.compact_reduce(xp,x,xp.asarray(True))['sc3_counts']
+        start=context['start_tick']
+        empty={k:xp.full_like(z,-1) for k,z in carry['eligible'].items()}
+        eligible_in={k:xp.where(start==0,empty[k],z) for k,z in carry['eligible'].items()}
+        eligible=a.compact_eligible_batch(jax,xp,x,eligible_in,all_counts,start_tick=start)
+        part=tr.compact_partition(xp,x,x['r4_variant'],all_counts)
+        bad=bad|eligible['bad']|part['bad']
+        candidate={'treatment':tx,'eligible':eligible['carry']}
+        candidate=tr.atomic_batch_carry(jax,xp,~bad,carry,candidate)
+        payload=dict(all_hard_eligible=eligible['counts'],original_counts=part['original_counts'],
+                     variant_counts=part['variant_counts'],original_events=part['original_events'],
+                     variant_events=part['variant_events'])
+        payload={k:xp.where(bad,xp.zeros_like(z),z) for k,z in payload.items()}
+        return dict(environment=nxt,data=data,carry=candidate,bad=bad,payload=payload)
+    return collect
+
+
 def guarded_original_batch(xp,data,before,after,before_done,after_done):
     """Extend (never replace) frozen R3/V1/E2 guard in a private HELD route."""
     from . import scphc_r3_binding as rb
@@ -519,6 +597,10 @@ def held_original_admission_manifest(root,search_path):
     spec=PathFinder.find_spec('brax',search_path)
     require(spec is not None and spec.origin is not None,'R4_ADMISSION_BRAX')
     raw=(Path(spec.origin).resolve().parent/'training/agents/ppo/train.py').read_bytes()
+    acting_raw=(Path(spec.origin).resolve().parent/'training/acting.py').read_bytes()
+    acting_blob=rb.blob(acting_raw.decode('utf8'))
+    require(acting_blob=='ec6f81d3e3c48e96a22f7df292fb1a98b63f938d','R4_ADMISSION_ACTING_PIN')
+    compile(acting_raw,'<R4 pinned acting>','exec')
     base,pin=rb.generated_held_source(raw)
     sha=lambda s:hashlib.sha256(s.encode('utf8')).hexdigest()
     require(sha(base)==old['generated_sha256'] and pin==old['brax_sha256'],'R4_ADMISSION_R3_GENERATOR')
@@ -537,6 +619,7 @@ def held_original_admission_manifest(root,search_path):
     return dict(status='SCPHC_R4_ORIGINAL_SOURCE_MANIFEST_HELD',head=head,source_blobs=pins,
                 r3_manifest=old,generated_sha256=sha(generated),worker_generator_bound=True,
                 treatment_approved=True,variant_identity_projection_sha256=identity_hashes,
+                acting_blob=acting_blob,collector_source_present=True,collector_target_verified=False,
                 variant_native_verified=False,native_verified=False,full_regression_verified=False,
                 numerical_approved=False,resource_verified=False,production_authorized=False,
                 fit=0,native=0,ppo_sgd=0)
