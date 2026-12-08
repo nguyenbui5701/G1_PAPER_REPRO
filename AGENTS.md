@@ -43,3 +43,7 @@ Follow CORE_RULES v2.3.3, latest CURRENT_STATE and ACTIVE_EXPERIMENT. Held E1 pu
 
 ## v2.3.6 — Active IARL MASTER DIRECTIVE
 **Thực thi IARL MASTER DIRECTIVE** invokes CORE_RULES v2.3.6 with v2.3.5 inherited. Mandatory integrated WP1–WP3 and held evidence contract; no numerical approval or runtime authority.
+
+
+## v2.3.7 — R4-L1 Owner bounded-learning authorization
+Apply CORE_RULES.md v2.3.7 with earlier directives inherited. Only the exact one-use R4-L1 candidate PPO marker may authorize bounded learning before empirical B8 closure, with fixed active levels, relative R BLOCKED, mastery/promotion HELD and all original gates intact. No separate preparation/frozen run, retry or additional scientific evaluation. No authority outside the exact marker.
