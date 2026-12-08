@@ -86,4 +86,81 @@ class TestVariant(unittest.TestCase):
         q=v.cohort_quota_preview(rows)
         self.assertEqual(sum(x['variant_total'] for x in q['parity_proposal']),0)
 
+
+    def test_pending_missing_expiry(self):
+        f=fixture();ch=f[1];j=62
+        ch[1]['records']=[e for e in ch[1]['records'] if e['lane']!=7]
+        ch[2]['records']=[e for e in ch[2]['records'] if e['lane']!=7]
+        ch[1]['r3_counts'][j,1]-=1;ch[2]['r3_counts'][j,3]-=1
+        ch[1]['r3_after'][j]=ch[2]['r3_before'][j]=[1,15]
+        ch[2]['r3_after'][j]=ch[3]['r3_before'][j]=ch[3]['r3_after'][j]=[1,0]
+        f[4].pop((355,7))
+        with self.assertRaisesRegex(ValueError,'OVERDUE_PENDING'):self.run_fixture(f)
+
+    def test_deadlines(self):
+        s=dict(profile=2,n=0,assigned=10,due=240,gaps=(15,),last=-1,remaining=500)
+        self.assertEqual(v.deadline(s),258);v.check_pending({0:s},258)
+        with self.assertRaisesRegex(ValueError,'OVERDUE_PENDING'):v.check_pending({0:s},259)
+        s.update(n=1,last=250);self.assertEqual(v.deadline(s),273)
+        s.update(n=2,last=265);self.assertEqual(v.deadline(s),365)
+        s.update(profile=4,gaps=(15,30));self.assertEqual(v.deadline(s),303)
+        s.update(n=3,last=295);self.assertEqual(v.deadline(s),395)
+        s.update(remaining=100)
+        with self.assertRaisesRegex(ValueError,'OVERDUE_PENDING'):v.check_pending({0:s},110)
+
+    def test_compact_pre_policy(self):
+        i=np.int32; f=np.float32
+        q=dict(h4_boundary=np.array([1,1,0],i),ext_pre_profile=np.array([2,1,3],i),ext_pre_motion=np.array([5,1,7],i),sc3_active=np.array([1,-1,2],i),sc3_draw=np.array([.3,.5,.9],f),sc3_pre_level=np.array([1,-1,5],i),sc3_pre_half=np.array([1,0,1],i),bad=np.zeros(3,bool))
+        actual={k:x.copy() for k,x in q.items() if k!='bad'}
+        self.assertEqual(int(v.compact_pre_policy_check(np,q,actual)['accepted_hard_boundaries']),1)
+        for field in actual:
+            z={k:x.copy() for k,x in actual.items()};z[field][0]+=1
+            z=v.compact_pre_policy_check(np,q,z)
+            self.assertEqual(int(z['bad_count']),1);self.assertEqual(int(z['accepted_hard_boundaries']),0)
+        q['bad'][2]=True
+        self.assertEqual(int(v.compact_pre_policy_check(np,q,actual)['accepted_hard_boundaries']),0)
+        actual['h4_boundary']=actual['h4_boundary'].astype(bool)
+        with self.assertRaisesRegex(ValueError,'PRE_ROW_SCHEMA'):v.compact_pre_policy_check(np,q,actual)
+
+    def test_pre_policy_rng_cpu(self):
+        import jax
+        import jax.numpy as xp
+        try:
+            from . import scphc_r3_binding as rb
+        except ImportError:
+            import scphc_r3_binding as rb
+        with jax.default_device(jax.devices('cpu')[0]):
+            n=32;i=xp.int32;f=xp.float32
+            keys=jax.random.split(jax.random.PRNGKey(11),n)
+            cdf=xp.broadcast_to(xp.asarray([[(m+1)/6 if m<6 else 1. for m in range(12)] if p!=3 else [0.]*6+[(j+1)/6 for j in range(6)] for p in range(6)],f),(n,6,12))
+            prep,_=jax.vmap(lambda k,c:v.ext.prepare_assignment(jax,xp,k,xp.int32(0),c))(keys,cdf)
+            hard=prep['profile']>=2
+            cmd=xp.where(hard[:,None],v.ext.command(xp,prep['motion']),xp.zeros((n,3),f))
+            obs=xp.zeros((n,12),f).at[:,9:12].set(cmd)
+            carry={k:xp.full((n,),z,i) for k,z in zip(rb.CARRY,(-1,0,rb.INACTIVE,0,0,0,0))}
+            info=dict(steps=xp.zeros(n,i),rng=keys,ext_cdf=cdf,ext_prepared=prep,ext_carry=prep,ext_baseline_command=xp.zeros((n,3),f),command=cmd,sc3_carry=carry,sc3_active_table=xp.ones((n,24),i),sc3_half_now=xp.ones(n,i))
+            obs=dict(state=obs,privileged_state=obs)
+            def preview(s,o,active=1,half=1):
+                return v.preview_original_pre_policy(jax,xp,s,o,active_table=xp.full((24,),active,i),half_now=half)
+            q=preview(info,obs)
+            self.assertFalse(bool(xp.any(q['bad'])));self.assertGreater(int(xp.sum(hard)),0)
+            for j,k in enumerate(keys):
+                draw=jax.random.uniform(jax.random.fold_in(jax.random.split(k,8)[1],31001),(),dtype=f)
+                self.assertEqual(float(draw),float(q['sc3_draw'][j]))
+                if hard[j]:self.assertEqual(int(q['sc3_pre_level'][j]),v.r.select_level(v.r.level_cdf(1),float(draw)))
+            self.assertTrue(bool(xp.all(preview(info,obs,active=3)['bad'])))
+            self.assertTrue(bool(xp.all(preview(info,obs,half=2)['bad'])))
+            z=preview(dict(info,sc3_active_table=xp.full((n,24),3,i)),obs,active=3)
+            self.assertGreater(int(v.compact_pre_policy_check(xp,z,q)['bad_count']),0)
+            self.assertEqual(int(v.compact_pre_policy_check(xp,z,q)['accepted_hard_boundaries']),0)
+            j=int(xp.argmax(hard))
+            self.assertTrue(bool(preview(info,dict(obs,state=obs['state'].at[j,9].add(.1)))['bad'][j]))
+            badp=dict(prep,due=prep['due'].at[j].add(1))
+            self.assertTrue(bool(preview(dict(info,ext_prepared=badp),obs)['bad'][j]))
+            pre=rb.assignment(xp,carry,xp.ones(n,bool),q['ext_pre_profile'],q['ext_pre_motion'],q['sc3_active'],info['sc3_half_now'],q['sc3_draw'])
+            z=preview(dict(info,steps=xp.ones(n,i),sc3_carry=pre,sc3_active_table=xp.full((n,24),4,i)),obs,active=4)
+            self.assertFalse(bool(xp.any(z['bad'])))
+            np.testing.assert_array_equal(z['sc3_pre_level'],q['sc3_pre_level'])
+            np.testing.assert_array_equal(z['sc3_pre_half'],q['sc3_pre_half'])
+
 if __name__=='__main__':unittest.main()

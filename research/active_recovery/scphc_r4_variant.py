@@ -45,7 +45,7 @@ def mixed_epoch(np, epoch, boundaries, chunks, original_witness, active, tails, 
     require(type(epoch) is int and 1<=epoch<=6 and len(chunks)==len(original_witness)==4,'EPOCH')
     require(set(active)==set(a.CELLS) and all(type(v) is int and 0<=v<5 for v in active.values()),'ACTIVE')
     boundaries=list(boundaries)
-    require(all(w['epoch']<=epoch for w in boundaries),'PREFIX')
+    require(type(lanes) is int and 0<lanes<=8192 and all(w['epoch']<=epoch and 0<=w['lane']<lanes for w in boundaries),'PREFIX')
     replay=b.replay_boundaries(boundaries)
     expected={(w['tick'],w['lane']):(w,q) for w,q in zip(boundaries,replay['records']) if w['epoch']==epoch}
     require(all(w['active']==active[w['profile'],w['motion']] for w,q in expected.values()),'ACTIVE_BIND')
@@ -74,6 +74,7 @@ def mixed_epoch(np, epoch, boundaries, chunks, original_witness, active, tails, 
             s=pending[lane]; name=s['variant']; cmd=s['cmd']
             require(type(e['episode']) is int and e['episode']==s['episode'] and e['variant']==name and
                     same_command(e['command'],cmd) and 0<=tick-s['assigned']<s['remaining'],'LATCH_OR_HORIZON')
+            require(tick<=deadline(s),'OVERDUE_EVENT')
             groups[int(name is not None)].append(e)
             if kind=='expose':
                 n=s['n']; due=s['assigned']+s['due'] if n==0 else s['last']+s['gaps'][n-1]
@@ -100,6 +101,7 @@ def mixed_epoch(np, epoch, boundaries, chunks, original_witness, active, tails, 
                     require(r.classify_tail([x['row'] for x in ws])==labels[e['outcome']],'TAIL_OUTCOME')
                     (original_tails if name is None else variant_tails)[k]=ws
                 pending.pop(lane); last_close[lane]=tick
+        check_pending(pending,sum(a.CHUNK_STEPS[:ch['index']]))
         base=dict(index=ch['index'],records=groups[0]); side=dict(index=ch['index'],records=groups[1])
         for k,shape in (('r3_counts',(288,9)),('r3_before',(288,2)),('r3_after',(288,2))):
             x=np.asarray(ch[k]); y=np.asarray(ow[k]); cap=608*lanes
@@ -123,3 +125,87 @@ def mixed_epoch(np, epoch, boundaries, chunks, original_witness, active, tails, 
                 dose_counts=dose_counts,variant_tail_count=len(variant_tails),
                 native_verified=False,gate_feasibility='UNKNOWN',numerical_approved=False,
                 mastery=None,actual_next=None,production_authorized=False)
+
+
+def deadline(s):
+    """Last permitted row for a pending R3 hard lifecycle, absolute epoch tick."""
+    limit = 3 if s['profile'] == 4 else 2
+    n = s['n']
+    require(type(n) is int and 0 <= n <= limit, 'EVENT_COUNT')
+    if n == limit:
+        return s['last'] + 100
+    return (s['assigned'] + s['due'] if n == 0 else s['last'] + s['gaps'][n-1]) + 8
+
+
+def check_pending(pending, stop):
+    # stop is exclusive: a missing event/close at stop-1 is already overdue.
+    require(all(deadline(s) >= stop and s['assigned']+s['remaining'] > stop
+                for s in pending.values()), 'OVERDUE_PENDING')
+
+
+def preview_original_pre_policy(jax, xp, info, obs, *, active_table, half_now):
+    """Pure batched R3 reference from real pre-state fields; no command writes.
+
+    Must be called AFTER chunk context installation and wrapper preparation,
+    BEFORE actor. Recompute original assignment and R3 draw from the same RNG
+    as native; continuation uses committed carry. No bridge/SGD authority.
+    """
+    try:
+        from . import scphc_r3_binding as rb
+    except ImportError:
+        import scphc_r3_binding as rb
+    i,f=xp.int32,xp.float32
+    clock=info['steps'] if 'steps' in info else info['m463_age']
+    require(clock.ndim==1 and clock.dtype==i, 'PRE_CLOCK_SCHEMA')
+    n=clock.shape[0]; boundary=clock==0
+    require(info['sc3_active_table'].shape==(n,24) and info['sc3_active_table'].dtype==i and
+            info['sc3_half_now'].shape==(n,) and info['sc3_half_now'].dtype==i, 'PRE_CONTEXT_SCHEMA')
+    require(active_table.shape==(24,) and active_table.dtype==i and
+            type(half_now) is int and half_now in (1,2), 'EXPECTED_CONTEXT_SCHEMA')
+    shadow=info['ext_baseline_command']; native=info['command']
+    actor,critic=obs['state'],obs['privileged_state']
+    require(shadow.shape==native.shape==(n,3) and shadow.dtype==native.dtype==f and
+            all(x.ndim==2 and x.shape[0]==n and x.shape[1]>=12 and x.dtype==f for x in (actor,critic)), 'PRE_COMMAND_SCHEMA')
+    require(info['ext_cdf'].shape==(n,6,12) and info['ext_cdf'].dtype==f, 'PRE_CDF_SCHEMA')
+    for name,fields in (('ext_prepared',ext.CARRY),('ext_carry',ext.CARRY),('sc3_carry',rb.CARRY)):
+        require(set(info[name])==set(fields) and all(info[name][k].shape==(n,) and info[name][k].dtype==i for k in fields), 'PRE_CARRY_SCHEMA')
+    legacy=xp.argmin(xp.sum(xp.abs(xp.asarray(ext.COMMANDS[:6],f)[None,:,:]-shadow[:,None,:]),axis=-1),axis=-1).astype(i)
+    new,valid=jax.vmap(lambda k,m,cdf:ext.prepare_assignment(jax,xp,k,m,cdf))(info['rng'],legacy,info['ext_cdf'])
+    source={k:xp.where(boundary,new[k],info['ext_carry'][k]) for k in ext.CARRY}
+    draw=jax.vmap(lambda k:jax.random.uniform(jax.random.fold_in(jax.random.split(k,8)[1],31001),(),dtype=f))(info['rng'])
+    p,m=source['profile'],source['motion']; hard=p>=2
+    active=xp.where(hard,active_table[rb.cell_index(xp,p,m)],-1).astype(i)
+    half=xp.full((n,),half_now,i); pre=rb.assignment(xp,info['sc3_carry'],boundary,p,m,active,half,draw)
+    bad=(clock<0)|~xp.all(xp.isfinite(shadow),axis=-1)|~xp.all(xp.isfinite(native),axis=-1)
+    bad=bad|(boundary&~valid)|~ext.selection_valid(xp,p,m,xp.zeros_like(draw))|((half<1)|(half>2))
+    bad=bad|xp.any((active_table<0)|(active_table>4))
+    bad=bad|xp.any(info['sc3_active_table']!=active_table[None,:],axis=-1)|(info['sc3_half_now']!=half)
+    bad=bad|(boundary&(info['sc3_carry']['outcome']==rb.PENDING))
+    for k in ext.CARRY:
+        bad=bad|(boundary&(new[k]!=info['ext_prepared'][k]))
+    expected=ext.command(xp,xp.clip(m,0,11))
+    # Original hard boundary only: live continuation may be censored/refreshed.
+    for u in (native,actor[:,9:12],critic[:,9:12]):
+        bad=bad|(boundary&hard&xp.any(u!=expected,axis=-1))
+    return dict(h4_boundary=boundary.astype(i),ext_pre_profile=p,ext_pre_motion=m,
+                sc3_active=active,sc3_draw=draw,sc3_pre_level=pre['level'],sc3_pre_half=pre['half'],bad=bad)
+
+
+def compact_pre_policy_check(xp, expected, actual):
+    """Compare actual native row fields before AutoReset; compact counters only.
+
+    No optimizer callback or exposure PASS. One bad row rejects the whole
+    reference batch; no partial credit. Caller still must bind actual row source.
+    """
+    fields=('h4_boundary','ext_pre_profile','ext_pre_motion','sc3_active','sc3_draw','sc3_pre_level','sc3_pre_half')
+    bad=expected['bad']
+    require(bad.ndim==1 and bad.dtype==xp.bool_, 'PRE_BAD_SCHEMA')
+    for k in fields:
+        x,y=expected[k],actual[k]
+        dtype=xp.float32 if k=='sc3_draw' else xp.int32
+        require(x.shape==y.shape==bad.shape and x.dtype==y.dtype==dtype,'PRE_ROW_SCHEMA '+k)
+        bad=bad|(x!=y)
+    hard=(expected['ext_pre_profile']>=2)&(expected['h4_boundary']==1)
+    return dict(bad=bad,bad_count=xp.sum(bad.astype(xp.int32)),
+                hard_boundaries=xp.sum(hard.astype(xp.int32)),
+                accepted_hard_boundaries=xp.where(xp.any(bad),xp.int32(0),xp.sum(hard.astype(xp.int32))))
