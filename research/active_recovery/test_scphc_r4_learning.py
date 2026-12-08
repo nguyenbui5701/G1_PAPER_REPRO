@@ -64,4 +64,32 @@ class LearningTests(unittest.TestCase):
         got, bad = fn({k: jnp.asarray(v) for k, v in x.items()})
         self.assertFalse(bool(bad)); np.testing.assert_array_equal(got, want)
 
+    def test_held_publish(self):
+        import json
+        import tempfile
+        from pathlib import Path
+        from types import SimpleNamespace
+        z, _ = reduce(fixture())
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / 'report.json'; report = {'r4_records': []}
+            class Controller:
+                failed = False
+                def __init__(self): self.rows = []
+                def publish(self, row):
+                    report['r4_records'].append(row); path.write_text(json.dumps(report)); return row['sha256']
+                def commit(self, training, state, epoch, chunk, metrics, all_packed, carry, payload):
+                    assert 'learning_ticks' not in payload
+                    row = dict(index=len(self.rows)+1, source='TRAIN', committed=True, guarded=True,
+                               previous_sha256=self.rows[-1]['sha256'] if self.rows else None)
+                    row['sha256'] = l.receipt_sha(row); self.publish(row); self.rows.append(row)
+            ctl = Controller(); noop = lambda *a: None
+            cb = dict(r4_prepare_fn=noop, r4_collect_fn=noop, r4_reduce_fn=noop, r4_commit_fn=ctl.commit, ext_epoch_fn=noop)
+            wrapped = l.attach_held_learning_callbacks(np, SimpleNamespace(device_get=lambda x:x), ctl, cb, report, path,
+                                                       xp=np, load=.05, track_l=.85, track_a=.52)
+            wrapped['r4_commit_fn'](None, None, 1, 1, {}, {}, {}, {'learning_ticks':z})
+            self.assertEqual(l.read_learning_prefix(np, report['r4_learning_records'], report['r4_records'])['receipt_count'], 1)
+            self.assertEqual(json.loads(path.read_bytes()), report)
+            with self.assertRaises(ValueError): wrapped['r4_commit_fn'](None, None, 1, 2, {}, {}, {}, {})
+            self.assertTrue(ctl.failed)
+
 if __name__ == '__main__': unittest.main()
