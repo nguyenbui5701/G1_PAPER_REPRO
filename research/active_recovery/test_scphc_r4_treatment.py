@@ -112,4 +112,54 @@ class TestTransaction(unittest.TestCase):
         wrong=u.at[1,1].set(.35);np.testing.assert_array_equal(fn(xp,p,m,l,v,live,wrong,wrong,wrong,table),[False,True,False])
         np.testing.assert_array_equal(fn(xp,p,m,l,v,live.at[1].set(False),wrong,wrong,wrong,table),[False,False,False])
 
+
+
+class TestNativeIdentity(unittest.TestCase):
+    def table(self):
+        return xp.asarray(((0.,0.,0.),(.2,0.,0.),(.6,0.,0.),(.4,0.,.8),(.4,0.,-.8),(0.,.35,0.),(-.2,0.,0.),(0.,-.35,0.),(.3,.2,0.),(.3,-.2,0.),(0.,0.,.8),(0.,0.,-.8)),xp.float32)
+    def test_exact_identity_and_reserved(self):
+        table=self.table();q=xp.concatenate((table,xp.asarray(t.BRIDGES,xp.float32)))
+        ids=jax.jit(lambda u:t.actual_motion(xp,u,table))(q)
+        np.testing.assert_array_equal(ids[:12],np.arange(12));self.assertEqual(int(ids[12]),12);self.assertEqual(int(ids[14]),14);self.assertNotEqual(int(ids[13]),13)
+        self.assertFalse(bool(t.motion_valid(xp,xp.int32(13))))
+        np.testing.assert_array_equal(t.canonical_motion_command(xp,ids[xp.array([0,5,7,12,14])],table),q[xp.array([0,5,7,12,14])])
+    def test_anchor_alias_rejected(self):
+        i=xp.int32;p=xp.array([2,2,3,2,0,2],i);m=xp.array([5,5,7,5,0,5],i);v=xp.array([12,12,14,0,0,13],i);u=xp.array([12,5,14,12,12,13],i);live=xp.ones(6,bool)
+        fn=jax.jit(lambda *z:t.native_identity_bad(xp,*z))
+        np.testing.assert_array_equal(fn(p,m,v,live,u,u),[False,True,False,True,True,True])
+        np.testing.assert_array_equal(fn(p,m,v,live,u,u.at[0].set(5)),[True,True,False,True,True,True])
+    def test_refresh_identity(self):
+        i=xp.int32;p=xp.array([2,2,2,2],i);m=xp.full(4,5,i);v=xp.full(4,12,i);u=xp.array([5,14,12,5],i)
+        np.testing.assert_array_equal(t.native_identity_bad(xp,p,m,v,xp.array([False,False,False,True]),u,u),[False,True,False,True])
+    def test_exact_actual_witness(self):
+        table=self.table();ids=xp.array([5,12,14,13],xp.int32)
+        u=t.canonical_motion_command(xp,ids,table)
+        fn=jax.jit(lambda a,b,m,n:t.actual_identity_bad(xp,a,b,m,n,table))
+        np.testing.assert_array_equal(fn(u,u,ids,ids),[False,False,False,True])
+        wrong=u.at[1,1].set(.175001).at[2,0].set(xp.nan)
+        np.testing.assert_array_equal(fn(wrong,wrong,ids,ids),[False,True,True,True])
+        np.testing.assert_array_equal(fn(u,u,ids,ids.at[1].set(5)),[False,True,False,True])
+    def test_source_projection(self):
+        steps={'coverage':"""def coverage():
+    pre_motion = jp.argmin(jp.sum(jp.abs(COMMANDS - info['command']), axis=-1))
+    actor_motion = jp.argmin(jp.sum(jp.abs(COMMANDS - state.obs['state'][9:12]), axis=-1))
+    ext_bad = ext_bad|(ext_hard&boundary&(pre_motion!=ext_s['motion']))
+    exact_pre = jp.all(COMMANDS[pre_motion] == pre_command)
+    exact_actor = jp.all(COMMANDS[actor_motion] == state.obs['state'][9:12])
+    out.update(sc3_fields)
+""",'ptr':"def ptr():\n    coherent=jp.all(COMMANDS[motion]==pre)\n",'ptr_transition':"def ptr_transition():\n    carry_ok=(x('motion')>=0)&(x('motion')<12)\n    valid=(motion>=0)&(motion<12)\n",'state':"def carry_valid():\n    limits=dict(kind=2,motion=11,side=6)\n    p=s['positive_used']\n",'reward':'def reward():\n    pass\n'}
+        guards={'legacy_ptr_batch_contract':"def guard():\n    bad=(motion<0)|(motion>=12)|(x('before_motion')<0)|(x('before_motion')>=12)\n",'legacy_ptr_r12_actual_batch_contract':"def guard():\n    coherent=xp.all(command[xp.clip(motion,0,11)]==pn,axis=-1)\n"}
+        lifecycle="def lifecycle():\n    bad=bad|(hard&((pre['outcome']==e.LIVE)|boundary)&(~xp.all(command==native,axis=-1)|(x['h4_motion']!=m)))\n"
+        def patch(s,edits):
+            old=s
+            for a,b in edits:
+                if s.count(a)!=1 or b in s:raise ValueError('ANCHOR')
+                s=s.replace(a,b,1)
+            rev=s
+            for a,b in reversed(edits):rev=rev.replace(b,a,1)
+            self.assertEqual(rev,old);compile(s,'<fixture>','exec');return s
+        s,g,l=t.project_identity_layers(steps,guards,lifecycle,patch)
+        self.assertEqual(s['reward'],steps['reward']);self.assertIn('r4_variant_draw',s['coverage']);self.assertIn('live_command_bad',l);self.assertIn('r4t.motion_valid',g['legacy_ptr_batch_contract'])
+        with self.assertRaises(ValueError):t.project_identity_layers({**steps,'coverage':steps['coverage'].replace('pre_motion =','wrong =')},guards,lifecycle,patch)
+
 if __name__=='__main__':unittest.main()

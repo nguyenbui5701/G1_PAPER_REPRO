@@ -93,9 +93,12 @@ def approved_row_binding(xp,prepared,actual,actor,critic):
     require(pre.shape==ids.shape and pre.dtype==xp.int32,'APPROVED_ROW_OUTCOME')
     bad=bad|(pre<ext.LIVE)|(pre>ext.CENSORED)
     live=(pre==ext.LIVE)|(actual['h4_boundary']==1)
+    table=xp.asarray(ext.COMMANDS,xp.float32)
+    bad=bad|tr.native_identity_bad(xp,actual['ext_pre_profile'],actual['ext_pre_motion'],got,live,
+                    actual['h4_motion'],actual['h4_actor_motion'])
+    bad=bad|tr.actual_identity_bad(xp,native,actor[:,9:12],actual['h4_motion'],actual['h4_actor_motion'],table)
     return bad|tr.live_command_bad(xp,actual['ext_pre_profile'],actual['ext_pre_motion'],
-                    actual['sc3_pre_level'],got,live,native,actor[:,9:12],critic[:,9:12],
-                    xp.asarray(ext.COMMANDS,xp.float32))
+                    actual['sc3_pre_level'],got,live,native,actor[:,9:12],critic[:,9:12],table)
 
 
 def finish_approved_transaction(jax,xp,carry,prepared,actual,actor,critic,*,epoch,tick,physical_bad):
@@ -369,6 +372,49 @@ def original_compact_guard(xp, x, before, after, *, reducer=None):
     return bad
 
 
+
+def project_approved_identity_sources(root,joystick_source):
+    """Exact pinned private R4 identity projections; no environment imports."""
+    from pathlib import Path
+    from . import scphc_r3_binding as rb,hard30_e2_binding as e2,scphc_r4_treatment as tr
+    steps=rb.project_sources(root,joystick_source)
+    guards=e2.project_guard_sources(root)
+    life=rb.project_lifecycle((Path(root)/'research/active_recovery/hard30_e2_ledger.py').read_bytes().decode('utf8'))
+    return tr.project_identity_layers(steps,guards,life,rb.patch)
+
+
+def bind_approved_identity_guard(root,joystick_source):
+    """Private actual-row guard composition; never installed into PPO here.
+
+    The generated collector still needs independent preparation/transaction
+    witnesses and an atomic batch commit. This function supplies no worker,
+    reducer credit, execution or numerical B8 authority.
+    """
+    import m463_instrument_brax as legacy
+    from . import scphc_r3_binding as rb,hard30_e2_ledger as el,state,reward,instrumentation,scphc_r4_treatment as tr
+    steps,guards,life=project_approved_identity_sources(root,joystick_source)
+    sn=dict(vars(state),r4t=tr);exec(compile(steps['state'],'<R4 state>','exec'),sn)
+    rn=dict(vars(reward),carry_valid=sn['carry_valid']);exec(compile(steps['reward'],'<R4 reward>','exec'),rn)
+    ln=dict(vars(legacy),ext=ext,r4t=tr)
+    for k in ('ptr_batch_contract','ptr_r12_actual_batch_contract','ptr_clear_actual_batch_contract'):
+        exec(compile(guards['legacy_'+k],'<R4 '+k+'>','exec'),ln)
+    vn=dict(vars(instrumentation),transition=rn['transition'],ptr_clear_actual_batch_contract=ln['ptr_clear_actual_batch_contract'])
+    exec(compile(guards['iarl_actual_batch'],'<R4 V1 actual>','exec'),vn)
+    en=dict(vars(el),r4t=tr);exec(compile(life,'<R4 lifecycle>','exec'),en)
+    def guard(xp,data,before,after,before_done,after_done):
+        x=data.extras['state_extras']
+        bad=vn['actual_batch'](xp,data,before,after,before_done,after_done)
+        bad=bad|en['lifecycle_bad'](xp,x,before,after,data.discount,data.observation['state'],data.observation['privileged_state'])
+        bad=bad|rb.recovery_bad(xp,data,before,after)
+        # Original compact guard here reconciles ALL-hard anchor accounting,
+        # not original command credit. The mixed partition is checked separately.
+        bad=bad|original_compact_guard(xp,x,before,after)
+        q=rb.compact_reduce(xp,x,xp.asarray(True))
+        z=tr.compact_partition(xp,x,x['r4_variant'],q['sc3_counts'])
+        return bad|z['bad']|xp.any(z['original_events']+z['variant_events']!=q['sc3_dose'][:,0]+q['sc3_dose'][:,2])
+    return guard
+
+
 def guarded_original_batch(xp,data,before,after,before_done,after_done):
     """Extend (never replace) frozen R3/V1/E2 guard in a private HELD route."""
     from . import scphc_r3_binding as rb
@@ -477,6 +523,11 @@ def held_original_admission_manifest(root,search_path):
     sha=lambda s:hashlib.sha256(s.encode('utf8')).hexdigest()
     require(sha(base)==old['generated_sha256'] and pin==old['brax_sha256'],'R4_ADMISSION_R3_GENERATOR')
     generated=project_original_guard_source(base)
+    pg=PathFinder.find_spec('mujoco_playground',search_path)
+    require(pg is not None and pg.origin is not None,'R4_ADMISSION_PLAYGROUND')
+    js=(Path(pg.origin).resolve().parent/'_src/locomotion/g1/joystick.py').read_bytes().decode('utf8')
+    identity_steps,identity_guards,identity_life=project_approved_identity_sources(root,js)
+    identity_hashes={k:sha(z) for k,z in {**identity_steps,**identity_guards,'dose_lifecycle':identity_life}.items()}
     workers=rb.held_worker_sources(root,rb.initial_levels())
     require({k:sha(v) for k,v in workers.items()}==old['workers'],'R4_ADMISSION_WORKER_PIN')
     ns=bind_held_original_namespace(rb.held_worker_namespace(root,rb.initial_levels()),workers,rb.generated_held_source)
@@ -485,6 +536,7 @@ def held_original_admission_manifest(root,search_path):
             not git('status','--porcelain','--untracked-files=no'),'R4_ADMISSION_POST')
     return dict(status='SCPHC_R4_ORIGINAL_SOURCE_MANIFEST_HELD',head=head,source_blobs=pins,
                 r3_manifest=old,generated_sha256=sha(generated),worker_generator_bound=True,
+                treatment_approved=True,variant_identity_projection_sha256=identity_hashes,
                 variant_native_verified=False,native_verified=False,full_regression_verified=False,
                 numerical_approved=False,resource_verified=False,production_authorized=False,
                 fit=0,native=0,ppo_sgd=0)

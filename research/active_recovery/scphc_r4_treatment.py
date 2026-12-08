@@ -226,3 +226,84 @@ def live_command_bad(xp, profile,motion,level,variant,live,native,actor,critic,o
     for u in (native,actor,critic):
         bad=bad|(hard&live&xp.any(u!=expected,axis=-1))
     return bad
+
+
+def motion_valid(xp, motion):
+    """Actual motion domain, not anchor domain. ID 13 remains reserved."""
+    return ((motion>=0)&(motion<12))|(motion==LEFT_EASY)|(motion==RIGHT_MID)
+
+
+def actual_motion(xp, command, original_commands):
+    """Preserve original argmin; override only exact approved bridge vectors."""
+    require(command.shape[-1:]==(3,) and command.dtype==xp.float32 and original_commands.shape==(12,3) and original_commands.dtype==xp.float32,'IDENTITY_COMMAND_SCHEMA')
+    old=xp.argmin(xp.sum(xp.abs(command[...,None,:]-original_commands),axis=-1),axis=-1)
+    left=xp.all(command==xp.asarray(BRIDGES[0],xp.float32),axis=-1)
+    right=xp.all(command==xp.asarray(BRIDGES[2],xp.float32),axis=-1)
+    return xp.where(left,LEFT_EASY,xp.where(right,RIGHT_MID,old)).astype(xp.int32)
+
+
+def canonical_motion_command(xp,motion,original_commands):
+    """Resolve without extending the original scheduler/CDF command table."""
+    require(original_commands.shape==(12,3) and original_commands.dtype==xp.float32,'IDENTITY_TABLE_SCHEMA')
+    base=original_commands[xp.clip(motion,0,11)]
+    bridge=xp.asarray(BRIDGES,xp.float32)[xp.clip(motion-LEFT_EASY,0,2)]
+    return xp.where((motion>=12)[...,None],bridge,base)
+
+
+def native_identity_bad(xp,profile,anchor,variant,live,motion,actor_motion):
+    """Reject bridge aliasing, including a closed lifecycle with a forged ID.
+
+    After legitimate refresh the latched ID may remain for ledger closure,
+    while actual motion becomes an original ID. No bridge can appear on a
+    non-bridge lane. Exact command/coherence checks are separate and mandatory.
+    """
+    sh=profile.shape
+    require(all(v.shape==sh and v.dtype==xp.int32 for v in (profile,anchor,variant,motion,actor_motion)) and live.shape==sh and live.dtype==xp.bool_,'IDENTITY_ROW_SCHEMA')
+    hard=profile>=2
+    anchor_ok=(profile>=0)&(profile<=5)&xp.where(profile==3,(anchor>=6)&(anchor<12),(anchor>=0)&(anchor<6))
+    variant_ok=(variant==ORIGINAL)|((variant==LEFT_EASY)&(profile==2)&(anchor==5))|((variant==RIGHT_MID)&(profile==3)&(anchor==7))
+    want=xp.where(variant==ORIGINAL,anchor,variant)
+    bad=~anchor_ok|~variant_ok
+    for actual in (motion,actor_motion):
+        bad=bad|~motion_valid(xp,actual)|((actual>=12)&(actual!=variant))|(hard&live&(actual!=want))
+    return bad
+
+
+def actual_identity_bad(xp,native,actor,motion,actor_motion,original_commands):
+    """Independent exact row command check, including closed/refresh rows."""
+    sh=motion.shape
+    require(actor_motion.shape==sh and motion.dtype==actor_motion.dtype==xp.int32 and all(v.shape==sh+(3,) and v.dtype==xp.float32 for v in (native,actor)),'IDENTITY_WITNESS_SCHEMA')
+    bad=~motion_valid(xp,motion)|~motion_valid(xp,actor_motion)
+    bad=bad|xp.any(native!=canonical_motion_command(xp,motion,original_commands),axis=-1)
+    return bad|xp.any(actor!=canonical_motion_command(xp,actor_motion,original_commands),axis=-1)
+
+
+def project_identity_layers(steps,guards,lifecycle,patch):
+    """Private exact/reversible source projections; never construct native env.
+
+    patch is R3's checked compiler. All unchanged functions and reward
+    equations are inherited byte-for-byte. Private namespaces MUST bind
+    this module as r4t. The returned code has no execution authorization.
+    """
+    s=dict(steps);g=dict(guards)
+    s['coverage']=patch(s['coverage'],(
+        ("pre_motion = jp.argmin(jp.sum(jp.abs(COMMANDS - info['command']), axis=-1))",
+         "pre_motion = r4t.actual_motion(jp,info['command'],COMMANDS)"),
+        ("actor_motion = jp.argmin(jp.sum(jp.abs(COMMANDS - state.obs['state'][9:12]), axis=-1))",
+         "actor_motion = r4t.actual_motion(jp,state.obs['state'][9:12],COMMANDS)"),
+        ("ext_bad = ext_bad|(ext_hard&boundary&(pre_motion!=ext_s['motion']))",
+         "ext_bad = ext_bad|r4t.native_identity_bad(jp,ext_s['profile'],ext_s['motion'],info['r4_variant_prepared'],boundary|(ext_s['outcome']==ext.LIVE),pre_motion,actor_motion)"),
+        ('jp.all(COMMANDS[pre_motion] == pre_command)', 'r4t.motion_valid(jp,pre_motion)&jp.all(r4t.canonical_motion_command(jp,pre_motion,COMMANDS)==pre_command)'),
+        ("jp.all(COMMANDS[actor_motion] == state.obs['state'][9:12])", "r4t.motion_valid(jp,actor_motion)&jp.all(r4t.canonical_motion_command(jp,actor_motion,COMMANDS)==state.obs['state'][9:12])"),
+        ('    out.update(sc3_fields)\n', "    out.update(sc3_fields)\n    out['r4_variant'] = info['r4_variant_prepared']\n    out['r4_variant_draw'] = jax.random.uniform(jax.random.fold_in(k_start,r4t.RNG_TAG),(),dtype=jp.float32)\n")))
+    s['ptr']=patch(s['ptr'],(('jp.all(COMMANDS[motion]==pre)', 'r4t.motion_valid(jp,motion)&jp.all(r4t.canonical_motion_command(jp,motion,COMMANDS)==pre)'),))
+    s['ptr_transition']=patch(s['ptr_transition'],(("(x('motion')>=0)&(x('motion')<12)","r4t.motion_valid(xp,x('motion'))"),('(motion<12)','r4t.motion_valid(xp,motion)')))
+    s['state']=patch(s['state'],(('kind=2,motion=11,side=6','kind=2,motion=14,side=6'),("    p=s['positive_used']\n","    ok=ok&r4t.motion_valid(xp,s['motion'])\n    p=s['positive_used']\n")))
+    g['legacy_ptr_batch_contract']=patch(g['legacy_ptr_batch_contract'],(
+        ('(motion<0)|(motion>=12)','~r4t.motion_valid(xp,motion)'),
+        ("(x('before_motion')<0)|(x('before_motion')>=12)","~r4t.motion_valid(xp,x('before_motion'))")))
+    g['legacy_ptr_r12_actual_batch_contract']=patch(g['legacy_ptr_r12_actual_batch_contract'],(
+        ('xp.all(command[xp.clip(motion,0,11)]==pn,axis=-1)','r4t.motion_valid(xp,motion)&xp.all(r4t.canonical_motion_command(xp,motion,command)==pn,axis=-1)'),))
+    lifecycle=patch(lifecycle,(("    bad=bad|(hard&((pre['outcome']==e.LIVE)|boundary)&(~xp.all(command==native,axis=-1)|(x['h4_motion']!=m)))\n",
+        "    live=(pre['outcome']==e.LIVE)|boundary\n    bad=bad|r4t.native_identity_bad(xp,p,m,x['r4_variant'],live,x['h4_motion'],x['h4_actor_motion'])\n    bad=bad|r4t.actual_identity_bad(xp,native,actor[...,9:12],x['h4_motion'],x['h4_actor_motion'],xp.asarray(e.COMMANDS,f))\n    bad=bad|r4t.live_command_bad(xp,p,m,x['sc3_pre_level'],x['r4_variant'],live,native,actor[...,9:12],critic[...,9:12],xp.asarray(e.COMMANDS,f))\n"),))
+    return s,g,lifecycle

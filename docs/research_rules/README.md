@@ -81,3 +81,5 @@ Follow EDIT-FIRST; report evidence, limits, GO/NO-GO and exact next step. No run
 **Latest Owner-approved R4 treatment (2026-12-08 ICT):** [approved numerical kernel and private held adapter](SCPHC_R4_B73_HELD_TREATMENT.md). Numerical treatment source GO recorded; CPU/JAX9/9 new kernel; B8 empirical, actual native binding and production HOLD. No execution authority.
 
 **Latest R4 transactional risk review (2026-12-08 ICT):** [cursor, quota carry and canonical-command guard](SCPHC_R4_B73_HELD_TREATMENT.md). Focused CPU/JAX5/5; private adapter source only; native/empirical B8/production HOLD.
+
+**Latest R4 native identity source projection (2026-12-08 ICT):** [private coverage/PTR/E2/V1 identity and guard composition](SCPHC_R4_B73_HELD_TREATMENT.md). Scoped CPU/JAX5/5; exact target projection, collector/AutoReset/atomic commit/full392/B8/production pending or HOLD. No execution authority.
