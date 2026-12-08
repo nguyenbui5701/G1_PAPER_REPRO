@@ -1438,3 +1438,6 @@ Owner NEXT; IARL MASTER DIRECTIVE v2.3.6 unchanged. Reviewed exact base 8d759049
 
 
 - 2026-12-08 ICT — R4-B6 actual SA review / R4-B7 offline mechanism discrimination: execution and integrity PASS, 778/778 hashes, 192 new OFF groups 85824 rows +96 historical M37 OFF 42912 rows; independent SA new raw transport/observable/metric checks PASS; numerical contract HELD. B7 offline partial complete; command coverage vs ankle feasibility distinguished descriptively, causation UNKNOWN. Next held B7 single-variable design; no runtime/marker/reward/threshold change. See SCPHC_R4_AB_REVIEW.md. ZERO FIT/NATIVE/PPO SGD; B8/R4-A/B numerical/C HOLD.
+
+
+- 2026-12-08 ICT — R4-B7.1 actual B6 offline decision/raw analysis + pinned source mechanism review COMPLETE within available evidence; B7.2 single-variable nominal coverage design HELD, no source treatment/runtime/threshold/marker change. Causal learning attribution UNKNOWN. Details and falsifiers in SCPHC_R4_AB_REVIEW.md. B8/R4-A/B numerical/C HOLD. ZERO FIT/NATIVE/PPO SGD.
