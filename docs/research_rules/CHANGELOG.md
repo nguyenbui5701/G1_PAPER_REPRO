@@ -1389,3 +1389,6 @@ Owner NEXT; IARL MASTER DIRECTIVE v2.3.6 unchanged. Reviewed exact base 8d759049
 
 
 - 2026-12-08 ICT — Recovered exact M37 historical raw evidence, verified archive and independent bilateral physical/paired recovery findings; documentation only, no executable or authority changes.
+
+
+- 2026-12-08 ICT — Added isolated held R4-B8 P/R/C reader and 13 CPU tests, exact MTR evidence replay; no existing runtime, threshold, gate, reward, PPO or marker modifications.
