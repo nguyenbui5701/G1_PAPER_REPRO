@@ -1124,7 +1124,7 @@ class HeldR4HostController:
         return dict(r4_prepare_fn=self.prepare,r4_commit_fn=self.commit,ext_epoch_fn=self.cdf_for_epoch)
 
 
-def held_approved_callback_bundle(root,ns,np,jax,optax,monitor,report,persist,joystick_source):
+def held_approved_callback_bundle(root,ns,np,jax,optax,monitor,report,persist,joystick_source,*,report_path):
     """Private callback factory for a future mixed worker, still HELD.
 
     The existing report persistence must be durable and the worker's operational
@@ -1145,12 +1145,38 @@ def held_approved_callback_bundle(root,ns,np,jax,optax,monitor,report,persist,jo
     report.setdefault('r4_records',[]);report.setdefault('clear_chunks',[]);report.setdefault('clear_epochs',[])
     def publish(row):
         require(row['sha256']==host_receipt_sha(row) and row['index']==len(report['r4_records'])+1,'HOST_BUNDLE_PUBLISH')
-        report['r4_records'].append(copy.deepcopy(row));report['clear_chunks'].append(copy.deepcopy(row['legacy']))
-        if row['epoch_record'] is not None:report['clear_epochs'].append(copy.deepcopy(row['epoch_record']))
-        persist()  # failure latches controller; no retry or accepted receipt
-        return row['sha256']
+        lengths={k:len(report[k]) for k in ('r4_records','clear_chunks','clear_epochs')}
+        try:
+            report['r4_records'].append(copy.deepcopy(row));report['clear_chunks'].append(copy.deepcopy(row['legacy']))
+            if row['epoch_record'] is not None:report['clear_epochs'].append(copy.deepcopy(row['epoch_record']))
+            persist()
+            return verify_persisted_receipt(report_path,report,row)
+        except BaseException:
+            for k,n in lengths.items():del report[k][n:]
+            raise  # controller remains latched STOP; never retry or promote
     ctl=HeldR4HostController(root,np,jax,lambda ts,j:counter(ts,jax,np,optax,j,replicated=True),monitor.snapshot,publish)
     callbacks=ctl.callbacks()
     callbacks.update(r4_collect_fn=bind_approved_collector(root,joystick_source),
                      r4_reduce_fn=bind_approved_metric_reducer(root))
     return ctl,callbacks
+
+
+def verify_persisted_receipt(path,report,row):
+    """Sync and independently read back the existing report after atomic rename."""
+    import json,os,stat
+    from pathlib import Path
+    path=Path(path)
+    require(path.name=='report.json','HOST_REPORT_PATH')
+    with path.open('rb') as stream:
+        st=os.fstat(stream.fileno())
+        require(stat.S_ISREG(st.st_mode),'HOST_REPORT_FILE')
+        actual=json.load(stream)
+        os.fsync(stream.fileno())
+    fd=os.open(path.parent,os.O_RDONLY|os.O_DIRECTORY)
+    try:os.fsync(fd)
+    finally:os.close(fd)
+    now=path.stat()
+    require((st.st_dev,st.st_ino,st.st_size)==(now.st_dev,now.st_ino,now.st_size),'HOST_REPORT_REPLACED')
+    require(all(actual.get(k)==report[k] for k in ('r4_records','clear_chunks','clear_epochs')),'HOST_REPORT_READBACK')
+    require(actual['r4_records'][-1]==row and row['sha256']==host_receipt_sha(row),'HOST_REPORT_RECEIPT')
+    return row['sha256']

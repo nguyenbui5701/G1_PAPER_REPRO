@@ -419,4 +419,24 @@ class TestHostReceipt(unittest.TestCase):
     def test_rehashed_wrong_quota(self):
         row=self.row();row['quota_after'][3]=[16,1];row['sha256']=v.host_receipt_sha(row)
         with self.assertRaisesRegex(ValueError,'HOST_QUOTA_DELTA'):v.read_host_receipt(np,row,[])
+
+
+class TestDurableReport(unittest.TestCase):
+    def test_sync_readback(self):
+        import json,tempfile
+        from pathlib import Path
+        row=dict(index=1,legacy={'index':1});row['sha256']=v.host_receipt_sha(row)
+        report=dict(r4_records=[row],clear_chunks=[row['legacy']],clear_epochs=[])
+        with tempfile.TemporaryDirectory() as d:
+            p=Path(d)/'report.json';p.write_text(json.dumps(report))
+            self.assertEqual(v.verify_persisted_receipt(p,report,row),row['sha256'])
+            p.write_text(json.dumps(dict(report,clear_chunks=[])))
+            with self.assertRaisesRegex(ValueError,'HOST_REPORT_READBACK'):v.verify_persisted_receipt(p,report,row)
+    def test_stale_hash(self):
+        import json,tempfile
+        from pathlib import Path
+        row=dict(index=1,sha256='0'*64);report=dict(r4_records=[row],clear_chunks=[],clear_epochs=[])
+        with tempfile.TemporaryDirectory() as d:
+            p=Path(d)/'report.json';p.write_text(json.dumps(report))
+            with self.assertRaisesRegex(ValueError,'HOST_REPORT_RECEIPT'):v.verify_persisted_receipt(p,report,row)
 if __name__=='__main__':unittest.main()
