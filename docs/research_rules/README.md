@@ -103,3 +103,5 @@ Follow EDIT-FIRST; report evidence, limits, GO/NO-GO and exact next step. No run
 **R4 report durability delta:** fsync/readback and failure rollback in [R4 addendum](SCPHC_R4_B73_HELD_TREATMENT.md). Scoped2/2, target108 pending; no runtime authority.
 
 **R4 final target admission:** [actual 108/108 PASS at b3a3bef and host ABI delta](SCPHC_R4_B73_HELD_TREATMENT.md). Exact receipt verified; native/worker/B8/production HOLD; post-admission one-expression fix not target-regressed yet.
+
+**R4 final mixed worker source:** [private worker/reader/checkpoint binding](SCPHC_R4_B73_HELD_TREATMENT.md). Scoped link tests3/3; exact target source delta and native/B8/authorization remain HELD.

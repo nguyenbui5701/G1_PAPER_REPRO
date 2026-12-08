@@ -439,4 +439,28 @@ class TestDurableReport(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             p=Path(d)/'report.json';p.write_text(json.dumps(report))
             with self.assertRaisesRegex(ValueError,'HOST_REPORT_RECEIPT'):v.verify_persisted_receipt(p,report,row)
+
+class TestMixedWorkerLink(unittest.TestCase):
+    def report(self,n=24):
+        rows=[];previous=None
+        for j in range(1,n+1):
+            row=dict(index=j,source='TRAIN',committed=True,guarded=True,previous_sha256=previous,legacy={'index':j},epoch_record={'index':j//4} if j%4==0 else None,cursor_after=(j//4)*608+(0,160,320,480)[j%4])
+            row['sha256']=v.host_receipt_sha(row);previous=row['sha256'];rows.append(row)
+        return dict(r4_records=rows,clear_chunks=[x['legacy'] for x in rows],clear_epochs=[x['epoch_record'] for x in rows if x['epoch_record'] is not None],operational_rows=[{'event':'chunk_ledger'} for x in rows])
+    def test_checkpoint_link(self):
+        r=self.report();b=dict(promotion_authorized=False,h4_resume_forbidden=True,fullstate_sha256='a'*64)
+        m=v.mixed_checkpoint_meta(b,r);self.assertEqual(m['r4_receipt']['receipt_sha256'],r['r4_records'][-1]['sha256']);self.assertEqual(m['fullstate_sha256'],b['fullstate_sha256']);self.assertFalse(m['r4_receipt']['production_authorized'])
+        with self.assertRaisesRegex(ValueError,'MIXED_REPORT_COMPLETE'):v.mixed_checkpoint_meta(b,self.report(23))
+    def test_mirror_and_chain(self):
+        import copy
+        r=self.report();r['clear_chunks']=copy.deepcopy(r['clear_chunks']);r['clear_chunks'][0]['index']=7
+        with self.assertRaisesRegex(ValueError,'MIXED_REPORT_MIRROR'):v.mixed_report_link(r)
+        r=self.report();r['r4_records'][0]['cursor_after']=7
+        with self.assertRaisesRegex(ValueError,'MIXED_REPORT_CHAIN'):v.mixed_report_link(r)
+    def test_unsealed_prefix(self):
+        r=self.report(2);r['operational_rows'][-1]={'event':'chunk_after'}
+        self.assertEqual(v.mixed_report_link(r)['audited_chunks'],1)
+        r['operational_rows'][-1]={'event':'epoch'}
+        with self.assertRaisesRegex(ValueError,'MIXED_REPORT_AUDIT_EDGE'):v.mixed_report_link(r)
+
 if __name__=='__main__':unittest.main()

@@ -660,6 +660,8 @@ def held_original_admission_manifest(root,search_path):
     require(all(callable(z) for z in (private_guard,private_reduce,legacy_ns['exposure'],
             legacy_ns['check_chunk'],legacy_trainer['ptr_clear_check_rows'],
             legacy_trainer['ptr_clear_epoch_audit'])),'R4_ADMISSION_PRIVATE_BIND')
+    mixed_ns,mixed_workers=held_mixed_worker_namespace(root,js)
+    require(mixed_ns['ptr_clear_lat_guarded_generated_source'] is generated_approved_held_source,'MIXED_WORKER_GENERATOR')
     require(trainer.ssrpc_static_no_native() and git('rev-parse','HEAD')==head and
             not git('status','--porcelain','--untracked-files=no'),'R4_ADMISSION_POST')
     return dict(status='SCPHC_R4_ORIGINAL_SOURCE_MANIFEST_HELD',head=head,source_blobs=pins,
@@ -667,6 +669,7 @@ def held_original_admission_manifest(root,search_path):
                 treatment_approved=True,variant_identity_projection_sha256=identity_hashes,
                 acting_blob=acting_blob,collector_source_present=True,collector_target_verified=False,
                 variant_generated_sha256=sha(variant_generated),variant_worker_bound=False,
+                mixed_worker_source_bound=True,mixed_worker_projection_sha256={k:sha(z) for k,z in mixed_workers.items()},
                 mixed_metric_projection_sha256=metric_hashes,mixed_legacy_reader_sha256=sha(mixed_reader),
                 host_controller_source_present=True,private_guard_reducer_reader_bound=True,
                 host_callback_runtime_bound=False,exposure_predicate_inventory=392,
@@ -893,7 +896,7 @@ def read_approved_exposure(root,np,records,epochs):
     old,new=original_hard_checks(np,records)
     legacy.update(hard30_checks=old,extended_checks=new)
     dose=rb.legacy_dose_report(np,original_dose_rows(records))
-    return dict(combined=rb.combined_exposure(legacy,dose),checks=legacy['checks'],
+    return dict(legacy,combined=rb.combined_exposure(legacy,dose),checks=legacy['checks'],
                 hard30_checks=old,extended_checks=new,actual_dose_checks=dose['checks'],
                 empirical_b8='HOLD',production_authorized=False)
 
@@ -1133,7 +1136,7 @@ def held_approved_callback_bundle(root,ns,np,jax,optax,monitor,report,persist,jo
     """
     import copy
     from . import scphc_r3_binding as rb
-    require(ns.get('ptr_clear_lat_guarded_generated_source') is generated_original_held_source and
+    require(ns.get('ptr_clear_lat_guarded_generated_source') is generated_approved_held_source and
             callable(ns.get('ptr_clear_lat_counters')) and callable(persist),'HOST_BUNDLE_NAMESPACE')
     workers=rb.held_worker_sources(root,rb.initial_levels())
     import types
@@ -1180,3 +1183,158 @@ def verify_persisted_receipt(path,report,row):
     require(all(actual.get(k)==report[k] for k in ('r4_records','clear_chunks','clear_epochs')),'HOST_REPORT_READBACK')
     require(actual['r4_records'][-1]==row and row['sha256']==host_receipt_sha(row),'HOST_REPORT_RECEIPT')
     return row['sha256']
+
+
+def mixed_report_link(report,*,complete=False):
+    """Reconcile the three persisted ledger views and operational commit edge."""
+    rows=report.get('r4_records',[])
+    require(type(rows) is list and len(rows)<=24,'MIXED_REPORT_LENGTH')
+    require(report.get('clear_chunks',[])==[x['legacy'] for x in rows] and
+            report.get('clear_epochs',[])==[x['epoch_record'] for x in rows if x['epoch_record'] is not None],'MIXED_REPORT_MIRROR')
+    events=[x['event'] for x in report['operational_rows']]
+    audited=events.count('chunk_ledger')
+    require(0<=len(rows)-audited<=1 and (len(rows)==audited or events[-1]=='chunk_after'),'MIXED_REPORT_AUDIT_EDGE')
+    prior=None
+    for j,row in enumerate(rows,1):
+        require(row['index']==j and row['source']=='TRAIN' and row['committed'] is True and row['guarded'] is True and
+                row['previous_sha256']==prior and row['sha256']==host_receipt_sha(row),'MIXED_REPORT_CHAIN')
+        prior=row['sha256']
+    if complete:
+        require(len(rows)==audited==24 and len(report['clear_epochs'])==6 and rows[-1]['cursor_after']==3648,'MIXED_REPORT_COMPLETE')
+    return dict(receipt_count=len(rows),audited_chunks=audited,receipt_sha256=prior,production_authorized=False,promotion_authorized=False)
+
+
+def mixed_checkpoint_meta(base,report):
+    """Preserve inherited typed checkpoint metadata; bind final R4 receipt."""
+    require(base['promotion_authorized'] is False and base['h4_resume_forbidden'] is True,'MIXED_CHECKPOINT_HOLD')
+    return dict(base,r4_receipt=mixed_report_link(report,complete=True),r4_empirical_b8='HOLD')
+
+
+def mixed_verified_prefix(root,report,*,complete=False):
+    import numpy as np
+    link=mixed_report_link(report,complete=complete)
+    require(verify_host_prefix(root,np,report.get('r4_records',[]))==report.get('clear_epochs',[]),'MIXED_REPORT_EPOCHS')
+    return link
+
+
+def mixed_report_exposure(root,report):
+    import numpy as np
+    mixed_report_link(report,complete=True)
+    return read_approved_exposure(root,np,report['r4_records'],report['clear_epochs'])
+
+
+def mixed_cdf_from_report(np,report,epoch):
+    from . import hard30_e2_binding as e2
+    require(type(epoch) is int and 1<=epoch<=6 and len(report['r4_records'])>=4*(epoch-1),'MIXED_CDF_PREFIX')
+    return host_epoch_cdf(np,report['r4_records'][:4*(epoch-1)],e2.initial_cdf())
+
+
+def mixed_check_epoch_application(np,report):
+    import hashlib
+    epochs=[v for v in report['operational_rows'] if v['event']=='epoch']
+    require(len(epochs)==6,'MIXED_EPOCH_COUNT')
+    for j,row in enumerate(epochs,1):
+        want=np.asarray(mixed_cdf_from_report(np,report,j),np.float32)
+        got=np.asarray(row['extended_applied_cdf'],np.float32)
+        require(want.shape==got.shape==(6,12) and np.array_equal(want,got) and
+                row['extended_applied_cdf_sha256']==hashlib.sha256(want.tobytes()).hexdigest(),'MIXED_EPOCH_CDF')
+
+
+def mixed_adjudicate_saved_final(root,out,report,budget,names,file_pin):
+    from . import hard30_e2_ledger as el
+    mixed_report_link(report,complete=True)
+    el.adjudicate_saved_final(out,report,budget,names,
+        lambda chunks,epochs:mixed_report_exposure(root,report),file_pin)
+
+
+def mixed_sync_final_report(path,report):
+    import json
+    from pathlib import Path
+    require(report['status']=='TECHNICAL_PASS','MIXED_FINAL_STATUS')
+    mixed_report_link(report,complete=True)
+    verify_persisted_receipt(path,report,report['r4_records'][-1])
+    require(json.loads(Path(path).read_bytes())==json.loads(json.dumps(report,allow_nan=False)),'MIXED_FINAL_READBACK')
+
+
+def project_mixed_worker_sources(base,patch):
+    """EDIT-FIRST E2 worker/readers with mixed callbacks, no executable authority."""
+    import ast
+    out=dict(base)
+    worker=patch(base['ptr_clear_lat_worker'],(
+        ("raise RuntimeError('HARD30_WORKER_EXECUTION_HELD')","raise RuntimeError('SCPHC_R4_MIXED_WORKER_EXECUTION_HELD')"),
+        ("'m463_iarl_v1_hard30m_generated'","'m463_iarl_v1_scphc_r4_generated'"),
+        ("    chunk_fn=ptr_clear_lat_chunk_callback(jax,np,optax,monitor,r,persist)\n",
+         "    chunk_fn=r4_forbidden_legacy_callback\n    r['r4_records']=[];r['clear_chunks']=[];r['clear_epochs']=[]\n"),
+        ("    cfg['ext_epoch_fn']=lambda epoch:cdf_for_epoch([z['extended'] for z in r['clear_chunks']],epoch)\n",
+         "    ctl,callbacks=held_approved_callback_bundle(root,globals(),np,jax,optax,monitor,r,persist,r4_joystick_source,report_path=out/'report.json')\n    cfg.update(callbacks)\n"),
+        ("epoch_application_receipt(np,jax,last_reset,v['env_state'],cdf_for_epoch([z['extended'] for z in r['clear_chunks']],n//4+1))",
+         "epoch_application_receipt(np,jax,last_reset,v['env_state'],mixed_cdf_from_report(np,r,n//4+1))"),
+        ("        for name,tree,kind in ((PTR_CLEAR_LAT_POLICY,pending_policy,'policy'),(PTR_CLEAR_LAT_FULL,bundle,'fullstate')):\n",
+         "        r4_checkpoint_prefix(r,complete=True)\n        for name,tree,kind in ((PTR_CLEAR_LAT_POLICY,pending_policy,'policy'),(PTR_CLEAR_LAT_FULL,bundle,'fullstate')):\n"),
+        ("meta=ptr_clear_lat_checkpoint_meta(auth,r['artifacts'][PTR_CLEAR_LAT_FULL],r['artifacts'][PTR_CLEAR_LAT_POLICY])",
+         "meta=mixed_checkpoint_meta(ptr_clear_lat_checkpoint_meta(auth,r['artifacts'][PTR_CLEAR_LAT_FULL],r['artifacts'][PTR_CLEAR_LAT_POLICY]),r)"),
+        ("adjudicate_saved_final(out,r,budget,(PTR_CLEAR_LAT_POLICY,PTR_CLEAR_LAT_FULL,PTR_CLEAR_LAT_MANIFEST),ptr_clear_lat_read_ledgers,h4x_file_pin)",
+         "r4_adjudicate_saved_final(out,r,budget,(PTR_CLEAR_LAT_POLICY,PTR_CLEAR_LAT_FULL,PTR_CLEAR_LAT_MANIFEST),h4x_file_pin)"),
+        ("        ptr_clear_lat_read_complete(out,r,auth)\n        persist()\n",
+         "        ptr_clear_lat_read_complete(out,r,auth)\n        persist()\n        mixed_sync_final_report(out/'report.json',r)\n"),
+    ))
+    final=patch(base['ptr_clear_lat_read_complete'],(
+        ("check_epoch_application(np,[z['extended'] for z in r['clear_chunks']],r['operational_rows'])","mixed_check_epoch_application(np,r)"),
+        ("exposure=ptr_clear_lat_read_ledgers(r['clear_chunks'],r['clear_epochs'])","exposure=r4_read_report_exposure(r)"),
+        ("if manifest!=dict(authorization=auth,","if manifest!=mixed_checkpoint_meta(dict(authorization=auth,"),
+        ("h4_resume_forbidden=True):raise RuntimeError('PTR_CLEAR_READER_MANIFEST')",
+         "h4_resume_forbidden=True),r):raise RuntimeError('PTR_CLEAR_READER_MANIFEST')"),
+    ))
+    partial=patch(base['ptr_clear_lat_read_partial'],(
+        ("    check_partial_prefix(r.get('clear_chunks',[]),iarl_check_chunk)\n","    prefix=r4_checkpoint_prefix(r)\n"),
+        ("return dict(status='STOP_PARTIAL',budget=budget.snapshot(),promotion_authorized=False)",
+         "return dict(status='STOP_PARTIAL',budget=budget.snapshot(),r4_prefix=prefix,promotion_authorized=False)"),
+    ))
+    out.update(ptr_clear_lat_worker=worker,ptr_clear_lat_read_complete=final,ptr_clear_lat_read_partial=partial)
+    # The historical supervisor and legacy callback are not a mixed dispatch route.
+    out['ptr_clear_lat_runtime_main']="def ptr_clear_lat_runtime_main(argv=None):\n    raise RuntimeError('SCPHC_R4_MIXED_SUPERVISOR_EXECUTION_HELD')\n"
+    out['ptr_clear_lat_chunk_callback']="def ptr_clear_lat_chunk_callback(*args,**kwargs):\n    raise RuntimeError('SCPHC_R4_LEGACY_CHUNK_FORBIDDEN')\n"
+    for name,marker in (('ptr_clear_lat_worker','SCPHC_R4_MIXED_WORKER_EXECUTION_HELD'),
+                        ('ptr_clear_lat_runtime_main','SCPHC_R4_MIXED_SUPERVISOR_EXECUTION_HELD')):
+        node=ast.parse(out[name]).body[0]
+        body=node.body
+        if ast.get_docstring(node) is not None:body=body[1:]
+        require(isinstance(body[0],ast.Raise) and ast.unparse(body[0])==f'raise RuntimeError({marker!r})','MIXED_WORKER_HOLD')
+    return out
+
+
+def held_mixed_worker_namespace(root,joystick_source):
+    """Private namespace, with M37 typed restore and every execution HOLD intact."""
+    from functools import partial
+    from pathlib import Path
+    from . import hard30_e2_ledger as el,scphc_r3_binding as rb
+    import m463_push_ppo_train as trainer
+    require(trainer.ssrpc_static_no_native(),'MIXED_NAMESPACE_PREIMPORT')
+    ns=rb.held_worker_namespace(root,rb.initial_levels())
+    sources=project_mixed_worker_sources(el.held_worker_sources(root),rb.patch)
+    ln,tn=bind_approved_legacy_reader(root)
+    q=rb.numerical_contract()
+    output='m463_runs/m470_h4_iarl_v1_scphc_r4'
+    def spec():
+        return dict(id='H4-IARL-V1-SCPHC-R4',arm='cand',output=output,rollouts=q['rollouts'],
+                    budget=q['budget'],parent_sha256=q['parent_sha256'],promotion_authorized=False)
+    def make_environment(config):
+        raise RuntimeError('SCPHC_R4_NATIVE_CONSTRUCTOR_HELD')
+    def forbidden(*args,**kwargs):
+        raise RuntimeError('SCPHC_R4_LEGACY_CHUNK_FORBIDDEN')
+    ns.update(PTR_CLEAR_LAT_OUT=Path(output),PTR_CLEAR_LAT_ROLE='IARL_V1_SCPHC_R4_CHILD_ROLE',
+              PTR_CLEAR_LAT_BOOT='IARL_V1_SCPHC_R4_BOOTSTRAP_SHA256',ptr_clear_lat_spec=spec,
+              ptr_clear_lat_guarded_generated_source=generated_approved_held_source,
+              ptr_clear_lat_project_state=approved_project_state,ptr_clear_lat_make_environment=make_environment,
+              r4_native_type_factory=partial(held_approved_native_type,root),
+              r4_joystick_source=joystick_source,held_approved_callback_bundle=held_approved_callback_bundle,
+              r4_forbidden_legacy_callback=forbidden,mixed_cdf_from_report=mixed_cdf_from_report,
+              mixed_check_epoch_application=mixed_check_epoch_application,mixed_checkpoint_meta=mixed_checkpoint_meta,
+              mixed_sync_final_report=mixed_sync_final_report,r4_checkpoint_prefix=partial(mixed_verified_prefix,root),
+              r4_read_report_exposure=partial(mixed_report_exposure,root),
+              r4_adjudicate_saved_final=partial(mixed_adjudicate_saved_final,root),
+              audit_coverage=tn['audit_coverage'],ptr_clear_check_rows=tn['ptr_clear_check_rows'],
+              ptr_clear_epoch_audit=tn['ptr_clear_epoch_audit'],iarl_check_chunk=ln['check_chunk'])
+    for name,code in sources.items():exec(compile(code,'<R4 held '+name+'>','exec'),ns)
+    require(all(ns[k].__globals__ is ns for k in sources) and trainer.ssrpc_static_no_native(),'MIXED_NAMESPACE_POSTIMPORT')
+    return ns,sources
