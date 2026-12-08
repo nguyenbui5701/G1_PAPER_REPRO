@@ -177,6 +177,7 @@ def authorize(root):
     raw=(root/'G1_RESEARCH_RULES.md').read_bytes();lines=re.findall(rb'(?m)^[A-Z0-9_]+_GO:.*$',raw);prefix=(MARKER+': ').encode()
     req(len(lines)==1 and lines[0].startswith(prefix),'HELD')
     auth=json.loads(lines[0][len(prefix):]);req(auth.get('authority')==AUTHORITY,'OWNER_AUTHORITY')
+    req(auth.get('id')=='H4-IARL-V1-SCPHC-R4Q-R3' and auth.get('arm')=='cand' and auth.get('output')==OUT,'AUTH_ROUTE')
     req(auth.get('predecessor')==dict(decision=PREVIOUS_DECISION,manifest=PREVIOUS_MANIFEST,log=PREVIOUS_LOG),'PREDECESSOR_PIN')
     req(auth.get('failed_predecessor')==dict(head=FAILED_HEAD,log=FAILED_LOG,receipt=FAILED_RECEIPT,failure=FAILED_FILES['supervisor.failed.json'][1]),'FAILED_PREDECESSOR_PIN')
     req(auth.get('generated_sha256')==HELD_GENERATED and auth.get('runtime_worker_sha256')==HELD_WORKER and auth.get('bootstrap_sha256')==BOOT_PIN,'ADMITTED_PINS')
@@ -298,6 +299,7 @@ def supervisor(root,auth):
     try:
         _,worker,generated,_,_=integrated_admission(root,out,auth,deadline)
         q.write_record(out,'admission.json',dict(worker_sha256=sha(worker.encode()),generated_sha256=sha(generated.encode()),held_worker=HELD_WORKER,held_generated=HELD_GENERATED))
+        print('R4Q_R3_EXACT_SOURCE_ADMISSION_PASS',flush=True)
         pid=run_child(root,out,auth,'producer',deadline)
         req(q.read_record(out,'worker.started.json')==dict(authorization=auth,pid=pid),'PRODUCER_PID')
         req(q.read_record(out,'dispatch.sources.json')==q.read_record(out,'admission.json'),'DISPATCH_SOURCE_BIND')
@@ -329,7 +331,16 @@ def main(argv):
     import ctypes
     parent=os.getppid();req(ctypes.CDLL(None,use_errno=True).prctl(1,signal.SIGKILL,0,0,0)==0 and os.getppid()==parent,'PARENT_DEATH_GUARD')
     if role=='focused':
-        import unittest
+        # Bind the isolated CPU backend and compatibility shim before importing fixtures.
+        pins=t.ptr_clear_bootstrap(args_for(root))
+        sys.path.insert(0,str(Path(pins['nvcc_compat']).parent))
+        from nvcc_compat import apply
+        print('R4Q_R3_FOCUSED_NVCC_COMPAT',apply(),flush=True)
+        req(t.ssrpc_static_no_native(),'FOCUSED_PREIMPORT')
+        os.environ['JAX_PLATFORMS']='cpu'
+        import unittest,jax,jaxlib
+        req(jax.__version__==jaxlib.__version__=='0.4.35' and jax.default_backend()=='cpu','FOCUSED_BACKEND')
+        print('R4Q_R3_FOCUSED_ABI',dict(python=sys.version.split()[0],jax=jax.__version__,backend=jax.default_backend()),flush=True)
         from . import test_scphc_r4q_r3_dispatch as tests,test_scphc_r4q_r3_qualification as qt,test_scphc_r4_variant as vt
         suite=unittest.defaultTestLoader.loadTestsFromModule(tests)
         suite.addTest(qt.TestQualification('test_b8_is_not_mastery'));suite.addTest(qt.TestQualification('test_b8_native_unsafe'))
@@ -337,13 +348,8 @@ def main(argv):
         suite.addTest(vt.TestVariant('test_outer_episode_clock_schema'));suite.addTest(vt.TestVariant('test_pre_policy_rng_cpu'))
         suite.addTest(qt.TestRuntimeClosure('test_root_exact_only'))
         req(suite.countTestCases()==14,'FOCUSED_INVENTORY')
-        # CPU only for synthetic tracing; producer and reader retain the pinned CUDA environment.
-        pins=t.ptr_clear_bootstrap(args_for(root))
-        sys.path.insert(0,str(Path(pins['nvcc_compat']).parent))
-        from nvcc_compat import apply
-        print('R4Q_R3_FOCUSED_NVCC_COMPAT',apply(),flush=True)
-        os.environ['JAX_PLATFORMS']='cpu'
         result=unittest.TextTestRunner(verbosity=2).run(suite);req(result.wasSuccessful() and result.testsRun==14 and not result.skipped and not result.expectedFailures and not result.unexpectedSuccesses,'FOCUSED')
+        print('R4Q_R3_FOCUSED_REGRESSION_PASS',flush=True)
     elif role=='producer':producer(root,auth)
     else:
         decision=q.read_qualified_attempt(root,out,auth);req(t.ssrpc_static_no_native(),'READER_NATIVE_IMPORT')
