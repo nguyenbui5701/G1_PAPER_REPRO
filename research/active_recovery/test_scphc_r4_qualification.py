@@ -61,6 +61,12 @@ class TestQualification(unittest.TestCase):
         s=q.project_qualification(base,patch);self.assertNotIn('gradient_update_fn(',s);self.assertNotIn('evaluator.run_evaluation(',s)
         self.assertIn('q4_index*262144',s);self.assertIn('SCPHC_R4_QUALIFICATION_EXECUTION_HELD',s)
         self.assertEqual(q.CAP,4980736)
+        self.assertIn('prepared_env_state,r4_state=r4_prepare_fn',s)
+        self.assertIn('carry=(carry[0],prepared_env_state,carry[2],r4_state)',s)
+        def shadow_environment(s,edits):
+            return patch(s,edits).replace('prepared_env_state','env')
+        with self.assertRaisesRegex(ValueError,'ENV_BINDING'):
+            q.project_qualification(base,shadow_environment)
     def test_file_sha(self):
         import tempfile
         from pathlib import Path
