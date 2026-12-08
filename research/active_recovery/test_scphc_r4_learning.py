@@ -111,4 +111,113 @@ class LearningTests(unittest.TestCase):
         self.assertEqual(result['groups'][1]['strict_by_level'], [0]*6)
         self.assertIsNone(result['mastery'])
 
+
+
+def native_fixture():
+    x = fixture()
+    x.update({k: np.zeros((4,) + tail, np.float32) for k, tail in l.NATIVE.items()})
+    x['q4_request'][1, 5] = -.5; x['q4_request'][1, 11] = .75
+    x['q4_ctrl'] = x['q4_request'].copy()
+    x['q4_velocity'][:, 1] = [.2, .1, -.2, -.2]
+    x['q4_joint'][1, 5] = -.7; x['q4_demand'][1, 6] = 15.; x['q4_applied'][1, 6] = 8.
+    x['ptr_pre_native_0'] = np.array([0, 0, 0, .15], np.float32)
+    x['ptr_pre_native_1'] = np.array([.35, .175, -.35, -.275], np.float32)
+    x['ptr_pre_native_2'] = np.zeros(4, np.float32)
+    rng = np.tile(np.array([-.25, .25], np.float32), (29, 1)); limited = np.ones(29, bool)
+    return x, rng, limited
+
+
+class NativeLearningTests(unittest.TestCase):
+    def test_native_reducer_and_denom(self):
+        x, rng, limited = native_fixture(); t, _ = reduce(x)
+        (c, s), bad = l.reduce_physical(np, x, rng, limited, accepted=np.asarray(True))
+        self.assertFalse(bad); l.read_physical(np, c, s, t, 4)
+        self.assertEqual(c[1, 0, 0, 0], 1); self.assertEqual(c[1, 0, 0, 6], 1)
+        self.assertEqual(c[1, 0, 0, 41], 1); self.assertAlmostEqual(s[1, 0, 0, 5], .25)
+        self.assertAlmostEqual(s[1, 0, 0, 40], .5)
+        self.assertEqual(c[2, 0, 2, -1], 1); self.assertEqual(c[3, 0, 2, -1], 0)
+        self.assertAlmostEqual(s[2, 0, 2, 280], -.2)
+        self.assertAlmostEqual(s[1, 0, 0, 116+5], .7)
+        self.assertEqual(s[1, 0, 0, 116+58+6], 15.)
+        self.assertEqual(s[1, 0, 0, 116+58+35+6], 8.)
+        c2 = c.copy(); c2[1, 0, 1, 0] = 0
+        with self.assertRaises(ValueError): l.read_physical(np, c2, s, t, 4)
+    def test_native_reject_and_jit(self):
+        import jax, jax.numpy as jnp
+        x, rng, limited = native_fixture(); want, _ = l.reduce_physical(np, x, rng, limited, accepted=np.asarray(True))
+        fn = jax.jit(lambda data, ok: l.reduce_physical(jnp, data, jnp.asarray(rng), jnp.asarray(limited), accepted=ok))
+        data = {k:jnp.asarray(v) for k,v in x.items()}; got, bad = fn(data, jnp.asarray(True))
+        self.assertFalse(bool(bad)); np.testing.assert_array_equal(got[0], want[0]); np.testing.assert_allclose(got[1], want[1], rtol=1e-6, atol=1e-7)
+        got, bad = fn(data, jnp.asarray(False)); self.assertFalse(any(np.asarray(z).any() for z in got))
+        x['q4_ctrl'][1, 5] = 0.; got, bad = l.reduce_physical(np, x, rng, limited, accepted=np.asarray(True))
+        self.assertTrue(bad); self.assertFalse(any(z.any() for z in got))
+        x, rng, limited = native_fixture(); x['q4_velocity'][3, 0] = np.nan
+        got, bad = l.reduce_physical(np, x, rng, limited, accepted=np.asarray(True)); self.assertTrue(bad)
+    def test_native_receipts_and_model_chain(self):
+        x, rng, limited = native_fixture(); t, _ = reduce(x); physical, _ = l.reduce_physical(np, x, rng, limited, accepted=np.asarray(True))
+        host = dict(index=1, source='TRAIN', committed=True, guarded=True, previous_sha256=None); host['sha256'] = l.receipt_sha(host)
+        row = l.learning_receipt(np, t, host, [], physical=physical, model=(rng, limited))
+        self.assertEqual(l.read_learning_prefix(np, [row], [host], native=True)['receipt_count'], 1)
+        old = l.learning_receipt(np, t, host, [])
+        with self.assertRaises(ValueError): l.read_learning_prefix(np, [old], [host], native=True)
+        forged = copy.deepcopy(row); forged['physical_counts'][1][0][1][0] = 0; forged['sha256'] = l.receipt_sha(forged)
+        with self.assertRaises(ValueError): l.read_learning_prefix(np, [forged], [host], native=True)
+        host2 = dict(host, index=2, previous_sha256=host['sha256']); host2['sha256'] = l.receipt_sha(host2)
+        rng2 = rng.copy(); rng2[0, 0] = -.5
+        with self.assertRaises(ValueError): l.learning_receipt(np, t, host2, [row], physical=physical, model=(rng2, limited))
+    def test_failed_publish_no_orphan(self):
+        from types import SimpleNamespace
+        from pathlib import Path
+        import tempfile
+        t, _ = reduce(fixture())
+        with tempfile.TemporaryDirectory() as d:
+            report = {'r4_records': []}
+            class Controller:
+                failed = False
+                rows = []
+                def publish(self, host): raise OSError('simulated persist failure')
+                def commit(self, *args):
+                    host = dict(index=1, source='TRAIN', committed=True, guarded=True, previous_sha256=None)
+                    host['sha256'] = l.receipt_sha(host); self.publish(host)
+            ctl = Controller(); noop = lambda *a: None
+            cb = dict(r4_prepare_fn=noop, r4_collect_fn=noop, r4_reduce_fn=noop, r4_commit_fn=ctl.commit, ext_epoch_fn=noop)
+            wrapped = l.attach_held_learning_callbacks(np, SimpleNamespace(device_get=lambda x:x), ctl, cb, report, Path(d)/'report.json', xp=np, load=.05, track_l=.85, track_a=.52)
+            with self.assertRaises(OSError): wrapped['r4_commit_fn'](None,None,1,1,{},{},{},{'learning_ticks':t})
+            self.assertTrue(ctl.failed); self.assertEqual(report['r4_learning_records'], []); self.assertEqual(report['r4_records'], [])
+            self.assertEqual(report['r4_learning_failed_publish']['index'], 1)
+
+
+    def test_held_generated_guard_order(self):
+        # Exact source anchors, not the installed target generator.
+        src = '''def train():
+    raise RuntimeError('SCPHC_R4_VARIANT_GENERATED_EXECUTION_HELD')
+    def training_step():
+        r12_bad=jnp.broadcast_to(r4_collect_bad,data.discount.shape)
+        r12_valid=~jnp.any(r12_bad)
+        for leaf in jax.tree_util.tree_leaves((data,training_state,state)):
+            r12_valid=r12_valid & jnp.all(jnp.isfinite(leaf))
+        r12_valid=jax.lax.pmin(r12_valid.astype(jnp.int32),axis)==1
+        def r12_update(_):
+            norm=running_statistics.update(training_state.normalizer_params,data.observation)
+        opt,par,norm,metrics=jax.lax.cond(r12_valid,r12_update,r12_reject,None)
+        for leaf in jax.tree_util.tree_leaves((data,new_training_state,state,metrics)):
+            pass
+        r4_ok=r12_valid&(metrics['h4x_finite']==1)
+        metrics.update({'r4_'+k:jnp.where(r4_ok,z,jnp.zeros_like(z)) for k,z in r4_payload.items()})
+        return atomic_batch_carry(jax,jnp,r4_ok,r4_old,r4_new),metrics
+    def h4_chunk():
+        for k,v in metrics.items():
+            if k.startswith(('r12_','ptr_','iarl_','hard30_','ext_cell_','sc3_','r4_')):
+                reduced[k] = jnp.sum(v,axis=0)
+        metrics['r12_chunk_failed'] = failed
+    r4_payload={k[3:]:metrics.pop(k)[0] for k in tuple(metrics) if k.startswith('r4_')}
+    r4_commit_fn(carry[0],carry[1],ext_epoch_index,idx+1,metrics,sc3_payload,r4_state,r4_payload)
+'''
+        self.assertTrue(l.held_generated_audit(src))
+        for mutant in (src.replace("jnp.sum(v,axis=0)", "jnp.mean(v,axis=0)"),
+                       src.replace("raise RuntimeError('SCPHC_R4_VARIANT_GENERATED_EXECUTION_HELD')", 'pass'),
+                       src.replace('r12_valid=~jnp.any(r12_bad)', 'r12_valid=True'),
+                       src.replace("jnp.where(r4_ok,z,jnp.zeros_like(z))", 'z')):
+            with self.assertRaises(ValueError): l.held_generated_audit(mutant)
+
 if __name__ == '__main__': unittest.main()
