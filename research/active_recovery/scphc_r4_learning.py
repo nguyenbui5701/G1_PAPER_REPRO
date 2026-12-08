@@ -262,3 +262,43 @@ def held_learning_namespace(root, joystick_source):
               mixed_checkpoint_meta=meta, r4_read_report_exposure=exposure,
               r4_adjudicate_saved_final=adjudicate, mixed_sync_final_report=sync)
     return ns, sources
+
+
+def epoch_summary(np, learning_rows, host_rows, epoch):
+    """Descriptive complete-epoch report from independently verified host rows.
+    The strict outcome and baseline calibration counts retain R3 denominators;
+    tick reason histograms never substitute for the complete-window outcomes.
+    """
+    require(type(epoch) is int and 1 <= epoch <= 6 and len(host_rows) >= 4 * epoch, 'EPOCH_COMPLETE')
+    read_learning_prefix(np, learning_rows, host_rows)
+    start = 4 * (epoch - 1); end = start + 4
+    ticks = sum((np.asarray(z['ticks'], np.int64) for z in learning_rows[start:end]), np.zeros(SHAPE, np.int64))
+    host = host_rows[start:end]
+    shape = (2, 24, 6, 2, 2, 2, 9)
+    counts = np.zeros(shape, np.int64)
+    cal = np.zeros((2, 48, 2), np.int64)
+    for row in host:
+        p = row['payload']; z = np.asarray(p['identity_counts'])
+        require(z.shape == shape and z.dtype.kind in 'iu' and np.all(z >= 0), 'EPOCH_COUNTS')
+        counts += z
+        for i, key in enumerate(('original_sc3_cal', 'variant_sc3_cal')):
+            z = np.asarray(p[key]); require(z.shape == (48, 2) and z.dtype.kind in 'iu' and np.all(z >= 0) and np.all(z[:, 1] <= z[:, 0]), 'EPOCH_CAL')
+            cal[i] += z
+    out = []
+    for j, (profile, motion, variant) in enumerate(GROUPS):
+        i = int(variant != 0); cell = motion  # exact R4-A cells: profile2 0..5, profile3 6..11
+        levels = counts[i, cell].sum(axis=(1, 2, 3))
+        resolved = levels[:, 3:7].sum(axis=1)
+        live_tail = levels[:, 3:6].sum(axis=1)
+        strict = levels[:, 3]
+        baseline = cal[i, 2 * cell:2 * cell + 2].sum(axis=0)
+        out.append(dict(profile=profile, motion=motion, variant=variant, ticks=ticks[j].tolist(),
+                        lifecycle_by_level=levels.tolist(), resolved_by_level=resolved.tolist(),
+                        live_tail_by_level=live_tail.tolist(), strict_by_level=strict.tolist(),
+                        pre_cal_end_observed=int(baseline[0]), pre_cal_strict=int(baseline[1]),
+                        pre_cal_level_partition_available=False))
+    # Inherited IARL reward ledger is global; do not ascribe global reward to anchors.
+    metrics = ('iarl_eligible', 'iarl_unsafe_eligible', 'iarl_net', 'iarl_completion_credit')
+    components = ('stability', 'placement', 'transfer', 'priority', 'completion')
+    reward = {k: sum(row['legacy']['iarl'][k] for row in host) for k in metrics + tuple('iarl_' + c + '_marginal_sum' for c in components)}
+    return dict(epoch=epoch, groups=out, global_iarl_reward=reward, relative_R='BLOCKED', mastery=None, production_authorized=False)
