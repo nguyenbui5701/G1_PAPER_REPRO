@@ -107,3 +107,5 @@ Follow EDIT-FIRST; report evidence, limits, GO/NO-GO and exact next step. No run
 **R4 final mixed worker source:** [private worker/reader/checkpoint binding](SCPHC_R4_B73_HELD_TREATMENT.md). Scoped link tests3/3; exact target source delta and native/B8/authorization remain HELD.
 
 **R4 constructor/CDF closure:** [private constructor context and original physical-outcome CDF](SCPHC_R4_B73_HELD_TREATMENT.md). Scoped fixture5/5; exact target and native qualification remain HELD.
+
+**R4 physical lifecycle correction:** [per-identity pre-SGD and independent E2 mapping](SCPHC_R4_B73_HELD_TREATMENT.md). Scoped JAX2/2; target delta, native/B8/production HOLD.

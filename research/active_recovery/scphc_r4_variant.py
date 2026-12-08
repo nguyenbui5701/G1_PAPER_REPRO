@@ -505,16 +505,17 @@ def bind_approved_collector(root,joystick_source):
         bad=bad|xp.any(original_packed['sc3_dose'][:,0]+original_packed['sc3_dose'][:,2]!=part['original_events'])
         bad=bad|xp.any(bridge_packed['sc3_dose'][:,0]+bridge_packed['sc3_dose'][:,2]!=part['variant_events'])
         bad=bad|xp.any(bridge_packed['sc3_dose'][:,1]!=0)|xp.any(bridge_packed['sc3_upper']!=0)
+        p,m=x['ext_pre_profile'],x['ext_pre_motion']
+        cell=rb.cell_index(xp,p,m)
+        physical_counts=physical_partition(xp,x,ids,cell,rb.histogram)
+        bad=bad|physical_partition_bad(xp,physical_counts,split,left['edge'],right['edge'])
         candidate={'treatment':tx,'eligible':eligible['carry']}
         candidate=tr.atomic_batch_carry(jax,xp,~bad,carry,candidate)
         payload=dict(all_hard_eligible=eligible['counts'],original_counts=part['original_counts'],
                      variant_counts=part['variant_counts'],original_events=part['original_events'],
                      variant_events=part['variant_events'])
-        p,m=x['ext_pre_profile'],x['ext_pre_motion']
         tail=(p>=2)&(x['ext_pre_count']==2)&(x['h4_tick_kind']==2)&(x['h4_tick_age']==100)&(x['h4_tick_survived']==1)
-        cell=rb.cell_index(xp,p,m)
         second_tail=xp.stack([rb.histogram(xp,cell,tail&mask,24) for mask in (ids==0,ids!=0)])
-        physical_counts=physical_partition(xp,x,ids,cell,rb.histogram)
         payload.update(identity_counts=split,second_tail=second_tail,physical_counts=physical_counts)
         payload.update({'original_'+k:original_packed[k] for k in rb.PACKED if k!='sc3_counts'})
         payload.update({'variant_'+k:bridge_packed[k] for k in rb.PACKED if k!='sc3_counts'})
@@ -954,8 +955,16 @@ def physical_partition(xp,x,ids,cell,histogram):
                      for kind in (ids==0,ids!=0)])
 
 
+def physical_partition_bad(xp,q,strict,left,right):
+    """Exact inherited E2/R3 outcome mapping per identity, not relaxed science."""
+    require(q.shape==(2,24,4) and strict.shape==(2,)+a.SHAPE+(9,) and left.shape==right.shape==(2,)+a.SHAPE+(2,),'PHYSICAL_DEVICE_SCHEMA')
+    z=strict.sum(axis=(2,3,4,5))
+    want=xp.stack((z[:,:,0],z[:,:,3:6].sum(axis=-1),z[:,:,6],z[:,:,2]+z[:,:,8]),axis=-1)
+    return xp.any(q!=want)|xp.any(left.sum(axis=(2,3,4,5,6))+q[:,:,0]!=right.sum(axis=(2,3,4,5,6))+q[:,:,1:].sum(axis=-1))
+
+
 def physical_live_edges(np,carry,ids):
-    """Independent host live inventory; a strict-closed episode may still be E2 LIVE."""
+    """Independent E2 live inventory; preserve the inherited strict/E2 edge binding."""
     p,m,o=(np.asarray(carry[k]) for k in ('profile','motion','outcome'))
     ids=np.asarray(ids)
     require(p.shape==m.shape==o.shape==ids.shape==(8192,) and all(q.dtype==np.int32 for q in (p,m,o,ids)),'PHYSICAL_EDGE_SCHEMA')
@@ -980,7 +989,12 @@ def read_physical_partition(np,row,previous):
     allowed=np.zeros(24,bool);allowed[[5,7]]=True
     require(not q[1,~allowed].any() and not left[1,~allowed].any() and not right[1,~allowed].any(),'PHYSICAL_BRIDGE_CELL')
     strict=arr(row['payload']['identity_counts'],(2,)+a.SHAPE+(9,),cap)
-    require(np.array_equal(q[:,:,0],strict[...,0].sum(axis=(2,3,4,5))),'PHYSICAL_ASSIGN_BIND')
+    z=strict.sum(axis=(2,3,4,5))
+    require(np.array_equal(q[:,:,0],z[:,:,0]),'PHYSICAL_ASSIGN_BIND')
+    require(np.array_equal(q[:,:,1:],np.stack((z[:,:,3:6].sum(axis=-1),z[:,:,6],z[:,:,2]+z[:,:,8]),axis=-1)),'PHYSICAL_STRICT_BIND')
+    for k,edge in (('before',left),('after',right)):
+        strict_edge=arr(row[k],(2,)+a.SHAPE+(2,),8192)
+        require(np.array_equal(edge,strict_edge.sum(axis=(2,3,4,5,6))),'PHYSICAL_STRICT_EDGE')
     old=row['legacy']['extended'];names=('assigned_1','success','failed','censored')
     want=np.array([[old['metrics'][f'ext_cell_{p}_{m}_{k}'] for k in names] for p,m in a.CELLS],np.int64)
     require(np.array_equal(q.sum(axis=0),want),'PHYSICAL_E2_BIND')

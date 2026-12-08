@@ -468,9 +468,10 @@ class TestPhysicalCDF(unittest.TestCase):
     def fixture(self):
         q=np.zeros((2,24,4),np.int64);q[0,5]=[2,1,1,0];q[1,5]=[1,0,0,1]
         split=np.zeros((2,)+v.a.SHAPE+(9,),np.int64);split[0,5,1,0,0,1,0]=2;split[1,5,1,0,1,1,0]=1
+        split[0,5,1,0,0,1,4]=1;split[0,5,1,0,0,1,6]=1;split[1,5,1,0,1,1,8]=1
         old={'metrics':{f'ext_cell_{p}_{m}_{k}':int(q[:,j,i].sum()) for j,(p,m) in enumerate(v.a.CELLS) for i,k in enumerate(('assigned_1','success','failed','censored'))}}
         for k in ('before','after'):old[k]={f'{p}_{m}':{'live':0} for p,m in v.a.CELLS}
-        return dict(index=1,physical_counts=q,physical_before=np.zeros((2,24),np.int64),physical_after=np.zeros((2,24),np.int64),payload={'identity_counts':split},legacy={'extended':old})
+        return dict(index=1,physical_counts=q,physical_before=np.zeros((2,24),np.int64),physical_after=np.zeros((2,24),np.int64),before=np.zeros((2,)+v.a.SHAPE+(2,),np.int64),after=np.zeros((2,)+v.a.SHAPE+(2,),np.int64),payload={'identity_counts':split},legacy={'extended':old})
     def test_physical_not_strict(self):
         from unittest.mock import patch
         row=self.fixture();q=v.read_physical_partition(np,row,[]);self.assertEqual(q[0,5,2],1)
@@ -482,6 +483,8 @@ class TestPhysicalCDF(unittest.TestCase):
         row=self.fixture();row['physical_counts'][0,5,2]+=1
         with self.assertRaisesRegex(ValueError,'PHYSICAL_BALANCE'):v.read_physical_partition(np,row,[])
         row=self.fixture();row['physical_counts'][0,5,1]-=1;row['physical_counts'][0,5,2]+=1
+        with self.assertRaisesRegex(ValueError,'PHYSICAL_STRICT_BIND'):v.read_physical_partition(np,row,[])
+        row['payload']['identity_counts'][0,5,1,0,0,1,4]=0;row['payload']['identity_counts'][0,5,1,0,0,1,6]=2
         with self.assertRaisesRegex(ValueError,'PHYSICAL_E2_BIND'):v.read_physical_partition(np,row,[])
     def test_live_independent(self):
         i=np.int32;p=np.zeros(8192,i);m=p.copy();o=p.copy();ids=p.copy();p[:2]=2;m[:2]=5;ids[1]=12
@@ -517,5 +520,22 @@ class TestContext(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,'CONTEXT_CALLBACK'):c.bind_callbacks(object(),audit,l,l,cb)
         c.bind_callbacks(e,audit,l,l,cb);self.assertIs(c.callbacks[3]['r4_collect_fn'],cb['r4_collect_fn'])
         with self.assertRaisesRegex(ValueError,'CONTEXT_CALLBACK'):c.bind_callbacks(e,audit,l,l,cb)
+
+
+class TestPhysicalGuard(unittest.TestCase):
+    def test_guard(self):
+        import jax,jax.numpy as xp
+        shape=(2,)+v.a.SHAPE
+        s=xp.zeros(shape+(9,),xp.int32).at[0,5,1,0,0,1,0].set(1).at[0,5,1,0,0,1,4].set(1)
+        q=xp.zeros((2,24,4),xp.int32).at[0,5,0].set(1).at[0,5,1].set(1)
+        edge=xp.zeros(shape+(2,),xp.int32);fn=jax.jit(lambda q,s,l,r:v.physical_partition_bad(xp,q,s,l,r))
+        self.assertFalse(bool(fn(q,s,edge,edge)))
+        self.assertTrue(bool(fn(q.at[0,5,1].set(0).at[0,5,2].set(1),s,edge,edge)))
+        self.assertTrue(bool(fn(q,s,edge,edge.at[0,5,1,0,0,1,0].set(1))))
+    def test_reduce(self):
+        import jax,jax.numpy as xp
+        def hist(xp,idx,mask,n):return xp.zeros(n,xp.int32).at[idx].add(mask.astype(xp.int32))
+        x={k:xp.asarray(z,xp.int32) for k,z in {'ext_pre_profile':[2,2,2,0],'h4_boundary':[1,1,0,1],'ext_row_assigned':[0,0,0,0],'ext_row_outcome':[1,2,3,1]}.items()}
+        fn=jax.jit(lambda x,ids:v.physical_partition(xp,x,ids,xp.asarray([5,5,5,0]),hist));q=fn(x,xp.asarray([0,12,0,0]));np.testing.assert_array_equal(q[:,5],[[1,1,0,1],[1,0,1,0]])
 
 if __name__=='__main__':unittest.main()
