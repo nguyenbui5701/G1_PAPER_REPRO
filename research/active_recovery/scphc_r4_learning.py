@@ -166,3 +166,99 @@ def read_learning_prefix(np, rows, host_rows):
         prior.append(row)
     return dict(receipt_count=len(prior), last_sha256=prior[-1]['sha256'] if prior else None,
                 mastery=None, production_authorized=False)
+
+
+def attach_held_learning_callbacks(np, jax, controller, callbacks, report, report_path, *, xp, load, track_l, track_a):
+    """Extend private held callbacks, preserving inherited receipt schema.
+
+    The new learning receipt is appended BEFORE the inherited publisher's
+    atomic persist. Both ledger views must read back together. No fallback,
+    retry, native authorization or production binding is provided here.
+    """
+    import json
+    from pathlib import Path
+    require(set(callbacks) == {'r4_prepare_fn', 'r4_collect_fn', 'r4_reduce_fn', 'r4_commit_fn', 'ext_epoch_fn'}, 'CALLBACK_KEYS')
+    require(callbacks['r4_commit_fn'] == controller.commit and not controller.rows and not controller.failed
+            and not report.get('r4_records') and 'r4_learning_records' not in report, 'CALLBACK_REUSE')
+    report['r4_learning_records'] = []
+    rows = report['r4_learning_records']; publish = controller.publish; pending = None
+    path = Path(report_path)
+    require(path.name == 'report.json', 'REPORT_PATH')
+    def linked_publish(host):
+        require(pending is not None and len(rows) == len(controller.rows), 'PUBLISH_PENDING')
+        record = learning_receipt(np, pending, host, rows)
+        rows.append(record)
+        # On any exception, preserve the persisted prefix and latch STOP.
+        require(publish(host) == host['sha256'], 'PUBLISH_HOST')
+        actual = json.loads(path.read_bytes())
+        require(actual.get('r4_learning_records') == rows and actual.get('r4_records') == report['r4_records'], 'LEARNING_READBACK')
+        read_learning_prefix(np, rows, actual['r4_records'])
+        return host['sha256']
+    def commit(training, state, epoch, chunk, metrics, all_packed, r4_state, payload):
+        nonlocal pending
+        try:
+            require(not controller.failed and pending is None and 'learning_ticks' in payload
+                    and type(epoch) is int and 1 <= epoch <= 6 and type(chunk) is int and 1 <= chunk <= 4, 'LEARNING_COMMIT')
+            p = dict(payload)
+            pending = read_ticks(np, jax.device_get(p.pop('learning_ticks')), (5, 5, 5, 4)[chunk - 1] * 262144)
+            controller.commit(training, state, epoch, chunk, metrics, all_packed, r4_state, p)
+            require(len(rows) == len(controller.rows), 'LEARNING_COMMIT_EDGE')
+        except BaseException:
+            controller.failed = True
+            raise
+        finally:
+            pending = None
+    controller.publish = linked_publish
+    return dict(callbacks, r4_collect_fn=held_collector_adapter(callbacks['r4_collect_fn'], xp, load=load,
+                                                                track_l=track_l, track_a=track_a),
+                r4_commit_fn=commit)
+
+
+def held_learning_callback_bundle(root, ns, np, jax, optax, monitor, report, persist, joystick_source, *, report_path):
+    """Held source composition; never authorize the production constructor."""
+    import jax.numpy as xp
+    from . import scphc_r4_variant as v, scphc_r3_held as r
+    ctl, callbacks = v.held_approved_callback_bundle(root, ns, np, jax, optax, monitor, report, persist,
+                                                     joystick_source, report_path=report_path)
+    return ctl, attach_held_learning_callbacks(np, jax, ctl, callbacks, report, report_path, xp=xp,
+                                               load=r.LOAD, track_l=r.TRACK_L, track_a=r.TRACK_A)
+
+
+def read_held_learning_report(root, np, report, *, complete=False):
+    """Independently bind inherited exposure prefix plus diagnostic receipt chain."""
+    from . import scphc_r4_variant as v
+    link = v.mixed_verified_prefix(root, report, complete=complete)
+    host = report.get('r4_records', [])
+    require('r4_learning_records' in report or (not complete and not host), 'LEARNING_MISSING')
+    learning = read_learning_prefix(np, report.get('r4_learning_records', []), host)
+    require(learning['receipt_count'] == link['receipt_count'], 'FINAL_LEARNING_LINK')
+    return dict(learning=learning, inherited=link, mastery=None, production_authorized=False)
+
+
+def held_learning_namespace(root, joystick_source):
+    """Private source-only composition over the exact existing HELD namespace.
+    No changes to worker/generator source, constructor, markers, PPO or rewards.
+    Learning receipts are mandatory in final reader and checkpoint metadata.
+    """
+    import numpy as np
+    from . import scphc_r4_variant as v
+    ns, sources = v.held_mixed_worker_namespace(root, joystick_source)
+    def prefix(report, *, complete=False):
+        result = read_held_learning_report(root, np, report, complete=complete)
+        return dict(result['inherited'], learning=result['learning'])
+    def meta(base, report):
+        result = prefix(report, complete=True)
+        return dict(v.mixed_checkpoint_meta(base, report), r4_learning_receipt=result['learning'])
+    def exposure(report):
+        prefix(report, complete=True)
+        return v.mixed_report_exposure(root, report)
+    def adjudicate(out, report, budget, names, file_pin):
+        prefix(report, complete=True)
+        return v.mixed_adjudicate_saved_final(root, out, report, budget, names, file_pin)
+    def sync(path, report):
+        prefix(report, complete=True)
+        return v.mixed_sync_final_report(path, report)
+    ns.update(held_approved_callback_bundle=held_learning_callback_bundle, r4_checkpoint_prefix=prefix,
+              mixed_checkpoint_meta=meta, r4_read_report_exposure=exposure,
+              r4_adjudicate_saved_final=adjudicate, mixed_sync_final_report=sync)
+    return ns, sources
