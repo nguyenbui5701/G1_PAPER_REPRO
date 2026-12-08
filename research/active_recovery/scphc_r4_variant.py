@@ -227,6 +227,22 @@ def check_pending(pending, stop):
                 for s in pending.values()), 'OVERDUE_PENDING')
 
 
+def outer_episode_boundary(xp, clock, done):
+    """Pinned Brax wrapper clock is float32; native/transaction clocks are separate.
+
+    Do not cast or mutate wrapper state. Static ABI mismatch raises; invalid
+    dynamic values become a lane-wise rejection usable inside JAX scans.
+    """
+    i,f=xp.int32,xp.float32
+    require(clock.ndim==1 and clock.dtype==f and done.shape==clock.shape and
+            done.dtype in (i,f,xp.bool_),
+            'PRE_CLOCK_SCHEMA clock='+str((clock.shape,clock.dtype))+
+            ' done='+str((done.shape,done.dtype)))
+    bad=(~xp.isfinite(clock))|(clock<0)|(clock>1000)|(clock!=xp.floor(clock))
+    bad=bad|((done!=0)&(done!=1))
+    return (clock==0)|(done!=0),bad
+
+
 def preview_original_pre_policy(jax, xp, info, obs, done, *, active_table, half_now, expected_cdf):
     """Pure batched R3 reference from real pre-state fields; no command writes.
 
@@ -243,9 +259,8 @@ def preview_original_pre_policy(jax, xp, info, obs, done, *, active_table, half_
     # before the next native call. Do not confuse outer and native clocks.
     require('steps' in info, 'PRE_WRAPPER_CLOCK')
     clock=info['steps']
-    require(clock.ndim==1 and clock.dtype==i and done.shape==clock.shape and
-            done.dtype in (i,f,xp.bool_), 'PRE_CLOCK_SCHEMA')
-    n=clock.shape[0]; boundary=(clock==0)|(done!=0)
+    boundary,clock_bad=outer_episode_boundary(xp,clock,done)
+    n=clock.shape[0]
     require(info['sc3_active_table'].shape==(n,24) and info['sc3_active_table'].dtype==i and
             info['sc3_half_now'].shape==(n,) and info['sc3_half_now'].dtype==i, 'PRE_CONTEXT_SCHEMA')
     half_now=xp.asarray(half_now,i) if type(half_now) is int else xp.asarray(half_now)
@@ -266,7 +281,7 @@ def preview_original_pre_policy(jax, xp, info, obs, done, *, active_table, half_
     p,m=source['profile'],source['motion']; hard=p>=2
     active=xp.where(hard,active_table[rb.cell_index(xp,p,m)],-1).astype(i)
     half=xp.full((n,),half_now,i); pre=rb.assignment(xp,info['sc3_carry'],boundary,p,m,active,half,draw)
-    bad=(clock<0)|((done!=0)&(done!=1))|~xp.all(xp.isfinite(shadow),axis=-1)|~xp.all(xp.isfinite(native),axis=-1)
+    bad=clock_bad|~xp.all(xp.isfinite(shadow),axis=-1)|~xp.all(xp.isfinite(native),axis=-1)
     delta=expected_cdf-xp.concatenate((xp.zeros((6,1),f),expected_cdf[:,:-1]),axis=1)
     support=xp.where(xp.arange(6)[:,None]==3,xp.arange(12)[None,:]>=6,xp.arange(12)[None,:]<6)
     bad=bad|~xp.all(xp.isfinite(expected_cdf))|xp.any(xp.where(support,delta<=0,delta!=0))|xp.any(expected_cdf[:,-1]!=1)

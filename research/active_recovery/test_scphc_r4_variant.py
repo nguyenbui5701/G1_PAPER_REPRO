@@ -139,6 +139,24 @@ class TestVariant(unittest.TestCase):
         actual['h4_boundary']=actual['h4_boundary'].astype(bool)
         with self.assertRaisesRegex(ValueError,'PRE_ROW_SCHEMA'):v.compact_pre_policy_check(np,q,actual)
 
+    def test_outer_episode_clock_schema(self):
+        f=np.float32
+        clock=np.array([0,1,500,1000],f);done=np.array([0,0,1,1],f)
+        boundary,bad=v.outer_episode_boundary(np,clock,done)
+        np.testing.assert_array_equal(boundary,[True,False,True,True])
+        self.assertFalse(bool(bad.any()))
+        for invalid in (np.nan,np.inf,-1.,.5,1001.):
+            _,bad=v.outer_episode_boundary(np,np.array([invalid],f),np.zeros(1,f))
+            self.assertTrue(bool(bad[0]))
+        for invalid in (np.nan,np.inf,-1.,.5,2.):
+            _,bad=v.outer_episode_boundary(np,np.zeros(1,f),np.array([invalid],f))
+            self.assertTrue(bool(bad[0]))
+        for wrong in (clock.astype(np.int32),clock.astype(np.float64),clock[None,:]):
+            with self.assertRaisesRegex(ValueError,'PRE_CLOCK_SCHEMA'):
+                v.outer_episode_boundary(np,wrong,done)
+        with self.assertRaisesRegex(ValueError,'PRE_CLOCK_SCHEMA'):
+            v.outer_episode_boundary(np,clock,done[:1])
+
     def test_pre_policy_rng_cpu(self):
         import jax
         import jax.numpy as xp
@@ -155,11 +173,18 @@ class TestVariant(unittest.TestCase):
             cmd=xp.where(hard[:,None],v.ext.command(xp,prep['motion']),xp.zeros((n,3),f))
             obs=xp.zeros((n,12),f).at[:,9:12].set(cmd)
             carry={k:xp.full((n,),z,i) for k,z in zip(rb.CARRY,(-1,0,rb.INACTIVE,0,0,0,0))}
-            info=dict(steps=xp.zeros(n,i),rng=keys,ext_cdf=cdf,ext_prepared=prep,ext_carry=prep,ext_baseline_command=xp.zeros((n,3),f),command=cmd,sc3_carry=carry,sc3_active_table=xp.ones((n,24),i),sc3_half_now=xp.ones(n,i))
+            info=dict(steps=xp.zeros(n,f),rng=keys,ext_cdf=cdf,ext_prepared=prep,ext_carry=prep,ext_baseline_command=xp.zeros((n,3),f),command=cmd,sc3_carry=carry,sc3_active_table=xp.ones((n,24),i),sc3_half_now=xp.ones(n,i))
             obs=dict(state=obs,privileged_state=obs)
             def preview(s,o,active=1,half=1,done=None,cdf=None):
                 return v.preview_original_pre_policy(jax,xp,s,o,xp.zeros(n,f) if done is None else done,active_table=xp.full((24,),active,i),half_now=half,expected_cdf=info['ext_cdf'][0] if cdf is None else cdf)
             q=preview(info,obs)
+            compiled=jax.jit(lambda s,o,d:preview(s,o,done=d))
+            compiled_q=compiled(info,obs,xp.zeros(n,f))
+            for name in q:
+                np.testing.assert_array_equal(compiled_q[name],q[name])
+            for invalid in (float('nan'),float('inf'),-.5,.5,1001.):
+                invalid_info=dict(info,steps=info['steps'].at[0].set(invalid))
+                self.assertTrue(bool(compiled(invalid_info,obs,xp.zeros(n,f))['bad'][0]))
             self.assertFalse(bool(xp.any(q['bad'])));self.assertGreater(int(xp.sum(hard)),0)
             for j,k in enumerate(keys):
                 draw=jax.random.uniform(jax.random.fold_in(jax.random.split(k,8)[1],31001),(),dtype=f)
@@ -167,7 +192,7 @@ class TestVariant(unittest.TestCase):
                 if hard[j]:self.assertEqual(int(q['sc3_pre_level'][j]),v.r.select_level(v.r.level_cdf(1),float(draw)))
             self.assertTrue(bool(xp.all(preview(info,obs,active=3)['bad'])))
             self.assertTrue(bool(xp.all(preview(info,obs,half=2)['bad'])))
-            reset=preview(dict(info,steps=xp.full((n,),500,i)),obs,done=xp.ones(n,f))
+            reset=preview(dict(info,steps=xp.full((n,),500,f)),obs,done=xp.ones(n,f))
             self.assertFalse(bool(xp.any(reset['bad'])))
             np.testing.assert_array_equal(reset['h4_boundary'],q['h4_boundary'])
             np.testing.assert_array_equal(reset['sc3_pre_level'],q['sc3_pre_level'])
@@ -181,7 +206,7 @@ class TestVariant(unittest.TestCase):
             badp=dict(prep,due=prep['due'].at[j].add(1))
             self.assertTrue(bool(preview(dict(info,ext_prepared=badp),obs)['bad'][j]))
             pre=rb.assignment(xp,carry,xp.ones(n,bool),q['ext_pre_profile'],q['ext_pre_motion'],q['sc3_active'],info['sc3_half_now'],q['sc3_draw'])
-            z=preview(dict(info,steps=xp.ones(n,i),sc3_carry=pre,sc3_active_table=xp.full((n,24),4,i)),obs,active=4)
+            z=preview(dict(info,steps=xp.ones(n,f),sc3_carry=pre,sc3_active_table=xp.full((n,24),4,i)),obs,active=4)
             self.assertFalse(bool(xp.any(z['bad'])))
             np.testing.assert_array_equal(z['sc3_pre_level'],q['sc3_pre_level'])
             np.testing.assert_array_equal(z['sc3_pre_half'],q['sc3_pre_half'])
