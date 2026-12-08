@@ -418,7 +418,7 @@ def project_collector_generator(base,patch):
         ('static_broadcasted_argnums=(3,))','static_broadcasted_argnums=(4,))'),
         ("k.startswith(('r12_','ptr_','iarl_','hard30_','ext_cell_','sc3_'))","k.startswith(('r12_','ptr_','iarl_','hard30_','ext_cell_','sc3_','r4_'))"),
         (prep,"      if not all(callable(f) for f in (r4_collect_fn,r4_prepare_fn,r4_commit_fn)): raise RuntimeError('R4_CALLBACKS_HELD')\n      r4_env,r4_state=r4_prepare_fn(carry[1],ext_epoch_index,idx+1)\n      carry=(carry[0],r4_env,carry[2])\n"),
-        ('      carry, metrics = h4_chunk(*carry,chunk_rollouts)\n',"      r4_result, metrics = h4_chunk(*carry,r4_state,chunk_rollouts)\n      carry=r4_result[:3]\n      r4_state=r4_result[3]\n      r4_payload={k:metrics.pop(k)[0] for k in tuple(metrics) if k.startswith('r4_')}\n"),
+        ('      carry, metrics = h4_chunk(*carry,chunk_rollouts)\n',"      r4_result, metrics = h4_chunk(*carry,r4_state,chunk_rollouts)\n      carry=r4_result[:3]\n      r4_state=r4_result[3]\n      r4_payload={k[3:]:metrics.pop(k)[0] for k in tuple(metrics) if k.startswith('r4_')}\n"),
         ('      h4_chunk_fn(idx+1, _unpmap(carry[0]), carry[1], metrics)\n', '      # Mixed anchor metrics are NOT historical original exposure.\n'),
         (commit,'      r4_commit_fn(carry[0],carry[1],ext_epoch_index,idx+1,metrics,sc3_payload,r4_state,r4_payload)\n'),
     )

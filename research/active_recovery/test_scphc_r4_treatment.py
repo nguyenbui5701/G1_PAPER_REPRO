@@ -289,6 +289,21 @@ class TestCollectorProjection(unittest.TestCase):
         self.assertNotIn('h4_chunk_fn(idx+1',s)
         self.assertNotIn('acting.generate_unroll(',s)
         self.assertLess(s.index('r4_result=r4_collect_fn'),s.index('r12_valid='))
+        # Execute the projected host extraction, not just compile the source.
+        import ast
+        fields=('all_hard_eligible','identity_counts','original_counts','variant_counts',
+                'original_events','variant_events','second_tail')+tuple(
+                prefix+k for prefix in ('original_','variant_')
+                for k in ('sc3_dose','sc3_old_tail','sc3_cal','sc3_upper'))
+        nodes=[n for n in ast.walk(ast.parse(s)) if isinstance(n,ast.Assign)
+               and len(n.targets)==1 and isinstance(n.targets[0],ast.Name)
+               and n.targets[0].id=='r4_payload' and isinstance(n.value,ast.DictComp)]
+        self.assertEqual(len(nodes),1)
+        ns={'metrics':{'r4_'+k:[i] for i,k in enumerate(fields)}|
+                      {'r12_chunk_failed':0,'h4x_finite':1}}
+        exec(compile(ast.Module(body=nodes,type_ignores=[]),'<R4 host extraction>','exec'),ns)
+        self.assertEqual(ns['r4_payload'],{k:i for i,k in enumerate(fields)})
+        self.assertEqual(ns['metrics'],{'r12_chunk_failed':0,'h4x_finite':1})
     def test_reject_wrong_signature(self):
         with self.assertRaisesRegex(ValueError,'GEN_COLLECT_SIGNATURE'):
             t.project_collector_generator(self.base().replace('current_key,unroll_length,','current_key,16,'),self.patch)

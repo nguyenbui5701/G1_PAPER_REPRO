@@ -101,3 +101,5 @@ Follow EDIT-FIRST; report evidence, limits, GO/NO-GO and exact next step. No run
 **R4 integrated static admission:** private guard/reducer/reader namespaces and callback factory in [R4 addendum](SCPHC_R4_B73_HELD_TREATMENT.md). Actual target and worker persistence/audit/native/B8 remain unverified, unconditional HOLD.
 
 **R4 report durability delta:** fsync/readback and failure rollback in [R4 addendum](SCPHC_R4_B73_HELD_TREATMENT.md). Scoped2/2, target108 pending; no runtime authority.
+
+**R4 final target admission:** [actual 108/108 PASS at b3a3bef and host ABI delta](SCPHC_R4_B73_HELD_TREATMENT.md). Exact receipt verified; native/worker/B8/production HOLD; post-admission one-expression fix not target-regressed yet.
