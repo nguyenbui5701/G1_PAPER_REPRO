@@ -85,4 +85,42 @@ class RuntimeTests(unittest.TestCase):
             with self.assertRaises(ValueError):l.controlled_reservation_status(root)
 
 
+    def test_readonly_preflight(self):
+        import sys
+        from types import SimpleNamespace
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp);out=root/l.L1_OUTPUT;out.parent.mkdir()
+            trainer=SimpleNamespace(ssrpc_static_no_native=lambda:True,
+                ptr_clear_bootstrap=lambda args:None,ssrpc_bootstrap_identity=lambda root:d.BOOT)
+            with patch.dict(sys.modules,{'m463_push_ppo_train':trainer}),patch.dict(os.environ,{},clear=True),patch.object(d,'authorize',return_value={}),patch.object(d,'verify_prior') as prior,patch.object(d.shutil,'disk_usage',return_value=SimpleNamespace(free=10*1024**3)):
+                prior.side_effect=ValueError('missing prior')
+                with self.assertRaisesRegex(ValueError,'missing prior'):d.preflight(root,{})
+                self.assertEqual(list(out.parent.iterdir()),[])
+                prior.side_effect=None;d.preflight(root,{})
+                self.assertEqual(list(out.parent.iterdir()),[])
+                out.mkdir()
+                with self.assertRaisesRegex(ValueError,'ROUTE_NAMESPACE_CONSUMED'):d.preflight(root,{})
+
+    def test_launcher_preflight_before_reservation(self):
+        import subprocess
+        here=Path(__file__).resolve().parent
+        path=here/d.LAUNCHER
+        if not path.is_file():path=here.parents[1]/d.LAUNCHER
+        src=path.read_text();subprocess.run(['bash','-n',str(path)],check=True)
+        pre='research.active_recovery.scphc_r4_l1_dispatch preflight'
+        sup='research.active_recovery.scphc_r4_l1_dispatch supervisor'
+        self.assertLess(src.index(pre),src.index('exec 9>'))
+        self.assertLess(src.index('exec 8>'),src.index(sup))
+        self.assertEqual(src.count(pre),1);self.assertEqual(src.count(sup),1)
+        # Run the real shell in a deliberately wrong branch. No git fetch,
+        # pinned Python, output or outer receipt may be reached.
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp);launcher=root/d.LAUNCHER;launcher.write_text(src)
+            (root/'m463_runs').mkdir()
+            subprocess.run(['git','init','-q','-b','wrong-branch',str(root)],check=True)
+            proc=subprocess.run(['bash',str(launcher),'a'*40],capture_output=True,text=True)
+            self.assertEqual(proc.returncode,69,proc.stdout+proc.stderr)
+            self.assertIn('namespace not reserved',proc.stderr)
+            self.assertEqual(list((root/'m463_runs').iterdir()),[])
+
 if __name__=='__main__':unittest.main()
