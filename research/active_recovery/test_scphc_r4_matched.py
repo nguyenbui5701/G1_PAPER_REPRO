@@ -107,5 +107,51 @@ class Tests(unittest.TestCase):
         self.assertIn('b5_seeds=m.CAL+m.VAL',t2)
         with self.assertRaises(ValueError):ns['worker_source'](w.replace('reset=jax.jit','reset=other'))
 
+    @unittest.skipUnless(__package__,'requires actual repository scheduler')
+    def test_actual_off_scheduler(self):
+        from . import hard30_extended as ext
+        for profile,motion in ((2,0),(3,6)):
+            s=ext.begin(np,profile,motion,300,2)
+            for age in range(m.CAP):
+                p=ext.plan_row(np,s,matched=True,live=True,coherent=True,risk=np.float32(0),risk_valid=True)
+                p=m.suppress_plan(np,p,True)
+                s,row=ext.finish_row(np,s,p,actual=False,gap=30,terminal=False,timeout=False,coherent=True,refresh=False)
+                self.assertFalse(bool(row['bad']));self.assertEqual(int(row['executed']),0)
+                self.assertEqual(int(s['outcome']),ext.LIVE);self.assertEqual(int(s['count']),0);self.assertEqual(int(s['due']),300)
+
+    @unittest.skipUnless(__package__,'requires actual repository B5 reader fixtures')
+    def test_actual_matched_reader(self):
+        from . import hard30_extended as ext, scphc_r4b5_journal as j
+        from .test_scphc_r4b5_integration import scenario
+        from tempfile import TemporaryDirectory
+        from unittest.mock import patch
+        left,_,model,_=scenario(2);right=left.copy()
+        right['direction'][right['ordinal']>0]=3;right['pre_contact']=2
+        off=np.repeat(left[:1],m.CAP);off['age']=np.arange(m.CAP);off['pre_step']=np.arange(m.CAP);off['post_step']=np.arange(1,m.CAP+1)
+        def extra(b):
+            x=np.zeros(len(b),m.EXTRA);x['pre_qpos'][:,3:7]=b['pre_quat'];x['post_qpos'][:,3:7]=b['pre_quat'];x['post_qpos'][:,7:]=b['joint'];x['action']=2*b['request']
+            x['post_critic'][:,112:114]=b['velocity'][:,:2];x['post_critic'][:,105]=b['velocity'][:,2]
+            x['pre_critic'][1:]=x['post_critic'][:-1]
+            for i in np.flatnonzero(b['ordinal']):x['injected'][i,1]=b['magnitude'][i]*(1 if b['direction'][i]==2 else -1)
+            return x
+        pose=np.zeros(29,np.float32);key=('CAL',m.CAL[0],0)
+        branches={b:(x,extra(x)) for b,x in zip(m.BRANCHES,(off,left,right))}
+        v=m.review_block(key,branches,model,pose)
+        self.assertEqual(v['branches']['OFF']['outcome'],'OFF_COMPLETE')
+        for b in ('LEFT','RIGHT'):
+            self.assertTrue(v['comparisons'][b]['complete']);self.assertTrue(v['comparisons'][b]['off_tail']['strict']);self.assertTrue(v['comparisons'][b]['push_tail']['strict'])
+        self.assertIsNone(v['mastery'])
+        bad=off.copy();bad['risk'][20]=np.float32(.99)
+        with self.assertRaises(ValueError):m.review_branch(bad,branches['OFF'][1],key+('OFF',),model,pose)
+        x=branches['OFF'][1];rng=(0,key[1])
+        for _ in range(12):rng=j._split_key(rng,2,False)[0]
+        phase_rng,target=j.phase_from_reset(list(rng),False);off['phase_target']=target;x['pre_rng']=x['post_rng']=rng
+        with TemporaryDirectory() as folder,patch('shutil.disk_usage') as disk:
+            disk.return_value.free=4*1024**3
+            receipt=m.commit_branch(folder,0,key+('OFF',),off,x,model,pose,'a'*64,phase_rng,False,ext.LIVE)
+            a,b,result=m.read_branch(folder,0,key+('OFF',),receipt,model,pose,'a'*64,False)
+            self.assertEqual(len(a),m.CAP);self.assertTrue(m.bits(x,b));self.assertEqual(result[0]['outcome'],'OFF_COMPLETE')
+            with self.assertRaises(ValueError):m.read_branch(folder,0,key+('LEFT',),receipt,model,pose,'a'*64,False)
+
 
 if __name__=='__main__':unittest.main()
