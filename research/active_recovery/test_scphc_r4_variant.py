@@ -463,4 +463,59 @@ class TestMixedWorkerLink(unittest.TestCase):
         r['operational_rows'][-1]={'event':'epoch'}
         with self.assertRaisesRegex(ValueError,'MIXED_REPORT_AUDIT_EDGE'):v.mixed_report_link(r)
 
+
+class TestPhysicalCDF(unittest.TestCase):
+    def fixture(self):
+        q=np.zeros((2,24,4),np.int64);q[0,5]=[2,1,1,0];q[1,5]=[1,0,0,1]
+        split=np.zeros((2,)+v.a.SHAPE+(9,),np.int64);split[0,5,1,0,0,1,0]=2;split[1,5,1,0,1,1,0]=1
+        old={'metrics':{f'ext_cell_{p}_{m}_{k}':int(q[:,j,i].sum()) for j,(p,m) in enumerate(v.a.CELLS) for i,k in enumerate(('assigned_1','success','failed','censored'))}}
+        for k in ('before','after'):old[k]={f'{p}_{m}':{'live':0} for p,m in v.a.CELLS}
+        return dict(index=1,physical_counts=q,physical_before=np.zeros((2,24),np.int64),physical_after=np.zeros((2,24),np.int64),payload={'identity_counts':split},legacy={'extended':old})
+    def test_physical_not_strict(self):
+        from unittest.mock import patch
+        row=self.fixture();q=v.read_physical_partition(np,row,[]);self.assertEqual(q[0,5,2],1)
+        with patch.object(v.ext,'epoch_cdf',side_effect=lambda n,f:(n,f)):
+            n,f=v.host_epoch_cdf(np,[row]*4,None);self.assertEqual((n[2,5],f[2,5]),(8,4))
+            row['payload']['identity_counts'][0,5,1,0,0,1,6]=999
+            self.assertEqual(v.host_epoch_cdf(np,[row]*4,None),(n,f))
+    def test_mutation(self):
+        row=self.fixture();row['physical_counts'][0,5,2]+=1
+        with self.assertRaisesRegex(ValueError,'PHYSICAL_BALANCE'):v.read_physical_partition(np,row,[])
+        row=self.fixture();row['physical_counts'][0,5,1]-=1;row['physical_counts'][0,5,2]+=1
+        with self.assertRaisesRegex(ValueError,'PHYSICAL_E2_BIND'):v.read_physical_partition(np,row,[])
+    def test_live_independent(self):
+        i=np.int32;p=np.zeros(8192,i);m=p.copy();o=p.copy();ids=p.copy();p[:2]=2;m[:2]=5;ids[1]=12
+        self.assertEqual(v.physical_live_edges(np,dict(profile=p,motion=m,outcome=o),ids)[:,5].tolist(),[1,1])
+        ids[1]=14
+        with self.assertRaisesRegex(ValueError,'PHYSICAL_EDGE_ID'):v.physical_live_edges(np,dict(profile=p,motion=m,outcome=o),ids)
+
+class TestContext(unittest.TestCase):
+    def fixture(self,held=False):
+        calls=[];auth={'id':'TEST'};config=object()
+        def authorize(root):
+            if held:raise RuntimeError('HELD')
+            return auth
+        def reserve(*args,**kwargs):calls.append('reserve')
+        def factory(*,claim):
+            calls.append('factory')
+            class Mock:
+                def __init__(self,*,config):claim(self,config)
+            return Mock
+        legacy=lambda:None
+        ctx=v.HeldR4ConstructorContext('root','out',authorize,reserve,factory,legacy)
+        return ctx,auth,config,calls,legacy
+    def test_authorization_before_factory(self):
+        c,a,k,calls,_=self.fixture(True)
+        with self.assertRaisesRegex(RuntimeError,'HELD'):c.prepare('root','out',a,k)
+        self.assertEqual(calls,[]);self.assertTrue(c.failed)
+        with self.assertRaises(ValueError):c.make_environment(k)
+    def test_private_identity(self):
+        c,a,k,calls,l=self.fixture();c.prepare('root','out',a,k);e=c.make_environment(k)
+        self.assertIs(c.environment,e);self.assertEqual(calls.count('factory'),1)
+        audit=lambda:None;audit.ptr_auth=a
+        cb={s:lambda:None for s in ('r4_prepare_fn','r4_collect_fn','r4_reduce_fn','r4_commit_fn','ext_epoch_fn')}
+        with self.assertRaisesRegex(ValueError,'CONTEXT_CALLBACK'):c.bind_callbacks(object(),audit,l,l,cb)
+        c.bind_callbacks(e,audit,l,l,cb);self.assertIs(c.callbacks[3]['r4_collect_fn'],cb['r4_collect_fn'])
+        with self.assertRaisesRegex(ValueError,'CONTEXT_CALLBACK'):c.bind_callbacks(e,audit,l,l,cb)
+
 if __name__=='__main__':unittest.main()

@@ -417,7 +417,7 @@ def bind_approved_identity_guard(root,joystick_source):
 
 
 
-def held_approved_native_type(root):
+def held_approved_native_type(root,*,claim):
     """Bind exact projected steps in a private class; constructor stays HELD."""
     import inspect
     import jax.numpy as jp
@@ -435,9 +435,16 @@ def held_approved_native_type(root):
         exec(compile(code[k],'<R4 '+k+'>','exec'),ln)
     vn=dict(vars(env),ext=ext,sc3=rb,transition=rn['transition'],hard30_clear_step=ln['hard30_clear_step'])
     exec(compile(code['v1'],'<R4 V1>','exec'),vn)
+    from . import runtime as rt
+    import textwrap
+    defs=rt.constructor_definitions(rt.constructor_source(root))
+    for name,definition in defs.items():
+        require(textwrap.dedent(inspect.getsource(getattr(legacy,name).__init__)).rstrip()==definition.rstrip(),'R4_CONSTRUCTOR_NATIVE_PIN')
+    init=rt.project_constructors(defs,vars(legacy),legacy.CoverageJoystick,claim)
     class HeldApprovedJoystick(env.IARLHeldCoverageJoystick):
         def __init__(self,*,config):
             raise RuntimeError('SCPHC_R4_NATIVE_CONSTRUCTOR_HELD')
+            init(self,arm='ctrl',config=config)
         def reset(self,rng):
             s=super().reset(rng)
             info=rb.init_info(jp,e2.init_info(jp,{**s.info,hard30.FIELD:jp.asarray(0,jp.int32)}))
@@ -507,7 +514,8 @@ def bind_approved_collector(root,joystick_source):
         tail=(p>=2)&(x['ext_pre_count']==2)&(x['h4_tick_kind']==2)&(x['h4_tick_age']==100)&(x['h4_tick_survived']==1)
         cell=rb.cell_index(xp,p,m)
         second_tail=xp.stack([rb.histogram(xp,cell,tail&mask,24) for mask in (ids==0,ids!=0)])
-        payload.update(identity_counts=split,second_tail=second_tail)
+        physical_counts=physical_partition(xp,x,ids,cell,rb.histogram)
+        payload.update(identity_counts=split,second_tail=second_tail,physical_counts=physical_counts)
         payload.update({'original_'+k:original_packed[k] for k in rb.PACKED if k!='sc3_counts'})
         payload.update({'variant_'+k:bridge_packed[k] for k in rb.PACKED if k!='sc3_counts'})
         payload={k:xp.where(bad,xp.zeros_like(z),z) for k,z in payload.items()}
@@ -662,6 +670,15 @@ def held_original_admission_manifest(root,search_path):
             legacy_trainer['ptr_clear_epoch_audit'])),'R4_ADMISSION_PRIVATE_BIND')
     mixed_ns,mixed_workers=held_mixed_worker_namespace(root,js)
     require(mixed_ns['ptr_clear_lat_guarded_generated_source'] is generated_approved_held_source,'MIXED_WORKER_GENERATOR')
+    from . import runtime as rt
+    constructor_defs=rt.constructor_definitions(rt.constructor_source(root))
+    class StaticCoverage:pass
+    def held_claim(*args):raise RuntimeError('SCPHC_R4_STATIC_CONSTRUCTOR_HELD')
+    constructor_projection=rt.project_constructors(constructor_defs,{'CoverageJoystick':StaticCoverage},StaticCoverage,held_claim)
+    require(callable(constructor_projection),'R4_CONSTRUCTOR_PROJECTION')
+    ctx=mixed_ns['r4_constructor_context']
+    require(ctx.environment is ctx.config is ctx.callbacks is None and not ctx.failed and
+            all(mixed_ns[k].__self__ is ctx for k in ('ptr_clear_lat_prepare_environment','ptr_clear_lat_make_environment','ptr_clear_lat_bind_callbacks')),'R4_CONTEXT_NAMESPACE')
     require(trainer.ssrpc_static_no_native() and git('rev-parse','HEAD')==head and
             not git('status','--porcelain','--untracked-files=no'),'R4_ADMISSION_POST')
     return dict(status='SCPHC_R4_ORIGINAL_SOURCE_MANIFEST_HELD',head=head,source_blobs=pins,
@@ -670,6 +687,8 @@ def held_original_admission_manifest(root,search_path):
                 acting_blob=acting_blob,collector_source_present=True,collector_target_verified=False,
                 variant_generated_sha256=sha(variant_generated),variant_worker_bound=False,
                 mixed_worker_source_bound=True,mixed_worker_projection_sha256={k:sha(z) for k,z in mixed_workers.items()},
+                constructor_context_source_bound=True,constructor_definition_sha256={k:sha(z) for k,z in constructor_defs.items()},
+                cdf_semantics='E2_ORIGINAL_PHYSICAL_SUCCESS_FAILED',
                 mixed_metric_projection_sha256=metric_hashes,mixed_legacy_reader_sha256=sha(mixed_reader),
                 host_controller_source_present=True,private_guard_reducer_reader_bound=True,
                 host_callback_runtime_bound=False,exposure_predicate_inventory=392,
@@ -925,13 +944,58 @@ def read_host_receipt(np,row,previous):
     return result
 
 
+def physical_partition(xp,x,ids,cell,histogram):
+    """E2 lifecycle events, not strict-recovery outcomes; additive per identity."""
+    p=x['ext_pre_profile'];hard=p>=2
+    assigned=xp.where((x['h4_boundary']==1)&hard,1,x['ext_row_assigned'])
+    outcome=x['ext_row_outcome']
+    masks=(assigned==1,outcome==ext.SUCCESS,outcome==ext.FAILED,outcome==ext.CENSORED)
+    return xp.stack([xp.stack([histogram(xp,cell,hard&kind&mask,24) for mask in masks],axis=-1)
+                     for kind in (ids==0,ids!=0)])
+
+
+def physical_live_edges(np,carry,ids):
+    """Independent host live inventory; a strict-closed episode may still be E2 LIVE."""
+    p,m,o=(np.asarray(carry[k]) for k in ('profile','motion','outcome'))
+    ids=np.asarray(ids)
+    require(p.shape==m.shape==o.shape==ids.shape==(8192,) and all(q.dtype==np.int32 for q in (p,m,o,ids)),'PHYSICAL_EDGE_SCHEMA')
+    require(np.isin(ids,(0,12,14)).all() and np.all((ids==0)|((p==2)&(m==5)&(ids==12))|((p==3)&(m==7)&(ids==14))),'PHYSICAL_EDGE_ID')
+    out=np.zeros((2,24),np.int64)
+    for j,(q,k) in enumerate(a.CELLS):
+        live=(p==q)&(m==k)&(o==ext.LIVE)
+        out[:,j]=[np.count_nonzero(live&(ids==0)),np.count_nonzero(live&(ids!=0))]
+    return out
+
+
+def read_physical_partition(np,row,previous):
+    """Reconcile physical assignment/closure and E2 live edges independently."""
+    j=row['index'];chunk=(j-1)%4+1;cap=(160,160,160,128)[chunk-1]*8192
+    def arr(x,shape,bound):
+        z=np.asarray(x);require(z.shape==shape and z.dtype.kind in 'iu' and np.all((z>=0)&(z<=bound)),'PHYSICAL_SCHEMA');return z.astype(np.int64)
+    q=arr(row['physical_counts'],(2,24,4),cap)
+    left,right=(arr(row[k],(2,24),8192) for k in ('physical_before','physical_after'))
+    require(left.sum()<=8192 and right.sum()<=8192,'PHYSICAL_EDGE_CAP')
+    require(np.array_equal(left,previous[-1]['physical_after'] if chunk>1 else np.zeros((2,24),np.int64)),'PHYSICAL_CHAIN')
+    require(np.array_equal(left+q[:,:,0],right+q[:,:,1:].sum(axis=-1)),'PHYSICAL_BALANCE')
+    allowed=np.zeros(24,bool);allowed[[5,7]]=True
+    require(not q[1,~allowed].any() and not left[1,~allowed].any() and not right[1,~allowed].any(),'PHYSICAL_BRIDGE_CELL')
+    strict=arr(row['payload']['identity_counts'],(2,)+a.SHAPE+(9,),cap)
+    require(np.array_equal(q[:,:,0],strict[...,0].sum(axis=(2,3,4,5))),'PHYSICAL_ASSIGN_BIND')
+    old=row['legacy']['extended'];names=('assigned_1','success','failed','censored')
+    want=np.array([[old['metrics'][f'ext_cell_{p}_{m}_{k}'] for k in names] for p,m in a.CELLS],np.int64)
+    require(np.array_equal(q.sum(axis=0),want),'PHYSICAL_E2_BIND')
+    for k,z in (('before',left),('after',right)):
+        require(np.array_equal(z.sum(axis=0),[old[k][f'{p}_{m}']['live'] for p,m in a.CELLS]),'PHYSICAL_E2_EDGE')
+    return q
+
+
 def host_epoch_cdf(np,records,initial):
-    """Apply the original E2 CDF formula to original outcomes only."""
+    """Unchanged E2 formula on original physical SUCCESS/FAILED only."""
     require(len(records)%4==0 and len(records)<24,'HOST_CDF_PREFIX')
     if not records:return initial
-    counts=sum((np.asarray(x['payload']['original_counts'],np.int64) for x in records[-4:]),np.zeros((288,9),np.int64)).reshape(24,12,9).sum(axis=1)
-    resolved={key:int(counts[j,3:7].sum()) for j,key in enumerate(a.CELLS)}
-    failed={key:int(counts[j,6]) for j,key in enumerate(a.CELLS)}
+    counts=sum((np.asarray(x['physical_counts'],np.int64)[0] for x in records[-4:]),np.zeros((24,4),np.int64))
+    resolved={key:int(counts[j,1]+counts[j,2]) for j,key in enumerate(a.CELLS)}
+    failed={key:int(counts[j,2]) for j,key in enumerate(a.CELLS)}
     return ext.epoch_cdf(resolved,failed)
 
 
@@ -944,6 +1008,7 @@ def verify_host_record(np,row,previous,ln,tn):
     """Check a mixed record against inherited counters, lifecycle and frozen ledger."""
     from . import hard30_e2_ledger as el,hard30_e2_binding as e2,hard30,scphc_r3_binding as rb
     result=read_host_receipt(np,row,previous)
+    read_physical_partition(np,row,previous)
     j=row['index'];chunk=(j-1)%4+1;epoch=(j-1)//4+1;n=(5,5,5,4)[chunk-1]
     active=rb.initial_levels();want=[active[k] for k in a.CELLS]
     require(row['active']==want,'HOST_FIXED_ACTIVE')
@@ -1043,8 +1108,10 @@ class HeldR4HostController:
         for k,allowed in (('age',range(100)),('side',range(1,7)),('kind',(1,2)),('motion',ACTUAL_MOTIONS)):
             x=lane('ptr_'+k);require(np.where(on,np.isin(x,tuple(allowed)),x==0).all(),'HOST_PTR_PENDING '+k)
         edge=host_partition_edge(np,info,raw,tick=tick)
-        old=el.snapshot(np,{k:np.asarray(v)[0] for k,v in info['ext_carry'].items()})
-        return dict(cursor=int(cursor[0]),quota=quota[0].tolist(),edge=edge.tolist(),old=old,
+        ext_carry={k:np.asarray(v)[0] for k,v in info['ext_carry'].items()}
+        old=el.snapshot(np,ext_carry)
+        physical=physical_live_edges(np,ext_carry,np.asarray(tx['variant'])[0])
+        return dict(cursor=int(cursor[0]),quota=quota[0].tolist(),edge=edge.tolist(),old=old,physical=physical.tolist(),
                     dcr=counts['r12'],clear=counts['ptr'],iarl=counts['iarl'])
     def _context_check(self,state,context,epoch,tick,half,cdf):
         from . import scphc_r3_binding as rb
@@ -1108,11 +1175,12 @@ class HeldR4HostController:
         legacy=dict(index=j,rollouts=n,counters=counters,gpu=gpu,broad=broad,dcr=dcr,clear=clear,iarl=iarl,extended=old,passed=True)
         for k in ('dcr','clear','iarl'):legacy.update({k+'_before':prior[k],k+'_after':after[k]})
         conv=lambda d:{k:np.asarray(jax.device_get(x)).tolist() for k,x in d.items()}
-        p=conv(payload);tails=p.pop('second_tail')
+        p=conv(payload);tails=p.pop('second_tail');physical=p.pop('physical_counts')
         row=dict(index=j,source='TRAIN',committed=True,guarded=True,previous_sha256=self.rows[-1]['sha256'] if self.rows else None,
                  cursor_before=prior['cursor'],cursor_after=after['cursor'],quota_before=prior['quota'],quota_after=after['quota'],
                  before=prior['edge'],after=after['edge'],active=[self.active[k] for k in a.CELLS],cdf=self.pending['cdf'],
-                 all_packed=conv(all_packed),payload=p,second_tail=tails,broad=broad,legacy=legacy,epoch_record=None,r4c=None)
+                 all_packed=conv(all_packed),payload=p,second_tail=tails,physical_counts=physical,
+                 physical_before=prior['physical'],physical_after=after['physical'],broad=broad,legacy=legacy,epoch_record=None,r4c=None)
         if chunk==4:
             part=self.rows[-3:]+[row];counts={k:sum(x['broad'][k] for x in part) for k in broad}
             pending=self.tn['ptr_clear_pending_snapshot'](state.info,jax,np)
@@ -1269,6 +1337,7 @@ def project_mixed_worker_sources(base,patch):
          "    ctl,callbacks=held_approved_callback_bundle(root,globals(),np,jax,optax,monitor,r,persist,r4_joystick_source,report_path=out/'report.json')\n    cfg.update(callbacks)\n"),
         ("epoch_application_receipt(np,jax,last_reset,v['env_state'],cdf_for_epoch([z['extended'] for z in r['clear_chunks']],n//4+1))",
          "epoch_application_receipt(np,jax,last_reset,v['env_state'],mixed_cdf_from_report(np,r,n//4+1))"),
+        ('    ptr_clear_lat_bind_callbacks(env,audit,ptr_abort,chunk_fn)\n','    ptr_clear_lat_bind_callbacks(env,audit,ptr_abort,chunk_fn,callbacks)\n'),
         ("        for name,tree,kind in ((PTR_CLEAR_LAT_POLICY,pending_policy,'policy'),(PTR_CLEAR_LAT_FULL,bundle,'fullstate')):\n",
          "        r4_checkpoint_prefix(r,complete=True)\n        for name,tree,kind in ((PTR_CLEAR_LAT_POLICY,pending_policy,'policy'),(PTR_CLEAR_LAT_FULL,bundle,'fullstate')):\n"),
         ("meta=ptr_clear_lat_checkpoint_meta(auth,r['artifacts'][PTR_CLEAR_LAT_FULL],r['artifacts'][PTR_CLEAR_LAT_POLICY])",
@@ -1303,6 +1372,45 @@ def project_mixed_worker_sources(base,patch):
     return out
 
 
+class HeldR4ConstructorContext:
+    """Private one-use identity binding. Inherited authorization is still HELD."""
+    def __init__(self,root,out,authorize,reservation,type_factory,legacy_chunk):
+        self.root,self.out=root,out
+        self.authorize,self.reservation,self.type_factory,self.legacy_chunk=authorize,reservation,type_factory,legacy_chunk
+        self.config=self.auth=self.environment=self.native_type=self.callbacks=None
+        self.failed=False
+    def prepare(self,root,out,auth,config):
+        require(not self.failed and self.config is None and root==self.root and out==self.out,'CONTEXT_PREPARE')
+        self.failed=True
+        require(self.authorize(root)==auth,'CONTEXT_AUTH')
+        self.reservation(root,out,auth,require_worker=True)
+        import copy
+        self.auth=copy.deepcopy(auth);self.config=config;self.failed=False
+    def _check(self):
+        require(not self.failed and self.config is not None and self.authorize(self.root)==self.auth,'CONTEXT_AUTH')
+        self.reservation(self.root,self.out,self.auth,require_worker=True)
+    def claim(self,environment,config):
+        self._check()
+        require(self.native_type is not None and type(environment) is self.native_type and self.environment is None and config is self.config,'CONTEXT_CLAIM')
+        self.environment=environment
+    def make_environment(self,config):
+        self._check()
+        require(config is self.config and self.environment is None and self.native_type is None,'CONTEXT_ENV')
+        try:
+            self.native_type=self.type_factory(claim=self.claim)
+            env=self.native_type(config=config)
+            require(type(env) is self.native_type and self.environment is env,'CONTEXT_ENV_ID')
+            return env
+        except BaseException:
+            self.failed=True
+            raise
+    def bind_callbacks(self,environment,audit,abort,legacy_chunk,callbacks):
+        self._check()
+        required={'r4_prepare_fn','r4_collect_fn','r4_reduce_fn','r4_commit_fn','ext_epoch_fn'}
+        require(environment is self.environment and environment is not None and self.callbacks is None and legacy_chunk is self.legacy_chunk and getattr(audit,'ptr_auth',None)==self.auth and set(callbacks)==required and all(callable(x) for x in (audit,abort,*callbacks.values())),'CONTEXT_CALLBACK')
+        self.callbacks=(audit,abort,legacy_chunk,dict(callbacks))
+
+
 def held_mixed_worker_namespace(root,joystick_source):
     """Private namespace, with M37 typed restore and every execution HOLD intact."""
     from functools import partial
@@ -1318,15 +1426,16 @@ def held_mixed_worker_namespace(root,joystick_source):
     def spec():
         return dict(id='H4-IARL-V1-SCPHC-R4',arm='cand',output=output,rollouts=q['rollouts'],
                     budget=q['budget'],parent_sha256=q['parent_sha256'],promotion_authorized=False)
-    def make_environment(config):
-        raise RuntimeError('SCPHC_R4_NATIVE_CONSTRUCTOR_HELD')
     def forbidden(*args,**kwargs):
         raise RuntimeError('SCPHC_R4_LEGACY_CHUNK_FORBIDDEN')
+    context=HeldR4ConstructorContext(Path(root).resolve(),Path(root).resolve()/output,
+        ns['ptr_clear_lat_authorization'],ns['ptr_clear_lat_reservation'],partial(held_approved_native_type,root),forbidden)
     ns.update(PTR_CLEAR_LAT_OUT=Path(output),PTR_CLEAR_LAT_ROLE='IARL_V1_SCPHC_R4_CHILD_ROLE',
               PTR_CLEAR_LAT_BOOT='IARL_V1_SCPHC_R4_BOOTSTRAP_SHA256',ptr_clear_lat_spec=spec,
               ptr_clear_lat_guarded_generated_source=generated_approved_held_source,
-              ptr_clear_lat_project_state=approved_project_state,ptr_clear_lat_make_environment=make_environment,
-              r4_native_type_factory=partial(held_approved_native_type,root),
+              ptr_clear_lat_project_state=approved_project_state,ptr_clear_lat_make_environment=context.make_environment,
+              ptr_clear_lat_prepare_environment=context.prepare,ptr_clear_lat_bind_callbacks=context.bind_callbacks,
+              r4_constructor_context=context,r4_native_type_factory=context.type_factory,
               r4_joystick_source=joystick_source,held_approved_callback_bundle=held_approved_callback_bundle,
               r4_forbidden_legacy_callback=forbidden,mixed_cdf_from_report=mixed_cdf_from_report,
               mixed_check_epoch_application=mixed_check_epoch_application,mixed_checkpoint_meta=mixed_checkpoint_meta,

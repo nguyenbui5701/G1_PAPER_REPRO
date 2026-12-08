@@ -292,7 +292,7 @@ class TestCollectorProjection(unittest.TestCase):
         # Execute the projected host extraction, not just compile the source.
         import ast
         fields=('all_hard_eligible','identity_counts','original_counts','variant_counts',
-                'original_events','variant_events','second_tail')+tuple(
+                'original_events','variant_events','second_tail','physical_counts')+tuple(
                 prefix+k for prefix in ('original_','variant_')
                 for k in ('sc3_dose','sc3_old_tail','sc3_cal','sc3_upper'))
         nodes=[n for n in ast.walk(ast.parse(s)) if isinstance(n,ast.Assign)
