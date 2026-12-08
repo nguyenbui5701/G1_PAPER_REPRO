@@ -63,4 +63,22 @@ class TestQualification(unittest.TestCase):
             p=Path(d)/r['file'];data=bytearray(p.read_bytes());data[-1]^=1;p.write_bytes(data)
             with self.assertRaisesRegex(ValueError,'FILE_SHA'):list(q.replay_rows(np,d,[r]))
 
+class TestFrozenAudit(unittest.TestCase):
+    def test_fingerprint(self):
+        from types import SimpleNamespace as NS
+        j=NS(device_get=lambda x:x,tree_util=NS(tree_flatten_with_path=lambda x:([((i,),a) for i,a in enumerate(x)],None)))
+        tree=[np.array([1,2],np.float32),np.array(5440,np.int32)]
+        a=q.frozen_fingerprint(j,np,tree)
+        self.assertEqual(a,q.frozen_fingerprint(j,np,[x.copy() for x in tree]))
+        tree[1]=np.array(5441,np.int32);self.assertNotEqual(a,q.frozen_fingerprint(j,np,tree))
+        with self.assertRaisesRegex(ValueError,'FROZEN_NONFINITE'):q.frozen_fingerprint(j,np,[np.array([np.nan])])
+    def test_reset_and_model_inventory(self):
+        from types import SimpleNamespace as NS
+        j=NS(device_get=lambda x:x);ranges=np.zeros((29,2),np.float32);limited=np.ones(29,bool)
+        model=NS(actuator_ctrlrange=np.broadcast_to(ranges,(8192,29,2)),actuator_ctrllimited=limited)
+        x,y=q.model_ranges(np,j,model);np.testing.assert_array_equal(x,ranges);np.testing.assert_array_equal(y,limited)
+        model.actuator_ctrlrange=model.actuator_ctrlrange.copy();model.actuator_ctrlrange[1,0,1]=.1
+        with self.assertRaisesRegex(ValueError,'MODEL_RANGE_NONUNIFORM'):q.model_ranges(np,j,model)
+        self.assertEqual(q.contract()['initial_reset_lanes'],16384)
+
 if __name__=='__main__':unittest.main()

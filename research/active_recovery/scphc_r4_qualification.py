@@ -28,7 +28,7 @@ def require(ok,why):
 
 def contract():
     return dict(lanes=LANES,unroll=UNROLL,unrolls=19,epoch_ticks=608,chunks=list(CHUNKS),
-                transition_cap=CAP,fit=0,optimizer_updates=0,normalizer_updates=0,evaluation=0,
+                transition_cap=CAP,template_reset_lanes=LANES,restore_reset_lanes=LANES,initial_reset_lanes=2*LANES,fit=0,optimizer_updates=0,normalizer_updates=0,evaluation=0,
                 source='TRAIN_RESEARCH_QUALIFICATION',native_authorized=False,production_authorized=False,
                 calibration_authorized=False,mastery=None,raw_cap_bytes=RAW_CAP)
 
@@ -359,3 +359,122 @@ def held_admission(root,search_path):
     require(hashlib.sha256(base.encode()).hexdigest()==old['variant_generated_sha256'],'MIXED_GENERATOR_PIN')
     source=project_qualification(base,rb.patch)
     return dict(status='R4Q_SOURCE_HELD',head=old['head'],source_blobs=pins,qualification_sha256=hashlib.sha256(source.encode()).hexdigest(),contract=contract(),typed_restore_verified=False,native_verified=False,host_runtime_bound=False,b8_numerical_approved=False,production_authorized=False)
+
+
+RESET_PREFIX=('template_reset_before','template_reset_after','restore_payload','restore_reset_before','restore_reset_after','initial','epoch')
+
+
+def frozen_fingerprint(jax,np,state):
+    """Full tree (including optimizer and normalizer), never policy-only."""
+    import json
+    h=hashlib.sha256()
+    for path,x in jax.tree_util.tree_flatten_with_path(state)[0]:
+        v=np.asarray(jax.device_get(x));require(np.isfinite(v).all(),'FROZEN_NONFINITE')
+        header=json.dumps([str(path),list(v.shape),str(v.dtype)],separators=(',',':')).encode()
+        h.update(len(header).to_bytes(8,'big'));h.update(header);h.update(v.tobytes())
+    return h.hexdigest()
+
+
+class FrozenAudit:
+    """Exact inherited restore and reset audit, separate diagnostic event path.
+
+    Instantiation requires an already admitted private runtime. Does not import
+    native or create an environment. Runtime dispatch stays HELD.
+    """
+    def __init__(self,root,out,np,jax,optax,serialization,gpu_snapshot):
+        self.root=Path(root);self.out=Path(out);self.np,self.jax=np,jax
+        self.optax,self.serialization=optax,serialization
+        self.events=[];self.restored=None;self.reset=None;self.model=self.axes=None
+        self.local=self.keys=self.eval_key=self.next_key=None;self.finished=False;self.failed=False
+        self.recorder=HeldRecorder(np,jax,out,self.frozen,gpu_snapshot)
+    def same(self,x,y):
+        a,b=(self.np.asarray(self.jax.device_get(z)) for z in (x,y))
+        require(a.dtype==b.dtype and a.shape==b.shape and a.tobytes()==b.tobytes(),'RNG')
+    def frozen(self,ts):
+        from m463_push_ppo_train import h4m12_tree_equal
+        require(self.restored is not None,'RESTORE_MISSING')
+        bare=self.jax.tree_util.tree_map(lambda x:x[0],ts)
+        h4m12_tree_equal(self.jax,self.np,bare,self.restored,'R4Q_FROZEN_M37')
+        return frozen_fingerprint(self.jax,self.np,bare)
+    def __call__(self,event,**v):
+        from . import hard30_admission as h,scphc_r4_variant as variant
+        from m463_push_ppo_train import ptr_reset_model_check
+        jax,np=self.jax,self.np
+        require(not self.failed and not self.finished,'AUDIT_STOP')
+        self.failed=True;variant.host_gpu_check(self.recorder.gpu_snapshot())
+        if len(self.events)<len(RESET_PREFIX):
+            require(event==RESET_PREFIX[len(self.events)],'AUDIT_ORDER')
+            if event=='template_reset_before':
+                _,self.local=jax.random.split(jax.random.PRNGKey(1));self.local=jax.random.fold_in(self.local,0)
+                self.local,k,self.eval_key=jax.random.split(self.local,3);self.keys=jax.random.split(k,LANES).reshape(1,LANES,2)
+                self.model,self.axes=v['model'],v['axes'];ptr_reset_model_check(jax,np,self.model,self.axes)
+            if event.endswith('reset_before'):
+                self.same(v['keys'],self.keys);self.same(v['local_key'],self.local);self.same(v['eval_key'],self.eval_key)
+                require(v['model'] is self.model and v['axes'] is self.axes,'MODEL_ID')
+            elif event.endswith('reset_after'):
+                require(bool(jax.device_get(v['finite'])),'RESET_FINITE');self.reset=v['env_state'];strip_state_sidecars(self.reset,jax,np,reset=True)
+            elif event=='restore_payload':
+                payload=v['payload'];require(h.verify_typed_payload(jax,np,self.optax,self.serialization,v['template'],payload,self.root),'TYPED_RESTORE')
+                self.restored=payload['training_state'];self.local,self.keys,self.eval_key=(payload[k] for k in ('local_key','key_envs','eval_key'))
+            elif event=='initial':
+                require(self.reset is v['env_state'] and bool(jax.device_get(v['finite'])),'INITIAL');self.frozen(v['training_state'])
+            elif event=='epoch':
+                key,self.local=jax.random.split(self.local);self.next_key=jax.random.split(key,1)
+                self.same(v['keys'],self.next_key);self.same(v['local_key'],self.local)
+                require(v['env_state'] is self.reset,'EPOCH_ENV');self.frozen(v['training_state'])
+        elif event=='q4_unroll':
+            self.same(v['before'][2],self.next_key)
+            self.recorder.record(v['index'],v['chunk'],v['before'],v['after'],v['evidence'])
+            self.next_key=v['after'][2]
+        elif event=='q4_finish':
+            self.report=self.recorder.finish(v['training_state'],v['collected'])
+            ranges,limited=model_ranges(np,jax,self.model)
+            self.report.update(events=self.events+[event],template_reset_lanes=LANES,restore_reset_lanes=LANES,typed_restore_verified=True,model_ctrlrange=ranges.tolist(),model_limited=limited.tolist())
+            self.finished=True
+        else:raise RuntimeError('R4Q_AUDIT_EVENT '+event)
+        self.events.append(event);self.failed=False
+    def callbacks(self):
+        return dict(h4x_audit_fn=self,r4_prepare_fn=self.recorder.prepare)
+    def seal(self):
+        require(self.finished and not self.failed,'SEAL_STATE')
+        self.failed=True
+        return persist_diagnostic(self.np,self.out,self.report)
+
+
+def model_ranges(np,jax,model):
+    def uniform(value,shape):
+        x=np.asarray(jax.device_get(value))
+        if x.shape==shape:return x
+        require(x.shape==(LANES,)+shape and np.all(x==x[0]),'MODEL_RANGE_NONUNIFORM')
+        return x[0]
+    return uniform(model.actuator_ctrlrange,(29,2)),uniform(model.actuator_ctrllimited,(29,))
+
+
+def persist_diagnostic(np,out,report):
+    """Reuse immutable B5 journal writer; validate independently before sealing."""
+    import json
+    from . import scphc_r4b5_journal as journal
+    require(report['typed_restore_verified'] is True and report['events']==list(RESET_PREFIX)+['q4_unroll']*19+['q4_finish'],'AUDIT_COMPLETE')
+    require(report['template_reset_lanes']==report['restore_reset_lanes']==LANES,'RESET_BUDGET')
+    require('b8' not in report,'REPORT_REUSE')
+    ctrlrange=np.asarray(report['model_ctrlrange'],np.float32);limited=np.asarray(report['model_limited'])
+    result=dict(report,b8=read_qualification(np,out,report,ctrlrange,limited))
+    raw=journal.canonical_json(result);folder=Path(out)
+    require(sum(p.stat().st_size for p in folder.iterdir() if p.is_file())+len(raw)<=RAW_CAP,'OUTPUT_CAP')
+    receipt=journal.write_sidecar(folder,'q4_report.json',result,16*1024**2)
+    path=folder/receipt['name'];data=path.read_bytes()
+    require(len(data)==receipt['bytes'] and hashlib.sha256(data).hexdigest()==receipt['sha256'] and json.loads(data)==json.loads(raw),'REPORT_READBACK')
+    return receipt
+
+
+def read_sealed(np,out,receipt):
+    import json
+    require(receipt['name']=='q4_report.json' and 0<receipt['bytes']<=16*1024**2,'SEALED_RECEIPT')
+    path=Path(out)/receipt['name'];require(path.stat().st_size==receipt['bytes'],'SEALED_SIZE');raw=path.read_bytes()
+    require(hashlib.sha256(raw).hexdigest()==receipt['sha256'],'SEALED_SHA')
+    report=json.loads(raw)
+    require(report['typed_restore_verified'] is True and report['events']==list(RESET_PREFIX)+['q4_unroll']*19+['q4_finish'],'SEALED_AUDIT')
+    require(report['template_reset_lanes']==report['restore_reset_lanes']==LANES,'SEALED_RESETS')
+    b8=read_qualification(np,out,report,np.asarray(report['model_ctrlrange'],np.float32),np.asarray(report['model_limited']))
+    require(report['b8']==b8,'SEALED_B8_BIND')
+    return b8
