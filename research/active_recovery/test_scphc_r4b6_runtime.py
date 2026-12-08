@@ -19,6 +19,31 @@ class RuntimeTests(unittest.TestCase):
         self.assertIs(ns['authorize'],rt.authorize)
         self.assertEqual((old.OUT,old.MARKER,old.ROLE,mt.OUT,mt.MARKER,mt.ROLE),orig)
         self.assertFalse(any(k.split('.')[0] in ('jax','jaxlib','mujoco','brax','mujoco_playground') for k in sys.modules))
+    def test_dynamic_actor_and_normalizer(self):
+        from types import SimpleNamespace
+        seen=[]
+        def make(nets):
+            seen.append(nets)
+            def inference(params,deterministic):
+                self.assertTrue(deterministic)
+                return lambda obs,key: (params[0]+params[1]+obs,None)
+            return inference
+        step=rt.build_policy_step(SimpleNamespace(jit=lambda f:f),None,None,None,
+            SimpleNamespace(make_inference_fn=make),'shared',lambda xp,jax,env,wrap,policy,s:policy(s,None)[0])
+        self.assertEqual(step((2,3),10),15)
+        self.assertEqual(step((7,11),10),28)
+        self.assertEqual(seen,['shared'])
+        src=inspect.getsource(rt.capture)
+        self.assertIn('step(actor_params,s)',src)
+        self.assertIn('actor_params=(params[0],params[1])',src)
+    def test_reference_semantics_before_worker(self):
+        src=inspect.getsource(rt.supervisor)
+        self.assertLess(src.index('admit_reference('),src.index("run(out,'worker.log'"))
+        self.assertIn('canonical_json(result[0])==j.canonical_json(historical)',inspect.getsource(rt.reference_replay))
+    def test_threshold_parity(self):
+        from . import scphc_r4b as b3
+        self.assertEqual(float(rt.anc.TRACK_L),b3.TRACK_L)
+        self.assertEqual(float(rt.anc.TRACK_A),b3.TRACK_A)
     def test_current_marker_not_b6(self):
         self.assertNotEqual(rt.MARKER,mt.MARKER);self.assertNotEqual(rt.OUT,mt.OUT)
         self.assertNotIn(rt.MARKER,rt.anc.PINS)

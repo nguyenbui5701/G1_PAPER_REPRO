@@ -115,15 +115,51 @@ def replay(base,extra,key,model,pose,phase,partitionable,outcome):
     return result
 
 
+def reference_replay(folder,header,index,model,pose):
+    key=anc.keys()[index]
+    b,x,g=anc.reference_rows(folder,header,index,j.ROW,m.EXTRA)
+    result=replay(b,x,key,model,pose,g['phase_rng'],False,g['native_outcome'])
+    historical=header['decision.json']['blocks'][index]['branches']['OFF']
+    req(j.canonical_json(result[0])==j.canonical_json(historical),'REFERENCE_REPLAY')
+    return b,x,result
+
+
+def admit_reference(root,header):
+    """Check all historical OFF semantics before spending native budget."""
+    import numpy as np
+    mm=header['model.json'];model=j.decode_model(mm);plant=header['plant.json']
+    old.bind_plant(model,mm,plant);j.validate_effort_model(model)
+    pose=np.asarray(plant['default_pose'],np.float32);total=0
+    deadline=time.monotonic()+3600
+    for i in range(96):
+        req(time.monotonic()<deadline,'REFERENCE_TIMEOUT')
+        b,_,_=reference_replay(root/anc.REF,header,i,model,pose);total+=len(b)
+    req(total==42912,'REFERENCE_OFF_ROWS')
+    return total
+
+
+def build_policy_step(jax,jp,env,wrap,networks,nets,native_tick):
+    """Pass each policy's own normalizer and actor as dynamic JIT inputs."""
+    inference=networks.make_inference_fn(nets)
+    def tick(p,s):
+        return native_tick(jp,jax,env,wrap,inference(p,deterministic=True),s)
+    return jax.jit(tick)
+
+
 def capture(root,auth,out,inp,env,code,wrap,loader,networks,model,mr,plant,pr,decoded,partitionable,monitor,jax,jp,np,mujoco,e):
     req(mr['sha256']==anc.PINS['model.json'] and pr['sha256']==anc.PINS['plant.json'] and partitionable is False,'REFERENCE_PLANT')
     pose=np.asarray(plant['default_pose'],np.float32);req(m.bits(pose,np.asarray(env._default_pose)),'POSE')
     inner=dict(vars(native));exec(compile(code['mtr_tick'],'<B6 tick>','exec'),inner)
     reset=jax.jit(wrap.reset);p=anc.plan();receipts=[];fingerprints={};total=0
+    step=None;shared_nets=None
     for arm,policy_name in enumerate(anc.POLICIES):
         path,sha=anc.CHECKPOINTS[policy_name];a.pin(root/path,sha);nets,params=loader(root/path)
-        fp=old.fingerprint(jax,np,params);policy=networks.make_inference_fn(nets)((params[0],params[1]),deterministic=True)
-        step=jax.jit(lambda s:inner['mtr_tick'](jp,jax,env,wrap,policy,s))
+        fp=old.fingerprint(jax,np,params)
+        if step is None:
+            shared_nets=nets
+            step=build_policy_step(jax,jp,env,wrap,networks,nets,inner['mtr_tick'])
+        req(nets is shared_nets,'NETWORK_IDENTITY')
+        actor_params=(params[0],params[1])
         for k,key in enumerate(anc.keys()):
             index=arm*96+k;req(authorize(root)==auth,'LIVE_AUTH')
             attempt=dict(key=[policy_name,*key],cap=m.CAP,policy_sha256=sha,policy_fingerprint=fp)
@@ -133,7 +169,7 @@ def capture(root,auth,out,inp,env,code,wrap,loader,networks,model,mr,plant,pr,de
             base=np.zeros(m.CAP,j.ROW);extra=np.zeros(m.CAP,m.EXTRA);phase=None
             for age in range(m.CAP):
                 req(total<p['schedule_cap'] and total<p['physical_cap'],'TRANSITION_CAP')
-                total+=1;s,raw,meta=step(s);raw,meta=jax.device_get((raw,meta))
+                total+=1;s,raw,meta=step(actor_params,s);raw,meta=jax.device_get((raw,meta))
                 req(not bool(meta['bad']),'NATIVE_GUARD');base[age],extra[age]=m.pack_witness(raw,j.ROW)
                 if age==0:phase=np.asarray(meta['phase_rng']).tolist()
                 if age%100==0:e.h3_gpu_check(monitor)
@@ -145,7 +181,7 @@ def capture(root,auth,out,inp,env,code,wrap,loader,networks,model,mr,plant,pr,de
             print('B6_GROUP',policy_name,k+1,len(b),total,flush=True)
         after=old.fingerprint(jax,np,params);req(fp==after,'FROZEN_'+policy_name);a.pin(root/path,sha)
         fingerprints[policy_name]=dict(before=fp,after=after,sha256=sha)
-        del step,params,policy,nets
+        del actor_params,params,nets
     gpu=e.h3_gpu_check(monitor);req(old.model_record(env,np,mujoco)==model and e.h4m3_manifest(env,np)==plant and 'brax.training.agents.ppo.train' not in sys.modules,'FROZEN_PLANT')
     checkpoint_evidence(root)
     old.record(out,'manifest.json',dict(authorization=auth,model=mr,plant=pr,groups=receipts,rows=total,gpu=gpu,policies=fingerprints,projection_sha256=inp['projection_sha256'],b5_sources=inp['b5_sources'],worker_pid=os.getpid(),threefry_partitionable=partitionable,fit=0,ppo_sgd=0,normalizer_updates=0,deterministic_actor=True,domain_randomization=False))
@@ -174,8 +210,7 @@ def reader(root,auth):
     req({x.name for x in out.iterdir()}==expected and all(x.is_file() and not x.is_symlink() for x in out.iterdir()) and sum(x.stat().st_size for x in out.iterdir())<=j.ARCHIVE_CAP,'ARCHIVE')
     blocks=[];total=0;rh=inp['reference'];oldfolder=root/anc.REF
     for i,key in enumerate(anc.keys()):
-        rb,rx,g=anc.reference_rows(oldfolder,rh,i,j.ROW,m.EXTRA);rr=replay(rb,rx,key,model,pose,g['phase_rng'],False,g['native_outcome'])
-        historical=rh['decision.json']['blocks'][i]['branches']['OFF'];req(rr[0]['baseline']['strict']==historical['baseline']['strict'] and rr[0]['outcome']==historical['outcome'],'REFERENCE_REPLAY')
+        rb,rx,rr=reference_replay(oldfolder,rh,i,model,pose)
         rows={'M37':(rb,rx,rr)}
         for arm,name in enumerate(anc.POLICIES):
             rows[name]=read_new(out,arm*96+i,(name,*key),v,model,pose);total+=len(rows[name][0])
@@ -207,8 +242,8 @@ def supervisor(root,auth):
     out.mkdir(mode=0o700);old.record(out,'attempt.json',dict(authorization=auth,parent_pid=os.getpid()))
     try:
         ns=private_namespace();inp=ns['target_inputs'](root,auth)
-        for i in range(96):anc.reference_rows(root/anc.REF,inp['reference'],i,j.ROW,m.EXTRA)
-        print('B6_REFERENCE_ADMISSION_PASS',flush=True);run=ns['run_child']
+        reference_rows=admit_reference(root,inp['reference'])
+        print('B6_REFERENCE_ADMISSION_PASS',reference_rows,flush=True);run=ns['run_child']
         run(out,'focused.log',['-m','unittest','research.active_recovery.test_scphc_r4b6_ancestry','research.active_recovery.test_scphc_r4b6_runtime'],300,'focused')
         run(out,'worker.log',['-m','research.active_recovery.scphc_r4b6_runtime','worker'],14400,'worker')
         run(out,'reader.log',['-m','research.active_recovery.scphc_r4b6_runtime','reader'],3600,'reader')

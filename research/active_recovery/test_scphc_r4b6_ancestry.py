@@ -43,6 +43,16 @@ class Tests(unittest.TestCase):
     def test_signed_zero_initial(self):
         x=self.x.copy();x['pre_actor'][0,0]=-0.0
         self.assertFalse(a.initial_match(self.b,self.x,self.b,x)['initial_observables_match'])
+    def test_exact_strict_threshold(self):
+        self.assertEqual(a.TRACK_L.tobytes().hex(),'18265a3f')
+        for field,threshold in (('track_l',a.TRACK_L),('track_a',a.TRACK_A)):
+            b=self.b.copy();b[field][190]=threshold
+            self.assertTrue(a.window(b,self.u,[0,0,0],190,200)['metrics']['strict_all_ticks'])
+            b[field][190]=np.nextafter(threshold,np.float32(-np.inf))
+            self.assertFalse(a.window(b,self.u,[0,0,0],190,200)['metrics']['strict_all_ticks'])
+    def test_censor_before_window(self):
+        u=self.u.copy();u[50]=False
+        self.assertFalse(a.window(self.b,u,[0,0,0],190,200)['complete'])
     def test_command_mismatch(self):
         with self.assertRaises(ValueError):a.window(self.b,self.u,[.2,0,0],190,200)
 if __name__=='__main__':unittest.main()

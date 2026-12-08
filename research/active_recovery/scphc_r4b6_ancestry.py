@@ -1,5 +1,5 @@
 """Held R4-B6 OFF evidence/comparison kernels. No native or authorization path."""
-import hashlib,json,os,stat
+import hashlib,json,math,os,stat
 from pathlib import Path
 import numpy as np
 
@@ -9,6 +9,9 @@ POLICIES=('C401M','M30')
 CAP=447
 HORIZON=500
 WINDOWS=((190,200),(100,200),(200,300))
+# Exact frozen R3 host arithmetic, not NumPy exp (may differ by one ULP).
+TRACK_L=np.float32(math.exp(float(np.float32(-.20**2/.25))))
+TRACK_A=np.float32(float(np.float32(.75))*float(np.float32(math.exp(float(np.float32(-.30**2/.25))))))
 HEAD='e7a51f3b127f1b886491d8d0f532b74e3643bc8e'
 REF='m463_runs/m470_h4_iarl_v1_scphc_r4_mtr'
 PINS={
@@ -86,10 +89,10 @@ def initial_match(ref_base,ref_extra,base,extra):
 def window(base,usable,command,lo,hi):
     require((lo,hi) in WINDOWS and len(usable)==len(base) and usable.dtype==np.bool_,'WINDOW')
     cmd=np.asarray(command,np.float64);require(cmd.shape==(3,) and np.isfinite(cmd).all(),'COMMAND')
-    if len(base)<hi or not usable[lo:hi].all():return dict(complete=False,metrics=None)
+    if len(base)<hi or not usable[:hi].all():return dict(complete=False,metrics=None)
     q=base[lo:hi];v=q['velocity'].astype(np.float64);e=v-cmd
     require(np.isfinite(e).all() and np.all(q['pre_commands']==cmd.astype(np.float32)) and np.all(q['post_commands']==cmd.astype(np.float32)) and np.all(q['flags']<=1),'WINDOW_VALUES')
-    f=q['flags'].astype(bool);l=q['track_l']>=np.float32(np.exp(np.float32(-.20**2/.25)));a=q['track_a']>=np.float32(np.float32(.75)*np.float32(np.exp(np.float32(-.30**2/.25))))
+    f=q['flags'].astype(bool);l=q['track_l']>=TRACK_L;a=q['track_a']>=TRACK_A
     physical=f[:,7:11].any(axis=1)|(np.maximum(q['post_sample'][:,0],q['post_sample'][:,1])<np.float32(.05))|(q['tilt']>15)
     mean=e.mean(0);xy=np.linalg.norm(e[:,:2],axis=1);yaw=np.abs(e[:,2])
     return dict(complete=True,metrics=dict(mean_velocity=v.mean(0).tolist(),mean_signed_error=mean.tolist(),bias_xy=float(np.linalg.norm(mean[:2])),bias_yaw=float(abs(mean[2])),rmse_xy=float(np.sqrt(np.mean(xy**2))),rmse_yaw=float(np.sqrt(np.mean(yaw**2))),request_fraction=float(f[:,7].mean()),physical_proxy_any=bool(physical.any()),strict_all_ticks=bool(np.all(~physical&l&a)),instant_tracking_all_ticks=bool(np.all(l&a))))
