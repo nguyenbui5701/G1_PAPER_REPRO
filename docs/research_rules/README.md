@@ -93,3 +93,5 @@ Follow EDIT-FIRST; report evidence, limits, GO/NO-GO and exact next step. No run
 **R4 compact host reader:** [independent chunk arithmetic](SCPHC_R4_B73_HELD_TREATMENT.md). Scoped NumPy4/4; actual state-edge binding, full392/controller/native/B8 HOLD.
 
 **R4 final host GO — first delta:** [independent host edges, quota and original hard gates](SCPHC_R4_B73_HELD_TREATMENT.md). Scoped NumPy3/3; full392 and actual callbacks still HELD.
+
+**R4 392 gate source binding:** [private actual-domain metric/legacy reader and original hard/dose predicates](SCPHC_R4_B73_HELD_TREATMENT.md). Scoped source fixture3/3; integrated host record binding/target/B8 remain pending.

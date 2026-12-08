@@ -351,4 +351,49 @@ class TestHost(unittest.TestCase):
         p['variant_events'][0]=10
         old,new=v.original_hard_checks(np,[row]*24);self.assertEqual((len(old),len(new)),(56,108));self.assertFalse(new['half_1_profile_2_motion_0_ordinal_1'])
         p['original_events'][0]=1;old,new=v.original_hard_checks(np,[row]*24);self.assertTrue(new['half_1_profile_2_motion_0_ordinal_1'])
+
+
+class TestGateProjection(unittest.TestCase):
+    def patch(self,source,edits):
+        old=source
+        for a,b in edits:
+            if source.count(a)!=1 or b in source:raise ValueError('ANCHOR')
+            source=source.replace(a,b,1)
+        back=source
+        for a,b in reversed(edits):back=back.replace(b,a,1)
+        self.assertEqual(back,old);compile(source,'<test>','exec');return source
+    def test_metric_domain(self):
+        keys=('legacy_ptr_reduce','iarl_reduce','ledger_names','ledger_extra_reduce')
+        guards={k:'def f():\n    return tuple(range(12))\n' for k in keys};guards['other']='unchanged'
+        out=v.project_mixed_metric_sources(guards,self.patch)
+        for k in keys:
+            ns={};exec(out[k],ns);self.assertEqual(ns['f'](),tuple(range(13))+(14,))
+        self.assertEqual(out['other'],'unchanged');self.assertIn('range(12)',guards[keys[0]])
+    def test_generator_projection(self):
+        base='''def train(
+    r4_collect_fn=None,
+):
+  raise RuntimeError('SCPHC_R4_VARIANT_GENERATED_EXECUTION_HELD')
+  def step():
+    from research.active_recovery.scphc_r3_binding import actual_batch,reduce
+    for j in range(12):
+        coverage[f'm463_h4_broad_motion_{j}_per_rollout']=1
+    for idx in range(12):
+        coverage[f'm463_motion_{idx}_per_rollout']=1
+    return all(callable(f) for f in (r4_collect_fn,r4_prepare_fn,r4_commit_fn))
+'''
+        out=v.project_mixed_metric_generator(base,self.patch)
+        self.assertIn('reduce=r4_reduce_fn',out);self.assertIn('12, 14)',out);self.assertIn('SCPHC_R4_VARIANT_GENERATED_EXECUTION_HELD',out)
+        with self.assertRaises(ValueError):v.project_mixed_metric_generator(base.replace('for idx in range(12):','for idx in range(15):'),self.patch)
+    def test_legacy_projection(self):
+        base='''def expanded_legacy_ledger(root):
+    def bind(z,domain_count):
+        z=exact_replace_all(z,'range(6)','range(12)',domain_count)
+    x=tuple((m,k) for m in range(6,12) for k in (1,2))
+    y="range(12 if k=='motion' else 6)"
+    z="sum(counters.get(PREFIX+f'motion_{i}_per_rollout',0) for i in range(12))"
+    exec(compile(project_guard_sources(root)['ledger_names'],'<E2 ledger names>','exec'),ln)
+    return x,y,z
+'''
+        out=v.project_mixed_legacy_source(base,self.patch);self.assertIn('(6, 7, 8, 9, 10, 11, 12, 14)',out);self.assertIn('else range(6)',out)
 if __name__=='__main__':unittest.main()

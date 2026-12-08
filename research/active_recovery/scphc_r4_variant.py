@@ -572,7 +572,7 @@ def generated_approved_held_source(raw):
     from . import scphc_r3_binding as rb,scphc_r4_treatment as tr
     base,original=rb.generated_held_source(raw)
     project_original_guard_source(base)  # validate existing optimizer/guard order
-    return tr.project_collector_generator(base,rb.patch),original
+    return project_mixed_metric_generator(tr.project_collector_generator(base,rb.patch),rb.patch),original
 
 
 def bind_held_original_namespace(ns, workers, inherited_generator):
@@ -637,12 +637,17 @@ def held_original_admission_manifest(root,search_path):
     require(sha(base)==old['generated_sha256'] and pin==old['brax_sha256'],'R4_ADMISSION_R3_GENERATOR')
     generated=project_original_guard_source(base)
     from . import scphc_r4_treatment as tr
-    variant_generated=tr.project_collector_generator(base,rb.patch)
+    variant_generated=project_mixed_metric_generator(tr.project_collector_generator(base,rb.patch),rb.patch)
     pg=PathFinder.find_spec('mujoco_playground',search_path)
     require(pg is not None and pg.origin is not None,'R4_ADMISSION_PLAYGROUND')
     js=(Path(pg.origin).resolve().parent/'_src/locomotion/g1/joystick.py').read_bytes().decode('utf8')
     identity_steps,identity_guards,identity_life=project_approved_identity_sources(root,js)
     identity_hashes={k:sha(z) for k,z in {**identity_steps,**identity_guards,'dose_lifecycle':identity_life}.items()}
+    metric_hashes={k:sha(z) for k,z in project_mixed_metric_sources(identity_guards,rb.patch).items()}
+    from . import hard30_e2_binding as e2
+    lr=(root/'research/active_recovery/hard30_e2_ledger.py').read_text()
+    require(rb.blob(lr)==rb.PINS['hard30_e2_ledger.py'],'MIXED_LEGACY_PIN')
+    mixed_reader=project_mixed_legacy_source(e2.extract_function(lr,'expanded_legacy_ledger'),rb.patch)
     workers=rb.held_worker_sources(root,rb.initial_levels())
     require({k:sha(v) for k,v in workers.items()}==old['workers'],'R4_ADMISSION_WORKER_PIN')
     ns=bind_held_original_namespace(rb.held_worker_namespace(root,rb.initial_levels()),workers,rb.generated_held_source)
@@ -654,6 +659,7 @@ def held_original_admission_manifest(root,search_path):
                 treatment_approved=True,variant_identity_projection_sha256=identity_hashes,
                 acting_blob=acting_blob,collector_source_present=True,collector_target_verified=False,
                 variant_generated_sha256=sha(variant_generated),variant_worker_bound=False,
+                mixed_metric_projection_sha256=metric_hashes,mixed_legacy_reader_sha256=sha(mixed_reader),
                 variant_native_verified=False,native_verified=False,full_regression_verified=False,
                 numerical_approved=False,resource_verified=False,production_authorized=False,
                 fit=0,native=0,ppo_sgd=0)
@@ -787,3 +793,95 @@ def original_hard_checks(np,records):
             for k in range(1,4 if p==4 else 3):new[f'half_{half}_profile_{p}_motion_{m}_ordinal_{k}']=bool(events[j,:,k-1].sum()>0)
     require(len(old)==56 and len(new)==108,'HOST_GATE_INVENTORY')
     return old,new
+
+
+ACTUAL_MOTIONS=tuple(range(13))+(14,)
+
+
+def project_mixed_metric_sources(guards,patch):
+    """Only broaden partition inventories, not any frozen gate predicate."""
+    out=dict(guards);domain=repr(ACTUAL_MOTIONS)
+    for key in ('legacy_ptr_reduce','iarl_reduce','ledger_names','ledger_extra_reduce'):
+        out[key]=patch(out[key],(('range(12)',domain),))
+    return out
+
+
+def project_mixed_metric_generator(source,patch):
+    """Same PPO; private mixed reducer and actual-motion histograms."""
+    domain=repr(ACTUAL_MOTIONS)
+    return patch(source,(
+        ('    r4_collect_fn=None,\n','    r4_collect_fn=None,\n    r4_reduce_fn=None,\n'),
+        ('from research.active_recovery.scphc_r3_binding import actual_batch,reduce','from research.active_recovery.scphc_r3_binding import actual_batch\n    reduce=r4_reduce_fn'),
+        ('for j in range(12):\n        coverage[f\'m463_h4_broad_motion_{j}_per_rollout\']',f'for j in {domain}:\n        coverage[f\'m463_h4_broad_motion_{{j}}_per_rollout\']'),
+        ('for idx in range(12):\n        coverage[f\'m463_motion_{idx}_per_rollout\']',f'for idx in {domain}:\n        coverage[f\'m463_motion_{{idx}}_per_rollout\']'),
+        ('(r4_collect_fn,r4_prepare_fn,r4_commit_fn)','(r4_collect_fn,r4_reduce_fn,r4_prepare_fn,r4_commit_fn)'),
+    ))
+
+
+def project_mixed_legacy_source(source,patch):
+    """Reuse pinned E2 private host reader; expand conservation domain only."""
+    domain=repr(ACTUAL_MOTIONS)
+    return patch(source,(
+        ("exact_replace_all(z,'range(6)','range(12)',domain_count)",f"exact_replace_all(z,'range(6)',{domain!r},domain_count)"),
+        ('for m in range(6,12) for k in (1,2)',f'for m in {repr(ACTUAL_MOTIONS[6:])} for k in (1,2)'),
+        ("range(12 if k=='motion' else 6)",f"({domain} if k=='motion' else range(6))"),
+        ("sum(counters.get(PREFIX+f'motion_{i}_per_rollout',0) for i in range(12))",f"sum(counters.get(PREFIX+f'motion_{{i}}_per_rollout',0) for i in {domain})"),
+        ("exec(compile(project_guard_sources(root)['ledger_names'],'<E2 ledger names>','exec'),ln)",f"exec(compile(exact_replace_all(project_guard_sources(root)['ledger_names'],'range(12)',{domain!r},1),'<R4 ledger names>','exec'),ln)"),
+    ))
+
+
+def bind_approved_metric_reducer(root):
+    """Private complete metric-domain reducer; no dispatch or policy import."""
+    import m463_instrument_brax as legacy
+    from . import hard30_e2_binding as e2,hard30_e2_ledger as el,scphc_r3_binding as rb,instrumentation,ledger
+    sources=project_mixed_metric_sources(e2.project_guard_sources(root),rb.patch)
+    ln=dict(vars(legacy),ext=ext)
+    for name in ('ptr_reduce','ptr_clear_reduce'):
+        exec(compile(sources['legacy_'+name],'<R4 '+name+'>','exec'),ln)
+    vn=dict(vars(instrumentation),ptr_clear_reduce=ln['ptr_clear_reduce'])
+    exec(compile(sources['iarl_reduce'],'<R4 metric reducer>','exec'),vn)
+    dn=dict(vars(ledger),core_reduce=vn['reduce'])
+    for name in ('names','extra_reduce','reduce'):
+        exec(compile(sources['ledger_'+name],'<R4 ledger '+name+'>','exec'),dn)
+    def reduce(xp,reward,x,bad,valid):
+        out=dn['reduce'](xp,reward,x,bad,valid)
+        out.update(el.cell_metrics(xp,x,valid))
+        out.update(rb.compact_reduce(xp,x,valid))
+        return out
+    return reduce
+
+
+def bind_approved_legacy_reader(root):
+    """Private exact frozen 64-gate reader with separate bridge bins."""
+    from pathlib import Path
+    from . import scphc_r3_binding as rb,hard30_e2_binding as e2,hard30_e2_ledger as el
+    raw=(Path(root)/'research/active_recovery/hard30_e2_ledger.py').read_text()
+    require(rb.blob(raw)==rb.PINS['hard30_e2_ledger.py'],'MIXED_LEGACY_PIN')
+    code=project_mixed_legacy_source(e2.extract_function(raw,'expanded_legacy_ledger'),rb.patch)
+    ns=dict(vars(el));exec(compile(code,'<R4 mixed legacy reader>','exec'),ns)
+    return ns['expanded_legacy_ledger'](root)
+
+
+def original_dose_rows(records):
+    """Exact R3 legacy floor input; no all-hard bridge credit."""
+    return [dict(dose=x['payload']['original_sc3_dose'],tail=x['payload']['original_sc3_old_tail'],
+                 upper=x['payload']['original_sc3_upper']) for x in records]
+
+
+def read_approved_exposure(root,np,records,epochs):
+    """All 392 predicates on committed records, after independent prefix validation.
+    
+    This reader must only be called with validated host receipts. The generic
+    V1 accounting includes all actual IDs, motion-specific original floors
+    remain unchanged. No production or B8 authority.
+    """
+    from . import scphc_r3_binding as rb
+    require(len(records)==24 and len(epochs)==6,'EXPOSURE_COMPLETE')
+    ln,_=bind_approved_legacy_reader(root)
+    legacy=ln['exposure']([x['legacy'] for x in records],epochs)
+    old,new=original_hard_checks(np,records)
+    legacy.update(hard30_checks=old,extended_checks=new)
+    dose=rb.legacy_dose_report(np,original_dose_rows(records))
+    return dict(combined=rb.combined_exposure(legacy,dose),checks=legacy['checks'],
+                hard30_checks=old,extended_checks=new,actual_dose_checks=dose['checks'],
+                empirical_b8='HOLD',production_authorized=False)
