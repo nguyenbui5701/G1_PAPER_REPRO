@@ -1367,3 +1367,6 @@ R4-B MTR — senior review, held integrated native route and admission (2026-12-
 
 
 - 2026-12-08 ICT — R4-B6 ALRBA documentation/evidence append under unchanged v2.3.6; Owner-directed research extension WP4 (ancestry), no new governance rule/threshold or runtime authority. Actual 96 OFF offline analysis plus historical C401M/M30/M37 source audit; command-support mismatch identified, ancestor causation open. R4-A/B numerical/C/production HOLD; root and executable source untouched.
+
+
+- 2026-12-08 ICT — R4-B6 held isolated ancestor OFF source and historical reference reader, 60cbed071f4f9351533d1dd7cb0b434bcda05cb6; v2.3.6 unchanged, no marker, new numerical threshold or production authority. Actual offline10/10 and96/96 evidence, target-dependent tests/native pending.

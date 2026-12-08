@@ -1427,3 +1427,7 @@ R4-B MTR — senior review, held integrated native route and admission (2026-12-
 
 ## R4-B6 ALRBA — 2026-12-08 ICT
 Owner NEXT; completed source/history review and actual96 OFF offline analysis. Base e7a51f3b127f1b886491d8d0f532b74e3643bc8e. Original strict3/96, mean-bias descriptive87/96 late100, all strict0 late100; C401M historical tracking limitations, six-command M30/M37 vs twelve MTR, right-lateral deficit identified. Open causal hypotheses, no new numerical/phase/provenance approval. See SCPHC_R4_AB_REVIEW.md. No marker or executable changes, native/FIT/SGD/retry/CTRL/holdout/promotion. Next held ancestral OFF design and exact separate GO only if compatible prior evidence absent.
+
+
+## R4-B6 held source implementation — 2026-12-08 ICT
+Owner NEXT; 60cbed071f4f9351533d1dd7cb0b434bcda05cb6; actual10/10 CPU,96/96 historical reference reads42912 rows, strict3; compile/shell PASS and five exact blobs, seven actual source anchors. Three target-dependent tests pending; no runtime or numerical GO. See SCPHC_R4_AB_REVIEW.md. No native/FIT/SGD/marker changes or historical rerun.
