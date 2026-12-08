@@ -328,4 +328,27 @@ class TestPartitionReader(unittest.TestCase):
         t,p,l,r=self.fixture();p['variant_sc3_dose'][0,0:2]=1;t['sc3_dose'][0,0:2]=1
         with self.assertRaisesRegex(ValueError,'HOST_BRIDGE_SENTINEL'):v.read_partition_chunk(np,1,t,p,l,r)
 
+
+
+class TestHost(unittest.TestCase):
+    def test_edge(self):
+        i=np.int32;z=lambda:np.zeros((1,8192),i);p=z();m=z();n=z();l=z();h=z();o=z();p[0,:2]=2;m[0,:2]=5;l[0,:2]=1;h[0,:2]=1;n[0,1]=1
+        vv=z();vv[0,1]=12;assigned=z();rem=z();rem[0,:2]=500
+        info=dict(ext_carry=dict(profile=p,motion=m,count=n),sc3_carry=dict(level=l,half=h,outcome=o))
+        carry=dict(treatment=dict(cursor=np.array([300],i),counts=np.zeros((1,16,2),i),variant=vv),eligible=dict(assigned=assigned,remaining=rem))
+        edge=v.host_partition_edge(np,info,carry,tick=300);self.assertEqual(edge.sum(),2);self.assertEqual(edge[1,5,1,0,1,1,1],1)
+        vv[0,1]=13
+        with self.assertRaisesRegex(ValueError,'HOST_EDGE_VARIANT'):v.host_partition_edge(np,info,carry,tick=300)
+    def test_quota(self):
+        s=np.zeros((2,24,6,2,2,2,9),np.int64);s[0,5,1,0,1,1,0]=7;s[1,5,1,0,1,1,0]=1
+        a=np.zeros((16,2),np.int32);b=a.copy();b[3]=[8,1]
+        np.testing.assert_array_equal(v.host_quota_delta(np,1,1,a,b,s),b)
+        with self.assertRaisesRegex(ValueError,'HOST_QUOTA_DELTA'):v.host_quota_delta(np,1,1,a,a,s)
+        np.testing.assert_array_equal(v.host_quota_delta(np,4,1,b,b,s),b)
+        with self.assertRaisesRegex(ValueError,'HOST_QUOTA_DELTA'):v.host_quota_delta(np,2,1,b,b,s)
+    def test_gates_do_not_credit_bridge(self):
+        t,p,l,r=TestPartitionReader().fixture();row=dict(payload=p,all_packed=t,second_tail=np.zeros((2,24),np.int64),broad={'m463_h4_class_0_assign_per_rollout':1,'m463_h4_class_1_assign_per_rollout':4})
+        p['variant_events'][0]=10
+        old,new=v.original_hard_checks(np,[row]*24);self.assertEqual((len(old),len(new)),(56,108));self.assertFalse(new['half_1_profile_2_motion_0_ordinal_1'])
+        p['original_events'][0]=1;old,new=v.original_hard_checks(np,[row]*24);self.assertTrue(new['half_1_profile_2_motion_0_ordinal_1'])
 if __name__=='__main__':unittest.main()

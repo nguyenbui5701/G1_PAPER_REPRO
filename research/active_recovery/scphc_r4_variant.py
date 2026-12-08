@@ -503,7 +503,11 @@ def bind_approved_collector(root,joystick_source):
         payload=dict(all_hard_eligible=eligible['counts'],original_counts=part['original_counts'],
                      variant_counts=part['variant_counts'],original_events=part['original_events'],
                      variant_events=part['variant_events'])
-        payload.update(identity_counts=split)
+        p,m=x['ext_pre_profile'],x['ext_pre_motion']
+        tail=(p>=2)&(x['ext_pre_count']==2)&(x['h4_tick_kind']==2)&(x['h4_tick_age']==100)&(x['h4_tick_survived']==1)
+        cell=rb.cell_index(xp,p,m)
+        second_tail=xp.stack([rb.histogram(xp,cell,tail&mask,24) for mask in (ids==0,ids!=0)])
+        payload.update(identity_counts=split,second_tail=second_tail)
         payload.update({'original_'+k:original_packed[k] for k in rb.PACKED if k!='sc3_counts'})
         payload.update({'variant_'+k:bridge_packed[k] for k in rb.PACKED if k!='sc3_counts'})
         payload={k:xp.where(bad,xp.zeros_like(z),z) for k,z in payload.items()}
@@ -698,3 +702,88 @@ def read_partition_chunk(np,chunk,all_packed,payload,before,after):
         if k=='sc3_cal':require(np.all(original[:,1]<=original[:,0]) and np.all(bridge[:,1]<=bridge[:,0]),'HOST_CAL_PARTITION')
     return dict(index=chunk,original_counts=split[0],variant_counts=split[1],before=left,after=right,
                 native_verified=False,production_authorized=False)
+
+
+def host_partition_edge(np,info,carry,*,tick):
+    """Independent NumPy reader of replicated committed state, never next prepared assignment."""
+    require(type(tick) is int and 0<=tick<=608,'HOST_TICK')
+    e,z=info['ext_carry'],info['sc3_carry'];tx,el=carry['treatment'],carry['eligible']
+    require(set(tx)=={'cursor','counts','variant'} and set(el)=={'assigned','remaining'},'HOST_CARRY_KEYS')
+    def lane(x):
+        q=np.asarray(x);require(q.shape==(1,8192) and q.dtype==np.int32,'HOST_LANE_SCHEMA');return q[0]
+    p,m,n=(lane(e[k]) for k in ('profile','motion','count'))
+    l,h,o=(lane(z[k]) for k in ('level','half','outcome'))
+    v,assigned,remaining=(lane(x) for x in (tx['variant'],el['assigned'],el['remaining']))
+    edge=np.zeros((2,)+a.SHAPE+(2,),np.int64)
+    require(np.all((p>=0)&(p<=5)&np.where(p==3,(m>=6)&(m<12),(m>=0)&(m<6))),'HOST_EDGE_PROFILE')
+    require(np.all(np.isin(v,(0,12,14))),'HOST_EDGE_VARIANT')
+    for j in np.flatnonzero((p>=2)&(o==a.PENDING)):
+        q,k,d,half,age,rem,ordinal,vid=map(int,(p[j],m[j],l[j],h[j],assigned[j],remaining[j],n[j],v[j]))
+        need=485 if q==4 else 447
+        require(0<=age<tick and 0<=rem<=500 and 0<=d<6 and half==(1 if age<320 else 2) and 0<=ordinal<=(3 if q==4 else 2),'HOST_PENDING_DOMAIN')
+        eligible=age+need<=608 and rem>=need
+        require(vid==0 or (eligible and d<4 and (q,k,vid) in ((2,5,12),(3,7,14))),'HOST_PENDING_VARIANT')
+        edge[int(vid!=0),a.CELLS.index((q,k)),d,half-1,j%2,int(eligible),int(ordinal>0)]+=1
+    return edge
+
+
+def host_quota_delta(np,epoch,chunk,before,after,identity_counts):
+    """Derive quota increments from eligible assignments, not producer totals."""
+    require(type(epoch) is int and 1<=epoch<=6 and type(chunk) is int and 1<=chunk<=4,'HOST_QUOTA_CLOCK')
+    q0,q1=(np.asarray(x) for x in (before,after))
+    for q in (q0,q1):
+        require(q.shape==(16,2) and q.dtype.kind in 'iu' and np.all((q>=0)&(q<=3*608*8192)) and np.all(q[:,1]<=q[:,0]//8),'HOST_QUOTA_SCHEMA')
+    split=np.asarray(identity_counts)
+    require(split.shape==(2,)+a.SHAPE+(9,) and split.dtype.kind in 'iu' and np.all((split>=0)&(split<=160*8192)),'HOST_QUOTA_COUNTS')
+    q0=q0.astype(np.int64);q1=q1.astype(np.int64)
+    if epoch==1 and chunk==1:require(not q0.any(),'HOST_QUOTA_INITIAL')
+    if epoch==4 and chunk==1:q0=np.zeros_like(q0)
+    increments=np.zeros((16,2),np.int64)
+    for anchor,cell in enumerate((5,7)):
+        for level in range(4):
+            for cohort in (0,1):
+                k=(anchor*4+level)*2+cohort
+                vals=split[:,cell,level,:,cohort,1,0].sum(axis=1,dtype=np.int64)
+                increments[k]=[vals.sum(),vals[1]]
+    require(np.array_equal(q0+increments,q1),'HOST_QUOTA_DELTA')
+    return increments
+
+
+def original_epoch_report(np,records,active):
+    """Original-only prospective decision. B8 remains UNKNOWN, no actual level change."""
+    require(len(records)==4 and set(active)==set(a.CELLS),'HOST_EPOCH_SCHEMA')
+    counts=sum((np.asarray(x['payload']['identity_counts'],np.int64)[0] for x in records),np.zeros(a.SHAPE+(9,),np.int64))
+    edge=np.asarray(records[-1]['after'],np.int64)[0]
+    chron=counts.sum(axis=(3,4));pending=edge.sum(axis=(3,4))
+    eligible=a.progression_inputs(np,dict(counts=counts,pending=edge),active)
+    out=[]
+    for j,k in enumerate(a.CELLS):
+        l=active[k];halves=[]
+        for half in (0,1):
+            z=dict(zip(a.FIELDS,map(int,chron[j,l,half])))
+            z['pending_unexposed'],z['pending_exposed']=map(int,pending[j,l,half]);halves.append(z)
+        out.append(c.describe_dual(l,halves,eligible[k],calibration='UNKNOWN',diagnostic_reasons=['B8_EMPIRICAL_UNAPPROVED']))
+    return out
+
+
+def original_hard_checks(np,records):
+    """56+108 exact historical predicates: original events, all-hard mixture."""
+    require(len(records)==24,'HOST_FULL_ROWS')
+    old={};new={}
+    for half in (1,2):
+        rr=records[(half-1)*12:half*12]
+        broad=lambda k:sum(x['broad'][f'm463_h4_{k}_per_rollout'] for x in rr)
+        events=sum((np.asarray(x['payload']['original_events'],np.int64) for x in rr),np.zeros(432,np.int64)).reshape(24,6,3)
+        tail=sum(int(np.asarray(x['second_tail'])[0].sum()) for x in rr)
+        hard=sum(int(np.asarray(x['all_packed']['sc3_counts'])[:,0].sum()) for x in rr)
+        nominal=broad('class_0_assign');total=nominal+broad('class_1_assign');ordinary=total-nominal-hard
+        require(ordinary>=0,'HOST_ASSIGN_PARTITION')
+        for g,(n,target) in enumerate(zip((nominal,ordinary,hard),(.20,.48,.32))):old[f'half_{half}_assignment_{g}']=total>0 and abs(n/total-target)<=.03
+        for m in range(6):
+            for d in (2,3):
+                for k in (1,2):old[f'half_{half}_hard_cell_{m}_{d}_{k}']=bool(sum(events[(p-2)*6+m,d,k-1] for p in (2,4,5))>0)
+        old[f'half_{half}_hard_repeat_tail100']=tail>0
+        for j,(p,m) in enumerate(a.CELLS):
+            for k in range(1,4 if p==4 else 3):new[f'half_{half}_profile_{p}_motion_{m}_ordinal_{k}']=bool(events[j,:,k-1].sum()>0)
+    require(len(old)==56 and len(new)==108,'HOST_GATE_INVENTORY')
+    return old,new
