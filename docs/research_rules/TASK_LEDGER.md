@@ -1447,3 +1447,6 @@ Owner NEXT; IARL MASTER DIRECTIVE v2.3.6 unchanged. Reviewed exact base 8d759049
 
 
 - 2026-12-08 ICT — R4-B7.2 isolated offline bilateral reader and actual exact B6 reanalysis implemented; CPU10/10, no runtime change. Retrieve existing MTR M37 raw OFF if available; no gradient rerun. R4-A/B8/C HOLD.
+
+
+- 2026-12-08 ICT — Owner supplied historical MTR raw, independent 1162/1162 artifact and 288 trajectory replay PASS. M37 raw gap CLOSED, bilateral capability evidence and exact pre-event mismatch disposition recorded; R4-B8 empirical numerical and R4-C production HOLD; ZERO FIT/NATIVE/PPO SGD.
