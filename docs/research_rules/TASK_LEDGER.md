@@ -1441,3 +1441,6 @@ Owner NEXT; IARL MASTER DIRECTIVE v2.3.6 unchanged. Reviewed exact base 8d759049
 
 
 - 2026-12-08 ICT — R4-B7.1 actual B6 offline decision/raw analysis + pinned source mechanism review COMPLETE within available evidence; B7.2 single-variable nominal coverage design HELD, no source treatment/runtime/threshold/marker change. Causal learning attribution UNKNOWN. Details and falsifiers in SCPHC_R4_AB_REVIEW.md. B8/R4-A/B numerical/C HOLD. ZERO FIT/NATIVE/PPO SGD.
+
+
+- 2026-12-08 ICT — R4-B7.2 scope correction and bilateral physical capability review: PPO immutable, nominal/ordinary commands/RNG immutable, ID7 nominal addition HELD outside scope; actual B6 paired signed velocity, raw C/M30 contact and request asymmetry, plant ankle parameter check; integrated WP1–3 design REVIEWED_HELD. No executable/numerical/marker change, ZERO FIT/NATIVE/SGD. B8/R4-C HOLD.
