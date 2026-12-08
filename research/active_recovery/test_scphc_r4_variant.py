@@ -240,6 +240,18 @@ class TestGuard(unittest.TestCase):
         self.assertIn('SCPHC_R4_ORIGINAL_GENERATED_EXECUTION_HELD',q)
         with self.assertRaisesRegex(ValueError,'GUARD_ORDER'):v.project_original_guard_source(base.replace('    r12_valid=~jnp.any(r12_bad)\n','').replace('    from research','    r12_valid=~jnp.any(r12_bad)\n    from research'))
         with self.assertRaisesRegex(ValueError,'GUARD_UNCONDITIONAL_HOLD'):v.project_original_guard_source(base.replace('  raise RuntimeError','  if False: raise RuntimeError'))
+        dummy=base.replace("  raise RuntimeError('SCPHC_R3_GENERATED_EXECUTION_HELD')\n",'').replace('def train():',"def dummy():\n  raise RuntimeError('SCPHC_R3_GENERATED_EXECUTION_HELD')\ndef train():")
+        with self.assertRaisesRegex(ValueError,'GUARD_UNCONDITIONAL_HOLD'):v.project_original_guard_source(dummy)
+    def test_bin_relabel_conserves_aggregate(self):
+        def forged(xp,x,valid):
+            q=rb.compact_reduce(xp,x,valid)
+            q['sc3_counts'][62,0]-=1;q['sc3_counts'][63,0]+=1
+            q['sc3_counts'][62,2]-=1;q['sc3_counts'][63,2]+=1
+            return q
+        self.assertTrue(bool(v.original_compact_guard(np,*compact_fixture(),reducer=forged)))
+    def test_closed_edge_domain(self):
+        x,a,b=compact_fixture();b['sc3_carry']['level'][0]=-1
+        self.assertTrue(bool(v.original_compact_guard(np,x,a,b)))
     def test_jax_jit(self):
         import jax
         import jax.numpy as xp
@@ -248,5 +260,30 @@ class TestGuard(unittest.TestCase):
             x,a,b=jax.tree_util.tree_map(xp.asarray,compact_fixture())
             self.assertFalse(bool(fn(x,a,b)))
             self.assertTrue(bool(fn(dict(x,ext_row_actual_direction=x['ext_row_actual_direction'].at[1,1].set(3)),a,b)))
+
+
+
+class TestWorkerBind(unittest.TestCase):
+    def fixture(self):
+        workers={
+            'ptr_clear_lat_worker':"def ptr_clear_lat_worker():\n    raise RuntimeError('HARD30_WORKER_EXECUTION_HELD')\n    ptr_clear_lat_guarded_generated_source(None)\n",
+            'ptr_clear_lat_runtime_main':"def ptr_clear_lat_runtime_main():\n    raise RuntimeError('HARD30_SUPERVISOR_EXECUTION_HELD')\n"}
+        old=lambda raw:raw
+        ns={'ptr_clear_lat_guarded_generated_source':old}
+        for k,s in workers.items():exec(compile(s,'<held '+k+'>','exec'),ns)
+        return ns,workers,old
+    def test_bind_stays_held(self):
+        ns,workers,old=self.fixture();v.bind_held_original_namespace(ns,workers,old)
+        self.assertIs(ns['ptr_clear_lat_guarded_generated_source'],v.generated_original_held_source)
+        for k in workers:
+            with self.assertRaisesRegex(RuntimeError,'EXECUTION_HELD'):ns[k]()
+    def test_reject_live_alias(self):
+        ns,workers,old=self.fixture()
+        exec('def ptr_clear_lat_worker():\n    return None',ns)
+        with self.assertRaisesRegex(ValueError,'WORKER_CODE'):v.bind_held_original_namespace(ns,workers,old)
+        self.assertIs(ns['ptr_clear_lat_guarded_generated_source'],old)
+    def test_reject_wrong_generator(self):
+        ns,workers,old=self.fixture()
+        with self.assertRaisesRegex(ValueError,'WORKER_GENERATOR'):v.bind_held_original_namespace(ns,workers,lambda x:x)
 
 if __name__=='__main__':unittest.main()

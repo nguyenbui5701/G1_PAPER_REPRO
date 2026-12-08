@@ -253,6 +253,7 @@ def original_compact_guard(xp, x, before, after, *, reducer=None):
         l,h,o=z['level'],z['half'],z['outcome']; live=(q>=2)&(o==rb.PENDING)
         require(all(v.shape==sh[:1] and v.dtype==i for v in (q,j,n,l,h,o)),'GUARD_EDGE_SCHEMA')
         wrong=xp.any(~ext.selection_valid(xp,q,j,xp.zeros_like(q,dtype=f)))|xp.any(live&((l<0)|(l>5)|(h<1)|(h>2)|(n<0)|(n>ext.push_limit(xp,q,2))))
+        wrong=wrong|xp.any(xp.where(q>=2,(o<rb.PENDING)|(o>rb.NONEXPOSED)|(l<0)|(l>5)|(h<1)|(h>2)|(n<0)|(n>ext.push_limit(xp,q,2)),o!=rb.INACTIVE))
         idx=(rb.cell_index(xp,q,j)*6+l)*2+h-1
         return xp.stack((hist(idx,live&(n==0),288),hist(idx,live&(n>0),288)),axis=-1),wrong
     left,lb=edge(before); right,rr=edge(after);bad=bad|lb|rr
@@ -260,6 +261,15 @@ def original_compact_guard(xp, x, before, after, *, reducer=None):
     counts,dose=q['sc3_counts'],q['sc3_dose']
     require(counts.shape==(288,9) and dose.shape==(432,3) and counts.dtype==dose.dtype==i,'GUARD_COMPACT_SCHEMA')
     bad=bad|xp.any(counts<0)|xp.any(dose<0)|xp.any(counts[:,7]!=0)
+    cap=sh[0]*sh[1]
+    bad=bad|xp.any(counts>cap)|xp.any(dose>cap)
+    idx=(cell*6+level)*2+half-1
+    pre_o,post_o=x['sc3_pre_outcome'],x['sc3_post_outcome']
+    close=hard&(pre_o==rb.PENDING)&(post_o!=rb.PENDING)
+    expected_counts=xp.stack([hist(idx,mask,288) for mask in
+        [hard&boundary,hard&event&(ordinal==1)]+[close&(post_o==k) for k in
+        (rb.NONEXPOSED,rb.SAFE,rb.UNSAFE,rb.OTHER,rb.TERMINAL,rb.INVALID,rb.CENSORED)]],axis=-1)
+    bad=bad|xp.any(counts!=expected_counts)
     a0,e0,no,s,u,o,t,iv,c0=(counts[:,j] for j in range(9))
     bad=bad|xp.any(left[:,0]+a0!=e0+no+right[:,0])|xp.any(left[:,1]+e0!=s+u+o+t+iv+c0+right[:,1])
     totals=counts.reshape(24,12,9).sum(axis=1)
@@ -303,9 +313,23 @@ def project_original_guard_source(base):
     result=base.replace(old,new,1).replace(hold,newhold,1)
     require(result.replace(new,old,1).replace(newhold,hold,1)==base,'GUARD_REVERSE')
     tree=ast.parse(result); compile(tree,'<R4 held original guard>','exec')
-    # A mere textual HOLD in a comment or dead branch is not sufficient.
-    parents=[n for n in ast.walk(tree) if isinstance(n,ast.FunctionDef) and any(isinstance(z,ast.Raise) and isinstance(z.exc,ast.Call) and isinstance(z.exc.func,ast.Name) and z.exc.func.id=='RuntimeError' and len(z.exc.args)==1 and isinstance(z.exc.args[0],ast.Constant) and z.exc.args[0].value=='SCPHC_R4_ORIGINAL_GENERATED_EXECUTION_HELD' for z in n.body)]
-    require(len(parents)==1,'GUARD_UNCONDITIONAL_HOLD')
+    # Bind the direct HOLD to the same top-level function that owns the
+    # guarded update. A separate dummy function cannot authorize projection.
+    def direct_hold(node):
+        return [z for z in node.body if isinstance(z,ast.Raise) and ast.unparse(z)==newhold]
+    owners=[n for n in tree.body if isinstance(n,ast.FunctionDef) and
+            any(isinstance(z,ast.ImportFrom) and z.module=='research.active_recovery.scphc_r4_variant' and
+                any(k.name=='guarded_original_batch' and k.asname=='actual_batch' for k in z.names) for z in ast.walk(n))]
+    require(len(owners)==1 and len(direct_hold(owners[0]))==1,'GUARD_UNCONDITIONAL_HOLD')
+    guard_nodes=[n for n in ast.walk(owners[0]) if isinstance(n,ast.FunctionDef) and
+                 any(isinstance(z,ast.Assign) and any(isinstance(k,ast.Name) and k.id=='r12_bad' for k in z.targets) for z in n.body)]
+    require(len(guard_nodes)==1,'GUARD_FUNCTION_SCOPE')
+    g=guard_nodes[0]
+    require(direct_hold(owners[0])[0].lineno<g.lineno,'GUARD_UNCONDITIONAL_HOLD')
+    updates=[n for n in g.body if isinstance(n,ast.FunctionDef) and n.name=='r12_update']
+    conds=[n for n in ast.walk(g) if isinstance(n,ast.Call) and ast.unparse(n.func)=='jax.lax.cond' and
+           len(n.args)==4 and [ast.unparse(k) for k in n.args]==['r12_valid','r12_update','r12_reject','None']]
+    require(len(updates)==len(conds)==1 and any(isinstance(n,ast.Call) and ast.unparse(n.func)=='running_statistics.update' for n in ast.walk(updates[0])),'GUARD_FUNCTION_SCOPE')
     return result
 
 
@@ -313,3 +337,72 @@ def generated_original_held_source(raw):
     from . import scphc_r3_binding as rb
     base,original=rb.generated_held_source(raw)
     return project_original_guard_source(base),original
+
+
+def bind_held_original_namespace(ns, workers, inherited_generator):
+    """Bind the private generator only to the two explicitly held R3 routes."""
+    import ast
+    expected={'ptr_clear_lat_worker':'HARD30_WORKER_EXECUTION_HELD',
+              'ptr_clear_lat_runtime_main':'HARD30_SUPERVISOR_EXECUTION_HELD'}
+    require(ns.get('ptr_clear_lat_guarded_generated_source') is inherited_generator,'WORKER_GENERATOR')
+    for name,marker in expected.items():
+        source=workers[name];tree=ast.parse(source)
+        functions=[n for n in tree.body if isinstance(n,ast.FunctionDef) and n.name==name]
+        require(len(functions)==1,'WORKER_SOURCE')
+        holds=[z for z in functions[0].body if isinstance(z,ast.Raise) and
+               ast.unparse(z)==f'raise RuntimeError({marker!r})']
+        require(len(holds)==1 and ns[name].__globals__ is ns,'WORKER_HOLD')
+        # These generated functions are compiled from the same exact source.
+        # The namespace must retain the historical held code, not a live alias.
+        import types
+        codes=[z for z in compile(source,ns[name].__code__.co_filename,'exec').co_consts
+               if isinstance(z,types.CodeType) and z.co_name==name]
+        require(len(codes)==1 and codes[0]==ns[name].__code__,'WORKER_CODE')
+    require('ptr_clear_lat_guarded_generated_source' in workers['ptr_clear_lat_worker'],'WORKER_CALLSITE')
+    ns['ptr_clear_lat_guarded_generated_source']=generated_original_held_source
+    return ns
+
+
+def held_original_admission_manifest(root,search_path):
+    """Exact target source-only extension of the existing R3 admission.
+
+    No environment construction, PPO, normalizer, marker or dispatch. Keep
+    production and numerical blockers explicit even on a static PASS.
+    """
+    import hashlib
+    import subprocess
+    from pathlib import Path
+    from importlib.machinery import PathFinder
+    from . import scphc_r3_binding as rb
+    import m463_push_ppo_train as trainer
+    root=Path(root).resolve()
+    old=rb.held_admission_manifest(root,search_path)
+    require(trainer.ssrpc_static_no_native(),'R4_ADMISSION_PREIMPORT')
+    git=lambda *args:subprocess.check_output(['git',*args],cwd=root,timeout=30).decode().strip()
+    head=git('rev-parse','HEAD')
+    require(head==old['head'] and not git('status','--porcelain','--untracked-files=no'),'R4_ADMISSION_HEAD')
+    pins={}
+    for name in ('scphc_r4a.py','scphc_r4b73.py','scphc_r4b8.py','scphc_r4c.py','scphc_r4_variant.py',
+                 'test_scphc_r4a.py','test_scphc_r4b73.py','test_scphc_r4b8.py','test_scphc_r4c.py','test_scphc_r4_variant.py'):
+        path='research/active_recovery/'+name
+        raw=(root/path).read_bytes();blob=hashlib.sha1(b'blob '+str(len(raw)).encode()+b'\0'+raw).hexdigest()
+        require(blob==git('rev-parse',head+':'+path),'R4_ADMISSION_SOURCE '+name)
+        compile(raw,'<R4 '+name+'>','exec');pins[name]=blob
+    spec=PathFinder.find_spec('brax',search_path)
+    require(spec is not None and spec.origin is not None,'R4_ADMISSION_BRAX')
+    raw=(Path(spec.origin).resolve().parent/'training/agents/ppo/train.py').read_bytes()
+    base,pin=rb.generated_held_source(raw)
+    sha=lambda s:hashlib.sha256(s.encode('utf8')).hexdigest()
+    require(sha(base)==old['generated_sha256'] and pin==old['brax_sha256'],'R4_ADMISSION_R3_GENERATOR')
+    generated=project_original_guard_source(base)
+    workers=rb.held_worker_sources(root,rb.initial_levels())
+    require({k:sha(v) for k,v in workers.items()}==old['workers'],'R4_ADMISSION_WORKER_PIN')
+    ns=bind_held_original_namespace(rb.held_worker_namespace(root,rb.initial_levels()),workers,rb.generated_held_source)
+    require(ns['ptr_clear_lat_guarded_generated_source'] is generated_original_held_source,'R4_ADMISSION_WORKER_BIND')
+    require(trainer.ssrpc_static_no_native() and git('rev-parse','HEAD')==head and
+            not git('status','--porcelain','--untracked-files=no'),'R4_ADMISSION_POST')
+    return dict(status='SCPHC_R4_ORIGINAL_SOURCE_MANIFEST_HELD',head=head,source_blobs=pins,
+                r3_manifest=old,generated_sha256=sha(generated),worker_generator_bound=True,
+                variant_native_verified=False,native_verified=False,full_regression_verified=False,
+                numerical_approved=False,resource_verified=False,production_authorized=False,
+                fit=0,native=0,ppo_sgd=0)
