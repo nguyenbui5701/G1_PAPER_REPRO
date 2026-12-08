@@ -80,6 +80,26 @@ class TestQualification(unittest.TestCase):
             return patch(s,edits).replace('prepared_env_state','env')
         with self.assertRaisesRegex(ValueError,'ENV_BINDING'):
             q.project_qualification(base,shadow_environment)
+        # Equivalent formatting must pass across Python AST unparser versions.
+        def parenthesized(s,edits):
+            return patch(s,edits).replace('prepared_env_state,r4_state=r4_prepare_fn',
+                                          '(prepared_env_state, r4_state) = r4_prepare_fn')
+        self.assertIn('(prepared_env_state, r4_state)',q.project_qualification(base,parenthesized))
+        # Verify the guard rejects semantic changes, not formatting.
+        for original,replacement,label in (
+            ('r4_prepare_fn(carry[1],1,chunk)','r4_prepare_fn(carry[0],1,chunk)','PREPARED_STATE_BINDING'),
+            ('r4_prepare_fn(carry[1],1,chunk)','r4_prepare_fn(carry[1],2,chunk)','PREPARED_STATE_BINDING'),
+            ('r4_prepare_fn(carry[1],1,chunk)','r4_prepare_fn(carry[1],1,n)','PREPARED_STATE_BINDING'),
+            ('carry=(carry[0],prepared_env_state,carry[2],r4_state)','carry=(carry[0],carry[1],carry[2],r4_state)','PREPARED_STATE_BINDING'),
+            ('carry=(carry[0],prepared_env_state,carry[2],r4_state)','carry=(carry[0],prepared_env_state,carry[0],r4_state)','PREPARED_STATE_BINDING'),
+            ('for chunk,n in enumerate','for n,chunk in enumerate','ENV_BINDING'),
+        ):
+            with self.subTest(replacement=replacement):
+                def mutated(s,edits):
+                    z=patch(s,edits);self.assertEqual(z.count(original),1)
+                    return z.replace(original,replacement,1)
+                with self.assertRaisesRegex(ValueError,label):
+                    q.project_qualification(base,mutated)
     def test_file_sha(self):
         import tempfile
         from pathlib import Path
