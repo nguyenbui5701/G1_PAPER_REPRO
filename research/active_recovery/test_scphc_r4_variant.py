@@ -140,8 +140,8 @@ class TestVariant(unittest.TestCase):
             carry={k:xp.full((n,),z,i) for k,z in zip(rb.CARRY,(-1,0,rb.INACTIVE,0,0,0,0))}
             info=dict(steps=xp.zeros(n,i),rng=keys,ext_cdf=cdf,ext_prepared=prep,ext_carry=prep,ext_baseline_command=xp.zeros((n,3),f),command=cmd,sc3_carry=carry,sc3_active_table=xp.ones((n,24),i),sc3_half_now=xp.ones(n,i))
             obs=dict(state=obs,privileged_state=obs)
-            def preview(s,o,active=1,half=1):
-                return v.preview_original_pre_policy(jax,xp,s,o,active_table=xp.full((24,),active,i),half_now=half)
+            def preview(s,o,active=1,half=1,done=None,cdf=None):
+                return v.preview_original_pre_policy(jax,xp,s,o,xp.zeros(n,f) if done is None else done,active_table=xp.full((24,),active,i),half_now=half,expected_cdf=info['ext_cdf'][0] if cdf is None else cdf)
             q=preview(info,obs)
             self.assertFalse(bool(xp.any(q['bad'])));self.assertGreater(int(xp.sum(hard)),0)
             for j,k in enumerate(keys):
@@ -150,6 +150,12 @@ class TestVariant(unittest.TestCase):
                 if hard[j]:self.assertEqual(int(q['sc3_pre_level'][j]),v.r.select_level(v.r.level_cdf(1),float(draw)))
             self.assertTrue(bool(xp.all(preview(info,obs,active=3)['bad'])))
             self.assertTrue(bool(xp.all(preview(info,obs,half=2)['bad'])))
+            reset=preview(dict(info,steps=xp.full((n,),500,i)),obs,done=xp.ones(n,f))
+            self.assertFalse(bool(xp.any(reset['bad'])))
+            np.testing.assert_array_equal(reset['h4_boundary'],q['h4_boundary'])
+            np.testing.assert_array_equal(reset['sc3_pre_level'],q['sc3_pre_level'])
+            self.assertTrue(bool(xp.all(preview(info,obs,cdf=info['ext_cdf'][0].at[2,0].set(.1))['bad'])))
+            self.assertTrue(bool(xp.all(preview(info,obs,done=xp.full((n,),2.,f))['bad'])))
             z=preview(dict(info,sc3_active_table=xp.full((n,24),3,i)),obs,active=3)
             self.assertGreater(int(v.compact_pre_policy_check(xp,z,q)['bad_count']),0)
             self.assertEqual(int(v.compact_pre_policy_check(xp,z,q)['accepted_hard_boundaries']),0)

@@ -143,7 +143,7 @@ def check_pending(pending, stop):
                 for s in pending.values()), 'OVERDUE_PENDING')
 
 
-def preview_original_pre_policy(jax, xp, info, obs, *, active_table, half_now):
+def preview_original_pre_policy(jax, xp, info, obs, done, *, active_table, half_now, expected_cdf):
     """Pure batched R3 reference from real pre-state fields; no command writes.
 
     Must be called AFTER chunk context installation and wrapper preparation,
@@ -155,9 +155,13 @@ def preview_original_pre_policy(jax, xp, info, obs, *, active_table, half_now):
     except ImportError:
         import scphc_r3_binding as rb
     i,f=xp.int32,xp.float32
-    clock=info['steps'] if 'steps' in info else info['m463_age']
-    require(clock.ndim==1 and clock.dtype==i, 'PRE_CLOCK_SCHEMA')
-    n=clock.shape[0]; boundary=clock==0
+    # Pinned wrapper prepares on done; inner EpisodeWrapper clears steps
+    # before the next native call. Do not confuse outer and native clocks.
+    require('steps' in info, 'PRE_WRAPPER_CLOCK')
+    clock=info['steps']
+    require(clock.ndim==1 and clock.dtype==i and done.shape==clock.shape and
+            done.dtype in (i,f,xp.bool_), 'PRE_CLOCK_SCHEMA')
+    n=clock.shape[0]; boundary=(clock==0)|(done!=0)
     require(info['sc3_active_table'].shape==(n,24) and info['sc3_active_table'].dtype==i and
             info['sc3_half_now'].shape==(n,) and info['sc3_half_now'].dtype==i, 'PRE_CONTEXT_SCHEMA')
     require(active_table.shape==(24,) and active_table.dtype==i and
@@ -166,17 +170,22 @@ def preview_original_pre_policy(jax, xp, info, obs, *, active_table, half_now):
     actor,critic=obs['state'],obs['privileged_state']
     require(shadow.shape==native.shape==(n,3) and shadow.dtype==native.dtype==f and
             all(x.ndim==2 and x.shape[0]==n and x.shape[1]>=12 and x.dtype==f for x in (actor,critic)), 'PRE_COMMAND_SCHEMA')
-    require(info['ext_cdf'].shape==(n,6,12) and info['ext_cdf'].dtype==f, 'PRE_CDF_SCHEMA')
+    require(info['ext_cdf'].shape==(n,6,12) and info['ext_cdf'].dtype==f and
+            expected_cdf.shape==(6,12) and expected_cdf.dtype==f, 'PRE_CDF_SCHEMA')
     for name,fields in (('ext_prepared',ext.CARRY),('ext_carry',ext.CARRY),('sc3_carry',rb.CARRY)):
         require(set(info[name])==set(fields) and all(info[name][k].shape==(n,) and info[name][k].dtype==i for k in fields), 'PRE_CARRY_SCHEMA')
     legacy=xp.argmin(xp.sum(xp.abs(xp.asarray(ext.COMMANDS[:6],f)[None,:,:]-shadow[:,None,:]),axis=-1),axis=-1).astype(i)
-    new,valid=jax.vmap(lambda k,m,cdf:ext.prepare_assignment(jax,xp,k,m,cdf))(info['rng'],legacy,info['ext_cdf'])
+    new,valid=jax.vmap(lambda k,m:ext.prepare_assignment(jax,xp,k,m,expected_cdf))(info['rng'],legacy)
     source={k:xp.where(boundary,new[k],info['ext_carry'][k]) for k in ext.CARRY}
     draw=jax.vmap(lambda k:jax.random.uniform(jax.random.fold_in(jax.random.split(k,8)[1],31001),(),dtype=f))(info['rng'])
     p,m=source['profile'],source['motion']; hard=p>=2
     active=xp.where(hard,active_table[rb.cell_index(xp,p,m)],-1).astype(i)
     half=xp.full((n,),half_now,i); pre=rb.assignment(xp,info['sc3_carry'],boundary,p,m,active,half,draw)
-    bad=(clock<0)|~xp.all(xp.isfinite(shadow),axis=-1)|~xp.all(xp.isfinite(native),axis=-1)
+    bad=(clock<0)|((done!=0)&(done!=1))|~xp.all(xp.isfinite(shadow),axis=-1)|~xp.all(xp.isfinite(native),axis=-1)
+    delta=expected_cdf-xp.concatenate((xp.zeros((6,1),f),expected_cdf[:,:-1]),axis=1)
+    support=xp.where(xp.arange(6)[:,None]==3,xp.arange(12)[None,:]>=6,xp.arange(12)[None,:]<6)
+    bad=bad|~xp.all(xp.isfinite(expected_cdf))|xp.any(xp.where(support,delta<=0,delta!=0))|xp.any(expected_cdf[:,-1]!=1)
+    bad=bad|xp.any(info['ext_cdf']!=expected_cdf[None,:,:],axis=(1,2))
     bad=bad|(boundary&~valid)|~ext.selection_valid(xp,p,m,xp.zeros_like(draw))|((half<1)|(half>2))
     bad=bad|xp.any((active_table<0)|(active_table>4))
     bad=bad|xp.any(info['sc3_active_table']!=active_table[None,:],axis=-1)|(info['sc3_half_now']!=half)

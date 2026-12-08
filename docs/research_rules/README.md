@@ -67,3 +67,5 @@ Follow EDIT-FIRST; report evidence, limits, GO/NO-GO and exact next step. No run
 **Latest R4 integrated held review (2026-12-08 ICT):** [R4 B73 and original-epoch reader review](SCPHC_R4_B73_HELD_TREATMENT.md). Scoped CPU9/9; original-only A/C host route, B73 canonical binding and cohort audit; numerical/variant/native/production HOLD. No new runtime GO.
 
 **Latest mixed variant lifecycle review (2026-12-08 ICT):** [R4 held reader and cohort quota preview](SCPHC_R4_B73_HELD_TREATMENT.md). CPU10/10 scoped, host mixed partition only; parity quota unapproved; native/empirical/production HOLD.
+
+**Latest R4 technical risk fix (2026-12-08 ICT):** [held deadline and original pre-policy RNG/context reference](SCPHC_R4_B73_HELD_TREATMENT.md). Targeted CPU/JAX6/6; no native route or numerical approval. B8 empirical and production HOLD.
