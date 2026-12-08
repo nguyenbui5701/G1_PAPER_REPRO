@@ -1,0 +1,67 @@
+import copy
+import unittest
+import numpy as np
+try:
+    from . import scphc_r4_learning as l
+except ImportError:
+    import scphc_r4_learning as l
+
+
+def fixture():
+    x = {k: np.zeros(4, np.int32) for k in ('ext_pre_profile', 'ext_pre_motion', 'r4_variant', 'sc3_pre_level',
+         'ext_pre_age', 'ext_post_count', 'ext_post_last', 'sc3_pre_outcome', 'ext_row_executed',
+         'iarl_post_valid', 'ptr_coherent', 'r12_terminal', 'r12_timeout', 'h4_changed', 'h4_refresh',
+         'ext_row_outcome', 'iarl_safe', 'r12_ctrl_excess', 'r12_joint_excess', 'r12_force_excess', 'r12_foot_foot')}
+    x.update(ext_pre_profile=np.array([2, 2, 3, 3], np.int32), ext_pre_motion=np.array([5, 5, 7, 7], np.int32),
+             r4_variant=np.array([0, 12, 0, 14], np.int32), ext_pre_age=np.array([190, 191, 400, 400], np.int32),
+             ext_post_count=np.array([0, 0, 2, 2], np.int32), ext_post_last=np.array([0, 0, 309, 309], np.int32),
+             iarl_post_valid=np.ones(4, np.int32), ptr_coherent=np.ones(4, np.int32), iarl_safe=np.array([1, 0, 1, 1], np.int32),
+             r12_ctrl_excess=np.array([0, 1, 0, 0], np.int32), iarl_post_sample=np.ones((4, 20), np.float32),
+             ptr_tilt=np.zeros(4, np.float32), iarl_track_l=np.array([1, .2, .2, 1], np.float32),
+             iarl_track_a=np.array([.75, .2, .75, .75], np.float32), r12_terminal=np.array([0, 0, 0, 1], np.int32))
+    return x
+
+
+def reduce(x, accepted=True):
+    return l.reduce_ticks(np, x, load=.05, track_l=.85, track_a=.52, accepted=np.asarray(accepted))
+
+
+class LearningTests(unittest.TestCase):
+    def test_phase_overlap(self):
+        z, bad = reduce(fixture()); self.assertFalse(bad); l.read_ticks(np, z, 4)
+        self.assertEqual(int(z[0, 0, 1, 3]), 1)
+        self.assertEqual(z[1, 0, 1, [1, 6, 12, 13]].tolist(), [1, 1, 1, 1])
+        self.assertEqual(z[2, 0, 2, [3, 4, 5]].tolist(), [0, 1, 0])
+        self.assertEqual(z[3, 0, 2, :2].tolist(), [1, 0])
+    def test_reject(self):
+        z, bad = reduce(fixture(), False); self.assertFalse(bad); self.assertFalse(z.any())
+        x = fixture(); x['r4_variant'][1] = 14
+        z, bad = reduce(x); self.assertTrue(bad); self.assertFalse(z.any())
+    def test_host_mutation(self):
+        z, _ = reduce(fixture()); z[0, 0, 1, 6] = 1
+        with self.assertRaises(ValueError): l.read_ticks(np, z, 4)
+    def test_physical(self):
+        x = fixture(); x['q4_request'] = np.zeros((4, 29), np.float32); x['q4_ctrl'] = x['q4_request'].copy()
+        x['q4_request'][0, 5] = -.5; x['q4_request'][0, 11] = .75
+        rng = np.tile([-.25, .25], (29, 1)); limited = np.ones(29, np.int32)
+        result = l.physical_rows(np, x, rng, limited)[0, 0]
+        self.assertEqual(result['request']['any_excess'], 1)
+        self.assertEqual(result['request']['low_max'][5], .25)
+        self.assertEqual(result['request']['high_max'][11], .5)
+        self.assertEqual(result['stored']['any_excess'], 0)
+        x['q4_ctrl'][0, 0] = np.nan
+        with self.assertRaises(ValueError): l.physical_rows(np, x, rng, limited)
+    def test_chain(self):
+        z, _ = reduce(fixture()); host = dict(index=1, source='TRAIN', committed=True, guarded=True, previous_sha256=None)
+        host['sha256'] = l.receipt_sha(host); row = l.learning_receipt(np, z, host, [])
+        self.assertEqual(l.read_learning_prefix(np, [row], [host])['receipt_count'], 1)
+        altered = copy.deepcopy(row); altered['ticks'][0][0][0][0] += 1
+        with self.assertRaises(ValueError): l.read_learning_prefix(np, [altered], [host])
+    def test_jit(self):
+        import jax, jax.numpy as jnp
+        x = fixture(); want, _ = reduce(x)
+        fn = jax.jit(lambda data: l.reduce_ticks(jnp, data, load=.05, track_l=.85, track_a=.52, accepted=jnp.asarray(True)))
+        got, bad = fn({k: jnp.asarray(v) for k, v in x.items()})
+        self.assertFalse(bool(bad)); np.testing.assert_array_equal(got, want)
+
+if __name__ == '__main__': unittest.main()
