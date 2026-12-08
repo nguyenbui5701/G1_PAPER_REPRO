@@ -69,3 +69,5 @@ Follow EDIT-FIRST; report evidence, limits, GO/NO-GO and exact next step. No run
 **Latest mixed variant lifecycle review (2026-12-08 ICT):** [R4 held reader and cohort quota preview](SCPHC_R4_B73_HELD_TREATMENT.md). CPU10/10 scoped, host mixed partition only; parity quota unapproved; native/empirical/production HOLD.
 
 **Latest R4 technical risk fix (2026-12-08 ICT):** [held deadline and original pre-policy RNG/context reference](SCPHC_R4_B73_HELD_TREATMENT.md). Targeted CPU/JAX6/6; no native route or numerical approval. B8 empirical and production HOLD.
+
+**Latest R4 compact pre-SGD guard (2026-12-08 ICT):** [original-only held generator projection and fixture review](SCPHC_R4_B73_HELD_TREATMENT.md). Scoped CPU/JAX9/9; actual pinned generated source, variant/native and B8 numerical HOLD. No execution authority.

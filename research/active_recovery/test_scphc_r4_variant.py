@@ -182,7 +182,7 @@ def compact_fixture():
     # Four lanes x three ticks: nonexposed close, exposed close, original
     # legacy event still pending, ordinary lane. Actual masks only.
     i=np.int32;f=np.float32
-    x={k:np.zeros((4,3),i) for k in ('ext_pre_profile','ext_pre_motion','ext_pre_count','ext_post_count','sc3_pre_level','sc3_pre_half','sc3_pre_outcome','sc3_post_outcome','h4_boundary','m463_event','m463_direction','ext_row_executed','ext_row_actual_direction','ext_row_outcome')}
+    x={k:np.zeros((4,3),i) for k in ('ext_pre_profile','ext_pre_motion','ext_pre_count','ext_post_count','sc3_pre_level','sc3_pre_half','sc3_pre_outcome','sc3_post_outcome','h4_boundary','m463_event','m463_direction','ext_row_executed','ext_row_actual_direction','ext_row_outcome','sc3_pre_old_chain','h4_tick_kind','h4_tick_age','h4_tick_survived','ext_pre_age','sc3_post_cal_streak')}
     x['ext_pre_profile'][:3]=2;x['ext_pre_motion'][:3]=5
     x['sc3_pre_level'][:3]=1;x['sc3_pre_level'][2]=5;x['sc3_pre_level'][3]=-1
     x['sc3_pre_half'][:3]=1;x['sc3_pre_outcome'][3]=rb.INACTIVE;x['sc3_post_outcome'][3]=rb.INACTIVE
