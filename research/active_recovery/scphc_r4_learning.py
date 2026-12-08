@@ -180,7 +180,7 @@ def learning_receipt(np, counts, host_row, previous, *, physical=None, model=Non
     elif prior is not None: require('model' not in prior, 'MODEL_CHAIN')
     if windows is not None:
         require(model is not None, 'WINDOW_MODEL')
-        validate_window_records(np, windows, (index-1)%4+1, z)
+        validate_window_records(np, windows, (index-1)%4+1, z, physical=(c,s))
         row['windows'] = windows
     if prior is not None: require(('windows' in prior) == (windows is not None), 'WINDOW_CHAIN')
     row['sha256'] = receipt_sha(row)
@@ -253,7 +253,7 @@ def attach_held_learning_callbacks(np, jax, controller, callbacks, report, repor
                                          jax.device_get(p.pop('learning_physical_sums')), ticks, cap)
                 require({'learning_window_rows','learning_window_vy'} <= set(p), 'WINDOW_PAYLOAD_MISSING')
                 windows = window_sparse(np, jax.device_get(p.pop('learning_window_rows')),
-                                        jax.device_get(p.pop('learning_window_vy')), chunk, ticks)
+                                        jax.device_get(p.pop('learning_window_vy')), chunk, ticks, physical=physical)
             pending = (ticks, physical, windows)
             controller.commit(training, state, epoch, chunk, metrics, all_packed, r4_state, p)
             require(len(rows) == len(controller.rows), 'LEARNING_COMMIT_EDGE')
@@ -620,21 +620,22 @@ def reduce_windows(xp, x, start_tick, *, load, track_l, track_a, accepted):
     return (xp.where(bad,0,rows),xp.where(bad,0,velocity)),bad
 
 
-def window_sparse(np, rows, velocity, chunk, ticks):
+def window_sparse(np, rows, velocity, chunk, ticks, *, physical=None):
     r, v = np.asarray(rows), np.asarray(velocity)
     require(r.shape == (8192,2,10,WINDOW_COLS) and r.dtype.kind in 'iu' and v.shape == r.shape[:-1]
             and v.dtype.kind == 'f' and np.isfinite(v).all(), 'WINDOW_PAYLOAD')
     present = r[...,0] == 1
     require(np.isin(r[...,0],(0,1)).all() and not r[~present].any() and not v[~present].any(), 'WINDOW_ALIAS')
     records = [[int(l),int(p),int(k),*map(int,r[l,p,k,1:]),float(v[l,p,k])] for l,p,k in np.argwhere(present)]
-    validate_window_records(np,records,chunk,ticks)
+    validate_window_records(np,records,chunk,ticks,physical=physical)
     return records
 
 
-def validate_window_records(np, records, chunk, ticks):
+def validate_window_records(np, records, chunk, ticks, *, physical=None):
     require(type(chunk) is int and 1 <= chunk <= 4 and type(records) is list and len(records) <= 8192*20,'WINDOW_RECORDS')
     start, end = (0,160,320,480)[chunk-1],(160,320,480,608)[chunk-1]
     z = np.zeros(SHAPE,np.int64); seen=set()
+    velocity=np.zeros((4,6,2,4),np.float64); positive=np.zeros((4,6,2),np.int64)
     for row in records:
         require(type(row) is list and len(row)==12 and all(type(k) is int for k in row[:-1]) and type(row[-1]) is float and np.isfinite(row[-1]),'WINDOW_ROW')
         l,p,k,t,a,g,level,flags,outcome,age,last,vy = row
@@ -643,11 +644,26 @@ def validate_window_records(np, records, chunk, ticks):
         key=(l,p,k);require(key not in seen,'WINDOW_DUPLICATE');seen.add(key)
         b=z[g-1,level-1,p+1];b[0]+=1
         if flags&256:
+            require(float(np.float32(vy))==vy,'WINDOW_VELOCITY_F32')
+            target=WINDOW_TARGETS[g-1]; aligned=vy*np.sign(target)
+            velocity[g-1,level-1,p]+=(vy,abs(vy),abs(vy-float(np.float32(target))),abs(vy)+abs(target))
+            positive[g-1,level-1,p]+=aligned>0
             unsafe=bool(flags&512); reason=flags&255
             require(unsafe==bool(reason&15),'WINDOW_UNSAFE')
             b[1]+=1;b[2]+=unsafe;b[3]+=not (unsafe or reason&240);b[4]+=not (unsafe or reason&63);b[5]+=not (reason&192)
             for j in range(8): b[6+j]+=bool(reason&(1<<j))
     require(np.array_equal(z[:,:,1:],np.asarray(ticks)[:,:,1:]),'WINDOW_TICK_BIND')
+    if physical is not None:
+        c,s=map(np.asarray,physical)
+        require(c.shape==PHYS_COUNT_SHAPE and s.shape==PHYS_SUM_SHAPE,'WINDOW_PHYSICAL_SCHEMA')
+        require(np.array_equal(positive,c[:,:,1:,-1]),'WINDOW_DIRECTION_COUNT_BIND')
+        # Forward-error bound for float32 subtraction/scatter plus <=5 chunk
+        # sums, not a new scientific threshold. Host sums use float64.
+        n=z[:,:,1:,1].astype(np.float64); u=np.finfo(np.float32).eps/2
+        gamma=(n+6)*u/(1-(n+6)*u)
+        for j,ref,absolute in ((280,0,1),(283,2,3)):
+            expected=velocity[...,ref]; bound=gamma*velocity[...,absolute]+(n+6)*float(np.finfo(np.float32).smallest_subnormal)
+            require(np.all(np.abs(s[:,:,1:,j]-expected)<=bound),'WINDOW_VELOCITY_SUM_BIND')
     return True
 
 
