@@ -307,6 +307,19 @@ def run_child(root,out,auth,role,deadline):
             p.stdout.close();log.flush();os.fsync(log.fileno())
 
 
+def preflight(root,auth):
+    """Read-only checks in the same launcher invocation, before consumption."""
+    import m463_push_ppo_train as t
+    req(l.L1_ROLE not in os.environ and l.L1_BOOT not in os.environ,'PREFLIGHT_ROLE')
+    l.controlled_reservation_status(root)
+    out=root/l.L1_OUTPUT
+    req(out.parent.is_dir() and not out.parent.is_symlink() and shutil.disk_usage(out.parent).free>=2*1024**3+OUTPUT_CAP+4*LOG_CAP,'PREFLIGHT_DISK')
+    req(authorize(root)==auth and t.ssrpc_static_no_native(),'PREFLIGHT_AUTH')
+    verify_prior(root);t.ptr_clear_bootstrap(args_for(root))
+    req(t.ssrpc_bootstrap_identity(root)==BOOT and t.ssrpc_static_no_native(),'PREFLIGHT_BOOT')
+    print('R4_L1_READONLY_PREFLIGHT_PASS',flush=True)
+
+
 def supervisor(root,auth):
     out=root/l.L1_OUTPUT
     req(l.L1_ROLE not in os.environ and l.L1_BOOT not in os.environ and os.environ.get('R4_L1_LAUNCHER_PID')==str(os.getppid()),'OUTER_ROLE')
@@ -341,12 +354,13 @@ def supervisor(root,auth):
 
 def main(argv):
     import m463_push_ppo_train as t
-    root=Path(__file__).resolve().parents[2];req(len(argv)==1 and argv[0] in ('supervisor','focused','producer','reader'),'CLI')
+    root=Path(__file__).resolve().parents[2];req(len(argv)==1 and argv[0] in ('preflight','supervisor','focused','producer','reader'),'CLI')
     role=argv[0];auth=authorize(root);out=root/l.L1_OUTPUT
     # Reject conflicting legacy dispatch flags rather than silently redirecting.
     foreign={k for k in os.environ if k.endswith(('_CHILD_ROLE','_BOOTSTRAP_SHA256'))}-{l.L1_ROLE,l.L1_BOOT}
     req(not foreign,'LEGACY_ROLE_CONFLICT')
     req(t.ssrpc_static_no_native() and t.ssrpc_bootstrap_identity(root)==BOOT,'BOOTSTRAP')
+    if role=='preflight':return preflight(root,auth)
     if role=='supervisor':return supervisor(root,auth)
     req(os.environ.get(l.L1_ROLE)==role and os.environ.get(l.L1_BOOT)==BOOT and read_json(out/'attempt.json')==attempt(root,auth),'CHILD_ROLE')
     import ctypes
@@ -360,9 +374,9 @@ def main(argv):
         req(jax.__version__==jaxlib.__version__=='0.4.35' and jax.default_backend()=='cpu','FOCUSED_BACKEND')
         from . import test_scphc_r4_learning as lt,test_scphc_r4_l1_dispatch as dt
         suite=unittest.TestSuite([unittest.defaultTestLoader.loadTestsFromModule(lt),unittest.defaultTestLoader.loadTestsFromModule(dt)])
-        req(suite.countTestCases()==25,'FOCUSED_INVENTORY')
+        req(suite.countTestCases()==27,'FOCUSED_INVENTORY')
         result=unittest.TextTestRunner(verbosity=2,failfast=True).run(suite)
-        req(result.wasSuccessful() and result.testsRun==25 and not result.skipped and not result.expectedFailures and not result.unexpectedSuccesses,'FOCUSED_RESULT')
+        req(result.wasSuccessful() and result.testsRun==27 and not result.skipped and not result.expectedFailures and not result.unexpectedSuccesses,'FOCUSED_RESULT')
     elif role=='producer':producer(root,auth)
     else:write_record(out,'reader.decision.json',read_complete(root,auth))
 
