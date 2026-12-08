@@ -1,5 +1,5 @@
 """R4Q one-use supervisor. No authority without an exact root-only Owner marker."""
-import hashlib,json,os,re,signal,subprocess,sys,time,selectors,shutil
+import ast,hashlib,json,os,re,signal,subprocess,sys,time,selectors,shutil
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -50,6 +50,34 @@ def live_worker(source):
     return replace_once(source,'    modspec.loader.exec_module(mod)\n','    modspec.loader.exec_module(mod)\n    mod.q4_runtime_gate=q4_runtime_gate\n')
 
 
+def verify_entry_abi(worker,generated):
+    """Validate the actual projected entrypoints before native reservation use."""
+    def function(source,name):
+        nodes=[n for n in ast.parse(source).body if isinstance(n,ast.FunctionDef) and n.name==name]
+        req(len(nodes)==1,'ENTRY_FUNCTION '+name);return nodes[0]
+    w=function(worker,'q4_worker');g=function(generated,'train')
+    req([a.arg for a in w.args.posonlyargs+w.args.args]==['a','auth','root','out'] and not w.args.kwonlyargs and w.args.vararg is w.args.kwarg is None,'WORKER_ABI')
+    names={a.arg for a in g.args.posonlyargs+g.args.args+g.args.kwonlyargs}
+    expected=('environment','h4x_audit_fn','m470_resume_state_path','r4_collect_fn','r4_prepare_fn','r4_reduce_fn','r4_commit_fn','ext_epoch_fn')
+    req(set(expected)<=names,'GENERATED_ABI')
+    for fn,gate,args in ((w,'q4_entry_gate',('root','out','auth')),(g,'q4_runtime_gate',expected)):
+        calls=[n.value for n in fn.body if isinstance(n,ast.Expr) and isinstance(n.value,ast.Call) and isinstance(n.value.func,ast.Name) and n.value.func.id==gate]
+        req(len(calls)==1 and not calls[0].keywords and tuple(ast.unparse(a) for a in calls[0].args)==args,'ENTRY_GATE '+gate)
+
+
+def verify_final_artifacts(out,admission,receipt,decision):
+    """Bind the independent reader's decision to exact durable artifact bytes."""
+    def pinned(name,cap):
+        p=out/name;req(p.is_file() and not p.is_symlink() and 0<p.stat().st_size<=cap,'ARTIFACT_FILE '+name)
+        return p.read_bytes()
+    generated=pinned('m463_brax_ppo_instrumented.py',LOG_CAP)
+    req(sha(generated)==admission['generated_sha256'],'FINAL_GENERATED_SHA')
+    req(receipt.get('name')=='q4_report.json','FINAL_REPORT_NAME')
+    report=pinned('q4_report.json',LOG_CAP);digest=sha(report)
+    req(type(receipt.get('bytes')) is int and len(report)==receipt['bytes'] and digest==receipt.get('sha256')==decision.get('report_sha256'),'FINAL_REPORT_SHA')
+    return dict(generated_sha256=sha(generated),report_sha256=digest)
+
+
 def predecessor(root):
     """Verify accepted B6 completion; never close or reuse its consumed marker."""
     from . import scphc_r4_qualification as q
@@ -98,6 +126,7 @@ def admitted_sources(root,auth):
     raw=(Path(br.origin).resolve().parent/'training/agents/ppo/train.py').read_bytes()
     ns,held=q.held_runtime_namespace(root,js);gen,pin=q.generated_qualification_held_source(raw)
     worker=live_worker(held);generated=live_generated(gen)
+    verify_entry_abi(worker,generated)
     req(t.ssrpc_static_no_native(),'ADMISSION_POSTIMPORT')
     return ns,worker,generated,pin,prior
 
@@ -192,11 +221,12 @@ def supervisor(root,auth):
         req(q.read_record(out,'dispatch.sources.json')==q.read_record(out,'admission.json'),'DISPATCH_SOURCE_BIND')
         run_child(root,out,auth,'reader',deadline)
         decision=q.read_record(out,'reader.decision.json');req(decision['status']=='FROZEN_QUALIFICATION_EVIDENCE_REPLAYED' and decision['mastery'] is None and decision['production_authorized'] is False,'READER_DECISION')
+        final=verify_final_artifacts(out,q.read_record(out,'admission.json'),q.read_record(out,'q4_report.receipt.json'),decision)
         req(authorize(root)==auth,'FINAL_AUTH')
         expected={'attempt.json','admission.json','dispatch.sources.json','worker.started.json','m463_brax_ppo_instrumented.py','focused.log','producer.log','reader.log','template_reset_before.json','restore_reset_before.json','q4_report.json','q4_report.receipt.json','reader.decision.json'}
         for i in range(1,20):expected.update((f'q4_attempt_{i:02d}.json',f'q4_unroll_{i:02d}.npz',f'q4_unroll_{i:02d}.receipt.json'))
         files=list(out.iterdir());req({p.name for p in files}==expected and all(p.is_file() and not p.is_symlink() for p in files) and sum(p.stat().st_size for p in files)+65536<=q.RAW_CAP,'FINAL_INVENTORY')
-        q.write_record(out,'supervisor.terminal.json',dict(status='COMPLETE_PENDING_SA_REVIEW',authorization=auth,decision_sha256=sha((out/'reader.decision.json').read_bytes()),production_authorized=False))
+        q.write_record(out,'supervisor.terminal.json',dict(status='COMPLETE_PENDING_SA_REVIEW',authorization=auth,decision_sha256=sha((out/'reader.decision.json').read_bytes()),**final,production_authorized=False))
     except BaseException as exc:
         try:partial=partial_prefix(out)
         except Exception as e:partial=dict(status='STOP_PREFIX_UNVERIFIED',error=repr(e)[:1024])
@@ -221,8 +251,8 @@ def main(argv):
         from . import test_scphc_r4q_dispatch as tests,test_scphc_r4_qualification as qt
         suite=unittest.defaultTestLoader.loadTestsFromModule(tests)
         suite.addTest(qt.TestQualification('test_b8_is_not_mastery'));suite.addTest(qt.TestQualification('test_b8_native_unsafe'))
-        req(suite.countTestCases()==5,'FOCUSED_INVENTORY')
-        result=unittest.TextTestRunner(verbosity=2).run(suite);req(result.wasSuccessful() and result.testsRun==5 and not result.skipped,'FOCUSED')
+        req(suite.countTestCases()==7,'FOCUSED_INVENTORY')
+        result=unittest.TextTestRunner(verbosity=2).run(suite);req(result.wasSuccessful() and result.testsRun==7 and not result.skipped and not result.expectedFailures and not result.unexpectedSuccesses,'FOCUSED')
     elif role=='producer':producer(root,auth)
     else:
         decision=q.read_qualified_attempt(root,out,auth);req(t.ssrpc_static_no_native(),'READER_NATIVE_IMPORT')

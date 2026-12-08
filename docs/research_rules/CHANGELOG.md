@@ -1392,3 +1392,6 @@ Owner NEXT; IARL MASTER DIRECTIVE v2.3.6 unchanged. Reviewed exact base 8d759049
 
 
 - 2026-12-08 ICT — Added isolated held R4-B8 P/R/C reader and 13 CPU tests, exact MTR evidence replay; no existing runtime, threshold, gate, reward, PPO or marker modifications.
+
+
+**2026-12-08 ICT — R4Q final pre-execution risk closure:** [review, inputs and scope](SCPHC_R4_B73_HELD_TREATMENT.md). Local dispatch5/5, integrated focused7; Owner native GO accepted within unchanged 4,980,736 transitions / 16,384 initial resets / 19 unrolls cap. Native not yet executed; B8 and production HOLD. Root-only marker lifecycle separate.

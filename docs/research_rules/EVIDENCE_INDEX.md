@@ -1762,3 +1762,6 @@ Owner NEXT; IARL MASTER DIRECTIVE v2.3.6 unchanged. Reviewed exact base 8d759049
 
 
 - 2026-12-08 ICT — R4-B8 actual held report SHA256 6572a42364023e3612affd07a0a9b91b4a82f55dc9fddf5d914294aefdbe8f2c; input MTR decision4cdb3c93d9c44974dcafdae05f5dafddb09bfd2704433ffcd5e1b186fe8fcfc0 and raw audit0feef68339d95b39bd922488f4900617b4c99ccecc138f536003cb6ba449f801; source89455f4a4576284f21a3ee27b4be722453356f95; 192 PUSH, strict4, matched146, no mastery. See SCPHC_R4_AB_REVIEW.md.
+
+
+**2026-12-08 ICT — R4Q final pre-execution risk closure:** [review, inputs and scope](SCPHC_R4_B73_HELD_TREATMENT.md). Local dispatch5/5, integrated focused7; Owner native GO accepted within unchanged 4,980,736 transitions / 16,384 initial resets / 19 unrolls cap. Native not yet executed; B8 and production HOLD. Root-only marker lifecycle separate.

@@ -1453,3 +1453,6 @@ Owner NEXT; IARL MASTER DIRECTIVE v2.3.6 unchanged. Reviewed exact base 8d759049
 
 
 - 2026-12-08 ICT — R4-B8 held P/R/C evidence reader implemented and exact 192-PUSH replay, CPU13/13 PASS, no new numerical/production approval. R4-B7.3 and R4-B8 empirical/R4-A native/R4-C HOLD. ZERO FIT/NATIVE/SGD.
+
+
+**2026-12-08 ICT — R4Q final pre-execution risk closure:** [review, inputs and scope](SCPHC_R4_B73_HELD_TREATMENT.md). Local dispatch5/5, integrated focused7; Owner native GO accepted within unchanged 4,980,736 transitions / 16,384 initial resets / 19 unrolls cap. Native not yet executed; B8 and production HOLD. Root-only marker lifecycle separate.

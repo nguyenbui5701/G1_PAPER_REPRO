@@ -123,3 +123,5 @@ Follow EDIT-FIRST; report evidence, limits, GO/NO-GO and exact next step. No run
 **R4Q exact ABI-corrected target admission:** [14/14 PASS at 67cdb8f, verified receipt](SCPHC_R4_B73_HELD_TREATMENT.md). Historical draft only; final dispatch and separate native authorization, B8 and production HOLD.
 
 **R4Q final supervisor/one-use dispatch:** [source and scope](SCPHC_R4_B73_HELD_TREATMENT.md). Local dispatch 3/3; separate marker authority and integrated exact target/native qualification pending. B8 and production HOLD.
+
+**R4Q final pre-execution risk closure:** [review and exact scope](SCPHC_R4_B73_HELD_TREATMENT.md). Local5/5, integrated focused7, Owner native GO accepted; target actual qualification pending; B8/production HOLD.

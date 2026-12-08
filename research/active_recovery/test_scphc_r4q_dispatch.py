@@ -39,4 +39,21 @@ class TestDispatch(unittest.TestCase):
                 with self.assertRaisesRegex(RuntimeError,'WATCHDOG'):d.run_child(root,root,auth,'producer',time.monotonic()+.05)
 
 
+    def test_entry_abi(self):
+        worker="def q4_worker(a,auth,root,out):\n    q4_entry_gate(root,out,auth)\n"
+        gen="def train(environment,h4x_audit_fn,m470_resume_state_path,r4_collect_fn,r4_prepare_fn,r4_reduce_fn,r4_commit_fn,ext_epoch_fn):\n    q4_runtime_gate(environment,h4x_audit_fn,m470_resume_state_path,r4_collect_fn,r4_prepare_fn,r4_reduce_fn,r4_commit_fn,ext_epoch_fn)\n"
+        d.verify_entry_abi(worker,gen)
+        with self.assertRaisesRegex(RuntimeError,'GENERATED_ABI'):d.verify_entry_abi(worker,gen.replace('ext_epoch_fn','wrong'))
+        with self.assertRaisesRegex(RuntimeError,'ENTRY_GATE'):d.verify_entry_abi(worker,gen.replace('q4_runtime_gate(environment,','q4_runtime_gate(None,'))
+    def test_final_artifact_binding(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out=Path(tmp);g=out/'m463_brax_ppo_instrumented.py';p=out/'q4_report.json'
+            g.write_bytes(b'generated');p.write_bytes(b'report');gs=d.sha(g.read_bytes());rs=d.sha(p.read_bytes())
+            admission={'generated_sha256':gs};receipt={'name':p.name,'bytes':6,'sha256':rs};decision={'report_sha256':rs}
+            self.assertEqual(d.verify_final_artifacts(out,admission,receipt,decision),dict(generated_sha256=gs,report_sha256=rs))
+            with self.assertRaisesRegex(RuntimeError,'FINAL_REPORT_SHA'):d.verify_final_artifacts(out,admission,receipt,{'report_sha256':'wrong'})
+            g.write_bytes(b'changed')
+            with self.assertRaisesRegex(RuntimeError,'FINAL_GENERATED_SHA'):d.verify_final_artifacts(out,admission,receipt,decision)
+
+
 if __name__=='__main__':unittest.main()

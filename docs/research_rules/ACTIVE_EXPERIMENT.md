@@ -2482,3 +2482,6 @@ Actual uploaded MTR 1162/1162 artifacts, 288 ROW/EXTRA trajectories126985 rows, 
 
 ## R4-B8 implemented offline P/R/C evidence contract (2026-12-08 ICT)
 Source 89455f4a4576284f21a3ee27b4be722453356f95, local CPU13/13 PASS and repeated exact report SHA256 6572a42364023e3612affd07a0a9b91b4a82f55dc9fddf5d914294aefdbe8f2c. 192 PUSH: Pclear24, Cclear29, both4, 38/146 relative both-improved but 37/38 strict fail; 2 reference prerequisites clear (same CAL stand seed), no R PASS or mastery. Motion7 Pclear9/16 Cclear0/16; no command resumption. All 46 unmatched preserved; 143/146 OFF tail unqualified. See SCPHC_R4_AB_REVIEW.md. Offline source complete HELD, empirical numerical contract and learning treatment not approved, R4-A native/C production HOLD; no changes to V1/PPO/physics/nominal ordinary/392/14, ZERO FIT/NATIVE/SGD.
+
+
+**2026-12-08 ICT — R4Q final pre-execution risk closure:** [review, inputs and scope](SCPHC_R4_B73_HELD_TREATMENT.md). Local dispatch5/5, integrated focused7; Owner native GO accepted within unchanged 4,980,736 transitions / 16,384 initial resets / 19 unrolls cap. Native not yet executed; B8 and production HOLD. Root-only marker lifecycle separate.
