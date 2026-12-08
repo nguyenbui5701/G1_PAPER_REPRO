@@ -223,6 +223,10 @@ def attach_held_learning_callbacks(np, jax, controller, callbacks, report, repor
         require(pending is not None and len(rows) == len(controller.rows), 'PUBLISH_PENDING')
         ticks, physical, windows = pending
         record = learning_receipt(np, ticks, host, rows, physical=physical, model=model, windows=windows)
+        # Reconcile the completed epoch before durable host credit, not only
+        # at final checkpoint. An inconsistent window epoch latches STOP.
+        if model is not None and record['index'] % 4 == 0:
+            epoch_window_evidence(np, rows[-3:] + [record], report['r4_records'][-3:] + [host])
         rows.append(record)
         try:
             require(publish(host) == host['sha256'], 'PUBLISH_HOST')
@@ -265,8 +269,9 @@ def attach_held_learning_callbacks(np, jax, controller, callbacks, report, repor
     def prepare(state, epoch, chunk):
         if model is not None:
             try:
-                from . import scphc_r4_variant as v
+                from . import scphc_r4_variant as v, scphc_r4q_r3_qualification as q4
                 v.host_gpu_check(controller.gpu_snapshot())
+                q4.runtime_clock_abi(np, state, initial=(chunk == 1))
             except BaseException:
                 controller.failed = True
                 raise
