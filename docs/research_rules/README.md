@@ -65,3 +65,5 @@ Follow EDIT-FIRST; report evidence, limits, GO/NO-GO and exact next step. No run
 **Latest R4-B7.3 disposition (2026-12-08 ICT):** [held numerical and boundary reference](SCPHC_R4_B73_HELD_TREATMENT.md#2026-12-08-ict--r4-b73-final-held-numerical--pre-policy-boundary-reference) CPU24/24 PASS; numerical proposal unapproved, native/production HOLD. B8 full historical replay complete; empirical contract HOLD. Read this current addendum with CURRENT_STATE/ACTIVE_EXPERIMENT. No new governance version or GO.
 
 **Latest R4 integrated held review (2026-12-08 ICT):** [R4 B73 and original-epoch reader review](SCPHC_R4_B73_HELD_TREATMENT.md). Scoped CPU9/9; original-only A/C host route, B73 canonical binding and cohort audit; numerical/variant/native/production HOLD. No new runtime GO.
+
+**Latest mixed variant lifecycle review (2026-12-08 ICT):** [R4 held reader and cohort quota preview](SCPHC_R4_B73_HELD_TREATMENT.md). CPU10/10 scoped, host mixed partition only; parity quota unapproved; native/empirical/production HOLD.
