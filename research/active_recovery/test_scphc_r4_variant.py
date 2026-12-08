@@ -169,4 +169,84 @@ class TestVariant(unittest.TestCase):
             np.testing.assert_array_equal(z['sc3_pre_level'],q['sc3_pre_level'])
             np.testing.assert_array_equal(z['sc3_pre_half'],q['sc3_pre_half'])
 
+
+
+try:
+    from . import scphc_r4_variant as v, scphc_r3_binding as rb
+except ImportError:
+    import scphc_r4_variant as v
+    import scphc_r3_binding as rb
+
+
+def compact_fixture():
+    # Four lanes x three ticks: nonexposed close, exposed close, original
+    # legacy event still pending, ordinary lane. Actual masks only.
+    i=np.int32;f=np.float32
+    x={k:np.zeros((4,3),i) for k in ('ext_pre_profile','ext_pre_motion','ext_pre_count','ext_post_count','sc3_pre_level','sc3_pre_half','sc3_pre_outcome','sc3_post_outcome','h4_boundary','m463_event','m463_direction','ext_row_executed','ext_row_actual_direction','ext_row_outcome')}
+    x['ext_pre_profile'][:3]=2;x['ext_pre_motion'][:3]=5
+    x['sc3_pre_level'][:3]=1;x['sc3_pre_level'][2]=5;x['sc3_pre_level'][3]=-1
+    x['sc3_pre_half'][:3]=1;x['sc3_pre_outcome'][3]=rb.INACTIVE;x['sc3_post_outcome'][3]=rb.INACTIVE
+    x['h4_boundary'][:,0]=1
+    x['sc3_post_outcome'][0,1:]=rb.NONEXPOSED;x['sc3_pre_outcome'][0,2]=rb.NONEXPOSED;x['ext_row_outcome'][0,1]=v.ext.CENSORED
+    x['sc3_post_outcome'][1,2]=rb.TERMINAL;x['ext_row_outcome'][1,2]=v.ext.FAILED
+    x['m463_magnitude']=np.zeros((4,3),f)
+    for lane,mag in ((1,.2),(2,.5)):
+        x['m463_event'][lane,1]=1;x['ext_row_executed'][lane,1]=1;x['m463_direction'][lane,1]=2;x['ext_row_actual_direction'][lane,1]=2;x['m463_magnitude'][lane,1]=mag
+        x['ext_pre_count'][lane,2]=1;x['ext_post_count'][lane,1:]=1
+    def edge(p,m,n,l,h,o):
+        return dict(ext_carry={k:np.array(z,i) for k,z in zip(('profile','motion','count'),(p,m,n))},sc3_carry={k:np.array(z,i) for k,z in zip(('level','half','outcome'),(l,h,o))})
+    before=edge([0]*4,[0]*4,[0]*4,[-1]*4,[0]*4,[rb.INACTIVE]*4)
+    after=edge([2,2,2,0],[5,5,5,0],[0,1,1,0],[1,1,5,-1],[1,1,1,0],[rb.NONEXPOSED,rb.TERMINAL,rb.PENDING,rb.INACTIVE])
+    return x,before,after
+
+class TestGuard(unittest.TestCase):
+    def test_valid(self):
+        self.assertFalse(bool(v.original_compact_guard(np,*compact_fixture())))
+    def test_edge_mismatch(self):
+        x,a,b=compact_fixture();b['ext_carry']['count'][2]=0
+        self.assertTrue(bool(v.original_compact_guard(np,x,a,b)))
+    def test_e2_outcome_mismatch(self):
+        x,a,b=compact_fixture();x['ext_row_outcome'][1,2]=v.ext.SUCCESS
+        self.assertTrue(bool(v.original_compact_guard(np,x,a,b)))
+    def test_event_mismatch(self):
+        x,a,b=compact_fixture();x['ext_row_actual_direction'][1,1]=3
+        self.assertTrue(bool(v.original_compact_guard(np,x,a,b)))
+    def test_producer_compact_corruption(self):
+        def forged(xp,x,valid):
+            q=rb.compact_reduce(xp,x,valid);q['sc3_dose'][0,2]+=1;return q
+        self.assertTrue(bool(v.original_compact_guard(np,*compact_fixture(),reducer=forged)))
+    def test_sentinel_corruption(self):
+        def forged(xp,x,valid):
+            q=rb.compact_reduce(xp,x,valid);q['sc3_dose'][:,1]=0;return q
+        self.assertTrue(bool(v.original_compact_guard(np,*compact_fixture(),reducer=forged)))
+    def test_bad_schema(self):
+        x,a,b=compact_fixture();x['m463_event']=x['m463_event'].astype(bool)
+        with self.assertRaisesRegex(ValueError,'GUARD_ROW_SCHEMA'):v.original_compact_guard(np,x,a,b)
+    def test_projection_and_reverse(self):
+        base='''def train():
+  raise RuntimeError('SCPHC_R3_GENERATED_EXECUTION_HELD')
+  def step():
+    from research.active_recovery.scphc_r3_binding import actual_batch,reduce
+    r12_bad=actual_batch(jnp,data,{**r12_before,**ptr_before,**iarl_before},state.info,ptr_before_done,state.done)
+    r12_valid=~jnp.any(r12_bad)
+    r12_valid=jax.lax.pmin(r12_valid.astype(jnp.int32),_PMAP_AXIS_NAME)==1
+    def r12_update(_):
+      norm=running_statistics.update()
+    def r12_reject(_):
+      pass
+    return jax.lax.cond(r12_valid,r12_update,r12_reject,None)
+'''
+        q=v.project_original_guard_source(base);self.assertIn('guarded_original_batch as actual_batch',q)
+        self.assertIn('SCPHC_R4_ORIGINAL_GENERATED_EXECUTION_HELD',q)
+        with self.assertRaisesRegex(ValueError,'GUARD_ORDER'):v.project_original_guard_source(base.replace('    r12_valid=~jnp.any(r12_bad)\n','').replace('    from research','    r12_valid=~jnp.any(r12_bad)\n    from research'))
+        with self.assertRaisesRegex(ValueError,'GUARD_UNCONDITIONAL_HOLD'):v.project_original_guard_source(base.replace('  raise RuntimeError','  if False: raise RuntimeError'))
+    def test_jax_jit(self):
+        import jax
+        import jax.numpy as xp
+        with jax.default_device(jax.devices('cpu')[0]):
+            fn=jax.jit(lambda x,a,b:v.original_compact_guard(xp,x,a,b))
+            x,a,b=jax.tree_util.tree_map(xp.asarray,compact_fixture())
+            self.assertFalse(bool(fn(x,a,b)))
+            self.assertTrue(bool(fn(dict(x,ext_row_actual_direction=x['ext_row_actual_direction'].at[1,1].set(3)),a,b)))
+
 if __name__=='__main__':unittest.main()

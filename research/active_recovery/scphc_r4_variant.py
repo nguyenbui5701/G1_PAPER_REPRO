@@ -218,3 +218,98 @@ def compact_pre_policy_check(xp, expected, actual):
     return dict(bad=bad,bad_count=xp.sum(bad.astype(xp.int32)),
                 hard_boundaries=xp.sum(hard.astype(xp.int32)),
                 accepted_hard_boundaries=xp.where(xp.any(bad),xp.int32(0),xp.sum(hard.astype(xp.int32))))
+
+
+def original_compact_guard(xp, x, before, after, *, reducer=None):
+    """Device-side original-only reconciliation BEFORE the optimizer conditional.
+
+    Use actual row masks and committed carry edges, not declared host totals.
+    No extra dense one-hot tensor; original R3 reduction stays unchanged.
+    The existing R3 actual_batch guard is mandatory in the caller.
+    """
+    try:
+        from . import scphc_r3_binding as rb
+    except ImportError:
+        import scphc_r3_binding as rb
+    i,f=xp.int32,xp.float32
+    p,m=x['ext_pre_profile'],x['ext_pre_motion']; sh=p.shape
+    require(len(sh)==2 and sh[0]>0 and sh[1]>0 and sh[0]*sh[1]<=8192*32,'GUARD_BATCH_SHAPE')
+    names=('ext_pre_profile','ext_pre_motion','ext_pre_count','ext_post_count',
+           'sc3_pre_level','sc3_pre_half','sc3_pre_outcome','sc3_post_outcome',
+           'h4_boundary','m463_event','m463_direction','ext_row_executed',
+           'ext_row_actual_direction','ext_row_outcome')
+    require(all(x[k].shape==sh and x[k].dtype==i for k in names),'GUARD_ROW_SCHEMA')
+    require(x['m463_magnitude'].shape==sh and x['m463_magnitude'].dtype==f,'GUARD_MAG_SCHEMA')
+    hard=p>=2; boundary=x['h4_boundary']==1; event=x['m463_event']==1
+    level,half=x['sc3_pre_level'],x['sc3_pre_half']; ordinal=x['ext_pre_count']+1
+    cell=rb.cell_index(xp,p,m)
+    bad=xp.any(~ext.selection_valid(xp,p,m,xp.zeros(sh,f)))
+    bad=bad|xp.any(((x['h4_boundary']!=0)&(x['h4_boundary']!=1))|((x['m463_event']!=0)&(x['m463_event']!=1)))
+    bad=bad|xp.any(hard&((level<0)|(level>5)|(half<1)|(half>2)))
+    bad=bad|xp.any(hard&event&((ordinal<1)|(ordinal>ext.push_limit(xp,p,2))|(x['m463_direction']<0)|(x['m463_direction']>=6)|~xp.isfinite(x['m463_magnitude'])))
+    hist=lambda idx,mask,size:rb.histogram(xp,idx,mask,size)
+    def edge(info):
+        e,z=info['ext_carry'],info['sc3_carry']; q,j,n=e['profile'],e['motion'],e['count']
+        l,h,o=z['level'],z['half'],z['outcome']; live=(q>=2)&(o==rb.PENDING)
+        require(all(v.shape==sh[:1] and v.dtype==i for v in (q,j,n,l,h,o)),'GUARD_EDGE_SCHEMA')
+        wrong=xp.any(~ext.selection_valid(xp,q,j,xp.zeros_like(q,dtype=f)))|xp.any(live&((l<0)|(l>5)|(h<1)|(h>2)|(n<0)|(n>ext.push_limit(xp,q,2))))
+        idx=(rb.cell_index(xp,q,j)*6+l)*2+h-1
+        return xp.stack((hist(idx,live&(n==0),288),hist(idx,live&(n>0),288)),axis=-1),wrong
+    left,lb=edge(before); right,rr=edge(after);bad=bad|lb|rr
+    q=(rb.compact_reduce if reducer is None else reducer)(xp,x,xp.asarray(True))
+    counts,dose=q['sc3_counts'],q['sc3_dose']
+    require(counts.shape==(288,9) and dose.shape==(432,3) and counts.dtype==dose.dtype==i,'GUARD_COMPACT_SCHEMA')
+    bad=bad|xp.any(counts<0)|xp.any(dose<0)|xp.any(counts[:,7]!=0)
+    a0,e0,no,s,u,o,t,iv,c0=(counts[:,j] for j in range(9))
+    bad=bad|xp.any(left[:,0]+a0!=e0+no+right[:,0])|xp.any(left[:,1]+e0!=s+u+o+t+iv+c0+right[:,1])
+    totals=counts.reshape(24,12,9).sum(axis=1)
+    executed=x['ext_row_executed']; outcome=x['ext_row_outcome']; exposed=x['ext_post_count']>0
+    expected=xp.stack([hist(cell,hard&mask,24) for mask in (boundary,executed==1,outcome==ext.SUCCESS,outcome==ext.FAILED,outcome==ext.CENSORED,(outcome==ext.CENSORED)&exposed)],axis=-1)
+    observed=xp.stack((totals[:,0],totals[:,1],totals[:,3:6].sum(axis=1),totals[:,6],totals[:,2]+totals[:,8],totals[:,8]),axis=-1)
+    bad=bad|xp.any(expected!=observed)
+    # All 432 cell/direction/ordinal entries: actual legacy/light union = E2 executed.
+    actual_idx=(cell*6+x['ext_row_actual_direction'])*3+executed-1
+    events=hist(actual_idx,hard&(executed>0),432)
+    mag=x['m463_magnitude']; old=hard&event&xp.isfinite(mag)&(mag>=xp.where(ordinal==1,f(.45),f(.35)))&(mag<f(.60))
+    dose_idx=(cell*6+x['m463_direction'])*3+ordinal-1
+    expected_dose=xp.stack([hist(dose_idx,z,432) for z in (old,old&(level==5),hard&event&~old)],axis=-1)
+    bad=bad|xp.any(dose!=expected_dose)|xp.any(dose[:,0]+dose[:,2]!=events)|xp.any(dose[:,1]>dose[:,0])
+    bad=bad|xp.any(hard&(event!=(executed>0)))|xp.any(hard&event&((executed!=ordinal)|(x['ext_row_actual_direction']!=x['m463_direction'])))
+    return bad
+
+
+def guarded_original_batch(xp,data,before,after,before_done,after_done):
+    """Extend (never replace) frozen R3/V1/E2 guard in a private HELD route."""
+    from . import scphc_r3_binding as rb
+    bad=rb.actual_batch(xp,data,before,after,before_done,after_done)
+    return bad|original_compact_guard(xp,data.extras['state_extras'],before,after)
+
+
+def project_original_guard_source(base):
+    """Reversible compile-only R4 projection; never lift the unconditional HOLD."""
+    import ast
+    old='from research.active_recovery.scphc_r3_binding import actual_batch,reduce'
+    new=('from research.active_recovery.scphc_r4_variant import guarded_original_batch as actual_batch\n'
+         '    from research.active_recovery.scphc_r3_binding import reduce')
+    hold="raise RuntimeError('SCPHC_R3_GENERATED_EXECUTION_HELD')"
+    newhold="raise RuntimeError('SCPHC_R4_ORIGINAL_GENERATED_EXECUTION_HELD')"
+    require(base.count(old)==base.count(hold)==1 and new not in base and newhold not in base,'GUARD_PROJECTION_ANCHOR')
+    call='r12_bad=actual_batch(jnp,data,{**r12_before,**ptr_before,**iarl_before},state.info,ptr_before_done,state.done)'
+    valid='r12_valid=~jnp.any(r12_bad)'; pmin='r12_valid=jax.lax.pmin(r12_valid.astype(jnp.int32),_PMAP_AXIS_NAME)==1'
+    update='def r12_update(_):'; norm='norm=running_statistics.update('; cond='jax.lax.cond(r12_valid,r12_update,r12_reject,None)'
+    anchors=(old,call,valid,pmin,update,norm,cond)
+    require(all(base.count(k)==1 for k in anchors),'GUARD_ORDER_ANCHOR')
+    require([base.index(k) for k in anchors]==sorted(base.index(k) for k in anchors),'GUARD_ORDER')
+    result=base.replace(old,new,1).replace(hold,newhold,1)
+    require(result.replace(new,old,1).replace(newhold,hold,1)==base,'GUARD_REVERSE')
+    tree=ast.parse(result); compile(tree,'<R4 held original guard>','exec')
+    # A mere textual HOLD in a comment or dead branch is not sufficient.
+    parents=[n for n in ast.walk(tree) if isinstance(n,ast.FunctionDef) and any(isinstance(z,ast.Raise) and isinstance(z.exc,ast.Call) and isinstance(z.exc.func,ast.Name) and z.exc.func.id=='RuntimeError' and len(z.exc.args)==1 and isinstance(z.exc.args[0],ast.Constant) and z.exc.args[0].value=='SCPHC_R4_ORIGINAL_GENERATED_EXECUTION_HELD' for z in n.body)]
+    require(len(parents)==1,'GUARD_UNCONDITIONAL_HOLD')
+    return result
+
+
+def generated_original_held_source(raw):
+    from . import scphc_r3_binding as rb
+    base,original=rb.generated_held_source(raw)
+    return project_original_guard_source(base),original
