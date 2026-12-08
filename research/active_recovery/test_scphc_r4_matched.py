@@ -29,11 +29,11 @@ class Tests(unittest.TestCase):
         self.assertEqual(m.project_tick(a).count('=policy('),1)
         with self.assertRaises(ValueError):m.project_tick(a.replace('policy','other'))
     def rows(self,n=447):
-        b=np.zeros(n,dtype=[('request','<f4',(29,)),('pre_quat','<f4',(4,)),('joint','<f4',(29,)),('pre_commands','<f4',(3,3)),('post_commands','<f4',(3,3)),('ordinal','u1'),('magnitude','<f4'),('direction','i1'),('age','<u2')]);b['direction']=-1;b['age']=np.arange(n)
+        b=np.zeros(n,dtype=[('request','<f4',(29,)),('pre_quat','<f4',(4,)),('joint','<f4',(29,)),('velocity','<f4',(3,)),('pre_commands','<f4',(3,3)),('post_commands','<f4',(3,3)),('ordinal','u1'),('magnitude','<f4'),('direction','i1'),('age','<u2')]);b['direction']=-1;b['age']=np.arange(n)
         return b,np.zeros(n,m.EXTRA),np.zeros(29,np.float32)
     def test_bind(self):
         b,x,p=self.rows();self.assertEqual(m.validate_extra(b,x,p,True),[])
-        for k,idx in [('action',(1,2)),('injected',(1,0)),('pre_rng',(1,0)),('pre_qpos',(1,3)),('post_actor',(1,9))]:
+        for k,idx in [('action',(1,2)),('injected',(1,0)),('pre_rng',(1,0)),('pre_qpos',(1,3)),('post_actor',(1,9)),('post_critic',(1,105))]:
             y=x.copy();y[k][idx]=1
             with self.assertRaises(ValueError):m.validate_extra(b,y,p,True)
     def test_off_event(self):
@@ -83,6 +83,29 @@ class Tests(unittest.TestCase):
         self.assertEqual(m.read_committed(*args,complete=False)['groups'],0)
         with self.assertRaises(ValueError):m.read_committed(*args,complete=True)
         with self.assertRaises(ValueError):m.read_committed(None,p['keys'][::-1],[],None,None,'0'*64,False,complete=False)
+
+    def test_runtime_projections(self):
+        # On the workstation, use the actual pinned B5 source. Offline when
+        # only this delta is present, compile the isolated projection kernels.
+        import ast
+        from pathlib import Path
+        source=Path(__file__).with_name('scphc_r4_matched_runtime.py').read_text()
+        tree=ast.parse(source);ns={'req':m.req}
+        funcs=[x for x in tree.body if isinstance(x,ast.FunctionDef) and x.name in ('replace','target_source','worker_source')]
+        exec(compile(ast.Module(body=funcs,type_ignores=[]),'<runtime projection kernels>','exec'),ns)
+        if __package__:
+            import inspect
+            from . import scphc_r4b5_runtime as old, scphc_r4b5_native as native
+            w=inspect.getsource(old.worker);t=inspect.getsource(old.target_inputs)
+            compile(m.project_constructor(inspect.getsource(native.construct)),'<actual constructor>','exec')
+        else:
+            w="def worker():\n    from . import scphc_r4b5_native as native, hard30_extended as ext\n    with monitor:\n        env,code=native.construct(root,cfg,claim)\n        if R2:\n            historical=read_json(out/'historical_replay.json')\n        decoded=j.decode_model(model)\n        reset=jax.jit(wrap.reset);step=jax.jit(lambda s:native.tick(jp,jax,env,wrap,policy,s))\n"
+            t="def target_inputs():\n    from . import scphc_runtime as old, scphc_r4b5_native as native, runtime as legacy_runtime\n    ns=dict(b5_seeds=b5.SEEDS)\n"
+        w2=ns['worker_source'](w);t2=ns['target_source'](t)
+        compile(w2,'<worker>','exec');compile(t2,'<target>','exec')
+        self.assertNotIn('historical_replay.json',w2);self.assertIn('capture(root,auth',w2)
+        self.assertIn('b5_seeds=m.CAL+m.VAL',t2)
+        with self.assertRaises(ValueError):ns['worker_source'](w.replace('reset=jax.jit','reset=other'))
 
 
 if __name__=='__main__':unittest.main()

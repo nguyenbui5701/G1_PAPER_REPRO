@@ -86,6 +86,8 @@ def validate_extra(base,extra,default_pose,off):
                 ('pre_commands',np.stack((base['pre_commands'][:,0],extra['pre_actor'][:,9:12],extra['pre_critic'][:,9:12]),axis=1)),
                 ('post_commands',np.stack((base['post_commands'][:,0],extra['post_actor'][:,9:12],extra['post_critic'][:,9:12]),axis=1))):
         req(bits(base[k],v),'BIND_'+k)
+    velocity=np.concatenate((extra['post_critic'][:,112:114],extra['post_critic'][:,105:106]),axis=1)
+    req(bits(base['velocity'],velocity),'VELOCITY_OBSERVATION')
     for k in ('qpos','qvel','rng','actor','critic'):
         req(bits(extra['post_'+k][:-1],extra['pre_'+k][1:]),'CHAIN_'+k)
     ev=np.flatnonzero(base['ordinal']);noevent=base['ordinal']==0
@@ -153,7 +155,7 @@ def review_branch(base,extra,key,model,default_pose):
         summary['key']=tuple(key)
     else:
         summary=dict(key=tuple(key),rows=len(base),push_count=0,outcome='OFF_PENDING',mastery=None)
-    usable=[];errors=[];pre=[];masks=np.zeros(256,np.int64);request=0;demand=0
+    usable=[];errors=[];pre=[];masks=np.zeros(256,np.int64);request=0;demand=0;demands=[]
     cmd=np.asarray(ext.COMMANDS[d['motion']],np.float32)
     for i,x in enumerate(base):
         flags=dict(zip(j.FLAGS,map(bool,x['flags'])))
@@ -174,13 +176,15 @@ def review_branch(base,extra,key,model,default_pose):
                 req(flags[name]==bool(np.any(np.asarray(limited,bool)&((values<bounds[:,0])|(values>bounds[:,1])))),'OFF_RANGE_'+name)
             effort=b5.replay_bound_unit_effort(model,**{k:x[k] for k in ('request','ctrl','force','moment','gravcomp','applied')})
             request+=any(effort['request_excess']);demand+=any(effort['unit_demand_excess'])
+            demands.append(effort['exact_unit_demand'][6:])
             if 190<=i<=199:pre.append(arow)
             req(a['usable'] or i==len(base)-1,'OFF_AFTER_CLOSE')
             if not a['usable']:summary['outcome']='OFF_'+a['status'].upper()
     if d['off']:
         req(summary['outcome']!='OFF_PENDING' or len(base)==CAP,'OFF_SHORT')
         if summary['outcome']=='OFF_PENDING':summary['outcome']='OFF_COMPLETE'
-        summary.update(baseline=b3.window_attribution(pre,'pre'),reason_hist=masks.tolist(),request_ticks=request,demand_ticks=demand)
+        summary.update(baseline=b3.window_attribution(pre,'pre'),reason_hist=masks.tolist(),request_ticks=request,demand_ticks=demand,
+                       physical=j.physical_windows(base,model,np.asarray(demands,np.float32),np.asarray(usable,bool),-1))
     summary.update(native_provenance_verified=False,calibration_authorized=False,numerical_approved=False,phase_verified=False,mastery=None)
     return summary,np.asarray(usable,bool),np.asarray(errors,np.float64)
 
@@ -189,6 +193,10 @@ def review_block(key,branches,model,default_pose):
     """Require complete OFF/LEFT/RIGHT block, never select successful branches."""
     req(len(key)==3 and set(branches)==set(BRANCHES),'BLOCK')
     results={b:review_branch(*branches[b],tuple(key)+(b,),model,default_pose) for b in BRANCHES}
+    return _compare_block(key,branches,results)
+
+
+def _compare_block(key,branches,results):
     off,ou,oe=results['OFF'];comparisons={}
     for b in BRANCHES[1:]:
         base,extra=branches[b];p,pu,pe=results[b];ev=np.flatnonzero(base['ordinal'])
@@ -322,11 +330,11 @@ def read_branch(folder,index,key,receipt,model,default_pose,model_sha,partitiona
     req(set(g)=={'key','row','extra','model_sha256','phase_rng','native_outcome'} and g['key']==list(key) and g['model_sha256']==model_sha,'GROUP_BIND')
     base=j.read_group(folder,g['row'],index,CAP);extra=read_extra(folder,index,g['extra'])
     req(len(base)==len(extra),'GROUP_ROWS')
-    summary,_,_=review_branch(base,extra,key,model,default_pose)
-    bind_outcome(summary['outcome'],g['native_outcome'])
+    result=review_branch(base,extra,key,model,default_pose)
+    bind_outcome(result[0]['outcome'],g['native_outcome'])
     j.bind_reset_seed(key[1],extra['pre_rng'][0].tolist(),partitionable)
     j.bind_phase(extra['pre_rng'][0].tolist(),partitionable,dict(phase_rng=g['phase_rng'],phase_target=int(base['phase_target'][0])))
-    return base,extra
+    return base,extra,result
 
 
 def read_committed(folder,keys,receipts,model,default_pose,model_sha,partitionable,*,complete):
@@ -336,14 +344,13 @@ def read_committed(folder,keys,receipts,model,default_pose,model_sha,partitionab
     req(type(complete) is bool and len(keys)==288 and len(receipts)<=288 and (not complete or len(receipts)==288),'PREFIX_COUNT')
     expected=tuple((s,v,m,b) for s,ss in (('CAL',CAL),('VAL',VAL)) for v in ss for m in range(12) for b in BRANCHES)
     req(tuple(map(tuple,keys))==expected,'PLAN_ORDER')
-    blocks=[];pending={};total=0
+    blocks=[];pending={};results={};total=0
     for i,r in enumerate(receipts):
-        key=expected[i];base,extra=read_branch(folder,i,key,r,model,default_pose,model_sha,partitionable)
+        key=expected[i];base,extra,result=read_branch(folder,i,key,r,model,default_pose,model_sha,partitionable)
         total+=len(base);req(total<=288*CAP,'TOTAL_CAP')
-        pending[key[3]]=(base,extra)
-        if key[3]=='RIGHT':blocks.append(review_block(key[:3],pending,model,default_pose));pending={}
-    for b,(base,extra) in pending.items():
-        review_branch(base,extra,expected[len(receipts)-len(pending)][:3]+(b,),model,default_pose)
+        pending[key[3]]=(base,extra);results[key[3]]=result
+        if key[3]=='RIGHT':
+            blocks.append(_compare_block(key[:3],pending,results));pending={};results={}
     return dict(status='REPLAY_COMPLETE_HELD' if complete else 'STOP_COMMITTED_PREFIX_ONLY',groups=len(receipts),rows=total,
         blocks=blocks,partial_branches=list(pending),numerical_approved=False,calibration_authorized=False,promotion_authorized=False,mastery=None)
 
