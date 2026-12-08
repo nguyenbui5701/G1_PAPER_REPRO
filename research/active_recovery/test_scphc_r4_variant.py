@@ -396,4 +396,27 @@ class TestGateProjection(unittest.TestCase):
     return x,y,z
 '''
         out=v.project_mixed_legacy_source(base,self.patch);self.assertIn('(6, 7, 8, 9, 10, 11, 12, 14)',out);self.assertIn('else range(6)',out)
+
+
+class TestHostReceipt(unittest.TestCase):
+    def row(self):
+        i=np.int64;t,p,l,r=TestPartitionReader().fixture()
+        # Valid prefix quota: seven originals and one bridge in one cohort.
+        s=p['identity_counts'];s[:]=0;s[0,5,1,0,1,1,0]=7;s[1,5,1,0,1,1,0]=1
+        r[:]=0;r[0,5,1,0,1,1,0]=7;r[1,5,1,0,1,1,0]=1
+        z=s.sum(axis=(4,5)).reshape(2,288,9);p.update(all_hard_eligible=s.sum(axis=0),original_counts=z[0],variant_counts=z[1]);t['sc3_counts']=z.sum(axis=0)
+        q0=np.zeros((16,2),i);q1=q0.copy();q1[3]=[8,1]
+        conv=lambda d:{k:v.tolist() for k,v in d.items()}
+        row=dict(index=1,source='TRAIN',committed=True,guarded=True,cursor_before=0,cursor_after=160,previous_sha256=None,quota_before=q0.tolist(),quota_after=q1.tolist(),before=l.tolist(),after=r.tolist(),all_packed=conv(t),payload=conv(p),second_tail=np.zeros((2,24),i).tolist())
+        row['sha256']=v.host_receipt_sha(row);return row
+    def test_valid_receipt(self):
+        row=self.row();r=v.read_host_receipt(np,row,[]);self.assertEqual(r['original_counts'].sum(),7);self.assertEqual(r['variant_counts'].sum(),1)
+    def test_mutation(self):
+        row=self.row();row['cursor_after']=161
+        with self.assertRaisesRegex(ValueError,'HOST_RECEIPT_CURSOR'):v.read_host_receipt(np,row,[])
+        row=self.row();row['second_tail'][0][0]=1
+        with self.assertRaisesRegex(ValueError,'HOST_RECEIPT_SHA'):v.read_host_receipt(np,row,[])
+    def test_rehashed_wrong_quota(self):
+        row=self.row();row['quota_after'][3]=[16,1];row['sha256']=v.host_receipt_sha(row)
+        with self.assertRaisesRegex(ValueError,'HOST_QUOTA_DELTA'):v.read_host_receipt(np,row,[])
 if __name__=='__main__':unittest.main()

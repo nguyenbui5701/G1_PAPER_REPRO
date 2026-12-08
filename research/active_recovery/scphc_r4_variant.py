@@ -660,6 +660,7 @@ def held_original_admission_manifest(root,search_path):
                 acting_blob=acting_blob,collector_source_present=True,collector_target_verified=False,
                 variant_generated_sha256=sha(variant_generated),variant_worker_bound=False,
                 mixed_metric_projection_sha256=metric_hashes,mixed_legacy_reader_sha256=sha(mixed_reader),
+                host_controller_source_present=True,host_callback_runtime_bound=False,exposure_predicate_inventory=392,
                 variant_native_verified=False,native_verified=False,full_regression_verified=False,
                 numerical_approved=False,resource_verified=False,production_authorized=False,
                 fit=0,native=0,ppo_sgd=0)
@@ -877,6 +878,7 @@ def read_approved_exposure(root,np,records,epochs):
     """
     from . import scphc_r3_binding as rb
     require(len(records)==24 and len(epochs)==6,'EXPOSURE_COMPLETE')
+    require(verify_host_prefix(root,np,records)==epochs,'EXPOSURE_RECEIPT_BIND')
     ln,_=bind_approved_legacy_reader(root)
     legacy=ln['exposure']([x['legacy'] for x in records],epochs)
     old,new=original_hard_checks(np,records)
@@ -885,3 +887,229 @@ def read_approved_exposure(root,np,records,epochs):
     return dict(combined=rb.combined_exposure(legacy,dose),checks=legacy['checks'],
                 hard30_checks=old,extended_checks=new,actual_dose_checks=dose['checks'],
                 empirical_b8='HOLD',production_authorized=False)
+
+
+def host_receipt_sha(row):
+    import hashlib,json
+    return hashlib.sha256(json.dumps({k:v for k,v in row.items() if k!='sha256'},sort_keys=True,separators=(',',':'),allow_nan=False).encode()).hexdigest()
+
+
+def read_host_receipt(np,row,previous):
+    """Replay the committed prefix chain without a controller or device."""
+    index=len(previous)+1;epoch=(index-1)//4+1;chunk=(index-1)%4+1
+    require(index<=24 and row['index']==index and row['source']=='TRAIN' and row['committed'] is True and row['guarded'] is True,'HOST_RECEIPT_ORDER')
+    start=(0,160,320,480)[chunk-1];end=start+(160,160,160,128)[chunk-1]
+    require(row['cursor_before']==(epoch-1)*608+start and row['cursor_after']==(epoch-1)*608+end,'HOST_RECEIPT_CURSOR')
+    require(row['previous_sha256']==(previous[-1]['sha256'] if previous else None) and row['sha256']==host_receipt_sha(row),'HOST_RECEIPT_SHA')
+    require(np.array_equal(row['quota_before'],previous[-1]['quota_after'] if previous else np.zeros((16,2),np.int64)),'HOST_RECEIPT_QUOTA_EDGE')
+    left=np.asarray(row['before']);right=np.asarray(row['after'])
+    require(np.array_equal(left,previous[-1]['after'] if chunk>1 else np.zeros((2,)+a.SHAPE+(2,),np.int64)),'HOST_RECEIPT_EDGE')
+    result=read_partition_chunk(np,chunk,row['all_packed'],row['payload'],left,right)
+    host_quota_delta(np,epoch,chunk,row['quota_before'],row['quota_after'],row['payload']['identity_counts'])
+    tails=np.asarray(row['second_tail']);cap=(end-start)*8192
+    require(tails.shape==(2,24) and tails.dtype.kind in 'iu' and np.all((tails>=0)&(tails<=cap)),'HOST_SECOND_TAIL')
+    for k,prefix in enumerate(('original_','variant_')):
+        require(np.all(np.asarray(row['payload'][prefix+'sc3_old_tail'])<=tails[k]),'HOST_OLD_TAIL_SUBSET')
+    return result
+
+
+def host_epoch_cdf(np,records,initial):
+    """Apply the original E2 CDF formula to original outcomes only."""
+    require(len(records)%4==0 and len(records)<24,'HOST_CDF_PREFIX')
+    if not records:return initial
+    counts=sum((np.asarray(x['payload']['original_counts'],np.int64) for x in records[-4:]),np.zeros((288,9),np.int64)).reshape(24,12,9).sum(axis=1)
+    resolved={key:int(counts[j,3:7].sum()) for j,key in enumerate(a.CELLS)}
+    failed={key:int(counts[j,6]) for j,key in enumerate(a.CELLS)}
+    return ext.epoch_cdf(resolved,failed)
+
+
+def host_gpu_check(gpu):
+    require(gpu['total_mib']==12288 and gpu['peak_used_mib'] is not None and
+            0<gpu['peak_used_mib']<.95*12288 and not gpu['sampler_errors'],'HOST_GPU')
+
+
+def verify_host_record(np,row,previous,ln,tn):
+    """Check a mixed record against inherited counters, lifecycle and frozen ledger."""
+    from . import hard30_e2_ledger as el,hard30_e2_binding as e2,hard30,scphc_r3_binding as rb
+    result=read_host_receipt(np,row,previous)
+    j=row['index'];chunk=(j-1)%4+1;epoch=(j-1)//4+1;n=(5,5,5,4)[chunk-1]
+    active=rb.initial_levels();want=[active[k] for k in a.CELLS]
+    require(row['active']==want,'HOST_FIXED_ACTIVE')
+    cdf=np.asarray(host_epoch_cdf(np,previous[:4*(epoch-1)],e2.initial_cdf()),np.float32)
+    require(np.array_equal(np.asarray(row['cdf'],np.float32),cdf),'HOST_CDF_BIND')
+    legacy=row['legacy'];old=legacy['extended']
+    require(legacy['index']==j and legacy['rollouts']==n and legacy['passed'] is True and legacy['broad']==row['broad'],'HOST_LEGACY_BIND')
+    expected=hard30.counters(j)
+    require(all(legacy['counters'][k]==v for k,v in expected.items()) and
+            legacy['counters']['training_schema']==tn['PTR_TRAIN_SCHEMA'],'HOST_COUNTERS')
+    host_gpu_check(legacy['gpu'])
+    for key in ('dcr','clear','iarl'):
+        require(legacy[key+'_before']==(previous[-1]['legacy'][key+'_after'] if chunk>1 else 0),'HOST_LEGACY_EDGE')
+    tn['ptr_clear_check_rows'](j,legacy['broad'],legacy['dcr'],legacy['clear'],legacy['dcr_before'],legacy['dcr_after'],legacy['clear_before'],legacy['clear_after'])
+    ln['check_chunk'](legacy)
+    require(old['index']==j and old['source']=='TRAIN' and old['committed'] is True and
+            old['before']==(previous[-1]['legacy']['extended']['after'] if chunk>1 else el.empty_edge()),'HOST_E2_CHAIN')
+    el.read_chunk(old['metrics'],old['before'],old['after'],n*262144)
+    left,right=(np.asarray(row[k]).sum(axis=(0,4,5)).reshape(288,2) for k in ('before','after'))
+    rb.bind_edges(np,left,right,old)
+    packed={k:np.asarray(v) for k,v in row['all_packed'].items()}
+    rb.read_chunk(np,packed['sc3_counts'],packed['sc3_dose'],packed['sc3_old_tail'],left,right,old['metrics'],n*262144,1 if chunk<=2 else 2)
+    tails=np.asarray(row['second_tail'])
+    require(np.array_equal(tails.sum(axis=0),[old['metrics'][f'ext_cell_{p}_{m}_tail_second_100'] for p,m in a.CELLS]),'HOST_TAIL_BIND')
+    part=previous[-(chunk-1):]+[row] if chunk>1 else [row]
+    original=[]
+    for x in part:
+        p=x['payload'];original.append(dict(index=x['index'],source='TRAIN',committed=True,guarded=True,
+            counts=p['original_counts'],cal=p['original_sc3_cal'],upper=p['original_sc3_upper'],dose=p['original_sc3_dose']))
+    rb.calibration_from_rows(np,original)  # accounting only; B8 remains UNKNOWN
+    if chunk==4:
+        ep=row['epoch_record']
+        counts={k:sum(x['broad'][k] for x in part) for k in row['broad']}
+        require(ep['index']==epoch and ep['counts']==counts and all(ep[k+'_closed']==legacy[k+'_after'] for k in ('dcr','clear','iarl')),'HOST_EPOCH_BIND')
+        audit=tn['ptr_clear_epoch_audit'](counts,ep['pending'])
+        require(ep['audit']==audit and audit['passed'] and ep['extended_reset_pending']==old['after'],'HOST_EPOCH_AUDIT')
+        require(row['r4c']==original_epoch_report(np,part,active),'HOST_R4C_REPLAY')
+    else:require(row['epoch_record'] is None and row['r4c'] is None,'HOST_EPOCH_EARLY')
+    return result
+
+
+def verify_host_prefix(root,np,records):
+    """Independent replay from a durable report; no in-memory controller trust."""
+    require(len(records)<=24,'HOST_PREFIX_LENGTH')
+    ln,tn=bind_approved_legacy_reader(root)
+    previous=[];epochs=[]
+    for row in records:
+        verify_host_record(np,row,previous,ln,tn)
+        previous.append(row)
+        if row['epoch_record'] is not None:epochs.append(row['epoch_record'])
+    return epochs
+
+
+def approved_project_state(state,jax,np,*,reset=False):
+    """Validate/strip only R4 sidecars before inherited exact state schema."""
+    from . import scphc_r3_binding as rb
+    info=dict(state.info);names=('r4_variant_prepared','r4_variant','r4_variant_draw')
+    require({k for k in info if k.startswith('r4_')}==set(names),'HOST_STATE_SIDECAR_KEYS')
+    for k in names:
+        x=np.asarray(jax.device_get(info.pop(k)))
+        require(x.shape==(1,8192) and x.dtype==(np.float32 if k.endswith('draw') else np.int32),'HOST_STATE_SIDECAR')
+        require(np.all((x>=0)&(x<1)) if k.endswith('draw') else np.isin(x,(0,12,14)).all(),'HOST_STATE_SIDECAR_DOMAIN')
+        if reset:require(not x.any(),'HOST_STATE_RESET_SIDECAR')
+    return rb.project_state(state.replace(info=info),jax,np,reset=reset)
+
+
+class HeldR4HostController:
+    """Private host callbacks. No marker, native constructor or worker authority.
+
+    counter_check must be bound to the exact inherited replicated counter
+    checker. publish must durably persist one complete row and return its SHA;
+    any exception permanently stops this controller. B8 HOLD fixes active levels.
+    """
+    def __init__(self,root,np,jax,counter_check,gpu_snapshot,publish):
+        from . import scphc_r3_binding as rb
+        require(all(callable(x) for x in (counter_check,gpu_snapshot,publish)),'HOST_CALLBACKS')
+        self.root,self.np,self.jax=root,np,jax
+        self.counter_check,self.gpu_snapshot,self.publish=counter_check,gpu_snapshot,publish
+        self.ln,self.tn=bind_approved_legacy_reader(root)
+        self.active=rb.initial_levels();self.rows=[];self.pending=None;self.carry=None;self.failed=False
+    def cdf_for_epoch(self,epoch):
+        from . import hard30_e2_binding as e2
+        require(not self.failed and type(epoch) is int and 1<=epoch<=6 and len(self.rows)==4*(epoch-1),'HOST_CDF_ORDER')
+        return host_epoch_cdf(self.np,self.rows,e2.initial_cdf())
+    def _snapshot(self,state,carry,tick):
+        from . import hard30_e2_ledger as el
+        np=self.np;jax=self.jax;info=jax.device_get({k:state.info[k] for k in ('ext_carry','sc3_carry')})
+        raw=jax.device_get(carry);tx=raw['treatment']
+        cursor=np.asarray(tx['cursor']);quota=np.asarray(tx['counts'])
+        require(cursor.shape==(1,) and cursor.dtype==np.int32 and quota.shape==(1,16,2) and quota.dtype==np.int32,'HOST_SNAPSHOT_CARRY')
+        def lane(k):
+            x=np.asarray(jax.device_get(state.info[k]));require(x.shape==(1,8192) and x.dtype==np.int32,'HOST_STATE_FIELD '+k);return x
+        counts={}
+        for k in ('r12','ptr','iarl'):
+            x=lane(k+'_active');require(np.isin(x,(0,1)).all(),'HOST_PENDING_ACTIVE');counts[k]=int(x.sum())
+        on=lane('ptr_active')==1
+        for k,allowed in (('age',range(100)),('side',range(1,7)),('kind',(1,2)),('motion',ACTUAL_MOTIONS)):
+            x=lane('ptr_'+k);require(np.where(on,np.isin(x,tuple(allowed)),x==0).all(),'HOST_PTR_PENDING '+k)
+        edge=host_partition_edge(np,info,raw,tick=tick)
+        old=el.snapshot(np,{k:np.asarray(v)[0] for k,v in info['ext_carry'].items()})
+        return dict(cursor=int(cursor[0]),quota=quota[0].tolist(),edge=edge.tolist(),old=old,
+                    dcr=counts['r12'],clear=counts['ptr'],iarl=counts['iarl'])
+    def _context_check(self,state,context,epoch,tick,half,cdf):
+        from . import scphc_r3_binding as rb
+        np=self.np;jax=self.jax
+        q=jax.device_get(context)
+        for k,want in (('epoch',epoch),('start_tick',tick),('half',half)):
+            x=np.asarray(q[k]);require(x.shape==(1,) and x.dtype==np.int32 and x.item()==want,'HOST_CONTEXT_CLOCK')
+        table=np.asarray([self.active[k] for k in a.CELLS],np.int32)
+        require(np.array_equal(q['active_table'],table[None,:]) and np.array_equal(q['cdf'],cdf[None,:,:]),'HOST_CONTEXT_VALUE')
+        actual=np.asarray(jax.device_get(state.info['ext_cdf']))
+        require(actual.shape==(1,8192,6,12) and actual.dtype==np.float32 and np.all(actual==cdf),'HOST_NATIVE_CDF')
+        rb.context_receipt(np,jax,state,self.active,half)
+    def prepare(self,state,epoch,chunk):
+        from . import scphc_r3_binding as rb,hard30_e2_binding as e2
+        import jax.numpy as xp
+        require(not self.failed and self.pending is None and type(epoch) is int and 1<=epoch<=6 and type(chunk) is int and 1<=chunk<=4 and (epoch-1)*4+chunk==len(self.rows)+1,'HOST_PREPARE_ORDER')
+        self.failed=True
+        np=self.np;tick=(0,160,320,480)[chunk-1];half=1 if chunk<=2 else 2
+        cdf=np.asarray(host_epoch_cdf(np,self.rows[:4*(epoch-1)],e2.initial_cdf()),np.float32)
+        if self.carry is None:
+            self.carry=dict(treatment=dict(cursor=xp.zeros(1,xp.int32),counts=xp.zeros((1,16,2),xp.int32),variant=xp.zeros((1,8192),xp.int32)),
+                            eligible={k:xp.full((1,8192),-1,xp.int32) for k in ('assigned','remaining')})
+        if chunk==1:
+            # Keep macrohalf quota and global cursor; clear only reset lane latches.
+            tx=self.carry['treatment'];self.carry=dict(treatment=dict(tx,variant=xp.zeros_like(tx['variant'])),
+                            eligible={k:xp.full_like(x,-1) for k,x in self.carry['eligible'].items()})
+        snap=self._snapshot(state,self.carry,tick)
+        require(snap['cursor']==(epoch-1)*608+tick,'HOST_PREPARE_CURSOR')
+        if chunk==1:
+            require(not np.asarray(snap['edge']).any() and all(snap[k]==0 for k in ('dcr','clear','iarl')),'HOST_RESET_PENDING')
+        else:require(snap['edge']==self.rows[-1]['after'],'HOST_PREPARE_EDGE')
+        prepared=rb.context(xp,state,self.active,half)
+        ctx=dict(epoch=xp.asarray([epoch],xp.int32),start_tick=xp.asarray([tick],xp.int32),half=xp.asarray([half],xp.int32),
+                 active_table=xp.asarray([[self.active[k] for k in a.CELLS]],xp.int32),cdf=xp.asarray(cdf[None,:,:],xp.float32))
+        self._context_check(prepared,ctx,epoch,tick,half,cdf)
+        self.pending=dict(epoch=epoch,chunk=chunk,snapshot=snap,cdf=cdf.tolist())
+        self.failed=False
+        return prepared,dict(carry=self.carry,context=ctx)
+    def commit(self,training,state,epoch,chunk,metrics,all_packed,r4_state,payload):
+        from . import hard30_e2_ledger as el
+        import copy
+        require(not self.failed and self.pending is not None and (epoch,chunk)==(self.pending['epoch'],self.pending['chunk']),'HOST_COMMIT_ORDER')
+        self.failed=True
+        np,jax=self.np,self.jax;j=len(self.rows)+1;n=(5,5,5,4)[chunk-1];tick=(160,320,480,608)[chunk-1]
+        prior=self.pending['snapshot'];carry=r4_state['carry'];after=self._snapshot(state,carry,tick)
+        require(after['cursor']==(epoch-1)*608+tick,'HOST_COMMIT_CURSOR')
+        self._context_check(state,r4_state['context'],epoch,tick,1 if chunk<=2 else 2,np.asarray(self.pending['cdf'],np.float32))
+        m={}
+        for k,x in metrics.items():
+            z=np.asarray(jax.device_get(x));require(z.shape==() and np.isfinite(z),'HOST_METRIC '+k);m[k]=float(z)
+        require(m['r12_chunk_failed']==0 and m['h4x_finite']==1 and m['iarl_committed']==n and m['iarl_rejected']==0,'HOST_COMMIT_REJECTED')
+        gpu=self.gpu_snapshot();host_gpu_check(gpu)
+        counters=self.counter_check(training,j)
+        broad={k:self.tn['h4_integer_count'](x,rollouts=n) for k,x in m.items() if k.startswith('m463_h4_') and k.endswith('_per_rollout')}
+        dcr={k[4:]:x for k,x in m.items() if k.startswith('r12_') and k!='r12_chunk_failed'}
+        clear={k[4:]:x for k,x in m.items() if k.startswith('ptr_')}
+        iarl={k:x for k,x in m.items() if k.startswith('iarl_')}
+        ext_m={k:x for k,x in m.items() if k.startswith('ext_cell_')}
+        require(all(x==int(x) for x in ext_m.values()),'HOST_E2_METRIC')
+        old=dict(index=j,source='TRAIN',committed=True,metrics={k:int(x) for k,x in ext_m.items()},before=prior['old'],after=after['old'])
+        legacy=dict(index=j,rollouts=n,counters=counters,gpu=gpu,broad=broad,dcr=dcr,clear=clear,iarl=iarl,extended=old,passed=True)
+        for k in ('dcr','clear','iarl'):legacy.update({k+'_before':prior[k],k+'_after':after[k]})
+        conv=lambda d:{k:np.asarray(jax.device_get(x)).tolist() for k,x in d.items()}
+        p=conv(payload);tails=p.pop('second_tail')
+        row=dict(index=j,source='TRAIN',committed=True,guarded=True,previous_sha256=self.rows[-1]['sha256'] if self.rows else None,
+                 cursor_before=prior['cursor'],cursor_after=after['cursor'],quota_before=prior['quota'],quota_after=after['quota'],
+                 before=prior['edge'],after=after['edge'],active=[self.active[k] for k in a.CELLS],cdf=self.pending['cdf'],
+                 all_packed=conv(all_packed),payload=p,second_tail=tails,broad=broad,legacy=legacy,epoch_record=None,r4c=None)
+        if chunk==4:
+            part=self.rows[-3:]+[row];counts={k:sum(x['broad'][k] for x in part) for k in broad}
+            pending=self.tn['ptr_clear_pending_snapshot'](state.info,jax,np)
+            audit=self.tn['ptr_clear_epoch_audit'](counts,pending)
+            row['epoch_record']=dict(index=epoch,counts=counts,pending=pending,audit=audit,dcr_closed=after['dcr'],clear_closed=after['clear'],iarl_closed=after['iarl'],extended_reset_pending=after['old'])
+            row['r4c']=original_epoch_report(np,part,self.active)
+        row['sha256']=host_receipt_sha(row)
+        verify_host_record(np,row,self.rows,self.ln,self.tn)
+        require(self.publish(copy.deepcopy(row))==row['sha256'],'HOST_DURABLE_PUBLISH')
+        self.rows.append(row);self.carry=carry;self.pending=None;self.failed=False
+    def callbacks(self):
+        return dict(r4_prepare_fn=self.prepare,r4_commit_fn=self.commit,ext_epoch_fn=self.cdf_for_epoch)
