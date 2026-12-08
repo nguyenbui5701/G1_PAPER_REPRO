@@ -61,3 +61,5 @@ Follow EDIT-FIRST; report evidence, limits, GO/NO-GO and exact next step. No run
 **Latest active revision v2.3.6 (2026-12-08 ICT):** [IARL MASTER DIRECTIVE](CORE_RULES.md) requires integrated R4-B WP1–WP3 research and held evidence contract. Numerical approval and production HOLD. See CURRENT_STATE and ACTIVE_EXPERIMENT.
 
 **2026-12-08 ICT R4-B7.3/R4-C held addendum:** [SCPHC_R4_B73_HELD_TREATMENT.md](SCPHC_R4_B73_HELD_TREATMENT.md) records the prospective treatment, exact historical R3 exposure audit and bounded CPU R4-C fixture result. Read alongside CURRENT_STATE and ACTIVE_EXPERIMENT; no new GO or governance version change.
+
+**Latest R4-B7.3 disposition (2026-12-08 ICT):** [held numerical and boundary reference](SCPHC_R4_B73_HELD_TREATMENT.md#2026-12-08-ict--r4-b73-final-held-numerical--pre-policy-boundary-reference) CPU24/24 PASS; numerical proposal unapproved, native/production HOLD. B8 full historical replay complete; empirical contract HOLD. Read this current addendum with CURRENT_STATE/ACTIVE_EXPERIMENT. No new governance version or GO.
