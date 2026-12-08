@@ -1444,3 +1444,6 @@ Owner NEXT; IARL MASTER DIRECTIVE v2.3.6 unchanged. Reviewed exact base 8d759049
 
 
 - 2026-12-08 ICT — R4-B7.2 scope correction and bilateral physical capability review: PPO immutable, nominal/ordinary commands/RNG immutable, ID7 nominal addition HELD outside scope; actual B6 paired signed velocity, raw C/M30 contact and request asymmetry, plant ankle parameter check; integrated WP1–3 design REVIEWED_HELD. No executable/numerical/marker change, ZERO FIT/NATIVE/SGD. B8/R4-C HOLD.
+
+
+- 2026-12-08 ICT — R4-B7.2 isolated offline bilateral reader and actual exact B6 reanalysis implemented; CPU10/10, no runtime change. Retrieve existing MTR M37 raw OFF if available; no gradient rerun. R4-A/B8/C HOLD.
