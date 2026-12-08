@@ -75,3 +75,5 @@ Follow EDIT-FIRST; report evidence, limits, GO/NO-GO and exact next step. No run
 **Latest R4 original held admission integration (2026-12-08 ICT):** [per-bin guard and exact target source admission](SCPHC_R4_B73_HELD_TREATMENT.md). Scoped CPU14/14; actual target source/regression, numerical, variant/native and empirical B8 HOLD. No production authority.
 
 **Latest R4 target result (2026-12-08 ICT):** [held admission PASS / regression import-only fix](SCPHC_R4_B73_HELD_TREATMENT.md). Target 115/127 discovery STOP; local R4A package and standalone 13/13 PASS; full 127 target regression pending. Numerical/native/production HOLD.
+
+**Latest R4 target regression closure (2026-12-08 ICT):** [127/127 target PASS and R4-A compact eligibility delta](SCPHC_R4_B73_HELD_TREATMENT.md). Exact uploaded log/receipt verified; local R4-A18/18; delta target binding pending. Numerical, B8 empirical, native and production HOLD.

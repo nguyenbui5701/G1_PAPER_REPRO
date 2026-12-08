@@ -82,4 +82,64 @@ class TestR4A(unittest.TestCase):
         c=fixture(); next(r for r in c[2]['records'] if r['kind']=='close')['flags']['valid']=False
         with self.assertRaisesRegex(ValueError,'INVALID_ROW'): a.replay_epoch(np,c)
 
+
+
+class TestCompactEligibility(unittest.TestCase):
+    def inputs(self, tick, profiles, boundary, age, clock, carry, *, old=None):
+        i=np.int32; p=np.asarray(profiles,i); sh=p.shape
+        x=dict(ext_pre_profile=p,ext_pre_motion=np.where(p==3,7,5).astype(i),
+               ext_pre_age=np.asarray(age,i),ext_pre_count=np.zeros(sh,i),
+               sc3_pre_level=np.ones(sh,i),sc3_pre_half=np.ones(sh,i),
+               sc3_pre_outcome=np.zeros(sh,i),sc3_post_outcome=np.zeros(sh,i),
+               h4_boundary=np.asarray(boundary,i),m463_event=np.zeros(sh,i),
+               ptr_pre_step=np.asarray(clock,i))
+        q=np.zeros((288,9),i)
+        for pp,m,b in zip(p.flat,x['ext_pre_motion'].flat,x['h4_boundary'].flat):
+            if pp>=2 and b:q[(((pp-2)*6+m%6)*6+1)*2,0]+=1
+        return x,{k:np.asarray(v,i) for k,v in carry.items()},q if old is None else old
+    def run_batch(self,tick,inputs):
+        import jax
+        import jax.numpy as xp
+        with jax.default_device(jax.devices('cpu')[0]):
+            x,c,q=jax.tree_util.tree_map(xp.asarray,inputs)
+            fn=jax.jit(lambda xx,cc,qq,tt:a.compact_eligible_batch(jax,xp,xx,cc,qq,start_tick=tt))
+            return jax.device_get(fn(x,c,q,xp.asarray(tick,xp.int32)))
+    def test_assignment_horizon_and_lane_cohorts(self):
+        x=self.inputs(0,[[2],[2],[4],[4]],[[1]]*4,[[0]]*4,[[53],[54],[15],[16]],dict(assigned=[-1]*4,remaining=[-1]*4))
+        q=self.run_batch(0,x);self.assertFalse(q['bad'])
+        self.assertEqual(q['counts'][:,:,:,:,1,0].sum(),2)
+        self.assertEqual(q['counts'][:,:,:,0,1,0].sum(),2)
+        self.assertEqual(q['carry']['remaining'].tolist(),[447,446,485,484])
+    def test_cross_batch_latch_and_temporal_cutoff(self):
+        c=dict(assigned=[0,0],remaining=[500,500])
+        x=self.inputs(161,[[2,2],[2,2]],[[1,0],[0,1]],[[0,1],[161,0]],[[0,1],[161,0]],c)
+        q=self.run_batch(161,x);self.assertFalse(q['bad'])
+        self.assertEqual(q['counts'][:,:,:,:,1,0].sum(),1)
+        self.assertEqual(q['counts'][:,:,:,:,0,0].sum(),1)
+        self.assertEqual(q['carry']['assigned'].tolist(),[161,162])
+        x=self.inputs(163,[[2],[2]],[[0],[0]],[[2],[1]],[[2],[1]],q['carry'])
+        q2=self.run_batch(163,x);self.assertFalse(q2['bad']);self.assertEqual(q2['carry']['assigned'].tolist(),[161,162])
+    def test_reject_wrong_clock_or_projection_without_credit(self):
+        for field in ('ext_pre_age','sc3_pre_half','old'):
+            x,c,q=self.inputs(0,[[2]],[[1]],[[0]],[[0]],dict(assigned=[-1],remaining=[-1]))
+            if field=='old':q[62,0]+=1
+            else:x[field][0,0]+=1
+            z=self.run_batch(0,(x,c,q));self.assertTrue(z['bad']);self.assertEqual(z['counts'].sum(),0)
+            self.assertEqual(z['carry']['assigned'].tolist(),[-1])
+
+
+    def test_closure_retains_assignment_cohort_after_half_boundary(self):
+        x,c,q=self.inputs(355,[[2],[2]],[[0],[0]],[[355],[193]],[[355],[193]],dict(assigned=[0,162],remaining=[500,500]))
+        x['sc3_post_outcome'][:]=a.SAFE
+        q[62,3]=2
+        z=self.run_batch(355,(x,c,q));self.assertFalse(z['bad'])
+        self.assertEqual(z['counts'][:,:,:,0,1,3].sum(),1)
+        self.assertEqual(z['counts'][:,:,:,1,0,3].sum(),1)
+        self.assertEqual(z['counts'][:,:,1].sum(),0)
+    def test_dynamic_out_of_epoch_rejected(self):
+        x=self.inputs(0,[[2]],[[1]],[[0]],[[0]],dict(assigned=[-1],remaining=[-1]))
+        for tick in (-1,608):
+            q=self.run_batch(tick,x);self.assertTrue(q['bad']);self.assertEqual(q['counts'].sum(),0)
+
+
 if __name__=='__main__': unittest.main()

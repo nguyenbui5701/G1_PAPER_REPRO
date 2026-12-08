@@ -145,3 +145,70 @@ def progression_inputs(np, replay, active):
             x['pending_unexposed'],x['pending_exposed']=map(int,pending[i,level,cohort,1]); halves.append(x)
         out[key]=halves
     return out
+
+
+def compact_eligible_batch(jax, xp, rows, carry, old_counts, *, start_tick):
+    """HELD device replay of the R4-A assignment latch from guarded R3 rows.
+
+    Rows are lane-major (global lane order, one device). start_tick is an
+    independent controller epoch clock, NOT inferred from recovery outcomes.
+    ptr_pre_step is the original Joystick command clock; at a verified R3
+    boundary the episode wrapper resets its own clock to zero (1000 horizon).
+    Hard command coherence requires ptr_pre_step < 500, so at assignment
+    min(1000, max(0,500-ptr_pre_step)) is the usable command horizon.
+    Caller must bind actual clock, lane order, boundary, prior carry, original
+    command identity and R3 guard, and commit carry only on accepted batch.
+    No native extraction, bridge admission or progression authority here.
+    """
+    i=xp.int32
+    fields=('ext_pre_profile','ext_pre_motion','ext_pre_age','ext_pre_count',
+            'sc3_pre_level','sc3_pre_half','sc3_pre_outcome','sc3_post_outcome',
+            'h4_boundary','m463_event','ptr_pre_step')
+    sh=rows[fields[0]].shape
+    require(len(sh)==2 and 0<sh[0]<=LANES and 0<sh[1]<=32,'DEVICE_SHAPE')
+    start=xp.asarray(start_tick)
+    require(start.shape==() and start.dtype==i,'DEVICE_CLOCK')
+    require(all(rows[k].shape==sh and rows[k].dtype==i for k in fields),'DEVICE_ROWS')
+    require(set(carry)=={'assigned','remaining'} and all(v.shape==sh[:1] and v.dtype==i for v in carry.values()),'DEVICE_CARRY')
+    require(old_counts.shape==(288,9) and old_counts.dtype==i,'DEVICE_OLD_COUNTS')
+    p,m,age,count,level,half,pre,post,boundary,event,clock=(rows[k] for k in fields)
+    b=boundary==1; hard=p>=2
+    lane=xp.arange(sh[0],dtype=i)
+    ticks=start+xp.arange(sh[1],dtype=i)
+    def step(c, z):
+        assigned,rem=c
+        tick,pp,bb,cc=z
+        ishard=pp>=2
+        new_assigned=xp.where(bb,xp.where(ishard,tick,-1),assigned).astype(i)
+        new_rem=xp.where(bb,xp.where(ishard,xp.maximum(0,500-cc),-1),rem).astype(i)
+        return (new_assigned,new_rem),(new_assigned,new_rem)
+    end,(a_t,r_t)=jax.lax.scan(step,(carry['assigned'],carry['remaining']),
+                              (ticks,p.T,b.T,clock.T))
+    assigned,remaining=a_t.T,r_t.T
+    need=xp.where(p==4,485,447)
+    eligible=hard&(assigned>=0)&(assigned+need<=EPOCH_STEPS)&(remaining>=need)
+    valid_motion=xp.where(p==3,(m>=6)&(m<12),(m>=0)&(m<6))
+    bad=(start<0)|(start>EPOCH_STEPS-sh[1])
+    bad=bad|xp.any((p<0)|(p>5)|~valid_motion|((boundary!=0)&(boundary!=1))|((event!=0)&(event!=1)))
+    bad=bad|xp.any(b&hard&(clock<0))
+    bad=bad|xp.any(xp.where(hard,(assigned<0)|(assigned>ticks[None,:])|(remaining<0)|(remaining>500)|
+                          (age!=ticks[None,:]-assigned)|(level<0)|(level>5)|
+                          (half!=xp.where(assigned<320,1,2))|(pre<PENDING)|(pre>NONEXPOSED)|
+                          (post<PENDING)|(post>NONEXPOSED),
+                          (assigned!=-1)|(remaining!=-1)))
+    bad=bad|xp.any((carry['assigned']<-1)|(carry['assigned']>=start)|
+                   (carry['remaining']<-1)|(carry['remaining']>500)|
+                   ((carry['assigned']==-1)!=(carry['remaining']==-1)))
+    bad=bad|((start==0)&xp.any(~b[:,0]))
+    cell=xp.clip((p-2)*6+(m%6),0,23)
+    idx=(((cell*6+level)*2+half-1)*2+(lane[:,None]%2))*2+eligible.astype(i)
+    close=hard&(pre==PENDING)&(post!=PENDING)
+    masks=[hard&b,hard&(event==1)&(count==0)]+[close&(post==k) for k in
+           (NONEXPOSED,SAFE,UNSAFE,OTHER,TERMINAL,INVALID,CENSORED)]
+    def hist(mask):
+        return xp.zeros((1152,),i).at[xp.clip(idx.reshape(-1),0,1151)].add(mask.reshape(-1).astype(i))
+    counts=xp.stack([hist(mask) for mask in masks],axis=-1).reshape(SHAPE+(9,))
+    bad=bad|xp.any(counts.sum(axis=(3,4)).reshape(288,9)!=old_counts)|xp.any(counts[...,7]!=0)
+    return dict(bad=bad,counts=xp.where(bad,xp.zeros_like(counts),counts),
+                carry={k:xp.where(bad,carry[k],v) for k,v in zip(('assigned','remaining'),end)},
+                native_verified=False,production_authorized=False)
