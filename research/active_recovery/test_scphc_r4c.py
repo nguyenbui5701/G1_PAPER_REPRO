@@ -3,10 +3,10 @@ import copy
 import unittest
 try:
     from . import scphc_r3_held as r3
-    from .scphc_r4c import describe
+    from .scphc_r4c import describe, describe_dual
 except ImportError:
     import scphc_r3_held as r3
-    from scphc_r4c import describe
+    from scphc_r4c import describe, describe_dual
 
 def cohort(**kw):
     x=dict.fromkeys(r3.FIELDS,0)
@@ -60,6 +60,17 @@ class TestR4C(unittest.TestCase):
         self.assertEqual(q['concurrent_reasons'],[])
         self.assertEqual(q['exposure'],.8)
         self.assertEqual(q['unresolved'],.2)
+
+    def test_dual_liveness_preserves_chronological(self):
+        q=describe_dual(1,[cohort(safe=24),cohort()],
+                        [cohort(safe=12)]*2,calibration='QUALIFIED')
+        self.assertEqual(q['legacy_primary'],'HOLD_LOW_N')
+        self.assertEqual(q['eligible_primary'],'PROMOTE')
+        self.assertIsNone(q['actual_next'])
+    def test_dual_subset_rejects_fabricated_safe(self):
+        with self.assertRaisesRegex(ValueError,'ELIGIBLE_SUBSET'):
+            describe_dual(1,[cohort(live_unsafe=24),cohort()],
+                          [cohort(safe=12)]*2,calibration='QUALIFIED')
 
 if __name__=='__main__':
     unittest.main()

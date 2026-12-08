@@ -46,3 +46,24 @@ def describe(active, cohorts, *, calibration, diagnostic_reasons=()):
                     100*(m-x['terminal'])<85*m for x,m in zip(rows,ns)),
                 actual_next=None, mastery=None, numerical_approved=False,
                 production_authorized=False, promotion_authorized=False)
+
+
+def describe_dual(active, chronological, eligible, *, calibration, diagnostic_reasons=()):
+    """Separate historical formula output from prospective lane-cohort output.
+
+    No assertion of native provenance or permission to apply either decision.
+    Eligible totals must be a componentwise subset of chronological totals.
+    Both sets describe the same active-level cell and epoch.
+    """
+    old = describe(active, chronological, calibration=calibration,
+                   diagnostic_reasons=diagnostic_reasons)
+    new = describe(active, eligible, calibration=calibration,
+                   diagnostic_reasons=diagnostic_reasons)
+    r3.require(all(new['totals'][k] <= old['totals'][k] for k in r3.FIELDS),
+               'R4C_ELIGIBLE_SUBSET')
+    return dict(status='R4C_DUAL_REPORT_ONLY_HELD',
+                chronological=old, eligible_lane_cohorts=new,
+                legacy_primary=old['legacy_primary'],
+                eligible_primary=new['legacy_primary'],
+                actual_next=None, mastery=None, numerical_approved=False,
+                production_authorized=False, promotion_authorized=False)

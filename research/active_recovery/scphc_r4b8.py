@@ -43,7 +43,7 @@ def assess(pre, tail, off_pre, comparison, raw, outcome, push_count):
     matched=comparison.get('prefix_observables_match',False); complete=comparison['complete']
     req(type(matched) is bool and type(complete) is bool and raw['matched'] is matched and raw['complete'] is complete,'MATCH_BIND')
     req(not complete or (matched and live and push_count==2),'PAIR_LIFECYCLE')
-    req(comparison['mastery'] is None and comparison.get('numerical_approved',False) is False,'AUTHORITY')
+    req(comparison['mastery'] is None and comparison.get('numerical_approved',False) is False and comparison.get('phase_verified',False) is False,'AUTHORITY')
     blockers=[]; delta=None; off=None; trend=None
     if not live: blockers.append(outcome.upper())
     if push_count!=2: blockers.append('INCOMPLETE_CHAIN')
@@ -53,7 +53,7 @@ def assess(pre, tail, off_pre, comparison, raw, outcome, push_count):
     if not complete: blockers.append('PAIR_INCOMPLETE')
     if complete:
         off=window(comparison['off_tail'],'post'); q=window(comparison['push_tail'],'post')
-        req(q==b and off['complete'],'TAIL_BIND')
+        req(q==b and comparison['push_tail']['usable_hist']==tail['usable_hist'] and off['complete'],'TAIL_BIND')
         for k in ('off_tail','push_tail'):
             req(raw[k]['n']==10,'RAW_TAIL_COUNT')
             w=off if k=='off_tail' else b
@@ -72,6 +72,7 @@ def assess(pre, tail, off_pre, comparison, raw, outcome, push_count):
 def replay(d, r):
     req(d['status']=='REPLAY_COMPLETE_HELD' and d['groups']==288 and d['rows']==126985 and len(d['blocks'])==96,'DECISION')
     req(r['decision_sha256']==DECISION_SHA and r['inventory_verified']==1162 and r['matched_complete']==146,'RAW_REPORT')
+    req(r['mastery'] is None and r['numerical_approved'] is False and r['phase_verified'] is False and all(type(r[k]) is int and r[k]==0 for k in ('fit','native','ppo_sgd')),'RAW_AUTHORITY')
     req(all(d[k] is False for k in ('native_provenance_verified','numerical_approved','calibration_authorized','promotion_authorized')) and d['mastery'] is None,'DECISION_AUTHORITY')
     keys={(s,seed,m,side) for s,seeds in SEEDS.items() for seed in seeds for m in range(12) for side in ('LEFT','RIGHT')}
     raw={(q['split'],q['seed'],q['motion'],q['side']):q for q in r['push_pairs']}
@@ -83,6 +84,7 @@ def replay(d, r):
             p=b['branches'][side];off=b['branches']['OFF'];req(p['key']==list(key) and off['key']==[*key[:3],'OFF'],'BRANCH_KEY')
             records.append(dict(key=key,**assess(p['baseline'],p['tail'],off['baseline'],b['comparisons'][side],raw[key],p['outcome'],p['push_count'])))
     req(seen==keys,'INVENTORY')
+    req(sum(x['relative_delta'] is not None for x in records)==r['matched_complete'],'MATCH_INVENTORY')
     def counts(rows):
         pc=collections.Counter(str(x['P_legacy'])+'/'+str(x['C_legacy']) for x in rows)
         return dict(n=len(rows),strict=sum(x['strict_tail'] for x in rows),PC=dict(pc),matched=sum(x['relative_delta'] is not None for x in rows),both_relative_improved=sum(x['relative_trend']==['IMPROVED','IMPROVED'] for x in rows),relative_held=sum(x['R']=='HELD' for x in rows),blockers=dict(collections.Counter(k for x in rows for k in x['blockers'])))

@@ -60,5 +60,21 @@ class TestR4B8(unittest.TestCase):
         f=fixture();f[3]['numerical_approved']=True
         with self.assertRaisesRegex(ValueError,'AUTHORITY'):assess(*f)
 
+    def test_joint_histogram_mutation_preserves_marginals(self):
+        f=fixture()
+        a,b=w(1),w(1)
+        for q, bins in ((a,{0:5,3:5}),(b,{1:5,2:5})):
+            q['usable_hist']=[bins.get(i,0) for i in range(256)]
+            q['union']=3
+            q['reasons']={k:5 if i<2 else 0 for i,k in enumerate(REASONS)}
+        f[1]=a;f[3]['push_tail']=b
+        f[4]['strict_tail']=False;f[4]['outcome']='live_unsafe';f[5]='live_unsafe'
+        f[4]['push_tail'].update(request_union=5,joint_excess=5)
+        self.assertEqual(window(a,'post'),window(b,'post'))
+        with self.assertRaisesRegex(ValueError,'TAIL_BIND'):assess(*f)
+    def test_unapproved_phase_mutation(self):
+        f=fixture();f[3]['phase_verified']=True
+        with self.assertRaisesRegex(ValueError,'AUTHORITY'):assess(*f)
+
 
 if __name__=='__main__':unittest.main()
