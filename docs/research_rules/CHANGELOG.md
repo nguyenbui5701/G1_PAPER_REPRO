@@ -1380,3 +1380,6 @@ Owner NEXT; IARL MASTER DIRECTIVE v2.3.6 unchanged. Reviewed exact base 8d759049
 
 
 - 2026-12-08 ICT — R4-B7.1 offline mechanism evidence and B7.2 held treatment design recorded under unchanged v2.3.6; documentation only, no executable/authorization/numerical changes.
+
+
+- 2026-12-08 ICT — Clarified v2.3.6 inherited PPO invariance and nominal/ordinary command/RNG lock, added bilateral physical capability findings and held design correction; documentation only.
