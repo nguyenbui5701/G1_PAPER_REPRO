@@ -1756,3 +1756,6 @@ Owner NEXT; IARL MASTER DIRECTIVE v2.3.6 unchanged. Reviewed exact base 8d759049
 
 
 - R4-B6 actual SA review (2026-12-08 ICT): authorization 0658a25db8831530b1dec4435fe5b7aac9c00601; uploaded ZIP e815b698b2f01023a354cd664f2f0b5ad211d670fcd63b30bb6e2e3425b65b5b; outer log d2965ae3f1328b69cb36f71bb30a539b11990f14a12218bccc25e48e9de511ef; decision 5abb8771a79cb09d7dbbb1cfffb75e730756f70cb25d8a01ca656113e7400491; manifest 241197cb2dc1dd14edbf7a21bb713f5857931b4d11e083c55ebc9abd51ce83e5. 778/778 artifacts rehashed; 192 new raw groups audited, historical M37 target replay summary only; 18 target tests PASS, no authority to calibrate/promote. Review and B7 offline results in SCPHC_R4_AB_REVIEW.md at 4b2682d25d0129ff3e82f5e7bd22f6890bc61379. Raw evidence remains external, not committed. B6 complete held, B7 partial, B8/R4-C held.
+
+
+- 2026-12-08 ICT — R4-B7 recovered M37 raw MTR archive f57107f16444d053391914564bc7b6e949e7573d8874e264c34afd4895a095c0; receipt b682df422aeeba062e6cf1fbe76dd853768ee5228a178d31ea2786cb35443631; decision4cdb3c93d9c44974dcafdae05f5dafddb09bfd2704433ffcd5e1b186fe8fcfc0; actual offline report0feef68339d95b39bd922488f4900617b4c99ccecc138f536003cb6ba449f801; 1162/1162,126985 rows,146 matched,46 unmatched. See SCPHC_R4_AB_REVIEW.md. No new native/fit/SGD or numerical approval.
