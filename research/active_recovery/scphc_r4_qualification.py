@@ -703,7 +703,9 @@ def held_runtime_namespace(root,joystick_source):
     from . import scphc_r4_variant as v,scphc_r3_binding as rb,hard30_e2_ledger as el
     import m463_push_ppo_train as t
     require(t.ssrpc_static_no_native(),'RUNTIME_PREIMPORT')
-    root=Path(root).resolve();ns=v.held_mixed_worker_namespace(root,joystick_source)
+    root=Path(root).resolve()
+    ns,mixed_sources=v.held_mixed_worker_namespace(root,joystick_source)
+    require(type(ns) is dict and type(mixed_sources) is dict and 'ptr_clear_lat_worker' in mixed_sources,'MIXED_NAMESPACE_ABI')
     def forbid(*args,**kw):raise RuntimeError('R4Q_FORBIDDEN_CALLBACK')
     ctx=v.HeldR4ConstructorContext(root,root/Q4_OUT,authorization_held,qualification_reservation,partial(v.held_approved_native_type,root,qualification=True),forbid)
     def bind(env,audit,callbacks,forbidden):
@@ -714,12 +716,17 @@ def held_runtime_namespace(root,joystick_source):
     ns.update(require=require,PTR_CLEAR_LAT_OUT=Path(Q4_OUT),PTR_CLEAR_LAT_ROLE=Q4_ROLE,PTR_CLEAR_LAT_BOOT=Q4_BOOT,
               ptr_clear_lat_authorization=authorization_held,ptr_clear_lat_reservation=qualification_reservation,ptr_clear_lat_validate_inputs=qualification_validate_inputs,
               ptr_clear_lat_prepare_environment=ctx.prepare,ptr_clear_lat_make_environment=ctx.make_environment,
+              r4_constructor_context=ctx,r4_native_type_factory=ctx.type_factory,
+              ptr_clear_lat_bind_callbacks=forbid,ptr_clear_lat_project_state=strip_state_sidecars,
               ptr_clear_lat_guarded_generated_source=generated_qualification_held_source,
               q4_reservation=qualification_reservation,Q4FrozenAudit=FrozenAudit,q4_joystick_source=joystick_source,
               q4_bind_collector=bind_collector,q4_bind_reducer=v.bind_approved_metric_reducer,q4_bind_runtime=bind,
               q4_gpu_check=v.host_gpu_check,write_record=write_record,q4_worker_sha256=hashlib.sha256(code.encode()).hexdigest())
     exec(compile(code,'<R4Q held worker>','exec'),ns)
     require(ns['q4_worker'].__globals__ is ns and ctx.environment is ctx.config is ctx.callbacks is None and t.ssrpc_static_no_native(),'RUNTIME_NAMESPACE')
+    require(ns['r4_constructor_context'] is ctx and ns['r4_native_type_factory'] is ctx.type_factory and
+            all(ns[k].__self__ is ctx for k in ('ptr_clear_lat_prepare_environment','ptr_clear_lat_make_environment')) and
+            ns['ptr_clear_lat_bind_callbacks'] is forbid and ns['ptr_clear_lat_project_state'] is strip_state_sidecars,'RUNTIME_CONTEXT_NAMESPACE')
     return ns,code
 
 

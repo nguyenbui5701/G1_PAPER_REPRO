@@ -128,4 +128,56 @@ class TestRuntimeClosure(unittest.TestCase):
         s=inspect.getsource(q.project_qualification)
         self.assertLess(s.index("h4x_audit_fn('q4_before'"),s.index('carry,evidence=q4_step'))
 
+
+class TestRuntimeNamespaceABI(unittest.TestCase):
+    def fixture(self):
+        from types import ModuleType
+        pkg=ModuleType('r4q_abi_fixture');pkg.__path__=[]
+        v=ModuleType(pkg.__name__+'.scphc_r4_variant')
+        rb=ModuleType(pkg.__name__+'.scphc_r3_binding')
+        el=ModuleType(pkg.__name__+'.hard30_e2_ledger')
+        trainer=ModuleType('m463_push_ppo_train');trainer.ssrpc_static_no_native=lambda:True
+        inherited={'r4_constructor_context':object(),'r4_native_type_factory':object()}
+        v.held_mixed_worker_namespace=lambda root,js:(inherited,{'ptr_clear_lat_worker':'fixture'})
+        class Context:
+            def __init__(self,root,out,authorize,reservation,type_factory,legacy_chunk):
+                self.root,self.out,self.type_factory=root,out,type_factory
+                self.environment=self.config=self.callbacks=None
+            def prepare(self,*args):raise AssertionError('unexpected prepare')
+            def make_environment(self,*args):raise AssertionError('unexpected constructor')
+        v.HeldR4ConstructorContext=Context
+        v.held_approved_native_type=lambda **kw:None
+        v.bind_approved_metric_reducer=lambda root:None
+        v.host_gpu_check=lambda gpu:None
+        rb.patch=lambda *args:None
+        el.held_worker_sources=lambda root:{'ptr_clear_lat_worker':'fixture'}
+        modules={m.__name__:m for m in (pkg,v,rb,el,trainer)}
+        return modules,v,inherited
+    def test_tuple_namespace_and_context(self):
+        from unittest.mock import patch
+        from pathlib import Path
+        import sys
+        modules,v,inherited=self.fixture()
+        old=inherited['r4_constructor_context']
+        code="def q4_worker(a,auth,root,out):\n    raise RuntimeError('R4Q_WORKER_EXECUTION_HELD')\n"
+        with patch.dict(sys.modules,modules),patch.object(q,'__package__','r4q_abi_fixture'),patch.object(q,'project_runtime_worker',return_value=code):
+            ns,source=q.held_runtime_namespace(Path.cwd(),'joystick')
+        self.assertIs(ns,inherited);self.assertEqual(source,code)
+        self.assertIs(ns['q4_worker'].__globals__,ns)
+        ctx=ns['r4_constructor_context'];self.assertIsNot(ctx,old)
+        self.assertIs(ns['ptr_clear_lat_make_environment'].__self__,ctx)
+        self.assertIs(ns['ptr_clear_lat_prepare_environment'].__self__,ctx)
+        self.assertIs(ns['r4_native_type_factory'],ctx.type_factory)
+        self.assertIs(ns['ptr_clear_lat_project_state'],q.strip_state_sidecars)
+        with self.assertRaisesRegex(RuntimeError,'R4Q_FORBIDDEN_CALLBACK'):ns['ptr_clear_lat_bind_callbacks']()
+        with self.assertRaisesRegex(RuntimeError,'R4Q_WORKER_EXECUTION_HELD'):ns['q4_worker'](None,None,None,None)
+    def test_reject_malformed_parent_abi(self):
+        from unittest.mock import patch
+        import sys
+        modules,v,inherited=self.fixture()
+        v.held_mixed_worker_namespace=lambda root,js:(inherited,[])
+        with patch.dict(sys.modules,modules),patch.object(q,'__package__','r4q_abi_fixture'):
+            with self.assertRaisesRegex(ValueError,'MIXED_NAMESPACE_ABI'):q.held_runtime_namespace('.', 'joystick')
+        self.assertNotIn('q4_worker',inherited)
+
 if __name__=='__main__':unittest.main()
