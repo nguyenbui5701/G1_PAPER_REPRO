@@ -222,11 +222,17 @@ def project_qualification(base,patch):
     owner=[n for n in tree.body if isinstance(n,ast.FunctionDef) and any(isinstance(k,ast.FunctionDef) and k.name=='training_step' for k in n.body)]
     require(len(owner)==1 and any(isinstance(k,ast.Raise) and ast.unparse(k)=="raise RuntimeError('SCPHC_R4_QUALIFICATION_EXECUTION_HELD')" for k in owner[0].body),'SOURCE_HOLD')
     # The collector closes over the wrapped environment, not the state.
-    loops=[n for n in owner[0].body if isinstance(n,ast.For) and ast.unparse(n.target)=='(chunk, n)']
+    # Compare syntax trees, not version-dependent ast.unparse formatting.
+    # Python 3.10 includes parentheses on tuple assignment targets.
+    shape=lambda node:ast.dump(node,include_attributes=False)
+    target=ast.parse('for chunk,n in (): pass').body[0].target
+    loops=[n for n in owner[0].body if isinstance(n,ast.For) and shape(n.target)==shape(target)]
     require(len(loops)==1 and not any(isinstance(n,ast.Name) and n.id=='env' and
             isinstance(n.ctx,ast.Store) for n in ast.walk(loops[0])),'ENV_BINDING')
-    require(ast.unparse(loops[0].body[0])=='prepared_env_state, r4_state = r4_prepare_fn(carry[1], 1, chunk)' and
-            ast.unparse(loops[0].body[1])=='carry = (carry[0], prepared_env_state, carry[2], r4_state)','PREPARED_STATE_BINDING')
+    expected=ast.parse('prepared_env_state, r4_state = r4_prepare_fn(carry[1], 1, chunk)\n'
+                       'carry = (carry[0], prepared_env_state, carry[2], r4_state)').body
+    require(len(loops[0].body)>=2 and [shape(n) for n in loops[0].body[:2]]==
+            [shape(n) for n in expected],'PREPARED_STATE_BINDING')
     compile(source,'<R4 qualification HELD>','exec');return source
 
 
