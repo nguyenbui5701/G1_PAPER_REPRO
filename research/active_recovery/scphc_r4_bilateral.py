@@ -55,8 +55,10 @@ def compare_progress(old,new):
 
 
 def read_b6(path):
+    h=hashlib.sha256()
     with open(path,'rb') as f:
-        require(hashlib.file_digest(f,'sha256').hexdigest()==ARCHIVE_SHA,'ARCHIVE_PIN')
+        for chunk in iter(lambda:f.read(1024*1024),b''):h.update(chunk)
+    require(h.hexdigest()==ARCHIVE_SHA,'ARCHIVE_PIN')
     with zipfile.ZipFile(path) as z:
         require(len(z.namelist())==len(set(z.namelist())),'DUPLICATE_MEMBER')
         def raw(name):return z.read(PREFIX+name)
