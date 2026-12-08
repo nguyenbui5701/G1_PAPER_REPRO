@@ -81,4 +81,51 @@ class TestFrozenAudit(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,'MODEL_RANGE_NONUNIFORM'):q.model_ranges(np,j,model)
         self.assertEqual(q.contract()['initial_reset_lanes'],16384)
 
+
+class TestRuntimeClosure(unittest.TestCase):
+    def test_root_exact_only(self):
+        import hashlib
+        prior=b'Rules\nH4IARL_V1_SCPHC_R4B6_GO: {}\n';closed=b'Rules\n'
+        draft={'prior_root_sha256':hashlib.sha256(prior).hexdigest(),'id':'H4-IARL-V1-SCPHC-R4Q'}
+        opened=closed+(q.Q4_MARKER+': ').encode()+q.canonical(draft)+b'\n'
+        self.assertTrue(q.root_transition(prior,closed,opened,draft))
+        with self.assertRaisesRegex(ValueError,'ROOT_CLOSURE'):q.root_transition(prior,closed+b'changed\n',opened,draft)
+        with self.assertRaisesRegex(ValueError,'ROOT_OPEN'):q.root_transition(prior,closed,opened+b'changed\n',draft)
+        with self.assertRaisesRegex(RuntimeError,'HELD'):q.authorization_held(None)
+    def test_worker_projection(self):
+        base='''def ptr_clear_lat_worker(a,auth,root,out):
+    """fixture"""
+    raise RuntimeError('HARD30_WORKER_EXECUTION_HELD')
+    ptr_clear_lat_validate_inputs(root,auth)
+    h4x_write_json(out/'worker.started.json',{'authorization':auth,'pid':os.getpid()},exclusive=True)
+    ev=api['locomotion'].load(api['env_name'],config=source_cfg)
+    modname='m463_iarl_v1_hard30m_generated'
+    budget=PTRClearBudget()
+    save_full()
+'''
+        def patch(s,edits):
+            old=s
+            for a,b in edits:
+                self.assertEqual(s.count(a),1);self.assertNotIn(b,s);s=s.replace(a,b,1)
+            back=s
+            for a,b in reversed(edits):back=back.replace(b,a,1)
+            self.assertEqual(back,old);compile(s,'<fixture>','exec');return s
+        s=q.project_runtime_worker(base,patch);self.assertNotIn('save_full()',s);self.assertNotIn("locomotion'].load",s)
+        self.assertIn('eval_env=None',s);self.assertIn('q4_bind_runtime',s)
+        ns={};exec(s,ns)
+        with self.assertRaisesRegex(RuntimeError,'R4Q_WORKER_EXECUTION_HELD'):ns['q4_worker'](None,None,None,None)
+    def test_next_key_not_producer(self):
+        from types import SimpleNamespace as NS
+        j=NS(random=NS(split=lambda k,n:np.array([[1,2],[3,4],[5,6]],np.uint32)))
+        np.testing.assert_array_equal(q.next_unroll_key(j,np.array([[0,1]],np.uint32)),[[5,6]])
+        with self.assertRaisesRegex(ValueError,'KEY_SHAPE'):q.next_unroll_key(j,np.array([0,1],np.uint32))
+    def test_receipt_digest(self):
+        row={'index':1,'previous_sha256':None,'bytes':32};row['record_sha256']=q.record_digest(row)
+        self.assertEqual(row['record_sha256'],q.record_digest(row))
+        row['bytes']=33;self.assertNotEqual(row['record_sha256'],q.record_digest(row))
+    def test_attempt_before_dispatch(self):
+        import inspect
+        s=inspect.getsource(q.project_qualification)
+        self.assertLess(s.index("h4x_audit_fn('q4_before'"),s.index('carry,evidence=q4_step'))
+
 if __name__=='__main__':unittest.main()

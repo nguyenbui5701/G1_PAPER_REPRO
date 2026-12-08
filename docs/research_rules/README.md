@@ -115,3 +115,5 @@ Follow EDIT-FIRST; report evidence, limits, GO/NO-GO and exact next step. No run
 **R4 frozen native qualification/B8 source:** [diagnostic-only generator, recorder and physical evidence](SCPHC_R4_B73_HELD_TREATMENT.md). Local5/5; exact target/runtime admission and B8 relative reference remain HELD.
 
 **R4Q frozen audit:** full typed-state fingerprint, 16384 initial reset-lane proposal and durable report replay. Local7/7; no runtime authorization.
+
+**R4Q final held runtime binding:** [worker, authorization draft, immutable attempt and B8 reader](SCPHC_R4_B73_HELD_TREATMENT.md). Local12/12; exact target admission, separate marker/supervisor/native and B8 HOLD.
