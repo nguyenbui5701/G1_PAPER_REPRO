@@ -39,6 +39,19 @@ class TestQualification(unittest.TestCase):
         g=report['cells']['(2, 5, 12, 0)']
         self.assertEqual(g['tail_complete'],1);self.assertEqual(g['tail_strict'],0);self.assertEqual(g['tail_P_clear'],0)
         self.assertGreater(g['native_unsafe_without_four_flags'],0);self.assertIsNone(report['mastery'])
+    def test_runtime_clock_abi(self):
+        from types import SimpleNamespace
+        f,i=np.float32,np.int32
+        s=SimpleNamespace(info={'steps':np.zeros((1,4),f),'step':np.zeros((1,4),i)},done=np.zeros((1,4),f))
+        self.assertEqual(q.runtime_clock_abi(np,s,lanes=4,initial=True)['outer'],'float32')
+        s.info['steps'][0,0]=1
+        with self.assertRaisesRegex(ValueError,'CLOCK_INITIAL'):q.runtime_clock_abi(np,s,lanes=4,initial=True)
+        q.runtime_clock_abi(np,s,lanes=4)
+        s.info['steps'][0,0]=.5
+        with self.assertRaisesRegex(ValueError,'CLOCK_VALUES'):q.runtime_clock_abi(np,s,lanes=4)
+        s.info['steps']=np.zeros((1,4),f);s.info['step']=np.zeros((1,4),f)
+        with self.assertRaisesRegex(ValueError,'CLOCK_VALUES'):q.runtime_clock_abi(np,s,lanes=4)
+
     def test_projection(self):
         base='''def train():
   raise RuntimeError('SCPHC_R4_VARIANT_GENERATED_EXECUTION_HELD')
@@ -99,8 +112,8 @@ class TestFrozenAudit(unittest.TestCase):
 class TestRuntimeClosure(unittest.TestCase):
     def test_root_exact_only(self):
         import hashlib
-        prior=b'Rules\nH4IARL_V1_SCPHC_R4B6_GO: {}\n';closed=b'Rules\n'
-        draft={'prior_root_sha256':hashlib.sha256(prior).hexdigest(),'id':'H4-IARL-V1-SCPHC-R4Q'}
+        prior=b'Rules\nH4IARL_V1_SCPHC_R4Q_GO: {}\n';closed=b'Rules\n'
+        draft={'prior_root_sha256':hashlib.sha256(prior).hexdigest(),'id':'H4-IARL-V1-SCPHC-R4Q-R2'}
         opened=closed+(q.Q4_MARKER+': ').encode()+q.canonical(draft)+b'\n'
         self.assertTrue(q.root_transition(prior,closed,opened,draft))
         with self.assertRaisesRegex(ValueError,'ROOT_CLOSURE'):q.root_transition(prior,closed+b'changed\n',opened,draft)

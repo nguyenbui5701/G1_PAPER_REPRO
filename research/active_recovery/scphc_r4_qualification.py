@@ -298,6 +298,18 @@ def snapshot(np,jax,state,carry,tick):
                 physical=v.physical_live_edges(np,ex,np.asarray(tx['variant'])[0]).tolist(),old=el.snapshot(np,ex))
 
 
+def runtime_clock_abi(np,state,*,lanes=LANES,initial=False):
+    """Read-only host gate on the real pmapped state, before native collection."""
+    from . import scphc_r4_variant as v
+    require(all(k in state.info for k in ('steps','step')),'CLOCK_KEYS')
+    clock,step,done=(np.asarray(x) for x in (state.info['steps'],state.info['step'],state.done))
+    require(clock.shape==step.shape==done.shape==(1,lanes),'CLOCK_SHAPES')
+    boundary,bad=v.outer_episode_boundary(np,clock[0],done[0])
+    require(not bool(bad.any()) and step.dtype==np.int32 and bool(np.all(step>=0)),'CLOCK_VALUES')
+    if initial:require(bool(boundary.all()),'CLOCK_INITIAL')
+    return dict(outer=str(clock.dtype),native=str(step.dtype),done=str(done.dtype),shape=list(clock.shape))
+
+
 class HeldRecorder:
     """Diagnostic callbacks; separate counters, no production commit/credit.
 
@@ -321,6 +333,8 @@ class HeldRecorder:
         if self.carry is None:
             self.carry=dict(treatment=dict(cursor=xp.zeros(1,xp.int32),counts=xp.zeros((1,16,2),xp.int32),variant=xp.zeros((1,LANES),xp.int32)),eligible={k:xp.full((1,LANES),-1,xp.int32) for k in ('assigned','remaining')})
             strip_state_sidecars(state,self.jax,self.np,reset=True)
+        abi=runtime_clock_abi(self.np,state,initial=(tick==0))
+        print('R4Q_R2_RUNTIME_CLOCK_ABI_PASS',dict(chunk=chunk,**abi),flush=True)
         before=snapshot(self.np,self.jax,state,self.carry,tick);active=rb.initial_levels();cdf=self.np.asarray(e2.initial_cdf(),self.np.float32)
         prepared=rb.context(xp,state,active,half)
         rb.context_receipt(self.np,self.jax,prepared,active,half)
@@ -579,11 +593,11 @@ def verify_journal(out,report):
     return prior
 
 
-Q4_OUT='m463_runs/m470_h4_iarl_v1_scphc_r4q'
-Q4_ROLE='IARL_V1_SCPHC_R4Q_CHILD_ROLE'
-Q4_BOOT='IARL_V1_SCPHC_R4Q_BOOTSTRAP_SHA256'
-Q4_MARKER='H4IARL_V1_SCPHC_R4Q_GO'
-PREDECESSOR='H4IARL_V1_SCPHC_R4B6_GO'
+Q4_OUT='m463_runs/m470_h4_iarl_v1_scphc_r4q_r2'
+Q4_ROLE='IARL_V1_SCPHC_R4Q_R2_CHILD_ROLE'
+Q4_BOOT='IARL_V1_SCPHC_R4Q_R2_BOOTSTRAP_SHA256'
+Q4_MARKER='H4IARL_V1_SCPHC_R4Q_R2_GO'
+PREDECESSOR='H4IARL_V1_SCPHC_R4Q_GO'
 
 
 def authorization_held(root):
@@ -616,8 +630,8 @@ def authorization_draft(root,admission,bootstrap):
     head=git('rev-parse','HEAD');require(admission['head']==head and admission['status']=='R4Q_SOURCE_HELD' and admission['contract']==contract(),'AUTH_ADMISSION')
     require(admission['production_authorized'] is admission['native_verified'] is False,'AUTH_ADMISSION_HOLD')
     prior=(root/'G1_RESEARCH_RULES.md').read_bytes()
-    require(git('rev-parse',head+':G1_RESEARCH_RULES.md')=='bf54a4e4bac025e985d036255c2db9162d6830bc','AUTH_ROOT_PIN')
-    draft=dict(id='H4-IARL-V1-SCPHC-R4Q',arm='cand',output=Q4_OUT,source_head=head,source_tree=git('rev-parse',head+'^{tree}'),
+    require(git('rev-parse',head+':G1_RESEARCH_RULES.md')=='c1be62a60ee6acdf609ab35374641c1395a0fcb4','AUTH_ROOT_PIN')
+    draft=dict(id='H4-IARL-V1-SCPHC-R4Q-R2',arm='cand',output=Q4_OUT,source_head=head,source_tree=git('rev-parse',head+'^{tree}'),
                prior_root_sha256=hashlib.sha256(prior).hexdigest(),contract_sha256=hashlib.sha256(canonical(contract())).hexdigest(),
                parent_sha256=h.PINS[h.FULL],policy_sha256=h.PINS[h.POLICY],generated_sha256=admission['qualification_sha256'],
                runtime_worker_sha256=admission['runtime_worker_sha256'],bootstrap_sha256=bootstrap,authority='PROPOSED_FROZEN_M37_NATIVE_QUALIFICATION_ONLY')
@@ -652,7 +666,7 @@ def qualification_reservation(root,out,auth,*,require_worker):
 def qualification_validate_inputs(root,auth):
     from . import hard30 as h
     from m463_push_ppo_train import ssrpc_bootstrap_identity
-    require(auth['id']=='H4-IARL-V1-SCPHC-R4Q' and auth['output']==Q4_OUT and auth['arm']=='cand','AUTH_ROUTE')
+    require(auth['id']=='H4-IARL-V1-SCPHC-R4Q-R2' and auth['output']==Q4_OUT and auth['arm']=='cand','AUTH_ROUTE')
     require(auth['parent_sha256']==h.PINS[h.FULL] and auth['policy_sha256']==h.PINS[h.POLICY] and auth['contract_sha256']==hashlib.sha256(canonical(contract())).hexdigest(),'AUTH_CONTRACT')
     require(auth['bootstrap_sha256']==ssrpc_bootstrap_identity(root),'AUTH_BOOT')
     verify_root_authority(root,auth);h.parent_evidence(root)
