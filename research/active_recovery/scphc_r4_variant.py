@@ -417,9 +417,10 @@ def bind_approved_identity_guard(root,joystick_source):
 
 
 
-def held_approved_native_type(root,*,claim,qualification=False):
+def held_approved_native_type(root,*,claim,qualification=False,qualification_gate=None):
     """Bind exact projected steps in a private class; constructor stays HELD."""
-    require(type(qualification) is bool,'QUALIFICATION_MODE')
+    require(type(qualification) is bool and (qualification_gate is None or (qualification and callable(qualification_gate))),'QUALIFICATION_MODE')
+    if qualification_gate is not None:qualification_gate()
     from . import scphc_r4_qualification as q4
     import inspect
     import jax.numpy as jp
@@ -445,7 +446,8 @@ def held_approved_native_type(root,*,claim,qualification=False):
     init=rt.project_constructors(defs,vars(legacy),legacy.CoverageJoystick,claim)
     class HeldApprovedJoystick(env.IARLHeldCoverageJoystick):
         def __init__(self,*,config):
-            raise RuntimeError('SCPHC_R4_NATIVE_CONSTRUCTOR_HELD')
+            if not qualification or qualification_gate is None:raise RuntimeError('SCPHC_R4_NATIVE_CONSTRUCTOR_HELD')
+            qualification_gate()
             init(self,arm='ctrl',config=config)
         def reset(self,rng):
             s=super().reset(rng)

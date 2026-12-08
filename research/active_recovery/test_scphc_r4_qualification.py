@@ -10,7 +10,7 @@ class TestQualification(unittest.TestCase):
         x={k:np.zeros((2,32)+q.NATIVE.get(k,(20,) if k=='iarl_post_sample' else ()),np.int32 if k in q.INTS else np.float32) for k in q.FIELDS}
         x['ext_pre_profile'][:]=2;x['ext_pre_motion'][:]=5;x['r4_variant'][1]=12
         x['ptr_pre_native_1'][0]=.35;x['ptr_pre_native_1'][1]=.175
-        x['ptr_coherent'][:]=1;x['iarl_post_valid'][:]=1
+        x['ptr_coherent'][:]=1;x['iarl_post_valid'][:]=1;x['iarl_safe'][:]=1
         x['ext_pre_age'][:]=np.arange(32)+190;x['iarl_post_sample'][...,:2]=.1
         x['iarl_track_l'][:]=1;x['iarl_track_a'][:]=.75
         return x
@@ -31,6 +31,14 @@ class TestQualification(unittest.TestCase):
         self.assertEqual(r['cells']['(2, 5, 12, 0)']['request_excess'],32)
         self.assertEqual(r['cells']['(2, 5, 12, 0)']['stored_ctrl_excess'],0)
         self.assertEqual(r['relative_R'],'BLOCKED');self.assertIsNone(r['mastery'])
+    def test_b8_native_unsafe(self):
+        x=self.fixture();x['ext_pre_age'][:]=np.arange(32)+291;x['ext_post_count'][:]=2;x['ext_post_last'][:]=200
+        x['iarl_safe'][1]=0;x['sc3_post_outcome'][0,9]=1;x['sc3_post_outcome'][1,9]=2
+        raw=q.compact_rows(np,x,1,lanes=2)
+        report=q.b8_report(np,[raw],np.tile([-.2618,.2618],(29,1)),np.ones(29,bool),load=.05,track_l=.85214376,track_a=.52325726,pending=0)
+        g=report['cells']['(2, 5, 12, 0)']
+        self.assertEqual(g['tail_complete'],1);self.assertEqual(g['tail_strict'],0);self.assertEqual(g['tail_P_clear'],0)
+        self.assertGreater(g['native_unsafe_without_four_flags'],0);self.assertIsNone(report['mastery'])
     def test_projection(self):
         base='''def train():
   raise RuntimeError('SCPHC_R4_VARIANT_GENERATED_EXECUTION_HELD')

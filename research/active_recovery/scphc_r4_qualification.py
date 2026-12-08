@@ -17,7 +17,7 @@ NATIVE={'q4_request':(29,), 'q4_ctrl':(29,), 'q4_joint':(29,),
 INTS=('ext_pre_profile','ext_pre_motion','ext_pre_age','ext_pre_count','ext_post_count','ext_post_last',
       'ext_row_assigned','ext_row_executed','ext_row_outcome','sc3_pre_level','sc3_pre_outcome','sc3_post_outcome',
       'h4_boundary','h4_motion','h4_actor_motion','m463_direction','h4_changed','h4_refresh','r4_variant','r12_terminal','r12_timeout','ptr_coherent',
-      'r12_ctrl_excess','r12_joint_excess','r12_force_excess','r12_foot_foot','iarl_post_valid')
+      'r12_ctrl_excess','r12_joint_excess','r12_force_excess','r12_foot_foot','iarl_post_valid','iarl_safe','ext_row_actual_direction')
 FLOATS=('m463_magnitude','ptr_tilt','iarl_track_l','iarl_track_a','r4_variant_draw','ptr_pre_native_0','ptr_pre_native_1','ptr_pre_native_2')
 FIELDS=INTS+FLOATS+('iarl_post_sample',)+tuple(NATIVE)
 
@@ -86,8 +86,10 @@ def read_rows(np,raw,index,*,lanes=LANES):
         require(a.shape==(n,)+tail and a.dtype==(np.int32 if k in INTS else np.float32),'RAW_SCHEMA '+k)
         if k not in INTS:require(np.isfinite(a).all(),'RAW_NONFINITE '+k)
     for k in keys:require(np.array_equal(raw[k],x[k][mask]),'RAW_IDENTITY')
-    for k in ('h4_boundary','h4_changed','h4_refresh','r12_terminal','r12_timeout','ptr_coherent','iarl_post_valid'):
+    for k in ('h4_boundary','h4_changed','h4_refresh','r12_terminal','r12_timeout','ptr_coherent','iarl_post_valid','iarl_safe'):
         require(np.isin(raw[k],(0,1)).all(),'RAW_FLAG '+k)
+    event=raw['ext_row_executed']>0
+    require(np.array_equal(raw['ext_row_actual_direction'][event],raw['m463_direction'][event]),'RAW_ACTUAL_DIRECTION')
     require(np.all((raw['ext_pre_age']>=0)&(raw['ext_pre_age']<608)),'RAW_AGE')
     require(np.all((raw['r4_variant_draw']>=0)&(raw['r4_variant_draw']<1)),'RAW_DRAW')
     live=(raw['ptr_coherent']==1)&(raw['sc3_pre_outcome']==0)
@@ -104,7 +106,7 @@ def b8_report(np,rows,ctrlrange,limited,*,load,track_l,track_a,pending):
     for raw in rows:
         for k in range(len(raw['lane'])):
             p,m,v,level=(int(raw[f][k]) for f in ('ext_pre_profile','ext_pre_motion','r4_variant','sc3_pre_level'))
-            cell=(p,m,v,level);g=result.setdefault(str(cell),dict(rows=0,assignments=0,request_excess=0,stored_ctrl_excess=0,events=0,terminal=0,censored=0,pre_complete=0,pre_incomplete=0,pre_strict=0,tail_complete=0,tail_incomplete=0,tail_strict=0,tail_P_clear=0,tail_C_clear=0,tail_directional_progress=0,second_events=0,pre_reason_ticks=[0]*8,tail_reason_ticks=[0]*8,request_low=[0]*29,request_high=[0]*29,stored_low=[0]*29,stored_high=[0]*29))
+            cell=(p,m,v,level);g=result.setdefault(str(cell),dict(rows=0,assignments=0,request_excess=0,stored_ctrl_excess=0,events=0,terminal=0,censored=0,pre_complete=0,pre_incomplete=0,pre_strict=0,tail_complete=0,tail_incomplete=0,tail_strict=0,tail_P_clear=0,tail_C_clear=0,tail_directional_progress=0,native_unsafe_without_four_flags=0,second_events=0,pre_reason_ticks=[0]*8,tail_reason_ticks=[0]*8,request_low=[0]*29,request_high=[0]*29,stored_low=[0]*29,stored_high=[0]*29))
             g['rows']+=1;g['assignments']+=int(raw['h4_boundary'][k]==1)
             req=raw['q4_request'][k];ctrl=raw['q4_ctrl'][k]
             g['request_excess']+=int(np.any(limited&((req<ctrlrange[:,0])|(req>ctrlrange[:,1]))))
@@ -120,18 +122,20 @@ def b8_report(np,rows,ctrlrange,limited,*,load,track_l,track_a,pending):
             key=(cell,int(raw['lane'][k]),int(raw['tick'][k])-age,phase)
             good=bool(raw['iarl_post_valid'][k] and raw['ptr_coherent'][k] and not any(raw[f][k] for f in ('r12_terminal','r12_timeout','h4_changed','h4_refresh')) and raw['ext_row_outcome'][k]!=3)
             flags=[raw[f][k]>0 for f in ('r12_ctrl_excess','r12_joint_excess','r12_force_excess','r12_foot_foot')]
+            unsafe=raw['iarl_safe'][k]!=1
+            g['native_unsafe_without_four_flags']+=int(unsafe and not any(flags))
             flags.extend((max(raw['iarl_post_sample'][k,:2])<load,raw['ptr_tilt'][k]>15,raw['iarl_track_l'][k]<track_l,raw['iarl_track_a'][k]<track_a))
-            groups.setdefault(key,[]).append((age if phase=='pre' else rel,good,tuple(flags),float(raw['q4_velocity'][k,1]),int(raw['sc3_post_outcome'][k])))
+            groups.setdefault(key,[]).append((age if phase=='pre' else rel,good,tuple(flags),float(raw['q4_velocity'][k,1]),int(raw['sc3_post_outcome'][k]),bool(unsafe)))
     for (cell,lane,start,phase),items in groups.items():
         g=result[str(cell)];want=list(range(190,200) if phase=='pre' else range(91,101))
         items.sort(key=lambda x:x[0]);complete=[z[0] for z in items]==want and all(z[1] for z in items)
         g[phase+'_reason_ticks']=(np.asarray(g[phase+'_reason_ticks'])+np.asarray([z[2] for z in items if z[1]],dtype=np.int64).reshape(-1,8).sum(axis=0)).tolist()
         if not complete:g[phase+'_incomplete']+=1;continue
-        g[phase+'_complete']+=1;strict=not any(any(z[2]) for z in items);g[phase+'_strict']+=int(strict)
+        g[phase+'_complete']+=1;strict=not any(z[5] or any(z[2][4:]) for z in items);g[phase+'_strict']+=int(strict)
         if phase=='tail':
-            expected=1 if strict else 2 if any(any(z[2][:4]) for z in items) else 3
+            expected=1 if strict else 2 if any(z[5] for z in items) else 3
             require(items[-1][4]==expected,'TAIL_STRICT_BIND')
-            g['tail_P_clear']+=int(not any(any(z[2][:6]) for z in items));g['tail_C_clear']+=int(not any(any(z[2][6:]) for z in items))
+            g['tail_P_clear']+=int(not any(z[5] or any(z[2][:6]) for z in items));g['tail_C_clear']+=int(not any(any(z[2][6:]) for z in items))
             p,m,v,_=cell;target=.175 if v==12 else -.275 if v==14 else .35 if m==5 else -.35
             signed=np.asarray([z[3] for z in items])*np.sign(target)
             g['tail_directional_progress']+=int(signed.mean()>=.5*abs(target) and (signed>0).sum()>=8)
@@ -565,7 +569,7 @@ def verify_journal(out,report):
         require(attempt['expected_key']==key,'ATTEMPT_KEY_REPLAY')
         require(row['previous_sha256']==prior and row['record_sha256']==record_digest(row) and row==read_record(out,f'q4_unroll_{i:02d}.receipt.json'),'RECEIPT_CHAIN')
         prior=row['record_sha256']
-    require(not list(Path(out).glob('q4_attempt_20*')),'ATTEMPT_OVER_CAP')
+    require({p.name for p in Path(out).glob('q4_attempt_*.json')}=={f'q4_attempt_{i:02d}.json' for i in range(1,20)},'ATTEMPT_INVENTORY')
     return prior
 
 
