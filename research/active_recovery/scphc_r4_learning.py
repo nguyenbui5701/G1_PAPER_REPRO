@@ -96,7 +96,7 @@ def held_collector_adapter(collect, xp, *, load, track_l, track_a, model=None):
             require(not set(extra_fields) & set(NATIVE), 'NATIVE_DUPLICATE')
             extra_fields = tuple(extra_fields) + tuple(NATIVE)
         out = collect(env, state, policy, key, extra_fields, carry, context)
-        require(not set(out['payload']) & {'learning_ticks', 'learning_physical_counts', 'learning_physical_sums'}, 'DUPLICATE')
+        require(not set(out['payload']) & {'learning_ticks', 'learning_physical_counts', 'learning_physical_sums', 'learning_window_rows', 'learning_window_vy'}, 'DUPLICATE')
         x = out['data'].extras['state_extras']
         z, bad = reduce_ticks(xp, x, load=load, track_l=track_l, track_a=track_a, accepted=~out['bad'])
         payload = dict(out['payload'], learning_ticks=z)
@@ -104,6 +104,10 @@ def held_collector_adapter(collect, xp, *, load, track_l, track_a, model=None):
             (c, s), physical_bad = reduce_physical(xp, x, xp.asarray(model[0], xp.float32), xp.asarray(model[1], xp.bool_), accepted=~(out['bad'] | bad))
             bad = bad | physical_bad
             payload.update(learning_physical_counts=c, learning_physical_sums=s)
+            (w, vy), window_bad = reduce_windows(xp, x, context['start_tick'], load=load, track_l=track_l,
+                                                   track_a=track_a, accepted=~(bad | out['bad']))
+            bad = bad | window_bad
+            payload.update(learning_window_rows=w, learning_window_vy=vy)
         bad = bad | out['bad']
         # The parent atomic PPO guard must still reject the entire batch.
         payload = {k: xp.where(bad, xp.zeros_like(v), v) for k, v in payload.items()}
@@ -151,7 +155,7 @@ def receipt_sha(row):
                                     sort_keys=True, separators=(',', ':'), allow_nan=False).encode()).hexdigest()
 
 
-def learning_receipt(np, counts, host_row, previous, *, physical=None, model=None):
+def learning_receipt(np, counts, host_row, previous, *, physical=None, model=None, windows=None):
     """Link compact counters to an independently verified committed host row.
     Caller must run the inherited host reader and enforce durable publication.
     Not a standalone source/authorization or native-provenance gate.
@@ -174,20 +178,26 @@ def learning_receipt(np, counts, host_row, previous, *, physical=None, model=Non
         row.update(physical_counts=c.tolist(), physical_sums=s.tolist(), model=canonical)
         if prior is not None: require(prior.get('model') == canonical, 'MODEL_CHAIN')
     elif prior is not None: require('model' not in prior, 'MODEL_CHAIN')
+    if windows is not None:
+        require(model is not None, 'WINDOW_MODEL')
+        validate_window_records(np, windows, (index-1)%4+1, z)
+        row['windows'] = windows
+    if prior is not None: require(('windows' in prior) == (windows is not None), 'WINDOW_CHAIN')
     row['sha256'] = receipt_sha(row)
     return row
 
 
-def read_learning_prefix(np, rows, host_rows, *, native=False):
+def read_learning_prefix(np, rows, host_rows, *, native=False, windows=False):
     """Reconstruct receipt chain exactly; inherited host prefix must be verified too."""
     require(len(rows) == len(host_rows) <= 24, 'PREFIX_LENGTH')
     prior = []
     for row, host in zip(rows, host_rows):
         has_model = 'model' in row
         require(not native or has_model, 'NATIVE_RECEIPT_MISSING')
+        require(not windows or 'windows' in row, 'WINDOW_RECEIPT_MISSING')
         model = (row['model']['ctrlrange'], row['model']['limited']) if has_model else None
         physical = (row['physical_counts'], row['physical_sums']) if has_model else None
-        require(row == learning_receipt(np, row['ticks'], host, prior, physical=physical, model=model), 'LEARNING_RECEIPT')
+        require(row == learning_receipt(np, row['ticks'], host, prior, physical=physical, model=model, windows=row.get('windows')), 'LEARNING_RECEIPT')
         prior.append(row)
     return dict(receipt_count=len(prior), last_sha256=prior[-1]['sha256'] if prior else None,
                 mastery=None, production_authorized=False)
@@ -211,11 +221,14 @@ def attach_held_learning_callbacks(np, jax, controller, callbacks, report, repor
     require(path.name == 'report.json', 'REPORT_PATH')
     def linked_publish(host):
         require(pending is not None and len(rows) == len(controller.rows), 'PUBLISH_PENDING')
-        ticks, physical = pending
-        record = learning_receipt(np, ticks, host, rows, physical=physical, model=model)
+        ticks, physical, windows = pending
+        record = learning_receipt(np, ticks, host, rows, physical=physical, model=model, windows=windows)
         rows.append(record)
         try:
             require(publish(host) == host['sha256'], 'PUBLISH_HOST')
+            actual = json.loads(path.read_bytes())
+            require(actual.get('r4_learning_records') == rows and actual.get('r4_records') == report['r4_records'], 'LEARNING_READBACK')
+            read_learning_prefix(np, rows, actual['r4_records'], native=model is not None, windows=model is not None)
         except BaseException:
             # The inherited publisher rolls back its in-memory host list on
             # error. Keep both in-memory prefixes aligned, with failed evidence
@@ -224,9 +237,6 @@ def attach_held_learning_callbacks(np, jax, controller, callbacks, report, repor
                 rows.pop()
             report['r4_learning_failed_publish'] = dict(index=record['index'], host_sha256=host['sha256'], learning=record)
             raise
-        actual = json.loads(path.read_bytes())
-        require(actual.get('r4_learning_records') == rows and actual.get('r4_records') == report['r4_records'], 'LEARNING_READBACK')
-        read_learning_prefix(np, rows, actual['r4_records'], native=model is not None)
         return host['sha256']
     def commit(training, state, epoch, chunk, metrics, all_packed, r4_state, payload):
         nonlocal pending
@@ -236,12 +246,15 @@ def attach_held_learning_callbacks(np, jax, controller, callbacks, report, repor
             p = dict(payload)
             cap = (5, 5, 5, 4)[chunk - 1] * 262144
             ticks = read_ticks(np, jax.device_get(p.pop('learning_ticks')), cap)
-            physical = None
+            physical = windows = None
             if model is not None:
                 require({'learning_physical_counts', 'learning_physical_sums'} <= set(p), 'NATIVE_PAYLOAD_MISSING')
                 physical = read_physical(np, jax.device_get(p.pop('learning_physical_counts')),
                                          jax.device_get(p.pop('learning_physical_sums')), ticks, cap)
-            pending = (ticks, physical)
+                require({'learning_window_rows','learning_window_vy'} <= set(p), 'WINDOW_PAYLOAD_MISSING')
+                windows = window_sparse(np, jax.device_get(p.pop('learning_window_rows')),
+                                        jax.device_get(p.pop('learning_window_vy')), chunk, ticks)
+            pending = (ticks, physical, windows)
             controller.commit(training, state, epoch, chunk, metrics, all_packed, r4_state, p)
             require(len(rows) == len(controller.rows), 'LEARNING_COMMIT_EDGE')
         except BaseException:
@@ -284,8 +297,11 @@ def read_held_learning_report(root, np, report, *, complete=False):
     link = v.mixed_verified_prefix(root, report, complete=complete)
     host = report.get('r4_records', [])
     require('r4_learning_records' in report or (not complete and not host), 'LEARNING_MISSING')
-    learning = read_learning_prefix(np, report.get('r4_learning_records', []), host, native=True)
-    require(not complete or 'r4_learning_failed_publish' not in report, 'FAILED_PUBLISH_FINAL')
+    learning = read_learning_prefix(np, report.get('r4_learning_records', []), host, native=True, windows=True)
+    failure = report.get('r4_learning_failed_publish')
+    require(failure is None or (not complete and failure['index'] == len(host)+1), 'FAILED_PUBLISH_UNCERTAIN_PREFIX')
+    learning['epochs'] = [epoch_window_evidence(np, report['r4_learning_records'][4*j:4*j+4],
+                                               host[4*j:4*j+4]) for j in range(len(host)//4)]
     require(learning['receipt_count'] == link['receipt_count'], 'FINAL_LEARNING_LINK')
     return dict(learning=learning, inherited=link, mastery=None, production_authorized=False)
 
@@ -364,6 +380,9 @@ def epoch_summary(np, learning_rows, host_rows, epoch):
         for j, group in enumerate(out):
             group['physical_counts'] = sum(np.asarray(row['physical_counts'], np.int64)[j] for row in learning_rows[start:end]).tolist()
             group['physical_sums'] = sum(np.asarray(row['physical_sums'], np.float64)[j] for row in learning_rows[start:end]).tolist()
+    if all('windows' in row for row in learning_rows[start:end]):
+        windows = summarize_windows(np, [w for row in learning_rows[start:end] for w in row['windows']])
+        for j, group in enumerate(out): group['windows'] = windows[j].tolist()
     # Inherited IARL reward ledger is global; do not ascribe global reward to anchors.
     metrics = ('iarl_eligible', 'iarl_unsafe_eligible', 'iarl_net', 'iarl_completion_credit')
     components = ('stability', 'placement', 'transfer', 'priority', 'completion')
@@ -417,7 +436,8 @@ def reduce_physical(xp, x, ctrlrange, limited, *, accepted):
     good = good & (x['ext_row_outcome'] != 3)
     command = xp.stack([x['ptr_pre_native_' + str(j)] for j in range(3)], axis=-1)
     require(command.shape == sh + (3,) and command.dtype == f, 'COMMAND_SCHEMA')
-    bad = bad | xp.any(observed & good & ~xp.all(xp.isfinite(command), axis=-1))
+    desired = xp.asarray(((0.,.35,0.),(0.,.175,0.),(0.,-.35,0.),(.15,-.275,0.)), f)[xp.clip(group,0,3)]
+    bad = bad | xp.any(observed & good & (~xp.all(xp.isfinite(command), axis=-1) | xp.any(command != desired,axis=-1)))
     velocity = x['q4_velocity']; aligned = velocity[..., 1] * xp.sign(command[..., 1])
     rel = age - last
     phases = (observed, observed & good & (count == 0) & (age >= 190) & (age <= 199),
@@ -546,5 +566,230 @@ def held_learning_admission_manifest(root, search_path):
     require(trainer.ssrpc_static_no_native() and git('rev-parse', 'HEAD') == head and not git('status', '--porcelain', '--untracked-files=no'), 'SOURCE_POST')
     return dict(status='R4_L1_SOURCE_MANIFEST_HELD', head=head, blobs=pins, generator_sha256=sha(source),
                 worker_sha256={k: sha(x) for k, x in sources.items()}, inherited=old,
+                window_schema=dict(cols=WINDOW_COLS,lanes=8192,phases=2,positions=10),
                 source_verified=True, production_authorized=False, empirical_b8='HOLD',
                 native_verified=False, backward_resource_verified=False, fit=0, native=0, optimizer_updates=0)
+
+# Exact 10-row window witness. The inherited chunk SUM is lossless because
+# the first push cannot occur before age240, and two assignments in a lane
+# cannot reach the same phase within a <=160-tick chunk. Count detects alias.
+WINDOW_TARGETS = (.35, .175, -.35, -.275)
+WINDOW_COLS = 9  # count, tick+1, assignment+1, group+1, level+1, flags, outcome+1, age+1, last+2
+
+
+def reduce_windows(xp, x, start_tick, *, load, track_l, track_a, accepted):
+    i, f = xp.int32, xp.float32
+    p, m, v, level = (x[k] for k in ('ext_pre_profile', 'ext_pre_motion', 'r4_variant', 'sc3_pre_level'))
+    require(p.ndim == 2 and p.shape[1] == 32 and 0 < p.shape[0] <= 8192, 'WINDOW_SHAPE')
+    require(start_tick.shape == () and start_tick.dtype == i, 'WINDOW_CLOCK')
+    n = p.shape[0]; group = xp.full(p.shape, -1, i)
+    for j, (a, b, c) in enumerate(GROUPS):
+        group = xp.where((p == a) & (m == b) & (v == c), i(j), group)
+    age, count, last = (x[k] for k in ('ext_pre_age', 'ext_post_count', 'ext_post_last'))
+    pending = (x['sc3_pre_outcome'] == 0) & (x['ext_row_executed'] == 0)
+    pre = pending & (count == 0) & (age >= 190) & (age <= 199)
+    rel = age-last; tail = pending & (count == 2) & (rel >= 91) & (rel <= 100)
+    selected = (group >= 0) & (pre | tail)
+    good = (x['iarl_post_valid'] == 1) & (x['ptr_coherent'] == 1) & (x['ext_row_outcome'] != 3)
+    for k in ('r12_terminal', 'r12_timeout', 'h4_changed', 'h4_refresh'):
+        good = good & (x[k] == 0)
+    reasons = tuple(x[k] > 0 for k in ('r12_ctrl_excess', 'r12_joint_excess', 'r12_force_excess', 'r12_foot_foot')) + (
+        xp.max(x['iarl_post_sample'][..., :2], axis=-1) < load, x['ptr_tilt'] > 15,
+        x['iarl_track_l'] < track_l, x['iarl_track_a'] < track_a)
+    unsafe = x['iarl_safe'] != 1
+    flags = sum(z.astype(i)*(1 << j) for j,z in enumerate(reasons)) + good.astype(i)*256 + unsafe.astype(i)*512
+    tick = xp.broadcast_to(start_tick + xp.arange(32, dtype=i), p.shape)
+    assignment = tick-age; outcome = x['sc3_post_outcome']; vy = x['q4_velocity'][...,1]
+    want = xp.asarray(WINDOW_TARGETS,f)[xp.clip(group,0,3)]
+    bad = (start_tick < 0) | (start_tick > 576) | (start_tick % 32 != 0)
+    bad = bad | xp.any(selected & ((assignment < 0) | (level < 0) | (level > 5) |
+        (outcome < 0) | (outcome > 8) | (tail & (last < 255)) | ~xp.isfinite(vy) |
+        (good & ((x['ptr_pre_native_1'] != want) | (unsafe != ((flags & 15) != 0))))))
+    pos = xp.where(pre, age-190, rel-91); phase = tail.astype(i)
+    lane = xp.broadcast_to(xp.arange(n,dtype=i)[:,None], p.shape)
+    idx = xp.clip((lane*2+phase)*10+pos,0,n*20-1).reshape(-1)
+    values = xp.stack((xp.ones_like(tick),tick+1,assignment+1,group+1,level+1,flags,outcome+1,age+1,last+2),axis=-1)
+    mask = selected & accepted & ~bad
+    def scatter(values, width, dtype):
+        weights = xp.where(mask[...,None],values,0).reshape(-1,width).astype(dtype)
+        z = xp.zeros((n*20,width),dtype)
+        if hasattr(z,'at'): return z.at[idx].add(weights).reshape(n,2,10,width)
+        xp.add.at(z,idx,weights); return z.reshape(n,2,10,width)
+    rows = scatter(values,WINDOW_COLS,i); velocity = scatter(vy[...,None],1,f)[...,0]
+    bad = bad | xp.any(rows[...,0]>1)
+    return (xp.where(bad,0,rows),xp.where(bad,0,velocity)),bad
+
+
+def window_sparse(np, rows, velocity, chunk, ticks):
+    r, v = np.asarray(rows), np.asarray(velocity)
+    require(r.shape == (8192,2,10,WINDOW_COLS) and r.dtype.kind in 'iu' and v.shape == r.shape[:-1]
+            and v.dtype.kind == 'f' and np.isfinite(v).all(), 'WINDOW_PAYLOAD')
+    present = r[...,0] == 1
+    require(np.isin(r[...,0],(0,1)).all() and not r[~present].any() and not v[~present].any(), 'WINDOW_ALIAS')
+    records = [[int(l),int(p),int(k),*map(int,r[l,p,k,1:]),float(v[l,p,k])] for l,p,k in np.argwhere(present)]
+    validate_window_records(np,records,chunk,ticks)
+    return records
+
+
+def validate_window_records(np, records, chunk, ticks):
+    require(type(chunk) is int and 1 <= chunk <= 4 and type(records) is list and len(records) <= 8192*20,'WINDOW_RECORDS')
+    start, end = (0,160,320,480)[chunk-1],(160,320,480,608)[chunk-1]
+    z = np.zeros(SHAPE,np.int64); seen=set()
+    for row in records:
+        require(type(row) is list and len(row)==12 and all(type(k) is int for k in row[:-1]) and type(row[-1]) is float and np.isfinite(row[-1]),'WINDOW_ROW')
+        l,p,k,t,a,g,level,flags,outcome,age,last,vy = row
+        require(0<=l<8192 and p in (0,1) and 0<=k<10 and start<=t-1<end and 0<=a-1<=t-1 and 1<=g<=4 and 1<=level<=6 and 0<=flags<1024 and 1<=outcome<=9,'WINDOW_DOMAIN')
+        require(t-a==age-1 and (age-1==190+k if p==0 else last-2>=255 and age-1-(last-2)==91+k),'WINDOW_AGE')
+        key=(l,p,k);require(key not in seen,'WINDOW_DUPLICATE');seen.add(key)
+        b=z[g-1,level-1,p+1];b[0]+=1
+        if flags&256:
+            unsafe=bool(flags&512); reason=flags&255
+            require(unsafe==bool(reason&15),'WINDOW_UNSAFE')
+            b[1]+=1;b[2]+=unsafe;b[3]+=not (unsafe or reason&240);b[4]+=not (unsafe or reason&63);b[5]+=not (reason&192)
+            for j in range(8): b[6+j]+=bool(reason&(1<<j))
+    require(np.array_equal(z[:,:,1:],np.asarray(ticks)[:,:,1:]),'WINDOW_TICK_BIND')
+    return True
+
+
+def summarize_windows(np, records):
+    """Independent epoch reconstruction; only full chronological windows score.
+    Input is already chunk-validated. No carry crosses an epoch reset.
+    """
+    groups={}; identities={}; out=np.zeros((4,6,2,6),np.int64)
+    for row in records:
+        l,p,k,t,a,g,level,flags,outcome,age,last,vy=row
+        identity=identities.setdefault((l,a),(g,level))
+        require(identity==(g,level),'WINDOW_IDENTITY_EDGE')
+        groups.setdefault((l,p,a,g,level),[]).append(row)
+    for (l,p,a,g,level),items in groups.items():
+        items.sort(key=lambda r:r[2]); b=out[g-1,level-1,p]
+        b[0]+=1
+        complete=([r[2] for r in items]==list(range(10)) and all(r[7]&256 for r in items)
+                  and [r[3] for r in items]==list(range(items[0][3],items[0][3]+10)))
+        if p==1: require(len({r[10] for r in items})==1,'WINDOW_LAST_EVENT')
+        if not complete: continue
+        b[1]+=1; union=0
+        for r in items: union |= r[7]
+        unsafe=bool(union&512);strict=not (unsafe or union&240)
+        b[2]+=strict;b[3]+=not (unsafe or union&63);b[4]+=not (union&192)
+        if p==1:
+            expected=1 if strict else 2 if unsafe else 3
+            require(items[-1][8]-1==expected,'WINDOW_OUTCOME_BIND')
+            target=WINDOW_TARGETS[g-1]; signed=np.asarray([r[-1] for r in items],np.float64)*np.sign(target)
+            b[5]+=int(signed.mean()>=.5*abs(target) and (signed>0).sum()>=8)
+    return out
+
+
+def epoch_window_evidence(np, learning_rows, host_rows):
+    """Four verified chunks only; preserve unobserved and incomplete denominators."""
+    require(len(learning_rows)==len(host_rows)==4,'WINDOW_EPOCH_CHUNKS')
+    windows=summarize_windows(np,[w for row in learning_rows for w in row['windows']])
+    assignments=np.zeros((4,6),np.int64); second=np.zeros(4,np.int64); outcomes=np.zeros((4,6,3),np.int64)
+    for host in host_rows:
+        p=host['payload']; counts=np.asarray(p['identity_counts'],np.int64)
+        require(counts.shape==(2,24,6,2,2,2,9),'WINDOW_EPOCH_HIST')
+        for j,(_,motion,variant) in enumerate(GROUPS):
+            identity=int(variant!=0); c=counts[identity,motion].sum(axis=(1,2,3))
+            assignments[j]+=c[:,0]; outcomes[j]+=c[:,3:6]
+            events=np.asarray(p['variant_events' if identity else 'original_events'],np.int64).reshape(24,6,3)
+            second[j]+=events[motion,:,1].sum()
+    require(np.all(windows[:,:,0,0]<=assignments),'WINDOW_ASSIGNMENTS')
+    require(np.all(windows[:,:,1,0].sum(axis=1)<=second),'WINDOW_SECOND_EVENTS')
+    require(np.all(windows[:,:,1,1]<=outcomes.sum(axis=-1)) and np.all(windows[:,:,1,2]<=outcomes[:,:,0]),'WINDOW_LEGACY_OUTCOME')
+    return dict(counts=windows.tolist(),pre_not_observed=(assignments-windows[:,:,0,0]).tolist(),
+                tail_not_observed=(second-windows[:,:,1,0].sum(axis=1)).tolist(),
+                relative_R='BLOCKED',mastery=None)
+
+
+# The following route contract is deliberately source-only. It neither opens
+# the root marker nor creates a reservation or executes any worker.
+L1_MARKER='H4IARL_V1_SCPHC_R4_L1_GO'
+L1_PREDECESSOR='H4IARL_V1_SCPHC_R4Q_R3_GO'
+L1_OUTPUT='m463_runs/m470_h4_iarl_v1_scphc_r4_l1'
+L1_AUTHORITY='PROPOSED_BOUNDED_CANDIDATE_ONLY_LEARNING_BEFORE_B8'
+
+
+def controlled_contract():
+    return dict(id='H4-IARL-V1-SCPHC-R4-L1',arm='cand',output=L1_OUTPUT,
+                lanes=8192,unroll=32,epochs=6,chunks=[5,5,5,4],unrolls=114,
+                transitions=29884416,optimizer_updates=4560,exposure_gates=392,scientific_gates=14,
+                gpu_total_mib=12288,gpu_peak_fraction_exclusive=.95,additional_native=0,
+                fit=0,evaluation=0,calibration=0,ctrl=0,holdout=0,retry=False,
+                relative_R='BLOCKED',active_levels='FIXED_B8_HOLD',mastery=None,promotion_authorized=False,
+                empirical_b8_exception_approved=False,production_authorized=False)
+
+
+def canonical_bytes(value):
+    import json
+    return json.dumps(value,sort_keys=True,separators=(',',':'),allow_nan=False).encode()
+
+
+def root_closure_projection(prior, closed, opened, draft):
+    """Verify proposed bytes, never write. Must remain a PROPOSED marker."""
+    import re,hashlib
+    require(draft['authority']==L1_AUTHORITY and draft['production_authorized'] is False,'ROUTE_HELD')
+    lines=re.findall(rb'(?m)^[A-Z0-9_]+_GO:.*$',prior)
+    require(len(lines)==1 and lines[0].startswith((L1_PREDECESSOR+': ').encode()),'ROUTE_PREDECESSOR')
+    line=lines[0]+b'\n';require(prior.count(line)==1 and hashlib.sha256(prior).hexdigest()==draft['prior_root_sha256'],'ROUTE_ROOT_PIN')
+    require(closed==prior.replace(line,b'',1),'ROUTE_ROOT_CLOSURE')
+    require(opened==closed+(L1_MARKER+': ').encode()+canonical_bytes(draft)+b'\n','ROUTE_ROOT_OPEN')
+    return True
+
+
+def controlled_route_draft(manifest, prior_root, source_tree, bootstrap, *, parent_sha256, policy_sha256):
+    """Exact prospective admission pins. Not executable authorization."""
+    import hashlib,re
+    require(manifest['status']=='R4_L1_SOURCE_MANIFEST_HELD' and manifest['production_authorized'] is False
+            and manifest['native_verified'] is False and manifest['backward_resource_verified'] is False,'ROUTE_MANIFEST')
+    require(all(type(x) is str and re.fullmatch('[0-9a-f]{40}',x) for x in (manifest['head'],source_tree)),'ROUTE_HEAD')
+    require(all(type(x) is str and re.fullmatch('[0-9a-f]{64}',x) for x in (bootstrap,parent_sha256,policy_sha256,manifest['generator_sha256'])),'ROUTE_PINS')
+    contract=controlled_contract();sha=lambda b:hashlib.sha256(b).hexdigest()
+    return dict(id=contract['id'],arm='cand',output=L1_OUTPUT,source_head=manifest['head'],source_tree=source_tree,
+                prior_root_sha256=sha(prior_root),contract_sha256=sha(canonical_bytes(contract)),
+                manifest_sha256=sha(canonical_bytes(manifest)),bootstrap_sha256=bootstrap,parent_sha256=parent_sha256,
+                policy_sha256=policy_sha256,generated_sha256=manifest['generator_sha256'],
+                authority=L1_AUTHORITY,production_authorized=False)
+
+
+def controlled_reservation_status(root):
+    """Read-only no-retry check. Existing output/outer receipts consume namespace."""
+    from pathlib import Path
+    root=Path(root).resolve(); out=root/L1_OUTPUT
+    require(not out.parent.is_symlink(),'ROUTE_PARENT_SYMLINK')
+    paths=(out,Path(str(out)+'_outer.log'),Path(str(out)+'_outer.receipt.json'))
+    require(all(not p.exists() and not p.is_symlink() for p in paths),'ROUTE_NAMESPACE_CONSUMED')
+    return dict(output=L1_OUTPUT,available=True,production_authorized=False)
+
+
+def controlled_ppo_entry(*args,**kwargs):
+    raise RuntimeError('SCPHC_R4_L1_CONTROLLED_PPO_EXECUTION_HELD')
+
+
+def target_controlled_draft(root, search_path):
+    """Static target composition for the exact predecessor, still not dispatch.
+    Caller must not run this as a separate native qualification or training.
+    The next distinct owner-authorized entry must integrate these checks once.
+    """
+    import hashlib, subprocess
+    from pathlib import Path
+    from . import hard30 as h
+    from m463_push_ppo_train import ssrpc_bootstrap_identity
+    root=Path(root).resolve()
+    git=lambda *args:subprocess.check_output(['git',*args],cwd=root,timeout=30).decode().strip()
+    manifest=held_learning_admission_manifest(root,search_path)
+    require(git('rev-parse','HEAD')==manifest['head'],'ROUTE_TARGET_HEAD')
+    require(git('rev-parse','HEAD:G1_RESEARCH_RULES.md')=='1e9bc4e1988636b2a8f19e49aaae7576c5a201d2','ROUTE_TARGET_ROOT')
+    prior=root/'m463_runs/m470_h4_iarl_v1_scphc_r4q_r3'
+    for name,pin in (('q4_report.json','20ff9493c11c20f50431edb6cda89491bbde9a83b4577c829a908473b507b0e3'),
+                     ('reader.decision.json','9fa535d1fe80a2d1540e02cb30b01f72879d56104cc0bda007cf83fc68260c06')):
+        path=prior/name
+        require(path.is_file() and not path.is_symlink() and hashlib.sha256(path.read_bytes()).hexdigest()==pin,'ROUTE_PRIOR_'+name)
+    require(not prior.is_symlink() and not prior.parent.is_symlink(),'ROUTE_PRIOR_PATH')
+    h.parent_evidence(root)
+    require(h.PINS[h.FULL]=='e1d50ae82a1ace09ebc4c14767b51eae0adb7ff996e49050b23840d1fb54c7b7'
+            and h.PINS[h.POLICY]=='1a24ea02572b57e61f809bb035ca84f7e4e8f45714dc34708ade80c54df61c66','ROUTE_PARENT_PIN')
+    controlled_reservation_status(root)
+    boot=ssrpc_bootstrap_identity(root)
+    require(boot=='afd9a7f1f1cc82040267b9099112b3fbb015e401ecc8677db1f03ccbfdf9d7c1','ROUTE_BOOT_PIN')
+    return controlled_route_draft(manifest,(root/'G1_RESEARCH_RULES.md').read_bytes(),git('rev-parse','HEAD^{tree}'),boot,
+                                  parent_sha256=h.PINS[h.FULL],policy_sha256=h.PINS[h.POLICY])
