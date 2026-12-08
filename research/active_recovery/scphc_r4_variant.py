@@ -652,6 +652,14 @@ def held_original_admission_manifest(root,search_path):
     require({k:sha(v) for k,v in workers.items()}==old['workers'],'R4_ADMISSION_WORKER_PIN')
     ns=bind_held_original_namespace(rb.held_worker_namespace(root,rb.initial_levels()),workers,rb.generated_held_source)
     require(ns['ptr_clear_lat_guarded_generated_source'] is generated_original_held_source,'R4_ADMISSION_WORKER_BIND')
+    # Bind callable namespaces, not just projected source hashes. No native type,
+    # environment reset, policy or optimizer invocation at this admission.
+    private_guard=bind_approved_identity_guard(root,js)
+    private_reduce=bind_approved_metric_reducer(root)
+    legacy_ns,legacy_trainer=bind_approved_legacy_reader(root)
+    require(all(callable(z) for z in (private_guard,private_reduce,legacy_ns['exposure'],
+            legacy_ns['check_chunk'],legacy_trainer['ptr_clear_check_rows'],
+            legacy_trainer['ptr_clear_epoch_audit'])),'R4_ADMISSION_PRIVATE_BIND')
     require(trainer.ssrpc_static_no_native() and git('rev-parse','HEAD')==head and
             not git('status','--porcelain','--untracked-files=no'),'R4_ADMISSION_POST')
     return dict(status='SCPHC_R4_ORIGINAL_SOURCE_MANIFEST_HELD',head=head,source_blobs=pins,
@@ -660,7 +668,8 @@ def held_original_admission_manifest(root,search_path):
                 acting_blob=acting_blob,collector_source_present=True,collector_target_verified=False,
                 variant_generated_sha256=sha(variant_generated),variant_worker_bound=False,
                 mixed_metric_projection_sha256=metric_hashes,mixed_legacy_reader_sha256=sha(mixed_reader),
-                host_controller_source_present=True,host_callback_runtime_bound=False,exposure_predicate_inventory=392,
+                host_controller_source_present=True,private_guard_reducer_reader_bound=True,
+                host_callback_runtime_bound=False,exposure_predicate_inventory=392,
                 variant_native_verified=False,native_verified=False,full_regression_verified=False,
                 numerical_approved=False,resource_verified=False,production_authorized=False,
                 fit=0,native=0,ppo_sgd=0)
@@ -1113,3 +1122,35 @@ class HeldR4HostController:
         self.rows.append(row);self.carry=carry;self.pending=None;self.failed=False
     def callbacks(self):
         return dict(r4_prepare_fn=self.prepare,r4_commit_fn=self.commit,ext_epoch_fn=self.cdf_for_epoch)
+
+
+def held_approved_callback_bundle(root,ns,np,jax,optax,monitor,report,persist,joystick_source):
+    """Private callback factory for a future mixed worker, still HELD.
+
+    The existing report persistence must be durable and the worker's operational
+    audit must be independently projected and admitted before use. This factory
+    is not a worker, does not construct an environment or perform training.
+    """
+    import copy
+    from . import scphc_r3_binding as rb
+    require(ns.get('ptr_clear_lat_guarded_generated_source') is generated_original_held_source and
+            callable(ns.get('ptr_clear_lat_counters')) and callable(persist),'HOST_BUNDLE_NAMESPACE')
+    workers=rb.held_worker_sources(root,rb.initial_levels())
+    import types
+    counter=ns['ptr_clear_lat_counters']
+    codes=[x for x in compile(workers['ptr_clear_lat_counters'],counter.__code__.co_filename,'exec').co_consts
+           if isinstance(x,types.CodeType) and x.co_name=='ptr_clear_lat_counters']
+    require(len(codes)==1 and codes[0]==counter.__code__ and counter.__globals__ is ns,'HOST_BUNDLE_COUNTER_PIN')
+    require(not any(report.get(k) for k in ('r4_records','clear_chunks','clear_epochs')),'HOST_BUNDLE_REUSE')
+    report.setdefault('r4_records',[]);report.setdefault('clear_chunks',[]);report.setdefault('clear_epochs',[])
+    def publish(row):
+        require(row['sha256']==host_receipt_sha(row) and row['index']==len(report['r4_records'])+1,'HOST_BUNDLE_PUBLISH')
+        report['r4_records'].append(copy.deepcopy(row));report['clear_chunks'].append(copy.deepcopy(row['legacy']))
+        if row['epoch_record'] is not None:report['clear_epochs'].append(copy.deepcopy(row['epoch_record']))
+        persist()  # failure latches controller; no retry or accepted receipt
+        return row['sha256']
+    ctl=HeldR4HostController(root,np,jax,lambda ts,j:counter(ts,jax,np,optax,j,replicated=True),monitor.snapshot,publish)
+    callbacks=ctl.callbacks()
+    callbacks.update(r4_collect_fn=bind_approved_collector(root,joystick_source),
+                     r4_reduce_fn=bind_approved_metric_reducer(root))
+    return ctl,callbacks

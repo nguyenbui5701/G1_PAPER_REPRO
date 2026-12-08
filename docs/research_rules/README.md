@@ -97,3 +97,5 @@ Follow EDIT-FIRST; report evidence, limits, GO/NO-GO and exact next step. No run
 **R4 392 gate source binding:** [private actual-domain metric/legacy reader and original hard/dose predicates](SCPHC_R4_B73_HELD_TREATMENT.md). Scoped source fixture3/3; integrated host record binding/target/B8 remain pending.
 
 **R4 final host source:** [receipt-linked host controller, original CDF and 392 reader](SCPHC_R4_B73_HELD_TREATMENT.md). Scoped receipt3/3; full target and durable worker callbacks/B8/production still HELD.
+
+**R4 integrated static admission:** private guard/reducer/reader namespaces and callback factory in [R4 addendum](SCPHC_R4_B73_HELD_TREATMENT.md). Actual target and worker persistence/audit/native/B8 remain unverified, unconditional HOLD.
