@@ -119,3 +119,5 @@ Follow EDIT-FIRST; report evidence, limits, GO/NO-GO and exact next step. No run
 **R4Q final held runtime binding:** [worker, authorization draft, immutable attempt and B8 reader](SCPHC_R4_B73_HELD_TREATMENT.md). Local12/12; exact target admission, separate marker/supervisor/native and B8 HOLD.
 
 **R4Q held admission STOP:** [tuple namespace ABI fix and direct caller regression](SCPHC_R4_B73_HELD_TREATMENT.md). Local14/14; exact target pending. No native authority.
+
+**R4Q exact ABI-corrected target admission:** [14/14 PASS at 67cdb8f, verified receipt](SCPHC_R4_B73_HELD_TREATMENT.md). Historical draft only; final dispatch and separate native authorization, B8 and production HOLD.
