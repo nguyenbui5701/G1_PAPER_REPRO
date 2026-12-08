@@ -307,3 +307,63 @@ def project_identity_layers(steps,guards,lifecycle,patch):
     lifecycle=patch(lifecycle,(("    bad=bad|(hard&((pre['outcome']==e.LIVE)|boundary)&(~xp.all(command==native,axis=-1)|(x['h4_motion']!=m)))\n",
         "    live=(pre['outcome']==e.LIVE)|boundary\n    bad=bad|r4t.native_identity_bad(xp,p,m,x['r4_variant'],live,x['h4_motion'],x['h4_actor_motion'])\n    bad=bad|r4t.actual_identity_bad(xp,native,actor[...,9:12],x['h4_motion'],x['h4_actor_motion'],xp.asarray(e.COMMANDS,f))\n    bad=bad|r4t.live_command_bad(xp,p,m,x['sc3_pre_level'],x['r4_variant'],live,native,actor[...,9:12],critic[...,9:12],xp.asarray(e.COMMANDS,f))\n"),))
     return s,g,lifecycle
+
+
+def collect_held_unroll(jax,xp,actor_step,env,state,policy,key,length,extra_fields,carry,context,prepare,finish):
+    """Speculative collect using pinned Brax actor_step semantics and split order.
+
+    Global treatment carry stays outside env.info. Only the per-lane ID is
+    written before actor; actual witnesses are captured by native before
+    AutoReset. Full batch guard/commit is separate. A rejected unroll is never
+    eligible for optimizer/normalizer or exposure credit. No native call here
+    except the explicitly supplied actor_step when a future caller executes it.
+    """
+    require(type(length) is int and 0<length<=32,'COLLECT_LENGTH')
+    require(set(context)=={'epoch','start_tick','active_table','half','cdf'},'COLLECT_CONTEXT')
+    require('r4_variant' in extra_fields and 'r4_variant_draw' in extra_fields,'COLLECT_FIELDS')
+    i=xp.int32;epoch=context['epoch'];start=context['start_tick']
+    require(all(v.shape==() and v.dtype==i for v in (epoch,start)), 'COLLECT_CLOCK_SCHEMA')
+    clock_bad=(epoch<1)|(epoch>6)|(start<0)|(start>608-length)|(carry['cursor']!=(epoch-i(1))*i(608)+start)
+    def body(c,offset):
+        s,k,tx,bad=c
+        current_key,next_key=jax.random.split(k)
+        tick=start+offset
+        q=prepare(jax,xp,s.info,s.obs,s.done,tx,epoch=epoch,tick=tick,
+                  active_table=context['active_table'],half_now=context['half'],expected_cdf=context['cdf'])
+        # Do not modify cached first_obs, baseline shadow, data or RNG.
+        require('r4_variant_prepared' in s.info,'COLLECT_NATIVE_SIDECAR')
+        prepared=s.replace(info={**s.info,'command':q['command'],'r4_variant_prepared':q['variant']},obs=q['obs'])
+        nxt,row=actor_step(env,prepared,policy,current_key,extra_fields=extra_fields)
+        z=finish(jax,xp,tx,q,row.extras['state_extras'],row.observation['state'],row.observation['privileged_state'],epoch=epoch,tick=tick,physical_bad=bad|q['bad'])
+        return (nxt,next_key,z['carry'],bad|z['bad']),row
+    (end,_,candidate,bad),rows=jax.lax.scan(body,(state,key,carry,clock_bad),xp.arange(length,dtype=i))
+    bad=bad|(candidate['cursor']!=carry['cursor']+i(length))
+    return end,rows,{k:xp.where(bad,carry[k],v) for k,v in candidate.items()},bad
+
+
+def atomic_batch_carry(jax,xp,accepted,old,candidate):
+    """All state leaves roll back together; accept is the final batch predicate."""
+    require(accepted.shape==() and accepted.dtype==xp.bool_,'ATOMIC_PREDICATE')
+    require(jax.tree_util.tree_structure(old)==jax.tree_util.tree_structure(candidate),'ATOMIC_TREE')
+    for a,b in zip(jax.tree_util.tree_leaves(old),jax.tree_util.tree_leaves(candidate),strict=True):
+        require(a.shape==b.shape and a.dtype==b.dtype,'ATOMIC_LEAF')
+    return jax.lax.cond(accepted,lambda _:candidate,lambda _:old,None)
+
+
+def guarded_update(jax,xp,bad,old,candidate,data,update):
+    """Private batch commit adapter. No update on pre-guard rejection.
+
+    update is the existing optimizer/normalizer function, not a new PPO.
+    It returns a training-state candidate only. Do not use until the
+    generated route binds the exact pinned update and all physical guards.
+    Nonfinite update output rejects the entire candidate tree.
+    """
+    require(bad.shape==() and bad.dtype==xp.bool_,'UPDATE_GUARD')
+    require(set(old)==set(candidate)=={'training','environment','key','carry'},'UPDATE_KEYS')
+    finite=lambda tree: xp.all(xp.stack([xp.all(xp.isfinite(v)) for v in jax.tree_util.tree_leaves(tree)]))
+    valid=~bad&finite((old,candidate,data))
+    def attempt(_):
+        new=dict(candidate,training=update(old['training'],data))
+        ok=finite(new)
+        return atomic_batch_carry(jax,xp,ok,old,new),ok
+    return jax.lax.cond(valid,attempt,lambda _:(old,xp.asarray(False)),None)

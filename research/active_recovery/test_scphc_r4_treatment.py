@@ -162,4 +162,73 @@ class TestNativeIdentity(unittest.TestCase):
         self.assertEqual(s['reward'],steps['reward']);self.assertIn('r4_variant_draw',s['coverage']);self.assertIn('live_command_bad',l);self.assertIn('r4t.motion_valid',g['legacy_ptr_batch_contract'])
         with self.assertRaises(ValueError):t.project_identity_layers({**steps,'coverage':steps['coverage'].replace('pre_motion =','wrong =')},guards,lifecycle,patch)
 
+
+
+from typing import NamedTuple
+
+class MockState(NamedTuple):
+    info:dict
+    obs:dict
+    done:object
+    def replace(self,**kw):return self._replace(**kw)
+
+class MockRow(NamedTuple):
+    extras:dict
+    observation:dict
+    key:object
+
+class TestHeldCollector(unittest.TestCase):
+    def fixture(self):
+        n=2;i=xp.int32;cmd=xp.zeros((n,3),xp.float32);obs={'state':xp.zeros((n,12),xp.float32),'privileged_state':xp.zeros((n,12),xp.float32)}
+        s=MockState(dict(command=cmd,r4_variant_prepared=xp.zeros(n,i),first_obs=obs,rng=jax.random.PRNGKey(5)),obs,xp.zeros(n,xp.float32))
+        tx=dict(cursor=i(0),counts=xp.zeros((16,2),i),variant=xp.zeros(n,i))
+        context=dict(epoch=i(1),start_tick=i(0),half=i(1),active_table=xp.zeros(24,i),cdf=xp.zeros((6,12),xp.float32))
+        return s,tx,context
+    def run_collector(self,fail_at=-1,start_tick=0):
+        s,tx,context=self.fixture();context['start_tick']=xp.int32(start_tick);key=jax.random.PRNGKey(1)
+        def prepare(jax,xp,info,obs,done,c,*,epoch,tick,active_table,half_now,expected_cdf):
+            ids=xp.where((tick==0),xp.array([12,0],xp.int32),c['variant']);cmd=info['command'].at[0,1].set(.175)
+            return dict(command=cmd,obs={k:v.at[:,9:12].set(cmd) for k,v in obs.items()},variant=ids,bad=tick==fail_at)
+        def actor(env,s,policy,k,*,extra_fields):
+            row=MockRow(dict(state_extras=dict(r4_variant=s.info['r4_variant_prepared'],r4_variant_draw=xp.zeros(2,xp.float32))),s.obs,k)
+            # Simulate AutoReset replacing the next prepared marker; the actual row remains intact.
+            return s.replace(info={**s.info,'r4_variant_prepared':xp.zeros(2,xp.int32)}),row
+        def finish(jax,xp,c,q,actual,actor,critic,*,epoch,tick,physical_bad):
+            bad=physical_bad|(c['cursor']!=tick)|xp.any(q['variant']!=actual['r4_variant'])
+            nxt=dict(cursor=c['cursor']+1,counts=c['counts'],variant=q['variant'])
+            return dict(bad=bad,carry={k:xp.where(bad,c[k],v) for k,v in nxt.items()})
+        fn=jax.jit(lambda s,k,c:t.collect_held_unroll(jax,xp,actor,None,s,None,k,4,('r4_variant','r4_variant_draw'),c,context,prepare,finish))
+        return s,tx,key,fn(s,key,tx)
+    def test_collector_order_and_rng(self):
+        s,tx,key,(end,rows,c,bad)=self.run_collector();self.assertFalse(bad);self.assertEqual(int(c['cursor']),4)
+        np.testing.assert_array_equal(rows.extras['state_extras']['r4_variant'],[[12,0]]*4)
+        np.testing.assert_allclose(rows.observation['state'][:,0,10],[.175]*4)
+        for actual in rows.key:
+            k,key=jax.random.split(key);np.testing.assert_array_equal(k,actual)
+        np.testing.assert_array_equal(end.info['first_obs']['state'],s.info['first_obs']['state'])
+        np.testing.assert_array_equal(end.info['rng'],s.info['rng'])
+    def test_rejected_unroll_rolls_back_tx(self):
+        _,tx,_,(_,_,c,bad)=self.run_collector(1);self.assertTrue(bad)
+        for k in tx:np.testing.assert_array_equal(tx[k],c[k])
+    def test_independent_clock_reject(self):
+        _,tx,_,(_,_,c,bad)=self.run_collector(start_tick=1);self.assertTrue(bad)
+        for k in tx:np.testing.assert_array_equal(tx[k],c[k])
+    def test_guarded_update(self):
+        old=dict(training=xp.float32(1),environment=xp.float32(2),key=xp.int32(3),carry=xp.int32(4))
+        candidate=dict(old,environment=xp.float32(5),key=xp.int32(6),carry=xp.int32(7))
+        fn=jax.jit(lambda bad,delta:t.guarded_update(jax,xp,bad,old,candidate,delta,lambda tr,d:tr+d))
+        got,ok=fn(xp.asarray(False),xp.float32(2));self.assertTrue(ok);self.assertEqual(float(got['training']),3);self.assertEqual(int(got['carry']),7)
+        for bad,d in [(True,2),(False,float('inf'))]:
+            got,ok=fn(xp.asarray(bad),xp.float32(d));self.assertFalse(ok);self.assertEqual(got,old)
+        got,ok=t.guarded_update(jax,xp,xp.asarray(False),old,candidate,xp.float32(1),lambda tr,d:xp.float32(float('nan')))
+        self.assertFalse(ok);self.assertEqual(got,old)
+    def test_atomic_all_state(self):
+        old={'opt':xp.array([1.]),'norm':xp.array([2.]),'env':xp.int32(3),'key':jax.random.PRNGKey(4),'cursor':xp.int32(5)}
+        new=jax.tree_util.tree_map(lambda x:x+1,old)
+        fn=jax.jit(lambda ok:t.atomic_batch_carry(jax,xp,ok,old,new))
+        for ok,want in [(False,old),(True,new)]:
+            got=fn(xp.asarray(ok))
+            for k in want:np.testing.assert_array_equal(got[k],want[k])
+        with self.assertRaisesRegex(ValueError,'ATOMIC_TREE'):t.atomic_batch_carry(jax,xp,xp.asarray(True),old,dict(new,other=xp.int32(0)))
+
 if __name__=='__main__':unittest.main()
