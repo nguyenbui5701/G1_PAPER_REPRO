@@ -92,4 +92,23 @@ class LearningTests(unittest.TestCase):
             with self.assertRaises(ValueError): wrapped['r4_commit_fn'](None, None, 1, 2, {}, {}, {}, {})
             self.assertTrue(ctl.failed)
 
+    def test_epoch_summary(self):
+        z, _ = reduce(fixture()); rows = []; host = []
+        keys = ('iarl_eligible', 'iarl_unsafe_eligible', 'iarl_net', 'iarl_completion_credit')
+        keys += tuple('iarl_' + c + '_marginal_sum' for c in ('stability', 'placement', 'transfer', 'priority', 'completion'))
+        for j in range(1, 5):
+            counts = np.zeros((2, 24, 6, 2, 2, 2, 9), np.int32); counts[0, 5, 1, 0, 0, 1, 3] = 1
+            cal = np.zeros((48, 2), np.int32); cal[10] = (3, 2)
+            row = dict(index=j, source='TRAIN', committed=True, guarded=True,
+                       previous_sha256=host[-1]['sha256'] if host else None,
+                       payload=dict(identity_counts=counts.tolist(), original_sc3_cal=cal.tolist(), variant_sc3_cal=np.zeros_like(cal).tolist()),
+                       legacy=dict(iarl={k: 1 for k in keys}))
+            row['sha256'] = l.receipt_sha(row); rows.append(l.learning_receipt(np, z, row, rows)); host.append(row)
+        result = l.epoch_summary(np, rows, host, 1)
+        self.assertEqual(result['groups'][0]['strict_by_level'][1], 4)
+        self.assertEqual(result['groups'][0]['pre_cal_end_observed'], 12)
+        self.assertEqual(result['groups'][0]['pre_cal_strict'], 8)
+        self.assertEqual(result['groups'][1]['strict_by_level'], [0]*6)
+        self.assertIsNone(result['mastery'])
+
 if __name__ == '__main__': unittest.main()
