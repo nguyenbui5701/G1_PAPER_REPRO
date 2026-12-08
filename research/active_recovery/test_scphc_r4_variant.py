@@ -6,10 +6,10 @@ except ImportError:
     import scphc_r4_variant as v
 
 
-def fixture():
+def fixture(*,approved=False):
     a,b,r=v.a,v.b,v.r
     rows=[dict(profile=2,motion=5,active=1,level_draw=.3,variant_draw=0.,left_stage='LEFT_EASY',epoch=1,chunk=1,tick=0,lane=i,episode=1,remaining=500) for i in range(16)]
-    qs=b.replay_boundaries(rows)['records']; tails={}
+    qs=(v.approved_boundary_replay(rows) if approved else b.replay_boundaries(rows))['records']; tails={}
     def chunks():
         return [dict(index=i+1,records=[],r3_counts=np.zeros((288,9),np.int64),r3_before=np.zeros((288,2),np.int64),r3_after=np.zeros((288,2),np.int64)) for i in range(4)]
     all_ch,old=chunks(),chunks()
@@ -42,6 +42,23 @@ class TestVariant(unittest.TestCase):
         self.assertIsNone(q['actual_next']);self.assertFalse(q['production_authorized'])
     def test_cohort_alternative(self):
         q=v.cohort_quota_preview(fixture()[0]);self.assertEqual([p['variant_total'] for p in q['parity_proposal']],[1,1]);self.assertIsNone(q['selected_allocation'])
+
+    def test_approved_parity_reader(self):
+        f=fixture(approved=True)
+        q=v.approved_boundary_replay(f[0])
+        self.assertEqual([i for i,z in enumerate(q['records']) if z['variant'] is not None],[14,15])
+        z=v.mixed_epoch(np,1,*f,approved=True)
+        self.assertTrue(z['treatment_approved'])
+        self.assertEqual(z['dose_counts'],dict(original_events=28,variant_events=4,original_legacy_events=0))
+        self.assertIsNone(z['actual_next'])
+        with self.assertRaisesRegex(ValueError,'ASSIGN_BIND'):
+            v.mixed_epoch(np,1,*fixture(),approved=True)
+    def test_approved_stage_fixed(self):
+        rows=fixture()[0]
+        for row in rows:row['left_stage']='LEFT_MID'
+        with self.assertRaisesRegex(ValueError,'APPROVED_STAGE'):
+            v.approved_boundary_replay(rows)
+
     def test_forged_partition(self):
         f=fixture();f[2][0]['r3_counts'][62,0]+=1
         with self.assertRaises(ValueError):self.run_fixture(f)

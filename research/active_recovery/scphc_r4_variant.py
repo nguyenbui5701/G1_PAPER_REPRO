@@ -33,7 +33,60 @@ def cohort_quota_preview(rows):
                 selected_allocation=None,numerical_approved=False,production_authorized=False)
 
 
-def mixed_epoch(np, epoch, boundaries, chunks, original_witness, active, tails, *, lanes=8192):
+
+def approved_boundary_replay(rows):
+    """Independent parity reader of the approved initial stage, not old replay.
+
+    Retain the global historical schema/order/active checks; split the quota
+    counters by stable lane parity. The native inventory is not yet proven.
+    """
+    rows=list(rows)
+    require(all(w['left_stage']=='LEFT_EASY' for w in rows),'APPROVED_STAGE')
+    preview=cohort_quota_preview(rows)
+    by_id={}
+    for part in preview['parity_proposal']:
+        for q in part['records']:
+            require(q['episode'] not in by_id,'APPROVED_DUPLICATE')
+            by_id[q['episode']]=q
+    out=[by_id[(w['epoch'],w['lane'],w['episode'])] for w in rows]
+    return dict(status='APPROVED_PARITY_REPLAY_HELD',records=out,
+                original_total=sum(q['original_motion_credit'] for q in out),
+                variant_total=sum(q['variant'] is not None for q in out),
+                treatment_approved=True,native_inventory_verified=False,
+                production_authorized=False)
+
+
+def prepare_approved_pre_policy(jax,xp,info,obs,done,prior,counts,*,tick,active_table,half_now,expected_cdf):
+    """Pinned private adapter; do not install in original native worker."""
+    from . import scphc_r4_treatment as tr
+    return tr.prepare_held(jax,xp,info,obs,done,prior,counts,tick=tick,
+                          active_table=active_table,half_now=half_now,
+                          expected_cdf=expected_cdf,preview=preview_original_pre_policy)
+
+
+def approved_row_binding(xp,prepared,actual,actor,critic):
+    """Pre-step candidate to actual-row bridge witness, before AutoReset.
+
+    Requires the future native sidecar r4_variant; missing field fails closed.
+    Does not replace native lifecycle, reward replay or global batch guard.
+    """
+    from . import scphc_r4_treatment as tr
+    q=compact_pre_policy_check(xp,prepared['original_preview'],actual)
+    ids=prepared['variant']; got=actual['r4_variant']
+    require(ids.shape==got.shape==q['bad'].shape and ids.dtype==got.dtype==xp.int32,'APPROVED_ROW_ID')
+    require(all(x.ndim==2 and x.shape[0]==ids.shape[0] and x.shape[1]>=12 and x.dtype==xp.float32
+                for x in (actor,critic)),'APPROVED_ROW_OBS')
+    fields=[actual['ptr_pre_native_'+str(i)] for i in range(3)]
+    require(all(x.shape==ids.shape and x.dtype==xp.float32 for x in fields),'APPROVED_ROW_COMMAND')
+    native=xp.stack(fields,axis=-1)
+    mask=ids!=tr.ORIGINAL
+    bad=q['bad']|(ids!=got)|prepared['bad']
+    for u in (native,actor[:,9:12],critic[:,9:12]):
+        bad=bad|(mask&xp.any(u!=prepared['command'],axis=-1))
+    return bad
+
+
+def mixed_epoch(np, epoch, boundaries, chunks, original_witness, active, tails, *, lanes=8192, approved=False):
     """Replay supplied prefix of hard boundaries and one epoch's event ledgers.
 
     All-hard and original witnesses use R3-shaped arrays, not exposure PASS.
@@ -46,7 +99,8 @@ def mixed_epoch(np, epoch, boundaries, chunks, original_witness, active, tails, 
     require(set(active)==set(a.CELLS) and all(type(v) is int and 0<=v<5 for v in active.values()),'ACTIVE')
     boundaries=list(boundaries)
     require(type(lanes) is int and 0<lanes<=8192 and all(w['epoch']<=epoch and 0<=w['lane']<lanes for w in boundaries),'PREFIX')
-    replay=b.replay_boundaries(boundaries)
+    require(type(approved) is bool,'ALLOCATION_MODE')
+    replay=approved_boundary_replay(boundaries) if approved else b.replay_boundaries(boundaries)
     expected={(w['tick'],w['lane']):(w,q) for w,q in zip(boundaries,replay['records']) if w['epoch']==epoch}
     require(all(w['active']==active[w['profile'],w['motion']] for w,q in expected.values()),'ACTIVE_BIND')
     all_ledger=a.replay_epoch(np,chunks,lanes=lanes)
@@ -119,7 +173,7 @@ def mixed_epoch(np, epoch, boundaries, chunks, original_witness, active, tails, 
     for ac,oc,vc in zip(all_ledger['chunks'],original_ledger['chunks'],variant_ledger['chunks']):
         for k in ('counts','before','after'):
             require(np.array_equal(ac[k],oc[k]+vc[k]),'CHUNK_CONSERVATION')
-    return dict(status='MIXED_EPOCH_REFERENCE_HELD',original_report=original_report,
+    return dict(status='MIXED_EPOCH_REFERENCE_HELD',treatment_approved=approved,original_report=original_report,
                 original_counts=original_ledger['counts'],variant_counts=variant_ledger['counts'],
                 original_pending=original_ledger['pending'],variant_pending=variant_ledger['pending'],
                 dose_counts=dose_counts,variant_tail_count=len(variant_tails),
@@ -383,7 +437,8 @@ def held_original_admission_manifest(root,search_path):
     require(head==old['head'] and not git('status','--porcelain','--untracked-files=no'),'R4_ADMISSION_HEAD')
     pins={}
     for name in ('scphc_r4a.py','scphc_r4b73.py','scphc_r4b8.py','scphc_r4c.py','scphc_r4_variant.py',
-                 'test_scphc_r4a.py','test_scphc_r4b73.py','test_scphc_r4b8.py','test_scphc_r4c.py','test_scphc_r4_variant.py'):
+                 'test_scphc_r4a.py','test_scphc_r4b73.py','test_scphc_r4b8.py','test_scphc_r4c.py','test_scphc_r4_variant.py',
+                 'scphc_r4_treatment.py','test_scphc_r4_treatment.py'):
         path='research/active_recovery/'+name
         raw=(root/path).read_bytes();blob=hashlib.sha1(b'blob '+str(len(raw)).encode()+b'\0'+raw).hexdigest()
         require(blob==git('rev-parse',head+':'+path),'R4_ADMISSION_SOURCE '+name)
