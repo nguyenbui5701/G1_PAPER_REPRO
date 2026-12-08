@@ -1383,3 +1383,6 @@ Owner NEXT; IARL MASTER DIRECTIVE v2.3.6 unchanged. Reviewed exact base 8d759049
 
 
 - 2026-12-08 ICT — Clarified v2.3.6 inherited PPO invariance and nominal/ordinary command/RNG lock, added bilateral physical capability findings and held design correction; documentation only.
+
+
+- 2026-12-08 ICT — Added exact-B6 offline bilateral reader and 10 CPU regression tests; no existing runtime, reward, PPO, scheduler, root or numerical changes.
