@@ -1,6 +1,9 @@
 import unittest
 import numpy as np
-import scphc_r4a as a
+if __package__:
+    from . import scphc_r4a as a
+else:
+    import scphc_r4a as a
 
 
 def flags(**kw):
