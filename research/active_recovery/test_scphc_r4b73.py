@@ -2,9 +2,9 @@ import copy
 import math
 import unittest
 try:
-    from .scphc_r4b73 import preview, bridge_descriptor, bridge_window, bridge_budget
+    from .scphc_r4b73 import preview, bridge_descriptor, bridge_window, bridge_budget, reference_level, prepare_reference, bind_reference, progress_preview, replay_boundaries
 except ImportError:
-    from scphc_r4b73 import preview, bridge_descriptor, bridge_window, bridge_budget
+    from scphc_r4b73 import preview, bridge_descriptor, bridge_window, bridge_budget, reference_level, prepare_reference, bind_reference, progress_preview, replay_boundaries
 
 def fixture():
     return [[(m+1)/6 if m<6 else 1. for m in range(12)] if p!=3
@@ -103,5 +103,65 @@ class TestBridge(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,'BUDGET_INVENTORY'): bridge_budget(a,{})
         a=budget();a[(2,5,False)]=a.pop((2,5,0))
         with self.assertRaisesRegex(ValueError,'BUDGET_INVENTORY'): bridge_budget(a,{})
+
+
+
+class TestFinalBridge(unittest.TestCase):
+    def prep(self, **kw):
+        a=dict(profile=2,motion=5,active=1,level_draw=.3,variant_draw=0.,left_stage='LEFT_EASY',epoch=1,chunk=1,tick=0,lane=0,episode=1,remaining=500,prior_opportunities=7,prior_variants=0)
+        a.update(kw);return prepare_reference(**a)
+    def test_r3_boundaries(self):
+        for active in range(5):
+            self.assertEqual(reference_level(active,0.),max(0,active-1))
+            self.assertEqual(reference_level(active,.8),5)
+        with self.assertRaises(ValueError): reference_level(0,.99999999999)
+    def test_quota(self):
+        n=v=0
+        for j in range(100):
+            q=self.prep(prior_opportunities=n,prior_variants=v,episode=j)
+            n,v=q['opportunities_after'],q['variants_after']
+            self.assertLessEqual(v,n//8)
+            self.assertEqual(q['hard_assignment_credit'],1)
+            self.assertEqual(q['original_motion_credit'],int(q['variant'] is None))
+        self.assertEqual((n,v),(100,12))
+    def test_protected_levels(self):
+        for kw in (dict(active=4,level_draw=.5),dict(level_draw=.9),dict(profile=4),dict(profile=3,motion=9)):
+            q=self.prep(**kw);self.assertIsNone(q['variant']);self.assertEqual(q['opportunities_after'],7)
+    def test_temporal_eligibility(self):
+        self.assertIsNone(self.prep(tick=2,remaining=446)['variant'])
+        self.assertIsNone(self.prep(tick=162,chunk=2)['variant'])
+        self.assertEqual(self.prep(tick=161,chunk=2)['variant'],'LEFT_EASY')
+        with self.assertRaisesRegex(ValueError,'CHUNK_CLOCK'): self.prep(tick=160)
+    def test_choice_and_quota_key(self):
+        self.assertEqual(self.prep(left_stage='LEFT_MID')['variant'],'LEFT_MID')
+        q=self.prep(profile=3,motion=7,epoch=4);self.assertEqual(q['variant'],'RIGHT_MID');self.assertEqual(q['quota_key'],(2,3,7,1))
+        self.assertIsNone(self.prep(variant_draw=.125)['variant'])
+        self.assertIsNone(q['actual_assignment'])
+    def test_bind(self):
+        q=self.prep();cmd=q['hypothetical_command']
+        a=dict(native_anchor=q['anchor'],episode=q['episode'],context=q['context'],native_command=cmd,actor_command=cmd,critic_command=cmd,original_command=(0.,.35,0.))
+        self.assertFalse(bind_reference(q,**a)['native_verified'])
+        for k,v in (('context',(1,2,1)),('native_anchor',(2,5,2)),('episode',(1,1,1)),('critic_command',(0.,0.,0.))):
+            with self.assertRaises(ValueError):bind_reference(q,**{**a,k:v})
+    def test_progress(self):
+        for vy,clear in ((0.,False),(-.1,False),(.01,False),(.1,True)):
+            q=progress_preview(2,5,0,'LEFT_EASY',rows_for(velocity=(0.,vy,0.)))
+            self.assertIs(q['proposed_directional_clear'],clear);self.assertIsNone(q['actual_progression']);self.assertIsNone(q['mastery'])
+    def test_no_one_tick_spike(self):
+        a=rows_for();a[0]['velocity']=(0.,1.,0.)
+        q=progress_preview(2,5,0,'LEFT_EASY',a);self.assertFalse(q['proposed_directional_clear'])
+
+
+
+    def test_independent_quota_replay(self):
+        a=[dict(profile=2,motion=5,active=1,level_draw=.3,variant_draw=0.,left_stage='LEFT_EASY',epoch=1,chunk=1,tick=0,lane=i,episode=1,remaining=500) for i in range(16)]
+        q=replay_boundaries(a)
+        self.assertEqual((q['hard_total'],q['original_total'],q['variant_total']),(16,14,2))
+        self.assertEqual(q['counters'][1,2,5,1],(16,2))
+        self.assertFalse(q['native_inventory_verified'])
+        with self.assertRaisesRegex(ValueError,'REPLAY_ORDER'):replay_boundaries(a+a[:1])
+        with self.assertRaisesRegex(ValueError,'REPLAY_SCHEMA'):replay_boundaries([{**a[0],'prior_variants':0}])
+        with self.assertRaisesRegex(ValueError,'REPLAY_ORDER'):replay_boundaries([a[0],{**a[0],'tick':1}])
+
 
 if __name__=='__main__':unittest.main()

@@ -146,3 +146,123 @@ def bridge_budget(original, displaced):
                 variant_assignments=variants, total=sum(original.values()),
                 gate_feasibility='UNKNOWN', selected_allocation=None,
                 actual_exposure=None, production_authorized=False)
+
+
+# Unapproved engineering proposal, not a deployed numerical contract.
+PROPOSED_QUOTA_DENOMINATOR = 8
+PROPOSED_PROGRESS_FRACTION = .5
+PROPOSED_POSITIVE_TICKS = 8
+
+
+def reference_level(active, draw):
+    """Independent host reconstruction of R3 level_cdf/select_level."""
+    if type(active) is not int or not 0 <= active < 5 or type(draw) not in (int, float) or not math.isfinite(draw) or not 0 <= draw < 1 or f32(draw) >= 1:
+        raise ValueError('R4B73_LEVEL_DRAW')
+    weights = [0]*6
+    for delta, weight in ((-1,16),(0,48),(1,16)):
+        weights[max(0,min(4,active+delta))] += weight
+    weights[5] = 20
+    return next(k for k in range(6) if f32(draw) < f32(sum(weights[:k+1])/100))
+
+
+def prepare_reference(profile, motion, active, level_draw, variant_draw, *,
+                      left_stage, epoch, chunk, tick, lane, episode, remaining,
+                      prior_opportunities, prior_variants):
+    """HELD boundary-only reference, using explicit prospective draws and counters.
+
+    One quota per anchor cell/level/macro-half; caller must provide the exact
+    independently replayed counters in stable assignment order. No RNG tag,
+    native call, state mutation, or approved allocation. Non-boundary calls
+    must instead retain the latched identity; this is not a scheduler.
+    """
+    if (any(type(v) is not int for v in (profile,motion,epoch,chunk,tick,lane,episode,remaining,prior_opportunities,prior_variants)) or
+            profile not in (2,3,4,5) or motion not in (range(6,12) if profile == 3 else range(6)) or
+            not 1 <= epoch <= 6 or not 1 <= chunk <= 4 or not 0 <= tick < 608 or
+            not 0 <= lane < 8192 or episode < 0 or remaining < 1 or
+            prior_opportunities < 0 or not 0 <= prior_variants <= prior_opportunities//PROPOSED_QUOTA_DENOMINATOR or
+            left_stage not in ('LEFT_EASY','LEFT_MID') or
+            type(variant_draw) not in (int,float) or not math.isfinite(variant_draw) or not 0 <= variant_draw < 1 or f32(variant_draw) >= 1):
+        raise ValueError('R4B73_BOUNDARY_INPUT')
+    edges = (0,160,320,480,608)
+    if not edges[chunk-1] <= tick < edges[chunk]:
+        raise ValueError('R4B73_CHUNK_CLOCK')
+    level = reference_level(active,level_draw)
+    need = 485 if profile == 4 else 447
+    opportunity = (profile,motion) in ((2,5),(3,7)) and level < 4 and tick+need <= 608 and remaining >= need
+    count = prior_opportunities+int(opportunity)
+    name = None
+    if opportunity and f32(variant_draw) < f32(1/PROPOSED_QUOTA_DENOMINATOR) and prior_variants < count//PROPOSED_QUOTA_DENOMINATOR:
+        name = left_stage if profile == 2 else 'RIGHT_MID'
+    d = None if name is None else bridge_descriptor(profile,motion,level,name)
+    return dict(status='BRIDGE_PREPARED_REFERENCE_HELD', context=(epoch,chunk,active),
+                episode=(epoch,lane,episode), anchor=(profile,motion,level),
+                variant=name, hypothetical_command=None if d is None else d['command'],
+                quota_key=(1 if epoch <= 3 else 2,profile,motion,level),
+                opportunities_after=count, variants_after=prior_variants+int(name is not None),
+                hard_assignment_credit=1, original_motion_credit=int(name is None),
+                actual_assignment=None, numerical_approved=False, production_authorized=False)
+
+
+def bind_reference(prepared, *, native_anchor, episode, context, native_command,
+                   actor_command, critic_command, original_command):
+    """Boundary witness check; caller independently derives native identity.
+
+    Original hard command must be independently resolved from pinned COMMANDS.
+    No claim of native provenance, phase, or complete guard replay.
+    """
+    for value in (native_anchor,episode,context):
+        if len(value) != 3 or any(type(v) is not int for v in value):
+            raise ValueError('R4B73_BIND_SCHEMA')
+    if tuple(native_anchor)!=prepared['anchor'] or tuple(episode)!=prepared['episode'] or tuple(context)!=prepared['context']:
+        raise ValueError('R4B73_PREPARED_BIND')
+    cmd = prepared['hypothetical_command'] if prepared['variant'] is not None else original_command
+    for value in (cmd,native_command,actor_command,critic_command):
+        if len(value)!=3 or any(type(v) not in (int,float) or not math.isfinite(v) or f32(v)!=v for v in value) or tuple(value)!=tuple(cmd):
+            raise ValueError('R4B73_PREPARED_COMMAND')
+    return dict(status='BOUNDARY_WITNESS_REFERENCE_HELD', native_verified=False,
+                production_authorized=False)
+
+
+def progress_preview(profile,motion,level,variant,rows):
+    """Nonstationary-motion diagnostic only; never substitutes P/R/C or R3.
+
+    Engineering proposal: half commanded lateral speed on mean, at least
+    eight positive ticks. No empirical approval, no progression decision.
+    """
+    q = bridge_window(profile,motion,level,variant,rows)
+    target = abs(bridge_descriptor(profile,motion,level,variant)['command'][1])
+    q.update(proposed_directional_clear=(q['signed_lateral_mean'] >= PROPOSED_PROGRESS_FRACTION*target and q['positive_lateral_ticks'] >= PROPOSED_POSITIVE_TICKS),
+             numerical_approved=False, actual_progression=None)
+    return q
+
+
+def replay_boundaries(rows):
+    """Canonical host replay of hypothetical hard-boundary rows.
+
+    Counter state is derived here, never taken from the producer. This does
+    not establish that the boundary inventory is complete or native.
+    """
+    fields = {'profile','motion','active','level_draw','variant_draw','left_stage',
+              'epoch','chunk','tick','lane','episode','remaining'}
+    counters, seen, records = {}, set(), []
+    previous = None
+    for row in rows:
+        if set(row)!=fields or any(type(row[k]) is not int for k in ('epoch','tick','lane','episode')):
+            raise ValueError('R4B73_REPLAY_SCHEMA')
+        order = (row['epoch'],row['tick'],row['lane'])
+        episode = (row['epoch'],row['lane'],row['episode'])
+        if (previous is not None and order <= previous) or episode in seen:
+            raise ValueError('R4B73_REPLAY_ORDER')
+        previous = order; seen.add(episode)
+        level = reference_level(row['active'],row['level_draw'])
+        key = (1 if row['epoch'] <= 3 else 2,row['profile'],row['motion'],level)
+        n,v = counters.get(key,(0,0))
+        q = prepare_reference(**row,prior_opportunities=n,prior_variants=v)
+        counters[key] = (q['opportunities_after'],q['variants_after'])
+        records.append(q)
+    original = sum(q['original_motion_credit'] for q in records)
+    return dict(status='BOUNDARY_REPLAY_REFERENCE_HELD', records=records,
+                hard_total=len(records), original_total=original,
+                variant_total=len(records)-original, counters=counters,
+                native_inventory_verified=False, gate_feasibility='UNKNOWN',
+                production_authorized=False)
