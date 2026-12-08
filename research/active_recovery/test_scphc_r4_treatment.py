@@ -231,4 +231,70 @@ class TestHeldCollector(unittest.TestCase):
             for k in want:np.testing.assert_array_equal(got[k],want[k])
         with self.assertRaisesRegex(ValueError,'ATOMIC_TREE'):t.atomic_batch_carry(jax,xp,xp.asarray(True),old,dict(new,other=xp.int32(0)))
 
+
+
+class TestCollectorProjection(unittest.TestCase):
+    def base(self):
+        return '''def train(
+    sc3_controller=None,
+):
+  raise RuntimeError('SCPHC_R3_GENERATED_EXECUTION_HELD')
+  def training_step(carry,unused):
+    training_state, state, key = carry
+    def f(carry,unused):
+      current_state,current_key=carry
+      current_key,next_key=jax.random.split(current_key)
+      next_state, data = acting.generate_unroll(
+          env,current_state,policy,current_key,unroll_length,
+          extra_fields=('truncation','other'),)
+      return (next_state, next_key), data
+    (state, _), data = jax.lax.scan(f,(state,key_generate_unroll),(),length=1)
+    r12_bad=actual_batch(jnp,data,{**r12_before,**ptr_before,**iarl_before},state.info,ptr_before_done,state.done)
+    r12_valid=~jnp.any(r12_bad)
+    def r12_update(_):
+      return running_statistics.update()
+    def r12_reject(_):
+      return training_state
+    new_training_state=jax.lax.cond(r12_valid,r12_update,r12_reject,None)
+    return (new_training_state, state, new_key), metrics
+  def h4_chunk(training_state, state, key, chunk_rollouts):
+    carry, metrics = jax.lax.scan(
+        r12_scan, ((training_state,state,key),jnp.asarray(False)),(),length=chunk_rollouts)
+    for k in metrics:
+      if k.startswith(('r12_','ptr_','iarl_','hard30_','ext_cell_','sc3_')): pass
+    return carry,metrics
+  h4_chunk=jax.pmap(h4_chunk,axis_name='i',static_broadcasted_argnums=(3,))
+  def host():
+    for idx,chunk_rollouts in enumerate((5,5,5,4)):
+      if sc3_controller is None: raise RuntimeError('SCPHC_R3_CONTROLLER_HELD')
+      carry=(carry[0],sc3_controller.prepare(jnp,carry[1],ext_epoch_index,idx+1),carry[2])
+      carry, metrics = h4_chunk(*carry,chunk_rollouts)
+      h4_chunk_fn(idx+1, _unpmap(carry[0]), carry[1], metrics)
+      sc3_controller.commit(carry[1],ext_epoch_index,idx+1,metrics,sc3_payload)
+'''
+    def patch(self,src,edits):
+        old=src
+        for a,b in edits:
+            if src.count(a)!=1 or b in src:raise ValueError('ANCHOR '+a)
+            src=src.replace(a,b,1)
+        back=src
+        for a,b in reversed(edits):back=back.replace(b,a,1)
+        self.assertEqual(back,old);compile(src,'<collector fixture>','exec');return src
+    def test_project(self):
+        base=self.base();s=t.project_collector_generator(base,self.patch)
+        self.assertIn("SCPHC_R4_VARIANT_GENERATED_EXECUTION_HELD",s)
+        self.assertIn('jax.lax.cond(r12_valid,r12_update,r12_reject,None)',s)
+        self.assertIn('return atomic_batch_carry',s)
+        self.assertNotIn('sc3_controller.commit(',s)
+        self.assertNotIn('h4_chunk_fn(idx+1',s)
+        self.assertNotIn('acting.generate_unroll(',s)
+        self.assertLess(s.index('r4_result=r4_collect_fn'),s.index('r12_valid='))
+    def test_reject_wrong_signature(self):
+        with self.assertRaisesRegex(ValueError,'GEN_COLLECT_SIGNATURE'):
+            t.project_collector_generator(self.base().replace('current_key,unroll_length,','current_key,16,'),self.patch)
+    def test_reject_missing_hold(self):
+        base=self.base().replace("  raise RuntimeError('SCPHC_R3_GENERATED_EXECUTION_HELD')","  if False: raise RuntimeError('SCPHC_R3_GENERATED_EXECUTION_HELD')")
+        with self.assertRaisesRegex(ValueError,'GEN_COLLECT_HOLD'):
+            t.project_collector_generator(base,self.patch)
+
 if __name__=='__main__':unittest.main()

@@ -544,6 +544,15 @@ def generated_original_held_source(raw):
     return project_original_guard_source(base),original
 
 
+
+def generated_approved_held_source(raw):
+    """Private mixed generator: exact R3 parent, unconditional R4 HOLD."""
+    from . import scphc_r3_binding as rb,scphc_r4_treatment as tr
+    base,original=rb.generated_held_source(raw)
+    project_original_guard_source(base)  # validate existing optimizer/guard order
+    return tr.project_collector_generator(base,rb.patch),original
+
+
 def bind_held_original_namespace(ns, workers, inherited_generator):
     """Bind the private generator only to the two explicitly held R3 routes."""
     import ast
@@ -605,6 +614,8 @@ def held_original_admission_manifest(root,search_path):
     sha=lambda s:hashlib.sha256(s.encode('utf8')).hexdigest()
     require(sha(base)==old['generated_sha256'] and pin==old['brax_sha256'],'R4_ADMISSION_R3_GENERATOR')
     generated=project_original_guard_source(base)
+    from . import scphc_r4_treatment as tr
+    variant_generated=tr.project_collector_generator(base,rb.patch)
     pg=PathFinder.find_spec('mujoco_playground',search_path)
     require(pg is not None and pg.origin is not None,'R4_ADMISSION_PLAYGROUND')
     js=(Path(pg.origin).resolve().parent/'_src/locomotion/g1/joystick.py').read_bytes().decode('utf8')
@@ -620,6 +631,7 @@ def held_original_admission_manifest(root,search_path):
                 r3_manifest=old,generated_sha256=sha(generated),worker_generator_bound=True,
                 treatment_approved=True,variant_identity_projection_sha256=identity_hashes,
                 acting_blob=acting_blob,collector_source_present=True,collector_target_verified=False,
+                variant_generated_sha256=sha(variant_generated),variant_worker_bound=False,
                 variant_native_verified=False,native_verified=False,full_regression_verified=False,
                 numerical_approved=False,resource_verified=False,production_authorized=False,
                 fit=0,native=0,ppo_sgd=0)

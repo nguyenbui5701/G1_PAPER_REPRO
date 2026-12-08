@@ -367,3 +367,63 @@ def guarded_update(jax,xp,bad,old,candidate,data,update):
         ok=finite(new)
         return atomic_batch_carry(jax,xp,ok,old,new),ok
     return jax.lax.cond(valid,attempt,lambda _:(old,xp.asarray(False)),None)
+
+
+def project_collector_generator(base,patch):
+    """Compile-only projection of the pinned R3 generator, still HELD.
+
+    Host callbacks must supply independently verified context/carry and commit
+    only accepted R4 payloads. No R3 progression on mixed anchor accounting.
+    The existing PPO update/normalizer branch is not replaced.
+    """
+    import ast
+    tree=ast.parse(base)
+    steps=[n for n in ast.walk(tree) if isinstance(n,ast.FunctionDef) and n.name=='training_step']
+    require(len(steps)==1,'GEN_COLLECT_STEP');step=steps[0]
+    inner=[n for n in step.body if isinstance(n,ast.FunctionDef) and any(isinstance(k,ast.Call) and ast.unparse(k.func)=='acting.generate_unroll' for k in ast.walk(n))]
+    require(len(inner)==1,'GEN_COLLECT_INNER');inner=inner[0]
+    calls=[n for n in inner.body if isinstance(n,ast.Assign) and isinstance(n.value,ast.Call) and ast.unparse(n.value.func)=='acting.generate_unroll']
+    require(len(calls)==1,'GEN_COLLECT_CALL');node=calls[0];call=node.value
+    require(len(node.targets)==1 and ast.unparse(node.targets[0])=='(next_state, data)' and len(call.args)==5 and len(call.keywords)==1 and call.keywords[0].arg=='extra_fields' and ast.unparse(call.args[4])=='unroll_length','GEN_COLLECT_SIGNATURE')
+    old=ast.get_source_segment(base,node)
+    args=', '.join(ast.unparse(z) for z in call.args[:4]);fields=ast.unparse(call.keywords[0].value)
+    new=('r4_result=r4_collect_fn('+args+', '+fields+", r4_state['carry'], r4_state['context'])\n"
+         "      next_state=r4_result['environment']\n"
+         "      data=jax.tree_util.tree_map(lambda z:jnp.swapaxes(z,0,1),r4_result['data'])")
+    scans=[n for n in step.body if isinstance(n,ast.Assign) and isinstance(n.value,ast.Call) and ast.unparse(n.value.func)=='jax.lax.scan' and n.value.args and ast.unparse(n.value.args[0])==inner.name]
+    require(len(scans)==1 and ast.unparse(scans[0].targets[0])=='((state, _), data)','GEN_COLLECT_OUTER_SCAN')
+    oldscan=ast.get_source_segment(base,scans[0]);require(oldscan.startswith('(state, _), data ='),'GEN_COLLECT_OUTER_TARGET')
+    newscan=oldscan.replace('(state, _), data =','(state, _), (data,r4_carries,r4_bads,r4_payloads) =',1)
+    newscan+=("\n    r4_candidate=jax.tree_util.tree_map(lambda z:z[0],r4_carries)\n"
+              "    r4_collect_bad=jnp.any(r4_bads)\n"
+              "    r4_payload=jax.tree_util.tree_map(lambda z:z[0],r4_payloads)")
+    hold="raise RuntimeError('SCPHC_R3_GENERATED_EXECUTION_HELD')"
+    newhold="raise RuntimeError('SCPHC_R4_VARIANT_GENERATED_EXECUTION_HELD')"
+    before='    training_state, state, key = carry\n'
+    guard='    r12_bad=actual_batch(jnp,data,{**r12_before,**ptr_before,**iarl_before},state.info,ptr_before_done,state.done)\n'
+    ret='    return (new_training_state, state, new_key), metrics\n'
+    prep='      if sc3_controller is None: raise RuntimeError(\'SCPHC_R3_CONTROLLER_HELD\')\n      carry=(carry[0],sc3_controller.prepare(jnp,carry[1],ext_epoch_index,idx+1),carry[2])\n'
+    commit='      sc3_controller.commit(carry[1],ext_epoch_index,idx+1,metrics,sc3_payload)\n'
+    edits=(
+        (hold,newhold),
+        ('    sc3_controller=None,\n','    sc3_controller=None,\n    r4_collect_fn=None,\n    r4_prepare_fn=None,\n    r4_commit_fn=None,\n'),
+        (before,"    training_state, state, key, r4_state = carry\n    r4_old=carry\n    if batch_size*num_minibatches!=num_envs or unroll_length!=32: raise RuntimeError('R4_COLLECT_SINGLE_UNROLL')\n"),
+        (old,new),
+        ('      return (next_state, next_key), data\n',"      return (next_state, next_key), (data,r4_result['carry'],r4_result['bad'],r4_result['payload'])\n"),
+        (oldscan,newscan),
+        (guard,"    r12_bad=jnp.broadcast_to(r4_collect_bad,data.discount.shape)\n"),
+        (ret,"    from research.active_recovery.scphc_r4_treatment import atomic_batch_carry\n    r4_ok=r12_valid&(metrics['h4x_finite']==1)\n    r4_context=dict(r4_state['context'],start_tick=r4_state['context']['start_tick']+jnp.int32(32))\n    r4_new=(new_training_state,state,new_key,dict(carry=r4_candidate,context=r4_context))\n    metrics.update({'r4_'+k:jnp.where(r4_ok,z,jnp.zeros_like(z)) for k,z in r4_payload.items()})\n    return atomic_batch_carry(jax,jnp,r4_ok,r4_old,r4_new),metrics\n"),
+        ('  def h4_chunk(training_state, state, key, chunk_rollouts):\n','  def h4_chunk(training_state, state, key, r4_state, chunk_rollouts):\n'),
+        ('r12_scan, ((training_state,state,key),jnp.asarray(False)),(),length=chunk_rollouts)','r12_scan, ((training_state,state,key,r4_state),jnp.asarray(False)),(),length=chunk_rollouts)'),
+        ('static_broadcasted_argnums=(3,))','static_broadcasted_argnums=(4,))'),
+        ("k.startswith(('r12_','ptr_','iarl_','hard30_','ext_cell_','sc3_'))","k.startswith(('r12_','ptr_','iarl_','hard30_','ext_cell_','sc3_','r4_'))"),
+        (prep,"      if not all(callable(f) for f in (r4_collect_fn,r4_prepare_fn,r4_commit_fn)): raise RuntimeError('R4_CALLBACKS_HELD')\n      r4_env,r4_state=r4_prepare_fn(carry[1],ext_epoch_index,idx+1)\n      carry=(carry[0],r4_env,carry[2])\n"),
+        ('      carry, metrics = h4_chunk(*carry,chunk_rollouts)\n',"      r4_result, metrics = h4_chunk(*carry,r4_state,chunk_rollouts)\n      carry=r4_result[:3]\n      r4_state=r4_result[3]\n      r4_payload={k:metrics.pop(k)[0] for k in tuple(metrics) if k.startswith('r4_')}\n"),
+        ('      h4_chunk_fn(idx+1, _unpmap(carry[0]), carry[1], metrics)\n', '      # Mixed anchor metrics are NOT historical original exposure.\n'),
+        (commit,'      r4_commit_fn(carry[0],carry[1],ext_epoch_index,idx+1,metrics,sc3_payload,r4_state,r4_payload)\n'),
+    )
+    out=patch(base,edits)
+    require(out.count('jax.lax.cond(r12_valid,r12_update,r12_reject,None)')==1 and out.count(newhold)==1,'GEN_COLLECT_GUARD')
+    top=[n for n in ast.parse(out).body if isinstance(n,ast.FunctionDef) and any(isinstance(k,ast.FunctionDef) and k.name=='training_step' for k in n.body)]
+    require(len(top)==1 and any(isinstance(k,ast.Raise) and ast.unparse(k)==newhold for k in top[0].body),'GEN_COLLECT_HOLD')
+    return out
