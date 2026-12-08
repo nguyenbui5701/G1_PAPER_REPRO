@@ -296,4 +296,23 @@ class CompleteWindowTests(unittest.TestCase):
             with self.assertRaises(ValueError):l.controlled_reservation_status(tmp)
         with self.assertRaisesRegex(RuntimeError,'EXECUTION_HELD'):l.controlled_ppo_entry()
 
+    def test_controlled_namespace_projection(self):
+        from pathlib import Path
+        from types import SimpleNamespace
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp).resolve();ctx=SimpleNamespace(root=root,environment=None,config=None,callbacks=None,failed=False)
+            ns=dict(r4_constructor_context=ctx,ptr_clear_lat_spec=lambda:dict(id='old',output='old',arm='cand'))
+            src=dict(ptr_clear_lat_worker="def ptr_clear_lat_worker(a,auth,root,out):\n    raise RuntimeError('SCPHC_R4_MIXED_WORKER_EXECUTION_HELD')\n",
+                     ptr_clear_lat_runtime_main="def ptr_clear_lat_runtime_main(argv=None):\n    raise RuntimeError('SCPHC_R4_MIXED_SUPERVISOR_EXECUTION_HELD')\n")
+            got,workers=l.bind_controlled_namespace(root,ns,src)
+            self.assertIs(got,ns);self.assertEqual(ctx.out,root/l.L1_OUTPUT)
+            self.assertEqual(ns['ptr_clear_lat_spec']()['output'],l.L1_OUTPUT)
+            self.assertEqual(ns['PTR_CLEAR_LAT_ROLE'],l.L1_ROLE)
+            self.assertIs(ctx.authorize,ns['ptr_clear_lat_authorization'])
+            for k,args in (('ptr_clear_lat_worker',(None,None,None,None)),('ptr_clear_lat_runtime_main',()),('ptr_clear_lat_authorization',()),('ptr_clear_lat_reservation',())):
+                with self.assertRaisesRegex(RuntimeError,'SCPHC_R4_L1_.*HELD'):ns[k](*args)
+            mutant=dict(src,ptr_clear_lat_worker=src['ptr_clear_lat_worker'].replace('    raise','    pass\n    raise'))
+            with self.assertRaises(ValueError):l.project_controlled_workers(mutant)
+
 if __name__ == '__main__': unittest.main()
