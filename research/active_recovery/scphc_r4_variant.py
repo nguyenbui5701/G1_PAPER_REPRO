@@ -417,8 +417,10 @@ def bind_approved_identity_guard(root,joystick_source):
 
 
 
-def held_approved_native_type(root,*,claim):
+def held_approved_native_type(root,*,claim,qualification=False):
     """Bind exact projected steps in a private class; constructor stays HELD."""
+    require(type(qualification) is bool,'QUALIFICATION_MODE')
+    from . import scphc_r4_qualification as q4
     import inspect
     import jax.numpy as jp
     import m463_coverage_env as legacy
@@ -448,10 +450,12 @@ def held_approved_native_type(root,*,claim):
         def reset(self,rng):
             s=super().reset(rng)
             info=rb.init_info(jp,e2.init_info(jp,{**s.info,hard30.FIELD:jp.asarray(0,jp.int32)}))
+            if qualification:info.update(q4.blank_native(jp))
             return s.replace(info={**info,'r4_variant_prepared':jp.asarray(0,jp.int32),
                 'r4_variant':jp.asarray(0,jp.int32),'r4_variant_draw':jp.asarray(0.,jp.float32)})
         def step(self,state,action):
-            return vn['hard30_v1_step'](self,state,action)
+            after=vn['hard30_v1_step'](self,state,action)
+            return after.replace(info={**after.info,**q4.native_fields(jp,self,after)}) if qualification else after
     return HeldApprovedJoystick
 
 

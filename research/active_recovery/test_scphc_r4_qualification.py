@@ -1,0 +1,66 @@
+import unittest
+import numpy as np
+try:
+    from . import scphc_r4_qualification as q
+except ImportError:
+    import scphc_r4_qualification as q
+
+class TestQualification(unittest.TestCase):
+    def fixture(self):
+        x={k:np.zeros((2,32)+q.NATIVE.get(k,(20,) if k=='iarl_post_sample' else ()),np.int32 if k in q.INTS else np.float32) for k in q.FIELDS}
+        x['ext_pre_profile'][:]=2;x['ext_pre_motion'][:]=5;x['r4_variant'][1]=12
+        x['ptr_pre_native_1'][0]=.35;x['ptr_pre_native_1'][1]=.175
+        x['ptr_coherent'][:]=1;x['iarl_post_valid'][:]=1
+        x['ext_pre_age'][:]=np.arange(32)+190;x['iarl_post_sample'][...,:2]=.1
+        x['iarl_track_l'][:]=1;x['iarl_track_a'][:]=.75
+        return x
+    def test_complete_selection(self):
+        x=self.fixture();raw=q.compact_rows(np,x,1,lanes=2);self.assertEqual(q.read_rows(np,raw,1,lanes=2),64)
+        raw['lane'][0]=1
+        with self.assertRaisesRegex(ValueError,'RAW_SELECTION'):q.read_rows(np,raw,1,lanes=2)
+    def test_no_identity_alias(self):
+        x=self.fixture();x['r4_variant'][1,0]=13
+        with self.assertRaisesRegex(ValueError,'IDENTITY'):q.compact_rows(np,x,1,lanes=2)
+        x=self.fixture();x['ptr_pre_native_1'][1,0]=.35;raw=q.compact_rows(np,x,1,lanes=2)
+        with self.assertRaisesRegex(ValueError,'RAW_COMMAND'):q.read_rows(np,raw,1,lanes=2)
+    def test_b8_is_not_mastery(self):
+        x=self.fixture();x['ext_pre_age'][:]=np.arange(32)+291;x['ext_post_count'][:]=2;x['ext_post_last'][:]=200;x['sc3_post_outcome'][:,9]=1
+        x['q4_velocity'][...,1]=.2;x['q4_request'][1,:,0]=.4
+        raw=q.compact_rows(np,x,1,lanes=2);r=q.b8_report(np,[raw],np.tile([-.2618,.2618],(29,1)),np.ones(29,bool),load=.05,track_l=.85214376,track_a=.52325726,pending=0)
+        self.assertEqual(r['cells']['(2, 5, 12, 0)']['tail_directional_progress'],1)
+        self.assertEqual(r['cells']['(2, 5, 12, 0)']['request_excess'],32)
+        self.assertEqual(r['cells']['(2, 5, 12, 0)']['stored_ctrl_excess'],0)
+        self.assertEqual(r['relative_R'],'BLOCKED');self.assertIsNone(r['mastery'])
+    def test_projection(self):
+        base='''def train():
+  raise RuntimeError('SCPHC_R4_VARIANT_GENERATED_EXECUTION_HELD')
+  gradient_update_fn = gradients.gradient_update_fn(fn)
+  def training_step(carry,unused):
+    r12_bad=jnp.broadcast_to(r4_collect_bad,data.discount.shape)
+    return gradient_update_fn(data)
+  if (num_training_steps_per_epoch != 19 or num_evals != 7):raise RuntimeError('budget')
+  h4x_audit_fn('initial', training_state=training_state)
+  if not eval_env:
+    evaluator.run_evaluation()
+'''
+        def patch(s,edits):
+            old=s
+            for a,b in edits:
+                self.assertEqual(s.count(a),1);self.assertNotIn(b,s);s=s.replace(a,b,1)
+            back=s
+            for a,b in reversed(edits):back=back.replace(b,a,1)
+            self.assertEqual(back,old);compile(s,'<fixture>','exec');return s
+        s=q.project_qualification(base,patch);self.assertNotIn('gradient_update_fn(',s);self.assertNotIn('evaluator.run_evaluation(',s)
+        self.assertIn('q4_index*262144',s);self.assertIn('SCPHC_R4_QUALIFICATION_EXECUTION_HELD',s)
+        self.assertEqual(q.CAP,4980736)
+    def test_file_sha(self):
+        import tempfile
+        from pathlib import Path
+        x={k:np.zeros((8192,32)+q.NATIVE.get(k,(20,) if k=='iarl_post_sample' else ()),np.int32 if k in q.INTS else np.float32) for k in q.FIELDS}
+        raw=q.compact_rows(np,x,1)
+        with tempfile.TemporaryDirectory() as d:
+            r=q.save_rows(np,d,1,raw,0);self.assertEqual(len(list(q.replay_rows(np,d,[r]))),1)
+            p=Path(d)/r['file'];data=bytearray(p.read_bytes());data[-1]^=1;p.write_bytes(data)
+            with self.assertRaisesRegex(ValueError,'FILE_SHA'):list(q.replay_rows(np,d,[r]))
+
+if __name__=='__main__':unittest.main()
