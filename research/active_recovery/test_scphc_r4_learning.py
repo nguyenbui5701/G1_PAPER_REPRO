@@ -261,6 +261,18 @@ class CompleteWindowTests(unittest.TestCase):
         forged=copy.deepcopy(rows);forged[-1][5]=3
         with self.assertRaises(ValueError):l.summarize_windows(np,forged)
 
+    def test_window_physical_velocity_binding(self):
+        a=self.make(416,431,440); t,_=reduce(a)
+        rng=np.tile(np.array([-.25,.25],np.float32),(29,1)); limited=np.ones(29,bool)
+        physical,bad=l.reduce_physical(np,a,rng,limited,accepted=np.asarray(True)); self.assertFalse(bad)
+        (r,v),bad=l.reduce_windows(np,a,np.asarray(416,np.int32),load=.05,track_l=.85,track_a=.52,accepted=np.asarray(True));self.assertFalse(bad)
+        rr=np.zeros((8192,2,10,l.WINDOW_COLS),np.int32); vv=np.zeros(rr.shape[:-1],np.float32); rr[:1]=r;vv[:1]=v
+        rows=l.window_sparse(np,rr,vv,3,t,physical=physical)
+        changed=copy.deepcopy(rows);changed[0][-1]=float(np.float32(-.3))
+        with self.assertRaises(ValueError):l.validate_window_records(np,changed,3,t,physical=physical)
+        changed=copy.deepcopy(rows);changed[0][-1]=float(np.float32(.2))
+        with self.assertRaises(ValueError):l.validate_window_records(np,changed,3,t,physical=physical)
+
     def test_window_jit_and_reject(self):
         import jax,jax.numpy as jp
         a=self.make(416,431,440)
