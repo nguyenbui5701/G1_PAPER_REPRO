@@ -68,4 +68,48 @@ class TestApprovedTreatment(unittest.TestCase):
         z=fn(x,ids.at[1,1].set(13),all_counts);self.assertTrue(z['bad']);self.assertEqual(int(z['original_events'].sum()),0)
         self.assertTrue(fn(x,ids,all_counts.at[62,0].add(1))['bad'])
 
+
+
+import jax
+import jax.numpy as xp
+
+class TestTransaction(unittest.TestCase):
+    def setup_rows(self):
+        n=16;i=xp.int32
+        return (xp.full(n,2,i),xp.full(n,5,i),xp.ones(n,i),xp.ones(n,bool),xp.full(n,500,i),xp.zeros(n,xp.float32))
+    def carry(self,cursor=0,counts=None,variant=None):
+        return dict(cursor=xp.int32(cursor),counts=xp.zeros((16,2),xp.int32) if counts is None else counts,variant=xp.zeros(16,xp.int32) if variant is None else variant)
+    def run_tx(self,c,epoch,tick,*,bad=False,rows=None,actual=None):
+        rows=self.setup_rows() if rows is None else rows
+        base,_=t.transaction_context(xp,c,epoch=xp.int32(epoch),tick=xp.int32(tick))
+        if actual is None:
+            q=t.quota_step(jax,xp,*rows,base,tick=xp.int32(tick))
+            actual=xp.where(rows[3],q['variant'],c['variant'])
+        fn=jax.jit(lambda c,r,v,e,s,b:t.finish_transaction(jax,xp,c,*r,v,epoch=e,tick=s,guard_bad=b))
+        return fn(c,rows,actual,xp.int32(epoch),xp.int32(tick),xp.asarray(bad))
+    def test_duplicate_and_missing_tick(self):
+        c=self.carry();q=self.run_tx(c,1,0);self.assertFalse(q['bad']);self.assertEqual(int(q['carry']['cursor']),1)
+        for tick in (0,2):
+            z=self.run_tx(q['carry'],1,tick);self.assertTrue(z['bad']);np.testing.assert_array_equal(z['carry']['counts'],q['carry']['counts'])
+    def test_epoch_macrohalf(self):
+        counts=xp.zeros((16,2),xp.int32).at[2:4].set(xp.array([[8,1],[8,1]],xp.int32))
+        q=self.run_tx(self.carry(608,counts),2,0);self.assertFalse(q['bad']);np.testing.assert_array_equal(q['carry']['counts'][2:4],[[16,2],[16,2]])
+        z=self.run_tx(self.carry(1824,counts),4,0);self.assertFalse(z['bad']);np.testing.assert_array_equal(z['carry']['counts'][2:4],[[8,1],[8,1]])
+    def test_guard_reject_is_transactional(self):
+        c=self.carry();q=self.run_tx(c,1,0,bad=True);self.assertTrue(q['bad']);self.assertEqual(int(q['carry']['cursor']),0);np.testing.assert_array_equal(q['carry']['counts'],c['counts'])
+        z=self.run_tx(c,1,0,actual=xp.zeros(16,xp.int32));self.assertTrue(z['bad'])
+    def test_latch_mutation_and_epoch_reset(self):
+        q=self.run_tx(self.carry(),1,0)['carry'];rows=list(self.setup_rows());rows[3]=xp.zeros(16,bool)
+        z=self.run_tx(q,1,1,rows=tuple(rows));self.assertFalse(z['bad']);np.testing.assert_array_equal(z['carry']['variant'],q['variant']);np.testing.assert_array_equal(z['carry']['counts'],q['counts'])
+        self.assertTrue(self.run_tx(q,1,1,rows=tuple(rows),actual=xp.zeros(16,xp.int32))['bad'])
+        self.assertTrue(self.run_tx(self.carry(608),2,0,rows=tuple(rows))['bad'])
+    def test_canonical_not_just_equal(self):
+        p=xp.array([2,2,3],xp.int32);m=xp.array([5,5,7],xp.int32);l=xp.ones(3,xp.int32);v=xp.array([0,12,14],xp.int32);live=xp.ones(3,bool)
+        table=xp.zeros((12,3),xp.float32).at[5].set(xp.array([0,.35,0],xp.float32)).at[7].set(xp.array([0,-.35,0],xp.float32))
+        u=xp.array([[0,.35,0],[0,.175,0],[.15,-.275,0]],xp.float32)
+        fn=jax.jit(t.live_command_bad,static_argnums=0)
+        self.assertFalse(bool(xp.any(fn(xp,p,m,l,v,live,u,u,u,table))))
+        wrong=u.at[1,1].set(.35);np.testing.assert_array_equal(fn(xp,p,m,l,v,live,wrong,wrong,wrong,table),[False,True,False])
+        np.testing.assert_array_equal(fn(xp,p,m,l,v,live.at[1].set(False),wrong,wrong,wrong,table),[False,False,False])
+
 if __name__=='__main__':unittest.main()

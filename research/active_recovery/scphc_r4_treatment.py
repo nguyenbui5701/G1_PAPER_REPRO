@@ -161,3 +161,68 @@ def compact_partition(xp, rows, variant, all_counts):
     bad=bad|xp.any(a+z!=all_counts)|xp.any(all_counts[:,7]!=0)
     return dict(original_counts=xp.where(bad,xp.zeros_like(a),a),variant_counts=xp.where(bad,xp.zeros_like(z),z),
                 original_events=xp.where(bad,xp.zeros_like(ev[0]),ev[0]),variant_events=xp.where(bad,xp.zeros_like(ev[1]),ev[1]),bad=bad)
+
+
+def transaction_context(xp, carry, *, epoch, tick):
+    """Validate the independent global cursor and derive macrohalf quota input.
+
+    Cursor is the next uncommitted tick (0..3648); epoch is one-based.
+    No implicit retry/reset. A new epoch resets lane identity via boundary,
+    not quota. Only the start of epoch 4 resets the macrohalf counters.
+    """
+    i=xp.int32
+    require(set(carry)=={'cursor','counts','variant'},'TX_CARRY_KEYS')
+    cursor,counts,variant=(carry[k] for k in ('cursor','counts','variant'))
+    require(all(v.shape==() and v.dtype==i for v in (epoch,tick,cursor)), 'TX_CLOCK_SCHEMA')
+    require(counts.shape==(BINS,2) and counts.dtype==i and variant.ndim==1 and
+            0<variant.shape[0]<=8192 and variant.dtype==i,'TX_CARRY_SCHEMA')
+    position=(epoch-1)*608+tick
+    bad=(epoch<1)|(epoch>6)|(tick<0)|(tick>=608)|(cursor!=position)
+    bad=bad|xp.any((counts<0)|(counts>MAX_OPPORTUNITIES))|xp.any(counts[:,1]>counts[:,0]//DENOM)
+    bad=bad|xp.any((variant!=ORIGINAL)&(variant!=LEFT_EASY)&(variant!=RIGHT_MID))
+    bad=bad|((position==0)&(xp.any(counts!=0)|xp.any(variant!=ORIGINAL)))
+    base=xp.where((epoch==4)&(tick==0),xp.zeros_like(counts),counts)
+    return base,bad
+
+
+def finish_transaction(jax,xp,carry,profile,motion,level,boundary,remaining,draw,actual_variant,*,epoch,tick,guard_bad):
+    """Replay selection at the actual row and stage the next committed carry.
+
+    The caller supplies the independently bound controller clock, actual
+    row fields and combined physical/semantic guard. This is pure: install
+    next carry only under the SAME accepted optimizer/normalizer condition.
+    No native dispatch or execution authorization.
+    """
+    base,bad=transaction_context(xp,carry,epoch=epoch,tick=tick)
+    i=xp.int32
+    require(actual_variant.shape==carry['variant'].shape==profile.shape and actual_variant.dtype==i,'TX_ACTUAL_SCHEMA')
+    require(guard_bad.shape==() and guard_bad.dtype==xp.bool_,'TX_GUARD_SCHEMA')
+    q=quota_step(jax,xp,profile,motion,level,boundary,remaining,draw,base,tick=tick)
+    want=xp.where(boundary,q['variant'],carry['variant']).astype(i)
+    allowed=(want==ORIGINAL)|((level>=0)&(level<4)&(((want==LEFT_EASY)&(profile==2)&(motion==5))|((want==RIGHT_MID)&(profile==3)&(motion==7))))
+    bad=bad|guard_bad|q['bad']|xp.any(want!=actual_variant)|xp.any(~allowed)
+    bad=bad|((tick==0)&xp.any(~boundary))
+    proposed=dict(cursor=carry['cursor']+i(1),counts=q['counts'],variant=want)
+    return dict(bad=bad,carry={k:xp.where(bad,carry[k],v) for k,v in proposed.items()})
+
+
+def live_command_bad(xp, profile,motion,level,variant,live,native,actor,critic,original_commands):
+    """Bind active hard rows to independent canonical commands, not each other.
+
+    A closed lifecycle can retain its variant ID for accounting while the
+    native refresh owns the live command. The caller derives live from actual
+    pre-outcome/boundary; existing R3/E2 coherence and physical checks remain.
+    """
+    i,f=xp.int32,xp.float32; sh=profile.shape
+    require(all(v.shape==sh and v.dtype==i for v in (profile,motion,level,variant)) and live.shape==sh and live.dtype==xp.bool_,'LIVE_SCHEMA')
+    require(original_commands.shape==(12,3) and original_commands.dtype==f and all(v.shape==sh+(3,) and v.dtype==f for v in (native,actor,critic)),'LIVE_COMMAND_SCHEMA')
+    hard=profile>=2
+    domain=(profile>=0)&(profile<=5)&xp.where(profile==3,(motion>=6)&(motion<12),(motion>=0)&(motion<6))
+    valid=(variant==ORIGINAL)|((level>=0)&(level<4)&(((variant==LEFT_EASY)&(profile==2)&(motion==5))|((variant==RIGHT_MID)&(profile==3)&(motion==7))))
+    canonical=original_commands[xp.clip(motion,0,11)]
+    target=xp.asarray(BRIDGES,f)[xp.clip(variant-LEFT_EASY,0,2)]
+    expected=xp.where((variant==ORIGINAL)[...,None],canonical,target)
+    bad=~domain|~valid|(live&hard&((level<0)|(level>5)))
+    for u in (native,actor,critic):
+        bad=bad|(hard&live&xp.any(u!=expected,axis=-1))
+    return bad

@@ -56,12 +56,18 @@ def approved_boundary_replay(rows):
                 production_authorized=False)
 
 
-def prepare_approved_pre_policy(jax,xp,info,obs,done,prior,counts,*,tick,active_table,half_now,expected_cdf):
-    """Pinned private adapter; do not install in original native worker."""
+def prepare_approved_pre_policy(jax,xp,info,obs,done,carry,*,epoch,tick,active_table,half_now,expected_cdf):
+    """Transactional private adapter; do not install in original native worker."""
     from . import scphc_r4_treatment as tr
-    return tr.prepare_held(jax,xp,info,obs,done,prior,counts,tick=tick,
-                          active_table=active_table,half_now=half_now,
-                          expected_cdf=expected_cdf,preview=preview_original_pre_policy)
+    base,invalid=tr.transaction_context(xp,carry,epoch=epoch,tick=tick)
+    q=tr.prepare_held(jax,xp,info,obs,done,carry['variant'],base,tick=tick,
+                      active_table=active_table,half_now=half_now,
+                      expected_cdf=expected_cdf,preview=preview_original_pre_policy)
+    bad=q['bad']|invalid|((tick==0)&xp.any(q['original_preview']['h4_boundary']!=1))
+    return dict(q,bad=bad,command=xp.where(bad,info['command'],q['command']),
+                obs={k:xp.where(bad,obs[k],z) for k,z in q['obs'].items()},
+                variant=xp.where(bad,carry['variant'],q['variant']),
+                counts=xp.where(bad,carry['counts'],q['counts']))
 
 
 def approved_row_binding(xp,prepared,actual,actor,critic):
@@ -83,7 +89,28 @@ def approved_row_binding(xp,prepared,actual,actor,critic):
     bad=q['bad']|(ids!=got)|prepared['bad']
     for u in (native,actor[:,9:12],critic[:,9:12]):
         bad=bad|(mask&xp.any(u!=prepared['command'],axis=-1))
-    return bad
+    pre=actual['ext_pre_outcome']
+    require(pre.shape==ids.shape and pre.dtype==xp.int32,'APPROVED_ROW_OUTCOME')
+    bad=bad|(pre<ext.LIVE)|(pre>ext.CENSORED)
+    live=(pre==ext.LIVE)|(actual['h4_boundary']==1)
+    return bad|tr.live_command_bad(xp,actual['ext_pre_profile'],actual['ext_pre_motion'],
+                    actual['sc3_pre_level'],got,live,native,actor[:,9:12],critic[:,9:12],
+                    xp.asarray(ext.COMMANDS,xp.float32))
+
+
+def finish_approved_transaction(jax,xp,carry,prepared,actual,actor,critic,*,epoch,tick,physical_bad):
+    """Candidate actual-row carry; caller owns full guard and atomic batch commit."""
+    from . import scphc_r4_treatment as tr
+    bad=approved_row_binding(xp,prepared,actual,actor,critic)
+    draw=actual['r4_variant_draw']; step=actual['ptr_pre_step']
+    require(draw.shape==step.shape==bad.shape and draw.dtype==xp.float32 and step.dtype==xp.int32,'APPROVED_TX_WITNESS')
+    require(physical_bad.shape==() and physical_bad.dtype==xp.bool_,'APPROVED_TX_GUARD')
+    guard=physical_bad|xp.any(bad|(draw!=prepared['variant_draw'])|(step<0))
+    result=tr.finish_transaction(jax,xp,carry,actual['ext_pre_profile'],actual['ext_pre_motion'],
+                    actual['sc3_pre_level'],actual['h4_boundary']==1,xp.maximum(0,500-step).astype(xp.int32),
+                    draw,actual['r4_variant'],epoch=epoch,tick=tick,guard_bad=guard)
+    bad=result['bad']|xp.any(result['carry']['counts']!=prepared['counts'])
+    return dict(bad=bad,carry={k:xp.where(bad,carry[k],z) for k,z in result['carry'].items()})
 
 
 def mixed_epoch(np, epoch, boundaries, chunks, original_witness, active, tails, *, lanes=8192, approved=False):

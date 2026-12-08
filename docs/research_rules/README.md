@@ -79,3 +79,5 @@ Follow EDIT-FIRST; report evidence, limits, GO/NO-GO and exact next step. No run
 **Latest R4 target regression closure (2026-12-08 ICT):** [127/127 target PASS and R4-A compact eligibility delta](SCPHC_R4_B73_HELD_TREATMENT.md). Exact uploaded log/receipt verified; local R4-A18/18; delta target binding pending. Numerical, B8 empirical, native and production HOLD.
 
 **Latest Owner-approved R4 treatment (2026-12-08 ICT):** [approved numerical kernel and private held adapter](SCPHC_R4_B73_HELD_TREATMENT.md). Numerical treatment source GO recorded; CPU/JAX9/9 new kernel; B8 empirical, actual native binding and production HOLD. No execution authority.
+
+**Latest R4 transactional risk review (2026-12-08 ICT):** [cursor, quota carry and canonical-command guard](SCPHC_R4_B73_HELD_TREATMENT.md). Focused CPU/JAX5/5; private adapter source only; native/empirical B8/production HOLD.
