@@ -220,4 +220,80 @@ class NativeLearningTests(unittest.TestCase):
                        src.replace("jnp.where(r4_ok,z,jnp.zeros_like(z))", 'z')):
             with self.assertRaises(ValueError): l.held_generated_audit(mutant)
 
+
+class CompleteWindowTests(unittest.TestCase):
+    def make(self, start, first, last, *, phase=1, vy=-.2):
+        x,_,_=native_fixture(); shape=(1,32)
+        y={k:np.zeros(shape+v.shape[1:],v.dtype) for k,v in x.items()}
+        y['sc3_post_outcome']=np.zeros(shape,np.int32)
+        for tick in range(first,last+1):
+            j=tick-start; age=tick-40; k=age-300-91
+            for name,value in dict(ext_pre_profile=3,ext_pre_motion=7,r4_variant=14,sc3_pre_level=1,
+                                   ext_pre_age=age,ext_post_count=2,ext_post_last=300,iarl_post_valid=1,
+                                   ptr_coherent=1,iarl_safe=1,ptr_pre_native_0=.15,ptr_pre_native_1=-.275,
+                                   iarl_track_l=1,iarl_track_a=.75,sc3_post_outcome=int(k==9)).items(): y[name][0,j]=value
+            y['iarl_post_sample'][0,j,:2]=1; y['q4_velocity'][0,j,1]=vy
+        return y
+
+    def test_cross_chunk_window_and_direction(self):
+        # assignment40, last push age300 => absolute recovery tail431..440,
+        # use a chunk edge at 480 in a second scenario with assignment89.
+        a=self.make(416,431,440); a['ext_pre_age'][0,15:25]-=0
+        (r,v),bad=l.reduce_windows(np,a,np.asarray(416,np.int32),load=.05,track_l=.85,track_a=.52,accepted=np.asarray(True))
+        self.assertFalse(bad)
+        t,_=reduce(a);rr=np.zeros((8192,2,10,l.WINDOW_COLS),np.int32);vv=np.zeros(rr.shape[:-1],np.float32);rr[:1]=r;vv[:1]=v
+        rows=l.window_sparse(np,rr,vv,3,t);self.assertEqual(len(rows),10)
+        self.assertEqual(l.summarize_windows(np,rows)[3,1,1].tolist(),[1,1,1,1,1,1])
+        # Move the same chronological window across the 480 boundary, then
+        # validate each fragment against its own independently derived counts.
+        for row in rows: row[3]+=44;row[4]+=44
+        left=[row for row in rows if row[3]-1<480];right=[row for row in rows if row[3]-1>=480]
+        for chunk,part in ((3,left),(4,right)):
+            z=np.zeros(l.SHAPE,np.int64);z[3,1,2,:2]=len(part);z[3,1,2,3:6]=len(part)
+            l.validate_window_records(np,part,chunk,z)
+        self.assertEqual(l.summarize_windows(np,left+right)[3,1,1].tolist(),[1,1,1,1,1,1])
+        self.assertEqual(l.summarize_windows(np,left)[3,1,1].tolist(),[1,0,0,0,0,0])
+        wrong=copy.deepcopy(rows)
+        for row in wrong:row[-1]=.2
+        self.assertEqual(l.summarize_windows(np,wrong)[3,1,1,5],0)
+        forged=copy.deepcopy(rows);forged[-1][8]=3
+        with self.assertRaises(ValueError):l.summarize_windows(np,forged)
+        forged=copy.deepcopy(rows);forged[-1][5]=3
+        with self.assertRaises(ValueError):l.summarize_windows(np,forged)
+
+    def test_window_jit_and_reject(self):
+        import jax,jax.numpy as jp
+        a=self.make(416,431,440)
+        fn=jax.jit(lambda x,ok:l.reduce_windows(jp,x,jp.asarray(416,jp.int32),load=.05,track_l=.85,track_a=.52,accepted=ok))
+        (r,v),bad=fn({k:jp.asarray(z) for k,z in a.items()},jp.asarray(True));self.assertFalse(bool(bad));self.assertEqual(int(r[...,0].sum()),10)
+        (r,v),bad=fn({k:jp.asarray(z) for k,z in a.items()},jp.asarray(False));self.assertFalse(bool(r.any()));self.assertFalse(bool(v.any()))
+        a['ptr_pre_native_1'][0,15]=.275
+        (r,v),bad=fn({k:jp.asarray(z) for k,z in a.items()},jp.asarray(True));self.assertTrue(bool(bad));self.assertFalse(bool(r.any()))
+
+    def test_window_epoch_denominators(self):
+        host=[];learning=[]
+        for j in range(4):
+            counts=np.zeros((2,24,6,2,2,2,9),np.int32);events=np.zeros((24,6,3),np.int32)
+            if j==0:counts[1,7,1,0,0,1,0]=2;events[7,0,1]=1
+            host.append(dict(payload=dict(identity_counts=counts.tolist(),original_events=np.zeros_like(events).reshape(-1).tolist(),variant_events=events.reshape(-1).tolist())))
+            learning.append(dict(windows=[]))
+        out=l.epoch_window_evidence(np,learning,host)
+        self.assertEqual(out['pre_not_observed'][3][1],2);self.assertEqual(out['tail_not_observed'][3],1);self.assertIsNone(out['mastery'])
+
+    def test_controlled_route_held(self):
+        import tempfile
+        from pathlib import Path
+        manifest=dict(status='R4_L1_SOURCE_MANIFEST_HELD',head='a'*40,generator_sha256='b'*64,production_authorized=False,native_verified=False,backward_resource_verified=False)
+        prior=b'rules\n'+(l.L1_PREDECESSOR+': {}\n').encode();closed=b'rules\n'
+        d=l.controlled_route_draft(manifest,prior,'c'*40,'d'*64,parent_sha256='e'*64,policy_sha256='f'*64)
+        opened=closed+(l.L1_MARKER+': ').encode()+l.canonical_bytes(d)+b'\n'
+        self.assertTrue(l.root_closure_projection(prior,closed,opened,d));self.assertFalse(d['production_authorized'])
+        with self.assertRaises(ValueError):l.root_closure_projection(prior,closed+b'X',opened,d)
+        with self.assertRaises(ValueError):l.root_closure_projection(prior,closed,opened,dict(d,production_authorized=True))
+        with tempfile.TemporaryDirectory() as tmp:
+            self.assertTrue(l.controlled_reservation_status(tmp)['available'])
+            path=Path(tmp)/l.L1_OUTPUT;path.mkdir(parents=True)
+            with self.assertRaises(ValueError):l.controlled_reservation_status(tmp)
+        with self.assertRaisesRegex(RuntimeError,'EXECUTION_HELD'):l.controlled_ppo_entry()
+
 if __name__ == '__main__': unittest.main()
