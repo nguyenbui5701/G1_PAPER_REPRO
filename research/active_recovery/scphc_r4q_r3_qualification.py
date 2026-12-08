@@ -630,7 +630,7 @@ def root_transition(prior,closed,opened,draft):
 def authorization_draft(root,admission,bootstrap):
     """Prospective marker payload. Owner must separately approve issuance."""
     import subprocess
-    from . import hard30 as h
+    from . import hard30 as h,scphc_r4q_r3_dispatch as d
     root=Path(root).resolve()
     git=lambda *args:subprocess.check_output(['git',*args],cwd=root,timeout=30).decode().strip()
     require(git('branch','--show-current')=='experiment/iarl-v1-recovery' and not git('status','--porcelain','--untracked-files=no'),'AUTH_BRANCH')
@@ -642,6 +642,10 @@ def authorization_draft(root,admission,bootstrap):
                prior_root_sha256=hashlib.sha256(prior).hexdigest(),contract_sha256=hashlib.sha256(canonical(contract())).hexdigest(),
                parent_sha256=h.PINS[h.FULL],policy_sha256=h.PINS[h.POLICY],generated_sha256=admission['qualification_sha256'],
                runtime_worker_sha256=admission['runtime_worker_sha256'],bootstrap_sha256=bootstrap,authority='PROPOSED_FROZEN_M37_NATIVE_QUALIFICATION_ONLY')
+    require(draft['generated_sha256']==d.HELD_GENERATED and draft['runtime_worker_sha256']==d.HELD_WORKER and bootstrap==d.BOOT_PIN,'AUTH_DRAFT_PINS')
+    draft.update(launcher_sha256=hashlib.sha256((root/d.LAUNCHER).read_bytes()).hexdigest(),
+                 predecessor=d.predecessor(root),failed_predecessor=d.failed_predecessor(root),
+                 failed_r2_predecessor=d.failed_r2_predecessor(root))
     return draft
 
 
