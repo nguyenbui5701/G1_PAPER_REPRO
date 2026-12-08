@@ -3,10 +3,10 @@ import copy
 import unittest
 try:
     from . import scphc_r3_held as r3
-    from .scphc_r4c import describe, describe_dual
+    from .scphc_r4c import describe, describe_dual, describe_original_epoch
 except ImportError:
     import scphc_r3_held as r3
-    from scphc_r4c import describe, describe_dual
+    from scphc_r4c import describe, describe_dual, describe_original_epoch
 
 def cohort(**kw):
     x=dict.fromkeys(r3.FIELDS,0)
@@ -71,6 +71,65 @@ class TestR4C(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,'ELIGIBLE_SUBSET'):
             describe_dual(1,[cohort(live_unsafe=24),cohort()],
                           [cohort(safe=12)]*2,calibration='QUALIFIED')
+
+
+
+class TestOriginalEpoch(unittest.TestCase):
+    def fixture(self):
+        import numpy as np
+        try:
+            from . import scphc_r4a as a
+            from .test_scphc_r4a import fixture
+        except ImportError:
+            import scphc_r4a as a
+            from test_scphc_r4a import fixture
+        chunks=fixture(); tails={}
+        for chunk in chunks:
+            for event in chunk['records']:
+                if event['kind']=='assign':
+                    event.update(variant=None,command=(0.,0.,0.))
+                elif event['kind']=='close':
+                    tick,lane=event['tick'],event['lane']
+                    tails[tick,lane]=[dict(tick=tick-100+age,lane=lane,assigned=0,command=(0.,0.,0.),
+                         row=dict(age=age,terminal=False,censored=False,valid=True,sync=True,safe=True,
+                                  left_load=1.,right_load=1.,tilt=0.,track_l=1.,track_a=.75)) for age in range(1,101)]
+        return np,chunks,dict.fromkeys(a.CELLS,1),tails
+    def test_integrated_held(self):
+        np,c,active,t=self.fixture()
+        q=describe_original_epoch(np,c,active,t)
+        self.assertEqual(q['tail_witness_count'],24)
+        self.assertEqual(q['reports'][2,0]['legacy_primary'],'HOLD_LOW_N')
+        self.assertEqual(q['reports'][2,0]['eligible_primary'],'HOLD_CALIBRATION')
+        self.assertFalse(q['production_authorized'])
+    def test_tail_forgery_rejected(self):
+        np,c,active,t=self.fixture()
+        t[355,0][-1]['row']['safe']=False
+        with self.assertRaisesRegex(ValueError,'TAIL_OUTCOME'):
+            describe_original_epoch(np,c,active,t)
+    def test_tail_clock_and_inventory_rejected(self):
+        np,c,active,t=self.fixture()
+        t[355,0][0]['lane']=1
+        with self.assertRaisesRegex(ValueError,'TAIL_IDENTITY'):
+            describe_original_epoch(np,c,active,t)
+        np,c,active,t=self.fixture();t.pop((355,0))
+        with self.assertRaisesRegex(ValueError,'TAIL_INVENTORY'):
+            describe_original_epoch(np,c,active,t)
+    def test_bridge_rejected(self):
+        np,c,active,t=self.fixture()
+        c[0]['records'][0]['variant']='LEFT_EASY'
+        with self.assertRaisesRegex(ValueError,'ORIGINAL_IDENTITY'):
+            describe_original_epoch(np,c,active,t)
+
+
+    def test_command_bool_alias_rejected(self):
+        np,c,active,t=self.fixture()
+        c[0]['records'][0]['command']=(False,0.,0.)
+        with self.assertRaisesRegex(ValueError,'ORIGINAL_IDENTITY'):
+            describe_original_epoch(np,c,active,t)
+        np,c,active,t=self.fixture();t[355,0][0]['command']=(False,0.,0.)
+        with self.assertRaisesRegex(ValueError,'TAIL_IDENTITY'):
+            describe_original_epoch(np,c,active,t)
+
 
 if __name__=='__main__':
     unittest.main()

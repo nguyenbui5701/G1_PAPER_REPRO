@@ -215,7 +215,24 @@ def bind_reference(prepared, *, native_anchor, episode, context, native_command,
             raise ValueError('R4B73_BIND_SCHEMA')
     if tuple(native_anchor)!=prepared['anchor'] or tuple(episode)!=prepared['episode'] or tuple(context)!=prepared['context']:
         raise ValueError('R4B73_PREPARED_BIND')
-    cmd = prepared['hypothetical_command'] if prepared['variant'] is not None else original_command
+    try:
+        from .hard30_extended import COMMANDS, MOTIONS
+    except ImportError:
+        from hard30_extended import COMMANDS, MOTIONS
+    p,m,level = native_anchor
+    if p not in MOTIONS or m not in MOTIONS[p] or not 0 <= level < 6:
+        raise ValueError('R4B73_BIND_SCHEMA')
+    canonical = tuple(map(f32, COMMANDS[m]))
+    if len(original_command)!=3 or any(type(v) not in (int,float) or not math.isfinite(v) for v in original_command) or tuple(map(f32,original_command))!=canonical:
+        raise ValueError('R4B73_ORIGINAL_COMMAND')
+    name = prepared['variant']
+    cmd = canonical if name is None else bridge_descriptor(p,m,level,name)['command']
+    if (prepared['hypothetical_command'] != (None if name is None else cmd) or
+            type(prepared['hard_assignment_credit']) is not int or prepared['hard_assignment_credit']!=1 or
+            type(prepared['original_motion_credit']) is not int or prepared['original_motion_credit']!=int(name is None) or
+            prepared['actual_assignment'] is not None or prepared['numerical_approved'] is not False or
+            prepared['production_authorized'] is not False):
+        raise ValueError('R4B73_PREPARED_AUTHORITY_OR_COMMAND')
     for value in (cmd,native_command,actor_command,critic_command):
         if len(value)!=3 or any(type(v) not in (int,float) or not math.isfinite(v) or f32(v)!=v for v in value) or tuple(value)!=tuple(cmd):
             raise ValueError('R4B73_PREPARED_COMMAND')
@@ -245,6 +262,8 @@ def replay_boundaries(rows):
     fields = {'profile','motion','active','level_draw','variant_draw','left_stage',
               'epoch','chunk','tick','lane','episode','remaining'}
     counters, seen, records = {}, set(), []
+    active_by_cell, cohort_counts = {}, {}
+    stage = None
     previous = None
     for row in rows:
         if set(row)!=fields or any(type(row[k]) is not int for k in ('epoch','tick','lane','episode')):
@@ -258,11 +277,21 @@ def replay_boundaries(rows):
         key = (1 if row['epoch'] <= 3 else 2,row['profile'],row['motion'],level)
         n,v = counters.get(key,(0,0))
         q = prepare_reference(**row,prior_opportunities=n,prior_variants=v)
+        stage = row['left_stage'] if stage is None else stage
+        if row['left_stage'] != stage:
+            raise ValueError('R4B73_STAGE_CHANGED')
+        active_key = (row['epoch'],row['profile'],row['motion'])
+        if active_by_cell.setdefault(active_key,row['active']) != row['active']:
+            raise ValueError('R4B73_ACTIVE_CHANGED')
         counters[key] = (q['opportunities_after'],q['variants_after'])
+        ck = (*key,row['lane']%2)
+        cn,cv = cohort_counts.get(ck,(0,0))
+        cohort_counts[ck] = (cn+q['opportunities_after']-n,cv+q['variants_after']-v)
         records.append(q)
     original = sum(q['original_motion_credit'] for q in records)
     return dict(status='BOUNDARY_REPLAY_REFERENCE_HELD', records=records,
                 hard_total=len(records), original_total=original,
                 variant_total=len(records)-original, counters=counters,
+                cohort_counts=cohort_counts, cohort_balance_approved=False,
                 native_inventory_verified=False, gate_feasibility='UNKNOWN',
                 production_authorized=False)

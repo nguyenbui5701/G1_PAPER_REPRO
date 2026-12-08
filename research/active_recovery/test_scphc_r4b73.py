@@ -164,4 +164,27 @@ class TestFinalBridge(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,'REPLAY_ORDER'):replay_boundaries([a[0],{**a[0],'tick':1}])
 
 
+
+    def test_canonical_command_rejects_colluding_producer(self):
+        q=self.prep()
+        wrong=(0.,0.,0.)
+        a=dict(native_anchor=q['anchor'],episode=q['episode'],context=q['context'],native_command=wrong,actor_command=wrong,critic_command=wrong,original_command=(0.,.35,0.))
+        with self.assertRaisesRegex(ValueError,'PREPARED_AUTHORITY_OR_COMMAND'):
+            bind_reference(dict(q,hypothetical_command=wrong),**a)
+        q=self.prep(variant_draw=.5)
+        with self.assertRaisesRegex(ValueError,'ORIGINAL_COMMAND'):
+            bind_reference(q,**dict(a,original_command=wrong))
+    def test_replay_stage_and_active_invariant(self):
+        a=dict(profile=2,motion=5,active=1,level_draw=.3,variant_draw=0.,left_stage='LEFT_EASY',epoch=1,chunk=1,tick=0,lane=0,episode=1,remaining=500)
+        for k,v,reason in (('left_stage','LEFT_MID','STAGE_CHANGED'),('active',2,'ACTIVE_CHANGED')):
+            with self.assertRaisesRegex(ValueError,reason):
+                replay_boundaries([a,dict(a,lane=1,**{k:v})])
+    def test_cohort_bias_visible_not_approved(self):
+        a=[dict(profile=2,motion=5,active=1,level_draw=.3,variant_draw=0.,left_stage='LEFT_EASY',epoch=1,chunk=1,tick=0,lane=i,episode=1,remaining=500) for i in range(16)]
+        q=replay_boundaries(a)
+        self.assertEqual(q['cohort_counts'][1,2,5,1,0],(8,0))
+        self.assertEqual(q['cohort_counts'][1,2,5,1,1],(8,2))
+        self.assertFalse(q['cohort_balance_approved'])
+
+
 if __name__=='__main__':unittest.main()
