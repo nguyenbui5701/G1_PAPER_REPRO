@@ -1386,3 +1386,6 @@ Owner NEXT; IARL MASTER DIRECTIVE v2.3.6 unchanged. Reviewed exact base 8d759049
 
 
 - 2026-12-08 ICT — Added exact-B6 offline bilateral reader and 10 CPU regression tests; no existing runtime, reward, PPO, scheduler, root or numerical changes.
+
+
+- 2026-12-08 ICT — Recovered exact M37 historical raw evidence, verified archive and independent bilateral physical/paired recovery findings; documentation only, no executable or authority changes.
