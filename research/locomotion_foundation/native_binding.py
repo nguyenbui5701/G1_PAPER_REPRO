@@ -72,7 +72,10 @@ def mjx_contact_witness(jax, jp, support, model, data, geom_ids):
     valid=valid&jp.isfinite(bw)&(bw>0)&(gravity[0]==0)&(gravity[1]==0)&(gravity[2]<0)
     load=jp.where(active,load,0)
     return dict(active=active,load=load,load_bw=jp.sum(load,axis=1)/jp.where(bw>0,bw,1),
-                slip=slip,slip_by_foot=by_foot,valid=valid)
+                slip=slip,slip_by_foot=by_foot,valid=valid,
+                foot_velocity=f,surface_velocity=s,normal=normal,body_weight=bw,
+                efc_force=data.efc_force,efc_address=jp.asarray(addresses,dtype=jp.int32),
+                dim=jp.asarray(dims,dtype=jp.int32))
 
 
 def physical_sample(jp, model, data, geom_ids, *, raw_trace=False):
@@ -277,6 +280,10 @@ def bound_class(projected_cls, jax, jp, mj, mjx, support, stage, tier, *, asset_
             w=mjx_contact_witness(jax,jp,support,self.mjx_model,data,self.lf0_model_witness['geom_ids'])
             return w['slip'],w['valid'],w['load_bw'],w['slip_by_foot']
 
+        def _lf0_slip_evidence(self,data):
+            w=mjx_contact_witness(jax,jp,support,self.mjx_model,data,self.lf0_model_witness['geom_ids'])
+            return w['slip'],w['valid'],w['load_bw'],w['slip_by_foot'],w if self.lf0_raw_trace else {}
+
         def _lf0_physical_sample(self,data):
             return physical_sample(jp,self.mjx_model,data,self.lf0_model_witness['geom_ids'],raw_trace=self.lf0_raw_trace)
 
@@ -438,6 +445,9 @@ def collector_factory(jax,jp,types,env,lanes=8192,unroll=32, *, qualification_on
             successor['lf0_successor_command']=state.info['command']
             if env.lf0_raw_trace:
                 successor['lf0_successor_observation']=state.obs
+                if 'lf0_contact_detail' in terminal.info:
+                    successor['lf0_contact_detail']=terminal.info['lf0_contact_detail']
+                    successor['lf0_reward_raw']=terminal.info['lf0_reward_raw']
         data=jax.tree_util.tree_map(lambda *xs:jp.stack(xs,axis=1),*samples)
         return dict(state=state,reset_keys=keys,episodes=episodes),data,jp.stack(witnesses,axis=1)
 

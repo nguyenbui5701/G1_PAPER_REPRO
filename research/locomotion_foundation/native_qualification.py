@@ -84,7 +84,7 @@ def validate_contract(c):
             'extra_modules','seed_sources','seeds','stage','tier','optimizer_updates',
             'committed_training_transitions'}
     require(type(c) is dict and set(c)==fields and c['schema']=='LF0_NATIVE_CONTRACT_1','contract schema')
-    require(c['operation_caps']==integrated_native_caps(),'operation cap drift')
+    require(canon(c['operation_caps'])==canon(integrated_native_caps()),'operation cap drift')
     require((c['stage'],c['tier'])==('LF1',0) and type(c['tier']) is int,'stage')
     require(type(c['optimizer_updates']) is int and c['optimizer_updates']==0 and
             type(c['committed_training_transitions']) is int and c['committed_training_transitions']==0,'ZERO SGD')
@@ -113,8 +113,10 @@ def validate_contract(c):
             and all(type(seeds[k]) is list and len(seeds[k])==n for k,n in [('N1',8),('N3',12),('N4',1),('N5',1)]),'seed manifest')
     all_seeds=sum((seeds[k] for k in ('N1','N3','N4','N5')),[])
     require(all(type(v) is int and 0<=v<2**32 for v in all_seeds) and len(set(all_seeds))==22,'seed disjointness')
-    require(type(c['seed_sources']) is dict and bool(c['seed_sources'])
-            and all(is_sha(v) for v in c['seed_sources'].values()),'seed source pins')
+    require(type(c['seed_sources']) is dict and bool(c['seed_sources']),'seed source pins')
+    for row in c['seed_sources'].values():
+        require(type(row) is dict and set(row)=={'sha256','selectors'} and is_sha(row['sha256'])
+                and type(row['selectors']) is list and bool(row['selectors']) and all(type(x) is list and bool(x) and all(type(k) in (str,int) for k in x) for x in row['selectors']),'raw seed source selectors')
     for name in c['seed_sources']:
         p=Path(name)
         require(not p.is_absolute() and '..' not in p.parts and bool(p.parts),'seed manifest path')
@@ -131,6 +133,10 @@ def authorize(root):
     source_head=git(root,'rev-parse','HEAD^^').decode().strip()
     require(git(root,'diff','--name-only',seal_head,head).decode().splitlines()==[AUTH],'Owner-only authority edge')
     require(git(root,'diff','--name-only',source_head,seal_head).decode().splitlines()==[SEAL],'static seal edge')
+    require(git(root,'diff','--diff-filter=A','--name-only',seal_head,head).decode().splitlines()==[AUTH]
+            and git(root,'diff','--diff-filter=A','--name-only',source_head,seal_head).decode().splitlines()==[SEAL],'new exclusive authority/seal files')
+    for h in (head,seal_head):
+        require(len(git(root,'rev-list','--parents','-n','1',h).split())==2,'linear admission edge')
     require(git(root,'rev-parse','HEAD:G1_RESEARCH_RULES.md').decode().strip()==ROOT_BLOB,'legacy root changed')
     c_raw=git(root,'show',source_head+':'+CONTRACT)
     contract=validate_contract(exact_json(c_raw))
@@ -163,16 +169,29 @@ def verify_seeds(root,c):
     b5=git(root,'cat-file','blob',B5_SEED_SOURCE_BLOB)
     mtr=git(root,'cat-file','blob',MTR_SEED_SOURCE_BLOB)
     manifests={}
+    from .numerical_proposal import TRACKED_SEED_FIELDS,extract_seed_manifest
+    required=dict(TRACKED_SEED_FIELDS)
+    require(set(required)<=set(c['seed_sources']),'tracked seed source coverage')
+    for name,fields in required.items():
+        require(c['seed_sources'][name]['selectors']==[[k] for k in fields],'tracked seed selectors')
     for name,pin in c['seed_sources'].items():
         p=(root/name).resolve()
         require(p.is_relative_to(root),'seed path escape')
-        manifests[name]=file_bytes(p,16*1024*1024)
+        raw_manifest=file_bytes(p,16*1024*1024)
+        require(sha(raw_manifest)==pin['sha256'],'raw seed source digest')
+        manifests[name]=extract_seed_manifest(raw_manifest,pin['selectors'])
     candidates=sum((c['seeds'][k] for k in ('N1','N3','N4','N5')),[])
-    return validate_seed_candidate(raw,b5,mtr,manifests,candidates,expected_sources=c['seed_sources'])
+    result=validate_seed_candidate(raw,b5,mtr,manifests,candidates,expected_sources={k:sha(v) for k,v in manifests.items()})
+    return dict(result,raw_sources=c['seed_sources'])
 
 
 def load_native(root,c):
     """Called only by reserved worker after authority and seed verification."""
+    auth,approved=authorize(root)
+    require(c==approved and os.environ.get('LF0_NATIVE_ROLE')=='worker','native loader authority')
+    out=root/OUT
+    require(exact_json(file_bytes(out/'dispatch.json',65536))==dict(pid=os.getpid(),authorization=auth)
+            and exact_json(file_bytes(out/'attempt.json',65536))==dict(authorization=auth,supervisor_pid=os.getppid()),'live native dispatch claim')
     from .source_projection import prepare_native_source,project_fixture_joystick,config_digest
     from .native_binding import bound_class
     boot=native_bootstrap_identity(root,executable=sys.executable,prefix=sys.prefix,environ=os.environ)
@@ -339,7 +358,9 @@ def native_phases(api,c,out,ledger):
         device=mjx_reset_witness(jax,np,api['support'],env.mjx_model,state.data)
         cpu=ledger.call('cpu_forward',1,lambda:cpu_reset_witness(mj,np,env.mj_model,
                         np.asarray(state.data.qpos),np.asarray(state.data.qvel)),lambda _:None)
-        row=dict(index=i,seed=seed,fixture_scale=scale,cpu=cpu,device=device)
+        name='N1_%02d_start.leaf'%i
+        artifacts[name]=save_packet(out,name,jax,np,state.data,snapcap)
+        row=dict(index=i,seed=seed,fixture_scale=scale,cpu=cpu,device=device,start_packet=name)
         replay_reset_pair(np,cpu,device,model,limits)
         rows.append(row);starts.append(state.data)
     artifacts['N1.json']=save_json(out,'N1.json',rows,cap)
@@ -364,7 +385,7 @@ def native_phases(api,c,out,ledger):
             witness=compare_actual_trees(jax,np,pair[a],pair[b])
             require(all(x['max_abs_error']<=limits['euler_abs'] for x in witness['leaves']),'N2 Euler parity')
         trace=jax.tree_util.tree_map(lambda v:np.asarray(v).tolist(),pair['substeps'])
-        index.append(dict(index=i,action=np.asarray(action).tolist(),target=np.asarray(target).tolist(),
+        index.append(dict(index=i,start_packet='N1_%02d_start.leaf'%i,action=np.asarray(action).tolist(),target=np.asarray(target).tolist(),
                           packets=names,substeps=trace))
     artifacts['N2.json']=save_json(out,'N2.json',index,cap)
     del starts,rows
@@ -415,9 +436,12 @@ def native_phases(api,c,out,ledger):
                  actual_done=actual_done,done=done,timeout=timeout,episode=int(ep),
                  action=np.asarray(action).tolist(),reward=float(terminal.reward),
                  reward_terms={k:float(v) for k,v in terminal.metrics.items() if k.startswith('reward/')},
+                 raw_terms={k:float(v) for k,v in terminal.info['lf0_reward_raw'].items()},
                  reset_key_before=np.asarray(key).tolist(),reset_key_after=np.asarray(key_after).tolist())
         from .qualification_reader import replay_lifecycle_fixture
         replay_lifecycle_fixture(rec,c['stage'],c['tier'],reward_terms,limits)
+        from .qualification_reader import replay_raw_reward
+        replay_raw_reward(rec['raw_terms'],rec['reward_terms'],env._config.reward_config.scales.to_dict(),limits)
         records.append(rec)
     artifacts['N3.json']=save_json(out,'N3.json',records,cap)
     ledger.finish()

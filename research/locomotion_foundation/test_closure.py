@@ -299,3 +299,21 @@ class ClosureTest(unittest.TestCase):
         from .qualification_reader import read_operation_ledger
         with self.assertRaises(ValueError):read_operation_ledger(b'')
         with self.assertRaises(ValueError):read_operation_ledger(b'{"event":"phase_start","phase":"N1"}\n')
+
+
+    def test_scientific_limits_unresolved_cannot_qualify(self):
+        from .numerical_proposal import scientific_limits_proposal
+        from .qualification_reader import validate_scientific_limits
+        with self.assertRaises(ValueError):validate_scientific_limits(scientific_limits_proposal())
+
+    def test_raw_seed_manifest_explicit_selectors(self):
+        from .numerical_proposal import extract_seed_manifest
+        self.assertEqual(extract_seed_manifest(b'{"seeds":[2,1],"other":123}',[['seeds']]),b'{"seeds":[1,2]}')
+        for raw in (b'{"seeds":[true]}',b'{"seeds":[1],"seeds":[2]}',b'{"other":123}'):
+            with self.assertRaises(ValueError):extract_seed_manifest(raw,[['seeds']])
+
+    def test_raw_reward_rejects_bad_scaled_term(self):
+        from .qualification_reader import replay_raw_reward
+        replay_raw_reward({'x':2.},{'reward/x':-.5},{'x':-.25},{'reward_abs':0.})
+        with self.assertRaises(ValueError):
+            replay_raw_reward({'x':2.},{'reward/x':.5},{'x':-.25},{'reward_abs':0.})

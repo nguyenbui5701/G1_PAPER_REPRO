@@ -894,6 +894,7 @@ def read_native_attempt(root,out,auth,c):
     for phase in ('N4','N5'):
         names.update(phase+x for x in ('_initial.leaf','_frozen.leaf','_continuity.json','_rollout.json'))
     for i in range(8):
+        names.add('N1_%02d_start.leaf'%i)
         names.update('N2_%02d_%s.leaf'%(i,k) for k in ('original','instrumented','original_view','instrumented_view'))
     require(set(artifacts)==names,'artifact inventory')
     actual={x.name for x in out.iterdir()}
@@ -918,6 +919,21 @@ def read_native_attempt(root,out,auth,c):
     for i,row in enumerate(n1):
         require(row['index']==i and row['seed']==c['seeds']['N1'][i] and row['fixture_scale']==((1.,.5,1.5)[i] if i<3 else None),'N1 fixture identity')
         replay_reset_pair(np,row['cpu'],row['device'],model,lim)
+        require(row['start_packet']=='N1_%02d_start.leaf'%i,'N1 start packet name')
+        _,start=decode_leaf_packet(np,raw(row['start_packet']))
+        for k in ('qpos','qvel','ctrl','act','time','qacc_warmstart','qacc'):
+            a=start['.'+k]
+            require(np.array_equal(a,np.asarray(row['device'][k],dtype=a.dtype)),'N1 actual start '+k)
+        q=np.asarray(row['device']['qpos'],dtype=np.float32);v=np.asarray(row['device']['qvel'],dtype=np.float32)
+        neutral=np.asarray(model['neutral'],dtype=np.float32)
+        scale=row['fixture_scale']
+        if scale is not None:
+            require(np.array_equal(q[:7],neutral[:7]) and np.array_equal(q[7:],neutral[7:]*np.float32(scale)) and not np.any(v),'deterministic reset state')
+        else:
+            lo=np.minimum(neutral[7:]*np.float32(.5),neutral[7:]*np.float32(1.5))
+            hi=np.maximum(neutral[7:]*np.float32(.5),neutral[7:]*np.float32(1.5))
+            require(np.all(q[7:]>=lo) and np.all(q[7:]<=hi) and np.all(np.abs(v[:6])<=.5) and not np.any(v[6:]),'source reset envelope')
+        require(row['device']['time']==0,'N1 reset time')
     n2=doc('N2.json')
     require(len(n2)==8,'N2 coverage')
     peak_euler=0.; peak_force=0.
@@ -936,12 +952,16 @@ def read_native_attempt(root,out,auth,c):
         return peak
     for i,row in enumerate(n2):
         names2={k:'N2_%02d_%s.leaf'%(i,k) for k in ('original','instrumented','original_view','instrumented_view')}
-        require(row['index']==i and row['packets']==names2,'N2 packet identity')
+        require(row['index']==i and row['packets']==names2 and row['start_packet']==n1[i]['start_packet'],'N2 packet identity')
+        expected_action=[(0.,.25,-.25)[i%4]]*29 if i%4!=3 else [.25 if j%2==0 else -.25 for j in range(29)]
+        require(row['action']==expected_action,'N2 action manifest')
+        replay_target(np,row['action'],row['target'],model,lim)
         for a,b in (('original','instrumented'),('original_view','instrumented_view')):
             peak_euler=max(peak_euler,pair_compare(names2[a],names2[b]))
         replay_substeps(row['substeps'])
         trace=row['substeps']['trace']
         require(all(x==row['target'] for x in trace['ctrl']),'N2 actual target')
+        require(trace['qpos'][0]==n1[i]['device']['qpos'][7:] and trace['qvel'][0]==n1[i]['device']['qvel'][6:],'N2 start physical identity')
         for t in range(10):peak_force=max(peak_force,replay_physical_sample(np,{k:v[t] for k,v in trace.items()},model,lim))
     n3=doc('N3.json')
     require(len(n3)==12,'N3 coverage')
@@ -949,6 +969,8 @@ def read_native_attempt(root,out,auth,c):
     for i,row in enumerate(n3):
         require(row['fixture']==lifecycle_fixtures()[i] and row['seed']==c['seeds']['N3'][i],'N3 fixture identity')
         n3resets+=int(replay_lifecycle_fixture(row,c['stage'],c['tier'],terms,lim)['fresh_reset'])
+        replay_target(np,row['action'],row['terminal']['ctrl'],model,lim)
+        replay_raw_reward(row['raw_terms'],row['reward_terms'],ident['config']['reward_config']['scales'],lim)
     require(counts['N3']['resets']==n3resets,'N3 reset count')
     results={}
     for phase,lanes in (('N4',16),('N5',8192)):
@@ -978,6 +1000,9 @@ def read_native_attempt(root,out,auth,c):
             rows=doc(path.name)
             for row in rows:
                 ex=row['extras'];trace=ex['lf0_substeps']['trace']
+                replay_target(np,row['action'],ex['lf0_target'],model,lim)
+                replay_raw_reward(ex['lf0_reward_raw'],ex['lf0_reward_scaled_terms'],ident['config']['reward_config']['scales'],lim)
+                replay_slip(np,ex,model,lim)
                 for t in range(10):peak_force=max(peak_force,replay_physical_sample(np,{k:v[t] for k,v in trace.items()},model,lim))
                 peak_force=max(peak_force,replay_physical_sample(np,ex['lf0_physical'],model,lim))
             gae=read_gae_evidence(out/'N4_gae.json',artifacts['N4_gae.json'],lanes=16,unroll=32,
@@ -1009,3 +1034,181 @@ def read_native_attempt(root,out,auth,c):
                 euler_max_abs_error=peak_euler,force_max_abs_error=peak_force,
                 gpu_sampled_peak_mib=max(x['used_mib'] for x in gpu),optimizer_updates=0,
                 committed_training_transitions=0,lf1_authorized=False,actual_next=None)
+
+
+def replay_target(np,action,target,model,limits):
+    a=np.asarray(action,dtype=np.float32);actual=np.asarray(target,dtype=np.float32)
+    neutral=np.asarray(model['neutral'][7:],dtype=np.float32)
+    ranges=np.asarray([r['control_range'] for r in model['rows']],dtype=np.float32)
+    if a.shape!=(29,) or actual.shape!=(29,) or not np.isfinite(a).all() or not np.isfinite(actual).all() or np.any(np.abs(a)>1):
+        raise ValueError('action target schema')
+    lo=np.maximum(ranges[:,0],neutral-np.float32(.5));hi=np.minimum(ranges[:,1],neutral+np.float32(.5))
+    w=np.abs(a)
+    expected=(np.float32(1)-w)*neutral+w*np.where(a>=0,hi,lo)
+    if np.any(actual<lo) or np.any(actual>hi) or np.max(np.abs(actual-expected))>limits['action_abs']:
+        raise ValueError('independent residual target')
+    return float(np.max(np.abs(actual-expected)))
+
+
+def replay_raw_reward(raw,scaled,scales,limits):
+    if type(raw) is not dict or set(raw)!=set(scales) or set(scaled)!={'reward/'+k for k in scales}:
+        raise ValueError('raw reward inventory')
+    for k,v in raw.items():
+        a,b=scales[k],scaled['reward/'+k]
+        if any(type(x) not in (int,float) or not math.isfinite(x) for x in (v,a,b)) or abs(v*a-b)>limits['reward_abs']:
+            raise ValueError('raw/scaled reward '+k)
+
+
+def replay_slip(np,ex,model,limits):
+    """Independent endpoint slip/load from raw pyramidal forces + velocities."""
+    w=ex['lf0_contact_detail']; physical=ex['lf0_physical']
+    geom=np.asarray(physical['contact_geom']);dist=np.asarray(physical['contact_dist']);margin=np.asarray(physical['contact_margin'])
+    active=np.asarray(w['active']); load=np.asarray(w['load'],dtype=np.float64)
+    addresses=np.asarray(w['efc_address']);dims=np.asarray(w['dim']);efc=np.asarray(w['efc_force'],dtype=np.float64)
+    f,s,n=(np.asarray(w[k],dtype=np.float64) for k in ('foot_velocity','surface_velocity','normal'))
+    count=len(geom);ids=model['geom_ids']
+    if active.shape!=(2,count) or active.dtype.kind!='b' or load.shape!=active.shape or any(x.shape!=(2,count,3) for x in (f,s,n)) or addresses.shape!=(count,) or dims.shape!=(count,) or efc.ndim!=1:
+        raise ValueError('slip detail shape')
+    if not all(np.isfinite(x).all() for x in (load,f,s,n,efc)) or w['valid'] is not True:
+        raise ValueError('slip detail validity')
+    bw=float(w['body_weight'])
+    if bw<=0 or abs(bw-model['mass']*abs(model['gravity'][2]))>limits['force_abs']:
+        raise ValueError('slip body weight')
+    costs=[];loads=[]
+    for i,foot in enumerate(('left_foot','right_foot')):
+        expected=np.asarray([d<m and tuple(sorted(map(int,g)))==tuple(sorted((ids[foot],ids['floor']))) for g,d,m in zip(geom,dist,margin)])
+        if not np.array_equal(active[i],expected):raise ValueError('slip contact inventory')
+        weights=[];speeds=[]
+        for j in range(count):
+            if not expected[j]:
+                if load[i,j]!=0:raise ValueError('inactive load')
+                continue
+            a=int(addresses[j])
+            if dims[j]!=3 or a<0 or a+4>len(efc):raise ValueError('slip solver row')
+            weight=float(np.sum(efc[a:a+4]))
+            norm=float(np.linalg.norm(n[i,j]))
+            if weight<0 or abs(weight-load[i,j])>limits['force_abs'] or abs(norm-1)>1e-4:
+                raise ValueError('slip solver load/normal')
+            unit=n[i,j]/norm;rel=f[i,j]-s[i,j]
+            weights.append(weight);speeds.append(float(np.linalg.norm(rel-np.dot(rel,unit)*unit)))
+        total=sum(weights)
+        if weights and total<=0:raise ValueError('active unloaded slip')
+        costs.append(sum(a*b for a,b in zip(weights,speeds))/total if total else 0.)
+        loads.append(total/bw)
+    if any(abs(a-b)>limits['contact_tangent'] for a,b in zip(costs,ex['lf0_slip_by_foot'])) or any(abs(a-b)>limits['contact_load_bw'] for a,b in zip(loads,ex['lf0_load_bw'])):
+        raise ValueError('slip/load aggregation')
+    if abs(sum(costs)-ex['lf0_reward_raw']['feet_slip'])>limits['contact_tangent']:
+        raise ValueError('slip reward binding')
+    return dict(slip_by_foot=costs,load_bw=loads)
+
+
+def validate_scientific_limits(limits):
+    """Strict prospective LF1–LF3 gate schema, distinct from LF0 technical GO."""
+    keys={'max_no_support_ticks','max_slip_distance_per_foot_m','max_target_rate_rad_s',
+          'min_touchdowns_per_foot','min_single_support_ticks','min_double_support_ticks'}
+    if type(limits) is not dict or set(limits)!={'stand','motion','retention_max_quality_drop_count',
+          'retention_max_gait_drop_count','stagnation_min_quality_gain_count','sustained_tracking_window',
+          'max_settle_ticks','min_gait_quality_trials','min_complete_trials','min_consecutive_rounds'}:
+        raise ValueError('scientific contract schema')
+    if any(type(limits[k]) is not int or limits[k]!=v for k,v in (('sustained_tracking_window',10),('min_gait_quality_trials',29),('min_complete_trials',31),('min_consecutive_rounds',2))):
+        raise ValueError('frozen screen gates')
+    for name in ('stand','motion'):
+        row=limits[name]
+        if type(row) is not dict or set(row)!=keys:raise ValueError('gait profile')
+        for k,v in row.items():
+            if k.endswith('_ticks') or k=='min_touchdowns_per_foot':
+                if type(v) is not int or not 0<=v<=500:raise ValueError('gait count')
+            elif type(v) not in (int,float) or not math.isfinite(v) or v<0:raise ValueError('gait scalar')
+    if limits['stand']['min_touchdowns_per_foot']!=0 or limits['stand']['min_single_support_ticks']!=0 or limits['motion']['min_touchdowns_per_foot']<=0 or limits['motion']['min_single_support_ticks']<=0:
+        raise ValueError('stand/motion distinction')
+    for k in ('retention_max_quality_drop_count','retention_max_gait_drop_count'):
+        if type(limits[k]) is not int or not 0<=limits[k]<=32:raise ValueError('retention threshold')
+    if type(limits['stagnation_min_quality_gain_count']) is not int or not 1<=limits['stagnation_min_quality_gain_count']<=32 or type(limits['max_settle_ticks']) is not int or not 0<=limits['max_settle_ticks']<=165:
+        raise ValueError('stagnation/settling threshold')
+    return limits
+
+
+def scientific_stage_screen(stage,tier,seeds,steady,transitions,gait,limits):
+    """Recompute all gates from trial rows; never issue progression authority.
+
+    Steady/transition raw native attribution remains a separate future binding.
+    """
+    from .foundation_contract import tracking_ok,transition_numerator
+    validate_scientific_limits(limits)
+    seeds=tuple(seeds)
+    result=integrated_screen(stage,tier,seeds,steady,transitions,gait)
+    quality={};gait_quality={};settling={}
+    for command in cells(stage,tier):
+        profile=limits['stand' if command==(0,0,0) else 'motion']
+        nq=ng=0
+        for seed in seeds:
+            key=(command,seed)
+            if key not in steady:continue
+            status,hard,n=steady_trial(command,steady[key])
+            if status!='complete' or hard or n<36:continue
+            nq+=1
+            if key not in result['gait']:continue
+            g=result['gait'][key];a,b,c,d=g['support_ticks']
+            if (a<=profile['max_no_support_ticks'] and b+c>=profile['min_single_support_ticks']
+                and d>=profile['min_double_support_ticks'] and min(g['touchdowns'])>=profile['min_touchdowns_per_foot']
+                and max(g['loaded_slip_distance'])<=profile['max_slip_distance_per_foot_m']
+                and g['target_rate_rms']<=profile['max_target_rate_rad_s']):
+                ng+=1
+        quality[command]=nq;gait_quality[command]=ng
+    # First sustained tracking/safety window, not an isolated first entry.
+    for case in transition_cases(stage,tier):
+        good_trials=0
+        for seed in seeds:
+            key=(case,seed)
+            if key not in transitions:continue
+            rows=transitions[key]; trial=result['transition'][key]
+            if trial['status']!='complete' or trial['hard'] or min(trial['strict_windows'])<9:continue
+            entries=[]
+            for start,end,command in ((125,300,case[1]),(325,500,case[2])):
+                good=[]
+                for t in range(start,end):
+                    row=rows[t]
+                    good.append(row[3] and row[4] and not any(row[5:11]) and row[11] and row[12]<=15
+                                and row[1]==transition_numerator(case,t) and tracking_ok(command,row[2]))
+                n=limits['sustained_tracking_window']
+                first=next((i for i in range(len(good)-n+1) if all(good[i:i+n])),None)
+                entries.append(first)
+            if all(x is not None and x<=limits['max_settle_ticks'] for x in entries):good_trials+=1
+        settling[case]=good_trials
+    complete_valid=(not result['transition_missing'] and result['gait_missing']==0
+                    and all(len(steady.get((c,s),()))>0 for c in cells(stage,tier) for s in seeds)
+                    and all('INVALID_OR_CENSORED' not in x for x in result['steady']['reasons'].values())
+                    and not any(t['status'] in ('invalid','censored') for t in result['transition'].values()))
+    passed=(complete_valid and result['steady']['screen_pass'] and result['mirror_screen_proposed']
+            and all(v['screen_pass'] for v in result['transition_screen_proposed'].values())
+            and all(v>=29 for v in gait_quality.values()) and all(v>=29 for v in settling.values()))
+    return dict(technical_inventory_valid=complete_valid,screen_pass=passed,quality=quality,gait_quality=gait_quality,
+                sustained_settling_quality=settling,actual_next=None,numerical_approved=False)
+
+
+def scientific_retention(previous,current,limits):
+    """Paired motion inventory, disjoint seeds may only support count contrasts."""
+    validate_scientific_limits(limits)
+    old=set(previous['quality'])
+    if not old or not old<=set(current['quality']) or not old<=set(current['gait_quality']):
+        raise ValueError('retained motion inventory')
+    if previous['screen_pass'] is not True or current['technical_inventory_valid'] is not True:
+        raise ValueError('invalid retention reference/current')
+    if set(previous['gait_quality'])!=old:raise ValueError('retained gait inventory')
+    drops={c:(previous['quality'][c]-current['quality'][c],previous['gait_quality'][c]-current['gait_quality'][c]) for c in old}
+    return dict(drops=drops,retention_pass=all(a<=limits['retention_max_quality_drop_count'] and b<=limits['retention_max_gait_drop_count'] for a,b in drops.values()),actual_next=None)
+
+
+def stagnation_review(blocks,limits):
+    """Three consecutive valid screens with same motion set; no auto-retry."""
+    validate_scientific_limits(limits)
+    if len(blocks)!=3 or any(type(b) is not int for b,_ in blocks) or [b for b,_ in blocks]!=list(range(blocks[0][0],blocks[0][0]+3)):
+        raise ValueError('stagnation block order')
+    if any(x['technical_inventory_valid'] is not True for _,x in blocks):
+        return dict(status='INVALID_EVIDENCE_STOP',actual_next=None)
+    tables=[x['quality'] for _,x in blocks]
+    if not tables[0] or any(set(t)!=set(tables[0]) for t in tables[1:]):raise ValueError('stagnation motion inventory')
+    scores=[min(t.values()) for t in tables]
+    gain=max(scores[1:])-scores[0]
+    return dict(status='STAGNATION_REVIEW_STOP' if gain<limits['stagnation_min_quality_gain_count'] else 'PROGRESS_MEASURED',
+                worst_motion_quality=scores,gain=gain,actual_next=None)

@@ -45,6 +45,7 @@ def proposal():
                                           rollout_qualification_caps(8192,32,raw_trace=False)],
                 integrated_native_proposal=integrated_native_caps(),
                 lifecycle_fixtures=lifecycle_fixtures(),
+                scientific_limits=scientific_limits_proposal(),
                 native_rollout_note='Separate single fresh read-only audits; full-shape uses compact evidence, not SGD. Scripted reset/contact/CPU-MJX parity budgets additional and HELD.',
                 unresolved=['native_reset_feasibility','native_contact_and_same_state_parity',
                             'actual_float32_logprob_and_action_tolerances','gait_slip_transfer_smoothness_thresholds',
@@ -190,3 +191,58 @@ def check_phase_counts(phase,actual):
     if actual['resets']<initial:
         raise ValueError('missing initial reset')
     return dict(phase=phase,count_schema_pass=True,numerical_approved=False,runtime_authorized=False)
+
+
+# Known tracked manifests; every future contract must also enumerate applicable
+# Owner-local/later run manifests. This inventory is a lower bound, not proof
+# that all local runs are known. Fields explicitly selected, never scan every int.
+TRACKED_SEED_FIELDS={
+    'm426_401m_heldout_det_stoch_32seeds.json':('seeds',),
+    'm427_401m_dr_vs_nominal_32seeds.json':('seeds',),
+    'm432_new_holdout/m432_seed0_vs_seed1_new32.json':('new_heldout_seeds','prior_m431_seeds'),
+    'm449_b1_374m_diagnostic_6seeds.json':('seeds',),
+    'm449_b1_det_stoch_32seeds.json':('seeds',),
+    'm450_b1_push_off_6seeds.json':('seeds',),
+}
+
+
+def extract_seed_manifest(raw,selectors):
+    """Normalize seeds only after parsing explicitly pinned raw source fields."""
+    import json
+    def pairs(items):
+        d={}
+        for k,v in items:
+            if k in d:raise ValueError('duplicate raw seed JSON key')
+            d[k]=v
+        return d
+    data=json.loads(raw,object_pairs_hook=pairs)
+    seeds=set()
+    for path in selectors:
+        node=data
+        for k in path:
+            if type(k) is str and type(node) is dict and k in node:node=node[k]
+            elif type(k) is int and type(node) is list and 0<=k<len(node):node=node[k]
+            else:raise ValueError('seed selector path')
+        seq=node if type(node) is list else [node]
+        if not seq or any(type(s) is not int or not 0<=s<2**32 for s in seq):
+            raise ValueError('raw seed value')
+        seeds.update(seq)
+    if not seeds:raise ValueError('empty seed source')
+    return json.dumps({'seeds':sorted(seeds)},sort_keys=True,separators=(',',':')).encode()
+
+
+def scientific_limits_proposal():
+    """Separate LF1–LF3 prospective screening limits, NOT native LF0 criteria.
+
+    Explicit unresolved values prevent threshold selection from native results
+    or from the same later screening set. Never grant progression.
+    """
+    gait=dict(max_no_support_ticks=None,max_slip_distance_per_foot_m=None,
+              max_target_rate_rad_s=None,min_touchdowns_per_foot=None,
+              min_single_support_ticks=None,min_double_support_ticks=None)
+    return dict(stand=dict(gait,min_touchdowns_per_foot=0,min_single_support_ticks=0),
+                motion=gait,retention_max_quality_drop_count=None,
+                retention_max_gait_drop_count=None,stagnation_min_quality_gain_count=None,
+                sustained_tracking_window=10,max_settle_ticks=None,
+                min_gait_quality_trials=29,min_complete_trials=31,
+                min_consecutive_rounds=2,numerical_approved=False,actual_next=None)

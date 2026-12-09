@@ -85,6 +85,18 @@ FIXTURE_ANCHORS = (
 )
 
 
+RAW_EVIDENCE_ANCHORS=(
+    ("    reset_slip, reset_valid, reset_load, reset_by_foot = self._lf0_slip_witness(data)",
+     "    reset_slip, reset_valid, reset_load, reset_by_foot, reset_detail = self._lf0_slip_evidence(data)"),
+    ('        "lf0_slip": reset_slip,',
+     '        "lf0_slip": reset_slip,\n        "lf0_contact_detail": reset_detail,\n        "lf0_reward_raw": {k: jp.zeros(()) for k in self._config.reward_config.scales.keys()},'),
+    ("    slip, slip_valid, load_bw, slip_by_foot = self._lf0_slip_witness(data)",
+     "    slip, slip_valid, load_bw, slip_by_foot, contact_detail = self._lf0_slip_evidence(data)\n    state.info['lf0_contact_detail'] = contact_detail"),
+    ("    rewards = {\n        k: v * self._config.reward_config.scales[k] for k, v in rewards.items()",
+     "    state.info['lf0_reward_raw'] = dict(rewards)\n    rewards = {\n        k: v * self._config.reward_config.scales[k] for k, v in rewards.items()"),
+)
+
+
 def project_bound_joystick(raw):
     source=project_joystick(raw)
     for old,new in BINDING_ANCHORS:
@@ -97,7 +109,7 @@ def project_bound_joystick(raw):
 def project_fixture_joystick(raw):
     """Separate exact fixture projection, no changed natural reset/step default."""
     source=project_bound_joystick(raw)
-    for old,new in FIXTURE_ANCHORS:
+    for old,new in FIXTURE_ANCHORS+RAW_EVIDENCE_ANCHORS:
         source=replace_unique(source,old,new)
     ast.parse(source)
     compile(source,'<held-fixture-lf0-projection>','exec')
