@@ -58,6 +58,47 @@ def verify_l1(root):
                 status='STOP',report_sha256=L1_PINS['report.json'],promotion_authorized=False)
 
 
+
+NDC1_HEAD='1a1b6ca10ac0a5516bd6e6cf0933cbbdb222a31c'
+NDC1_OUT='m463_runs/m470_h4_iarl_v1_scphc_r4_ndc1'
+NDC1_PINS={
+    'attempt.json':(1014,'477d2725d65e7fc6affdd1c2b14b0b739e82299b2a775bd6d187a2389f3a8cf9'),
+    'focused.log':(13317,'d61be107c73d5204885d3f4ea722d4862561d0e4e29155ccf5cb9d3411dcdc4e'),
+    'admission.json':(1128,'5b8f09c4dfd79274bb9c7f62609e79f8d5e4c7218a475a5355f111fa4c1f7630'),
+    'producer.log':(2783,'ef1f7c5593121e0ece4e594bfeabaf5c00da68e2a61f766581f12c38ff3338cd'),
+    'dispatch.sources.json':(1128,'5b8f09c4dfd79274bb9c7f62609e79f8d5e4c7218a475a5355f111fa4c1f7630'),
+    'worker.started.json':(943,'fc66c5302dae748ccd271bf73683f4a68b675df18205b321685c529bb8668542'),
+    'm463_brax_ppo_instrumented.py':(50352,'74720d9e23d7f262a270d068d66ef6fc873179edb32f913bbcc43cf5bc055b56'),
+    'report.json':(11298,'a8dac622181a3641901caf27bbd8a7a2aa6ffe97b32276d1abe431f6fde6180a'),
+    'dispatch.started.json':(2166,'8698e974344492717929126d17981198bc9ed34db81f0b2da5f04db6823bfa9d'),
+    'supervisor.failed.json':(218,'7c7ac759d5270f718c0168c7a38fdfff89e9bbac4a56524bec96ca2be6d67a9a')}
+NDC1_OUTER={
+    '_outer.log':(1456,'b12e140f5d9d7d8c6f26bb071e284919c36c31ac5918a6c91973fee99b851ee7'),
+    '_outer.receipt.json':(282,'78e9b536549dabc7ca0e1da13f41bfcfdb591e517da81bfe620995abed16d663')}
+
+
+def verify_ndc1_stop(root):
+    """Exact uploaded STOP inventory; never claims a candidate or opens authority."""
+    out=Path(root)/NDC1_OUT
+    req(out.is_dir() and not out.is_symlink() and not out.parent.is_symlink(),'NDC1_PATH')
+    req({p.name for p in out.iterdir()}==set(NDC1_PINS),'NDC1_INVENTORY')
+    for name,(size,pin) in NDC1_PINS.items():
+        p=out/name
+        pinned(p,pin,size)
+        req(p.stat().st_size==size,'NDC1_SIZE_'+name)
+    for suffix,(size,pin) in NDC1_OUTER.items():
+        p=Path(str(out)+suffix)
+        pinned(p,pin,size)
+        req(p.stat().st_size==size,'NDC1_OUTER_SIZE')
+    r=json.loads((out/'report.json').read_bytes())
+    b=r['budget']
+    req(r['status']=='STOP' and b['attempted']==dict(training=0,optimizer=0,evaluation=0,train_reset_lanes=8192,eval_reset_lanes=0)
+        and b['recorded']==dict.fromkeys(BUDGET,0) and b['complete'] is False and not r['artifacts'] and not r['r4_records']
+        and not r['r4_learning_records'],'NDC1_STOP_BUDGET')
+    return dict(status='EXACT_NDC1_STOP_VERIFIED',authorization_head=NDC1_HEAD,
+                artifacts=len(NDC1_PINS)+len(NDC1_OUTER),recorded=b['recorded'],production_authorized=False,promotion_authorized=False)
+
+
 def run(root, expected_head, *, runtime_auth=None):
     from importlib.machinery import PathFinder
     from importlib import metadata

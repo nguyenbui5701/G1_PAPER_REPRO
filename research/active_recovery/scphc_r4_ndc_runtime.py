@@ -496,12 +496,64 @@ def require_unused_route(root):
         all(not p.exists() and not p.is_symlink() for p in paths),'UNUSED_OUTPUT')
 
 
+
+def held_numerical_admission(root,expected):
+    """CPU/source-only, decision-critical admission; no producer or reservation."""
+    from importlib import metadata
+    from importlib.machinery import PathFinder
+    req(authority.txt(root,'branch','--show-current')=='review/iarl-v1-scphc-r4-ndc1-poststop-held'
+        and head(root)==expected and not authority.txt(root,'status','--porcelain','--untracked-files=no'),'HELD_HEAD')
+    req(authority.git(root,'show','HEAD:G1_RESEARCH_RULES.md')==
+        authority.git(root,'show',preflight.NDC1_HEAD+':G1_RESEARCH_RULES.md'),'HELD_ROOT')
+    require_role_environment('static',os.environ)
+    req(not any(k in sys.modules for k in ('jax','jaxlib','mujoco','mujoco.mjx','brax','mujoco_playground')),'HELD_PREIMPORT')
+    req(os.environ.get('JAX_PLATFORMS')=='cpu','HELD_CPU_ENV')
+    versions={k:metadata.version(k) for k in ('jax','jaxlib','mujoco','mujoco-mjx')}
+    req(versions=={'jax':'0.4.35','jaxlib':'0.4.35','mujoco':'3.2.7','mujoco-mjx':'3.2.7'},'HELD_PACKAGE_VERSIONS')
+    historical_stop=preflight.verify_ndc1_stop(root)
+    l1=preflight.verify_l1(root)
+    pkg=PathFinder.find_spec('mujoco',sys.path)
+    req(pkg is not None and pkg.origin,'HELD_MJX_PACKAGE')
+    p=Path(pkg.origin).resolve().parent/'mjx/_src/collision_convex.py'
+    dist=metadata.distribution('mujoco-mjx')
+    req(p.is_file() and p.resolve()==Path(dist.locate_file('mujoco/mjx/_src/collision_convex.py')).resolve(),'HELD_MJX_LOCATION')
+    raw=p.read_bytes()
+    _,projection=project_mjx_collision_sentinel(raw)
+    # Actual old report footprint, not a proof of future worst-case storage.
+    old=json.loads((root/preflight.L1_OUT/'report.json').read_bytes())
+    compact_bytes=len(repair.compact(old))
+    # Use the exact pinned bootstrap and CPU-only JAX environment for fixtures.
+    import m463_push_ppo_train as t
+    pins=t.ptr_clear_bootstrap(historical.args_for(root))
+    sys.path.insert(0,str(Path(pins['nvcc_compat']).parent))
+    from nvcc_compat import apply
+    print('NDC2_NVCC_COMPAT',apply(),flush=True)
+    req(t.ssrpc_static_no_native(),'HELD_PREIMPORT_BOOT')
+    import unittest,jax,jaxlib
+    req(jax.__version__==jaxlib.__version__=='0.4.35' and jax.default_backend()=='cpu','HELD_BACKEND')
+    from . import test_scphc_r4_ndc_runtime as rt
+    names=sorted(x for x in unittest.defaultTestLoader.getTestCaseNames(rt.Tests) if x.startswith(('test_sentinel_','test_overflow_')))
+    req(len(names)==12,'HELD_TEST_INVENTORY')
+    suite=unittest.TestSuite(rt.Tests(n) for n in names)
+    result=unittest.TextTestRunner(verbosity=2,failfast=True).run(suite)
+    req(result.wasSuccessful() and result.testsRun==12 and not result.skipped and not result.expectedFailures and not result.unexpectedSuccesses,'HELD_TESTS')
+    req(p.read_bytes()==raw and head(root)==expected and not authority.txt(root,'status','--porcelain','--untracked-files=no'),'HELD_POST')
+    print(live.canonical(dict(status='NDC2_HELD_NUMERICAL_CPU_PASS',head=expected,versions=versions,
+        projection=projection,ndc1=historical_stop,l1=l1,tests=12,
+        historical_l1_compact_report_bytes=compact_bytes,
+        historical_l1_double_report_plus_external_reserve_bytes=2*compact_bytes+16*1024**2,
+        future_storage_certified=False,native_verified=False,marker_issued=False,production_authorized=False,promotion_authorized=False)).decode(),flush=True)
+
+
 def main(argv):
     root=Path(__file__).resolve().parents[2]
     req(Path.cwd().resolve()==root and len(argv) in (1,2),'CLI')
     role=argv[0]
-    req(role in ('static','outer','supervisor','focused','producer','reader'),'CLI_ROLE')
+    req(role in ('static','outer','supervisor','focused','producer','reader','held-numerical'),'CLI_ROLE')
     require_role_environment(role,os.environ)
+    if role=='held-numerical':
+        req(len(argv)==2 and len(argv[1])==40 and all(k in '0123456789abcdef' for k in argv[1]),'HELD_HEAD_ARG')
+        return held_numerical_admission(root,argv[1])
     if role=='static':
         req(len(argv)==2 and head(root)==argv[1] and live.ROLE not in os.environ and not (root/authority.SEAL).exists(),'STATIC_CLI')
         require_unused_route(root)

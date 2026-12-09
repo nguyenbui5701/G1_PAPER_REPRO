@@ -225,7 +225,8 @@ class Tests(unittest.TestCase):
         import warnings
         import jax
         import jax.numpy as jp
-        enable_x64=getattr(jax,'enable_x64',None) or jax.experimental.enable_x64
+        enable_x64=getattr(jax,'enable_x64',None)
+        if enable_x64 is None:enable_x64=jax.experimental.enable_x64
         legacy=lambda dist:jp.where(jp.isinf(dist),jp.finfo(float).max,dist)
         candidate=lambda dist:jp.where(jp.isinf(dist),(jp.inf if not jax.config.x64_enabled and dist.dtype==jp.float32 else jp.finfo(float).max),dist)
         with enable_x64(False):
@@ -245,7 +246,8 @@ class Tests(unittest.TestCase):
         import warnings
         import jax
         import jax.numpy as jp
-        enable_x64=getattr(jax,'enable_x64',None) or jax.experimental.enable_x64
+        enable_x64=getattr(jax,'enable_x64',None)
+        if enable_x64 is None:enable_x64=jax.experimental.enable_x64
         legacy=lambda dist:jp.where(jp.isinf(dist),jp.finfo(float).max,dist)
         candidate=lambda dist:jp.where(jp.isinf(dist),(jp.inf if not jax.config.x64_enabled and dist.dtype==jp.float32 else jp.finfo(float).max),dist)
         with enable_x64(True):
