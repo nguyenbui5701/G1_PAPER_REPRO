@@ -46,10 +46,6 @@ class LocomotionReferenceTest(unittest.TestCase):
             with self.assertRaises(ValueError): tangential_slip([0,0,0], [0,0,0], n, True)
 
 
-if __name__ == '__main__':
-    unittest.main()
-
-
 class FootSlipCostTest(unittest.TestCase):
     def row(self, ident, load, speed):
         return (ident,load,(speed,0,0),(0,0,0),(0,0,1))
@@ -76,3 +72,7 @@ class FootSlipCostTest(unittest.TestCase):
         for right in (self.row(1,1,2),self.row(2,float('nan'),2)):
             with self.assertRaises(ValueError):
                 foot_slip_cost({'left':(False,[self.row(1,1,1)]),'right':(False,[right])})
+
+
+if __name__ == '__main__':
+    unittest.main()

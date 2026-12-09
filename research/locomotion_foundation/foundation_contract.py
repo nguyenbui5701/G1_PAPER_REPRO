@@ -202,6 +202,10 @@ def transition_trial(stage, tier, case, rows):
     settling), full-horizon peak tilt and hard flags. No numeric transition
     acceptance threshold is implied. Actual binding and independent reader held.
     """
+    if type(case) is not tuple or len(case) != 3:
+        raise ValueError('transition case')
+    for command in case:
+        _command(command)
     if case not in transition_cases(stage,tier):
         raise ValueError('unknown transition case')
     if len(rows)>HORIZON:
@@ -247,3 +251,40 @@ def transition_trial(stage, tier, case, rows):
     return dict(status=status,hard=hard,peak_tilt=peak,strict_windows=windows,
                 first_band_entry=tuple(entries) if usable else (None,None),
                 numerical_approved=False,actual_next=None)
+
+
+def consecutive_steady_screens(stage, tier, rounds):
+    """Held composition of the two consecutive completed-block screens.
+
+    Each round: (stage-local completed block index, snapshot SHA256,
+    32 seed IDs, classified trials). The caller/independent reader must bind
+    snapshots and trial evidence to actual committed blocks and TRAIN-only
+    seed registry. This function cannot authorize advancement.
+    """
+    if len(rounds)!=2:
+        raise ValueError('two rounds required')
+    results=[]
+    blocks=[]
+    snapshots=[]
+    seed_sets=[]
+    for block,sha,seeds,trials in rounds:
+        if type(block) is not int or not 2<=block<=MAX_BLOCKS[stage]:
+            raise ValueError('completed block identity')
+        if type(sha) is not str or len(sha)!=64 or any(c not in '0123456789abcdef' for c in sha):
+            raise ValueError('snapshot digest')
+        seeds=tuple(seeds)
+        results.append(round_screen(stage,tier,trials,seeds))
+        blocks.append(block)
+        snapshots.append(sha)
+        seed_sets.append(set(seeds))
+    reasons=[]
+    if blocks[1]!=blocks[0]+1:
+        reasons.append('NONCONSECUTIVE_BLOCKS')
+    if snapshots[0]==snapshots[1]:
+        reasons.append('REUSED_SNAPSHOT')
+    if seed_sets[0]&seed_sets[1]:
+        reasons.append('REUSED_SEEDS')
+    if not all(r['screen_pass'] for r in results):
+        reasons.append('STEADY_SCREEN_FAIL')
+    return dict(two_steady_screens_pass=not reasons,reasons=tuple(reasons),
+                round_results=tuple(results),numerical_approved=False,actual_next=None)

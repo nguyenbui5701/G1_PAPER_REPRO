@@ -157,3 +157,23 @@ class TransitionContractTest(unittest.TestCase):
             f.round_screen('LF1',0,[((0.,0,0),0,'complete',False,40)],range(32))
         with self.assertRaises(ValueError):
             f.steady_trial(f.STAND,[(0,(0.,0,0),(0,0,0),True,True,False,False,False,False,False,False,True,0.)])
+
+
+    def test_invalid_case_even_without_rows(self):
+        with self.assertRaises(ValueError):
+            f.transition_trial('LF1',0,((0.,0,0),(100,0,0),f.STAND),[])
+
+    def test_two_consecutive_steady_screens(self):
+        def round_at(block,seed0,sha):
+            seeds=range(seed0,seed0+32)
+            trials=[(c,s,'complete',False,40) for c in f.BASIC for s in seeds]
+            return block,sha,seeds,trials
+        a=round_at(2,0,'a'*64)
+        b=round_at(3,32,'b'*64)
+        r=f.consecutive_steady_screens('LF1',0,[a,b])
+        self.assertTrue(r['two_steady_screens_pass'])
+        self.assertIsNone(r['actual_next'])
+        self.assertFalse(r['numerical_approved'])
+        c=round_at(4,0,'a'*64)
+        r=f.consecutive_steady_screens('LF1',0,[a,c])
+        self.assertEqual(set(r['reasons']),{'NONCONSECUTIVE_BLOCKS','REUSED_SNAPSHOT','REUSED_SEEDS'})
