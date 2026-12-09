@@ -129,6 +129,31 @@ class ClosureTest(unittest.TestCase):
         self.assertIn('self._lf0_empty_substeps(reset_physical)',text)
         self.assertIn('state.info["lf0_substeps"] = substeps',text)
 
+    def test_substep_reader_rejects_forged_summary(self):
+        from .native_binding import SUBSTEP_EXCESS_FIELDS
+        from .qualification_reader import replay_substeps
+        raw=('qpos','qvel','ctrl','requested_force','actuator_force','joint_applied_force','transmission_force')
+        trace={k:[[0.]*29 for _ in range(10)] for k in SUBSTEP_EXCESS_FIELDS+raw}
+        trace['foot_foot_contact']=[False]*10
+        trace['non_foot_floor_contacts']=[0]*10
+        trace['joint_excess'][3][2]=.125
+        maxima={k:[0.]*29 for k in SUBSTEP_EXCESS_FIELDS}
+        counts={k:[0]*29 for k in SUBSTEP_EXCESS_FIELDS}
+        maxima['joint_excess'][2]=.125
+        counts['joint_excess'][2]=1
+        e=dict(count=10,finite=True,maxima=maxima,positive_counts=counts,foot_foot_ticks=0,other_contact_ticks=0,trace=trace)
+        self.assertIsNone(replay_substeps(e)['physical_pass'])
+        with self.assertRaises(ValueError): replay_substeps({**e,'count':9})
+        counts['joint_excess'][2]=0
+        with self.assertRaises(ValueError): replay_substeps(e)
+
+    def test_reward_replay_does_not_grant_numerical_approval(self):
+        from .qualification_reader import replay_reward_terms
+        r=replay_reward_terms({'reward/a':1.,'reward/b':-.25},.015,('reward/a','reward/b'))
+        self.assertIsNone(r['comparison_pass'])
+        self.assertFalse(r['numerical_approved'])
+        with self.assertRaises(ValueError): replay_reward_terms({'reward/a':1.},.02,('reward/a','reward/b'))
+
     def test_qualification_audit_has_no_update_calls(self):
         import ast
         from . import scratch_ppo

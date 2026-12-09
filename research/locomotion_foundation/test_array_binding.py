@@ -37,6 +37,37 @@ class ArrayBindingTest(unittest.TestCase):
         print('LF0_CPU_PIN_PASS',jax.__version__,jaxlib.__version__,jax.devices(),flush=True)
         cls.jax,cls.jp=jax,jp
 
+    def test_euler_substep_evidence_no_extra_integration(self):
+        from typing import NamedTuple
+        from .native_binding import euler_step_evidence, SUBSTEP_EXCESS_FIELDS
+        jax,jp=self.jax,self.jp
+        class Data(NamedTuple):
+            qpos: object
+            qvel: object
+            ctrl: object
+            forwards: object
+            integrations: object
+            def replace(self,**kw): return self._replace(**kw)
+        d=Data(jp.zeros(29),jp.ones(29),jp.zeros(29),jp.int32(0),jp.int32(0))
+        def forward(m,d): return d.replace(forwards=d.forwards+1)
+        def euler(m,d): return d.replace(qpos=d.qpos+d.qvel,integrations=d.integrations+1)
+        def sample(d):
+            row={k:jp.maximum(d.qpos-4,0) for k in SUBSTEP_EXCESS_FIELDS}
+            return dict(**row,foot_foot_contact=d.qpos[0]==3,non_foot_floor_contacts=jp.int32(0))
+        def run(mode):
+            return euler_step_evidence(jax,jp,forward,euler,None,d,jp.ones(29),10,sample,qualification_only=mode)
+        q,a=run(True)
+        p,b=run(False)
+        self.assertEqual(int(q.forwards),10)
+        self.assertEqual(int(q.integrations),10)
+        self.assertTrue(bool(jp.all(q.qpos==p.qpos)))
+        self.assertEqual(int(a['count']),10)
+        self.assertEqual(int(a['foot_foot_ticks']),1)
+        self.assertEqual(float(a['maxima']['joint_excess'][0]),5.)
+        self.assertEqual(int(a['positive_counts']['joint_excess'][0]),5)
+        self.assertEqual(a['trace']['joint_excess'].shape,(10,29))
+        self.assertNotIn('trace',b)
+
     def test_fresh_boundary_metadata(self):
         jax,jp=self.jax,self.jp
         old={'command':jp.int32(7),'history':jp.int32(9)}

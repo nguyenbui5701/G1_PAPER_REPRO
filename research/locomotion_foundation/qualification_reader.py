@@ -82,6 +82,66 @@ def read_gae_evidence(path, receipt, *, lanes, unroll, selected_lanes, max_bytes
                 numerical_approved=False,runtime_authorized=False,integrated_pass=None)
 
 
+def replay_substeps(evidence):
+    """Rebuild compact counts/maxima from all ten persisted solver rows.
+
+    Coverage and arithmetic only, not a physical PASS. Model/force formulas
+    and contact-pair parity require independent native witnesses.
+    """
+    names=('ctrl_excess','joint_excess','requested_force_excess',
+           'applied_force_excess','joint_applied_excess','transmission_force_excess')
+    raw_vectors=('qpos','qvel','ctrl','requested_force','actuator_force',
+                 'joint_applied_force','transmission_force')
+    fields=set(names+raw_vectors+('foot_foot_contact','non_foot_floor_contacts'))
+    if type(evidence) is not dict or set(evidence)!={'count','finite','maxima','positive_counts','foot_foot_ticks','other_contact_ticks','trace'}:
+        raise ValueError('substep evidence schema')
+    if type(evidence['count']) is not int or evidence['count']!=10 or evidence['finite'] is not True:
+        raise ValueError('substep coverage/validity')
+    trace=evidence['trace']
+    if type(trace) is not dict or set(trace)!=fields:
+        raise ValueError('substep trace schema')
+    for k in names+raw_vectors:
+        rows=trace[k]
+        if type(rows) is not list or len(rows)!=10 or any(type(row) is not list or len(row)!=29 or any(type(v) not in (int,float) or not math.isfinite(v) or (k in names and v<0) for v in row) for row in rows):
+            raise ValueError('substep vector '+k)
+    feet=trace['foot_foot_contact']
+    other=trace['non_foot_floor_contacts']
+    if type(feet) is not list or len(feet)!=10 or any(type(v) is not bool for v in feet):
+        raise ValueError('substep foot contact')
+    if type(other) is not list or len(other)!=10 or any(type(v) is not int or v<0 for v in other):
+        raise ValueError('substep other contact')
+    maxima={k:[max(trace[k][t][i] for t in range(10)) for i in range(29)] for k in names}
+    counts={k:[sum(trace[k][t][i]>0 for t in range(10)) for i in range(29)] for k in names}
+    got_counts=evidence['positive_counts']
+    got_max=evidence['maxima']
+    if (type(got_counts) is not dict or set(got_counts)!=set(names)
+        or any(type(v) is not list or len(v)!=29 or any(type(x) is not int for x in v) for v in got_counts.values())
+        or type(got_max) is not dict or set(got_max)!=set(names)
+        or any(type(v) is not list or len(v)!=29 or any(type(x) not in (int,float) or not math.isfinite(x) for x in v) for v in got_max.values())
+        or got_counts!=counts or got_max!=maxima):
+        raise ValueError('substep aggregate mismatch')
+    if (type(evidence['foot_foot_ticks']) is not int or evidence['foot_foot_ticks']!=sum(feet)
+        or type(evidence['other_contact_ticks']) is not int or evidence['other_contact_ticks']!=sum(v>0 for v in other)):
+        raise ValueError('substep contact count mismatch')
+    return dict(count=10,maxima=maxima,positive_counts=counts,foot_foot_ticks=sum(feet),
+                other_contact_ticks=sum(v>0 for v in other),physical_pass=None)
+
+
+def replay_reward_terms(terms,reward,expected_terms,*,tolerance=None):
+    """Recompute delivered per-control-tick reward from scaled source terms."""
+    if (type(expected_terms) is not tuple or not expected_terms or len(set(expected_terms))!=len(expected_terms)
+        or type(terms) is not dict or set(terms)!=set(expected_terms)
+        or any(type(v) not in (float,int) or not math.isfinite(v) for v in terms.values())
+        or type(reward) not in (float,int) or not math.isfinite(reward)):
+        raise ValueError('reward inventory')
+    if tolerance is not None and (type(tolerance) not in (int,float) or not math.isfinite(tolerance) or tolerance<0):
+        raise ValueError('reward tolerance')
+    expected=.02*math.fsum(terms[k] for k in expected_terms)
+    error=abs(expected-reward)
+    return dict(expected=expected,error=error,comparison_pass=None if tolerance is None else error<=tolerance,
+                numerical_approved=False)
+
+
 def gait_metrics(rows):
     """Observed loaded support, sliding distance, transfers and target rate.
     
