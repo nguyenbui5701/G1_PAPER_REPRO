@@ -49,7 +49,33 @@ def no_native():
     return not any(k.split('.')[0] in ('jax','mujoco','brax','flax','optax','mujoco_playground') for k in sys.modules)
 
 
-def static_admission(root, joystick_path, brax_path, *, expected_head):
+def resolve_installed_sources(joystick_path, brax_path):
+    """Resolve real import candidates without importing native dependencies."""
+    from importlib.machinery import PathFinder
+    pg=PathFinder.find_spec('mujoco_playground',sys.path)
+    br=PathFinder.find_spec('brax',sys.path)
+    req(pg is not None and pg.origin and br is not None and br.origin,'DEPENDENCY_ORIGIN')
+    js=Path(pg.origin).resolve().parent/'_src/locomotion/g1/joystick.py'
+    train=Path(br.origin).resolve().parent/'training/agents/ppo/train.py'
+    req(Path(joystick_path).resolve()==js.resolve() and Path(brax_path).resolve()==train.resolve(),'DEPENDENCY_PATH_MISMATCH')
+    req(js.is_file() and train.is_file(),'DEPENDENCY_FILES')
+    return js,train
+
+
+def verify_loaded_repo_sources(root,git):
+    """Check source paths and tracked bytes of loaded project modules."""
+    import re
+    for name,module in tuple(sys.modules.items()):
+        relevant=(name.startswith('research.active_recovery.') or bool(re.fullmatch(r'm[0-9]+_[A-Za-z0-9_]+',name)))
+        if not relevant:continue
+        filename=getattr(module,'__file__',None)
+        req(filename is not None,'MODULE_PATH_'+name)
+        p=Path(filename).resolve()
+        req(p.is_relative_to(root) and p.is_file(),'MODULE_ROOT_'+name)
+        req(p.read_bytes()==git('show','HEAD:'+p.relative_to(root).as_posix()),'MODULE_BYTES_'+name)
+
+
+def static_admission(root, joystick_path, brax_path, *, expected_head, nominal_treatment=False):
     """Exact target source check for a future integrated launcher; read-only.
 
     Call in a fresh interpreter. No training, target model creation, reservation,
@@ -61,29 +87,39 @@ def static_admission(root, joystick_path, brax_path, *, expected_head):
     req(type(expected_head) is str and len(expected_head)==40 and all(x in '0123456789abcdef' for x in expected_head),'HEAD_SCHEMA')
     req(git('rev-parse','HEAD').decode().strip()==expected_head and
         git('status','--porcelain','--untracked-files=no')==b'','HEAD_OR_DIRTY')
-    req(no_native(),'PREIMPORT')
-    joystick_path=Path(joystick_path);brax_path=Path(brax_path)
-    req(joystick_path.is_file() and brax_path.is_file(),'DEPENDENCY_FILES')
+    req(no_native() and type(nominal_treatment) is bool,'PREIMPORT')
+    req(Path(__file__).resolve()==root/'research/active_recovery/scphc_r4_repair_admission.py' and
+        Path(graph.__file__).resolve()==root/'research/active_recovery/scphc_r4_private_graph.py','ADMISSION_MODULE_ROOT')
+    joystick_path,brax_path=resolve_installed_sources(joystick_path,brax_path)
     js=joystick_path.read_bytes();raw=brax_path.read_bytes()
     req(blob(js)==JOYSTICK_BLOB and sha(raw)==BRAX_SHA,'DEPENDENCY_PIN')
+    acting=brax_path.parents[2]/'acting.py'
+    req(acting.is_file() and blob(acting.read_bytes())=='ec6f81d3e3c48e96a22f7df292fb1a98b63f938d','ACTING_PIN')
+    for name,pin in {'base.py':'fd59950822eb11c4d17d970cbca8fda9de7d2a6d',
+                     'g1_constants.py':'59cce8046fd9995fc9d2d87bd0c0fa713ef13c69'}.items():
+        p=joystick_path.parent/name
+        req(p.is_file() and blob(p.read_bytes())==pin,'MODEL_SOURCE_PIN_'+name)
     # Installed model assets, not a live native model. Exact static file pins.
     xmls={'scene_mjx_feetonly_flat_terrain.xml':'99b32be5b1a951d4ae148addcbe4ad0f4501fa25',
           'g1_mjx_feetonly.xml':'4a7c00cdc92e245914d39b86b69b9329a26c35f5'}
     for name,pin in xmls.items():
         p=joystick_path.parent/'xmls'/name
         req(p.is_file() and blob(p.read_bytes())==pin,'XML_PIN_'+name)
-    ns,sources,graph_evidence=graph.held_repair_namespace(root,js.decode('utf-8'))
+    ns,sources,graph_evidence=graph.held_repair_namespace(root,js.decode('utf-8'),nominal_treatment=nominal_treatment)
     generated,_=ns['ptr_clear_lat_guarded_generated_source'](raw)
     req(sha(generated.encode())==NEW_HELD_SHA,'GENERATED_ARCHIVE_PARITY')
     spec=ns['ptr_clear_lat_spec']();req(spec['budget']==BUDGET and spec['promotion_authorized'] is False,'BUDGET')
-    req(spec['output']=='m463_runs/m470_h4_iarl_v1_scphc_r4_repair_held','OUTPUT')
+    expected_out='m463_runs/m470_h4_iarl_v1_scphc_r4_nominal_repair_held' if nominal_treatment else 'm463_runs/m470_h4_iarl_v1_scphc_r4_repair_held'
+    req(spec['output']==expected_out and ('nominal_treatment' in graph_evidence)==nominal_treatment,'OUTPUT')
     out=root/spec['output'];req(not out.exists() and not out.is_symlink(),'OUTPUT_USED')
     dispatcher=root/'research/active_recovery/scphc_r4_l1_dispatch.py'
     supervisor_source=supervisor.project_pinned_dispatcher(dispatcher.read_bytes())
+    verify_loaded_repo_sources(root,git)
     req(no_native() and git('rev-parse','HEAD').decode().strip()==expected_head and
         git('status','--porcelain','--untracked-files=no')==b'','POSTIMPORT_OR_CHANGED')
     return dict(status='R4_REPAIR_STATIC_ADMISSION_HELD_PASS',head=expected_head,budget=BUDGET,
                 generated_sha256=NEW_HELD_SHA,supervisor_source_sha256=sha(supervisor_source.encode()),
                 graph=graph_evidence,xml_blobs=xmls,joystick_blob=JOYSTICK_BLOB,brax_sha256=BRAX_SHA,
+                nominal_treatment=nominal_treatment,numerical_approved=False,
                 installed_native_model_verified=False,typed_restore_verified=False,
                 b8_closed=False,marker_issued=False,native_authorized=False,production_authorized=False)
