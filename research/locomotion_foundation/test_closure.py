@@ -170,6 +170,15 @@ class ClosureTest(unittest.TestCase):
         self.assertNotEqual(config_digest({'noise':1.}),config_digest({'noise':0.}))
         with self.assertRaises(ValueError): config_digest({'noise':float('nan')})
 
+    def test_rollout_reader_rejects_missing_rows(self):
+        from .qualification_reader import write_gae_evidence,read_rollout_evidence
+        with tempfile.TemporaryDirectory() as d:
+            p=Path(d)/'rollout'
+            rec=write_gae_evidence(p,[],max_bytes=10000)
+            with self.assertRaisesRegex(ValueError,'coverage'):
+                read_rollout_evidence(p,rec,stage='LF1',tier=0,lanes=1,unroll=1,
+                                      max_bytes=10000,expected_terms=('reward/a',))
+
     def test_qualification_audit_has_no_update_calls(self):
         import ast
         from . import scratch_ppo

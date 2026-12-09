@@ -293,6 +293,8 @@ def collector_factory(jax,jp,types,env,lanes=8192,unroll=32, *, qualification_on
     No claim of VRAM or throughput feasibility. No cached first observation.
     """
     rollout_shape(lanes,unroll,qualification_only=qualification_only)
+    if qualification_only and lanes*unroll>512:
+        raise ValueError('LF0 proposed raw trace shape bound')
     if env.lf0_qualification_only is not qualification_only:
         raise ValueError('collector/environment evidence mode mismatch')
     steady_table=jp.asarray([(c,c,c) for c in cells(env.lf0_stage,env.lf0_tier)],dtype=jp.int32)

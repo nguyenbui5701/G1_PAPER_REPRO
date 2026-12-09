@@ -142,6 +142,126 @@ def replay_reward_terms(terms,reward,expected_terms,*,tolerance=None):
                 numerical_approved=False)
 
 
+def write_rollout_evidence(path,data,*,lanes,unroll,max_bytes):
+    """Persist the entire bounded raw-trace audit, never a production batch."""
+    from .numerical_proposal import rollout_qualification_caps
+    rollout_qualification_caps(lanes,unroll,raw_trace=True)
+    if data.reward.shape!=(lanes,unroll):
+        raise ValueError('rollout evidence shape')
+    ex=data.extras['state_extras']
+    def select(v,i,t):
+        if isinstance(v,dict):
+            return {k:select(x,i,t) for k,x in v.items()}
+        return v[i,t].tolist()
+    rows=[]
+    for i in range(lanes):
+        for t in range(unroll):
+            rows.append(dict(lane=i,index=t,reward=select(data.reward,i,t),
+                             discount=select(data.discount,i,t),
+                             action=select(data.action,i,t),
+                             actor_command=data.observation['state'][i,t,9:12].tolist(),
+                             critic_command=data.observation['privileged_state'][i,t,9:12].tolist(),
+                             next_actor_command=data.next_observation['state'][i,t,9:12].tolist(),
+                             next_critic_command=data.next_observation['privileged_state'][i,t,9:12].tolist(),
+                             extras=select(ex,i,t)))
+    return write_gae_evidence(path,rows,max_bytes=max_bytes)
+
+
+def read_rollout_evidence(path,receipt,*,stage,tier,lanes,unroll,max_bytes,expected_terms,
+                          command_tolerance=1e-7,reward_tolerance=None):
+    """Independent bounded trace replay: identity, raw substep aggregation, reward.
+
+    Does not establish native solver parity, actual collision completeness,
+    or a qualified policy. Expected inventory must be independently pinned.
+    """
+    from .numerical_proposal import rollout_qualification_caps
+    from .foundation_contract import transition_numerator
+    rollout_qualification_caps(lanes,unroll,raw_trace=True)
+    if (type(max_bytes) is not int or max_bytes<=0 or type(receipt.get('bytes')) is not int
+        or not 0<receipt['bytes']<=max_bytes):
+        raise ValueError('rollout evidence cap')
+    if type(command_tolerance) not in (int,float) or not math.isfinite(command_tolerance) or command_tolerance<0:
+        raise ValueError('command tolerance')
+    def strict_pairs(pairs):
+        d={}
+        for k,v in pairs:
+            if k in d: raise ValueError('duplicate JSON key')
+            d[k]=v
+        return d
+    rows=json.loads(read_fullstate(path,receipt['sha256'],receipt['bytes']),object_pairs_hook=strict_pairs)
+    if type(rows) is not list or len(rows)!=lanes*unroll:
+        raise ValueError('rollout evidence coverage')
+    steady=cells(stage,tier)
+    transitions=transition_cases(stage,tier)
+    def vector(v,n):
+        if type(v) is not list or len(v)!=n or any(type(x) not in (int,float) or not math.isfinite(x) for x in v):
+            raise ValueError('rollout vector')
+        return v
+    def integer(v,lo,hi):
+        if type(v) is not int or not lo<=v<=hi: raise ValueError('rollout integer')
+        return v
+    resets=0
+    peak_reward_error=0.
+    physical=[]
+    previous=None
+    for index,row in enumerate(rows):
+        i,t=divmod(index,unroll)
+        if type(row) is not dict or set(row)!={'lane','index','reward','discount','action','actor_command','critic_command','next_actor_command','next_critic_command','extras'}:
+            raise ValueError('rollout row schema')
+        if type(row['lane']) is not int or type(row['index']) is not int or (row['lane'],row['index'])!=(i,t):
+            raise ValueError('rollout row identity')
+        ex=row['extras']
+        kind=integer(ex['lf0_kind'],0,1)
+        table=steady if kind==0 else transitions
+        slot=integer(ex['lf0_slot'],0,len(table)-1)
+        tick=integer(ex['lf0_tick'],0,499)
+        episode=integer(ex['lf0_episode'],0,unroll)
+        plan=(table[slot],)*3 if kind==0 else table[slot]
+        expected=[x/25000 for x in transition_numerator(plan,tick)]
+        command=vector(ex['lf0_command'],3)
+        if any(abs(a-b)>command_tolerance for a,b in zip(command,expected)):
+            raise ValueError('command table mismatch')
+        if vector(row['actor_command'],3)!=command or vector(row['critic_command'],3)!=command:
+            raise ValueError('actor/critic command mismatch')
+        next_cmd=vector(ex['lf0_next_command'],3)
+        if vector(row['next_actor_command'],3)!=next_cmd or vector(row['next_critic_command'],3)!=next_cmd:
+            raise ValueError('next observation command mismatch')
+        successor=vector(ex['lf0_successor_command'],3)
+        succ_ep=integer(ex['lf0_successor_episode'],0,unroll)
+        succ_tick=integer(ex['lf0_successor_tick'],0,499)
+        closed,terminal=ex['lf0_closed'],ex['lf0_terminal']
+        trunc=ex['truncation']
+        if type(closed) is not bool or type(terminal) is not bool or type(trunc) not in (int,float) or trunc not in (0,1) or (terminal and trunc) or closed!=(terminal or bool(trunc)) or row['discount']!=int(not closed):
+            raise ValueError('rollout boundary')
+        if succ_ep!=episode+int(closed) or succ_tick!=(0 if closed else (tick+1)%500):
+            raise ValueError('successor identity')
+        if closed and next_cmd!=command:
+            raise ValueError('terminal command was refreshed')
+        if not closed and next_cmd!=successor:
+            raise ValueError('live successor command mismatch')
+        if t==0 and (episode!=0 or tick!=0):
+            raise ValueError('not a fresh audit')
+        if t and (episode,tick,command)!=previous:
+            raise ValueError('cross-row lifecycle')
+        previous=(succ_ep,succ_tick,successor)
+        if ex['lf0_valid'] is not True or any(abs(x)>1 for x in vector(row['action'],29)):
+            raise ValueError('rollout validity/action')
+        target=vector(ex['lf0_target'],29)
+        substeps=replay_substeps(ex['lf0_substeps'])
+        if any(v!=target for v in ex['lf0_substeps']['trace']['ctrl']):
+            raise ValueError('substep target identity')
+        if vector(ex['lf0_physical']['ctrl'],29)!=target:
+            raise ValueError('endpoint target identity')
+        physical.append(substeps)
+        reward=replay_reward_terms(ex['lf0_reward_scaled_terms'],row['reward'],expected_terms,tolerance=reward_tolerance)
+        peak_reward_error=max(peak_reward_error,reward['error'])
+        resets+=int(closed)
+    return dict(rows=len(rows),initial_resets=lanes,fresh_resets=resets,
+                physics_integrations=10*len(rows),logical_forwards=11*len(rows)+lanes+resets,
+                peak_reward_error=peak_reward_error,reward_comparison_pass=None if reward_tolerance is None else peak_reward_error<=reward_tolerance,
+                physical=physical,integrated_pass=None,numerical_approved=False,runtime_authorized=False)
+
+
 def gait_metrics(rows):
     """Observed loaded support, sliding distance, transfers and target rate.
     
