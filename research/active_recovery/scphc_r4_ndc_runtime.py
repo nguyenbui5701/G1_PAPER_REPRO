@@ -199,6 +199,39 @@ def admitted_sources(root,auth):
 
 
 
+MJX_COLLISION_BLOB='465ec2bb323b7f06d48428a1368c912417dcaf04'
+MJX_SENTINEL_OLD='dist = jp.where(jp.isinf(dist), jp.finfo(float).max, dist)'
+MJX_SENTINEL_CANDIDATE='dist = jp.where(jp.isinf(dist), jp.finfo(dist.dtype).max, dist)'
+
+
+def project_mjx_collision_sentinel(raw):
+    """HELD source candidate only; never imports/executes MJX or writes dependencies."""
+    if type(raw) is not bytes or not 0<len(raw)<=262144:
+        raise ValueError('NDC2_MJX_SOURCE_SIZE')
+    blob=hashlib.sha1(b'blob '+str(len(raw)).encode()+b'\0'+raw).hexdigest()
+    if blob!=MJX_COLLISION_BLOB:
+        raise ValueError('NDC2_MJX_SOURCE_PIN')
+    source=raw.decode('utf-8')
+    tree=ast.parse(source)
+    expected={'_box_box','_convex_convex'}
+    hits=[]
+    anchor=ast.dump(ast.parse(MJX_SENTINEL_OLD).body[0],include_attributes=False)
+    for node in tree.body:
+        if isinstance(node,ast.FunctionDef):
+            for stmt in ast.walk(node):
+                if isinstance(stmt,ast.Assign) and ast.dump(stmt,include_attributes=False)==anchor:
+                    hits.append(node.name)
+    if len(hits)!=2 or set(hits)!=expected or source.count(MJX_SENTINEL_OLD)!=2 or MJX_SENTINEL_CANDIDATE in source:
+        raise ValueError('NDC2_MJX_SENTINEL_ANCHORS')
+    candidate=source.replace(MJX_SENTINEL_OLD,MJX_SENTINEL_CANDIDATE)
+    if candidate.replace(MJX_SENTINEL_CANDIDATE,MJX_SENTINEL_OLD)!=source:
+        raise ValueError('NDC2_MJX_REVERSE')
+    compile(candidate,'<NDC2 held MJX candidate>','exec')
+    return candidate,dict(status='HELD_MJX_SENTINEL_CANDIDATE',upstream_blob=blob,
+        original_sha256=hashlib.sha256(raw).hexdigest(),candidate_sha256=hashlib.sha256(candidate.encode()).hexdigest(),
+        functions=sorted(expected),native_verified=False,physical_parity_verified=False,production_authorized=False)
+
+
 def child_environment(role, environ):
     env=dict(environ)
     if role=='producer':

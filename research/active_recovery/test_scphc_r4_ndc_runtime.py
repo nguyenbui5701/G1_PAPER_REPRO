@@ -8,7 +8,7 @@ from unittest.mock import patch
 import numpy as np
 from . import scphc_r4_ndc_authority as a, scphc_r4_ndc_runtime as rt, scphc_r4_ndc_live_sources as p
 
-FOCUSED_COUNT=18
+FOCUSED_COUNT=24
 
 
 def seal():
@@ -167,5 +167,57 @@ class Tests(unittest.TestCase):
         try:raise RuntimeWarning('overflow encountered in cast')
         except RuntimeWarning as e:
             self.assertEqual(rt.overflow_frame_witness(e)['frames'],[])
+
+
+    @staticmethod
+    def sentinel_fixture(second='_convex_convex'):
+        return ('def _box_box(dist):\n    '+rt.MJX_SENTINEL_OLD+'\n    return dist\n\ndef '+second+'(dist):\n    '+rt.MJX_SENTINEL_OLD+'\n    return dist\n').encode()
+
+    @staticmethod
+    def sentinel_pin(raw):
+        import hashlib
+        return hashlib.sha1(b'blob '+str(len(raw)).encode()+b'\0'+raw).hexdigest()
+
+    def test_sentinel_projection(self):
+        raw=self.sentinel_fixture()
+        with patch.object(rt,'MJX_COLLISION_BLOB',self.sentinel_pin(raw)):
+            candidate,r=rt.project_mjx_collision_sentinel(raw)
+        self.assertEqual(candidate.replace(rt.MJX_SENTINEL_CANDIDATE,rt.MJX_SENTINEL_OLD).encode(),raw)
+        self.assertFalse(r['production_authorized']);self.assertFalse(r['physical_parity_verified'])
+
+    def test_sentinel_mutation(self):
+        raw=self.sentinel_fixture()
+        with patch.object(rt,'MJX_COLLISION_BLOB',self.sentinel_pin(raw)):
+            with self.assertRaisesRegex(ValueError,'SOURCE_PIN'):rt.project_mjx_collision_sentinel(raw+b'\n')
+
+    def test_sentinel_wrong_scope(self):
+        raw=self.sentinel_fixture('other')
+        with patch.object(rt,'MJX_COLLISION_BLOB',self.sentinel_pin(raw)):
+            with self.assertRaisesRegex(ValueError,'ANCHORS'):rt.project_mjx_collision_sentinel(raw)
+
+    def test_sentinel_legacy_overflow(self):
+        import warnings
+        with warnings.catch_warnings():
+            warnings.filterwarnings('error',message='overflow encountered in cast',category=RuntimeWarning)
+            with self.assertRaisesRegex(RuntimeWarning,'overflow encountered in cast'):
+                np.asarray(np.finfo(np.float64).max,dtype=np.float32)
+
+    def test_sentinel_candidate_jit(self):
+        import warnings
+        import jax
+        import jax.numpy as jp
+        x=jp.array([.25,-.25,jp.inf,-jp.inf,jp.nan],dtype=jp.float32)
+        with warnings.catch_warnings():
+            warnings.filterwarnings('error',message='overflow encountered in cast',category=RuntimeWarning)
+            result=np.asarray(jax.jit(lambda dist:jp.where(jp.isinf(dist),jp.finfo(dist.dtype).max,dist))(x))
+        self.assertEqual(result.dtype,np.float32)
+        np.testing.assert_array_equal(result[:4],np.array([.25,-.25,np.finfo(np.float32).max,np.finfo(np.float32).max],np.float32))
+        self.assertTrue(np.isnan(result[-1]))
+
+    def test_sentinel_not_equivalent_to_old_float32(self):
+        # Only the synthetic reference uses errstate, never the live guard.
+        with np.errstate(over='ignore'):
+            old=np.asarray(np.finfo(np.float64).max,dtype=np.float32)
+        self.assertTrue(np.isposinf(old));self.assertTrue(np.isfinite(np.finfo(np.float32).max))
 
 if __name__=='__main__':unittest.main()
