@@ -47,3 +47,7 @@ Follow CORE_RULES v2.3.3, latest CURRENT_STATE and ACTIVE_EXPERIMENT. Held E1 pu
 
 ## v2.3.7 — R4-L1 Owner bounded-learning authorization
 Apply CORE_RULES.md v2.3.7 with earlier directives inherited. Only the exact one-use R4-L1 candidate PPO marker may authorize bounded learning before empirical B8 closure, with fixed active levels, relative R BLOCKED, mastery/promotion HELD and all original gates intact. No separate preparation/frozen run, retry or additional scientific evaluation. No authority outside the exact marker.
+
+
+## v2.4.0 — Foundation-First branch override
+On research/iarl-foundation-first only, **Thực thi IARL MASTER DIRECTIVE** invokes CORE_RULES v2.4.0 and newest CURRENT_STATE/ACTIVE_EXPERIMENT. Owner directs separate fresh-policy foundation-first source research (LF0–LF7), superseding old branch restriction only here. Preserve historical contracts and root ABI. Branch A ACTIVE/B HOLD; R4 continuation/evaluation HOLD; LF0 source only, no runtime authority.
