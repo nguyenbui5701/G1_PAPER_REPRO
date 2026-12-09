@@ -108,7 +108,16 @@ def static_admission(root, joystick_path, brax_path, *, expected_head, nominal_t
     ns,sources,graph_evidence=graph.held_repair_namespace(root,js.decode('utf-8'),nominal_treatment=nominal_treatment)
     generated,_=ns['ptr_clear_lat_guarded_generated_source'](raw)
     req(sha(generated.encode())==NEW_HELD_SHA,'GENERATED_ARCHIVE_PARITY')
-    spec=ns['ptr_clear_lat_spec']();req(spec['budget']==BUDGET and spec['promotion_authorized'] is False,'BUDGET')
+    spec=ns['ptr_clear_lat_spec']()
+    req(spec['budget']==BUDGET and spec['rollouts']==[5,5,5,4]*6 and
+        spec['parent_sha256']=='e1d50ae82a1ace09ebc4c14767b51eae0adb7ff996e49050b23840d1fb54c7b7' and
+        spec['arm']=='cand' and spec['promotion_authorized'] is False,'BUDGET_PARENT')
+    if nominal_treatment:
+        evidence=graph_evidence['nominal_treatment']
+        req(evidence==dict(status='PROPOSED_HELD',profile=0,cohort_denominator=16,cohort_slots=4,
+                          age_range=[0,500],motion_ids=[5,7],source_sha256=sha((root/'research/active_recovery/scphc_r4_nominal.py').read_bytes()),
+                          numerical_approved=False,production_authorized=False)
+            and spec['id']=='H4-IARL-V1-SCPHC-R4-NOMINAL-REPAIR-HELD','NOMINAL_CONTRACT')
     expected_out='m463_runs/m470_h4_iarl_v1_scphc_r4_nominal_repair_held' if nominal_treatment else 'm463_runs/m470_h4_iarl_v1_scphc_r4_repair_held'
     req(spec['output']==expected_out and ('nominal_treatment' in graph_evidence)==nominal_treatment,'OUTPUT')
     out=root/spec['output'];req(not out.exists() and not out.is_symlink(),'OUTPUT_USED')
