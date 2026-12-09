@@ -12,7 +12,9 @@ PPO=dict(entropy_cost=0.,discounting=.98,reward_scaling=.1,gae_lambda=.95,
          clipping_epsilon=.2,normalize_advantage=True)
 
 
-def make_learner(jax,jp,optax,networks,losses,stats,specs):
+def make_learner(jax,jp,optax,networks,losses,stats,specs, *, qualification_only=True):
+    if type(qualification_only) is not bool:
+        raise ValueError('qualification mode')
     network=networks.make_ppo_networks(
         {'state':(103,), 'privileged_state':(216,)},29,
         preprocess_observations_fn=stats.normalize,
@@ -53,7 +55,7 @@ def make_learner(jax,jp,optax,networks,losses,stats,specs):
 
     minibatch=jax.jit(minibatch)
 
-    def update_rollout(state, collect):
+    def audit_rollout(state, collect):
         """Transactional host candidate: original state is returned only by caller.
         
         collect(env, policy, key) must return (next_env, data, witness).
@@ -93,6 +95,15 @@ def make_learner(jax,jp,optax,networks,losses,stats,specs):
         trunc=data.extras['state_extras']['truncation']
         if not bool(jp.all((trunc==0)|(trunc==1))) or not bool(jp.all((data.discount==0)|(data.discount==1))) or not bool(jp.all((trunc==0)|(data.discount==0))):
             raise ValueError('boundary schema')
+        return dict(environment=env,data=data,collector_key=ck)
+
+    def update_rollout(state, collect):
+        if qualification_only:
+            raise RuntimeError('LF0 ZERO SGD')
+        audited=audit_rollout(state,collect)
+        env,data,ck=audited['environment'],audited['data'],audited['collector_key']
+        raw=data.extras['policy_extras']['raw_action']
+        logp=data.extras['policy_extras']['log_prob']
         normalizer=stats.update(state['normalizer'],data.observation)
         if not finite(normalizer):
             raise ValueError('nonfinite normalizer')
@@ -121,4 +132,5 @@ def make_learner(jax,jp,optax,networks,losses,stats,specs):
         return result,dict(normalization_ratio_min=float(jp.min(ratio)),normalization_ratio_max=float(jp.max(ratio)),
                            minibatch_metrics=metrics)
 
-    return initialize,update_rollout
+    # Audit output is uncommitted evidence, not updated training state.
+    return initialize,audit_rollout if qualification_only else update_rollout

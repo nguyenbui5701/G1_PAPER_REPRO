@@ -35,6 +35,19 @@ def write_snapshot(serialization,state,path,max_bytes):
                 env_steps=state['env_steps'],optimizer_updates=state['optimizer_updates'])
 
 
+def verify_initial_snapshot(serialization,template,path,receipt):
+    """Qualification-only roundtrip; never grant a trained-block parent."""
+    if type(receipt.get('block')) is not int or receipt['block']!=0 or check_counters(template)!=0:
+        raise ValueError('not an initial LF snapshot/template')
+    raw=read_fullstate(path,receipt['sha256'],receipt['bytes'])
+    state=serialization.from_bytes(template,raw)
+    if check_counters(state)!=0 or any(type(receipt.get(k)) is not int or receipt[k]!=0 for k in ('env_steps','optimizer_updates')):
+        raise ValueError('initial snapshot counters')
+    if serialization.to_bytes(state)!=raw:
+        raise ValueError('initial typed roundtrip mismatch')
+    return state
+
+
 def restore_snapshot(serialization,template,path,receipt):
     """Later new-lineage block only; caller must separately verify authority/parent."""
     if type(receipt.get('block')) is not int or receipt['block']<=0:

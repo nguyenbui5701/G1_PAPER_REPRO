@@ -109,15 +109,31 @@ def fresh_boundary(jax,jp,reset,terminal_state,key,episode,closed):
     return jax.lax.cond(closed,yes,lambda args:args,(terminal_state,key,episode))
 
 
-def bound_class(projected_cls, jax, jp, mj, mjx, support, stage, tier):
+def bound_class(projected_cls, jax, jp, mj, mjx, support, stage, tier, *, asset_root, base_env_cls):
     """Return subclass of exact projected joystick. No construction here.
 
     Runtime loader/authority is deliberately absent. Constructor must use the
     pinned flat model and separately approved config. No upstream modification.
     """
-    from .model_binding import compiled_witness
+    from .model_binding import compiled_witness, compile_flat_model
+    if projected_cls.__mro__[2] is not base_env_cls:
+        raise ValueError('unexpected projected base hierarchy')
 
     class BoundLF0(projected_cls):
+        def __init__(self, *, config, config_overrides=None):
+            # Skip only the upstream unverified asset-loading constructor.
+            base_env_cls.__init__(self, config, config_overrides)
+            if (self._config.restricted_joint_range or self._config.push_config.enable
+                or self._config.sim_dt!=.002 or self._config.ctrl_dt!=.02
+                or self._config.episode_length!=1000 or self._config.action_repeat!=1):
+                raise ValueError('unqualified LF0 config before compile')
+            self._mj_model=compile_flat_model(mj,asset_root)
+            self._mj_model.vis.global_.offwidth=3840
+            self._mj_model.vis.global_.offheight=2160
+            self._xml_path='scene_mjx_feetonly_flat_terrain.xml'
+            self._mjx_model=mjx.put_model(self._mj_model)
+            self._post_init()
+
         def _post_init(self):
             super()._post_init()
             if (self.xml_path.split('/')[-1]!='scene_mjx_feetonly_flat_terrain.xml'
@@ -197,6 +213,7 @@ def collector_factory(jax,jp,types,env,lanes=8192,unroll=32):
                 &jp.all(state.data.ctrl==q[:,7:],axis=-1)
                 &jp.all(state.info['motor_targets']==state.data.ctrl,axis=-1)
                 &jp.all(state.info['last_act']==0,axis=-1)
+                &state.info['lf0_contact_valid']
                 &(state.info['lf0_assignment']['tick']==0)&(state.info['step']==0)&obs_ok(state))
 
     def init(key):

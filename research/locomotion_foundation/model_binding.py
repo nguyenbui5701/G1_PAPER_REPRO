@@ -105,8 +105,19 @@ def cpu_reset_witness(mj, np, model, qpos, qvel):
         c=d.contact[i]
         force=np.zeros(6)
         mj.mj_contactForce(model,d,i,force)
+        velocities=[]
+        for geom in (int(c.geom1),int(c.geom2)):
+            jacp=np.zeros((3,model.nv))
+            jacr=np.zeros((3,model.nv))
+            mj.mj_jac(model,d,jacp,jacr,c.pos,int(model.geom_bodyid[geom]))
+            velocities.append(jacp@d.qvel)
+        frame=np.asarray(c.frame).reshape(3,3)
+        relative=velocities[1]-velocities[0]
+        tangent=relative-np.dot(relative,frame[0])*frame[0]
         contacts.append(dict(id=i,geom=(int(c.geom1),int(c.geom2)),distance=float(c.dist),
-                             efc_address=int(c.efc_address),force=force.tolist()))
+                             efc_address=int(c.efc_address),force=force.tolist(),
+                             point=c.pos.tolist(),frame=frame.tolist(),
+                             relative_velocity=relative.tolist(),tangent_speed=float(np.linalg.norm(tangent))))
     return dict(qpos=d.qpos.tolist(),qvel=d.qvel.tolist(),ctrl=d.ctrl.tolist(),contacts=contacts,
                 qacc=d.qacc.tolist(),time=float(d.time),finite=bool(np.isfinite(d.qacc).all()),
                 numerical_approved=False,reset_feasibility_pass=None)
