@@ -1,0 +1,112 @@
+"""LF0 held model and native extraction adapters. No imports of native libraries."""
+import hashlib
+import math
+from pathlib import Path
+from .foundation_contract import JOINTS, NEUTRAL, reset_envelope
+from .source_inventory import ASSET_GROUPS, asset_inventory
+
+
+def verified_assets(root):
+    """Read exact asset bytes, verify the bytes actually returned to compiler."""
+    receipt=asset_inventory(root)
+    if receipt['reasons']:
+        raise ValueError('asset inventory: '+str(receipt['reasons']))
+    assets={}
+    for group,_,pins in ASSET_GROUPS:
+        for name,(pin,size) in pins.items():
+            raw=(Path(root)/group/name).read_bytes()
+            if len(raw)!=size or hashlib.sha1(b'blob '+str(len(raw)).encode()+b'\0'+raw).hexdigest()!=pin or name in assets:
+                raise ValueError('asset changed: '+name)
+            assets[name]=raw
+    return assets
+
+
+def compile_flat_model(mj, root):
+    """Held callable, NOT a launcher. Caller must obtain native authority.
+    
+    Does not import Playground, download assets, or change installed files.
+    Candidate explicitly uses unrestricted_joint_range=False source default
+    in the sense of restricted_joint_range=False (full XML joint limits).
+    """
+    assets=verified_assets(root)
+    scene=assets['scene_mjx_feetonly_flat_terrain.xml'].decode('utf-8')
+    model=mj.MjModel.from_xml_string(scene, assets=assets)
+    model.opt.timestep=.002
+    return model
+
+
+def compiled_witness(mj, model):
+    """Extract actual compiled IDs, gains, bias, gear and joint force limits."""
+    def row(x): return tuple(float(v) for v in x)
+    if (model.nq,model.nv,model.nu,model.njnt)!=(36,35,29,30):
+        raise ValueError('compiled dimensions')
+    if model.jnt_type[0]!=mj.mjtJoint.mjJNT_FREE or model.jnt_qposadr[0]!=0 or model.jnt_dofadr[0]!=0:
+        raise ValueError('free root')
+    q=row(model.keyframe('knees_bent').qpos)
+    if len(q)!=36 or not all(math.isfinite(x) for x in q) or any(abs(a-b)>1e-8 for a,b in zip(q[7:],NEUTRAL)):
+        raise ValueError('neutral keyframe')
+    rows=[]
+    for i,name in enumerate(JOINTS):
+        j=int(model.joint(name).id)
+        a=int(model.actuator(name).id)
+        if j!=i+1 or a!=i or int(model.jnt_qposadr[j])!=i+7 or int(model.jnt_dofadr[j])!=i+6:
+            raise ValueError('joint/actuator order '+name)
+        gear=row(model.actuator_gear[a])
+        gain=row(model.actuator_gainprm[a])
+        bias=row(model.actuator_biasprm[a])
+        if (int(model.actuator_trnid[a,0])!=j or model.actuator_trntype[a]!=mj.mjtTrn.mjTRN_JOINT
+            or model.jnt_type[j]!=mj.mjtJoint.mjJNT_HINGE or gear!=(1.,0.,0.,0.,0.,0.)
+            or model.actuator_dyntype[a]!=mj.mjtDyn.mjDYN_NONE
+            or model.actuator_gaintype[a]!=mj.mjtGain.mjGAIN_FIXED
+            or model.actuator_biastype[a]!=mj.mjtBias.mjBIAS_AFFINE
+            or not all(math.isfinite(x) for x in (*gain,*bias))
+            or gain[0]<=0 or bias[0]!=0 or bias[1]!=-gain[0] or bias[2]>0
+            or not bool(model.jnt_limited[j]) or not bool(model.actuator_ctrllimited[a])):
+            raise ValueError('unqualified position actuator '+name)
+        jf=row(model.jnt_actfrcrange[j])
+        if not bool(model.jnt_actfrclimited[j]) or not all(math.isfinite(x) for x in jf) or not jf[0]<0<jf[1]:
+            raise ValueError('joint force range '+name)
+        ar=row(model.actuator_forcerange[a])
+        al=bool(model.actuator_forcelimited[a])
+        if not all(math.isfinite(x) for x in ar) or (al and not ar[0]<0<ar[1]):
+            raise ValueError('actuator force range '+name)
+        rows.append(dict(name=name,joint=j,actuator=a,qpos=i+7,dof=i+6,gear=gear,gain=gain,bias=bias,
+                         joint_range=row(model.jnt_range[j]),control_range=row(model.actuator_ctrlrange[a]),
+                         joint_force_range=jf,actuator_force_range=ar,actuator_force_limited=al,
+                         damping=float(model.dof_damping[i+6]),armature=float(model.dof_armature[i+6]),
+                         axis=row(model.jnt_axis[j])))
+    envelope=reset_envelope(JOINTS,q[7:],[x['control_range'] for x in rows],[True]*29,[x['joint_range'] for x in rows])
+    if not all(x[3] and x[4] for x in envelope):
+        raise ValueError('reset envelope outside compiled range')
+    geoms={name:int(model.geom(name).id) for name in ('floor','left_foot','right_foot')}
+    if len(set(geoms.values()))!=3 or int(model.geom_bodyid[geoms['floor']])!=0:
+        raise ValueError('flat contact identity')
+    mass=float(sum(model.body_mass))
+    if not math.isfinite(mass) or mass<=0:
+        raise ValueError('mass')
+    return dict(rows=rows,neutral=q,reset_envelope=envelope,geom_ids=geoms,mass=mass,
+                gravity=row(model.opt.gravity),timestep=float(model.opt.timestep),
+                compiled_schema_pass=True,reset_native_verified=False,runtime_authorized=False)
+
+
+def cpu_reset_witness(mj, np, model, qpos, qvel):
+    """Read actual reset forward state; no integration or policy step.
+    No penetration/settling threshold is approved by this function.
+    """
+    if qpos.shape!=(36,) or qvel.shape!=(35,) or not np.isfinite(qpos).all() or not np.isfinite(qvel).all():
+        raise ValueError('reset state')
+    d=mj.MjData(model)
+    d.qpos[:]=qpos
+    d.qvel[:]=qvel
+    d.ctrl[:]=qpos[7:]
+    mj.mj_forward(model,d)
+    contacts=[]
+    for i in range(d.ncon):
+        c=d.contact[i]
+        force=np.zeros(6)
+        mj.mj_contactForce(model,d,i,force)
+        contacts.append(dict(id=i,geom=(int(c.geom1),int(c.geom2)),distance=float(c.dist),
+                             efc_address=int(c.efc_address),force=force.tolist()))
+    return dict(qpos=d.qpos.tolist(),qvel=d.qvel.tolist(),ctrl=d.ctrl.tolist(),contacts=contacts,
+                qacc=d.qacc.tolist(),time=float(d.time),finite=bool(np.isfinite(d.qacc).all()),
+                numerical_approved=False,reset_feasibility_pass=None)
