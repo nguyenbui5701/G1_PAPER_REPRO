@@ -2,9 +2,10 @@
 import json
 from pathlib import Path
 try:
-    from . import scphc_r4_l1_repair as repair
+    from . import scphc_r4_l1_repair as repair, scphc_r4_commit_edges as edges
 except ImportError:
     import scphc_r4_l1_repair as repair
+    import scphc_r4_commit_edges as edges
 
 STEP=50593792
 POLICY='m463_easy_repeat_support_longtrain_step_050593792.msgpack'
@@ -30,7 +31,8 @@ def publish(out,report,step,policy,serialization,tree_equal,jax,np,storage_guard
     out=Path(out); req(step==STEP and len(report['r4_records'])==len(report['r4_learning_records'])==12,'EPOCH')
     req(report['operational_rows'][-1]['event']=='eval_after','EDGE')
     req(report['budget']['recorded']['training']==14942208 and report['budget']['recorded']['optimizer']==2280,'BUDGET')
-    link=verify_prefix(report); req(link['receipt_count']==link['learning']['receipt_count']==12,'VERIFIED_PREFIX')
+    link=verify_prefix(report)
+    edges.exact_prefix(report,link,minimum=12,maximum=12)
     req(json.loads((out/'report.json').read_bytes())==report,'DURABLE_PREFIX')
     req(all(not (out/n).exists() and not (out/n).is_symlink() for n in (POLICY,MANIFEST)),'USED')
     raw=serialization.to_bytes(policy); tree_equal(jax,np,policy,serialization.from_bytes(policy,raw),'RESEARCH_POLICY_ROUNDTRIP')
@@ -43,12 +45,11 @@ def publish(out,report,step,policy,serialization,tree_equal,jax,np,storage_guard
 
 def read(out,report,verify_prefix):
     out=Path(out); link=verify_prefix(report)
-    req(link['receipt_count']==len(report['r4_records'])>=12,'READER_PREFIX')
+    edges.exact_prefix(report,link,minimum=12)
     p=out/POLICY; m=out/MANIFEST
     req(all(x.is_file() and not x.is_symlink() for x in (p,m)),'FILES')
     req(0<p.stat().st_size<=64*repair.MIB and 0<m.stat().st_size<=65536,'SIZE')
-    ck=[x for x in report['operational_rows'] if x['event']=='checkpoint' and x['step']==STEP]
-    req(ck==[dict(event='checkpoint',step=STEP,saved=False)],'CHECKPOINT_EDGE')
+    edges.checkpoint_edge(report,STEP)
     expected=manifest(report,repair.digest(p.read_bytes()))
     req(json.loads(m.read_bytes())==expected,'MANIFEST')
     return expected
