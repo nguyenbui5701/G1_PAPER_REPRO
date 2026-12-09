@@ -1,0 +1,78 @@
+"""Held LF0 source projection; compiles text only, never executes or imports native."""
+import ast
+import hashlib
+import json
+import sys
+from importlib.machinery import PathFinder
+from pathlib import Path
+
+JOYSTICK_SHA256 = '9d3b6d04fbc86c99f1ebf69bb7e3fc7ae11dbd8588ec3fd2daf4d8e28a41a5a4'
+# Exact anchors from pinned Playground; no historical file is modified.
+ANCHORS = (
+    ("class Joystick(g1_base.G1Env):\n  \"\"\"Track a joystick command.\"\"\"",
+     "class LF0Joystick(g1_base.G1Env):\n  \"\"\"HELD projection: requires a separately qualified LF0 binding.\"\"\"\n\n  def _lf0_assign(self, rng):\n    raise NotImplementedError('LF0 assignment binding is held')\n\n  def _lf0_advance(self, info, closed):\n    raise NotImplementedError('LF0 command lifecycle binding is held')\n\n  def _lf0_targets(self, action):\n    raise NotImplementedError('LF0 compiled actuator binding is held')\n\n  def _lf0_contact_slip(self, data, contact):\n    raise NotImplementedError('LF0 native contact witness binding is held')"),
+    ("          enable=True,\n",
+     "          enable=False,\n"),
+    ("    cmd = self.sample_command(cmd_rng)\n",
+     "    assignment, cmd = self._lf0_assign(cmd_rng)\n"),
+    ("        \"command\": cmd,\n",
+     "        \"command\": cmd,\n        \"lf0_assignment\": assignment,\n"),
+    ("        \"motor_targets\": jp.zeros(self.mjx_model.nu),\n",
+     "        \"motor_targets\": qpos[7:],\n"),
+    ("    obs = self._get_obs(data, info, contact)\n    reward, done = jp.zeros(2)",
+     "    info[\"last_contact\"] = contact\n    obs = self._get_obs(data, info, contact)\n    reward, done = jp.zeros(2)"),
+    ("    motor_targets = self._default_pose + action * self._config.action_scale\n",
+     "    motor_targets = self._lf0_targets(action)\n"),
+    ("    obs = self._get_obs(data, state.info, contact)\n    done = self._get_termination(data)",
+     "    done = self._get_termination(data)"),
+    ("    state.info[\"rng\"], cmd_rng = jax.random.split(state.info[\"rng\"])\n    state.info[\"command\"] = jp.where(\n        state.info[\"step\"] > 500,\n        self.sample_command(cmd_rng),\n        state.info[\"command\"],\n    )\n    state.info[\"step\"] = jp.where(\n        done | (state.info[\"step\"] > 500),\n        0,\n        state.info[\"step\"],\n    )\n",
+     "    closed = done | (state.info[\"step\"] >= self._config.episode_length)\n    state.info[\"lf0_assignment\"], state.info[\"command\"] = self._lf0_advance(\n        state.info, closed\n    )\n"),
+    ("    state.info[\"swing_peak\"] *= ~contact\n    for k, v in rewards.items():",
+     "    state.info[\"swing_peak\"] *= ~contact\n    obs = self._get_obs(data, state.info, contact)\n    for k, v in rewards.items():"),
+    ("        cmd[1] > 0.1,",
+     "        jp.abs(cmd[1]) > 0.1,"),
+    ("    del info  # Unused.\n    body_vel = self.get_global_linvel(data, \"pelvis\")[:2]\n    reward = jp.sum(jp.linalg.norm(body_vel, axis=-1) * contact)\n    return reward",
+     "    del info  # Unused.\n    return self._lf0_contact_slip(data, contact)"),
+)
+
+
+def replace_unique(source, old, new):
+    if source.count(old) != 1:
+        raise ValueError('projection anchor mismatch: ' + old[:80])
+    return source.replace(old, new, 1)
+
+
+def project_joystick(raw):
+    """Check bytes, exact anchors, AST and compilation; never execute output.
+
+    The four missing bindings deliberately raise; the new route has no
+    constructor/loader/dispatcher authority. Source reward precedes next
+    command, phase/last action/contact lifecycle precedes next observation.
+    Closed-state command retention and fresh reset are obligations of the
+    future binding/wrapper, not claimed by this projection.
+    """
+    if type(raw) is not bytes or hashlib.sha256(raw).hexdigest() != JOYSTICK_SHA256:
+        raise ValueError('joystick source identity')
+    source = raw.decode('utf-8')
+    for old, new in ANCHORS:
+        source = replace_unique(source, old, new)
+    ast.parse(source)
+    compile(source, '<held-lf0-projection>', 'exec')
+    return source
+
+
+def review_installed():
+    spec = PathFinder.find_spec('mujoco_playground', sys.path)
+    if spec is None or not spec.origin:
+        raise ValueError('Playground source missing')
+    path = Path(spec.origin).resolve().parent / '_src/locomotion/g1/joystick.py'
+    raw = path.read_bytes()
+    source = project_joystick(raw)
+    return dict(status='HELD_SOURCE_PROJECTION_ONLY', source_sha256=JOYSTICK_SHA256,
+                projected_sha256=hashlib.sha256(source.encode()).hexdigest(),
+                anchor_count=len(ANCHORS), missing_bindings=['assignment','advance','targets','contact_slip','fresh_reset_wrapper'],
+                native_verified=False,numerical_approved=False,runtime_authorized=False)
+
+
+if __name__ == '__main__':
+    print(json.dumps(review_installed(), sort_keys=True, indent=2))

@@ -14,6 +14,7 @@ PINS = {
         '_src/locomotion/g1/g1_constants.py': '59cce8046fd9995fc9d2d87bd0c0fa713ef13c69',
         '_src/locomotion/g1/xmls/scene_mjx_feetonly_flat_terrain.xml': '99b32be5b1a951d4ae148addcbe4ad0f4501fa25',
         '_src/locomotion/g1/xmls/g1_mjx_feetonly.xml': '4a7c00cdc92e245914d39b86b69b9329a26c35f5',
+        '_src/wrapper.py': '62e2823b80b692befe29e4640d0b7a816e52271c',
         '_src/mjx_env.py': '916c2f412a7a12568283f68eeb755e5d94ad9c83', '_src/gait.py': 'c54d046f6406115a65a3fd08b7db744691e73a7d', '_src/collision.py': '089cde36e2c22aa653f2d6ae67b178dfd82724f4',
     },
     'brax': {
