@@ -168,3 +168,6 @@ Owner explicitly GO complete distinct producer+collision identity, focused regre
 
 
 **Latest branch-local revision v2.4.0 (2026-12-09 ICT):** [IARL MASTER DIRECTIVE](CORE_RULES.md) Foundation-First restart on research/iarl-foundation-first, LF0–LF7; see newest CURRENT_STATE and ACTIVE_EXPERIMENT. R4 historical routes preserved. LF0 host-only source GO, no native/SGD/evaluation authority. Branch A ACTIVE/B HOLD.
+
+
+**Latest branch-local revision v2.4.1 (2026-12-09 ICT):** Foundation-First extended locomotion roadmap including LF3-T practical terrain and final LF8 fallen-state self-righting/stabilization/resume, LF9 integrated qualification. [CORE_RULES](CORE_RULES.md), newest CURRENT_STATE/ACTIVE_EXPERIMENT. LF0 host-only active; Branch B planned final skill, execution HOLD. No runtime authority.
