@@ -1,6 +1,7 @@
 """Read-only target dependency inventory. No native imports, model or training."""
 import hashlib
 import json
+import os
 import sys
 from importlib import metadata
 from importlib.machinery import PathFinder
@@ -161,6 +162,51 @@ def asset_inventory(package_root, groups=ASSET_GROUPS):
                 expected_count=sum(len(g[2]) for g in groups), actual_count=len(rows),
                 rows=rows, winners=winners, reasons=reasons, compiled_model_verified=False)
 
+# Exact historical launcher paths, independently rechecked against
+# m463_push_ppo_train.py ptr_clear_bootstrap; only root is the LF0 worktree.
+HOST_VENV='G1_M3_7_G1_MJX_GPU_ONE_STEP_V1/.venv_m37_jax0435_mjx327'
+HOST_OVERLAYS=(
+    'G1_M3_11E_PPO_CLOUDPICKLE_OVERLAY_V1/overlays/cloudpickle_20261107_111524_3962615',
+    'G1_M3_11D_PPO_GYM_ISOLATED_REPAIR_V1/overlays/wheels_20261107_111000_3952924',
+    'G1_M3_11C_PPO_MANIFEST_REPAIR_V1/overlays/wheels_20261107_110316_3940764',
+    'G1_M3_7_G1_MJX_GPU_ONE_STEP_V1/source/mujoco_playground_2025',
+)
+
+
+def host_bootstrap_paths(root):
+    root=Path(root).resolve()
+    base=root.parent
+    return base/HOST_VENV,tuple(base/p for p in HOST_OVERLAYS)+(root,)
+
+
+def host_bootstrap_identity(root,*,executable,prefix,environ):
+    """Pure path/environment preflight: no package/native import or dispatch."""
+    venv,paths=host_bootstrap_paths(root)
+    expected=venv/'bin/python3'
+    reasons=[]
+    # Do not resolve executable: venv Python can legitimately symlink to /usr/bin.
+    if Path(os.path.abspath(executable))!=expected or Path(prefix).resolve()!=venv.resolve():
+        reasons.append('PINNED_VENV_REQUIRED')
+    actual=environ.get('PYTHONPATH','').split(os.pathsep)
+    if (not all(actual) or [Path(p).resolve() for p in actual]!=[p.resolve() for p in paths]):
+        reasons.append('EXACT_OVERLAY_ORDER_REQUIRED')
+    for p in (venv,*paths):
+        if not p.is_dir():
+            reasons.append('MISSING_DIRECTORY:'+str(p))
+    if not expected.is_file() or not os.access(expected,os.X_OK):
+        reasons.append('MISSING_PINNED_PYTHON3')
+    if environ.get('PYTHONNOUSERSITE')!='1':
+        reasons.append('USER_SITE_NOT_DISABLED')
+    if any(k in environ for k in ('PYTHONHOME','LD_LIBRARY_PATH')):
+        reasons.append('INHERITED_BOOTSTRAP_OVERRIDE')
+    if environ.get('JAX_PLATFORMS')!='cpu':
+        reasons.append('HOST_CPU_REQUIRED')
+    return dict(status='HOST_BOOTSTRAP_MATCH' if not reasons else 'HOLD_HOST_BOOTSTRAP',
+                executable=str(executable),prefix=str(prefix),expected_executable=str(expected),
+                expected_prefix=str(venv),expected_pythonpath=[str(p) for p in paths],
+                actual_pythonpath=actual,reasons=reasons,native_verified=False,runtime_authorized=False)
+
+
 def inventory():
     forbidden={'jax','jaxlib','mujoco','mujoco_playground','brax','flax','optax'}
     if any(k.split('.')[0] in forbidden for k in sys.modules):
@@ -190,6 +236,12 @@ def inventory():
 
 
 if __name__=='__main__':
-    report=inventory()
+    if sys.argv[1:]==['--host-bootstrap']:
+        report=host_bootstrap_identity(Path(__file__).resolve().parents[2],executable=sys.executable,
+                                       prefix=sys.prefix,environ=os.environ)
+    elif not sys.argv[1:]:
+        report=inventory()
+    else:
+        raise SystemExit('LF0 source_inventory: unknown arguments')
     print(json.dumps(report,indent=2,sort_keys=True,allow_nan=False))
     sys.exit(bool(report['reasons']))

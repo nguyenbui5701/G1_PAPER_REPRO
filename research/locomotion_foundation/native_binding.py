@@ -1,5 +1,5 @@
 """Held native data adapters; dependency injection, no dispatch/import at module load."""
-from .learning_contract import contact_slip_array, command_hooks, residual_array, rollout_shape
+from .learning_contract import contact_slip_array, command_hooks, residual_array, rollout_shape, evidence_mode
 from .foundation_contract import cells, transition_cases
 
 
@@ -196,7 +196,7 @@ def fresh_boundary(jax,jp,reset,terminal_state,key,episode,closed):
     return jax.lax.cond(closed,yes,lambda args:args,(terminal_state,key,episode))
 
 
-def bound_class(projected_cls, jax, jp, mj, mjx, support, stage, tier, *, asset_root, base_env_cls, mjx_forward_module, expected_config_sha256, qualification_only=True):
+def bound_class(projected_cls, jax, jp, mj, mjx, support, stage, tier, *, asset_root, base_env_cls, mjx_forward_module, expected_config_sha256, qualification_only=True, raw_trace=False):
     """Return subclass of exact projected joystick. No construction here.
 
     Runtime loader/authority is deliberately absent. Constructor must use the
@@ -210,8 +210,7 @@ def bound_class(projected_cls, jax, jp, mj, mjx, support, stage, tier, *, asset_
         raise ValueError('LF0 exact config digest required')
     if file_witness(mjx_forward_module.__file__,PINS['mujoco']['mjx/_src/forward.py'])['status']!='MATCH':
         raise ValueError('LF0 Euler source identity')
-    if type(qualification_only) is not bool:
-        raise ValueError('LF0 evidence mode')
+    evidence_mode(qualification_only,raw_trace)
     if projected_cls.__mro__[2] is not base_env_cls:
         raise ValueError('unexpected projected base hierarchy')
 
@@ -234,6 +233,7 @@ def bound_class(projected_cls, jax, jp, mj, mjx, support, stage, tier, *, asset_
                 raise ValueError('LF0 requires exact Euler integration')
             self._mjx_model=mjx.put_model(self._mj_model)
             self.lf0_qualification_only=qualification_only
+            self.lf0_raw_trace=raw_trace
             self._post_init()
 
         def _post_init(self):
@@ -258,12 +258,12 @@ def bound_class(projected_cls, jax, jp, mj, mjx, support, stage, tier, *, asset_
             return self.lf0_target(action)[0]
 
         def _lf0_empty_substeps(self,sample):
-            return empty_substep_evidence(jp,sample,qualification_only=qualification_only)
+            return empty_substep_evidence(jp,sample,qualification_only=raw_trace)
 
         def _lf0_step_evidence(self,data,target):
             return euler_step_evidence(jax,jp,mjx_forward_module.forward,mjx_forward_module.euler,
                                        self.mjx_model,data,target,self.n_substeps,self._lf0_physical_sample,
-                                       qualification_only=qualification_only)
+                                       qualification_only=raw_trace)
 
         def _lf0_forward_view(self,data):
             return post_forward_witness(mjx.forward,self.mjx_model,data)
@@ -293,7 +293,8 @@ def collector_factory(jax,jp,types,env,lanes=8192,unroll=32, *, qualification_on
     No claim of VRAM or throughput feasibility. No cached first observation.
     """
     rollout_shape(lanes,unroll,qualification_only=qualification_only)
-    if qualification_only and lanes*unroll>512:
+    evidence_mode(qualification_only,env.lf0_raw_trace)
+    if env.lf0_raw_trace and lanes*unroll>512:
         raise ValueError('LF0 proposed raw trace shape bound')
     if env.lf0_qualification_only is not qualification_only:
         raise ValueError('collector/environment evidence mode mismatch')

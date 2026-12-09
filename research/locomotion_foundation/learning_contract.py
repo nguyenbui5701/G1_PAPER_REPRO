@@ -2,6 +2,17 @@
 import math
 
 
+def evidence_mode(qualification_only,raw_trace):
+    """Learning authority and telemetry shape are independent.
+    Compact ZERO-SGD qualification is not a production learner.
+    """
+    if type(qualification_only) is not bool or type(raw_trace) is not bool:
+        raise ValueError('evidence mode')
+    if raw_trace and not qualification_only:
+        raise ValueError('raw trace is qualification only')
+    return raw_trace
+
+
 def rollout_shape(lanes, unroll, *, qualification_only):
     """Source guard only; an approved admission must impose exact smaller caps."""
     from .foundation_contract import LANES, UNROLL

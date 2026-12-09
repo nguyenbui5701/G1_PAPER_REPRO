@@ -9,10 +9,9 @@ def rollout_qualification_caps(lanes,unroll,*,raw_trace):
     kernel launches, compile work, CPU references and parity reruns are
     separate; caller must account for them in the final contract.
     """
-    from .learning_contract import rollout_shape
+    from .learning_contract import rollout_shape,evidence_mode
     rollout_shape(lanes,unroll,qualification_only=True)
-    if type(raw_trace) is not bool:
-        raise ValueError('trace mode')
+    evidence_mode(True,raw_trace)
     if raw_trace and lanes*unroll>512:
         raise ValueError('raw qualification trace exceeds proposed shape bound')
     transitions=lanes*unroll

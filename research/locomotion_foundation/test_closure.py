@@ -154,6 +154,15 @@ class ClosureTest(unittest.TestCase):
         self.assertFalse(r['numerical_approved'])
         with self.assertRaises(ValueError): replay_reward_terms({'reward/a':1.},.02,('reward/a','reward/b'))
 
+    def test_compact_audit_is_not_production_authority(self):
+        from .learning_contract import evidence_mode,rollout_shape
+        self.assertFalse(evidence_mode(True,False))
+        self.assertTrue(evidence_mode(True,True))
+        self.assertFalse(evidence_mode(False,False))
+        self.assertEqual(rollout_shape(8192,32,qualification_only=True),(8192,32))
+        with self.assertRaises(ValueError): evidence_mode(False,True)
+        with self.assertRaises(ValueError): evidence_mode(True,1)
+
     def test_qualification_caps_count_resets_and_forwards(self):
         from .numerical_proposal import rollout_qualification_caps
         q=rollout_qualification_caps(16,32,raw_trace=True)
