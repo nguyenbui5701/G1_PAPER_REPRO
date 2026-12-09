@@ -124,6 +124,33 @@ def bind(root, *, nominal_treatment=False):
     return modules,result
 
 
+def static_guard_evidence(variant, root, joystick_source):
+    """Reinstate the original R4 guard/reducer/reader static binding inventory.
+
+    Compile the actual projected sources and bind callables only; never invoke
+    a guard on simulated data, construct an environment or call an optimizer.
+    """
+    steps,guards,life=variant.project_approved_identity_sources(root,joystick_source)
+    require(type(steps) is dict and type(guards) is dict and
+            {'native','coverage','ptr','state','reward','v1'}<=set(steps) and
+            {'legacy_ptr_batch_contract','legacy_ptr_r12_actual_batch_contract',
+             'legacy_ptr_clear_actual_batch_contract','iarl_actual_batch'}<=set(guards),
+            'PHYSICAL_SOURCE_INVENTORY')
+    sources={**{'step:'+k:v for k,v in steps.items()},
+             **{'guard:'+k:v for k,v in guards.items()},'dose_lifecycle':life}
+    for k,source in sources.items():
+        require(type(source) is str and bool(source.strip()),'PHYSICAL_SOURCE_'+k)
+        compile(source,'<R4 static '+k+'>','exec')
+    physical=variant.bind_approved_identity_guard(root,joystick_source)
+    reducer=variant.bind_approved_metric_reducer(root)
+    ln,tn=variant.bind_approved_legacy_reader(root)
+    require(all(callable(x) for x in (physical,reducer,ln['exposure'],ln['check_chunk'],
+            tn['ptr_clear_check_rows'],tn['ptr_clear_epoch_audit'])),'PHYSICAL_BIND')
+    return dict(source_sha256={k:hashlib.sha256(v.encode()).hexdigest() for k,v in sources.items()},
+                physical_guard_bound=True,metric_reducer_bound=True,legacy_reader_bound=True,
+                native_verified=False,production_authorized=False)
+
+
 def held_repair_namespace(root, joystick_source, *, nominal_treatment=False):
     """Compose the candidate graph with existing reliability projections.
 
@@ -133,6 +160,7 @@ def held_repair_namespace(root, joystick_source, *, nominal_treatment=False):
     from . import scphc_r4_reliability_gate as reliability
     modules,evidence=bind(root,nominal_treatment=nominal_treatment)
     learning=modules['scphc_r4_learning']; variant=modules['scphc_r4_variant']
+    evidence['guard_binding']=static_guard_evidence(variant,root,joystick_source)
     original_generator=variant.generated_approved_held_source
     def private_generator(raw):
         source,original=original_generator(raw)
