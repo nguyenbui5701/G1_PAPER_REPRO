@@ -45,17 +45,16 @@ print(r['status'])
                 with self.assertRaisesRegex(ValueError,'DEPENDENCY_PATH_MISMATCH'):
                     a.resolve_installed_sources(root/'other.py',train)
     def test_loaded_module_path_and_bytes(self):
-        import sys,tempfile,types
+        import tempfile,types
         from pathlib import Path
-        from unittest.mock import patch
         with tempfile.TemporaryDirectory() as d:
             root=Path(d);f=root/'m999_probe.py';f.write_bytes(b'x=1\n')
             module=types.ModuleType('m999_probe');module.__file__=str(f)
-            with patch.dict(sys.modules,{'m999_probe':module}):
-                a.verify_loaded_repo_sources(root,lambda *args:f.read_bytes())
-                with self.assertRaisesRegex(ValueError,'MODULE_BYTES'):
-                    a.verify_loaded_repo_sources(root,lambda *args:b'wrong')
-                module.__file__='/outside/m999_probe.py'
-                with self.assertRaisesRegex(ValueError,'MODULE_ROOT'):
-                    a.verify_loaded_repo_sources(root,lambda *args:b'wrong')
+            modules={'m999_probe':module}
+            a.verify_loaded_repo_sources(root,lambda *args:f.read_bytes(),modules=modules)
+            with self.assertRaisesRegex(ValueError,'MODULE_BYTES'):
+                a.verify_loaded_repo_sources(root,lambda *args:b'wrong',modules=modules)
+            module.__file__='/outside/m999_probe.py'
+            with self.assertRaisesRegex(ValueError,'MODULE_ROOT'):
+                a.verify_loaded_repo_sources(root,lambda *args:b'wrong',modules=modules)
 if __name__=='__main__':unittest.main()
