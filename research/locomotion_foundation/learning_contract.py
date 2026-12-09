@@ -93,3 +93,59 @@ def command_identity(expected, actor, critic, native, reward, next_expected, nex
     if any(type(row) is not tuple or len(row)!=3 or any(type(x) is not int for x in row) for row in rows):
         raise ValueError('command witness schema')
     return all(row==expected for row in rows[1:5]) and next_actor==next_critic==next_expected
+
+
+def contact_slip_array(jp, active, load, foot_velocity, surface_velocity, normal, complete):
+    """Fixed [2, slots] contact witness; padded inactive rows are ignored.
+
+    Contact IDs/geom pairs, actual solver normal loads, frame and completeness
+    must be established before calling. No native extraction is implied.
+    """
+    shape=active.shape
+    if (len(shape)!=2 or shape[0]!=2 or shape[1]<1 or active.dtype!=jp.bool_
+            or load.shape!=shape or load.dtype!=jp.float32
+            or complete.shape!=() or complete.dtype!=jp.bool_
+            or any(x.shape!=shape+(3,) or x.dtype!=jp.float32
+                   for x in (foot_velocity,surface_velocity,normal))):
+        raise ValueError('contact array schema')
+    mask=active[...,None]
+    f=jp.where(mask,foot_velocity,0)
+    s=jp.where(mask,surface_velocity,0)
+    n=jp.where(mask,normal,0)
+    load=jp.where(active,load,0)
+    norm=jp.linalg.norm(n,axis=-1)
+    unit=n/jp.where(norm>0,norm,1)[...,None]
+    rel=f-s
+    tangent=rel-jp.sum(rel*unit,axis=-1)[...,None]*unit
+    speed=jp.linalg.norm(tangent,axis=-1)
+    scale=jp.max(load,axis=-1)
+    weights=load/jp.where(scale>0,scale,1)[...,None]
+    total=jp.sum(weights,axis=-1)
+    average=jp.sum(weights*speed,axis=-1)/jp.where(total>0,total,1)
+    cost=jp.sum(average)
+    valid=(complete & jp.all(jp.isfinite(f)) & jp.all(jp.isfinite(s))
+           & jp.all(jp.isfinite(n)) & jp.all(jp.isfinite(load))
+           & jp.all(load>=0) & jp.all(~active | ((norm>0)&jp.isfinite(norm)))
+           & jp.all(jp.isfinite(speed)) & jp.all(~jp.any(active,axis=-1)|(total>0))
+           & jp.isfinite(cost))
+    return cost,valid
+
+
+def block_continuity(previous, current):
+    """Metadata-only proposed block contract, not checkpoint verification."""
+    keys={'lineage','snapshot','parent','block','env_steps','optimizer_updates'}
+    for row in (previous,current):
+        if type(row) is not dict or set(row)!=keys:
+            raise ValueError('block schema')
+        if not all(_digest(row[k]) for k in ('lineage','snapshot')):
+            raise ValueError('block digest')
+        if any(type(row[k]) is not int or row[k]<0 for k in ('block','env_steps','optimizer_updates')):
+            raise ValueError('block counters')
+        if row['block']==0 and (row['parent'] is not None or row['env_steps']!=0 or row['optimizer_updates']!=0):
+            raise ValueError('initial block identity')
+        if row['block']>0 and not _digest(row['parent']):
+            raise ValueError('parent digest')
+    return (previous['lineage']==current['lineage'] and previous['snapshot']==current['parent']
+            and previous['snapshot']!=current['snapshot'] and current['block']==previous['block']+1
+            and current['env_steps']-previous['env_steps']==9961472
+            and current['optimizer_updates']-previous['optimizer_updates']==1520)

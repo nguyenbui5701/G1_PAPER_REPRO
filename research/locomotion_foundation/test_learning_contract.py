@@ -19,3 +19,11 @@ class LearningContractTest(unittest.TestCase):
         for field, value in [('restore','M37'),('env_steps',False),('optimizer_updates',1),('actor_rng',r['critic_rng'])]:
             with self.assertRaises(ValueError):
                 scratch_receipt({**r,field:value})
+
+    def test_block_continuity(self):
+        from .learning_contract import block_continuity
+        a=dict(lineage='a'*64,snapshot='b'*64,parent=None,block=0,env_steps=0,optimizer_updates=0)
+        b=dict(lineage='a'*64,snapshot='c'*64,parent='b'*64,block=1,env_steps=9961472,optimizer_updates=1520)
+        self.assertTrue(block_continuity(a,b))
+        for field,value in [('parent','d'*64),('lineage','e'*64),('env_steps',9961471),('optimizer_updates',0)]:
+            self.assertFalse(block_continuity(a,{**b,field:value}))
