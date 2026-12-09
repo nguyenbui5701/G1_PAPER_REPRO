@@ -76,9 +76,9 @@ def project_worker(source):
     return candidate
 
 
-def held_namespace(root,joystick_source):
+def held_namespace(root,joystick_source,*,learning_module=None):
     from . import scphc_r4_snapshot as snapshot
-    ns,src=snapshot.held_namespace(root,joystick_source);src=dict(src)
+    ns,src=snapshot.held_namespace(root,joystick_source,learning_module=learning_module);src=dict(src)
     src['ptr_clear_lat_worker']=project_worker(src['ptr_clear_lat_worker'])
     ns['r4_latched_writer_factory']=LatchedReportWriter
     exec(compile(src['ptr_clear_lat_worker'],'<R4 reliability HELD>','exec'),ns)
