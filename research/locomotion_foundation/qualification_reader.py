@@ -1,10 +1,9 @@
 """Independent host qualification composition and fullstate artifact integrity."""
 import hashlib
-import json
 import math
 from pathlib import Path
 from .foundation_contract import (cells,transition_cases,steady_trial,transition_trial,
-                                  round_screen,consecutive_steady_screens, HORIZON,
+                                  round_screen, HORIZON,
                                   BLOCK_TRANSITIONS,BLOCK_UPDATES,MAX_BLOCKS)
 
 
@@ -87,3 +86,28 @@ def proposed_budget(stage,tier):
                 max_stage_blocks=MAX_BLOCKS[stage],steady_trials=n*32,transition_trials=t*32,
                 eval_physical_cap=(n+t)*32*HORIZON,eval_reset_cap=(n+t)*32,
                 numerical_approved=False,runtime_authorized=False)
+
+
+def integrated_screen(stage,tier,seeds,steady,transitions,gait):
+    """Prospective screen; transition uses 90% windows, same cell counts.
+    
+    Raw gait measurements required for every complete steady trial. Thresholds
+    for slip/transfer/smoothness remain unresolved, so no integrated PASS.
+    """
+    result=replay_round(stage,tier,seeds,steady,transitions)
+    expected={key for key,rows in steady.items() if steady_trial(key[0],rows)[0]=='complete'}
+    if set(gait)-expected:
+        raise ValueError('unexpected gait rows')
+    result['gait_missing']=len(expected-set(gait))
+    result['gait']={key:gait_metrics(rows) for key,rows in gait.items()}
+    ts={}
+    for case in transition_cases(stage,tier):
+        trials=[result['transition'][(case,s)] for s in seeds if (case,s) in result['transition']]
+        quality=sum(t['status']=='complete' and not t['hard'] and min(t['strict_windows'])>=9 for t in trials)
+        complete=sum(t['status']=='complete' for t in trials)
+        ts[case]=dict(complete=complete,quality=quality,screen_pass=len(trials)==32 and complete>=31 and quality>=29
+                      and all(not t['hard'] and t['status'] not in ('invalid','censored') for t in trials))
+    result['transition_screen_proposed']=ts
+    result['mirror_screen_proposed']=all(v<=.05 for v in result['mirror_gap'].values())
+    result['integrated_pass']=None
+    return result
