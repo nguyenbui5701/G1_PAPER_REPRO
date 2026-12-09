@@ -13,19 +13,20 @@ def req(ok, label):
     if not ok: raise ValueError('R4_NOMINAL_'+label)
 
 
-def target(xp, profile, epoch):
-    """25% lane opportunity, balanced directions and parity; not a tick quota."""
+def target(xp, profile, age, epoch):
+    """25% lane opportunity in first command block only, not a tick quota."""
     i=xp.int32
     req(profile.ndim in (1,2) and profile.dtype==i and 0<profile.shape[0]<=8192,'PROFILE')
+    req(age.shape==profile.shape and age.dtype==i,'AGE_SCHEMA')
     ep=xp.asarray(epoch)
     req(ep.shape==() and ep.dtype==i,'EPOCH_SCHEMA')
     lane=xp.arange(profile.shape[0],dtype=i)
     if profile.ndim==2: lane=lane[:,None]
     residue=(lane+(ep-i(1))*i(4))%i(16)
     left=((residue<2)&((ep%2)==1))|((residue>=2)&(residue<4)&((ep%2)==0))
-    selected=(profile==0)&(residue<4)
+    selected=(profile==0)&(residue<4)&(age>=0)&(age<=500)
     ids=xp.where(selected,xp.where(left,i(5),i(7)),i(-1))
-    bad=(ep<1)|(ep>6)|xp.any((profile<0)|(profile>5))
+    bad=(ep<1)|(ep>6)|xp.any((profile<0)|(profile>5))|xp.any((age<0)|(age>1000))
     return ids,bad
 
 
@@ -34,8 +35,12 @@ def command(xp, ids):
     return xp.stack((z,xp.where(ids==5,f(.35),f(-.35)),z),axis=-1)
 
 
-def apply(xp, prepared, epoch):
-    p=prepared['original_preview']['ext_pre_profile']; ids,bad=target(xp,p,epoch)
+def apply(xp, prepared, info, epoch):
+    preview=prepared['original_preview'];p=preview['ext_pre_profile']
+    boundary=preview['h4_boundary'];age=info['m463_age']
+    req(boundary.shape==age.shape==p.shape and boundary.dtype==age.dtype==xp.int32,'PRE_AGE_SCHEMA')
+    age=xp.where(boundary==1,xp.int32(0),age)
+    ids,bad=target(xp,p,age,epoch)
     c=prepared['command']; obs=prepared['obs']; f=xp.float32
     req(c.shape==p.shape+(3,) and c.dtype==f and p.ndim==1,'PRE_COMMAND')
     req(all(obs[k].ndim==2 and obs[k].shape[0]==p.shape[0] and obs[k].shape[1]>=12 and obs[k].dtype==f for k in ('state','privileged_state')),'OBS')
@@ -48,21 +53,22 @@ def apply(xp, prepared, epoch):
 
 
 def row_bad(xp, actual, actor, critic, epoch):
-    p=actual['ext_pre_profile']; ids,bad=target(xp,p,epoch); sh=p.shape
+    p=actual['ext_pre_profile']; age=actual['h4_age'];ids,bad=target(xp,p,age,epoch); sh=p.shape
     native=xp.stack([actual['ptr_pre_native_'+str(j)] for j in range(3)],axis=-1)
     req(native.shape==sh+(3,) and native.dtype==xp.float32 and all(v.shape[:-1]==sh and v.shape[-1]>=12 and v.dtype==xp.float32 for v in (actor,critic)),'ROW_SCHEMA')
-    fields=('r4_variant','m463_no_push','m463_event','h4_motion','h4_actor_motion')
+    fields=('r4_variant','m463_no_push','m463_event','h4_motion','h4_actor_motion','h4_refresh','ptr_pre_step')
     req(all(actual[k].shape==sh and actual[k].dtype==xp.int32 for k in fields),'ROW_FIELDS')
     want=command(xp,ids); selected=ids>=0; nominal=p==0
     fail=nominal&((actual['r4_variant']!=0)|(actual['m463_no_push']!=1)|(actual['m463_event']!=0))
     fail=fail|(selected&((actual['h4_motion']!=ids)|(actual['h4_actor_motion']!=ids)))
+    fail=fail|(selected&((actual['ptr_pre_step']!=age)|(actual['h4_refresh']!=(age==500))))
     for v in (native,actor[...,9:12],critic[...,9:12]):fail=fail|(selected&xp.any(v!=want,axis=-1))
     return fail|bad
 
 
 def reduce(xp,x,actor,critic,epoch,ctrlrange,limited,*,accepted):
     """Lane-major actual rows; compact additive evidence before SGD guard."""
-    p=x['ext_pre_profile'];ids,bad=target(xp,p,epoch);sh=p.shape; i=xp.int32; f=xp.float32
+    p=x['ext_pre_profile'];ids,bad=target(xp,p,x['h4_age'],epoch);sh=p.shape; i=xp.int32; f=xp.float32
     req(p.ndim==2 and accepted.shape==() and accepted.dtype==xp.bool_,'REDUCE_SCHEMA')
     req(ctrlrange.shape==(29,2) and ctrlrange.dtype==f and limited.shape==(29,) and limited.dtype==xp.bool_,'MODEL')
     q=x['q4_request'];v=x['q4_velocity'];req(q.shape==sh+(29,) and v.shape==sh+(3,) and q.dtype==v.dtype==f,'NATIVE')
@@ -109,7 +115,7 @@ def project(sources):
     out=dict(sources)
     v=out['scphc_r4_variant.py'];l=out['scphc_r4_learning.py']
     for a,b in (
-        ("    bad=q['bad']|invalid|", "    q=_r4_nominal.apply(xp,q,epoch)\n    bad=q['bad']|invalid|"),
+        ("    bad=q['bad']|invalid|", "    q=_r4_nominal.apply(xp,q,info,epoch)\n    bad=q['bad']|invalid|"),
         ('def approved_row_binding(xp,prepared,actual,actor,critic):','def approved_row_binding(xp,prepared,actual,actor,critic,*,epoch):'),
         ("    bad=q['bad']|(ids!=got)|prepared['bad']", "    bad=q['bad']|(ids!=got)|prepared['bad']|_r4_nominal.row_bad(xp,actual,actor,critic,epoch)"),
         ('bad=approved_row_binding(xp,prepared,actual,actor,critic)','bad=approved_row_binding(xp,prepared,actual,actor,critic,epoch=epoch)')):
