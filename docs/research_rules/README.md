@@ -171,3 +171,6 @@ Owner explicitly GO complete distinct producer+collision identity, focused regre
 
 
 **Latest branch-local revision v2.4.1 (2026-12-09 ICT):** Foundation-First extended locomotion roadmap including LF3-T practical terrain and final LF8 fallen-state self-righting/stabilization/resume, LF9 integrated qualification. [CORE_RULES](CORE_RULES.md), newest CURRENT_STATE/ACTIVE_EXPERIMENT. LF0 host-only active; Branch B planned final skill, execution HOLD. No runtime authority.
+
+
+**Latest branch-local revision v2.4.2 (2026-12-09 ICT):** [Integrated LF0 design](LF0_DESIGN.md) unifies physical/reset, reward, balanced command, scratch PPO and prospective qualification/budgets. CORE_RULES v2.4.2, use python3 in pinned environment; target source inventory requested. LF0 ACTIVE, runtime HOLD.
