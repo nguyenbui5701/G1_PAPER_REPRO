@@ -239,11 +239,18 @@ def read_rollout_evidence(path,receipt,*,stage,tier,lanes,unroll,max_bytes,expec
             raise ValueError('terminal command was refreshed')
         if not closed and next_cmd!=successor:
             raise ValueError('live successor command mismatch')
+        if not closed and tick<499:
+            expected_next=[x/25000 for x in transition_numerator(plan,tick+1)]
+            if any(abs(a-b)>command_tolerance for a,b in zip(successor,expected_next)):
+                raise ValueError('live successor plan mismatch')
         if t==0 and (episode!=0 or tick!=0):
             raise ValueError('not a fresh audit')
-        if t and (episode,tick,command)!=previous:
-            raise ValueError('cross-row lifecycle')
-        previous=(succ_ep,succ_tick,successor)
+        if t:
+            if (episode,tick,command)!=previous[:3]:
+                raise ValueError('cross-row lifecycle')
+            if previous[3] is not None and (kind,slot)!=previous[3]:
+                raise ValueError('assignment changed without refresh')
+        previous=(succ_ep,succ_tick,successor,(kind,slot) if not closed and tick<499 else None)
         if ex['lf0_valid'] is not True or any(abs(x)>1 for x in vector(row['action'],29)):
             raise ValueError('rollout validity/action')
         target=vector(ex['lf0_target'],29)
