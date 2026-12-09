@@ -1,0 +1,14 @@
+{
+  "decision": "OWNER_APPROVED_NDC1_INTEGRATION_BEFORE_B8",
+  "date": "2026-12-09",
+  "accepted_static_head": "5bfc530d209012b6c738758e01cc5f4f93943058",
+  "numerical_contract_blob": "f7c9d35b7cef48b3650b81b73731e0a0253ea2d8",
+  "numerical_approved": true,
+  "empirical_b8_exception_approved": true,
+  "b8_closed": false,
+  "scope": "COMPLETE_AND_REVIEW_DISTINCT_LIVE_ROUTE",
+  "training_marker_issued": false,
+  "production_authorized": false,
+  "promotion_authorized": false,
+  "owner_text": "OWNER GO — V1-SCPHC R4-NDC1 — Integrated Learning Reliability Repair & Motion-Conditioned Curriculum Correction. Chấp thuận kết quả Exact Target Static Admission PASS tại 5bfc530. Chấp thuận numerical contract NDC1, Pure Lateral Right Bridge và bounded candidate-only learning trước empirical B8 closure. Giữ nguyên 29.884.416 training transitions, 4.560 optimizer updates, 12.000 internal evaluation transitions, 392 exposure gates và 14 scientific gates. Cho phép hoàn thiện distinct producer, supervisor, independent reader, native factory và launcher, tích hợp typed restore, actuator mapping, storage durability, overflow provenance và epoch-3 research snapshot. Bảo toàn Original V1, M37 và toàn bộ resource limits. Không preparation native riêng, không retry, không resume L1, không CTRL, calibration, holdout hoặc promotion. Chỉ cấp distinct one-use training marker sau khi toàn bộ live execution route được review và đáp ứng exact admission."
+}
