@@ -61,6 +61,24 @@ def project_joystick(raw):
     return source
 
 
+# Additional held integration projection, separate from historical 12-anchor receipt.
+BINDING_ANCHORS = (
+    ("        \"lf0_assignment\": assignment,\n", "        \"lf0_assignment\": assignment,\n        \"lf0_used_command\": cmd,\n        \"lf0_slip\": jp.float32(0),\n        \"lf0_contact_valid\": jp.array(True),\n"),
+    ("    state.info[\"motor_targets\"] = motor_targets\n", "    integrated_data = data\n    data = self._lf0_forward_view(integrated_data)\n    state.info[\"motor_targets\"] = motor_targets\n    state.info[\"lf0_used_command\"] = state.info[\"command\"]\n"),
+    ("    contact_filt = contact | state.info[\"last_contact\"]\n", "    slip, slip_valid = self._lf0_slip_witness(data)\n    state.info[\"lf0_slip\"] = slip\n    state.info[\"lf0_contact_valid\"] = slip_valid\n    contact_filt = contact | state.info[\"last_contact\"]\n"),
+    ("        \"feet_slip\": self._cost_feet_slip(data, contact, info),", "        \"feet_slip\": info[\"lf0_slip\"],"),
+    ("    state = state.replace(data=data, obs=obs, reward=reward, done=done)", "    state = state.replace(data=integrated_data, obs=obs, reward=reward, done=done)"),
+)
+
+
+def project_bound_joystick(raw):
+    source=project_joystick(raw)
+    for old,new in BINDING_ANCHORS:
+        source=replace_unique(source,old,new)
+    ast.parse(source)
+    compile(source,'<held-bound-lf0-projection>','exec')
+    return source
+
 
 PPO_SHA256 = 'e20613d42bf0868a13003e0312998816cc8d3593bb5ccaf9f1d070fd09c44bd7'
 PPO_AUDIT_ANCHORS = (
@@ -98,11 +116,12 @@ def review_installed():
     path = Path(spec.origin).resolve().parent / '_src/locomotion/g1/joystick.py'
     raw = path.read_bytes()
     source = project_joystick(raw)
+    bound = project_bound_joystick(raw)
     br = PathFinder.find_spec('brax', sys.path)
     if br is None or not br.origin:
         raise ValueError('Brax source missing')
     ppo = audit_ppo((Path(br.origin).resolve().parent / 'training/agents/ppo/train.py').read_bytes())
-    return dict(ppo_audit=ppo,status='HELD_SOURCE_PROJECTION_ONLY', source_sha256=JOYSTICK_SHA256,
+    return dict(ppo_audit=ppo,bound_projection_sha256=hashlib.sha256(bound.encode()).hexdigest(),binding_anchor_count=len(BINDING_ANCHORS),status='HELD_SOURCE_PROJECTION_ONLY', source_sha256=JOYSTICK_SHA256,
                 projected_sha256=hashlib.sha256(source.encode()).hexdigest(),
                 anchor_count=len(ANCHORS), missing_bindings=['assignment','advance','targets','contact_slip','fresh_reset_wrapper'],
                 native_verified=False,numerical_approved=False,runtime_authorized=False)

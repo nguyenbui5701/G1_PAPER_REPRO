@@ -96,3 +96,144 @@ def fresh_boundary(jax,jp,reset,terminal_state,key,episode,closed):
         rng,reset_key=jax.random.split(rng)
         return reset(reset_key),rng,ep+jp.int32(1)
     return jax.lax.cond(closed,yes,lambda args:args,(terminal_state,key,episode))
+
+
+def bound_class(projected_cls, jax, jp, mj, mjx, support, stage, tier):
+    """Return subclass of exact projected joystick. No construction here.
+
+    Runtime loader/authority is deliberately absent. Constructor must use the
+    pinned flat model and separately approved config. No upstream modification.
+    """
+    from .model_binding import compiled_witness
+
+    class BoundLF0(projected_cls):
+        def _post_init(self):
+            super()._post_init()
+            if (self._config.push_config.enable or self._config.restricted_joint_range
+                or self._config.episode_length!=1000 or self._config.action_repeat!=1
+                or self._config.ctrl_dt!=.02 or self._config.sim_dt!=.002):
+                raise ValueError('unqualified LF0 config')
+            self.lf0_model_witness=compiled_witness(mj,self.mj_model)
+            self.lf0_assign,self.lf0_advance,self.lf0_target=bind_command_and_targets(
+                jax,jp,stage,tier,self.lf0_model_witness)
+
+        def _lf0_assign(self,key):
+            return self.lf0_assign(key)
+
+        def _lf0_advance(self,info,closed):
+            return self.lf0_advance(info,closed)
+
+        def _lf0_targets(self,action):
+            return self.lf0_target(action)[0]
+
+        def _lf0_forward_view(self,data):
+            return post_forward_witness(mjx.forward,self.mjx_model,data)
+
+        def _lf0_slip_witness(self,data):
+            w=mjx_contact_witness(jax,jp,support,self.mjx_model,data,self.lf0_model_witness['geom_ids'])
+            return w['slip'],w['valid']
+
+        def _lf0_contact_slip(self,data,contact):
+            return self._lf0_slip_witness(data)[0]
+
+        def step(self,state,action):
+            # The collector must precheck every lane before this pure step.
+            state=state.replace(info=dict(state.info),metrics=dict(state.metrics))
+            return super().step(state,action)
+
+    return BoundLF0
+
+
+def collector_factory(jax,jp,types,env,lanes=8192,unroll=32):
+    """Held single-device collector: actual source data, no train dispatch.
+
+    Whole-batch host guards before native step, fresh reset on actual closure.
+    No claim of VRAM or throughput feasibility. No cached first observation.
+    """
+    from .foundation_contract import LANES,UNROLL
+    if (lanes,unroll)!=(LANES,UNROLL):
+        raise ValueError('collector contract')
+    reset=jax.jit(jax.vmap(env.reset))
+    step=jax.jit(jax.vmap(env.step))
+    targets=jax.jit(jax.vmap(env.lf0_target))
+
+    def finite(tree):
+        return all(bool(jp.all(jp.isfinite(x))) for x in jax.tree_util.tree_leaves(tree)
+                   if hasattr(x,'dtype') and jp.issubdtype(x.dtype,jp.inexact))
+
+    def command_expected(assignment):
+        plan=assignment['plan']
+        tick=assignment['tick']
+        a,b,c=plan[:,0],plan[:,1],plan[:,2]
+        first=jp.clip(tick-99,0,25)[:,None]
+        second=jp.clip(tick-299,0,25)[:,None]
+        num=jp.where((tick<300)[:,None],(25-first)*a+first*b,(25-second)*b+second*c)
+        return num.astype(jp.float32)/jp.float32(25000)
+
+    def obs_ok(state):
+        expected=command_expected(state.info['lf0_assignment'])
+        return (jp.all(jp.abs(state.info['command']-expected)<=1e-7,axis=-1)
+                &jp.all(state.obs['state'][:,9:12]==state.info['command'],axis=-1)
+                &jp.all(state.obs['privileged_state'][:,9:12]==state.info['command'],axis=-1))
+
+    def reset_ok(state):
+        q=state.data.qpos
+        return (jp.all(q[:,7:]>=jp.asarray([r['joint_range'][0] for r in env.lf0_model_witness['rows']]),axis=-1)
+                &jp.all(q[:,7:]<=jp.asarray([r['joint_range'][1] for r in env.lf0_model_witness['rows']]),axis=-1)
+                &jp.all(state.data.ctrl==q[:,7:],axis=-1)
+                &jp.all(state.info['motor_targets']==state.data.ctrl,axis=-1)
+                &jp.all(state.info['last_act']==0,axis=-1)
+                &(state.info['lf0_assignment']['tick']==0)&(state.info['step']==0)&obs_ok(state))
+
+    def init(key):
+        key,kr,kk=jax.random.split(key,3)
+        state=reset(jax.random.split(kr,lanes))
+        if not finite(state) or not bool(jp.all(reset_ok(state))):
+            raise ValueError('invalid initial reset')
+        return dict(state=state,reset_keys=jax.random.split(kk,lanes),episodes=jp.zeros(lanes,jp.int32))
+
+    def reset_closed(state,keys,episodes,closed):
+        def one(args):
+            s,k,e,d=args
+            return fresh_boundary(jax,jp,env.reset,s,k,e,d)
+        return jax.lax.map(one,(state,keys,episodes,closed))
+    reset_closed=jax.jit(reset_closed)
+
+    def collect(carry,policy,key):
+        state,keys,episodes=carry['state'],carry['reset_keys'],carry['episodes']
+        samples=[]
+        for _ in range(unroll):
+            key,draw=jax.random.split(key)
+            if not finite(state) or not bool(jp.all(obs_ok(state))):
+                raise ValueError('stale pre observation')
+            action,extras=policy(state.obs,draw)
+            requested,valid=targets(action)
+            if not bool(jp.all(valid)) or not finite(extras):
+                raise ValueError('invalid action before native')
+            before=state.info['command']
+            terminal=step(state,action)
+            timeout=(terminal.info['step']>=1000)&(terminal.done==0)
+            closed=(terminal.done!=0)|timeout
+            witness=(terminal.info['lf0_contact_valid']
+                     &jp.all(terminal.info['lf0_used_command']==before,axis=-1)
+                     &jp.all(terminal.data.ctrl==requested,axis=-1)
+                     &jp.all(terminal.info['motor_targets']==requested,axis=-1)
+                     &jp.all(terminal.info['push']==0,axis=-1)
+                     &obs_ok(terminal))
+            if not finite(terminal) or not bool(jp.all(witness)):
+                raise ValueError('invalid native witness before SGD')
+            # Preserve true terminal obs/reward and mask; never give reset as recovery.
+            samples.append(types.Transition(observation=state.obs,action=action,
+                         reward=terminal.reward,discount=(~closed).astype(jp.float32),
+                         next_observation=terminal.obs,
+                         extras={'policy_extras':extras,'state_extras':{'truncation':timeout.astype(jp.float32)}}))
+            if bool(jp.any(closed)):
+                state,keys,episodes=reset_closed(terminal,keys,episodes,closed)
+                if not finite(state) or not bool(jp.all(~closed|reset_ok(state))):
+                    raise ValueError('invalid fresh reset')
+            else:
+                state=terminal
+        data=jax.tree_util.tree_map(lambda *xs:jp.stack(xs,axis=1),*samples)
+        return dict(state=state,reset_keys=keys,episodes=episodes),data,jp.ones((lanes,unroll),jp.bool_)
+
+    return init,collect
