@@ -116,3 +116,95 @@ def verify_device_roundtrip(jax,np,serialization,template,path,receipt,device):
     if not witness['exact']:
         raise ValueError('device fullstate roundtrip')
     return restored,witness
+
+
+# MJX Data/Contact are JAX dataclasses, not Flax serialization registrations.
+# Serialize dynamic leaves explicitly; a trusted typed template supplies static
+# metadata. The reader never imports pickle or instantiates untrusted types.
+LEAF_MAGIC=b'LF0LEAF1\n'
+
+
+def leaf_packet(jax,np,state,max_bytes):
+    import json,struct
+    pairs,structure=jax.tree_util.tree_flatten_with_path(state)
+    header=dict(structure_sha256=hashlib.sha256(str(structure).encode()).hexdigest(),leaves=[])
+    buffers=[]
+    size=0
+    for path,value in pairs:
+        a=np.asarray(value)
+        if a.dtype.kind not in 'biufc' or not np.isfinite(a).all():
+            raise ValueError('snapshot leaf dtype/value')
+        name=jax.tree_util.keystr(path)
+        raw=a.tobytes(order='C')
+        size+=len(raw)
+        if size>max_bytes: raise ValueError('snapshot cap')
+        header['leaves'].append(dict(path=name,dtype=a.dtype.str,shape=list(a.shape),bytes=len(raw),
+                                     sha256=hashlib.sha256(raw).hexdigest()))
+        buffers.append(raw)
+    meta=json.dumps(header,sort_keys=True,separators=(',',':'),allow_nan=False).encode()
+    if len(meta)>max_bytes or len(LEAF_MAGIC)+8+len(meta)+size>max_bytes:
+        raise ValueError('snapshot cap')
+    return LEAF_MAGIC+struct.pack('>Q',len(meta))+meta+b''.join(buffers)
+
+
+def decode_leaf_packet(np,raw):
+    import json,struct
+    if not raw.startswith(LEAF_MAGIC) or len(raw)<len(LEAF_MAGIC)+8:
+        raise ValueError('snapshot magic')
+    pos=len(LEAF_MAGIC)
+    n=struct.unpack('>Q',raw[pos:pos+8])[0]
+    pos+=8
+    if not 0<n<=len(raw)-pos:
+        raise ValueError('snapshot header size')
+    meta=raw[pos:pos+n]
+    header=json.loads(meta)
+    if (type(header) is not dict or set(header)!={'structure_sha256','leaves'}
+        or json.dumps(header,sort_keys=True,separators=(',',':'),allow_nan=False).encode()!=meta):
+        raise ValueError('snapshot header')
+    pos+=n
+    arrays={}
+    for row in header['leaves']:
+        if type(row) is not dict or set(row)!={'path','dtype','shape','bytes','sha256'}:
+            raise ValueError('snapshot leaf header')
+        path=row['path']; shape=row['shape']; count=row['bytes']
+        if type(path) is not str or path in arrays or type(shape) is not list or any(type(x) is not int or x<0 for x in shape):
+            raise ValueError('snapshot leaf identity')
+        dt=np.dtype(row['dtype'])
+        if dt.kind not in 'biufc' or type(count) is not int or count!=__import__('math').prod(shape)*dt.itemsize or count>len(raw)-pos:
+            raise ValueError('snapshot leaf bounds')
+        buf=raw[pos:pos+count]
+        pos+=count
+        if hashlib.sha256(buf).hexdigest()!=row['sha256']:
+            raise ValueError('snapshot leaf digest')
+        a=np.frombuffer(buf,dtype=dt).reshape(shape)
+        if not np.isfinite(a).all(): raise ValueError('snapshot leaf finite')
+        arrays[path]=a
+    if pos!=len(raw) or not arrays: raise ValueError('snapshot trailing bytes')
+    return header,arrays
+
+
+class TypedLeafSerializer:
+    """Adapter for existing snapshot interface, explicit leaf format."""
+    def __init__(self,jax,np,max_bytes):
+        self.jax,self.np,self.max_bytes=jax,np,max_bytes
+
+    def to_bytes(self,state):
+        return leaf_packet(self.jax,self.np,state,self.max_bytes)
+
+    def from_bytes(self,template,raw):
+        if len(raw)>self.max_bytes: raise ValueError('snapshot cap')
+        header,arrays=decode_leaf_packet(self.np,raw)
+        pairs,structure=self.jax.tree_util.tree_flatten_with_path(template)
+        if header['structure_sha256']!=hashlib.sha256(str(structure).encode()).hexdigest():
+            raise ValueError('snapshot static identity')
+        values=[]
+        paths=[]
+        for path,value in pairs:
+            name=self.jax.tree_util.keystr(path); paths.append(name)
+            a=arrays[name]
+            old=self.np.asarray(value)
+            if a.dtype!=old.dtype or a.shape!=old.shape:
+                raise ValueError('snapshot template leaf mismatch')
+            values.append(type(value)(a.item()) if type(value) in (int,float,bool) else a.copy())
+        if paths!=list(arrays): raise ValueError('snapshot leaf inventory')
+        return self.jax.tree_util.tree_unflatten(structure,values)

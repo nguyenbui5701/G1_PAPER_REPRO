@@ -598,3 +598,127 @@ def read_compact_evidence(path,receipt,*,stage,tier,lanes,unroll,max_bytes,
                 logical_forwards=11*n+lanes+resets,compact_schema_pass=True,
                 independent_physical_replay=False,integrated_pass=None,numerical_approved=False,
                 runtime_authorized=False)
+
+
+def replay_reset_pair(np,cpu,device,model,limits):
+    """Independent contact pairing by geometry and point, not slot order.
+
+    Require a unique perfect matching within the prospective point tolerance.
+    Ambiguity is HOLD, not an arbitrary nearest-neighbor selection.
+    """
+    keys=('reset_quat_error','reset_min_height','reset_max_tilt_deg','reset_max_penetration',
+          'reset_min_load_bw','contact_point','contact_distance','contact_load_bw','contact_tangent',
+          'reset_qacc_abs','reset_qacc_rel')
+    if any(type(limits[k]) not in (float,int) or not math.isfinite(limits[k]) or limits[k]<0 for k in keys):
+        raise ValueError('reset tolerance')
+    for k in ('qpos','qvel','ctrl','act','time'):
+        if not np.array_equal(np.asarray(cpu['initial'][k],dtype=np.float32),np.asarray(device[k],dtype=np.float32)):
+            raise ValueError('CPU/MJX initial '+k)
+    if not np.all(np.asarray(cpu['initial']['qacc_warmstart'])==0):
+        raise ValueError('CPU reset warmstart')
+    if cpu['finite'] is not True or device['finite'] is not True:
+        raise ValueError('nonfinite reset')
+    q=np.asarray(device['qpos'])
+    w,x,y,z=q[3:7]
+    norm=float(np.linalg.norm(q[3:7]))
+    if norm<=0: raise ValueError('reset quaternion')
+    tilt=math.degrees(math.acos(max(-1.,min(1.,1-2*(x*x+y*y)/(norm*norm)))))
+    if abs(norm-1)>limits['reset_quat_error'] or q[2]<limits['reset_min_height'] or tilt>limits['reset_max_tilt_deg']:
+        raise ValueError('reset pose feasibility')
+    for i,r in enumerate(model['rows']):
+        for field in ('control_range','joint_range'):
+            lo,hi=np.asarray(r[field],dtype=np.float32)
+            if not lo<=q[i+7]<=hi: raise ValueError('reset joint range')
+    acc1=np.asarray(cpu['qacc']); acc2=np.asarray(device['qacc'])
+    if acc1.shape!=(35,) or acc2.shape!=(35,) or not np.isfinite(acc1).all() or not np.isfinite(acc2).all():
+        raise ValueError('reset acceleration shape')
+    if not np.all(np.abs(acc1-acc2)<=limits['reset_qacc_abs']+limits['reset_qacc_rel']*np.maximum(np.abs(acc1),np.abs(acc2))):
+        raise ValueError('reset acceleration parity')
+    left=[r for r in cpu['contacts'] if r['efc_address']>=0]
+    right=device['contacts']
+    bw=model['mass']*abs(model['gravity'][2])
+    if bw<=0 or not math.isfinite(bw) or len(left)!=len(right) or not left:
+        raise ValueError('reset active contact inventory')
+    def pair(r): return tuple(sorted(r['geom']))
+    options=[[j for j,b in enumerate(right) if pair(a)==pair(b) and np.linalg.norm(np.asarray(a['point'])-b['point'])<=limits['contact_point']] for a in left]
+    solutions=[]
+    def search(i,used,order):
+        if len(solutions)>1:return
+        if i==len(left):
+            solutions.append(order);return
+        for j in options[i]:
+            if j not in used: search(i+1,used|{j},order+[j])
+    search(0,set(),[])
+    if len(solutions)!=1: raise ValueError('reset contact match absent/ambiguous')
+    loads=[0.,0.]
+    allowed={tuple(sorted((model['geom_ids']['floor'],model['geom_ids'][k]))) for k in ('left_foot','right_foot')}
+    for a,j in zip(left,solutions[0]):
+        b=right[j]
+        if pair(a) not in allowed: raise ValueError('reset non-foot contact')
+        if min(a['distance'],b['distance']) < -limits['reset_max_penetration']:
+            raise ValueError('reset penetration')
+        if abs(a['distance']-b['distance'])>limits['contact_distance'] or abs(a['tangent_speed']-b['tangent_speed'])>limits['contact_tangent']:
+            raise ValueError('reset contact geometry/velocity parity')
+        for i,row in enumerate((a,b)):
+            force=row['force'][0]
+            if force<0 or not math.isfinite(force): raise ValueError('reset normal force')
+            loads[i]+=force/bw
+        if abs(a['force'][0]-b['force'][0])/bw>limits['contact_load_bw']:
+            raise ValueError('reset load parity')
+    if min(loads)<limits['reset_min_load_bw'] or min(loads)<=0:
+        raise ValueError('reset unloaded')
+    return dict(matched=len(left),tilt_deg=tilt,root_height=float(q[2]),loaded_bw=loads,
+                qacc_max_error=float(np.max(np.abs(acc1-acc2))))
+
+
+def replay_network_rows(np,arrays,rows,gae):
+    """Independent NumPy float64 Swish MLP + NormalTanh density and critic.
+
+    Parameters/normalizer come from the exact persisted typed-leaf packet.
+    No Brax/JAX inference function used. Compare errors prospectively.
+    """
+    def network(obs,which,key,sizes):
+        x=np.asarray(obs,dtype=np.float64)
+        m=np.asarray(arrays["['normalizer'].mean['"+key+"']"],dtype=np.float64)
+        s=np.asarray(arrays["['normalizer'].std['"+key+"']"],dtype=np.float64)
+        if m.shape!=(sizes[0],) or s.shape!=m.shape or not (s>0).all() or x.shape[-1]!=sizes[0]:
+            raise ValueError('normalizer shape/domain')
+        x=(x-m)/s
+        for i,(n,k) in enumerate(zip(sizes,sizes[1:])):
+            prefix="['params']."+which+"['params']['hidden_"+str(i)+"']"
+            w=np.asarray(arrays[prefix+"['kernel']"],dtype=np.float64)
+            b=np.asarray(arrays[prefix+"['bias']"],dtype=np.float64)
+            if w.shape!=(n,k) or b.shape!=(k,): raise ValueError('network weight shape')
+            x=x@w+b
+            if i<len(sizes)-2:x=x*np.exp(-np.logaddexp(0.,-x))
+        if not np.isfinite(x).all(): raise ValueError('network replay nonfinite')
+        return x
+    obs=np.asarray([r['observation']['state'] for r in rows])
+    raw=np.asarray([r['policy_extras']['raw_action'] for r in rows],dtype=np.float64)
+    delivered=np.asarray([r['policy_extras']['log_prob'] for r in rows])
+    logits=network(obs,'policy','state',(103,512,256,64,58))
+    loc,scale=np.split(logits,2,axis=-1)
+    scale=np.logaddexp(0.,scale)+.001
+    logp=np.sum(-.5*(raw/scale-loc/scale)**2-.5*math.log(2*math.pi)-np.log(scale)
+                -2*(math.log(2)-raw-np.logaddexp(0.,-2*raw)),axis=-1)
+    values=network([r['observation']['privileged_state'] for r in rows],
+                   'value','privileged_state',(216,256,256,256,256,1))[:,0]
+    by={(r['lane'],r['index']):i for i,r in enumerate(rows)}
+    peakv=0.
+    seen=set()
+    for g in gae:
+        lane=g['lane']; n=len(g['values'])
+        if lane in seen or n<=0: raise ValueError('network GAE coverage')
+        seen.add(lane)
+        ids=[by[(lane,t)] for t in range(n)]
+        last=rows[ids[-1]]['next_observation']['privileged_state']
+        boot=network([last],'value','privileged_state',(216,256,256,256,256,1))[0,0]
+        for t,i in enumerate(ids):
+            r=rows[i];ex=r['extras']
+            if (g['reward'][t]!=r['reward'] or g['termination'][t]!=int(ex['lf0_terminal'])
+                or g['truncation'][t]!=ex['truncation']):raise ValueError('GAE rollout attribution')
+        peakv=max(peakv,float(np.max(np.abs(values[ids]-g['values']))),abs(float(boot)-g['bootstrap']))
+    if not np.isfinite(logp).all() or not math.isfinite(peakv):
+        raise ValueError('network replay nonfinite')
+    return dict(rows=len(rows),gae_lanes=len(seen),logprob_max_error=float(np.max(np.abs(logp-delivered))),
+                critic_max_error=peakv)

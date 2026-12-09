@@ -258,12 +258,12 @@ def bound_class(projected_cls, jax, jp, mj, mjx, support, stage, tier, *, asset_
             return self.lf0_target(action)[0]
 
         def _lf0_empty_substeps(self,sample):
-            return empty_substep_evidence(jp,sample,qualification_only=raw_trace)
+            return empty_substep_evidence(jp,sample,qualification_only=self.lf0_raw_trace)
 
         def _lf0_step_evidence(self,data,target):
             return euler_step_evidence(jax,jp,mjx_forward_module.forward,mjx_forward_module.euler,
                                        self.mjx_model,data,target,self.n_substeps,self._lf0_physical_sample,
-                                       qualification_only=raw_trace)
+                                       qualification_only=self.lf0_raw_trace)
 
         def _lf0_forward_view(self,data):
             return post_forward_witness(mjx.forward,self.mjx_model,data)
@@ -286,7 +286,7 @@ def bound_class(projected_cls, jax, jp, mj, mjx, support, stage, tier, *, asset_
     return BoundLF0
 
 
-def collector_factory(jax,jp,types,env,lanes=8192,unroll=32, *, qualification_only=False):
+def collector_factory(jax,jp,types,env,lanes=8192,unroll=32, *, qualification_only=False, operation=None):
     """Held single-device collector: actual source data, no train dispatch.
 
     Whole-batch host guards before native step, fresh reset on actual closure.
@@ -346,7 +346,11 @@ def collector_factory(jax,jp,types,env,lanes=8192,unroll=32, *, qualification_on
 
     def init(key):
         key,kr,kk=jax.random.split(key,3)
+        if operation is not None: operation('reset',lanes,'begin')
         state=reset(jax.random.split(kr,lanes))
+        if operation is not None:
+            jax.block_until_ready(state)
+            operation('reset',lanes,'end')
         if not finite(state) or not bool(jp.all(reset_ok(state))):
             raise ValueError('invalid initial reset')
         return dict(state=state,reset_keys=jax.random.split(kk,lanes),episodes=jp.zeros(lanes,jp.int32))
@@ -364,6 +368,8 @@ def collector_factory(jax,jp,types,env,lanes=8192,unroll=32, *, qualification_on
         witnesses=[]
         for _ in range(unroll):
             key,draw=jax.random.split(key)
+            if 'lf0_fixture_terminal' in state.info and bool(jp.any(state.info['lf0_fixture_terminal'])):
+                raise ValueError('injected terminal in natural rollout')
             if not finite(state) or not bool(jp.all(obs_ok(state))):
                 raise ValueError('stale pre observation')
             action,extras=policy(state.obs,draw)
@@ -371,7 +377,11 @@ def collector_factory(jax,jp,types,env,lanes=8192,unroll=32, *, qualification_on
             if not bool(jp.all(valid)) or not finite(extras):
                 raise ValueError('invalid action before native')
             before=state.info['command']
+            if operation is not None: operation('control',lanes,'begin')
             terminal=step(state,action)
+            if operation is not None:
+                jax.block_until_ready(terminal)
+                operation('control',lanes,'end')
             timeout=(terminal.info['step']>=1000)&(terminal.done==0)
             closed=(terminal.done!=0)|timeout
             witness=(terminal.info['lf0_contact_valid']
@@ -404,7 +414,12 @@ def collector_factory(jax,jp,types,env,lanes=8192,unroll=32, *, qualification_on
                                   'lf0_reward_scaled_terms':{k:v for k,v in terminal.metrics.items() if k.startswith('reward/')}}}))
             expected_episodes=episodes+closed.astype(jp.int32)
             if bool(jp.any(closed)):
+                nclosed=int(jp.sum(closed))
+                if operation is not None: operation('reset',nclosed,'begin')
                 state,keys,episodes=reset_closed(terminal,keys,episodes,closed)
+                if operation is not None:
+                    jax.block_until_ready(state)
+                    operation('reset',nclosed,'end')
                 if not finite(state) or not bool(jp.all(~closed|reset_ok(state))):
                     raise ValueError('invalid fresh reset')
             else:

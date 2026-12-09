@@ -131,3 +131,44 @@ def cpu_reset_witness(mj, np, model, qpos, qvel):
                 initial=initial,act=d.act.tolist(),qacc_warmstart=d.qacc_warmstart.tolist(),
                 qacc=d.qacc.tolist(),time=float(d.time),finite=bool(np.isfinite(d.qacc).all()),
                 numerical_approved=False,reset_feasibility_pass=None)
+
+
+def mjx_reset_witness(jax,np,support,model,data):
+    """Same-state MJX active contact rows, including non-foot pairs."""
+    c=data.contact
+    d=np.asarray(c.dist)
+    margin=np.asarray(c.includemargin)
+    geom=np.asarray(c.geom)
+    rows=[]
+    if len(d)!=data.ncon or geom.shape!=(data.ncon,2):
+        raise ValueError('MJX slot inventory')
+    for i in range(data.ncon):
+        if not np.isfinite(d[i]) or not np.isfinite(margin[i]):
+            raise ValueError('MJX contact distance')
+        if not d[i]<margin[i]:
+            continue
+        g=tuple(map(int,geom[i]))
+        a=int(c.efc_address[i])
+        dim=int(c.dim[i])
+        width=1 if dim==1 else 2*(dim-1)
+        if min(g)<0 or max(g)>=model.ngeom or dim not in (1,3,4,6) or not 0<=a<=data.efc_force.shape[0]-width:
+            raise ValueError('MJX active contact address')
+        point=c.pos[i]
+        frame=np.asarray(c.frame[i]).reshape(3,3)
+        v=[]
+        for k in g:
+            jac,_=support.jac(model,data,point,int(model.geom_bodyid[k]))
+            v.append(np.asarray(data.qvel@jac))
+        rel=v[1]-v[0]
+        tangent=rel-np.dot(rel,frame[0])*frame[0]
+        force=np.asarray(support.contact_force(model,data,i))
+        if not all(np.isfinite(x).all() for x in (point,frame,rel,force)):
+            raise ValueError('MJX contact nonfinite')
+        rows.append(dict(id=i,geom=g,distance=float(d[i]),efc_address=a,force=force.tolist(),
+                         point=np.asarray(point).tolist(),frame=frame.tolist(),
+                         relative_velocity=rel.tolist(),tangent_speed=float(np.linalg.norm(tangent))))
+    return dict(qpos=np.asarray(data.qpos).tolist(),qvel=np.asarray(data.qvel).tolist(),
+                ctrl=np.asarray(data.ctrl).tolist(),act=np.asarray(data.act).tolist(),
+                time=float(data.time),qacc_warmstart=np.asarray(data.qacc_warmstart).tolist(),
+                qacc=np.asarray(data.qacc).tolist(),contacts=rows,
+                slot_count=int(data.ncon),finite=bool(np.isfinite(data.qacc).all()))

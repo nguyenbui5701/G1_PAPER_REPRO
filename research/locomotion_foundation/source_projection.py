@@ -73,12 +73,34 @@ BINDING_ANCHORS = (
 )
 
 
+FIXTURE_ANCHORS = (
+    ("  def reset(self, rng: jax.Array) -> mjx_env.State:",
+     "  def reset(self, rng: jax.Array, fixture_scale=None) -> mjx_env.State:"),
+    ("    data = mjx_env.init(self.mjx_model, qpos=qpos, qvel=qvel, ctrl=qpos[7:])",
+     "    if fixture_scale is not None:\n      qpos = self._init_q.at[7:].set(self._init_q[7:] * fixture_scale)\n      qvel = jp.zeros(self.mjx_model.nv)\n    data = mjx_env.init(self.mjx_model, qpos=qpos, qvel=qvel, ctrl=qpos[7:])"),
+    ('        "lf0_assignment": assignment,',
+     '        "lf0_assignment": assignment,\n        "lf0_fixture_terminal": jp.array(False),\n        "lf0_native_done": jp.array(False),'),
+    ("    done = self._get_termination(data)",
+     '    native_done = self._get_termination(data)\n    state.info["lf0_native_done"] = native_done\n    done = native_done | state.info["lf0_fixture_terminal"]'),
+)
+
+
 def project_bound_joystick(raw):
     source=project_joystick(raw)
     for old,new in BINDING_ANCHORS:
         source=replace_unique(source,old,new)
     ast.parse(source)
     compile(source,'<held-bound-lf0-projection>','exec')
+    return source
+
+
+def project_fixture_joystick(raw):
+    """Separate exact fixture projection, no changed natural reset/step default."""
+    source=project_bound_joystick(raw)
+    for old,new in FIXTURE_ANCHORS:
+        source=replace_unique(source,old,new)
+    ast.parse(source)
+    compile(source,'<held-fixture-lf0-projection>','exec')
     return source
 
 

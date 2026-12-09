@@ -253,3 +253,23 @@ class ClosureTest(unittest.TestCase):
         with self.assertRaises(ValueError): historical_seed_floor(b'fake',b'fake',b'fake')
         with self.assertRaises(ValueError):
             validate_seed_candidate(b'fake',b'fake',b'fake',{},[1001],expected_sources={})
+
+
+    def test_fixture_projection_separate_from_original(self):
+        from .source_projection import FIXTURE_ANCHORS,BINDING_ANCHORS
+        self.assertEqual(len(FIXTURE_ANCHORS),4)
+        self.assertEqual(len(BINDING_ANCHORS),7)
+        self.assertIn('lf0_native_done',FIXTURE_ANCHORS[-1][1])
+
+    def test_typed_leaf_packet_rejects_corruption(self):
+        import numpy as np
+        from .fullstate import decode_leaf_packet,LEAF_MAGIC
+        import json,struct
+        raw=np.asarray([1.,2.],dtype='<f4').tobytes()
+        h=dict(structure_sha256='x',leaves=[dict(path='a',dtype='<f4',shape=[2],
+                  bytes=8,sha256=hashlib.sha256(raw).hexdigest())])
+        meta=json.dumps(h,sort_keys=True,separators=(',',':')).encode()
+        packet=LEAF_MAGIC+struct.pack('>Q',len(meta))+meta+raw
+        self.assertEqual(decode_leaf_packet(np,packet)[1]['a'].tolist(),[1.,2.])
+        for bad in (packet[:-1],packet+b'x',packet[:-1]+b'x'):
+            with self.assertRaises(ValueError):decode_leaf_packet(np,bad)
