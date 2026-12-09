@@ -123,7 +123,8 @@ def review_installed():
     ppo = audit_ppo((Path(br.origin).resolve().parent / 'training/agents/ppo/train.py').read_bytes())
     return dict(ppo_audit=ppo,bound_projection_sha256=hashlib.sha256(bound.encode()).hexdigest(),binding_anchor_count=len(BINDING_ANCHORS),status='HELD_SOURCE_PROJECTION_ONLY', source_sha256=JOYSTICK_SHA256,
                 projected_sha256=hashlib.sha256(source.encode()).hexdigest(),
-                anchor_count=len(ANCHORS), missing_bindings=['assignment','advance','targets','contact_slip','fresh_reset_wrapper'],
+                anchor_count=len(ANCHORS), candidate_bindings=['assignment','advance','targets','contact_slip','fresh_reset_wrapper'],
+                missing_bindings=['authorized_loader','native_parity','independent_persisted_reader'],
                 native_verified=False,numerical_approved=False,runtime_authorized=False)
 
 
