@@ -115,6 +115,53 @@ def physical_sample(jp, model, data, geom_ids):
                 foot_foot_contact=jp.any(active&(((g[:,0]==geom_ids['left_foot'])&(g[:,1]==geom_ids['right_foot']))|((g[:,1]==geom_ids['left_foot'])&(g[:,0]==geom_ids['right_foot'])))))
 
 
+SUBSTEP_EXCESS_FIELDS=('ctrl_excess','joint_excess','requested_force_excess',
+                       'applied_force_excess','joint_applied_excess','transmission_force_excess')
+
+
+def empty_substep_evidence(jp, sample, *, qualification_only):
+    """Reset records zero executed substeps, never ten fabricated observations."""
+    result=dict(count=jp.int32(0),finite=jp.array(True),
+                maxima={k:jp.zeros_like(sample[k]) for k in SUBSTEP_EXCESS_FIELDS},
+                positive_counts={k:jp.zeros_like(sample[k],dtype=jp.int32) for k in SUBSTEP_EXCESS_FIELDS},
+                foot_foot_ticks=jp.int32(0),other_contact_ticks=jp.int32(0))
+    if qualification_only:
+        result['trace']={k:jp.zeros((10,)+v.shape,dtype=v.dtype) for k,v in sample.items()}
+    return result
+
+
+def euler_step_evidence(jax,jp,forward,euler,model,data,target,n_substeps,sample,*,qualification_only):
+    """Pinned MJX 3.2.7 Euler step = forward then euler.
+
+    Sample the very same solver state handed to the integrator. No extra
+    forward/integration. Only qualification retains the raw substep trace;
+    production carries maxima and positive counts. Endpoint forward remains
+    a separate observation view. Exact native parity still required.
+    """
+    if n_substeps!=10:
+        raise ValueError('LF0 exact substep count')
+    # Template only; its values are never counted as actual substeps.
+    template=sample(data)
+    empty=empty_substep_evidence(jp,template,qualification_only=False)
+    def body(carry,_):
+        d,acc=carry
+        solved=forward(model,d.replace(ctrl=target))
+        row=sample(solved)
+        nxt=euler(model,solved)
+        finite=jp.all(jp.stack([jp.all(jp.isfinite(v)) for v in row.values()]))
+        finite=finite&jp.all(jp.isfinite(nxt.qpos))&jp.all(jp.isfinite(nxt.qvel))
+        acc=dict(count=acc['count']+jp.int32(1),finite=acc['finite']&finite,
+                 maxima={k:jp.maximum(acc['maxima'][k],row[k]) for k in SUBSTEP_EXCESS_FIELDS},
+                 positive_counts={k:acc['positive_counts'][k]+(row[k]>0).astype(jp.int32) for k in SUBSTEP_EXCESS_FIELDS},
+                 foot_foot_ticks=acc['foot_foot_ticks']+row['foot_foot_contact'].astype(jp.int32),
+                 other_contact_ticks=acc['other_contact_ticks']+(row['non_foot_floor_contacts']>0).astype(jp.int32))
+        return (nxt,acc),row if qualification_only else None
+    (out,summary),trace=jax.lax.scan(body,(data,empty),None,length=n_substeps)
+    if qualification_only:
+        summary['trace']=trace
+    return out,summary
+
+
 def post_forward_witness(forward, model, integrated):
     """Separate observation/contact view; never feed changed warmstart to physics."""
     return forward(model,integrated)
@@ -149,13 +196,15 @@ def fresh_boundary(jax,jp,reset,terminal_state,key,episode,closed):
     return jax.lax.cond(closed,yes,lambda args:args,(terminal_state,key,episode))
 
 
-def bound_class(projected_cls, jax, jp, mj, mjx, support, stage, tier, *, asset_root, base_env_cls):
+def bound_class(projected_cls, jax, jp, mj, mjx, support, stage, tier, *, asset_root, base_env_cls, mjx_forward_module, qualification_only=True):
     """Return subclass of exact projected joystick. No construction here.
 
     Runtime loader/authority is deliberately absent. Constructor must use the
     pinned flat model and separately approved config. No upstream modification.
     """
     from .model_binding import compiled_witness, compile_flat_model
+    if type(qualification_only) is not bool:
+        raise ValueError('LF0 evidence mode')
     if projected_cls.__mro__[2] is not base_env_cls:
         raise ValueError('unexpected projected base hierarchy')
 
@@ -171,7 +220,10 @@ def bound_class(projected_cls, jax, jp, mj, mjx, support, stage, tier, *, asset_
             self._mj_model.vis.global_.offwidth=3840
             self._mj_model.vis.global_.offheight=2160
             self._xml_path='scene_mjx_feetonly_flat_terrain.xml'
+            if self._mj_model.opt.integrator!=mj.mjtIntegrator.mjINT_EULER:
+                raise ValueError('LF0 requires exact Euler integration')
             self._mjx_model=mjx.put_model(self._mj_model)
+            self.lf0_qualification_only=qualification_only
             self._post_init()
 
         def _post_init(self):
@@ -194,6 +246,14 @@ def bound_class(projected_cls, jax, jp, mj, mjx, support, stage, tier, *, asset_
 
         def _lf0_targets(self,action):
             return self.lf0_target(action)[0]
+
+        def _lf0_empty_substeps(self,sample):
+            return empty_substep_evidence(jp,sample,qualification_only=qualification_only)
+
+        def _lf0_step_evidence(self,data,target):
+            return euler_step_evidence(jax,jp,mjx_forward_module.forward,mjx_forward_module.euler,
+                                       self.mjx_model,data,target,self.n_substeps,self._lf0_physical_sample,
+                                       qualification_only=qualification_only)
 
         def _lf0_forward_view(self,data):
             return post_forward_witness(mjx.forward,self.mjx_model,data)
@@ -223,6 +283,8 @@ def collector_factory(jax,jp,types,env,lanes=8192,unroll=32, *, qualification_on
     No claim of VRAM or throughput feasibility. No cached first observation.
     """
     rollout_shape(lanes,unroll,qualification_only=qualification_only)
+    if env.lf0_qualification_only is not qualification_only:
+        raise ValueError('collector/environment evidence mode mismatch')
     steady_table=jp.asarray([(c,c,c) for c in cells(env.lf0_stage,env.lf0_tier)],dtype=jp.int32)
     transition_table=jp.asarray(transition_cases(env.lf0_stage,env.lf0_tier),dtype=jp.int32)
     reset=jax.jit(jax.vmap(env.reset))
@@ -265,6 +327,7 @@ def collector_factory(jax,jp,types,env,lanes=8192,unroll=32, *, qualification_on
                 &jp.all(state.data.ctrl==q[:,7:],axis=-1)
                 &jp.all(state.info['motor_targets']==state.data.ctrl,axis=-1)
                 &jp.all(state.info['last_act']==0,axis=-1)
+                &(state.info['lf0_substeps']['count']==0)
                 &state.info['lf0_contact_valid']
                 &(state.info['lf0_assignment']['tick']==0)&(state.info['step']==0)&obs_ok(state))
 
@@ -299,6 +362,8 @@ def collector_factory(jax,jp,types,env,lanes=8192,unroll=32, *, qualification_on
             timeout=(terminal.info['step']>=1000)&(terminal.done==0)
             closed=(terminal.done!=0)|timeout
             witness=(terminal.info['lf0_contact_valid']
+                     &(terminal.info['lf0_substeps']['count']==10)
+                     &terminal.info['lf0_substeps']['finite']
                      &jp.all(terminal.info['lf0_used_command']==before,axis=-1)
                      &jp.all(terminal.data.ctrl==requested,axis=-1)
                      &jp.all(terminal.info['motor_targets']==requested,axis=-1)
@@ -319,6 +384,7 @@ def collector_factory(jax,jp,types,env,lanes=8192,unroll=32, *, qualification_on
                                   'lf0_slip_by_foot':terminal.info['lf0_slip_by_foot'],
                                   'lf0_target':requested,'lf0_valid':witness,
                                   'lf0_physical':terminal.info['lf0_physical'],
+                                  'lf0_substeps':terminal.info['lf0_substeps'],
                                   'lf0_phase_before':state.info['phase'],'lf0_phase_after':terminal.info['phase'],
                                   'lf0_next_command':terminal.info['command'],
                                   'lf0_closed':closed,'lf0_terminal':terminal.done!=0,

@@ -63,8 +63,9 @@ def project_joystick(raw):
 
 # Additional held integration projection, separate from historical 12-anchor receipt.
 BINDING_ANCHORS = (
+    ("    data = mjx_env.step(\n        self.mjx_model, state.data, motor_targets, self.n_substeps\n    )", "    data, substeps = self._lf0_step_evidence(state.data, motor_targets)\n    state.info[\"lf0_substeps\"] = substeps"),
     ("    info = {\n", "    reset_slip, reset_valid, reset_load, reset_by_foot = self._lf0_slip_witness(data)\n    reset_physical = self._lf0_physical_sample(data)\n    info = {\n"),
-    ("        \"lf0_assignment\": assignment,\n", "        \"lf0_assignment\": assignment,\n        \"lf0_used_command\": cmd,\n        \"lf0_slip\": reset_slip,\n        \"lf0_contact_valid\": reset_valid,\n        \"lf0_load_bw\": reset_load,\n        \"lf0_slip_by_foot\": reset_by_foot,\n        \"lf0_physical\": reset_physical,\n"),
+    ("        \"lf0_assignment\": assignment,\n", "        \"lf0_assignment\": assignment,\n        \"lf0_used_command\": cmd,\n        \"lf0_slip\": reset_slip,\n        \"lf0_contact_valid\": reset_valid,\n        \"lf0_load_bw\": reset_load,\n        \"lf0_slip_by_foot\": reset_by_foot,\n        \"lf0_physical\": reset_physical,\n        \"lf0_substeps\": self._lf0_empty_substeps(reset_physical),\n"),
     ("    state.info[\"motor_targets\"] = motor_targets\n", "    integrated_data = data\n    data = self._lf0_forward_view(integrated_data)\n    state.info[\"motor_targets\"] = motor_targets\n    state.info[\"lf0_used_command\"] = state.info[\"command\"]\n"),
     ("    contact_filt = contact | state.info[\"last_contact\"]\n", "    slip, slip_valid, load_bw, slip_by_foot = self._lf0_slip_witness(data)\n    state.info[\"lf0_slip\"] = slip\n    state.info[\"lf0_contact_valid\"] = slip_valid\n    state.info[\"lf0_load_bw\"] = load_bw\n    state.info[\"lf0_slip_by_foot\"] = slip_by_foot\n    state.info[\"lf0_physical\"] = self._lf0_physical_sample(data)\n    contact_filt = contact | state.info[\"last_contact\"]\n"),
     ("        \"feet_slip\": self._cost_feet_slip(data, contact, info),", "        \"feet_slip\": info[\"lf0_slip\"],"),

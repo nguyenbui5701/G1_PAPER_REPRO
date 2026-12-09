@@ -66,8 +66,8 @@ class ClosureTest(unittest.TestCase):
         self.assertTrue(p['unresolved'])
 
     def test_binding_anchor_inventory(self):
-        self.assertEqual(len(BINDING_ANCHORS),6)
-        self.assertEqual(len({a for a,b in BINDING_ANCHORS}),6)
+        self.assertEqual(len(BINDING_ANCHORS),7)
+        self.assertEqual(len({a for a,b in BINDING_ANCHORS}),7)
 
     def test_reset_projection_uses_forward_witness(self):
         text=''.join(b for a,b in BINDING_ANCHORS)
@@ -122,6 +122,12 @@ class ClosureTest(unittest.TestCase):
             q=Path(d)/'bad'
             bad=write_gae_evidence(q,[{**row,'max_value_error':1.}],max_bytes=10000)
             with self.assertRaises(ValueError): read_gae_evidence(q,bad,**args)
+
+    def test_substep_projection_has_exact_single_route(self):
+        text=''.join(b for a,b in BINDING_ANCHORS)
+        self.assertEqual(text.count('self._lf0_step_evidence('),1)
+        self.assertIn('self._lf0_empty_substeps(reset_physical)',text)
+        self.assertIn('state.info["lf0_substeps"] = substeps',text)
 
     def test_qualification_audit_has_no_update_calls(self):
         import ast
