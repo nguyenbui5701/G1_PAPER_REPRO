@@ -55,3 +55,7 @@ On research/iarl-foundation-first only, **Thực thi IARL MASTER DIRECTIVE** inv
 
 ## v2.4.1 — Foundation-First extended roadmap
 On research/iarl-foundation-first only, **Thực thi IARL MASTER DIRECTIVE** invokes CORE_RULES v2.4.1 with v2.4.0 inherited. Owner directs practical terrain locomotion and final genuine fallen-state get-up/stabilize/resume. LF0 ACTIVE source/host only; LF3-T terrain, LF8 get-up, LF9 final qualification are planned. Branch B operational HOLD until prerequisites and distinct approval; no native/SGD/marker or changes to historical routes.
+
+
+## v2.4.2 — LF0 integrated held design
+On research/iarl-foundation-first only, **Thực thi IARL MASTER DIRECTIVE** invokes CORE_RULES v2.4.2 with v2.4.1 inherited. Read LF0_DESIGN.md and latest CURRENT_STATE/ACTIVE_EXPERIMENT. Use python3 for future Owner commands in the pinned environment. Source/host work only, no numerical approval or runtime authority.
