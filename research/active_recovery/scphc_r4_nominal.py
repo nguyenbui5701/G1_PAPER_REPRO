@@ -44,26 +44,37 @@ def apply(xp, prepared, info, epoch):
     c=prepared['command']; obs=prepared['obs']; f=xp.float32
     req(c.shape==p.shape+(3,) and c.dtype==f and p.ndim==1,'PRE_COMMAND')
     req(all(obs[k].ndim==2 and obs[k].shape[0]==p.shape[0] and obs[k].shape[1]>=12 and obs[k].dtype==f for k in ('state','privileged_state')),'OBS')
-    bad=bad|prepared['bad']; mask=(ids>=0)&~bad
+    bad=bad|prepared['bad']|xp.any((boundary!=0)&(boundary!=1))
+    mask=(ids>=0)&~bad
     u=xp.where(mask[:,None],command(xp,ids),c)
     out=dict(obs)
     for k in ('state','privileged_state'):
         v=obs[k];out[k]=xp.concatenate((v[:,:9],xp.where(mask[:,None],u,v[:,9:12]),v[:,12:]),axis=-1)
-    return dict(prepared,command=u,obs=out,bad=bad)
+    return dict(prepared,command=u,obs=out,bad=bad,nominal_age=age,nominal_ids=ids)
 
 
 def row_bad(xp, actual, actor, critic, epoch):
     p=actual['ext_pre_profile']; age=actual['h4_age'];ids,bad=target(xp,p,age,epoch); sh=p.shape
     native=xp.stack([actual['ptr_pre_native_'+str(j)] for j in range(3)],axis=-1)
     req(native.shape==sh+(3,) and native.dtype==xp.float32 and all(v.shape[:-1]==sh and v.shape[-1]>=12 and v.dtype==xp.float32 for v in (actor,critic)),'ROW_SCHEMA')
-    fields=('r4_variant','m463_no_push','m463_event','h4_motion','h4_actor_motion','h4_refresh','ptr_pre_step')
+    fields=('r4_variant','m463_no_push','m463_event','h4_class','h4_motion','h4_actor_motion','h4_refresh','ptr_pre_step')
     req(all(actual[k].shape==sh and actual[k].dtype==xp.int32 for k in fields),'ROW_FIELDS')
     want=command(xp,ids); selected=ids>=0; nominal=p==0
-    fail=nominal&((actual['r4_variant']!=0)|(actual['m463_no_push']!=1)|(actual['m463_event']!=0))
+    fail=(nominal!=(actual['h4_class']==0))|nominal&((actual['r4_variant']!=0)|(actual['m463_no_push']!=1)|(actual['m463_event']!=0))
     fail=fail|(selected&((actual['h4_motion']!=ids)|(actual['h4_actor_motion']!=ids)))
     fail=fail|(selected&((actual['ptr_pre_step']!=age)|(actual['h4_refresh']!=(age==500))))
     for v in (native,actor[...,9:12],critic[...,9:12]):fail=fail|(selected&xp.any(v!=want,axis=-1))
     return fail|bad
+
+
+def prepared_row_bad(xp,prepared,actual,actor,critic,epoch):
+    """Bind treatment membership to independent pre-policy age, not actual row alone."""
+    p=actual['ext_pre_profile'];age=actual['h4_age'];ids,bad=target(xp,p,age,epoch)
+    expected_age=prepared['nominal_age'];expected_ids=prepared['nominal_ids']
+    req(expected_age.shape==expected_ids.shape==p.shape and expected_age.dtype==expected_ids.dtype==xp.int32,'PREPARED_WITNESS')
+    pre_p=prepared['original_preview']['ext_pre_profile']
+    nominal=(p==0)|(pre_p==0)
+    return row_bad(xp,actual,actor,critic,epoch)|bad|(nominal&((pre_p!=p)|(expected_age!=age)|(expected_ids!=ids)))
 
 
 def reduce(xp,x,actor,critic,epoch,ctrlrange,limited,*,accepted):
@@ -71,12 +82,14 @@ def reduce(xp,x,actor,critic,epoch,ctrlrange,limited,*,accepted):
     p=x['ext_pre_profile'];ids,bad=target(xp,p,x['h4_age'],epoch);sh=p.shape; i=xp.int32; f=xp.float32
     req(p.ndim==2 and accepted.shape==() and accepted.dtype==xp.bool_,'REDUCE_SCHEMA')
     req(ctrlrange.shape==(29,2) and ctrlrange.dtype==f and limited.shape==(29,) and limited.dtype==xp.bool_,'MODEL')
-    q=x['q4_request'];v=x['q4_velocity'];req(q.shape==sh+(29,) and v.shape==sh+(3,) and q.dtype==v.dtype==f,'NATIVE')
+    q=x['q4_request'];stored=x['q4_ctrl'];v=x['q4_velocity'];req(q.shape==stored.shape==sh+(29,) and v.shape==sh+(3,) and q.dtype==stored.dtype==v.dtype==f,'NATIVE')
+    native_flag=x['r12_ctrl_excess'];req(native_flag.shape==sh and native_flag.dtype==i,'CTRL_FLAG_SCHEMA')
     nominal=p==0; motion=x['h4_motion']; selected=ids>=0
     bad=bad|xp.any(row_bad(xp,x,actor,critic,epoch))|~xp.all(xp.isfinite(q))|~xp.all(xp.isfinite(v))
     bad=bad|~xp.all(xp.isfinite(ctrlrange))|xp.any(ctrlrange[:,0]>ctrlrange[:,1])
     violation=limited&((q<ctrlrange[:,0])|(q>ctrlrange[:,1]))
     ctrl=xp.any(violation,axis=-1); a,b=violation[...,5],violation[...,11]
+    bad=bad|xp.any(nominal&(~xp.all(xp.isfinite(stored),axis=-1)|xp.any(q!=stored,axis=-1)|((native_flag!=0)&(native_flag!=1))|(ctrl!=(native_flag==1))))
     stable=nominal&(x['h4_motion']==x['h4_actor_motion'])
     for k in ('r12_terminal','r12_timeout','h4_changed','h4_refresh'):
         req(x[k].shape==sh and x[k].dtype==i,'FLAG_SCHEMA_'+k)
@@ -117,7 +130,7 @@ def project(sources):
     for a,b in (
         ("    bad=q['bad']|invalid|", "    q=_r4_nominal.apply(xp,q,info,epoch)\n    bad=q['bad']|invalid|"),
         ('def approved_row_binding(xp,prepared,actual,actor,critic):','def approved_row_binding(xp,prepared,actual,actor,critic,*,epoch):'),
-        ("    bad=q['bad']|(ids!=got)|prepared['bad']", "    bad=q['bad']|(ids!=got)|prepared['bad']|_r4_nominal.row_bad(xp,actual,actor,critic,epoch)"),
+        ("    bad=q['bad']|(ids!=got)|prepared['bad']", "    bad=q['bad']|(ids!=got)|prepared['bad']|_r4_nominal.prepared_row_bad(xp,prepared,actual,actor,critic,epoch)"),
         ('bad=approved_row_binding(xp,prepared,actual,actor,critic)','bad=approved_row_binding(xp,prepared,actual,actor,critic,epoch=epoch)')):
         v=edit(v,a,b)
     for a,b in (
