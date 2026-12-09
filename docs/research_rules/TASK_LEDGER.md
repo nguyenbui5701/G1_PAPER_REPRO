@@ -1539,3 +1539,12 @@ NDC3 authorized HEAD 9029bc49b5b1d81d7ce1daf8faaf83bf3a3eeef5; uploaded ZIP 3457
 | Task | Disposition | Evidence |
 |---|---|---|
 | LF0 five-area design | Integrated held proposal, 14 new host cases PASS; 16 prior Owner-reported PASS; target inventory requested; compiled/reset/reward aggregate/native sampler/scratch PPO and full gate/reader pending. Runtime NO_GO. | Base 74e9a3c81c342c02deab3f539062f60688a66243; [LF0_DESIGN](LF0_DESIGN.md); latest CURRENT_STATE. |
+
+
+## 2026-12-09 ICT — LF0 held contact, transition and screening implementation
+
+| Task | Disposition | Evidence |
+|---|---|---|
+| LF0 contact/transition/screen reference | Source implementation held; 11 added fixtures pending execution; target source/native/PPO/qualification HOLD. | Source review base e34b85c15a391ae0b645f5829c5f3e75aeca3293; source commits 6bd149295c3c5c398f0fab8bbd2689430729b4ab and 1bfa61a7ca3f8b4db994f3c3a8c6fc889e2f2f08. Four source/test paths changed only in research/locomotion_foundation. Exact GitHub readback/diff verified first commit; 41 test methods inventoried (8 action, 11 locomotion, 21 foundation, 1 inventory; 11 new). Tests NOT EXECUTED in this turn: local clone unavailable (DNS), target receipt pending. Prior 14 delta PASS and Owner-reported 16 PASS remain historical, not a new 41/41 claim. |
+
+CORE v2.4.2 inherits v2.4.1; no governance rule or historical numerical gate change. Host source GO; LF0 not closed, numerical contract/native/PPO NO_GO, actual_next=None. No marker, native calls, reset, SGD, R4 evaluation, holdout or promotion. Branch A ACTIVE/B planned but execution HOLD. Rollback by reviewed revert only; preserve root ABI and frozen historical contracts.
