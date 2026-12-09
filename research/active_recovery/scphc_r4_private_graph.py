@@ -119,7 +119,16 @@ def held_repair_namespace(root, joystick_source):
     from . import scphc_r4_reliability_gate as reliability
     modules,evidence=bind(root)
     learning=modules['scphc_r4_learning']; variant=modules['scphc_r4_variant']
+    original_generator=variant.generated_approved_held_source
+    def private_generator(raw):
+        source,original=original_generator(raw)
+        return bind_generated(source),original
+    variant.generated_approved_held_source=private_generator
     ns,sources=reliability.held_namespace(root,joystick_source,learning_module=learning)
+    sources=dict(sources)
+    sources['ptr_clear_lat_worker']=bind_worker_load(sources['ptr_clear_lat_worker'])
+    ns['r4_private_atomic_batch_carry']=modules['scphc_r4_treatment'].atomic_batch_carry
+    exec(compile(sources['ptr_clear_lat_worker'],'<R4 private worker load HELD>','exec'),ns)
     require(ns['held_approved_callback_bundle'] is learning.held_learning_callback_bundle and
             ns['ptr_clear_lat_guarded_generated_source'] is variant.generated_approved_held_source and
             ns['mixed_cdf_from_report'] is variant.mixed_cdf_from_report,'WORKER_BINDINGS')
@@ -144,3 +153,35 @@ def held_repair_namespace(root, joystick_source):
     evidence['output']=str(held_out)
     evidence['status']='PRIVATE_REPAIR_NAMESPACE_HELD'
     return ns,sources,evidence
+
+
+GEN_IMPORT = 'from research.active_recovery.scphc_r4_treatment import atomic_batch_carry'
+GEN_BIND = 'atomic_batch_carry=_r4_private_atomic_batch_carry'
+GEN_HOLD = "raise RuntimeError('SCPHC_R4_VARIANT_GENERATED_EXECUTION_HELD')"
+WORKER_LOAD = '    modspec.loader.exec_module(mod)\n'
+WORKER_BIND = '    mod._r4_private_atomic_batch_carry=r4_private_atomic_batch_carry\n'+WORKER_LOAD
+
+
+def bind_generated(source):
+    require(source.count(GEN_IMPORT)==source.count(GEN_HOLD)==1 and GEN_BIND not in source,'GENERATED_ANCHOR')
+    projected=source.replace(GEN_IMPORT,GEN_BIND,1)
+    require(projected.replace(GEN_BIND,GEN_IMPORT,1)==source,'GENERATED_REVERSE')
+    tree=ast.parse(projected)
+    owners=[n for n in tree.body if isinstance(n,ast.FunctionDef) and
+            any(isinstance(x,ast.FunctionDef) and x.name=='training_step' for x in n.body)]
+    require(len(owners)==1 and any(isinstance(n,ast.Raise) and ast.unparse(n)==GEN_HOLD for n in owners[0].body),'GENERATED_HOLD')
+    for n in ast.walk(tree):
+        if isinstance(n,ast.ImportFrom):require(not any(k in (n.module or '').split('.') for k in ORDER),'GENERATED_LEGACY_IMPORT')
+        if isinstance(n,ast.Import):require(not any(k in a.name.split('.') for a in n.names for k in ORDER),'GENERATED_LEGACY_IMPORT')
+    compile(tree,'<R4 private generated HELD>','exec')
+    return projected
+
+
+def bind_worker_load(source):
+    require(source.count(WORKER_LOAD)==1 and WORKER_BIND not in source,'WORKER_LOAD_ANCHOR')
+    projected=source.replace(WORKER_LOAD,WORKER_BIND,1)
+    require(projected.replace(WORKER_BIND,WORKER_LOAD,1)==source,'WORKER_LOAD_REVERSE')
+    node=ast.parse(projected).body[0];body=node.body[1:] if ast.get_docstring(node) is not None else node.body
+    require(isinstance(body[0],ast.Raise) and 'EXECUTION_HELD' in ast.unparse(body[0]),'WORKER_LOAD_HOLD')
+    compile(projected,'<R4 private worker load HELD>','exec')
+    return projected
