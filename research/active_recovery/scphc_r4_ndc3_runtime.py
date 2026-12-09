@@ -526,7 +526,13 @@ def main(argv):
         req(len(argv)==2 and head(root)==argv[1] and live.ROLE not in os.environ and not (root/authority.SEAL).exists() and not (root/authority.OWNER).exists() and authority.txt(root,'branch','--show-current')==authority.REVIEW,'STATIC_CLI')
         require_unused_route(root)
         _,_,_,proof,*_=compose(root,argv[1])
+        # Same pinned CPU regression path as the future run, before any marker or reservation.
+        focused(root)
         require_unused_route(root)
+        req(head(root)==argv[1] and not authority.txt(root,'status','--porcelain','--untracked-files=no') and
+            not (root/authority.SEAL).exists() and not (root/authority.OWNER).exists() and
+            proof==authority.proof_fields(root,argv[1],proof['projection_sha256']),'STATIC_POST_FOCUSED_SOURCE')
+        print('NDC3_STATIC_FOCUSED_PASS',authority.FOCUSED_COUNT,flush=True)
         print(live.canonical(proof).decode(),flush=True);return
     auth=authority.authorize(root)
     if role=='outer':
