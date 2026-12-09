@@ -201,7 +201,7 @@ def admitted_sources(root,auth):
 
 MJX_COLLISION_BLOB='465ec2bb323b7f06d48428a1368c912417dcaf04'
 MJX_SENTINEL_OLD='dist = jp.where(jp.isinf(dist), jp.finfo(float).max, dist)'
-MJX_SENTINEL_CANDIDATE='dist = jp.where(jp.isinf(dist), jp.finfo(dist.dtype).max, dist)'
+MJX_SENTINEL_CANDIDATE='dist = jp.where(jp.isinf(dist), (jp.inf if not jax.config.x64_enabled and dist.dtype == jp.float32 else jp.finfo(float).max), dist)'
 
 
 def project_mjx_collision_sentinel(raw):

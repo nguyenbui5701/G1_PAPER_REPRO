@@ -8,7 +8,7 @@ from unittest.mock import patch
 import numpy as np
 from . import scphc_r4_ndc_authority as a, scphc_r4_ndc_runtime as rt, scphc_r4_ndc_live_sources as p
 
-FOCUSED_COUNT=24
+FOCUSED_COUNT=26
 
 
 def seal():
@@ -219,5 +219,42 @@ class Tests(unittest.TestCase):
         with np.errstate(over='ignore'):
             old=np.asarray(np.finfo(np.float64).max,dtype=np.float32)
         self.assertTrue(np.isposinf(old));self.assertTrue(np.isfinite(np.finfo(np.float32).max))
+
+
+    def test_sentinel_equivalent_float32_jit(self):
+        import warnings
+        import jax
+        import jax.numpy as jp
+        enable_x64=getattr(jax,'enable_x64',None) or jax.experimental.enable_x64
+        legacy=lambda dist:jp.where(jp.isinf(dist),jp.finfo(float).max,dist)
+        candidate=lambda dist:jp.where(jp.isinf(dist),(jp.inf if not jax.config.x64_enabled and dist.dtype==jp.float32 else jp.finfo(float).max),dist)
+        with enable_x64(False):
+            x=jp.array([0.,-0.,.25,-.25,jp.inf,-jp.inf,jp.nan],dtype=jp.float32)
+            with warnings.catch_warnings(record=True) as seen:
+                warnings.simplefilter('always',RuntimeWarning)
+                old=np.asarray(jax.jit(legacy)(x))
+            self.assertTrue(any(str(w.message)=='overflow encountered in cast' for w in seen))
+            with warnings.catch_warnings():
+                warnings.filterwarnings('error',message='overflow encountered in cast',category=RuntimeWarning)
+                new=np.asarray(jax.jit(candidate)(x))
+            self.assertEqual(old.dtype,new.dtype)
+            np.testing.assert_array_equal(old.view(np.uint32),new.view(np.uint32))
+            self.assertTrue(np.isnan(new[-1]))
+
+    def test_sentinel_x64_unchanged(self):
+        import warnings
+        import jax
+        import jax.numpy as jp
+        enable_x64=getattr(jax,'enable_x64',None) or jax.experimental.enable_x64
+        legacy=lambda dist:jp.where(jp.isinf(dist),jp.finfo(float).max,dist)
+        candidate=lambda dist:jp.where(jp.isinf(dist),(jp.inf if not jax.config.x64_enabled and dist.dtype==jp.float32 else jp.finfo(float).max),dist)
+        with enable_x64(True):
+            for dtype in (jp.float32,jp.float64):
+                x=jp.array([.25,-.25,jp.inf,-jp.inf,jp.nan],dtype=dtype)
+                with warnings.catch_warnings():
+                    warnings.filterwarnings('error',message='overflow encountered in cast',category=RuntimeWarning)
+                    old=np.asarray(jax.jit(legacy)(x));new=np.asarray(jax.jit(candidate)(x))
+                self.assertEqual(old.dtype,new.dtype)
+                np.testing.assert_array_equal(old,new)
 
 if __name__=='__main__':unittest.main()
