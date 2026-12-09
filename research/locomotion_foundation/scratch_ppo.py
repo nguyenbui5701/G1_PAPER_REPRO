@@ -69,11 +69,15 @@ def make_learner(jax,jp,optax,networks,losses,stats,specs, *, qualification_only
             or state['env_steps']!=state['rollouts']*LANES*UNROLL
             or state['optimizer_updates']!=state['rollouts']*MINIBATCHES*UPDATES):
             raise ValueError('rollout counters')
+        if qualification_only and state['rollouts']!=0:
+            raise ValueError('qualification requires fresh state')
+        if (type(gae_lanes) is not tuple or len(set(gae_lanes))!=len(gae_lanes)
+            or any(type(i) is not int or not 0<=i<lanes for i in gae_lanes)
+            or (gae_lanes and not qualification_only)):
+            raise ValueError('GAE audit lane identity')
         ck,draw=jax.random.split(state['collector_key'])
         policy=infer((state['normalizer'],state['params'].policy,state['params'].value))
         env,data,valid=collect(state['environment'],policy,draw)
-        if qualification_only and state['rollouts']!=0:
-            raise ValueError('qualification requires fresh state')
         if valid.shape!=(lanes,unroll) or valid.dtype!=jp.bool_ or not bool(jp.all(valid)):
             raise ValueError('invalid rollout before normalization/SGD')
         if any(x.shape[:2]!=(lanes,unroll) for x in jax.tree_util.tree_leaves(data)):
@@ -99,9 +103,6 @@ def make_learner(jax,jp,optax,networks,losses,stats,specs, *, qualification_only
             raise ValueError('boundary schema')
         gae_rows=[]
         if gae_lanes:
-            if (not qualification_only or type(gae_lanes) is not tuple or len(set(gae_lanes))!=len(gae_lanes)
-                or any(type(i) is not int or not 0<=i<lanes for i in gae_lanes)):
-                raise ValueError('GAE audit lane identity')
             from .learning_contract import gae_reference
             for i in gae_lanes:
                 obs=jax.tree_util.tree_map(lambda x:x[i],data.observation)
