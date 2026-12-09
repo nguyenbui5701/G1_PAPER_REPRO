@@ -51,3 +51,7 @@ Apply CORE_RULES.md v2.3.7 with earlier directives inherited. Only the exact one
 
 ## v2.4.0 — Foundation-First branch override
 On research/iarl-foundation-first only, **Thực thi IARL MASTER DIRECTIVE** invokes CORE_RULES v2.4.0 and newest CURRENT_STATE/ACTIVE_EXPERIMENT. Owner directs separate fresh-policy foundation-first source research (LF0–LF7), superseding old branch restriction only here. Preserve historical contracts and root ABI. Branch A ACTIVE/B HOLD; R4 continuation/evaluation HOLD; LF0 source only, no runtime authority.
+
+
+## v2.4.1 — Foundation-First extended roadmap
+On research/iarl-foundation-first only, **Thực thi IARL MASTER DIRECTIVE** invokes CORE_RULES v2.4.1 with v2.4.0 inherited. Owner directs practical terrain locomotion and final genuine fallen-state get-up/stabilize/resume. LF0 ACTIVE source/host only; LF3-T terrain, LF8 get-up, LF9 final qualification are planned. Branch B operational HOLD until prerequisites and distinct approval; no native/SGD/marker or changes to historical routes.
