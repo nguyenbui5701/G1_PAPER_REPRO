@@ -8,6 +8,7 @@ PINS = {
     'scphc_r4_learning.py': 'ebc01885c1194d82b01d39099be7caf6718f8e74',
     'scphc_r4b73.py': '8c88120a87d121a1223199578011889ec7eeaa7a',
     'scphc_r4q_r3_qualification.py': 'd4595f7797cba773ba5cd1f90a19abc28bbc2174',
+    'scphc_r4_qualification.py': '153047f5045dbcae674e537759c50aa8f4bf07e1',
 }
 EDITS = {
     'scphc_r4_treatment.py': (
@@ -35,6 +36,10 @@ EDITS = {
         ("else 'RIGHT_MID'", "else 'RIGHT_EASY'", 1),
     ),
     'scphc_r4q_r3_qualification.py': (
+        ('(right&(v==14))', '(right&(v==15))', 1), ('np.where(v==14,.15,0)', 'np.zeros(n)', 1),
+        ('np.where(v==14,-.275', 'np.where(v==15,-.175', 1), ('-.275 if v==14', '-.175 if v==15', 1),
+    ),
+    'scphc_r4_qualification.py': (
         ('(right&(v==14))', '(right&(v==15))', 1), ('np.where(v==14,.15,0)', 'np.zeros(n)', 1),
         ('np.where(v==14,-.275', 'np.where(v==15,-.175', 1), ('-.275 if v==14', '-.175 if v==15', 1),
     ),
