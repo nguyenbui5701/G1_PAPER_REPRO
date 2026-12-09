@@ -53,8 +53,11 @@ def factory_source(root):
 def native_model_witness(env,jax,np):
     """Check installed model in the actual admitted environment, no extra step."""
     m=env.mj_model; q=env.mjx_model
-    req(m.nu==29 and np.asarray(m.actuator_trnid).shape==(29,2),'MODEL_SHAPE')
-    joints=[m.joint(int(i)).name for i in np.asarray(m.actuator_trnid)[:,0]]
+    tr=np.asarray(m.actuator_trnid);kind=np.asarray(m.actuator_trntype)
+    req(m.nu==29 and tr.shape==(29,2) and kind.shape==(29,),'MODEL_SHAPE')
+    ids=tr[:,0]
+    req(np.all(kind==0) and np.all((ids>=0)&(ids<m.njnt)) and len(set(map(int,ids)))==29,'MODEL_TRANSMISSION')
+    joints=[m.joint(int(i)).name for i in ids]
     req(joints[5]=='left_ankle_roll_joint' and joints[11]=='right_ankle_roll_joint','ANKLE_IDENTITY')
     r=np.asarray(m.actuator_ctrlrange,dtype=np.float32); lim=np.asarray(m.actuator_ctrllimited,dtype=np.int32)
     def uniform(v,shape):
@@ -79,6 +82,23 @@ def verify_model_report(r):
     req(len(r['r4_learning_records'])==24 and all(x['model']==model for x in r['r4_learning_records']),'READER_MODEL_CHAIN')
     restored=[x for x in r['operational_rows'] if x['event']=='restore_payload']
     req(len(restored)==1 and restored[0]['policy_exact'] is restored[0]['fullstate_exact'] is True,'READER_TYPED_RESTORE')
+
+
+def global_inventory(source,namespace):
+    """Fail before execution if projected code refers to an unbound global."""
+    import builtins
+    import symtable
+    available=set(namespace)|set(vars(builtins))
+    tree=symtable.symtable(source,'<NDC1 binding inventory>','exec')
+    missing=set()
+    def walk(table):
+        for name in table.get_identifiers():
+            sym=table.lookup(name)
+            if sym.is_global() and sym.is_referenced() and name not in available:
+                missing.add(name)
+        for child in table.get_children():walk(child)
+    walk(tree)
+    req(not missing,'UNBOUND_GLOBALS_'+','.join(sorted(missing)))
 
 
 def compose(root,expected_head,auth=None):
@@ -121,12 +141,13 @@ def compose(root,expected_head,auth=None):
     ns['ptr_clear_lat_read_complete']=complete
     ns.update(ndc_worker_gate=held_gate,ndc_generated_gate=held_gate,ndc_model_witness=native_model_witness,ndc_write_record=write_record)
     exec(compile(source['worker'],'<NDC1 worker>','exec'),ns)
-    supervisor_ns=dict(req=req,os=os,time=time,shutil=historical.shutil,signal=signal,
+    supervisor_ns=dict(req=req,Path=Path,os=os,time=time,shutil=historical.shutil,signal=signal,
         LOG_CAP=LOG_CAP,OUTPUT_CAP=OUTPUT_CAP,REPORT_CAP=REPORT_CAP,WATCHDOG=WATCHDOG,
         NDC_OUTPUT=OUT,NDC_ROLE=live.ROLE,NDC_BOOT_ROLE=live.BOOT_ROLE,
         sync_dir=historical.sync_dir,write_record=write_record,read_json=read_json,file_sha=file_sha,
         txt=authority.txt,r4_review_inventory=sup.review_inventory,r4_review_stop=sup.review_stop,
         ndc_supervisor_gate=held_gate,ndc_run_child=held_gate,ndc_admitted_sources=held_gate,ndc_authorize=held_gate)
+    global_inventory(source['supervisor'],supervisor_ns)
     exec(compile(source['supervisor'],'<NDC1 supervisor>','exec'),supervisor_ns)
     req(ns['ptr_clear_lat_worker'].__globals__ is ns and ns['ptr_clear_lat_read_complete'] is complete and
         factory_ns['ndc_native_type'].__globals__ is factory_ns and
@@ -285,8 +306,22 @@ def focused(root):
     import unittest,jax,jaxlib
     req(jax.__version__==jaxlib.__version__=='0.4.35' and jax.default_backend()=='cpu','FOCUSED_BACKEND')
     from . import test_scphc_r4_learning as lt,test_scphc_r4_l1_dispatch as dt,test_scphc_r4_nominal as nt,test_scphc_r4_ndc_runtime as rt
-    suite=unittest.TestSuite([unittest.defaultTestLoader.loadTestsFromModule(m) for m in (lt,dt,nt,rt)])
-    expected=27+16+rt.FOCUSED_COUNT
+    from . import test_scphc_r4_commit_edges as et,test_scphc_r4_snapshot as st,test_scphc_r4_inventory as it
+    from . import test_scphc_r4_supervisor_projection as sp,test_scphc_r4_reliability_gate as rg
+    from . import test_scphc_r4_l1_repair as lr,test_scphc_r4_private_graph as pg,test_scphc_r4_repair_admission as ra
+    suite=unittest.TestSuite([unittest.defaultTestLoader.loadTestsFromModule(m) for m in (lt,dt,nt,rt,et,st,it,sp,rg)])
+    # Archive-specific and exact-target tests already covered by compose and
+    # the Owner-supplied static receipt, not silently skipped in this suite.
+    exclusions={lr:{'test_actual_report'},pg:{'test_exact_held_namespace'},ra:{'test_exact_historical_generated','test_target_static_admission'}}
+    def flatten(s):
+        for item in s:
+            if isinstance(item,unittest.TestSuite):yield from flatten(item)
+            else:yield item
+    for m,names in exclusions.items():
+        cases=list(flatten(unittest.defaultTestLoader.loadTestsFromModule(m)))
+        req({x._testMethodName for x in cases if x._testMethodName in names}==names,'FOCUSED_EXCLUSIONS')
+        suite.addTests(x for x in cases if x._testMethodName not in names)
+    expected=27+16+rt.FOCUSED_COUNT+12+8+9+6+6+10+24+3
     req(suite.countTestCases()==expected,'FOCUSED_INVENTORY')
     r=unittest.TextTestRunner(verbosity=2,failfast=True).run(suite)
     req(r.wasSuccessful() and r.testsRun==expected and not r.skipped and not r.expectedFailures and not r.unexpectedSuccesses,'FOCUSED_RESULT')
@@ -325,6 +360,7 @@ def outer(root,auth):
                     error=error,promotion_authorized=False)
                 raw=live.canonical(record)+b'\n';req(rec.write(raw)==len(raw),'OUTER_RECEIPT');rec.flush();os.fsync(rec.fileno())
                 historical.sync_dir(out.parent)
+                print(live.canonical(record).decode(),flush=True)
 
 
 def main(argv):
