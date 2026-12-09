@@ -1527,3 +1527,9 @@ NDC3 authorized HEAD 9029bc49b5b1d81d7ce1daf8faaf83bf3a3eeef5; uploaded ZIP 3457
 | Task | Disposition | Evidence |
 |---|---|---|
 | LF0 initial | Owner-directed separate fresh-policy research branch; held action reference and synthetic host tests 8/8 PASS. LF-01/02 actual native source/model audit and LF-03–09 pending; runtime NO_GO. | Base 776e7995ede7df6b6f12cd63251bc89b09c2fbf7; source commits 84eb2cd76d170f7e1380aeb5845946c214a32fc0 and ee3c19b6ff4985e65525659076849f3700e33f0b; newest CURRENT_STATE and ACTIVE_EXPERIMENT. |
+
+
+## 2026-12-09 ICT — LF0 audit and motion-scope extension
+| Task | Disposition | Evidence |
+|---|---|---|
+| LF0 native source/video review | Targeted exact pinned source audit; signed hip penalty defect found; terrain/get-up roadmap v2.4.1; host source candidate 16/16 PASS; native/runtime NO_GO; historical reward and full target parity pending. | Base b08e643929a23dc4a7f4e8c64a35327642a01415; source commits d20a07099498d1d94a0b657e3f2c23827cbe5fe4 / 1a9385d6d35c4f937ddba41d6993557c8c9d980a; ACTIVE_EXPERIMENT latest source audit. |
