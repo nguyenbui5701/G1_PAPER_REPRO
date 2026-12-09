@@ -90,6 +90,12 @@ class ClosureTest(unittest.TestCase):
             with self.assertRaises(ValueError): restore_snapshot(Serializer,state,p,rec)
             with self.assertRaises(ValueError): verify_initial_snapshot(Serializer,state,p,{**rec,'optimizer_updates':1})
 
+    def test_endpoint_physical_witness_binding(self):
+        text=''.join(b for a,b in BINDING_ANCHORS)
+        self.assertIn('self._lf0_physical_sample(data)',text)
+        self.assertIn('"lf0_physical": reset_physical',text)
+        self.assertIn('state.info["lf0_physical"]',text)
+
     def test_qualification_audit_has_no_update_calls(self):
         import ast
         from . import scratch_ppo

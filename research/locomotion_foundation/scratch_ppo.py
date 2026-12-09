@@ -55,7 +55,7 @@ def make_learner(jax,jp,optax,networks,losses,stats,specs, *, qualification_only
 
     minibatch=jax.jit(minibatch)
 
-    def audit_rollout(state, collect):
+    def audit_rollout(state, collect, *, gae_lanes=()):
         """Transactional host candidate: original state is returned only by caller.
         
         collect(env, policy, key) must return (next_env, data, witness).
@@ -95,7 +95,34 @@ def make_learner(jax,jp,optax,networks,losses,stats,specs, *, qualification_only
         trunc=data.extras['state_extras']['truncation']
         if not bool(jp.all((trunc==0)|(trunc==1))) or not bool(jp.all((data.discount==0)|(data.discount==1))) or not bool(jp.all((trunc==0)|(data.discount==0))):
             raise ValueError('boundary schema')
-        return dict(environment=env,data=data,collector_key=ck)
+        gae_rows=[]
+        if gae_lanes:
+            if (not qualification_only or type(gae_lanes) is not tuple or len(set(gae_lanes))!=len(gae_lanes)
+                or any(type(i) is not int or not 0<=i<LANES for i in gae_lanes)):
+                raise ValueError('GAE audit lane identity')
+            from .learning_contract import gae_reference
+            for i in gae_lanes:
+                obs=jax.tree_util.tree_map(lambda x:x[i],data.observation)
+                last=jax.tree_util.tree_map(lambda x:x[i,-1],data.next_observation)
+                v=network.value_network.apply(state['normalizer'],state['params'].value,obs)
+                boot=network.value_network.apply(state['normalizer'],state['params'].value,last)
+                rew=data.reward[i]
+                tr=trunc[i]
+                term=(1-data.discount[i])*(1-tr)
+                vs,adv=losses.compute_gae(tr,term,rew*PPO['reward_scaling'],v,boot,
+                                         lambda_=PPO['gae_lambda'],discount=PPO['discounting'])
+                if not finite((v,boot,vs,adv)):
+                    raise ValueError('nonfinite GAE audit')
+                ref_v,ref_a=gae_reference(tuple(map(float,rew)),tuple(map(float,v)),float(boot),
+                                          tuple(map(bool,term)),tuple(map(bool,tr)),discount=PPO['discounting'],
+                                          lambda_=PPO['gae_lambda'],reward_scaling=PPO['reward_scaling'])
+                gae_rows.append(dict(lane=i,reward=rew.tolist(),values=v.tolist(),bootstrap=float(boot),
+                                     termination=term.tolist(),truncation=tr.tolist(),
+                                     native_values=vs.tolist(),native_advantage=adv.tolist(),
+                                     reference_values=ref_v,reference_advantage=ref_a,
+                                     max_value_error=max(abs(float(a)-b) for a,b in zip(vs,ref_v)),
+                                     max_advantage_error=max(abs(float(a)-b) for a,b in zip(adv,ref_a))))
+        return dict(environment=env,data=data,collector_key=ck,gae=gae_rows)
 
     def update_rollout(state, collect):
         if qualification_only:

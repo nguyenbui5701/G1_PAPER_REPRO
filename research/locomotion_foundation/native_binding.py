@@ -75,6 +75,46 @@ def mjx_contact_witness(jax, jp, support, model, data, geom_ids):
                 slip=slip,slip_by_foot=by_foot,valid=valid)
 
 
+def physical_sample(jp, model, data, geom_ids):
+    """Same-state endpoint measurements, NOT an all-substep safety gate.
+
+    Pinned MJX fwd_actuation clamps ctrl, then actuator force, then joint
+    actuator force. Preserve pre-actuator-clamp demand and applied values.
+    No new physical thresholds or hard-failure semantics are selected.
+    """
+    def excess(x, bounds):
+        return jp.maximum(jp.maximum(bounds[:,0]-x,x-bounds[:,1]),0)
+    ctrl_range=jp.asarray(model.actuator_ctrlrange)
+    ctrl=jp.clip(data.ctrl,ctrl_range[:,0],ctrl_range[:,1])
+    bias=jp.asarray(model.actuator_biasprm)
+    demand=jp.asarray(model.actuator_gainprm)[:,0]*ctrl+bias[:,0]+bias[:,1]*data.actuator_length+bias[:,2]*data.actuator_velocity
+    act_range=jp.asarray(model.actuator_forcerange)
+    limited=jp.asarray(model.actuator_forcelimited)
+    joint_range=jp.asarray(model.jnt_range)[1:]
+    joint_force_range=jp.asarray(model.jnt_actfrcrange)[1:]
+    applied=data.qfrc_actuator[6:]
+    # Pre-joint clamp torque is not reconstructed if actuator gravity
+    # compensation is present. Keep separate from raw actuator demand.
+    pre_joint=(data.actuator_moment.T@data.actuator_force)[6:]
+    c=data.contact
+    g=c.geom
+    floor=geom_ids['floor']
+    foot_floor=jp.zeros((g.shape[0],),dtype=jp.bool_)
+    for foot in (geom_ids['left_foot'],geom_ids['right_foot']):
+        foot_floor=foot_floor|(((g[:,0]==floor)&(g[:,1]==foot))|((g[:,1]==floor)&(g[:,0]==foot)))
+    active=c.dist<c.includemargin
+    return dict(qpos=data.qpos[7:],qvel=data.qvel[6:],ctrl=data.ctrl,
+                ctrl_excess=excess(data.ctrl,ctrl_range),
+                joint_excess=excess(data.qpos[7:],joint_range),
+                requested_force=demand,actuator_force=data.actuator_force,
+                requested_force_excess=jp.where(limited,excess(demand,act_range),0),
+                applied_force_excess=jp.where(limited,excess(data.actuator_force,act_range),0),
+                joint_applied_force=applied,joint_applied_excess=excess(applied,joint_force_range),
+                transmission_force=pre_joint,transmission_force_excess=excess(pre_joint,joint_force_range),
+                non_foot_floor_contacts=jp.sum(active&~foot_floor,dtype=jp.int32),
+                foot_foot_contact=jp.any(active&(((g[:,0]==geom_ids['left_foot'])&(g[:,1]==geom_ids['right_foot']))|((g[:,1]==geom_ids['left_foot'])&(g[:,0]==geom_ids['right_foot'])))))
+
+
 def post_forward_witness(forward, model, integrated):
     """Separate observation/contact view; never feed changed warmstart to physics."""
     return forward(model,integrated)
@@ -160,6 +200,9 @@ def bound_class(projected_cls, jax, jp, mj, mjx, support, stage, tier, *, asset_
         def _lf0_slip_witness(self,data):
             w=mjx_contact_witness(jax,jp,support,self.mjx_model,data,self.lf0_model_witness['geom_ids'])
             return w['slip'],w['valid'],w['load_bw'],w['slip_by_foot']
+
+        def _lf0_physical_sample(self,data):
+            return physical_sample(jp,self.mjx_model,data,self.lf0_model_witness['geom_ids'])
 
         def _lf0_contact_slip(self,data,contact):
             return self._lf0_slip_witness(data)[0]
@@ -265,7 +308,12 @@ def collector_factory(jax,jp,types,env,lanes=8192,unroll=32):
                                   'lf0_episode':episodes,'lf0_tick':state.info['lf0_assignment']['tick'],
                                   'lf0_load_bw':terminal.info['lf0_load_bw'],
                                   'lf0_slip_by_foot':terminal.info['lf0_slip_by_foot'],
-                                  'lf0_target':requested,'lf0_valid':witness}}))
+                                  'lf0_target':requested,'lf0_valid':witness,
+                                  'lf0_physical':terminal.info['lf0_physical'],
+                                  'lf0_phase_before':state.info['phase'],'lf0_phase_after':terminal.info['phase'],
+                                  'lf0_next_command':terminal.info['command'],
+                                  'lf0_closed':closed,'lf0_terminal':terminal.done!=0,
+                                  'lf0_reward_scaled_terms':{k:v for k,v in terminal.metrics.items() if k.startswith('reward/')}}}))
             if bool(jp.any(closed)):
                 state,keys,episodes=reset_closed(terminal,keys,episodes,closed)
                 if not finite(state) or not bool(jp.all(~closed|reset_ok(state))):

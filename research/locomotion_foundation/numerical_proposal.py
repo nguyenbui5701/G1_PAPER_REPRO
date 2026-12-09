@@ -21,5 +21,6 @@ def proposal():
                 unresolved=['native_reset_feasibility','native_contact_and_same_state_parity',
                             'actual_float32_logprob_and_action_tolerances','gait_slip_transfer_smoothness_thresholds',
                             'retention_drift_and_stagnation','DR_ranges_and_caps','native_admission_caps',
-                            'GPU_peak_time_and_fullstate_storage','independent_actual_evidence_reader',
+                            'GPU_peak_time_and_fullstate_storage','independent_actual_evidence_reader','all_substep_safety_and_force_demand_semantics',
+                            'GAE_native_reference_tolerance_and_audit_lane_budget',
                             'owner_numerical_approval','distinct_runtime_GO'])
