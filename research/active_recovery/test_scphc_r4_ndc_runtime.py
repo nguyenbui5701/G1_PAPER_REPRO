@@ -1,0 +1,73 @@
+"""Focused negative regressions for the distinct NDC1 route (no native execution)."""
+import json
+import tempfile
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
+import numpy as np
+from . import scphc_r4_ndc_authority as a, scphc_r4_ndc_runtime as rt, scphc_r4_ndc_live_sources as p
+
+FOCUSED_COUNT=8
+
+
+def seal():
+    return dict(status='NDC1_FINAL_LIVE_STATIC_HELD_PASS',source_head='a'*40,
+        static_receipt_sha256=p.RECEIPT_SHA,
+        projection_sha256={k:'b'*64 for k in ('worker','reader','generated','supervisor','factory')},
+        runtime_sources={k:'c'*64 for k in ('authority','runtime','launcher','focused_tests')},
+        numerical_approved=True,empirical_b8_exception_approved=True,b8_closed=False,native_verified=False,
+        typed_restore_verified=False,marker_issued=False,production_authorized=False)
+
+
+def model():
+    names=['joint'+str(i) for i in range(29)]
+    names[5]='left_ankle_roll_joint';names[11]='right_ankle_roll_joint'
+    r=np.array([[-.261799,.261799]]*29,np.float32);lim=np.ones(29,np.int32)
+    m=SimpleNamespace(nu=29,njnt=29,actuator_trntype=np.zeros(29,np.int32),
+        actuator_trnid=np.stack([np.arange(29),np.full(29,-1)],axis=-1),
+        actuator_ctrlrange=r,actuator_ctrllimited=lim,joint=lambda i:SimpleNamespace(name=names[i]))
+    q=SimpleNamespace(actuator_ctrlrange=r.copy(),actuator_ctrllimited=lim.copy())
+    return SimpleNamespace(mj_model=m,mjx_model=q),SimpleNamespace(device_get=lambda x:x)
+
+
+class Tests(unittest.TestCase):
+    def test_seal_scope(self):
+        r=seal();self.assertEqual(a.seal_value(p.canonical(r)+b'\n'),r)
+        for k in ('native_verified','typed_restore_verified','production_authorized','marker_issued','b8_closed'):
+            with self.assertRaisesRegex(ValueError,'SEAL_SCOPE'):a.seal_value(p.canonical(dict(r,**{k:True}))+b'\n')
+        with self.assertRaisesRegex(ValueError,'SEAL_CANONICAL'):a.seal_value(p.canonical(r))
+    def test_seal_inventory(self):
+        r=seal();r['projection_sha256'].pop('factory')
+        with self.assertRaisesRegex(ValueError,'PROJECTIONS'):a.seal_value(p.canonical(r)+b'\n')
+    def test_root_transition(self):
+        old=b'rules\n'+(a.OLD+': {}\n').encode();closed=b'rules\n';auth={'id':a.ID}
+        opened=closed+(a.MARKER+': ').encode()+p.canonical(auth)+b'\n'
+        with patch.object(a,'OLD_ROOT_BLOB',a.blob(old)):
+            a.root_transition(old,closed,opened,auth)
+            with self.assertRaisesRegex(ValueError,'EXACT_CLOSE'):a.root_transition(old,closed+b'x',opened,auth)
+            with self.assertRaisesRegex(ValueError,'EXACT_OPEN'):a.root_transition(old,closed,opened+old,auth)
+    def test_no_seal(self):
+        with tempfile.TemporaryDirectory() as d:
+            with patch.object(a,'owner'),patch.object(p,'load_contract'),patch.object(a,'git',side_effect=FileNotFoundError('missing seal')):
+                with self.assertRaises(FileNotFoundError):a.payload(Path(d),'a'*40)
+    def test_actual_model_fixture(self):
+        env,jax=model();w=rt.native_model_witness(env,jax,np)
+        self.assertEqual(w['joint_names'][5],'left_ankle_roll_joint')
+        self.assertEqual(w['joint_names'][11],'right_ankle_roll_joint')
+    def test_mjx_model_mismatch(self):
+        env,jax=model();env.mjx_model.actuator_ctrlrange[5,1]=.3
+        with self.assertRaisesRegex(ValueError,'MODEL_MJX_PARITY'):rt.native_model_witness(env,jax,np)
+    def test_model_reader(self):
+        env,jax=model();w=rt.native_model_witness(env,jax,np)
+        m={k:w[k] for k in ('ctrlrange','limited')}
+        r=dict(ndc_native_model=w,r4_learning_records=[dict(model=m) for _ in range(24)],
+            operational_rows=[dict(event='restore_payload',policy_exact=True,fullstate_exact=True)])
+        rt.verify_model_report(r)
+        r['r4_learning_records'][23]={'model':{}}
+        with self.assertRaisesRegex(ValueError,'READER_MODEL_CHAIN'):rt.verify_model_report(r)
+    def test_foreign_output_reservation(self):
+        with tempfile.TemporaryDirectory() as d:
+            with self.assertRaisesRegex(ValueError,'RESERVATION_PATH'):rt.reservation(Path(d),Path(d),{},require_worker=False)
+
+if __name__=='__main__':unittest.main()
