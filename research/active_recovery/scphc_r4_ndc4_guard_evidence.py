@@ -19,13 +19,13 @@ def project_variant(source):
         ("        bad=bad|xp.any(physical(xp,data,state.info,nxt.info,state.done,nxt.done))",
          "        guard_transaction=bad\n        guard_native=xp.any(physical(xp,data,state.info,nxt.info,state.done,nxt.done))\n        bad=bad|guard_native"),
         ("        bad=bad|eligible['bad']|part['bad']|left['bad']|right['bad']",
-         "        guard_partition=eligible['bad']|part['bad']|left['bad']|right['bad']\n        bad=bad|guard_partition"),
+         "        guard_eligible=eligible['bad']\n        guard_partition=part['bad']\n        guard_left_edge=left['bad']\n        guard_right_edge=right['bad']\n        bad=bad|guard_eligible|guard_partition|guard_left_edge|guard_right_edge"),
         ("        bad=bad|a.partition_balance_bad(xp,split,left['edge'],right['edge'])",
          "        guard_balance=a.partition_balance_bad(xp,split,left['edge'],right['edge'])\n        bad=bad|guard_balance"),
         ("        bad=bad|physical_partition_bad(xp,physical_counts,split,left['edge'],right['edge'])",
          "        guard_physical_partition=physical_partition_bad(xp,physical_counts,split,left['edge'],right['edge'])\n        bad=bad|guard_physical_partition"),
         ("        return dict(environment=nxt,data=data,carry=candidate,bad=bad,payload=payload)",
-         "        guard_evidence=dict(transaction=guard_transaction,native=guard_native,partition=guard_partition,balance=guard_balance,physical_partition=guard_physical_partition)\n        return dict(environment=nxt,data=data,carry=candidate,bad=bad,payload=payload,guard_evidence=guard_evidence)"),
+         "        guard_evidence=dict(transaction=guard_transaction,native=guard_native,eligibility=guard_eligible,partition=guard_partition,left_edge=guard_left_edge,right_edge=guard_right_edge,balance=guard_balance,physical_partition=guard_physical_partition)\n        return dict(environment=nxt,data=data,carry=candidate,bad=bad,payload=payload,guard_evidence=guard_evidence)"),
     )
     for old, new in edits:
         source = once(source, old, new)
@@ -72,6 +72,10 @@ def project_generated(source):
          "    metrics['r12_guard_post_nonfinite'] = (~h4x_finite).astype(jnp.float32)\n"
          "    metrics['r12_guard_rollouts_executed'] = jnp.asarray(1.,jnp.float32)\n"
          "    metrics['r12_guard_sgd_entered'] = r12_valid.astype(jnp.float32)\n"),
+        ("      h4x_audit_fn('chunk_after', index=idx+1, carry=carry, metrics=metrics)",
+         "      # Keep diagnostics in STOP evidence, not in the frozen success ledger.\n"
+         "      metrics={k:v for k,v in metrics.items() if not k.startswith('r12_guard_')}\n"
+         "      h4x_audit_fn('chunk_after', index=idx+1, carry=carry, metrics=metrics)"),
     )
     for old, new in edits:
         source = once(source, old, new)
