@@ -154,6 +154,22 @@ class ClosureTest(unittest.TestCase):
         self.assertFalse(r['numerical_approved'])
         with self.assertRaises(ValueError): replay_reward_terms({'reward/a':1.},.02,('reward/a','reward/b'))
 
+    def test_qualification_caps_count_resets_and_forwards(self):
+        from .numerical_proposal import rollout_qualification_caps
+        q=rollout_qualification_caps(16,32,raw_trace=True)
+        self.assertEqual((q['control_transitions'],q['reset_cap'],q['integration_cap'],q['forward_cap']),(512,528,5120,6160))
+        p=rollout_qualification_caps(8192,32,raw_trace=False)
+        self.assertEqual((p['reset_cap'],p['forward_cap']),(270336,3153920))
+        self.assertEqual(p['optimizer_updates'],0)
+        self.assertFalse(p['runtime_authorized'])
+        with self.assertRaises(ValueError): rollout_qualification_caps(8192,32,raw_trace=True)
+
+    def test_effective_config_identity(self):
+        from .source_projection import config_digest
+        self.assertEqual(config_digest({'a':1,'b':2}),config_digest({'b':2,'a':1}))
+        self.assertNotEqual(config_digest({'noise':1.}),config_digest({'noise':0.}))
+        with self.assertRaises(ValueError): config_digest({'noise':float('nan')})
+
     def test_qualification_audit_has_no_update_calls(self):
         import ast
         from . import scratch_ppo

@@ -196,13 +196,20 @@ def fresh_boundary(jax,jp,reset,terminal_state,key,episode,closed):
     return jax.lax.cond(closed,yes,lambda args:args,(terminal_state,key,episode))
 
 
-def bound_class(projected_cls, jax, jp, mj, mjx, support, stage, tier, *, asset_root, base_env_cls, mjx_forward_module, qualification_only=True):
+def bound_class(projected_cls, jax, jp, mj, mjx, support, stage, tier, *, asset_root, base_env_cls, mjx_forward_module, expected_config_sha256, qualification_only=True):
     """Return subclass of exact projected joystick. No construction here.
 
     Runtime loader/authority is deliberately absent. Constructor must use the
     pinned flat model and separately approved config. No upstream modification.
     """
     from .model_binding import compiled_witness, compile_flat_model
+    from .source_projection import config_digest
+    from .source_inventory import PINS,file_witness
+    if (type(expected_config_sha256) is not str or len(expected_config_sha256)!=64
+        or any(c not in '0123456789abcdef' for c in expected_config_sha256)):
+        raise ValueError('LF0 exact config digest required')
+    if file_witness(mjx_forward_module.__file__,PINS['mujoco']['mjx/_src/forward.py'])['status']!='MATCH':
+        raise ValueError('LF0 Euler source identity')
     if type(qualification_only) is not bool:
         raise ValueError('LF0 evidence mode')
     if projected_cls.__mro__[2] is not base_env_cls:
@@ -212,6 +219,9 @@ def bound_class(projected_cls, jax, jp, mj, mjx, support, stage, tier, *, asset_
         def __init__(self, *, config, config_overrides=None):
             # Skip only the upstream unverified asset-loading constructor.
             base_env_cls.__init__(self, config, config_overrides)
+            self.lf0_config_sha256=config_digest(self._config)
+            if self.lf0_config_sha256!=expected_config_sha256:
+                raise ValueError('LF0 effective config identity')
             if (self._config.restricted_joint_range or self._config.push_config.enable
                 or self._config.sim_dt!=.002 or self._config.ctrl_dt!=.02
                 or self._config.episode_length!=1000 or self._config.action_repeat!=1):

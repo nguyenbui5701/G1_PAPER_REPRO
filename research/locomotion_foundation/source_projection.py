@@ -111,6 +111,31 @@ def audit_ppo(raw):
                 normalization_before_sgd=True,epoch_inner_key_discarded=True)
 
 
+def config_digest(config):
+    """Canonical effective config identity (including noise and every reward)."""
+    values=config.to_dict() if hasattr(config,'to_dict') else config
+    if type(values) is not dict:
+        raise ValueError('LF0 config schema')
+    raw=json.dumps(values,sort_keys=True,separators=(',',':'),allow_nan=False).encode('utf-8')
+    return hashlib.sha256(raw).hexdigest()
+
+
+def prepare_native_source():
+    """Read-only exact installed-source preparation; no native imports or exec."""
+    from .source_inventory import inventory
+    receipt=inventory()
+    if receipt['reasons']:
+        raise ValueError('LF0 source/asset identity: '+str(receipt['reasons']))
+    row=receipt['packages']['mujoco_playground']['_src/locomotion/g1/joystick.py']
+    path=Path(row['path']).resolve()
+    raw=path.read_bytes()
+    source=project_bound_joystick(raw)
+    digest=hashlib.sha256(source.encode('utf-8')).hexdigest()
+    return dict(source=source,source_path=str(path),projection_sha256=digest,
+                asset_root=str(path.parents[3]),inventory=receipt,
+                native_verified=False,runtime_authorized=False)
+
+
 def review_installed():
     spec = PathFinder.find_spec('mujoco_playground', sys.path)
     if spec is None or not spec.origin:

@@ -2,6 +2,30 @@
 from .qualification_reader import proposed_budget
 
 
+def rollout_qualification_caps(lanes,unroll,*,raw_trace):
+    """Worst-case logical counts for ONE fresh audit; not a launch authority.
+
+    Counts assume every control tick can close each lane, no retry. Actual
+    kernel launches, compile work, CPU references and parity reruns are
+    separate; caller must account for them in the final contract.
+    """
+    from .learning_contract import rollout_shape
+    rollout_shape(lanes,unroll,qualification_only=True)
+    if type(raw_trace) is not bool:
+        raise ValueError('trace mode')
+    if raw_trace and lanes*unroll>512:
+        raise ValueError('raw qualification trace exceeds proposed shape bound')
+    transitions=lanes*unroll
+    resets=lanes+transitions
+    # 10 solver forwards + 1 post-integration observation forward per tick,
+    # plus 1 init forward per initial or fresh reset.
+    return dict(lanes=lanes,unroll=unroll,raw_trace=raw_trace,
+                control_transitions=transitions,reset_cap=resets,
+                integration_cap=10*transitions,forward_cap=11*transitions+resets,
+                optimizer_updates=0,committed_training_transitions=0,
+                numerical_approved=False,runtime_authorized=False)
+
+
 def proposal():
     stages=[('LF1',0),('LF2',0),('LF2',1),('LF2',2),('LF3',2)]
     return dict(schema='LF0_HELD_PROPOSAL_1',status='HOLD',numerical_approved=False,
@@ -18,6 +42,9 @@ def proposal():
                                complete_min=31,quality_min=29,mirror_gap_proposed=.05,
                                min_consecutive_rounds=2,tilt_deg=15,loaded_bw=.05),
                 budgets=[dict(stage=s,tier=t,**proposed_budget(s,t)) for s,t in stages],
+                native_rollout_proposals=[rollout_qualification_caps(16,32,raw_trace=True),
+                                          rollout_qualification_caps(8192,32,raw_trace=False)],
+                native_rollout_note='Separate single fresh read-only audits; full-shape uses compact evidence, not SGD. Scripted reset/contact/CPU-MJX parity budgets additional and HELD.',
                 unresolved=['native_reset_feasibility','native_contact_and_same_state_parity',
                             'actual_float32_logprob_and_action_tolerances','gait_slip_transfer_smoothness_thresholds',
                             'retention_drift_and_stagnation','DR_ranges_and_caps','native_admission_caps',
