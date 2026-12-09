@@ -40,6 +40,9 @@ def exact_prefix(report, link, *, minimum=0, maximum=24):
                 host[-1]['sha256'] == link['receipt_sha256'] and
                 learning[-1]['sha256'] == link['learning']['last_sha256'],
                 'TIP_HASH')
+    else:
+        require(link['receipt_sha256'] is None and link['learning']['last_sha256'] is None,
+                'EMPTY_TIP')
     require(link['production_authorized'] is False and
             link['promotion_authorized'] is False and
             link['learning']['production_authorized'] is False,
@@ -54,7 +57,8 @@ def checkpoint_edge(report, step):
     checkpoints = [j for j, row in enumerate(ops)
                    if row['event'] == 'checkpoint' and row.get('step') == step]
     require(len(ends) == 1 and checkpoints == [ends[0] + 1], 'CHECKPOINT_ADJACENCY')
-    require(ops[checkpoints[0]] == dict(event='checkpoint', step=step, saved=False),
+    require(ops[checkpoints[0]] == dict(event='checkpoint', step=step, saved=False) and
+            ops[checkpoints[0]]['saved'] is False,
             'CHECKPOINT_RECORD')
     require(ops[ends[0]]['finite'] is True and
             sum(x['event'] == 'chunk_ledger' for x in ops[:ends[0]+1]) == 12,
@@ -88,7 +92,8 @@ def final_records(out, report, link, report_sha):
             report['budget']['attempted'] == report['budget']['recorded'] == CAP,
             'FINAL_BUDGET')
     producer = read_json_bounded(out/'attempt_result.json')
-    require(producer == dict(status='PRODUCER_COMPLETE', authorization=report['authorization'],
+    require(type(producer.get('producer_rc')) is int and
+            producer == dict(status='PRODUCER_COMPLETE', authorization=report['authorization'],
                             producer_rc=0, report_sha256=report_sha), 'PRODUCER_RESULT')
     decision = read_json_bounded(out/'reader.decision.json')
     expected = dict(status='CONTROLLED_PPO_EVIDENCE_REPLAYED', report_sha256=report_sha,
