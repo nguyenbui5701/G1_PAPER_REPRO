@@ -29,9 +29,13 @@ LOG_CAP=historical.LOG_CAP
 OUTPUT_CAP=historical.OUTPUT_CAP
 REPORT_CAP=historical.REPORT_CAP
 WATCHDOG=historical.WATCHDOG
+NDC4_GENERATED_SHA='1c310a80b0fbf4ff16d1499a209473f072d6e190584836c0521be7a7eaac24c1'
+
 def generated_sha(root):
     raw=history.verify_stop(root).read_bytes()
-    return sha(guards.project_generated(raw.decode('utf-8')).encode())
+    digest=sha(guards.project_generated(raw.decode('utf-8')).encode())
+    req(digest==NDC4_GENERATED_SHA,'ARCHIVE_DELTA_PIN')
+    return digest
 
 
 def req(ok,label):
@@ -52,7 +56,7 @@ def factory_source(root):
     node=nodes[0];node.name='ndc_native_type'
     pos=1 if ast.get_docstring(node) is not None else 0
     node.body.insert(pos,ast.parse('ndc_native_gate()').body[0])
-    binder=historical_graph.BindImports(graph.ORDER)
+    binder=historical_graph.BindImports(historical_graph.ORDER)
     tree=binder.visit(ast.Module(body=[node],type_ignores=[]));ast.fix_missing_locations(tree)
     s=ast.unparse(tree)+'\n';live.entry(s,'ndc_native_type','ndc_native_gate')
     return s
