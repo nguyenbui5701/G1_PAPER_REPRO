@@ -69,12 +69,16 @@ def project_generated(source):
          "      metrics['r12_guard_'+name] = jnp.any(flag).astype(jnp.float32)\n"
          "    metrics['r12_guard_collector'] = r4_collect_bad.astype(jnp.float32)\n"
          "    metrics['r12_guard_pre_nonfinite'] = (~r12_pre_finite).astype(jnp.float32)\n"
-         "    metrics['r12_guard_post_nonfinite'] = (~h4x_finite).astype(jnp.float32)\n"
+         "    metrics['r12_guard_post_nonfinite'] = (r12_valid & ~h4x_finite).astype(jnp.float32)\n"
          "    metrics['r12_guard_rollouts_executed'] = jnp.asarray(1.,jnp.float32)\n"
-         "    metrics['r12_guard_sgd_entered'] = r12_valid.astype(jnp.float32)\n"),
+         "    metrics['r12_guard_sgd_entered'] = r12_valid.astype(jnp.float32)\n"
+         "    metrics['r12_guard_committed_rollouts'] = (r12_valid & h4x_finite).astype(jnp.float32)\n"),
         ("      h4x_audit_fn('chunk_after', index=idx+1, carry=carry, metrics=metrics)",
          "      # Keep diagnostics in STOP evidence, not in the frozen success ledger.\n"
-         "      metrics={k:v for k,v in metrics.items() if not k.startswith('r12_guard_')}\n"
+         "      guard_metrics={k:metrics.pop(k) for k in tuple(metrics) if k.startswith('r12_guard_')}\n"
+         "      if any(float(guard_metrics[k])!=chunk_rollouts for k in ('r12_guard_rollouts_executed','r12_guard_sgd_entered','r12_guard_committed_rollouts')) or any(float(v)!=0. for k,v in guard_metrics.items() if k not in ('r12_guard_rollouts_executed','r12_guard_sgd_entered','r12_guard_committed_rollouts')):\n"
+         "        if r12_abort_fn is not None: r12_abort_fn(idx+1,carry,{**metrics,**guard_metrics})\n"
+         "        raise RuntimeError('NDC4_GUARD_EVIDENCE_INCONSISTENT')\n"
          "      h4x_audit_fn('chunk_after', index=idx+1, carry=carry, metrics=metrics)"),
     )
     for old, new in edits:
