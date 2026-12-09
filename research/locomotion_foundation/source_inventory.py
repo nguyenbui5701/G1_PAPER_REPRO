@@ -17,7 +17,16 @@ PINS = {
         '_src/wrapper.py': '62e2823b80b692befe29e4640d0b7a816e52271c',
         '_src/mjx_env.py': '916c2f412a7a12568283f68eeb755e5d94ad9c83', '_src/gait.py': 'c54d046f6406115a65a3fd08b7db744691e73a7d', '_src/collision.py': '089cde36e2c22aa653f2d6ae67b178dfd82724f4',
     },
+    'mujoco': {
+        'mjx/_src/support.py': '57c9475bca1a8641f05525da15190c93102a085c',
+        'mjx/_src/types.py': '16fa3a8142e35ca0353859b19bc3c0270d05730f',
+        'mjx/_src/constraint.py': 'e778bcd8e5076aa3a9e49ae9b8f97819d74ea884',
+        'mjx/_src/forward.py': '07f33a90c8ed68bc545ba47bfb78d4bfb8db1f52',
+    },
     'brax': {
+        'training/networks.py': 'ee63e0b5aa964ac9800b797d095a80a628eaf00e',
+        'training/types.py': '19de3a7dab3bfc6b6232026fdf9823c77f3d113a',
+        'training/acme/specs.py': '78c07e8285c545573f624b8ff3f928009f8a7652',
         'training/agents/ppo/train.py': 'e20613d42bf0868a13003e0312998816cc8d3593bb5ccaf9f1d070fd09c44bd7',
         'training/agents/ppo/networks.py': '1922bad3499988bc664c3024f9640332d66982d5',
         'training/agents/ppo/losses.py': '93d0b1e39a610d55a5a8ed5d5027fc8684945417',

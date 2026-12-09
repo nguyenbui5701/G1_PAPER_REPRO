@@ -25,8 +25,8 @@ def compile_flat_model(mj, root):
     """Held callable, NOT a launcher. Caller must obtain native authority.
     
     Does not import Playground, download assets, or change installed files.
-    Candidate explicitly uses unrestricted_joint_range=False source default
-    in the sense of restricted_joint_range=False (full XML joint limits).
+    Candidate explicitly uses source default restricted_joint_range=False
+    (full XML joint limits).
     """
     assets=verified_assets(root)
     scene=assets['scene_mjx_feetonly_flat_terrain.xml'].decode('utf-8')

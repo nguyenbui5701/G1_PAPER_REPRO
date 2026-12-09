@@ -109,7 +109,8 @@ def bound_class(projected_cls, jax, jp, mj, mjx, support, stage, tier):
     class BoundLF0(projected_cls):
         def _post_init(self):
             super()._post_init()
-            if (self._config.push_config.enable or self._config.restricted_joint_range
+            if (self.xml_path.split('/')[-1]!='scene_mjx_feetonly_flat_terrain.xml'
+                or self._config.push_config.enable or self._config.restricted_joint_range
                 or self._config.episode_length!=1000 or self._config.action_repeat!=1
                 or self._config.ctrl_dt!=.02 or self._config.sim_dt!=.002):
                 raise ValueError('unqualified LF0 config')
@@ -180,6 +181,8 @@ def collector_factory(jax,jp,types,env,lanes=8192,unroll=32):
         q=state.data.qpos
         return (jp.all(q[:,7:]>=jp.asarray([r['joint_range'][0] for r in env.lf0_model_witness['rows']]),axis=-1)
                 &jp.all(q[:,7:]<=jp.asarray([r['joint_range'][1] for r in env.lf0_model_witness['rows']]),axis=-1)
+                &jp.all(q[:,7:]>=jp.asarray([r['control_range'][0] for r in env.lf0_model_witness['rows']]),axis=-1)
+                &jp.all(q[:,7:]<=jp.asarray([r['control_range'][1] for r in env.lf0_model_witness['rows']]),axis=-1)
                 &jp.all(state.data.ctrl==q[:,7:],axis=-1)
                 &jp.all(state.info['motor_targets']==state.data.ctrl,axis=-1)
                 &jp.all(state.info['last_act']==0,axis=-1)
@@ -202,6 +205,7 @@ def collector_factory(jax,jp,types,env,lanes=8192,unroll=32):
     def collect(carry,policy,key):
         state,keys,episodes=carry['state'],carry['reset_keys'],carry['episodes']
         samples=[]
+        witnesses=[]
         for _ in range(unroll):
             key,draw=jax.random.split(key)
             if not finite(state) or not bool(jp.all(obs_ok(state))):
@@ -222,6 +226,7 @@ def collector_factory(jax,jp,types,env,lanes=8192,unroll=32):
                      &obs_ok(terminal))
             if not finite(terminal) or not bool(jp.all(witness)):
                 raise ValueError('invalid native witness before SGD')
+            witnesses.append(witness)
             # Preserve true terminal obs/reward and mask; never give reset as recovery.
             samples.append(types.Transition(observation=state.obs,action=action,
                          reward=terminal.reward,discount=(~closed).astype(jp.float32),
@@ -234,6 +239,6 @@ def collector_factory(jax,jp,types,env,lanes=8192,unroll=32):
             else:
                 state=terminal
         data=jax.tree_util.tree_map(lambda *xs:jp.stack(xs,axis=1),*samples)
-        return dict(state=state,reset_keys=keys,episodes=episodes),data,jp.ones((lanes,unroll),jp.bool_)
+        return dict(state=state,reset_keys=keys,episodes=episodes),data,jp.stack(witnesses,axis=1)
 
     return init,collect

@@ -3,7 +3,6 @@
 Single-device candidate. Reuses pinned Brax networks/loss, not historical trainer.
 A future collector must provide actual validated transitions and environment state.
 """
-import math
 from .foundation_contract import BLOCK_ROLLOUTS, LANES, UNROLL
 
 BATCH=1024
@@ -34,8 +33,12 @@ def make_learner(jax,jp,optax,networks,losses,stats,specs):
                                       value=network.value_network.init(critic))
         normalizer=stats.init_state({'state':specs.Array((103,),jp.float32),
                                      'privileged_state':specs.Array((216,),jp.float32)})
+        environment=reset(reset_key)
+        obs=environment['state'].obs
+        if obs['state'].shape!=(LANES,103) or obs['privileged_state'].shape!=(LANES,216):
+            raise ValueError('actual observation shape')
         state=dict(params=params,optimizer=optimizer.init(params),normalizer=normalizer,
-                   environment=reset(reset_key),collector_key=collect,sgd_key=sgd,
+                   environment=environment,collector_key=collect,sgd_key=sgd,
                    env_steps=0,optimizer_updates=0,rollouts=0)
         if not finite(state):
             raise ValueError('nonfinite init')

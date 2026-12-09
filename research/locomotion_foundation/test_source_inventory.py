@@ -19,7 +19,7 @@ class InventoryTest(unittest.TestCase):
 
     def test_required_source_pins_complete(self):
         from .source_inventory import PINS, VERSIONS
-        self.assertEqual(sum(len(v) for v in PINS.values()), 17)
+        self.assertEqual(sum(len(v) for v in PINS.values()), 24)
         self.assertTrue(all(isinstance(p, str) and len(p) in (40, 64) and all(c in '0123456789abcdef' for c in p) for files in PINS.values() for p in files.values()))
         self.assertEqual(VERSIONS['brax'], '0.12.1')
 
