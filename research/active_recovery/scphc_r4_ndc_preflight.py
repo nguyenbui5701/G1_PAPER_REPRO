@@ -58,7 +58,7 @@ def verify_l1(root):
                 status='STOP',report_sha256=L1_PINS['report.json'],promotion_authorized=False)
 
 
-def run(root, expected_head):
+def run(root, expected_head, *, runtime_auth=None):
     from importlib.machinery import PathFinder
     from importlib import metadata
     from . import scphc_r4_repair_admission as admission
@@ -68,9 +68,17 @@ def run(root, expected_head):
     def git(*args):return subprocess.check_output(['git','-C',str(root),*args],timeout=30)
     req(Path.cwd().resolve()==root and Path(__file__).resolve()==root/'research/active_recovery/scphc_r4_ndc_preflight.py','ROOT')
     req(git('rev-parse','HEAD').decode().strip()==expected_head and not git('status','--porcelain','--untracked-files=no'),'HEAD_OR_DIRTY')
-    req(git('show','HEAD:G1_RESEARCH_RULES.md')==git('show',L1_HEAD+':G1_RESEARCH_RULES.md'),'ROOT_MARKER_CHANGED')
     req(admission.no_native() and trainer.ssrpc_static_no_native(),'PREIMPORT')
-    req(not any(k.startswith(('IARL_V1_SCPHC_','IARL_SCPHC_','R4_L1_')) for k in os.environ),'STALE_ROLE')
+    allowed=set()
+    if runtime_auth is None:
+        req(git('show','HEAD:G1_RESEARCH_RULES.md')==git('show',L1_HEAD+':G1_RESEARCH_RULES.md'),'ROOT_MARKER_CHANGED')
+    else:
+        from . import scphc_r4_ndc_authority as authority, scphc_r4_ndc_live_sources as live
+        req(authority.authorize(root)==runtime_auth,'RUNTIME_AUTH')
+        allowed={live.ROLE,live.BOOT_ROLE}
+        if live.ROLE in os.environ or live.BOOT_ROLE in os.environ:
+            req(os.environ.get(live.ROLE) in ('producer','reader') and os.environ.get(live.BOOT_ROLE)==BOOT,'RUNTIME_ROLE')
+    req(not any(k.startswith(('IARL_V1_SCPHC_','IARL_SCPHC_','R4_L1_')) and k not in allowed for k in os.environ),'STALE_ROLE')
     req(historical.CAP==rb.numerical_contract()['budget']==BUDGET,'INHERITED_BUDGET')
     q=rb.numerical_contract()
     req(q['rollouts']==[5,5,5,4]*6 and q['lanes']==8192 and q['unroll']==32 and sum(q['exposure_inventory'])+q['additional_dose_floors']==392 and q['scientific_gates']==14,'INHERITED_GATES')
