@@ -84,12 +84,16 @@ def compiled_witness(mj, model):
     mass=float(sum(model.body_mass))
     if not math.isfinite(mass) or mass<=0:
         raise ValueError('mass')
+    if (model.na!=0 or int(model.opt.disableflags)&int(mj.mjtDisableBit.mjDSBL_ACTUATION|mj.mjtDisableBit.mjDSBL_CLAMPCTRL)
+        or any(bool(v) for v in model.jnt_actgravcomp)):
+        raise ValueError('unqualified actuator flags/gravity compensation')
     pairs=[dict(geom1=int(model.pair_geom1[i]),geom2=int(model.pair_geom2[i]),
                 dim=int(model.pair_dim[i])) for i in range(model.npair)]
     if any(min(p['geom1'],p['geom2'])<0 or max(p['geom1'],p['geom2'])>=model.ngeom for p in pairs):
         raise ValueError('compiled contact pair identity')
     return dict(rows=rows,neutral=q,reset_envelope=envelope,geom_ids=geoms,mass=mass,
                 explicit_contact_pairs=pairs,geom_count=int(model.ngeom),
+                actuator_gravity_compensation=False,disableflags=int(model.opt.disableflags),
                 geom_contype=[int(v) for v in model.geom_contype],
                 geom_conaffinity=[int(v) for v in model.geom_conaffinity],
                 gravity=row(model.opt.gravity),timestep=float(model.opt.timestep),
@@ -172,3 +176,26 @@ def mjx_reset_witness(jax,np,support,model,data):
                 time=float(data.time),qacc_warmstart=np.asarray(data.qacc_warmstart).tolist(),
                 qacc=np.asarray(data.qacc).tolist(),contacts=rows,
                 slot_count=int(data.ncon),finite=bool(np.isfinite(data.qacc).all()))
+
+
+def compare_model_copies(np,cpu,device):
+    """Same compiled CPU model and actual transferred MJX fields."""
+    fields=('jnt_qposadr','jnt_dofadr','jnt_range','jnt_limited','jnt_type',
+            'actuator_trnid','actuator_trntype','actuator_gear','actuator_gainprm',
+            'actuator_biasprm','actuator_ctrlrange','actuator_ctrllimited',
+            'actuator_forcerange','actuator_forcelimited','jnt_actfrcrange',
+            'jnt_actfrclimited','jnt_actgravcomp','dof_damping','dof_armature',
+            'geom_bodyid','geom_contype','geom_conaffinity','pair_geom1','pair_geom2',
+            'body_mass')
+    import hashlib
+    rows=[]
+    for k in fields:
+        a=np.asarray(getattr(cpu,k)); b=np.asarray(getattr(device,k))
+        if a.shape!=b.shape or not np.isfinite(a).all() or not np.isfinite(b).all() or not np.array_equal(a.astype(b.dtype),b):
+            raise ValueError('CPU/MJX model copy '+k)
+        rows.append(dict(field=k,shape=list(b.shape),dtype=str(b.dtype),sha256=hashlib.sha256(b.tobytes()).hexdigest()))
+    for k in ('timestep','gravity','integrator','cone','disableflags'):
+        a=np.asarray(getattr(cpu.opt,k));b=np.asarray(getattr(device.opt,k))
+        if a.shape!=b.shape or not np.array_equal(a.astype(b.dtype),b):
+            raise ValueError('CPU/MJX option '+k)
+    return dict(fields=rows,match=True)

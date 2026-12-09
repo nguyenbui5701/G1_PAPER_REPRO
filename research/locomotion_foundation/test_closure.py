@@ -273,3 +273,29 @@ class ClosureTest(unittest.TestCase):
         self.assertEqual(decode_leaf_packet(np,packet)[1]['a'].tolist(),[1.,2.])
         for bad in (packet[:-1],packet+b'x',packet[:-1]+b'x'):
             with self.assertRaises(ValueError):decode_leaf_packet(np,bad)
+
+
+    def test_operation_ledger_rejects_partial_and_overrun(self):
+        from .native_qualification import OperationLedger
+        from .qualification_reader import read_operation_ledger
+        with tempfile.TemporaryDirectory() as d:
+            p=Path(d)/'operations'
+            a=OperationLedger(p)
+            try:
+                a.start('N1')
+                with self.assertRaises(ValueError):a.operation('reset',9,'begin')
+                a.operation('reset',1,'begin')
+                with self.assertRaises(ValueError):a.finish()
+                with self.assertRaises(ValueError):a.operation('reset',2,'end')
+            finally:a.close()
+            with self.assertRaises(ValueError):read_operation_ledger(p.read_bytes())
+
+    def test_contract_requires_explicit_complete_authority_inputs(self):
+        from .native_qualification import validate_contract
+        with self.assertRaises(ValueError):validate_contract({})
+        with self.assertRaises(ValueError):validate_contract(proposal())
+
+    def test_native_attempt_reader_requires_complete_evidence(self):
+        from .qualification_reader import read_operation_ledger
+        with self.assertRaises(ValueError):read_operation_ledger(b'')
+        with self.assertRaises(ValueError):read_operation_ledger(b'{"event":"phase_start","phase":"N1"}\n')

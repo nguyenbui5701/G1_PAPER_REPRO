@@ -98,7 +98,8 @@ def replay_substeps(evidence):
     if type(evidence['count']) is not int or evidence['count']!=10 or evidence['finite'] is not True:
         raise ValueError('substep coverage/validity')
     trace=evidence['trace']
-    if type(trace) is not dict or set(trace)!=fields:
+    extended={'actuator_length','actuator_velocity','contact_geom','contact_dist','contact_margin'}
+    if type(trace) is not dict or set(trace) not in (fields,fields|extended):
         raise ValueError('substep trace schema')
     for k in names+raw_vectors:
         rows=trace[k]
@@ -722,3 +723,289 @@ def replay_network_rows(np,arrays,rows,gae):
         raise ValueError('network replay nonfinite')
     return dict(rows=len(rows),gae_lanes=len(seen),logprob_max_error=float(np.max(np.abs(logp-delivered))),
                 critic_max_error=peakv)
+
+
+def replay_physical_sample(np,sample,model,limits):
+    """Raw physical arithmetic from actual model, transmission and contact rows."""
+    rows=model['rows']
+    if model['actuator_gravity_compensation'] is not False:
+        raise ValueError('actuator gravity compensation held')
+    if replay_physical_ranges(sample,rows)>limits['range_abs']:
+        raise ValueError('physical range reconstruction')
+    def arr(name,n=29):
+        a=np.asarray(sample[name],dtype=np.float64)
+        if a.shape!=(n,) or not np.isfinite(a).all():raise ValueError('physical '+name)
+        return a
+    q,v,ctrl=arr('qpos'),arr('qvel'),arr('ctrl')
+    length,velocity=arr('actuator_length'),arr('actuator_velocity')
+    if not np.array_equal(q,length) or not np.array_equal(v,velocity):
+        raise ValueError('unit gear transmission length/velocity')
+    demand=[];applied=[];joint=[]
+    for i,row in enumerate(rows):
+        if row['gear']!=[1.,0.,0.,0.,0.,0.] or row['joint']!=i+1 or row['actuator']!=i:
+            raise ValueError('transmission model identity')
+        lo,hi=row['control_range'];g=row['gain'];b=row['bias']
+        f=g[0]*min(max(ctrl[i],lo),hi)+b[0]+b[1]*length[i]+b[2]*velocity[i]
+        demand.append(f)
+        lo,hi=row['actuator_force_range']
+        a=min(max(f,lo),hi) if row['actuator_force_limited'] else f
+        applied.append(a)
+        lo,hi=row['joint_force_range']
+        joint.append(min(max(a,lo),hi))
+    error=max(float(np.max(np.abs(arr(k)-value))) for k,value in
+              (('requested_force',demand),('actuator_force',applied),
+               ('transmission_force',applied),('joint_applied_force',joint)))
+    if error>limits['force_abs']:
+        raise ValueError('actuator demand/applied force reconstruction')
+    geom=np.asarray(sample['contact_geom'])
+    dist=np.asarray(sample['contact_dist']); margin=np.asarray(sample['contact_margin'])
+    if (geom.dtype.kind not in 'iu' or geom.ndim!=2 or geom.shape[1]!=2 or dist.shape!=margin.shape
+        or dist.shape!=(len(geom),) or not np.isfinite(dist).all() or not np.isfinite(margin).all()):
+        raise ValueError('contact slot schema')
+    ids=model['geom_ids']
+    feet={tuple(sorted((ids['floor'],ids[k]))) for k in ('left_foot','right_foot')}
+    ff=tuple(sorted((ids['left_foot'],ids['right_foot'])))
+    other=0;foot_foot=False
+    for g,d,m in zip(geom,dist,margin):
+        if d<m:
+            if min(g)<0 or max(g)>=model['geom_count']:raise ValueError('active contact geom')
+            pair=tuple(sorted(map(int,g)))
+            other+=int(pair not in feet);foot_foot|=pair==ff
+    if type(sample['non_foot_floor_contacts']) is not int or sample['non_foot_floor_contacts']!=other or type(sample['foot_foot_contact']) is not bool or sample['foot_foot_contact']!=foot_foot:
+        raise ValueError('contact flags reconstructed')
+    return error
+
+
+def replay_lifecycle_fixture(record,stage,tier,terms,limits):
+    """Scripted N3 actual step/reset witness; never natural locomotion credit."""
+    from .foundation_contract import transition_numerator
+    from .numerical_proposal import lifecycle_fixtures
+    f=record['fixture']
+    if f not in lifecycle_fixtures():raise ValueError('fixture identity')
+    b,t,s=(record[k] for k in ('before','terminal','successor'))
+    plan=transition_cases(stage,tier)[0]
+    def vector(v,n):
+        if type(v) is not list or len(v)!=n or any(type(x) not in (int,float) or not math.isfinite(x) for x in v):
+            raise ValueError('fixture vector')
+        return v
+    def expected(meta):
+        kind,slot,tick=(meta[k] for k in ('kind','slot','tick'))
+        table=cells(stage,tier) if kind==0 else transition_cases(stage,tier)
+        if type(kind) is not int or kind not in (0,1) or type(slot) is not int or not 0<=slot<len(table):
+            raise ValueError('fixture assignment')
+        c=(table[slot],)*3 if kind==0 else table[slot]
+        return [x/25000 for x in transition_numerator(c,tick)]
+    for m in (b,t,s):
+        c=vector(m['command'],3)
+        if any(abs(x-y)>1e-7 for x,y in zip(c,expected(m))):raise ValueError('fixture command')
+        for k,n in (('state',103),('privileged_state',216)):
+            if vector(m['observation'][k],n)[9:12]!=c:raise ValueError('fixture observation command')
+        vector(m['last_act'],29);vector(m['last_last_act'],29)
+        vector(m['phase'],2);vector(m['phase_dt'],1)
+        vector(m['qpos'],36);vector(m['ctrl'],29)
+        if type(m['time']) not in (int,float) or not math.isfinite(m['time']):raise ValueError('fixture time')
+    if (b['kind'],b['slot'],b['tick'],b['step'],b['substeps'])!=(1,0,f['assignment_tick'],f['episode_step'],0):
+        raise ValueError('fixture pre metadata')
+    if t['step']!=b['step']+1 or t['used_command']!=b['command'] or t['substeps']!=10 or abs(t['time']-b['time']-.02)>1e-6:
+        raise ValueError('fixture actual step identity')
+    if record['actual_done'] is not False or type(record['done']) is not bool or record['done']!=f['terminal_injected']:
+        raise ValueError('fixture injected/native terminal distinction')
+    timeout=f['episode_step']==999 and not record['done']
+    if type(record['timeout']) is not bool or record['timeout']!=timeout:
+        raise ValueError('fixture timeout')
+    closed=record['done'] or timeout
+    if t['last_act']!=record['action'] or t['last_last_act']!=b['last_act']:
+        raise ValueError('fixture action history')
+    for x,y,dt in zip(b['phase'],t['phase'],b['phase_dt']*2):
+        if abs(math.fmod(x+dt+math.pi,2*math.pi)-math.pi-y)>1e-6:raise ValueError('fixture phase')
+    if closed:
+        if t['command']!=b['command'] or t['tick']!=b['tick'] or t['assignment_key']!=b['assignment_key']:
+            raise ValueError('fixture terminal command retained')
+        if (s['step'],s['tick'],s['time'],s['substeps'],record['episode'])!=(0,0,0.,0,1) or s['last_act']!=[0.]*29 or s['last_last_act']!=[0.]*29 or s['ctrl']!=s['qpos'][7:] or record['reset_key_before']==record['reset_key_after']:
+            raise ValueError('fixture fresh reset')
+    else:
+        if s!=t or record['episode']!=0 or record['reset_key_before']!=record['reset_key_after']:
+            raise ValueError('fixture live successor')
+        if t['tick']!=(b['tick']+1)%500 or (b['tick']==499)==(b['assignment_key']==t['assignment_key']):
+            raise ValueError('fixture refresh identity')
+        if b['tick']<499 and (t['kind'],t['slot'])!=(b['kind'],b['slot']):
+            raise ValueError('fixture premature assignment')
+    if replay_reward_terms(record['reward_terms'],record['reward'],terms,tolerance=limits['reward_abs'])['comparison_pass'] is not True:
+        raise ValueError('fixture reward')
+    return dict(fixture=f['id'],fresh_reset=closed,natural_locomotion_credit=False)
+
+
+def read_operation_ledger(raw):
+    """Independent event replay; begin without end is STOP, never complete."""
+    from .numerical_proposal import check_phase_counts
+    counters=('control_transitions','resets','cpu_forwards','integrations','forwards',
+              'optimizer_updates','committed_training_transitions')
+    phases=('N1','N2','N3','N4','N5')
+    result={};phase=None;pending=None
+    if not raw.endswith(b'\n'):raise ValueError('partial operation ledger')
+    for line in raw.splitlines():
+        row=json.loads(line)
+        if json.dumps(row,sort_keys=True,separators=(',',':'),allow_nan=False).encode()!=line:
+            raise ValueError('operation JSON')
+        e=row['event']
+        if e=='phase_start':
+            if set(row)!={'event','phase'} or phase is not None or len(result)>=5 or row['phase']!=phases[len(result)]:
+                raise ValueError('operation phase order')
+            phase=row['phase'];counts=dict.fromkeys(counters,0)
+        elif e in ('begin','end'):
+            if set(row)!={'event','phase','kind','n'} or row['phase']!=phase or phase is None or type(row['n']) is not int or row['n']<=0 or row['kind'] not in ('control','reset','cpu_forward'):
+                raise ValueError('operation event')
+            pair=(row['kind'],row['n'])
+            if e=='begin':
+                if pending is not None:raise ValueError('nested operation')
+                pending=pair
+            else:
+                if pending!=pair:raise ValueError('operation completion')
+                k,n=pair;pending=None
+                if k=='control':
+                    counts['control_transitions']+=n;counts['integrations']+=10*n;counts['forwards']+=11*n
+                elif k=='reset':counts['resets']+=n;counts['forwards']+=n
+                else:counts['cpu_forwards']+=n
+        elif e=='phase_end':
+            if set(row)!={'event','phase','counts'} or phase is None or pending is not None or row['phase']!=phase or row['counts']!=counts:
+                raise ValueError('operation phase closure')
+            check_phase_counts(phase,counts);result[phase]=counts;phase=None
+        else:raise ValueError('operation event unknown')
+    if phase is not None or pending is not None or tuple(result)!=phases:
+        raise ValueError('incomplete operation ledger')
+    return result
+
+
+def read_native_attempt(root,out,auth,c):
+    """Independent persisted N1–N5 reader; no JAX/MuJoCo/SGD imports."""
+    import numpy as np
+    from .native_qualification import (file_bytes,exact_json,require,sha,verify_seeds,storage_check)
+    from .fullstate import decode_leaf_packet
+    from .source_projection import config_digest
+    from .numerical_proposal import lifecycle_fixtures
+    res,lim=c['resources'],c['limits']
+    cap=res['artifact_bytes']; snapcap=res['snapshot_bytes']
+    p=exact_json(file_bytes(out/'producer.json',cap))
+    require(type(p) is dict and set(p)=={'authorization','artifacts','optimizer_updates','committed_training_transitions'}
+            and p['authorization']==auth and type(p['optimizer_updates']) is int and p['optimizer_updates']==0
+            and type(p['committed_training_transitions']) is int and p['committed_training_transitions']==0,'producer identity')
+    artifacts=p['artifacts']
+    names={'model.json','identity.json','N1.json','N2.json','N3.json','N4_gae.json','operations.jsonl','seed_receipt.json'}
+    for phase in ('N4','N5'):
+        names.update(phase+x for x in ('_initial.leaf','_frozen.leaf','_continuity.json','_rollout.json'))
+    for i in range(8):
+        names.update('N2_%02d_%s.leaf'%(i,k) for k in ('original','instrumented','original_view','instrumented_view'))
+    require(set(artifacts)==names,'artifact inventory')
+    actual={x.name for x in out.iterdir()}
+    require(actual==names|{'attempt.json','dispatch.json','producer.json','worker.log','gpu.jsonl'},'unexpected/missing artifacts')
+    def raw(name):
+        a=artifacts[name]
+        require(type(a) is dict and set(a)=={'bytes','sha256'} and type(a['bytes']) is int and
+                0<a['bytes']<=(snapcap if name.endswith('.leaf') else cap),'artifact receipt')
+        return read_fullstate(out/name,a['sha256'],a['bytes'])
+    def doc(name):return exact_json(raw(name))
+    require(doc('seed_receipt.json')==verify_seeds(root,c),'seed reader identity')
+    counts=read_operation_ledger(raw('operations.jsonl'))
+    model=doc('model.json')
+    ident=doc('identity.json')
+    require(len(model['rows'])==29 and model['compiled_schema_pass'] is True and ident['model_copy']['match'] is True,'model witness')
+    require(config_digest(ident['config'])==c['config_sha256']==ident['config_sha256']
+            and ident['projection_sha256']==c['projection_sha256'],'source/config identity')
+    terms=tuple('reward/'+k for k in ident['config']['reward_config']['scales'])
+    require(set(terms)==set(ident['reward_terms']),'reward term inventory')
+    n1=doc('N1.json')
+    require(len(n1)==8,'N1 coverage')
+    for i,row in enumerate(n1):
+        require(row['index']==i and row['seed']==c['seeds']['N1'][i] and row['fixture_scale']==((1.,.5,1.5)[i] if i<3 else None),'N1 fixture identity')
+        replay_reset_pair(np,row['cpu'],row['device'],model,lim)
+    n2=doc('N2.json')
+    require(len(n2)==8,'N2 coverage')
+    peak_euler=0.; peak_force=0.
+    def pair_compare(a,b):
+        h1,x=decode_leaf_packet(np,raw(a));h2,y=decode_leaf_packet(np,raw(b))
+        require(h1['structure_sha256']==h2['structure_sha256'] and tuple(x)==tuple(y),'Euler static structure')
+        peak=0.
+        for k in x:
+            v,w=x[k],y[k]
+            require(v.shape==w.shape and v.dtype==w.dtype,'Euler leaf schema')
+            if v.dtype.kind in 'fc':
+                e=float(np.max(np.abs(v.astype(np.complex128 if v.dtype.kind=='c' else np.float64)-w.astype(np.complex128 if v.dtype.kind=='c' else np.float64)))) if v.size else 0.
+                require(math.isfinite(e) and e<=lim['euler_abs'],'Euler numeric parity')
+                peak=max(peak,e)
+            else:require(np.array_equal(v,w),'Euler discrete parity')
+        return peak
+    for i,row in enumerate(n2):
+        names2={k:'N2_%02d_%s.leaf'%(i,k) for k in ('original','instrumented','original_view','instrumented_view')}
+        require(row['index']==i and row['packets']==names2,'N2 packet identity')
+        for a,b in (('original','instrumented'),('original_view','instrumented_view')):
+            peak_euler=max(peak_euler,pair_compare(names2[a],names2[b]))
+        replay_substeps(row['substeps'])
+        trace=row['substeps']['trace']
+        require(all(x==row['target'] for x in trace['ctrl']),'N2 actual target')
+        for t in range(10):peak_force=max(peak_force,replay_physical_sample(np,{k:v[t] for k,v in trace.items()},model,lim))
+    n3=doc('N3.json')
+    require(len(n3)==12,'N3 coverage')
+    n3resets=12
+    for i,row in enumerate(n3):
+        require(row['fixture']==lifecycle_fixtures()[i] and row['seed']==c['seeds']['N3'][i],'N3 fixture identity')
+        n3resets+=int(replay_lifecycle_fixture(row,c['stage'],c['tier'],terms,lim)['fresh_reset'])
+    require(counts['N3']['resets']==n3resets,'N3 reset count')
+    results={}
+    for phase,lanes in (('N4',16),('N5',8192)):
+        initial=phase+'_initial.leaf'; frozen=phase+'_frozen.leaf'
+        header,arrays=decode_leaf_packet(np,raw(initial))
+        h2,fa=decode_leaf_packet(np,raw(frozen))
+        expected={k for k in arrays if any(k.startswith("['"+p+"']") for p in ('params','optimizer','normalizer','sgd_key','env_steps','optimizer_updates','rollouts'))}
+        require(set(fa)==expected and all(arrays[k].dtype==fa[k].dtype and arrays[k].shape==fa[k].shape
+                and arrays[k].tobytes()==fa[k].tobytes() for k in fa),'frozen learning state')
+        for k in ('env_steps','optimizer_updates','rollouts'):
+            a=arrays["['"+k+"']"]
+            require(a.shape==() and a.dtype.kind in 'iu' and int(a)==0,'zero counter')
+        continuity=doc(phase+'_continuity.json')
+        require(continuity['device_exact'] is True and continuity['before']==continuity['after']==artifacts[frozen]['sha256']
+                and continuity['optimizer_updates']==continuity['committed_training_transitions']==0
+                and continuity['initial_snapshot']==dict(block=0,env_steps=0,optimizer_updates=0,**artifacts[initial]),'fullstate continuity receipt')
+        leaves=continuity['device_leaves']
+        require(len(leaves)==len(header['leaves']) and all(x['path']==y['path'] and x['shape']==y['shape']
+                and x['dtype']==str(np.dtype(y['dtype'])) and x['exact'] is True and x['max_abs_error']==0
+                for x,y in zip(leaves,header['leaves'])),'device leaf inventory')
+        path=out/(phase+'_rollout.json');rec=artifacts[path.name]
+        if phase=='N4':
+            report=read_rollout_evidence(path,rec,stage=c['stage'],tier=c['tier'],lanes=lanes,unroll=32,max_bytes=cap,
+                    expected_terms=terms,reward_tolerance=lim['reward_abs'],model_rows=model['rows'])
+            require(report['reward_comparison_pass'] is True and report['peak_action_error']<=lim['action_abs']
+                    and report['peak_range_error']<=lim['range_abs'],'raw rollout error')
+            rows=doc(path.name)
+            for row in rows:
+                ex=row['extras'];trace=ex['lf0_substeps']['trace']
+                for t in range(10):peak_force=max(peak_force,replay_physical_sample(np,{k:v[t] for k,v in trace.items()},model,lim))
+                peak_force=max(peak_force,replay_physical_sample(np,ex['lf0_physical'],model,lim))
+            gae=read_gae_evidence(out/'N4_gae.json',artifacts['N4_gae.json'],lanes=16,unroll=32,
+                                   selected_lanes=tuple(range(16)),max_bytes=cap,tolerance=lim['gae_abs'])
+            require(gae['comparison_pass'] is True,'GAE replay')
+            net=replay_network_rows(np,arrays,rows,doc('N4_gae.json'))
+            require(net['rows']==512 and net['gae_lanes']==16 and net['logprob_max_error']<=lim['logprob_abs']
+                    and net['critic_max_error']<=lim['critic_abs'],'independent network replay')
+            results['network']=net
+            del rows
+        else:
+            report=read_compact_evidence(path,rec,stage=c['stage'],tier=c['tier'],lanes=lanes,unroll=32,max_bytes=cap)
+        a=counts[phase]
+        require(a['control_transitions']==report['rows'] and a['resets']==report['initial_resets']+report['fresh_resets']
+                and a['integrations']==report['physics_integrations'] and a['forwards']==report['logical_forwards'],'rollout count reconciliation')
+        results[phase]=dict(rows=report['rows'],resets=a['resets'])
+        del arrays,fa,header,h2,report
+    gpu_raw=file_bytes(out/'gpu.jsonl',cap)
+    require(gpu_raw.endswith(b'\n'),'GPU log partial')
+    gpu=[exact_json(l) for l in gpu_raw.splitlines()]
+    require(len(gpu)>=2 and all(x['uuid']==res['gpu_uuid'] and x['total_mib']==res['gpu_total_mib']
+            and type(x['used_mib']) is int and 0<=x['used_mib']<res['gpu_used_mib_exclusive'] for x in gpu)
+            and all(0<=a['elapsed']<b['elapsed'] and b['elapsed']-a['elapsed']<=res['sample_interval_seconds']+6
+                    for a,b in zip(gpu,gpu[1:])),'GPU sampling evidence')
+    log=file_bytes(out/'worker.log',res['log_bytes'])
+    require(log.count(b'LF0_PRODUCER_COMPLETE_ZERO_SGD')==1,'worker completion log')
+    storage_check(out,res)
+    return dict(status='LF0_NATIVE_TECHNICAL_EVIDENCE_REPLAYED',counts=counts,results=results,
+                euler_max_abs_error=peak_euler,force_max_abs_error=peak_force,
+                gpu_sampled_peak_mib=max(x['used_mib'] for x in gpu),optimizer_updates=0,
+                committed_training_transitions=0,lf1_authorized=False,actual_next=None)

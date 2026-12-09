@@ -75,7 +75,7 @@ def mjx_contact_witness(jax, jp, support, model, data, geom_ids):
                 slip=slip,slip_by_foot=by_foot,valid=valid)
 
 
-def physical_sample(jp, model, data, geom_ids):
+def physical_sample(jp, model, data, geom_ids, *, raw_trace=False):
     """Same-state endpoint measurements, NOT an all-substep safety gate.
 
     Pinned MJX fwd_actuation clamps ctrl, then actuator force, then joint
@@ -103,7 +103,7 @@ def physical_sample(jp, model, data, geom_ids):
     for foot in (geom_ids['left_foot'],geom_ids['right_foot']):
         foot_floor=foot_floor|(((g[:,0]==floor)&(g[:,1]==foot))|((g[:,1]==floor)&(g[:,0]==foot)))
     active=c.dist<c.includemargin
-    return dict(qpos=data.qpos[7:],qvel=data.qvel[6:],ctrl=data.ctrl,
+    result=dict(qpos=data.qpos[7:],qvel=data.qvel[6:],ctrl=data.ctrl,
                 ctrl_excess=excess(data.ctrl,ctrl_range),
                 joint_excess=excess(data.qpos[7:],joint_range),
                 requested_force=demand,actuator_force=data.actuator_force,
@@ -113,6 +113,11 @@ def physical_sample(jp, model, data, geom_ids):
                 transmission_force=pre_joint,transmission_force_excess=excess(pre_joint,joint_force_range),
                 non_foot_floor_contacts=jp.sum(active&~foot_floor,dtype=jp.int32),
                 foot_foot_contact=jp.any(active&(((g[:,0]==geom_ids['left_foot'])&(g[:,1]==geom_ids['right_foot']))|((g[:,1]==geom_ids['left_foot'])&(g[:,0]==geom_ids['right_foot'])))))
+
+    if raw_trace:
+        result.update(actuator_length=data.actuator_length,actuator_velocity=data.actuator_velocity,
+                      contact_geom=g,contact_dist=c.dist,contact_margin=c.includemargin)
+    return result
 
 
 SUBSTEP_EXCESS_FIELDS=('ctrl_excess','joint_excess','requested_force_excess',
@@ -273,7 +278,7 @@ def bound_class(projected_cls, jax, jp, mj, mjx, support, stage, tier, *, asset_
             return w['slip'],w['valid'],w['load_bw'],w['slip_by_foot']
 
         def _lf0_physical_sample(self,data):
-            return physical_sample(jp,self.mjx_model,data,self.lf0_model_witness['geom_ids'])
+            return physical_sample(jp,self.mjx_model,data,self.lf0_model_witness['geom_ids'],raw_trace=self.lf0_raw_trace)
 
         def _lf0_contact_slip(self,data,contact):
             return self._lf0_slip_witness(data)[0]

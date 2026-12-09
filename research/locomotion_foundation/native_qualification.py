@@ -34,13 +34,13 @@ PHASES=('N1','N2','N3','N4','N5')
 LIMIT_KEYS=('reset_quat_error','reset_min_height','reset_max_tilt_deg','reset_max_penetration',
             'reset_min_load_bw','contact_point','contact_distance','contact_load_bw',
             'contact_tangent','reset_qacc_abs','reset_qacc_rel','euler_abs',
-            'reward_abs','action_abs','range_abs','logprob_abs','critic_abs','gae_abs')
+            'reward_abs','action_abs','range_abs','force_abs','logprob_abs','critic_abs','gae_abs')
 RESOURCE_KEYS=('deadline_seconds','sample_interval_seconds','gpu_uuid','gpu_total_mib',
                'gpu_used_mib_exclusive','log_bytes','artifact_bytes','snapshot_bytes',
                'attempt_bytes','free_reserve_bytes')
 REQUIRED_EXTRA=('jax','jaxlib','numpy','optax','flax','flax.serialization',
                 'optax._src.transform','mujoco.mjx._src.dataclasses',
-                'mujoco.mjx._src.collision_driver','dm_env')
+                'mujoco.mjx._src.collision_driver','mujoco.mjx._src.smooth','dm_env')
 COUNTERS=('control_transitions','resets','cpu_forwards','integrations','forwards',
           'optimizer_updates','committed_training_transitions')
 
@@ -145,6 +145,10 @@ def authorize(root):
             and type(seal['focused_failed']) is int and seal['focused_failed']==0
             and type(seal['focused_skipped']) is int and seal['focused_skipped']==0
             and is_sha(seal['static_log_sha256']),'static seal')
+    import ast
+    test_files=git(root,'ls-tree','-r','--name-only',source_head,'research/locomotion_foundation').decode().splitlines()
+    test_count=sum(sum(isinstance(n,ast.FunctionDef) and n.name.startswith('test_') for n in ast.walk(ast.parse(git(root,'show',source_head+':'+p)))) for p in test_files if Path(p).name.startswith('test_') and p.endswith('.py'))
+    require(seal['focused_count']==test_count,'exact static test inventory')
     auth=exact_json(git(root,'show',head+':'+AUTH))
     expected=dict(schema='LF0_OWNER_NATIVE_ZERO_SGD_1',authority='OWNER_APPROVED_LF0_NATIVE_ONCE',
                   source_head=source_head,seal_head=seal_head,seal_sha256=sha(seal_raw),
@@ -225,7 +229,9 @@ def load_native(root,c):
                     mjx_forward_module=forward,expected_config_sha256=c['config_sha256'],
                     qualification_only=True,raw_trace=True)
     env=cls(config=config)
-    return dict(env=env,jax=jax,jp=jp,np=np,mj=mj,mjx=mjx,support=support,forward=forward,
+    from .model_binding import compare_model_copies
+    model_copy=compare_model_copies(np,env.mj_model,env.mjx_model)
+    return dict(model_copy=model_copy,env=env,jax=jax,jp=jp,np=np,mj=mj,mjx=mjx,support=support,forward=forward,
                 types=types,networks=networks,losses=losses,stats=stats,specs=specs,optax=optax,
                 projection_sha256=c['projection_sha256'],config_sha256=c['config_sha256'],
                 boot=boot,nvcc=shim_receipt)
@@ -322,7 +328,7 @@ def native_phases(api,c,out,ledger):
     reward_terms=tuple('reward/'+k for k in env._config.reward_config.scales.keys())
     artifacts['identity.json']=save_json(out,'identity.json',dict(config_sha256=api['config_sha256'],
             projection_sha256=api['projection_sha256'],config=env._config.to_dict(),
-            reward_terms=reward_terms,boot=api['boot'],nvcc=api['nvcc']),cap)
+            reward_terms=reward_terms,boot=api['boot'],nvcc=api['nvcc'],model_copy=api['model_copy']),cap)
     ledger.start('N1')
     starts=[]; rows=[]
     for i,seed in enumerate(c['seeds']['N1']):
