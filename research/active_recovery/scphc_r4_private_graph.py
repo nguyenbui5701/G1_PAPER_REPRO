@@ -169,10 +169,19 @@ def bind_generated(source):
     tree=ast.parse(projected)
     owners=[n for n in tree.body if isinstance(n,ast.FunctionDef) and
             any(isinstance(x,ast.FunctionDef) and x.name=='training_step' for x in n.body)]
-    require(len(owners)==1 and any(isinstance(n,ast.Raise) and ast.unparse(n)==GEN_HOLD for n in owners[0].body),'GENERATED_HOLD')
+    require(len(owners)==1,'GENERATED_HOLD')
+    owner=owners[0];body=owner.body[1:] if ast.get_docstring(owner) is not None else owner.body
+    require(bool(body) and isinstance(body[0],ast.Raise) and ast.unparse(body[0])==GEN_HOLD,'GENERATED_HOLD')
+    steps=[n for n in body if isinstance(n,ast.FunctionDef) and n.name=='training_step']
+    require(len(steps)==1 and sum(isinstance(n,ast.Assign) and ast.unparse(n)=='atomic_batch_carry = _r4_private_atomic_batch_carry' for n in steps[0].body)==1,'GENERATED_CARRY_SCOPE')
     for n in ast.walk(tree):
-        if isinstance(n,ast.ImportFrom):require(not any(k in (n.module or '').split('.') for k in ORDER),'GENERATED_LEGACY_IMPORT')
+        if isinstance(n,ast.ImportFrom):
+            require(not any(k in (n.module or '').split('.') for k in ORDER) and
+                    not any(k in a.name.split('.') for a in n.names for k in ORDER),'GENERATED_LEGACY_IMPORT')
         if isinstance(n,ast.Import):require(not any(k in a.name.split('.') for a in n.names for k in ORDER),'GENERATED_LEGACY_IMPORT')
+        if isinstance(n,ast.Call):
+            require(not (isinstance(n.func,ast.Name) and n.func.id=='__import__') and
+                    not (isinstance(n.func,ast.Attribute) and n.func.attr=='import_module'),'GENERATED_DYNAMIC_IMPORT')
     compile(tree,'<R4 private generated HELD>','exec')
     return projected
 
