@@ -81,4 +81,12 @@ print('R4_EXACT_PRIVATE_NAMESPACE_HELD_PASS')
     def test_generated_dynamic_import(self):
         src="def train():\n    "+g.GEN_HOLD+"\n    def training_step():\n        "+g.GEN_IMPORT+"\n        __import__('legacy')\n"
         with self.assertRaisesRegex(ValueError,'GENERATED_DYNAMIC_IMPORT'):g.bind_generated(src)
+    def test_nominal_dependency_opt_in(self):
+        names=('scphc_r4_variant','scphc_r4_learning')
+        src={n+'.py':'def dependency(): return _r4_nominal\n' for n in names}
+        marker=object()
+        modules,_=g.bind_projected(src,order=names,blocked={},nominal_module=marker)
+        self.assertTrue(all(m.dependency() is marker for m in modules.values()))
+        modules,_=g.bind_projected(src,order=names,blocked={})
+        self.assertTrue(all('_r4_nominal' not in vars(m) for m in modules.values()))
 if __name__=='__main__':unittest.main()
