@@ -90,6 +90,7 @@ def global_inventory(source,namespace):
     import symtable
     available=set(namespace)|set(vars(builtins))
     tree=symtable.symtable(source,'<NDC1 binding inventory>','exec')
+    available.update(n for n in tree.get_identifiers() if tree.lookup(n).is_assigned() or tree.lookup(n).is_imported())
     missing=set()
     def walk(table):
         for name in table.get_identifiers():
@@ -127,12 +128,15 @@ def compose(root,expected_head,auth=None):
     learning=ns['held_approved_callback_bundle'].__globals__['_r4_resolve']('scphc_r4_learning')
     variant=learning.__dict__['_r4_resolve']('scphc_r4_variant')
     factory_ns=dict(vars(variant),ndc_native_gate=held_gate)
+    global_inventory(source['factory'],factory_ns)
     exec(compile(source['factory'],'<NDC1 native factory>','exec'),factory_ns)
     original_generator=ns['ptr_clear_lat_guarded_generated_source']
     original_spec=ns['ptr_clear_lat_spec']
     ns['ptr_clear_lat_spec']=lambda:dict(original_spec(),id=authority.ID,output=OUT)
     ns['PTR_CLEAR_LAT_OUT']=Path(OUT);ns['PTR_CLEAR_LAT_ROLE']=live.ROLE;ns['PTR_CLEAR_LAT_BOOT']=live.BOOT_ROLE
     ctx=ns['r4_constructor_context'];ctx.out=root/OUT
+    ns['ndc_live_generated_sha256']=LIVE_GENERATED
+    global_inventory(source['reader'],ns)
     core=live.bind_reader(ns,source['reader'],LIVE_GENERATED,snapshot.read)
     def complete(out,report,authorization):
         result=core(out,report,authorization)
@@ -140,6 +144,7 @@ def compose(root,expected_head,auth=None):
         return result
     ns['ptr_clear_lat_read_complete']=complete
     ns.update(ndc_worker_gate=held_gate,ndc_generated_gate=held_gate,ndc_model_witness=native_model_witness,ndc_write_record=write_record)
+    global_inventory(source['worker'],ns)
     exec(compile(source['worker'],'<NDC1 worker>','exec'),ns)
     supervisor_ns=dict(req=req,Path=Path,os=os,time=time,shutil=historical.shutil,signal=signal,
         LOG_CAP=LOG_CAP,OUTPUT_CAP=OUTPUT_CAP,REPORT_CAP=REPORT_CAP,WATCHDOG=WATCHDOG,
@@ -263,9 +268,9 @@ def parent_death():
     req(parent>1 and ctypes.CDLL(None,use_errno=True).prctl(1,signal.SIGKILL,0,0,0)==0 and os.getppid()==parent,'PARENT_DEATH')
 
 
-def run_logged(root,argv,env,log,deadline):
+def run_logged(root,argv,env,log,deadline,*,pass_fds=()):
     import selectors
-    p=subprocess.Popen(argv,cwd=root,env=env,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,start_new_session=True)
+    p=subprocess.Popen(argv,cwd=root,env=env,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,start_new_session=True,pass_fds=pass_fds)
     done=False;count=0
     try:
         with selectors.DefaultSelector() as sel:
@@ -327,8 +332,33 @@ def focused(root):
     req(r.wasSuccessful() and r.testsRun==expected and not r.skipped and not r.expectedFailures and not r.unexpectedSuccesses,'FOCUSED_RESULT')
 
 
+OUTER_FDS=('R4_NDC1_OUTER_LOG_FD','R4_NDC1_OUTER_RECEIPT_FD')
+
+
+def outer_reservation(root):
+    """Bind supervisor to the live outer launcher, not stale disk files."""
+    import fcntl
+    import stat
+    req(os.environ.get('R4_NDC1_LAUNCHER_PID')==str(os.getppid()),'OUTER_PARENT')
+    out=root/OUT;fds=[]
+    for key,suffix in zip(OUTER_FDS,('_outer.log','_outer.receipt.json')):
+        value=os.environ.get(key,'')
+        req(value.isdecimal() and int(value)>=3,'OUTER_FD_SCHEMA')
+        fd=int(value);p=Path(str(out)+suffix)
+        req(p.is_file() and not p.is_symlink(),'OUTER_FILE')
+        a=os.fstat(fd);b=p.stat()
+        req(stat.S_ISREG(a.st_mode) and (a.st_dev,a.st_ino)==(b.st_dev,b.st_ino) and
+            fcntl.fcntl(fd,fcntl.F_GETFL)&os.O_ACCMODE==os.O_WRONLY,'OUTER_FD_ID')
+        req(a.st_size==0 if suffix.endswith('.json') else a.st_size<=LOG_CAP,'OUTER_FILE_SIZE')
+        fds.append(fd)
+    req(len(set(fds))==2,'OUTER_FD_ALIAS')
+    for fd in fds:os.close(fd)
+    for key in OUTER_FDS:del os.environ[key]
+
+
 def supervisor(root,auth):
     parent_death()
+    outer_reservation(root)
     _,_,_,_,_,ns,_=compose(root,head(root),auth)
     def gate(r,z):
         req(r==root and z==auth and authority.authorize(root)==auth,'SUPERVISOR_GATE')
@@ -347,8 +377,9 @@ def outer(root,auth):
             historical.sync_dir(out.parent)
             rc=1;error=None
             try:
-                env=dict(os.environ,R4_NDC1_LAUNCHER_PID=str(os.getpid()))
-                run_logged(root,[sys.executable,'-B','-u','-m',MODULE,'supervisor'],env,stream,time.monotonic()+WATCHDOG)
+                fds=(stream.fileno(),rec.fileno())
+                env=dict(os.environ,R4_NDC1_LAUNCHER_PID=str(os.getpid()),**dict(zip(OUTER_FDS,map(str,fds))))
+                run_logged(root,[sys.executable,'-B','-u','-m',MODULE,'supervisor'],env,stream,time.monotonic()+WATCHDOG,pass_fds=fds)
                 term=read_json(out/'supervisor.terminal.json')
                 req(term['status']=='COMPLETE_PENDING_SA_REVIEW' and term['authorization']==auth and term['promotion_authorized'] is False,'OUTER_TERMINAL')
                 rc=0
@@ -373,7 +404,7 @@ def main(argv):
         print(live.canonical(proof).decode(),flush=True);return
     auth=authority.authorize(root)
     if role=='outer':
-        req(len(argv)==2 and head(root)==argv[1] and live.ROLE not in os.environ and live.BOOT_ROLE not in os.environ and 'R4_NDC1_LAUNCHER_PID' not in os.environ,'OUTER_CLI')
+        req(len(argv)==2 and head(root)==argv[1] and live.ROLE not in os.environ and live.BOOT_ROLE not in os.environ and 'R4_NDC1_LAUNCHER_PID' not in os.environ and not any(k in os.environ for k in OUTER_FDS),'OUTER_CLI')
         return outer(root,auth)
     req(len(argv)==1,'CHILD_CLI')
     if role=='supervisor':return supervisor(root,auth)
