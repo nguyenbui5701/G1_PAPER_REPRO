@@ -13,6 +13,7 @@ def fixture(lanes=8192,ticks=2):
     u=np.zeros(p.shape+(3,),F);u[...,1]=np.where(m==5,F(.35),np.where(m==7,F(-.35),F(0)))
     obs=np.zeros(p.shape+(20,),F);obs[...,9:12]=u
     x=dict(ext_pre_profile=p,h4_age=age,ptr_pre_step=age.copy(),r4_variant=np.zeros_like(p),m463_no_push=(p==0).astype(I),m463_event=np.zeros_like(p),h4_motion=m,h4_actor_motion=m.copy(),q4_request=np.zeros(p.shape+(29,),F),q4_velocity=u.copy())
+    x['h4_class']=(p!=0).astype(I);x['q4_ctrl']=x['q4_request'].copy();x['r12_ctrl_excess']=np.zeros_like(p)
     for j in range(3):x['ptr_pre_native_'+str(j)]=u[...,j].copy()
     for k in ('r12_terminal','r12_timeout','h4_changed','h4_refresh'):x[k]=np.zeros_like(p)
     r=np.broadcast_to(np.array([-.2618,.2618],F),(29,2)).copy();limited=np.ones(29,bool)
@@ -47,6 +48,7 @@ class Tests(unittest.TestCase):
     def test_signed_violation_and_terminal(self):
         x,a,c,r,l=fixture();ids,_=n.target(np,x['ext_pre_profile'],x['h4_age'],I(1));mask=ids==7
         x['q4_request'][mask,5]=F(-.4);x['q4_request'][mask,11]=F(.4);x['q4_velocity'][mask,1]=F(.2)
+        x['q4_ctrl']=x['q4_request'].copy();x['r12_ctrl_excess'][mask]=1
         x['r12_terminal'][mask]=1;x['r12_terminal'][:,0]=0
         z,bad=n.reduce(np,x,a,c,I(1),r,l,accepted=np.asarray(True));self.assertFalse(bad);self.assertEqual(z[4,2],z[4,1]);self.assertEqual(z[4,4],z[4,1]);self.assertEqual(z[4,6],0);self.assertEqual(z[4,8],z[4,0]-z[4,1])
         n.read_counts(np,z,8192*2,int((x['ext_pre_profile']==0).sum()))
@@ -77,4 +79,24 @@ class Tests(unittest.TestCase):
         x,a,c,r,l=fixture(32,2);want=n.reduce(np,x,a,c,I(1),r,l,accepted=np.asarray(True))
         f=jax.jit(lambda x,a,c,r,l:n.reduce(jp,x,a,c,jp.int32(1),r,l,accepted=jp.asarray(True)))
         got=f(x,a,c,r,l);np.testing.assert_array_equal(got[0],want[0]);self.assertEqual(bool(got[1]),bool(want[1]))
+    def test_actual_age_cannot_evade_selection(self):
+        x,a,c,r,l=fixture(32,1);x={k:v[:,0].copy() for k,v in x.items()};a=a[:,0];c=c[:,0]
+        p=x['ext_pre_profile'];age=x['h4_age'].copy();ids,_=n.target(np,p,age,I(1));selected=ids==7
+        prepared=dict(original_preview=dict(ext_pre_profile=p.copy()),nominal_age=age,nominal_ids=ids)
+        self.assertFalse(n.prepared_row_bad(np,prepared,x,a,c,I(1)).any())
+        x['h4_age'][selected]=501;x['ptr_pre_step'][selected]=0
+        self.assertFalse(n.row_bad(np,x,a,c,I(1)).any())
+        self.assertTrue(n.prepared_row_bad(np,prepared,x,a,c,I(1))[selected].all())
+    def test_native_ctrl_mismatch(self):
+        for mode in ('stored','flag','flag_value','class'):
+            x,a,c,r,l=fixture(32,2);mask=x['ext_pre_profile']==0
+            if mode=='stored':x['q4_ctrl'][mask,5]=F(.4)
+            elif mode=='flag':x['r12_ctrl_excess'][mask]=1
+            elif mode=='flag_value':x['r12_ctrl_excess'][mask]=2
+            else:x['h4_class'][mask]=1
+            z,bad=n.reduce(np,x,a,c,I(1),r,l,accepted=np.asarray(True));self.assertTrue(bad,mode);self.assertFalse(z.any())
+    def test_boundary_domain(self):
+        p=np.zeros(16,I);u=np.zeros((16,3),F);obs=np.zeros((16,20),F)
+        q=dict(original_preview=dict(ext_pre_profile=p,h4_boundary=np.full(16,2,I)),command=u,obs=dict(state=obs,privileged_state=obs),bad=np.asarray(False))
+        out=n.apply(np,q,dict(m463_age=np.zeros_like(p)),I(1));self.assertTrue(out['bad']);np.testing.assert_array_equal(out['command'],u)
 if __name__=='__main__':unittest.main()
