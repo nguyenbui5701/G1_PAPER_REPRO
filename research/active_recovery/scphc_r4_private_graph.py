@@ -77,7 +77,7 @@ def compile_bound(name, source, *, names=ORDER, blocked=None):
     return compile(tree,'<R4 private '+name+'>','exec'),tuple(binder.edges),ast.unparse(tree)
 
 
-def bind_projected(projected, *, order=ORDER, blocked=None):
+def bind_projected(projected, *, order=ORDER, blocked=None, nominal_module=None):
     """Build isolated globals; callers must supply only exact projected sources.
     Not a runtime admission. No sys.modules/parent package mutation.
     """
@@ -94,30 +94,44 @@ def bind_projected(projected, *, order=ORDER, blocked=None):
         code,edges,source=compile_bound(name,projected[name+'.py'],names=order,
                     blocked=None if blocked is None else blocked.get(name,()))
         ns=modules[name].__dict__;ns['_r4_resolve']=resolve
+        if nominal_module is not None and name in ('scphc_r4_variant','scphc_r4_learning'):
+            ns['_r4_nominal']=nominal_module
         exec(code,ns);ready.add(name)
         evidence[name]=dict(edges=[list(x) for x in edges],bound_source_sha256=hashlib.sha256(source.encode()).hexdigest())
     return modules,evidence
 
 
-def bind(root):
+def bind(root, *, nominal_treatment=False):
     from . import scphc_r4_bridge_projection as bridge
+    require(type(nominal_treatment) is bool,'NOMINAL_MODE')
     sources=bridge.read_pinned_sources(Path(root))
-    modules,evidence=bind_projected(sources)
+    nominal=None
+    if nominal_treatment:
+        from . import scphc_r4_nominal as nominal
+        require(Path(nominal.__file__).resolve()==Path(root).resolve()/'research/active_recovery/scphc_r4_nominal.py','NOMINAL_MODULE_PATH')
+        sources=nominal.project(sources)
+    modules,evidence=bind_projected(sources,nominal_module=nominal)
     tr=modules['scphc_r4_treatment']; v=modules['scphc_r4_variant']; l=modules['scphc_r4_learning']
     require(tr.RIGHT_EASY==15 and tr.DENOM==8 and 14 not in v.ACTUAL_MOTIONS and 15 in v.ACTUAL_MOTIONS,'IDENTITY')
     require(l.GROUPS[-1]==(3,7,15) and l.WINDOW_TARGETS[-1]==-.175,'LEARNING_IDENTITY')
     require(v.b is modules['scphc_r4b73'],'REFERENCE_IDENTITY')
-    return modules,dict(status='PRIVATE_GRAPH_HELD',modules=evidence,native_authorized=False,production_authorized=False)
+    result=dict(status='PRIVATE_GRAPH_HELD',modules=evidence,native_authorized=False,production_authorized=False)
+    if nominal_treatment:
+        require(v._r4_nominal is l._r4_nominal is nominal,'NOMINAL_BINDING')
+        result['nominal_treatment']=dict(status='PROPOSED_HELD',profile=0,cohort_denominator=16,
+            cohort_slots=4,age_range=[0,500],motion_ids=[5,7],source_sha256=hashlib.sha256(Path(nominal.__file__).read_bytes()).hexdigest(),
+            numerical_approved=False,production_authorized=False)
+    return modules,result
 
 
-def held_repair_namespace(root, joystick_source):
+def held_repair_namespace(root, joystick_source, *, nominal_treatment=False):
     """Compose the candidate graph with existing reliability projections.
 
     Still no live worker, native constructor, reservation or marker authority.
     Full exact checkout and installed source are needed for this static test.
     """
     from . import scphc_r4_reliability_gate as reliability
-    modules,evidence=bind(root)
+    modules,evidence=bind(root,nominal_treatment=nominal_treatment)
     learning=modules['scphc_r4_learning']; variant=modules['scphc_r4_variant']
     original_generator=variant.generated_approved_held_source
     def private_generator(raw):
@@ -145,9 +159,14 @@ def held_repair_namespace(root, joystick_source):
                 'WORKER_ENTRY_HOLD')
         require(ns[name].__globals__ is ns,'WORKER_GLOBALS')
     # The historical path is never an output destination for this new graph.
-    held_out=Path('m463_runs/m470_h4_iarl_v1_scphc_r4_repair_held')
+    held_out=Path('m463_runs/m470_h4_iarl_v1_scphc_r4_nominal_repair_held' if nominal_treatment else
+                  'm463_runs/m470_h4_iarl_v1_scphc_r4_repair_held')
     original_spec=ns['ptr_clear_lat_spec']
-    ns['ptr_clear_lat_spec']=lambda:dict(original_spec(),output=str(held_out))
+    def spec():
+        result=dict(original_spec(),output=str(held_out))
+        if nominal_treatment:result['id']='H4-IARL-V1-SCPHC-R4-NOMINAL-REPAIR-HELD'
+        return result
+    ns['ptr_clear_lat_spec']=spec
     ns['PTR_CLEAR_LAT_OUT']=held_out;context.out=Path(root).resolve()/held_out
     evidence['worker_source_sha256']={k:hashlib.sha256(v.encode()).hexdigest() for k,v in sources.items()}
     evidence['output']=str(held_out)
