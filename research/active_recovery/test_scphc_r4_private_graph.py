@@ -69,4 +69,16 @@ print('R4_EXACT_PRIVATE_NAMESPACE_HELD_PASS')
         p=subprocess.run([sys.executable,'-c',script],cwd=root,capture_output=True,text=True,timeout=120)
         self.assertEqual(p.returncode,0,p.stdout+p.stderr)
         self.assertIn('R4_EXACT_PRIVATE_NAMESPACE_HELD_PASS',p.stdout)
+    def test_generated_late_hold(self):
+        src="def train():\n    side_effect()\n    "+g.GEN_HOLD+"\n    def training_step():\n        "+g.GEN_IMPORT+"\n"
+        with self.assertRaisesRegex(ValueError,'GENERATED_HOLD'):g.bind_generated(src)
+    def test_generated_wrong_carry_scope(self):
+        src="def train():\n    "+g.GEN_HOLD+"\n    "+g.GEN_IMPORT+"\n    def training_step(): pass\n"
+        with self.assertRaisesRegex(ValueError,'GENERATED_CARRY_SCOPE'):g.bind_generated(src)
+    def test_generated_package_alias(self):
+        src="def train():\n    "+g.GEN_HOLD+"\n    def training_step():\n        "+g.GEN_IMPORT+"\n        from research.active_recovery import scphc_r4_treatment as old\n"
+        with self.assertRaisesRegex(ValueError,'GENERATED_LEGACY_IMPORT'):g.bind_generated(src)
+    def test_generated_dynamic_import(self):
+        src="def train():\n    "+g.GEN_HOLD+"\n    def training_step():\n        "+g.GEN_IMPORT+"\n        __import__('legacy')\n"
+        with self.assertRaisesRegex(ValueError,'GENERATED_DYNAMIC_IMPORT'):g.bind_generated(src)
 if __name__=='__main__':unittest.main()
