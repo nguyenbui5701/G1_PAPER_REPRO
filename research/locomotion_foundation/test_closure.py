@@ -317,3 +317,11 @@ class ClosureTest(unittest.TestCase):
         replay_raw_reward({'x':2.},{'reward/x':-.5},{'x':-.25},{'reward_abs':0.})
         with self.assertRaises(ValueError):
             replay_raw_reward({'x':2.},{'reward/x':.5},{'x':-.25},{'reward_abs':0.})
+
+
+    def test_literal_config_parser_never_executes(self):
+        from .native_qualification import read_default_config
+        self.assertEqual(read_default_config('def default_config():\n  return config_dict.create(a=1,b=config_dict.create(x=[2,3]))\n'),
+                         dict(a=1,b=dict(x=[2,3])))
+        with self.assertRaises(ValueError):
+            read_default_config('def default_config():\n  return unsafe()\n')

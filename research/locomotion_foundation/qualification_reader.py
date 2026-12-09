@@ -898,7 +898,7 @@ def read_native_attempt(root,out,auth,c):
         names.update('N2_%02d_%s.leaf'%(i,k) for k in ('original','instrumented','original_view','instrumented_view'))
     require(set(artifacts)==names,'artifact inventory')
     actual={x.name for x in out.iterdir()}
-    require(actual==names|{'attempt.json','dispatch.json','producer.json','worker.log','gpu.jsonl'},'unexpected/missing artifacts')
+    require(actual==names|{'attempt.json','dispatch.json','producer.json','worker.log','reader.log','gpu.jsonl'},'unexpected/missing artifacts')
     def raw(name):
         a=artifacts[name]
         require(type(a) is dict and set(a)=={'bytes','sha256'} and type(a['bytes']) is int and

@@ -155,6 +155,10 @@ def authorize(root):
     test_files=git(root,'ls-tree','-r','--name-only',source_head,'research/locomotion_foundation').decode().splitlines()
     test_count=sum(sum(isinstance(n,ast.FunctionDef) and n.name.startswith('test_') for n in ast.walk(ast.parse(git(root,'show',source_head+':'+p)))) for p in test_files if Path(p).name.startswith('test_') and p.endswith('.py'))
     require(seal['focused_count']==test_count,'exact static test inventory')
+    static_log=file_bytes(root/'m463_runs'/('lf0_static_'+source_head+'.log'),contract['resources']['log_bytes'])
+    marker=b'LF0_STATIC_ADMISSION_PASS '+canon(dict(source_head=source_head,source_tree=seal['source_tree'],contract_sha256=seal['contract_sha256'],focused_count=test_count))
+    require(sha(static_log)==seal['static_log_sha256'] and static_log.splitlines().count(marker)==1
+            and len(re.findall(rb'(?m)^test_[^\n]* \.\.\. ok$',static_log))==test_count,'actual static log evidence')
     auth=exact_json(git(root,'show',head+':'+AUTH))
     expected=dict(schema='LF0_OWNER_NATIVE_ZERO_SGD_1',authority='OWNER_APPROVED_LF0_NATIVE_ONCE',
                   source_head=source_head,seal_head=seal_head,seal_sha256=sha(seal_raw),
@@ -196,6 +200,7 @@ def load_native(root,c):
     from .native_binding import bound_class
     boot=native_bootstrap_identity(root,executable=sys.executable,prefix=sys.prefix,environ=os.environ)
     require(not boot['reasons'],'native bootstrap '+str(boot['reasons']))
+    require(os.environ.get('CUDA_VISIBLE_DEVICES')==c['resources']['gpu_uuid'],'CUDA UUID environment')
     prepared=prepare_native_source()
     raw=Path(prepared['source_path']).read_bytes()
     projected=project_fixture_joystick(raw)
@@ -584,12 +589,12 @@ def supervise(root):
                 sample()
             log.flush();os.fsync(log.fileno())
         require(authorize(root)==(auth,c),'authority drift')
-        from .qualification_reader import read_native_attempt
-        # Separate process memory from producer, no native import in reader.
-        decision=read_native_attempt(root,out,auth,c)
+        run_reader(root,out,deadline,res)
+        decision=exact_json(file_bytes(out/'reader.json',res['artifact_bytes']))
+        require(decision.get('status')=='LF0_NATIVE_TECHNICAL_EVIDENCE_REPLAYED'
+                and decision.get('lf1_authorized') is False,'reader result')
         storage_check(out,res)
         require(time.monotonic()<deadline,'reader watchdog')
-        write_exclusive(out/'reader.json',decision)
     except BaseException as e:
         error=type(e).__name__+': '+str(e)
         raise
@@ -604,12 +609,180 @@ def supervise(root):
         receipt=dict(status='STOP' if error is not None or decision is None else 'NATIVE_EVIDENCE_REPLAYED',
                      authorization=auth,worker_rc=rc,error=error,elapsed_seconds=time.monotonic()-started,
                      lf1_authorized=False)
+        if decision is not None and error is None:
+            receipt['evidence_sha256']={name:sha(file_bytes(out/name,res['log_bytes'] if name.endswith('.log') else res['artifact_bytes']))
+                   for name in ('worker.log','reader.log','gpu.jsonl','producer.json','reader.json')}
         write_exclusive(out/'attempt_result.json',receipt)
         print(canon(receipt).decode(),flush=True)
+
+
+def reader(root):
+    auth,c=authorize(root)
+    out=root/OUT
+    require(os.environ.get('LF0_NATIVE_ROLE')=='reader' and
+            exact_json(file_bytes(out/'attempt.json',65536))==dict(authorization=auth,supervisor_pid=os.getppid()),'reader parent claim')
+    import ctypes
+    parent=os.getppid()
+    require(parent>1 and ctypes.CDLL(None,use_errno=True).prctl(1,signal.SIGKILL,0,0,0)==0
+            and os.getppid()==parent,'reader parent death guard')
+    forbidden={'jax','jaxlib','mujoco','mujoco_playground','brax','optax','flax'}
+    require(not any(k.split('.')[0] in forbidden for k in sys.modules),'reader native preimport')
+    from .qualification_reader import read_native_attempt
+    decision=read_native_attempt(root,out,auth,c)
+    require(not any(k.split('.')[0] in forbidden for k in sys.modules),'reader native import')
+    write_exclusive(out/'reader.json',decision)
+    print('LF0_READER_COMPLETE_ZERO_SGD',flush=True)
+
+
+def run_reader(root,out,deadline,res):
+    import selectors
+    env=dict(os.environ,LF0_NATIVE_ROLE='reader')
+    with (out/'reader.log').open('xb') as log:
+        p=subprocess.Popen([sys.executable,'-B','-u','-m',MODULE,'reader'],cwd=root,env=env,
+                           stdout=subprocess.PIPE,stderr=subprocess.STDOUT,start_new_session=True)
+        try:
+            with selectors.DefaultSelector() as sel:
+                sel.register(p.stdout,selectors.EVENT_READ)
+                while True:
+                    require(time.monotonic()<deadline,'reader watchdog')
+                    storage_check(out,res)
+                    if not sel.select(timeout=.5):continue
+                    b=os.read(p.stdout.fileno(),65536)
+                    if not b:break
+                    require(log.tell()+len(b)<=res['log_bytes'],'reader log cap')
+                    log.write(b);log.flush()
+                    sys.stdout.buffer.write(b);sys.stdout.buffer.flush()
+            require(p.wait(timeout=max(.001,deadline-time.monotonic()))==0,'reader rc')
+        finally:
+            if p.poll() is None:
+                try:os.killpg(p.pid,signal.SIGKILL)
+                except ProcessLookupError:pass
+                p.wait()
+            p.stdout.close();log.flush();os.fsync(log.fileno())
+
+
+def read_default_config(source):
+    """Read only the pinned default_config literal tree; never execute imports."""
+    import ast
+    fn=[n for n in ast.parse(source).body if isinstance(n,ast.FunctionDef) and n.name=='default_config']
+    require(len(fn)==1 and len(fn[0].body)==1 and isinstance(fn[0].body[0],ast.Return),'default config function')
+    def value(node):
+        if isinstance(node,ast.Call):
+            require(isinstance(node.func,ast.Attribute) and isinstance(node.func.value,ast.Name)
+                    and node.func.value.id=='config_dict' and node.func.attr=='create' and not node.args
+                    and all(k.arg is not None for k in node.keywords),'default config call')
+            out={k.arg:value(k.value) for k in node.keywords}
+            require(len(out)==len(node.keywords),'default config key collision')
+            return out
+        return ast.literal_eval(node)
+    return value(fn[0].body[0].value)
+
+
+def find_module_origin(name):
+    """Resolve a nested module with PathFinder without importing any parent."""
+    from importlib.machinery import PathFinder
+    parts=name.split('.');paths=sys.path
+    for i in range(len(parts)):
+        spec=PathFinder.find_spec('.'.join(parts[:i+1]),paths)
+        if spec is None:return None
+        paths=spec.submodule_search_locations
+        if i<len(parts)-1 and paths is None:return None
+    return Path(spec.origin).resolve() if spec.origin else None
+
+
+def target_inventory(root,seed_root):
+    """One read-only target evidence collection; ZERO native simulation/SGD."""
+    from .source_inventory import host_bootstrap_identity
+    from .source_projection import prepare_native_source,project_fixture_joystick,config_digest
+    from .numerical_proposal import TRACKED_SEED_FIELDS,extract_seed_manifest
+    from importlib import metadata
+    root=Path(root).resolve(); seed_root=Path(seed_root).resolve()
+    boot=host_bootstrap_identity(root,executable=sys.executable,prefix=sys.prefix,environ=os.environ)
+    require(not boot['reasons'],'inventory bootstrap '+str(boot['reasons']))
+    prepared=prepare_native_source()
+    projected=project_fixture_joystick(Path(prepared['source_path']).read_bytes())
+    config=read_default_config(projected)
+    extra={};missing=[]
+    for name in REQUIRED_EXTRA:
+        path=find_module_origin(name)
+        if path is None or not path.is_relative_to(root.parent):
+            missing.append(name);continue
+        extra[name]=dict(path=str(path.relative_to(root.parent)),sha256=sha(path.read_bytes()))
+    versions={}
+    for name in ('numpy','optax','flax','dm-env','ml-collections','chex','etils'):
+        try:versions[name]=metadata.version(name)
+        except metadata.PackageNotFoundError:versions[name]=None
+    tracked={}
+    for name,fields in TRACKED_SEED_FIELDS.items():
+        path=root/name
+        raw=file_bytes(path,16*1024*1024)
+        normalized=extract_seed_manifest(raw,[[k] for k in fields])
+        tracked[name]=dict(sha256=sha(raw),selectors=[[k] for k in fields],
+                           count=len(json.loads(normalized)['seeds']))
+    candidates=[];truncated=False
+    scan=seed_root/'m463_runs'
+    if scan.is_dir():
+        for parent,dirs,files in os.walk(scan,followlinks=False):
+            dirs[:]=sorted(k for k in dirs if not (Path(parent)/k).is_symlink())
+            for name in sorted(files):
+                if name.endswith('.json') and any(k in name.lower() for k in ('seed','manifest','registry','report','decision')):
+                    p=Path(parent)/name
+                    if p.is_symlink() or not p.is_file():continue
+                    candidates.append(dict(path=str(p.relative_to(seed_root)),bytes=p.stat().st_size))
+                    if len(candidates)>=4096:
+                        truncated=True;break
+            if truncated:break
+    gpu=None;gpu_error=None
+    try:
+        gpu=subprocess.check_output(['nvidia-smi','--query-gpu=uuid,name,memory.total',
+                       '--format=csv,noheader,nounits'],timeout=5,text=True).splitlines()
+    except (OSError,subprocess.SubprocessError) as e:gpu_error=str(e)
+    forbidden={'jax','jaxlib','mujoco','mujoco_playground','brax','optax','flax'}
+    require(not any(k.split('.')[0] in forbidden for k in sys.modules),'inventory native import')
+    return dict(status='LF0_HELD_TARGET_INVENTORY_ONLY',source_head=git(root,'rev-parse','HEAD').decode().strip(),
+                source_tree=git(root,'rev-parse','HEAD^{tree}').decode().strip(),bootstrap=boot,
+                source_inventory=prepared['inventory'],fixture_projection_sha256=sha(projected.encode()),
+                config_sha256=config_digest(config),effective_config=config,extra_modules=extra,
+                extra_modules_missing=missing,versions=versions,tracked_seed_sources=tracked,
+                local_seed_root=str(seed_root),local_manifest_candidates=candidates,local_inventory_truncated=truncated,
+                gpu_identity=gpu,gpu_identity_error=gpu_error,numerical_approved=False,
+                runtime_authorized=False,optimizer_updates=0,committed_training_transitions=0)
+
+
+def static_admission(root):
+    """Final exact host-only admission after contract completion; not current GO."""
+    import ast,unittest
+    root=Path(root).resolve()
+    require(git(root,'symbolic-ref','--short','HEAD').decode().strip()==BRANCH and
+            not git(root,'status','--porcelain','--untracked-files=no'),'static clean branch')
+    source_head=git(root,'rev-parse','HEAD').decode().strip()
+    source_tree=git(root,'rev-parse','HEAD^{tree}').decode().strip()
+    raw=git(root,'show','HEAD:'+CONTRACT)
+    c=validate_contract(exact_json(raw))
+    inventory=target_inventory(root,root)
+    require(not inventory['extra_modules_missing'] and inventory['extra_modules']==c['extra_modules']
+            and inventory['config_sha256']==c['config_sha256']
+            and inventory['fixture_projection_sha256']==c['projection_sha256'],'static target identity')
+    verify_seeds(root,c)
+    test_paths=sorted((root/'research'/'locomotion_foundation').glob('test_*.py'))
+    expected=sum(sum(isinstance(n,ast.FunctionDef) and n.name.startswith('test_') for n in ast.walk(ast.parse(p.read_bytes()))) for p in test_paths)
+    names=['research.locomotion_foundation.'+p.stem for p in test_paths]
+    suite=unittest.defaultTestLoader.loadTestsFromNames(names)
+    require(suite.countTestCases()==expected,'static test inventory')
+    result=unittest.TextTestRunner(verbosity=2,failfast=True).run(suite)
+    require(result.wasSuccessful() and result.testsRun==expected and not result.skipped
+            and not result.expectedFailures and not result.unexpectedSuccesses,'static test result')
+    require(git(root,'rev-parse','HEAD').decode().strip()==source_head and not git(root,'status','--porcelain','--untracked-files=no'),'static source drift')
+    print('LF0_STATIC_ADMISSION_PASS '+canon(dict(source_head=source_head,source_tree=source_tree,
+          contract_sha256=sha(raw),focused_count=expected)).decode(),flush=True)
 
 
 if __name__=='__main__':
     root=Path(__file__).resolve().parents[2]
     if sys.argv[1:]==['supervise']:supervise(root)
     elif sys.argv[1:]==['worker']:worker(root)
+    elif sys.argv[1:]==['reader']:reader(root)
+    elif sys.argv[1:]==['gpu-uuid']:print(authorize(root)[1]['resources']['gpu_uuid'])
+    elif sys.argv[1:]==['static']:static_admission(root)
+    elif len(sys.argv)==3 and sys.argv[1]=='inventory':print(json.dumps(target_inventory(root,Path(sys.argv[2])),sort_keys=True,indent=2,allow_nan=False))
     else:raise SystemExit('LF0 HELD: exact authorized role required')
