@@ -1,5 +1,6 @@
 """Independent host qualification composition and fullstate artifact integrity."""
 import hashlib
+import json
 import math
 from pathlib import Path
 from .foundation_contract import (cells,transition_cases,steady_trial,transition_trial,
@@ -16,6 +17,69 @@ def read_fullstate(path, expected_sha, expected_size):
     if len(raw)!=expected_size or hashlib.sha256(raw).hexdigest()!=expected_sha:
         raise ValueError('checkpoint digest')
     return raw
+
+
+def write_gae_evidence(path, rows, *, max_bytes):
+    """Exclusive, bounded evidence only; no acceptance or runtime authority."""
+    if type(max_bytes) is not int or max_bytes<=0:
+        raise ValueError('GAE evidence cap')
+    raw=json.dumps(rows,sort_keys=True,separators=(',',':'),allow_nan=False).encode('utf-8')
+    if not raw or len(raw)>max_bytes:
+        raise ValueError('GAE evidence cap exceeded')
+    with Path(path).open('xb') as out:
+        out.write(raw)
+    return dict(bytes=len(raw),sha256=hashlib.sha256(raw).hexdigest())
+
+
+def read_gae_evidence(path, receipt, *, lanes, unroll, selected_lanes, max_bytes, tolerance=None):
+    """Replay persisted raw inputs independently, never trust producer PASS/errors.
+
+    Tolerance is HELD unless supplied by a later approved numerical contract.
+    Even a comparison PASS is not integrated/native/production admission.
+    """
+    from .learning_contract import rollout_shape, gae_reference
+    rollout_shape(lanes,unroll,qualification_only=True)
+    if (type(max_bytes) is not int or max_bytes<=0 or type(receipt.get('bytes')) is not int
+        or not 0<receipt['bytes']<=max_bytes):
+        raise ValueError('GAE evidence cap')
+    if (type(selected_lanes) is not tuple or not selected_lanes
+        or any(type(i) is not int or not 0<=i<lanes for i in selected_lanes)
+        or len(set(selected_lanes))!=len(selected_lanes)):
+        raise ValueError('GAE lane inventory')
+    if tolerance is not None and (type(tolerance) not in (float,int) or not math.isfinite(tolerance) or tolerance<0):
+        raise ValueError('GAE tolerance')
+    def strict_pairs(pairs):
+        d={}
+        for k,v in pairs:
+            if k in d:
+                raise ValueError('duplicate JSON key')
+            d[k]=v
+        return d
+    rows=json.loads(read_fullstate(path,receipt['sha256'],receipt['bytes']),object_pairs_hook=strict_pairs)
+    if type(rows) is not list or len(rows)!=len(selected_lanes):
+        raise ValueError('GAE evidence coverage')
+    measured=[]
+    fields={'lane','reward','values','bootstrap','termination','truncation','native_values','native_advantage',
+            'reference_values','reference_advantage','max_value_error','max_advantage_error'}
+    for lane,row in zip(selected_lanes,rows):
+        if type(row) is not dict or set(row)!=fields or type(row['lane']) is not int or row['lane']!=lane:
+            raise ValueError('GAE row identity')
+        vectors=('reward','values','termination','truncation','native_values','native_advantage','reference_values','reference_advantage')
+        if any(type(row[k]) is not list or len(row[k])!=unroll or any(type(x) not in (int,float) or not math.isfinite(x) for x in row[k]) for k in vectors):
+            raise ValueError('GAE vector schema')
+        if any(x not in (0,1) for k in ('termination','truncation') for x in row[k]):
+            raise ValueError('GAE boundary mask')
+        vs,adv=gae_reference(row['reward'],row['values'],row['bootstrap'],tuple(map(bool,row['termination'])),
+                             tuple(map(bool,row['truncation'])),discount=.98,lambda_=.95,reward_scaling=.1)
+        ev=max(abs(a-b) for a,b in zip(vs,row['native_values']))
+        ea=max(abs(a-b) for a,b in zip(adv,row['native_advantage']))
+        if tuple(row['reference_values'])!=vs or tuple(row['reference_advantage'])!=adv:
+            raise ValueError('producer reference mismatch')
+        if row['max_value_error']!=ev or row['max_advantage_error']!=ea:
+            raise ValueError('producer error mismatch')
+        measured.append(dict(lane=lane,max_value_error=ev,max_advantage_error=ea))
+    return dict(lanes=measured,comparison_pass=None if tolerance is None else all(max(x['max_value_error'],x['max_advantage_error'])<=tolerance for x in measured),
+                numerical_approved=False,runtime_authorized=False,integrated_pass=None)
 
 
 def gait_metrics(rows):

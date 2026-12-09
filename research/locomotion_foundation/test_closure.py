@@ -96,6 +96,33 @@ class ClosureTest(unittest.TestCase):
         self.assertIn('"lf0_physical": reset_physical',text)
         self.assertIn('state.info["lf0_physical"]',text)
 
+    def test_qualification_shape_guard(self):
+        from .learning_contract import rollout_shape
+        self.assertEqual(rollout_shape(2,4,qualification_only=True),(2,4))
+        self.assertEqual(rollout_shape(8192,32,qualification_only=False),(8192,32))
+        for shape in ((2,4),(8193,32),(True,32),(0,1)):
+            with self.assertRaises(ValueError):
+                rollout_shape(*shape,qualification_only=False)
+
+    def test_persisted_gae_reader_replays_and_rejects_false_report(self):
+        from .qualification_reader import write_gae_evidence,read_gae_evidence
+        from .learning_contract import gae_reference
+        rew=[1.,2.]
+        val=[.1,.2]
+        vs,adv=gae_reference(rew,val,.3,(False,True),(False,False),discount=.98,lambda_=.95,reward_scaling=.1)
+        row=dict(lane=0,reward=rew,values=val,bootstrap=.3,termination=[0.,1.],truncation=[0.,0.],
+                 native_values=vs,native_advantage=adv,reference_values=vs,reference_advantage=adv,max_value_error=0.,max_advantage_error=0.)
+        with tempfile.TemporaryDirectory() as d:
+            p=Path(d)/'gae'
+            rec=write_gae_evidence(p,[row],max_bytes=10000)
+            args=dict(lanes=2,unroll=2,selected_lanes=(0,),max_bytes=10000)
+            self.assertIsNone(read_gae_evidence(p,rec,**args)['comparison_pass'])
+            self.assertTrue(read_gae_evidence(p,rec,**args,tolerance=0.)['comparison_pass'])
+            with self.assertRaises(FileExistsError): write_gae_evidence(p,[row],max_bytes=10000)
+            q=Path(d)/'bad'
+            bad=write_gae_evidence(q,[{**row,'max_value_error':1.}],max_bytes=10000)
+            with self.assertRaises(ValueError): read_gae_evidence(q,bad,**args)
+
     def test_qualification_audit_has_no_update_calls(self):
         import ast
         from . import scratch_ppo

@@ -2,6 +2,16 @@
 import math
 
 
+def rollout_shape(lanes, unroll, *, qualification_only):
+    """Source guard only; an approved admission must impose exact smaller caps."""
+    from .foundation_contract import LANES, UNROLL
+    if (type(qualification_only) is not bool or type(lanes) is not int or type(unroll) is not int
+        or not 1<=lanes<=LANES or not 1<=unroll<=UNROLL
+        or (not qualification_only and (lanes,unroll)!=(LANES,UNROLL))):
+        raise ValueError('rollout shape/mode')
+    return lanes,unroll
+
+
 def command_hooks(jax, jp, steady, transitions):
     """Candidate array hooks; no imports, simulator, reset or dispatch here.
 

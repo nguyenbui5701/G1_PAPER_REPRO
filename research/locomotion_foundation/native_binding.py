@@ -1,5 +1,5 @@
 """Held native data adapters; dependency injection, no dispatch/import at module load."""
-from .learning_contract import contact_slip_array, command_hooks, residual_array
+from .learning_contract import contact_slip_array, command_hooks, residual_array, rollout_shape
 from .foundation_contract import cells, transition_cases
 
 
@@ -181,6 +181,7 @@ def bound_class(projected_cls, jax, jp, mj, mjx, support, stage, tier, *, asset_
                 or self._config.episode_length!=1000 or self._config.action_repeat!=1
                 or self._config.ctrl_dt!=.02 or self._config.sim_dt!=.002):
                 raise ValueError('unqualified LF0 config')
+            self.lf0_stage,self.lf0_tier=stage,tier
             self.lf0_model_witness=compiled_witness(mj,self.mj_model)
             self.lf0_assign,self.lf0_advance,self.lf0_target=bind_command_and_targets(
                 jax,jp,stage,tier,self.lf0_model_witness)
@@ -215,15 +216,15 @@ def bound_class(projected_cls, jax, jp, mj, mjx, support, stage, tier, *, asset_
     return BoundLF0
 
 
-def collector_factory(jax,jp,types,env,lanes=8192,unroll=32):
+def collector_factory(jax,jp,types,env,lanes=8192,unroll=32, *, qualification_only=False):
     """Held single-device collector: actual source data, no train dispatch.
 
     Whole-batch host guards before native step, fresh reset on actual closure.
     No claim of VRAM or throughput feasibility. No cached first observation.
     """
-    from .foundation_contract import LANES,UNROLL
-    if (lanes,unroll)!=(LANES,UNROLL):
-        raise ValueError('collector contract')
+    rollout_shape(lanes,unroll,qualification_only=qualification_only)
+    steady_table=jp.asarray([(c,c,c) for c in cells(env.lf0_stage,env.lf0_tier)],dtype=jp.int32)
+    transition_table=jp.asarray(transition_cases(env.lf0_stage,env.lf0_tier),dtype=jp.int32)
     reset=jax.jit(jax.vmap(env.reset))
     step=jax.jit(jax.vmap(env.step))
     targets=jax.jit(jax.vmap(env.lf0_target))
@@ -242,8 +243,16 @@ def collector_factory(jax,jp,types,env,lanes=8192,unroll=32):
         return num.astype(jp.float32)/jp.float32(25000)
 
     def obs_ok(state):
-        expected=command_expected(state.info['lf0_assignment'])
-        return (jp.all(jp.abs(state.info['command']-expected)<=1e-7,axis=-1)
+        assignment=state.info['lf0_assignment']
+        kind,slot,tick=assignment['kind'],assignment['slot'],assignment['tick']
+        s=steady_table[jp.clip(slot,0,steady_table.shape[0]-1)]
+        t=transition_table[jp.clip(slot,0,transition_table.shape[0]-1)]
+        expected_plan=jp.where((kind==0)[:,None,None],s,t)
+        count=jp.where(kind==0,steady_table.shape[0],transition_table.shape[0])
+        plan_ok=((kind==0)|(kind==1))&(slot>=0)&(slot<count)&(tick>=0)&(tick<500)
+        plan_ok=plan_ok&jp.all(assignment['plan']==expected_plan,axis=(1,2))
+        expected=command_expected(assignment)
+        return (plan_ok&jp.all(jp.abs(state.info['command']-expected)<=1e-7,axis=-1)
                 &jp.all(state.obs['state'][:,9:12]==state.info['command'],axis=-1)
                 &jp.all(state.obs['privileged_state'][:,9:12]==state.info['command'],axis=-1))
 
@@ -314,12 +323,20 @@ def collector_factory(jax,jp,types,env,lanes=8192,unroll=32):
                                   'lf0_next_command':terminal.info['command'],
                                   'lf0_closed':closed,'lf0_terminal':terminal.done!=0,
                                   'lf0_reward_scaled_terms':{k:v for k,v in terminal.metrics.items() if k.startswith('reward/')}}}))
+            expected_episodes=episodes+closed.astype(jp.int32)
             if bool(jp.any(closed)):
                 state,keys,episodes=reset_closed(terminal,keys,episodes,closed)
                 if not finite(state) or not bool(jp.all(~closed|reset_ok(state))):
                     raise ValueError('invalid fresh reset')
             else:
                 state=terminal
+            if not bool(jp.all(episodes==expected_episodes)):
+                raise ValueError('episode counter continuity')
+            # Terminal obs is not the reset successor. Record both explicitly.
+            successor=samples[-1].extras['state_extras']
+            successor['lf0_successor_episode']=episodes
+            successor['lf0_successor_tick']=state.info['lf0_assignment']['tick']
+            successor['lf0_successor_command']=state.info['command']
         data=jax.tree_util.tree_map(lambda *xs:jp.stack(xs,axis=1),*samples)
         return dict(state=state,reset_keys=keys,episodes=episodes),data,jp.stack(witnesses,axis=1)
 

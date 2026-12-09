@@ -4,6 +4,7 @@ Single-device candidate. Reuses pinned Brax networks/loss, not historical traine
 A future collector must provide actual validated transitions and environment state.
 """
 from .foundation_contract import BLOCK_ROLLOUTS, LANES, UNROLL
+from .learning_contract import rollout_shape
 
 BATCH=1024
 MINIBATCHES=8
@@ -12,9 +13,8 @@ PPO=dict(entropy_cost=0.,discounting=.98,reward_scaling=.1,gae_lambda=.95,
          clipping_epsilon=.2,normalize_advantage=True)
 
 
-def make_learner(jax,jp,optax,networks,losses,stats,specs, *, qualification_only=True):
-    if type(qualification_only) is not bool:
-        raise ValueError('qualification mode')
+def make_learner(jax,jp,optax,networks,losses,stats,specs, *, qualification_only=True, lanes=LANES, unroll=UNROLL):
+    rollout_shape(lanes,unroll,qualification_only=qualification_only)
     network=networks.make_ppo_networks(
         {'state':(103,), 'privileged_state':(216,)},29,
         preprocess_observations_fn=stats.normalize,
@@ -37,7 +37,7 @@ def make_learner(jax,jp,optax,networks,losses,stats,specs, *, qualification_only
                                      'privileged_state':specs.Array((216,),jp.float32)})
         environment=reset(reset_key)
         obs=environment['state'].obs
-        if obs['state'].shape!=(LANES,103) or obs['privileged_state'].shape!=(LANES,216):
+        if obs['state'].shape!=(lanes,103) or obs['privileged_state'].shape!=(lanes,216):
             raise ValueError('actual observation shape')
         state=dict(params=params,optimizer=optimizer.init(params),normalizer=normalizer,
                    environment=environment,collector_key=collect,sgd_key=sgd,
@@ -72,15 +72,17 @@ def make_learner(jax,jp,optax,networks,losses,stats,specs, *, qualification_only
         ck,draw=jax.random.split(state['collector_key'])
         policy=infer((state['normalizer'],state['params'].policy,state['params'].value))
         env,data,valid=collect(state['environment'],policy,draw)
-        if valid.shape!=(LANES,UNROLL) or valid.dtype!=jp.bool_ or not bool(jp.all(valid)):
+        if qualification_only and state['rollouts']!=0:
+            raise ValueError('qualification requires fresh state')
+        if valid.shape!=(lanes,unroll) or valid.dtype!=jp.bool_ or not bool(jp.all(valid)):
             raise ValueError('invalid rollout before normalization/SGD')
-        if any(x.shape[:2]!=(LANES,UNROLL) for x in jax.tree_util.tree_leaves(data)):
+        if any(x.shape[:2]!=(lanes,unroll) for x in jax.tree_util.tree_leaves(data)):
             raise ValueError('rollout shape')
         if not finite((env,data)):
             raise ValueError('nonfinite rollout')
         raw=data.extras['policy_extras']['raw_action']
         logp=data.extras['policy_extras']['log_prob']
-        if raw.shape!=(LANES,UNROLL,29) or logp.shape!=(LANES,UNROLL) or data.action.shape!=raw.shape:
+        if raw.shape!=(lanes,unroll,29) or logp.shape!=(lanes,unroll) or data.action.shape!=raw.shape:
             raise ValueError('policy extras shape')
         if not bool(jp.all(jp.abs(data.action)<=1)):
             raise ValueError('action domain')
@@ -98,7 +100,7 @@ def make_learner(jax,jp,optax,networks,losses,stats,specs, *, qualification_only
         gae_rows=[]
         if gae_lanes:
             if (not qualification_only or type(gae_lanes) is not tuple or len(set(gae_lanes))!=len(gae_lanes)
-                or any(type(i) is not int or not 0<=i<LANES for i in gae_lanes)):
+                or any(type(i) is not int or not 0<=i<lanes for i in gae_lanes)):
                 raise ValueError('GAE audit lane identity')
             from .learning_contract import gae_reference
             for i in gae_lanes:
