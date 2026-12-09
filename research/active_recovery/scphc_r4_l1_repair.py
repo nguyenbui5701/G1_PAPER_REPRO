@@ -115,12 +115,13 @@ def overflow_trace_guard(emit):
             raise
 
 
-def held_repaired_namespace(root, joystick_source):
+def held_repaired_namespace(root, joystick_source, *, learning_module=None):
     """Bind compact persistence into private source-only L1 namespace.
     Do not use with live_worker: legacy one-use marker remains consumed.
     """
-    from . import scphc_r4_learning as learning
-    ns, sources = learning.held_controlled_namespace(root, joystick_source)
+    if learning_module is None:
+        from . import scphc_r4_learning as learning_module
+    ns, sources = learning_module.held_controlled_namespace(root, joystick_source)
     sources = dict(sources)
     source = project_held_worker(sources['ptr_clear_lat_worker'])
     ns['r4_l1_repair_write_report'] = write_report
