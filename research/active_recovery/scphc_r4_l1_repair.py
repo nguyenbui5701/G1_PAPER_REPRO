@@ -113,3 +113,18 @@ def overflow_trace_guard(emit):
             emit(dict(status='STOP_OVERFLOW_CAST', warning=str(exc), traceback=traceback.format_exc(),
                       promotion_authorized=False))
             raise
+
+
+def held_repaired_namespace(root, joystick_source):
+    """Bind compact persistence into private source-only L1 namespace.
+    Do not use with live_worker: legacy one-use marker remains consumed.
+    """
+    from . import scphc_r4_learning as learning
+    ns, sources = learning.held_controlled_namespace(root, joystick_source)
+    sources = dict(sources)
+    source = project_held_worker(sources['ptr_clear_lat_worker'])
+    ns['r4_l1_repair_write_report'] = write_report
+    exec(compile(source, '<R4-L1 repair held worker>', 'exec'), ns)
+    require(ns['ptr_clear_lat_worker'].__globals__ is ns, 'NAMESPACE')
+    sources['ptr_clear_lat_worker'] = source
+    return ns, sources
