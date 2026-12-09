@@ -198,6 +198,48 @@ def admitted_sources(root,auth):
     return ns,s['worker'],s['generated'],pin,receipt
 
 
+
+def child_environment(role, environ):
+    env=dict(environ)
+    if role=='producer':
+        # Set before the child imports JAX, including transitive imports.
+        env['JAX_TRACEBACK_FILTERING']='off'
+    return env
+
+
+def overflow_frame_witness(exc):
+    """Bounded host metadata; never materialize JAX/device arrays."""
+    frames=[]
+    tb=exc.__traceback__
+    np=sys.modules.get('numpy')
+    roots=('jax','jaxlib','numpy','mujoco','mujoco_playground','brax')
+    names=('x','a','obj','value','val','vals','dtype','dtypes','new_dtype','old_dtype','target_dtype','aval','literal')
+    while tb is not None:
+        f=tb.tb_frame
+        module=f.f_globals.get('__name__','')
+        if isinstance(module,str) and module.split('.')[0] in roots:
+            local={}
+            for name in names:
+                if name not in f.f_locals:continue
+                v=f.f_locals[name]
+                if type(v) in (bool,int,float):
+                    local[name]={'type':type(v).__name__,'value':str(v)[:128]}
+                elif np is not None and isinstance(v,np.dtype):
+                    local[name]={'dtype':str(v)[:128]}
+                elif np is not None and type(v) is np.ndarray:
+                    local[name]={'dtype':str(v.dtype)[:128],'shape':list(v.shape)}
+                    if v.ndim==0 and v.dtype.kind in 'biuf':local[name]['value']=str(v.item())[:128]
+                elif np is not None and isinstance(v,np.generic) and v.dtype.kind in 'biuf':
+                    local[name]={'dtype':str(v.dtype)[:128],'value':str(v)[:128]}
+                elif type(v) is str and 'dtype' in name:
+                    local[name]={'dtype':v[:128]}
+            frames.append(dict(module=module[:256],file=f.f_code.co_filename[-512:],line=tb.tb_lineno,
+                               function=f.f_code.co_name[:128],operands=local))
+        tb=tb.tb_next
+    return dict(status='STOP_OVERFLOW_PROVENANCE',warning=str(exc)[:256],frames=frames[-16:],
+                traceback_filtering=os.environ.get('JAX_TRACEBACK_FILTERING','UNSET'),promotion_authorized=False)
+
+
 def producer(root,auth):
     from . import hard30 as h, hard30_admission as a
     out=root/OUT;reservation(root,out,auth,require_worker=False)
@@ -238,8 +280,17 @@ def producer(root,auth):
         ptr_clear_lat_validate_inputs=validate,r4_native_type_factory=ctx.type_factory,
         ptr_clear_lat_guarded_generated_source=generator,ndc_worker_gate=worker_gate,ndc_generated_gate=dispatch)
     write_record(out,'dispatch.sources.json',receipt)
-    with repair.overflow_trace_guard(lambda x:print(live.canonical(x).decode(),flush=True)):
-        ns['ptr_clear_lat_worker'](historical.args_for(root),auth,root,out)
+    try:
+        with repair.overflow_trace_guard(lambda x:print(live.canonical(x).decode(),flush=True)):
+            ns['ptr_clear_lat_worker'](historical.args_for(root),auth,root,out)
+    except RuntimeWarning as exc:
+        if str(exc)=='overflow encountered in cast':
+            try:
+                print(live.canonical(overflow_frame_witness(exc)).decode(),flush=True)
+            except Exception:
+                # Diagnostic failure must never replace or clear the original STOP.
+                pass
+        raise
 
 
 def read_complete(root,auth):
@@ -295,7 +346,7 @@ def run_logged(root,argv,env,log,deadline,*,pass_fds=()):
 
 def run_child(root,out,auth,role,deadline):
     req(authority.authorize(root)==auth and role in ('focused','producer','reader'),'CHILD_ROLE')
-    env=dict(os.environ,**{live.ROLE:role,live.BOOT_ROLE:BOOT})
+    env=dict(child_environment(role,os.environ),**{live.ROLE:role,live.BOOT_ROLE:BOOT})
     with (out/(role+'.log')).open('xb') as log:
         return run_logged(root,[sys.executable,'-B','-u','-m',MODULE,role],env,log,deadline)
 

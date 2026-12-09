@@ -8,7 +8,7 @@ from unittest.mock import patch
 import numpy as np
 from . import scphc_r4_ndc_authority as a, scphc_r4_ndc_runtime as rt, scphc_r4_ndc_live_sources as p
 
-FOCUSED_COUNT=14
+FOCUSED_COUNT=18
 
 
 def seal():
@@ -130,5 +130,42 @@ class Tests(unittest.TestCase):
             out.mkdir()
             with self.assertRaisesRegex(ValueError,'UNUSED_OUTPUT'):
                 rt.require_unused_route(root)
+
+
+    def test_overflow_child_environment(self):
+        env={'JAX_TRACEBACK_FILTERING':'auto'}
+        self.assertEqual(rt.child_environment('producer',env)['JAX_TRACEBACK_FILTERING'],'off')
+        self.assertEqual(env['JAX_TRACEBACK_FILTERING'],'auto')
+        self.assertEqual(rt.child_environment('reader',env),env)
+
+    def test_overflow_scalar_provenance(self):
+        import warnings
+        ns={'__name__':'jax.synthetic','np':np}
+        exec('def cast(value,dtype):\n    return np.asarray(value,dtype=dtype)',ns)
+        with warnings.catch_warnings():
+            warnings.filterwarnings('error',message='overflow encountered in cast',category=RuntimeWarning)
+            try:
+                ns['cast'](1e300,np.dtype('float32'))
+            except RuntimeWarning as e:
+                r=rt.overflow_frame_witness(e)
+                self.assertEqual(r['frames'][-1]['operands']['value']['value'],'1e+300')
+                self.assertEqual(r['frames'][-1]['operands']['dtype']['dtype'],'float32')
+                self.assertFalse(r['promotion_authorized'])
+                json.dumps(r,allow_nan=False)
+            else:self.fail('expected warning')
+
+    def test_overflow_array_metadata_only(self):
+        ns={'__name__':'jax.synthetic'}
+        exec('def fail(x):\n    raise RuntimeWarning("overflow encountered in cast")',ns)
+        try:ns['fail'](np.ones((20,20)))
+        except RuntimeWarning as e:
+            self.assertEqual(rt.overflow_frame_witness(e)['frames'][-1]['operands']['x'],
+                             {'dtype':'float64','shape':[20,20]})
+        else:self.fail('expected warning')
+
+    def test_overflow_missing_dependency_frame(self):
+        try:raise RuntimeWarning('overflow encountered in cast')
+        except RuntimeWarning as e:
+            self.assertEqual(rt.overflow_frame_witness(e)['frames'],[])
 
 if __name__=='__main__':unittest.main()
