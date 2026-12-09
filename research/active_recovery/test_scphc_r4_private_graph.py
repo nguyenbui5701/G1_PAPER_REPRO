@@ -89,4 +89,26 @@ print('R4_EXACT_PRIVATE_NAMESPACE_HELD_PASS')
         self.assertTrue(all(m.dependency() is marker for m in modules.values()))
         modules,_=g.bind_projected(src,order=names,blocked={})
         self.assertTrue(all('_r4_nominal' not in vars(m) for m in modules.values()))
+    def guard_fixture(self):
+        from types import SimpleNamespace
+        steps={k:'x=1' for k in ('native','coverage','ptr','state','reward','v1')}
+        guards={k:'x=1' for k in ('legacy_ptr_batch_contract','legacy_ptr_r12_actual_batch_contract','legacy_ptr_clear_actual_batch_contract','iarl_actual_batch')}
+        def forbidden(*args,**kwargs):self.fail('static admission executed a bound callback')
+        v=SimpleNamespace(project_approved_identity_sources=lambda *args:(steps,guards,'x=1'),
+                          bind_approved_identity_guard=lambda *args:forbidden,
+                          bind_approved_metric_reducer=lambda *args:forbidden,
+                          bind_approved_legacy_reader=lambda *args:({'exposure':forbidden,'check_chunk':forbidden},{'ptr_clear_check_rows':forbidden,'ptr_clear_epoch_audit':forbidden}))
+        return v,steps,guards
+    def test_static_guard_binding(self):
+        v,_,_=self.guard_fixture();r=g.static_guard_evidence(v,'.','fixture')
+        self.assertEqual(len(r['source_sha256']),11);self.assertTrue(r['physical_guard_bound']);self.assertFalse(r['native_verified'])
+    def test_static_guard_missing(self):
+        v,_,guards=self.guard_fixture();guards.pop('iarl_actual_batch')
+        with self.assertRaisesRegex(ValueError,'PHYSICAL_SOURCE_INVENTORY'):g.static_guard_evidence(v,'.','fixture')
+    def test_static_guard_bad_compile(self):
+        v,steps,_=self.guard_fixture();steps['native']='x='
+        with self.assertRaises(SyntaxError):g.static_guard_evidence(v,'.','fixture')
+    def test_static_guard_unbound_reader(self):
+        v,_,_=self.guard_fixture();v.bind_approved_legacy_reader=lambda *args:({'exposure':None,'check_chunk':lambda:None},{'ptr_clear_check_rows':lambda:None,'ptr_clear_epoch_audit':lambda:None})
+        with self.assertRaisesRegex(ValueError,'PHYSICAL_BIND'):g.static_guard_evidence(v,'.','fixture')
 if __name__=='__main__':unittest.main()
