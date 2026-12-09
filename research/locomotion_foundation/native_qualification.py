@@ -82,13 +82,18 @@ def file_bytes(path,cap):
 # Host-only historical source scan bound; not a native physics/resource cap.
 SEED_REVIEW_MAX_BYTES=128*1024*1024
 SEED_SCOPE_MAX_FILES=4096
+SEED_SCOPE_TOTAL_BYTES=2*1024**3
+SEED_REVIEW_COUNT=3802
+SEED_REVIEW_MAP_SHA='6020ba357d6796cc4f27dd34f3f87e4d8370d3f2696578b837002262a6db4a0b'
+SEED_REVIEW_FLOOR_SHA='0cacc5e1400c790f7036b229243fd3977df2e6b7984d16a9210495c114b92cf7'
+TEXT_SEED_SOURCES=('M461_RAW_REAGGREGATED.json','m461_runs/analysis/m461_dev_5seeds.json')
 
 
 def seed_scope_paths(root):
-    """Minimum independently enumerated scope: tracked/unignored JSON + local runs.
+    """Independently enumerate tracked, untracked and ignored JSON + local runs.
 
     Exclude only current LF0 authority and attempt output, never historical runs.
-    Owner must separately attest any ignored historical sources outside m463_runs.
+    Scope is limited to these repository roots; external/non-JSON sources are not implied.
     """
     root=Path(root).resolve()
     reserved={CONTRACT,SEAL,AUTH}
@@ -102,7 +107,8 @@ def seed_scope_paths(root):
         paths.add(name)
         require(len(paths)<=SEED_SCOPE_MAX_FILES,'seed scope count cap')
     for args in (('ls-files','-z','--','*.json'),
-                 ('ls-files','--others','--exclude-standard','-z','--','*.json')):
+                 ('ls-files','--others','--exclude-standard','-z','--','*.json'),
+                 ('ls-files','--others','--ignored','--exclude-standard','-z','--','*.json')):
         for name in git(root,*args).decode().split('\0'):
             if name:add(name)
     scan=root/'m463_runs'
@@ -162,6 +168,27 @@ def reviewed_seed_digest(path,expected_bytes):
     return h.hexdigest()
 
 
+def verify_text_seed_rows(raw,excluded):
+    """Two reviewed M461 summary files encode seed lists as text, not JSON arrays."""
+    doc=json.loads(raw)
+    provenance=doc['source_provenance']
+    known={x['seed'] for x in provenance}
+    require(len(provenance)==5 and len(known)==5 and all(type(x) is int for x in known)
+            and known<=excluded,'M461 source seed provenance')
+    rows=doc['rows']
+    require(type(rows) is list and len(rows)==16,'M461 text seed row inventory')
+    for row in rows:
+        v=row['seeds']; n=row['n_valid_seeds']
+        require(type(v) is str and type(n) is int and 1<=n<=5,'M461 text seed type')
+        v=v.strip()
+        require(re.fullmatch(r'[0-9]+(?:[\s,;|]+[0-9]+)*',v) is not None,
+                'M461 text seed grammar')
+        values=[int(x) for x in re.findall(r'[0-9]+',v)]
+        require(len(values)==n and len(set(values))==n and set(values)<=known,
+                'M461 text seed attribution')
+    return len(rows)
+
+
 def validate_contract(c):
     fields={'schema','operation_caps','limits','resources','config_sha256','projection_sha256',
             'extra_modules','seed_root','seed_sources','seeds','stage','tier','optimizer_updates',
@@ -209,6 +236,8 @@ def validate_contract(c):
         else:
             require(row['disposition']=='REVIEWED_NO_NEW_SEED' and row['normalized_sha256'] is None,
                     'explicit noncontributing source disposition')
+    require(len(c['seed_sources'])==SEED_REVIEW_COUNT and sha(canon(c['seed_sources']))==SEED_REVIEW_MAP_SHA,
+            'exact reviewed seed source map')
     for name in c['seed_sources']:
         p=Path(name)
         require(not p.is_absolute() and '..' not in p.parts and bool(p.parts),'seed manifest path')
@@ -271,7 +300,12 @@ def verify_seeds(root,c):
     local=bind_seed_root(root,c['seed_root'])
     source_scope=set(seed_scope_paths(root))
     local_scope=set(seed_scope_paths(local))
-    require(source_scope|local_scope<=set(c['seed_sources']),'unreviewed historical seed source')
+    require((source_scope|local_scope)==set(c['seed_sources']),'historical seed scope drift')
+    from .numerical_proposal import historical_seed_floor
+    floor=historical_seed_floor(raw,b5,mtr)
+    require(floor['sha256']==SEED_REVIEW_FLOOR_SHA and floor['count']==159,'reviewed historical floor')
+    excluded=set(floor['excluded_seeds'])
+    total_bytes=0; text_rows=0
     for name,fields in required.items():
         require(c['seed_sources'][name]['selectors']==[[k] for k in fields],'tracked seed selectors')
     expected={}
@@ -282,10 +316,16 @@ def verify_seeds(root,c):
         require(bool(roots),'missing reviewed seed source')
         copies=[seed_source_path(p,name) for p in roots]
         p=copies[0]
+        total_bytes+=len(copies)*pin['bytes']
+        require(total_bytes<=SEED_SCOPE_TOTAL_BYTES,'historical aggregate byte cap')
         for duplicate in copies[1:]:
             require(reviewed_seed_digest(duplicate,pin['bytes'])==pin['sha256'],'seed source copy drift')
         if not pin['selectors']:
             require(reviewed_seed_digest(p,pin['bytes'])==pin['sha256'],'reviewed raw seed source digest')
+            if name in TEXT_SEED_SOURCES:
+                text_raw=file_bytes(p,16*1024*1024)
+                require(sha(text_raw)==pin['sha256'],'text seed raw source drift')
+                text_rows+=verify_text_seed_rows(text_raw,excluded)
             continue
         raw_manifest=file_bytes(p,16*1024*1024)
         require(len(raw_manifest)==pin['bytes'] and sha(raw_manifest)==pin['sha256'],'raw seed source digest')
@@ -293,8 +333,11 @@ def verify_seeds(root,c):
         expected[name]=pin['normalized_sha256']
     candidates=sum((c['seeds'][k] for k in ('N1','N3','N4','N5')),[])
     result=validate_seed_candidate(raw,b5,mtr,manifests,candidates,expected_sources=expected)
+    require(text_rows==32 and result['excluded_count']==159 and result['excluded_sha256']==SEED_REVIEW_FLOOR_SHA,
+            'reviewed exclusion registry replay')
     return dict(result,raw_source_count=len(c['seed_sources']),selected_source_count=len(expected),
-                raw_sources_sha256=sha(canon(c['seed_sources'])))
+                raw_sources_sha256=sha(canon(c['seed_sources'])),text_seed_rows=text_rows,
+                historical_bytes=total_bytes)
 
 
 def load_native(root,c):

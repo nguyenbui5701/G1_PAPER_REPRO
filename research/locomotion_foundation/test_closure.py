@@ -313,13 +313,24 @@ class ClosureTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             p=Path(td)
             subprocess.run(['git','init','-q',td],check=True)
-            (p/'.gitignore').write_text('m463_runs/\n')
+            (p/'.gitignore').write_text('m463_runs/\nignored/\n')
             (p/'tracked.json').write_text('{}')
             subprocess.run(['git','add','tracked.json'],cwd=p,check=True)
             (p/'local.json').write_text('{}')
-            for name in ('m463_runs/old/other.json',OUT+'/seed_receipt.json',CONTRACT):
+            for name in ('m463_runs/old/other.json','ignored/extra.json',OUT+'/seed_receipt.json',CONTRACT):
                 f=p/name;f.parent.mkdir(parents=True,exist_ok=True);f.write_text('{}')
-            self.assertEqual(seed_scope_paths(p),['local.json','m463_runs/old/other.json','tracked.json'])
+            self.assertEqual(seed_scope_paths(p),['ignored/extra.json','local.json','m463_runs/old/other.json','tracked.json'])
+
+    def test_text_seed_rows_reject_unknown_and_wrong_count(self):
+        import json
+        from .native_qualification import verify_text_seed_rows
+        doc={'source_provenance':[{'seed':i} for i in range(1,6)],
+             'rows':[{'seeds':'1, 2; 3','n_valid_seeds':3} for _ in range(16)]}
+        self.assertEqual(verify_text_seed_rows(json.dumps(doc).encode(),set(range(1,6))),16)
+        for text,count in [('1,99',2),('1,1',2),('1,2',3),('seed 1',1)]:
+            doc['rows'][0]={'seeds':text,'n_valid_seeds':count}
+            with self.assertRaises(ValueError):
+                verify_text_seed_rows(json.dumps(doc).encode(),set(range(1,6)))
 
     def test_seed_root_requires_same_git_repository(self):
         import subprocess
