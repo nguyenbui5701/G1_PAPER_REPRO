@@ -30,4 +30,19 @@ class TestPrivateGraph(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,'UNALIASED_ABSOLUTE'):g.compile_bound('a','import research.active_recovery.a',names=('a',),blocked=())
     def test_star(self):
         with self.assertRaisesRegex(ValueError,'IMPORT_FROM'):g.compile_bound('a','from .a import *',names=('a',),blocked=())
+    def test_generated_binding(self):
+        src="def train():\n    "+g.GEN_HOLD+"\n    def training_step():\n        "+g.GEN_IMPORT+"\n        return atomic_batch_carry\n"
+        out=g.bind_generated(src);self.assertIn(g.GEN_BIND,out);self.assertNotIn(g.GEN_IMPORT,out)
+        ns={};exec(out,ns)
+        with self.assertRaisesRegex(RuntimeError,'EXECUTION_HELD'):ns['train']()
+    def test_generated_legacy_import(self):
+        src="def train():\n    "+g.GEN_HOLD+"\n    def training_step():\n        "+g.GEN_IMPORT+"\n        from research.active_recovery.scphc_r4_variant import require\n"
+        with self.assertRaisesRegex(ValueError,'GENERATED_LEGACY_IMPORT'):g.bind_generated(src)
+    def test_worker_binding(self):
+        src="def worker():\n    raise RuntimeError('EXECUTION_HELD')\n"+g.WORKER_LOAD
+        out=g.bind_worker_load(src);self.assertIn(g.WORKER_BIND,out)
+        ns={};exec(out,ns)
+        with self.assertRaisesRegex(RuntimeError,'EXECUTION_HELD'):ns['worker']()
+    def test_worker_no_hold(self):
+        with self.assertRaisesRegex(ValueError,'WORKER_LOAD_HOLD'):g.bind_worker_load('def worker():\n'+g.WORKER_LOAD)
 if __name__=='__main__':unittest.main()
