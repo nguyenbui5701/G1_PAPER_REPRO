@@ -1456,3 +1456,7 @@ Branch-local fresh-policy research scope and LF0–LF7 staged plan; original V1/
 
 ## v2.4.1 — 2026-12-09 ICT — Extended locomotion / final self-righting
 Owner requests practical video-inspired terrain skills and final genuine fallen-state get-up/resume. Add LF3-T, LF8, LF9; LF7 now upright skill qualification. Preserve historical Branch B F0–F4 gates, no operational switch until prerequisites and separate approval. Exact upstream source audit identifies signed hip-roll relief and pelvis-based slip; held per-joint residual/symmetry/contact-slip references plus eight new synthetic tests (16/16 total). No new numeric approval, runtime, native, reward deployment or historical change.
+
+
+## v2.4.2 — 2026-12-09 ICT — LF0 integrated held design
+Owner asks python3 commands within pinned venv and continued LF0 design. Unified proposal and new model/sampler/steady screen/budget/inventory host references, 14/14 delta PASS. Prior 16 Owner-reported OK. No numeric approval, target native or runtime, no old gate/marker/source changes. See LF0_DESIGN and CURRENT_STATE.
