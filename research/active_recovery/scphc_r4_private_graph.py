@@ -108,3 +108,39 @@ def bind(root):
     require(l.GROUPS[-1]==(3,7,15) and l.WINDOW_TARGETS[-1]==-.175,'LEARNING_IDENTITY')
     require(v.b is modules['scphc_r4b73'],'REFERENCE_IDENTITY')
     return modules,dict(status='PRIVATE_GRAPH_HELD',modules=evidence,native_authorized=False,production_authorized=False)
+
+
+def held_repair_namespace(root, joystick_source):
+    """Compose the candidate graph with existing reliability projections.
+
+    Still no live worker, native constructor, reservation or marker authority.
+    Full exact checkout and installed source are needed for this static test.
+    """
+    from . import scphc_r4_reliability_gate as reliability
+    modules,evidence=bind(root)
+    learning=modules['scphc_r4_learning']; variant=modules['scphc_r4_variant']
+    ns,sources=reliability.held_namespace(root,joystick_source,learning_module=learning)
+    require(ns['held_approved_callback_bundle'] is learning.held_learning_callback_bundle and
+            ns['ptr_clear_lat_guarded_generated_source'] is variant.generated_approved_held_source and
+            ns['mixed_cdf_from_report'] is variant.mixed_cdf_from_report,'WORKER_BINDINGS')
+    context=ns['r4_constructor_context']
+    require(context.environment is context.config is context.callbacks is None and
+            context.native_type is None and not context.failed,'CONTEXT')
+    require(context.type_factory.func is variant.held_approved_native_type,'NATIVE_HOLD_BINDING')
+    require(ns['ptr_clear_lat_project_state'] is modules['scphc_r4q_r3_qualification'].strip_state_sidecars,
+            'STATE_BINDING')
+    for name in ('ptr_clear_lat_worker','ptr_clear_lat_runtime_main'):
+        node=ast.parse(sources[name]).body[0]
+        body=node.body[1:] if ast.get_docstring(node) is not None else node.body
+        require(isinstance(body[0],ast.Raise) and 'EXECUTION_HELD' in ast.unparse(body[0]),
+                'WORKER_ENTRY_HOLD')
+        require(ns[name].__globals__ is ns,'WORKER_GLOBALS')
+    # The historical path is never an output destination for this new graph.
+    held_out=Path('m463_runs/m470_h4_iarl_v1_scphc_r4_repair_held')
+    original_spec=ns['ptr_clear_lat_spec']
+    ns['ptr_clear_lat_spec']=lambda:dict(original_spec(),output=str(held_out))
+    ns['PTR_CLEAR_LAT_OUT']=held_out;context.out=Path(root).resolve()/held_out
+    evidence['worker_source_sha256']={k:hashlib.sha256(v.encode()).hexdigest() for k,v in sources.items()}
+    evidence['output']=str(held_out)
+    evidence['status']='PRIVATE_REPAIR_NAMESPACE_HELD'
+    return ns,sources,evidence
