@@ -1533,3 +1533,9 @@ NDC3 authorized HEAD 9029bc49b5b1d81d7ce1daf8faaf83bf3a3eeef5; uploaded ZIP 3457
 | Task | Disposition | Evidence |
 |---|---|---|
 | LF0 native source/video review | Targeted exact pinned source audit; signed hip penalty defect found; terrain/get-up roadmap v2.4.1; host source candidate 16/16 PASS; native/runtime NO_GO; historical reward and full target parity pending. | Base b08e643929a23dc4a7f4e8c64a35327642a01415; source commits d20a07099498d1d94a0b657e3f2c23827cbe5fe4 / 1a9385d6d35c4f937ddba41d6993557c8c9d980a; ACTIVE_EXPERIMENT latest source audit. |
+
+
+## 2026-12-09 ICT — LF0 integrated design
+| Task | Disposition | Evidence |
+|---|---|---|
+| LF0 five-area design | Integrated held proposal, 14 new host cases PASS; 16 prior Owner-reported PASS; target inventory requested; compiled/reset/reward aggregate/native sampler/scratch PPO and full gate/reader pending. Runtime NO_GO. | Base 74e9a3c81c342c02deab3f539062f60688a66243; [LF0_DESIGN](LF0_DESIGN.md); latest CURRENT_STATE. |
