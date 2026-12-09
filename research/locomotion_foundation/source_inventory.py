@@ -14,7 +14,7 @@ PINS = {
         '_src/locomotion/g1/g1_constants.py': '59cce8046fd9995fc9d2d87bd0c0fa713ef13c69',
         '_src/locomotion/g1/xmls/scene_mjx_feetonly_flat_terrain.xml': '99b32be5b1a951d4ae148addcbe4ad0f4501fa25',
         '_src/locomotion/g1/xmls/g1_mjx_feetonly.xml': '4a7c00cdc92e245914d39b86b69b9329a26c35f5',
-        '_src/mjx_env.py': None, '_src/gait.py': None, '_src/collision.py': None,
+        '_src/mjx_env.py': '916c2f412a7a12568283f68eeb755e5d94ad9c83', '_src/gait.py': 'c54d046f6406115a65a3fd08b7db744691e73a7d', '_src/collision.py': '089cde36e2c22aa653f2d6ae67b178dfd82724f4',
     },
     'brax': {
         'training/agents/ppo/train.py': 'e20613d42bf0868a13003e0312998816cc8d3593bb5ccaf9f1d070fd09c44bd7',
@@ -23,11 +23,11 @@ PINS = {
         'training/acting.py': 'ec6f81d3e3c48e96a22f7df292fb1a98b63f938d',
         'training/gradients.py': '185419fb4ea35d232be50ebf3561e850f74ea692',
         'training/acme/running_statistics.py': '4361e185b49917543dfa759feb521be14aeaa487',
-        'training/distribution.py': None, 'envs/wrappers/training.py': None,
+        'training/distribution.py': '971a4a9abd0a9145eecec387a203ab7be8261a98', 'envs/wrappers/training.py': '2c09c8268a29d14c832dd07050575e4541ee98af',
     },
 }
 VERSIONS = {k:'0.4.35' for k in ('jax','jaxlib','jax-cuda12-plugin','jax-cuda12-pjrt')}
-VERSIONS.update({'mujoco':'3.2.7','mujoco-mjx':'3.2.7','brax':None,'mujoco-playground':None})
+VERSIONS.update({'mujoco':'3.2.7','mujoco-mjx':'3.2.7','brax':'0.12.1','mujoco-playground':None})
 
 
 def file_witness(path, expected):
@@ -52,7 +52,7 @@ def inventory():
             reasons.append('PACKAGE_MISSING:'+pkg); packages[pkg]=None; continue
         root=Path(spec.origin).resolve().parent
         packages[pkg]={rel:file_witness(root/rel,pin) for rel,pin in paths.items()}
-        reasons.extend(f'{pkg}:{rel}:{row["status"]}' for rel,row in packages[pkg].items() if row['status'] not in ('MATCH','UNPINNED'))
+        reasons.extend(f'{pkg}:{rel}:{row["status"]}' for rel,row in packages[pkg].items() if row['status'] != 'MATCH')
     versions={}
     for pkg,expected in VERSIONS.items():
         try: actual=metadata.version(pkg)
