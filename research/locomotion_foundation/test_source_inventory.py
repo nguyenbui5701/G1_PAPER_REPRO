@@ -22,3 +22,25 @@ class InventoryTest(unittest.TestCase):
         self.assertEqual(sum(len(v) for v in PINS.values()), 17)
         self.assertTrue(all(isinstance(p, str) and len(p) in (40, 64) and all(c in '0123456789abcdef' for c in p) for files in PINS.values() for p in files.values()))
         self.assertEqual(VERSIONS['brax'], '0.12.1')
+
+
+    def test_asset_inventory_identity_and_shadow(self):
+        from .source_inventory import asset_inventory, ASSET_GROUPS
+        self.assertEqual(sum(len(g[2]) for g in ASSET_GROUPS), 62)
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d)
+            (root/'first').mkdir()
+            (root/'second').mkdir()
+            p=root/'first'/'a.xml'
+            p.write_bytes(b'abc')
+            blob=hashlib.sha1(b'blob 3\\0abc').hexdigest()
+            groups=(('first','*.xml',{'a.xml':(blob,3)}),('second','*',{}))
+            self.assertEqual(asset_inventory(root,groups)['status'],'ASSET_SOURCE_MATCH')
+            (root/'second'/'a.xml').write_bytes(b'abc')
+            r=asset_inventory(root,groups)
+            self.assertIn('ASSET_SHADOW:a.xml',r['reasons'])
+            self.assertIn('ASSET_EXTRA:second/a.xml',r['reasons'])
+            p.write_bytes(b'abd')
+            self.assertIn('ASSET_IDENTITY:first/a.xml',asset_inventory(root,groups)['reasons'])
+            p.unlink()
+            self.assertIn('ASSET_MISSING:first/a.xml',asset_inventory(root,groups)['reasons'])
