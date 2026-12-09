@@ -50,7 +50,8 @@ def bind(root,*,nominal_treatment=True):
     source[TEMPORAL+'.py']=project_temporal((directory/(TEMPORAL+'.py')).read_bytes())
     source['scphc_r4_variant.py']=guards.project_variant(source['scphc_r4_variant.py'])
     source['scphc_r4_learning.py']=guards.project_learning(source['scphc_r4_learning.py'])
-    historical=sys.modules.get(graph.PACKAGE+'.'+TEMPORAL)
+    from . import scphc_r4a as historical
+    req(Path(historical.__file__).resolve()==directory/(TEMPORAL+'.py') and sys.modules.get(graph.PACKAGE+'.'+TEMPORAL) is historical,'PUBLIC_TEMPORAL_PIN')
     modules,manifest=graph.bind_projected(source,order=ORDER,nominal_module=nominal)
     tr,v,l,a=(modules[n] for n in ('scphc_r4_treatment','scphc_r4_variant','scphc_r4_learning',TEMPORAL))
     req(v.a is a and v.b is modules['scphc_r4b73'] and a is not historical,'PRIVATE_TEMPORAL_BIND')
