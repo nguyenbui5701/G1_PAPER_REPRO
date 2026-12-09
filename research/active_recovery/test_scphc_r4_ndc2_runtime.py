@@ -10,6 +10,13 @@ class Tests(unittest.TestCase):
         self.assertNotEqual(live.ROLE,a.prior.sources.ROLE)
         self.assertNotEqual(a.MARKER,a.OLD)
         self.assertEqual(r.OUT,live.OUTPUT)
+        old=dict(worker="'m463_iarl_v1_scphc_r4_ndc1_generated'",reader='reader',generated='generated',
+            factory='factory',supervisor='R4_NDC1_LAUNCHER_PID R4_NDC1_EXACT_SOURCE_ADMISSION_PASS')
+        new=dict(old,worker=old['worker'].replace('ndc1','ndc2'),supervisor=old['supervisor'].replace('NDC1','NDC2'))
+        pins={k:live.sha(v.encode()) for k,v in old.items()}
+        live.verify_projection_parity(new,pins)
+        new['reader']+='x'
+        with self.assertRaisesRegex(ValueError,'NDC2_PARITY'):live.verify_projection_parity(new,pins)
     def test_exact_root_transition(self):
         old=b'rules\n'+(a.OLD+': {}\n').encode()
         closed=b'rules\n';auth={'id':a.ID}

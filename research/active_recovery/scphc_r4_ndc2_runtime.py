@@ -125,6 +125,9 @@ def compose(root,expected_head,auth=None):
         "    r['ndc_native_model']=ndc_model_witness(env,jax,np)\n    def persist():\n")
     live.entry(source['worker'],'ptr_clear_lat_worker','ndc_worker_gate')
     source['factory']=factory_source(root)
+    old_seal=(root/authority.prior.SEAL).read_bytes()
+    req(authority.blob(old_seal)=='ffdd294bd9223c1a656ff56966c90dc7f94df725','NDC1_SEAL_PIN')
+    live.verify_projection_parity(source,authority.prior.seal_value(old_seal)['projection_sha256'])
     req(sha(source['generated'].encode())==LIVE_GENERATED,'GENERATED_DIGEST')
     # Bind in fresh private globals. Missing runtime gates always fail.
     def held_gate(*args,**kwargs):raise RuntimeError('NDC2_FINAL_ROUTE_HELD')

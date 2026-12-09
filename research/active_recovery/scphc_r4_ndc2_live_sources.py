@@ -15,3 +15,12 @@ def plan(raw, held):
     entry(sources['worker'],'ptr_clear_lat_worker','ndc_worker_gate')
     entry(sources['supervisor'],'supervisor','ndc_supervisor_gate')
     return sources,dict(status='NDC2_LIVE_SOURCE_PLAN_HELD',production_authorized=False)
+
+def verify_projection_parity(sources, prior_pins):
+    """Reverse only distinct namespace edits and match the accepted NDC1 seal."""
+    prior.req(set(sources)==set(prior_pins)=={'worker','reader','generated','supervisor','factory'},'NDC2_PARITY_INVENTORY')
+    restored=dict(sources)
+    restored['worker']=once(restored['worker'], "'m463_iarl_v1_scphc_r4_ndc2_generated'", "'m463_iarl_v1_scphc_r4_ndc1_generated'")
+    restored['supervisor']=once(restored['supervisor'],'R4_NDC2_LAUNCHER_PID','R4_NDC1_LAUNCHER_PID')
+    restored['supervisor']=once(restored['supervisor'],'R4_NDC2_EXACT_SOURCE_ADMISSION_PASS','R4_NDC1_EXACT_SOURCE_ADMISSION_PASS')
+    prior.req({k:sha(v.encode()) for k,v in restored.items()}==prior_pins,'NDC2_PARITY')
