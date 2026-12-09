@@ -1,0 +1,585 @@
+"""Distinct held LF0 N1–N5 route. No native imports at module load.
+
+Requires exact contract, independently reviewed static seal and separately
+issued branch-local Owner authority. Does not modify/reuse legacy root marker.
+No training entrypoint and no automatic retries.
+"""
+import hashlib
+import json
+import math
+import os
+from pathlib import Path
+import re
+import shutil
+import signal
+import subprocess
+import sys
+import time
+
+from .numerical_proposal import (integrated_native_caps,check_phase_counts,
+                                 lifecycle_fixtures,validate_seed_candidate)
+from .source_inventory import native_bootstrap_identity,host_bootstrap_paths,file_witness
+from .qualification_reader import write_gae_evidence,read_fullstate
+
+BRANCH='research/iarl-foundation-first'
+OUT='m463_runs/lf0_integrated_native'
+CONTRACT='docs/research_rules/LF0_NATIVE_CONTRACT.json'
+SEAL='docs/research_rules/LF0_NATIVE_STATIC_SEAL.json'
+AUTH='docs/research_rules/LF0_NATIVE_OWNER_GO.json'
+ROOT_BLOB='12ba866cf4b0855639b1d5ac6d06e49b7fbc04e6'
+NVCC_SHA='c92cd0f79e04acc409c4d0d52c7b1cc2c5b71822aafbd1e4d957a949f5044e8f'
+NVCC_REL='G1_M4_0_G1_PPO_ONE_UPDATE_SMOKE_V1/nvcc_compat.py'
+MODULE='research.locomotion_foundation.native_qualification'
+PHASES=('N1','N2','N3','N4','N5')
+LIMIT_KEYS=('reset_quat_error','reset_min_height','reset_max_tilt_deg','reset_max_penetration',
+            'reset_min_load_bw','contact_point','contact_distance','contact_load_bw',
+            'contact_tangent','reset_qacc_abs','reset_qacc_rel','euler_abs',
+            'reward_abs','action_abs','range_abs','logprob_abs','critic_abs','gae_abs')
+RESOURCE_KEYS=('deadline_seconds','sample_interval_seconds','gpu_uuid','gpu_total_mib',
+               'gpu_used_mib_exclusive','log_bytes','artifact_bytes','snapshot_bytes',
+               'attempt_bytes','free_reserve_bytes')
+REQUIRED_EXTRA=('jax','jaxlib','numpy','optax','flax','flax.serialization',
+                'optax._src.transform','mujoco.mjx._src.dataclasses',
+                'mujoco.mjx._src.collision_driver','dm_env')
+COUNTERS=('control_transitions','resets','cpu_forwards','integrations','forwards',
+          'optimizer_updates','committed_training_transitions')
+
+
+def require(ok,reason):
+    if not ok: raise ValueError(reason)
+
+
+def canon(value):
+    return json.dumps(value,sort_keys=True,separators=(',',':'),allow_nan=False).encode()
+
+
+def sha(raw):
+    return hashlib.sha256(raw).hexdigest()
+
+
+def is_sha(x,n=64):
+    return type(x) is str and len(x)==n and all(c in '0123456789abcdef' for c in x)
+
+
+def git(root,*args):
+    return subprocess.check_output(['git',*args],cwd=root,stderr=subprocess.STDOUT)
+
+
+def exact_json(raw):
+    obj=json.loads(raw)
+    require(canon(obj)==raw,'noncanonical JSON')
+    return obj
+
+
+def file_bytes(path,cap):
+    p=Path(path)
+    require(p.is_file() and not p.is_symlink() and 0<p.stat().st_size<=cap,'file bounds '+str(p))
+    raw=p.read_bytes()
+    require(0<len(raw)<=cap,'file read cap')
+    return raw
+
+
+def validate_contract(c):
+    fields={'schema','operation_caps','limits','resources','config_sha256','projection_sha256',
+            'extra_modules','seed_sources','seeds','stage','tier','optimizer_updates',
+            'committed_training_transitions'}
+    require(type(c) is dict and set(c)==fields and c['schema']=='LF0_NATIVE_CONTRACT_1','contract schema')
+    require(c['operation_caps']==integrated_native_caps(),'operation cap drift')
+    require((c['stage'],c['tier'])==('LF1',0) and type(c['tier']) is int,'stage')
+    require(type(c['optimizer_updates']) is int and c['optimizer_updates']==0 and
+            type(c['committed_training_transitions']) is int and c['committed_training_transitions']==0,'ZERO SGD')
+    require(all(is_sha(c[k]) for k in ('config_sha256','projection_sha256')),'config/projection hash')
+    limits=c['limits']
+    require(type(limits) is dict and set(limits)==set(LIMIT_KEYS) and
+            all(type(v) in (int,float) and math.isfinite(v) and v>=0 for v in limits.values()),'numeric limits')
+    require(0<limits['reset_min_height'] and 0<limits['reset_min_load_bw'] and limits['reset_max_tilt_deg']<=15
+            and limits['action_abs']<=1e-6 and limits['logprob_abs']<=1e-4,'preserve action/logprob/pose guards')
+    res=c['resources']
+    require(type(res) is dict and set(res)==set(RESOURCE_KEYS),'resource schema')
+    require(all(type(res[k]) is int and res[k]>0 for k in RESOURCE_KEYS if k!='gpu_uuid'),'resource values')
+    require(res['gpu_total_mib']==12288 and res['gpu_used_mib_exclusive']<=11674
+            and res['gpu_used_mib_exclusive']<.95*12288 and res['sample_interval_seconds']<=2
+            and res['attempt_bytes']>max(res['artifact_bytes'],res['snapshot_bytes'],res['log_bytes'])
+            and re.fullmatch(r'GPU-[0-9a-fA-F-]+',res['gpu_uuid']) is not None,'GPU/storage caps')
+    pins=c['extra_modules']
+    require(type(pins) is dict and set(REQUIRED_EXTRA)<=set(pins),'extra dependency inventory')
+    for name,row in pins.items():
+        require(type(name) is str and type(row) is dict and set(row)=={'path','sha256'}
+                and is_sha(row['sha256']) and type(row['path']) is str,'extra dependency row')
+        p=Path(row['path'])
+        require(not p.is_absolute() and '..' not in p.parts and bool(p.parts),'dependency path')
+    seeds=c['seeds']
+    require(type(seeds) is dict and set(seeds)=={'N1','N3','N4','N5'}
+            and all(type(seeds[k]) is list and len(seeds[k])==n for k,n in [('N1',8),('N3',12),('N4',1),('N5',1)]),'seed manifest')
+    all_seeds=sum((seeds[k] for k in ('N1','N3','N4','N5')),[])
+    require(all(type(v) is int and 0<=v<2**32 for v in all_seeds) and len(set(all_seeds))==22,'seed disjointness')
+    require(type(c['seed_sources']) is dict and bool(c['seed_sources'])
+            and all(is_sha(v) for v in c['seed_sources'].values()),'seed source pins')
+    for name in c['seed_sources']:
+        p=Path(name)
+        require(not p.is_absolute() and '..' not in p.parts and bool(p.parts),'seed manifest path')
+    return c
+
+
+def authorize(root):
+    """Exact three-edge branch-local admission; no authority from code or docs."""
+    root=Path(root).resolve()
+    require(git(root,'symbolic-ref','--short','HEAD').decode().strip()==BRANCH,'wrong branch')
+    require(not git(root,'status','--porcelain','--untracked-files=no'),'dirty tracked state')
+    head=git(root,'rev-parse','HEAD').decode().strip()
+    seal_head=git(root,'rev-parse','HEAD^').decode().strip()
+    source_head=git(root,'rev-parse','HEAD^^').decode().strip()
+    require(git(root,'diff','--name-only',seal_head,head).decode().splitlines()==[AUTH],'Owner-only authority edge')
+    require(git(root,'diff','--name-only',source_head,seal_head).decode().splitlines()==[SEAL],'static seal edge')
+    require(git(root,'rev-parse','HEAD:G1_RESEARCH_RULES.md').decode().strip()==ROOT_BLOB,'legacy root changed')
+    c_raw=git(root,'show',source_head+':'+CONTRACT)
+    contract=validate_contract(exact_json(c_raw))
+    seal_raw=git(root,'show',seal_head+':'+SEAL)
+    seal=exact_json(seal_raw)
+    require(type(seal) is dict and set(seal)=={'schema','source_head','source_tree','contract_sha256',
+            'focused_count','focused_passed','focused_failed','focused_skipped','static_log_sha256'} and
+            seal['schema']=='LF0_STATIC_SEAL_1' and seal['source_head']==source_head and
+            seal['source_tree']==git(root,'rev-parse',source_head+'^{tree}').decode().strip() and
+            seal['contract_sha256']==sha(c_raw) and type(seal['focused_count']) is int and seal['focused_count']>=82
+            and type(seal['focused_passed']) is int and seal['focused_passed']==seal['focused_count']
+            and type(seal['focused_failed']) is int and seal['focused_failed']==0
+            and type(seal['focused_skipped']) is int and seal['focused_skipped']==0
+            and is_sha(seal['static_log_sha256']),'static seal')
+    auth=exact_json(git(root,'show',head+':'+AUTH))
+    expected=dict(schema='LF0_OWNER_NATIVE_ZERO_SGD_1',authority='OWNER_APPROVED_LF0_NATIVE_ONCE',
+                  source_head=source_head,seal_head=seal_head,seal_sha256=sha(seal_raw),
+                  contract_sha256=sha(c_raw),output=OUT)
+    require(auth==expected,'held Owner authority')
+    return auth,contract
+
+
+def verify_seeds(root,c):
+    from .numerical_proposal import HISTORICAL_ROOT_HEAD,B5_SEED_SOURCE_BLOB,MTR_SEED_SOURCE_BLOB
+    raw=git(root,'show',HISTORICAL_ROOT_HEAD+':G1_RESEARCH_RULES.md')
+    b5=git(root,'cat-file','blob',B5_SEED_SOURCE_BLOB)
+    mtr=git(root,'cat-file','blob',MTR_SEED_SOURCE_BLOB)
+    manifests={}
+    for name,pin in c['seed_sources'].items():
+        p=(root/name).resolve()
+        require(p.is_relative_to(root),'seed path escape')
+        manifests[name]=file_bytes(p,16*1024*1024)
+    candidates=sum((c['seeds'][k] for k in ('N1','N3','N4','N5')),[])
+    return validate_seed_candidate(raw,b5,mtr,manifests,candidates,expected_sources=c['seed_sources'])
+
+
+def load_native(root,c):
+    """Called only by reserved worker after authority and seed verification."""
+    from .source_projection import prepare_native_source,project_fixture_joystick,config_digest
+    from .native_binding import bound_class
+    boot=native_bootstrap_identity(root,executable=sys.executable,prefix=sys.prefix,environ=os.environ)
+    require(not boot['reasons'],'native bootstrap '+str(boot['reasons']))
+    prepared=prepare_native_source()
+    raw=Path(prepared['source_path']).read_bytes()
+    projected=project_fixture_joystick(raw)
+    require(sha(projected.encode())==c['projection_sha256'],'fixture projection digest')
+    for name,row in c['extra_modules'].items():
+        p=(root.parent/row['path']).resolve()
+        require(p.is_relative_to(root.parent) and file_witness(p,row['sha256'])['status']=='MATCH','extra source '+name)
+    shim=(root.parent/NVCC_REL).resolve()
+    require(file_witness(shim,NVCC_SHA)['status']=='MATCH','NVCC source pin')
+    sys.path.insert(0,str(shim.parent))
+    from nvcc_compat import apply
+    import nvcc_compat
+    require(Path(nvcc_compat.__file__).resolve()==shim and 'jax' not in sys.modules,'NVCC origin/import order')
+    shim_receipt=apply()
+    require(shim_receipt.get('process_memory_only') is True,'NVCC process-only')
+    import importlib
+    import jax
+    import jax.numpy as jp
+    import numpy as np
+    import mujoco as mj
+    from mujoco import mjx
+    from mujoco.mjx._src import support,forward
+    from mujoco_playground._src import mjx_env
+    from brax.training import types
+    from brax.training.agents.ppo import networks,losses
+    from brax.training.acme import running_statistics as stats,specs
+    import optax
+    require(jax.default_backend()=='gpu' and jax.process_count()==jax.local_device_count()==1
+            and jax.local_devices()[0].platform=='gpu','actual single CUDA device')
+    require(not jax.config.jax_enable_x64,'float32 contract')
+    for name,row in c['extra_modules'].items():
+        mod=importlib.import_module(name)
+        p=(root.parent/row['path']).resolve()
+        require(Path(mod.__file__).resolve()==p and file_witness(p,row['sha256'])['status']=='MATCH','loaded extra source '+name)
+    # Recheck installed file identities after imports, also bind imported origins.
+    for pkg,rows in prepared['inventory']['packages'].items():
+        for rel,row in rows.items():
+            require(file_witness(row['path'],row['expected'])['status']=='MATCH','dependency drift '+rel)
+            if rel.endswith('.py'):
+                name=pkg+'.'+rel[:-3].replace('/','.')
+                mod=sys.modules.get(name)
+                if mod is not None:
+                    require(Path(mod.__file__).resolve()==Path(row['path']).resolve(),'loaded origin '+name)
+    ns={'__name__':'lf0_private_fixture_projection','__file__':prepared['source_path']}
+    exec(compile(projected,'<lf0-native-exact-projection>','exec'),ns)
+    config=ns['default_config']()
+    require(config_digest(config)==c['config_sha256'],'effective config digest')
+    cls=bound_class(ns['LF0Joystick'],jax,jp,mj,mjx,support,c['stage'],c['tier'],
+                    asset_root=prepared['asset_root'],base_env_cls=mjx_env.MjxEnv,
+                    mjx_forward_module=forward,expected_config_sha256=c['config_sha256'],
+                    qualification_only=True,raw_trace=True)
+    env=cls(config=config)
+    return dict(env=env,jax=jax,jp=jp,np=np,mj=mj,mjx=mjx,support=support,forward=forward,
+                types=types,networks=networks,losses=losses,stats=stats,specs=specs,optax=optax,
+                projection_sha256=c['projection_sha256'],config_sha256=c['config_sha256'],
+                boot=boot,nvcc=shim_receipt)
+
+
+class OperationLedger:
+    """Reserve logical operations BEFORE dispatch, count completion after sync."""
+    def __init__(self,path):
+        self.out=Path(path).open('xb')
+        self.phase=None
+        self.index=0
+        self.pending=None
+        self.counts=None
+        self.caps={x['phase']:x for x in integrated_native_caps()['phases']}
+
+    def event(self,value):
+        raw=canon(value)+b'\n'
+        require(self.out.write(raw)==len(raw),'operation ledger write')
+        self.out.flush()
+        os.fsync(self.out.fileno())
+
+    def start(self,phase):
+        require(self.pending is None and self.phase is None and self.index<len(PHASES)
+                and phase==PHASES[self.index],'phase order')
+        self.phase=phase
+        self.counts=dict.fromkeys(COUNTERS,0)
+        self.event(dict(event='phase_start',phase=phase))
+
+    def operation(self,kind,n,edge):
+        require(self.phase is not None and type(n) is int and n>0 and kind in ('reset','control','cpu_forward'),'operation schema')
+        if edge=='begin':
+            require(self.pending is None,'nested operation')
+            delta=dict.fromkeys(COUNTERS,0)
+            if kind=='reset':delta.update(resets=n,forwards=n)
+            elif kind=='control':delta.update(control_transitions=n,integrations=10*n,forwards=11*n)
+            else:delta.update(cpu_forwards=n)
+            names=dict(control_transitions='control_transitions',resets='reset_cap',cpu_forwards='cpu_forward_cap',
+                       integrations='integration_cap',forwards='forward_cap')
+            cap=self.caps[self.phase]
+            require(all(self.counts[k]+delta[k]<=cap[v] for k,v in names.items()),'operation cap')
+            self.pending=(kind,n,delta)
+        elif edge=='end':
+            require(self.pending is not None and self.pending[:2]==(kind,n),'operation completion')
+            for k,v in self.pending[2].items():self.counts[k]+=v
+            self.pending=None
+        else:raise ValueError('operation edge')
+        self.event(dict(event=edge,phase=self.phase,kind=kind,n=n))
+
+    def finish(self):
+        require(self.pending is None and self.phase is not None,'incomplete operation')
+        check_phase_counts(self.phase,self.counts)
+        self.event(dict(event='phase_end',phase=self.phase,counts=self.counts))
+        self.index+=1
+        self.phase=None
+
+    def call(self,kind,n,fn,sync):
+        self.operation(kind,n,'begin')
+        value=fn()
+        sync(value)
+        self.operation(kind,n,'end')
+        return value
+
+    def close(self):
+        self.out.close()
+
+
+def save_json(out,name,value,cap):
+    return write_gae_evidence(out/name,value,max_bytes=cap)
+
+
+def save_packet(out,name,jax,np,value,cap):
+    from .fullstate import leaf_packet
+    raw=leaf_packet(jax,np,value,cap)
+    with (out/name).open('xb') as f:
+        require(f.write(raw)==len(raw),'packet write')
+        f.flush();os.fsync(f.fileno())
+    return dict(bytes=len(raw),sha256=sha(raw))
+
+
+def native_phases(api,c,out,ledger):
+    from .model_binding import cpu_reset_witness,mjx_reset_witness
+    from .native_binding import paired_euler_states,collector_factory,fresh_boundary
+    from .foundation_contract import transition_cases,transition_numerator
+    from .fullstate import TypedLeafSerializer,write_snapshot,verify_device_roundtrip,leaf_packet
+    from .scratch_ppo import make_learner
+    from .qualification_reader import (write_rollout_evidence,write_compact_evidence,
+                                       replay_reset_pair)
+    env,jax,jp,np,mj,mjx=(api[k] for k in ('env','jax','jp','np','mj','mjx'))
+    limits,res=c['limits'],c['resources']
+    cap=res['artifact_bytes']; snapcap=res['snapshot_bytes']
+    artifacts={}
+    model=env.lf0_model_witness
+    artifacts['model.json']=save_json(out,'model.json',model,cap)
+    reward_terms=tuple('reward/'+k for k in env._config.reward_config.scales.keys())
+    artifacts['identity.json']=save_json(out,'identity.json',dict(config_sha256=api['config_sha256'],
+            projection_sha256=api['projection_sha256'],config=env._config.to_dict(),
+            reward_terms=reward_terms,boot=api['boot'],nvcc=api['nvcc']),cap)
+    ledger.start('N1')
+    starts=[]; rows=[]
+    for i,seed in enumerate(c['seeds']['N1']):
+        scale=(1.,.5,1.5)[i] if i<3 else None
+        state=ledger.call('reset',1,lambda:env.reset(jax.random.PRNGKey(seed),scale),jax.block_until_ready)
+        require(state.obs['state'].shape==(103,) and state.obs['privileged_state'].shape==(216,),'N1 observation layout')
+        require(bool(state.info['lf0_contact_valid']),'N1 reset contact validity')
+        device=mjx_reset_witness(jax,np,api['support'],env.mjx_model,state.data)
+        cpu=ledger.call('cpu_forward',1,lambda:cpu_reset_witness(mj,np,env.mj_model,
+                        np.asarray(state.data.qpos),np.asarray(state.data.qvel)),lambda _:None)
+        row=dict(index=i,seed=seed,fixture_scale=scale,cpu=cpu,device=device)
+        replay_reset_pair(np,cpu,device,model,limits)
+        rows.append(row);starts.append(state.data)
+    artifacts['N1.json']=save_json(out,'N1.json',rows,cap)
+    ledger.finish()
+    ledger.start('N2')
+    index=[]
+    for i,start in enumerate(starts):
+        action=jp.zeros(29,dtype=jp.float32)
+        if i%4==1:action=jp.full((29,),.25,dtype=jp.float32)
+        elif i%4==2:action=jp.full((29,),-.25,dtype=jp.float32)
+        elif i%4==3:action=jp.where(jp.arange(29)%2==0,.25,-.25).astype(jp.float32)
+        target,valid=env.lf0_target(action)
+        require(bool(valid),'N2 target')
+        pair=ledger.call('control',2,lambda:paired_euler_states(jax,jp,mjx.step,api['forward'].forward,
+                         api['forward'].euler,env.mjx_model,start,target,env._lf0_physical_sample),jax.block_until_ready)
+        names={}
+        from .fullstate import compare_actual_trees
+        for key in ('original','instrumented','original_view','instrumented_view'):
+            name='N2_%02d_%s.leaf'%(i,key)
+            artifacts[name]=save_packet(out,name,jax,np,pair[key],snapcap);names[key]=name
+        for a,b in (('original','instrumented'),('original_view','instrumented_view')):
+            witness=compare_actual_trees(jax,np,pair[a],pair[b])
+            require(all(x['max_abs_error']<=limits['euler_abs'] for x in witness['leaves']),'N2 Euler parity')
+        trace=jax.tree_util.tree_map(lambda v:np.asarray(v).tolist(),pair['substeps'])
+        index.append(dict(index=i,action=np.asarray(action).tolist(),target=np.asarray(target).tolist(),
+                          packets=names,substeps=trace))
+    artifacts['N2.json']=save_json(out,'N2.json',index,cap)
+    del starts,rows
+    ledger.finish()
+    ledger.start('N3')
+    records=[]
+    plan=transition_cases(c['stage'],c['tier'])[0]
+    for fixture,seed in zip(lifecycle_fixtures(),c['seeds']['N3']):
+        state=ledger.call('reset',1,lambda:env.reset(jax.random.PRNGKey(seed)),jax.block_until_ready)
+        info=dict(state.info)
+        ass=dict(info['lf0_assignment'],kind=jp.int32(1),slot=jp.int32(0),
+                 plan=jp.asarray(plan,dtype=jp.int32),tick=jp.int32(fixture['assignment_tick']))
+        command=jp.asarray(transition_numerator(plan,fixture['assignment_tick']),dtype=jp.float32)/jp.float32(25000)
+        info.update(lf0_assignment=ass,command=command,step=jp.int32(fixture['episode_step']),
+                    lf0_fixture_terminal=jp.asarray(fixture['terminal_injected']))
+        # Only the command fields are deliberately injected; no extra native
+        # forward or reset, no physical success claim from this fixture.
+        obs={k:v.at[9:12].set(command) for k,v in state.obs.items()}
+        state=state.replace(info=info,obs=obs)
+        action=jp.zeros(29,dtype=jp.float32)
+        terminal=ledger.call('control',1,lambda:env.step(state,action),jax.block_until_ready)
+        actual_done=bool(terminal.info['lf0_native_done'])
+        done=bool(terminal.done)
+        timeout=int(terminal.info['step'])>=1000 and not done
+        closed=done or timeout
+        require(bool(terminal.info['lf0_contact_valid']) and bool(terminal.info['lf0_substeps']['finite'])
+                and int(terminal.info['lf0_substeps']['count'])==10,'N3 physical validity')
+        # An unexpected natural terminal prevents the intended live/timeout
+        # test. No retry, no relabeling as intended outcome.
+        require(not actual_done,'N3 unexpected natural termination')
+        key=jax.random.fold_in(jax.random.PRNGKey(seed),1)
+        if closed:
+            successor,key_after,ep=ledger.call('reset',1,lambda:fresh_boundary(jax,jp,env.reset,terminal,key,
+                                   jp.int32(0),jp.array(True)),jax.block_until_ready)
+        else:successor,key_after,ep=terminal,key,jp.int32(0)
+        def meta(s):
+            return dict(command=np.asarray(s.info['command']).tolist(),
+                        used_command=np.asarray(s.info['lf0_used_command']).tolist(),
+                        observation={k:np.asarray(v).tolist() for k,v in s.obs.items()},
+                        tick=int(s.info['lf0_assignment']['tick']),step=int(s.info['step']),
+                        kind=int(s.info['lf0_assignment']['kind']),slot=int(s.info['lf0_assignment']['slot']),
+                        phase=np.asarray(s.info['phase']).tolist(),phase_dt=np.asarray(s.info['phase_dt']).tolist(),
+                        last_act=np.asarray(s.info['last_act']).tolist(),last_last_act=np.asarray(s.info['last_last_act']).tolist(),
+                        qpos=np.asarray(s.data.qpos).tolist(),ctrl=np.asarray(s.data.ctrl).tolist(),time=float(s.data.time),
+                        assignment_key=np.asarray(s.info['lf0_assignment']['key']).tolist(),
+                        substeps=int(s.info['lf0_substeps']['count']))
+        rec=dict(fixture=fixture,seed=seed,before=meta(state),terminal=meta(terminal),successor=meta(successor),
+                 actual_done=actual_done,done=done,timeout=timeout,episode=int(ep),
+                 action=np.asarray(action).tolist(),reward=float(terminal.reward),
+                 reward_terms={k:float(v) for k,v in terminal.metrics.items() if k.startswith('reward/')},
+                 reset_key_before=np.asarray(key).tolist(),reset_key_after=np.asarray(key_after).tolist())
+        from .qualification_reader import replay_lifecycle_fixture
+        replay_lifecycle_fixture(rec,c['stage'],c['tier'],reward_terms,limits)
+        records.append(rec)
+    artifacts['N3.json']=save_json(out,'N3.json',records,cap)
+    ledger.finish()
+    for phase,lanes,raw in (('N4',16,True),('N5',8192,False)):
+        ledger.start(phase)
+        env.lf0_raw_trace=raw
+        init,collect=collector_factory(jax,jp,api['types'],env,lanes,32,qualification_only=True,
+                                       operation=ledger.operation)
+        initialize,audit=make_learner(jax,jp,api['optax'],api['networks'],api['losses'],api['stats'],
+                                      api['specs'],qualification_only=True,lanes=lanes,unroll=32)
+        state=initialize(c['seeds'][phase][0],init)
+        serializer=TypedLeafSerializer(jax,np,snapcap)
+        name=phase+'_initial.leaf'
+        receipt=write_snapshot(serializer,state,out/name,snapcap)
+        artifacts[name]=dict(bytes=receipt['bytes'],sha256=receipt['sha256'])
+        restored,witness=verify_device_roundtrip(jax,np,serializer,state,out/name,receipt,jax.local_devices()[0])
+        require(witness['exact'],'typed device roundtrip')
+        del state
+        def frozen(s):
+            return {k:s[k] for k in ('params','optimizer','normalizer','sgd_key','env_steps','optimizer_updates','rollouts')}
+        before=sha(leaf_packet(jax,np,frozen(restored),snapcap))
+        result=audit(restored,collect,gae_lanes=tuple(range(16)) if raw else ())
+        after=sha(leaf_packet(jax,np,frozen(restored),snapcap))
+        require(before==after,'ZERO SGD frozen state changed')
+        name=phase+'_frozen.leaf'
+        artifacts[name]=save_packet(out,name,jax,np,frozen(restored),snapcap)
+        require(artifacts[name]['sha256']==before,'frozen packet identity')
+        name=phase+'_continuity.json'
+        artifacts[name]=save_json(out,name,dict(initial_snapshot=receipt,before=before,after=after,
+                        device_exact=witness['exact'],device_leaves=witness['leaves'],
+                        optimizer_updates=0,committed_training_transitions=0),cap)
+        name=phase+'_rollout.json'
+        if raw:
+            artifacts[name]=write_rollout_evidence(out/name,result['data'],lanes=lanes,unroll=32,max_bytes=cap)
+            name=phase+'_gae.json'
+            artifacts[name]=save_json(out,name,result['gae'],cap)
+        else:
+            artifacts[name]=write_compact_evidence(out/name,np,result['data'],lanes=lanes,unroll=32,max_bytes=cap)
+        del result,restored,witness,init,collect,initialize,audit,serializer
+        ledger.finish()
+    return artifacts
+
+
+def gpu_sample(resources):
+    raw=subprocess.check_output(['nvidia-smi','--query-gpu=uuid,memory.total,memory.used',
+                                 '--format=csv,noheader,nounits'],timeout=5,text=True)
+    rows=[x.strip().split(',') for x in raw.splitlines() if x.strip()]
+    match=[r for r in rows if len(r)==3 and r[0].strip()==resources['gpu_uuid']]
+    require(len(match)==1,'GPU UUID')
+    total,used=(int(x.strip()) for x in match[0][1:])
+    require(total==resources['gpu_total_mib'] and 0<=used<resources['gpu_used_mib_exclusive'],'GPU memory limit')
+    return dict(uuid=resources['gpu_uuid'],total_mib=total,used_mib=used)
+
+
+def storage_check(out,res):
+    total=0
+    for p in out.iterdir():
+        require(p.is_file() and not p.is_symlink(),'unexpected artifact path')
+        n=p.stat().st_size
+        limit=res['log_bytes'] if p.suffix=='.log' else res['snapshot_bytes'] if p.suffix=='.leaf' else res['artifact_bytes']
+        require(n<=limit,'artifact cap '+p.name)
+        total+=n
+    require(total<=res['attempt_bytes'] and shutil.disk_usage(out).free>=res['free_reserve_bytes'],'attempt storage cap')
+
+
+def write_exclusive(path,value):
+    raw=canon(value)
+    with Path(path).open('xb') as f:
+        require(f.write(raw)==len(raw),'receipt write')
+        f.flush();os.fsync(f.fileno())
+
+
+def worker(root):
+    auth,c=authorize(root)
+    out=root/OUT
+    claim=exact_json(file_bytes(out/'attempt.json',65536))
+    require(claim==dict(authorization=auth,supervisor_pid=os.getppid()),'worker parent claim')
+    require(os.environ.get('LF0_NATIVE_ROLE')=='worker','worker role')
+    import ctypes
+    parent=os.getppid()
+    require(parent>1 and ctypes.CDLL(None,use_errno=True).prctl(1,signal.SIGKILL,0,0,0)==0
+            and os.getppid()==parent,'parent death guard')
+    write_exclusive(out/'dispatch.json',dict(pid=os.getpid(),authorization=auth))
+    seed=verify_seeds(root,c)
+    write_exclusive(out/'seed_receipt.json',seed)
+    ledger=OperationLedger(out/'operations.jsonl')
+    try:
+        api=load_native(root,c)
+        artifacts=native_phases(api,c,out,ledger)
+    finally:ledger.close()
+    require(ledger.index==5 and ledger.pending is None,'phase completeness')
+    artifacts['operations.jsonl']=dict(bytes=(out/'operations.jsonl').stat().st_size,
+                                      sha256=sha(file_bytes(out/'operations.jsonl',c['resources']['artifact_bytes'])))
+    artifacts['seed_receipt.json']=dict(bytes=(out/'seed_receipt.json').stat().st_size,
+                                      sha256=sha(file_bytes(out/'seed_receipt.json',65536)))
+    require(authorize(root)==(auth,c),'authority changed')
+    write_exclusive(out/'producer.json',dict(authorization=auth,artifacts=artifacts,
+                        optimizer_updates=0,committed_training_transitions=0))
+    print('LF0_PRODUCER_COMPLETE_ZERO_SGD',flush=True)
+
+
+def supervise(root):
+    import selectors
+    auth,c=authorize(root)
+    res=c['resources']; out=root/OUT
+    require(out.parent.is_dir() and out.parent.resolve()==out.parent and not out.parent.is_symlink(),'output parent')
+    require(shutil.disk_usage(out.parent).free>=res['free_reserve_bytes']+res['attempt_bytes'],'initial disk reserve')
+    # Fixed one-use namespace. A STOP attempt is never removed to retry.
+    out.mkdir(exist_ok=False)
+    write_exclusive(out/'attempt.json',dict(authorization=auth,supervisor_pid=os.getpid()))
+    p=None;rc=None;error=None;decision=None
+    started=time.monotonic()
+    deadline=started+res['deadline_seconds']
+    try:
+        with (out/'worker.log').open('xb') as log,(out/'gpu.jsonl').open('xb') as gpu:
+            def sample():
+                row=dict(elapsed=time.monotonic()-started,**gpu_sample(res))
+                gpu.write(canon(row)+b'\n');gpu.flush();os.fsync(gpu.fileno())
+                storage_check(out,res)
+            sample()
+            env=dict(os.environ,LF0_NATIVE_ROLE='worker')
+            p=subprocess.Popen([sys.executable,'-B','-u','-m',MODULE,'worker'],cwd=root,env=env,
+                               stdout=subprocess.PIPE,stderr=subprocess.STDOUT,start_new_session=True)
+            with selectors.DefaultSelector() as sel:
+                sel.register(p.stdout,selectors.EVENT_READ)
+                next_sample=time.monotonic()+res['sample_interval_seconds']
+                while True:
+                    now=time.monotonic()
+                    require(now<deadline,'watchdog')
+                    if now>=next_sample:
+                        sample();next_sample=time.monotonic()+res['sample_interval_seconds']
+                    if not sel.select(timeout=min(.5,max(.001,next_sample-now))):continue
+                    b=os.read(p.stdout.fileno(),65536)
+                    if not b:break
+                    require(log.tell()+len(b)<=res['log_bytes'],'worker log cap')
+                    log.write(b);log.flush()
+                    sys.stdout.buffer.write(b);sys.stdout.buffer.flush()
+                rc=p.wait(timeout=max(.001,deadline-time.monotonic()))
+                require(rc==0,'worker rc '+str(rc))
+                sample()
+            log.flush();os.fsync(log.fileno())
+        require(authorize(root)==(auth,c),'authority drift')
+        from .qualification_reader import read_native_attempt
+        # Separate process memory from producer, no native import in reader.
+        decision=read_native_attempt(root,out,auth,c)
+        storage_check(out,res)
+        require(time.monotonic()<deadline,'reader watchdog')
+        write_exclusive(out/'reader.json',decision)
+    except BaseException as e:
+        error=type(e).__name__+': '+str(e)
+        raise
+    finally:
+        if p is not None:
+            if p.poll() is None:
+                try:os.killpg(p.pid,signal.SIGKILL)
+                except ProcessLookupError:pass
+                p.wait()
+            rc=p.returncode
+            if p.stdout:p.stdout.close()
+        receipt=dict(status='STOP' if error is not None or decision is None else 'NATIVE_EVIDENCE_REPLAYED',
+                     authorization=auth,worker_rc=rc,error=error,elapsed_seconds=time.monotonic()-started,
+                     lf1_authorized=False)
+        write_exclusive(out/'attempt_result.json',receipt)
+        print(canon(receipt).decode(),flush=True)
+
+
+if __name__=='__main__':
+    root=Path(__file__).resolve().parents[2]
+    if sys.argv[1:]==['supervise']:supervise(root)
+    elif sys.argv[1:]==['worker']:worker(root)
+    else:raise SystemExit('LF0 HELD: exact authorized role required')
