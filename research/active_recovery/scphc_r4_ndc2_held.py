@@ -3,6 +3,7 @@ import hashlib
 import importlib.abc
 import importlib.machinery
 import sys
+import types
 from pathlib import Path
 
 COLLISION = 'mujoco.mjx._src.collision_convex'
@@ -99,8 +100,11 @@ def verify_binding(finder, modules):
             and Path(d.__file__).resolve() == finder.loader.path.parent / 'collision_driver.py'
             and blob(Path(d.__file__).read_bytes()) == DRIVER_BLOB
             and finder.loader.path.read_bytes() == finder.loader.original, 'BIND_SOURCE')
+    expected={c.co_name:c for c in finder.loader.code.co_consts if isinstance(c,types.CodeType)}
     for name in ('_box_box', '_convex_convex'):
-        require(getattr(m, name).__globals__ is vars(m), 'PRIVATE_GLOBALS')
+        fn=getattr(m,name)
+        require(type(fn) is types.FunctionType and fn.__globals__ is vars(m)
+                and fn.__code__==expected.get(name),'PRIVATE_CODE_IDENTITY')
     g = d.GeomType
     for a, b, n in ((g.BOX, g.BOX, 'box_box'), (g.BOX, g.MESH, 'convex_convex'),
                     (g.MESH, g.MESH, 'convex_convex'), (g.HFIELD, g.BOX, 'hfield_convex'),

@@ -21,7 +21,7 @@ OWNER='docs/research_rules/SCPHC_R4_NDC2_OWNER_DECISION.json'
 CPU='docs/research_rules/SCPHC_R4_NDC2_PINNED_CPU_RECEIPT.json'
 CPU_BLOB='703d152ed46c5e7b164fac07d21dbe9734e60f9c'
 OLD_ROOT_BLOB='312d004970a6b81109a1c1998286186919c26d9b'
-FOCUSED_COUNT=157
+FOCUSED_COUNT=158
 PATHS={k:'research/active_recovery/'+v+'.py' for k,v in {
     'authority':'scphc_r4_ndc2_authority','runtime':'scphc_r4_ndc2_runtime',
     'live':'scphc_r4_ndc2_live_sources','preflight':'scphc_r4_ndc2_preflight',

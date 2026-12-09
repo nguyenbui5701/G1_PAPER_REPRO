@@ -107,7 +107,8 @@ def compose(root,expected_head,auth=None):
     """Read-only exact target source composition. Never call producer or factory."""
     from importlib.machinery import PathFinder
     authority.contract(root)
-    collision_finder=prepare_collision(lambda:False)
+    finder=prepare_collision(lambda:False)
+    req(not finder.resolved and not finder.loader.loaded and finder not in sys.meta_path,'STATIC_COLLISION_HELD')
     current=preflight.run(root,expected_head,runtime_auth=auth)
     current['head']=current['admission']['head']=live.STATIC_HEAD
     raw=live.canonical(current);live.verify_receipt(raw)
@@ -348,7 +349,7 @@ def producer(root,auth):
                 pass
         raise
     finally:
-        sys.meta_path.remove(finder)
+        if finder in sys.meta_path:sys.meta_path.remove(finder)
 
 
 def read_complete(root,auth):

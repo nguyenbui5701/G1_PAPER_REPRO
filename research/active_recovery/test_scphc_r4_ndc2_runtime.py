@@ -34,5 +34,7 @@ class Tests(unittest.TestCase):
         self.assertEqual(w['candidate_sha256'],h.CANDIDATE_SHA)
         self.assertEqual(w['driver_blob'],h.DRIVER_BLOB)
         self.assertFalse(w['native_verified']);self.assertFalse(w['promotion_authorized'])
+        self.assertNotIn(h.COLLISION,r.sys.modules)
+        self.assertNotIn(h.DRIVER,r.sys.modules)
 
 if __name__=='__main__':unittest.main()
