@@ -117,6 +117,17 @@ def seed_scope_paths(root):
     return sorted(paths)
 
 
+def bind_seed_root(root,seed_root):
+    root=Path(root).resolve()
+    local=Path(seed_root)
+    require(local.is_absolute() and local.is_dir() and local.resolve()==local,
+            'exact historical seed root')
+    def common(p):
+        return (p/git(p,'rev-parse','--git-common-dir').decode().strip()).resolve()
+    require(common(root)==common(local),'historical seed root repository identity')
+    return local
+
+
 def seed_source_path(root,name):
     root=Path(root).resolve()
     p=Path(name)
@@ -153,7 +164,7 @@ def reviewed_seed_digest(path,expected_bytes):
 
 def validate_contract(c):
     fields={'schema','operation_caps','limits','resources','config_sha256','projection_sha256',
-            'extra_modules','seed_sources','seeds','stage','tier','optimizer_updates',
+            'extra_modules','seed_root','seed_sources','seeds','stage','tier','optimizer_updates',
             'committed_training_transitions'}
     require(type(c) is dict and set(c)==fields and c['schema']=='LF0_NATIVE_CONTRACT_1','contract schema')
     require(canon(c['operation_caps'])==canon(integrated_native_caps()),'operation cap drift')
@@ -185,6 +196,8 @@ def validate_contract(c):
             and all(type(seeds[k]) is list and len(seeds[k])==n for k,n in [('N1',8),('N3',12),('N4',1),('N5',1)]),'seed manifest')
     all_seeds=sum((seeds[k] for k in ('N1','N3','N4','N5')),[])
     require(all(type(v) is int and 0<=v<2**32 for v in all_seeds) and len(set(all_seeds))==22,'seed disjointness')
+    require(type(c['seed_root']) is str and Path(c['seed_root']).is_absolute()
+            and '..' not in Path(c['seed_root']).parts,'seed root contract')
     require(type(c['seed_sources']) is dict and 0<len(c['seed_sources'])<=SEED_SCOPE_MAX_FILES,'seed source pins')
     for row in c['seed_sources'].values():
         require(type(row) is dict and set(row)=={'sha256','bytes','selectors','normalized_sha256','disposition'} and is_sha(row['sha256'])
@@ -255,12 +268,22 @@ def verify_seeds(root,c):
     from .numerical_proposal import TRACKED_SEED_FIELDS,extract_seed_manifest
     required=dict(TRACKED_SEED_FIELDS)
     require(set(required)<=set(c['seed_sources']),'tracked seed source coverage')
-    require(set(seed_scope_paths(root))<=set(c['seed_sources']),'unreviewed historical seed source')
+    local=bind_seed_root(root,c['seed_root'])
+    source_scope=set(seed_scope_paths(root))
+    local_scope=set(seed_scope_paths(local))
+    require(source_scope|local_scope<=set(c['seed_sources']),'unreviewed historical seed source')
     for name,fields in required.items():
         require(c['seed_sources'][name]['selectors']==[[k] for k in fields],'tracked seed selectors')
     expected={}
     for name,pin in c['seed_sources'].items():
-        p=seed_source_path(root,name)
+        # Never silently choose one copy if the same historical path has diverged.
+        roots=[p for p in dict.fromkeys((Path(root).resolve(),local))
+               if (p/name).exists() or (p/name).is_symlink()]
+        require(bool(roots),'missing reviewed seed source')
+        copies=[seed_source_path(p,name) for p in roots]
+        p=copies[0]
+        for duplicate in copies[1:]:
+            require(reviewed_seed_digest(duplicate,pin['bytes'])==pin['sha256'],'seed source copy drift')
         if not pin['selectors']:
             require(reviewed_seed_digest(p,pin['bytes'])==pin['sha256'],'reviewed raw seed source digest')
             continue
@@ -858,7 +881,7 @@ def static_admission(root):
     source_tree=git(root,'rev-parse','HEAD^{tree}').decode().strip()
     raw=git(root,'show','HEAD:'+CONTRACT)
     c=validate_contract(exact_json(raw))
-    inventory=target_inventory(root,root)
+    inventory=target_inventory(root,bind_seed_root(root,c['seed_root']))
     require(not inventory['extra_modules_missing'] and inventory['extra_modules']==c['extra_modules']
             and inventory['config_sha256']==c['config_sha256']
             and inventory['fixture_projection_sha256']==c['projection_sha256'],'static target identity')
@@ -884,5 +907,7 @@ if __name__=='__main__':
     elif sys.argv[1:]==['gpu-uuid']:print(authorize(root)[1]['resources']['gpu_uuid'])
     elif sys.argv[1:]==['static']:static_admission(root)
     elif sys.argv[1:]==['seed-scope']:print(json.dumps(seed_scope_paths(root),indent=2))
+    elif len(sys.argv)==3 and sys.argv[1]=='seed-scope':
+        print(json.dumps(sorted(set(seed_scope_paths(root))|set(seed_scope_paths(bind_seed_root(root,sys.argv[2])))),indent=2))
     elif len(sys.argv)==3 and sys.argv[1]=='inventory':print(json.dumps(target_inventory(root,Path(sys.argv[2])),sort_keys=True,indent=2,allow_nan=False))
     else:raise SystemExit('LF0 HELD: exact authorized role required')

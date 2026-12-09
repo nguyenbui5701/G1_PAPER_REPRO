@@ -313,13 +313,23 @@ class ClosureTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             p=Path(td)
             subprocess.run(['git','init','-q',td],check=True)
-            (p/'.gitignore').write_text('m463_runs/\\n')
+            (p/'.gitignore').write_text('m463_runs/\n')
             (p/'tracked.json').write_text('{}')
             subprocess.run(['git','add','tracked.json'],cwd=p,check=True)
             (p/'local.json').write_text('{}')
             for name in ('m463_runs/old/other.json',OUT+'/seed_receipt.json',CONTRACT):
                 f=p/name;f.parent.mkdir(parents=True,exist_ok=True);f.write_text('{}')
             self.assertEqual(seed_scope_paths(p),['local.json','m463_runs/old/other.json','tracked.json'])
+
+    def test_seed_root_requires_same_git_repository(self):
+        import subprocess
+        from .native_qualification import bind_seed_root
+        with tempfile.TemporaryDirectory() as td:
+            p=Path(td)
+            for name in ('one','two'):
+                subprocess.run(['git','init','-q',str(p/name)],check=True)
+            self.assertEqual(bind_seed_root(p/'one',str(p/'one')),p/'one')
+            with self.assertRaises(ValueError):bind_seed_root(p/'one',str(p/'two'))
 
     def test_seed_review_stream_size_and_digest(self):
         from .native_qualification import reviewed_seed_digest
