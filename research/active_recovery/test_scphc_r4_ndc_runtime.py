@@ -8,7 +8,7 @@ from unittest.mock import patch
 import numpy as np
 from . import scphc_r4_ndc_authority as a, scphc_r4_ndc_runtime as rt, scphc_r4_ndc_live_sources as p
 
-FOCUSED_COUNT=12
+FOCUSED_COUNT=14
 
 
 def seal():
@@ -99,5 +99,36 @@ class Tests(unittest.TestCase):
                     for fd in fds:
                         try:os.close(fd)
                         except OSError:pass
+
+    def test_role_environment(self):
+        for role in ('static','outer','supervisor'):
+            rt.require_role_environment(role,{})
+            for k in ('PTR_CLEAR_LAT_V1_CHILD_ROLE','HARD30_BOOTSTRAP_SHA256','R4_L1_LAUNCHER_PID',p.ROLE,p.BOOT_ROLE):
+                with self.assertRaisesRegex(ValueError,'LEGACY_ROLE_CONFLICT'):
+                    rt.require_role_environment(role,{k:'stale'})
+        for role in ('focused','producer','reader'):
+            env={p.ROLE:role,p.BOOT_ROLE:rt.BOOT}
+            rt.require_role_environment(role,env)
+            with self.assertRaisesRegex(ValueError,'ROLE_ENVIRONMENT'):
+                rt.require_role_environment(role,dict(env,**{p.ROLE:'foreign'}))
+            with self.assertRaisesRegex(ValueError,'LEGACY_ROLE_CONFLICT'):
+                rt.require_role_environment(role,dict(env,PTR_CLEAR_LAT_V1_CHILD_ROLE='producer'))
+
+    def test_unused_route(self):
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d);out=root/rt.OUT;out.parent.mkdir(parents=True)
+            rt.require_unused_route(root)
+            for pth in (Path(str(out)+'_outer.log'),Path(str(out)+'_outer.receipt.json')):
+                pth.touch()
+                with self.assertRaisesRegex(ValueError,'UNUSED_OUTPUT'):
+                    rt.require_unused_route(root)
+                pth.unlink()
+                pth.symlink_to(out.parent/'missing')
+                with self.assertRaisesRegex(ValueError,'UNUSED_OUTPUT'):
+                    rt.require_unused_route(root)
+                pth.unlink()
+            out.mkdir()
+            with self.assertRaisesRegex(ValueError,'UNUSED_OUTPUT'):
+                rt.require_unused_route(root)
 
 if __name__=='__main__':unittest.main()
