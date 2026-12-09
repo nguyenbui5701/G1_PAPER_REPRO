@@ -8,7 +8,7 @@ from unittest.mock import patch
 import numpy as np
 from . import scphc_r4_ndc_authority as a, scphc_r4_ndc_runtime as rt, scphc_r4_ndc_live_sources as p
 
-FOCUSED_COUNT=8
+FOCUSED_COUNT=12
 
 
 def seal():
@@ -69,5 +69,35 @@ class Tests(unittest.TestCase):
     def test_foreign_output_reservation(self):
         with tempfile.TemporaryDirectory() as d:
             with self.assertRaisesRegex(ValueError,'RESERVATION_PATH'):rt.reservation(Path(d),Path(d),{},require_worker=False)
+
+    def test_global_inventory(self):
+        source='def f():\n    def g(): return dependency()\n    return g()\n'
+        rt.global_inventory(source,{'dependency':lambda:None})
+        with self.assertRaisesRegex(ValueError,'UNBOUND_GLOBALS_dependency'):rt.global_inventory(source,{})
+    def test_invalid_joint_transmission(self):
+        env,jax=model();env.mj_model.actuator_trnid[11,0]=5
+        with self.assertRaisesRegex(ValueError,'MODEL_TRANSMISSION'):rt.native_model_witness(env,jax,np)
+    def test_missing_outer_descriptors(self):
+        import os
+        with patch.dict(os.environ,{'R4_NDC1_LAUNCHER_PID':str(os.getppid())},clear=True):
+            with self.assertRaisesRegex(ValueError,'OUTER_FD_SCHEMA'):rt.outer_reservation(Path('.'))
+    def test_outer_descriptor_binding(self):
+        import os
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d);out=root/rt.OUT;out.parent.mkdir(parents=True)
+            paths=[Path(str(out)+suffix) for suffix in ('_outer.log','_outer.receipt.json')]
+            with paths[0].open('xb') as log, paths[1].open('xb') as rec:
+                fds=[os.dup(log.fileno()),os.dup(rec.fileno())]
+                env=dict(zip(rt.OUTER_FDS,map(str,fds)));env['R4_NDC1_LAUNCHER_PID']=str(os.getppid())
+                try:
+                    with patch.dict(os.environ,env,clear=True):
+                        rt.outer_reservation(root)
+                        self.assertTrue(all(k not in os.environ for k in rt.OUTER_FDS))
+                    for fd in fds:
+                        with self.assertRaises(OSError):os.fstat(fd)
+                finally:
+                    for fd in fds:
+                        try:os.close(fd)
+                        except OSError:pass
 
 if __name__=='__main__':unittest.main()
