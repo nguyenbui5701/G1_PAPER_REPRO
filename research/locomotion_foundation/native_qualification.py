@@ -680,15 +680,25 @@ def read_default_config(source):
 
 
 def find_module_origin(name):
-    """Resolve a nested module with PathFinder without importing any parent."""
+    """Resolve each component within its parent's search paths, without imports.
+
+    A dotted fullname for an implicit namespace causes CPython's
+    _NamespacePath to look up the absent parent in sys.modules. Use only
+    the leaf name with explicit paths and freeze namespace locations at
+    each level; this preserves search order without executing packages.
+    """
     from importlib.machinery import PathFinder
-    parts=name.split('.');paths=sys.path
-    for i in range(len(parts)):
-        spec=PathFinder.find_spec('.'.join(parts[:i+1]),paths)
+    parts=name.split('.')
+    if not all(p.isidentifier() for p in parts):
+        raise ValueError('module name')
+    paths=list(sys.path)
+    for i,part in enumerate(parts):
+        spec=PathFinder.find_spec(part,paths)
         if spec is None:return None
-        paths=spec.submodule_search_locations
-        if i<len(parts)-1 and paths is None:return None
-    return Path(spec.origin).resolve() if spec.origin else None
+        if i==len(parts)-1:
+            return Path(spec.origin).resolve() if spec.origin else None
+        if spec.submodule_search_locations is None:return None
+        paths=list(spec.submodule_search_locations)
 
 
 def target_inventory(root,seed_root):

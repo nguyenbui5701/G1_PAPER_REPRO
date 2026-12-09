@@ -333,3 +333,45 @@ class ClosureTest(unittest.TestCase):
         with patch('research.locomotion_foundation.native_qualification.authorize',side_effect=ValueError('held')):
             with self.assertRaisesRegex(ValueError,'held'):
                 load_native(Path('/not-a-runtime'),{})
+
+
+    def test_inventory_origin_nested_namespace_no_import(self):
+        import sys
+        from unittest.mock import patch
+        from .native_qualification import find_module_origin
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            pkg=root/'lf0_namespace_fixture'
+            nested=pkg/'_src'/'nested'
+            nested.mkdir(parents=True)
+            (pkg/'__init__.py').write_text('raise RuntimeError("parent imported")')
+            leaf=nested/'transform.py'
+            leaf.write_text('raise RuntimeError("leaf imported")')
+            with patch.object(sys,'path',[tmp,*sys.path]):
+                self.assertEqual(find_module_origin('lf0_namespace_fixture._src.nested.transform'),leaf.resolve())
+                self.assertIsNone(find_module_origin('lf0_namespace_fixture._src'))
+                self.assertIsNone(find_module_origin('lf0_namespace_fixture._src.missing'))
+                self.assertIsNone(find_module_origin('lf0_namespace_fixture._src.nested.transform.child'))
+                self.assertFalse(any(k.split('.')[0]=='lf0_namespace_fixture' for k in sys.modules))
+
+    def test_inventory_origin_namespace_overlay_precedence(self):
+        import sys
+        from unittest.mock import patch
+        from .native_qualification import find_module_origin
+        with tempfile.TemporaryDirectory() as a,tempfile.TemporaryDirectory() as b:
+            for root in (a,b):
+                p=Path(root)/'lf0_overlay_fixture'/'nested'
+                p.mkdir(parents=True)
+                (p/'target.py').write_text('raise RuntimeError("leaf imported")')
+            with patch.object(sys,'path',[a,b,*sys.path]):
+                self.assertEqual(find_module_origin('lf0_overlay_fixture.nested.target'),
+                                 (Path(a)/'lf0_overlay_fixture/nested/target.py').resolve())
+                self.assertFalse(any(k.split('.')[0]=='lf0_overlay_fixture' for k in sys.modules))
+            # A concrete package later on sys.path wins over preceding
+            # namespace-only portions, exactly as Python import resolution.
+            pkg=Path(b)/'lf0_overlay_fixture'
+            (pkg/'__init__.py').write_text('raise RuntimeError("parent imported")')
+            with patch.object(sys,'path',[a,b,*sys.path]):
+                self.assertEqual(find_module_origin('lf0_overlay_fixture.nested.target'),
+                                 (pkg/'nested/target.py').resolve())
+                self.assertFalse(any(k.split('.')[0]=='lf0_overlay_fixture' for k in sys.modules))
