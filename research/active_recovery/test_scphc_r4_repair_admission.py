@@ -23,9 +23,39 @@ class TestAdmission(unittest.TestCase):
 from research.active_recovery import scphc_r4_repair_admission as a
 r=a.static_admission(os.environ['R4_EXACT_REPO_ROOT'],os.environ['R4_JOYSTICK_SOURCE'],os.environ['R4_BRAX_TRAIN_SOURCE'],expected_head=os.environ['R4_EXPECTED_HEAD'])
 assert r['status']=='R4_REPAIR_STATIC_ADMISSION_HELD_PASS' and r['production_authorized'] is False
+r=a.static_admission(os.environ['R4_EXACT_REPO_ROOT'],os.environ['R4_JOYSTICK_SOURCE'],os.environ['R4_BRAX_TRAIN_SOURCE'],expected_head=os.environ['R4_EXPECTED_HEAD'],nominal_treatment=True)
+assert r['nominal_treatment'] is True and r['numerical_approved'] is False and r['production_authorized'] is False
 print(r['status'])
 """
         p=subprocess.run([sys.executable,'-c',code],cwd=os.environ['R4_EXACT_REPO_ROOT'],capture_output=True,text=True,timeout=120)
         self.assertEqual(p.returncode,0,p.stdout+p.stderr)
         self.assertIn('R4_REPAIR_STATIC_ADMISSION_HELD_PASS',p.stdout)
+    def test_resolve_actual_origin(self):
+        import sys,tempfile
+        from pathlib import Path
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d);pg=root/'mujoco_playground';br=root/'brax'
+            js=pg/'_src/locomotion/g1/joystick.py';train=br/'training/agents/ppo/train.py'
+            for f in (js,train):
+                f.parent.mkdir(parents=True);f.write_text('source')
+            for f in (pg/'__init__.py',br/'__init__.py'):f.write_text('raise RuntimeError("do not import")')
+            with patch.object(sys,'path',[d]):
+                self.assertEqual(a.resolve_installed_sources(js,train),(js,train))
+                with self.assertRaisesRegex(ValueError,'DEPENDENCY_PATH_MISMATCH'):
+                    a.resolve_installed_sources(root/'other.py',train)
+    def test_loaded_module_path_and_bytes(self):
+        import sys,tempfile,types
+        from pathlib import Path
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d);f=root/'m999_probe.py';f.write_bytes(b'x=1\n')
+            module=types.ModuleType('m999_probe');module.__file__=str(f)
+            with patch.dict(sys.modules,{'m999_probe':module}):
+                a.verify_loaded_repo_sources(root,lambda *args:f.read_bytes())
+                with self.assertRaisesRegex(ValueError,'MODULE_BYTES'):
+                    a.verify_loaded_repo_sources(root,lambda *args:b'wrong')
+                module.__file__='/outside/m999_probe.py'
+                with self.assertRaisesRegex(ValueError,'MODULE_ROOT'):
+                    a.verify_loaded_repo_sources(root,lambda *args:b'wrong')
 if __name__=='__main__':unittest.main()
