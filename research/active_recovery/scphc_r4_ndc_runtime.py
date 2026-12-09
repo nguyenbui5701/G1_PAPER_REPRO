@@ -368,9 +368,10 @@ def supervisor(root,auth):
 
 def outer(root,auth):
     out=root/OUT;log=Path(str(out)+'_outer.log');receipt=Path(str(out)+'_outer.receipt.json')
-    req(out.parent.is_dir() and not out.parent.is_symlink() and all(not p.exists() and not p.is_symlink() for p in (out,log,receipt)),'UNUSED_OUTPUT')
+    require_unused_route(root)
     compose(root,head(root),auth) # no reservation before exact replay
     req(authority.authorize(root)==auth,'OUTER_AUTH')
+    require_unused_route(root)
     # Exclusive log/receipt are one-use reservation, never removed on failure.
     with log.open('xb') as stream:
         with receipt.open('xb') as rec:
@@ -394,13 +395,34 @@ def outer(root,auth):
                 print(live.canonical(record).decode(),flush=True)
 
 
+def require_role_environment(role, environ):
+    """Reject legacy roles in every CLI, including focused CPU and static."""
+    permitted={live.ROLE,live.BOOT_ROLE} if role in ('focused','producer','reader') else set()
+    foreign={k for k in environ if k.endswith(('_CHILD_ROLE','_BOOTSTRAP_SHA256')) or
+             k.startswith(('IARL_V1_SCPHC_','IARL_SCPHC_','R4_L1_'))}-permitted
+    req(not foreign,'LEGACY_ROLE_CONFLICT')
+    if permitted:
+        req(environ.get(live.ROLE)==role and environ.get(live.BOOT_ROLE)==BOOT,'ROLE_ENVIRONMENT')
+
+
+def require_unused_route(root):
+    out=root/OUT
+    paths=(out,Path(str(out)+'_outer.log'),Path(str(out)+'_outer.receipt.json'))
+    req(out.parent.is_dir() and not out.parent.is_symlink() and
+        all(not p.exists() and not p.is_symlink() for p in paths),'UNUSED_OUTPUT')
+
+
 def main(argv):
     root=Path(__file__).resolve().parents[2]
     req(Path.cwd().resolve()==root and len(argv) in (1,2),'CLI')
     role=argv[0]
+    req(role in ('static','outer','supervisor','focused','producer','reader'),'CLI_ROLE')
+    require_role_environment(role,os.environ)
     if role=='static':
         req(len(argv)==2 and head(root)==argv[1] and live.ROLE not in os.environ and not (root/authority.SEAL).exists(),'STATIC_CLI')
+        require_unused_route(root)
         _,_,_,proof,*_=compose(root,argv[1])
+        require_unused_route(root)
         print(live.canonical(proof).decode(),flush=True);return
     auth=authority.authorize(root)
     if role=='outer':
