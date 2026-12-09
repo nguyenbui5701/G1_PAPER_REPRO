@@ -60,8 +60,8 @@ def project(source):
     req(new.replace(INSERT,ANCHOR,1)==source and new.count(repair.HOLD)==1,'REVERSE')
     compile(new,'<R4 snapshot HELD>','exec');return new
 
-def held_namespace(root,joystick_source):
-    ns,src=repair.held_repaired_namespace(root,joystick_source);src=dict(src)
+def held_namespace(root,joystick_source,*,learning_module=None):
+    ns,src=repair.held_repaired_namespace(root,joystick_source,learning_module=learning_module);src=dict(src)
     src['ptr_clear_lat_worker']=project(src['ptr_clear_lat_worker'])
     ns['r4_research_snapshot']=publish
     exec(compile(src['ptr_clear_lat_worker'],'<R4 snapshot HELD>','exec'),ns)
