@@ -1,0 +1,353 @@
+"""Distinct NDC1 route. No runtime without a reviewed final seal and new root marker."""
+import ast
+import hashlib
+import json
+import os
+import signal
+import subprocess
+import sys
+import time
+from pathlib import Path
+from functools import partial
+from . import scphc_r4_ndc_authority as authority, scphc_r4_ndc_live_sources as live
+from . import scphc_r4_ndc_preflight as preflight, scphc_r4_private_graph as graph
+from . import scphc_r4_l1_dispatch as historical, scphc_r4_supervisor_projection as sup
+from . import scphc_r4_snapshot as snapshot, scphc_r4_l1_repair as repair
+from . import scphc_r4_bridge_projection as bridge, scphc_r4_nominal as nominal
+
+MODULE='research.active_recovery.scphc_r4_ndc_runtime'
+OUT=live.OUTPUT
+BOOT=preflight.BOOT
+CAP=preflight.BUDGET
+LOG_CAP=historical.LOG_CAP
+OUTPUT_CAP=historical.OUTPUT_CAP
+REPORT_CAP=historical.REPORT_CAP
+WATCHDOG=historical.WATCHDOG
+LIVE_GENERATED='74720d9e23d7f262a270d068d66ef6fc873179edb32f913bbcc43cf5bc055b56'
+
+
+def req(ok,label):
+    if not ok:raise ValueError('NDC1_RUNTIME_'+label)
+
+
+def head(root):return authority.txt(root,'rev-parse','HEAD')
+def sha(raw):return hashlib.sha256(raw).hexdigest()
+def read_json(path,cap=65536):return historical.read_json(path,cap)
+def file_sha(path,cap=OUTPUT_CAP):return historical.file_sha(path,cap)
+
+
+def factory_source(root):
+    """Extract only exact projected constructor factory, with private import edges."""
+    src=nominal.project(bridge.read_pinned_sources(root))['scphc_r4_variant.py']
+    tree=ast.parse(src);nodes=[n for n in tree.body if isinstance(n,ast.FunctionDef) and n.name=='held_approved_native_type']
+    req(len(nodes)==1,'FACTORY_SCOPE')
+    node=nodes[0];node.name='ndc_native_type'
+    pos=1 if ast.get_docstring(node) is not None else 0
+    node.body.insert(pos,ast.parse('ndc_native_gate()').body[0])
+    binder=graph.BindImports(graph.ORDER)
+    tree=binder.visit(ast.Module(body=[node],type_ignores=[]));ast.fix_missing_locations(tree)
+    s=ast.unparse(tree)+'\n';live.entry(s,'ndc_native_type','ndc_native_gate')
+    return s
+
+
+def native_model_witness(env,jax,np):
+    """Check installed model in the actual admitted environment, no extra step."""
+    m=env.mj_model; q=env.mjx_model
+    req(m.nu==29 and np.asarray(m.actuator_trnid).shape==(29,2),'MODEL_SHAPE')
+    joints=[m.joint(int(i)).name for i in np.asarray(m.actuator_trnid)[:,0]]
+    req(joints[5]=='left_ankle_roll_joint' and joints[11]=='right_ankle_roll_joint','ANKLE_IDENTITY')
+    r=np.asarray(m.actuator_ctrlrange,dtype=np.float32); lim=np.asarray(m.actuator_ctrllimited,dtype=np.int32)
+    def uniform(v,shape):
+        a=np.asarray(jax.device_get(v))
+        if a.shape==shape:return a
+        req(a.shape==(8192,)+shape and np.all(a==a[0]),'MODEL_UNIFORM')
+        return a[0]
+    req(r.shape==(29,2) and lim.shape==(29,) and np.isfinite(r).all() and np.all(r[:,0]<=r[:,1]) and np.isin(lim,(0,1)).all(),'MODEL_RANGE')
+    req(np.array_equal(r,uniform(q.actuator_ctrlrange,(29,2))) and np.array_equal(lim,uniform(q.actuator_ctrllimited,(29,))),'MODEL_MJX_PARITY')
+    req(np.all(lim[[5,11]]==1) and np.allclose(r[[5,11]],np.array([[-.261799,.261799]]*2,np.float32),rtol=0,atol=2e-6),'ANKLE_RANGE')
+    return dict(joint_names=joints,ctrlrange=r.tolist(),limited=lim.tolist())
+
+
+def verify_model_report(r):
+    import numpy as np
+    w=r['ndc_native_model']
+    req(set(w)=={'joint_names','ctrlrange','limited'} and len(w['joint_names'])==29 and w['joint_names'][5]=='left_ankle_roll_joint' and w['joint_names'][11]=='right_ankle_roll_joint','READER_MODEL_ID')
+    cr=np.asarray(w['ctrlrange']);lim=np.asarray(w['limited'])
+    req(cr.shape==(29,2) and lim.shape==(29,) and np.isfinite(cr).all() and np.all(cr[:,0]<=cr[:,1]) and np.isin(lim,(0,1)).all(),'READER_MODEL_SCHEMA')
+    req(np.all(lim[[5,11]]==1) and np.allclose(cr[[5,11]],[[-.261799,.261799]]*2,rtol=0,atol=2e-6),'READER_ANKLE_RANGE')
+    model={k:w[k] for k in ('ctrlrange','limited')}
+    req(len(r['r4_learning_records'])==24 and all(x['model']==model for x in r['r4_learning_records']),'READER_MODEL_CHAIN')
+    restored=[x for x in r['operational_rows'] if x['event']=='restore_payload']
+    req(len(restored)==1 and restored[0]['policy_exact'] is restored[0]['fullstate_exact'] is True,'READER_TYPED_RESTORE')
+
+
+def compose(root,expected_head,auth=None):
+    """Read-only exact target source composition. Never call producer or factory."""
+    from importlib.machinery import PathFinder
+    authority.owner(root);live.load_contract(root)
+    current=preflight.run(root,expected_head,runtime_auth=auth)
+    current['head']=current['admission']['head']=live.STATIC_HEAD
+    raw=live.canonical(current);live.verify_receipt(raw)
+    pg=PathFinder.find_spec('mujoco_playground',sys.path);br=PathFinder.find_spec('brax',sys.path)
+    js=(Path(pg.origin).resolve().parent/'_src/locomotion/g1/joystick.py').read_text()
+    brax=(Path(br.origin).resolve().parent/'training/agents/ppo/train.py').read_bytes()
+    ns,workers,evidence=graph.held_repair_namespace(root,js,nominal_treatment=True)
+    req(evidence==current['admission']['graph'],'GRAPH_CHANGED')
+    generated,pin=ns['ptr_clear_lat_guarded_generated_source'](brax)
+    held={'generated':generated,'worker':workers['ptr_clear_lat_worker'],'reader':workers['ptr_clear_lat_read_complete'],
+          'supervisor':sup.project_pinned_dispatcher((root/'research/active_recovery/scphc_r4_l1_dispatch.py').read_bytes())}
+    source,_=live.plan(raw,held)
+    source['worker']=live.once(source['worker'],'    def persist():\n',
+        "    r['ndc_native_model']=ndc_model_witness(env,jax,np)\n    def persist():\n")
+    live.entry(source['worker'],'ptr_clear_lat_worker','ndc_worker_gate')
+    source['factory']=factory_source(root)
+    req(sha(source['generated'].encode())==LIVE_GENERATED,'GENERATED_DIGEST')
+    # Bind in fresh private globals. Missing runtime gates always fail.
+    def held_gate(*args,**kwargs):raise RuntimeError('NDC1_FINAL_ROUTE_HELD')
+    learning=ns['held_approved_callback_bundle'].__globals__['_r4_resolve']('scphc_r4_learning')
+    variant=learning.__dict__['_r4_resolve']('scphc_r4_variant')
+    factory_ns=dict(vars(variant),ndc_native_gate=held_gate)
+    exec(compile(source['factory'],'<NDC1 native factory>','exec'),factory_ns)
+    original_generator=ns['ptr_clear_lat_guarded_generated_source']
+    original_spec=ns['ptr_clear_lat_spec']
+    ns['ptr_clear_lat_spec']=lambda:dict(original_spec(),id=authority.ID,output=OUT)
+    ns['PTR_CLEAR_LAT_OUT']=Path(OUT);ns['PTR_CLEAR_LAT_ROLE']=live.ROLE;ns['PTR_CLEAR_LAT_BOOT']=live.BOOT_ROLE
+    ctx=ns['r4_constructor_context'];ctx.out=root/OUT
+    core=live.bind_reader(ns,source['reader'],LIVE_GENERATED,snapshot.read)
+    def complete(out,report,authorization):
+        result=core(out,report,authorization)
+        verify_model_report(report)
+        return result
+    ns['ptr_clear_lat_read_complete']=complete
+    ns.update(ndc_worker_gate=held_gate,ndc_generated_gate=held_gate,ndc_model_witness=native_model_witness,ndc_write_record=write_record)
+    exec(compile(source['worker'],'<NDC1 worker>','exec'),ns)
+    supervisor_ns=dict(req=req,os=os,time=time,shutil=historical.shutil,signal=signal,
+        LOG_CAP=LOG_CAP,OUTPUT_CAP=OUTPUT_CAP,REPORT_CAP=REPORT_CAP,WATCHDOG=WATCHDOG,
+        NDC_OUTPUT=OUT,NDC_ROLE=live.ROLE,NDC_BOOT_ROLE=live.BOOT_ROLE,
+        sync_dir=historical.sync_dir,write_record=write_record,read_json=read_json,file_sha=file_sha,
+        txt=authority.txt,r4_review_inventory=sup.review_inventory,r4_review_stop=sup.review_stop,
+        ndc_supervisor_gate=held_gate,ndc_run_child=held_gate,ndc_admitted_sources=held_gate,ndc_authorize=held_gate)
+    exec(compile(source['supervisor'],'<NDC1 supervisor>','exec'),supervisor_ns)
+    req(ns['ptr_clear_lat_worker'].__globals__ is ns and ns['ptr_clear_lat_read_complete'] is complete and
+        factory_ns['ndc_native_type'].__globals__ is factory_ns and
+        supervisor_ns['supervisor'].__globals__ is supervisor_ns,'CALLABLE_BINDING')
+    paths={'authority':'research/active_recovery/scphc_r4_ndc_authority.py','runtime':'research/active_recovery/scphc_r4_ndc_runtime.py',
+           'launcher':authority.LAUNCHER,'focused_tests':'research/active_recovery/test_scphc_r4_ndc_runtime.py'}
+    proof=dict(status='NDC1_FINAL_LIVE_STATIC_HELD_PASS',source_head=expected_head,
+               static_receipt_sha256=live.RECEIPT_SHA,projection_sha256={k:sha(v.encode()) for k,v in source.items()},
+               runtime_sources={k:sha((root/p).read_bytes()) for k,p in paths.items()},
+               numerical_approved=True,empirical_b8_exception_approved=True,b8_closed=False,native_verified=False,
+               typed_restore_verified=False,marker_issued=False,production_authorized=False)
+    if auth is not None:
+        sealed=authority.seal_value((root/authority.SEAL).read_bytes())
+        proof['source_head']=sealed['source_head'];req(proof==sealed,'FINAL_SEAL_REPLAY')
+    req(preflight.pinned(root/preflight.L1_OUT/'report.json',preflight.L1_PINS['report.json'],REPORT_CAP) and head(root)==expected_head,'POST_BIND')
+    return ns,source,pin,proof,factory_ns,supervisor_ns,original_generator
+
+
+def write_record(out,name,value):
+    # Preserve old per-file/cumulative storage caps; atomic exclusive publication.
+    import m463_push_ppo_train as trainer
+    raw=live.canonical(value)+b'\n';req(Path(name).name==name and len(raw)<=65536,'RECORD_SCHEMA')
+    return repair.write_atomic(Path(out)/name,raw,storage_guard=trainer.h4x_storage)
+
+
+def attempt(root,auth):return dict(authorization=auth,authorization_head=head(root),parent_pid=os.getppid())
+
+
+def reservation(root,out,auth,*,require_worker):
+    req(out==root/OUT and out.is_dir() and not out.is_symlink() and not out.parent.is_symlink(),'RESERVATION_PATH')
+    req(os.environ.get(live.ROLE)=='producer' and os.environ.get(live.BOOT_ROLE)==BOOT and read_json(out/'attempt.json')==attempt(root,auth),'RESERVATION_ROLE')
+    p=out/'dispatch.started.json';req(not p.exists() and not p.is_symlink(),'DISPATCH_USED')
+    p=out/'worker.started.json'
+    if require_worker:req(read_json(p)==dict(authorization=auth,pid=os.getpid()),'WORKER_PID')
+    else:req(not p.exists() and not p.is_symlink(),'WORKER_USED')
+
+
+def admitted_sources(root,auth):
+    req(authority.authorize(root)==auth,'AUTH')
+    ns,s,pin,proof,factory,sup_ns,generator=compose(root,head(root),auth)
+    receipt=dict(head=head(root),final_admission_sha256=auth['final_admission_sha256'],generated_sha256=LIVE_GENERATED,
+                 projections=proof['projection_sha256'],runtime_sources=proof['runtime_sources'],brax_pin=pin,bootstrap=BOOT)
+    return ns,s['worker'],s['generated'],pin,receipt
+
+
+def producer(root,auth):
+    from . import hard30 as h, hard30_admission as a
+    out=root/OUT;reservation(root,out,auth,require_worker=False)
+    ns,s,pin,proof,factory,_,original_generator=compose(root,head(root),auth)
+    receipt=dict(head=head(root),final_admission_sha256=auth['final_admission_sha256'],generated_sha256=LIVE_GENERATED,
+                 projections=proof['projection_sha256'],runtime_sources=proof['runtime_sources'],brax_pin=pin,bootstrap=BOOT)
+    req(read_json(out/'admission.json')==receipt,'PRODUCER_ADMISSION')
+    ctx=ns['r4_constructor_context']
+    def gate():
+        req(authority.authorize(root)==auth,'LIVE_AUTH');reservation(root,out,auth,require_worker=True)
+    def worker_gate(r,o,z):
+        req((r,o,z)==(root,out,auth) and authority.authorize(root)==auth,'WORKER_GATE')
+        reservation(root,out,auth,require_worker=False)
+    def generator(raw):
+        gate();ctx._check()
+        req(ns['ptr_clear_lat_guarded_generated_source'] is generator,'GENERATOR_ONCE')
+        held,actual=original_generator(raw)
+        req(actual==pin and live.generated(held)==s['generated'],'GENERATOR_CHANGED')
+        ns['ptr_clear_lat_guarded_generated_source']=original_generator
+        return s['generated'],pin
+    def dispatch(environment,audit,generated_file,resume,abort,legacy,*callbacks):
+        gate();ctx._check()
+        req(ctx.environment is environment and type(environment) is ctx.native_type and ctx.callbacks is not None,'DISPATCH_ENV')
+        aa,bb,cc,cb=ctx.callbacks;keys=('r4_collect_fn','r4_prepare_fn','r4_reduce_fn','r4_commit_fn','ext_epoch_fn')
+        req(audit is aa and abort is bb and legacy is cc and len(callbacks)==len(keys) and all(x is cb[k] for x,k in zip(callbacks,keys)) and getattr(audit,'ptr_auth',None)==auth,'DISPATCH_CALLBACKS')
+        req(Path(generated_file).resolve()==out/'m463_brax_ppo_instrumented.py' and file_sha(out/'m463_brax_ppo_instrumented.py')==LIVE_GENERATED,'DISPATCH_SOURCE')
+        req(Path(resume).resolve()==root/h.PARENT/h.FULL and file_sha(Path(resume))==auth['parent_sha256'],'DISPATCH_PARENT')
+        req(ns['ptr_clear_lat_guarded_generated_source'] is original_generator,'DISPATCH_GENERATOR')
+        r=read_json(out/'report.json',REPORT_CAP)
+        req(r['authorization']==auth and r['status']=='RUNNING' and r['spec']==ns['ptr_clear_lat_spec']() and r['budget']==a.Budget().snapshot() and not r['operational_rows'] and not r['artifacts'] and not r['r4_records'] and not r['r4_learning_records'] and 'ndc_native_model' in r,'DISPATCH_REPORT')
+        write_record(out,'dispatch.started.json',dict(**attempt(root,auth),pid=os.getpid(),sources=receipt))
+    def validate(r,z):
+        req(r==root and z==auth and authority.authorize(root)==auth,'INPUT_AUTH')
+    factory['ndc_native_gate']=gate
+    ctx.authorize=authority.authorize;ctx.reservation=reservation
+    ctx.type_factory=partial(factory['ndc_native_type'],root,qualification=True,qualification_gate=gate)
+    ns.update(ptr_clear_lat_authorization=authority.authorize,ptr_clear_lat_reservation=reservation,
+        ptr_clear_lat_validate_inputs=validate,r4_native_type_factory=ctx.type_factory,
+        ptr_clear_lat_guarded_generated_source=generator,ndc_worker_gate=worker_gate,ndc_generated_gate=dispatch)
+    write_record(out,'dispatch.sources.json',receipt)
+    with repair.overflow_trace_guard(lambda x:print(live.canonical(x).decode(),flush=True)):
+        ns['ptr_clear_lat_worker'](historical.args_for(root),auth,root,out)
+
+
+def read_complete(root,auth):
+    out=root/OUT;ns,_,_,_,receipt=admitted_sources(root,auth)
+    req(read_json(out/'admission.json')==read_json(out/'dispatch.sources.json')==receipt,'READER_SOURCES')
+    att=read_json(out/'attempt.json');w=read_json(out/'worker.started.json')
+    req(att==attempt(root,auth) and w['authorization']==auth and type(w['pid']) is int and w['pid']>0 and w['pid'] not in (os.getpid(),os.getppid()),'READER_PIDS')
+    req(read_json(out/'dispatch.started.json')==dict(**att,pid=w['pid'],sources=receipt),'READER_DISPATCH')
+    digest=file_sha(out/'report.json',REPORT_CAP);r=read_json(out/'report.json',REPORT_CAP)
+    req(read_json(out/'attempt_result.json')==dict(status='PRODUCER_COMPLETE',authorization=auth,producer_rc=0,report_sha256=digest),'READER_RESULT')
+    req(r['spec']==ns['ptr_clear_lat_spec']() and r['parent']==ns['ptr_clear_lat_parent_evidence'](root),'READER_PARENT')
+    req(r['hardware_scaled_config']==dict(r['parent']['config'],num_timesteps=CAP['training'],num_evals=7) and r['reward']==r['parent']['reward'] and r['dependencies']==r['parent']['dependencies'],'READER_CONFIG')
+    ns['ptr_clear_lat_read_complete'](out,r,auth)
+    link=ns['r4_checkpoint_prefix'](r,complete=True)
+    req(r['budget']['attempted']==r['budget']['recorded']==CAP and link['learning']['receipt_count']==24,'READER_BUDGET')
+    for n,p in r['artifacts'].items():req(file_sha(out/n)==p,'READER_ARTIFACT')
+    import m463_push_ppo_train as t
+    req(file_sha(out/'report.json',REPORT_CAP)==digest and file_sha(out/'m463_brax_ppo_instrumented.py')==LIVE_GENERATED and t.ssrpc_static_no_native(),'READER_NATIVE_OR_CHANGED')
+    return dict(status='CONTROLLED_PPO_EVIDENCE_REPLAYED',report_sha256=digest,learning_sha256=link['learning']['last_sha256'],
+                exposure=r['clear_exposure']['combined'],mastery=None,promotion_authorized=False)
+
+
+def parent_death():
+    import ctypes
+    parent=os.getppid()
+    req(parent>1 and ctypes.CDLL(None,use_errno=True).prctl(1,signal.SIGKILL,0,0,0)==0 and os.getppid()==parent,'PARENT_DEATH')
+
+
+def run_logged(root,argv,env,log,deadline):
+    import selectors
+    p=subprocess.Popen(argv,cwd=root,env=env,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,start_new_session=True)
+    done=False;count=0
+    try:
+        with selectors.DefaultSelector() as sel:
+            sel.register(p.stdout,selectors.EVENT_READ)
+            while True:
+                req(time.monotonic()<deadline,'WATCHDOG')
+                if not sel.select(timeout=1):continue
+                b=os.read(p.stdout.fileno(),65536)
+                if not b:break
+                count+=len(b);req(count<=LOG_CAP,'LOG_CAP')
+                req(log.write(b)==len(b),'LOG_WRITE');log.flush()
+        rc=p.wait(timeout=max(.001,deadline-time.monotonic()))
+        req(rc==0,'CHILD_RC_'+str(rc));done=True
+        return p.pid
+    finally:
+        if not done:
+            try:os.killpg(p.pid,signal.SIGKILL)
+            except ProcessLookupError:pass
+            p.wait()
+        p.stdout.close();log.flush();os.fsync(log.fileno())
+
+
+def run_child(root,out,auth,role,deadline):
+    req(authority.authorize(root)==auth and role in ('focused','producer','reader'),'CHILD_ROLE')
+    env=dict(os.environ,**{live.ROLE:role,live.BOOT_ROLE:BOOT})
+    with (out/(role+'.log')).open('xb') as log:
+        return run_logged(root,[sys.executable,'-B','-u','-m',MODULE,role],env,log,deadline)
+
+
+def focused(root):
+    import m463_push_ppo_train as t
+    pins=t.ptr_clear_bootstrap(historical.args_for(root))
+    sys.path.insert(0,str(Path(pins['nvcc_compat']).parent))
+    from nvcc_compat import apply
+    print('NDC1_NVCC_COMPAT',apply(),flush=True)
+    req(t.ssrpc_static_no_native(),'FOCUSED_PREIMPORT')
+    os.environ['JAX_PLATFORMS']='cpu'
+    import unittest,jax,jaxlib
+    req(jax.__version__==jaxlib.__version__=='0.4.35' and jax.default_backend()=='cpu','FOCUSED_BACKEND')
+    from . import test_scphc_r4_learning as lt,test_scphc_r4_l1_dispatch as dt,test_scphc_r4_nominal as nt,test_scphc_r4_ndc_runtime as rt
+    suite=unittest.TestSuite([unittest.defaultTestLoader.loadTestsFromModule(m) for m in (lt,dt,nt,rt)])
+    expected=27+16+rt.FOCUSED_COUNT
+    req(suite.countTestCases()==expected,'FOCUSED_INVENTORY')
+    r=unittest.TextTestRunner(verbosity=2,failfast=True).run(suite)
+    req(r.wasSuccessful() and r.testsRun==expected and not r.skipped and not r.expectedFailures and not r.unexpectedSuccesses,'FOCUSED_RESULT')
+
+
+def supervisor(root,auth):
+    parent_death()
+    _,_,_,_,_,ns,_=compose(root,head(root),auth)
+    def gate(r,z):
+        req(r==root and z==auth and authority.authorize(root)==auth,'SUPERVISOR_GATE')
+    ns.update(ndc_supervisor_gate=gate,ndc_run_child=run_child,ndc_admitted_sources=admitted_sources,ndc_authorize=authority.authorize)
+    ns['supervisor'](root,auth)
+
+
+def outer(root,auth):
+    out=root/OUT;log=Path(str(out)+'_outer.log');receipt=Path(str(out)+'_outer.receipt.json')
+    req(out.parent.is_dir() and not out.parent.is_symlink() and all(not p.exists() and not p.is_symlink() for p in (out,log,receipt)),'UNUSED_OUTPUT')
+    compose(root,head(root),auth) # no reservation before exact replay
+    req(authority.authorize(root)==auth,'OUTER_AUTH')
+    # Exclusive log/receipt are one-use reservation, never removed on failure.
+    with log.open('xb') as stream:
+        with receipt.open('xb') as rec:
+            historical.sync_dir(out.parent)
+            rc=1;error=None
+            try:
+                env=dict(os.environ,R4_NDC1_LAUNCHER_PID=str(os.getpid()))
+                run_logged(root,[sys.executable,'-B','-u','-m',MODULE,'supervisor'],env,stream,time.monotonic()+WATCHDOG)
+                term=read_json(out/'supervisor.terminal.json')
+                req(term['status']=='COMPLETE_PENDING_SA_REVIEW' and term['authorization']==auth and term['promotion_authorized'] is False,'OUTER_TERMINAL')
+                rc=0
+            except BaseException as exc:error=repr(exc)[:2048];raise
+            finally:
+                stream.flush();os.fsync(stream.fileno())
+                record=dict(status='CAPTURE_COMPLETE' if rc==0 else 'STOP',authorization_head=head(root),
+                    outer_rc=rc,stored_log_bytes=log.stat().st_size,outer_log_sha256=file_sha(log,LOG_CAP) if log.stat().st_size else sha(b''),
+                    error=error,promotion_authorized=False)
+                raw=live.canonical(record)+b'\n';req(rec.write(raw)==len(raw),'OUTER_RECEIPT');rec.flush();os.fsync(rec.fileno())
+                historical.sync_dir(out.parent)
+
+
+def main(argv):
+    root=Path(__file__).resolve().parents[2]
+    req(Path.cwd().resolve()==root and len(argv) in (1,2),'CLI')
+    role=argv[0]
+    if role=='static':
+        req(len(argv)==2 and head(root)==argv[1] and live.ROLE not in os.environ and not (root/authority.SEAL).exists(),'STATIC_CLI')
+        _,_,_,proof,*_=compose(root,argv[1])
+        print(live.canonical(proof).decode(),flush=True);return
+    auth=authority.authorize(root)
+    if role=='outer':
+        req(len(argv)==2 and head(root)==argv[1] and live.ROLE not in os.environ and live.BOOT_ROLE not in os.environ and 'R4_NDC1_LAUNCHER_PID' not in os.environ,'OUTER_CLI')
+        return outer(root,auth)
+    req(len(argv)==1,'CHILD_CLI')
+    if role=='supervisor':return supervisor(root,auth)
+    req(role in ('focused','producer','reader') and os.environ.get(live.ROLE)==role and os.environ.get(live.BOOT_ROLE)==BOOT and read_json(root/OUT/'attempt.json')==attempt(root,auth),'CHILD_ADMISSION')
+    parent_death()
+    if role=='focused':return focused(root)
+    if role=='producer':return producer(root,auth)
+    write_record(root/OUT,'reader.decision.json',read_complete(root,auth))
+
+
+if __name__=='__main__':
+    from . import scphc_r4_ndc_runtime as canonical_module
+    canonical_module.main(sys.argv[1:])
