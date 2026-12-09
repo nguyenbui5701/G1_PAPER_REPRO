@@ -179,7 +179,7 @@ def host_bootstrap_paths(root):
     return base/HOST_VENV,tuple(base/p for p in HOST_OVERLAYS)+(root,)
 
 
-def host_bootstrap_identity(root,*,executable,prefix,environ):
+def _bootstrap_identity(root,*,executable,prefix,environ,backend):
     """Pure path/environment preflight: no package/native import or dispatch."""
     venv,paths=host_bootstrap_paths(root)
     expected=venv/'bin/python3'
@@ -199,12 +199,26 @@ def host_bootstrap_identity(root,*,executable,prefix,environ):
         reasons.append('USER_SITE_NOT_DISABLED')
     if any(k in environ for k in ('PYTHONHOME','LD_LIBRARY_PATH')):
         reasons.append('INHERITED_BOOTSTRAP_OVERRIDE')
-    if environ.get('JAX_PLATFORMS')!='cpu':
-        reasons.append('HOST_CPU_REQUIRED')
-    return dict(status='HOST_BOOTSTRAP_MATCH' if not reasons else 'HOLD_HOST_BOOTSTRAP',
+    if environ.get('JAX_PLATFORMS')!=backend:
+        reasons.append('HOST_CPU_REQUIRED' if backend=='cpu' else 'NATIVE_CUDA_REQUIRED')
+    if backend=='cuda':
+        for k,v in (('JAX_DEFAULT_MATMUL_PRECISION','highest'),('XLA_PYTHON_CLIENT_PREALLOCATE','false')):
+            if environ.get(k)!=v:
+                reasons.append('NATIVE_BOOT_ENV:'+k)
+    tag='HOST' if backend=='cpu' else 'NATIVE'
+    return dict(status=tag+'_BOOTSTRAP_MATCH' if not reasons else 'HOLD_'+tag+'_BOOTSTRAP',
                 executable=str(executable),prefix=str(prefix),expected_executable=str(expected),
                 expected_prefix=str(venv),expected_pythonpath=[str(p) for p in paths],
                 actual_pythonpath=actual,reasons=reasons,native_verified=False,runtime_authorized=False)
+
+
+def host_bootstrap_identity(root,*,executable,prefix,environ):
+    return _bootstrap_identity(root,executable=executable,prefix=prefix,environ=environ,backend='cpu')
+
+
+def native_bootstrap_identity(root,*,executable,prefix,environ):
+    """Read-only CUDA environment path check, not actual CUDA admission."""
+    return _bootstrap_identity(root,executable=executable,prefix=prefix,environ=environ,backend='cuda')
 
 
 def inventory():

@@ -84,7 +84,14 @@ def compiled_witness(mj, model):
     mass=float(sum(model.body_mass))
     if not math.isfinite(mass) or mass<=0:
         raise ValueError('mass')
+    pairs=[dict(geom1=int(model.pair_geom1[i]),geom2=int(model.pair_geom2[i]),
+                dim=int(model.pair_dim[i])) for i in range(model.npair)]
+    if any(min(p['geom1'],p['geom2'])<0 or max(p['geom1'],p['geom2'])>=model.ngeom for p in pairs):
+        raise ValueError('compiled contact pair identity')
     return dict(rows=rows,neutral=q,reset_envelope=envelope,geom_ids=geoms,mass=mass,
+                explicit_contact_pairs=pairs,geom_count=int(model.ngeom),
+                geom_contype=[int(v) for v in model.geom_contype],
+                geom_conaffinity=[int(v) for v in model.geom_conaffinity],
                 gravity=row(model.opt.gravity),timestep=float(model.opt.timestep),
                 compiled_schema_pass=True,reset_native_verified=False,runtime_authorized=False)
 
@@ -99,6 +106,8 @@ def cpu_reset_witness(mj, np, model, qpos, qvel):
     d.qpos[:]=qpos
     d.qvel[:]=qvel
     d.ctrl[:]=qpos[7:]
+    initial=dict(qpos=d.qpos.tolist(),qvel=d.qvel.tolist(),ctrl=d.ctrl.tolist(),
+                 act=d.act.tolist(),time=float(d.time),qacc_warmstart=d.qacc_warmstart.tolist())
     mj.mj_forward(model,d)
     contacts=[]
     for i in range(d.ncon):
@@ -119,5 +128,6 @@ def cpu_reset_witness(mj, np, model, qpos, qvel):
                              point=c.pos.tolist(),frame=frame.tolist(),
                              relative_velocity=relative.tolist(),tangent_speed=float(np.linalg.norm(tangent))))
     return dict(qpos=d.qpos.tolist(),qvel=d.qvel.tolist(),ctrl=d.ctrl.tolist(),contacts=contacts,
+                initial=initial,act=d.act.tolist(),qacc_warmstart=d.qacc_warmstart.tolist(),
                 qacc=d.qacc.tolist(),time=float(d.time),finite=bool(np.isfinite(d.qacc).all()),
                 numerical_approved=False,reset_feasibility_pass=None)

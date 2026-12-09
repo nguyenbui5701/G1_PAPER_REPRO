@@ -238,3 +238,18 @@ class ClosureTest(unittest.TestCase):
                 p=Path(d)/str(i)
                 rec=write_gae_evidence(p,[bad],max_bytes=10000)
                 with self.assertRaises(ValueError): read_compact_evidence(p,rec,**args)
+
+
+    def test_completed_native_phase_counts_fail_closed(self):
+        from .numerical_proposal import check_phase_counts
+        a=dict(control_transitions=512,resets=16,cpu_forwards=0,integrations=5120,
+               forwards=5648,optimizer_updates=0,committed_training_transitions=0)
+        self.assertTrue(check_phase_counts('N4',a)['count_schema_pass'])
+        for k,v in [('forwards',5649),('resets',15),('optimizer_updates',1),('integrations',5121)]:
+            with self.assertRaises(ValueError): check_phase_counts('N4',{**a,k:v})
+
+    def test_historical_seed_source_wrong_bytes_rejected(self):
+        from .numerical_proposal import historical_seed_floor,validate_seed_candidate
+        with self.assertRaises(ValueError): historical_seed_floor(b'fake',b'fake',b'fake')
+        with self.assertRaises(ValueError):
+            validate_seed_candidate(b'fake',b'fake',b'fake',{},[1001],expected_sources={})

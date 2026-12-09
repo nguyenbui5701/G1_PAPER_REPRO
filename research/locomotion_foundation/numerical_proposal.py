@@ -84,3 +84,109 @@ def lifecycle_fixtures():
                  dict(id='timeout_999',assignment_tick=499,episode_step=999,terminal_injected=False),
                  dict(id='ordinary',assignment_tick=17,episode_step=17,terminal_injected=False)])
     return tuple(rows)
+
+
+# Exact historical source references, not active authorization.
+HISTORICAL_ROOT_HEAD='6154ec35fd6ac4120c7166ebd452a81d868d3969'
+HISTORICAL_ROOT_BLOB='db6abdd916289ca4599798a1cbcf6d97ca06394a'
+HISTORICAL_MARKER=b'H4IARL_V1_SCPHC_R4B5_GO: '
+B5_SEED_SOURCE_BLOB='791dc358ff9cf1036fc7a3fae4ac26c2f7018401'
+MTR_SEED_SOURCE_BLOB='86ff92cdf06b3fd397ac871aa44c8c888a8b0b1e'
+
+
+def historical_seed_floor(root_bytes,b5_bytes,mtr_bytes):
+    """Rebuild minimum exclusion from exact historical source bytes.
+
+    Caller reads these through git show at the named historical commit or
+    exact blob. Never activate or reuse the old marker. Later/local manifests
+    remain mandatory; a minimum floor is NOT a complete admission registry.
+    """
+    import ast,hashlib,json
+    def pin(raw,expected):
+        if type(raw) is not bytes or hashlib.sha1(b'blob '+str(len(raw)).encode()+b'\0'+raw).hexdigest()!=expected:
+            raise ValueError('historical seed source identity')
+    pin(root_bytes,HISTORICAL_ROOT_BLOB)
+    pin(b5_bytes,B5_SEED_SOURCE_BLOB)
+    pin(mtr_bytes,MTR_SEED_SOURCE_BLOB)
+    lines=[l for l in root_bytes.splitlines() if l.startswith(HISTORICAL_MARKER)]
+    if len(lines)!=1:
+        raise ValueError('historical marker inventory')
+    marker=json.loads(lines[0][len(HISTORICAL_MARKER):])
+    def seeds(values,count):
+        if type(values) not in (tuple,list) or len(values)!=count or len(set(values))!=count or any(type(x) is not int or not 0<=x<2**32 for x in values):
+            raise ValueError('historical seed inventory')
+        return set(values)
+    old=marker['excluded_seeds']
+    if marker['registry_authority']!='OWNER_APPROVED_COMPLETE_DIAGNOSTIC_EXCLUSION' or old!=sorted(old):
+        raise ValueError('historical registry authority')
+    prior=seeds(old,149)
+    def constant(raw,name,n):
+        matches=[node.value for node in ast.parse(raw).body if isinstance(node,ast.Assign)
+                 and len(node.targets)==1 and isinstance(node.targets[0],ast.Name) and node.targets[0].id==name]
+        if len(matches)!=1: raise ValueError('seed constant '+name)
+        return seeds(ast.literal_eval(matches[0]),n)
+    extra=constant(b5_bytes,'SEEDS',2)|constant(mtr_bytes,'CAL',4)|constant(mtr_bytes,'VAL',4)
+    if len(extra)!=10 or prior&extra:
+        raise ValueError('historical exclusion overlap')
+    exclusion=sorted(prior|extra)
+    digest=hashlib.sha256(json.dumps(exclusion,separators=(',',':')).encode()).hexdigest()
+    return dict(excluded_seeds=exclusion,count=len(exclusion),sha256=digest,
+                complete=False,runtime_authorized=False)
+
+
+def validate_seed_candidate(root_bytes,b5_bytes,mtr_bytes,additional_sources,candidates,*,expected_sources):
+    """Prospective manifest composition; historical floor independently rebuilt.
+
+    additional_sources maps each prospectively required source ID to canonical
+    JSON bytes containing a seeds list. expected_sources is the separately
+    frozen complete source-ID -> SHA256 inventory. Empty is HELD.
+    """
+    import hashlib,json
+    floor=historical_seed_floor(root_bytes,b5_bytes,mtr_bytes)
+    def checked(values):
+        if type(values) is not list or not values or any(type(v) is not int or not 0<=v<2**32 for v in values) or len(set(values))!=len(values):
+            raise ValueError('seed list')
+        return set(values)
+    excluded=checked(floor['excluded_seeds'])
+    if len(excluded)!=159:
+        raise ValueError('historical floor receipt')
+    if type(expected_sources) is not dict or not expected_sources or set(expected_sources)!=set(additional_sources):
+        raise ValueError('additional source inventory held')
+    for name,raw in additional_sources.items():
+        if type(raw) is not bytes or hashlib.sha256(raw).hexdigest()!=expected_sources[name]:
+            raise ValueError('additional seed manifest digest')
+        doc=json.loads(raw)
+        if type(doc) is not dict or set(doc)!={'seeds'} or json.dumps(doc,sort_keys=True,separators=(',',':')).encode()!=raw:
+            raise ValueError('canonical additional seed manifest')
+        excluded.update(checked(doc['seeds']))
+    fresh=checked(candidates)
+    if fresh&excluded:
+        raise ValueError('candidate seed collision')
+    return dict(excluded_count=len(excluded),candidate_count=len(fresh),
+                excluded_sha256=hashlib.sha256(json.dumps(sorted(excluded),separators=(',',':')).encode()).hexdigest(),
+                candidate_sha256=hashlib.sha256(json.dumps(candidates,separators=(',',':')).encode()).hexdigest(),
+                disjoint=True,complete_registry_approved=False,runtime_authorized=False)
+
+
+def check_phase_counts(phase,actual):
+    """Reject overrun/misaccounting for a completed phase; not a live watchdog.
+
+    Counts must come from independently checked persisted event evidence.
+    A partial STOP receipt is separate and never accepted by this function.
+    """
+    table={r['phase']:r for r in integrated_native_caps()['phases']}
+    if phase not in table: raise ValueError('native phase')
+    cap=table[phase]
+    keys={'control_transitions','resets','cpu_forwards','integrations','forwards','optimizer_updates','committed_training_transitions'}
+    if type(actual) is not dict or set(actual)!=keys or any(type(v) is not int or v<0 for v in actual.values()):
+        raise ValueError('native phase counter schema')
+    n=actual['control_transitions']
+    if (n!=cap['control_transitions'] or actual['resets']>cap['reset_cap']
+        or actual['cpu_forwards']!=cap['cpu_forward_cap'] or actual['integrations']!=10*n
+        or actual['forwards']!=11*n+actual['resets']
+        or actual['optimizer_updates'] or actual['committed_training_transitions']):
+        raise ValueError('native phase count contract')
+    initial={'N1':8,'N2':0,'N3':12,'N4':16,'N5':8192}[phase]
+    if actual['resets']<initial:
+        raise ValueError('missing initial reset')
+    return dict(phase=phase,count_schema_pass=True,numerical_approved=False,runtime_authorized=False)
