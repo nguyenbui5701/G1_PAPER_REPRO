@@ -94,6 +94,7 @@ def integrated_screen(stage,tier,seeds,steady,transitions,gait):
     Raw gait measurements required for every complete steady trial. Thresholds
     for slip/transfer/smoothness remain unresolved, so no integrated PASS.
     """
+    seeds=tuple(seeds)
     result=replay_round(stage,tier,seeds,steady,transitions)
     expected={key for key,rows in steady.items() if steady_trial(key[0],rows)[0]=='complete'}
     if set(gait)-expected:

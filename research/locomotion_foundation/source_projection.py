@@ -63,9 +63,9 @@ def project_joystick(raw):
 
 # Additional held integration projection, separate from historical 12-anchor receipt.
 BINDING_ANCHORS = (
-    ("        \"lf0_assignment\": assignment,\n", "        \"lf0_assignment\": assignment,\n        \"lf0_used_command\": cmd,\n        \"lf0_slip\": jp.float32(0),\n        \"lf0_contact_valid\": jp.array(True),\n"),
+    ("        \"lf0_assignment\": assignment,\n", "        \"lf0_assignment\": assignment,\n        \"lf0_used_command\": cmd,\n        \"lf0_slip\": jp.float32(0),\n        \"lf0_contact_valid\": jp.array(True),\n        \"lf0_load_bw\": jp.zeros(2),\n        \"lf0_slip_by_foot\": jp.zeros(2),\n"),
     ("    state.info[\"motor_targets\"] = motor_targets\n", "    integrated_data = data\n    data = self._lf0_forward_view(integrated_data)\n    state.info[\"motor_targets\"] = motor_targets\n    state.info[\"lf0_used_command\"] = state.info[\"command\"]\n"),
-    ("    contact_filt = contact | state.info[\"last_contact\"]\n", "    slip, slip_valid = self._lf0_slip_witness(data)\n    state.info[\"lf0_slip\"] = slip\n    state.info[\"lf0_contact_valid\"] = slip_valid\n    contact_filt = contact | state.info[\"last_contact\"]\n"),
+    ("    contact_filt = contact | state.info[\"last_contact\"]\n", "    slip, slip_valid, load_bw, slip_by_foot = self._lf0_slip_witness(data)\n    state.info[\"lf0_slip\"] = slip\n    state.info[\"lf0_contact_valid\"] = slip_valid\n    state.info[\"lf0_load_bw\"] = load_bw\n    state.info[\"lf0_slip_by_foot\"] = slip_by_foot\n    contact_filt = contact | state.info[\"last_contact\"]\n"),
     ("        \"feet_slip\": self._cost_feet_slip(data, contact, info),", "        \"feet_slip\": info[\"lf0_slip\"],"),
     ("    state = state.replace(data=data, obs=obs, reward=reward, done=done)", "    state = state.replace(data=integrated_data, obs=obs, reward=reward, done=done)"),
 )

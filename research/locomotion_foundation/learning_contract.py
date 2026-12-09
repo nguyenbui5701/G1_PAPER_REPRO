@@ -95,7 +95,7 @@ def command_identity(expected, actor, critic, native, reward, next_expected, nex
     return all(row==expected for row in rows[1:5]) and next_actor==next_critic==next_expected
 
 
-def contact_slip_array(jp, active, load, foot_velocity, surface_velocity, normal, complete):
+def contact_slip_array(jp, active, load, foot_velocity, surface_velocity, normal, complete, *, per_foot=False):
     """Fixed [2, slots] contact witness; padded inactive rows are ignored.
 
     Contact IDs/geom pairs, actual solver normal loads, frame and completeness
@@ -128,7 +128,7 @@ def contact_slip_array(jp, active, load, foot_velocity, surface_velocity, normal
            & jp.all(load>=0) & jp.all(~active | ((norm>0)&jp.isfinite(norm)))
            & jp.all(jp.isfinite(speed)) & jp.all(~jp.any(active,axis=-1)|(total>0))
            & jp.isfinite(cost))
-    return cost,valid
+    return (cost,valid,average) if per_foot else (cost,valid)
 
 
 def block_continuity(previous, current):

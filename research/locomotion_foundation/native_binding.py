@@ -38,6 +38,8 @@ def mjx_contact_witness(jax, jp, support, model, data, geom_ids):
             if used.intersection(range(a,a+n)): raise ValueError('overlapping contact rows')
             used.update(range(a,a+n))
         address_ok.append(ok)
+    if int(model.opt.cone)!=0:
+        raise ValueError('LF0 flat pyramidal cone required')
     loads=jp.stack([support.contact_force(model,data,i)[0] if ok else jp.float32(0)
                     for i,ok in enumerate(address_ok)])
     bodies=jp.asarray(model.geom_bodyid)[g]
@@ -55,13 +57,22 @@ def mjx_contact_witness(jax, jp, support, model, data, geom_ids):
     f=jp.where(foot_first[...,None],v0[None,:,:],v1[None,:,:])
     s=jp.where(foot_first[...,None],v1[None,:,:],v0[None,:,:])
     normal=jp.broadcast_to(c.frame[:,0,:],f.shape)
-    complete=(jp.all(finite_geom)&jp.all(~active_geom|geom_ok)
+    frame=c.frame.reshape((data.ncon,3,3))
+    orthogonal=jp.all(jp.abs(frame@jp.swapaxes(frame,1,2)-jp.eye(3,dtype=jp.float32))<1e-4,axis=(1,2))
+    normal_up=jp.where(g[:,0]==floor,frame[:,0,2],-frame[:,0,2])
+    complete=(jp.all(~use|(orthogonal&(normal_up>.99)))&jp.all(finite_geom)&jp.all(~active_geom|geom_ok)
               &jp.all(~use|jp.asarray(address_ok))
               &jp.all(~use|jp.all(jp.isfinite(c.pos),axis=1))
               &jp.all(~use|(jp.asarray(dims)==3)))
     load=jp.broadcast_to(loads,active.shape)
-    slip,valid=contact_slip_array(jp,active,load,f,s,normal,complete)
-    return dict(active=active,load=jp.where(active,load,0),slip=slip,valid=valid)
+    slip,valid,by_foot=contact_slip_array(jp,active,load,f,s,normal,complete,per_foot=True)
+    mass=jp.sum(jp.asarray(model.body_mass))
+    gravity=jp.asarray(model.opt.gravity)
+    bw=mass*jp.abs(gravity[2])
+    valid=valid&jp.isfinite(bw)&(bw>0)&(gravity[0]==0)&(gravity[1]==0)&(gravity[2]<0)
+    load=jp.where(active,load,0)
+    return dict(active=active,load=load,load_bw=jp.sum(load,axis=1)/jp.where(bw>0,bw,1),
+                slip=slip,slip_by_foot=by_foot,valid=valid)
 
 
 def post_forward_witness(forward, model, integrated):
@@ -132,7 +143,7 @@ def bound_class(projected_cls, jax, jp, mj, mjx, support, stage, tier):
 
         def _lf0_slip_witness(self,data):
             w=mjx_contact_witness(jax,jp,support,self.mjx_model,data,self.lf0_model_witness['geom_ids'])
-            return w['slip'],w['valid']
+            return w['slip'],w['valid'],w['load_bw'],w['slip_by_foot']
 
         def _lf0_contact_slip(self,data,contact):
             return self._lf0_slip_witness(data)[0]
@@ -231,7 +242,13 @@ def collector_factory(jax,jp,types,env,lanes=8192,unroll=32):
             samples.append(types.Transition(observation=state.obs,action=action,
                          reward=terminal.reward,discount=(~closed).astype(jp.float32),
                          next_observation=terminal.obs,
-                         extras={'policy_extras':extras,'state_extras':{'truncation':timeout.astype(jp.float32)}}))
+                         extras={'policy_extras':extras,'state_extras':{'truncation':timeout.astype(jp.float32),
+                                  'lf0_command':before,'lf0_kind':state.info['lf0_assignment']['kind'],
+                                  'lf0_slot':state.info['lf0_assignment']['slot'],
+                                  'lf0_episode':episodes,'lf0_tick':state.info['lf0_assignment']['tick'],
+                                  'lf0_load_bw':terminal.info['lf0_load_bw'],
+                                  'lf0_slip_by_foot':terminal.info['lf0_slip_by_foot'],
+                                  'lf0_target':requested,'lf0_valid':witness}}))
             if bool(jp.any(closed)):
                 state,keys,episodes=reset_closed(terminal,keys,episodes,closed)
                 if not finite(state) or not bool(jp.all(~closed|reset_ok(state))):
