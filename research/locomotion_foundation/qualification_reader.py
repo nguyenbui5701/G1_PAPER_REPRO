@@ -1212,3 +1212,24 @@ def stagnation_review(blocks,limits):
     gain=max(scores[1:])-scores[0]
     return dict(status='STAGNATION_REVIEW_STOP' if gain<limits['stagnation_min_quality_gain_count'] else 'PROGRESS_MEASURED',
                 worst_motion_quality=scores,gain=gain,actual_next=None)
+
+
+def scientific_consecutive_screens(stage,tier,rounds,limits):
+    """Recompute two exact adjacent screens from raw inputs; no promotion."""
+    from .foundation_contract import MAX_BLOCKS
+    validate_scientific_limits(limits)
+    if len(rounds)!=2:raise ValueError('two integrated rounds')
+    blocks=[];snapshots=[];seed_sets=[];results=[]
+    for row in rounds:
+        if type(row) is not dict or set(row)!={'block','snapshot','seeds','steady','transitions','gait'}:
+            raise ValueError('round evidence schema')
+        b,h=row['block'],row['snapshot']
+        if type(b) is not int or not 2<=b<=MAX_BLOCKS[stage] or type(h) is not str or len(h)!=64 or any(c not in '0123456789abcdef' for c in h):
+            raise ValueError('round block/snapshot')
+        seeds=tuple(row['seeds'])
+        results.append(scientific_stage_screen(stage,tier,seeds,row['steady'],row['transitions'],row['gait'],limits))
+        blocks.append(b);snapshots.append(h);seed_sets.append(set(seeds))
+    if blocks[1]!=blocks[0]+1 or snapshots[0]==snapshots[1] or seed_sets[0]&seed_sets[1]:
+        raise ValueError('round continuity or reused seeds')
+    return dict(two_rounds_pass=all(r['screen_pass'] for r in results),rounds=results,
+                actual_next=None,numerical_approved=False)

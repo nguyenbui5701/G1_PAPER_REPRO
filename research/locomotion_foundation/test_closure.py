@@ -325,3 +325,11 @@ class ClosureTest(unittest.TestCase):
                          dict(a=1,b=dict(x=[2,3])))
         with self.assertRaises(ValueError):
             read_default_config('def default_config():\n  return unsafe()\n')
+
+
+    def test_native_loader_requires_actual_authority(self):
+        from .native_qualification import load_native
+        from unittest.mock import patch
+        with patch('research.locomotion_foundation.native_qualification.authorize',side_effect=ValueError('held')):
+            with self.assertRaisesRegex(ValueError,'held'):
+                load_native(Path('/not-a-runtime'),{})

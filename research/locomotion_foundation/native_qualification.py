@@ -557,7 +557,7 @@ def supervise(root):
     # Fixed one-use namespace. A STOP attempt is never removed to retry.
     out.mkdir(exist_ok=False)
     write_exclusive(out/'attempt.json',dict(authorization=auth,supervisor_pid=os.getpid()))
-    p=None;rc=None;error=None;decision=None
+    p=None;rc=None;error=None;decision=None;evidence_sha=None
     started=time.monotonic()
     deadline=started+res['deadline_seconds']
     try:
@@ -595,6 +595,8 @@ def supervise(root):
                 and decision.get('lf1_authorized') is False,'reader result')
         storage_check(out,res)
         require(time.monotonic()<deadline,'reader watchdog')
+        evidence_sha={name:sha(file_bytes(out/name,res['log_bytes'] if name.endswith('.log') else res['artifact_bytes']))
+                      for name in ('worker.log','reader.log','gpu.jsonl','producer.json','reader.json')}
     except BaseException as e:
         error=type(e).__name__+': '+str(e)
         raise
@@ -610,8 +612,7 @@ def supervise(root):
                      authorization=auth,worker_rc=rc,error=error,elapsed_seconds=time.monotonic()-started,
                      lf1_authorized=False)
         if decision is not None and error is None:
-            receipt['evidence_sha256']={name:sha(file_bytes(out/name,res['log_bytes'] if name.endswith('.log') else res['artifact_bytes']))
-                   for name in ('worker.log','reader.log','gpu.jsonl','producer.json','reader.json')}
+            receipt['evidence_sha256']=evidence_sha
         write_exclusive(out/'attempt_result.json',receipt)
         print(canon(receipt).decode(),flush=True)
 
@@ -694,7 +695,8 @@ def target_inventory(root,seed_root):
     """One read-only target evidence collection; ZERO native simulation/SGD."""
     from .source_inventory import host_bootstrap_identity
     from .source_projection import prepare_native_source,project_fixture_joystick,config_digest
-    from .numerical_proposal import TRACKED_SEED_FIELDS,extract_seed_manifest
+    from .numerical_proposal import (TRACKED_SEED_FIELDS,extract_seed_manifest,historical_seed_floor,
+                                    HISTORICAL_ROOT_HEAD,B5_SEED_SOURCE_BLOB,MTR_SEED_SOURCE_BLOB)
     from importlib import metadata
     root=Path(root).resolve(); seed_root=Path(seed_root).resolve()
     boot=host_bootstrap_identity(root,executable=sys.executable,prefix=sys.prefix,environ=os.environ)
@@ -712,6 +714,8 @@ def target_inventory(root,seed_root):
     for name in ('numpy','optax','flax','dm-env','ml-collections','chex','etils'):
         try:versions[name]=metadata.version(name)
         except metadata.PackageNotFoundError:versions[name]=None
+    floor=historical_seed_floor(git(root,'show',HISTORICAL_ROOT_HEAD+':G1_RESEARCH_RULES.md'),
+                               git(root,'cat-file','blob',B5_SEED_SOURCE_BLOB),git(root,'cat-file','blob',MTR_SEED_SOURCE_BLOB))
     tracked={}
     for name,fields in TRACKED_SEED_FIELDS.items():
         path=root/name
@@ -743,7 +747,7 @@ def target_inventory(root,seed_root):
                 source_tree=git(root,'rev-parse','HEAD^{tree}').decode().strip(),bootstrap=boot,
                 source_inventory=prepared['inventory'],fixture_projection_sha256=sha(projected.encode()),
                 config_sha256=config_digest(config),effective_config=config,extra_modules=extra,
-                extra_modules_missing=missing,versions=versions,tracked_seed_sources=tracked,
+                extra_modules_missing=missing,versions=versions,tracked_seed_sources=tracked,historical_seed_floor=floor,
                 local_seed_root=str(seed_root),local_manifest_candidates=candidates,local_inventory_truncated=truncated,
                 gpu_identity=gpu,gpu_identity_error=gpu_error,numerical_approved=False,
                 runtime_authorized=False,optimizer_updates=0,committed_training_transitions=0)
