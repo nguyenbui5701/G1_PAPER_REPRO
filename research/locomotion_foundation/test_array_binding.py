@@ -1,5 +1,11 @@
 """Pure JAX array fixtures on CPU. No model import, simulator or SGD."""
+import hashlib
+import json
+import os
+import sys
 import unittest
+from pathlib import Path
+from types import ModuleType
 from types import SimpleNamespace
 from .native_binding import mjx_contact_witness,fresh_boundary
 from .learning_contract import command_hooks,residual_array
@@ -8,10 +14,27 @@ from .learning_contract import command_hooks,residual_array
 class ArrayBindingTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
+        # Reuse only the pinned R4 process-local compatibility shim, never
+        # the historical trainer, launcher, markers, or native dispatcher.
+        if os.environ.get('JAX_PLATFORMS')!='cpu' or 'jax' in sys.modules or 'jaxlib' in sys.modules:
+            raise RuntimeError('LF0 requires a fresh explicit CPU test process')
+        root=Path(__file__).resolve().parents[2]
+        shim=root.parent/'G1_M4_0_G1_PPO_ONE_UPDATE_SMOKE_V1'/'nvcc_compat.py'
+        raw=shim.read_bytes()
+        digest=hashlib.sha256(raw).hexdigest()
+        if digest!='c92cd0f79e04acc409c4d0d52c7b1cc2c5b71822aafbd1e4d957a949f5044e8f':
+            raise RuntimeError('LF0 NVCC compatibility source identity')
+        module=ModuleType('lf0_pinned_nvcc_compat')
+        module.__file__=str(shim)
+        exec(compile(raw,str(shim),'exec'),module.__dict__)
+        receipt=module.apply()
+        print('LF0_NVCC_COMPAT',json.dumps(dict(shim_sha256=digest,receipt=receipt),sort_keys=True),flush=True)
         import jax
+        import jaxlib
         import jax.numpy as jp
-        if jax.default_backend()!='cpu':
-            raise RuntimeError('host array fixtures require explicit CPU backend')
+        if jax.__version__!= '0.4.35' or jaxlib.__version__!='0.4.35' or jax.default_backend()!='cpu':
+            raise RuntimeError('LF0 pinned CPU backend mismatch')
+        print('LF0_CPU_PIN_PASS',jax.__version__,jaxlib.__version__,jax.devices(),flush=True)
         cls.jax,cls.jp=jax,jp
 
     def test_fresh_boundary_metadata(self):
