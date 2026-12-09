@@ -27,3 +27,18 @@ class LearningContractTest(unittest.TestCase):
         self.assertTrue(block_continuity(a,b))
         for field,value in [('parent','d'*64),('lineage','e'*64),('env_steps',9961471),('optimizer_updates',0)]:
             self.assertFalse(block_continuity(a,{**b,field:value}))
+
+    def test_gae_boundary_replay(self):
+        from .learning_contract import gae_reference
+        kw=dict(discount=.98,lambda_=.95,reward_scaling=.1)
+        vs,adv=gae_reference([10.,20.],[0.,0.],100.,[False,True],[False,False],**kw)
+        self.assertAlmostEqual(vs[0],1+.98*.95*2)
+        self.assertAlmostEqual(adv[0],1+.98*2)
+        self.assertEqual(vs[1],2.)
+        self.assertEqual(adv[1],2.)
+        vs,adv=gae_reference([10.,20.],[0.,3.],100.,[False,False],[False,True],**kw)
+        self.assertEqual(vs[1],3.)
+        self.assertEqual(adv[1],0.)
+        self.assertAlmostEqual(adv[0],1+.98*3)
+        with self.assertRaises(ValueError):
+            gae_reference([1.],[0.],0.,[True],[True],**kw)

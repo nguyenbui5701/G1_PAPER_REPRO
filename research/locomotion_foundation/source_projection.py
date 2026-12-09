@@ -61,6 +61,36 @@ def project_joystick(raw):
     return source
 
 
+
+PPO_SHA256 = 'e20613d42bf0868a13003e0312998816cc8d3593bb5ccaf9f1d070fd09c44bd7'
+PPO_AUDIT_ANCHORS = (
+    "policy=ppo_network.policy_network.init(key_policy)",
+    "value=ppo_network.value_network.init(key_value)",
+    "optimizer_state=optimizer.init(init_params)",
+    "normalizer_params=running_statistics.init_state(",
+    "env_steps=0,",
+    "restore_checkpoint_path is not None",
+    "normalizer_params = running_statistics.update(",
+    "length=num_updates_per_batch,",
+    "(training_state, state, _), loss_metrics = jax.lax.scan(",
+)
+
+
+def audit_ppo(raw):
+    """Pin and compile the unmodified upstream trainer; not a scratch route."""
+    if type(raw) is not bytes or hashlib.sha256(raw).hexdigest()!=PPO_SHA256:
+        raise ValueError('PPO source identity')
+    source=raw.decode('utf-8')
+    for anchor in PPO_AUDIT_ANCHORS:
+        if source.count(anchor)!=1:
+            raise ValueError('PPO audit anchor: '+anchor)
+    ast.parse(source)
+    compile(source,'<pinned-ppo-audit>','exec')
+    return dict(source_sha256=PPO_SHA256,anchor_count=len(PPO_AUDIT_ANCHORS),
+                restore_path_present=True,actual_scratch_route=False,
+                normalization_before_sgd=True,epoch_inner_key_discarded=True)
+
+
 def review_installed():
     spec = PathFinder.find_spec('mujoco_playground', sys.path)
     if spec is None or not spec.origin:
@@ -68,7 +98,11 @@ def review_installed():
     path = Path(spec.origin).resolve().parent / '_src/locomotion/g1/joystick.py'
     raw = path.read_bytes()
     source = project_joystick(raw)
-    return dict(status='HELD_SOURCE_PROJECTION_ONLY', source_sha256=JOYSTICK_SHA256,
+    br = PathFinder.find_spec('brax', sys.path)
+    if br is None or not br.origin:
+        raise ValueError('Brax source missing')
+    ppo = audit_ppo((Path(br.origin).resolve().parent / 'training/agents/ppo/train.py').read_bytes())
+    return dict(ppo_audit=ppo,status='HELD_SOURCE_PROJECTION_ONLY', source_sha256=JOYSTICK_SHA256,
                 projected_sha256=hashlib.sha256(source.encode()).hexdigest(),
                 anchor_count=len(ANCHORS), missing_bindings=['assignment','advance','targets','contact_slip','fresh_reset_wrapper'],
                 native_verified=False,numerical_approved=False,runtime_authorized=False)

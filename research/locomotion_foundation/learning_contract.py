@@ -149,3 +149,33 @@ def block_continuity(previous, current):
             and previous['snapshot']!=current['snapshot'] and current['block']==previous['block']+1
             and current['env_steps']-previous['env_steps']==9961472
             and current['optimizer_updates']-previous['optimizer_updates']==1520)
+
+
+def gae_reference(rewards, values, bootstrap, termination, truncation, *, discount, lambda_, reward_scaling):
+    """Independent scalar host replay of pinned Brax compute_gae (one lane).
+
+    No normalization or optimizer update; float64 arithmetic is diagnostic.
+    Truncation masks the delta and advantage exactly as the pinned source.
+    """
+    n=len(rewards)
+    if n<1 or any(len(x)!=n for x in (values,termination,truncation)):
+        raise ValueError('GAE shape')
+    if any(type(x) is not bool for x in (*termination,*truncation)) or any(a and b for a,b in zip(termination,truncation)):
+        raise ValueError('boundary identity')
+    scalars=(*rewards,*values,bootstrap,discount,lambda_,reward_scaling)
+    if any(type(x) not in (int,float) or not math.isfinite(x) for x in scalars) or not 0<=discount<=1 or not 0<=lambda_<=1 or reward_scaling<=0:
+        raise ValueError('GAE domain')
+    scaled=[x*reward_scaling for x in rewards]
+    vs=[0.0]*n
+    acc=0.0
+    for i in range(n-1,-1,-1):
+        mask=not truncation[i]
+        alive=not termination[i]
+        nxt=values[i+1] if i+1<n else bootstrap
+        delta=(scaled[i]+discount*alive*nxt-values[i])*mask
+        acc=delta+discount*alive*mask*lambda_*acc
+        vs[i]=values[i]+acc
+    adv=[(scaled[i]+discount*(not termination[i])*(vs[i+1] if i+1<n else bootstrap)-values[i])*(not truncation[i]) for i in range(n)]
+    if any(not math.isfinite(x) for x in (*vs,*adv)):
+        raise ValueError('nonfinite GAE')
+    return tuple(vs),tuple(adv)

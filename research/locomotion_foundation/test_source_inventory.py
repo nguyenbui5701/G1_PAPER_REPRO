@@ -33,7 +33,7 @@ class InventoryTest(unittest.TestCase):
             (root/'second').mkdir()
             p=root/'first'/'a.xml'
             p.write_bytes(b'abc')
-            blob=hashlib.sha1(b'blob 3\\0abc').hexdigest()
+            blob=hashlib.sha1(b'blob 3\0abc').hexdigest()
             groups=(('first','*.xml',{'a.xml':(blob,3)}),('second','*',{}))
             self.assertEqual(asset_inventory(root,groups)['status'],'ASSET_SOURCE_MATCH')
             (root/'second'/'a.xml').write_bytes(b'abc')

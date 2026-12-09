@@ -20,3 +20,10 @@ class SourceProjectionTest(unittest.TestCase):
         self.assertEqual(len({a for a,b in ANCHORS}), 12)
         self.assertTrue(all(a != b for a,b in ANCHORS))
         self.assertIn('jp.abs(cmd[1]) > 0.1', ANCHORS[10][1])
+
+
+    def test_ppo_wrong_source(self):
+        from .source_projection import audit_ppo, PPO_AUDIT_ANCHORS
+        self.assertEqual(len(PPO_AUDIT_ANCHORS),9)
+        with self.assertRaises(ValueError):
+            audit_ppo(b'def train(): pass')
