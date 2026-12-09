@@ -45,4 +45,28 @@ class TestPrivateGraph(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError,'EXECUTION_HELD'):ns['worker']()
     def test_worker_no_hold(self):
         with self.assertRaisesRegex(ValueError,'WORKER_LOAD_HOLD'):g.bind_worker_load('def worker():\n'+g.WORKER_LOAD)
+    @unittest.skipUnless(__import__('os').environ.get('R4_EXACT_REPO_ROOT') and
+                         __import__('os').environ.get('R4_JOYSTICK_SOURCE') and
+                         __import__('os').environ.get('R4_BRAX_TRAIN_SOURCE'),
+                         'exact target source checkout not available')
+    def test_exact_held_namespace(self):
+        # Static-only, isolated interpreter before importing JAX/MuJoCo.
+        import os, subprocess, sys
+        from pathlib import Path
+        root=Path(os.environ['R4_EXACT_REPO_ROOT']).resolve()
+        script="""from pathlib import Path
+import os,sys
+from research.active_recovery import scphc_r4_private_graph as g
+root=Path(os.environ['R4_EXACT_REPO_ROOT']).resolve()
+ns,sources,evidence=g.held_repair_namespace(root,Path(os.environ['R4_JOYSTICK_SOURCE']).read_text())
+generated,_=ns['ptr_clear_lat_guarded_generated_source'](Path(os.environ['R4_BRAX_TRAIN_SOURCE']).read_bytes())
+assert g.GEN_BIND in generated and g.GEN_IMPORT not in generated
+assert evidence['production_authorized'] is False and evidence['native_authorized'] is False
+assert not any(k.split('.')[0] in ('jax','mujoco','brax','flax') for k in sys.modules)
+assert ns['r4_constructor_context'].environment is None
+print('R4_EXACT_PRIVATE_NAMESPACE_HELD_PASS')
+"""
+        p=subprocess.run([sys.executable,'-c',script],cwd=root,capture_output=True,text=True,timeout=120)
+        self.assertEqual(p.returncode,0,p.stdout+p.stderr)
+        self.assertIn('R4_EXACT_PRIVATE_NAMESPACE_HELD_PASS',p.stdout)
 if __name__=='__main__':unittest.main()
