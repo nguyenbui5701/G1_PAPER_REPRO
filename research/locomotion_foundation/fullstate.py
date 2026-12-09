@@ -60,3 +60,59 @@ def restore_snapshot(serialization,template,path,receipt):
     if serialization.to_bytes(state)!=raw:
         raise ValueError('typed roundtrip mismatch')
     return state
+
+
+def compare_actual_trees(jax,np,reference,candidate):
+    """Compare actual typed leaves and static structure; no tolerance selected.
+
+    Works for host arrays and device arrays; caller provides pinned libraries.
+    A dtype/shape/static mismatch is always an error. Numeric tolerance and
+    expected inventory must come from a later approved contract.
+    """
+    a,sa=jax.tree_util.tree_flatten_with_path(reference)
+    b,sb=jax.tree_util.tree_flatten_with_path(candidate)
+    if sa!=sb or len(a)!=len(b) or not a:
+        raise ValueError('fullstate pytree structure')
+    rows=[]
+    for (pa,va),(pb,vb) in zip(a,b):
+        if pa!=pb:
+            raise ValueError('fullstate leaf path')
+        x,y=np.asarray(va),np.asarray(vb)
+        if x.dtype!=y.dtype or x.shape!=y.shape or x.dtype.kind not in 'biufc':
+            raise ValueError('fullstate leaf schema '+str(pa))
+        if not np.isfinite(x).all() or not np.isfinite(y).all():
+            raise ValueError('fullstate nonfinite '+str(pa))
+        exact=bool(np.array_equal(x,y))
+        if x.dtype.kind in 'fc':
+            # Compute diagnostic difference in wide host dtype.
+            wide=np.complex128 if x.dtype.kind=='c' else np.float64
+            error=float(np.max(np.abs(x.astype(wide)-y.astype(wide)))) if x.size else 0.
+            if not __import__('math').isfinite(error):
+                raise ValueError('fullstate error overflow')
+        else:
+            if not exact: raise ValueError('fullstate discrete mismatch '+str(pa))
+            error=0.
+        rows.append(dict(path=jax.tree_util.keystr(pa),shape=list(x.shape),
+                         dtype=str(x.dtype),exact=exact,max_abs_error=error))
+    return dict(leaves=rows,exact=all(r['exact'] for r in rows),comparison_pass=None)
+
+
+def verify_device_roundtrip(jax,np,serialization,template,path,receipt,device):
+    """Zero-step snapshot roundtrip and actual device-leaf identity.
+
+    Uses existing typed snapshot, no reset or extra native rollout.
+    Never grants a production parent or changes counters.
+    """
+    state=verify_initial_snapshot(serialization,template,path,receipt)
+    restored=jax.device_put(state,device)
+    jax.block_until_ready(restored)
+    # device_put converts Python counter leaves to arrays. Preserve the exact
+    # host counter schema, while checking all actual values against template.
+    for k in ('rollouts','env_steps','optimizer_updates'):
+        if int(restored[k])!=template[k]:
+            raise ValueError('device counters')
+        restored[k]=template[k]
+    witness=compare_actual_trees(jax,np,template,restored)
+    if not witness['exact']:
+        raise ValueError('device fullstate roundtrip')
+    return restored,witness

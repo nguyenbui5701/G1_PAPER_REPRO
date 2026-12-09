@@ -195,3 +195,46 @@ class ClosureTest(unittest.TestCase):
         fn=next(n for n in ast.walk(tree) if isinstance(n,ast.FunctionDef) and n.name=='audit_rollout')
         names={n.attr for n in ast.walk(fn) if isinstance(n,ast.Attribute)}
         self.assertFalse(names.intersection({'update','apply_updates','value_and_grad'}))
+
+
+    def test_integrated_native_proposal_accounting(self):
+        from .numerical_proposal import integrated_native_caps,lifecycle_fixtures
+        p=integrated_native_caps()
+        self.assertEqual(p['totals'],dict(control_transitions=262684,reset_cap=270896,
+                         cpu_forward_cap=8,integration_cap=2626840,forward_cap=3160420))
+        self.assertEqual(len(lifecycle_fixtures()),12)
+        self.assertEqual(sum(x['terminal_injected'] for x in lifecycle_fixtures()),1)
+        self.assertFalse(p['runtime_authorized'])
+
+    def test_independent_range_replay(self):
+        from .qualification_reader import replay_physical_ranges,COMPACT_AXES
+        m=[dict(control_range=(-1.,1.),joint_range=(-1.,1.),actuator_force_range=(0.,0.),
+                actuator_force_limited=False,joint_force_range=(-2.,2.)) for _ in range(29)]
+        sample={k:[0.]*29 for k in (*COMPACT_AXES,'ctrl','qpos','requested_force',
+                                  'actuator_force','joint_applied_force','transmission_force')}
+        sample['ctrl'][0]=1.5
+        sample['ctrl_excess'][0]=.5
+        sample['requested_force'][0]=100.
+        self.assertEqual(replay_physical_ranges(sample,m),0.)
+        sample['ctrl_excess'][0]=0.
+        self.assertEqual(replay_physical_ranges(sample,m),.5)
+
+    def test_compact_reader_rejects_bad_lineage_and_counts(self):
+        from .qualification_reader import read_compact_evidence,write_gae_evidence,COMPACT_AXES
+        meta=dict(lf0_kind=[0],lf0_slot=[0],lf0_tick=[0],lf0_episode=[0],
+                  lf0_closed=[False],lf0_terminal=[False],truncation=[0.],
+                  lf0_successor_episode=[0],lf0_successor_tick=[1],lf0_valid=[True])
+        row=dict(tick=0,lanes=1,meta=meta,command=[[0.,0.,0.]],next_command=[[0.,0.,0.]],
+                 successor_command=[[0.,0.,0.]],discount=[1.],maxima={k:[0.]*29 for k in COMPACT_AXES},
+                 counts={k:[0]*29 for k in COMPACT_AXES},contacts=dict(foot_foot_ticks=0,other_contact_ticks=0),substeps=10)
+        with tempfile.TemporaryDirectory() as d:
+            args=dict(stage='LF1',tier=0,lanes=1,unroll=1,max_bytes=10000)
+            p=Path(d)/'compact'
+            rec=write_gae_evidence(p,[row],max_bytes=10000)
+            self.assertEqual(read_compact_evidence(p,rec,**args)['rows'],1)
+            self.assertIsNone(read_compact_evidence(p,rec,**args)['integrated_pass'])
+            for i,bad in enumerate(({**row,'meta':{**meta,'lf0_successor_tick':[0]}},
+                                  {**row,'counts':{**row['counts'],'ctrl_excess':[1]+[0]*28}})):
+                p=Path(d)/str(i)
+                rec=write_gae_evidence(p,[bad],max_bytes=10000)
+                with self.assertRaises(ValueError): read_compact_evidence(p,rec,**args)

@@ -416,7 +416,33 @@ def collector_factory(jax,jp,types,env,lanes=8192,unroll=32, *, qualification_on
             successor['lf0_successor_episode']=episodes
             successor['lf0_successor_tick']=state.info['lf0_assignment']['tick']
             successor['lf0_successor_command']=state.info['command']
+            if env.lf0_raw_trace:
+                successor['lf0_successor_observation']=state.obs
         data=jax.tree_util.tree_map(lambda *xs:jp.stack(xs,axis=1),*samples)
         return dict(state=state,reset_keys=keys,episodes=episodes),data,jp.stack(witnesses,axis=1)
 
     return init,collect
+
+
+def paired_euler_states(jax,jp,mjx_step,forward,euler,model,start,target,sample):
+    """N2 held primitive: two paths from ONE immutable full data pytree.
+
+    20 integrations, 22 logical forwards total. No reset or CPU calls.
+    Caller must bind pinned function origins and separate runtime authority.
+    Return both actual trees; never infer parity from producer labels.
+    """
+    if target.shape!=(29,) or target.dtype!=jp.float32:
+        raise ValueError('N2 target schema')
+    if not bool(jp.all(jp.isfinite(target))):
+        raise ValueError('N2 target finite')
+    bounds=jp.asarray(model.actuator_ctrlrange)
+    if not bool(jp.all((target>=bounds[:,0])&(target<=bounds[:,1]))):
+        raise ValueError('N2 target range')
+    original=start
+    for _ in range(10):
+        original=mjx_step(model,original.replace(ctrl=target))
+    measured,trace=euler_step_evidence(jax,jp,forward,euler,model,start,target,10,
+                                       sample,qualification_only=True)
+    return dict(original=original,instrumented=measured,
+                original_view=forward(model,original),
+                instrumented_view=forward(model,measured),substeps=trace)

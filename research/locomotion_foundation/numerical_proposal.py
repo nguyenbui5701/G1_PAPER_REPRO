@@ -43,6 +43,8 @@ def proposal():
                 budgets=[dict(stage=s,tier=t,**proposed_budget(s,t)) for s,t in stages],
                 native_rollout_proposals=[rollout_qualification_caps(16,32,raw_trace=True),
                                           rollout_qualification_caps(8192,32,raw_trace=False)],
+                integrated_native_proposal=integrated_native_caps(),
+                lifecycle_fixtures=lifecycle_fixtures(),
                 native_rollout_note='Separate single fresh read-only audits; full-shape uses compact evidence, not SGD. Scripted reset/contact/CPU-MJX parity budgets additional and HELD.',
                 unresolved=['native_reset_feasibility','native_contact_and_same_state_parity',
                             'actual_float32_logprob_and_action_tolerances','gait_slip_transfer_smoothness_thresholds',
@@ -50,3 +52,35 @@ def proposal():
                             'GPU_peak_time_and_fullstate_storage','independent_actual_evidence_reader','native_euler_substep_parity_and_force_demand_semantics',
                             'GAE_native_reference_tolerance_and_audit_lane_budget',
                             'owner_numerical_approval','distinct_runtime_GO'])
+
+
+def integrated_native_caps():
+    """Exact N1–N5 proposal arithmetic, not a numerical or runtime approval.
+
+    N3 uses metadata-only scripted fixtures, including injected terminal if
+    needed; no extra physical terminal construction or unbudgeted replay.
+    """
+    phases=[
+        dict(phase='N1',control_transitions=0,reset_cap=8,cpu_forward_cap=8),
+        dict(phase='N2',control_transitions=16,reset_cap=0,cpu_forward_cap=0),
+        dict(phase='N3',control_transitions=12,reset_cap=24,cpu_forward_cap=0),
+        dict(phase='N4',control_transitions=512,reset_cap=528,cpu_forward_cap=0),
+        dict(phase='N5',control_transitions=262144,reset_cap=270336,cpu_forward_cap=0)]
+    for row in phases:
+        n=row['control_transitions']
+        row.update(integration_cap=10*n,forward_cap=11*n+row['reset_cap'])
+    keys=('control_transitions','reset_cap','cpu_forward_cap','integration_cap','forward_cap')
+    return dict(phases=phases,totals={k:sum(r[k] for r in phases) for k in keys},
+                optimizer_updates=0,committed_training_transitions=0,
+                numerical_approved=False,runtime_authorized=False)
+
+
+def lifecycle_fixtures():
+    """Prospective metadata fixture IDs, not seeds or physical outcomes."""
+    rows=[dict(id='assignment_'+str(t),assignment_tick=t,episode_step=t,
+               terminal_injected=False) for t in (99,100,124,125,299,300,324,325)]
+    rows.extend([dict(id='refresh_499',assignment_tick=499,episode_step=499,terminal_injected=False),
+                 dict(id='terminal_499',assignment_tick=499,episode_step=499,terminal_injected=True),
+                 dict(id='timeout_999',assignment_tick=499,episode_step=999,terminal_injected=False),
+                 dict(id='ordinary',assignment_tick=17,episode_step=17,terminal_injected=False)])
+    return tuple(rows)

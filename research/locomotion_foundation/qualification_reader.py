@@ -159,6 +159,9 @@ def write_rollout_evidence(path,data,*,lanes,unroll,max_bytes):
             rows.append(dict(lane=i,index=t,reward=select(data.reward,i,t),
                              discount=select(data.discount,i,t),
                              action=select(data.action,i,t),
+                             policy_extras=select(data.extras['policy_extras'],i,t),
+                             observation=select(data.observation,i,t),
+                             next_observation=select(data.next_observation,i,t),
                              actor_command=data.observation['state'][i,t,9:12].tolist(),
                              critic_command=data.observation['privileged_state'][i,t,9:12].tolist(),
                              next_actor_command=data.next_observation['state'][i,t,9:12].tolist(),
@@ -168,7 +171,7 @@ def write_rollout_evidence(path,data,*,lanes,unroll,max_bytes):
 
 
 def read_rollout_evidence(path,receipt,*,stage,tier,lanes,unroll,max_bytes,expected_terms,
-                          command_tolerance=1e-7,reward_tolerance=None):
+                          command_tolerance=1e-7,reward_tolerance=None,model_rows=None):
     """Independent bounded trace replay: identity, raw substep aggregation, reward.
 
     Does not establish native solver parity, actual collision completeness,
@@ -204,9 +207,12 @@ def read_rollout_evidence(path,receipt,*,stage,tier,lanes,unroll,max_bytes,expec
     peak_reward_error=0.
     physical=[]
     previous=None
+    previous_obs=None
+    peak_action_error=0.
+    peak_range_error=0.
     for index,row in enumerate(rows):
         i,t=divmod(index,unroll)
-        if type(row) is not dict or set(row)!={'lane','index','reward','discount','action','actor_command','critic_command','next_actor_command','next_critic_command','extras'}:
+        if type(row) is not dict or set(row)!={'lane','index','reward','discount','action','policy_extras','observation','next_observation','actor_command','critic_command','next_actor_command','next_critic_command','extras'}:
             raise ValueError('rollout row schema')
         if type(row['lane']) is not int or type(row['index']) is not int or (row['lane'],row['index'])!=(i,t):
             raise ValueError('rollout row identity')
@@ -253,18 +259,41 @@ def read_rollout_evidence(path,receipt,*,stage,tier,lanes,unroll,max_bytes,expec
         previous=(succ_ep,succ_tick,successor,(kind,slot) if not closed and tick<499 else None)
         if ex['lf0_valid'] is not True or any(abs(x)>1 for x in vector(row['action'],29)):
             raise ValueError('rollout validity/action')
+        policy=row['policy_extras']
+        if type(policy) is not dict or set(policy)!={'raw_action','log_prob'}:
+            raise ValueError('raw policy schema')
+        raw=vector(policy['raw_action'],29)
+        if type(policy['log_prob']) not in (int,float) or not math.isfinite(policy['log_prob']):
+            raise ValueError('raw logprob')
+        peak_action_error=max(peak_action_error,max(abs(math.tanh(a)-b) for a,b in zip(raw,row['action'])))
+        for obs,cmd in ((row['observation'],command),(row['next_observation'],next_cmd),(ex['lf0_successor_observation'],successor)):
+            if type(obs) is not dict or set(obs)!={'state','privileged_state'}:
+                raise ValueError('full observation schema')
+            if vector(obs['state'],103)[9:12]!=cmd or vector(obs['privileged_state'],216)[9:12]!=cmd:
+                raise ValueError('full observation command')
+        if t and row['observation']!=previous_obs:
+            raise ValueError('full successor observation mismatch')
+        previous_obs=ex['lf0_successor_observation']
+        if not closed and previous_obs!=row['next_observation']:
+            raise ValueError('live full successor mismatch')
         target=vector(ex['lf0_target'],29)
         substeps=replay_substeps(ex['lf0_substeps'])
         if any(v!=target for v in ex['lf0_substeps']['trace']['ctrl']):
             raise ValueError('substep target identity')
         if vector(ex['lf0_physical']['ctrl'],29)!=target:
             raise ValueError('endpoint target identity')
+        if model_rows is not None:
+            for k in range(10):
+                peak_range_error=max(peak_range_error,replay_physical_ranges({name:values[k] for name,values in ex['lf0_substeps']['trace'].items()},model_rows))
+            peak_range_error=max(peak_range_error,replay_physical_ranges(ex['lf0_physical'],model_rows))
         physical.append(substeps)
         reward=replay_reward_terms(ex['lf0_reward_scaled_terms'],row['reward'],expected_terms,tolerance=reward_tolerance)
         peak_reward_error=max(peak_reward_error,reward['error'])
         resets+=int(closed)
     return dict(rows=len(rows),initial_resets=lanes,fresh_resets=resets,
                 physics_integrations=10*len(rows),logical_forwards=11*len(rows)+lanes+resets,
+                peak_action_error=peak_action_error,logprob_independently_replayed=False,
+                peak_range_error=None if model_rows is None else peak_range_error,
                 peak_reward_error=peak_reward_error,reward_comparison_pass=None if reward_tolerance is None else peak_reward_error<=reward_tolerance,
                 physical=physical,integrated_pass=None,numerical_approved=False,runtime_authorized=False)
 
@@ -363,3 +392,209 @@ def integrated_screen(stage,tier,seeds,steady,transitions,gait):
     result['mirror_screen_proposed']=all(v<=.05 for v in result['mirror_gap'].values())
     result['integrated_pass']=None
     return result
+
+
+def replay_physical_ranges(sample,model_rows):
+    """Independently reconstruct six excess families in binary32.
+
+    Raw demand/transmission values are inputs, not independently reconstructed
+    torques; model identity and contact/force parity remain separate gates.
+    """
+    import struct
+    def f32(x):
+        return struct.unpack('f',struct.pack('f',x))[0]
+    if len(model_rows)!=29:
+        raise ValueError('physical model axis count')
+    families=(('ctrl','control_range','ctrl_excess'),
+              ('qpos','joint_range','joint_excess'),
+              ('requested_force','actuator_force_range','requested_force_excess'),
+              ('actuator_force','actuator_force_range','applied_force_excess'),
+              ('joint_applied_force','joint_force_range','joint_applied_excess'),
+              ('transmission_force','joint_force_range','transmission_force_excess'))
+    peak=0.
+    for raw,bound,reported in families:
+        for key in (raw,reported):
+            if (len(sample[key])!=29 or any(type(x) not in (float,int) or not math.isfinite(x) for x in sample[key])):
+                raise ValueError('physical vector '+key)
+        for i,row in enumerate(model_rows):
+            lo,hi=map(f32,row[bound])
+            if not math.isfinite(lo) or not math.isfinite(hi) or lo>hi:
+                raise ValueError('physical bounds')
+            if type(row['actuator_force_limited']) is not bool:
+                raise ValueError('physical limit flag')
+            x=f32(sample[raw][i])
+            expected=max(0.,f32(lo-x),f32(x-hi))
+            if bound=='actuator_force_range' and not row['actuator_force_limited']:
+                expected=0.
+            if sample[reported][i]<0:
+                raise ValueError('negative reported excess')
+            peak=max(peak,abs(expected-sample[reported][i]))
+    return peak
+
+
+COMPACT_AXES=('ctrl_excess','joint_excess','requested_force_excess',
+              'applied_force_excess','joint_applied_excess','transmission_force_excess')
+COMPACT_META=('lf0_kind','lf0_slot','lf0_tick','lf0_episode','lf0_closed',
+              'lf0_terminal','truncation','lf0_successor_episode','lf0_successor_tick',
+              'lf0_valid')
+
+
+def write_compact_evidence(path,np,data,*,lanes,unroll,max_bytes):
+    """Bounded N5 persisted lane lifecycle plus per-tick per-axis aggregates.
+
+    No raw ten-substep traces, no simulation/replay. Independent reader cannot
+    recover discarded per-lane physical magnitudes; N4 raw parity is mandatory.
+    """
+    from .numerical_proposal import rollout_qualification_caps
+    rollout_qualification_caps(lanes,unroll,raw_trace=False)
+    if data.reward.shape!=(lanes,unroll):
+        raise ValueError('compact rollout shape')
+    ex=data.extras['state_extras']
+    sub=ex['lf0_substeps']
+    if 'trace' in sub:
+        raise ValueError('compact mode contains raw trace')
+    rows=[]
+    for t in range(unroll):
+        def lane(v):
+            a=np.asarray(v[:,t])
+            if a.shape[0]!=lanes or not np.isfinite(a).all():
+                raise ValueError('compact array')
+            return a
+        count=lane(sub['count'])
+        finite=lane(sub['finite'])
+        if count.shape!=(lanes,) or finite.shape!=(lanes,) or not (count==10).all() or not finite.all():
+            raise ValueError('compact substep coverage')
+        maxima,counts={},{}
+        for k in COMPACT_AXES:
+            m=lane(sub['maxima'][k])
+            c=lane(sub['positive_counts'][k])
+            if (m.shape!=(lanes,29) or c.shape!=(lanes,29)
+                or c.dtype.kind not in 'iu' or (m<0).any() or (c<0).any() or (c>10).any()
+                or not ((m>0)==(c>0)).all()):
+                raise ValueError('compact axis '+k)
+            maxima[k]=m.max(axis=0).tolist()
+            counts[k]=c.sum(axis=0,dtype=np.int64).tolist()
+        contacts={}
+        for k in ('foot_foot_ticks','other_contact_ticks'):
+            a=lane(sub[k])
+            if a.shape!=(lanes,) or a.dtype.kind not in 'iu' or (a<0).any() or (a>10).any():
+                raise ValueError('compact contact counts')
+            contacts[k]=int(a.sum(dtype=np.int64))
+        # Preserve all lane lifecycle integers/flags for independent replay.
+        meta={k:lane(ex[k]).tolist() for k in COMPACT_META}
+        cmd=lane(ex['lf0_command'])
+        nxt=lane(ex['lf0_next_command'])
+        successor=lane(ex['lf0_successor_command'])
+        if any(a.shape!=(lanes,3) for a in (cmd,nxt,successor)):
+            raise ValueError('compact command shape')
+        for obs,expected in ((data.observation,cmd),(data.next_observation,nxt)):
+            for k in ('state','privileged_state'):
+                if not np.array_equal(lane(obs[k])[:,9:12],expected):
+                    raise ValueError('compact observation command')
+        rows.append(dict(tick=t,lanes=lanes,meta=meta,command=cmd.tolist(),
+                         next_command=nxt.tolist(),successor_command=successor.tolist(),
+                         discount=lane(data.discount).tolist(),maxima=maxima,counts=counts,
+                         contacts=contacts,substeps=int(count.sum(dtype=np.int64))))
+    return write_gae_evidence(path,rows,max_bytes=max_bytes)
+
+
+def read_compact_evidence(path,receipt,*,stage,tier,lanes,unroll,max_bytes,
+                          command_tolerance=1e-7):
+    """Read N5 compact evidence without native imports or producer PASS.
+
+    Exact lane/tick coverage and lifecycle, bounded physical aggregates only.
+    Does not independently prove omitted per-lane force or observation values.
+    """
+    from .numerical_proposal import rollout_qualification_caps
+    from .foundation_contract import transition_numerator
+    rollout_qualification_caps(lanes,unroll,raw_trace=False)
+    if (type(max_bytes) is not int or max_bytes<=0 or type(receipt.get('bytes')) is not int
+        or not 0<receipt['bytes']<=max_bytes):
+        raise ValueError('compact evidence cap')
+    if type(command_tolerance) not in (float,int) or not math.isfinite(command_tolerance) or command_tolerance<0:
+        raise ValueError('compact tolerance')
+    def strict(pairs):
+        d={}
+        for k,v in pairs:
+            if k in d: raise ValueError('duplicate compact key')
+            d[k]=v
+        return d
+    rows=json.loads(read_fullstate(path,receipt['sha256'],receipt['bytes']),object_pairs_hook=strict)
+    if type(rows) is not list or len(rows)!=unroll:
+        raise ValueError('compact tick coverage')
+    steady=cells(stage,tier)
+    transitions=transition_cases(stage,tier)
+    previous=None
+    resets=0
+    def integer(v,lo,hi):
+        if type(v) is not int or not lo<=v<=hi: raise ValueError('compact integer')
+        return v
+    def vector(v,n):
+        if type(v) is not list or len(v)!=n or any(type(x) not in (float,int) or not math.isfinite(x) for x in v):
+            raise ValueError('compact vector')
+        return v
+    def near(a,b):
+        return all(abs(x-y)<=command_tolerance for x,y in zip(a,b))
+    for t,row in enumerate(rows):
+        if (type(row) is not dict or set(row)!={'tick','lanes','meta','command','next_command','successor_command','discount','maxima','counts','contacts','substeps'}
+            or integer(row['tick'],0,unroll-1)!=t or integer(row['lanes'],1,lanes)!=lanes
+            or integer(row['substeps'],0,10*lanes)!=10*lanes):
+            raise ValueError('compact row schema')
+        meta=row['meta']
+        if type(meta) is not dict or set(meta)!=set(COMPACT_META):
+            raise ValueError('compact metadata schema')
+        for a in (*meta.values(),row['command'],row['next_command'],row['successor_command'],row['discount']):
+            if type(a) is not list or len(a)!=lanes:
+                raise ValueError('compact lane coverage')
+        current=[]
+        for i in range(lanes):
+            kind=integer(meta['lf0_kind'][i],0,1)
+            table=steady if kind==0 else transitions
+            slot=integer(meta['lf0_slot'][i],0,len(table)-1)
+            tick=integer(meta['lf0_tick'][i],0,499)
+            ep=integer(meta['lf0_episode'][i],0,unroll)
+            plan=(table[slot],)*3 if kind==0 else table[slot]
+            command=vector(row['command'][i],3)
+            nxt=vector(row['next_command'][i],3)
+            succ=vector(row['successor_command'][i],3)
+            if not near(command,[x/25000 for x in transition_numerator(plan,tick)]):
+                raise ValueError('compact command identity')
+            closed,terminal,trunc=meta['lf0_closed'][i],meta['lf0_terminal'][i],meta['truncation'][i]
+            discount=row['discount'][i]
+            if (meta['lf0_valid'][i] is not True or type(closed) is not bool or type(terminal) is not bool
+                or type(trunc) not in (float,int) or trunc not in (0,1) or (terminal and trunc)
+                or closed!=(terminal or bool(trunc)) or type(discount) not in (float,int) or discount!=int(not closed)):
+                raise ValueError('compact boundary')
+            se=integer(meta['lf0_successor_episode'][i],0,unroll)
+            st=integer(meta['lf0_successor_tick'][i],0,499)
+            if se!=ep+int(closed) or st!=(0 if closed else (tick+1)%500):
+                raise ValueError('compact successor')
+            if (closed and nxt!=command) or (not closed and nxt!=succ):
+                raise ValueError('compact next command')
+            if not closed and tick<499 and not near(succ,[x/25000 for x in transition_numerator(plan,tick+1)]):
+                raise ValueError('compact next plan')
+            if t==0 and (ep!=0 or tick!=0):
+                raise ValueError('compact not fresh')
+            if t and ((ep,tick,command)!=previous[i][:3] or (previous[i][3] is not None and (kind,slot)!=previous[i][3])):
+                raise ValueError('compact cross-row lineage')
+            current.append((se,st,succ,(kind,slot) if not closed and tick<499 else None))
+            resets+=int(closed)
+        previous=current
+        for k in ('maxima','counts'):
+            if type(row[k]) is not dict or set(row[k])!=set(COMPACT_AXES):
+                raise ValueError('compact axis inventory')
+        for k in COMPACT_AXES:
+            m=vector(row['maxima'][k],29)
+            c=row['counts'][k]
+            if type(c) is not list or len(c)!=29:
+                raise ValueError('compact count shape')
+            if any(v<0 or (v>0)!=(integer(n,0,10*lanes)>0) for v,n in zip(m,c)):
+                raise ValueError('compact count/max inconsistency')
+        if type(row['contacts']) is not dict or set(row['contacts'])!={'foot_foot_ticks','other_contact_ticks'}:
+            raise ValueError('compact contact inventory')
+        for v in row['contacts'].values(): integer(v,0,10*lanes)
+    n=lanes*unroll
+    return dict(rows=n,initial_resets=lanes,fresh_resets=resets,physics_integrations=10*n,
+                logical_forwards=11*n+lanes+resets,compact_schema_pass=True,
+                independent_physical_replay=False,integrated_pass=None,numerical_approved=False,
+                runtime_authorized=False)
