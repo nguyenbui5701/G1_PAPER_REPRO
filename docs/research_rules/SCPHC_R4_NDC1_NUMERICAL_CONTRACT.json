@@ -1,0 +1,156 @@
+{
+  "id": "H4-IARL-V1-SCPHC-R4-NDC1",
+  "state": "PROPOSED_HELD",
+  "arm": "cand",
+  "output": "m463_runs/m470_h4_iarl_v1_scphc_r4_ndc1",
+  "prior_marker": "H4IARL_V1_SCPHC_R4_L1_GO",
+  "proposed_marker": "H4IARL_V1_SCPHC_R4_NDC1_GO",
+  "static_evidence": {
+    "status": "TARGET_STATIC_VERIFIED_FROM_OWNER_LOG",
+    "head": "5bfc530d209012b6c738758e01cc5f4f93943058",
+    "raw_sha256": "71e3504b43500ec109732bb8e4ba24570bd08259ae8afa312d36ba2d5a6c3a51",
+    "canonical_sha256": "fbe89477ec2951f55d6d90a507c07b5fb0bf67e5ed84064a37b3c0461fa75ad0",
+    "admission_sha256": "c46031995a66dbf52a666d28d5aaf71508621ba0f097a877ae32e39c3c52fabc",
+    "graph_sha256": "f6bd2a79446ead1fdf77e01c7a682f5d4e8d4d3ad7694fa1515214010a7a614c",
+    "parent_pins_sha256": "6f15e4aae474b83d12ece1cbac35201f1b539848f8cbe7d9b29578f2dcbc622b",
+    "generated_sha256": "e8426923ba267c7c65614542c9fee53880f0a5ed156c5ed771c854ac8b9e4e88",
+    "supervisor_source_sha256": "a0095b3efd4e31f9df90d4f11d57a39be3e6bb8a7e85021b08dca0fa8f3feb3b",
+    "nominal_source_sha256": "0412f807c35230ddfd0bb64677ba43b898d08eda7b512abbbbe6989c9a9506d9",
+    "bootstrap_sha256": "afd9a7f1f1cc82040267b9099112b3fbb015e401ecc8677db1f03ccbfdf9d7c1",
+    "native_verified": false,
+    "typed_restore_verified": false,
+    "production_authorized": false
+  },
+  "budget": {
+    "training": 29884416,
+    "optimizer": 4560,
+    "evaluation": 12000,
+    "train_reset_lanes": 65536,
+    "eval_reset_lanes": 12
+  },
+  "total_physical_step_cap": 29896416,
+  "epochs": 6,
+  "rollouts": [
+    5,
+    5,
+    5,
+    4,
+    5,
+    5,
+    5,
+    4,
+    5,
+    5,
+    5,
+    4,
+    5,
+    5,
+    5,
+    4,
+    5,
+    5,
+    5,
+    4,
+    5,
+    5,
+    5,
+    4
+  ],
+  "lanes": 8192,
+  "unroll": 32,
+  "exposure_gates": 392,
+  "scientific_gates": 14,
+  "parent_fullstate_sha256": "e1d50ae82a1ace09ebc4c14767b51eae0adb7ff996e49050b23840d1fb54c7b7",
+  "parent_policy_sha256": "1a24ea02572b57e61f809bb035ca84f7e4e8f45714dc34708ade80c54df61c66",
+  "nominal": {
+    "profile": 0,
+    "cohort_slots": 4,
+    "cohort_denominator": 16,
+    "age_range": [
+      0,
+      500
+    ],
+    "motion_ids": [
+      5,
+      7
+    ],
+    "commands": [
+      [
+        0,
+        0.35,
+        0
+      ],
+      [
+        0,
+        -0.35,
+        0
+      ]
+    ],
+    "cohort_rule": "ROTATE_BY_EPOCH_PARITY_FIRST_COMMAND_BLOCK",
+    "additional_rng": false
+  },
+  "bridge": {
+    "left_id": 12,
+    "right_id": 15,
+    "left_command": [
+      0,
+      0.175,
+      0
+    ],
+    "right_command": [
+      0,
+      -0.175,
+      0
+    ],
+    "quota_denominator": 8
+  },
+  "profile_assignment": [
+    20,
+    48,
+    32
+  ],
+  "active_levels": "FIXED_B8_HOLD",
+  "hard_cdf": "LEGACY_SHADOW_CORRECTION_ONLY",
+  "relative_R": "BLOCKED",
+  "mastery": null,
+  "resource": {
+    "gpu_total_mib": 12288,
+    "gpu_peak_fraction_exclusive": 0.95,
+    "watchdog_seconds": 10800,
+    "output_cap_bytes": 536870912,
+    "other_cap_bytes": 134217728,
+    "log_cap_bytes": 16777216,
+    "disk_reserve_bytes": 2147483648
+  },
+  "snapshot": {
+    "epoch": 3,
+    "step": 50593792,
+    "research_only": true,
+    "resume_authorized": false
+  },
+  "preserve": [
+    "original_V1_S_P_T_U_H",
+    "PPO",
+    "physics",
+    "PD",
+    "original_hard_exposure_floors",
+    "baseline_algorithms",
+    "historical_evidence"
+  ],
+  "prohibited": [
+    "retry",
+    "resume_from_L1",
+    "scientific_CTRL",
+    "holdout",
+    "promotion",
+    "additional_native_preparation",
+    "calibration",
+    "FIT_outside_approved_PPO"
+  ],
+  "b8_closed": false,
+  "empirical_b8_exception_required": true,
+  "empirical_b8_exception_approved": false,
+  "numerical_approved": false,
+  "marker_issued": false,
+  "production_authorized": false
+}
