@@ -92,3 +92,68 @@ class FoundationContractTest(unittest.TestCase):
         self.assertEqual(f.steady_trial(c,[row]),('terminal',False,0))
         with self.assertRaises(ValueError): f.steady_trial(c,[row,row])
         with self.assertRaises(ValueError): f.steady_trial(c,[(1,)+row[1:]])
+
+
+class TransitionContractTest(unittest.TestCase):
+    def test_retained_mirrored_cases(self):
+        old=set(f.transition_cases('LF1',0))
+        for tier in range(3):
+            cases=set(f.transition_cases('LF2',tier))
+            self.assertTrue(old<=cases)
+            self.assertTrue(all(tuple((x,-y,-w) for x,y,w in case) in cases for case in cases))
+            old=cases
+        self.assertEqual(old,set(f.transition_cases('LF3',2)))
+
+    def test_exact_ramp_and_holds(self):
+        c=(f.STAND,(100,0,0),f.STAND)
+        self.assertEqual([f.transition_numerator(c,t)[0] for t in (99,100,124,125,299,300,324,325,499)],
+                         [0,100,2500,2500,2500,2400,0,0,0])
+        with self.assertRaises(ValueError): f.transition_numerator(c,500)
+
+    def rows(self, case):
+        result=[]
+        for tick in range(500):
+            u=f.transition_numerator(case,tick)
+            result.append((tick,u,tuple(x/25000 for x in u),True,True,False,False,False,False,False,False,True,0.))
+        return result
+
+    def test_transition_metrics_and_held(self):
+        case=f.transition_cases('LF1')[0]
+        r=f.transition_trial('LF1',0,case,self.rows(case))
+        self.assertEqual(r['status'],'complete')
+        self.assertEqual(r['strict_windows'],(10,10))
+        self.assertEqual(r['first_band_entry'],(0,0))
+        self.assertIsNone(r['actual_next'])
+        self.assertFalse(r['numerical_approved'])
+
+    def test_stale_or_censored_no_credit(self):
+        case=f.transition_cases('LF1')[0]
+        rows=self.rows(case)
+        rows[100]=rows[100][:1]+(f.STAND,)+rows[100][2:]
+        r=f.transition_trial('LF1',0,case,rows)
+        self.assertEqual(r['status'],'invalid')
+        self.assertEqual(r['strict_windows'],(0,0))
+        r=f.transition_trial('LF1',0,case,self.rows(case)[:200])
+        self.assertEqual(r['status'],'censored')
+        self.assertEqual(r['strict_windows'],(0,0))
+
+    def test_hard_warmup_and_terminal(self):
+        case=f.transition_cases('LF1')[0]
+        rows=self.rows(case)
+        rows[0]=rows[0][:7]+(True,)+rows[0][8:]
+        r=f.transition_trial('LF1',0,case,rows)
+        self.assertTrue(r['hard'])
+        self.assertEqual(r['strict_windows'],(0,0))
+        rows=self.rows(case)[:250]
+        rows[-1]=rows[-1][:5]+(True,)+rows[-1][6:]
+        self.assertEqual(f.transition_trial('LF1',0,case,rows)['status'],'terminal')
+
+    def test_strict_command_and_seed_types(self):
+        with self.assertRaises(ValueError):
+            f.tracking_ok((0,0,False),(0,0,0))
+        with self.assertRaises(ValueError):
+            f.round_screen('LF1',0,[(f.STAND,False,'complete',False,40)],range(32))
+        with self.assertRaises(ValueError):
+            f.round_screen('LF1',0,[((0.,0,0),0,'complete',False,40)],range(32))
+        with self.assertRaises(ValueError):
+            f.steady_trial(f.STAND,[(0,(0.,0,0),(0,0,0),True,True,False,False,False,False,False,False,True,0.)])

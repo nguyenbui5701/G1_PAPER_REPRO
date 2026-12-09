@@ -61,9 +61,16 @@ def reset_envelope(names, neutral, ctrlrange, limited, joint_range, *, scale=(.5
     return tuple(result)
 
 
+def _command(command):
+    if type(command) is not tuple or len(command) != 3 or any(type(x) is not int for x in command):
+        raise ValueError('command identity')
+    return command
+
+
 def tracking_ok(command, velocity):
     """Componentwise absolute+relative screen, not the historical strict gate."""
-    if len(command)!=3 or any(type(x) is not int for x in command) or len(velocity)!=3 or not all(math.isfinite(x) for x in velocity):
+    _command(command)
+    if len(velocity)!=3 or not all(type(x) in (int,float) and math.isfinite(x) for x in velocity):
         raise ValueError('tracking schema')
     u = tuple(x/1000 for x in command)
     tol = tuple(max(floor,.2*abs(x)) for floor,x in zip((.04,.04,.10),u))
@@ -83,6 +90,9 @@ def round_screen(stage, tier, trials, seeds):
     expected = {(c,s) for c in table for s in seeds}
     seen = {}
     for c,s,status,hard,strict_windows in trials:
+        _command(c)
+        if type(s) is not int:
+            raise ValueError('trial seed identity')
         key=(c,s)
         if key not in expected or key in seen or status not in ('complete','terminal','invalid','censored') or type(hard) is not bool or type(strict_windows) is not int or not 0<=strict_windows<=40 or (status!='complete' and strict_windows!=0):
             raise ValueError('trial schema/inventory')
@@ -107,6 +117,7 @@ def steady_trial(command, rows):
     ctrl/joint/force/collision excess, loaded, tilt. Hard flags include warmup.
     Incomplete/invalid data never earn strict credit. Native binding is pending.
     """
+    _command(command)
     if len(rows)>HORIZON:
         raise ValueError('horizon')
     hard=False; strict=[]; invalid=False; status='censored'
@@ -118,8 +129,9 @@ def steady_trial(command, rows):
             raise ValueError('row schema')
         if (terminal or censored) and tick!=len(rows)-1:
             raise ValueError('row after close')
+        _command(u)
         track=tracking_ok(command,v)
-        invalid |= not valid or not coherent or tuple(u)!=tuple(command)
+        invalid |= not valid or not coherent or u!=command
         bad=ctrl or joint or force or collision
         hard |= bad
         if tick>=WARMUP:
@@ -129,3 +141,109 @@ def steady_trial(command, rows):
     elif len(rows)==HORIZON and not rows[-1][5] and not rows[-1][6]: status='complete'
     n=sum(all(strict[i:i+WINDOW]) for i in range(0,len(strict),WINDOW)) if status=='complete' else 0
     return status,hard,n
+
+
+# Transition schedule is a held host reference. Integer numerators / 25
+# in canonical mm/s,mrad/s units avoid ambiguous float IDs on ramps.
+RAMP_DEN = 25
+STAND = (0, 0, 0)
+
+
+def transition_cases(stage, tier=0):
+    """Retained, deduplicated mirrored command triples; no runtime sampler."""
+    table = set(cells(stage, tier))
+    out = {(STAND, c, STAND) for c in BASIC if c != STAND}
+    if stage != 'LF1':
+        for x, y, d, w in TIERS[:tier+1]:
+            for sign in (-1, 1):
+                for c in ((sign*x,0,0), (0,sign*y,0), (0,0,sign*w),
+                          (d,sign*d,0), (x,0,sign*w)):
+                    out.add((STAND,c,STAND))
+                out.update({
+                    ((sign*x,0,0),(-sign*x,0,0),(sign*x,0,0)),
+                    ((0,sign*y,0),(0,-sign*y,0),(0,sign*y,0)),
+                    ((0,0,sign*w),(0,0,-sign*w),(0,0,sign*w)),
+                    ((x,0,0),(x,0,sign*w),(x,0,0)),
+                })
+    if any(c not in table for case in out for c in case):
+        raise ValueError('transition outside retained cells')
+    return tuple(sorted(out))
+
+
+def transition_numerator(case, tick):
+    """Expected command = numerator / 25 / 1000 in SI units.
+    
+    Ramp tick 100 (300) is 1/25 toward next command; tick 124 (324)
+    reaches the exact target, followed by the fixed hold. No hidden refresh.
+    """
+    if type(case) is not tuple or len(case) != 3:
+        raise ValueError('transition case')
+    a,b,c = map(_command,case)
+    if type(tick) is not int or not 0 <= tick < HORIZON:
+        raise ValueError('transition tick')
+    if tick < 100:
+        start,end,k = a,a,0
+    elif tick < 125:
+        start,end,k = a,b,tick-99
+    elif tick < 300:
+        start,end,k = b,b,0
+    elif tick < 325:
+        start,end,k = b,c,tick-299
+    else:
+        start,end,k = c,c,0
+    return tuple((RAMP_DEN-k)*x+k*y for x,y in zip(start,end))
+
+
+def transition_trial(stage, tier, case, rows):
+    """Held measurement, not a qualification decision.
+
+    Same row layout as steady_trial, but command is the exact ramp numerator.
+    Report per-hold strict windows and first tracking-band entry (not sustained
+    settling), full-horizon peak tilt and hard flags. No numeric transition
+    acceptance threshold is implied. Actual binding and independent reader held.
+    """
+    if case not in transition_cases(stage,tier):
+        raise ValueError('unknown transition case')
+    if len(rows)>HORIZON:
+        raise ValueError('horizon')
+    invalid=False
+    hard=False
+    status='censored'
+    peak=None
+    strict=[[],[]]
+    entries=[None,None]
+    for tick,row in enumerate(rows):
+        if len(row)!=13 or type(row[0]) is not int or row[0]!=tick:
+            raise ValueError('row identity')
+        _,u,v,valid,coherent,terminal,censored,ctrl,joint,force,collision,loaded,tilt=row
+        if any(type(b) is not bool for b in row[3:12]) or type(tilt) not in (int,float) or not math.isfinite(tilt) or not 0<=tilt<=180 or (terminal and censored):
+            raise ValueError('row schema')
+        if (terminal or censored) and tick!=len(rows)-1:
+            raise ValueError('row after close')
+        _command(u)
+        if len(v)!=3 or not all(type(x) in (int,float) and math.isfinite(x) for x in v):
+            raise ValueError('velocity')
+        identity=u==transition_numerator(case,tick)
+        invalid |= not valid or not coherent or not identity
+        bad=ctrl or joint or force or collision
+        hard |= bad
+        peak=tilt if peak is None else max(peak,tilt)
+        idx=0 if 125<=tick<300 else 1 if 325<=tick<500 else None
+        if idx is not None:
+            track=tracking_ok(case[idx+1],v)
+            good=valid and coherent and identity and not terminal and not censored and not bad and loaded and tilt<=15 and track
+            if good and entries[idx] is None:
+                entries[idx]=tick-(125 if idx==0 else 325)
+            if tick >= (200 if idx==0 else 400):
+                strict[idx].append(good)
+        if terminal:
+            status='terminal'
+    if invalid:
+        status='invalid'
+    elif len(rows)==HORIZON and not rows[-1][5] and not rows[-1][6]:
+        status='complete'
+    usable=status=='complete' and not hard
+    windows=tuple(sum(all(s[i:i+WINDOW]) for i in range(0,100,WINDOW)) for s in strict) if usable else (0,0)
+    return dict(status=status,hard=hard,peak_tilt=peak,strict_windows=windows,
+                first_band_entry=tuple(entries) if usable else (None,None),
+                numerical_approved=False,actual_next=None)

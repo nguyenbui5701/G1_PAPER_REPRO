@@ -49,3 +49,50 @@ def tangential_slip(foot_velocity, surface_velocity, normal, contact):
     if not math.isfinite(speed):
         raise ValueError('nonfinite slip')
     return speed if contact else 0.0
+
+
+def foot_slip_cost(feet):
+    """Held R0 aggregate; explicit complete per-foot contact inventory.
+
+    feet maps left/right to (validated_absent, rows). Each active surface
+    contact row is (contact_id, positive_or_zero_normal_load, foot_point_velocity,
+    surface_point_velocity, normal). Missing inventory, duplicate identities or
+    active contacts with no positive total load are invalid, not free reward.
+    The caller must independently establish actual inventory completeness.
+    """
+    if type(feet) is not dict or set(feet) != {'left', 'right'}:
+        raise ValueError('foot inventory')
+    used = set()
+    result = []
+    for side in ('left', 'right'):
+        absent, rows = feet[side]
+        if type(absent) is not bool or type(rows) not in (list, tuple):
+            raise ValueError('foot witness')
+        if absent:
+            if rows:
+                raise ValueError('absent foot with active rows')
+            result.append(0.0)
+            continue
+        if not rows:
+            raise ValueError('missing active contact rows')
+        samples = []
+        for ident, load, foot, surface, normal in rows:
+            if type(ident) is not int or ident < 0 or ident in used:
+                raise ValueError('contact identity')
+            used.add(ident)
+            if type(load) not in (int, float) or not math.isfinite(load) or load < 0:
+                raise ValueError('contact load')
+            samples.append((load, tangential_slip(foot, surface, normal, True)))
+        scale = max(load for load, _ in samples)
+        if scale <= 0:
+            raise ValueError('no positive contact load')
+        weights = [load / scale for load, _ in samples]
+        total = math.fsum(weights)
+        value = math.fsum((w / total) * speed for w, (_, speed) in zip(weights, samples))
+        if not math.isfinite(value):
+            raise ValueError('nonfinite foot slip')
+        result.append(value)
+    cost = math.fsum(result)
+    if not math.isfinite(cost):
+        raise ValueError('nonfinite slip cost')
+    return cost

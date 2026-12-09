@@ -48,3 +48,31 @@ class LocomotionReferenceTest(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class FootSlipCostTest(unittest.TestCase):
+    def row(self, ident, load, speed):
+        return (ident,load,(speed,0,0),(0,0,0),(0,0,1))
+
+    def test_load_weighted_sum_not_contact_count(self):
+        from .locomotion_reference import foot_slip_cost
+        left=[self.row(0,1,1),self.row(1,3,3)]
+        right=[self.row(2,2,4)]
+        self.assertAlmostEqual(foot_slip_cost({'left':(False,left),'right':(False,right)}),6.5)
+        split=[self.row(0,.5,1),self.row(3,.5,1),self.row(1,3,3)]
+        self.assertAlmostEqual(foot_slip_cost({'left':(False,split),'right':(False,right)}),6.5)
+
+    def test_absent_is_not_missing(self):
+        from .locomotion_reference import foot_slip_cost
+        self.assertEqual(foot_slip_cost({'left':(True,[]),'right':(True,[])}),0)
+        for left in ((False,[]),(True,[self.row(1,1,1)]),(False,[self.row(1,0,1)]),(False,[self.row(1,-1,1)])):
+            with self.assertRaises(ValueError):
+                foot_slip_cost({'left':left,'right':(True,[])})
+        with self.assertRaises(ValueError):
+            foot_slip_cost({'left':(True,[])})
+
+    def test_duplicate_contact_and_bad_load(self):
+        from .locomotion_reference import foot_slip_cost
+        for right in (self.row(1,1,2),self.row(2,float('nan'),2)):
+            with self.assertRaises(ValueError):
+                foot_slip_cost({'left':(False,[self.row(1,1,1)]),'right':(False,[right])})
