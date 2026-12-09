@@ -1452,3 +1452,7 @@ Owner explicitly GO complete distinct producer+collision identity, focused regre
 
 ## v2.4.0 — 2026-12-09 ICT — IARL Foundation-First
 Branch-local fresh-policy research scope and LF0–LF7 staged plan; original V1/historical runtime and root ABI immutable, R4-E1 and further R4 training HOLD. First host-only action reference plus exact blob-matched eight synthetic tests PASS, no native or PPO integration. New numerical contract and explicit future runtime authority mandatory. See CORE_RULES and CURRENT_STATE. No historical gate relaxation.
+
+
+## v2.4.1 — 2026-12-09 ICT — Extended locomotion / final self-righting
+Owner requests practical video-inspired terrain skills and final genuine fallen-state get-up/resume. Add LF3-T, LF8, LF9; LF7 now upright skill qualification. Preserve historical Branch B F0–F4 gates, no operational switch until prerequisites and separate approval. Exact upstream source audit identifies signed hip-roll relief and pelvis-based slip; held per-joint residual/symmetry/contact-slip references plus eight new synthetic tests (16/16 total). No new numeric approval, runtime, native, reward deployment or historical change.
