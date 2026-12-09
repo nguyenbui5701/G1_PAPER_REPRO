@@ -62,10 +62,10 @@ def resolve_installed_sources(joystick_path, brax_path):
     return js,train
 
 
-def verify_loaded_repo_sources(root,git):
+def verify_loaded_repo_sources(root,git,*,modules=None):
     """Check source paths and tracked bytes of loaded project modules."""
     import re
-    for name,module in tuple(sys.modules.items()):
+    for name,module in tuple((sys.modules if modules is None else modules).items()):
         relevant=(name.startswith('research.active_recovery.') or bool(re.fullmatch(r'm[0-9]+_[A-Za-z0-9_]+',name)))
         if not relevant:continue
         filename=getattr(module,'__file__',None)
