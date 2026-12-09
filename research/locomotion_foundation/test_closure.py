@@ -306,6 +306,39 @@ class ClosureTest(unittest.TestCase):
         from .qualification_reader import validate_scientific_limits
         with self.assertRaises(ValueError):validate_scientific_limits(scientific_limits_proposal())
 
+
+    def test_seed_scope_tracks_ignored_runs_and_untracked_json(self):
+        import subprocess
+        from .native_qualification import seed_scope_paths,OUT,CONTRACT
+        with tempfile.TemporaryDirectory() as td:
+            p=Path(td)
+            subprocess.run(['git','init','-q',td],check=True)
+            (p/'.gitignore').write_text('m463_runs/\\n')
+            (p/'tracked.json').write_text('{}')
+            subprocess.run(['git','add','tracked.json'],cwd=p,check=True)
+            (p/'local.json').write_text('{}')
+            for name in ('m463_runs/old/other.json',OUT+'/seed_receipt.json',CONTRACT):
+                f=p/name;f.parent.mkdir(parents=True,exist_ok=True);f.write_text('{}')
+            self.assertEqual(seed_scope_paths(p),['local.json','m463_runs/old/other.json','tracked.json'])
+
+    def test_seed_review_stream_size_and_digest(self):
+        from .native_qualification import reviewed_seed_digest
+        with tempfile.TemporaryDirectory() as td:
+            p=Path(td)/'old.json';raw=b'{}'
+            p.write_bytes(raw)
+            self.assertEqual(reviewed_seed_digest(p,len(raw)),hashlib.sha256(raw).hexdigest())
+            with self.assertRaises(ValueError):reviewed_seed_digest(p,len(raw)+1)
+            with self.assertRaises(ValueError):reviewed_seed_digest(p,128*1024*1024+1)
+
+    def test_seed_source_rejects_symlink_and_escape(self):
+        from .native_qualification import seed_source_path
+        with tempfile.TemporaryDirectory() as td:
+            p=Path(td);(p/'raw.json').write_text('{}')
+            (p/'link.json').symlink_to(p/'raw.json')
+            self.assertEqual(seed_source_path(p,'raw.json'),p/'raw.json')
+            for name in ('link.json','../raw.json','missing.json'):
+                with self.assertRaises(ValueError):seed_source_path(p,name)
+
     def test_raw_seed_manifest_explicit_selectors(self):
         from .numerical_proposal import extract_seed_manifest
         self.assertEqual(extract_seed_manifest(b'{"seeds":[2,1],"other":123}',[['seeds']]),b'{"seeds":[1,2]}')

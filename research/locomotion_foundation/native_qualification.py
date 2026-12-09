@@ -79,6 +79,78 @@ def file_bytes(path,cap):
     return raw
 
 
+# Host-only historical source scan bound; not a native physics/resource cap.
+SEED_REVIEW_MAX_BYTES=128*1024*1024
+SEED_SCOPE_MAX_FILES=4096
+
+
+def seed_scope_paths(root):
+    """Minimum independently enumerated scope: tracked/unignored JSON + local runs.
+
+    Exclude only current LF0 authority and attempt output, never historical runs.
+    Owner must separately attest any ignored historical sources outside m463_runs.
+    """
+    root=Path(root).resolve()
+    reserved={CONTRACT,SEAL,AUTH}
+    paths=set()
+    def add(name):
+        p=Path(name)
+        require(not p.is_absolute() and '..' not in p.parts and p.as_posix()==name,
+                'noncanonical seed scope path')
+        if name in reserved or name==OUT or name.startswith(OUT+'/'):
+            return
+        paths.add(name)
+        require(len(paths)<=SEED_SCOPE_MAX_FILES,'seed scope count cap')
+    for args in (('ls-files','-z','--','*.json'),
+                 ('ls-files','--others','--exclude-standard','-z','--','*.json')):
+        for name in git(root,*args).decode().split('\0'):
+            if name:add(name)
+    scan=root/'m463_runs'
+    require(not scan.is_symlink(),'seed scope root symlink')
+    if scan.is_dir():
+        for parent,dirs,files in os.walk(scan,followlinks=False):
+            dirs[:]=sorted(d for d in dirs if (Path(parent)/d).relative_to(root).as_posix()!=OUT)
+            require(not any((Path(parent)/d).is_symlink() for d in dirs),'seed scope directory symlink')
+            for name in sorted(files):
+                if name.lower().endswith('.json'):
+                    add((Path(parent)/name).relative_to(root).as_posix())
+    return sorted(paths)
+
+
+def seed_source_path(root,name):
+    root=Path(root).resolve()
+    p=Path(name)
+    require(not p.is_absolute() and '..' not in p.parts and p.as_posix()==name and bool(p.parts),
+            'seed manifest path')
+    cursor=root
+    for part in p.parts:
+        cursor=cursor/part
+        require(not cursor.is_symlink(),'seed source symlink')
+    require(cursor.is_file(),'seed source missing')
+    return cursor
+
+
+def reviewed_seed_digest(path,expected_bytes):
+    """Stream exact reviewed redundant/noncontributing source; do not parse large JSON."""
+    p=Path(path)
+    require(type(expected_bytes) is int and 0<expected_bytes<=SEED_REVIEW_MAX_BYTES,
+            'seed review byte cap')
+    require(p.is_file() and not p.is_symlink() and p.stat().st_size==expected_bytes,'seed review size')
+    h=hashlib.sha256(); total=0
+    with p.open('rb') as f:
+        before=os.fstat(f.fileno())
+        while True:
+            block=f.read(1024*1024)
+            if not block:break
+            total+=len(block)
+            require(total<=expected_bytes,'seed review read cap')
+            h.update(block)
+        after=os.fstat(f.fileno())
+    require(total==expected_bytes and (before.st_dev,before.st_ino,before.st_size,before.st_mtime_ns)==
+            (after.st_dev,after.st_ino,after.st_size,after.st_mtime_ns),'seed source changed')
+    return h.hexdigest()
+
+
 def validate_contract(c):
     fields={'schema','operation_caps','limits','resources','config_sha256','projection_sha256',
             'extra_modules','seed_sources','seeds','stage','tier','optimizer_updates',
@@ -113,10 +185,17 @@ def validate_contract(c):
             and all(type(seeds[k]) is list and len(seeds[k])==n for k,n in [('N1',8),('N3',12),('N4',1),('N5',1)]),'seed manifest')
     all_seeds=sum((seeds[k] for k in ('N1','N3','N4','N5')),[])
     require(all(type(v) is int and 0<=v<2**32 for v in all_seeds) and len(set(all_seeds))==22,'seed disjointness')
-    require(type(c['seed_sources']) is dict and bool(c['seed_sources']),'seed source pins')
+    require(type(c['seed_sources']) is dict and 0<len(c['seed_sources'])<=SEED_SCOPE_MAX_FILES,'seed source pins')
     for row in c['seed_sources'].values():
-        require(type(row) is dict and set(row)=={'sha256','selectors'} and is_sha(row['sha256'])
-                and type(row['selectors']) is list and bool(row['selectors']) and all(type(x) is list and bool(x) and all(type(k) in (str,int) for k in x) for x in row['selectors']),'raw seed source selectors')
+        require(type(row) is dict and set(row)=={'sha256','bytes','selectors','normalized_sha256','disposition'} and is_sha(row['sha256'])
+                and type(row['bytes']) is int and 0<row['bytes']<=SEED_REVIEW_MAX_BYTES
+                and type(row['selectors']) is list and all(type(x) is list and bool(x) and all(type(k) in (str,int) for k in x) for x in row['selectors']),'raw seed source selectors')
+        if row['selectors']:
+            require(row['disposition']=='SELECTED' and is_sha(row['normalized_sha256'])
+                    and row['bytes']<=16*1024*1024,'selected seed source bound')
+        else:
+            require(row['disposition']=='REVIEWED_NO_NEW_SEED' and row['normalized_sha256'] is None,
+                    'explicit noncontributing source disposition')
     for name in c['seed_sources']:
         p=Path(name)
         require(not p.is_absolute() and '..' not in p.parts and bool(p.parts),'seed manifest path')
@@ -176,17 +255,23 @@ def verify_seeds(root,c):
     from .numerical_proposal import TRACKED_SEED_FIELDS,extract_seed_manifest
     required=dict(TRACKED_SEED_FIELDS)
     require(set(required)<=set(c['seed_sources']),'tracked seed source coverage')
+    require(set(seed_scope_paths(root))<=set(c['seed_sources']),'unreviewed historical seed source')
     for name,fields in required.items():
         require(c['seed_sources'][name]['selectors']==[[k] for k in fields],'tracked seed selectors')
+    expected={}
     for name,pin in c['seed_sources'].items():
-        p=(root/name).resolve()
-        require(p.is_relative_to(root),'seed path escape')
+        p=seed_source_path(root,name)
+        if not pin['selectors']:
+            require(reviewed_seed_digest(p,pin['bytes'])==pin['sha256'],'reviewed raw seed source digest')
+            continue
         raw_manifest=file_bytes(p,16*1024*1024)
-        require(sha(raw_manifest)==pin['sha256'],'raw seed source digest')
+        require(len(raw_manifest)==pin['bytes'] and sha(raw_manifest)==pin['sha256'],'raw seed source digest')
         manifests[name]=extract_seed_manifest(raw_manifest,pin['selectors'])
+        expected[name]=pin['normalized_sha256']
     candidates=sum((c['seeds'][k] for k in ('N1','N3','N4','N5')),[])
-    result=validate_seed_candidate(raw,b5,mtr,manifests,candidates,expected_sources={k:sha(v) for k,v in manifests.items()})
-    return dict(result,raw_sources=c['seed_sources'])
+    result=validate_seed_candidate(raw,b5,mtr,manifests,candidates,expected_sources=expected)
+    return dict(result,raw_source_count=len(c['seed_sources']),selected_source_count=len(expected),
+                raw_sources_sha256=sha(canon(c['seed_sources'])))
 
 
 def load_native(root,c):
@@ -798,5 +883,6 @@ if __name__=='__main__':
     elif sys.argv[1:]==['reader']:reader(root)
     elif sys.argv[1:]==['gpu-uuid']:print(authorize(root)[1]['resources']['gpu_uuid'])
     elif sys.argv[1:]==['static']:static_admission(root)
+    elif sys.argv[1:]==['seed-scope']:print(json.dumps(seed_scope_paths(root),indent=2))
     elif len(sys.argv)==3 and sys.argv[1]=='inventory':print(json.dumps(target_inventory(root,Path(sys.argv[2])),sort_keys=True,indent=2,allow_nan=False))
     else:raise SystemExit('LF0 HELD: exact authorized role required')
