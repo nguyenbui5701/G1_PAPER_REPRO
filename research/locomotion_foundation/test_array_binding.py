@@ -68,6 +68,58 @@ class ArrayBindingTest(unittest.TestCase):
         self.assertEqual(a['trace']['joint_excess'].shape,(10,29))
         self.assertNotIn('trace',b)
 
+    def test_matched_euler_scan_reference_and_instrumented(self):
+        from typing import NamedTuple
+        import numpy as np
+        from .native_binding import paired_euler_states,SUBSTEP_EXCESS_FIELDS
+        from .fullstate import compare_actual_trees
+        jax,jp=self.jax,self.jp
+        class Data(NamedTuple):
+            qpos: object
+            qvel: object
+            ctrl: object
+            efc_type: object
+            forwards: object
+            integrations: object
+            def replace(self,**kw):return self._replace(**kw)
+        d=Data(jp.zeros(29),jp.ones(29),jp.zeros(29),np.array([1,6,6],dtype=np.int64),jp.int32(0),jp.int32(0))
+        m=SimpleNamespace(actuator_ctrlrange=jp.stack((-jp.ones(29),jp.ones(29)),axis=1))
+        def forward(m,d):return d.replace(forwards=d.forwards+1)
+        def euler(m,d):return d.replace(qpos=d.qpos+d.qvel,integrations=d.integrations+1)
+        def step(m,d):return euler(m,forward(m,d))
+        def sample(d):
+            return dict(**{k:jp.maximum(d.qpos-4,0) for k in SUBSTEP_EXCESS_FIELDS},
+                        foot_foot_contact=d.qpos[0]==3,non_foot_floor_contacts=jp.int32(0))
+        target=jp.zeros(29,dtype=jp.float32)
+        r=paired_euler_states(jax,jp,step,forward,euler,m,d,target,sample)
+        for k in ('original','instrumented','original_view','instrumented_view'):
+            self.assertEqual(np.asarray(r[k].efc_type).dtype,np.dtype('int32'))
+            np.testing.assert_array_equal(r[k].efc_type,d.efc_type)
+            self.assertEqual(int(r[k].integrations),10)
+            self.assertEqual(int(r[k].forwards),11 if k.endswith('_view') else 10)
+        self.assertTrue(compare_actual_trees(jax,np,r['original'],r['instrumented'])['exact'])
+        self.assertTrue(compare_actual_trees(jax,np,r['original_view'],r['instrumented_view'])['exact'])
+        self.assertEqual(int(r['substeps']['count']),10)
+        def wrong_step(m,d):
+            x=step(m,d)
+            return x.replace(qpos=x.qpos+jp.float32(.125))
+        wrong=paired_euler_states(jax,jp,wrong_step,forward,euler,m,d,target,sample)
+        report=compare_actual_trees(jax,np,wrong['original'],wrong['instrumented'])
+        self.assertGreater(max(x['max_abs_error'] for x in report['leaves']),1e-6)
+        self.assertEqual(int(d.integrations),0)
+
+    def test_fullstate_comparator_keeps_inactive_contact_leaves(self):
+        import numpy as np
+        from .fullstate import compare_actual_trees
+        jax,jp=self.jax,self.jp
+        a=dict(contact=dict(dist=jp.ones(4),pos=jp.zeros((4,3))),efc_type=np.array([6],dtype=np.int64))
+        b=dict(contact=dict(dist=jp.ones(4),pos=jp.ones((4,3))),efc_type=np.array([6],dtype=np.int32))
+        with self.assertRaises(ValueError):compare_actual_trees(jax,np,a,b)
+        b['efc_type']=a['efc_type']
+        report=compare_actual_trees(jax,np,a,b)
+        self.assertFalse(report['exact'])
+        self.assertEqual(max(x['max_abs_error'] for x in report['leaves']),1.)
+
     def test_fresh_boundary_metadata(self):
         jax,jp=self.jax,self.jp
         old={'command':jp.int32(7),'history':jp.int32(9)}

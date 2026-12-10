@@ -1026,6 +1026,20 @@ def replay_fresh_reset_geometry(np,records,closed,limits):
     return n
 
 
+def replay_euler_metadata(np,start,endpoints):
+    """Replay source/endpoint constraint types without dtype coercion."""
+    source=start['.efc_type']
+    if source.dtype not in (np.dtype('int32'),np.dtype('int64')) or source.ndim!=1:
+        raise ValueError('Euler source constraint metadata')
+    if len(endpoints)!=4:
+        raise ValueError('Euler metadata endpoint coverage')
+    for endpoint in endpoints:
+        actual=endpoint['.efc_type']
+        if actual.dtype!=np.dtype('int32') or not np.array_equal(source,actual):
+            raise ValueError('Euler constraint metadata')
+    return True
+
+
 def read_native_attempt(root,out,auth,c):
     """Independent persisted N1–N5 reader; no JAX/MuJoCo/SGD imports."""
     import numpy as np
@@ -1134,7 +1148,10 @@ def read_native_attempt(root,out,auth,c):
     for i,row in enumerate(n2):
         require(doc('N2_%02d_pair.json'%i)==row,'N2 per-fixture evidence')
         names2={k:'N2_%02d_%s.leaf'%(i,k) for k in ('original','instrumented','original_view','instrumented_view')}
-        require(row['index']==i and row['packets']==names2 and row['start_packet']==n1[i]['start_packet'],'N2 packet identity')
+        require(row['index']==i and row['packets']==names2 and row['start_packet']==n1[i]['start_packet']
+                and row['execution_context']=='LF0_MATCHED_SCAN_EULER_V1','N2 packet identity')
+        _,source_arrays=decode_leaf_packet(np,raw(row['start_packet']))
+        replay_euler_metadata(np,source_arrays,[decode_leaf_packet(np,raw(name))[1] for name in names2.values()])
         expected_action=[(0.,.25,-.25)[i%4]]*29 if i%4!=3 else [.25 if j%2==0 else -.25 for j in range(29)]
         require(row['action']==expected_action,'N2 action manifest')
         replay_target(np,row['action'],row['target'],model,lim)

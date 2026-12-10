@@ -307,9 +307,24 @@ class ClosureTest(unittest.TestCase):
         with self.assertRaises(ValueError):validate_scientific_limits(scientific_limits_proposal())
 
 
+    def test_euler_reader_metadata_preserves_order_and_dtype(self):
+        import numpy as np
+        from .qualification_reader import replay_euler_metadata
+        start={'.efc_type':np.array([1,6,6],dtype=np.int64)}
+        good={'.efc_type':np.array([1,6,6],dtype=np.int32)}
+        self.assertTrue(replay_euler_metadata(np,start,[good]*4))
+        for bad in (np.array([1,6,6],dtype=np.int64),
+                    np.array([6,1,6],dtype=np.int32),
+                    np.array([[1,6,6]],dtype=np.int32),
+                    np.array([1,6],dtype=np.int32)):
+            with self.assertRaises(ValueError):replay_euler_metadata(np,start,[good]*3+[{'.efc_type':bad}])
+        with self.assertRaises(ValueError):replay_euler_metadata(np,start,[good]*3)
+        overflow={'.efc_type':np.array([4294967297,6,6],dtype=np.int64)}
+        with self.assertRaises(ValueError):replay_euler_metadata(np,overflow,[good]*4)
+
     def test_seed_scope_tracks_ignored_runs_and_untracked_json(self):
         import subprocess
-        from .native_qualification import seed_scope_paths,OUT,RETIRED_OUT,RETIRED_R2_OUT,RETIRED_R3_OUT,CONTRACT
+        from .native_qualification import seed_scope_paths,OUT,RETIRED_OUT,RETIRED_R2_OUT,RETIRED_R3_OUT,RETIRED_R4_OUT,CONTRACT
         with tempfile.TemporaryDirectory() as td:
             p=Path(td)
             subprocess.run(['git','init','-q',td],check=True)
@@ -317,7 +332,7 @@ class ClosureTest(unittest.TestCase):
             (p/'tracked.json').write_text('{}')
             subprocess.run(['git','add','tracked.json'],cwd=p,check=True)
             (p/'local.json').write_text('{}')
-            for name in ('m463_runs/old/other.json','ignored/extra.json',OUT+'/seed_receipt.json',RETIRED_OUT+'/attempt_result.json',RETIRED_R2_OUT+'/N1_00_pair.json',RETIRED_R3_OUT+'/N1_01_pair.json',CONTRACT):
+            for name in ('m463_runs/old/other.json','ignored/extra.json',OUT+'/seed_receipt.json',RETIRED_OUT+'/attempt_result.json',RETIRED_R2_OUT+'/N1_00_pair.json',RETIRED_R3_OUT+'/N1_01_pair.json',RETIRED_R4_OUT+'/N2_00_pair.json',CONTRACT):
                 f=p/name;f.parent.mkdir(parents=True,exist_ok=True);f.write_text('{}')
             self.assertEqual(seed_scope_paths(p),['ignored/extra.json','local.json','m463_runs/old/other.json','tracked.json'])
 

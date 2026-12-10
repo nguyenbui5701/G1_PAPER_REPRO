@@ -25,8 +25,9 @@ BRANCH='research/iarl-foundation-first'
 RETIRED_OUT='m463_runs/lf0_integrated_native'
 RETIRED_R2_OUT='m463_runs/lf0_integrated_native_r2'
 RETIRED_R3_OUT='m463_runs/lf0_integrated_native_r3'
-OUT='m463_runs/lf0_integrated_native_r4'
-ATTEMPT_NAMESPACES=(RETIRED_OUT,RETIRED_R2_OUT,RETIRED_R3_OUT,OUT)
+RETIRED_R4_OUT='m463_runs/lf0_integrated_native_r4'
+OUT='m463_runs/lf0_integrated_native_r5'
+ATTEMPT_NAMESPACES=(RETIRED_OUT,RETIRED_R2_OUT,RETIRED_R3_OUT,RETIRED_R4_OUT,OUT)
 CONTRACT='docs/research_rules/LF0_NATIVE_CONTRACT.json'
 SEAL='docs/research_rules/LF0_NATIVE_STATIC_SEAL.json'
 AUTH='docs/research_rules/LF0_NATIVE_OWNER_GO.json'
@@ -646,9 +647,16 @@ def native_phases(api,c,out,ledger):
             artifacts[name]=save_packet(out,name,jax,np,pair[key],snapcap);names[key]=name
         trace=jax.tree_util.tree_map(lambda v:np.asarray(v).tolist(),pair['substeps'])
         row=dict(index=i,start_packet='N1_%02d_start.leaf'%i,action=np.asarray(action).tolist(),target=np.asarray(target).tolist(),
-                 packets=names,substeps=trace)
+                 packets=names,substeps=trace,execution_context='LF0_MATCHED_SCAN_EULER_V1')
         pair_name='N2_%02d_pair.json'%i
         artifacts[pair_name]=save_json(out,pair_name,row,cap)
+        source_type=np.asarray(start.efc_type)
+        require(source_type.dtype in (np.dtype('int32'),np.dtype('int64')) and source_type.ndim==1,
+                'N2 source constraint metadata')
+        for key in names:
+            actual_type=np.asarray(pair[key].efc_type)
+            require(actual_type.dtype==np.dtype('int32') and np.array_equal(source_type,actual_type),
+                    'N2 constraint metadata '+key)
         for a,b in (('original','instrumented'),('original_view','instrumented_view')):
             witness=compare_actual_trees(jax,np,pair[a],pair[b])
             require(all(x['max_abs_error']<=limits['euler_abs'] for x in witness['leaves']),'N2 Euler parity')

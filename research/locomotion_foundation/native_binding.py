@@ -486,11 +486,15 @@ def paired_euler_states(jax,jp,mjx_step,forward,euler,model,start,target,sample)
     bounds=jp.asarray(model.actuator_ctrlrange)
     if not bool(jp.all((target>=bounds[:,0])&(target<=bounds[:,1]))):
         raise ValueError('N2 target range')
-    original=start
-    for _ in range(10):
-        original=mjx_step(model,original.replace(ctrl=target))
+    # Independent pinned mjx.step reference in the same scan context as the
+    # instrumented path. No leaf masking or normalization; R4 eager/scan
+    # discrepancy remains historical evidence, not a proven parity result.
+    def reference_body(d,_):
+        return mjx_step(model,d.replace(ctrl=target)),None
+    original,_=jax.lax.scan(reference_body,start,None,length=10)
     measured,trace=euler_step_evidence(jax,jp,forward,euler,model,start,target,10,
                                        sample,qualification_only=True)
+    view=jax.jit(lambda d:forward(model,d))
     return dict(original=original,instrumented=measured,
-                original_view=forward(model,original),
-                instrumented_view=forward(model,measured),substeps=trace)
+                original_view=view(original),
+                instrumented_view=view(measured),substeps=trace)
