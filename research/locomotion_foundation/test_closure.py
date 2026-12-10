@@ -321,6 +321,56 @@ class ClosureTest(unittest.TestCase):
                 f=p/name;f.parent.mkdir(parents=True,exist_ok=True);f.write_text('{}')
             self.assertEqual(seed_scope_paths(p),['ignored/extra.json','local.json','m463_runs/old/other.json','tracked.json'])
 
+
+    def test_r3_missing_allowance_exact_noncontributing_only(self):
+        from .native_qualification import MISSING_HISTORICAL_ALLOWANCE,validate_missing_allowance
+        pins={n:dict(disposition='REVIEWED_NO_NEW_SEED',selectors=[],normalized_sha256=None)
+              for n in MISSING_HISTORICAL_ALLOWANCE}
+        self.assertEqual(len(validate_missing_allowance(pins,{})),35)
+        name=next(iter(pins))
+        with self.assertRaises(ValueError):validate_missing_allowance(pins,{name:[]})
+        pins[name]['selectors']=[['seeds']]
+        with self.assertRaises(ValueError):validate_missing_allowance(pins,{})
+
+    def test_r3_scope_rejects_extra_and_unapproved_missing(self):
+        from .native_qualification import verify_seed_scope
+        pins={'a.json':{},'b.json':{}}
+        verify_seed_scope({'b.json'},pins,{'a.json'})
+        verify_seed_scope(set(pins),pins,{'a.json'})
+        for scope in ({'a.json'},{'b.json','extra.json'},set()):
+            with self.assertRaises(ValueError):verify_seed_scope(scope,pins,{'a.json'})
+
+    def test_r3_absent_only_and_restored_source(self):
+        from .native_qualification import historical_copies,reviewed_seed_digest
+        with tempfile.TemporaryDirectory() as td:
+            p=Path(td);q=p/'other';q.mkdir()
+            name='a.json'
+            self.assertEqual(historical_copies((p,q),name,{name}),[])
+            with self.assertRaises(ValueError):historical_copies((p,q),name,set())
+            f=q/name;f.write_bytes(b'{}')
+            self.assertEqual(historical_copies((p,q),name,{name}),[f])
+            self.assertEqual(reviewed_seed_digest(f,2),hashlib.sha256(b'{}').hexdigest())
+            f.write_bytes(b'[]')
+            self.assertNotEqual(reviewed_seed_digest(f,2),hashlib.sha256(b'{}').hexdigest())
+
+    def test_r3_invalid_file_never_waived(self):
+        from .native_qualification import historical_copies
+        with tempfile.TemporaryDirectory() as td:
+            p=Path(td);f=p/'a.json'
+            f.symlink_to(p/'absent')
+            with self.assertRaises(ValueError):historical_copies((p,),'a.json',{'a.json'})
+            f.unlink();f.mkdir()
+            with self.assertRaises(ValueError):historical_copies((p,),'a.json',{'a.json'})
+
+    def test_r3_duplicate_copy_still_visible_for_hash_replay(self):
+        from .native_qualification import historical_copies,reviewed_seed_digest
+        with tempfile.TemporaryDirectory() as td:
+            p=Path(td);q=p/'other';q.mkdir()
+            name='a.json';(p/name).write_bytes(b'{}');(q/name).write_bytes(b'[]')
+            copies=historical_copies((p,q,p),name,{name})
+            self.assertEqual(copies,[p/name,q/name])
+            self.assertNotEqual(*(reviewed_seed_digest(f,2) for f in copies))
+
     def test_text_seed_rows_reject_unknown_and_wrong_count(self):
         import json
         from .native_qualification import verify_text_seed_rows

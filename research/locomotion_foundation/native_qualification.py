@@ -11,6 +11,7 @@ import os
 from pathlib import Path
 import re
 import signal
+import stat
 import subprocess
 import sys
 import time
@@ -86,6 +87,81 @@ SEED_REVIEW_COUNT=3802
 SEED_REVIEW_MAP_SHA='6020ba357d6796cc4f27dd34f3f87e4d8370d3f2696578b837002262a6db4a0b'
 SEED_REVIEW_FLOOR_SHA='0cacc5e1400c790f7036b229243fd3977df2e6b7984d16a9210495c114b92cf7'
 TEXT_SEED_SOURCES=('M461_RAW_REAGGREGATED.json','m461_runs/analysis/m461_dev_5seeds.json')
+
+
+# Owner-approved LF0-only availability exception, R3 exact missing inventory.
+# The original 3802 pin map and numerical contract are not modified.
+MISSING_HISTORICAL_ALLOWANCE=frozenset((
+    "m419_ppo_batch_audit.json",
+    "m428_nominal_contact_forensics.json",
+    "m429_ground_support_gate.json",
+    "m433_command_telemetry_train1_eval5186_deterministic.json",
+    "paper_config_audit.json",
+    "pilot_20261108_161356_1967160_report.json",
+    "pilot_20261110_222236_1518666_report.json",
+    "pilot_20261110_223711_1547738_report.json",
+    "pilot_20261110_224434_1564503_report.json",
+    "pilot_20261110_231232_1626055_report.json",
+    "pilot_20261110_232009_1643285_report.json",
+    "pilot_20261110_234211_1683301_report.json",
+    "pilot_20261110_235113_1697565_report.json",
+    "pilot_20261110_235801_1706001_report.json",
+    "pilot_20261112_210839_134939_report.json",
+    "pilot_20261112_220117_173430_report.json",
+    "pilot_20261115_201702_3012145_report.json",
+    "pilot_checkpoint_verification.json",
+    "pilot_evaluation.json",
+    "pilot_evaluation_1m.json",
+    "pilot_evaluation_1m_diagnostics.json",
+    "pilot_evaluation_1m_diagnostics_v2.json",
+    "pilot_evaluation_1m_holdout32.json",
+    "pilot_evaluation_m420a_2m_32seeds.json",
+    "pilot_evaluation_m420d_7m_32seeds.json",
+    "pilot_evaluation_m421c_zero_action_32seeds.json",
+    "pilot_evaluation_m421d_half_action_32seeds.json",
+    "pilot_evaluation_m421e_zero_command_32seeds.json",
+    "pilot_evaluation_m421f_baseline_rebuilt_32seeds.json",
+    "pilot_evaluation_m421f_neutral_32seeds.json",
+    "pilot_evaluation_m421g_base_velocity_only_32seeds.json",
+    "pilot_evaluation_m421g_joint_only_32seeds.json",
+    "pilot_evaluation_m424_400m_2checkpoints_32seeds.json",
+    "smoke_metrics_20261108_160529.json",
+    "source_alignment.json",
+))
+
+
+def validate_missing_allowance(pins,required):
+    allowed=MISSING_HISTORICAL_ALLOWANCE
+    require(len(allowed)==35 and allowed<=set(pins),'exact R3 missing allowance')
+    require(not (allowed & (set(required)|set(TEXT_SEED_SOURCES))),
+            'seed-contributing source cannot be waived')
+    for name in allowed:
+        pin=pins[name]
+        require(Path(name).name==name and pin['disposition']=='REVIEWED_NO_NEW_SEED'
+                and pin['selectors']==[] and pin['normalized_sha256'] is None,
+                'noncontributing R3 allowance only')
+    return allowed
+
+
+def verify_seed_scope(scope,pins,allowed):
+    expected=set(pins)
+    require(set(scope)<=expected and expected-set(scope)<=allowed,
+            'historical seed scope drift')
+
+
+def historical_copies(roots,name,allowed):
+    # lstat distinguishes absence from a dangling link, special file or I/O error.
+    copies=[]
+    for root in dict.fromkeys(roots):
+        path=root/name
+        try:
+            mode=path.lstat().st_mode
+        except FileNotFoundError:
+            continue
+        require(stat.S_ISREG(mode),'seed source not regular '+name)
+        copies.append(seed_source_path(root,name))
+    require(bool(copies) or name in allowed,'missing reviewed seed source '+name)
+    return copies
 
 
 def seed_scope_paths(root):
@@ -306,7 +382,8 @@ def verify_seeds(root,c):
     local=bind_seed_root(root,c['seed_root'])
     source_scope=set(seed_scope_paths(root))
     local_scope=set(seed_scope_paths(local))
-    require((source_scope|local_scope)==set(c['seed_sources']),'historical seed scope drift')
+    allowed=validate_missing_allowance(c['seed_sources'],required)
+    verify_seed_scope(source_scope|local_scope,c['seed_sources'],allowed)
     from .numerical_proposal import historical_seed_floor
     floor=historical_seed_floor(raw,b5,mtr)
     require(floor['sha256']==SEED_REVIEW_FLOOR_SHA and floor['count']==159,'reviewed historical floor')
@@ -314,13 +391,13 @@ def verify_seeds(root,c):
     total_bytes=0; text_rows=0
     for name,fields in required.items():
         require(c['seed_sources'][name]['selectors']==[[k] for k in fields],'tracked seed selectors')
-    expected={}
+    expected={};missing=[]
     for name,pin in c['seed_sources'].items():
         # Never silently choose one copy if the same historical path has diverged.
-        roots=[p for p in dict.fromkeys((Path(root).resolve(),local))
-               if (p/name).exists() or (p/name).is_symlink()]
-        require(bool(roots),'missing reviewed seed source')
-        copies=[seed_source_path(p,name) for p in roots]
+        copies=historical_copies((Path(root).resolve(),local),name,allowed)
+        if not copies:
+            missing.append(name)
+            continue
         p=copies[0]
         total_bytes+=len(copies)*pin['bytes']
         require(total_bytes<=SEED_SCOPE_TOTAL_BYTES,'historical aggregate byte cap')
@@ -343,7 +420,9 @@ def verify_seeds(root,c):
             'reviewed exclusion registry replay')
     return dict(result,raw_source_count=len(c['seed_sources']),selected_source_count=len(expected),
                 raw_sources_sha256=sha(canon(c['seed_sources'])),text_seed_rows=text_rows,
-                historical_bytes=total_bytes)
+                historical_bytes=total_bytes,verified_source_count=len(c['seed_sources'])-len(missing),
+                missing_historical_sources=sorted(missing),
+                missing_historical_policy='LF0_R3_EXACT_ABSENCE_ONLY_35')
 
 
 def load_native(root,c):
@@ -932,7 +1011,8 @@ def static_admission(root):
     require(not inventory['extra_modules_missing'] and inventory['extra_modules']==c['extra_modules']
             and inventory['config_sha256']==c['config_sha256']
             and inventory['fixture_projection_sha256']==c['projection_sha256'],'static target identity')
-    verify_seeds(root,c)
+    seed=verify_seeds(root,c)
+    print('LF0_HISTORICAL_SEED_RECEIPT '+canon(seed).decode(),flush=True)
     test_paths=sorted((root/'research'/'locomotion_foundation').glob('test_*.py'))
     expected=sum(sum(isinstance(n,ast.FunctionDef) and n.name.startswith('test_') for n in ast.walk(ast.parse(p.read_bytes()))) for p in test_paths)
     names=['research.locomotion_foundation.'+p.stem for p in test_paths]
