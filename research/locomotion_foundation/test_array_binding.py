@@ -107,6 +107,10 @@ class ArrayBindingTest(unittest.TestCase):
         report=compare_actual_trees(jax,np,wrong['original'],wrong['instrumented'])
         self.assertGreater(max(x['max_abs_error'] for x in report['leaves']),1e-6)
         self.assertEqual(int(d.integrations),0)
+        self.assertEqual(np.asarray(d.efc_type).dtype,np.dtype('int64'))
+        with self.assertRaises(ValueError):
+            paired_euler_states(jax,jp,step,forward,euler,m,
+                d.replace(efc_type=np.array([4294967297,6,6],dtype=np.int64)),target,sample)
 
     def test_fullstate_comparator_keeps_inactive_contact_leaves(self):
         import numpy as np

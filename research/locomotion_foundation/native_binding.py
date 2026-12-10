@@ -489,6 +489,16 @@ def paired_euler_states(jax,jp,mjx_step,forward,euler,model,start,target,sample)
     # Independent pinned mjx.step reference in the same scan context as the
     # instrumented path. No leaf masking or normalization; R4 eager/scan
     # discrepancy remains historical evidence, not a proven parity result.
+    # Canonicalize only the known static constraint-type metadata at the
+    # common INPUT boundary. Some scan implementations forward an unused
+    # NumPy leaf without canonicalizing it. Preserve the archived start and
+    # reject any lossy conversion before either integration path.
+    import numpy as np
+    source_type=np.asarray(start.efc_type)
+    if (source_type.dtype not in (np.dtype('int32'),np.dtype('int64'))
+            or source_type.ndim!=1 or not np.array_equal(source_type,source_type.astype(np.int32))):
+        raise ValueError('N2 constraint metadata boundary')
+    start=start.replace(efc_type=jp.asarray(source_type,dtype=jp.int32))
     def reference_body(d,_):
         return mjx_step(model,d.replace(ctrl=target)),None
     original,_=jax.lax.scan(reference_body,start,None,length=10)
