@@ -1229,6 +1229,11 @@ def static_admission(root):
     result=unittest.TextTestRunner(verbosity=2,failfast=True).run(suite)
     require(result.wasSuccessful() and result.testsRun==expected and not result.skipped
             and not result.expectedFailures and not result.unexpectedSuccesses,'static test result')
+    # Emit after unittest completes so the exact 'test_ ... ok' log inventory stays intact.
+    from .test_behavior_numerics import BehaviorR15Test
+    reports=BehaviorR15Test.archive_reports
+    require(set(reports)=={'N4','N5'} and all(r['pass'] is True and r['invalid_flat_ids']==[] for r in reports.values()),'R15 archived CPU regression receipt')
+    print('LF0_R15_ARCHIVED_CPU_REPLAY '+canon(reports).decode(),flush=True)
     require(git(root,'rev-parse','HEAD').decode().strip()==source_head and not git(root,'status','--porcelain','--untracked-files=no'),'static source drift')
     print('LF0_STATIC_ADMISSION_PASS '+canon(dict(source_head=source_head,source_tree=source_tree,
           contract_sha256=sha(raw),focused_count=expected)).decode(),flush=True)

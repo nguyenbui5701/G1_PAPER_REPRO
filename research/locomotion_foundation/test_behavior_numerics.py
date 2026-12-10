@@ -85,6 +85,7 @@ def norm_params(jp,weights,keys):
 
 
 class BehaviorR15Test(unittest.TestCase):
+    archive_reports={}
     @classmethod
     def setUpClass(cls):
         import jax
@@ -140,7 +141,7 @@ class BehaviorR15Test(unittest.TestCase):
             self.assertTrue(report['pass'],str(report))
             self.assertEqual(report['rows'],lanes*32)
             self.assertEqual(report['invalid_flat_ids'],[])
-            print('LF0_R15_ARCHIVED_CPU_REPLAY '+json.dumps(dict(phase=phase,report=report),sort_keys=True),flush=True)
+            self.__class__.archive_reports[phase]=report
             self.assertFalse(self.jax.config.jax_enable_x64)
 
     def test_r15_pinned_inference_capture_rng_identity(self):
