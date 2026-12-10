@@ -196,6 +196,8 @@ if __name__ == '__main__':
 # R4 extension is applied only AFTER the frozen base projection is verified.
 # It does not replace the contract's baseline projection digest.
 def project_geometry_reset(source):
+    if any(token in source for token in ('_lf0_align_reset', '_lf0_reset_geometry', 'lf0_reset_geometry')):
+        raise ValueError('LF0 reset geometry projection already present')
     old='    data = mjx_env.init(self.mjx_model, qpos=qpos, qvel=qvel, ctrl=qpos[7:])'
     source=replace_unique(source,old,'    qpos, reset_geometry = self._lf0_align_reset(qpos)\n'+old)
     source=replace_unique(source,'    info = {\n','    reset_geometry = self._lf0_reset_geometry(data, reset_geometry, reset_load)\n    info = {\n')
