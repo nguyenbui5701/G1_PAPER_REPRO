@@ -1066,6 +1066,40 @@ def independent_support_margin(np,c,r,s):
     return .004+float(z.min())-float(upper.max())
 
 
+def independent_r13_bank(np,sampled,neutral):
+    """Independent constrained two-variable least squares via normal equations."""
+    q=np.asarray(sampled,dtype=np.float32);n=np.asarray(neutral,dtype=np.float32)
+    d=q-n
+    # Solve for the common sagittal delta; all non-sagittal leg deltas are zero.
+    a=np.array([[1.,0.],[0.,1.],[-1.,-1.]]*2,dtype=np.float64)
+    b=d[..., [0,3,4,6,9,10]].astype(np.float64)
+    x=b@np.linalg.pinv(a).T
+    leg=np.zeros(d.shape[:-1]+(12,),dtype=np.float32)
+    for j in (0,6):
+        leg[...,j]=x[...,0];leg[...,j+3]=x[...,1];leg[...,j+4]=-x[...,0]-x[...,1]
+    def make(l,u):
+        return np.concatenate((n[:12]+l*leg,q[...,12:] if u==1 else n[12:]+u*d[...,12:]),axis=-1)
+    return np.stack((q,make(1,1),make(.5,1),make(.25,1),make(0,1),make(1,.5),make(0,.5),make(1,0),np.broadcast_to(n,q.shape)),axis=-2)
+
+
+def independent_r13_scope(np,model,scope):
+    labels=['sample','symmetric_full','symmetric_half','symmetric_quarter','neutral_legs',
+            'symmetric_full_upper_half','neutral_legs_upper_half','symmetric_full_upper_neutral','neutral_all']
+    rows=model['rows'];names=[side+'_'+name+'_joint' for side in ('left','right') for name in
+        ('hip_pitch','hip_roll','hip_yaw','knee','ankle_pitch','ankle_roll')]
+    axes=[[0.,1.,0.],[1.,0.,0.],[0.,0.,1.],[0.,1.,0.],[0.,1.,0.],[1.,0.,0.]]*2
+    bounds=np.asarray([[max(r['control_range'][0],r['joint_range'][0]),min(r['control_range'][1],r['joint_range'][1])] for r in rows])
+    q=np.asarray(model['neutral'][7:])
+    if (scope.get('candidate_mode')!='LF0_LOCAL_MIN_DEVIATION_BANK_V1' or scope.get('candidate_labels')!=labels
+        or len(rows)!=29 or [r['name'] for r in rows[:12]]!=names or [r['axis'] for r in rows[:12]]!=axes
+        or any(r['qpos']!=i+7 or r['actuator']!=i for i,r in enumerate(rows))
+        or not np.array_equal(q[:6],q[6:12]) or np.any(q[[1,2,5,7,8,11]]!=0)
+        or not np.array_equal(bounds,np.asarray(scope['joint_bounds'])) or not np.isfinite(bounds).all()
+        or not np.all((q>=bounds[:,0])&(q<=bounds[:,1]))):
+        raise ValueError('R13 candidate model binding')
+    return bounds
+
+
 def replay_pose_projection(np,witness,qpos,model,limits,*,actual_centers=None,actual_rotations=None):
     """Verify selected ladder, prior rejection, and actual geometry certificates.
 
@@ -1105,29 +1139,41 @@ def replay_pose_projection(np,witness,qpos,model,limits,*,actual_centers=None,ac
         raise ValueError('reset pose sizes')
     if not np.array_equal(old[...,:7],p[...,:7]) or not np.array_equal(p[...,7:],q[...,7:]):
         raise ValueError('reset pose effective identity')
-    expected=neutral[7:]+np.asarray(scope['alphas'])[idx][...,None]*(old[...,7:]-neutral[7:])
+    local='candidate_mode' in scope
+    if local:
+        bounds=independent_r13_scope(np,model,scope)
+        bank=independent_r13_bank(np,old[...,7:],neutral[7:])
+        expected=np.take_along_axis(bank,idx[...,None,None],axis=-2)[...,0,:]
+    else:expected=neutral[7:]+np.asarray(scope['alphas'])[idx][...,None]*(old[...,7:]-neutral[7:])
     if np.any(np.abs(expected-p[...,7:])>eps) or np.any(np.where((idx==0)[...,None],old[...,7:]!=p[...,7:],False)):
         raise ValueError('reset pose contraction')
     if np.any(np.abs(old[...,7:]-neutral[7:])>.5*np.abs(neutral[7:])+eps):
         raise ValueError('reset sampled envelope')
     for lane in np.ndindex(shape):
         i=int(idx[lane]);h=gaps[lane];c=centers[lane];r=rot[lane]
-        if np.any(h[i+1:]!=0) or np.any(c[i+1:]!=0) or np.any(r[i+1:]!=0):
+        tested=9 if local else i+1
+        if not local and (np.any(h[i+1:]!=0) or np.any(c[i+1:]!=0) or np.any(r[i+1:]!=0)):
             raise ValueError('reset pose unevaluated padding')
         feasible=np.all(h>=eps,axis=1)
         if support:
             mm=margins[lane]
-            if np.any(mm[i+1:]!=0):raise ValueError('reset support padding')
-            for k in range(i+1):
+            if not local and np.any(mm[i+1:]!=0):raise ValueError('reset support padding')
+            for k in range(tested):
                 reconstructed=independent_support_margin(np,c[k,4:],r[k,4:],sizes[4:])
                 if abs(reconstructed-mm[k])>eps:raise ValueError('reset support candidate arithmetic')
             feasible=feasible&(mm>=scope['support_min_depth']+eps)&np.all(r[:,4:,2,2]>0,axis=1)
             actual=independent_support_margin(np,ac[lane][4:],ar[lane][4:],sizes[4:])
             if abs(actual-actual_margin[lane])>eps or actual_margin[lane]<scope['support_min_depth'] or not np.all(ar[lane][4:,2,2]>0):
                 raise ValueError('reset actual support arithmetic')
-        if np.any(feasible[:i]) or not feasible[i]:
+        if local:
+            candidates=bank[lane];b=bounds.astype(np.float32)
+            feasible=feasible&np.all((candidates>=b[:,0])&(candidates<=b[:,1]),axis=-1)
+            cost=np.sum((candidates.astype(np.float64)-old[lane][7:])**2,axis=-1)
+            if not feasible[i] or cost[i]>np.min(cost[feasible])+eps:
+                raise ValueError('R13 minimum deviation candidate')
+        elif np.any(feasible[:i]) or not feasible[i]:
             raise ValueError('reset pose first feasible')
-        for k in range(i+1):
+        for k in range(tested):
             reconstructed=independent_self_gaps(np,c[k],r[k],sizes)
             if np.max(np.abs(reconstructed-h[k]))>eps:
                 raise ValueError('reset pose candidate geometry')
@@ -1373,7 +1419,14 @@ def replay_fresh_reset_geometry(np,records,closed,limits,model=None):
                 neutral=np.asarray(model['neutral'][7:]);alphas=np.asarray(model['reset_geometry']['collision_pose']['alphas'])
                 if (sample.shape!=(len(ids),29) or pose.shape!=sample.shape or idx.shape!=(len(ids),) or idx.dtype.kind not in 'iu' or np.any(idx<0) or np.any(idx>=len(alphas)) or gaps.shape!=(len(ids),3) or not all(np.isfinite(a).all() for a in (sample,pose,gaps)) or np.any(gaps<0)):
                     raise ValueError('fresh reset pose schema')
-                if np.any(np.abs(sample-neutral)>.5*np.abs(neutral)+limits['euler_abs']) or np.any(np.abs(pose-neutral-alphas[idx,None]*(sample-neutral))>limits['euler_abs']) or np.any(np.where((idx==0)[:,None],sample!=pose,False)):
+                scope=model['reset_geometry']['collision_pose']
+                if 'candidate_mode' in scope:
+                    bounds=independent_r13_scope(np,model,scope).astype(np.float32)
+                    bank=independent_r13_bank(np,sample,neutral)
+                    expected=bank[np.arange(len(ids)),idx]
+                    if np.any((pose<bounds[:,0])|(pose>bounds[:,1])):raise ValueError('fresh reset joint domain')
+                else:expected=neutral+alphas[idx,None]*(sample-neutral)
+                if np.any(np.abs(sample-neutral)>.5*np.abs(neutral)+limits['euler_abs']) or np.any(np.abs(pose-expected)>limits['euler_abs']) or np.any(np.where((idx==0)[:,None],sample!=pose,False)):
                     raise ValueError('fresh reset pose arithmetic')
         if support:
             margin=np.asarray(row['support_margin'],dtype=np.float64)
@@ -1566,6 +1619,7 @@ def read_native_attempt(root,out,auth,c):
     replay_pose_model_binding(np,model,ident['model_copy'])
     scope=model['reset_geometry']['collision_pose']
     require(scope.get('support_mode')=='LF0_BILATERAL_SOLE_DEPTH_V1' and scope.get('support_min_depth')==lim['contact_distance'],'R12 support projection scope')
+    independent_r13_scope(np,model,scope)
     solver=ident['solver_adapter'];solver_source=solver_source_witness(root,c)
     require(all(solver.get(k)==v for k,v in solver_source.items()) and solver['mode']=='LF0_CPU_STYLE_NEWTON_SEARCH_V1'
             and solver['process_local'] is True and solver['nv']==35 and solver['iterations']==3

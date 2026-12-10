@@ -212,6 +212,47 @@ def pose_gaps(xp,centers,rotations,sizes):
                      box_separation(xp,*args(e,f))))
 
 
+R13_MODE='LF0_LOCAL_MIN_DEVIATION_BANK_V1'
+R13_LABELS=('sample','symmetric_full','symmetric_half','symmetric_quarter','neutral_legs',
+            'symmetric_full_upper_half','neutral_legs_upper_half','symmetric_full_upper_neutral','neutral_all')
+R13_LEG_NAMES=tuple(side+'_'+name+'_joint' for side in ('left','right') for name in
+                    ('hip_pitch','hip_roll','hip_yaw','knee','ankle_pitch','ankle_roll'))
+
+
+def r13_candidates(jp,sampled,neutral):
+    """Nine fixed candidates, no RNG or dynamics. Least-squares sagittal deltas.
+
+    Match leg hip/knee deviations and preserve neutral sum of pitch angles.
+    This is a finite bank, not continuous inverse kinematics or solver proof.
+    """
+    d=sampled-neutral
+    h=(d[0]+d[6])*.5;k=(d[3]+d[9])*.5;a=(d[4]+d[10])*.5
+    x=(2*h-k-a)/3;y=(2*k-h-a)/3
+    leg=jp.stack((x,jp.zeros_like(x),jp.zeros_like(x),y,-x-y,jp.zeros_like(x))*2)
+    def make(l,u):
+        return jp.concatenate((neutral[:12]+l*leg,
+                               jp.where(u==1,sampled[12:],neutral[12:]+u*d[12:])))
+    return jp.stack((sampled,make(1.,1.),make(.5,1.),make(.25,1.),make(0.,1.),
+                     make(1.,.5),make(0.,.5),make(1.,0.),neutral))
+
+
+def r13_model_scope(np,model):
+    rows=model['rows']
+    if len(rows)!=29 or tuple(r['name'] for r in rows[:12])!=R13_LEG_NAMES:
+        raise ValueError('R13 exact leg joint mapping')
+    axes=[[0.,1.,0.],[1.,0.,0.],[0.,0.,1.],[0.,1.,0.],[0.,1.,0.],[1.,0.,0.]]*2
+    if [r['axis'] for r in rows[:12]]!=axes or any(r['qpos']!=i+7 or r['actuator']!=i for i,r in enumerate(rows)):
+        raise ValueError('R13 joint axis/address binding')
+    q=np.asarray(model['neutral'][7:])
+    if not np.array_equal(q[:6],q[6:12]) or np.any(q[[1,2,5,7,8,11]]!=0):
+        raise ValueError('R13 neutral symmetry')
+    bounds=np.asarray([[max(r['control_range'][0],r['joint_range'][0]),
+                        min(r['control_range'][1],r['joint_range'][1])] for r in rows])
+    if bounds.shape!=(29,2) or not np.isfinite(bounds).all() or not np.all((q>=bounds[:,0])&(q<=bounds[:,1])):
+        raise ValueError('R13 joint domain')
+    return dict(candidate_mode=R13_MODE,candidate_labels=list(R13_LABELS),joint_bounds=bounds.tolist())
+
+
 def collision_pose_scope(mj,np,cpu,device,model,limits):
     ids=[i for pair in SELF_PAIRS for i in pair]
     names=('left_thigh','left_hand_collision','right_thigh','right_hand_collision','left_foot','right_foot')
@@ -236,6 +277,7 @@ def collision_pose_scope(mj,np,cpu,device,model,limits):
     return dict(mode=POSE_MODE,ids=ids,pairs=[list(x) for x in SELF_PAIRS],
                 sizes=sizes.tolist(),alphas=list(POSE_ALPHAS),clearance=limits['euler_abs'],
                 support_min_depth=limits['contact_distance'],support_mode='LF0_BILATERAL_SOLE_DEPTH_V1',
+                **r13_model_scope(np,model),
                 model_fields={k:np.asarray(getattr(device,k)).tolist() for k in
                               ('geom_size','geom_type','pair_geom1','pair_geom2','pair_dim','pair_margin','pair_gap')})
 
@@ -246,6 +288,8 @@ def align_feasible_reset(jax,jp,kinematics,model,qpos,ids,scope,neutral):
     Preserve the sampled pose exactly at alpha=1. For invalid samples choose
     the first certified pose on the fixed ladder, not a continuous optimum.
     """
+    if scope.get('candidate_mode')==R13_MODE:
+        return align_local_reset(jax,jp,kinematics,model,qpos,ids,scope,neutral)
     indices=jp.asarray(scope['ids']);sizes=jp.asarray(model.geom_size)[indices]
     alpha=jp.asarray(POSE_ALPHAS,dtype=qpos.dtype)
     neutral=jp.asarray(neutral,dtype=qpos.dtype)
@@ -284,6 +328,36 @@ def align_feasible_reset(jax,jp,kinematics,model,qpos,ids,scope,neutral):
         margins=support_margin(jp,hc[:,4:],hr[:,4:],sizes[4:])
         evidence['pose_support_margin']=jp.where(jp.arange(len(POSE_ALPHAS))<=i,margins,0.)
     return aligned,evidence
+
+
+def align_local_reset(jax,jp,kinematics,model,qpos,ids,scope,neutral):
+    """Evaluate nine FK-only candidates, choose minimum squared joint deviation.
+
+    The existing physical gate is still authoritative after the one real forward.
+    All candidate geometry is retained, even candidates with a larger cost.
+    """
+    indices=jp.asarray(scope['ids']);sizes=jp.asarray(model.geom_size)[indices]
+    feet=jp.asarray(ids[1:]);bounds=jp.asarray(scope['joint_bounds'],dtype=qpos.dtype)
+    bank=r13_candidates(jp,qpos[7:],jp.asarray(neutral,dtype=qpos.dtype)[7:])
+    def candidate(joints):
+        q=qpos.at[7:].set(joints)
+        pose=kinematics(model,Pose(qpos=q))
+        c=pose.geom_xpos[indices];r=pose.geom_xmat[indices]
+        g=pose_gaps(jp,c,r,sizes)
+        before=foot_clearances(jp,pose.geom_xpos[feet],pose.geom_xmat[feet],jp.asarray(model.geom_size)[feet],pose.geom_xpos[ids[0],2])
+        margin=support_margin(jp,c[4:],r[4:],sizes[4:])
+        valid=(jp.all(jp.isfinite(q))&jp.all(jp.isfinite(g))&jp.all(g>=scope['clearance'])
+               &jp.all(jp.isfinite(before))&jp.isfinite(margin)
+               &(margin>=scope['support_min_depth']+scope['clearance'])&jp.all(r[4:,2,2]>0)
+               &jp.all((joints>=bounds[:,0])&(joints<=bounds[:,1])))
+        return g,before,c,r,margin,valid
+    gaps,before,centers,rot,margins,valid=jax.lax.map(candidate,bank)
+    cost=jp.sum(jp.square(bank-qpos[7:]),axis=-1)
+    i=jp.argmin(jp.where(valid,cost,jp.inf)).astype(jp.int32)
+    i=jp.where(jp.any(valid),i,jp.int32(8))
+    q=qpos.at[7:].set(bank[i]);delta=-jp.asarray(TARGET_DEPTH,dtype=qpos.dtype)-jp.min(before[i])
+    return q.at[2].add(delta),dict(sampled_qpos=qpos,pose_qpos=q,before_clearance=before[i],delta_z=delta,
+        pose_index=i,pose_valid=valid[i],pose_gaps=gaps,pose_centers=centers,pose_rotations=rot,pose_support_margin=margins)
 
 
 def collision_pose_actual(jp,model,data,pre,scope):
