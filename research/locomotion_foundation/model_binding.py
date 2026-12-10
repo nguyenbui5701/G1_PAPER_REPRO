@@ -355,3 +355,126 @@ def install_plane_box_adapter(root,contract,api):
         if not intact:raise ValueError('LF0 collision dispatch drift')
     return dict(receipt,mode='LF0_CPU_PLANE_BOX_ZERO_MARGIN_V1',pairs=rows,
                 static_slots_per_pair=4,process_local=True),restore
+
+
+# LF0-R3: CPU finite-iteration search semantics, scoped to the reserved worker.
+SOLVER_BLOB='6d3d4f212223afeca8a0020f9e9c9c29855cd19b'
+CONSTRAINT_BLOB='e778bcd8e5076aa3a9e49ae9b8f97819d74ea884'
+CPU_SOLVER_REFERENCE='29f30a2e3995deb18fcb61964110805dcdb97964'
+CPU_FORWARD_REFERENCE='08f33625f8d72c4734a4b2edca8398a82fac313e'
+
+
+def solver_source_witness(root,contract):
+    """Exact installed MJX sources; CPU upstream blobs are references, not binary proof."""
+    from .source_inventory import file_witness
+    row=contract['extra_modules']['mujoco.mjx._src.collision_driver']
+    directory=(Path(root).parent/row['path']).resolve().parent
+    receipt=dict(cpu_solver_reference_blob=CPU_SOLVER_REFERENCE,
+                 cpu_forward_reference_blob=CPU_FORWARD_REFERENCE)
+    for name,pin in (('solver',SOLVER_BLOB),('constraint',CONSTRAINT_BLOB)):
+        path=directory/(name+'.py')
+        w=file_witness(path,pin)
+        if w['status']!='MATCH':raise ValueError('LF0 solver source pin '+name)
+        receipt.update({name+'_path':str(path),name+'_blob':w['blob'],name+'_sha256':w['sha256']})
+    return receipt
+
+
+def cpu_style_alpha(jax,jp,point,gtol,budget,zero):
+    """CPU CGsearch control flow; point returns [alpha,cost,slope,curvature].
+
+    Preserve evaluation-count semantics, including the upstream bracket-update
+    evaluations after the midpoint. Not a convergence-budget expansion.
+    """
+    lax=jax.lax
+    p0=point(zero)
+    def step(p):
+        return point(p[0]-p[2]/jp.where(p[3]>0,p[3],jp.asarray(1e-15,dtype=p.dtype)))
+    p1=step(p0)
+    p1=jp.where(p0[1]<p1[1],p0,p1)
+    direction=jp.where(p1[2]<0,1,-1)
+    def cond(st):
+        a,b,n,moved=st
+        return (n<budget)&(jp.abs(a[2])>=gtol)&(a[2]*direction<=-gtol)
+    def body(st):
+        a,b,n,moved=st
+        return step(a),a,n+1,jp.asarray(True)
+    p1,p2,count,moved=lax.while_loop(cond,body,(p1,p1,jp.asarray(2),jp.asarray(False)))
+    def bracket(args):
+        a,b,n=args
+        an,bn=step(a),a
+        def update(p,pn,cs):
+            changed=jp.asarray(False)
+            for c in cs:
+                take=((p[2]<c[2])&(c[2]<0))|((p[2]>c[2])&(c[2]>0))
+                p=jp.where(take,c,p)
+                changed=changed|take
+            pn=lax.cond(changed,step,lambda _:pn,p)
+            return p,pn,changed
+        def cond2(st):return (st[4]<budget)&~st[5]
+        def body2(st):
+            a,b,an,bn,n,done,alpha=st
+            mid=point(.5*(a[0]+b[0]));cs=(an,bn,mid)
+            valid=jp.stack([jp.abs(c[2])<gtol for c in cs]);costs=jp.stack([c[1] for c in cs])
+            best=jp.argmin(jp.where(valid,costs,jp.inf));converged=jp.any(valid)
+            def finish(_):return a,b,an,bn,n+1,jp.asarray(True),jp.stack(cs)[best,0]
+            def advance(_):
+                aa,aan,ca=update(a,an,cs);bb,bbn,cb=update(b,bn,cs)
+                return aa,bb,aan,bbn,n+1+ca.astype(n.dtype)+cb.astype(n.dtype),~(ca|cb),mid[0]
+            return lax.cond(converged,finish,advance,operand=None)
+        a,b,an,bn,n,done,alpha=lax.while_loop(cond2,body2,(a,b,an,bn,n+1,jp.asarray(False),zero))
+        best=jp.where(a[1]<=b[1],a,b)
+        return jp.where(done,alpha,jp.where(best[1]<p0[1],best[0],zero))
+    return lax.cond((jp.abs(p1[2])<gtol)|(count>=budget)|~moved,lambda _:p1[0],bracket,(p1,p2,count))
+
+
+def make_cpu_style_linesearch(jax,jp,solver,original,nv):
+    """Reuse pinned MJX objective/gradient/Hessian; replace only search control flow."""
+    def search(m,d,ctx):
+        if (m.nv!=nv or m.opt.solver!=solver.SolverType.NEWTON or
+                m.opt.cone!=solver.ConeType.PYRAMIDAL or m.opt.iterations!=3 or m.opt.ls_iterations!=5):
+            return original(m,d,ctx)
+        smag=solver.math.norm(ctx.search)
+        gtol=m.opt.tolerance*m.opt.ls_tolerance*smag*m.stat.meaninertia*max(1,m.nv)
+        mv=solver.support.mul_m(m,d,ctx.search);jv=d.efc_J@ctx.search
+        quad_gauss=jp.stack((ctx.gauss,jp.dot(ctx.search,ctx.Ma)-jp.dot(ctx.search,d.qfrc_smooth),
+                            .5*jp.dot(ctx.search,mv)))
+        quad=(jp.stack((.5*ctx.Jaref*ctx.Jaref,jv*ctx.Jaref,.5*jv*jv))*d.efc_D).T
+        def point(a):
+            p=solver._LSPoint.create(m,d,ctx,a,jv,quad,quad_gauss,0.,0.,0.,0.)
+            return jp.stack((p.alpha,p.cost,p.deriv_0,p.deriv_1))
+        zero=jp.asarray(0.,dtype=ctx.qacc.dtype)
+        alpha=jax.lax.cond(smag<solver.mujoco.mjMINVAL,lambda _:zero,
+                           lambda _:cpu_style_alpha(jax,jp,point,gtol,m.opt.ls_iterations,zero),
+                           operand=None)
+        return ctx.replace(qacc=ctx.qacc+ctx.search*alpha,Ma=ctx.Ma+mv*alpha,
+                           Jaref=ctx.Jaref+jv*alpha)
+    return search
+
+
+def install_cpu_style_solver_adapter(root,contract,api):
+    """Worker only: flat G1 Newton/pyramidal model, unchanged numerical settings."""
+    import os
+    from mujoco.mjx._src import solver,constraint,forward
+    if os.environ.get('LF0_NATIVE_ROLE')!='worker':raise ValueError('LF0 solver worker role')
+    receipt=solver_source_witness(root,contract)
+    for module,name in ((solver,'solver'),(constraint,'constraint')):
+        if Path(module.__file__).resolve()!=Path(receipt[name+'_path']):
+            raise ValueError('LF0 solver imported origin '+name)
+    if (forward.solver is not solver or solver.solve.__globals__.get('_linesearch') is not solver._linesearch
+            or Path(solver._linesearch.__code__.co_filename).resolve()!=Path(receipt['solver_path'])):
+        raise ValueError('LF0 solver callable binding')
+    env=api['env'];cpu=env.mj_model;device=env.mjx_model
+    if (cpu.nv!=35 or device.nv!=35 or int(cpu.opt.solver)!=2 or int(cpu.opt.cone)!=0 or
+            int(cpu.opt.iterations)!=3 or int(cpu.opt.ls_iterations)!=5 or int(cpu.opt.noslip_iterations)!=0):
+        raise ValueError('LF0 solver scope')
+    if any(int(getattr(cpu.opt,k))!=int(getattr(device.opt,k)) for k in ('solver','cone','iterations','ls_iterations')):
+        raise ValueError('LF0 solver option mismatch')
+    original=solver._linesearch
+    adapter=make_cpu_style_linesearch(api['jax'],api['jp'],solver,original,35)
+    solver._linesearch=adapter
+    def restore():
+        intact=solver._linesearch is adapter
+        solver._linesearch=original
+        if not intact:raise ValueError('LF0 solver dispatch drift')
+    return dict(receipt,mode='LF0_CPU_STYLE_NEWTON_SEARCH_V1',process_local=True,
+                nv=35,iterations=3,ls_iterations=5,cone=0,solver=2),restore

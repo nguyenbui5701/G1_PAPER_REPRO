@@ -309,7 +309,7 @@ class ClosureTest(unittest.TestCase):
 
     def test_seed_scope_tracks_ignored_runs_and_untracked_json(self):
         import subprocess
-        from .native_qualification import seed_scope_paths,OUT,RETIRED_OUT,CONTRACT
+        from .native_qualification import seed_scope_paths,OUT,RETIRED_OUT,RETIRED_R2_OUT,CONTRACT
         with tempfile.TemporaryDirectory() as td:
             p=Path(td)
             subprocess.run(['git','init','-q',td],check=True)
@@ -317,7 +317,7 @@ class ClosureTest(unittest.TestCase):
             (p/'tracked.json').write_text('{}')
             subprocess.run(['git','add','tracked.json'],cwd=p,check=True)
             (p/'local.json').write_text('{}')
-            for name in ('m463_runs/old/other.json','ignored/extra.json',OUT+'/seed_receipt.json',RETIRED_OUT+'/attempt_result.json',CONTRACT):
+            for name in ('m463_runs/old/other.json','ignored/extra.json',OUT+'/seed_receipt.json',RETIRED_OUT+'/attempt_result.json',RETIRED_R2_OUT+'/N1_00_pair.json',CONTRACT):
                 f=p/name;f.parent.mkdir(parents=True,exist_ok=True);f.write_text('{}')
             self.assertEqual(seed_scope_paths(p),['ignored/extra.json','local.json','m463_runs/old/other.json','tracked.json'])
 
@@ -676,3 +676,39 @@ class ClosureTest(unittest.TestCase):
             (out/'link.json').symlink_to(out/'a.json')
             with self.assertRaisesRegex(ValueError,'unexpected artifact path'):
                 storage_check(out,res)
+
+
+class SolverSearchRecoveryTest(unittest.TestCase):
+    def test_cpu_style_search_quadratic_jit_batch(self):
+        import jax
+        import jax.numpy as jp
+        import numpy as np
+        from .model_binding import cpu_style_alpha
+        def search(target):
+            def point(a):
+                return jp.stack((a,(a-target)**2,2*(a-target),jp.asarray(2.,a.dtype)))
+            return cpu_style_alpha(jax,jp,point,1e-8,5,jp.asarray(0.,target.dtype))
+        result=jax.jit(jax.vmap(search))(jp.asarray([1.,-2.,.5]))
+        np.testing.assert_allclose(np.asarray(result),[1.,-2.,.5],rtol=0,atol=1e-6)
+
+    def test_cpu_style_search_piecewise_friction(self):
+        import jax
+        import jax.numpy as jp
+        from .model_binding import cpu_style_alpha
+        # Start on the saturated friction branch; first Newton point
+        # crosses the active-set boundary, then reaches the minimum .75.
+        def point(a):
+            x=a-1.5
+            f=jp.where(jp.abs(x)<1.,.5*x*x,jp.abs(x)-.5)
+            return jp.stack((a,.5*a*a+f,a+jp.clip(x,-1.,1.),
+                             1.+(jp.abs(x)<1.).astype(a.dtype)))
+        ans=jax.jit(lambda:cpu_style_alpha(jax,jp,point,1e-8,5,jp.asarray(0.)))()
+        self.assertAlmostEqual(float(ans),.75,places=6)
+
+    def test_solver_scope_and_retired_namespaces(self):
+        from . import model_binding as mb,native_qualification as nq
+        self.assertEqual(mb.SOLVER_BLOB,'6d3d4f212223afeca8a0020f9e9c9c29855cd19b')
+        self.assertEqual(mb.CONSTRAINT_BLOB,'e778bcd8e5076aa3a9e49ae9b8f97819d74ea884')
+        self.assertEqual(nq.OUT,'m463_runs/lf0_integrated_native_r3')
+        self.assertIn('m463_runs/lf0_integrated_native_r2',nq.ATTEMPT_NAMESPACES)
+        self.assertEqual(len(set(nq.ATTEMPT_NAMESPACES)),3)

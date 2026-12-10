@@ -988,7 +988,11 @@ def read_native_attempt(root,out,auth,c):
     require(len(model['rows'])==29 and model['compiled_schema_pass'] is True and ident['model_copy']['match'] is True,'model witness')
     require(config_digest(ident['config'])==c['config_sha256']==ident['config_sha256']
             and ident['projection_sha256']==c['projection_sha256'],'source/config identity')
-    from .model_binding import collision_source_witness
+    from .model_binding import collision_source_witness,solver_source_witness
+    solver=ident['solver_adapter'];solver_source=solver_source_witness(root,c)
+    require(all(solver.get(k)==v for k,v in solver_source.items()) and solver['mode']=='LF0_CPU_STYLE_NEWTON_SEARCH_V1'
+            and solver['process_local'] is True and solver['nv']==35 and solver['iterations']==3
+            and solver['ls_iterations']==5 and solver['cone']==0 and solver['solver']==2,'solver adapter identity')
     adapter=ident['collision_adapter']
     source=collision_source_witness(root,c)
     require(all(adapter.get(k)==v for k,v in source.items()) and adapter['mode']=='LF0_CPU_PLANE_BOX_ZERO_MARGIN_V1'

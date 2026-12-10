@@ -23,7 +23,9 @@ from .qualification_reader import write_gae_evidence,read_fullstate
 
 BRANCH='research/iarl-foundation-first'
 RETIRED_OUT='m463_runs/lf0_integrated_native'
-OUT='m463_runs/lf0_integrated_native_r2'
+RETIRED_R2_OUT='m463_runs/lf0_integrated_native_r2'
+OUT='m463_runs/lf0_integrated_native_r3'
+ATTEMPT_NAMESPACES=(RETIRED_OUT,RETIRED_R2_OUT,OUT)
 CONTRACT='docs/research_rules/LF0_NATIVE_CONTRACT.json'
 SEAL='docs/research_rules/LF0_NATIVE_STATIC_SEAL.json'
 AUTH='docs/research_rules/LF0_NATIVE_OWNER_GO.json'
@@ -178,7 +180,7 @@ def seed_scope_paths(root):
         p=Path(name)
         require(not p.is_absolute() and '..' not in p.parts and p.as_posix()==name,
                 'noncanonical seed scope path')
-        if name in reserved or any(name==p or name.startswith(p+'/') for p in (OUT,RETIRED_OUT)):
+        if name in reserved or any(name==p or name.startswith(p+'/') for p in ATTEMPT_NAMESPACES):
             return
         paths.add(name)
         require(len(paths)<=SEED_SCOPE_MAX_FILES,'seed scope count cap')
@@ -191,7 +193,7 @@ def seed_scope_paths(root):
     require(not scan.is_symlink(),'seed scope root symlink')
     if scan.is_dir():
         for parent,dirs,files in os.walk(scan,followlinks=False):
-            dirs[:]=sorted(d for d in dirs if (Path(parent)/d).relative_to(root).as_posix() not in (OUT,RETIRED_OUT))
+            dirs[:]=sorted(d for d in dirs if (Path(parent)/d).relative_to(root).as_posix() not in ATTEMPT_NAMESPACES)
             require(not any((Path(parent)/d).is_symlink() for d in dirs),'seed scope directory symlink')
             for name in sorted(files):
                 if name.lower().endswith('.json'):
@@ -434,8 +436,9 @@ def load_native(root,c):
     require(exact_json(file_bytes(out/'dispatch.json',65536))==dict(pid=os.getpid(),authorization=auth)
             and exact_json(file_bytes(out/'attempt.json',65536))==dict(authorization=auth,supervisor_pid=os.getppid()),'live native dispatch claim')
     from .source_projection import prepare_native_source,project_fixture_joystick,config_digest
-    from .model_binding import collision_source_witness
+    from .model_binding import collision_source_witness,solver_source_witness
     collision_source_witness(root,c)
+    solver_source_witness(root,c)
     from .native_binding import bound_class
     boot=native_bootstrap_identity(root,executable=sys.executable,prefix=sys.prefix,environ=os.environ)
     require(not boot['reasons'],'native bootstrap '+str(boot['reasons']))
@@ -592,7 +595,7 @@ def native_phases(api,c,out,ledger):
     artifacts['identity.json']=save_json(out,'identity.json',dict(config_sha256=api['config_sha256'],
             projection_sha256=api['projection_sha256'],config=env._config.to_dict(),
             reward_terms=reward_terms,boot=api['boot'],nvcc=api['nvcc'],model_copy=api['model_copy'],
-            collision_adapter=api['collision_adapter']),cap)
+            collision_adapter=api['collision_adapter'],solver_adapter=api['solver_adapter']),cap)
     ledger.start('N1')
     starts=[]; rows=[]
     for i,seed in enumerate(c['seeds']['N1']):
@@ -793,10 +796,12 @@ def worker(root):
     ledger=OperationLedger(out/'operations.jsonl')
     try:
         api=load_native(root,c)
-        from .model_binding import install_plane_box_adapter
+        from .model_binding import install_plane_box_adapter,install_cpu_style_solver_adapter
         api['collision_adapter'],restore=install_plane_box_adapter(root,c,api)
         try:
-            artifacts=native_phases(api,c,out,ledger)
+            api['solver_adapter'],restore_solver=install_cpu_style_solver_adapter(root,c,api)
+            try:artifacts=native_phases(api,c,out,ledger)
+            finally:restore_solver()
         finally:restore()
     finally:ledger.close()
     require(ledger.index==5 and ledger.pending is None,'phase completeness')
@@ -1035,8 +1040,9 @@ def static_admission(root):
     source_tree=git(root,'rev-parse','HEAD^{tree}').decode().strip()
     raw=git(root,'show','HEAD:'+CONTRACT)
     c=validate_contract(exact_json(raw))
-    from .model_binding import collision_source_witness
+    from .model_binding import collision_source_witness,solver_source_witness
     print('LF0_COLLISION_SOURCE_RECEIPT '+canon(collision_source_witness(root,c)).decode(),flush=True)
+    print('LF0_SOLVER_SOURCE_RECEIPT '+canon(solver_source_witness(root,c)).decode(),flush=True)
     inventory=target_inventory(root,bind_seed_root(root,c['seed_root']))
     require(not inventory['extra_modules_missing'] and inventory['extra_modules']==c['extra_modules']
             and inventory['config_sha256']==c['config_sha256']
