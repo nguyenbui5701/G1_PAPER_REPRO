@@ -724,10 +724,15 @@ class SolverSearchRecoveryTest(unittest.TestCase):
         from . import model_binding as mb,native_qualification as nq
         self.assertEqual(mb.SOLVER_BLOB,'6d3d4f212223afeca8a0020f9e9c9c29855cd19b')
         self.assertEqual(mb.CONSTRAINT_BLOB,'e778bcd8e5076aa3a9e49ae9b8f97819d74ea884')
-        self.assertEqual(nq.OUT,'m463_runs/lf0_integrated_native_r4')
-        self.assertIn('m463_runs/lf0_integrated_native_r2',nq.ATTEMPT_NAMESPACES)
-        self.assertIn('m463_runs/lf0_integrated_native_r3',nq.ATTEMPT_NAMESPACES)
-        self.assertEqual(len(set(nq.ATTEMPT_NAMESPACES)),4)
+        self.assertEqual(nq.OUT,'m463_runs/lf0_integrated_native_r5')
+        self.assertEqual(nq.RETIRED_R4_OUT,'m463_runs/lf0_integrated_native_r4')
+        self.assertEqual(nq.ATTEMPT_NAMESPACES,(
+            'm463_runs/lf0_integrated_native',
+            'm463_runs/lf0_integrated_native_r2',
+            'm463_runs/lf0_integrated_native_r3',
+            'm463_runs/lf0_integrated_native_r4',
+            'm463_runs/lf0_integrated_native_r5',
+        ))
 
 
 class GeometryResetRecoveryTest(unittest.TestCase):
