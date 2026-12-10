@@ -601,6 +601,25 @@ def read_compact_evidence(path,receipt,*,stage,tier,lanes,unroll,max_bytes,
                 runtime_authorized=False)
 
 
+def reset_acceleration_report(np,cpu,device,limits):
+    """Same frozen absolute+relative gate, explicit per-DOF raw errors."""
+    a=np.asarray(cpu['qacc'],dtype=np.float64)
+    b=np.asarray(device['qacc'],dtype=np.float64)
+    if a.shape!=(35,) or b.shape!=(35,) or not np.isfinite(a).all() or not np.isfinite(b).all():
+        raise ValueError('reset acceleration shape')
+    x,y=limits['reset_qacc_abs'],limits['reset_qacc_rel']
+    if any(type(v) not in (int,float) or not math.isfinite(v) or v<0 for v in (x,y)):
+        raise ValueError('reset acceleration tolerance')
+    error=np.abs(a-b)
+    bound=x+y*np.maximum(np.abs(a),np.abs(b))
+    if not np.isfinite(error).all() or not np.isfinite(bound).all():
+        raise ValueError('reset acceleration report finite')
+    bad=np.flatnonzero(error>bound)
+    return dict(cpu=a.tolist(),device=b.tolist(),abs_error=error.tolist(),
+                allowed_error=bound.tolist(),failed_dofs=bad.tolist(),
+                max_abs_error=float(error.max()),pass_gate=bool(not bad.size))
+
+
 def replay_reset_pair(np,cpu,device,model,limits):
     """Independent contact pairing by geometry and point, not slot order.
 
@@ -630,10 +649,7 @@ def replay_reset_pair(np,cpu,device,model,limits):
         for field in ('control_range','joint_range'):
             lo,hi=np.asarray(r[field],dtype=np.float32)
             if not lo<=q[i+7]<=hi: raise ValueError('reset joint range')
-    acc1=np.asarray(cpu['qacc']); acc2=np.asarray(device['qacc'])
-    if acc1.shape!=(35,) or acc2.shape!=(35,) or not np.isfinite(acc1).all() or not np.isfinite(acc2).all():
-        raise ValueError('reset acceleration shape')
-    if not np.all(np.abs(acc1-acc2)<=limits['reset_qacc_abs']+limits['reset_qacc_rel']*np.maximum(np.abs(acc1),np.abs(acc2))):
+    if not reset_acceleration_report(np,cpu,device,limits)['pass_gate']:
         raise ValueError('reset acceleration parity')
     left=[r for r in cpu['contacts'] if r['efc_address']>=0]
     right=device['contacts']
@@ -894,8 +910,10 @@ def read_native_attempt(root,out,auth,c):
     for phase in ('N4','N5'):
         names.update(phase+x for x in ('_initial.leaf','_frozen.leaf','_continuity.json','_rollout.json'))
     for i in range(8):
-        names.add('N1_%02d_start.leaf'%i)
+        names.update(('N1_%02d_start.leaf'%i,'N1_%02d_pair.json'%i,'N2_%02d_pair.json'%i))
         names.update('N2_%02d_%s.leaf'%(i,k) for k in ('original','instrumented','original_view','instrumented_view'))
+    for i in range(12):
+        names.update(('N3_%02d_terminal.leaf'%i,'N3_%02d_precheck.json'%i,'N3_%02d_pair.json'%i))
     require(set(artifacts)==names,'artifact inventory')
     actual={x.name for x in out.iterdir()}
     require(actual==names|{'attempt.json','dispatch.json','producer.json','worker.log','reader.log','gpu.jsonl'},'unexpected/missing artifacts')
@@ -918,6 +936,8 @@ def read_native_attempt(root,out,auth,c):
     require(len(n1)==8,'N1 coverage')
     for i,row in enumerate(n1):
         require(row['index']==i and row['seed']==c['seeds']['N1'][i] and row['fixture_scale']==((1.,.5,1.5)[i] if i<3 else None),'N1 fixture identity')
+        require(doc('N1_%02d_pair.json'%i)==row,'N1 per-fixture evidence')
+        require(row['acceleration_report']==reset_acceleration_report(np,row['cpu'],row['device'],lim),'N1 acceleration report replay')
         replay_reset_pair(np,row['cpu'],row['device'],model,lim)
         require(row['start_packet']=='N1_%02d_start.leaf'%i,'N1 start packet name')
         _,start=decode_leaf_packet(np,raw(row['start_packet']))
@@ -951,6 +971,7 @@ def read_native_attempt(root,out,auth,c):
             else:require(np.array_equal(v,w),'Euler discrete parity')
         return peak
     for i,row in enumerate(n2):
+        require(doc('N2_%02d_pair.json'%i)==row,'N2 per-fixture evidence')
         names2={k:'N2_%02d_%s.leaf'%(i,k) for k in ('original','instrumented','original_view','instrumented_view')}
         require(row['index']==i and row['packets']==names2 and row['start_packet']==n1[i]['start_packet'],'N2 packet identity')
         expected_action=[(0.,.25,-.25)[i%4]]*29 if i%4!=3 else [.25 if j%2==0 else -.25 for j in range(29)]
@@ -967,6 +988,13 @@ def read_native_attempt(root,out,auth,c):
     require(len(n3)==12,'N3 coverage')
     n3resets=12
     for i,row in enumerate(n3):
+        require(doc('N3_%02d_pair.json'%i)==row,'N3 per-fixture evidence')
+        packet='N3_%02d_terminal.leaf'%i
+        require(doc('N3_%02d_precheck.json'%i)==dict(fixture=row['fixture'],seed=row['seed'],actual_done=row['actual_done'],done=row['done'],timeout=row['timeout'],contact_valid=True,substeps_finite=True,substeps=10,terminal_packet=packet),'N3 precheck identity')
+        _,terminal=decode_leaf_packet(np,raw(packet))
+        for k in ('qpos','ctrl','time'):
+            a=terminal['.'+k]
+            require(np.array_equal(a,np.asarray(row['terminal'][k],dtype=a.dtype)),'N3 terminal packet '+k)
         require(row['fixture']==lifecycle_fixtures()[i] and row['seed']==c['seeds']['N3'][i],'N3 fixture identity')
         n3resets+=int(replay_lifecycle_fixture(row,c['stage'],c['tier'],terms,lim)['fresh_reset'])
         replay_target(np,row['action'],row['terminal']['ctrl'],model,lim)

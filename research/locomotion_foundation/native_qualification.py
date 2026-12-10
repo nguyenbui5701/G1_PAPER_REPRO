@@ -22,7 +22,8 @@ from .source_inventory import native_bootstrap_identity,host_bootstrap_paths,fil
 from .qualification_reader import write_gae_evidence,read_fullstate
 
 BRANCH='research/iarl-foundation-first'
-OUT='m463_runs/lf0_integrated_native'
+RETIRED_OUT='m463_runs/lf0_integrated_native'
+OUT='m463_runs/lf0_integrated_native_r2'
 CONTRACT='docs/research_rules/LF0_NATIVE_CONTRACT.json'
 SEAL='docs/research_rules/LF0_NATIVE_STATIC_SEAL.json'
 AUTH='docs/research_rules/LF0_NATIVE_OWNER_GO.json'
@@ -167,7 +168,7 @@ def historical_copies(roots,name,allowed):
 def seed_scope_paths(root):
     """Independently enumerate tracked, untracked and ignored JSON + local runs.
 
-    Exclude only current LF0 authority and attempt output, never historical runs.
+    Exclude only exact LF0 authority and reserved attempt outputs, never other historical runs.
     Scope is limited to these repository roots; external/non-JSON sources are not implied.
     """
     root=Path(root).resolve()
@@ -177,7 +178,7 @@ def seed_scope_paths(root):
         p=Path(name)
         require(not p.is_absolute() and '..' not in p.parts and p.as_posix()==name,
                 'noncanonical seed scope path')
-        if name in reserved or name==OUT or name.startswith(OUT+'/'):
+        if name in reserved or any(name==p or name.startswith(p+'/') for p in (OUT,RETIRED_OUT)):
             return
         paths.add(name)
         require(len(paths)<=SEED_SCOPE_MAX_FILES,'seed scope count cap')
@@ -190,7 +191,7 @@ def seed_scope_paths(root):
     require(not scan.is_symlink(),'seed scope root symlink')
     if scan.is_dir():
         for parent,dirs,files in os.walk(scan,followlinks=False):
-            dirs[:]=sorted(d for d in dirs if (Path(parent)/d).relative_to(root).as_posix()!=OUT)
+            dirs[:]=sorted(d for d in dirs if (Path(parent)/d).relative_to(root).as_posix() not in (OUT,RETIRED_OUT))
             require(not any((Path(parent)/d).is_symlink() for d in dirs),'seed scope directory symlink')
             for name in sorted(files):
                 if name.lower().endswith('.json'):
@@ -578,7 +579,7 @@ def native_phases(api,c,out,ledger):
     from .fullstate import TypedLeafSerializer,write_snapshot,verify_device_roundtrip,leaf_packet
     from .scratch_ppo import make_learner
     from .qualification_reader import (write_rollout_evidence,write_compact_evidence,
-                                       replay_reset_pair)
+                                       replay_reset_pair,reset_acceleration_report)
     env,jax,jp,np,mj,mjx=(api[k] for k in ('env','jax','jp','np','mj','mjx'))
     limits,res=c['limits'],c['resources']
     cap=res['artifact_bytes']; snapcap=res['snapshot_bytes']
@@ -602,6 +603,10 @@ def native_phases(api,c,out,ledger):
         name='N1_%02d_start.leaf'%i
         artifacts[name]=save_packet(out,name,jax,np,state.data,snapcap)
         row=dict(index=i,seed=seed,fixture_scale=scale,cpu=cpu,device=device,start_packet=name)
+        # Persist both raw sides before any numerical parity rejection.
+        row['acceleration_report']=reset_acceleration_report(np,cpu,device,limits)
+        pair_name='N1_%02d_pair.json'%i
+        artifacts[pair_name]=save_json(out,pair_name,row,cap)
         replay_reset_pair(np,cpu,device,model,limits)
         rows.append(row);starts.append(state.data)
     artifacts['N1.json']=save_json(out,'N1.json',rows,cap)
@@ -622,19 +627,22 @@ def native_phases(api,c,out,ledger):
         for key in ('original','instrumented','original_view','instrumented_view'):
             name='N2_%02d_%s.leaf'%(i,key)
             artifacts[name]=save_packet(out,name,jax,np,pair[key],snapcap);names[key]=name
+        trace=jax.tree_util.tree_map(lambda v:np.asarray(v).tolist(),pair['substeps'])
+        row=dict(index=i,start_packet='N1_%02d_start.leaf'%i,action=np.asarray(action).tolist(),target=np.asarray(target).tolist(),
+                 packets=names,substeps=trace)
+        pair_name='N2_%02d_pair.json'%i
+        artifacts[pair_name]=save_json(out,pair_name,row,cap)
         for a,b in (('original','instrumented'),('original_view','instrumented_view')):
             witness=compare_actual_trees(jax,np,pair[a],pair[b])
             require(all(x['max_abs_error']<=limits['euler_abs'] for x in witness['leaves']),'N2 Euler parity')
-        trace=jax.tree_util.tree_map(lambda v:np.asarray(v).tolist(),pair['substeps'])
-        index.append(dict(index=i,start_packet='N1_%02d_start.leaf'%i,action=np.asarray(action).tolist(),target=np.asarray(target).tolist(),
-                          packets=names,substeps=trace))
+        index.append(row)
     artifacts['N2.json']=save_json(out,'N2.json',index,cap)
     del starts,rows
     ledger.finish()
     ledger.start('N3')
     records=[]
     plan=transition_cases(c['stage'],c['tier'])[0]
-    for fixture,seed in zip(lifecycle_fixtures(),c['seeds']['N3']):
+    for i,(fixture,seed) in enumerate(zip(lifecycle_fixtures(),c['seeds']['N3'])):
         state=ledger.call('reset',1,lambda:env.reset(jax.random.PRNGKey(seed)),jax.block_until_ready)
         info=dict(state.info)
         ass=dict(info['lf0_assignment'],kind=jp.int32(1),slot=jp.int32(0),
@@ -652,8 +660,15 @@ def native_phases(api,c,out,ledger):
         done=bool(terminal.done)
         timeout=int(terminal.info['step'])>=1000 and not done
         closed=done or timeout
-        require(bool(terminal.info['lf0_contact_valid']) and bool(terminal.info['lf0_substeps']['finite'])
-                and int(terminal.info['lf0_substeps']['count'])==10,'N3 physical validity')
+        name='N3_%02d_terminal.leaf'%i
+        artifacts[name]=save_packet(out,name,jax,np,terminal.data,snapcap)
+        precheck=dict(fixture=fixture,seed=seed,actual_done=actual_done,done=done,timeout=timeout,
+                      contact_valid=bool(terminal.info['lf0_contact_valid']),
+                      substeps_finite=bool(terminal.info['lf0_substeps']['finite']),
+                      substeps=int(terminal.info['lf0_substeps']['count']),terminal_packet=name)
+        name='N3_%02d_precheck.json'%i
+        artifacts[name]=save_json(out,name,precheck,cap)
+        require(precheck['contact_valid'] and precheck['substeps_finite'] and precheck['substeps']==10,'N3 physical validity')
         # An unexpected natural terminal prevents the intended live/timeout
         # test. No retry, no relabeling as intended outcome.
         require(not actual_done,'N3 unexpected natural termination')
@@ -679,6 +694,8 @@ def native_phases(api,c,out,ledger):
                  reward_terms={k:float(v) for k,v in terminal.metrics.items() if k.startswith('reward/')},
                  raw_terms={k:float(v) for k,v in terminal.info['lf0_reward_raw'].items()},
                  reset_key_before=np.asarray(key).tolist(),reset_key_after=np.asarray(key_after).tolist())
+        name='N3_%02d_pair.json'%i
+        artifacts[name]=save_json(out,name,rec,cap)
         from .qualification_reader import replay_lifecycle_fixture
         replay_lifecycle_fixture(rec,c['stage'],c['tier'],reward_terms,limits)
         from .qualification_reader import replay_raw_reward

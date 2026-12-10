@@ -309,7 +309,7 @@ class ClosureTest(unittest.TestCase):
 
     def test_seed_scope_tracks_ignored_runs_and_untracked_json(self):
         import subprocess
-        from .native_qualification import seed_scope_paths,OUT,CONTRACT
+        from .native_qualification import seed_scope_paths,OUT,RETIRED_OUT,CONTRACT
         with tempfile.TemporaryDirectory() as td:
             p=Path(td)
             subprocess.run(['git','init','-q',td],check=True)
@@ -317,10 +317,45 @@ class ClosureTest(unittest.TestCase):
             (p/'tracked.json').write_text('{}')
             subprocess.run(['git','add','tracked.json'],cwd=p,check=True)
             (p/'local.json').write_text('{}')
-            for name in ('m463_runs/old/other.json','ignored/extra.json',OUT+'/seed_receipt.json',CONTRACT):
+            for name in ('m463_runs/old/other.json','ignored/extra.json',OUT+'/seed_receipt.json',RETIRED_OUT+'/attempt_result.json',CONTRACT):
                 f=p/name;f.parent.mkdir(parents=True,exist_ok=True);f.write_text('{}')
             self.assertEqual(seed_scope_paths(p),['ignored/extra.json','local.json','m463_runs/old/other.json','tracked.json'])
 
+
+
+    def test_reset_acceleration_report_preserves_exact_gate(self):
+        import numpy as np
+        from .qualification_reader import reset_acceleration_report
+        limits=dict(reset_qacc_abs=1.,reset_qacc_rel=.02)
+        a=np.zeros(35);b=np.zeros(35)
+        b[6]=1.;b[7]=1.1;a[8]=100.;b[8]=103.
+        report=reset_acceleration_report(np,dict(qacc=a),dict(qacc=b),limits)
+        expected=np.abs(a-b)<=1.+.02*np.maximum(np.abs(a),np.abs(b))
+        self.assertEqual(report['failed_dofs'],np.flatnonzero(~expected).tolist())
+        self.assertFalse(report['pass_gate'])
+        self.assertEqual(report['cpu'],a.tolist())
+        self.assertEqual(report['device'],b.tolist())
+        self.assertTrue(reset_acceleration_report(np,dict(qacc=a),dict(qacc=a),limits)['pass_gate'])
+
+    def test_reset_acceleration_report_rejects_invalid_input(self):
+        import numpy as np
+        from .qualification_reader import reset_acceleration_report
+        limits=dict(reset_qacc_abs=1.,reset_qacc_rel=.02)
+        for a in ([0.]*34,[float('nan')]*35,[float('inf')]*35):
+            with self.assertRaises(ValueError):
+                reset_acceleration_report(np,dict(qacc=a),dict(qacc=[0.]*35),limits)
+
+    def test_native_r2_evidence_before_numerical_gate(self):
+        import ast
+        from . import native_qualification as nq
+        src=Path(nq.__file__).read_text()
+        ast.parse(src)
+        for saved,gate in (("artifacts[pair_name]=save_json(out,pair_name,row,cap)","replay_reset_pair(np,cpu,device,model,limits)"),
+                           ("pair_name='N2_%02d_pair.json'%i","'N2 Euler parity'"),
+                           ("name='N3_%02d_precheck.json'%i","'N3 physical validity'"),
+                           ("name='N3_%02d_pair.json'%i","replay_lifecycle_fixture(rec,c['stage'],c['tier'],reward_terms,limits)")):
+            self.assertLess(src.index(saved),src.index(gate))
+        self.assertNotEqual(nq.OUT,nq.RETIRED_OUT)
 
     def test_r3_missing_allowance_exact_noncontributing_only(self):
         from .native_qualification import MISSING_HISTORICAL_ALLOWANCE,validate_missing_allowance
