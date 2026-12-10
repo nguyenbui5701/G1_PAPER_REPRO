@@ -198,7 +198,7 @@ def compare_model_copies(np,cpu,device):
             'actuator_forcerange','actuator_forcelimited','jnt_actfrcrange',
             'jnt_actfrclimited','jnt_actgravcomp','dof_damping','dof_armature',
             'geom_bodyid','geom_contype','geom_conaffinity','pair_geom1','pair_geom2',
-            'body_mass')
+            'body_mass','body_parentid','body_rootid')
     import hashlib
     rows=[]
     for k in fields:
@@ -478,3 +478,160 @@ def install_cpu_style_solver_adapter(root,contract,api):
         if not intact:raise ValueError('LF0 solver dispatch drift')
     return dict(receipt,mode='LF0_CPU_STYLE_NEWTON_SEARCH_V1',process_local=True,
                 nv=35,iterations=3,ls_iterations=5,cone=0,solver=2),restore
+
+
+# R7: deterministic reduction of the pinned MJX spatial forces.
+SPATIAL_FORCE_MODE='LF0_ORDERED_RNE_FORCE_V1'
+SPATIAL_FORCE_PINS={
+    'smooth':'f52391ed37074424c9a95ae4cd6b8330ca2be96b',
+    'sensor':'5d040052bfac7e8afc4e221bdcae6826344de2bd',
+    'support':'57c9475bca1a8641f05525da15190c93102a085c',
+    'forward':'07f33a90c8ed68bc545ba47bfb78d4bfb8db1f52',
+    'constraint':'e778bcd8e5076aa3a9e49ae9b8f97819d74ea884',
+    'collision_driver':'7b947ce103ac76b7f6d6a72b760119f1814a28b8',
+    'math':'c7fffbcf1a7a679f49f4887f3782a407c292b682',
+    'scan':'496ba4cd5be05366d0f5cf6a2af2f7d26d5dd392',
+}
+
+
+def ordered_normal_sum(jax,jp,pyramid,count):
+    """One ordered addition per row; same dtype, no rounding."""
+    return jax.lax.fori_loop(0,count,lambda i,s:s+pyramid[i],
+                            jp.zeros((),dtype=pyramid.dtype),unroll=1)
+
+
+def ordered_body_add(jax,jp,base,indices,contributions):
+    """Repeated destinations serialized in contact/destination order."""
+    if indices.ndim!=1 or contributions.shape!=(indices.shape[0],6) or base.ndim!=2 or base.shape[1]!=6:
+        raise ValueError('LF0 spatial contribution schema')
+    if not indices.shape[0]:return base
+    def step(i,acc):
+        idx=indices[i]
+        row=jax.lax.dynamic_index_in_dim(acc,idx,axis=0,keepdims=False)+contributions[i]
+        return jax.lax.dynamic_update_index_in_dim(acc,row,idx,axis=0)
+    return jax.lax.fori_loop(0,indices.shape[0],step,base,unroll=1)
+
+
+def ordered_body_tree(jax,jp,forces,parents):
+    """Children precede parents in reverse compiled body order (checked at install)."""
+    if forces.ndim!=2 or forces.shape!=(parents.shape[0],6):
+        raise ValueError('LF0 spatial tree schema')
+    def step(i,acc):
+        child=forces.shape[0]-i
+        parent=parents[child]
+        row=acc[parent]+acc[child]
+        return jax.lax.dynamic_update_index_in_dim(acc,row,parent,axis=0)
+    return jax.lax.fori_loop(1,forces.shape[0],step,forces,unroll=1)
+
+
+def spatial_force_projection(source,name):
+    """Extract pinned function; change only exact reduction anchors."""
+    import ast
+    tree=ast.parse(source)
+    targets=[x for x in tree.body if isinstance(x,ast.FunctionDef) and x.name==name]
+    if len(targets)!=1 or targets[0].decorator_list:
+        raise ValueError('LF0 spatial source function '+name)
+    original=ast.get_source_segment(source,targets[0])
+    def replace_once(s,a,b):
+        if s.count(a)!=1:raise ValueError('LF0 spatial source anchor '+name)
+        return s.replace(a,b,1)
+    if name=='_decode_pyramid':
+        effective=replace_once(original,
+            'pyramid[0 : 2 * (condim - 1)].sum()',
+            '_lf0_ordered_normal(jax, jp, pyramid, 2 * (condim - 1))')
+    elif name=='rne_postconstraint':
+        effective=replace_once(original,'for dim in set(d.contact.dim):',
+                               'for dim in sorted(set(d.contact.dim)):')
+        effective=replace_once(effective,
+            'cfrc_ext = cfrc_ext.at[cfrc_idx.reshape(-1)].add(\n        cfrc_contact.reshape((-1, 6))\n    )',
+            'cfrc_ext = _lf0_ordered_body_add(jax, jp, cfrc_ext,\n        cfrc_idx.reshape(-1), cfrc_contact.reshape((-1, 6)))')
+        effective=replace_once(effective,
+            "cfrc_int = scan.body_tree(\n      m,\n      lambda c, p: p + c if c is not None else p,  # add child to parent\n      'b',\n      'b',\n      cfrc_int,\n      reverse=True,\n  )",
+            'cfrc_int = _lf0_ordered_body_tree(jax, jp, cfrc_int, jp.asarray(m.body_parentid))')
+    else:raise ValueError('LF0 unknown spatial source function')
+    compile(effective,'<lf0-r7-spatial-projection>','exec')
+    return original,effective
+
+
+def spatial_force_source_witness(root,contract):
+    """Host-only exact installed file and projection identity."""
+    from .source_inventory import file_witness
+    directory=(Path(root).parent/contract['extra_modules']['mujoco.mjx._src.smooth']['path']).resolve().parent
+    sources={}
+    for name,pin in SPATIAL_FORCE_PINS.items():
+        path=directory/(name+'.py')
+        w=file_witness(path,pin)
+        if w['status']!='MATCH':raise ValueError('LF0 spatial source pin '+name)
+        sources[name]=dict(path=str(path),blob=w['blob'],sha256=w['sha256'])
+    if sources['smooth']['sha256']!=contract['extra_modules']['mujoco.mjx._src.smooth']['sha256']:
+        raise ValueError('LF0 spatial frozen smooth pin')
+    projections={}
+    for module,name in (('support','_decode_pyramid'),('smooth','rne_postconstraint')):
+        orig,eff=spatial_force_projection(Path(sources[module]['path']).read_text(),name)
+        projections[name]=dict(original_sha256=hashlib.sha256(orig.encode()).hexdigest(),
+                               effective_sha256=hashlib.sha256(eff.encode()).hexdigest())
+    return dict(mode=SPATIAL_FORCE_MODE,process_local=True,sources=sources,projections=projections,
+                force_time='LF0_ENDPOINT_EFC_PRE_SOLVER_V1')
+
+
+def spatial_topology(np,cpu,device):
+    """Bind actual compiled parent order and geometry-to-body map."""
+    out={}
+    for name in ('geom_bodyid','body_parentid','body_rootid'):
+        a,b=(np.asarray(getattr(x,name)) for x in (cpu,device))
+        if a.ndim!=1 or b.dtype.kind not in 'iu' or not np.array_equal(a,b):
+            raise ValueError('LF0 spatial model '+name)
+        out[name]=b.tolist()
+    parents=out['body_parentid'];roots=out['body_rootid'];geom=out['geom_bodyid']
+    if (cpu.nv!=35 or device.nv!=35 or int(cpu.opt.cone)!=0 or int(device.opt.cone)!=0
+            or len(parents)!=cpu.nbody or len(roots)!=len(parents) or len(geom)!=cpu.ngeom
+            or not parents or parents[0]!=0 or roots[0]!=0
+            or any(not 0<=parents[i]<i for i in range(1,len(parents)))
+            or any(roots[i]!=(i if parents[i]==0 else roots[parents[i]]) for i in range(1,len(parents)))
+            or any(not 0<=x<len(parents) for x in geom)):
+        raise ValueError('LF0 spatial model topology')
+    return out
+
+
+def install_spatial_force_adapter(root,contract,api):
+    """Only the authorized single-model worker; restore both callables."""
+    import os
+    import inspect
+    import importlib
+    if os.environ.get('LF0_NATIVE_ROLE')!='worker':
+        raise ValueError('LF0 spatial worker role')
+    receipt=spatial_force_source_witness(root,contract)
+    mods={k:importlib.import_module('mujoco.mjx._src.'+k) for k in SPATIAL_FORCE_PINS}
+    for k,mod in mods.items():
+        if Path(mod.__file__).resolve()!=Path(receipt['sources'][k]['path']):
+            raise ValueError('LF0 spatial loaded origin '+k)
+    support,smooth,sensor,forward=(mods[k] for k in ('support','smooth','sensor','forward'))
+    if (api['support'] is not support or api['forward'] is not forward or
+            forward.sensor is not sensor or forward.smooth is not smooth or
+            forward.constraint is not mods['constraint'] or forward.collision_driver is not mods['collision_driver'] or
+            sensor.smooth is not smooth or smooth.support is not support or
+            smooth.scan is not mods['scan'] or smooth.math is not mods['math'] or
+            support.contact_force_dim.__globals__ is not support.__dict__ or
+            sensor.sensor_acc.__globals__ is not sensor.__dict__):
+        raise ValueError('LF0 spatial actual dispatch binding')
+    env=api['env']
+    topology=spatial_topology(api['np'],env.mj_model,env.mjx_model)
+    helpers=dict(_lf0_ordered_normal=ordered_normal_sum,_lf0_ordered_body_add=ordered_body_add,
+                 _lf0_ordered_body_tree=ordered_body_tree)
+    changes=[]
+    for module,name in ((support,'_decode_pyramid'),(smooth,'rne_postconstraint')):
+        old=getattr(module,name)
+        path=Path(module.__file__).resolve()
+        orig,eff=spatial_force_projection(path.read_text(),name)
+        if (old.__globals__ is not module.__dict__ or Path(old.__code__.co_filename).resolve()!=path
+                or inspect.getsource(old).rstrip('\n')!=orig):
+            raise ValueError('LF0 spatial callable drift '+name)
+        ns=dict(module.__dict__,**helpers)
+        exec(compile(eff,'<lf0-r7-spatial-'+name+'>','exec'),ns)
+        changes.append((module,name,old,ns[name]))
+    for module,name,old,new in changes:setattr(module,name,new)
+    def restore():
+        intact=all(getattr(module,name) is new for module,name,old,new in changes)
+        for module,name,old,new in reversed(changes):setattr(module,name,old)
+        if not intact:raise ValueError('LF0 spatial dispatch drift')
+    return dict(receipt,topology=topology),restore

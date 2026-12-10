@@ -27,8 +27,9 @@ RETIRED_R2_OUT='m463_runs/lf0_integrated_native_r2'
 RETIRED_R3_OUT='m463_runs/lf0_integrated_native_r3'
 RETIRED_R4_OUT='m463_runs/lf0_integrated_native_r4'
 RETIRED_R5_OUT='m463_runs/lf0_integrated_native_r5'
-OUT='m463_runs/lf0_integrated_native_r6'
-ATTEMPT_NAMESPACES=(RETIRED_OUT,RETIRED_R2_OUT,RETIRED_R3_OUT,RETIRED_R4_OUT,RETIRED_R5_OUT,OUT)
+RETIRED_R6_OUT='m463_runs/lf0_integrated_native_r6'
+OUT='m463_runs/lf0_integrated_native_r7'
+ATTEMPT_NAMESPACES=(RETIRED_OUT,RETIRED_R2_OUT,RETIRED_R3_OUT,RETIRED_R4_OUT,RETIRED_R5_OUT,RETIRED_R6_OUT,OUT)
 CONTRACT='docs/research_rules/LF0_NATIVE_CONTRACT.json'
 SEAL='docs/research_rules/LF0_NATIVE_STATIC_SEAL.json'
 AUTH='docs/research_rules/LF0_NATIVE_OWNER_GO.json'
@@ -440,9 +441,10 @@ def load_native(root,c):
             and exact_json(file_bytes(out/'attempt.json',65536))==dict(authorization=auth,supervisor_pid=os.getppid()),'live native dispatch claim')
     from .source_projection import (prepare_native_source,project_fixture_joystick,project_geometry_reset,
                                     project_dynamic_reset,reset_extension_receipt,config_digest)
-    from .model_binding import collision_source_witness,solver_source_witness
+    from .model_binding import collision_source_witness,solver_source_witness,spatial_force_source_witness
     collision_source_witness(root,c)
     solver_source_witness(root,c)
+    spatial_force_source_witness(root,c)
     from .native_binding import bound_class
     boot=native_bootstrap_identity(root,executable=sys.executable,prefix=sys.prefix,environ=os.environ)
     require(not boot['reasons'],'native bootstrap '+str(boot['reasons']))
@@ -605,7 +607,7 @@ def native_phases(api,c,out,ledger):
             projection_sha256=api['projection_sha256'],config=env._config.to_dict(),
             reward_terms=reward_terms,boot=api['boot'],nvcc=api['nvcc'],model_copy=api['model_copy'],
             collision_adapter=api['collision_adapter'],solver_adapter=api['solver_adapter'],
-            reset_projection=api['reset_projection']),cap)
+            reset_projection=api['reset_projection'],spatial_force_adapter=api['spatial_force_adapter']),cap)
     ledger.start('N1')
     starts=[]; rows=[]
     for i,seed in enumerate(c['seeds']['N1']):
@@ -855,11 +857,14 @@ def worker(root):
     ledger=OperationLedger(out/'operations.jsonl')
     try:
         api=load_native(root,c)
-        from .model_binding import install_plane_box_adapter,install_cpu_style_solver_adapter
+        from .model_binding import install_plane_box_adapter,install_cpu_style_solver_adapter,install_spatial_force_adapter
         api['collision_adapter'],restore=install_plane_box_adapter(root,c,api)
         try:
             api['solver_adapter'],restore_solver=install_cpu_style_solver_adapter(root,c,api)
-            try:artifacts=native_phases(api,c,out,ledger)
+            try:
+                api['spatial_force_adapter'],restore_spatial=install_spatial_force_adapter(root,c,api)
+                try:artifacts=native_phases(api,c,out,ledger)
+                finally:restore_spatial()
             finally:restore_solver()
         finally:restore()
     finally:ledger.close()
@@ -1099,9 +1104,10 @@ def static_admission(root):
     source_tree=git(root,'rev-parse','HEAD^{tree}').decode().strip()
     raw=git(root,'show','HEAD:'+CONTRACT)
     c=validate_contract(exact_json(raw))
-    from .model_binding import collision_source_witness,solver_source_witness
+    from .model_binding import collision_source_witness,solver_source_witness,spatial_force_source_witness
     print('LF0_COLLISION_SOURCE_RECEIPT '+canon(collision_source_witness(root,c)).decode(),flush=True)
     print('LF0_SOLVER_SOURCE_RECEIPT '+canon(solver_source_witness(root,c)).decode(),flush=True)
+    print('LF0_SPATIAL_FORCE_SOURCE_RECEIPT '+canon(spatial_force_source_witness(root,c)).decode(),flush=True)
     inventory=target_inventory(root,bind_seed_root(root,c['seed_root']))
     require(not inventory['extra_modules_missing'] and inventory['extra_modules']==c['extra_modules']
             and inventory['config_sha256']==c['config_sha256']

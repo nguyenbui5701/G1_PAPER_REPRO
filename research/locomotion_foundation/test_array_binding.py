@@ -37,6 +37,36 @@ class ArrayBindingTest(unittest.TestCase):
         print('LF0_CPU_PIN_PASS',jax.__version__,jaxlib.__version__,jax.devices(),flush=True)
         cls.jax,cls.jp=jax,jp
 
+
+    def test_spatial_ordered_accumulation_jit_vmap(self):
+        import numpy as np
+        from .model_binding import ordered_normal_sum,ordered_body_add,ordered_body_tree
+        jax,jp=self.jax,self.jp
+        p=jp.asarray([1e8,1.,-1e8,2.],dtype=jp.float32)
+        normal=jax.jit(lambda x:ordered_normal_sum(jax,jp,x,4))
+        self.assertEqual(float(normal(p)),2.)
+        self.assertEqual(np.asarray(jax.jit(jax.vmap(normal))(jp.stack((p,p)))).tolist(),[2.,2.])
+        # R6 N2_02 pre-solver rows 64:80, exact persisted Float32 inputs.
+        raw=jp.asarray([[12.331265449523926,30.189435958862305,16.513084411621094,26.007598876953125],
+                        [21.568086624145508,0.,0.,8.893776893615723],
+                        [13.021929740905762,30.856781005859375,25.90854835510254,17.970027923583984],
+                        [22.25893783569336,0.,9.209183692932129,.8561318516731262]],jp.float32)
+        nested=jax.jit(lambda x:ordered_normal_sum(jax,jp,jax.vmap(normal)(x),4))
+        self.assertEqual(float(nested(raw)),235.5847930908203)
+        ids=jp.asarray([1,1,2,1],dtype=jp.int32)
+        base=jp.zeros((3,6),jp.float32)
+        rows=jp.zeros((4,6),jp.float32).at[:,0].set(p)
+        add=jax.jit(lambda x:ordered_body_add(jax,jp,base,ids,x))
+        expected=np.zeros((3,6),np.float32)
+        for i,x in zip(np.asarray(ids),np.asarray(rows)):expected[i]+=x
+        np.testing.assert_array_equal(add(rows),expected)
+        np.testing.assert_array_equal(jax.jit(jax.vmap(add))(jp.stack((rows,rows))),np.stack((expected,expected)))
+        parents=jp.asarray([0,0,1],jp.int32)
+        tree=jax.jit(lambda x:ordered_body_tree(jax,jp,x,parents))
+        expected[1]+=expected[2];expected[0]+=expected[1]
+        np.testing.assert_array_equal(tree(add(rows)),expected)
+        np.testing.assert_array_equal(jax.jit(jax.vmap(tree))(jp.stack((add(rows),add(rows)))),np.stack((expected,expected)))
+
     def test_euler_substep_evidence_no_extra_integration(self):
         from typing import NamedTuple
         from .native_binding import euler_step_evidence, SUBSTEP_EXCESS_FIELDS

@@ -1129,6 +1129,104 @@ def replay_euler_metadata(np,start,endpoints):
     return True
 
 
+
+
+def replay_spatial_force(np,endpoint,view,model,topology,limits):
+    """Independent float64 RNE arithmetic from PRE-solver endpoint efc_force.
+
+    Pinned forward calls sensor_acc before solver; position/constraint stages
+    preserve input efc_force. Use view geometry, not endpoint geometry; include
+    every static contact slot, even inactive slots (upstream address semantics).
+    Existing force_abs bounds arithmetic, never substitutes for all-leaf parity.
+    """
+    parents,roots,gbody=(np.asarray(topology[k]) for k in ('body_parentid','body_rootid','geom_bodyid'))
+    nb=len(parents)
+    if (parents.shape!=(nb,) or roots.shape!=(nb,) or gbody.shape!=(model['geom_count'],)
+            or any(x.dtype.kind not in 'iu' for x in (parents,roots,gbody))
+            or not nb or parents[0]!=0 or roots[0]!=0
+            or any(not 0<=parents[i]<i for i in range(1,nb))
+            or any(roots[i]!=(i if parents[i]==0 else roots[parents[i]]) for i in range(1,nb))
+            or np.any(gbody<0) or np.any(gbody>=nb) or gbody[model['geom_ids']['floor']]!=0):
+        raise ValueError('spatial replay topology')
+    def arr(a,key,shape):
+        x=np.asarray(a['.'+key])
+        if x.shape!=shape or x.dtype.kind!='f' or not np.isfinite(x).all():
+            raise ValueError('spatial replay '+key)
+        return x.astype(np.float64)
+    for k in ('qpos','qvel','ctrl','time','xfrc_applied','contact.geom','efc_type'):
+        if not np.array_equal(endpoint['.'+k],view['.'+k]):
+            raise ValueError('spatial temporal identity '+k)
+    geom=np.asarray(view['.contact.geom'])
+    if geom.ndim!=2 or geom.shape[1]!=2 or geom.dtype.kind not in 'iu' or np.any(geom<0) or np.any(geom>=len(gbody)):
+        raise ValueError('spatial contact geometry')
+    dims={(x['geom1'],x['geom2']):x['dim'] for x in model['explicit_contact_pairs']}
+    if any(tuple(x) not in dims or dims[tuple(x)] not in (1,3) for x in geom):
+        raise ValueError('spatial contact scope')
+    sizes=[1 if dims[tuple(x)]==1 else 4 for x in geom]
+    typ=np.asarray(view['.efc_type']);ne=len(typ)
+    efc=arr(endpoint,'efc_force',(ne,))
+    start=ne-sum(sizes)
+    if start<0:raise ValueError('spatial constraint rows')
+    positions=arr(view,'contact.pos',(len(geom),3))
+    frames=arr(view,'contact.frame',(len(geom),3,3))
+    friction=arr(view,'contact.friction',(len(geom),5))
+    com=arr(view,'subtree_com',(nb,3))
+    xpos=arr(view,'xipos',(nb,3))
+    applied=arr(endpoint,'xfrc_applied',(nb,6))
+    ext=np.zeros((nb,6),dtype=np.float64)
+    def spatial(force,torque,offset):
+        return np.concatenate((torque-np.cross(offset,force),force))
+    for i in range(1,nb):
+        ext[i]=spatial(applied[i,:3],applied[i,3:],com[roots[i]]-xpos[i])
+    for i,n in enumerate(sizes):
+        if not np.all(typ[start:start+n]==(5 if n==1 else 6)):
+            raise ValueError('spatial constraint type')
+        p=efc[start:start+n];start+=n
+        local=np.zeros(3)
+        local[0]=sum(p)
+        if n==4:
+            local[1]=(p[0]-p[1])*friction[i,0]
+            local[2]=(p[2]-p[3])*friction[i,1]
+        force=local@frames[i]
+        for sign,g in zip((-1,1),geom[i]):
+            b=gbody[g]
+            if b:ext[b]+=sign*spatial(force,np.zeros(3),com[roots[b]]-positions[i])
+    actual_ext=arr(view,'cfrc_ext',(nb,6))
+    err_ext=float(np.max(np.abs(ext-actual_ext)))
+    cinert=arr(view,'cinert',(nb,10));cvel=arr(view,'cvel',(nb,6));cacc=arr(view,'cacc',(nb,6))
+    def inertia(i,v):
+        tensor=i[np.array([[0,3,4],[3,1,5],[4,5,2]])]
+        return np.concatenate((tensor@v[:3]+np.cross(i[6:9],v[3:]),
+                               i[9]*v[3:]-np.cross(i[6:9],v[:3])))
+    internal=np.zeros_like(ext)
+    for i in range(1,nb):
+        v=cvel[i];momentum=inertia(cinert[i],v)
+        bias=np.concatenate((np.cross(v[:3],momentum[:3])+np.cross(v[3:],momentum[3:]),
+                             np.cross(v[:3],momentum[3:])))
+        internal[i]=inertia(cinert[i],cacc[i])+bias-ext[i]
+    for i in range(nb-1,0,-1):internal[parents[i]]+=internal[i]
+    err_int=float(np.max(np.abs(internal-arr(view,'cfrc_int',(nb,6)))))
+    if not math.isfinite(err_ext+err_int) or max(err_ext,err_int)>limits['force_abs']:
+        raise ValueError('spatial RNE arithmetic')
+    return dict(external_max_abs=err_ext,internal_max_abs=err_int,contact_slots=len(geom))
+
+
+def replay_spatial_topology(np,topology,model_copy):
+    """Bind receipt arrays to actual CPU/MJX-copy digests, no native reader imports."""
+    import hashlib
+    if set(topology)!={'geom_bodyid','body_parentid','body_rootid'}:
+        raise ValueError('spatial topology inventory')
+    rows={r['field']:r for r in model_copy['fields']}
+    for k,values in topology.items():
+        row=rows[k];dtype=np.dtype(row['dtype'])
+        if dtype.kind not in 'iu' or any(type(x) is not int for x in values):
+            raise ValueError('spatial topology type')
+        a=np.asarray(values,dtype=dtype)
+        if list(a.shape)!=row['shape'] or a.tolist()!=values or hashlib.sha256(a.tobytes()).hexdigest()!=row['sha256']:
+            raise ValueError('spatial topology digest')
+    return True
+
+
 def read_native_attempt(root,out,auth,c):
     """Independent persisted N1–N5 reader; no JAX/MuJoCo/SGD imports."""
     import numpy as np
@@ -1170,7 +1268,10 @@ def read_native_attempt(root,out,auth,c):
     require(config_digest(ident['config'])==c['config_sha256']==ident['config_sha256']
             and ident['projection_sha256']==c['projection_sha256'],'source/config identity')
     require(ident['reset_projection']==reset_extension_witness(c['projection_sha256']),'reset projection identity')
-    from .model_binding import collision_source_witness,solver_source_witness
+    from .model_binding import collision_source_witness,solver_source_witness,spatial_force_source_witness
+    spatial=ident['spatial_force_adapter']
+    require({k:v for k,v in spatial.items() if k!='topology'}==spatial_force_source_witness(root,c),'spatial adapter identity')
+    replay_spatial_topology(np,spatial['topology'],ident['model_copy'])
     solver=ident['solver_adapter'];solver_source=solver_source_witness(root,c)
     require(all(solver.get(k)==v for k,v in solver_source.items()) and solver['mode']=='LF0_CPU_STYLE_NEWTON_SEARCH_V1'
             and solver['process_local'] is True and solver['nv']==35 and solver['iterations']==3
@@ -1249,6 +1350,11 @@ def read_native_attempt(root,out,auth,c):
         replay_target(np,row['action'],row['target'],model,lim)
         for a,b in (('original','instrumented'),('original_view','instrumented_view')):
             peak_euler=max(peak_euler,pair_compare(names2[a],names2[b]))
+        for key in ('original','instrumented'):
+            _,endpoint=decode_leaf_packet(np,raw(names2[key]))
+            _,view=decode_leaf_packet(np,raw(names2[key+'_view']))
+            report=replay_spatial_force(np,endpoint,view,model,spatial['topology'],lim)
+            peak_force=max(peak_force,report['external_max_abs'],report['internal_max_abs'])
         replay_substeps(row['substeps'])
         trace=row['substeps']['trace']
         require(all(x==row['target'] for x in trace['ctrl']),'N2 actual target')

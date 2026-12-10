@@ -724,7 +724,8 @@ class SolverSearchRecoveryTest(unittest.TestCase):
         from . import model_binding as mb,native_qualification as nq
         self.assertEqual(mb.SOLVER_BLOB,'6d3d4f212223afeca8a0020f9e9c9c29855cd19b')
         self.assertEqual(mb.CONSTRAINT_BLOB,'e778bcd8e5076aa3a9e49ae9b8f97819d74ea884')
-        self.assertEqual(nq.OUT,'m463_runs/lf0_integrated_native_r6')
+        self.assertEqual(nq.OUT,'m463_runs/lf0_integrated_native_r7')
+        self.assertEqual(nq.RETIRED_R6_OUT,'m463_runs/lf0_integrated_native_r6')
         self.assertEqual(nq.RETIRED_R5_OUT,'m463_runs/lf0_integrated_native_r5')
         self.assertEqual(nq.RETIRED_R4_OUT,'m463_runs/lf0_integrated_native_r4')
         self.assertEqual(nq.ATTEMPT_NAMESPACES,(
@@ -734,6 +735,7 @@ class SolverSearchRecoveryTest(unittest.TestCase):
             'm463_runs/lf0_integrated_native_r4',
             'm463_runs/lf0_integrated_native_r5',
             'm463_runs/lf0_integrated_native_r6',
+            'm463_runs/lf0_integrated_native_r7',
         ))
 
 
@@ -881,3 +883,70 @@ class GeometryResetRecoveryTest(unittest.TestCase):
         self.assertLess(out.index('mjx_env.init('),out.index('self._lf0_reset_geometry(data'))
         self.assertNotIn('random.',out)
         with self.assertRaises(ValueError):project_geometry_reset(out)
+
+
+class SpatialForceR7Test(unittest.TestCase):
+    def test_spatial_projection_exact_anchor(self):
+        from .model_binding import spatial_force_projection
+        s='def _decode_pyramid(pyramid,mu,condim):\n    return pyramid[0 : 2 * (condim - 1)].sum()\n'
+        old,new=spatial_force_projection(s,'_decode_pyramid')
+        self.assertIn('.sum()',old)
+        self.assertIn('_lf0_ordered_normal',new)
+        with self.assertRaises(ValueError):spatial_force_projection(new,'_decode_pyramid')
+        with self.assertRaises(ValueError):spatial_force_projection(s.replace('.sum()','.mean()'),'_decode_pyramid')
+        rne=("def rne_postconstraint(m,d):\n"
+             "  for dim in set(d.contact.dim):\n"
+             "    pass\n"
+             "  if True:\n"
+             "    cfrc_ext = cfrc_ext.at[cfrc_idx.reshape(-1)].add(\n"
+             "        cfrc_contact.reshape((-1, 6))\n"
+             "    )\n"
+             "  cfrc_int = scan.body_tree(\n"
+             "      m,\n"
+             "      lambda c, p: p + c if c is not None else p,  # add child to parent\n"
+             "      'b',\n"
+             "      'b',\n"
+             "      cfrc_int,\n"
+             "      reverse=True,\n"
+             "  )\n")
+        _,projected=spatial_force_projection(rne,'rne_postconstraint')
+        self.assertIn('_lf0_ordered_body_add',projected)
+        self.assertIn('_lf0_ordered_body_tree',projected)
+        self.assertIn('sorted(set(d.contact.dim))',projected)
+        self.assertNotIn('scan.body_tree',projected)
+        with self.assertRaises(ValueError):spatial_force_projection(rne.replace('reverse=True','reverse=False'),'rne_postconstraint')
+
+    def test_spatial_reader_pre_solver_and_tamper(self):
+        import numpy as np
+        from .qualification_reader import replay_spatial_force
+        f=lambda x:np.asarray(x,dtype=np.float32)
+        view={'.qpos':f([0]),'.qvel':f([0]),'.ctrl':f([0]),'.time':f(0),
+              '.contact.geom':np.array([[0,1]],np.int32),'.efc_type':np.full(4,6,np.int32),
+              '.xfrc_applied':f(np.zeros((2,6))),'.contact.pos':f([[0,1,0]]),
+              '.contact.frame':f([np.eye(3)]),'.contact.friction':f([[.5,.5,0,0,0]]),
+              '.subtree_com':f(np.zeros((2,3))),'.xipos':f(np.zeros((2,3))),
+              '.cinert':f(np.zeros((2,10))),'.cvel':f(np.zeros((2,6))),'.cacc':f(np.zeros((2,6))),
+              '.efc_force':f([9,9,9,9])}
+        endpoint=dict(view);endpoint['.efc_force']=f([1,1,1,1])
+        view['.cfrc_ext']=f([[0,0,0,0,0,0],[0,0,-4,4,0,0]])
+        view['.cfrc_int']=f([[0,0,4,-4,0,0],[0,0,4,-4,0,0]])
+        model=dict(geom_count=2,geom_ids={'floor':0},explicit_contact_pairs=[dict(geom1=0,geom2=1,dim=3)])
+        topo=dict(geom_bodyid=[0,1],body_parentid=[0,0],body_rootid=[0,1])
+        lim=dict(force_abs=.001)
+        self.assertEqual(replay_spatial_force(np,endpoint,view,model,topo,lim)['external_max_abs'],0.)
+        with self.assertRaises(ValueError):replay_spatial_force(np,view,view,model,topo,lim)
+        for key in ('.cfrc_ext','.cfrc_int'):
+            bad=dict(view);bad[key]=view[key].copy();bad[key][1,0]+=.1
+            with self.assertRaises(ValueError):replay_spatial_force(np,endpoint,bad,model,topo,lim)
+
+    def test_spatial_topology_digest_tamper(self):
+        import numpy as np,hashlib
+        from .qualification_reader import replay_spatial_topology
+        topo=dict(geom_bodyid=[0,1],body_parentid=[0,0],body_rootid=[0,1])
+        rows=[]
+        for key,val in topo.items():
+            x=np.asarray(val,dtype=np.int32)
+            rows.append(dict(field=key,shape=list(x.shape),dtype=str(x.dtype),sha256=hashlib.sha256(x.tobytes()).hexdigest()))
+        self.assertTrue(replay_spatial_topology(np,topo,dict(fields=rows)))
+        bad=dict(topo,body_rootid=[0,0])
+        with self.assertRaises(ValueError):replay_spatial_topology(np,bad,dict(fields=rows))

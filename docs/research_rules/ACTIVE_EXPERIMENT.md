@@ -2811,3 +2811,8 @@ Owner explicitly approves zero base twist for foundation; this is a prospective 
 ### R6 fresh-reset reader strengthening before exact static
 
 Persist sampled joint velocity maximum as well as sampled base twist and effective full-qvel maximum for each closed lane. Require both joint sample and effective maxima exactly zero, and N4 independently cross-reconcile every fresh-reset summary field with its raw rollout row. N5 remains compact measurements, not raw-state reconstruction. N3 raw constraint replay additionally requires positive load on every geometrically active support foot and unchanged penetration bound. Add one focused raw-versus-compact tamper regression; six new methods total, 132 expected. Pinned target suite not run; no native authority.
+
+
+## 2026-12-10 ICT — LF0-R7 source repair HELD
+
+Owner GO after R6 native STOP at N2 fixture 02; N1 8/8, N2 2/8, 729/732 exact raw comparisons. See [LF0_NATIVE_ADMISSION.md](LF0_NATIVE_ADMISSION.md) latest R7 entry for evidence hashes, actual failure, offline pre-solver replay, hypothesis and implementation. R7 exact source projections of two MJX functions with three ordered reductions; independent N2 RNE replay; no model, numerical tolerance, seed, reset, operation/resource or historical changes. Preserve R2–R6, Original V1 and root ABI. Retire active R6 seal/authority (history preserved); distinct R7 namespace, no retry. 136 focused methods expected, exact pinned CPU static pending; separate canonical seal and explicit native GO required. ZERO NATIVE/FIT/SGD, LF0 HOLD, LF1 NO_GO. CORE v2.4.3.
