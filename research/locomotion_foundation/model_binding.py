@@ -199,3 +199,28 @@ def compare_model_copies(np,cpu,device):
         if a.shape!=b.shape or not np.array_equal(a.astype(b.dtype),b):
             raise ValueError('CPU/MJX option '+k)
     return dict(fields=rows,match=True)
+
+
+# Held candidate only: CPU-compatible plane/box corner selection for LF0.
+# Not registered with the MJX driver and not used by the current runner.
+def plane_box_zero_margin_candidate(xp, plane_pos, normal, box_pos, box_mat, half_size):
+    """Four static slots, CPU corner order, zero-margin flat-plane case.
+
+    Caller must verify actual BOX/PLANE types, margin/gap and unit normal.
+    No solver change and no contact-force fabrication. Invalid slots use
+    distance 1 as in pinned MJX; downstream constraints must mask them.
+    """
+    ids=xp.arange(8,dtype=xp.int32)
+    axes=xp.asarray([1,2,4],dtype=xp.int32)
+    signs=xp.where((ids[:,None]&axes[None,:])!=0,1,-1).astype(half_size.dtype)
+    corners=(signs*half_size)@box_mat.T
+    local_dist=corners@normal
+    dist=(box_pos-plane_pos)@normal+local_dist
+    eligible=(dist<=0)&(local_dist<=0)
+    # CPU iterates indices 0..7 and accepts at most the first four.
+    order=xp.argsort(xp.where(eligible,ids,ids+8))[:4]
+    valid=eligible[order]
+    points=box_pos+corners[order]-.5*dist[order,None]*normal
+    return dict(dist=xp.where(valid,dist[order],xp.ones_like(dist[order])),
+                pos=xp.where(valid[:,None],points,box_pos),
+                valid=valid,corner_index=xp.where(valid,order,-1))

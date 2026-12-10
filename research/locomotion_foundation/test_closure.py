@@ -323,6 +323,54 @@ class ClosureTest(unittest.TestCase):
 
 
 
+
+    def test_plane_box_candidate_r1_depth_spread(self):
+        import numpy as np
+        from .model_binding import plane_box_zero_margin_candidate
+        angle=np.arcsin(.00108/.18)
+        c,s=np.cos(angle),np.sin(angle)
+        R=np.array([[c,0,-s],[0,1,0],[s,0,c]])
+        size=np.array([.09,.03,.01])
+        center=np.array([0.,0.,-.00399736+.09*s+.01*c])
+        w=plane_box_zero_margin_candidate(np,np.zeros(3),np.array([0.,0.,1.]),center,R,size)
+        self.assertEqual(int(w['valid'].sum()),4)
+        self.assertAlmostEqual(float(w['dist'].min()),-.00399736,places=8)
+        self.assertAlmostEqual(float(w['dist'].max()-w['dist'].min()),.00108,places=8)
+        self.assertEqual(int((w['dist']<w['dist'].min()+.001).sum()),2)
+
+    def test_plane_box_candidate_matches_scalar_cpu_order(self):
+        import numpy as np
+        from .model_binding import plane_box_zero_margin_candidate
+        rng=np.random.default_rng(491)
+        normal=np.array([0.,0.,1.])
+        for _ in range(128):
+            Q,_=np.linalg.qr(rng.normal(size=(3,3)))
+            if np.linalg.det(Q)<0:Q[:,0]*=-1
+            size=rng.uniform(.01,.12,3)
+            center=rng.uniform(-.2,.2,3)
+            expected=[]
+            for i in range(8):
+                v=np.array([size[k] if i&(1<<k) else -size[k] for k in range(3)])
+                corner=Q@v
+                d=float(normal@(center+corner))
+                if d<=0 and normal@corner<=0:
+                    expected.append((i,d,center+corner-.5*d*normal))
+                    if len(expected)==4:break
+            w=plane_box_zero_margin_candidate(np,np.zeros(3),normal,center,Q,size)
+            self.assertEqual(w['corner_index'][w['valid']].tolist(),[x[0] for x in expected])
+            self.assertTrue(np.allclose(w['dist'][w['valid']],[x[1] for x in expected],atol=1e-12,rtol=0))
+            if expected:self.assertTrue(np.allclose(w['pos'][w['valid']],[x[2] for x in expected],atol=1e-12,rtol=0))
+            self.assertTrue(np.all(w['dist'][~w['valid']]==1))
+
+    def test_plane_box_candidate_separated_and_exact_touch(self):
+        import numpy as np
+        from .model_binding import plane_box_zero_margin_candidate
+        n=np.array([0.,0.,1.]);size=np.array([.09,.03,.01])
+        for z,expected in ((.02,0),(.01,4),(.009,4)):
+            w=plane_box_zero_margin_candidate(np,np.zeros(3),n,np.array([0.,0.,z]),np.eye(3),size)
+            self.assertEqual(int(w['valid'].sum()),expected)
+            self.assertEqual(int((w['dist']<0).sum()),4 if z<.01 else 0)
+
     def test_reset_acceleration_report_preserves_exact_gate(self):
         import numpy as np
         from .qualification_reader import reset_acceleration_report
