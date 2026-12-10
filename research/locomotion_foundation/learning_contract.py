@@ -131,6 +131,8 @@ def contact_slip_array(jp, active, load, foot_velocity, surface_velocity, normal
         raise ValueError('contact array schema')
     # Default remains strict R0 (used by reset). Only actual per-slot proof may
     # permit a geometrically active but unloaded foot during dynamics.
+    # R11 caller may pass the union of R8 separation and certified approach;
+    # both carry zero weight. Reset callers still pass no proof.
     if unloaded_ok is None:unloaded_ok=jp.zeros_like(active)
     if unloaded_ok.shape!=shape or unloaded_ok.dtype!=jp.bool_:
         raise ValueError('unloaded proof schema')

@@ -224,10 +224,11 @@ class ClosureTest(unittest.TestCase):
         meta=dict(lf0_kind=[0],lf0_slot=[0],lf0_tick=[0],lf0_episode=[0],
                   lf0_closed=[False],lf0_terminal=[False],truncation=[0.],
                   lf0_successor_episode=[0],lf0_successor_tick=[1],lf0_valid=[True],
-                  lf0_contact_state=[[1,2]],lf0_load_bw=[[.4,0.]])
+                  lf0_contact_state=[[1,2]],lf0_load_bw=[[.4,0.]],
+                   lf0_contact_active_count=[[2,1]],lf0_contact_proof_count=[[0,1]],lf0_contact_approach_count=[[0,0]])
         row=dict(tick=0,lanes=1,meta=meta,command=[[0.,0.,0.]],next_command=[[0.,0.,0.]],
                  successor_command=[[0.,0.,0.]],discount=[1.],maxima={k:[0.]*29 for k in COMPACT_AXES},
-                 counts={k:[0]*29 for k in COMPACT_AXES},contacts=dict(foot_foot_ticks=0,other_contact_ticks=0),substeps=10)
+                 counts={k:[0]*29 for k in COMPACT_AXES},contacts=dict(foot_foot_ticks=0,other_contact_ticks=0,nonfoot_floor_ticks=0,self_contact_ticks=0),substeps=10)
         with tempfile.TemporaryDirectory() as d:
             args=dict(stage='LF1',tier=0,lanes=1,unroll=1,max_bytes=10000)
             p=Path(d)/'compact'
@@ -727,7 +728,8 @@ class SolverSearchRecoveryTest(unittest.TestCase):
         from . import model_binding as mb,native_qualification as nq
         self.assertEqual(mb.SOLVER_BLOB,'6d3d4f212223afeca8a0020f9e9c9c29855cd19b')
         self.assertEqual(mb.CONSTRAINT_BLOB,'e778bcd8e5076aa3a9e49ae9b8f97819d74ea884')
-        self.assertEqual(nq.OUT,'m463_runs/lf0_integrated_native_r10')
+        self.assertEqual(nq.OUT,'m463_runs/lf0_integrated_native_r11')
+        self.assertEqual(nq.RETIRED_R10_OUT,'m463_runs/lf0_integrated_native_r10')
         self.assertEqual(nq.RETIRED_R9_OUT,'m463_runs/lf0_integrated_native_r9')
         self.assertEqual(nq.RETIRED_R8_OUT,'m463_runs/lf0_integrated_native_r8')
         self.assertEqual(nq.RETIRED_R7_OUT,'m463_runs/lf0_integrated_native_r7')
@@ -745,6 +747,7 @@ class SolverSearchRecoveryTest(unittest.TestCase):
             'm463_runs/lf0_integrated_native_r8',
             'm463_runs/lf0_integrated_native_r9',
             'm463_runs/lf0_integrated_native_r10',
+            'm463_runs/lf0_integrated_native_r11',
         ))
 
 
@@ -1231,3 +1234,126 @@ class TypedLifecycleR10Test(unittest.TestCase):
         for x in (True,.5,-1.,float('nan')):
             bad=dict(numeric,termination=x); bad_scaled=dict(scaled,**{'reward/termination':-float(x)})
             with self.assertRaises(ValueError):replay_raw_reward(bad,bad_scaled,scales,{'reward_abs':0.})
+
+
+class DynamicContactR11Test(unittest.TestCase):
+    @staticmethod
+    def _historical():
+        import json
+        root=Path(__file__).resolve().parents[2]
+        old=root/'m463_runs'/'lf0_integrated_native_r10'
+        raw=(old/'N4_contact_failure.json').read_bytes()
+        model=(old/'model.json').read_bytes()
+        if hashlib.sha256(raw).hexdigest()!='c1a1098a99c68217b1a4bb58c5c938b88e13cb27eee483a8098029e57c854fbf':
+            raise ValueError('R10 actual failure pin')
+        # Exact old model and the unchanged prospective numerical contract.
+        if hashlib.sha256(model).hexdigest()!='281dd3052e8c4374aa765174923814593759f49ce6926fd196d2703f9e9c5c97':
+            raise ValueError('R10 model pin')
+        c=json.loads((root/'docs/research_rules/LF0_NATIVE_CONTRACT.json').read_bytes())
+        return json.loads(raw),json.loads(model),c['limits']
+
+    @staticmethod
+    def _project(e):
+        import copy
+        import numpy as np
+        import jax
+        import jax.numpy as jp
+        from .native_binding import zero_load_contact_proof,classify_foot_contact
+        ex=copy.deepcopy(e);w=ex['lf0_contact_detail']
+        active=jp.asarray(w['active']);rows=[];types=[]
+        for a,d in zip(w['efc_address'],w['dim']):
+            ok=0<=a and a+4<=len(w['efc_force']) and d==3
+            rows.append(w['efc_force'][a:a+4] if ok else [0.]*4)
+            types.append(w['efc_type'][a:a+4] if ok else [0]*4)
+        rows=jp.asarray(rows,jp.float32);rr=jp.asarray(w['pyramid_residual'],jp.float32)
+        rv=jp.asarray(w['pyramid_velocity'],jp.float32)
+        ok=jp.all(jp.asarray(types)==6,axis=-1)&jp.all(jp.isfinite(rows)&(rows>=0),axis=-1)&jp.all(jp.isfinite(rr)&jp.isfinite(rv),axis=-1)
+        proof,approach=jax.jit(lambda a,b,c,d,e,f:zero_load_contact_proof(jp,a,b,c,d,e,f))(
+            active,ok,rows,rr,jp.asarray(w['row_mean_velocity'],jp.float32),jp.asarray(w['normal_velocity'],jp.float32))
+        np.testing.assert_array_equal(proof,w['proof'])
+        total=jp.sum(jp.asarray(w['load'],jp.float32),axis=1)
+        valid=jp.all(~jp.any(active,axis=1)|(total>0)|jp.all(~active|proof|approach,axis=1))
+        state=classify_foot_contact(jp,active,total,proof,approach,valid)
+        # Prospective copy only, never change the historical producer verdict.
+        w.update(valid=bool(valid),contact_state=np.asarray(state).tolist(),
+                 approach_proof=np.asarray(approach).tolist(),approach_count=np.asarray(approach.sum(axis=1)).tolist())
+        ex.update(lf0_contact_state=w['contact_state'],lf0_contact_active_count=w['active_count'],
+                  lf0_contact_proof_count=w['proof_count'],lf0_contact_approach_count=w['approach_count'])
+        return ex
+
+    def test_r11_actual_r10_three_lane_replay(self):
+        import numpy as np
+        from .qualification_reader import replay_slip,replay_compact_contact
+        report,model,limits=self._historical()
+        self.assertEqual(report['invalid_lanes'],[0,1,5])
+        expected={0:([0,4],[0,2]),1:([0,4],[0,2]),5:([1,4],[2,1])}
+        for row in report['detailed_lanes']:
+            e=row['endpoint'];self.assertFalse(e['lf0_contact_detail']['valid'])
+            ex=self._project(e);w=ex['lf0_contact_detail']
+            self.assertEqual((w['contact_state'],w['approach_count']),expected[row['lane']])
+            self.assertFalse(w['reset_valid'])
+            self.assertEqual(replay_slip(np,ex,model,limits)['contact_state'],w['contact_state'])
+            self.assertTrue(replay_compact_contact(w['contact_state'],w['load_bw'],w['active_count'],w['proof_count'],w['approach_count']))
+            self.assertEqual(w['load_bw'][1],0.)
+
+    def test_r11_actual_failure_tamper_rejected(self):
+        import copy
+        import numpy as np
+        from .qualification_reader import replay_slip
+        report,model,limits=self._historical()
+        ex=self._project(report['detailed_lanes'][1]['endpoint'])
+        w=ex['lf0_contact_detail'];slot=next(i for i,v in enumerate(w['approach_proof'][1]) if v)
+        for case in ('negative_force','negative_residual','missing_proof','wrong_sign','false_support','reset_waiver'):
+            bad=copy.deepcopy(ex);x=bad['lf0_contact_detail']
+            if case=='negative_force':x['efc_force'][x['efc_address'][slot]]=-1.
+            if case=='negative_residual':x['pyramid_residual'][slot][0]=-1.
+            if case=='missing_proof':del x['approach_proof']
+            if case=='wrong_sign':x['normal_velocity'][1][slot]=1.
+            if case=='false_support':x['contact_state']=[0,1]
+            if case=='reset_waiver':x['reset_valid']=True
+            with self.assertRaises(ValueError,msg=case):replay_slip(np,bad,model,limits)
+
+    def test_r11_zero_weight_and_strict_reset(self):
+        import jax
+        import jax.numpy as jp
+        from .native_binding import zero_load_contact_proof,classify_foot_contact
+        from .learning_contract import contact_slip_array
+        active=jp.array([[False,False],[True,True]])
+        rows=jp.zeros((2,4),jp.float32);rr=jp.ones_like(rows)
+        mean=jp.array([.2,-.3],jp.float32)
+        vn=jp.array([[0.,0.],[.2,-.3]],jp.float32)
+        proof,ap=zero_load_contact_proof(jp,active,jp.ones(2,jp.bool_),rows,rr,mean,vn)
+        n=jp.broadcast_to(jp.array([0.,0.,1.],jp.float32),(2,2,3))
+        f=jp.stack((jp.ones_like(vn),jp.zeros_like(vn),vn),axis=-1)
+        load=jp.zeros((2,2),jp.float32)
+        calc=lambda p:contact_slip_array(jp,active,load,f,jp.zeros_like(f),n,jp.array(True),per_foot=True,unloaded_ok=p)
+        cost,valid,_=jax.jit(calc)(proof|ap)
+        self.assertEqual(float(cost),0.);self.assertTrue(bool(valid))
+        self.assertFalse(bool(calc(jp.zeros_like(active))[1]))
+        self.assertEqual(classify_foot_contact(jp,active,load.sum(axis=1),proof,ap,valid).tolist(),[0,4])
+        for row_mean,residual in ((jp.array([.2,.3],jp.float32),rr),(mean,rr.at[1,0].set(-1.))):
+            p,a=zero_load_contact_proof(jp,active,jp.ones(2,jp.bool_),rows,residual,row_mean,vn)
+            self.assertFalse(bool(calc(p|a)[1]))
+
+    def test_r11_compact_certificate_false_support_rejected(self):
+        from .qualification_reader import replay_compact_contact
+        self.assertTrue(replay_compact_contact([1,4],[.15,0.],[4,3],[0,2],[2,1]))
+        for args in (([1,1],[.15,0.],[4,3],[0,2],[2,1]),
+                     ([1,4],[.15,.1],[4,3],[0,2],[2,1]),
+                     ([1,4],[.15,0.],[4,3],[0,2],[2,0]),
+                     ([1,2],[.15,0.],[4,3],[0,2],[2,1]),
+                     ([1,3],[.15,0.],[4,3],[0,2],[2,1])):
+            with self.assertRaises(ValueError):replay_compact_contact(*args)
+
+    def test_r11_physical_attribution_preserves_legacy_count(self):
+        import numpy as np
+        from .qualification_reader import replay_physical_sample
+        report,model,limits=self._historical()
+        for row in report['detailed_lanes']:
+            sample=dict(row['endpoint']['lf0_physical'])
+            sample['self_contact_count']=int(row['lane']==0)
+            sample['nonfoot_floor_count']=0
+            self.assertEqual(sample['non_foot_floor_contacts'],sample['self_contact_count']+sample['nonfoot_floor_count'])
+            replay_physical_sample(np,sample,model,limits)
+            sample['self_contact_count']+=1
+            with self.assertRaises(ValueError):replay_physical_sample(np,sample,model,limits)

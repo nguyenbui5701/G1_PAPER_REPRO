@@ -31,8 +31,9 @@ RETIRED_R6_OUT='m463_runs/lf0_integrated_native_r6'
 RETIRED_R7_OUT='m463_runs/lf0_integrated_native_r7'
 RETIRED_R8_OUT='m463_runs/lf0_integrated_native_r8'
 RETIRED_R9_OUT='m463_runs/lf0_integrated_native_r9'
-OUT='m463_runs/lf0_integrated_native_r10'
-ATTEMPT_NAMESPACES=(RETIRED_OUT,RETIRED_R2_OUT,RETIRED_R3_OUT,RETIRED_R4_OUT,RETIRED_R5_OUT,RETIRED_R6_OUT,RETIRED_R7_OUT,RETIRED_R8_OUT,RETIRED_R9_OUT,OUT)
+RETIRED_R10_OUT='m463_runs/lf0_integrated_native_r10'
+OUT='m463_runs/lf0_integrated_native_r11'
+ATTEMPT_NAMESPACES=(RETIRED_OUT,RETIRED_R2_OUT,RETIRED_R3_OUT,RETIRED_R4_OUT,RETIRED_R5_OUT,RETIRED_R6_OUT,RETIRED_R7_OUT,RETIRED_R8_OUT,RETIRED_R9_OUT,RETIRED_R10_OUT,OUT)
 CONTRACT='docs/research_rules/LF0_NATIVE_CONTRACT.json'
 SEAL='docs/research_rules/LF0_NATIVE_STATIC_SEAL.json'
 AUTH='docs/research_rules/LF0_NATIVE_OWNER_GO.json'
@@ -603,7 +604,7 @@ def endpoint_contact_evidence(np,state):
     return {k:convert(state.info[k]) for k in keys}
 
 
-def batch_contact_failure(jax,np,state,witness):
+def batch_contact_failure(jax,np,state,witness,before=None,action=None,requested=None,predicates=None):
     """Capture all invalid lanes, at most eight detailed existing observations."""
     valid=np.asarray(witness,dtype=bool)
     if valid.ndim!=1:raise ValueError('batch contact failure mask')
@@ -617,7 +618,15 @@ def batch_contact_failure(jax,np,state,witness):
     detail=[]
     for i in bad[:8]:
         one=jax.tree_util.tree_map(lambda x:x[int(i)],state)
-        detail.append(dict(lane=int(i),endpoint=endpoint_contact_evidence(np,one)))
+        row=dict(lane=int(i),endpoint=endpoint_contact_evidence(np,one))
+        if before is not None:
+            def lane(x):
+                a=np.asarray(x[int(i)])
+                return a.tolist() if np.isfinite(a).all() else str(a)
+            row.update(before_observation=jax.tree_util.tree_map(lane,before.obs),terminal_observation=jax.tree_util.tree_map(lane,state.obs),
+                action=lane(action),requested_target=lane(requested),predicates={k:bool(np.asarray(v)[i]) for k,v in predicates.items()},
+                substeps=jax.tree_util.tree_map(lane,state.info['lf0_substeps']))
+        detail.append(row)
     return dict(invalid_lanes=bad.tolist(),nonfinite_lanes=np.flatnonzero(~finite).tolist(),
                 detailed_lanes=detail,detail_limit=8)
 
@@ -801,9 +810,9 @@ def native_phases(api,c,out,ledger):
             name=phase+'_reset_failure.json'
             save_json(out,name,dict(phase=phase,kind=kind,tick=tick,
                        **batch_reset_failure(jax,np,state,eligible,valid)),cap)
-        def contact_failure(tick,state,valid):
+        def contact_failure(tick,state,valid,before,action,requested,predicates):
             save_json(out,phase+'_contact_failure.json',dict(phase=phase,tick=tick,
-                      **batch_contact_failure(jax,np,state,valid)),cap)
+                      **batch_contact_failure(jax,np,state,valid,before,action,requested,predicates)),cap)
         init,collect=collector_factory(jax,jp,api['types'],env,lanes,32,qualification_only=True,
                                        operation=ledger.operation,reset_failure=reset_failure,contact_failure=contact_failure)
         initialize,audit=make_learner(jax,jp,api['optax'],api['networks'],api['losses'],api['stats'],

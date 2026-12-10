@@ -93,13 +93,16 @@ def replay_substeps(evidence):
     raw_vectors=('qpos','qvel','ctrl','requested_force','actuator_force',
                  'joint_applied_force','transmission_force')
     fields=set(names+raw_vectors+('foot_foot_contact','non_foot_floor_contacts'))
-    if type(evidence) is not dict or set(evidence)!={'count','finite','maxima','positive_counts','foot_foot_ticks','other_contact_ticks','trace'}:
+    base={'count','finite','maxima','positive_counts','foot_foot_ticks','other_contact_ticks','trace'}
+    attribution={'nonfoot_floor_ticks','self_contact_ticks'}
+    if type(evidence) is not dict or set(evidence) not in (base,base|attribution):
         raise ValueError('substep evidence schema')
     if type(evidence['count']) is not int or evidence['count']!=10 or evidence['finite'] is not True:
         raise ValueError('substep coverage/validity')
     trace=evidence['trace']
     extended={'actuator_length','actuator_velocity','contact_geom','contact_dist','contact_margin'}
-    if type(trace) is not dict or set(trace) not in (fields,fields|extended):
+    split={'nonfoot_floor_count','self_contact_count'} if attribution<=set(evidence) else set()
+    if type(trace) is not dict or set(trace) not in (fields|split,fields|extended|split):
         raise ValueError('substep trace schema')
     for k in names+raw_vectors:
         rows=trace[k]
@@ -124,6 +127,13 @@ def replay_substeps(evidence):
     if (type(evidence['foot_foot_ticks']) is not int or evidence['foot_foot_ticks']!=sum(feet)
         or type(evidence['other_contact_ticks']) is not int or evidence['other_contact_ticks']!=sum(v>0 for v in other)):
         raise ValueError('substep contact count mismatch')
+    if split:
+        for key in ('nonfoot_floor','self_contact'):
+            a=trace[key+'_count'];v=evidence[key+'_ticks']
+            if type(a) is not list or len(a)!=10 or any(type(x) is not int or x<0 for x in a) or type(v) is not int or v!=sum(x>0 for x in a):
+                raise ValueError('substep contact attribution')
+        if any(a+b!=c for a,b,c in zip(trace['nonfoot_floor_count'],trace['self_contact_count'],other)):
+            raise ValueError('substep legacy contact conservation')
     return dict(count=10,maxima=maxima,positive_counts=counts,foot_foot_ticks=sum(feet),
                 other_contact_ticks=sum(v>0 for v in other),physical_pass=None)
 
@@ -437,7 +447,20 @@ COMPACT_AXES=('ctrl_excess','joint_excess','requested_force_excess',
               'applied_force_excess','joint_applied_excess','transmission_force_excess')
 COMPACT_META=('lf0_kind','lf0_slot','lf0_tick','lf0_episode','lf0_closed',
               'lf0_terminal','truncation','lf0_successor_episode','lf0_successor_tick',
-              'lf0_valid','lf0_contact_state','lf0_load_bw')
+              'lf0_valid','lf0_contact_state','lf0_load_bw','lf0_contact_active_count',
+              'lf0_contact_proof_count','lf0_contact_approach_count')
+COMPACT_CONTACTS=('foot_foot_ticks','other_contact_ticks','nonfoot_floor_ticks','self_contact_ticks')
+
+
+def replay_compact_contact(support,load,active,proof,approach):
+    if any(type(x) is not list or len(x)!=2 for x in (support,load,active,proof,approach)):
+        raise ValueError('compact contact shape')
+    for k,v,a,p,c in zip(support,load,active,proof,approach):
+        if type(k) is not int or k not in (0,1,2,4) or any(type(x) is not int or x<0 for x in (a,p,c)) or p+c>a or type(v) not in (int,float) or not math.isfinite(v) or v<0:
+            raise ValueError('compact contact classification')
+        if (v>0)!=(k==1) or (a==0)!=(k==0) or (k==1 and p+c>=a) or (k==2 and p!=a) or (k==4 and (c==0 or p+c!=a)):
+            raise ValueError('compact false support/certificate')
+    return True
 
 
 def write_compact_evidence(path,np,data,*,lanes,unroll,max_bytes):
@@ -476,7 +499,7 @@ def write_compact_evidence(path,np,data,*,lanes,unroll,max_bytes):
             maxima[k]=m.max(axis=0).tolist()
             counts[k]=c.sum(axis=0,dtype=np.int64).tolist()
         contacts={}
-        for k in ('foot_foot_ticks','other_contact_ticks'):
+        for k in COMPACT_CONTACTS:
             a=lane(sub[k])
             if a.shape!=(lanes,) or a.dtype.kind not in 'iu' or (a<0).any() or (a>10).any():
                 raise ValueError('compact contact counts')
@@ -567,10 +590,7 @@ def read_compact_evidence(path,receipt,*,stage,tier,lanes,unroll,max_bytes,
                 or closed!=(terminal or bool(trunc)) or type(discount) not in (float,int) or discount!=int(not closed)):
                 raise ValueError('compact boundary')
             support=meta['lf0_contact_state'][i];load=vector(meta['lf0_load_bw'][i],2)
-            if type(support) is not list or len(support)!=2 or any(integer(k,0,2)<0 for k in support):
-                raise ValueError('compact contact classification')
-            if any(v<0 or (v>0)!=(k==1) for k,v in zip(support,load)):
-                raise ValueError('compact false support')
+            replay_compact_contact(support,load,meta['lf0_contact_active_count'][i],meta['lf0_contact_proof_count'][i],meta['lf0_contact_approach_count'][i])
             se=integer(meta['lf0_successor_episode'][i],0,unroll)
             st=integer(meta['lf0_successor_tick'][i],0,499)
             if se!=ep+int(closed) or st!=(0 if closed else (tick+1)%500):
@@ -596,9 +616,11 @@ def read_compact_evidence(path,receipt,*,stage,tier,lanes,unroll,max_bytes,
                 raise ValueError('compact count shape')
             if any(v<0 or (v>0)!=(integer(n,0,10*lanes)>0) for v,n in zip(m,c)):
                 raise ValueError('compact count/max inconsistency')
-        if type(row['contacts']) is not dict or set(row['contacts'])!={'foot_foot_ticks','other_contact_ticks'}:
+        if type(row['contacts']) is not dict or set(row['contacts'])!=set(COMPACT_CONTACTS):
             raise ValueError('compact contact inventory')
         for v in row['contacts'].values(): integer(v,0,10*lanes)
+        cc=row['contacts'];a,b,c=cc['nonfoot_floor_ticks'],cc['self_contact_ticks'],cc['other_contact_ticks']
+        if not max(a,b)<=c<=a+b or cc['foot_foot_ticks']>b:raise ValueError('compact contact attribution')
     n=lanes*unroll
     return dict(rows=n,initial_resets=lanes,fresh_resets=resets,physics_integrations=10*n,
                 logical_forwards=11*n+lanes+resets,compact_schema_pass=True,
@@ -844,14 +866,18 @@ def replay_physical_sample(np,sample,model,limits):
     ids=model['geom_ids']
     feet={tuple(sorted((ids['floor'],ids[k]))) for k in ('left_foot','right_foot')}
     ff=tuple(sorted((ids['left_foot'],ids['right_foot'])))
-    other=0;foot_foot=False
+    other=0;foot_foot=False;self_count=0;nonfoot_count=0
     for g,d,m in zip(geom,dist,margin):
         if d<m:
             if min(g)<0 or max(g)>=model['geom_count']:raise ValueError('active contact geom')
             pair=tuple(sorted(map(int,g)))
             other+=int(pair not in feet);foot_foot|=pair==ff
+            self_count+=int(ids['floor'] not in pair)
+            nonfoot_count+=int(ids['floor'] in pair and pair not in feet)
     if type(sample['non_foot_floor_contacts']) is not int or sample['non_foot_floor_contacts']!=other or type(sample['foot_foot_contact']) is not bool or sample['foot_foot_contact']!=foot_foot:
         raise ValueError('contact flags reconstructed')
+    for k,v in (('nonfoot_floor_count',nonfoot_count),('self_contact_count',self_count)):
+        if type(sample.get(k)) is not int or sample[k]!=v:raise ValueError('physical contact attribution '+k)
     return error
 
 
@@ -1535,6 +1561,7 @@ def read_native_attempt(root,out,auth,c):
             a=terminal['.'+key]
             require(np.array_equal(a,np.asarray(evidence['lf0_contact_detail'][key],dtype=a.dtype)),'N3 same-state contact '+key)
         require(evidence['lf0_reward_raw']==row['raw_terms'],'N3 contact reward identity')
+        require('approach_proof' in evidence['lf0_contact_detail'] and 'approach_count' in evidence['lf0_contact_detail'],'R11 N3 raw contact schema')
         replay_slip(np,evidence,model,lim)
         require(row['fixture']==lifecycle_fixtures()[i] and row['seed']==c['seeds']['N3'][i],'N3 fixture identity')
         fresh=replay_lifecycle_fixture(row,c['stage'],c['tier'],terms,lim)['fresh_reset']
@@ -1595,6 +1622,7 @@ def read_native_attempt(root,out,auth,c):
                 ex=row['extras'];trace=ex['lf0_substeps']['trace']
                 replay_target(np,row['action'],ex['lf0_target'],model,lim)
                 replay_raw_reward(ex['lf0_reward_raw'],ex['lf0_reward_scaled_terms'],ident['config']['reward_config']['scales'],lim)
+                require('approach_proof' in ex['lf0_contact_detail'] and 'approach_count' in ex['lf0_contact_detail'] and all(k in ex for k in ('lf0_contact_active_count','lf0_contact_proof_count','lf0_contact_approach_count')),'R11 raw contact schema')
                 replay_slip(np,ex,model,lim)
                 if ex['lf0_closed']:
                     witness=ex['lf0_reset_pose_witness']
@@ -1690,7 +1718,8 @@ def replay_slip(np,ex,model,limits):
     for k,x in (('qpos',q[7:]),('qvel',v[6:]),('ctrl',ctrl)):
         if not np.array_equal(x,np.asarray(physical[k],dtype=np.float64)):raise ValueError('slip physical '+k)
     active=np.asarray(w['active']);proof=np.asarray(w['proof'])
-    if any(x.shape!=(2,count) or x.dtype.kind!='b' for x in (active,proof)):
+    approach=np.asarray(w.get('approach_proof',np.zeros_like(active)))
+    if any(x.shape!=(2,count) or x.dtype.kind!='b' for x in (active,proof,approach)):
         raise ValueError('slip mask schema')
     load=arr('load',(2,count));f,s,n=(arr(k,(2,count,3)) for k in ('foot_velocity','surface_velocity','normal'))
     addresses=np.asarray(w['efc_address']);dims=np.asarray(w['dim']);efc=arr('efc_force')
@@ -1726,14 +1755,14 @@ def replay_slip(np,ex,model,limits):
             indices=set(range(a,a+count_rows))
             if used&indices:raise ValueError('slip overlapping rows')
             used|=indices
-    costs=[];loads=[];states=[];counts=[];proof_counts=[]
+    costs=[];loads=[];states=[];counts=[];proof_counts=[];approach_counts=[]
     for i,foot in enumerate(('left_foot','right_foot')):
         expected=np.asarray([d<m and tuple(sorted(map(int,g)))==tuple(sorted((ids[foot],ids['floor']))) for g,d,m in zip(geom,dist,margin)])
         if not np.array_equal(active[i],expected):raise ValueError('slip contact inventory')
-        weights=[];speeds=[];proven=[]
+        weights=[];speeds=[];proven=[];approaching=[]
         for j in range(count):
             if not expected[j]:
-                if load[i,j]!=0 or proof[i,j]:raise ValueError('inactive load/proof')
+                if load[i,j]!=0 or proof[i,j] or approach[i,j]:raise ValueError('inactive load/proof')
                 continue
             a=int(addresses[j])
             if dims[j]!=3 or a<0 or a+4>len(efc):raise ValueError('slip solver row')
@@ -1753,12 +1782,15 @@ def replay_slip(np,ex,model,limits):
             # Exact zero force and independently verified nonnegative signs.
             raw_proof=bool(np.all(rows==0) and np.all(residual[j]>=0) and row_mean[j]>=0 and normal_v[i,j]>=0)
             if bool(proof[i,j])!=raw_proof:raise ValueError('slip unloaded proof identity')
+            raw_approach=bool(np.all(rows==0) and np.all(residual[j]>=0) and row_mean[j]<0 and normal_v[i,j]<0)
+            if bool(approach[i,j])!=raw_approach:raise ValueError('slip approaching proof identity')
             proven.append(raw_proof and bool(np.all(rr>=0)) and float(np.mean(rv))>=0 and normal>=0)
+            approaching.append(raw_approach and bool(np.all(rr>=0)) and float(np.mean(rv))<0 and normal<0)
             weights.append(weight);speeds.append(float(np.linalg.norm(rel-np.dot(rel,unit)*unit)))
         total=sum(weights)
-        if weights and total==0 and not all(proven):raise ValueError('unproven unloaded slip')
-        states.append(0 if not weights else 1 if total>0 else 2)
-        counts.append(len(weights));proof_counts.append(int(np.sum(proof[i])))
+        if weights and total==0 and not all(a or b for a,b in zip(proven,approaching)):raise ValueError('unproven unloaded slip')
+        states.append(0 if not weights else 1 if total>0 else 4 if any(approaching) else 2)
+        counts.append(len(weights));proof_counts.append(int(np.sum(proof[i])));approach_counts.append(int(np.sum(approach[i])))
         costs.append(sum(a*b for a,b in zip(weights,speeds))/total if total else 0.)
         loads.append(total/bw)
     for k,expected in (('contact_state',states),('active_count',counts),('proof_count',proof_counts)):
@@ -1772,7 +1804,12 @@ def replay_slip(np,ex,model,limits):
         # These compact minima are diagnostics, not alternate gate tolerances.
         if not np.all(np.abs(expected-actual)<=np.maximum(np.abs(expected),1.)*8*np.finfo(np.float32).eps):
             raise ValueError('slip diagnostic minimum '+k)
-    if w['reset_valid']!=(2 not in states):raise ValueError('slip strict reset identity')
+    if w['reset_valid']!=(2 not in states and 4 not in states):raise ValueError('slip strict reset identity')
+    if 'approach_count' in w or 4 in states:
+        a=w.get('approach_count')
+        if type(a) is not list or any(type(x) is not int for x in a) or a!=approach_counts:raise ValueError('slip approaching count')
+    for k,a in (('lf0_contact_active_count',counts),('lf0_contact_proof_count',proof_counts),('lf0_contact_approach_count',approach_counts)):
+        if k in ex and ex[k]!=a:raise ValueError('slip compact certificate identity '+k)
     if 'lf0_contact_state' in ex and ex['lf0_contact_state']!=states:raise ValueError('slip compact class identity')
     for actual in (w['slip_by_foot'],ex['lf0_slip_by_foot']):
         if len(actual)!=2 or any(not math.isfinite(a) or abs(a-b)>limits['contact_tangent'] for a,b in zip(actual,costs)):

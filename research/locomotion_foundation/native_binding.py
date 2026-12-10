@@ -3,6 +3,24 @@ from .learning_contract import contact_slip_array, command_hooks, residual_array
 from .foundation_contract import cells, transition_cases
 
 
+def zero_load_contact_proof(jp,active,row_ok,rows,residual,row_mean,normal_velocity):
+    """R8 separating proof plus a distinct R11 approaching certificate."""
+    base=row_ok&jp.all(rows==0,axis=-1)&jp.all(residual>=0,axis=-1)
+    valid=active&base[None,:]&jp.isfinite(normal_velocity)&jp.isfinite(row_mean[None,:])
+    return (valid&(normal_velocity>=0)&(row_mean[None,:]>=0),
+            valid&(normal_velocity<0)&(row_mean[None,:]<0))
+
+
+def classify_foot_contact(jp,active,total,proof,approach,valid):
+    """Per-foot support is positive measured load only, never class 2/4."""
+    any_active=jp.any(active,axis=-1)
+    all_zero=jp.all(~active|proof|approach,axis=-1)
+    zero_class=jp.where(jp.all(~active|proof,axis=-1),2,
+                        jp.where(all_zero&jp.any(approach,axis=-1),4,3))
+    state=jp.where(~any_active,0,jp.where(total>0,1,zero_class))
+    return jp.where(valid,state,3).astype(jp.int32)
+
+
 def mjx_contact_witness(jax, jp, support, model, data, geom_ids, *, raw_trace=True):
     """Extract flat-foot solver loads and same-point relative velocities.
 
@@ -86,13 +104,12 @@ def mjx_contact_witness(jax, jp, support, model, data, geom_ids, *, raw_trace=Tr
     types=jp.stack([slot4(a,d,ok,typ) for a,d,ok in zip(addresses,dims,address_ok)])
     row_ok=(jp.all(jp.isfinite(rows)&(rows>=0),axis=-1)
             &jp.all(types==6,axis=-1)&jp.all(jp.isfinite(rr)&jp.isfinite(rv),axis=-1))
-    zero_ok=(row_ok&jp.all(rows==0,axis=-1)&jp.all(rr>=0,axis=-1)&(row_sep>=0))
-    proof=active&zero_ok[None,:]&jp.isfinite(separation)&(separation>=0)
+    proof,approach=zero_load_contact_proof(jp,active,row_ok,rows,rr,row_sep,separation)
     # Preserve original reset gate independently of the dynamics proof.
     slip,reset_valid,by_foot=contact_slip_array(jp,active,load,f,s,normal,complete,per_foot=True)
     dyn_complete=complete&jp.all(~use|row_ok)
     slip,valid,by_foot=contact_slip_array(jp,active,load,f,s,normal,dyn_complete,
-                                        per_foot=True,unloaded_ok=proof)
+                                        per_foot=True,unloaded_ok=proof|approach)
     mass=jp.sum(jp.asarray(model.body_mass))
     gravity=jp.asarray(model.opt.gravity)
     bw=mass*jp.abs(gravity[2])
@@ -102,9 +119,9 @@ def mjx_contact_witness(jax, jp, support, model, data, geom_ids, *, raw_trace=Tr
     load=jp.where(active,load,0)
     total=jp.sum(load,axis=1)
     any_active=jp.any(active,axis=-1)
-    # 0 absent, 1 positive load, 2 proven unloaded, 3 invalid.
-    state=jp.where(~any_active,0,jp.where(total>0,1,jp.where(jp.all(~active|proof,axis=-1),2,3)))
-    state=jp.where(valid,state,3).astype(jp.int32)
+    # 0 absent, 1 positive load, 2 R8 separating, 3 invalid,
+    # 4 certified zero-load with at least one approaching point.
+    state=classify_foot_contact(jp,active,total,proof,approach,valid)
     def min_active(x):
         return jp.where(any_active,jp.min(jp.where(active,x,jp.inf),axis=-1),0.)
     w=dict(load_bw=total/jp.where(bw>0,bw,1),slip=slip,slip_by_foot=by_foot,
@@ -112,12 +129,13 @@ def mjx_contact_witness(jax, jp, support, model, data, geom_ids, *, raw_trace=Tr
            min_residual=min_active(jp.min(rr,axis=-1)),
            valid=valid,reset_valid=reset_valid,contact_state=state,
            active_count=jp.sum(active,axis=-1,dtype=jp.int32),
-           proof_count=jp.sum(proof,axis=-1,dtype=jp.int32))
+           proof_count=jp.sum(proof,axis=-1,dtype=jp.int32),
+           approach_count=jp.sum(approach,axis=-1,dtype=jp.int32))
     if raw_trace:
         w.update(active=active,load=load,foot_velocity=f,surface_velocity=s,normal=normal,
                  body_weight=bw,efc_force=data.efc_force,efc_type=typ,efc_address=jp.asarray(addresses,dtype=jp.int32),
                  dim=jp.asarray(dims,dtype=jp.int32),geom=c.geom,dist=c.dist,margin=c.includemargin,
-                 frame=frame,point=c.pos,proof=proof,normal_velocity=separation,
+                 frame=frame,point=c.pos,proof=proof,approach_proof=approach,normal_velocity=separation,
                  pyramid_J=jp.stack([slot4(a,d,ok,data.efc_J) for a,d,ok in zip(addresses,dims,address_ok)]),
                  pyramid_aref=jp.stack([slot4(a,d,ok,data.efc_aref) for a,d,ok in zip(addresses,dims,address_ok)]),
                  pyramid_residual=rr,pyramid_velocity=rv,row_mean_velocity=row_sep,qpos=data.qpos,qvel=data.qvel,
@@ -162,6 +180,8 @@ def physical_sample(jp, model, data, geom_ids, *, raw_trace=False):
                 joint_applied_force=applied,joint_applied_excess=excess(applied,joint_force_range),
                 transmission_force=pre_joint,transmission_force_excess=excess(pre_joint,joint_force_range),
                 non_foot_floor_contacts=jp.sum(active&~foot_floor,dtype=jp.int32),
+                nonfoot_floor_count=jp.sum(active&~foot_floor&jp.any(g==floor,axis=1),dtype=jp.int32),
+                self_contact_count=jp.sum(active&~jp.any(g==floor,axis=1),dtype=jp.int32),
                 foot_foot_contact=jp.any(active&(((g[:,0]==geom_ids['left_foot'])&(g[:,1]==geom_ids['right_foot']))|((g[:,1]==geom_ids['left_foot'])&(g[:,0]==geom_ids['right_foot'])))))
 
     if raw_trace:
@@ -180,6 +200,8 @@ def empty_substep_evidence(jp, sample, *, qualification_only):
                 maxima={k:jp.zeros_like(sample[k]) for k in SUBSTEP_EXCESS_FIELDS},
                 positive_counts={k:jp.zeros_like(sample[k],dtype=jp.int32) for k in SUBSTEP_EXCESS_FIELDS},
                 foot_foot_ticks=jp.int32(0),other_contact_ticks=jp.int32(0))
+    for key in ('nonfoot_floor','self_contact'):
+        if key+'_count' in sample:result[key+'_ticks']=jp.int32(0)
     if qualification_only:
         result['trace']={k:jp.zeros((10,)+v.shape,dtype=v.dtype) for k,v in sample.items()}
     return result
@@ -210,6 +232,8 @@ def euler_step_evidence(jax,jp,forward,euler,model,data,target,n_substeps,sample
                  positive_counts={k:acc['positive_counts'][k]+(row[k]>0).astype(jp.int32) for k in SUBSTEP_EXCESS_FIELDS},
                  foot_foot_ticks=acc['foot_foot_ticks']+row['foot_foot_contact'].astype(jp.int32),
                  other_contact_ticks=acc['other_contact_ticks']+(row['non_foot_floor_contacts']>0).astype(jp.int32))
+        for key in ('nonfoot_floor','self_contact'):
+            if key+'_count' in row:acc[key+'_ticks']=carry[1][key+'_ticks']+(row[key+'_count']>0).astype(jp.int32)
         return (nxt,acc),row if qualification_only else None
     (out,summary),trace=jax.lax.scan(body,(data,empty),None,length=n_substeps)
     if qualification_only:
@@ -515,16 +539,16 @@ def collector_factory(jax,jp,types,env,lanes=8192,unroll=32, *, qualification_on
                 operation('control',lanes,'end')
             timeout=(terminal.info['step']>=1000)&(terminal.done==0)
             closed=(terminal.done!=0)|timeout
-            witness=(terminal.info['lf0_contact_valid']
-                     &(terminal.info['lf0_substeps']['count']==10)
-                     &terminal.info['lf0_substeps']['finite']
-                     &jp.all(terminal.info['lf0_used_command']==before,axis=-1)
-                     &jp.all(terminal.data.ctrl==requested,axis=-1)
-                     &jp.all(terminal.info['motor_targets']==requested,axis=-1)
-                     &jp.all(terminal.info['push']==0,axis=-1)
-                     &obs_ok(terminal))
+            predicates=dict(contact=terminal.info['lf0_contact_valid'],
+                substep_count=terminal.info['lf0_substeps']['count']==10,
+                substep_finite=terminal.info['lf0_substeps']['finite'],
+                command=jp.all(terminal.info['lf0_used_command']==before,axis=-1),
+                ctrl=jp.all(terminal.data.ctrl==requested,axis=-1),
+                motor_targets=jp.all(terminal.info['motor_targets']==requested,axis=-1),
+                no_push=jp.all(terminal.info['push']==0,axis=-1),observation=obs_ok(terminal))
+            witness=jp.all(jp.stack(tuple(predicates.values())),axis=0)
             if not finite(terminal) or not bool(jp.all(witness)):
-                if contact_failure is not None:contact_failure(tick,terminal,witness)
+                if contact_failure is not None:contact_failure(tick,terminal,witness,state,action,requested,predicates)
                 raise ValueError('invalid native witness before SGD')
             witnesses.append(witness)
             # Preserve true terminal obs/reward and mask; never give reset as recovery.
@@ -537,6 +561,9 @@ def collector_factory(jax,jp,types,env,lanes=8192,unroll=32, *, qualification_on
                                   'lf0_episode':episodes,'lf0_tick':state.info['lf0_assignment']['tick'],
                                   'lf0_load_bw':terminal.info['lf0_load_bw'],
                                   'lf0_contact_state':terminal.info['lf0_contact_detail']['contact_state'],
+                                  'lf0_contact_active_count':terminal.info['lf0_contact_detail']['active_count'],
+                                  'lf0_contact_proof_count':terminal.info['lf0_contact_detail']['proof_count'],
+                                  'lf0_contact_approach_count':terminal.info['lf0_contact_detail']['approach_count'],
                                   'lf0_slip_by_foot':terminal.info['lf0_slip_by_foot'],
                                   'lf0_target':requested,'lf0_valid':witness,
                                   'lf0_physical':terminal.info['lf0_physical'],
