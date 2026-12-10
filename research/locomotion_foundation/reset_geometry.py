@@ -149,9 +149,19 @@ def batch_reset_failure(jax,np,state,eligible,valid,*,include_solver=False):
     for i in bad[:8]:
         one=jax.tree_util.tree_map(lambda x: x[int(i)],state)
         sample.append(dict(lane=int(i),reset=reset_diagnostic(np,one,include_solver=include_solver)))
-    return dict(eligible_lanes=np.flatnonzero(eligible).tolist(),
+    result=dict(eligible_lanes=np.flatnonzero(eligible).tolist(),
         invalid_lanes=bad.tolist(),nonfinite_lanes=np.flatnonzero(~finite).tolist(),
         detailed_lanes=sample,detail_limit=8)
+    if include_solver:
+        g=state.info['lf0_reset_geometry']
+        load=np.asarray(g['load_bw']);margin=np.asarray(g['pose_actual_support_margin'])
+        geom=np.asarray(g['valid']);contact=np.asarray(state.info['lf0_contact_valid'])
+        idx=np.asarray(g['pose_index'])
+        def number(x):return float(x) if math.isfinite(float(x)) else str(float(x))
+        result['invalid_summary']=[dict(lane=int(i),load_bw=[number(v) for v in load[i]],
+            support_margin=number(margin[i]),geometry_valid=bool(geom[i]),contact_valid=bool(contact[i]),
+            pose_index=int(idx[i]),finite=bool(finite[i])) for i in bad]
+    return result
 
 
 # R9: bounded geometry-only projection, largest feasible retained deviation

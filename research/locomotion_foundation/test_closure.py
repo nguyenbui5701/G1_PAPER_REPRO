@@ -1382,7 +1382,9 @@ class SupportResetR12Test(unittest.TestCase):
             a=support_margin(np,c,r,sizes);b=independent_support_margin(np,c,r,sizes)
             self.assertAlmostEqual(float(a),b,places=12)
             self.assertLess(a,.001)
-        neutral=json.loads((old/'N1_00_pair.json').read_bytes())['reset_geometry']
+        neutral_raw=(old/'N1_00_pair.json').read_bytes()
+        self.assertEqual(hashlib.sha256(neutral_raw).hexdigest(),'01eefc1f1d0a2a24578fce9afdab81e978c5498e91cd27870b675e7b21127b3a')
+        neutral=json.loads(neutral_raw)['reset_geometry']
         self.assertGreater(support_margin(np,np.asarray(neutral['centers']),np.asarray(neutral['rotations']),sizes),.001001)
 
     def test_r12_support_first_feasible_jit_vmap(self):
@@ -1430,3 +1432,53 @@ class SupportResetR12Test(unittest.TestCase):
         self.assertTrue(replay_pose_projection(np,w,q,model,lim))
         for k,v in [('pose_actual_support_margin',.0005),('pose_support_margin',mm+.001),('pose_actual_support_margin',.005)]:
             with self.assertRaises(ValueError):replay_pose_projection(np,dict(w,**{k:v}),q,model,lim)
+
+    def test_r12_actual_initial_batch_load_replay_and_tamper(self):
+        import numpy as np
+        import json
+        from .fullstate import decode_leaf_packet
+        from .qualification_reader import replay_initial_reset_loads
+        root=Path(__file__).resolve().parents[2];old=root/'m463_runs'/'lf0_integrated_native_r11'
+        raw=(old/'N4_initial.leaf').read_bytes()
+        self.assertEqual(hashlib.sha256(raw).hexdigest(),'3da043fdd8bf64e71f3d7350c3906abe864a4f1907b2d99c66b040c396dd30c5')
+        model_raw=(old/'model.json').read_bytes()
+        self.assertEqual(hashlib.sha256(model_raw).hexdigest(),'281dd3052e8c4374aa765174923814593759f49ce6926fd196d2703f9e9c5c97')
+        model=json.loads(model_raw);lim=json.loads((root/'docs/research_rules/LF0_NATIVE_CONTRACT.json').read_bytes())['limits']
+        _,a=decode_leaf_packet(np,raw);prefix="['environment']['state']"
+        args=[a[prefix+'.data.'+k] for k in ('contact.geom','contact.dist','contact.includemargin','efc_force','efc_type')]
+        load=a[prefix+".info['lf0_reset_geometry']['load_bw']"]
+        self.assertEqual(replay_initial_reset_loads(np,*args,load,model,lim)['resets'],16)
+        with self.assertRaises(ValueError):replay_initial_reset_loads(np,*args,np.zeros_like(load),model,lim)
+        bad=list(args);bad[3]=np.zeros_like(args[3])
+        with self.assertRaises(ValueError):replay_initial_reset_loads(np,*bad,load,model,lim)
+
+    def test_r12_solver_diagnostic_no_false_support(self):
+        import numpy as np
+        from .qualification_reader import replay_reset_failure_solver
+        lim=dict(force_abs=.001,euler_abs=1e-6)
+        j=np.zeros((4,35));j[:,2]=1.
+        q=np.zeros(35);q[2]=1.
+        solver=dict(ctrl=[0.]*29,qacc=q.tolist(),qacc_smooth=q.tolist(),qacc_warmstart=q.tolist(),
+                    qfrc_smooth=[0.]*35,qfrc_constraint=[0.]*35,efc_J=j.tolist(),efc_aref=[0.]*4,
+                    efc_force=[0.]*4,efc_type=[6]*4)
+        c=dict(slot=0,geom=[0,17],distance=-.004,margin=0.,address=0,dim=3,normal_force=0.,normal_velocity=0.)
+        row=dict(solver=solver,qvel=[0.]*35,contacts=[c])
+        result=replay_reset_failure_solver(np,row,lim)
+        self.assertEqual(result['status'],'DIAGNOSTIC_ONLY')
+        self.assertEqual(result['active_slots'][0]['normal_force'],0.)
+        self.assertEqual(result['active_slots'][0]['min_residual'],1.)
+        with self.assertRaises(ValueError):replay_reset_failure_solver(np,dict(row,contacts=[dict(c,normal_force=1.)]),lim)
+
+    def test_r12_compact_support_margin_rejection(self):
+        import numpy as np
+        from .qualification_reader import replay_fresh_reset_geometry
+        q=[0.]*29
+        model=dict(neutral=[0.]*7+q,reset_geometry=dict(collision_pose=dict(alphas=[1.,.875,.75,.625,.5,.375,.25,.125,0.],support_min_depth=.001)))
+        lim=dict(euler_abs=1e-6,reset_max_penetration=.005,reset_min_load_bw=.05)
+        row=dict(tick=0,lanes=[0],clearance=[-.004],load_bw=[.2],valid=[True],sampled_base_twist=[[0.]*6],
+                 sampled_joint_max=[0.],max_abs_qvel=[0.],sampled_joints=[q],effective_joints=[q],
+                 pose_index=[0],pose_gaps=[[.1,.1,.1]],support_margin=[.002])
+        closed=np.array([[True]])
+        self.assertEqual(replay_fresh_reset_geometry(np,[row],closed,lim,model),1)
+        for value in ([0.],[float('nan')],[]):
+            with self.assertRaises(ValueError):replay_fresh_reset_geometry(np,[dict(row,support_margin=value)],closed,lim,model)

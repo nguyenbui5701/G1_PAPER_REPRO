@@ -1210,6 +1210,83 @@ def replay_reset_velocity(np,witness,qvel):
     return True
 
 
+def replay_initial_reset_loads(np,geom,dist,margin,forces,types,load_bw,model,limits):
+    """Independent raw initial batch force attribution, including N5 typed packet."""
+    g=np.asarray(geom);d=np.asarray(dist,dtype=np.float64);m=np.asarray(margin,dtype=np.float64)
+    f=np.asarray(forces,dtype=np.float64);ty=np.asarray(types);load=np.asarray(load_bw,dtype=np.float64)
+    if (g.ndim!=3 or g.shape[0]==0 or g.shape[1:]!=(14,2) or g.dtype.kind not in 'iu' or d.shape!=g.shape[:2]
+        or m.shape!=d.shape or f.ndim!=2 or f.shape[0]!=g.shape[0] or ty.shape!=f.shape
+        or ty.dtype.kind not in 'iu' or load.shape!=(g.shape[0],2) or not all(np.isfinite(x).all() for x in (d,m,f,load))):
+        raise ValueError('initial reset raw load schema')
+    dims={(r['geom1'],r['geom2']):r['dim'] for r in model['explicit_contact_pairs']}
+    ids=model['geom_ids'];feet=(ids['left_foot'],ids['right_foot']);floor=ids['floor']
+    pairs=[tuple(x) for x in g[0]]
+    expected={(floor,feet[0]):4,(floor,feet[1]):4,(feet[0],feet[1]):4,(8,55):1,(22,71):1}
+    if set(dims)!=set(expected) or any(pairs.count(k)!=v for k,v in expected.items()) or not np.all(g==g[0]):
+        raise ValueError('initial reset raw slot inventory')
+    if any(dims[k]!=(3 if k[0]==floor else 1) for k in expected):raise ValueError('initial reset raw dimensions')
+    widths=[1 if dims[k]==1 else 4 for k in pairs]
+    start=f.shape[1]-sum(widths)
+    if start<0:raise ValueError('initial reset raw row address')
+    reconstructed=np.zeros_like(load);active_foot=np.zeros(load.shape,dtype=bool)
+    for i,(pair,width) in enumerate(zip(pairs,widths)):
+        active=d[:,i]<m[:,i];rows=f[:,start:start+width]
+        if not np.all(ty[:,start:start+width]==(5 if width==1 else 6)):
+            raise ValueError('initial reset raw constraint type')
+        if np.any(rows[active]<0) or np.any(d[active,i]<-limits['reset_max_penetration']):
+            raise ValueError('initial reset raw active rows')
+        if pair[0]!=floor or pair[1] not in feet:
+            if np.any(active):raise ValueError('initial reset raw self contact')
+        else:
+            j=feet.index(pair[1]);active_foot[:,j]|=active
+            reconstructed[:,j]+=np.where(active,rows.sum(axis=1),0.)
+        start+=width
+    bw=model['mass']*abs(model['gravity'][2])
+    if not math.isfinite(bw) or bw<=0 or np.any(load<0):raise ValueError('initial reset body weight')
+    peak=float(np.max(np.abs(reconstructed-load*bw)))
+    total=reconstructed.sum(axis=1)/bw
+    if (peak>limits['force_abs'] or np.any(active_foot&(reconstructed<=0))
+        or np.any(total<limits['reset_min_load_bw']) or np.any(~active_foot.any(axis=1))):
+        raise ValueError('initial reset raw support')
+    return dict(resets=len(g),peak_force_error=peak,min_load_bw=float(total.min()))
+
+
+def replay_reset_failure_solver(np,diagnostic,limits):
+    """Offline diagnostic only: report actual residuals, never grant PASS."""
+    s=diagnostic['solver']
+    keys={'ctrl','qacc','qacc_smooth','qacc_warmstart','qfrc_smooth','qfrc_constraint','efc_J','efc_aref','efc_force','efc_type'}
+    if set(s)!=keys:raise ValueError('reset failure solver inventory')
+    def arr(k,shape):
+        a=np.asarray(s[k],dtype=np.float64)
+        if a.shape!=shape or not np.isfinite(a).all():raise ValueError('reset failure solver '+k)
+        return a
+    qvel=np.asarray(diagnostic['qvel'],dtype=np.float64)
+    if qvel.shape!=(35,) or not np.isfinite(qvel).all():raise ValueError('reset failure qvel')
+    n=len(s['efc_force']);f=arr('efc_force',(n,));j=arr('efc_J',(n,35))
+    aref=arr('efc_aref',(n,));qa=arr('qacc',(35,));smooth=arr('qacc_smooth',(35,))
+    arr('ctrl',(29,));arr('qacc_warmstart',(35,));arr('qfrc_smooth',(35,))
+    cf=arr('qfrc_constraint',(35,));ty=np.asarray(s['efc_type'])
+    if ty.shape!=(n,) or ty.dtype.kind not in 'iu':raise ValueError('reset failure constraint types')
+    residual=j@qa-aref;velocity=j@qvel
+    slots=[]
+    for c in diagnostic['contacts']:
+        a=c['address'];dim=c['dim'];width=1 if dim==1 else 2*(dim-1)
+        if a<0 or a+width>n:
+            if c['distance']<c['margin']:raise ValueError('active reset failure row missing')
+            continue
+        sl=slice(a,a+width)
+        if abs(float(f[sl].sum())-c['normal_force'])>limits['force_abs'] or abs(float(velocity[sl].mean())-c['normal_velocity'])>limits['euler_abs']:
+            raise ValueError('reset failure slot identity')
+        if c['distance']<c['margin']:
+            slots.append(dict(slot=c['slot'],geom=c['geom'],type=ty[sl].tolist(),
+                normal_force=float(f[sl].sum()),min_residual=float(residual[sl].min()),
+                max_residual=float(residual[sl].max()),mean_velocity=float(velocity[sl].mean()),
+                negative_multiplier_rows=int(np.count_nonzero(f[sl]<0))))
+    return dict(status='DIAGNOSTIC_ONLY',active_slots=slots,
+        qacc_base_z=float(qa[2]),smooth_qacc_base_z=float(smooth[2]),
+        generalized_constraint_force_error=float(np.max(np.abs(j.T@f-cf))))
+
+
 def replay_reset_diagnostic(np,row,arrays,witness,model,limits):
     """Bind successful N3 diagnostic to the actual packet and contact rows."""
     if (set(row)!={'qpos','qvel','geometry','contact_valid','contacts'}
@@ -1630,6 +1707,8 @@ def read_native_attempt(root,out,auth,c):
             self_centers=env_leaf('.data.geom_xpos')[:,model['reset_geometry']['collision_pose']['ids']],
             self_rotations=env_leaf('.data.geom_xmat')[:,model['reset_geometry']['collision_pose']['ids']])
         require(reset_report['resets']==lanes,'initial reset geometry coverage')
+        results[phase+'_initial_load']=replay_initial_reset_loads(np,env_leaf('.data.contact.geom'),env_leaf('.data.contact.dist'),
+            env_leaf('.data.contact.includemargin'),env_leaf('.data.efc_force'),env_leaf('.data.efc_type'),w['load_bw'],model,lim)
         replay_reset_velocity(np,w,env_leaf('.data.qvel'))
         h2,fa=decode_leaf_packet(np,raw(frozen))
         expected={k for k in arrays if any(k.startswith("['"+p+"']") for p in ('params','optimizer','normalizer','sgd_key','env_steps','optimizer_updates','rollouts'))}
