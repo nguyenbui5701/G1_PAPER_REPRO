@@ -238,6 +238,42 @@ def bind_command_and_targets(jax,jp,stage,tier,witness):
     return assign,advance,targets
 
 
+# R10: typed raw reward evidence, not the physical reward computation.
+BINARY_RAW_REWARDS=frozenset(('collision','termination'))
+
+
+def typed_raw_reward(jp,raw,keys):
+    """Scalar float32 witness; only pinned bool indicators may be converted."""
+    if not isinstance(raw,dict) or set(raw)!=set(keys):
+        raise ValueError('LF0 raw reward inventory')
+    result={}
+    for name,value in raw.items():
+        a=jp.asarray(value)
+        if a.shape!=() or (hasattr(value,'dtype') and value.dtype!=a.dtype):
+            raise ValueError('LF0 raw reward shape/dtype '+name)
+        if a.dtype==jp.bool_ and name in BINARY_RAW_REWARDS:
+            a=a.astype(jp.float32)
+        elif a.dtype!=jp.float32:
+            raise ValueError('LF0 raw reward dtype '+name)
+        result[name]=jp.asarray(a,dtype=jp.float32)
+    return result
+
+
+def assert_lifecycle_schema(jax,jp,terminal,successor):
+    """Trace-time structure/shape/dtype guard, no physics or value masking.
+    Weak scalar typing is left to lax.cond.
+    """
+    a,ta=jax.tree_util.tree_flatten_with_path(terminal)
+    b,tb=jax.tree_util.tree_flatten_with_path(successor)
+    if ta!=tb:
+        raise ValueError('LF0 fresh reset pytree structure')
+    for (path,x),(_,y) in zip(a,b):
+        x,y=jp.asarray(x),jp.asarray(y)
+        if x.shape!=y.shape or x.dtype!=y.dtype:
+            raise ValueError('LF0 fresh reset leaf schema '+jax.tree_util.keystr(path))
+    return True
+
+
 def fresh_boundary(jax,jp,reset,terminal_state,key,episode,closed):
     """One lane: preserve terminal payload separately, fresh complete reset.
 
@@ -247,7 +283,9 @@ def fresh_boundary(jax,jp,reset,terminal_state,key,episode,closed):
     def yes(args):
         state,rng,ep=args
         rng,reset_key=jax.random.split(rng)
-        return reset(reset_key),rng,ep+jp.int32(1)
+        successor=reset(reset_key)
+        assert_lifecycle_schema(jax,jp,state,successor)
+        return successor,rng,ep+jp.int32(1)
     return jax.lax.cond(closed,yes,lambda args:args,(terminal_state,key,episode))
 
 
@@ -359,12 +397,17 @@ def bound_class(projected_cls, jax, jp, mj, mjx, support, stage, tier, *, asset_
             info=dict(state.info)
             detail=info['lf0_contact_detail']
             info['lf0_contact_valid']=detail['reset_valid']
+            info['lf0_reward_raw']=typed_raw_reward(jp,info['lf0_reward_raw'],self._config.reward_config.scales.keys())
             return state.replace(info=info)
 
         def step(self,state,action):
             # The collector must precheck every lane before this pure step.
             state=state.replace(info=dict(state.info),metrics=dict(state.metrics))
-            return super().step(state,action)
+            terminal=super().step(state,action)
+            info=dict(terminal.info)
+            # Upstream already computed actual scaled terms and total reward.
+            info['lf0_reward_raw']=typed_raw_reward(jp,info['lf0_reward_raw'],self._config.reward_config.scales.keys())
+            return terminal.replace(info=info)
 
     return BoundLF0
 

@@ -727,7 +727,8 @@ class SolverSearchRecoveryTest(unittest.TestCase):
         from . import model_binding as mb,native_qualification as nq
         self.assertEqual(mb.SOLVER_BLOB,'6d3d4f212223afeca8a0020f9e9c9c29855cd19b')
         self.assertEqual(mb.CONSTRAINT_BLOB,'e778bcd8e5076aa3a9e49ae9b8f97819d74ea884')
-        self.assertEqual(nq.OUT,'m463_runs/lf0_integrated_native_r9')
+        self.assertEqual(nq.OUT,'m463_runs/lf0_integrated_native_r10')
+        self.assertEqual(nq.RETIRED_R9_OUT,'m463_runs/lf0_integrated_native_r9')
         self.assertEqual(nq.RETIRED_R8_OUT,'m463_runs/lf0_integrated_native_r8')
         self.assertEqual(nq.RETIRED_R7_OUT,'m463_runs/lf0_integrated_native_r7')
         self.assertEqual(nq.RETIRED_R6_OUT,'m463_runs/lf0_integrated_native_r6')
@@ -743,6 +744,7 @@ class SolverSearchRecoveryTest(unittest.TestCase):
             'm463_runs/lf0_integrated_native_r7',
             'm463_runs/lf0_integrated_native_r8',
             'm463_runs/lf0_integrated_native_r9',
+            'm463_runs/lf0_integrated_native_r10',
         ))
 
 
@@ -1111,3 +1113,121 @@ class CollisionResetR9Test(unittest.TestCase):
                  effective_joints=[pose[7:].tolist()],pose_index=[1],pose_gaps=[g[1].tolist()])
         self.assertEqual(replay_fresh_reset_geometry(np,[row],np.array([[True]]),lim,model),1)
         with self.assertRaises(ValueError):replay_fresh_reset_geometry(np,[dict(row,pose_index=[0])],np.array([[True]]),lim,model)
+
+
+class TypedLifecycleR10Test(unittest.TestCase):
+    @staticmethod
+    def _fixture(jp,key,terminal=False):
+        from .native_binding import typed_raw_reward
+        raw=dict(collision=jp.array(terminal),termination=jp.array(terminal),
+                 tracking=jp.float32(.25 if terminal else 0.))
+        return dict(info=dict(lf0_reward_raw=typed_raw_reward(jp,raw,raw.keys()),
+                              rng=key,step=jp.int32(499 if terminal else 0),
+                              contact_valid=jp.array(True)),
+                    obs=jp.array([2.,3.] if terminal else [4.,5.],dtype=jp.float32),
+                    reward=jp.float32(-1. if terminal else 0.),
+                    done=jp.float32(1. if terminal else 0.))
+
+    def test_r10_raw_scalar_canonical_and_exact_values(self):
+        import jax
+        import jax.numpy as jp
+        import numpy as np
+        from .native_binding import typed_raw_reward
+        raw=dict(collision=jp.array(False),termination=jp.array(True),tracking=jp.float32(-.1875))
+        out=jax.jit(lambda x:typed_raw_reward(jp,x,raw.keys()))(raw)
+        self.assertEqual(set(out),set(raw))
+        self.assertTrue(all(v.shape==() and v.dtype==jp.float32 for v in out.values()))
+        self.assertEqual(float(out['collision']),0.)
+        self.assertEqual(float(out['termination']),1.)
+        self.assertEqual(np.asarray(out['tracking']).tobytes(),np.asarray(raw['tracking']).tobytes())
+        self.assertEqual(raw['termination'].dtype,jp.bool_)
+
+    def test_r10_reject_unexpected_reward_schema(self):
+        import jax.numpy as jp
+        from .native_binding import typed_raw_reward
+        keys=('collision','tracking')
+        for raw in (dict(collision=jp.array(True)),dict(collision=jp.array(True),tracking=jp.array(False)),
+                    dict(collision=jp.array([True]),tracking=jp.float32(0)),
+                    dict(collision=jp.int32(1),tracking=jp.float32(0)),
+                    dict(collision=jp.array(True),tracking=jp.float16(1)),
+                    dict(collision=jp.array(True),tracking=jp.float32(0),extra=jp.float32(0))):
+            with self.assertRaises(ValueError):typed_raw_reward(jp,raw,keys)
+
+    def test_r10_scalar_boundary_preserves_rng_episode_and_terminal(self):
+        import jax
+        import jax.numpy as jp
+        import numpy as np
+        from .native_binding import fresh_boundary
+        k=jax.random.PRNGKey(123); t=self._fixture(jp,k,True)
+        reset=lambda rng:self._fixture(jp,rng)
+        fn=jax.jit(lambda d:fresh_boundary(jax,jp,reset,t,k,jp.int32(7),d))
+        live,lk,le=fn(jp.array(False)); fresh,fk,fe=fn(jp.array(True))
+        expected_key,expected_reset=jax.random.split(k)
+        np.testing.assert_array_equal(lk,k);np.testing.assert_array_equal(fk,expected_key)
+        np.testing.assert_array_equal(fresh['info']['rng'],expected_reset)
+        np.testing.assert_array_equal(live['obs'],t['obs'])
+        self.assertEqual((int(le),int(fe)),(7,8))
+        self.assertEqual((float(live['reward']),float(fresh['reward'])),(-1.,0.))
+        self.assertEqual(float(t['info']['lf0_reward_raw']['termination']),1.)
+        self.assertEqual(float(fresh['info']['lf0_reward_raw']['termination']),0.)
+        self.assertTrue(bool(fresh['info']['contact_valid']))
+
+    def test_r10_mixed_lanes_lax_map_and_vmap(self):
+        import jax
+        import jax.numpy as jp
+        import numpy as np
+        from .native_binding import fresh_boundary
+        keys=jax.random.split(jax.random.PRNGKey(456),3)
+        states=jax.vmap(lambda k:self._fixture(jp,k,True))(keys)
+        episodes=jp.array([0,4,9],dtype=jp.int32); closed=jp.array([True,False,True])
+        def one(args):
+            s,k,e,d=args
+            return fresh_boundary(jax,jp,lambda rng:self._fixture(jp,rng),s,k,e,d)
+        args=(states,keys,episodes,closed)
+        mapped=jax.jit(lambda x:jax.lax.map(one,x))(args)
+        vector=jax.jit(jax.vmap(one))(args)
+        for a,b in zip(jax.tree_util.tree_leaves(mapped),jax.tree_util.tree_leaves(vector)):
+            np.testing.assert_array_equal(a,b)
+        s,k,e=mapped
+        np.testing.assert_array_equal(e,[1,4,10])
+        np.testing.assert_array_equal(s['reward'],[0.,-1.,0.])
+        np.testing.assert_array_equal(k[1],keys[1])
+        for i in (0,2):
+            next_key,reset_key=jax.random.split(keys[i])
+            np.testing.assert_array_equal(k[i],next_key)
+            np.testing.assert_array_equal(s['info']['rng'][i],reset_key)
+        self.assertEqual(s['info']['step'].dtype,jp.int32)
+        self.assertEqual(s['info']['rng'].dtype,jp.uint32)
+        self.assertEqual(s['info']['contact_valid'].dtype,jp.bool_)
+
+    def test_r10_full_pytree_guard_and_original_cond_failure(self):
+        import jax
+        import jax.numpy as jp
+        from .native_binding import fresh_boundary,assert_lifecycle_schema
+        k=jax.random.PRNGKey(1); t=self._fixture(jp,k,True)
+        for bad in (dict(t,obs=jp.zeros(3,jp.float32)),dict(t,done=jp.array(True)),dict(t,extra=jp.int32(1))):
+            with self.assertRaises(ValueError):assert_lifecycle_schema(jax,jp,t,bad)
+        bad=dict(t,info=dict(t['info'],lf0_reward_raw=dict(t['info']['lf0_reward_raw'],termination=jp.array(True))))
+        with self.assertRaises(TypeError):
+            jax.lax.cond(jp.array(True),lambda _:t,lambda _:bad,operand=None)
+        with self.assertRaises(ValueError):
+            fresh_boundary(jax,jp,lambda _:bad,t,k,jp.int32(0),jp.array(True))
+
+    def test_r10_reader_numeric_indicators_and_reward_invariance(self):
+        import jax.numpy as jp
+        import numpy as np
+        from .native_binding import typed_raw_reward
+        from .qualification_reader import replay_raw_reward
+        raw=dict(collision=jp.array(False),termination=jp.array(True),tracking=jp.float32(.25))
+        scales=dict(collision=-.1,termination=-1.,tracking=2.)
+        # Recomputing a bool*negative scale may change the sign bit of zero.
+        # The actual already-computed reward is not recomputed by BoundLF0.
+        before={k:float(v*scales[k]) for k,v in raw.items()}
+        typed=typed_raw_reward(jp,raw,scales.keys())
+        self.assertEqual(before,{k:float(v*scales[k]) for k,v in typed.items()})
+        numeric={k:np.asarray(v).tolist() for k,v in typed.items()}
+        scaled={'reward/'+k:v*scales[k] for k,v in numeric.items()}
+        replay_raw_reward(numeric,scaled,scales,{'reward_abs':0.})
+        for x in (True,.5,-1.,float('nan')):
+            bad=dict(numeric,termination=x); bad_scaled=dict(scaled,**{'reward/termination':-float(x)})
+            with self.assertRaises(ValueError):replay_raw_reward(bad,bad_scaled,scales,{'reward_abs':0.})

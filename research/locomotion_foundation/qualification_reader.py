@@ -1661,6 +1661,8 @@ def replay_raw_reward(raw,scaled,scales,limits):
         a,b=scales[k],scaled['reward/'+k]
         if any(type(x) not in (int,float) or not math.isfinite(x) for x in (v,a,b)) or abs(v*a-b)>limits['reward_abs']:
             raise ValueError('raw/scaled reward '+k)
+        if k in ('collision','termination') and v not in (0,1):
+            raise ValueError('raw binary reward '+k)
 
 
 def replay_slip(np,ex,model,limits):
