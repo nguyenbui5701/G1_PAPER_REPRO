@@ -1247,8 +1247,9 @@ def replay_pose_projection(np,witness,qpos,model,limits,*,actual_centers=None,ac
         if local:
             candidates=bank[lane];b=bounds.astype(np.float32)
             feasible=feasible&np.all((candidates>=b[:,0])&(candidates<=b[:,1]),axis=-1)
-            cost=np.sum((candidates.astype(np.float64)-old[lane][7:])**2,axis=-1)
-            if not feasible[i] or cost[i]>np.min(cost[feasible])+eps:
+            cost=np.linalg.norm(candidates.astype(np.float64)-old[lane][7:],axis=-1)
+            if (not feasible[i] or (feasible[0] and i!=0) or cost[i]>np.min(cost[feasible])+eps
+                or np.any(feasible[:i]&np.all(candidates[:i]==candidates[i],axis=-1))):
                 raise ValueError('R13 minimum deviation candidate')
         elif np.any(feasible[:i]) or not feasible[i]:
             raise ValueError('reset pose first feasible')

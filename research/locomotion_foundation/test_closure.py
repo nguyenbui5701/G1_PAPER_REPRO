@@ -728,7 +728,8 @@ class SolverSearchRecoveryTest(unittest.TestCase):
         from . import model_binding as mb,native_qualification as nq
         self.assertEqual(mb.SOLVER_BLOB,'6d3d4f212223afeca8a0020f9e9c9c29855cd19b')
         self.assertEqual(mb.CONSTRAINT_BLOB,'e778bcd8e5076aa3a9e49ae9b8f97819d74ea884')
-        self.assertEqual(nq.OUT,'m463_runs/lf0_integrated_native_r12')
+        self.assertEqual(nq.OUT,'m463_runs/lf0_integrated_native_r13')
+        self.assertEqual(nq.RETIRED_R12_OUT,'m463_runs/lf0_integrated_native_r12')
         self.assertEqual(nq.RETIRED_R11_OUT,'m463_runs/lf0_integrated_native_r11')
         self.assertEqual(nq.RETIRED_R10_OUT,'m463_runs/lf0_integrated_native_r10')
         self.assertEqual(nq.RETIRED_R9_OUT,'m463_runs/lf0_integrated_native_r9')
@@ -750,6 +751,7 @@ class SolverSearchRecoveryTest(unittest.TestCase):
             'm463_runs/lf0_integrated_native_r10',
             'm463_runs/lf0_integrated_native_r11',
             'm463_runs/lf0_integrated_native_r12',
+            'm463_runs/lf0_integrated_native_r13',
         ))
 
 
@@ -1482,3 +1484,179 @@ class SupportResetR12Test(unittest.TestCase):
         self.assertEqual(replay_fresh_reset_geometry(np,[row],closed,lim,model),1)
         for value in ([0.],[float('nan')],[]):
             with self.assertRaises(ValueError):replay_fresh_reset_geometry(np,[dict(row,support_margin=value)],closed,lim,model)
+
+
+class LocalResetBehaviorR13Test(unittest.TestCase):
+    @staticmethod
+    def _r12_model():
+        import json
+        root=Path(__file__).resolve().parents[2]
+        old=root/'m463_runs'/'lf0_integrated_native_r12'
+        raw=(old/'model.json').read_bytes()
+        if hashlib.sha256(raw).hexdigest()!='14d2dbee24a2d257c84e2d2b35947f09398c29f93ff7535868606f9df8c19058':
+            raise ValueError('R12 actual model pin')
+        return old,json.loads(raw)
+
+    def test_r13_actual_r12_distribution_and_candidate_bank(self):
+        import numpy as np
+        import struct,json
+        from .qualification_reader import reset_distribution_summary,independent_r13_bank
+        old,model=self._r12_model()
+        path=old/'N5_initial.leaf';digest=hashlib.sha256()
+        with path.open('rb') as f:
+            for block in iter(lambda:f.read(1024*1024),b''):digest.update(block)
+        self.assertEqual(digest.hexdigest(),'837be62591e2d9b34331d27178d59461c122f1e2bd4bee3ea24fe50892cb5029')
+        a={}
+        with path.open('rb') as f:
+            self.assertEqual(f.read(9),b'LF0LEAF1\n')
+            header=json.loads(f.read(struct.unpack('>Q',f.read(8))[0]))
+            for row in header['leaves']:
+                keys=('sampled_qpos','pose_qpos','pose_index')
+                key=next((k for k in keys if row['path'].endswith("['"+k+"']")),None)
+                if key is None:f.seek(row['bytes'],1);continue
+                raw=f.read(row['bytes'])
+                self.assertEqual(hashlib.sha256(raw).hexdigest(),row['sha256'])
+                a[key]=np.frombuffer(raw,dtype=np.dtype(row['dtype'])).reshape(row['shape'])
+        q=a['sampled_qpos'][:,7:];p=a['pose_qpos'][:,7:];n=np.asarray(model['neutral'][7:],dtype=np.float32)
+        report=reset_distribution_summary(np,q,p,a['pose_index'],n)
+        self.assertEqual(report['lanes'],8192);self.assertEqual(report['neutral'],7656)
+        self.assertEqual(report['unchanged'],0)
+        self.assertAlmostEqual(report['variance_retained'],.001168563574521298,places=10)
+        bank=independent_r13_bank(np,q,n)
+        self.assertEqual(bank.shape,(8192,9,29))
+        np.testing.assert_array_equal(bank[:,0],q)
+        np.testing.assert_array_equal(bank[:,1:5,12:],np.broadcast_to(q[:,None,12:],(8192,4,17)))
+        np.testing.assert_array_equal(bank[:,8],np.broadcast_to(n,q.shape))
+        b=bank[:,1].astype(np.float64)
+        ratio=b.var(axis=0).sum()/q.astype(np.float64).var(axis=0).sum()
+        self.assertAlmostEqual(ratio,.5982056667584796,places=6)
+        self.assertGreater(ratio,report['variance_retained'])
+        # Candidate arithmetic only; no inference about native feasibility.
+
+    def test_r13_jax_bank_matches_independent_least_squares(self):
+        import numpy as np
+        import jax
+        import jax.numpy as jp
+        from .reset_geometry import r13_candidates,r13_model_scope
+        from .qualification_reader import independent_r13_bank,independent_r13_scope
+        _,model=self._r12_model();scope=r13_model_scope(np,model)
+        independent_r13_scope(np,model,scope)
+        n=np.asarray(model['neutral'][7:],dtype=np.float32)
+        q=n[None,:]*(1+np.random.default_rng(8).uniform(-.5,.5,(32,29))).astype(np.float32)
+        actual=jax.jit(jax.vmap(lambda x:r13_candidates(jp,x,jp.asarray(n))))(jp.asarray(q))
+        expected=independent_r13_bank(np,q,n)
+        np.testing.assert_allclose(actual,expected,rtol=0,atol=1e-6)
+        np.testing.assert_array_equal(np.asarray(actual)[:,1,12:],q[:,12:])
+        np.testing.assert_allclose(np.asarray(actual)[:,1,:6],np.asarray(actual)[:,1,6:12],rtol=0,atol=0)
+        delta=np.asarray(actual)[:,1]-n
+        np.testing.assert_allclose(delta[:,0]+delta[:,3]+delta[:,4],0,rtol=0,atol=1e-6)
+        bad=dict(scope,joint_bounds=[[0.,0.]]*29)
+        with self.assertRaises(ValueError):independent_r13_scope(np,model,bad)
+
+    def test_r13_local_projection_minimum_deviation_jit_vmap(self):
+        import numpy as np
+        import jax
+        import jax.numpy as jp
+        from types import SimpleNamespace
+        from .reset_geometry import align_feasible_reset,collision_pose_actual,r13_candidates,Pose,r13_model_scope
+        from .qualification_reader import replay_pose_projection
+        _,witness=self._r12_model()
+        scope=dict(r13_model_scope(np,witness),mode='LF0_COLLISION_FREE_LADDER_V1',
+                   ids=[1,2,3,4,5,6],clearance=1e-6,support_min_depth=.001,
+                   support_mode='LF0_BILATERAL_SOLE_DEPTH_V1')
+        # Synthetic FK with exact geometry, not the G1 kinematics.
+        sizes=jp.array([[1.,1.,1.]]+[[.05,.05,0.]]*4+[[.09,.03,.008]]*2)
+        model=SimpleNamespace(geom_size=sizes)
+        n=jp.asarray(witness['neutral'],dtype=jp.float32)
+        def fk(m,d):
+            c=jp.array([[0.,0.,0.],[0.,0.,.5],[0.,.3,.5],[0.,0.,.5],[.3,0.,.5],[0.,.2,0.],[0.,-.2,0.]])
+            c=c.at[5:,2].set(d.qpos[2]+jp.stack((d.qpos[7],d.qpos[13])))
+            return d.replace(geom_xpos=c,geom_xmat=jp.broadcast_to(jp.eye(3),(7,3,3)))
+        def run(offset):
+            q=n.at[7].add(offset).at[13].add(-offset).at[22].add(.05)
+            a,w=align_feasible_reset(jax,jp,fk,model,q,(0,5,6),scope,n)
+            return a,w,collision_pose_actual(jp,model,fk(model,Pose(qpos=a)),w,scope)
+        a,w,actual=jax.jit(jax.vmap(run))(jp.array([0.,.04,.08]))
+        self.assertEqual(w['pose_index'].tolist(),[0,1,1])
+        self.assertTrue(bool(jp.all(actual['pose_actual_valid'])))
+        np.testing.assert_array_equal(np.asarray(a)[:,19:],np.asarray(w['sampled_qpos'])[:,19:])
+        self.assertTrue(bool(jp.all(w['pose_support_margin'][:,1:5]>=.001)))
+        self.assertTrue(bool(jp.all(w['pose_gaps'][:,1:]>=1e-6)))
+
+    def test_r13_reader_minimum_deviation_rejects_more_distant_candidate(self):
+        import numpy as np
+        from .reset_geometry import r13_model_scope
+        from .qualification_reader import independent_r13_bank,independent_self_gaps,replay_pose_projection
+        _,model=self._r12_model()
+        n=np.asarray(model['neutral'],np.float32)
+        q=n.copy();q[7]+=.04;q[13]-=.04;q[22]+=.05
+        bank=independent_r13_bank(np,q[7:],n[7:])
+        sizes=np.array([[.05,.05,0.]]*4+[[.09,.03,.008]]*2)
+        c=np.array([[0.,0.,.5],[0.,.3,.5],[0.,0.,.5],[.3,0.,.5],[0.,.2,.004],[0.,-.2,.004]])
+        cs=np.broadcast_to(c,(9,6,3)).copy()
+        cs[0,5,2]+=.03
+        rot=np.broadcast_to(np.eye(3),(9,6,3,3)).copy()
+        gaps=np.stack([independent_self_gaps(np,cs[k],rot[k],sizes) for k in range(9)])
+        margins=np.array([-.026]+[.004]*8)
+        scope=dict(r13_model_scope(np,model),mode='LF0_COLLISION_FREE_LADDER_V1',ids=[8,55,22,71,17,31],
+            pairs=[[8,55],[22,71],[17,31]],alphas=[1.,.875,.75,.625,.5,.375,.25,.125,0.],sizes=sizes.tolist(),
+            clearance=1e-6,support_mode='LF0_BILATERAL_SOLE_DEPTH_V1',support_min_depth=.001)
+        model=dict(model,reset_geometry=dict(collision_pose=scope))
+        pose=q.copy();pose[7:]=bank[1]
+        w=dict(sampled_qpos=q,pose_qpos=pose,pose_index=1,pose_valid=True,pose_actual_valid=True,
+               pose_gaps=gaps,pose_centers=cs,pose_rotations=rot,pose_actual_centers=cs[1],
+               pose_actual_rotations=rot[1],pose_actual_gaps=gaps[1],delta_z=0.,
+               pose_support_margin=margins,pose_actual_support_margin=.004)
+        lim=dict(euler_abs=1e-6,contact_distance=.001)
+        self.assertTrue(replay_pose_projection(np,w,pose,model,lim))
+        bad=q.copy();bad[7:]=bank[8]
+        with self.assertRaises(ValueError):replay_pose_projection(np,dict(w,pose_index=8,pose_qpos=bad),bad,model,lim)
+
+    def test_r13_actual_r12_actor_replay_and_context_failure(self):
+        import numpy as np
+        import json
+        from .fullstate import decode_leaf_packet
+        from .qualification_reader import replay_behavior_packet
+        old,model=self._r12_model()
+        raw=(old/'N4_initial.leaf').read_bytes()
+        self.assertEqual(hashlib.sha256(raw).hexdigest(),'6d963b0a0c8d0367ce467a121e4d900f731a1dbedffe9f7cb7bd6b7306c66b26')
+        _,weights=decode_leaf_packet(np,raw)
+        raw=(old/'N4_rollout.json').read_bytes()
+        self.assertEqual(hashlib.sha256(raw).hexdigest(),'d212f2dea3dc9549ac3865dbaedc00f5546c0ba778eb92f117f8822f6d6d0681')
+        rows=json.loads(raw);del raw
+        self.assertEqual([(r['lane'],r['index']) for r in rows],[(i,t) for i in range(16) for t in range(32)])
+        def arr(seq,tail=()):return np.asarray(seq,dtype=np.float32).reshape((16,32)+tail)
+        delivered=arr([r['policy_extras']['log_prob'] for r in rows])
+        packet=dict(obs=arr([r['observation']['state'] for r in rows],(103,)),
+            raw=arr([r['policy_extras']['raw_action'] for r in rows],(29,)),
+            action=arr([r['action'] for r in rows],(29,)),delivered=delivered,
+            stacked=delivered.copy(),matched=delivered.copy(),stacked_finite=np.ones((16,32),bool),matched_finite=np.ones((16,32),bool))
+        # Context arrays are synthetic copies for regression; R12 stored
+        # delivered logp only. Independent reference uses real historical weights.
+        lim=dict(logprob_abs=1e-4,action_abs=1e-6)
+        report=replay_behavior_packet(np,weights,packet,16,32,lim)
+        self.assertTrue(report['pass']);self.assertLess(report['independent']['max_error'],1e-4)
+        packet['stacked'][1,2]+=.001
+        report=replay_behavior_packet(np,weights,packet,16,32,lim)
+        self.assertFalse(report['pass']);self.assertEqual(report['stacked']['first_failures'],[[1,2]])
+        self.assertEqual(report['matched']['violations'],0)
+        self.assertEqual(report['invalid_flat_ids'],[34])
+        packet['stacked'][1,2]=0.;packet['stacked_finite'][1,2]=False
+        self.assertFalse(replay_behavior_packet(np,weights,packet,16,32,lim)['pass'])
+        packet['matched'][2,3]+=.001
+        self.assertEqual(replay_behavior_packet(np,weights,packet,16,32,lim)['matched']['first_failures'],[[2,3]])
+        with self.assertRaises(ValueError):replay_behavior_packet(np,weights,dict(packet,raw=packet['raw'][:1]),16,32,lim)
+
+    def test_r13_distribution_empty_and_joint_group_accounting(self):
+        import numpy as np
+        from .qualification_reader import reset_distribution_summary
+        n=np.zeros(29,np.float32)
+        q=np.stack((n,n+1))
+        p=q.copy();p[:,:12]=0
+        a=reset_distribution_summary(np,q,p,np.array([0,4]),n)
+        self.assertEqual(a['upper_variance_retained'],1.)
+        self.assertEqual(a['lower_variance_retained'],0.)
+        self.assertAlmostEqual(a['variance_retained'],17/29)
+        empty=reset_distribution_summary(np,np.empty((0,29)),np.empty((0,29)),np.empty(0,np.int32),n)
+        self.assertEqual(empty['lanes'],0);self.assertIsNone(empty['variance_retained'])
+        with self.assertRaises(ValueError):reset_distribution_summary(np,q,p,np.array([0,9]),n)
