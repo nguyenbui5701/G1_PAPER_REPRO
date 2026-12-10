@@ -5,6 +5,7 @@ A future collector must provide actual validated transitions and environment sta
 """
 from .foundation_contract import BLOCK_ROLLOUTS, LANES, UNROLL
 from .learning_contract import rollout_shape
+from .behavior_numerics import bind_behavior_numerics,capture_inference
 
 BATCH=1024
 MINIBATCHES=8
@@ -20,6 +21,7 @@ def make_learner(jax,jp,optax,networks,losses,stats,specs, *, qualification_only
         preprocess_observations_fn=stats.normalize,
         policy_hidden_layer_sizes=(512,256,64),value_hidden_layer_sizes=(256,)*4,
         policy_obs_key='state',value_obs_key='privileged_state')
+    network=bind_behavior_numerics(jax,jp,network,stats.normalize)
     optimizer=optax.chain(optax.clip_by_global_norm(1.),optax.adam(1e-4))
     infer=networks.make_inference_fn(network)
 
@@ -76,7 +78,9 @@ def make_learner(jax,jp,optax,networks,losses,stats,specs, *, qualification_only
             or (gae_lanes and not qualification_only)):
             raise ValueError('GAE audit lane identity')
         ck,draw=jax.random.split(state['collector_key'])
-        policy=infer((state['normalizer'],state['params'].policy,state['params'].value))
+        captured=[] if qualification_only and behavior_capture is not None else None
+        maker=infer if captured is None else capture_inference(network,networks.make_inference_fn,captured)
+        policy=maker((state['normalizer'],state['params'].policy,state['params'].value))
         env,data,valid=collect(state['environment'],policy,draw)
         if valid.shape!=(lanes,unroll) or valid.dtype!=jp.bool_ or not bool(jp.all(valid)):
             raise ValueError('invalid rollout before normalization/SGD')
@@ -98,16 +102,20 @@ def make_learner(jax,jp,optax,networks,losses,stats,specs, *, qualification_only
         behavior=network.parametric_action_distribution.log_prob(logits,raw)
         # Retain the original stacked gate, never substitute a more favorable replay.
         if qualification_only and behavior_capture is not None:
-            del logits
+            if len(captured)!=unroll or any(x.shape!=(lanes,58) or x.dtype!=jp.float32 for x in captured):
+                raise ValueError('actual inference logits coverage')
+            delivered_logits=jp.stack(captured,axis=1)
+            captured.clear()
             # Same per-tick batch shape as original inference; no RNG or physics.
-            matched=[]
+            matched=[];matched_logits=[]
             for t in range(unroll):
                 obs_t=jax.tree_util.tree_map(lambda x:x[:,t],data.observation)
                 logits_t=network.policy_network.apply(state['normalizer'],state['params'].policy,obs_t)
                 matched.append(network.parametric_action_distribution.log_prob(logits_t,raw[:,t]))
+                matched_logits.append(logits_t)
             matched=jp.stack(matched,axis=1)
             # Capture before either numerical gate raises. All rows, bounded binary.
-            independent_pass=behavior_capture(data,behavior,matched)
+            independent_pass=behavior_capture(data,behavior,matched,delivered_logits,logits,jp.stack(matched_logits,axis=1))
             if not bool(jp.all(jp.abs(behavior-logp)<=1e-4)):
                 raise ValueError('behavior logprob identity')
             if not bool(jp.all(jp.abs(matched-logp)<=1e-4)):

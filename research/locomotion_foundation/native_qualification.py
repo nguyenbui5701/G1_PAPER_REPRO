@@ -35,8 +35,9 @@ RETIRED_R10_OUT='m463_runs/lf0_integrated_native_r10'
 RETIRED_R11_OUT='m463_runs/lf0_integrated_native_r11'
 RETIRED_R12_OUT='m463_runs/lf0_integrated_native_r12'
 RETIRED_R13_OUT='m463_runs/lf0_integrated_native_r13'
-OUT='m463_runs/lf0_integrated_native_r14'
-ATTEMPT_NAMESPACES=(RETIRED_OUT,RETIRED_R2_OUT,RETIRED_R3_OUT,RETIRED_R4_OUT,RETIRED_R5_OUT,RETIRED_R6_OUT,RETIRED_R7_OUT,RETIRED_R8_OUT,RETIRED_R9_OUT,RETIRED_R10_OUT,RETIRED_R11_OUT,RETIRED_R12_OUT,RETIRED_R13_OUT,OUT)
+RETIRED_R14_OUT='m463_runs/lf0_integrated_native_r14'
+OUT='m463_runs/lf0_integrated_native_r15'
+ATTEMPT_NAMESPACES=(RETIRED_OUT,RETIRED_R2_OUT,RETIRED_R3_OUT,RETIRED_R4_OUT,RETIRED_R5_OUT,RETIRED_R6_OUT,RETIRED_R7_OUT,RETIRED_R8_OUT,RETIRED_R9_OUT,RETIRED_R10_OUT,RETIRED_R11_OUT,RETIRED_R12_OUT,RETIRED_R13_OUT,RETIRED_R14_OUT,OUT)
 CONTRACT='docs/research_rules/LF0_NATIVE_CONTRACT.json'
 SEAL='docs/research_rules/LF0_NATIVE_STATIC_SEAL.json'
 AUTH='docs/research_rules/LF0_NATIVE_OWNER_GO.json'
@@ -843,8 +844,8 @@ def native_phases(api,c,out,ledger):
         def frozen(s):
             return {k:s[k] for k in ('params','optimizer','normalizer','sgd_key','env_steps','optimizer_updates','rollouts')}
         before=sha(leaf_packet(jax,np,frozen(restored),snapcap))
-        def behavior_capture(data,stacked,matched):
-            from .qualification_reader import replay_behavior_packet
+        def behavior_capture(data,stacked,matched,delivered_logits,stacked_logits,matched_logits):
+            from .qualification_reader import replay_behavior_packet,replay_behavior_logits
             def clean(x):
                 a=np.asarray(x)
                 finite=np.isfinite(a)
@@ -855,6 +856,17 @@ def native_phases(api,c,out,ledger):
                 stacked=s,matched=m,stacked_finite=sf,matched_finite=mf)
             name=phase+'_behavior.leaf'
             artifacts[name]=save_packet(out,name,jax,np,packet,cap)
+            logit_packet={}
+            for key,value in (('delivered',delivered_logits),('stacked',stacked_logits),('matched',matched_logits)):
+                a=np.asarray(value);finite=np.isfinite(a)
+                logit_packet[key]=np.where(finite,a,np.float32(0))
+                logit_packet[key+'_finite']=finite
+            name=phase+'_behavior_logits.leaf'
+            artifacts[name]=save_packet(out,name,jax,np,logit_packet,cap)
+            diagnostic=replay_behavior_logits(np,packet,logit_packet,lanes,32)
+            name=phase+'_behavior_logits.json'
+            artifacts[name]=save_json(out,name,diagnostic,cap)
+            del logit_packet
             name=phase+'_rollout.json'
             if raw:
                 artifacts[name]=write_rollout_evidence(out/name,data,lanes=lanes,unroll=32,max_bytes=cap)
@@ -885,7 +897,7 @@ def native_phases(api,c,out,ledger):
             report=replay_behavior_packet(np,weights,packet,lanes,32,limits)
             name=phase+'_behavior.json'
             artifacts[name]=save_json(out,name,report,cap)
-            return report['pass']
+            return bool(report['pass'] and all(diagnostic[key]['nonfinite_rows']==0 for key in ('delivered','stacked','matched')))
         try:
             result=audit(restored,collect,gae_lanes=tuple(range(16)) if raw else (),behavior_capture=behavior_capture)
         finally:

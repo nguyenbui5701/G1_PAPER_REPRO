@@ -1848,3 +1848,8 @@ Owner-approved source-only R13 after R12 N5 behavior logprob identity STOP follo
 ## 2026-12-10 ICT — LF0-R14 HELD
 
 Owner-approved source-only R14 after consumed R13 pre-N1 model axis representation STOP, zero recorded operations. See [LF0_NATIVE_ADMISSION.md](LF0_NATIVE_ADMISSION.md) latest R14 entry for exact evidence, producer/reader representation-independent exact binding, bounded model binding failure receipt and five new runtime representation regression methods (172 expected). Target static pending; distinct R14 namespace, no native authority. Preserve R13 candidate and behavior algorithms, Original V1, model/reward/action/numerical/scientific/seed/resource contracts and historical evidence. ZERO NATIVE/FIT/SGD, LF0 HOLD, LF1 NO_GO, CORE v2.4.3, reviewed revert only.
+
+
+## 2026-12-10 ICT — LF0-R15 HELD
+
+Owner-approved R15 source-only after R14 N5 numerical behavior STOP; see LF0_NATIVE_ADMISSION.md for exact evidence, compensated FP32 Actor/stable density, pinned PPO numerical path, actual logits capture and six new focused methods (178 expected). Local CPU archived replay all262144 rows within unchanged tolerance; pinned target static and actual CUDA evidence pending. R14 authority consumed, active seal/auth retired; new distinct R15 namespace, no native permission. Preserve R2–R14, Original V1 and all model/reward/physical/reset/seed/numerical/resource/scientific contracts. ZERO NATIVE/FIT/SGD, LF0 HOLD, LF1 NO_GO, CORE v2.4.3, reviewed revert only.

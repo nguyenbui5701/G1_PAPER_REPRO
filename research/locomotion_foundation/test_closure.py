@@ -728,7 +728,8 @@ class SolverSearchRecoveryTest(unittest.TestCase):
         from . import model_binding as mb,native_qualification as nq
         self.assertEqual(mb.SOLVER_BLOB,'6d3d4f212223afeca8a0020f9e9c9c29855cd19b')
         self.assertEqual(mb.CONSTRAINT_BLOB,'e778bcd8e5076aa3a9e49ae9b8f97819d74ea884')
-        self.assertEqual(nq.OUT,'m463_runs/lf0_integrated_native_r14')
+        self.assertEqual(nq.OUT,'m463_runs/lf0_integrated_native_r15')
+        self.assertEqual(nq.RETIRED_R14_OUT,'m463_runs/lf0_integrated_native_r14')
         self.assertEqual(nq.RETIRED_R13_OUT,'m463_runs/lf0_integrated_native_r13')
         self.assertEqual(nq.RETIRED_R12_OUT,'m463_runs/lf0_integrated_native_r12')
         self.assertEqual(nq.RETIRED_R11_OUT,'m463_runs/lf0_integrated_native_r11')
@@ -754,6 +755,7 @@ class SolverSearchRecoveryTest(unittest.TestCase):
             'm463_runs/lf0_integrated_native_r12',
             'm463_runs/lf0_integrated_native_r13',
             'm463_runs/lf0_integrated_native_r14',
+            'm463_runs/lf0_integrated_native_r15',
         ))
 
 

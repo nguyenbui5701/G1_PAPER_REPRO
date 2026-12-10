@@ -836,6 +836,58 @@ def replay_behavior_packet(np,arrays,packet,lanes,unroll,limits):
     return result
 
 
+def replay_behavior_logits(np,packet,logits,lanes,unroll):
+    """Independent density attribution from actual logits; no new tolerance.
+
+    Stored logits are from original inference, stacked and per-tick calls,
+    not a new network pass. Nonfinite components are explicitly masked.
+    """
+    keys=('delivered','stacked','matched')
+    if set(logits)!={k+s for k in keys for s in ('','_finite')}:
+        raise ValueError('behavior logits inventory')
+    for k in keys:
+        a=logits[k];mask=logits[k+'_finite']
+        if (a.shape!=(lanes,unroll,58) or a.dtype!=np.float32
+            or mask.shape!=a.shape or mask.dtype!=np.bool_
+            or not np.isfinite(a).all() or np.any(a[~mask]!=0)):
+            raise ValueError('behavior logits schema '+k)
+    raw=packet['raw'].reshape(-1,29)
+    count=lanes*unroll
+    if raw.shape!=(count,29) or raw.dtype!=np.float32 or not np.isfinite(raw).all():
+        raise ValueError('behavior logits raw binding')
+    report=dict(rows=count)
+    actual=logits['delivered'].reshape(-1,58)
+    actual_finite=logits['delivered_finite'].reshape(-1,58).all(axis=1)
+    for key in keys:
+        x=logits[key].reshape(-1,58)
+        finite=logits[key+'_finite'].reshape(-1,58).all(axis=1)
+        native=packet[key].reshape(-1)
+        native_finite=np.ones(count,dtype=bool) if key=='delivered' else packet[key+'_finite'].reshape(-1)
+        usable=finite & native_finite
+        maximum=None;min_sigma=None;delta=None
+        for begin in range(0,count,8192):
+            sl=slice(begin,min(begin+8192,count))
+            good=usable[sl]
+            if np.any(good):
+                mu,scale=np.split(x[sl][good].astype(np.float64),2,axis=-1)
+                scale=np.logaddexp(0.,scale)+.001
+                z=raw[sl][good].astype(np.float64)
+                logp=np.sum(-.5*((z-mu)/scale)**2-.5*math.log(2*math.pi)-np.log(scale)
+                            -2*(math.log(2)-z-np.logaddexp(0.,-2*z)),axis=-1)
+                if not np.isfinite(logp).all():raise ValueError('behavior logit reference nonfinite')
+                err=float(np.max(np.abs(logp-native[sl][good])))
+                minimum=float(np.min(scale))
+                maximum=err if maximum is None else max(maximum,err)
+                min_sigma=minimum if min_sigma is None else min(min_sigma,minimum)
+            both=(finite & actual_finite)[sl]
+            if np.any(both):
+                change=float(np.max(np.abs(x[sl][both].astype(np.float64)-actual[sl][both])))
+                delta=change if delta is None else max(delta,change)
+        report[key]=dict(nonfinite_rows=int((~finite).sum()),density_compared_rows=int(usable.sum()),
+                         max_density_error=maximum,min_sigma=min_sigma,max_logit_delta_from_delivered=delta)
+    return report
+
+
 def reset_distribution_summary(np,sampled,effective,index,neutral):
     """Descriptive, not a new scientific threshold or native admission waiver."""
     a=np.asarray(sampled,dtype=np.float64);b=np.asarray(effective,dtype=np.float64);i=np.asarray(index)
@@ -1685,7 +1737,7 @@ def read_native_attempt(root,out,auth,c):
     artifacts=p['artifacts']
     names={'model.json','identity.json','N1.json','N2.json','N3.json','N4_gae.json','operations.jsonl','seed_receipt.json'}
     for phase in ('N4','N5'):
-        names.update(phase+x for x in ('_initial.leaf','_frozen.leaf','_continuity.json','_rollout.json','_reset_geometry.json','_behavior.leaf','_behavior.json'))
+        names.update(phase+x for x in ('_initial.leaf','_frozen.leaf','_continuity.json','_rollout.json','_reset_geometry.json','_behavior.leaf','_behavior.json','_behavior_logits.leaf','_behavior_logits.json'))
     for i in range(8):
         names.update(('N1_%02d_start.leaf'%i,'N1_%02d_pair.json'%i,'N1_%02d_replay.json'%i,'N2_%02d_pair.json'%i))
         names.update('N2_%02d_%s.leaf'%(i,k) for k in ('original','instrumented','original_view','instrumented_view'))
@@ -1700,7 +1752,7 @@ def read_native_attempt(root,out,auth,c):
     def raw(name):
         a=artifacts[name]
         require(type(a) is dict and set(a)=={'bytes','sha256'} and type(a['bytes']) is int and
-                0<a['bytes']<=(snapcap if name.endswith('.leaf') and not name.endswith('_behavior.leaf') else cap),'artifact receipt')
+                0<a['bytes']<=(snapcap if name.endswith('.leaf') and not name.endswith(('_behavior.leaf','_behavior_logits.leaf')) else cap),'artifact receipt')
         return read_fullstate(out/name,a['sha256'],a['bytes'])
     def doc(name):return exact_json(raw(name))
     require(doc('seed_receipt.json')==verify_seeds(root,c),'seed reader identity')
@@ -1875,6 +1927,12 @@ def read_native_attempt(root,out,auth,c):
         require(abs(recorded['independent']['max_error']-behavior['independent']['max_error'])<=lim['euler_abs'],'independent behavior summary')
         require(np.array_equal(packet['obs'][:,0],env_leaf(".obs['state']")),'initial behavior observation binding')
         results[phase+'_behavior']=behavior
+        _,lp=decode_leaf_packet(np,raw(phase+'_behavior_logits.leaf'))
+        logit_packet={k[2:-2]:v for k,v in lp.items() if k.startswith("['") and k.endswith("']")}
+        diagnostic=replay_behavior_logits(np,packet,logit_packet,lanes,32)
+        require(diagnostic==doc(phase+'_behavior_logits.json') and all(diagnostic[k]['nonfinite_rows']==0 for k in ('delivered','stacked','matched')),'R15 actual logits diagnostic identity')
+        results[phase+'_behavior_logits']=diagnostic
+        del lp,logit_packet
         h2,fa=decode_leaf_packet(np,raw(frozen))
         expected={k for k in arrays if any(k.startswith("['"+p+"']") for p in ('params','optimizer','normalizer','sgd_key','env_steps','optimizer_updates','rollouts'))}
         require(set(fa)==expected and all(arrays[k].dtype==fa[k].dtype and arrays[k].shape==fa[k].shape
