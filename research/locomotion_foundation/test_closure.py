@@ -429,3 +429,31 @@ class ClosureTest(unittest.TestCase):
                 self.assertEqual(find_module_origin('lf0_overlay_fixture.nested.target'),
                                  (pkg/'nested/target.py').resolve())
                 self.assertFalse(any(k.split('.')[0]=='lf0_overlay_fixture' for k in sys.modules))
+
+
+    def test_owner_managed_disk_capacity_policy(self):
+        from .native_qualification import validate_resources,storage_check
+        from unittest.mock import patch
+        res=dict(deadline_seconds=10800,sample_interval_seconds=2,
+                 gpu_uuid='GPU-1234',gpu_total_mib=12288,gpu_used_mib_exclusive=11673,
+                 log_bytes=8,artifact_bytes=8,snapshot_bytes=8,
+                 attempt_bytes=None,free_reserve_bytes=None)
+        self.assertEqual(validate_resources(res),res)
+        for key,value in (('attempt_bytes',16),('free_reserve_bytes',1),
+                          ('artifact_bytes',0),('gpu_used_mib_exclusive',12288)):
+            with self.assertRaises(ValueError):
+                validate_resources(dict(res,**{key:value}))
+        with tempfile.TemporaryDirectory() as td:
+            out=Path(td)
+            for name in ('a.json','b.json','c.leaf'):
+                (out/name).write_bytes(b'12345678')
+            # Total exceeds any individual read bound; no disk query is allowed.
+            with patch('shutil.disk_usage',side_effect=AssertionError('unexpected disk admission')):
+                storage_check(out,res)
+            (out/'bad.log').write_bytes(b'123456789')
+            with self.assertRaisesRegex(ValueError,'artifact cap'):
+                storage_check(out,res)
+            (out/'bad.log').unlink()
+            (out/'link.json').symlink_to(out/'a.json')
+            with self.assertRaisesRegex(ValueError,'unexpected artifact path'):
+                storage_check(out,res)

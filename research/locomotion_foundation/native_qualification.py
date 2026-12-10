@@ -10,7 +10,6 @@ import math
 import os
 from pathlib import Path
 import re
-import shutil
 import signal
 import subprocess
 import sys
@@ -189,6 +188,19 @@ def verify_text_seed_rows(raw,excluded):
     return len(rows)
 
 
+def validate_resources(res):
+    """Owner-managed disk capacity; retain bounded individual evidence reads."""
+    require(type(res) is dict and set(res)==set(RESOURCE_KEYS),'resource schema')
+    require(res['attempt_bytes'] is None and res['free_reserve_bytes'] is None,
+            'Owner-managed disk capacity policy')
+    require(all(type(res[k]) is int and res[k]>0 for k in RESOURCE_KEYS
+                if k not in ('gpu_uuid','attempt_bytes','free_reserve_bytes')),'resource values')
+    require(res['gpu_total_mib']==12288 and res['gpu_used_mib_exclusive']<=11674
+            and res['gpu_used_mib_exclusive']<.95*12288 and res['sample_interval_seconds']<=2
+            and re.fullmatch(r'GPU-[0-9a-fA-F-]+',res['gpu_uuid']) is not None,'GPU resource caps')
+    return res
+
+
 def validate_contract(c):
     fields={'schema','operation_caps','limits','resources','config_sha256','projection_sha256',
             'extra_modules','seed_root','seed_sources','seeds','stage','tier','optimizer_updates',
@@ -204,13 +216,7 @@ def validate_contract(c):
             all(type(v) in (int,float) and math.isfinite(v) and v>=0 for v in limits.values()),'numeric limits')
     require(0<limits['reset_min_height'] and 0<limits['reset_min_load_bw'] and limits['reset_max_tilt_deg']<=15
             and limits['action_abs']<=1e-6 and limits['logprob_abs']<=1e-4,'preserve action/logprob/pose guards')
-    res=c['resources']
-    require(type(res) is dict and set(res)==set(RESOURCE_KEYS),'resource schema')
-    require(all(type(res[k]) is int and res[k]>0 for k in RESOURCE_KEYS if k!='gpu_uuid'),'resource values')
-    require(res['gpu_total_mib']==12288 and res['gpu_used_mib_exclusive']<=11674
-            and res['gpu_used_mib_exclusive']<.95*12288 and res['sample_interval_seconds']<=2
-            and res['attempt_bytes']>max(res['artifact_bytes'],res['snapshot_bytes'],res['log_bytes'])
-            and re.fullmatch(r'GPU-[0-9a-fA-F-]+',res['gpu_uuid']) is not None,'GPU/storage caps')
+    validate_resources(c['resources'])
     pins=c['extra_modules']
     require(type(pins) is dict and set(REQUIRED_EXTRA)<=set(pins),'extra dependency inventory')
     for name,row in pins.items():
@@ -653,14 +659,12 @@ def gpu_sample(resources):
 
 
 def storage_check(out,res):
-    total=0
+    """Check artifact integrity/read bounds only; disk capacity is Owner-managed."""
     for p in out.iterdir():
         require(p.is_file() and not p.is_symlink(),'unexpected artifact path')
         n=p.stat().st_size
         limit=res['log_bytes'] if p.suffix=='.log' else res['snapshot_bytes'] if p.suffix=='.leaf' else res['artifact_bytes']
         require(n<=limit,'artifact cap '+p.name)
-        total+=n
-    require(total<=res['attempt_bytes'] and shutil.disk_usage(out).free>=res['free_reserve_bytes'],'attempt storage cap')
 
 
 def write_exclusive(path,value):
@@ -704,7 +708,7 @@ def supervise(root):
     auth,c=authorize(root)
     res=c['resources']; out=root/OUT
     require(out.parent.is_dir() and out.parent.resolve()==out.parent and not out.parent.is_symlink(),'output parent')
-    require(shutil.disk_usage(out.parent).free>=res['free_reserve_bytes']+res['attempt_bytes'],'initial disk reserve')
+    # Owner manages free space; real filesystem write failures remain fail-closed.
     # Fixed one-use namespace. A STOP attempt is never removed to retry.
     out.mkdir(exist_ok=False)
     write_exclusive(out/'attempt.json',dict(authorization=auth,supervisor_pid=os.getpid()))
