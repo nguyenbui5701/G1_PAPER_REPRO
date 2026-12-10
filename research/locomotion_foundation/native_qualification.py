@@ -34,8 +34,9 @@ RETIRED_R9_OUT='m463_runs/lf0_integrated_native_r9'
 RETIRED_R10_OUT='m463_runs/lf0_integrated_native_r10'
 RETIRED_R11_OUT='m463_runs/lf0_integrated_native_r11'
 RETIRED_R12_OUT='m463_runs/lf0_integrated_native_r12'
-OUT='m463_runs/lf0_integrated_native_r13'
-ATTEMPT_NAMESPACES=(RETIRED_OUT,RETIRED_R2_OUT,RETIRED_R3_OUT,RETIRED_R4_OUT,RETIRED_R5_OUT,RETIRED_R6_OUT,RETIRED_R7_OUT,RETIRED_R8_OUT,RETIRED_R9_OUT,RETIRED_R10_OUT,RETIRED_R11_OUT,RETIRED_R12_OUT,OUT)
+RETIRED_R13_OUT='m463_runs/lf0_integrated_native_r13'
+OUT='m463_runs/lf0_integrated_native_r14'
+ATTEMPT_NAMESPACES=(RETIRED_OUT,RETIRED_R2_OUT,RETIRED_R3_OUT,RETIRED_R4_OUT,RETIRED_R5_OUT,RETIRED_R6_OUT,RETIRED_R7_OUT,RETIRED_R8_OUT,RETIRED_R9_OUT,RETIRED_R10_OUT,RETIRED_R11_OUT,RETIRED_R12_OUT,RETIRED_R13_OUT,OUT)
 CONTRACT='docs/research_rules/LF0_NATIVE_CONTRACT.json'
 SEAL='docs/research_rules/LF0_NATIVE_STATIC_SEAL.json'
 AUTH='docs/research_rules/LF0_NATIVE_OWNER_GO.json'
@@ -438,6 +439,18 @@ def verify_seeds(root,c):
                 missing_historical_policy='LF0_R3_EXACT_ABSENCE_ONLY_35')
 
 
+def construct_native_env(cls,config,out,cap):
+    """Preserve bounded model binding failure before the pre-N1 STOP."""
+    from .reset_geometry import ResetModelBindingError
+    try:
+        return cls(config=config)
+    except ResetModelBindingError as exc:
+        raw=canon(exc.diagnostic)
+        require(len(raw)<=min(cap,65536),'model binding failure cap')
+        write_exclusive(Path(out)/'model_binding_failure.json',exc.diagnostic)
+        raise
+
+
 def load_native(root,c):
     """Called only by reserved worker after authority and seed verification."""
     auth,approved=authorize(root)
@@ -509,7 +522,7 @@ def load_native(root,c):
                     asset_root=prepared['asset_root'],base_env_cls=mjx_env.MjxEnv,
                     mjx_forward_module=forward,expected_config_sha256=c['config_sha256'],
                     qualification_only=True,raw_trace=True,reset_limits=c['limits'])
-    env=cls(config=config)
+    env=construct_native_env(cls,config,out,c['resources']['artifact_bytes'])
     from .model_binding import compare_model_copies
     model_copy=compare_model_copies(np,env.mj_model,env.mjx_model)
     return dict(model_copy=model_copy,env=env,jax=jax,jp=jp,np=np,mj=mj,mjx=mjx,support=support,forward=forward,

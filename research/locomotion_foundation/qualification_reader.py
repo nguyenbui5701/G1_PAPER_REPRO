@@ -1162,16 +1162,35 @@ def independent_r13_bank(np,sampled,neutral):
 
 
 def independent_r13_scope(np,model,scope):
+    """Independently verify exact numerical identity, not container identity."""
+    from .foundation_contract import JOINTS
     labels=['sample','symmetric_full','symmetric_half','symmetric_quarter','neutral_legs',
             'symmetric_full_upper_half','neutral_legs_upper_half','symmetric_full_upper_neutral','neutral_all']
-    rows=model['rows'];names=[side+'_'+name+'_joint' for side in ('left','right') for name in
-        ('hip_pitch','hip_roll','hip_yaw','knee','ankle_pitch','ankle_roll')]
-    axes=[[0.,1.,0.],[1.,0.,0.],[0.,0.,1.],[0.,1.,0.],[0.,1.,0.],[1.,0.,0.]]*2
+    rows=model['rows']
+    axes=np.asarray([[0.,1.,0.],[1.,0.,0.],[0.,0.,1.],[0.,1.,0.],[0.,1.,0.],[1.,0.,0.]]*2)
+    if len(rows)!=29:raise ValueError('R13 candidate model binding')
+    if [r.get('name') for r in rows]!=list(JOINTS):
+        raise ValueError('R13 candidate model binding names')
+    for i,r in enumerate(rows):
+        for field,value in (('joint',i+1),('qpos',i+7),('dof',i+6),('actuator',i)):
+            if type(r.get(field)) is not int or r[field]!=value:
+                raise ValueError('R13 candidate model binding addresses')
+    vectors=[r.get('axis') for r in rows[:12]]
+    if any(type(v) not in (tuple,list) or len(v)!=3 or any(type(x) not in (int,float) for x in v) for v in vectors):
+        raise ValueError('R13 candidate model binding axis schema')
+    actual=np.asarray(vectors)
+    if actual.shape!=(12,3) or not np.array_equal(actual,axes):
+        raise ValueError('R13 candidate model binding axis')
+    for r in rows:
+        for field in ('control_range','joint_range'):
+            v=r.get(field)
+            if (type(v) not in (tuple,list) or len(v)!=2 or any(type(x) not in (int,float) for x in v)
+                    or not all(math.isfinite(x) for x in v) or v[0]>v[1]):
+                raise ValueError('R13 candidate model binding range')
     bounds=np.asarray([[max(r['control_range'][0],r['joint_range'][0]),min(r['control_range'][1],r['joint_range'][1])] for r in rows])
     q=np.asarray(model['neutral'][7:])
     if (scope.get('candidate_mode')!='LF0_LOCAL_MIN_DEVIATION_BANK_V1' or scope.get('candidate_labels')!=labels
-        or len(rows)!=29 or [r['name'] for r in rows[:12]]!=names or [r['axis'] for r in rows[:12]]!=axes
-        or any(r['qpos']!=i+7 or r['actuator']!=i for i,r in enumerate(rows))
+        or q.shape!=(29,) or q.dtype.kind not in 'fiu' or not np.isfinite(q).all()
         or not np.array_equal(q[:6],q[6:12]) or np.any(q[[1,2,5,7,8,11]]!=0)
         or not np.array_equal(bounds,np.asarray(scope['joint_bounds'])) or not np.isfinite(bounds).all()
         or not np.all((q>=bounds[:,0])&(q<=bounds[:,1]))):

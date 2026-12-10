@@ -236,21 +236,74 @@ def r13_candidates(jp,sampled,neutral):
                      make(1.,.5),make(0.,.5),make(1.,0.),neutral))
 
 
+class ResetModelBindingError(ValueError):
+    """Bounded native representation witness; does not grant qualification."""
+    def __init__(self,reason,detail):
+        super().__init__(reason)
+        self.diagnostic=dict(schema='LF0_R14_MODEL_BINDING_FAILURE_1',stage='PRE_N1',
+                             status='STOP',reason=reason,detail=detail)
+
+
+def _binding_value(value):
+    # Restrict diagnostics to a small JSON-safe view, even for malformed data.
+    if type(value) in (tuple,list):
+        return dict(container=type(value).__name__,length=len(value),
+                    values=[_binding_scalar(v) for v in value[:4]])
+    return _binding_scalar(value)
+
+
+def _binding_scalar(value):
+    if type(value) is float:
+        return value if math.isfinite(value) else str(value)
+    if type(value) is int:
+        return value if -(2**63)<=value<2**63 else 'out_of_int64'
+    if type(value) is str:return value[:128]
+    if value is None or type(value) is bool:return value
+    return dict(type=type(value).__name__[:64])
+
+
 def r13_model_scope(np,model):
     rows=model['rows']
-    if len(rows)!=29 or tuple(r['name'] for r in rows[:12])!=R13_LEG_NAMES:
-        raise ValueError('R13 exact leg joint mapping')
-    axes=[[0.,1.,0.],[1.,0.,0.],[0.,0.,1.],[0.,1.,0.],[0.,1.,0.],[1.,0.,0.]]*2
-    if [r['axis'] for r in rows[:12]]!=axes or any(r['qpos']!=i+7 or r['actuator']!=i for i,r in enumerate(rows)):
-        raise ValueError('R13 joint axis/address binding')
+    if len(rows)!=29:
+        raise ResetModelBindingError('R13 exact leg joint mapping',dict(row_count=len(rows),expected=29))
+    axes=((0.,1.,0.),(1.,0.,0.),(0.,0.,1.),(0.,1.,0.),(0.,1.,0.),(1.,0.,0.))*2
+    from .foundation_contract import JOINTS
+    for i,r in enumerate(rows):
+        expected=dict(name=JOINTS[i],joint=i+1,qpos=i+7,dof=i+6,actuator=i)
+        actual={k:r.get(k) for k in expected}
+        if (type(actual['name']) is not str or actual['name']!=expected['name']
+                or any(type(actual[k]) is not int or actual[k]!=expected[k] for k in ('joint','qpos','dof','actuator'))):
+            raise ResetModelBindingError('R13 joint axis/address binding',dict(index=i,field='address_or_name',
+                expected=expected,actual={k:_binding_value(v) for k,v in actual.items()}))
+        if i<12:
+            axis=r.get('axis')
+            # Actual compiled_witness uses tuple; persisted JSON uses list.
+            # No casting/rounding or approximate comparison of numeric values.
+            if (type(axis) not in (tuple,list) or len(axis)!=3
+                or any(type(v) not in (int,float) for v in axis)
+                or not np.array_equal(np.asarray(axis),np.asarray(axes[i]))):
+                raise ResetModelBindingError('R13 joint axis/address binding',dict(index=i,field='axis',
+                    joint_name=expected['name'],expected=list(axes[i]),actual=_binding_value(axis),
+                    joint=i+1,qpos=i+7,dof=i+6,actuator=i))
     q=np.asarray(model['neutral'][7:])
-    if not np.array_equal(q[:6],q[6:12]) or np.any(q[[1,2,5,7,8,11]]!=0):
-        raise ValueError('R13 neutral symmetry')
-    bounds=np.asarray([[max(r['control_range'][0],r['joint_range'][0]),
-                        min(r['control_range'][1],r['joint_range'][1])] for r in rows])
-    if bounds.shape!=(29,2) or not np.isfinite(bounds).all() or not np.all((q>=bounds[:,0])&(q<=bounds[:,1])):
-        raise ValueError('R13 joint domain')
-    return dict(candidate_mode=R13_MODE,candidate_labels=list(R13_LABELS),joint_bounds=bounds.tolist())
+    if (q.shape!=(29,) or q.dtype.kind not in 'fiu' or not np.isfinite(q).all()
+        or not np.array_equal(q[:6],q[6:12]) or np.any(q[[1,2,5,7,8,11]]!=0)):
+        raise ResetModelBindingError('R13 neutral symmetry',dict(shape=list(q.shape)))
+    bounds=[]
+    for i,r in enumerate(rows):
+        ranges=[]
+        for key in ('control_range','joint_range'):
+            v=r.get(key)
+            if (type(v) not in (list,tuple) or len(v)!=2 or any(type(x) not in (int,float) for x in v)
+                    or not all(math.isfinite(x) for x in v) or v[0]>v[1]):
+                raise ResetModelBindingError('R13 joint domain',dict(index=i,field=key,joint_name=r['name'],actual=_binding_value(v)))
+            ranges.append(v)
+        lo=max(v[0] for v in ranges);hi=min(v[1] for v in ranges)
+        if not lo<=q[i]<=hi:
+            raise ResetModelBindingError('R13 joint domain',dict(index=i,joint_name=r['name'],
+                bounds=[lo,hi],neutral=float(q[i])))
+        bounds.append([lo,hi])
+    return dict(candidate_mode=R13_MODE,candidate_labels=list(R13_LABELS),joint_bounds=bounds)
 
 
 def collision_pose_scope(mj,np,cpu,device,model,limits):

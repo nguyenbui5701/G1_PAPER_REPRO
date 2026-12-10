@@ -728,7 +728,8 @@ class SolverSearchRecoveryTest(unittest.TestCase):
         from . import model_binding as mb,native_qualification as nq
         self.assertEqual(mb.SOLVER_BLOB,'6d3d4f212223afeca8a0020f9e9c9c29855cd19b')
         self.assertEqual(mb.CONSTRAINT_BLOB,'e778bcd8e5076aa3a9e49ae9b8f97819d74ea884')
-        self.assertEqual(nq.OUT,'m463_runs/lf0_integrated_native_r13')
+        self.assertEqual(nq.OUT,'m463_runs/lf0_integrated_native_r14')
+        self.assertEqual(nq.RETIRED_R13_OUT,'m463_runs/lf0_integrated_native_r13')
         self.assertEqual(nq.RETIRED_R12_OUT,'m463_runs/lf0_integrated_native_r12')
         self.assertEqual(nq.RETIRED_R11_OUT,'m463_runs/lf0_integrated_native_r11')
         self.assertEqual(nq.RETIRED_R10_OUT,'m463_runs/lf0_integrated_native_r10')
@@ -752,6 +753,7 @@ class SolverSearchRecoveryTest(unittest.TestCase):
             'm463_runs/lf0_integrated_native_r11',
             'm463_runs/lf0_integrated_native_r12',
             'm463_runs/lf0_integrated_native_r13',
+            'm463_runs/lf0_integrated_native_r14',
         ))
 
 
@@ -1660,3 +1662,130 @@ class LocalResetBehaviorR13Test(unittest.TestCase):
         empty=reset_distribution_summary(np,np.empty((0,29)),np.empty((0,29)),np.empty(0,np.int32),n)
         self.assertEqual(empty['lanes'],0);self.assertIsNone(empty['variance_retained'])
         with self.assertRaises(ValueError):reset_distribution_summary(np,q,p,np.array([0,9]),n)
+
+
+class NativeRepresentationR14Test(unittest.TestCase):
+    @staticmethod
+    def _compiled_fixture():
+        """Historical values reconstructed as host model arrays, no native import.
+
+        Exercise real compiled_witness(), rather than JSON-converted rows alone.
+        No MuJoCo compilation, forward, integration, or GPU reset.
+        """
+        import numpy as np
+        from types import SimpleNamespace as S
+        from .model_binding import compiled_witness
+        _,historical=LocalResetBehaviorR13Test._r12_model()
+        rows=historical['rows'];names={r['name']:r for r in rows}
+        mj=S(mjtJoint=S(mjJNT_FREE=0,mjJNT_HINGE=3),mjtTrn=S(mjTRN_JOINT=0),
+             mjtDyn=S(mjDYN_NONE=0),mjtGain=S(mjGAIN_FIXED=0),mjtBias=S(mjBIAS_AFFINE=1),
+             mjtDisableBit=S(mjDSBL_ACTUATION=1024,mjDSBL_CLAMPCTRL=128))
+        def a(key):return np.asarray([r[key] for r in rows])
+        def j(key,root):return np.asarray([root]+[r[key] for r in rows])
+        zeros=np.zeros(29,dtype=np.int32);ones=np.ones(29,dtype=bool)
+        g=historical['geom_ids'];pairs=historical['explicit_contact_pairs']
+        model=S(nq=36,nv=35,nu=29,njnt=30,na=0,
+            jnt_type=np.array([0]+[3]*29),jnt_qposadr=j('qpos',0),jnt_dofadr=j('dof',0),
+            keyframe=lambda name:S(qpos=np.asarray(historical['neutral'])),
+            joint=lambda name:S(id=names[name]['joint']),actuator=lambda name:S(id=names[name]['actuator']),
+            actuator_gear=a('gear'),actuator_gainprm=a('gain'),actuator_biasprm=a('bias'),
+            actuator_trnid=np.stack((a('joint'),zeros-1),axis=1),actuator_trntype=zeros,
+            actuator_dyntype=zeros,actuator_gaintype=zeros,actuator_biastype=zeros+1,
+            jnt_limited=np.array([False]+[True]*29),actuator_ctrllimited=ones,
+            jnt_actfrcrange=j('joint_force_range',[0.,0.]),jnt_actfrclimited=np.array([False]+[True]*29),
+            actuator_forcerange=a('actuator_force_range'),actuator_forcelimited=a('actuator_force_limited'),
+            jnt_range=j('joint_range',[0.,0.]),actuator_ctrlrange=a('control_range'),
+            dof_damping=np.r_[np.zeros(6),a('damping')],dof_armature=np.r_[np.zeros(6),a('armature')],
+            jnt_axis=j('axis',[0.,0.,0.]),geom=lambda name:S(id=g[name]),
+            geom_bodyid=np.zeros(historical['geom_count'],dtype=int),body_mass=np.array([historical['mass']]),
+            opt=S(disableflags=historical['disableflags'],gravity=historical['gravity'],timestep=historical['timestep']),
+            jnt_actgravcomp=np.zeros(30,dtype=bool),npair=len(pairs),ngeom=historical['geom_count'],
+            pair_geom1=np.array([p['geom1'] for p in pairs]),pair_geom2=np.array([p['geom2'] for p in pairs]),
+            pair_dim=np.array([p['dim'] for p in pairs]),geom_contype=np.array(historical['geom_contype']),
+            geom_conaffinity=np.array(historical['geom_conaffinity']))
+        return compiled_witness(mj,model),historical
+
+    def test_r14_compiled_witness_runtime_axis_representation(self):
+        import numpy as np
+        from .reset_geometry import r13_model_scope
+        model,historical=self._compiled_fixture()
+        self.assertTrue(all(type(r['axis']) is tuple for r in model['rows']))
+        self.assertEqual([list(r['axis']) for r in model['rows']],[r['axis'] for r in historical['rows']])
+        self.assertEqual(r13_model_scope(np,model),r13_model_scope(np,historical))
+        # Reproduce the exact R13 container mismatch on the real producer return.
+        self.assertNotEqual([r['axis'] for r in model['rows'][:12]],[r['axis'] for r in historical['rows'][:12]])
+
+    def test_r14_json_roundtrip_scope_identity(self):
+        import numpy as np
+        import json
+        from .reset_geometry import r13_model_scope
+        from .qualification_reader import independent_r13_scope
+        model,_=self._compiled_fixture()
+        persisted=json.loads(json.dumps(model,allow_nan=False))
+        a=r13_model_scope(np,model);b=r13_model_scope(np,persisted)
+        self.assertEqual(a,b)
+        np.testing.assert_array_equal(independent_r13_scope(np,model,a),independent_r13_scope(np,persisted,b))
+
+    def test_r14_independent_binding_exact_addresses(self):
+        import numpy as np
+        import copy
+        from .reset_geometry import r13_model_scope
+        from .qualification_reader import independent_r13_scope
+        model,_=self._compiled_fixture();scope=r13_model_scope(np,model)
+        for index,field,value in ((0,'joint',2),(28,'dof',0),(12,'qpos',7),(4,'actuator',False),
+                                  (2,'name','wrong_joint'),(0,'actuator',0.0)):
+            with self.subTest(index=index,field=field):
+                bad=copy.deepcopy(model);bad['rows'][index][field]=value
+                with self.assertRaises(ValueError):r13_model_scope(np,bad)
+                with self.assertRaises(ValueError):independent_r13_scope(np,bad,scope)
+
+    def test_r14_malformed_axis_and_domain_fail_closed(self):
+        import numpy as np
+        import copy
+        from .reset_geometry import r13_model_scope
+        from .qualification_reader import independent_r13_scope
+        model,_=self._compiled_fixture();scope=r13_model_scope(np,model)
+        for axis in ((0.,-1.,0.),(0.,1.+1e-8,0.),(0.,1.),(0.,1.,0.,0.),(0.,float('nan'),0.),
+                     (0.,float('inf'),0.),('0',1.,0.),(False,1.,0.),((0.,),1.,0.)):
+            with self.subTest(axis=axis):
+                bad=copy.deepcopy(model);bad['rows'][0]['axis']=axis
+                with self.assertRaises(ValueError):r13_model_scope(np,bad)
+                with self.assertRaises(ValueError):independent_r13_scope(np,bad,scope)
+        for key,value in (('joint_range',(1.,-1.)),('control_range',(float('nan'),1.))):
+            bad=copy.deepcopy(model);bad['rows'][0][key]=value
+            with self.assertRaises(ValueError):r13_model_scope(np,bad)
+            with self.assertRaises(ValueError):independent_r13_scope(np,bad,scope)
+
+    def test_r14_pre_n1_binding_failure_receipt_and_historical_stop(self):
+        import numpy as np
+        import json
+        from .reset_geometry import r13_model_scope,ResetModelBindingError
+        from .native_qualification import construct_native_env,exact_json
+        root=Path(__file__).resolve().parents[2];old=root/'m463_runs'/'lf0_integrated_native_r13'
+        for name,digest in (('worker.log','f4354145760bbe9a1d1ccbe6700c97990f6d60f656838c693d28724632f834f4'),
+                            ('operations.jsonl','e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855'),
+                            ('attempt_result.json','2cc4ee95e505f64dafcb14ac2e99ed07414850f4b51a3b7f6c42850e097c26db')):
+            self.assertEqual(hashlib.sha256((old/name).read_bytes()).hexdigest(),digest)
+        self.assertIn('R13 joint axis/address binding',(old/'worker.log').read_text())
+        self.assertEqual((old/'operations.jsonl').stat().st_size,0)
+        terminal=json.loads((old/'attempt_result.json').read_bytes())
+        self.assertEqual(terminal['status'],'STOP');self.assertFalse(terminal['lf1_authorized'])
+        self.assertEqual(terminal['authorization']['output'],'m463_runs/lf0_integrated_native_r13')
+        model,_=self._compiled_fixture()
+        with tempfile.TemporaryDirectory() as d:
+            path=Path(d)/'model_binding_failure.json'
+            self.assertEqual(construct_native_env(lambda config:r13_model_scope(np,config),model,d,65536),r13_model_scope(np,model))
+            self.assertFalse(path.exists())
+            model['rows'][0]['axis']=(0.,float('nan'),0.)
+            with self.assertRaises(ResetModelBindingError):
+                construct_native_env(lambda config:r13_model_scope(np,config),model,d,65536)
+            receipt=exact_json(path.read_bytes())
+            self.assertEqual(receipt['stage'],'PRE_N1');self.assertEqual(receipt['status'],'STOP')
+            self.assertEqual(receipt['detail']['index'],0);self.assertEqual(receipt['detail']['expected'],[0.,1.,0.])
+            self.assertEqual(receipt['detail']['actual']['container'],'tuple')
+            self.assertEqual(receipt['detail']['actual']['values'],[0.,'nan',0.])
+            self.assertLessEqual(path.stat().st_size,65536)
+            original=path.read_bytes()
+            with self.assertRaises(FileExistsError):
+                construct_native_env(lambda config:r13_model_scope(np,config),model,d,65536)
+            self.assertEqual(path.read_bytes(),original)
