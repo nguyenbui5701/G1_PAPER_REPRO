@@ -309,7 +309,7 @@ class ClosureTest(unittest.TestCase):
 
     def test_seed_scope_tracks_ignored_runs_and_untracked_json(self):
         import subprocess
-        from .native_qualification import seed_scope_paths,OUT,RETIRED_OUT,RETIRED_R2_OUT,CONTRACT
+        from .native_qualification import seed_scope_paths,OUT,RETIRED_OUT,RETIRED_R2_OUT,RETIRED_R3_OUT,CONTRACT
         with tempfile.TemporaryDirectory() as td:
             p=Path(td)
             subprocess.run(['git','init','-q',td],check=True)
@@ -317,7 +317,7 @@ class ClosureTest(unittest.TestCase):
             (p/'tracked.json').write_text('{}')
             subprocess.run(['git','add','tracked.json'],cwd=p,check=True)
             (p/'local.json').write_text('{}')
-            for name in ('m463_runs/old/other.json','ignored/extra.json',OUT+'/seed_receipt.json',RETIRED_OUT+'/attempt_result.json',RETIRED_R2_OUT+'/N1_00_pair.json',CONTRACT):
+            for name in ('m463_runs/old/other.json','ignored/extra.json',OUT+'/seed_receipt.json',RETIRED_OUT+'/attempt_result.json',RETIRED_R2_OUT+'/N1_00_pair.json',RETIRED_R3_OUT+'/N1_01_pair.json',CONTRACT):
                 f=p/name;f.parent.mkdir(parents=True,exist_ok=True);f.write_text('{}')
             self.assertEqual(seed_scope_paths(p),['ignored/extra.json','local.json','m463_runs/old/other.json','tracked.json'])
 
@@ -709,6 +709,84 @@ class SolverSearchRecoveryTest(unittest.TestCase):
         from . import model_binding as mb,native_qualification as nq
         self.assertEqual(mb.SOLVER_BLOB,'6d3d4f212223afeca8a0020f9e9c9c29855cd19b')
         self.assertEqual(mb.CONSTRAINT_BLOB,'e778bcd8e5076aa3a9e49ae9b8f97819d74ea884')
-        self.assertEqual(nq.OUT,'m463_runs/lf0_integrated_native_r3')
+        self.assertEqual(nq.OUT,'m463_runs/lf0_integrated_native_r4')
         self.assertIn('m463_runs/lf0_integrated_native_r2',nq.ATTEMPT_NAMESPACES)
-        self.assertEqual(len(set(nq.ATTEMPT_NAMESPACES)),3)
+        self.assertIn('m463_runs/lf0_integrated_native_r3',nq.ATTEMPT_NAMESPACES)
+        self.assertEqual(len(set(nq.ATTEMPT_NAMESPACES)),4)
+
+
+class GeometryResetRecoveryTest(unittest.TestCase):
+    def test_geometry_reset_jit_vmap_root_only(self):
+        import jax
+        import jax.numpy as jp
+        import numpy as np
+        from types import SimpleNamespace
+        from .reset_geometry import align_reset
+        model=SimpleNamespace(geom_size=jp.asarray([[1.,1.,1.],[.1,.05,.02],[.1,.05,.02]]))
+        def fk(m,d):
+            # Synthetic foot center, with a joint-dependent height and fixed flat floor.
+            z=d.qpos[2]+d.qpos[7]
+            return d.replace(geom_xpos=jp.stack([jp.zeros(3),jp.array([0.,0.,z]),jp.array([0.,0.,z+.01])]),
+                             geom_xmat=jp.broadcast_to(jp.eye(3),(3,3,3)))
+        def run(scale):
+            q=jp.zeros(36).at[2].set(.755).at[3].set(1.).at[7].set(-.75*scale)
+            aligned,w=align_reset(jp,fk,model,q,(0,1,2))
+            return q,aligned,w['delta_z'],w['before_clearance']
+        q,a,d,b=jax.jit(jax.vmap(run))(jp.asarray([.5,1.,1.5]))
+        np.testing.assert_array_equal(np.asarray(a)[:,np.r_[0:2,3:36]],np.asarray(q)[:,np.r_[0:2,3:36]])
+        np.testing.assert_allclose(np.min(b,axis=1)+d,-.004,rtol=0,atol=1e-6)
+        np.testing.assert_allclose(a[:,2]-q[:,2],d,rtol=0,atol=1e-6)
+
+    def test_rotated_box_clearance_all_eight_corners(self):
+        import numpy as np
+        from itertools import product
+        from .reset_geometry import foot_clearances
+        rng=np.random.default_rng(408)
+        s=np.array([.10,.05,.02])
+        for _ in range(128):
+            rot,_=np.linalg.qr(rng.normal(size=(3,3)))
+            if np.linalg.det(rot)<0:rot[:,0]*=-1
+            p=rng.normal(size=3)
+            vertices=np.array(list(product((-1,1),repeat=3)))*s
+            expected=np.min((vertices@rot.T+p)[:,2])-.1
+            self.assertAlmostEqual(float(foot_clearances(np,p,rot,s,.1)),expected,places=12)
+
+    def test_independent_reset_geometry_rejects_tamper(self):
+        import numpy as np
+        import copy
+        from .qualification_reader import replay_reset_geometry
+        q=np.zeros(36);q[2]=float(np.float32(.755));q[3]=1.
+        aligned=q.copy();aligned[2]+=.026
+        scope=dict(mode='LF0_GEOMETRY_ROOT_Z_V1',ids=[0,1,2],foot_sizes=[[.1,.05,.02]]*2,
+                   floor_z=0.,target_depth=.004,fk_only=True,root_z_only=True)
+        model=dict(reset_geometry=scope,geom_ids=dict(floor=0,left_foot=1,right_foot=2),neutral=q.tolist())
+        witness=dict(sampled_qpos=q.tolist(),before_clearance=[-.03,-.029],delta_z=.026,
+                     after_clearance=[-.004,-.003],centers=[[0,0,.016],[0,0,.017]],
+                     rotations=[np.eye(3).tolist()]*2,load_bw=[.4,.4],valid=True)
+        lim=dict(euler_abs=1e-6,reset_max_penetration=.005,reset_min_height=.5,reset_min_load_bw=.05)
+        self.assertEqual(replay_reset_geometry(np,witness,aligned,model,lim)['resets'],1)
+        for key,value in [('delta_z',.02),('load_bw',[0.,0.]),('valid',False),('centers',[[0,0,.04],[0,0,.017]])]:
+            bad=copy.deepcopy(witness);bad[key]=value
+            with self.assertRaises(ValueError):replay_reset_geometry(np,bad,aligned,model,lim)
+        bad=aligned.copy();bad[7]=.1
+        with self.assertRaises(ValueError):replay_reset_geometry(np,witness,bad,model,lim)
+
+    def test_fresh_reset_geometry_exact_lane_coverage(self):
+        import numpy as np
+        from .qualification_reader import replay_fresh_reset_geometry
+        closed=np.array([[True,False],[False,True]])
+        rows=[dict(tick=i,lanes=[i],clearance=[-.004],load_bw=[.2],valid=[True]) for i in range(2)]
+        lim=dict(euler_abs=1e-6,reset_max_penetration=.005,reset_min_load_bw=.05)
+        self.assertEqual(replay_fresh_reset_geometry(np,rows,closed,lim),2)
+        rows[0]['lanes']=[1]
+        with self.assertRaises(ValueError):replay_fresh_reset_geometry(np,rows,closed,lim)
+
+    def test_reset_projection_single_init_and_preserved_sampling(self):
+        from .source_projection import project_geometry_reset
+        source='def reset(self,qpos,qvel,assignment,reset_load):\n    data = mjx_env.init(self.mjx_model, qpos=qpos, qvel=qvel, ctrl=qpos[7:])\n    info = {\n        "lf0_assignment": assignment,\n    }\n    return data,info\n'
+        out=project_geometry_reset(source)
+        self.assertEqual(out.count('mjx_env.init('),1)
+        self.assertLess(out.index('self._lf0_align_reset(qpos)'),out.index('mjx_env.init('))
+        self.assertLess(out.index('mjx_env.init('),out.index('self._lf0_reset_geometry(data'))
+        self.assertNotIn('random.',out)
+        with self.assertRaises(ValueError):project_geometry_reset(out)

@@ -204,13 +204,15 @@ def fresh_boundary(jax,jp,reset,terminal_state,key,episode,closed):
     return jax.lax.cond(closed,yes,lambda args:args,(terminal_state,key,episode))
 
 
-def bound_class(projected_cls, jax, jp, mj, mjx, support, stage, tier, *, asset_root, base_env_cls, mjx_forward_module, expected_config_sha256, qualification_only=True, raw_trace=False):
+def bound_class(projected_cls, jax, jp, mj, mjx, support, stage, tier, *, asset_root, base_env_cls, mjx_forward_module, expected_config_sha256, qualification_only=True, raw_trace=False, reset_limits=None):
     """Return subclass of exact projected joystick. No construction here.
 
     Runtime loader/authority is deliberately absent. Constructor must use the
     pinned flat model and separately approved config. No upstream modification.
     """
     from .model_binding import compiled_witness, compile_flat_model
+    from .reset_geometry import align_reset,geometry_scope,reset_witness
+    import numpy as np
     from .source_projection import config_digest
     from .source_inventory import PINS,file_witness
     if (type(expected_config_sha256) is not str or len(expected_config_sha256)!=64
@@ -253,8 +255,19 @@ def bound_class(projected_cls, jax, jp, mj, mjx, support, stage, tier, *, asset_
                 raise ValueError('unqualified LF0 config')
             self.lf0_stage,self.lf0_tier=stage,tier
             self.lf0_model_witness=compiled_witness(mj,self.mj_model)
+            if reset_limits is not None:
+                self.lf0_reset_scope=geometry_scope(mj,np,self.mj_model,self.mjx_model,
+                                    self.lf0_model_witness['geom_ids'],reset_limits)
+                self.lf0_model_witness['reset_geometry']=self.lf0_reset_scope
             self.lf0_assign,self.lf0_advance,self.lf0_target=bind_command_and_targets(
                 jax,jp,stage,tier,self.lf0_model_witness)
+
+        def _lf0_align_reset(self,qpos):
+            return align_reset(jp,mjx_forward_module.smooth.kinematics,self.mjx_model,qpos,
+                               self.lf0_reset_scope['ids'])
+
+        def _lf0_reset_geometry(self,data,pre,load):
+            return reset_witness(jp,self.mjx_model,data,pre,self.lf0_reset_scope,reset_limits,load)
 
         def _lf0_assign(self,key):
             return self.lf0_assign(key)
@@ -354,6 +367,7 @@ def collector_factory(jax,jp,types,env,lanes=8192,unroll=32, *, qualification_on
                 &jp.all(state.info['last_act']==0,axis=-1)
                 &(state.info['lf0_substeps']['count']==0)
                 &state.info['lf0_contact_valid']
+                &state.info['lf0_reset_geometry']['valid']
                 &(state.info['lf0_assignment']['tick']==0)&(state.info['step']==0)&obs_ok(state))
 
     def init(key):
@@ -443,6 +457,10 @@ def collector_factory(jax,jp,types,env,lanes=8192,unroll=32, *, qualification_on
             successor['lf0_successor_episode']=episodes
             successor['lf0_successor_tick']=state.info['lf0_assignment']['tick']
             successor['lf0_successor_command']=state.info['command']
+            geom=state.info['lf0_reset_geometry']
+            successor['lf0_reset_clearance']=jp.min(geom['after_clearance'],axis=-1)
+            successor['lf0_reset_load']=jp.sum(geom['load_bw'],axis=-1)
+            successor['lf0_reset_valid']=geom['valid']
             if env.lf0_raw_trace:
                 successor['lf0_successor_observation']=state.obs
                 if 'lf0_contact_detail' in terminal.info:

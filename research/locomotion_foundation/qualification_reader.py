@@ -950,12 +950,88 @@ def read_operation_ledger(raw):
     return result
 
 
+
+def replay_reset_geometry(np,witness,qpos,model,limits,*,centers=None,rotations=None):
+    """Independent corner enumeration; accepts single reset or a batch.
+
+    Compare actual final geom poses where present, preserve sampled joints,
+    verify root-only shift and exact target using the existing euler tolerance.
+    This is a geometric check, not a new force or solver tolerance.
+    """
+    from itertools import product
+    scope=model['reset_geometry'];eps=limits['euler_abs']
+    ids=[model['geom_ids'][k] for k in ('floor','left_foot','right_foot')]
+    if (scope['mode']!='LF0_GEOMETRY_ROOT_Z_V1' or scope['ids']!=ids
+        or scope['target_depth']!=.004 or scope['fk_only'] is not True
+        or scope['root_z_only'] is not True):
+        raise ValueError('reset geometry identity')
+    sizes=np.asarray(scope['foot_sizes'],dtype=np.float64)
+    if sizes.shape!=(2,3) or not np.isfinite(sizes).all() or np.any(sizes<=0):
+        raise ValueError('reset geometry box sizes')
+    q=np.asarray(qpos,dtype=np.float64);shape=q.shape[:-1]
+    if q.ndim not in (1,2) or q.shape[-1]!=36 or not np.isfinite(q).all():
+        raise ValueError('reset geometry qpos')
+    def arr(name,tail):
+        a=np.asarray(witness[name],dtype=np.float64)
+        if a.shape!=shape+tail or not np.isfinite(a).all():
+            raise ValueError('reset geometry '+name)
+        return a
+    old=arr('sampled_qpos',(36,));before=arr('before_clearance',(2,))
+    delta=arr('delta_z',());after=arr('after_clearance',(2,))
+    center=arr('centers',(2,3));rot=arr('rotations',(2,3,3))
+    load=arr('load_bw',(2,))
+    valid=np.asarray(witness['valid'])
+    if valid.shape!=shape or valid.dtype.kind!='b' or not valid.all():
+        raise ValueError('reset geometry validity')
+    if centers is not None and not np.array_equal(center,np.asarray(centers,dtype=np.float64)):
+        raise ValueError('reset actual geometry centers')
+    if rotations is not None and not np.array_equal(rot,np.asarray(rotations,dtype=np.float64)):
+        raise ValueError('reset actual geometry rotations')
+    signs=np.asarray(list(product((-1.,1.),repeat=3)))
+    corners=np.einsum('...fij,fkj->...fki',rot,sizes[:,None,:]*signs[None,:,:])+center[...,None,:]
+    actual=np.min(corners[...,2],axis=-1)-float(scope['floor_z'])
+    target=scope['target_depth']
+    neutral=np.asarray(model['neutral'],dtype=np.float32)
+    if (np.any(old[...,2]!=float(neutral[2])) or np.any(q[...,7:]!=old[...,7:])
+        or np.any(q[...,:2]!=old[...,:2]) or np.any(np.abs(q[...,3:7]-old[...,3:7])>eps)
+        or np.any(np.abs(q[...,2]-old[...,2]-delta)>eps)
+        or np.any(np.abs(delta+target+np.min(before,axis=-1))>eps)
+        or np.any(np.abs(actual-after)>eps) or np.any(np.abs(after-before-delta[...,None])>eps)
+        or np.any(np.abs(np.min(actual,axis=-1)+target)>eps)
+        or np.any(actual < -limits['reset_max_penetration'])
+        or np.any(q[...,2]<limits['reset_min_height'])
+        or np.any(load<0) or np.any(np.sum(load,axis=-1)<limits['reset_min_load_bw'])):
+        raise ValueError('reset geometry arithmetic')
+    return dict(resets=int(np.prod(shape)) if shape else 1,
+                min_clearance=float(np.min(actual)),min_load_bw=float(np.min(np.sum(load,axis=-1))))
+
+
+def replay_fresh_reset_geometry(np,records,closed,limits):
+    """One compact record per tick; reconcile each fresh reset lane."""
+    closed=np.asarray(closed)
+    if closed.ndim!=2 or closed.dtype.kind!='b' or len(records)!=closed.shape[1]:
+        raise ValueError('fresh reset geometry coverage')
+    n=0
+    for t,row in enumerate(records):
+        ids=np.flatnonzero(closed[:,t]).tolist()
+        if set(row)!={'tick','lanes','clearance','load_bw','valid'} or row['tick']!=t or row['lanes']!=ids:
+            raise ValueError('fresh reset geometry lanes')
+        a=np.asarray(row['clearance'],dtype=np.float64);b=np.asarray(row['load_bw'],dtype=np.float64)
+        if (a.shape!=(len(ids),) or b.shape!=a.shape or len(row['valid'])!=len(ids)
+            or not all(x is True for x in row['valid']) or not np.isfinite(a).all() or not np.isfinite(b).all()
+            or np.any(np.abs(a+.004)>limits['euler_abs'])
+            or np.any(a < -limits['reset_max_penetration']) or np.any(b<limits['reset_min_load_bw'])):
+            raise ValueError('fresh reset geometry limits')
+        n+=len(ids)
+    return n
+
+
 def read_native_attempt(root,out,auth,c):
     """Independent persisted N1–N5 reader; no JAX/MuJoCo/SGD imports."""
     import numpy as np
     from .native_qualification import (file_bytes,exact_json,require,sha,verify_seeds,storage_check)
     from .fullstate import decode_leaf_packet
-    from .source_projection import config_digest
+    from .source_projection import config_digest,reset_extension_witness
     from .numerical_proposal import lifecycle_fixtures
     res,lim=c['resources'],c['limits']
     cap=res['artifact_bytes']; snapcap=res['snapshot_bytes']
@@ -966,12 +1042,13 @@ def read_native_attempt(root,out,auth,c):
     artifacts=p['artifacts']
     names={'model.json','identity.json','N1.json','N2.json','N3.json','N4_gae.json','operations.jsonl','seed_receipt.json'}
     for phase in ('N4','N5'):
-        names.update(phase+x for x in ('_initial.leaf','_frozen.leaf','_continuity.json','_rollout.json'))
+        names.update(phase+x for x in ('_initial.leaf','_frozen.leaf','_continuity.json','_rollout.json','_reset_geometry.json'))
     for i in range(8):
         names.update(('N1_%02d_start.leaf'%i,'N1_%02d_pair.json'%i,'N1_%02d_replay.json'%i,'N2_%02d_pair.json'%i))
         names.update('N2_%02d_%s.leaf'%(i,k) for k in ('original','instrumented','original_view','instrumented_view'))
     for i in range(12):
-        names.update(('N3_%02d_terminal.leaf'%i,'N3_%02d_precheck.json'%i,'N3_%02d_pair.json'%i))
+        names.update(('N3_%02d_terminal.leaf'%i,'N3_%02d_precheck.json'%i,'N3_%02d_pair.json'%i,
+                      'N3_%02d_start.leaf'%i,'N3_%02d_successor.leaf'%i))
     require(set(artifacts)==names,'artifact inventory')
     actual={x.name for x in out.iterdir()}
     require(actual==names|{'attempt.json','dispatch.json','producer.json','worker.log','reader.log','gpu.jsonl'},'unexpected/missing artifacts')
@@ -988,6 +1065,7 @@ def read_native_attempt(root,out,auth,c):
     require(len(model['rows'])==29 and model['compiled_schema_pass'] is True and ident['model_copy']['match'] is True,'model witness')
     require(config_digest(ident['config'])==c['config_sha256']==ident['config_sha256']
             and ident['projection_sha256']==c['projection_sha256'],'source/config identity')
+    require(ident['reset_projection']==reset_extension_witness(c['projection_sha256']),'reset projection identity')
     from .model_binding import collision_source_witness,solver_source_witness
     solver=ident['solver_adapter'];solver_source=solver_source_witness(root,c)
     require(all(solver.get(k)==v for k,v in solver_source.items()) and solver['mode']=='LF0_CPU_STYLE_NEWTON_SEARCH_V1'
@@ -1009,7 +1087,9 @@ def read_native_attempt(root,out,auth,c):
         require(doc('N1_%02d_pair.json'%i)==row,'N1 per-fixture evidence')
         require(row['acceleration_report']==reset_acceleration_report(np,row['cpu'],row['device'],lim),'N1 acceleration report replay')
         require(row['contact_valid'] is True and row['observation_shapes']==[[103],[216]],'N1 reset validity')
-        require(doc('N1_%02d_replay.json'%i)==replay_reset_pair(np,row['cpu'],row['device'],model,lim),'N1 independent replay receipt')
+        replay=replay_reset_pair(np,row['cpu'],row['device'],model,lim)
+        replay['reset_geometry']=replay_reset_geometry(np,row['reset_geometry'],row['device']['qpos'],model,lim)
+        require(doc('N1_%02d_replay.json'%i)==replay,'N1 independent replay receipt')
         require(row['start_packet']=='N1_%02d_start.leaf'%i,'N1 start packet name')
         _,start=decode_leaf_packet(np,raw(row['start_packet']))
         for k in ('qpos','qvel','ctrl','act','time','qacc_warmstart','qacc','qacc_smooth','efc_J','efc_force','qfrc_constraint'):
@@ -1022,7 +1102,10 @@ def read_native_attempt(root,out,auth,c):
                 require(np.array_equal(a,np.asarray(contact[key],dtype=a.dtype)),'N1 actual contact '+key)
         active=np.flatnonzero(start['.contact.dist']<start['.contact.includemargin']).tolist()
         require(active==[x['id'] for x in row['device']['contacts']],'N1 active slot coverage')
-        q=np.asarray(row['device']['qpos'],dtype=np.float32);v=np.asarray(row['device']['qvel'],dtype=np.float32)
+        feet=model['reset_geometry']['ids'][1:]
+        replay_reset_geometry(np,row['reset_geometry'],start['.qpos'],model,lim,
+                              centers=start['.geom_xpos'][feet],rotations=start['.geom_xmat'][feet])
+        q=np.asarray(row['reset_geometry']['sampled_qpos'],dtype=np.float32);v=np.asarray(row['device']['qvel'],dtype=np.float32)
         neutral=np.asarray(model['neutral'],dtype=np.float32)
         scale=row['fixture_scale']
         if scale is not None:
@@ -1074,7 +1157,15 @@ def read_native_attempt(root,out,auth,c):
             a=terminal['.'+k]
             require(np.array_equal(a,np.asarray(row['terminal'][k],dtype=a.dtype)),'N3 terminal packet '+k)
         require(row['fixture']==lifecycle_fixtures()[i] and row['seed']==c['seeds']['N3'][i],'N3 fixture identity')
-        n3resets+=int(replay_lifecycle_fixture(row,c['stage'],c['tier'],terms,lim)['fresh_reset'])
+        fresh=replay_lifecycle_fixture(row,c['stage'],c['tier'],terms,lim)['fresh_reset']
+        n3resets+=int(fresh)
+        for label,meta,w in (('start','before',row['reset_geometry']),('successor','successor',row['successor_reset_geometry'])):
+            _,reset=decode_leaf_packet(np,raw('N3_%02d_%s.leaf'%(i,label)))
+            require(np.array_equal(reset['.qpos'],np.asarray(row[meta]['qpos'],dtype=reset['.qpos'].dtype)),'N3 reset packet identity')
+            if label=='start' or fresh:
+                feet=model['reset_geometry']['ids'][1:]
+                replay_reset_geometry(np,w,reset['.qpos'],model,lim,centers=reset['.geom_xpos'][feet],rotations=reset['.geom_xmat'][feet])
+            else:require(w is None,'N3 live reset witness')
         replay_target(np,row['action'],row['terminal']['ctrl'],model,lim)
         replay_raw_reward(row['raw_terms'],row['reward_terms'],ident['config']['reward_config']['scales'],lim)
     require(counts['N3']['resets']==n3resets,'N3 reset count')
@@ -1082,6 +1173,15 @@ def read_native_attempt(root,out,auth,c):
     for phase,lanes in (('N4',16),('N5',8192)):
         initial=phase+'_initial.leaf'; frozen=phase+'_frozen.leaf'
         header,arrays=decode_leaf_packet(np,raw(initial))
+        def env_leaf(suffix):
+            found=[a for k,a in arrays.items() if k.startswith("['environment']") and k.endswith(suffix)]
+            require(len(found)==1,'initial reset leaf '+suffix)
+            return found[0]
+        w={k:env_leaf("['lf0_reset_geometry']['"+k+"']") for k in ('sampled_qpos','before_clearance','delta_z','after_clearance','centers','rotations','load_bw','valid')}
+        feet=model['reset_geometry']['ids'][1:]
+        reset_report=replay_reset_geometry(np,w,env_leaf('.data.qpos'),model,lim,
+            centers=env_leaf('.data.geom_xpos')[:,feet],rotations=env_leaf('.data.geom_xmat')[:,feet])
+        require(reset_report['resets']==lanes,'initial reset geometry coverage')
         h2,fa=decode_leaf_packet(np,raw(frozen))
         expected={k for k in arrays if any(k.startswith("['"+p+"']") for p in ('params','optimizer','normalizer','sgd_key','env_steps','optimizer_updates','rollouts'))}
         require(set(fa)==expected and all(arrays[k].dtype==fa[k].dtype and arrays[k].shape==fa[k].shape
@@ -1118,9 +1218,12 @@ def read_native_attempt(root,out,auth,c):
             require(net['rows']==512 and net['gae_lanes']==16 and net['logprob_max_error']<=lim['logprob_abs']
                     and net['critic_max_error']<=lim['critic_abs'],'independent network replay')
             results['network']=net
+            closed=np.asarray([r['extras']['lf0_closed'] for r in rows],dtype=bool).reshape(lanes,32)
             del rows
         else:
             report=read_compact_evidence(path,rec,stage=c['stage'],tier=c['tier'],lanes=lanes,unroll=32,max_bytes=cap)
+            closed=np.asarray([r['meta']['lf0_closed'] for r in doc(path.name)],dtype=bool).T
+        require(replay_fresh_reset_geometry(np,doc(phase+'_reset_geometry.json'),closed,lim)==report['fresh_resets'],'fresh reset geometry reconciliation')
         a=counts[phase]
         require(a['control_transitions']==report['rows'] and a['resets']==report['initial_resets']+report['fresh_resets']
                 and a['integrations']==report['physics_integrations'] and a['forwards']==report['logical_forwards'],'rollout count reconciliation')

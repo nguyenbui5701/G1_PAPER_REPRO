@@ -24,8 +24,9 @@ from .qualification_reader import write_gae_evidence,read_fullstate
 BRANCH='research/iarl-foundation-first'
 RETIRED_OUT='m463_runs/lf0_integrated_native'
 RETIRED_R2_OUT='m463_runs/lf0_integrated_native_r2'
-OUT='m463_runs/lf0_integrated_native_r3'
-ATTEMPT_NAMESPACES=(RETIRED_OUT,RETIRED_R2_OUT,OUT)
+RETIRED_R3_OUT='m463_runs/lf0_integrated_native_r3'
+OUT='m463_runs/lf0_integrated_native_r4'
+ATTEMPT_NAMESPACES=(RETIRED_OUT,RETIRED_R2_OUT,RETIRED_R3_OUT,OUT)
 CONTRACT='docs/research_rules/LF0_NATIVE_CONTRACT.json'
 SEAL='docs/research_rules/LF0_NATIVE_STATIC_SEAL.json'
 AUTH='docs/research_rules/LF0_NATIVE_OWNER_GO.json'
@@ -435,7 +436,7 @@ def load_native(root,c):
     out=root/OUT
     require(exact_json(file_bytes(out/'dispatch.json',65536))==dict(pid=os.getpid(),authorization=auth)
             and exact_json(file_bytes(out/'attempt.json',65536))==dict(authorization=auth,supervisor_pid=os.getppid()),'live native dispatch claim')
-    from .source_projection import prepare_native_source,project_fixture_joystick,config_digest
+    from .source_projection import prepare_native_source,project_fixture_joystick,project_geometry_reset,config_digest
     from .model_binding import collision_source_witness,solver_source_witness
     collision_source_witness(root,c)
     solver_source_witness(root,c)
@@ -447,6 +448,9 @@ def load_native(root,c):
     raw=Path(prepared['source_path']).read_bytes()
     projected=project_fixture_joystick(raw)
     require(sha(projected.encode())==c['projection_sha256'],'fixture projection digest')
+    projected=project_geometry_reset(projected)
+    reset_projection=dict(base_projection_sha256=c['projection_sha256'],
+                          effective_projection_sha256=sha(projected.encode()),mode='LF0_GEOMETRY_ROOT_Z_V1')
     for name,row in c['extra_modules'].items():
         p=(root.parent/row['path']).resolve()
         require(p.is_relative_to(root.parent) and file_witness(p,row['sha256'])['status']=='MATCH','extra source '+name)
@@ -493,14 +497,14 @@ def load_native(root,c):
     cls=bound_class(ns['LF0Joystick'],jax,jp,mj,mjx,support,c['stage'],c['tier'],
                     asset_root=prepared['asset_root'],base_env_cls=mjx_env.MjxEnv,
                     mjx_forward_module=forward,expected_config_sha256=c['config_sha256'],
-                    qualification_only=True,raw_trace=True)
+                    qualification_only=True,raw_trace=True,reset_limits=c['limits'])
     env=cls(config=config)
     from .model_binding import compare_model_copies
     model_copy=compare_model_copies(np,env.mj_model,env.mjx_model)
     return dict(model_copy=model_copy,env=env,jax=jax,jp=jp,np=np,mj=mj,mjx=mjx,support=support,forward=forward,
                 types=types,networks=networks,losses=losses,stats=stats,specs=specs,optax=optax,
                 projection_sha256=c['projection_sha256'],config_sha256=c['config_sha256'],
-                boot=boot,nvcc=shim_receipt)
+                boot=boot,nvcc=shim_receipt,reset_projection=reset_projection)
 
 
 class OperationLedger:
@@ -584,7 +588,7 @@ def native_phases(api,c,out,ledger):
     from .fullstate import TypedLeafSerializer,write_snapshot,verify_device_roundtrip,leaf_packet
     from .scratch_ppo import make_learner
     from .qualification_reader import (write_rollout_evidence,write_compact_evidence,
-                                       replay_reset_pair,reset_acceleration_report)
+                                       replay_reset_pair,reset_acceleration_report,replay_reset_geometry)
     env,jax,jp,np,mj,mjx=(api[k] for k in ('env','jax','jp','np','mj','mjx'))
     limits,res=c['limits'],c['resources']
     cap=res['artifact_bytes']; snapcap=res['snapshot_bytes']
@@ -595,7 +599,8 @@ def native_phases(api,c,out,ledger):
     artifacts['identity.json']=save_json(out,'identity.json',dict(config_sha256=api['config_sha256'],
             projection_sha256=api['projection_sha256'],config=env._config.to_dict(),
             reward_terms=reward_terms,boot=api['boot'],nvcc=api['nvcc'],model_copy=api['model_copy'],
-            collision_adapter=api['collision_adapter'],solver_adapter=api['solver_adapter']),cap)
+            collision_adapter=api['collision_adapter'],solver_adapter=api['solver_adapter'],
+            reset_projection=api['reset_projection']),cap)
     ledger.start('N1')
     starts=[]; rows=[]
     for i,seed in enumerate(c['seeds']['N1']):
@@ -608,7 +613,8 @@ def native_phases(api,c,out,ledger):
                         np.asarray(state.data.qpos),np.asarray(state.data.qvel)),lambda _:None)
         row=dict(index=i,seed=seed,fixture_scale=scale,cpu=cpu,device=device,start_packet=name,
                  contact_valid=bool(state.info['lf0_contact_valid']),
-                 observation_shapes=[list(state.obs[k].shape) for k in ('state','privileged_state')])
+                 observation_shapes=[list(state.obs[k].shape) for k in ('state','privileged_state')],
+                 reset_geometry=jax.tree_util.tree_map(lambda x:np.asarray(x).tolist(),state.info['lf0_reset_geometry']))
         # Persist both raw sides before any numerical parity rejection.
         row['acceleration_report']=reset_acceleration_report(np,cpu,device,limits)
         pair_name='N1_%02d_pair.json'%i
@@ -616,6 +622,7 @@ def native_phases(api,c,out,ledger):
         require(row['observation_shapes']==[[103],[216]],'N1 observation layout')
         require(row['contact_valid'],'N1 reset contact validity')
         replay=replay_reset_pair(np,cpu,device,model,limits)
+        replay['reset_geometry']=replay_reset_geometry(np,row['reset_geometry'],device['qpos'],model,limits)
         replay_name='N1_%02d_replay.json'%i
         artifacts[replay_name]=save_json(out,replay_name,replay,cap)
         rows.append(row);starts.append(state.data)
@@ -654,6 +661,9 @@ def native_phases(api,c,out,ledger):
     plan=transition_cases(c['stage'],c['tier'])[0]
     for i,(fixture,seed) in enumerate(zip(lifecycle_fixtures(),c['seeds']['N3'])):
         state=ledger.call('reset',1,lambda:env.reset(jax.random.PRNGKey(seed)),jax.block_until_ready)
+        start_name='N3_%02d_start.leaf'%i
+        artifacts[start_name]=save_packet(out,start_name,jax,np,state.data,snapcap)
+        require(bool(state.info['lf0_reset_geometry']['valid']) and bool(state.info['lf0_contact_valid']),'N3 initial reset geometry')
         info=dict(state.info)
         ass=dict(info['lf0_assignment'],kind=jp.int32(1),slot=jp.int32(0),
                  plan=jp.asarray(plan,dtype=jp.int32),tick=jp.int32(fixture['assignment_tick']))
@@ -687,6 +697,9 @@ def native_phases(api,c,out,ledger):
             successor,key_after,ep=ledger.call('reset',1,lambda:fresh_boundary(jax,jp,env.reset,terminal,key,
                                    jp.int32(0),jp.array(True)),jax.block_until_ready)
         else:successor,key_after,ep=terminal,key,jp.int32(0)
+        successor_name='N3_%02d_successor.leaf'%i
+        artifacts[successor_name]=save_packet(out,successor_name,jax,np,successor.data,snapcap)
+        if closed:require(bool(successor.info['lf0_reset_geometry']['valid']) and bool(successor.info['lf0_contact_valid']),'N3 fresh reset geometry')
         def meta(s):
             return dict(command=np.asarray(s.info['command']).tolist(),
                         used_command=np.asarray(s.info['lf0_used_command']).tolist(),
@@ -703,11 +716,15 @@ def native_phases(api,c,out,ledger):
                  action=np.asarray(action).tolist(),reward=float(terminal.reward),
                  reward_terms={k:float(v) for k,v in terminal.metrics.items() if k.startswith('reward/')},
                  raw_terms={k:float(v) for k,v in terminal.info['lf0_reward_raw'].items()},
-                 reset_key_before=np.asarray(key).tolist(),reset_key_after=np.asarray(key_after).tolist())
+                 reset_key_before=np.asarray(key).tolist(),reset_key_after=np.asarray(key_after).tolist(),
+                 reset_geometry=jax.tree_util.tree_map(lambda x:np.asarray(x).tolist(),state.info['lf0_reset_geometry']),
+                 successor_reset_geometry=jax.tree_util.tree_map(lambda x:np.asarray(x).tolist(),successor.info['lf0_reset_geometry']) if closed else None)
         name='N3_%02d_pair.json'%i
         artifacts[name]=save_json(out,name,rec,cap)
         from .qualification_reader import replay_lifecycle_fixture
         replay_lifecycle_fixture(rec,c['stage'],c['tier'],reward_terms,limits)
+        replay_reset_geometry(np,rec['reset_geometry'],rec['before']['qpos'],model,limits)
+        if closed:replay_reset_geometry(np,rec['successor_reset_geometry'],rec['successor']['qpos'],model,limits)
         from .qualification_reader import replay_raw_reward
         replay_raw_reward(rec['raw_terms'],rec['reward_terms'],env._config.reward_config.scales.to_dict(),limits)
         records.append(rec)
@@ -748,6 +765,16 @@ def native_phases(api,c,out,ledger):
             artifacts[name]=save_json(out,name,result['gae'],cap)
         else:
             artifacts[name]=write_compact_evidence(out/name,np,result['data'],lanes=lanes,unroll=32,max_bytes=cap)
+        ex=result['data'].extras['state_extras']
+        closed=np.asarray(ex['lf0_closed'],dtype=bool)
+        clearance=np.asarray(ex['lf0_reset_clearance']);load=np.asarray(ex['lf0_reset_load']);valid=np.asarray(ex['lf0_reset_valid'])
+        records=[]
+        for t in range(32):
+            lanes_reset=np.flatnonzero(closed[:,t])
+            records.append(dict(tick=t,lanes=lanes_reset.tolist(),clearance=clearance[lanes_reset,t].tolist(),
+                                load_bw=load[lanes_reset,t].tolist(),valid=valid[lanes_reset,t].tolist()))
+        name=phase+'_reset_geometry.json'
+        artifacts[name]=save_json(out,name,records,cap)
         del result,restored,witness,init,collect,initialize,audit,serializer
         ledger.finish()
     return artifacts
@@ -1047,6 +1074,8 @@ def static_admission(root):
     require(not inventory['extra_modules_missing'] and inventory['extra_modules']==c['extra_modules']
             and inventory['config_sha256']==c['config_sha256']
             and inventory['fixture_projection_sha256']==c['projection_sha256'],'static target identity')
+    from .source_projection import reset_extension_witness
+    print('LF0_RESET_EXTENSION_RECEIPT '+canon(reset_extension_witness(c['projection_sha256'])).decode(),flush=True)
     seed=verify_seeds(root,c)
     print('LF0_HISTORICAL_SEED_RECEIPT '+canon(seed).decode(),flush=True)
     test_paths=sorted((root/'research'/'locomotion_foundation').glob('test_*.py'))

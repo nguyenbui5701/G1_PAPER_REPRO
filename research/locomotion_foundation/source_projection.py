@@ -191,3 +191,25 @@ def review_installed():
 
 if __name__ == '__main__':
     print(json.dumps(review_installed(), sort_keys=True, indent=2))
+
+
+# R4 extension is applied only AFTER the frozen base projection is verified.
+# It does not replace the contract's baseline projection digest.
+def project_geometry_reset(source):
+    old='    data = mjx_env.init(self.mjx_model, qpos=qpos, qvel=qvel, ctrl=qpos[7:])'
+    source=replace_unique(source,old,'    qpos, reset_geometry = self._lf0_align_reset(qpos)\n'+old)
+    source=replace_unique(source,'    info = {\n','    reset_geometry = self._lf0_reset_geometry(data, reset_geometry, reset_load)\n    info = {\n')
+    source=replace_unique(source,'        "lf0_assignment": assignment,','        "lf0_assignment": assignment,\n        "lf0_reset_geometry": reset_geometry,')
+    ast.parse(source)
+    compile(source,'<held-lf0-r4-reset-extension>','exec')
+    return source
+
+
+def reset_extension_witness(base_digest):
+    prepared=prepare_native_source()
+    base=project_fixture_joystick(Path(prepared['source_path']).read_bytes())
+    if hashlib.sha256(base.encode()).hexdigest()!=base_digest:
+        raise ValueError('LF0 R4 base projection drift')
+    return dict(base_projection_sha256=base_digest,
+                effective_projection_sha256=hashlib.sha256(project_geometry_reset(base).encode()).hexdigest(),
+                mode='LF0_GEOMETRY_ROOT_Z_V1')
