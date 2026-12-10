@@ -55,7 +55,7 @@ def make_learner(jax,jp,optax,networks,losses,stats,specs, *, qualification_only
 
     minibatch=jax.jit(minibatch)
 
-    def audit_rollout(state, collect, *, gae_lanes=()):
+    def audit_rollout(state, collect, *, gae_lanes=(), behavior_capture=None):
         """Transactional host candidate: original state is returned only by caller.
         
         collect(env, policy, key) must return (next_env, data, witness).
@@ -96,7 +96,25 @@ def make_learner(jax,jp,optax,networks,losses,stats,specs, *, qualification_only
             raise ValueError('postprocess identity')
         logits=network.policy_network.apply(state['normalizer'],state['params'].policy,data.observation)
         behavior=network.parametric_action_distribution.log_prob(logits,raw)
-        if not bool(jp.all(jp.abs(behavior-logp)<=1e-4)):
+        # Retain the original stacked gate, never substitute a more favorable replay.
+        if qualification_only and behavior_capture is not None:
+            del logits
+            # Same per-tick batch shape as original inference; no RNG or physics.
+            matched=[]
+            for t in range(unroll):
+                obs_t=jax.tree_util.tree_map(lambda x:x[:,t],data.observation)
+                logits_t=network.policy_network.apply(state['normalizer'],state['params'].policy,obs_t)
+                matched.append(network.parametric_action_distribution.log_prob(logits_t,raw[:,t]))
+            matched=jp.stack(matched,axis=1)
+            # Capture before either numerical gate raises. All rows, bounded binary.
+            independent_pass=behavior_capture(data,behavior,matched)
+            if not bool(jp.all(jp.abs(behavior-logp)<=1e-4)):
+                raise ValueError('behavior logprob identity')
+            if not bool(jp.all(jp.abs(matched-logp)<=1e-4)):
+                raise ValueError('matched per-tick behavior logprob identity')
+            if independent_pass is not True:
+                raise ValueError('independent behavior logprob identity')
+        elif not bool(jp.all(jp.abs(behavior-logp)<=1e-4)):
             raise ValueError('behavior logprob identity')
         trunc=data.extras['state_extras']['truncation']
         if not bool(jp.all((trunc==0)|(trunc==1))) or not bool(jp.all((data.discount==0)|(data.discount==1))) or not bool(jp.all((trunc==0)|(data.discount==0))):

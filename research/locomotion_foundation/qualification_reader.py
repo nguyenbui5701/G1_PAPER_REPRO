@@ -773,6 +773,85 @@ def replay_reset_pair(np,cpu,device,model,limits):
                 cross_world_jacobian_max_error=peak_world_j,cross_world_contact_force_max_error=peak_world_force)
 
 
+def replay_behavior_packet(np,arrays,packet,lanes,unroll,limits):
+    """All lane/tick rows; independent float64 Actor and density in bounded chunks.
+
+    The two native replay arrays are actual stored values, not regenerated GPU
+    logits. Nonfinite values are explicitly masked (never eligible to PASS).
+    """
+    shapes=dict(obs=(lanes,unroll,103),raw=(lanes,unroll,29),action=(lanes,unroll,29),
+                delivered=(lanes,unroll),stacked=(lanes,unroll),matched=(lanes,unroll),
+                stacked_finite=(lanes,unroll),matched_finite=(lanes,unroll))
+    if set(packet)!=set(shapes):raise ValueError('behavior packet inventory')
+    for k,shape in shapes.items():
+        a=packet[k]
+        dtype=np.bool_ if k.endswith('_finite') else np.float32
+        if a.shape!=shape or a.dtype!=dtype or not np.isfinite(a).all():raise ValueError('behavior packet '+k)
+    for key in ('stacked','matched'):
+        if np.any(packet[key][~packet[key+'_finite']]!=0):raise ValueError('behavior finite mask')
+    obs=packet['obs'].reshape(-1,103);raw=packet['raw'].reshape(-1,29)
+    action=packet['action'].reshape(-1,29);delivered=packet['delivered'].reshape(-1)
+    mean=np.asarray(arrays["['normalizer'].mean['state']"],dtype=np.float64)
+    std=np.asarray(arrays["['normalizer'].std['state']"],dtype=np.float64)
+    if mean.shape!=(103,) or std.shape!=(103,) or not np.isfinite(mean).all() or not np.isfinite(std).all() or np.any(std<=0):
+        raise ValueError('behavior normalizer')
+    layers=[]
+    sizes=(103,512,256,64,58)
+    for i,(n,k) in enumerate(zip(sizes,sizes[1:])):
+        prefix="['params'].policy['params']['hidden_"+str(i)+"']"
+        w=np.asarray(arrays[prefix+"['kernel']"],dtype=np.float64);b=np.asarray(arrays[prefix+"['bias']"],dtype=np.float64)
+        if w.shape!=(n,k) or b.shape!=(k,) or not np.isfinite(w).all() or not np.isfinite(b).all():raise ValueError('behavior weights')
+        layers.append((w,b))
+    ref=np.empty(lanes*unroll,dtype=np.float64)
+    action_error=0.
+    for begin in range(0,len(ref),8192):
+        sl=slice(begin,min(begin+8192,len(ref)))
+        x=(obs[sl].astype(np.float64)-mean)/std
+        for i,(w,b) in enumerate(layers):
+            x=x@w+b
+            if i!=len(layers)-1:x=x*np.exp(-np.logaddexp(0.,-x))
+        loc,scale=np.split(x,2,axis=-1);scale=np.logaddexp(0.,scale)+.001
+        z=raw[sl].astype(np.float64)
+        ref[sl]=np.sum(-.5*((z-loc)/scale)**2-.5*math.log(2*math.pi)-np.log(scale)
+                        -2*(math.log(2)-z-np.logaddexp(0.,-2*z)),axis=-1)
+        action_error=max(action_error,float(np.max(np.abs(np.tanh(z)-action[sl]))))
+    if not np.isfinite(ref).all():raise ValueError('behavior independent nonfinite')
+    tol=limits['logprob_abs']
+    result=dict(rows=len(ref),action_max_error=action_error,action_domain=bool(np.all(np.abs(action)<=1)))
+    masks=[]
+    for key,v,finite in (('stacked',packet['stacked'].reshape(-1),packet['stacked_finite'].reshape(-1)),
+                         ('matched',packet['matched'].reshape(-1),packet['matched_finite'].reshape(-1)),
+                         ('independent',ref,np.ones(len(ref),dtype=bool))):
+        err=np.abs(v.astype(np.float64)-delivered)
+        bad=(~finite)|(err>tol);masks.append(bad)
+        ids=np.flatnonzero(bad)
+        result[key]=dict(nonfinite=int((~finite).sum()),violations=len(ids),
+            max_error=float(err[finite].max()) if np.any(finite) else None,
+            p99_error=float(np.percentile(err[finite],99)) if np.any(finite) else None,
+            first_failures=[[int(i//unroll),int(i%unroll)] for i in ids[:8]])
+    # Full IDs are derivable from the packet for native contexts, independent
+    # replay is deterministic for all rows. Persist the union as integer flat IDs.
+    result['invalid_flat_ids']=np.flatnonzero(masks[0]|masks[1]|masks[2]).tolist()
+    result['pass']=bool(not result['invalid_flat_ids'] and result['action_domain'] and action_error<=limits['action_abs'])
+    return result
+
+
+def reset_distribution_summary(np,sampled,effective,index,neutral):
+    """Descriptive, not a new scientific threshold or native admission waiver."""
+    a=np.asarray(sampled,dtype=np.float64);b=np.asarray(effective,dtype=np.float64);i=np.asarray(index)
+    n=np.asarray(neutral,dtype=np.float32).astype(np.float64)
+    if a.ndim!=2 or a.shape[1]!=29 or b.shape!=a.shape or i.shape!=(len(a),) or n.shape!=(29,) or not np.isfinite(a).all() or not np.isfinite(b).all() or i.dtype.kind not in 'iu' or np.any((i<0)|(i>8)):
+        raise ValueError('reset distribution shape')
+    va=a.var(axis=0) if len(a) else np.zeros(29);vb=b.var(axis=0) if len(b) else np.zeros(29)
+    return dict(lanes=len(a),candidate_counts=np.bincount(i,minlength=9).tolist(),
+        unchanged=int(np.count_nonzero(np.all(a==b,axis=1))),neutral=int(np.count_nonzero(np.all(b==n,axis=1))),
+        sampled_joint_variance=va.tolist(),effective_joint_variance=vb.tolist(),
+        variance_retained=float(vb.sum()/va.sum()) if va.sum()>0 else None,
+        upper_variance_retained=float(vb[12:].sum()/va[12:].sum()) if va[12:].sum()>0 else None,
+        lower_variance_retained=float(vb[:12].sum()/va[:12].sum()) if va[:12].sum()>0 else None,
+        rms_joint_correction=float(np.sqrt(np.mean((a-b)**2))) if len(a) else None)
+
+
 def replay_network_rows(np,arrays,rows,gae):
     """Independent NumPy float64 Swish MLP + NormalTanh density and critic.
 
@@ -1586,7 +1665,7 @@ def read_native_attempt(root,out,auth,c):
     artifacts=p['artifacts']
     names={'model.json','identity.json','N1.json','N2.json','N3.json','N4_gae.json','operations.jsonl','seed_receipt.json'}
     for phase in ('N4','N5'):
-        names.update(phase+x for x in ('_initial.leaf','_frozen.leaf','_continuity.json','_rollout.json','_reset_geometry.json'))
+        names.update(phase+x for x in ('_initial.leaf','_frozen.leaf','_continuity.json','_rollout.json','_reset_geometry.json','_behavior.leaf','_behavior.json'))
     for i in range(8):
         names.update(('N1_%02d_start.leaf'%i,'N1_%02d_pair.json'%i,'N1_%02d_replay.json'%i,'N2_%02d_pair.json'%i))
         names.update('N2_%02d_%s.leaf'%(i,k) for k in ('original','instrumented','original_view','instrumented_view'))
@@ -1601,7 +1680,7 @@ def read_native_attempt(root,out,auth,c):
     def raw(name):
         a=artifacts[name]
         require(type(a) is dict and set(a)=={'bytes','sha256'} and type(a['bytes']) is int and
-                0<a['bytes']<=(snapcap if name.endswith('.leaf') else cap),'artifact receipt')
+                0<a['bytes']<=(snapcap if name.endswith('.leaf') and not name.endswith('_behavior.leaf') else cap),'artifact receipt')
         return read_fullstate(out/name,a['sha256'],a['bytes'])
     def doc(name):return exact_json(raw(name))
     require(doc('seed_receipt.json')==verify_seeds(root,c),'seed reader identity')
@@ -1764,6 +1843,18 @@ def read_native_attempt(root,out,auth,c):
         results[phase+'_initial_load']=replay_initial_reset_loads(np,env_leaf('.data.contact.geom'),env_leaf('.data.contact.dist'),
             env_leaf('.data.contact.includemargin'),env_leaf('.data.efc_force'),env_leaf('.data.efc_type'),w['load_bw'],model,lim)
         replay_reset_velocity(np,w,env_leaf('.data.qvel'))
+        results[phase+'_initial_distribution']=reset_distribution_summary(np,w['sampled_qpos'][:,7:],w['pose_qpos'][:,7:],w['pose_index'],model['neutral'][7:])
+        _,bp=decode_leaf_packet(np,raw(phase+'_behavior.leaf'))
+        packet={k[2:-2]:v for k,v in bp.items() if k.startswith("['") and k.endswith("']")}
+        behavior=replay_behavior_packet(np,arrays,packet,lanes,32,lim)
+        recorded=doc(phase+'_behavior.json')
+        require(behavior['pass'] is True and recorded['pass'] is True and recorded['rows']==behavior['rows']
+                and recorded['invalid_flat_ids']==behavior['invalid_flat_ids']==[],'R13 independent behavior identity')
+        for key in ('stacked','matched'):
+            require(recorded[key]==behavior[key],'native behavior replay summary')
+        require(abs(recorded['independent']['max_error']-behavior['independent']['max_error'])<=lim['euler_abs'],'independent behavior summary')
+        require(np.array_equal(packet['obs'][:,0],env_leaf(".obs['state']")),'initial behavior observation binding')
+        results[phase+'_behavior']=behavior
         h2,fa=decode_leaf_packet(np,raw(frozen))
         expected={k for k in arrays if any(k.startswith("['"+p+"']") for p in ('params','optimizer','normalizer','sgd_key','env_steps','optimizer_updates','rollouts'))}
         require(set(fa)==expected and all(arrays[k].dtype==fa[k].dtype and arrays[k].shape==fa[k].shape
@@ -1787,6 +1878,9 @@ def read_native_attempt(root,out,auth,c):
                     and report['peak_range_error']<=lim['range_abs'],'raw rollout error')
             rows=doc(path.name)
             for row in rows:
+                i,t=row['lane'],row['index']
+                for key,value in (('obs',row['observation']['state']),('raw',row['policy_extras']['raw_action']),('action',row['action']),('delivered',row['policy_extras']['log_prob'])):
+                    require(np.array_equal(packet[key][i,t],np.asarray(value,dtype=np.float32)),'N4 behavior raw row '+key)
                 ex=row['extras'];trace=ex['lf0_substeps']['trace']
                 replay_target(np,row['action'],ex['lf0_target'],model,lim)
                 replay_raw_reward(ex['lf0_reward_raw'],ex['lf0_reward_scaled_terms'],ident['config']['reward_config']['scales'],lim)
@@ -1814,8 +1908,18 @@ def read_native_attempt(root,out,auth,c):
             del rows
         else:
             report=read_compact_evidence(path,rec,stage=c['stage'],tier=c['tier'],lanes=lanes,unroll=32,max_bytes=cap)
-            closed=np.asarray([r['meta']['lf0_closed'] for r in doc(path.name)],dtype=bool).T
-        require(replay_fresh_reset_geometry(np,doc(phase+'_reset_geometry.json'),closed,lim,model)==report['fresh_resets'],'fresh reset geometry reconciliation')
+            compact=doc(path.name)
+            closed=np.asarray([r['meta']['lf0_closed'] for r in compact],dtype=bool).T
+            for t,row in enumerate(compact):
+                require(np.array_equal(packet['obs'][:,t,9:12],np.asarray(row['command'],dtype=np.float32)),'N5 behavior command binding')
+            del compact
+        fresh=doc(phase+'_reset_geometry.json')
+        require(replay_fresh_reset_geometry(np,fresh,closed,lim,model)==report['fresh_resets'],'fresh reset geometry reconciliation')
+        sa=np.asarray([x for r in fresh for x in r['sampled_joints']],dtype=np.float32).reshape(-1,29)
+        ea=np.asarray([x for r in fresh for x in r['effective_joints']],dtype=np.float32).reshape(-1,29)
+        ix=np.asarray([x for r in fresh for x in r['pose_index']],dtype=np.int32)
+        results[phase+'_fresh_distribution']=reset_distribution_summary(np,sa,ea,ix,model['neutral'][7:])
+        del packet,bp,fresh
         a=counts[phase]
         require(a['control_transitions']==report['rows'] and a['resets']==report['initial_resets']+report['fresh_resets']
                 and a['integrations']==report['physics_integrations'] and a['forwards']==report['logical_forwards'],'rollout count reconciliation')

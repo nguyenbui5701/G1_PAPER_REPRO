@@ -33,8 +33,9 @@ RETIRED_R8_OUT='m463_runs/lf0_integrated_native_r8'
 RETIRED_R9_OUT='m463_runs/lf0_integrated_native_r9'
 RETIRED_R10_OUT='m463_runs/lf0_integrated_native_r10'
 RETIRED_R11_OUT='m463_runs/lf0_integrated_native_r11'
-OUT='m463_runs/lf0_integrated_native_r12'
-ATTEMPT_NAMESPACES=(RETIRED_OUT,RETIRED_R2_OUT,RETIRED_R3_OUT,RETIRED_R4_OUT,RETIRED_R5_OUT,RETIRED_R6_OUT,RETIRED_R7_OUT,RETIRED_R8_OUT,RETIRED_R9_OUT,RETIRED_R10_OUT,RETIRED_R11_OUT,OUT)
+RETIRED_R12_OUT='m463_runs/lf0_integrated_native_r12'
+OUT='m463_runs/lf0_integrated_native_r13'
+ATTEMPT_NAMESPACES=(RETIRED_OUT,RETIRED_R2_OUT,RETIRED_R3_OUT,RETIRED_R4_OUT,RETIRED_R5_OUT,RETIRED_R6_OUT,RETIRED_R7_OUT,RETIRED_R8_OUT,RETIRED_R9_OUT,RETIRED_R10_OUT,RETIRED_R11_OUT,RETIRED_R12_OUT,OUT)
 CONTRACT='docs/research_rules/LF0_NATIVE_CONTRACT.json'
 SEAL='docs/research_rules/LF0_NATIVE_STATIC_SEAL.json'
 AUTH='docs/research_rules/LF0_NATIVE_OWNER_GO.json'
@@ -829,7 +830,50 @@ def native_phases(api,c,out,ledger):
         def frozen(s):
             return {k:s[k] for k in ('params','optimizer','normalizer','sgd_key','env_steps','optimizer_updates','rollouts')}
         before=sha(leaf_packet(jax,np,frozen(restored),snapcap))
-        result=audit(restored,collect,gae_lanes=tuple(range(16)) if raw else ())
+        def behavior_capture(data,stacked,matched):
+            from .qualification_reader import replay_behavior_packet
+            def clean(x):
+                a=np.asarray(x)
+                finite=np.isfinite(a)
+                return np.where(finite,a,0.),finite
+            s,sf=clean(stacked);m,mf=clean(matched)
+            packet=dict(obs=np.asarray(data.observation['state']),raw=np.asarray(data.extras['policy_extras']['raw_action']),
+                action=np.asarray(data.action),delivered=np.asarray(data.extras['policy_extras']['log_prob']),
+                stacked=s,matched=m,stacked_finite=sf,matched_finite=mf)
+            name=phase+'_behavior.leaf'
+            artifacts[name]=save_packet(out,name,jax,np,packet,cap)
+            name=phase+'_rollout.json'
+            if raw:
+                artifacts[name]=write_rollout_evidence(out/name,data,lanes=lanes,unroll=32,max_bytes=cap)
+            else:
+                artifacts[name]=write_compact_evidence(out/name,np,data,lanes=lanes,unroll=32,max_bytes=cap)
+            ex=data.extras['state_extras']
+            closed=np.asarray(ex['lf0_closed'],dtype=bool)
+            clearance=np.asarray(ex['lf0_reset_clearance']);load=np.asarray(ex['lf0_reset_load']);valid=np.asarray(ex['lf0_reset_valid'])
+            sampled=np.asarray(ex['lf0_reset_sampled_base_twist'])
+            sampled_joint=np.asarray(ex['lf0_reset_sampled_joint_max'])
+            effective=np.asarray(ex['lf0_reset_max_abs_qvel'])
+            records=[]
+            for t in range(32):
+                lanes_reset=np.flatnonzero(closed[:,t])
+                records.append(dict(tick=t,lanes=lanes_reset.tolist(),clearance=clearance[lanes_reset,t].tolist(),
+                                    load_bw=load[lanes_reset,t].tolist(),valid=valid[lanes_reset,t].tolist(),
+                                    sampled_base_twist=sampled[lanes_reset,t].tolist(),
+                                    sampled_joint_max=sampled_joint[lanes_reset,t].tolist(),
+                                    max_abs_qvel=effective[lanes_reset,t].tolist()))
+            for rec in records:
+                t=rec['tick'];ids=rec['lanes']
+                for k in ('sampled_joints','effective_joints','pose_index','pose_gaps','support_margin'):
+                    rec[k]=np.asarray(ex['lf0_reset_'+k])[ids,t].tolist()
+            name=phase+'_reset_geometry.json'
+            artifacts[name]=save_json(out,name,records,cap)
+            pairs,_=jax.tree_util.tree_flatten_with_path(dict(params=restored['params'],normalizer=restored['normalizer']))
+            weights={jax.tree_util.keystr(k):np.asarray(v) for k,v in pairs}
+            report=replay_behavior_packet(np,weights,packet,lanes,32,limits)
+            name=phase+'_behavior.json'
+            artifacts[name]=save_json(out,name,report,cap)
+            return report['pass']
+        result=audit(restored,collect,gae_lanes=tuple(range(16)) if raw else (),behavior_capture=behavior_capture)
         after=sha(leaf_packet(jax,np,frozen(restored),snapcap))
         require(before==after,'ZERO SGD frozen state changed')
         name=phase+'_frozen.leaf'
@@ -839,33 +883,9 @@ def native_phases(api,c,out,ledger):
         artifacts[name]=save_json(out,name,dict(initial_snapshot=receipt,before=before,after=after,
                         device_exact=witness['exact'],device_leaves=witness['leaves'],
                         optimizer_updates=0,committed_training_transitions=0),cap)
-        name=phase+'_rollout.json'
         if raw:
-            artifacts[name]=write_rollout_evidence(out/name,result['data'],lanes=lanes,unroll=32,max_bytes=cap)
             name=phase+'_gae.json'
             artifacts[name]=save_json(out,name,result['gae'],cap)
-        else:
-            artifacts[name]=write_compact_evidence(out/name,np,result['data'],lanes=lanes,unroll=32,max_bytes=cap)
-        ex=result['data'].extras['state_extras']
-        closed=np.asarray(ex['lf0_closed'],dtype=bool)
-        clearance=np.asarray(ex['lf0_reset_clearance']);load=np.asarray(ex['lf0_reset_load']);valid=np.asarray(ex['lf0_reset_valid'])
-        sampled=np.asarray(ex['lf0_reset_sampled_base_twist'])
-        sampled_joint=np.asarray(ex['lf0_reset_sampled_joint_max'])
-        effective=np.asarray(ex['lf0_reset_max_abs_qvel'])
-        records=[]
-        for t in range(32):
-            lanes_reset=np.flatnonzero(closed[:,t])
-            records.append(dict(tick=t,lanes=lanes_reset.tolist(),clearance=clearance[lanes_reset,t].tolist(),
-                                load_bw=load[lanes_reset,t].tolist(),valid=valid[lanes_reset,t].tolist(),
-                                sampled_base_twist=sampled[lanes_reset,t].tolist(),
-                                sampled_joint_max=sampled_joint[lanes_reset,t].tolist(),
-                                max_abs_qvel=effective[lanes_reset,t].tolist()))
-        for rec in records:
-            t=rec['tick'];ids=rec['lanes']
-            for k in ('sampled_joints','effective_joints','pose_index','pose_gaps','support_margin'):
-                rec[k]=np.asarray(ex['lf0_reset_'+k])[ids,t].tolist()
-        name=phase+'_reset_geometry.json'
-        artifacts[name]=save_json(out,name,records,cap)
         del result,restored,witness,init,collect,initialize,audit,serializer
         ledger.finish()
     return artifacts
