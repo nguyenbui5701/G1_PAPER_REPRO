@@ -956,7 +956,139 @@ def read_operation_ledger(raw):
 
 
 
-def replay_reset_geometry(np,witness,qpos,model,limits,*,centers=None,rotations=None):
+
+def replay_view_qpos(np,raw,view,limits):
+    """Pinned smooth.kinematics normalizes only the free-root quaternion."""
+    a=np.asarray(raw);b=np.asarray(view)
+    if a.shape!=(36,) or b.shape!=a.shape or a.dtype.kind!='f' or b.dtype.kind!='f' or not np.isfinite(a).all() or not np.isfinite(b).all():
+        raise ValueError('view qpos schema')
+    if not np.array_equal(a[:3],b[:3]) or not np.array_equal(a[7:],b[7:]):
+        raise ValueError('view non-quaternion identity')
+    q=a[3:7].astype(np.float64);actual=b[3:7].astype(np.float64)
+    norm=np.linalg.norm(q)
+    if not norm>0 or abs(norm-1)>limits['euler_abs']:
+        raise ValueError('view integrated quaternion norm')
+    expected=q/norm
+    # Float32 normalization error bound, capped by existing Euler tolerance.
+    bound=np.minimum(limits['euler_abs'],8*np.finfo(np.float32).eps*np.abs(expected))
+    if np.any(np.abs(expected-actual)>bound) or abs(np.linalg.norm(actual)-1)>limits['euler_abs']:
+        raise ValueError('view quaternion normalization')
+    return True
+
+
+def independent_self_gaps(np,centers,rotations,sizes):
+    """Independent Float64 segment closest points and SAT via box vertices."""
+    from itertools import product
+    def capsule(i,j):
+        p,q=centers[i],centers[j];r,t=rotations[i],rotations[j]
+        a,b=p-r[:,2]*sizes[i,1],p+r[:,2]*sizes[i,1]
+        c,d=q-t[:,2]*sizes[j,1],q+t[:,2]*sizes[j,1]
+        def pt(x,y,z):
+            h=z-y
+            k=np.clip(np.dot(x-y,h)/np.dot(h,h),0.,1.)
+            return np.linalg.norm(x-y-k*h)
+        values=[pt(a,c,d),pt(b,c,d),pt(c,a,b),pt(d,a,b)]
+        v,w=b-a,d-c
+        # Independently solve the 3x2 least-squares interior candidate.
+        mat=np.stack((v,-w),axis=1)
+        k,_,rank,_=np.linalg.lstsq(mat,c-a,rcond=None)
+        if rank==2 and np.all(k>=0) and np.all(k<=1):
+            values.append(np.linalg.norm(a-c+mat@k))
+        return min(values)-sizes[i,0]-sizes[j,0]
+    i,j=4,5
+    signs=np.asarray(list(product((-1.,1.),repeat=3)))
+    v=signs*sizes[i]@rotations[i].T+centers[i]
+    w=signs*sizes[j]@rotations[j].T+centers[j]
+    axes=[*rotations[i].T,*rotations[j].T]
+    axes.extend(np.cross(a,b) for a in rotations[i].T for b in rotations[j].T)
+    gaps=[]
+    for a in axes:
+        length=np.linalg.norm(a)
+        if length>1e-6:
+            x=v@(a/length);y=w@(a/length)
+            gaps.append(max(y.min()-x.max(),x.min()-y.max()))
+    return np.array([capsule(0,1),capsule(2,3),max(gaps)])
+
+
+def replay_pose_model_binding(np,model,model_copy):
+    """Bind self-collision dimensions and pair inventory to actual model-copy digests."""
+    import hashlib
+    scope=model['reset_geometry']['collision_pose'];fields=scope['model_fields']
+    expected={'geom_size','geom_type','pair_geom1','pair_geom2','pair_dim','pair_margin','pair_gap'}
+    if set(fields)!=expected:raise ValueError('reset pose model field inventory')
+    rows={r['field']:r for r in model_copy['fields']}
+    for k,v in fields.items():
+        row=rows[k];a=np.asarray(v,dtype=np.dtype(row['dtype']))
+        if list(a.shape)!=row['shape'] or not np.isfinite(a).all() or hashlib.sha256(a.tobytes()).hexdigest()!=row['sha256']:
+            raise ValueError('reset pose model digest '+k)
+    if not np.array_equal(np.asarray(fields['geom_size'])[scope['ids']],np.asarray(scope['sizes'])):
+        raise ValueError('reset pose bound sizes')
+    actual={(min(a,b),max(a,b),d) for a,b,d in zip(fields['pair_geom1'],fields['pair_geom2'],fields['pair_dim'])}
+    expected={(8,55,1),(22,71,1),(17,31,1),(0,17,3),(0,31,3)}
+    if actual!=expected or len(fields['pair_dim'])!=5 or any(fields['pair_margin']) or any(fields['pair_gap']):
+        raise ValueError('reset pose bound pairs')
+    return True
+
+
+def replay_pose_projection(np,witness,qpos,model,limits,*,actual_centers=None,actual_rotations=None):
+    """Verify selected ladder, prior rejection, and actual geometry certificates.
+
+    FK candidates are producer measurements. Reader independently checks
+    geometry arithmetic; it does not re-run FK or native collision detection.
+    """
+    scope=model['reset_geometry']['collision_pose']
+    if (scope['mode']!='LF0_COLLISION_FREE_LADDER_V1' or scope['ids']!=[8,55,22,71,17,31]
+        or scope['pairs']!=[[8,55],[22,71],[17,31]] or scope['alphas']!=[1.,.875,.75,.625,.5,.375,.25,.125,0.]
+        or scope['clearance']!=limits['euler_abs']):
+        raise ValueError('reset pose scope')
+    q=np.asarray(qpos,dtype=np.float64);shape=q.shape[:-1];eps=limits['euler_abs']
+    def arr(key,tail):
+        a=np.asarray(witness[key])
+        if a.shape!=shape+tail or a.dtype.kind not in 'fiu' or not np.isfinite(a).all():
+            raise ValueError('reset pose '+key)
+        return a
+    old=arr('sampled_qpos',(36,));p=arr('pose_qpos',(36,))
+    idx=arr('pose_index',());gaps=arr('pose_gaps',(9,3))
+    centers=arr('pose_centers',(9,6,3));rot=arr('pose_rotations',(9,6,3,3))
+    ac=arr('pose_actual_centers',(6,3));ar=arr('pose_actual_rotations',(6,3,3));ag=arr('pose_actual_gaps',(3,))
+    if idx.dtype.kind not in 'iu' or np.any(idx<0) or np.any(idx>8):
+        raise ValueError('reset pose index')
+    for key in ('pose_valid','pose_actual_valid'):
+        a=np.asarray(witness[key])
+        if a.shape!=shape or a.dtype.kind!='b' or not a.all():raise ValueError('reset pose validity')
+    if actual_centers is not None and not np.array_equal(ac,actual_centers):raise ValueError('reset actual self centers')
+    if actual_rotations is not None and not np.array_equal(ar,actual_rotations):raise ValueError('reset actual self rotations')
+    neutral=np.asarray(model['neutral'],dtype=np.float64)
+    sizes=np.asarray(scope['sizes'],dtype=np.float64)
+    if sizes.shape!=(6,3) or not np.isfinite(sizes).all() or np.any(sizes[:4,:2]<=0) or np.any(sizes[4:]<=0):
+        raise ValueError('reset pose sizes')
+    if not np.array_equal(old[...,:7],p[...,:7]) or not np.array_equal(p[...,7:],q[...,7:]):
+        raise ValueError('reset pose effective identity')
+    expected=neutral[7:]+np.asarray(scope['alphas'])[idx][...,None]*(old[...,7:]-neutral[7:])
+    if np.any(np.abs(expected-p[...,7:])>eps) or np.any(np.where((idx==0)[...,None],old[...,7:]!=p[...,7:],False)):
+        raise ValueError('reset pose contraction')
+    if np.any(np.abs(old[...,7:]-neutral[7:])>.5*np.abs(neutral[7:])+eps):
+        raise ValueError('reset sampled envelope')
+    for lane in np.ndindex(shape):
+        i=int(idx[lane]);h=gaps[lane];c=centers[lane];r=rot[lane]
+        if np.any(h[i+1:]!=0) or np.any(c[i+1:]!=0) or np.any(r[i+1:]!=0):
+            raise ValueError('reset pose unevaluated padding')
+        if np.any(np.all(h[:i]>=eps,axis=1)) or np.any(h[i]<eps):
+            raise ValueError('reset pose first feasible')
+        for k in range(i+1):
+            reconstructed=independent_self_gaps(np,c[k],r[k],sizes)
+            if np.max(np.abs(reconstructed-h[k]))>eps:
+                raise ValueError('reset pose candidate geometry')
+        shift=np.asarray([0.,0.,float(np.asarray(witness['delta_z'])[lane])])
+        if np.max(np.abs(c[i]+shift-ac[lane]))>eps or np.max(np.abs(r[i]-ar[lane]))>eps:
+            raise ValueError('reset pose final FK identity')
+        reconstructed=independent_self_gaps(np,ac[lane],ar[lane],sizes)
+        if np.max(np.abs(reconstructed-ag[lane]))>eps or np.any(reconstructed<0) or np.any(ag[lane]<0):
+            raise ValueError('reset pose actual collision')
+    return True
+
+
+def replay_reset_geometry(np,witness,qpos,model,limits,*,centers=None,rotations=None,self_centers=None,self_rotations=None):
     """Independent corner enumeration; accepts single reset or a batch.
 
     Compare actual final geom poses where present, preserve sampled joints,
@@ -981,7 +1113,9 @@ def replay_reset_geometry(np,witness,qpos,model,limits,*,centers=None,rotations=
         if a.shape!=shape+tail or not np.isfinite(a).all():
             raise ValueError('reset geometry '+name)
         return a
-    old=arr('sampled_qpos',(36,));before=arr('before_clearance',(2,))
+    if 'collision_pose' in scope:
+        replay_pose_projection(np,witness,qpos,model,limits,actual_centers=self_centers,actual_rotations=self_rotations)
+    old=arr('pose_qpos' if 'collision_pose' in scope else 'sampled_qpos',(36,));before=arr('before_clearance',(2,))
     delta=arr('delta_z',());after=arr('after_clearance',(2,))
     center=arr('centers',(2,3));rot=arr('rotations',(2,3,3))
     load=arr('load_bw',(2,))
@@ -1073,7 +1207,7 @@ def replay_reset_diagnostic(np,row,arrays,witness,model,limits):
     return True
 
 
-def replay_fresh_reset_geometry(np,records,closed,limits):
+def replay_fresh_reset_geometry(np,records,closed,limits,model=None):
     """One compact record per tick; reconcile each fresh reset lane."""
     closed=np.asarray(closed)
     if closed.ndim!=2 or closed.dtype.kind!='b' or len(records)!=closed.shape[1]:
@@ -1081,7 +1215,9 @@ def replay_fresh_reset_geometry(np,records,closed,limits):
     n=0
     for t,row in enumerate(records):
         ids=np.flatnonzero(closed[:,t]).tolist()
-        if set(row)!={'tick','lanes','clearance','load_bw','valid','sampled_base_twist','sampled_joint_max','max_abs_qvel'} or row['tick']!=t or row['lanes']!=ids:
+        keys={'tick','lanes','clearance','load_bw','valid','sampled_base_twist','sampled_joint_max','max_abs_qvel'}
+        if model is not None:keys|={'sampled_joints','effective_joints','pose_index','pose_gaps'}
+        if set(row)!=keys or row['tick']!=t or row['lanes']!=ids:
             raise ValueError('fresh reset geometry lanes')
         a=np.asarray(row['clearance'],dtype=np.float64);b=np.asarray(row['load_bw'],dtype=np.float64)
         sampled=np.asarray(row['sampled_base_twist'],dtype=np.float64)
@@ -1098,6 +1234,16 @@ def replay_fresh_reset_geometry(np,records,closed,limits):
             or np.any(np.abs(a+.004)>limits['euler_abs'])
             or np.any(a < -limits['reset_max_penetration']) or np.any(b<limits['reset_min_load_bw'])):
             raise ValueError('fresh reset geometry limits')
+        if model is not None:
+            sample=np.asarray(row['sampled_joints']);pose=np.asarray(row['effective_joints']);idx=np.asarray(row['pose_index']);gaps=np.asarray(row['pose_gaps'])
+            if not ids:
+                if any(len(row[k]) for k in ('sampled_joints','effective_joints','pose_index','pose_gaps')):raise ValueError('empty reset pose')
+            else:
+                neutral=np.asarray(model['neutral'][7:]);alphas=np.asarray(model['reset_geometry']['collision_pose']['alphas'])
+                if (sample.shape!=(len(ids),29) or pose.shape!=sample.shape or idx.shape!=(len(ids),) or idx.dtype.kind not in 'iu' or np.any(idx<0) or np.any(idx>=len(alphas)) or gaps.shape!=(len(ids),3) or not all(np.isfinite(a).all() for a in (sample,pose,gaps)) or np.any(gaps<0)):
+                    raise ValueError('fresh reset pose schema')
+                if np.any(np.abs(sample-neutral)>.5*np.abs(neutral)+limits['euler_abs']) or np.any(np.abs(pose-neutral-alphas[idx,None]*(sample-neutral))>limits['euler_abs']) or np.any(np.where((idx==0)[:,None],sample!=pose,False)):
+                    raise ValueError('fresh reset pose arithmetic')
         n+=len(ids)
     return n
 
@@ -1110,6 +1256,8 @@ def replay_raw_fresh_reset_records(rows,records,lanes,unroll):
     mapping={'clearance':'lf0_reset_clearance','load_bw':'lf0_reset_load',
              'valid':'lf0_reset_valid','sampled_base_twist':'lf0_reset_sampled_base_twist',
              'sampled_joint_max':'lf0_reset_sampled_joint_max','max_abs_qvel':'lf0_reset_max_abs_qvel'}
+    if records and 'sampled_joints' in records[0]:
+        mapping.update(sampled_joints='lf0_reset_sampled_joints',effective_joints='lf0_reset_effective_joints',pose_index='lf0_reset_pose_index',pose_gaps='lf0_reset_pose_gaps')
     for t,rec in enumerate(records):
         selected=[i for i in range(lanes) if by[(i,t)]['lf0_closed']]
         if rec['tick']!=t or rec['lanes']!=selected:
@@ -1158,7 +1306,8 @@ def replay_spatial_force(np,endpoint,view,model,topology,limits):
         if x.shape!=shape or x.dtype.kind!='f' or not np.isfinite(x).all():
             raise ValueError('spatial replay '+key)
         return x.astype(np.float64)
-    for k in ('qpos','qvel','ctrl','time','xfrc_applied','contact.geom','efc_type'):
+    replay_view_qpos(np,endpoint['.qpos'],view['.qpos'],limits)
+    for k in ('qvel','ctrl','time','xfrc_applied','contact.geom','efc_type'):
         if not np.array_equal(endpoint['.'+k],view['.'+k]):
             raise ValueError('spatial temporal identity '+k)
     geom=np.asarray(view['.contact.geom'])
@@ -1278,6 +1427,7 @@ def read_native_attempt(root,out,auth,c):
     spatial=ident['spatial_force_adapter']
     require({k:v for k,v in spatial.items() if k!='topology'}==spatial_force_source_witness(root,c),'spatial adapter identity')
     replay_spatial_topology(np,spatial['topology'],ident['model_copy'])
+    replay_pose_model_binding(np,model,ident['model_copy'])
     solver=ident['solver_adapter'];solver_source=solver_source_witness(root,c)
     require(all(solver.get(k)==v for k,v in solver_source.items()) and solver['mode']=='LF0_CPU_STYLE_NEWTON_SEARCH_V1'
             and solver['process_local'] is True and solver['nv']==35 and solver['iterations']==3
@@ -1315,7 +1465,9 @@ def read_native_attempt(root,out,auth,c):
         require(active==[x['id'] for x in row['device']['contacts']],'N1 active slot coverage')
         feet=model['reset_geometry']['ids'][1:]
         replay_reset_geometry(np,row['reset_geometry'],start['.qpos'],model,lim,
-                              centers=start['.geom_xpos'][feet],rotations=start['.geom_xmat'][feet])
+                              centers=start['.geom_xpos'][feet],rotations=start['.geom_xmat'][feet],
+                              self_centers=start['.geom_xpos'][model['reset_geometry']['collision_pose']['ids']],
+                              self_rotations=start['.geom_xmat'][model['reset_geometry']['collision_pose']['ids']])
         replay_reset_velocity(np,row['reset_geometry'],start['.qvel'])
         q=np.asarray(row['reset_geometry']['sampled_qpos'],dtype=np.float32)
         v=np.asarray(row['reset_geometry']['sampled_qvel'],dtype=np.float32)
@@ -1378,7 +1530,8 @@ def read_native_attempt(root,out,auth,c):
             a=terminal['.'+k]
             require(np.array_equal(a,np.asarray(row['terminal'][k],dtype=a.dtype)),'N3 terminal packet '+k)
         evidence=doc('N3_%02d_contact.json'%i)
-        for key in ('qpos','qvel','ctrl','time'):
+        replay_view_qpos(np,terminal['.qpos'],np.asarray(evidence['lf0_contact_detail']['qpos'],dtype=terminal['.qpos'].dtype),lim)
+        for key in ('qvel','ctrl','time'):
             a=terminal['.'+key]
             require(np.array_equal(a,np.asarray(evidence['lf0_contact_detail'][key],dtype=a.dtype)),'N3 same-state contact '+key)
         require(evidence['lf0_reward_raw']==row['raw_terms'],'N3 contact reward identity')
@@ -1392,7 +1545,9 @@ def read_native_attempt(root,out,auth,c):
             diagnostic=doc('N3_%02d_%s_reset.json'%(i,label))
             if label=='start' or fresh:
                 feet=model['reset_geometry']['ids'][1:]
-                replay_reset_geometry(np,w,reset['.qpos'],model,lim,centers=reset['.geom_xpos'][feet],rotations=reset['.geom_xmat'][feet])
+                replay_reset_geometry(np,w,reset['.qpos'],model,lim,centers=reset['.geom_xpos'][feet],rotations=reset['.geom_xmat'][feet],
+                    self_centers=reset['.geom_xpos'][model['reset_geometry']['collision_pose']['ids']],
+                    self_rotations=reset['.geom_xmat'][model['reset_geometry']['collision_pose']['ids']])
                 replay_reset_diagnostic(np,diagnostic,reset,w,model,lim)
             else:require(w is None and diagnostic is None,'N3 live reset witness')
         replay_target(np,row['action'],row['terminal']['ctrl'],model,lim)
@@ -1406,10 +1561,12 @@ def read_native_attempt(root,out,auth,c):
             found=[a for k,a in arrays.items() if k.startswith("['environment']") and k.endswith(suffix)]
             require(len(found)==1,'initial reset leaf '+suffix)
             return found[0]
-        w={k:env_leaf("['lf0_reset_geometry']['"+k+"']") for k in ('sampled_qpos','before_clearance','delta_z','after_clearance','centers','rotations','load_bw','valid','sampled_qvel')}
+        w={k:env_leaf("['lf0_reset_geometry']['"+k+"']") for k in ('sampled_qpos','before_clearance','delta_z','after_clearance','centers','rotations','load_bw','valid','sampled_qvel','pose_qpos','pose_index','pose_valid','pose_gaps','pose_centers','pose_rotations','pose_actual_centers','pose_actual_rotations','pose_actual_gaps','pose_actual_valid')}
         feet=model['reset_geometry']['ids'][1:]
         reset_report=replay_reset_geometry(np,w,env_leaf('.data.qpos'),model,lim,
-            centers=env_leaf('.data.geom_xpos')[:,feet],rotations=env_leaf('.data.geom_xmat')[:,feet])
+            centers=env_leaf('.data.geom_xpos')[:,feet],rotations=env_leaf('.data.geom_xmat')[:,feet],
+            self_centers=env_leaf('.data.geom_xpos')[:,model['reset_geometry']['collision_pose']['ids']],
+            self_rotations=env_leaf('.data.geom_xmat')[:,model['reset_geometry']['collision_pose']['ids']])
         require(reset_report['resets']==lanes,'initial reset geometry coverage')
         replay_reset_velocity(np,w,env_leaf('.data.qvel'))
         h2,fa=decode_leaf_packet(np,raw(frozen))
@@ -1439,6 +1596,13 @@ def read_native_attempt(root,out,auth,c):
                 replay_target(np,row['action'],ex['lf0_target'],model,lim)
                 replay_raw_reward(ex['lf0_reward_raw'],ex['lf0_reward_scaled_terms'],ident['config']['reward_config']['scales'],lim)
                 replay_slip(np,ex,model,lim)
+                if ex['lf0_closed']:
+                    witness=ex['lf0_reset_pose_witness']
+                    replay_reset_geometry(np,witness,ex['lf0_successor_qpos'],model,lim)
+                    replay_reset_velocity(np,witness,ex['lf0_successor_qvel'])
+                    if (witness['sampled_qpos'][7:]!=ex['lf0_reset_sampled_joints'] or witness['pose_qpos'][7:]!=ex['lf0_reset_effective_joints']
+                        or witness['pose_index']!=ex['lf0_reset_pose_index'] or witness['pose_actual_gaps']!=ex['lf0_reset_pose_gaps']):
+                        raise ValueError('N4 raw fresh pose identity')
                 for t in range(10):peak_force=max(peak_force,replay_physical_sample(np,{k:v[t] for k,v in trace.items()},model,lim))
                 peak_force=max(peak_force,replay_physical_sample(np,ex['lf0_physical'],model,lim))
             gae=read_gae_evidence(out/'N4_gae.json',artifacts['N4_gae.json'],lanes=16,unroll=32,
@@ -1454,7 +1618,7 @@ def read_native_attempt(root,out,auth,c):
         else:
             report=read_compact_evidence(path,rec,stage=c['stage'],tier=c['tier'],lanes=lanes,unroll=32,max_bytes=cap)
             closed=np.asarray([r['meta']['lf0_closed'] for r in doc(path.name)],dtype=bool).T
-        require(replay_fresh_reset_geometry(np,doc(phase+'_reset_geometry.json'),closed,lim)==report['fresh_resets'],'fresh reset geometry reconciliation')
+        require(replay_fresh_reset_geometry(np,doc(phase+'_reset_geometry.json'),closed,lim,model)==report['fresh_resets'],'fresh reset geometry reconciliation')
         a=counts[phase]
         require(a['control_transitions']==report['rows'] and a['resets']==report['initial_resets']+report['fresh_resets']
                 and a['integrations']==report['physics_integrations'] and a['forwards']==report['logical_forwards'],'rollout count reconciliation')

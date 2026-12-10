@@ -198,7 +198,7 @@ def compare_model_copies(np,cpu,device):
             'actuator_forcerange','actuator_forcelimited','jnt_actfrcrange',
             'jnt_actfrclimited','jnt_actgravcomp','dof_damping','dof_armature',
             'geom_bodyid','geom_contype','geom_conaffinity','pair_geom1','pair_geom2',
-            'body_mass','body_parentid','body_rootid')
+            'body_mass','body_parentid','body_rootid','geom_size','geom_type','pair_dim','pair_margin','pair_gap')
     import hashlib
     rows=[]
     for k in fields:

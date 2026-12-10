@@ -727,7 +727,8 @@ class SolverSearchRecoveryTest(unittest.TestCase):
         from . import model_binding as mb,native_qualification as nq
         self.assertEqual(mb.SOLVER_BLOB,'6d3d4f212223afeca8a0020f9e9c9c29855cd19b')
         self.assertEqual(mb.CONSTRAINT_BLOB,'e778bcd8e5076aa3a9e49ae9b8f97819d74ea884')
-        self.assertEqual(nq.OUT,'m463_runs/lf0_integrated_native_r8')
+        self.assertEqual(nq.OUT,'m463_runs/lf0_integrated_native_r9')
+        self.assertEqual(nq.RETIRED_R8_OUT,'m463_runs/lf0_integrated_native_r8')
         self.assertEqual(nq.RETIRED_R7_OUT,'m463_runs/lf0_integrated_native_r7')
         self.assertEqual(nq.RETIRED_R6_OUT,'m463_runs/lf0_integrated_native_r6')
         self.assertEqual(nq.RETIRED_R5_OUT,'m463_runs/lf0_integrated_native_r5')
@@ -741,6 +742,7 @@ class SolverSearchRecoveryTest(unittest.TestCase):
             'm463_runs/lf0_integrated_native_r6',
             'm463_runs/lf0_integrated_native_r7',
             'm463_runs/lf0_integrated_native_r8',
+            'm463_runs/lf0_integrated_native_r9',
         ))
 
 
@@ -925,7 +927,7 @@ class SpatialForceR7Test(unittest.TestCase):
         import numpy as np
         from .qualification_reader import replay_spatial_force
         f=lambda x:np.asarray(x,dtype=np.float32)
-        view={'.qpos':f([0]),'.qvel':f([0]),'.ctrl':f([0]),'.time':f(0),
+        view={'.qpos':f([0,0,0,1,0,0,0]+[0]*29),'.qvel':f([0]),'.ctrl':f([0]),'.time':f(0),
               '.contact.geom':np.array([[0,1]],np.int32),'.efc_type':np.full(4,6,np.int32),
               '.xfrc_applied':f(np.zeros((2,6))),'.contact.pos':f([[0,1,0]]),
               '.contact.frame':f([np.eye(3)]),'.contact.friction':f([[.5,.5,0,0,0]]),
@@ -937,7 +939,7 @@ class SpatialForceR7Test(unittest.TestCase):
         view['.cfrc_int']=f([[0,0,4,-4,0,0],[0,0,4,-4,0,0]])
         model=dict(geom_count=2,geom_ids={'floor':0},explicit_contact_pairs=[dict(geom1=0,geom2=1,dim=3)])
         topo=dict(geom_bodyid=[0,1],body_parentid=[0,0],body_rootid=[0,1])
-        lim=dict(force_abs=.001)
+        lim=dict(force_abs=.001,euler_abs=1e-6)
         self.assertEqual(replay_spatial_force(np,endpoint,view,model,topo,lim)['external_max_abs'],0.)
         with self.assertRaises(ValueError):replay_spatial_force(np,view,view,model,topo,lim)
         for key in ('.cfrc_ext','.cfrc_int'):
@@ -1003,3 +1005,109 @@ class UnilateralR8Test(unittest.TestCase):
         out=endpoint_contact_evidence(np,state)
         self.assertEqual(out['lf0_contact_detail']['qpos'],[1.])
         self.assertEqual(out['lf0_contact_detail']['residual'],['nan'])
+
+
+class CollisionResetR9Test(unittest.TestCase):
+    def test_capsule_and_box_certificate_geometry(self):
+        import numpy as np
+        from .reset_geometry import capsule_gap,box_separation,pose_gaps
+        from .qualification_reader import independent_self_gaps
+        r=np.eye(3);p=np.zeros(3)
+        s=np.array([.06,.10,0.]);u=np.array([.05,.025,0.])
+        self.assertAlmostEqual(float(capsule_gap(np,p,r,s,np.array([.098644611,0.,0.]),r,u)),-.011355389,places=9)
+        self.assertAlmostEqual(float(capsule_gap(np,p,r,s,np.array([.2,0.,0.]),r,u)),.09)
+        # Nonparallel interior intersection, and parallel endpoint case.
+        t=np.array([[0.,0.,1.],[0.,1.,0.],[-1.,0.,0.]])
+        self.assertAlmostEqual(float(capsule_gap(np,p,r,s,p,t,u)),-.11)
+        box=np.array([.09,.03,.008])
+        self.assertAlmostEqual(float(box_separation(np,p,r,box,np.array([0.,.08,0.]),r,box)),.02)
+        self.assertLess(float(box_separation(np,p,r,box,np.array([0.,.02,0.]),r,box)),0)
+        rng=np.random.default_rng(91)
+        sizes=np.array([s,u,s,u,box,box])
+        for _ in range(64):
+            c=rng.uniform(-.3,.3,(6,3))
+            rotations=[]
+            for i in range(6):
+                x,_=np.linalg.qr(rng.normal(size=(3,3)))
+                if np.linalg.det(x)<0:x[:,0]*=-1
+                rotations.append(x)
+            rot=np.array(rotations)
+            np.testing.assert_allclose(pose_gaps(np,c,rot,sizes),independent_self_gaps(np,c,rot,sizes),rtol=0,atol=1e-10)
+
+    def test_pose_ladder_jit_vmap_first_feasible_and_fail_closed(self):
+        import jax
+        import jax.numpy as jp
+        import numpy as np
+        from types import SimpleNamespace
+        from .reset_geometry import align_feasible_reset,collision_pose_actual
+        size=jp.zeros((7,3),jp.float32).at[1:5].set(jp.asarray([.05,.05,0.])).at[5:].set(jp.asarray([.09,.03,.008]))
+        model=SimpleNamespace(geom_size=size)
+        neutral=jp.zeros(36,jp.float32).at[2].set(.755).at[3].set(1.).at[7].set(1.)
+        scope=dict(ids=[1,2,3,4,5,6],clearance=1e-6)
+        def fk(m,d):
+            # sampled q[7]=1.5 overlaps; first valid alpha .5 (.12 separation).
+            distance=.22-.4*(d.qpos[7]-1.)
+            xyz=jp.array([[0.,0.,0.],[0.,0.,.5],[0.,.3,.5],[0.,0.,.5],[distance,0.,.5],
+                          [0.,.2,.1],[0.,-.2,.1]],jp.float32)
+            # actual FK includes root height translation for all non-world geoms
+            xyz=xyz.at[1:,2].add(d.qpos[2]-.755)
+            return d.replace(geom_xpos=xyz,geom_xmat=jp.broadcast_to(jp.eye(3,dtype=jp.float32),(7,3,3)))
+        def run(v):
+            q=neutral.at[7].set(v)
+            a,w=align_feasible_reset(jax,jp,fk,model,q,(0,5,6),scope,neutral)
+            return a,w,collision_pose_actual(jp,model,fk(model,SimpleNamespacePose(a)),w,scope)
+        from .reset_geometry import Pose as P
+        SimpleNamespacePose=lambda q:P(qpos=q)
+        a,w,actual=jax.jit(jax.vmap(run))(jp.asarray([1.,1.5],jp.float32))
+        self.assertEqual(w['pose_index'].tolist(),[0,4])
+        self.assertEqual(w['sampled_qpos'][:,7].tolist(),[1.,1.5])
+        self.assertEqual(a[:,7].tolist(),[1.,1.25])
+        self.assertTrue(bool(jp.all(actual['pose_actual_valid'])))
+        np.testing.assert_array_equal(np.asarray(a)[:,[0,1,3,4,5,6]],np.asarray(w['sampled_qpos'])[:,[0,1,3,4,5,6]])
+        def blocked(m,d):
+            out=fk(m,d)
+            return out.replace(geom_xpos=out.geom_xpos.at[4].set(out.geom_xpos[3]))
+        _,bad=jax.jit(lambda q:align_feasible_reset(jax,jp,blocked,model,q,(0,5,6),scope,neutral))(neutral)
+        self.assertFalse(bool(bad['pose_valid']))
+        self.assertEqual(int(bad['pose_index']),8)
+
+    def test_view_quaternion_normalization_not_global_tolerance(self):
+        import numpy as np
+        from .qualification_reader import replay_view_qpos
+        q=np.zeros(36,np.float32);q[3:7]=np.array([.8,.6,0.,0.],np.float32)*np.float32(.9999999)
+        b=q.copy();b[3:7]=(q[3:7].astype(np.float64)/np.linalg.norm(q[3:7].astype(np.float64))).astype(np.float32)
+        lim=dict(euler_abs=1e-6)
+        self.assertTrue(replay_view_qpos(np,q,b,lim))
+        for i,value in [(2,1e-8),(7,1e-8),(3,-b[3]),(5,1e-8)]:
+            bad=b.copy();bad[i]=value
+            with self.assertRaises(ValueError):replay_view_qpos(np,q,bad,lim)
+
+    def test_pose_projection_independent_tamper_and_compact(self):
+        import copy
+        import numpy as np
+        from .qualification_reader import independent_self_gaps,replay_pose_projection,replay_fresh_reset_geometry
+        sizes=np.array([[.05,.05,0.]]*4+[[.09,.03,.008]]*2)
+        neutral=np.zeros(36);neutral[2]=.755;neutral[3]=1.;neutral[7]=1.
+        sampled=neutral.copy();sampled[7]=1.5
+        pose=sampled.copy();pose[7]=1.4375
+        c=np.array([[0.,0.,.5],[0.,.3,.5],[0.,0.,.5],[.09,0.,.5],[0.,.2,.1],[0.,-.2,.1]])
+        rot=np.broadcast_to(np.eye(3),(6,3,3)).copy()
+        cs=np.zeros((9,6,3));rs=np.zeros((9,6,3,3));g=np.zeros((9,3))
+        cs[0]=c;cs[1]=c;cs[1,3,0]=.12;rs[:2]=rot
+        for k in range(2):g[k]=independent_self_gaps(np,cs[k],rs[k],sizes)
+        scope=dict(mode='LF0_COLLISION_FREE_LADDER_V1',ids=[8,55,22,71,17,31],pairs=[[8,55],[22,71],[17,31]],
+                   alphas=[1.,.875,.75,.625,.5,.375,.25,.125,0.],sizes=sizes.tolist(),clearance=1e-6)
+        model=dict(neutral=neutral.tolist(),reset_geometry=dict(collision_pose=scope))
+        w=dict(sampled_qpos=sampled,pose_qpos=pose,pose_index=1,pose_valid=True,pose_actual_valid=True,
+               pose_gaps=g,pose_centers=cs,pose_rotations=rs,pose_actual_centers=cs[1],pose_actual_rotations=rot,
+               pose_actual_gaps=g[1],delta_z=0.)
+        lim=dict(euler_abs=1e-6,reset_max_penetration=.005,reset_min_load_bw=.05)
+        self.assertTrue(replay_pose_projection(np,w,pose,model,lim))
+        for key,value in [('pose_index',0),('pose_actual_gaps',[-.1,.1,.1]),('pose_valid',False),('pose_qpos',sampled)]:
+            bad=copy.deepcopy(w);bad[key]=value
+            with self.assertRaises(ValueError):replay_pose_projection(np,bad,pose,model,lim)
+        row=dict(tick=0,lanes=[0],clearance=[-.004],load_bw=[.2],valid=[True],sampled_base_twist=[[0.]*6],
+                 sampled_joint_max=[0.],max_abs_qvel=[0.],sampled_joints=[sampled[7:].tolist()],
+                 effective_joints=[pose[7:].tolist()],pose_index=[1],pose_gaps=[g[1].tolist()])
+        self.assertEqual(replay_fresh_reset_geometry(np,[row],np.array([[True]]),lim,model),1)
+        with self.assertRaises(ValueError):replay_fresh_reset_geometry(np,[dict(row,pose_index=[0])],np.array([[True]]),lim,model)

@@ -258,7 +258,7 @@ def bound_class(projected_cls, jax, jp, mj, mjx, support, stage, tier, *, asset_
     pinned flat model and separately approved config. No upstream modification.
     """
     from .model_binding import compiled_witness, compile_flat_model
-    from .reset_geometry import align_reset,geometry_scope,reset_witness
+    from .reset_geometry import align_feasible_reset,geometry_scope,reset_witness,collision_pose_scope
     import numpy as np
     from .source_projection import config_digest
     from .source_inventory import PINS,file_witness
@@ -305,13 +305,16 @@ def bound_class(projected_cls, jax, jp, mj, mjx, support, stage, tier, *, asset_
             if reset_limits is not None:
                 self.lf0_reset_scope=geometry_scope(mj,np,self.mj_model,self.mjx_model,
                                     self.lf0_model_witness['geom_ids'],reset_limits)
+                self.lf0_reset_scope['collision_pose']=collision_pose_scope(mj,np,self.mj_model,self.mjx_model,
+                                                            self.lf0_model_witness,reset_limits)
                 self.lf0_model_witness['reset_geometry']=self.lf0_reset_scope
             self.lf0_assign,self.lf0_advance,self.lf0_target=bind_command_and_targets(
                 jax,jp,stage,tier,self.lf0_model_witness)
 
         def _lf0_align_reset(self,qpos):
-            return align_reset(jp,mjx_forward_module.smooth.kinematics,self.mjx_model,qpos,
-                               self.lf0_reset_scope['ids'])
+            return align_feasible_reset(jax,jp,mjx_forward_module.smooth.kinematics,self.mjx_model,qpos,
+                               self.lf0_reset_scope['ids'],self.lf0_reset_scope['collision_pose'],
+                               self.lf0_model_witness['neutral'])
 
         def _lf0_reset_geometry(self,data,pre,load):
             return reset_witness(jp,self.mjx_model,data,pre,self.lf0_reset_scope,reset_limits,load)
@@ -528,7 +531,17 @@ def collector_factory(jax,jp,types,env,lanes=8192,unroll=32, *, qualification_on
             successor['lf0_reset_sampled_base_twist']=geom['sampled_qvel'][...,:6]
             successor['lf0_reset_sampled_joint_max']=jp.max(jp.abs(geom['sampled_qvel'][...,6:]),axis=-1)
             successor['lf0_reset_max_abs_qvel']=jp.max(jp.abs(state.data.qvel),axis=-1)
+            if 'pose_qpos' in geom:
+                # All actual fresh resets retain sampled/effective joints and certificate.
+                successor['lf0_reset_sampled_joints']=geom['sampled_qpos'][...,7:]
+                successor['lf0_reset_effective_joints']=geom['pose_qpos'][...,7:]
+                successor['lf0_reset_pose_index']=geom['pose_index']
+                successor['lf0_reset_pose_gaps']=geom['pose_actual_gaps']
             if env.lf0_raw_trace:
+                if 'pose_qpos' in geom:
+                    successor['lf0_reset_pose_witness']=geom
+                    successor['lf0_successor_qpos']=state.data.qpos
+                    successor['lf0_successor_qvel']=state.data.qvel
                 successor['lf0_successor_observation']=state.obs
                 if 'lf0_contact_detail' in terminal.info:
                     successor['lf0_contact_detail']=terminal.info['lf0_contact_detail']

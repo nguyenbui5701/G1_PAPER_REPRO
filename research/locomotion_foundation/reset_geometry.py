@@ -59,7 +59,7 @@ def reset_witness(jp,model,data,pre,scope,limits,load_bw):
     allowed=(((g[:,0]==floor)&((g[:,1]==left)|(g[:,1]==right)))|
              ((g[:,1]==floor)&((g[:,0]==left)|(g[:,0]==right))))
     active=c.dist<c.includemargin
-    q=data.qpos;old=pre['sampled_qpos'];eps=limits['euler_abs']
+    q=data.qpos;old=pre.get('pose_qpos',pre['sampled_qpos']);eps=limits['euler_abs']
     quat=q[3:7];norm=jp.linalg.norm(quat)
     tilt_cos=1-2*(quat[1]**2+quat[2]**2)/jp.maximum(norm**2,1e-15)
     valid=(jp.all(jp.isfinite(q))&jp.all(jp.isfinite(pre['before_clearance']))
@@ -76,8 +76,12 @@ def reset_witness(jp,model,data,pre,scope,limits,load_bw):
            &jp.any(active)&jp.all(~active|allowed)
            &jp.all(~active|(c.dist>=-limits['reset_max_penetration']))
            &jp.all(jp.isfinite(load_bw))&(jp.sum(load_bw)>=limits['reset_min_load_bw']))
+    extra={}
+    if 'collision_pose' in scope:
+        extra=collision_pose_actual(jp,model,data,pre,scope['collision_pose'])
+        valid=valid&extra['pose_actual_valid']
     return dict(pre,after_clearance=clearance,centers=centers,rotations=rotations,
-                load_bw=load_bw,valid=valid)
+                load_bw=load_bw,valid=valid,**extra)
 
 
 def reset_diagnostic(np,state):
@@ -133,3 +137,125 @@ def batch_reset_failure(jax,np,state,eligible,valid):
     return dict(eligible_lanes=np.flatnonzero(eligible).tolist(),
         invalid_lanes=bad.tolist(),nonfinite_lanes=np.flatnonzero(~finite).tolist(),
         detailed_lanes=sample,detail_limit=8)
+
+
+# R9: bounded geometry-only projection, largest feasible retained deviation
+# on a frozen discrete ladder. No random draws, solver, forward or integration.
+POSE_MODE='LF0_COLLISION_FREE_LADDER_V1'
+POSE_ALPHAS=(1.,.875,.75,.625,.5,.375,.25,.125,0.)
+SELF_PAIRS=((8,55),(22,71),(17,31))
+
+
+def capsule_gap(xp,p,r,s,q,t,u):
+    """Exact segment distance from endpoint projections and interior candidate."""
+    a=p-r[:,2]*s[1];b=p+r[:,2]*s[1]
+    c=q-t[:,2]*u[1];d=q+t[:,2]*u[1]
+    v=b-a;w=d-c;z=a-c
+    vv=xp.sum(v*v);ww=xp.sum(w*w);vw=xp.sum(v*w)
+    def pt(x,y,e):
+        h=e-y
+        h2=xp.sum(h*h)
+        k=xp.clip(xp.sum((x-y)*h)/xp.where(h2>0,h2,1.),0.,1.)
+        return xp.sum((x-y-k*h)**2)
+    ds=xp.minimum(xp.minimum(pt(a,c,d),pt(b,c,d)),xp.minimum(pt(c,a,b),pt(d,a,b)))
+    cross=xp.cross(v,w);den=xp.sum(cross*cross)
+    # Cross-product formula avoids cancellation in vv*ww-vw**2.
+    k=xp.sum(xp.cross(w,z)*cross)/xp.where(den>0,den,1.)
+    l=xp.sum(xp.cross(v,z)*cross)/xp.where(den>0,den,1.)
+    interior=xp.sum((z+k*v-l*w)**2)
+    ds=xp.minimum(ds,xp.where((den>0)&(k>=0)&(k<=1)&(l>=0)&(l<=1),interior,ds))
+    return xp.sqrt(xp.maximum(ds,0.))-s[0]-u[0]
+
+
+def box_separation(xp,p,r,s,q,t,u):
+    """SAT separating-axis gap certificate (not Euclidean box distance)."""
+    cross=xp.cross(r.T[:,None,:],t.T[None,:,:]).reshape((9,3))
+    axes=xp.concatenate((r.T,t.T,cross),axis=0)
+    norm=xp.linalg.norm(axes,axis=1)
+    nondegenerate=norm>1e-6  # discard near-parallel cross axes, conservative SAT
+    unit=axes/xp.where(nondegenerate,norm,1.)[:,None]
+    gap=xp.abs(unit@(q-p))-xp.abs(unit@r)@s-xp.abs(unit@t)@u
+    # Degenerate cross axes are not separating axes.
+    return xp.max(xp.where(nondegenerate,gap,-xp.inf))
+
+
+def pose_gaps(xp,centers,rotations,sizes):
+    # Flat geometry inventory: 8,55,22,71,17,31.
+    a,b,c,d,e,f=range(6)
+    def args(i,j):return centers[i],rotations[i],sizes[i],centers[j],rotations[j],sizes[j]
+    return xp.stack((capsule_gap(xp,*args(a,b)),capsule_gap(xp,*args(c,d)),
+                     box_separation(xp,*args(e,f))))
+
+
+def collision_pose_scope(mj,np,cpu,device,model,limits):
+    ids=[i for pair in SELF_PAIRS for i in pair]
+    names=('left_thigh','left_hand_collision','right_thigh','right_hand_collision','left_foot','right_foot')
+    if tuple(int(cpu.geom(n).id) for n in names)!=tuple(ids):
+        raise ValueError('R9 self geometry IDs')
+    expected={(a,b,1) for a,b in SELF_PAIRS}
+    floor=model['geom_ids']['floor']
+    expected|={(floor,model['geom_ids'][k],3) for k in ('left_foot','right_foot')}
+    if {(min(r['geom1'],r['geom2']),max(r['geom1'],r['geom2']),r['dim']) for r in model['explicit_contact_pairs']}!=expected or cpu.npair!=5:
+        raise ValueError('R9 explicit pair inventory')
+    for name in ('pair_geom1','pair_geom2','pair_dim','pair_margin','pair_gap'):
+        a=np.asarray(getattr(cpu,name));b=np.asarray(getattr(device,name))
+        if a.shape!=b.shape or not np.array_equal(a.astype(b.dtype),b):raise ValueError('R9 model '+name)
+    if np.any(np.asarray(cpu.pair_margin)!=0) or np.any(np.asarray(cpu.pair_gap)!=0):
+        raise ValueError('R9 zero margin/gap scope')
+    kinds=[int(cpu.geom_type[i]) for i in ids]
+    if kinds!=[int(mj.mjtGeom.mjGEOM_CAPSULE)]*4+[int(mj.mjtGeom.mjGEOM_BOX)]*2:
+        raise ValueError('R9 shape scope')
+    sizes=np.asarray(device.geom_size)[ids]
+    if not np.isfinite(sizes).all() or not np.all(sizes[:4,:2]>0) or not np.all(sizes[4:]>0):
+        raise ValueError('R9 geometry size')
+    return dict(mode=POSE_MODE,ids=ids,pairs=[list(x) for x in SELF_PAIRS],
+                sizes=sizes.tolist(),alphas=list(POSE_ALPHAS),clearance=limits['euler_abs'],
+                model_fields={k:np.asarray(getattr(device,k)).tolist() for k in
+                              ('geom_size','geom_type','pair_geom1','pair_geom2','pair_dim','pair_margin','pair_gap')})
+
+
+def align_feasible_reset(jax,jp,kinematics,model,qpos,ids,scope,neutral):
+    """At most nine FK candidates, no retries of the actual reset.
+
+    Preserve the sampled pose exactly at alpha=1. For invalid samples choose
+    the first certified pose on the fixed ladder, not a continuous optimum.
+    """
+    indices=jp.asarray(scope['ids']);sizes=jp.asarray(model.geom_size)[indices]
+    alpha=jp.asarray(POSE_ALPHAS,dtype=qpos.dtype)
+    neutral=jp.asarray(neutral,dtype=qpos.dtype)
+    def candidate(i):
+        q=qpos.at[7:].set(jp.where(i==0,qpos[7:],neutral[7:]+alpha[i]*(qpos[7:]-neutral[7:])))
+        pose=kinematics(model,Pose(qpos=q))
+        centers=pose.geom_xpos[indices];rot=pose.geom_xmat[indices]
+        gaps=pose_gaps(jp,centers,rot,sizes)
+        feet=jp.asarray(ids[1:])
+        before=foot_clearances(jp,pose.geom_xpos[feet],pose.geom_xmat[feet],
+                               jp.asarray(model.geom_size)[feet],pose.geom_xpos[ids[0],2])
+        ok=jp.all(jp.isfinite(q))&jp.all(jp.isfinite(gaps))&jp.all(gaps>=scope['clearance'])&jp.all(jp.isfinite(before))
+        return q,gaps,before,centers,rot,ok
+    first=candidate(jp.int32(0))
+    def cond(carry):
+        i,_,_,_,_,_,ok,_,_,_=carry
+        return (i<len(POSE_ALPHAS)-1)&~ok
+    def step(carry):
+        i,_,_,_,_,_,_,history,all_centers,all_rotations=carry
+        i=i+1
+        q,gaps,before,centers,rot,ok=candidate(i)
+        return i,q,gaps,before,centers,rot,ok,history.at[i].set(gaps),all_centers.at[i].set(centers),all_rotations.at[i].set(rot)
+    # Finite zero padding is never interpreted as a tested candidate.
+    h=jp.zeros((len(POSE_ALPHAS),3),qpos.dtype).at[0].set(first[1])
+    hc=jp.zeros((len(POSE_ALPHAS),6,3),qpos.dtype).at[0].set(first[3])
+    hr=jp.zeros((len(POSE_ALPHAS),6,3,3),qpos.dtype).at[0].set(first[4])
+    i,q,gaps,before,centers,rot,ok,h,hc,hr=jax.lax.while_loop(cond,step,(jp.int32(0),*first,h,hc,hr))
+    delta=-jp.asarray(TARGET_DEPTH,dtype=qpos.dtype)-jp.min(before)
+    aligned=q.at[2].add(delta)
+    return aligned,dict(sampled_qpos=qpos,pose_qpos=q,before_clearance=before,delta_z=delta,
+                        pose_index=i,pose_valid=ok,pose_gaps=h,pose_centers=hc,pose_rotations=hr)
+
+
+def collision_pose_actual(jp,model,data,pre,scope):
+    ids=jp.asarray(scope['ids'])
+    centers=data.geom_xpos[ids];rot=data.geom_xmat[ids]
+    gaps=pose_gaps(jp,centers,rot,jp.asarray(model.geom_size)[ids])
+    return dict(pose_actual_centers=centers,pose_actual_rotations=rot,pose_actual_gaps=gaps,
+                pose_actual_valid=pre['pose_valid']&jp.all(jp.isfinite(gaps))&jp.all(gaps>=0.))

@@ -29,8 +29,9 @@ RETIRED_R4_OUT='m463_runs/lf0_integrated_native_r4'
 RETIRED_R5_OUT='m463_runs/lf0_integrated_native_r5'
 RETIRED_R6_OUT='m463_runs/lf0_integrated_native_r6'
 RETIRED_R7_OUT='m463_runs/lf0_integrated_native_r7'
-OUT='m463_runs/lf0_integrated_native_r8'
-ATTEMPT_NAMESPACES=(RETIRED_OUT,RETIRED_R2_OUT,RETIRED_R3_OUT,RETIRED_R4_OUT,RETIRED_R5_OUT,RETIRED_R6_OUT,RETIRED_R7_OUT,OUT)
+RETIRED_R8_OUT='m463_runs/lf0_integrated_native_r8'
+OUT='m463_runs/lf0_integrated_native_r9'
+ATTEMPT_NAMESPACES=(RETIRED_OUT,RETIRED_R2_OUT,RETIRED_R3_OUT,RETIRED_R4_OUT,RETIRED_R5_OUT,RETIRED_R6_OUT,RETIRED_R7_OUT,RETIRED_R8_OUT,OUT)
 CONTRACT='docs/research_rules/LF0_NATIVE_CONTRACT.json'
 SEAL='docs/research_rules/LF0_NATIVE_STATIC_SEAL.json'
 AUTH='docs/research_rules/LF0_NATIVE_OWNER_GO.json'
@@ -848,6 +849,10 @@ def native_phases(api,c,out,ledger):
                                 sampled_base_twist=sampled[lanes_reset,t].tolist(),
                                 sampled_joint_max=sampled_joint[lanes_reset,t].tolist(),
                                 max_abs_qvel=effective[lanes_reset,t].tolist()))
+        for rec in records:
+            t=rec['tick'];ids=rec['lanes']
+            for k in ('sampled_joints','effective_joints','pose_index','pose_gaps'):
+                rec[k]=np.asarray(ex['lf0_reset_'+k])[ids,t].tolist()
         name=phase+'_reset_geometry.json'
         artifacts[name]=save_json(out,name,records,cap)
         del result,restored,witness,init,collect,initialize,audit,serializer
