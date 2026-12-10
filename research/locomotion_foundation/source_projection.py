@@ -207,11 +207,39 @@ def project_geometry_reset(source):
     return source
 
 
+def project_dynamic_reset(source):
+    """R6 after R4: retain original RNG draws; condition only base twist."""
+    if 'lf0_sampled_qvel' in source or '["sampled_qvel"]' in source:
+        raise ValueError('LF0 dynamic reset projection already present')
+    old='    data = mjx_env.init(self.mjx_model, qpos=qpos, qvel=qvel, ctrl=qpos[7:])'
+    source=replace_unique(source,old,
+        '    lf0_sampled_qvel = qvel\n'
+        '    qvel = qvel.at[:6].set(0)\n'+old)
+    old='    reset_geometry = self._lf0_reset_geometry(data, reset_geometry, reset_load)'
+    source=replace_unique(source,old,old+
+        '\n    reset_geometry["sampled_qvel"] = lf0_sampled_qvel\n'
+        '    reset_geometry["valid"] = (reset_geometry["valid"]\n'
+        '        & jp.all(jp.isfinite(lf0_sampled_qvel))\n'
+        '        & jp.all(jp.abs(lf0_sampled_qvel[:6]) <= .5)\n'
+        '        & jp.all(lf0_sampled_qvel[6:] == 0)\n'
+        '        & jp.all(data.qvel == 0))')
+    ast.parse(source)
+    compile(source,'<held-lf0-r6-dynamic-reset-extension>','exec')
+    return source
+
+
+def reset_extension_receipt(base,base_digest):
+    if hashlib.sha256(base.encode()).hexdigest()!=base_digest:
+        raise ValueError('LF0 R6 base projection drift')
+    geometry=project_geometry_reset(base)
+    effective=project_dynamic_reset(geometry)
+    return dict(base_projection_sha256=base_digest,
+                geometry_projection_sha256=hashlib.sha256(geometry.encode()).hexdigest(),
+                effective_projection_sha256=hashlib.sha256(effective.encode()).hexdigest(),
+                mode='LF0_GEOMETRY_ROOT_Z_ZERO_BASE_TWIST_V1')
+
+
 def reset_extension_witness(base_digest):
     prepared=prepare_native_source()
     base=project_fixture_joystick(Path(prepared['source_path']).read_bytes())
-    if hashlib.sha256(base.encode()).hexdigest()!=base_digest:
-        raise ValueError('LF0 R4 base projection drift')
-    return dict(base_projection_sha256=base_digest,
-                effective_projection_sha256=hashlib.sha256(project_geometry_reset(base).encode()).hexdigest(),
-                mode='LF0_GEOMETRY_ROOT_Z_V1')
+    return reset_extension_receipt(base,base_digest)

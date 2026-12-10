@@ -124,6 +124,86 @@ class ArrayBindingTest(unittest.TestCase):
         self.assertFalse(report['exact'])
         self.assertEqual(max(x['max_abs_error'] for x in report['leaves']),1.)
 
+    def test_dynamic_reset_projection_preserves_rng_and_joints(self):
+        from typing import NamedTuple
+        import numpy as np
+        from .source_projection import project_geometry_reset,project_dynamic_reset
+        jax,jp=self.jax,self.jp
+        class Data(NamedTuple):
+            qpos: object
+            qvel: object
+        source=('def reset(self,rng):\n'
+                '    rng,key = jax.random.split(rng)\n'
+                '    qpos = jax.random.uniform(key,(36,))\n'
+                '    rng,key = jax.random.split(rng)\n'
+                '    qvel = jp.zeros(35).at[:6].set(jax.random.uniform(key,(6,),minval=-.5,maxval=.5))\n'
+                '    data = mjx_env.init(self.mjx_model, qpos=qpos, qvel=qvel, ctrl=qpos[7:])\n'
+                '    assignment = jp.int32(0)\n'
+                '    reset_load = jp.ones(2)\n'
+                '    info = {\n'
+                '        "lf0_assignment": assignment,\n'
+                '    }\n'
+                '    return data,info,rng\n')
+        r4=project_geometry_reset(source)
+        r6=project_dynamic_reset(r4)
+        self.assertEqual(r6.count('mjx_env.init('),1)
+        self.assertEqual(r6.count('jax.random.'),source.count('jax.random.'))
+        with self.assertRaises(ValueError):project_dynamic_reset(r6)
+        env=SimpleNamespace(mjx_model=None,
+            _lf0_align_reset=lambda q:(q.at[2].add(.01),{}),
+            _lf0_reset_geometry=lambda d,p,l:dict(valid=jp.array(True)))
+        def build(code):
+            scope=dict(jax=jax,jp=jp,mjx_env=SimpleNamespace(init=lambda m,qpos,qvel,ctrl:Data(qpos,qvel)))
+            exec(compile(code,'<synthetic-reset>','exec'),scope)
+            return jax.jit(jax.vmap(lambda k:scope['reset'](env,k)))
+        keys=jax.random.split(jax.random.PRNGKey(54),16)
+        before,_,kb=build(r4)(keys)
+        after,info,ka=build(r6)(keys)
+        np.testing.assert_array_equal(before.qpos,after.qpos)
+        np.testing.assert_array_equal(kb,ka)
+        np.testing.assert_array_equal(before.qvel,info['lf0_reset_geometry']['sampled_qvel'])
+        self.assertTrue(bool(jp.any(before.qvel[:,:6]!=0)))
+        self.assertTrue(bool(jp.all(after.qvel==0)))
+        self.assertTrue(bool(jp.all(info['lf0_reset_geometry']['valid'])))
+
+    def test_batch_reset_failure_records_all_invalid_ids(self):
+        from typing import NamedTuple
+        import numpy as np
+        from .reset_geometry import batch_reset_failure
+        jax,jp=self.jax,self.jp
+        class Contact(NamedTuple):
+            geom: object
+            dist: object
+            includemargin: object
+            efc_address: object
+            dim: object
+        class Data(NamedTuple):
+            qpos: object
+            qvel: object
+            efc_J: object
+            efc_force: object
+            contact: object
+        class State(NamedTuple):
+            data: object
+            info: object
+        n=12
+        c=Contact(jp.tile(jp.array([[[0,17]]]),(n,1,1)),
+                  jp.full((n,1),-.004),jp.zeros((n,1)),jp.zeros((n,1),dtype=jp.int32),
+                  jp.full((n,1),3,dtype=jp.int32))
+        d=Data(jp.zeros((n,36)),jp.zeros((n,35)).at[11,2].set(jp.nan),
+               jp.zeros((n,4,35)),jp.ones((n,4)),c)
+        state=State(d,dict(lf0_reset_geometry=dict(valid=jp.ones(n,dtype=jp.bool_)),
+                           lf0_contact_valid=jp.ones(n,dtype=jp.bool_)))
+        eligible=jp.arange(n)<10;valid=jp.zeros(n,dtype=jp.bool_)
+        r=batch_reset_failure(jax,np,state,eligible,valid)
+        self.assertEqual(r['invalid_lanes'],list(range(10))+[11])
+        self.assertEqual(r['nonfinite_lanes'],[11])
+        self.assertEqual([x['lane'] for x in r['detailed_lanes']],list(range(8)))
+        # A nonfinite lane can still be serialized as diagnostic JSON.
+        r=batch_reset_failure(jax,np,state,jp.zeros(n,dtype=jp.bool_),valid)
+        self.assertEqual(r['detailed_lanes'][0]['reset']['qvel'][2],'nan')
+        json.dumps(r,allow_nan=False)
+
     def test_fresh_boundary_metadata(self):
         jax,jp=self.jax,self.jp
         old={'command':jp.int32(7),'history':jp.int32(9)}

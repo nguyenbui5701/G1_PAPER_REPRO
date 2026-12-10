@@ -78,3 +78,58 @@ def reset_witness(jp,model,data,pre,scope,limits,load_bw):
            &jp.all(jp.isfinite(load_bw))&(jp.sum(load_bw)>=limits['reset_min_load_bw']))
     return dict(pre,after_clearance=clearance,centers=centers,rotations=rotations,
                 load_bw=load_bw,valid=valid)
+
+
+def reset_diagnostic(np,state):
+    """Read-only actual reset data, including inactive slots; no physics call.
+
+    Nonfinite values are explicitly strings in diagnostic-only JSON so the
+    STOP evidence can survive a nonfinite reset. Never used to grant PASS.
+    """
+    d=state.data
+    c=d.contact
+    def value(x):
+        a=np.asarray(x)
+        if a.dtype.kind in 'fc' and not np.isfinite(a).all():
+            def clean(v):
+                if isinstance(v,list):return [clean(y) for y in v]
+                return v if math.isfinite(v) else str(v)
+            return clean(a.tolist())
+        return a.tolist()
+    velocities=np.asarray(d.efc_J)@np.asarray(d.qvel)
+    forces=np.asarray(d.efc_force)
+    contacts=[]
+    for i,(a,dim) in enumerate(zip(c.efc_address,c.dim)):
+        a,dim=int(a),int(dim)
+        n=1 if dim==1 else 2*(dim-1)
+        valid=0<=a and a+n<=len(forces)
+        contacts.append(dict(slot=i,geom=value(c.geom[i]),distance=value(c.dist[i]),
+            margin=value(c.includemargin[i]),address=a,dim=dim,
+            normal_velocity=value(np.mean(velocities[a:a+n])) if valid else None,
+            normal_force=value(np.sum(forces[a:a+n])) if valid else None))
+    return dict(qpos=value(d.qpos),qvel=value(d.qvel),
+        geometry={k:value(v) for k,v in state.info['lf0_reset_geometry'].items()},
+        contact_valid=bool(state.info['lf0_contact_valid']),
+        contacts=contacts)
+
+
+def batch_reset_failure(jax,np,state,eligible,valid):
+    """Record all invalid lane IDs; bounded detailed sample, no retry."""
+    eligible=np.asarray(eligible,dtype=bool);valid=np.asarray(valid,dtype=bool)
+    if eligible.ndim!=1 or valid.shape!=eligible.shape:
+        raise ValueError('batch reset failure mask')
+    n=len(eligible);finite=np.ones(n,dtype=bool)
+    for x in jax.tree_util.tree_leaves(state):
+        a=np.asarray(x)
+        if a.dtype.kind in 'fc':
+            if a.ndim<1 or a.shape[0]!=n:
+                raise ValueError('batch reset failure leaf')
+            finite &= np.all(np.isfinite(a).reshape(n,-1),axis=1)
+    bad=np.flatnonzero((eligible&~valid)|~finite)
+    sample=[]
+    for i in bad[:8]:
+        one=jax.tree_util.tree_map(lambda x: x[int(i)],state)
+        sample.append(dict(lane=int(i),reset=reset_diagnostic(np,one)))
+    return dict(eligible_lanes=np.flatnonzero(eligible).tolist(),
+        invalid_lanes=bad.tolist(),nonfinite_lanes=np.flatnonzero(~finite).tolist(),
+        detailed_lanes=sample,detail_limit=8)

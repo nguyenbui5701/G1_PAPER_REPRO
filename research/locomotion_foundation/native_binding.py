@@ -311,7 +311,7 @@ def bound_class(projected_cls, jax, jp, mj, mjx, support, stage, tier, *, asset_
     return BoundLF0
 
 
-def collector_factory(jax,jp,types,env,lanes=8192,unroll=32, *, qualification_only=False, operation=None):
+def collector_factory(jax,jp,types,env,lanes=8192,unroll=32, *, qualification_only=False, operation=None, reset_failure=None):
     """Held single-device collector: actual source data, no train dispatch.
 
     Whole-batch host guards before native step, fresh reset on actual closure.
@@ -368,6 +368,7 @@ def collector_factory(jax,jp,types,env,lanes=8192,unroll=32, *, qualification_on
                 &(state.info['lf0_substeps']['count']==0)
                 &state.info['lf0_contact_valid']
                 &state.info['lf0_reset_geometry']['valid']
+                &jp.all(state.data.qvel==0,axis=-1)
                 &(state.info['lf0_assignment']['tick']==0)&(state.info['step']==0)&obs_ok(state))
 
     def init(key):
@@ -377,7 +378,10 @@ def collector_factory(jax,jp,types,env,lanes=8192,unroll=32, *, qualification_on
         if operation is not None:
             jax.block_until_ready(state)
             operation('reset',lanes,'end')
-        if not finite(state) or not bool(jp.all(reset_ok(state))):
+        valid=reset_ok(state)
+        if not finite(state) or not bool(jp.all(valid)):
+            if reset_failure is not None:
+                reset_failure('initial',-1,state,jp.ones(lanes,dtype=jp.bool_),valid)
             raise ValueError('invalid initial reset')
         return dict(state=state,reset_keys=jax.random.split(kk,lanes),episodes=jp.zeros(lanes,jp.int32))
 
@@ -392,7 +396,7 @@ def collector_factory(jax,jp,types,env,lanes=8192,unroll=32, *, qualification_on
         state,keys,episodes=carry['state'],carry['reset_keys'],carry['episodes']
         samples=[]
         witnesses=[]
-        for _ in range(unroll):
+        for tick in range(unroll):
             key,draw=jax.random.split(key)
             if 'lf0_fixture_terminal' in state.info and bool(jp.any(state.info['lf0_fixture_terminal'])):
                 raise ValueError('injected terminal in natural rollout')
@@ -446,7 +450,10 @@ def collector_factory(jax,jp,types,env,lanes=8192,unroll=32, *, qualification_on
                 if operation is not None:
                     jax.block_until_ready(state)
                     operation('reset',nclosed,'end')
-                if not finite(state) or not bool(jp.all(~closed|reset_ok(state))):
+                valid=reset_ok(state)
+                if not finite(state) or not bool(jp.all(~closed|valid)):
+                    if reset_failure is not None:
+                        reset_failure('fresh',tick,state,closed,valid)
                     raise ValueError('invalid fresh reset')
             else:
                 state=terminal
@@ -461,6 +468,8 @@ def collector_factory(jax,jp,types,env,lanes=8192,unroll=32, *, qualification_on
             successor['lf0_reset_clearance']=jp.min(geom['after_clearance'],axis=-1)
             successor['lf0_reset_load']=jp.sum(geom['load_bw'],axis=-1)
             successor['lf0_reset_valid']=geom['valid']
+            successor['lf0_reset_sampled_base_twist']=geom['sampled_qvel'][...,:6]
+            successor['lf0_reset_max_abs_qvel']=jp.max(jp.abs(state.data.qvel),axis=-1)
             if env.lf0_raw_trace:
                 successor['lf0_successor_observation']=state.obs
                 if 'lf0_contact_detail' in terminal.info:

@@ -324,7 +324,7 @@ class ClosureTest(unittest.TestCase):
 
     def test_seed_scope_tracks_ignored_runs_and_untracked_json(self):
         import subprocess
-        from .native_qualification import seed_scope_paths,OUT,RETIRED_OUT,RETIRED_R2_OUT,RETIRED_R3_OUT,RETIRED_R4_OUT,CONTRACT
+        from .native_qualification import seed_scope_paths,OUT,RETIRED_OUT,RETIRED_R2_OUT,RETIRED_R3_OUT,RETIRED_R4_OUT,RETIRED_R5_OUT,CONTRACT
         with tempfile.TemporaryDirectory() as td:
             p=Path(td)
             subprocess.run(['git','init','-q',td],check=True)
@@ -332,7 +332,7 @@ class ClosureTest(unittest.TestCase):
             (p/'tracked.json').write_text('{}')
             subprocess.run(['git','add','tracked.json'],cwd=p,check=True)
             (p/'local.json').write_text('{}')
-            for name in ('m463_runs/old/other.json','ignored/extra.json',OUT+'/seed_receipt.json',RETIRED_OUT+'/attempt_result.json',RETIRED_R2_OUT+'/N1_00_pair.json',RETIRED_R3_OUT+'/N1_01_pair.json',RETIRED_R4_OUT+'/N2_00_pair.json',CONTRACT):
+            for name in ('m463_runs/old/other.json','ignored/extra.json',OUT+'/seed_receipt.json',RETIRED_OUT+'/attempt_result.json',RETIRED_R2_OUT+'/N1_00_pair.json',RETIRED_R3_OUT+'/N1_01_pair.json',RETIRED_R4_OUT+'/N2_00_pair.json',RETIRED_R5_OUT+'/N3_00_start.leaf.json',CONTRACT):
                 f=p/name;f.parent.mkdir(parents=True,exist_ok=True);f.write_text('{}')
             self.assertEqual(seed_scope_paths(p),['ignored/extra.json','local.json','m463_runs/old/other.json','tracked.json'])
 
@@ -724,7 +724,8 @@ class SolverSearchRecoveryTest(unittest.TestCase):
         from . import model_binding as mb,native_qualification as nq
         self.assertEqual(mb.SOLVER_BLOB,'6d3d4f212223afeca8a0020f9e9c9c29855cd19b')
         self.assertEqual(mb.CONSTRAINT_BLOB,'e778bcd8e5076aa3a9e49ae9b8f97819d74ea884')
-        self.assertEqual(nq.OUT,'m463_runs/lf0_integrated_native_r5')
+        self.assertEqual(nq.OUT,'m463_runs/lf0_integrated_native_r6')
+        self.assertEqual(nq.RETIRED_R5_OUT,'m463_runs/lf0_integrated_native_r5')
         self.assertEqual(nq.RETIRED_R4_OUT,'m463_runs/lf0_integrated_native_r4')
         self.assertEqual(nq.ATTEMPT_NAMESPACES,(
             'm463_runs/lf0_integrated_native',
@@ -732,6 +733,7 @@ class SolverSearchRecoveryTest(unittest.TestCase):
             'm463_runs/lf0_integrated_native_r3',
             'm463_runs/lf0_integrated_native_r4',
             'm463_runs/lf0_integrated_native_r5',
+            'm463_runs/lf0_integrated_native_r6',
         ))
 
 
@@ -795,11 +797,68 @@ class GeometryResetRecoveryTest(unittest.TestCase):
         import numpy as np
         from .qualification_reader import replay_fresh_reset_geometry
         closed=np.array([[True,False],[False,True]])
-        rows=[dict(tick=i,lanes=[i],clearance=[-.004],load_bw=[.2],valid=[True]) for i in range(2)]
+        rows=[dict(tick=i,lanes=[i],clearance=[-.004],load_bw=[.2],valid=[True],
+                   sampled_base_twist=[[0.,.2,0.,0.,0.,0.]],max_abs_qvel=[0.]) for i in range(2)]
         lim=dict(euler_abs=1e-6,reset_max_penetration=.005,reset_min_load_bw=.05)
         self.assertEqual(replay_fresh_reset_geometry(np,rows,closed,lim),2)
-        rows[0]['lanes']=[1]
-        with self.assertRaises(ValueError):replay_fresh_reset_geometry(np,rows,closed,lim)
+        import copy
+        for key,value in [('lanes',[1]),('sampled_base_twist',[[0.]*5]),('sampled_base_twist',[[.51]*6]),('max_abs_qvel',[1e-9])]:
+            bad=copy.deepcopy(rows);bad[0][key]=value
+            with self.assertRaises(ValueError):replay_fresh_reset_geometry(np,bad,closed,lim)
+        # Empty reset ticks must be represented, not omitted.
+        empty=dict(tick=0,lanes=[],clearance=[],load_bw=[],valid=[],sampled_base_twist=[],max_abs_qvel=[])
+        self.assertEqual(replay_fresh_reset_geometry(np,[empty],np.zeros((2,1),dtype=bool),lim),0)
+
+    def test_reset_velocity_reader_rejects_tamper(self):
+        import numpy as np
+        from .qualification_reader import replay_reset_velocity
+        v=np.zeros((2,35),dtype=np.float32)
+        sampled=v.copy();sampled[:,:6]=.49
+        self.assertTrue(replay_reset_velocity(np,{'sampled_qvel':sampled},v))
+        for i,x in ((0,.51),(6,.001),(2,float('nan'))):
+            bad=sampled.copy();bad[0,i]=x
+            with self.assertRaises(ValueError):replay_reset_velocity(np,{'sampled_qvel':bad},v)
+        for i in (2,6):
+            bad=v.copy();bad[1,i]=1e-9
+            with self.assertRaises(ValueError):replay_reset_velocity(np,{'sampled_qvel':sampled},bad)
+        with self.assertRaises(ValueError):replay_reset_velocity(np,{'sampled_qvel':sampled[0]},v)
+
+    def test_reset_diagnostic_reader_reconstructs_actual_load(self):
+        import copy
+        import numpy as np
+        from .qualification_reader import replay_reset_diagnostic
+        q=np.zeros(36);v=np.zeros(35)
+        g=np.array([[8,55],[0,17],[0,31]])
+        f=np.array([0.,4.,4.,4.,4.,0.,0.,0.,0.])
+        w=dict(sampled_qvel=v.tolist(),load_bw=[.16,0.])
+        model=dict(mass=10.,gravity=[0.,0.,-10.],
+                   geom_ids=dict(floor=0,left_foot=17,right_foot=31),
+                   explicit_contact_pairs=[dict(geom1=int(a),geom2=int(b),dim=d) for (a,b),d in zip(g,(1,3,3))])
+        lim=dict(euler_abs=1e-6,force_abs=1e-3,reset_min_load_bw=.05)
+        arrays={'.qpos':q,'.qvel':v,'.contact.geom':g,'.contact.dist':np.array([1.,-.004,1.]),
+                '.contact.includemargin':np.zeros(3),'.efc_force':f,
+                '.efc_type':np.array([5]+[6]*8),'.efc_J':np.zeros((9,35))}
+        row=dict(qpos=q.tolist(),qvel=v.tolist(),geometry=w,contact_valid=True,contacts=[
+            dict(slot=i,geom=g[i].tolist(),distance=float(arrays['.contact.dist'][i]),margin=0.,
+                 address=a,dim=d,normal_velocity=0.,normal_force=force)
+            for i,(a,d,force) in enumerate(((0,1,0.),(1,3,16.),(5,3,0.)))])
+        self.assertTrue(replay_reset_diagnostic(np,row,arrays,w,model,lim))
+        for key,val in [('normal_force',0.),('normal_velocity',.1),('address',2),('geom',[0,31])]:
+            bad=copy.deepcopy(row);bad['contacts'][1][key]=val
+            with self.assertRaises(ValueError):replay_reset_diagnostic(np,bad,arrays,w,model,lim)
+        bad=dict(arrays);bad['.efc_force']=np.zeros(9)
+        with self.assertRaises(ValueError):replay_reset_diagnostic(np,row,bad,w,model,lim)
+
+    def test_reset_failure_evidence_before_gates(self):
+        from . import native_qualification as nq,native_binding as nb
+        src=Path(nq.__file__).read_text()
+        for name,gate in (("diagnostic_name='N3_%02d_start_reset.json'%i","'N3 initial reset geometry'"),
+                          ("diagnostic_name='N3_%02d_successor_reset.json'%i","'N3 fresh reset geometry'")):
+            self.assertLess(src.index(name),src.index(gate))
+        src=Path(nb.__file__).read_text()
+        for kind,gate in (("reset_failure('initial'","'invalid initial reset'"),
+                          ("reset_failure('fresh'","'invalid fresh reset'")):
+            self.assertLess(src.index(kind),src.index(gate))
 
     def test_reset_projection_single_init_and_preserved_sampling(self):
         from .source_projection import project_geometry_reset

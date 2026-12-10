@@ -1006,6 +1006,66 @@ def replay_reset_geometry(np,witness,qpos,model,limits,*,centers=None,rotations=
                 min_clearance=float(np.min(actual)),min_load_bw=float(np.min(np.sum(load,axis=-1))))
 
 
+def replay_reset_velocity(np,witness,qvel):
+    """Independent replay of the R6 input conditioning, no tolerance waiver."""
+    actual=np.asarray(qvel)
+    sampled=np.asarray(witness['sampled_qvel'])
+    if (actual.ndim not in (1,2) or actual.shape[-1]!=35 or sampled.shape!=actual.shape
+            or actual.dtype.kind!='f' or sampled.dtype.kind!='f'
+            or not np.isfinite(sampled).all() or not np.isfinite(actual).all()
+            or np.any(np.abs(sampled[...,:6])>.5) or np.any(sampled[...,6:]!=0)
+            or np.any(actual!=0)):
+        raise ValueError('reset velocity conditioning')
+    return True
+
+
+def replay_reset_diagnostic(np,row,arrays,witness,model,limits):
+    """Bind successful N3 diagnostic to the actual packet and contact rows."""
+    if (set(row)!={'qpos','qvel','geometry','contact_valid','contacts'}
+            or row['geometry']!=witness or row['contact_valid'] is not True):
+        raise ValueError('reset diagnostic identity')
+    for key in ('qpos','qvel'):
+        a=arrays['.'+key]
+        if not np.array_equal(a,np.asarray(row[key],dtype=a.dtype)):
+            raise ValueError('reset diagnostic '+key)
+    replay_reset_velocity(np,witness,arrays['.qvel'])
+    g=arrays['.contact.geom'];dist=arrays['.contact.dist']
+    margin=arrays['.contact.includemargin'];forces=arrays['.efc_force']
+    types=arrays['.efc_type'];jac=arrays['.efc_J'];qvel=arrays['.qvel']
+    dims={(r['geom1'],r['geom2']):r['dim'] for r in model['explicit_contact_pairs']}
+    ns=[1 if dims[tuple(pair)]==1 else 2*(dims[tuple(pair)]-1) for pair in g]
+    start=len(forces)-sum(ns)
+    if start<0 or len(row['contacts'])!=len(g):
+        raise ValueError('reset diagnostic slot coverage')
+    load=[0.,0.]
+    ids=model['geom_ids'];feet=(ids['left_foot'],ids['right_foot'])
+    for i,(r,n) in enumerate(zip(row['contacts'],ns)):
+        dim=dims[tuple(g[i])]
+        if (set(r)!={'slot','geom','distance','margin','address','dim','normal_velocity','normal_force'}
+                or r['slot']!=i or r['geom']!=g[i].tolist() or r['distance']!=float(dist[i])
+                or r['margin']!=float(margin[i]) or r['address']!=start or r['dim']!=dim
+                or not np.all(types[start:start+n]==(5 if dim==1 else 6))):
+            raise ValueError('reset diagnostic contact identity')
+        normal=float(np.mean(jac[start:start+n]@qvel))
+        force=float(np.sum(forces[start:start+n]))
+        if (type(r['normal_velocity']) not in (int,float) or type(r['normal_force']) not in (int,float)
+                or not math.isfinite(r['normal_velocity']) or not math.isfinite(r['normal_force'])
+                or abs(r['normal_velocity']-normal)>limits['euler_abs']
+                or abs(r['normal_force']-force)>limits['force_abs']):
+            raise ValueError('reset diagnostic contact arithmetic')
+        if dist[i]<margin[i]:
+            pair=tuple(g[i])
+            if pair[0]!=ids['floor'] or pair[1] not in feet or force<0:
+                raise ValueError('reset diagnostic active contact')
+            load[feet.index(pair[1])]+=force
+        start+=n
+    bw=model['mass']*abs(model['gravity'][2])
+    if (bw<=0 or np.max(np.abs(np.asarray(load)-bw*np.asarray(witness['load_bw'])))>limits['force_abs']
+            or sum(load)/bw<limits['reset_min_load_bw']):
+        raise ValueError('reset diagnostic load')
+    return True
+
+
 def replay_fresh_reset_geometry(np,records,closed,limits):
     """One compact record per tick; reconcile each fresh reset lane."""
     closed=np.asarray(closed)
@@ -1014,9 +1074,15 @@ def replay_fresh_reset_geometry(np,records,closed,limits):
     n=0
     for t,row in enumerate(records):
         ids=np.flatnonzero(closed[:,t]).tolist()
-        if set(row)!={'tick','lanes','clearance','load_bw','valid'} or row['tick']!=t or row['lanes']!=ids:
+        if set(row)!={'tick','lanes','clearance','load_bw','valid','sampled_base_twist','max_abs_qvel'} or row['tick']!=t or row['lanes']!=ids:
             raise ValueError('fresh reset geometry lanes')
         a=np.asarray(row['clearance'],dtype=np.float64);b=np.asarray(row['load_bw'],dtype=np.float64)
+        sampled=np.asarray(row['sampled_base_twist'],dtype=np.float64)
+        effective=np.asarray(row['max_abs_qvel'],dtype=np.float64)
+        if (sampled.shape!=((len(ids),6) if ids else (0,)) or effective.shape!=(len(ids),)
+                or not np.isfinite(sampled).all() or np.any(np.abs(sampled)>.5)
+                or not np.isfinite(effective).all() or np.any(effective!=0)):
+            raise ValueError('fresh reset velocity')
         if (a.shape!=(len(ids),) or b.shape!=a.shape or len(row['valid'])!=len(ids)
             or not all(x is True for x in row['valid']) or not np.isfinite(a).all() or not np.isfinite(b).all()
             or np.any(np.abs(a+.004)>limits['euler_abs'])
@@ -1062,7 +1128,8 @@ def read_native_attempt(root,out,auth,c):
         names.update('N2_%02d_%s.leaf'%(i,k) for k in ('original','instrumented','original_view','instrumented_view'))
     for i in range(12):
         names.update(('N3_%02d_terminal.leaf'%i,'N3_%02d_precheck.json'%i,'N3_%02d_pair.json'%i,
-                      'N3_%02d_start.leaf'%i,'N3_%02d_successor.leaf'%i))
+                      'N3_%02d_start.leaf'%i,'N3_%02d_successor.leaf'%i,
+                      'N3_%02d_start_reset.json'%i,'N3_%02d_successor_reset.json'%i))
     require(set(artifacts)==names,'artifact inventory')
     actual={x.name for x in out.iterdir()}
     require(actual==names|{'attempt.json','dispatch.json','producer.json','worker.log','reader.log','gpu.jsonl'},'unexpected/missing artifacts')
@@ -1119,7 +1186,9 @@ def read_native_attempt(root,out,auth,c):
         feet=model['reset_geometry']['ids'][1:]
         replay_reset_geometry(np,row['reset_geometry'],start['.qpos'],model,lim,
                               centers=start['.geom_xpos'][feet],rotations=start['.geom_xmat'][feet])
-        q=np.asarray(row['reset_geometry']['sampled_qpos'],dtype=np.float32);v=np.asarray(row['device']['qvel'],dtype=np.float32)
+        replay_reset_velocity(np,row['reset_geometry'],start['.qvel'])
+        q=np.asarray(row['reset_geometry']['sampled_qpos'],dtype=np.float32)
+        v=np.asarray(row['reset_geometry']['sampled_qvel'],dtype=np.float32)
         neutral=np.asarray(model['neutral'],dtype=np.float32)
         scale=row['fixture_scale']
         if scale is not None:
@@ -1179,10 +1248,12 @@ def read_native_attempt(root,out,auth,c):
         for label,meta,w in (('start','before',row['reset_geometry']),('successor','successor',row['successor_reset_geometry'])):
             _,reset=decode_leaf_packet(np,raw('N3_%02d_%s.leaf'%(i,label)))
             require(np.array_equal(reset['.qpos'],np.asarray(row[meta]['qpos'],dtype=reset['.qpos'].dtype)),'N3 reset packet identity')
+            diagnostic=doc('N3_%02d_%s_reset.json'%(i,label))
             if label=='start' or fresh:
                 feet=model['reset_geometry']['ids'][1:]
                 replay_reset_geometry(np,w,reset['.qpos'],model,lim,centers=reset['.geom_xpos'][feet],rotations=reset['.geom_xmat'][feet])
-            else:require(w is None,'N3 live reset witness')
+                replay_reset_diagnostic(np,diagnostic,reset,w,model,lim)
+            else:require(w is None and diagnostic is None,'N3 live reset witness')
         replay_target(np,row['action'],row['terminal']['ctrl'],model,lim)
         replay_raw_reward(row['raw_terms'],row['reward_terms'],ident['config']['reward_config']['scales'],lim)
     require(counts['N3']['resets']==n3resets,'N3 reset count')
@@ -1194,11 +1265,12 @@ def read_native_attempt(root,out,auth,c):
             found=[a for k,a in arrays.items() if k.startswith("['environment']") and k.endswith(suffix)]
             require(len(found)==1,'initial reset leaf '+suffix)
             return found[0]
-        w={k:env_leaf("['lf0_reset_geometry']['"+k+"']") for k in ('sampled_qpos','before_clearance','delta_z','after_clearance','centers','rotations','load_bw','valid')}
+        w={k:env_leaf("['lf0_reset_geometry']['"+k+"']") for k in ('sampled_qpos','before_clearance','delta_z','after_clearance','centers','rotations','load_bw','valid','sampled_qvel')}
         feet=model['reset_geometry']['ids'][1:]
         reset_report=replay_reset_geometry(np,w,env_leaf('.data.qpos'),model,lim,
             centers=env_leaf('.data.geom_xpos')[:,feet],rotations=env_leaf('.data.geom_xmat')[:,feet])
         require(reset_report['resets']==lanes,'initial reset geometry coverage')
+        replay_reset_velocity(np,w,env_leaf('.data.qvel'))
         h2,fa=decode_leaf_packet(np,raw(frozen))
         expected={k for k in arrays if any(k.startswith("['"+p+"']") for p in ('params','optimizer','normalizer','sgd_key','env_steps','optimizer_updates','rollouts'))}
         require(set(fa)==expected and all(arrays[k].dtype==fa[k].dtype and arrays[k].shape==fa[k].shape

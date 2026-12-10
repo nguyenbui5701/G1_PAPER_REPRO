@@ -26,8 +26,9 @@ RETIRED_OUT='m463_runs/lf0_integrated_native'
 RETIRED_R2_OUT='m463_runs/lf0_integrated_native_r2'
 RETIRED_R3_OUT='m463_runs/lf0_integrated_native_r3'
 RETIRED_R4_OUT='m463_runs/lf0_integrated_native_r4'
-OUT='m463_runs/lf0_integrated_native_r5'
-ATTEMPT_NAMESPACES=(RETIRED_OUT,RETIRED_R2_OUT,RETIRED_R3_OUT,RETIRED_R4_OUT,OUT)
+RETIRED_R5_OUT='m463_runs/lf0_integrated_native_r5'
+OUT='m463_runs/lf0_integrated_native_r6'
+ATTEMPT_NAMESPACES=(RETIRED_OUT,RETIRED_R2_OUT,RETIRED_R3_OUT,RETIRED_R4_OUT,RETIRED_R5_OUT,OUT)
 CONTRACT='docs/research_rules/LF0_NATIVE_CONTRACT.json'
 SEAL='docs/research_rules/LF0_NATIVE_STATIC_SEAL.json'
 AUTH='docs/research_rules/LF0_NATIVE_OWNER_GO.json'
@@ -437,7 +438,8 @@ def load_native(root,c):
     out=root/OUT
     require(exact_json(file_bytes(out/'dispatch.json',65536))==dict(pid=os.getpid(),authorization=auth)
             and exact_json(file_bytes(out/'attempt.json',65536))==dict(authorization=auth,supervisor_pid=os.getppid()),'live native dispatch claim')
-    from .source_projection import prepare_native_source,project_fixture_joystick,project_geometry_reset,config_digest
+    from .source_projection import (prepare_native_source,project_fixture_joystick,project_geometry_reset,
+                                    project_dynamic_reset,reset_extension_receipt,config_digest)
     from .model_binding import collision_source_witness,solver_source_witness
     collision_source_witness(root,c)
     solver_source_witness(root,c)
@@ -449,9 +451,9 @@ def load_native(root,c):
     raw=Path(prepared['source_path']).read_bytes()
     projected=project_fixture_joystick(raw)
     require(sha(projected.encode())==c['projection_sha256'],'fixture projection digest')
-    projected=project_geometry_reset(projected)
-    reset_projection=dict(base_projection_sha256=c['projection_sha256'],
-                          effective_projection_sha256=sha(projected.encode()),mode='LF0_GEOMETRY_ROOT_Z_V1')
+    reset_projection=reset_extension_receipt(projected,c['projection_sha256'])
+    projected=project_dynamic_reset(project_geometry_reset(projected))
+    require(sha(projected.encode())==reset_projection['effective_projection_sha256'],'R6 effective projection')
     for name,row in c['extra_modules'].items():
         p=(root.parent/row['path']).resolve()
         require(p.is_relative_to(root.parent) and file_witness(p,row['sha256'])['status']=='MATCH','extra source '+name)
@@ -589,7 +591,9 @@ def native_phases(api,c,out,ledger):
     from .fullstate import TypedLeafSerializer,write_snapshot,verify_device_roundtrip,leaf_packet
     from .scratch_ppo import make_learner
     from .qualification_reader import (write_rollout_evidence,write_compact_evidence,
-                                       replay_reset_pair,reset_acceleration_report,replay_reset_geometry)
+                                       replay_reset_pair,reset_acceleration_report,replay_reset_geometry,
+                                       replay_reset_velocity)
+    from .reset_geometry import reset_diagnostic,batch_reset_failure
     env,jax,jp,np,mj,mjx=(api[k] for k in ('env','jax','jp','np','mj','mjx'))
     limits,res=c['limits'],c['resources']
     cap=res['artifact_bytes']; snapcap=res['snapshot_bytes']
@@ -624,6 +628,7 @@ def native_phases(api,c,out,ledger):
         require(row['contact_valid'],'N1 reset contact validity')
         replay=replay_reset_pair(np,cpu,device,model,limits)
         replay['reset_geometry']=replay_reset_geometry(np,row['reset_geometry'],device['qpos'],model,limits)
+        replay_reset_velocity(np,row['reset_geometry'],device['qvel'])
         replay_name='N1_%02d_replay.json'%i
         artifacts[replay_name]=save_json(out,replay_name,replay,cap)
         rows.append(row);starts.append(state.data)
@@ -669,6 +674,8 @@ def native_phases(api,c,out,ledger):
     plan=transition_cases(c['stage'],c['tier'])[0]
     for i,(fixture,seed) in enumerate(zip(lifecycle_fixtures(),c['seeds']['N3'])):
         state=ledger.call('reset',1,lambda:env.reset(jax.random.PRNGKey(seed)),jax.block_until_ready)
+        diagnostic_name='N3_%02d_start_reset.json'%i
+        artifacts[diagnostic_name]=save_json(out,diagnostic_name,reset_diagnostic(np,state),cap)
         start_name='N3_%02d_start.leaf'%i
         artifacts[start_name]=save_packet(out,start_name,jax,np,state.data,snapcap)
         require(bool(state.info['lf0_reset_geometry']['valid']) and bool(state.info['lf0_contact_valid']),'N3 initial reset geometry')
@@ -705,6 +712,9 @@ def native_phases(api,c,out,ledger):
             successor,key_after,ep=ledger.call('reset',1,lambda:fresh_boundary(jax,jp,env.reset,terminal,key,
                                    jp.int32(0),jp.array(True)),jax.block_until_ready)
         else:successor,key_after,ep=terminal,key,jp.int32(0)
+        diagnostic_name='N3_%02d_successor_reset.json'%i
+        artifacts[diagnostic_name]=save_json(out,diagnostic_name,
+            reset_diagnostic(np,successor) if closed else None,cap)
         successor_name='N3_%02d_successor.leaf'%i
         artifacts[successor_name]=save_packet(out,successor_name,jax,np,successor.data,snapcap)
         if closed:require(bool(successor.info['lf0_reset_geometry']['valid']) and bool(successor.info['lf0_contact_valid']),'N3 fresh reset geometry')
@@ -732,7 +742,10 @@ def native_phases(api,c,out,ledger):
         from .qualification_reader import replay_lifecycle_fixture
         replay_lifecycle_fixture(rec,c['stage'],c['tier'],reward_terms,limits)
         replay_reset_geometry(np,rec['reset_geometry'],rec['before']['qpos'],model,limits)
-        if closed:replay_reset_geometry(np,rec['successor_reset_geometry'],rec['successor']['qpos'],model,limits)
+        replay_reset_velocity(np,rec['reset_geometry'],np.asarray(state.data.qvel))
+        if closed:
+            replay_reset_geometry(np,rec['successor_reset_geometry'],rec['successor']['qpos'],model,limits)
+            replay_reset_velocity(np,rec['successor_reset_geometry'],np.asarray(successor.data.qvel))
         from .qualification_reader import replay_raw_reward
         replay_raw_reward(rec['raw_terms'],rec['reward_terms'],env._config.reward_config.scales.to_dict(),limits)
         records.append(rec)
@@ -741,8 +754,13 @@ def native_phases(api,c,out,ledger):
     for phase,lanes,raw in (('N4',16,True),('N5',8192,False)):
         ledger.start(phase)
         env.lf0_raw_trace=raw
+        def reset_failure(kind,tick,state,eligible,valid):
+            # Called only after the actual reset ledger END and before STOP.
+            name=phase+'_reset_failure.json'
+            save_json(out,name,dict(phase=phase,kind=kind,tick=tick,
+                       **batch_reset_failure(jax,np,state,eligible,valid)),cap)
         init,collect=collector_factory(jax,jp,api['types'],env,lanes,32,qualification_only=True,
-                                       operation=ledger.operation)
+                                       operation=ledger.operation,reset_failure=reset_failure)
         initialize,audit=make_learner(jax,jp,api['optax'],api['networks'],api['losses'],api['stats'],
                                       api['specs'],qualification_only=True,lanes=lanes,unroll=32)
         state=initialize(c['seeds'][phase][0],init)
@@ -776,11 +794,15 @@ def native_phases(api,c,out,ledger):
         ex=result['data'].extras['state_extras']
         closed=np.asarray(ex['lf0_closed'],dtype=bool)
         clearance=np.asarray(ex['lf0_reset_clearance']);load=np.asarray(ex['lf0_reset_load']);valid=np.asarray(ex['lf0_reset_valid'])
+        sampled=np.asarray(ex['lf0_reset_sampled_base_twist'])
+        effective=np.asarray(ex['lf0_reset_max_abs_qvel'])
         records=[]
         for t in range(32):
             lanes_reset=np.flatnonzero(closed[:,t])
             records.append(dict(tick=t,lanes=lanes_reset.tolist(),clearance=clearance[lanes_reset,t].tolist(),
-                                load_bw=load[lanes_reset,t].tolist(),valid=valid[lanes_reset,t].tolist()))
+                                load_bw=load[lanes_reset,t].tolist(),valid=valid[lanes_reset,t].tolist(),
+                                sampled_base_twist=sampled[lanes_reset,t].tolist(),
+                                max_abs_qvel=effective[lanes_reset,t].tolist()))
         name=phase+'_reset_geometry.json'
         artifacts[name]=save_json(out,name,records,cap)
         del result,restored,witness,init,collect,initialize,audit,serializer
