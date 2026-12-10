@@ -116,7 +116,7 @@ def command_identity(expected, actor, critic, native, reward, next_expected, nex
     return all(row==expected for row in rows[1:5]) and next_actor==next_critic==next_expected
 
 
-def contact_slip_array(jp, active, load, foot_velocity, surface_velocity, normal, complete, *, per_foot=False):
+def contact_slip_array(jp, active, load, foot_velocity, surface_velocity, normal, complete, *, per_foot=False, unloaded_ok=None):
     """Fixed [2, slots] contact witness; padded inactive rows are ignored.
 
     Contact IDs/geom pairs, actual solver normal loads, frame and completeness
@@ -129,6 +129,12 @@ def contact_slip_array(jp, active, load, foot_velocity, surface_velocity, normal
             or any(x.shape!=shape+(3,) or x.dtype!=jp.float32
                    for x in (foot_velocity,surface_velocity,normal))):
         raise ValueError('contact array schema')
+    # Default remains strict R0 (used by reset). Only actual per-slot proof may
+    # permit a geometrically active but unloaded foot during dynamics.
+    if unloaded_ok is None:unloaded_ok=jp.zeros_like(active)
+    if unloaded_ok.shape!=shape or unloaded_ok.dtype!=jp.bool_:
+        raise ValueError('unloaded proof schema')
+    unloaded=jp.all(~active|unloaded_ok,axis=-1)
     mask=active[...,None]
     f=jp.where(mask,foot_velocity,0)
     s=jp.where(mask,surface_velocity,0)
@@ -147,7 +153,7 @@ def contact_slip_array(jp, active, load, foot_velocity, surface_velocity, normal
     valid=(complete & jp.all(jp.isfinite(f)) & jp.all(jp.isfinite(s))
            & jp.all(jp.isfinite(n)) & jp.all(jp.isfinite(load))
            & jp.all(load>=0) & jp.all(~active | ((norm>0)&jp.isfinite(norm)))
-           & jp.all(jp.isfinite(speed)) & jp.all(~jp.any(active,axis=-1)|(total>0))
+           & jp.all(jp.isfinite(speed)) & jp.all(~jp.any(active,axis=-1)|(total>0)|unloaded)
            & jp.isfinite(cost))
     return (cost,valid,average) if per_foot else (cost,valid)
 

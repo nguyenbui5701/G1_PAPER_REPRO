@@ -74,5 +74,17 @@ class FootSlipCostTest(unittest.TestCase):
                 foot_slip_cost({'left':(False,[self.row(1,1,1)]),'right':(False,[right])})
 
 
+    def test_unloaded_scalar_requires_unilateral_evidence(self):
+        from .locomotion_reference import foot_slip_cost
+        feet={'left':(True,[]),'right':(False,[(7,0.,(1.,0.,.2),(0.,0.,0.),(0.,0.,1.))])}
+        proof={7:dict(force_rows=[0.]*4,residual_rows=[1.]*4,velocity_rows=[.2]*4)}
+        self.assertEqual(foot_slip_cost(feet,unloaded_evidence=proof),0.)
+        with self.assertRaises(ValueError):foot_slip_cost(feet)
+        for key,value in (('force_rows',[0.,0.,0.,1.]),('residual_rows',[-1.]*4),('velocity_rows',[-.2]*4)):
+            bad={7:{**proof[7],key:value}}
+            with self.assertRaises(ValueError):foot_slip_cost(feet,unloaded_evidence=bad)
+        with self.assertRaises(ValueError):foot_slip_cost(feet,unloaded_evidence={**proof,8:proof[7]})
+
+
 if __name__ == '__main__':
     unittest.main()

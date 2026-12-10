@@ -3,12 +3,13 @@ from .learning_contract import contact_slip_array, command_hooks, residual_array
 from .foundation_contract import cells, transition_cases
 
 
-def mjx_contact_witness(jax, jp, support, model, data, geom_ids):
+def mjx_contact_witness(jax, jp, support, model, data, geom_ids, *, raw_trace=True):
     """Extract flat-foot solver loads and same-point relative velocities.
 
     Requires data returned by a SAME-STATE forward, not raw post-Euler data.
     Contact slots are static, constraint activity is dist < includemargin
-    (pinned MJX 3.2.7); zero-load active feet remain invalid under R0.
+    (pinned MJX 3.2.7). R8 separates support from measurement validity.
+    Reset validity retains R0's positive-load requirement on every active foot.
     """
     c=data.contact
     if data.ncon!=c.geom.shape[0] or data.ncon<1:
@@ -65,17 +66,63 @@ def mjx_contact_witness(jax, jp, support, model, data, geom_ids):
               &jp.all(~use|jp.all(jp.isfinite(c.pos),axis=1))
               &jp.all(~use|(jp.asarray(dims)==3)))
     load=jp.broadcast_to(loads,active.shape)
-    slip,valid,by_foot=contact_slip_array(jp,active,load,f,s,normal,complete,per_foot=True)
+    # True endpoint constraint rows, not carried pre-Euler or pre-solver force.
+    # For zero multiplier the regularized unilateral residual is J*qacc-aref
+    # (R*lambda vanishes). Require finite nonnegative rows and separation
+    # independently from the geometric point velocity and pyramid-row mean.
+    # No numerical tolerance is enlarged; inconclusive signs fail closed.
+    residual=data.efc_J@data.qacc-data.efc_aref
+    row_velocity=data.efc_J@data.qvel
+    def slot4(a,dim,ok,x):
+        return x[a:a+4] if ok and dim==3 else jp.zeros((4,)+x.shape[1:],dtype=x.dtype)
+    rows=jp.stack([slot4(a,d,ok,data.efc_force) for a,d,ok in zip(addresses,dims,address_ok)])
+    rr=jp.stack([slot4(a,d,ok,residual) for a,d,ok in zip(addresses,dims,address_ok)])
+    rv=jp.stack([slot4(a,d,ok,row_velocity) for a,d,ok in zip(addresses,dims,address_ok)])
+    oriented=jp.where(foot_first[...,None],-normal,normal)
+    separation=jp.sum((f-s)*oriented,axis=-1)
+    row_sep=jp.mean(rv,axis=-1)
+    typ=jp.asarray(data.efc_type)
+    if typ.shape!=data.efc_force.shape:raise ValueError('contact constraint type inventory')
+    types=jp.stack([slot4(a,d,ok,typ) for a,d,ok in zip(addresses,dims,address_ok)])
+    row_ok=(jp.all(jp.isfinite(rows)&(rows>=0),axis=-1)
+            &jp.all(types==6,axis=-1)&jp.all(jp.isfinite(rr)&jp.isfinite(rv),axis=-1))
+    zero_ok=(row_ok&jp.all(rows==0,axis=-1)&jp.all(rr>=0,axis=-1)&(row_sep>=0))
+    proof=active&zero_ok[None,:]&jp.isfinite(separation)&(separation>=0)
+    # Preserve original reset gate independently of the dynamics proof.
+    slip,reset_valid,by_foot=contact_slip_array(jp,active,load,f,s,normal,complete,per_foot=True)
+    dyn_complete=complete&jp.all(~use|row_ok)
+    slip,valid,by_foot=contact_slip_array(jp,active,load,f,s,normal,dyn_complete,
+                                        per_foot=True,unloaded_ok=proof)
     mass=jp.sum(jp.asarray(model.body_mass))
     gravity=jp.asarray(model.opt.gravity)
     bw=mass*jp.abs(gravity[2])
-    valid=valid&jp.isfinite(bw)&(bw>0)&(gravity[0]==0)&(gravity[1]==0)&(gravity[2]<0)
+    gravity_ok=jp.isfinite(bw)&(bw>0)&(gravity[0]==0)&(gravity[1]==0)&(gravity[2]<0)
+    valid=valid&gravity_ok
+    reset_valid=reset_valid&gravity_ok&jp.all(~use|row_ok)
     load=jp.where(active,load,0)
-    return dict(active=active,load=load,load_bw=jp.sum(load,axis=1)/jp.where(bw>0,bw,1),
-                slip=slip,slip_by_foot=by_foot,valid=valid,
-                foot_velocity=f,surface_velocity=s,normal=normal,body_weight=bw,
-                efc_force=data.efc_force,efc_address=jp.asarray(addresses,dtype=jp.int32),
-                dim=jp.asarray(dims,dtype=jp.int32))
+    total=jp.sum(load,axis=1)
+    any_active=jp.any(active,axis=-1)
+    # 0 absent, 1 positive load, 2 proven unloaded, 3 invalid.
+    state=jp.where(~any_active,0,jp.where(total>0,1,jp.where(jp.all(~active|proof,axis=-1),2,3)))
+    state=jp.where(valid,state,3).astype(jp.int32)
+    def min_active(x):
+        return jp.where(any_active,jp.min(jp.where(active,x,jp.inf),axis=-1),0.)
+    w=dict(load_bw=total/jp.where(bw>0,bw,1),slip=slip,slip_by_foot=by_foot,
+           min_normal_velocity=min_active(separation),min_row_velocity=min_active(row_sep),
+           min_residual=min_active(jp.min(rr,axis=-1)),
+           valid=valid,reset_valid=reset_valid,contact_state=state,
+           active_count=jp.sum(active,axis=-1,dtype=jp.int32),
+           proof_count=jp.sum(proof,axis=-1,dtype=jp.int32))
+    if raw_trace:
+        w.update(active=active,load=load,foot_velocity=f,surface_velocity=s,normal=normal,
+                 body_weight=bw,efc_force=data.efc_force,efc_type=typ,efc_address=jp.asarray(addresses,dtype=jp.int32),
+                 dim=jp.asarray(dims,dtype=jp.int32),geom=c.geom,dist=c.dist,margin=c.includemargin,
+                 frame=frame,point=c.pos,proof=proof,normal_velocity=separation,
+                 pyramid_J=jp.stack([slot4(a,d,ok,data.efc_J) for a,d,ok in zip(addresses,dims,address_ok)]),
+                 pyramid_aref=jp.stack([slot4(a,d,ok,data.efc_aref) for a,d,ok in zip(addresses,dims,address_ok)]),
+                 pyramid_residual=rr,pyramid_velocity=rv,row_mean_velocity=row_sep,qpos=data.qpos,qvel=data.qvel,
+                 qacc=data.qacc,ctrl=data.ctrl,time=data.time)
+    return w
 
 
 def physical_sample(jp, model, data, geom_ids, *, raw_trace=False):
@@ -290,18 +337,26 @@ def bound_class(projected_cls, jax, jp, mj, mjx, support, stage, tier, *, asset_
             return post_forward_witness(mjx.forward,self.mjx_model,data)
 
         def _lf0_slip_witness(self,data):
-            w=mjx_contact_witness(jax,jp,support,self.mjx_model,data,self.lf0_model_witness['geom_ids'])
+            w=mjx_contact_witness(jax,jp,support,self.mjx_model,data,self.lf0_model_witness['geom_ids'],raw_trace=False)
             return w['slip'],w['valid'],w['load_bw'],w['slip_by_foot']
 
         def _lf0_slip_evidence(self,data):
-            w=mjx_contact_witness(jax,jp,support,self.mjx_model,data,self.lf0_model_witness['geom_ids'])
-            return w['slip'],w['valid'],w['load_bw'],w['slip_by_foot'],w if self.lf0_raw_trace else {}
+            w=mjx_contact_witness(jax,jp,support,self.mjx_model,data,self.lf0_model_witness['geom_ids'],raw_trace=self.lf0_raw_trace)
+            return w['slip'],w['valid'],w['load_bw'],w['slip_by_foot'],w
 
         def _lf0_physical_sample(self,data):
             return physical_sample(jp,self.mjx_model,data,self.lf0_model_witness['geom_ids'],raw_trace=self.lf0_raw_trace)
 
         def _lf0_contact_slip(self,data,contact):
             return self._lf0_slip_witness(data)[0]
+
+        def reset(self,rng,fixture_scale=None):
+            # Same projected reset, one forward, identical RNG/distribution.
+            state=super().reset(rng,fixture_scale)
+            info=dict(state.info)
+            detail=info['lf0_contact_detail']
+            info['lf0_contact_valid']=detail['reset_valid']
+            return state.replace(info=info)
 
         def step(self,state,action):
             # The collector must precheck every lane before this pure step.
@@ -311,7 +366,7 @@ def bound_class(projected_cls, jax, jp, mj, mjx, support, stage, tier, *, asset_
     return BoundLF0
 
 
-def collector_factory(jax,jp,types,env,lanes=8192,unroll=32, *, qualification_only=False, operation=None, reset_failure=None):
+def collector_factory(jax,jp,types,env,lanes=8192,unroll=32, *, qualification_only=False, operation=None, reset_failure=None, contact_failure=None):
     """Held single-device collector: actual source data, no train dispatch.
 
     Whole-batch host guards before native step, fresh reset on actual closure.
@@ -423,6 +478,7 @@ def collector_factory(jax,jp,types,env,lanes=8192,unroll=32, *, qualification_on
                      &jp.all(terminal.info['push']==0,axis=-1)
                      &obs_ok(terminal))
             if not finite(terminal) or not bool(jp.all(witness)):
+                if contact_failure is not None:contact_failure(tick,terminal,witness)
                 raise ValueError('invalid native witness before SGD')
             witnesses.append(witness)
             # Preserve true terminal obs/reward and mask; never give reset as recovery.
@@ -434,6 +490,7 @@ def collector_factory(jax,jp,types,env,lanes=8192,unroll=32, *, qualification_on
                                   'lf0_slot':state.info['lf0_assignment']['slot'],
                                   'lf0_episode':episodes,'lf0_tick':state.info['lf0_assignment']['tick'],
                                   'lf0_load_bw':terminal.info['lf0_load_bw'],
+                                  'lf0_contact_state':terminal.info['lf0_contact_detail']['contact_state'],
                                   'lf0_slip_by_foot':terminal.info['lf0_slip_by_foot'],
                                   'lf0_target':requested,'lf0_valid':witness,
                                   'lf0_physical':terminal.info['lf0_physical'],

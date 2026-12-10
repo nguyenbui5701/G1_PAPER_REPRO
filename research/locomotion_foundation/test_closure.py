@@ -223,7 +223,8 @@ class ClosureTest(unittest.TestCase):
         from .qualification_reader import read_compact_evidence,write_gae_evidence,COMPACT_AXES
         meta=dict(lf0_kind=[0],lf0_slot=[0],lf0_tick=[0],lf0_episode=[0],
                   lf0_closed=[False],lf0_terminal=[False],truncation=[0.],
-                  lf0_successor_episode=[0],lf0_successor_tick=[1],lf0_valid=[True])
+                  lf0_successor_episode=[0],lf0_successor_tick=[1],lf0_valid=[True],
+                  lf0_contact_state=[[1,2]],lf0_load_bw=[[.4,0.]])
         row=dict(tick=0,lanes=1,meta=meta,command=[[0.,0.,0.]],next_command=[[0.,0.,0.]],
                  successor_command=[[0.,0.,0.]],discount=[1.],maxima={k:[0.]*29 for k in COMPACT_AXES},
                  counts={k:[0]*29 for k in COMPACT_AXES},contacts=dict(foot_foot_ticks=0,other_contact_ticks=0),substeps=10)
@@ -234,7 +235,9 @@ class ClosureTest(unittest.TestCase):
             self.assertEqual(read_compact_evidence(p,rec,**args)['rows'],1)
             self.assertIsNone(read_compact_evidence(p,rec,**args)['integrated_pass'])
             for i,bad in enumerate(({**row,'meta':{**meta,'lf0_successor_tick':[0]}},
-                                  {**row,'counts':{**row['counts'],'ctrl_excess':[1]+[0]*28}})):
+                                  {**row,'counts':{**row['counts'],'ctrl_excess':[1]+[0]*28}},
+                                  {**row,'meta':{**meta,'lf0_contact_state':[[1,1]]}},
+                                  {**row,'meta':{**meta,'lf0_load_bw':[[.4,.01]]}})):
                 p=Path(d)/str(i)
                 rec=write_gae_evidence(p,[bad],max_bytes=10000)
                 with self.assertRaises(ValueError): read_compact_evidence(p,rec,**args)
@@ -724,7 +727,8 @@ class SolverSearchRecoveryTest(unittest.TestCase):
         from . import model_binding as mb,native_qualification as nq
         self.assertEqual(mb.SOLVER_BLOB,'6d3d4f212223afeca8a0020f9e9c9c29855cd19b')
         self.assertEqual(mb.CONSTRAINT_BLOB,'e778bcd8e5076aa3a9e49ae9b8f97819d74ea884')
-        self.assertEqual(nq.OUT,'m463_runs/lf0_integrated_native_r7')
+        self.assertEqual(nq.OUT,'m463_runs/lf0_integrated_native_r8')
+        self.assertEqual(nq.RETIRED_R7_OUT,'m463_runs/lf0_integrated_native_r7')
         self.assertEqual(nq.RETIRED_R6_OUT,'m463_runs/lf0_integrated_native_r6')
         self.assertEqual(nq.RETIRED_R5_OUT,'m463_runs/lf0_integrated_native_r5')
         self.assertEqual(nq.RETIRED_R4_OUT,'m463_runs/lf0_integrated_native_r4')
@@ -736,6 +740,7 @@ class SolverSearchRecoveryTest(unittest.TestCase):
             'm463_runs/lf0_integrated_native_r5',
             'm463_runs/lf0_integrated_native_r6',
             'm463_runs/lf0_integrated_native_r7',
+            'm463_runs/lf0_integrated_native_r8',
         ))
 
 
@@ -950,3 +955,51 @@ class SpatialForceR7Test(unittest.TestCase):
         self.assertTrue(replay_spatial_topology(np,topo,dict(fields=rows)))
         bad=dict(topo,body_rootid=[0,0])
         with self.assertRaises(ValueError):replay_spatial_topology(np,bad,dict(fields=rows))
+
+
+class UnilateralR8Test(unittest.TestCase):
+    def test_reader_same_state_unloaded_and_tamper(self):
+        import copy
+        import numpy as np
+        from .qualification_reader import replay_slip
+        # One unloaded right foot; full actual-view-shaped raw witness.
+        q=np.zeros(36);v=np.zeros(35);v[2]=.2;ctrl=np.zeros(29)
+        J=np.zeros((1,4,35));J[:,:,2]=1.
+        frame=np.array([[[0.,0.,1.],[1.,0.,0.],[0.,1.,0.]]])
+        w=dict(active=[[False],[True]],proof=[[False],[True]],load=[[0.],[0.]],
+               foot_velocity=[[[0.,0.,0.]],[[1.,0.,.2]]],surface_velocity=[[[0.,0.,0.]],[[0.,0.,0.]]],
+               normal=[[[0.,0.,1.]],[[0.,0.,1.]]],body_weight=40.,efc_force=[0.]*4,efc_type=[6]*4,efc_address=[0],dim=[3],
+               geom=[[0,2]],dist=[-.001],margin=[0.],frame=frame.tolist(),point=[[0.,0.,0.]],
+               normal_velocity=[[0.],[.2]],pyramid_J=J.tolist(),pyramid_aref=[[-1.]*4],
+               pyramid_residual=[[1.]*4],pyramid_velocity=[[.2]*4],row_mean_velocity=[.2],qpos=q.tolist(),qvel=v.tolist(),
+               qacc=np.zeros(35).tolist(),ctrl=ctrl.tolist(),time=.02,
+               valid=True,reset_valid=False,contact_state=[0,2],active_count=[0,1],proof_count=[0,1],
+               slip=0.,slip_by_foot=[0.,0.],load_bw=[0.,0.],min_normal_velocity=[0.,.2],
+               min_row_velocity=[0.,.2],min_residual=[0.,1.])
+        physical=dict(contact_geom=w['geom'],contact_dist=w['dist'],contact_margin=w['margin'],
+                      qpos=q[7:].tolist(),qvel=v[6:].tolist(),ctrl=ctrl.tolist())
+        ex=dict(lf0_contact_detail=w,lf0_physical=physical,lf0_slip_by_foot=[0.,0.],lf0_load_bw=[0.,0.],
+                lf0_contact_state=[0,2],lf0_reward_raw={'feet_slip':0.})
+        model=dict(geom_count=3,geom_ids={'floor':0,'left_foot':1,'right_foot':2},mass=4.,gravity=[0.,0.,-10.])
+        lim=dict(force_abs=.001,contact_tangent=.01,contact_load_bw=.05)
+        self.assertEqual(replay_slip(np,ex,model,lim)['contact_state'],[0,2])
+        for key,value in (('contact_state',[0,1]),('reset_valid',True),('efc_force',[0.,0.,0.,-1.]),
+                          ('pyramid_residual',[[-1.]*4]),('pyramid_aref',[[1.]*4]),
+                          ('efc_address',[-1]),('efc_type',[5]*4),('proof',[[False],[False]]),
+                          ('normal_velocity',[[0.],[-.2]]),('dist',[-.002])):
+            bad=copy.deepcopy(ex);bad['lf0_contact_detail'][key]=value
+            with self.assertRaises(ValueError,msg=key):replay_slip(np,bad,model,lim)
+        bad=copy.deepcopy(ex);bad['lf0_load_bw']=[0.,.01]
+        with self.assertRaises(ValueError):replay_slip(np,bad,model,lim)
+
+    def test_endpoint_diagnostic_uses_view_not_raw_terminal(self):
+        import numpy as np
+        from types import SimpleNamespace
+        from .native_qualification import endpoint_contact_evidence
+        info=dict(lf0_contact_detail={'qpos':np.array([1.]),'residual':np.array([np.nan])},
+                  lf0_physical={},lf0_load_bw=np.array([0.,0.]),lf0_slip_by_foot=np.array([0.,0.]),
+                  lf0_reward_raw={'feet_slip':np.float32(0.)})
+        state=SimpleNamespace(info=info,data=SimpleNamespace(qpos=np.array([9.])))
+        out=endpoint_contact_evidence(np,state)
+        self.assertEqual(out['lf0_contact_detail']['qpos'],[1.])
+        self.assertEqual(out['lf0_contact_detail']['residual'],['nan'])

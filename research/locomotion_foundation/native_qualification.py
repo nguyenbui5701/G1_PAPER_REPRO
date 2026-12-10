@@ -28,8 +28,9 @@ RETIRED_R3_OUT='m463_runs/lf0_integrated_native_r3'
 RETIRED_R4_OUT='m463_runs/lf0_integrated_native_r4'
 RETIRED_R5_OUT='m463_runs/lf0_integrated_native_r5'
 RETIRED_R6_OUT='m463_runs/lf0_integrated_native_r6'
-OUT='m463_runs/lf0_integrated_native_r7'
-ATTEMPT_NAMESPACES=(RETIRED_OUT,RETIRED_R2_OUT,RETIRED_R3_OUT,RETIRED_R4_OUT,RETIRED_R5_OUT,RETIRED_R6_OUT,OUT)
+RETIRED_R7_OUT='m463_runs/lf0_integrated_native_r7'
+OUT='m463_runs/lf0_integrated_native_r8'
+ATTEMPT_NAMESPACES=(RETIRED_OUT,RETIRED_R2_OUT,RETIRED_R3_OUT,RETIRED_R4_OUT,RETIRED_R5_OUT,RETIRED_R6_OUT,RETIRED_R7_OUT,OUT)
 CONTRACT='docs/research_rules/LF0_NATIVE_CONTRACT.json'
 SEAL='docs/research_rules/LF0_NATIVE_STATIC_SEAL.json'
 AUTH='docs/research_rules/LF0_NATIVE_OWNER_GO.json'
@@ -586,6 +587,39 @@ def save_packet(out,name,jax,np,value,cap):
     return dict(bytes=len(raw),sha256=sha(raw))
 
 
+def endpoint_contact_evidence(np,state):
+    """Actual view measurements already computed by step; no new physics."""
+    def clean(v):
+        if isinstance(v,dict):return {k:clean(x) for k,x in v.items()}
+        if isinstance(v,list):return [clean(x) for x in v]
+        if isinstance(v,float) and not math.isfinite(v):return str(v)
+        return v
+    def convert(v):
+        if isinstance(v,dict):return {k:convert(x) for k,x in v.items()}
+        return clean(np.asarray(v).tolist())
+    keys=('lf0_contact_detail','lf0_physical','lf0_load_bw','lf0_slip_by_foot','lf0_reward_raw')
+    return {k:convert(state.info[k]) for k in keys}
+
+
+def batch_contact_failure(jax,np,state,witness):
+    """Capture all invalid lanes, at most eight detailed existing observations."""
+    valid=np.asarray(witness,dtype=bool)
+    if valid.ndim!=1:raise ValueError('batch contact failure mask')
+    n=len(valid);finite=np.ones(n,dtype=bool)
+    for x in jax.tree_util.tree_leaves(state):
+        a=np.asarray(x)
+        if a.dtype.kind in 'fc':
+            if a.ndim<1 or a.shape[0]!=n:raise ValueError('batch contact failure shape')
+            finite &= np.all(np.isfinite(a).reshape(n,-1),axis=1)
+    bad=np.flatnonzero(~valid|~finite)
+    detail=[]
+    for i in bad[:8]:
+        one=jax.tree_util.tree_map(lambda x:x[int(i)],state)
+        detail.append(dict(lane=int(i),endpoint=endpoint_contact_evidence(np,one)))
+    return dict(invalid_lanes=bad.tolist(),nonfinite_lanes=np.flatnonzero(~finite).tolist(),
+                detailed_lanes=detail,detail_limit=8)
+
+
 def native_phases(api,c,out,ledger):
     from .model_binding import cpu_reset_witness,mjx_reset_witness
     from .native_binding import paired_euler_states,collector_factory,fresh_boundary
@@ -697,6 +731,8 @@ def native_phases(api,c,out,ledger):
         done=bool(terminal.done)
         timeout=int(terminal.info['step'])>=1000 and not done
         closed=done or timeout
+        contact_name='N3_%02d_contact.json'%i
+        artifacts[contact_name]=save_json(out,contact_name,endpoint_contact_evidence(np,terminal),cap)
         name='N3_%02d_terminal.leaf'%i
         artifacts[name]=save_packet(out,name,jax,np,terminal.data,snapcap)
         precheck=dict(fixture=fixture,seed=seed,actual_done=actual_done,done=done,timeout=timeout,
@@ -706,6 +742,8 @@ def native_phases(api,c,out,ledger):
         name='N3_%02d_precheck.json'%i
         artifacts[name]=save_json(out,name,precheck,cap)
         require(precheck['contact_valid'] and precheck['substeps_finite'] and precheck['substeps']==10,'N3 physical validity')
+        from .qualification_reader import replay_slip
+        replay_slip(np,endpoint_contact_evidence(np,terminal),model,limits)
         # An unexpected natural terminal prevents the intended live/timeout
         # test. No retry, no relabeling as intended outcome.
         require(not actual_done,'N3 unexpected natural termination')
@@ -761,8 +799,11 @@ def native_phases(api,c,out,ledger):
             name=phase+'_reset_failure.json'
             save_json(out,name,dict(phase=phase,kind=kind,tick=tick,
                        **batch_reset_failure(jax,np,state,eligible,valid)),cap)
+        def contact_failure(tick,state,valid):
+            save_json(out,phase+'_contact_failure.json',dict(phase=phase,tick=tick,
+                      **batch_contact_failure(jax,np,state,valid)),cap)
         init,collect=collector_factory(jax,jp,api['types'],env,lanes,32,qualification_only=True,
-                                       operation=ledger.operation,reset_failure=reset_failure)
+                                       operation=ledger.operation,reset_failure=reset_failure,contact_failure=contact_failure)
         initialize,audit=make_learner(jax,jp,api['optax'],api['networks'],api['losses'],api['stats'],
                                       api['specs'],qualification_only=True,lanes=lanes,unroll=32)
         state=initialize(c['seeds'][phase][0],init)

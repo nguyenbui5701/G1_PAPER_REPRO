@@ -290,11 +290,55 @@ class ArrayBindingTest(unittest.TestCase):
                           efc_address=(0,4),dim=(3,3),pos=jp.zeros((2,3),jp.float32),
                           frame=jp.array([[[0,0,1],[1,0,0],[0,1,0]],
                                           [[0,0,-1],[1,0,0],[0,-1,0]]],jp.float32))
-        d=SimpleNamespace(ncon=2,contact=c,efc_force=jp.ones(8,jp.float32),qvel=jp.ones(1,jp.float32))
+        d=SimpleNamespace(ncon=2,contact=c,efc_force=jp.ones(8,jp.float32),qvel=jp.ones(1,jp.float32),
+                          efc_J=jp.ones((8,1),jp.float32),qacc=jp.zeros(1,jp.float32),efc_aref=jp.ones(8,jp.float32),
+                          efc_type=jp.full(8,6,jp.int32))
         ids={'floor':0,'left_foot':1,'right_foot':2}
-        w=mjx_contact_witness(jax,jp,support,model,d,ids)
+        w=mjx_contact_witness(jax,jp,support,model,d,ids,raw_trace=False)
         self.assertTrue(bool(w['valid']))
         self.assertAlmostEqual(float(w['slip']),3.)
         self.assertTrue(bool(jp.allclose(w['load_bw'],jp.array([.1,.1]))))
         d.efc_force=jp.zeros(8,jp.float32)
-        self.assertFalse(bool(mjx_contact_witness(jax,jp,support,model,d,ids)['valid']))
+        self.assertFalse(bool(mjx_contact_witness(jax,jp,support,model,d,ids,raw_trace=False)['valid']))
+
+
+    def test_unilateral_native_contact_jit_vmap_and_strict_reset(self):
+        jax,jp=self.jax,self.jp
+        # Two contact slots in opposite geom ordering; no native model.
+        def force(m,d,i):
+            return jp.stack((jp.sum(d.efc_force[i*4:(i+1)*4]),*([jp.float32(0)]*5)))
+        def jac(m,d,p,b):
+            row=jp.stack((b.astype(jp.float32),jp.float32(0),b.astype(jp.float32)))[None,:]
+            return row,jp.zeros_like(row)
+        support=SimpleNamespace(contact_force=force,jac=jac)
+        model=SimpleNamespace(ngeom=3,geom_bodyid=[0,1,2],body_mass=[0.,2.,2.],
+                              opt=SimpleNamespace(cone=0,gravity=[0.,0.,-10.]))
+        c=SimpleNamespace(geom=jp.array([[0,1],[2,0]],jp.int32),
+                          dist=jp.array([-.001,-.001],jp.float32),includemargin=jp.zeros(2,jp.float32),
+                          efc_address=(0,4),dim=(3,3),pos=jp.zeros((2,3),jp.float32),
+                          frame=jp.array([[[0,0,1],[1,0,0],[0,1,0]],
+                                          [[0,0,-1],[1,0,0],[0,-1,0]]],jp.float32))
+        ids={'floor':0,'left_foot':1,'right_foot':2}
+        def run(lam,aref,vel):
+            d=SimpleNamespace(ncon=2,contact=c,efc_force=lam,qvel=vel,
+                              efc_J=jp.asarray([[1.]]*4+[[2.]]*4,jp.float32),
+                              qacc=jp.zeros(1,jp.float32),efc_aref=aref,efc_type=jp.full(8,6,jp.int32))
+            return mjx_contact_witness(jax,jp,support,model,d,ids,raw_trace=False)
+        fn=jax.jit(run)
+        lam=jp.asarray([1.]*4+[0.]*4,jp.float32);aref=-jp.ones(8,jp.float32);vel=jp.ones(1,jp.float32)
+        w=fn(lam,aref,vel)
+        self.assertTrue(bool(w['valid']))
+        self.assertFalse(bool(w['reset_valid']))
+        self.assertEqual(w['contact_state'].tolist(),[1,2])
+        self.assertEqual(w['slip_by_foot'].tolist(),[1.,0.])
+        self.assertEqual(w['load_bw'].tolist()[1],0.)
+        batch=jax.jit(jax.vmap(run))(jp.stack([lam,lam]),jp.stack([aref,-aref]),jp.stack([vel,vel]))
+        self.assertEqual(batch['valid'].tolist(),[True,False])
+        self.assertEqual(batch['contact_state'].tolist(),[[1,2],[3,3]])
+        self.assertFalse(bool(fn(lam,aref,-vel)['valid']))
+        self.assertFalse(bool(fn(lam.at[4].set(-1),aref,vel)['valid']))
+        self.assertFalse(bool(fn(lam.at[4].set(jp.nan),aref,vel)['valid']))
+        all_zero=fn(jp.zeros(8,jp.float32),aref,vel)
+        self.assertEqual(all_zero['contact_state'].tolist(),[2,2])
+        self.assertEqual(all_zero['load_bw'].tolist(),[0.,0.])
+        self.assertFalse(bool(all_zero['reset_valid']))

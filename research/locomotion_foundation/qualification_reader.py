@@ -437,7 +437,7 @@ COMPACT_AXES=('ctrl_excess','joint_excess','requested_force_excess',
               'applied_force_excess','joint_applied_excess','transmission_force_excess')
 COMPACT_META=('lf0_kind','lf0_slot','lf0_tick','lf0_episode','lf0_closed',
               'lf0_terminal','truncation','lf0_successor_episode','lf0_successor_tick',
-              'lf0_valid')
+              'lf0_valid','lf0_contact_state','lf0_load_bw')
 
 
 def write_compact_evidence(path,np,data,*,lanes,unroll,max_bytes):
@@ -566,6 +566,11 @@ def read_compact_evidence(path,receipt,*,stage,tier,lanes,unroll,max_bytes,
                 or type(trunc) not in (float,int) or trunc not in (0,1) or (terminal and trunc)
                 or closed!=(terminal or bool(trunc)) or type(discount) not in (float,int) or discount!=int(not closed)):
                 raise ValueError('compact boundary')
+            support=meta['lf0_contact_state'][i];load=vector(meta['lf0_load_bw'][i],2)
+            if type(support) is not list or len(support)!=2 or any(integer(k,0,2)<0 for k in support):
+                raise ValueError('compact contact classification')
+            if any(v<0 or (v>0)!=(k==1) for k,v in zip(support,load)):
+                raise ValueError('compact false support')
             se=integer(meta['lf0_successor_episode'][i],0,unroll)
             st=integer(meta['lf0_successor_tick'][i],0,499)
             if se!=ep+int(closed) or st!=(0 if closed else (tick+1)%500):
@@ -1249,6 +1254,7 @@ def read_native_attempt(root,out,auth,c):
         names.update('N2_%02d_%s.leaf'%(i,k) for k in ('original','instrumented','original_view','instrumented_view'))
     for i in range(12):
         names.update(('N3_%02d_terminal.leaf'%i,'N3_%02d_precheck.json'%i,'N3_%02d_pair.json'%i,
+                      'N3_%02d_contact.json'%i,
                       'N3_%02d_start.leaf'%i,'N3_%02d_successor.leaf'%i,
                       'N3_%02d_start_reset.json'%i,'N3_%02d_successor_reset.json'%i))
     require(set(artifacts)==names,'artifact inventory')
@@ -1371,6 +1377,12 @@ def read_native_attempt(root,out,auth,c):
         for k in ('qpos','ctrl','time'):
             a=terminal['.'+k]
             require(np.array_equal(a,np.asarray(row['terminal'][k],dtype=a.dtype)),'N3 terminal packet '+k)
+        evidence=doc('N3_%02d_contact.json'%i)
+        for key in ('qpos','qvel','ctrl','time'):
+            a=terminal['.'+key]
+            require(np.array_equal(a,np.asarray(evidence['lf0_contact_detail'][key],dtype=a.dtype)),'N3 same-state contact '+key)
+        require(evidence['lf0_reward_raw']==row['raw_terms'],'N3 contact reward identity')
+        replay_slip(np,evidence,model,lim)
         require(row['fixture']==lifecycle_fixtures()[i] and row['seed']==c['seeds']['N3'][i],'N3 fixture identity')
         fresh=replay_lifecycle_fixture(row,c['stage'],c['tier'],terms,lim)['fresh_reset']
         n3resets+=int(fresh)
@@ -1488,46 +1500,124 @@ def replay_raw_reward(raw,scaled,scales,limits):
 
 
 def replay_slip(np,ex,model,limits):
-    """Independent endpoint slip/load from raw pyramidal forces + velocities."""
+    """Independent same-state support/slip replay; never trust a PASS flag alone.
+
+    Recompute zero-multiplier residual from actual endpoint J/qacc/aref.
+    Negative or missing evidence cannot be relabeled as unloading. No change
+    to reset feasibility or scientific support gates.
+    """
     w=ex['lf0_contact_detail']; physical=ex['lf0_physical']
+    def arr(k,shape=None):
+        a=np.asarray(w[k])
+        if a.dtype.kind not in 'fiu' or (shape is not None and a.shape!=shape) or not np.isfinite(a).all():
+            raise ValueError('slip raw '+k)
+        return a.astype(np.float64)
     geom=np.asarray(physical['contact_geom']);dist=np.asarray(physical['contact_dist']);margin=np.asarray(physical['contact_margin'])
-    active=np.asarray(w['active']); load=np.asarray(w['load'],dtype=np.float64)
-    addresses=np.asarray(w['efc_address']);dims=np.asarray(w['dim']);efc=np.asarray(w['efc_force'],dtype=np.float64)
-    f,s,n=(np.asarray(w[k],dtype=np.float64) for k in ('foot_velocity','surface_velocity','normal'))
     count=len(geom);ids=model['geom_ids']
-    if active.shape!=(2,count) or active.dtype.kind!='b' or load.shape!=active.shape or any(x.shape!=(2,count,3) for x in (f,s,n)) or addresses.shape!=(count,) or dims.shape!=(count,) or efc.ndim!=1:
-        raise ValueError('slip detail shape')
-    if not all(np.isfinite(x).all() for x in (load,f,s,n,efc)) or w['valid'] is not True:
-        raise ValueError('slip detail validity')
-    bw=float(w['body_weight'])
+    if geom.shape!=(count,2) or geom.dtype.kind not in 'iu' or np.any(geom<0) or np.any(geom>=model['geom_count']):
+        raise ValueError('slip geometry IDs')
+    for k,v in (('geom',geom),('dist',dist),('margin',margin)):
+        if not np.array_equal(arr(k,v.shape),v):raise ValueError('slip same-state '+k)
+    if dist.shape!=(count,) or margin.shape!=(count,) or not np.isfinite(dist).all() or not np.isfinite(margin).all():
+        raise ValueError('slip geometry')
+    q=arr('qpos',(36,));v=arr('qvel',(35,));ctrl=arr('ctrl',(29,));arr('time',())
+    for k,x in (('qpos',q[7:]),('qvel',v[6:]),('ctrl',ctrl)):
+        if not np.array_equal(x,np.asarray(physical[k],dtype=np.float64)):raise ValueError('slip physical '+k)
+    active=np.asarray(w['active']);proof=np.asarray(w['proof'])
+    if any(x.shape!=(2,count) or x.dtype.kind!='b' for x in (active,proof)):
+        raise ValueError('slip mask schema')
+    load=arr('load',(2,count));f,s,n=(arr(k,(2,count,3)) for k in ('foot_velocity','surface_velocity','normal'))
+    addresses=np.asarray(w['efc_address']);dims=np.asarray(w['dim']);efc=arr('efc_force')
+    if (addresses.shape!=(count,) or dims.shape!=(count,) or addresses.dtype.kind not in 'iu'
+            or dims.dtype.kind not in 'iu' or efc.ndim!=1):
+        raise ValueError('slip row schema')
+    types=np.asarray(w['efc_type'])
+    if types.shape!=efc.shape or types.dtype.kind not in 'iu':raise ValueError('slip constraint type inventory')
+    frame=arr('frame',(count,3,3));arr('point',(count,3))
+    J=arr('pyramid_J',(count,4,35));aref=arr('pyramid_aref',(count,4));acc=arr('qacc',(35,))
+    residual=arr('pyramid_residual',(count,4));velocity=arr('pyramid_velocity',(count,4))
+    normal_v=arr('normal_velocity',(2,count));row_mean=arr('row_mean_velocity',(count,))
+    mean_bound=np.sum(np.abs(velocity),axis=-1)*4*np.finfo(np.float32).eps
+    if np.any(np.abs(np.mean(velocity,axis=-1)-row_mean)>mean_bound):raise ValueError('slip row mean arithmetic')
+    if w['valid'] is not True or type(w['reset_valid']) is not bool:raise ValueError('slip validity')
+    bw=float(arr('body_weight',()))
     if bw<=0 or abs(bw-model['mass']*abs(model['gravity'][2]))>limits['force_abs']:
         raise ValueError('slip body weight')
-    costs=[];loads=[]
+    # Standard Float32 dot-product forward error bound (not a new physics
+    # tolerance): independent sign checks below still use exact zero.
+    eps=np.finfo(np.float32).eps
+    def dot_check(j,x,offset,observed):
+        exact=j@x-offset
+        bound=(j.__abs__()@np.abs(x)+np.abs(offset))*(2*(j.shape[1]+2)*eps)
+        if np.any(np.abs(exact-observed)>bound):raise ValueError('slip row arithmetic')
+        return exact
+    used=set()
+    for a,d in zip(addresses,dims):
+        a,d=int(a),int(d)
+        if d not in (1,3,4,6):raise ValueError('slip contact dimension')
+        count_rows=1 if d==1 else 2*(d-1)
+        if 0<=a and a+count_rows<=len(efc):
+            indices=set(range(a,a+count_rows))
+            if used&indices:raise ValueError('slip overlapping rows')
+            used|=indices
+    costs=[];loads=[];states=[];counts=[];proof_counts=[]
     for i,foot in enumerate(('left_foot','right_foot')):
         expected=np.asarray([d<m and tuple(sorted(map(int,g)))==tuple(sorted((ids[foot],ids['floor']))) for g,d,m in zip(geom,dist,margin)])
         if not np.array_equal(active[i],expected):raise ValueError('slip contact inventory')
-        weights=[];speeds=[]
+        weights=[];speeds=[];proven=[]
         for j in range(count):
             if not expected[j]:
-                if load[i,j]!=0:raise ValueError('inactive load')
+                if load[i,j]!=0 or proof[i,j]:raise ValueError('inactive load/proof')
                 continue
             a=int(addresses[j])
             if dims[j]!=3 or a<0 or a+4>len(efc):raise ValueError('slip solver row')
-            weight=float(np.sum(efc[a:a+4]))
-            norm=float(np.linalg.norm(n[i,j]))
-            if weight<0 or abs(weight-load[i,j])>limits['force_abs'] or abs(norm-1)>1e-4:
+            rows=efc[a:a+4];weight=float(np.sum(rows))
+            norm=float(np.linalg.norm(n[i,j]));sign=1 if geom[j,0]==ids['floor'] else -1
+            if (np.any(types[a:a+4]!=6) or np.any(rows<0) or load[i,j]<0 or (weight>0)!=(load[i,j]>0)
+                    or abs(weight-load[i,j])>limits['force_abs'] or abs(norm-1)>1e-4
+                    or not np.array_equal(n[i,j],frame[j,0]) or sign*frame[j,0,2]<=.99
+                    or np.max(np.abs(frame[j]@frame[j].T-np.eye(3)))>=1e-4):
                 raise ValueError('slip solver load/normal')
             unit=n[i,j]/norm;rel=f[i,j]-s[i,j]
+            normal=float(sign*np.dot(rel,n[i,j]))
+            if abs(normal-normal_v[i,j])>limits['contact_tangent']:raise ValueError('slip normal velocity')
+            rr=dot_check(J[j],acc,aref[j],residual[j])
+            rv=dot_check(J[j],v,np.zeros(4),velocity[j])
+            if abs(float(np.mean(rv))-normal)>limits['contact_tangent']:raise ValueError('slip row/point velocity')
+            # Exact zero force and independently verified nonnegative signs.
+            raw_proof=bool(np.all(rows==0) and np.all(residual[j]>=0) and row_mean[j]>=0 and normal_v[i,j]>=0)
+            if bool(proof[i,j])!=raw_proof:raise ValueError('slip unloaded proof identity')
+            proven.append(raw_proof and bool(np.all(rr>=0)) and float(np.mean(rv))>=0 and normal>=0)
             weights.append(weight);speeds.append(float(np.linalg.norm(rel-np.dot(rel,unit)*unit)))
         total=sum(weights)
-        if weights and total<=0:raise ValueError('active unloaded slip')
+        if weights and total==0 and not all(proven):raise ValueError('unproven unloaded slip')
+        states.append(0 if not weights else 1 if total>0 else 2)
+        counts.append(len(weights));proof_counts.append(int(np.sum(proof[i])))
         costs.append(sum(a*b for a,b in zip(weights,speeds))/total if total else 0.)
         loads.append(total/bw)
-    if any(abs(a-b)>limits['contact_tangent'] for a,b in zip(costs,ex['lf0_slip_by_foot'])) or any(abs(a-b)>limits['contact_load_bw'] for a,b in zip(loads,ex['lf0_load_bw'])):
-        raise ValueError('slip/load aggregation')
-    if abs(sum(costs)-ex['lf0_reward_raw']['feet_slip'])>limits['contact_tangent']:
-        raise ValueError('slip reward binding')
-    return dict(slip_by_foot=costs,load_bw=loads)
+    for k,expected in (('contact_state',states),('active_count',counts),('proof_count',proof_counts)):
+        a=w[k]
+        if type(a) is not list or any(type(x) is not int for x in a) or a!=expected:
+            raise ValueError('slip classification '+k)
+    for k,values in (('min_normal_velocity',normal_v),('min_row_velocity',np.broadcast_to(row_mean,(2,count))),
+                     ('min_residual',np.broadcast_to(np.min(residual,axis=-1),(2,count)))):
+        expected=np.array([float(np.min(values[i,active[i]])) if np.any(active[i]) else 0. for i in range(2)])
+        actual=arr(k,(2,))
+        # These compact minima are diagnostics, not alternate gate tolerances.
+        if not np.all(np.abs(expected-actual)<=np.maximum(np.abs(expected),1.)*8*np.finfo(np.float32).eps):
+            raise ValueError('slip diagnostic minimum '+k)
+    if w['reset_valid']!=(2 not in states):raise ValueError('slip strict reset identity')
+    if 'lf0_contact_state' in ex and ex['lf0_contact_state']!=states:raise ValueError('slip compact class identity')
+    for actual in (w['slip_by_foot'],ex['lf0_slip_by_foot']):
+        if len(actual)!=2 or any(not math.isfinite(a) or abs(a-b)>limits['contact_tangent'] for a,b in zip(actual,costs)):
+            raise ValueError('slip aggregation')
+    for actual in (w['load_bw'],ex['lf0_load_bw']):
+        if len(actual)!=2 or any(not math.isfinite(a) or abs(a-b)>limits['contact_load_bw'] or (a>0)!=(k==1) for a,b,k in zip(actual,loads,states)):
+            raise ValueError('slip load aggregation')
+    for actual in (w['slip'],ex['lf0_reward_raw']['feet_slip']):
+        if not math.isfinite(actual) or abs(sum(costs)-actual)>limits['contact_tangent']:
+            raise ValueError('slip reward binding')
+    return dict(slip_by_foot=costs,load_bw=loads,contact_state=states)
 
 
 def validate_scientific_limits(limits):

@@ -51,18 +51,23 @@ def tangential_slip(foot_velocity, surface_velocity, normal, contact):
     return speed if contact else 0.0
 
 
-def foot_slip_cost(feet):
+def foot_slip_cost(feet, *, unloaded_evidence=None):
     """Held R0 aggregate; explicit complete per-foot contact inventory.
 
     feet maps left/right to (validated_absent, rows). Each active surface
     contact row is (contact_id, positive_or_zero_normal_load, foot_point_velocity,
     surface_point_velocity, normal). Missing inventory, duplicate identities or
-    active contacts with no positive total load are invalid, not free reward.
+    active contacts with no positive total load are invalid unless explicit
+    unilateral separation and zero-multiplier row evidence is provided.
     The caller must independently establish actual inventory completeness.
     """
     if type(feet) is not dict or set(feet) != {'left', 'right'}:
         raise ValueError('foot inventory')
+    # Explicit evidence is optional; absent proof preserves strict R0.
+    if unloaded_evidence is None:unloaded_evidence={}
+    if type(unloaded_evidence) is not dict:raise ValueError('unloaded evidence inventory')
     used = set()
+    consumed=set()
     result = []
     for side in ('left', 'right'):
         absent, rows = feet[side]
@@ -85,13 +90,28 @@ def foot_slip_cost(feet):
             samples.append((load, tangential_slip(foot, surface, normal, True)))
         scale = max(load for load, _ in samples)
         if scale <= 0:
-            raise ValueError('no positive contact load')
+            for ident,load,foot,surface,normal in rows:
+                if ident not in unloaded_evidence:
+                    raise ValueError('no positive contact load')
+                evidence=unloaded_evidence[ident]
+                if type(evidence) is not dict or set(evidence)!={'force_rows','residual_rows','velocity_rows'}:
+                    raise ValueError('unloaded evidence schema')
+                force,residual,velocity=(_numbers(evidence[k],k) for k in ('force_rows','residual_rows','velocity_rows'))
+                n=_numbers(normal,'normal');f=_numbers(foot,'foot');s=_numbers(surface,'surface')
+                separation=sum((x-y)*z for x,y,z in zip(f,s,n))*math.copysign(1.,n[2])
+                if (len(force)!=4 or len(residual)!=4 or len(velocity)!=4 or any(x!=0 for x in force)
+                        or min(residual)<0 or math.fsum(velocity)<0 or n[2]==0 or separation<0):
+                    raise ValueError('unilateral unloaded evidence')
+                consumed.add(ident)
+            result.append(0.)
+            continue
         weights = [load / scale for load, _ in samples]
         total = math.fsum(weights)
         value = math.fsum((w / total) * speed for w, (_, speed) in zip(weights, samples))
         if not math.isfinite(value):
             raise ValueError('nonfinite foot slip')
         result.append(value)
+    if consumed!=set(unloaded_evidence):raise ValueError('unused unloaded evidence')
     cost = math.fsum(result)
     if not math.isfinite(cost):
         raise ValueError('nonfinite slip cost')
