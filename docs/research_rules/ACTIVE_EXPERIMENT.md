@@ -2834,3 +2834,7 @@ Owner GO after consumed R9 native STOP N3_09 (raw reward bool/float32 schema); s
 ## 2026-12-10 ICT — LF0-R11 source repair HELD
 
 Explicit Owner GO after consumed R10 N4 tick1 STOP. Accepted N1/N2 8/8, 1952/1952 exact, N3 12/12 with terminal/timeout fresh reset. See [LF0_NATIVE_ADMISSION.md](LF0_NATIVE_ADMISSION.md) latest R11 entry for exact evidence hashes, prospective dynamics-only class4 zero-load approaching certificate, R8 strict reset preservation, N4 raw/N5 compact certificate binding, preserved legacy contact violation counts and separate attribution, bounded failure capture. Offline actual arithmetic3/3, local transcribed JAX CPU replay3/3 and tamper18/18. Five added focused methods (155 expected); pinned target static pending. Retire active R10 seal/auth only, R11 distinct namespace. Preserve physical/reward/action/model/seed/numerical/scientific/resource contracts, R2–R10 and Original V1. ZERO NATIVE/FIT/SGD, LF0 HOLD, LF1 NO_GO; CORE v2.4.3. Reviewed revert only.
+
+## 2026-12-10 ICT — LF0-R11 static reconciliation HELD
+
+Target static STOP at obsolete R8 negative-velocity assertion (18 PASS,1 FAIL,136 not run; 657 historical pins PASS). See latest LF0_NATIVE_ADMISSION.md for exact evidence, test-only reconciliation and CPU smoke. Runtime R11 source, numerical/physical/reward/PPO/scientific contracts, seed and historical evidence unchanged. 155 methods expected; new exact pinned static pending, no seal or native authority. ZERO NATIVE/FIT/SGD, LF1 NO_GO. CORE v2.4.3.

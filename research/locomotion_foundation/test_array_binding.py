@@ -319,9 +319,9 @@ class ArrayBindingTest(unittest.TestCase):
                           frame=jp.array([[[0,0,1],[1,0,0],[0,1,0]],
                                           [[0,0,-1],[1,0,0],[0,-1,0]]],jp.float32))
         ids={'floor':0,'left_foot':1,'right_foot':2}
-        def run(lam,aref,vel):
+        def run(lam,aref,vel,row_sign=1.):
             d=SimpleNamespace(ncon=2,contact=c,efc_force=lam,qvel=vel,
-                              efc_J=jp.asarray([[1.]]*4+[[2.]]*4,jp.float32),
+                              efc_J=jp.asarray([[1.]]*4+[[2.]]*4,jp.float32)*row_sign,
                               qacc=jp.zeros(1,jp.float32),efc_aref=aref,efc_type=jp.full(8,6,jp.int32))
             return mjx_contact_witness(jax,jp,support,model,d,ids,raw_trace=False)
         fn=jax.jit(run)
@@ -332,13 +332,35 @@ class ArrayBindingTest(unittest.TestCase):
         self.assertEqual(w['contact_state'].tolist(),[1,2])
         self.assertEqual(w['slip_by_foot'].tolist(),[1.,0.])
         self.assertEqual(w['load_bw'].tolist()[1],0.)
-        batch=jax.jit(jax.vmap(run))(jp.stack([lam,lam]),jp.stack([aref,-aref]),jp.stack([vel,vel]))
-        self.assertEqual(batch['valid'].tolist(),[True,False])
-        self.assertEqual(batch['contact_state'].tolist(),[[1,2],[3,3]])
-        self.assertFalse(bool(fn(lam,aref,-vel)['valid']))
+        # R11 Owner-approved dynamics-only extension: negative velocity
+        # with zero multipliers and nonnegative residual is not a reset waiver.
+        batch=jax.jit(jax.vmap(run))(jp.stack([lam,lam,lam]),jp.stack([aref,-aref,aref]),jp.stack([vel,vel,-vel]))
+        self.assertEqual(batch['valid'].tolist(),[True,False,True])
+        self.assertEqual(batch['contact_state'].tolist(),[[1,2],[3,3],[1,4]])
+        self.assertEqual(batch['reset_valid'].tolist(),[False,False,False])
+        approaching=fn(lam,aref,-vel)
+        self.assertTrue(bool(approaching['valid']))
+        self.assertFalse(bool(approaching['reset_valid']))
+        self.assertEqual(approaching['contact_state'].tolist(),[1,4])
+        self.assertEqual(approaching['approach_count'].tolist(),[0,1])
+        self.assertEqual(approaching['proof_count'].tolist(),[0,0])
+        self.assertEqual(approaching['load_bw'].tolist()[1],0.)
+        self.assertEqual(approaching['slip_by_foot'].tolist(),[1.,0.])
+        self.assertFalse(bool(fn(lam,-aref,-vel)['valid']))
+        # Negative geometric velocity with positive Jacobian row velocity
+        # is unresolved, not a class-4 certificate.
+        mismatch=fn(lam,aref,-vel,jp.float32(-1.))
+        self.assertFalse(bool(mismatch['valid']))
+        self.assertEqual(mismatch['contact_state'].tolist(),[3,3])
         self.assertFalse(bool(fn(lam.at[4].set(-1),aref,vel)['valid']))
         self.assertFalse(bool(fn(lam.at[4].set(jp.nan),aref,vel)['valid']))
         all_zero=fn(jp.zeros(8,jp.float32),aref,vel)
         self.assertEqual(all_zero['contact_state'].tolist(),[2,2])
         self.assertEqual(all_zero['load_bw'].tolist(),[0.,0.])
         self.assertFalse(bool(all_zero['reset_valid']))
+        all_approach=fn(jp.zeros(8,jp.float32),aref,-vel)
+        self.assertTrue(bool(all_approach['valid']))
+        self.assertFalse(bool(all_approach['reset_valid']))
+        self.assertEqual(all_approach['contact_state'].tolist(),[4,4])
+        self.assertEqual(all_approach['load_bw'].tolist(),[0.,0.])
+        self.assertEqual(all_approach['slip_by_foot'].tolist(),[0.,0.])
