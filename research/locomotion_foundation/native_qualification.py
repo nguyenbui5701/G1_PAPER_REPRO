@@ -434,6 +434,8 @@ def load_native(root,c):
     require(exact_json(file_bytes(out/'dispatch.json',65536))==dict(pid=os.getpid(),authorization=auth)
             and exact_json(file_bytes(out/'attempt.json',65536))==dict(authorization=auth,supervisor_pid=os.getppid()),'live native dispatch claim')
     from .source_projection import prepare_native_source,project_fixture_joystick,config_digest
+    from .model_binding import collision_source_witness
+    collision_source_witness(root,c)
     from .native_binding import bound_class
     boot=native_bootstrap_identity(root,executable=sys.executable,prefix=sys.prefix,environ=os.environ)
     require(not boot['reasons'],'native bootstrap '+str(boot['reasons']))
@@ -589,25 +591,30 @@ def native_phases(api,c,out,ledger):
     reward_terms=tuple('reward/'+k for k in env._config.reward_config.scales.keys())
     artifacts['identity.json']=save_json(out,'identity.json',dict(config_sha256=api['config_sha256'],
             projection_sha256=api['projection_sha256'],config=env._config.to_dict(),
-            reward_terms=reward_terms,boot=api['boot'],nvcc=api['nvcc'],model_copy=api['model_copy']),cap)
+            reward_terms=reward_terms,boot=api['boot'],nvcc=api['nvcc'],model_copy=api['model_copy'],
+            collision_adapter=api['collision_adapter']),cap)
     ledger.start('N1')
     starts=[]; rows=[]
     for i,seed in enumerate(c['seeds']['N1']):
         scale=(1.,.5,1.5)[i] if i<3 else None
         state=ledger.call('reset',1,lambda:env.reset(jax.random.PRNGKey(seed),scale),jax.block_until_ready)
-        require(state.obs['state'].shape==(103,) and state.obs['privileged_state'].shape==(216,),'N1 observation layout')
-        require(bool(state.info['lf0_contact_valid']),'N1 reset contact validity')
+        name='N1_%02d_start.leaf'%i
+        artifacts[name]=save_packet(out,name,jax,np,state.data,snapcap)
         device=mjx_reset_witness(jax,np,api['support'],env.mjx_model,state.data)
         cpu=ledger.call('cpu_forward',1,lambda:cpu_reset_witness(mj,np,env.mj_model,
                         np.asarray(state.data.qpos),np.asarray(state.data.qvel)),lambda _:None)
-        name='N1_%02d_start.leaf'%i
-        artifacts[name]=save_packet(out,name,jax,np,state.data,snapcap)
-        row=dict(index=i,seed=seed,fixture_scale=scale,cpu=cpu,device=device,start_packet=name)
+        row=dict(index=i,seed=seed,fixture_scale=scale,cpu=cpu,device=device,start_packet=name,
+                 contact_valid=bool(state.info['lf0_contact_valid']),
+                 observation_shapes=[list(state.obs[k].shape) for k in ('state','privileged_state')])
         # Persist both raw sides before any numerical parity rejection.
         row['acceleration_report']=reset_acceleration_report(np,cpu,device,limits)
         pair_name='N1_%02d_pair.json'%i
         artifacts[pair_name]=save_json(out,pair_name,row,cap)
-        replay_reset_pair(np,cpu,device,model,limits)
+        require(row['observation_shapes']==[[103],[216]],'N1 observation layout')
+        require(row['contact_valid'],'N1 reset contact validity')
+        replay=replay_reset_pair(np,cpu,device,model,limits)
+        replay_name='N1_%02d_replay.json'%i
+        artifacts[replay_name]=save_json(out,replay_name,replay,cap)
         rows.append(row);starts.append(state.data)
     artifacts['N1.json']=save_json(out,'N1.json',rows,cap)
     ledger.finish()
@@ -786,7 +793,11 @@ def worker(root):
     ledger=OperationLedger(out/'operations.jsonl')
     try:
         api=load_native(root,c)
-        artifacts=native_phases(api,c,out,ledger)
+        from .model_binding import install_plane_box_adapter
+        api['collision_adapter'],restore=install_plane_box_adapter(root,c,api)
+        try:
+            artifacts=native_phases(api,c,out,ledger)
+        finally:restore()
     finally:ledger.close()
     require(ledger.index==5 and ledger.pending is None,'phase completeness')
     artifacts['operations.jsonl']=dict(bytes=(out/'operations.jsonl').stat().st_size,
@@ -1024,6 +1035,8 @@ def static_admission(root):
     source_tree=git(root,'rev-parse','HEAD^{tree}').decode().strip()
     raw=git(root,'show','HEAD:'+CONTRACT)
     c=validate_contract(exact_json(raw))
+    from .model_binding import collision_source_witness
+    print('LF0_COLLISION_SOURCE_RECEIPT '+canon(collision_source_witness(root,c)).decode(),flush=True)
     inventory=target_inventory(root,bind_seed_root(root,c['seed_root']))
     require(not inventory['extra_modules_missing'] and inventory['extra_modules']==c['extra_modules']
             and inventory['config_sha256']==c['config_sha256']

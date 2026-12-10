@@ -620,6 +620,54 @@ def reset_acceleration_report(np,cpu,device,limits):
                 max_abs_error=float(error.max()),pass_gate=bool(not bad.size))
 
 
+def replay_constraint_side(np,side,limits):
+    """Replay actual dense constraints, not just decoded contact normal loads."""
+    def arr(key,shape=None):
+        a=np.asarray(side[key],dtype=np.float64)
+        if (shape is not None and a.shape!=shape) or not np.isfinite(a).all():
+            raise ValueError('constraint witness '+key)
+        return a
+    J=arr('efc_J')
+    if J.ndim!=2 or J.shape[1]!=35:raise ValueError('constraint Jacobian shape')
+    lam=arr('efc_force',(J.shape[0],))
+    qfrc=arr('qfrc_constraint',(35,))
+    arr('qacc_smooth',(35,))
+    force_error=float(np.max(np.abs(J.T@lam-qfrc)))
+    if force_error>limits['force_abs']:raise ValueError('constraint generalized force replay')
+    used=set();peak_j=0.;peak_force=0.
+    for row in side['contacts']:
+        a=row['efc_address']
+        if a<0:continue
+        if type(a) is not int or row['dim']!=3 or a+4>len(lam) or used.intersection(range(a,a+4)):
+            raise ValueError('contact constraint address/dimension')
+        used.update(range(a,a+4))
+        frame=np.asarray(row['frame'],dtype=np.float64)
+        jac=np.asarray(row['jacobian_world'],dtype=np.float64)
+        mu=np.asarray(row['friction'],dtype=np.float64)
+        force=np.asarray(row['force'],dtype=np.float64)
+        if (frame.shape!=(3,3) or jac.shape!=(3,35) or mu.shape!=(5,) or force.shape!=(6,)
+            or not all(np.isfinite(v).all() for v in (frame,jac,mu,force))
+            or np.any(mu<0) or row['margin']!=0):
+            raise ValueError('contact frame/friction schema')
+        tol=limits['euler_abs']
+        if np.max(np.abs(frame@frame.T-np.eye(3)))>tol or abs(np.linalg.det(frame)-1)>tol:
+            raise ValueError('contact frame orthonormality')
+        if np.max(np.abs(frame[0]-np.array([0.,0.,1.])))>tol:
+            raise ValueError('contact normal direction')
+        local=frame@jac
+        expected=np.stack((local[0]+mu[0]*local[1],local[0]-mu[0]*local[1],
+                           local[0]+mu[1]*local[2],local[0]-mu[1]*local[2]))
+        ej=float(np.max(np.abs(J[a:a+4]-expected)))
+        if ej>tol:raise ValueError('contact pyramid Jacobian replay')
+        x=lam[a:a+4]
+        decoded=np.array([x.sum(),(x[0]-x[1])*mu[0],(x[2]-x[3])*mu[1],0.,0.,0.])
+        ef=float(np.max(np.abs(decoded-force)))
+        if np.min(x)<0 or ef>limits['force_abs']:raise ValueError('contact pyramid force replay')
+        peak_j=max(peak_j,ej);peak_force=max(peak_force,ef)
+    return dict(contact_jacobian_error=peak_j,contact_force_error=peak_force,
+                generalized_force_error=force_error)
+
+
 def replay_reset_pair(np,cpu,device,model,limits):
     """Independent contact pairing by geometry and point, not slot order.
 
@@ -649,8 +697,7 @@ def replay_reset_pair(np,cpu,device,model,limits):
         for field in ('control_range','joint_range'):
             lo,hi=np.asarray(r[field],dtype=np.float32)
             if not lo<=q[i+7]<=hi: raise ValueError('reset joint range')
-    if not reset_acceleration_report(np,cpu,device,limits)['pass_gate']:
-        raise ValueError('reset acceleration parity')
+    acceleration=reset_acceleration_report(np,cpu,device,limits)
     left=[r for r in cpu['contacts'] if r['efc_address']>=0]
     right=device['contacts']
     bw=model['mass']*abs(model['gravity'][2])
@@ -667,11 +714,20 @@ def replay_reset_pair(np,cpu,device,model,limits):
             if j not in used: search(i+1,used|{j},order+[j])
     search(0,set(),[])
     if len(solutions)!=1: raise ValueError('reset contact match absent/ambiguous')
-    loads=[0.,0.]
+    loads=[0.,0.];peak_world_j=0.;peak_world_force=0.
+    side_reports=[replay_constraint_side(np,x,limits) for x in (cpu,device)]
     allowed={tuple(sorted((model['geom_ids']['floor'],model['geom_ids'][k]))) for k in ('left_foot','right_foot')}
     for a,j in zip(left,solutions[0]):
         b=right[j]
         if pair(a) not in allowed: raise ValueError('reset non-foot contact')
+        if a['geom']!=b['geom']:raise ValueError('contact ordered geom identity')
+        if np.max(np.abs(np.asarray(a['frame'])-np.asarray(b['frame'])))>limits['euler_abs']:
+            raise ValueError('CPU/MJX contact frame parity')
+        for k in ('friction','solref','solimp'):
+            if not np.array_equal(np.asarray(a[k],dtype=np.float32),np.asarray(b[k],dtype=np.float32)):
+                raise ValueError('CPU/MJX contact parameter '+k)
+        peak_world_j=max(peak_world_j,float(np.max(np.abs(np.asarray(a['jacobian_world'])-np.asarray(b['jacobian_world'])))))
+        peak_world_force=max(peak_world_force,float(np.max(np.abs(np.asarray(a['force'][:3])@np.asarray(a['frame'])-np.asarray(b['force'][:3])@np.asarray(b['frame'])))))
         if min(a['distance'],b['distance']) < -limits['reset_max_penetration']:
             raise ValueError('reset penetration')
         if abs(a['distance']-b['distance'])>limits['contact_distance'] or abs(a['tangent_speed']-b['tangent_speed'])>limits['contact_tangent']:
@@ -684,8 +740,10 @@ def replay_reset_pair(np,cpu,device,model,limits):
             raise ValueError('reset load parity')
     if min(loads)<limits['reset_min_load_bw'] or min(loads)<=0:
         raise ValueError('reset unloaded')
+    if not acceleration['pass_gate']:raise ValueError('reset acceleration parity')
     return dict(matched=len(left),tilt_deg=tilt,root_height=float(q[2]),loaded_bw=loads,
-                qacc_max_error=float(np.max(np.abs(acc1-acc2))))
+                qacc_max_error=acceleration['max_abs_error'],constraint_replay=side_reports,
+                cross_world_jacobian_max_error=peak_world_j,cross_world_contact_force_max_error=peak_world_force)
 
 
 def replay_network_rows(np,arrays,rows,gae):
@@ -910,7 +968,7 @@ def read_native_attempt(root,out,auth,c):
     for phase in ('N4','N5'):
         names.update(phase+x for x in ('_initial.leaf','_frozen.leaf','_continuity.json','_rollout.json'))
     for i in range(8):
-        names.update(('N1_%02d_start.leaf'%i,'N1_%02d_pair.json'%i,'N2_%02d_pair.json'%i))
+        names.update(('N1_%02d_start.leaf'%i,'N1_%02d_pair.json'%i,'N1_%02d_replay.json'%i,'N2_%02d_pair.json'%i))
         names.update('N2_%02d_%s.leaf'%(i,k) for k in ('original','instrumented','original_view','instrumented_view'))
     for i in range(12):
         names.update(('N3_%02d_terminal.leaf'%i,'N3_%02d_precheck.json'%i,'N3_%02d_pair.json'%i))
@@ -930,6 +988,14 @@ def read_native_attempt(root,out,auth,c):
     require(len(model['rows'])==29 and model['compiled_schema_pass'] is True and ident['model_copy']['match'] is True,'model witness')
     require(config_digest(ident['config'])==c['config_sha256']==ident['config_sha256']
             and ident['projection_sha256']==c['projection_sha256'],'source/config identity')
+    from .model_binding import collision_source_witness
+    adapter=ident['collision_adapter']
+    source=collision_source_witness(root,c)
+    require(all(adapter.get(k)==v for k,v in source.items()) and adapter['mode']=='LF0_CPU_PLANE_BOX_ZERO_MARGIN_V1'
+            and adapter['process_local'] is True and adapter['static_slots_per_pair']==4,'contact adapter identity')
+    expected_pairs={(model['geom_ids']['floor'],model['geom_ids'][k]) for k in ('left_foot','right_foot')}
+    require(len(adapter['pairs'])==2 and {tuple(x['geom']) for x in adapter['pairs']}==expected_pairs
+            and all(x['dim']==3 and x['margin']==x['gap']==0. for x in adapter['pairs']),'contact adapter pair scope')
     terms=tuple('reward/'+k for k in ident['config']['reward_config']['scales'])
     require(set(terms)==set(ident['reward_terms']),'reward term inventory')
     n1=doc('N1.json')
@@ -938,12 +1004,20 @@ def read_native_attempt(root,out,auth,c):
         require(row['index']==i and row['seed']==c['seeds']['N1'][i] and row['fixture_scale']==((1.,.5,1.5)[i] if i<3 else None),'N1 fixture identity')
         require(doc('N1_%02d_pair.json'%i)==row,'N1 per-fixture evidence')
         require(row['acceleration_report']==reset_acceleration_report(np,row['cpu'],row['device'],lim),'N1 acceleration report replay')
-        replay_reset_pair(np,row['cpu'],row['device'],model,lim)
+        require(row['contact_valid'] is True and row['observation_shapes']==[[103],[216]],'N1 reset validity')
+        require(doc('N1_%02d_replay.json'%i)==replay_reset_pair(np,row['cpu'],row['device'],model,lim),'N1 independent replay receipt')
         require(row['start_packet']=='N1_%02d_start.leaf'%i,'N1 start packet name')
         _,start=decode_leaf_packet(np,raw(row['start_packet']))
-        for k in ('qpos','qvel','ctrl','act','time','qacc_warmstart','qacc'):
+        for k in ('qpos','qvel','ctrl','act','time','qacc_warmstart','qacc','qacc_smooth','efc_J','efc_force','qfrc_constraint'):
             a=start['.'+k]
             require(np.array_equal(a,np.asarray(row['device'][k],dtype=a.dtype)),'N1 actual start '+k)
+        for contact in row['device']['contacts']:
+            irow=contact['id']
+            for key,field in (('geom','geom'),('distance','dist'),('point','pos'),('frame','frame'),('friction','friction'),('margin','includemargin'),('solref','solref'),('solimp','solimp')):
+                a=start['.contact.'+field][irow]
+                require(np.array_equal(a,np.asarray(contact[key],dtype=a.dtype)),'N1 actual contact '+key)
+        active=np.flatnonzero(start['.contact.dist']<start['.contact.includemargin']).tolist()
+        require(active==[x['id'] for x in row['device']['contacts']],'N1 active slot coverage')
         q=np.asarray(row['device']['qpos'],dtype=np.float32);v=np.asarray(row['device']['qvel'],dtype=np.float32)
         neutral=np.asarray(model['neutral'],dtype=np.float32)
         scale=row['fixture_scale']

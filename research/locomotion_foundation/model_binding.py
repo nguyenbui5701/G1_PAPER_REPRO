@@ -113,27 +113,34 @@ def cpu_reset_witness(mj, np, model, qpos, qvel):
     initial=dict(qpos=d.qpos.tolist(),qvel=d.qvel.tolist(),ctrl=d.ctrl.tolist(),
                  act=d.act.tolist(),time=float(d.time),qacc_warmstart=d.qacc_warmstart.tolist())
     mj.mj_forward(model,d)
+    if mj.mj_isSparse(model):raise ValueError('LF0 CPU dense constraint witness required')
+    jacobian=np.asarray(d.efc_J).reshape(d.nefc,model.nv)
     contacts=[]
     for i in range(d.ncon):
         c=d.contact[i]
         force=np.zeros(6)
         mj.mj_contactForce(model,d,i,force)
-        velocities=[]
+        velocities=[]; jacobians=[]
         for geom in (int(c.geom1),int(c.geom2)):
             jacp=np.zeros((3,model.nv))
             jacr=np.zeros((3,model.nv))
             mj.mj_jac(model,d,jacp,jacr,c.pos,int(model.geom_bodyid[geom]))
-            velocities.append(jacp@d.qvel)
+            velocities.append(jacp@d.qvel);jacobians.append(jacp)
         frame=np.asarray(c.frame).reshape(3,3)
         relative=velocities[1]-velocities[0]
         tangent=relative-np.dot(relative,frame[0])*frame[0]
         contacts.append(dict(id=i,geom=(int(c.geom1),int(c.geom2)),distance=float(c.dist),
                              efc_address=int(c.efc_address),force=force.tolist(),
                              point=c.pos.tolist(),frame=frame.tolist(),
-                             relative_velocity=relative.tolist(),tangent_speed=float(np.linalg.norm(tangent))))
+                             relative_velocity=relative.tolist(),tangent_speed=float(np.linalg.norm(tangent)),
+                             dim=int(c.dim),friction=c.friction.tolist(),margin=float(c.includemargin),
+                             solref=c.solref.tolist(),solimp=c.solimp.tolist(),
+                             jacobian_world=(jacobians[1]-jacobians[0]).tolist()))
     return dict(qpos=d.qpos.tolist(),qvel=d.qvel.tolist(),ctrl=d.ctrl.tolist(),contacts=contacts,
                 initial=initial,act=d.act.tolist(),qacc_warmstart=d.qacc_warmstart.tolist(),
                 qacc=d.qacc.tolist(),time=float(d.time),finite=bool(np.isfinite(d.qacc).all()),
+                efc_J=jacobian.tolist(),efc_force=d.efc_force.tolist(),
+                qfrc_constraint=d.qfrc_constraint.tolist(),qacc_smooth=d.qacc_smooth.tolist(),
                 numerical_approved=False,reset_feasibility_pass=None)
 
 
@@ -159,10 +166,10 @@ def mjx_reset_witness(jax,np,support,model,data):
             raise ValueError('MJX active contact address')
         point=c.pos[i]
         frame=np.asarray(c.frame[i]).reshape(3,3)
-        v=[]
+        v=[];jacobians=[]
         for k in g:
             jac,_=support.jac(model,data,point,int(model.geom_bodyid[k]))
-            v.append(np.asarray(data.qvel@jac))
+            v.append(np.asarray(data.qvel@jac));jacobians.append(np.asarray(jac).T)
         rel=v[1]-v[0]
         tangent=rel-np.dot(rel,frame[0])*frame[0]
         force=np.asarray(support.contact_force(model,data,i))
@@ -170,11 +177,16 @@ def mjx_reset_witness(jax,np,support,model,data):
             raise ValueError('MJX contact nonfinite')
         rows.append(dict(id=i,geom=g,distance=float(d[i]),efc_address=a,force=force.tolist(),
                          point=np.asarray(point).tolist(),frame=frame.tolist(),
-                         relative_velocity=rel.tolist(),tangent_speed=float(np.linalg.norm(tangent))))
+                         relative_velocity=rel.tolist(),tangent_speed=float(np.linalg.norm(tangent)),
+                         dim=dim,friction=np.asarray(c.friction[i]).tolist(),margin=float(margin[i]),
+                         solref=np.asarray(c.solref[i]).tolist(),solimp=np.asarray(c.solimp[i]).tolist(),
+                         jacobian_world=(jacobians[1]-jacobians[0]).tolist()))
     return dict(qpos=np.asarray(data.qpos).tolist(),qvel=np.asarray(data.qvel).tolist(),
                 ctrl=np.asarray(data.ctrl).tolist(),act=np.asarray(data.act).tolist(),
                 time=float(data.time),qacc_warmstart=np.asarray(data.qacc_warmstart).tolist(),
                 qacc=np.asarray(data.qacc).tolist(),contacts=rows,
+                efc_J=np.asarray(data.efc_J).tolist(),efc_force=np.asarray(data.efc_force).tolist(),
+                qfrc_constraint=np.asarray(data.qfrc_constraint).tolist(),qacc_smooth=np.asarray(data.qacc_smooth).tolist(),
                 slot_count=int(data.ncon),finite=bool(np.isfinite(data.qacc).all()))
 
 
@@ -194,15 +206,17 @@ def compare_model_copies(np,cpu,device):
         if a.shape!=b.shape or not np.isfinite(a).all() or not np.isfinite(b).all() or not np.array_equal(a.astype(b.dtype),b):
             raise ValueError('CPU/MJX model copy '+k)
         rows.append(dict(field=k,shape=list(b.shape),dtype=str(b.dtype),sha256=hashlib.sha256(b.tobytes()).hexdigest()))
-    for k in ('timestep','gravity','integrator','cone','disableflags'):
+    options={}
+    for k in ('timestep','gravity','integrator','cone','disableflags','solver','iterations','ls_iterations','tolerance','ls_tolerance','impratio'):
         a=np.asarray(getattr(cpu.opt,k));b=np.asarray(getattr(device.opt,k))
         if a.shape!=b.shape or not np.array_equal(a.astype(b.dtype),b):
             raise ValueError('CPU/MJX option '+k)
-    return dict(fields=rows,match=True)
+        options[k]=b.tolist()
+    return dict(fields=rows,options=options,match=True)
 
 
-# Held candidate only: CPU-compatible plane/box corner selection for LF0.
-# Not registered with the MJX driver and not used by the current runner.
+# LF0-only CPU-compatible plane/box corner selection; activated only in the
+# authorized worker by install_plane_box_adapter after exact scope checks.
 def plane_box_zero_margin_candidate(xp, plane_pos, normal, box_pos, box_mat, half_size):
     """Four static slots, CPU corner order, zero-margin flat-plane case.
 
@@ -224,3 +238,120 @@ def plane_box_zero_margin_candidate(xp, plane_pos, normal, box_pos, box_mat, hal
     return dict(dist=xp.where(valid,dist[order],xp.ones_like(dist[order])),
                 pos=xp.where(valid[:,None],points,box_pos),
                 valid=valid,corner_index=xp.where(valid,order,-1))
+
+
+COLLISION_CONVEX_BLOB='465ec2bb323b7f06d48428a1368c912417dcaf04'
+
+
+def collision_source_witness(root,contract):
+    """Read-only host/native source binding, no collision imports."""
+    from .source_inventory import file_witness
+    row=contract['extra_modules']['mujoco.mjx._src.collision_driver']
+    path=(Path(root).parent/row['path']).resolve()
+    convex=path.with_name('collision_convex.py')
+    a=file_witness(path,row['sha256'])
+    b=file_witness(convex,COLLISION_CONVEX_BLOB)
+    if a['status']!='MATCH' or b['status']!='MATCH':
+        raise ValueError('LF0 collision source pin')
+    return dict(driver_sha256=a['sha256'],convex_sha256=b['sha256'],
+                convex_blob=b['blob'],driver_path=str(path),convex_path=str(convex))
+
+
+def cpu_contact_frame(xp,normal):
+    """MuJoCo mju_makeFrame for the plane-box zero initial tangent."""
+    n=normal/xp.linalg.norm(normal)
+    axis=xp.where(xp.abs(n[1])<.5,xp.asarray([0.,1.,0.],dtype=n.dtype),
+                  xp.asarray([0.,0.,1.],dtype=n.dtype))
+    t=axis-xp.dot(n,axis)*n
+    t=t/xp.linalg.norm(t)
+    return xp.stack((n,t,xp.cross(n,t)))
+
+
+def plane_box_scope(mj,np,cpu,device,driver,geom_ids):
+    """Require two exact explicit flat floor/foot box pairs, zero margin/gap."""
+    plane=int(mj.mjtGeom.mjGEOM_PLANE);box=int(mj.mjtGeom.mjGEOM_BOX)
+    floor=int(geom_ids['floor'])
+    feet=tuple(int(geom_ids[k]) for k in ('left_foot','right_foot'))
+    allowed={(floor,k) for k in feet}
+    if len(allowed)!=2 or floor in feet or int(cpu.geom_bodyid[floor])!=0:
+        raise ValueError('LF0 adapter floor/foot scope')
+    if int(cpu.geom_type[floor])!=plane or any(int(cpu.geom_type[k])!=box for k in feet):
+        raise ValueError('LF0 adapter geom types')
+    if int(cpu.opt.cone)!=0 or int(cpu.opt.enableflags)&int(mj.mjtEnableBit.mjENBL_OVERRIDE):
+        raise ValueError('LF0 adapter cone/override')
+    rows=[]
+    for a,b,i in driver.geom_pairs(cpu):
+        a,b,i=int(a),int(b),int(i)
+        if (int(cpu.geom_type[a]),int(cpu.geom_type[b]))!=(plane,box):continue
+        if (a,b) not in allowed or i<0 or int(cpu.pair_dim[i])!=3:
+            raise ValueError('LF0 adapter unexpected plane-box pair')
+        if float(cpu.pair_margin[i])!=0 or float(cpu.pair_gap[i])!=0:
+            raise ValueError('LF0 adapter requires zero margin and gap')
+        rows.append(dict(geom=[a,b],pair=i,dim=3,margin=0.,gap=0.))
+    if len(rows)!=2 or {tuple(x['geom']) for x in rows}!=allowed:
+        raise ValueError('LF0 adapter pair inventory')
+    for name in ('geom_type','geom_size','geom_bodyid','pair_geom1','pair_geom2',
+                 'pair_dim','pair_margin','pair_gap','pair_friction','pair_solref','pair_solimp'):
+        a=np.asarray(getattr(cpu,name));b=np.asarray(getattr(device,name))
+        if a.shape!=b.shape or not np.array_equal(a.astype(b.dtype),b):
+            raise ValueError('LF0 adapter model field '+name)
+    # MJX enumerator must preserve the same explicit pairs.
+    actual={(int(a),int(b),int(i)) for a,b,i in driver.geom_pairs(device)
+            if (int(device.geom_type[a]),int(device.geom_type[b]))==(plane,box)}
+    if actual!={(x['geom'][0],x['geom'][1],x['pair']) for x in rows}:
+        raise ValueError('LF0 adapter MJX pair scope')
+    return sorted(rows,key=lambda x:x['geom'])
+
+
+def make_plane_box_dispatch(jax,jp,original,pairs):
+    """Four slots/pair; non-target IDs retain the original function."""
+    def collide(m,d,key,geom):
+        def one(g):
+            a,b=g
+            n=d.geom_xmat[a,:,2]
+            w=plane_box_zero_margin_candidate(jp,d.geom_xpos[a],n,
+                        d.geom_xpos[b],d.geom_xmat[b],m.geom_size[b])
+            frame=jp.broadcast_to(cpu_contact_frame(jp,n),(4,3,3))
+            return w['dist'],w['pos'],frame
+        dist,pos,frame=jax.vmap(one)(geom)
+        old_dist,old_pos,old_frame=original(m,d,key,geom)
+        mask=jp.zeros((geom.shape[0],),dtype=jp.bool_)
+        for a,b in pairs:
+            mask=mask|((geom[:,0]==a)&(geom[:,1]==b))
+        mask=jp.repeat(mask,4)
+        return (jp.where(mask,dist.reshape(-1),old_dist),
+                jp.where(mask[:,None],pos.reshape(-1,3),old_pos),
+                jp.where(mask[:,None,None],frame.reshape(-1,3,3),old_frame))
+    collide.ncon=4
+    return collide
+
+
+def install_plane_box_adapter(root,contract,api):
+    """Only called from the already-authorized reserved native worker."""
+    import os
+    from mujoco.mjx._src import collision_driver as driver,collision_convex as convex
+    if os.environ.get('LF0_NATIVE_ROLE')!='worker':
+        raise ValueError('LF0 adapter worker role')
+    receipt=collision_source_witness(root,contract)
+    if (Path(driver.__file__).resolve()!=Path(receipt['driver_path']) or
+        Path(convex.__file__).resolve()!=Path(receipt['convex_path'])):
+        raise ValueError('LF0 adapter imported source identity')
+    from mujoco.mjx._src.types import GeomType
+    key=(GeomType.PLANE,GeomType.BOX)
+    original=driver._COLLISION_FUNC[key]
+    if original is not convex.plane_convex or original.ncon!=4:
+        raise ValueError('LF0 adapter original function identity')
+    env=api['env']
+    rows=plane_box_scope(api['mj'],api['np'],env.mj_model,env.mjx_model,
+                         driver,env.lf0_model_witness['geom_ids'])
+    adapter=make_plane_box_dispatch(api['jax'],api['jp'],original,tuple(tuple(x['geom']) for x in rows))
+    before=dict(driver._COLLISION_FUNC)
+    driver._COLLISION_FUNC[key]=adapter
+    def restore():
+        intact=(driver._COLLISION_FUNC.get(key) is adapter and
+                set(driver._COLLISION_FUNC)==set(before) and
+                all(driver._COLLISION_FUNC[k] is v for k,v in before.items() if k!=key))
+        driver._COLLISION_FUNC[key]=original
+        if not intact:raise ValueError('LF0 collision dispatch drift')
+    return dict(receipt,mode='LF0_CPU_PLANE_BOX_ZERO_MARGIN_V1',pairs=rows,
+                static_slots_per_pair=4,process_local=True),restore

@@ -371,6 +371,92 @@ class ClosureTest(unittest.TestCase):
             self.assertEqual(int(w['valid'].sum()),expected)
             self.assertEqual(int((w['dist']<0).sum()),4 if z<.01 else 0)
 
+
+    def test_cpu_contact_frame_matches_flat_plane_convention(self):
+        import numpy as np
+        from .model_binding import cpu_contact_frame
+        self.assertTrue(np.array_equal(cpu_contact_frame(np,np.array([0.,0.,1.])),
+                                       np.array([[0.,0.,1.],[0.,1.,0.],[-1.,0.,0.]])))
+        f=cpu_contact_frame(np,np.array([.1,.8,.2]))
+        self.assertTrue(np.allclose(f@f.T,np.eye(3),atol=1e-12))
+        self.assertAlmostEqual(np.linalg.det(f),1.)
+
+    def test_plane_box_dispatch_jit_scope_and_static_slots(self):
+        import jax
+        import jax.numpy as jp
+        import numpy as np
+        from types import SimpleNamespace
+        from .model_binding import make_plane_box_dispatch
+        def original(m,d,key,geom):
+            n=geom.shape[0]*4
+            return jp.full((n,),7.,dtype=jp.float32),jp.zeros((n,3)),jp.zeros((n,3,3))
+        dispatch=make_plane_box_dispatch(jax,jp,original,((0,1),(0,2)))
+        m=SimpleNamespace(geom_size=jp.array([[1.,1.,1.],[.09,.03,.01],[.09,.03,.01],[.09,.03,.01]]))
+        d=SimpleNamespace(geom_xpos=jp.array([[0.,0.,0.],[0.,0.,.008],[0.,0.,.008],[0.,0.,.008]]),
+                          geom_xmat=jp.broadcast_to(jp.eye(3),(4,3,3)))
+        ds,ps,fs=jax.jit(lambda geom:dispatch(m,d,None,geom))(jp.array([[0,1],[0,2],[0,3]],dtype=jp.int32))
+        self.assertEqual(dispatch.ncon,4)
+        self.assertEqual((ds.shape,ps.shape,fs.shape),((12,),(12,3),(12,3,3)))
+        self.assertTrue(np.all(np.asarray(ds[:8])<0))
+        self.assertTrue(np.all(np.asarray(ds[8:])==7.))
+        self.assertTrue(np.all(np.asarray(fs[8:])==0))
+
+    def test_plane_box_scope_rejects_nonzero_margin_and_extra_pair(self):
+        import numpy as np
+        from types import SimpleNamespace as NS
+        from .model_binding import plane_box_scope
+        mj=NS(mjtGeom=NS(mjGEOM_PLANE=0,mjGEOM_BOX=6),mjtEnableBit=NS(mjENBL_OVERRIDE=1))
+        model=NS(geom_type=np.array([0,6,6,6]),geom_size=np.ones((4,3)),geom_bodyid=np.array([0,1,2,3]),
+                 pair_geom1=np.array([0,0]),pair_geom2=np.array([1,2]),pair_dim=np.array([3,3]),
+                 pair_margin=np.zeros(2),pair_gap=np.zeros(2),pair_friction=np.ones((2,5)),
+                 pair_solref=np.ones((2,2)),pair_solimp=np.ones((2,5)),opt=NS(cone=0,enableflags=0))
+        ids=dict(floor=0,left_foot=1,right_foot=2)
+        driver=NS(geom_pairs=lambda m:((0,1,0),(0,2,1)))
+        self.assertEqual(len(plane_box_scope(mj,np,model,model,driver,ids)),2)
+        model.pair_margin[0]=.001
+        with self.assertRaises(ValueError):plane_box_scope(mj,np,model,model,driver,ids)
+        model.pair_margin[0]=0
+        driver.geom_pairs=lambda m:((0,1,0),(0,2,1),(0,3,-1))
+        with self.assertRaises(ValueError):plane_box_scope(mj,np,model,model,driver,ids)
+
+    def test_reset_constraint_and_acceleration_full_success_and_tamper(self):
+        import copy
+        import numpy as np
+        from .qualification_reader import replay_reset_pair,replay_constraint_side
+        limits=dict(reset_qacc_abs=1.,reset_qacc_rel=.02,reset_quat_error=1e-5,
+                    reset_min_height=.5,reset_max_tilt_deg=15.,reset_max_penetration=.005,
+                    reset_min_load_bw=.05,contact_point=.002,contact_distance=.001,
+                    contact_load_bw=.05,contact_tangent=.01,euler_abs=1e-6,force_abs=.001)
+        frame=np.array([[0.,0.,1.],[0.,1.,0.],[-1.,0.,0.]])
+        jac=np.zeros((3,35));jac[:,:3]=np.eye(3)
+        loc=frame@jac
+        J=np.stack((loc[0]+loc[1],loc[0]-loc[1],loc[0]+loc[2],loc[0]-loc[2]))
+        J=np.concatenate((J,J));lam=np.ones(8)
+        contacts=[dict(id=i,geom=[0,i+1],point=[0.,float(i),0.],distance=-.001,
+                       efc_address=i*4,dim=3,force=[4.,0.,0.,0.,0.,0.],
+                       frame=frame.tolist(),jacobian_world=jac.tolist(),friction=[1.]*5,
+                       margin=0.,solref=[.02,1.],solimp=[.9,.95,.001,.5,2.],
+                       tangent_speed=0.) for i in range(2)]
+        side=dict(qpos=[0.,0.,.75,1.,0.,0.,0.]+[0.]*29,qvel=[0.]*35,
+                  ctrl=[0.]*29,act=[],time=0.,qacc=[0.]*35,qacc_smooth=[0.]*35,
+                  finite=True,contacts=contacts,efc_J=J.tolist(),efc_force=lam.tolist(),
+                  qfrc_constraint=(J.T@lam).tolist())
+        cpu=copy.deepcopy(side);cpu['initial']={k:cpu[k] for k in ('qpos','qvel','ctrl','act','time')}
+        cpu['initial']['qacc_warmstart']=[0.]*35
+        model=dict(rows=[dict(control_range=[-1.,1.],joint_range=[-1.,1.]) for _ in range(29)],
+                   mass=1.,gravity=[0.,0.,-9.81],geom_ids=dict(floor=0,left_foot=1,right_foot=2))
+        result=replay_reset_pair(np,cpu,side,model,limits)
+        self.assertEqual(result['matched'],2)
+        self.assertEqual(result['qacc_max_error'],0.)
+        for field in ('efc_J','qfrc_constraint','efc_force'):
+            bad=copy.deepcopy(side)
+            if field=='efc_J':bad[field][0][0]+=.1
+            else:bad[field][0]+=.1
+            with self.assertRaises(ValueError):replay_constraint_side(np,bad,limits)
+        bad=copy.deepcopy(side);bad['qacc'][0]=10.
+        with self.assertRaisesRegex(ValueError,'reset acceleration parity'):
+            replay_reset_pair(np,cpu,bad,model,limits)
+
     def test_reset_acceleration_report_preserves_exact_gate(self):
         import numpy as np
         from .qualification_reader import reset_acceleration_report
