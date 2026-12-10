@@ -798,15 +798,15 @@ class GeometryResetRecoveryTest(unittest.TestCase):
         from .qualification_reader import replay_fresh_reset_geometry
         closed=np.array([[True,False],[False,True]])
         rows=[dict(tick=i,lanes=[i],clearance=[-.004],load_bw=[.2],valid=[True],
-                   sampled_base_twist=[[0.,.2,0.,0.,0.,0.]],max_abs_qvel=[0.]) for i in range(2)]
+                   sampled_base_twist=[[0.,.2,0.,0.,0.,0.]],sampled_joint_max=[0.],max_abs_qvel=[0.]) for i in range(2)]
         lim=dict(euler_abs=1e-6,reset_max_penetration=.005,reset_min_load_bw=.05)
         self.assertEqual(replay_fresh_reset_geometry(np,rows,closed,lim),2)
         import copy
-        for key,value in [('lanes',[1]),('sampled_base_twist',[[0.]*5]),('sampled_base_twist',[[.51]*6]),('max_abs_qvel',[1e-9])]:
+        for key,value in [('lanes',[1]),('sampled_base_twist',[[0.]*5]),('sampled_base_twist',[[.51]*6]),('sampled_joint_max',[1e-9]),('max_abs_qvel',[1e-9])]:
             bad=copy.deepcopy(rows);bad[0][key]=value
             with self.assertRaises(ValueError):replay_fresh_reset_geometry(np,bad,closed,lim)
         # Empty reset ticks must be represented, not omitted.
-        empty=dict(tick=0,lanes=[],clearance=[],load_bw=[],valid=[],sampled_base_twist=[],max_abs_qvel=[])
+        empty=dict(tick=0,lanes=[],clearance=[],load_bw=[],valid=[],sampled_base_twist=[],sampled_joint_max=[],max_abs_qvel=[])
         self.assertEqual(replay_fresh_reset_geometry(np,[empty],np.zeros((2,1),dtype=bool),lim),0)
 
     def test_reset_velocity_reader_rejects_tamper(self):
@@ -834,7 +834,7 @@ class GeometryResetRecoveryTest(unittest.TestCase):
         model=dict(mass=10.,gravity=[0.,0.,-10.],
                    geom_ids=dict(floor=0,left_foot=17,right_foot=31),
                    explicit_contact_pairs=[dict(geom1=int(a),geom2=int(b),dim=d) for (a,b),d in zip(g,(1,3,3))])
-        lim=dict(euler_abs=1e-6,force_abs=1e-3,reset_min_load_bw=.05)
+        lim=dict(euler_abs=1e-6,force_abs=1e-3,reset_min_load_bw=.05,reset_max_penetration=.005)
         arrays={'.qpos':q,'.qvel':v,'.contact.geom':g,'.contact.dist':np.array([1.,-.004,1.]),
                 '.contact.includemargin':np.zeros(3),'.efc_force':f,
                 '.efc_type':np.array([5]+[6]*8),'.efc_J':np.zeros((9,35))}
@@ -848,6 +848,18 @@ class GeometryResetRecoveryTest(unittest.TestCase):
             with self.assertRaises(ValueError):replay_reset_diagnostic(np,bad,arrays,w,model,lim)
         bad=dict(arrays);bad['.efc_force']=np.zeros(9)
         with self.assertRaises(ValueError):replay_reset_diagnostic(np,row,bad,w,model,lim)
+
+    def test_raw_fresh_reset_record_reconciliation(self):
+        from .qualification_reader import replay_raw_fresh_reset_records
+        ex=dict(lf0_closed=True,lf0_reset_clearance=-.004,lf0_reset_load=.2,
+                lf0_reset_valid=True,lf0_reset_sampled_base_twist=[.1]*6,
+                lf0_reset_sampled_joint_max=0.,lf0_reset_max_abs_qvel=0.)
+        rows=[dict(lane=0,index=0,extras=ex),dict(lane=1,index=0,extras=dict(ex,lf0_closed=False))]
+        rec=dict(tick=0,lanes=[0],clearance=[-.004],load_bw=[.2],valid=[True],
+                 sampled_base_twist=[[.1]*6],sampled_joint_max=[0.],max_abs_qvel=[0.])
+        self.assertTrue(replay_raw_fresh_reset_records(rows,[rec],2,1))
+        for k,v in (('lanes',[1]),('load_bw',[.3]),('sampled_base_twist',[[0.]*6])):
+            with self.assertRaises(ValueError):replay_raw_fresh_reset_records(rows,[dict(rec,**{k:v})],2,1)
 
     def test_reset_failure_evidence_before_gates(self):
         from . import native_qualification as nq,native_binding as nb

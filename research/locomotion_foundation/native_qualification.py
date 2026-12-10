@@ -795,6 +795,7 @@ def native_phases(api,c,out,ledger):
         closed=np.asarray(ex['lf0_closed'],dtype=bool)
         clearance=np.asarray(ex['lf0_reset_clearance']);load=np.asarray(ex['lf0_reset_load']);valid=np.asarray(ex['lf0_reset_valid'])
         sampled=np.asarray(ex['lf0_reset_sampled_base_twist'])
+        sampled_joint=np.asarray(ex['lf0_reset_sampled_joint_max'])
         effective=np.asarray(ex['lf0_reset_max_abs_qvel'])
         records=[]
         for t in range(32):
@@ -802,6 +803,7 @@ def native_phases(api,c,out,ledger):
             records.append(dict(tick=t,lanes=lanes_reset.tolist(),clearance=clearance[lanes_reset,t].tolist(),
                                 load_bw=load[lanes_reset,t].tolist(),valid=valid[lanes_reset,t].tolist(),
                                 sampled_base_twist=sampled[lanes_reset,t].tolist(),
+                                sampled_joint_max=sampled_joint[lanes_reset,t].tolist(),
                                 max_abs_qvel=effective[lanes_reset,t].tolist()))
         name=phase+'_reset_geometry.json'
         artifacts[name]=save_json(out,name,records,cap)

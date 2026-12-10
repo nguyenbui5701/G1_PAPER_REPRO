@@ -1037,7 +1037,7 @@ def replay_reset_diagnostic(np,row,arrays,witness,model,limits):
     start=len(forces)-sum(ns)
     if start<0 or len(row['contacts'])!=len(g):
         raise ValueError('reset diagnostic slot coverage')
-    load=[0.,0.]
+    load=[0.,0.];active_feet=set()
     ids=model['geom_ids'];feet=(ids['left_foot'],ids['right_foot'])
     for i,(r,n) in enumerate(zip(row['contacts'],ns)):
         dim=dims[tuple(g[i])]
@@ -1055,12 +1055,14 @@ def replay_reset_diagnostic(np,row,arrays,witness,model,limits):
             raise ValueError('reset diagnostic contact arithmetic')
         if dist[i]<margin[i]:
             pair=tuple(g[i])
-            if pair[0]!=ids['floor'] or pair[1] not in feet or force<0:
+            if pair[0]!=ids['floor'] or pair[1] not in feet or force<0 or dist[i]<-limits['reset_max_penetration']:
                 raise ValueError('reset diagnostic active contact')
-            load[feet.index(pair[1])]+=force
+            foot=feet.index(pair[1]);active_feet.add(foot)
+            load[foot]+=force
         start+=n
     bw=model['mass']*abs(model['gravity'][2])
-    if (bw<=0 or np.max(np.abs(np.asarray(load)-bw*np.asarray(witness['load_bw'])))>limits['force_abs']
+    if (bw<=0 or not active_feet or any(load[i]<=0 for i in active_feet)
+            or np.max(np.abs(np.asarray(load)-bw*np.asarray(witness['load_bw'])))>limits['force_abs']
             or sum(load)/bw<limits['reset_min_load_bw']):
         raise ValueError('reset diagnostic load')
     return True
@@ -1074,12 +1076,15 @@ def replay_fresh_reset_geometry(np,records,closed,limits):
     n=0
     for t,row in enumerate(records):
         ids=np.flatnonzero(closed[:,t]).tolist()
-        if set(row)!={'tick','lanes','clearance','load_bw','valid','sampled_base_twist','max_abs_qvel'} or row['tick']!=t or row['lanes']!=ids:
+        if set(row)!={'tick','lanes','clearance','load_bw','valid','sampled_base_twist','sampled_joint_max','max_abs_qvel'} or row['tick']!=t or row['lanes']!=ids:
             raise ValueError('fresh reset geometry lanes')
         a=np.asarray(row['clearance'],dtype=np.float64);b=np.asarray(row['load_bw'],dtype=np.float64)
         sampled=np.asarray(row['sampled_base_twist'],dtype=np.float64)
+        sampled_joint=np.asarray(row['sampled_joint_max'],dtype=np.float64)
         effective=np.asarray(row['max_abs_qvel'],dtype=np.float64)
         if (sampled.shape!=((len(ids),6) if ids else (0,)) or effective.shape!=(len(ids),)
+                or sampled_joint.shape!=effective.shape or not np.isfinite(sampled_joint).all()
+                or np.any(sampled_joint!=0)
                 or not np.isfinite(sampled).all() or np.any(np.abs(sampled)>.5)
                 or not np.isfinite(effective).all() or np.any(effective!=0)):
             raise ValueError('fresh reset velocity')
@@ -1090,6 +1095,24 @@ def replay_fresh_reset_geometry(np,records,closed,limits):
             raise ValueError('fresh reset geometry limits')
         n+=len(ids)
     return n
+
+
+def replay_raw_fresh_reset_records(rows,records,lanes,unroll):
+    """Reconcile the N4 compact reset summary against every raw trace row."""
+    by={(r['lane'],r['index']):r['extras'] for r in rows}
+    if len(rows)!=lanes*unroll or set(by)!={(i,t) for i in range(lanes) for t in range(unroll)} or len(records)!=unroll:
+        raise ValueError('raw reset record coverage')
+    mapping={'clearance':'lf0_reset_clearance','load_bw':'lf0_reset_load',
+             'valid':'lf0_reset_valid','sampled_base_twist':'lf0_reset_sampled_base_twist',
+             'sampled_joint_max':'lf0_reset_sampled_joint_max','max_abs_qvel':'lf0_reset_max_abs_qvel'}
+    for t,rec in enumerate(records):
+        selected=[i for i in range(lanes) if by[(i,t)]['lf0_closed']]
+        if rec['tick']!=t or rec['lanes']!=selected:
+            raise ValueError('raw reset lane mismatch')
+        for k,v in mapping.items():
+            if rec[k]!=[by[(i,t)][v] for i in selected]:
+                raise ValueError('raw reset measurement mismatch '+k)
+    return True
 
 
 def replay_euler_metadata(np,start,endpoints):
@@ -1308,6 +1331,7 @@ def read_native_attempt(root,out,auth,c):
                     and net['critic_max_error']<=lim['critic_abs'],'independent network replay')
             results['network']=net
             closed=np.asarray([r['extras']['lf0_closed'] for r in rows],dtype=bool).reshape(lanes,32)
+            replay_raw_fresh_reset_records(rows,doc(phase+'_reset_geometry.json'),lanes,32)
             del rows
         else:
             report=read_compact_evidence(path,rec,stage=c['stage'],tier=c['tier'],lanes=lanes,unroll=32,max_bytes=cap)

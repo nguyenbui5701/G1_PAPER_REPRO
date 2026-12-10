@@ -469,6 +469,7 @@ def collector_factory(jax,jp,types,env,lanes=8192,unroll=32, *, qualification_on
             successor['lf0_reset_load']=jp.sum(geom['load_bw'],axis=-1)
             successor['lf0_reset_valid']=geom['valid']
             successor['lf0_reset_sampled_base_twist']=geom['sampled_qvel'][...,:6]
+            successor['lf0_reset_sampled_joint_max']=jp.max(jp.abs(geom['sampled_qvel'][...,6:]),axis=-1)
             successor['lf0_reset_max_abs_qvel']=jp.max(jp.abs(state.data.qvel),axis=-1)
             if env.lf0_raw_trace:
                 successor['lf0_successor_observation']=state.obs
