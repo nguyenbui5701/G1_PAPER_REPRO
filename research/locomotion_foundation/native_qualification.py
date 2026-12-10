@@ -873,16 +873,19 @@ def native_phases(api,c,out,ledger):
             name=phase+'_behavior.json'
             artifacts[name]=save_json(out,name,report,cap)
             return report['pass']
-        result=audit(restored,collect,gae_lanes=tuple(range(16)) if raw else (),behavior_capture=behavior_capture)
-        after=sha(leaf_packet(jax,np,frozen(restored),snapcap))
-        require(before==after,'ZERO SGD frozen state changed')
-        name=phase+'_frozen.leaf'
-        artifacts[name]=save_packet(out,name,jax,np,frozen(restored),snapcap)
-        require(artifacts[name]['sha256']==before,'frozen packet identity')
-        name=phase+'_continuity.json'
-        artifacts[name]=save_json(out,name,dict(initial_snapshot=receipt,before=before,after=after,
-                        device_exact=witness['exact'],device_leaves=witness['leaves'],
-                        optimizer_updates=0,committed_training_transitions=0),cap)
+        try:
+            result=audit(restored,collect,gae_lanes=tuple(range(16)) if raw else (),behavior_capture=behavior_capture)
+        finally:
+            # Capture frozen learning identity even when numerical audit STOPs.
+            after=sha(leaf_packet(jax,np,frozen(restored),snapcap))
+            require(before==after,'ZERO SGD frozen state changed')
+            name=phase+'_frozen.leaf'
+            artifacts[name]=save_packet(out,name,jax,np,frozen(restored),snapcap)
+            require(artifacts[name]['sha256']==before,'frozen packet identity')
+            name=phase+'_continuity.json'
+            artifacts[name]=save_json(out,name,dict(initial_snapshot=receipt,before=before,after=after,
+                            device_exact=witness['exact'],device_leaves=witness['leaves'],
+                            optimizer_updates=0,committed_training_transitions=0),cap)
         if raw:
             name=phase+'_gae.json'
             artifacts[name]=save_json(out,name,result['gae'],cap)
