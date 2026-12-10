@@ -728,7 +728,8 @@ class SolverSearchRecoveryTest(unittest.TestCase):
         from . import model_binding as mb,native_qualification as nq
         self.assertEqual(mb.SOLVER_BLOB,'6d3d4f212223afeca8a0020f9e9c9c29855cd19b')
         self.assertEqual(mb.CONSTRAINT_BLOB,'e778bcd8e5076aa3a9e49ae9b8f97819d74ea884')
-        self.assertEqual(nq.OUT,'m463_runs/lf0_integrated_native_r11')
+        self.assertEqual(nq.OUT,'m463_runs/lf0_integrated_native_r12')
+        self.assertEqual(nq.RETIRED_R11_OUT,'m463_runs/lf0_integrated_native_r11')
         self.assertEqual(nq.RETIRED_R10_OUT,'m463_runs/lf0_integrated_native_r10')
         self.assertEqual(nq.RETIRED_R9_OUT,'m463_runs/lf0_integrated_native_r9')
         self.assertEqual(nq.RETIRED_R8_OUT,'m463_runs/lf0_integrated_native_r8')
@@ -748,6 +749,7 @@ class SolverSearchRecoveryTest(unittest.TestCase):
             'm463_runs/lf0_integrated_native_r9',
             'm463_runs/lf0_integrated_native_r10',
             'm463_runs/lf0_integrated_native_r11',
+            'm463_runs/lf0_integrated_native_r12',
         ))
 
 
@@ -1357,3 +1359,74 @@ class DynamicContactR11Test(unittest.TestCase):
             replay_physical_sample(np,sample,model,limits)
             sample['self_contact_count']+=1
             with self.assertRaises(ValueError):replay_physical_sample(np,sample,model,limits)
+
+
+class SupportResetR12Test(unittest.TestCase):
+    def test_r12_actual_r11_failure_geometry(self):
+        import numpy as np
+        from .reset_geometry import support_margin
+        from .qualification_reader import independent_support_margin
+        import json
+        root=Path(__file__).resolve().parents[2]
+        old=root/'m463_runs'/'lf0_integrated_native_r11'
+        raw=(old/'N5_reset_failure.json').read_bytes()
+        model=(old/'model.json').read_bytes()
+        self.assertEqual(hashlib.sha256(raw).hexdigest(),'17aa774b662d638c25cf17920a92fb0e9e24644fe7e4998f98ae484d31155472')
+        self.assertEqual(hashlib.sha256(model).hexdigest(),'281dd3052e8c4374aa765174923814593759f49ce6926fd196d2703f9e9c5c97')
+        sizes=np.asarray(json.loads(model)['reset_geometry']['foot_sizes'])
+        f=json.loads(raw)
+        self.assertEqual(len(f['invalid_lanes']),62)
+        self.assertEqual(len(f['detailed_lanes']),8)
+        for lane in f['detailed_lanes']:
+            g=lane['reset']['geometry'];c=np.asarray(g['centers']);r=np.asarray(g['rotations'])
+            a=support_margin(np,c,r,sizes);b=independent_support_margin(np,c,r,sizes)
+            self.assertAlmostEqual(float(a),b,places=12)
+            self.assertLess(a,.001)
+        neutral=json.loads((old/'N1_00_pair.json').read_bytes())['reset_geometry']
+        self.assertGreater(support_margin(np,np.asarray(neutral['centers']),np.asarray(neutral['rotations']),sizes),.001001)
+
+    def test_r12_support_first_feasible_jit_vmap(self):
+        import jax
+        import jax.numpy as jp
+        import numpy as np
+        from types import SimpleNamespace
+        from .reset_geometry import align_feasible_reset,collision_pose_actual,Pose
+        sizes=jp.array([[1.,1.,1.]]+[[.05,.05,0.]]*4+[[.09,.03,.008]]*2)
+        model=SimpleNamespace(geom_size=sizes)
+        scope=dict(ids=[1,2,3,4,5,6],clearance=1e-6,support_min_depth=.001)
+        neutral=jp.zeros(36).at[2].set(.755).at[3].set(1.)
+        def fk(m,d):
+            c=jp.array([[0.,0.,0.],[0.,0.,.5],[0.,.3,.5],[0.,0.,.5],[.3,0.,.5],[0.,.2,0.],[0.,-.2,0.]])
+            c=c.at[5:,2].set(d.qpos[2]+jp.array([0.,d.qpos[7]]))
+            return d.replace(geom_xpos=c,geom_xmat=jp.broadcast_to(jp.eye(3),(7,3,3)))
+        def run(gap):
+            q=neutral.at[7].set(gap)
+            a,w=align_feasible_reset(jax,jp,fk,model,q,(0,5,6),scope,neutral)
+            return a,w,collision_pose_actual(jp,model,fk(model,Pose(qpos=a)),w,scope)
+        a,w,actual=jax.jit(jax.vmap(run))(jp.array([0.,.006,.012]))
+        self.assertEqual(w['pose_index'].tolist(),[0,5,7])
+        np.testing.assert_array_equal(w['sampled_qpos'][:,7],[0.,np.float32(.006),np.float32(.012)])
+        self.assertTrue(bool(jp.all(actual['pose_actual_valid'])))
+        self.assertTrue(bool(jp.all(actual['pose_actual_support_margin']>=.001)))
+        self.assertEqual(float(a[0,7]),0.)
+
+    def test_r12_support_reader_rejects_tamper(self):
+        import numpy as np
+        from .qualification_reader import independent_self_gaps,replay_pose_projection
+        sizes=np.array([[.05,.05,0.]]*4+[[.09,.03,.008]]*2)
+        q=np.zeros(36);q[2]=.755;q[3]=1.
+        c=np.array([[0.,0.,.5],[0.,.3,.5],[0.,0.,.5],[.3,0.,.5],[0.,.2,.004],[0.,-.2,.004]])
+        r=np.broadcast_to(np.eye(3),(6,3,3)).copy()
+        cs=np.zeros((9,6,3));rs=np.zeros((9,6,3,3));g=np.zeros((9,3));mm=np.zeros(9)
+        cs[0]=c;rs[0]=r;g[0]=independent_self_gaps(np,c,r,sizes);mm[0]=.004
+        scope=dict(mode='LF0_COLLISION_FREE_LADDER_V1',ids=[8,55,22,71,17,31],pairs=[[8,55],[22,71],[17,31]],
+                   alphas=[1.,.875,.75,.625,.5,.375,.25,.125,0.],sizes=sizes.tolist(),clearance=1e-6,
+                   support_mode='LF0_BILATERAL_SOLE_DEPTH_V1',support_min_depth=.001)
+        model=dict(neutral=q.tolist(),reset_geometry=dict(collision_pose=scope))
+        w=dict(sampled_qpos=q,pose_qpos=q,pose_index=0,pose_valid=True,pose_actual_valid=True,pose_gaps=g,
+               pose_centers=cs,pose_rotations=rs,pose_actual_centers=c,pose_actual_rotations=r,pose_actual_gaps=g[0],
+               delta_z=0.,pose_support_margin=mm,pose_actual_support_margin=.004)
+        lim=dict(euler_abs=1e-6,contact_distance=.001)
+        self.assertTrue(replay_pose_projection(np,w,q,model,lim))
+        for k,v in [('pose_actual_support_margin',.0005),('pose_support_margin',mm+.001),('pose_actual_support_margin',.005)]:
+            with self.assertRaises(ValueError):replay_pose_projection(np,dict(w,**{k:v}),q,model,lim)

@@ -16,6 +16,18 @@ def foot_clearances(xp,centers,rotations,sizes,floor_z):
     return centers[...,2]-floor_z-xp.sum(xp.abs(rotations[...,2,:])*sizes,axis=-1)
 
 
+def support_margin(xp,centers,rotations,sizes):
+    """Depth of the highest lower-sole corner after the existing root alignment.
+
+    A conservative bilateral footprint proxy, not a force/solver certificate.
+    Lower local-z sole is meaningful only for upright foot boxes.
+    """
+    z=centers[...,2]
+    low=z-xp.sum(xp.abs(rotations[...,2,:])*sizes,axis=-1)
+    high=z+xp.sum(xp.abs(rotations[...,2,:2])*sizes[...,:2],axis=-1)-rotations[...,2,2]*sizes[...,2]
+    return TARGET_DEPTH+xp.min(low,axis=-1)-xp.max(high,axis=-1)
+
+
 def align_reset(jp,kinematics,model,qpos,ids):
     """FK only; no solve, full forward, RNG, reset retry or integration."""
     pose=kinematics(model,Pose(qpos=qpos))
@@ -84,7 +96,7 @@ def reset_witness(jp,model,data,pre,scope,limits,load_bw):
                 load_bw=load_bw,valid=valid,**extra)
 
 
-def reset_diagnostic(np,state):
+def reset_diagnostic(np,state,*,include_solver=False):
     """Read-only actual reset data, including inactive slots; no physics call.
 
     Nonfinite values are explicitly strings in diagnostic-only JSON so the
@@ -111,13 +123,16 @@ def reset_diagnostic(np,state):
             margin=value(c.includemargin[i]),address=a,dim=dim,
             normal_velocity=value(np.mean(velocities[a:a+n])) if valid else None,
             normal_force=value(np.sum(forces[a:a+n])) if valid else None))
-    return dict(qpos=value(d.qpos),qvel=value(d.qvel),
+    result=dict(qpos=value(d.qpos),qvel=value(d.qvel),
         geometry={k:value(v) for k,v in state.info['lf0_reset_geometry'].items()},
-        contact_valid=bool(state.info['lf0_contact_valid']),
-        contacts=contacts)
+        contact_valid=bool(state.info['lf0_contact_valid']),contacts=contacts)
+    if include_solver:
+        keys=('ctrl','qacc','qacc_smooth','qacc_warmstart','qfrc_smooth','qfrc_constraint','efc_J','efc_aref','efc_force','efc_type')
+        result['solver']={k:value(getattr(d,k)) for k in keys}
+    return result
 
 
-def batch_reset_failure(jax,np,state,eligible,valid):
+def batch_reset_failure(jax,np,state,eligible,valid,*,include_solver=False):
     """Record all invalid lane IDs; bounded detailed sample, no retry."""
     eligible=np.asarray(eligible,dtype=bool);valid=np.asarray(valid,dtype=bool)
     if eligible.ndim!=1 or valid.shape!=eligible.shape:
@@ -133,7 +148,7 @@ def batch_reset_failure(jax,np,state,eligible,valid):
     sample=[]
     for i in bad[:8]:
         one=jax.tree_util.tree_map(lambda x: x[int(i)],state)
-        sample.append(dict(lane=int(i),reset=reset_diagnostic(np,one)))
+        sample.append(dict(lane=int(i),reset=reset_diagnostic(np,one,include_solver=include_solver)))
     return dict(eligible_lanes=np.flatnonzero(eligible).tolist(),
         invalid_lanes=bad.tolist(),nonfinite_lanes=np.flatnonzero(~finite).tolist(),
         detailed_lanes=sample,detail_limit=8)
@@ -210,6 +225,7 @@ def collision_pose_scope(mj,np,cpu,device,model,limits):
         raise ValueError('R9 geometry size')
     return dict(mode=POSE_MODE,ids=ids,pairs=[list(x) for x in SELF_PAIRS],
                 sizes=sizes.tolist(),alphas=list(POSE_ALPHAS),clearance=limits['euler_abs'],
+                support_min_depth=limits['contact_distance'],support_mode='LF0_BILATERAL_SOLE_DEPTH_V1',
                 model_fields={k:np.asarray(getattr(device,k)).tolist() for k in
                               ('geom_size','geom_type','pair_geom1','pair_geom2','pair_dim','pair_margin','pair_gap')})
 
@@ -232,6 +248,9 @@ def align_feasible_reset(jax,jp,kinematics,model,qpos,ids,scope,neutral):
         before=foot_clearances(jp,pose.geom_xpos[feet],pose.geom_xmat[feet],
                                jp.asarray(model.geom_size)[feet],pose.geom_xpos[ids[0],2])
         ok=jp.all(jp.isfinite(q))&jp.all(jp.isfinite(gaps))&jp.all(gaps>=scope['clearance'])&jp.all(jp.isfinite(before))
+        if 'support_min_depth' in scope:
+            margin=support_margin(jp,centers[4:],rot[4:],sizes[4:])
+            ok=ok&jp.isfinite(margin)&(margin>=scope['support_min_depth']+scope['clearance'])&jp.all(rot[4:,2,2]>0)
         return q,gaps,before,centers,rot,ok
     first=candidate(jp.int32(0))
     def cond(carry):
@@ -249,13 +268,22 @@ def align_feasible_reset(jax,jp,kinematics,model,qpos,ids,scope,neutral):
     i,q,gaps,before,centers,rot,ok,h,hc,hr=jax.lax.while_loop(cond,step,(jp.int32(0),*first,h,hc,hr))
     delta=-jp.asarray(TARGET_DEPTH,dtype=qpos.dtype)-jp.min(before)
     aligned=q.at[2].add(delta)
-    return aligned,dict(sampled_qpos=qpos,pose_qpos=q,before_clearance=before,delta_z=delta,
+    evidence=dict(sampled_qpos=qpos,pose_qpos=q,before_clearance=before,delta_z=delta,
                         pose_index=i,pose_valid=ok,pose_gaps=h,pose_centers=hc,pose_rotations=hr)
+    if 'support_min_depth' in scope:
+        margins=support_margin(jp,hc[:,4:],hr[:,4:],sizes[4:])
+        evidence['pose_support_margin']=jp.where(jp.arange(len(POSE_ALPHAS))<=i,margins,0.)
+    return aligned,evidence
 
 
 def collision_pose_actual(jp,model,data,pre,scope):
     ids=jp.asarray(scope['ids'])
     centers=data.geom_xpos[ids];rot=data.geom_xmat[ids]
     gaps=pose_gaps(jp,centers,rot,jp.asarray(model.geom_size)[ids])
-    return dict(pose_actual_centers=centers,pose_actual_rotations=rot,pose_actual_gaps=gaps,
+    result=dict(pose_actual_centers=centers,pose_actual_rotations=rot,pose_actual_gaps=gaps,
                 pose_actual_valid=pre['pose_valid']&jp.all(jp.isfinite(gaps))&jp.all(gaps>=0.))
+    if 'support_min_depth' in scope:
+        margin=support_margin(jp,centers[4:],rot[4:],jp.asarray(model.geom_size)[ids][4:])
+        result['pose_actual_support_margin']=margin
+        result['pose_actual_valid']=result['pose_actual_valid']&jp.isfinite(margin)&(margin>=scope['support_min_depth'])&jp.all(rot[4:,2,2]>0)
+    return result

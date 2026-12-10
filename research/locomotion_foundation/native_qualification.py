@@ -32,8 +32,9 @@ RETIRED_R7_OUT='m463_runs/lf0_integrated_native_r7'
 RETIRED_R8_OUT='m463_runs/lf0_integrated_native_r8'
 RETIRED_R9_OUT='m463_runs/lf0_integrated_native_r9'
 RETIRED_R10_OUT='m463_runs/lf0_integrated_native_r10'
-OUT='m463_runs/lf0_integrated_native_r11'
-ATTEMPT_NAMESPACES=(RETIRED_OUT,RETIRED_R2_OUT,RETIRED_R3_OUT,RETIRED_R4_OUT,RETIRED_R5_OUT,RETIRED_R6_OUT,RETIRED_R7_OUT,RETIRED_R8_OUT,RETIRED_R9_OUT,RETIRED_R10_OUT,OUT)
+RETIRED_R11_OUT='m463_runs/lf0_integrated_native_r11'
+OUT='m463_runs/lf0_integrated_native_r12'
+ATTEMPT_NAMESPACES=(RETIRED_OUT,RETIRED_R2_OUT,RETIRED_R3_OUT,RETIRED_R4_OUT,RETIRED_R5_OUT,RETIRED_R6_OUT,RETIRED_R7_OUT,RETIRED_R8_OUT,RETIRED_R9_OUT,RETIRED_R10_OUT,RETIRED_R11_OUT,OUT)
 CONTRACT='docs/research_rules/LF0_NATIVE_CONTRACT.json'
 SEAL='docs/research_rules/LF0_NATIVE_STATIC_SEAL.json'
 AUTH='docs/research_rules/LF0_NATIVE_OWNER_GO.json'
@@ -809,7 +810,7 @@ def native_phases(api,c,out,ledger):
             # Called only after the actual reset ledger END and before STOP.
             name=phase+'_reset_failure.json'
             save_json(out,name,dict(phase=phase,kind=kind,tick=tick,
-                       **batch_reset_failure(jax,np,state,eligible,valid)),cap)
+                       **batch_reset_failure(jax,np,state,eligible,valid,include_solver=True)),cap)
         def contact_failure(tick,state,valid,before,action,requested,predicates):
             save_json(out,phase+'_contact_failure.json',dict(phase=phase,tick=tick,
                       **batch_contact_failure(jax,np,state,valid,before,action,requested,predicates)),cap)
@@ -861,7 +862,7 @@ def native_phases(api,c,out,ledger):
                                 max_abs_qvel=effective[lanes_reset,t].tolist()))
         for rec in records:
             t=rec['tick'];ids=rec['lanes']
-            for k in ('sampled_joints','effective_joints','pose_index','pose_gaps'):
+            for k in ('sampled_joints','effective_joints','pose_index','pose_gaps','support_margin'):
                 rec[k]=np.asarray(ex['lf0_reset_'+k])[ids,t].tolist()
         name=phase+'_reset_geometry.json'
         artifacts[name]=save_json(out,name,records,cap)

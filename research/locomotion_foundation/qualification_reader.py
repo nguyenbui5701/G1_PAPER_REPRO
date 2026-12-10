@@ -1056,6 +1056,16 @@ def replay_pose_model_binding(np,model,model_copy):
     return True
 
 
+def independent_support_margin(np,c,r,s):
+    """Enumerate all box corners and four lower-sole corners independently."""
+    from itertools import product
+    corners=np.asarray(list(product((-1.,1.),repeat=3)))
+    sole=corners[corners[:,2]==-1]
+    z=(np.einsum('fij,fkj->fki',r,s[:,None,:]*corners[None,:,:])+c[:,None,:])[...,2]
+    upper=(np.einsum('fij,fkj->fki',r,s[:,None,:]*sole[None,:,:])+c[:,None,:])[...,2]
+    return .004+float(z.min())-float(upper.max())
+
+
 def replay_pose_projection(np,witness,qpos,model,limits,*,actual_centers=None,actual_rotations=None):
     """Verify selected ladder, prior rejection, and actual geometry certificates.
 
@@ -1077,6 +1087,11 @@ def replay_pose_projection(np,witness,qpos,model,limits,*,actual_centers=None,ac
     idx=arr('pose_index',());gaps=arr('pose_gaps',(9,3))
     centers=arr('pose_centers',(9,6,3));rot=arr('pose_rotations',(9,6,3,3))
     ac=arr('pose_actual_centers',(6,3));ar=arr('pose_actual_rotations',(6,3,3));ag=arr('pose_actual_gaps',(3,))
+    support='support_min_depth' in scope
+    if support:
+        if scope.get('support_mode')!='LF0_BILATERAL_SOLE_DEPTH_V1' or scope['support_min_depth']!=limits['contact_distance']:
+            raise ValueError('reset support scope')
+        margins=arr('pose_support_margin',(9,));actual_margin=arr('pose_actual_support_margin',())
     if idx.dtype.kind not in 'iu' or np.any(idx<0) or np.any(idx>8):
         raise ValueError('reset pose index')
     for key in ('pose_valid','pose_actual_valid'):
@@ -1099,7 +1114,18 @@ def replay_pose_projection(np,witness,qpos,model,limits,*,actual_centers=None,ac
         i=int(idx[lane]);h=gaps[lane];c=centers[lane];r=rot[lane]
         if np.any(h[i+1:]!=0) or np.any(c[i+1:]!=0) or np.any(r[i+1:]!=0):
             raise ValueError('reset pose unevaluated padding')
-        if np.any(np.all(h[:i]>=eps,axis=1)) or np.any(h[i]<eps):
+        feasible=np.all(h>=eps,axis=1)
+        if support:
+            mm=margins[lane]
+            if np.any(mm[i+1:]!=0):raise ValueError('reset support padding')
+            for k in range(i+1):
+                reconstructed=independent_support_margin(np,c[k,4:],r[k,4:],sizes[4:])
+                if abs(reconstructed-mm[k])>eps:raise ValueError('reset support candidate arithmetic')
+            feasible=feasible&(mm>=scope['support_min_depth']+eps)&np.all(r[:,4:,2,2]>0,axis=1)
+            actual=independent_support_margin(np,ac[lane][4:],ar[lane][4:],sizes[4:])
+            if abs(actual-actual_margin[lane])>eps or actual_margin[lane]<scope['support_min_depth'] or not np.all(ar[lane][4:,2,2]>0):
+                raise ValueError('reset actual support arithmetic')
+        if np.any(feasible[:i]) or not feasible[i]:
             raise ValueError('reset pose first feasible')
         for k in range(i+1):
             reconstructed=independent_self_gaps(np,c[k],r[k],sizes)
@@ -1243,6 +1269,8 @@ def replay_fresh_reset_geometry(np,records,closed,limits,model=None):
         ids=np.flatnonzero(closed[:,t]).tolist()
         keys={'tick','lanes','clearance','load_bw','valid','sampled_base_twist','sampled_joint_max','max_abs_qvel'}
         if model is not None:keys|={'sampled_joints','effective_joints','pose_index','pose_gaps'}
+        support=model is not None and 'support_min_depth' in model['reset_geometry']['collision_pose']
+        if support:keys.add('support_margin')
         if set(row)!=keys or row['tick']!=t or row['lanes']!=ids:
             raise ValueError('fresh reset geometry lanes')
         a=np.asarray(row['clearance'],dtype=np.float64);b=np.asarray(row['load_bw'],dtype=np.float64)
@@ -1270,6 +1298,10 @@ def replay_fresh_reset_geometry(np,records,closed,limits,model=None):
                     raise ValueError('fresh reset pose schema')
                 if np.any(np.abs(sample-neutral)>.5*np.abs(neutral)+limits['euler_abs']) or np.any(np.abs(pose-neutral-alphas[idx,None]*(sample-neutral))>limits['euler_abs']) or np.any(np.where((idx==0)[:,None],sample!=pose,False)):
                     raise ValueError('fresh reset pose arithmetic')
+        if support:
+            margin=np.asarray(row['support_margin'],dtype=np.float64)
+            if margin.shape!=(len(ids),) or not np.isfinite(margin).all() or np.any(margin<model['reset_geometry']['collision_pose']['support_min_depth']):
+                raise ValueError('fresh reset support margin')
         n+=len(ids)
     return n
 
@@ -1284,6 +1316,7 @@ def replay_raw_fresh_reset_records(rows,records,lanes,unroll):
              'sampled_joint_max':'lf0_reset_sampled_joint_max','max_abs_qvel':'lf0_reset_max_abs_qvel'}
     if records and 'sampled_joints' in records[0]:
         mapping.update(sampled_joints='lf0_reset_sampled_joints',effective_joints='lf0_reset_effective_joints',pose_index='lf0_reset_pose_index',pose_gaps='lf0_reset_pose_gaps')
+    if records and 'support_margin' in records[0]:mapping['support_margin']='lf0_reset_support_margin'
     for t,rec in enumerate(records):
         selected=[i for i in range(lanes) if by[(i,t)]['lf0_closed']]
         if rec['tick']!=t or rec['lanes']!=selected:
@@ -1454,6 +1487,8 @@ def read_native_attempt(root,out,auth,c):
     require({k:v for k,v in spatial.items() if k!='topology'}==spatial_force_source_witness(root,c),'spatial adapter identity')
     replay_spatial_topology(np,spatial['topology'],ident['model_copy'])
     replay_pose_model_binding(np,model,ident['model_copy'])
+    scope=model['reset_geometry']['collision_pose']
+    require(scope.get('support_mode')=='LF0_BILATERAL_SOLE_DEPTH_V1' and scope.get('support_min_depth')==lim['contact_distance'],'R12 support projection scope')
     solver=ident['solver_adapter'];solver_source=solver_source_witness(root,c)
     require(all(solver.get(k)==v for k,v in solver_source.items()) and solver['mode']=='LF0_CPU_STYLE_NEWTON_SEARCH_V1'
             and solver['process_local'] is True and solver['nv']==35 and solver['iterations']==3
@@ -1588,7 +1623,7 @@ def read_native_attempt(root,out,auth,c):
             found=[a for k,a in arrays.items() if k.startswith("['environment']") and k.endswith(suffix)]
             require(len(found)==1,'initial reset leaf '+suffix)
             return found[0]
-        w={k:env_leaf("['lf0_reset_geometry']['"+k+"']") for k in ('sampled_qpos','before_clearance','delta_z','after_clearance','centers','rotations','load_bw','valid','sampled_qvel','pose_qpos','pose_index','pose_valid','pose_gaps','pose_centers','pose_rotations','pose_actual_centers','pose_actual_rotations','pose_actual_gaps','pose_actual_valid')}
+        w={k:env_leaf("['lf0_reset_geometry']['"+k+"']") for k in ('sampled_qpos','before_clearance','delta_z','after_clearance','centers','rotations','load_bw','valid','sampled_qvel','pose_qpos','pose_index','pose_valid','pose_gaps','pose_centers','pose_rotations','pose_actual_centers','pose_actual_rotations','pose_actual_gaps','pose_actual_valid','pose_support_margin','pose_actual_support_margin')}
         feet=model['reset_geometry']['ids'][1:]
         reset_report=replay_reset_geometry(np,w,env_leaf('.data.qpos'),model,lim,
             centers=env_leaf('.data.geom_xpos')[:,feet],rotations=env_leaf('.data.geom_xmat')[:,feet],
@@ -1629,7 +1664,8 @@ def read_native_attempt(root,out,auth,c):
                     replay_reset_geometry(np,witness,ex['lf0_successor_qpos'],model,lim)
                     replay_reset_velocity(np,witness,ex['lf0_successor_qvel'])
                     if (witness['sampled_qpos'][7:]!=ex['lf0_reset_sampled_joints'] or witness['pose_qpos'][7:]!=ex['lf0_reset_effective_joints']
-                        or witness['pose_index']!=ex['lf0_reset_pose_index'] or witness['pose_actual_gaps']!=ex['lf0_reset_pose_gaps']):
+                        or witness['pose_index']!=ex['lf0_reset_pose_index'] or witness['pose_actual_gaps']!=ex['lf0_reset_pose_gaps']
+                        or witness['pose_actual_support_margin']!=ex['lf0_reset_support_margin']):
                         raise ValueError('N4 raw fresh pose identity')
                 for t in range(10):peak_force=max(peak_force,replay_physical_sample(np,{k:v[t] for k,v in trace.items()},model,lim))
                 peak_force=max(peak_force,replay_physical_sample(np,ex['lf0_physical'],model,lim))

@@ -607,6 +607,8 @@ def collector_factory(jax,jp,types,env,lanes=8192,unroll=32, *, qualification_on
                 successor['lf0_reset_effective_joints']=geom['pose_qpos'][...,7:]
                 successor['lf0_reset_pose_index']=geom['pose_index']
                 successor['lf0_reset_pose_gaps']=geom['pose_actual_gaps']
+                if 'pose_actual_support_margin' in geom:
+                    successor['lf0_reset_support_margin']=geom['pose_actual_support_margin']
             if env.lf0_raw_trace:
                 if 'pose_qpos' in geom:
                     successor['lf0_reset_pose_witness']=geom
