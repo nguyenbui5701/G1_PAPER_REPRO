@@ -1787,3 +1787,8 @@ Explicit Owner GO after consumed R10 N4 tick1 STOP. Accepted N1/N2 8/8, 1952/195
 ## 2026-12-10 ICT — LF0-R11 static reconciliation HELD
 
 Target static STOP at obsolete R8 negative-velocity assertion (18 PASS,1 FAIL,136 not run; 657 historical pins PASS). See latest LF0_NATIVE_ADMISSION.md for exact evidence, test-only reconciliation and CPU smoke. Runtime R11 source, numerical/physical/reward/PPO/scientific contracts, seed and historical evidence unchanged. 155 methods expected; new exact pinned static pending, no seal or native authority. ZERO NATIVE/FIT/SGD, LF1 NO_GO. CORE v2.4.3.
+
+
+## 2026-12-10 ICT — LF0-R12 HELD
+
+Owner-approved R12 source repair after R11 N5 initial reset STOP (62/8192). R11 N1–N4 producer complete and scoped independent replay accepted, integrated reader not run. See [LF0_NATIVE_ADMISSION.md](LF0_NATIVE_ADMISSION.md) latest R12 entry for exact evidence, prospective bilateral sole depth projection, solver failure attribution, raw/compact independent reader, tests and controls. Six new focused methods,161 expected; pinned static pending. R11 authority consumed/retired; R12 distinct namespace; ZERO NATIVE/FIT/SGD, LF0 HOLD, LF1 NO_GO. CORE v2.4.3. Original V1 and numerical/operation/resource/seed contracts preserved. Reviewed revert only.
