@@ -1881,7 +1881,8 @@ def _gradient_feasibility_candidate(api,out):
     elapsed=time.monotonic()-start
     need(pack(jax,np,dict(params=params,normalizer=normalizer))==before,
          'gradient probe frozen parameters changed')
-    artifacts=dict(weights=weights,inputs=inputs,begin=begin)
+    frozen_after=write_packet(out/'weights_after.leaf',pack(jax,np,dict(params=params,normalizer=normalizer)),PACKET_CAP)
+    artifacts=dict(weights=weights,inputs=inputs,begin=begin,weights_after=frozen_after)
     for name,packet in [('metrics',dict(loss=value,metrics=metrics)),('witness',witness),
                         ('gradient',dict(params=grad))]:
         artifacts[name]=write_packet(out/(name+'.leaf'),pack(jax,np,packet),PACKET_CAP)
@@ -1896,6 +1897,138 @@ def _gradient_feasibility_candidate(api,out):
                 resource_qualified=False,independent_gradient_origin_verified=False,
                 numerical_approved=False,runtime_authorized=False)
     return write_packet(out/'gradient_result.json',canonical(result),MANIFEST_CAP)
+
+
+
+def gradient_dependency_inventory(root):
+    """Read-only pre-import identity; no GPU, model, optimizer or permission."""
+    import sys
+    from .source_inventory import native_bootstrap_identity,inventory
+    boot=native_bootstrap_identity(root,executable=sys.executable,prefix=sys.prefix,environ=os.environ)
+    need(not boot['reasons'],'gradient CUDA bootstrap identity')
+    sources=inventory()
+    need(not sources['reasons'],'gradient installed source identity')
+    return dict(bootstrap=boot,sources=sources,runtime_authorized=False)
+
+
+def load_gradient_only(root):
+    """Separate held loader; never constructs a native environment or Adam.
+
+    Future qualification authority must be separate from production authority.
+    """
+    require_production_authority()
+    gradient_dependency_inventory(root)
+    import jax
+    import jax.numpy as jp
+    import numpy as np
+    from brax.training import types
+    from brax.training.acme import running_statistics as stats,specs
+    from brax.training.agents.ppo import networks,losses
+    need(jax.default_backend()=='gpu' and jax.process_count()==jax.local_device_count()==1
+         and not jax.config.jax_enable_x64,'gradient loader CUDA identity')
+    return dict(jax=jax,jp=jp,np=np,types=types,stats=stats,specs=specs,
+                networks=networks,losses=losses)
+
+
+def gradient_input_template(jax,types):
+    """Independent abstract Transition schema, no policy call or RNG draw."""
+    def a(*shape):return jax.ShapeDtypeStruct(shape,'float32')
+    def obs():return {k:a(BATCH,UNROLL,d) for k,d in OBS.items()}
+    return dict(data=types.Transition(obs(),a(BATCH,UNROLL,29),a(BATCH,UNROLL),
+                a(BATCH,UNROLL),obs(),{'policy_extras':{'raw_action':a(BATCH,UNROLL,29),
+                'log_prob':a(BATCH,UNROLL)},'state_extras':{'truncation':a(BATCH,UNROLL)}}),
+                key=jax.ShapeDtypeStruct((2,),'uint32'))
+
+
+def _gradient_typed_packet(jax,np,raw,template):
+    """Decode using independent template; no device transfer or inference."""
+    h,leaves=decode_leaf_packet(np,raw)
+    pairs,structure=jax.tree_util.tree_flatten_with_path(template)
+    need(h['structure_sha256']==hashlib.sha256(str(structure).encode()).hexdigest(),
+         'gradient packet static identity')
+    names=[jax.tree_util.keystr(p) for p,_ in pairs]
+    need(names==list(leaves),'gradient packet leaf inventory')
+    for name,(_,v) in zip(names,pairs):
+        x=leaves[name]
+        need(x.shape==tuple(v.shape) and x.dtype==np.dtype(v.dtype),'gradient packet schema '+name)
+    return jax.tree_util.tree_unflatten(structure,[leaves[n] for n in names])
+
+
+def read_gradient_probe(jax,np,types,out,receipt,weight_template):
+    """Independent CPU packet/schema and input-to-witness checks, not gradient origin.
+
+    weight_template must originate from the pinned network's abstract factory.
+    Resource sampling, process exit and Owner authentication are external.
+    Never runs a backward, reset or optimizer.
+    """
+    import math
+    out=directory(out)
+    m=manifest(out/'gradient_result.json',receipt,MANIFEST_CAP)
+    fields={'schema','fixture','shape','artifacts','elapsed_seconds','python_warnings',
+            'witness_report','backward_attempts','backward_completed','optimizer_updates',
+            'native_resets','integrations','committed_training_transitions','resource_qualified',
+            'independent_gradient_origin_verified','numerical_approved','runtime_authorized'}
+    need(set(m)==fields and m['schema']=='LF1_P1_GRADIENT_PROBE_1'
+         and m['fixture']=='SYNTHETIC_RESOURCE_ONLY' and m['shape']==[BATCH,UNROLL],
+         'gradient result schema')
+    for k,n in dict(backward_attempts=1,backward_completed=1,optimizer_updates=0,
+                    native_resets=0,integrations=0,committed_training_transitions=0).items():
+        need(type(m[k]) is int and m[k]==n,'gradient operation count '+k)
+    for k in ('resource_qualified','independent_gradient_origin_verified','numerical_approved','runtime_authorized'):
+        need(m[k] is False,'gradient claim '+k)
+    need(type(m['elapsed_seconds']) in (int,float) and math.isfinite(m['elapsed_seconds'])
+         and m['elapsed_seconds']>=0,'gradient elapsed')
+    need(type(m['python_warnings']) is list,'gradient warnings')
+    for row in m['python_warnings']:
+        need(type(row) is dict and set(row)=={'category','message','filename','line'}
+             and all(type(row[k]) is str for k in ('category','message','filename'))
+             and len(row['message'])<=2048 and len(row['filename'])<=512
+             and type(row['line']) is int and row['line']>0,'gradient warning schema')
+    a=m['artifacts']
+    names=dict(weights='weights.leaf',weights_after='weights_after.leaf',inputs='inputs.leaf',
+               begin='backward_begin.json',metrics='metrics.leaf',witness='witness.leaf',gradient='gradient.leaf')
+    need(type(a) is dict and set(a)==set(names) and
+         {p.name for p in out.iterdir()}==set(names.values())|{'gradient_result.json'},
+         'gradient artifact inventory')
+    def get(k):return read_packet(out/names[k],a[k],PACKET_CAP)
+    begin=manifest(out/names['begin'],a['begin'],MANIFEST_CAP)
+    need(begin==dict(weights=a['weights'],inputs=a['inputs'],shape=[BATCH,UNROLL],
+                     fixture='SYNTHETIC_RESOURCE_ONLY'),'gradient begin identity')
+    need(type(weight_template) is dict and set(weight_template)=={'params','normalizer'},
+         'gradient weights template')
+    weights=get('weights')
+    need(get('weights_after')==weights,'gradient frozen weights byte identity')
+    _gradient_typed_packet(jax,np,weights,weight_template)
+    _gradient_typed_packet(jax,np,get('gradient'),dict(params=weight_template['params']))
+    inp=_gradient_typed_packet(jax,np,get('inputs'),gradient_input_template(jax,types))
+    data=inp['data']
+    i=np.arange(BATCH*UNROLL,dtype=np.int32).reshape(BATCH,UNROLL)
+    tr=i%127==0;term=(i%113==0)&~tr
+    need(np.array_equal(data.extras['state_extras']['truncation'],tr.astype(np.float32))
+         and np.array_equal(data.discount,(~(term|tr)).astype(np.float32)),
+         'gradient fixture boundary identity')
+    need(np.all(np.abs(data.action)<=1) and np.any(data.reward!=0),'gradient fixture action/reward')
+    witness_paths=flat(np,get('witness'))
+    w={k[2:-2]:v for k,v in witness_paths.items()}
+    need(set(witness_paths)=={"['"+k+"']" for k in w},'gradient witness path identity')
+    report=check_witness(np,w,lanes=BATCH,unroll=UNROLL)
+    for k,v in dict(rewards=(data.reward*np.float32(PPO['reward_scaling'])).T,truncation=tr.T.astype(np.float32),
+                    termination=term.T.astype(np.float32),
+                    behavior_logp=data.extras['policy_extras']['log_prob'].T).items():
+        need(np.array_equal(w[k],v),'gradient input witness '+k)
+    need(canonical(report)==canonical(m['witness_report']),'gradient witness report')
+    metrics=flat(np,get('metrics'))
+    expected={"['loss']"}|{"['metrics']['"+k+"']" for k in
+                            ('total_loss','policy_loss','v_loss','entropy_loss')}
+    need(set(metrics)==expected and all(v.shape==() and v.dtype==np.float32 for v in metrics.values())
+         and np.array_equal(metrics["['loss']"],metrics["['metrics']['total_loss']"]),
+         'gradient metrics schema')
+    return dict(artifact_integrity=True,template_schema_verified=True,input_witness_bound=True,
+                frozen_weights_verified=True,backward_attempts_recorded=1,backward_completed_recorded=1,
+                python_warning_count=len(m['python_warnings']),witness_report=report,
+                optimizer_updates=0,committed_training_transitions=0,
+                resource_qualified=False,independent_gradient_origin_verified=False,
+                numerical_approved=False,runtime_authorized=False)
 
 
 def production_gpu_sample(contract):

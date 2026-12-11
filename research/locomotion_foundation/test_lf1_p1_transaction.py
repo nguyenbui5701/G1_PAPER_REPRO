@@ -974,3 +974,72 @@ class LF1TransactionTest(unittest.TestCase):
         self.assertIn('compiled_gradient(',inspect.getsource(t._candidate_rollout))
         with self.assertRaisesRegex(RuntimeError,'HELD'):
             t._gradient_feasibility_candidate(None,None)
+
+    def test_gradient_reader_template_and_full_packet(self):
+        import tempfile
+        from pathlib import Path
+        import jax
+        from brax.training import types
+        # Host-only synthetic evidence. No backward, environment, or Adam.
+        # Deliberately small parameter mock; production caller must derive its
+        # trusted template independently from the actual pinned network.
+        with tempfile.TemporaryDirectory() as d:
+            out=Path(d)
+            def put(name,value):
+                return t.write_packet(out/name,t.pack(jax,np,value),t.PACKET_CAP)
+            template=t.gradient_input_template(jax,types)
+            inp=jax.tree_util.tree_map(lambda x:np.zeros(x.shape,x.dtype),template)
+            shape=(t.BATCH,t.UNROLL)
+            i=np.arange(t.BATCH*t.UNROLL,dtype=np.int32).reshape(shape)
+            tr=i%127==0;te=(i%113==0)&~tr
+            data=inp['data']
+            # Construct a Transition using the same public type, not the
+            # producer fixture or the producer's self-reported PASS.
+            data=types.Transition(data.observation,data.action,np.ones(shape,np.float32),
+                (~(tr|te)).astype(np.float32),data.next_observation,
+                {'policy_extras':{'raw_action':data.action,'log_prob':np.zeros(shape,np.float32)},
+                 'state_extras':{'truncation':tr.astype(np.float32)}})
+            inp=dict(data=data,key=inp['key'])
+            weights=dict(params={'p':np.ones((3,),np.float32)},normalizer={'n':np.zeros((),np.float32)})
+            a=dict(weights=put('weights.leaf',weights),weights_after=put('weights_after.leaf',weights),
+                   inputs=put('inputs.leaf',inp))
+            a['begin']=t.write_packet(out/'backward_begin.json',t.canonical(dict(
+                weights=a['weights'],inputs=a['inputs'],shape=list(shape),fixture='SYNTHETIC_RESOURCE_ONLY')),
+                t.MANIFEST_CAP)
+            w={k:np.zeros(shape[::-1],np.float32) for k in ('baseline','target_logp','behavior_logp',
+                'vs','raw_advantages','advantages','ratio','rewards','truncation','termination')}
+            w.update(logits=np.zeros(shape[::-1]+(58,),np.float32),
+                     bootstrap=np.zeros(t.BATCH,np.float32),ratio=np.ones(shape[::-1],np.float32),
+                     rewards=(data.reward*np.float32(t.PPO['reward_scaling'])).T,truncation=tr.T.astype(np.float32),termination=te.T.astype(np.float32))
+            a['witness']=put('witness.leaf',w)
+            a['gradient']=put('gradient.leaf',dict(params={'p':np.ones((3,),np.float32)}))
+            zero=np.zeros((),np.float32)
+            a['metrics']=put('metrics.leaf',dict(loss=zero,metrics={k:zero for k in
+                                      ('total_loss','policy_loss','v_loss','entropy_loss')}))
+            result=dict(schema='LF1_P1_GRADIENT_PROBE_1',fixture='SYNTHETIC_RESOURCE_ONLY',
+                shape=list(shape),artifacts=a,elapsed_seconds=0.,python_warnings=[],
+                witness_report=t.check_witness(np,w,lanes=t.BATCH,unroll=t.UNROLL),
+                backward_attempts=1,backward_completed=1,optimizer_updates=0,native_resets=0,
+                integrations=0,committed_training_transitions=0,resource_qualified=False,
+                independent_gradient_origin_verified=False,numerical_approved=False,runtime_authorized=False)
+            def receipt():
+                raw=t.canonical(result)
+                (out/'gradient_result.json').write_bytes(raw)
+                return dict(bytes=len(raw),sha256=t.sha(raw))
+            got=t.read_gradient_probe(jax,np,types,out,receipt(),weights)
+            self.assertTrue(got['input_witness_bound'])
+            self.assertFalse(got['independent_gradient_origin_verified'])
+            self.assertFalse(got['resource_qualified'])
+            result['optimizer_updates']=1
+            with self.assertRaisesRegex(ValueError,'operation count'):
+                t.read_gradient_probe(jax,np,types,out,receipt(),weights)
+            result['optimizer_updates']=0
+            result['artifacts']['weights_after']=a['gradient']
+            with self.assertRaises(ValueError):
+                t.read_gradient_probe(jax,np,types,out,receipt(),weights)
+
+    def test_gradient_loader_distinct_hard_hold(self):
+        from unittest.mock import patch
+        with patch.object(t,'gradient_dependency_inventory',side_effect=AssertionError('unexpected preflight')):
+            with self.assertRaisesRegex(RuntimeError,'HELD'):
+                t.load_gradient_only(None)
