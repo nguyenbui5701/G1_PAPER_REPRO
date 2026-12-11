@@ -1357,6 +1357,44 @@ dispatch=hashlib.sha256((slot/'monitor/dispatch.json').read_bytes()).hexdigest()
         for bad in ([],[np.array([np.inf],np.float32)],[np.array([1.],np.float64)]):
             with self.assertRaises(ValueError):t.gradient_norm_evidence(np,bad)
 
+    def test_gradient_cuda_observed_reciprocal_97_exact(self):
+        from unittest.mock import patch
+        from pathlib import Path
+        limits=t.json.loads((Path(t.__file__).resolve().parents[2]/'docs/research_rules/LF0_NATIVE_CONTRACT.json').read_bytes())['limits']
+        n=32
+        c=np.array(0x3c28e840,dtype=np.uint32).view(np.float32)
+        def series(width,offset):
+            i=np.arange(n*32*width,dtype=np.int32).reshape(n,32,width)
+            return ((i+offset)%97-48).astype(np.float32)*c
+        def obs(offset):
+            return dict(state=series(103,offset),privileged_state=series(216,13+offset))
+        raw=series(29,7)
+        i=np.arange(n*32,dtype=np.int32).reshape(n,32)
+        reward=(i%31-15).astype(np.float32)/np.float32(31)
+        data=NS(observation=obs(0),next_observation=obs(1),action=np.tanh(raw),
+                reward=reward,extras=dict(policy_extras=dict(raw_action=raw)))
+        with patch.object(t,'BATCH',n):
+            def run():
+                return t.gradient_fixture_identity(np,data,np.array([0,2],np.uint32),limits)
+            actual=run()
+            self.assertEqual(actual['arithmetic']['reward'],'division')
+            self.assertTrue(all(v=='cuda_observed_reciprocal_97'
+                                for k,v in actual['arithmetic'].items() if k!='reward'))
+            x=data.observation['state'].reshape(-1)
+            # A different allowed mode in only one element must not pass,
+            # even if the mismatch occurs in the second validation chunk.
+            j=65536
+            saved=x[j]
+            x[j]=np.float32(j%97-48)/np.float32(97)
+            self.assertNotEqual(saved,x[j])
+            with self.assertRaisesRegex(ValueError,'gradient synthetic sequence'):run()
+            x[j]=saved
+            saved=raw.flat[0]
+            raw.flat[0]=saved+np.float32(1.)
+            with self.assertRaisesRegex(ValueError,'gradient synthetic sequence'):run()
+            raw.flat[0]=saved
+            self.assertEqual(run(),actual)
+
     def test_gradient_independent_forward_reconstruction(self):
         from unittest.mock import patch
         from pathlib import Path
