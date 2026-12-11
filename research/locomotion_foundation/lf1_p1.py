@@ -513,7 +513,15 @@ def packet_read(path,np,receipt,cap=CAP):
     from .qualification_reader import read_fullstate
     need(type(receipt) is dict and set(receipt)=={'bytes','sha256'} and digest(receipt['sha256'])
          and type(receipt['bytes']) is int and 0<receipt['bytes']<=cap<=CAP,'packet receipt')
-    _,a=decode_leaf_packet(np,read_fullstate(path,receipt['sha256'],receipt['bytes']))
+    return packet_decode(np,read_fullstate(path,receipt['sha256'],receipt['bytes']),receipt,cap=cap)
+
+
+def packet_decode(np,raw,receipt,cap=CAP):
+    from .fullstate import decode_leaf_packet
+    need(type(receipt) is dict and set(receipt)=={'bytes','sha256'} and digest(receipt['sha256'])
+         and type(receipt['bytes']) is int and 0<receipt['bytes']<=cap<=CAP
+         and type(raw) is bytes and len(raw)==receipt['bytes'] and sha(raw)==receipt['sha256'],'packet bytes identity')
+    _,a=decode_leaf_packet(np,raw)
     need(all(re.fullmatch(r"\['[A-Za-z0-9_]+'\]",k) for k in a),'flat packet schema')
     return {k[2:-2]:v for k,v in a.items()}
 
@@ -597,7 +605,7 @@ def json_write(path,value):
     return dict(bytes=len(raw),sha256=sha(raw))
 
 
-def read_pre_sgd(np,path,manifest_receipt,model,limits,*,lanes=LANES,unroll=UNROLL):
+def read_pre_sgd(np,path,manifest_receipt,model,limits,*,lanes=LANES,unroll=UNROLL,archive=None):
     """Read all persisted packets, independently recompute numerical gates.
 
     Result is a pre-update measurement receipt only. Full parent binding, raw
@@ -611,21 +619,28 @@ def read_pre_sgd(np,path,manifest_receipt,model,limits,*,lanes=LANES,unroll=UNRO
     need(path.is_dir() and not path.is_symlink(),'rollout directory')
     need(type(lanes) is int and 1<=lanes<=LANES and type(unroll) is int and 1<=unroll<=UNROLL,'rollout shape')
     need(type(manifest_receipt.get('bytes')) is int and 0<manifest_receipt['bytes']<=CAP,'manifest cap')
-    raw=read_fullstate(path/'manifest.json',manifest_receipt['sha256'],manifest_receipt['bytes'])
+    if archive is not None:
+        from .lf1_r3_archive import R2Archive
+        need(type(archive) is R2Archive and archive.verified,'R2 archive reader identity')
+    raw=(read_fullstate(path/'manifest.json',manifest_receipt['sha256'],manifest_receipt['bytes']) if archive is None else
+         archive.rollout_get(path,'manifest.json',manifest_receipt))
     m=json.loads(raw)
     need(raw==canonical(m) and type(m) is dict and set(m)=={'schema','lanes','unroll','artifacts'}
          and m['schema']=='LF1_P1_PRE_SGD_1' and m['lanes']==lanes and m['unroll']==unroll,'manifest identity')
     receipts=m['artifacts']
     names={'weights.leaf','start.leaf','end.leaf','behavior.leaf','logits.leaf','gae.leaf','resets.json'}
     names|={'tick_%02d.leaf'%t for t in range(unroll)}
-    need(set(receipts)==names and {p.name for p in path.iterdir()}-{'report.json','failure.json'}==names|{'manifest.json'},'rollout artifact inventory')
+    need(set(receipts)==names,'rollout artifact inventory')
+    if archive is None:
+        need({p.name for p in path.iterdir()}-{'report.json','failure.json'}==names|{'manifest.json'},'rollout local inventory')
     def read(name):
-        return packet_read(path/name,np,receipts[name])
+        return (packet_read(path/name,np,receipts[name]) if archive is None else
+                packet_decode(np,archive.rollout_get(path,name,receipts[name]),receipts[name]))
     def blob(name):
         r=receipts[name]
         need(type(r) is dict and set(r)=={'bytes','sha256'} and type(r['bytes']) is int
              and 0<r['bytes']<=CAP and digest(r['sha256']),'artifact bound')
-        return read_fullstate(path/name,r['sha256'],r['bytes'])
+        return (read_fullstate(path/name,r['sha256'],r['bytes']) if archive is None else archive.rollout_get(path,name,r))
     _,weights=decode_leaf_packet(np,blob('weights.leaf'))
     behavior=read('behavior.leaf')
     behavior_report=replay_behavior_packet(np,weights,behavior,lanes,unroll,limits)

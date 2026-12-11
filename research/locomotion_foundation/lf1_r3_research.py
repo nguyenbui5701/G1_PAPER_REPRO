@@ -1,0 +1,145 @@
+"""Held numerical and physical research. No native or optimizer call path."""
+import json,math,os
+from pathlib import Path
+from .lf1_r3_archive import R2Archive,SLOT,P,need,sha
+
+def density_terms(np,raw,logits):
+    z=np.asarray(raw,dtype=np.float64);x=np.asarray(logits,dtype=np.float64)
+    need(x.shape[:-1]==z.shape[:-1] and x.shape[-1]==2*z.shape[-1] and np.isfinite(x).all() and np.isfinite(z).all(),'density schema')
+    mu,s=np.split(x,2,axis=-1);sigma=np.logaddexp(0.,s)+.001
+    terms=-.5*((z-mu)/sigma)**2-.5*math.log(2*math.pi)-np.log(sigma)-2*(math.log(2)-z-np.logaddexp(0.,-2*z))
+    need(np.isfinite(terms).all(),'density nonfinite')
+    return terms
+
+def actor_candidate(np,weights,obs,*,round_layers):
+    """Same parameters/formulas, float64 accumulation. Optional float32
+    materialization after normalization, affine and Swish. Counterfactual only.
+    """
+    need(type(round_layers) is bool,'round mode')
+    cast=lambda a:a.astype(np.float32).astype(np.float64) if round_layers else a
+    mean=np.asarray(weights["['normalizer'].mean['state']"],np.float64)
+    std=np.asarray(weights["['normalizer'].std['state']"],np.float64)
+    need(mean.shape==std.shape==(103,) and np.isfinite(mean).all() and np.isfinite(std).all() and np.all(std>0),'normalizer')
+    x=cast((np.asarray(obs,np.float64)-mean)/std)
+    for i,(n,k) in enumerate(zip((103,512,256,64),(512,256,64,58))):
+        prefix="['params'].policy['params']['hidden_%d']"%i
+        w=np.asarray(weights[prefix+"['kernel']"],np.float64);b=np.asarray(weights[prefix+"['bias']"],np.float64)
+        need(w.shape==(n,k) and b.shape==(k,),'actor shape')
+        x=cast(x@w+b)
+        if i!=3:x=cast(x*np.exp(-np.logaddexp(0.,-x)))
+    need(np.isfinite(x).all(),'actor nonfinite')
+    return x
+
+def envelope(np,model,q,v,target):
+    """Instantaneous position-actuator envelope + directional kinematic
+    screen. Not a dynamic safety proof or installed action mapping.
+    """
+    q,v,target=(np.asarray(x,np.float64) for x in (q,v,target))
+    need(q.shape==v.shape==target.shape and q.shape[-1]==29 and all(np.isfinite(x).all() for x in (q,v,target)),'state shape')
+    rows=model['rows'];neutral=np.asarray(model['neutral'][7:],np.float64)
+    need(len(rows)==29 and neutral.shape==(29,),'model shape')
+    gain=np.asarray([r['gain'][0] for r in rows],np.float64)
+    need(np.all(gain>0) and all(r['gear']==[1.,0.,0.,0.,0.,0.] and r['gain'][1:]==[0.]*9 and r['bias']==[0.,-r['gain'][0]]+[0.]*8 for r in rows),'unsupported transmission')
+    j=np.asarray([r['joint_range'] for r in rows],np.float64)
+    c=np.asarray([r['control_range'] for r in rows],np.float64)
+    f=np.asarray([r['joint_force_range'] for r in rows],np.float64)
+    for i,r in enumerate(rows):
+        if r['actuator_force_limited']:
+            f[i,0]=max(f[i,0],r['actuator_force_range'][0]);f[i,1]=min(f[i,1],r['actuator_force_range'][1])
+    need(all(np.isfinite(a).all() and np.all(a[:,0]<=a[:,1]) for a in (j,c,f)),'invalid bounds')
+    lo=np.maximum(np.maximum(c[:,0],j[:,0]),neutral-.5);hi=np.minimum(np.minimum(c[:,1],j[:,1]),neutral+.5)
+    lo=np.maximum(lo,q+f[:,0]/gain);hi=np.minimum(hi,q+f[:,1]/gain)
+    dt=10*float(model['timestep']);need(dt==.02,'control timestep')
+    predicted=q+dt*v
+    hi=np.where((q>=j[:,1])|(predicted>=j[:,1]),np.minimum(hi,q),hi)
+    lo=np.where((q<=j[:,0])|(predicted<=j[:,0]),np.maximum(lo,q),lo)
+    feasible=lo<=hi
+    proposal=np.where(feasible,np.minimum(np.maximum(target,lo),hi),np.nan)
+    return dict(feasible=feasible,proposal=proposal,position_excess=(q<j[:,0])|(q>j[:,1]),
+                outward_risk=(predicted<j[:,0])|(predicted>j[:,1]),
+                force_excess=(gain*(target-q)<f[:,0])|(gain*(target-q)>f[:,1]))
+
+def analyze(root):
+    """Archive-backed independent compact replay and held counterfactuals."""
+    import numpy as np
+    from .lf1_p1 import read_pre_sgd,packet_decode,exact_limits
+    from .fullstate import decode_leaf_packet
+    from .lf1_rollout_supervisor import model_check,r1_reference
+    from .lf1_p1_transaction import gradient_warning_attribution
+    from . import native_qualification as nq
+    root=Path(root).resolve()
+    c=nq.validate_contract(nq.exact_json((root/nq.CONTRACT).read_bytes()))
+    exact_limits(c['limits']);r1_reference(root)
+    with R2Archive(root) as a:
+        verified=a.verify()
+        model_doc=json.loads(a.get('slot/model.json'))
+        model=model_doc['model'];model_check(root,model,model_doc['identity'])
+        raw=a.get(P+'manifest.json');m=json.loads(raw)
+        receipt=dict(bytes=len(raw),sha256=sha(raw))
+        path=root/SLOT/'candidate/rollout'
+        report=read_pre_sgd(np,path,receipt,model,c['limits'],archive=a)
+        original=json.loads(a.get(P+'report.json'))
+        need(report==original,'archive independent report drift')
+        need(report['behavior']['invalid_flat_ids']==[65606] and report['pre_sgd_measurements_pass'] is False,'original STOP mismatch')
+        def packet(name):return packet_decode(np,a.get(P+name,m['artifacts'][name]),m['artifacts'][name])
+        _,weights=decode_leaf_packet(np,a.get(P+'weights.leaf',m['artifacts']['weights.leaf']))
+        b=packet('behavior.leaf');l=packet('logits.leaf')
+        raw_action=b['raw'].reshape(-1,29);obs=b['obs'].reshape(-1,103);native=b['delivered'].reshape(-1)
+        actual=l['delivered'].reshape(-1,58)
+        peaks={'float64_actor':0.,'rounded_layers_vs_float64':0.,'stored_logits_density':0.}
+        violations=0;row=None
+        for i in range(0,len(obs),8192):
+            sl=slice(i,i+8192)
+            ref=actor_candidate(np,weights,obs[sl],round_layers=False)
+            alt=actor_candidate(np,weights,obs[sl],round_layers=True)
+            r=density_terms(np,raw_action[sl],ref).sum(axis=-1)
+            h=density_terms(np,raw_action[sl],alt).sum(axis=-1)
+            d=density_terms(np,raw_action[sl],actual[sl]).sum(axis=-1)
+            for k,x in (('float64_actor',abs(r-native[sl])),('rounded_layers_vs_float64',abs(h-r)),('stored_logits_density',abs(d-native[sl]))):
+                peaks[k]=max(peaks[k],float(x.max()))
+            violations+=int(np.count_nonzero(abs(h-r)>c['limits']['logprob_abs']))
+            if i<=65606<i+8192:
+                j=65606-i;row=dict(native=float(native[65606]),ref=float(r[j]),density=float(d[j]),rounded_candidate=float(h[j]),actor_delta=float(r[j]-d[j]),density_delta=float(d[j]-native[65606]))
+        need(row is not None and abs(row['actor_delta']-(-.00011801076892936635))<1e-10,'failed row diagnostic identity')
+        del weights,b,l,raw_action,obs,native,actual
+        previous=None;counts={k:[0]*29 for k in ('position_excess','outward_risk','force_excess','infeasible','target_changed')}
+        compared=0
+        for t in range(32):
+            p=packet('tick_%02d.leaf'%t)
+            if previous is not None:
+                q,v,closed=previous;keep=~closed
+                result=envelope(np,model,q[keep],v[keep],p['lf0_target'][keep])
+                compared+=int(keep.sum())
+                flags={k:result[k] for k in ('position_excess','outward_risk','force_excess')}
+                flags['infeasible']=~result['feasible']
+                flags['target_changed']=result['feasible']&(result['proposal']!=p['lf0_target'][keep])
+                for k,x in flags.items():counts[k]=[int(a+b) for a,b in zip(counts[k],x.sum(axis=0))]
+            previous=(p['endpoint_qpos'],p['endpoint_qvel'],p['lf0_closed'])
+        warning=gradient_warning_attribution(a.get('slot/monitor/worker.log'))
+        return dict(schema='LF1_R3_HELD_RESEARCH_1',archive=verified,
+                    original_pre_sgd_pass=False,independent_compact_report_match=True,
+                    numerical=dict(peaks=peaks,failed_row=row,rounded_candidate_violations=violations,rows=262144,
+                                   actual_candidate_behavior_verified=False),
+                    counterfactual=dict(compared_adjacent_nonreset_rows=compared,counts_by_joint=counts,
+                        joints=[r['name'] for r in model['rows']],dynamics_guarantee=False,action_mapping_approved=False),
+                    warnings=warning,physical_measurement_validity=True,physical_safety_qualified=False,
+                    scientific_acceptance=False,numerical_approved=False,production_admission=False,
+                    runtime_authorized=False,zero_native=True,zero_backward=True,zero_sgd=True)
+
+def static(root):
+    from . import native_qualification as nq
+    from .lf1_seed_scope import _r15_function,verify_lf1_seeds
+    root=Path(root).resolve()
+    with R2Archive(root) as a:
+        verified=a.verify();extra=a.seed_metadata()
+    print('LF1_R3_ARCHIVE_VERIFIED '+json.dumps(verified,sort_keys=True),flush=True)
+    def verify(p,c):return verify_lf1_seeds(p,c,extra=extra)
+    _r15_function(nq.static_admission,verify_seeds=verify)(root)
+
+if __name__=='__main__':
+    import sys
+    need(os.environ.get('JAX_PLATFORMS')=='cpu' and 'LF0_NATIVE_ROLE' not in os.environ,'R3 CPU only')
+    root=Path(__file__).resolve().parents[2]
+    if sys.argv[1:]==['static']:static(root)
+    elif sys.argv[1:]==['analyze']:print('LF1_R3_REPORT '+json.dumps(analyze(root),sort_keys=True,allow_nan=False),flush=True)
+    else:raise SystemExit('R3 held: static/analyze only')
