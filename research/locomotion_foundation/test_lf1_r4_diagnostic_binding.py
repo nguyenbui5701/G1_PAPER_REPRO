@@ -106,6 +106,44 @@ class R4DiagnosticBindingTest(unittest.TestCase):
 
 
 class R4RuntimeTest(unittest.TestCase):
+    def batch_rows(self,closures):
+        rows=[]
+        for lane in range(16):
+            episode=tick=0
+            for control in range(32):
+                closed=(lane,control) in closures
+                ex=dict(lf0_episode=episode,lf0_tick=tick,lf0_closed=closed)
+                episode,tick=(episode+1,0) if closed else (episode,tick+1)
+                ex.update(lf0_successor_episode=episode,lf0_successor_tick=tick)
+                rows.append(dict(lane=lane,index=control,extras=ex))
+        return rows
+
+    def test_batch_context_full_cohort_reset_accounting(self):
+        from .lf1_r4_diagnostic_binding import batch_context_audit
+        for closures,prior,through,first in ((set(),0,0,None),
+            ({(0,3),(15,3),(1,28),(2,31)},2,3,3),({(0,28)},0,1,28)):
+            r=batch_context_audit(self.batch_rows(closures))
+            self.assertEqual(r['fresh_resets_before_last_selected_tick'],prior)
+            self.assertEqual(r['fresh_resets_through_last_selected_tick'],through)
+            self.assertEqual(r['first_closure_tick'],first)
+            self.assertEqual(r['original_fresh_resets_total'],len(closures))
+            self.assertEqual(r['reset_free_full_cohort_prefix_possible'],prior==0)
+            self.assertEqual((r['hypothetical_batch_lane_controls'],r['hypothetical_batch_integrations'],
+                              r['hypothetical_batch_forwards']),(464,4640,5104))
+            self.assertFalse(r['batch_context_parity_verified'])
+            self.assertFalse(r['runtime_authorized'])
+
+    def test_batch_context_rejects_lifecycle_tampering(self):
+        from .lf1_r4_diagnostic_binding import batch_context_audit
+        for key,value in (('lf0_closed',1),('lf0_tick',99),
+                          ('lf0_successor_episode',3),('lf0_successor_tick',True)):
+            rows=self.batch_rows({(0,0)})
+            rows[0]['extras'][key]=value
+            with self.assertRaises(ValueError):batch_context_audit(rows)
+        rows=self.batch_rows(set());rows[0],rows[1]=rows[1],rows[0]
+        with self.assertRaises(ValueError):batch_context_audit(rows)
+        with self.assertRaises(ValueError):batch_context_audit(rows[:-1])
+
     def test_held_loader_and_entrypoints(self):
         from . import lf1_r4_diagnostic_runtime as r
         source=r._loader_source()

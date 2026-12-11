@@ -115,7 +115,48 @@ def _historical_inputs(root, archive=None):
             replay_target(np,row['action'],ex['lf0_target'],model,contract['limits'])
             selected.append(row)
         return dict(plan=plan,model=model,identity=identity,reference_header=header,reference_leaves=ref,
-                    candidates=candidates,selected_rows=selected,source_receipts=source_receipts,receipts={k:p['artifacts'][k] for k in ('identity.json','N1_00_start.leaf')})
+                    candidates=candidates,selected_rows=selected,batch_context=batch_context_audit(rows),source_receipts=source_receipts,receipts={k:p['artifacts'][k] for k in ('identity.json','N1_00_start.leaf')})
+
+
+def batch_context_audit(rows):
+    """Offline R15 full-cohort lifecycle census, never a new runtime budget."""
+    need(type(rows) is list and len(rows)==16*32,'N4 full cohort coverage')
+    closed_by_tick=[[] for _ in range(32)]
+    for lane in range(16):
+        episode=tick=0
+        for control in range(32):
+            row=rows[lane*32+control]
+            need(type(row['lane']) is int and type(row['index']) is int
+                 and (row['lane'],row['index'])==(lane,control),'N4 cohort row order')
+            ex=row['extras']
+            need(type(ex['lf0_episode']) is int and type(ex['lf0_tick']) is int
+                 and (ex['lf0_episode'],ex['lf0_tick'])==(episode,tick),'N4 cohort lifecycle')
+            closed=ex['lf0_closed']
+            need(type(closed) is bool,'N4 cohort closure type')
+            if closed:
+                closed_by_tick[control].append(lane)
+                episode+=1;tick=0
+            else:tick+=1
+            need(type(ex['lf0_successor_episode']) is int and type(ex['lf0_successor_tick']) is int
+                 and (ex['lf0_successor_episode'],ex['lf0_successor_tick'])==(episode,tick),
+                 'N4 cohort successor lifecycle')
+    horizon=max(tick for _,tick in ROWS)+1
+    prior=sum(len(x) for x in closed_by_tick[:horizon-1])
+    through=sum(len(x) for x in closed_by_tick[:horizon])
+    first=next((i for i,x in enumerate(closed_by_tick) if x),None)
+    return dict(schema='LF1_R4_BATCH_CONTEXT_OFFLINE_1',lanes=16,archived_controls=512,
+                target_horizon=horizon,selected_controls=len(ROWS),
+                closed_lanes_by_tick=closed_by_tick,first_closure_tick=first,
+                original_fresh_resets_total=sum(map(len,closed_by_tick)),
+                fresh_resets_before_last_selected_tick=prior,
+                fresh_resets_through_last_selected_tick=through,
+                reset_free_full_cohort_prefix_possible=prior==0,
+                hypothetical_batch_lane_controls=16*horizon,
+                hypothetical_batch_integrations=16*horizon*STEPS,
+                hypothetical_batch_forwards=16*horizon*(STEPS+1),
+                hypothetical_counts_exclude_reset_forwards=True,
+                serial_budget_unchanged=True,batch_context_parity_verified=False,
+                runtime_authorized=False,production_authorized=False)
 
 
 def check_reference_schema(candidate, reference):
