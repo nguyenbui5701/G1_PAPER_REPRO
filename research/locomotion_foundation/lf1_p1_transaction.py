@@ -1988,7 +1988,76 @@ def _gradient_typed_packet(jax,np,raw,template):
     return jax.tree_util.tree_unflatten(structure,[leaves[n] for n in names])
 
 
-def read_gradient_probe(jax,np,types,out,receipt,weight_template):
+def gradient_fixture_identity(np,data,key,limits):
+    """Independent host reconstruction in lane order. No policy inference."""
+    from .lf1_p1 import exact_limits
+    exact_limits(limits)
+    need(np.array_equal(key,np.array([0,2],np.uint32)) and key.dtype==np.uint32,
+         'gradient synthetic loss key')
+    rows=BATCH*UNROLL
+    def check(x,width,offset,modulus):
+        # Eager float32 division and XLA constant reciprocal multiplication
+        # can differ. Require a whole tensor to match one of the two exactly.
+        need(x.shape==((BATCH,UNROLL,width) if width else (BATCH,UNROLL))
+             and x.dtype==np.float32,'gradient synthetic tensor schema')
+        period=np.arange(modulus,dtype=np.float32)-np.float32(modulus//2)
+        div=period/np.float32(modulus)
+        mul=period*(np.float32(1)/np.float32(modulus))
+        direct=reciprocal=True
+        values=x.reshape(-1)
+        for start in range(0,values.size,65536):
+            a=values[start:start+65536]
+            ids=(np.arange(a.size,dtype=np.int32)+start+offset)%modulus
+            direct=direct and np.array_equal(a,div[ids])
+            reciprocal=reciprocal and np.array_equal(a,mul[ids])
+            need(direct or reciprocal,'gradient synthetic sequence')
+        return 'division' if direct else 'reciprocal'
+    modes={}
+    for k,d,offset in [('state',103,0),('privileged_state',216,13)]:
+        modes[k]=check(data.observation[k],d,offset,97)
+        modes['next_'+k]=check(data.next_observation[k],d,offset+1,97)
+    raw=data.extras['policy_extras']['raw_action']
+    modes['raw']=check(raw,29,7,97)
+    modes['reward']=check(data.reward,0,0,31)
+    delta=float(np.max(np.abs(np.tanh(raw.astype(np.float64))-data.action)))
+    need(delta<=limits['action_abs'],'gradient NormalTanh action')
+    return dict(rows=rows,arithmetic=modes,action_max_error=delta)
+
+
+def gradient_forward_review(np,inp,w,weights,limits):
+    """Reuse the frozen all-row Actor, Critic and GAE checks for this fixture."""
+    data=inp['data']
+    identity=gradient_fixture_identity(np,data,inp['key'],limits)
+    policy=data.extras['policy_extras']
+    behavior=dict(obs=data.observation['state'],raw=policy['raw_action'],delivered=policy['log_prob'])
+    gae=dict(obs=data.observation['privileged_state'],last_obs=data.next_observation['privileged_state'][:,-1],
+             reward=data.reward,discount=data.discount,truncation=data.extras['state_extras']['truncation'])
+    replay=replay_minibatch(np,w,weights,behavior,gae,np.arange(BATCH,dtype=np.int32),limits)
+    need(replay['existing_numerical_limits_pass'],'gradient independent forward replay')
+    # Identical frozen policy on this synthetic batch, never an updated policy.
+    delta=float(np.max(np.abs(w['behavior_logp'].astype(np.float64)-w['target_logp'])))
+    need(delta<=limits['logprob_abs'],'gradient same-policy density')
+    return dict(fixture=identity,replay=replay,same_policy_max_error=delta,
+                backward_arithmetic_verified=False,numerical_approved=False)
+
+
+def gradient_norm_evidence(np,leaves):
+    """Host float64 diagnostics only. No clipping, update or new tolerance."""
+    import math
+    need(len(leaves)>0,'gradient empty')
+    squares=[];nonzero=0;size=0;peak=0.
+    for a in leaves:
+        need(a.dtype==np.float32 and a.size and np.isfinite(a).all(),'gradient leaf')
+        x=a.astype(np.float64)
+        squares.append(float(np.sum(x*x,dtype=np.float64)))
+        peak=max(peak,float(np.max(np.abs(x))))
+        nonzero+=int(np.count_nonzero(a));size+=a.size
+    norm=math.sqrt(math.fsum(squares))
+    return dict(elements=size,nonzero=nonzero,max_abs=peak,l2_float64=norm,
+                exceeds_clip_norm=norm>1.,diagnostic_only=True)
+
+
+def read_gradient_probe(jax,np,types,out,receipt,weight_template,*,limits=None):
     """Independent CPU packet/schema and input-to-witness checks, not gradient origin.
 
     weight_template must originate from the pinned network's abstract factory.
@@ -2033,7 +2102,8 @@ def read_gradient_probe(jax,np,types,out,receipt,weight_template):
     weights=get('weights')
     need(get('weights_after')==weights,'gradient frozen weights byte identity')
     _gradient_typed_packet(jax,np,weights,weight_template)
-    _gradient_typed_packet(jax,np,get('gradient'),dict(params=weight_template['params']))
+    gradient=_gradient_typed_packet(jax,np,get('gradient'),dict(params=weight_template['params']))
+    norm=gradient_norm_evidence(np,jax.tree_util.tree_leaves(gradient))
     inp=_gradient_typed_packet(jax,np,get('inputs'),gradient_input_template(jax,types))
     data=inp['data']
     i=np.arange(BATCH*UNROLL,dtype=np.int32).reshape(BATCH,UNROLL)
@@ -2057,7 +2127,9 @@ def read_gradient_probe(jax,np,types,out,receipt,weight_template):
     need(set(metrics)==expected and all(v.shape==() and v.dtype==np.float32 for v in metrics.values())
          and np.array_equal(metrics["['loss']"],metrics["['metrics']['total_loss']"]),
          'gradient metrics schema')
+    forward=None if limits is None else gradient_forward_review(np,inp,w,flat(np,weights),limits)
     return dict(artifact_integrity=True,template_schema_verified=True,input_witness_bound=True,
+                forward_review=forward,gradient_norm=norm,
                 frozen_weights_verified=True,backward_attempts_recorded=1,backward_completed_recorded=1,
                 python_warning_count=len(m['python_warnings']),witness_report=report,
                 optimizer_updates=0,committed_training_transitions=0,
@@ -2278,7 +2350,7 @@ def gradient_git_edges(root,plan,static,manifest_sha256):
     return canonical_evidence_parent(root,checkout),head
 
 
-def gradient_supervisor_preflight(root,plan,*,log,receipt,manifest_raw,expected_count,
+def _gradient_static_review(root,plan,*,log,receipt,manifest_raw,expected_count,
                                   inspect_edges=False):
     """Read-only qualification preflight, never consumes production lineage."""
     _gradient_claim(plan)
@@ -2292,13 +2364,49 @@ def gradient_supervisor_preflight(root,plan,*,log,receipt,manifest_raw,expected_
         parent,head=gradient_git_edges(root,plan,static,sha(manifest_raw))
     else:
         parent,head=canonical_evidence_parent(root,fresh),None
+    return dict(static=static,optimizer=pin,edge_head=head,plan_sha256=sha(canonical(plan)),evidence_parent=str(parent),
+                manifest_sha256=sha(manifest_raw),owner_authority_verified=False,
+                dispatched=False,runtime_authorized=False)
+
+
+def gradient_supervisor_preflight(root,plan,**evidence):
+    """Before reservation the stable lineage must be completely absent."""
+    report=_gradient_static_review(root,plan,**evidence)
+    parent=Path(report['evidence_parent'])
     slot=parent/('lf1_gradient_'+plan['lineage'])
     try:slot.lstat()
     except FileNotFoundError:pass
     else:raise ValueError('gradient lineage already reserved')
-    return dict(static=static,optimizer=pin,edge_head=head,plan_sha256=sha(canonical(plan)),evidence_parent=str(parent),
-                manifest_sha256=sha(manifest_raw),owner_authority_verified=False,
-                dispatched=False,runtime_authorized=False)
+    return report
+
+
+def review_reserved_gradient(root,plan,verified):
+    """After reservation re-read the sealed static bytes and recorded claim.
+
+    The caller must independently authenticate verified. Disk flags never
+    grant authority. This path cannot reserve, dispatch or retry a worker.
+    """
+    claim=_gradient_claim(plan)
+    slot=directory(directory(Path(root)/'m463_runs')/('lf1_gradient_'+plan['lineage']))
+    need(_stop_log_bytes(slot/'plan.json')==canonical(plan)
+         and _stop_log_bytes(slot/'claim.json')==canonical(claim)
+         and _stop_log_bytes(slot/'preflight.json')==canonical(verified),'gradient reserved identity')
+    static=directory(slot/'static')
+    need({p.name for p in static.iterdir()}=={'static.log','static.receipt','SHA256SUMS'},
+         'gradient reserved static inventory')
+    report=_gradient_static_review(root,plan,log=_stop_log_bytes(static/'static.log'),
+            receipt=_stop_log_bytes(static/'static.receipt'),manifest_raw=_stop_log_bytes(static/'SHA256SUMS'),
+            expected_count=verified['static']['tests'],inspect_edges=True)
+    need(report['evidence_parent']==str(slot.parent) and
+         canonical(verified)==canonical(dict(report,owner_authority_verified=True)),
+         'gradient reserved preflight drift')
+    return slot
+
+
+def _persist_gradient_static(slot,evidence):
+    static=_exclusive_directory(directory(slot)/'static')
+    for name,key in [('static.log','log'),('static.receipt','receipt'),('SHA256SUMS','manifest_raw')]:
+        write_packet(static/name,evidence[key],MANIFEST_CAP)
 
 
 def reserve_gradient_qualification(parent,plan):
@@ -2392,10 +2500,42 @@ def gradient_terminal_candidate(parent,plan,argv,contract,api,exit_receipt):
     need(jax.default_backend()=='cpu' and not jax.config.jax_enable_x64,'gradient reader CPU only')
     net=make_production_network(jax,jp,api['networks'],api['stats'])
     template=scientific_parameter_template(jax,jp,net,api['losses'],api['stats'],api['specs'])
-    probe=read_gradient_probe(jax,api['np'],api['types'],slot/'candidate',ex['result'],template)
+    probe=read_gradient_probe(jax,api['np'],api['types'],slot/'candidate',ex['result'],template,limits=contract['limits'])
+    need(probe.get('forward_review') is not None,'gradient forward review missing')
     return dict(schema='LF1_GRADIENT_REVIEW_1',exit_sha256=sha(record),monitor=monitor,
                 probe=probe,review_required=True,retry_allowed=False,resource_qualified=False,
                 numerical_approved=False,runtime_authorized=False,committed_training_transitions=0)
+
+
+def review_gradient_exit(root,exit_receipt):
+    """Fresh pinned CPU process only. No reservation, worker or gradient call."""
+    import sys
+    from .source_inventory import host_bootstrap_identity,inventory
+    from .native_qualification import CONTRACT,validate_contract
+    plan,verified=require_gradient_authority()
+    slot=review_reserved_gradient(root,plan,verified)
+    need({p.name for p in slot.iterdir()}=={'plan.json','claim.json','preflight.json',
+         'static','monitor','candidate','worker_once.json','exit.json'},'gradient exit inventory')
+    need(read_packet(slot/'exit.json',exit_receipt,MANIFEST_CAP),'gradient external exit receipt')
+    boot=host_bootstrap_identity(root,executable=sys.executable,prefix=sys.prefix,environ=os.environ)
+    need(not boot['reasons'] and not inventory()['reasons'],'gradient CPU reader dependencies')
+    contract=validate_contract(json.loads((Path(root)/CONTRACT).read_bytes()))
+    nvcc=apply_lf1_nvcc_compat(root)
+    import jax,jaxlib,optax
+    need(jax.__version__==jaxlib.__version__=='0.4.35' and jax.default_backend()=='cpu'
+         and not jax.config.jax_enable_x64,'gradient pinned CPU review')
+    need(canonical(bind_installed_optimizer(optax))==canonical(verified['optimizer']),
+         'gradient CPU optimizer drift')
+    import numpy as np
+    import jax.numpy as jp
+    from brax.training import types
+    from brax.training.acme import running_statistics as stats,specs
+    from brax.training.agents.ppo import networks,losses
+    api=dict(jax=jax,jp=jp,np=np,types=types,stats=stats,specs=specs,networks=networks,losses=losses)
+    review=gradient_terminal_candidate(slot.parent,plan,_gradient_argv(),contract,api,exit_receipt)
+    need(review_reserved_gradient(root,plan,verified)==slot,'gradient source drift after review')
+    return dict(review,plan_sha256=verified['plan_sha256'],edge_head=verified['edge_head'],
+                static_receipt=plan['static_receipt'],nvcc_sha256=nvcc['shim_sha256'])
 
 
 def _gradient_worker():
@@ -2403,13 +2543,10 @@ def _gradient_worker():
     root=Path.cwd()
     plan,evidence=require_gradient_authority()
     claim=_gradient_claim(plan)
-    parent,head=gradient_git_edges(root,plan,evidence['static'],evidence['manifest_sha256'])
-    need(evidence['owner_authority_verified'] is True and head==evidence['edge_head']
-         and evidence['plan_sha256']==claim['plan_sha256'],'gradient worker admission')
-    slot=directory(parent/('lf1_gradient_'+plan['lineage']))
-    need(_stop_log_bytes(slot/'plan.json')==canonical(plan)
-         and _stop_log_bytes(slot/'claim.json')==canonical(claim)
-         and _stop_log_bytes(slot/'preflight.json')==canonical(evidence),'gradient worker reservation')
+    slot=review_reserved_gradient(root,plan,evidence)
+    need({p.name for p in slot.iterdir()}=={'plan.json','claim.json','preflight.json',
+         'static','monitor','candidate'} and not any(directory(slot/'candidate').iterdir()),
+         'gradient worker already consumed or incomplete')
     dispatch=_stop_log_bytes(directory(slot/'monitor')/'dispatch.json')
     need(dispatch==canonical(dict(schema='LF1_HELD_CHILD_1',supervisor_pid=os.getppid(),
          argv_sha256=sha(canonical(_gradient_argv())),runtime_authorized=False)),
@@ -2440,6 +2577,8 @@ def supervise_gradient_only(root,plan=None,**evidence):
     slot=candidate.parent
     monitor=_exclusive_directory(slot/'monitor')
     write_packet(slot/'preflight.json',canonical(verified),MANIFEST_CAP)
+    _persist_gradient_static(slot,evidence)
+    review_reserved_gradient(root,plan,verified)
     argv=_gradient_argv()
     res=plan['resources']
     child=_run_monitored_child(monitor,argv,cwd=root,environ=dict(os.environ),
@@ -2450,6 +2589,7 @@ def supervise_gradient_only(root,plan=None,**evidence):
     if child['status']!='CHILD_EXIT_ZERO':
         write_packet(slot/'stop.json',canonical(gradient_stop_accounting(parent,plan)),MANIFEST_CAP)
         raise ValueError('gradient worker STOP')
+    review_reserved_gradient(root,plan,verified)
     raw=_stop_log_bytes(candidate/'gradient_result.json')
     exit_record=dict(plan_sha256=pre['plan_sha256'],child=sha(canonical(child)),
                      worker=sha(_stop_log_bytes(slot/'worker_once.json')),preflight=sha(canonical(verified)),

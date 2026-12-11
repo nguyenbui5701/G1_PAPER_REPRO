@@ -951,6 +951,11 @@ class LF1TransactionTest(unittest.TestCase):
                 return jp.sum(logits[...,:29]*raw,axis=-1)
         net=NS(policy_network=NS(apply=apply),parametric_action_distribution=Distribution())
         data=t.gradient_fixture(jax,jp,types,net,params,normalizer)
+        from pathlib import Path
+        limits=t.json.loads((Path(t.__file__).resolve().parents[2]/'docs/research_rules/LF0_NATIVE_CONTRACT.json').read_bytes())['limits']
+        actual=t.gradient_fixture_identity(np,jax.tree_util.tree_map(np.asarray,data),
+                                           np.asarray(jax.random.PRNGKey(2)),limits)
+        self.assertEqual(actual['rows'],32768)
         self.assertEqual(seen,['policy'])
         self.assertEqual(data.reward.shape,(1024,32))
         self.assertTrue(all(x.shape[:2]==(1024,32) and x.dtype==jp.float32
@@ -1227,6 +1232,7 @@ class LF1TransactionTest(unittest.TestCase):
             parent=Path(d)
             with self.assertRaisesRegex(RuntimeError,'gradient HELD'):t.supervise_gradient_only(parent,plan)
             with self.assertRaisesRegex(RuntimeError,'gradient HELD'):t._gradient_worker()
+            with self.assertRaisesRegex(RuntimeError,'gradient HELD'):t.review_gradient_exit(parent,None)
             self.assertFalse(any(parent.iterdir()))
             candidate,_,_=t.reserve_gradient_qualification(parent,plan)
             with self.assertRaises(FileNotFoundError):t.gradient_terminal_candidate(parent,plan,[],{},None,None)
@@ -1295,16 +1301,107 @@ dispatch=hashlib.sha256((slot/'monitor/dispatch.json').read_bytes()).hexdigest()
             sample=dict(uuid=c['resources']['gpu_uuid'],total_mib=12288,used_mib=1024)
             with patch.object(t,'require_gradient_authority',return_value=(plan,verified)), \
                  patch.object(t,'gradient_supervisor_preflight',return_value=pre), \
+                 patch.object(t,'review_reserved_gradient',return_value=slot), \
                  patch.object(t,'gradient_dependency_inventory'),patch.object(t,'_gradient_argv',return_value=argv), \
                  patch.object(t,'production_gpu_sample',return_value=sample):
-                receipt=t.supervise_gradient_only(root,plan)
+                receipt=t.supervise_gradient_only(root,plan,log=b'fixture',receipt=b'fixture',manifest_raw=b'fixture')
                 with self.assertRaises(FileExistsError):t.supervise_gradient_only(root,plan)
             api=dict(jax=NS(default_backend=lambda:'cpu',config=NS(jax_enable_x64=False)),
                      jp=None,np=np,types=None,stats=None,networks=None,losses=None,specs=None)
             with patch.object(learner,'make_production_network'),patch.object(learner,'scientific_parameter_template'), \
-                 patch.object(t,'read_gradient_probe',return_value={'fixture':True}):
+                 patch.object(t,'read_gradient_probe',return_value={'forward_review':{'fixture':True}}):
                 review=t.gradient_terminal_candidate(parent,plan,argv,c,api,receipt)
                 self.assertFalse(review['runtime_authorized'] or review['resource_qualified'])
                 self.assertTrue(review['review_required'])
                 (slot/'exit.json').write_bytes(b'{}')
                 with self.assertRaises(ValueError):t.gradient_terminal_candidate(parent,plan,argv,c,api,receipt)
+
+    def test_gradient_reserved_static_readback(self):
+        from pathlib import Path
+        import tempfile
+        from unittest.mock import patch
+        log,receipt,fresh=self.static_identity_fixture()
+        plan=t.gradient_qualification_plan(fresh['source'],fresh['tree'],fresh['static_receipt'])
+        manifest=(t.sha(log)+'  static.log\n'+t.sha(receipt)+'  static.receipt\n').encode()
+        evidence=dict(log=log,receipt=receipt,manifest_raw=manifest,expected_count=1)
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d)
+            parent=root/'m463_runs'
+            parent.mkdir()
+            with patch.object(t,'gradient_git_edges',return_value=(parent,'a'*40)), \
+                 patch.object(t,'verify_gradient_static',return_value={}):
+                pre=t.gradient_supervisor_preflight(root,plan,inspect_edges=True,**evidence)
+                verified=dict(pre,owner_authority_verified=True)
+                out,_,_=t.reserve_gradient_qualification(parent,plan)
+                slot=out.parent
+                t.write_packet(slot/'preflight.json',t.canonical(verified),t.MANIFEST_CAP)
+                t._persist_gradient_static(slot,evidence)
+                self.assertEqual(t.review_reserved_gradient(root,plan,verified),slot)
+                with self.assertRaisesRegex(ValueError,'already reserved'):
+                    t.gradient_supervisor_preflight(root,plan,inspect_edges=True,**evidence)
+                for name in ('static/static.log','static/static.receipt','static/SHA256SUMS',
+                             'claim.json','plan.json','preflight.json'):
+                    path=slot/name
+                    raw=path.read_bytes()
+                    path.write_bytes(raw+b' ')
+                    with self.assertRaises(ValueError):t.review_reserved_gradient(root,plan,verified)
+                    path.write_bytes(raw)
+                self.assertFalse(any(out.iterdir()))
+
+    def test_gradient_norm_diagnostic_float64(self):
+        got=t.gradient_norm_evidence(np,[np.array([0.,3.],np.float32),np.array([4.],np.float32)])
+        self.assertEqual((got['l2_float64'],got['nonzero'],got['elements']),(5.,2,3))
+        self.assertTrue(got['diagnostic_only'] and got['exceeds_clip_norm'])
+        for bad in ([],[np.array([np.inf],np.float32)],[np.array([1.],np.float64)]):
+            with self.assertRaises(ValueError):t.gradient_norm_evidence(np,bad)
+
+    def test_gradient_independent_forward_reconstruction(self):
+        from unittest.mock import patch
+        from pathlib import Path
+        from .test_lf1_p1 import critic
+        limits=t.json.loads((Path(t.__file__).resolve().parents[2]/'docs/research_rules/LF0_NATIVE_CONTRACT.json').read_bytes())['limits']
+        weights=critic()
+        weights["['normalizer'].mean['state']"]=np.zeros(103,np.float32)
+        weights["['normalizer'].std['state']"]=np.ones(103,np.float32)
+        for i,(a,b) in enumerate([(103,512),(512,256),(256,64),(64,58)]):
+            prefix="['params'].policy['params']['hidden_"+str(i)+"']"
+            weights[prefix+"['kernel']"]=np.zeros((a,b),np.float32)
+            weights[prefix+"['bias']"]=np.zeros(b,np.float32)
+        n=5
+        def series(width,offset):
+            x=np.arange(n*32*width).reshape(n,32,width)
+            return ((x+offset)%97-48).astype(np.float32)/np.float32(97)
+        def obs(offset):
+            return dict(state=series(103,offset),privileged_state=series(216,13+offset))
+        raw=series(29,7)
+        z=raw.astype(np.float64)
+        std=np.log(2.)+.001
+        old=np.sum(-.5*(z/std)**2-.5*np.log(2*np.pi)-np.log(std)+2*np.log(np.cosh(z)),axis=-1).astype(np.float32)
+        i=np.arange(n*32).reshape(n,32)
+        reward=(i%31-15).astype(np.float32)/np.float32(31)
+        tr=i%127==0
+        term=(i%113==0)&~tr
+        data=NS(observation=obs(0),next_observation=obs(1),action=np.tanh(raw),reward=reward,
+                discount=(~(term|tr)).astype(np.float32),extras=dict(policy_extras=dict(raw_action=raw,
+                log_prob=old),state_extras=dict(truncation=tr.astype(np.float32))))
+        inp=dict(data=data,key=np.array([0,2],np.uint32))
+        zero=np.zeros((32,n),np.float32)
+        vs=zero.copy()
+        adv=zero.copy()
+        for k in reversed(range(32)):
+            future=(vs[k+1] if k<31 else 0)*data.discount[:,k]*.98
+            vs[k]=(.1*reward[:,k]+.95*future)*(~tr[:,k])
+            adv[k]=(.1*reward[:,k]+future)*(~tr[:,k])
+        w=dict(target_logp=old.T.copy(),behavior_logp=old.T,ratio=zero+1,baseline=zero,vs=vs,
+               bootstrap=zero[0],logits=np.zeros((32,n,58),np.float32),advantages=zero,
+               raw_advantages=adv,rewards=reward.T*np.float32(.1),truncation=tr.T.astype(np.float32),
+               termination=term.T.astype(np.float32))
+        with patch.object(t,'BATCH',n):
+            def run():return t.gradient_forward_review(np,inp,w,weights,limits)
+            self.assertTrue(run()['replay']['existing_numerical_limits_pass'])
+            for x in (inp['key'],data.observation['state'],data.next_observation['privileged_state'],
+                      raw,data.action,reward,w['target_logp'],w['raw_advantages']):
+                saved=x.flat[0]
+                x.flat[0]=saved+1
+                with self.assertRaises(ValueError):run()
+                x.flat[0]=saved
