@@ -1121,3 +1121,54 @@ class LF1TransactionTest(unittest.TestCase):
             with patch.dict(t.os.environ,{'JAX_PLATFORMS':'cpu'}):
                 with self.assertRaisesRegex(ValueError,'before JAX/Optax import'):
                     t.apply_lf1_nvcc_compat(None)
+
+    def test_installed_optimizer_exact_source_pin(self):
+        import optax
+        import copy
+        candidate=t.optimizer_dependency_witness(optax)
+        self.assertTrue(t.bind_installed_optimizer(optax)['source_identity_matched'])
+        log=b'LF1_OPTAX_CANDIDATE '+t.canonical(candidate)+b'\n'
+        self.assertEqual(t.verify_optimizer_static_log(log),t.verify_optimizer_candidate(candidate))
+        for key,value in [('version','0.0'),('source_approved',True)]:
+            altered=copy.deepcopy(candidate);altered[key]=value
+            with self.assertRaises(ValueError):t.verify_optimizer_candidate(altered)
+        altered=copy.deepcopy(candidate)
+        altered['python_files'][next(iter(altered['python_files']))]='0'*64
+        with self.assertRaises(ValueError):t.verify_optimizer_candidate(altered)
+        with self.assertRaises(ValueError):t.verify_optimizer_static_log(log+log)
+
+    def test_gradient_resource_reader_exact_limits(self):
+        from unittest.mock import patch
+        from . import native_qualification as nq
+        contract={'resources':{'gpu_uuid':'GPU-test'}}
+        def row(elapsed,used):
+            return t.canonical(dict(elapsed=elapsed,sample=dict(uuid='GPU-test',
+                         total_mib=12288,used_mib=used)))+b'\n'
+        with patch.object(nq,'validate_contract',return_value=contract):
+            raw=row(.1,100)+row(2.2,11672)
+            report=t.gradient_resource_reader(raw,contract)
+            self.assertEqual(report['sampled_peak_mib'],11672)
+            self.assertFalse(report['resource_qualified'])
+            self.assertFalse(report['instantaneous_peak_verified'])
+            for bad in (row(.1,100),row(.1,100)+row(2.2,11673),
+                        row(.1,100)+row(.1,100),row(.1,100)+row(3600,100),
+                        row(.1,100)+row(2.2,True)):
+                with self.assertRaises(ValueError):t.gradient_resource_reader(bad,contract)
+
+    def test_gradient_stop_reservation_without_completion(self):
+        import tempfile
+        from pathlib import Path
+        plan=t.gradient_qualification_plan('1'*40,'2'*40,'3'*64)
+        with tempfile.TemporaryDirectory() as d:
+            parent=Path(d)
+            candidate,_,_=t.reserve_gradient_qualification(parent,plan)
+            report=t.gradient_stop_accounting(parent,plan)
+            self.assertEqual(report['reserved_backward'],1)
+            self.assertIsNone(report['actual_backward_completed'])
+            self.assertFalse(report['retry_allowed'])
+            self.assertFalse(report['begin_bytes_present'])
+            (candidate/'backward_begin.json').write_bytes(b'partial')
+            report=t.gradient_stop_accounting(parent,plan)
+            self.assertTrue(report['begin_bytes_present'])
+            self.assertIsNone(report['actual_backward_completed'])
+            self.assertEqual(report['committed_training_transitions'],0)

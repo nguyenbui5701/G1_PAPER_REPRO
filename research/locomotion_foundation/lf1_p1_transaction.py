@@ -1112,7 +1112,9 @@ def project_production_loader(raw):
 def load_production_native(root,c,out):
     """Distinct production entrypoint. Never reuse the consumed LF0 authority."""
     require_production_authority()
-    return prepare_production_loader()(root,c,out)
+    api=prepare_production_loader()(root,c,out)
+    api['optimizer_source_binding']=bind_installed_optimizer(api['optax'])
+    return api
 
 
 def verify_static_identity(log,receipt,plan,expected_count):
@@ -2102,6 +2104,111 @@ def optimizer_dependency_witness(optax):
                 defaults=dict(b1=.9,b2=.999,eps=1e-8,eps_root=0.,mu_dtype=None),
                 clip_norm=1.,learning_rate=1e-4,optimizer_updates=0,
                 source_approved=False,numerical_approved=False,runtime_authorized=False)
+
+
+
+# Reviewed actual CPU receipt at 68ed7c59; source pin only, not arithmetic GO.
+OPTAX_VERSION='0.2.4'
+OPTAX_PYTHON_INVENTORY_SHA='63c1bda9d47614ef8be86d9eee04d0acbe9078a1c88def89053ce36acdd45673'
+OPTAX_CANDIDATE_SHA='5bf60e9e835c7f0076e382bee91c383a3d400d8bb333b23dcbad6b087143a09a'
+
+
+def verify_optimizer_candidate(candidate):
+    """Exact source/default receipt pin, independent of candidate PASS claims."""
+    need(type(candidate) is dict and candidate.get('version')==OPTAX_VERSION
+         and candidate.get('python_inventory_sha256')==OPTAX_PYTHON_INVENTORY_SHA,
+         'Optax pinned version/inventory')
+    files=candidate.get('python_files')
+    need(type(files) is dict and len(files)==116 and
+         sha(canonical(files))==OPTAX_PYTHON_INVENTORY_SHA,'Optax pinned source map')
+    need(sha(canonical(candidate))==OPTAX_CANDIDATE_SHA,'Optax exact receipt identity')
+    return dict(version=OPTAX_VERSION,python_inventory_sha256=OPTAX_PYTHON_INVENTORY_SHA,
+                candidate_sha256=OPTAX_CANDIDATE_SHA,source_identity_matched=True,
+                optimizer_updates=0,numerical_approved=False,runtime_authorized=False)
+
+
+def verify_optimizer_static_log(log):
+    """Independent binding of actual Optax inventory in complete static log."""
+    need(type(log) is bytes and 0<len(log)<=MANIFEST_CAP,'Optax log bounds')
+    tag=b'LF1_OPTAX_CANDIDATE '
+    rows=[row[len(tag):] for row in log.splitlines() if row.startswith(tag)]
+    need(len(rows)==1,'Optax candidate marker')
+    candidate=json.loads(rows[0])
+    need(canonical(candidate)==rows[0],'Optax canonical receipt')
+    return verify_optimizer_candidate(candidate)
+
+
+def bind_installed_optimizer(optax):
+    """Repeat actual source/default inventory on installed package before use."""
+    return verify_optimizer_candidate(optimizer_dependency_witness(optax))
+
+
+def gradient_resource_reader(raw,contract):
+    """Independent sampled-memory evidence; never an instantaneous peak proof.
+
+    The child monitor includes pre-launch and final samples. Only the sampled
+    values and ordering are checked here, not interval completeness or origin.
+    """
+    import math
+    from .native_qualification import validate_contract
+    from .lf1_p0 import budget
+    c=validate_contract(contract)
+    res=budget(1)['resources']
+    need(type(raw) is bytes and 0<len(raw)<=res['log_bytes'] and raw.endswith(b'\n'),
+         'gradient resource evidence bound')
+    elapsed=[];used=[]
+    for line in raw.splitlines():
+        need(0<len(line)<=65536,'gradient sample bound')
+        row=json.loads(line)
+        need(type(row) is dict and set(row)=={'elapsed','sample'} and
+             canonical(row)==line,'gradient sample schema')
+        t=row['elapsed'];s=row['sample']
+        need(type(t) in (int,float) and math.isfinite(t) and 0<=t<res['rollout_deadline_seconds']
+             and (not elapsed or t>elapsed[-1]),'gradient sample clock')
+        need(type(s) is dict and set(s)=={'uuid','total_mib','used_mib'}
+             and s['uuid']==c['resources']['gpu_uuid']
+             and type(s['total_mib']) is int and s['total_mib']==res['gpu_total_mib']
+             and type(s['used_mib']) is int and 0<=s['used_mib']<res['gpu_used_mib_exclusive'],
+             'gradient GPU sample identity/limit')
+        elapsed.append(t);used.append(s['used_mib'])
+    need(len(elapsed)>=2,'gradient resource endpoint samples')
+    return dict(samples=len(used),sampled_peak_mib=max(used),first_elapsed=elapsed[0],
+                last_elapsed=elapsed[-1],max_sample_gap_seconds=max(b-a for a,b in zip(elapsed,elapsed[1:])),
+                log_sha256=sha(raw),sample_limits_verified=True,instantaneous_peak_verified=False,
+                interval_completeness_verified=False,resource_qualified=False,runtime_authorized=False)
+
+
+def gradient_stop_accounting(parent,plan):
+    """Conservative read-only STOP reconciliation, even before BEGIN.
+
+    Existing stable namespace consumes one reservation. Missing result is
+    unknown actual completion, not zero. Call only after worker quiescence.
+    """
+    claim=_gradient_claim(plan)
+    root=directory(directory(parent)/('lf1_gradient_'+plan['lineage']))
+    evidence={};errors={}
+    def read(path,name):
+        try:
+            raw=_stop_log_bytes(path)
+            evidence[name]=dict(bytes=len(raw),sha256=sha(raw))
+            return raw
+        except (OSError,ValueError) as exc:
+            evidence[name]=None;errors[name]=type(exc).__name__;return None
+    if read(root/'plan.json','plan')!=canonical(plan):errors['plan']='identity'
+    if read(root/'claim.json','claim')!=canonical(claim):errors['claim']='identity'
+    begin=None;result=None
+    try:
+        candidate=directory(root/'candidate')
+        begin=read(candidate/'backward_begin.json','begin')
+        result=read(candidate/'gradient_result.json','result')
+    except (OSError,ValueError) as exc:
+        errors['candidate']=type(exc).__name__
+    return dict(schema='LF1_P1_GRADIENT_STOP_1',plan_sha256=sha(canonical(plan)),
+                reserved_backward=1,begin_bytes_present=begin is not None,
+                result_bytes_present=result is not None,actual_backward_completed=None,
+                artifacts=evidence,errors=errors,retry_allowed=False,
+                committed_training_transitions=0,resource_qualified=False,
+                numerical_approved=False,runtime_authorized=False)
 
 
 def gradient_qualification_plan(source,tree,static_receipt):
