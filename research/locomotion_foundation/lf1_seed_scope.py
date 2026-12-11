@@ -31,18 +31,35 @@ POST_LF0={
 }
 
 
-def classify_scope(root,pins):
+def classify_scope(root,pins,*,extra=None):
     """Exact per-root inventory; hash all encountered post-LF0 copies."""
     root=Path(root).resolve()
     need(len(POST_LF0)==12 and not (set(pins)&set(POST_LF0)),
          'LF1 post-LF0 evidence disjointness')
+    # Extra metadata is passed only by the distinct rollout supervisor after
+    # authenticating the canonical authority and exact live/terminal records.
+    # No wildcard/prefix exclusion and no historical-pin collision.
+    extra={} if extra is None else extra
+    need(type(extra) is dict and not(set(extra)&(set(pins)|set(POST_LF0))),
+         'LF1 current metadata disjointness')
     raw=set(nq.seed_scope_paths(root))
+    current=sorted(raw&set(extra))
+    for name in current:
+        value=extra[name]
+        # Use the existing compact artifact bound, not the historical
+        # source-file cap (large resets.json is a current measurement).
+        from .lf1_p1_chain import read_packet,PACKET_CAP
+        need(type(value) is bytes and 0<len(value)<=PACKET_CAP,'LF1 metadata bound')
+        p=nq.seed_source_path(root,name)
+        need(read_packet(p,dict(bytes=len(value),sha256=hashlib.sha256(value).hexdigest()),
+                         PACKET_CAP)==value,'LF1 current metadata drift '+name)
     present=sorted(raw&set(POST_LF0))
-    historical=raw-set(present)
+    historical=raw-set(present)-set(current)
     report=dict(root=str(root),raw_count=len(raw),historical_count=len(historical),
                 reviewed_post_lf0=present,missing_post_lf0=sorted(set(POST_LF0)-raw),
                 unknown=sorted(historical-set(pins)),missing_historical=sorted(set(pins)-historical),
                 runtime_authorized=False)
+    if extra:report.update(current_metadata=current,missing_current_metadata=sorted(set(extra)-raw))
     # Report paths before digest checks; no contents, seeds, or runtime data altered.
     print('LF1_SEED_SCOPE_DELTA '+canonical(report).decode(),flush=True)
     for name in present:
@@ -61,14 +78,15 @@ def _r15_function(function,**bindings):
                         function.__defaults__,function.__closure__)
 
 
-def verify_lf1_seeds(root,c):
+def verify_lf1_seeds(root,c,*,extra=None):
     """Invoke unchanged R15 historical verifier with exact LF1 scope classification."""
     c=nq.validate_contract(c)
     root=Path(root).resolve()
     def scan(p):
-        paths,report=classify_scope(p,c['seed_sources'])
+        paths,report=classify_scope(p,c['seed_sources'],extra=extra)
         if Path(p).resolve()==root:
             need(not report['missing_post_lf0'],'consumed LF1 evidence missing')
+            need(not report.get('missing_current_metadata'),'LF1 current metadata missing')
         return paths
     result=_r15_function(nq.verify_seeds,seed_scope_paths=scan)(root,c)
     print('LF1_SEED_SCOPE_REVIEW '+canonical(dict(reviewed_post_lf0_count=12,

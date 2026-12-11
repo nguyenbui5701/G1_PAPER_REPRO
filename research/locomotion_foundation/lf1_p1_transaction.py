@@ -2823,7 +2823,8 @@ def rollout_admission_contract():
 
 
 def require_rollout_admission_authority():
-    raise RuntimeError('LF1 rollout admission HELD: distinct seal/supervisor and Owner grant required')
+    from .lf1_rollout_supervisor import live_worker
+    return live_worker()
 
 
 def prepare_rollout_admission_loader():
@@ -2854,6 +2855,7 @@ def read_rollout_admission(np,out,receipt,model,limits):
          and m['contract_sha256']==sha(canonical(rollout_admission_contract())),
          'rollout admission contract')
     path=directory(out/'rollout')
+    need(not (path/'failure.json').exists() and (path/'report.json').is_file(),'rollout success inventory')
     report=read_pre_sgd(np,path,m['pre_sgd'],model,limits)
     need(report['pre_sgd_measurements_pass'] is True and report['rows']==ROWS,
          'rollout admission pre-SGD gate')
@@ -2895,38 +2897,48 @@ def _rollout_admission_candidate(root,c,out):
     need(sha(raw)==proposal['contract'] and canonical(c)==raw
          and c['seeds']['N5']==[proposal['diagnostic_seed']],'rollout admission seed/contract')
     nq.validate_contract(c)
-    from .lf1_seed_scope import verify_lf1_seeds
-    verify_lf1_seeds(root,c)
+    from .lf1_rollout_supervisor import verify_worker_seeds,adapters
+    verify_worker_seeds(root,c,out)
     api=prepare_rollout_admission_loader()(root,c,out.parent)
     bind_installed_optimizer(api['optax'])
     jax,jp,np=(api[k] for k in ('jax','jp','np'))
     env=api['env'];model=env.lf0_model_witness;limits=c['limits']
-    ledger=OperationJournal(out/'operations.jsonl',1,max_rollouts=1)
-    try:
-        init,collect=collector_factory(jax,jp,api['types'],env,LANES,UNROLL,
-                                      qualification_only=False,operation=ledger)
-        initialize,audit,network=make_production_audit(jax,jp,api['optax'],api['networks'],
-            api['losses'],api['stats'],api['specs'],return_network=True)
-        state=initialize(proposal['diagnostic_seed'],init)
-        jax.block_until_ready(state)
-        ledger.verify_initial()
-        before=write_state(out/'before.leaf',jax,np,state,0)
-        capture=PreSGDCapture(out/'rollout',jax,np,model,limits)
-        audited=audit(state,collect,capture=capture)
-        need(audited['pre_sgd_measurements_pass'] is True,'rollout admission producer gate')
-        raw=(out/'rollout'/'manifest.json').read_bytes()
-        pre=dict(bytes=len(raw),sha256=sha(raw))
-        report=read_pre_sgd(np,out/'rollout',pre,model,limits)
-        need(report['pre_sgd_measurements_pass'] is True,'rollout admission persisted gate')
-        ledger.verify_rollout(0,[x['reset_count'] for x in report['physical']])
-        artifacts=manifest(out/'rollout'/'manifest.json',pre,PACKET_CAP)['artifacts']
-        def fields(name):
-            return {k[2:-2]:v for k,v in flat(np,read_packet(out/'rollout'/name,artifacts[name],PACKET_CAP)).items()}
-        bind_loss_inputs(np,audited['data'],fields('behavior.leaf'),fields('gae.leaf'))
-        collected=dict(state,environment=audited['environment'],collector_key=audited['collector_key'])
-        after=write_state(out/'collected.leaf',jax,np,collected,0)
-    finally:
-        ledger.close()
+    # Install the exact R15 process-local physics adapters before any reset.
+    with adapters(root,c,api):
+        ledger=OperationJournal(out/'operations.jsonl',1,max_rollouts=1)
+        try:
+            from .reset_geometry import batch_reset_failure
+            def reset_failure(kind,tick,state,eligible,valid):
+                nq.save_json(out.parent,'reset_failure.json',dict(phase='LF1_ROLLOUT',kind=kind,tick=tick,
+                    **batch_reset_failure(jax,np,state,eligible,valid,include_solver=True)),PACKET_CAP)
+            def contact_failure(tick,state,valid,before,action,requested,predicates):
+                nq.save_json(out.parent,'contact_failure.json',dict(phase='LF1_ROLLOUT',tick=tick,
+                    **nq.batch_contact_failure(jax,np,state,valid,before,action,requested,predicates)),PACKET_CAP)
+            init,collect=collector_factory(jax,jp,api['types'],env,LANES,UNROLL,
+                                          qualification_only=False,operation=ledger,
+                                          reset_failure=reset_failure,contact_failure=contact_failure)
+            initialize,audit,network=make_production_audit(jax,jp,api['optax'],api['networks'],
+                api['losses'],api['stats'],api['specs'],return_network=True)
+            state=initialize(proposal['diagnostic_seed'],init)
+            jax.block_until_ready(state)
+            ledger.verify_initial()
+            before=write_state(out/'before.leaf',jax,np,state,0)
+            capture=PreSGDCapture(out/'rollout',jax,np,model,limits)
+            audited=audit(state,collect,capture=capture)
+            need(audited['pre_sgd_measurements_pass'] is True,'rollout admission producer gate')
+            raw=(out/'rollout'/'manifest.json').read_bytes()
+            pre=dict(bytes=len(raw),sha256=sha(raw))
+            report=read_pre_sgd(np,out/'rollout',pre,model,limits)
+            need(report['pre_sgd_measurements_pass'] is True,'rollout admission persisted gate')
+            ledger.verify_rollout(0,[x['reset_count'] for x in report['physical']])
+            artifacts=manifest(out/'rollout'/'manifest.json',pre,PACKET_CAP)['artifacts']
+            def fields(name):
+                return {k[2:-2]:v for k,v in flat(np,read_packet(out/'rollout'/name,artifacts[name],PACKET_CAP)).items()}
+            bind_loss_inputs(np,audited['data'],fields('behavior.leaf'),fields('gae.leaf'))
+            collected=dict(state,environment=audited['environment'],collector_key=audited['collector_key'])
+            after=write_state(out/'collected.leaf',jax,np,collected,0)
+        finally:
+            ledger.close()
     receipt=write_packet(out/'admission.json',canonical(dict(schema='LF1_P1_ROLLOUT_ADMISSION_EVIDENCE_1',
         contract_sha256=sha(canonical(proposal)),before=before,collected=after,
         operations=ledger.receipt(),pre_sgd=pre)),MANIFEST_CAP)
