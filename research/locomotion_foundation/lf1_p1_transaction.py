@@ -1113,7 +1113,7 @@ def project_production_loader(raw):
 def load_production_native(root,c,out):
     """Distinct production entrypoint. Never reuse the consumed LF0 authority."""
     require_production_authority()
-    raise AssertionError('unreachable: authenticated worker binding not installed')
+    return prepare_production_loader()(root,c,out)
 
 
 def verify_static_identity(log,receipt,plan,expected_count):
@@ -1300,3 +1300,145 @@ def supervise_production(root):
     """Distinct future entrypoint; hard stop before any I/O or worker launch."""
     require_production_authority()
     raise AssertionError('unreachable: Owner authority and live supervisor not installed')
+
+
+def _fresh_worker_candidate(root,plan,plan_receipt,claim_receipt):
+    """Held integration body: fresh claim -> same network -> candidate block.
+
+    The separate future supervisor must authenticate the Owner seal, bind
+    a live dispatch claim and provide a verified static evidence preflight.
+    No authorization is granted here; no continuation or commit.
+    """
+    require_production_authority()
+    from . import native_qualification as nq
+    from .lf1_p1_learner import make_production_audit
+    parent=canonical_evidence_parent(root,plan)
+    candidate=parent/('lf1_stage_'+plan['lineage'])/'block_01'/'candidate'
+    read_fresh_claim(candidate,plan,plan_receipt,claim_receipt)
+    need(not any(candidate.iterdir()),'fresh worker candidate must be empty')
+    root=Path(root)
+    raw=(root/nq.CONTRACT).read_bytes()
+    need(sha(raw)==plan['contract'],'fresh worker contract identity')
+    c=nq.validate_contract(nq.exact_json(raw))
+    nq.verify_seeds(root,c)
+    # Initial model failure evidence stays outside strict block inventory.
+    api=load_production_native(root,c,candidate.parent)
+    jax,jp,np=(api[k] for k in ('jax','jp','np'))
+    env=api['env'];model=env.lf0_model_witness;limits=c['limits']
+    ledger=OperationJournal(candidate/'operations.jsonl',1)
+    try:
+        init,collect=make_bound_collector(jax,jp,api['types'],env,ledger)
+        initialize,audit,network=make_production_audit(
+            jax,jp,api['optax'],api['networks'],api['losses'],api['stats'],
+            api['specs'],return_network=True)
+        state=initialize(plan['train_root'],init)
+        jax.block_until_ready(state)
+        h,ir=bind_fresh_initial(np,candidate,plan,plan_receipt,claim_receipt,
+                               ledger,pack(jax,np,state,CAP))
+        state,receipt,report=_candidate_block(jax,jp,np,api['optax'],api['stats'],
+            api['losses'],network,state,root=candidate,header=h,audit_rollout=audit,
+            collect=collect,model=model,limits=limits,operation_events=ledger)
+        need(report['committed'] is False and report['runtime_authorized'] is False,
+             'candidate is not commit')
+        return dict(header=h,initial=ir,candidate=receipt,committed=False,
+                    runtime_authorized=False)
+    finally:
+        ledger.close()
+
+
+def _run_monitored_child(out,argv,*,cwd,environ,sample,deadline_seconds,
+                         interval_seconds,log_cap):
+    """Host process primitive for future supervisor, no native authorization.
+
+    All resource inputs must be bound to the frozen production contract by
+    the future authorized caller. Tests use only synthetic CPU subprocesses.
+    Sample is a blocking bounded callback (GPU query must have its own
+    timeout). Only this child's process group may be terminated.
+    """
+    import selectors
+    import signal
+    import subprocess
+    import time
+    import math
+    need(type(argv) is list and argv and all(type(x) is str for x in argv),
+         'child argv')
+    need(all(type(x) in (int,float) and math.isfinite(x) and x>0
+             for x in (deadline_seconds,interval_seconds)) and
+         type(log_cap) is int and 0<log_cap<=MANIFEST_CAP,'child resource bounds')
+    out=directory(out)
+    need(not any(out.iterdir()),'child namespace must be empty')
+    # Create the claim first, never retry this namespace after any failure.
+    write_packet(out/'dispatch.json',canonical(dict(schema='LF1_HELD_CHILD_1',
+        argv_sha256=sha(canonical(argv)),supervisor_pid=os.getpid(),
+        runtime_authorized=False)),MANIFEST_CAP)
+    p=None;rc=None;error=None;logs=None;samples=0
+    start=time.monotonic();deadline=start+deadline_seconds
+    try:
+        with (out/'worker.log').open('xb') as log,(out/'resource.jsonl').open('xb') as resource:
+            def observe():
+                nonlocal samples
+                need(time.monotonic()<deadline,'child watchdog')
+                row=sample()
+                need(type(row) is dict,'resource sample schema')
+                raw=canonical(dict(elapsed=time.monotonic()-start,sample=row))+b'\n'
+                need(len(raw)<=65536 and resource.tell()+len(raw)<=MANIFEST_CAP,
+                     'resource evidence cap')
+                need(resource.write(raw)==len(raw),'resource evidence write')
+                resource.flush();os.fsync(resource.fileno());samples+=1
+                need(time.monotonic()<deadline,'child watchdog')
+            observe()
+            p=subprocess.Popen(argv,cwd=cwd,env=environ,stdout=subprocess.PIPE,
+                               stderr=subprocess.STDOUT,start_new_session=True)
+            with selectors.DefaultSelector() as sel:
+                sel.register(p.stdout,selectors.EVENT_READ)
+                next_sample=time.monotonic()+interval_seconds
+                while True:
+                    now=time.monotonic()
+                    need(now<deadline,'child watchdog')
+                    if now>=next_sample:
+                        observe();next_sample=time.monotonic()+interval_seconds
+                    if not sel.select(timeout=max(0.,min(.1,deadline-time.monotonic(),
+                                                          next_sample-time.monotonic()))):
+                        continue
+                    raw=os.read(p.stdout.fileno(),65536)
+                    if not raw:break
+                    remaining=log_cap-log.tell()
+                    if remaining>0:
+                        part=raw[:remaining]
+                        need(log.write(part)==len(part),'child log write')
+                        log.flush();os.fsync(log.fileno())
+                    need(len(raw)<=remaining,'child log cap')
+                rc=p.wait(timeout=max(.001,deadline-time.monotonic()))
+                need(rc==0,'child nonzero exit')
+                observe()
+            log.flush();os.fsync(log.fileno())
+    except BaseException as exc:
+        error=type(exc).__name__+': '+str(exc)[:1024]
+    finally:
+        if p is not None:
+            if error is not None or p.poll() is None:
+                try:os.killpg(p.pid,signal.SIGKILL)
+                except ProcessLookupError:pass
+            rc=p.wait()
+            if p.stdout is not None:p.stdout.close()
+        logs={}
+        for name in ('worker.log','resource.jsonl'):
+            path=out/name
+            if path.exists():
+                raw=_stop_log_bytes(path)
+                logs[name]=dict(bytes=len(raw),sha256=sha(raw))
+        report=dict(schema='LF1_HELD_CHILD_RESULT_1',status='STOP' if error else 'CHILD_EXIT_ZERO',
+                    worker_rc=rc,error=error,samples=samples,artifacts=logs,
+                    committed=False,runtime_authorized=False)
+        write_packet(out/'child_result.json',canonical(report),MANIFEST_CAP)
+    return report
+
+
+def production_gpu_sample(contract):
+    """Exact inherited UUID, LF1 frozen memory cap, no occupancy check."""
+    from .native_qualification import validate_contract,gpu_sample
+    from .lf1_p0 import budget
+    c=validate_contract(contract)
+    res=budget(1)['resources']
+    return gpu_sample(dict(gpu_uuid=c['resources']['gpu_uuid'],
+        gpu_total_mib=res['gpu_total_mib'],gpu_used_mib_exclusive=res['gpu_used_mib_exclusive']))

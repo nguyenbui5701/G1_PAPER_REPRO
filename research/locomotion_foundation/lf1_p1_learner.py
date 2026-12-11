@@ -13,7 +13,8 @@ PPO=dict(entropy_cost=0.,discounting=.98,reward_scaling=.1,gae_lambda=.95,
          clipping_epsilon=.2,normalize_advantage=True)
 
 
-def make_production_audit(jax,jp,optax,networks,losses,stats,specs):
+def make_production_audit(jax,jp,optax,networks,losses,stats,specs,*,return_network=False):
+    if type(return_network) is not bool:raise ValueError('network return schema')
     lanes,unroll=LANES,UNROLL
     rollout_shape(lanes,unroll,qualification_only=False)
     network=networks.make_ppo_networks(
@@ -115,4 +116,6 @@ def make_production_audit(jax,jp,optax,networks,losses,stats,specs):
         return dict(environment=env,data=data,collector_key=ck,pre_sgd_measurements_pass=True,
                     committed=False,optimizer_updates=0)
 
+    # Production transaction must use exactly this bound network instance.
+    if return_network:return initialize,audit_rollout,network
     return initialize,audit_rollout

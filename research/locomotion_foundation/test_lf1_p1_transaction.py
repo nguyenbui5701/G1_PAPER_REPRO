@@ -602,3 +602,89 @@ class LF1TransactionTest(unittest.TestCase):
         self.assertEqual(fn.__name__,'load_production_native')
         with self.assertRaisesRegex(RuntimeError,'HELD'):fn(None,None,None)
         with self.assertRaisesRegex(RuntimeError,'HELD'):t.supervise_production(None)
+
+
+    def run_child_fixture(self,out,code,*,deadline=10.,cap=65536,sample=None):
+        import os,sys
+        if sample is None:sample=lambda:dict(fixture=True)
+        # CPU-only Python subprocess, no simulation, CUDA or optimizer imports.
+        return t._run_monitored_child(out,[sys.executable,'-B','-c',code],
+                  cwd=out,environ=dict(os.environ,JAX_PLATFORMS='cpu'),sample=sample,
+                  deadline_seconds=deadline,interval_seconds=.05,log_cap=cap)
+
+    def test_monitored_child_actual_stdout_stderr_and_no_retry(self):
+        import tempfile,json
+        from pathlib import Path
+        with tempfile.TemporaryDirectory() as d:
+            out=Path(d)
+            r=self.run_child_fixture(out,"import sys; print('stdout',flush=True); print('stderr',file=sys.stderr,flush=True)")
+            self.assertEqual(r['status'],'CHILD_EXIT_ZERO')
+            self.assertEqual(r['worker_rc'],0)
+            self.assertGreaterEqual(r['samples'],2)
+            self.assertFalse(r['committed'])
+            raw=(out/'worker.log').read_bytes()
+            self.assertEqual(raw,b'stdout\nstderr\n')
+            self.assertEqual(r['artifacts']['worker.log'],dict(bytes=len(raw),sha256=t.sha(raw)))
+            self.assertEqual(json.loads((out/'child_result.json').read_bytes()),r)
+            with self.assertRaises(ValueError):self.run_child_fixture(out,"raise SystemExit(0)")
+
+    def test_monitored_child_nonzero_and_bounded_log(self):
+        import tempfile
+        from pathlib import Path
+        with tempfile.TemporaryDirectory() as d:
+            out=Path(d)
+            r=self.run_child_fixture(out,"print('failure',flush=True); raise SystemExit(7)")
+            self.assertEqual(r['status'],'STOP')
+            self.assertEqual(r['worker_rc'],7)
+            self.assertIn('nonzero exit',r['error'])
+            self.assertEqual((out/'worker.log').read_bytes(),b'failure\n')
+        with tempfile.TemporaryDirectory() as d:
+            out=Path(d)
+            r=self.run_child_fixture(out,"print('x'*1000,flush=True)",cap=32)
+            self.assertEqual(r['status'],'STOP')
+            self.assertIn('child log cap',r['error'])
+            self.assertEqual((out/'worker.log').stat().st_size,32)
+
+    def test_monitored_child_watchdog_terminates_own_worker(self):
+        import tempfile
+        from pathlib import Path
+        with tempfile.TemporaryDirectory() as d:
+            out=Path(d)
+            r=self.run_child_fixture(out,"import time; time.sleep(30)",deadline=.3)
+            self.assertEqual(r['status'],'STOP')
+            self.assertIn('watchdog',r['error'])
+            self.assertIsNotNone(r['worker_rc'])
+            self.assertNotEqual(r['worker_rc'],0)
+
+    def test_monitored_child_sample_failure_prevents_dispatch(self):
+        import tempfile
+        from pathlib import Path
+        def fail():raise ValueError('fixture GPU cap')
+        with tempfile.TemporaryDirectory() as d:
+            out=Path(d)
+            r=self.run_child_fixture(out,"raise SystemExit(0)",sample=fail)
+            self.assertEqual(r['status'],'STOP')
+            self.assertIn('fixture GPU cap',r['error'])
+            self.assertIsNone(r['worker_rc'])
+            self.assertEqual(r['samples'],0)
+            self.assertTrue((out/'dispatch.json').is_file())
+
+    def test_fresh_worker_same_network_source_and_hard_hold(self):
+        import ast,inspect
+        from .lf1_p1_learner import make_production_audit
+        text=inspect.getsource(t._fresh_worker_candidate)
+        node=ast.parse(text).body[0]
+        self.assertEqual(node.body[1].value.func.id,'require_production_authority')
+        self.assertIn('return_network=True',text)
+        self.assertIn("api['losses'],network,state",text)
+        self.assertIn('return initialize,audit_rollout,network',inspect.getsource(make_production_audit))
+        with self.assertRaisesRegex(RuntimeError,'HELD'):t._fresh_worker_candidate(None,None,None,None)
+        with self.assertRaisesRegex(RuntimeError,'HELD'):t.load_production_native(None,None,None)
+
+    def test_production_gpu_sample_binds_frozen_lf1_cap(self):
+        from unittest.mock import patch
+        from . import native_qualification as nq
+        c=dict(resources=dict(gpu_uuid='GPU-fixture'))
+        with patch.object(nq,'validate_contract',return_value=c),patch.object(nq,'gpu_sample',return_value={'fixture':True}) as sample:
+            self.assertEqual(t.production_gpu_sample(c),{'fixture':True})
+            sample.assert_called_once_with(dict(gpu_uuid='GPU-fixture',gpu_total_mib=12288,gpu_used_mib_exclusive=11673))
