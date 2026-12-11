@@ -301,6 +301,8 @@ class R4RuntimeTest(unittest.TestCase):
                            independent=v,matched=v,stacked=v) for key,n in [('N4',512),('N5',262144)]}
         for row in archived.values():row['pass']=row.pop('pass_')
         lines=[b'R4_ADMISSION_PLAN '+c(p),b'R4_ADMISSION_PROPOSAL '+c(r.proposal()),
+               b'R4_PRIOR_STOP_REFERENCE '+c(r.prior_stop_receipt()),
+               b'R4_HISTORICAL_TYPED_READBACK '+c(r.typed_readback_receipt()),
                b'Ran 400 tests in 1.0s',b'OK',
                b'LF0_STATIC_ADMISSION_PASS '+c(dict(source_head=p['source'],source_tree=p['tree'],
                    contract_sha256=r.CONTRACT_SHA,focused_count=400)),
@@ -314,7 +316,9 @@ class R4RuntimeTest(unittest.TestCase):
             for changed in (log.replace(b'TEE_RC=0',b'TEE_RC=1'),
                             log.replace(b'Ran 400',b'Ran 399'),
                             log+lines[0]+b'\n',
-                            log.replace(b'"rows":512',b'"rows":511')):
+                            log.replace(b'"rows":512',b'"rows":511'),
+                            log.replace(b'"leaves":366',b'"leaves":365'),
+                            log.replace(b'"reservation_consumed":true',b'"reservation_consumed":false')):
                 with self.assertRaises(ValueError):r.static_review('.',changed,p)
 
     def test_held_loader_and_entrypoints(self):

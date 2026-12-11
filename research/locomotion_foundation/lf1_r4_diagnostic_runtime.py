@@ -78,6 +78,19 @@ def prior_stop_metadata(root):
     return extra
 
 
+def prior_stop_receipt():
+    return dict(files=21,metadata=9,prior_stop_sha256=PRIOR_STOP_SHA,
+                prior_capture_sha256=PRIOR_CAPTURE_SHA,reservation_consumed=True,
+                retry_allowed=False,runtime_authorized=False)
+
+
+def typed_readback_receipt():
+    return dict(lanes=list(b.LANE_DIGESTS),leaves=366,
+                lane_digests={str(k):v for k,v in b.LANE_DIGESTS.items()},
+                dynamic_leaf_identity=True,solver_niter_scalar=True,
+                actual_mjx_template_verified=False,runtime_authorized=False)
+
+
 def serial_scope(census):
     """Bind the actual accepted census, not a permission or full-batch replay."""
     need(b.sha(b.canon(census))==BATCH_CENSUS_SHA,'historical batch census drift')
@@ -134,6 +147,8 @@ def static_review(root,log,plan):
         return v
     need(one('R4_ADMISSION_PLAN ')==plan,'R4 static plan')
     need(one('R4_ADMISSION_PROPOSAL ')==proposal(),'R4 static proposal')
+    need(one('R4_PRIOR_STOP_REFERENCE ')==prior_stop_receipt(),'R4 prior STOP static reference')
+    need(one('R4_HISTORICAL_TYPED_READBACK ')==typed_readback_receipt(),'R4 historical typed CPU readback')
     count=gradient_test_inventory(root,log)
     need(count>0 and sum(bool(re.fullmatch(r'Ran '+str(count)+r' tests? in [0-9.]+s',s))
          for s in lines)==1 and lines.count('OK')==1,'R4 static test result')
