@@ -11,6 +11,40 @@ def density_terms(np,raw,logits):
     need(np.isfinite(terms).all(),'density nonfinite')
     return terms
 
+def density_float32_screen(np,raw,logits):
+    """NumPy FP32 arithmetic screen only; not a JAX/CUDA density witness."""
+    z=np.asarray(raw,np.float32);x=np.asarray(logits,np.float32)
+    need(x.shape[:-1]==z.shape[:-1] and x.shape[-1]==2*z.shape[-1] and np.isfinite(x).all() and np.isfinite(z).all(),'FP32 density schema')
+    mu,s=np.split(x,2,axis=-1);sigma=np.logaddexp(np.float32(0),s)+np.float32(.001)
+    residual=(z-mu)/sigma
+    terms=-np.float32(.5)*residual*residual-np.float32(.5)*np.log(np.float32(2*np.pi))-np.log(sigma)-np.float32(2)*(np.log(np.float32(2))-z-np.logaddexp(np.float32(0),-np.float32(2)*z))
+    result=terms.sum(axis=-1,dtype=np.float32)
+    need(result.dtype==np.float32 and np.isfinite(result).all(),'FP32 density nonfinite')
+    return result
+
+
+def projection_screen(np,target,lower,upper):
+    """Held FP32 representability screen; no installed mapping or safety claim."""
+    target,lo,hi=(np.asarray(a,np.float64) for a in (target,lower,upper))
+    need(target.ndim==2 and target.shape==lo.shape==hi.shape and all(np.isfinite(a).all() for a in (target,lo,hi)),'projection schema')
+    with np.errstate(over='raise',invalid='raise'):
+        l=lo.astype(np.float32);h=hi.astype(np.float32)
+        l=np.where(l.astype(np.float64)<lo,np.nextafter(l,np.float32(np.inf)),l)
+        h=np.where(h.astype(np.float64)>hi,np.nextafter(h,np.float32(-np.inf)),h)
+        exact=lo<=hi
+        representable=exact&(l<=h)&np.isfinite(l)&np.isfinite(h)
+        target32=np.minimum(np.maximum(target.astype(np.float32),l),h)
+    p=target32.astype(np.float64)
+    need(np.all(~representable|((p>=lo)&(p<=hi))),'projection outside analytic envelope')
+    delta=np.where(representable,np.abs(p-target),0.)
+    ideal=np.minimum(np.maximum(target,lo),hi)
+    ideal_delta=np.where(exact,np.abs(ideal-target),0.)
+    return dict(exact_infeasible=(~exact).sum(axis=0),fp32_infeasible=(exact&~representable).sum(axis=0),
+                changed=(representable&(p!=target)).sum(axis=0),representable=representable.sum(axis=0),
+                abs_delta_sum=delta.sum(axis=0),abs_delta_max=delta.max(axis=0,initial=0.),
+                ideal_delta_sum=ideal_delta.sum(axis=0),ideal_delta_max=ideal_delta.max(axis=0,initial=0.))
+
+
 def actor_candidate(np,weights,obs,*,round_layers):
     """Same parameters/formulas, float64 accumulation. Optional float32
     materialization after normalization, affine and Swish. Counterfactual only.
@@ -55,7 +89,7 @@ def envelope(np,model,q,v,target):
     lo=np.where((q<=j[:,0])|(predicted<=j[:,0]),np.maximum(lo,q),lo)
     feasible=lo<=hi
     proposal=np.where(feasible,np.minimum(np.maximum(target,lo),hi),np.nan)
-    return dict(feasible=feasible,proposal=proposal,position_excess=(q<j[:,0])|(q>j[:,1]),
+    return dict(feasible=feasible,proposal=proposal,lower=lo,upper=hi,position_excess=(q<j[:,0])|(q>j[:,1]),
                 outward_risk=(predicted<j[:,0])|(predicted>j[:,1]),
                 force_excess=(gain*(target-q)<f[:,0])|(gain*(target-q)>f[:,1]))
 
@@ -87,7 +121,7 @@ def analyze(root):
         raw_action=b['raw'].reshape(-1,29);obs=b['obs'].reshape(-1,103);native=b['delivered'].reshape(-1)
         actual=l['delivered'].reshape(-1,58)
         peaks={'float64_actor':0.,'rounded_layers_vs_float64':0.,'stored_logits_density':0.}
-        violations=0;row=None
+        violations=0;fp32_screen_violations=0;fp32_screen_max=0.;fp32_density_delta_max=0.;row=None
         for i in range(0,len(obs),8192):
             sl=slice(i,i+8192)
             ref=actor_candidate(np,weights,obs[sl],round_layers=False)
@@ -98,30 +132,41 @@ def analyze(root):
             for k,x in (('float64_actor',abs(r-native[sl])),('rounded_layers_vs_float64',abs(h-r)),('stored_logits_density',abs(d-native[sl]))):
                 peaks[k]=max(peaks[k],float(x.max()))
             violations+=int(np.count_nonzero(abs(h-r)>c['limits']['logprob_abs']))
+            fp32=density_float32_screen(np,raw_action[sl],alt).astype(np.float64)
+            fp32_screen_max=max(fp32_screen_max,float(abs(fp32-r).max()))
+            fp32_density_delta_max=max(fp32_density_delta_max,float(abs(fp32-h).max()))
+            fp32_screen_violations+=int(np.count_nonzero(abs(fp32-r)>c['limits']['logprob_abs']))
             if i<=65606<i+8192:
-                j=65606-i;row=dict(native=float(native[65606]),ref=float(r[j]),density=float(d[j]),rounded_candidate=float(h[j]),actor_delta=float(r[j]-d[j]),density_delta=float(d[j]-native[65606]))
+                j=65606-i;row=dict(native=float(native[65606]),ref=float(r[j]),density=float(d[j]),rounded_candidate=float(h[j]),numpy_fp32_density_candidate=float(fp32[j]),actor_delta=float(r[j]-d[j]),density_delta=float(d[j]-native[65606]))
         need(row is not None and abs(row['actor_delta']-(-.00011801076892936635))<1e-10,'failed row diagnostic identity')
         del weights,b,l,raw_action,obs,native,actual
         previous=None;counts={k:[0]*29 for k in ('position_excess','outward_risk','force_excess','infeasible','target_changed')}
-        compared=0
+        compared=0;projection={}
         for t in range(32):
             p=packet('tick_%02d.leaf'%t)
             if previous is not None:
                 q,v,closed=previous;keep=~closed
                 result=envelope(np,model,q[keep],v[keep],p['lf0_target'][keep])
                 compared+=int(keep.sum())
+                screen=projection_screen(np,p['lf0_target'][keep],result['lower'],result['upper'])
+                for k,x in screen.items():
+                    projection[k]=x if k not in projection else (np.maximum(projection[k],x) if k.endswith('_max') else projection[k]+x)
                 flags={k:result[k] for k in ('position_excess','outward_risk','force_excess')}
                 flags['infeasible']=~result['feasible']
                 flags['target_changed']=result['feasible']&(result['proposal']!=p['lf0_target'][keep])
                 for k,x in flags.items():counts[k]=[int(a+b) for a,b in zip(counts[k],x.sum(axis=0))]
             previous=(p['endpoint_qpos'],p['endpoint_qvel'],p['lf0_closed'])
+        need(compared>0 and np.all(projection['representable']+projection['exact_infeasible']+projection['fp32_infeasible']==compared),'projection conservation')
+        projection={k:x.tolist() for k,x in projection.items()}
         warning=gradient_warning_attribution(a.get('slot/monitor/worker.log'))
         return dict(schema='LF1_R3_HELD_RESEARCH_1',archive=verified,
                     original_pre_sgd_pass=False,independent_compact_report_match=True,
                     numerical=dict(peaks=peaks,failed_row=row,rounded_candidate_violations=violations,rows=262144,
+                                   numpy_fp32_screen=dict(max_vs_float64=fp32_screen_max,max_density_delta=fp32_density_delta_max,
+                                                          violations=fp32_screen_violations,native_equivalent=False),
                                    actual_candidate_behavior_verified=False),
                     counterfactual=dict(compared_adjacent_nonreset_rows=compared,counts_by_joint=counts,
-                        joints=[r['name'] for r in model['rows']],dynamics_guarantee=False,action_mapping_approved=False),
+                        joints=[r['name'] for r in model['rows']],fp32_projection_by_joint=projection,dynamics_guarantee=False,action_mapping_approved=False),
                     warnings=warning,physical_measurement_validity=True,physical_safety_qualified=False,
                     scientific_acceptance=False,numerical_approved=False,production_admission=False,
                     runtime_authorized=False,zero_native=True,zero_backward=True,zero_sgd=True)

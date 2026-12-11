@@ -2,7 +2,7 @@ import unittest,tempfile,io,hashlib,zipfile
 from pathlib import Path
 from unittest.mock import patch
 import numpy as np
-from .lf1_r3_research import density_terms,envelope,actor_candidate
+from .lf1_r3_research import density_terms,envelope,actor_candidate,projection_screen,density_float32_screen
 from .lf1_r3_archive import parse_manifest,safe_path,stream,LEAVES,R2Archive,sha,SLOT,P
 
 class R3ResearchTest(unittest.TestCase):
@@ -74,3 +74,31 @@ class R3ResearchTest(unittest.TestCase):
     def test_packet_receipt_mutation(self):
         from .lf1_p1 import packet_decode
         with self.assertRaises(ValueError):packet_decode(np,b'abc',dict(bytes=3,sha256='0'*64))
+
+    def test_projection_inward_rounding(self):
+        lo=np.array([[.1]]);hi=np.array([[.2]])
+        r=projection_screen(np,[[.3]],lo,hi)
+        self.assertEqual(r['representable'][0],1)
+        self.assertEqual(r['changed'][0],1)
+        self.assertGreater(r['abs_delta_max'][0],.1-1e-15)
+        self.assertAlmostEqual(r['ideal_delta_max'][0],.1)
+    def test_projection_empty_float32_interval(self):
+        a=float(np.float32(1));b=float(np.nextafter(np.float32(1),np.float32(2)))
+        r=projection_screen(np,[[a,a]],[[a+(b-a)/4,b]],[[a+3*(b-a)/4,a]])
+        np.testing.assert_array_equal(r['exact_infeasible'],[0,1])
+        np.testing.assert_array_equal(r['fp32_infeasible'],[1,0])
+        np.testing.assert_array_equal(r['representable'],[0,0])
+        np.testing.assert_array_equal(r['abs_delta_sum'],[0,0])
+    def test_projection_counts_and_empty_batch(self):
+        r=projection_screen(np,[[0.,2.],[.5,-2.]],[[0.,-1.],[0.,-1.]],[[1.,1.],[1.,1.]])
+        np.testing.assert_array_equal(r['changed'],[0,2])
+        np.testing.assert_array_equal(r['abs_delta_sum'],[0,2])
+        z=np.empty((0,2));r=projection_screen(np,z,z,z)
+        np.testing.assert_array_equal(r['abs_delta_max'],[0,0])
+        with self.assertRaises(ValueError):projection_screen(np,[[np.nan]],[[0]],[[1]])
+    def test_density_float32_screen(self):
+        z=np.array([[0.]],np.float32);x=np.array([[0.,0.]],np.float32)
+        y=density_float32_screen(np,z,x)
+        self.assertEqual(y.dtype,np.float32)
+        self.assertAlmostEqual(float(y[0]),float(-.5*np.log(2*np.pi)-np.log(np.log(2)+.001)),places=6)
+        with self.assertRaises(ValueError):density_float32_screen(np,z,[[np.inf,0]])
