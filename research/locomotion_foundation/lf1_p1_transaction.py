@@ -1847,6 +1847,11 @@ def gradient_fixture(jax,jp,types,network,params,normalizer):
          'state_extras':{'truncation':truncated.astype(jp.float32)}})
 
 
+def require_gradient_authority():
+    """No issued Owner credential. Never inherit production authorization."""
+    raise RuntimeError('LF1 gradient HELD: no authenticated one-use Owner grant')
+
+
 def _gradient_feasibility_candidate(api,out):
     """Held synthetic CUDA backward probe; no Adam, no training credit.
 
@@ -1854,7 +1859,7 @@ def _gradient_feasibility_candidate(api,out):
     external resource monitor. Python warnings are captured; process/XLA
     stderr remains the supervisor's responsibility. Not a numerical GO.
     """
-    require_production_authority()
+    require_gradient_authority()
     import warnings,time
     from .lf1_p1_learner import make_production_network
     jax,jp,np=(api[k] for k in ('jax','jp','np'))
@@ -1944,7 +1949,7 @@ def load_gradient_only(root):
 
     Future qualification authority must be separate from production authority.
     """
-    require_production_authority()
+    require_gradient_authority()
     gradient_dependency_inventory(root)
     nvcc=apply_lf1_nvcc_compat(root)
     import jax
@@ -2230,14 +2235,51 @@ def gradient_qualification_plan(source,tree,static_receipt):
 
 
 def _gradient_claim(plan):
-    need(type(plan) is dict and plan==gradient_qualification_plan(
-        plan['source'],plan['tree'],plan['static_receipt']),'gradient plan identity')
+    need(type(plan) is dict and canonical(plan)==canonical(gradient_qualification_plan(
+        plan['source'],plan['tree'],plan['static_receipt'])),'gradient plan identity')
     return dict(schema='LF1_P1_GRADIENT_CLAIM_HELD_1',plan_sha256=sha(canonical(plan)),
                 reserved_backward=1,optimizer_updates=0,native_resets=0,integrations=0,
                 runtime_authorized=False)
 
 
-def gradient_supervisor_preflight(root,plan,*,log,receipt,manifest_raw,expected_count):
+def verify_gradient_static(log):
+    pin=verify_optimizer_static_log(log)
+    for tag,value in [(b'LF1_OPTAX_PIN_MATCH ',pin),
+                      (b'LF1_OPTAX_CPU_PIN_PASS ',dict(backend='cpu',jax='0.4.35',jaxlib='0.4.35'))]:
+        need([x for x in log.splitlines() if x.startswith(tag)]==[tag+canonical(value)],
+             'gradient static pin marker')
+    return pin
+
+
+def gradient_git_edges(root,plan,static,manifest_sha256):
+    """Check content and ancestry only. Local Git cannot prove Owner consent."""
+    from .native_qualification import git
+    _gradient_claim(plan)
+    def rev(ref):return git(root,'rev-parse','--verify',ref).decode().strip()
+    head=rev('HEAD')
+    seal=rev(head+'^')
+    source=plan['source']
+    need(rev(source+'^{tree}')==plan['tree'],'gradient source tree')
+    body=dict(schema='LF1_GRADIENT_SEAL_1',plan_sha256=sha(canonical(plan)),
+              static=static,manifest_sha256=manifest_sha256,optax_sha256=OPTAX_CANDIDATE_SHA)
+    grant=dict(schema='LF1_GRADIENT_OWNER_ONCE_1',seal_commit=seal,
+               seal_sha256=sha(canonical(body)),plan_sha256=sha(canonical(plan)),
+               scope='SYNTHETIC_RESOURCE_ONLY',backward_cap=1,optimizer_updates=0,
+               integrations=0,native_resets=0,production_admission=False)
+    for parent,child,name,value in [(source,seal,'STATIC_SEAL',body),(seal,head,'OWNER_ONCE',grant)]:
+        path='docs/research_rules/LF1_GRADIENT_'+name+'.json'
+        need(git(root,'rev-list','--parents','-n','1',child).decode().split()==[child,parent]
+             and git(root,'diff','--no-renames','--name-status',parent,child,'--')==
+             ('A\t'+path+'\n').encode(),'gradient exclusive Git edge')
+        need(git(root,'ls-tree',child,'--',path).startswith(b'100644 blob ')
+             and git(root,'show',child+':'+path)==canonical(value)
+             and _stop_log_bytes(Path(root)/path)==canonical(value),'gradient Git evidence')
+    checkout=fresh_stage_plan(head,rev(head+'^{tree}'),plan['static_receipt'])
+    return canonical_evidence_parent(root,checkout),head
+
+
+def gradient_supervisor_preflight(root,plan,*,log,receipt,manifest_raw,expected_count,
+                                  inspect_edges=False):
     """Read-only qualification preflight, never consumes production lineage."""
     _gradient_claim(plan)
     need(type(manifest_raw) is bytes and manifest_raw==
@@ -2245,12 +2287,16 @@ def gradient_supervisor_preflight(root,plan,*,log,receipt,manifest_raw,expected_
          'gradient static manifest')
     fresh=fresh_stage_plan(plan['source'],plan['tree'],plan['static_receipt'])
     static=verify_static_identity(log,receipt,fresh,expected_count)
-    parent=canonical_evidence_parent(root,fresh)
+    pin=verify_gradient_static(log)
+    if inspect_edges:
+        parent,head=gradient_git_edges(root,plan,static,sha(manifest_raw))
+    else:
+        parent,head=canonical_evidence_parent(root,fresh),None
     slot=parent/('lf1_gradient_'+plan['lineage'])
     try:slot.lstat()
     except FileNotFoundError:pass
     else:raise ValueError('gradient lineage already reserved')
-    return dict(static=static,plan_sha256=sha(canonical(plan)),evidence_parent=str(parent),
+    return dict(static=static,optimizer=pin,edge_head=head,plan_sha256=sha(canonical(plan)),evidence_parent=str(parent),
                 manifest_sha256=sha(manifest_raw),owner_authority_verified=False,
                 dispatched=False,runtime_authorized=False)
 
@@ -2298,10 +2344,119 @@ def gradient_warning_attribution(raw):
                 runtime_authorized=False)
 
 
-def supervise_gradient_only(root):
-    """Separate future supervisor, no authority and no dispatch."""
-    require_production_authority()
-    raise AssertionError('unreachable: gradient qualification authority not installed')
+def read_gradient_monitor(out,argv,contract,dispatch_sha,child_sha):
+    """Rebuild a zero-exit report from independently bound process files."""
+    out=directory(out)
+    need({p.name for p in out.iterdir()}=={'dispatch.json','worker.log','resource.jsonl',
+         'child_result.json'},'gradient process inventory')
+    dispatch=_stop_log_bytes(out/'dispatch.json')
+    d=json.loads(dispatch)
+    need(sha(dispatch)==dispatch_sha and type(d['supervisor_pid']) is int and d['supervisor_pid']>0
+         and dispatch==canonical(dict(schema='LF1_HELD_CHILD_1',argv_sha256=sha(canonical(argv)),
+         supervisor_pid=d['supervisor_pid'],runtime_authorized=False)),'gradient dispatch identity')
+    artifacts={}
+    for name in ('resource.jsonl','worker.log'):
+        raw=_stop_log_bytes(out/name)
+        artifacts[name]=dict(bytes=len(raw),sha256=sha(raw))
+        if name=='resource.jsonl':resources=gradient_resource_reader(raw,contract)
+        else:warnings=gradient_warning_attribution(raw)
+    child=_stop_log_bytes(out/'child_result.json')
+    need(sha(child)==child_sha and child==canonical(dict(schema='LF1_HELD_CHILD_RESULT_2',
+         status='CHILD_EXIT_ZERO',worker_rc=0,error=None,samples=resources['samples'],
+         artifacts=artifacts,group_quiescent=True,cleanup_error=None,committed=False,
+         runtime_authorized=False)),'gradient child exit/evidence')
+    return dict(dispatch_sha256=dispatch_sha,child_sha256=child_sha,resources=resources,
+                warnings=warnings,runtime_authorized=False)
+
+
+def gradient_terminal_candidate(parent,plan,argv,contract,api,exit_receipt):
+    """Post-exit CPU review only. Never import CUDA or run another backward."""
+    from .lf1_p1_learner import make_production_network,scientific_parameter_template
+    claim=_gradient_claim(plan)
+    slot=directory(directory(parent)/('lf1_gradient_'+plan['lineage']))
+    need(_stop_log_bytes(slot/'claim.json')==canonical(claim)
+         and _stop_log_bytes(slot/'plan.json')==canonical(plan),'gradient terminal plan')
+    worker=_stop_log_bytes(slot/'worker_once.json')
+    pid=json.loads(worker)['pid']
+    need(type(pid) is int and pid>0 and worker==canonical(dict(pid=pid,
+         dispatch=sha(_stop_log_bytes(directory(slot/'monitor')/'dispatch.json')),
+         plan_sha256=claim['plan_sha256'])),'gradient worker identity')
+    record=read_packet(slot/'exit.json',exit_receipt,MANIFEST_CAP)
+    ex=json.loads(record)
+    need(set(ex)=={'plan_sha256','dispatch','child','result','worker','preflight'}
+         and ex['worker']==sha(worker) and ex['preflight']==sha(_stop_log_bytes(slot/'preflight.json'))
+         and record==canonical(ex)
+         and ex['plan_sha256']==claim['plan_sha256'],'gradient exit identity')
+    monitor=read_gradient_monitor(slot/'monitor',argv,contract,ex['dispatch'],ex['child'])
+    jax,jp=api['jax'],api['jp']
+    need(jax.default_backend()=='cpu' and not jax.config.jax_enable_x64,'gradient reader CPU only')
+    net=make_production_network(jax,jp,api['networks'],api['stats'])
+    template=scientific_parameter_template(jax,jp,net,api['losses'],api['stats'],api['specs'])
+    probe=read_gradient_probe(jax,api['np'],api['types'],slot/'candidate',ex['result'],template)
+    return dict(schema='LF1_GRADIENT_REVIEW_1',exit_sha256=sha(record),monitor=monitor,
+                probe=probe,review_required=True,retry_allowed=False,resource_qualified=False,
+                numerical_approved=False,runtime_authorized=False,committed_training_transitions=0)
+
+
+def _gradient_worker():
+    """Reserved worker route. No path or Python payload supplied by the caller."""
+    root=Path.cwd()
+    plan,evidence=require_gradient_authority()
+    claim=_gradient_claim(plan)
+    parent,head=gradient_git_edges(root,plan,evidence['static'],evidence['manifest_sha256'])
+    need(evidence['owner_authority_verified'] is True and head==evidence['edge_head']
+         and evidence['plan_sha256']==claim['plan_sha256'],'gradient worker admission')
+    slot=directory(parent/('lf1_gradient_'+plan['lineage']))
+    need(_stop_log_bytes(slot/'plan.json')==canonical(plan)
+         and _stop_log_bytes(slot/'claim.json')==canonical(claim)
+         and _stop_log_bytes(slot/'preflight.json')==canonical(evidence),'gradient worker reservation')
+    dispatch=_stop_log_bytes(directory(slot/'monitor')/'dispatch.json')
+    need(dispatch==canonical(dict(schema='LF1_HELD_CHILD_1',supervisor_pid=os.getppid(),
+         argv_sha256=sha(canonical(_gradient_argv())),runtime_authorized=False)),
+         'gradient worker parent')
+    write_packet(slot/'worker_once.json',canonical(dict(pid=os.getpid(),dispatch=sha(dispatch),
+                 plan_sha256=claim['plan_sha256'])),MANIFEST_CAP)
+    return _gradient_feasibility_candidate(load_gradient_only(root),directory(slot/'candidate'))
+
+
+def _gradient_argv():
+    import sys
+    return [sys.executable,'-B','-c',
+            'from research.locomotion_foundation.lf1_p1_transaction import _gradient_worker; _gradient_worker()']
+
+
+def supervise_gradient_only(root,plan=None,**evidence):
+    """Held orchestration. Never accept an external command, sampler or grant flag."""
+    from .native_qualification import CONTRACT,validate_contract
+    approved,verified=require_gradient_authority()
+    pre=gradient_supervisor_preflight(root,plan,inspect_edges=True,**evidence)
+    need(canonical(plan)==canonical(approved) and verified.get('owner_authority_verified') is True
+         and canonical(verified)==canonical(dict(pre,owner_authority_verified=True)),
+         'gradient Owner authentication absent')
+    gradient_dependency_inventory(root)
+    contract=validate_contract(json.loads((Path(root)/CONTRACT).read_bytes()))
+    parent=Path(pre['evidence_parent'])
+    candidate,_,_=reserve_gradient_qualification(parent,plan)
+    slot=candidate.parent
+    monitor=_exclusive_directory(slot/'monitor')
+    write_packet(slot/'preflight.json',canonical(verified),MANIFEST_CAP)
+    argv=_gradient_argv()
+    res=plan['resources']
+    child=_run_monitored_child(monitor,argv,cwd=root,environ=dict(os.environ),
+          sample=lambda:production_gpu_sample(contract),deadline_seconds=res['rollout_deadline_seconds'],
+          interval_seconds=res['sample_interval_seconds'],log_cap=res['log_bytes'])
+    need(child['group_quiescent'] is True or (child['group_quiescent'] is None and
+         child['worker_rc'] is None and child['status']=='STOP'),'gradient quiescence unproven')
+    if child['status']!='CHILD_EXIT_ZERO':
+        write_packet(slot/'stop.json',canonical(gradient_stop_accounting(parent,plan)),MANIFEST_CAP)
+        raise ValueError('gradient worker STOP')
+    raw=_stop_log_bytes(candidate/'gradient_result.json')
+    exit_record=dict(plan_sha256=pre['plan_sha256'],child=sha(canonical(child)),
+                     worker=sha(_stop_log_bytes(slot/'worker_once.json')),preflight=sha(canonical(verified)),
+                     dispatch=sha(_stop_log_bytes(monitor/'dispatch.json')),
+                     result=dict(bytes=len(raw),sha256=sha(raw)))
+    read_gradient_monitor(monitor,argv,contract,exit_record['dispatch'],exit_record['child'])
+    return write_packet(slot/'exit.json',canonical(exit_record),MANIFEST_CAP)
 
 
 def production_gpu_sample(contract):

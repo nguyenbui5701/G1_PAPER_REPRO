@@ -1073,7 +1073,11 @@ class LF1TransactionTest(unittest.TestCase):
         raw=(t.sha(log)+'  static.log\n'+t.sha(receipt)+'  static.receipt\n').encode()
         with tempfile.TemporaryDirectory() as d:
             parent=Path(d)
-            with patch.object(t,'canonical_evidence_parent',return_value=parent):
+            with self.assertRaisesRegex(ValueError,'Optax candidate marker'):
+                t.gradient_supervisor_preflight(parent,plan,log=log,receipt=receipt,
+                        manifest_raw=raw,expected_count=1)
+            with patch.object(t,'canonical_evidence_parent',return_value=parent), \
+                 patch.object(t,'verify_gradient_static',return_value={}):
                 report=t.gradient_supervisor_preflight(parent,plan,log=log,receipt=receipt,
                         manifest_raw=raw,expected_count=1)
                 self.assertFalse(report['dispatched'])
@@ -1172,3 +1176,135 @@ class LF1TransactionTest(unittest.TestCase):
             self.assertTrue(report['begin_bytes_present'])
             self.assertIsNone(report['actual_backward_completed'])
             self.assertEqual(report['committed_training_transitions'],0)
+
+    def test_gradient_pin_markers_and_typed_plan(self):
+        from unittest.mock import patch
+        plan=t.gradient_qualification_plan('1'*40,'2'*40,'3'*64)
+        for k in ('backward_cap','integrations','runtime_authorized'):
+            with self.assertRaises(ValueError):
+                t._gradient_claim(dict(plan,**{k:True if k=='backward_cap' else 0 if k=='runtime_authorized' else False}))
+        pin=dict(source_identity_matched=True)
+        a=b'LF1_OPTAX_PIN_MATCH '+t.canonical(pin)+b'\n'
+        b=b'LF1_OPTAX_CPU_PIN_PASS '+t.canonical(dict(backend='cpu',jax='0.4.35',jaxlib='0.4.35'))+b'\n'
+        with patch.object(t,'verify_optimizer_static_log',return_value=pin):
+            self.assertEqual(t.verify_gradient_static(a+b),pin)
+            for bad in (a,b,a+a+b,a+b+b,a+b.replace(b'cpu',b'gpu')):
+                with self.assertRaises(ValueError):t.verify_gradient_static(bad)
+
+    def test_gradient_monitor_cpu_replay_and_tamper(self):
+        import tempfile,sys,os
+        from pathlib import Path
+        from unittest.mock import patch
+        from . import native_qualification as nq
+        contract={'resources':{'gpu_uuid':'GPU-test'}}
+        argv=[sys.executable,'-B','-c','print("warning overflow")']
+        with tempfile.TemporaryDirectory() as d,patch.object(nq,'validate_contract',return_value=contract):
+            out=Path(d)
+            report=t._run_monitored_child(out,argv,cwd=out,environ=dict(os.environ),
+                sample=lambda:dict(uuid='GPU-test',total_mib=12288,used_mib=500),
+                deadline_seconds=10,interval_seconds=.1,log_cap=65536)
+            dispatch=t.sha((out/'dispatch.json').read_bytes())
+            def read(args=argv):
+                return t.read_gradient_monitor(out,args,contract,dispatch,t.sha(t.canonical(report)))
+            self.assertEqual(read()['warnings']['categories']['overflow'],1)
+            with self.assertRaises(ValueError):read(argv+['extra'])
+            for name in ('worker.log','child_result.json','dispatch.json','resource.jsonl'):
+                path=out/name
+                raw=path.read_bytes()
+                path.write_bytes(raw+b'\n')
+                with self.assertRaises(ValueError):read()
+                path.write_bytes(raw)
+            report['group_quiescent']=False
+            (out/'child_result.json').write_bytes(t.canonical(report))
+            with self.assertRaises(ValueError):read()
+
+    def test_gradient_authority_isolated_and_terminal_requires_exit(self):
+        import tempfile
+        from pathlib import Path
+        from unittest.mock import patch
+        plan=t.gradient_qualification_plan('1'*40,'2'*40,'3'*64)
+        with tempfile.TemporaryDirectory() as d,patch.object(t,'require_production_authority',return_value=None):
+            parent=Path(d)
+            with self.assertRaisesRegex(RuntimeError,'gradient HELD'):t.supervise_gradient_only(parent,plan)
+            with self.assertRaisesRegex(RuntimeError,'gradient HELD'):t._gradient_worker()
+            self.assertFalse(any(parent.iterdir()))
+            candidate,_,_=t.reserve_gradient_qualification(parent,plan)
+            with self.assertRaises(FileNotFoundError):t.gradient_terminal_candidate(parent,plan,[],{},None,None)
+            (candidate.parent/'claim.json').write_bytes(b'{}')
+            with self.assertRaisesRegex(ValueError,'terminal plan'):
+                t.gradient_terminal_candidate(parent,plan,[],{},None,None)
+
+    def test_gradient_git_edges_exclusive_additions(self):
+        import tempfile,subprocess
+        from pathlib import Path
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d)
+            def git(*args):
+                return subprocess.check_output(['git','-c','user.name=Fixture','-c',
+                    'user.email=fixture@example.invalid','-c','commit.gpgsign=false',*args],cwd=root).decode().strip()
+            git('init','-q')
+            git('commit','-qm','fixture','--allow-empty')
+            plan=t.gradient_qualification_plan(git('rev-parse','HEAD'),git('rev-parse','HEAD^{tree}'),'3'*64)
+            base=root/'docs/research_rules'
+            base.mkdir(parents=True)
+            digest=t.sha(t.canonical(plan))
+            body=t.canonical(dict(schema='LF1_GRADIENT_SEAL_1',plan_sha256=digest,
+                static={},manifest_sha256='4'*64,optax_sha256=t.OPTAX_CANDIDATE_SHA))
+            (base/'LF1_GRADIENT_STATIC_SEAL.json').write_bytes(body)
+            git('add','.');git('commit','-qm','synthetic seal')
+            grant=t.canonical(dict(schema='LF1_GRADIENT_OWNER_ONCE_1',seal_commit=git('rev-parse','HEAD'),
+                seal_sha256=t.sha(body),plan_sha256=digest,scope='SYNTHETIC_RESOURCE_ONLY',
+                backward_cap=1,optimizer_updates=0,integrations=0,native_resets=0,production_admission=False))
+            path=base/'LF1_GRADIENT_OWNER_ONCE.json'
+            path.write_bytes(grant)
+            git('add','.');git('commit','-qm','synthetic edge')
+            with patch.object(t,'canonical_evidence_parent',return_value=root):
+                def read():return t.gradient_git_edges(root,plan,{},'4'*64)
+                self.assertEqual(read(),(root,git('rev-parse','HEAD')))
+                path.write_bytes(grant+b' ')
+                with self.assertRaises(ValueError):read()
+                path.write_bytes(grant)
+                (root/'extra').write_bytes(b'x')
+                git('add','.');git('commit','--amend','-qm','extra file')
+                with self.assertRaisesRegex(ValueError,'exclusive Git edge'):read()
+
+    def test_gradient_held_lifecycle_cpu_fixture(self):
+        import tempfile,sys
+        from pathlib import Path
+        from unittest.mock import patch
+        from . import native_qualification as nq,lf1_p1_learner as learner
+        plan=t.gradient_qualification_plan('1'*40,'2'*40,'3'*64)
+        with tempfile.TemporaryDirectory() as d:
+            parent=Path(d)
+            pre=dict(evidence_parent=d,plan_sha256=t.sha(t.canonical(plan)),owner_authority_verified=False)
+            verified=dict(pre,owner_authority_verified=True)
+            slot=parent/('lf1_gradient_'+plan['lineage'])
+            # Substitute a CPU-only child, never the real worker or gradient loader.
+            code="""import hashlib,json,os,sys
+from pathlib import Path
+slot=Path(sys.argv[1])
+dispatch=hashlib.sha256((slot/'monitor/dispatch.json').read_bytes()).hexdigest()
+(slot/'worker_once.json').write_text(json.dumps(dict(pid=os.getpid(),dispatch=dispatch,
+    plan_sha256=sys.argv[2]),sort_keys=True,separators=(',',':')))
+(slot/'candidate/gradient_result.json').write_bytes(b'{}')
+"""
+            argv=[sys.executable,'-B','-c',code,str(slot),pre['plan_sha256']]
+            root=Path(t.__file__).resolve().parents[2]
+            c=nq.validate_contract(t.json.loads((root/nq.CONTRACT).read_bytes()))
+            sample=dict(uuid=c['resources']['gpu_uuid'],total_mib=12288,used_mib=1024)
+            with patch.object(t,'require_gradient_authority',return_value=(plan,verified)), \
+                 patch.object(t,'gradient_supervisor_preflight',return_value=pre), \
+                 patch.object(t,'gradient_dependency_inventory'),patch.object(t,'_gradient_argv',return_value=argv), \
+                 patch.object(t,'production_gpu_sample',return_value=sample):
+                receipt=t.supervise_gradient_only(root,plan)
+                with self.assertRaises(FileExistsError):t.supervise_gradient_only(root,plan)
+            api=dict(jax=NS(default_backend=lambda:'cpu',config=NS(jax_enable_x64=False)),
+                     jp=None,np=np,types=None,stats=None,networks=None,losses=None,specs=None)
+            with patch.object(learner,'make_production_network'),patch.object(learner,'scientific_parameter_template'), \
+                 patch.object(t,'read_gradient_probe',return_value={'fixture':True}):
+                review=t.gradient_terminal_candidate(parent,plan,argv,c,api,receipt)
+                self.assertFalse(review['runtime_authorized'] or review['resource_qualified'])
+                self.assertTrue(review['review_required'])
+                (slot/'exit.json').write_bytes(b'{}')
+                with self.assertRaises(ValueError):t.gradient_terminal_candidate(parent,plan,argv,c,api,receipt)
