@@ -1012,13 +1012,15 @@ def reserve_fresh_stage(parent,plan):
     return candidate,pr,cr
 
 
-def read_fresh_claim(candidate,plan,plan_receipt,claim_receipt):
+def read_fresh_claim(candidate,plan,plan_receipt,claim_receipt,*,stop_read=False):
     """Read exact claim independently; no initial state or authority asserted."""
     expected=_fresh_claim(plan)
     candidate=directory(candidate);slot=directory(candidate.parent);root=directory(slot.parent)
     need(candidate.name=='candidate' and slot.name=='block_01' and
          root.name=='lf1_stage_'+plan['lineage'],'fresh namespace identity')
-    need({p.name for p in root.iterdir()}=={'stage.json','block_01'},'fresh stage inventory')
+    names={p.name for p in root.iterdir()}
+    if stop_read:names.discard('fresh_stop.json')
+    need(names=={'stage.json','block_01'},'fresh stage inventory')
     need(manifest(root/'stage.json',plan_receipt,MANIFEST_CAP)==plan,'fresh plan binding')
     need(manifest(slot/'claim.json',claim_receipt,MANIFEST_CAP)==expected,'fresh claim binding')
     return expected
@@ -1064,8 +1066,8 @@ def bind_fresh_initial(np,candidate,plan,plan_receipt,claim_receipt,ledger,raw):
     return h,ir
 
 
-def read_fresh_initial(np,candidate,plan,plan_receipt,claim_receipt,initial_receipt):
-    read_fresh_claim(candidate,plan,plan_receipt,claim_receipt)
+def read_fresh_initial(np,candidate,plan,plan_receipt,claim_receipt,initial_receipt,*,stop_read=False):
+    read_fresh_claim(candidate,plan,plan_receipt,claim_receipt,stop_read=stop_read)
     candidate=directory(candidate);slot=candidate.parent
     v=manifest(slot/'initial.json',initial_receipt,MANIFEST_CAP)
     need(set(v)=={'schema','header','claim_sha256','snapshot','initial_operation_sha256','runtime_authorized'}
@@ -1112,3 +1114,189 @@ def load_production_native(root,c,out):
     """Distinct production entrypoint. Never reuse the consumed LF0 authority."""
     require_production_authority()
     raise AssertionError('unreachable: authenticated worker binding not installed')
+
+
+def verify_static_identity(log,receipt,plan,expected_count):
+    """Read-only exact static receipt/log binding. Not an Owner authorization.
+
+    plan.static_receipt must be supplied by a separately reviewed static seal.
+    This checker does not replace the original full test/archived replay reader.
+    """
+    import re
+    _fresh_claim(plan)
+    need(type(log) is bytes and 0<len(log)<=MANIFEST_CAP and
+         type(receipt) is bytes and 0<len(receipt)<=65536 and
+         sha(receipt)==plan['static_receipt'],'static evidence digest/bound')
+    need(type(expected_count) is int and expected_count>0,'static count')
+    lines=receipt.decode('ascii').splitlines()
+    need(all('=' in x for x in lines),'static receipt format')
+    pairs=[x.split('=',1) for x in lines]
+    fields=dict(pairs)
+    need(len(fields)==len(pairs),'static receipt duplicate')
+    expected=dict(SOURCE_HEAD=plan['source'],SOURCE_TREE=plan['tree'],
+                  CONTRACT_SHA256=plan['contract'],BODY_RC='0',TEE_RC='0',
+                  FOCUSED_EXPECTED=str(expected_count),FOCUSED_UNIQUE_PASS=str(expected_count),
+                  STRUCTURED_STATIC_PASS='1',ARCHIVED_CPU_REPLAY_PASS='1',
+                  P0_HELD_PLAN_PASS='1',P1_HELD_PLAN_PASS='1',
+                  LOG_BYTES=str(len(log)),LOG_SHA256=sha(log),
+                  ZERO_NATIVE='1',ZERO_GPU_RESET='1',ZERO_INTEGRATION='1',
+                  ZERO_FIT='1',ZERO_PPO_SGD='1',LF1_AUTHORIZED='0',
+                  PRODUCTION_ADMISSION='0',STATUS='COMPLETE',REASONS='none')
+    need(set(fields)==set(expected)|{'P0_PLAN_SHA256'} and
+         all(fields[k]==v for k,v in expected.items()),'static receipt identity')
+    text=log.decode('utf-8')
+    need(text.splitlines()[-1]=='===== LF1-P1 STATIC RETURNED ZERO =====','static terminal marker')
+    def one(tag):
+        rows=[x[len(tag):] for x in text.splitlines() if x.startswith(tag)]
+        need(len(rows)==1,'static log marker '+tag)
+        value=json.loads(rows[0])
+        need(type(value) is dict and canonical(value)==rows[0].encode(),'static log marker canonical')
+        return value
+    need(one('LF0_STATIC_ADMISSION_PASS ')==dict(source_head=plan['source'],
+         source_tree=plan['tree'],contract_sha256=plan['contract'],focused_count=expected_count),
+         'static structured identity')
+    rows=re.findall(r'^test_\w+ \([^\n]+\)(?: \.\.\. ok|\n[^\n]+ \.\.\. ok)$',text,re.M)
+    need(len(rows)==len(set(rows))==expected_count and
+         len(re.findall(r'^Ran '+str(expected_count)+r' tests? in [0-9.]+s$',text,re.M))==1
+         and text.splitlines().count('OK')==1,'static test inventory')
+    archived=one('LF0_R15_ARCHIVED_CPU_REPLAY ')
+    need(set(archived)=={'N4','N5'},'archived replay inventory')
+    for k,n in [('N4',512),('N5',262144)]:
+        row=archived[k]
+        need(row['rows']==n and row['pass'] is True and row['invalid_flat_ids']==[]
+             and row['action_domain'] is True and 0<=row['action_max_error']<=1e-6,
+             'archived action evidence')
+        for key in ('independent','matched','stacked'):
+            v=row[key]
+            need(v['violations']==v['nonfinite']==0 and v['first_failures']==[]
+                 and 0<=v['max_error']<=1e-4,'archived numerical evidence')
+    p0=one('LF1_P0_HELD_PLAN ')
+    from .lf1_p0 import budget,LF0_AUTH
+    need(sha(canonical(p0))==fields['P0_PLAN_SHA256']=='260be2be99abf00ad44f16c7aac4c620c97d0f94b1f4b2654ca44d19f1d2670f' and
+         p0['lf0_contract']==plan['contract'] and p0['lf0_authority']==LF0_AUTH and
+         p0['seed_plan_sha256']==plan['seed_sha']==sha(canonical(p0['seed_plan'])) and
+         p0['seed_plan']['train_root']==plan['train_root'] and
+         p0['budgets']==[budget(b) for b in range(1,17)] and
+         p0['runtime_authorized'] is False and p0['numerical_approved'] is False,
+         'static P0 plan')
+    from .lf1_p1 import held_admission
+    need(one('LF1_P1_HELD_PLAN ')==held_admission(),'static P1 plan')
+    return dict(source=plan['source'],tree=plan['tree'],tests=expected_count,
+                static_receipt=sha(receipt),static_log=sha(log),
+                archived_rows=262656,runtime_authorized=False)
+
+
+def canonical_evidence_parent(root,plan):
+    """Verify exact clean checkout; never accept a caller-selected attempt root."""
+    import subprocess
+    _fresh_claim(plan)
+    root=Path(root)
+    need(root.is_absolute() and root.resolve()==root and root.is_dir(),'repository root identity')
+    def git(*args):
+        return subprocess.check_output(['git','-C',str(root),*args],timeout=30)
+    need(Path(os.fsdecode(git('rev-parse','--show-toplevel')).strip())==root
+         and git('symbolic-ref','--short','HEAD').strip()==b'research/iarl-foundation-first'
+         and git('rev-parse','HEAD').decode().strip()==plan['source']
+         and git('rev-parse','HEAD^{tree}').decode().strip()==plan['tree']
+         and not git('status','--porcelain','--untracked-files=no'),'exact clean source')
+    contract='docs/research_rules/LF0_NATIVE_CONTRACT.json'
+    need(sha(git('show','HEAD:'+contract))==plan['contract']
+         and sha((root/contract).read_bytes())==plan['contract'],'contract source identity')
+    parent=directory(root/'m463_runs')
+    need(parent.resolve()==parent,'canonical evidence parent')
+    return parent
+
+
+def fresh_stop_accounting(np,parent,plan):
+    """Post-exit fresh lifetime reconciliation, including pre-header STOP.
+
+    No invented initial SHA. Presence of the stable stage namespace consumes
+    the first block cap even when reservation/initial artifacts are incomplete.
+    Read-only; full reservations are not measurements or committed credit.
+    """
+    _fresh_claim(plan)
+    parent=directory(parent)
+    root=parent/('lf1_stage_'+plan['lineage'])
+    directory(root)
+    slot=root/'block_01';candidate=slot/'candidate'
+    artifacts={};errors={};op=None;transaction=None
+    def get(path,name):
+        try:
+            raw=_stop_log_bytes(path)
+            artifacts[name]=dict(bytes=len(raw),sha256=sha(raw))
+            return raw
+        except (OSError,ValueError) as e:
+            errors[name]=type(e).__name__
+            artifacts[name]=None
+            return None
+    # Check each directory before opening descendants; reject symlink paths.
+    try:
+        directory(slot);directory(candidate)
+        need({x.name for x in root.iterdir()}<={'stage.json','block_01','fresh_stop.json'},
+             'fresh stage inventory')
+    except (OSError,ValueError) as e:
+        errors['namespace']=type(e).__name__
+        return dict(schema='LF1_P1_FRESH_STOP_1',plan_sha256=sha(canonical(plan)),
+                    artifacts=artifacts,errors=errors,operation_prefix=None,transaction=None,
+                    reserved=_stage_caps(1),committed_training_transitions=0,
+                    committed_optimizer_updates=0,retry_allowed=False,runtime_authorized=False)
+    stage=get(root/'stage.json','stage')
+    claim=get(slot/'claim.json','claim')
+    if stage!=canonical(plan):errors['stage']='identity'
+    if claim!=canonical(_fresh_claim(plan)):errors['claim']='identity'
+    operations=get(candidate/'operations.jsonl','operations')
+    if operations is not None:
+        try:op=account_operation_prefix(1,decode_operations(operations))
+        except (ValueError,KeyError,TypeError,UnicodeError,RecursionError) as e:
+            errors['operations']=type(e).__name__
+    initial=get(slot/'initial.json','initial')
+    if initial is not None and stage==canonical(plan) and claim==canonical(_fresh_claim(plan)):
+        try:
+            verified=read_fresh_initial(np,candidate,plan,artifacts['stage'],artifacts['claim'],artifacts['initial'],stop_read=True)
+            transaction=stop_accounting(candidate,verified['header'])
+            artifacts['snapshot']=verified['snapshot']
+            errors.update({'transaction/'+k:v for k,v in transaction['errors'].items()})
+        except (OSError,ValueError,KeyError,TypeError,UnicodeError,RecursionError) as e:
+            errors['initial']=type(e).__name__
+    if transaction is None:
+        if op is not None and op['charged']['control']:
+            errors['pre_header_control']='control before initial binding'
+        if os.path.lexists(candidate/'journal.jsonl'):
+            get(candidate/'journal.jsonl','unbound_training_journal')
+            errors['pre_header_journal']='training journal without verified initial header'
+    return dict(schema='LF1_P1_FRESH_STOP_1',plan_sha256=sha(canonical(plan)),
+                artifacts=artifacts,errors=errors,operation_prefix=op,transaction=transaction,
+                reserved=_stage_caps(1),committed_training_transitions=0,
+                committed_optimizer_updates=0,retry_allowed=False,runtime_authorized=False)
+
+
+def seal_fresh_stop(np,parent,plan):
+    root=directory(directory(parent)/('lf1_stage_'+plan['lineage']))
+    result=fresh_stop_accounting(np,parent,plan)
+    receipt=write_packet(root/'fresh_stop.json',canonical(result),MANIFEST_CAP)
+    read_fresh_stop(np,parent,plan,receipt)
+    return receipt
+
+
+def read_fresh_stop(np,parent,plan,receipt):
+    root=directory(directory(parent)/('lf1_stage_'+plan['lineage']))
+    result=manifest(root/'fresh_stop.json',receipt,MANIFEST_CAP)
+    need(canonical(result)==canonical(fresh_stop_accounting(np,parent,plan)),
+         'fresh STOP readback identity')
+    return result
+
+
+def prepare_production_loader():
+    """Materialize a callable from the exact R15 source, without executing it."""
+    from . import native_qualification as nq
+    raw=Path(nq.__file__).read_bytes()
+    projected=project_production_loader(raw)
+    scope=dict(vars(nq),require_production_authority=require_production_authority)
+    exec(compile(projected,'<LF1-held-production-loader>','exec',dont_inherit=True),scope)
+    return scope['load_production_native']
+
+
+def supervise_production(root):
+    """Distinct future entrypoint; hard stop before any I/O or worker launch."""
+    require_production_authority()
+    raise AssertionError('unreachable: Owner authority and live supervisor not installed')

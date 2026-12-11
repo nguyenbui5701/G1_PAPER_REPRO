@@ -492,3 +492,113 @@ class LF1TransactionTest(unittest.TestCase):
         with self.assertRaises(ValueError):t.project_production_loader(raw+b'\n')
         with self.assertRaisesRegex(RuntimeError,'HELD'):
             t.load_production_native(None,None,None)
+
+
+    def static_identity_fixture(self):
+        from pathlib import Path
+        from .lf1_p0 import target_plan,LF0_CONTRACT
+        from .lf1_p1 import held_admission
+        source='1'*40;tree='2'*40;count=1
+        p0=target_plan(Path(t.__file__).resolve().parents[2])
+        def marker(tag,v):return tag+' '+t.canonical(v).decode()
+        metric=dict(first_failures=[],max_error=0.,nonfinite=0,p99_error=0.,violations=0)
+        archived={k:dict(rows=n,pass_=True,invalid_flat_ids=[],action_domain=True,
+                         action_max_error=0.,independent=metric,matched=metric,stacked=metric)
+                  for k,n in [('N4',512),('N5',262144)]}
+        for row in archived.values():row['pass']=row.pop('pass_')
+        lines=['test_fixture (synthetic.Case) ... ok','Ran 1 test in 0.001s','OK',
+               marker('LF0_STATIC_ADMISSION_PASS',dict(source_head=source,source_tree=tree,
+                      contract_sha256=LF0_CONTRACT,focused_count=count)),
+               marker('LF0_R15_ARCHIVED_CPU_REPLAY',archived),
+               marker('LF1_P0_HELD_PLAN',p0),marker('LF1_P1_HELD_PLAN',held_admission()),
+               '===== LF1-P1 STATIC RETURNED ZERO =====']
+        log=('\n'.join(lines)+'\n').encode()
+        fields=dict(SOURCE_HEAD=source,SOURCE_TREE=tree,CONTRACT_SHA256=LF0_CONTRACT,
+                    BODY_RC=0,TEE_RC=0,FOCUSED_EXPECTED=count,FOCUSED_UNIQUE_PASS=count,
+                    STRUCTURED_STATIC_PASS=1,ARCHIVED_CPU_REPLAY_PASS=1,
+                    P0_HELD_PLAN_PASS=1,P0_PLAN_SHA256=t.sha(t.canonical(p0)),P1_HELD_PLAN_PASS=1,
+                    LOG_BYTES=len(log),LOG_SHA256=t.sha(log),ZERO_NATIVE=1,ZERO_GPU_RESET=1,
+                    ZERO_INTEGRATION=1,ZERO_FIT=1,ZERO_PPO_SGD=1,LF1_AUTHORIZED=0,
+                    PRODUCTION_ADMISSION=0,STATUS='COMPLETE',REASONS='none')
+        receipt=''.join(f'{k}={v}\n' for k,v in fields.items()).encode()
+        return log,receipt,t.fresh_stage_plan(source,tree,t.sha(receipt))
+
+    def test_static_identity_replay_and_stale_receipt(self):
+        log,receipt,p=self.static_identity_fixture()
+        result=t.verify_static_identity(log,receipt,p,1)
+        self.assertEqual(result['archived_rows'],262656)
+        self.assertFalse(result['runtime_authorized'])
+        with self.assertRaises(ValueError):t.verify_static_identity(log+b'x',receipt,p,1)
+        with self.assertRaises(ValueError):t.verify_static_identity(log,receipt,p,2)
+
+    def test_static_identity_reject_rehashed_authorization_and_duplicates(self):
+        log,receipt,p=self.static_identity_fixture()
+        for raw in (receipt.replace(b'ZERO_PPO_SGD=1',b'ZERO_PPO_SGD=0'),
+                    receipt+b'BODY_RC=0\n'):
+            plan=t.fresh_stage_plan(p['source'],p['tree'],t.sha(raw))
+            with self.assertRaises(ValueError):t.verify_static_identity(log,raw,plan,1)
+
+    def test_canonical_evidence_parent_exact_checkout(self):
+        import subprocess
+        from pathlib import Path
+        root=Path(t.__file__).resolve().parents[2]
+        def git(*args):return subprocess.check_output(['git','-C',str(root),*args],text=True).strip()
+        p=t.fresh_stage_plan(git('rev-parse','HEAD'),git('rev-parse','HEAD^{tree}'),'3'*64)
+        self.assertEqual(t.canonical_evidence_parent(root,p),root/'m463_runs')
+        with self.assertRaises(ValueError):t.canonical_evidence_parent(root,dict(p,source='0'*40))
+
+    def test_fresh_stop_before_header_and_sealed_tamper(self):
+        import tempfile
+        from pathlib import Path
+        with tempfile.TemporaryDirectory() as d:
+            parent=Path(d);candidate,p,pr,cr=self.fresh_fixture(parent)
+            w=t.OperationJournal(candidate/'operations.jsonl',1)
+            w('reset',t.LANES,'begin');w.close()
+            receipt=t.seal_fresh_stop(np,parent,p)
+            report=t.read_fresh_stop(np,parent,p,receipt)
+            self.assertEqual(report['operation_prefix']['charged']['reset'],t.LANES)
+            self.assertEqual(report['operation_prefix']['completed']['reset'],0)
+            self.assertIsNone(report['transaction'])
+            self.assertEqual(report['reserved'],t._stage_caps(1))
+            self.assertFalse(report['retry_allowed'])
+            with self.assertRaises(FileExistsError):t.seal_fresh_stop(np,parent,p)
+            with (candidate/'operations.jsonl').open('ab') as f:f.write(b'x')
+            with self.assertRaises(ValueError):t.read_fresh_stop(np,parent,p,receipt)
+
+    def test_fresh_stop_incomplete_stage_full_reservation(self):
+        import tempfile
+        from pathlib import Path
+        with tempfile.TemporaryDirectory() as d:
+            parent=Path(d);p=t.fresh_stage_plan('1'*40,'2'*40,'3'*64)
+            (parent/('lf1_stage_'+p['lineage'])).mkdir()
+            receipt=t.seal_fresh_stop(np,parent,p)
+            report=t.read_fresh_stop(np,parent,p,receipt)
+            self.assertIn('namespace',report['errors'])
+            self.assertEqual(report['reserved']['train']['optimizer'],1520)
+            self.assertEqual(report['committed_training_transitions'],0)
+
+    def test_fresh_stop_after_header_reconciles_transaction(self):
+        import tempfile
+        from pathlib import Path
+        from .lf1_p0 import JournalWriter
+        with tempfile.TemporaryDirectory() as d:
+            parent=Path(d);candidate,p,pr,cr=self.fresh_fixture(parent)
+            w=t.OperationJournal(candidate/'operations.jsonl',1)
+            w('reset',t.LANES,'begin');w('reset',t.LANES,'end')
+            h,ir=t.bind_fresh_initial(np,candidate,p,pr,cr,w,self.fresh_state_packet())
+            j=JournalWriter(candidate/'journal.jsonl',h)
+            j.append(dict(kind='collect_begin',rollout=0,before=h['initial']))
+            w('control',t.LANES,'begin');w.close();j.close()
+            receipt=t.seal_fresh_stop(np,parent,p)
+            report=t.read_fresh_stop(np,parent,p,receipt)
+            self.assertEqual(report['transaction']['header'],h)
+            self.assertEqual(report['transaction']['reserved_train_budget']['control'],t.ROWS)
+            self.assertEqual(report['reserved'],t._stage_caps(1))
+            self.assertEqual(report['errors'],{})
+            with self.assertRaises(ValueError):t.read_fresh_claim(candidate,p,pr,cr)
+
+    def test_materialized_production_loader_and_supervisor_hard_hold(self):
+        fn=t.prepare_production_loader()
+        self.assertEqual(fn.__name__,'load_production_native')
+        with self.assertRaisesRegex(RuntimeError,'HELD'):fn(None,None,None)
+        with self.assertRaisesRegex(RuntimeError,'HELD'):t.supervise_production(None)
