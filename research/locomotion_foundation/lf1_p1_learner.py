@@ -1,0 +1,118 @@
+"""Held P1 production-shape audit only; R15 initialization/network and gates.
+No optimizer update, no runtime dispatch or authority. The pinned PPO objective is unchanged.
+"""
+from .lf1_p1 import PreSGDCapture,native_gae
+from .foundation_contract import BLOCK_ROLLOUTS, LANES, UNROLL
+from .learning_contract import rollout_shape
+from .behavior_numerics import bind_behavior_numerics,capture_inference
+
+BATCH=1024
+MINIBATCHES=8
+UPDATES=5
+PPO=dict(entropy_cost=0.,discounting=.98,reward_scaling=.1,gae_lambda=.95,
+         clipping_epsilon=.2,normalize_advantage=True)
+
+
+def make_production_audit(jax,jp,optax,networks,losses,stats,specs):
+    lanes,unroll=LANES,UNROLL
+    rollout_shape(lanes,unroll,qualification_only=False)
+    network=networks.make_ppo_networks(
+        {'state':(103,), 'privileged_state':(216,)},29,
+        preprocess_observations_fn=stats.normalize,
+        policy_hidden_layer_sizes=(512,256,64),value_hidden_layer_sizes=(256,)*4,
+        policy_obs_key='state',value_obs_key='privileged_state')
+    network=bind_behavior_numerics(jax,jp,network,stats.normalize)
+    optimizer=optax.chain(optax.clip_by_global_norm(1.),optax.adam(1e-4))
+    infer=networks.make_inference_fn(network)
+
+    def finite(tree):
+        return all(bool(jp.all(jp.isfinite(x))) for x in jax.tree_util.tree_leaves(tree)
+                   if hasattr(x,'dtype') and jp.issubdtype(x.dtype,jp.inexact))
+
+    def initialize(seed, reset):
+        if type(seed) is not int or not 0<=seed<2**32:
+            raise ValueError('seed')
+        actor,critic,reset_key,collect,sgd=jax.random.split(jax.random.PRNGKey(seed),5)
+        params=losses.PPONetworkParams(policy=network.policy_network.init(actor),
+                                      value=network.value_network.init(critic))
+        normalizer=stats.init_state({'state':specs.Array((103,),jp.float32),
+                                     'privileged_state':specs.Array((216,),jp.float32)})
+        environment=reset(reset_key)
+        obs=environment['state'].obs
+        if obs['state'].shape!=(lanes,103) or obs['privileged_state'].shape!=(lanes,216):
+            raise ValueError('actual observation shape')
+        state=dict(params=params,optimizer=optimizer.init(params),normalizer=normalizer,
+                   environment=environment,collector_key=collect,sgd_key=sgd,
+                   env_steps=0,optimizer_updates=0,rollouts=0)
+        if not finite(state):
+            raise ValueError('nonfinite init')
+        return state
+
+    def audit_rollout(state, collect, *, capture):
+        """Transactional host candidate: original state is returned only by caller.
+        
+        collect(env, policy, key) must return (next_env, data, witness).
+        witness is a bool [8192,32] array of actual validity (not safety success).
+        Collector must preserve terminal/reset lineage and actual command/reward.
+        A false witness or failed finite check raises before any committed update.
+        """
+        if not finite(state):
+            raise ValueError('nonfinite input')
+        if (type(state['rollouts']) is not int or state['rollouts']<0
+            or state['env_steps']!=state['rollouts']*LANES*UNROLL
+            or state['optimizer_updates']!=state['rollouts']*MINIBATCHES*UPDATES):
+            raise ValueError('rollout counters')
+        if type(capture) is not PreSGDCapture or (capture.lanes,capture.unroll)!=(lanes,unroll):
+            raise ValueError('exclusive P1 capture required')
+        ck,draw=jax.random.split(state['collector_key'])
+        captured=[]
+        maker=capture_inference(network,networks.make_inference_fn,captured)
+        policy=maker((state['normalizer'],state['params'].policy,state['params'].value))
+        env,data,valid=collect(state['environment'],policy,draw)
+        if valid.shape!=(lanes,unroll) or valid.dtype!=jp.bool_ or not bool(jp.all(valid)):
+            raise ValueError('invalid rollout before normalization/SGD')
+        if any(x.shape[:2]!=(lanes,unroll) for x in jax.tree_util.tree_leaves(data)):
+            raise ValueError('rollout shape')
+        if not finite((env,data)):
+            raise ValueError('nonfinite rollout')
+        raw=data.extras['policy_extras']['raw_action']
+        logp=data.extras['policy_extras']['log_prob']
+        if raw.shape!=(lanes,unroll,29) or logp.shape!=(lanes,unroll) or data.action.shape!=raw.shape:
+            raise ValueError('policy extras shape')
+        if not bool(jp.all(jp.abs(data.action)<=1)):
+            raise ValueError('action domain')
+        # Recompute delivered normalized action from stored raw distribution.
+        expected=network.parametric_action_distribution.postprocess(raw)
+        if not bool(jp.all(jp.abs(expected-data.action)<=1e-6)):
+            raise ValueError('postprocess identity')
+        logits=network.policy_network.apply(state['normalizer'],state['params'].policy,data.observation)
+        behavior=network.parametric_action_distribution.log_prob(logits,raw)
+        # Retain the original stacked gate, never substitute a more favorable replay.
+        if len(captured)!=unroll or any(x.shape!=(lanes,58) or x.dtype!=jp.float32 for x in captured):
+            raise ValueError('actual inference logits coverage')
+        delivered_logits=jp.stack(captured,axis=1)
+        captured.clear()
+        # Same per-tick batch shape as original inference; no RNG or physics.
+        matched=[];matched_logits=[]
+        for t in range(unroll):
+            obs_t=jax.tree_util.tree_map(lambda x:x[:,t],data.observation)
+            logits_t=network.policy_network.apply(state['normalizer'],state['params'].policy,obs_t)
+            matched.append(network.parametric_action_distribution.log_prob(logits_t,raw[:,t]))
+            matched_logits.append(logits_t)
+        matched=jp.stack(matched,axis=1)
+        # Capture before either numerical gate raises. All rows, bounded binary.
+        gae=native_gae(jax,jp,network,losses,state,data)
+        independent_pass=capture(state,env,data,behavior,matched,delivered_logits,logits,jp.stack(matched_logits,axis=1),gae)
+        if not bool(jp.all(jp.abs(behavior-logp)<=1e-4)):
+            raise ValueError('behavior logprob identity')
+        if not bool(jp.all(jp.abs(matched-logp)<=1e-4)):
+            raise ValueError('matched per-tick behavior logprob identity')
+        if independent_pass is not True:
+            raise ValueError('independent behavior logprob identity')
+        trunc=data.extras['state_extras']['truncation']
+        if not bool(jp.all((trunc==0)|(trunc==1))) or not bool(jp.all((data.discount==0)|(data.discount==1))) or not bool(jp.all((trunc==0)|(data.discount==0))):
+            raise ValueError('boundary schema')
+        return dict(environment=env,data=data,collector_key=ck,pre_sgd_measurements_pass=True,
+                    committed=False,optimizer_updates=0)
+
+    return initialize,audit_rollout
