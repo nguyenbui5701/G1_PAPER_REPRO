@@ -233,3 +233,56 @@ class LF1P1Test(unittest.TestCase):
             path.write_bytes(raw_tick[:-1]+bytes([raw_tick[-1]^1]))
             with self.assertRaises(ValueError):
                 p.read_pre_sgd(np,out,receipt,model,lim,lanes=lanes,unroll=unroll)
+
+
+    def test_scientific_trial_rejects_disconnected_gait_and_identity(self):
+        import json
+        identity=dict(kind='steady',case=(0,0,0),seed=4,snapshot='a'*64,block=2)
+        row=[0,[0,0,0],[0.,0.,0.],True,True,True,False,False,False,False,False,True,0.]
+        packet=dict(identity=identity,rows=[[row,[1.,1.,0.,0.,[0.]*29]]])
+        packet=json.loads(p.canonical(packet))
+        case,tracking,gait,status,hard=p.scientific_trial_rows(packet,identity)
+        self.assertEqual((case,status,hard),((0,0,0),'terminal',False))
+        self.assertIsNone(gait)
+        packet['rows'][0][1][0:2]=[0.,0.]
+        with self.assertRaisesRegex(ValueError,'loaded support mismatch'):
+            p.scientific_trial_rows(packet,identity)
+        with self.assertRaisesRegex(ValueError,'trial identity'):
+            p.scientific_trial_rows(packet,dict(identity,seed=5))
+
+    def test_scientific_round_exact_inventory_and_no_false_success(self):
+        import json
+        from .lf1_p0 import target_plan
+        from .foundation_contract import transition_numerator
+        from .lf1_p1_chain import write_packet,MANIFEST_CAP
+        seed_plan=target_plan(Path(__file__).resolve().parents[2])['seed_plan']
+        snapshot='a'*64
+        inventory=p.scientific_round_inventory(2,snapshot,seed_plan)
+        self.assertEqual(len(inventory),160)
+        self.assertEqual(sum(x['kind']=='steady' for x in inventory.values()),96)
+        with self.assertRaises(ValueError):p.scientific_round_inventory(1,snapshot,seed_plan)
+        with self.assertRaises(ValueError):
+            p.scientific_round_inventory(2,snapshot,dict(seed_plan,train_root=0))
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d);artifacts={}
+            for name,identity in inventory.items():
+                case=identity['case']
+                u=case if identity['kind']=='steady' else transition_numerator(case,0)
+                row=[0,list(u),[0.,0.,0.],True,True,True,False,False,False,False,False,True,0.]
+                raw=p.canonical(dict(identity=identity,rows=[[row,[1.,1.,0.,0.,[0.]*29]]]))
+                artifacts[name]=write_packet(root/name,raw,MANIFEST_CAP)
+            m=dict(schema='LF1_P1_SCIENTIFIC_ROUND_1',block=2,snapshot=snapshot,
+                   seed_sha=p.sha(p.canonical(seed_plan)),artifacts=artifacts)
+            receipt=write_packet(root/'manifest.json',p.canonical(m),MANIFEST_CAP)
+            result=p.read_scientific_round(root,receipt,block=2,snapshot=snapshot,seed_plan=seed_plan)
+            self.assertEqual(result['recorded_control_rows'],160)
+            self.assertFalse(result['screen']['screen_pass'])
+            self.assertFalse(result['runtime_authorized'])
+            self.assertFalse(result['native_measurement_origin_verified'])
+            self.assertEqual(result['gait_diagnostics'],{})
+            with self.assertRaises(ValueError):
+                p.read_scientific_round(root,receipt,block=2,snapshot='b'*64,seed_plan=seed_plan)
+            name=next(iter(inventory));path=root/name
+            path.write_bytes(path.read_bytes()+b' ')
+            with self.assertRaises(ValueError):
+                p.read_scientific_round(root,receipt,block=2,snapshot=snapshot,seed_plan=seed_plan)

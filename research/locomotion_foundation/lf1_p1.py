@@ -56,6 +56,109 @@ def gait_diagnostics(rows):
                 peak_target_rate_rad_s=peak,thresholds_approved=False)
 
 
+
+def scientific_round_inventory(block,snapshot,seed_plan):
+    """Exact prospective LF1 screen inventory; no native or promotion authority."""
+    from .foundation_contract import cells,transition_cases
+    need(type(block) is int and 2<=block<=MAX_BLOCKS and digest(snapshot),
+         'LF1 screen block/snapshot')
+    seed_sha=sha(canonical(seed_plan))
+    need(seed_sha=='b755389fe85d3ec4597ff46d1a3f798b5282b73dd535c981ba8117455e505f35',
+         'LF1 frozen seed plan identity')
+    seeds=seed_plan['evaluation_rounds'][str(block)]
+    entries={}
+    for kind,cases in (('steady',cells('LF1',0)),('transition',transition_cases('LF1',0))):
+        for i,case in enumerate(cases):
+            for j,seed in enumerate(seeds):
+                name='%s_%02d_%02d.json'%(kind,i,j)
+                entries[name]=dict(schema='LF1_P1_SCIENTIFIC_TRIAL_1',block=block,
+                    snapshot=snapshot,seed_sha=seed_sha,kind=kind,case=case,seed=seed)
+    need(len(entries)==budget(block)['evaluation']['trials']==160,'LF1 trial inventory')
+    return entries
+
+
+def scientific_trial_rows(packet,identity):
+    """Single tick packet binds tracking and measured gait inputs.
+
+    This host contract does NOT prove native measurement origin. Slip is
+    tangential speed in m/s, not the squared reward cost. No gait credit
+    for incomplete/terminal trials and no synthetic samples after closure.
+    """
+    from .foundation_contract import steady_trial,transition_trial,HORIZON
+    need(type(packet) is dict and set(packet)=={'identity','rows'}
+         and canonical(packet['identity'])==canonical(identity),'LF1 trial identity')
+    rows=packet['rows']
+    need(type(rows) is list and 0<len(rows)<=HORIZON,'LF1 trial horizon')
+    tracking=[];gait=[]
+    for pair in rows:
+        need(type(pair) is list and len(pair)==2,'LF1 paired tick schema')
+        t,g=pair
+        need(type(t) is list and len(t)==13 and type(t[1]) is list
+             and type(g) is list and len(g)==5 and type(g[4]) is list
+             and len(g[4])==29,'LF1 trial tick schema')
+        l,r,ls,rs,targets=g
+        need(all(type(x) in (int,float) and math.isfinite(x) for x in (l,r,ls,rs,*targets))
+             and min(l,r,ls,rs)>=0,'LF1 gait row numeric domain')
+        need(type(t[11]) is bool and t[11]==(l>=.05 or r>=.05),
+             'LF1 tracking/gait loaded support mismatch')
+        tracking.append(tuple([t[0],tuple(t[1]),*t[2:]]))
+        gait.append(tuple(g))
+    kind=identity['kind']
+    if kind=='steady':
+        case=tuple(identity['case'])
+        status,hard,_=steady_trial(case,tracking)
+    else:
+        need(kind=='transition','LF1 trial kind')
+        case=tuple(tuple(c) for c in identity['case'])
+        result=transition_trial('LF1',0,case,tracking)
+        status,hard=result['status'],result['hard']
+    return case,tracking,gait if status=='complete' else None,status,hard
+
+
+def read_scientific_round(root,receipt,*,block,snapshot,seed_plan):
+    """Bounded independent reader of one LF1 evaluation round.
+
+    Snapshot digest must come from the external candidate/parent review.
+    A producer cannot choose an alternate seed set, case, limit or trial.
+    No native origin or committed parent claim follows from this reader.
+    """
+    import json
+    from .lf1_p0 import scientific_candidate
+    from .lf1_p1_chain import directory,manifest,read_packet,MANIFEST_CAP
+    from .qualification_reader import scientific_stage_screen
+    root=directory(root)
+    identities=scientific_round_inventory(block,snapshot,seed_plan)
+    m=manifest(root/'manifest.json',receipt,MANIFEST_CAP)
+    need(set(m)=={'schema','block','snapshot','seed_sha','artifacts'}
+         and m['schema']=='LF1_P1_SCIENTIFIC_ROUND_1'
+         and type(m['block']) is int and m['block']==block and m['snapshot']==snapshot
+         and m['seed_sha']==sha(canonical(seed_plan))
+         and type(m['artifacts']) is dict and set(m['artifacts'])==set(identities),
+         'LF1 round manifest identity')
+    need({p.name for p in root.iterdir()}==set(identities)|{'manifest.json'},
+         'LF1 round file inventory')
+    steady={};transitions={};gait={};diagnostics={};controls=0
+    for name,identity in identities.items():
+        raw=read_packet(root/name,m['artifacts'][name],MANIFEST_CAP)
+        packet=json.loads(raw)
+        need(canonical(packet)==raw,'LF1 canonical trial packet')
+        case,tracking,g,status,hard=scientific_trial_rows(packet,identity)
+        key=(case,identity['seed'])
+        controls+=len(tracking)
+        table=steady if identity['kind']=='steady' else transitions
+        need(key not in table,'LF1 duplicate trial')
+        table[key]=tracking
+        if g is not None:
+            diagnostics[name]=gait_diagnostics(g)
+            if identity['kind']=='steady':gait[key]=g
+    need(controls<=budget(block)['evaluation']['control_cap'],'LF1 screen control cap')
+    screen=scientific_stage_screen('LF1',0,seed_plan['evaluation_rounds'][str(block)],
+                                   steady,transitions,gait,scientific_candidate())
+    return dict(block=block,snapshot=snapshot,trial_packets=len(identities),
+                recorded_control_rows=controls,screen=screen,gait_diagnostics=diagnostics,
+                native_measurement_origin_verified=False,committed_parent_verified=False,
+                numerical_approved=False,runtime_authorized=False,actual_next=None)
+
 def array(np,x,shape,dtype=None,kind=None):
     need(isinstance(x,np.ndarray) and x.shape==shape and
          (dtype is None or x.dtype==dtype) and (kind is None or x.dtype.kind in kind)
