@@ -1178,7 +1178,8 @@ def verify_static_identity(log,receipt,plan,expected_count):
     need(one('LF0_STATIC_ADMISSION_PASS ')==dict(source_head=plan['source'],
          source_tree=plan['tree'],contract_sha256=plan['contract'],focused_count=expected_count),
          'static structured identity')
-    rows=re.findall(r'^test_\w+ \([^\n]+\)(?: \.\.\. ok|\n[^\n]+ \.\.\. ok)$',text,re.M)
+    from .lf1_static_log_parser import passed_tests
+    rows=passed_tests(text)
     need(len(rows)==len(set(rows))==expected_count and
          len(re.findall(r'^Ran '+str(expected_count)+r' tests? in [0-9.]+s$',text,re.M))==1
          and text.splitlines().count('OK')==1,'static test inventory')
@@ -1896,7 +1897,8 @@ def gradient_test_inventory(root,log):
                 for f in cls.body:
                     if isinstance(f,ast.FunctionDef) and f.name.startswith('test_'):
                         expected.append((f.name,'research.locomotion_foundation.'+p.stem+'.'+cls.name))
-    actual=re.findall(r'^(test_\w+) \(([^\n)]+)\)(?: \.\.\. ok|\n[^\n]+ \.\.\. ok)$',log.decode(),re.M)
+    from .lf1_static_log_parser import passed_tests
+    actual=passed_tests(log.decode())
     need(expected and len(set(expected))==len(expected) and sorted(expected)==sorted(actual),
          'gradient exact test identities')
     return len(expected)
