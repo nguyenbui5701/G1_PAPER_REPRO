@@ -126,20 +126,34 @@ def analyze(root):
                     scientific_acceptance=False,numerical_approved=False,production_admission=False,
                     runtime_authorized=False,zero_native=True,zero_backward=True,zero_sgd=True)
 
-def static(root):
+def preflight(root):
+    """Fresh CPU metadata/seed verification, no synthetic or native AD."""
     from . import native_qualification as nq
-    from .lf1_seed_scope import _r15_function,verify_lf1_seeds
+    from .lf1_seed_scope import verify_lf1_seeds
+    from .source_inventory import host_bootstrap_identity,inventory
+    from .lf1_rollout_supervisor import r1_reference
+    import sys
     root=Path(root).resolve()
+    need(not host_bootstrap_identity(root,executable=sys.executable,prefix=sys.prefix,environ=os.environ)['reasons'],'R3 CPU bootstrap')
+    need(not inventory()['reasons'],'R3 dependency inventory')
+    c=nq.validate_contract(nq.exact_json((root/nq.CONTRACT).read_bytes()))
+    r1_reference(root)
     with R2Archive(root) as a:
         verified=a.verify();extra=a.seed_metadata()
+        seed=verify_lf1_seeds(root,c,extra=extra)
     print('LF1_R3_ARCHIVE_VERIFIED '+json.dumps(verified,sort_keys=True),flush=True)
-    def verify(p,c):return verify_lf1_seeds(p,c,extra=extra)
-    _r15_function(nq.static_admission,verify_seeds=verify)(root)
+    print('LF1_R3_SEED_VERIFIED '+json.dumps(seed,sort_keys=True,allow_nan=False),flush=True)
+
+def static(root):
+    # R15 includes actual CPU reverse-mode AD on synthetic fixtures.
+    # The current explicit ZERO BACKWARD authority excludes this execution.
+    raise ValueError('R3 integrated 332 suite HELD: separate CPU synthetic AD approval required')
 
 if __name__=='__main__':
     import sys
     need(os.environ.get('JAX_PLATFORMS')=='cpu' and 'LF0_NATIVE_ROLE' not in os.environ,'R3 CPU only')
     root=Path(__file__).resolve().parents[2]
-    if sys.argv[1:]==['static']:static(root)
+    if sys.argv[1:]==['preflight']:preflight(root)
+    elif sys.argv[1:]==['static']:static(root)
     elif sys.argv[1:]==['analyze']:print('LF1_R3_REPORT '+json.dumps(analyze(root),sort_keys=True,allow_nan=False),flush=True)
-    else:raise SystemExit('R3 held: static/analyze only')
+    else:raise SystemExit('R3 held: preflight/analyze only')
