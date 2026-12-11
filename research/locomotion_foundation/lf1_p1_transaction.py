@@ -2899,14 +2899,16 @@ def _rollout_admission_candidate(root,c,out):
     nq.validate_contract(c)
     from .lf1_rollout_supervisor import verify_worker_seeds,adapters
     verify_worker_seeds(root,c,out)
-    api=prepare_rollout_admission_loader()(root,c,out.parent)
-    bind_installed_optimizer(api['optax'])
-    jax,jp,np=(api[k] for k in ('jax','jp','np'))
-    env=api['env'];model=env.lf0_model_witness;limits=c['limits']
-    # Install the exact R15 process-local physics adapters before any reset.
-    with adapters(root,c,api):
-        ledger=OperationJournal(out/'operations.jsonl',1,max_rollouts=1)
-        try:
+    # Reserve the journal before model initialization, so a pre-reset STOP
+    # preserves an independently readable empty operation prefix.
+    ledger=OperationJournal(out/'operations.jsonl',1,max_rollouts=1)
+    try:
+        api=prepare_rollout_admission_loader()(root,c,out.parent)
+        bind_installed_optimizer(api['optax'])
+        jax,jp,np=(api[k] for k in ('jax','jp','np'))
+        env=api['env'];model=env.lf0_model_witness;limits=c['limits']
+        # Exact R15 adapters and model binding before any reset.
+        with adapters(root,c,api):
             from .reset_geometry import batch_reset_failure
             def reset_failure(kind,tick,state,eligible,valid):
                 nq.save_json(out.parent,'reset_failure.json',dict(phase='LF1_ROLLOUT',kind=kind,tick=tick,
@@ -2937,8 +2939,8 @@ def _rollout_admission_candidate(root,c,out):
             bind_loss_inputs(np,audited['data'],fields('behavior.leaf'),fields('gae.leaf'))
             collected=dict(state,environment=audited['environment'],collector_key=audited['collector_key'])
             after=write_state(out/'collected.leaf',jax,np,collected,0)
-        finally:
-            ledger.close()
+    finally:
+        ledger.close()
     receipt=write_packet(out/'admission.json',canonical(dict(schema='LF1_P1_ROLLOUT_ADMISSION_EVIDENCE_1',
         contract_sha256=sha(canonical(proposal)),before=before,collected=after,
         operations=ledger.receipt(),pre_sgd=pre)),MANIFEST_CAP)

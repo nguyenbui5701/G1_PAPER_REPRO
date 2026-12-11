@@ -156,3 +156,38 @@ class LF1RolloutSupervisorTest(unittest.TestCase):
                 self.assertNotIn('LF0_NATIVE_ROLE',os.environ)
                 self.assertEqual(events,['collision','solver','spatial'])
             self.assertEqual(events,['collision','solver','spatial','restore spatial','restore solver','restore collision'])
+
+    def test_r2_distinct_lineage_markers_and_no_retry(self):
+        self.assertNotEqual(r.SLOT,r.ROLLOUT_STOP_SLOT.rstrip('/').split('/')[-1])
+        self.assertTrue(r.SEAL.endswith('LF1_ROLLOUT_R2_STATIC_SEAL.json'))
+        self.assertTrue(r.GRANT.endswith('LF1_ROLLOUT_R2_OWNER_ONCE.json'))
+        p=r.plan('1'*40,'2'*40,'3'*64)
+        body=r.seal_body(p,{},'4'*64)
+        grant=r.grant_body('5'*40,body)
+        self.assertEqual(grant['prior_rollout_stop'],r.R1_ARCHIVE)
+        self.assertEqual(grant['requalification_attempt'],2)
+        self.assertEqual(r.claim(p)['reservation'],t.rollout_admission_contract())
+        self.assertFalse(r.claim(p)['retry_allowed'])
+        old=dict(p,lineage=r.ROLLOUT_STOP_SLOT.rstrip('/').split('_')[-1])
+        with self.assertRaises(ValueError):r.claim(old)
+
+    def test_r2_empty_operation_prefix_is_not_completion(self):
+        p=r.plan('1'*40,'2'*40,'3'*64)
+        with tempfile.TemporaryDirectory() as d:
+            slot=Path(d);candidate=slot/'candidate';candidate.mkdir()
+            ledger=t.OperationJournal(candidate/'operations.jsonl',1,max_rollouts=1)
+            ledger.close()
+            stop=r.stop_accounting(slot,p)
+            self.assertEqual(stop['operation_receipt']['bytes'],0)
+            self.assertEqual(stop['operation_prefix']['charged'],dict(control=0,reset=0))
+            self.assertFalse(stop['actual_completion_verified'])
+            self.assertFalse(stop['retry_allowed'])
+
+    def test_r2_r1_reference_rejects_mutated_archive_before_zip(self):
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d)
+            outer=root/r.ROLLOUT_STOP_OUT;outer.mkdir(parents=True)
+            slot=root/r.ROLLOUT_STOP_SLOT;slot.mkdir(parents=True)
+            outer.with_suffix('.zip').write_bytes(b'changed')
+            with self.assertRaisesRegex(ValueError,'R1 STOP archive identity'):
+                r.r1_reference(root)
