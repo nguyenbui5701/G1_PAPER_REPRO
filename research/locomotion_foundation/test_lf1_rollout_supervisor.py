@@ -1,5 +1,6 @@
 """Host-only admission supervisor regressions, no native imports or dispatch."""
 import tempfile
+import os
 import io
 from contextlib import redirect_stdout
 import unittest
@@ -51,7 +52,9 @@ class LF1RolloutSupervisorTest(unittest.TestCase):
         from . import model_binding as m
         restored=[]
         def install(*args):return {},lambda:restored.append('collision')
-        with patch.object(m,'install_plane_box_adapter',side_effect=install), \
+        with patch.dict(os.environ,{},clear=True), \
+             patch.object(r,'live_worker',return_value=Path('/fixture')), \
+             patch.object(m,'install_plane_box_adapter',side_effect=install), \
              patch.object(m,'install_cpu_style_solver_adapter',side_effect=ValueError('solver STOP')):
             with self.assertRaisesRegex(ValueError,'solver STOP'):r.adapters(None,None,{})
         self.assertEqual(restored,['collision'])
@@ -107,3 +110,49 @@ class LF1RolloutSupervisorTest(unittest.TestCase):
                 (root/'extra').write_text('unexpected')
                 git('add','.');git('commit','-qm','inactive')
                 with self.assertRaisesRegex(RuntimeError,'HELD'):r.local_authority(root)
+
+    def test_rollout_adapter_role_requires_live_child_and_cleans(self):
+        slot=Path('/fixture')
+        with patch.dict(os.environ,{},clear=True):
+            with patch.object(r,'live_worker',side_effect=RuntimeError('HELD')):
+                with self.assertRaisesRegex(RuntimeError,'HELD'):
+                    with r._r15_adapter_install_role():self.fail('role entered')
+                self.assertNotIn('LF0_NATIVE_ROLE',os.environ)
+            with patch.object(r,'live_worker',return_value=slot):
+                with r._r15_adapter_install_role() as p:
+                    self.assertEqual(p,slot)
+                    self.assertEqual(os.environ['LF0_NATIVE_ROLE'],'worker')
+                self.assertNotIn('LF0_NATIVE_ROLE',os.environ)
+                with self.assertRaisesRegex(ValueError,'fixture STOP'):
+                    with r._r15_adapter_install_role():raise ValueError('fixture STOP')
+                self.assertNotIn('LF0_NATIVE_ROLE',os.environ)
+                with self.assertRaisesRegex(ValueError,'role drift'):
+                    with r._r15_adapter_install_role():os.environ['LF0_NATIVE_ROLE']='reader'
+                self.assertNotIn('LF0_NATIVE_ROLE',os.environ)
+                os.environ['LF0_NATIVE_ROLE']='worker'
+                with self.assertRaisesRegex(ValueError,'inherited LF0 role'):
+                    with r._r15_adapter_install_role():self.fail('inherited role accepted')
+                self.assertEqual(os.environ['LF0_NATIVE_ROLE'],'worker')
+
+    def test_rollout_all_three_adapters_receive_role_and_reverse_cleanup(self):
+        from types import SimpleNamespace as NS
+        from . import model_binding as m
+        events=[]
+        def install(name):
+            def run(*args):
+                self.assertEqual(os.environ.get('LF0_NATIVE_ROLE'),'worker')
+                events.append(name)
+                return {},lambda:events.append('restore '+name)
+            return run
+        api=dict(env=NS(lf0_model_witness={},_config=NS(to_dict=lambda:{})),
+                 model_copy={},config_sha256='x',projection_sha256='y',reset_projection={})
+        with patch.dict(os.environ,{},clear=True), \
+             patch.object(r,'live_worker',return_value=Path('/fixture')), \
+             patch.object(r,'model_check',return_value=True),patch.object(r,'save'), \
+             patch.object(m,'install_plane_box_adapter',side_effect=install('collision')), \
+             patch.object(m,'install_cpu_style_solver_adapter',side_effect=install('solver')), \
+             patch.object(m,'install_spatial_force_adapter',side_effect=install('spatial')):
+            with r.adapters(None,None,api):
+                self.assertNotIn('LF0_NATIVE_ROLE',os.environ)
+                self.assertEqual(events,['collision','solver','spatial'])
+            self.assertEqual(events,['collision','solver','spatial','restore spatial','restore solver','restore collision'])

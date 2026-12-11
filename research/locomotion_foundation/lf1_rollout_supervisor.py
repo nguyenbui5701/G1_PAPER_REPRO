@@ -8,7 +8,7 @@ import json
 import os
 import sys
 from pathlib import Path
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
 from . import lf1_p1_transaction as t
 from . import native_qualification as nq
 from .lf1_p0 import canonical, sha, need, digest, LF0_CONTRACT
@@ -214,21 +214,41 @@ def model_check(root,model,identity):
     return True
 
 
+@contextmanager
+def _r15_adapter_install_role():
+    """Compatibility role only inside an authenticated LF1 child.
+
+    Never authorize LF0, never accept an inherited role, and do not leave the
+    token in the environment while collecting or reviewing the rollout.
+    """
+    slot=live_worker()
+    key='LF0_NATIVE_ROLE'
+    need(key not in os.environ,'LF1 inherited LF0 role')
+    os.environ[key]='worker'
+    try:
+        yield slot
+        need(os.environ.get(key)=='worker','LF1 adapter role drift')
+    finally:
+        os.environ.pop(key,None)
+
+
 def adapters(root,c,api):
     from .model_binding import install_plane_box_adapter,install_cpu_style_solver_adapter,install_spatial_force_adapter
     stack=ExitStack()
     try:
-        for name,install in (('collision_adapter',install_plane_box_adapter),
-                             ('solver_adapter',install_cpu_style_solver_adapter),
-                             ('spatial_force_adapter',install_spatial_force_adapter)):
-            api[name],restore=install(root,c,api)
-            stack.callback(restore)
+        with _r15_adapter_install_role() as slot:
+            for name,install in (('collision_adapter',install_plane_box_adapter),
+                                 ('solver_adapter',install_cpu_style_solver_adapter),
+                                 ('spatial_force_adapter',install_spatial_force_adapter)):
+                api[name],restore=install(root,c,api)
+                stack.callback(restore)
         model=api['env'].lf0_model_witness
         ident={k:api[k] for k in ('model_copy','config_sha256','projection_sha256','reset_projection',
                                   'collision_adapter','solver_adapter','spatial_force_adapter')}
         ident['config']=api['env']._config.to_dict()
         model_check(root,model,ident)
-        save(live_worker()/'model.json',dict(model=model,identity=ident))
+        need(live_worker()==slot,'LF1 adapter worker drift')
+        save(slot/'model.json',dict(model=model,identity=ident))
         return stack
     except BaseException:
         stack.close()

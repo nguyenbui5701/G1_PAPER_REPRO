@@ -1,5 +1,7 @@
 """Host-only exact LF1 scope regression; no GPU/SGD."""
 import hashlib
+import io
+from contextlib import redirect_stdout
 import tempfile
 import unittest
 from pathlib import Path
@@ -48,3 +50,26 @@ class LF1SeedScopeTest(unittest.TestCase):
         self.assertIsNot(verifier.__globals__,s.nq.verify_seeds.__globals__)
         self.assertIs(s.nq.seed_scope_paths,original)
         self.assertEqual(len(s.POST_LF0),12)
+
+    def test_retired_rollout_exact_metadata_and_unknown_rejection(self):
+        with tempfile.TemporaryDirectory() as d,redirect_stdout(io.StringIO()):
+            root=Path(d)
+            pins={name:(size,hashlib.sha256(b'x'*size).hexdigest())
+                  for name,(size,_) in s.RETIRED_ROLLOUT.items()}
+            for name,(size,_) in pins.items():
+                p=root/name;p.parent.mkdir(parents=True,exist_ok=True)
+                p.write_bytes(b'x'*size)
+            unknown=s.ROLLOUT_STOP_SLOT+'unreviewed.json'
+            with patch.object(s,'RETIRED_ROLLOUT',pins),patch.object(s.nq,'seed_scope_paths',
+                    return_value=[*pins,'old.json',unknown]):
+                paths,report=s.classify_scope(root,{'old.json':{}})
+                self.assertEqual(paths,sorted(['old.json',unknown]))
+                self.assertEqual(report['reviewed_retired_rollout'],sorted(pins))
+                self.assertFalse(report['missing_retired_rollout'])
+                with self.assertRaisesRegex(ValueError,'historical seed scope drift'):
+                    s.nq.verify_seed_scope(paths,{'old.json':{}},set())
+                with self.assertRaisesRegex(ValueError,'current metadata disjointness'):
+                    s.classify_scope(root,{},extra={next(iter(pins)):b'{}'})
+                p=root/next(iter(pins));p.write_bytes(b'y'*p.stat().st_size)
+                with self.assertRaisesRegex(ValueError,'retired rollout evidence drift'):
+                    s.classify_scope(root,{})

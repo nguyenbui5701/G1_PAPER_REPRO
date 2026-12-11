@@ -30,17 +30,36 @@ POST_LF0={
     SLOT+'worker_once.json':(174,'8a7ce23dccac0f954ccee12d1e9f6aa1b39192994c451b37a099d7da8abc60e5'),
 }
 
+# Retired one-use native rollout STOP; immutable reviewed artifact identity.
+# The old reservation and markers remain on disk and in Git. No retry.
+ROLLOUT_STOP_SLOT='m463_runs/lf1_rollout_admission_4136107d7c6d8a4e1820ee62ba9cf57d9c69dab9b6a65dc2b04a3f099693ec9e/'
+ROLLOUT_STOP_OUT='m463_runs/lf1_p1_rollout_native_473243ffbed2/'
+RETIRED_ROLLOUT={
+    'docs/research_rules/LF1_ROLLOUT_STATIC_SEAL.json':(948,'1beeb374002050dfd2ef05ad91919891eff6c08015c59199b254978ac984a691'),
+    'docs/research_rules/LF1_ROLLOUT_OWNER_ONCE.json':(457,'9d3b2a6d72d435e4e94b596a616b78d4e84a37db90963399bf8e9874511cead9'),
+    ROLLOUT_STOP_OUT+'outer.receipt.json':(2149,'b9330367f67efae79fc3d7345f219af1244927aeecb209a1eb50fc0a84c2a232'),
+    ROLLOUT_STOP_SLOT+'authority.json':(214,'f557272829e626cfcf44320f85c41cdc6357b8ebc461642d2fec2626ed2f9f53'),
+    ROLLOUT_STOP_SLOT+'claim.json':(943,'ab4ce990865fe789e51742cb496fd2c82c0e6958c0b348fd964c14a04cea5195'),
+    ROLLOUT_STOP_SLOT+'monitor/child_result.json':(433,'11a0537d501e35e2ee05caf29c4ca47094438ccba8957f3b41d2c4f2c757d624'),
+    ROLLOUT_STOP_SLOT+'monitor/dispatch.json':(162,'afb7008a1ed9d6332341bb31be4aff6611ec72d2bd0da41b3217a24167ed0a42'),
+    ROLLOUT_STOP_SLOT+'plan.json':(403,'43c457fea8601dc3e270a6f63693d57d65471104754ff5bbd662a0d46364bae2'),
+    ROLLOUT_STOP_SLOT+'stop.json':(1321,'f2ffd8091a64e31869e5a321597039bd892ddbbb2bd101dc1f0b9dbb8885fea6'),
+    ROLLOUT_STOP_SLOT+'worker_once.json':(174,'af04432b47c0b5bef3bcce5c695d4ffc080c573df27292c6173c5ac1d69fb55e'),
+}
+
 
 def classify_scope(root,pins,*,extra=None):
     """Exact per-root inventory; hash all encountered post-LF0 copies."""
     root=Path(root).resolve()
     need(len(POST_LF0)==12 and not (set(pins)&set(POST_LF0)),
          'LF1 post-LF0 evidence disjointness')
+    need(len(RETIRED_ROLLOUT)==10 and not(set(RETIRED_ROLLOUT)&(set(pins)|set(POST_LF0))),
+         'LF1 retired rollout evidence disjointness')
     # Extra metadata is passed only by the distinct rollout supervisor after
     # authenticating the canonical authority and exact live/terminal records.
     # No wildcard/prefix exclusion and no historical-pin collision.
     extra={} if extra is None else extra
-    need(type(extra) is dict and not(set(extra)&(set(pins)|set(POST_LF0))),
+    need(type(extra) is dict and not(set(extra)&(set(pins)|set(POST_LF0)|set(RETIRED_ROLLOUT))),
          'LF1 current metadata disjointness')
     raw=set(nq.seed_scope_paths(root))
     current=sorted(raw&set(extra))
@@ -54,9 +73,11 @@ def classify_scope(root,pins,*,extra=None):
         need(read_packet(p,dict(bytes=len(value),sha256=hashlib.sha256(value).hexdigest()),
                          PACKET_CAP)==value,'LF1 current metadata drift '+name)
     present=sorted(raw&set(POST_LF0))
-    historical=raw-set(present)-set(current)
+    retired=sorted(raw&set(RETIRED_ROLLOUT))
+    historical=raw-set(present)-set(current)-set(retired)
     report=dict(root=str(root),raw_count=len(raw),historical_count=len(historical),
                 reviewed_post_lf0=present,missing_post_lf0=sorted(set(POST_LF0)-raw),
+                reviewed_retired_rollout=retired,missing_retired_rollout=sorted(set(RETIRED_ROLLOUT)-raw),
                 unknown=sorted(historical-set(pins)),missing_historical=sorted(set(pins)-historical),
                 runtime_authorized=False)
     if extra:report.update(current_metadata=current,missing_current_metadata=sorted(set(extra)-raw))
@@ -66,6 +87,10 @@ def classify_scope(root,pins,*,extra=None):
         size,digest=POST_LF0[name]
         p=nq.seed_source_path(root,name)
         need(nq.reviewed_seed_digest(p,size)==digest,'LF1 post-LF0 evidence drift '+name)
+    for name in retired:
+        size,digest=RETIRED_ROLLOUT[name]
+        p=nq.seed_source_path(root,name)
+        need(nq.reviewed_seed_digest(p,size)==digest,'LF1 retired rollout evidence drift '+name)
     return sorted(historical),report
 
 
@@ -86,10 +111,11 @@ def verify_lf1_seeds(root,c,*,extra=None):
         paths,report=classify_scope(p,c['seed_sources'],extra=extra)
         if Path(p).resolve()==root:
             need(not report['missing_post_lf0'],'consumed LF1 evidence missing')
+            need(not report['missing_retired_rollout'],'consumed LF1 rollout evidence missing')
             need(not report.get('missing_current_metadata'),'LF1 current metadata missing')
         return paths
     result=_r15_function(nq.verify_seeds,seed_scope_paths=scan)(root,c)
-    print('LF1_SEED_SCOPE_REVIEW '+canonical(dict(reviewed_post_lf0_count=12,
+    print('LF1_SEED_SCOPE_REVIEW '+canonical(dict(reviewed_post_lf0_count=12,reviewed_retired_rollout_count=10,
           historical_pin_count=len(c['seed_sources']),historical_verifier='R15_EXACT',
           runtime_authorized=False)).decode(),flush=True)
     return result
