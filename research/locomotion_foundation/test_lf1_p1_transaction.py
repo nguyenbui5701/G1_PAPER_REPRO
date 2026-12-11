@@ -75,3 +75,49 @@ class LF1TransactionTest(unittest.TestCase):
             t._candidate_rollout(None,None,None,None,None,None,None,None,None,
                 root=None,rollout_path=None,manifest_receipt=None,model=None,limits=None,
                 journal=None,local_rollout=0)
+
+
+    def test_adam_reference_clipped_and_moment_tamper(self):
+        p="['params'].policy";prefix="['optimizer'][1][0]"
+        c=prefix+'.count';m=prefix+'.mu.policy';v=prefix+'.nu.policy'
+        arr=lambda x:np.array([x],np.float32)
+        before={p:arr(1),c:np.array(0,np.int32),m:arr(0),v:arr(0)}
+        after={p:arr(.9999),c:np.array(1,np.int32),m:arr(.1),v:arr(.001)}
+        result=t.adam_reference(np,before,after,{p:arr(2)},{p:arr(-.0001)})
+        self.assertEqual(result['clip_scale'],.5)
+        self.assertLess(result['max_abs_errors']['mu'],1e-7)
+        self.assertIsNone(result['independent_numeric_gate'])
+        self.assertFalse(result['adam_arithmetic_verified'])
+        after[m]=arr(.4)
+        self.assertGreater(t.adam_reference(np,before,after,{p:arr(2)},{p:arr(-.0001)})['max_abs_errors']['mu'],.29)
+        after[v]=arr(-1)
+        with self.assertRaises(ValueError):t.adam_reference(np,before,after,{p:arr(2)},{p:arr(-.0001)})
+
+    def test_loss_reference_reports_normalized_advantage_and_ratio_tamper(self):
+        z=np.zeros((2,2),np.float32)
+        w=dict(raw_advantages=z.copy(),advantages=z.copy(),target_logp=z.copy(),
+               behavior_logp=z.copy(),ratio=z+1,vs=z.copy(),baseline=z.copy())
+        metrics={"['metrics']['"+k+"']":np.array(0,np.float32)
+                 for k in ('policy_loss','v_loss','entropy_loss','total_loss')}
+        r=t.loss_reference(np,w,metrics)
+        self.assertEqual(r['ratio_max_error'],0)
+        self.assertEqual(r['advantage_max_error'],0)
+        w['ratio'][0,0]=2
+        w['advantages'][0,0]=1
+        r=t.loss_reference(np,w,metrics)
+        self.assertEqual(r['ratio_max_error'],1)
+        self.assertEqual(r['advantage_max_error'],1)
+        self.assertIsNone(r['independent_numeric_gate'])
+
+    def test_block_hard_held_before_collection(self):
+        with self.assertRaisesRegex(RuntimeError,'HELD'):
+            t._candidate_block(None,None,None,None,None,None,None,None,root=None,
+                header=None,audit_rollout=None,collect=None,model=None,limits=None,operation_events=None)
+
+    def test_block_inventory_reject_missing(self):
+        import tempfile
+        from pathlib import Path
+        self.assertEqual(len(t.block_inventory()),80)
+        with tempfile.TemporaryDirectory() as d:
+            with self.assertRaisesRegex(ValueError,'block artifact inventory'):
+                t.read_block_candidate(None,np,Path(d),None,None,None,None)

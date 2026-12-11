@@ -5,7 +5,7 @@ supervisor exist. Static tests exercise only host evidence and normalization.
 """
 import inspect
 from pathlib import Path
-from .lf1_p0 import LANES, UNROLL, ROWS, UPDATES, need, canonical
+from .lf1_p0 import LANES, UNROLL, ROWS, UPDATES, ROLLOUTS, need, canonical
 from .lf1_p1 import read_pre_sgd
 from .lf1_p1_chain import (read_packet, write_packet, manifest, directory,
                           PACKET_CAP, MANIFEST_CAP, write_state, bind_anchor)
@@ -275,7 +275,9 @@ def read_update_edge(np,path,receipt,*,previous,normalizer,expected_row,event,gl
     need(set(metrics)==names and all(v.shape==() and v.dtype==np.float32 and np.isfinite(v)
                                     for v in metrics.values()),'actual loss metrics')
     exact({'loss':metrics["['loss']"]},{'loss':metrics["['metrics']['total_loss']"]},'total loss')
-    return after,dict(edge=edge,numerical=report,manifest=receipt['sha256'])
+    adam=adam_reference(np,before,flat(np,after),grad,flat(np,read('updates')))
+    loss_report=loss_reference(np,witness,metrics)
+    return after,dict(edge=edge,adam=adam,loss_reference=loss_report,numerical=report,manifest=receipt['sha256'])
 
 def read_transaction(jax,np,root,local_rollout,header,journal,receipt,chain_receipts,
                      model,limits):
@@ -338,6 +340,8 @@ def read_transaction(jax,np,root,local_rollout,header,journal,receipt,chain_rece
     first=read_packet(work/'initial_optimizer.leaf',tx['initial_optimizer'],PACKET_CAP)
     exact(dict(bg['params'],**bg['optimizer']),flat(np,first),'initial optimizer state')
     need(type(tx['updates']) is list and len(tx['updates'])==UPDATES,'update receipt count')
+    need({p.name for p in work.iterdir()}=={'manifest.json','normalizer.leaf','initial_optimizer.leaf'} |
+         {'update_%02d'%i for i in range(UPDATES)},'optimizer rollout inventory')
     previous=first;reports=[]
     for i,row in enumerate(rows):
         previous,rep=read_update_edge(np,work/('update_%02d'%i),tx['updates'][i],
@@ -345,6 +349,173 @@ def read_transaction(jax,np,root,local_rollout,header,journal,receipt,chain_rece
             global_update=r*UPDATES+i+1,behavior=behavior,gae=gae,limits=limits)
         reports.append(rep)
     exact(dict(fg['params'],**fg['optimizer']),flat(np,previous),'final optimizer state')
-    return dict(state_edge=edge,normalizer=norm,updates=reports,typed_optimizer_chain_verified=True,
+    return dict(state_edge=edge,normalizer=norm,updates=reports,
+                reset_counts=[x['reset_count'] for x in report['physical']],
+                typed_optimizer_chain_verified=True,
                 adam_arithmetic_verified=False,gradient_origin_verified=False,
                 fullstate_parent_bound=False,committed=False,runtime_authorized=False)
+
+
+def adam_reference(np,before,after,grad,updates):
+    """Independent real-number reference for clip-global-norm(1) then Adam.
+
+    Expected Optax chain layout is checked, not guessed from a single counter.
+    Default b1=.9,b2=.999,eps=1e-8,eps_root=0; installed Optax source/default
+    binding and CPU/GPU rounding qualification remain required. No new gate.
+    """
+    edge=bind_optimizer_edge(np,before,after,grad,updates)
+    p=subset(before,'params');o=subset(before,'optimizer')
+    prefix="['optimizer'][1][0]"
+    count=prefix+'.count'
+    expected={count}
+    for k in p:
+        suffix=k[len("['params']"):]
+        expected.update((prefix+'.mu'+suffix,prefix+'.nu'+suffix))
+    need(set(o)==expected,'Adam exact moment inventory')
+    need(before[count].dtype==np.int32 and int(before[count])>=0,'Adam count dtype')
+    norm2=sum(float(np.sum(x.astype(np.float64)**2)) for x in grad.values())
+    need(np.isfinite(norm2),'gradient norm reference')
+    norm=np.sqrt(norm2)
+    scale=1. if norm<=1. else 1./norm
+    step=edge['adam_count']
+    errors=dict(mu=0.,nu=0.,update=0.,param=0.)
+    for k,x in p.items():
+        suffix=k[len("['params']"):]
+        mk=prefix+'.mu'+suffix;vk=prefix+'.nu'+suffix
+        m0,v0=before[mk],before[vk]
+        m1,v1=after[mk],after[vk]
+        need(all(a.shape==x.shape and a.dtype==np.float32 for a in (m0,v0,m1,v1))
+             and np.all(v0>=0) and np.all(v1>=0),'Adam moment shape/domain')
+        g=grad[k].astype(np.float64)*scale
+        mr=.9*m0.astype(np.float64)+.1*g
+        vr=.999*v0.astype(np.float64)+.001*g*g
+        ur=-1e-4*(mr/(1.-.9**step))/(np.sqrt(vr/(1.-.999**step))+1e-8)
+        for name,a,b in [('mu',mr,m1),('nu',vr,v1),('update',ur,updates[k]),
+                         ('param',x.astype(np.float64)+ur,after[k])]:
+            need(np.isfinite(a).all(),'Adam reference finite')
+            errors[name]=max(errors[name],float(np.max(np.abs(a-b))))
+    return dict(global_norm=float(norm),clip_scale=float(scale),count=step,
+                max_abs_errors=errors,installed_optimizer_binding=False,
+                independent_numeric_gate=None,adam_arithmetic_verified=False)
+
+def loss_reference(np,w,metrics):
+    """Independent scalar PPO loss diagnostics from persisted actual aux.
+
+    Recompute normalized advantage, ratio and clipped objective independently;
+    not a gradient proof and not a newly approved tolerance.
+    """
+    raw=np.asarray(w['raw_advantages'],np.float64)
+    adv=(raw-raw.mean())/(raw.std()+1e-8)
+    with np.errstate(over='ignore',under='ignore'):
+        ratio=np.exp(np.asarray(w['target_logp'],np.float64)-np.asarray(w['behavior_logp'],np.float64))
+    need(np.isfinite(ratio).all(),'loss reference ratio finite')
+    policy=-float(np.minimum(ratio*adv,np.clip(ratio,.8,1.2)*adv).mean())
+    value=.25*float(np.mean((np.asarray(w['vs'],np.float64)-w['baseline'])**2))
+    reference={'policy_loss':policy,'v_loss':value,'entropy_loss':0.,'total_loss':policy+value}
+    need(all(np.isfinite(x) for x in reference.values()),'loss reference finite')
+    return dict(advantage_max_error=float(np.max(np.abs(adv-w['advantages']))),
+                ratio_max_error=float(np.max(np.abs(ratio-w['ratio']))),
+                metric_errors={k:abs(v-float(metrics["['metrics']['"+k+"']"])) for k,v in reference.items()},
+                independent_numeric_gate=None)
+
+def block_inventory():
+    return {'journal.jsonl','states','operations.json','candidate_manifest.json'} | {
+        prefix+'_%02d'%i for prefix in ('rollout','optimizer') for i in range(ROLLOUTS)}
+
+def read_block_candidate(jax,np,root,header,receipt,model,limits):
+    """One read-only block entrypoint, all 38 x 40 updates, held candidate only."""
+    from .lf1_p0 import replay
+    from .lf1_p1 import operation_report
+    from .lf1_p1_chain import state_names
+    import json
+    root=directory(root)
+    need({p.name for p in root.iterdir()}==block_inventory(),'block artifact inventory')
+    b=manifest(root/'candidate_manifest.json',receipt,MANIFEST_CAP)
+    need(set(b)=={'schema','header','journal','states','transactions','operations'}
+         and b['schema']=='LF1_P1_BLOCK_CANDIDATE_1' and canonical(b['header'])==canonical(header),
+         'block manifest identity')
+    raw=read_packet(root/'journal.jsonl',b['journal'],MANIFEST_CAP)
+    need(raw.endswith(b'\n') and b'\r' not in raw,'journal truncation')
+    journal=[]
+    for line in raw.splitlines():
+        row=json.loads(line)
+        need(canonical(row)==line,'journal canonical')
+        journal.append(row)
+    status=replay(header,journal)
+    need(status['structural_complete'] and status['completed_rollouts']==ROLLOUTS and
+         status['attempted_updates']==status['completed_updates']==ROLLOUTS*UPDATES,
+         'block journal completion')
+    states=directory(root/'states')
+    sm=manifest(states/'manifest.json',b['states'],MANIFEST_CAP)
+    need(set(sm)=={'schema','header','artifacts'} and sm['schema']=='LF1_P1_STATE_CHAIN_1'
+         and canonical(sm['header'])==canonical(header) and set(sm['artifacts'])==state_names()
+         and {p.name for p in states.iterdir()}==state_names()|{'manifest.json'},'state inventory')
+    a=sm['artifacts']
+    need(a['boundary_00.leaf']['sha256']==header['initial'] and
+         a['boundary_%02d.leaf'%ROLLOUTS]['sha256']==status['candidate'],'block boundary identity')
+    tx=b['transactions']
+    need(type(tx) is list and len(tx)==ROLLOUTS,'transaction inventory')
+    resets=[];reports=[]
+    for i,r in enumerate(tx):
+        result=read_transaction(jax,np,root,i,header,journal,r,a,model,limits)
+        need(result['typed_optimizer_chain_verified'] is True and len(result['updates'])==UPDATES,
+             'transaction replay incomplete')
+        resets.extend(result['reset_counts'])
+        reports.append(result)
+    raw=read_packet(root/'operations.json',b['operations'],MANIFEST_CAP)
+    events=json.loads(raw)
+    need(canonical(events)==raw,'operation canonical')
+    operations=operation_report(header['block'],events,resets,complete=True)
+    need(operations['completed']['control']==status['completed_collection_controls'],
+         'block control identity')
+    return dict(journal=status,operations=operations,rollouts=reports,
+                typed_optimizer_chain_verified=True,adam_arithmetic_verified=False,
+                gradient_origin_verified=False,fullstate_parent_bound=False,
+                independent_substep_reconstruction=False,committed=False,runtime_authorized=False)
+
+def _candidate_block(jax,jp,np,optax,stats,losses,network,state,*,root,header,
+                     audit_rollout,collect,model,limits,operation_events):
+    """Prepared block orchestration. Hard hold BEFORE mkdir, reset or collection.
+
+    The future admitted supervisor must provide durable operation producer,
+    authorized initial/restore state, exact model/network, and scoped guards.
+    """
+    require_production_authority()
+    from .lf1_p0 import JournalWriter
+    from .lf1_p1 import PreSGDCapture
+    from .lf1_p1_chain import write_manifest
+    root=Path(root);root.mkdir(exist_ok=False)
+    states=root/'states';states.mkdir()
+    base=(header['block']-1)*ROLLOUTS
+    initial=write_state(states/'boundary_00.leaf',jax,np,state,base)
+    need(initial['sha256']==header['initial'],'block initial snapshot')
+    state_receipts={'boundary_00.leaf':initial};transactions=[]
+    journal=JournalWriter(root/'journal.jsonl',header)
+    try:
+        prior=initial
+        for i in range(ROLLOUTS):
+            journal.append(dict(kind='collect_begin',rollout=i,before=prior['sha256']))
+            path=root/('rollout_%02d'%i)
+            capture=PreSGDCapture(path,jax,np,model,limits)
+            audited=audit_rollout(state,collect,capture=capture)
+            raw=(path/'manifest.json').read_bytes()
+            mr=dict(bytes=len(raw),sha256=sha(raw))
+            state,result=_candidate_rollout(jax,jp,np,optax,stats,losses,network,state,audited,
+                root=root,rollout_path=path,manifest_receipt=mr,model=model,limits=limits,
+                journal=journal,local_rollout=i)
+            prior=result['candidate']
+            state_receipts['collected_%02d.leaf'%i]=result['collected']
+            state_receipts['boundary_%02d.leaf'%(i+1)]=prior
+            transactions.append(result['transaction'])
+            del audited
+        journal.append(dict(kind='snapshot',sha256=prior['sha256'],env_steps=state['env_steps'],
+                            optimizer_updates=state['optimizer_updates']))
+    finally:journal.close()
+    sm=write_manifest(states/'manifest.json',header,state_receipts)
+    raw=(root/'journal.jsonl').read_bytes()
+    jr=dict(bytes=len(raw),sha256=sha(raw))
+    op=write_packet(root/'operations.json',canonical(operation_events),MANIFEST_CAP)
+    receipt=write_packet(root/'candidate_manifest.json',canonical(dict(schema='LF1_P1_BLOCK_CANDIDATE_1',
+        header=header,journal=jr,states=sm,transactions=transactions,operations=op)),MANIFEST_CAP)
+    report=read_block_candidate(jax,np,root,header,receipt,model,limits)
+    return state,receipt,report
