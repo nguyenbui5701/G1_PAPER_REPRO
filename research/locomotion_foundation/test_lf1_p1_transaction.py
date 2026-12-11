@@ -931,19 +931,46 @@ class LF1TransactionTest(unittest.TestCase):
         import jax.numpy as jp
         import inspect
         from brax.training import types
-        # Pure synthetic fixture with fake lightweight distribution; actual
-        # pinned loss backward is covered by the shared small CPU regression.
+        # Pure synthetic contract fixture; the separate pinned small CPU
+        # regression exercises actual shared PPO backward. No GPU/Adam here.
+        policy=object()
+        normalizer=object()
+        params=NS(policy=policy,value=object())
+        seen=[]
+        def apply(n,p,o):
+            self.assertIs(n,normalizer)
+            self.assertIs(p,policy)
+            self.assertEqual(set(o),{'state','privileged_state'})
+            self.assertEqual(o['state'].shape,(1024,32,103))
+            self.assertEqual(o['privileged_state'].shape,(1024,32,216))
+            seen.append('policy')
+            return o['state'][...,:58]
         class Distribution:
             def postprocess(self,raw):return jp.tanh(raw)
-            def log_prob(self,logits,raw):return jp.sum(raw*raw,axis=-1)
-        net=NS(policy_network=NS(apply=lambda n,p,o:jp.zeros((t.BATCH,t.UNROLL,58),jp.float32)),
-               parametric_action_distribution=Distribution())
-        data=t.gradient_fixture(jax,jp,types,net,None,None)
+            def log_prob(self,logits,raw):
+                return jp.sum(logits[...,:29]*raw,axis=-1)
+        net=NS(policy_network=NS(apply=apply),parametric_action_distribution=Distribution())
+        data=t.gradient_fixture(jax,jp,types,net,params,normalizer)
+        self.assertEqual(seen,['policy'])
         self.assertEqual(data.reward.shape,(1024,32))
-        self.assertTrue(all(x.shape[:2]==(1024,32) for x in jax.tree_util.tree_leaves(data)))
-        self.assertTrue(bool(jp.any(data.discount==0)))
-        self.assertTrue(bool(jp.any(data.extras['state_extras']['truncation']==1)))
+        self.assertTrue(all(x.shape[:2]==(1024,32) and x.dtype==jp.float32
+                            for x in jax.tree_util.tree_leaves(data)))
+        raw=data.extras['policy_extras']['raw_action']
+        old_logp=data.extras['policy_extras']['log_prob']
+        tr=data.extras['state_extras']['truncation']
+        i=jp.arange(1024*32,dtype=jp.int32).reshape(1024,32)
+        expected_tr=i%127==0
+        expected_terminal=(i%113==0)&~expected_tr
+        self.assertEqual(raw.shape,(1024,32,29))
+        self.assertTrue(bool(jp.array_equal(data.action,jp.tanh(raw))))
+        self.assertTrue(bool(jp.array_equal(old_logp,jp.sum(data.observation['state'][...,:29]*raw,axis=-1))))
+        self.assertTrue(bool(jp.any(old_logp!=0)))
+        self.assertTrue(bool(jp.array_equal(tr,expected_tr.astype(jp.float32))))
+        self.assertTrue(bool(jp.array_equal(data.discount,(~(expected_terminal|expected_tr)).astype(jp.float32))))
+        self.assertTrue(bool(jp.any(expected_terminal)))
+        self.assertTrue(bool(jp.any(expected_tr)))
         self.assertTrue(bool(jp.any(data.reward!=0)))
+        self.assertTrue(bool(jp.any(data.next_observation['state']!=data.observation['state'])))
         self.assertIn('compiled_gradient(',inspect.getsource(t._candidate_rollout))
         with self.assertRaisesRegex(RuntimeError,'HELD'):
             t._gradient_feasibility_candidate(None,None)
