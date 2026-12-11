@@ -286,3 +286,80 @@ class LF1P1Test(unittest.TestCase):
             path.write_bytes(path.read_bytes()+b' ')
             with self.assertRaises(ValueError):
                 p.read_scientific_round(root,receipt,block=2,snapshot=snapshot,seed_plan=seed_plan)
+
+
+    def test_scientific_raw_contact_gait_bridge(self):
+        # Synthetic one-foot pyramidal solver witness. Actual independent R15
+        # replay executes; no simulator or mocked PASS. 40N/80N BW, 0.3m/s.
+        zeros=lambda *shape:np.zeros(shape).tolist()
+        w=dict(geom=[[0,1]],dist=[-.001],margin=[0.],qpos=zeros(36),
+               qvel=zeros(35),ctrl=zeros(29),time=0.,active=[[True],[False]],
+               proof=[[False],[False]],approach_proof=[[False],[False]],
+               load=[[40.],[0.]],foot_velocity=[[[.3,0.,0.]],[[0.,0.,0.]]],
+               surface_velocity=zeros(2,1,3),normal=[[[0.,0.,1.]],[[0.,0.,0.]]],
+               efc_address=[0],dim=[3],efc_force=[10.]*4,efc_type=[6]*4,
+               frame=[[[0.,0.,1.],[1.,0.,0.],[0.,1.,0.]]],point=zeros(1,3),
+               pyramid_J=zeros(1,4,35),pyramid_aref=zeros(1,4),qacc=zeros(35),
+               pyramid_residual=zeros(1,4),pyramid_velocity=zeros(1,4),
+               normal_velocity=zeros(2,1),row_mean_velocity=zeros(1),
+               valid=True,reset_valid=True,body_weight=80.,contact_state=[1,0],
+               active_count=[1,0],proof_count=[0,0],approach_count=[0,0],
+               min_normal_velocity=[0.,0.],min_row_velocity=[0.,0.],
+               min_residual=[0.,0.],slip_by_foot=[.3,0.],load_bw=[.5,0.],slip=.3)
+        physical=dict(contact_geom=w['geom'],contact_dist=w['dist'],contact_margin=w['margin'],
+                      qpos=zeros(29),qvel=zeros(29),ctrl=zeros(29))
+        ex=dict(lf0_contact_detail=w,lf0_physical=physical,lf0_target=zeros(29),
+                lf0_slip_by_foot=[.3,0.],lf0_load_bw=[.5,0.],lf0_reward_raw={'feet_slip':.3})
+        model=dict(geom_ids={'floor':0,'left_foot':1,'right_foot':2},
+                   geom_count=3,mass=8.,gravity=[0.,0.,-10.])
+        limits=dict(force_abs=.001,contact_load_bw=.05,contact_tangent=.01)
+        row=p.scientific_gait_from_raw(np,ex,model,limits)
+        self.assertEqual(row[:4],[.5,0.,.3,0.])
+        with self.assertRaises(ValueError):
+            p.scientific_gait_from_raw(np,dict(ex,lf0_target=[.1]*29),model,limits)
+        w['efc_force'][0]=9.
+        with self.assertRaises(ValueError):p.scientific_gait_from_raw(np,ex,model,limits)
+
+    def test_scientific_round_writer_positive_and_history(self):
+        import json
+        from .lf1_p0 import target_plan
+        from .foundation_contract import transition_numerator
+        seed_plan=target_plan(Path(__file__).resolve().parents[2])['seed_plan']
+        def packets(block,snapshot,terminal=False):
+            for name,identity in p.scientific_round_inventory(block,snapshot,seed_plan).items():
+                case=identity['case'];rows=[]
+                for t in range(1 if terminal else 500):
+                    if identity['kind']=='steady':
+                        u=case;v=[x/1000 for x in u];moving=case!=(0,0,0)
+                    else:
+                        u=transition_numerator(case,t);v=[x/25000 for x in u];moving=any(u)
+                    l,r=(1.,1.)
+                    if moving:
+                        phase=t%20
+                        if 0<=phase<7:l,r=1.,0.
+                        elif 10<=phase<17:l,r=0.,1.
+                    row=[t,list(u),v,True,True,terminal,False,False,False,False,False,True,0.]
+                    rows.append([row,[l,r,0.,0.,[0.]*29]])
+                yield name,dict(identity=identity,rows=rows)
+        with tempfile.TemporaryDirectory() as d:
+            base=Path(d);rounds=[]
+            for block,snapshot in ((2,'a'*64),(3,'b'*64)):
+                root=base/str(block)
+                receipt=p.write_scientific_round(root,block=block,snapshot=snapshot,
+                        seed_plan=seed_plan,trials=packets(block,snapshot))
+                rounds.append(dict(root=root,receipt=receipt,block=block,snapshot=snapshot))
+            result=p.read_scientific_history(rounds,seed_plan=seed_plan)
+            self.assertTrue(result['two_rounds_pass'])
+            self.assertTrue(result['retention'][0]['retention_pass'])
+            self.assertEqual(set(result['screens'][0]['quality'].values()),{32})
+            self.assertEqual(set(result['screens'][0]['gait_quality'].values()),{32})
+            self.assertIsNone(result['actual_next'])
+            self.assertFalse(result['runtime_authorized'])
+            with self.assertRaises(ValueError):
+                p.read_scientific_history([rounds[0],dict(rounds[1],snapshot='a'*64)],seed_plan=seed_plan)
+            with self.assertRaises(FileExistsError):
+                p.write_scientific_round(base/'2',block=2,snapshot='a'*64,seed_plan=seed_plan,trials=[])
+            with self.assertRaisesRegex(ValueError,'incomplete inventory'):
+                p.write_scientific_round(base/'partial',block=4,snapshot='c'*64,seed_plan=seed_plan,trials=[])
+            self.assertTrue((base/'partial').is_dir())
+            self.assertFalse((base/'partial'/'manifest.json').exists())

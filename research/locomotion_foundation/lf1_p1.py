@@ -159,6 +159,86 @@ def read_scientific_round(root,receipt,*,block,snapshot,seed_plan):
                 native_measurement_origin_verified=False,committed_parent_verified=False,
                 numerical_approved=False,runtime_authorized=False,actual_next=None)
 
+
+def scientific_gait_from_raw(np,ex,model,limits):
+    """Bridge R15 same-state raw contact witness to LF1 gait row.
+
+    Replay the qualified load-weighted tangential speed (m/s), not scaled
+    reward or squared velocity. No extra forward or native call. Caller
+    must still prove endpoint provenance and training/evaluation identity.
+    """
+    from .qualification_reader import replay_slip
+    need(all(type(limits[k]) is float and limits[k]==v for k,v in
+             (('force_abs',.001),('contact_load_bw',.05),('contact_tangent',.01))),
+         'LF1 frozen raw contact limits')
+    result=replay_slip(np,ex,model,limits)
+    target=ex['lf0_target']
+    need(type(target) is list and len(target)==29 and
+         all(type(x) in (int,float) and math.isfinite(x) for x in target)
+         and target==ex['lf0_physical']['ctrl'],'LF1 raw target identity')
+    return [*result['load_bw'],*result['slip_by_foot'],target]
+
+
+def write_scientific_round(root,*,block,snapshot,seed_plan,trials):
+    """Exclusive host packet writer for prospective scientific evidence.
+
+    The iterable yields (exact filename, paired trial packet). No simulator,
+    policy inference, reset, operation credit, or authorization. A failed
+    write or partial inventory consumes the new namespace; no retry in place.
+    """
+    from .lf1_p1_chain import directory,write_packet,MANIFEST_CAP
+    identities=scientific_round_inventory(block,snapshot,seed_plan)
+    root=Path(root)
+    directory(root.parent)
+    root.mkdir(exist_ok=False)
+    artifacts={}
+    for name,packet in trials:
+        need(type(name) is str and name in identities and name not in artifacts,
+             'LF1 scientific writer trial inventory')
+        scientific_trial_rows(packet,identities[name])
+        artifacts[name]=write_packet(root/name,canonical(packet),MANIFEST_CAP)
+    need(set(artifacts)==set(identities),'LF1 scientific writer incomplete inventory')
+    m=dict(schema='LF1_P1_SCIENTIFIC_ROUND_1',block=block,snapshot=snapshot,
+           seed_sha=sha(canonical(seed_plan)),artifacts=artifacts)
+    return write_packet(root/'manifest.json',canonical(m),MANIFEST_CAP)
+
+
+def read_scientific_history(rounds,*,seed_plan):
+    """Re-open adjacent persisted rounds; compare counts, never promote.
+
+    Externally reviewed snapshot/manifest identities are mandatory inputs.
+    The prospective seed plan binds distinct cohorts. With disjoint seeds
+    retention is a count contrast, not paired statistical superiority.
+    """
+    from .lf1_p0 import scientific_candidate
+    from .qualification_reader import scientific_retention,stagnation_review
+    need(type(rounds) in (list,tuple) and len(rounds) in (2,3),
+         'LF1 scientific history size')
+    for row in rounds:
+        need(type(row) is dict and set(row)=={'block','snapshot','root','receipt'}
+             and type(row['block']) is int and 2<=row['block']<=MAX_BLOCKS
+             and digest(row['snapshot']),'LF1 history identity')
+    blocks=[x['block'] for x in rounds]
+    need(blocks==list(range(blocks[0],blocks[0]+len(blocks))) and
+         len({x['snapshot'] for x in rounds})==len(rounds),
+         'LF1 history continuity')
+    limits=scientific_candidate()
+    results=[]
+    for row in rounds:
+        report=read_scientific_round(row['root'],row['receipt'],block=row['block'],
+                                    snapshot=row['snapshot'],seed_plan=seed_plan)
+        results.append(report['screen'])
+    retention=[]
+    for old,new in zip(results,results[1:]):
+        retention.append(scientific_retention(old,new,limits)
+                         if old['screen_pass'] is True and new['technical_inventory_valid'] is True
+                         else None)
+    stagnant=stagnation_review(list(zip(blocks,results)),limits) if len(results)==3 else None
+    return dict(blocks=blocks,screens=results,retention=retention,stagnation=stagnant,
+                two_rounds_pass=all(r['screen_pass'] is True for r in results[-2:]),
+                native_measurement_origin_verified=False,committed_parent_verified=False,
+                numerical_approved=False,runtime_authorized=False,actual_next=None)
+
 def array(np,x,shape,dtype=None,kind=None):
     need(isinstance(x,np.ndarray) and x.shape==shape and
          (dtype is None or x.dtype==dtype) and (kind is None or x.dtype.kind in kind)
