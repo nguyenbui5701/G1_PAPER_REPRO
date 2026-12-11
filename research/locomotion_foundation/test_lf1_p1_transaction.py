@@ -774,7 +774,7 @@ class LF1TransactionTest(unittest.TestCase):
             self.assertFalse(report['runtime_authorized'])
             path=out/'evaluation_operations.jsonl'
             lines=path.read_bytes().splitlines(keepends=True)
-            changed=b''.join([lines[1],lines[0],*lines[2:]])
+            changed=b''.join([lines[0],lines[2],lines[1],*lines[3:]])
             path.write_bytes(changed)
             with self.assertRaises(ValueError):read(receipt)
             with self.assertRaises(ValueError):read(dict(bytes=len(changed),sha256=t.sha(changed)))
@@ -797,7 +797,10 @@ class LF1TransactionTest(unittest.TestCase):
                 with self.assertRaises(ValueError):op(name,0,'control','begin')
                 with self.assertRaises(ValueError):op(name,0,'reset','end')
             with self.assertRaises(FileExistsError):new()
-            self.assertEqual(path.read_bytes(),t.canonical([name,0,'reset','begin'])+b'\n')
+            header=dict(schema='LF1_SCIENTIFIC_OPERATIONS_1',block=2,snapshot=snapshot,
+                        seed_sha=t.sha(t.canonical(seed)))
+            self.assertEqual(path.read_bytes(),t.canonical(header)+b'\n'+
+                             t.canonical([name,0,'reset','begin'])+b'\n')
             path=Path(d)/'failed.jsonl'
             with new() as op:
                 with patch.object(t.os,'fsync',side_effect=OSError('fixture')):

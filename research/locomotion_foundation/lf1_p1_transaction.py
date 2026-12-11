@@ -1378,7 +1378,10 @@ class ScientificOperationJournal:
         self.failed=False
         self.digest=hashlib.sha256()
         self.out=self.path.open('xb')
-        try:_sync_directory(self.path.parent)
+        try:
+            _sync_directory(self.path.parent)
+            self._write(dict(schema='LF1_SCIENTIFIC_OPERATIONS_1',block=block,
+                             snapshot=snapshot,seed_sha=sha(canonical(seed_plan))))
         except BaseException:
             self.close()
             raise
@@ -1460,6 +1463,8 @@ def read_scientific_operations(out,operation_receipt,round_receipt,*,block,snaps
     stream=io.BytesIO(raw)
     def edge(event):
         need(stream.readline()==canonical(event)+b'\n','scientific operation/row mismatch')
+    edge(dict(schema='LF1_SCIENTIFIC_OPERATIONS_1',block=block,
+              snapshot=snapshot,seed_sha=sha(canonical(seed_plan))))
     controls=0
     for name,identity in identities.items():
         packet_raw=read_packet(trials/name,m['artifacts'][name],MANIFEST_CAP)
