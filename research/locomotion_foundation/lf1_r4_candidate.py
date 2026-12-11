@@ -57,8 +57,10 @@ def bind_candidate_network(jax,jp,network):
     """Distinct held binder; historical learner and R15 untouched."""
     from .behavior_numerics import StableDensity
     need(jax.config.x64_enabled,'R4 scope')
-    return replace(network,policy_network=replace(network.policy_network,apply=actor_apply(jax,jp)),
-                   parametric_action_distribution=StableDensity(jax,jp,network.parametric_action_distribution))
+    # The production factory already owns the validated R15 density adapter.
+    need(type(network.parametric_action_distribution) is StableDensity,
+         'R4 requires exact production StableDensity')
+    return replace(network,policy_network=replace(network.policy_network,apply=actor_apply(jax,jp)))
 
 def density_reference(np,raw,logits):
     z=np.asarray(raw,np.float64);p=np.asarray(logits,np.float64)

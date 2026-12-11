@@ -81,3 +81,58 @@ class R4CandidateTest(unittest.TestCase):
             shim.write_bytes(b'raise AssertionError("must never execute")')
             with self.assertRaisesRegex(ValueError,'exact digest'):
                 read_pinned_shim(root)
+
+    def test_candidate_actual_production_factory_binding(self):
+        import jax
+        import jax.numpy as j
+        from jax.experimental import enable_x64
+        from brax.training.agents.ppo import networks
+        from brax.training.acme import running_statistics as stats
+        from .lf1_p1_learner import make_production_network
+        from .lf1_r4_candidate import bind_candidate_network
+        from .behavior_numerics import StableDensity
+        self.assertEqual(jax.default_backend(),'cpu')
+        original=jax.config.x64_enabled
+        with enable_x64():
+            base=make_production_network(jax,j,networks,stats)
+            candidate=bind_candidate_network(jax,j,base)
+            d=base.parametric_action_distribution
+            self.assertIs(type(d),StableDensity)
+            self.assertIs(candidate.parametric_action_distribution,d)
+            self.assertIs(candidate.value_network,base.value_network)
+            self.assertIs(candidate.policy_network.init,base.policy_network.init)
+            self.assertIsNot(candidate.policy_network.apply,base.policy_network.apply)
+            Norm=namedtuple('Norm','mean std')
+            norm=Norm({'state':j.zeros(103,j.float32)},{'state':j.ones(103,j.float32)})
+            params={'params':{'hidden_'+str(i):{'kernel':j.zeros((n,k),j.float32),
+                        'bias':j.full((k,),.1 if i==3 else 0.,j.float32)}
+                        for i,(n,k) in enumerate(zip((103,512,256,64),(512,256,64,58)))}}
+            logits=candidate.policy_network.apply(norm,params,{'state':j.ones((2,103),j.float32)})
+            raw=j.full((2,29),.3,j.float32)
+            lp,action=map(np.asarray,jax.device_get((d.log_prob(logits,raw),d.postprocess(raw))))
+            logits,raw=map(np.asarray,jax.device_get((logits,raw)))
+            self.assertEqual(logits.dtype,np.float32)
+            self.assertEqual(lp.dtype,np.float32)
+            self.assertEqual(action.dtype,np.float32)
+            self.assertEqual(lp.shape,(2,))
+            self.assertTrue(np.isfinite(lp).all())
+            self.assertLessEqual(float(np.max(abs(lp-density_reference(np,raw,logits)))),1e-4)
+            np.testing.assert_array_equal(action,np.asarray(jax.device_get(base.parametric_action_distribution.postprocess(j.asarray(raw)))))
+        self.assertEqual(jax.config.x64_enabled,original)
+
+    def test_candidate_rejects_unbound_or_wrong_distribution(self):
+        from dataclasses import replace
+        import jax
+        import jax.numpy as j
+        from jax.experimental import enable_x64
+        from brax.training.agents.ppo import networks
+        from brax.training.acme import running_statistics as stats
+        from .lf1_p1_learner import make_production_network
+        from .lf1_r4_candidate import bind_candidate_network
+        self.assertEqual(jax.default_backend(),'cpu')
+        with enable_x64():
+            base=make_production_network(jax,j,networks,stats)
+            d=base.parametric_action_distribution
+            for wrong in (d._base,object()):
+                with self.assertRaisesRegex(ValueError,'exact production StableDensity'):
+                    bind_candidate_network(jax,j,replace(base,parametric_action_distribution=wrong))
