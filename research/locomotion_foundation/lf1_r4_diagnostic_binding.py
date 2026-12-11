@@ -53,6 +53,13 @@ def prepare_inputs(root, archive=None):
     Does not reconstruct physics or claim axis-0/static auxiliary parity.
     """
     import os
+    need(os.environ.get('JAX_PLATFORMS')=='cpu' and os.environ.get('CUDA_VISIBLE_DEVICES')==''
+         and 'LF0_NATIVE_ROLE' not in os.environ,'offline only')
+    return _historical_inputs(root,archive)
+
+
+def _historical_inputs(root, archive=None):
+    """Read the same receipts in the CPU reviewer and the held child."""
     from pathlib import Path
     from .lf1_r4_r15_raw_research import source_reader, PRODUCER_SHA, CAP, SNAPCAP, CONTRACT_SHA, f32_json
     from .model_binding import collision_source_witness, solver_source_witness, spatial_force_source_witness
@@ -60,8 +67,6 @@ def prepare_inputs(root, archive=None):
     from .lf1_r3_archive import safe_path
     from .fullstate import decode_leaf_packet
     root=Path(root).resolve()
-    need(os.environ.get('JAX_PLATFORMS')=='cpu' and os.environ.get('CUDA_VISIBLE_DEVICES')==''
-         and 'LF0_NATIVE_ROLE' not in os.environ,'offline only')
     contract_raw=safe_path(root,'docs/research_rules/LF0_NATIVE_CONTRACT.json').read_bytes()
     need(sha(contract_raw)==CONTRACT_SHA,'frozen contract')
     contract=json.loads(contract_raw)
@@ -235,11 +240,13 @@ class HeldLedger:
     def __init__(self):
         self.reserved=0; self.completed=0; self.pending=None; self.stopped=False
     def begin(self,lane,tick):
+        need(type(lane) is int and type(tick) is int,'reservation type')
         need(not self.stopped and self.pending is None and self.reserved<len(ROWS)
              and ROWS[self.reserved]==(lane,tick),'diagnostic reservation')
         self.reserved+=1;self.pending=(lane,tick)
         return self.receipt()
     def end(self,lane,tick):
+        need(type(lane) is int and type(tick) is int,'completion type')
         need(not self.stopped and self.pending==(lane,tick),'diagnostic completion')
         self.completed+=1;self.pending=None
         return self.receipt()

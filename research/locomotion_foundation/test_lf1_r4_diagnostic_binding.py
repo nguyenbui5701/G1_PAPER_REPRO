@@ -97,3 +97,164 @@ class R4DiagnosticBindingTest(unittest.TestCase):
         r=read_control(*args);self.assertTrue(r['historical_physical_identity']);self.assertFalse(r['exact_replay_verified'])
         row['extras']['lf0_physical']['requested_force'][0]=1.
         with self.assertRaises(ValueError):read_control(*args)
+
+
+class R4RuntimeTest(unittest.TestCase):
+    def test_held_loader_and_entrypoints(self):
+        from . import lf1_r4_diagnostic_runtime as r
+        source=r._loader_source()
+        self.assertIn('qualification_only=True,raw_trace=True',source)
+        self.assertIn('require_grant()',source)
+        self.assertNotIn('authorize(root)',source)
+        for f in (r.worker,r.supervise):
+            with self.assertRaisesRegex(RuntimeError,'HELD'):f()
+        self.assertFalse(r.proposal()['runtime_authorized'])
+
+    def test_durable_prefix_and_independent_replay(self):
+        import tempfile
+        from pathlib import Path
+        from . import lf1_r4_diagnostic_runtime as r
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d)
+            def step(lane,tick):return bytes((lane,tick))
+            def check(i,raw):self.assertEqual(raw,bytes(ROWS[i]))
+            self.assertTrue(r.execute_prefix(root,step,check)['ledger_coverage_complete'])
+            self.assertEqual(r.read_prefix(root,check)['forwards'],539)
+            for name in ('00.begin','17.leaf','48.end'):
+                p=root/name
+                raw=p.read_bytes()
+                p.write_bytes(raw+b' ')
+                with self.assertRaises(ValueError):r.read_prefix(root,check)
+                p.write_bytes(raw)
+            with self.assertRaises(ValueError):r.execute_prefix(root,step,check)
+
+    def test_interrupted_control_never_reusable(self):
+        import tempfile
+        from pathlib import Path
+        from . import lf1_r4_diagnostic_runtime as r
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d)
+            def stop(lane,tick):
+                self.assertTrue((root/'00.begin').is_file())
+                raise OSError('simulated dispatch interruption')
+            with self.assertRaises(OSError):r.execute_prefix(root,stop,None)
+            self.assertEqual([x.name for x in root.iterdir()],['00.begin'])
+            with self.assertRaises(ValueError):r.execute_prefix(root,stop,None)
+            with self.assertRaises(ValueError):r.read_prefix(root,None)
+        with self.assertRaises(ValueError):HeldLedger().begin(4,False)
+
+    def contacts(self):
+        z=lambda *s:np.zeros(s,np.float32)
+        layout=dict(types=np.zeros(96,np.int32),address=np.arange(40,96,4,dtype=np.int32),
+                    dim=np.full(14,3,np.int32))
+        layout['types'][40:]=6
+        contact=dict(geom=np.zeros((10,14,2),np.int32),dist=z(10,14),margin=z(10,14))
+        contact['dist'][:,:4]=-1.
+        contact['geom'][:,:4]=[(0,1),(2,0),(3,0),(1,2)]
+        for k in ('address','dim'):contact[k]=np.tile(layout[k],(10,1))
+        physical={'contact_'+k:contact[k].copy() for k in ('geom','dist','margin')}
+        tr=dict(efc_type=np.tile(layout['types'],(10,1)),efc_J=z(10,96,35),
+                efc_force=z(10,96),qfrc_constraint=z(10,35))
+        tr['efc_J'][:,:,7]=1
+        tr['efc_force'][:,[0,40,44,48,52,56]]=[1,2,3,4,5,6]
+        tr['qfrc_constraint'][:,7]=21
+        return tr,physical,contact,layout,dict(floor=0,left_foot=1,right_foot=2)
+
+    def test_same_solve_generalized_force_partition(self):
+        from . import lf1_r4_diagnostic_runtime as r
+        report=r.contact_attribution(*self.contacts())
+        self.assertEqual(report['contact_rows'],56)
+        self.assertFalse(report['residual'].any())
+        self.assertFalse(report['causal_attribution_verified'])
+        for k,v in dict(noncontact=1,left_floor=2,right_floor=3,other_floor=4,self=5,inactive=6).items():
+            self.assertTrue(np.all(report['generalized'][k][:,7]==v))
+
+    def test_contact_alias_and_drift_rejection(self):
+        from . import lf1_r4_diagnostic_runtime as r
+        for i in range(5):
+            tr,p,c,l,ids=self.contacts()
+            if i==0:c['geom'][0,1,0]=3
+            if i==1:c['address'][:,1]=l['address'][1]=40
+            if i==2:tr['efc_type'][1,47]=1
+            if i==3:c['address'][:,-1]=l['address'][-1]=95
+            if i==4:tr['efc_type'][:,0]=l['types'][0]=6
+            with self.assertRaises(ValueError):r.contact_attribution(tr,p,c,l,ids)
+
+    def test_kernel_carries_integrated_not_endpoint(self):
+        from types import SimpleNamespace as N
+        from . import lf1_r4_diagnostic_runtime as r
+        from .lf1_r4_solver_attribution import FIELDS
+        calls=[]
+        class State(N):
+            def replace(self,**kw):return State(**(vars(self)|kw))
+        def f(m,x):calls.append('F');return x
+        def e(m,x):calls.append('E');return x.replace(qvel=x.qvel+1)
+        def end(x):calls.append('V');return x.replace(qvel=x.qvel+100)
+        def scan(body,x,unused,length):
+            for _ in range(length):x,y=body(x,None)
+            return x,y
+        env=N(mjx_model=N(opt=N(cone=0,timestep=.002)),n_substeps=10,lf0_raw_trace=True,
+              _lf0_forward_view=end,_lf0_physical_sample=lambda x:{})
+        api=dict(env=env,jax=N(jit=lambda f:f,lax=N(scan=scan)),jp=np,forward=N(forward=f,euler=e),
+                 support=N(full_m=lambda m,d:d.qM))
+        c=N(geom=0,dist=0,includemargin=0,efc_address=0,dim=0)
+        state=State(contact=c,qpos=1,qvel=0,qM=0,**{k:0 for k in FIELDS})
+        carry,record=r._control_kernel(api)(state,2)
+        self.assertEqual(calls,['F','E']*10+['V'])
+        self.assertEqual((carry.qvel,record['endpoint_qvel']),(10,110))
+
+    def test_coupled_velocity_decomposition_and_residual(self):
+        from . import lf1_r4_diagnostic_runtime as r
+        trace,physical,contact,layout,ids=self.contacts()
+        forces=r.contact_attribution(trace,physical,contact,layout,ids)
+        mass=np.tile(np.eye(35,dtype=np.float32),(10,1,1))
+        mass[:,7,8]=mass[:,8,7]=.5
+        for key in ('pre_qvel','post_qvel','qfrc_actuator','qfrc_smooth'):
+            trace[key]=np.zeros((10,35),np.float32)
+        trace['qfrc_actuator'][:,7]=2
+        trace['qfrc_smooth'][:,7]=3
+        d=np.ones(35,np.float32)
+        raw=r.velocity_partition(trace,mass,forces,d,True)
+        implicit=r.velocity_partition(trace,mass,forces,d,False)
+        self.assertAlmostEqual(raw['delta']['left_floor'][0,8],-.002*2*.5/.75)
+        self.assertNotEqual(raw['delta']['left_floor'][0,8],implicit['delta']['left_floor'][0,8])
+        self.assertAlmostEqual(raw['residual'][0,8],.002*24*.5/.75)
+        self.assertFalse(raw['causal_attribution_verified'])
+        self.assertEqual(mass[0,7,7],1.)
+
+    def test_binary_control_to_joint_report(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        from . import lf1_r4_diagnostic_runtime as r, qualification_reader
+        from .fullstate import leaf_packet
+        def flatten(x,path=''):
+            if isinstance(x,dict):
+                for k,v in x.items():yield from flatten(v,path+"['"+k+"']")
+            else:yield path,x
+        tree=SimpleNamespace(tree_flatten_with_path=lambda x:(list(flatten(x)),'mock'),keystr=str)
+        p,a,lineage=normalized_fixture()
+        t,physical,contacts,layout,ids=self.contacts()
+        p['trace'].update(t,efc_aref=np.zeros((10,96),np.float32))
+        a['physical'].update(physical)
+        endpoint={k:v[-1].copy() for k,v in a['physical'].items()}
+        record=dict(trace=dict(**a,trace=p['trace'],raw_mass=a['mass'],contact=contacts),
+                    start_qpos=p['start_qpos'],start_qvel=p['start_qvel'],target=p['target'],
+                    integrated_qpos=p['terminal_qpos'],integrated_qvel=p['terminal_qvel'],
+                    endpoint_qpos=lineage['endpoint_qpos'],endpoint_qvel=lineage['endpoint_qvel'],
+                    endpoint_physical=endpoint)
+        row=dict(lane=4,index=0,extras=dict(lf0_episode=0,lf0_tick=0,lf0_closed=False,
+                 lf0_target=p['target'].tolist(),lf0_substeps=dict(trace={k:v.tolist() for k,v in a['physical'].items()}),
+                 lf0_physical={k:v.tolist() for k,v in endpoint.items()},lf0_successor_qpos=p['successor_qpos'].tolist(),
+                 lf0_successor_qvel=p['successor_qvel'].tolist()))
+        data=dict(selected_rows=[row],model=dict(geom_ids=ids,rows=[{}]*29),
+                  candidates={4:{'.qpos':p['start_qpos'],'.qvel':p['start_qvel']}})
+        meta=dict(layout=layout,damping=(0.,)*6+DAMPING,disableflags=16384,eulerdamp_bit=32768)
+        raw=leaf_packet(SimpleNamespace(tree_util=tree),np,record,r.CAP)
+        with patch.object(qualification_reader,'replay_physical_sample',return_value=0.) as sample:
+            validate,reports=r._validator(data,dict(limits={}),meta)
+            with self.assertRaises(ValueError):validate(0,raw+b'x')
+            validate(0,raw)
+            self.assertEqual(sample.call_count,11)
+            self.assertEqual(reports[0]['constraint_residual_max'],0.)
+            self.assertFalse(reports[0]['causal_attribution_verified'])
+            r.b.canon(reports)

@@ -1,0 +1,475 @@
+"""R4 held replay. No Owner grant, CLI, training or LF0 dispatch."""
+import os
+import json
+import sys
+import warnings
+from contextlib import ExitStack
+from pathlib import Path
+import numpy as np
+from . import lf1_r4_diagnostic_binding as b
+from .lf1_r4_solver_witness import need, array, same, STEPS, DT
+from .lf1_r4_euler_attribution import held_scan, PLAN_SHA, SOURCE_PINS
+from .lf1_p1_chain import directory, write_packet, read_packet, MANIFEST_CAP
+from .lf1_r4_r15_raw_research import CONTRACT_SHA, f32_json
+
+MODEL_COPY = '54a496307648e85adef6f696f28fe597aec388c168d5d07667c8860d86b6ff6d'
+ADAPTERS = '9ea76837356a8264c51fd7687b8e76afaef1bf0540e9aedf85e271884cc43626'
+TREE = '44354f58fc9661fb6a60155d5600a9a1ae2ba0aee4c84ff9fd8e5a2778ff5151'
+SLOT = 'lf1_r4_historical_'+PLAN_SHA
+CAP = 268435456
+
+
+def proposal():
+    from .lf1_p0 import budget
+    return dict(schema='LF1_R4_PREFIX_DIAGNOSTIC_HELD_1',contract=CONTRACT_SHA,
+                resources=budget(1)['resources'],loader_sha256=b.sha(_loader_source().encode()),
+                plan=PLAN_SHA,model_copy=MODEL_COPY,adapter_sources=ADAPTERS,tree=TREE,
+                controls=49,forwards=539,integrations=490,initial_templates=1,
+                restored_lanes=[4,5,7],reset=0,actor=0,optimizer=0,retry_allowed=False,
+                runtime_authorized=False,production_authorized=False)
+
+
+def require_grant():
+    # No inherited LF0, gradient, rollout, environment or caller flag.
+    raise RuntimeError('R4 diagnostic HELD: separate sealed Owner admission required')
+
+
+def historical_check(data):
+    need(b.sha(b.canon(data['identity']['model_copy']))==MODEL_COPY and
+         b.sha(b.canon(data['source_receipts']))==ADAPTERS and
+         data['reference_header']['structure_sha256']==TREE,'R15 reference identity')
+    need(tuple((r['lane'],r['index']) for r in data['selected_rows'])==b.ROWS,'row sequence')
+    reference=data['reference_leaves']
+    for lane,digest in b.LANE_DIGESTS.items():
+        c=data['candidates'][lane]
+        need(b.lane_digest(c)==digest and b.check_reference_schema(c,reference)==['.efc_type']
+             and np.array_equal(c['.efc_type'],reference['.efc_type']),'N4 metadata identity')
+    return proposal()
+
+
+def contact_attribution(trace,physical,contact,layout,ids):
+    """Partition J.T @ force by actual pyramidal slots, retaining noncontact rows."""
+    need(set(contact)=={'geom','dist','margin','address','dim'},'contact fields')
+    for k,shape,dt in [('geom',(10,14,2),np.int32),('dist',(10,14),np.float32),
+                       ('margin',(10,14),np.float32)]:
+        x=array(contact[k],shape,k,dt)
+        y=array(physical['contact_'+k],shape,k,dt)
+        need(x.tobytes()==y.tobytes(),'same-solve contact '+k)
+    types=array(trace['efc_type'],(10,96),'constraint types',np.int32)
+    need(np.array_equal(types,np.broadcast_to(array(layout['types'],(96,),'layout types',np.int32),
+                                              types.shape)),'constraint type drift')
+    for k in ('address','dim'):
+        x=array(contact[k],(10,14),k,np.int32)
+        need(np.array_equal(x,np.broadcast_to(array(layout[k],(14,),k,np.int32),x.shape)),
+             'slot metadata drift')
+    jac=array(trace['efc_J'],(10,96,35),'J').astype(np.float64)
+    force=array(trace['efc_force'],(10,96),'force').astype(np.float64)
+    generalized=jac*force[:,:,None]
+    components={k:np.zeros((10,35),np.float64) for k in
+                ('left_floor','right_floor','other_floor','self','inactive')}
+    used=np.zeros(96,bool)
+    active=contact['dist']<contact['margin']
+    for i,(address,dim) in enumerate(zip(layout['address'],layout['dim'])):
+        start=int(address)
+        need(dim in (1,3,4,6),'contact dimension')
+        end=start+(1 if dim==1 else 2*(int(dim)-1))
+        need(0<=start<end<=96 and not used[start:end].any(),'contact address or overlap')
+        need(np.all(types[:,start:end]==(5 if dim==1 else 6)),'contact constraint type')
+        used[start:end]=True
+        values=generalized[:,start:end].sum(axis=1)
+        for t,(a,c) in enumerate(contact['geom'][:,i]):
+            pair={int(a),int(c)}
+            if not active[t,i]:key='inactive'
+            elif ids['floor'] not in pair:key='self'
+            elif ids['left_foot'] in pair:key='left_floor'
+            elif ids['right_foot'] in pair:key='right_floor'
+            else:key='other_floor'
+            components[key][t]+=values[t]
+    need(np.array_equal(used,np.isin(types[0],(5,6))),'unmapped contact constraint')
+    components['noncontact']=generalized[:,~used].sum(axis=1)
+    residual=sum(components.values())-array(trace['qfrc_constraint'],(10,35),'constraint force')
+    need(np.isfinite(residual).all(),'contact arithmetic')
+    return dict(generalized=components,residual=residual,active_slots=active.sum(axis=1),
+                contact_rows=int(used.sum()),causal_attribution_verified=False)
+
+
+def velocity_partition(trace,mass,parts,damping,disabled):
+    """Linear decomposition at the *observed* solve, never a counterfactual.
+
+    With implicit Euler damping, H=M+dt*diag(d). With damping disabled
+    the integrated acceleration is the solver output, so H=M only provides
+    a force-balance reference. Keep any solver/integration defect explicit.
+    """
+    need(type(disabled) is bool,'damping branch')
+    h=array(mass,(STEPS,35,35),'inertia').astype(np.float64)
+    d=array(damping,(35,),'compiled damping').astype(np.float64)
+    if not disabled:
+        h+=np.diag(DT*d)[None]
+    actuator=array(trace['qfrc_actuator'],(STEPS,35),'actuator').astype(np.float64)
+    smooth=array(trace['qfrc_smooth'],(STEPS,35),'smooth').astype(np.float64)
+    components=dict(actuator=actuator,other_smooth=smooth-actuator,**parts['generalized'])
+    rhs=np.stack(list(components.values()),axis=-1)
+    contributions=DT*np.linalg.solve(h,rhs)
+    dv=trace['post_qvel'].astype(np.float64)-trace['pre_qvel'].astype(np.float64)
+    residual=dv-contributions.sum(axis=-1)
+    need(np.isfinite(contributions).all() and np.isfinite(residual).all(),'velocity decomposition')
+    return dict(delta={name:contributions[:,:,j] for j,name in enumerate(components)},
+                residual=residual,causal_attribution_verified=False)
+
+
+def _save(path,value):
+    return write_packet(path,b.canon(value),MANIFEST_CAP)
+
+
+def _event(ledger,index,phase,artifact=None):
+    lane,tick=b.ROWS[index]
+    counts=ledger.begin(lane,tick) if phase=='begin' else ledger.end(lane,tick)
+    return dict(plan=PLAN_SHA,index=index,lane=lane,tick=tick,phase=phase,
+                counts=counts,artifact=artifact)
+
+
+def execute_prefix(out,step,validate):
+    """Each exclusive BEGIN is durable before dispatch. Never resume a partial prefix."""
+    out=directory(out)
+    need(not any(out.iterdir()),'consumed prefix')
+    ledger=b.HeldLedger()
+    for i,(lane,tick) in enumerate(b.ROWS):
+        path=out/('%02d'%i)
+        _save(path.with_suffix('.begin'),_event(ledger,i,'begin'))
+        raw=step(lane,tick)
+        receipt=write_packet(path.with_suffix('.leaf'),raw,CAP)
+        validate(i,read_packet(path.with_suffix('.leaf'),receipt,CAP))
+        _save(path.with_suffix('.end'),_event(ledger,i,'end',receipt))
+    return ledger.receipt()
+
+
+def read_prefix(out,validate):
+    """Independent replay of durable order, digests, typed counts and evidence."""
+    from .lf1_p1_transaction import _stop_log_bytes
+    out=directory(out)
+    need({p.name for p in out.iterdir()}=={'%02d.%s'%(i,k) for i in range(49)
+         for k in ('begin','leaf','end')},'prefix inventory')
+    receipts=[]
+    for i,(lane,tick) in enumerate(b.ROWS):
+        path=out/('%02d'%i)
+        for phase in ('begin','end'):
+            raw=_stop_log_bytes(path.with_suffix('.'+phase))
+            artifact=None if phase=='begin' else json.loads(raw)['artifact']
+            n=i+int(phase=='end')
+            counts=dict(reserved_controls=i+1,completed_controls=n,reserved_integrations=(i+1)*10,
+                        reserved_forwards=(i+1)*11,completed_integrations=n*10,completed_forwards=n*11,
+                        pending=[lane,tick] if phase=='begin' else None,stopped=False,
+                        ledger_coverage_complete=n==49,runtime_authorized=False)
+            expected=dict(plan=PLAN_SHA,index=i,lane=lane,tick=tick,phase=phase,
+                          counts=counts,artifact=artifact)
+            need(raw==b.canon(expected),'journal identity')
+        validate(i,read_packet(path.with_suffix('.leaf'),artifact,CAP))
+        receipts.append(artifact)
+    return dict(controls=49,integrations=490,forwards=539,packets_sha256=b.sha(b.canon(receipts)),
+                actual_dispatch_proven=False,reachability_certified=False,runtime_authorized=False)
+
+
+def pinned_mjx_sources(package):
+    """Validate the three extra arithmetic sources before importing MJX."""
+    from .source_inventory import file_witness
+    rows={}
+    for name,digest in SOURCE_PINS.items():
+        row=file_witness(Path(package)/'mjx'/'_src'/name,digest)
+        need(row['status']=='MATCH','arithmetic dependency '+name)
+        rows[name]=row['sha256']
+    return rows
+
+
+def _loader_source():
+    from . import native_qualification as nq, lf1_p1_transaction as t
+    source=t.project_production_loader(Path(nq.__file__).read_bytes())
+    for old,new in [('require_production_authority()','require_grant()'),
+                    ('qualification_only=False,raw_trace=False','qualification_only=True,raw_trace=True'),
+                    ('def load_production_native','def load_diagnostic')]:
+        need(source.count(old)==1,'loader projection anchor')
+        source=source.replace(old,new)
+    compile(source,'<R4 held loader>','exec',dont_inherit=True)
+    return source
+
+
+def _control_kernel(api):
+    """One scanned ten-step control and a separate endpoint measurement."""
+    jax,jp,env,forward=(api[k] for k in ('jax','jp','env','forward'))
+    model=env.mjx_model
+    need(env.n_substeps==STEPS and env.lf0_raw_trace and int(model.opt.cone)==0
+         and np.float32(model.opt.timestep)==np.float32(DT),'R4 simulation contract')
+    def contact(solved):
+        c=solved.contact
+        return dict(geom=c.geom,dist=c.dist,margin=c.includemargin,
+                    address=jp.asarray(c.efc_address),dim=jp.asarray(c.dim))
+    def control(initial,target):
+        integrated,trace=held_scan(jax.lax.scan,forward.forward,forward.euler,
+            api['support'].full_m,env._lf0_physical_sample,contact,jp.asarray,model,initial,target)
+        endpoint=env._lf0_forward_view(integrated)
+        return integrated,dict(trace=trace,start_qpos=initial.qpos,start_qvel=initial.qvel,
+            integrated_qpos=integrated.qpos,integrated_qvel=integrated.qvel,
+            endpoint_qpos=endpoint.qpos,endpoint_qvel=endpoint.qvel,target=target,
+            endpoint_physical=env._lf0_physical_sample(endpoint))
+    return jax.jit(control)
+
+
+def _decode_control(raw):
+    import re
+    from .fullstate import decode_leaf_packet
+    _,leaves=decode_leaf_packet(np,raw)
+    result={}
+    for path,value in leaves.items():
+        parts=re.findall(r"\['([a-zA-Z0-9_]+)'\]",path)
+        need(1<=len(parts)<=3 and path==''.join("['"+p+"']" for p in parts),'control leaf path')
+        node=result
+        for part in parts[:-1]:
+            node=node.setdefault(part,{})
+            need(type(node) is dict,'control path collision')
+        need(parts[-1] not in node,'duplicate control field')
+        node[parts[-1]]=value
+    need(set(result)=={'trace','start_qpos','start_qvel','integrated_qpos','integrated_qvel',
+          'endpoint_qpos','endpoint_qvel','target','endpoint_physical'},'control field inventory')
+    return result
+
+
+def _validator(inputs,c,metadata):
+    from .qualification_reader import replay_physical_sample
+    previous={}
+    summaries=[]
+    layout={k:np.asarray(v,np.int32) for k,v in metadata['layout'].items()}
+    damping=np.asarray(metadata['damping'],np.float32)
+    def validate(i,raw):
+        lane,tick=b.ROWS[i]
+        need(i==len(summaries),'reader order')
+        record=_decode_control(raw)
+        endpoint=record.pop('endpoint_physical')
+        packet,aux,lineage=b.assemble_control(**record)
+        for key in ('qpos','qvel'):
+            ref=inputs['candidates'][lane]['.'+key] if tick==0 else previous[key]
+            need(same(packet['start_'+key],ref),'cross-control carry '+key)
+            previous[key]=packet['terminal_'+key].copy()
+        row=inputs['selected_rows'][i]
+        evidence=b.read_control(packet,aux,lineage,record['trace']['raw_mass'],endpoint,row,lane,tick,
+            damping,metadata['disableflags'],metadata['eulerdamp_bit'],inputs['model'],
+            c['limits'],replay_physical_sample)
+        parts=contact_attribution(packet['trace'],aux['physical'],record['trace']['contact'],
+                                  layout,inputs['model']['geom_ids'])
+        partition=velocity_partition(packet['trace'],aux['mass'],parts,damping,evidence['eulerdamp_disabled'])
+        dv=evidence['velocity_increment'][:,6:]
+        sub,joint=map(int,np.unravel_index(np.abs(dv).argmax(),dv.shape))
+        summaries.append(dict(lane=lane,tick=tick,substep=sub,joint_index=joint,
+            dv=float(dv[sub,joint]),euler_residual_max=float(np.max(np.abs(evidence['euler_velocity_residual']))),
+            constraint_residual_max=float(np.max(np.abs(parts['residual']))),
+            eulerdamp_disabled=evidence['eulerdamp_disabled'],
+            joint_name=inputs['model']['rows'][joint].get('name',str(joint)),
+            delta_v_at_peak={k:float(v[sub,joint+6]) for k,v in partition['delta'].items()},
+            unexplained_dv_at_peak=float(partition['residual'][sub,joint+6]),
+            unexplained_dv_max=float(np.max(np.abs(partition['residual'][:,6:]))),
+            causal_attribution_verified=False,
+            generalized_at_peak={k:float(v[sub,joint+6]) for k,v in parts['generalized'].items()},
+            physical_error=evidence['physical_reconstruction_max_abs']))
+    return validate,summaries
+
+
+def _layout(template,inputs):
+    result={}
+    for k,x in [('types',template.efc_type),('address',template.contact.efc_address),('dim',template.contact.dim)]:
+        a=np.asarray(x)
+        need(a.shape==((96,) if k=='types' else (14,)) and a.dtype.kind in 'iu'
+             and np.array_equal(a,a.astype(np.int32)),'template contact '+k)
+        result[k]=a.tolist()
+    need(np.array_equal(result['types'],inputs['reference_leaves']['.efc_type']),'R15 template row types')
+    return result
+
+
+def _run_controls(api,inputs,c,slot):
+    from .fullstate import leaf_packet
+    from mujoco.mjx._src import types
+    from .lf1_p1_transaction import _exclusive_directory
+    require_grant()
+    env=api['env'];jax=api['jax'];model=env.mjx_model
+    need(b.canon(env.lf0_model_witness)==b.canon(inputs['model']),'historical compiled model')
+    b.compare_effective_binding(inputs['identity'],api)
+    bit=int(types.DisableBit.EULERDAMP)
+    need(bit==int(api['mj'].mjtDisableBit.mjDSBL_EULERDAMP),'Euler flag enum')
+    need(int(model.opt.disableflags)==inputs['model']['disableflags']==16384,'historical flags')
+    damping=array(np.asarray(model.dof_damping),(35,),'damping')
+    need(np.array_equal(damping,np.asarray((0.,)*6+b.DAMPING,np.float32)),'compiled damping')
+    _save(slot/'setup.begin',dict(template=1,physics_forward=0,reset=0))
+    template=api['mjx'].make_data(model)
+    metadata=dict(layout=_layout(template,inputs),eulerdamp_bit=bit,disableflags=16384,
+                  damping=damping.tolist(),restored={})
+    states={}
+    for lane in b.LANE_DIGESTS:
+        state,report=b.restore_candidate(jax.tree_util,jax.device_put,jax.block_until_ready,
+            template,inputs['candidates'][lane],inputs['reference_leaves'],TREE)
+        states[lane]=state
+        metadata['restored'][str(lane)]=report
+    inspect_setup(metadata,inputs)
+    _save(slot/'setup.json',metadata)
+    kernel=_control_kernel(api)
+    def step(lane,tick):
+        i=b.ROWS.index((lane,tick))
+        target=f32_json(np,inputs['selected_rows'][i]['extras']['lf0_target'],(29,))
+        integrated,record=jax.block_until_ready(kernel(states[lane],jax.device_put(target)))
+        states[lane]=integrated
+        return leaf_packet(jax,np,record,CAP)
+    validate,summaries=_validator(inputs,c,metadata)
+    counts=execute_prefix(_exclusive_directory(slot/'controls'),step,validate)
+    return dict(counts=counts,summary=summaries,setup_sha256=b.sha(b.canon(metadata)),
+                batch_context_parity_verified=False,reachability_certified=False,
+                runtime_authorized=False,production_authorized=False)
+
+
+def _argv(role):
+    need(role in ('supervise','worker'),'R4 role')
+    return [sys.executable,'-B','-c','from '+__name__+' import '+role+'; '+role+'()']
+
+
+def _context():
+    from . import native_qualification as nq
+    from .lf1_p1_chain import directory
+    root=Path.cwd()
+    raw=(root/nq.CONTRACT).read_bytes()
+    need(b.sha(raw)==CONTRACT_SHA and root==Path(__file__).resolve().parents[2],'checkout/contract')
+    parent=directory(root/'m463_runs')
+    need(parent.resolve()==parent and 'LF0_NATIVE_ROLE' not in os.environ,'R4 isolated context')
+    return root,nq.validate_contract(nq.exact_json(raw)),parent/SLOT
+
+
+def worker():
+    """Fresh CUDA interpreter. No reset or policy call, never use LF0 authorization."""
+    import ctypes,signal
+    from . import native_qualification as nq,lf1_p1_transaction as t
+    from .model_binding import install_plane_box_adapter,install_cpu_style_solver_adapter,install_spatial_force_adapter
+    grant=require_grant()
+    root,c,slot=_context()
+    pid=os.getppid()
+    need(pid>1 and os.getsid(0)==os.getpid() and
+         ctypes.CDLL(None,use_errno=True).prctl(1,signal.SIGKILL,0,0,0)==0 and os.getppid()==pid,'R4 parent guard')
+    t._gradient_cmdline(pid,_argv('supervise'))
+    t._gradient_cmdline(os.getpid(),_argv('worker'))
+    directory(slot)
+    need(t._stop_log_bytes(slot/'claim.json')==b.canon(dict(proposal=proposal(),grant=grant,pid=pid)),
+         'R4 worker claim')
+    dispatch=t._stop_log_bytes(directory(slot/'monitor')/'dispatch.json')
+    need(dispatch==b.canon(dict(schema='LF1_HELD_CHILD_1',supervisor_pid=pid,
+         argv_sha256=b.sha(b.canon(_argv('worker'))),runtime_authorized=False)),'R4 dispatch')
+    _save(slot/'worker_once.json',dict(pid=os.getpid(),dispatch=b.sha(dispatch)))
+    with warnings.catch_warnings():
+        warnings.simplefilter('always')
+        inputs=b._historical_inputs(root,grant.get('archive'))
+        historical_check(inputs)
+        from importlib.machinery import PathFinder
+        package=Path(PathFinder.find_spec('mujoco',sys.path).origin).resolve().parent
+        pinned_mjx_sources(package)
+        scope=dict(vars(nq),require_grant=require_grant)
+        exec(compile(_loader_source(),'<R4 held loader>','exec',dont_inherit=True),scope)
+        api=scope['load_diagnostic'](root,c,slot)
+        for name in SOURCE_PINS:
+            module=sys.modules['mujoco.mjx._src.'+name[:-3]]
+            need(Path(module.__file__).resolve()==package/'mjx'/'_src'/name,'arithmetic origin')
+        pinned_mjx_sources(package)
+        with ExitStack() as stack:
+            # Same scoped compatibility role as LF1 rollout R2, never inherited.
+            need('LF0_NATIVE_ROLE' not in os.environ and grant==require_grant(),'R4 live grant')
+            os.environ['LF0_NATIVE_ROLE']='worker'
+            try:
+                for key,installer in [('collision_adapter',install_plane_box_adapter),
+                                      ('solver_adapter',install_cpu_style_solver_adapter),
+                                      ('spatial_force_adapter',install_spatial_force_adapter)]:
+                    api[key],restore=installer(root,c,api)
+                    stack.callback(restore)
+            finally:
+                os.environ.pop('LF0_NATIVE_ROLE',None)
+            result=_run_controls(api,inputs,c,slot)
+    need(require_grant()==grant,'R4 grant drift')
+    _save(slot/'candidate.json',result)
+
+
+def supervise():
+    from . import lf1_p1_transaction as t
+    grant=require_grant()
+    root,c,slot=_context()
+    t._gradient_cmdline(os.getpid(),_argv('supervise'))
+    t.gradient_dependency_inventory(root)
+    from .lf1_p0 import budget
+    res=budget(1)['resources']
+    t._exclusive_directory(slot)
+    _save(slot/'claim.json',dict(proposal=proposal(),grant=grant,pid=os.getpid()))
+    child=t._run_monitored_child(t._exclusive_directory(slot/'monitor'),_argv('worker'),
+            cwd=root,environ=dict(os.environ),sample=lambda:t.production_gpu_sample(c),
+            deadline_seconds=res['rollout_deadline_seconds'],interval_seconds=res['sample_interval_seconds'],
+            log_cap=res['log_bytes'])
+    if child['status']!='CHILD_EXIT_ZERO' or child['group_quiescent'] is not True:
+        diagnostic=None
+        if child['group_quiescent'] is True:
+            diagnostic=t.gradient_warning_attribution(t._stop_log_bytes(slot/'monitor'/'worker.log'))
+        _save(slot/'stop.json',dict(child=child,diagnostic=diagnostic,actual_completion=None,retry_allowed=False))
+        raise ValueError('R4 diagnostic child STOP')
+    need(require_grant()==grant,'R4 authority drift')
+    files=EXIT_FILES
+    return _save(slot/'exit.json',{k:b.sha(t._stop_log_bytes(slot/k)) for k in files})
+
+
+def inspect_setup(metadata,inputs):
+    need(set(metadata)=={'layout','damping','disableflags','eulerdamp_bit','restored'},
+         'setup inventory')
+    bit=metadata['eulerdamp_bit']
+    need(type(bit) is int and bit>0 and bit&(bit-1)==0 and type(metadata['disableflags']) is int
+         and metadata['disableflags']==inputs['model']['disableflags']==16384,'integrator flags')
+    need(b.canon(metadata['damping'])==b.canon(np.asarray((0.,)*6+b.DAMPING,np.float32).tolist()),
+         'setup damping')
+    layout=metadata['layout']
+    need(set(layout)=={'types','address','dim'} and
+         b.canon(layout['types'])==b.canon(inputs['reference_leaves']['.efc_type'].tolist()),'setup rows')
+    for k in ('address','dim'):
+        need(len(layout[k])==14 and all(type(x) is int and 0<=x<96 for x in layout[k]),'setup topology')
+    expected=dict(dynamic_leaf_identity=True,static_aux_identity_verified=False,
+                  axis0_semantics_verified=False,fullstate_restored=False,runtime_authorized=False,
+                  template_structure_match=True)
+    need(b.canon(metadata['restored'])==b.canon({str(l):expected for l in b.LANE_DIGESTS}),
+         'restoration scope')
+
+
+EXIT_FILES=('claim.json','worker_once.json','setup.begin','setup.json','candidate.json',
+            'monitor/worker.log','monitor/resource.jsonl','monitor/dispatch.json','monitor/child_result.json')
+
+
+def review_exit(root,receipt,archive=None):
+    """Fresh CPU review. Reparse raw arrays, including each historical successor."""
+    from . import native_qualification as nq,lf1_p1_transaction as t
+    from .lf1_p1_chain import manifest
+    root=Path(root)
+    slot=directory(directory(root/'m463_runs')/SLOT)
+    need({p.name for p in slot.iterdir()}=={k.split('/')[0] for k in EXIT_FILES}|{'controls','exit.json'},
+         'attempt inventory')
+    ex=manifest(slot/'exit.json',receipt,MANIFEST_CAP)
+    raw={k:t._stop_log_bytes(slot/k) for k in EXIT_FILES}
+    need(ex=={k:b.sha(v) for k,v in raw.items()},'exit digests')
+    claim=nq.exact_json(raw['claim.json'])
+    need(set(claim)=={'proposal','grant','pid'} and b.canon(claim['proposal'])==b.canon(proposal())
+         and type(claim['pid']) is int and claim['pid']>1,'supervisor claim')
+    worker=nq.exact_json(raw['worker_once.json'])
+    need(set(worker)=={'dispatch','pid'} and type(worker['pid']) is int and worker['pid']>1
+         and worker['dispatch']==ex['monitor/dispatch.json']
+         and nq.exact_json(raw['monitor/dispatch.json'])['supervisor_pid']==claim['pid'],'worker receipt')
+    c=nq.validate_contract(nq.exact_json((root/nq.CONTRACT).read_bytes()))
+    monitor=t.read_gradient_monitor(slot/'monitor',_argv('worker'),c,
+                                   ex['monitor/dispatch.json'],ex['monitor/child_result.json'])
+    inputs=b.prepare_inputs(root,archive)
+    historical_check(inputs)
+    need(raw['setup.begin']==b.canon(dict(template=1,physics_forward=0,reset=0)),'setup reservation')
+    metadata=nq.exact_json(raw['setup.json'])
+    inspect_setup(metadata,inputs)
+    validate,summaries=_validator(inputs,c,metadata)
+    evidence=read_prefix(slot/'controls',validate)
+    need(raw['candidate.json']==b.canon(dict(counts=dict(reserved_controls=49,completed_controls=49,
+         reserved_integrations=490,reserved_forwards=539,completed_integrations=490,completed_forwards=539,
+         pending=None,stopped=False,ledger_coverage_complete=True,runtime_authorized=False),
+         summary=summaries,setup_sha256=ex['setup.json'],batch_context_parity_verified=False,
+         reachability_certified=False,runtime_authorized=False,production_authorized=False)),
+         'independent candidate replay')
+    return dict(evidence=evidence,summary=summaries,monitor=monitor,review_required=True,
+                owner_authority_verified=False,warning_origin_verified=False,
+                scientific_acceptance=False,runtime_authorized=False)
