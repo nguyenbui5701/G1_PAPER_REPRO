@@ -239,6 +239,78 @@ def read_scientific_history(rounds,*,seed_plan):
                 native_measurement_origin_verified=False,committed_parent_verified=False,
                 numerical_approved=False,runtime_authorized=False,actual_next=None)
 
+
+def scientific_fixed_hooks(jax,jp,original_assign,identity):
+    """Isolated held evaluation scheduler, preserving reset RNG consumption."""
+    from .foundation_contract import cells,transition_cases
+    kind=identity['kind']
+    if kind=='steady':
+        case=tuple(identity['case']);table=cells('LF1',0)
+        need(case in table,'LF1 fixed steady case')
+        plan=(case,case,case);slot=table.index(case);kind_id=0
+    else:
+        need(kind=='transition','LF1 fixed evaluation kind')
+        case=tuple(tuple(x) for x in identity['case']);table=transition_cases('LF1',0)
+        need(case in table,'LF1 fixed transition case')
+        plan=case;slot=table.index(case);kind_id=1
+    fixed=jp.asarray(plan,jp.int32)
+    def command(s):
+        a,b,c=s['plan'];tick=s['tick']
+        f=jp.clip(tick-99,0,25);g=jp.clip(tick-299,0,25)
+        n=jp.where(tick<300,(25-f)*a+f*b,(25-g)*b+g*c)
+        return n.astype(jp.float32)/jp.float32(25000)
+    def assign(key):
+        s,_=original_assign(key)
+        s=dict(s,kind=jp.int32(kind_id),slot=jp.int32(slot),plan=fixed,tick=jp.int32(0))
+        return s,command(s)
+    def advance(info,closed):
+        s=info['lf0_assignment']
+        def live(a):
+            a=dict(a,tick=jp.minimum(a['tick']+jp.int32(1),jp.int32(499)))
+            return a,command(a)
+        return jax.lax.cond(closed,lambda a:(a,info['command']),live,s)
+    return assign,advance
+
+
+def scientific_base_kinematics(np,qpos,qvel,limits):
+    """Prospective local base frame; native sensor parity remains HELD."""
+    q=np.asarray(qpos,np.float64);v=np.asarray(qvel,np.float64)
+    need(q.shape==(36,) and v.shape==(35,) and np.isfinite(q).all() and np.isfinite(v).all(),
+         'LF1 base kinematic shape/finite')
+    tol=limits['reset_quat_error']
+    need(type(tol) is float and tol==.00001,'LF1 frozen quaternion limit')
+    quat=q[3:7];norm=float(np.linalg.norm(quat))
+    need(abs(norm-1.)<=tol,'LF1 endpoint quaternion')
+    w,x,y,z=quat/norm
+    R=np.array([[1-2*(y*y+z*z),2*(x*y-w*z),2*(x*z+w*y)],
+                [2*(x*y+w*z),1-2*(x*x+z*z),2*(y*z-w*x)],
+                [2*(x*z-w*y),2*(y*z+w*x),1-2*(x*x+y*y)]])
+    local=R.T@v[:3]
+    return [float(local[0]),float(local[1]),float(v[5])],math.degrees(math.acos(float(np.clip(R[2,2],-1.,1.))))
+
+
+def scientific_native_row(np,raw,model,limits,*,tick,command,terminal):
+    """Same-state raw contact and ten substeps; no native origin claim."""
+    from .qualification_reader import replay_substeps,replay_physical_ranges
+    exact_limits(limits)
+    need(type(tick) is int and 0<=tick<500 and type(terminal) is bool,'LF1 tick boundary')
+    gait=scientific_gait_from_raw(np,raw,model,limits)
+    w=raw['lf0_contact_detail'];physical=raw['lf0_physical'];sub=raw['lf0_substeps']
+    measured=replay_substeps(sub)
+    trace=sub['trace'];target=gait[4]
+    need(all(v==target for v in trace['ctrl']),'LF1 all-substep target identity')
+    need(replay_physical_ranges(physical,model['rows'])<=limits['range_abs'],'LF1 endpoint range replay')
+    for i in range(10):
+        need(replay_physical_ranges({k:v[i] for k,v in trace.items()},model['rows'])<=limits['range_abs'],
+             'LF1 substep range replay')
+    flags=[any(x>0 for x in physical[k]) or any(x>0 for x in measured['maxima'][k]) for k in AXES]
+    collision=bool(physical['non_foot_floor_contacts'] or physical['foot_foot_contact']
+                   or measured['other_contact_ticks'] or measured['foot_foot_ticks'])
+    velocity,tilt=scientific_base_kinematics(np,w['qpos'],w['qvel'],limits)
+    return [[tick,list(command),velocity,True,True,terminal,False,
+             flags[0],flags[1],any(flags[2:]),collision,
+             gait[0]>=.05 or gait[1]>=.05,tilt],gait]
+
 def array(np,x,shape,dtype=None,kind=None):
     need(isinstance(x,np.ndarray) and x.shape==shape and
          (dtype is None or x.dtype==dtype) and (kind is None or x.dtype.kind in kind)

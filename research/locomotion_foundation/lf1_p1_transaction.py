@@ -1346,6 +1346,142 @@ def _fresh_worker_candidate(root,plan,plan_receipt,claim_receipt):
         ledger.close()
 
 
+
+def prepare_scientific_loader():
+    """Distinct raw evaluation loader, exact held R15 projection."""
+    from . import native_qualification as nq
+    source=project_production_loader(Path(nq.__file__).read_bytes())
+    old="qualification_only=False,raw_trace=False,reset_limits=c['limits']"
+    new="qualification_only=True,raw_trace=True,reset_limits=c['limits']"
+    need(source.count(old)==1 and source.count('def load_production_native(')==1,
+         'LF1 scientific loader projection anchors')
+    source=source.replace(old,new).replace('def load_production_native(','def load_scientific_native(',1)
+    scope=dict(vars(nq),require_production_authority=require_production_authority)
+    exec(compile(source,'<LF1-held-scientific-loader>','exec',dont_inherit=True),scope)
+    return scope['load_scientific_native']
+
+
+def load_scientific_native(root,c,out):
+    require_production_authority()
+    return prepare_scientific_loader()(root,c,out)
+
+
+def _scientific_round_candidate(root,c,out,*,api,block,snapshot,seed_plan,state,network,operation):
+    """Held round: separate raw env, deterministic Actor, no AutoReset.
+
+    Callback operation edges are not yet a durable journal. Raw replay is
+    in-process; compact persisted evidence is not independent native proof.
+    """
+    require_production_authority()
+    from .lf1_p1 import (scientific_round_inventory,scientific_fixed_hooks,
+                          scientific_native_row,write_scientific_round,read_scientific_round)
+    from .foundation_contract import transition_numerator
+    from .lf1_p0 import LF0_CONTRACT
+    from . import native_qualification as nq
+    identities=scientific_round_inventory(block,snapshot,seed_plan)
+    root=Path(root);out=directory(out)
+    contract=(root/nq.CONTRACT).read_bytes()
+    need(sha(contract)==LF0_CONTRACT and c==nq.validate_contract(nq.exact_json(contract)),
+         'LF1 scientific exact frozen contract')
+    need(callable(operation),'LF1 evaluation operation callback')
+    # Loader must run in a distinct worker BEFORE importing JAX/restoring state.
+    # No repeated NVCC bootstrap inside a training process. Authenticating the
+    # preloaded API and restored state is a future supervisor obligation.
+    need(type(api) is dict and api['config_sha256']==c['config_sha256']
+         and api['projection_sha256']==c['projection_sha256'],'LF1 evaluation API identity')
+    jax,jp,np=(api[k] for k in ('jax','jp','np'))
+    env=api['env'];model=env.lf0_model_witness;limits=c['limits']
+    need(env.lf0_qualification_only is True and env.lf0_raw_trace is True and
+         env.lf0_stage=='LF1' and env.lf0_tier==0,'LF1 raw evaluation environment')
+    raw=pack(jax,np,state,CAP)
+    read_state(np,raw,snapshot,block*ROLLOUTS)
+    del raw
+    original_assign=env.lf0_assign
+    resets=controls=0
+    def finite(tree):
+        return all(bool(jp.all(jp.isfinite(x))) for x in jax.tree_util.tree_leaves(tree)
+                   if hasattr(x,'dtype') and jp.issubdtype(x.dtype,jp.inexact))
+    def measure_command(s,u):
+        expected=np.asarray(u,np.float32)/np.float32(25000)
+        actual=np.asarray(s.info['command'])
+        need(actual.shape==(3,) and actual.dtype==np.float32 and np.all(np.abs(actual-expected)<=1e-7)
+             and np.array_equal(np.asarray(s.obs['state'])[9:12],actual)
+             and np.array_equal(np.asarray(s.obs['privileged_state'])[9:12],actual),
+             'LF1 evaluation command/observation identity')
+        return actual
+    def policy(obs):
+        logits=network.policy_network.apply(state['normalizer'],state['params'].policy,obs)
+        need(logits.shape==(58,) and logits.dtype==jp.float32,'LF1 deterministic Actor logits')
+        return network.parametric_action_distribution.mode(logits)
+    infer=jax.jit(policy)
+    def packets():
+        nonlocal resets,controls
+        previous=None
+        for name,identity in identities.items():
+            kind,case=identity['kind'],identity['case']
+            key=(kind,case)
+            if key!=previous:
+                env.lf0_assign,env.lf0_advance=scientific_fixed_hooks(jax,jp,original_assign,identity)
+                def reset_case(k):return env.reset(k)
+                def step_case(s,a):return env.step(s,a)
+                reset=jax.jit(reset_case);step=jax.jit(step_case)
+                previous=key
+            def numerator(t):
+                return tuple(25*x for x in case) if kind=='steady' else transition_numerator(case,t)
+            operation(name,0,'reset','begin')
+            s=reset(jax.random.PRNGKey(identity['seed']))
+            jax.block_until_ready(s)
+            operation(name,0,'reset','end');resets+=1
+            need(finite(s) and bool(s.info['lf0_reset_geometry']['valid'])
+                 and bool(s.info['lf0_contact_valid']) and bool(jp.all(s.data.qvel==0))
+                 and bool(jp.all(s.data.ctrl==s.data.qpos[7:]))
+                 and bool(jp.all(s.info['last_act']==0))
+                 and int(s.info['step'])==int(s.info['lf0_assignment']['tick'])==0
+                 and int(s.info['lf0_substeps']['count'])==0 and float(s.done)==0.,
+                 'LF1 scientific reset validity')
+            rows=[]
+            for tick in range(500):
+                u=numerator(tick);actual=measure_command(s,u)
+                need(int(s.info['lf0_assignment']['tick'])==tick and finite(s)
+                     and float(s.done)==0. and not bool(s.info['lf0_fixture_terminal']),
+                     'LF1 scientific pre-step boundary')
+                action=infer(s.obs)
+                target,valid=env.lf0_target(action)
+                need(action.shape==(29,) and bool(valid) and finite(action),'LF1 evaluation action')
+                operation(name,tick,'control','begin')
+                terminal=step(s,action)
+                jax.block_until_ready(terminal)
+                operation(name,tick,'control','end');controls+=1
+                need(finite(terminal) and bool(terminal.info['lf0_contact_valid'])
+                     and np.array_equal(np.asarray(terminal.info['lf0_used_command']),actual)
+                     and bool(jp.all(terminal.data.ctrl==target))
+                     and bool(jp.all(terminal.info['motor_targets']==target))
+                     and bool(jp.all(terminal.info['push']==0))
+                     and float(terminal.done) in (0.,1.),'LF1 scientific native endpoint')
+                done=bool(terminal.done)
+                need(done==bool(terminal.info['lf0_native_done']),'LF1 natural terminal identity')
+                measure_command(terminal,numerator(tick if done else min(tick+1,499)))
+                ex={k:terminal.info[k] for k in ('lf0_contact_detail','lf0_physical','lf0_substeps',
+                        'lf0_slip_by_foot','lf0_load_bw','lf0_reward_raw')}
+                ex['lf0_target']=target
+                ex=jax.tree_util.tree_map(lambda x:np.asarray(x).tolist(),ex)
+                w=ex['lf0_contact_detail']
+                for k in ('qpos','qvel','time','ctrl'):
+                    need(np.array_equal(np.asarray(w[k]),np.asarray(getattr(terminal.data,k))),
+                         'LF1 raw endpoint continuity '+k)
+                rows.append(scientific_native_row(np,ex,model,limits,tick=tick,
+                        command=case if kind=='steady' else u,terminal=done))
+                if done:break
+                s=terminal
+            yield name,dict(identity=identity,rows=rows)
+    receipt=write_scientific_round(out/'trials',block=block,snapshot=snapshot,seed_plan=seed_plan,trials=packets())
+    report=read_scientific_round(out/'trials',receipt,block=block,snapshot=snapshot,seed_plan=seed_plan)
+    need(resets==160 and controls==report['recorded_control_rows'] and controls<=80000,
+         'LF1 evaluation operation conservation')
+    need(sha(pack(jax,np,state,CAP))==snapshot,'LF1 frozen training snapshot changed')
+    return dict(receipt=receipt,report=report,reset_calls=resets,control_calls=controls,
+                native_measurement_origin_verified=False,committed=False,runtime_authorized=False)
+
 def _run_monitored_child(out,argv,*,cwd,environ,sample,deadline_seconds,
                          interval_seconds,log_cap):
     """Host process primitive for future supervisor, no native authorization.

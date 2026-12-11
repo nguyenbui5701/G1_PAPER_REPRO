@@ -363,3 +363,37 @@ class LF1P1Test(unittest.TestCase):
                 p.write_scientific_round(base/'partial',block=4,snapshot='c'*64,seed_plan=seed_plan,trials=[])
             self.assertTrue((base/'partial').is_dir())
             self.assertFalse((base/'partial'/'manifest.json').exists())
+
+
+    def test_scientific_fixed_assignment_and_endpoint_frame(self):
+        import jax
+        import jax.numpy as jp
+        from .learning_contract import command_hooks
+        from .foundation_contract import cells,transition_cases,transition_numerator
+        assign,_=command_hooks(jax,jp,cells('LF1',0),transition_cases('LF1',0))
+        case=transition_cases('LF1',0)[1]
+        reset,advance=p.scientific_fixed_hooks(jax,jp,assign,dict(kind='transition',case=case))
+        key=jax.random.PRNGKey(7)
+        state,u=jax.jit(reset)(key)
+        original,_=assign(key)
+        self.assertEqual(state['key'].tolist(),original['key'].tolist())
+        self.assertEqual(state['plan'].tolist(),[list(c) for c in case])
+        fn=jax.jit(advance)
+        for tick in range(500):
+            expected=np.asarray(transition_numerator(case,tick),np.float32)/np.float32(25000)
+            np.testing.assert_allclose(u,expected,rtol=0,atol=1e-7)
+            self.assertEqual(int(state['tick']),tick)
+            state,u=fn(dict(lf0_assignment=state,command=u),jp.array(False))
+        self.assertEqual(int(state['tick']),499)
+        self.assertEqual(state['key'].tolist(),original['key'].tolist())
+        s2,u2=fn(dict(lf0_assignment=state,command=u),jp.array(True))
+        np.testing.assert_array_equal(s2['tick'],state['tick'])
+        np.testing.assert_array_equal(u2,u)
+        q=np.zeros(36);v=np.zeros(35);q[3:7]=[2**-.5,0.,0.,2**-.5]
+        v[:3]=[0.,.2,0.];v[5]=.3
+        velocity,tilt=p.scientific_base_kinematics(np,q,v,dict(reset_quat_error=.00001))
+        np.testing.assert_allclose(velocity,[.2,0.,.3],atol=1e-14)
+        self.assertAlmostEqual(tilt,0.)
+        q[3:7]=0.
+        with self.assertRaises(ValueError):
+            p.scientific_base_kinematics(np,q,v,dict(reset_quat_error=.00001))

@@ -721,3 +721,20 @@ class LF1TransactionTest(unittest.TestCase):
         with patch.object(nq,'validate_contract',return_value=c),patch.object(nq,'gpu_sample',return_value={'fixture':True}) as sample:
             self.assertEqual(t.production_gpu_sample(c),{'fixture':True})
             sample.assert_called_once_with(dict(gpu_uuid='GPU-fixture',gpu_total_mib=12288,gpu_used_mib_exclusive=11673))
+
+
+    def test_distinct_scientific_loader_and_native_round_hard_hold(self):
+        import inspect,ast
+        loader=t.prepare_scientific_loader()
+        self.assertEqual(loader.__name__,'load_scientific_native')
+        self.assertEqual(t.prepare_production_loader().__name__,'load_production_native')
+        with self.assertRaisesRegex(RuntimeError,'HELD'):loader(None,None,None)
+        with self.assertRaisesRegex(RuntimeError,'HELD'):t.load_scientific_native(None,None,None)
+        with self.assertRaisesRegex(RuntimeError,'HELD'):
+            t._scientific_round_candidate(None,None,None,api=None,block=2,snapshot=None,seed_plan=None,
+                                          state=None,network=None,operation=None)
+        source=inspect.getsource(t._scientific_round_candidate)
+        node=ast.parse(source).body[0]
+        self.assertEqual(node.body[1].value.func.id,'require_production_authority')
+        self.assertIn('parametric_action_distribution.mode(logits)',source)
+        self.assertNotIn('reset_closed(',source)
