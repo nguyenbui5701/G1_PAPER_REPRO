@@ -17,11 +17,29 @@ ADAPTERS = '9ea76837356a8264c51fd7687b8e76afaef1bf0540e9aedf85e271884cc43626'
 TREE = '44354f58fc9661fb6a60155d5600a9a1ae2ba0aee4c84ff9fd8e5a2778ff5151'
 SLOT = 'lf1_r4_historical_'+PLAN_SHA
 CAP = 268435456
+BATCH_CENSUS_SHA = '46a6fbb0caf4cfe039af77f0cba6574edf95c87044791d422883f9b11fa88fc3'
+BATCH_CENSUS_LOG_SHA = '803a40bd940d65e514068385974a1fa33b26e569136a4ab1b2d84f0db2f36c43'
+IDENTITY_FIELDS = ('config','config_sha256','projection_sha256','reset_projection',
+                   'model_copy','collision_adapter','solver_adapter','spatial_force_adapter')
+
+
+def serial_scope(census):
+    """Bind the actual accepted census, not a permission or full-batch replay."""
+    need(b.sha(b.canon(census))==BATCH_CENSUS_SHA,'historical batch census drift')
+    return dict(execution_context='SERIAL_JIT_ARCHIVED_TARGETS',original_batch_size=16,
+                diagnostic_batch_size=1,historical_census_sha256=BATCH_CENSUS_SHA,
+                historical_census_log_sha256=BATCH_CENSUS_LOG_SHA,
+                historical_closures=[[12,5],[5,14]],
+                full_batch_replay_authorized=False,batch_context_parity_verified=False,
+                diagnostic_only=True,scientific_acceptance=False,runtime_authorized=False)
 
 
 def proposal():
     from .lf1_p0 import budget
-    return dict(schema='LF1_R4_PREFIX_DIAGNOSTIC_HELD_1',contract=CONTRACT_SHA,
+    return dict(schema='LF1_R4_PREFIX_DIAGNOSTIC_HELD_2',contract=CONTRACT_SHA,
+                execution_context='SERIAL_JIT_ARCHIVED_TARGETS',historical_census_sha256=BATCH_CENSUS_SHA,
+                historical_census_log_sha256=BATCH_CENSUS_LOG_SHA,batch_context_parity_verified=False,
+                full_batch_replay_authorized=False,diagnostic_only=True,
                 resources=budget(1)['resources'],loader_sha256=b.sha(_loader_source().encode()),
                 plan=PLAN_SHA,model_copy=MODEL_COPY,adapter_sources=ADAPTERS,tree=TREE,
                 controls=49,forwards=539,integrations=490,initial_templates=1,
@@ -39,6 +57,7 @@ def historical_check(data):
          b.sha(b.canon(data['source_receipts']))==ADAPTERS and
          data['reference_header']['structure_sha256']==TREE,'R15 reference identity')
     need(tuple((r['lane'],r['index']) for r in data['selected_rows'])==b.ROWS,'row sequence')
+    serial_scope(data['batch_context'])
     reference=data['reference_leaves']
     for lane,digest in b.LANE_DIGESTS.items():
         c=data['candidates'][lane]
@@ -169,6 +188,70 @@ def read_prefix(out,validate):
                 actual_dispatch_proven=False,reachability_certified=False,runtime_authorized=False)
 
 
+def read_stop_prefix(out):
+    """Bounded journal inventory after quiescence, not actual dispatch proof.
+
+    END means producer validation finished. BEGIN without END is charged even
+    if no packet exists; a pending packet is retained, never accepted or reused.
+    """
+    from .lf1_p1_transaction import _stop_log_bytes
+    from .lf1_r3_archive import regular,stream
+    out=directory(out)
+    names={p.name for p in out.iterdir()}
+    ledger=b.HeldLedger()
+    receipts=[]
+    pending_packet=None
+    for i,(lane,tick) in enumerate(b.ROWS):
+        stem='%02d'%i
+        begin,leaf,end=(stem+'.'+k for k in ('begin','leaf','end'))
+        if begin not in names:
+            break
+        expected=_event(ledger,i,'begin')
+        need(_stop_log_bytes(out/begin)==b.canon(expected),'STOP BEGIN identity')
+        names.remove(begin)
+        if end not in names:
+            if leaf in names:
+                with regular(out/leaf) as (f,st):
+                    need(0<=st.st_size<=CAP,'pending packet bound')
+                    n,digest=stream(f,CAP)
+                    need(n==st.st_size,'pending packet length')
+                pending_packet=dict(bytes=n,sha256=digest,validated=False)
+                names.remove(leaf)
+            break
+        need(leaf in names,'STOP completed packet missing')
+        raw=_stop_log_bytes(out/end)
+        artifact=json.loads(raw)['artifact']
+        need(raw==b.canon(_event(ledger,i,'end',artifact)),'STOP END identity')
+        read_packet(out/leaf,artifact,CAP)
+        receipts.append(artifact)
+        names.remove(leaf);names.remove(end)
+    need(not names,'STOP noncontiguous prefix inventory')
+    counts=ledger.stop()
+    return dict(counts=counts,producer_validated_packets=len(receipts),
+                completed_packet_receipts_sha256=b.sha(b.canon(receipts)),
+                pending_packet=pending_packet,actual_dispatch_proven=False,
+                independent_physical_validation=False,retry_allowed=False,runtime_authorized=False)
+
+
+def binding_record(inputs,api):
+    """Persist actual supplied model/config and adapter receipts for reread."""
+    ident={k:api[k] for k in IDENTITY_FIELDS if k!='config'}
+    ident['config']=api['env']._config.to_dict()
+    record=dict(model=api['env'].lf0_model_witness,identity=ident)
+    inspect_binding(record,inputs)
+    return record
+
+
+def inspect_binding(record,inputs):
+    need(type(record) is dict and set(record)=={'model','identity'}
+         and type(record['identity']) is dict and set(record['identity'])==set(IDENTITY_FIELDS),
+         'R4 binding inventory')
+    need(b.canon(record['model'])==b.canon(inputs['model'])
+         and b.canon(record['identity'])==b.canon({k:inputs['identity'][k] for k in IDENTITY_FIELDS}),
+         'R4 compiled model/config/adapter receipt drift')
+    return dict(receipt_identity=True,effective_dispatch_verified=False,runtime_authorized=False)
+
+
 def pinned_mjx_sources(package):
     """Validate the three extra arithmetic sources before importing MJX."""
     from .source_inventory import file_witness
@@ -290,6 +373,7 @@ def _run_controls(api,inputs,c,slot):
     env=api['env'];jax=api['jax'];model=env.mjx_model
     need(b.canon(env.lf0_model_witness)==b.canon(inputs['model']),'historical compiled model')
     b.compare_effective_binding(inputs['identity'],api)
+    _save(slot/'binding.json',binding_record(inputs,api))
     bit=int(types.DisableBit.EULERDAMP)
     need(bit==int(api['mj'].mjtDisableBit.mjDSBL_EULERDAMP)==b.EULERDAMP_BIT,'Euler flag enum')
     need(int(model.opt.disableflags)==inputs['model']['disableflags']==b.R15_DISABLEFLAGS,'historical flags')
@@ -365,6 +449,7 @@ def worker():
         pinned_mjx_sources(package)
         scope=dict(vars(nq),require_grant=require_grant)
         exec(compile(_loader_source(),'<R4 held loader>','exec',dont_inherit=True),scope)
+        _save(slot/'model.begin',dict(model_constructions=1,scope='SERIAL_DIAGNOSTIC_SETUP',runtime_authorized=False))
         api=scope['load_diagnostic'](root,c,slot)
         for name in SOURCE_PINS:
             module=sys.modules['mujoco.mjx._src.'+name[:-3]]
@@ -402,10 +487,15 @@ def supervise():
             deadline_seconds=res['rollout_deadline_seconds'],interval_seconds=res['sample_interval_seconds'],
             log_cap=res['log_bytes'])
     if child['status']!='CHILD_EXIT_ZERO' or child['group_quiescent'] is not True:
-        diagnostic=None
+        diagnostic=None;prefix=None;prefix_error=None
         if child['group_quiescent'] is True:
             diagnostic=t.gradient_warning_attribution(t._stop_log_bytes(slot/'monitor'/'worker.log'))
-        _save(slot/'stop.json',dict(child=child,diagnostic=diagnostic,actual_completion=None,retry_allowed=False))
+            if (slot/'controls').exists():
+                try:prefix=read_stop_prefix(slot/'controls')
+                except (OSError,ValueError,KeyError,TypeError,RuntimeError) as exc:
+                    prefix_error=type(exc).__name__+': '+str(exc)[:512]
+        _save(slot/'stop.json',dict(child=child,diagnostic=diagnostic,prefix=prefix,
+              prefix_error=prefix_error,actual_completion=None,retry_allowed=False))
         raise ValueError('R4 diagnostic child STOP')
     need(require_grant()==grant,'R4 authority drift')
     files=EXIT_FILES
@@ -442,7 +532,7 @@ def inspect_setup(metadata,inputs):
          'restoration scope')
 
 
-EXIT_FILES=('claim.json','worker_once.json','setup.begin','setup.json','candidate.json',
+EXIT_FILES=('claim.json','worker_once.json','model.begin','binding.json','setup.begin','setup.json','candidate.json',
             'monitor/worker.log','monitor/resource.jsonl','monitor/dispatch.json','monitor/child_result.json')
 
 
@@ -469,6 +559,8 @@ def review_exit(root,receipt,archive=None):
                                    ex['monitor/dispatch.json'],ex['monitor/child_result.json'])
     inputs=b.prepare_inputs(root,archive)
     historical_check(inputs)
+    need(raw['model.begin']==b.canon(dict(model_constructions=1,scope='SERIAL_DIAGNOSTIC_SETUP',runtime_authorized=False)),'model setup reservation')
+    inspect_binding(nq.exact_json(raw['binding.json']),inputs)
     need(raw['setup.begin']==b.canon(dict(template=1,physics_forward=0,reset=0)),'setup reservation')
     metadata=nq.exact_json(raw['setup.json'])
     inspect_setup(metadata,inputs)

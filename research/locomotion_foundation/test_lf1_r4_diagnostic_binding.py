@@ -144,6 +144,53 @@ class R4RuntimeTest(unittest.TestCase):
         with self.assertRaises(ValueError):batch_context_audit(rows)
         with self.assertRaises(ValueError):batch_context_audit(rows[:-1])
 
+    def test_serial_scope_exact_actual_census(self):
+        from . import lf1_r4_diagnostic_runtime as r
+        from .lf1_r4_diagnostic_binding import batch_context_audit
+        census=batch_context_audit(self.batch_rows({(12,5),(5,14)}))
+        scope=r.serial_scope(census)
+        self.assertEqual(scope['historical_closures'],[[12,5],[5,14]])
+        self.assertFalse(scope['batch_context_parity_verified'])
+        self.assertFalse(scope['full_batch_replay_authorized'])
+        self.assertFalse(r.proposal()['runtime_authorized'])
+        with self.assertRaisesRegex(ValueError,'census drift'):
+            r.serial_scope(batch_context_audit(self.batch_rows({(12,6),(5,14)})))
+
+    def test_independent_binding_receipt_rejects_drift(self):
+        from . import lf1_r4_diagnostic_runtime as r
+        from types import SimpleNamespace as N
+        ident={k:{'exact':k} for k in r.IDENTITY_FIELDS}
+        model={'model':'R15'}
+        api=dict(ident,env=N(lf0_model_witness=model,_config=N(to_dict=lambda:ident['config'])))
+        inputs=dict(model=model,identity=ident)
+        record=r.binding_record(inputs,api)
+        self.assertFalse(r.inspect_binding(record,inputs)['effective_dispatch_verified'])
+        for key in r.IDENTITY_FIELDS:
+            modified=dict(record,identity=dict(record['identity'],**{key:'wrong'}))
+            with self.assertRaisesRegex(ValueError,'receipt drift'):r.inspect_binding(modified,inputs)
+
+    def test_stop_prefix_charge_and_pending_packet(self):
+        import tempfile
+        from pathlib import Path
+        from . import lf1_r4_diagnostic_runtime as r
+        for failure in ('dispatch','validation'):
+            with tempfile.TemporaryDirectory() as d:
+                root=Path(d)
+                def step(lane,tick):
+                    if tick==1 and failure=='dispatch':raise OSError('simulated dispatch STOP')
+                    return bytes((lane,tick))
+                def validate(i,raw):
+                    if i==1:raise ValueError('simulated historical mismatch')
+                with self.assertRaises((OSError,ValueError)):r.execute_prefix(root,step,validate)
+                report=r.read_stop_prefix(root)
+                self.assertEqual(report['counts']['reserved_controls'],2)
+                self.assertEqual(report['producer_validated_packets'],1)
+                self.assertFalse(report['actual_dispatch_proven'])
+                self.assertFalse(report['retry_allowed'])
+                self.assertEqual(report['pending_packet'] is not None,failure=='validation')
+                (root/'04.begin').write_bytes(b'bad')
+                with self.assertRaises(ValueError):r.read_stop_prefix(root)
+
     def test_held_loader_and_entrypoints(self):
         from . import lf1_r4_diagnostic_runtime as r
         source=r._loader_source()
