@@ -1,0 +1,40 @@
+{
+  "schema": "LF1_R4_HELD_CANDIDATE_1",
+  "parent": "7591839cab046295d59b38156fbcac3c4a08cef8",
+  "actor": {
+    "architecture": [
+      103,
+      512,
+      256,
+      64,
+      58
+    ],
+    "parameter_dtype": "float32",
+    "arithmetic": "scoped_float64_round_each_normalization_affine_swish",
+    "density": "unchanged_StableDensity",
+    "row_block": 2048,
+    "logprob_abs": 0.0001
+  },
+  "mapping": {
+    "version": "LF1_R4_C1_CONDITIONAL_1",
+    "control_interval_s": 0.02,
+    "substeps": 10,
+    "substep_s": 0.002,
+    "static_residual_span": 0.5,
+    "reachability": "external_uncertified_interval",
+    "force_law": "direct_zero_velocity_bias",
+    "projection": "nearest_FP32_inward",
+    "empty": "STOP_no_target",
+    "neutral_conflict": "explicit_flag",
+    "raw_action": "unchanged"
+  },
+  "authority": {
+    "native": false,
+    "fit": false,
+    "ppo_sgd": false,
+    "production": false,
+    "synthetic_cpu_ad": true
+  },
+  "physical_safety_qualified": false,
+  "scientific_acceptance": false
+}
