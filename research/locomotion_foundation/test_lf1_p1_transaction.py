@@ -1110,7 +1110,8 @@ class LF1TransactionTest(unittest.TestCase):
 
     def test_gradient_loader_distinct_hard_hold(self):
         from unittest.mock import patch
-        with patch.object(t,'gradient_dependency_inventory',side_effect=AssertionError('unexpected preflight')):
+        with patch.object(t,'_stop_log_bytes',side_effect=FileNotFoundError), \
+             patch.object(t,'gradient_dependency_inventory',side_effect=AssertionError('unexpected preflight')):
             with self.assertRaisesRegex(RuntimeError,'HELD'):
                 t.load_gradient_only(None)
 
@@ -1182,7 +1183,8 @@ class LF1TransactionTest(unittest.TestCase):
         self.assertFalse(r['warning_origin_verified'])
         self.assertFalse(r['resource_qualified'])
         self.assertFalse(t.gradient_warning_attribution(b'')['resource_qualified'])
-        with patch.object(t,'gradient_supervisor_preflight',side_effect=AssertionError('unexpected dispatch')):
+        with patch.object(t,'_stop_log_bytes',side_effect=FileNotFoundError), \
+             patch.object(t,'gradient_supervisor_preflight',side_effect=AssertionError('unexpected dispatch')):
             with self.assertRaisesRegex(RuntimeError,'HELD'):
                 t.supervise_gradient_only(None)
 
@@ -1293,17 +1295,46 @@ class LF1TransactionTest(unittest.TestCase):
         from pathlib import Path
         from unittest.mock import patch
         plan=t.gradient_qualification_plan('1'*40,'2'*40,'3'*64)
-        with tempfile.TemporaryDirectory() as d,patch.object(t,'require_production_authority',return_value=None):
+        with tempfile.TemporaryDirectory() as d,patch.object(t,'require_production_authority',return_value=None), \
+             patch.object(t,'_stop_log_bytes',side_effect=FileNotFoundError):
             parent=Path(d)
             with self.assertRaisesRegex(RuntimeError,'gradient HELD'):t.supervise_gradient_only(parent,plan)
             with self.assertRaisesRegex(RuntimeError,'gradient HELD'):t._gradient_worker()
             with self.assertRaisesRegex(RuntimeError,'gradient HELD'):t.review_gradient_exit(parent,None)
             self.assertFalse(any(parent.iterdir()))
+        with tempfile.TemporaryDirectory() as d:
+            parent=Path(d)
             candidate,_,_=t.reserve_gradient_qualification(parent,plan)
             with self.assertRaises(FileNotFoundError):t.gradient_terminal_candidate(parent,plan,[],{},None,None)
             (candidate.parent/'claim.json').write_bytes(b'{}')
             with self.assertRaisesRegex(ValueError,'terminal plan'):
                 t.gradient_terminal_candidate(parent,plan,[],{},None,None)
+
+    def test_gradient_historical_grant_lifecycle(self):
+        from pathlib import Path
+        from unittest.mock import patch
+        from . import native_qualification as nq
+        root=Path(t.__file__).resolve().parents[2]
+        head='a'*40;seal='b'*40;old='c'*40
+        grant=t.canonical(dict(schema='LF1_GRADIENT_OWNER_ONCE_1',seal_commit=seal))
+        with patch.object(nq,'git',return_value=(head+' '+seal+'\n').encode()) as git:
+            self.assertEqual(t._gradient_grant_head(root,grant),head)
+            for parents in ([head,old],[head],[head,seal,old]):
+                git.return_value=(' '.join(parents)+'\n').encode()
+                with self.assertRaisesRegex(RuntimeError,'gradient HELD'):
+                    t._gradient_grant_head(root,grant)
+            with self.assertRaisesRegex(ValueError,'grant identity'):
+                t._gradient_grant_head(root,grant+b' ')
+            git.return_value=(head+' '+old+'\n').encode()
+            with patch.object(t.Path,'cwd',return_value=root), \
+                 patch.object(t,'_stop_log_bytes',side_effect=lambda p:grant if p.name.endswith('OWNER_ONCE.json') else b'{}'), \
+                 patch.object(t,'gradient_git_edges',side_effect=AssertionError('stale grant edge')), \
+                 patch.object(t,'_gradient_remote_head',side_effect=AssertionError('stale grant publication')), \
+                 patch.object(t,'reserve_gradient_qualification',side_effect=AssertionError('stale grant reservation')), \
+                 patch.object(t,'gradient_dependency_inventory',side_effect=AssertionError('stale grant native inventory')):
+                for call in (lambda:t.supervise_gradient_only(root), t._gradient_worker,
+                             lambda:t.review_gradient_exit(root,None),lambda:t.load_gradient_only(root)):
+                    with self.assertRaisesRegex(RuntimeError,'gradient HELD'):call()
 
     def test_gradient_git_edges_exclusive_additions(self):
         import tempfile,subprocess

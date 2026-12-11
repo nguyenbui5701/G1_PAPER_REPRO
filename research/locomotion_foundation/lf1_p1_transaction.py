@@ -1921,6 +1921,21 @@ def _gradient_remote_head(head):
     need(raw==(head+'\t'+ref+'\n').encode(),'gradient published branch mismatch')
 
 
+def _gradient_grant_head(root,grant):
+    """Classify inactive grants before publication or reservation."""
+    from .native_qualification import git
+    from .lf1_p0 import digest
+    marker=json.loads(grant)
+    need(type(marker) is dict and canonical(marker)==grant
+         and marker.get('schema')=='LF1_GRADIENT_OWNER_ONCE_1'
+         and digest(marker.get('seal_commit'),40),'gradient grant identity')
+    parents=git(root,'rev-list','--parents','-n','1','HEAD').decode().split()
+    if len(parents)!=2 or parents[1]!=marker['seal_commit']:
+        raise RuntimeError('LF1 gradient HELD: historical or inactive Owner grant')
+    need(digest(parents[0],40),'gradient HEAD identity')
+    return parents[0]
+
+
 def _gradient_local_grant():
     """Rebuild the exact marker chain locally. Publication is a supervisor gate."""
     from .native_qualification import git,ROOT_BLOB
@@ -1932,10 +1947,12 @@ def _gradient_local_grant():
     except FileNotFoundError as exc:
         raise RuntimeError('LF1 gradient HELD: no separate seal/Owner grant') from exc
     need(root==Path(__file__).resolve().parents[2] and grant and seal,'gradient source location')
+    candidate_head=_gradient_grant_head(root,grant)
     body=json.loads(seal)
     static=body['static']
     plan=gradient_qualification_plan(static['source'],static['tree'],static['static_receipt'])
     parent,head=gradient_git_edges(root,plan,static,body['manifest_sha256'])
+    need(head==candidate_head,'gradient HEAD drift')
     need(git(root,'rev-parse',head+':G1_RESEARCH_RULES.md').decode().strip()==ROOT_BLOB,
          'gradient root ABI')
     pin=dict(version=OPTAX_VERSION,python_inventory_sha256=OPTAX_PYTHON_INVENTORY_SHA,
