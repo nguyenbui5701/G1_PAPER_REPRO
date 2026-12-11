@@ -126,3 +126,124 @@ def read_exit_witness(w, mass, trace):
         scaled_gradient_residual=abs(w['scaled_gradient'].item()-float(np.linalg.norm(v['grad']))/scale),
         scaled_improvement_residual=None if np.isposinf(prev) else abs(imp-(prev-w['cost'].item())/scale),
         measurement_only=True,runtime_authorized=False,scientific_acceptance=False)
+
+
+def project_reference_solve(raw):
+    """Versioned held projection: same solve, separate reference metadata."""
+    out=project_solve(raw)
+    anchor='gradient_stop=gradient < m.opt.tolerance)'
+    need(out.count(anchor)==1,'reference projection anchor')
+    out=out.replace(anchor,'''gradient_stop=gradient < m.opt.tolerance), dict(
+      ne=jp.asarray(d.ne,dtype=jp.int32), nf=jp.asarray(d.nf,dtype=jp.int32),
+      cone=jp.asarray(m.opt.cone,dtype=jp.int32),
+      friction_enabled=jp.asarray((m.dof_hasfrictionloss.any() or m.tendon_hasfrictionloss.any())
+          and not (m.opt.disableflags & DisableBit.FRICTIONLOSS),dtype=jp.bool_))''')
+    compile(out,'<held-reference-solver-projection>','exec')
+    return out
+
+
+def reference_problem(mass, trace, witness, metadata):
+    """Frozen FP32 inputs; scoped pyramidal convex objective, no simulator."""
+    def f(a,shape):
+        need(isinstance(a,np.ndarray) and a.dtype==np.float32 and a.shape==shape
+             and np.isfinite(a).all(),'reference input')
+        return a.astype(np.float64)
+    need(type(metadata) is dict and set(metadata)=={'ne','nf','cone','friction_enabled'},'reference metadata')
+    def scalar(k,dtype):
+        a=metadata[k]
+        need(isinstance(a,np.ndarray) and a.shape==() and a.dtype==dtype,'reference metadata '+k)
+        return a.item()
+    ne,nf,cone=(scalar(k,np.int32) for k in ('ne','nf','cone'))
+    friction=scalar('friction_enabled',np.bool_)
+    need(cone==0 and 0<=ne<=96 and 0<=nf<=96-ne,'reference row partition')
+    m=f(mass,(35,35));need(np.array_equal(m,m.T),'reference symmetry')
+    try: np.linalg.cholesky(m)
+    except np.linalg.LinAlgError as exc: raise ValueError('reference mass not SPD') from exc
+    fs=f(trace['qfrc_smooth'],(35,));sm=f(trace['qacc_smooth'],(35,))
+    j=f(trace['efc_J'],(96,35));aref=f(trace['efc_aref'],(96,))
+    d=f(witness['efc_D'],(96,));fl=f(witness['efc_frictionloss'],(96,))
+    need(np.all(d>=0) and np.all(fl>=0),'reference coefficients')
+    fr=(fl>0)&friction
+    # Restrict scope to genuine friction-loss rows with positive D; the source
+    # uses a minval denominator for D=0, which is not this convex Huber model.
+    rows=np.arange(96)
+    need(not np.any(fr&((rows<ne)|(rows>=ne+nf)|(d<=0))),'unsupported friction row')
+    center=np.linalg.solve(m,fs)
+    eig=float(np.linalg.eigvalsh(m)[0]);need(eig>0 and np.isfinite(eig),'reference inertia eigenvalue')
+    return dict(m=m,fs=fs,sm=sm,j=j,aref=aref,d=d,fl=fl,fr=fr,
+                bilateral=rows<ne+nf,center=center,lambda_min=eig)
+
+
+def reference_eval(p,acc):
+    """Gradient-consistent objective and independently reconstructed source cost."""
+    a=np.asarray(acc,dtype=np.float64)
+    need(a.shape==(35,) and np.isfinite(a).all(),'reference acceleration')
+    m,j,d=p['m'],p['j'],p['d'];x=j@a-p['aref'];fr=p['fr'];fl=p['fl']
+    active=p['bilateral']|(x<0)
+    threshold=np.zeros(96,np.float64);threshold[fr]=fl[fr]/d[fr]
+    linear=fr&(np.abs(x)>=threshold)
+    active=active&~linear
+    force=np.where(active,-d*x,0.)
+    force[linear]=-fl[linear]*np.sign(x[linear])
+    penalty=.5*np.sum(d[active]*x[active]**2)+np.sum(fl[linear]*(np.abs(x[linear])-.5*threshold[linear]))
+    delta=a-p['center'];ma=m@a;constraint=j.T@force
+    obj=.5*float(delta@(m@delta))+float(penalty)
+    source_cost=.5*float((ma-p['fs'])@(a-p['sm']))+float(penalty)
+    grad=ma-p['fs']-constraint
+    h=m+(j.T*(d*active))@j
+    need(np.isfinite([obj,source_cost]).all() and np.isfinite(grad).all() and np.isfinite(h).all(),'reference arithmetic')
+    return dict(objective=obj,source_cost=source_cost,gradient=grad,hessian=h,
+                force=force,constraint_force=constraint,active=active)
+
+
+def solve_reference(p, start):
+    """Bounded FP64 offline Newton/backtracking; never a production threshold."""
+    a=np.asarray(start,dtype=np.float64).copy()
+    # Internal numerical stopping rule for this reference only. No LF1 gate.
+    target=1e-10*max(1.,float(np.linalg.norm(p['fs'])))
+    accepted=0;reason='ITERATION_CAP';history=[]
+    for _ in range(64):
+        e=reference_eval(p,a);g=e['gradient'];history.append(e['objective'])
+        if np.linalg.norm(g)<=target:reason='REFERENCE_GRADIENT_TARGET';break
+        direction=np.linalg.solve(e['hessian'],-g);slope=float(g@direction)
+        if not np.isfinite(slope) or slope>=0:reason='NO_DESCENT';break
+        alpha=1.;moved=False;reason='BACKTRACK_CAP'
+        for _ in range(60):
+            candidate=a+alpha*direction
+            if np.array_equal(candidate,a):reason='ROUNDING_STAGNATION';break
+            trial=reference_eval(p,candidate)
+            if trial['objective']<=e['objective']+1e-4*alpha*slope:
+                a=candidate;accepted+=1;moved=True;reason='ITERATION_CAP';break
+            alpha*=.5
+        if not moved:break
+    e=reference_eval(p,a)
+    # Real-arithmetic strong convexity bound, evaluated numerically (not interval certified).
+    gap=float(e['gradient']@e['gradient'])/(2*p['lambda_min'])
+    return dict(acceleration=a,evaluation=e,accepted_steps=accepted,stop_reason=reason,
+                reference_gradient_target=target,gradient_norm=float(np.linalg.norm(e['gradient'])),
+                objective_gap_upper_estimate=gap,objective_history=history,
+                reference_only=True,interval_certified=False,runtime_authorized=False)
+
+
+def compare_reference(w,mass,trace,metadata):
+    """Bind same-solve leaves before comparison; no actual LF1 acceptance."""
+    observed=read_exit_witness(w,mass,trace)
+    p=reference_problem(mass,trace,w,metadata)
+    initial=reference_eval(p,w['initial_qacc']);actual=reference_eval(p,w['qacc'])
+    ref=solve_reference(p,w['initial_qacc']);e=ref['evaluation']
+    peak=lambda x:float(np.abs(x).max())
+    actual_gap=float(actual['gradient']@actual['gradient'])/(2*p['lambda_min'])
+    return dict(exit=observed,reference_stop=ref['stop_reason'],reference_steps=ref['accepted_steps'],
+        initial_objective=initial['objective'],actual_objective=actual['objective'],reference_objective=e['objective'],
+        actual_minus_reference_objective=actual['objective']-e['objective'],
+        actual_gap_upper_estimate=actual_gap,reference_gap_upper_estimate=ref['objective_gap_upper_estimate'],
+        reference_gradient_norm=ref['gradient_norm'],reference_gradient_target=ref['reference_gradient_target'],
+        acceleration_difference_max=peak(w['qacc'].astype(np.float64)-ref['acceleration']),
+        constraint_force_difference_max=peak(w['qfrc_constraint'].astype(np.float64)-e['constraint_force']),
+        source_cost_difference=abs(w['cost'].item()-actual['source_cost']),
+        source_force_difference_max=peak(w['efc_force'].astype(np.float64)-actual['force']),
+        source_gradient_difference_max=peak(w['grad'].astype(np.float64)-actual['gradient']),
+        source_active_mismatch=int(np.count_nonzero(w['active']!=actual['active'])),
+        smooth_balance_max=peak(p['m']@p['sm']-p['fs']),
+        reference_lambda_min=p['lambda_min'],interval_certified=False,causal_attribution_verified=False,
+        solver_convergence_verified=False,scientific_acceptance=False,runtime_authorized=False)

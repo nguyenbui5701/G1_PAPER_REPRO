@@ -48,3 +48,78 @@ class SolverExitHeldTest(unittest.TestCase):
 
     def test_source_pin_fail_closed(self):
         with self.assertRaises(ValueError):w.project_solve(b'def solve(): pass')
+
+    def reference_fixture(self,ne=0,nf=0,friction=False):
+        z=lambda *s:np.zeros(s,np.float32)
+        t=dict(qfrc_smooth=z(35),qacc_smooth=z(35),efc_J=z(96,35),efc_aref=z(96))
+        a=dict(efc_D=z(96),efc_frictionloss=z(96))
+        meta=dict(ne=np.array(ne,np.int32),nf=np.array(nf,np.int32),cone=np.array(0,np.int32),
+                  friction_enabled=np.array(friction,np.bool_))
+        return np.eye(35,dtype=np.float32),t,a,meta
+
+    def test_reference_unilateral_active_and_inactive(self):
+        m,t,a,meta=self.reference_fixture()
+        t['efc_J'][0,0]=1.;t['efc_aref'][0]=2.;a['efc_D'][0]=3.
+        p=w.reference_problem(m,t,a,meta)
+        r=w.solve_reference(p,np.zeros(35))
+        self.assertAlmostEqual(r['acceleration'][0],1.5,places=12)
+        self.assertAlmostEqual(r['evaluation']['force'][0],1.5,places=12)
+        self.assertLess(r['gradient_norm'],1e-10)
+        x=np.zeros(35);x[0]=3.
+        self.assertEqual(w.reference_eval(p,x)['force'][0],0.)
+        self.assertFalse(r['interval_certified'])
+
+    def test_reference_equality_positive_residual(self):
+        m,t,a,meta=self.reference_fixture(ne=1)
+        t['efc_J'][0,0]=1.;t['efc_aref'][0]=-2.;a['efc_D'][0]=3.
+        p=w.reference_problem(m,t,a,meta)
+        r=w.solve_reference(p,np.zeros(35))
+        self.assertAlmostEqual(r['acceleration'][0],-1.5,places=12)
+        self.assertAlmostEqual(r['evaluation']['force'][0],-1.5,places=12)
+
+    def test_reference_friction_huber_and_disabled_branch(self):
+        m,t,a,meta=self.reference_fixture(nf=1,friction=True)
+        t['qfrc_smooth'][0]=4.;t['qacc_smooth'][0]=4.;t['efc_J'][0,0]=1.
+        a['efc_D'][0]=2.;a['efc_frictionloss'][0]=1.
+        p=w.reference_problem(m,t,a,meta)
+        r=w.solve_reference(p,np.zeros(35))
+        self.assertAlmostEqual(r['acceleration'][0],3.,places=12)
+        self.assertAlmostEqual(r['evaluation']['force'][0],-1.,places=12)
+        self.assertFalse(r['evaluation']['active'][0])
+        meta['friction_enabled'][...]=False
+        r=w.solve_reference(w.reference_problem(m,t,a,meta),np.zeros(35))
+        self.assertAlmostEqual(r['acceleration'][0],4/3,places=12)
+
+    def test_reference_gradient_and_smooth_cost_distinction(self):
+        m,t,a,meta=self.reference_fixture(ne=1)
+        t['qfrc_smooth'][0]=1.;t['qacc_smooth'][0]=.75;t['efc_J'][0,0]=1.;a['efc_D'][0]=2.
+        p=w.reference_problem(m,t,a,meta);x=np.zeros(35);x[0]=.5
+        e=w.reference_eval(p,x);h=1e-5;v=np.zeros(35);v[0]=h
+        fd=(w.reference_eval(p,x+v)['objective']-w.reference_eval(p,x-v)['objective'])/(2*h)
+        self.assertAlmostEqual(fd,e['gradient'][0],places=9)
+        self.assertNotEqual(e['objective'],e['source_cost'])
+
+    def test_reference_rejects_unsupported_and_invalid_inputs(self):
+        m,t,a,meta=self.reference_fixture(nf=1,friction=True)
+        a['efc_frictionloss'][0]=1.
+        with self.assertRaises(ValueError):w.reference_problem(m,t,a,meta)
+        a['efc_D'][0]=1.;meta['cone'][...]=1
+        with self.assertRaises(ValueError):w.reference_problem(m,t,a,meta)
+        meta['cone'][...]=0;m[0,0]=-1.
+        with self.assertRaises(ValueError):w.reference_problem(m,t,a,meta)
+        m[0,0]=1.;t['efc_J'][0,0]=np.nan
+        with self.assertRaises(ValueError):w.reference_problem(m,t,a,meta)
+
+    def test_reference_gap_bound_on_coupled_problem(self):
+        m,t,a,meta=self.reference_fixture(ne=1)
+        m[0,1]=m[1,0]=.25;t['efc_J'][0,:2]=[1.,-1.]
+        t['efc_aref'][0]=2.;a['efc_D'][0]=4.
+        p=w.reference_problem(m,t,a,meta);x=np.zeros(35)
+        r=w.solve_reference(p,x);e=w.reference_eval(p,x)
+        h=p['m']+(p['j'].T*p['d'])@p['j']
+        expected=np.linalg.solve(h,p['j'].T@(p['d']*p['aref']))
+        np.testing.assert_allclose(r['acceleration'],expected,rtol=0,atol=1e-12)
+        gap=e['objective']-r['evaluation']['objective']
+        self.assertGreater(gap,0.)
+        self.assertLessEqual(gap,float(e['gradient']@e['gradient'])/(2*p['lambda_min']))
+        self.assertLess(r['objective_gap_upper_estimate'],1e-18)
