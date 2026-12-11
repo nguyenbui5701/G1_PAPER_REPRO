@@ -1347,6 +1347,34 @@ def _fresh_worker_candidate(root,plan,plan_receipt,claim_receipt):
 
 
 
+def _restore_training_candidate(root,c,out,*,block,snapshot_path,snapshot_receipt):
+    """Held continuation preparation, not a dispatch or committed-parent proof.
+
+    Future authenticated supervisor must bind parent receipt and stage claim
+    before calling. Never call collector init or reset on continuation.
+    """
+    require_production_authority()
+    from .lf1_p0 import MAX_BLOCKS
+    from .lf1_p1_learner import make_production_audit,training_fullstate_template
+    from .lf1_p1_state import restore_training_fullstate
+    need(type(block) is int and 2<=block<=MAX_BLOCKS,'LF1 continuation block')
+    raw=read_packet(snapshot_path,snapshot_receipt,CAP)
+    api=load_production_native(root,c,out)
+    jax,jp,np=(api[k] for k in ('jax','jp','np'))
+    rollout=(block-1)*ROLLOUTS
+    expected=snapshot_receipt['sha256']
+    _,_,groups=read_state(np,raw,expected,rollout)
+    need(norm_leaves(np,groups['normalizer'])==rollout*ROWS,
+         'LF1 continuation normalizer count')
+    del groups
+    _,audit,network=make_production_audit(jax,jp,api['optax'],api['networks'],
+               api['losses'],api['stats'],api['specs'],return_network=True)
+    template=training_fullstate_template(jax,jp,api['optax'],network,api['losses'],
+               api['stats'],api['specs'],api['env'])
+    state=restore_training_fullstate(jax,np,raw,expected,rollout,template,jax.local_devices()[0])
+    return api,state,audit,network
+
+
 def prepare_scientific_loader():
     """Distinct raw evaluation loader, exact held R15 projection."""
     from . import native_qualification as nq

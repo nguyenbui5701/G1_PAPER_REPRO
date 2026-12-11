@@ -854,3 +854,53 @@ class LF1TransactionTest(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError,'HELD'):
             t._scientific_worker_candidate(None,None,None,block=2,snapshot=None,seed_plan=None,
                                            snapshot_path=None,snapshot_receipt=None)
+
+
+    def test_training_fullstate_abstract_carry_and_pinned_optimizer(self):
+        import jax
+        import jax.numpy as jp
+        import optax
+        from typing import NamedTuple
+        from brax.training.agents.ppo import networks,losses
+        from brax.training.acme import running_statistics as stats,specs
+        from .lf1_p1_learner import (make_production_network,make_production_optimizer,
+                                    training_fullstate_template)
+        from .lf1_p1_state import restore_training_fullstate
+        class State(NamedTuple):
+            obs:dict
+            q:object
+        class Env:
+            lf0_qualification_only=False
+            lf0_raw_trace=False
+            lf0_stage='LF1'
+            lf0_tier=0
+            def reset(self,key):
+                # Tracing the abstract schema must not execute this callback.
+                def fail(_):raise AssertionError('actual reset executed')
+                jax.debug.callback(fail,key)
+                return State({'state':jp.zeros(103,jp.float32),
+                              'privileged_state':jp.zeros(216,jp.float32)},jp.zeros(36,jp.float32))
+        env=Env()
+        network=make_production_network(jax,jp,networks,stats)
+        template=training_fullstate_template(jax,jp,optax,network,losses,stats,specs,env)
+        self.assertEqual(template['environment']['state'].q.shape,(t.LANES,36))
+        self.assertEqual(template['environment']['reset_keys'].shape,(t.LANES,2))
+        self.assertEqual(template['environment']['episodes'].shape,(t.LANES,))
+        params=losses.PPONetworkParams(policy=network.policy_network.init(jax.random.PRNGKey(0)),
+                                      value=network.value_network.init(jax.random.PRNGKey(1)))
+        optimizer=make_production_optimizer(optax).init(params)
+        normalizer=stats.init_state({'state':specs.Array((103,),jp.float32),
+                                     'privileged_state':specs.Array((216,),jp.float32)})
+        carry=dict(state=State({'state':jp.zeros((t.LANES,103),jp.float32),
+                                'privileged_state':jp.zeros((t.LANES,216),jp.float32)},
+                               jp.zeros((t.LANES,36),jp.float32)),
+                   reset_keys=jp.zeros((t.LANES,2),jp.uint32),episodes=jp.ones(t.LANES,jp.int32))
+        fixture=dict(params=params,optimizer=optimizer,normalizer=normalizer,environment=carry,
+                     collector_key=jp.array([1,2],jp.uint32),sgd_key=jp.array([3,4],jp.uint32),
+                     rollouts=0,env_steps=0,optimizer_updates=0)
+        raw=t.pack(jax,np,fixture,t.CAP)
+        out=restore_training_fullstate(jax,np,raw,t.sha(raw),0,template,jax.devices('cpu')[0])
+        self.assertEqual(t.pack(jax,np,out,t.CAP),raw)
+        self.assertTrue(bool(jp.all(out['environment']['episodes']==1)))
+        with self.assertRaisesRegex(RuntimeError,'HELD'):
+            t._restore_training_candidate(None,None,None,block=2,snapshot_path=None,snapshot_receipt=None)

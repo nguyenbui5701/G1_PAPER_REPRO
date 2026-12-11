@@ -36,12 +36,49 @@ def scientific_parameter_template(jax,jp,network,losses,stats,specs):
     return jax.eval_shape(shape)
 
 
+def make_production_optimizer(optax):
+    """Single unchanged optimizer factory, including restore template."""
+    return optax.chain(optax.clip_by_global_norm(1.),optax.adam(1e-4))
+
+
+def training_fullstate_template(jax,jp,optax,network,losses,stats,specs,env):
+    """Abstract production carry and learner schema, not a native reset.
+
+    eval_shape traces the pinned reset program without executing it. Actual
+    native trace compatibility and device allocation require qualification.
+    No collector init, reset RNG consumption, Adam update or integration.
+    """
+    if (env.lf0_qualification_only is not False or env.lf0_raw_trace is not False
+            or env.lf0_stage!='LF1' or env.lf0_tier!=0):
+        raise ValueError('LF1 compact training template environment')
+    rollout_shape(LANES,UNROLL,qualification_only=False)
+    def shape():
+        key=jax.random.PRNGKey(0)
+        params=losses.PPONetworkParams(policy=network.policy_network.init(key),
+                                      value=network.value_network.init(key))
+        normalizer=stats.init_state({'state':specs.Array((103,),jp.float32),
+                                     'privileged_state':specs.Array((216,),jp.float32)})
+        return dict(params=params,normalizer=normalizer,
+                    optimizer=make_production_optimizer(optax).init(params))
+    learner=jax.eval_shape(shape)
+    state=jax.eval_shape(jax.vmap(env.reset),jax.ShapeDtypeStruct((LANES,2),jp.uint32))
+    if (state.obs['state'].shape!=(LANES,103)
+            or state.obs['privileged_state'].shape!=(LANES,216)):
+        raise ValueError('LF1 abstract observation shape')
+    return dict(learner,environment=dict(state=state,
+                reset_keys=jax.ShapeDtypeStruct((LANES,2),jp.uint32),
+                episodes=jax.ShapeDtypeStruct((LANES,),jp.int32)),
+                collector_key=jax.ShapeDtypeStruct((2,),jp.uint32),
+                sgd_key=jax.ShapeDtypeStruct((2,),jp.uint32),
+                env_steps=0,optimizer_updates=0,rollouts=0)
+
+
 def make_production_audit(jax,jp,optax,networks,losses,stats,specs,*,return_network=False):
     if type(return_network) is not bool:raise ValueError('network return schema')
     lanes,unroll=LANES,UNROLL
     rollout_shape(lanes,unroll,qualification_only=False)
     network=make_production_network(jax,jp,networks,stats)
-    optimizer=optax.chain(optax.clip_by_global_norm(1.),optax.adam(1e-4))
+    optimizer=make_production_optimizer(optax)
     infer=networks.make_inference_fn(network)
 
     def finite(tree):

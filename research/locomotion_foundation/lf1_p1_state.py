@@ -93,3 +93,45 @@ def restore_policy_projection(jax,np,raw,expected,rollout,template,device):
     exact(saved,{jax.tree_util.keystr(k):np.asarray(v) for k,v in actual},
           'scientific restored device bytes')
     return restored
+
+
+def restore_training_fullstate(jax,np,raw,expected,rollout,template,device):
+    """No-reset exact fullstate restore against independently built template.
+
+    Python counters stay host integers; all other leaves go to the device.
+    Candidate integrity is not committed-parent admission or runtime authority.
+    """
+    from .fullstate import leaf_packet
+    structure_sha,schema,groups=read_state(np,raw,expected,rollout)
+    need(type(template) is dict and set(template)==FIELDS,'training template fields')
+    counters={'rollouts','env_steps','optimizer_updates'}
+    need(all(type(template[k]) is int and template[k]==0 for k in counters),
+         'training abstract host counters')
+    saved={k:v for group in groups.values() for k,v in group.items()}
+    pairs,structure=jax.tree_util.tree_flatten_with_path(template)
+    need(hashlib.sha256(str(structure).encode()).hexdigest()==structure_sha,
+         'training template static identity')
+    paths=[];values=[];actual_schema=[]
+    for path,leaf in pairs:
+        name=jax.tree_util.keystr(path)
+        need(name in saved,'training template leaf '+name)
+        v=saved[name]
+        if type(leaf) is int:
+            need(name in {"['"+k+"']" for k in counters} and v.shape==()
+                 and v.dtype==np.asarray(leaf).dtype,'training host counter dtype')
+            value=int(v)
+        else:
+            need(v.shape==tuple(leaf.shape) and v.dtype==np.dtype(leaf.dtype),
+                 'training template dtype/shape '+name)
+            value=jax.device_put(v,device)
+        paths.append(name);values.append(value)
+        actual_schema.append((name,v.dtype.str,list(v.shape)))
+    need(paths==list(saved) or (len(paths)==len(saved) and set(paths)==set(saved)),
+         'training template inventory')
+    need(actual_schema==schema,'training template leaf order/schema')
+    restored=jax.tree_util.tree_unflatten(structure,values)
+    jax.block_until_ready({k:v for k,v in restored.items() if k not in counters})
+    need(all(type(restored[k]) is int for k in counters),'training host counter type')
+    # Exact whole-packet comparison includes all MJX leaves and signed zero.
+    need(leaf_packet(jax,np,restored,CAP)==raw,'training fullstate device byte identity')
+    return restored

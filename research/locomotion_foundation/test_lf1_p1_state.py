@@ -79,3 +79,28 @@ class LF1StateTest(unittest.TestCase):
         for digest,rollout in (('0'*64,1),(h['after'],0)):
             with self.assertRaises(ValueError):
                 s.restore_policy_projection(jax,np,raw[2],digest,rollout,good,dev)
+
+
+    def test_training_fullstate_exact_device_restore_and_host_counters(self):
+        import jax
+        raw,h=self.fixture()
+        template=dict(params={'p':jax.ShapeDtypeStruct((2,),np.float32)},
+                      optimizer={'m':jax.ShapeDtypeStruct((2,),np.float32)},
+                      normalizer={'mean':jax.ShapeDtypeStruct((2,),np.float32)},
+                      environment={'q':jax.ShapeDtypeStruct((1,),np.float32)},
+                      collector_key=jax.ShapeDtypeStruct((2,),np.uint32),
+                      sgd_key=jax.ShapeDtypeStruct((2,),np.uint32),
+                      rollouts=0,env_steps=0,optimizer_updates=0)
+        out=s.restore_training_fullstate(jax,np,raw[2],h['after'],1,template,jax.devices('cpu')[0])
+        self.assertEqual(leaf_packet(jax,np,out,s.CAP),raw[2])
+        self.assertTrue(all(type(out[k]) is int for k in ('rollouts','env_steps','optimizer_updates')))
+        self.assertEqual(out['rollouts'],1)
+        self.assertEqual(out['env_steps'],s.ROWS)
+        self.assertEqual(out['optimizer_updates'],s.UPDATES)
+        for bad in (dict(template,environment={'q':jax.ShapeDtypeStruct((2,),np.float32)}),
+                    dict(template,optimizer={'m':jax.ShapeDtypeStruct((2,),np.int32)}),
+                    dict(template,rollouts=jax.ShapeDtypeStruct((),np.int32))):
+            with self.assertRaises(ValueError):
+                s.restore_training_fullstate(jax,np,raw[2],h['after'],1,bad,jax.devices('cpu')[0])
+        with self.assertRaises(ValueError):
+            s.restore_training_fullstate(jax,np,raw[2],h['after'],0,template,jax.devices('cpu')[0])
