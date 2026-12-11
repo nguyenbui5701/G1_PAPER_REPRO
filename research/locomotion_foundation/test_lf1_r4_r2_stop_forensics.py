@@ -19,6 +19,9 @@ class R4R2StopForensicsTest(unittest.TestCase):
         self.assertEqual(f.difference(np.array(True),False)['first']['index'],[])
         with self.assertRaises(ValueError):f.difference(np.array(3,np.int32),2**40)
         with self.assertRaises(ValueError):f.difference(np.array(True),1)
+        # Per-substep scalar extraction must canonicalize rank-zero arrays.
+        for value in (np.array([True]),np.array([3],np.int32),np.array([-0.],np.float32)):
+            self.assertEqual(f.difference(np.asarray(value[0]),value.tolist()[0])['bitwise_mismatches'],0)
 
     def test_canonical_pending_stop_reconciliation(self):
         import json

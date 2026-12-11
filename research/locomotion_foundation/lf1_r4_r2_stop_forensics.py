@@ -99,7 +99,7 @@ def compare_history(packet,aux,lineage,endpoint,row):
     successor={k:difference(packet['successor_'+k],ex['lf0_successor_'+k]) for k in ('qpos','qvel')}
     chronology=[]
     for i in range(10):
-        chronology.append(dict(substep=i,fields={k:difference(v[i],hist[k][i])
+        chronology.append(dict(substep=i,fields={k:difference(np.asarray(v[i]),hist[k][i])
                          for k,v in aux['physical'].items()}))
     return dict(substeps=sub,endpoint=end,successor=successor,chronology=chronology,
                 historical_identity=all(v['bitwise_mismatches']==0 for v in
