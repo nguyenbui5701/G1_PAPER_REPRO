@@ -738,3 +738,70 @@ class LF1TransactionTest(unittest.TestCase):
         self.assertEqual(node.body[1].value.func.id,'require_production_authority')
         self.assertIn('parametric_action_distribution.mode(logits)',source)
         self.assertNotIn('reset_closed(',source)
+
+
+    def test_scientific_operation_round_readback_and_tamper(self):
+        import tempfile
+        from pathlib import Path
+        from .lf1_p0 import target_plan
+        from .lf1_p1 import scientific_round_inventory,write_scientific_round
+        from .foundation_contract import transition_numerator
+        seed=target_plan(Path(t.__file__).resolve().parents[2])['seed_plan']
+        snapshot='a'*64
+        inventory=scientific_round_inventory(2,snapshot,seed)
+        with tempfile.TemporaryDirectory() as d:
+            out=Path(d)
+            with t.ScientificOperationJournal(out/'evaluation_operations.jsonl',
+                    block=2,snapshot=snapshot,seed_plan=seed) as op:
+                def packets():
+                    for name,identity in inventory.items():
+                        for kind in ('reset','control'):
+                            for edge in ('begin','end'):op(name,0,kind,edge)
+                        op.finish(name,True)
+                        case=identity['case']
+                        u=case if identity['kind']=='steady' else transition_numerator(case,0)
+                        row=[0,list(u),[0.,0.,0.],True,True,True,False,False,False,False,False,True,0.]
+                        yield name,dict(identity=identity,rows=[[row,[1.,1.,0.,0.,[0.]*29]]])
+                rr=write_scientific_round(out/'trials',block=2,snapshot=snapshot,
+                                          seed_plan=seed,trials=packets())
+                receipt=op.seal()
+            def read(r):
+                return t.read_scientific_operations(out,r,rr,block=2,snapshot=snapshot,seed_plan=seed)
+            report=read(receipt)
+            self.assertEqual((report['reset_calls'],report['control_calls']),(160,160))
+            self.assertEqual(report['logical_integration_envelope'],1600)
+            self.assertFalse(report['native_measurement_origin_verified'])
+            self.assertFalse(report['runtime_authorized'])
+            path=out/'evaluation_operations.jsonl'
+            lines=path.read_bytes().splitlines(keepends=True)
+            changed=b''.join([lines[1],lines[0],*lines[2:]])
+            path.write_bytes(changed)
+            with self.assertRaises(ValueError):read(receipt)
+            with self.assertRaises(ValueError):read(dict(bytes=len(changed),sha256=t.sha(changed)))
+
+    def test_scientific_operation_partial_and_poison(self):
+        import tempfile
+        from pathlib import Path
+        from unittest.mock import patch
+        from .lf1_p0 import target_plan
+        from .lf1_p1 import scientific_round_inventory
+        seed=target_plan(Path(t.__file__).resolve().parents[2])['seed_plan']
+        snapshot='a'*64
+        name=next(iter(scientific_round_inventory(2,snapshot,seed)))
+        with tempfile.TemporaryDirectory() as d:
+            path=Path(d)/'evaluation_operations.jsonl'
+            def new():return t.ScientificOperationJournal(path,block=2,snapshot=snapshot,seed_plan=seed)
+            with new() as op:
+                op(name,0,'reset','begin')
+                with self.assertRaises(ValueError):op.seal()
+                with self.assertRaises(ValueError):op(name,0,'control','begin')
+                with self.assertRaises(ValueError):op(name,0,'reset','end')
+            with self.assertRaises(FileExistsError):new()
+            self.assertEqual(path.read_bytes(),t.canonical([name,0,'reset','begin'])+b'\n')
+            path=Path(d)/'failed.jsonl'
+            with new() as op:
+                with patch.object(t.os,'fsync',side_effect=OSError('fixture')):
+                    with self.assertRaises(OSError):op(name,0,'reset','begin')
+                self.assertTrue(op.failed)
+                with self.assertRaises(ValueError):op(name,0,'reset','end')
+            with self.assertRaises(FileExistsError):new()

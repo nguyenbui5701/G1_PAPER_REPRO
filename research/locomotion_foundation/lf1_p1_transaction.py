@@ -1366,10 +1366,132 @@ def load_scientific_native(root,c,out):
     return prepare_scientific_loader()(root,c,out)
 
 
+class ScientificOperationJournal:
+    """Exclusive fsynced evaluation edges, not hardware operation proof."""
+    def __init__(self,path,*,block,snapshot,seed_plan):
+        from .lf1_p1 import scientific_round_inventory
+        self.names=list(scientific_round_inventory(block,snapshot,seed_plan))
+        self.path=Path(path)
+        directory(self.path.parent)
+        self.index=self.tick=self.size=0
+        self.phase='reset_begin'
+        self.failed=False
+        self.digest=hashlib.sha256()
+        self.out=self.path.open('xb')
+        try:_sync_directory(self.path.parent)
+        except BaseException:
+            self.close()
+            raise
+
+    def close(self):self.out.close()
+    def __enter__(self):return self
+    def __exit__(self,*args):self.close()
+
+    def _write(self,event):
+        raw=canonical(event)+b'\n'
+        need(self.size+len(raw)<=MANIFEST_CAP,'scientific operations cap')
+        need(self.out.write(raw)==len(raw),'scientific operation write')
+        self.out.flush()
+        os.fsync(self.out.fileno())
+        self.digest.update(raw)
+        self.size+=len(raw)
+
+    def __call__(self,name,tick,kind,edge):
+        try:
+            need(not self.failed and not self.out.closed and self.index<len(self.names)
+                 and name==self.names[self.index] and type(tick) is int
+                 and tick==self.tick and tick<500,'scientific operation identity')
+            need((kind,edge) in (('reset','begin'),('reset','end'),
+                                 ('control','begin'),('control','end'))
+                 and self.phase==kind+'_'+edge,'scientific operation order')
+            self._write([name,tick,kind,edge])
+            if edge=='begin':self.phase=kind+'_end'
+            else:
+                if kind=='control':self.tick+=1
+                self.phase='control_begin'
+        except BaseException:
+            self.failed=True
+            self.close()
+            raise
+
+    def finish(self,name,terminal):
+        try:
+            need(not self.failed and not self.out.closed and self.index<len(self.names)
+                 and name==self.names[self.index] and self.phase=='control_begin'
+                 and 1<=self.tick<=500 and type(terminal) is bool
+                 and (self.tick==500 or terminal),'scientific trial closure')
+            self._write([name,self.tick,'finish',terminal])
+            self.index+=1
+            self.tick=0
+            self.phase='reset_begin'
+        except BaseException:
+            self.failed=True
+            self.close()
+            raise
+
+    def seal(self):
+        need(not self.failed and not self.out.closed and self.index==len(self.names)
+             and self.phase=='reset_begin','scientific operations incomplete')
+        self.close()
+        receipt=dict(bytes=self.size,sha256=self.digest.hexdigest())
+        read_packet(self.path,receipt,MANIFEST_CAP)
+        return receipt
+
+
+def read_scientific_operations(out,operation_receipt,round_receipt,*,block,snapshot,seed_plan):
+    """Bind complete journal to persisted rows. Missing/torn logs are STOP;
+    supervisor must retain the reserved evaluation envelope on failure."""
+    from .lf1_p1 import scientific_round_inventory,scientific_trial_rows
+    from .lf1_p0 import budget
+    import io
+    out=directory(out)
+    raw=read_packet(out/'evaluation_operations.jsonl',operation_receipt,MANIFEST_CAP)
+    trials=directory(out/'trials')
+    identities=scientific_round_inventory(block,snapshot,seed_plan)
+    m=manifest(trials/'manifest.json',round_receipt,MANIFEST_CAP)
+    need(set(m)=={'schema','block','snapshot','seed_sha','artifacts'}
+         and m['schema']=='LF1_P1_SCIENTIFIC_ROUND_1' and type(m['block']) is int
+         and m['block']==block and m['snapshot']==snapshot
+         and m['seed_sha']==sha(canonical(seed_plan))
+         and type(m['artifacts']) is dict and set(m['artifacts'])==set(identities),
+         'scientific operations round identity')
+    need({p.name for p in trials.iterdir()}==set(identities)|{'manifest.json'},
+         'scientific operations trial inventory')
+    stream=io.BytesIO(raw)
+    def edge(event):
+        need(stream.readline()==canonical(event)+b'\n','scientific operation/row mismatch')
+    controls=0
+    for name,identity in identities.items():
+        packet_raw=read_packet(trials/name,m['artifacts'][name],MANIFEST_CAP)
+        packet=json.loads(packet_raw)
+        need(canonical(packet)==packet_raw,'scientific operations canonical trial')
+        _,rows,_,_,_=scientific_trial_rows(packet,identity)
+        n=len(rows)
+        terminal=rows[-1][5]
+        need(type(terminal) is bool and (n==500 or terminal),'scientific operations closure')
+        edge([name,0,'reset','begin']);edge([name,0,'reset','end'])
+        for tick in range(n):
+            edge([name,tick,'control','begin']);edge([name,tick,'control','end'])
+        edge([name,n,'finish',terminal])
+        controls+=n
+    need(stream.read(1)==b'','scientific operations trailing data')
+    caps=budget(block)['evaluation']
+    resets=len(identities)
+    need(resets==caps['reset_cap'] and controls<=caps['control_cap']
+         and 10*controls<=caps['integration_cap']
+         and 11*controls+resets<=caps['forward_cap'],'scientific operations envelope')
+    return dict(block=block,snapshot=snapshot,round_receipt=round_receipt,
+                operations=operation_receipt,reset_calls=resets,control_calls=controls,
+                logical_integration_envelope=10*controls,
+                logical_forward_envelope=11*controls+resets,
+                native_measurement_origin_verified=False,committed=False,
+                runtime_authorized=False)
+
+
 def _scientific_round_candidate(root,c,out,*,api,block,snapshot,seed_plan,state,network,operation):
     """Held round: separate raw env, deterministic Actor, no AutoReset.
 
-    Callback operation edges are not yet a durable journal. Raw replay is
+    Evaluation edges are durably bound to trial packets. Raw replay remains
     in-process; compact persisted evidence is not independent native proof.
     """
     require_production_authority()
@@ -1383,7 +1505,7 @@ def _scientific_round_candidate(root,c,out,*,api,block,snapshot,seed_plan,state,
     contract=(root/nq.CONTRACT).read_bytes()
     need(sha(contract)==LF0_CONTRACT and c==nq.validate_contract(nq.exact_json(contract)),
          'LF1 scientific exact frozen contract')
-    need(callable(operation),'LF1 evaluation operation callback')
+    need(operation is None,'LF1 external evaluation callback forbidden')
     # Loader must run in a distinct worker BEFORE importing JAX/restoring state.
     # No repeated NVCC bootstrap inside a training process. Authenticating the
     # preloaded API and restored state is a future supervisor obligation.
@@ -1473,13 +1595,22 @@ def _scientific_round_candidate(root,c,out,*,api,block,snapshot,seed_plan,state,
                         command=case if kind=='steady' else u,terminal=done))
                 if done:break
                 s=terminal
+            operation.finish(name,done)
             yield name,dict(identity=identity,rows=rows)
-    receipt=write_scientific_round(out/'trials',block=block,snapshot=snapshot,seed_plan=seed_plan,trials=packets())
-    report=read_scientific_round(out/'trials',receipt,block=block,snapshot=snapshot,seed_plan=seed_plan)
+    with ScientificOperationJournal(out/'evaluation_operations.jsonl',block=block,
+                                    snapshot=snapshot,seed_plan=seed_plan) as operation:
+        receipt=write_scientific_round(out/'trials',block=block,snapshot=snapshot,seed_plan=seed_plan,trials=packets())
+        report=read_scientific_round(out/'trials',receipt,block=block,snapshot=snapshot,seed_plan=seed_plan)
+        op_receipt=operation.seal()
+    op_report=read_scientific_operations(out,op_receipt,receipt,block=block,
+                                         snapshot=snapshot,seed_plan=seed_plan)
+    need(op_report['reset_calls']==resets and op_report['control_calls']==controls,
+         'LF1 scientific persisted operation conservation')
     need(resets==160 and controls==report['recorded_control_rows'] and controls<=80000,
          'LF1 evaluation operation conservation')
     need(sha(pack(jax,np,state,CAP))==snapshot,'LF1 frozen training snapshot changed')
-    return dict(receipt=receipt,report=report,reset_calls=resets,control_calls=controls,
+    return dict(receipt=receipt,report=report,operation_report=op_report,
+                reset_calls=resets,control_calls=controls,
                 native_measurement_origin_verified=False,committed=False,runtime_authorized=False)
 
 def _run_monitored_child(out,argv,*,cwd,environ,sample,deadline_seconds,
