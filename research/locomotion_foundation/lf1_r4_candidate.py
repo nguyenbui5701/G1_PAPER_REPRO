@@ -162,3 +162,86 @@ def warning_operand(np,x,destination,*,active,site):
     r=cast_witness(np,x,destination,active=active)
     r.update(site=site,actual_r2_warning_origin_verified=False,runtime_authorized=False)
     return r
+
+
+# Held dynamic envelope: bounds are explicit external assumptions, never a
+# certificate of candidate dynamics. No bound inferred from old endpoints.
+MOTION_SCHEMA='LF1_R4_CONDITIONAL_MOTION_1'
+
+def motion_inputs(np,q,v,dv_lo,dv_hi,defect_lo,defect_hi):
+    q,v,dv_lo,dv_hi,defect_lo,defect_hi=map(np.asarray,(q,v,dv_lo,dv_hi,defect_lo,defect_hi))
+    need(q.shape==v.shape==(29,) and q.dtype==v.dtype==np.float32
+         and all(x.shape==(10,29) and x.dtype==np.float64
+                 for x in (dv_lo,dv_hi,defect_lo,defect_hi))
+         and all(np.isfinite(x).all() for x in (q,v,dv_lo,dv_hi,defect_lo,defect_hi))
+         and np.all(dv_lo<=dv_hi) and np.all(defect_lo<=defect_hi),'R4 motion input')
+    return q,v,dv_lo,dv_hi,defect_lo,defect_hi
+
+def conditional_motion_envelope(np,q,v,dv_lo,dv_hi,defect_lo,defect_hi):
+    """Outward-rounded conditional box for eleven states of ten 2 ms steps.
+
+    Assumptions: each actual velocity increment is in supplied dv bounds
+    and each actual q_next-q-dt*v_next in supplied defect bounds.
+    They must hold for the selected target and coupled contact dynamics.
+    This is not a controller, a source of bounds, or a safety certificate.
+    """
+    q,v,dl,dh,el,eh=motion_inputs(np,q,v,dv_lo,dv_hi,defect_lo,defect_hi)
+    ql=[q.astype(np.float64)];qh=[ql[0].copy()]
+    vl=[v.astype(np.float64)];vh=[vl[0].copy()]
+    def down(x):return np.nextafter(x,-np.inf)
+    def up(x):return np.nextafter(x,np.inf)
+    with np.errstate(over='raise',invalid='raise'):
+        for k in range(10):
+            vl.append(down(vl[-1]+dl[k]));vh.append(up(vh[-1]+dh[k]))
+            ql.append(down(down(ql[-1]+down(.002*vl[-1]))+el[k]))
+            qh.append(up(up(qh[-1]+up(.002*vh[-1]))+eh[k]))
+    ql,qh,vl,vh=map(np.stack,(ql,qh,vl,vh))
+    need(all(np.isfinite(x).all() for x in (ql,qh,vl,vh))
+         and np.all(ql<=qh) and np.all(vl<=vh),'R4 motion arithmetic')
+    return dict(schema=MOTION_SCHEMA,q_lower=ql,q_upper=qh,v_lower=vl,v_upper=vh,
+                reach_lo=ql.min(axis=0),reach_hi=qh.max(axis=0),
+                bounds_verified=False,reachability_certified=False,runtime_authorized=False)
+
+def read_motion_envelope(np,q,v,dv_lo,dv_hi,defect_lo,defect_hi,packet):
+    """Independent scalar replay, including every intermediate state."""
+    q,v,dl,dh,el,eh=motion_inputs(np,q,v,dv_lo,dv_hi,defect_lo,defect_hi)
+    fields=('q_lower','q_upper','v_lower','v_upper','reach_lo','reach_hi')
+    need(type(packet) is dict and set(packet)==set(fields)|{'schema','bounds_verified','reachability_certified','runtime_authorized'}
+         and packet['schema']==MOTION_SCHEMA and all(packet[k] is False for k in ('bounds_verified','reachability_certified','runtime_authorized')),'R4 motion packet')
+    for k in fields:
+        x=packet[k];shape=(29,) if k.startswith('reach_') else (11,29)
+        need(isinstance(x,np.ndarray) and x.dtype==np.float64 and x.shape==shape and np.isfinite(x).all(),'R4 motion field '+k)
+    for i in range(29):
+        a=b=float(q[i]);c=d=float(v[i]);lower=a;upper=b
+        def check(k):
+            need(tuple(float(packet[n][k,i]) for n in fields[:4])==(a,b,c,d),'R4 motion scalar replay')
+        check(0)
+        for k in range(10):
+            c=math.nextafter(c+float(dl[k,i]),-math.inf)
+            d=math.nextafter(d+float(dh[k,i]),math.inf)
+            a=math.nextafter(math.nextafter(a+math.nextafter(.002*c,-math.inf),-math.inf)+float(el[k,i]),-math.inf)
+            b=math.nextafter(math.nextafter(b+math.nextafter(.002*d,math.inf),math.inf)+float(eh[k,i]),math.inf)
+            check(k+1);lower=min(lower,a);upper=max(upper,b)
+        need(packet['reach_lo'][i]==lower and packet['reach_hi'][i]==upper,'R4 motion hull')
+    return dict(measurement_valid=True,bounds_verified=False,reachability_certified=False,
+                physical_safety_qualified=False,runtime_authorized=False)
+
+def screen_motion_trace(np,q_trace,v_trace,dv_lo,dv_hi,defect_lo,defect_hi):
+    """Exact rational check of a supplied FP32 trace, not its native provenance."""
+    from fractions import Fraction
+    q,v=map(np.asarray,(q_trace,v_trace))
+    need(q.shape==v.shape==(11,29) and q.dtype==v.dtype==np.float32
+         and np.isfinite(q).all() and np.isfinite(v).all(),'R4 motion trace')
+    _,_,dl,dh,el,eh=motion_inputs(np,q[0],v[0],dv_lo,dv_hi,defect_lo,defect_hi)
+    def f(x):return Fraction.from_float(float(x))
+    dt=f(.002);bad_v=bad_q=0
+    for k in range(10):
+        for i in range(29):
+            delta=f(v[k+1,i])-f(v[k,i])
+            defect=f(q[k+1,i])-f(q[k,i])-dt*f(v[k+1,i])
+            bad_v+=int(not f(dl[k,i])<=delta<=f(dh[k,i]))
+            bad_q+=int(not f(el[k,i])<=defect<=f(eh[k,i]))
+    return dict(velocity_increment_violations=bad_v,position_defect_violations=bad_q,
+                samples=290,trace_within_supplied_bounds=bad_v==bad_q==0,
+                native_provenance_verified=False,bounds_verified=False,
+                reachability_certified=False,physical_safety_qualified=False,runtime_authorized=False)
