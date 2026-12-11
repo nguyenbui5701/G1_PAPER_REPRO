@@ -808,3 +808,19 @@ class LF1TransactionTest(unittest.TestCase):
                 self.assertTrue(op.failed)
                 with self.assertRaises(ValueError):op(name,0,'reset','end')
             with self.assertRaises(FileExistsError):new()
+
+
+    def test_scientific_worker_pinned_network_and_no_reset_projection(self):
+        import inspect
+        from .lf1_p1_learner import make_production_audit,make_production_network,scientific_parameter_template
+        source=inspect.getsource(t._scientific_round_candidate)
+        self.assertIn('make_production_network(',source)
+        self.assertIn('restore_policy_projection(',source)
+        self.assertIn('network is None',source)
+        self.assertIn('make_production_network(',inspect.getsource(make_production_audit))
+        self.assertIn('make_ppo_networks(',inspect.getsource(make_production_network))
+        self.assertIn('jax.eval_shape(shape)',inspect.getsource(scientific_parameter_template))
+        self.assertNotIn('reset(',inspect.getsource(scientific_parameter_template))
+        with self.assertRaisesRegex(RuntimeError,'HELD'):
+            t._scientific_worker_candidate(None,None,None,block=2,snapshot=None,seed_plan=None,
+                                           snapshot_path=None,snapshot_receipt=None)

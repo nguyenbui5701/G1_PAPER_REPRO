@@ -13,16 +13,34 @@ PPO=dict(entropy_cost=0.,discounting=.98,reward_scaling=.1,gae_lambda=.95,
          clipping_epsilon=.2,normalize_advantage=True)
 
 
-def make_production_audit(jax,jp,optax,networks,losses,stats,specs,*,return_network=False):
-    if type(return_network) is not bool:raise ValueError('network return schema')
-    lanes,unroll=LANES,UNROLL
-    rollout_shape(lanes,unroll,qualification_only=False)
+def make_production_network(jax,jp,networks,stats):
+    """Same pinned network factory for training and isolated evaluation."""
     network=networks.make_ppo_networks(
         {'state':(103,), 'privileged_state':(216,)},29,
         preprocess_observations_fn=stats.normalize,
         policy_hidden_layer_sizes=(512,256,64),value_hidden_layer_sizes=(256,)*4,
         policy_obs_key='state',value_obs_key='privileged_state')
     network=bind_behavior_numerics(jax,jp,network,stats.normalize)
+    return network
+
+
+def scientific_parameter_template(jax,jp,network,losses,stats,specs):
+    """Abstract shapes only; no reset, actual seed draw, inference or SGD."""
+    def shape():
+        key=jax.random.PRNGKey(0)
+        params=losses.PPONetworkParams(policy=network.policy_network.init(key),
+                                      value=network.value_network.init(key))
+        normalizer=stats.init_state({'state':specs.Array((103,),jp.float32),
+                                     'privileged_state':specs.Array((216,),jp.float32)})
+        return dict(params=params,normalizer=normalizer)
+    return jax.eval_shape(shape)
+
+
+def make_production_audit(jax,jp,optax,networks,losses,stats,specs,*,return_network=False):
+    if type(return_network) is not bool:raise ValueError('network return schema')
+    lanes,unroll=LANES,UNROLL
+    rollout_shape(lanes,unroll,qualification_only=False)
+    network=make_production_network(jax,jp,networks,stats)
     optimizer=optax.chain(optax.clip_by_global_norm(1.),optax.adam(1e-4))
     infer=networks.make_inference_fn(network)
 

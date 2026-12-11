@@ -63,3 +63,33 @@ def bind_rollout(np,before,collected,after,weights,*,rollout,expected):
     return dict(rollout=rollout,**expected,typed_state_edges_verified=True,
                 optimizer_evidence_verified=False,rng_replay_verified=False,
                 fullstate_parent_bound=False,committed=False,runtime_authorized=False)
+
+
+def restore_policy_projection(jax,np,raw,expected,rollout,template,device):
+    """Verify complete persisted packet, restore only params/normalizer.
+
+    Trusted template is constructed from the pinned network, not from packet
+    metadata. This is not a training-environment restore or committed parent.
+    """
+    _,_,groups=read_state(np,raw,expected,rollout)
+    need(type(template) is dict and set(template)=={'params','normalizer'},
+         'scientific template fields')
+    saved=dict(groups['params'],**groups['normalizer'])
+    pairs,structure=jax.tree_util.tree_flatten_with_path(template)
+    values=[];paths=[]
+    for path,leaf in pairs:
+        name=jax.tree_util.keystr(path)
+        need(name in saved,'scientific template leaf '+name)
+        value=saved[name]
+        need(value.dtype==np.dtype(leaf.dtype) and value.shape==tuple(leaf.shape),
+             'scientific template dtype/shape '+name)
+        paths.append(name)
+        values.append(value)
+    need(len(paths)==len(saved) and set(paths)==set(saved),'scientific template inventory')
+    restored=jax.device_put(jax.tree_util.tree_unflatten(structure,values),device)
+    jax.block_until_ready(restored)
+    actual,actual_structure=jax.tree_util.tree_flatten_with_path(restored)
+    need(actual_structure==structure,'scientific restored structure')
+    exact(saved,{jax.tree_util.keystr(k):np.asarray(v) for k,v in actual},
+          'scientific restored device bytes')
+    return restored

@@ -1511,18 +1511,26 @@ def _scientific_round_candidate(root,c,out,*,api,block,snapshot,seed_plan,state,
     need(sha(contract)==LF0_CONTRACT and c==nq.validate_contract(nq.exact_json(contract)),
          'LF1 scientific exact frozen contract')
     need(operation is None,'LF1 external evaluation callback forbidden')
-    # Loader must run in a distinct worker BEFORE importing JAX/restoring state.
-    # No repeated NVCC bootstrap inside a training process. Authenticating the
-    # preloaded API and restored state is a future supervisor obligation.
+    # Distinct worker loader must precede JAX imports. The snapshot bytes
+    # are externally bound; this body builds its own pinned network.
+    need(network is None,'LF1 external scientific network forbidden')
     need(type(api) is dict and api['config_sha256']==c['config_sha256']
          and api['projection_sha256']==c['projection_sha256'],'LF1 evaluation API identity')
     jax,jp,np=(api[k] for k in ('jax','jp','np'))
     env=api['env'];model=env.lf0_model_witness;limits=c['limits']
     need(env.lf0_qualification_only is True and env.lf0_raw_trace is True and
          env.lf0_stage=='LF1' and env.lf0_tier==0,'LF1 raw evaluation environment')
-    raw=pack(jax,np,state,CAP)
-    read_state(np,raw,snapshot,block*ROLLOUTS)
-    del raw
+    from .lf1_p1_state import restore_policy_projection
+    from .lf1_p1_learner import make_production_network,scientific_parameter_template
+    raw=state
+    _,_,groups=read_state(np,raw,snapshot,block*ROLLOUTS)
+    need(norm_leaves(np,groups['normalizer'])==block*ROLLOUTS*ROWS,
+         'LF1 scientific frozen normalizer count')
+    del groups
+    network=make_production_network(jax,jp,api['networks'],api['stats'])
+    template=scientific_parameter_template(jax,jp,network,api['losses'],api['stats'],api['specs'])
+    state=restore_policy_projection(jax,np,raw,snapshot,block*ROLLOUTS,template,jax.devices()[0])
+    projected=sha(pack(jax,np,state))
     original_assign=env.lf0_assign
     resets=controls=0
     def finite(tree):
@@ -1613,10 +1621,28 @@ def _scientific_round_candidate(root,c,out,*,api,block,snapshot,seed_plan,state,
          'LF1 scientific persisted operation conservation')
     need(resets==160 and controls==report['recorded_control_rows'] and controls<=80000,
          'LF1 evaluation operation conservation')
-    need(sha(pack(jax,np,state,CAP))==snapshot,'LF1 frozen training snapshot changed')
+    need(sha(raw)==snapshot and sha(pack(jax,np,state))==projected,
+         'LF1 frozen scientific snapshot/projection changed')
     return dict(receipt=receipt,report=report,operation_report=op_report,
+                snapshot=snapshot,policy_projection_sha256=projected,
+                training_environment_restored=False,committed_parent_verified=False,
                 reset_calls=resets,control_calls=controls,
                 native_measurement_origin_verified=False,committed=False,runtime_authorized=False)
+
+def _scientific_worker_candidate(root,c,out,*,block,snapshot,seed_plan,snapshot_path,snapshot_receipt):
+    """Held separate worker body: immutable source packet, loader, projection.
+
+    External supervisor must authenticate committed candidate provenance and
+    dispatch. No caller-provided network, device state, or operation callback.
+    """
+    require_production_authority()
+    need(type(snapshot_receipt) is dict and snapshot_receipt.get('sha256')==snapshot,
+         'LF1 scientific worker external snapshot identity')
+    raw=read_packet(snapshot_path,snapshot_receipt,CAP)
+    api=load_scientific_native(root,c,out)
+    return _scientific_round_candidate(root,c,out,api=api,block=block,snapshot=snapshot,
+                   seed_plan=seed_plan,state=raw,network=None,operation=None)
+
 
 def _run_monitored_child(out,argv,*,cwd,environ,sample,deadline_seconds,
                          interval_seconds,log_cap):

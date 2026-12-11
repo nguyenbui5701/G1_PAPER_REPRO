@@ -52,3 +52,30 @@ class LF1StateTest(unittest.TestCase):
         raw,h=self.fixture()
         h['before']='0'*64
         with self.assertRaises(ValueError):s.bind_rollout(np,*raw,rollout=0,expected=h)
+
+
+    def test_scientific_policy_projection_device_identity(self):
+        import jax
+        raw,h=self.fixture()
+        template=dict(params={'p':jax.ShapeDtypeStruct((2,),np.float32)},
+                      normalizer={'mean':jax.ShapeDtypeStruct((2,),np.float32)})
+        out=s.restore_policy_projection(jax,np,raw[2],h['after'],1,template,jax.devices('cpu')[0])
+        self.assertEqual(set(out),{'params','normalizer'})
+        np.testing.assert_array_equal(np.asarray(out['params']['p']),[0.,2.])
+        np.testing.assert_array_equal(np.asarray(out['normalizer']['mean']),[0.,0.])
+        self.assertEqual(s.sha(raw[2]),h['after'])
+
+    def test_scientific_policy_projection_rejects_schema_and_source(self):
+        import jax
+        raw,h=self.fixture()
+        good=dict(params={'p':jax.ShapeDtypeStruct((2,),np.float32)},
+                  normalizer={'mean':jax.ShapeDtypeStruct((2,),np.float32)})
+        dev=jax.devices('cpu')[0]
+        for bad in (dict(good,params={'p':jax.ShapeDtypeStruct((1,),np.float32)}),
+                    dict(good,normalizer={'mean':jax.ShapeDtypeStruct((2,),np.int32)}),
+                    dict(good,environment={})):
+            with self.assertRaises(ValueError):
+                s.restore_policy_projection(jax,np,raw[2],h['after'],1,bad,dev)
+        for digest,rollout in (('0'*64,1),(h['after'],0)):
+            with self.assertRaises(ValueError):
+                s.restore_policy_projection(jax,np,raw[2],digest,rollout,good,dev)
