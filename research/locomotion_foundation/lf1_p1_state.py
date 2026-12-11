@@ -1,0 +1,65 @@
+"""Held LF1 state evidence primitives. No native dispatch, update or commit."""
+import hashlib
+from .lf1_p0 import ROWS, UPDATES, ROLLOUTS, MAX_BLOCKS, need
+from .fullstate import decode_leaf_packet
+
+CAP=1073741824
+FIELDS={'params','optimizer','normalizer','environment','collector_key','sgd_key',
+        'env_steps','optimizer_updates','rollouts'}
+FROZEN=('params','optimizer','normalizer','sgd_key')
+CARRY=('environment','collector_key')
+
+def sha(raw):
+    return hashlib.sha256(raw).hexdigest()
+
+def read_state(np,raw,expected,rollout):
+    need(type(raw) is bytes and 0<len(raw)<=CAP and sha(raw)==expected,'state digest/bound')
+    need(type(rollout) is int and 0<=rollout<=MAX_BLOCKS*ROLLOUTS,'state rollout')
+    h,a=decode_leaf_packet(np,raw)
+    groups={name:{k:v for k,v in a.items() if k=="['"+name+"']" or
+                  k.startswith("['"+name+"'][") or k.startswith("['"+name+"'].")}
+            for name in FIELDS}
+    need(all(groups.values()) and sum(map(len,groups.values()))==len(a),'state field inventory')
+    for name,value in (('rollouts',rollout),('env_steps',rollout*ROWS),
+                       ('optimizer_updates',rollout*UPDATES)):
+        k="['"+name+"']";v=groups[name].get(k)
+        need(len(groups[name])==1 and v is not None and v.shape==() and
+             v.dtype.kind in 'iu' and int(v)==value,'state counter '+name)
+    for name in ('collector_key','sgd_key'):
+        k="['"+name+"']";v=groups[name].get(k)
+        need(len(groups[name])==1 and v is not None and v.shape==(2,) and
+             v.dtype==np.uint32,'state RNG '+name)
+    schema=[(x['path'],x['dtype'],x['shape']) for x in h['leaves']]
+    return h['structure_sha256'],schema,groups
+
+def exact(a,b,label):
+    need(set(a)==set(b),'leaf inventory '+label)
+    for key,x in a.items():
+        y=b[key]
+        # Numeric equality alone accepts signed-zero changes.
+        need(x.dtype==y.dtype and x.shape==y.shape and
+             memoryview(x.reshape(-1)).cast('B')==memoryview(y.reshape(-1)).cast('B'),
+             'leaf bytes '+label+' '+key)
+
+def bind_rollout(np,before,collected,after,weights,*,rollout,expected):
+    """Bind actual typed bytes, not a producer's self-reported PASS.
+    collected is the fullstate immediately after collection, before any
+    normalizer/optimizer mutation, with counters still equal to before.
+    after is the fullstate following all 40 candidate updates.
+    This proves persisted leaf continuity only, not Adam or RNG correctness.
+    """
+    need(type(expected) is dict and set(expected)=={'before','collected','after','weights'},
+         'state receipt inventory')
+    b=read_state(np,before,expected['before'],rollout)
+    c=read_state(np,collected,expected['collected'],rollout)
+    a=read_state(np,after,expected['after'],rollout+1)
+    need(b[:2]==c[:2]==a[:2],'state schema drift')
+    for name in FROZEN:exact(b[2][name],c[2][name],'collection '+name)
+    for name in CARRY:exact(c[2][name],a[2][name],'optimizer '+name)
+    need(type(weights) is bytes and 0<len(weights)<=268435456 and
+         sha(weights)==expected['weights'],'weights digest/bound')
+    _,w=decode_leaf_packet(np,weights)
+    exact(dict(b[2]['params'],**b[2]['normalizer']),w,'pre-SGD weights')
+    return dict(rollout=rollout,**expected,typed_state_edges_verified=True,
+                optimizer_evidence_verified=False,rng_replay_verified=False,
+                fullstate_parent_bound=False,committed=False,runtime_authorized=False)
