@@ -59,6 +59,11 @@ class LF1PPOWitnessTest(unittest.TestCase):
         np.testing.assert_array_equal(aux['truncation'],tr.T)
         np.testing.assert_array_equal(aux['baseline'],critic(norm,params.value,obs).T)
         np.testing.assert_array_equal(aux['ratio'],jp.exp(aux['target_logp']-aux['behavior_logp']))
+        (actual,(am,aw)),grad=w.compiled_gradient(jax,losses,net)(params,norm,data,key)
+        self.assertTrue(bool(jp.isfinite(actual)))
+        self.assertEqual(set(aw),set(aux))
+        self.assertEqual(jax.tree_util.tree_structure(grad),jax.tree_util.tree_structure(params))
+        self.assertTrue(all(bool(jp.isfinite(x)) for x in jax.tree_util.tree_leaves(grad)))
         self.assertEqual(w.check_witness(np,aux,lanes=2,unroll=3)['rows'],6)
         old=f(params,jp.float32(0),data,key,net,**w.PPO)[1][1]
         self.assertFalse(np.array_equal(old['baseline'],aux['baseline']))
@@ -110,7 +115,7 @@ class LF1PPOWitnessTest(unittest.TestCase):
 
     def test_gradient_helper_has_no_optimizer_call(self):
         import ast,inspect
-        tree=ast.parse(inspect.getsource(w.gradient_witness))
+        tree=ast.parse(inspect.getsource(w.gradient_witness)+ '\n'+inspect.getsource(w.compiled_gradient))
         attrs={n.attr for n in ast.walk(tree) if isinstance(n,ast.Attribute)}
         self.assertIn('value_and_grad',attrs)
         self.assertFalse(attrs&{'update','apply_updates'})

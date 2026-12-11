@@ -15,7 +15,7 @@ from .lf1_p1_chain import (read_packet, write_packet, manifest, directory,
                           PACKET_CAP, MANIFEST_CAP, write_state, bind_anchor)
 from .lf1_p1_state import CAP, read_state, exact, sha
 from .lf1_p1_ppo_witness import (git_blob, schedule, replay_minibatch, project_loss,
-                                 check_witness, PPO, BATCH)
+                                 check_witness, PPO, BATCH, compiled_gradient, gradient_witness)
 from .fullstate import leaf_packet, decode_leaf_packet
 
 STATS_BLOB='4361e185b49917543dfa759feb521be14aeaa487'
@@ -182,12 +182,11 @@ def _candidate_rollout(jax,jp,np,optax,stats,losses,network,state,audited,
     normalizer,norm_report=bind_normalizer(jax,np,stats,state['normalizer'],data.observation,r)
     norm=write_packet(work/'normalizer.leaf',pack(jax,np,dict(normalizer=normalizer)),PACKET_CAP)
     params=state['params'];os=state['optimizer']
-    optimizer=optax.chain(optax.clip_by_global_norm(1.),optax.adam(1e-4))
+    from .lf1_p1_learner import make_production_optimizer
+    optimizer=make_production_optimizer(optax)
     rows,final=schedule(jax,np,state['sgd_key'])
     # Build one compiled projected objective, not forty distinct JIT functions.
-    projected=project_loss(losses)
-    def objective(p,n,d,k):return projected(p,n,d,k,network,**PPO)
-    grad_fn=jax.jit(jax.value_and_grad(objective,has_aux=True))
+    grad_fn=compiled_gradient(jax,losses,network)
     @jax.jit
     def apply(p,o,g):
         u,n=optimizer.update(g,o,p)
@@ -1296,6 +1295,33 @@ def prepare_production_loader():
     return scope['load_production_native']
 
 
+def supervisor_preflight(root,plan,*,log,receipt,manifest_raw,expected_count):
+    """Read-only preflight, independently binds evidence before reservation.
+
+    The external plan is not an Owner signature. Never reserves or dispatches;
+    a missing authenticated authorization remains a hard hold.
+    """
+    need(type(manifest_raw) is bytes and manifest_raw==
+         (sha(log)+'  static.log\n'+sha(receipt)+'  static.receipt\n').encode(),
+         'static manifest exact identity')
+    static=verify_static_identity(log,receipt,plan,expected_count)
+    parent=canonical_evidence_parent(root,plan)
+    stage=parent/('lf1_stage_'+plan['lineage'])
+    # lstat detects broken symlinks too: any existing namespace consumes it.
+    try:
+        stage.lstat()
+    except FileNotFoundError:
+        pass
+    else:
+        raise ValueError('fresh lineage already reserved')
+    from .lf1_p0 import budget
+    return dict(schema='LF1_P1_SUPERVISOR_PREFLIGHT_1',static=static,
+                plan_sha256=sha(canonical(plan)),manifest_sha256=sha(manifest_raw),
+                evidence_parent=str(parent),reserved=_stage_caps(1),
+                resources=budget(1)['resources'],owner_authority_verified=False,
+                dispatched=False,runtime_authorized=False,committed=False)
+
+
 def supervise_production(root):
     """Distinct future entrypoint; hard stop before any I/O or worker launch."""
     require_production_authority()
@@ -1792,6 +1818,84 @@ def _run_monitored_child(out,argv,*,cwd,environ,sample,deadline_seconds,
                     committed=False,runtime_authorized=False)
         write_packet(out/'child_result.json',canonical(report),MANIFEST_CAP)
     return report
+
+
+def gradient_fixture(jax,jp,types,network,params,normalizer):
+    """Deterministic synthetic resource workload, not a rollout or seed sample.
+
+    Nonzero varying obs/actions/rewards and both types of episode boundaries.
+    Exactly 1024 x 32; no environment, sampling, reset or optimizer calls.
+    """
+    def obs(d,offset):
+        n=jp.arange(BATCH*UNROLL*d,dtype=jp.int32).reshape(BATCH,UNROLL,d)
+        return ((n+offset)%97-48).astype(jp.float32)/jp.float32(97)
+    observations={'state':obs(103,0),'privileged_state':obs(216,13)}
+    successor={'state':obs(103,1),'privileged_state':obs(216,14)}
+    raw=obs(29,7)
+    dist=network.parametric_action_distribution
+    logits=network.policy_network.apply(normalizer,params.policy,observations)
+    old=dist.log_prob(logits,raw)
+    i=jp.arange(BATCH*UNROLL,dtype=jp.int32).reshape(BATCH,UNROLL)
+    truncated=(i%127==0)
+    terminal=(i%113==0)&~truncated
+    return types.Transition(observations,dist.postprocess(raw),
+        ((i%31)-15).astype(jp.float32)/jp.float32(31),
+        (~(terminal|truncated)).astype(jp.float32),successor,
+        {'policy_extras':{'raw_action':raw,'log_prob':old},
+         'state_extras':{'truncation':truncated.astype(jp.float32)}})
+
+
+def _gradient_feasibility_candidate(api,out):
+    """Held synthetic CUDA backward probe; no Adam, no training credit.
+
+    Requires future dedicated loader, one-use qualification authority and
+    external resource monitor. Python warnings are captured; process/XLA
+    stderr remains the supervisor's responsibility. Not a numerical GO.
+    """
+    require_production_authority()
+    import warnings,time
+    from .lf1_p1_learner import make_production_network
+    jax,jp,np=(api[k] for k in ('jax','jp','np'))
+    need(jax.default_backend()=='gpu' and jax.process_count()==jax.local_device_count()==1
+         and not jax.config.jax_enable_x64,'gradient probe CUDA identity')
+    out=directory(out)
+    need(not any(out.iterdir()),'gradient probe namespace')
+    network=make_production_network(jax,jp,api['networks'],api['stats'])
+    # Keys are deterministic synthetic fixture identities, not training seeds.
+    params=api['losses'].PPONetworkParams(policy=network.policy_network.init(jax.random.PRNGKey(0)),
+                                        value=network.value_network.init(jax.random.PRNGKey(1)))
+    normalizer=api['stats'].init_state({k:api['specs'].Array((d,),jp.float32) for k,d in OBS.items()})
+    key=jax.random.PRNGKey(2)
+    before=pack(jax,np,dict(params=params,normalizer=normalizer))
+    weights=write_packet(out/'weights.leaf',before,PACKET_CAP)
+    data=gradient_fixture(jax,jp,api['types'],network,params,normalizer)
+    jax.block_until_ready(data)
+    inputs=write_packet(out/'inputs.leaf',pack(jax,np,dict(data=data,key=key)),PACKET_CAP)
+    begin=write_packet(out/'backward_begin.json',canonical(dict(weights=weights,inputs=inputs,
+                  shape=[BATCH,UNROLL],fixture='SYNTHETIC_RESOURCE_ONLY')),MANIFEST_CAP)
+    start=time.monotonic()
+    with warnings.catch_warnings(record=True) as observed:
+        warnings.simplefilter('always')
+        value,metrics,witness,grad,report=gradient_witness(jax,jp,np,api['losses'],
+                                                network,params,normalizer,data,key)
+    elapsed=time.monotonic()-start
+    need(pack(jax,np,dict(params=params,normalizer=normalizer))==before,
+         'gradient probe frozen parameters changed')
+    artifacts=dict(weights=weights,inputs=inputs,begin=begin)
+    for name,packet in [('metrics',dict(loss=value,metrics=metrics)),('witness',witness),
+                        ('gradient',dict(params=grad))]:
+        artifacts[name]=write_packet(out/(name+'.leaf'),pack(jax,np,packet),PACKET_CAP)
+    # Python warning observation is not proof that CUDA/XLA stderr is clean.
+    records=[dict(category=x.category.__name__,message=str(x.message)[:2048],
+                  filename=str(x.filename)[-512:],line=x.lineno) for x in observed]
+    result=dict(schema='LF1_P1_GRADIENT_PROBE_1',fixture='SYNTHETIC_RESOURCE_ONLY',
+                shape=[BATCH,UNROLL],artifacts=artifacts,elapsed_seconds=elapsed,
+                python_warnings=records,witness_report=report,
+                backward_attempts=1,backward_completed=1,optimizer_updates=0,
+                native_resets=0,integrations=0,committed_training_transitions=0,
+                resource_qualified=False,independent_gradient_origin_verified=False,
+                numerical_approved=False,runtime_authorized=False)
+    return write_packet(out/'gradient_result.json',canonical(result),MANIFEST_CAP)
 
 
 def production_gpu_sample(contract):

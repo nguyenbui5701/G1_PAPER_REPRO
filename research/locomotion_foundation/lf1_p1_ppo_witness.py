@@ -140,6 +140,14 @@ def prepare_loss_witness(jax,jp,np,losses,network,params,normalizer,data,key):
     return value,metrics,witness,report
 
 
+def compiled_gradient(jax,losses,network):
+    """Exact SAME JIT auxiliary objective for production and feasibility."""
+    projected=project_loss(losses)
+    def objective(p,n,d,k):
+        return projected(p,n,d,k,network,**PPO)
+    return jax.jit(jax.value_and_grad(objective,has_aux=True))
+
+
 def gradient_witness(jax,jp,np,losses,network,params,normalizer,data,key):
     """Held production gradient-only preparation with aux from SAME loss call.
     Never invokes optimizer.update or applies parameter updates.
@@ -148,10 +156,8 @@ def gradient_witness(jax,jp,np,losses,network,params,normalizer,data,key):
     need(data.reward.shape==(BATCH,UNROLL) and
          all(x.shape[:2]==(BATCH,UNROLL) for x in jax.tree_util.tree_leaves(data)),
          'production gradient shape')
-    loss=project_loss(losses)
-    def objective(p):
-        return loss(p,normalizer,data,key,network,**PPO)
-    (value,(metrics,witness)),grad=jax.value_and_grad(objective,has_aux=True)(params)
+    grad_fn=compiled_gradient(jax,losses,network)
+    (value,(metrics,witness)),grad=grad_fn(params,normalizer,data,key)
     jax.block_until_ready((value,metrics,witness,grad))
     need(jax.tree_util.tree_structure(grad)==jax.tree_util.tree_structure(params),
          'gradient structure')

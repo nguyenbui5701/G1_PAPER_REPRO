@@ -904,3 +904,46 @@ class LF1TransactionTest(unittest.TestCase):
         self.assertTrue(bool(jp.all(out['environment']['episodes']==1)))
         with self.assertRaisesRegex(RuntimeError,'HELD'):
             t._restore_training_candidate(None,None,None,block=2,snapshot_path=None,snapshot_receipt=None)
+
+
+    def test_supervisor_preflight_read_only_manifest_and_consumed_lineage(self):
+        import tempfile
+        from pathlib import Path
+        from unittest.mock import patch
+        log,receipt,p=self.static_identity_fixture()
+        raw=(t.sha(log)+'  static.log\n'+t.sha(receipt)+'  static.receipt\n').encode()
+        with tempfile.TemporaryDirectory() as d:
+            parent=Path(d)
+            with patch.object(t,'canonical_evidence_parent',return_value=parent):
+                report=t.supervisor_preflight(parent,p,log=log,receipt=receipt,manifest_raw=raw,expected_count=1)
+                self.assertFalse(report['owner_authority_verified'])
+                self.assertFalse(report['dispatched'])
+                self.assertFalse(report['runtime_authorized'])
+                self.assertFalse(any(parent.iterdir()))
+                with self.assertRaises(ValueError):
+                    t.supervisor_preflight(parent,p,log=log,receipt=receipt,manifest_raw=raw+b'x',expected_count=1)
+                (parent/('lf1_stage_'+p['lineage'])).symlink_to(parent/'missing')
+                with self.assertRaises(ValueError):
+                    t.supervisor_preflight(parent,p,log=log,receipt=receipt,manifest_raw=raw,expected_count=1)
+
+    def test_gradient_fixture_production_shape_and_held_probe(self):
+        import jax
+        import jax.numpy as jp
+        import inspect
+        from brax.training import types
+        # Pure synthetic fixture with fake lightweight distribution; actual
+        # pinned loss backward is covered by the shared small CPU regression.
+        class Distribution:
+            def postprocess(self,raw):return jp.tanh(raw)
+            def log_prob(self,logits,raw):return jp.sum(raw*raw,axis=-1)
+        net=NS(policy_network=NS(apply=lambda n,p,o:jp.zeros((t.BATCH,t.UNROLL,58),jp.float32)),
+               parametric_action_distribution=Distribution())
+        data=t.gradient_fixture(jax,jp,types,net,None,None)
+        self.assertEqual(data.reward.shape,(1024,32))
+        self.assertTrue(all(x.shape[:2]==(1024,32) for x in jax.tree_util.tree_leaves(data)))
+        self.assertTrue(bool(jp.any(data.discount==0)))
+        self.assertTrue(bool(jp.any(data.extras['state_extras']['truncation']==1)))
+        self.assertTrue(bool(jp.any(data.reward!=0)))
+        self.assertIn('compiled_gradient(',inspect.getsource(t._candidate_rollout))
+        with self.assertRaisesRegex(RuntimeError,'HELD'):
+            t._gradient_feasibility_candidate(None,None)
