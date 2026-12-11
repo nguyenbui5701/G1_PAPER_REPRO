@@ -167,9 +167,11 @@ def _candidate_rollout(jax,jp,np,optax,stats,losses,network,state,audited,
                         behavior_packet=a['behavior.leaf']['sha256'],gae_packet=a['gae.leaf']['sha256'],
                         physical_packet=manifest_receipt['sha256']))
     # Exclusive evidence directory separate from fixed P1 measurement inventory.
-    root.mkdir(exist_ok=True)
+    states=directory(root/'states')
+    boundary=states/('boundary_%02d.leaf'%local_rollout)
+    need(read_packet(boundary,dict(bytes=len(before),sha256=sha(before)),CAP)==before,'initial boundary packet')
     work=root/('optimizer_%02d'%local_rollout);work.mkdir(exist_ok=False)
-    write_packet(work/'collected.leaf',c,CAP)
+    collected_receipt=write_packet(states/('collected_%02d.leaf'%local_rollout),c,CAP)
     normalizer,norm_report=bind_normalizer(jax,np,stats,state['normalizer'],data.observation,r)
     norm=write_packet(work/'normalizer.leaf',pack(jax,np,dict(normalizer=normalizer)),PACKET_CAP)
     params=state['params'];os=state['optimizer']
@@ -184,6 +186,7 @@ def _candidate_rollout(jax,jp,np,optax,stats,losses,network,state,audited,
         u,n=optimizer.update(g,o,p)
         return optax.apply_updates(p,u),n,u
     previous=pack(jax,np,dict(params=params,optimizer=os))
+    initial_optimizer=write_packet(work/'initial_optimizer.leaf',previous,PACKET_CAP)
     receipts=[]
     for i,row in enumerate(rows):
         directory_name=work/('update_%02d'%i);directory_name.mkdir(exist_ok=False)
@@ -193,6 +196,8 @@ def _candidate_rollout(jax,jp,np,optax,stats,losses,network,state,audited,
         weights=put('weights.leaf',dict(params=params,normalizer=normalizer))
         mb=jax.tree_util.tree_map(lambda x:x[row['indices']],data)
         key=jp.asarray(row['loss_key'])
+        # Charge the update attempt before backward, even if Adam never runs.
+        journal.append(dict(kind='sgd_begin',rollout=local_rollout,update=i))
         (loss,(metrics,witness)),grad=grad_fn(params,normalizer,mb,key)
         jax.block_until_ready((loss,metrics,witness,grad))
         check_witness(np,witness,lanes=BATCH,unroll=UNROLL)
@@ -203,8 +208,8 @@ def _candidate_rollout(jax,jp,np,optax,stats,losses,network,state,audited,
                               behavior,gae,row['indices'],limits)
         need(replay['existing_numerical_limits_pass'],'actual minibatch numeric gate')
         w=put('witness.leaf',witness);g=put('gradient.leaf',dict(params=grad))
-        # Record charged attempt durably BEFORE applying Adam. No retry on STOP.
-        journal.append(dict(kind='sgd_begin',rollout=local_rollout,update=i))
+        # Separate durable Adam invocation witness; no retry on STOP.
+        adam_begin=write_packet(directory_name/'adam_begin.json',canonical(dict(update=i,gradient=g['sha256'])),MANIFEST_CAP)
         p2,o2,u=apply(params,os,grad)
         jax.block_until_ready((p2,o2,u))
         after=pack(jax,np,dict(params=p2,optimizer=o2))
@@ -217,11 +222,129 @@ def _candidate_rollout(jax,jp,np,optax,stats,losses,network,state,audited,
         metric=put('metrics.leaf',dict(loss=loss,metrics=metrics))
         receipt=write_packet(directory_name/'manifest.json',canonical(dict(
             update=i,previous=sha(previous),schedule=inputs,weights=weights,
-            witness=w,gradient=g,updates=update,after=post,metrics=metric)),MANIFEST_CAP)
+            witness=w,gradient=g,adam_begin=adam_begin,updates=update,after=post,metrics=metric)),MANIFEST_CAP)
         journal.append(dict(kind='sgd_end',rollout=local_rollout,update=i,metrics=receipt['sha256']))
         receipts.append(receipt);params,os,previous=p2,o2,after
     candidate=dict(collected,params=params,optimizer=os,normalizer=normalizer,
                    sgd_key=jp.asarray(final),env_steps=state['env_steps']+ROWS,
                    optimizer_updates=state['optimizer_updates']+UPDATES,rollouts=r+1)
+    candidate_receipt=write_state(states/('boundary_%02d.leaf'%(local_rollout+1)),jax,np,candidate,r+1)
+    transaction_receipt=write_packet(work/'manifest.json',canonical(dict(schema='LF1_P1_OPTIMIZER_1',
+        rollout=r,normalizer=norm,initial_optimizer=initial_optimizer,updates=receipts,before=sha(before),collected=collected_receipt,
+        candidate=candidate_receipt,pre_sgd=manifest_receipt['sha256'])),MANIFEST_CAP)
+    journal.append(dict(kind='rollout_end',rollout=local_rollout,after=candidate_receipt['sha256']))
     return candidate,dict(normalizer=norm,normalizer_diagnostic=norm_report,
-                          updates=receipts,committed=False,runtime_authorized=False)
+                          updates=receipts,transaction=transaction_receipt,collected=collected_receipt,
+                          candidate=candidate_receipt,committed=False,runtime_authorized=False)
+
+
+def subset(a,name):
+    return {k:v for k,v in a.items() if k.startswith("['"+name+"']")}
+
+def read_update_edge(np,path,receipt,*,previous,normalizer,expected_row,event,global_update,
+                     behavior,gae,limits):
+    """Re-open an actual update edge; never trust producer metrics/booleans."""
+    path=directory(path)
+    u=manifest(path/'manifest.json',receipt,MANIFEST_CAP)
+    need(set(u)=={'update','previous','schedule','weights','witness','gradient','adam_begin',
+                  'updates','after','metrics'} and type(u['update']) is int
+         and u['update']==event['update'] and u['previous']==sha(previous)
+         and event['metrics']==receipt['sha256'],'update manifest/journal identity')
+    names={'manifest.json','adam_begin.json'}|{k+'.leaf' for k in
+        ('schedule','weights','witness','gradient','updates','after','metrics')}
+    need({p.name for p in path.iterdir()}==names,'update artifact inventory')
+    def read(k):return read_packet(path/(k+'.leaf'),u[k],PACKET_CAP)
+    def fields(k):return {a[2:-2]:v for a,v in flat(np,read(k)).items()}
+    actual=fields('schedule')
+    expected={k:np.asarray(v) for k,v in expected_row.items()}
+    exact(actual,expected,'actual minibatch schedule')
+    before=flat(np,previous)
+    weights=flat(np,read('weights'))
+    exact(dict(subset(before,'params'),**normalizer),weights,'current weights and normalizer')
+    witness=fields('witness')
+    report=replay_minibatch(np,witness,weights,behavior,gae,expected_row['indices'],limits)
+    need(report['existing_numerical_limits_pass'],'independent minibatch replay')
+    grad=flat(np,read('gradient'))
+    marker=manifest(path/'adam_begin.json',u['adam_begin'],MANIFEST_CAP)
+    need(marker==dict(update=event['update'],gradient=u['gradient']['sha256']),'Adam begin witness')
+    after=read('after')
+    edge=bind_optimizer_edge(np,before,flat(np,after),grad,flat(np,read('updates')))
+    need(edge['adam_count']==global_update,'global Adam update identity')
+    metrics=flat(np,read('metrics'))
+    names={"['loss']"}|{"['metrics']['"+k+"']" for k in ('total_loss','policy_loss','v_loss','entropy_loss')}
+    need(set(metrics)==names and all(v.shape==() and v.dtype==np.float32 and np.isfinite(v)
+                                    for v in metrics.values()),'actual loss metrics')
+    exact({'loss':metrics["['loss']"]},{'loss':metrics["['metrics']['total_loss']"]},'total loss')
+    return after,dict(edge=edge,numerical=report,manifest=receipt['sha256'])
+
+def read_transaction(jax,np,root,local_rollout,header,journal,receipt,chain_receipts,
+                     model,limits):
+    """Held independent one-rollout transaction replay and final state binding.
+
+    Still does not replay Adam moment arithmetic or prove gradient origin.
+    Does not establish a committed/trained parent.
+    """
+    from .lf1_p0 import replay
+    from .lf1_p1_state import bind_rollout
+    root=directory(root);states=directory(root/'states')
+    need(type(local_rollout) is int and 0<=local_rollout<38,'local rollout')
+    status=replay(header,journal)
+    need(status['completed_rollouts']>local_rollout,'incomplete rollout journal')
+    r=(header['block']-1)*38+local_rollout
+    work=directory(root/('optimizer_%02d'%local_rollout))
+    tx=manifest(work/'manifest.json',receipt,MANIFEST_CAP)
+    need(set(tx)=={'schema','rollout','normalizer','initial_optimizer','updates','before','collected','candidate','pre_sgd'}
+         and tx['schema']=='LF1_P1_OPTIMIZER_1' and type(tx['rollout']) is int and tx['rollout']==r,
+         'transaction manifest')
+    def state(name):return read_packet(states/name,chain_receipts[name],CAP)
+    a='boundary_%02d.leaf'%local_rollout;b='boundary_%02d.leaf'%(local_rollout+1)
+    c='collected_%02d.leaf'%local_rollout
+    need(tx['before']==chain_receipts[a]['sha256'] and tx['collected']==chain_receipts[c]
+         and tx['candidate']==chain_receipts[b],'transaction state manifest binding')
+    before,collected,final=state(a),state(c),state(b)
+    events=[x['event'] for x in journal if x['event'].get('rollout')==local_rollout]
+    starts=[x for x in events if x['kind']=='collect_begin'];ends=[x for x in events if x['kind']=='rollout_end']
+    pre=[x for x in events if x['kind']=='pre_sgd'];updates=[x for x in events if x['kind']=='sgd_end']
+    need(len(starts)==len(ends)==len(pre)==1 and len(updates)==UPDATES
+         and starts[0]['before']==sha(before) and ends[0]['after']==sha(final)
+         and pre[0]['physical_packet']==tx['pre_sgd'],'transaction journal state identity')
+    path=directory(root/('rollout_%02d'%local_rollout))
+    mp=path/'manifest.json'
+    mr=dict(bytes=mp.stat().st_size,sha256=tx['pre_sgd'])
+    report=read_pre_sgd(np,path,mr,model,limits)
+    need(report['pre_sgd_measurements_pass'] is True,'actual pre-SGD measurements')
+    a=manifest(mp,mr,PACKET_CAP)['artifacts']
+    need(a['behavior.leaf']['sha256']==pre[0]['behavior_packet'] and
+         a['gae.leaf']['sha256']==pre[0]['gae_packet'],'pre-SGD evidence identity')
+    def get(k):return read_packet(path/k,a[k],PACKET_CAP)
+    def fields(k):return {x[2:-2]:v for x,v in flat(np,get(k)).items()}
+    behavior=fields('behavior.leaf');gae=fields('gae.leaf')
+    edge=bind_rollout(np,before,collected,final,get('weights.leaf'),rollout=r,
+                      expected=dict(before=sha(before),collected=sha(collected),
+                                    after=sha(final),weights=a['weights.leaf']['sha256']))
+    bind_anchor(np,before,sha(before),r,get('start.leaf'))
+    bind_anchor(np,collected,sha(collected),r,get('end.leaf'))
+    _,_,bg=read_state(np,before,sha(before),r);_,_,fg=read_state(np,final,sha(final),r+1)
+    normalizer=flat(np,read_packet(work/'normalizer.leaf',tx['normalizer'],PACKET_CAP))
+    exact(normalizer,fg['normalizer'],'final normalizer identity')
+    norm=normalizer_reference(np,bg['normalizer'],normalizer,
+                               {'state':behavior['obs'],'privileged_state':gae['obs']},
+                               previous_count=r*ROWS)
+    rows,key=schedule(jax,np,bg['sgd_key']["['sgd_key']"])
+    exact({"['sgd_key']":key},fg['sgd_key'],'final SGD key')
+    # Initial optimizer/params packet is reconstructed via trusted structure
+    # only by the producer; reader compares first before hash via a persisted
+    # packet whose leaves MUST equal actual before state.
+    first=read_packet(work/'initial_optimizer.leaf',tx['initial_optimizer'],PACKET_CAP)
+    exact(dict(bg['params'],**bg['optimizer']),flat(np,first),'initial optimizer state')
+    need(type(tx['updates']) is list and len(tx['updates'])==UPDATES,'update receipt count')
+    previous=first;reports=[]
+    for i,row in enumerate(rows):
+        previous,rep=read_update_edge(np,work/('update_%02d'%i),tx['updates'][i],
+            previous=previous,normalizer=normalizer,expected_row=row,event=updates[i],
+            global_update=r*UPDATES+i+1,behavior=behavior,gae=gae,limits=limits)
+        reports.append(rep)
+    exact(dict(fg['params'],**fg['optimizer']),flat(np,previous),'final optimizer state')
+    return dict(state_edge=edge,normalizer=norm,updates=reports,typed_optimizer_chain_verified=True,
+                adam_arithmetic_verified=False,gradient_origin_verified=False,
+                fullstate_parent_bound=False,committed=False,runtime_authorized=False)
