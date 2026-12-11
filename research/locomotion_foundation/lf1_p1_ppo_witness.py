@@ -138,3 +138,93 @@ def prepare_loss_witness(jax,jp,np,losses,network,params,normalizer,data,key):
              for x in jax.tree_util.tree_leaves((value,metrics))),'loss finite')
     report=check_witness(np,witness,lanes=BATCH,unroll=UNROLL)
     return value,metrics,witness,report
+
+
+def gradient_witness(jax,jp,np,losses,network,params,normalizer,data,key):
+    """Held production gradient-only preparation with aux from SAME loss call.
+    Never invokes optimizer.update or applies parameter updates.
+    Actual execution requires separate qualification/authorization.
+    """
+    need(data.reward.shape==(BATCH,UNROLL) and
+         all(x.shape[:2]==(BATCH,UNROLL) for x in jax.tree_util.tree_leaves(data)),
+         'production gradient shape')
+    loss=project_loss(losses)
+    def objective(p):
+        return loss(p,normalizer,data,key,network,**PPO)
+    (value,(metrics,witness)),grad=jax.value_and_grad(objective,has_aux=True)(params)
+    jax.block_until_ready((value,metrics,witness,grad))
+    need(jax.tree_util.tree_structure(grad)==jax.tree_util.tree_structure(params),
+         'gradient structure')
+    need(all(a.shape==b.shape and a.dtype==b.dtype
+             for a,b in zip(jax.tree_util.tree_leaves(grad),jax.tree_util.tree_leaves(params))),
+         'gradient leaf schema')
+    need(all(x.dtype==jp.float32 and bool(jp.all(jp.isfinite(x)))
+             for x in jax.tree_util.tree_leaves((value,metrics,grad))),'gradient finite')
+    report=check_witness(np,witness,lanes=BATCH,unroll=UNROLL)
+    return value,metrics,witness,grad,report
+
+
+def replay_minibatch(np,w,weights,behavior,gae,indices,limits,*,unroll=UNROLL):
+    """Independent current-weight Actor/Critic/GAE replay from selected rollout rows.
+    Source packets must be independently verified and current weights bound by
+    caller. This does not establish actual stats.update, RNG or Adam arithmetic.
+    No extra loss/ratio tolerance or new acceptance threshold.
+    """
+    import math
+    from .lf1_p1 import array,exact_limits,replay_gae
+    exact_limits(limits)
+    need(isinstance(indices,np.ndarray) and indices.ndim==1 and indices.dtype.kind in 'iu'
+         and 1<=len(indices)<=BATCH,'selected lane schema')
+    n=len(indices);shape=(n,unroll)
+    total=behavior['obs'].shape[0]
+    need(1<=total<=LANES and np.all((indices>=0)&(indices<total)) and
+         len(np.unique(indices))==n,'selected lane identity')
+    report=check_witness(np,w,lanes=n,unroll=unroll)
+    obs=array(np,behavior['obs'],(total,unroll,103),np.float32)[indices]
+    raw=array(np,behavior['raw'],(total,unroll,29),np.float32)[indices]
+    old=array(np,behavior['delivered'],(total,unroll),np.float32)[indices]
+    reward=array(np,gae['reward'],(total,unroll),np.float32)[indices]
+    discount=array(np,gae['discount'],(total,unroll),np.float32)[indices]
+    tr=array(np,gae['truncation'],(total,unroll),np.float32)[indices]
+    need(np.array_equal(w['behavior_logp'],old.T) and
+         np.array_equal(w['rewards'],(reward*np.float32(.1)).T) and
+         np.array_equal(w['truncation'],tr.T) and
+         np.array_equal(w['termination'],((1-discount)*(1-tr)).T),'loss/rollout inputs')
+    # Current minibatch normalizer and params, not old behavior weights.
+    mean=array(np,weights["['normalizer'].mean['state']"],(103,),np.float32)
+    std=array(np,weights["['normalizer'].std['state']"],(103,),np.float32)
+    need(np.all(std>0),'actor normalizer')
+    layers=[];sizes=(103,512,256,64,58)
+    for i,(a,b) in enumerate(zip(sizes,sizes[1:])):
+        prefix="['params'].policy['params']['hidden_"+str(i)+"']"
+        layers.append((array(np,weights[prefix+"['kernel']"],(a,b),np.float32).astype(np.float64),
+                       array(np,weights[prefix+"['bias']"],(b,),np.float32).astype(np.float64)))
+    x=obs.reshape(-1,103);z=raw.reshape(-1,29).astype(np.float64)
+    actual=np.asarray(w['logits']).transpose(1,0,2).reshape(-1,58)
+    target=np.asarray(w['target_logp']).T.reshape(-1)
+    def density(logits,z):
+        mu,s=np.split(logits,2,axis=-1)
+        s=np.logaddexp(0.,s)+.001
+        return np.sum(-.5*((z-mu)/s)**2-.5*math.log(2*math.pi)-np.log(s)
+                      -2*(math.log(2)-z-np.logaddexp(0.,-2*z)),axis=-1)
+    maximum=0.;density_max=0.
+    for begin in range(0,len(x),8192):
+        sl=slice(begin,min(begin+8192,len(x)))
+        y=(x[sl].astype(np.float64)-mean)/std
+        for i,(a,b) in enumerate(layers):
+            y=y@a+b
+            if i!=3:y=y*np.exp(-np.logaddexp(0.,-y))
+        ref=density(y,z[sl]);actual_ref=density(actual[sl].astype(np.float64),z[sl])
+        need(np.isfinite(ref).all() and np.isfinite(actual_ref).all(),'current actor reference')
+        maximum=max(maximum,float(np.max(np.abs(ref-target[sl]))))
+        density_max=max(density_max,float(np.max(np.abs(actual_ref-target[sl]))))
+    g=dict(obs=array(np,gae['obs'],(total,unroll,216),np.float32)[indices],
+           last_obs=array(np,gae['last_obs'],(total,216),np.float32)[indices],
+           reward=reward,discount=discount,truncation=tr,
+           values=np.asarray(w['baseline']).T,bootstrap=np.asarray(w['bootstrap']),
+           vs=np.asarray(w['vs']).T,advantages=np.asarray(w['raw_advantages']).T)
+    result=replay_gae(np,weights,g,n,unroll,limits)
+    return dict(report,actor_max_error=maximum,actual_logits_density_max_error=density_max,
+                gae=result,existing_numerical_limits_pass=bool(maximum<=limits['logprob_abs']
+                and density_max<=limits['logprob_abs'] and result['pass_gate']),
+                current_weights_bound=False,optimizer_evidence_verified=False,committed=False)

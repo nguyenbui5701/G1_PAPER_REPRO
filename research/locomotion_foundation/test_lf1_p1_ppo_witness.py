@@ -72,3 +72,45 @@ class LF1PPOWitnessTest(unittest.TestCase):
         # No monkeypatch of installed module.
         fake=SimpleNamespace(compute_ppo_loss=lambda *a:None)
         with self.assertRaises((ValueError,TypeError)):w.project_loss(fake)
+
+
+    def test_selected_rollout_current_actor_critic_gae(self):
+        import math
+        from .test_lf1_p1 import critic,gae
+        weights=critic()
+        weights["['normalizer'].mean['state']"]=np.zeros(103,np.float32)
+        weights["['normalizer'].std['state']"]=np.ones(103,np.float32)
+        sizes=(103,512,256,64,58)
+        for i,(a,b) in enumerate(zip(sizes,sizes[1:])):
+            pre="['params'].policy['params']['hidden_"+str(i)+"']"
+            weights[pre+"['kernel']"]=np.zeros((a,b),np.float32)
+            weights[pre+"['bias']"]=np.zeros(b,np.float32)
+        b=dict(obs=np.zeros((2,3,103),np.float32),raw=np.zeros((2,3,29),np.float32),
+               delivered=np.full((2,3),-20.,np.float32))
+        g=gae();n=2;t=3
+        density=np.float32(-29*(.5*math.log(2*math.pi)+math.log(math.log(2)+.001)))
+        z=np.zeros((t,n),np.float32)
+        aux={k:z.copy() for k in ('baseline','vs','raw_advantages','advantages','rewards',
+                                      'truncation','termination')}
+        aux.update(logits=np.zeros((t,n,58),np.float32),bootstrap=np.zeros(n,np.float32),
+                   target_logp=z+density,behavior_logp=b['delivered'].T.copy(),
+                   ratio=np.exp(z+density-b['delivered'].T))
+        lim=dict(action_abs=1e-6,range_abs=1e-6,logprob_abs=1e-4,
+                 critic_abs=1e-4,gae_abs=1e-4,euler_abs=1e-6)
+        ids=np.array([1,0],np.int32)
+        result=w.replay_minibatch(np,aux,weights,b,g,ids,lim,unroll=3)
+        self.assertTrue(result['existing_numerical_limits_pass'])
+        self.assertFalse(result['current_weights_bound'])
+        self.assertFalse(result['committed'])
+        aux['target_logp'][0,0]+=.01
+        self.assertFalse(w.replay_minibatch(np,aux,weights,b,g,ids,lim,unroll=3)['existing_numerical_limits_pass'])
+        aux['behavior_logp'][0,0]+=1.
+        with self.assertRaises(ValueError):w.replay_minibatch(np,aux,weights,b,g,ids,lim,unroll=3)
+        with self.assertRaises(ValueError):w.replay_minibatch(np,aux,weights,b,g,np.array([0,0]),lim,unroll=3)
+
+    def test_gradient_helper_has_no_optimizer_call(self):
+        import ast,inspect
+        tree=ast.parse(inspect.getsource(w.gradient_witness))
+        attrs={n.attr for n in ast.walk(tree) if isinstance(n,ast.Attribute)}
+        self.assertIn('value_and_grad',attrs)
+        self.assertFalse(attrs&{'update','apply_updates'})
