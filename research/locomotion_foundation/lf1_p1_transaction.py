@@ -1371,8 +1371,13 @@ def _run_monitored_child(out,argv,*,cwd,environ,sample,deadline_seconds,
     write_packet(out/'dispatch.json',canonical(dict(schema='LF1_HELD_CHILD_1',
         argv_sha256=sha(canonical(argv)),supervisor_pid=os.getpid(),
         runtime_authorized=False)),MANIFEST_CAP)
-    p=None;rc=None;error=None;logs=None;samples=0
+    p=None;rc=None;error=None;logs=None;samples=0;group_quiescent=None
+    cleanup_error=None
     start=time.monotonic();deadline=start+deadline_seconds
+    def group_alive():
+        try:os.killpg(p.pid,0)
+        except ProcessLookupError:return False
+        return True
     try:
         with (out/'worker.log').open('xb') as log,(out/'resource.jsonl').open('xb') as resource:
             def observe():
@@ -1392,43 +1397,72 @@ def _run_monitored_child(out,argv,*,cwd,environ,sample,deadline_seconds,
             with selectors.DefaultSelector() as sel:
                 sel.register(p.stdout,selectors.EVENT_READ)
                 next_sample=time.monotonic()+interval_seconds
+                eof=False
                 while True:
                     now=time.monotonic()
                     need(now<deadline,'child watchdog')
+                    rc=p.poll()
+                    if rc is not None:
+                        need(not group_alive(),'child process group survives leader exit')
+                        if eof:break
                     if now>=next_sample:
                         observe();next_sample=time.monotonic()+interval_seconds
-                    if not sel.select(timeout=max(0.,min(.1,deadline-time.monotonic(),
-                                                          next_sample-time.monotonic()))):
+                    wait=max(0.,min(.1,deadline-time.monotonic(),
+                                    next_sample-time.monotonic()))
+                    if eof:
+                        # EOF is not process exit. Keep watchdog and sampling active.
+                        time.sleep(wait)
                         continue
+                    if not sel.select(timeout=wait):continue
                     raw=os.read(p.stdout.fileno(),65536)
-                    if not raw:break
+                    if not raw:
+                        sel.unregister(p.stdout)
+                        eof=True
+                        continue
                     remaining=log_cap-log.tell()
                     if remaining>0:
                         part=raw[:remaining]
                         need(log.write(part)==len(part),'child log write')
                         log.flush();os.fsync(log.fileno())
                     need(len(raw)<=remaining,'child log cap')
-                rc=p.wait(timeout=max(.001,deadline-time.monotonic()))
                 need(rc==0,'child nonzero exit')
                 observe()
+                need(not group_alive(),'child process group survives final sample')
             log.flush();os.fsync(log.fileno())
     except BaseException as exc:
         error=type(exc).__name__+': '+str(exc)[:1024]
     finally:
         if p is not None:
-            if error is not None or p.poll() is None:
-                try:os.killpg(p.pid,signal.SIGKILL)
-                except ProcessLookupError:pass
-            rc=p.wait()
-            if p.stdout is not None:p.stdout.close()
+            # Reap the leader and independently check its own process group.
+            # A lingering group (even a zombie-only group) fails closed.
+            # This is not a proof about descendants that escaped the session.
+            group_quiescent=False
+            try:
+                if group_alive():
+                    if error is None:error='child process group survives leader exit'
+                    try:os.killpg(p.pid,signal.SIGKILL)
+                    except ProcessLookupError:pass
+                rc=p.wait(timeout=5.)
+                cleanup_deadline=time.monotonic()+2.
+                while group_alive() and time.monotonic()<cleanup_deadline:
+                    time.sleep(.02)
+                group_quiescent=not group_alive()
+                if not group_quiescent:cleanup_error='child process group quiescence unproven'
+            except BaseException as exc:
+                cleanup_error=type(exc).__name__+': '+str(exc)[:1024]
+                rc=p.poll()
+            finally:
+                if p.stdout is not None:p.stdout.close()
+            if cleanup_error and error is None:error=cleanup_error
         logs={}
         for name in ('worker.log','resource.jsonl'):
             path=out/name
             if path.exists():
                 raw=_stop_log_bytes(path)
                 logs[name]=dict(bytes=len(raw),sha256=sha(raw))
-        report=dict(schema='LF1_HELD_CHILD_RESULT_1',status='STOP' if error else 'CHILD_EXIT_ZERO',
+        report=dict(schema='LF1_HELD_CHILD_RESULT_2',status='STOP' if error else 'CHILD_EXIT_ZERO',
                     worker_rc=rc,error=error,samples=samples,artifacts=logs,
+                    group_quiescent=group_quiescent,cleanup_error=cleanup_error,
                     committed=False,runtime_authorized=False)
         write_packet(out/'child_result.json',canonical(report),MANIFEST_CAP)
     return report

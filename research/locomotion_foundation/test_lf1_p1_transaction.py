@@ -620,6 +620,8 @@ class LF1TransactionTest(unittest.TestCase):
             r=self.run_child_fixture(out,"import sys; print('stdout',flush=True); print('stderr',file=sys.stderr,flush=True)")
             self.assertEqual(r['status'],'CHILD_EXIT_ZERO')
             self.assertEqual(r['worker_rc'],0)
+            self.assertIs(r['group_quiescent'],True)
+            self.assertIsNone(r['cleanup_error'])
             self.assertGreaterEqual(r['samples'],2)
             self.assertFalse(r['committed'])
             raw=(out/'worker.log').read_bytes()
@@ -655,6 +657,37 @@ class LF1TransactionTest(unittest.TestCase):
             self.assertIn('watchdog',r['error'])
             self.assertIsNotNone(r['worker_rc'])
             self.assertNotEqual(r['worker_rc'],0)
+
+    def test_monitored_child_eof_does_not_stop_resource_sampling(self):
+        import tempfile
+        from pathlib import Path
+        with tempfile.TemporaryDirectory() as d:
+            out=Path(d)
+            def sample():
+                if (out/'closed').exists():raise ValueError('fixture post-EOF resource failure')
+                return dict(fixture=True)
+            code="import os,time; os.close(1); os.close(2); open('closed','w').close(); time.sleep(30)"
+            r=self.run_child_fixture(out,code,deadline=5.,sample=sample)
+            self.assertEqual(r['status'],'STOP')
+            self.assertIn('post-EOF resource failure',r['error'])
+            self.assertNotEqual(r['worker_rc'],0)
+            self.assertIs(r['group_quiescent'],True)
+
+    def test_monitored_child_zero_exit_with_lingering_group_is_stop(self):
+        import tempfile
+        from pathlib import Path
+        with tempfile.TemporaryDirectory() as d:
+            out=Path(d)
+            code=("import subprocess,sys; subprocess.Popen([sys.executable,'-c',"
+                  "'import time; time.sleep(30)'],stdout=subprocess.DEVNULL,"
+                  "stderr=subprocess.DEVNULL)")
+            r=self.run_child_fixture(out,code,deadline=5.)
+            self.assertEqual(r['status'],'STOP')
+            self.assertEqual(r['worker_rc'],0)
+            self.assertIn('process group',r['error'])
+            self.assertFalse(r['committed'])
+            # An orphan zombie may keep its process group alive until reaped.
+            if not r['group_quiescent']:self.assertIsNotNone(r['cleanup_error'])
 
     def test_monitored_child_sample_failure_prevents_dispatch(self):
         import tempfile
