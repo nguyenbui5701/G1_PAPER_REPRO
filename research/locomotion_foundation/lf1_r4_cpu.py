@@ -91,7 +91,23 @@ def run(root):
     need(report['actual_cpu_forward_pass'],'R4 CPU numerical gate')
     return report
 
+def static(root):
+    """Historical integrated host suite with archive-aware seed bridge.
+    Not a new static seal or production admission.
+    """
+    need(os.environ.get('JAX_PLATFORMS')=='cpu' and os.environ.get('CUDA_VISIBLE_DEVICES')=='' and 'LF0_NATIVE_ROLE' not in os.environ,'R4 CPU-only environment')
+    from .lf1_r3_research import preflight
+    from .lf1_seed_scope import _r15_function,verify_lf1_seeds
+    from . import native_qualification as nq
+    preflight(root)
+    with R2Archive(root) as a:
+        a.verify();extra=a.seed_metadata()
+        def verify(path,c):return verify_lf1_seeds(path,c,extra=extra)
+        _r15_function(nq.static_admission,verify_seeds=verify)(root)
+
 if __name__=='__main__':
     import sys
-    need(sys.argv[1:]==['forward'],'R4 CPU forward only')
-    run(Path(__file__).resolve().parents[2])
+    root=Path(__file__).resolve().parents[2]
+    if sys.argv[1:]==['forward']:run(root)
+    elif sys.argv[1:]==['static']:static(root)
+    else:raise ValueError('R4 CPU forward/static only')
