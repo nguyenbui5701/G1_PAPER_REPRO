@@ -3,6 +3,7 @@
 The entry remains hard-locked until a distinct reviewed production loader and
 supervisor exist. Static tests exercise only host evidence and normalization.
 """
+import hashlib
 import inspect
 import json
 import os
@@ -619,6 +620,7 @@ class OperationJournal:
         self._state=_operation_start(block)
         self._out=self.path.open('xb')
         self._size=0
+        self._digest=hashlib.sha256()
         self._events=0
         self._closed=False
         self._failed=False
@@ -648,6 +650,7 @@ class OperationJournal:
             need(self._out.write(raw)==len(raw),'operation journal write')
             self._out.flush()
             os.fsync(self._out.fileno())
+            self._digest.update(raw)
             self._size+=len(raw)
             self._events+=1
         except BaseException:
@@ -671,15 +674,18 @@ class OperationJournal:
                  and st.st_ctime_ns==end.st_ctime_ns,'operation log changed')
         return raw
 
-    def events(self):
+    def _verified_events(self,raw):
         need(not self._failed,'failed operation producer')
-        raw=self._raw()
+        need(sha(raw)==self._digest.hexdigest(),'operation writer/readback digest')
         events=decode_operations(raw)
         need(len(raw)==self._size and len(events)==self._events,'operation writer/readback count')
         s=account_operation_prefix(self.block,events)
         need(s['charged']==self._state['charged'] and s['completed']==self._state['completed']
              and s['pending']==self._state['pending'],'operation writer/readback identity')
         return events
+
+    def events(self):
+        return self._verified_events(self._raw())
 
     def verify_initial(self):
         from .lf1_p1 import operation_report
@@ -693,10 +699,10 @@ class OperationJournal:
 
     def verify_rollout(self,rollout,reset_counts):
         from .lf1_p1 import operation_report
-        need(not self.closed and type(rollout) is int and rollout==self.verified_rollouts
-             and 0<=rollout<ROLLOUTS and type(reset_counts) is list and len(reset_counts)==UNROLL,
-             'operation rollout identity')
         try:
+            need(not self.closed and type(rollout) is int and rollout==self.verified_rollouts
+                 and 0<=rollout<ROLLOUTS and type(reset_counts) is list and len(reset_counts)==UNROLL,
+                 'operation rollout identity')
             counts=self._resets+reset_counts
             result=operation_report(self.block,self.events(),counts,complete=rollout==ROLLOUTS-1)
             expected=(rollout+1)*ROWS
@@ -715,8 +721,8 @@ class OperationJournal:
     def receipt(self):
         need(self.closed and not self._failed and self.verified_rollouts==ROLLOUTS,
              'operation receipt incomplete')
-        self.events()
         raw=self._raw()
+        self._verified_events(raw)
         return dict(bytes=len(raw),sha256=sha(raw))
 
 def read_partial_operations(block,path,receipt):
@@ -724,7 +730,12 @@ def read_partial_operations(block,path,receipt):
 
     No completed rollout/physical or committed-training credit is granted.
     """
-    raw=read_packet(path,receipt,MANIFEST_CAP)
+    from .lf1_p0 import digest
+    need(type(receipt) is dict and set(receipt)=={'bytes','sha256'}
+         and type(receipt['bytes']) is int and 0<=receipt['bytes']<=MANIFEST_CAP
+         and digest(receipt['sha256']),'partial operation receipt')
+    raw=_stop_log_bytes(path)
+    need(len(raw)==receipt['bytes'] and sha(raw)==receipt['sha256'],'partial operation digest')
     result=account_operation_prefix(block,decode_operations(raw))
     return dict(result,partial_only=True)
 
@@ -735,3 +746,84 @@ def make_bound_collector(jax,jp,types,env,ledger,*,reset_failure=None,contact_fa
     need(type(ledger) is OperationJournal and not ledger.closed,'operation journal binding')
     return collector_factory(jax,jp,types,env,LANES,UNROLL,qualification_only=False,
                              operation=ledger,reset_failure=reset_failure,contact_failure=contact_failure)
+
+
+def _stop_log_bytes(path):
+    """Bounded regular-file read including zero-byte journals; no repair."""
+    fd=os.open(path,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK)
+    with os.fdopen(fd,'rb') as f:
+        a=os.fstat(f.fileno())
+        need(stat.S_ISREG(a.st_mode) and 0<=a.st_size<=MANIFEST_CAP,'STOP log type/bound')
+        raw=f.read(MANIFEST_CAP+1)
+        b=os.fstat(f.fileno())
+        need(len(raw)==a.st_size and
+             (a.st_dev,a.st_ino,a.st_size,a.st_mtime_ns,a.st_ctime_ns)==
+             (b.st_dev,b.st_ino,b.st_size,b.st_mtime_ns,b.st_ctime_ns),'STOP log changed')
+    return raw
+
+
+def stop_accounting(root,header):
+    """Post-exit diagnostic only; invalid/missing evidence reserves full cap.
+
+    Call only on a quiescent attempt after the worker exits. Persisted prefix
+    and reserved budget are distinct; neither grants committed training credit.
+    """
+    from .lf1_p0 import budget,header as make_header,replay
+    need(type(header) is dict and header==make_header(
+         header['block'],header['lineage'],header['initial'],header['source'],
+         header['contract'],header['seed_sha']),'STOP header identity')
+    root=directory(root)
+    block=header['block'];cap=budget(block)['train']
+    artifacts={};parsed={};errors={}
+    for name in ('operations.jsonl','journal.jsonl'):
+        try:
+            raw=_stop_log_bytes(root/name)
+        except (OSError,ValueError) as e:
+            errors[name]=type(e).__name__
+            artifacts[name]=None
+            continue
+        artifacts[name]=dict(bytes=len(raw),sha256=sha(raw))
+        try:
+            if name=='operations.jsonl':
+                parsed[name]=account_operation_prefix(block,decode_operations(raw))
+            else:
+                parsed[name]=replay(header,decode_operations(raw))
+        except (ValueError,KeyError,TypeError,UnicodeError,RecursionError) as e:
+            errors[name]=type(e).__name__
+    op=parsed.get('operations.jsonl')
+    j=parsed.get('journal.jsonl')
+    if op is not None and j is not None:
+        if not (j['completed_collection_controls']<=op['completed']['control']
+                <=op['charged']['control']<=j['charged_control_cap']
+                and (not j['charged_control_cap'] or op['initial_complete'])):
+            errors['cross_journal']='control or initial reset conservation'
+    if errors:
+        reserved=dict(control=cap['control_transitions'],reset=cap['reset_cap'],
+                      integration=cap['integration_cap'],forward=cap['forward_cap'],
+                      optimizer=cap['optimizer_updates'])
+    else:
+        controls=j['charged_control_cap']
+        resets=cap['initial_resets']+controls
+        reserved=dict(control=controls,reset=resets,integration=10*controls,
+                      forward=11*controls+resets,optimizer=j['attempted_updates'])
+    return dict(schema='LF1_P1_STOP_ACCOUNTING_1',header=header,artifacts=artifacts,
+                errors=errors,operation_prefix=op,training_prefix=j,
+                reserved_train_budget=reserved,committed_training_transitions=0,
+                committed_optimizer_updates=0,committed=False,retry_allowed=False,
+                runtime_authorized=False)
+
+
+def seal_stop_accounting(root,header):
+    """Exclusive post-exit receipt; I/O failure must remain STOP externally."""
+    root=directory(root)
+    receipt=write_packet(root/'stop_accounting.json',canonical(stop_accounting(root,header)),MANIFEST_CAP)
+    read_stop_accounting(root,header,receipt)
+    return receipt
+
+
+def read_stop_accounting(root,header,receipt):
+    """Recompute against original bytes, not producer PASS flags."""
+    root=directory(root)
+    actual=manifest(root/'stop_accounting.json',receipt,MANIFEST_CAP)
+    need(canonical(actual)==canonical(stop_accounting(root,header)),'STOP accounting identity')
+    return actual

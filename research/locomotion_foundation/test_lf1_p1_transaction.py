@@ -191,3 +191,92 @@ class LF1TransactionTest(unittest.TestCase):
     def test_bound_collector_remains_hard_held(self):
         with self.assertRaisesRegex(RuntimeError,'HELD'):
             t.make_bound_collector(None,None,None,None,None)
+
+
+    def stop_header(self,block=2):
+        from .lf1_p0 import header,LF0_CONTRACT
+        return header(block,'1'*64,'2'*64,'3'*40,LF0_CONTRACT,'4'*64)
+
+    def test_empty_operation_prefix(self):
+        import tempfile
+        from pathlib import Path
+        with tempfile.TemporaryDirectory() as d:
+            p=Path(d)/'operations.jsonl'
+            w=t.OperationJournal(p,2);w.close()
+            r=t.read_partial_operations(2,p,dict(bytes=0,sha256=t.sha(b'')))
+            self.assertEqual(r['charged'],dict(control=0,reset=0))
+            self.assertFalse(r['committed'])
+
+    def test_stop_partial_reserved_and_receipt(self):
+        import tempfile
+        from pathlib import Path
+        from .lf1_p0 import JournalWriter
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d);h=self.stop_header()
+            w=t.OperationJournal(root/'operations.jsonl',2)
+            j=JournalWriter(root/'journal.jsonl',h)
+            j.append(dict(kind='collect_begin',rollout=0,before=h['initial']))
+            w('control',t.LANES,'begin');w.close();j.close()
+            receipt=t.seal_stop_accounting(root,h)
+            r=t.read_stop_accounting(root,h,receipt)
+            self.assertEqual(r['operation_prefix']['charged']['control'],t.LANES)
+            self.assertEqual(r['operation_prefix']['completed']['control'],0)
+            self.assertEqual(r['reserved_train_budget']['control'],t.ROWS)
+            self.assertEqual(r['committed_training_transitions'],0)
+            self.assertFalse(r['retry_allowed'])
+            with self.assertRaises(FileExistsError):t.seal_stop_accounting(root,h)
+            with (root/'operations.jsonl').open('ab') as f:f.write(b'x')
+            with self.assertRaises(ValueError):t.read_stop_accounting(root,h,receipt)
+
+    def test_stop_missing_and_torn_journal_full_reservation(self):
+        import tempfile
+        from pathlib import Path
+        from .lf1_p0 import budget
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d);h=self.stop_header(1)
+            p=root/'operations.jsonl';p.write_bytes(b'{"edge":')
+            r=t.stop_accounting(root,h)
+            self.assertEqual(set(r['errors']),{'operations.jsonl','journal.jsonl'})
+            self.assertIsNone(r['operation_prefix'])
+            self.assertEqual(r['artifacts']['operations.jsonl']['sha256'],t.sha(p.read_bytes()))
+            self.assertEqual(r['reserved_train_budget']['reset'],budget(1)['train']['reset_cap'])
+            self.assertEqual(r['reserved_train_budget']['optimizer'],1520)
+            self.assertEqual(r['committed_optimizer_updates'],0)
+
+    def test_stop_cross_journal_mismatch(self):
+        import tempfile
+        from pathlib import Path
+        from .lf1_p0 import JournalWriter,budget
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d);h=self.stop_header()
+            w=t.OperationJournal(root/'operations.jsonl',2)
+            j=JournalWriter(root/'journal.jsonl',h)
+            w('control',t.LANES,'begin');w.close();j.close()
+            r=t.stop_accounting(root,h)
+            self.assertIn('cross_journal',r['errors'])
+            self.assertEqual(r['reserved_train_budget']['control'],budget(2)['train']['control_transitions'])
+
+    def test_operation_same_totals_reordered_rejected(self):
+        import tempfile
+        from pathlib import Path
+        with tempfile.TemporaryDirectory() as d:
+            p=Path(d)/'operations.jsonl';w=t.OperationJournal(p,2)
+            for n in (1,2):
+                w('control',t.LANES,'begin');w('control',t.LANES,'end')
+                w('reset',n,'begin');w('reset',n,'end')
+            rows=p.read_bytes().splitlines(keepends=True)
+            rows[2:4],rows[6:8]=rows[6:8],rows[2:4]
+            p.write_bytes(b''.join(rows))
+            try:
+                with self.assertRaisesRegex(ValueError,'readback digest'):w.events()
+            finally:w.close()
+
+    def test_invalid_rollout_identity_poison(self):
+        import tempfile
+        from pathlib import Path
+        with tempfile.TemporaryDirectory() as d:
+            w=t.OperationJournal(Path(d)/'operations.jsonl',2)
+            with self.assertRaisesRegex(ValueError,'rollout identity'):
+                w.verify_rollout(1,[0]*t.UNROLL)
+            self.assertTrue(w.closed)
+            with self.assertRaises(ValueError):w('control',t.LANES,'begin')
