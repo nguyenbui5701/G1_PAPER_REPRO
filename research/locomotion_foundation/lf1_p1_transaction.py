@@ -827,3 +827,142 @@ def read_stop_accounting(root,header,receipt):
     actual=manifest(root/'stop_accounting.json',receipt,MANIFEST_CAP)
     need(canonical(actual)==canonical(stop_accounting(root,header)),'STOP accounting identity')
     return actual
+
+
+# Stage-level held reservation, separate from candidate block artifact inventory.
+STAGE_PLAN_SHA='b755389fe85d3ec4597ff46d1a3f798b5282b73dd535c981ba8117455e505f35'
+
+def stage_plan(lineage,source,tree,static_receipt,initial):
+    """Prospective identity only. A digest is not an Owner authorization."""
+    from .lf1_p0 import digest,LF0_CONTRACT
+    need(all(digest(x) for x in (lineage,static_receipt,initial))
+         and digest(source,40) and digest(tree,40),'stage identity')
+    return dict(schema='LF1_P1_HELD_STAGE_1',lineage=lineage,source=source,
+                tree=tree,static_receipt=static_receipt,initial=initial,
+                contract=LF0_CONTRACT,seed_sha=STAGE_PLAN_SHA,
+                runtime_authorized=False)
+
+
+def _stage_plan_identity(plan):
+    need(type(plan) is dict and plan==stage_plan(plan['lineage'],plan['source'],
+         plan['tree'],plan['static_receipt'],plan['initial']),'stage plan identity')
+
+
+def _sync_directory(path):
+    fd=os.open(path,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
+    try:os.fsync(fd)
+    finally:os.close(fd)
+
+
+def _exclusive_directory(path):
+    """A created directory consumes the namespace even on subsequent I/O STOP."""
+    p=Path(path)
+    directory(p.parent)
+    p.mkdir(exist_ok=False)
+    _sync_directory(p.parent)
+    return p
+
+
+def _stage_caps(block):
+    from .lf1_p0 import budget
+    b=budget(block);t=b['train'];e=b['evaluation']
+    return dict(train=dict(control=t['control_transitions'],reset=t['reset_cap'],
+                           integration=t['integration_cap'],forward=t['forward_cap'],
+                           optimizer=t['optimizer_updates']),
+                evaluation=dict(control=e['control_cap'],reset=e['reset_cap'],
+                                integration=e['integration_cap'],forward=e['forward_cap'],
+                                optimizer=e['optimizer_updates'],trials=e['trials']))
+
+
+def _stage_sum(blocks):
+    total={phase:{k:0 for k in group} for phase,group in _stage_caps(1).items()}
+    for b in blocks:
+        for phase,group in _stage_caps(b).items():
+            for k,v in group.items():total[phase][k]+=v
+    return total
+
+
+def prepare_held_stage(parent,plan):
+    """Host-only fixed namespace. No worker launch or native authority."""
+    _stage_plan_identity(plan)
+    # Fixed stage path under the designated evidence parent; no random attempt ID.
+    root=_exclusive_directory(directory(parent)/('lf1_stage_'+plan['lineage']))
+    receipt=write_packet(root/'stage.json',canonical(plan),MANIFEST_CAP)
+    need(manifest(root/'stage.json',receipt,MANIFEST_CAP)==plan,'stage readback')
+    return root,receipt
+
+
+def _read_stage_identity(root,plan,receipt):
+    _stage_plan_identity(plan)
+    root=directory(root)
+    need(root.name=='lf1_stage_'+plan['lineage'],'stage namespace identity')
+    need(manifest(root/'stage.json',receipt,MANIFEST_CAP)==plan,'stage plan binding')
+    return root
+
+
+def _block_claim(plan,block):
+    from .lf1_p0 import header
+    # Later block initial state must come from an independently committed
+    # predecessor. No such reader/admission currently exists.
+    need(type(block) is int and block==1,'later block requires committed parent')
+    h=header(block,plan['lineage'],plan['initial'],plan['source'],
+             plan['contract'],plan['seed_sha'])
+    return dict(schema='LF1_P1_HELD_BLOCK_CLAIM_1',stage_sha256=sha(canonical(plan)),
+                header=h,reserved=_stage_caps(block),runtime_authorized=False)
+
+
+def reserve_held_block(root,plan,receipt,block):
+    """Consume the fixed block namespace BEFORE any initial reset.
+
+    This source-only function deliberately cannot reserve continuation blocks.
+    Do not remove an incomplete reservation or use another evidence root to retry.
+    """
+    root=_read_stage_identity(root,plan,receipt)
+    claim=_block_claim(plan,block)
+    need({p.name for p in root.iterdir()}=={'stage.json'},'stage already consumed')
+    slot=_exclusive_directory(root/('block_%02d'%block))
+    cr=write_packet(slot/'claim.json',canonical(claim),MANIFEST_CAP)
+    need(manifest(slot/'claim.json',cr,MANIFEST_CAP)==claim,'block claim readback')
+    _exclusive_directory(slot/'candidate')
+    return slot/'candidate',cr
+
+
+def read_held_stage(root,plan,receipt):
+    """Conservative lifetime inventory; no committed or runtime credit.
+
+    A block directory itself consumes the full frozen budget even if its
+    claim or STOP receipt is missing. Never release unused reservation here.
+    Unknown paths or unsupported continuation claims are technical STOP.
+    """
+    from .lf1_p0 import MAX_BLOCKS
+    root=_read_stage_identity(root,plan,receipt)
+    slots={p.name:p for p in root.iterdir() if p.name!='stage.json'}
+    names={'block_%02d'%b:b for b in range(1,MAX_BLOCKS+1)}
+    need(set(slots)<=set(names),'unknown stage artifact')
+    blocks=sorted(names[n] for n in slots)
+    errors={}
+    if blocks!=list(range(1,len(blocks)+1)):
+        errors['sequence']='nonconsecutive blocks'
+    for name,p in slots.items():
+        b=names[name]
+        try:
+            slot=directory(p)
+            need(b==1,'continuation not admitted')
+            need({q.name for q in slot.iterdir()}=={'claim.json','candidate'},
+                 'incomplete claim inventory')
+            raw=_stop_log_bytes(slot/'claim.json')
+            need(raw==canonical(_block_claim(plan,b)),'block claim identity')
+            candidate=directory(slot/'candidate')
+            # Do not interpret candidate manifests or STOP as a commit.
+        except (OSError,ValueError,KeyError,TypeError) as e:
+            errors[name]=type(e).__name__
+    total=_stage_sum(range(1,MAX_BLOCKS+1))
+    reserved=_stage_sum(blocks)
+    remaining={phase:{k:total[phase][k]-v for k,v in group.items()}
+               for phase,group in reserved.items()}
+    return dict(schema='LF1_P1_HELD_STAGE_INVENTORY_1',
+                stage_sha256=sha(canonical(plan)),consumed_blocks=blocks,
+                reserved=reserved,stage_cap=total,unreserved=remaining,
+                errors=errors,committed_training_transitions=0,
+                committed_optimizer_updates=0,continuation_allowed=False,
+                retry_allowed=False,runtime_authorized=False)

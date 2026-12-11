@@ -1832,3 +1832,8 @@ Actual target226/226 at 7c8e2a540afe39636bd8f60052851172275004c3, ZIP 8276bb5bf5
 ## 2026-12-11 ICT — actual LF1-P1 231/231 PASS; STOP accounting HELD
 
 Actual ZIP SHA256 6644952903888a2e3a2bd9cc6b82e3d76fc71701380f8b32ae71a99106b7acdb, CRC and manifest2/2 PASS; HEAD 52316ed92590b4e8a0aee3adf276c62dbd14b9d8, 51.946s COMPLETE; archived262656 behavior rows PASS. Exact receipt, scope and limitations: [LF1_P1_TRANSACTION.md](LF1_P1_TRANSACTION.md). EDIT-FIRST journal byte identity, empty-prefix handling and post-exit STOP accounting, six host regressions (237 expected, target pending); no runtime supervisor, cumulative ledger, committed parent or numerical approval. ZERO NATIVE/FIT/SGD; LF1 NO_GO; CORE v2.4.3 unchanged.
+
+
+## 2026-12-11 ICT — actual LF1-P1 237/237 PASS; held lifetime stage reservation
+
+Actual ZIP SHA256 76dccefd3a1e610c85e2c49e014b5e78d94f6fb54e5eb331471cf279493e02c8, CRC and manifest2/2 PASS, exact HEAD 7d78b5cdf876b991e5cc78f7047c8e576a83eeb2, 51.678s COMPLETE, archived262656 rows PASS. See [LF1_P1_TRANSACTION.md](LF1_P1_TRANSACTION.md). EDIT-FIRST exclusive stage/block reservation and cumulative frozen-cap inventory, six new host methods (243 expected, pending). Blocks2–16 remain held; no authenticated loader/supervisor, committed parent, actual GPU/SGD or numerical approval. ZERO NATIVE/FIT/SGD, LF1 NO_GO, CORE v2.4.3 unchanged.

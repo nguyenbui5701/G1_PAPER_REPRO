@@ -280,3 +280,101 @@ class LF1TransactionTest(unittest.TestCase):
                 w.verify_rollout(1,[0]*t.UNROLL)
             self.assertTrue(w.closed)
             with self.assertRaises(ValueError):w('control',t.LANES,'begin')
+
+
+    def stage_fixture(self,parent):
+        plan=t.stage_plan('1'*64,'2'*40,'3'*40,'4'*64,'5'*64)
+        root,receipt=t.prepare_held_stage(parent,plan)
+        return root,plan,receipt
+
+    def test_stage_full_budget_and_first_reservation(self):
+        import tempfile
+        from pathlib import Path
+        with tempfile.TemporaryDirectory() as d:
+            root,p,r=self.stage_fixture(Path(d))
+            before=t.read_held_stage(root,p,r)
+            self.assertEqual(before['consumed_blocks'],[])
+            self.assertEqual(before['stage_cap']['train']['control'],16*t.ROLLOUTS*t.ROWS)
+            self.assertEqual(before['stage_cap']['train']['optimizer'],24320)
+            self.assertEqual(before['stage_cap']['evaluation']['trials'],2400)
+            self.assertEqual(before['stage_cap']['evaluation']['control'],1200000)
+            candidate,claim=t.reserve_held_block(root,p,r,1)
+            self.assertEqual(list(candidate.iterdir()),[])
+            self.assertEqual(candidate.name,'candidate')
+            report=t.read_held_stage(root,p,r)
+            self.assertEqual(report['consumed_blocks'],[1])
+            self.assertEqual(report['reserved']['train']['reset'],t.LANES+t.ROLLOUTS*t.ROWS)
+            self.assertEqual(report['unreserved']['train']['optimizer'],22800)
+            self.assertEqual(report['errors'],{})
+            self.assertFalse(report['continuation_allowed'])
+            self.assertFalse(report['runtime_authorized'])
+            self.assertEqual(report['committed_training_transitions'],0)
+
+    def test_stage_duplicate_and_later_block_hard_held(self):
+        import tempfile
+        from pathlib import Path
+        with tempfile.TemporaryDirectory() as d:
+            root,p,r=self.stage_fixture(Path(d))
+            with self.assertRaises(FileExistsError):t.prepare_held_stage(Path(d),p)
+            with self.assertRaisesRegex(ValueError,'committed parent'):
+                t.reserve_held_block(root,p,r,2)
+            t.reserve_held_block(root,p,r,1)
+            with self.assertRaisesRegex(ValueError,'stage already consumed'):
+                t.reserve_held_block(root,p,r,1)
+            with self.assertRaisesRegex(ValueError,'committed parent'):
+                t.reserve_held_block(root,p,r,2)
+
+    def test_stage_failed_claim_write_consumes_namespace(self):
+        import tempfile
+        from pathlib import Path
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as d:
+            root,p,r=self.stage_fixture(Path(d))
+            with patch.object(t,'write_packet',side_effect=OSError('injected write failure')):
+                with self.assertRaises(OSError):t.reserve_held_block(root,p,r,1)
+            report=t.read_held_stage(root,p,r)
+            self.assertEqual(report['consumed_blocks'],[1])
+            self.assertIn('block_01',report['errors'])
+            self.assertEqual(report['reserved']['train']['optimizer'],1520)
+            self.assertFalse(report['retry_allowed'])
+            with self.assertRaisesRegex(ValueError,'stage already consumed'):
+                t.reserve_held_block(root,p,r,1)
+
+    def test_stage_claim_identity_and_unsupported_slot(self):
+        import tempfile
+        from pathlib import Path
+        with tempfile.TemporaryDirectory() as d:
+            root,p,r=self.stage_fixture(Path(d))
+            candidate,claim=t.reserve_held_block(root,p,r,1)
+            (candidate.parent/'claim.json').write_bytes(b'{}')
+            (root/'block_03').mkdir()
+            report=t.read_held_stage(root,p,r)
+            self.assertEqual(report['consumed_blocks'],[1,3])
+            self.assertEqual(set(report['errors']),{'sequence','block_01','block_03'})
+            self.assertEqual(report['reserved']['train']['optimizer'],3040)
+            self.assertEqual(report['reserved']['evaluation']['trials'],160)
+            self.assertEqual(report['committed_optimizer_updates'],0)
+
+    def test_stage_external_plan_identity(self):
+        import tempfile
+        from pathlib import Path
+        with tempfile.TemporaryDirectory() as d:
+            root,p,r=self.stage_fixture(Path(d))
+            altered=dict(p,source='6'*40)
+            with self.assertRaisesRegex(ValueError,'stage plan binding'):
+                t.read_held_stage(root,altered,r)
+            (root/'unexpected').mkdir()
+            with self.assertRaisesRegex(ValueError,'unknown stage artifact'):
+                t.read_held_stage(root,p,r)
+
+    def test_operation_fsync_failure_poison(self):
+        import tempfile
+        from pathlib import Path
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as d:
+            w=t.OperationJournal(Path(d)/'operations.jsonl',2)
+            with patch.object(t.os,'fsync',side_effect=OSError('injected fsync failure')):
+                with self.assertRaises(OSError):w('control',t.LANES,'begin')
+            self.assertTrue(w.closed)
+            with self.assertRaises(ValueError):w('control',t.LANES,'begin')
+            with self.assertRaises(ValueError):w.events()
