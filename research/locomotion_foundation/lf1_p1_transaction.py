@@ -1370,7 +1370,8 @@ def _fresh_worker_candidate(root,plan,plan_receipt,claim_receipt):
     raw=(root/nq.CONTRACT).read_bytes()
     need(sha(raw)==plan['contract'],'fresh worker contract identity')
     c=nq.validate_contract(nq.exact_json(raw))
-    nq.verify_seeds(root,c)
+    from .lf1_seed_scope import verify_lf1_seeds
+    verify_lf1_seeds(root,c)
     # Initial model failure evidence stays outside strict block inventory.
     api=load_production_native(root,c,candidate.parent)
     jax,jp,np=(api[k] for k in ('jax','jp','np'))
@@ -2875,7 +2876,8 @@ def _rollout_admission_candidate(root,c,out):
     need(sha(raw)==proposal['contract'] and canonical(c)==raw
          and c['seeds']['N5']==[proposal['diagnostic_seed']],'rollout admission seed/contract')
     nq.validate_contract(c)
-    nq.verify_seeds(root,c)
+    from .lf1_seed_scope import verify_lf1_seeds
+    verify_lf1_seeds(root,c)
     api=prepare_rollout_admission_loader()(root,c,out.parent)
     bind_installed_optimizer(api['optax'])
     jax,jp,np=(api[k] for k in ('jax','jp','np'))
