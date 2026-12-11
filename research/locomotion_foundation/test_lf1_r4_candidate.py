@@ -61,3 +61,30 @@ class R4CandidateTest(unittest.TestCase):
             np.testing.assert_array_equal(grad['params']['hidden_3']['bias'],np.full(58,2,np.float32))
             self.assertTrue(all(np.isfinite(np.asarray(v)).all() for v in jax.tree_util.tree_leaves(grad)))
         self.assertEqual(jax.config.x64_enabled,original)
+
+    def test_forward_bootstrap_rejects_preimport(self):
+        import os,sys
+        from unittest.mock import patch
+        from .lf1_r4_cpu import bootstrap_cpu
+        with patch.dict(os.environ,{'JAX_PLATFORMS':'cpu','CUDA_VISIBLE_DEVICES':''}),patch.dict(sys.modules,{'jax':None}):
+            self.assertNotIn('LF0_NATIVE_ROLE',os.environ)
+            with self.assertRaisesRegex(ValueError,'fresh JAX process'):
+                bootstrap_cpu('/nonexistent')
+    def test_forward_bootstrap_rejects_bad_shim(self):
+        import os,sys,tempfile
+        from pathlib import Path
+        from unittest.mock import patch
+        from .lf1_r4_cpu import bootstrap_cpu
+        from .native_qualification import NVCC_REL
+        # Simulate fresh import inventory without unloading real JAX modules.
+        # patch.dict restores the real module table on exit.
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)/'repo';root.mkdir()
+            shim=Path(tmp)/NVCC_REL;shim.parent.mkdir(parents=True)
+            shim.write_bytes(b'raise AssertionError("must never execute")')
+            with patch.dict(os.environ,{'JAX_PLATFORMS':'cpu','CUDA_VISIBLE_DEVICES':''}),patch.dict(sys.modules,{},clear=False):
+                self.assertNotIn('LF0_NATIVE_ROLE',os.environ)
+                for name in tuple(sys.modules):
+                    if name.split('.')[0] in ('jax','jaxlib'):sys.modules.pop(name)
+                with self.assertRaisesRegex(ValueError,'exact digest'):
+                    bootstrap_cpu(root)

@@ -5,14 +5,41 @@ from collections import namedtuple
 from .lf1_r4_candidate import bind_candidate_network,density_reference,need
 from .lf1_r3_archive import R2Archive,P,SLOT,sha
 
+def bootstrap_cpu(root):
+    """Bind the exact historical process-local NVCC metadata shim before JAX.
+    Fresh forward process is not the integrated unittest process.
+    No package file changes or native dispatch.
+    """
+    import sys
+    from types import ModuleType
+    from .native_qualification import NVCC_REL,NVCC_SHA
+    need(os.environ.get('JAX_PLATFORMS')=='cpu' and os.environ.get('CUDA_VISIBLE_DEVICES')=='' and 'LF0_NATIVE_ROLE' not in os.environ,'R4 CPU bootstrap environment')
+    need(not any(k.split('.')[0] in ('jax','jaxlib') for k in sys.modules),'R4 fresh JAX process')
+    shim=Path(root).resolve().parent/NVCC_REL
+    need(shim.is_file() and not shim.is_symlink(),'R4 NVCC shim file')
+    raw=shim.read_bytes()
+    need(sha(raw)==NVCC_SHA,'R4 NVCC shim exact digest')
+    module=ModuleType('lf1_r4_pinned_nvcc_compat')
+    module.__file__=str(shim)
+    exec(compile(raw,str(shim),'exec'),module.__dict__)
+    receipt=module.apply()
+    need(type(receipt) is dict and receipt.get('process_memory_only') is True,'R4 process-local shim receipt')
+    print('LF1_R4_NVCC_COMPAT '+json.dumps(dict(shim_sha256=NVCC_SHA,receipt=receipt),sort_keys=True,allow_nan=False),flush=True)
+    import jax
+    import jaxlib
+    import jax.numpy as jp
+    need(jax.__version__==jaxlib.__version__=='0.4.35' and jax.default_backend()=='cpu'
+         and all(d.platform=='cpu' for d in jax.devices()),'R4 pinned CPU identity')
+    print('LF1_R4_CPU_PIN_PASS '+json.dumps(dict(jax=jax.__version__,jaxlib=jaxlib.__version__,devices=[str(d) for d in jax.devices()]),sort_keys=True),flush=True)
+    return jax,jp
+
 def run(root):
     need(os.environ.get('JAX_PLATFORMS')=='cpu' and os.environ.get('CUDA_VISIBLE_DEVICES')=='' and 'LF0_NATIVE_ROLE' not in os.environ,'R4 CPU-only environment')
     # Source/bootstrap/seed preflight before importing JAX.
     from .lf1_r3_research import preflight,actor_candidate
     preflight(root)
+    jax,jp=bootstrap_cpu(root)
     import numpy as np
-    import jax
-    import jax.numpy as jp
     from jax.experimental import enable_x64
     from brax.training.agents.ppo import networks
     from brax.training.acme import running_statistics as stats
