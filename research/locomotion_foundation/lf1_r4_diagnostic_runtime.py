@@ -1,4 +1,4 @@
-"""R4 held replay. No Owner grant, CLI, training or LF0 dispatch."""
+"""R4 serial replay. Separate exact static seal and Owner grant required."""
 import os
 import json
 import sys
@@ -19,6 +19,11 @@ SLOT = 'lf1_r4_historical_'+PLAN_SHA
 CAP = 268435456
 BATCH_CENSUS_SHA = '46a6fbb0caf4cfe039af77f0cba6574edf95c87044791d422883f9b11fa88fc3'
 BATCH_CENSUS_LOG_SHA = '803a40bd940d65e514068385974a1fa33b26e569136a4ab1b2d84f0db2f36c43'
+ACCEPTED_SERIAL_LOG_SHA = '66cf8eda4088cb9d41e3101d935d8ead4bd4a2b2a9df69a978e9797cc44a8c0f'
+ACCEPTED_PROPOSAL_SHA = 'aacac96d18c91fa7923f9254bada82b16606cc5c4d2ef1237a8701971fc3e250'
+SEAL = 'docs/research_rules/LF1_R4_DIAGNOSTIC_STATIC_SEAL.json'
+GRANT = 'docs/research_rules/LF1_R4_DIAGNOSTIC_OWNER_ONCE.json'
+STATIC_PREFIX = 'lf1_r4_diagnostic_static_'
 IDENTITY_FIELDS = ('config','config_sha256','projection_sha256','reset_projection',
                    'model_copy','collision_adapter','solver_adapter','spatial_force_adapter')
 
@@ -47,9 +52,140 @@ def proposal():
                 runtime_authorized=False,production_authorized=False)
 
 
+def admission_plan(source,tree,archive=None):
+    """Canonical source-only plan; no authority in a static receipt."""
+    from .lf1_p0 import digest
+    need(digest(source,40) and digest(tree,40),'R4 source/tree identity')
+    need(archive is None or (type(archive) is str and Path(archive).is_absolute()
+         and str(Path(archive))==archive and '..' not in Path(archive).parts),'R4 archive path')
+    need(b.sha(b.canon(proposal()))==ACCEPTED_PROPOSAL_SHA,'R4 accepted proposal drift')
+    return dict(schema='LF1_R4_SERIAL_ADMISSION_PLAN_1',source=source,tree=tree,
+                proposal_sha256=ACCEPTED_PROPOSAL_SHA,serial_evidence_sha256=ACCEPTED_SERIAL_LOG_SHA,
+                archive=archive,slot=SLOT,runtime_authorized=False,production_authorized=False)
+
+
+def static_review(root,log,plan):
+    """Independent exact full-test and historical reference log review."""
+    import re
+    from .lf1_p1_transaction import gradient_test_inventory
+    need(plan==admission_plan(plan['source'],plan['tree'],plan['archive']),'R4 plan drift')
+    need(type(log) is bytes and 0<len(log)<=MANIFEST_CAP,'R4 static log bound')
+    lines=log.decode('utf-8').splitlines()
+    need(lines[-3:]==['STATUS=COMPLETE','ZERO_NEW_NATIVE=1 ZERO_FIT=1 ZERO_PPO_SGD=1',
+                      'BODY_RC=0 TEE_RC=0'] and lines.count('STATUS=COMPLETE')==1,
+         'R4 static terminal receipt')
+    def one(tag):
+        rows=[s[len(tag):] for s in lines if s.startswith(tag)]
+        need(len(rows)==1,'R4 static marker '+tag)
+        v=json.loads(rows[0])
+        need(b.canon(v)==rows[0].encode(),'R4 static canonical marker '+tag)
+        return v
+    need(one('R4_ADMISSION_PLAN ')==plan,'R4 static plan')
+    need(one('R4_ADMISSION_PROPOSAL ')==proposal(),'R4 static proposal')
+    count=gradient_test_inventory(root,log)
+    need(count>0 and sum(bool(re.fullmatch(r'Ran '+str(count)+r' tests? in [0-9.]+s',s))
+         for s in lines)==1 and lines.count('OK')==1,'R4 static test result')
+    need(one('LF0_STATIC_ADMISSION_PASS ')==dict(source_head=plan['source'],
+         source_tree=plan['tree'],contract_sha256=CONTRACT_SHA,focused_count=count),
+         'R4 integrated static identity')
+    archived=one('LF0_R15_ARCHIVED_CPU_REPLAY ')
+    need(set(archived)=={'N4','N5'},'R4 archived behavior inventory')
+    for name,n in [('N4',512),('N5',262144)]:
+        row=archived[name]
+        need(row['rows']==n and row['pass'] is True and row['invalid_flat_ids']==[]
+             and row['action_domain'] is True and 0<=row['action_max_error']<=1e-6,
+             'R4 archived behavior evidence')
+        for key in ('independent','matched','stacked'):
+            v=row[key]
+            need(v['violations']==v['nonfinite']==0 and v['first_failures']==[]
+                 and 0<=v['max_error']<=1e-4,'R4 archived behavior numerical evidence')
+    need(one('R4_ADMISSION_INPUTS ')==dict(historical_controls=49,selected_lanes=[4,5,7],
+         proposal_sha256=ACCEPTED_PROPOSAL_SHA,batch_context_parity_verified=False,
+         runtime_authorized=False),'R4 static historical inputs')
+    return dict(source=plan['source'],tree=plan['tree'],tests=count,
+                log_bytes=len(log),log_sha256=b.sha(log),archived_behavior_rows=262656,
+                runtime_authorized=False)
+
+
+def seal_body(plan,capture,static):
+    import re
+    from .lf1_p0 import digest
+    need(plan==admission_plan(plan['source'],plan['tree'],plan['archive']),'R4 seal plan')
+    need(type(capture) is str and re.fullmatch(STATIC_PREFIX+plan['source'][:12]+r'_[A-Za-z0-9]{8}',capture),
+         'R4 static capture name')
+    need(type(static) is dict and set(static)=={'source','tree','tests','log_bytes','log_sha256',
+         'archived_behavior_rows','runtime_authorized'} and static['source']==plan['source']
+         and static['tree']==plan['tree'] and type(static['tests']) is int and static['tests']>0
+         and type(static['log_bytes']) is int and 0<static['log_bytes']<=MANIFEST_CAP
+         and digest(static['log_sha256']) and static['archived_behavior_rows']==262656
+         and static['runtime_authorized'] is False,'R4 static receipt')
+    return dict(schema='LF1_R4_DIAGNOSTIC_STATIC_SEAL_1',plan=plan,capture=capture,static=static,
+                runtime_authorized=False)
+
+
+def grant_body(seal_commit,seal):
+    from .lf1_p0 import digest
+    need(digest(seal_commit,40) and seal==seal_body(seal['plan'],seal['capture'],seal['static']),
+         'R4 canonical seal')
+    return dict(schema='LF1_R4_DIAGNOSTIC_OWNER_ONCE_1',seal_commit=seal_commit,
+                seal_sha256=b.sha(b.canon(seal)),plan_sha256=b.sha(b.canon(seal['plan'])),
+                proposal_sha256=ACCEPTED_PROPOSAL_SHA,scope='SERIAL_JIT_ARCHIVED_TARGETS',
+                controls=49,integrations=490,forwards=539,templates=1,model_constructions=1,
+                resets=0,actor_calls=0,optimizer_updates=0,retry_allowed=False,
+                full_batch_replay_authorized=False,production_authorized=False)
+
+
+def verify_git_edge(git,parent,child,path,value):
+    need(git('rev-list','--parents','-n','1',child).decode().split()==[child,parent]
+         and git('diff','--no-renames','--name-status',parent,child,'--')==('A\t'+path+'\n').encode()
+         and git('ls-tree',child,'--',path).startswith(b'100644 blob ')
+         and git('show',child+':'+path)==b.canon(value),'R4 exact authority Git edge')
+
+
+def local_admission(root):
+    """Read-only admission; no inherited marker, env flag or caller permission."""
+    from . import native_qualification as nq,lf1_p1_transaction as t
+    root=Path(root)
+    try:
+        seal=nq.exact_json(t._stop_log_bytes(root/SEAL))
+        grant=nq.exact_json(t._stop_log_bytes(root/GRANT))
+    except FileNotFoundError as exc:
+        raise RuntimeError('R4 diagnostic HELD: separate sealed Owner admission required') from exc
+    need(root==Path.cwd()==Path(__file__).resolve().parents[2],'R4 checkout')
+    def git(*args):return nq.git(root,*args)
+    def rev(name):return git('rev-parse','--verify',name).decode().strip()
+    need(git('symbolic-ref','--short','HEAD').decode().strip()==nq.BRANCH
+         and not git('status','--porcelain','--untracked-files=no'),'R4 clean branch')
+    head=rev('HEAD');seal_commit=rev('HEAD^')
+    if grant.get('seal_commit')!=seal_commit:
+        raise RuntimeError('R4 diagnostic HELD: inactive Owner grant')
+    plan=seal['plan']
+    need(seal==seal_body(plan,seal['capture'],seal['static'])
+         and grant==grant_body(seal_commit,seal),'R4 canonical Owner authority')
+    need(rev(plan['source']+'^{tree}')==plan['tree']
+         and rev(head+':G1_RESEARCH_RULES.md')==nq.ROOT_BLOB,'R4 source tree/root ABI')
+    for parent,child,path,value in ((plan['source'],seal_commit,SEAL,seal),(seal_commit,head,GRANT,grant)):
+        verify_git_edge(git,parent,child,path,value)
+    capture=directory(directory(root/'m463_runs')/seal['capture'])
+    need(capture.resolve()==capture,'R4 static capture path')
+    log=t._stop_log_bytes(capture/'static.log')
+    need(static_review(root,log,plan)==seal['static'],'R4 independent static review')
+    return dict(head=head,archive=plan['archive'],seal_commit=seal_commit,
+                seal_sha256=b.sha(b.canon(seal)),grant_sha256=b.sha(b.canon(grant)),
+                plan_sha256=b.sha(b.canon(plan)),owner_chain_verified=True,
+                production_authorized=False)
+
+
 def require_grant():
-    # No inherited LF0, gradient, rollout, environment or caller flag.
-    raise RuntimeError('R4 diagnostic HELD: separate sealed Owner admission required')
+    from . import lf1_p1_transaction as t
+    grant=local_admission(Path.cwd())
+    try:
+        t._gradient_cmdline(os.getpid(),_argv('supervise'))
+    except (OSError,ValueError):
+        t._gradient_cmdline(os.getpid(),_argv('worker'))
+        t._gradient_cmdline(os.getppid(),_argv('supervise'))
+        need(os.getppid()>1 and os.getsid(0)==os.getpid(),'R4 worker session')
+    return grant
 
 
 def historical_check(data):
@@ -477,6 +613,7 @@ def supervise():
     grant=require_grant()
     root,c,slot=_context()
     t._gradient_cmdline(os.getpid(),_argv('supervise'))
+    t._gradient_remote_head(grant['head'])
     t.gradient_dependency_inventory(root)
     from .lf1_p0 import budget
     res=budget(1)['resources']
@@ -499,7 +636,9 @@ def supervise():
         raise ValueError('R4 diagnostic child STOP')
     need(require_grant()==grant,'R4 authority drift')
     files=EXIT_FILES
-    return _save(slot/'exit.json',{k:b.sha(t._stop_log_bytes(slot/k)) for k in files})
+    receipt=_save(slot/'exit.json',{k:b.sha(t._stop_log_bytes(slot/k)) for k in files})
+    print('R4_DIAGNOSTIC_EXIT_RECEIPT '+b.canon(receipt).decode(),flush=True)
+    return receipt
 
 
 def inspect_setup(metadata,inputs):
@@ -541,6 +680,9 @@ def review_exit(root,receipt,archive=None):
     from . import native_qualification as nq,lf1_p1_transaction as t
     from .lf1_p1_chain import manifest
     root=Path(root)
+    authority=local_admission(root)
+    need(archive is None or archive==authority['archive'],'R4 reader archive binding')
+    archive=authority['archive']
     slot=directory(directory(root/'m463_runs')/SLOT)
     need({p.name for p in slot.iterdir()}=={k.split('/')[0] for k in EXIT_FILES}|{'controls','exit.json'},
          'attempt inventory')
@@ -549,6 +691,7 @@ def review_exit(root,receipt,archive=None):
     need(ex=={k:b.sha(v) for k,v in raw.items()},'exit digests')
     claim=nq.exact_json(raw['claim.json'])
     need(set(claim)=={'proposal','grant','pid'} and b.canon(claim['proposal'])==b.canon(proposal())
+         and b.canon(claim['grant'])==b.canon(authority)
          and type(claim['pid']) is int and claim['pid']>1,'supervisor claim')
     worker=nq.exact_json(raw['worker_once.json'])
     need(set(worker)=={'dispatch','pid'} and type(worker['pid']) is int and worker['pid']>1
@@ -573,5 +716,5 @@ def review_exit(root,receipt,archive=None):
          reachability_certified=False,runtime_authorized=False,production_authorized=False)),
          'independent candidate replay')
     return dict(evidence=evidence,summary=summaries,monitor=monitor,review_required=True,
-                owner_authority_verified=False,warning_origin_verified=False,
+                owner_authority_chain_verified=True,warning_origin_verified=False,
                 scientific_acceptance=False,runtime_authorized=False)

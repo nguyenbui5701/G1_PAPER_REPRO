@@ -191,6 +191,63 @@ class R4RuntimeTest(unittest.TestCase):
                 (root/'04.begin').write_bytes(b'bad')
                 with self.assertRaises(ValueError):r.read_stop_prefix(root)
 
+    def test_admission_seal_and_grant_exact_scope(self):
+        from . import lf1_r4_diagnostic_runtime as r
+        p=r.admission_plan('a'*40,'b'*40)
+        static=dict(source=p['source'],tree=p['tree'],tests=400,log_bytes=100,
+                    log_sha256='c'*64,archived_behavior_rows=262656,runtime_authorized=False)
+        capture=r.STATIC_PREFIX+p['source'][:12]+'_1234abcd'
+        seal=r.seal_body(p,capture,static)
+        grant=r.grant_body('d'*40,seal)
+        self.assertEqual((grant['controls'],grant['integrations'],grant['forwards']),(49,490,539))
+        self.assertEqual((grant['resets'],grant['actor_calls'],grant['optimizer_updates']),(0,0,0))
+        self.assertFalse(grant['full_batch_replay_authorized'])
+        self.assertFalse(grant['production_authorized'])
+        with self.assertRaises(ValueError):r.seal_body(p,capture,dict(static,runtime_authorized=True))
+        with self.assertRaises(ValueError):r.grant_body('d'*40,dict(seal,runtime_authorized=True))
+        with self.assertRaises(ValueError):r.seal_body(p,'../'+capture,static)
+        with self.assertRaises(ValueError):r.admission_plan('a'*40,'b'*40,'relative.zip')
+
+    def test_admission_git_edge_rejects_extra_changes(self):
+        from . import lf1_r4_diagnostic_runtime as r
+        parent,child='a'*40,'b'*40;value={'x':1};path=r.SEAL
+        rows={('rev-list','--parents','-n','1',child):(child+' '+parent+'\n').encode(),
+              ('diff','--no-renames','--name-status',parent,child,'--'):('A\t'+path+'\n').encode(),
+              ('ls-tree',child,'--',path):b'100644 blob '+b'a'*40+b'\t'+path.encode()+b'\n',
+              ('show',child+':'+path):r.b.canon(value)}
+        r.verify_git_edge(lambda *a:rows[a],parent,child,path,value)
+        for key in rows:
+            altered=dict(rows);altered[key]+=b'extra'
+            if key[0]=='ls-tree':altered[key]=b'120000 blob '+b'a'*40
+            with self.assertRaises(ValueError):
+                r.verify_git_edge(lambda *a:altered[a],parent,child,path,value)
+
+    def test_admission_static_log_rejects_drift(self):
+        from . import lf1_r4_diagnostic_runtime as r,lf1_p1_transaction as txn
+        from unittest.mock import patch
+        p=r.admission_plan('a'*40,'b'*40)
+        c=r.b.canon
+        v=dict(violations=0,nonfinite=0,first_failures=[],max_error=0.)
+        archived={key:dict(rows=n,pass_=True,invalid_flat_ids=[],action_domain=True,action_max_error=0.,
+                           independent=v,matched=v,stacked=v) for key,n in [('N4',512),('N5',262144)]}
+        for row in archived.values():row['pass']=row.pop('pass_')
+        lines=[b'R4_ADMISSION_PLAN '+c(p),b'R4_ADMISSION_PROPOSAL '+c(r.proposal()),
+               b'Ran 400 tests in 1.0s',b'OK',
+               b'LF0_STATIC_ADMISSION_PASS '+c(dict(source_head=p['source'],source_tree=p['tree'],
+                   contract_sha256=r.CONTRACT_SHA,focused_count=400)),
+               b'LF0_R15_ARCHIVED_CPU_REPLAY '+c(archived),
+               b'R4_ADMISSION_INPUTS '+c(dict(historical_controls=49,selected_lanes=[4,5,7],
+                   proposal_sha256=r.ACCEPTED_PROPOSAL_SHA,batch_context_parity_verified=False,runtime_authorized=False)),
+               b'STATUS=COMPLETE',b'ZERO_NEW_NATIVE=1 ZERO_FIT=1 ZERO_PPO_SGD=1',b'BODY_RC=0 TEE_RC=0']
+        log=b'\n'.join(lines)+b'\n'
+        with patch.object(txn,'gradient_test_inventory',return_value=400):
+            self.assertEqual(r.static_review('.',log,p)['tests'],400)
+            for changed in (log.replace(b'TEE_RC=0',b'TEE_RC=1'),
+                            log.replace(b'Ran 400',b'Ran 399'),
+                            log+lines[0]+b'\n',
+                            log.replace(b'"rows":512',b'"rows":511')):
+                with self.assertRaises(ValueError):r.static_review('.',changed,p)
+
     def test_held_loader_and_entrypoints(self):
         from . import lf1_r4_diagnostic_runtime as r
         source=r._loader_source()
