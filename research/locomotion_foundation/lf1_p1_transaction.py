@@ -966,3 +966,149 @@ def read_held_stage(root,plan,receipt):
                 errors=errors,committed_training_transitions=0,
                 committed_optimizer_updates=0,continuation_allowed=False,
                 retry_allowed=False,runtime_authorized=False)
+
+
+# Fresh production admission: reserve before reset, bind actual fullstate after.
+# The old held stage primitive remains a historical host fixture; it cannot
+# supply the fresh-production initial digest before native reset.
+R15_LOADER_BLOB='44b121c8de96db29abc26fb0835e1c802e472a01'
+FRESH_TRAIN_ROOT=3128693107
+FRESH_INITIAL_OPS=[dict(edge=edge,kind='reset',n=LANES) for edge in ('begin','end')]
+
+
+def fresh_stage_plan(source,tree,static_receipt):
+    """Stable fresh lineage across source revisions; no speculative state SHA."""
+    from .lf1_p0 import digest,LF0_CONTRACT
+    need(digest(source,40) and digest(tree,40) and digest(static_receipt),'fresh source identity')
+    lineage=sha(canonical(dict(domain='LF1/fresh/1',contract=LF0_CONTRACT,
+                               seed_sha=STAGE_PLAN_SHA,train_root=FRESH_TRAIN_ROOT)))
+    return dict(schema='LF1_P1_FRESH_STAGE_HELD_1',lineage=lineage,source=source,tree=tree,
+                static_receipt=static_receipt,contract=LF0_CONTRACT,seed_sha=STAGE_PLAN_SHA,
+                train_root=FRESH_TRAIN_ROOT,runtime_authorized=False)
+
+
+def _fresh_claim(plan):
+    need(type(plan) is dict and plan==fresh_stage_plan(
+         plan['source'],plan['tree'],plan['static_receipt']),'fresh plan identity')
+    return dict(schema='LF1_P1_FRESH_CLAIM_HELD_1',plan_sha256=sha(canonical(plan)),
+                block=1,reserved=_stage_caps(1),runtime_authorized=False)
+
+
+def reserve_fresh_stage(parent,plan):
+    """Host reservation primitive. Not an authorized entrypoint.
+
+    Future supervisor must authenticate exact Git/static/Owner identity and
+    bind parent to the canonical repository evidence root before calling.
+    A failed mkdir/write sequence is not retried; existence consumes the
+    lineage even when stage.json or claim.json is missing.
+    """
+    claim=_fresh_claim(plan)
+    root=_exclusive_directory(directory(parent)/('lf1_stage_'+plan['lineage']))
+    pr=write_packet(root/'stage.json',canonical(plan),MANIFEST_CAP)
+    slot=_exclusive_directory(root/'block_01')
+    cr=write_packet(slot/'claim.json',canonical(claim),MANIFEST_CAP)
+    candidate=_exclusive_directory(slot/'candidate')
+    read_fresh_claim(candidate,plan,pr,cr)
+    return candidate,pr,cr
+
+
+def read_fresh_claim(candidate,plan,plan_receipt,claim_receipt):
+    """Read exact claim independently; no initial state or authority asserted."""
+    expected=_fresh_claim(plan)
+    candidate=directory(candidate);slot=directory(candidate.parent);root=directory(slot.parent)
+    need(candidate.name=='candidate' and slot.name=='block_01' and
+         root.name=='lf1_stage_'+plan['lineage'],'fresh namespace identity')
+    need({p.name for p in root.iterdir()}=={'stage.json','block_01'},'fresh stage inventory')
+    need(manifest(root/'stage.json',plan_receipt,MANIFEST_CAP)==plan,'fresh plan binding')
+    need(manifest(slot/'claim.json',claim_receipt,MANIFEST_CAP)==expected,'fresh claim binding')
+    return expected
+
+
+def _fresh_initial_header(np,raw,plan):
+    from .lf1_p0 import header
+    from .lf1_p1_chain import anchor_from_state
+    _,_,groups=read_state(np,raw,sha(raw),0)
+    anchor=anchor_from_state(groups)
+    for k in ('kind','slot','tick','episode'):
+        a=anchor["['"+k+"']"]
+        need(a.shape==(LANES,) and a.dtype.kind in 'iu','fresh anchor '+k)
+        if k in ('tick','episode'):need(not np.any(a),'fresh anchor nonzero '+k)
+    command=anchor["['command']"]
+    need(command.shape==(LANES,3) and command.dtype==np.float32 and
+         np.isfinite(command).all(),'fresh command schema')
+    return header(1,plan['lineage'],sha(raw),plan['source'],plan['contract'],plan['seed_sha'])
+
+
+def bind_fresh_initial(np,candidate,plan,plan_receipt,claim_receipt,ledger,raw):
+    """After exactly one initial reset, before any control or PPO.
+
+    Typed packet and operation prefix only; actual model/RNG/device identity
+    remains an independent future loader/initializer requirement.
+    """
+    read_fresh_claim(candidate,plan,plan_receipt,claim_receipt)
+    candidate=directory(candidate);slot=candidate.parent
+    need(type(ledger) is OperationJournal and ledger.path==candidate/'operations.jsonl'
+         and ledger.block==1 and not ledger.closed,'fresh operation writer identity')
+    need({p.name for p in candidate.iterdir()}=={'operations.jsonl'}
+         and {p.name for p in slot.iterdir()}=={'candidate','claim.json'},'fresh initial inventory')
+    ledger.verify_initial()
+    need(ledger.events()==FRESH_INITIAL_OPS,'fresh initial operation identity')
+    h=_fresh_initial_header(np,raw,plan)
+    sr=write_packet(slot/'initial.leaf',raw,CAP)
+    value=dict(schema='LF1_P1_FRESH_INITIAL_HELD_1',header=h,
+               claim_sha256=claim_receipt['sha256'],snapshot=sr,
+               initial_operation_sha256=sha(canonical(FRESH_INITIAL_OPS)),
+               runtime_authorized=False)
+    ir=write_packet(slot/'initial.json',canonical(value),MANIFEST_CAP)
+    read_fresh_initial(np,candidate,plan,plan_receipt,claim_receipt,ir)
+    return h,ir
+
+
+def read_fresh_initial(np,candidate,plan,plan_receipt,claim_receipt,initial_receipt):
+    read_fresh_claim(candidate,plan,plan_receipt,claim_receipt)
+    candidate=directory(candidate);slot=candidate.parent
+    v=manifest(slot/'initial.json',initial_receipt,MANIFEST_CAP)
+    need(set(v)=={'schema','header','claim_sha256','snapshot','initial_operation_sha256','runtime_authorized'}
+         and v['schema']=='LF1_P1_FRESH_INITIAL_HELD_1'
+         and v['claim_sha256']==claim_receipt['sha256'] and v['runtime_authorized'] is False,
+         'fresh initial receipt identity')
+    raw=read_packet(slot/'initial.leaf',v['snapshot'],CAP)
+    need(v['header']==_fresh_initial_header(np,raw,plan),'fresh header binding')
+    events=decode_operations(_stop_log_bytes(candidate/'operations.jsonl'))
+    account_operation_prefix(1,events)
+    need(events[:2]==FRESH_INITIAL_OPS and
+         v['initial_operation_sha256']==sha(canonical(events[:2])),'fresh reset prefix binding')
+    return v
+
+
+def project_production_loader(raw):
+    """Exact source-only R15 loader projection; returned text remains hard-held.
+
+    No native imports, execution, authorization, or dependency substitution.
+    Production uses compact evidence, not R15 qualification-only raw traces.
+    """
+    import ast
+    need(type(raw) is bytes and git_blob(raw)==R15_LOADER_BLOB,'R15 loader source pin')
+    source=raw.decode('utf-8')
+    nodes=[n for n in ast.parse(source).body if isinstance(n,ast.FunctionDef) and n.name=='load_native']
+    need(len(nodes)==1 and not nodes[0].decorator_list,'R15 loader function inventory')
+    body=ast.get_source_segment(source,nodes[0])
+    start=body.index('    from .source_projection import ')
+    prefix=body[:start]
+    need("authorize(root)" in prefix and "LF0_NATIVE_ROLE" in prefix and "dispatch.json" in prefix,
+         'R15 loader authority boundary')
+    body=body[start:]
+    old='qualification_only=True,raw_trace=True,reset_limits=c[\'limits\']'
+    new='qualification_only=False,raw_trace=False,reset_limits=c[\'limits\']'
+    need(body.count(old)==1,'R15 evidence mode boundary')
+    body=body.replace(old,new)
+    projected=('def load_production_native(root,c,out):\n'
+               '    require_production_authority()\n'+body+'\n')
+    compile(projected,'<LF1-held-production-loader>','exec',dont_inherit=True)
+    return projected
+
+
+def load_production_native(root,c,out):
+    """Distinct production entrypoint. Never reuse the consumed LF0 authority."""
+    require_production_authority()
+    raise AssertionError('unreachable: authenticated worker binding not installed')

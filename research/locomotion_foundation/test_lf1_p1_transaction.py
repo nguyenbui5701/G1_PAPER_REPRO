@@ -378,3 +378,117 @@ class LF1TransactionTest(unittest.TestCase):
             self.assertTrue(w.closed)
             with self.assertRaises(ValueError):w('control',t.LANES,'begin')
             with self.assertRaises(ValueError):w.events()
+
+
+    def fresh_fixture(self,parent):
+        plan=t.fresh_stage_plan('1'*40,'2'*40,'3'*64)
+        candidate,pr,cr=t.reserve_fresh_stage(parent,plan)
+        return candidate,plan,pr,cr
+
+    def fresh_state_packet(self,tick=0):
+        import jax
+        from .fullstate import leaf_packet
+        a=np.zeros(t.LANES,np.int32)
+        state=dict(params={'p':np.zeros(2,np.float32)},
+                   optimizer={'m':np.zeros(2,np.float32)},
+                   normalizer={'mean':np.zeros(2,np.float32)},
+                   environment={'episodes':a.copy(),'state':{'info':{
+                       'lf0_assignment':{'kind':a.copy(),'slot':a.copy(),'tick':a+tick},
+                       'command':np.zeros((t.LANES,3),np.float32)}}},
+                   collector_key=np.array([1,2],np.uint32),
+                   sgd_key=np.array([3,4],np.uint32),
+                   env_steps=0,optimizer_updates=0,rollouts=0)
+        return leaf_packet(jax,np,state,t.CAP)
+
+    def test_fresh_lineage_stable_across_source_and_no_initial_digest(self):
+        import tempfile
+        from pathlib import Path
+        with tempfile.TemporaryDirectory() as d:
+            parent=Path(d)
+            candidate,p,pr,cr=self.fresh_fixture(parent)
+            self.assertNotIn('initial',p)
+            self.assertEqual(t.read_fresh_claim(candidate,p,pr,cr)['reserved'],t._stage_caps(1))
+            changed=t.fresh_stage_plan('4'*40,'5'*40,'6'*64)
+            self.assertEqual(p['lineage'],changed['lineage'])
+            with self.assertRaises(FileExistsError):t.reserve_fresh_stage(parent,changed)
+            self.assertEqual(list(candidate.iterdir()),[])
+
+    def test_fresh_exact_reset_then_typed_initial_binding(self):
+        import tempfile
+        from pathlib import Path
+        with tempfile.TemporaryDirectory() as d:
+            candidate,p,pr,cr=self.fresh_fixture(Path(d))
+            w=t.OperationJournal(candidate/'operations.jsonl',1)
+            try:
+                w('reset',t.LANES,'begin');w('reset',t.LANES,'end')
+                raw=self.fresh_state_packet()
+                h,ir=t.bind_fresh_initial(np,candidate,p,pr,cr,w,raw)
+                self.assertEqual(h['initial'],t.sha(raw))
+                self.assertEqual(h['lineage'],p['lineage'])
+                self.assertFalse(t.read_fresh_initial(np,candidate,p,pr,cr,ir)['runtime_authorized'])
+                self.assertEqual({q.name for q in candidate.iterdir()},{'operations.jsonl'})
+                with self.assertRaises(ValueError):t.bind_fresh_initial(np,candidate,p,pr,cr,w,raw)
+                w('control',t.LANES,'begin');w('control',t.LANES,'end')
+                self.assertEqual(t.read_fresh_initial(np,candidate,p,pr,cr,ir)['header'],h)
+                with (candidate.parent/'initial.leaf').open('ab') as f:f.write(b'x')
+                with self.assertRaises(ValueError):t.read_fresh_initial(np,candidate,p,pr,cr,ir)
+            finally:w.close()
+
+    def test_fresh_initial_reject_incomplete_reset_and_nonzero_clock(self):
+        import tempfile
+        from pathlib import Path
+        with tempfile.TemporaryDirectory() as d:
+            candidate,p,pr,cr=self.fresh_fixture(Path(d))
+            w=t.OperationJournal(candidate/'operations.jsonl',1)
+            try:
+                w('reset',t.LANES,'begin')
+                with self.assertRaises(ValueError):
+                    t.bind_fresh_initial(np,candidate,p,pr,cr,w,self.fresh_state_packet())
+                self.assertFalse((candidate.parent/'initial.leaf').exists())
+            finally:w.close()
+        with tempfile.TemporaryDirectory() as d:
+            candidate,p,pr,cr=self.fresh_fixture(Path(d))
+            w=t.OperationJournal(candidate/'operations.jsonl',1)
+            try:
+                w('reset',t.LANES,'begin');w('reset',t.LANES,'end')
+                with self.assertRaisesRegex(ValueError,'nonzero tick'):
+                    t.bind_fresh_initial(np,candidate,p,pr,cr,w,self.fresh_state_packet(1))
+                self.assertFalse((candidate.parent/'initial.leaf').exists())
+            finally:w.close()
+
+    def test_fresh_claim_write_failure_consumes_stable_lineage(self):
+        import tempfile
+        from pathlib import Path
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as d:
+            p=t.fresh_stage_plan('1'*40,'2'*40,'3'*64)
+            parent=Path(d)
+            with patch.object(t,'write_packet',side_effect=OSError('injected write failure')):
+                with self.assertRaises(OSError):t.reserve_fresh_stage(parent,p)
+            self.assertTrue((parent/('lf1_stage_'+p['lineage'])).is_dir())
+            with self.assertRaises(FileExistsError):t.reserve_fresh_stage(parent,p)
+
+    def test_fresh_claim_reject_wrong_receipt(self):
+        import tempfile
+        from pathlib import Path
+        with tempfile.TemporaryDirectory() as d:
+            candidate,p,pr,cr=self.fresh_fixture(Path(d))
+            with self.assertRaises(ValueError):
+                t.read_fresh_claim(candidate,p,pr,dict(cr,sha256='0'*64))
+
+    def test_exact_r15_loader_projection_held_and_compact(self):
+        import ast
+        from pathlib import Path
+        raw=Path(t.__file__).with_name('native_qualification.py').read_bytes()
+        projected=t.project_production_loader(raw)
+        node=ast.parse(projected).body[0]
+        self.assertEqual(node.name,'load_production_native')
+        self.assertEqual(node.body[0].value.func.id,'require_production_authority')
+        self.assertIn('qualification_only=False,raw_trace=False',projected)
+        self.assertIn('compare_model_copies',projected)
+        self.assertIn('collision_source_witness',projected)
+        self.assertNotIn('authorize(root)',projected)
+        self.assertNotIn('LF0_NATIVE_ROLE',projected)
+        with self.assertRaises(ValueError):t.project_production_loader(raw+b'\n')
+        with self.assertRaisesRegex(RuntimeError,'HELD'):
+            t.load_production_native(None,None,None)

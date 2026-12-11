@@ -1837,3 +1837,8 @@ Actual ZIP SHA256 6644952903888a2e3a2bd9cc6b82e3d76fc71701380f8b32ae71a99106b7ac
 ## 2026-12-11 ICT — actual LF1-P1 237/237 PASS; held lifetime stage reservation
 
 Actual ZIP SHA256 76dccefd3a1e610c85e2c49e014b5e78d94f6fb54e5eb331471cf279493e02c8, CRC and manifest2/2 PASS, exact HEAD 7d78b5cdf876b991e5cc78f7047c8e576a83eeb2, 51.678s COMPLETE, archived262656 rows PASS. See [LF1_P1_TRANSACTION.md](LF1_P1_TRANSACTION.md). EDIT-FIRST exclusive stage/block reservation and cumulative frozen-cap inventory, six new host methods (243 expected, pending). Blocks2–16 remain held; no authenticated loader/supervisor, committed parent, actual GPU/SGD or numerical approval. ZERO NATIVE/FIT/SGD, LF1 NO_GO, CORE v2.4.3 unchanged.
+
+
+## 2026-12-11 ICT — LF1-P1 actual 243/243 PASS; fresh claim / initial binding and loader projection HELD
+
+Actual ZIP SHA256 ac6dabc63b27d035df6dff6abfe1ec1c0f69515ca0abf89f2bb5ed5accd2cbde CRC and manifest2/2 PASS, exact HEAD 01de39f89b5902cda136693b244c3679e70c11dc, 52.074s COMPLETE; archived262656 PASS, N5 matched max1.1444091796875e-5 below frozen1e-4. See [LF1_P1_TRANSACTION.md](LF1_P1_TRANSACTION.md). EDIT-FIRST stable fresh pre-reset claim and post-reset typed state/header binding, exact held R15 loader projection, six new host methods (249 expected, pending). No authenticated supervisor, actual native, committed parent or numerical approval. ZERO NATIVE/FIT/SGD; LF1 NO_GO; CORE v2.4.3 unchanged.
