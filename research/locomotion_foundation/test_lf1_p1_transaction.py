@@ -821,6 +821,36 @@ class LF1TransactionTest(unittest.TestCase):
         self.assertIn('make_ppo_networks(',inspect.getsource(make_production_network))
         self.assertIn('jax.eval_shape(shape)',inspect.getsource(scientific_parameter_template))
         self.assertNotIn('reset(',inspect.getsource(scientific_parameter_template))
+        # Exercise the actual pinned network and abstract template on CPU,
+        # not merely a source string. Fixture keys are not LF1 training seeds.
+        import jax
+        import jax.numpy as jp
+        from brax.training.agents.ppo import networks,losses
+        from brax.training.acme import running_statistics as stats,specs
+        from .lf1_p1_state import restore_policy_projection
+        network=make_production_network(jax,jp,networks,stats)
+        template=scientific_parameter_template(jax,jp,network,losses,stats,specs)
+        params=losses.PPONetworkParams(
+            policy=network.policy_network.init(jax.random.PRNGKey(0)),
+            value=network.value_network.init(jax.random.PRNGKey(1)))
+        normalizer=stats.init_state({'state':specs.Array((103,),jp.float32),
+                                     'privileged_state':specs.Array((216,),jp.float32)})
+        fixture=dict(params=params,normalizer=normalizer,
+                     environment={'fixture':np.zeros(1,np.float32)},
+                     optimizer={'fixture':np.zeros(1,np.float32)},
+                     collector_key=np.array([1,2],np.uint32),
+                     sgd_key=np.array([3,4],np.uint32),
+                     env_steps=0,optimizer_updates=0,rollouts=0)
+        raw=t.pack(jax,np,fixture)
+        restored=restore_policy_projection(jax,np,raw,t.sha(raw),0,template,jax.devices('cpu')[0])
+        obs={'state':jp.zeros((103,),jp.float32),
+             'privileged_state':jp.zeros((216,),jp.float32)}
+        original=network.policy_network.apply(normalizer,params.policy,obs)
+        replay=network.policy_network.apply(restored['normalizer'],restored['params'].policy,obs)
+        self.assertEqual(original.shape,(58,))
+        self.assertTrue(bool(jp.all(jp.isfinite(original))))
+        self.assertEqual(np.asarray(original).tobytes(),np.asarray(replay).tobytes())
+        self.assertEqual(np.asarray(network.parametric_action_distribution.mode(replay)).shape,(29,))
         with self.assertRaisesRegex(RuntimeError,'HELD'):
             t._scientific_worker_candidate(None,None,None,block=2,snapshot=None,seed_plan=None,
                                            snapshot_path=None,snapshot_receipt=None)
