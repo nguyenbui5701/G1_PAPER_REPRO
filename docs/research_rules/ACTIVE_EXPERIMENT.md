@@ -2868,3 +2868,8 @@ Owner accepts R15 native and independent reader PASS, evidence ZIP SHA256 9b2771
 ## 2026-12-11 ICT — LF1-P0 first held implementation
 
 LF0 technical CLOSED at 39ff2252cfc494b08eb88bba82e7eb6830ab1baf. See [LF1_P0_DESIGN.md](LF1_P0_DESIGN.md): separate prospective scientific/budget/seed candidate, hash-linked transaction writer/reader and typed snapshot binding, warning attribution review. 10 new focused tests,188 expected; local7/10 executed PASS, pinned target static pending. Complete production native loader/supervisor, actual pre-SGD raw/operation/committed reader integration, later no-reset restore, scientific evaluator and GPU backward feasibility remain HELD. No new authority, ZERO NATIVE/FIT/SGD, LF1 NO_GO. Qualified R15 executable source/contract, Original V1/history/root ABI unchanged.
+
+
+## 2026-12-11 ICT — LF1-P0 first-increment actual static PASS
+
+188/188 (178+10) pinned target CPU tests at 7bc369bd4a7e8d6a7c1cc81aa318297719429ad9; actual ZIP fc5506619270c9e99d939348a046f00e9558a0459ce24ec981623fa1336557de, manifest2/2, all262656 archived CPU behavior rows pass, canonical held plan and all481 seeds independently reconciled. See LF1_P0_DESIGN.md for evidence pins. Formal LF0 technical CLOSED; P0 source increment verified, integrated production loader/supervisor/committed reader and scientific admission still held; no final seal, numerical approval or new authority. ZERO NATIVE/FIT/SGD; LF1 NO_GO. Preserve original V1 and all qualified R15 source/history.
