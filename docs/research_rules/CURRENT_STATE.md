@@ -1876,3 +1876,8 @@ Owner GO source only. P0 actual188/188 accepted. See [LF1_P1_DESIGN.md](LF1_P1_D
 
 
 P1 source-review refinement: add a thirteenth focused synthetic integration regression exercising the actual exclusive PreSGDCapture writer and read_pre_sgd reader over all six rows of a continued nonfresh two-lane, three-tick fixture, exact artifact identity, no-commit flags, duplicate namespace rejection and raw shard tampering. No simulation or optimizer execution. Expected complete target suite is now 201 (188+13); actual pinned execution pending. This is host synthetic wiring, not actual CUDA evidence or final production admission.
+
+
+## 2026-12-11 ICT — LF1-P1 state binding actual 205/205 PASS; state-chain integration HELD
+
+Pinned target actual205/205 at b10744415a8acd7d75c362a7e77a51883f826be1; ZIP a912f804f7b72f2bc29777324b9292360a3a2edfdf2ea953bcff75f135c77b96, CRC and manifest2/2 PASS, structured receipt COMPLETE, all262656 archived behavior rows PASS. Exact evidence and new 38-rollout typed state-chain reader/writer at [LF1_P1_STATE_CHAIN.md](LF1_P1_STATE_CHAIN.md), source commit [043849c3e8e98239e20b36dd9896006fb11ff279](https://github.com/nguyenbui5701/G1_PAPER_REPRO/commit/043849c3e8e98239e20b36dd9896006fb11ff279). Five new synthetic regression methods,210 expected, actual target pending. State reader binds journal edges, weights and environment anchors; actual collector/optimizer/RNG integration, end-to-end measurement chain, native supervisor/authority, gradient-only GPU feasibility and scientific evaluator still pending. No trained parent or commit authority. Original V1 and qualified LF0/R15 source and frozen contracts preserved. LF0 CLOSED; ZERO NATIVE/FIT/SGD; LF1 NO_GO. CORE v2.4.3 unchanged.
