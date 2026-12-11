@@ -49,13 +49,13 @@ def dense_mass(raw, *, sparse, parents, addresses):
     return m
 
 
-def read_euler(packet, auxiliary, *, constraint_rows, raw_mass, sparse, parents, addresses, damping, eulerdamp_disabled):
+def read_euler(packet, auxiliary, *, constraint_rows, raw_mass, sparse, parents, addresses, damping, eulerdamp_disabled, lineage=None):
     """Float64 independent reference; no native parity tolerance or safety grant.
 
     Topology/damping/disable flag must later be bound to the actual compiled model.
     Preserve original solver residual; separate Euler integration residual.
     """
-    r = read_attribution(packet, auxiliary, constraint_rows=constraint_rows)
+    r = read_attribution(packet, auxiliary, constraint_rows=constraint_rows, lineage=lineage)
     m = dense_mass(raw_mass, sparse=sparse, parents=parents, addresses=addresses)
     need(same(m, auxiliary['mass']), 'raw/full mass identity')
     d = array(damping, (35,), 'dof damping')

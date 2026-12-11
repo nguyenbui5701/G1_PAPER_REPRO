@@ -22,13 +22,13 @@ def capture_pair(pre, solved, post, mass, physical, asarray):
                 physical=physical)
 
 
-def read_attribution(packet, auxiliary, *, constraint_rows):
+def read_attribution(packet, auxiliary, *, constraint_rows, lineage=None):
     """Independent host reader of captured binary arrays, not a native seal.
 
     Mass matrix and physical arrays are supplied evidence, not certified model
     identity. Residuals describe the supplied solver state, not safety gates.
     """
-    r = read_solver_witness(packet, constraint_rows=constraint_rows)
+    r = read_solver_witness(packet, constraint_rows=constraint_rows, lineage=lineage)
     need(type(auxiliary) is dict and set(auxiliary) == {'input_qpos', 'input_qvel', 'mass', 'physical'}, 'aux inventory')
     t = packet['trace']
     for key, dim in (('qpos', 36), ('qvel', 35)):
@@ -37,7 +37,10 @@ def read_attribution(packet, auxiliary, *, constraint_rows):
         need(same(x[1:], t['post_'+key][:-1]), 'input lineage '+key)
         # Do not silently normalize quaternion or tolerate signed-zero changes.
         # Actual installed forward representation must be qualified separately.
-        need(same(x, t['pre_'+key]), 'forward representation '+key)
+        if lineage is None:
+            need(same(x, t['pre_'+key]), 'forward representation '+key)
+        else:
+            need(same(x, lineage['input_'+key]), 'aux lineage identity '+key)
     mass = array(auxiliary['mass'], (STEPS, 35, 35), 'mass')
     p = auxiliary['physical']
     need(type(p) is dict and {'qpos', 'qvel', 'ctrl', 'actuator_force', 'joint_applied_force', 'requested_force', 'transmission_force'} <= set(p), 'physical inventory')

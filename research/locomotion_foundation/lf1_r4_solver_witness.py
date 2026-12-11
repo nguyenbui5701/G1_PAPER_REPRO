@@ -2,6 +2,7 @@
 import numpy as np
 
 SCHEMA = 'LF1_R4_SOLVER_WITNESS_HELD_1'
+SCHEMA2 = 'LF1_R4_SOLVER_WITNESS_HELD_2'
 STEPS = 10
 DT = .002
 
@@ -22,7 +23,7 @@ def same(a, b):
     return np.array_equal(a.view(np.uint32), b.view(np.uint32))
 
 
-def read_solver_witness(packet, *, constraint_rows):
+def read_solver_witness(packet, *, constraint_rows, lineage=None):
     """Read one complete control interval; all residuals are diagnostic only.
 
     constraint_rows must be bound to the compiled model by the future outer
@@ -35,7 +36,7 @@ def read_solver_witness(packet, *, constraint_rows):
     fixed = {'schema', 'closed', 'start_qpos', 'start_qvel', 'target',
              'terminal_qpos', 'terminal_qvel', 'successor_qpos', 'successor_qvel', 'trace'}
     need(type(packet) is dict and set(packet) == fixed
-         and packet['schema'] == SCHEMA and type(packet['closed']) is bool, 'schema')
+         and packet['schema'] == (SCHEMA if lineage is None else SCHEMA2) and type(packet['closed']) is bool, 'schema')
     shapes = {'start_qpos': (36,), 'start_qvel': (35,), 'target': (29,),
               'terminal_qpos': (36,), 'terminal_qvel': (35,),
               'successor_qpos': (36,), 'successor_qvel': (35,)}
@@ -50,13 +51,18 @@ def read_solver_witness(packet, *, constraint_rows):
     need(type(t) is dict and set(t) == set(fields) | {'efc_type'}, 'trace inventory')
     a = {k: array(t[k], shape, k) for k, shape in fields.items()}
     array(t['efc_type'], (10, n), 'efc_type', np.int32)
-    for suffix in ('qpos', 'qvel'):
-        pre, post = a['pre_' + suffix], a['post_' + suffix]
-        need(same(pre[0], p['start_' + suffix]), 'start ' + suffix)
-        need(same(pre[1:], post[:-1]), 'substep lineage ' + suffix)
-        need(same(post[-1], p['terminal_' + suffix]), 'terminal ' + suffix)
-        if not packet['closed']:
-            need(same(p['terminal_' + suffix], p['successor_' + suffix]), 'live successor ' + suffix)
+    lineage_report = {}
+    if lineage is None:
+        for suffix in ('qpos', 'qvel'):
+            pre, post = a['pre_' + suffix], a['post_' + suffix]
+            need(same(pre[0], p['start_' + suffix]), 'start ' + suffix)
+            need(same(pre[1:], post[:-1]), 'substep lineage ' + suffix)
+            need(same(post[-1], p['terminal_' + suffix]), 'terminal ' + suffix)
+            if not packet['closed']:
+                need(same(p['terminal_' + suffix], p['successor_' + suffix]), 'live successor ' + suffix)
+    else:
+        from .lf1_r4_lineage import validate_lineage
+        lineage_report = validate_lineage(packet, lineage)
     need(same(a['ctrl'], np.broadcast_to(p['target'], (STEPS, 29))), 'constant target')
     # Only already-solved/integrated states enter these calculations. Never
     # difference a terminal state against a fresh-reset successor.
@@ -69,7 +75,7 @@ def read_solver_witness(packet, *, constraint_rows):
         solver_residual = np.einsum('kij,kj->ki', f['efc_J'], f['qacc']) - f['efc_aref']
     residuals = (dv, defect, velocity_residual, constraint_residual, solver_residual)
     need(all(np.isfinite(x).all() for x in residuals), 'finite diagnostic arithmetic')
-    return dict(schema=SCHEMA, measurement_valid=True, native_provenance_verified=False,
+    return dict(schema=packet['schema'], measurement_valid=True, **lineage_report, native_provenance_verified=False,
                 bounds_verified=False, reachability_certified=False,
                 candidate_dynamics_verified=False, physical_safety_qualified=False,
                 runtime_authorized=False, closed=packet['closed'], solver_samples=STEPS,
