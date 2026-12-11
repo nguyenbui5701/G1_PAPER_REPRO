@@ -2031,6 +2031,145 @@ def read_gradient_probe(jax,np,types,out,receipt,weight_template):
                 numerical_approved=False,runtime_authorized=False)
 
 
+
+def optimizer_dependency_witness(optax):
+    """Inventory actual installed Optax on the pinned CPU host; no optimizer call.
+
+    This is a prospective source/default receipt, not an approved pin. Bind its
+    exact version and digest externally before any future production update.
+    """
+    from importlib import metadata
+    version=metadata.version('optax')
+    need(type(version) is str and version==optax.__version__,'Optax version identity')
+    root=Path(optax.__file__).resolve().parent
+    functions={}
+    for name in ('adam','scale_by_adam','clip_by_global_norm','chain','scale','apply_updates'):
+        fn=getattr(optax,name)
+        path=Path(inspect.getfile(inspect.unwrap(fn))).resolve()
+        need(path.is_relative_to(root) and path.is_file(),'Optax callable origin '+name)
+        raw=path.read_bytes()
+        need(0<len(raw)<=PACKET_CAP,'Optax source bound')
+        functions[name]=dict(module=fn.__module__,path=path.relative_to(root).as_posix(),
+                             sha256=sha(raw),signature=str(inspect.signature(fn)))
+    def defaults(name,expected):
+        params=inspect.signature(getattr(optax,name)).parameters
+        for k,v in expected.items():
+            need(k in params and type(params[k].default) is type(v) and
+                 params[k].default==v,'Optax default '+name+'.'+k)
+        if 'nesterov' in params:
+            need(params['nesterov'].default is False,'Optax nesterov default')
+    for name in ('adam','scale_by_adam'):
+        defaults(name,dict(b1=.9,b2=.999,eps=1e-8,eps_root=0.,mu_dtype=None))
+    # A package-wide Python source inventory includes private helpers called
+    # indirectly by the public functions. This is not a binary/dependency pin.
+    files={}
+    for p in sorted(root.rglob('*.py')):
+        need(not p.is_symlink() and p.resolve().is_relative_to(root) and p.is_file(),
+             'Optax source path')
+        need(len(files)<4096 and p.stat().st_size<=PACKET_CAP,'Optax source inventory bound')
+        files[p.relative_to(root).as_posix()]=sha(p.read_bytes())
+    need(files and all(files[v['path']]==v['sha256'] for v in functions.values()),
+         'Optax callable/source inventory identity')
+    return dict(schema='LF1_P1_OPTAX_CANDIDATE_1',version=version,functions=functions,
+                python_files=files,python_inventory_sha256=sha(canonical(files)),
+                defaults=dict(b1=.9,b2=.999,eps=1e-8,eps_root=0.,mu_dtype=None),
+                clip_norm=1.,learning_rate=1e-4,optimizer_updates=0,
+                source_approved=False,numerical_approved=False,runtime_authorized=False)
+
+
+def gradient_qualification_plan(source,tree,static_receipt):
+    """Separate one-backward namespace, independent of training lineage.
+
+    Scope is a held proposal; fixed identity across source revisions prevents
+    retry under the same canonical root. No new runtime permission.
+    """
+    from .lf1_p0 import digest,LF0_CONTRACT,budget
+    need(digest(source,40) and digest(tree,40) and digest(static_receipt),
+         'gradient qualification identity')
+    lineage=sha(canonical(dict(domain='LF1/gradient-only/1',contract=LF0_CONTRACT,
+                               shape=[BATCH,UNROLL])))
+    return dict(schema='LF1_P1_GRADIENT_QUALIFICATION_HELD_1',lineage=lineage,
+                source=source,tree=tree,static_receipt=static_receipt,contract=LF0_CONTRACT,
+                shape=[BATCH,UNROLL],backward_cap=1,optimizer_updates=0,
+                native_resets=0,integrations=0,resources=budget(1)['resources'],
+                numerical_approved=False,runtime_authorized=False)
+
+
+def _gradient_claim(plan):
+    need(type(plan) is dict and plan==gradient_qualification_plan(
+        plan['source'],plan['tree'],plan['static_receipt']),'gradient plan identity')
+    return dict(schema='LF1_P1_GRADIENT_CLAIM_HELD_1',plan_sha256=sha(canonical(plan)),
+                reserved_backward=1,optimizer_updates=0,native_resets=0,integrations=0,
+                runtime_authorized=False)
+
+
+def gradient_supervisor_preflight(root,plan,*,log,receipt,manifest_raw,expected_count):
+    """Read-only qualification preflight, never consumes production lineage."""
+    _gradient_claim(plan)
+    need(type(manifest_raw) is bytes and manifest_raw==
+         (sha(log)+'  static.log\n'+sha(receipt)+'  static.receipt\n').encode(),
+         'gradient static manifest')
+    fresh=fresh_stage_plan(plan['source'],plan['tree'],plan['static_receipt'])
+    static=verify_static_identity(log,receipt,fresh,expected_count)
+    parent=canonical_evidence_parent(root,fresh)
+    slot=parent/('lf1_gradient_'+plan['lineage'])
+    try:slot.lstat()
+    except FileNotFoundError:pass
+    else:raise ValueError('gradient lineage already reserved')
+    return dict(static=static,plan_sha256=sha(canonical(plan)),evidence_parent=str(parent),
+                manifest_sha256=sha(manifest_raw),owner_authority_verified=False,
+                dispatched=False,runtime_authorized=False)
+
+
+def reserve_gradient_qualification(parent,plan):
+    """Host reservation primitive only; real call requires future authority.
+
+    Existence consumes the whole backward cap even on interrupted writes.
+    Never creates or modifies the production-stage directory.
+    """
+    claim=_gradient_claim(plan)
+    root=_exclusive_directory(directory(parent)/('lf1_gradient_'+plan['lineage']))
+    pr=write_packet(root/'plan.json',canonical(plan),MANIFEST_CAP)
+    cr=write_packet(root/'claim.json',canonical(claim),MANIFEST_CAP)
+    candidate=_exclusive_directory(root/'candidate')
+    need(manifest(root/'plan.json',pr,MANIFEST_CAP)==plan and
+         manifest(root/'claim.json',cr,MANIFEST_CAP)==claim,'gradient claim readback')
+    return candidate,pr,cr
+
+
+def gradient_warning_attribution(raw):
+    """Bounded merged process-log diagnostics; never claims warning-free GPU.
+
+    Preserve exact log hash; classify lines, not inferred causes. The existing
+    child monitor merges stderr/stdout so stream origin is not proven.
+    """
+    import re
+    need(type(raw) is bytes and len(raw)<=MANIFEST_CAP,'gradient log bound')
+    matches=[]
+    categories={'overflow':0,'nonfinite':0,'resource':0,'warning':0}
+    for i,line in enumerate(raw.decode('utf-8',errors='replace').splitlines(),1):
+        tags=[]
+        for name,pattern in (
+            ('overflow',r'overflow|underflow'),
+            ('nonfinite',r'non.?finite|\bnan\b|\binfinity\b'),
+            ('resource',r'out of memory|resource_exhausted|cuda_error_out_of_memory'),
+            ('warning',r'warning|\bW\d{4}\b')):
+            if re.search(pattern,line,re.I):
+                categories[name]+=1;tags.append(name)
+        if tags and len(matches)<64:
+            matches.append(dict(line=i,tags=tags,text=line[:2048]))
+    return dict(log_sha256=sha(raw),log_bytes=len(raw),categories=categories,
+                first_matches=matches,stream='MERGED_STDOUT_STDERR',
+                warning_origin_verified=False,resource_qualified=False,
+                runtime_authorized=False)
+
+
+def supervise_gradient_only(root):
+    """Separate future supervisor, no authority and no dispatch."""
+    require_production_authority()
+    raise AssertionError('unreachable: gradient qualification authority not installed')
+
+
 def production_gpu_sample(contract):
     """Exact inherited UUID, LF1 frozen memory cap, no occupancy check."""
     from .native_qualification import validate_contract,gpu_sample

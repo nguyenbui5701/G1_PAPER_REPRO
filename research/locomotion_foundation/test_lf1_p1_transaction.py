@@ -1043,3 +1043,71 @@ class LF1TransactionTest(unittest.TestCase):
         with patch.object(t,'gradient_dependency_inventory',side_effect=AssertionError('unexpected preflight')):
             with self.assertRaisesRegex(RuntimeError,'HELD'):
                 t.load_gradient_only(None)
+
+    def test_optimizer_dependency_witness_actual_defaults(self):
+        import optax
+        from unittest.mock import patch
+        # Inspect the actual installed package, without constructing or
+        # applying an optimizer. Source pin approval is a later decision.
+        r=t.optimizer_dependency_witness(optax)
+        self.assertTrue(r['python_files'])
+        self.assertEqual(r['python_inventory_sha256'],t.sha(t.canonical(r['python_files'])))
+        self.assertEqual(r['optimizer_updates'],0)
+        self.assertFalse(r['source_approved'])
+        self.assertFalse(r['runtime_authorized'])
+        def bad_adam(learning_rate,b1=.8,b2=.999,eps=1e-8,eps_root=0.,mu_dtype=None):
+            raise AssertionError('must not execute')
+        with patch.object(optax,'adam',bad_adam):
+            with self.assertRaises(ValueError):
+                t.optimizer_dependency_witness(optax)
+
+    def test_gradient_qualification_reservation_and_preflight(self):
+        import tempfile
+        from pathlib import Path
+        from unittest.mock import patch
+        log,receipt,fresh=self.static_identity_fixture()
+        plan=t.gradient_qualification_plan(fresh['source'],fresh['tree'],fresh['static_receipt'])
+        revised=t.gradient_qualification_plan('3'*40,'4'*40,'5'*64)
+        self.assertEqual(plan['lineage'],revised['lineage'])
+        self.assertNotEqual(plan['lineage'],fresh['lineage'])
+        raw=(t.sha(log)+'  static.log\n'+t.sha(receipt)+'  static.receipt\n').encode()
+        with tempfile.TemporaryDirectory() as d:
+            parent=Path(d)
+            with patch.object(t,'canonical_evidence_parent',return_value=parent):
+                report=t.gradient_supervisor_preflight(parent,plan,log=log,receipt=receipt,
+                        manifest_raw=raw,expected_count=1)
+                self.assertFalse(report['dispatched'])
+                self.assertFalse(any(parent.iterdir()))
+                with self.assertRaises(ValueError):
+                    t.gradient_supervisor_preflight(parent,plan,log=log,receipt=receipt,
+                            manifest_raw=raw+b'x',expected_count=1)
+                candidate,pr,cr=t.reserve_gradient_qualification(parent,plan)
+                self.assertFalse(any(candidate.iterdir()))
+                self.assertFalse((parent/('lf1_stage_'+fresh['lineage'])).exists())
+                with self.assertRaises(ValueError):
+                    t.gradient_supervisor_preflight(parent,plan,log=log,receipt=receipt,
+                            manifest_raw=raw,expected_count=1)
+                with self.assertRaises((ValueError,FileExistsError)):
+                    t.reserve_gradient_qualification(parent,revised)
+        with tempfile.TemporaryDirectory() as d:
+            parent=Path(d)
+            with patch.object(t,'write_packet',side_effect=OSError('injected write failure')):
+                with self.assertRaises(OSError):
+                    t.reserve_gradient_qualification(parent,plan)
+            self.assertTrue((parent/('lf1_gradient_'+plan['lineage'])).is_dir())
+            with self.assertRaises((ValueError,FileExistsError)):
+                t.reserve_gradient_qualification(parent,plan)
+
+    def test_gradient_warning_attribution_and_supervisor_hold(self):
+        from unittest.mock import patch
+        raw=b'ordinary line\nRuntimeWarning: overflow encountered\nCUDA_ERROR_OUT_OF_MEMORY\nNaN detected\n'
+        r=t.gradient_warning_attribution(raw)
+        self.assertEqual(r['log_sha256'],t.sha(raw))
+        self.assertEqual(r['categories'],dict(overflow=1,nonfinite=1,resource=1,warning=1))
+        self.assertEqual([x['line'] for x in r['first_matches']],[2,3,4])
+        self.assertFalse(r['warning_origin_verified'])
+        self.assertFalse(r['resource_qualified'])
+        self.assertFalse(t.gradient_warning_attribution(b'')['resource_qualified'])
+        with patch.object(t,'gradient_supervisor_preflight',side_effect=AssertionError('unexpected dispatch')):
+            with self.assertRaisesRegex(RuntimeError,'HELD'):
+                t.supervise_gradient_only(None)
