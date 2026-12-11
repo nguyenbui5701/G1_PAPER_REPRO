@@ -2878,3 +2878,6 @@ LF0 technical CLOSED at 39ff2252cfc494b08eb88bba82e7eb6830ab1baf. See [LF1_P0_DE
 ## 2026-12-11 ICT — LF1-P1 held pre-SGD integration increment
 
 Owner GO source only. P0 actual188/188 accepted. See [LF1_P1_DESIGN.md](LF1_P1_DESIGN.md): independent all-lane critic/GAE, lossless per-tick compact physical measurement and continuation reader, audit-only learner, candidate block and operation replay, gait diagnostics, gradient/cast helpers. 12 new focused methods (200 expected), target CPU verification pending. Full production loader/supervisor, actual optimizer transaction, raw committed reader/fullstate parent binding, scientific native evaluation and GPU qualification still HELD. No native or SGD authority, no final production seal. Qualified R15 and P0 contracts unchanged; LF0 CLOSED, LF1 NO_GO.
+
+
+P1 source-review refinement: add a thirteenth focused synthetic integration regression exercising the actual exclusive PreSGDCapture writer and read_pre_sgd reader over all six rows of a continued nonfresh two-lane, three-tick fixture, exact artifact identity, no-commit flags, duplicate namespace rejection and raw shard tampering. No simulation or optimizer execution. Expected complete target suite is now 201 (188+13); actual pinned execution pending. This is host synthetic wiring, not actual CUDA evidence or final production admission.

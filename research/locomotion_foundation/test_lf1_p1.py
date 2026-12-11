@@ -173,3 +173,63 @@ class LF1P1Test(unittest.TestCase):
             with self.assertRaises(FileExistsError):p.packet_write(path,jax,np,value,65536)
             raw=path.read_bytes();path.write_bytes(raw[:-1]+bytes([raw[-1]^1]))
             with self.assertRaises(ValueError):p.packet_read(path,np,receipt,65536)
+
+
+    def test_integrated_synthetic_capture_readback_and_tamper(self):
+        """Actual writer/reader wiring, with synthetic continued data only."""
+        import jax,json
+        from collections import namedtuple
+        from types import SimpleNamespace as NS
+        Params=namedtuple('Params','policy value')
+        Norm=namedtuple('Norm','mean std')
+        lanes,unroll=2,3
+        def network(sizes):
+            return {'params':{'hidden_'+str(i):dict(kernel=np.zeros((a,b),np.float32),
+                          bias=np.zeros(b,np.float32)) for i,(a,b) in enumerate(zip(sizes,sizes[1:]))}}
+        params=Params(network((103,512,256,64,58)),network((216,256,256,256,256,1)))
+        norm=Norm({'state':np.zeros(103,np.float32),'privileged_state':np.zeros(216,np.float32)},
+                  {'state':np.ones(103,np.float32),'privileged_state':np.ones(216,np.float32)})
+        def env(t):
+            return dict(state=NS(info=dict(lf0_assignment=dict(kind=np.zeros(lanes,np.int32),
+                        slot=np.zeros(lanes,np.int32),tick=np.full(lanes,t,np.int32)),
+                        command=np.zeros((lanes,3),np.float32))),episodes=np.full(lanes,7,np.int32))
+        state=dict(params=params,normalizer=norm,environment=env(7))
+        ticks=[physical(7+t,7)[0] for t in range(unroll)]
+        def stack(k):return np.stack([x[k] for x in ticks],axis=1)
+        ex={k:stack(k) for k in p.META}
+        ex['lf0_substeps']=dict(count=stack('count'),finite=stack('finite'),
+               maxima={k:stack('max_'+k) for k in p.AXES},
+               positive_counts={k:stack('count_'+k) for k in p.AXES},
+               **{k:stack(k) for k in p.CONTACTS})
+        ex['lf0_physical']=dict(ctrl=stack('ctrl'),**{k:stack('endpoint_'+k) for k in
+             ('qpos','qvel','requested_force','actuator_force','joint_applied_force','transmission_force',*p.AXES)})
+        ex['lf0_slip_by_foot']=stack('slip')
+        for key in p.RESET_FIELDS.values():ex[key]=np.zeros((lanes,unroll),np.float32)
+        obs={'state':np.zeros((lanes,unroll,103),np.float32),
+             'privileged_state':np.zeros((lanes,unroll,216),np.float32)}
+        raw=np.zeros((lanes,unroll,29),np.float32)
+        logp=np.full((lanes,unroll),-29*(.5*math.log(2*math.pi)+math.log(math.log(2)+.001)),np.float32)
+        logits=np.zeros((lanes,unroll,58),np.float32)
+        data=NS(observation=obs,next_observation=obs,reward=stack('reward'),discount=stack('discount'),
+                action=raw,extras=dict(state_extras=ex,policy_extras=dict(raw_action=raw,log_prob=logp)))
+        model=dict(rows=physical()[2],neutral=[0.]*36,
+                   reset_geometry=dict(collision_pose=dict(support_min_depth=.001)))
+        lim=dict(action_abs=1e-6,range_abs=1e-6,logprob_abs=1e-4,critic_abs=1e-4,gae_abs=1e-4,
+                 euler_abs=1e-6,reset_min_load_bw=.05,reset_max_penetration=.005)
+        with tempfile.TemporaryDirectory() as d:
+            out=Path(d)/'rollout'
+            cap=p.PreSGDCapture(out,jax,np,model,lim,lanes=lanes,unroll=unroll)
+            self.assertTrue(cap(state,env(10),data,logp,logp,logits,logits,logits,gae()))
+            raw_manifest=(out/'manifest.json').read_bytes()
+            receipt=dict(bytes=len(raw_manifest),sha256=p.sha(raw_manifest))
+            report=p.read_pre_sgd(np,out,receipt,model,lim,lanes=lanes,unroll=unroll)
+            self.assertEqual(report['rows'],6)
+            self.assertTrue(report['pre_sgd_measurements_pass'])
+            self.assertFalse(report['parent_fullstate_bound'])
+            self.assertFalse(report['committed'])
+            with self.assertRaises(FileExistsError):
+                p.PreSGDCapture(out,jax,np,model,lim,lanes=lanes,unroll=unroll)
+            path=out/'tick_01.leaf';raw_tick=path.read_bytes()
+            path.write_bytes(raw_tick[:-1]+bytes([raw_tick[-1]^1]))
+            with self.assertRaises(ValueError):
+                p.read_pre_sgd(np,out,receipt,model,lim,lanes=lanes,unroll=unroll)
