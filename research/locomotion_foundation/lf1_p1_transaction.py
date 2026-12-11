@@ -1911,6 +1911,32 @@ def gradient_dependency_inventory(root):
     return dict(bootstrap=boot,sources=sources,runtime_authorized=False)
 
 
+def apply_lf1_nvcc_compat(root):
+    """Apply the existing LF0-pinned, process-local shim before JAX imports.
+
+    No package files are patched and no GPU, optimizer, or runtime authority
+    is acquired by this compatibility preparation.
+    """
+    import sys
+    from types import ModuleType
+    from .native_qualification import NVCC_REL,NVCC_SHA
+    need(os.environ.get('JAX_PLATFORMS') in ('cpu','cuda') and
+         not any(k in sys.modules for k in ('jax','jaxlib','optax')),
+         'LF1 NVCC requires fresh explicit backend before JAX/Optax import')
+    shim=(Path(root).resolve().parent/NVCC_REL).resolve()
+    raw=shim.read_bytes()
+    need(sha(raw)==NVCC_SHA,'LF1 NVCC source identity')
+    module=ModuleType('lf1_pinned_nvcc_compat')
+    module.__file__=str(shim)
+    exec(compile(raw,str(shim),'exec'),module.__dict__)
+    receipt=module.apply()
+    need(type(receipt) is dict and receipt.get('process_memory_only') is True,
+         'LF1 NVCC process-only compatibility')
+    need(not any(k in sys.modules for k in ('jax','jaxlib','optax')),
+         'LF1 NVCC unexpected early import')
+    return dict(shim_sha256=NVCC_SHA,receipt=receipt,runtime_authorized=False)
+
+
 def load_gradient_only(root):
     """Separate held loader; never constructs a native environment or Adam.
 
@@ -1918,6 +1944,7 @@ def load_gradient_only(root):
     """
     require_production_authority()
     gradient_dependency_inventory(root)
+    nvcc=apply_lf1_nvcc_compat(root)
     import jax
     import jax.numpy as jp
     import numpy as np
@@ -1927,7 +1954,7 @@ def load_gradient_only(root):
     need(jax.default_backend()=='gpu' and jax.process_count()==jax.local_device_count()==1
          and not jax.config.jax_enable_x64,'gradient loader CUDA identity')
     return dict(jax=jax,jp=jp,np=np,types=types,stats=stats,specs=specs,
-                networks=networks,losses=losses)
+                networks=networks,losses=losses,nvcc=nvcc)
 
 
 def gradient_input_template(jax,types):

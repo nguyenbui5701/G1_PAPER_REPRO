@@ -1111,3 +1111,13 @@ class LF1TransactionTest(unittest.TestCase):
         with patch.object(t,'gradient_supervisor_preflight',side_effect=AssertionError('unexpected dispatch')):
             with self.assertRaisesRegex(RuntimeError,'HELD'):
                 t.supervise_gradient_only(None)
+
+    def test_lf1_nvcc_compat_reject_late_import(self):
+        import sys
+        from unittest.mock import patch
+        # The actual pinned shim is exercised in a fresh CPU subprocess by
+        # the optimizer inventory launcher. A late import must fail before IO.
+        with patch.dict(sys.modules,{'jax':object()}):
+            with patch.dict(t.os.environ,{'JAX_PLATFORMS':'cpu'}):
+                with self.assertRaisesRegex(ValueError,'before JAX/Optax import'):
+                    t.apply_lf1_nvcc_compat(None)
