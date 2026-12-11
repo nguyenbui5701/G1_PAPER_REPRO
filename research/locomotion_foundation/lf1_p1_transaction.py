@@ -4,6 +4,9 @@ The entry remains hard-locked until a distinct reviewed production loader and
 supervisor exist. Static tests exercise only host evidence and normalization.
 """
 import inspect
+import json
+import os
+import stat
 from pathlib import Path
 from .lf1_p0 import LANES, UNROLL, ROWS, UPDATES, ROLLOUTS, need, canonical
 from .lf1_p1 import read_pre_sgd
@@ -140,7 +143,8 @@ def bind_optimizer_edge(np,before,after,grad,updates):
                 adam_arithmetic_verified=False,committed=False)
 
 def _candidate_rollout(jax,jp,np,optax,stats,losses,network,state,audited,
-                       *,root,rollout_path,manifest_receipt,model,limits,journal,local_rollout):
+                       *,root,rollout_path,manifest_receipt,model,limits,journal,local_rollout,
+                       operation_events=None):
     """Prepared actual transaction body, hard-held at entry.
 
     The eventual supervisor must provide admitted device/network, actual
@@ -151,6 +155,8 @@ def _candidate_rollout(jax,jp,np,optax,stats,losses,network,state,audited,
     need(audited['pre_sgd_measurements_pass'] is True,'audit status')
     report=read_pre_sgd(np,path,manifest_receipt,model,limits)
     need(report['pre_sgd_measurements_pass'] is True,'persisted pre-SGD gate')
+    need(type(operation_events) is OperationJournal,'actual operation journal required')
+    operation_events.verify_rollout(local_rollout,[x['reset_count'] for x in report['physical']])
     m=manifest(path/'manifest.json',manifest_receipt,PACKET_CAP);a=m['artifacts']
     def get(name):return read_packet(path/name,a[name],PACKET_CAP)
     def fields(name):return {k[2:-2]:v for k,v in flat(np,get(name)).items()}
@@ -419,7 +425,7 @@ def loss_reference(np,w,metrics):
                 independent_numeric_gate=None)
 
 def block_inventory():
-    return {'journal.jsonl','states','operations.json','candidate_manifest.json'} | {
+    return {'journal.jsonl','states','operations.jsonl','candidate_manifest.json'} | {
         prefix+'_%02d'%i for prefix in ('rollout','optimizer') for i in range(ROLLOUTS)}
 
 def read_block_candidate(jax,np,root,header,receipt,model,limits):
@@ -462,9 +468,9 @@ def read_block_candidate(jax,np,root,header,receipt,model,limits):
              'transaction replay incomplete')
         resets.extend(result['reset_counts'])
         reports.append(result)
-    raw=read_packet(root/'operations.json',b['operations'],MANIFEST_CAP)
-    events=json.loads(raw)
-    need(canonical(events)==raw,'operation canonical')
+    raw=read_packet(root/'operations.jsonl',b['operations'],MANIFEST_CAP)
+    events=decode_operations(raw)
+    account_operation_prefix(header['block'],events)
     operations=operation_report(header['block'],events,resets,complete=True)
     need(operations['completed']['control']==status['completed_collection_controls'],
          'block control identity')
@@ -484,7 +490,14 @@ def _candidate_block(jax,jp,np,optax,stats,losses,network,state,*,root,header,
     from .lf1_p0 import JournalWriter
     from .lf1_p1 import PreSGDCapture
     from .lf1_p1_chain import write_manifest
-    root=Path(root);root.mkdir(exist_ok=False)
+    # The supervisor reserves root and creates the durable operation journal
+    # BEFORE initial reset. No caller-supplied operation list is accepted.
+    root=directory(root)
+    need(type(operation_events) is OperationJournal and operation_events.path==root/'operations.jsonl'
+         and operation_events.block==header['block'] and not operation_events.closed,
+         'operation producer identity')
+    need({p.name for p in root.iterdir()}=={'operations.jsonl'},'reserved block namespace')
+    operation_events.verify_initial()
     states=root/'states';states.mkdir()
     base=(header['block']-1)*ROLLOUTS
     initial=write_state(states/'boundary_00.leaf',jax,np,state,base)
@@ -502,7 +515,7 @@ def _candidate_block(jax,jp,np,optax,stats,losses,network,state,*,root,header,
             mr=dict(bytes=len(raw),sha256=sha(raw))
             state,result=_candidate_rollout(jax,jp,np,optax,stats,losses,network,state,audited,
                 root=root,rollout_path=path,manifest_receipt=mr,model=model,limits=limits,
-                journal=journal,local_rollout=i)
+                journal=journal,local_rollout=i,operation_events=operation_events)
             prior=result['candidate']
             state_receipts['collected_%02d.leaf'%i]=result['collected']
             state_receipts['boundary_%02d.leaf'%(i+1)]=prior
@@ -510,12 +523,215 @@ def _candidate_block(jax,jp,np,optax,stats,losses,network,state,*,root,header,
             del audited
         journal.append(dict(kind='snapshot',sha256=prior['sha256'],env_steps=state['env_steps'],
                             optimizer_updates=state['optimizer_updates']))
-    finally:journal.close()
+    finally:
+        journal.close()
+        operation_events.close()
     sm=write_manifest(states/'manifest.json',header,state_receipts)
     raw=(root/'journal.jsonl').read_bytes()
     jr=dict(bytes=len(raw),sha256=sha(raw))
-    op=write_packet(root/'operations.json',canonical(operation_events),MANIFEST_CAP)
+    op=operation_events.receipt()
+    need(operation_events.verified_rollouts==ROLLOUTS,'operation qualification count')
     receipt=write_packet(root/'candidate_manifest.json',canonical(dict(schema='LF1_P1_BLOCK_CANDIDATE_1',
         header=header,journal=jr,states=sm,transactions=transactions,operations=op)),MANIFEST_CAP)
     report=read_block_candidate(jax,np,root,header,receipt,model,limits)
     return state,receipt,report
+
+
+def decode_operations(raw):
+    """Strict bounded canonical JSONL; incomplete trailing writes are STOP."""
+    need(type(raw) is bytes and len(raw)<=MANIFEST_CAP,'operation log bound')
+    if not raw:return []
+    need(raw.endswith(b'\n') and b'\r' not in raw,'operation log truncation')
+    events=[]
+    for line in raw.splitlines():
+        event=json.loads(line)
+        need(type(event) is dict and canonical(event)==line,'operation log canonical')
+        events.append(event)
+    return events
+
+def _operation_start(block):
+    from .lf1_p0 import budget
+    budget(block)
+    return dict(initial=block!=1,pending=None,can_reset=False,charged={'control':0,'reset':0},
+                completed={'control':0,'reset':0})
+
+def _operation_edge(block,s,event):
+    """Provisional sequence, before independent closure counts are available.
+
+    No reset except initial or at most once immediately after a control.
+    Actual closure count must be independently bound before SGD.
+    """
+    from .lf1_p0 import budget
+    need(type(event) is dict and set(event)=={'edge','kind','n'} and
+         type(event['n']) is int and 0<event['n']<=LANES,'operation row')
+    edge,k,n=event['edge'],event['kind'],event['n']
+    need(k in ('control','reset') and edge in ('begin','end'),'operation identity')
+    cap=budget(block)['train']
+    if edge=='begin':
+        need(s['pending'] is None,'nested operation')
+        if not s['initial']:
+            need(k=='reset' and n==LANES,'initial reset identity')
+        elif k=='control':
+            need(n==LANES,'control lanes')
+        else:
+            need(s['can_reset'],'fresh reset order')
+        limit=cap['control_transitions'] if k=='control' else cap['reset_cap']
+        need(s['charged'][k]+n<=limit,'operation cap')
+        s['charged'][k]+=n
+        s['pending']=(k,n)
+        s['can_reset']=False
+    else:
+        need(s['pending']==(k,n),'operation completion identity')
+        s['completed'][k]+=n
+        s['pending']=None
+        if not s['initial']:
+            s['initial']=True
+        else:
+            s['can_reset']=k=='control'
+    return s
+
+def account_operation_prefix(block,events):
+    """Independent provisional accounting, including incomplete charged BEGIN.
+
+    Integration/forward charges are conservative logical envelopes, not actual
+    substep completion measurements for an interrupted native call.
+    """
+    need(type(events) is list and len(events)<=2+4*ROLLOUTS*UNROLL,'operation event cap')
+    s=_operation_start(block)
+    for e in events:_operation_edge(block,s,e)
+    c=s['charged'];d=s['completed']
+    return dict(charged=c,completed=d,pending=s['pending'],initial_complete=s['initial'],
+                integration_charged=10*c['control'],forward_charged=11*c['control']+c['reset'],
+                integration_completed=10*d['control'],forward_completed=11*d['control']+d['reset'],
+                closure_counts_verified=False,committed=False,runtime_authorized=False)
+
+class OperationJournal:
+    """Exclusive fsynced native callback ledger, created before any reset.
+
+    Callback matches the existing R15 collector's (kind,n,edge) signature.
+    A failed callback poisons this instance; never retry an attempted operation.
+    Does not grant runtime authority or claim a hardware substep counter.
+    """
+    def __init__(self,path,block):
+        self.path=Path(path)
+        directory(self.path.parent)
+        self.block=block
+        self._state=_operation_start(block)
+        self._out=self.path.open('xb')
+        self._size=0
+        self._events=0
+        self._closed=False
+        self._failed=False
+        self._resets=[]
+        fd=os.open(self.path.parent,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
+        try:os.fsync(fd)
+        except BaseException:
+            self.close()
+            raise
+        finally:os.close(fd)
+
+    @property
+    def closed(self):return self._closed
+
+    @property
+    def verified_rollouts(self):return len(self._resets)//UNROLL
+
+    def __call__(self,kind,n,edge):
+        need(not self.closed and not self._failed,'operation journal closed')
+        e=dict(edge=edge,kind=kind,n=n)
+        try:
+            # Validate before fsync; no native call may follow a failed BEGIN.
+            _operation_edge(self.block,self._state,e)
+            raw=canonical(e)+b'\n'
+            need(self._size+len(raw)<=MANIFEST_CAP and self._events<2+4*ROLLOUTS*UNROLL,
+                 'operation journal cap')
+            need(self._out.write(raw)==len(raw),'operation journal write')
+            self._out.flush()
+            os.fsync(self._out.fileno())
+            self._size+=len(raw)
+            self._events+=1
+        except BaseException:
+            self._failed=True
+            self.close()
+            raise
+
+    def close(self):
+        if not self._closed:
+            self._closed=True
+            self._out.close()
+
+    def _raw(self):
+        fd=os.open(self.path,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK)
+        with os.fdopen(fd,'rb') as f:
+            st=os.fstat(f.fileno())
+            need(stat.S_ISREG(st.st_mode) and st.st_size<=MANIFEST_CAP,'operation log file')
+            raw=f.read(MANIFEST_CAP+1)
+            end=os.fstat(f.fileno())
+            need(len(raw)==st.st_size==end.st_size and st.st_mtime_ns==end.st_mtime_ns
+                 and st.st_ctime_ns==end.st_ctime_ns,'operation log changed')
+        return raw
+
+    def events(self):
+        need(not self._failed,'failed operation producer')
+        raw=self._raw()
+        events=decode_operations(raw)
+        need(len(raw)==self._size and len(events)==self._events,'operation writer/readback count')
+        s=account_operation_prefix(self.block,events)
+        need(s['charged']==self._state['charged'] and s['completed']==self._state['completed']
+             and s['pending']==self._state['pending'],'operation writer/readback identity')
+        return events
+
+    def verify_initial(self):
+        from .lf1_p1 import operation_report
+        events=self.events()
+        expected=2 if self.block==1 else 0
+        need(len(events)==expected and not self._resets,'initial operation inventory')
+        result=operation_report(self.block,events,[],complete=False)
+        need(result['pending'] is None and result['completed']['control']==0 and
+             result['completed']['reset']==(LANES if self.block==1 else 0),'initial operation binding')
+        return result
+
+    def verify_rollout(self,rollout,reset_counts):
+        from .lf1_p1 import operation_report
+        need(not self.closed and type(rollout) is int and rollout==self.verified_rollouts
+             and 0<=rollout<ROLLOUTS and type(reset_counts) is list and len(reset_counts)==UNROLL,
+             'operation rollout identity')
+        try:
+            counts=self._resets+reset_counts
+            result=operation_report(self.block,self.events(),counts,complete=rollout==ROLLOUTS-1)
+            expected=(rollout+1)*ROWS
+            reset_total=(LANES if self.block==1 else 0)+sum(counts)
+            need(result['pending'] is None and result['completed']['control']==expected and
+                 result['charged']['control']==expected and
+                 result['charged']['reset']==result['completed']['reset']==reset_total,
+                 'operation rollout conservation')
+            self._resets=counts
+            return result
+        except BaseException:
+            self._failed=True
+            self.close()
+            raise
+
+    def receipt(self):
+        need(self.closed and not self._failed and self.verified_rollouts==ROLLOUTS,
+             'operation receipt incomplete')
+        self.events()
+        raw=self._raw()
+        return dict(bytes=len(raw),sha256=sha(raw))
+
+def read_partial_operations(block,path,receipt):
+    """Conservative STOP accounting from a separately sealed partial log.
+
+    No completed rollout/physical or committed-training credit is granted.
+    """
+    raw=read_packet(path,receipt,MANIFEST_CAP)
+    result=account_operation_prefix(block,decode_operations(raw))
+    return dict(result,partial_only=True)
+
+def make_bound_collector(jax,jp,types,env,ledger,*,reset_failure=None,contact_failure=None):
+    """Prepared exact native collector binding. Still source-only HELD."""
+    require_production_authority()
+    from .native_binding import collector_factory
+    need(type(ledger) is OperationJournal and not ledger.closed,'operation journal binding')
+    return collector_factory(jax,jp,types,env,LANES,UNROLL,qualification_only=False,
+                             operation=ledger,reset_failure=reset_failure,contact_failure=contact_failure)

@@ -121,3 +121,73 @@ class LF1TransactionTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             with self.assertRaisesRegex(ValueError,'block artifact inventory'):
                 t.read_block_candidate(None,np,Path(d),None,None,None,None)
+
+
+    def test_durable_operation_callback_and_rollout_reconciliation(self):
+        import tempfile
+        from pathlib import Path
+        with tempfile.TemporaryDirectory() as d:
+            p=Path(d)/'operations.jsonl'
+            w=t.OperationJournal(p,1)
+            w('reset',t.LANES,'begin');w('reset',t.LANES,'end')
+            self.assertEqual(w.verify_initial()['completed']['reset'],t.LANES)
+            counts=[0]*t.UNROLL
+            counts[3]=2
+            for n in counts:
+                w('control',t.LANES,'begin');w('control',t.LANES,'end')
+                if n:w('reset',n,'begin');w('reset',n,'end')
+            result=w.verify_rollout(0,counts)
+            self.assertEqual(result['completed']['control'],t.ROWS)
+            self.assertEqual(result['completed']['reset'],t.LANES+2)
+            self.assertEqual(w.verified_rollouts,1)
+            w.close()
+            with self.assertRaises(ValueError):w.receipt()
+            with self.assertRaises(FileExistsError):t.OperationJournal(p,1)
+
+    def test_partial_operation_begin_charged_without_completion(self):
+        import tempfile
+        from pathlib import Path
+        with tempfile.TemporaryDirectory() as d:
+            p=Path(d)/'operations.jsonl'
+            w=t.OperationJournal(p,2)
+            w.verify_initial()
+            w('control',t.LANES,'begin')
+            w.close()
+            raw=p.read_bytes()
+            r=t.read_partial_operations(2,p,dict(bytes=len(raw),sha256=t.sha(raw)))
+            self.assertEqual(r['charged']['control'],t.LANES)
+            self.assertEqual(r['completed']['control'],0)
+            self.assertEqual(r['pending'],('control',t.LANES))
+            self.assertFalse(r['committed'])
+            with self.assertRaises(ValueError):t.decode_operations(raw[:-1])
+
+    def test_operation_reset_order_and_poison(self):
+        import tempfile
+        from pathlib import Path
+        with tempfile.TemporaryDirectory() as d:
+            p=Path(d)/'operations.jsonl'
+            w=t.OperationJournal(p,2)
+            with self.assertRaises(ValueError):w('reset',1,'begin')
+            self.assertTrue(w.closed)
+            self.assertEqual(p.read_bytes(),b'')
+            with self.assertRaises(ValueError):w('control',t.LANES,'begin')
+        with self.assertRaises(ValueError):
+            t.account_operation_prefix(1,[dict(edge='begin',kind='control',n=t.LANES)])
+
+    def test_operation_closure_mismatch_blocks_sgd_boundary(self):
+        import tempfile
+        from pathlib import Path
+        with tempfile.TemporaryDirectory() as d:
+            p=Path(d)/'operations.jsonl'
+            w=t.OperationJournal(p,2)
+            w.verify_initial()
+            for _ in range(t.UNROLL):
+                w('control',t.LANES,'begin');w('control',t.LANES,'end')
+            with self.assertRaises(ValueError):
+                w.verify_rollout(0,[1]+[0]*(t.UNROLL-1))
+            self.assertTrue(w.closed)
+            self.assertEqual(w.verified_rollouts,0)
+
+    def test_bound_collector_remains_hard_held(self):
+        with self.assertRaisesRegex(RuntimeError,'HELD'):
+            t.make_bound_collector(None,None,None,None,None)
