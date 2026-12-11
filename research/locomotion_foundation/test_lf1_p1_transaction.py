@@ -12,6 +12,71 @@ class LF1TransactionTest(unittest.TestCase):
                 a["['normalizer']."+name+"['"+k+"']"]=np.full(d,v,np.float32)
         return a
 
+    def test_scoped_rollout_admission_operation_budget(self):
+        import tempfile
+        from pathlib import Path
+        with tempfile.TemporaryDirectory() as d:
+            p=Path(d)/'operations.jsonl'
+            w=t.OperationJournal(p,1,max_rollouts=1)
+            w('reset',t.LANES,'begin');w('reset',t.LANES,'end')
+            for _ in range(t.UNROLL):
+                w('control',t.LANES,'begin');w('control',t.LANES,'end')
+            w.verify_rollout(0,[0]*t.UNROLL)
+            before=p.read_bytes()
+            with self.assertRaisesRegex(ValueError,'scoped operation cap'):
+                w('control',t.LANES,'begin')
+            self.assertTrue(w.closed)
+            self.assertEqual(p.read_bytes(),before)
+            with self.assertRaises(ValueError):w.receipt()
+            q=Path(d)/'complete.jsonl'
+            w=t.OperationJournal(q,1,max_rollouts=1)
+            w('reset',t.LANES,'begin');w('reset',t.LANES,'end')
+            for _ in range(t.UNROLL):
+                w('control',t.LANES,'begin');w('control',t.LANES,'end')
+            w.verify_rollout(0,[0]*t.UNROLL);w.close()
+            self.assertEqual(w.receipt()['sha256'],t.sha(q.read_bytes()))
+
+    def test_pre_sgd_fullstate_frozen_learner_and_anchor(self):
+        import jax
+        from .lf1_p1_chain import anchor_from_state
+        raw=self.fresh_state_packet()
+        collected=self.fresh_state_packet(1)
+        _,_,b=t.read_state(np,raw,t.sha(raw),0)
+        _,_,c=t.read_state(np,collected,t.sha(collected),0)
+        def anchor(g):
+            return t.pack(jax,np,{k[2:-2]:v for k,v in anchor_from_state(g).items()})
+        # A minimal packet with the exact typed params/normalizer paths.
+        weights=t.pack(jax,np,dict(params={'p':np.zeros(2,np.float32)},
+                                    normalizer={'mean':np.zeros(2,np.float32)}))
+        r=t.bind_pre_sgd_fullstate(np,raw,collected,weights,anchor(b),anchor(c),rollout=0)
+        self.assertTrue(r['typed_collection_edge_verified'])
+        self.assertFalse(r['committed'])
+        with self.assertRaises(ValueError):
+            t.bind_pre_sgd_fullstate(np,raw,collected,weights,anchor(b),anchor(b),rollout=0)
+        bad=t.pack(jax,np,dict(params={'p':np.ones(2,np.float32)},
+                                normalizer={'mean':np.zeros(2,np.float32)}))
+        with self.assertRaises(ValueError):
+            t.bind_pre_sgd_fullstate(np,raw,collected,bad,anchor(b),anchor(c),rollout=0)
+
+    def test_distinct_rollout_admission_hard_hold_and_budget(self):
+        import inspect
+        p=t.rollout_admission_contract()
+        self.assertEqual(p['shape'],[8192,32])
+        self.assertEqual(p['control_cap'],262144)
+        self.assertEqual(p['reset_cap'],270336)
+        self.assertEqual(p['backward_cap'],0)
+        self.assertEqual(p['optimizer_updates'],0)
+        self.assertFalse(p['runtime_authorized'])
+        with self.assertRaisesRegex(RuntimeError,'HELD'):
+            t._rollout_admission_candidate(None,None,None)
+        loader=t.prepare_rollout_admission_loader()
+        with self.assertRaisesRegex(RuntimeError,'rollout admission HELD'):
+            loader(None,None,None)
+        source=inspect.getsource(t._rollout_admission_candidate)
+        self.assertNotIn('_candidate_rollout(',source)
+        self.assertNotIn('compiled_gradient(',source)
+        self.assertIn('max_rollouts=1',source)
+
     def test_normalizer_welford_diagnostic_and_count(self):
         obs={k:np.stack([np.zeros((2,d),np.float32),np.full((2,d),2,np.float32)])
              for k,d in t.OBS.items()}

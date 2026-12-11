@@ -143,6 +143,24 @@ def bind_optimizer_edge(np,before,after,grad,updates):
     return dict(adam_count=int(n[counts[0]]),parameter_add_max_error=err,
                 adam_arithmetic_verified=False,committed=False)
 
+def bind_pre_sgd_fullstate(np,before,collected,weights,start,end,*,rollout):
+    """Frozen learner/counters and exact anchor binding BEFORE any SGD.
+    
+    This is a typed collection-edge check, not a native substep or RNG proof.
+    """
+    from .lf1_p1_state import FROZEN
+    b=read_state(np,before,sha(before),rollout)
+    c=read_state(np,collected,sha(collected),rollout)
+    need(b[:2]==c[:2],'pre-SGD fullstate schema')
+    for name in FROZEN:exact(b[2][name],c[2][name],'pre-SGD frozen '+name)
+    exact(dict(b[2]['params'],**b[2]['normalizer']),flat(np,weights),'pre-SGD state')
+    bind_anchor(np,before,sha(before),rollout,start)
+    bind_anchor(np,collected,sha(collected),rollout,end)
+    return dict(before=sha(before),collected=sha(collected),weights=sha(weights),
+                typed_collection_edge_verified=True,optimizer_updates=0,
+                rng_replay_verified=False,committed=False,runtime_authorized=False)
+
+
 def _candidate_rollout(jax,jp,np,optax,stats,losses,network,state,audited,
                        *,root,rollout_path,manifest_receipt,model,limits,journal,local_rollout,
                        operation_events=None):
@@ -164,12 +182,10 @@ def _candidate_rollout(jax,jp,np,optax,stats,losses,network,state,audited,
     behavior=fields('behavior.leaf');gae=fields('gae.leaf')
     data=audited['data'];bind_loss_inputs(np,data,behavior,gae)
     r=state['rollouts'];before=pack(jax,np,state,CAP)
-    _,_,groups=read_state(np,before,sha(before),r)
-    exact(dict(groups['params'],**groups['normalizer']),flat(np,get('weights.leaf')),'pre-SGD state')
-    bind_anchor(np,before,sha(before),r,get('start.leaf'))
     collected=dict(state,environment=audited['environment'],collector_key=audited['collector_key'])
     c=pack(jax,np,collected,CAP)
-    bind_anchor(np,c,sha(c),r,get('end.leaf'))
+    bind_pre_sgd_fullstate(np,before,c,get('weights.leaf'),get('start.leaf'),
+                           get('end.leaf'),rollout=r)
     journal.append(dict(kind='pre_sgd',rollout=local_rollout,controls=ROWS,
                         behavior_packet=a['behavior.leaf']['sha256'],gae_packet=a['gae.leaf']['sha256'],
                         physical_packet=manifest_receipt['sha256']))
@@ -612,10 +628,12 @@ class OperationJournal:
     A failed callback poisons this instance; never retry an attempted operation.
     Does not grant runtime authority or claim a hardware substep counter.
     """
-    def __init__(self,path,block):
+    def __init__(self,path,block,*,max_rollouts=ROLLOUTS):
+        need(type(max_rollouts) is int and 1<=max_rollouts<=ROLLOUTS,'operation rollout budget')
         self.path=Path(path)
         directory(self.path.parent)
         self.block=block
+        self.max_rollouts=max_rollouts
         self._state=_operation_start(block)
         self._out=self.path.open('xb')
         self._size=0
@@ -641,6 +659,10 @@ class OperationJournal:
         need(not self.closed and not self._failed,'operation journal closed')
         e=dict(edge=edge,kind=kind,n=n)
         try:
+            # Bound the diagnostic before dispatch, not just after collection.
+            if edge=='begin' and kind in ('control','reset'):
+                cap=self.max_rollouts*ROWS+(LANES if kind=='reset' and self.block==1 else 0)
+                need(type(n) is int and self._state['charged'][kind]+n<=cap,'scoped operation cap')
             # Validate before fsync; no native call may follow a failed BEGIN.
             _operation_edge(self.block,self._state,e)
             raw=canonical(e)+b'\n'
@@ -700,7 +722,7 @@ class OperationJournal:
         from .lf1_p1 import operation_report
         try:
             need(not self.closed and type(rollout) is int and rollout==self.verified_rollouts
-                 and 0<=rollout<ROLLOUTS and type(reset_counts) is list and len(reset_counts)==UNROLL,
+                 and 0<=rollout<self.max_rollouts and type(reset_counts) is list and len(reset_counts)==UNROLL,
                  'operation rollout identity')
             counts=self._resets+reset_counts
             result=operation_report(self.block,self.events(),counts,complete=rollout==ROLLOUTS-1)
@@ -718,7 +740,7 @@ class OperationJournal:
             raise
 
     def receipt(self):
-        need(self.closed and not self._failed and self.verified_rollouts==ROLLOUTS,
+        need(self.closed and not self._failed and self.verified_rollouts==self.max_rollouts,
              'operation receipt incomplete')
         raw=self._raw()
         self._verified_events(raw)
@@ -2765,3 +2787,127 @@ def production_gpu_sample(contract):
     res=budget(1)['resources']
     return gpu_sample(dict(gpu_uuid=c['resources']['gpu_uuid'],
         gpu_total_mib=res['gpu_total_mib'],gpu_used_mib_exclusive=res['gpu_used_mib_exclusive']))
+
+
+# Separate production-shape native diagnostic. No production authority or SGD.
+def rollout_admission_contract():
+    """Prospective one-use diagnostic using the existing N5 research seed."""
+    from .lf1_p0 import LF0_CONTRACT,budget
+    return dict(schema='LF1_P1_ROLLOUT_ADMISSION_PROPOSED_1',contract=LF0_CONTRACT,
+                scope='COMPACT_NATIVE_PRE_SGD_ONLY',diagnostic_seed=1534070408,
+                shape=[LANES,UNROLL],rollouts=1,control_cap=ROWS,
+                initial_resets=LANES,reset_cap=LANES+ROWS,integration_cap=10*ROWS,
+                forward_cap=12*ROWS+LANES,backward_cap=0,optimizer_updates=0,
+                committed_training_transitions=0,resources=budget(1)['resources'],
+                retry_allowed=False,numerical_approved=False,runtime_authorized=False)
+
+
+def require_rollout_admission_authority():
+    raise RuntimeError('LF1 rollout admission HELD: distinct seal/supervisor and Owner grant required')
+
+
+def prepare_rollout_admission_loader():
+    """Reuse exact compact native projection, but never the production gate."""
+    from . import native_qualification as nq
+    raw=Path(nq.__file__).read_bytes()
+    source=project_production_loader(raw)
+    need(source.count('require_production_authority()')==1,'rollout loader authority anchor')
+    source=source.replace('require_production_authority()','require_rollout_admission_authority()')
+    scope=dict(vars(nq),require_rollout_admission_authority=require_rollout_admission_authority)
+    exec(compile(source,'<LF1-held-rollout-admission-loader>','exec',dont_inherit=True),scope)
+    return scope['load_production_native']
+
+
+def read_rollout_admission(np,out,receipt,model,limits):
+    """Independent compact pre-SGD evidence, no live authority or optimizer.
+    
+    The model argument must come from a separately authenticated model witness.
+    The future supervisor must also bind process exit and resource sampling.
+    """
+    from .lf1_p1 import operation_report
+    out=directory(out)
+    need({p.name for p in out.iterdir()}=={'before.leaf','collected.leaf','operations.jsonl',
+         'rollout','admission.json'},'rollout admission inventory')
+    m=manifest(out/'admission.json',receipt,MANIFEST_CAP)
+    need(set(m)=={'schema','contract_sha256','before','collected','operations','pre_sgd'}
+         and m['schema']=='LF1_P1_ROLLOUT_ADMISSION_EVIDENCE_1'
+         and m['contract_sha256']==sha(canonical(rollout_admission_contract())),
+         'rollout admission contract')
+    path=directory(out/'rollout')
+    report=read_pre_sgd(np,path,m['pre_sgd'],model,limits)
+    need(report['pre_sgd_measurements_pass'] is True and report['rows']==ROWS,
+         'rollout admission pre-SGD gate')
+    artifacts=manifest(path/'manifest.json',m['pre_sgd'],PACKET_CAP)['artifacts']
+    def get(name):return read_packet(path/name,artifacts[name],PACKET_CAP)
+    before=read_packet(out/'before.leaf',m['before'],CAP)
+    collected=read_packet(out/'collected.leaf',m['collected'],CAP)
+    edge=bind_pre_sgd_fullstate(np,before,collected,get('weights.leaf'),get('start.leaf'),
+                               get('end.leaf'),rollout=0)
+    raw=read_packet(out/'operations.jsonl',m['operations'],MANIFEST_CAP)
+    counts=[x['reset_count'] for x in report['physical']]
+    need(len(counts)==UNROLL,'rollout admission tick inventory')
+    operations=operation_report(1,decode_operations(raw),counts,complete=False)
+    need(operations['pending'] is None and operations['ticks']==UNROLL
+         and operations['charged']==operations['completed']==dict(control=ROWS,reset=LANES+sum(counts))
+         and operations['next_stage']=='control','rollout admission operation conservation')
+    return dict(schema='LF1_P1_ROLLOUT_ADMISSION_REVIEW_1',edge=edge,pre_sgd=report,
+                operations=operations,backward_attempts_recorded=0,optimizer_updates=0,
+                committed_training_transitions=0,resource_qualified=False,
+                independent_substep_reconstruction=False,production_admission=False,
+                numerical_approved=False,runtime_authorized=False)
+
+
+def _rollout_admission_candidate(root,c,out):
+    """Held compact rollout route; exactly one collection, no backward/update.
+    
+    Future supervisor must reserve the distinct namespace and bind authority,
+    source, model and resource evidence. Never invoke the production worker.
+    """
+    require_rollout_admission_authority()
+    from . import native_qualification as nq
+    from .native_binding import collector_factory
+    from .lf1_p1 import PreSGDCapture
+    from .lf1_p1_learner import make_production_audit
+    root=Path(root);out=directory(out)
+    need(not any(out.iterdir()),'rollout admission candidate not empty')
+    raw=(root/nq.CONTRACT).read_bytes()
+    proposal=rollout_admission_contract()
+    need(sha(raw)==proposal['contract'] and canonical(c)==raw
+         and c['seeds']['N5']==[proposal['diagnostic_seed']],'rollout admission seed/contract')
+    nq.validate_contract(c)
+    nq.verify_seeds(root,c)
+    api=prepare_rollout_admission_loader()(root,c,out.parent)
+    bind_installed_optimizer(api['optax'])
+    jax,jp,np=(api[k] for k in ('jax','jp','np'))
+    env=api['env'];model=env.lf0_model_witness;limits=c['limits']
+    ledger=OperationJournal(out/'operations.jsonl',1,max_rollouts=1)
+    try:
+        init,collect=collector_factory(jax,jp,api['types'],env,LANES,UNROLL,
+                                      qualification_only=False,operation=ledger)
+        initialize,audit,network=make_production_audit(jax,jp,api['optax'],api['networks'],
+            api['losses'],api['stats'],api['specs'],return_network=True)
+        state=initialize(proposal['diagnostic_seed'],init)
+        jax.block_until_ready(state)
+        ledger.verify_initial()
+        before=write_state(out/'before.leaf',jax,np,state,0)
+        capture=PreSGDCapture(out/'rollout',jax,np,model,limits)
+        audited=audit(state,collect,capture=capture)
+        need(audited['pre_sgd_measurements_pass'] is True,'rollout admission producer gate')
+        raw=(out/'rollout'/'manifest.json').read_bytes()
+        pre=dict(bytes=len(raw),sha256=sha(raw))
+        report=read_pre_sgd(np,out/'rollout',pre,model,limits)
+        need(report['pre_sgd_measurements_pass'] is True,'rollout admission persisted gate')
+        ledger.verify_rollout(0,[x['reset_count'] for x in report['physical']])
+        artifacts=manifest(out/'rollout'/'manifest.json',pre,PACKET_CAP)['artifacts']
+        def fields(name):
+            return {k[2:-2]:v for k,v in flat(np,read_packet(out/'rollout'/name,artifacts[name],PACKET_CAP)).items()}
+        bind_loss_inputs(np,audited['data'],fields('behavior.leaf'),fields('gae.leaf'))
+        collected=dict(state,environment=audited['environment'],collector_key=audited['collector_key'])
+        after=write_state(out/'collected.leaf',jax,np,collected,0)
+    finally:
+        ledger.close()
+    receipt=write_packet(out/'admission.json',canonical(dict(schema='LF1_P1_ROLLOUT_ADMISSION_EVIDENCE_1',
+        contract_sha256=sha(canonical(proposal)),before=before,collected=after,
+        operations=ledger.receipt(),pre_sgd=pre)),MANIFEST_CAP)
+    review=read_rollout_admission(np,out,receipt,model,limits)
+    return receipt,review
