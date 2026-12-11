@@ -51,6 +51,53 @@ class R4DiagnosticBindingTest(unittest.TestCase):
         def corrupt(x):x['0'][0]=-0.;return x
         with self.assertRaises(ValueError):restore_candidate(Tree(),corrupt,lambda x:x,a,a,a,h)
 
+    def test_lane_scalar_exact_rank_dtype_bytes(self):
+        from .lf1_r4_lineage import extract_lane
+        batched={'.solver_niter':np.arange(16,dtype=np.int32),
+                 '.signed_zero':np.full((16,),-0.,np.float32),
+                 '.vector':np.arange(32,dtype=np.int32).reshape(16,2)}
+        for lane in (4,5,7):
+            extracted=extract_lane(batched,lane)
+            for name,value in extracted.items():
+                self.assertIsInstance(value,np.ndarray)
+                self.assertEqual(value.shape,batched[name].shape[1:])
+                self.assertEqual(value.dtype,batched[name].dtype)
+                self.assertEqual(value.tobytes(),batched[name][lane].tobytes())
+            self.assertEqual(extracted['.solver_niter'].shape,())
+            self.assertTrue(np.signbit(extracted['.signed_zero']))
+        with self.assertRaises(ValueError):extract_lane(batched,16)
+        with self.assertRaises(ValueError):extract_lane({'.bad':np.zeros(15)},4)
+
+    def test_actual_cpu_jax_typed_scalar_roundtrip(self):
+        import os,jax
+        from collections import namedtuple
+        from .lf1_r4_lineage import extract_lane
+        self.assertEqual(os.environ.get('JAX_PLATFORMS'),'cpu')
+        self.assertEqual(jax.default_backend(),'cpu')
+        self.assertFalse(jax.config.jax_enable_x64)
+        names=['solver_niter','signed_zero','efc_type']+['f'+str(i) for i in range(119)]
+        data=namedtuple('ScalarFixture',names)
+        batched={'.'+name:np.zeros((16,2),np.float32) for name in names}
+        batched['.solver_niter']=np.arange(16,dtype=np.int32)
+        batched['.signed_zero']=np.full((16,),-0.,np.float32)
+        batched['.efc_type']=np.zeros((16,2),np.int32)
+        for lane in (4,5,7):
+            candidate=extract_lane(batched,lane)
+            template=data(*(candidate['.'+n].copy() for n in names))
+            pairs,structure=jax.tree_util.tree_flatten_with_path(template)
+            reference={jax.tree_util.keystr(p):np.asarray(v) for p,v in pairs}
+            restored,receipt=restore_candidate(jax.tree_util,jax.device_put,jax.block_until_ready,
+                template,candidate,reference,sha(str(structure).encode()))
+            self.assertTrue(receipt['dynamic_leaf_identity'])
+            self.assertEqual(np.asarray(restored.solver_niter).shape,())
+            self.assertEqual(np.asarray(restored.solver_niter).dtype,np.int32)
+            self.assertEqual(int(restored.solver_niter),lane)
+            self.assertTrue(np.signbit(np.asarray(restored.signed_zero)))
+            for bad in (np.asarray([lane],np.int32),np.asarray(lane,np.int64),np.asarray(lane+1,np.int32)):
+                corrupted=dict(candidate,**{'.solver_niter':bad})
+                with self.assertRaisesRegex(ValueError,'solver_niter'):
+                    compare_restored(candidate,corrupted)
+
     def test_effective_binding_drift(self):
         a=receipts();b=receipts()
         self.assertFalse(compare_effective_binding(a,b)['effective_adapters_verified'])
@@ -190,6 +237,28 @@ class R4RuntimeTest(unittest.TestCase):
                 self.assertEqual(report['pending_packet'] is not None,failure=='validation')
                 (root/'04.begin').write_bytes(b'bad')
                 with self.assertRaises(ValueError):r.read_stop_prefix(root)
+
+    def test_distinct_stop_bound_requalification(self):
+        import tempfile
+        from pathlib import Path
+        from unittest.mock import patch
+        from . import lf1_r4_diagnostic_runtime as r
+        self.assertEqual(len(r.PRIOR_FILES),21)
+        self.assertNotEqual('m463_runs/'+r.SLOT,r.PRIOR_SLOT)
+        self.assertTrue(r.proposal()['prior_reservation_consumed'])
+        self.assertFalse(r.proposal()['retry_allowed'])
+        self.assertEqual(r.proposal()['prior_stop_sha256'],r.PRIOR_STOP_SHA)
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d);slot=root/'old';slot.mkdir()
+            raw=b'{}';(slot/'stop.json').write_bytes(raw)
+            pins={'old/stop.json':(len(raw),sha(raw))}
+            with patch.object(r,'PRIOR_SLOT','old'),patch.object(r,'PRIOR_FILES',pins):
+                self.assertEqual(r.prior_stop_metadata(root),{'old/stop.json':raw})
+                (slot/'unexpected.json').write_bytes(raw)
+                with self.assertRaises(ValueError):r.prior_stop_metadata(root)
+                (slot/'unexpected.json').unlink()
+                (slot/'stop.json').write_bytes(b'[]')
+                with self.assertRaises(ValueError):r.prior_stop_metadata(root)
 
     def test_admission_seal_and_grant_exact_scope(self):
         from . import lf1_r4_diagnostic_runtime as r

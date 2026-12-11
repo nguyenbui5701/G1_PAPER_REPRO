@@ -59,7 +59,21 @@ def inventory(raw, decoder):
         ('.efc_type',(16,96),np.int32),('.contact.geom',(16,14,2),np.int32),
         ('.contact.dist',(16,14),np.float32)):
         array(leaves[key],shape,key,dtype)
-    return {lane:{k:v[lane].copy() for k,v in leaves.items()} for lane in LANES}
+    return {lane:extract_lane(leaves,lane) for lane in LANES}
+
+
+def extract_lane(leaves, lane):
+    """Canonical ndarray representation without rank promotion or dtype conversion."""
+    need(type(lane) is int and 0<=lane<16,'candidate lane')
+    out={}
+    for key,value in leaves.items():
+        need(isinstance(value,np.ndarray) and value.ndim>0 and value.shape[0]==16,'batched leaf '+key)
+        item=value[lane]
+        a=np.asarray(item).copy()
+        need(a.shape==value.shape[1:] and a.dtype==value.dtype
+             and a.tobytes(order='C')==item.tobytes(order='C'),'lane extraction '+key)
+        out[key]=a
+    return out
 
 
 def compare_template_leaves(candidate, template):
@@ -70,6 +84,8 @@ def compare_template_leaves(candidate, template):
     need(type(candidate) is dict and type(template) is dict and set(candidate)==set(template) and len(candidate)==122, 'template leaf paths')
     for k, a in candidate.items():
         b = template[k]
-        need(isinstance(a,np.ndarray) and isinstance(b,np.ndarray) and a.shape==b.shape and a.dtype==b.dtype, 'template shape/dtype '+k)
+        need(isinstance(a,np.ndarray) and isinstance(b,np.ndarray) and a.shape==b.shape and a.dtype==b.dtype,
+             'template shape/dtype '+k+' candidate='+str((type(a).__name__,getattr(a,'shape',None),str(getattr(a,'dtype',None))))+
+             ' restored='+str((type(b).__name__,getattr(b,'shape',None),str(getattr(b,'dtype',None)))))
     return dict(template_leaf_schema_match=True, static_aux_identity_verified=False,
                 axis0_semantics_verified=False, fullstate_restored=False, runtime_authorized=False)

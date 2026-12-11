@@ -15,17 +15,67 @@ from .lf1_r4_r15_raw_research import CONTRACT_SHA, f32_json
 MODEL_COPY = '54a496307648e85adef6f696f28fe597aec388c168d5d07667c8860d86b6ff6d'
 ADAPTERS = '9ea76837356a8264c51fd7687b8e76afaef1bf0540e9aedf85e271884cc43626'
 TREE = '44354f58fc9661fb6a60155d5600a9a1ae2ba0aee4c84ff9fd8e5a2778ff5151'
-SLOT = 'lf1_r4_historical_'+PLAN_SHA
+PRIOR_SLOT = 'm463_runs/lf1_r4_historical_'+PLAN_SHA
+PRIOR_CAPTURE = 'm463_runs/lf1_r4_native_capture_037309cb4ae3_ABfejCSK'
+PRIOR_STATIC = 'm463_runs/lf1_r4_diagnostic_static_ad95a6e88d1b_HMTP8ROE'
+PRIOR_STOP_SHA = 'c189598d9cefc374ffa3a90f85ebf7bdd8bedffc719890d441aa029ebcee3729'
+PRIOR_CAPTURE_SHA = '851156521edec8e045d64f9f133eab7e5a0d568c57878fab92194795d60470fe'
+SLOT = 'lf1_r4_historical_r2_'+PRIOR_STOP_SHA
 CAP = 268435456
 BATCH_CENSUS_SHA = '46a6fbb0caf4cfe039af77f0cba6574edf95c87044791d422883f9b11fa88fc3'
 BATCH_CENSUS_LOG_SHA = '803a40bd940d65e514068385974a1fa33b26e569136a4ab1b2d84f0db2f36c43'
 ACCEPTED_SERIAL_LOG_SHA = '66cf8eda4088cb9d41e3101d935d8ead4bd4a2b2a9df69a978e9797cc44a8c0f'
-ACCEPTED_PROPOSAL_SHA = 'aacac96d18c91fa7923f9254bada82b16606cc5c4d2ef1237a8701971fc3e250'
-SEAL = 'docs/research_rules/LF1_R4_DIAGNOSTIC_STATIC_SEAL.json'
-GRANT = 'docs/research_rules/LF1_R4_DIAGNOSTIC_OWNER_ONCE.json'
+ACCEPTED_PROPOSAL_SHA = 'eeb49ce4641da1224043bf0a41a3547fe9cfe256afb3aa42a2b6faa53203e7b9'
+SEAL = 'docs/research_rules/LF1_R4_DIAGNOSTIC_R2_STATIC_SEAL.json'
+GRANT = 'docs/research_rules/LF1_R4_DIAGNOSTIC_R2_OWNER_ONCE.json'
 STATIC_PREFIX = 'lf1_r4_diagnostic_static_'
 IDENTITY_FIELDS = ('config','config_sha256','projection_sha256','reset_projection',
                    'model_copy','collision_adapter','solver_adapter','spatial_force_adapter')
+
+
+# Exact 21 retained files from the verified consumed R1 capture.
+PRIOR_FILES = {
+    'docs/research_rules/LF1_R4_DIAGNOSTIC_OWNER_ONCE.json':(609,'b07eca947f61f3b56d9ba68c95bac3df4f75a8711a7c2b27504c440620758ebd'),
+    'docs/research_rules/LF1_R4_DIAGNOSTIC_STATIC_SEAL.json':(906,'60864e702ef2bbb6d8f0bdb429849da940a33d95416bfad6a62bfba0bafd10a0'),
+    PRIOR_CAPTURE+'/gpu_uuid.txt':(40,'bdb407eb93277aba6149089dceec9faf2c26d0eb9a6a604ecd93969baf3422ee'),
+    PRIOR_CAPTURE+'/independent_review.txt':(203,'57d482fa70f5da971562c9fcb7cb98331ac87c6d41daa37e7b2974acf369632f'),
+    PRIOR_CAPTURE+'/outer.log':(20818,'aba3ff3b569a7c1294cae3a0f1730cc1fc4120928969d9f2f1dbbeca817b9303'),
+    PRIOR_CAPTURE+'/outer.receipt.txt':(418,'0cfb4e180a4131e3f9dbd212d0d1dd67449f6c1894407f05e6d20e138359cd53'),
+    PRIOR_CAPTURE+'/quiescent.txt':(106,'58ca91bbd98ff6f8c73a13f0d9528a2d2acc15589400d9150870e21e9f26e596'),
+    PRIOR_CAPTURE+'/supervisor.log':(302,'2d77741daa4c1a65e386cdc06d647e4d016ffbce095bc44b7b127eb50e20dcb1'),
+    PRIOR_CAPTURE+'/supervisor_status.txt':(4,'f4a8ae8e74ddfb896a256de4e3099911dcaa6a9302591713898069b0bcd6e3d7'),
+    PRIOR_SLOT+'/binding.json':(32214,'0518619bde99a16696387ef7bd85d0032266ef20531f764b1fb4def8a8874a02'),
+    PRIOR_SLOT+'/claim.json':(1809,'43146cb2875cf12f930659547b31f4359fbb20763833ad9829def3c29d96bccd'),
+    PRIOR_SLOT+'/model.begin':(86,'814bb002ae46eab0966573b62d92dd237d59ddce91bb4f1f326970bfed673694'),
+    PRIOR_SLOT+'/monitor/child_result.json':(433,'a2243449524c0d08dfd6c162b5116c40bc89fb83f14db98a2412a54ac339863a'),
+    PRIOR_SLOT+'/monitor/dispatch.json':(162,'7d60d76169a20dbe8a5ef06434ce03c7802f97fe8da44e03283fd6b507750ef5'),
+    PRIOR_SLOT+'/monitor/resource.jsonl':(250,'71835edd56ae205166364874eb14d084926bb13b06fa522596afea1260bfe95f'),
+    PRIOR_SLOT+'/monitor/worker.log':(1724,'9ea42eb4c567011b13a874da4adf12752e2d600013bb53d07acbecd724f823ed'),
+    PRIOR_SLOT+'/setup.begin':(44,'38d858c4927339c6e9851299e61322b845c6b3f0da41289fb90b5ce573c78b61'),
+    PRIOR_SLOT+'/stop.json':(1182,PRIOR_STOP_SHA),
+    PRIOR_SLOT+'/worker_once.json':(93,'d5297c0debca241a8f7516d25ed78b1b279dd3508a88a863699d5b051ad6db0a'),
+    PRIOR_STATIC+'/seal_candidate.json':(906,'60864e702ef2bbb6d8f0bdb429849da940a33d95416bfad6a62bfba0bafd10a0'),
+    PRIOR_STATIC+'/static.log':(85823,'8a89254630610400d6ff8d136daa7b43edcd9ed292914d224c08aba853939fdf'),
+}
+
+
+def prior_stop_metadata(root):
+    """Preserve consumed reservation and classify only exact prior JSON bytes."""
+    from .lf1_r3_archive import safe_path
+    root=Path(root).resolve()
+    slot=directory(safe_path(root,PRIOR_SLOT))
+    expected={k for k in PRIOR_FILES if k.startswith(PRIOR_SLOT+'/')}
+    actual=set()
+    for path in slot.rglob('*'):
+        need(not path.is_symlink(),'prior STOP symlink')
+        if path.is_file():actual.add(path.relative_to(root).as_posix())
+        else:need(path.is_dir(),'prior STOP nonregular')
+    need(actual==expected,'prior STOP reservation inventory drift')
+    extra={}
+    for name,(size,digest) in sorted(PRIOR_FILES.items()):
+        raw=read_packet(safe_path(root,name),dict(bytes=size,sha256=digest),MANIFEST_CAP)
+        if name.endswith('.json'):extra[name]=raw
+    return extra
 
 
 def serial_scope(census):
@@ -41,7 +91,9 @@ def serial_scope(census):
 
 def proposal():
     from .lf1_p0 import budget
-    return dict(schema='LF1_R4_PREFIX_DIAGNOSTIC_HELD_2',contract=CONTRACT_SHA,
+    return dict(schema='LF1_R4_PREFIX_DIAGNOSTIC_HELD_3',contract=CONTRACT_SHA,
+                prior_stop_sha256=PRIOR_STOP_SHA,prior_capture_sha256=PRIOR_CAPTURE_SHA,
+                prior_reservation_consumed=True,
                 execution_context='SERIAL_JIT_ARCHIVED_TARGETS',historical_census_sha256=BATCH_CENSUS_SHA,
                 historical_census_log_sha256=BATCH_CENSUS_LOG_SHA,batch_context_parity_verified=False,
                 full_batch_replay_authorized=False,diagnostic_only=True,
@@ -59,7 +111,7 @@ def admission_plan(source,tree,archive=None):
     need(archive is None or (type(archive) is str and Path(archive).is_absolute()
          and str(Path(archive))==archive and '..' not in Path(archive).parts),'R4 archive path')
     need(b.sha(b.canon(proposal()))==ACCEPTED_PROPOSAL_SHA,'R4 accepted proposal drift')
-    return dict(schema='LF1_R4_SERIAL_ADMISSION_PLAN_1',source=source,tree=tree,
+    return dict(schema='LF1_R4_SERIAL_ADMISSION_PLAN_2',source=source,tree=tree,
                 proposal_sha256=ACCEPTED_PROPOSAL_SHA,serial_evidence_sha256=ACCEPTED_SERIAL_LOG_SHA,
                 archive=archive,slot=SLOT,runtime_authorized=False,production_authorized=False)
 
@@ -119,7 +171,7 @@ def seal_body(plan,capture,static):
          and type(static['log_bytes']) is int and 0<static['log_bytes']<=MANIFEST_CAP
          and digest(static['log_sha256']) and static['archived_behavior_rows']==262656
          and static['runtime_authorized'] is False,'R4 static receipt')
-    return dict(schema='LF1_R4_DIAGNOSTIC_STATIC_SEAL_1',plan=plan,capture=capture,static=static,
+    return dict(schema='LF1_R4_DIAGNOSTIC_R2_STATIC_SEAL_1',plan=plan,capture=capture,static=static,
                 runtime_authorized=False)
 
 
@@ -127,7 +179,7 @@ def grant_body(seal_commit,seal):
     from .lf1_p0 import digest
     need(digest(seal_commit,40) and seal==seal_body(seal['plan'],seal['capture'],seal['static']),
          'R4 canonical seal')
-    return dict(schema='LF1_R4_DIAGNOSTIC_OWNER_ONCE_1',seal_commit=seal_commit,
+    return dict(schema='LF1_R4_DIAGNOSTIC_R2_OWNER_ONCE_1',seal_commit=seal_commit,
                 seal_sha256=b.sha(b.canon(seal)),plan_sha256=b.sha(b.canon(seal['plan'])),
                 proposal_sha256=ACCEPTED_PROPOSAL_SHA,scope='SERIAL_JIT_ARCHIVED_TARGETS',
                 controls=49,integrations=490,forwards=539,templates=1,model_constructions=1,
@@ -170,6 +222,7 @@ def local_admission(root):
     need(capture.resolve()==capture,'R4 static capture path')
     log=t._stop_log_bytes(capture/'static.log')
     need(static_review(root,log,plan)==seal['static'],'R4 independent static review')
+    prior_stop_metadata(root)
     return dict(head=head,archive=plan['archive'],seal_commit=seal_commit,
                 seal_sha256=b.sha(b.canon(seal)),grant_sha256=b.sha(b.canon(grant)),
                 plan_sha256=b.sha(b.canon(plan)),owner_chain_verified=True,
@@ -279,7 +332,7 @@ def _save(path,value):
 def _event(ledger,index,phase,artifact=None):
     lane,tick=b.ROWS[index]
     counts=ledger.begin(lane,tick) if phase=='begin' else ledger.end(lane,tick)
-    return dict(plan=PLAN_SHA,index=index,lane=lane,tick=tick,phase=phase,
+    return dict(plan=ACCEPTED_PROPOSAL_SHA,index=index,lane=lane,tick=tick,phase=phase,
                 counts=counts,artifact=artifact)
 
 
@@ -315,7 +368,7 @@ def read_prefix(out,validate):
                         reserved_forwards=(i+1)*11,completed_integrations=n*10,completed_forwards=n*11,
                         pending=[lane,tick] if phase=='begin' else None,stopped=False,
                         ledger_coverage_complete=n==49,runtime_authorized=False)
-            expected=dict(plan=PLAN_SHA,index=i,lane=lane,tick=tick,phase=phase,
+            expected=dict(plan=ACCEPTED_PROPOSAL_SHA,index=i,lane=lane,tick=tick,phase=phase,
                           counts=counts,artifact=artifact)
             need(raw==b.canon(expected),'journal identity')
         validate(i,read_packet(path.with_suffix('.leaf'),artifact,CAP))
