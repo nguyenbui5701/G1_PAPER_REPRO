@@ -93,8 +93,14 @@ class R4DiagnosticBindingTest(unittest.TestCase):
                  lf0_target=p['target'].tolist(),lf0_substeps=dict(trace={k:v.tolist() for k,v in aux['physical'].items()}),
                  lf0_physical={k:v.tolist() for k,v in endpoint.items()},lf0_successor_qpos=p['successor_qpos'].tolist(),
                  lf0_successor_qvel=p['successor_qvel'].tolist()))
-        args=(pack,aux,lin,tr['raw_mass'],endpoint,row,4,0,np.array((0.,)*6+DAMPING,np.float32),16384,32768,{}, {},lambda *x:0.)
+        args=(pack,aux,lin,tr['raw_mass'],endpoint,row,4,0,np.array((0.,)*6+DAMPING,np.float32),16384,16384,{}, {},lambda *x:0.)
         r=read_control(*args);self.assertTrue(r['historical_physical_identity']);self.assertFalse(r['exact_replay_verified'])
+        self.assertTrue(r['eulerdamp_disabled'])
+        for bad in (1,8192,32768,True,16384.0):
+            altered=list(args);altered[10]=bad
+            with self.assertRaisesRegex(ValueError,'compiled flag witness'):read_control(*altered)
+        altered=list(args);altered[8]=args[8].copy();altered[8][0]=1.
+        with self.assertRaisesRegex(ValueError,'compiled damping'):read_control(*altered)
         row['extras']['lf0_physical']['requested_force'][0]=1.
         with self.assertRaises(ValueError):read_control(*args)
 
@@ -180,6 +186,39 @@ class R4RuntimeTest(unittest.TestCase):
             if i==4:tr['efc_type'][:,0]=l['types'][0]=6
             with self.assertRaises(ValueError):r.contact_attribution(tr,p,c,l,ids)
 
+    def setup_fixture(self):
+        _,_,_,layout,_=self.contacts()
+        metadata=dict(layout={k:v.tolist() for k,v in layout.items()},
+                      damping=np.asarray((0.,)*6+DAMPING,np.float32).tolist(),
+                      disableflags=16384,eulerdamp_bit=16384,
+                      restored={str(l):dict(dynamic_leaf_identity=True,
+                          static_aux_identity_verified=False,axis0_semantics_verified=False,
+                          fullstate_restored=False,runtime_authorized=False,
+                          template_structure_match=True) for l in (4,5,7)})
+        inputs=dict(model=dict(disableflags=16384),
+                    reference_leaves={'.efc_type':layout['types']})
+        return metadata,inputs
+
+    def test_setup_exact_eulerdamp_enum(self):
+        from . import lf1_r4_diagnostic_runtime as r
+        metadata,inputs=self.setup_fixture()
+        r.inspect_setup(metadata,inputs)
+        for bit in (1,8192,32768,True,16384.0):
+            metadata['eulerdamp_bit']=bit
+            with self.assertRaisesRegex(ValueError,'integrator flags'):r.inspect_setup(metadata,inputs)
+
+    def test_setup_contact_topology_rejection(self):
+        from . import lf1_r4_diagnostic_runtime as r
+        for key,index,value in (('dim',0,2),('dim',0,True),('address',1,40),
+                                ('address',0,-1),('address',13,95),('dim',0,1)):
+            metadata,inputs=self.setup_fixture()
+            metadata['layout'][key][index]=value
+            with self.assertRaises(ValueError):r.inspect_setup(metadata,inputs)
+        metadata,inputs=self.setup_fixture()
+        metadata['layout']['types'][0]=6
+        inputs['reference_leaves']['.efc_type'][0]=6
+        with self.assertRaisesRegex(ValueError,'unmapped'):r.inspect_setup(metadata,inputs)
+
     def test_kernel_carries_integrated_not_endpoint(self):
         from types import SimpleNamespace as N
         from . import lf1_r4_diagnostic_runtime as r
@@ -248,7 +287,7 @@ class R4RuntimeTest(unittest.TestCase):
                  lf0_successor_qvel=p['successor_qvel'].tolist()))
         data=dict(selected_rows=[row],model=dict(geom_ids=ids,rows=[{}]*29),
                   candidates={4:{'.qpos':p['start_qpos'],'.qvel':p['start_qvel']}})
-        meta=dict(layout=layout,damping=(0.,)*6+DAMPING,disableflags=16384,eulerdamp_bit=32768)
+        meta=dict(layout=layout,damping=(0.,)*6+DAMPING,disableflags=16384,eulerdamp_bit=16384)
         raw=leaf_packet(SimpleNamespace(tree_util=tree),np,record,r.CAP)
         with patch.object(qualification_reader,'replay_physical_sample',return_value=0.) as sample:
             validate,reports=r._validator(data,dict(limits={}),meta)
@@ -256,5 +295,6 @@ class R4RuntimeTest(unittest.TestCase):
             validate(0,raw)
             self.assertEqual(sample.call_count,11)
             self.assertEqual(reports[0]['constraint_residual_max'],0.)
+            self.assertTrue(reports[0]['eulerdamp_disabled'])
             self.assertFalse(reports[0]['causal_attribution_verified'])
             r.b.canon(reports)

@@ -291,8 +291,8 @@ def _run_controls(api,inputs,c,slot):
     need(b.canon(env.lf0_model_witness)==b.canon(inputs['model']),'historical compiled model')
     b.compare_effective_binding(inputs['identity'],api)
     bit=int(types.DisableBit.EULERDAMP)
-    need(bit==int(api['mj'].mjtDisableBit.mjDSBL_EULERDAMP),'Euler flag enum')
-    need(int(model.opt.disableflags)==inputs['model']['disableflags']==16384,'historical flags')
+    need(bit==int(api['mj'].mjtDisableBit.mjDSBL_EULERDAMP)==b.EULERDAMP_BIT,'Euler flag enum')
+    need(int(model.opt.disableflags)==inputs['model']['disableflags']==b.R15_DISABLEFLAGS,'historical flags')
     damping=array(np.asarray(model.dof_damping),(35,),'damping')
     need(np.array_equal(damping,np.asarray((0.,)*6+b.DAMPING,np.float32)),'compiled damping')
     _save(slot/'setup.begin',dict(template=1,physics_forward=0,reset=0))
@@ -416,15 +416,25 @@ def inspect_setup(metadata,inputs):
     need(set(metadata)=={'layout','damping','disableflags','eulerdamp_bit','restored'},
          'setup inventory')
     bit=metadata['eulerdamp_bit']
-    need(type(bit) is int and bit>0 and bit&(bit-1)==0 and type(metadata['disableflags']) is int
-         and metadata['disableflags']==inputs['model']['disableflags']==16384,'integrator flags')
+    need(type(bit) is int and bit==b.EULERDAMP_BIT and type(metadata['disableflags']) is int
+         and metadata['disableflags']==inputs['model']['disableflags']==b.R15_DISABLEFLAGS,'integrator flags')
     need(b.canon(metadata['damping'])==b.canon(np.asarray((0.,)*6+b.DAMPING,np.float32).tolist()),
          'setup damping')
     layout=metadata['layout']
     need(set(layout)=={'types','address','dim'} and
          b.canon(layout['types'])==b.canon(inputs['reference_leaves']['.efc_type'].tolist()),'setup rows')
     for k in ('address','dim'):
-        need(len(layout[k])==14 and all(type(x) is int and 0<=x<96 for x in layout[k]),'setup topology')
+        need(type(layout[k]) is list and len(layout[k])==14
+             and all(type(x) is int for x in layout[k]),'setup topology')
+    types=np.asarray(layout['types'],np.int32)
+    used=np.zeros(96,bool)
+    for start,dim in zip(layout['address'],layout['dim']):
+        need(dim in (1,3,4,6),'setup contact dimension')
+        end=start+(1 if dim==1 else 2*(dim-1))
+        need(0<=start<end<=96 and not used[start:end].any(),'setup contact overlap or bounds')
+        need(np.all(types[start:end]==(5 if dim==1 else 6)),'setup contact row type')
+        used[start:end]=True
+    need(np.array_equal(used,np.isin(types,(5,6))),'setup unmapped contact constraint')
     expected=dict(dynamic_leaf_identity=True,static_aux_identity_verified=False,
                   axis0_semantics_verified=False,fullstate_restored=False,runtime_authorized=False,
                   template_structure_match=True)

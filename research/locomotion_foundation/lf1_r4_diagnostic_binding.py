@@ -22,6 +22,9 @@ R15_BLOBS = {
 }
 DAMPING = (2.,2.,2.,2.,1.,.2,2.,2.,2.,2.,1.,.2,2.,2.,2.,2.,2.,2.,2.,.2,.2,.2,2.,2.,2.,2.,.2,.2,.2)
 ROWS = tuple((lane,tick) for lane,count in PREFIXES for tick in range(count))
+# Pinned MuJoCo 3.2.7 mjmodel.h: mjDSBL_EULERDAMP = 1<<14.
+EULERDAMP_BIT = 1 << 14
+R15_DISABLEFLAGS = 16384
 
 
 def canon(obj):
@@ -213,9 +216,10 @@ def exact_physical(actual, historical):
 def read_control(packet, auxiliary, lineage, raw_mass, endpoint_physical, historical,
                  lane, tick, damping, disableflags, eulerdamp_bit, model, limits, physical_reader):
     """Independent reader composition, no new tolerances or runtime grant."""
-    need(type(disableflags) is int and disableflags==16384 and type(eulerdamp_bit) is int
-         and eulerdamp_bit>0 and eulerdamp_bit & (eulerdamp_bit-1)==0,'compiled flag witness')
-    d=array(damping,(35,),'damping');need(np.array_equal(d[6:],np.asarray(DAMPING,np.float32)),'joint damping')
+    need(type(disableflags) is int and disableflags==R15_DISABLEFLAGS
+         and type(eulerdamp_bit) is int and eulerdamp_bit==EULERDAMP_BIT,'compiled flag witness')
+    d=array(damping,(35,),'damping')
+    need(np.array_equal(d,np.asarray((0.,)*6+DAMPING,np.float32)),'compiled damping')
     r=read_euler(packet,auxiliary,constraint_rows=96,raw_mass=raw_mass,sparse=False,parents=None,addresses=None,
                  damping=d,eulerdamp_disabled=bool(disableflags&eulerdamp_bit),lineage=lineage)
     historical_joint_identity(packet,historical,lane,tick)
