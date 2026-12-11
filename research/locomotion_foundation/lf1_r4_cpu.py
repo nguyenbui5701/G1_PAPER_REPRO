@@ -5,6 +5,16 @@ from collections import namedtuple
 from .lf1_r4_candidate import bind_candidate_network,density_reference,need
 from .lf1_r3_archive import R2Archive,P,SLOT,sha
 
+def read_pinned_shim(root):
+    """Pure file identity check, no execution or import-table modification."""
+    from .native_qualification import NVCC_REL,NVCC_SHA
+    shim=Path(root).resolve().parent/NVCC_REL
+    need(shim.is_file() and not shim.is_symlink(),'R4 NVCC shim file')
+    raw=shim.read_bytes()
+    need(sha(raw)==NVCC_SHA,'R4 NVCC shim exact digest')
+    return shim,raw
+
+
 def bootstrap_cpu(root):
     """Bind the exact historical process-local NVCC metadata shim before JAX.
     Fresh forward process is not the integrated unittest process.
@@ -12,13 +22,10 @@ def bootstrap_cpu(root):
     """
     import sys
     from types import ModuleType
-    from .native_qualification import NVCC_REL,NVCC_SHA
+    from .native_qualification import NVCC_SHA
     need(os.environ.get('JAX_PLATFORMS')=='cpu' and os.environ.get('CUDA_VISIBLE_DEVICES')=='' and 'LF0_NATIVE_ROLE' not in os.environ,'R4 CPU bootstrap environment')
     need(not any(k.split('.')[0] in ('jax','jaxlib') for k in sys.modules),'R4 fresh JAX process')
-    shim=Path(root).resolve().parent/NVCC_REL
-    need(shim.is_file() and not shim.is_symlink(),'R4 NVCC shim file')
-    raw=shim.read_bytes()
-    need(sha(raw)==NVCC_SHA,'R4 NVCC shim exact digest')
+    shim,raw=read_pinned_shim(root)
     module=ModuleType('lf1_r4_pinned_nvcc_compat')
     module.__file__=str(shim)
     exec(compile(raw,str(shim),'exec'),module.__dict__)

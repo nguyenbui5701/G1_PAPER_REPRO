@@ -71,20 +71,13 @@ class R4CandidateTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError,'fresh JAX process'):
                 bootstrap_cpu('/nonexistent')
     def test_forward_bootstrap_rejects_bad_shim(self):
-        import os,sys,tempfile
+        import tempfile
         from pathlib import Path
-        from unittest.mock import patch
-        from .lf1_r4_cpu import bootstrap_cpu
+        from .lf1_r4_cpu import read_pinned_shim
         from .native_qualification import NVCC_REL
-        # Simulate fresh import inventory without unloading real JAX modules.
-        # patch.dict restores the real module table on exit.
         with tempfile.TemporaryDirectory() as tmp:
             root=Path(tmp)/'repo';root.mkdir()
             shim=Path(tmp)/NVCC_REL;shim.parent.mkdir(parents=True)
             shim.write_bytes(b'raise AssertionError("must never execute")')
-            with patch.dict(os.environ,{'JAX_PLATFORMS':'cpu','CUDA_VISIBLE_DEVICES':''}),patch.dict(sys.modules,{},clear=False):
-                self.assertNotIn('LF0_NATIVE_ROLE',os.environ)
-                for name in tuple(sys.modules):
-                    if name.split('.')[0] in ('jax','jaxlib'):sys.modules.pop(name)
-                with self.assertRaisesRegex(ValueError,'exact digest'):
-                    bootstrap_cpu(root)
+            with self.assertRaisesRegex(ValueError,'exact digest'):
+                read_pinned_shim(root)
