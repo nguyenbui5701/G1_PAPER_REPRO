@@ -175,8 +175,12 @@ def reference_problem(mass, trace, witness, metadata):
                 bilateral=rows<ne+nf,center=center,lambda_min=eig)
 
 
-def reference_eval(p,acc):
-    """Gradient-consistent objective and independently reconstructed source cost."""
+def reference_eval(p,acc,*,returned=None):
+    """Independent objective and optional returned dynamics boundary measurement.
+
+    The optional packet preserves its actual dtype; no transport tolerance,
+    native provenance or acceptance is implied by this measurement.
+    """
     a=np.asarray(acc,dtype=np.float64)
     need(a.shape==(35,) and np.isfinite(a).all(),'reference acceleration')
     m,j,d=p['m'],p['j'],p['d'];x=j@a-p['aref'];fr=p['fr'];fl=p['fl']
@@ -193,8 +197,23 @@ def reference_eval(p,acc):
     grad=ma-p['fs']-constraint
     h=m+(j.T*(d*active))@j
     need(np.isfinite([obj,source_cost]).all() and np.isfinite(grad).all() and np.isfinite(h).all(),'reference arithmetic')
-    return dict(objective=obj,source_cost=source_cost,gradient=grad,hessian=h,
+    result=dict(objective=obj,source_cost=source_cost,gradient=grad,hessian=h,
                 force=force,constraint_force=constraint,active=active)
+    if returned is not None:
+        need(type(returned) is dict and set(returned)=={'efc_force','qfrc_constraint'},'reference boundary fields')
+        values=(acc,returned['efc_force'],returned['qfrc_constraint'])
+        for v,shape in zip(values,((35,),(96,),(35,))):
+            need(isinstance(v,np.ndarray) and v.dtype in (np.float32,np.float64)
+                 and v.shape==shape and np.isfinite(v).all(),'reference boundary dtype/shape/value')
+        efc,fc=(v.astype(np.float64) for v in values[1:])
+        balance=ma-p['fs']-fc
+        transmission=j.T@efc-fc
+        constitutive=efc-force
+        need(all(np.isfinite(v).all() for v in (balance,transmission,constitutive)),'reference boundary arithmetic')
+        result['boundary']=dict(dtypes=tuple(str(v.dtype) for v in values),
+            returned_balance=balance,transmission_error=transmission,constitutive_error=constitutive,
+            runtime_authorized=False,scientific_acceptance=False)
+    return result
 
 
 def reference_objective_delta(p, start, trial):

@@ -143,7 +143,7 @@ class R4CandidateTest(unittest.TestCase):
         import jax.numpy as j
         from jax.experimental import enable_x64
         from .lf1_r4_candidate import wp2_search
-        from .lf1_r4_solver_exit_witness import reference_problem,read_wp2_search
+        from .lf1_r4_solver_exit_witness import reference_problem,reference_eval,read_wp2_search
         self.assertEqual(jax.default_backend(),'cpu')
         original=jax.config.x64_enabled
         a=np.zeros(35,np.float32);g=a.copy();g[0]=-1;v=-g
@@ -190,6 +190,27 @@ class R4CandidateTest(unittest.TestCase):
             report=read_wp2_search(p,a,g,v,b,receipt)
             self.assertTrue(report['measurement_valid'] and report['decision_agreement'])
             self.assertFalse(report['scientific_acceptance'])
+            # Same solve: keep actual transport dtypes and distinguish the three residuals.
+            ev=reference_eval(p,b)
+            self.assertNotIn('boundary',ev)
+            ef=ev['force'];fc=ev['constraint_force']
+            for ad in (np.float32,np.float64):
+                for ed in (np.float32,np.float64):
+                    for fd in (np.float32,np.float64):
+                        av=b.astype(ad);rv=ef.astype(ed);fv=fc.astype(fd)
+                        out=reference_eval(p,av,returned=dict(efc_force=rv,qfrc_constraint=fv))
+                        r=out['boundary']
+                        self.assertEqual(r['dtypes'],tuple(str(v.dtype) for v in (av,rv,fv)))
+                        np.testing.assert_array_equal(r['returned_balance'],p['m']@av.astype(np.float64)-p['fs']-fv)
+                        np.testing.assert_array_equal(r['transmission_error'],p['j'].T@rv.astype(np.float64)-fv)
+                        np.testing.assert_array_equal(r['constitutive_error'],rv.astype(np.float64)-out['force'])
+                        self.assertFalse(r['runtime_authorized'] or r['scientific_acceptance'])
+            for av,rv,fv in ((b.tolist(),ef,fc),(b.astype(np.float16),ef,fc),
+                (b,ef[:-1],fc),(b,ef.astype(np.int32),fc),(b,ef,np.full(35,np.nan)),(b,ef,fc[:-1])):
+                with self.assertRaises(ValueError):
+                    reference_eval(p,av,returned=dict(efc_force=rv,qfrc_constraint=fv))
+            with self.assertRaises(ValueError):
+                reference_eval(p,b,returned=dict(efc_force=ef,qfrc_constraint=fc,extra=0))
             receipt['points']=receipt['points'].copy();receipt['points'][0,1]=1.
             with self.assertRaises(ValueError):read_wp2_search(p,a,g,v,b,receipt)
         self.assertEqual(jax.config.x64_enabled,original)
