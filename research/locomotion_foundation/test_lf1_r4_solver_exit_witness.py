@@ -185,6 +185,19 @@ class SolverExitHeldTest(unittest.TestCase):
         with self.assertRaises(ValueError):w.project_alpha_adapter(b'def make_cpu_style_linesearch(): pass')
 
     def test_actual_r3_discarded_point_and_bounded_reference(self):
+        # Exact branch crossing: saturated friction into quadratic region,
+        # unilateral active to inactive, and reversed/zero steps.
+        m,t,a,meta=self.reference_fixture(nf=1,friction=True)
+        t['efc_J'][0,0]=t['efc_J'][1,1]=1.
+        a['efc_D'][:2]=[2.,3.];a['efc_frictionloss'][0]=1.
+        p=w.reference_problem(m,t,a,meta)
+        x=np.zeros(35);y=np.zeros(35);x[:2]=[1.,-2.];y[:2]=[-.25,1.]
+        self.assertEqual(w.reference_objective_delta(p,x,y),-8.65625)
+        self.assertEqual(w.reference_objective_delta(p,y,x),8.65625)
+        self.assertEqual(w.reference_objective_delta(p,x,x),0.)
+        self.assertEqual(w.reference_eval(p,y)['objective']-w.reference_eval(p,x)['objective'],-8.65625)
+        for bad in (np.zeros(34),np.full(35,np.nan)):
+            with self.assertRaises(ValueError):w.reference_objective_delta(p,x,bad)
         m,t,a,meta=self.reference_fixture()
         t['qfrc_smooth'][0]=t['qacc_smooth'][0]=1.
         p=w.reference_problem(m,t,a,meta)

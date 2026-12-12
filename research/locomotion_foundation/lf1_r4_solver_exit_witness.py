@@ -196,6 +196,29 @@ def reference_eval(p,acc):
                 force=force,constraint_force=constraint,active=active)
 
 
+def reference_objective_delta(p, start, trial):
+    """Offline FP64 factored objective change on the actual rounded step.
+
+    Separate arithmetic from reference_eval's total objective, not a runtime
+    gate or a change to the historical independent Newton solver.
+    """
+    a=np.asarray(start,dtype=np.float64);b=np.asarray(trial,dtype=np.float64)
+    need(a.shape==b.shape==(35,) and np.isfinite(a).all() and np.isfinite(b).all(),
+         'reference delta acceleration')
+    v=b-a
+    m,j,d,fl,fr,bi=(p[k] for k in ('m','j','d','fl','fr','bilateral'))
+    x=j@a-p['aref'];dx=j@v;y=x+dx
+    c0=np.where(bi,x,np.minimum(x,0.));c1=np.where(bi,y,np.minimum(y,0.))
+    cd=np.where(bi|((x<0)&(y<0)),dx,c1-c0)
+    penalty=.5*d*cd*(c1+c0)
+    th=fl[fr]/d[fr];u0=np.abs(x[fr]);u1=np.abs(y[fr])
+    c0=np.minimum(u0,th);c1=np.minimum(u1,th)
+    penalty[fr]=.5*d[fr]*(c1-c0)*(c1+c0)+fl[fr]*(np.maximum(u1-th,0)-np.maximum(u0-th,0))
+    delta=float(v@(m@a-p['fs'])+.5*v@(m@v)+np.sum(penalty,dtype=np.float64))
+    need(np.isfinite(delta),'reference delta arithmetic')
+    return delta
+
+
 def evaluated_descent_candidate(p, acc, direction, points, selected):
     """Offline fallback candidate on evaluated points only; never a runtime gate."""
     need(isinstance(points,np.ndarray) and points.dtype==np.float32 and points.ndim==2
