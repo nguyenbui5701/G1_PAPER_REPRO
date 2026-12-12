@@ -65,6 +65,7 @@ class R4CandidateTest(unittest.TestCase):
             post=dict(wide_q=qq,wide_v=vv,carry_q=qq.astype(dtp),carry_v=vv.astype(dtp))
             check=read_one_step_viability(m,a,target,q0,v0,acc,gate,research_carry=mode,post=post)
             self.assertTrue(check['conditional_step_accepted'])
+            self.assertEqual(check,read_one_step_viability(m,a,target,q0,v0,acc,None,research_carry=mode,post=post))
             self.assertFalse(check['actual_dynamics_verified'] or check['runtime_authorized'])
             post['wide_q']=qq.copy();post['wide_q'][0]+=.001
             self.assertFalse(read_one_step_viability(m,a,target,q0,v0,acc,gate,
@@ -745,6 +746,20 @@ class R4CandidateTest(unittest.TestCase):
                 self.assertEqual(seen,[0]);self.assertFalse(result['matched_inventory_complete'])
                 self.assertEqual(result['counts']['lane_forwards'],1)
                 self.assertEqual(result,read_wp2_prefix(path,'a'*64,validate))
+                short=Path(td)/'one-step'
+                self.assertEqual(wp2_execute_prefix(short,'b'*64,step,validate,horizon=1)['counts']['host_forwards'],1)
+                from .lf1_r4_candidate import WP2OperationJournal
+                from .lf1_r4_solver_exit_witness import read_wp2_operations
+                events=Path(td)/'one-journal';events.mkdir()
+                journal=WP2OperationJournal(events,'c'*64,1,horizon=1)
+                for kind,index in (('forward',0),('euler',0),('forward',1)):
+                    journal('BEGIN',kind,index,1,{})
+                    journal('END',kind,index,1,dict(attempts=12,positive_trials=72) if kind=='forward' else {})
+                counts=read_wp2_operations(events,'c'*64,1,horizon=1)
+                self.assertTrue(counts['operation_sequence_complete'])
+                self.assertEqual((counts['host_forwards'],counts['host_integrations'],counts['solver_attempts'],counts['positive_trials']),(2,1,24,144))
+                with self.assertRaises(ValueError):journal('BEGIN','euler',1,1,{})
+                with self.assertRaises(ValueError):WP2OperationJournal(Path(td),'c'*64,2,horizon=1)
                 with self.assertRaises(FileExistsError):wp2_execute_prefix(path,'a'*64,step,validate)
                 (path/'01').mkdir()
                 with self.assertRaises(ValueError):read_wp2_prefix(path,'a'*64,validate)

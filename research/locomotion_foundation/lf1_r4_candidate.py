@@ -663,19 +663,21 @@ class WP2OperationJournal:
     Reuse the canonical exclusive fsync writer. BEGIN without END is unknown
     completion, never a retry opportunity. This object does not dispatch.
     """
-    def __init__(self,out,plan_sha256,control_index):
+    def __init__(self,out,plan_sha256,control_index,*,horizon=10):
         from .lf1_p1_chain import directory
         from .lf1_p0 import digest
         self.out=directory(out)
+        need(type(horizon) is int and horizon in (1,10),'WP2/WP3 operation horizon')
         need(not any(self.out.iterdir()) and digest(plan_sha256) and
-             type(control_index) is int and 0<=control_index<8,'WP2 operation reservation')
+             type(control_index) is int and 0<=control_index<(2 if horizon==1 else 8),'WP2 operation reservation')
+        self.horizon=horizon
         self.plan=plan_sha256;self.index=control_index
-        self.lanes=3 if control_index%4==3 else 1
+        self.lanes=3 if horizon==10 and control_index%4==3 else 1
         self.next=0;self.pending=False;self.attempts=0;self.trials=0
     def __call__(self,phase,kind,index,lanes,detail):
         from .lf1_p1_chain import write_packet
         from .lf1_r4_diagnostic_binding import canon
-        need(phase in ('BEGIN','END') and self.next<21 and index==self.next//2 and
+        need(phase in ('BEGIN','END') and self.next<2*self.horizon+1 and index==self.next//2 and
              kind==('forward' if self.next%2==0 else 'euler') and lanes==self.lanes,
              'WP2 operation order')
         need((phase=='BEGIN') is (not self.pending),'WP2 operation phase')
@@ -697,7 +699,7 @@ class WP2OperationJournal:
             self.next+=1;self.pending=False
 
 
-def wp2_control_capture(jax,jp,forward,euler,full_m,sample,contact_sample,model,initial,target,*,research_carry,research_batch=False,interface_only=False,strict_physical=False,operation=None):
+def wp2_control_capture(jax,jp,forward,euler,full_m,sample,contact_sample,model,initial,target,*,research_carry,research_batch=False,interface_only=False,strict_physical=False,operation=None,horizon=10,viability_model=None,requested_target=None):
     """Held host qualification; optional whole-batch gate, no worker or admission.
 
     R3 capture is immutable. Reuse its receipt and physical capture primitives,
@@ -706,7 +708,16 @@ def wp2_control_capture(jax,jp,forward,euler,full_m,sample,contact_sample,model,
     """
     from .lf1_r4_r3_held import pack_exit
     from .lf1_r4_solver_attribution import capture_pair
+    import numpy as np
     from .lf1_r4_solver_witness import STEPS
+    need(type(horizon) is int and horizon in (1,STEPS),'WP2/WP3 capture horizon')
+    one=horizon==1
+    need((viability_model is not None)==one and (requested_target is not None)==one and
+         (not one or (strict_physical and not research_batch)),'WP3 one-step capture scope')
+    if one:
+        need(isinstance(requested_target,np.ndarray) and requested_target.dtype==np.float32 and
+             requested_target.shape==(29,) and np.isfinite(requested_target).all(),'WP3 requested target')
+        model_arrays(np,viability_model,device_bounds=True)
     need(research_carry in ('M1','M2'),'WP2 carry mode')
     need(jax.config.x64_enabled,'WP2 carry scoped x64')
     need(int(model.opt.disableflags)==16384 and int(model.opt.integrator)==0
@@ -774,12 +785,15 @@ def wp2_control_capture(jax,jp,forward,euler,full_m,sample,contact_sample,model,
         bounds=jp.asarray(model.jnt_range)[1:]
         need(bounds.shape==(29,2) and bounds.dtype==jp.float32,'WP2 post joint bounds')
         return jp.all(jp.isfinite(q))&jp.all(q>=bounds[:,0])&jp.all(q<=bounds[:,1])
-    def capture_observation(pre,solved,post,packet,wide_qpos=None):
+    def capture_observation(pre,solved,post,packet,wide_qpos=None,wide_qvel=None):
         row=capture_pair(pre,solved,post,full_m(model,solved),sample(solved),jp.asarray)
         row['trace']['time']=solved.time
         if strict_physical:
             need(wide_qpos is not None and wide_qpos.dtype==jp.float64,'WP2 wide post evidence')
             row['wide_post_qpos']=wide_qpos
+            if one:
+                need(wide_qvel is not None and wide_qvel.dtype==jp.float64,'WP3 wide velocity evidence')
+                row['wide_post_qvel']=wide_qvel
         row.update(raw_mass=solved.qM,contact=contact_sample(solved))
         return dict(physics=row,solver=packet)
     def endpoint_observation(d,packet):
@@ -797,17 +811,17 @@ def wp2_control_capture(jax,jp,forward,euler,full_m,sample,contact_sample,model,
             w=d.replace(qpos=d.qpos.astype(jp.float64),qvel=d.qvel.astype(jp.float64))
             out=euler(model,w)
             need(out.qpos.dtype==out.qvel.dtype==jp.float64,'WP2 interface Euler precision')
-            return out.replace(qpos=out.qpos.astype(physical_dtype),qvel=out.qvel.astype(physical_dtype)),out.qpos
-        post_shape,wide_qpos_shape=jax.eval_shape(step_shape,forward_shape)
+            return out.replace(qpos=out.qpos.astype(physical_dtype),qvel=out.qvel.astype(physical_dtype)),out.qpos,out.qvel
+        post_shape,wide_qpos_shape,wide_qvel_shape=jax.eval_shape(step_shape,forward_shape)
         if strict_physical:
             jax.eval_shape(physical_screen,forward_shape)
             jax.eval_shape(joint_screen,post_shape)
         # Trace the real observation boundary as well as the Data carry.
         # A shape-stable solver alone does not qualify the physical receipt.
-        def capture_shape(pre,solved,post,ex,meta,h,wide_qpos):
-            return capture_observation(pre,solved,post,dict(exit=pack_exit(jp,ex),metadata=meta,history=h),wide_qpos)
+        def capture_shape(pre,solved,post,ex,meta,h,wide_qpos,wide_qvel):
+            return capture_observation(pre,solved,post,dict(exit=pack_exit(jp,ex),metadata=meta,history=h),wide_qpos,wide_qvel)
         row_shape=jax.eval_shape(capture_shape,initial,forward_shape,post_shape,
-                                 ex_shape,meta_shape,h_shape,wide_qpos_shape)
+                                 ex_shape,meta_shape,h_shape,wide_qpos_shape,wide_qvel_shape)
         endpoint_shape,ee,em,eh=jax.eval_shape(lambda d:forward(model,d),post_shape)
         def endpoint_receipt_shape(d,ex,meta,h):
             return endpoint_observation(d,dict(exit=pack_exit(jp,ex),metadata=meta,history=h))
@@ -836,7 +850,7 @@ def wp2_control_capture(jax,jp,forward,euler,full_m,sample,contact_sample,model,
         endpoint_zero=jax.tree_util.tree_map(z,endpoint_receipt)
         counter=np.asarray(0,np.int32)
         record=dict(mode=counter,stage=counter,forwards=counter,integrations=counter,
-                    prefix=(row_zero,)*STEPS,failed={},endpoint=endpoint_zero)
+                    prefix=(row_zero,)*horizon,failed={},endpoint=endpoint_zero)
         from .lf1_r4_solver_exit_witness import WP2_PACKET_CAPS
         packet_cap=WP2_PACKET_CAPS[int(research_batch)]
         complete_bytes=len(leaf_packet(jax,np,record,packet_cap))
@@ -866,14 +880,15 @@ def wp2_control_capture(jax,jp,forward,euler,full_m,sample,contact_sample,model,
     prefix=[];forwards=integrations=0
     lanes=shape[0] if research_batch else 1
     if operation is not None:
-        need(operation.lanes==lanes and (operation.index<4)==(research_carry=='M1'),
+        need(operation.horizon==horizon and operation.lanes==lanes and (operation.index<(1 if one else 4))==(research_carry=='M1'),
              'WP2 operation mode/lane binding')
-    def failure(packet,data,physical=None):
+    def failure(packet,data,physical=None,viability=None):
         # Preserve IEEE payloads even for NaN/Inf, without weakening the finite
         # snapshot serializer. The path and source dtype are part of each key.
         import numpy as np
         payload=dict(solver=packet,data=data)
         if physical is not None:payload['physical']=physical
+        if viability is not None:payload['viability']=viability
         pairs,_=jax.tree_util.tree_flatten_with_path(payload)
         result={}
         for path,x in pairs:
@@ -914,12 +929,25 @@ def wp2_control_capture(jax,jp,forward,euler,full_m,sample,contact_sample,model,
             and bool(jp.array_equal(solved.ctrl,data.ctrl)))
         return solved,packet,ok
     pre=initial
-    for _ in range(STEPS):
+    for _ in range(horizon):
         solved,packet,ok=solve(pre.replace(ctrl=target))
         if not ok:return initial,receipt(1,failure(packet,solved))
         if strict_physical:
             physical,safe=physical_screen(solved)
             if not bool(safe):return initial,receipt(4,failure(packet,solved,physical))
+        if one:
+            # Use acceleration from this exact evaluated target; never
+            # substitute the projection proposal after a solve.
+            from .lf1_r4_solver_exit_witness import read_one_step_viability
+            q,v,acc,u=(np.asarray(jax.device_get(x)) for x in
+                (solved.qpos[7:],solved.qvel[6:],solved.qacc[6:],solved.ctrl))
+            try:
+                gate=one_step_viability(np,viability_model,requested_target,u,q,v,acc,research_carry=research_carry)
+                check=read_one_step_viability(viability_model,requested_target,u,q,v,acc,gate,research_carry=research_carry)
+                viable=check['applied_in_conditional_interval'] is True
+            except (ValueError,FloatingPointError,OverflowError):
+                viable=False
+            if not viable:return initial,receipt(7,failure(packet,solved))
         # The only allowed carry rounding is qpos/qvel, once after wide Euler.
         wide=solved.replace(qpos=solved.qpos.astype(jp.float64),qvel=solved.qvel.astype(jp.float64))
         if operation is not None:operation('BEGIN','euler',integrations,lanes,{})
@@ -933,14 +961,25 @@ def wp2_control_capture(jax,jp,forward,euler,full_m,sample,contact_sample,model,
         # Screen wide post-Euler state before M1 rounding can hide a crossing.
         if strict_physical and not bool(joint_screen(post)):
             return initial,receipt(5,failure(packet,post))
-        wide_qpos=post.qpos
+        wide_qpos=post.qpos;wide_qvel=post.qvel
+        wide_post=post
         post=post.replace(qpos=post.qpos.astype(physical_dtype),qvel=post.qvel.astype(physical_dtype))
         if strict_physical and not bool(joint_screen(post)):
             return initial,receipt(5,failure(packet,post))
         if not valid_tree(post) or not all(bool(jp.array_equal(getattr(post,k),getattr(solved,k)))
                 for k in coupled+('ctrl',)):
             return initial,receipt(2,failure(packet,post))
-        prefix.append(capture_observation(pre,solved,post,packet,wide_qpos));pre=post
+        if one:
+            measured={k:np.asarray(jax.device_get(x)) for k,x in
+                (('wide_q',wide_qpos[7:]),('wide_v',wide_qvel[6:]),
+                 ('carry_q',post.qpos[7:]),('carry_v',post.qvel[6:]))}
+            try:
+                checked=read_one_step_viability(viability_model,requested_target,u,q,v,acc,gate,
+                             research_carry=research_carry,post=measured)['conditional_step_accepted']
+            except (ValueError,FloatingPointError,OverflowError):
+                checked=False
+            if not checked:return initial,receipt(8,failure(packet,wide_post,viability=measured))
+        prefix.append(capture_observation(pre,solved,post,packet,wide_qpos,wide_qvel));pre=post
     endpoint,packet,ok=solve(pre)
     if not ok:return initial,receipt(3,failure(packet,endpoint))
     if strict_physical:
@@ -1245,7 +1284,7 @@ def bind_wp2_model(api, root, inputs, r3_raw, *, research_cap=3):
             sample=env._lf0_physical_sample,contact_sample=contact_sample)
     return result
 
-def wp2_execute_prefix(out,plan_sha256,step,validate,*,limits=None):
+def wp2_execute_prefix(out,plan_sha256,step,validate,*,limits=None,horizon=10):
     """Held callback orchestration only; no model, native role or grant.
     Actual use requires a separate authorized, monitored worker. On any
     rejected control stop globally; never continue the matched schedule."""
@@ -1255,25 +1294,25 @@ def wp2_execute_prefix(out,plan_sha256,step,validate,*,limits=None):
     from .lf1_r4_diagnostic_binding import canon,sha
     from .lf1_r4_solver_exit_witness import WP2_PACKET_CAPS,read_wp2_operations,read_wp2_prefix
     from .lf1_p0 import digest
-    need(digest(plan_sha256),'WP2 plan digest')
+    need(digest(plan_sha256) and type(horizon) is int and horizon in (1,10),'WP2/WP3 plan scope')
     out=_exclusive_directory(Path(out))
-    for i in range(8):
+    for i in range(2 if horizon==1 else 8):
         slot=_exclusive_directory(out/('%02d'%i))
-        journal=WP2OperationJournal(_exclusive_directory(slot/'operations'),plan_sha256,i)
+        journal=WP2OperationJournal(_exclusive_directory(slot/'operations'),plan_sha256,i,horizon=horizon)
         raw=step(i,journal)
-        cap=WP2_PACKET_CAPS[int(i%4==3)]
+        cap=WP2_PACKET_CAPS[int(horizon==10 and i%4==3)]
         receipt=write_packet(slot/'packet.leaf',raw,cap)
         write_packet(slot/'receipt.json',canon(receipt),4096)
-        ops=read_wp2_operations(slot/'operations',plan_sha256,i)
+        ops=read_wp2_operations(slot/'operations',plan_sha256,i,horizon=horizon)
         report=validate(i,read_packet(slot/'packet.leaf',receipt,cap),ops)
         accepted=report['accepted_control'] is True
         write_packet(slot/'decision.json',canon(dict(plan_sha256=plan_sha256,index=i,
             packet=receipt,report_sha256=sha(canon(report)),accepted=accepted)),4096)
         if not accepted:break
-        if i%4==3 and limits is not None:
+        if horizon==10 and i%4==3 and limits is not None:
             review=read_wp2_prefix(out,plan_sha256,validate,limits=limits)
             if not all(row['pass_comparison'] for row in review['matched_comparisons']):break
-    return read_wp2_prefix(out,plan_sha256,validate,limits=limits)
+    return read_wp2_prefix(out,plan_sha256,validate,limits=limits,horizon=horizon)
 
 
 WP2_SEAL='docs/research_rules/LF1_WP2_NATIVE_STATIC_SEAL.json'

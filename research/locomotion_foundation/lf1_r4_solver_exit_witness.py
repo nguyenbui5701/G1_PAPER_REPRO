@@ -242,15 +242,19 @@ def read_one_step_viability(model,requested,applied,q,v,acceleration,packet,*,re
              'WP3 reader input')
     fields=('wide_q_lower','wide_q_upper','wide_v_lower','wide_v_upper',
             'carry_q_lower','carry_q_upper','carry_v_lower','carry_v_upper','reach_lo','reach_hi')
-    need(type(packet) is dict and set(packet)==set(fields)|{'research_carry','applied','projection',
+    supplied=packet is not None
+    if supplied:
+        need(type(packet) is dict and set(packet)==set(fields)|{'research_carry','applied','projection',
          'applied_in_conditional_interval','actual_dynamics_verified','reachability_certified','runtime_authorized'}
          and packet['research_carry']==research_carry and all(packet[k] is False for k in
          ('actual_dynamics_verified','reachability_certified','runtime_authorized')),'WP3 reader inventory')
     same=lambda a,b:isinstance(a,np.ndarray) and a.dtype==b.dtype and a.shape==b.shape and a.tobytes()==b.tobytes()
-    need(same(packet['applied'],applied),'WP3 immutable evaluated target')
-    for k in fields:
-        x=packet[k];need(isinstance(x,np.ndarray) and x.shape==(29,) and x.dtype==np.float64
-                         and np.isfinite(x).all(),'WP3 reader envelope field')
+    if supplied:
+        need(same(packet['applied'],applied),'WP3 immutable evaluated target')
+        for k in fields:
+            x=packet[k];need(isinstance(x,np.ndarray) and x.shape==(29,) and x.dtype==np.float64
+                             and np.isfinite(x).all(),'WP3 reader envelope field')
+    else:packet={k:np.empty(29,np.float64) for k in fields}
     dt=float(np.float32(model['timestep']));need(dt==float(np.float32(.002)),'WP3 reader timestep')
     f=lambda x:Fraction.from_float(float(x))
     for i in range(29):
@@ -261,13 +265,22 @@ def read_one_step_viability(model,requested,applied,q,v,acceleration,packet,*,re
         qh=math.nextafter(x+math.nextafter(dt*vh,math.inf),math.inf)
         cl,ch,cvl,cvh=map(lambda z:float(dtype(z)),(ql,qh,vl,vh))
         expected=(ql,qh,vl,vh,cl,ch,cvl,cvh,min(x,ql,cl),max(x,qh,ch))
-        need(tuple(float(packet[k][i]) for k in fields)==expected,'WP3 independent Euler enclosure')
+        need(all(math.isfinite(t) for t in expected),'WP3 reader finite enclosure')
+        if supplied:need(tuple(float(packet[k][i]) for k in fields)==expected,'WP3 independent Euler enclosure')
+        else:
+            for k,value in zip(fields,expected):packet[k][i]=value
         ev=f(y)+f(dt)*f(z);eq=f(x)+f(dt)*ev
         need(f(vl)<=ev<=f(vh) and f(ql)<=eq<=f(qh),'WP3 exact rational Euler enclosure')
-    read_projection(np,model,requested,q,v,packet['reach_lo'],packet['reach_hi'],
-                    packet['projection'],archived_target=True)
-    p=packet['projection']
-    feasible=bool(np.all(applied>=p['lower']) and np.all(applied<=p['upper']))
+    # Independent raw-only route reconstructs the safety condition without
+    # invoking the producer, so a failed projection can still be replayed.
+    need(model.get('compiled_schema_pass') is True and model.get('actuator_gravity_compensation') is False
+         and len(model['rows'])==29 and len(model['neutral'])==36,'WP3 reader model')
+    if supplied:
+        read_projection(np,model,requested,q,v,packet['reach_lo'],packet['reach_hi'],
+                        packet['projection'],archived_target=True)
+        p=packet['projection']
+        feasible=bool(np.all(applied>=p['lower']) and np.all(applied<=p['upper']))
+    else:feasible=True
     # Independently check the evaluated target itself, not just the proposal:
     # exact rational arithmetic on device-typed gains/limits and hull edges.
     for i,row in enumerate(model['rows']):
@@ -276,10 +289,26 @@ def read_one_step_viability(model,requested,applied,q,v,acceleration,packet,*,re
         if row['actuator_force_limited']:
             alo,ahi=map(lambda x:f(np.float32(x)),row['actuator_force_range'])
             low,high=max(low,alo),min(high,ahi)
-        u=f(applied[i]);guard=f(p['force_rounding_bound'][i])
-        feasible=feasible and low<=gain*(u-f(packet['reach_hi'][i]))-guard and gain*(u-f(packet['reach_lo'][i]))+guard<=high
+        k=float(row['gain'][0])
+        need((row['joint'],row['actuator'],row['qpos'],row['dof'])==(i+1,i,i+7,i+6)
+             and tuple(row['gear'])==(1.,0.,0.,0.,0.) and k>0
+             and tuple(row['gain'])==(k,)+(0.,)*9 and tuple(row['bias'])==(0.,-k)+(0.,)*8
+             and type(row['actuator_force_limited']) is bool,'WP3 reader transmission')
+        jlo,jhi=map(lambda x:float(np.float32(x)),row['joint_range'])
+        clo,chi=map(lambda x:float(np.float32(x)),row['control_range'])
+        neutral=float(np.float32(model['neutral'][7+i]))
+        slo,shi=max(jlo,clo,neutral-.5),min(jhi,chi,neutral+.5)
+        x,y=float(packet['reach_lo'][i]),float(packet['reach_hi'][i])
+        mag=float(gain)*(max(abs(slo),abs(shi))+max(abs(x),abs(y)))
+        need(math.isfinite(mag) and mag<float(np.finfo(np.float32).max)/4,'WP3 reader force arithmetic')
+        unit=math.ldexp(1.,-24)
+        delta=math.nextafter((4*unit/(1-4*unit))*float(gain)*
+                    (max(abs(slo),abs(shi))+max(abs(x),abs(y)))+4*math.ldexp(1.,-126),math.inf)
+        if supplied:need(delta==float(p['force_rounding_bound'][i]),'WP3 independent force guard')
+        u=f(applied[i]);guard=f(delta)
+        feasible=feasible and jlo<=x<=y<=jhi and slo<=float(applied[i])<=shi and low<=gain*(u-f(y))-guard and gain*(u-f(x))+guard<=high
     feasible=bool(feasible)
-    need(packet['applied_in_conditional_interval'] is feasible,'WP3 reader feasibility disposition')
+    if supplied:need(packet['applied_in_conditional_interval'] is feasible,'WP3 reader feasibility disposition')
     observed=None
     if post is not None:
         need(type(post) is dict and set(post)=={'wide_q','wide_v','carry_q','carry_v'},'WP3 post inventory')
@@ -1104,13 +1133,15 @@ def decode_wp2_packet(raw,*,batch=False):
     return root
 
 
-def reconcile_wp2_packet(raw,operations,inputs,limits,metadata,control_index):
+def reconcile_wp2_packet(raw,operations,inputs,limits,metadata,control_index,*,horizon=10,candidate_target=None):
     """Independent packet and journal reconciliation on exact archived starts.
     Diagnostic acceptance is separate from global science and authorization."""
-    need(type(control_index) is int and 0<=control_index<8,'WP2 control index')
-    record=decode_wp2_packet(raw,batch=control_index%4==3)
-    mode='M1' if control_index<4 else 'M2'
-    lanes=(4,5,7) if control_index%4==3 else ((4,5,7)[control_index%4],)
+    need(type(horizon) is int and horizon in (1,10) and (candidate_target is not None)==(horizon==1),'WP2/WP3 reconcile scope')
+    one=horizon==1
+    need(type(control_index) is int and 0<=control_index<(2 if one else 8),'WP2 control index')
+    record=decode_wp2_packet(raw,batch=not one and control_index%4==3)
+    mode='M1' if control_index<(1 if one else 4) else 'M2'
+    lanes=(4,) if one else (4,5,7) if control_index%4==3 else ((4,5,7)[control_index%4],)
     need(operations['control_index']==control_index and operations['lanes']==len(lanes)
          and operations['pending'] is None and operations['host_forwards']==int(record['forwards'])
          and operations['host_integrations']==int(record['integrations']),'WP2 packet operation reconciliation')
@@ -1123,7 +1154,7 @@ def reconcile_wp2_packet(raw,operations,inputs,limits,metadata,control_index):
         rows=[row for row in inputs['selected_rows'] if (row['lane'],row['index'])==(lane,0)]
         need(len(rows)==1,'WP2 archived row inventory')
         reports.append(read_wp2_control(record,rows[0],lane,0,start,inputs['model'],limits,metadata,
-                      research_carry=mode,research_cap=12,research_lane=i if batch else None))
+                      research_carry=mode,research_cap=12,research_lane=i if batch else None,horizon=horizon,candidate_target=candidate_target))
     # The tolerance is an immutable device model option, not a parameter
     # that a packet is allowed to choose to satisfy its own gradient gate.
     frozen=np.asarray(inputs['identity']['model_copy']['options']['tolerance'],np.float32)
@@ -1159,7 +1190,7 @@ def reconcile_wp2_packet(raw,operations,inputs,limits,metadata,control_index):
                     runtime_authorized=False)
     need(operations['operation_sequence_complete'] is True,'WP2 complete operation sequence')
     solves=[s for report in reports for s in report['solver_reports']]
-    need(len(solves)==11*len(lanes) and all(s.get('measurement_valid') is True for s in solves),
+    need(len(solves)==(horizon+1)*len(lanes) and all(s.get('measurement_valid') is True for s in solves),
          'WP2 valid solve inventory')
     need(sum(s['attempts'] for s in solves)==operations['solver_attempts']
          and sum(s['positive_trials'] for s in solves)==operations['positive_trials'],
@@ -1169,7 +1200,7 @@ def reconcile_wp2_packet(raw,operations,inputs,limits,metadata,control_index):
         accepted=accepted and all(report[k] is True for k in ('measurement_valid','decision_agreement',
             'frozen_gradient_comparison','frozen_returned_balance_comparison','physical_reconstruction_evaluated',
             'forward_state_identity','endpoint_state_identity'))
-        accepted=accepted and report['physical_reconstruction_samples']==11 and report['post_euler_joint_excess_max']==0
+        accepted=accepted and report['physical_reconstruction_samples']==horizon+1 and report['post_euler_joint_excess_max']==0
         accepted=accepted and all(report[k]<=limits['euler_abs'] for k in ('velocity_rounding_residual_max',
             'translational_joint_rounding_residual_max','quaternion_rounding_residual_max'))
         # Proposed reuse of the existing quaternion norm bound for every
@@ -1187,7 +1218,7 @@ def reconcile_wp2_packet(raw,operations,inputs,limits,metadata,control_index):
                 stage=0,reports=reports,scientific_acceptance=False,runtime_authorized=False)
 
 
-def read_wp2_prefix(out,plan_sha256,validate,*,limits=None):
+def read_wp2_prefix(out,plan_sha256,validate,*,limits=None,horizon=10):
     """Read eight ordered control reservations; retain unknown completion.
     The caller binds exact archive/model references in validate(index,raw,ops)."""
     from pathlib import Path
@@ -1197,6 +1228,8 @@ def read_wp2_prefix(out,plan_sha256,validate,*,limits=None):
     from .lf1_p0 import digest
     out=Path(out)
     need(out.is_dir() and not out.is_symlink() and digest(plan_sha256),'WP2 prefix scope')
+    need(type(horizon) is int and horizon in (1,10),'WP2/WP3 prefix horizon')
+    one=horizon==1
     names={p.name for p in out.iterdir()}
     completed=[];pending=None;scalar_packets={};matched=[];totals={k:0 for k in ('host_forwards','host_integrations','lane_forwards',
                                                    'lane_integrations','solver_attempts','positive_trials')}
@@ -1208,7 +1241,7 @@ def read_wp2_prefix(out,plan_sha256,validate,*,limits=None):
             raw=f.read(4097);need(len(raw)==st.st_size,'WP2 prefix manifest length')
         obj=json.loads(raw);need(canonical(obj)==raw,'WP2 prefix manifest canonical')
         return obj
-    for i in range(8):
+    for i in range(2 if one else 8):
         name='%02d'%i
         if name not in names:break
         names.remove(name);slot=out/name
@@ -1218,14 +1251,14 @@ def read_wp2_prefix(out,plan_sha256,validate,*,limits=None):
         if 'operations' not in inventory:
             need(not inventory,'WP2 control missing operations')
             pending=dict(index=i,reason='RESERVED_NO_OPERATIONS',completion_known=False);break
-        ops=read_wp2_operations(slot/'operations',plan_sha256,i)
+        ops=read_wp2_operations(slot/'operations',plan_sha256,i,horizon=horizon)
         for k in totals:totals[k]+=ops[k]
         if 'receipt.json' not in inventory:
             need('decision.json' not in inventory,'WP2 decision without receipt')
             pending=dict(index=i,reason='NO_PACKET_RECEIPT',operations=ops,completion_known=False);break
         need('packet.leaf' in inventory,'WP2 receipt without packet')
         receipt=read_small(slot/'receipt.json')
-        raw=read_packet(slot/'packet.leaf',receipt,WP2_PACKET_CAPS[int(i%4==3)])
+        raw=read_packet(slot/'packet.leaf',receipt,WP2_PACKET_CAPS[int(not one and i%4==3)])
         report=validate(i,raw,ops)
         expected=dict(plan_sha256=plan_sha256,index=i,packet=receipt,
                       report_sha256=hashlib.sha256(canonical(report)).hexdigest(),
@@ -1235,7 +1268,28 @@ def read_wp2_prefix(out,plan_sha256,validate,*,limits=None):
         need(read_small(slot/'decision.json')==expected,'WP2 independent decision digest')
         completed.append(dict(index=i,accepted=expected['accepted'],packet=receipt))
         if not expected['accepted']:break
-        if limits is not None:
+        if limits is not None and one:
+            packet=decode_wp2_packet(raw)
+            if i==0:scalar_packets[0]=packet
+            else:
+                first=scalar_packets[0]
+                delta={'qpos':0.,'qvel':0.,'force':0.};contact_equal=True
+                for s,y in ((first['prefix'][0]['physics'],packet['prefix'][0]['physics']),
+                            (first['endpoint'],packet['endpoint'])):
+                    for k in ('qpos','qvel'):
+                        x,z=s['contact'][k],y['contact'][k]
+                        need(x.shape==z.shape,'WP3 matched state shape')
+                        delta[k]=max(delta[k],float(np.max(np.abs(x.astype(np.float64)-z.astype(np.float64)))))
+                    for k in ('efc_force','qfrc_constraint','actuator_force','qfrc_actuator'):
+                        x,z=s['trace'][k],y['trace'][k]
+                        need(x.shape==z.shape,'WP3 matched force shape')
+                        delta['force']=max(delta['force'],float(np.max(np.abs(x.astype(np.float64)-z.astype(np.float64)))))
+                    for k in ('geom','active','contact_state','valid','efc_address','dim','efc_type'):
+                        x,z=s['contact'][k],y['contact'][k]
+                        contact_equal=contact_equal and x.shape==z.shape and np.array_equal(x,z)
+                ok=contact_equal and delta['qpos']<=limits['euler_abs'] and delta['qvel']<=limits['euler_abs'] and delta['force']<=limits['force_abs']
+                matched.append(dict(modes=['M1','M2'],lane=4,differences=delta,contact_identity=contact_equal,pass_comparison=ok))
+        if limits is not None and not one:
             packet=decode_wp2_packet(raw,batch=i%4==3)
             if i%4!=3:scalar_packets[i%4]=packet
             else:
@@ -1266,14 +1320,16 @@ def read_wp2_prefix(out,plan_sha256,validate,*,limits=None):
     need(not names,'WP2 prefix noncontiguous or unexpected reservation')
     caps=dict(host_forwards=88,host_integrations=80,lane_forwards=132,lane_integrations=120,
               solver_attempts=1584,positive_trials=9504)
+    if one:caps=dict(host_forwards=4,host_integrations=2,lane_forwards=4,lane_integrations=2,
+                     solver_attempts=48,positive_trials=288)
     need(all(0<=totals[k]<=v for k,v in caps.items()),'WP2 global operation caps')
     return dict(completed=completed,pending=pending,counts=totals,
-                matched_inventory_complete=len(completed)==8 and all(x['accepted'] for x in completed),
-                matched_comparisons=matched,matched_parity_verified=len(matched)==6 and all(x['pass_comparison'] for x in matched),
+                matched_inventory_complete=len(completed)==(2 if one else 8) and all(x['accepted'] for x in completed),
+                matched_comparisons=matched,matched_parity_verified=len(matched)==(1 if one else 6) and all(x['pass_comparison'] for x in matched),
                 retry_allowed=False,scientific_acceptance=False,runtime_authorized=False)
 
 
-def read_wp2_operations(out,plan_sha256,control_index):
+def read_wp2_operations(out,plan_sha256,control_index,*,horizon=10):
     """Independent durable operation prefix reader; does not call the producer.
 
     Unknown completion of a pending BEGIN is intentionally not estimated.
@@ -1284,12 +1340,13 @@ def read_wp2_operations(out,plan_sha256,control_index):
     from .lf1_r3_archive import regular
     from .lf1_p0 import digest
     out=Path(out)
+    need(type(horizon) is int and horizon in (1,10),'WP2/WP3 operation reader horizon')
     need(out.is_dir() and not out.is_symlink() and digest(plan_sha256) and
-         type(control_index) is int and 0<=control_index<8,'WP2 operation reader scope')
-    lanes=3 if control_index in (3,7) else 1
+         type(control_index) is int and 0<=control_index<(2 if horizon==1 else 8),'WP2 operation reader scope')
+    lanes=3 if horizon==10 and control_index in (3,7) else 1
     names={x.name for x in out.iterdir()};pending=None
     nf=ni=attempts=trials=0;forward_counts=[]
-    for seq in range(21):
+    for seq in range(2*horizon+1):
         kind='forward' if seq%2==0 else 'euler'
         for phase in ('BEGIN','END'):
             name='%02d.%s'%(seq,phase.lower())
@@ -1321,17 +1378,26 @@ def read_wp2_operations(out,plan_sha256,control_index):
         else:continue
         break
     need(not names,'WP2 operation noncontiguous or extra events')
-    need(nf<=11 and ni<=10 and attempts<=132*lanes and trials<=792*lanes,'WP2 operation budget')
+    need(nf<=horizon+1 and ni<=horizon and attempts<=12*(horizon+1)*lanes and trials<=72*(horizon+1)*lanes,'WP2 operation budget')
     return dict(control_index=control_index,lanes=lanes,host_forwards=nf,host_integrations=ni,
         lane_forwards=lanes*nf,lane_integrations=lanes*ni,solver_attempts=attempts,positive_trials=trials,
-        forward_counts=forward_counts,pending=pending,actual_completion_known=pending is None,operation_sequence_complete=nf==11 and ni==10,
+        forward_counts=forward_counts,pending=pending,actual_completion_known=pending is None,operation_sequence_complete=nf==horizon+1 and ni==horizon,
         runtime_authorized=False,scientific_acceptance=False,retry_allowed=False)
 
 
-def read_wp2_control(record,row,lane,tick,expected_start,model,limits,metadata,*,research_carry=None,research_cap=3,research_lane=None):
+def read_wp2_control(record,row,lane,tick,expected_start,model,limits,metadata,*,research_carry=None,research_cap=3,research_lane=None,horizon=10,candidate_target=None):
     """Read existing R3 capture schema with WP2 solve receipts, not R3 admission."""
     from .lf1_r4_serial_measurement import serial_measurement
     from .lf1_r4_solver_witness import STEPS
+    need(type(horizon) is int and horizon in (1,STEPS),'WP2/WP3 reader horizon')
+    one=horizon==1
+    need((candidate_target is not None)==one and (not one or (research_lane is None and lane==4 and tick==0
+         and model is not None and limits is not None and research_carry in ('M1','M2'))),'WP3 reader scope')
+    if one:
+        from .lf1_r4_r15_raw_research import f32_json
+        requested=f32_json(np,row['extras']['lf0_target'],(29,))
+        need(isinstance(candidate_target,np.ndarray) and candidate_target.shape==(29,)
+             and candidate_target.dtype==np.float32 and np.isfinite(candidate_target).all(),'WP3 reader target')
     if research_carry is not None:
         need(research_carry in ('M1','M2'),'WP2 carry reader mode')
         need(type(record) is dict and set(record)=={'mode','stage','forwards','integrations','prefix','failed','endpoint'},'WP2 carry inventory')
@@ -1341,23 +1407,24 @@ def read_wp2_control(record,row,lane,tick,expected_start,model,limits,metadata,*
         mode,stage,nf,ni=(integer(k) for k in ('mode','stage','forwards','integrations'))
         need(mode==(1 if research_carry=='M1' else 2),'WP2 carry mode identity')
         prefix=record['prefix'];n=len(prefix)
-        need(type(prefix) is tuple and 0<=n<=STEPS,'WP2 prefix')
+        need(type(prefix) is tuple and 0<=n<=horizon,'WP2 prefix')
         need(type(record['failed']) is dict and type(record['endpoint']) is dict,'WP2 carry payload')
-        expected={0:(STEPS+1,STEPS,STEPS),1:(n+1,n,n),2:(n+1,n+1,n),3:(STEPS+1,STEPS,STEPS),
-                  4:(n+1,n,n),5:(n+1,n+1,n),6:(STEPS+1,STEPS,STEPS)}
-        need(stage in expected and (nf,ni,n)==expected[stage] and (stage not in (1,2,4,5) or n<STEPS),'WP2 carry chronology')
+        expected={0:(horizon+1,horizon,horizon),1:(n+1,n,n),2:(n+1,n+1,n),3:(horizon+1,horizon,horizon),
+                  4:(n+1,n,n),5:(n+1,n+1,n),6:(horizon+1,horizon,horizon)}
+        if one:expected.update({7:(1,0,0),8:(1,1,0)})
+        need(stage in expected and (nf,ni,n)==expected[stage] and (stage not in (1,2,4,5,7,8) or n<horizon),'WP2 carry chronology')
         need(bool(record['failed'])==(stage!=0) and bool(record['endpoint'])==(stage==0),'WP2 carry disposition')
         if stage!=0:
             # Evidence can contain NaN/Inf. Decode the unsigned IEEE payload
             # without relaxing the ordinary finite typed snapshot contract.
             nonfinite=0
-            paths=set();physical_raw={};data_raw={}
+            paths=set();physical_raw={};data_raw={};viability_raw={}
             for key,bits in record['failed'].items():
                 need(type(key) is str and '|' in key,'WP2 failure path')
                 # NumPy byte-order-neutral dtype.str starts with '|', e.g. '|b1'.
                 # Split at the path separator, not at the dtype's byte-order marker.
                 path,_,typestr=key.partition('|')
-                need(path.startswith(("['solver']", "['data']", "['physical']")) and path not in paths,'WP2 failure identity')
+                need(path.startswith(("['solver']", "['data']", "['physical']", "['viability']")) and path not in paths,'WP2 failure identity')
                 paths.add(path)
                 try:dt=np.dtype(typestr)
                 except (TypeError,ValueError) as exc:raise ValueError('WP2 failure dtype') from exc
@@ -1369,6 +1436,9 @@ def read_wp2_control(record,row,lane,tick,expected_start,model,limits,metadata,*
                     physical_raw[path]=bits.view(dt) if dt.kind=='f' else bits
                 if path.startswith("['data']"):
                     data_raw[path]=bits.view(dt) if dt.kind=='f' else bits
+                if path.startswith("['viability']"):
+                    viability_raw[path]=bits.view(dt) if dt.kind=='f' else bits
+            need(bool(viability_raw)==(one and stage==8),'WP3 failed post evidence')
             need(any(p.startswith("['solver']") for p in paths) and
                  any(p.startswith("['data']") for p in paths),'WP2 failure inventory')
             need(bool(physical_raw)==(stage in (4,6)),'WP2 physical failure inventory')
@@ -1426,9 +1496,28 @@ def read_wp2_control(record,row,lane,tick,expected_start,model,limits,metadata,*
                 # Invalid contact measurement is a distinct adverse outcome;
                 # this branch does not independently prove its causal origin.
                 need(replayed or invalid_contact,'WP2 independent physical STOP not reproduced')
+            if one and stage in (7,8):
+                try:
+                    q=expected_start['qpos'][7:];v=expected_start['qvel'][6:]
+                    acc=data_raw["['data'].qacc"][6:]
+                    u=data_raw["['data'].ctrl"]
+                    need(u.tobytes()==candidate_target.tobytes(),'WP3 failed target identity')
+                    post=None if stage==7 else {k:viability_raw["['viability']['"+k+"']"]
+                        for k in ('wide_q','wide_v','carry_q','carry_v')}
+                    if stage==7:
+                        need(data_raw["['data'].qpos"].tobytes()==expected_start['qpos'].tobytes() and
+                             data_raw["['data'].qvel"].tobytes()==expected_start['qvel'].tobytes(),'WP3 failed start identity')
+                    else:
+                        need(post['wide_q'].tobytes()==data_raw["['data'].qpos"][7:].tobytes() and
+                             post['wide_v'].tobytes()==data_raw["['data'].qvel"][6:].tobytes(),'WP3 failed wide post identity')
+                    check=read_one_step_viability(model,requested,u,q,v,acc,None,research_carry=research_carry,post=post)
+                    replayed=not check['applied_in_conditional_interval'] if stage==7 else not check['conditional_step_accepted']
+                except (ValueError,FloatingPointError,OverflowError):
+                    # A reader failure is not a reproduced physical violation.
+                    replayed=None
             return dict(measurement_valid=False,operation_complete=False,accepted_control=False,
                 independent_physical_stop_replayed=replayed,contact_measurement_invalid=invalid_contact,
-                physical_screen_stop=stage in (4,5,6),physical_safety_qualified=False,
+                physical_screen_stop=stage in (4,5,6,7,8),physical_safety_qualified=False,
                 stage=stage,completed_forwards=nf,completed_integrations=ni,
                 failure_leaf_count=len(paths),failure_nonfinite_count=nonfinite,
                 scientific_acceptance=False,runtime_authorized=False)
@@ -1478,9 +1567,15 @@ def read_wp2_control(record,row,lane,tick,expected_start,model,limits,metadata,*
             if target is None:target=ctrl
             need(same(target,ctrl),'WP2 constant target')
             if model is not None:
-                need(same(archived_target,ctrl),'WP2 archived target identity')
+                need(same(candidate_target if one else archived_target,ctrl),'WP2/WP3 target identity')
                 qwide=arr(p['wide_post_qpos'],(36,),np.float64)
                 need(same(qwide.astype(dtype),prev['qpos']),'WP2 wide-to-carry identity')
+                if one:
+                    vwide=arr(p['wide_post_qvel'],(35,),np.float64)
+                    check=read_one_step_viability(model,requested,ctrl,t['pre_qpos'][7:],t['pre_qvel'][6:],
+                        t['qacc'][6:],None,research_carry=research_carry,
+                        post=dict(wide_q=qwide[7:],wide_v=vwide[6:],carry_q=prev['qpos'][7:],carry_v=prev['qvel'][6:]))
+                    need(check['conditional_step_accepted'],'WP3 independent same-solve viability')
                 for qpost in (qwide[7:],prev['qpos'][7:].astype(np.float64)):
                     post_joint_excess.append(float(np.maximum(np.maximum(joint_bounds[:,0]-qpost,qpost-joint_bounds[:,1]),0.).max()))
             mass=p['mass'];need(same(mass,p['raw_mass']),'WP2 raw/full dense mass')
