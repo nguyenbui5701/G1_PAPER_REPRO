@@ -220,7 +220,7 @@ def evaluated_descent_candidate(p, acc, direction, points, selected):
                 candidate=candidate,additional_native_evaluations=0,runtime_authorized=False,scientific_acceptance=False)
 
 
-def solve_reference(p, start, *, step_cap=64, trial_cap=60):
+def solve_reference(p, start, *, step_cap=64, trial_cap=60, trace_metrics=False):
     """Bounded FP64 offline Newton/backtracking; never a production threshold.
 
     Defaults preserve the historical reference. Explicit smaller caps enable
@@ -228,10 +228,11 @@ def solve_reference(p, start, *, step_cap=64, trial_cap=60):
     """
     need(type(step_cap) is int and 1<=step_cap<=64 and type(trial_cap) is int
          and 1<=trial_cap<=60,'offline reference budget')
+    need(type(trace_metrics) is bool,'offline reference trace flag')
     a=np.asarray(start,dtype=np.float64).copy()
     # Internal numerical stopping rule for this reference only. No LF1 gate.
     target=1e-10*max(1.,float(np.linalg.norm(p['fs'])))
-    accepted=0;reason='ITERATION_CAP';history=[];point_counts=[]
+    accepted=0;reason='ITERATION_CAP';history=[];point_counts=[];trajectory=[]
     for _ in range(step_cap):
         e=reference_eval(p,a);g=e['gradient'];history.append(e['objective'])
         if np.linalg.norm(g)<=target:reason='REFERENCE_GRADIENT_TARGET';break
@@ -247,6 +248,10 @@ def solve_reference(p, start, *, step_cap=64, trial_cap=60):
             alpha*=.5
         point_counts.append(n)
         if not moved:break
+        if trace_metrics:
+            trajectory.append(dict(iteration=accepted,objective=trial['objective'],
+                gradient_norm=float(np.linalg.norm(trial['gradient'])),
+                force_residual_max=float(np.max(np.abs(trial['gradient']))),points=n))
     e=reference_eval(p,a)
     # Real-arithmetic strong convexity bound, evaluated numerically (not interval certified).
     gap=float(e['gradient']@e['gradient'])/(2*p['lambda_min'])
@@ -254,7 +259,10 @@ def solve_reference(p, start, *, step_cap=64, trial_cap=60):
                 reference_gradient_target=target,gradient_norm=float(np.linalg.norm(e['gradient'])),
                 objective_gap_upper_estimate=gap,objective_history=history,
                 reference_only=True,interval_certified=False,runtime_authorized=False)
-    if (step_cap,trial_cap)!=(64,60):result['line_search_points']=point_counts
+    if (step_cap,trial_cap)!=(64,60) or trace_metrics:result['line_search_points']=point_counts
+    if trace_metrics:
+        result.update(trajectory=trajectory,
+                      final_gradient_target_reached=result['gradient_norm']<=target)
     return result
 
 

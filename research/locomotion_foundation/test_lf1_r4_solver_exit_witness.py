@@ -212,5 +212,24 @@ class SolverExitHeldTest(unittest.TestCase):
         np.testing.assert_array_equal(old['acceleration'],bounded['acceleration'])
         self.assertNotIn('line_search_points',old)
         self.assertEqual(bounded['line_search_points'],[2])
+        self.assertNotIn('trajectory',bounded)
+        from unittest.mock import patch
+        with patch.object(w,'reference_eval',wraps=w.reference_eval) as measured:
+            cap=w.solve_reference(p,x,step_cap=1,trial_cap=6)
+            count=measured.call_count
+            measured.reset_mock()
+            traced=w.solve_reference(p,x,step_cap=1,trial_cap=6,trace_metrics=True)
+            self.assertEqual(measured.call_count,count)
+        np.testing.assert_array_equal(cap['acceleration'],traced['acceleration'])
+        self.assertEqual(traced['stop_reason'],'ITERATION_CAP')
+        self.assertTrue(traced['final_gradient_target_reached'])
+        self.assertEqual(traced['line_search_points'],[2])
+        self.assertEqual(traced['trajectory'],[dict(iteration=1,objective=0.,gradient_norm=0.,
+                                                   force_residual_max=0.,points=2)])
+        stationary=w.solve_reference(p,traced['acceleration'],trace_metrics=True)
+        self.assertEqual(stationary['trajectory'],[])
+        self.assertEqual(stationary['line_search_points'],[])
+        self.assertTrue(stationary['final_gradient_target_reached'])
+        with self.assertRaises(ValueError):w.solve_reference(p,x,trace_metrics=1)
         for steps,trials in ((0,6),(65,6),(3,0),(3,61),(True,6)):
             with self.assertRaises(ValueError):w.solve_reference(p,x,step_cap=steps,trial_cap=trials)
