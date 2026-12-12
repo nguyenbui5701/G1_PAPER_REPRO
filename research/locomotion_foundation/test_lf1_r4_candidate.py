@@ -454,5 +454,60 @@ class R4CandidateTest(unittest.TestCase):
                             self.assertEqual(np.asarray(x).tobytes(),np.asarray(y).tobytes())
                         wrong=out.replace(qpos=out.qpos.astype(j.float64 if mode=='M1' else j.float32))
                         with self.assertRaises(ValueError):serializer.from_bytes(wrong,raw)
+            # Whole-batch gate: lane 1 alone fails; no Euler dispatch may
+            # occur for either lane after that forward. Use mock callbacks.
+            for mode,dtype in (('M1',j.float32),('M2',j.float64)):
+                z=lambda n,d=j.float64:j.zeros(n,dtype=d)
+                single=Carry(z(36,dtype).at[3].set(1.),z(35,dtype),z(29,j.float32),
+                    z(35),z(35),z(96),z(35),j.eye(35,dtype=j.float32),z(35,j.float32),
+                    z(35,j.float32),z((96,35),j.float32),z(96,j.float32),j.asarray(0.,j.float32),
+                    z(35,j.float32),z(29,j.float32),z(96,j.int32))
+                initial=jax.tree_util.tree_map(lambda x:j.stack((x,x)),single)
+                target=j.stack((z(29,j.float32),j.ones(29,j.float32)))
+                for bf,be,wanted in ((None,None,(0,11,10,10)),(1,None,(1,1,0,0)),
+                        (4,None,(1,4,3,3)),(11,None,(3,11,10,10)),(None,3,(2,3,3,2))):
+                    calls=[0,0]
+                    def f(m,d):
+                        calls[0]+=1
+                        ok=~((d.ctrl[0]==1)&(calls[0]==bf))
+                        a=j.ones(35,j.float64)
+                        return d.replace(qacc=a,qacc_warmstart=a),dict(
+                            solver_niter=j.asarray(1,j.int32),prev_cost=j.asarray(1.,j.float64),
+                            scaled_improvement=j.asarray(1.,j.float64),gradient_stop=ok,
+                            scaled_gradient=j.where(ok,j.asarray(0.,j.float64),j.asarray(1.,j.float64)),
+                            tolerance=j.asarray(1e-8,j.float32)),{},dict(
+                            termination=j.where(ok,1,2).astype(j.int32),status=j.asarray(1,j.int32))
+                    def e(m,d):
+                        calls[1]+=1;v=d.qvel+d.qacc*m.opt.timestep
+                        q=d.qpos.at[:3].add(v[:3]*m.opt.timestep).at[7:].add(v[6:]*m.opt.timestep)
+                        q=q.at[3:7].set(solver.math.quat_integrate(d.qpos[3:7],v[3:6],m.opt.timestep))
+                        q=q.at[0].set(j.where((d.ctrl[0]==1)&(calls[1]==be),j.nan,q[0]))
+                        return d.replace(qpos=q,qvel=v)
+                    out,packet=wp2_control_capture(jax,j,f,e,lambda m,d:d.qM,
+                        lambda d:{'qpos':d.qpos},lambda d:{},cm,initial,target,
+                        research_carry=mode,research_batch=True)
+                    actual=(int(packet['stage']),int(packet['forwards']),int(packet['integrations']),len(packet['prefix']))
+                    self.assertEqual(actual,wanted);self.assertEqual(calls,list(wanted[1:3]))
+                    self.assertEqual(out is initial,bool(wanted[0]))
+                    host=jax.tree_util.tree_map(np.asarray,packet)
+                    if wanted[0]:
+                        report=read_wp2_control(host,None,0,0,None,None,None,None,research_carry=mode)
+                        self.assertFalse(report['accepted_control'])
+                        self.assertGreater(report['failure_leaf_count'],0)
+                        self.assertEqual(report['failure_nonfinite_count'],int(be is not None))
+                        raw=TypedLeafSerializer(jax,np,4*1024*1024).to_bytes(host)
+                        restored=TypedLeafSerializer(jax,np,4*1024*1024).from_bytes(host,raw)
+                        self.assertEqual(restored['failed'].keys(),host['failed'].keys())
+                        for k,x in host['failed'].items():self.assertEqual(x.tobytes(),restored['failed'][k].tobytes())
+                    else:
+                        start={'qpos':np.asarray(initial.qpos),'qvel':np.asarray(initial.qvel)}
+                        with patch('research.locomotion_foundation.lf1_r4_solver_exit_witness.read_wp2_solve',
+                                return_value=dict(measurement_valid=True,decision_agreement=True,frozen_gradient_comparison=True)):
+                            for lane in (0,1):
+                                report=read_wp2_control(host,None,lane,0,start,None,None,None,research_carry=mode,research_lane=lane)
+                                self.assertTrue(report['measurement_valid'])
+                                self.assertFalse(report['accepted_control'])
+                            with self.assertRaises(ValueError):
+                                read_wp2_control(host,None,2,0,start,None,None,None,research_carry=mode,research_lane=2)
         self.assertIs(solver._linesearch,original)
         self.assertEqual(jax.config.x64_enabled,original_x64)

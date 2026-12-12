@@ -604,7 +604,7 @@ def read_wp2_solve(raw,mass,trace,*,research_cap=3,research_wide=False):
     return result
 
 
-def read_wp2_control(record,row,lane,tick,expected_start,model,limits,metadata,*,research_carry=None,research_cap=3):
+def read_wp2_control(record,row,lane,tick,expected_start,model,limits,metadata,*,research_carry=None,research_cap=3,research_lane=None):
     """Read existing R3 capture schema with WP2 solve receipts, not R3 admission."""
     from .lf1_r4_serial_measurement import serial_measurement
     from .lf1_r4_solver_witness import STEPS
@@ -623,10 +623,42 @@ def read_wp2_control(record,row,lane,tick,expected_start,model,limits,metadata,*
         need(stage in expected and (nf,ni,n)==expected[stage] and (stage not in (1,2) or n<STEPS),'WP2 carry chronology')
         need(bool(record['failed'])==(stage!=0) and bool(record['endpoint'])==(stage==0),'WP2 carry disposition')
         if stage!=0:
-            # An incomplete prefix is never an accepted physical transition.
+            # Evidence can contain NaN/Inf. Decode the unsigned IEEE payload
+            # without relaxing the ordinary finite typed snapshot contract.
+            nonfinite=0
+            paths=set()
+            for key,bits in record['failed'].items():
+                need(type(key) is str and '|' in key,'WP2 failure path')
+                path,typestr=key.rsplit('|',1)
+                need(path.startswith(("['solver']", "['data']")) and path not in paths,'WP2 failure identity')
+                paths.add(path)
+                dt=np.dtype(typestr)
+                need(dt.str==typestr and dt.kind in 'biuf' and isinstance(bits,np.ndarray),'WP2 failure dtype')
+                expected=np.dtype('u'+str(dt.itemsize)) if dt.kind=='f' else dt
+                need(bits.dtype==expected,'WP2 failure payload')
+                if dt.kind=='f':nonfinite+=int(np.count_nonzero(~np.isfinite(bits.view(dt))))
+            need(any(p.startswith("['solver']") for p in paths) and
+                 any(p.startswith("['data']") for p in paths),'WP2 failure inventory')
             return dict(measurement_valid=False,operation_complete=False,accepted_control=False,
                 stage=stage,completed_forwards=nf,completed_integrations=ni,
+                failure_leaf_count=len(paths),failure_nonfinite_count=nonfinite,
                 scientific_acceptance=False,runtime_authorized=False)
+        if research_lane is not None:
+            # One explicit lane of a complete all-lane host control receipt.
+            # Shared counters are batch-call counts, never per-lane dispatch.
+            q=expected_start['qpos']
+            need(isinstance(q,np.ndarray) and q.ndim==2 and q.shape[1]==36 and
+                 1<=q.shape[0]<=16 and type(research_lane) is int and
+                 0<=research_lane<q.shape[0],'WP2 lane scope')
+            batch=q.shape[0]
+            def select(x):
+                if type(x) is dict:return {k:select(v) for k,v in x.items()}
+                need(isinstance(x,np.ndarray) and x.ndim>0 and x.shape[0]==batch,'WP2 batched receipt leaf')
+                return np.asarray(x[research_lane])
+            prefix=tuple(select(item) for item in prefix)
+            expected_start=select(expected_start)
+            record={**record,'endpoint':select(record['endpoint'])}
+        
         dtype=np.float32 if mode==1 else np.float64
         def arr(x,shape,dt):
             need(isinstance(x,np.ndarray) and x.shape==shape and x.dtype==dt and np.isfinite(x).all(),'WP2 carry schema')
@@ -634,6 +666,20 @@ def read_wp2_control(record,row,lane,tick,expected_start,model,limits,metadata,*
         def same(a,b):return a.dtype==b.dtype and a.shape==b.shape and a.tobytes()==b.tobytes()
         prev={k:arr(expected_start[k],(36 if k=='qpos' else 35,),dtype) for k in ('qpos','qvel')}
         reports=[];residual=[];position_residual=[];quat_norm_error=[];quat_residual=[]
+        need((model is None)==(limits is None),'WP2 physical reference scope')
+        physical_errors=[]
+        def check_physical(p,contact,q,v,t):
+            if model is None:return
+            from .qualification_reader import replay_physical_sample
+            # Identity before the existing mathematical reconstruction.
+            # No FP32 downcast to make a mixed-precision sample pass.
+            for key,value in (('qpos',q[7:]),('qvel',v[6:]),('ctrl',t['ctrl']),
+                              ('actuator_force',t['actuator_force']),
+                              ('joint_applied_force',t['qfrc_actuator'][6:]),
+                              ('contact_geom',contact['geom']),('contact_dist',contact['dist']),
+                              ('contact_margin',contact['margin'])):
+                need(same(p[key],value),'WP2 physical sample identity '+key)
+            physical_errors.append(float(replay_physical_sample(np,{k:x.tolist() for k,x in p.items()},model,limits)))
         dt=float(np.float32(.002));target=None
         for item in prefix:
             need(type(item) is dict and set(item)=={'physics','solver'},'WP2 carry row')
@@ -648,6 +694,7 @@ def read_wp2_control(record,row,lane,tick,expected_start,model,limits,metadata,*
             mass=p['mass'];need(same(mass,p['raw_mass']),'WP2 raw/full dense mass')
             rep=read_wp2_solve(item['solver'],mass,t,research_cap=research_cap,research_wide=True)
             reports.append(rep)
+            check_physical(p['physical'],p['contact'],t['pre_qpos'],t['pre_qvel'],t)
             a=arr(t['qacc'],(35,),np.float64)
             v=t['pre_qvel'].astype(np.float64)+dt*a
             q=t['pre_qpos'].astype(np.float64)
@@ -669,12 +716,14 @@ def read_wp2_control(record,row,lane,tick,expected_start,model,limits,metadata,*
             quat_residual.append(float(np.max(np.abs(actual_quat-expected_quat.astype(np.float64)))))
             quat_norm_error.append(abs(float(np.linalg.norm(actual_quat))-1.))
         end=record['endpoint']
-        need(type(end) is dict and set(end)=={'solver','mass','trace','qpos','qvel','physical'},'WP2 endpoint inventory')
+        need(type(end) is dict and set(end)=={'solver','mass','trace','qpos','qvel','physical','contact'},'WP2 endpoint inventory')
         endpoint_delta={}
         for k,dim in (('qpos',36),('qvel',35)):
             a=arr(end[k],(dim,),dtype)
             endpoint_delta[k]=float(np.max(np.abs(a.astype(np.float64)-prev[k].astype(np.float64))))
         reports.append(read_wp2_solve(end['solver'],end['mass'],end['trace'],research_cap=research_cap,research_wide=True))
+        need(same(arr(end['trace']['ctrl'],(29,),np.float32),target),'WP2 endpoint target identity')
+        check_physical(end['physical'],end['contact'],end['qpos'],end['qvel'],end['trace'])
         valid=all(x['measurement_valid'] for x in reports)
         agreement=all(x['decision_agreement'] for x in reports)
         comparison=all(x.get('frozen_gradient_comparison',False) for x in reports)
@@ -684,6 +733,8 @@ def read_wp2_control(record,row,lane,tick,expected_start,model,limits,metadata,*
             translational_joint_rounding_residual_max=max(position_residual),quaternion_norm_error_max=max(quat_norm_error),
             quaternion_rounding_residual_max=max(quat_residual),
             endpoint_view_difference=endpoint_delta,completed_forwards=nf,completed_integrations=ni,
+            physical_reconstruction_evaluated=bool(physical_errors),physical_reconstruction_samples=len(physical_errors),
+            physical_reconstruction_max=max(physical_errors) if physical_errors else None,
             physical_safety_qualified=False,quaternion_reference_evaluated=True,full_quaternion_reference_verified=False,
             scientific_acceptance=False,runtime_authorized=False,production_authorized=False)
     need(type(record) is dict and set(record)=={'physics','solver','endpoint_solver','endpoint_mass','endpoint_trace'},'WP2 control inventory')

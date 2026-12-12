@@ -479,8 +479,8 @@ def bind_wp2_forward(solver,forward,adapter_raw,solver_raw,forward_raw,jax,jp,or
     return fs['forward_with_witness']
 
 
-def wp2_control_capture(jax,jp,forward,euler,full_m,sample,contact_sample,model,initial,target,*,research_carry):
-    """Held scalar host qualification; no worker, JIT/vmap dispatch or admission.
+def wp2_control_capture(jax,jp,forward,euler,full_m,sample,contact_sample,model,initial,target,*,research_carry,research_batch=False,interface_only=False):
+    """Held host qualification; optional whole-batch gate, no worker or admission.
 
     R3 capture is immutable. Reuse its receipt and physical capture primitives,
     but stop before Euler on an invalid solve. The caller binds pinned callbacks.
@@ -499,15 +499,70 @@ def wp2_control_capture(jax,jp,forward,euler,full_m,sample,contact_sample,model,
     for k in coupled+('qpos','qvel','ctrl'):
         dtype=jp.float64 if k in coupled else jp.float32 if k=='ctrl' else physical_dtype
         need(getattr(initial,k).dtype==dtype,'WP2 initial carry dtype '+k)
-    need(target.dtype==jp.float32 and target.shape==initial.ctrl.shape==(29,),'WP2 target schema')
+    need(type(research_batch) is bool and type(interface_only) is bool,'WP2 batch/interface scope')
+    if interface_only:
+        # Bind the actual private pinned forward and its original Euler/mass
+        # functions before any abstract trace. No numerical execution here.
+        scope=getattr(forward,'__globals__',{})
+        need(getattr(forward,'__name__','')=='forward_with_witness' and
+             scope.get('euler') is euler and scope.get('solver') is not None and
+             scope['solver'].support.full_m is full_m,'WP2 pinned interface identity')
+        need((model.nq,model.nv,model.nu,model.na)==(36,35,29,0),'WP2 interface model shape')
+    shape=initial.ctrl.shape
+    need(target.dtype==jp.float32 and target.shape==shape and
+         (len(shape)==2 and shape[1]==29 and 1<=shape[0]<=16 if research_batch else shape==(29,)),
+         'WP2 target schema')
+    if research_batch:
+        # Map only dynamics callbacks, never the fail-closed host coordinator.
+        f,e,mass_fn,sample_fn,contact_fn=forward,euler,full_m,sample,contact_sample
+        forward=lambda m,d:jax.vmap(lambda x:f(m,x))(d)
+        euler=lambda m,d:jax.vmap(lambda x:e(m,x))(d)
+        full_m=lambda m,d:jax.vmap(lambda x:mass_fn(m,x))(d)
+        sample=jax.vmap(sample_fn);contact_sample=jax.vmap(contact_fn)
     leaves,structure=jax.tree_util.tree_flatten(initial)
     schema=lambda xs:tuple((x.shape,x.dtype,getattr(x,'weak_type',False)) for x in xs)
     template=schema(leaves)
+    if interface_only:
+        # Compare the *entire* Data PyTree, not only the six known leaves.
+        # Reject unexpected precision promotion rather than silently casting
+        # cached dynamics, contact, force or sensor arrays.
+        forward_shape=jax.eval_shape(lambda d:forward(model,d.replace(ctrl=target)),initial)[0]
+        def step_shape(d):
+            w=d.replace(qpos=d.qpos.astype(jp.float64),qvel=d.qvel.astype(jp.float64))
+            out=euler(model,w)
+            need(out.qpos.dtype==out.qvel.dtype==jp.float64,'WP2 interface Euler precision')
+            return out.replace(qpos=out.qpos.astype(physical_dtype),qvel=out.qvel.astype(physical_dtype))
+        post_shape=jax.eval_shape(step_shape,forward_shape)
+        original_paths,_=jax.tree_util.tree_flatten_with_path(initial)
+        expected={jax.tree_util.keystr(p):(tuple(x.shape),str(x.dtype),bool(getattr(x,'weak_type',False)))
+                  for p,x in original_paths}
+        differences={}
+        for label,data in (('forward',forward_shape),('post',post_shape)):
+            paths,st=jax.tree_util.tree_flatten_with_path(data)
+            actual={jax.tree_util.keystr(p):(tuple(x.shape),str(x.dtype),bool(getattr(x,'weak_type',False))) for p,x in paths}
+            differences[label]=[dict(path=k,initial=expected.get(k),observed=actual.get(k))
+                                for k in sorted(set(expected)|set(actual)) if expected.get(k)!=actual.get(k)]
+            if st!=structure:differences[label].append(dict(path='<treedef>',initial=str(structure),observed=str(st)))
+        return initial,dict(interface_only=True,leaf_count=len(expected),differences=differences,
+            fixed_schema=not any(differences.values()),actual_forward_calls=0,actual_integrations=0,
+            scientific_acceptance=False,runtime_authorized=False)
     def valid_tree(data):
         xs,st=jax.tree_util.tree_flatten(data)
         return st==structure and schema(xs)==template and all(bool(jax.device_get(jp.all(jp.isfinite(x)))) for x in xs)
     need(valid_tree(initial) and bool(jp.all(jp.isfinite(target))),'WP2 initial carry values')
     prefix=[];forwards=integrations=0
+    def failure(packet,data):
+        # Preserve IEEE payloads even for NaN/Inf, without weakening the finite
+        # snapshot serializer. The path and source dtype are part of each key.
+        import numpy as np
+        pairs,_=jax.tree_util.tree_flatten_with_path(dict(solver=packet,data=data))
+        result={}
+        for path,x in pairs:
+            a=np.asarray(jax.device_get(x))
+            key=jax.tree_util.keystr(path)+'|'+a.dtype.str
+            need(key not in result and a.dtype.kind in 'biuf','WP2 failure leaf')
+            result[key]=a.view(np.dtype('u'+str(a.dtype.itemsize))) if a.dtype.kind=='f' else a.copy()
+        return result
     def receipt(stage,failed=None,endpoint=None):
         return dict(mode=jp.asarray(1 if research_carry=='M1' else 2,jp.int32),
             stage=jp.asarray(stage,jp.int32),forwards=jp.asarray(forwards,jp.int32),
@@ -518,32 +573,33 @@ def wp2_control_capture(jax,jp,forward,euler,full_m,sample,contact_sample,model,
         solved,ex,meta,h=forward(model,data)
         forwards+=1
         packet=dict(exit=pack_exit(jp,ex),metadata=meta,history=h)
-        ok=(bool(h['termination']==1) and bool((h['status']==0)|(h['status']==1))
-            and bool(ex['gradient_stop']) and bool(jp.isfinite(ex['scaled_gradient']))
-            and bool(ex['scaled_gradient']<ex['tolerance']) and valid_tree(solved)
+        ok=(bool(jp.all(h['termination']==1)) and bool(jp.all((h['status']==0)|(h['status']==1)))
+            and bool(jp.all(ex['gradient_stop'])) and bool(jp.all(jp.isfinite(ex['scaled_gradient'])))
+            and bool(jp.all(ex['scaled_gradient']<ex['tolerance'])) and valid_tree(solved)
             and bool(jp.array_equal(solved.qacc,solved.qacc_warmstart))
             and bool(jp.array_equal(solved.ctrl,data.ctrl)))
         return solved,packet,ok
     pre=initial
     for _ in range(STEPS):
         solved,packet,ok=solve(pre.replace(ctrl=target))
-        if not ok:return initial,receipt(1,packet)
+        if not ok:return initial,receipt(1,failure(packet,solved))
         # The only allowed carry rounding is qpos/qvel, once after wide Euler.
         wide=solved.replace(qpos=solved.qpos.astype(jp.float64),qvel=solved.qvel.astype(jp.float64))
         post=euler(model,wide);integrations+=1
         if post.qpos.dtype!=jp.float64 or post.qvel.dtype!=jp.float64:
-            return initial,receipt(2,packet)
+            return initial,receipt(2,failure(packet,post))
         post=post.replace(qpos=post.qpos.astype(physical_dtype),qvel=post.qvel.astype(physical_dtype))
         if not valid_tree(post) or not all(bool(jp.array_equal(getattr(post,k),getattr(solved,k)))
                 for k in coupled+('ctrl',)):
-            return initial,receipt(2,packet)
+            return initial,receipt(2,failure(packet,post))
         mass=full_m(model,solved)
         row=capture_pair(pre,solved,post,mass,sample(solved),jp.asarray)
         row.update(raw_mass=solved.qM,contact=contact_sample(solved))
         prefix.append(dict(physics=row,solver=packet));pre=post
     endpoint,packet,ok=solve(pre)
-    if not ok:return initial,receipt(3,packet)
-    keys=('qacc','qacc_smooth','qfrc_smooth','qfrc_constraint','efc_force','efc_J','efc_aref')
+    if not ok:return initial,receipt(3,failure(packet,endpoint))
+    keys=('qacc','qacc_smooth','qfrc_smooth','qfrc_constraint','efc_force','efc_J','efc_aref',
+          'ctrl','qfrc_actuator','actuator_force')
     view=dict(solver=packet,mass=full_m(model,endpoint),trace={k:getattr(endpoint,k) for k in keys},
-              qpos=endpoint.qpos,qvel=endpoint.qvel,physical=sample(endpoint))
+              qpos=endpoint.qpos,qvel=endpoint.qvel,physical=sample(endpoint),contact=contact_sample(endpoint))
     return pre,receipt(0,endpoint=view)
