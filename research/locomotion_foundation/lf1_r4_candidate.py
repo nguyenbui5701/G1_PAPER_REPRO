@@ -622,3 +622,137 @@ def wp2_control_capture(jax,jp,forward,euler,full_m,sample,contact_sample,model,
     endpoint,packet,ok=solve(pre)
     if not ok:return initial,receipt(3,failure(packet,endpoint))
     return pre,receipt(0,endpoint=endpoint_observation(endpoint,packet))
+
+def wp2_r3_archive(raw, *, root=None):
+    """Read exact consumed R3 archive; classify only canonical slot JSON paths.
+
+    Optional root composes the existing prior metadata bridge, never grants
+    authority. The outer review has no proven original repository path here.
+    """
+    import hashlib,io,json,zipfile
+    need(type(raw) is bytes and len(raw)==144536 and hashlib.sha256(raw).hexdigest()==
+         'd75223faa08a70a937d23a9acd5676b0bbd008a03f6df88000e9a6675a1bc240','WP2 R3 archive identity')
+    members=('outer/independent.review.json','outer/native.log','outer/review.log',
+        'slot/binding.json','slot/claim.json','slot/controls/00.begin','slot/controls/00.leaf',
+        'slot/model.begin','slot/monitor/child_result.json','slot/monitor/dispatch.json',
+        'slot/monitor/resource.jsonl','slot/monitor/worker.log','slot/seed.json',
+        'slot/setup.begin','slot/setup.json','slot/stop.json','slot/warnings.json','slot/worker_once.json')
+    with zipfile.ZipFile(io.BytesIO(raw)) as z:
+        need(sorted(z.namelist())==sorted(members),'WP2 R3 archive inventory')
+        values={name:z.read(name) for name in members}
+    claim=json.loads(values['slot/claim.json']);grant=claim['grant']
+    stop=json.loads(values['slot/stop.json']);review=json.loads(values['outer/independent.review.json'])
+    need(grant['head']=='a1dec3857e040eefe0d37d9728eeb846e008fbdf' and
+         claim['proposal']==grant['plan'] and stop['retry_allowed'] is False and
+         review['retry_allowed'] is False and review['scientific_acceptance'] is False and
+         review['runtime_authorized'] is False and review['actual_completion'] is None,
+         'WP2 R3 consumed disposition')
+    slot=grant['plan']['slot']
+    need(slot=='lf1_r4_historical_r3_c189598d9cefc374ffa3a90f85ebf7bdd8bedffc719890d441aa029ebcee3729',
+         'WP2 R3 canonical slot')
+    packet=values['slot/controls/00.leaf'];pending=stop['prefix']['pending_packet']
+    need(len(packet)==pending['bytes'] and hashlib.sha256(packet).hexdigest()==pending['sha256']
+         and pending['validated'] is False and review['measurement']['accepted'] is False,
+         'WP2 R3 pending evidence')
+    need(hashlib.sha256(values['slot/seed.json']).hexdigest()==grant['seed_receipt_sha256'],
+         'WP2 R3 consumed seed receipt')
+    metadata={'m463_runs/'+slot+'/'+name[5:]:values[name] for name in members
+              if name.startswith('slot/') and name.endswith('.json')}
+    need(len(metadata)==9,'WP2 R3 slot metadata inventory')
+    if root is not None:
+        from pathlib import Path
+        from .lf1_r4_r3_runtime_held import prior_seed_metadata,SEAL,GRANT
+        from .lf1_r3_archive import safe_path
+        from .lf1_p1_chain import read_packet
+        root=Path(root).resolve()
+        prior=prior_seed_metadata(root)
+        for path,size,key in ((SEAL,2018,'seal_sha256'),(GRANT,666,'grant_sha256')):
+            need(path not in metadata,'WP2 R3 marker collision')
+            metadata[path]=read_packet(safe_path(root,path),
+                dict(bytes=size,sha256=grant[key]),8192)
+        need(not set(prior)&set(metadata),'WP2 R3 prior metadata collision')
+        metadata={**prior,**metadata}
+    return dict(metadata=metadata,binding=json.loads(values['slot/binding.json']),
+        setup=json.loads(values['slot/setup.json']),seal_sha256=grant['seal_sha256'],
+        grant_sha256=grant['grant_sha256'],outer_review=values['outer/independent.review.json'],
+        runtime_authorized=False,scientific_acceptance=False)
+
+
+def project_wp2_contact(native_raw, slip_raw):
+    """Private exact-source projection: dtype boundaries only, no global patch.
+
+    R15 measurement and reset sources remain immutable. The conditional zero
+    follows the actual abstract Jacobian contraction dtype, not qvel alone.
+    The slip arithmetic and all original contact predicates stay unchanged.
+    """
+    import ast,hashlib
+    def source(raw,pin,name):
+        need(type(raw) is bytes and hashlib.sha1(
+            b'blob '+str(len(raw)).encode()+b'\0'+raw).hexdigest()==pin,'WP2 contact source pin '+name)
+        s=raw.decode('utf-8')
+        nodes=[n for n in ast.parse(s).body if isinstance(n,ast.FunctionDef) and n.name==name]
+        need(len(nodes)==1,'WP2 contact source inventory '+name)
+        return ast.get_source_segment(s,nodes[0])
+    def substitute(s,old,new):
+        need(s.count(old)==1,'WP2 contact projection anchor')
+        return s.replace(old,new)
+    contact=source(native_raw,'828562c2e20e66f6ad9b57302658d86cb76801a7','mjx_contact_witness')
+    slip=source(slip_raw,'6d1a724e25e0b3260dbb6815c66dbf9c6013ca79','contact_slip_array')
+    contact=substitute(contact,'lambda _:jp.zeros(3,dtype=jp.float32)',
+        'lambda _:jp.zeros(3,dtype=jax.eval_shape(yes,(p,b)).dtype)')
+    slip=substitute(slip,'load.dtype!=jp.float32','load.dtype not in (jp.float32,jp.float64)')
+    slip=substitute(slip,'x.dtype!=jp.float32','x.dtype not in (jp.float32,jp.float64)')
+    compile(contact,'<WP2 contact>','exec');compile(slip,'<WP2 slip>','exec')
+    return contact,slip
+
+
+def bind_wp2_model(api, root, inputs, r3_raw):
+    """Held binding for an already-constructed exact R15 API; no dispatch.
+
+    Reuse existing model-copy, binding-record and dependency verifiers. The
+    original cap 3 stays fixed; cap 12 needs distinct approved model/budget
+    binding. This factory performs no make_data, reset, forward or integration.
+    """
+    from pathlib import Path
+    import numpy as np
+    from . import lf1_r4_diagnostic_binding as b,lf1_r4_diagnostic_runtime as old
+    from . import native_binding as nb,learning_contract as lc,model_binding as mb
+    from .source_inventory import file_witness
+    from .lf1_r4_solver_witness import STEPS
+    root=Path(root).resolve()
+    evidence=wp2_r3_archive(r3_raw)
+    old.inspect_binding(evidence['binding'],inputs)
+    b.compare_effective_binding(inputs['identity'],api)
+    actual=old.binding_record(inputs,api)
+    env=api['env'];model=env.mjx_model
+    need(env.n_substeps==STEPS and env.lf0_raw_trace is True and
+         (model.nq,model.nv,model.nu,model.na)==(36,35,29,0),'WP2 exact model scope')
+    copy=mb.compare_model_copies(np,env.mj_model,model)
+    need(b.canon(copy)==b.canon(inputs['identity']['model_copy']),'WP2 actual model copy')
+    jax,jp,forward,support=(api[k] for k in ('jax','jp','forward','support'))
+    solver=forward.solver
+    package=Path(api['mj'].__file__).resolve().parent
+    old.pinned_mjx_sources(package)
+    for name,pin in mb.SPATIAL_FORCE_PINS.items():
+        need(file_witness(package/'mjx'/'_src'/(name+'.py'),pin)['status']=='MATCH',
+             'WP2 dependency '+name)
+    need(Path(forward.__file__).resolve()==package/'mjx'/'_src'/'forward.py' and
+         Path(solver.__file__).resolve()==package/'mjx'/'_src'/'solver.py' and
+         support is solver.support and Path(support.__file__).resolve()==package/'mjx'/'_src'/'support.py',
+         'WP2 actual module origins')
+    adapter=root/'research'/'locomotion_foundation'/'model_binding.py'
+    live=solver._linesearch
+    need(Path(live.__code__.co_filename).resolve()==adapter.resolve(),'WP2 active adapter origin')
+    projected=bind_wp2_forward(solver,forward,adapter.read_bytes(),Path(solver.__file__).read_bytes(),
+        Path(forward.__file__).read_bytes(),jax,jp,live,research_wide=True,research_cap=3)
+    contact_raw,slip_raw=project_wp2_contact(Path(nb.__file__).read_bytes(),Path(lc.__file__).read_bytes())
+    slip_scope=dict(vars(lc))
+    exec(compile(slip_raw,'<WP2 slip>','exec'),slip_scope)
+    contact_scope=dict(vars(nb),contact_slip_array=slip_scope['contact_slip_array'])
+    exec(compile(contact_raw,'<WP2 contact>','exec'),contact_scope)
+    ids=env.lf0_model_witness['geom_ids']
+    def contact_sample(d):
+        return contact_scope['mjx_contact_witness'](jax,jp,support,model,d,ids,raw_trace=True)
+    return dict(model=model,forward=projected,euler=forward.euler,full_m=support.full_m,
+        sample=env._lf0_physical_sample,contact_sample=contact_sample,binding=actual,
+        setup_reference=evidence['setup'],runtime_authorized=False,scientific_acceptance=False)

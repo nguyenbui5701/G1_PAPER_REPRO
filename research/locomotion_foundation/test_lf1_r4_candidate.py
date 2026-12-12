@@ -568,3 +568,61 @@ class R4CandidateTest(unittest.TestCase):
                                 read_wp2_control(host,None,2,0,start,None,None,None,research_carry=mode,research_lane=2)
         self.assertIs(solver._linesearch,original)
         self.assertEqual(jax.config.x64_enabled,original_x64)
+
+        # Exact historical contact projection; baseline bytes remain immutable.
+        from . import native_binding,learning_contract
+        from .lf1_r4_candidate import project_wp2_contact,wp2_r3_archive
+        native_raw=Path(native_binding.__file__).read_bytes()
+        slip_raw=Path(learning_contract.__file__).read_bytes()
+        contact_src,slip_src=project_wp2_contact(native_raw,slip_raw)
+        for nr,sr in ((native_raw+b' ',slip_raw),(native_raw,slip_raw+b' ')):
+            with self.assertRaises(ValueError):project_wp2_contact(nr,sr)
+        with self.assertRaises(ValueError):wp2_r3_archive(b'')
+        scope=dict(vars(learning_contract))
+        exec(compile(slip_src,'<WP2 slip fixture>','exec'),scope)
+        with enable_x64():
+            active=j.array([[True,False],[True,True]])
+            for ld in (j.float32,j.float64):
+                for vd in (j.float32,j.float64):
+                    for nd in (j.float32,j.float64):
+                        load=j.array([[2.,0.],[1.,3.]],ld)
+                        f=j.array([[[2.,0.,9.],[0.,0.,0.]],[[1.,0.,0.],[3.,0.,0.]]],vd)
+                        args=(active,load,f,j.zeros_like(f),
+                              j.broadcast_to(j.array([0.,0.,1.],nd),f.shape),j.array(True))
+                        result=jax.jit(lambda *x:scope['contact_slip_array'](j,*x,per_foot=True))(*args)
+                        cost,valid,average=result
+                        self.assertTrue(bool(valid))
+                        np.testing.assert_array_equal(np.asarray(average),[2.,2.5])
+                        self.assertEqual(float(cost),4.5)
+                        self.assertEqual(cost.dtype,j.result_type(ld,vd,nd))
+                        if ld==vd==nd==j.float32:
+                            for x,y in zip(result,learning_contract.contact_slip_array(j,*args,per_foot=True)):
+                                self.assertEqual(np.asarray(x).tobytes(),np.asarray(y).tobytes())
+                        else:
+                            with self.assertRaises(ValueError):learning_contract.contact_slip_array(j,*args)
+            cs=dict(vars(native_binding),contact_slip_array=scope['contact_slip_array'])
+            exec(compile(contact_src,'<WP2 contact fixture>','exec'),cs)
+            cm=NS(ngeom=3,opt=NS(cone=0,gravity=j.array([0.,0.,-9.81],j.float32)),
+                body_mass=j.ones(3,j.float32),geom_bodyid=np.array([0,1,2]))
+            c=NS(geom=j.array([[0,1],[0,2]],j.int32),dist=j.array([-.01,.01],j.float32),
+                includemargin=j.zeros(2,j.float32),efc_address=(0,4),dim=(3,3),
+                pos=j.zeros((2,3),j.float32),frame=j.broadcast_to(
+                    j.array([[0.,0.,1.],[1.,0.,0.],[0.,1.,0.]],j.float32),(2,3,3)))
+            sup=NS(contact_force=lambda m,d,i:j.sum(d.efc_force[i*4:i*4+4])[None],
+                jac=lambda m,d,p,body:(j.ones((35,3),j.float32)*body,None))
+            for dt in (j.float32,j.float64):
+                def sample(qvel):
+                    d=NS(contact=c,ncon=2,efc_force=j.ones(8,j.float64),efc_type=j.full((8,),6,j.int32),
+                         efc_J=j.zeros((8,35),j.float32),efc_aref=j.zeros(8,j.float32),
+                         qacc=j.zeros(35,j.float64),qvel=qvel,qpos=j.zeros(36,dt),
+                         ctrl=j.zeros(29,j.float32),time=j.zeros((),j.float32))
+                    return cs['mjx_contact_witness'](jax,j,sup,cm,d,
+                         dict(left_foot=1,right_foot=2,floor=0))
+                w=jax.jit(sample)(j.ones(35,dt))
+                self.assertTrue(bool(w['valid']))
+                self.assertEqual(w['foot_velocity'].dtype,dt)
+                self.assertEqual(w['load'].dtype,j.float64)
+                self.assertEqual(np.asarray(w['active_count']).tolist(),[1,0])
+                self.assertEqual(np.asarray(w['contact_state']).tolist(),[1,0])
+        self.assertEqual(jax.config.x64_enabled,original_x64)
+
