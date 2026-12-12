@@ -972,7 +972,8 @@ def wp2_final_static(root, r3_archive, *, r15_archive=None, abstract_log=None, a
         # The previous exact host run is retained as a prerequisite, never
         # relabeled as a PASS for changed source.
         from contextlib import ExitStack
-        import traceback,warnings
+        import traceback
+        from .lf1_r4_r3_held import WarningWitness
         from . import model_binding as mb
         from .lf1_p1_chain import directory
         accepted='13c8e0a9bd7cacf79935fd5c82dc6bb0e31a146c'
@@ -1068,22 +1069,17 @@ def wp2_final_static(root, r3_archive, *, r15_archive=None, abstract_log=None, a
             with enable_x64():
                 bound=bind_wp2_model(api,root,inputs,raw,research_cap=12)
                 for mode in ('M1','M2'):
-                    trace_warnings=[]
+                    witness=WarningWitness()
                     try:
-                        with warnings.catch_warnings():
-                            warnings.simplefilter('always',FutureWarning)
-                            def record_warning(message,category,filename,lineno,file=None,line=None):
-                                trace_warnings.append(dict(category=category.__name__,
-                                    message=str(message),filename=filename,line=lineno,
-                                    stack=traceback.format_list(traceback.extract_stack(limit=24)[:-1])))
-                            warnings.showwarning=record_warning
+                        with witness:
                             reports[mode]=bound['archived_interface'](template,research_carry=mode)
                     except (ValueError,TypeError,RuntimeError,NotImplementedError) as exc:
                         traceback.print_exc()
                         reports[mode]=dict(fixed_schema=False,error=type(exc).__name__+': '+str(exc)[:4096])
-                    reports[mode]['trace_warnings']=trace_warnings
+                    reports[mode]['warning_witness']=witness.receipt()
                     reports[mode]['precision_warning_free']=not any(
-                        'scatter inputs have incompatible types' in w['message'] for w in trace_warnings)
+                        'scatter inputs have incompatible types' in w['message']
+                        for w in reports[mode]['warning_witness']['warnings'])
                     print('WP2_ABSTRACT_MODE '+b.canon(dict(mode=mode,report=reports[mode])).decode(),flush=True)
             need(not jax.config.x64_enabled,'WP2 x64 scope restored')
         guard()
