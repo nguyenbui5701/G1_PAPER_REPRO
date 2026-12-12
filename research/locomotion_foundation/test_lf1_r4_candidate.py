@@ -79,6 +79,31 @@ class R4CandidateTest(unittest.TestCase):
             huge=acc.copy();huge[0]=-1e6
             with self.assertRaisesRegex(ValueError,'R4 conditional joint hull outside'):
                 one_step_viability(np,m,a,target,q0,v0,huge,research_carry=mode)
+        # The offline fixed-state reference must re-solve each new target.
+        # Synthetic identity mass/zero constraints: no simulator dispatch.
+        from .lf1_r4_solver_exit_witness import reference_target_step
+        orig=np.full(29,.2,np.float32)
+        tau=75.*orig.astype(np.float64);joint=np.clip(tau,-10.,10.)
+        force=np.r_[np.zeros(6),joint];smooth=force.copy();smooth[6]-=1010.
+        mass=np.eye(35,dtype=np.float64)
+        trace=dict(ctrl=orig,qpos=np.zeros(36,np.float32),qvel=np.zeros(35,np.float32),
+            qacc=smooth.copy(),qacc_smooth=smooth.copy(),qfrc_smooth=smooth.copy(),
+            actuator_moment=np.eye(35,dtype=np.float64)[6:],actuator_length=q.copy(),
+            actuator_force=tau,qfrc_actuator=force,efc_J=np.zeros((96,35),np.float64),
+            efc_aref=np.zeros(96,np.float64))
+        witness=dict(efc_D=np.zeros(96,np.float64),efc_frictionloss=np.zeros(96,np.float64),
+            meaninertia=np.asarray(1.,np.float32),tolerance=np.asarray(1e-8,np.float32))
+        metadata=dict(ne=np.asarray(0,np.int32),nf=np.asarray(0,np.int32),
+            cone=np.asarray(0,np.int32),friction_enabled=np.asarray(True,np.bool_))
+        ref=reference_target_step(m,mass,trace,witness,metadata)
+        self.assertTrue(ref['fixed_point_found'])
+        self.assertGreater(len(ref['history']),1)
+        self.assertFalse(ref['history'][0]['gate']['applied_in_conditional_interval'])
+        self.assertTrue(ref['history'][-1]['gate']['applied_in_conditional_interval'])
+        self.assertEqual(ref['actual_candidate_forward_calls']+ref['actual_integrations'],0)
+        np.testing.assert_array_equal(trace['ctrl'],np.full(29,.2,np.float32))
+        with self.assertRaises(ValueError):
+            reference_target_step(m,mass,dict(trace,actuator_moment=np.zeros((29,35),np.float64)),witness,metadata)
         # Separate FP32 products plus subtraction must stay in the force box.
         for edge in (p['motion']['reach_lo'],p['motion']['reach_hi']):
             force=np.float32(75)*p['applied']-np.float32(75)*edge.astype(np.float32)

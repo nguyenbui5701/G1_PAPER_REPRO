@@ -250,7 +250,11 @@ def one_step_viability(np,model,requested,applied,q,v,acceleration,*,research_ca
     need(all(np.isfinite(x).all() for x in (ql,qh,vl,vh,cl,ch,cvl,cvh)),'WP3 successor finite')
     lo=np.minimum(q64,np.minimum(ql,cl));hi=np.maximum(q64,np.maximum(qh,ch))
     proposal=project_c1(np,model,requested,q,v,lo,hi,archived_target=True)
-    feasible=bool(np.all(applied>=proposal['lower']) and np.all(applied<=proposal['upper']))
+    _,g,_,_,forces,_,_=model_arrays(np,model,device_bounds=True)
+    guard=proposal['force_rounding_bound']
+    feasible=bool(np.all(applied>=proposal['lower']) and np.all(applied<=proposal['upper'])
+                  and np.all(g*(applied.astype(np.float64)-hi)-guard>=forces[:,0])
+                  and np.all(g*(applied.astype(np.float64)-lo)+guard<=forces[:,1]))
     return dict(research_carry=research_carry,applied=applied.copy(),wide_q_lower=ql,wide_q_upper=qh,
         wide_v_lower=vl,wide_v_upper=vh,carry_q_lower=cl,carry_q_upper=ch,carry_v_lower=cvl,carry_v_upper=cvh,
         reach_lo=lo,reach_hi=hi,projection=proposal,applied_in_conditional_interval=feasible,

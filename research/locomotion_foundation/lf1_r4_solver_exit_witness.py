@@ -268,6 +268,17 @@ def read_one_step_viability(model,requested,applied,q,v,acceleration,packet,*,re
                     packet['projection'],archived_target=True)
     p=packet['projection']
     feasible=bool(np.all(applied>=p['lower']) and np.all(applied<=p['upper']))
+    # Independently check the evaluated target itself, not just the proposal:
+    # exact rational arithmetic on device-typed gains/limits and hull edges.
+    for i,row in enumerate(model['rows']):
+        gain=f(np.float32(row['gain'][0]))
+        low,high=map(lambda x:f(np.float32(x)),row['joint_force_range'])
+        if row['actuator_force_limited']:
+            alo,ahi=map(lambda x:f(np.float32(x)),row['actuator_force_range'])
+            low,high=max(low,alo),min(high,ahi)
+        u=f(applied[i]);guard=f(p['force_rounding_bound'][i])
+        feasible=feasible and low<=gain*(u-f(packet['reach_hi'][i]))-guard and gain*(u-f(packet['reach_lo'][i]))+guard<=high
+    feasible=bool(feasible)
     need(packet['applied_in_conditional_interval'] is feasible,'WP3 reader feasibility disposition')
     observed=None
     if post is not None:
