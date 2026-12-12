@@ -59,7 +59,7 @@ class R4CandidateTest(unittest.TestCase):
         bad=copy.deepcopy(p);bad['motion']['reach_hi'][0]=0.
         with self.assertRaises(ValueError):
             read_projection(np,m,a,q,q,None,None,bad,archived_target=True,motion_bounds=motion)
-        big=np.full_like(z,.3)
+        big=np.full_like(z,2.)
         with self.assertRaisesRegex(ValueError,'R4 empty interval'):
             project_c1(np,m,a,q,q,None,None,archived_target=True,motion_bounds=(-big,big,z,z))
         outside=np.full_like(q,.299);vel=np.ones_like(q)
@@ -90,13 +90,39 @@ class R4CandidateTest(unittest.TestCase):
         p=substep_screen(np,model(),u,q,v,r,r,r,r,r,u,u)
         self.assertEqual(p['new_crossing'],1);self.assertFalse(p['strict_range_screen_pass']);self.assertFalse(p['physical_safety_qualified'])
         z=np.zeros((10,29),np.float64);q.fill(0);v.fill(0)
-        p=substep_screen(np,model(),u,q,v,r,r,r,r,r,u,u,motion_bounds=(z,z,z,z))
+        from .lf1_r4_candidate import conditional_motion_envelope
+        motion=conditional_motion_envelope(np,q[0],v[0],z,z,z,z)
+        lo,hi=motion['reach_lo'],motion['reach_hi']
+        p=substep_screen(np,model(),u,q,v,r,r,r,r,r,lo,hi,motion_bounds=(z,z,z,z),motion_packet=motion)
         self.assertTrue(p['strict_range_screen_pass'])
         # Velocity increment violates the supplied bound without position escape.
         v[1,0]=.01
-        p=substep_screen(np,model(),u,q,v,r,r,r,r,r,u,u,motion_bounds=(z,z,z,z))
+        p=substep_screen(np,model(),u,q,v,r,r,r,r,r,lo,hi,motion_bounds=(z,z,z,z),motion_packet=motion)
         self.assertFalse(p['strict_range_screen_pass'])
         self.assertGreater(p['motion_trace']['velocity_increment_violations'],0)
+        # Alternate state-feedback treatment, still offline. Every packet is
+        # independently replayed; endpoint must keep the last actual target.
+        m=model();m['actuator_gravity_compensation']=False
+        q.fill(0);v.fill(0)
+        req=np.full(29,.2,np.float32)
+        q[:10,0]=np.linspace(0,.09,10,dtype=np.float32);q[10]=q[9]
+        packets=tuple(project_c1(np,m,req,q[i],v[i],None,None,archived_target=True,point_feedback=True)
+                      for i in range(10))
+        targets=np.stack([x['applied'] for x in packets]+[packets[-1]['applied']])
+        force=75.*(targets.astype(np.float64)-q)
+        p=substep_screen(np,m,targets,q,v,targets,force,force,force,force,None,None,
+            feedback_requested=req,feedback_packets=packets)
+        self.assertTrue(p['strict_range_screen_pass'])
+        self.assertIsNone(p['reach_escape']);self.assertFalse(p['reachability_certified'])
+        # Last integrated target cannot be changed at endpoint to pass.
+        bad=targets.copy();bad[-1]=q[-1]
+        with self.assertRaisesRegex(ValueError,'R4 feedback endpoint target identity'):
+            substep_screen(np,m,bad,q,v,bad,force,force,force,force,None,None,
+                feedback_requested=req,feedback_packets=packets)
+        q[-1,0]=-.1;force=75.*(targets.astype(np.float64)-q)
+        p=substep_screen(np,m,targets,q,v,targets,force,force,force,force,None,None,
+            feedback_requested=req,feedback_packets=packets)
+        self.assertFalse(p['strict_range_screen_pass'])
     def test_substep_target_identity(self):
         q=np.zeros((11,29),np.float32);u=q[0].copy();r=np.zeros((10,29),np.float32);c=r.copy();c[3,0]=.01
         with self.assertRaises(ValueError):substep_screen(np,model(),u,q,q,c,r,r,r,r,u,u)
