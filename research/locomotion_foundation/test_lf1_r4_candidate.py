@@ -4,7 +4,7 @@ import numpy as np
 from .lf1_r4_candidate import actor_apply,density_reference,project_c1,read_projection,substep_screen,warning_operand
 
 def model():
-    return dict(compiled_schema_pass=True,neutral=[0.]*36,timestep=.002,rows=[
+    return dict(compiled_schema_pass=True,actuator_gravity_compensation=False,neutral=[0.]*36,timestep=.002,rows=[
         dict(joint=i+1,actuator=i,qpos=i+7,dof=i+6,gear=[1.,0.,0.,0.,0.,0.],gain=[75.]+[0.]*9,bias=[0.,-75.]+[0.]*8,
              joint_range=[-.3,.3],control_range=[-.3,.3],joint_force_range=[-10.,10.],actuator_force_limited=False,actuator_force_range=[0.,0.])
         for i in range(29)])
@@ -48,6 +48,37 @@ class R4CandidateTest(unittest.TestCase):
         self.assertTrue(p['conditional_interval_only'])
         self.assertFalse(p['motion']['bounds_verified'] or p['reachability_certified'])
         self.assertTrue(np.all(p['force_rounding_bound']>0))
+        # Same-solve successor: exact device dt, both carries, no replacing
+        # the already evaluated target with a proposal after the solve.
+        from .lf1_r4_candidate import one_step_viability
+        from .lf1_r4_solver_exit_witness import read_one_step_viability
+        for mode,dtp in (('M1',np.float32),('M2',np.float64)):
+            q0=q.astype(dtp);v0=q0.copy();acc=np.zeros(29,np.float64);acc[0]=-1000.
+            point=project_c1(np,m,a,q0,v0,q0,q0,archived_target=True)['applied']
+            gate=one_step_viability(np,m,a,point,q0,v0,acc,research_carry=mode)
+            self.assertFalse(gate['applied_in_conditional_interval'])
+            target=gate['projection']['applied']
+            gate=one_step_viability(np,m,a,target,q0,v0,acc,research_carry=mode)
+            self.assertTrue(gate['applied_in_conditional_interval'])
+            dt=float(np.float32(.002));vv=v0.astype(np.float64)+dt*acc
+            qq=q0.astype(np.float64)+dt*vv
+            post=dict(wide_q=qq,wide_v=vv,carry_q=qq.astype(dtp),carry_v=vv.astype(dtp))
+            check=read_one_step_viability(m,a,target,q0,v0,acc,gate,research_carry=mode,post=post)
+            self.assertTrue(check['conditional_step_accepted'])
+            self.assertFalse(check['actual_dynamics_verified'] or check['runtime_authorized'])
+            post['wide_q']=qq.copy();post['wide_q'][0]+=.001
+            self.assertFalse(read_one_step_viability(m,a,target,q0,v0,acc,gate,
+                                research_carry=mode,post=post)['conditional_step_accepted'])
+            import copy
+            bad=copy.deepcopy(gate);bad['applied'][0]=point[0]
+            with self.assertRaisesRegex(ValueError,'WP3 immutable evaluated target'):
+                read_one_step_viability(m,a,target,q0,v0,acc,bad,research_carry=mode)
+            bad=copy.deepcopy(gate);bad['wide_q_lower'][0]=0.
+            with self.assertRaisesRegex(ValueError,'WP3 independent Euler enclosure'):
+                read_one_step_viability(m,a,target,q0,v0,acc,bad,research_carry=mode)
+            huge=acc.copy();huge[0]=-1e6
+            with self.assertRaisesRegex(ValueError,'R4 conditional joint hull outside'):
+                one_step_viability(np,m,a,target,q0,v0,huge,research_carry=mode)
         # Separate FP32 products plus subtraction must stay in the force box.
         for edge in (p['motion']['reach_lo'],p['motion']['reach_hi']):
             force=np.float32(75)*p['applied']-np.float32(75)*edge.astype(np.float32)

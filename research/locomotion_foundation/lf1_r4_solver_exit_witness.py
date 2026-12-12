@@ -227,6 +227,132 @@ def reference_eval(p,acc,*,returned=None):
     return result
 
 
+def read_one_step_viability(model,requested,applied,q,v,acceleration,packet,*,research_carry,post=None):
+    """Independent scalar Euler enclosure and projection replay.
+    Optional post is measured wide/rounded joint q,v, not a new solve.
+    Never treats a proposed replacement as the already evaluated target.
+    """
+    import math
+    from fractions import Fraction
+    from .lf1_r4_candidate import read_projection
+    need(research_carry in ('M1','M2'),'WP3 reader carry')
+    dtype=np.float32 if research_carry=='M1' else np.float64
+    for x,dt in ((requested,np.float32),(applied,np.float32),(q,dtype),(v,dtype),(acceleration,np.float64)):
+        need(isinstance(x,np.ndarray) and x.shape==(29,) and x.dtype==dt and np.isfinite(x).all(),
+             'WP3 reader input')
+    fields=('wide_q_lower','wide_q_upper','wide_v_lower','wide_v_upper',
+            'carry_q_lower','carry_q_upper','carry_v_lower','carry_v_upper','reach_lo','reach_hi')
+    need(type(packet) is dict and set(packet)==set(fields)|{'research_carry','applied','projection',
+         'applied_in_conditional_interval','actual_dynamics_verified','reachability_certified','runtime_authorized'}
+         and packet['research_carry']==research_carry and all(packet[k] is False for k in
+         ('actual_dynamics_verified','reachability_certified','runtime_authorized')),'WP3 reader inventory')
+    same=lambda a,b:isinstance(a,np.ndarray) and a.dtype==b.dtype and a.shape==b.shape and a.tobytes()==b.tobytes()
+    need(same(packet['applied'],applied),'WP3 immutable evaluated target')
+    for k in fields:
+        x=packet[k];need(isinstance(x,np.ndarray) and x.shape==(29,) and x.dtype==np.float64
+                         and np.isfinite(x).all(),'WP3 reader envelope field')
+    dt=float(np.float32(model['timestep']));need(dt==float(np.float32(.002)),'WP3 reader timestep')
+    f=lambda x:Fraction.from_float(float(x))
+    for i in range(29):
+        x,y,z=map(float,(q[i],v[i],acceleration[i]))
+        vl=math.nextafter(y+math.nextafter(dt*z,-math.inf),-math.inf)
+        vh=math.nextafter(y+math.nextafter(dt*z,math.inf),math.inf)
+        ql=math.nextafter(x+math.nextafter(dt*vl,-math.inf),-math.inf)
+        qh=math.nextafter(x+math.nextafter(dt*vh,math.inf),math.inf)
+        cl,ch,cvl,cvh=map(lambda z:float(dtype(z)),(ql,qh,vl,vh))
+        expected=(ql,qh,vl,vh,cl,ch,cvl,cvh,min(x,ql,cl),max(x,qh,ch))
+        need(tuple(float(packet[k][i]) for k in fields)==expected,'WP3 independent Euler enclosure')
+        ev=f(y)+f(dt)*f(z);eq=f(x)+f(dt)*ev
+        need(f(vl)<=ev<=f(vh) and f(ql)<=eq<=f(qh),'WP3 exact rational Euler enclosure')
+    read_projection(np,model,requested,q,v,packet['reach_lo'],packet['reach_hi'],
+                    packet['projection'],archived_target=True)
+    p=packet['projection']
+    feasible=bool(np.all(applied>=p['lower']) and np.all(applied<=p['upper']))
+    need(packet['applied_in_conditional_interval'] is feasible,'WP3 reader feasibility disposition')
+    observed=None
+    if post is not None:
+        need(type(post) is dict and set(post)=={'wide_q','wide_v','carry_q','carry_v'},'WP3 post inventory')
+        observed=True
+        for k in ('q','v'):
+            wide,carry=post['wide_'+k],post['carry_'+k]
+            need(isinstance(wide,np.ndarray) and wide.shape==(29,) and wide.dtype==np.float64
+                 and isinstance(carry,np.ndarray) and carry.shape==(29,) and carry.dtype==dtype,
+                 'WP3 post schema')
+            observed=observed and np.isfinite(wide).all() and np.isfinite(carry).all() and same(carry,wide.astype(dtype))
+            for label,value in (('wide',wide),('carry',carry)):
+                observed=observed and bool(np.all(value>=packet[label+'_'+k+'_lower'])
+                                           and np.all(value<=packet[label+'_'+k+'_upper']))
+        observed=bool(observed)
+    return dict(measurement_valid=True,applied_in_conditional_interval=feasible,post_inside_enclosure=observed,
+                conditional_step_accepted=feasible and observed is True,
+                actual_dynamics_verified=False,reachability_certified=False,
+                physical_safety_qualified=False,scientific_acceptance=False,runtime_authorized=False)
+
+
+def reference_target_step(model,mass,trace,witness,metadata,*,research_carry='M1',proposal_cap=5):
+    """Bounded offline fixed-state counterfactual; reuse independent solver.
+
+    Freeze mass, geometry, velocity, constraint parameters and non-actuator
+    forces from the same observed solve. Restrict to actual unit transmission
+    and no actuator-force clamp/gravity compensation. Anchor the force delta
+    at the measured actuator force, assuming exact linear target-only delta.
+    Re-solve for each changed target, never reuse old acceleration as proof.
+    Not a device forward, rollout, runtime controller or authorization.
+    """
+    from .lf1_r4_candidate import model_arrays,project_c1,one_step_viability
+    need(type(proposal_cap) is int and 1<=proposal_cap<=5 and research_carry in ('M1','M2'),'WP3 reference cap')
+    _,g,_,c,_,_,_=model_arrays(np,model,device_bounds=True)
+    need(model.get('actuator_gravity_compensation') is False and
+         all(not r['actuator_force_limited'] for r in model['rows']),'WP3 reference transmission scope')
+    def arr(k,shape):
+        x=trace[k];need(isinstance(x,np.ndarray) and x.shape==shape and x.dtype in (np.float32,np.float64)
+                         and np.isfinite(x).all(),'WP3 reference trace '+k);return x
+    original=arr('ctrl',(29,));need(original.dtype==np.float32,'WP3 reference target dtype')
+    q=arr('qpos',(36,))[7:];v=arr('qvel',(35,))[6:]
+    dtype=np.float32 if research_carry=='M1' else np.float64
+    need(q.dtype==v.dtype==dtype,'WP3 reference carry dtype')
+    acc=arr('qacc',(35,));need(acc.dtype==np.float64,'WP3 reference acceleration dtype')
+    moment=arr('actuator_moment',(29,35));length=arr('actuator_length',(29,))
+    need(np.array_equal(moment,np.eye(35)[6:]) and np.array_equal(length,q),'WP3 reference unit transmission')
+    tau=arr('actuator_force',(29,)).astype(np.float64)
+    bounds=np.asarray([r['joint_force_range'] for r in model['rows']],np.float32).astype(np.float64)
+    old=arr('qfrc_actuator',(35,)).astype(np.float64)
+    need(np.array_equal(old,np.r_[np.zeros(6),np.clip(tau,bounds[:,0],bounds[:,1])]),'WP3 reference applied anchor')
+    need(np.all(original>=c[:,0]) and np.all(original<=c[:,1]),'WP3 reference original control range')
+    p=reference_problem(mass,trace,witness,metadata,research_wide=True)
+    scale=float(np.float32(witness['meaninertia'])*np.float32(35))
+    tol=float(witness['tolerance'])
+    baseline=reference_eval(p,acc)
+    need(np.isfinite(scale) and scale>0 and np.isfinite(tol) and tol>0 and
+         np.linalg.norm(baseline['gradient'])/scale<tol,'WP3 reference original gradient')
+    initial=project_c1(np,model,original,q,v,q,q,archived_target=True)
+    target=initial['applied'];history=[];fixed=False
+    for i in range(proposal_cap):
+        # Preserve measured old force exactly; target-dependent arithmetic
+        # differences on a real device remain an explicit uncertainty.
+        new_tau=tau+g*(target.astype(np.float64)-original.astype(np.float64))
+        new_applied=np.r_[np.zeros(6),np.clip(new_tau,bounds[:,0],bounds[:,1])]
+        smooth=p['fs']+new_applied-old
+        center=np.linalg.solve(p['m'],smooth)
+        case=dict(p,fs=smooth,center=center,sm=center)
+        solved=solve_reference(case,acc,trace_metrics=True)
+        grad=solved['gradient_norm']/scale
+        if not solved['final_gradient_target_reached'] or not grad<tol:break
+        a=solved['acceleration']
+        gate=one_step_viability(np,model,original,target,q,v,a[6:],research_carry=research_carry)
+        read=read_one_step_viability(model,original,target,q,v,a[6:],gate,research_carry=research_carry)
+        proposed=gate['projection']['applied']
+        fixed=bool(target.tobytes()==proposed.tobytes() and read['applied_in_conditional_interval'])
+        history.append(dict(target=target.copy(),acceleration=a.copy(),scaled_gradient=grad,
+            reference_steps=solved['accepted_steps'],gate=gate,fixed_point=fixed))
+        if fixed:break
+        target=proposed
+    return dict(history=tuple(history),fixed_point_found=fixed,
+        candidate_target=history[-1]['target'] if fixed else None,
+        counterfactual_fixed_state_only=True,actual_candidate_forward_calls=0,actual_integrations=0,
+        runtime_authorized=False,scientific_acceptance=False)
+
+
 def reference_objective_delta(p, start, trial):
     """Offline FP64 factored objective change on the actual rounded step.
 

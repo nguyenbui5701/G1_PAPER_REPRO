@@ -103,7 +103,8 @@ def project_c1(np,model,action,q,v,reach_lo,reach_hi,*,archived_target=False,mot
 
     archived_target is an offline evidence route: the input is the exact
     stored FP32 target, not a sampled action or an inferred inverse action.
-    Use R15 device-typed coefficients for this route. Historical action
+    Use R15 device-typed coefficients and force rounding guard on every
+    archived-target route. Historical action
     mapping and its existing callers are unchanged.
     """
     dynamic=motion_bounds is not None
@@ -112,7 +113,7 @@ def project_c1(np,model,action,q,v,reach_lo,reach_hi,*,archived_target=False,mot
          'R4 point feedback scope')
     need(not dynamic or (archived_target and reach_lo is None and reach_hi is None
          and type(motion_bounds) is tuple and len(motion_bounds)==4),'R4 conditional motion scope')
-    typed=dynamic or point_feedback
+    typed=archived_target
     if point_feedback and not dynamic:reach_lo=reach_hi=q
     n,g,j,c,f,slo,shi=model_arrays(np,model,device_bounds=archived_target)
     if typed:need(model.get('actuator_gravity_compensation') is False,'R4 dynamic transmission scope')
@@ -167,7 +168,7 @@ def read_projection(np,model,action,q,v,reach_lo,reach_hi,p,*,archived_target=Fa
          'R4 read point feedback scope')
     need(not dynamic or (archived_target and reach_lo is None and reach_hi is None
          and type(motion_bounds) is tuple and len(motion_bounds)==4),'R4 read conditional motion scope')
-    typed=dynamic or point_feedback
+    typed=archived_target
     if point_feedback and not dynamic:reach_lo=reach_hi=q
     n,g,j,c,f,slo,shi=model_arrays(np,model,device_bounds=archived_target)
     extra=set()
@@ -221,6 +222,40 @@ def read_projection(np,model,action,q,v,reach_lo,reach_hi,p,*,archived_target=Fa
              and p['outward_risk'][ix]==(q[ix]+.02*v[ix]<j[i,0] or q[ix]+.02*v[ix]>j[i,1])
              and p['reach_within_joint'][ix]==(x[ix]>=j[i,0] and y[ix]<=j[i,1]),'R4 read flags')
     return dict(measurement_valid=True,physical_safety_qualified=False,scientific_acceptance=False,runtime_authorized=False)
+
+def one_step_viability(np,model,requested,applied,q,v,acceleration,*,research_carry):
+    """Held algebraic successor gate for a supplied solve, not a forward.
+
+    The selected applied target is immutable. The separate proposal is only
+    for offline research/re-solving; it must never replace an evaluated
+    target before Euler. Uses the exact FP32 device timestep and encloses
+    separate or fused FP64 semi-implicit Euler arithmetic and M1 rounding.
+    Does not certify the solve, contact dynamics, or future viability.
+    """
+    need(research_carry in ('M1','M2'),'WP3 carry scope')
+    dtype=np.float32 if research_carry=='M1' else np.float64
+    for x,dt in ((requested,np.float32),(applied,np.float32),(q,dtype),(v,dtype),(acceleration,np.float64)):
+        need(isinstance(x,np.ndarray) and x.shape==(29,) and x.dtype==dt and np.isfinite(x).all(),
+             'WP3 one-step input')
+    dt=float(np.float32(model['timestep']))
+    need(dt==float(np.float32(.002)),'WP3 Euler timestep')
+    q64=q.astype(np.float64);v64=v.astype(np.float64)
+    down=lambda x:np.nextafter(x,-np.inf)
+    up=lambda x:np.nextafter(x,np.inf)
+    with np.errstate(over='raise',invalid='raise'):
+        vl=down(v64+down(dt*acceleration));vh=up(v64+up(dt*acceleration))
+        ql=down(q64+down(dt*vl));qh=up(q64+up(dt*vh))
+        cl,ch=ql.astype(dtype).astype(np.float64),qh.astype(dtype).astype(np.float64)
+        cvl,cvh=vl.astype(dtype).astype(np.float64),vh.astype(dtype).astype(np.float64)
+    need(all(np.isfinite(x).all() for x in (ql,qh,vl,vh,cl,ch,cvl,cvh)),'WP3 successor finite')
+    lo=np.minimum(q64,np.minimum(ql,cl));hi=np.maximum(q64,np.maximum(qh,ch))
+    proposal=project_c1(np,model,requested,q,v,lo,hi,archived_target=True)
+    feasible=bool(np.all(applied>=proposal['lower']) and np.all(applied<=proposal['upper']))
+    return dict(research_carry=research_carry,applied=applied.copy(),wide_q_lower=ql,wide_q_upper=qh,
+        wide_v_lower=vl,wide_v_upper=vh,carry_q_lower=cl,carry_q_upper=ch,carry_v_lower=cvl,carry_v_upper=cvh,
+        reach_lo=lo,reach_hi=hi,projection=proposal,applied_in_conditional_interval=feasible,
+        actual_dynamics_verified=False,reachability_certified=False,runtime_authorized=False)
+
 
 def substep_screen(np,model,applied,q,v,ctrl,requested_force,actuator_force,joint_force,transmission,reach_lo,reach_hi,*,motion_bounds=None,motion_packet=None,feedback_requested=None,feedback_packets=None,feedback_bounds=None):
     """Independent raw 10-substep + endpoint screen; no provenance claim.
