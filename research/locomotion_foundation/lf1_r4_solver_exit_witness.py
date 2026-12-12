@@ -817,6 +817,97 @@ def read_wp2_cpu_evidence(raw):
          native_authorized=False,scientific_acceptance=False)
 
 
+def review_wp2_current_cpu(root,out,expected,prior):
+    """Independent review of current integrated CPU directory, before seal.
+    A reviewed immutable receipt identity is mandatory; no producer PASS flag
+    alone, and no relabeling the previous exact CPU archive."""
+    import json,re
+    from pathlib import Path
+    from .lf1_p1_chain import directory,read_packet
+    from .lf1_p1_transaction import gradient_test_inventory
+    from . import native_qualification as nq
+    root=Path(root).resolve();out=directory(Path(out))
+    need(out==out.resolve() and not out.is_relative_to(root),'WP2 external current CPU evidence')
+    def canon(v):return json.dumps(v,sort_keys=True,separators=(',',':'),allow_nan=False).encode()
+    def sha(v):return hashlib.sha256(v).hexdigest()
+    def parse(raw):
+        obj=json.loads(raw);need(canon(obj)==raw,'WP2 current CPU canonical evidence');return obj
+    def one(log,tag):
+        rows=[x[len(tag)+1:] for x in log.decode().splitlines() if x.startswith(tag+' ')]
+        need(len(rows)==1,'WP2 current CPU marker '+tag)
+        return parse(rows[0].encode())
+    integrated=parse(read_packet(out/'integrated.json',expected,16777216))
+    need(set(integrated)=={'static','abstract','native_authorized','production_authorized','scientific_acceptance'}
+         and all(integrated[k] is False for k in ('native_authorized','production_authorized','scientific_acceptance')),
+         'WP2 current CPU authority')
+    logs={}
+    for stage in ('static','abstract'):
+        child=integrated[stage];slot=directory(out/stage)
+        need({x.name for x in slot.iterdir()}=={'dispatch.json','worker.log','resource.jsonl','child_result.json'},
+             'WP2 current CPU monitor inventory')
+        child_raw=canon(child)
+        need(read_packet(slot/'child_result.json',dict(bytes=len(child_raw),sha256=sha(child_raw)),4096)==child_raw
+             and child['status']=='CHILD_EXIT_ZERO' and child['worker_rc']==0 and child['group_quiescent'] is True
+             and child['error'] is None and child['cleanup_error'] is None and child['runtime_authorized'] is False,
+             'WP2 current CPU child')
+        need(set(child['artifacts'])=={'worker.log','resource.jsonl'},'WP2 current CPU artifacts')
+        logs[stage]=read_packet(slot/'worker.log',child['artifacts']['worker.log'],16777216)
+        resources=read_packet(slot/'resource.jsonl',child['artifacts']['resource.jsonl'],16777216)
+        rows=[parse(x) for x in resources.splitlines()]
+        need(len(rows)==child['samples']>=2 and all(x['sample']['cpu_only'] is True for x in rows)
+             and all(0<=x['elapsed']<3600 for x in rows)
+             and all(x['elapsed']<y['elapsed'] for x,y in zip(rows,rows[1:])),'WP2 current CPU monitor')
+    p=one(logs['static'],'WP2_MATCHED_STATIC_PLAN')
+    need(p==one(logs['abstract'],'WP2_MATCHED_STATIC_PLAN')
+         and p==dict(prior['plan'],source=p['source'],tree=p['tree']),'WP2 current CPU numerical plan')
+    def git(*args):return nq.git(root,*args).decode().strip()
+    need(git('rev-parse',p['source']+'^{tree}')==p['tree'] and
+         git('merge-base',p['source'],WP2_CPU_SOURCE)==WP2_CPU_SOURCE,'WP2 current CPU source lineage')
+    # HEAD may be the later seal/grant commit; test source must be identical.
+    need(not git('diff','--name-only',p['source'],'HEAD','research/locomotion_foundation'),
+         'WP2 current CPU test source drift')
+    count=gradient_test_inventory(root,logs['static'])
+    lines=logs['static'].decode().splitlines()
+    need(count>0 and sum(bool(re.fullmatch(r'Ran '+str(count)+r' tests? in [0-9.]+s',x)) for x in lines)==1
+         and lines.count('OK')==1 and one(logs['static'],'LF0_STATIC_ADMISSION_PASS')==
+         dict(source_head=p['source'],source_tree=p['tree'],contract_sha256=p['contract_sha256'],focused_count=count),
+         'WP2 current CPU test receipt')
+    seed=sha(canon(one(logs['static'],'LF0_HISTORICAL_SEED_RECEIPT')))
+    static=one(logs['static'],'WP2_FINAL_STATIC_HOST_RECEIPT')
+    final=one(logs['abstract'],'WP2_ABSTRACT_RECEIPT')
+    plan_sha=sha(canon(p))
+    need(seed==prior['seed_receipt_sha256']==static['seed_receipt_sha256']==final['seed_receipt_sha256']
+         and static['source']==final['source']==p['source'] and static['tree']==final['tree']==p['tree']
+         and static['plan_sha256']==final['plan_sha256']==plan_sha and static['integrated_static_regression'] is True
+         and static['archived_input_identity'] is True and final['prior_static_log_sha256']==sha(logs['static'])
+         and final['both_modes_fixed_schema'] is True and final['abstract_eligible_modes']==['M1','M2']
+         and final['actual_model_binding'] is True and final['actual_template_leaves']==122
+         and final['historical_fullstate_restored'] is False and final['historical_static_aux_identity_verified'] is False
+         and final['actual_candidate_forward_calls']==final['actual_integrations']==final['reset']==final['actor']==final['optimizer_updates']==0
+         and all(not x[k] for x in (static,final) for k in ('native_authorized','production_authorized','scientific_acceptance')),
+         'WP2 current CPU linked receipt')
+    modes={}
+    for line in logs['abstract'].decode().splitlines():
+        if not line.startswith('WP2_ABSTRACT_MODE '):continue
+        m=parse(line.split(' ',1)[1].encode());mode=m['mode'];v=m['report']
+        need(mode in ('M1','M2') and mode not in modes and v['carry']==mode and v['research_cap']==12
+             and all(v[k] is True for k in ('fixed_schema','precision_warning_free','candidate_axis0_roundtrip_verified','candidate_static_structure_verified'))
+             and not any('scatter inputs have incompatible types' in w['message'] for w in v['warning_witness']['warnings'])
+             and v['actual_forward_calls']==v['actual_integrations']==0,'WP2 current CPU mode')
+        need(set(v['interfaces'])=={'4','5','7','batch'},'WP2 current CPU cases')
+        for k,x in v['interfaces'].items():
+            cap=8388608 if k=='batch' else 4194304
+            need(x['leaf_count']==122 and x['fixed_schema'] is True and not any(x['differences'].values())
+                 and x['packet_cap_bytes']==cap and 0<x['complete_packet_fixture_bytes']<=x['conservative_packet_bound_bytes']<=cap,
+                 'WP2 current CPU interface')
+        modes[mode]={k:x['conservative_packet_bound_bytes'] for k,x in v['interfaces'].items()}
+    need(set(modes)=={'M1','M2'},'WP2 current CPU mode inventory')
+    return dict(plan=p,plan_sha256=plan_sha,seed_receipt_sha256=seed,tests=count,
+                interfaces=8,binding_sha256=final['binding_sha256'],modes=modes,integrated=expected,
+                static_log_sha256=sha(logs['static']),abstract_log_sha256=sha(logs['abstract']),
+                historical_fullstate_restored=False,native_authorized=False,scientific_acceptance=False)
+
+
 def decode_wp2_packet(raw,*,batch=False):
     """Decode the existing finite LF0 leaf format without JAX or a trusted
     producer template. Empty containers are recovered only at known edges."""

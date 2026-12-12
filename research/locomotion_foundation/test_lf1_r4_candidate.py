@@ -542,6 +542,14 @@ class R4CandidateTest(unittest.TestCase):
             for invalid in (b'',b'0'*31364,bytearray(31364)):
                 with self.assertRaisesRegex(ValueError,'WP2 actual CPU ZIP identity'):
                     read_wp2_cpu_evidence(invalid)
+            from .lf1_r4_candidate import wp2_native_grant
+            prospective=dict(schema='LF1_WP2_NATIVE_STATIC_SEAL_1',native_authorized=False,
+                scope='MATCHED_CANONICAL_TEMPLATE_RECONSTRUCTION',
+                review=dict(plan={},plan_sha256='a'*64))
+            grant=wp2_native_grant('b'*40,prospective)
+            self.assertEqual((grant['host_controls'],grant['lane_forwards'],grant['solver_attempts']),(8,132,1584))
+            self.assertFalse(grant['retry_allowed'] or grant['production_authorized'] or grant['historical_fullstate_restored'])
+            with self.assertRaises(ValueError):wp2_native_grant('b'*40,dict(prospective,native_authorized=True))
             # Outer prefix and binary packet checks use synthetic CPU-only
             # callbacks, not a native worker or a new authorization.
             from pathlib import Path

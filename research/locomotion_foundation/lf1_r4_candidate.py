@@ -1024,8 +1024,42 @@ def bind_wp2_model(api, root, inputs, r3_raw, *, research_cap=3):
             fixed_schema=all(x['fixed_schema'] and x['leaf_count']==122 for x in reports.values()),
             actual_forward_calls=0,actual_integrations=0,runtime_authorized=False,
             scientific_acceptance=False)
+    def run_matched(template,out,auth,limits,live):
+        """Cap12 dispatch only in the distinct one-use child, never abstract."""
+        import os
+        from .lf1_p1_transaction import _gradient_cmdline,_stop_log_bytes
+        from .lf1_r4_solver_exit_witness import WP2_PACKET_CAPS,reconcile_wp2_packet
+        from .fullstate import leaf_packet
+        need(research_cap==12 and jax.default_backend()=='gpu','WP2 native cap12 scope')
+        _gradient_cmdline(os.getpid(),_wp2_argv('wp2_native_worker'))
+        _gradient_cmdline(os.getppid(),_wp2_argv('wp2_native_supervise'))
+        # Independently verify the chain and live exclusive claim, not a
+        # caller-supplied boolean or inherited LF0 role.
+        r,c,slot,seal,actual_auth,_,_=wp2_native_context()
+        need(r==root and auth==actual_auth and limits==c['limits'] and Path(out)==slot/'controls'
+             and _stop_log_bytes(slot/'claim.json')==b.canon(dict(auth=auth,pid=os.getppid())),
+             'WP2 live matched scope')
+        worker=__import__('json').loads(_stop_log_bytes(slot/'worker_once.json'))
+        need(worker['pid']==os.getpid() and worker['auth']==auth,'WP2 consumed worker identity')
+        mode_cache={}
+        def step(i,journal):
+            live()
+            mode='M1' if i<4 else 'M2'
+            if mode not in mode_cache:
+                mode_cache.clear()
+                mode_cache[mode]=archived_cases(template,research_carry=mode)
+            states,targets,batch,target,_,layout=mode_cache[mode]
+            batched=i%4==3
+            lane=(4,5,7)[i%4] if not batched else None
+            initial,ctrl=(batch,target) if batched else (states[lane],targets[lane])
+            _,packet=wp2_control_capture(jax,jp,projected,forward.euler,support.full_m,
+                env._lf0_physical_sample,contact_sample,model,initial,ctrl,research_carry=mode,
+                research_batch=batched,strict_physical=True,operation=journal)
+            return leaf_packet(jax,np,jax.block_until_ready(packet),WP2_PACKET_CAPS[int(batched)])
+        validate=lambda i,raw,ops:reconcile_wp2_packet(raw,ops,inputs,limits,evidence['setup'],i)
+        return wp2_execute_prefix(out,auth['plan_sha256'],step,validate,limits=limits)
     result=dict(binding=actual,setup_reference=evidence['setup'],archived_interface=archived_interface,
-        archived_cases=archived_cases,
+        archived_cases=archived_cases,run_matched=run_matched,
         research_cap=research_cap,runtime_authorized=False,scientific_acceptance=False)
     if research_cap==3:
         result.update(model=model,forward=projected,euler=forward.euler,full_m=support.full_m,
@@ -1061,6 +1095,281 @@ def wp2_execute_prefix(out,plan_sha256,step,validate,*,limits=None):
             review=read_wp2_prefix(out,plan_sha256,validate,limits=limits)
             if not all(row['pass_comparison'] for row in review['matched_comparisons']):break
     return read_wp2_prefix(out,plan_sha256,validate,limits=limits)
+
+
+WP2_SEAL='docs/research_rules/LF1_WP2_NATIVE_STATIC_SEAL.json'
+WP2_GRANT='docs/research_rules/LF1_WP2_NATIVE_OWNER_ONCE.json'
+
+
+def wp2_native_seal(root,prior_zip,cpu_out,cpu_identity,r3_archive,r15_archive=None):
+    """Build a prospective seal from independently reviewed actual evidence.
+    Does not create a marker, mutate Git, or grant dispatch."""
+    from pathlib import Path
+    from . import native_qualification as nq
+    from .lf1_p1_chain import read_packet
+    from .lf1_r4_solver_exit_witness import read_wp2_cpu_evidence,review_wp2_current_cpu,WP2_CPU_EVIDENCE_SHA
+    root=Path(root).resolve()
+    def external(path):
+        p=Path(path)
+        need(p.is_absolute() and p==p.resolve() and not p.is_relative_to(root),'WP2 external evidence path')
+        return str(p)
+    prior_zip=external(prior_zip);cpu_out=external(cpu_out)
+    # R3/R15 may be in the lab retained workspace; canonical absolute paths.
+    def archive(path):
+        p=Path(path);need(p.is_absolute() and p==p.resolve(),'WP2 canonical archive path')
+        return str(p)
+    r3_archive=archive(r3_archive);r15_archive=None if r15_archive is None else archive(r15_archive)
+    prior=read_wp2_cpu_evidence(read_packet(prior_zip,dict(bytes=31364,sha256=WP2_CPU_EVIDENCE_SHA),31364))
+    review=review_wp2_current_cpu(root,cpu_out,cpu_identity,prior)
+    p=review['plan']
+    need(nq.git(root,'rev-parse',p['source']+'^{tree}').decode().strip()==p['tree'],'WP2 seal source')
+    return dict(schema='LF1_WP2_NATIVE_STATIC_SEAL_1',prior_zip=prior_zip,
+        prior_zip_sha256=WP2_CPU_EVIDENCE_SHA,cpu_out=cpu_out,cpu_identity=cpu_identity,
+        r3_archive=r3_archive,r15_archive=r15_archive,review=review,
+        scope='MATCHED_CANONICAL_TEMPLATE_RECONSTRUCTION',
+        historical_fullstate_restored=False,native_authorized=False)
+
+
+def wp2_native_grant(seal_commit,seal):
+    """Prospective exact Owner payload. Issuance is a distinct human decision."""
+    from .lf1_p0 import digest
+    from .lf1_r4_diagnostic_binding import canon,sha
+    need(digest(seal_commit,40) and seal['schema']=='LF1_WP2_NATIVE_STATIC_SEAL_1'
+         and seal['native_authorized'] is False and seal['scope']=='MATCHED_CANONICAL_TEMPLATE_RECONSTRUCTION',
+         'WP2 prospective Owner scope')
+    p=seal['review']['plan']
+    return dict(schema='LF1_WP2_NATIVE_OWNER_ONCE_1',seal_commit=seal_commit,
+        seal_sha256=sha(canon(seal)),plan_sha256=seal['review']['plan_sha256'],
+        scope=seal['scope'],research_cap=12,host_controls=8,lane_controls=12,
+        host_forwards=88,lane_forwards=132,host_integrations=80,lane_integrations=120,
+        solver_attempts=1584,positive_trials=9504,model_constructions=1,templates=1,
+        reset=0,actor=0,optimizer_updates=0,retry_allowed=False,
+        historical_fullstate_restored=False,production_authorized=False)
+
+
+def wp2_native_context():
+    """Exact local source->seal->grant chain plus retained CPU/R3/seed evidence.
+    No role is inherited from LF0 or any consumed diagnostic."""
+    import os
+    from pathlib import Path
+    from . import native_qualification as nq,lf1_r4_diagnostic_runtime as old
+    from .lf1_p1_transaction import _stop_log_bytes
+    from .lf1_r4_diagnostic_binding import canon,sha
+    from .lf1_seed_scope import verify_lf1_seeds
+    root=Path.cwd()
+    need(root==Path(__file__).resolve().parents[2] and 'LF0_NATIVE_ROLE' not in os.environ,
+         'WP2 isolated native checkout')
+    def git(*args):return nq.git(root,*args)
+    def rev(name):return git('rev-parse','--verify',name).decode().strip()
+    need(git('symbolic-ref','--short','HEAD').decode().strip()==nq.BRANCH
+         and not git('status','--porcelain','--untracked-files=no'),'WP2 native clean branch')
+    try:
+        sb=_stop_log_bytes(nq.seed_source_path(root,WP2_SEAL))
+        gb=_stop_log_bytes(nq.seed_source_path(root,WP2_GRANT))
+    except (OSError,ValueError) as exc:
+        raise RuntimeError('WP2 HELD: distinct static seal and Owner grant required') from exc
+    seal=nq.exact_json(sb);grant=nq.exact_json(gb)
+    head=rev('HEAD');seal_commit=rev('HEAD^')
+    need(grant==wp2_native_grant(seal_commit,seal),'WP2 exact Owner grant')
+    p=seal['review']['plan']
+    need(seal==wp2_native_seal(root,seal['prior_zip'],seal['cpu_out'],seal['cpu_identity'],
+         seal['r3_archive'],seal['r15_archive']),'WP2 independent current CPU seal')
+    for parent,child,path,value in ((p['source'],seal_commit,WP2_SEAL,seal),
+                                     (seal_commit,head,WP2_GRANT,grant)):
+        old.verify_git_edge(git,parent,child,path,value)
+    need(rev(head+':G1_RESEARCH_RULES.md')==nq.ROOT_BLOB,'WP2 root ABI')
+    c_raw=git('show','HEAD:'+nq.CONTRACT)
+    need(sha(c_raw)==old.CONTRACT_SHA==p['contract_sha256'],'WP2 frozen contract')
+    c=nq.validate_contract(nq.exact_json(c_raw))
+    raw,evidence,extra=wp2_retained_r3(root,seal['r3_archive'])
+    need(sha(raw)==p['r3_archive_sha256'] and not set(extra)&{WP2_SEAL,WP2_GRANT},
+         'WP2 exact retained R3')
+    seed=verify_lf1_seeds(root,c,extra={**extra,WP2_SEAL:sb,WP2_GRANT:gb})
+    need(sha(canon(seed))==seal['review']['seed_receipt_sha256'],'WP2 native seed receipt')
+    slot=Path.home()/('lf1_wp2_once_'+sha(gb))
+    need(slot==slot.resolve() and not slot.is_relative_to(root),'WP2 external one-use namespace')
+    auth=dict(head=head,seal_commit=seal_commit,seal_sha256=sha(sb),grant_sha256=sha(gb),
+              plan_sha256=grant['plan_sha256'],scope=grant['scope'],production_authorized=False)
+    return root,c,slot,seal,auth,raw,evidence
+
+
+def _wp2_argv(role):
+    import sys
+    need(role in ('wp2_native_supervise','wp2_native_worker'),'WP2 process role')
+    return [sys.executable,'-B','-c','from '+__name__+' import '+role+'; '+role+'()']
+
+
+def wp2_native_worker():
+    """Only an exact claimed child can construct a native model. No training."""
+    import os,sys,signal,ctypes
+    from contextlib import ExitStack
+    from . import native_qualification as nq,lf1_p1_transaction as t
+    from . import lf1_r4_diagnostic_runtime as old,lf1_r4_diagnostic_binding as b
+    from . import model_binding as mb
+    from .lf1_p1_chain import write_packet
+    from .lf1_r4_r3_held import WarningWitness
+    root,c,slot,seal,auth,raw,evidence=wp2_native_context()
+    pid=os.getppid()
+    need(pid>1 and os.getsid(0)==os.getpid() and
+         ctypes.CDLL(None,use_errno=True).prctl(1,signal.SIGKILL,0,0,0)==0 and os.getppid()==pid,
+         'WP2 worker parent guard')
+    t._gradient_cmdline(pid,_wp2_argv('wp2_native_supervise'))
+    t._gradient_cmdline(os.getpid(),_wp2_argv('wp2_native_worker'))
+    need(t._stop_log_bytes(slot/'claim.json')==b.canon(dict(auth=auth,pid=pid)),
+         'WP2 live exclusive claim')
+    dispatch=t._stop_log_bytes(slot/'monitor'/'dispatch.json')
+    need(dispatch==b.canon(dict(schema='LF1_HELD_CHILD_1',supervisor_pid=pid,
+         argv_sha256=b.sha(b.canon(_wp2_argv('wp2_native_worker'))),runtime_authorized=False)),
+         'WP2 worker dispatch')
+    def save(name,value):return write_packet(slot/name,b.canon(value),16777216)
+    save('worker_once.json',dict(pid=os.getpid(),dispatch_sha256=b.sha(dispatch),auth=auth))
+    def live():
+        need(os.getppid()==pid and nq.git(root,'rev-parse','HEAD').decode().strip()==auth['head']
+             and not nq.git(root,'status','--porcelain','--untracked-files=no')
+             and t._stop_log_bytes(slot/'claim.json')==b.canon(dict(auth=auth,pid=pid)),
+             'WP2 live worker drift')
+    inputs=b._historical_inputs(root,seal['r15_archive'])
+    old.historical_check(inputs)
+    p=seal['review']['plan']
+    need(b.sha(b.canon(inputs['plan']))==p['r15_historical_plan_sha256']
+         and inputs['receipts']==p['r15_input_receipts'],'WP2 native historical input plan')
+    live()
+    witness=WarningWitness()
+    try:
+        with witness,ExitStack() as stack:
+            scope=dict(vars(nq),require_grant=live)
+            exec(compile(old._loader_source(),'<WP2 exact held loader>','exec',dont_inherit=True),scope)
+            save('model.begin',dict(model_constructions=1,reset=0,actor=0,optimizer_updates=0))
+            api=scope['load_diagnostic'](root,c,slot)
+            os.environ['LF0_NATIVE_ROLE']='worker'
+            try:
+                for key,installer in [('collision_adapter',mb.install_plane_box_adapter),
+                    ('solver_adapter',mb.install_cpu_style_solver_adapter),
+                    ('spatial_force_adapter',mb.install_spatial_force_adapter)]:
+                    api[key],restore=installer(root,c,api);stack.callback(restore)
+            finally:
+                os.environ.pop('LF0_NATIVE_ROLE',None)
+            jax=api['jax'];need(jax.__version__=='0.4.35' and not jax.config.x64_enabled,'WP2 baseline native precision')
+            from jax.experimental import enable_x64
+            model=api['env'].mjx_model
+            save('template.begin',dict(templates=1,reset=0))
+            template=api['mjx'].make_data(model)
+            live()
+            with enable_x64():
+                bound=bind_wp2_model(api,root,inputs,raw,research_cap=12)
+                need(b.sha(b.canon(bound['binding']))==seal['review']['binding_sha256'],'WP2 actual native model binding')
+                save('binding.json',bound['binding'])
+                result=bound['run_matched'](template,slot/'controls',auth,c['limits'],live)
+            need(not jax.config.x64_enabled,'WP2 native x64 scope restored')
+        save('candidate.json',result)
+        need(result['matched_inventory_complete'] and result['matched_parity_verified'],'WP2 matched native STOP')
+    finally:
+        save('warnings.json',witness.receipt())
+    need(not any('scatter inputs have incompatible types' in w['message'] for w in witness.receipt()['warnings']),
+         'WP2 native precision warning')
+    live()
+
+
+def wp2_native_supervise():
+    """Bounded supervisor; exact distinct Owner marker must already exist.
+    Namespace consumption precedes child dispatch; no automatic retry."""
+    import os
+    from . import lf1_p1_transaction as t,lf1_r4_diagnostic_binding as b
+    from .lf1_p1_chain import write_packet
+    from .lf1_r4_solver_exit_witness import read_wp2_prefix,reconcile_wp2_packet
+    root,c,slot,seal,auth,raw,evidence=wp2_native_context()
+    t._gradient_cmdline(os.getpid(),_wp2_argv('wp2_native_supervise'))
+    t._gradient_remote_head(auth['head'])
+    t.gradient_dependency_inventory(root)
+    p=seal['review']['plan'];r=p['proposed_resource_ceiling']
+    need(r['packet_total_bytes']==41943040 and r['artifact_bytes']==c['resources']['artifact_bytes']
+         and r['gpu_total_mib']==c['resources']['gpu_total_mib']
+         and r['gpu_used_mib_exclusive']==c['resources']['gpu_used_mib_exclusive'],
+         'WP2 native resource contract')
+    t._exclusive_directory(slot)
+    def save(name,value):return write_packet(slot/name,b.canon(value),16777216)
+    save('claim.json',dict(auth=auth,pid=os.getpid()))
+    child=t._run_monitored_child(t._exclusive_directory(slot/'monitor'),_wp2_argv('wp2_native_worker'),
+        cwd=root,environ=dict(os.environ),sample=lambda:t.production_gpu_sample(c),
+        deadline_seconds=r['deadline_seconds'],interval_seconds=r['sample_interval_seconds'],log_cap=r['log_bytes'])
+    review=None;error=None
+    if child['group_quiescent'] is True:
+        try:
+            inputs=b._historical_inputs(root,seal['r15_archive'])
+            validate=lambda i,raw,ops:reconcile_wp2_packet(raw,ops,inputs,c['limits'],evidence['setup'],i)
+            if (slot/'controls').exists():
+                review=read_wp2_prefix(slot/'controls',auth['plan_sha256'],validate,limits=c['limits'])
+            total=0
+            for path in slot.rglob('*'):
+                need(not path.is_symlink(),'WP2 native evidence symlink')
+                if path.is_file():total+=path.stat().st_size
+                else:need(path.is_dir(),'WP2 native evidence type')
+            need(total<=r['artifact_bytes'],'WP2 native aggregate artifact cap')
+        except (OSError,ValueError,KeyError,TypeError,RuntimeError) as exc:
+            error=type(exc).__name__+': '+str(exc)[:1024]
+    complete=bool(child['status']=='CHILD_EXIT_ZERO' and child['group_quiescent'] is True
+                  and error is None and review and review['matched_inventory_complete'] and review['matched_parity_verified'])
+    if complete:
+        try:
+            need(t._stop_log_bytes(slot/'candidate.json')==b.canon(review),'WP2 independent candidate reconciliation')
+            monitor=t.read_gradient_monitor(slot/'monitor',_wp2_argv('wp2_native_worker'),c,
+                b.sha(t._stop_log_bytes(slot/'monitor'/'dispatch.json')),
+                b.sha(t._stop_log_bytes(slot/'monitor'/'child_result.json')))
+        except (OSError,ValueError,KeyError,TypeError,RuntimeError) as exc:
+            error=type(exc).__name__+': '+str(exc)[:1024];complete=False;monitor=None
+    else:monitor=None
+    result=dict(auth=auth,child=child,review=review,monitor=monitor,error=error,
+        matched_diagnostic_complete=complete,mode_preference='M1_COMPATIBILITY_CANDIDATE' if complete else None,
+        historical_fullstate_restored=False,scientific_acceptance=False,production_authorized=False,retry_allowed=False)
+    save('exit.json' if complete else 'stop.json',result)
+    print('WP2_NATIVE_RESULT '+b.canon(result).decode(),flush=True)
+    need(complete,'WP2 native STOP')
+    return result
+
+
+def wp2_retained_r3(root,r3_archive):
+    """One canonical R3 retention verification for CPU and future worker."""
+    import io,zipfile
+    from pathlib import Path
+    from . import native_qualification as nq,lf1_r4_diagnostic_binding as b
+    from .lf1_r3_archive import regular,safe_path
+    from .lf1_p1_chain import read_packet
+    root=Path(root).resolve()
+    with regular(Path(r3_archive).absolute()) as (f,st):
+        need(st.st_size==144536,'WP2 R3 archive size')
+        raw=f.read(144537)
+    evidence=wp2_r3_archive(raw)
+    # Preserve every consumed slot file, including the binary pending packet.
+    prefix=next(k.split('/')[1] for k in evidence['metadata'])
+    slot=safe_path(root,'m463_runs/'+prefix)
+    with zipfile.ZipFile(io.BytesIO(raw)) as z:
+        entries={n[5:]:z.read(n) for n in z.namelist() if n.startswith('slot/')}
+    actual=set()
+    need(slot.is_dir(),'WP2 consumed R3 reservation missing')
+    for q in slot.rglob('*'):
+        need(not q.is_symlink(),'WP2 R3 retention symlink')
+        if q.is_file():actual.add(q.relative_to(slot).as_posix())
+        else:need(q.is_dir(),'WP2 R3 retention nonregular')
+    need(actual==set(entries),'WP2 R3 retained slot inventory')
+    for name,value in entries.items():
+        path=safe_path(root,'m463_runs/'+prefix+'/'+name)
+        need(read_packet(path,dict(bytes=len(value),sha256=b.sha(value)),4*1024*1024)==value,
+             'WP2 R3 retained slot identity '+name)
+    # Match an optional outer review only by exact bytes in the frozen scan.
+    # Unknown JSON is still rejected by the original verifier.
+    review=evidence['outer_review'];matches=[]
+    for name in nq.seed_scope_paths(root):
+        if not name.startswith('m463_runs/') or name in evidence['metadata']:continue
+        path=safe_path(root,name)
+        if path.stat().st_size!=len(review):continue
+        with regular(path) as (f,st):
+            if f.read(len(review)+1)==review:matches.append(name)
+    need(len(matches)<=1,'WP2 ambiguous outer review retention')
+    outer=matches[0] if matches else None
+    extra=wp2_r3_archive(raw,root=root,outer_review_path=outer)['metadata']
+    print('WP2_R3_RETENTION '+b.canon(dict(files=len(entries),outer_review_path=outer,
+        metadata_count=len(extra),archive_sha256=b.sha(raw),runtime_authorized=False)).decode(),flush=True)
+    return raw,evidence,extra
 
 
 def wp2_final_static(root, r3_archive, *, r15_archive=None, abstract_log=None, abstract_out=None, abstract_log_identity=None, integrated_out=None):
@@ -1139,40 +1448,7 @@ def wp2_final_static(root, r3_archive, *, r15_archive=None, abstract_log=None, a
     c_raw=nq.git(root,'show','HEAD:'+nq.CONTRACT)
     need(b.sha(c_raw)==old.CONTRACT_SHA,'WP2 frozen contract identity')
     c=nq.validate_contract(nq.exact_json(c_raw))
-    with regular(Path(r3_archive).absolute()) as (f,st):
-        need(st.st_size==144536,'WP2 R3 archive size')
-        raw=f.read(144537)
-    evidence=wp2_r3_archive(raw)
-    # Preserve every consumed slot file, including the binary pending packet.
-    prefix=next(k.split('/')[1] for k in evidence['metadata'])
-    slot=safe_path(root,'m463_runs/'+prefix)
-    with zipfile.ZipFile(io.BytesIO(raw)) as z:
-        entries={n[5:]:z.read(n) for n in z.namelist() if n.startswith('slot/')}
-    actual=set()
-    need(slot.is_dir(),'WP2 consumed R3 reservation missing')
-    for q in slot.rglob('*'):
-        need(not q.is_symlink(),'WP2 R3 retention symlink')
-        if q.is_file():actual.add(q.relative_to(slot).as_posix())
-        else:need(q.is_dir(),'WP2 R3 retention nonregular')
-    need(actual==set(entries),'WP2 R3 retained slot inventory')
-    for name,value in entries.items():
-        path=safe_path(root,'m463_runs/'+prefix+'/'+name)
-        need(read_packet(path,dict(bytes=len(value),sha256=b.sha(value)),4*1024*1024)==value,
-             'WP2 R3 retained slot identity '+name)
-    # Match an optional outer review only by exact bytes in the frozen scan.
-    # Unknown JSON is still rejected by the original verifier.
-    review=evidence['outer_review'];matches=[]
-    for name in nq.seed_scope_paths(root):
-        if not name.startswith('m463_runs/') or name in evidence['metadata']:continue
-        path=safe_path(root,name)
-        if path.stat().st_size!=len(review):continue
-        with regular(path) as (f,st):
-            if f.read(len(review)+1)==review:matches.append(name)
-    need(len(matches)<=1,'WP2 ambiguous outer review retention')
-    outer=matches[0] if matches else None
-    extra=wp2_r3_archive(raw,root=root,outer_review_path=outer)['metadata']
-    print('WP2_R3_RETENTION '+b.canon(dict(files=len(entries),outer_review_path=outer,
-        metadata_count=len(extra),archive_sha256=b.sha(raw),runtime_authorized=False)).decode(),flush=True)
+    raw,evidence,extra=wp2_retained_r3(root,r3_archive)
     inputs=b.prepare_inputs(root,r15_archive)
     old.historical_check(inputs)
     old.inspect_binding(evidence['binding'],inputs)
