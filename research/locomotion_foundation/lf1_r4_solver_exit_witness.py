@@ -731,20 +731,21 @@ def read_wp2_control(record,row,lane,tick,expected_start,model,limits,metadata,*
         prefix=record['prefix'];n=len(prefix)
         need(type(prefix) is tuple and 0<=n<=STEPS,'WP2 prefix')
         need(type(record['failed']) is dict and type(record['endpoint']) is dict,'WP2 carry payload')
-        expected={0:(STEPS+1,STEPS,STEPS),1:(n+1,n,n),2:(n+1,n+1,n),3:(STEPS+1,STEPS,STEPS)}
-        need(stage in expected and (nf,ni,n)==expected[stage] and (stage not in (1,2) or n<STEPS),'WP2 carry chronology')
+        expected={0:(STEPS+1,STEPS,STEPS),1:(n+1,n,n),2:(n+1,n+1,n),3:(STEPS+1,STEPS,STEPS),
+                  4:(n+1,n,n),5:(n+1,n+1,n),6:(STEPS+1,STEPS,STEPS)}
+        need(stage in expected and (nf,ni,n)==expected[stage] and (stage not in (1,2,4,5) or n<STEPS),'WP2 carry chronology')
         need(bool(record['failed'])==(stage!=0) and bool(record['endpoint'])==(stage==0),'WP2 carry disposition')
         if stage!=0:
             # Evidence can contain NaN/Inf. Decode the unsigned IEEE payload
             # without relaxing the ordinary finite typed snapshot contract.
             nonfinite=0
-            paths=set()
+            paths=set();physical_raw={}
             for key,bits in record['failed'].items():
                 need(type(key) is str and '|' in key,'WP2 failure path')
                 # NumPy byte-order-neutral dtype.str starts with '|', e.g. '|b1'.
                 # Split at the path separator, not at the dtype's byte-order marker.
                 path,_,typestr=key.partition('|')
-                need(path.startswith(("['solver']", "['data']")) and path not in paths,'WP2 failure identity')
+                need(path.startswith(("['solver']", "['data']", "['physical']")) and path not in paths,'WP2 failure identity')
                 paths.add(path)
                 try:dt=np.dtype(typestr)
                 except (TypeError,ValueError) as exc:raise ValueError('WP2 failure dtype') from exc
@@ -752,9 +753,19 @@ def read_wp2_control(record,row,lane,tick,expected_start,model,limits,metadata,*
                 expected=np.dtype('u'+str(dt.itemsize)) if dt.kind=='f' else dt
                 need(bits.dtype==expected,'WP2 failure payload')
                 if dt.kind=='f':nonfinite+=int(np.count_nonzero(~np.isfinite(bits.view(dt))))
+                if path.startswith("['physical']"):
+                    physical_raw[path]=bits.view(dt) if dt.kind=='f' else bits
             need(any(p.startswith("['solver']") for p in paths) and
                  any(p.startswith("['data']") for p in paths),'WP2 failure inventory')
+            need(bool(physical_raw)==(stage in (4,6)),'WP2 physical failure inventory')
+            if physical_raw:
+                from .native_binding import SUBSTEP_EXCESS_FIELDS
+                required=SUBSTEP_EXCESS_FIELDS+('non_foot_floor_contacts','foot_foot_contact')
+                values=[physical_raw["['physical']['"+k+"']"] for k in required]
+                need(any(not np.isfinite(x).all() or np.any(x!=0) for x in values),
+                     'WP2 physical STOP without reported violation')
             return dict(measurement_valid=False,operation_complete=False,accepted_control=False,
+                physical_screen_stop=stage in (4,5,6),physical_safety_qualified=False,
                 stage=stage,completed_forwards=nf,completed_integrations=ni,
                 failure_leaf_count=len(paths),failure_nonfinite_count=nonfinite,
                 scientific_acceptance=False,runtime_authorized=False)

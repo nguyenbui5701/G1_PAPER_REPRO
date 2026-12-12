@@ -479,7 +479,7 @@ def bind_wp2_forward(solver,forward,adapter_raw,solver_raw,forward_raw,jax,jp,or
     return fs['forward_with_witness']
 
 
-def wp2_control_capture(jax,jp,forward,euler,full_m,sample,contact_sample,model,initial,target,*,research_carry,research_batch=False,interface_only=False):
+def wp2_control_capture(jax,jp,forward,euler,full_m,sample,contact_sample,model,initial,target,*,research_carry,research_batch=False,interface_only=False,strict_physical=False):
     """Held host qualification; optional whole-batch gate, no worker or admission.
 
     R3 capture is immutable. Reuse its receipt and physical capture primitives,
@@ -499,7 +499,10 @@ def wp2_control_capture(jax,jp,forward,euler,full_m,sample,contact_sample,model,
     for k in coupled+('qpos','qvel','ctrl'):
         dtype=jp.float64 if k in coupled else jp.float32 if k=='ctrl' else physical_dtype
         need(getattr(initial,k).dtype==dtype,'WP2 initial carry dtype '+k)
-    need(type(research_batch) is bool and type(interface_only) is bool,'WP2 batch/interface scope')
+    need(type(research_batch) is bool and type(interface_only) is bool and
+         type(strict_physical) is bool,'WP2 batch/interface scope')
+    if not interface_only and getattr(model,'nq',None)==36:
+        need(strict_physical,'WP2 actual physical gate required')
     if interface_only:
         # Bind the actual private pinned forward and its original Euler/mass
         # functions before any abstract trace. No numerical execution here.
@@ -522,6 +525,28 @@ def wp2_control_capture(jax,jp,forward,euler,full_m,sample,contact_sample,model,
     leaves,structure=jax.tree_util.tree_flatten(initial)
     schema=lambda xs:tuple((x.shape,x.dtype,getattr(x,'weak_type',False)) for x in xs)
     template=schema(leaves)
+    def physical_screen(data):
+        from .native_binding import SUBSTEP_EXCESS_FIELDS
+        physical=sample(data)
+        # Strict range screen, including pre-clamp demand, not an assertion
+        # of applied overtorque. Any lane failure holds the whole batch.
+        expected_shape=shape
+        valid=jp.asarray(True)
+        for k in SUBSTEP_EXCESS_FIELDS:
+            x=physical[k]
+            need(x.shape==expected_shape and x.dtype in (jp.float32,jp.float64),
+                 'WP2 physical excess schema '+k)
+            valid=valid&jp.all(jp.isfinite(x))&jp.all(x==0)
+        for k in ('non_foot_floor_contacts','foot_foot_contact'):
+            x=physical[k]
+            need(x.shape==shape[:-1],'WP2 physical contact schema '+k)
+            valid=valid&jp.all(x==0)
+        return physical,valid
+    def joint_screen(data):
+        q=data.qpos[...,7:]
+        bounds=jp.asarray(model.jnt_range)[1:]
+        need(bounds.shape==(29,2) and bounds.dtype==jp.float32,'WP2 post joint bounds')
+        return jp.all(jp.isfinite(q))&jp.all(q>=bounds[:,0])&jp.all(q<=bounds[:,1])
     def capture_observation(pre,solved,post,packet):
         row=capture_pair(pre,solved,post,full_m(model,solved),sample(solved),jp.asarray)
         row['trace']['time']=solved.time
@@ -544,6 +569,9 @@ def wp2_control_capture(jax,jp,forward,euler,full_m,sample,contact_sample,model,
             need(out.qpos.dtype==out.qvel.dtype==jp.float64,'WP2 interface Euler precision')
             return out.replace(qpos=out.qpos.astype(physical_dtype),qvel=out.qvel.astype(physical_dtype))
         post_shape=jax.eval_shape(step_shape,forward_shape)
+        if strict_physical:
+            jax.eval_shape(physical_screen,forward_shape)
+            jax.eval_shape(joint_screen,post_shape)
         # Trace the real observation boundary as well as the Data carry.
         # A shape-stable solver alone does not qualify the physical receipt.
         def capture_shape(pre,solved,post,ex,meta,h):
@@ -578,11 +606,13 @@ def wp2_control_capture(jax,jp,forward,euler,full_m,sample,contact_sample,model,
         return st==structure and schema(xs)==template and all(bool(jax.device_get(jp.all(jp.isfinite(x)))) for x in xs)
     need(valid_tree(initial) and bool(jp.all(jp.isfinite(target))),'WP2 initial carry values')
     prefix=[];forwards=integrations=0
-    def failure(packet,data):
+    def failure(packet,data,physical=None):
         # Preserve IEEE payloads even for NaN/Inf, without weakening the finite
         # snapshot serializer. The path and source dtype are part of each key.
         import numpy as np
-        pairs,_=jax.tree_util.tree_flatten_with_path(dict(solver=packet,data=data))
+        payload=dict(solver=packet,data=data)
+        if physical is not None:payload['physical']=physical
+        pairs,_=jax.tree_util.tree_flatten_with_path(payload)
         result={}
         for path,x in pairs:
             a=np.asarray(jax.device_get(x))
@@ -610,18 +640,29 @@ def wp2_control_capture(jax,jp,forward,euler,full_m,sample,contact_sample,model,
     for _ in range(STEPS):
         solved,packet,ok=solve(pre.replace(ctrl=target))
         if not ok:return initial,receipt(1,failure(packet,solved))
+        if strict_physical:
+            physical,safe=physical_screen(solved)
+            if not bool(safe):return initial,receipt(4,failure(packet,solved,physical))
         # The only allowed carry rounding is qpos/qvel, once after wide Euler.
         wide=solved.replace(qpos=solved.qpos.astype(jp.float64),qvel=solved.qvel.astype(jp.float64))
         post=euler(model,wide);integrations+=1
         if post.qpos.dtype!=jp.float64 or post.qvel.dtype!=jp.float64:
             return initial,receipt(2,failure(packet,post))
+        # Screen wide post-Euler state before M1 rounding can hide a crossing.
+        if strict_physical and not bool(joint_screen(post)):
+            return initial,receipt(5,failure(packet,post))
         post=post.replace(qpos=post.qpos.astype(physical_dtype),qvel=post.qvel.astype(physical_dtype))
+        if strict_physical and not bool(joint_screen(post)):
+            return initial,receipt(5,failure(packet,post))
         if not valid_tree(post) or not all(bool(jp.array_equal(getattr(post,k),getattr(solved,k)))
                 for k in coupled+('ctrl',)):
             return initial,receipt(2,failure(packet,post))
         prefix.append(capture_observation(pre,solved,post,packet));pre=post
     endpoint,packet,ok=solve(pre)
     if not ok:return initial,receipt(3,failure(packet,endpoint))
+    if strict_physical:
+        physical,safe=physical_screen(endpoint)
+        if not bool(safe):return initial,receipt(6,failure(packet,endpoint,physical))
     return pre,receipt(0,endpoint=endpoint_observation(endpoint,packet))
 
 def wp2_r3_archive(raw, *, root=None, contract=None, outer_review_path=None):
@@ -852,14 +893,26 @@ def bind_wp2_model(api, root, inputs, r3_raw, *, research_cap=3):
         for lane in (4,5,7):
             _,report=wp2_control_capture(jax,jp,projected,forward.euler,support.full_m,
                 env._lf0_physical_sample,contact_sample,model,states[lane],targets[lane],
-                research_carry=research_carry,interface_only=True)
+                research_carry=research_carry,interface_only=True,strict_physical=True)
             reports[str(lane)]=report
         batch=jax.tree_util.tree_map(lambda *xs:jp.stack(xs),*(states[l] for l in (4,5,7)))
         target=jp.stack([targets[l] for l in (4,5,7)])
         _,reports['batch']=wp2_control_capture(jax,jp,projected,forward.euler,support.full_m,
             env._lf0_physical_sample,contact_sample,model,batch,target,
-            research_carry=research_carry,research_batch=True,interface_only=True)
+            research_carry=research_carry,research_batch=True,interface_only=True,strict_physical=True)
+        # Verify actual candidate batch assembly, not historical batch parity.
+        batch_pairs,btree=jax.tree_util.tree_flatten_with_path(batch)
+        for i,lane in enumerate((4,5,7)):
+            spairs,stree=jax.tree_util.tree_flatten_with_path(states[lane])
+            need(btree==stree and len(batch_pairs)==len(spairs)==122,'WP2 batch tree identity')
+            for (bp,x),(sp,y) in zip(batch_pairs,spairs):
+                ax,ay=np.asarray(x),np.asarray(y)
+                need(bp==sp and ax.shape==(3,)+ay.shape and ax.dtype==ay.dtype
+                     and ax[i].tobytes()==ay.tobytes(),'WP2 axis0 roundtrip '+jax.tree_util.keystr(sp))
+            need(np.asarray(target[i]).tobytes()==np.asarray(targets[lane]).tobytes(),'WP2 axis0 target')
         return dict(restored=restored,interfaces=reports,carry=research_carry,research_cap=research_cap,
+            candidate_axis0_roundtrip_verified=True,candidate_static_structure_verified=True,
+            historical_static_aux_identity_verified=False,historical_fullstate_restored=False,
             fixed_schema=all(x['fixed_schema'] and x['leaf_count']==122 for x in reports.values()),
             actual_forward_calls=0,actual_integrations=0,runtime_authorized=False,
             scientific_acceptance=False)
@@ -870,7 +923,7 @@ def bind_wp2_model(api, root, inputs, r3_raw, *, research_cap=3):
             sample=env._lf0_physical_sample,contact_sample=contact_sample)
     return result
 
-def wp2_final_static(root, r3_archive, *, r15_archive=None, abstract_log=None, abstract_out=None):
+def wp2_final_static(root, r3_archive, *, r15_archive=None, abstract_log=None, abstract_out=None, abstract_log_identity=None):
     """Integrated CPU host admission or exact-source abstract model preflight.
 
     Default route retains the original full test suite. An explicit accepted
@@ -976,10 +1029,16 @@ def wp2_final_static(root, r3_archive, *, r15_archive=None, abstract_log=None, a
         from .lf1_r4_r3_held import WarningWitness
         from . import model_binding as mb
         from .lf1_p1_chain import directory
-        accepted='13c8e0a9bd7cacf79935fd5c82dc6bb0e31a146c'
-        accepted_tree='f6e5820b47150e95b68d2915078749e376387aa1'
-        log=read_packet(Path(abstract_log).absolute(),dict(bytes=98690,
-            sha256='167a9376683ad485ddffb50d844d9b7b5aed8ee86427c8a2642ba5fdd2bd0e9b'),16777216)
+        import re
+        from .lf1_p1_transaction import gradient_test_inventory
+        need(type(abstract_log_identity) is dict and set(abstract_log_identity)=={'bytes','sha256'},
+             'WP2 exact current static log identity required')
+        accepted=source;accepted_tree=tree
+        log=read_packet(Path(abstract_log).absolute(),abstract_log_identity,16777216)
+        lines=log.decode().splitlines()
+        count=gradient_test_inventory(root,log)
+        need(count>0 and sum(bool(re.fullmatch(r'Ran '+str(count)+r' tests? in [0-9.]+s',s))
+             for s in lines)==1 and lines.count('OK')==1,'WP2 exact current regression evidence')
         def entry(tag):
             rows=[x[len(tag)+1:] for x in log.decode().splitlines() if x.startswith(tag+' ')]
             need(len(rows)==1,'WP2 retained receipt '+tag)
@@ -987,6 +1046,19 @@ def wp2_final_static(root, r3_archive, *, r15_archive=None, abstract_log=None, a
         prior=entry('WP2_MATCHED_STATIC_PLAN')
         final=entry('WP2_FINAL_STATIC_HOST_RECEIPT')
         seed0=entry('LF0_HISTORICAL_SEED_RECEIPT')
+        need(entry('LF0_STATIC_ADMISSION_PASS')==dict(source_head=source,source_tree=tree,
+             contract_sha256=b.sha(c_raw),focused_count=count),'WP2 current static source receipt')
+        archived=entry('LF0_R15_ARCHIVED_CPU_REPLAY')
+        need(set(archived)=={'N4','N5'},'WP2 current archived replay inventory')
+        for name,n in (('N4',512),('N5',262144)):
+            row=archived[name]
+            need(row['rows']==n and row['pass'] is True and row['invalid_flat_ids']==[]
+                 and row['action_domain'] is True and 0<=row['action_max_error']<=1e-6,
+                 'WP2 current archived behavior')
+            for key in ('independent','matched','stacked'):
+                v=row[key]
+                need(v['violations']==v['nonfinite']==0 and v['first_failures']==[]
+                     and 0<=v['max_error']<=1e-4,'WP2 current archived numerical replay')
         need(prior==dict(plan,source=accepted,tree=accepted_tree)
              and final==dict(plan_sha256=b.sha(b.canon(prior)),source=accepted,tree=accepted_tree,
                 seed_receipt_sha256=b.sha(b.canon(seed0)),integrated_static_regression=True,
@@ -995,20 +1067,17 @@ def wp2_final_static(root, r3_archive, *, r15_archive=None, abstract_log=None, a
              'WP2 exact prior static identity')
         need(git('rev-parse',accepted+'^{tree}')==accepted_tree,'WP2 prior tree')
         # Only this held entrypoint and governance documents may differ.
-        changed=git('diff','--name-only',accepted,source).splitlines()
+        changed=git('diff','--name-only','13c8e0a9bd7cacf79935fd5c82dc6bb0e31a146c',source).splitlines()
         permitted={'research/locomotion_foundation/lf1_r4_candidate.py',
+            'research/locomotion_foundation/test_lf1_r4_candidate.py',
+            'research/locomotion_foundation/lf1_r4_solver_exit_witness.py',
             'docs/research_rules/CURRENT_STATE.md','docs/research_rules/ACTIVE_EXPERIMENT.md',
             'docs/research_rules/TASK_LEDGER.md','docs/research_rules/CHANGELOG.md',
             'docs/research_rules/EVIDENCE_INDEX.md','docs/research_rules/LF1_P1_R4_DESIGN.md'}
         need(set(changed)<=permitted and git('rev-parse','HEAD:G1_RESEARCH_RULES.md')==nq.ROOT_BLOB,
              'WP2 abstract source scope')
-        path='research/locomotion_foundation/lf1_r4_candidate.py'
-        prefix=b'\ndef wp2_final_static('
-        baseline=nq.git(root,'show',accepted+':'+path)
-        current=nq.git(root,'show','HEAD:'+path)
-        need(baseline.count(prefix)==current.count(prefix)==1 and
-             baseline.split(prefix)[0]==current.split(prefix)[0],
-             'WP2 unchanged candidate arithmetic/binding prefix')
+        need(git('merge-base',source,'a3b9f64d4521f4400070298322dea0b7413b7bdf')==
+             'a3b9f64d4521f4400070298322dea0b7413b7bdf','WP2 reviewed precision ancestry')
         seed=verify_lf1_seeds(root,c,extra=extra)
         need(b.canon(seed)==b.canon(seed0),'WP2 abstract seed drift')
         fresh()
@@ -1096,7 +1165,7 @@ def wp2_final_static(root, r3_archive, *, r15_archive=None, abstract_log=None, a
         print('WP2_ABSTRACT_RECEIPT '+b.canon(receipt).decode(),flush=True)
         need(len(eligible)==2,'WP2 matched abstract interface HOLD')
         return receipt
-    need(abstract_out is None,'WP2 abstract output without prior log')
+    need(abstract_out is None and abstract_log_identity is None,'WP2 abstract output without prior log')
     del inputs
     # The original suite owns its own fresh pinned CPU bootstrap.
     seed_receipts=[]

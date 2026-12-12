@@ -506,6 +506,38 @@ class R4CandidateTest(unittest.TestCase):
                             self.assertEqual(np.asarray(x).tobytes(),np.asarray(y).tobytes())
                         wrong=out.replace(qpos=out.qpos.astype(j.float64 if mode=='M1' else j.float32))
                         with self.assertRaises(ValueError):serializer.from_bytes(wrong,raw)
+            # A converged numerical solve does not permit Euler when the
+            # strict physical screen reports a pre-clamp demand violation.
+            from .native_binding import SUBSTEP_EXCESS_FIELDS
+            for mode,dt in (('M1',j.float32),('M2',j.float64)):
+                start=initial.replace(qpos=initial.qpos.astype(dt),qvel=initial.qvel.astype(dt))
+                for batched in (False,True):
+                    data=jax.tree_util.tree_map(lambda x:j.stack((x,x)),start) if batched else start
+                    calls=[0]
+                    def physical_forward(m,d):
+                        a=j.ones(35,j.float64)
+                        return d.replace(qacc=a,qacc_warmstart=a),dict(
+                            solver_niter=j.asarray(1,j.int32),prev_cost=j.asarray(1.,j.float64),
+                            scaled_improvement=j.asarray(1.,j.float64),gradient_stop=j.asarray(True),
+                            scaled_gradient=j.asarray(0.,j.float64),tolerance=j.asarray(1e-8,j.float32)),{},dict(
+                            termination=j.asarray(1,j.int32),status=j.asarray(1,j.int32))
+                    def forbidden_euler(m,d):
+                        calls[0]+=1
+                        raise AssertionError('physical gate dispatched Euler')
+                    def physical_sample(d):
+                        out={k:j.zeros(29,j.float64) for k in SUBSTEP_EXCESS_FIELDS}
+                        out['transmission_force_excess']=out['transmission_force_excess'].at[0].set(1.)
+                        out.update(non_foot_floor_contacts=j.asarray(0,j.int32),foot_foot_contact=j.asarray(False))
+                        return out
+                    out,packet=wp2_control_capture(jax,j,physical_forward,forbidden_euler,
+                        lambda m,d:d.qM,physical_sample,lambda d:{},cm,data,data.ctrl,
+                        research_carry=mode,research_batch=batched,strict_physical=True)
+                    self.assertIs(out,data);self.assertEqual(calls,[0])
+                    self.assertEqual((int(packet['stage']),int(packet['forwards']),int(packet['integrations'])),(4,1,0))
+                    host=jax.tree_util.tree_map(np.asarray,packet)
+                    review=read_wp2_control(host,None,0,0,None,None,None,None,research_carry=mode)
+                    self.assertTrue(review['physical_screen_stop'])
+                    self.assertFalse(review['accepted_control'])
             # Abstract preflight must exercise the same substep/endpoint
             # capture boundary, not just the solver Data shape. Mock callbacks.
             from types import FunctionType
