@@ -447,7 +447,7 @@ class R4CandidateTest(unittest.TestCase):
         original=solver._linesearch;original_x64=jax.config.x64_enabled
         with enable_x64():
             z=lambda *shape:j.zeros(shape,j.float32)
-            model=NS(nv=35,opt=NS(iterations=3,ls_iterations=5,cone=solver.ConeType.PYRAMIDAL,
+            solver_model=NS(nv=35,opt=NS(iterations=3,ls_iterations=5,cone=solver.ConeType.PYRAMIDAL,
                 solver=solver.SolverType.NEWTON,disableflags=16384,jacobian=JacobianType.DENSE,
                 tolerance=j.asarray(1e-6,j.float32)),stat=NS(meaninertia=j.asarray(1.,j.float32)),
                 dof_hasfrictionloss=np.array([True]),tendon_hasfrictionloss=np.array([False]))
@@ -462,7 +462,7 @@ class R4CandidateTest(unittest.TestCase):
                 f=bind_wp2_forward(solver,forward,Path(model_binding.__file__).read_bytes(),
                     raw,Path(forward.__file__).read_bytes(),jax,j,historical)
                 private=f.__globals__['solve_with_witness']
-                fn=jax.jit(lambda d:private(model,d))
+                fn=jax.jit(lambda d:private(solver_model,d))
                 cases=[(data(3,3,1,0,2,1),1,1,1,2.),
                     (data(0,0,0,0,0,0),1,0,0,0.),
                     (data(1024,1023,1,1024,2**24,0),4,1,0,1024.),
@@ -483,7 +483,7 @@ class R4CandidateTest(unittest.TestCase):
                         self.assertEqual((report['attempts'],report['accepted_steps'],report['termination']),(attempts,updates,term))
                     fixtures.append((packet,mass,trace))
                 batch=jax.tree_util.tree_map(lambda *xs:j.stack(xs),*(x[0] for x in cases))
-                _,ex,_,history=jax.jit(jax.vmap(lambda d:private(model,d)))(batch)
+                _,ex,_,history=jax.jit(jax.vmap(lambda d:private(solver_model,d)))(batch)
                 np.testing.assert_array_equal(history['termination'],[1,1,4,5])
                 np.testing.assert_array_equal(history['attempts'],[1,0,1,0])
                 np.testing.assert_array_equal(ex['solver_niter'],[1,0,0,0])
@@ -491,8 +491,8 @@ class R4CandidateTest(unittest.TestCase):
                 # Research-only budget extension, no new forward binding.
                 scope=dict(private.__globals__)
                 exec(compile(expanded,'<WP2 cap12 research>','exec'),scope)
-                research_model=NS(**vars(model))
-                research_model.opt=NS(**vars(model.opt));research_model.opt.iterations=12
+                research_model=NS(**vars(solver_model))
+                research_model.opt=NS(**vars(solver_model.opt));research_model.opt.iterations=12
                 out,ex,meta,history=jax.jit(lambda d:scope['solve_with_wp2'](research_model,d))(cases[0][0])
                 packet=jax.tree_util.tree_map(np.asarray,dict(exit=pack_exit(j,ex),metadata=meta,history=history))
                 trace={k:np.asarray(getattr(out,k)) for k in ('qacc','qacc_smooth','qfrc_smooth','qfrc_constraint','efc_force','efc_J','efc_aref')}
