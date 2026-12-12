@@ -592,11 +592,24 @@ class R4CandidateTest(unittest.TestCase):
                         result=jax.jit(lambda *x:scope['contact_slip_array'](j,*x,per_foot=True))(*args)
                         cost,valid,average=result
                         self.assertTrue(bool(valid))
-                        np.testing.assert_array_equal(np.asarray(average),[2.,2.5])
-                        self.assertEqual(float(cost),4.5)
+                        # The preserved slip formula scales load by its maximum:
+                        # weights [1/3, 1] are not binary-exact. Load normalization
+                        # may be FP32 even when the final average is FP64.
+                        # This bound is for this positive, cancellation-free
+                        # analytic fixture only, not a physical gate tolerance.
+                        eps=max(np.finfo(dt).eps for dt in (ld,vd,nd))
+                        np.testing.assert_allclose(np.asarray(average),[2.,2.5],
+                                                   rtol=8*eps,atol=0)
+                        np.testing.assert_allclose(float(cost),4.5,rtol=8*eps,atol=0)
                         self.assertEqual(cost.dtype,j.result_type(ld,vd,nd))
+                        self.assertEqual(average.dtype,cost.dtype)
                         if ld==vd==nd==j.float32:
-                            for x,y in zip(result,learning_contract.contact_slip_array(j,*args,per_foot=True)):
+                            # Exact historical parity must compare like execution
+                            # contexts; eager and compiled arithmetic may differ.
+                            baseline=jax.jit(lambda *x:learning_contract.contact_slip_array(
+                                j,*x,per_foot=True))(*args)
+                            for x,y in zip(result,baseline):
+                                self.assertEqual(np.asarray(x).dtype,np.asarray(y).dtype)
                                 self.assertEqual(np.asarray(x).tobytes(),np.asarray(y).tobytes())
                         else:
                             with self.assertRaises(ValueError):learning_contract.contact_slip_array(j,*args)
