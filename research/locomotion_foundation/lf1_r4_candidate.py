@@ -661,7 +661,9 @@ def wp2_control_capture(jax,jp,forward,euler,full_m,sample,contact_sample,model,
         counter=np.asarray(0,np.int32)
         record=dict(mode=counter,stage=counter,forwards=counter,integrations=counter,
                     prefix=(row_zero,)*STEPS,failed={},endpoint=endpoint_zero)
-        complete_bytes=len(leaf_packet(jax,np,record,4194304))
+        from .lf1_r4_solver_exit_witness import WP2_PACKET_CAPS
+        packet_cap=WP2_PACKET_CAPS[int(research_batch)]
+        complete_bytes=len(leaf_packet(jax,np,record,packet_cap))
         # Max failure may retain all prior substeps and the failed solve,
         # entire Data and physical sample, encoded as unsigned IEEE bits.
         failure_sizes=[]
@@ -675,9 +677,9 @@ def wp2_control_capture(jax,jp,forward,euler,full_m,sample,contact_sample,model,
             failure_sizes.append(sum(int(np.prod(x.shape))*np.dtype(x.dtype).itemsize+
                     8*len(jax.tree_util.keystr(path))+512 for path,x in pairs)+8192)
         packet_bound=complete_bytes+max(failure_sizes)+4096
-        need(packet_bound<=4194304,'WP2 proposed packet resource cap')
+        need(packet_bound<=packet_cap,'WP2 proposed packet resource cap')
         return initial,dict(interface_only=True,leaf_count=len(expected),differences=differences,
-            complete_packet_fixture_bytes=complete_bytes,conservative_packet_bound_bytes=packet_bound,
+            complete_packet_fixture_bytes=complete_bytes,conservative_packet_bound_bytes=packet_bound,packet_cap_bytes=packet_cap,
             fixed_schema=not any(differences.values()),abstract_capture_schema=receipt_schema,
             actual_forward_calls=0,actual_integrations=0,
             scientific_acceptance=False,runtime_authorized=False)
@@ -1027,7 +1029,7 @@ def wp2_execute_prefix(out,plan_sha256,step,validate,*,limits=None):
     from .lf1_p1_chain import write_packet,read_packet
     from .lf1_p1_transaction import _exclusive_directory
     from .lf1_r4_diagnostic_binding import canon,sha
-    from .lf1_r4_solver_exit_witness import read_wp2_operations,read_wp2_prefix
+    from .lf1_r4_solver_exit_witness import WP2_PACKET_CAPS,read_wp2_operations,read_wp2_prefix
     from .lf1_p0 import digest
     need(digest(plan_sha256),'WP2 plan digest')
     out=_exclusive_directory(Path(out))
@@ -1035,10 +1037,11 @@ def wp2_execute_prefix(out,plan_sha256,step,validate,*,limits=None):
         slot=_exclusive_directory(out/('%02d'%i))
         journal=WP2OperationJournal(_exclusive_directory(slot/'operations'),plan_sha256,i)
         raw=step(i,journal)
-        receipt=write_packet(slot/'packet.leaf',raw,4194304)
+        cap=WP2_PACKET_CAPS[int(i%4==3)]
+        receipt=write_packet(slot/'packet.leaf',raw,cap)
         write_packet(slot/'receipt.json',canon(receipt),4096)
         ops=read_wp2_operations(slot/'operations',plan_sha256,i)
-        report=validate(i,read_packet(slot/'packet.leaf',receipt,4194304),ops)
+        report=validate(i,read_packet(slot/'packet.leaf',receipt,cap),ops)
         accepted=report['accepted_control'] is True
         write_packet(slot/'decision.json',canon(dict(plan_sha256=plan_sha256,index=i,
             packet=receipt,report_sha256=sha(canon(report)),accepted=accepted)),4096)
@@ -1080,7 +1083,7 @@ def wp2_final_static(root, r3_archive, *, r15_archive=None, abstract_log=None, a
         # JAX in this coordinator or launch the second stage after STOP.
         from .lf1_p1_transaction import _exclusive_directory,_run_monitored_child
         from .lf1_p1_chain import write_packet
-        from .lf1_r4_diagnostic_binding import canon,sha
+        from .lf1_r4_diagnostic_binding import canon
         import shutil
         need(abstract_log is None and abstract_out is None and abstract_log_identity is None,
              'WP2 integrated route arguments')
@@ -1168,7 +1171,10 @@ def wp2_final_static(root, r3_archive, *, r15_archive=None, abstract_log=None, a
         row=inputs['selected_rows'][b.ROWS.index((lane,0))]
         target=f32_json(np,row['extras']['lf0_target'],(29,))
         targets[str(lane)]=b.sha(target.tobytes(order='C'))
-    plan=dict(schema='LF1_WP2_MATCHED_STATIC_1',source=source,tree=tree,
+    from .lf1_r4_solver_exit_witness import WP2_PACKET_CAPS
+    packet_total=6*WP2_PACKET_CAPS[0]+2*WP2_PACKET_CAPS[1]
+    need(packet_total<c['resources']['artifact_bytes'],'WP2 total proposed packet cap')
+    plan=dict(schema='LF1_WP2_MATCHED_STATIC_2',source=source,tree=tree,
         contract_sha256=b.sha(c_raw),r3_archive_sha256=b.sha(raw),
         r15_historical_plan_sha256=b.sha(b.canon(inputs['plan'])),
         r15_input_receipts=inputs['receipts'],
@@ -1180,7 +1186,9 @@ def wp2_final_static(root, r3_archive, *, r15_archive=None, abstract_log=None, a
         static_model_constructions=0,proposed_native_model_constructions=1,
         proposed_resource_ceiling=dict(gpu_total_mib=c['resources']['gpu_total_mib'],
             gpu_used_mib_exclusive=c['resources']['gpu_used_mib_exclusive'],
-            deadline_seconds=3600,packet_bytes=4194304,artifact_bytes=c['resources']['artifact_bytes'],
+            deadline_seconds=3600,scalar_packet_bytes=WP2_PACKET_CAPS[0],
+            batch_packet_bytes=WP2_PACKET_CAPS[1],packet_total_bytes=packet_total,
+            artifact_bytes=c['resources']['artifact_bytes'],
             log_bytes=c['resources']['log_bytes'],sample_interval_seconds=c['resources']['sample_interval_seconds']),
         runtime_authorized=False,scientific_acceptance=False)
     print('WP2_MATCHED_STATIC_PLAN '+b.canon(plan).decode(),flush=True)
@@ -1319,7 +1327,8 @@ def wp2_final_static(root, r3_archive, *, r15_archive=None, abstract_log=None, a
                   and v.get('precision_warning_free') is True
                   and v.get('candidate_axis0_roundtrip_verified') is True
                   and v.get('candidate_static_structure_verified') is True
-                  and all(x['conservative_packet_bound_bytes']<=4194304 for x in v['interfaces'].values())]
+                  and all(x['conservative_packet_bound_bytes']<=WP2_PACKET_CAPS[int(k=='batch')]
+                          for k,x in v['interfaces'].items())]
         receipt=dict(source=source,tree=tree,prior_static_source=accepted,
             prior_static_log_sha256=b.sha(log),plan_sha256=b.sha(b.canon(plan)),
             seed_receipt_sha256=b.sha(b.canon(seed)),binding_sha256=b.sha(b.canon(binding)),

@@ -558,6 +558,13 @@ class R4CandidateTest(unittest.TestCase):
                 with self.assertRaises(FileExistsError):wp2_execute_prefix(path,'a'*64,step,validate)
                 (path/'01').mkdir()
                 with self.assertRaises(ValueError):read_wp2_prefix(path,'a'*64,validate)
+                from .lf1_r4_solver_exit_witness import WP2_PACKET_CAPS
+                self.assertEqual(WP2_PACKET_CAPS,(4194304,8388608))
+                x=decode_wp2_packet((path/'00'/'packet.leaf').read_bytes())
+                x['failed']['large']=np.zeros(4500000,np.uint8)
+                big=leaf_packet(jax,np,x,WP2_PACKET_CAPS[1])
+                with self.assertRaises(ValueError):decode_wp2_packet(big)
+                self.assertEqual(decode_wp2_packet(big,batch=True)['failed']['large'].size,4500000)
             # A converged numerical solve does not permit Euler when the
             # strict physical screen reports a pre-clamp demand violation.
             from .native_binding import SUBSTEP_EXCESS_FIELDS

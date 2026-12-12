@@ -716,11 +716,16 @@ def read_wp2_physical(p,contact,q,v,t,model,limits,layout):
         slip=slip,contact_measurement_valid=True,strict_contact_screen=bool(host['non_foot_floor_contacts']==0 and not host['foot_foot_contact']),physical_safety_qualified=False)
 
 
-def decode_wp2_packet(raw):
+# Proposed WP2 evidence sizes: not a new native grant or a change to
+# the frozen LF0 total artifact/resource ceilings.
+WP2_PACKET_CAPS=(4194304,8388608)
+
+
+def decode_wp2_packet(raw,*,batch=False):
     """Decode the existing finite LF0 leaf format without JAX or a trusted
     producer template. Empty containers are recovered only at known edges."""
     from .fullstate import decode_leaf_packet
-    need(type(raw) is bytes and 0<len(raw)<=4194304,'WP2 packet cap')
+    need(type(batch) is bool and type(raw) is bytes and 0<len(raw)<=WP2_PACKET_CAPS[int(batch)],'WP2 packet cap')
     _,leaves=decode_leaf_packet(np,raw)
     root={}
     for path,value in leaves.items():
@@ -760,8 +765,8 @@ def decode_wp2_packet(raw):
 def reconcile_wp2_packet(raw,operations,inputs,limits,metadata,control_index):
     """Independent packet and journal reconciliation on exact archived starts.
     Diagnostic acceptance is separate from global science and authorization."""
-    record=decode_wp2_packet(raw)
     need(type(control_index) is int and 0<=control_index<8,'WP2 control index')
+    record=decode_wp2_packet(raw,batch=control_index%4==3)
     mode='M1' if control_index<4 else 'M2'
     lanes=(4,5,7) if control_index%4==3 else ((4,5,7)[control_index%4],)
     need(operations['control_index']==control_index and operations['lanes']==len(lanes)
@@ -860,7 +865,7 @@ def read_wp2_prefix(out,plan_sha256,validate,*,limits=None):
             pending=dict(index=i,reason='NO_PACKET_RECEIPT',operations=ops,completion_known=False);break
         need('packet.leaf' in inventory,'WP2 receipt without packet')
         receipt=read_small(slot/'receipt.json')
-        raw=read_packet(slot/'packet.leaf',receipt,4194304)
+        raw=read_packet(slot/'packet.leaf',receipt,WP2_PACKET_CAPS[int(i%4==3)])
         report=validate(i,raw,ops)
         expected=dict(plan_sha256=plan_sha256,index=i,packet=receipt,
                       report_sha256=hashlib.sha256(canonical(report)).hexdigest(),
@@ -871,7 +876,7 @@ def read_wp2_prefix(out,plan_sha256,validate,*,limits=None):
         completed.append(dict(index=i,accepted=expected['accepted'],packet=receipt))
         if not expected['accepted']:break
         if limits is not None:
-            packet=decode_wp2_packet(raw)
+            packet=decode_wp2_packet(raw,batch=i%4==3)
             if i%4!=3:scalar_packets[i%4]=packet
             else:
                 need(set(scalar_packets)=={0,1,2},'WP2 matched scalar inventory')
