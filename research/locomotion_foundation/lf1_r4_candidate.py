@@ -1415,9 +1415,13 @@ def wp2_native_grant(seal_commit,seal):
     need(sha(canon(p))==seal['review']['plan_sha256'] and p['research_cap']==12 and
          all(p[k]==v for k,v in budget.items()),'WP2/WP3 prospective numerical budget')
     if one:
-        from .lf1_r4_solver_exit_witness import WP3_TARGET_SHA,WP3_TARGET_HEX
-        need(p['horizon']==1 and p['candidate_target_sha256']==WP3_TARGET_SHA and
-             p['candidate_target_hex']==WP3_TARGET_HEX,'WP3 grant target identity')
+        from .lf1_r4_solver_exit_witness import WP3_TARGET_SHA,WP3_TARGET_HEX,WP3_STOP_SHA
+        need(p['schema']=='LF1_WP3_MATCHED_ONE_STEP_1' and p['horizon']==1 and p['candidate_target_sha256']==WP3_TARGET_SHA
+             and p['candidate_target_hex']==WP3_TARGET_HEX and p['prior_native_stop_sha256']==WP3_STOP_SHA
+             and p['modes']==['M1','M2'] and p['lane_order']==[4] and p['tick']==0
+             and p['proposed_resource_ceiling']['packet_total_bytes']==8388608
+             and seal['acceptance']['same_solve_viability'] is True and seal['acceptance']['immutable_candidate_target'] is True
+             and seal['acceptance']['endpoint_reprojection'] is False,'WP3 grant target and scope identity')
     return dict(schema='LF1_WP3_NATIVE_OWNER_ONCE_1' if one else 'LF1_WP2_NATIVE_OWNER_ONCE_1',seal_commit=seal_commit,
         seal_sha256=sha(canon(seal)),plan_sha256=seal['review']['plan_sha256'],
         acceptance_sha256=sha(canon(seal['acceptance'])),
@@ -1455,11 +1459,11 @@ def wp2_native_context(*,horizon=10):
     need((seal['schema']=='LF1_WP3_NATIVE_STATIC_SEAL_1')==one and
          grant==wp2_native_grant(seal_commit,seal),'WP2/WP3 exact Owner grant')
     p=seal['review']['plan']
-    need(seal==wp2_native_seal(root,seal['prior_zip'],seal['cpu_out'],seal['cpu_identity'],
-         seal['r3_archive'],seal['r15_archive'],wp3_archive=seal['wp3_archive'] if one else None),'WP2/WP3 independent current CPU seal')
     for parent,child,path,value in ((p['source'],seal_commit,seal_path,seal),
                                      (seal_commit,head,grant_path,grant)):
         old.verify_git_edge(git,parent,child,path,value)
+    need(seal==wp2_native_seal(root,seal['prior_zip'],seal['cpu_out'],seal['cpu_identity'],
+         seal['r3_archive'],seal['r15_archive'],wp3_archive=seal['wp3_archive'] if one else None),'WP2/WP3 independent current CPU seal')
     need(rev(head+':G1_RESEARCH_RULES.md')==nq.ROOT_BLOB,'WP2 root ABI')
     c_raw=git('show','HEAD:'+nq.CONTRACT)
     need(sha(c_raw)==old.CONTRACT_SHA==p['contract_sha256'],'WP2 frozen contract')

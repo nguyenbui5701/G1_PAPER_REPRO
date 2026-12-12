@@ -718,6 +718,25 @@ class R4CandidateTest(unittest.TestCase):
             bad=dict(plan,host_controls=9)
             with self.assertRaises(ValueError):wp2_native_grant('b'*40,dict(prospective,
                 review=dict(plan=bad,plan_sha256=sha(canon(bad)))))
+            from .lf1_r4_candidate import wp3_plan,WP3_SEAL,WP3_GRANT,WP2_SEAL,WP2_GRANT,_wp2_argv
+            from .lf1_r4_solver_exit_witness import read_wp3_stop_archive,WP3_TARGET_SHA
+            base=dict(plan,schema='LF1_WP2_MATCHED_STATIC_2',modes=['M1','M2'],lane_order=[4,5,7],
+                      tick=0,proposed_resource_ceiling={'packet_total_bytes':41943040})
+            short_plan=wp3_plan(base)
+            seal=dict(schema='LF1_WP3_NATIVE_STATIC_SEAL_1',native_authorized=False,
+                scope='MATCHED_ONE_STEP_CANONICAL_TEMPLATE_RECONSTRUCTION',
+                review=dict(plan=short_plan,plan_sha256=sha(canon(short_plan))),
+                acceptance=dict(same_solve_viability=True,immutable_candidate_target=True,endpoint_reprojection=False))
+            grant=wp2_native_grant('b'*40,seal)
+            self.assertEqual((grant['host_controls'],grant['host_forwards'],grant['host_integrations'],
+                              grant['solver_attempts'],grant['positive_trials']),(2,4,2,48,288))
+            self.assertNotEqual(WP3_SEAL,WP2_SEAL);self.assertNotEqual(WP3_GRANT,WP2_GRANT)
+            self.assertNotEqual(_wp2_argv('wp2_native_worker'),_wp2_argv('wp2_native_worker',horizon=1))
+            self.assertEqual(sha(bytes.fromhex(short_plan['candidate_target_hex'])),WP3_TARGET_SHA)
+            invalid=dict(short_plan,host_integrations=3)
+            with self.assertRaises(ValueError):
+                wp2_native_grant('b'*40,dict(seal,review=dict(plan=invalid,plan_sha256=sha(canon(invalid)))))
+            with self.assertRaises(ValueError):read_wp3_stop_archive(b'0'*68741)
             # Outer prefix and binary packet checks use synthetic CPU-only
             # callbacks, not a native worker or a new authorization.
             from pathlib import Path
@@ -802,6 +821,51 @@ class R4CandidateTest(unittest.TestCase):
                     review=read_wp2_control(host,None,0,0,None,None,None,None,research_carry=mode)
                     self.assertTrue(review['physical_screen_stop'])
                     self.assertFalse(review['accepted_control'])
+            # Explicit WP3 branch: mock dynamics, no native model. Same
+            # target must survive pre-Euler viability, wide/carry and endpoint.
+            cm.jnt_range=j.broadcast_to(j.asarray([-.3,.3],j.float32),(30,2))
+            for mode,dt in (('M1',j.float32),('M2',j.float64)):
+                start=initial.replace(qpos=initial.qpos.astype(dt),qvel=initial.qvel.astype(dt))
+                # The earlier fixture may be batched; use one scalar lane.
+                if start.qpos.ndim==2:start=jax.tree_util.tree_map(lambda x:x[0],start)
+                req=np.full(29,.2,np.float32)
+                point=project_c1(np,model(),req,np.zeros(29,np.float32),np.zeros(29,np.float32),
+                                 None,None,archived_target=True,point_feedback=True)['applied']
+                for outcome in ('unsafe','post','endpoint','complete'):
+                    calls=[0,0]
+                    def f(m,d):
+                        calls[0]+=1
+                        acc=j.zeros(35,j.float64).at[6].set(-1000.)
+                        return d.replace(qacc=acc,qacc_warmstart=acc),dict(
+                            solver_niter=j.asarray(1,j.int32),prev_cost=j.asarray(1.,j.float64),
+                            scaled_improvement=j.asarray(1.,j.float64),gradient_stop=j.asarray(True),
+                            scaled_gradient=j.asarray(0.,j.float64),tolerance=j.asarray(1e-8,j.float32)),{},dict(
+                            termination=j.asarray(1,j.int32),status=j.asarray(1,j.int32))
+                    def e(m,d):
+                        calls[1]+=1;vel=d.qvel+d.qacc*m.opt.timestep
+                        q=d.qpos.at[:3].add(vel[:3]*m.opt.timestep).at[7:].add(vel[6:]*m.opt.timestep)
+                        if outcome=='post':q=q.at[7].add(.001)
+                        return d.replace(qpos=q,qvel=vel)
+                    def sample(d):
+                        out={k:j.zeros(29,j.float64) for k in SUBSTEP_EXCESS_FIELDS}
+                        if outcome=='endpoint' and calls[0]==2:
+                            out['transmission_force_excess']=out['transmission_force_excess'].at[0].set(1.)
+                        out.update(non_foot_floor_contacts=j.asarray(0,j.int32),foot_foot_contact=j.asarray(False))
+                        return out
+                    # Neutral target is valid for initial and successor;
+                    # point-limit target is not. No substitute after solve.
+                    target=j.asarray(point if outcome=='unsafe' else np.zeros(29,np.float32))
+                    out,packet=wp2_control_capture(jax,j,f,e,lambda m,d:d.qM,sample,lambda d:{},
+                        cm,start,target,research_carry=mode,strict_physical=True,horizon=1,
+                        viability_model=model(),requested_target=req)
+                    expected={'unsafe':(7,1,0),'post':(8,1,1),'endpoint':(6,2,1),'complete':(0,2,1)}[outcome]
+                    self.assertEqual((int(packet['stage']),int(packet['forwards']),int(packet['integrations'])),expected)
+                    self.assertEqual(tuple(calls),expected[1:])
+                    if outcome=='complete':
+                        self.assertEqual(len(packet['prefix']),1)
+                        self.assertIn('wide_post_qvel',packet['prefix'][0]['physics'])
+                        np.testing.assert_array_equal(np.asarray(packet['endpoint']['trace']['ctrl']),np.asarray(target))
+                    else:self.assertIs(out,start)
             # Abstract preflight must exercise the same substep/endpoint
             # capture boundary, not just the solver Data shape. Mock callbacks.
             from types import FunctionType

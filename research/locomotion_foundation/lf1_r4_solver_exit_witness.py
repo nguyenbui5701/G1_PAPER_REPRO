@@ -1019,7 +1019,7 @@ def read_wp3_stop_archive(raw,*,retained_root=None,inputs=None):
     raw_packet=value('controls/00/packet.leaf',184669,'680531d37c9555ede2eddade18ca4f8993eb1beceaced163fc9b1fe71d10e38a')
     record=decode_wp2_packet(raw_packet)
     need(tuple(int(record[k]) for k in ('mode','stage','forwards','integrations'))==(1,4,1,0)
-         and not record['prefix'] and not record['endpoint'] and len(record['failed'])==196,
+         and not record['prefix'] and not record['endpoint'] and len(record['failed'])==192,
          'WP3 actual stage4 packet')
     binding=json.loads(value('binding.json',32214,'0518619bde99a16696387ef7bd85d0032266ef20531f764b1fb4def8a8874a02'))
     if retained_root is not None:
@@ -1034,7 +1034,6 @@ def read_wp3_stop_archive(raw,*,retained_root=None,inputs=None):
         for k,v in wanted.items():
             need(read_packet(base/k,dict(bytes=len(v),sha256=hashlib.sha256(v).hexdigest()),4194304)==v,
                  'WP3 consumed reservation bytes '+k)
-    extra={}
     if inputs is None:return dict(archive_sha256=WP3_STOP_SHA,retained=retained_root is not None)
     inspect_binding(binding,inputs)
     d={}
@@ -1518,7 +1517,7 @@ def read_wp2_control(record,row,lane,tick,expected_start,model,limits,metadata,*
             # Evidence can contain NaN/Inf. Decode the unsigned IEEE payload
             # without relaxing the ordinary finite typed snapshot contract.
             nonfinite=0
-            paths=set();physical_raw={};data_raw={};viability_raw={}
+            paths=set();physical_raw={};data_raw={};viability_raw={};solver_raw={}
             for key,bits in record['failed'].items():
                 need(type(key) is str and '|' in key,'WP2 failure path')
                 # NumPy byte-order-neutral dtype.str starts with '|', e.g. '|b1'.
@@ -1538,6 +1537,21 @@ def read_wp2_control(record,row,lane,tick,expected_start,model,limits,metadata,*
                     data_raw[path]=bits.view(dt) if dt.kind=='f' else bits
                 if path.startswith("['viability']"):
                     viability_raw[path]=bits.view(dt) if dt.kind=='f' else bits
+                if one and path.startswith("['solver']"):
+                    node=ast.parse('root'+path,mode='eval').body
+                    keys=[]
+                    while isinstance(node,ast.Subscript):
+                        need(isinstance(node.slice,ast.Constant) and type(node.slice.value) is str,'WP3 failed solver path')
+                        keys.append(node.slice.value);node=node.value
+                    keys.reverse()
+                    need(isinstance(node,ast.Name) and node.id=='root' and keys[0]=='solver' and len(keys)>=3,
+                         'WP3 failed solver path')
+                    dst=solver_raw
+                    for k in keys[1:-1]:
+                        dst=dst.setdefault(k,{})
+                        need(type(dst) is dict,'WP3 failed solver path collision')
+                    need(keys[-1] not in dst,'WP3 failed solver duplicate')
+                    dst[keys[-1]]=bits.view(dt) if dt.kind=='f' else bits
             need(bool(viability_raw)==(one and stage==8),'WP3 failed post evidence')
             need(any(p.startswith("['solver']") for p in paths) and
                  any(p.startswith("['data']") for p in paths),'WP2 failure inventory')
@@ -1615,12 +1629,25 @@ def read_wp2_control(record,row,lane,tick,expected_start,model,limits,metadata,*
                 except (ValueError,FloatingPointError,OverflowError):
                     # A reader failure is not a reproduced physical violation.
                     replayed=None
-            return dict(measurement_valid=False,operation_complete=False,accepted_control=False,
+            result=dict(measurement_valid=False,operation_complete=False,accepted_control=False,
                 independent_physical_stop_replayed=replayed,contact_measurement_invalid=invalid_contact,
                 physical_screen_stop=stage in (4,5,6,7,8),physical_safety_qualified=False,
                 stage=stage,completed_forwards=nf,completed_integrations=ni,
                 failure_leaf_count=len(paths),failure_nonfinite_count=nonfinite,
                 scientific_acceptance=False,runtime_authorized=False)
+            if one:
+                # Preserve separate numerical evidence even on a physical STOP.
+                # Reader failure is explicit and never counted as convergence.
+                result.update(failed_target_identity=data_raw["['data'].ctrl"].tobytes()==candidate_target.tobytes(),
+                              failed_solve_review=None,failed_solve_reader_error=None)
+                try:
+                    trace={k:data_raw["['data']."+k] for k in ('qacc','qacc_smooth','qfrc_smooth',
+                         'efc_force','qfrc_constraint','efc_J','efc_aref')}
+                    result['failed_solve_review']=read_wp2_solve(solver_raw,data_raw["['data'].qM"],trace,
+                         research_cap=research_cap,research_wide=True)
+                except (ValueError,KeyError,TypeError,FloatingPointError,OverflowError) as exc:
+                    result['failed_solve_reader_error']=type(exc).__name__+': '+str(exc)[:512]
+            return result
         if research_lane is not None:
             # One explicit lane of a complete all-lane host control receipt.
             # Shared counters are batch-call counts, never per-lane dispatch.
