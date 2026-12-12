@@ -83,3 +83,25 @@ class R3RuntimeHeldTest(unittest.TestCase):
             r.execute_prefix(out,p,lambda lane,tick:b'packet',lambda i,raw:self.report())
             (out/'00.leaf').write_bytes(b'tamper')
             with self.assertRaises(ValueError):r.read_prefix(out,p,lambda i,raw:self.report(),complete=True)
+
+
+    def test_reuse_exact_role_projection_and_hold(self):
+        raw=Path(r.old.__file__).read_bytes()
+        projected=r.project_roles(raw)
+        self.assertEqual(set(projected),{'controls','worker','supervisor','stop_prefix'})
+        self.assertIn('bind_kernel(api,Path.cwd())',projected['controls'])
+        self.assertIn('active_plan(),step,checked',projected['controls'])
+        self.assertIn('warning_scope(slot)',projected['worker'])
+        self.assertIn('t._run_monitored_child',projected['supervisor'])
+        self.assertIn('storage_preflight(root)',projected['supervisor'])
+        with self.assertRaises(ValueError):r.project_roles(raw+b' ')
+        scope=r._private_roles()
+        self.assertIs(scope['require_grant'],r.require_grant)
+        self.assertIs(scope['execute_prefix'],r.execute_prefix)
+        self.assertIs(scope['SLOT'],r.SLOT)
+        with self.assertRaises(RuntimeError):r.worker()
+        with self.assertRaises(RuntimeError):r.supervise()
+
+    def test_runtime_boundary_receipt_rejects_substitution(self):
+        with self.assertRaises(ValueError):r.boundary_receipt(b'PASS')
+        with self.assertRaises(ValueError):r.boundary_receipt(b'x'*r.BOUNDARY_BYTES)

@@ -1,7 +1,7 @@
 """R3 held admission and independent journal boundary. No executable native role.
 
-This module deliberately has no CUDA entrypoint or authority override. The
-consumed R2 runtime is imported for immutable bindings, never for dispatch.
+The CUDA role wrappers are hard-held. The consumed R2 runtime is reused
+as immutable source for private bindings, never for its authorization.
 """
 import os
 import sys
@@ -243,3 +243,233 @@ def review_pending(out,p,validate):
          and report['runtime_authorized'] is False,'R3 pending measurement classification')
     return dict(prefix=result,pending_report=report,accepted=False,quiescence_verified=False,
                 actual_completion=None,scientific_acceptance=False,runtime_authorized=False)
+
+
+# R3 integration reuses the consumed R2 implementation as a pinned source
+# template, never its authorization, namespace or executable entrypoint.
+R2_RUNTIME_BLOB = '8abc061882c486a545939c44f0f0aba788ba2f44'
+BOUNDARY_SHA = 'f338e51c07998af6a13ffb72abbf59e8134af7b6c8125d7c1dfc48b0fdbd3015'
+BOUNDARY_BYTES = 5488
+BOUNDARY_HEAD = 'e1126a4faad62782f1dda30755180b4ef3efe0d5'
+BOUNDARY_TREE = '3c9a92681a8d3f501028169b8559ff656992fac3'
+EXIT_FILES = tuple(old.EXIT_FILES)+('warnings.json',)
+
+def boundary_receipt(raw):
+    need(type(raw) is bytes and len(raw)==BOUNDARY_BYTES and b.sha(raw)==BOUNDARY_SHA,
+         'R3 boundary receipt bytes')
+    lines=raw.decode().splitlines()
+    need(lines.count('SOURCE_HEAD='+BOUNDARY_HEAD+' SOURCE_TREE='+BOUNDARY_TREE)==1
+         and lines.count('R3_RUNTIME_HELD_6_PASS')==1 and lines.count('OK')==1
+         and lines.count('Ran 6 tests in 4.741s')==1 and lines[-3:]==[
+          'STATUS=COMPLETE_HELD_R3_RUNTIME_BOUNDARY_ONLY',
+          'ZERO_NEW_NATIVE=1 ZERO_NEW_RESET=1 ZERO_ACTOR_CALL=1 ZERO_FIT=1 ZERO_PPO_SGD=1',
+          'BODY_RC=0 TEE_RC=0'],'R3 boundary receipt status')
+    return dict(bytes=len(raw),sha256=b.sha(raw),source=BOUNDARY_HEAD,tree=BOUNDARY_TREE,
+                tests=6,runtime_authorized=False)
+
+def prior_seed_metadata(root):
+    """Exact archive-aware metadata bridge, no wildcard exclusion."""
+    from .lf1_r3_archive import R2Archive,safe_path
+    from . import lf1_r4_r2_stop_forensics as stopped
+    root=Path(root).resolve()
+    r.prior_retention(root)
+    with R2Archive(root) as arc:
+        arc.verify()
+        extra=arc.seed_metadata()
+    groups=[old.prior_stop_metadata(root),{
+        k:read_packet(safe_path(root,k),dict(bytes=size,sha256=digest),old.CAP)
+        for k,(size,digest) in stopped.PINS.items() if k.endswith('.json')}]
+    for group in groups:
+        need(not set(extra)&set(group),'R3 prior seed metadata collision')
+        extra.update(group)
+    return extra
+
+def project_roles(raw):
+    """Exact R2 source projection, compile only; no execution or role grants.
+
+    Reuse the prior process monitor, adapter install, template restoration and
+    journal STOP accounting. Only R3-specific binding points are replaced.
+    """
+    import ast,hashlib
+    need(type(raw) is bytes and hashlib.sha1(b'blob '+str(len(raw)).encode()+b'\0'+raw).hexdigest()
+         ==R2_RUNTIME_BLOB,'R3 R2 runtime source pin')
+    src=raw.decode()
+    nodes={n.name:n for n in ast.parse(src).body if isinstance(n,ast.FunctionDef)}
+    def extract(name,replacements):
+        out=ast.get_source_segment(src,nodes[name])
+        for before,after in replacements:
+            need(out.count(before)==1,'R3 role projection anchor '+name)
+            out=out.replace(before,after)
+        compile(out,'<R3 '+name+'>','exec',dont_inherit=True)
+        return out
+    return {
+        'controls':extract('_run_controls',[
+            ('kernel=_control_kernel(api)','kernel=bind_kernel(api,Path.cwd())'),
+            ('validate,summaries=_validator(inputs,c,metadata)',
+             'validate=validator(inputs,c,metadata)\n    report_digests=[]\n    def checked(i,raw):\n        report=validate(i,raw)\n        report_digests.append(b.sha(b.canon(report)))\n        return report'),
+            ("counts=execute_prefix(_exclusive_directory(slot/'controls'),step,validate)",
+             "counts=execute_prefix(_exclusive_directory(slot/'controls'),active_plan(),step,checked)"),
+            ('summary=summaries','reports_sha256=b.sha(b.canon(report_digests))')]),
+        'worker':extract('worker',[
+            ("with warnings.catch_warnings():\n        warnings.simplefilter('always')",
+             "with warning_scope(slot):"),
+            ("scope='SERIAL_DIAGNOSTIC_SETUP'","scope='SERIAL_DIAGNOSTIC_SETUP_R3'")]),
+        'supervisor':extract('supervise',[
+            ('t.gradient_dependency_inventory(root)','t.gradient_dependency_inventory(root)\n    storage_preflight(root)'),
+            ('R4_DIAGNOSTIC_EXIT_RECEIPT','R3_DIAGNOSTIC_EXIT_RECEIPT')]),
+        'stop_prefix':extract('read_stop_prefix',[]),
+    }
+
+def storage_preflight(root):
+    """Conservative filesystem availability screen, not a new resource grant."""
+    import shutil
+    parent=directory(Path(root)/'m463_runs')
+    # Existing packet cap and monitor/manifest caps. Keep 2 GiB free as a
+    # proposed pre-dispatch reserve; never interpret this as approved budget.
+    bound=49*CAP+2*MANIFEST_CAP+100*MANIFEST_CAP
+    free=shutil.disk_usage(parent).free
+    need(free>=bound+2*1024**3,'R3 proposed storage reserve')
+    return dict(free_bytes=free,conservative_bound_bytes=bound,
+                proposed_reserve_bytes=2*1024**3,resource_admission_complete=False)
+
+def _argv(role):
+    need(role in ('supervise','worker'),'R3 role')
+    return [sys.executable,'-B','-c','from '+__name__+' import '+role+'; '+role+'()']
+
+def _context():
+    from . import native_qualification as nq
+    root=Path.cwd()
+    raw=(root/nq.CONTRACT).read_bytes()
+    need(b.sha(raw)==old.CONTRACT_SHA and root==Path(__file__).resolve().parents[2],
+         'R3 checkout/contract')
+    parent=directory(root/'m463_runs')
+    need(parent.resolve()==parent and 'LF0_NATIVE_ROLE' not in os.environ,'R3 isolated context')
+    return root,nq.validate_contract(nq.exact_json(raw)),parent/SLOT
+
+def active_plan():
+    # Hard-held until separately reviewed exact seal/Owner chain is implemented.
+    return require_grant()['plan']
+
+def _proposal():
+    return active_plan()
+
+def warning_scope(slot):
+    from contextlib import contextmanager
+    @contextmanager
+    def capture():
+        witness=r.WarningWitness()
+        try:
+            with witness:yield
+        finally:
+            _save(Path(slot)/'warnings.json',witness.receipt())
+    return capture()
+
+def _private_roles():
+    """Private, source-pinned bindings; never mutate the consumed R2 module."""
+    roles=project_roles(Path(old.__file__).read_bytes())
+    scope=dict(vars(old),__name__=__name__,__package__=__package__,
+        require_grant=require_grant,proposal=_proposal,active_plan=active_plan,
+        _argv=_argv,_context=_context,SLOT=SLOT,CAP=CAP,EXIT_FILES=EXIT_FILES,
+        execute_prefix=execute_prefix,validator=validator,bind_kernel=bind_kernel,
+        warning_scope=warning_scope,storage_preflight=storage_preflight,
+        _event=lambda ledger,i,phase,artifact=None:_event(active_plan(),ledger,i,phase,artifact))
+    for text in roles.values():exec(compile(text,'<R3 private role>','exec',dont_inherit=True),scope)
+    return scope
+
+def worker():
+    require_grant()
+    return _private_roles()['worker']()
+
+def supervise():
+    require_grant()
+    return _private_roles()['supervise']()
+
+def full_static(root,interface_raw,boundary_raw,archive=None):
+    """One integrated CPU static route; preserve the original R15 test runner.
+
+    Bootstrap JAX only after historical metadata/seed preflight in the exact
+    runner. No native dispatch, optimizer update or seal creation.
+    """
+    from . import native_qualification as nq
+    from .lf1_seed_scope import _r15_function,verify_lf1_seeds
+    from .lf1_r4_cpu import read_pinned_shim
+    from .source_inventory import inventory
+    from types import ModuleType
+    root=Path(root).resolve()
+    accepted=boundary_receipt(boundary_raw)
+    host=host_admission(root,interface_raw,archive)
+    need(not inventory()['reasons'],'R3 installed dependencies')
+    roles=project_roles(Path(old.__file__).read_bytes())
+    print('R3_REUSED_ROLE_PROJECTIONS '+b.canon({k:b.sha(v.encode()) for k,v in roles.items()}).decode(),flush=True)
+    print('R3_ACCEPTED_BOUNDARY '+b.canon(accepted).decode(),flush=True)
+    print('R3_FINAL_HELD_HOST '+b.canon(host).decode(),flush=True)
+    extra=prior_seed_metadata(root)
+    def verify(path,c):
+        seed=verify_lf1_seeds(path,c,extra=extra)
+        # Apply the already SHA-pinned process-local compatibility shim after
+        # all host-only checks, before the first test can import JAX.
+        need(not any(k.split('.')[0] in ('jax','jaxlib') for k in sys.modules),'R3 fresh JAX test process')
+        shim,raw=read_pinned_shim(root)
+        module=ModuleType('lf1_r3_static_nvcc_compat')
+        module.__file__=str(shim)
+        exec(compile(raw,str(shim),'exec'),module.__dict__)
+        receipt=module.apply()
+        need(type(receipt) is dict and receipt.get('process_memory_only') is True,'R3 pinned NVCC receipt')
+        print('R3_STATIC_NVCC_COMPAT '+b.canon(receipt).decode(),flush=True)
+        return seed
+    _r15_function(nq.static_admission,verify_seeds=verify)(root)
+    import jax,jaxlib
+    need(jax.__version__==jaxlib.__version__=='0.4.35' and jax.default_backend()=='cpu'
+         and all(d.platform=='cpu' for d in jax.devices()),'R3 static CPU backend')
+    print('R3_FULL_STATIC_CPU_BACKEND_PASS',flush=True)
+    print('R3_FULL_STATIC_HELD_ONLY',flush=True)
+
+
+def review_candidate(root,p,receipt):
+    """CPU independent successful-prefix replay, using existing monitor reader.
+
+    This is a measurement review only: no authority acceptance until the
+    distinct R3 seal/grant and actual process receipts have been reviewed.
+    """
+    from . import native_qualification as nq,lf1_p1_transaction as t
+    from .lf1_p1_chain import manifest
+    root=Path(root).resolve()
+    require_held_plan(p)
+    need(os.environ.get('JAX_PLATFORMS')=='cpu' and os.environ.get('CUDA_VISIBLE_DEVICES')==''
+         and 'LF0_NATIVE_ROLE' not in os.environ,'R3 CPU reader')
+    slot=directory(directory(root/'m463_runs')/SLOT)
+    need({q.name for q in slot.iterdir()}=={k.split('/')[0] for k in EXIT_FILES}|{'controls','exit.json'},
+         'R3 exit inventory')
+    ex=manifest(slot/'exit.json',receipt,MANIFEST_CAP)
+    raw={k:t._stop_log_bytes(slot/k) for k in EXIT_FILES}
+    need(ex=={k:b.sha(v) for k,v in raw.items()},'R3 exit digests')
+    claim=nq.exact_json(raw['claim.json'])
+    worker=nq.exact_json(raw['worker_once.json'])
+    need(set(claim)=={'proposal','grant','pid'} and claim['proposal']==p
+         and type(claim['pid']) is int and claim['pid']>1
+         and set(worker)=={'dispatch','pid'} and type(worker['pid']) is int and worker['pid']>1
+         and worker['dispatch']==ex['monitor/dispatch.json']
+         and nq.exact_json(raw['monitor/dispatch.json'])['supervisor_pid']==claim['pid'],
+         'R3 process binding')
+    c=nq.validate_contract(nq.exact_json((root/nq.CONTRACT).read_bytes()))
+    monitor=t.read_gradient_monitor(slot/'monitor',_argv('worker'),c,
+                                   ex['monitor/dispatch.json'],ex['monitor/child_result.json'])
+    inputs=b.prepare_inputs(root,p['archive']);old.historical_check(inputs)
+    need(raw['model.begin']==b.canon(dict(model_constructions=1,scope='SERIAL_DIAGNOSTIC_SETUP_R3',
+                                         runtime_authorized=False)),'R3 model reservation')
+    old.inspect_binding(nq.exact_json(raw['binding.json']),inputs)
+    need(raw['setup.begin']==b.canon(dict(template=1,physics_forward=0,reset=0)),'R3 template reservation')
+    metadata=nq.exact_json(raw['setup.json'])
+    evidence=read_prefix(slot/'controls',p,validator(inputs,c,metadata),complete=True)
+    need(raw['candidate.json']==b.canon(dict(counts=evidence['counts'],
+         reports_sha256=evidence['independent_reports_sha256'],setup_sha256=ex['setup.json'],
+         batch_context_parity_verified=False,reachability_certified=False,
+         runtime_authorized=False,production_authorized=False)),'R3 independent candidate replay')
+    warning=nq.exact_json(raw['warnings.json'])
+    need(warning['warning_count']==len(warning['warnings'])<=r.WarningWitness.CAP
+         and warning['overflow_operand_verified'] is False
+         and warning['warning_origin_verified'] is False
+         and warning['runtime_authorized'] is False,'R3 warning receipt')
+    return dict(evidence=evidence,monitor=monitor,warnings=warning,
+                owner_authority_chain_verified=False,actual_completion=None,
+                scientific_acceptance=False,runtime_authorized=False)
