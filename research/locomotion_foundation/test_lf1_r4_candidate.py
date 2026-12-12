@@ -168,6 +168,30 @@ class R4CandidateTest(unittest.TestCase):
             self.assertEqual((rec2['status'].item(),rec2['count'].item()),(3,6))
             self.assertFalse(rec2['representable'].any())
             np.testing.assert_array_equal(b2,a2)
+            # The same bounded search can accept a sub-FP32-ULP descent in
+            # explicit wide research mode; default producer/reader reject it.
+            wide_args=tuple(x.astype(np.float64) if x.dtype==np.float32 else x
+                            for x in (*args[:3],v*2,*args[4:8],a2,g,v*2**-26))
+            pw=reference_problem(m,dict(qfrc_smooth=v*2,qacc_smooth=v*2,efc_J=jac,efc_aref=r),
+                dict(efc_D=d,efc_frictionloss=fl),
+                dict(ne=np.array(0,np.int32),nf=np.array(0,np.int32),cone=np.array(0,np.int32),
+                     friction_enabled=np.array(True,np.bool_)))
+            wide_fn=jax.jit(lambda *x:wp2_search(jax,j,*x,research_wide=True))
+            bw,rw=wide_fn(*map(j.asarray,wide_args))
+            bw=np.asarray(bw);rw={k:np.asarray(x) for k,x in rw.items()}
+            self.assertEqual((rw['status'].item(),rw['count'].item()),(1,1))
+            self.assertEqual(bw.dtype,np.float64)
+            self.assertEqual(bw[0],1.+2**-26)
+            self.assertEqual(rw['trials'].dtype,np.float64)
+            review=read_wp2_search(pw,*wide_args[-3:],bw,rw,research_wide=True)
+            self.assertTrue(review['measurement_valid'] and review['decision_agreement'])
+            self.assertFalse(review['runtime_authorized'] or review['scientific_acceptance'])
+            with self.assertRaises(ValueError):
+                read_wp2_search(pw,*wide_args[-3:],bw,rw)
+            with self.assertRaises(ValueError):
+                wp2_search(jax,j,*map(j.asarray,wide_args))
+            with self.assertRaises(ValueError):
+                wp2_search(jax,j,*map(j.asarray,args),research_wide=True)
             self.assertEqual(run((*args[:-1],-v))[1]['status'].item(),2)
             bad=d.copy();bad[0]=-1.
             self.assertEqual(run((m,jac,r,v,bad,fl,bi,bi,a,g,v))[1]['status'].item(),4)

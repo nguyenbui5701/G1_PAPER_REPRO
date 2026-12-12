@@ -458,18 +458,21 @@ def read_iteration_trace(history,w,mass,trace,metadata):
                 scientific_acceptance=False,runtime_authorized=False)
 
 
-def read_wp2_search(p,start,gradient,direction,result,receipt):
+def read_wp2_search(p,start,gradient,direction,result,receipt,*,research_wide=False):
     """Independent host replay of recorded rounded trials, not runtime admission.
     Invalid arithmetic cannot qualify; historical R3 receipt schema stays separate.
+    Wide receipts require an explicit research-only opt-in.
     """
+    need(type(research_wide) is bool,'WP2 reader precision mode')
+    dtype=np.float64 if research_wide else np.float32
     def arr(x,shape,dtype):
         need(isinstance(x,np.ndarray) and x.shape==shape and x.dtype==dtype,'WP2 receipt schema')
         return x
-    a,g,v,b=(arr(x,(35,),np.float32) for x in (start,gradient,direction,result))
+    a,g,v,b=(arr(x,(35,),dtype) for x in (start,gradient,direction,result))
     need(type(receipt) is dict and set(receipt)=={'status','count','points','representable','trials'},'WP2 receipt fields')
     status=arr(receipt['status'],(),np.int32).item();n=arr(receipt['count'],(),np.int32).item()
     points=arr(receipt['points'],(6,3),np.float64);moved=arr(receipt['representable'],(6,),np.bool_)
-    trials=arr(receipt['trials'],(6,35),np.float32)
+    trials=arr(receipt['trials'],(6,35),dtype)
     need(status in (1,2,3,4) and 0<=n<=6,'WP2 receipt status/count')
     need(not np.any(points[n:]) and not np.any(moved[n:]) and not np.any(trials[n:]),'WP2 receipt padding')
     if status==4:
@@ -482,7 +485,7 @@ def read_wp2_search(p,start,gradient,direction,result,receipt):
     for i in range(n):
         alpha,delta,slope=points[i];trial=trials[i]
         need(alpha==2.**-i,'WP2 trial order')
-        expected=a+np.float32(alpha)*v
+        expected=a+dtype(alpha)*v
         displacement=trial.astype(np.float64)-a.astype(np.float64)
         actual_moved=bool(np.any(trial!=a))
         need(bool(moved[i])==actual_moved,'WP2 displacement flag')

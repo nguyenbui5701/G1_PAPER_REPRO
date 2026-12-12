@@ -251,12 +251,14 @@ def screen_motion_trace(np,q_trace,v_trace,dv_lo,dv_hi,defect_lo,defect_hi):
 WP2_MODE='LF1_WP2_FACTORED_ARMIJO_V1'
 
 
-def _wp2_input_valid(jax,jp,mass,jac,aref,fs,d,fl,bilateral,friction,a,g,p):
+def _wp2_input_valid(jax,jp,mass,jac,aref,fs,d,fl,bilateral,friction,a,g,p,*,research_wide=False):
     """Canonical input check, also used before a zero-iteration exit."""
+    need(type(research_wide) is bool,'WP2 research precision mode')
     need(jax.config.x64_enabled,'WP2 scoped x64 required')
+    dtype=jp.float64 if research_wide else jp.float32
     for x,shape in ((mass,(35,35)),(jac,(96,35)),(aref,(96,)),(fs,(35,)),
                     (d,(96,)),(fl,(96,)),(a,(35,)),(g,(35,)),(p,(35,))):
-        need(x.dtype==jp.float32 and x.shape==shape,'WP2 FP32 input schema')
+        need(x.dtype==dtype and x.shape==shape,'WP2 FP32 input schema' if not research_wide else 'WP2 FP64 research input schema')
     for x in (bilateral,friction):
         need(x.dtype==jp.bool_ and x.shape==(96,),'WP2 row schema')
     valid=jp.asarray(True)
@@ -264,12 +266,13 @@ def _wp2_input_valid(jax,jp,mass,jac,aref,fs,d,fl,bilateral,friction,a,g,p):
     return valid&jp.all(d>=0)&jp.all(fl>=0)&jp.all(~(fl>0)|(friction&bilateral&(d>0)))&jp.all(mass==mass.T)
 
 
-def wp2_search(jax,jp,mass,jac,aref,fs,d,fl,bilateral,friction,a,g,p):
+def wp2_search(jax,jp,mass,jac,aref,fs,d,fl,bilateral,friction,a,g,p,*,research_wide=False):
     """Bounded frozen-input search; status 1 accepted, 2 no descent,
     3 exhausted/no representable step, 4 invalid. All six trials are bounded.
+    Explicit wide mode is offline only; default FP32 transport is unchanged.
     The separate NumPy reader/reference must not call this arithmetic.
     """
-    valid=_wp2_input_valid(jax,jp,mass,jac,aref,fs,d,fl,bilateral,friction,a,g,p)
+    valid=_wp2_input_valid(jax,jp,mass,jac,aref,fs,d,fl,bilateral,friction,a,g,p,research_wide=research_wide)
     m,j,r,f,k,l,z,grad,direction=(x.astype(jp.float64) for x in (mass,jac,aref,fs,d,fl,a,g,p))
     need(z.dtype==jp.float64,'WP2 FP64 delta unavailable')
     friction=l>0
@@ -281,11 +284,11 @@ def wp2_search(jax,jp,mass,jac,aref,fs,d,fl,bilateral,friction,a,g,p):
     valid=valid&jp.isfinite(direction_slope)
     status=jp.where(~valid,4,jp.where(direction_slope<0,0,2)).astype(jp.int32)
     # Fixed six slots, valid prefix; count includes only evaluated positive trials.
-    initial=(jp.asarray(0,jp.int32),status,a,jp.zeros((6,3),jp.float64),jp.zeros((6,),jp.bool_),jp.zeros((6,35),jp.float32))
+    initial=(jp.asarray(0,jp.int32),status,a,jp.zeros((6,3),jp.float64),jp.zeros((6,),jp.bool_),jp.zeros((6,35),a.dtype))
     def cond(state):return (state[0]<6)&(state[1]==0)
     def body(state):
         i,_,selected,trace,representable,trials=state
-        alpha=jp.ldexp(jp.asarray(1.,jp.float32),-i)
+        alpha=jp.ldexp(jp.asarray(1.,a.dtype),-i)
         trial=a+alpha*p
         delta=trial.astype(jp.float64)-z
         dx=j@delta;y=base+dx
