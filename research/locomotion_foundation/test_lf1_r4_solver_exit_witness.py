@@ -123,3 +123,63 @@ class SolverExitHeldTest(unittest.TestCase):
         self.assertGreater(gap,0.)
         self.assertLessEqual(gap,float(e['gradient']@e['gradient'])/(2*p['lambda_min']))
         self.assertLess(r['objective_gap_upper_estimate'],1e-18)
+
+
+    def iteration_fixture(self,n=1):
+        a,m,t=self.fixture()
+        _,_,_,meta=self.reference_fixture()
+        # Consistent zero-objective fixture; explicit termination predicates.
+        for k in ('initial_cost','cost','warm_cost','smooth_cost','scaled_improvement'):
+            a[k][...]=0.
+        a['solver_niter'][...]=n
+        a['prev_cost'][...]=0. if n else np.inf
+        a['scaled_improvement'][...]=0. if n else np.inf
+        a['iteration_cap'][...]=(n==3)
+        a['improvement_stop'][...]=(n>0)
+        history={k:np.zeros((4,)+a[k].shape,np.float32) for k in
+                 ('qacc','Ma','Jaref','grad','efc_force','qfrc_constraint','cost')}
+        history['search']=np.zeros((4,35),np.float32)
+        history['alpha']=np.zeros(3,np.float32);history['valid']=np.arange(3)<n
+        return history,a,m,t,meta
+
+    def test_iteration_zero_one_three_prefix(self):
+        for n in (0,1,3):
+            h,a,m,t,meta=self.iteration_fixture(n)
+            r=w.read_iteration_trace(h,a,m,t,meta)
+            self.assertEqual(r['iterations'],n)
+            self.assertEqual(len(r['states']),n+1)
+            self.assertEqual(len(r['steps']),n)
+            self.assertFalse(r['causal_attribution_verified'])
+
+    def test_iteration_boundary_padding_and_mask_rejected(self):
+        for key,index,value in (('qacc',(1,0),1.),('cost',0,1.),('alpha',2,1.),
+                                ('grad',(3,0),1.),('valid',2,True)):
+            h,a,m,t,meta=self.iteration_fixture()
+            h[key][index]=value
+            with self.assertRaises(ValueError):w.read_iteration_trace(h,a,m,t,meta)
+
+    def test_iteration_nonzero_alpha_and_cost_diagnostic(self):
+        h,a,m,t,meta=self.iteration_fixture()
+        h['search'][0,0]=2.;h['alpha'][0]=.5
+        h['qacc'][1,0]=1.;a['qacc'][0]=1.;t['qacc'][0]=1.
+        h['Ma'][1,0]=1.;a['Ma'][0]=1.
+        h['grad'][1,0]=1.;a['grad'][0]=1.
+        h['cost'][1]=.5;a['cost'][...]=.5
+        a['scaled_improvement'][...]=-.5/35
+        a['scaled_gradient'][...]=1./35;a['gradient_stop'][...]=False
+        r=w.read_iteration_trace(h,a,m,t,meta)
+        self.assertEqual(r['steps'][0]['step_residual_max'],0.)
+        self.assertEqual(r['steps'][0]['cost_change'],.5)
+        self.assertEqual(r['states'][1]['source_cost_difference'],0.)
+        self.assertTrue(r['exit']['negative_improvement'])
+
+    def test_reference_cost_mismatch_is_reported(self):
+        h,a,m,t,meta=self.iteration_fixture()
+        r=w.compare_reference(a,m,t,meta)
+        self.assertEqual(r['source_cost_difference'],0.)
+        a['cost'][...]=1.
+        self.assertEqual(w.compare_reference(a,m,t,meta)['source_cost_difference'],1.)
+        self.assertFalse(r['scientific_acceptance'])
+
+    def test_alpha_adapter_pin_rejects_other_source(self):
+        with self.assertRaises(ValueError):w.project_alpha_adapter(b'def make_cpu_style_linesearch(): pass')

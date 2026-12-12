@@ -247,3 +247,122 @@ def compare_reference(w,mass,trace,metadata):
         smooth_balance_max=peak(p['m']@p['sm']-p['fs']),
         reference_lambda_min=p['lambda_min'],interval_certified=False,causal_attribution_verified=False,
         solver_convergence_verified=False,scientific_acceptance=False,runtime_authorized=False)
+
+
+WP1_LOG_SHA='1350cd5eb004722e4d0fd6773681f716b070887e48f73ed6e58dc45c9451a244'
+ADAPTER_BLOB='206b4e4b7a01966b4a00918a4fd63c6135a84943'
+ITERATION_FIELDS=('qacc','Ma','Jaref','grad','search','efc_force','qfrc_constraint','cost')
+
+
+def project_alpha_adapter(raw):
+    """Held projection of exact R15 adapter; explicit alpha, no fallback."""
+    need(type(raw) is bytes and hashlib.sha1(b'blob '+str(len(raw)).encode()+b'\0'+raw).hexdigest()==ADAPTER_BLOB,
+         'pinned adapter blob')
+    src=raw.decode('utf-8')
+    nodes=[n for n in ast.parse(src).body if isinstance(n,ast.FunctionDef) and n.name=='make_cpu_style_linesearch']
+    need(len(nodes)==1 and not nodes[0].decorator_list,'adapter definition')
+    n=nodes[0];out=''.join(src.splitlines(keepends=True)[n.lineno-1:n.end_lineno])
+    def rep(old,new):
+        nonlocal out
+        need(out.count(old)==1,'adapter projection anchor')
+        out=out.replace(old,new)
+    rep('def make_cpu_style_linesearch(', 'def make_cpu_style_linesearch_with_alpha(')
+    rep('return original(m,d,ctx)',"raise ValueError('held alpha adapter outside R15 scope')")
+    rep('Jaref=ctx.Jaref+jv*alpha)', 'Jaref=ctx.Jaref+jv*alpha),alpha')
+    compile(out,'<held-alpha-adapter>','exec')
+    return out
+
+
+def project_iteration_solve(raw):
+    """Same solver body/iteration cap; fixed trace carry, no extra solve.
+
+    Future caller must bind _linesearch_with_alpha to the reviewed adapter
+    projection in a private namespace. No global monkeypatch or dispatch here.
+    """
+    out=project_reference_solve(raw)
+    def rep(old,new):
+        nonlocal out
+        need(out.count(old)==1,'iteration projection anchor')
+        out=out.replace(old,new)
+    rep('def solve_with_exit_witness(m: Model, d: Data):','def solve_with_iteration_witness(m: Model, d: Data):')
+    rep('  def body(ctx: _Context) -> _Context:\n    ctx = _linesearch(m, d, ctx)',
+        '''  fields = ('qacc','Ma','Jaref','grad','search','efc_force','qfrc_constraint','cost')
+  def record(history, ctx):
+    return {**history, **{k: history[k].at[ctx.solver_niter].set(getattr(ctx,k)) for k in fields}}
+
+  def body(carry):
+    ctx, history = carry
+    index = ctx.solver_niter
+    ctx, alpha = _linesearch_with_alpha(m, d, ctx)
+    history = {**history, 'alpha': history['alpha'].at[index].set(alpha),
+               'valid': history['valid'].at[index].set(True)}''')
+    rep('    return ctx\n\n  # warmstart:', '''    return ctx, record(history, ctx)
+
+  if (m.nv!=35 or d.nefc!=96 or m.opt.iterations!=3 or m.opt.ls_iterations!=5
+      or m.opt.cone!=ConeType.PYRAMIDAL or m.opt.solver!=SolverType.NEWTON
+      or m.opt.disableflags & DisableBit.WARMSTART):
+    raise ValueError('held iteration witness outside R15 scope')
+  # warmstart:''')
+    rep('  if m.opt.iterations == 1:\n    ctx = body(ctx)\n  else:\n    ctx = jax.lax.while_loop(cond, body, ctx)',
+        '''  history = {k:jp.zeros((4,)+getattr(ctx,k).shape,dtype=getattr(ctx,k).dtype) for k in fields}
+  history = {**history,'alpha':jp.zeros((3,),dtype=ctx.qacc.dtype),'valid':jp.zeros((3,),dtype=jp.bool_)}
+  history = record(history,ctx)
+  ctx, history = jax.lax.while_loop(lambda carry:cond(carry[0]),body,(ctx,history))''')
+    rep('and not (m.opt.disableflags & DisableBit.FRICTIONLOSS),dtype=jp.bool_))',
+        'and not (m.opt.disableflags & DisableBit.FRICTIONLOSS),dtype=jp.bool_)), history')
+    compile(out,'<held-iteration-solver>','exec')
+    return out
+
+
+def read_iteration_trace(history,w,mass,trace,metadata):
+    """Independent read of valid prefix; padding and endpoints exact.
+
+    Cost/gradient/alpha arithmetic residuals are observations, not gates.
+    Internal alpha selection evaluations are not yet recorded.
+    """
+    observed=read_exit_witness(w,mass,trace)
+    p=reference_problem(mass,trace,w,metadata)
+    n=observed['solver_niter']
+    need(type(history) is dict and set(history)==set(ITERATION_FIELDS)|{'alpha','valid'},'iteration inventory')
+    valid=history['valid']
+    need(isinstance(valid,np.ndarray) and valid.dtype==np.bool_ and valid.shape==(3,)
+         and np.array_equal(valid,np.arange(3)<n),'iteration valid prefix')
+    shapes={'qacc':(35,),'Ma':(35,),'Jaref':(96,),'grad':(35,),
+            'search':(35,),'efc_force':(96,),'qfrc_constraint':(35,),'cost':()}
+    for k,shape in shapes.items():
+        a=history[k]
+        need(isinstance(a,np.ndarray) and a.dtype==np.float32 and a.shape==(4,)+shape
+             and np.isfinite(a).all(),'iteration shape/finite '+k)
+        need(a[n+1:].tobytes()==np.zeros_like(a[n+1:]).tobytes(),'iteration padding '+k)
+    alpha=history['alpha']
+    need(isinstance(alpha,np.ndarray) and alpha.dtype==np.float32 and alpha.shape==(3,)
+         and np.isfinite(alpha).all() and alpha[n:].tobytes()==np.zeros_like(alpha[n:]).tobytes(),'iteration alpha')
+    def exact(k,i,v):
+        need(np.asarray(history[k][i]).tobytes()==v.tobytes(),'iteration boundary '+k)
+    for k in ('qacc','grad','cost'):exact(k,0,w['initial_'+k])
+    for k in ('qacc','Ma','Jaref','grad','efc_force','qfrc_constraint','cost'):exact(k,n,w[k])
+    if n:exact('cost',n-1,w['prev_cost'])
+    peak=lambda x:float(np.abs(x).max())
+    evaluations=[]
+    for i in range(n+1):
+        e=reference_eval(p,history['qacc'][i])
+        evaluations.append(dict(index=i,source_cost=float(history['cost'][i]),reference_source_cost=e['source_cost'],
+            reference_objective=e['objective'],source_cost_difference=abs(float(history['cost'][i])-e['source_cost']),
+            gradient_norm=float(np.linalg.norm(history['grad'][i].astype(np.float64))),
+            gradient_difference_max=peak(history['grad'][i]-e['gradient']),
+            Ma_difference_max=peak(history['Ma'][i]-p['m']@history['qacc'][i].astype(np.float64)),
+            Jaref_difference_max=peak(history['Jaref'][i]-(p['j']@history['qacc'][i].astype(np.float64)-p['aref'])),
+            force_difference_max=peak(history['efc_force'][i]-e['force']),
+            generalized_force_difference_max=peak(history['qfrc_constraint'][i]-e['constraint_force'])))
+    steps=[]
+    for i in range(n):
+        pre=history['qacc'][i].astype(np.float64);post=history['qacc'][i+1].astype(np.float64)
+        direction=history['search'][i].astype(np.float64);step=float(alpha[i])
+        steps.append(dict(index=i,alpha=step,step_residual_max=peak(post-pre-step*direction),
+            cost_change=float(history['cost'][i+1])-float(history['cost'][i]),
+            directional_gradient=float(history['grad'][i].astype(np.float64)@direction),
+            reference_objective_change=evaluations[i+1]['reference_objective']-evaluations[i]['reference_objective']))
+    return dict(iterations=n,states=evaluations,steps=steps,exit=observed,
+                same_solve_boundary_verified=True,alpha_search_internals_verified=False,
+                causal_attribution_verified=False,solver_convergence_verified=False,
+                scientific_acceptance=False,runtime_authorized=False)
