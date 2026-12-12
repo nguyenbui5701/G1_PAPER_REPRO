@@ -98,7 +98,7 @@ def projection_inputs(np,action,q,v,reach_lo,reach_hi,*,archived_target=False):
     need(a.dtype==np.float32 and a.shape[-1:]==(29,) and a.size>0 and np.isfinite(a).all() and (archived_target or np.all(abs(a)<=1)) and all(x.shape==a.shape and np.isfinite(x).all() for x in (q,v,l,h)) and np.all(l<=q) and np.all(q<=h),'R4 projection input')
     return a,q,v,l,h
 
-def project_c1(np,model,action,q,v,reach_lo,reach_hi,*,archived_target=False):
+def project_c1(np,model,action,q,v,reach_lo,reach_hi,*,archived_target=False,motion_bounds=None):
     """Conditional constant target; no certified reachability or dispatch.
 
     archived_target is an offline evidence route: the input is the exact
@@ -106,14 +106,33 @@ def project_c1(np,model,action,q,v,reach_lo,reach_hi,*,archived_target=False):
     Use R15 device-typed coefficients for this route. Historical action
     mapping and its existing callers are unchanged.
     """
+    dynamic=motion_bounds is not None
+    need(not dynamic or (archived_target and reach_lo is None and reach_hi is None
+         and type(motion_bounds) is tuple and len(motion_bounds)==4),'R4 conditional motion scope')
     n,g,j,c,f,slo,shi=model_arrays(np,model,device_bounds=archived_target)
+    if dynamic:
+        need(model.get('actuator_gravity_compensation') is False,'R4 dynamic transmission scope')
+        motion=conditional_motion_envelope(np,q,v,*motion_bounds)
+        reach_lo,reach_hi=motion['reach_lo'],motion['reach_hi']
     a,q,v,x,y=projection_inputs(np,action,q,v,reach_lo,reach_hi,archived_target=archived_target)
+    if dynamic:
+        need(np.all(x>=j[:,0]) and np.all(y<=j[:,1]),'R4 conditional joint hull outside')
     if archived_target:
         req=a.copy()
     else:
         center=n.astype(np.float32);ctrl=c.astype(np.float32);w=abs(a)
         req=(np.float32(1)-w)*center+w*np.where(a>=0,np.minimum(ctrl[:,1],center+np.float32(.5)),np.maximum(ctrl[:,0],center-np.float32(.5)))
-    lo=np.maximum(slo,y+f[:,0]/g);hi=np.minimum(shi,x+f[:,1]/g)
+    # Conditional bound on PD arithmetic in FP32 or wider: at most four
+    # roundings along either term (q representation, products, sum). This
+    # shrinks the target set; it is not a force-limit or tolerance change.
+    if dynamic:
+        unit=2.**-24
+        gamma=4*unit/(1-4*unit)
+        guard=np.nextafter(gamma*g*(np.maximum(abs(slo),abs(shi))+np.maximum(abs(x),abs(y)))
+                           +4*float(np.finfo(np.float32).tiny),np.inf)
+        need(np.isfinite(guard).all(),'R4 conditional force arithmetic')
+    else:guard=0.
+    lo=np.maximum(slo,y+(f[:,0]+guard)/g);hi=np.minimum(shi,x+(f[:,1]-guard)/g)
     need(np.all(lo<=hi),'R4 empty interval')
     l=lo.astype(np.float32);h=hi.astype(np.float32)
     l=np.where(l.astype(np.float64)<lo,np.nextafter(l,np.float32(np.inf)),l)
@@ -122,23 +141,47 @@ def project_c1(np,model,action,q,v,reach_lo,reach_hi,*,archived_target=False):
     u=np.minimum(np.maximum(req,l),h)
     if archived_target:
         # No tolerance waiver at either end of the assumed position box.
-        need(np.all(g*(u.astype(np.float64)-y)>=f[:,0]) and
-             np.all(g*(u.astype(np.float64)-x)<=f[:,1]),'R4 typed analytic demand')
-    return dict(schema=SCHEMA,requested=req,applied=u,lower=l,upper=h,correction=u.astype(np.float64)-req,
+        need(np.all(g*(u.astype(np.float64)-y)-guard>=f[:,0]) and
+             np.all(g*(u.astype(np.float64)-x)+guard<=f[:,1]),'R4 typed analytic demand')
+    result=dict(schema=SCHEMA,requested=req,applied=u,lower=l,upper=h,correction=u.astype(np.float64)-req,
                 neutral_conflict=(n<l)|(n>h),initial_outside=(q<j[:,0])|(q>j[:,1]),
                 outward_risk=(q+.02*v<j[:,0])|(q+.02*v>j[:,1]),
                 reach_within_joint=(x>=j[:,0])&(y<=j[:,1]),reachability_certified=False,runtime_authorized=False)
+    if dynamic:
+        result.update(motion=motion,force_rounding_bound=guard,conditional_interval_only=True)
+    return result
 
-def read_projection(np,model,action,q,v,reach_lo,reach_hi,p,*,archived_target=False):
+def read_projection(np,model,action,q,v,reach_lo,reach_hi,p,*,archived_target=False,motion_bounds=None):
     """Independent scalar arithmetic, never calls the projection producer."""
+    dynamic=motion_bounds is not None
+    need(not dynamic or (archived_target and reach_lo is None and reach_hi is None
+         and type(motion_bounds) is tuple and len(motion_bounds)==4),'R4 read conditional motion scope')
     n,g,j,c,f,slo,shi=model_arrays(np,model,device_bounds=archived_target)
+    extra=set()
+    if dynamic:
+        need(model.get('actuator_gravity_compensation') is False,'R4 read dynamic transmission scope')
+        read_motion_envelope(np,q,v,*motion_bounds,p['motion'])
+        reach_lo,reach_hi=p['motion']['reach_lo'],p['motion']['reach_hi']
+        need(p['conditional_interval_only'] is True,'R4 conditional disposition')
+        extra={'motion','conditional_interval_only'}
     a,q,v,x,y=projection_inputs(np,action,q,v,reach_lo,reach_hi,archived_target=archived_target)
+    if dynamic:need(np.all(x>=j[:,0]) and np.all(y<=j[:,1]),'R4 read conditional joint hull outside')
     fields={'requested':np.float32,'applied':np.float32,'lower':np.float32,'upper':np.float32,'correction':np.float64,
             'neutral_conflict':np.bool_,'initial_outside':np.bool_,'outward_risk':np.bool_,'reach_within_joint':np.bool_}
-    need(set(p)==set(fields)|{'schema','reachability_certified','runtime_authorized'} and p['schema']==SCHEMA and p['reachability_certified'] is False and p['runtime_authorized'] is False,'R4 packet')
+    if dynamic:fields['force_rounding_bound']=np.float64
+    need(set(p)==set(fields)|extra|{'schema','reachability_certified','runtime_authorized'} and p['schema']==SCHEMA and p['reachability_certified'] is False and p['runtime_authorized'] is False,'R4 packet')
     for k,d in fields.items():need(isinstance(p[k],np.ndarray) and p[k].shape==a.shape and p[k].dtype==d and np.isfinite(p[k]).all(),'R4 packet '+k)
     for ix in np.ndindex(a.shape):
-        i=ix[-1];low=max(float(slo[i]),float(y[ix])+float(f[i,0])/float(g[i]));high=min(float(shi[i]),float(x[ix])+float(f[i,1])/float(g[i]))
+        i=ix[-1];guard=0.
+        if dynamic:
+            # Scalar independent reconstruction of the stated arithmetic bound.
+            unit=math.ldexp(1.,-24)
+            guard=math.nextafter((4*unit/(1-4*unit))*float(g[i])*
+                   (max(abs(float(slo[i])),abs(float(shi[i])))+max(abs(float(x[ix])),abs(float(y[ix]))))
+                   +4*math.ldexp(1.,-126),math.inf)
+            need(float(p['force_rounding_bound'][ix])==guard,'R4 read force rounding bound')
+        low=max(float(slo[i]),float(y[ix])+(float(f[i,0])+guard)/float(g[i]))
+        high=min(float(shi[i]),float(x[ix])+(float(f[i,1])-guard)/float(g[i]))
         l,h=map(np.float32,(low,high))
         if float(l)<low:l=np.nextafter(l,np.float32(np.inf))
         if float(h)>high:h=np.nextafter(h,np.float32(-np.inf))
@@ -152,17 +195,20 @@ def read_projection(np,model,action,q,v,reach_lo,reach_hi,p,*,archived_target=Fa
             req=(np.float32(1)-w)*m+w*edge
         u=min(max(req,l),h)
         if archived_target:
-            need(float(f[i,0])<=float(g[i])*(float(u)-float(y[ix])) and
-                 float(g[i])*(float(u)-float(x[ix]))<=float(f[i,1]),'R4 read typed analytic demand')
+            need(float(f[i,0])<=float(g[i])*(float(u)-float(y[ix]))-guard and
+                 float(g[i])*(float(u)-float(x[ix]))+guard<=float(f[i,1]),'R4 read typed analytic demand')
         need(p['requested'][ix]==req and p['applied'][ix]==u and p['correction'][ix]==float(u)-float(req),'R4 read target')
         need(p['neutral_conflict'][ix]==(n[i]<l or n[i]>h) and p['initial_outside'][ix]==(q[ix]<j[i,0] or q[ix]>j[i,1])
              and p['outward_risk'][ix]==(q[ix]+.02*v[ix]<j[i,0] or q[ix]+.02*v[ix]>j[i,1])
              and p['reach_within_joint'][ix]==(x[ix]>=j[i,0] and y[ix]<=j[i,1]),'R4 read flags')
     return dict(measurement_valid=True,physical_safety_qualified=False,scientific_acceptance=False,runtime_authorized=False)
 
-def substep_screen(np,model,applied,q,v,ctrl,requested_force,actuator_force,joint_force,transmission,reach_lo,reach_hi):
-    """Independent raw 10-substep + endpoint screen; no provenance claim."""
-    _,g,j,c,f,_,_=model_arrays(np,model)
+def substep_screen(np,model,applied,q,v,ctrl,requested_force,actuator_force,joint_force,transmission,reach_lo,reach_hi,*,motion_bounds=None):
+    """Independent raw 10-substep + endpoint screen; no provenance claim.
+    Optional conditional bounds are checked on every actual trace increment.
+    Passing a trace does not certify future states or authorize execution.
+    """
+    _,g,j,c,f,_,_=model_arrays(np,model,device_bounds=motion_bounds is not None)
     u,q,v,a,b=map(np.asarray,(applied,q,v,reach_lo,reach_hi))
     values=list(map(np.asarray,(ctrl,requested_force,actuator_force,joint_force,transmission)))
     need(u.shape==(29,) and u.dtype==np.float32 and q.shape==v.shape==(11,29) and a.shape==b.shape==(29,) and np.all(a<=q[0]) and np.all(q[0]<=b)
@@ -177,10 +223,16 @@ def substep_screen(np,model,applied,q,v,ctrl,requested_force,actuator_force,join
                 joint_applied=int(bad(values[3],jb).sum()),transmission=int(bad(values[4],jb).sum()),
                 analytic_demand=int(bad(g*(u-q[:-1].astype(np.float64)),f).sum()))
     escape=int(((q<a)|(q>b)).sum())
-    return dict(measurement_valid=True,counts=counts,reach_escape=escape,new_crossing=int((~qb[:-1]&qb[1:]).sum()),initial_outside=int(qb[0].sum()),
+    result=dict(measurement_valid=True,counts=counts,reach_escape=escape,new_crossing=int((~qb[:-1]&qb[1:]).sum()),initial_outside=int(qb[0].sum()),
                 demand_model_max_error=float(np.max(abs(values[1]-g*(u-q[:-1].astype(np.float64))))),
                 strict_range_screen_pass=not any(counts.values()) and escape==0,
                 physical_safety_qualified=False,scientific_acceptance=False,runtime_authorized=False)
+    if motion_bounds is not None:
+        need(type(motion_bounds) is tuple and len(motion_bounds)==4,'R4 trace motion scope')
+        report=screen_motion_trace(np,q,v,*motion_bounds)
+        result['motion_trace']=report
+        result['strict_range_screen_pass']=result['strict_range_screen_pass'] and report['trace_within_supplied_bounds']
+    return result
 
 def warning_operand(np,x,destination,*,active,site):
     from .lf1_p1 import cast_witness

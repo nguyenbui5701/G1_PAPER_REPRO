@@ -39,6 +39,39 @@ class R4CandidateTest(unittest.TestCase):
         q=np.zeros(29,np.float32);a=np.ones_like(q);p=project_c1(np,model(),a,q,q,q-.05,q+.05)
         self.assertTrue(np.all(p['applied'].astype(np.float64)<=10/75-float(np.float32(.05))))
         self.assertTrue(read_projection(np,model(),a,q,q,q-.05,q+.05,p)['measurement_valid'])
+        m=model();m['actuator_gravity_compensation']=False
+        # Conditional increment box, not a certified acceleration bound.
+        z=np.zeros((10,29),np.float64);dv=np.full_like(z,.01)
+        motion=(-dv,dv,z,z)
+        p=project_c1(np,m,a,q,q,None,None,archived_target=True,motion_bounds=motion)
+        self.assertTrue(read_projection(np,m,a,q,q,None,None,p,archived_target=True,motion_bounds=motion)['measurement_valid'])
+        self.assertTrue(p['conditional_interval_only'])
+        self.assertFalse(p['motion']['bounds_verified'] or p['reachability_certified'])
+        self.assertTrue(np.all(p['force_rounding_bound']>0))
+        # Separate FP32 products plus subtraction must stay in the force box.
+        for edge in (p['motion']['reach_lo'],p['motion']['reach_hi']):
+            force=np.float32(75)*p['applied']-np.float32(75)*edge.astype(np.float32)
+            self.assertTrue(np.all(abs(force)<=10.))
+        import copy
+        bad=copy.deepcopy(p);bad['force_rounding_bound'][0]=0.
+        with self.assertRaises(ValueError):
+            read_projection(np,m,a,q,q,None,None,bad,archived_target=True,motion_bounds=motion)
+        bad=copy.deepcopy(p);bad['motion']['reach_hi'][0]=0.
+        with self.assertRaises(ValueError):
+            read_projection(np,m,a,q,q,None,None,bad,archived_target=True,motion_bounds=motion)
+        big=np.full_like(z,.3)
+        with self.assertRaisesRegex(ValueError,'R4 empty interval'):
+            project_c1(np,m,a,q,q,None,None,archived_target=True,motion_bounds=(-big,big,z,z))
+        outside=np.full_like(q,.299);vel=np.ones_like(q)
+        with self.assertRaisesRegex(ValueError,'R4 conditional joint hull outside'):
+            project_c1(np,m,a,outside,vel,None,None,archived_target=True,motion_bounds=(z,z,z,z))
+        # No action/logprob rewrite: projection consumes the separately stored
+        # target; the original stochastic sample and density remain identical.
+        raw=np.linspace(-2,2,29,dtype=np.float32);logits=np.zeros(58,np.float32)
+        action=np.tanh(raw);before=(raw.tobytes(),action.tobytes(),density_reference(np,raw,logits).tobytes())
+        target=project_c1(np,m,action,q,q,q,q)['requested']
+        project_c1(np,m,target,q,q,None,None,archived_target=True,motion_bounds=motion)
+        self.assertEqual(before,(raw.tobytes(),action.tobytes(),density_reference(np,raw,logits).tobytes()))
     def test_neutral_conflict(self):
         q=np.full(29,.2,np.float32);a=np.zeros_like(q);p=project_c1(np,model(),a,q,a,q,q)
         self.assertTrue(p['neutral_conflict'].all());self.assertTrue((p['applied']>0).all())
@@ -56,6 +89,14 @@ class R4CandidateTest(unittest.TestCase):
         q=np.zeros((11,29),np.float32);v=q.copy();u=q[0].copy();q[-1,0]=.4;r=np.zeros((10,29),np.float32)
         p=substep_screen(np,model(),u,q,v,r,r,r,r,r,u,u)
         self.assertEqual(p['new_crossing'],1);self.assertFalse(p['strict_range_screen_pass']);self.assertFalse(p['physical_safety_qualified'])
+        z=np.zeros((10,29),np.float64);q.fill(0);v.fill(0)
+        p=substep_screen(np,model(),u,q,v,r,r,r,r,r,u,u,motion_bounds=(z,z,z,z))
+        self.assertTrue(p['strict_range_screen_pass'])
+        # Velocity increment violates the supplied bound without position escape.
+        v[1,0]=.01
+        p=substep_screen(np,model(),u,q,v,r,r,r,r,r,u,u,motion_bounds=(z,z,z,z))
+        self.assertFalse(p['strict_range_screen_pass'])
+        self.assertGreater(p['motion_trace']['velocity_increment_violations'],0)
     def test_substep_target_identity(self):
         q=np.zeros((11,29),np.float32);u=q[0].copy();r=np.zeros((10,29),np.float32);c=r.copy();c[3,0]=.01
         with self.assertRaises(ValueError):substep_screen(np,model(),u,q,q,c,r,r,r,r,u,u)
