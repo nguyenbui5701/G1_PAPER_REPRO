@@ -475,6 +475,42 @@ class R4CandidateTest(unittest.TestCase):
                             self.assertEqual(np.asarray(x).tobytes(),np.asarray(y).tobytes())
                         wrong=out.replace(qpos=out.qpos.astype(j.float64 if mode=='M1' else j.float32))
                         with self.assertRaises(ValueError):serializer.from_bytes(wrong,raw)
+            # Abstract preflight must exercise the same substep/endpoint
+            # capture boundary, not just the solver Data shape. Mock callbacks.
+            from types import FunctionType
+            def shape_forward(m,d):
+                if m.drift:d=d.replace(time=j.zeros((),j.float64))
+                ex=dict(solver_niter=j.asarray(1,j.int32),prev_cost=j.asarray(1.,j.float64),
+                        scaled_improvement=j.asarray(1.,j.float64))
+                return d,ex,{},{}
+            def shape_euler(m,d):
+                return d.replace(qvel=d.qvel+d.qacc*m.opt.timestep)
+            def shape_mass(m,d):return d.qM
+            bound=FunctionType(shape_forward.__code__,dict(euler=shape_euler,
+                solver=NS(support=NS(full_m=shape_mass))), 'forward_with_witness',
+                closure=shape_forward.__closure__)
+            cm_shape=NS(nq=36,nv=35,nu=29,na=0,opt=cm.opt,drift=False)
+            for mode,dt in (('M1',j.float32),('M2',j.float64)):
+                scalar=initial.replace(qpos=initial.qpos.astype(dt),qvel=initial.qvel.astype(dt))
+                for batch in (False,True):
+                    start=jax.tree_util.tree_map(lambda x:j.stack((x,x)),scalar) if batch else scalar
+                    for drift in (False,True):
+                        cm_shape.drift=drift
+                        out,report=wp2_control_capture(jax,j,bound,shape_euler,shape_mass,
+                            lambda d:{'qpos':d.qpos},lambda d:{'geom':d.efc_type},
+                            cm_shape,start,start.ctrl,research_carry=mode,research_batch=batch,interface_only=True)
+                        self.assertIs(out,start)
+                        self.assertEqual(report['fixed_schema'],not drift)
+                        self.assertEqual(report['actual_forward_calls']+report['actual_integrations'],0)
+                        self.assertEqual(report['abstract_capture_schema']['endpoint']["['contact']['geom']"][0],
+                                         (2,96) if batch else (96,))
+                        self.assertEqual(report['abstract_capture_schema']['substep']["['physics']['physical']['qpos']"][1],
+                                         str(np.dtype(dt)))
+                        if drift:self.assertTrue(report['differences']['endpoint'])
+                with self.assertRaisesRegex(ValueError,'WP2 pinned interface identity'):
+                    wp2_control_capture(jax,j,lambda m,d:bound(m,d),shape_euler,shape_mass,
+                        lambda d:{},lambda d:{},cm_shape,scalar,scalar.ctrl,
+                        research_carry=mode,interface_only=True)
             # Whole-batch gate: lane 1 alone fails; no Euler dispatch may
             # occur for either lane after that forward. Use mock callbacks.
             for mode,dtype in (('M1',j.float32),('M2',j.float64)):
