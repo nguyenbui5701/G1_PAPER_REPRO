@@ -108,9 +108,11 @@ def project_c1(np,model,action,q,v,reach_lo,reach_hi,*,archived_target=False):
     """
     n,g,j,c,f,slo,shi=model_arrays(np,model,device_bounds=archived_target)
     a,q,v,x,y=projection_inputs(np,action,q,v,reach_lo,reach_hi,archived_target=archived_target)
-    center=n.astype(np.float32);ctrl=c.astype(np.float32);w=abs(a)
-    req=(np.float32(1)-w)*center+w*np.where(a>=0,np.minimum(ctrl[:,1],center+np.float32(.5)),np.maximum(ctrl[:,0],center-np.float32(.5)))
-    if archived_target:req=a.copy()
+    if archived_target:
+        req=a.copy()
+    else:
+        center=n.astype(np.float32);ctrl=c.astype(np.float32);w=abs(a)
+        req=(np.float32(1)-w)*center+w*np.where(a>=0,np.minimum(ctrl[:,1],center+np.float32(.5)),np.maximum(ctrl[:,0],center-np.float32(.5)))
     lo=np.maximum(slo,y+f[:,0]/g);hi=np.minimum(shi,x+f[:,1]/g)
     need(np.all(lo<=hi),'R4 empty interval')
     l=lo.astype(np.float32);h=hi.astype(np.float32)
@@ -141,9 +143,13 @@ def read_projection(np,model,action,q,v,reach_lo,reach_hi,p,*,archived_target=Fa
         if float(l)<low:l=np.nextafter(l,np.float32(np.inf))
         if float(h)>high:h=np.nextafter(h,np.float32(-np.inf))
         need(low<=high and l<=h and p['lower'][ix]==l and p['upper'][ix]==h,'R4 read interval')
-        z=a[ix];w=abs(z);m=np.float32(n[i])
-        edge=min(np.float32(c[i,1]),m+np.float32(.5)) if z>=0 else max(np.float32(c[i,0]),m-np.float32(.5))
-        req=z if archived_target else (np.float32(1)-w)*m+w*edge
+        z=a[ix]
+        if archived_target:
+            req=z
+        else:
+            w=abs(z);m=np.float32(n[i])
+            edge=min(np.float32(c[i,1]),m+np.float32(.5)) if z>=0 else max(np.float32(c[i,0]),m-np.float32(.5))
+            req=(np.float32(1)-w)*m+w*edge
         u=min(max(req,l),h)
         if archived_target:
             need(float(f[i,0])<=float(g[i])*(float(u)-float(y[ix])) and
