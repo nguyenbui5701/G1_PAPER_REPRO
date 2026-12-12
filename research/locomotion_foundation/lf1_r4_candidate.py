@@ -833,11 +833,12 @@ def bind_wp2_model(api, root, inputs, r3_raw, *, research_cap=3):
             sample=env._lf0_physical_sample,contact_sample=contact_sample)
     return result
 
-def wp2_final_static(root, r3_archive, *, r15_archive=None):
-    """Integrated CPU admission, no model, native dispatch or SGD.
+def wp2_final_static(root, r3_archive, *, r15_archive=None, abstract_log=None, abstract_out=None):
+    """Integrated CPU host admission or exact-source abstract model preflight.
 
-    Use the original R15 test suite and exact seed verifier with recovered
-    R3 evidence. Output is a static receipt, never a native grant.
+    Default route retains the original full test suite. An explicit accepted
+    static log selects the CPU-only model/template trace route. Neither
+    branch authorizes a numerical candidate forward, Euler, reset or SGD.
     """
     import os,sys,hashlib,zipfile,io
     from pathlib import Path
@@ -930,6 +931,127 @@ def wp2_final_static(root, r3_archive, *, r15_archive=None):
             log_bytes=c['resources']['log_bytes'],sample_interval_seconds=c['resources']['sample_interval_seconds']),
         runtime_authorized=False,scientific_acceptance=False)
     print('WP2_MATCHED_STATIC_PLAN '+b.canon(plan).decode(),flush=True)
+    if abstract_log is not None:
+        # The previous exact host run is retained as a prerequisite, never
+        # relabeled as a PASS for changed source.
+        from contextlib import ExitStack
+        import traceback
+        from . import model_binding as mb
+        from .lf1_p1_chain import directory
+        accepted='13c8e0a9bd7cacf79935fd5c82dc6bb0e31a146c'
+        accepted_tree='f6e5820b47150e95b68d2915078749e376387aa1'
+        log=read_packet(Path(abstract_log).absolute(),dict(bytes=98690,
+            sha256='167a9376683ad485ddffb50d844d9b7b5aed8ee86427c8a2642ba5fdd2bd0e9b'),16777216)
+        def entry(tag):
+            rows=[x[len(tag)+1:] for x in log.decode().splitlines() if x.startswith(tag+' ')]
+            need(len(rows)==1,'WP2 retained receipt '+tag)
+            return nq.exact_json(rows[0].encode())
+        prior=entry('WP2_MATCHED_STATIC_PLAN')
+        final=entry('WP2_FINAL_STATIC_HOST_RECEIPT')
+        seed0=entry('LF0_HISTORICAL_SEED_RECEIPT')
+        need(prior==dict(plan,source=accepted,tree=accepted_tree)
+             and final==dict(plan_sha256=b.sha(b.canon(prior)),source=accepted,tree=accepted_tree,
+                seed_receipt_sha256=b.sha(b.canon(seed0)),integrated_static_regression=True,
+                archived_input_identity=True,actual_model_binding=False,actual_abstract_interface=False,
+                native_authorized=False,production_authorized=False,scientific_acceptance=False),
+             'WP2 exact prior static identity')
+        need(git('rev-parse',accepted+'^{tree}')==accepted_tree,'WP2 prior tree')
+        # Only this held entrypoint and governance documents may differ.
+        changed=git('diff','--name-only',accepted,source).splitlines()
+        permitted={'research/locomotion_foundation/lf1_r4_candidate.py',
+            'docs/research_rules/CURRENT_STATE.md','docs/research_rules/ACTIVE_EXPERIMENT.md',
+            'docs/research_rules/TASK_LEDGER.md','docs/research_rules/CHANGELOG.md',
+            'docs/research_rules/EVIDENCE_INDEX.md','docs/research_rules/LF1_P1_R4_DESIGN.md'}
+        need(set(changed)<=permitted and git('rev-parse','HEAD:G1_RESEARCH_RULES.md')==nq.ROOT_BLOB,
+             'WP2 abstract source scope')
+        path='research/locomotion_foundation/lf1_r4_candidate.py'
+        prefix=b'\ndef wp2_final_static('
+        baseline=nq.git(root,'show',accepted+':'+path)
+        current=nq.git(root,'show','HEAD:'+path)
+        need(baseline.count(prefix)==current.count(prefix)==1 and
+             baseline.split(prefix)[0]==current.split(prefix)[0],
+             'WP2 unchanged candidate arithmetic/binding prefix')
+        seed=verify_lf1_seeds(root,c,extra=extra)
+        need(b.canon(seed)==b.canon(seed0),'WP2 abstract seed drift')
+        fresh()
+        out=directory(Path(abstract_out).resolve())
+        need(not out.is_relative_to(root) and not any(out.iterdir()),'WP2 fresh external abstract evidence')
+        # Reuse canonical loader projection; the only semantic changes are
+        # its explicit CPU backend/bootstrap and its CPU-only admission.
+        # Do not call or grant any historical native role.
+        loader=old._loader_source()
+        for before,after in (
+            ('require_grant()','require_abstract()'),
+            ('native_bootstrap_identity(root,','host_bootstrap_identity(root,'),
+            ("os.environ.get('CUDA_VISIBLE_DEVICES')==c['resources']['gpu_uuid']",
+             "os.environ.get('CUDA_VISIBLE_DEVICES')==''"),
+            ("jax.default_backend()=='gpu'","jax.default_backend()=='cpu'"),
+            ("jax.local_devices()[0].platform=='gpu'","jax.local_devices()[0].platform=='cpu'")):
+            need(loader.count(before)==1,'WP2 abstract loader anchor '+before)
+            loader=loader.replace(before,after)
+        def guard():
+            need(os.environ.get('JAX_PLATFORMS')=='cpu' and os.environ.get('CUDA_VISIBLE_DEVICES')==''
+                 and 'LF0_NATIVE_ROLE' not in os.environ and git('rev-parse','HEAD')==source,
+                 'WP2 CPU abstract guard')
+        scope=dict(vars(nq),require_abstract=guard,host_bootstrap_identity=host_bootstrap_identity)
+        exec(compile(loader,'<WP2 CPU abstract loader>','exec',dont_inherit=True),scope)
+        print('WP2_ABSTRACT_MODEL_BEGIN '+b.canon(dict(model_constructions=1,templates=1,
+              reset=0,logical_candidate_forwards=0,integrations=0,native_authorized=False)).decode(),flush=True)
+        api=scope['load_diagnostic'](root,c,out)
+        jax=api['jax']
+        need(jax.__version__=='0.4.35' and not jax.config.x64_enabled,'WP2 abstract baseline precision')
+        from jax.experimental import enable_x64
+        from mujoco.mjx._src import types
+        with ExitStack() as stack:
+            # Same process-local adapter installation as the historical
+            # diagnostic, restricted to the installers' legacy role check.
+            # No historical worker/loader/authorization is invoked.
+            guard()
+            os.environ['LF0_NATIVE_ROLE']='worker'
+            try:
+                for key,installer in [('collision_adapter',mb.install_plane_box_adapter),
+                    ('solver_adapter',mb.install_cpu_style_solver_adapter),
+                    ('spatial_force_adapter',mb.install_spatial_force_adapter)]:
+                    api[key],restore=installer(root,c,api);stack.callback(restore)
+            finally:
+                os.environ.pop('LF0_NATIVE_ROLE',None)
+            guard()
+            model=api['env'].mjx_model
+            need(int(types.DisableBit.EULERDAMP)==int(api['mj'].mjtDisableBit.mjDSBL_EULERDAMP)
+                 ==b.EULERDAMP_BIT==int(model.opt.disableflags),'WP2 abstract Euler enum')
+            binding=old.binding_record(inputs,api)
+            template=api['mjx'].make_data(model)
+            pairs,structure=jax.tree_util.tree_flatten_with_path(template)
+            need(len(pairs)==122 and b.sha(str(structure).encode())==old.TREE,'WP2 actual template tree')
+            need(b.canon(old._layout(template,inputs))==b.canon(evidence['setup']['layout']),
+                 'WP2 actual template topology')
+            print('WP2_ABSTRACT_TEMPLATE '+b.canon(dict(binding_sha256=b.sha(b.canon(binding)),
+                tree_sha256=old.TREE,leaves=len(pairs),layout=old._layout(template,inputs))).decode(),flush=True)
+            reports={}
+            with enable_x64():
+                bound=bind_wp2_model(api,root,inputs,raw,research_cap=12)
+                for mode in ('M1','M2'):
+                    try:
+                        reports[mode]=bound['archived_interface'](template,research_carry=mode)
+                    except (ValueError,TypeError,RuntimeError,NotImplementedError) as exc:
+                        traceback.print_exc()
+                        reports[mode]=dict(fixed_schema=False,error=type(exc).__name__+': '+str(exc)[:4096])
+                    print('WP2_ABSTRACT_MODE '+b.canon(dict(mode=mode,report=reports[mode])).decode(),flush=True)
+            need(not jax.config.x64_enabled,'WP2 x64 scope restored')
+        guard()
+        eligible=[k for k,v in reports.items() if v.get('fixed_schema') is True]
+        receipt=dict(source=source,tree=tree,prior_static_source=accepted,
+            prior_static_log_sha256=b.sha(log),plan_sha256=b.sha(b.canon(plan)),
+            seed_receipt_sha256=b.sha(b.canon(seed)),binding_sha256=b.sha(b.canon(binding)),
+            actual_model_binding=True,actual_template_leaves=122,abstract_eligible_modes=eligible,
+            actual_abstract_interface=bool(eligible),both_modes_fixed_schema=len(eligible)==2,
+            model_constructions=1,templates=1,reset=0,actor=0,optimizer_updates=0,
+            actual_candidate_forward_calls=0,actual_integrations=0,
+            native_authorized=False,production_authorized=False,scientific_acceptance=False)
+        print('WP2_ABSTRACT_RECEIPT '+b.canon(receipt).decode(),flush=True)
+        need(len(eligible)==2,'WP2 matched abstract interface HOLD')
+        return receipt
+    need(abstract_out is None,'WP2 abstract output without prior log')
     del inputs
     # The original suite owns its own fresh pinned CPU bootstrap.
     seed_receipts=[]
