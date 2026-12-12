@@ -196,33 +196,66 @@ def reference_eval(p,acc):
                 force=force,constraint_force=constraint,active=active)
 
 
-def solve_reference(p, start):
-    """Bounded FP64 offline Newton/backtracking; never a production threshold."""
+def evaluated_descent_candidate(p, acc, direction, points, selected):
+    """Offline fallback candidate on evaluated points only; never a runtime gate."""
+    need(isinstance(points,np.ndarray) and points.dtype==np.float32 and points.ndim==2
+         and points.shape[1]==4 and 1<=len(points)<=7 and np.isfinite(points).all()
+         and points[0,0]==0 and np.isfinite(selected),'evaluated descent points')
+    need(np.any(points[:,0]==selected),'selected alpha not evaluated')
+    acc=np.asarray(acc,dtype=np.float64);direction=np.asarray(direction,dtype=np.float64)
+    need(acc.shape==direction.shape==(35,) and np.isfinite(direction).all(),'evaluated descent direction')
+    start=reference_eval(p,acc);base=reference_eval(p,acc+float(selected)*direction)
+    slope=float(start['gradient']@direction)
+    eligible=np.flatnonzero((points[:,0]>0)&(points[:,1]<points[0,1]))
+    candidate=None
+    if selected==0 and points[0,2]<0 and slope<0 and eligible.size:
+        i=int(eligible[np.argmin(points[eligible,1])]);alpha=float(points[i,0])
+        trial=reference_eval(p,acc+alpha*direction)
+        candidate=dict(index=i,alpha=alpha,recorded_cost_change=float(points[i,1])-float(points[0,1]),
+                       objective_change=trial['objective']-base['objective'],
+                       gradient_norm=float(np.linalg.norm(trial['gradient'])),
+                       independently_improves=bool(trial['objective']<base['objective']))
+    return dict(selected_alpha=float(selected),initial_directional_gradient=slope,
+                baseline_objective=base['objective'],baseline_gradient_norm=float(np.linalg.norm(base['gradient'])),
+                candidate=candidate,additional_native_evaluations=0,runtime_authorized=False,scientific_acceptance=False)
+
+
+def solve_reference(p, start, *, step_cap=64, trial_cap=60):
+    """Bounded FP64 offline Newton/backtracking; never a production threshold.
+
+    Defaults preserve the historical reference. Explicit smaller caps enable
+    matched frozen-input research, not an MJX solver or a resource grant.
+    """
+    need(type(step_cap) is int and 1<=step_cap<=64 and type(trial_cap) is int
+         and 1<=trial_cap<=60,'offline reference budget')
     a=np.asarray(start,dtype=np.float64).copy()
     # Internal numerical stopping rule for this reference only. No LF1 gate.
     target=1e-10*max(1.,float(np.linalg.norm(p['fs'])))
-    accepted=0;reason='ITERATION_CAP';history=[]
-    for _ in range(64):
+    accepted=0;reason='ITERATION_CAP';history=[];point_counts=[]
+    for _ in range(step_cap):
         e=reference_eval(p,a);g=e['gradient'];history.append(e['objective'])
         if np.linalg.norm(g)<=target:reason='REFERENCE_GRADIENT_TARGET';break
         direction=np.linalg.solve(e['hessian'],-g);slope=float(g@direction)
         if not np.isfinite(slope) or slope>=0:reason='NO_DESCENT';break
-        alpha=1.;moved=False;reason='BACKTRACK_CAP'
-        for _ in range(60):
+        alpha=1.;moved=False;reason='BACKTRACK_CAP';n=1
+        for _ in range(trial_cap):
             candidate=a+alpha*direction
             if np.array_equal(candidate,a):reason='ROUNDING_STAGNATION';break
-            trial=reference_eval(p,candidate)
+            trial=reference_eval(p,candidate);n+=1
             if trial['objective']<=e['objective']+1e-4*alpha*slope:
                 a=candidate;accepted+=1;moved=True;reason='ITERATION_CAP';break
             alpha*=.5
+        point_counts.append(n)
         if not moved:break
     e=reference_eval(p,a)
     # Real-arithmetic strong convexity bound, evaluated numerically (not interval certified).
     gap=float(e['gradient']@e['gradient'])/(2*p['lambda_min'])
-    return dict(acceleration=a,evaluation=e,accepted_steps=accepted,stop_reason=reason,
+    result=dict(acceleration=a,evaluation=e,accepted_steps=accepted,stop_reason=reason,
                 reference_gradient_target=target,gradient_norm=float(np.linalg.norm(e['gradient'])),
                 objective_gap_upper_estimate=gap,objective_history=history,
                 reference_only=True,interval_certified=False,runtime_authorized=False)
+    if (step_cap,trial_cap)!=(64,60):result['line_search_points']=point_counts
+    return result
 
 
 def compare_reference(w,mass,trace,metadata):

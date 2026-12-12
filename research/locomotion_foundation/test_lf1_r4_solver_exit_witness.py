@@ -183,3 +183,34 @@ class SolverExitHeldTest(unittest.TestCase):
 
     def test_alpha_adapter_pin_rejects_other_source(self):
         with self.assertRaises(ValueError):w.project_alpha_adapter(b'def make_cpu_style_linesearch(): pass')
+
+    def test_actual_r3_discarded_point_and_bounded_reference(self):
+        m,t,a,meta=self.reference_fixture()
+        t['qfrc_smooth'][0]=t['qacc_smooth'][0]=1.
+        p=w.reference_problem(m,t,a,meta)
+        x=np.zeros(35);direction=np.eye(35)[0]
+        # Actual lane 4/tick 0/substep 1 six-point trace. The quadratic
+        # problem is synthetic; full frozen G1 inputs are in retained 00.leaf.
+        points=np.array([[0.,21238.30859375,-39880.265625,39880.26171875],
+            [1.,618028.9375,1464042.625,1902036.625],
+            [1.,618028.9375,1464042.625,1902036.625],
+            [.23027634620666504,32047.15234375,151358.421875,929531.5],
+            [.5,117543.921875,540890.5,1839338.125],
+            [.06744332611560822,19626.599609375,2252.859375,902452.0]],np.float32)
+        result=w.evaluated_descent_candidate(p,x,direction,points,np.float32(0))
+        self.assertEqual(result['candidate']['index'],5)
+        self.assertTrue(result['candidate']['independently_improves'])
+        self.assertFalse(result['runtime_authorized'])
+        self.assertIsNone(w.evaluated_descent_candidate(p,x,direction,points,np.float32(1))['candidate'])
+        self.assertIsNone(w.evaluated_descent_candidate(p,x,-direction,points,np.float32(0))['candidate'])
+        bad=points.copy();bad[-1,0]=4.
+        self.assertFalse(w.evaluated_descent_candidate(p,x,direction,bad,np.float32(0))['candidate']['independently_improves'])
+        for q,alpha in ((points[:0],0.),(points,.25),(np.vstack([points,points]),0.)):
+            with self.assertRaises(ValueError):w.evaluated_descent_candidate(p,x,direction,q,alpha)
+        old=w.solve_reference(p,x)
+        bounded=w.solve_reference(p,x,step_cap=3,trial_cap=6)
+        np.testing.assert_array_equal(old['acceleration'],bounded['acceleration'])
+        self.assertNotIn('line_search_points',old)
+        self.assertEqual(bounded['line_search_points'],[2])
+        for steps,trials in ((0,6),(65,6),(3,0),(3,61),(True,6)):
+            with self.assertRaises(ValueError):w.solve_reference(p,x,step_cap=steps,trial_cap=trials)
