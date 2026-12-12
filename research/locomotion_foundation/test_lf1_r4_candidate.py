@@ -14,6 +14,27 @@ class R4CandidateTest(unittest.TestCase):
         q=np.zeros(29,np.float32);a=np.ones_like(q);p=project_c1(np,model(),a,q,q,q,q)
         self.assertTrue(np.all(p['applied'].astype(np.float64)<=10/75))
         self.assertTrue(read_projection(np,model(),a,q,q,q,q,p)['measurement_valid'])
+        # Actual WP2 stage4 lane4 five-axis reproduction, using the exact
+        # observed target and position and corresponding gain/force bounds.
+        # Other axes in this focused fixture are neutral, not native evidence.
+        m=model();idx=[16,22,23,24,25]
+        q=np.zeros(29,np.float32);u=q.copy();v=q.copy()
+        q[idx]=[0.20779629051685333,0.18930061161518097,-0.26967668533325195,0.,0.49970149993896484]
+        u[idx]=[-0.13702356815338135,0.5726401209831238,-0.6185124516487122,0.3963044583797455,1.083389401435852]
+        for i,n in zip(idx,(.2,.2,-.2,0.,.6)):
+            m['neutral'][7+i]=n
+            m['rows'][i].update(joint_range=[-2.,2.],control_range=[-2.,2.],joint_force_range=[-25.,25.])
+        original=u.copy()
+        p=project_c1(np,m,u,q,v,q,q,archived_target=True)
+        self.assertEqual(np.flatnonzero(p['correction']).tolist(),idx)
+        np.testing.assert_array_equal(p['requested'],original)
+        np.testing.assert_array_equal(u,original)
+        self.assertTrue(np.all(abs(75.*(p['applied'][idx].astype(np.float64)-q[idx]))<=25.))
+        self.assertTrue(read_projection(np,m,u,q,v,q,q,p,archived_target=True)['measurement_valid'])
+        self.assertFalse(p['reachability_certified'] or p['runtime_authorized'])
+        p['applied'][25]=u[25]
+        with self.assertRaises(ValueError):read_projection(np,m,u,q,v,q,q,p,archived_target=True)
+        with self.assertRaises(ValueError):project_c1(np,m,u,q,v,q,q)
     def test_robust_interval(self):
         q=np.zeros(29,np.float32);a=np.ones_like(q);p=project_c1(np,model(),a,q,q,q-.05,q+.05)
         self.assertTrue(np.all(p['applied'].astype(np.float64)<=10/75-float(np.float32(.05))))

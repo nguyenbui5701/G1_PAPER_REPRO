@@ -70,7 +70,8 @@ def density_reference(np,raw,logits):
     need(np.isfinite(result).all(),'R4 density nonfinite')
     return result
 
-def model_arrays(np,model):
+def model_arrays(np,model,*,device_bounds=False):
+    need(type(device_bounds) is bool,'R4 device bounds scope')
     need(model.get('compiled_schema_pass') is True and len(model['rows'])==29 and len(model['neutral'])==36 and float(model['timestep'])==.002,'R4 model')
     n=np.asarray(model['neutral'][7:],np.float64);g=[];j=[];c=[];f=[]
     for i,r in enumerate(model['rows']):
@@ -83,22 +84,33 @@ def model_arrays(np,model):
             a,b=r['actuator_force_range'];lo=max(lo,a);hi=min(hi,b)
         f.append((lo,hi))
     g,j,c,f=map(lambda a:np.asarray(a,np.float64),(g,j,c,f))
+    if device_bounds:
+        # R15 compiled device representation, independently bound by model_copy.
+        n,g,j,c,f=(x.astype(np.float32).astype(np.float64) for x in (n,g,j,c,f))
     need(all(np.isfinite(x).all() for x in (n,g,j,c,f)) and all(x.shape==(29,2) and np.all(x[:,0]<x[:,1]) for x in (j,c,f)) and np.all(f[:,0]<0) and np.all(f[:,1]>0),'R4 bounds')
     lo=np.maximum(np.maximum(j[:,0],c[:,0]),n-.5);hi=np.minimum(np.minimum(j[:,1],c[:,1]),n+.5)
     need(np.all(lo<=hi),'R4 static interval')
     return n,g,j,c,f,lo,hi
 
-def projection_inputs(np,action,q,v,reach_lo,reach_hi):
+def projection_inputs(np,action,q,v,reach_lo,reach_hi,*,archived_target=False):
+    need(type(archived_target) is bool,'R4 projection source scope')
     a=np.asarray(action);q,v,l,h=(np.asarray(x,np.float64) for x in (q,v,reach_lo,reach_hi))
-    need(a.dtype==np.float32 and a.shape[-1:]==(29,) and a.size>0 and np.isfinite(a).all() and np.all(abs(a)<=1) and all(x.shape==a.shape and np.isfinite(x).all() for x in (q,v,l,h)) and np.all(l<=q) and np.all(q<=h),'R4 projection input')
+    need(a.dtype==np.float32 and a.shape[-1:]==(29,) and a.size>0 and np.isfinite(a).all() and (archived_target or np.all(abs(a)<=1)) and all(x.shape==a.shape and np.isfinite(x).all() for x in (q,v,l,h)) and np.all(l<=q) and np.all(q<=h),'R4 projection input')
     return a,q,v,l,h
 
-def project_c1(np,model,action,q,v,reach_lo,reach_hi):
-    """Conditional constant target. Supplied interval is NOT certified reachability."""
-    n,g,j,c,f,slo,shi=model_arrays(np,model)
-    a,q,v,x,y=projection_inputs(np,action,q,v,reach_lo,reach_hi)
+def project_c1(np,model,action,q,v,reach_lo,reach_hi,*,archived_target=False):
+    """Conditional constant target; no certified reachability or dispatch.
+
+    archived_target is an offline evidence route: the input is the exact
+    stored FP32 target, not a sampled action or an inferred inverse action.
+    Use R15 device-typed coefficients for this route. Historical action
+    mapping and its existing callers are unchanged.
+    """
+    n,g,j,c,f,slo,shi=model_arrays(np,model,device_bounds=archived_target)
+    a,q,v,x,y=projection_inputs(np,action,q,v,reach_lo,reach_hi,archived_target=archived_target)
     center=n.astype(np.float32);ctrl=c.astype(np.float32);w=abs(a)
     req=(np.float32(1)-w)*center+w*np.where(a>=0,np.minimum(ctrl[:,1],center+np.float32(.5)),np.maximum(ctrl[:,0],center-np.float32(.5)))
+    if archived_target:req=a.copy()
     lo=np.maximum(slo,y+f[:,0]/g);hi=np.minimum(shi,x+f[:,1]/g)
     need(np.all(lo<=hi),'R4 empty interval')
     l=lo.astype(np.float32);h=hi.astype(np.float32)
@@ -106,15 +118,19 @@ def project_c1(np,model,action,q,v,reach_lo,reach_hi):
     h=np.where(h.astype(np.float64)>hi,np.nextafter(h,np.float32(-np.inf)),h)
     need(np.isfinite(l).all() and np.isfinite(h).all() and np.all(l<=h),'R4 FP32 interval')
     u=np.minimum(np.maximum(req,l),h)
+    if archived_target:
+        # No tolerance waiver at either end of the assumed position box.
+        need(np.all(g*(u.astype(np.float64)-y)>=f[:,0]) and
+             np.all(g*(u.astype(np.float64)-x)<=f[:,1]),'R4 typed analytic demand')
     return dict(schema=SCHEMA,requested=req,applied=u,lower=l,upper=h,correction=u.astype(np.float64)-req,
                 neutral_conflict=(n<l)|(n>h),initial_outside=(q<j[:,0])|(q>j[:,1]),
                 outward_risk=(q+.02*v<j[:,0])|(q+.02*v>j[:,1]),
                 reach_within_joint=(x>=j[:,0])&(y<=j[:,1]),reachability_certified=False,runtime_authorized=False)
 
-def read_projection(np,model,action,q,v,reach_lo,reach_hi,p):
+def read_projection(np,model,action,q,v,reach_lo,reach_hi,p,*,archived_target=False):
     """Independent scalar arithmetic, never calls the projection producer."""
-    n,g,j,c,f,slo,shi=model_arrays(np,model)
-    a,q,v,x,y=projection_inputs(np,action,q,v,reach_lo,reach_hi)
+    n,g,j,c,f,slo,shi=model_arrays(np,model,device_bounds=archived_target)
+    a,q,v,x,y=projection_inputs(np,action,q,v,reach_lo,reach_hi,archived_target=archived_target)
     fields={'requested':np.float32,'applied':np.float32,'lower':np.float32,'upper':np.float32,'correction':np.float64,
             'neutral_conflict':np.bool_,'initial_outside':np.bool_,'outward_risk':np.bool_,'reach_within_joint':np.bool_}
     need(set(p)==set(fields)|{'schema','reachability_certified','runtime_authorized'} and p['schema']==SCHEMA and p['reachability_certified'] is False and p['runtime_authorized'] is False,'R4 packet')
@@ -127,7 +143,11 @@ def read_projection(np,model,action,q,v,reach_lo,reach_hi,p):
         need(low<=high and l<=h and p['lower'][ix]==l and p['upper'][ix]==h,'R4 read interval')
         z=a[ix];w=abs(z);m=np.float32(n[i])
         edge=min(np.float32(c[i,1]),m+np.float32(.5)) if z>=0 else max(np.float32(c[i,0]),m-np.float32(.5))
-        req=(np.float32(1)-w)*m+w*edge;u=min(max(req,l),h)
+        req=z if archived_target else (np.float32(1)-w)*m+w*edge
+        u=min(max(req,l),h)
+        if archived_target:
+            need(float(f[i,0])<=float(g[i])*(float(u)-float(y[ix])) and
+                 float(g[i])*(float(u)-float(x[ix]))<=float(f[i,1]),'R4 read typed analytic demand')
         need(p['requested'][ix]==req and p['applied'][ix]==u and p['correction'][ix]==float(u)-float(req),'R4 read target')
         need(p['neutral_conflict'][ix]==(n[i]<l or n[i]>h) and p['initial_outside'][ix]==(q[ix]<j[i,0] or q[ix]>j[i,1])
              and p['outward_risk'][ix]==(q[ix]+.02*v[ix]<j[i,0] or q[ix]+.02*v[ix]>j[i,1])
