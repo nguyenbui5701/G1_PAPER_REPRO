@@ -14,3 +14,15 @@ class LF1StaticLogParserTest(unittest.TestCase):
                     log.replace('false','true'),log+log,log.replace(SCOPE_CASE,'synthetic.Case'),
                     log.replace('\n'+row,'',1),log.replace(row,DIAG+'{ "runtime_authorized":false}')):
             with self.assertRaises(ValueError):passed_tests(bad)
+
+    def test_interleaved_r3_diagnostics_exact_completion(self):
+        from .lf1_static_log_parser import R3_CASE,R3_SEED_TEST,R3_BOOT_TEST,R3_MOCK
+        row=DIAG+'{"runtime_authorized":false}'
+        seed=R3_SEED_TEST+' ('+R3_CASE+') ... '+row+'\n'+row+'\nok\n'
+        boot=R3_BOOT_TEST+' ('+R3_CASE+') ... '+'\n'.join(R3_MOCK*8)+'\nok\n'
+        self.assertEqual(passed_tests(seed+boot),[(R3_SEED_TEST,R3_CASE),(R3_BOOT_TEST,R3_CASE)])
+        for bad in (seed.replace('false','true'),seed.replace('\n'+row,'',1),
+                    boot.replace(R3_CASE,'synthetic.Case'),boot.replace('\n'+R3_MOCK[1],'',1),
+                    boot.replace(R3_MOCK[2], 'R3_FINAL_HELD_HOST {"runtime_authorized":true}',1),
+                    boot.replace('\nok\n','\nFAIL\n'),boot+boot):
+            with self.assertRaises(ValueError):passed_tests(bad)
