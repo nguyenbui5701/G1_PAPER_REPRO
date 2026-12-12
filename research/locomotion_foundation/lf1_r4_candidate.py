@@ -586,15 +586,24 @@ def wp2_control_capture(jax,jp,forward,euler,full_m,sample,contact_sample,model,
             x=physical[k]
             need(x.shape==shape[:-1],'WP2 physical contact schema '+k)
             valid=valid&jp.all(x==0)
+        if getattr(model,'nq',None)==36:
+            witness=contact_sample(data)
+            x=witness['valid']
+            need(x.shape==shape[:-1] and x.dtype==jp.bool_,'WP2 contact validity schema')
+            valid=valid&jp.all(x)
+            physical={**physical,'contact_witness_valid':x}
         return physical,valid
     def joint_screen(data):
         q=data.qpos[...,7:]
         bounds=jp.asarray(model.jnt_range)[1:]
         need(bounds.shape==(29,2) and bounds.dtype==jp.float32,'WP2 post joint bounds')
         return jp.all(jp.isfinite(q))&jp.all(q>=bounds[:,0])&jp.all(q<=bounds[:,1])
-    def capture_observation(pre,solved,post,packet):
+    def capture_observation(pre,solved,post,packet,wide_qpos=None):
         row=capture_pair(pre,solved,post,full_m(model,solved),sample(solved),jp.asarray)
         row['trace']['time']=solved.time
+        if strict_physical:
+            need(wide_qpos is not None and wide_qpos.dtype==jp.float64,'WP2 wide post evidence')
+            row['wide_post_qpos']=wide_qpos
         row.update(raw_mass=solved.qM,contact=contact_sample(solved))
         return dict(physics=row,solver=packet)
     def endpoint_observation(d,packet):
@@ -612,17 +621,17 @@ def wp2_control_capture(jax,jp,forward,euler,full_m,sample,contact_sample,model,
             w=d.replace(qpos=d.qpos.astype(jp.float64),qvel=d.qvel.astype(jp.float64))
             out=euler(model,w)
             need(out.qpos.dtype==out.qvel.dtype==jp.float64,'WP2 interface Euler precision')
-            return out.replace(qpos=out.qpos.astype(physical_dtype),qvel=out.qvel.astype(physical_dtype))
-        post_shape=jax.eval_shape(step_shape,forward_shape)
+            return out.replace(qpos=out.qpos.astype(physical_dtype),qvel=out.qvel.astype(physical_dtype)),out.qpos
+        post_shape,wide_qpos_shape=jax.eval_shape(step_shape,forward_shape)
         if strict_physical:
             jax.eval_shape(physical_screen,forward_shape)
             jax.eval_shape(joint_screen,post_shape)
         # Trace the real observation boundary as well as the Data carry.
         # A shape-stable solver alone does not qualify the physical receipt.
-        def capture_shape(pre,solved,post,ex,meta,h):
-            return capture_observation(pre,solved,post,dict(exit=pack_exit(jp,ex),metadata=meta,history=h))
+        def capture_shape(pre,solved,post,ex,meta,h,wide_qpos):
+            return capture_observation(pre,solved,post,dict(exit=pack_exit(jp,ex),metadata=meta,history=h),wide_qpos)
         row_shape=jax.eval_shape(capture_shape,initial,forward_shape,post_shape,
-                                 ex_shape,meta_shape,h_shape)
+                                 ex_shape,meta_shape,h_shape,wide_qpos_shape)
         endpoint_shape,ee,em,eh=jax.eval_shape(lambda d:forward(model,d),post_shape)
         def endpoint_receipt_shape(d,ex,meta,h):
             return endpoint_observation(d,dict(exit=pack_exit(jp,ex),metadata=meta,history=h))
@@ -737,13 +746,14 @@ def wp2_control_capture(jax,jp,forward,euler,full_m,sample,contact_sample,model,
         # Screen wide post-Euler state before M1 rounding can hide a crossing.
         if strict_physical and not bool(joint_screen(post)):
             return initial,receipt(5,failure(packet,post))
+        wide_qpos=post.qpos
         post=post.replace(qpos=post.qpos.astype(physical_dtype),qvel=post.qvel.astype(physical_dtype))
         if strict_physical and not bool(joint_screen(post)):
             return initial,receipt(5,failure(packet,post))
         if not valid_tree(post) or not all(bool(jp.array_equal(getattr(post,k),getattr(solved,k)))
                 for k in coupled+('ctrl',)):
             return initial,receipt(2,failure(packet,post))
-        prefix.append(capture_observation(pre,solved,post,packet));pre=post
+        prefix.append(capture_observation(pre,solved,post,packet,wide_qpos));pre=post
     endpoint,packet,ok=solve(pre)
     if not ok:return initial,receipt(3,failure(packet,endpoint))
     if strict_physical:
@@ -1009,7 +1019,7 @@ def bind_wp2_model(api, root, inputs, r3_raw, *, research_cap=3):
             sample=env._lf0_physical_sample,contact_sample=contact_sample)
     return result
 
-def wp2_execute_prefix(out,plan_sha256,step,validate):
+def wp2_execute_prefix(out,plan_sha256,step,validate,*,limits=None):
     """Held callback orchestration only; no model, native role or grant.
     Actual use requires a separate authorized, monitored worker. On any
     rejected control stop globally; never continue the matched schedule."""
@@ -1033,7 +1043,10 @@ def wp2_execute_prefix(out,plan_sha256,step,validate):
         write_packet(slot/'decision.json',canon(dict(plan_sha256=plan_sha256,index=i,
             packet=receipt,report_sha256=sha(canon(report)),accepted=accepted)),4096)
         if not accepted:break
-    return read_wp2_prefix(out,plan_sha256,validate)
+        if i%4==3 and limits is not None:
+            review=read_wp2_prefix(out,plan_sha256,validate,limits=limits)
+            if not all(row['pass_comparison'] for row in review['matched_comparisons']):break
+    return read_wp2_prefix(out,plan_sha256,validate,limits=limits)
 
 
 def wp2_final_static(root, r3_archive, *, r15_archive=None, abstract_log=None, abstract_out=None, abstract_log_identity=None, integrated_out=None):
@@ -1303,11 +1316,15 @@ def wp2_final_static(root, r3_archive, *, r15_archive=None, abstract_log=None, a
             need(not jax.config.x64_enabled,'WP2 x64 scope restored')
         guard()
         eligible=[k for k,v in reports.items() if v.get('fixed_schema') is True
-                  and v.get('precision_warning_free') is True]
+                  and v.get('precision_warning_free') is True
+                  and v.get('candidate_axis0_roundtrip_verified') is True
+                  and v.get('candidate_static_structure_verified') is True
+                  and all(x['conservative_packet_bound_bytes']<=4194304 for x in v['interfaces'].values())]
         receipt=dict(source=source,tree=tree,prior_static_source=accepted,
             prior_static_log_sha256=b.sha(log),plan_sha256=b.sha(b.canon(plan)),
             seed_receipt_sha256=b.sha(b.canon(seed)),binding_sha256=b.sha(b.canon(binding)),
             actual_model_binding=True,actual_template_leaves=122,abstract_eligible_modes=eligible,
+            historical_fullstate_restored=False,historical_static_aux_identity_verified=False,
             actual_abstract_interface=bool(eligible),both_modes_fixed_schema=len(eligible)==2,
             model_constructions=1,templates=1,reset=0,actor=0,optimizer_updates=0,
             actual_candidate_forward_calls=0,actual_integrations=0,
