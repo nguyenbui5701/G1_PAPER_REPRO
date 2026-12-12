@@ -108,16 +108,16 @@ def project_c1(np,model,action,q,v,reach_lo,reach_hi,*,archived_target=False,mot
     """
     dynamic=motion_bounds is not None
     need(type(point_feedback) is bool and (not point_feedback or
-         (archived_target and not dynamic and reach_lo is None and reach_hi is None)),
+         (archived_target and reach_lo is None and reach_hi is None)),
          'R4 point feedback scope')
     need(not dynamic or (archived_target and reach_lo is None and reach_hi is None
          and type(motion_bounds) is tuple and len(motion_bounds)==4),'R4 conditional motion scope')
     typed=dynamic or point_feedback
-    if point_feedback:reach_lo=reach_hi=q
+    if point_feedback and not dynamic:reach_lo=reach_hi=q
     n,g,j,c,f,slo,shi=model_arrays(np,model,device_bounds=archived_target)
     if typed:need(model.get('actuator_gravity_compensation') is False,'R4 dynamic transmission scope')
     if dynamic:
-        motion=conditional_motion_envelope(np,q,v,*motion_bounds)
+        motion=conditional_motion_envelope(np,q,v,*motion_bounds,horizon=1 if point_feedback else 10)
         reach_lo,reach_hi=motion['reach_lo'],motion['reach_hi']
     a,q,v,x,y=projection_inputs(np,action,q,v,reach_lo,reach_hi,archived_target=archived_target)
     if typed:
@@ -163,12 +163,12 @@ def read_projection(np,model,action,q,v,reach_lo,reach_hi,p,*,archived_target=Fa
     """Independent scalar arithmetic, never calls the projection producer."""
     dynamic=motion_bounds is not None
     need(type(point_feedback) is bool and (not point_feedback or
-         (archived_target and not dynamic and reach_lo is None and reach_hi is None)),
+         (archived_target and reach_lo is None and reach_hi is None)),
          'R4 read point feedback scope')
     need(not dynamic or (archived_target and reach_lo is None and reach_hi is None
          and type(motion_bounds) is tuple and len(motion_bounds)==4),'R4 read conditional motion scope')
     typed=dynamic or point_feedback
-    if point_feedback:reach_lo=reach_hi=q
+    if point_feedback and not dynamic:reach_lo=reach_hi=q
     n,g,j,c,f,slo,shi=model_arrays(np,model,device_bounds=archived_target)
     extra=set()
     if typed:need(model.get('actuator_gravity_compensation') is False,'R4 read dynamic transmission scope')
@@ -176,10 +176,10 @@ def read_projection(np,model,action,q,v,reach_lo,reach_hi,p,*,archived_target=Fa
         need(p.get('point_feedback_only') is True,'R4 read feedback disposition')
         extra={'point_feedback_only'}
     if dynamic:
-        read_motion_envelope(np,q,v,*motion_bounds,p['motion'])
+        read_motion_envelope(np,q,v,*motion_bounds,p['motion'],horizon=1 if point_feedback else 10)
         reach_lo,reach_hi=p['motion']['reach_lo'],p['motion']['reach_hi']
         need(p['conditional_interval_only'] is True,'R4 conditional disposition')
-        extra={'motion','conditional_interval_only'}
+        extra|={'motion','conditional_interval_only'}
     a,q,v,x,y=projection_inputs(np,action,q,v,reach_lo,reach_hi,archived_target=archived_target)
     if typed:need(np.all(x>=j[:,0]) and np.all(y<=j[:,1]),'R4 read conditional joint hull outside')
     fields={'requested':np.float32,'applied':np.float32,'lower':np.float32,'upper':np.float32,'correction':np.float64,
@@ -222,14 +222,16 @@ def read_projection(np,model,action,q,v,reach_lo,reach_hi,p,*,archived_target=Fa
              and p['reach_within_joint'][ix]==(x[ix]>=j[i,0] and y[ix]<=j[i,1]),'R4 read flags')
     return dict(measurement_valid=True,physical_safety_qualified=False,scientific_acceptance=False,runtime_authorized=False)
 
-def substep_screen(np,model,applied,q,v,ctrl,requested_force,actuator_force,joint_force,transmission,reach_lo,reach_hi,*,motion_bounds=None,motion_packet=None,feedback_requested=None,feedback_packets=None):
+def substep_screen(np,model,applied,q,v,ctrl,requested_force,actuator_force,joint_force,transmission,reach_lo,reach_hi,*,motion_bounds=None,motion_packet=None,feedback_requested=None,feedback_packets=None,feedback_bounds=None):
     """Independent raw 10-substep + endpoint screen; no provenance claim.
     Optional conditional bounds are checked on every actual trace increment.
     Passing a trace does not certify future states or authorize execution.
     """
     feedback=feedback_packets is not None
     need((feedback_requested is not None)==feedback and (motion_bounds is None)==(motion_packet is None)
-         and not (feedback and motion_bounds is not None),'R4 trace treatment scope')
+         and not (feedback and motion_bounds is not None)
+         and (feedback_bounds is None or (feedback and type(feedback_bounds) is tuple and len(feedback_bounds)==10)),
+         'R4 trace treatment scope')
     _,g,j,c,f,_,_=model_arrays(np,model,device_bounds=motion_bounds is not None or feedback)
     u,q,v=map(np.asarray,(applied,q,v))
     values=list(map(np.asarray,(ctrl,requested_force,actuator_force,joint_force,transmission)))
@@ -240,10 +242,15 @@ def substep_screen(np,model,applied,q,v,ctrl,requested_force,actuator_force,join
     if feedback:
         need(reach_lo is None and reach_hi is None and type(feedback_packets) is tuple and len(feedback_packets)==10
              and q.dtype==v.dtype==np.float32,'R4 feedback trace scope')
+        feedback_trace=[]
         for i,packet in enumerate(feedback_packets):
+            bounds=None if feedback_bounds is None else feedback_bounds[i]
+            need(feedback_bounds is None or (type(bounds) is tuple and len(bounds)==4),'R4 feedback step bounds')
             read_projection(np,model,feedback_requested,q[i],v[i],None,None,packet,
-                            archived_target=True,point_feedback=True)
+                            archived_target=True,point_feedback=True,motion_bounds=bounds)
             need(packet['applied'].tobytes()==u[i].tobytes(),'R4 feedback target identity')
+            if bounds is not None:
+                feedback_trace.append(screen_motion_trace(np,q[i:i+2],v[i:i+2],*bounds,horizon=1))
         # Endpoint observes the last actual integrated target; do not
         # re-project at endpoint to hide a violation after integration.
         need(u[-1].tobytes()==u[-2].tobytes(),'R4 feedback endpoint target identity')
@@ -273,7 +280,11 @@ def substep_screen(np,model,applied,q,v,ctrl,requested_force,actuator_force,join
                 strict_range_screen_pass=not any(counts.values()) and (escape is None or escape==0),
                 physical_safety_qualified=False,scientific_acceptance=False,runtime_authorized=False)
     if feedback:
-        result.update(feedback_trace_only=True,reachability_certified=False)
+        result.update(feedback_trace_only=True,reachability_certified=False,
+                      conditional_feedback_trace=feedback_trace if feedback_bounds is not None else None)
+        if feedback_bounds is not None:
+            result['strict_range_screen_pass']=result['strict_range_screen_pass'] and all(
+                x['trace_within_supplied_bounds'] for x in feedback_trace)
     if motion_bounds is not None:
         report=screen_motion_trace(np,q,v,*motion_bounds)
         result['motion_trace']=report
@@ -292,30 +303,31 @@ def warning_operand(np,x,destination,*,active,site):
 # certificate of candidate dynamics. No bound inferred from old endpoints.
 MOTION_SCHEMA='LF1_R4_CONDITIONAL_MOTION_1'
 
-def motion_inputs(np,q,v,dv_lo,dv_hi,defect_lo,defect_hi):
+def motion_inputs(np,q,v,dv_lo,dv_hi,defect_lo,defect_hi,*,horizon=10):
+    need(type(horizon) is int and horizon in (1,10),'R4 motion horizon')
     q,v,dv_lo,dv_hi,defect_lo,defect_hi=map(np.asarray,(q,v,dv_lo,dv_hi,defect_lo,defect_hi))
     need(q.shape==v.shape==(29,) and q.dtype==v.dtype==np.float32
-         and all(x.shape==(10,29) and x.dtype==np.float64
+         and all(x.shape==(horizon,29) and x.dtype==np.float64
                  for x in (dv_lo,dv_hi,defect_lo,defect_hi))
          and all(np.isfinite(x).all() for x in (q,v,dv_lo,dv_hi,defect_lo,defect_hi))
          and np.all(dv_lo<=dv_hi) and np.all(defect_lo<=defect_hi),'R4 motion input')
     return q,v,dv_lo,dv_hi,defect_lo,defect_hi
 
-def conditional_motion_envelope(np,q,v,dv_lo,dv_hi,defect_lo,defect_hi):
-    """Outward-rounded conditional box for eleven states of ten 2 ms steps.
+def conditional_motion_envelope(np,q,v,dv_lo,dv_hi,defect_lo,defect_hi,*,horizon=10):
+    """Outward-rounded conditional box for one or ten 2 ms steps.
 
     Assumptions: each actual velocity increment is in supplied dv bounds
     and each actual q_next-q-dt*v_next in supplied defect bounds.
     They must hold for the selected target and coupled contact dynamics.
     This is not a controller, a source of bounds, or a safety certificate.
     """
-    q,v,dl,dh,el,eh=motion_inputs(np,q,v,dv_lo,dv_hi,defect_lo,defect_hi)
+    q,v,dl,dh,el,eh=motion_inputs(np,q,v,dv_lo,dv_hi,defect_lo,defect_hi,horizon=horizon)
     ql=[q.astype(np.float64)];qh=[ql[0].copy()]
     vl=[v.astype(np.float64)];vh=[vl[0].copy()]
     def down(x):return np.nextafter(x,-np.inf)
     def up(x):return np.nextafter(x,np.inf)
     with np.errstate(over='raise',invalid='raise'):
-        for k in range(10):
+        for k in range(horizon):
             vl.append(down(vl[-1]+dl[k]));vh.append(up(vh[-1]+dh[k]))
             ql.append(down(down(ql[-1]+down(.002*vl[-1]))+el[k]))
             qh.append(up(up(qh[-1]+up(.002*vh[-1]))+eh[k]))
@@ -326,21 +338,21 @@ def conditional_motion_envelope(np,q,v,dv_lo,dv_hi,defect_lo,defect_hi):
                 reach_lo=ql.min(axis=0),reach_hi=qh.max(axis=0),
                 bounds_verified=False,reachability_certified=False,runtime_authorized=False)
 
-def read_motion_envelope(np,q,v,dv_lo,dv_hi,defect_lo,defect_hi,packet):
+def read_motion_envelope(np,q,v,dv_lo,dv_hi,defect_lo,defect_hi,packet,*,horizon=10):
     """Independent scalar replay, including every intermediate state."""
-    q,v,dl,dh,el,eh=motion_inputs(np,q,v,dv_lo,dv_hi,defect_lo,defect_hi)
+    q,v,dl,dh,el,eh=motion_inputs(np,q,v,dv_lo,dv_hi,defect_lo,defect_hi,horizon=horizon)
     fields=('q_lower','q_upper','v_lower','v_upper','reach_lo','reach_hi')
     need(type(packet) is dict and set(packet)==set(fields)|{'schema','bounds_verified','reachability_certified','runtime_authorized'}
          and packet['schema']==MOTION_SCHEMA and all(packet[k] is False for k in ('bounds_verified','reachability_certified','runtime_authorized')),'R4 motion packet')
     for k in fields:
-        x=packet[k];shape=(29,) if k.startswith('reach_') else (11,29)
+        x=packet[k];shape=(29,) if k.startswith('reach_') else (horizon+1,29)
         need(isinstance(x,np.ndarray) and x.dtype==np.float64 and x.shape==shape and np.isfinite(x).all(),'R4 motion field '+k)
     for i in range(29):
         a=b=float(q[i]);c=d=float(v[i]);lower=a;upper=b
         def check(k):
             need(tuple(float(packet[n][k,i]) for n in fields[:4])==(a,b,c,d),'R4 motion scalar replay')
         check(0)
-        for k in range(10):
+        for k in range(horizon):
             c=math.nextafter(c+float(dl[k,i]),-math.inf)
             d=math.nextafter(d+float(dh[k,i]),math.inf)
             a=math.nextafter(math.nextafter(a+math.nextafter(.002*c,-math.inf),-math.inf)+float(el[k,i]),-math.inf)
@@ -350,23 +362,24 @@ def read_motion_envelope(np,q,v,dv_lo,dv_hi,defect_lo,defect_hi,packet):
     return dict(measurement_valid=True,bounds_verified=False,reachability_certified=False,
                 physical_safety_qualified=False,runtime_authorized=False)
 
-def screen_motion_trace(np,q_trace,v_trace,dv_lo,dv_hi,defect_lo,defect_hi):
+def screen_motion_trace(np,q_trace,v_trace,dv_lo,dv_hi,defect_lo,defect_hi,*,horizon=10):
+    need(type(horizon) is int and horizon in (1,10),'R4 trace horizon')
     """Exact rational check of a supplied FP32 trace, not its native provenance."""
     from fractions import Fraction
     q,v=map(np.asarray,(q_trace,v_trace))
-    need(q.shape==v.shape==(11,29) and q.dtype==v.dtype==np.float32
+    need(q.shape==v.shape==(horizon+1,29) and q.dtype==v.dtype==np.float32
          and np.isfinite(q).all() and np.isfinite(v).all(),'R4 motion trace')
-    _,_,dl,dh,el,eh=motion_inputs(np,q[0],v[0],dv_lo,dv_hi,defect_lo,defect_hi)
+    _,_,dl,dh,el,eh=motion_inputs(np,q[0],v[0],dv_lo,dv_hi,defect_lo,defect_hi,horizon=horizon)
     def f(x):return Fraction.from_float(float(x))
     dt=f(.002);bad_v=bad_q=0
-    for k in range(10):
+    for k in range(horizon):
         for i in range(29):
             delta=f(v[k+1,i])-f(v[k,i])
             defect=f(q[k+1,i])-f(q[k,i])-dt*f(v[k+1,i])
             bad_v+=int(not f(dl[k,i])<=delta<=f(dh[k,i]))
             bad_q+=int(not f(el[k,i])<=defect<=f(eh[k,i]))
     return dict(velocity_increment_violations=bad_v,position_defect_violations=bad_q,
-                samples=290,trace_within_supplied_bounds=bad_v==bad_q==0,
+                samples=29*horizon,trace_within_supplied_bounds=bad_v==bad_q==0,
                 native_provenance_verified=False,bounds_verified=False,
                 reachability_certified=False,physical_safety_qualified=False,runtime_authorized=False)
 

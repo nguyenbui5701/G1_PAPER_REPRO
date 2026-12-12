@@ -123,6 +123,23 @@ class R4CandidateTest(unittest.TestCase):
         p=substep_screen(np,m,targets,q,v,targets,force,force,force,force,None,None,
             feedback_requested=req,feedback_packets=packets)
         self.assertFalse(p['strict_range_screen_pass'])
+        q.fill(0);v.fill(0)
+        q[:,0]=np.arange(11,dtype=np.float32)*np.float32(2**-10)
+        step_zero=np.zeros((1,29),np.float64)
+        defect=step_zero.copy();defect[0,0]=2**-10
+        step_bounds=(step_zero,step_zero,defect,defect)
+        packets=tuple(project_c1(np,m,req,q[i],v[i],None,None,archived_target=True,
+                                point_feedback=True,motion_bounds=step_bounds) for i in range(10))
+        targets=np.stack([x['applied'] for x in packets]+[packets[-1]['applied']])
+        force=75.*(targets.astype(np.float64)-q)
+        p=substep_screen(np,m,targets,q,v,targets,force,force,force,force,None,None,
+            feedback_requested=req,feedback_packets=packets,feedback_bounds=(step_bounds,)*10)
+        self.assertTrue(p['strict_range_screen_pass'])
+        self.assertEqual(len(p['conditional_feedback_trace']),10)
+        self.assertTrue(all(x['samples']==29 for x in p['conditional_feedback_trace']))
+        self.assertFalse(p['reachability_certified'])
+        with self.assertRaisesRegex(ValueError,'R4 motion input'):
+            project_c1(np,m,req,q[0],v[0],None,None,archived_target=True,motion_bounds=step_bounds)
     def test_substep_target_identity(self):
         q=np.zeros((11,29),np.float32);u=q[0].copy();r=np.zeros((10,29),np.float32);c=r.copy();c[3,0]=.01
         with self.assertRaises(ValueError):substep_screen(np,model(),u,q,q,c,r,r,r,r,u,u)
