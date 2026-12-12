@@ -734,6 +734,7 @@ def read_wp2_control(record,row,lane,tick,expected_start,model,limits,metadata,*
             quaternion_rounding_residual_max=max(quat_residual),
             endpoint_view_difference=endpoint_delta,completed_forwards=nf,completed_integrations=ni,
             physical_reconstruction_evaluated=bool(physical_errors),physical_reconstruction_samples=len(physical_errors),
+            physical_range_reference_precision='FP32_HISTORICAL' if physical_errors else None,
             physical_reconstruction_max=max(physical_errors) if physical_errors else None,
             physical_safety_qualified=False,quaternion_reference_evaluated=True,full_quaternion_reference_verified=False,
             scientific_acceptance=False,runtime_authorized=False,production_authorized=False)
