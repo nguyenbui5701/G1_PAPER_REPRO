@@ -132,3 +132,43 @@ class R3HeldTest(unittest.TestCase):
         self.assertEqual(report['warnings'][0]['category'],'RuntimeWarning')
         self.assertFalse(report['overflow_operand_verified'])
         self.assertFalse(report['warning_origin_verified'])
+
+
+def run_focused_cpu(root):
+    """Fresh-process CPU-only interface qualification, not native admission."""
+    import os
+    import sys
+    from pathlib import Path
+    from importlib import metadata
+    from .source_inventory import host_bootstrap_identity
+    from .lf1_r4_cpu import bootstrap_cpu
+    root = Path(root).resolve()
+    if root != Path(__file__).resolve().parents[2]:
+        raise RuntimeError('R3 focused root binding')
+    boot = host_bootstrap_identity(root, executable=sys.executable,
+                                   prefix=sys.prefix, environ=os.environ)
+    if boot['reasons']:
+        raise RuntimeError('R3 focused host bootstrap ' + str(boot['reasons']))
+    for name, version in (('numpy', '1.26.4'), ('jax', '0.4.35'),
+                          ('jaxlib', '0.4.35'), ('mujoco', '3.2.7'),
+                          ('mujoco-mjx', '3.2.7')):
+        if metadata.version(name) != version:
+            raise RuntimeError('R3 focused dependency ' + name)
+    # Existing SHA-pinned process-local shim BEFORE first JAX import.
+    # A partially initialized interpreter is rejected; never retry import.
+    bootstrap_cpu(root)
+    prefix = 'research.locomotion_foundation.'
+    modules = ('test_lf1_r4_r2_stop_forensics',
+               'test_lf1_r4_serial_measurement',
+               'test_lf1_r4_solver_exit_witness',
+               'test_lf1_r4_r3_held')
+    suites = [unittest.defaultTestLoader.loadTestsFromName(prefix + name)
+              for name in modules]
+    if [s.countTestCases() for s in suites] != [3, 5, 16, 9]:
+        raise RuntimeError('R3 focused exact inventory')
+    result = unittest.TextTestRunner(verbosity=2, failfast=True).run(
+        unittest.TestSuite(suites))
+    if (not result.wasSuccessful() or result.testsRun != 33
+            or result.skipped or result.expectedFailures or result.unexpectedSuccesses):
+        raise RuntimeError('R3 focused test result not exact PASS')
+    print('R3_FOCUSED_CPU_EXACT_33_PASS', flush=True)
