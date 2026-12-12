@@ -1,7 +1,7 @@
-"""R3 held admission and independent journal boundary. No executable native role.
+"""R3 diagnostic admission and independent journal boundary.
 
-The CUDA role wrappers are hard-held. The consumed R2 runtime is reused
-as immutable source for private bindings, never for its authorization.
+CUDA remains held unless a distinct exact static seal and Owner-only grant
+are published. R2 source is reused, never its consumed authority.
 """
 import os
 import sys
@@ -19,6 +19,9 @@ INTERFACE_SHA = 'fc405b8953c442f35225be81143d20cc064cf6e15d485230e320f1dcc1d1e5a
 INTERFACE_BYTES = 10574
 SLOT = 'lf1_r4_historical_r3_' + old.PRIOR_STOP_SHA
 CAP = r.PACKET_CAP
+SEAL = 'docs/research_rules/LF1_R4_DIAGNOSTIC_R3_STATIC_SEAL.json'
+GRANT = 'docs/research_rules/LF1_R4_DIAGNOSTIC_R3_OWNER_ONCE.json'
+STATIC_PREFIX = 'lf1_r4_r3_integrated_static_'
 FORBIDDEN = {'jax','jaxlib','mujoco','mujoco_playground','brax','optax','flax'}
 
 def interface_receipt(raw):
@@ -113,7 +116,7 @@ def _accept(report):
     need(hist['historical_gate']=='PASS','R3 historical identity FAIL; retain pending packet')
 
 def execute_prefix(out,p,step,validate):
-    """Injected held orchestration only; actual worker authority is not implemented."""
+    """Injected bounded orchestration; only the enclosing worker may dispatch."""
     require_held_plan(p)
     out=directory(out);need(not any(out.iterdir()),'R3 consumed prefix')
     ledger=b.HeldLedger()
@@ -127,12 +130,13 @@ def execute_prefix(out,p,step,validate):
         _save(stem.with_suffix('.end'),_event(p,ledger,i,'end',receipt))
     return ledger.receipt()
 
-def read_prefix(out,p,validate,*,complete):
+def read_prefix(out,p,validate,*,complete,include_reports=False):
     """Fresh independent prefix replay. Pending evidence never receives END."""
     from .lf1_r3_archive import regular,stream
-    require_held_plan(p);need(type(complete) is bool,'R3 review mode')
+    require_held_plan(p);need(type(complete) is bool and type(include_reports) is bool,'R3 review mode')
     out=directory(out);names={q.name for q in out.iterdir()}
     ledger=b.HeldLedger();reports=[];receipts=[];pending=None
+    details=[];detail_bytes=0
     for i,_ in enumerate(b.ROWS):
         stem='%02d'%i;begin,leaf,end=(stem+'.'+k for k in ('begin','leaf','end'))
         if begin not in names:break
@@ -151,16 +155,23 @@ def read_prefix(out,p,validate,*,complete):
         event=_load(out/end);receipt=event['artifact']
         report=validate(i,read_packet(out/leaf,receipt,CAP));_accept(report)
         need(b.canon(event)==b.canon(_event(p,ledger,i,'end',receipt)),'R3 END identity')
-        reports.append(b.sha(b.canon(report)));receipts.append(receipt)
+        report_raw=b.canon(report)
+        reports.append(b.sha(report_raw));receipts.append(receipt)
+        if include_reports:
+            detail_bytes+=len(report_raw)
+            need(detail_bytes<=MANIFEST_CAP,'R3 independent report detail bound')
+            details.append(report)
         names.remove(leaf);names.remove(end)
     need(not names,'R3 noncontiguous prefix')
     if complete:need(ledger.completed==49 and ledger.pending is None,'R3 incomplete prefix')
     counts=ledger.receipt() if complete else ledger.stop()
-    return dict(counts=counts,packet_receipts_sha256=b.sha(b.canon(receipts)),
+    result=dict(counts=counts,packet_receipts_sha256=b.sha(b.canon(receipts)),
         independent_reports_sha256=b.sha(b.canon(reports)),pending_packet=pending,
         journal_completed_controls=ledger.completed,actual_completion=None,actual_dispatch_proven=False,
         historical_batch_parity_verified=False,scientific_acceptance=False,
         retry_allowed=False,runtime_authorized=False)
+    if include_reports:result['control_reports']=details
+    return result
 
 def validator(inputs,contract,metadata):
     """Separate reader state; no simulator imports or shared producer summaries."""
@@ -180,8 +191,149 @@ def validator(inputs,contract,metadata):
         return report
     return validate
 
+def static_review(root,log,p):
+    """Independent held receipt review: reuse the tracked test identity reader."""
+    import re
+    from .lf1_p1_transaction import gradient_test_inventory
+    from . import native_qualification as nq
+    require_held_plan(p)
+    need(type(log) is bytes and 0<len(log)<=MANIFEST_CAP,'R3 static log bound')
+    lines=log.decode('utf-8').splitlines()
+    terminal=['STATUS=COMPLETE_HELD_R3_INTEGRATED_STATIC_ONLY',
+              'ZERO_NEW_NATIVE=1 ZERO_NEW_RESET=1 ZERO_ACTOR_CALL=1 ZERO_FIT=1 ZERO_PPO_SGD=1',
+              'BODY_RC=0 TEE_RC=0']
+    need(lines[-3:]==terminal and all(lines.count(x)==1 for x in terminal)
+         and lines.count('SOURCE_HEAD='+p['source']+' SOURCE_TREE='+p['tree'])==1
+         and lines.count('R3_FULL_STATIC_CPU_BACKEND_PASS')==1
+         and lines.count('R3_FULL_STATIC_HELD_ONLY')==1,'R3 static terminal/source')
+    def one(tag,allow_empty=False):
+        rows=[line[len(tag):] for line in lines if line.startswith(tag)]
+        if allow_empty:rows=[raw for raw in rows if raw!='{}']
+        need(len(rows)==1,'R3 static marker '+tag)
+        v=json.loads(rows[0])
+        need(type(v) is dict and b.canon(v)==rows[0].encode(),'R3 static canonical marker '+tag)
+        return v
+    host=one('R3_FINAL_HELD_HOST ',True)
+    need(host['plan']==p and host['plan_sha256']==require_held_plan(p)
+         and host['historical_controls']==49 and host['restored_lanes']==[4,5,7]
+         and host['interface']['sha256']==INTERFACE_SHA
+         and host['retention']['r1_consumed'] is True and host['retention']['r2_consumed'] is True
+         and host['retention']['original_r2_actual_completion'] is None
+         and all(host[k] is False for k in ('actual_native_parity','runtime_authorized',
+                  'resource_admission_complete','seed_registry_admission_complete')),
+         'R3 static host evidence')
+    boundary=one('R3_ACCEPTED_BOUNDARY ',True)
+    need(boundary==dict(bytes=BOUNDARY_BYTES,sha256=BOUNDARY_SHA,source=BOUNDARY_HEAD,
+         tree=BOUNDARY_TREE,tests=6,runtime_authorized=False),'R3 static boundary')
+    roles=project_roles(Path(old.__file__).read_bytes())
+    need(one('R3_REUSED_ROLE_PROJECTIONS ',True)=={k:b.sha(v.encode()) for k,v in roles.items()},
+         'R3 static role projections')
+    count=gradient_test_inventory(root,log)
+    need(count>0 and lines.count('R3_INTEGRATED_EXPECTED '+str(count))==1
+         and sum(bool(re.fullmatch(r'Ran '+str(count)+r' tests? in [0-9.]+s',x)) for x in lines)==1
+         and lines.count('OK')==1,'R3 static test completion')
+    need(one('LF0_STATIC_ADMISSION_PASS ')==dict(source_head=p['source'],source_tree=p['tree'],
+         contract_sha256=old.CONTRACT_SHA,focused_count=count),'R3 static R15 identity')
+    seed=one('LF0_HISTORICAL_SEED_RECEIPT ')
+    need(seed['disjoint'] is True and seed['candidate_count']==22 and seed['excluded_count']==159
+         and seed['raw_source_count']==3802 and seed['verified_source_count']+len(seed['missing_historical_sources'])==3802
+         and set(seed['missing_historical_sources'])<=nq.MISSING_HISTORICAL_ALLOWANCE
+         and len(seed['missing_historical_sources'])==len(set(seed['missing_historical_sources']))
+         and seed['excluded_sha256']==nq.SEED_REVIEW_FLOOR_SHA
+         and seed['missing_historical_policy']=='LF0_R3_EXACT_ABSENCE_ONLY_35'
+         and seed['complete_registry_approved'] is False and seed['runtime_authorized'] is False,
+         'R3 static historical seed receipt')
+    archived=one('LF0_R15_ARCHIVED_CPU_REPLAY ')
+    need(set(archived)=={'N4','N5'},'R3 static archived inventory')
+    for name,n in [('N4',512),('N5',262144)]:
+        row=archived[name]
+        need(row['rows']==n and row['pass'] is True and row['invalid_flat_ids']==[]
+             and row['action_domain'] is True and 0<=row['action_max_error']<=1e-6,
+             'R3 static archived action')
+        for key in ('independent','matched','stacked'):
+            v=row[key]
+            need(v['violations']==v['nonfinite']==0 and v['first_failures']==[]
+                 and 0<=v['max_error']<=1e-4,'R3 static archived density')
+    return dict(source=p['source'],tree=p['tree'],tests=count,log_bytes=len(log),
+                log_sha256=b.sha(log),seed_receipt_sha256=b.sha(b.canon(seed)),
+                archived_behavior_rows=262656,runtime_authorized=False)
+
+
+def seal_body(p,capture,static):
+    """Prospective exact seal payload, never a runtime grant."""
+    import re
+    from .lf1_p0 import digest
+    require_held_plan(p)
+    need(type(capture) is str and re.fullmatch(STATIC_PREFIX+p['source'][:12]+r'_[A-Za-z0-9]{8}\.txt',capture),
+         'R3 static capture name')
+    need(type(static) is dict and set(static)=={'source','tree','tests','log_bytes','log_sha256',
+         'archived_behavior_rows','seed_receipt_sha256','runtime_authorized'} and static['source']==p['source']
+         and static['tree']==p['tree'] and type(static['tests']) is int and static['tests']>0
+         and type(static['log_bytes']) is int and 0<static['log_bytes']<=MANIFEST_CAP
+         and digest(static['log_sha256']) and digest(static['seed_receipt_sha256'])
+         and static['archived_behavior_rows']==262656
+         and static['runtime_authorized'] is False,'R3 static receipt')
+    return dict(schema='LF1_R4_DIAGNOSTIC_R3_STATIC_SEAL_1',plan=p,capture=capture,
+                static=static,runtime_authorized=False)
+
+
+def grant_body(seal_commit,seal):
+    """Prospective one-use diagnostic grant; only the Owner may approve issuance."""
+    from .lf1_p0 import digest
+    need(digest(seal_commit,40) and seal==seal_body(seal['plan'],seal['capture'],seal['static']),
+         'R3 canonical seal')
+    p=seal['plan']
+    return dict(schema='LF1_R4_DIAGNOSTIC_R3_OWNER_ONCE_1',seal_commit=seal_commit,
+                seal_sha256=b.sha(b.canon(seal)),plan_sha256=require_held_plan(p),
+                scope='SERIAL_JIT_ARCHIVED_TARGETS_SAME_SOLVE',
+                controls=p['controls'],integrations=p['integrations'],forwards=p['forwards'],
+                solver_records=p['solver_records'],iteration_cap=p['iteration_cap'],
+                search_point_cap=p['search_point_cap'],templates=1,model_constructions=1,
+                resets=0,actor_calls=0,optimizer_updates=0,retry_allowed=False,
+                historical_mismatch_policy=p['historical_mismatch_policy'],
+                full_batch_replay_authorized=False,production_authorized=False)
+
+
+def local_admission(root):
+    """Read-only exact Git chain and retained static log; no process authorization."""
+    from . import native_qualification as nq,lf1_p1_transaction as t
+    root=Path(root).resolve()
+    try:
+        seal=nq.exact_json(t._stop_log_bytes(nq.seed_source_path(root,SEAL)))
+        grant=nq.exact_json(t._stop_log_bytes(nq.seed_source_path(root,GRANT)))
+    except (FileNotFoundError,ValueError) as exc:
+        raise RuntimeError('R3 HELD: distinct static seal and Owner grant required') from exc
+    need(root==Path.cwd()==Path(__file__).resolve().parents[2],'R3 authority checkout')
+    def git(*args):return nq.git(root,*args)
+    def rev(name):return git('rev-parse','--verify',name).decode().strip()
+    need(git('symbolic-ref','--short','HEAD').decode().strip()==nq.BRANCH
+         and not git('status','--porcelain','--untracked-files=no'),'R3 authority clean branch')
+    head=rev('HEAD');seal_commit=rev('HEAD^')
+    p=seal['plan']
+    need(seal==seal_body(p,seal['capture'],seal['static'])
+         and grant==grant_body(seal_commit,seal),'R3 canonical Owner authority')
+    need(rev(p['source']+'^{tree}')==p['tree'] and rev(head+':G1_RESEARCH_RULES.md')==nq.ROOT_BLOB,
+         'R3 authority source tree/root ABI')
+    for parent,child,path,value in ((p['source'],seal_commit,SEAL,seal),(seal_commit,head,GRANT,grant)):
+        old.verify_git_edge(git,parent,child,path,value)
+    log=t._stop_log_bytes(Path.home()/seal['capture'])
+    need(static_review(root,log,p)==seal['static'],'R3 independent static review')
+    return dict(head=head,archive=p['archive'],plan=p,seal_commit=seal_commit,
+                seal_sha256=b.sha(b.canon(seal)),grant_sha256=b.sha(b.canon(grant)),
+                plan_sha256=require_held_plan(p),seed_receipt_sha256=seal['static']['seed_receipt_sha256'],
+                owner_chain_verified=True,production_authorized=False)
+
+
 def require_grant():
-    raise RuntimeError('R3 HELD: distinct worker, parity, resource/seed admission and Owner grant required')
+    from . import lf1_p1_transaction as t
+    grant=local_admission(Path.cwd())
+    try:
+        t._gradient_cmdline(os.getpid(),_argv('supervise'))
+    except (OSError,ValueError):
+        t._gradient_cmdline(os.getpid(),_argv('worker'))
+        t._gradient_cmdline(os.getppid(),_argv('supervise'))
+        need(os.getppid()>1 and os.getsid(0)==os.getpid(),'R3 worker session')
+    return grant
 
 
 def bind_kernel(api,root):
@@ -227,22 +379,30 @@ def bind_kernel(api,root):
     return jax.jit(control)
 
 
-def review_pending(out,p,validate):
-    """Read a retained pending packet without accepting it or changing journal.
+def review_pending(out,p,validate,*,retain_stop=False):
+    """Replay the prefix once; optionally retain invalid/missing STOP measurement.
 
-    Caller must establish process quiescence separately. This function makes
-    no claim that a live process has stopped or that native dispatch occurred.
+    Caller must establish process quiescence separately. No pending packet
+    receives acceptance, END, retry, or actual dispatch credit.
     """
-    result=read_prefix(out,p,validate,complete=False)
+    need(type(retain_stop) is bool,'R3 pending review mode')
+    result=read_prefix(out,p,validate,complete=False,include_reports=True)
     pending=result['pending_packet']
-    need(pending is not None,'R3 no pending packet')
-    i=result['counts']['completed_controls']
-    receipt={k:pending[k] for k in ('bytes','sha256')}
-    report=validate(i,read_packet(Path(out)/('%02d.leaf'%i),receipt,CAP))
-    need(report['measurement_valid'] is True and report['scientific_acceptance'] is False
-         and report['runtime_authorized'] is False,'R3 pending measurement classification')
-    return dict(prefix=result,pending_report=report,accepted=False,quiescence_verified=False,
-                actual_completion=None,scientific_acceptance=False,runtime_authorized=False)
+    report=None;error=None
+    try:
+        need(pending is not None,'R3 no pending packet')
+        i=result['counts']['completed_controls']
+        receipt={k:pending[k] for k in ('bytes','sha256')}
+        candidate=validate(i,read_packet(Path(out)/('%02d.leaf'%i),receipt,CAP))
+        need(candidate['measurement_valid'] is True and candidate['scientific_acceptance'] is False
+             and candidate['runtime_authorized'] is False,'R3 pending measurement classification')
+        report=candidate
+    except (OSError,ValueError,KeyError,TypeError,RuntimeError) as exc:
+        if not retain_stop:raise
+        if pending is not None:error=type(exc).__name__+': '+str(exc)[:512]
+    return dict(prefix=result,pending_report=report,pending_error=error,accepted=False,
+                quiescence_verified=False,actual_completion=None,
+                scientific_acceptance=False,runtime_authorized=False)
 
 
 # R3 integration reuses the consumed R2 implementation as a pinned source
@@ -252,7 +412,7 @@ BOUNDARY_SHA = 'f338e51c07998af6a13ffb72abbf59e8134af7b6c8125d7c1dfc48b0fdbd3015
 BOUNDARY_BYTES = 5488
 BOUNDARY_HEAD = 'e1126a4faad62782f1dda30755180b4ef3efe0d5'
 BOUNDARY_TREE = '3c9a92681a8d3f501028169b8559ff656992fac3'
-EXIT_FILES = tuple(old.EXIT_FILES)+('warnings.json',)
+EXIT_FILES = tuple(old.EXIT_FILES)+('warnings.json','seed.json')
 
 def boundary_receipt(raw):
     need(type(raw) is bytes and len(raw)==BOUNDARY_BYTES and b.sha(raw)==BOUNDARY_SHA,
@@ -319,24 +479,42 @@ def project_roles(raw):
         'worker':extract('worker',[
             ("with warnings.catch_warnings():\n        warnings.simplefilter('always')",
              "with warning_scope(slot):"),
-            ("scope='SERIAL_DIAGNOSTIC_SETUP'","scope='SERIAL_DIAGNOSTIC_SETUP_R3'")]),
+            ("scope='SERIAL_DIAGNOSTIC_SETUP'","scope='SERIAL_DIAGNOSTIC_SETUP_R3'"),
+            ("    directory(slot)\n","    directory(slot)\n    need(b.sha(t._stop_log_bytes(slot/'seed.json'))==grant['seed_receipt_sha256'],'R3 worker seed receipt')\n")]),
         'supervisor':extract('supervise',[
-            ('t.gradient_dependency_inventory(root)','t.gradient_dependency_inventory(root)\n    storage_preflight(root)'),
+            ('t.gradient_dependency_inventory(root)','t.gradient_dependency_inventory(root)\n    storage_preflight(root)\n    seed=seed_preflight(root,c,grant)'),
+            ("t._exclusive_directory(slot)\n","t._exclusive_directory(slot)\n    _save(slot/'seed.json',seed)\n"),
+            ("read_stop_prefix(slot/'controls')","read_stop_prefix(slot/'controls',grant['plan'])"),
             ('R4_DIAGNOSTIC_EXIT_RECEIPT','R3_DIAGNOSTIC_EXIT_RECEIPT')]),
-        'stop_prefix':extract('read_stop_prefix',[]),
+        'stop_prefix':extract('read_stop_prefix',[
+            ('def read_stop_prefix(out):','def read_stop_prefix(out,p):'),
+            ("_event(ledger,i,'begin')","_event(p,ledger,i,'begin')"),
+            ("_event(ledger,i,'end',artifact)","_event(p,ledger,i,'end',artifact)")]),
     }
 
 def storage_preflight(root):
-    """Conservative filesystem availability screen, not a new resource grant."""
-    import shutil
-    parent=directory(Path(root)/'m463_runs')
-    # Existing packet cap and monitor/manifest caps. Keep 2 GiB free as a
-    # proposed pre-dispatch reserve; never interpret this as approved budget.
-    bound=49*CAP+2*MANIFEST_CAP+100*MANIFEST_CAP
-    free=shutil.disk_usage(parent).free
-    need(free>=bound+2*1024**3,'R3 proposed storage reserve')
-    return dict(free_bytes=free,conservative_bound_bytes=bound,
-                proposed_reserve_bytes=2*1024**3,resource_admission_complete=False)
+    """Respect frozen Owner-managed disk policy; retain per-file evidence caps."""
+    directory(Path(root)/'m463_runs')
+    res=old.proposal()['resources']
+    need(res['free_reserve_bytes'] is None and res['attempt_bytes'] is None
+         and 49*CAP<=res['artifact_bytes'] and MANIFEST_CAP<=res['log_bytes'],
+         'R3 frozen resource policy')
+    return dict(free_reserve_bytes=None,attempt_bytes=None,packet_bytes_cap=49*CAP,
+                resource_admission_complete=False,runtime_authorized=False)
+
+
+def seed_preflight(root,c,authority):
+    """Run once before exclusive slot creation; authenticate new exact metadata."""
+    from . import native_qualification as nq,lf1_p1_transaction as t
+    from .lf1_seed_scope import verify_lf1_seeds
+    extra=prior_seed_metadata(root)
+    for path,key in ((SEAL,'seal_sha256'),(GRANT,'grant_sha256')):
+        raw=t._stop_log_bytes(nq.seed_source_path(root,path))
+        need(path not in extra and b.sha(raw)==authority[key],'R3 authority seed metadata')
+        extra[path]=raw
+    seed=verify_lf1_seeds(root,c,extra=extra)
+    need(b.sha(b.canon(seed))==authority['seed_receipt_sha256'],'R3 static/native seed receipt drift')
+    return seed
 
 def _argv(role):
     need(role in ('supervise','worker'),'R3 role')
@@ -353,7 +531,6 @@ def _context():
     return root,nq.validate_contract(nq.exact_json(raw)),parent/SLOT
 
 def active_plan():
-    # Hard-held until separately reviewed exact seal/Owner chain is implemented.
     return require_grant()['plan']
 
 def _proposal():
@@ -377,8 +554,8 @@ def _private_roles():
         require_grant=require_grant,proposal=_proposal,active_plan=active_plan,
         _argv=_argv,_context=_context,SLOT=SLOT,CAP=CAP,EXIT_FILES=EXIT_FILES,
         execute_prefix=execute_prefix,validator=validator,bind_kernel=bind_kernel,
-        warning_scope=warning_scope,storage_preflight=storage_preflight,
-        _event=lambda ledger,i,phase,artifact=None:_event(active_plan(),ledger,i,phase,artifact))
+        warning_scope=warning_scope,storage_preflight=storage_preflight,seed_preflight=seed_preflight,
+        _event=_event)
     for text in roles.values():exec(compile(text,'<R3 private role>','exec',dont_inherit=True),scope)
     return scope
 
@@ -424,13 +601,15 @@ def full_static(root,interface_raw,boundary_raw,archive=None):
 def review_candidate(root,p,receipt):
     """CPU independent successful-prefix replay, using existing monitor reader.
 
-    This is a measurement review only: no authority acceptance until the
-    distinct R3 seal/grant and actual process receipts have been reviewed.
+    Verify the distinct R3 chain and process artifacts without claiming
+    batch parity, instantaneous peak memory, or scientific acceptance.
     """
     from . import native_qualification as nq,lf1_p1_transaction as t
     from .lf1_p1_chain import manifest
     root=Path(root).resolve()
     require_held_plan(p)
+    authority=local_admission(root)
+    need(authority['plan']==p,'R3 candidate authority plan')
     need(os.environ.get('JAX_PLATFORMS')=='cpu' and os.environ.get('CUDA_VISIBLE_DEVICES')==''
          and 'LF0_NATIVE_ROLE' not in os.environ,'R3 CPU reader')
     slot=directory(directory(root/'m463_runs')/SLOT)
@@ -442,11 +621,12 @@ def review_candidate(root,p,receipt):
     claim=nq.exact_json(raw['claim.json'])
     worker=nq.exact_json(raw['worker_once.json'])
     need(set(claim)=={'proposal','grant','pid'} and claim['proposal']==p
-         and type(claim['pid']) is int and claim['pid']>1
+         and claim['grant']==authority and type(claim['pid']) is int and claim['pid']>1
          and set(worker)=={'dispatch','pid'} and type(worker['pid']) is int and worker['pid']>1
          and worker['dispatch']==ex['monitor/dispatch.json']
          and nq.exact_json(raw['monitor/dispatch.json'])['supervisor_pid']==claim['pid'],
          'R3 process binding')
+    need(b.sha(raw['seed.json'])==authority['seed_receipt_sha256'],'R3 reader seed receipt')
     c=nq.validate_contract(nq.exact_json((root/nq.CONTRACT).read_bytes()))
     monitor=t.read_gradient_monitor(slot/'monitor',_argv('worker'),c,
                                    ex['monitor/dispatch.json'],ex['monitor/child_result.json'])
@@ -456,7 +636,7 @@ def review_candidate(root,p,receipt):
     old.inspect_binding(nq.exact_json(raw['binding.json']),inputs)
     need(raw['setup.begin']==b.canon(dict(template=1,physics_forward=0,reset=0)),'R3 template reservation')
     metadata=nq.exact_json(raw['setup.json'])
-    evidence=read_prefix(slot/'controls',p,validator(inputs,c,metadata),complete=True)
+    evidence=read_prefix(slot/'controls',p,validator(inputs,c,metadata),complete=True,include_reports=True)
     need(raw['candidate.json']==b.canon(dict(counts=evidence['counts'],
          reports_sha256=evidence['independent_reports_sha256'],setup_sha256=ex['setup.json'],
          batch_context_parity_verified=False,reachability_certified=False,
@@ -467,5 +647,65 @@ def review_candidate(root,p,receipt):
          and warning['warning_origin_verified'] is False
          and warning['runtime_authorized'] is False,'R3 warning receipt')
     return dict(evidence=evidence,monitor=monitor,warnings=warning,
-                owner_authority_chain_verified=False,actual_completion=None,
+                owner_authority_chain_verified=True,actual_completion=None,
                 scientific_acceptance=False,runtime_authorized=False)
+
+
+def review_stop(root,p):
+    """Independent quiescent STOP review. Pending measurement is never accepted."""
+    from . import native_qualification as nq,lf1_p1_transaction as t
+    root=Path(root).resolve()
+    need(os.environ.get('JAX_PLATFORMS')=='cpu' and os.environ.get('CUDA_VISIBLE_DEVICES')==''
+         and 'LF0_NATIVE_ROLE' not in os.environ,'R3 CPU STOP reader')
+    authority=local_admission(root)
+    need(authority['plan']==p,'R3 STOP authority plan')
+    slot=directory(directory(root/'m463_runs')/SLOT)
+    need(not (slot/'exit.json').exists() and not (slot/'exit.json').is_symlink(),'R3 STOP with exit')
+    claim=_load(slot/'claim.json')
+    need(set(claim)=={'proposal','grant','pid'} and claim['proposal']==p and claim['grant']==authority
+         and type(claim['pid']) is int and claim['pid']>1,'R3 STOP claim')
+    need(b.sha(t._stop_log_bytes(slot/'seed.json'))==authority['seed_receipt_sha256'],'R3 STOP seed receipt')
+    stop=_load(slot/'stop.json')
+    mon=directory(slot/'monitor')
+    child=_load(mon/'child_result.json')
+    need(set(stop)=={'child','diagnostic','prefix','prefix_error','actual_completion','retry_allowed'}
+         and stop['actual_completion'] is None and stop['retry_allowed'] is False
+         and stop['child']==child and child['schema']=='LF1_HELD_CHILD_RESULT_2'
+         and child['committed'] is False and child['runtime_authorized'] is False
+         and child['status']=='STOP','R3 STOP child')
+    dispatch=t._stop_log_bytes(mon/'dispatch.json')
+    need(dispatch==b.canon(dict(schema='LF1_HELD_CHILD_1',supervisor_pid=claim['pid'],
+         argv_sha256=b.sha(b.canon(_argv('worker'))),runtime_authorized=False)),'R3 STOP dispatch')
+    need(set(child['artifacts'])<={'worker.log','resource.jsonl'}
+         and {q.name for q in mon.iterdir()}==set(child['artifacts'])|{'dispatch.json','child_result.json'},
+         'R3 STOP monitor inventory')
+    for name,receipt in child['artifacts'].items():
+        raw=t._stop_log_bytes(mon/name)
+        need(receipt==dict(bytes=len(raw),sha256=b.sha(raw)),'R3 STOP monitor digest')
+    result=dict(owner_authority_chain_verified=True,child=child,measurement=None,
+                pending_error=None,actual_completion=None,actual_dispatch_proven=False,
+                retry_allowed=False,scientific_acceptance=False,runtime_authorized=False)
+    if child['group_quiescent'] is not True:return result
+    if not (slot/'controls').exists():return result
+    worker=_load(slot/'worker_once.json')
+    need(set(worker)=={'pid','dispatch'} and type(worker['pid']) is int and worker['pid']>1
+         and worker['dispatch']==b.sha(dispatch),'R3 STOP worker binding')
+    c=nq.validate_contract(nq.exact_json((root/nq.CONTRACT).read_bytes()))
+    inputs=b.prepare_inputs(root,p['archive']);old.historical_check(inputs)
+    need(t._stop_log_bytes(slot/'model.begin')==b.canon(dict(model_constructions=1,
+         scope='SERIAL_DIAGNOSTIC_SETUP_R3',runtime_authorized=False)),'R3 STOP model reservation')
+    old.inspect_binding(_load(slot/'binding.json'),inputs)
+    need(t._stop_log_bytes(slot/'setup.begin')==b.canon(dict(template=1,physics_forward=0,reset=0)),
+         'R3 STOP template reservation')
+    metadata=_load(slot/'setup.json')
+    out=directory(slot/'controls')
+    measurement=review_pending(out,p,validator(inputs,c,metadata),retain_stop=True)
+    prefix=measurement['prefix']
+    if stop['prefix'] is not None:
+        producer=stop['prefix']
+        need(b.canon(producer['counts'])==b.canon(prefix['counts'])
+             and producer['completed_packet_receipts_sha256']==prefix['packet_receipts_sha256']
+             and producer['pending_packet']==prefix['pending_packet'],'R3 STOP producer/reader prefix')
+    result['measurement']=measurement
+    result['pending_error']=measurement['pending_error']
+    return result
