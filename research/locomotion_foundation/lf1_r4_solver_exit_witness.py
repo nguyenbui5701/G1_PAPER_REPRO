@@ -57,17 +57,18 @@ def project_solve(raw):
     need(not removed and added==Counter({'_rescale':2,'math.norm':1,'dict':1,'jp.asarray':2}),'projection call drift')
     return out
 
-def exit_flags(niter, improvement, gradient, tolerance, *, require_stop=True):
+def exit_flags(niter, improvement, gradient, tolerance, *, require_stop=True, iteration_cap=3):
     """Independent classification, not a solver convergence threshold change."""
-    need(type(niter) is int and 0<=niter<=3,'solver iterations')
+    need(type(iteration_cap) is int and iteration_cap in (3,12),'exit research cap')
+    need(type(niter) is int and 0<=niter<=iteration_cap,'solver iterations')
     need(np.isfinite(tolerance) and tolerance>0 and np.isfinite(gradient) and gradient>=0,'solver metric domain')
     need(np.isfinite(improvement) or (niter==0 and np.isposinf(improvement)),'solver improvement domain')
-    flags=dict(iteration_cap=niter>=3,improvement_stop=bool(improvement<tolerance),gradient_stop=bool(gradient<tolerance))
+    flags=dict(iteration_cap=niter>=iteration_cap,improvement_stop=bool(improvement<tolerance),gradient_stop=bool(gradient<tolerance))
     if require_stop:need(any(flags.values()),'solver did not meet a termination predicate')
     return dict(flags=flags,negative_improvement=bool(improvement<0),
         solver_convergence_verified=False,causal_attribution_verified=False)
 
-def read_exit_witness(w, mass, trace, *, require_stop=True):
+def read_exit_witness(w, mass, trace, *, require_stop=True, iteration_cap=3):
     """Read a single observed solve, independent residuals, exact returned leaves.
 
     Raw +inf prev_cost is legitimate only at the initial context (niter=0).
@@ -97,7 +98,7 @@ def read_exit_witness(w, mass, trace, *, require_stop=True):
     prev=arr(w['prev_cost'],()).item(); imp=arr(w['scaled_improvement'],()).item()
     need(np.isfinite(prev) or (n==0 and np.isposinf(prev)),'previous cost')
     need(w['meaninertia'].item()>0,'inertia scale')
-    result=exit_flags(n,imp,w['scaled_gradient'].item(),w['tolerance'].item(),require_stop=require_stop)
+    result=exit_flags(n,imp,w['scaled_gradient'].item(),w['tolerance'].item(),require_stop=require_stop,iteration_cap=iteration_cap)
     for k,expected in result['flags'].items():
         need(arr(w[k],(),'b').item() is expected,'exit predicate '+k)
     warm=bool(w['warm_cost']<w['smooth_cost'])
@@ -480,13 +481,14 @@ def read_wp2_search(p,start,gradient,direction,result,receipt):
         scientific_acceptance=False,runtime_authorized=False)
 
 
-def read_wp2_solve(raw,mass,trace):
+def read_wp2_solve(raw,mass,trace,*,research_cap=3):
     """Read candidate attempts and accepted Newton updates separately.
 
     Reuse common exit/FP64 reference checks; never apply historical R3
     improvement-stop acceptance to the candidate or authorize execution.
     """
     from .lf1_r4_r3_held import unpack_exit
+    need(type(research_cap) is int and research_cap in (3,12),'WP2 reader research budget')
     need(type(raw) is dict and set(raw)=={'exit','metadata','history'},'WP2 solve inventory')
     c=raw['history']
     need(type(c) is dict and set(c)=={'history','termination','status','attempts'},'WP2 candidate inventory')
@@ -494,18 +496,18 @@ def read_wp2_solve(raw,mass,trace):
         need(isinstance(x,np.ndarray) and x.shape==shape and x.dtype==dtype,'WP2 solve schema')
         return x
     term,status,attempts=(arr(c[k],(),np.int32).item() for k in ('termination','status','attempts'))
-    need(1<=term<=5 and 0<=status<=4 and 0<=attempts<=3,'WP2 termination domain')
+    need(1<=term<=5 and 0<=status<=4 and 0<=attempts<=research_cap,'WP2 termination domain')
     if term==5 or status==4:
         need(term==5 and status==4,'WP2 invalid termination')
         return dict(measurement_valid=False,decision_agreement=False,scientific_acceptance=False,runtime_authorized=False)
     ex=unpack_exit(raw['exit'])
-    observed=read_exit_witness(ex,mass,trace,require_stop=False)
+    observed=read_exit_witness(ex,mass,trace,require_stop=False,iteration_cap=research_cap)
     p=reference_problem(mass,trace,ex,raw['metadata'])
     n=observed['solver_niter'];h=c['history']
-    schema={'status':((3,),np.int32),'count':((3,),np.int32),'points':((3,6,3),np.float64),
-            'representable':((3,6),np.bool_),'trials':((3,6,35),np.float32),
-            'scaled_gradient':((3,),np.float32),'post_Jaref':((3,96),np.float32),
-            **{k:((3,35),np.float32) for k in ('start','grad','direction','result','post_Ma','post_grad')}}
+    schema={'status':((research_cap,),np.int32),'count':((research_cap,),np.int32),'points':((research_cap,6,3),np.float64),
+            'representable':((research_cap,6),np.bool_),'trials':((research_cap,6,35),np.float32),
+            'scaled_gradient':((research_cap,),np.float32),'post_Jaref':((research_cap,96),np.float32),
+            **{k:((research_cap,35),np.float32) for k in ('start','grad','direction','result','post_Ma','post_grad')}}
     need(type(h) is dict and set(h)==set(schema),'WP2 solve history inventory')
     for k,(shape,dt) in schema.items():
         x=arr(h[k],shape,dt)
@@ -516,7 +518,7 @@ def read_wp2_solve(raw,mass,trace):
     tol=float(ex['tolerance']);scale=float(ex['meaninertia'])*35
     final_gradient=float(ex['scaled_gradient'])
     expected=3 if status==2 else 4 if status==3 else 1 if final_gradient<tol else 2
-    need(term==expected and (term!=2 or n==3),'WP2 final termination')
+    need(term==expected and (term!=2 or n==research_cap),'WP2 final termination')
     equal=lambda x,y:x.tobytes()==y.tobytes()
     a,g=ex['initial_qacc'],ex['initial_grad'];reports=[]
     for i in range(attempts):

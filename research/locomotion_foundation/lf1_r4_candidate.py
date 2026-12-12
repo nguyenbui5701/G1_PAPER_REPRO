@@ -311,8 +311,12 @@ def wp2_search(jax,jp,mass,jac,aref,fs,d,fl,bilateral,friction,a,g,p):
     return selected,dict(status=status,count=count,points=trace,representable=moved,trials=trials)
 
 
-def project_wp2_solver(raw):
-    """Reuse the SHA-pinned WP1 projection; alter only held solver control flow."""
+def project_wp2_solver(raw, *, research_cap=3):
+    """Reuse the pinned WP1 projection. Cap12 is frozen-input research only.
+
+    The held forward factory below always uses cap3; no runtime budget grant.
+    """
+    need(type(research_cap) is int and research_cap in (3,12),'WP2 research budget')
     from .lf1_r4_solver_exit_witness import project_reference_solve
     out=project_reference_solve(raw)
     def rep(old,new):
@@ -390,6 +394,12 @@ def project_wp2_solver(raw):
       history=history,termination=jp.where(status==4,5,jp.where(status==2,3,jp.where(status==3,4,
           jp.where(gradient<m.opt.tolerance,1,2)))).astype(jp.int32),
       status=status,attempts=jp.sum(history['status']!=0,dtype=jp.int32))''')
+    if research_cap==12:
+        # Only budget/receipt capacity change; all candidate arithmetic is shared.
+        rep('ctx.solver_niter < 3','ctx.solver_niter < 12')
+        rep('m.opt.iterations!=3','m.opt.iterations!=12')
+        need(out.count('jp.zeros((3,')==8,'WP2 history capacity anchors')
+        out=out.replace('jp.zeros((3,','jp.zeros((12,')
     compile(out,'<WP2 held solver>','exec')
     return out
 

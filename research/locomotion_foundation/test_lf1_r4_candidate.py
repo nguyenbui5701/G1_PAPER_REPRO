@@ -202,6 +202,11 @@ class R4CandidateTest(unittest.TestCase):
         package=distribution('mujoco-mjx')
         raw=package.locate_file('mujoco/mjx/_src/solver.py').read_bytes()
         projected=project_wp2_solver(raw)
+        expanded=project_wp2_solver(raw,research_cap=12)
+        self.assertEqual(expanded,projected.replace('ctx.solver_niter < 3','ctx.solver_niter < 12')
+            .replace('m.opt.iterations!=3','m.opt.iterations!=12').replace('jp.zeros((3,','jp.zeros((12,'))
+        for invalid_cap in (True,0,6,13):
+            with self.assertRaises(ValueError):project_wp2_solver(raw,research_cap=invalid_cap)
         project_forward(package.locate_file('mujoco/mjx/_src/forward.py').read_bytes())
         calls=[ast.unparse(n.func) for n in ast.walk(ast.parse(projected)) if isinstance(n,ast.Call)]
         self.assertNotIn('_linesearch',calls)
@@ -276,6 +281,25 @@ class R4CandidateTest(unittest.TestCase):
                 np.testing.assert_array_equal(history['attempts'],[1,0,1,0])
                 np.testing.assert_array_equal(ex['solver_niter'],[1,0,0,0])
                 self.assertIs(solver._linesearch,historical)
+                # Research-only budget extension, no new forward binding.
+                scope=dict(private.__globals__)
+                exec(compile(expanded,'<WP2 cap12 research>','exec'),scope)
+                research_model=NS(**vars(model))
+                research_model.opt=NS(**vars(model.opt));research_model.opt.iterations=12
+                out,ex,meta,history=jax.jit(lambda d:scope['solve_with_wp2'](research_model,d))(cases[0][0])
+                packet=jax.tree_util.tree_map(np.asarray,dict(exit=pack_exit(j,ex),metadata=meta,history=history))
+                trace={k:np.asarray(getattr(out,k)) for k in ('qacc','qacc_smooth','qfrc_smooth','qfrc_constraint','efc_force','efc_J','efc_aref')}
+                mass=np.asarray(cases[0][0].qM)
+                review=read_wp2_solve(packet,mass,trace,research_cap=12)
+                self.assertTrue(review['measurement_valid'] and review['decision_agreement'])
+                self.assertEqual((review['attempts'],review['accepted_steps']),(1,1))
+                self.assertEqual(packet['history']['history']['points'].shape,(12,6,3))
+                with self.assertRaises(ValueError):read_wp2_solve(packet,mass,trace)
+                for k,v in fixtures[0][0]['history']['history'].items():
+                    np.testing.assert_array_equal(packet['history']['history'][k][:3],v)
+                # Cap12 must not be accepted by the ordinary cap3 projection.
+                with self.assertRaisesRegex(ValueError,'outside held R15 model scope'):
+                    private(research_model,cases[0][0])
             p,m,t=fixtures[2]
             for mutate in (lambda p:p['history'].__setitem__('attempts',np.array(0,np.int32)),
                            lambda p:p['history']['history']['result'].__setitem__((0,0),np.float32(0)),
