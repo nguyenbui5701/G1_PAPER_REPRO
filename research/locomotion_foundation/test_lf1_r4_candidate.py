@@ -140,6 +140,27 @@ class R4CandidateTest(unittest.TestCase):
         q=np.zeros(29,np.float32);p=project_c1(np,model(),q,q,q,q,q);p['applied'][0]=.01
         with self.assertRaises(ValueError):read_projection(np,model(),q,q,q,q,q,p)
     def test_transmission_rejection(self):
+        from .lf1_r4_candidate import one_step_viability
+        from .lf1_r4_solver_exit_witness import read_one_step_viability
+        # Same six-element gear as the actual archived G1 model. Exercise
+        # both reader routes, not an abbreviated copy of the force arithmetic.
+        import copy
+        for mode,dtype in (('M1',np.float32),('M2',np.float64)):
+            m=model();q=np.zeros(29,dtype);u=np.zeros(29,np.float32)
+            acc=np.zeros(29,np.float64)
+            gate=one_step_viability(np,m,u,u,q,q,acc,research_carry=mode)
+            for supplied in (gate,None):
+                self.assertTrue(read_one_step_viability(m,u,u,q,q,acc,supplied,
+                                    research_carry=mode)['applied_in_conditional_interval'])
+            for axis in (0,28):
+                for gear in ([1.,0.,0.,0.,0.],[1.,0.,0.,0.,0.,0.,0.],
+                             [1.,0.,0.,0.,0.,1.],[2.,0.,0.,0.,0.,0.]):
+                    bad=copy.deepcopy(m);bad['rows'][axis]['gear']=gear
+                    with self.assertRaises(ValueError):
+                        one_step_viability(np,bad,u,u,q,q,acc,research_carry=mode)
+                    for supplied in (gate,None):
+                        with self.assertRaises(ValueError):
+                            read_one_step_viability(bad,u,u,q,q,acc,supplied,research_carry=mode)
         m=model();m['rows'][0]['bias'][2]=-1.;q=np.zeros(29,np.float32)
         with self.assertRaises(ValueError):project_c1(np,m,q,q,q,q,q)
     def test_substep_crossing(self):

@@ -291,7 +291,8 @@ def read_one_step_viability(model,requested,applied,q,v,acceleration,packet,*,re
             low,high=max(low,alo),min(high,ahi)
         k=float(row['gain'][0])
         need((row['joint'],row['actuator'],row['qpos'],row['dof'])==(i+1,i,i+7,i+6)
-             and tuple(row['gear'])==(1.,0.,0.,0.,0.) and k>0
+             # MuJoCo actuator_gear is a six-component vector.
+             and tuple(row['gear'])==(1.,)+(0.,)*5 and k>0
              and tuple(row['gain'])==(k,)+(0.,)*9 and tuple(row['bias'])==(0.,-k)+(0.,)*8
              and type(row['actuator_force_limited']) is bool,'WP3 reader transmission')
         jlo,jhi=map(lambda x:float(np.float32(x)),row['joint_range'])
