@@ -20,7 +20,13 @@ class R3RuntimeHeldTest(unittest.TestCase):
         self.assertEqual(p['packet_bytes_cap'],49*4*1024*1024)
         self.assertNotEqual(p['slot'],r.old.SLOT)
         self.assertFalse(p['runtime_authorized'])
-        with self.assertRaises(RuntimeError):r.require_grant()
+        # Exercise the real missing-authority path in an isolated checkout.
+        # The live repository can retain consumed R3 seal/grant artifacts.
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as tmp:
+            with patch.object(r.Path,'cwd',return_value=Path(tmp)):
+                with self.assertRaisesRegex(RuntimeError,'distinct static seal and Owner grant required'):
+                    r.require_grant()
         for k,v in [('controls',50),('runtime_authorized',True),('historical_mismatch_policy','CONTINUE')]:
             with self.assertRaises(ValueError):r.require_held_plan(dict(p,**{k:v}))
 
@@ -111,8 +117,14 @@ class R3RuntimeHeldTest(unittest.TestCase):
         self.assertIs(scope['require_grant'],r.require_grant)
         self.assertIs(scope['execute_prefix'],r.execute_prefix)
         self.assertIs(scope['SLOT'],r.SLOT)
-        with self.assertRaises(RuntimeError):r.worker()
-        with self.assertRaises(RuntimeError):r.supervise()
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as tmp:
+            with patch.object(r.Path,'cwd',return_value=Path(tmp)), \
+                 patch.object(r,'_private_roles',side_effect=AssertionError('unauthorized dispatch')) as dispatch:
+                for role in (r.worker,r.supervise):
+                    with self.assertRaisesRegex(RuntimeError,'distinct static seal and Owner grant required'):
+                        role()
+                dispatch.assert_not_called()
 
     def test_runtime_boundary_receipt_rejects_substitution(self):
         with self.assertRaises(ValueError):r.boundary_receipt(b'PASS')
@@ -191,6 +203,32 @@ class R3RuntimeHeldTest(unittest.TestCase):
         self.assertEqual((grant['resets'],grant['actor_calls'],grant['optimizer_updates']),(0,0,0))
         self.assertFalse(grant['retry_allowed'])
         self.assertFalse(grant['production_authorized'])
+        # Reproduce the actual lab STOP: historical seal/grant exist but
+        # current HEAD^ is not the original seal commit. Read-only fixture.
+        from . import native_qualification as nq,lf1_p1_transaction as trans
+        root=Path(r.__file__).resolve().parents[2]
+        stale_head='f'*40;stale_parent='1'*40
+        raw={r.SEAL:r.b.canon(seal),r.GRANT:r.b.canon(grant)}
+        def git(path,*args):
+            self.assertEqual(path,root)
+            outputs={
+                ('symbolic-ref','--short','HEAD'):nq.BRANCH,
+                ('status','--porcelain','--untracked-files=no'):'',
+                ('rev-parse','--verify','HEAD'):stale_head,
+                ('rev-parse','--verify','HEAD^'):stale_parent,
+            }
+            return outputs[args].encode()
+        with patch.object(r.Path,'cwd',return_value=root), \
+             patch.object(nq,'seed_source_path',side_effect=lambda path,name:name), \
+             patch.object(trans,'_stop_log_bytes',side_effect=lambda name:raw[name]), \
+             patch.object(nq,'git',side_effect=git), \
+             patch.object(trans,'_gradient_cmdline',side_effect=AssertionError('stale authority dispatch')) as cmd, \
+             patch.object(r,'_private_roles',side_effect=AssertionError('stale authority role')) as dispatch:
+            for role in (r.require_grant,r.worker,r.supervise):
+                with self.assertRaisesRegex(ValueError,'R3 canonical Owner authority'):
+                    role()
+            cmd.assert_not_called()
+            dispatch.assert_not_called()
         for bad in ('../'+capture,capture+'.bak',capture.replace('Abcd1234','a')):
             with self.assertRaises(ValueError):r.seal_body(p,bad,static)
         with self.assertRaises(ValueError):r.seal_body(p,capture,dict(static,runtime_authorized=True))
