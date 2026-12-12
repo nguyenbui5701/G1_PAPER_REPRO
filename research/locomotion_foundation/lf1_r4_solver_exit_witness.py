@@ -713,7 +713,154 @@ def read_wp2_physical(p,contact,q,v,t,model,limits,layout):
         lf0_reward_raw={'feet_slip':w['slip']}),model32,limits)
     return dict(range_error_max=range_error,range_excess_max=peaks,force_error_max=force_error,
         row_residual_error_max=residual_error,row_velocity_error_max=velocity_error,
-        slip=slip,contact_measurement_valid=True,physical_safety_qualified=False)
+        slip=slip,contact_measurement_valid=True,strict_contact_screen=bool(host['non_foot_floor_contacts']==0 and not host['foot_foot_contact']),physical_safety_qualified=False)
+
+
+def decode_wp2_packet(raw):
+    """Decode the existing finite LF0 leaf format without JAX or a trusted
+    producer template. Empty containers are recovered only at known edges."""
+    from .fullstate import decode_leaf_packet
+    need(type(raw) is bytes and 0<len(raw)<=4194304,'WP2 packet cap')
+    _,leaves=decode_leaf_packet(np,raw)
+    root={}
+    for path,value in leaves.items():
+        need(len(path)<=2048,'WP2 packet path bound')
+        node=ast.parse('root'+path,mode='eval').body
+        keys=[]
+        while isinstance(node,ast.Subscript):
+            key=node.slice
+            need(isinstance(key,ast.Constant) and type(key.value) in (str,int),
+                 'WP2 packet path token')
+            keys.append(key.value);node=node.value
+        keys.reverse()
+        need(isinstance(node,ast.Name) and node.id=='root' and 1<=len(keys)<=12
+             and path==''.join('['+repr(k)+']' for k in keys),'WP2 packet path')
+        need(keys[0] in ('mode','stage','forwards','integrations','prefix','failed','endpoint')
+             and all(type(k) is str or (i==1 and keys[0]=='prefix' and 0<=k<10)
+                     for i,k in enumerate(keys)),'WP2 packet path inventory')
+        dst=root
+        for key in keys[:-1]:
+            dst=dst.setdefault(key,{})
+            need(type(dst) is dict,'WP2 packet path collision')
+        need(keys[-1] not in dst,'WP2 packet duplicate')
+        dst[keys[-1]]=value
+    for key in ('mode','stage','forwards','integrations'):
+        x=root.get(key)
+        need(isinstance(x,np.ndarray) and x.shape==() and x.dtype==np.int32,'WP2 packet counter')
+    prefix=root.get('prefix',{})
+    need(type(prefix) is dict and set(prefix)==set(range(len(prefix))) and len(prefix)<=10,
+         'WP2 packet prefix sequence')
+    root['prefix']=tuple(prefix[i] for i in range(len(prefix)))
+    for key in ('failed','endpoint'):
+        root.setdefault(key,{})
+        need(type(root[key]) is dict,'WP2 packet container')
+    return root
+
+
+def reconcile_wp2_packet(raw,operations,inputs,limits,metadata,control_index):
+    """Independent packet and journal reconciliation on exact archived starts.
+    Diagnostic acceptance is separate from global science and authorization."""
+    record=decode_wp2_packet(raw)
+    need(type(control_index) is int and 0<=control_index<8,'WP2 control index')
+    mode='M1' if control_index<4 else 'M2'
+    lanes=(4,5,7) if control_index%4==3 else ((4,5,7)[control_index%4],)
+    need(operations['control_index']==control_index and operations['lanes']==len(lanes)
+         and operations['pending'] is None and operations['host_forwards']==int(record['forwards'])
+         and operations['host_integrations']==int(record['integrations']),'WP2 packet operation reconciliation')
+    dtype=np.float32 if mode=='M1' else np.float64
+    starts=[{k:inputs['candidates'][lane]['.'+k].astype(dtype) for k in ('qpos','qvel')} for lane in lanes]
+    batch=len(lanes)==3
+    start={k:np.stack([s[k] for s in starts]) for k in starts[0]} if batch else starts[0]
+    reports=[]
+    for i,lane in enumerate(lanes if int(record['stage'])==0 else lanes[:1]):
+        rows=[row for row in inputs['selected_rows'] if (row['lane'],row['index'])==(lane,0)]
+        need(len(rows)==1,'WP2 archived row inventory')
+        reports.append(read_wp2_control(record,rows[0],lane,0,start,inputs['model'],limits,metadata,
+                      research_carry=mode,research_cap=12,research_lane=i if batch else None))
+    if int(record['stage'])!=0:
+        return dict(mode=mode,lanes=list(lanes),accepted_control=False,operation_complete=False,
+                    stage=int(record['stage']),reports=reports,scientific_acceptance=False,
+                    runtime_authorized=False)
+    need(operations['operation_sequence_complete'] is True,'WP2 complete operation sequence')
+    solves=[s for report in reports for s in report['solver_reports']]
+    need(len(solves)==11*len(lanes) and all(s.get('measurement_valid') is True for s in solves),
+         'WP2 valid solve inventory')
+    need(sum(s['attempts'] for s in solves)==operations['solver_attempts']
+         and sum(s['positive_trials'] for s in solves)==operations['positive_trials'],
+         'WP2 packet solver operation counts')
+    accepted=True
+    for report in reports:
+        accepted=accepted and all(report[k] is True for k in ('measurement_valid','decision_agreement',
+            'frozen_gradient_comparison','frozen_returned_balance_comparison','physical_reconstruction_evaluated'))
+        accepted=accepted and report['physical_reconstruction_samples']==11 and report['post_euler_joint_excess_max']==0
+        accepted=accepted and all(report[k]<=limits['euler_abs'] for k in ('velocity_rounding_residual_max',
+            'translational_joint_rounding_residual_max','quaternion_rounding_residual_max'))
+        accepted=accepted and all(p['range_error_max']<=limits['range_abs'] and p['force_error_max']<=limits['force_abs']
+            and p['strict_contact_screen'] is True and all(v==0 for v in p['range_excess_max'].values()) for p in report['physical_reports'])
+        accepted=accepted and all(all(v<=limits['force_abs'] for v in s['boundary_residual_max'].values())
+                                  for s in report['solver_reports'])
+    # These are proposed diagnostic acceptance comparisons, not a global
+    # physical or scientific certificate. Cross-mode/same-mode matched
+    # comparisons and historical static evidence are separate gates.
+    return dict(mode=mode,lanes=list(lanes),accepted_control=bool(accepted),operation_complete=True,
+                stage=0,reports=reports,scientific_acceptance=False,runtime_authorized=False)
+
+
+def read_wp2_prefix(out,plan_sha256,validate):
+    """Read eight ordered control reservations; retain unknown completion.
+    The caller binds exact archive/model references in validate(index,raw,ops)."""
+    from pathlib import Path
+    import json
+    from .lf1_r3_archive import regular
+    from .lf1_p1_chain import read_packet
+    from .lf1_p0 import digest
+    out=Path(out)
+    need(out.is_dir() and not out.is_symlink() and digest(plan_sha256),'WP2 prefix scope')
+    names={p.name for p in out.iterdir()}
+    completed=[];pending=None;totals={k:0 for k in ('host_forwards','host_integrations','lane_forwards',
+                                                   'lane_integrations','solver_attempts','positive_trials')}
+    def canonical(obj):
+        return json.dumps(obj,sort_keys=True,separators=(',',':'),allow_nan=False).encode()
+    def read_small(path):
+        with regular(path) as (f,st):
+            need(0<st.st_size<=4096,'WP2 prefix manifest cap')
+            raw=f.read(4097);need(len(raw)==st.st_size,'WP2 prefix manifest length')
+        obj=json.loads(raw);need(canonical(obj)==raw,'WP2 prefix manifest canonical')
+        return obj
+    for i in range(8):
+        name='%02d'%i
+        if name not in names:break
+        names.remove(name);slot=out/name
+        need(slot.is_dir() and not slot.is_symlink(),'WP2 control directory')
+        inventory={p.name for p in slot.iterdir()}
+        need(inventory<= {'operations','packet.leaf','receipt.json','decision.json'},'WP2 control file inventory')
+        if 'operations' not in inventory:
+            need(not inventory,'WP2 control missing operations')
+            pending=dict(index=i,reason='RESERVED_NO_OPERATIONS',completion_known=False);break
+        ops=read_wp2_operations(slot/'operations',plan_sha256,i)
+        for k in totals:totals[k]+=ops[k]
+        if 'receipt.json' not in inventory:
+            need('decision.json' not in inventory,'WP2 decision without receipt')
+            pending=dict(index=i,reason='NO_PACKET_RECEIPT',operations=ops,completion_known=False);break
+        need('packet.leaf' in inventory,'WP2 receipt without packet')
+        receipt=read_small(slot/'receipt.json')
+        raw=read_packet(slot/'packet.leaf',receipt,4194304)
+        report=validate(i,raw,ops)
+        expected=dict(plan_sha256=plan_sha256,index=i,packet=receipt,
+                      report_sha256=hashlib.sha256(canonical(report)).hexdigest(),
+                      accepted=report['accepted_control'] is True)
+        if 'decision.json' not in inventory:
+            pending=dict(index=i,reason='NO_DECISION',operations=ops,completion_known=False);break
+        need(read_small(slot/'decision.json')==expected,'WP2 independent decision digest')
+        completed.append(dict(index=i,accepted=expected['accepted'],packet=receipt))
+        if not expected['accepted']:break
+    need(not names,'WP2 prefix noncontiguous or unexpected reservation')
+    caps=dict(host_forwards=88,host_integrations=80,lane_forwards=132,lane_integrations=120,
+              solver_attempts=1584,positive_trials=9504)
+    need(all(0<=totals[k]<=v for k,v in caps.items()),'WP2 global operation caps')
+    return dict(completed=completed,pending=pending,counts=totals,
+                matched_inventory_complete=len(completed)==8 and all(x['accepted'] for x in completed),
+                retry_allowed=False,scientific_acceptance=False,runtime_authorized=False)
 
 
 def read_wp2_operations(out,plan_sha256,control_index):

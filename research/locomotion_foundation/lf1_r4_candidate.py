@@ -642,7 +642,33 @@ def wp2_control_capture(jax,jp,forward,euler,full_m,sample,contact_sample,model,
             pairs,_=jax.tree_util.tree_flatten_with_path(record)
             receipt_schema[label]={jax.tree_util.keystr(p):(tuple(x.shape),str(x.dtype),
                 bool(getattr(x,'weak_type',False))) for p,x in pairs}
+        # Exact serialization size for a complete zero-valued shape fixture,
+        # plus a conservative failed-data/prefix bound. No numeric forward.
+        import numpy as np
+        from .fullstate import leaf_packet
+        z=lambda x:np.zeros(x.shape,dtype=x.dtype)
+        row_zero=jax.tree_util.tree_map(z,row_shape)
+        endpoint_zero=jax.tree_util.tree_map(z,endpoint_receipt)
+        counter=np.asarray(0,np.int32)
+        record=dict(mode=counter,stage=counter,forwards=counter,integrations=counter,
+                    prefix=(row_zero,)*STEPS,failed={},endpoint=endpoint_zero)
+        complete_bytes=len(leaf_packet(jax,np,record,4194304))
+        # Max failure may retain all prior substeps and the failed solve,
+        # entire Data and physical sample, encoded as unsigned IEEE bits.
+        failure_sizes=[]
+        for data,ex,meta,h in ((forward_shape,ex_shape,meta_shape,h_shape),
+                              (endpoint_shape,ee,em,eh)):
+            physical_shape=jax.eval_shape(sample,data)
+            payload=dict(data=data,solver=dict(exit=ex,metadata=meta,history=h),physical=physical_shape)
+            pairs,_=jax.tree_util.tree_flatten_with_path(payload)
+            # Per-leaf metadata allowance covers escaped paths, hash, dtype,
+            # dimensions and header. Add packed-exit sentinel overhead.
+            failure_sizes.append(sum(int(np.prod(x.shape))*np.dtype(x.dtype).itemsize+
+                    8*len(jax.tree_util.keystr(path))+512 for path,x in pairs)+8192)
+        packet_bound=complete_bytes+max(failure_sizes)+4096
+        need(packet_bound<=4194304,'WP2 proposed packet resource cap')
         return initial,dict(interface_only=True,leaf_count=len(expected),differences=differences,
+            complete_packet_fixture_bytes=complete_bytes,conservative_packet_bound_bytes=packet_bound,
             fixed_schema=not any(differences.values()),abstract_capture_schema=receipt_schema,
             actual_forward_calls=0,actual_integrations=0,
             scientific_acceptance=False,runtime_authorized=False)
@@ -983,7 +1009,34 @@ def bind_wp2_model(api, root, inputs, r3_raw, *, research_cap=3):
             sample=env._lf0_physical_sample,contact_sample=contact_sample)
     return result
 
-def wp2_final_static(root, r3_archive, *, r15_archive=None, abstract_log=None, abstract_out=None, abstract_log_identity=None):
+def wp2_execute_prefix(out,plan_sha256,step,validate):
+    """Held callback orchestration only; no model, native role or grant.
+    Actual use requires a separate authorized, monitored worker. On any
+    rejected control stop globally; never continue the matched schedule."""
+    from pathlib import Path
+    from .lf1_p1_chain import write_packet,read_packet
+    from .lf1_p1_transaction import _exclusive_directory
+    from .lf1_r4_diagnostic_binding import canon,sha
+    from .lf1_r4_solver_exit_witness import read_wp2_operations,read_wp2_prefix
+    from .lf1_p0 import digest
+    need(digest(plan_sha256),'WP2 plan digest')
+    out=_exclusive_directory(Path(out))
+    for i in range(8):
+        slot=_exclusive_directory(out/('%02d'%i))
+        journal=WP2OperationJournal(_exclusive_directory(slot/'operations'),plan_sha256,i)
+        raw=step(i,journal)
+        receipt=write_packet(slot/'packet.leaf',raw,4194304)
+        write_packet(slot/'receipt.json',canon(receipt),4096)
+        ops=read_wp2_operations(slot/'operations',plan_sha256,i)
+        report=validate(i,read_packet(slot/'packet.leaf',receipt,4194304),ops)
+        accepted=report['accepted_control'] is True
+        write_packet(slot/'decision.json',canon(dict(plan_sha256=plan_sha256,index=i,
+            packet=receipt,report_sha256=sha(canon(report)),accepted=accepted)),4096)
+        if not accepted:break
+    return read_wp2_prefix(out,plan_sha256,validate)
+
+
+def wp2_final_static(root, r3_archive, *, r15_archive=None, abstract_log=None, abstract_out=None, abstract_log_identity=None, integrated_out=None):
     """Integrated CPU host admission or exact-source abstract model preflight.
 
     Default route retains the original full test suite. An explicit accepted
@@ -1009,6 +1062,43 @@ def wp2_final_static(root, r3_archive, *, r15_archive=None, abstract_log=None, a
          os.environ.get('JAX_PLATFORMS')=='cpu' and os.environ.get('CUDA_VISIBLE_DEVICES')==''
          and 'LF0_NATIVE_ROLE' not in os.environ,'WP2 fresh CPU checkout')
     fresh()
+    if integrated_out is not None:
+        # One host invocation, two fresh CPU interpreters. Do not import
+        # JAX in this coordinator or launch the second stage after STOP.
+        from .lf1_p1_transaction import _exclusive_directory,_run_monitored_child
+        from .lf1_p1_chain import write_packet
+        from .lf1_r4_diagnostic_binding import canon,sha
+        import shutil
+        need(abstract_log is None and abstract_out is None and abstract_log_identity is None,
+             'WP2 integrated route arguments')
+        out=Path(integrated_out).absolute()
+        need(out==out.resolve() and not out.is_relative_to(root),'WP2 external integrated evidence')
+        out=_exclusive_directory(out)
+        args=[str(root),str(Path(r3_archive).absolute()),
+              '' if r15_archive is None else str(Path(r15_archive).absolute())]
+        code=("from research.locomotion_foundation.lf1_r4_candidate import wp2_final_static;"
+              "import sys,json; a=sys.argv[1:]; kw=dict(r15_archive=a[2] or None);"
+              "kw.update(json.loads(a[3])); wp2_final_static(a[0],a[1],**kw)")
+        reports=[]
+        for stage in ('static','abstract'):
+            kwargs={}
+            if stage=='abstract':
+                path=out/'static'/'worker.log'
+                identity=reports[0]['artifacts']['worker.log']
+                kwargs=dict(abstract_log=str(path),abstract_log_identity=identity,
+                            abstract_out=str(_exclusive_directory(out/'model')))
+            argv=[sys.executable,'-B','-c',code,*args,canon(kwargs).decode()]
+            child=_run_monitored_child(_exclusive_directory(out/stage),argv,cwd=root,
+                environ=dict(os.environ),sample=lambda:dict(free_bytes=shutil.disk_usage(out).free,
+                    cpu_only=True),deadline_seconds=3600,interval_seconds=2,log_cap=16777216)
+            reports.append(child)
+            need(child['status']=='CHILD_EXIT_ZERO' and child['worker_rc']==0
+                 and child['group_quiescent'] is True,'WP2 integrated '+stage+' STOP')
+        receipt=dict(static=reports[0],abstract=reports[1],native_authorized=False,
+                     production_authorized=False,scientific_acceptance=False)
+        write_packet(out/'integrated.json',canon(receipt),16777216)
+        print('WP2_INTEGRATED_CPU_RECEIPT '+canon(receipt).decode(),flush=True)
+        return receipt
     boot=host_bootstrap_identity(root,executable=sys.executable,prefix=sys.prefix,environ=os.environ)
     need(not boot['reasons'],'WP2 pinned CPU bootstrap '+str(boot['reasons']))
     need(not inventory()['reasons'],'WP2 installed dependencies')

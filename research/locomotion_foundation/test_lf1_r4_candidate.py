@@ -527,6 +527,37 @@ class R4CandidateTest(unittest.TestCase):
                 with self.assertRaises(ValueError):WP2OperationJournal(td,'a'*64,3)
                 with self.assertRaises(ValueError):read_wp2_operations(td,'b'*64,3)
                 with self.assertRaises(ValueError):journal('BEGIN','euler',1,3,{})
+            # Outer prefix and binary packet checks use synthetic CPU-only
+            # callbacks, not a native worker or a new authorization.
+            from pathlib import Path
+            from .fullstate import leaf_packet
+            from .lf1_r4_candidate import wp2_execute_prefix
+            from .lf1_r4_solver_exit_witness import decode_wp2_packet,read_wp2_prefix
+            with TemporaryDirectory() as td:
+                path=Path(td)/'controls';seen=[]
+                def step(i,journal):
+                    seen.append(i)
+                    journal('BEGIN','forward',0,journal.lanes,{})
+                    journal('END','forward',0,journal.lanes,dict(attempts=1,positive_trials=1))
+                    counter=lambda n:np.asarray(n,np.int32)
+                    raw=dict(mode=counter(1),stage=counter(1),forwards=counter(1),integrations=counter(0),
+                        prefix=(),failed={"['solver']['x']|<f8":np.asarray([0],np.uint64),
+                                          "['data'].qpos|<f8":np.asarray([0],np.uint64)},endpoint={})
+                    return leaf_packet(jax,np,raw,4194304)
+                def validate(i,raw,ops):
+                    packet=decode_wp2_packet(raw)
+                    self.assertEqual(packet['prefix'],())
+                    self.assertEqual(packet['endpoint'],{})
+                    self.assertEqual(int(packet['forwards']),ops['host_forwards'])
+                    self.assertEqual(len(packet['failed']),2)
+                    return dict(accepted_control=False,index=i)
+                result=wp2_execute_prefix(path,'a'*64,step,validate)
+                self.assertEqual(seen,[0]);self.assertFalse(result['matched_inventory_complete'])
+                self.assertEqual(result['counts']['lane_forwards'],1)
+                self.assertEqual(result,read_wp2_prefix(path,'a'*64,validate))
+                with self.assertRaises(FileExistsError):wp2_execute_prefix(path,'a'*64,step,validate)
+                (path/'01').mkdir()
+                with self.assertRaises(ValueError):read_wp2_prefix(path,'a'*64,validate)
             # A converged numerical solve does not permit Euler when the
             # strict physical screen reports a pre-clamp demand violation.
             from .native_binding import SUBSTEP_EXCESS_FIELDS
