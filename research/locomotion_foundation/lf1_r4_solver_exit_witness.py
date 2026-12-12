@@ -794,7 +794,7 @@ def read_wp2_control(record,row,lane,tick,expected_start,model,limits,metadata,*
             # Evidence can contain NaN/Inf. Decode the unsigned IEEE payload
             # without relaxing the ordinary finite typed snapshot contract.
             nonfinite=0
-            paths=set();physical_raw={}
+            paths=set();physical_raw={};data_raw={}
             for key,bits in record['failed'].items():
                 need(type(key) is str and '|' in key,'WP2 failure path')
                 # NumPy byte-order-neutral dtype.str starts with '|', e.g. '|b1'.
@@ -810,16 +810,61 @@ def read_wp2_control(record,row,lane,tick,expected_start,model,limits,metadata,*
                 if dt.kind=='f':nonfinite+=int(np.count_nonzero(~np.isfinite(bits.view(dt))))
                 if path.startswith("['physical']"):
                     physical_raw[path]=bits.view(dt) if dt.kind=='f' else bits
+                if path.startswith("['data']"):
+                    data_raw[path]=bits.view(dt) if dt.kind=='f' else bits
             need(any(p.startswith("['solver']") for p in paths) and
                  any(p.startswith("['data']") for p in paths),'WP2 failure inventory')
             need(bool(physical_raw)==(stage in (4,6)),'WP2 physical failure inventory')
             if physical_raw:
-                from .native_binding import SUBSTEP_EXCESS_FIELDS
-                required=SUBSTEP_EXCESS_FIELDS+('non_foot_floor_contacts','foot_foot_contact')
+                # Independent reader owns its range field inventory. Do not
+                # import the producer's screen or reproduce its pass flag.
+                required=('ctrl_excess','joint_excess','requested_force_excess','applied_force_excess',
+                          'joint_applied_excess','transmission_force_excess','non_foot_floor_contacts','foot_foot_contact')
+                need(all("['physical']['"+k+"']" in physical_raw for k in required),'WP2 missing physical STOP fields')
                 values=[physical_raw["['physical']['"+k+"']"] for k in required]
                 need(any(not np.isfinite(x).all() or np.any(x!=0) for x in values),
                      'WP2 physical STOP without reported violation')
+            replayed=None
+            if stage in (4,5,6) and model is not None:
+                need(limits is not None and len(model['rows'])==29,'WP2 physical STOP reference')
+                if stage==5:
+                    q=data_raw.get("['data'].qpos")
+                    need(isinstance(q,np.ndarray) and q.ndim in (1,2) and q.shape[-1]==36
+                         and q.dtype in (np.float32,np.float64),'WP2 post-Euler STOP qpos')
+                    bounds=np.asarray([r['joint_range'] for r in model['rows']],np.float32).astype(np.float64)
+                    v=q[...,7:].astype(np.float64)
+                    replayed=bool(not np.isfinite(v).all() or np.any(v<bounds[:,0]) or np.any(v>bounds[:,1]))
+                else:
+                    families=(('ctrl','control_range'),('qpos','joint_range'),
+                        ('requested_force','actuator_force_range'),('actuator_force','actuator_force_range'),
+                        ('joint_applied_force','joint_force_range'),('transmission_force','joint_force_range'))
+                    fields={k[len("['physical']['"):-2]:v for k,v in physical_raw.items()
+                            if k.startswith("['physical']['") and k.endswith("']")}
+                    q=fields.get('qpos')
+                    need(isinstance(q,np.ndarray) and q.ndim in (1,2) and q.shape[-1]==29,'WP2 STOP physical shape')
+                    scalar=q.ndim==1;lanes=1 if scalar else q.shape[0]
+                    need(1<=lanes<=16,'WP2 STOP physical lanes')
+                    replayed=False
+                    for i in range(lanes):
+                        sample={k:(v if scalar else v[i]) for k,v in fields.items()}
+                        for key,bound in families:
+                            x=sample[key].astype(np.float64)
+                            bounds=np.asarray([r[bound] for r in model['rows']],np.float32).astype(np.float64)
+                            mask=np.array([r['actuator_force_limited'] for r in model['rows']],np.bool_) if bound=='actuator_force_range' else np.ones(29,np.bool_)
+                            need(x.shape==(29,),'WP2 STOP range vector')
+                            replayed|=bool(not np.isfinite(x).all() or np.any(mask&((x<bounds[:,0])|(x>bounds[:,1]))))
+                        g=sample['contact_geom'];dist=sample['contact_dist'];margin=sample['contact_margin']
+                        need(g.shape==(14,2) and g.dtype.kind in 'iu' and dist.shape==margin.shape==(14,),
+                             'WP2 STOP contact schema')
+                        ids=model['geom_ids']
+                        feet={tuple(sorted((ids['floor'],ids[k]))) for k in ('left_foot','right_foot')}
+                        for pair,d,m in zip(g,dist,margin):
+                            if d<m:
+                                need(np.all(pair>=0) and np.all(pair<model['geom_count']),'WP2 STOP active geom')
+                                replayed|=tuple(sorted(map(int,pair))) not in feet
+                need(replayed,'WP2 independent physical STOP not reproduced')
             return dict(measurement_valid=False,operation_complete=False,accepted_control=False,
+                independent_physical_stop_replayed=replayed,
                 physical_screen_stop=stage in (4,5,6),physical_safety_qualified=False,
                 stage=stage,completed_forwards=nf,completed_integrations=ni,
                 failure_leaf_count=len(paths),failure_nonfinite_count=nonfinite,
