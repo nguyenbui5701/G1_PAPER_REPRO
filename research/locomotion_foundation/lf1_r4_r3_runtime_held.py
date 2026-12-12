@@ -393,12 +393,11 @@ def supervise():
 def full_static(root,interface_raw,boundary_raw,archive=None):
     """One integrated CPU static route; preserve the original R15 test runner.
 
-    Bootstrap JAX only after historical metadata/seed preflight in the exact
-    runner. No native dispatch, optimizer update or seal creation.
+    Keep JAX unimported until ArrayBindingTest.setUpClass owns the pinned CPU
+    bootstrap. No native dispatch, optimizer update or seal creation.
     """
     from . import native_qualification as nq
     from .lf1_seed_scope import _r15_function,verify_lf1_seeds
-    from .lf1_r4_cpu import bootstrap_cpu
     from .source_inventory import inventory
     root=Path(root).resolve()
     accepted=boundary_receipt(boundary_raw)
@@ -411,8 +410,8 @@ def full_static(root,interface_raw,boundary_raw,archive=None):
     extra=prior_seed_metadata(root)
     def verify(path,c):
         seed=verify_lf1_seeds(path,c,extra=extra)
-        # Reuse the qualified CPU bootstrap, once after the host-only checks.
-        bootstrap_cpu(root)
+        # R15's first array test owns the initial JAX import and NVCC shim.
+        need(not any(k.split('.')[0] in FORBIDDEN for k in sys.modules),'R3 integrated pre-test native import')
         return seed
     _r15_function(nq.static_admission,verify_seeds=verify)(root)
     import jax,jaxlib

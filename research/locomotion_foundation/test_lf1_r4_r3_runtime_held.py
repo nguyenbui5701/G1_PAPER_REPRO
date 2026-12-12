@@ -134,3 +134,32 @@ class R3RuntimeHeldTest(unittest.TestCase):
                 with self.assertRaises(ValueError):r.prior_seed_metadata(root)
                 p.unlink()
                 with self.assertRaises(FileNotFoundError):r.prior_seed_metadata(root)
+
+    def test_integrated_seed_callback_preserves_fresh_array_bootstrap(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        from . import lf1_r4_cpu as cpu,lf1_seed_scope as seeds,source_inventory as inv
+        root=Path(r.__file__).resolve().parents[2]
+        fresh=SimpleNamespace(modules={})
+        extra={'exact':'metadata'}
+        receipt={'seed':'verified'}
+        def bind(function,*,verify_seeds):
+            def runner(path):
+                self.assertIs(verify_seeds(path,{}),receipt)
+                raise RuntimeError('synthetic suite boundary')
+            return runner
+        with patch.object(r,'sys',fresh),patch.object(r,'boundary_receipt',return_value={}), \
+             patch.object(r,'host_admission',return_value={}),patch.object(inv,'inventory',return_value={'reasons':[]}), \
+             patch.object(r,'project_roles',return_value={}),patch.object(r,'prior_seed_metadata',return_value=extra), \
+             patch.object(seeds,'verify_lf1_seeds',return_value=receipt) as verify, \
+             patch.object(seeds,'_r15_function',side_effect=bind), \
+             patch.object(cpu,'bootstrap_cpu',side_effect=AssertionError('premature JAX bootstrap')) as boot:
+            with self.assertRaisesRegex(RuntimeError,'synthetic suite boundary'):
+                r.full_static(root,b'',b'')
+            verify.assert_called_once_with(root,{},extra=extra)
+            for name in ('jax','jaxlib','jax.numpy','mujoco','brax','optax','flax'):
+                with self.subTest(module=name):
+                    fresh.modules={name:object()}
+                    with self.assertRaisesRegex(ValueError,'R3 integrated pre-test native import'):
+                        r.full_static(root,b'',b'')
+            boot.assert_not_called()
