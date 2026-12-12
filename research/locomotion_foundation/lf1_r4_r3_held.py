@@ -346,3 +346,58 @@ def read_control(record,row,lane,tick,expected_start,model,limits,metadata):
                 logical_solve_records=len(reports),actual_dispatch_proven=False,
                 warning_origin_verified=False,causal_attribution_verified=False,
                 scientific_acceptance=False,runtime_authorized=False,production_authorized=False)
+
+
+def prior_retention(root):
+    """Read-only exact R1/R2 evidence retention; no old grant reuse."""
+    from pathlib import Path
+    from . import lf1_r4_diagnostic_runtime as old_runtime, lf1_r4_r2_stop_forensics as old
+    from .lf1_r3_archive import safe_path
+    from .lf1_p1_chain import read_packet,directory
+    root=Path(root).resolve()
+    prior=old_runtime.prior_stop_metadata(root)
+    for name,(size,digest) in old.PINS.items():
+        read_packet(safe_path(root,name),dict(bytes=size,sha256=digest),old_runtime.CAP)
+    slot=directory(safe_path(root,old.SLOT));actual=set()
+    for path in slot.rglob('*'):
+        need(not path.is_symlink(),'R3 prior R2 slot symlink')
+        if path.is_file():actual.add(path.relative_to(root).as_posix())
+        else:need(path.is_dir(),'R3 prior R2 nonregular')
+    need(actual=={k for k in old.PINS if k.startswith(old.SLOT+'/')},'R3 prior R2 inventory')
+    return dict(r1_files=len(old_runtime.PRIOR_FILES),r2_files=len(old.PINS),
+                r1_metadata=len(prior),r1_consumed=True,r2_consumed=True,
+                original_r2_actual_completion=None,retry_allowed=False,runtime_authorized=False)
+
+
+class WarningWitness:
+    """Bounded emission-side provenance. Does not infer overflowing operand.
+
+    Host warning hooks are process-global; use only in future isolated worker,
+    not in concurrent application threads. Preserve normal warning emission.
+    """
+    CAP=32
+    def __enter__(self):
+        import warnings
+        self.rows=[]
+        self.scope=warnings.catch_warnings()
+        self.scope.__enter__()
+        warnings.simplefilter('always')
+        original=warnings.showwarning
+        def capture(message,category,filename,lineno,file=None,line=None):
+            import traceback,linecache
+            need(len(self.rows)<self.CAP,'R3 warning evidence capacity')
+            self.rows.append(dict(category=category.__name__,message=str(message)[:1024],
+                filename=str(filename)[:2048],lineno=int(lineno),
+                source_line=(line or linecache.getline(filename,lineno)).strip()[:1024],
+                stack=[dict(filename=x.filename[:2048],lineno=x.lineno,function=x.name[:256])
+                       for x in traceback.extract_stack(limit=16)[:-1]],
+                operand_verified=False))
+            original(message,category,filename,lineno,file,line)
+        warnings.showwarning=capture
+        return self
+    def __exit__(self,*args):
+        return self.scope.__exit__(*args)
+    def receipt(self):
+        return dict(warnings=self.rows,warning_count=len(self.rows),
+                    overflow_operand_verified=False,warning_origin_verified=False,
+                    runtime_authorized=False)
