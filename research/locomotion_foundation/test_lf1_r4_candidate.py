@@ -210,3 +210,92 @@ class R4CandidateTest(unittest.TestCase):
         self.assertEqual(calls.count('_update_constraint'),1)
         self.assertEqual(calls.count('_update_gradient'),1)
         with self.assertRaises(ValueError):project_wp2_solver(raw+b' ')
+
+        # Execute the actual pinned solve projection on synthetic arrays only.
+        # No model construction, simulator forward, reset, Euler or policy call.
+        import copy
+        from pathlib import Path
+        from types import SimpleNamespace as NS
+        from unittest.mock import patch
+        from collections import namedtuple
+        import jax
+        import jax.numpy as j
+        from jax.experimental import enable_x64
+        from mujoco.mjx._src import solver,forward
+        from mujoco.mjx._src.types import JacobianType
+        from . import model_binding
+        from .lf1_r4_candidate import bind_wp2_forward
+        from .lf1_r4_r3_held import pack_exit
+        from .lf1_r4_solver_exit_witness import read_wp2_solve,read_wp2_control
+        self.assertEqual(jax.default_backend(),'cpu')
+        class FrozenData(namedtuple('FrozenData','qacc qacc_smooth qacc_warmstart qfrc_smooth qfrc_constraint efc_force efc_J efc_aref efc_D efc_frictionloss qM')):
+            __slots__=()
+            ne=0;nf=1;nefc=96
+            def replace(self,**kw):return self._replace(**kw)
+        original=solver._linesearch;original_x64=jax.config.x64_enabled
+        with enable_x64():
+            z=lambda *shape:j.zeros(shape,j.float32)
+            model=NS(nv=35,opt=NS(iterations=3,ls_iterations=5,cone=solver.ConeType.PYRAMIDAL,
+                solver=solver.SolverType.NEWTON,disableflags=16384,jacobian=JacobianType.DENSE,
+                tolerance=j.asarray(1e-6,j.float32)),stat=NS(meaninertia=j.asarray(1.,j.float32)),
+                dof_hasfrictionloss=np.array([True]),tendon_hasfrictionloss=np.array([False]))
+            def data(a,fs,jac,aref,d,fl):
+                a=z(35).at[0].set(a)
+                return FrozenData(a,a,a,z(35).at[0].set(fs),z(35),z(96),z(96,35).at[0,0].set(jac),
+                    z(96).at[0].set(aref),z(96).at[0].set(d),z(96).at[0].set(fl),j.eye(35,dtype=j.float32))
+            # The temporary patch is a test fixture for the already-installed
+            # historical R15 callable identity, never a candidate worker patch.
+            historical=model_binding.make_cpu_style_linesearch(jax,j,solver,original,35)
+            with patch.object(solver,'_linesearch',historical):
+                f=bind_wp2_forward(solver,forward,Path(model_binding.__file__).read_bytes(),
+                    raw,Path(forward.__file__).read_bytes(),jax,j,historical)
+                private=f.__globals__['solve_with_witness']
+                fn=jax.jit(lambda d:private(model,d))
+                cases=[(data(3,3,1,0,2,1),1,1,1,2.),
+                    (data(0,0,0,0,0,0),1,0,0,0.),
+                    (data(1024,1023,1,1024,2**24,0),4,1,0,1024.),
+                    (data(0,0,0,0,-1,0),5,0,0,0.)]
+                fixtures=[]
+                for d,term,attempts,updates,acc in cases:
+                    out,ex,meta,history=fn(d)
+                    self.assertEqual((int(history['termination']),int(history['attempts']),int(ex['solver_niter']),float(out.qacc[0])),
+                                     (term,attempts,updates,acc))
+                    self.assertEqual(bool(j.isposinf(ex['prev_cost'])),updates==0)
+                    packet=jax.tree_util.tree_map(np.asarray,dict(exit=pack_exit(j,ex),metadata=meta,history=history))
+                    trace={k:np.asarray(getattr(out,k)) for k in ('qacc','qacc_smooth','qfrc_smooth','qfrc_constraint','efc_force','efc_J','efc_aref')}
+                    mass=np.asarray(d.qM)
+                    report=read_wp2_solve(packet,mass,trace)
+                    self.assertEqual(report['measurement_valid'],term!=5)
+                    self.assertEqual(report['decision_agreement'],term!=5)
+                    if term!=5:
+                        self.assertEqual((report['attempts'],report['accepted_steps'],report['termination']),(attempts,updates,term))
+                    fixtures.append((packet,mass,trace))
+                batch=jax.tree_util.tree_map(lambda *xs:j.stack(xs),*(x[0] for x in cases))
+                _,ex,_,history=jax.jit(jax.vmap(lambda d:private(model,d)))(batch)
+                np.testing.assert_array_equal(history['termination'],[1,1,4,5])
+                np.testing.assert_array_equal(history['attempts'],[1,0,1,0])
+                np.testing.assert_array_equal(ex['solver_niter'],[1,0,0,0])
+                self.assertIs(solver._linesearch,historical)
+            p,m,t=fixtures[2]
+            for mutate in (lambda p:p['history'].__setitem__('attempts',np.array(0,np.int32)),
+                           lambda p:p['history']['history']['result'].__setitem__((0,0),np.float32(0)),
+                           lambda p:p['exit'].__setitem__('prev_cost_initial_inf',np.array(False)),
+                           lambda p:p['history'].__setitem__('termination',np.array(1,np.int32))):
+                bad=copy.deepcopy(p);mutate(bad)
+                with self.assertRaises(ValueError):read_wp2_solve(bad,m,t)
+            a,m,t=fixtures[0];e,em,et=fixtures[2]
+            stack=lambda x:jax.tree_util.tree_map(lambda v:np.stack([v]*10),x)
+            record=dict(physics={'trace':{'mass':stack(m),'trace':stack(t)}},solver=stack(a),
+                        endpoint_solver=e,endpoint_mass=em,endpoint_trace=et)
+            # Isolate solver-accounting reader from physical native measurements.
+            with patch('research.locomotion_foundation.lf1_r4_serial_measurement.serial_measurement',
+                       return_value={'serial_measurement_valid':True}) as physical:
+                report=read_wp2_control(record,None,0,0,None,None,None,None)
+                self.assertEqual((report['logical_solve_records'],report['logical_attempts'],report['logical_positive_trials']),(11,11,16))
+                self.assertTrue(report['measurement_valid'])
+                physical.assert_called_once()
+                record['endpoint_solver']=fixtures[3][0];physical.reset_mock()
+                self.assertFalse(read_wp2_control(record,None,0,0,None,None,None,None)['measurement_valid'])
+                physical.assert_not_called()
+        self.assertIs(solver._linesearch,original)
+        self.assertEqual(jax.config.x64_enabled,original_x64)

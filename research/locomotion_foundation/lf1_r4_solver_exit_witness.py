@@ -57,17 +57,17 @@ def project_solve(raw):
     need(not removed and added==Counter({'_rescale':2,'math.norm':1,'dict':1,'jp.asarray':2}),'projection call drift')
     return out
 
-def exit_flags(niter, improvement, gradient, tolerance):
+def exit_flags(niter, improvement, gradient, tolerance, *, require_stop=True):
     """Independent classification, not a solver convergence threshold change."""
     need(type(niter) is int and 0<=niter<=3,'solver iterations')
     need(np.isfinite(tolerance) and tolerance>0 and np.isfinite(gradient) and gradient>=0,'solver metric domain')
     need(np.isfinite(improvement) or (niter==0 and np.isposinf(improvement)),'solver improvement domain')
     flags=dict(iteration_cap=niter>=3,improvement_stop=bool(improvement<tolerance),gradient_stop=bool(gradient<tolerance))
-    need(any(flags.values()),'solver did not meet a termination predicate')
+    if require_stop:need(any(flags.values()),'solver did not meet a termination predicate')
     return dict(flags=flags,negative_improvement=bool(improvement<0),
         solver_convergence_verified=False,causal_attribution_verified=False)
 
-def read_exit_witness(w, mass, trace):
+def read_exit_witness(w, mass, trace, *, require_stop=True):
     """Read a single observed solve, independent residuals, exact returned leaves.
 
     Raw +inf prev_cost is legitimate only at the initial context (niter=0).
@@ -97,7 +97,7 @@ def read_exit_witness(w, mass, trace):
     prev=arr(w['prev_cost'],()).item(); imp=arr(w['scaled_improvement'],()).item()
     need(np.isfinite(prev) or (n==0 and np.isposinf(prev)),'previous cost')
     need(w['meaninertia'].item()>0,'inertia scale')
-    result=exit_flags(n,imp,w['scaled_gradient'].item(),w['tolerance'].item())
+    result=exit_flags(n,imp,w['scaled_gradient'].item(),w['tolerance'].item(),require_stop=require_stop)
     for k,expected in result['flags'].items():
         need(arr(w[k],(),'b').item() is expected,'exit predicate '+k)
     warm=bool(w['warm_cost']<w['smooth_cost'])
@@ -478,3 +478,89 @@ def read_wp2_search(p,start,gradient,direction,result,receipt):
     return dict(measurement_valid=True,decision_agreement=direction_agreement and all(x['decision_match'] and x['rounded_trial_match'] for x in comparisons),
         comparisons=comparisons,force_residual_max=float(np.max(np.abs(residual))),
         scientific_acceptance=False,runtime_authorized=False)
+
+
+def read_wp2_solve(raw,mass,trace):
+    """Read candidate attempts and accepted Newton updates separately.
+
+    Reuse common exit/FP64 reference checks; never apply historical R3
+    improvement-stop acceptance to the candidate or authorize execution.
+    """
+    from .lf1_r4_r3_held import unpack_exit
+    need(type(raw) is dict and set(raw)=={'exit','metadata','history'},'WP2 solve inventory')
+    c=raw['history']
+    need(type(c) is dict and set(c)=={'history','termination','status','attempts'},'WP2 candidate inventory')
+    def arr(x,shape,dtype):
+        need(isinstance(x,np.ndarray) and x.shape==shape and x.dtype==dtype,'WP2 solve schema')
+        return x
+    term,status,attempts=(arr(c[k],(),np.int32).item() for k in ('termination','status','attempts'))
+    need(1<=term<=5 and 0<=status<=4 and 0<=attempts<=3,'WP2 termination domain')
+    if term==5 or status==4:
+        need(term==5 and status==4,'WP2 invalid termination')
+        return dict(measurement_valid=False,decision_agreement=False,scientific_acceptance=False,runtime_authorized=False)
+    ex=unpack_exit(raw['exit'])
+    observed=read_exit_witness(ex,mass,trace,require_stop=False)
+    p=reference_problem(mass,trace,ex,raw['metadata'])
+    n=observed['solver_niter'];h=c['history']
+    schema={'status':((3,),np.int32),'count':((3,),np.int32),'points':((3,6,3),np.float64),
+            'representable':((3,6),np.bool_),'trials':((3,6,35),np.float32),
+            'scaled_gradient':((3,),np.float32),'post_Jaref':((3,96),np.float32),
+            **{k:((3,35),np.float32) for k in ('start','grad','direction','result','post_Ma','post_grad')}}
+    need(type(h) is dict and set(h)==set(schema),'WP2 solve history inventory')
+    for k,(shape,dt) in schema.items():
+        x=arr(h[k],shape,dt)
+        need(np.isfinite(x).all() and x[attempts:].tobytes()==np.zeros_like(x[attempts:]).tobytes(),'WP2 solve padding '+k)
+    statuses=h['status'][:attempts].tolist()
+    need(attempts in (n,n+1) and statuses==[1]*n+([status] if attempts>n else [])
+         and (status in (2,3) if attempts>n else status==(1 if n else 0)), 'WP2 attempt/accept chronology')
+    tol=float(ex['tolerance']);scale=float(ex['meaninertia'])*35
+    final_gradient=float(ex['scaled_gradient'])
+    expected=3 if status==2 else 4 if status==3 else 1 if final_gradient<tol else 2
+    need(term==expected and (term!=2 or n==3),'WP2 final termination')
+    equal=lambda x,y:x.tobytes()==y.tobytes()
+    a,g=ex['initial_qacc'],ex['initial_grad'];reports=[]
+    for i in range(attempts):
+        need(equal(a,h['start'][i]) and equal(g,h['grad'][i]),'WP2 solve continuity')
+        metric=float(h['scaled_gradient'][i]);need(metric>=tol,'WP2 unreachable attempt')
+        receipt={k:np.asarray(h[k][i]) for k in ('status','count','points','representable','trials')}
+        b=h['result'][i]
+        report=read_wp2_search(p,a,g,h['direction'][i],b,receipt)
+        v=b.astype(np.float64)
+        peak=lambda x:float(np.max(np.abs(x)))
+        report.update(pre_gradient_metric_error=abs(metric-float(np.linalg.norm(g.astype(np.float64)))/scale),
+            post_Ma_residual=peak(h['post_Ma'][i]-p['m']@v),
+            post_Jaref_residual=peak(h['post_Jaref'][i]-(p['j']@v-p['aref'])),
+            post_gradient_residual=peak(h['post_grad'][i]-reference_eval(p,b)['gradient']))
+        if statuses[i]!=1:
+            need(equal(a,b) and equal(g,h['post_grad'][i]) and metric==final_gradient,'WP2 rejected update changed state')
+        a,g=b,h['post_grad'][i];reports.append(report)
+    need(equal(a,ex['qacc']) and equal(g,ex['grad']),'WP2 final solve boundary')
+    if attempts:
+        need(equal(h['post_Ma'][attempts-1],ex['Ma']) and equal(h['post_Jaref'][attempts-1],ex['Jaref']),'WP2 final context')
+    return dict(measurement_valid=True,decision_agreement=all(x['decision_agreement'] for x in reports),
+        attempts=attempts,accepted_steps=n,positive_trials=sum(int(x) for x in h['count'][:attempts]),
+        termination=term,exit=observed,searches=reports,solver_convergence_verified=False,
+        scientific_acceptance=False,runtime_authorized=False)
+
+
+def read_wp2_control(record,row,lane,tick,expected_start,model,limits,metadata):
+    """Read existing R3 capture schema with WP2 solve receipts, not R3 admission."""
+    from .lf1_r4_serial_measurement import serial_measurement
+    from .lf1_r4_solver_witness import STEPS
+    need(type(record) is dict and set(record)=={'physics','solver','endpoint_solver','endpoint_mass','endpoint_trace'},'WP2 control inventory')
+    def at(x,i):
+        if type(x) is dict:return {k:at(v,i) for k,v in x.items()}
+        need(isinstance(x,np.ndarray) and x.shape[:1]==(STEPS,),'WP2 stacked solve')
+        return np.asarray(x[i])
+    t=record['physics']['trace']
+    reports=[read_wp2_solve(at(record['solver'],i),t['mass'][i],at(t['trace'],i)) for i in range(STEPS)]
+    reports.append(read_wp2_solve(record['endpoint_solver'],record['endpoint_mass'],record['endpoint_trace']))
+    # Never call physical reconstruction on an invalid solve packet as though it
+    # were accepted; preserve numerical failure separately from historical parity.
+    if not all(x['measurement_valid'] for x in reports):
+        return dict(measurement_valid=False,solver_reports=reports,scientific_acceptance=False,runtime_authorized=False)
+    physical=serial_measurement(record['physics'],row,lane,tick,expected_start,model,limits,metadata)
+    return dict(measurement_valid=True,decision_agreement=all(x['decision_agreement'] for x in reports),
+        physical=physical,solver_reports=reports,logical_solve_records=len(reports),
+        logical_attempts=sum(x['attempts'] for x in reports),logical_positive_trials=sum(x['positive_trials'] for x in reports),
+        actual_dispatch_proven=False,scientific_acceptance=False,runtime_authorized=False,production_authorized=False)
