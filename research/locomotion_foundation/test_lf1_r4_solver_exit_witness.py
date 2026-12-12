@@ -89,6 +89,26 @@ class SolverExitHeldTest(unittest.TestCase):
         meta['friction_enabled'][...]=False
         r=w.solve_reference(w.reference_problem(m,t,a,meta),np.zeros(35))
         self.assertAlmostEqual(r['acceleration'][0],4/3,places=12)
+        # Regression: FP32 displacement can be smaller than one FP64 ulp of
+        # the row residual; retain it in the same Huber region.
+        from fractions import Fraction
+        for sign in (-1,1):
+            for threshold in (.5,2048.):
+                m,t,a,meta=self.reference_fixture(nf=1,friction=True)
+                x=np.zeros(35,np.float32);x[:2]=[sign*1024,2**-20]
+                y=x.copy();y[1]=np.nextafter(x[1],np.float32(np.inf))
+                t['qfrc_smooth'][:]=x;t['qacc_smooth'][:]=x
+                t['efc_J'][0,:2]=1.;a['efc_D'][0]=2.;a['efc_frictionloss'][0]=2*threshold
+                p=w.reference_problem(m,t,a,meta)
+                dx=Fraction(float(y[1]))-Fraction(float(x[1]))
+                r0=Fraction(float(x[0]))+Fraction(float(x[1]))
+                th=Fraction(threshold)
+                def penalty(z):
+                    u=abs(z)
+                    return u*u if u<=th else 2*th*(u-th/2)
+                exact=float(dx*dx/2+penalty(r0+dx)-penalty(r0))
+                np.testing.assert_array_max_ulp(w.reference_objective_delta(p,x,y),exact,maxulp=2)
+                self.assertEqual(w.reference_objective_delta(p,x,x),0.)
 
     def test_reference_gradient_and_smooth_cost_distinction(self):
         m,t,a,meta=self.reference_fixture(ne=1)

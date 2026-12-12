@@ -213,7 +213,13 @@ def reference_objective_delta(p, start, trial):
     penalty=.5*d*cd*(c1+c0)
     th=fl[fr]/d[fr];u0=np.abs(x[fr]);u1=np.abs(y[fr])
     c0=np.minimum(u0,th);c1=np.minimum(u1,th)
-    penalty[fr]=.5*d[fr]*(c1-c0)*(c1+c0)+fl[fr]*(np.maximum(u1-th,0)-np.maximum(u0-th,0))
+    friction_delta=.5*d[fr]*(c1-c0)*(c1+c0)+fl[fr]*(np.maximum(u1-th,0)-np.maximum(u0-th,0))
+    # Inside one Huber region, use dx directly: x+dx may round back to x.
+    xf,yf,df=x[fr],y[fr],dx[fr]
+    quadratic=(u0<=th)&(u1<=th)
+    saturated=(u0>=th)&(u1>=th)&(np.sign(xf)==np.sign(yf))
+    penalty[fr]=np.where(quadratic,.5*d[fr]*df*(xf+yf),
+                         np.where(saturated,fl[fr]*np.sign(xf)*df,friction_delta))
     delta=float(v@(m@a-p['fs'])+.5*v@(m@v)+np.sum(penalty,dtype=np.float64))
     need(np.isfinite(delta),'reference delta arithmetic')
     return delta
