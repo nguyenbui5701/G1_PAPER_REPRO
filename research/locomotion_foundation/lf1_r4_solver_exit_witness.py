@@ -716,6 +716,61 @@ def read_wp2_physical(p,contact,q,v,t,model,limits,layout):
         slip=slip,contact_measurement_valid=True,physical_safety_qualified=False)
 
 
+def read_wp2_operations(out,plan_sha256,control_index):
+    """Independent durable operation prefix reader; does not call the producer.
+
+    Unknown completion of a pending BEGIN is intentionally not estimated.
+    Control/packet reconciliation and outer one-use admission remain separate.
+    """
+    import json
+    from pathlib import Path
+    from .lf1_r3_archive import regular
+    from .lf1_p0 import digest
+    out=Path(out)
+    need(out.is_dir() and not out.is_symlink() and digest(plan_sha256) and
+         type(control_index) is int and 0<=control_index<8,'WP2 operation reader scope')
+    lanes=3 if control_index in (3,7) else 1
+    names={x.name for x in out.iterdir()};pending=None
+    nf=ni=attempts=trials=0
+    for seq in range(21):
+        kind='forward' if seq%2==0 else 'euler'
+        for phase in ('BEGIN','END'):
+            name='%02d.%s'%(seq,phase.lower())
+            if name not in names:
+                if phase=='END':pending=dict(sequence=seq,kind=kind,lanes=lanes)
+                break
+            with regular(out/name) as (f,st):
+                need(0<st.st_size<=4096,'WP2 operation event cap')
+                raw=f.read(4097)
+                need(len(raw)==st.st_size,'WP2 operation event length')
+            row=json.loads(raw)
+            need(type(row) is dict and json.dumps(row,sort_keys=True,separators=(',',':'),allow_nan=False).encode()==raw,
+                 'WP2 operation canonical event')
+            detail=row.get('detail')
+            need(row==dict(plan_sha256=plan_sha256,control_index=control_index,sequence=seq,
+                 phase=phase,kind=kind,index=seq//2,lanes=lanes,detail=detail),'WP2 operation event identity')
+            if phase=='BEGIN' or kind=='euler':
+                need(detail=={},'WP2 operation empty detail')
+            else:
+                need(type(detail) is dict and set(detail)=={'attempts','positive_trials'} and
+                     all(type(v) is int for v in detail.values()) and
+                     0<=detail['attempts']<=12*lanes and
+                     0<=detail['positive_trials']<=6*detail['attempts'],'WP2 operation count range')
+                attempts+=detail['attempts'];trials+=detail['positive_trials']
+            if phase=='END':
+                if kind=='forward':nf+=1
+                else:ni+=1
+            names.remove(name)
+        else:continue
+        break
+    need(not names,'WP2 operation noncontiguous or extra events')
+    need(nf<=11 and ni<=10 and attempts<=132*lanes and trials<=792*lanes,'WP2 operation budget')
+    return dict(control_index=control_index,lanes=lanes,host_forwards=nf,host_integrations=ni,
+        lane_forwards=lanes*nf,lane_integrations=lanes*ni,solver_attempts=attempts,positive_trials=trials,
+        pending=pending,actual_completion_known=pending is None,operation_sequence_complete=nf==11 and ni==10,
+        runtime_authorized=False,scientific_acceptance=False,retry_allowed=False)
+
+
 def read_wp2_control(record,row,lane,tick,expected_start,model,limits,metadata,*,research_carry=None,research_cap=3,research_lane=None):
     """Read existing R3 capture schema with WP2 solve receipts, not R3 admission."""
     from .lf1_r4_serial_measurement import serial_measurement

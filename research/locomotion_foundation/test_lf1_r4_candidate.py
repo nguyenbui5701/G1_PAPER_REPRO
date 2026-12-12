@@ -506,6 +506,27 @@ class R4CandidateTest(unittest.TestCase):
                             self.assertEqual(np.asarray(x).tobytes(),np.asarray(y).tobytes())
                         wrong=out.replace(qpos=out.qpos.astype(j.float64 if mode=='M1' else j.float32))
                         with self.assertRaises(ValueError):serializer.from_bytes(wrong,raw)
+            # Reuse the exclusive durable writer; independent prefix reader
+            # must not infer completion or permit retry after a pending BEGIN.
+            from tempfile import TemporaryDirectory
+            from .lf1_r4_candidate import WP2OperationJournal
+            from .lf1_r4_solver_exit_witness import read_wp2_operations
+            with TemporaryDirectory() as td:
+                journal=WP2OperationJournal(td,'a'*64,3)
+                journal('BEGIN','forward',0,3,{})
+                pending=read_wp2_operations(td,'a'*64,3)
+                self.assertFalse(pending['actual_completion_known'])
+                self.assertEqual(pending['host_forwards'],0)
+                journal('END','forward',0,3,dict(attempts=3,positive_trials=5))
+                journal('BEGIN','euler',0,3,{})
+                journal('END','euler',0,3,{})
+                got=read_wp2_operations(td,'a'*64,3)
+                self.assertEqual((got['host_forwards'],got['lane_forwards'],got['lane_integrations'],
+                                  got['solver_attempts'],got['positive_trials']),(1,3,3,3,5))
+                self.assertFalse(got['operation_sequence_complete'] or got['retry_allowed'])
+                with self.assertRaises(ValueError):WP2OperationJournal(td,'a'*64,3)
+                with self.assertRaises(ValueError):read_wp2_operations(td,'b'*64,3)
+                with self.assertRaises(ValueError):journal('BEGIN','euler',1,3,{})
             # A converged numerical solve does not permit Euler when the
             # strict physical screen reports a pre-clamp demand violation.
             from .native_binding import SUBSTEP_EXCESS_FIELDS

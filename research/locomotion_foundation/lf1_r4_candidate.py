@@ -479,7 +479,49 @@ def bind_wp2_forward(solver,forward,adapter_raw,solver_raw,forward_raw,jax,jp,or
     return fs['forward_with_witness']
 
 
-def wp2_control_capture(jax,jp,forward,euler,full_m,sample,contact_sample,model,initial,target,*,research_carry,research_batch=False,interface_only=False,strict_physical=False):
+class WP2OperationJournal:
+    """Held per-control durable operation witness, no native authority.
+
+    The outer one-use worker must reserve the unique control directory,
+    bind the exact reviewed plan, and own the global eight-control order.
+    Reuse the canonical exclusive fsync writer. BEGIN without END is unknown
+    completion, never a retry opportunity. This object does not dispatch.
+    """
+    def __init__(self,out,plan_sha256,control_index):
+        from .lf1_p1_chain import directory
+        from .lf1_p0 import digest
+        self.out=directory(out)
+        need(not any(self.out.iterdir()) and digest(plan_sha256) and
+             type(control_index) is int and 0<=control_index<8,'WP2 operation reservation')
+        self.plan=plan_sha256;self.index=control_index
+        self.lanes=3 if control_index%4==3 else 1
+        self.next=0;self.pending=False;self.attempts=0;self.trials=0
+    def __call__(self,phase,kind,index,lanes,detail):
+        from .lf1_p1_chain import write_packet
+        from .lf1_r4_diagnostic_binding import canon
+        need(phase in ('BEGIN','END') and self.next<21 and index==self.next//2 and
+             kind==('forward' if self.next%2==0 else 'euler') and lanes==self.lanes,
+             'WP2 operation order')
+        need((phase=='BEGIN') is (not self.pending),'WP2 operation phase')
+        if phase=='BEGIN':
+            need(detail=={},'WP2 operation begin payload')
+        elif kind=='forward':
+            need(type(detail) is dict and set(detail)=={'attempts','positive_trials'} and
+                 all(type(v) is int for v in detail.values()) and
+                 0<=detail['attempts']<=12*lanes and
+                 0<=detail['positive_trials']<=6*detail['attempts'],'WP2 operation solver counts')
+        else:need(detail=={},'WP2 operation Euler payload')
+        row=dict(plan_sha256=self.plan,control_index=self.index,sequence=self.next,
+                 phase=phase,kind=kind,index=index,lanes=lanes,detail=detail)
+        write_packet(self.out/('%02d.%s'%(self.next,phase.lower())),canon(row),4096)
+        if phase=='BEGIN':self.pending=True
+        else:
+            if kind=='forward':
+                self.attempts+=detail['attempts'];self.trials+=detail['positive_trials']
+            self.next+=1;self.pending=False
+
+
+def wp2_control_capture(jax,jp,forward,euler,full_m,sample,contact_sample,model,initial,target,*,research_carry,research_batch=False,interface_only=False,strict_physical=False,operation=None):
     """Held host qualification; optional whole-batch gate, no worker or admission.
 
     R3 capture is immutable. Reuse its receipt and physical capture primitives,
@@ -502,7 +544,10 @@ def wp2_control_capture(jax,jp,forward,euler,full_m,sample,contact_sample,model,
     need(type(research_batch) is bool and type(interface_only) is bool and
          type(strict_physical) is bool,'WP2 batch/interface scope')
     if not interface_only and getattr(model,'nq',None)==36:
-        need(strict_physical,'WP2 actual physical gate required')
+        need(strict_physical and isinstance(operation,WP2OperationJournal),
+             'WP2 actual physical gate and operation journal required')
+    need(operation is None or (not interface_only and isinstance(operation,WP2OperationJournal)),
+         'WP2 operation witness scope')
     if interface_only:
         # Bind the actual private pinned forward and its original Euler/mass
         # functions before any abstract trace. No numerical execution here.
@@ -606,6 +651,10 @@ def wp2_control_capture(jax,jp,forward,euler,full_m,sample,contact_sample,model,
         return st==structure and schema(xs)==template and all(bool(jax.device_get(jp.all(jp.isfinite(x)))) for x in xs)
     need(valid_tree(initial) and bool(jp.all(jp.isfinite(target))),'WP2 initial carry values')
     prefix=[];forwards=integrations=0
+    lanes=shape[0] if research_batch else 1
+    if operation is not None:
+        need(operation.lanes==lanes and (operation.index<4)==(research_carry=='M1'),
+             'WP2 operation mode/lane binding')
     def failure(packet,data,physical=None):
         # Preserve IEEE payloads even for NaN/Inf, without weakening the finite
         # snapshot serializer. The path and source dtype are part of each key.
@@ -627,7 +676,13 @@ def wp2_control_capture(jax,jp,forward,euler,full_m,sample,contact_sample,model,
             failed={} if failed is None else failed,endpoint={} if endpoint is None else endpoint)
     def solve(data):
         nonlocal forwards
+        if operation is not None:operation('BEGIN','forward',forwards,lanes,{})
         solved,ex,meta,h=forward(model,data)
+        if operation is not None:
+            jax.block_until_ready((solved,ex,meta,h))
+            attempts=int(jp.sum(h['attempts']))
+            trials=int(jp.sum(h['history']['count']))
+            operation('END','forward',forwards,lanes,dict(attempts=attempts,positive_trials=trials))
         forwards+=1
         packet=dict(exit=pack_exit(jp,ex),metadata=meta,history=h)
         ok=(bool(jp.all(h['termination']==1)) and bool(jp.all((h['status']==0)|(h['status']==1)))
@@ -645,7 +700,12 @@ def wp2_control_capture(jax,jp,forward,euler,full_m,sample,contact_sample,model,
             if not bool(safe):return initial,receipt(4,failure(packet,solved,physical))
         # The only allowed carry rounding is qpos/qvel, once after wide Euler.
         wide=solved.replace(qpos=solved.qpos.astype(jp.float64),qvel=solved.qvel.astype(jp.float64))
-        post=euler(model,wide);integrations+=1
+        if operation is not None:operation('BEGIN','euler',integrations,lanes,{})
+        post=euler(model,wide)
+        if operation is not None:
+            jax.block_until_ready(post)
+            operation('END','euler',integrations,lanes,{})
+        integrations+=1
         if post.qpos.dtype!=jp.float64 or post.qvel.dtype!=jp.float64:
             return initial,receipt(2,failure(packet,post))
         # Screen wide post-Euler state before M1 rounding can hide a crossing.
