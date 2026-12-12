@@ -136,3 +136,77 @@ class R4CandidateTest(unittest.TestCase):
             for wrong in (d._base,object()):
                 with self.assertRaisesRegex(ValueError,'exact production StableDensity'):
                     bind_candidate_network(jax,j,replace(base,parametric_action_distribution=wrong))
+
+
+    def test_wp2_held_cpu_search_and_independent_reader(self):
+        import jax
+        import jax.numpy as j
+        from jax.experimental import enable_x64
+        from .lf1_r4_candidate import wp2_search
+        from .lf1_r4_solver_exit_witness import reference_problem,read_wp2_search
+        self.assertEqual(jax.default_backend(),'cpu')
+        original=jax.config.x64_enabled
+        a=np.zeros(35,np.float32);g=a.copy();g[0]=-1;v=-g
+        m=np.eye(35,dtype=np.float32);jac=np.zeros((96,35),np.float32)
+        r=np.zeros(96,np.float32);d=r.copy();fl=r.copy();bi=np.zeros(96,bool)
+        args=(m,jac,r,v,d,fl,bi,bi,a,g,v)
+        with enable_x64(False):
+            with self.assertRaisesRegex(ValueError,'x64 required'):
+                wp2_search(jax,j,*map(j.asarray,args))
+        with enable_x64():
+            fn=jax.jit(lambda *x:wp2_search(jax,j,*x))
+            def run(xs):
+                b,receipt=fn(*map(j.asarray,xs))
+                return np.asarray(b),{k:np.asarray(x) for k,x in receipt.items()}
+            b,receipt=run(args)
+            self.assertEqual((receipt['status'].item(),receipt['count'].item()),(1,1))
+            self.assertEqual(receipt['points'].dtype,np.float64)
+            self.assertEqual(receipt['points'][0,1],-.5)
+            self.assertEqual(b[0],1.)
+            a2=a.copy();a2[0]=1.
+            b2,rec2=run((*args[:8],a2,g,v*2**-26))
+            self.assertEqual((rec2['status'].item(),rec2['count'].item()),(3,6))
+            self.assertFalse(rec2['representable'].any())
+            np.testing.assert_array_equal(b2,a2)
+            self.assertEqual(run((*args[:-1],-v))[1]['status'].item(),2)
+            bad=d.copy();bad[0]=-1.
+            self.assertEqual(run((m,jac,r,v,bad,fl,bi,bi,a,g,v))[1]['status'].item(),4)
+            lanes=jax.jit(jax.vmap(lambda *x:wp2_search(jax,j,*x)))
+            out,rec=lanes(*[j.stack((j.asarray(x),j.asarray(y))) for x,y in zip(args,(*args[:-1],v*4))])
+            np.testing.assert_array_equal(rec['count'],[1,3])
+            np.testing.assert_array_equal(out[:,0],[1.,1.])
+            # Small representable FP32 step lost by subtraction of FP64 row totals.
+            a=np.zeros(35,np.float32);a[:2]=[1024,2**-20]
+            g=np.zeros_like(a);g[1]=1.;v=np.zeros_like(a)
+            v[1]=np.nextafter(a[1],np.float32(-np.inf))-a[1]
+            jac[0,:2]=1.;d[0]=2.;fl[0]=1.;bi[0]=True
+            p=reference_problem(m,dict(qfrc_smooth=a,qacc_smooth=a,efc_J=jac,efc_aref=r),
+                dict(efc_D=d,efc_frictionloss=fl),
+                dict(ne=np.array(0,np.int32),nf=np.array(1,np.int32),cone=np.array(0,np.int32),
+                     friction_enabled=np.array(True,np.bool_)))
+            b,receipt=run((m,jac,r,a,d,fl,bi,bi,a,g,v))
+            self.assertEqual(receipt['status'].item(),1)
+            self.assertLess(receipt['points'][0,1],0.)
+            report=read_wp2_search(p,a,g,v,b,receipt)
+            self.assertTrue(report['measurement_valid'] and report['decision_agreement'])
+            self.assertFalse(report['scientific_acceptance'])
+            receipt['points']=receipt['points'].copy();receipt['points'][0,1]=1.
+            with self.assertRaises(ValueError):read_wp2_search(p,a,g,v,b,receipt)
+        self.assertEqual(jax.config.x64_enabled,original)
+
+    def test_wp2_pinned_solver_projection(self):
+        import ast
+        from importlib.metadata import distribution
+        from .lf1_r4_candidate import project_wp2_solver
+        from .lf1_r4_r3_held import project_forward
+        package=distribution('mujoco-mjx')
+        raw=package.locate_file('mujoco/mjx/_src/solver.py').read_bytes()
+        projected=project_wp2_solver(raw)
+        project_forward(package.locate_file('mujoco/mjx/_src/forward.py').read_bytes())
+        calls=[ast.unparse(n.func) for n in ast.walk(ast.parse(projected)) if isinstance(n,ast.Call)]
+        self.assertNotIn('_linesearch',calls)
+        self.assertEqual(calls.count('wp2_linesearch'),1)
+        self.assertEqual(calls.count('support.mul_m'),1)
+        self.assertEqual(calls.count('_update_constraint'),1)
+        self.assertEqual(calls.count('_update_gradient'),1)
+        with self.assertRaises(ValueError):project_wp2_solver(raw+b' ')

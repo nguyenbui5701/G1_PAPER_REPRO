@@ -436,3 +436,45 @@ def read_iteration_trace(history,w,mass,trace,metadata):
                 same_solve_boundary_verified=True,alpha_search_internals_verified=False,
                 causal_attribution_verified=False,solver_convergence_verified=False,
                 scientific_acceptance=False,runtime_authorized=False)
+
+
+def read_wp2_search(p,start,gradient,direction,result,receipt):
+    """Independent host replay of recorded rounded trials, not runtime admission.
+    Invalid arithmetic cannot qualify; historical R3 receipt schema stays separate.
+    """
+    def arr(x,shape,dtype):
+        need(isinstance(x,np.ndarray) and x.shape==shape and x.dtype==dtype,'WP2 receipt schema')
+        return x
+    a,g,v,b=(arr(x,(35,),np.float32) for x in (start,gradient,direction,result))
+    need(type(receipt) is dict and set(receipt)=={'status','count','points','representable','trials'},'WP2 receipt fields')
+    status=arr(receipt['status'],(),np.int32).item();n=arr(receipt['count'],(),np.int32).item()
+    points=arr(receipt['points'],(6,3),np.float64);moved=arr(receipt['representable'],(6,),np.bool_)
+    trials=arr(receipt['trials'],(6,35),np.float32)
+    need(status in (1,2,3,4) and 0<=n<=6,'WP2 receipt status/count')
+    need(not np.any(points[n:]) and not np.any(moved[n:]) and not np.any(trials[n:]),'WP2 receipt padding')
+    if status==4:
+        return dict(measurement_valid=False,decision_agreement=False,scientific_acceptance=False,runtime_authorized=False)
+    need(all(np.isfinite(x).all() for x in (a,g,v,b,points,trials)),'WP2 receipt finite')
+    need((status==1 and n>0) or (status==2 and n==0) or (status==3 and n==6),'WP2 exit prefix')
+    direction_slope=float(g.astype(np.float64)@v.astype(np.float64))
+    direction_agreement=bool((direction_slope>=0)==(status==2))
+    comparisons=[]
+    for i in range(n):
+        alpha,delta,slope=points[i];trial=trials[i]
+        need(alpha==2.**-i,'WP2 trial order')
+        expected=a+np.float32(alpha)*v
+        displacement=trial.astype(np.float64)-a.astype(np.float64)
+        actual_moved=bool(np.any(trial!=a))
+        need(bool(moved[i])==actual_moved,'WP2 displacement flag')
+        recorded=actual_moved and slope<0 and delta<0 and delta<=1e-4*slope
+        need(recorded==(status==1 and i==n-1),'WP2 accepted prefix')
+        oracle=reference_objective_delta(p,a,trial)
+        oracle_slope=float(g.astype(np.float64)@displacement)
+        accepted=actual_moved and oracle_slope<0 and oracle<0 and oracle<=1e-4*oracle_slope
+        comparisons.append(dict(rounded_trial_match=bool(np.array_equal(expected,trial)),
+            decision_match=bool(recorded==accepted),delta_error=float(delta-oracle),slope_error=float(slope-oracle_slope)))
+    need(b.tobytes()==(trials[n-1] if status==1 else a).tobytes(),'WP2 result binding')
+    residual=reference_eval(p,b)['gradient']
+    return dict(measurement_valid=True,decision_agreement=direction_agreement and all(x['decision_match'] and x['rounded_trial_match'] for x in comparisons),
+        comparisons=comparisons,force_residual_max=float(np.max(np.abs(residual))),
+        scientific_acceptance=False,runtime_authorized=False)

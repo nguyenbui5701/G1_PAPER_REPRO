@@ -245,3 +245,172 @@ def screen_motion_trace(np,q_trace,v_trace,dv_lo,dv_hi,defect_lo,defect_hi):
                 samples=290,trace_within_supplied_bounds=bad_v==bad_q==0,
                 native_provenance_verified=False,bounds_verified=False,
                 reachability_certified=False,physical_safety_qualified=False,runtime_authorized=False)
+
+
+# WP2 held candidate; no worker, grant or global configuration mutation.
+WP2_MODE='LF1_WP2_FACTORED_ARMIJO_V1'
+
+
+def wp2_search(jax,jp,mass,jac,aref,fs,d,fl,bilateral,friction,a,g,p):
+    """Bounded frozen-input search; status 1 accepted, 2 no descent,
+    3 exhausted/no representable step, 4 invalid. All six trials are bounded.
+    The separate NumPy reader/reference must not call this arithmetic.
+    """
+    need(jax.config.x64_enabled,'WP2 scoped x64 required')
+    for x,shape in ((mass,(35,35)),(jac,(96,35)),(aref,(96,)),(fs,(35,)),
+                    (d,(96,)),(fl,(96,)),(a,(35,)),(g,(35,)),(p,(35,))):
+        need(x.dtype==jp.float32 and x.shape==shape,'WP2 FP32 input schema')
+    for x in (bilateral,friction):
+        need(x.dtype==jp.bool_ and x.shape==(96,),'WP2 row schema')
+    m,j,r,f,k,l,z,grad,direction=(x.astype(jp.float64) for x in (mass,jac,aref,fs,d,fl,a,g,p))
+    need(z.dtype==jp.float64,'WP2 FP64 delta unavailable')
+    allowed_friction=friction
+    friction=l>0
+    base=j@z-r
+    smooth=m@z-f
+    threshold=l/jp.where(friction&(k>0),k,1.)
+    valid=jp.all(jp.isfinite(m))&jp.all(jp.isfinite(j))&jp.all(jp.isfinite(r))
+    for x in (f,k,l,z,grad,direction,base,smooth):valid=valid&jp.all(jp.isfinite(x))
+    valid=valid&jp.all(k>=0)&jp.all(l>=0)&jp.all(~friction|(allowed_friction&bilateral&(k>0)))&jp.all(m==m.T)
+    direction_slope=grad@direction
+    valid=valid&jp.isfinite(direction_slope)
+    status=jp.where(~valid,4,jp.where(direction_slope<0,0,2)).astype(jp.int32)
+    # Fixed six slots, valid prefix; count includes only evaluated positive trials.
+    initial=(jp.asarray(0,jp.int32),status,a,jp.zeros((6,3),jp.float64),jp.zeros((6,),jp.bool_),jp.zeros((6,35),jp.float32))
+    def cond(state):return (state[0]<6)&(state[1]==0)
+    def body(state):
+        i,_,selected,trace,representable,trials=state
+        alpha=jp.ldexp(jp.asarray(1.,jp.float32),-i)
+        trial=a+alpha*p
+        delta=trial.astype(jp.float64)-z
+        dx=j@delta;y=base+dx
+        c0=jp.where(bilateral,base,jp.minimum(base,0.))
+        c1=jp.where(bilateral,y,jp.minimum(y,0.))
+        cd=jp.where(bilateral|((base<0)&(y<0)),dx,c1-c0)
+        penalty=.5*k*cd*(c0+c1)
+        u0,u1=jp.abs(base),jp.abs(y)
+        h0,h1=jp.minimum(u0,threshold),jp.minimum(u1,threshold)
+        cross=.5*k*(h1-h0)*(h1+h0)+l*(jp.maximum(u1-threshold,0.)-jp.maximum(u0-threshold,0.))
+        quadratic=(u0<=threshold)&(u1<=threshold)
+        saturated=(u0>=threshold)&(u1>=threshold)&(jp.sign(base)==jp.sign(y))
+        huber=jp.where(quadratic,.5*k*dx*(base+y),jp.where(saturated,l*jp.sign(base)*dx,cross))
+        change=delta@smooth+.5*delta@(m@delta)+jp.sum(jp.where(friction,huber,penalty))
+        slope=grad@delta
+        moved=jp.any(trial!=a)
+        finite=jp.all(jp.isfinite(trial))&jp.isfinite(change)&jp.isfinite(slope)
+        accept=finite&moved&(slope<0)&(change<0)&(change<=1e-4*slope)
+        next_status=jp.where(~finite,4,jp.where(accept,1,0)).astype(jp.int32)
+        return i+1,next_status,jp.where(accept,trial,selected),trace.at[i].set(jp.stack((alpha.astype(jp.float64),change,slope))),representable.at[i].set(moved),trials.at[i].set(trial)
+    count,status,selected,trace,moved,trials=jax.lax.while_loop(cond,body,initial)
+    status=jp.where(status==0,3,status).astype(jp.int32)
+    return selected,dict(status=status,count=count,points=trace,representable=moved,trials=trials)
+
+
+def project_wp2_solver(raw):
+    """Reuse the SHA-pinned WP1 projection; alter only held solver control flow."""
+    from .lf1_r4_solver_exit_witness import project_reference_solve
+    out=project_reference_solve(raw)
+    def rep(old,new):
+        nonlocal out
+        need(out.count(old)==1,'WP2 solver projection anchor');out=out.replace(old,new)
+    rep('def solve_with_exit_witness(m: Model, d: Data):','def solve_with_wp2(m: Model, d: Data):')
+    rep('''  def cond(ctx: _Context) -> jax.Array:
+    improvement = _rescale(m, ctx.prev_cost - ctx.cost)
+    gradient = _rescale(m, math.norm(ctx.grad))
+
+    done = ctx.solver_niter >= m.opt.iterations
+    done |= improvement < m.opt.tolerance
+    done |= gradient < m.opt.tolerance
+
+    return ~done''','''  def cond(carry):
+    ctx, history, status = carry
+    gradient = _rescale(m, math.norm(ctx.grad))
+    need(gradient.dtype==jp.float32,'WP2 gradient scale dtype')
+    return (ctx.solver_niter < 3) & jp.isfinite(gradient) & (gradient >= m.opt.tolerance) & (status <= 1)''')
+    rep('  def body(ctx: _Context) -> _Context:\n    ctx = _linesearch(m, d, ctx)',
+        '  def advance(ctx: _Context) -> _Context:')
+    rep('    return ctx\n\n  # warmstart:', '''    return ctx
+
+  def body(carry):
+    ctx, history, status = carry
+    i=ctx.solver_niter
+    trial, receipt=wp2_linesearch(m,d,ctx)
+    def accepted(c):
+      # Reconstruct context from actual rounded acceleration, not alpha*p.
+      return advance(c.replace(qacc=trial,Ma=support.mul_m(m,d,trial),
+                              Jaref=d.efc_J@trial-d.efc_aref))
+    updated=jax.lax.cond(receipt['status']==1,accepted,
+                         lambda c:c.replace(solver_niter=c.solver_niter+1),ctx)
+    history={**{k:history[k].at[i].set(v) for k,v in receipt.items()},
+             'start':history['start'].at[i].set(ctx.qacc),
+             'grad':history['grad'].at[i].set(ctx.grad),
+             'direction':history['direction'].at[i].set(ctx.search),
+             'result':history['result'].at[i].set(updated.qacc)}
+    status=jp.where(wp2_context_valid(updated),receipt['status'],4).astype(jp.int32)
+    return updated,history,status
+
+  if (m.nv!=35 or d.nefc!=96 or m.opt.iterations!=3 or m.opt.ls_iterations!=5
+      or m.opt.cone!=ConeType.PYRAMIDAL or m.opt.solver!=SolverType.NEWTON
+      or int(m.opt.disableflags)!=16384 or support.is_sparse(m)
+      or not (m.dof_hasfrictionloss.any() or m.tendon_hasfrictionloss.any())
+      or not 0<=d.ne<=d.ne+d.nf<=96):
+    raise ValueError('WP2 outside held R15 model scope; no fallback')
+  # warmstart:''')
+    rep('''  ctx = _Context.create(m, d)
+  initial_ctx = ctx
+  if m.opt.iterations == 1:
+    ctx = body(ctx)
+  else:
+    ctx = jax.lax.while_loop(cond, body, ctx)''','''  ctx = _Context.create(m, d)
+  need(warm.cost.dtype==smth.cost.dtype==jp.float32,'WP2 warmstart cost dtype')
+  ctx=ctx.replace(solver_niter=jp.asarray(0,jp.int32),prev_cost=jp.asarray(ctx.prev_cost,jp.float32))
+  initial_ctx = ctx
+  history={'status':jp.zeros((3,),jp.int32),'count':jp.zeros((3,),jp.int32),
+           'points':jp.zeros((3,6,3),jp.float64),'representable':jp.zeros((3,6),jp.bool_),
+           'trials':jp.zeros((3,6,35),jp.float32),
+           **{k:jp.zeros((3,35),jp.float32) for k in ('start','grad','direction','result')}}
+  status=jp.where(wp2_context_valid(ctx),0,4).astype(jp.int32)
+  ctx,history,status=jax.lax.while_loop(cond,body,(ctx,history,status))''')
+    rep('  gradient = _rescale(m, math.norm(ctx.grad))\n  return d, dict(',
+        '  gradient = _rescale(m, math.norm(ctx.grad))\n  status=jp.where(jp.isfinite(gradient),status,4).astype(jp.int32)\n  return d, dict(')
+    rep('and not (m.opt.disableflags & DisableBit.FRICTIONLOSS),dtype=jp.bool_))',
+        '''and not (m.opt.disableflags & DisableBit.FRICTIONLOSS),dtype=jp.bool_)), dict(
+      history=history,termination=jp.where(status==4,5,jp.where(status==2,3,jp.where(status==3,4,
+          jp.where(gradient<m.opt.tolerance,1,2)))).astype(jp.int32),
+      status=status)''')
+    compile(out,'<WP2 held solver>','exec')
+    return out
+
+
+def bind_wp2_forward(solver,forward,adapter_raw,solver_raw,forward_raw,jax,jp,original_adapter):
+    """Private held forward factory; no import of MJX, global patch or dispatch.
+    Consumer must independently bind model provenance, resources and authority.
+    Scoped x64 must surround trace and execution; unsupported dtype fails closed.
+    """
+    from pathlib import Path
+    from .lf1_r4_solver_exit_witness import project_alpha_adapter
+    from .lf1_r4_r3_held import project_forward
+    need(jax.config.x64_enabled,'WP2 scoped x64 required')
+    need(solver._linesearch is original_adapter and forward.solver is solver
+         and solver.solve.__globals__.get('_linesearch') is original_adapter,'WP2 live baseline binding')
+    for path,raw in ((solver.__file__,solver_raw),(forward.__file__,forward_raw),
+                     (original_adapter.__code__.co_filename,adapter_raw)):
+        need(Path(path).read_bytes()==raw,'WP2 imported source origin')
+    project_alpha_adapter(adapter_raw)  # validate historical adapter pin, never call it
+    def context_valid(ctx):
+        valid=jp.asarray(True)
+        for k in ('qacc','Ma','Jaref','grad','Mgrad','search','efc_force','qfrc_constraint','gauss','cost'):
+            x=getattr(ctx,k)
+            need(x.dtype==jp.float32,'WP2 context FP32 '+k)
+            valid=valid&jp.all(jp.isfinite(x))
+        return valid
+    def search(m,d,ctx):
+        rows=jp.arange(96,dtype=jp.int32)
+        return wp2_search(jax,jp,solver.support.full_m(m,d),d.efc_J,d.efc_aref,d.qfrc_smooth,
+                          d.efc_D,d.efc_frictionloss,rows<d.ne+d.nf,(rows>=d.ne)&(rows<d.ne+d.nf),
+                          ctx.qacc,ctx.grad,ctx.search)
+    scope=dict(vars(solver),need=need,wp2_linesearch=search,wp2_context_valid=context_valid)
+    exec(compile(project_wp2_solver(solver_raw),'<WP2 held solver>','exec'),scope)
+    fs=dict(vars(forward),solve_with_witness=scope['solve_with_wp2'])
+    exec(compile(project_forward(forward_raw),'<WP2 held forward>','exec'),fs)
+    return fs['forward_with_witness']
