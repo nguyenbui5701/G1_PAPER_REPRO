@@ -392,6 +392,27 @@ class R4CandidateTest(unittest.TestCase):
                 record['endpoint_solver']=fixtures[3][0];physical.reset_mock()
                 self.assertFalse(read_wp2_control(record,None,0,0,None,None,None,None)['measurement_valid'])
                 physical.assert_not_called()
+            # Regression at the failure-packet boundary: NumPy byte-order-neutral
+            # dtypes contain the same delimiter as the path/dtype separator.
+            typed=dict(mode=np.array(1,np.int32),stage=np.array(1,np.int32),
+                forwards=np.array(1,np.int32),integrations=np.array(0,np.int32),
+                prefix=(),endpoint={},failed={})
+            for i,dt in enumerate((np.bool_,np.int8,np.uint8,np.int32,np.uint32,np.float32,np.float64)):
+                v=np.array([0,1],dtype=dt)
+                if v.dtype.kind=='f':v[1]=np.nan
+                key=("['solver']" if i%2 else "['data']")+f"['leaf{i}']|"+v.dtype.str
+                typed['failed'][key]=v.view(np.dtype('u'+str(v.dtype.itemsize))) if v.dtype.kind=='f' else v
+            rep=read_wp2_control(typed,None,0,0,None,None,None,None,research_carry='M1')
+            self.assertEqual((rep['failure_leaf_count'],rep['failure_nonfinite_count']),(7,2))
+            self.assertFalse(rep['accepted_control'] or rep['measurement_valid'])
+            key=next(k for k in typed['failed'] if k.endswith('||b1'))
+            for wrong in (key.replace('||b1','|b1'),key.replace('||b1','|not_a_dtype'),key+'|<i4'):
+                bad=copy.deepcopy(typed);bad['failed'][wrong]=bad['failed'].pop(key)
+                with self.assertRaises(ValueError):
+                    read_wp2_control(bad,None,0,0,None,None,None,None,research_carry='M1')
+            bad=copy.deepcopy(typed);bad['failed'][key]=bad['failed'][key].astype(np.uint8)
+            with self.assertRaises(ValueError):
+                read_wp2_control(bad,None,0,0,None,None,None,None,research_carry='M1')
             # Scalar host lifecycle: mock dynamics only, no MJX execution.
             from .lf1_r4_candidate import wp2_control_capture
             from .fullstate import TypedLeafSerializer

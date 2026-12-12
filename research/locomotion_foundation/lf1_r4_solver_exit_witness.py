@@ -629,10 +629,13 @@ def read_wp2_control(record,row,lane,tick,expected_start,model,limits,metadata,*
             paths=set()
             for key,bits in record['failed'].items():
                 need(type(key) is str and '|' in key,'WP2 failure path')
-                path,typestr=key.rsplit('|',1)
+                # NumPy byte-order-neutral dtype.str starts with '|', e.g. '|b1'.
+                # Split at the path separator, not at the dtype's byte-order marker.
+                path,_,typestr=key.partition('|')
                 need(path.startswith(("['solver']", "['data']")) and path not in paths,'WP2 failure identity')
                 paths.add(path)
-                dt=np.dtype(typestr)
+                try:dt=np.dtype(typestr)
+                except (TypeError,ValueError) as exc:raise ValueError('WP2 failure dtype') from exc
                 need(dt.str==typestr and dt.kind in 'biuf' and isinstance(bits,np.ndarray),'WP2 failure dtype')
                 expected=np.dtype('u'+str(dt.itemsize)) if dt.kind=='f' else dt
                 need(bits.dtype==expected,'WP2 failure payload')
