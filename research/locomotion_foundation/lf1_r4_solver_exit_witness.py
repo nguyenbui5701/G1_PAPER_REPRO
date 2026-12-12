@@ -68,7 +68,7 @@ def exit_flags(niter, improvement, gradient, tolerance, *, require_stop=True, it
     return dict(flags=flags,negative_improvement=bool(improvement<0),
         solver_convergence_verified=False,causal_attribution_verified=False)
 
-def read_exit_witness(w, mass, trace, *, require_stop=True, iteration_cap=3):
+def read_exit_witness(w, mass, trace, *, require_stop=True, iteration_cap=3,research_wide=False):
     """Read a single observed solve, independent residuals, exact returned leaves.
 
     Raw +inf prev_cost is legitimate only at the initial context (niter=0).
@@ -79,12 +79,19 @@ def read_exit_witness(w, mass, trace, *, require_stop=True, iteration_cap=3):
         'cost','prev_cost','solver_niter','scaled_improvement','scaled_gradient','tolerance','meaninertia',
         'iteration_cap','improvement_stop','gradient_stop'}
     need(type(w) is dict and set(w)==fields,'exit witness inventory')
-    def arr(x,shape,kind='f'):
+    need(type(research_wide) is bool,'exit research precision mode')
+    dtype=np.float64 if research_wide else np.float32
+    def arr(x,shape,kind='f',float_dtype=None):
         need(isinstance(x,np.ndarray) and x.shape==shape and x.dtype.kind==kind
-             and (kind!='f' or x.dtype==np.float32),'exit array shape/type')
+             and (kind!='f' or x.dtype==(dtype if float_dtype is None else float_dtype)),'exit array shape/type')
         return x
-    def finite(x,shape):
-        x=arr(x,shape);need(np.isfinite(x).all(),'exit finite');return x
+    def finite(x,shape,float_dtype=None):
+        x=arr(x,shape,float_dtype=float_dtype);need(np.isfinite(x).all(),'exit finite');return x
+    def coefficient(x,shape):
+        if research_wide:
+            need(isinstance(x,np.ndarray) and x.dtype in (np.float32,np.float64),'exit coefficient precision')
+            return finite(x,shape,x.dtype)
+        return finite(x,shape)
     v={k:finite(w[k],(35,)).astype(np.float64) for k in
         ('warm_input','initial_qacc','initial_grad','qacc','Ma','grad','qfrc_constraint')}
     f={k:finite(w[k],(96,)).astype(np.float64) for k in ('Jaref','efc_force','efc_D','efc_frictionloss')}
@@ -93,8 +100,10 @@ def read_exit_witness(w, mass, trace, *, require_stop=True, iteration_cap=3):
     for k,shape in (('qacc',(35,)),('qfrc_constraint',(35,)),('efc_force',(96,))):
         need(finite(trace[k],shape).tobytes()==w[k].tobytes(),'same solve '+k)
     n=arr(w['solver_niter'],(),'i').item()
-    for k in ('warm_cost','smooth_cost','initial_cost','cost','scaled_gradient','tolerance','meaninertia'):
+    for k in ('warm_cost','smooth_cost','initial_cost','cost','scaled_gradient'):
         finite(w[k],())
+    for k in ('tolerance','meaninertia'):
+        finite(w[k],(),np.float32)
     prev=arr(w['prev_cost'],()).item(); imp=arr(w['scaled_improvement'],()).item()
     need(np.isfinite(prev) or (n==0 and np.isposinf(prev)),'previous cost')
     need(w['meaninertia'].item()>0,'inertia scale')
@@ -102,13 +111,13 @@ def read_exit_witness(w, mass, trace, *, require_stop=True, iteration_cap=3):
     for k,expected in result['flags'].items():
         need(arr(w[k],(),'b').item() is expected,'exit predicate '+k)
     warm=bool(w['warm_cost']<w['smooth_cost'])
-    initial=w['warm_input'] if warm else finite(trace['qacc_smooth'],(35,))
+    initial=w['warm_input'] if warm else coefficient(trace['qacc_smooth'],(35,)).astype(dtype)
     need(initial.tobytes()==w['initial_qacc'].tobytes(),'warmstart selection')
-    m=finite(mass,(35,35)).astype(np.float64)
+    m=coefficient(mass,(35,35)).astype(np.float64)
     need(np.array_equal(m,m.T),'mass symmetry')
-    fs=finite(trace['qfrc_smooth'],(35,)).astype(np.float64)
-    jac=finite(trace['efc_J'],(96,35)).astype(np.float64)
-    aref=finite(trace['efc_aref'],(96,)).astype(np.float64)
+    fs=coefficient(trace['qfrc_smooth'],(35,)).astype(np.float64)
+    jac=coefficient(trace['efc_J'],(96,35)).astype(np.float64)
+    aref=coefficient(trace['efc_aref'],(96,)).astype(np.float64)
     peak=lambda x:float(np.max(np.abs(x)))
     force_gradient=m@v['qacc']-fs-v['qfrc_constraint']
     scale=w['meaninertia'].item()*35
@@ -143,10 +152,12 @@ def project_reference_solve(raw):
     return out
 
 
-def reference_problem(mass, trace, witness, metadata):
-    """Frozen FP32 inputs; scoped pyramidal convex objective, no simulator."""
+def reference_problem(mass, trace, witness, metadata,*,research_wide=False):
+    """Frozen inputs; explicit held wide coefficients, scoped convex objective."""
+    need(type(research_wide) is bool,'reference research precision mode')
+    dtypes=(np.float32,np.float64) if research_wide else (np.float32,)
     def f(a,shape):
-        need(isinstance(a,np.ndarray) and a.dtype==np.float32 and a.shape==shape
+        need(isinstance(a,np.ndarray) and a.dtype in dtypes and a.shape==shape
              and np.isfinite(a).all(),'reference input')
         return a.astype(np.float64)
     need(type(metadata) is dict and set(metadata)=={'ne','nf','cone','friction_enabled'},'reference metadata')
@@ -503,7 +514,7 @@ def read_wp2_search(p,start,gradient,direction,result,receipt,*,research_wide=Fa
         scientific_acceptance=False,runtime_authorized=False)
 
 
-def read_wp2_solve(raw,mass,trace,*,research_cap=3):
+def read_wp2_solve(raw,mass,trace,*,research_cap=3,research_wide=False):
     """Read candidate attempts and accepted Newton updates separately.
 
     Reuse common exit/FP64 reference checks; never apply historical R3
@@ -511,6 +522,8 @@ def read_wp2_solve(raw,mass,trace,*,research_cap=3):
     """
     from .lf1_r4_r3_held import unpack_exit
     need(type(research_cap) is int and research_cap in (3,12),'WP2 reader research budget')
+    need(type(research_wide) is bool,'WP2 solve reader precision mode')
+    dtype=np.float64 if research_wide else np.float32
     need(type(raw) is dict and set(raw)=={'exit','metadata','history'},'WP2 solve inventory')
     c=raw['history']
     need(type(c) is dict and set(c)=={'history','termination','status','attempts'},'WP2 candidate inventory')
@@ -522,14 +535,14 @@ def read_wp2_solve(raw,mass,trace,*,research_cap=3):
     if term==5 or status==4:
         need(term==5 and status==4,'WP2 invalid termination')
         return dict(measurement_valid=False,decision_agreement=False,scientific_acceptance=False,runtime_authorized=False)
-    ex=unpack_exit(raw['exit'])
-    observed=read_exit_witness(ex,mass,trace,require_stop=False,iteration_cap=research_cap)
-    p=reference_problem(mass,trace,ex,raw['metadata'])
+    ex=unpack_exit(raw['exit'],research_wide=research_wide)
+    observed=read_exit_witness(ex,mass,trace,require_stop=False,iteration_cap=research_cap,research_wide=research_wide)
+    p=reference_problem(mass,trace,ex,raw['metadata'],research_wide=research_wide)
     n=observed['solver_niter'];h=c['history']
     schema={'status':((research_cap,),np.int32),'count':((research_cap,),np.int32),'points':((research_cap,6,3),np.float64),
-            'representable':((research_cap,6),np.bool_),'trials':((research_cap,6,35),np.float32),
-            'scaled_gradient':((research_cap,),np.float32),'post_Jaref':((research_cap,96),np.float32),
-            **{k:((research_cap,35),np.float32) for k in ('start','grad','direction','result','post_Ma','post_grad')}}
+            'representable':((research_cap,6),np.bool_),'trials':((research_cap,6,35),dtype),
+            'scaled_gradient':((research_cap,),dtype),'post_Jaref':((research_cap,96),dtype),
+            **{k:((research_cap,35),dtype) for k in ('start','grad','direction','result','post_Ma','post_grad')}}
     need(type(h) is dict and set(h)==set(schema),'WP2 solve history inventory')
     for k,(shape,dt) in schema.items():
         x=arr(h[k],shape,dt)
@@ -548,7 +561,7 @@ def read_wp2_solve(raw,mass,trace,*,research_cap=3):
         metric=float(h['scaled_gradient'][i]);need(metric>=tol,'WP2 unreachable attempt')
         receipt={k:np.asarray(h[k][i]) for k in ('status','count','points','representable','trials')}
         b=h['result'][i]
-        report=read_wp2_search(p,a,g,h['direction'][i],b,receipt)
+        report=read_wp2_search(p,a,g,h['direction'][i],b,receipt,research_wide=research_wide)
         v=b.astype(np.float64)
         peak=lambda x:float(np.max(np.abs(x)))
         report.update(pre_gradient_metric_error=abs(metric-float(np.linalg.norm(g.astype(np.float64)))/scale),

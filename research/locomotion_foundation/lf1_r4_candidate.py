@@ -314,12 +314,13 @@ def wp2_search(jax,jp,mass,jac,aref,fs,d,fl,bilateral,friction,a,g,p,*,research_
     return selected,dict(status=status,count=count,points=trace,representable=moved,trials=trials)
 
 
-def project_wp2_solver(raw, *, research_cap=3):
+def project_wp2_solver(raw, *, research_cap=3, research_wide=False):
     """Reuse the pinned WP1 projection. Cap12 is frozen-input research only.
 
-    The held forward factory below always uses cap3; no runtime budget grant.
+    Wide context is explicit held research, not a physical carry or runtime grant.
     """
     need(type(research_cap) is int and research_cap in (3,12),'WP2 research budget')
+    need(type(research_wide) is bool,'WP2 solver research precision mode')
     from .lf1_r4_solver_exit_witness import project_reference_solve
     out=project_reference_solve(raw)
     def rep(old,new):
@@ -403,11 +404,36 @@ def project_wp2_solver(raw, *, research_cap=3):
         rep('m.opt.iterations!=3','m.opt.iterations!=12')
         need(out.count('jp.zeros((3,')==8,'WP2 history capacity anchors')
         out=out.replace('jp.zeros((3,','jp.zeros((12,')
+    if research_wide:
+        # Widen local inputs before the pinned Context creates its Hessian,
+        # cost and gradient. Retain the input Data outside this solve.
+        rep('  # warmstart:', '''  source_data=d
+  solve_fields=('qM','efc_J','efc_aref','qfrc_smooth','efc_D',
+                'efc_frictionloss','qacc','qacc_smooth','qacc_warmstart',
+                'efc_force','qfrc_constraint')
+  for k in solve_fields:
+    need(getattr(d,k).dtype in (jp.float32,jp.float64),'WP2 source precision '+k)
+  d=d.replace(**{k:getattr(d,k).astype(jp.float64) for k in solve_fields})
+  # warmstart:''')
+        rep("need(gradient.dtype==jp.float32,'WP2 gradient scale dtype')",
+            "need(gradient.dtype==jp.float64,'WP2 gradient scale dtype')")
+        rep("need(warm.cost.dtype==smth.cost.dtype==jp.float32,'WP2 warmstart cost dtype')",
+            "need(warm.cost.dtype==smth.cost.dtype==jp.float64,'WP2 warmstart cost dtype')")
+        rep('prev_cost=jp.asarray(ctx.prev_cost,jp.float32)',
+            'prev_cost=jp.asarray(ctx.prev_cost,jp.float64)')
+        for suffix in ('6,35','96','35'):
+            rep(f'jp.zeros(({research_cap},{suffix}),jp.float32)',
+                f'jp.zeros(({research_cap},{suffix}),jp.float64)')
+        rep(f"'scaled_gradient':jp.zeros(({research_cap},),jp.float32)",
+            f"'scaled_gradient':jp.zeros(({research_cap},),jp.float64)")
+        rep('  return d, dict(','''  returned=source_data.replace(qacc=d.qacc,qacc_warmstart=d.qacc_warmstart,
+      efc_force=d.efc_force,qfrc_constraint=d.qfrc_constraint)
+  return returned, dict(''')
     compile(out,'<WP2 held solver>','exec')
     return out
 
 
-def bind_wp2_forward(solver,forward,adapter_raw,solver_raw,forward_raw,jax,jp,original_adapter):
+def bind_wp2_forward(solver,forward,adapter_raw,solver_raw,forward_raw,jax,jp,original_adapter,*,research_wide=False,research_cap=3):
     """Private held forward factory; no import of MJX, global patch or dispatch.
     Consumer must independently bind model provenance, resources and authority.
     Scoped x64 must surround trace and execution; unsupported dtype fails closed.
@@ -422,11 +448,15 @@ def bind_wp2_forward(solver,forward,adapter_raw,solver_raw,forward_raw,jax,jp,or
                      (original_adapter.__code__.co_filename,adapter_raw)):
         need(Path(path).read_bytes()==raw,'WP2 imported source origin')
     project_alpha_adapter(adapter_raw)  # validate historical adapter pin, never call it
+    need(type(research_wide) is bool,'WP2 forward research precision mode')
+    need(type(research_cap) is int and (research_cap==3 or (research_wide and research_cap==12)),
+         'WP2 forward research budget')
+    dtype=jp.float64 if research_wide else jp.float32
     def context_valid(ctx):
         valid=jp.asarray(True)
         for k in ('qacc','Ma','Jaref','grad','Mgrad','search','efc_force','qfrc_constraint','gauss','cost'):
             x=getattr(ctx,k)
-            need(x.dtype==jp.float32,'WP2 context FP32 '+k)
+            need(x.dtype==dtype,'WP2 context FP32 '+k if not research_wide else 'WP2 context FP64 '+k)
             valid=valid&jp.all(jp.isfinite(x))
         return valid
     def args(m,d,ctx):
@@ -435,15 +465,15 @@ def bind_wp2_forward(solver,forward,adapter_raw,solver_raw,forward_raw,jax,jp,or
                 d.efc_D,d.efc_frictionloss,rows<d.ne+d.nf,(rows>=d.ne)&(rows<d.ne+d.nf),
                 ctx.qacc,ctx.grad,ctx.search)
     def initial_valid(m,d,ctx,warm,smth):
-        return (_wp2_input_valid(jax,jp,*args(m,d,ctx))&jp.all(jp.isfinite(d.qacc_warmstart))
+        return (_wp2_input_valid(jax,jp,*args(m,d,ctx),research_wide=research_wide)&jp.all(jp.isfinite(d.qacc_warmstart))
                 &jp.all(jp.isfinite(d.qacc_smooth))&jp.isfinite(warm.cost)&jp.isfinite(smth.cost)
                 &jp.isfinite(m.opt.tolerance)&(m.opt.tolerance>0)
                 &jp.isfinite(m.stat.meaninertia)&(m.stat.meaninertia>0))
     def search(m,d,ctx):
-        return wp2_search(jax,jp,*args(m,d,ctx))
+        return wp2_search(jax,jp,*args(m,d,ctx),research_wide=research_wide)
     scope=dict(vars(solver),need=need,wp2_linesearch=search,wp2_context_valid=context_valid,
                wp2_initial_valid=initial_valid)
-    exec(compile(project_wp2_solver(solver_raw),'<WP2 held solver>','exec'),scope)
+    exec(compile(project_wp2_solver(solver_raw,research_cap=research_cap,research_wide=research_wide),'<WP2 held solver>','exec'),scope)
     fs=dict(vars(forward),solve_with_witness=scope['solve_with_wp2'])
     exec(compile(project_forward(forward_raw),'<WP2 held forward>','exec'),fs)
     return fs['forward_with_witness']

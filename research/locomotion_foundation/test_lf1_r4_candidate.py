@@ -342,6 +342,32 @@ class R4CandidateTest(unittest.TestCase):
                 with self.assertRaises(ValueError):read_wp2_solve(packet,mass,trace)
                 for k,v in fixtures[0][0]['history']['history'].items():
                     np.testing.assert_array_equal(packet['history']['history'][k][:3],v)
+                # Wide context on the exact pinned Newton implementation,
+                # not a second solver or simulator rollout.
+                wide_forward=bind_wp2_forward(solver,forward,Path(model_binding.__file__).read_bytes(),
+                    raw,Path(forward.__file__).read_bytes(),jax,j,historical,research_wide=True,research_cap=12)
+                wide_solve=wide_forward.__globals__['solve_with_witness']
+                wide_fn=jax.jit(lambda d:wide_solve(research_model,d))
+                for i in (0,1):
+                    source=cases[i][0]
+                    out,ex,meta,history=wide_fn(source)
+                    for k in ('qacc','qacc_warmstart','efc_force','qfrc_constraint'):
+                        self.assertEqual(getattr(out,k).dtype,j.float64)
+                    for k in ('qM','qacc_smooth','qfrc_smooth','efc_J','efc_aref','efc_D','efc_frictionloss'):
+                        self.assertEqual(getattr(out,k).dtype,j.float32)
+                        np.testing.assert_array_equal(getattr(out,k),getattr(source,k))
+                    packet=jax.tree_util.tree_map(np.asarray,dict(exit=pack_exit(j,ex),metadata=meta,history=history))
+                    trace={k:np.asarray(getattr(out,k)) for k in ('qacc','qacc_smooth','qfrc_smooth','qfrc_constraint','efc_force','efc_J','efc_aref')}
+                    mass=np.asarray(source.qM)
+                    review=read_wp2_solve(packet,mass,trace,research_cap=12,research_wide=True)
+                    self.assertTrue(review['measurement_valid'] and review['decision_agreement'])
+                    self.assertEqual((review['termination'],review['accepted_steps']),(1,1-i))
+                    self.assertFalse(review['runtime_authorized'] or review['scientific_acceptance'])
+                    self.assertEqual(packet['history']['history']['trials'].dtype,np.float64)
+                    with self.assertRaises(ValueError):read_wp2_solve(packet,mass,trace,research_cap=12)
+                    bad=copy.deepcopy(packet)
+                    bad['history']['history']['trials']=bad['history']['history']['trials'].astype(np.float32)
+                    with self.assertRaises(ValueError):read_wp2_solve(bad,mass,trace,research_cap=12,research_wide=True)
                 # Cap12 must not be accepted by the ordinary cap3 projection.
                 with self.assertRaisesRegex(ValueError,'outside held R15 model scope'):
                     private(research_model,cases[0][0])

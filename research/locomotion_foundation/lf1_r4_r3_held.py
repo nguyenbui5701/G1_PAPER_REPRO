@@ -209,18 +209,20 @@ def pack_exit(jp,exit):
     return out
 
 
-def unpack_exit(raw):
+def unpack_exit(raw,*,research_wide=False):
+    need(type(research_wide) is bool,'exit sentinel precision mode')
+    dtype=np.float64 if research_wide else np.float32
     out=dict(raw)
     n=out['solver_niter'].item()
     for k in ('prev_cost','scaled_improvement'):
         flag=out.pop(k+'_initial_inf')
         need(isinstance(flag,np.ndarray) and flag.shape==() and flag.dtype==np.bool_,'R3 sentinel flag')
         v=out[k]
-        need(isinstance(v,np.ndarray) and v.shape==() and v.dtype==np.float32 and np.isfinite(v),'R3 sentinel value')
+        need(isinstance(v,np.ndarray) and v.shape==() and v.dtype==dtype and np.isfinite(v),'R3 sentinel value')
         need(bool(flag)==(n==0),'R3 sentinel chronology')
         if flag:
-            need(v.tobytes()==np.float32(0.).tobytes(),'R3 sentinel payload')
-            out[k]=np.array(np.inf,np.float32)
+            need(v.tobytes()==dtype(0.).tobytes(),'R3 sentinel payload')
+            out[k]=np.array(np.inf,dtype)
     return out
 
 
