@@ -728,7 +728,10 @@ def wp2_control_capture(jax,jp,forward,euler,full_m,sample,contact_sample,model,
         def same_state(k):
             x,y=(np.asarray(jax.device_get(getattr(z,k))) for z in (data,solved))
             return x.dtype==y.dtype and x.shape==y.shape and x.tobytes()==y.tobytes()
-        ok=(all(same_state(k) for k in ('qpos','qvel')) and bool(jp.all(h['termination']==1)) and bool(jp.all((h['status']==0)|(h['status']==1)))
+        exact_model_scale=True
+        if getattr(model,'nq',None)==36:
+            exact_model_scale=bool(jp.all(ex['tolerance']==model.opt.tolerance)) and bool(jp.all(ex['meaninertia']==model.stat.meaninertia))
+        ok=(exact_model_scale and all(same_state(k) for k in ('qpos','qvel')) and bool(jp.all(h['termination']==1)) and bool(jp.all((h['status']==0)|(h['status']==1)))
             and bool(jp.all(ex['gradient_stop'])) and bool(jp.all(jp.isfinite(ex['scaled_gradient'])))
             and bool(jp.all(ex['scaled_gradient']<ex['tolerance'])) and valid_tree(solved)
             and bool(jp.array_equal(solved.qacc,solved.qacc_warmstart))
@@ -920,8 +923,8 @@ def bind_wp2_model(api, root, inputs, r3_raw, *, research_cap=3):
     """Held binding for an already-constructed exact R15 API; no dispatch.
 
     Reuse existing model-copy, binding-record and dependency verifiers. The
-    Original model is verified first. Cap12 is an abstract-only proposal;
-    its numerical execution still requires a distinct approved contract.
+    Original model is verified first. Cap12 numeric dispatch is available
+    only through the separately admitted, claimed WP2 worker closure.
     This factory performs no make_data, reset, forward or integration.
     """
     from pathlib import Path
@@ -1120,12 +1123,23 @@ def wp2_native_seal(root,prior_zip,cpu_out,cpu_identity,r3_archive,r15_archive=N
         return str(p)
     r3_archive=archive(r3_archive);r15_archive=None if r15_archive is None else archive(r15_archive)
     prior=read_wp2_cpu_evidence(read_packet(prior_zip,dict(bytes=31364,sha256=WP2_CPU_EVIDENCE_SHA),31364))
-    review=review_wp2_current_cpu(root,cpu_out,cpu_identity,prior)
+    review=review_wp2_current_cpu(root,cpu_out,cpu_identity,prior,r3_archive,r15_archive)
     p=review['plan']
     need(nq.git(root,'rev-parse',p['source']+'^{tree}').decode().strip()==p['tree'],'WP2 seal source')
+    raw=nq.git(root,'show',p['source']+':'+nq.CONTRACT)
+    need(nq.sha(raw)==p['contract_sha256'],'WP2 seal frozen limits')
+    lim=nq.validate_contract(nq.exact_json(raw))['limits']
+    acceptance=dict(scope='DIAGNOSTIC_ONLY',state_identity='BYTE_EXACT',
+        solver_tolerance='EXACT_R15_DEVICE_MODEL_OPTION',
+        independent_gradient='STRICT_LT_FROZEN_SOLVER_TOLERANCE',
+        independent_returned_balance='STRICT_LT_FROZEN_SOLVER_TOLERANCE',
+        euler_abs=lim['euler_abs'],force_abs=lim['force_abs'],range_abs=lim['range_abs'],
+        quaternion_norm_error=lim['reset_quat_error'],quaternion_scope='PROPOSED_ALL_POST_EULER',
+        strict_physical_excess=0,forbidden_contacts=0,matched_contact_identity=True,
+        failure_policy='GLOBAL_STOP_NO_RETRY',mode_preference='M1_ONLY_IF_BOTH_MATCHED_PASS')
     return dict(schema='LF1_WP2_NATIVE_STATIC_SEAL_1',prior_zip=prior_zip,
         prior_zip_sha256=WP2_CPU_EVIDENCE_SHA,cpu_out=cpu_out,cpu_identity=cpu_identity,
-        r3_archive=r3_archive,r15_archive=r15_archive,review=review,
+        r3_archive=r3_archive,r15_archive=r15_archive,review=review,acceptance=acceptance,
         scope='MATCHED_CANONICAL_TEMPLATE_RECONSTRUCTION',
         historical_fullstate_restored=False,native_authorized=False)
 
@@ -1138,8 +1152,14 @@ def wp2_native_grant(seal_commit,seal):
          and seal['native_authorized'] is False and seal['scope']=='MATCHED_CANONICAL_TEMPLATE_RECONSTRUCTION',
          'WP2 prospective Owner scope')
     p=seal['review']['plan']
+    need(sha(canon(p))==seal['review']['plan_sha256'] and
+         p['research_cap']==12 and p['host_controls']==8 and p['lane_controls']==12 and
+         p['host_forwards']==88 and p['lane_forwards']==132 and p['host_integrations']==80 and
+         p['lane_integrations']==120 and p['solver_attempts']==1584 and p['positive_trials']==9504,
+         'WP2 prospective numerical budget')
     return dict(schema='LF1_WP2_NATIVE_OWNER_ONCE_1',seal_commit=seal_commit,
         seal_sha256=sha(canon(seal)),plan_sha256=seal['review']['plan_sha256'],
+        acceptance_sha256=sha(canon(seal['acceptance'])),
         scope=seal['scope'],research_cap=12,host_controls=8,lane_controls=12,
         host_forwards=88,lane_forwards=132,host_integrations=80,lane_integrations=120,
         solver_attempts=1584,positive_trials=9504,model_constructions=1,templates=1,
@@ -1372,6 +1392,19 @@ def wp2_retained_r3(root,r3_archive):
     return raw,evidence,extra
 
 
+def wp2_cpu_argv(root,r3_archive,r15_archive,kwargs):
+    """Canonical CPU child command, reused for exact dispatch verification."""
+    import sys
+    from pathlib import Path
+    from .lf1_r4_diagnostic_binding import canon
+    args=[str(Path(root).resolve()),str(Path(r3_archive).absolute()),
+          '' if r15_archive is None else str(Path(r15_archive).absolute())]
+    code=("from research.locomotion_foundation.lf1_r4_candidate import wp2_final_static;"
+          "import sys,json; a=sys.argv[1:]; kw=dict(r15_archive=a[2] or None);"
+          "kw.update(json.loads(a[3])); wp2_final_static(a[0],a[1],**kw)")
+    return [sys.executable,'-B','-c',code,*args,canon(kwargs).decode()]
+
+
 def wp2_final_static(root, r3_archive, *, r15_archive=None, abstract_log=None, abstract_out=None, abstract_log_identity=None, integrated_out=None):
     """Integrated CPU host admission or exact-source abstract model preflight.
 
@@ -1410,11 +1443,6 @@ def wp2_final_static(root, r3_archive, *, r15_archive=None, abstract_log=None, a
         out=Path(integrated_out).absolute()
         need(out==out.resolve() and not out.is_relative_to(root),'WP2 external integrated evidence')
         out=_exclusive_directory(out)
-        args=[str(root),str(Path(r3_archive).absolute()),
-              '' if r15_archive is None else str(Path(r15_archive).absolute())]
-        code=("from research.locomotion_foundation.lf1_r4_candidate import wp2_final_static;"
-              "import sys,json; a=sys.argv[1:]; kw=dict(r15_archive=a[2] or None);"
-              "kw.update(json.loads(a[3])); wp2_final_static(a[0],a[1],**kw)")
         reports=[]
         for stage in ('static','abstract'):
             kwargs={}
@@ -1423,7 +1451,7 @@ def wp2_final_static(root, r3_archive, *, r15_archive=None, abstract_log=None, a
                 identity=reports[0]['artifacts']['worker.log']
                 kwargs=dict(abstract_log=str(path),abstract_log_identity=identity,
                             abstract_out=str(_exclusive_directory(out/'model')))
-            argv=[sys.executable,'-B','-c',code,*args,canon(kwargs).decode()]
+            argv=wp2_cpu_argv(root,r3_archive,r15_archive,kwargs)
             child=_run_monitored_child(_exclusive_directory(out/stage),argv,cwd=root,
                 environ=dict(os.environ),sample=lambda:dict(free_bytes=shutil.disk_usage(out).free,
                     cpu_only=True),deadline_seconds=3600,interval_seconds=2,log_cap=16777216)

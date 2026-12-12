@@ -817,7 +817,7 @@ def read_wp2_cpu_evidence(raw):
          native_authorized=False,scientific_acceptance=False)
 
 
-def review_wp2_current_cpu(root,out,expected,prior):
+def review_wp2_current_cpu(root,out,expected,prior,r3_archive,r15_archive=None):
     """Independent review of current integrated CPU directory, before seal.
     A reviewed immutable receipt identity is mandatory; no producer PASS flag
     alone, and no relabeling the previous exact CPU archive."""
@@ -825,6 +825,8 @@ def review_wp2_current_cpu(root,out,expected,prior):
     from pathlib import Path
     from .lf1_p1_chain import directory,read_packet
     from .lf1_p1_transaction import gradient_test_inventory
+    from .lf1_r4_candidate import wp2_cpu_argv
+    from .lf1_r3_archive import regular
     from . import native_qualification as nq
     root=Path(root).resolve();out=directory(Path(out))
     need(out==out.resolve() and not out.is_relative_to(root),'WP2 external current CPU evidence')
@@ -840,11 +842,26 @@ def review_wp2_current_cpu(root,out,expected,prior):
     need(set(integrated)=={'static','abstract','native_authorized','production_authorized','scientific_acceptance'}
          and all(integrated[k] is False for k in ('native_authorized','production_authorized','scientific_acceptance')),
          'WP2 current CPU authority')
-    logs={}
+    logs={};dispatch_digests={};supervisor=None
+    need({x.name for x in out.iterdir()}=={'static','abstract','model','integrated.json'},
+         'WP2 current CPU outer inventory')
+    directory(out/'model')
     for stage in ('static','abstract'):
         child=integrated[stage];slot=directory(out/stage)
         need({x.name for x in slot.iterdir()}=={'dispatch.json','worker.log','resource.jsonl','child_result.json'},
              'WP2 current CPU monitor inventory')
+        kwargs={} if stage=='static' else dict(abstract_log=str(out/'static'/'worker.log'),
+            abstract_log_identity=integrated['static']['artifacts']['worker.log'],abstract_out=str(out/'model'))
+        argv=wp2_cpu_argv(root,r3_archive,r15_archive,kwargs)
+        with regular(slot/'dispatch.json') as (f,st):
+            need(0<st.st_size<=4096,'WP2 current CPU dispatch bound')
+            dispatch=f.read(4097);need(len(dispatch)==st.st_size,'WP2 current CPU dispatch length')
+        row=parse(dispatch)
+        pid=row['supervisor_pid']
+        need(type(pid) is int and pid>1 and (supervisor is None or supervisor==pid)
+             and row==dict(schema='LF1_HELD_CHILD_1',supervisor_pid=pid,
+                           argv_sha256=sha(canon(argv)),runtime_authorized=False),'WP2 current CPU dispatch identity')
+        supervisor=pid;dispatch_digests[stage]=sha(dispatch)
         child_raw=canon(child)
         need(read_packet(slot/'child_result.json',dict(bytes=len(child_raw),sha256=sha(child_raw)),4096)==child_raw
              and child['status']=='CHILD_EXIT_ZERO' and child['worker_rc']==0 and child['group_quiescent'] is True
@@ -904,6 +921,7 @@ def review_wp2_current_cpu(root,out,expected,prior):
     need(set(modes)=={'M1','M2'},'WP2 current CPU mode inventory')
     return dict(plan=p,plan_sha256=plan_sha,seed_receipt_sha256=seed,tests=count,
                 interfaces=8,binding_sha256=final['binding_sha256'],modes=modes,integrated=expected,
+                dispatch_sha256=dispatch_digests,
                 static_log_sha256=sha(logs['static']),abstract_log_sha256=sha(logs['abstract']),
                 historical_fullstate_restored=False,native_authorized=False,scientific_acceptance=False)
 
@@ -969,17 +987,30 @@ def reconcile_wp2_packet(raw,operations,inputs,limits,metadata,control_index):
         need(len(rows)==1,'WP2 archived row inventory')
         reports.append(read_wp2_control(record,rows[0],lane,0,start,inputs['model'],limits,metadata,
                       research_carry=mode,research_cap=12,research_lane=i if batch else None))
+    # The tolerance is an immutable device model option, not a parameter
+    # that a packet is allowed to choose to satisfy its own gradient gate.
+    frozen=np.asarray(inputs['identity']['model_copy']['options']['tolerance'],np.float32)
+    need(frozen.shape==() and np.isfinite(frozen) and frozen>0,'WP2 frozen model solver tolerance')
+    def tolerance(x):
+        need(isinstance(x,np.ndarray) and x.dtype==np.float32 and
+             x.shape==((len(lanes),) if batch else ()) and np.all(x==frozen),
+             'WP2 packet frozen solver tolerance')
     # Check each forward against its durable END; totals alone can hide
     # swapped solve receipts. Failed packets carry the last solver bits.
     counts=[]
     for item in record['prefix']:
+        tolerance(item['solver']['exit']['tolerance'])
         h=item['solver']['history']
         counts.append(dict(attempts=int(np.sum(h['attempts'])),positive_trials=int(np.sum(h['history']['count']))))
     if int(record['stage'])==0:
+        tolerance(record['endpoint']['solver']['exit']['tolerance'])
         h=record['endpoint']['solver']['history']
         counts.append(dict(attempts=int(np.sum(h['attempts'])),positive_trials=int(np.sum(h['history']['count']))))
     else:
         failed=record['failed']
+        tol=failed["['solver']['exit']['tolerance']|<f4"]
+        need(tol.dtype==np.uint32,'WP2 failed tolerance bits')
+        tolerance(tol.view(np.float32))
         x=failed["['solver']['history']['attempts']|<i4"]
         y=failed["['solver']['history']['history']['count']|<i4"]
         need(x.dtype==y.dtype==np.int32,'WP2 failed operation count dtype')
