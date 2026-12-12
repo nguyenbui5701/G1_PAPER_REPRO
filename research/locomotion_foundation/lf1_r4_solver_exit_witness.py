@@ -633,7 +633,7 @@ def read_wp2_control(record,row,lane,tick,expected_start,model,limits,metadata,*
             return x
         def same(a,b):return a.dtype==b.dtype and a.shape==b.shape and a.tobytes()==b.tobytes()
         prev={k:arr(expected_start[k],(36 if k=='qpos' else 35,),dtype) for k in ('qpos','qvel')}
-        reports=[];residual=[];position_residual=[];quat_norm_error=[]
+        reports=[];residual=[];position_residual=[];quat_norm_error=[];quat_residual=[]
         dt=float(np.float32(.002));target=None
         for item in prefix:
             need(type(item) is dict and set(item)=={'physics','solver'},'WP2 carry row')
@@ -655,7 +655,19 @@ def read_wp2_control(record,row,lane,tick,expected_start,model,limits,metadata,*
             observed_q=np.concatenate((prev['qpos'][:3],prev['qpos'][7:]))
             residual.append(float(np.max(np.abs(prev['qvel'].astype(np.float64)-v.astype(dtype).astype(np.float64)))))
             position_residual.append(float(np.max(np.abs(observed_q.astype(np.float64)-expected_q.astype(dtype).astype(np.float64)))))
-            quat_norm_error.append(abs(float(np.linalg.norm(prev['qpos'][3:7].astype(np.float64)))-1.))
+            # Independent quaternion exponential, scalar-first Hamilton product.
+            # R15 topology: one free joint then 29 hinge joints. No sign waiver.
+            omega=v[3:6];theta=dt*float(np.linalg.norm(omega))
+            half=theta/2
+            rotation=np.concatenate(([np.cos(half)],.5*dt*np.sinc(half/np.pi)*omega))
+            scalar=q[3];vector=q[4:7]
+            quat=np.concatenate(([scalar*rotation[0]-float(vector@rotation[1:])],
+                scalar*rotation[1:]+rotation[0]*vector+np.cross(vector,rotation[1:])))
+            norm=float(np.linalg.norm(quat));need(np.isfinite(norm) and norm>0,'WP2 quaternion reference')
+            expected_quat=(quat/norm).astype(dtype)
+            actual_quat=prev['qpos'][3:7].astype(np.float64)
+            quat_residual.append(float(np.max(np.abs(actual_quat-expected_quat.astype(np.float64)))))
+            quat_norm_error.append(abs(float(np.linalg.norm(actual_quat))-1.))
         end=record['endpoint']
         need(type(end) is dict and set(end)=={'solver','mass','trace','qpos','qvel','physical'},'WP2 endpoint inventory')
         endpoint_delta={}
@@ -670,8 +682,9 @@ def read_wp2_control(record,row,lane,tick,expected_start,model,limits,metadata,*
             operation_complete=True,accepted_control=False,
             solver_reports=reports,velocity_rounding_residual_max=max(residual),
             translational_joint_rounding_residual_max=max(position_residual),quaternion_norm_error_max=max(quat_norm_error),
+            quaternion_rounding_residual_max=max(quat_residual),
             endpoint_view_difference=endpoint_delta,completed_forwards=nf,completed_integrations=ni,
-            physical_safety_qualified=False,full_quaternion_reference_verified=False,
+            physical_safety_qualified=False,quaternion_reference_evaluated=True,full_quaternion_reference_verified=False,
             scientific_acceptance=False,runtime_authorized=False,production_authorized=False)
     need(type(record) is dict and set(record)=={'physics','solver','endpoint_solver','endpoint_mass','endpoint_trace'},'WP2 control inventory')
     def at(x,i):

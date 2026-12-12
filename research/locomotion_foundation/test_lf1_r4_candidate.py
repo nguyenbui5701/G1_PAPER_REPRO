@@ -411,7 +411,7 @@ class R4CandidateTest(unittest.TestCase):
                     calls=[0,0]
                     def f(m,d):
                         calls[0]+=1;ok=calls[0]!=bf
-                        a=j.ones(35,j.float64).at[3:6].set(0.)
+                        a=j.ones(35,j.float64)
                         return d.replace(qacc=a,qacc_warmstart=a),dict(
                             solver_niter=j.asarray(1,j.int32),prev_cost=j.asarray(1.,j.float64),
                             scaled_improvement=j.asarray(1.,j.float64),gradient_stop=j.asarray(ok),
@@ -422,6 +422,7 @@ class R4CandidateTest(unittest.TestCase):
                         self.assertEqual(d.qpos.dtype,j.float64);self.assertEqual(d.qvel.dtype,j.float64)
                         v=d.qvel+d.qacc*m.opt.timestep
                         q=d.qpos.at[:3].add(v[:3]*m.opt.timestep).at[7:].add(v[6:]*m.opt.timestep)
+                        q=q.at[3:7].set(solver.math.quat_integrate(d.qpos[3:7],v[3:6],m.opt.timestep))
                         if calls[1]==be:q=q.at[0].set(j.nan)
                         return d.replace(qpos=q,qvel=v)
                     out,packet=wp2_control_capture(jax,j,f,e,lambda m,d:d.qM,
@@ -444,6 +445,8 @@ class R4CandidateTest(unittest.TestCase):
                             report=read_wp2_control(host,None,0,0,start,None,None,None,research_carry=mode)
                             self.assertTrue(report['measurement_valid'] and report['frozen_gradient_comparison'])
                             self.assertFalse(report['accepted_control'] or report['physical_safety_qualified'])
+                            self.assertTrue(report['quaternion_reference_evaluated'])
+                            self.assertTrue(np.isfinite(report['quaternion_rounding_residual_max']))
                         serializer=TypedLeafSerializer(jax,np,4*1024*1024)
                         raw=serializer.to_bytes(out);restored=serializer.from_bytes(out,raw)
                         for x,y in zip(jax.tree_util.tree_leaves(out),jax.tree_util.tree_leaves(restored)):
