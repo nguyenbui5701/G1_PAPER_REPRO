@@ -392,5 +392,64 @@ class R4CandidateTest(unittest.TestCase):
                 record['endpoint_solver']=fixtures[3][0];physical.reset_mock()
                 self.assertFalse(read_wp2_control(record,None,0,0,None,None,None,None)['measurement_valid'])
                 physical.assert_not_called()
+            # Scalar host lifecycle: mock dynamics only, no MJX execution.
+            from .lf1_r4_candidate import wp2_control_capture
+            from .fullstate import TypedLeafSerializer
+            class Carry(namedtuple('Carry','qpos qvel ctrl qacc qacc_warmstart efc_force qfrc_constraint qM qacc_smooth qfrc_smooth efc_J efc_aref time qfrc_actuator actuator_force efc_type')):
+                __slots__=()
+                def replace(self,**kw):return self._replace(**kw)
+            cm=NS(opt=NS(disableflags=16384,integrator=0,timestep=j.asarray(.002,j.float32)))
+            for mode,dtype in (('M1',j.float32),('M2',j.float64)):
+                z=lambda n,d=j.float64:j.zeros(n,dtype=d)
+                initial=Carry(z(36,dtype).at[3].set(1.),z(35,dtype),z(29,j.float32),
+                    z(35),z(35),z(96),z(35),j.eye(35,dtype=j.float32),z(35,j.float32),
+                    z(35,j.float32),z((96,35),j.float32),z(96,j.float32),j.asarray(0.,j.float32),
+                    z(35,j.float32),z(29,j.float32),z(96,j.int32))
+                target=j.ones(29,j.float32)
+                for bf,be,wanted in ((None,None,(0,11,10,10)),(1,None,(1,1,0,0)),
+                        (4,None,(1,4,3,3)),(11,None,(3,11,10,10)),(None,3,(2,3,3,2))):
+                    calls=[0,0]
+                    def f(m,d):
+                        calls[0]+=1;ok=calls[0]!=bf
+                        a=j.ones(35,j.float64).at[3:6].set(0.)
+                        return d.replace(qacc=a,qacc_warmstart=a),dict(
+                            solver_niter=j.asarray(1,j.int32),prev_cost=j.asarray(1.,j.float64),
+                            scaled_improvement=j.asarray(1.,j.float64),gradient_stop=j.asarray(ok),
+                            scaled_gradient=j.asarray(0. if ok else 1.,j.float64),tolerance=j.asarray(1e-8,j.float32)),{},dict(
+                            termination=j.asarray(1 if ok else 2,j.int32),status=j.asarray(1,j.int32))
+                    def e(m,d):
+                        calls[1]+=1
+                        self.assertEqual(d.qpos.dtype,j.float64);self.assertEqual(d.qvel.dtype,j.float64)
+                        v=d.qvel+d.qacc*m.opt.timestep
+                        q=d.qpos.at[:3].add(v[:3]*m.opt.timestep).at[7:].add(v[6:]*m.opt.timestep)
+                        if calls[1]==be:q=q.at[0].set(j.nan)
+                        return d.replace(qpos=q,qvel=v)
+                    out,packet=wp2_control_capture(jax,j,f,e,lambda m,d:d.qM,
+                        lambda d:{'qpos':d.qpos},lambda d:{},cm,initial,target,research_carry=mode)
+                    actual=(int(packet['stage']),int(packet['forwards']),int(packet['integrations']),len(packet['prefix']))
+                    self.assertEqual(actual,wanted);self.assertEqual(calls,list(wanted[1:3]))
+                    host=jax.tree_util.tree_map(np.asarray,packet)
+                    if wanted[0]:
+                        self.assertIs(out,initial)
+                        report=read_wp2_control(host,None,0,0,None,None,None,None,research_carry=mode)
+                        self.assertFalse(report['accepted_control'] or report['operation_complete'])
+                        bad=copy.deepcopy(host);bad['forwards']=np.array(0,np.int32)
+                        with self.assertRaises(ValueError):read_wp2_control(bad,None,0,0,None,None,None,None,research_carry=mode)
+                    else:
+                        self.assertEqual(out.qpos.dtype,dtype);self.assertEqual(out.qvel.dtype,dtype)
+                        self.assertEqual(out.qacc.dtype,j.float64)
+                        with patch('research.locomotion_foundation.lf1_r4_solver_exit_witness.read_wp2_solve',
+                                return_value=dict(measurement_valid=True,decision_agreement=True,frozen_gradient_comparison=True)):
+                            start={'qpos':np.asarray(initial.qpos),'qvel':np.asarray(initial.qvel)}
+                            report=read_wp2_control(host,None,0,0,start,None,None,None,research_carry=mode)
+                            self.assertTrue(report['measurement_valid'] and report['frozen_gradient_comparison'])
+                            self.assertFalse(report['accepted_control'] or report['physical_safety_qualified'])
+                        serializer=TypedLeafSerializer(jax,np,4*1024*1024)
+                        raw=serializer.to_bytes(out);restored=serializer.from_bytes(out,raw)
+                        for x,y in zip(jax.tree_util.tree_leaves(out),jax.tree_util.tree_leaves(restored)):
+                            self.assertEqual(np.asarray(x).dtype,np.asarray(y).dtype)
+                            self.assertEqual(np.asarray(x).tobytes(),np.asarray(y).tobytes())
+                        wrong=out.replace(qpos=out.qpos.astype(j.float64 if mode=='M1' else j.float32))
+                        with self.assertRaises(ValueError):serializer.from_bytes(wrong,raw)
         self.assertIs(solver._linesearch,original)
         self.assertEqual(jax.config.x64_enabled,original_x64)

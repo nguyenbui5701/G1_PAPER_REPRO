@@ -477,3 +477,73 @@ def bind_wp2_forward(solver,forward,adapter_raw,solver_raw,forward_raw,jax,jp,or
     fs=dict(vars(forward),solve_with_witness=scope['solve_with_wp2'])
     exec(compile(project_forward(forward_raw),'<WP2 held forward>','exec'),fs)
     return fs['forward_with_witness']
+
+
+def wp2_control_capture(jax,jp,forward,euler,full_m,sample,contact_sample,model,initial,target,*,research_carry):
+    """Held scalar host qualification; no worker, JIT/vmap dispatch or admission.
+
+    R3 capture is immutable. Reuse its receipt and physical capture primitives,
+    but stop before Euler on an invalid solve. The caller binds pinned callbacks.
+    No partial control becomes a successor. A failed raw packet can be nonfinite.
+    """
+    from .lf1_r4_r3_held import pack_exit
+    from .lf1_r4_solver_attribution import capture_pair
+    from .lf1_r4_solver_witness import STEPS
+    need(research_carry in ('M1','M2'),'WP2 carry mode')
+    need(jax.config.x64_enabled,'WP2 carry scoped x64')
+    need(int(model.opt.disableflags)==16384 and int(model.opt.integrator)==0
+         and model.opt.timestep.dtype==jp.float32
+         and bool(model.opt.timestep==jp.asarray(.002,jp.float32)),'WP2 Euler scope')
+    coupled=('qacc','qacc_warmstart','efc_force','qfrc_constraint')
+    physical_dtype=jp.float32 if research_carry=='M1' else jp.float64
+    for k in coupled+('qpos','qvel','ctrl'):
+        dtype=jp.float64 if k in coupled else jp.float32 if k=='ctrl' else physical_dtype
+        need(getattr(initial,k).dtype==dtype,'WP2 initial carry dtype '+k)
+    need(target.dtype==jp.float32 and target.shape==initial.ctrl.shape==(29,),'WP2 target schema')
+    leaves,structure=jax.tree_util.tree_flatten(initial)
+    schema=lambda xs:tuple((x.shape,x.dtype,getattr(x,'weak_type',False)) for x in xs)
+    template=schema(leaves)
+    def valid_tree(data):
+        xs,st=jax.tree_util.tree_flatten(data)
+        return st==structure and schema(xs)==template and all(bool(jax.device_get(jp.all(jp.isfinite(x)))) for x in xs)
+    need(valid_tree(initial) and bool(jp.all(jp.isfinite(target))),'WP2 initial carry values')
+    prefix=[];forwards=integrations=0
+    def receipt(stage,failed=None,endpoint=None):
+        return dict(mode=jp.asarray(1 if research_carry=='M1' else 2,jp.int32),
+            stage=jp.asarray(stage,jp.int32),forwards=jp.asarray(forwards,jp.int32),
+            integrations=jp.asarray(integrations,jp.int32),prefix=tuple(prefix),
+            failed={} if failed is None else failed,endpoint={} if endpoint is None else endpoint)
+    def solve(data):
+        nonlocal forwards
+        solved,ex,meta,h=forward(model,data)
+        forwards+=1
+        packet=dict(exit=pack_exit(jp,ex),metadata=meta,history=h)
+        ok=(bool(h['termination']==1) and bool((h['status']==0)|(h['status']==1))
+            and bool(ex['gradient_stop']) and bool(jp.isfinite(ex['scaled_gradient']))
+            and bool(ex['scaled_gradient']<ex['tolerance']) and valid_tree(solved)
+            and bool(jp.array_equal(solved.qacc,solved.qacc_warmstart))
+            and bool(jp.array_equal(solved.ctrl,data.ctrl)))
+        return solved,packet,ok
+    pre=initial
+    for _ in range(STEPS):
+        solved,packet,ok=solve(pre.replace(ctrl=target))
+        if not ok:return initial,receipt(1,packet)
+        # The only allowed carry rounding is qpos/qvel, once after wide Euler.
+        wide=solved.replace(qpos=solved.qpos.astype(jp.float64),qvel=solved.qvel.astype(jp.float64))
+        post=euler(model,wide);integrations+=1
+        if post.qpos.dtype!=jp.float64 or post.qvel.dtype!=jp.float64:
+            return initial,receipt(2,packet)
+        post=post.replace(qpos=post.qpos.astype(physical_dtype),qvel=post.qvel.astype(physical_dtype))
+        if not valid_tree(post) or not all(bool(jp.array_equal(getattr(post,k),getattr(solved,k)))
+                for k in coupled+('ctrl',)):
+            return initial,receipt(2,packet)
+        mass=full_m(model,solved)
+        row=capture_pair(pre,solved,post,mass,sample(solved),jp.asarray)
+        row.update(raw_mass=solved.qM,contact=contact_sample(solved))
+        prefix.append(dict(physics=row,solver=packet));pre=post
+    endpoint,packet,ok=solve(pre)
+    if not ok:return initial,receipt(3,packet)
+    keys=('qacc','qacc_smooth','qfrc_smooth','qfrc_constraint','efc_force','efc_J','efc_aref')
+    view=dict(solver=packet,mass=full_m(model,endpoint),trace={k:getattr(endpoint,k) for k in keys},
+              qpos=endpoint.qpos,qvel=endpoint.qvel,physical=sample(endpoint))
+    return pre,receipt(0,endpoint=view)

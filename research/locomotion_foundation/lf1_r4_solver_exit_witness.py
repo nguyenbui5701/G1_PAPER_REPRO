@@ -535,7 +535,20 @@ def read_wp2_solve(raw,mass,trace,*,research_cap=3,research_wide=False):
     if term==5 or status==4:
         need(term==5 and status==4,'WP2 invalid termination')
         return dict(measurement_valid=False,decision_agreement=False,scientific_acceptance=False,runtime_authorized=False)
-    ex=unpack_exit(raw['exit'],research_wide=research_wide)
+    if research_wide:
+        # Historical R3 unpack_exit is pinned and only accepts FP32.
+        # Decode the explicitly different FP64 sentinel without narrowing it.
+        ex=dict(raw['exit'])
+        n=arr(ex['solver_niter'],(),np.int32).item()
+        for k in ('prev_cost','scaled_improvement'):
+            flag=arr(ex.pop(k+'_initial_inf'),(),np.bool_).item()
+            v=arr(ex[k],(),np.float64)
+            need(np.isfinite(v) and flag==(n==0),'WP2 wide sentinel chronology')
+            if flag:
+                need(v.tobytes()==np.float64(0.).tobytes(),'WP2 wide sentinel payload')
+                ex[k]=np.array(np.inf,np.float64)
+    else:
+        ex=unpack_exit(raw['exit'])
     observed=read_exit_witness(ex,mass,trace,require_stop=False,iteration_cap=research_cap,research_wide=research_wide)
     p=reference_problem(mass,trace,ex,raw['metadata'],research_wide=research_wide)
     n=observed['solver_niter'];h=c['history']
@@ -574,16 +587,92 @@ def read_wp2_solve(raw,mass,trace,*,research_cap=3,research_wide=False):
     need(equal(a,ex['qacc']) and equal(g,ex['grad']),'WP2 final solve boundary')
     if attempts:
         need(equal(h['post_Ma'][attempts-1],ex['Ma']) and equal(h['post_Jaref'][attempts-1],ex['Jaref']),'WP2 final context')
-    return dict(measurement_valid=True,decision_agreement=all(x['decision_agreement'] for x in reports),
+    result=dict(measurement_valid=True,decision_agreement=all(x['decision_agreement'] for x in reports),
         attempts=attempts,accepted_steps=n,positive_trials=sum(int(x) for x in h['count'][:attempts]),
         termination=term,exit=observed,searches=reports,solver_convergence_verified=False,
         scientific_acceptance=False,runtime_authorized=False)
+    if research_wide:
+        ref=reference_eval(p,trace['qacc'],returned={k:trace[k] for k in ('efc_force','qfrc_constraint')})
+        # Pinned _rescale multiplies the two FP32 scale operands before division.
+        scale32=float(np.float32(ex['meaninertia'].item())*np.float32(35))
+        need(np.isfinite(scale32) and scale32>0,'WP2 wide scale')
+        norm=float(np.linalg.norm(ref['gradient']))/scale32
+        result.update(independent_scaled_gradient=norm,
+            frozen_gradient_comparison=bool(term==1 and norm<tol),
+            boundary_residual_max={k:float(np.max(np.abs(ref['boundary'][k]))) for k in
+                ('returned_balance','transmission_error','constitutive_error')})
+    return result
 
 
-def read_wp2_control(record,row,lane,tick,expected_start,model,limits,metadata):
+def read_wp2_control(record,row,lane,tick,expected_start,model,limits,metadata,*,research_carry=None,research_cap=3):
     """Read existing R3 capture schema with WP2 solve receipts, not R3 admission."""
     from .lf1_r4_serial_measurement import serial_measurement
     from .lf1_r4_solver_witness import STEPS
+    if research_carry is not None:
+        need(research_carry in ('M1','M2'),'WP2 carry reader mode')
+        need(type(record) is dict and set(record)=={'mode','stage','forwards','integrations','prefix','failed','endpoint'},'WP2 carry inventory')
+        def integer(k):
+            a=record[k];need(isinstance(a,np.ndarray) and a.shape==() and a.dtype==np.int32,'WP2 carry counter')
+            return a.item()
+        mode,stage,nf,ni=(integer(k) for k in ('mode','stage','forwards','integrations'))
+        need(mode==(1 if research_carry=='M1' else 2),'WP2 carry mode identity')
+        prefix=record['prefix'];n=len(prefix)
+        need(type(prefix) is tuple and 0<=n<=STEPS,'WP2 prefix')
+        need(type(record['failed']) is dict and type(record['endpoint']) is dict,'WP2 carry payload')
+        expected={0:(STEPS+1,STEPS,STEPS),1:(n+1,n,n),2:(n+1,n+1,n),3:(STEPS+1,STEPS,STEPS)}
+        need(stage in expected and (nf,ni,n)==expected[stage] and (stage not in (1,2) or n<STEPS),'WP2 carry chronology')
+        need(bool(record['failed'])==(stage!=0) and bool(record['endpoint'])==(stage==0),'WP2 carry disposition')
+        if stage!=0:
+            # An incomplete prefix is never an accepted physical transition.
+            return dict(measurement_valid=False,operation_complete=False,accepted_control=False,
+                stage=stage,completed_forwards=nf,completed_integrations=ni,
+                scientific_acceptance=False,runtime_authorized=False)
+        dtype=np.float32 if mode==1 else np.float64
+        def arr(x,shape,dt):
+            need(isinstance(x,np.ndarray) and x.shape==shape and x.dtype==dt and np.isfinite(x).all(),'WP2 carry schema')
+            return x
+        def same(a,b):return a.dtype==b.dtype and a.shape==b.shape and a.tobytes()==b.tobytes()
+        prev={k:arr(expected_start[k],(36 if k=='qpos' else 35,),dtype) for k in ('qpos','qvel')}
+        reports=[];residual=[];position_residual=[];quat_norm_error=[]
+        dt=float(np.float32(.002));target=None
+        for item in prefix:
+            need(type(item) is dict and set(item)=={'physics','solver'},'WP2 carry row')
+            p=item['physics'];t=p['trace']
+            for k,dim in (('qpos',36),('qvel',35)):
+                need(same(arr(p['input_'+k],(dim,),dtype),prev[k]),'WP2 carry lineage')
+                arr(t['pre_'+k],(dim,),dtype)
+                prev[k]=arr(t['post_'+k],(dim,),dtype)
+            ctrl=arr(t['ctrl'],(29,),np.float32)
+            if target is None:target=ctrl
+            need(same(target,ctrl),'WP2 constant target')
+            mass=p['mass'];need(same(mass,p['raw_mass']),'WP2 raw/full dense mass')
+            rep=read_wp2_solve(item['solver'],mass,t,research_cap=research_cap,research_wide=True)
+            reports.append(rep)
+            a=arr(t['qacc'],(35,),np.float64)
+            v=t['pre_qvel'].astype(np.float64)+dt*a
+            q=t['pre_qpos'].astype(np.float64)
+            expected_q=np.concatenate((q[:3]+dt*v[:3],q[7:]+dt*v[6:]))
+            observed_q=np.concatenate((prev['qpos'][:3],prev['qpos'][7:]))
+            residual.append(float(np.max(np.abs(prev['qvel'].astype(np.float64)-v.astype(dtype).astype(np.float64)))))
+            position_residual.append(float(np.max(np.abs(observed_q.astype(np.float64)-expected_q.astype(dtype).astype(np.float64)))))
+            quat_norm_error.append(abs(float(np.linalg.norm(prev['qpos'][3:7].astype(np.float64)))-1.))
+        end=record['endpoint']
+        need(type(end) is dict and set(end)=={'solver','mass','trace','qpos','qvel','physical'},'WP2 endpoint inventory')
+        endpoint_delta={}
+        for k,dim in (('qpos',36),('qvel',35)):
+            a=arr(end[k],(dim,),dtype)
+            endpoint_delta[k]=float(np.max(np.abs(a.astype(np.float64)-prev[k].astype(np.float64))))
+        reports.append(read_wp2_solve(end['solver'],end['mass'],end['trace'],research_cap=research_cap,research_wide=True))
+        valid=all(x['measurement_valid'] for x in reports)
+        agreement=all(x['decision_agreement'] for x in reports)
+        comparison=all(x.get('frozen_gradient_comparison',False) for x in reports)
+        return dict(measurement_valid=valid,decision_agreement=agreement,frozen_gradient_comparison=comparison,
+            operation_complete=True,accepted_control=False,
+            solver_reports=reports,velocity_rounding_residual_max=max(residual),
+            translational_joint_rounding_residual_max=max(position_residual),quaternion_norm_error_max=max(quat_norm_error),
+            endpoint_view_difference=endpoint_delta,completed_forwards=nf,completed_integrations=ni,
+            physical_safety_qualified=False,full_quaternion_reference_verified=False,
+            scientific_acceptance=False,runtime_authorized=False,production_authorized=False)
     need(type(record) is dict and set(record)=={'physics','solver','endpoint_solver','endpoint_mass','endpoint_trace'},'WP2 control inventory')
     def at(x,i):
         if type(x) is dict:return {k:at(v,i) for k,v in x.items()}
