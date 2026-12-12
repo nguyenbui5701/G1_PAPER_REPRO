@@ -720,6 +720,57 @@ def project_wp2_contact(native_raw, slip_raw):
     return contact,slip
 
 
+def wp2_prepare_carry(jax,jp,np,data,*,research_carry):
+    """Held explicit G1 Data schema; preserve archived values before widening.
+
+    Common and M2-only derived paths come from actual abstract STOP evidence.
+    Sensor storage is prospective wide storage for the pinned scatter boundary.
+    No numerical solver/forward/Euler execution or native authority here.
+    """
+    need(research_carry in ('M1','M2') and jax.config.x64_enabled,'WP2 carry preparation scope')
+    common=('act_dot','actuator_force','actuator_moment','actuator_velocity',
+        'cacc','cdof','cdof_dot','cfrc_ext','cfrc_int','cinert','contact.dist',
+        'contact.frame','contact.pos','crb','cvel','efc_D','efc_J','efc_aref',
+        'efc_frictionloss','efc_pos','qLD','qM','qacc_smooth','qfrc_actuator',
+        'qfrc_bias','qfrc_gravcomp','qfrc_passive','qfrc_smooth','xanchor','xaxis',
+        'qacc','qacc_warmstart','efc_force','qfrc_constraint','sensordata')
+    extra=('actuator_length','cam_xpos','geom_xmat','geom_xpos','site_xmat',
+        'site_xpos','subtree_com','ten_velocity','ximat','xipos','xmat','xpos','xquat',
+        'qpos','qvel') if research_carry=='M2' else ()
+    expected={'.'+k:(np.dtype('float32'),jp.float64) for k in common+extra}
+    expected.update({'.contact.'+k:(np.dtype('int32'),jp.int64) for k in ('geom','geom1','geom2')})
+    before,structure=jax.tree_util.tree_flatten_with_path(data)
+    need(len(before)==122,'WP2 original 122-leaf schema')
+    seen=set()
+    values=[]
+    for path,x in before:
+        name=jax.tree_util.keystr(path)
+        a=np.asarray(x)
+        if name in expected:
+            source_dtype,destination_dtype=expected[name]
+            need(a.dtype==source_dtype,'WP2 carry source dtype '+name)
+            y=x.astype(destination_dtype)
+            z=np.asarray(y)
+            need(z.dtype==np.dtype(destination_dtype) and z.shape==a.shape and
+                 z.astype(a.dtype).tobytes()==a.tobytes(),'WP2 exact carry promotion '+name)
+            seen.add(name)
+        else:
+            y=x
+        values.append(y)
+    need(seen==set(expected),'WP2 carry promotion inventory')
+    result=jax.tree_util.tree_unflatten(structure,values)
+    after,other=jax.tree_util.tree_flatten_with_path(result)
+    need(other==structure and len(after)==122,'WP2 promoted tree')
+    for (p,x),(q,y) in zip(before,after):
+        name=jax.tree_util.keystr(p)
+        need(name==jax.tree_util.keystr(q),'WP2 promoted path')
+        if name not in expected:
+            a,z=np.asarray(x),np.asarray(y)
+            need(a.dtype==z.dtype and a.shape==z.shape and a.tobytes()==z.tobytes(),
+                 'WP2 untouched carry '+name)
+    return result
+
+
 def bind_wp2_model(api, root, inputs, r3_raw, *, research_cap=3):
     """Held binding for an already-constructed exact R15 API; no dispatch.
 
@@ -784,8 +835,6 @@ def bind_wp2_model(api, root, inputs, r3_raw, *, research_cap=3):
         need(research_carry in ('M1','M2') and jax.config.x64_enabled,'WP2 archive carry mode')
         layout=old._layout(template,inputs)
         need(b.canon(layout)==b.canon(evidence['setup']['layout']),'WP2 archived layout identity')
-        coupled=('qacc','qacc_warmstart','efc_force','qfrc_constraint')
-        widened=coupled+('qpos','qvel') if research_carry=='M2' else coupled
         states={};targets={};restored={}
         for lane in (4,5,7):
             leaves=inputs['candidates'][lane]
@@ -793,19 +842,7 @@ def bind_wp2_model(api, root, inputs, r3_raw, *, research_cap=3):
             d,receipt=b.restore_candidate(jax.tree_util,jax.device_put,jax.block_until_ready,
                 template,leaves,inputs['reference_leaves'],old.TREE)
             need(receipt==evidence['setup']['restored'][str(lane)],'WP2 restored receipt identity')
-            wide=d.replace(**{k:getattr(d,k).astype(jp.float64) for k in widened})
-            pairs,tree=jax.tree_util.tree_flatten_with_path(wide)
-            before,old_tree=jax.tree_util.tree_flatten_with_path(d)
-            need(tree==old_tree and len(pairs)==len(before)==122,'WP2 promoted tree')
-            for (path,x),(old_path,y) in zip(pairs,before):
-                name=jax.tree_util.keystr(path)
-                need(name==jax.tree_util.keystr(old_path),'WP2 promoted path')
-                a,z=np.asarray(x),np.asarray(y)
-                if name in {'.'+k for k in widened}:
-                    need(z.dtype==np.float32 and a.dtype==np.float64 and
-                         a.astype(z.dtype).tobytes()==z.tobytes(),'WP2 exact promotion '+name)
-                else:
-                    need(a.dtype==z.dtype and a.tobytes()==z.tobytes(),'WP2 untouched carry '+name)
+            wide=wp2_prepare_carry(jax,jp,np,d,research_carry=research_carry)
             row=inputs['selected_rows'][b.ROWS.index((lane,0))]
             need((row['lane'],row['index'])==(lane,0),'WP2 archived target row')
             target=f32_json(np,row['extras']['lf0_target'],(29,))
@@ -935,7 +972,7 @@ def wp2_final_static(root, r3_archive, *, r15_archive=None, abstract_log=None, a
         # The previous exact host run is retained as a prerequisite, never
         # relabeled as a PASS for changed source.
         from contextlib import ExitStack
-        import traceback
+        import traceback,warnings
         from . import model_binding as mb
         from .lf1_p1_chain import directory
         accepted='13c8e0a9bd7cacf79935fd5c82dc6bb0e31a146c'
@@ -1031,15 +1068,27 @@ def wp2_final_static(root, r3_archive, *, r15_archive=None, abstract_log=None, a
             with enable_x64():
                 bound=bind_wp2_model(api,root,inputs,raw,research_cap=12)
                 for mode in ('M1','M2'):
+                    trace_warnings=[]
                     try:
-                        reports[mode]=bound['archived_interface'](template,research_carry=mode)
+                        with warnings.catch_warnings():
+                            warnings.simplefilter('always',FutureWarning)
+                            def record_warning(message,category,filename,lineno,file=None,line=None):
+                                trace_warnings.append(dict(category=category.__name__,
+                                    message=str(message),filename=filename,line=lineno,
+                                    stack=traceback.format_list(traceback.extract_stack(limit=24)[:-1])))
+                            warnings.showwarning=record_warning
+                            reports[mode]=bound['archived_interface'](template,research_carry=mode)
                     except (ValueError,TypeError,RuntimeError,NotImplementedError) as exc:
                         traceback.print_exc()
                         reports[mode]=dict(fixed_schema=False,error=type(exc).__name__+': '+str(exc)[:4096])
+                    reports[mode]['trace_warnings']=trace_warnings
+                    reports[mode]['precision_warning_free']=not any(
+                        'scatter inputs have incompatible types' in w['message'] for w in trace_warnings)
                     print('WP2_ABSTRACT_MODE '+b.canon(dict(mode=mode,report=reports[mode])).decode(),flush=True)
             need(not jax.config.x64_enabled,'WP2 x64 scope restored')
         guard()
-        eligible=[k for k,v in reports.items() if v.get('fixed_schema') is True]
+        eligible=[k for k,v in reports.items() if v.get('fixed_schema') is True
+                  and v.get('precision_warning_free') is True]
         receipt=dict(source=source,tree=tree,prior_static_source=accepted,
             prior_static_log_sha256=b.sha(log),plan_sha256=b.sha(b.canon(plan)),
             seed_receipt_sha256=b.sha(b.canon(seed)),binding_sha256=b.sha(b.canon(binding)),

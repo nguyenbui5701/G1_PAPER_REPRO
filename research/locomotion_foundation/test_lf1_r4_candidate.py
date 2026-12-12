@@ -413,6 +413,37 @@ class R4CandidateTest(unittest.TestCase):
             bad=copy.deepcopy(typed);bad['failed'][key]=bad['failed'][key].astype(np.uint8)
             with self.assertRaises(ValueError):
                 read_wp2_control(bad,None,0,0,None,None,None,None,research_carry='M1')
+            # Reproduce actual 122-leaf drift without numeric MJX execution.
+            from .lf1_r4_candidate import wp2_prepare_carry
+            common=('act_dot actuator_force actuator_moment actuator_velocity cacc cdof cdof_dot '
+                'cfrc_ext cfrc_int cinert crb cvel efc_D efc_J efc_aref efc_frictionloss efc_pos '
+                'qLD qM qacc_smooth qfrc_actuator qfrc_bias qfrc_gravcomp qfrc_passive qfrc_smooth '
+                'xanchor xaxis qacc qacc_warmstart efc_force qfrc_constraint sensordata').split()
+            extra=('actuator_length cam_xpos geom_xmat geom_xpos site_xmat site_xpos subtree_com '
+                'ten_velocity ximat xipos xmat xpos xquat qpos qvel').split()
+            contact_fields='dist frame pos geom geom1 geom2'.split()
+            fields=common+extra+['ctrl']+['unused'+str(i) for i in range(122-len(common)-len(extra)-len(contact_fields)-1)]
+            MockContact=namedtuple('MockContact',contact_fields)
+            MockData=namedtuple('MockData',fields+['contact'])
+            value=j.asarray([-0.,1.],j.float32);ids=j.asarray([-1,71],j.int32)
+            data=MockData(*([value]*len(fields)),MockContact(value,value,value,ids,ids,ids))
+            for mode in ('M1','M2'):
+                wide=wp2_prepare_carry(jax,j,np,data,research_carry=mode)
+                old,tree=jax.tree_util.tree_flatten_with_path(data)
+                new,other=jax.tree_util.tree_flatten_with_path(wide)
+                self.assertEqual(tree,other);self.assertEqual(len(new),122)
+                changed={jax.tree_util.keystr(p) for (p,a),(q,b) in zip(old,new) if a.dtype!=b.dtype}
+                expected={'.'+k for k in common+(extra if mode=='M2' else [])}
+                expected.update('.contact.'+k for k in contact_fields)
+                self.assertEqual(changed,expected)
+                self.assertEqual(len(changed),38 if mode=='M1' else 53)
+                for (p,a),(q,b) in zip(old,new):
+                    self.assertEqual(p,q)
+                    self.assertEqual(np.asarray(a).tobytes(),np.asarray(b).astype(a.dtype).tobytes())
+            for bad in (data._replace(qacc=value.astype(j.float64)),
+                        data._replace(contact=data.contact._replace(geom=ids.astype(j.int64)))):
+                with self.assertRaisesRegex(ValueError,'WP2 carry source dtype'):
+                    wp2_prepare_carry(jax,j,np,bad,research_carry='M1')
             # Scalar host lifecycle: mock dynamics only, no MJX execution.
             from .lf1_r4_candidate import wp2_control_capture
             from .fullstate import TypedLeafSerializer
