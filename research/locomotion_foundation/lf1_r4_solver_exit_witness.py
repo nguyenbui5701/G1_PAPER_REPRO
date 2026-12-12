@@ -330,7 +330,7 @@ def read_one_step_viability(model,requested,applied,q,v,acceleration,packet,*,re
                 physical_safety_qualified=False,scientific_acceptance=False,runtime_authorized=False)
 
 
-def reference_target_step(model,mass,trace,witness,metadata,*,research_carry='M1',proposal_cap=5):
+def reference_target_step(model,mass,trace,witness,metadata,*,research_carry='M1',proposal_cap=5,requested_target=None):
     """Bounded offline fixed-state counterfactual; reuse independent solver.
 
     Freeze mass, geometry, velocity, constraint parameters and non-actuator
@@ -349,6 +349,11 @@ def reference_target_step(model,mass,trace,witness,metadata,*,research_carry='M1
         x=trace[k];need(isinstance(x,np.ndarray) and x.shape==shape and x.dtype in (np.float32,np.float64)
                          and np.isfinite(x).all(),'WP3 reference trace '+k);return x
     original=arr('ctrl',(29,));need(original.dtype==np.float32,'WP3 reference target dtype')
+    # At later states the measured anchor may already be a projected target.
+    # Keep the original policy request separate; never treat anchor as action.
+    requested=original if requested_target is None else requested_target
+    need(isinstance(requested,np.ndarray) and requested.shape==(29,) and
+         requested.dtype==np.float32 and np.isfinite(requested).all(),'WP3 original request')
     q=arr('qpos',(36,))[7:];v=arr('qvel',(35,))[6:]
     dtype=np.float32 if research_carry=='M1' else np.float64
     need(q.dtype==v.dtype==dtype,'WP3 reference carry dtype')
@@ -366,7 +371,7 @@ def reference_target_step(model,mass,trace,witness,metadata,*,research_carry='M1
     baseline=reference_eval(p,acc)
     need(np.isfinite(scale) and scale>0 and np.isfinite(tol) and tol>0 and
          np.linalg.norm(baseline['gradient'])/scale<tol,'WP3 reference original gradient')
-    initial=project_c1(np,model,original,q,v,q,q,archived_target=True)
+    initial=project_c1(np,model,requested,q,v,q,q,archived_target=True)
     target=initial['applied'];history=[];fixed=False
     for i in range(proposal_cap):
         # Preserve measured old force exactly; target-dependent arithmetic
@@ -380,8 +385,8 @@ def reference_target_step(model,mass,trace,witness,metadata,*,research_carry='M1
         grad=solved['gradient_norm']/scale
         if not solved['final_gradient_target_reached'] or not grad<tol:break
         a=solved['acceleration']
-        gate=one_step_viability(np,model,original,target,q,v,a[6:],research_carry=research_carry)
-        read=read_one_step_viability(model,original,target,q,v,a[6:],gate,research_carry=research_carry)
+        gate=one_step_viability(np,model,requested,target,q,v,a[6:],research_carry=research_carry)
+        read=read_one_step_viability(model,requested,target,q,v,a[6:],gate,research_carry=research_carry)
         proposed=gate['projection']['applied']
         fixed=bool(target.tobytes()==proposed.tobytes() and read['applied_in_conditional_interval'])
         history.append(dict(target=target.copy(),acceleration=a.copy(),scaled_gradient=grad,
@@ -1068,6 +1073,58 @@ def read_wp3_stop_archive(raw,*,retained_root=None,inputs=None):
         actual_candidate_forward_calls=0,actual_integrations=0,scientific_acceptance=False,runtime_authorized=False)
 
 
+WP3_M1_NATIVE_SHA='22159046d0cf2fde77357516a373ce0d07ca29cebaa91f90214fa9fc1ce060be'
+WP3_M1_NATIVE_GRANT='9e4b03b2b821ddeeb749efc590f3c143c0fb7cf26e6fc89ac567ba7f845858c4'
+
+
+def read_wp3_m1_evidence(raw,requested):
+    """Retain consumed WP3 evidence and test next successor algebraically.
+    No new solve; actual M1 endpoint is the next proposed forward state.
+    A positive result does not certify 20 ms or resurrect the grant."""
+    import io,json,zipfile
+    need(type(raw) is bytes and len(raw)==128814 and hashlib.sha256(raw).hexdigest()==WP3_M1_NATIVE_SHA,
+         'WP3 M1 actual archive identity')
+    need(isinstance(requested,np.ndarray) and requested.dtype==np.float32 and requested.shape==(29,) and
+         hashlib.sha256(requested.tobytes()).hexdigest()=='4eb0026a141b4eea5657885d6535e9e382b2cfef55dc4a764f86030ebb4855e1',
+         'WP3 M1 original requested target identity')
+    slot='lf1_wp3_once_'+WP3_M1_NATIVE_GRANT+'/'
+    with zipfile.ZipFile(io.BytesIO(raw)) as z:
+        need(len(set(z.namelist()))==len(z.namelist()) and z.testzip() is None,'WP3 M1 archive inventory')
+        def get(k):return z.read(slot+k)
+        stop=json.loads(get('stop.json'));model=json.loads(get('binding.json'))['model']
+        need(stop['auth']['grant_sha256']==WP3_M1_NATIVE_GRANT and
+             stop['auth']['head']=='e5bfc1530a2e2f579324e40d8d05c96a7417d60a' and
+             stop['retry_allowed'] is False and stop['matched_diagnostic_complete'] is False and
+             stop['child']['group_quiescent'] is True and stop['review']['pending'] is None and
+             stop['review']['counts']==dict(host_forwards=3,host_integrations=1,lane_forwards=3,
+                 lane_integrations=1,solver_attempts=16,positive_trials=21),'WP3 M1 consumed disposition')
+        packets=[]
+        for i,digest,size,accepted in ((0,'531d6aeba455d5dbad9092315e21e0e920bae825a5dafdfbc9a7a1af109cc50b',303546,True),
+                (1,'5f32758d9a8a8c93923e9b46fc0212479fb80cc2338f75e2f00e58352462da43',185395,False)):
+            name='controls/%02d/'%i
+            payload=get(name+'packet.leaf');decision=json.loads(get(name+'decision.json'))
+            need(len(payload)==size and hashlib.sha256(payload).hexdigest()==digest and
+                 decision['packet']==dict(bytes=size,sha256=digest) and decision['accepted'] is accepted and
+                 stop['review']['completed'][i]==dict(index=i,packet=decision['packet'],accepted=accepted),
+                 'WP3 M1 actual decision')
+            packets.append(decode_wp2_packet(payload))
+    first,other=packets
+    need(tuple(int(first[k]) for k in ('mode','stage','forwards','integrations'))==(1,0,2,1) and
+         tuple(int(other[k]) for k in ('mode','stage','forwards','integrations'))==(2,1,1,0),
+         'WP3 M1 actual chronology')
+    u=first['endpoint']['trace']['ctrl'];q=first['endpoint']['qpos'];v=first['endpoint']['qvel']
+    need(hashlib.sha256(u.tobytes()).hexdigest()==WP3_TARGET_SHA and
+         first['prefix'][0]['physics']['trace']['ctrl'].tobytes()==u.tobytes(),
+         'WP3 M1 actual immutable target')
+    e=first['endpoint']
+    check=read_one_step_viability(model,requested,u,q[7:],v[6:],e['trace']['qacc'][6:],None,research_carry='M1')
+    return dict(archive_sha256=WP3_M1_NATIVE_SHA,prior_m1_accepted=True,prior_m2_stage=1,
+        prior_grant_consumed=True,target_sha256=WP3_TARGET_SHA,
+        next_successor_conditional_feasible=check['applied_in_conditional_interval'],
+        next_successor_actual_integration=False,actual_new_forward_calls=0,actual_integrations=0,
+        scientific_acceptance=False,runtime_authorized=False)
+
+
 def review_wp2_current_cpu(root,out,expected,prior,r3_archive,r15_archive=None,*,wp3_archive=None):
     """Independent review of current integrated CPU directory, before seal.
     A reviewed immutable receipt identity is mandatory; no producer PASS flag
@@ -1233,15 +1290,17 @@ def decode_wp2_packet(raw,*,batch=False):
     return root
 
 
-def reconcile_wp2_packet(raw,operations,inputs,limits,metadata,control_index,*,horizon=10,candidate_target=None):
+def reconcile_wp2_packet(raw,operations,inputs,limits,metadata,control_index,*,horizon=10,candidate_target=None,full_control=False):
     """Independent packet and journal reconciliation on exact archived starts.
     Diagnostic acceptance is separate from global science and authorization."""
-    need(type(horizon) is int and horizon in (1,10) and (candidate_target is not None)==(horizon==1),'WP2/WP3 reconcile scope')
+    need(type(full_control) is bool and (not full_control or (horizon==10 and control_index==0)),
+         'WP3 full-control reconcile scope')
+    need(type(horizon) is int and horizon in (1,10) and (candidate_target is not None)==(horizon==1 or full_control),'WP2/WP3 reconcile scope')
     one=horizon==1
-    need(type(control_index) is int and 0<=control_index<(2 if one else 8),'WP2 control index')
+    need(type(control_index) is int and 0<=control_index<(1 if full_control else 2 if one else 8),'WP2 control index')
     record=decode_wp2_packet(raw,batch=not one and control_index%4==3)
     mode='M1' if control_index<(1 if one else 4) else 'M2'
-    lanes=(4,) if one else (4,5,7) if control_index%4==3 else ((4,5,7)[control_index%4],)
+    lanes=(4,) if one or full_control else (4,5,7) if control_index%4==3 else ((4,5,7)[control_index%4],)
     need(operations['control_index']==control_index and operations['lanes']==len(lanes)
          and operations['pending'] is None and operations['host_forwards']==int(record['forwards'])
          and operations['host_integrations']==int(record['integrations']),'WP2 packet operation reconciliation')
@@ -1254,7 +1313,7 @@ def reconcile_wp2_packet(raw,operations,inputs,limits,metadata,control_index,*,h
         rows=[row for row in inputs['selected_rows'] if (row['lane'],row['index'])==(lane,0)]
         need(len(rows)==1,'WP2 archived row inventory')
         reports.append(read_wp2_control(record,rows[0],lane,0,start,inputs['model'],limits,metadata,
-                      research_carry=mode,research_cap=12,research_lane=i if batch else None,horizon=horizon,candidate_target=candidate_target))
+                      research_carry=mode,research_cap=12,research_lane=i if batch else None,horizon=horizon,candidate_target=candidate_target,full_control=full_control))
     # The tolerance is an immutable device model option, not a parameter
     # that a packet is allowed to choose to satisfy its own gradient gate.
     frozen=np.asarray(inputs['identity']['model_copy']['options']['tolerance'],np.float32)
@@ -1485,15 +1544,70 @@ def read_wp2_operations(out,plan_sha256,control_index,*,horizon=10):
         runtime_authorized=False,scientific_acceptance=False,retry_allowed=False)
 
 
-def read_wp2_control(record,row,lane,tick,expected_start,model,limits,metadata,*,research_carry=None,research_cap=3,research_lane=None,horizon=10,candidate_target=None):
+def read_full_control_transition(record,control_review,sampled,terminal,transition):
+    """Held single-control PPO transport audit. No Actor, reward evaluation,
+    RNG, reset or learner update. Caller supplies independently reconciled
+    full-control and real terminal evidence; this does not prove provenance.
+    Reject incomplete physical controls instead of inventing PPO transitions.
+    """
+    need(int(record['mode'])==1 and int(record['stage'])==0 and int(record['forwards'])==11 and
+         int(record['integrations'])==10 and len(record['prefix'])==10 and
+         control_review['mode']=='M1' and control_review['accepted_control'] is True and
+         control_review['operation_complete'] is True and control_review['lanes']==[4] and
+         len(control_review['reports'])==1 and control_review['reports'][0]['full_control_prefix_replayed']==10,
+         'WP3 PPO complete accepted control')
+    def same(a,b):
+        if type(a) is dict:
+            return type(b) is dict and set(a)==set(b) and all(same(a[k],b[k]) for k in a)
+        return (isinstance(a,np.ndarray) and isinstance(b,np.ndarray) and a.dtype==b.dtype and
+                a.shape==b.shape and np.isfinite(a).all() and np.isfinite(b).all() and a.tobytes()==b.tobytes())
+    need(set(sampled)=={'observation','action','policy_extras','requested_target'} and
+         set(terminal)=={'observation','reward','done','timeout','qpos','qvel'} and
+         set(transition)=={'observation','action','reward','discount','next_observation','extras'},
+         'WP3 PPO evidence inventory')
+    def arr(x,shape,dtype):
+        need(isinstance(x,np.ndarray) and x.shape==shape and x.dtype==dtype and np.isfinite(x).all(),
+             'WP3 PPO typed array');return x
+    act=arr(sampled['action'],(29,),np.float32);need(np.all(np.abs(act)<=1),'WP3 PPO action domain')
+    extras=sampled['policy_extras']
+    need(set(extras)=={'raw_action','log_prob'},'WP3 PPO policy extras')
+    arr(extras['raw_action'],(29,),np.float32);arr(extras['log_prob'],(),np.float32)
+    requested=arr(sampled['requested_target'],(29,),np.float32)
+    e=record['endpoint'];u=arr(e['trace']['ctrl'],(29,),np.float32)
+    need(all(same(x['physics']['trace']['ctrl'],u) for x in record['prefix']),'WP3 PPO fixed evaluated target')
+    need(same(terminal['qpos'],e['qpos']) and same(terminal['qvel'],e['qvel']),'WP3 PPO terminal physical identity')
+    for obs in (sampled['observation'],terminal['observation']):
+        need(type(obs) is dict and set(obs)=={'state','privileged_state'},'WP3 PPO observation inventory')
+        arr(obs['state'],(103,),np.float32);arr(obs['privileged_state'],(216,),np.float32)
+    done=bool(arr(terminal['done'],(),np.bool_));timeout=bool(arr(terminal['timeout'],(),np.bool_))
+    need(not(done and timeout),'WP3 PPO closure')
+    reward=arr(terminal['reward'],(),np.float32)
+    ex=transition['extras']
+    need(set(ex)=={'policy_extras','state_extras'} and set(ex['state_extras'])=={'truncation','lf0_target'},
+         'WP3 PPO held extras inventory')
+    need(same(sampled['observation'],transition['observation']) and same(act,transition['action']) and
+         same(extras,ex['policy_extras']) and same(requested,ex['state_extras']['lf0_target']) and
+         same(terminal['observation'],transition['next_observation']) and same(reward,transition['reward']) and
+         same(np.asarray(not(done or timeout),np.float32),transition['discount']) and
+         same(np.asarray(timeout,np.float32),ex['state_extras']['truncation']),
+         'WP3 PPO immutable policy/terminal transport')
+    return dict(transport_valid=True,physical_control_complete=True,policy_sample_preserved=True,
+        behavior_density_recomputed=False,reward_recomputed=False,actual_collector_verified=False,
+        production_authorized=False,scientific_acceptance=False,runtime_authorized=False)
+
+
+def read_wp2_control(record,row,lane,tick,expected_start,model,limits,metadata,*,research_carry=None,research_cap=3,research_lane=None,horizon=10,candidate_target=None,full_control=False):
     """Read existing R3 capture schema with WP2 solve receipts, not R3 admission."""
     from .lf1_r4_serial_measurement import serial_measurement
     from .lf1_r4_solver_witness import STEPS
     need(type(horizon) is int and horizon in (1,STEPS),'WP2/WP3 reader horizon')
     one=horizon==1
-    need((candidate_target is not None)==one and (not one or (research_lane is None and lane==4 and tick==0
+    need(type(full_control) is bool and (not full_control or
+         (horizon==STEPS and research_carry=='M1')),'WP3 full-control reader scope')
+    viability=one or full_control
+    need((candidate_target is not None)==viability and (not viability or (research_lane is None and lane==4 and tick==0
          and model is not None and limits is not None and research_carry in ('M1','M2'))),'WP3 reader scope')
-    if one:
+    if viability:
         from .lf1_r4_r15_raw_research import f32_json
         requested=f32_json(np,row['extras']['lf0_target'],(29,))
         need(isinstance(candidate_target,np.ndarray) and candidate_target.shape==(29,)
@@ -1511,9 +1625,10 @@ def read_wp2_control(record,row,lane,tick,expected_start,model,limits,metadata,*
         need(type(record['failed']) is dict and type(record['endpoint']) is dict,'WP2 carry payload')
         expected={0:(horizon+1,horizon,horizon),1:(n+1,n,n),2:(n+1,n+1,n),3:(horizon+1,horizon,horizon),
                   4:(n+1,n,n),5:(n+1,n+1,n),6:(horizon+1,horizon,horizon)}
-        if one:expected.update({7:(1,0,0),8:(1,1,0)})
+        if viability:expected.update({7:(n+1,n,n),8:(n+1,n+1,n)})
         need(stage in expected and (nf,ni,n)==expected[stage] and (stage not in (1,2,4,5,7,8) or n<horizon),'WP2 carry chronology')
         need(bool(record['failed'])==(stage!=0) and bool(record['endpoint'])==(stage==0),'WP2 carry disposition')
+        failure_report=None
         if stage!=0:
             # Evidence can contain NaN/Inf. Decode the unsigned IEEE payload
             # without relaxing the ordinary finite typed snapshot contract.
@@ -1538,7 +1653,7 @@ def read_wp2_control(record,row,lane,tick,expected_start,model,limits,metadata,*
                     data_raw[path]=bits.view(dt) if dt.kind=='f' else bits
                 if path.startswith("['viability']"):
                     viability_raw[path]=bits.view(dt) if dt.kind=='f' else bits
-                if one and path.startswith("['solver']"):
+                if viability and path.startswith("['solver']"):
                     node=ast.parse('root'+path,mode='eval').body
                     keys=[]
                     while isinstance(node,ast.Subscript):
@@ -1553,7 +1668,7 @@ def read_wp2_control(record,row,lane,tick,expected_start,model,limits,metadata,*
                         need(type(dst) is dict,'WP3 failed solver path collision')
                     need(keys[-1] not in dst,'WP3 failed solver duplicate')
                     dst[keys[-1]]=bits.view(dt) if dt.kind=='f' else bits
-            need(bool(viability_raw)==(one and stage==8),'WP3 failed post evidence')
+            need(bool(viability_raw)==(viability and stage==8),'WP3 failed post evidence')
             need(any(p.startswith("['solver']") for p in paths) and
                  any(p.startswith("['data']") for p in paths),'WP2 failure inventory')
             need(bool(physical_raw)==(stage in (4,6)),'WP2 physical failure inventory')
@@ -1611,17 +1726,21 @@ def read_wp2_control(record,row,lane,tick,expected_start,model,limits,metadata,*
                 # Invalid contact measurement is a distinct adverse outcome;
                 # this branch does not independently prove its causal origin.
                 need(replayed or invalid_contact,'WP2 independent physical STOP not reproduced')
-            if one and stage in (7,8):
+            if viability and stage in (7,8):
                 try:
-                    q=expected_start['qpos'][7:];v=expected_start['qvel'][6:]
+                    # Failure after a valid prefix must use the last accepted
+                    # carry, not the archived initial position/velocity.
+                    start=expected_start if n==0 else {k:prefix[-1]['physics']['trace']['post_'+k]
+                                                        for k in ('qpos','qvel')}
+                    q=start['qpos'][7:];v=start['qvel'][6:]
                     acc=data_raw["['data'].qacc"][6:]
                     u=data_raw["['data'].ctrl"]
                     need(u.tobytes()==candidate_target.tobytes(),'WP3 failed target identity')
                     post=None if stage==7 else {k:viability_raw["['viability']['"+k+"']"]
                         for k in ('wide_q','wide_v','carry_q','carry_v')}
                     if stage==7:
-                        need(data_raw["['data'].qpos"].tobytes()==expected_start['qpos'].tobytes() and
-                             data_raw["['data'].qvel"].tobytes()==expected_start['qvel'].tobytes(),'WP3 failed start identity')
+                        need(data_raw["['data'].qpos"].tobytes()==start['qpos'].tobytes() and
+                             data_raw["['data'].qvel"].tobytes()==start['qvel'].tobytes(),'WP3 failed start identity')
                     else:
                         need(post['wide_q'].tobytes()==data_raw["['data'].qpos"][7:].tobytes() and
                              post['wide_v'].tobytes()==data_raw["['data'].qvel"][6:].tobytes(),'WP3 failed wide post identity')
@@ -1636,7 +1755,7 @@ def read_wp2_control(record,row,lane,tick,expected_start,model,limits,metadata,*
                 stage=stage,completed_forwards=nf,completed_integrations=ni,
                 failure_leaf_count=len(paths),failure_nonfinite_count=nonfinite,
                 scientific_acceptance=False,runtime_authorized=False)
-            if one:
+            if viability:
                 # Preserve separate numerical evidence even on a physical STOP.
                 # Reader failure is explicit and never counted as convergence.
                 result.update(failed_target_identity=data_raw["['data'].ctrl"].tobytes()==candidate_target.tobytes(),
@@ -1648,7 +1767,8 @@ def read_wp2_control(record,row,lane,tick,expected_start,model,limits,metadata,*
                          research_cap=research_cap,research_wide=True)
                 except (ValueError,KeyError,TypeError,FloatingPointError,OverflowError) as exc:
                     result['failed_solve_reader_error']=type(exc).__name__+': '+str(exc)[:512]
-            return result
+            if not full_control:return result
+            failure_report=result
         if research_lane is not None:
             # One explicit lane of a complete all-lane host control receipt.
             # Shared counters are batch-call counts, never per-lane dispatch.
@@ -1695,10 +1815,10 @@ def read_wp2_control(record,row,lane,tick,expected_start,model,limits,metadata,*
             if target is None:target=ctrl
             need(same(target,ctrl),'WP2 constant target')
             if model is not None:
-                need(same(candidate_target if one else archived_target,ctrl),'WP2/WP3 target identity')
+                need(same(candidate_target if viability else archived_target,ctrl),'WP2/WP3 target identity')
                 qwide=arr(p['wide_post_qpos'],(36,),np.float64)
                 need(same(qwide.astype(dtype),prev['qpos']),'WP2 wide-to-carry identity')
-                if one:
+                if viability:
                     vwide=arr(p['wide_post_qvel'],(35,),np.float64)
                     check=read_one_step_viability(model,requested,ctrl,t['pre_qpos'][7:],t['pre_qvel'][6:],
                         t['qacc'][6:],None,research_carry=research_carry,
@@ -1730,6 +1850,15 @@ def read_wp2_control(record,row,lane,tick,expected_start,model,limits,metadata,*
             actual_quat=prev['qpos'][3:7].astype(np.float64)
             quat_residual.append(float(np.max(np.abs(actual_quat-expected_quat.astype(np.float64)))))
             quat_norm_error.append(abs(float(np.linalg.norm(actual_quat))-1.))
+        if failure_report is not None:
+            # Complete prefix replays do not make a failed control committable.
+            # A STOP never produces an observation/reward transition.
+            failure_report.update(full_control_prefix_replayed=n,
+                prefix_solver_reports=reports,prefix_physical_reports=physical_reports,
+                prefix_forward_state_identity=True,
+                prefix_max_joint_excess=max(post_joint_excess) if post_joint_excess else None,
+                transition_committable=False)
+            return failure_report
         end=record['endpoint']
         need(type(end) is dict and set(end)=={'solver','mass','trace','qpos','qvel','physical','contact'},'WP2 endpoint inventory')
         endpoint_delta={}
@@ -1744,7 +1873,7 @@ def read_wp2_control(record,row,lane,tick,expected_start,model,limits,metadata,*
         agreement=all(x['decision_agreement'] for x in reports)
         comparison=all(x.get('frozen_gradient_comparison',False) for x in reports)
         returned_comparison=all(x.get('frozen_returned_balance_comparison',False) for x in reports)
-        return dict(measurement_valid=valid,decision_agreement=agreement,frozen_gradient_comparison=comparison,
+        result=dict(measurement_valid=valid,decision_agreement=agreement,frozen_gradient_comparison=comparison,
             operation_complete=True,accepted_control=False,
             frozen_returned_balance_comparison=returned_comparison,
             solver_reports=reports,velocity_rounding_residual_max=max(residual),
@@ -1758,6 +1887,9 @@ def read_wp2_control(record,row,lane,tick,expected_start,model,limits,metadata,*
             physical_reports=physical_reports,post_euler_joint_excess_max=max(post_joint_excess) if post_joint_excess else None,
             physical_safety_qualified=False,quaternion_reference_evaluated=True,full_quaternion_reference_verified=False,
             scientific_acceptance=False,runtime_authorized=False,production_authorized=False)
+        if full_control:
+            result.update(full_control_prefix_replayed=n,transition_committable=False)
+        return result
     need(type(record) is dict and set(record)=={'physics','solver','endpoint_solver','endpoint_mass','endpoint_trace'},'WP2 control inventory')
     def at(x,i):
         if type(x) is dict:return {k:at(v,i) for k,v in x.items()}

@@ -80,6 +80,46 @@ class R4CandidateTest(unittest.TestCase):
             huge=acc.copy();huge[0]=-1e6
             with self.assertRaisesRegex(ValueError,'R4 conditional joint hull outside'):
                 one_step_viability(np,m,a,target,q0,v0,huge,research_carry=mode)
+        # Full-control fixed-target gate: ten independent successor checks
+        # use each current state, not the first acceleration as a bound.
+        q0=q.copy();v0=q.copy();u=q.copy();rows=[]
+        dt=float(np.float32(.002))
+        for i in range(10):
+            acc=np.full(29,.1*(i+1),np.float64)
+            gate=one_step_viability(np,m,u,u,q0,v0,acc,research_carry='M1')
+            wide_v=v0.astype(np.float64)+dt*acc;wide_q=q0.astype(np.float64)+dt*wide_v
+            post=dict(wide_q=wide_q,wide_v=wide_v,carry_q=wide_q.astype(np.float32),carry_v=wide_v.astype(np.float32))
+            self.assertTrue(read_one_step_viability(m,u,u,q0,v0,acc,gate,research_carry='M1',post=post)['conditional_step_accepted'])
+            rows.append(dict(physics=dict(trace=dict(ctrl=u.copy()))))
+            q0,v0=post['carry_q'],post['carry_v']
+        # On-policy identity only: synthetic complete control + terminal
+        # evidence, not actual reward or Actor evaluation.
+        from .lf1_r4_solver_exit_witness import read_full_control_transition
+        obs=dict(state=np.zeros(103,np.float32),privileged_state=np.zeros(216,np.float32))
+        raw=np.linspace(-1.,1.,29,dtype=np.float32);act=np.tanh(raw)
+        sampled=dict(observation=obs,action=act,policy_extras=dict(raw_action=raw,log_prob=np.asarray(-5.,np.float32)),
+                     requested_target=np.full(29,.01,np.float32))
+        endq=np.r_[np.zeros(7,np.float32),q0];endv=np.r_[np.zeros(6,np.float32),v0]
+        terminal=dict(observation={k:x+np.float32(1.) for k,x in obs.items()},reward=np.asarray(.2,np.float32),
+                      done=np.asarray(False),timeout=np.asarray(True),qpos=endq,qvel=endv)
+        record=dict(mode=1,stage=0,forwards=11,integrations=10,prefix=tuple(rows),
+                    endpoint=dict(qpos=endq,qvel=endv,trace=dict(ctrl=u)))
+        review=dict(mode='M1',lanes=[4],accepted_control=True,operation_complete=True,
+                    reports=[dict(full_control_prefix_replayed=10)])
+        transition=dict(observation=obs,action=act,reward=terminal['reward'],discount=np.asarray(0.,np.float32),
+             next_observation=terminal['observation'],extras=dict(policy_extras=sampled['policy_extras'],
+                state_extras=dict(truncation=np.asarray(1.,np.float32),lf0_target=sampled['requested_target'])))
+        self.assertTrue(read_full_control_transition(record,review,sampled,terminal,transition)['transport_valid'])
+        import copy
+        for key,value in (('action',u),('next_observation',obs),('discount',np.asarray(1.,np.float32)),
+                          ('reward',np.asarray(0.,np.float32))):
+            with self.assertRaises(ValueError):
+                read_full_control_transition(record,review,sampled,terminal,dict(transition,**{key:value}))
+        bad=copy.deepcopy(transition);bad['extras']['policy_extras']['log_prob']=np.asarray(-4.,np.float32)
+        with self.assertRaises(ValueError):read_full_control_transition(record,review,sampled,terminal,bad)
+        bad=copy.deepcopy(record);bad['prefix'][5]['physics']['trace']['ctrl'][0]=.001
+        with self.assertRaises(ValueError):read_full_control_transition(bad,review,sampled,terminal,transition)
+        with self.assertRaises(ValueError):read_full_control_transition(dict(record,stage=7,integrations=4),review,sampled,terminal,transition)
         # The offline fixed-state reference must re-solve each new target.
         # Synthetic identity mass/zero constraints: no simulator dispatch.
         from .lf1_r4_solver_exit_witness import reference_target_step
@@ -102,6 +142,10 @@ class R4CandidateTest(unittest.TestCase):
         self.assertFalse(ref['history'][0]['gate']['applied_in_conditional_interval'])
         self.assertTrue(ref['history'][-1]['gate']['applied_in_conditional_interval'])
         self.assertEqual(ref['actual_candidate_forward_calls']+ref['actual_integrations'],0)
+        changed=np.zeros(29,np.float32)
+        alternate=reference_target_step(m,mass,trace,witness,metadata,requested_target=changed)
+        self.assertTrue(alternate['fixed_point_found'])
+        np.testing.assert_array_equal(alternate['candidate_target'],changed)
         np.testing.assert_array_equal(trace['ctrl'],np.full(29,.2,np.float32))
         with self.assertRaises(ValueError):
             reference_target_step(m,mass,dict(trace,actuator_moment=np.zeros((29,35),np.float64)),witness,metadata)

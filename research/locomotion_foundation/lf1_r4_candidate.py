@@ -699,7 +699,7 @@ class WP2OperationJournal:
             self.next+=1;self.pending=False
 
 
-def wp2_control_capture(jax,jp,forward,euler,full_m,sample,contact_sample,model,initial,target,*,research_carry,research_batch=False,interface_only=False,strict_physical=False,operation=None,horizon=10,viability_model=None,requested_target=None):
+def wp2_control_capture(jax,jp,forward,euler,full_m,sample,contact_sample,model,initial,target,*,research_carry,research_batch=False,interface_only=False,strict_physical=False,operation=None,horizon=10,viability_model=None,requested_target=None,full_control=False):
     """Held host qualification; optional whole-batch gate, no worker or admission.
 
     R3 capture is immutable. Reuse its receipt and physical capture primitives,
@@ -712,9 +712,17 @@ def wp2_control_capture(jax,jp,forward,euler,full_m,sample,contact_sample,model,
     from .lf1_r4_solver_witness import STEPS
     need(type(horizon) is int and horizon in (1,STEPS),'WP2/WP3 capture horizon')
     one=horizon==1
-    need((viability_model is not None)==one and (requested_target is not None)==one and
-         (not one or (strict_physical and not research_batch)),'WP3 one-step capture scope')
-    if one:
+    need(type(full_control) is bool and (not full_control or
+         (horizon==STEPS and research_carry=='M1' and not research_batch)),
+         'WP3 full-control M1 scope')
+    viability=one or full_control
+    need((viability_model is not None)==viability and (requested_target is not None)==viability and
+         (not viability or (strict_physical and not research_batch)),'WP3 viability capture scope')
+    # A new distinct full-control authority profile is still required.
+    # Abstract shape qualification and synthetic mock execution only.
+    need(not full_control or interface_only or getattr(model,'nq',None)!=36,
+         'WP3 full-control native HELD')
+    if viability:
         need(isinstance(requested_target,np.ndarray) and requested_target.dtype==np.float32 and
              requested_target.shape==(29,) and np.isfinite(requested_target).all(),'WP3 requested target')
         model_arrays(np,viability_model,device_bounds=True)
@@ -791,7 +799,7 @@ def wp2_control_capture(jax,jp,forward,euler,full_m,sample,contact_sample,model,
         if strict_physical:
             need(wide_qpos is not None and wide_qpos.dtype==jp.float64,'WP2 wide post evidence')
             row['wide_post_qpos']=wide_qpos
-            if one:
+            if viability:
                 need(wide_qvel is not None and wide_qvel.dtype==jp.float64,'WP3 wide velocity evidence')
                 row['wide_post_qvel']=wide_qvel
         row.update(raw_mass=solved.qM,contact=contact_sample(solved))
@@ -935,7 +943,7 @@ def wp2_control_capture(jax,jp,forward,euler,full_m,sample,contact_sample,model,
         if strict_physical:
             physical,safe=physical_screen(solved)
             if not bool(safe):return initial,receipt(4,failure(packet,solved,physical))
-        if one:
+        if viability:
             # Use acceleration from this exact evaluated target; never
             # substitute the projection proposal after a solve.
             from .lf1_r4_solver_exit_witness import read_one_step_viability
@@ -969,7 +977,7 @@ def wp2_control_capture(jax,jp,forward,euler,full_m,sample,contact_sample,model,
         if not valid_tree(post) or not all(bool(jp.array_equal(getattr(post,k),getattr(solved,k)))
                 for k in coupled+('ctrl',)):
             return initial,receipt(2,failure(packet,post))
-        if one:
+        if viability:
             measured={k:np.asarray(jax.device_get(x)) for k,x in
                 (('wide_q',wide_qpos[7:]),('wide_v',wide_qvel[6:]),
                  ('carry_q',post.qpos[7:]),('carry_v',post.qvel[6:]))}
@@ -1224,16 +1232,18 @@ def bind_wp2_model(api, root, inputs, r3_raw, *, research_cap=3):
                      and ax[i].tobytes()==ay.tobytes(),'WP2 axis0 roundtrip '+jax.tree_util.keystr(sp))
             need(np.asarray(target[i]).tobytes()==np.asarray(targets[lane]).tobytes(),'WP2 axis0 target')
         return states,targets,batch,target,restored,layout
-    def archived_interface(template, *, research_carry,candidate_target=None):
+    def archived_interface(template, *, research_carry,candidate_target=None,full_control=False):
         """Abstract-only closure; reuse exact canonical case assembly."""
         states,targets,batch,target,restored,_=archived_cases(template,research_carry=research_carry)
         reports={}
+        need(type(full_control) is bool and (not full_control or
+             (candidate_target is not None and research_carry=='M1')),'WP3 full-control abstract scope')
         if candidate_target is not None:
             need(candidate_target.dtype==np.float32 and candidate_target.shape==(29,),'WP3 abstract target')
             _,reports['4']=wp2_control_capture(jax,jp,projected,forward.euler,support.full_m,
                 env._lf0_physical_sample,contact_sample,model,states[4],jax.device_put(candidate_target),
-                research_carry=research_carry,interface_only=True,strict_physical=True,horizon=1,
-                viability_model=inputs['model'],requested_target=np.asarray(targets[4]))
+                research_carry=research_carry,interface_only=True,strict_physical=True,horizon=10 if full_control else 1,
+                viability_model=inputs['model'],requested_target=np.asarray(targets[4]),full_control=full_control)
         else:
             for lane in (4,5,7):
                 _,report=wp2_control_capture(jax,jp,projected,forward.euler,support.full_m,
@@ -1250,7 +1260,7 @@ def bind_wp2_model(api, root, inputs, r3_raw, *, research_cap=3):
             actual_forward_calls=0,actual_integrations=0,runtime_authorized=False,
             scientific_acceptance=False)
         if candidate_target is not None:
-            result.update(horizon=1,candidate_target_sha256=b.sha(candidate_target.tobytes()))
+            result.update(horizon=10 if full_control else 1,candidate_target_sha256=b.sha(candidate_target.tobytes()))
         return result
     def run_matched(template,out,auth,limits,live):
         """Cap12 dispatch only in the distinct one-use child, never abstract."""
