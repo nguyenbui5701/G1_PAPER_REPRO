@@ -663,16 +663,17 @@ class WP2OperationJournal:
     Reuse the canonical exclusive fsync writer. BEGIN without END is unknown
     completion, never a retry opportunity. This object does not dispatch.
     """
-    def __init__(self,out,plan_sha256,control_index,*,horizon=10):
+    def __init__(self,out,plan_sha256,control_index,*,horizon=10,full_control=False):
         from .lf1_p1_chain import directory
         from .lf1_p0 import digest
         self.out=directory(out)
         need(type(horizon) is int and horizon in (1,10),'WP2/WP3 operation horizon')
+        need(type(full_control) is bool and (not full_control or horizon==10),'WP3 full-control journal scope')
         need(not any(self.out.iterdir()) and digest(plan_sha256) and
-             type(control_index) is int and 0<=control_index<(2 if horizon==1 else 8),'WP2 operation reservation')
+             type(control_index) is int and 0<=control_index<(1 if full_control else 2 if horizon==1 else 8),'WP2 operation reservation')
         self.horizon=horizon
         self.plan=plan_sha256;self.index=control_index
-        self.lanes=3 if horizon==10 and control_index%4==3 else 1
+        self.lanes=3 if not full_control and horizon==10 and control_index%4==3 else 1
         self.next=0;self.pending=False;self.attempts=0;self.trials=0
     def __call__(self,phase,kind,index,lanes,detail):
         from .lf1_p1_chain import write_packet
@@ -1311,7 +1312,7 @@ def bind_wp2_model(api, root, inputs, r3_raw, *, research_cap=3):
             sample=env._lf0_physical_sample,contact_sample=contact_sample)
     return result
 
-def wp2_execute_prefix(out,plan_sha256,step,validate,*,limits=None,horizon=10):
+def wp2_execute_prefix(out,plan_sha256,step,validate,*,limits=None,horizon=10,full_control=False):
     """Held callback orchestration only; no model, native role or grant.
     Actual use requires a separate authorized, monitored worker. On any
     rejected control stop globally; never continue the matched schedule."""
@@ -1322,24 +1323,27 @@ def wp2_execute_prefix(out,plan_sha256,step,validate,*,limits=None,horizon=10):
     from .lf1_r4_solver_exit_witness import WP2_PACKET_CAPS,read_wp2_operations,read_wp2_prefix
     from .lf1_p0 import digest
     need(digest(plan_sha256) and type(horizon) is int and horizon in (1,10),'WP2/WP3 plan scope')
+    need(type(full_control) is bool and (not full_control or horizon==10),'WP3 full-control prefix scope')
     out=_exclusive_directory(Path(out))
-    for i in range(2 if horizon==1 else 8):
+    for i in range(1 if full_control else 2 if horizon==1 else 8):
         slot=_exclusive_directory(out/('%02d'%i))
-        journal=WP2OperationJournal(_exclusive_directory(slot/'operations'),plan_sha256,i,horizon=horizon)
+        journal=WP2OperationJournal(_exclusive_directory(slot/'operations'),plan_sha256,i,horizon=horizon,full_control=full_control)
         raw=step(i,journal)
-        cap=WP2_PACKET_CAPS[int(horizon==10 and i%4==3)]
+        cap=WP2_PACKET_CAPS[int(not full_control and horizon==10 and i%4==3)]
         receipt=write_packet(slot/'packet.leaf',raw,cap)
         write_packet(slot/'receipt.json',canon(receipt),4096)
-        ops=read_wp2_operations(slot/'operations',plan_sha256,i,horizon=horizon)
+        ops=read_wp2_operations(slot/'operations',plan_sha256,i,horizon=horizon,full_control=full_control)
         report=validate(i,read_packet(slot/'packet.leaf',receipt,cap),ops)
         accepted=report['accepted_control'] is True
+        need(not full_control or not accepted or ops['operation_sequence_complete'] is True,
+             'WP3 full-control incomplete operation acceptance')
         write_packet(slot/'decision.json',canon(dict(plan_sha256=plan_sha256,index=i,
             packet=receipt,report_sha256=sha(canon(report)),accepted=accepted)),4096)
         if not accepted:break
-        if horizon==10 and i%4==3 and limits is not None:
+        if not full_control and horizon==10 and i%4==3 and limits is not None:
             review=read_wp2_prefix(out,plan_sha256,validate,limits=limits)
             if not all(row['pass_comparison'] for row in review['matched_comparisons']):break
-    return read_wp2_prefix(out,plan_sha256,validate,limits=limits,horizon=horizon)
+    return read_wp2_prefix(out,plan_sha256,validate,limits=limits,horizon=horizon,full_control=full_control)
 
 
 WP2_SEAL='docs/research_rules/LF1_WP2_NATIVE_STATIC_SEAL.json'

@@ -914,6 +914,43 @@ class R4CandidateTest(unittest.TestCase):
                 with self.assertRaises(FileExistsError):wp2_execute_prefix(path,'a'*64,step,validate)
                 (path/'01').mkdir()
                 with self.assertRaises(ValueError):read_wp2_prefix(path,'a'*64,validate)
+                # Held M1-only scheduling and durable accounting, not dynamics.
+                full=Path(td)/'full-control'
+                def full_step(i,journal):
+                    self.assertEqual((i,journal.lanes),(0,1))
+                    for seq in range(21):
+                        kind='forward' if seq%2==0 else 'euler'
+                        journal('BEGIN',kind,seq//2,1,{})
+                        journal('END',kind,seq//2,1,dict(attempts=12,positive_trials=72) if kind=='forward' else {})
+                    return b'held synthetic packet'
+                def full_validate(i,raw,ops):
+                    self.assertEqual(i,0)
+                    self.assertEqual(raw,b'held synthetic packet')
+                    self.assertTrue(ops['operation_sequence_complete'])
+                    return dict(accepted_control=True,index=i)
+                complete=wp2_execute_prefix(full,'d'*64,full_step,full_validate,limits={},full_control=True)
+                self.assertTrue(complete['full_control_complete'])
+                self.assertFalse(complete['matched_inventory_complete'])
+                self.assertFalse(complete['matched_parity_verified'])
+                self.assertEqual(complete['counts'],dict(host_forwards=11,host_integrations=10,
+                    lane_forwards=11,lane_integrations=10,solver_attempts=132,positive_trials=792))
+                self.assertEqual(complete,read_wp2_prefix(full,'d'*64,full_validate,limits={},full_control=True))
+                failed=Path(td)/'full-stop'
+                rejected=wp2_execute_prefix(failed,'e'*64,step,validate,full_control=True)
+                self.assertFalse(rejected['full_control_complete'])
+                self.assertEqual(rejected['counts']['host_forwards'],1)
+                with self.assertRaises(ValueError):
+                    wp2_execute_prefix(Path(td)/'false-accept','f'*64,step,
+                        lambda i,raw,ops:dict(accepted_control=True),full_control=True)
+                with self.assertRaises(ValueError):
+                    wp2_execute_prefix(Path(td)/'bad-scope','d'*64,full_step,full_validate,horizon=1,full_control=True)
+                with self.assertRaises(ValueError):
+                    WP2OperationJournal(Path(td),'d'*64,1,full_control=True)
+                with self.assertRaises(ValueError):
+                    read_wp2_operations(full/'00'/'operations','d'*64,1,full_control=True)
+                (full/'01').mkdir()
+                with self.assertRaises(ValueError):
+                    read_wp2_prefix(full,'d'*64,full_validate,full_control=True)
                 from .lf1_r4_solver_exit_witness import WP2_PACKET_CAPS
                 self.assertEqual(WP2_PACKET_CAPS,(4194304,8388608))
                 x=decode_wp2_packet((path/'00'/'packet.leaf').read_bytes())

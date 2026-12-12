@@ -1377,7 +1377,7 @@ def reconcile_wp2_packet(raw,operations,inputs,limits,metadata,control_index,*,h
                 stage=0,reports=reports,scientific_acceptance=False,runtime_authorized=False)
 
 
-def read_wp2_prefix(out,plan_sha256,validate,*,limits=None,horizon=10):
+def read_wp2_prefix(out,plan_sha256,validate,*,limits=None,horizon=10,full_control=False):
     """Read eight ordered control reservations; retain unknown completion.
     The caller binds exact archive/model references in validate(index,raw,ops)."""
     from pathlib import Path
@@ -1388,6 +1388,7 @@ def read_wp2_prefix(out,plan_sha256,validate,*,limits=None,horizon=10):
     out=Path(out)
     need(out.is_dir() and not out.is_symlink() and digest(plan_sha256),'WP2 prefix scope')
     need(type(horizon) is int and horizon in (1,10),'WP2/WP3 prefix horizon')
+    need(type(full_control) is bool and (not full_control or horizon==10),'WP3 full-control reader scope')
     one=horizon==1
     names={p.name for p in out.iterdir()}
     completed=[];pending=None;scalar_packets={};matched=[];totals={k:0 for k in ('host_forwards','host_integrations','lane_forwards',
@@ -1400,7 +1401,7 @@ def read_wp2_prefix(out,plan_sha256,validate,*,limits=None,horizon=10):
             raw=f.read(4097);need(len(raw)==st.st_size,'WP2 prefix manifest length')
         obj=json.loads(raw);need(canonical(obj)==raw,'WP2 prefix manifest canonical')
         return obj
-    for i in range(2 if one else 8):
+    for i in range(1 if full_control else 2 if one else 8):
         name='%02d'%i
         if name not in names:break
         names.remove(name);slot=out/name
@@ -1410,15 +1411,17 @@ def read_wp2_prefix(out,plan_sha256,validate,*,limits=None,horizon=10):
         if 'operations' not in inventory:
             need(not inventory,'WP2 control missing operations')
             pending=dict(index=i,reason='RESERVED_NO_OPERATIONS',completion_known=False);break
-        ops=read_wp2_operations(slot/'operations',plan_sha256,i,horizon=horizon)
+        ops=read_wp2_operations(slot/'operations',plan_sha256,i,horizon=horizon,full_control=full_control)
         for k in totals:totals[k]+=ops[k]
         if 'receipt.json' not in inventory:
             need('decision.json' not in inventory,'WP2 decision without receipt')
             pending=dict(index=i,reason='NO_PACKET_RECEIPT',operations=ops,completion_known=False);break
         need('packet.leaf' in inventory,'WP2 receipt without packet')
         receipt=read_small(slot/'receipt.json')
-        raw=read_packet(slot/'packet.leaf',receipt,WP2_PACKET_CAPS[int(not one and i%4==3)])
+        raw=read_packet(slot/'packet.leaf',receipt,WP2_PACKET_CAPS[int(not full_control and not one and i%4==3)])
         report=validate(i,raw,ops)
+        need(not full_control or report['accepted_control'] is not True or ops['operation_sequence_complete'] is True,
+             'WP3 full-control incomplete operation acceptance')
         expected=dict(plan_sha256=plan_sha256,index=i,packet=receipt,
                       report_sha256=hashlib.sha256(canonical(report)).hexdigest(),
                       accepted=report['accepted_control'] is True)
@@ -1448,7 +1451,7 @@ def read_wp2_prefix(out,plan_sha256,validate,*,limits=None,horizon=10):
                         contact_equal=contact_equal and x.shape==z.shape and np.array_equal(x,z)
                 ok=contact_equal and delta['qpos']<=limits['euler_abs'] and delta['qvel']<=limits['euler_abs'] and delta['force']<=limits['force_abs']
                 matched.append(dict(modes=['M1','M2'],lane=4,differences=delta,contact_identity=contact_equal,pass_comparison=ok))
-        if limits is not None and not one:
+        if limits is not None and not one and not full_control:
             packet=decode_wp2_packet(raw,batch=i%4==3)
             if i%4!=3:scalar_packets[i%4]=packet
             else:
@@ -1481,14 +1484,19 @@ def read_wp2_prefix(out,plan_sha256,validate,*,limits=None,horizon=10):
               solver_attempts=1584,positive_trials=9504)
     if one:caps=dict(host_forwards=4,host_integrations=2,lane_forwards=4,lane_integrations=2,
                      solver_attempts=48,positive_trials=288)
+    if full_control:caps=dict(host_forwards=11,host_integrations=10,lane_forwards=11,lane_integrations=10,
+                             solver_attempts=132,positive_trials=792)
     need(all(0<=totals[k]<=v for k,v in caps.items()),'WP2 global operation caps')
-    return dict(completed=completed,pending=pending,counts=totals,
-                matched_inventory_complete=len(completed)==(2 if one else 8) and all(x['accepted'] for x in completed),
-                matched_comparisons=matched,matched_parity_verified=len(matched)==(1 if one else 6) and all(x['pass_comparison'] for x in matched),
+    result=dict(completed=completed,pending=pending,counts=totals,
+                matched_inventory_complete=not full_control and len(completed)==(2 if one else 8) and all(x['accepted'] for x in completed),
+                matched_comparisons=matched,matched_parity_verified=not full_control and len(matched)==(1 if one else 6) and all(x['pass_comparison'] for x in matched),
                 retry_allowed=False,scientific_acceptance=False,runtime_authorized=False)
+    if full_control:
+        result['full_control_complete']=pending is None and len(completed)==1 and completed[0]['accepted'] is True
+    return result
 
 
-def read_wp2_operations(out,plan_sha256,control_index,*,horizon=10):
+def read_wp2_operations(out,plan_sha256,control_index,*,horizon=10,full_control=False):
     """Independent durable operation prefix reader; does not call the producer.
 
     Unknown completion of a pending BEGIN is intentionally not estimated.
@@ -1500,9 +1508,10 @@ def read_wp2_operations(out,plan_sha256,control_index,*,horizon=10):
     from .lf1_p0 import digest
     out=Path(out)
     need(type(horizon) is int and horizon in (1,10),'WP2/WP3 operation reader horizon')
+    need(type(full_control) is bool and (not full_control or horizon==10),'WP3 full-control operation reader scope')
     need(out.is_dir() and not out.is_symlink() and digest(plan_sha256) and
-         type(control_index) is int and 0<=control_index<(2 if horizon==1 else 8),'WP2 operation reader scope')
-    lanes=3 if horizon==10 and control_index in (3,7) else 1
+         type(control_index) is int and 0<=control_index<(1 if full_control else 2 if horizon==1 else 8),'WP2 operation reader scope')
+    lanes=3 if not full_control and horizon==10 and control_index in (3,7) else 1
     names={x.name for x in out.iterdir()};pending=None
     nf=ni=attempts=trials=0;forward_counts=[]
     for seq in range(2*horizon+1):
