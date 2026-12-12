@@ -276,7 +276,13 @@ def prior_seed_metadata(root):
     with R2Archive(root) as arc:
         arc.verify()
         extra=arc.seed_metadata()
-    groups=[old.prior_stop_metadata(root),{
+    # This exact held plan is metadata, not a historical seed source.
+    # Reuse the existing plan verifier; do not exclude arbitrary JSON.
+    from .lf1_r4_euler_attribution import verify_plan,PLAN_SHA
+    name='research/locomotion_foundation/lf1_r4_historical_plan.json'
+    plan_raw=read_packet(safe_path(root,name),dict(bytes=1659,sha256=PLAN_SHA),8192)
+    verify_plan(plan_raw)
+    groups=[{name:plan_raw},old.prior_stop_metadata(root),{
         k:read_packet(safe_path(root,k),dict(bytes=size,sha256=digest),old.CAP)
         for k,(size,digest) in stopped.PINS.items() if k.endswith('.json')}]
     for group in groups:
@@ -392,9 +398,8 @@ def full_static(root,interface_raw,boundary_raw,archive=None):
     """
     from . import native_qualification as nq
     from .lf1_seed_scope import _r15_function,verify_lf1_seeds
-    from .lf1_r4_cpu import read_pinned_shim
+    from .lf1_r4_cpu import bootstrap_cpu
     from .source_inventory import inventory
-    from types import ModuleType
     root=Path(root).resolve()
     accepted=boundary_receipt(boundary_raw)
     host=host_admission(root,interface_raw,archive)
@@ -406,16 +411,8 @@ def full_static(root,interface_raw,boundary_raw,archive=None):
     extra=prior_seed_metadata(root)
     def verify(path,c):
         seed=verify_lf1_seeds(path,c,extra=extra)
-        # Apply the already SHA-pinned process-local compatibility shim after
-        # all host-only checks, before the first test can import JAX.
-        need(not any(k.split('.')[0] in ('jax','jaxlib') for k in sys.modules),'R3 fresh JAX test process')
-        shim,raw=read_pinned_shim(root)
-        module=ModuleType('lf1_r3_static_nvcc_compat')
-        module.__file__=str(shim)
-        exec(compile(raw,str(shim),'exec'),module.__dict__)
-        receipt=module.apply()
-        need(type(receipt) is dict and receipt.get('process_memory_only') is True,'R3 pinned NVCC receipt')
-        print('R3_STATIC_NVCC_COMPAT '+b.canon(receipt).decode(),flush=True)
+        # Reuse the qualified CPU bootstrap, once after the host-only checks.
+        bootstrap_cpu(root)
         return seed
     _r15_function(nq.static_admission,verify_seeds=verify)(root)
     import jax,jaxlib

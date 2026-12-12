@@ -105,3 +105,32 @@ class R3RuntimeHeldTest(unittest.TestCase):
     def test_runtime_boundary_receipt_rejects_substitution(self):
         with self.assertRaises(ValueError):r.boundary_receipt(b'PASS')
         with self.assertRaises(ValueError):r.boundary_receipt(b'x'*r.BOUNDARY_BYTES)
+
+
+    def test_existing_seed_bridge_binds_exact_historical_plan(self):
+        from unittest.mock import patch,MagicMock
+        from . import lf1_r3_archive as arc,lf1_r4_r2_stop_forensics as stopped
+        from .lf1_r4_euler_attribution import PLAN_SHA
+        from .lf1_seed_scope import classify_scope
+        name='research/locomotion_foundation/lf1_r4_historical_plan.json'
+        raw=(Path(__file__).resolve().parents[2]/name).read_bytes()
+        self.assertEqual((len(raw),r.b.sha(raw)),(1659,PLAN_SHA))
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp);p=root/name;p.parent.mkdir(parents=True);p.write_bytes(raw)
+            fake=MagicMock()
+            fake.__enter__.return_value.seed_metadata.return_value={}
+            with patch.object(arc,'R2Archive',return_value=fake),patch.object(r.r,'prior_retention'), \
+                 patch.object(r.old,'prior_stop_metadata',return_value={}),patch.object(stopped,'PINS',{}):
+                extra=r.prior_seed_metadata(root)
+                self.assertEqual(extra,{name:raw})
+                with patch('research.locomotion_foundation.native_qualification.seed_scope_paths',return_value=[name]):
+                    historical,report=classify_scope(root,{},extra=extra)
+                    self.assertEqual(historical,[])
+                    self.assertEqual(report['unknown'],[])
+                    self.assertEqual(report['missing_current_metadata'],[])
+                    historical,report=classify_scope(root,{},extra={})
+                    self.assertEqual(report['unknown'],[name])
+                p.write_bytes(raw[:-1]+b' ')
+                with self.assertRaises(ValueError):r.prior_seed_metadata(root)
+                p.unlink()
+                with self.assertRaises(FileNotFoundError):r.prior_seed_metadata(root)
