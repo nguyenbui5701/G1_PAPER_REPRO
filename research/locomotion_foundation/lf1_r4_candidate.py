@@ -1224,58 +1224,75 @@ def bind_wp2_model(api, root, inputs, r3_raw, *, research_cap=3):
                      and ax[i].tobytes()==ay.tobytes(),'WP2 axis0 roundtrip '+jax.tree_util.keystr(sp))
             need(np.asarray(target[i]).tobytes()==np.asarray(targets[lane]).tobytes(),'WP2 axis0 target')
         return states,targets,batch,target,restored,layout
-    def archived_interface(template, *, research_carry):
+    def archived_interface(template, *, research_carry,candidate_target=None):
         """Abstract-only closure; reuse exact canonical case assembly."""
         states,targets,batch,target,restored,_=archived_cases(template,research_carry=research_carry)
         reports={}
-        for lane in (4,5,7):
-            _,report=wp2_control_capture(jax,jp,projected,forward.euler,support.full_m,
-                env._lf0_physical_sample,contact_sample,model,states[lane],targets[lane],
-                research_carry=research_carry,interface_only=True,strict_physical=True)
-            reports[str(lane)]=report
-        _,reports['batch']=wp2_control_capture(jax,jp,projected,forward.euler,support.full_m,
-            env._lf0_physical_sample,contact_sample,model,batch,target,
-            research_carry=research_carry,research_batch=True,interface_only=True,strict_physical=True)
-        return dict(restored=restored,interfaces=reports,carry=research_carry,research_cap=research_cap,
+        if candidate_target is not None:
+            need(candidate_target.dtype==np.float32 and candidate_target.shape==(29,),'WP3 abstract target')
+            _,reports['4']=wp2_control_capture(jax,jp,projected,forward.euler,support.full_m,
+                env._lf0_physical_sample,contact_sample,model,states[4],jax.device_put(candidate_target),
+                research_carry=research_carry,interface_only=True,strict_physical=True,horizon=1,
+                viability_model=inputs['model'],requested_target=np.asarray(targets[4]))
+        else:
+            for lane in (4,5,7):
+                _,report=wp2_control_capture(jax,jp,projected,forward.euler,support.full_m,
+                    env._lf0_physical_sample,contact_sample,model,states[lane],targets[lane],
+                    research_carry=research_carry,interface_only=True,strict_physical=True)
+                reports[str(lane)]=report
+            _,reports['batch']=wp2_control_capture(jax,jp,projected,forward.euler,support.full_m,
+                env._lf0_physical_sample,contact_sample,model,batch,target,
+                research_carry=research_carry,research_batch=True,interface_only=True,strict_physical=True)
+        result=dict(restored=restored,interfaces=reports,carry=research_carry,research_cap=research_cap,
             candidate_axis0_roundtrip_verified=True,candidate_static_structure_verified=True,
             historical_static_aux_identity_verified=False,historical_fullstate_restored=False,
             fixed_schema=all(x['fixed_schema'] and x['leaf_count']==122 for x in reports.values()),
             actual_forward_calls=0,actual_integrations=0,runtime_authorized=False,
             scientific_acceptance=False)
+        if candidate_target is not None:
+            result.update(horizon=1,candidate_target_sha256=b.sha(candidate_target.tobytes()))
+        return result
     def run_matched(template,out,auth,limits,live):
         """Cap12 dispatch only in the distinct one-use child, never abstract."""
         import os
         from .lf1_p1_transaction import _gradient_cmdline,_stop_log_bytes
         from .lf1_r4_solver_exit_witness import WP2_PACKET_CAPS,reconcile_wp2_packet
         from .fullstate import leaf_packet
+        horizon=1 if auth['scope']=='MATCHED_ONE_STEP_CANONICAL_TEMPLATE_RECONSTRUCTION' else 10
         need(research_cap==12 and jax.default_backend()=='gpu','WP2 native cap12 scope')
-        _gradient_cmdline(os.getpid(),_wp2_argv('wp2_native_worker'))
-        _gradient_cmdline(os.getppid(),_wp2_argv('wp2_native_supervise'))
+        _gradient_cmdline(os.getpid(),_wp2_argv('wp2_native_worker',horizon=horizon))
+        _gradient_cmdline(os.getppid(),_wp2_argv('wp2_native_supervise',horizon=horizon))
         # Independently verify the chain and live exclusive claim, not a
         # caller-supplied boolean or inherited LF0 role.
-        r,c,slot,seal,actual_auth,_,_=wp2_native_context()
+        r,c,slot,seal,actual_auth,_,_=wp2_native_context(horizon=horizon)
         need(r==root and auth==actual_auth and limits==c['limits'] and Path(out)==slot/'controls'
              and _stop_log_bytes(slot/'claim.json')==b.canon(dict(auth=auth,pid=os.getppid())),
              'WP2 live matched scope')
         worker=__import__('json').loads(_stop_log_bytes(slot/'worker_once.json'))
         need(worker['pid']==os.getpid() and worker['auth']==auth,'WP2 consumed worker identity')
         mode_cache={}
+        one=horizon==1
+        candidate=np.frombuffer(bytes.fromhex(seal['review']['plan']['candidate_target_hex']),dtype=np.float32).copy() if one else None
         def step(i,journal):
             live()
-            mode='M1' if i<4 else 'M2'
+            mode='M1' if i<(1 if one else 4) else 'M2'
             if mode not in mode_cache:
                 mode_cache.clear()
                 mode_cache[mode]=archived_cases(template,research_carry=mode)
             states,targets,batch,target,_,layout=mode_cache[mode]
-            batched=i%4==3
-            lane=(4,5,7)[i%4] if not batched else None
+            batched=not one and i%4==3
+            lane=4 if one else (4,5,7)[i%4] if not batched else None
             initial,ctrl=(batch,target) if batched else (states[lane],targets[lane])
+            kwargs={} if not one else dict(horizon=1,viability_model=inputs['model'],
+                        requested_target=np.asarray(targets[4]))
+            if one:ctrl=jax.device_put(candidate)
             _,packet=wp2_control_capture(jax,jp,projected,forward.euler,support.full_m,
                 env._lf0_physical_sample,contact_sample,model,initial,ctrl,research_carry=mode,
-                research_batch=batched,strict_physical=True,operation=journal)
+                research_batch=batched,strict_physical=True,operation=journal,**kwargs)
             return leaf_packet(jax,np,jax.block_until_ready(packet),WP2_PACKET_CAPS[int(batched)])
-        validate=lambda i,raw,ops:reconcile_wp2_packet(raw,ops,inputs,limits,evidence['setup'],i)
-        return wp2_execute_prefix(out,auth['plan_sha256'],step,validate,limits=limits)
+        validate=lambda i,raw,ops:reconcile_wp2_packet(raw,ops,inputs,limits,evidence['setup'],i,
+                                         horizon=horizon,candidate_target=candidate)
+        return wp2_execute_prefix(out,auth['plan_sha256'],step,validate,limits=limits,horizon=horizon)
     result=dict(binding=actual,setup_reference=evidence['setup'],archived_interface=archived_interface,
         archived_cases=archived_cases,run_matched=run_matched,
         research_cap=research_cap,runtime_authorized=False,scientific_acceptance=False)
@@ -1317,9 +1334,26 @@ def wp2_execute_prefix(out,plan_sha256,step,validate,*,limits=None,horizon=10):
 
 WP2_SEAL='docs/research_rules/LF1_WP2_NATIVE_STATIC_SEAL.json'
 WP2_GRANT='docs/research_rules/LF1_WP2_NATIVE_OWNER_ONCE.json'
+WP3_SEAL='docs/research_rules/LF1_WP3_NATIVE_STATIC_SEAL.json'
+WP3_GRANT='docs/research_rules/LF1_WP3_NATIVE_OWNER_ONCE.json'
 
 
-def wp2_native_seal(root,prior_zip,cpu_out,cpu_identity,r3_archive,r15_archive=None):
+def wp3_plan(base):
+    """Exact one-step profile derived from reviewed immutable WP2 inputs."""
+    from .lf1_r4_solver_exit_witness import WP3_STOP_SHA,WP3_TARGET_HEX,WP3_TARGET_SHA
+    need(base['schema']=='LF1_WP2_MATCHED_STATIC_2' and base['research_cap']==12 and
+         base['modes']==['M1','M2'] and base['lane_order']==[4,5,7],'WP3 base plan')
+    return dict(base,schema='LF1_WP3_MATCHED_ONE_STEP_1',horizon=1,lane_order=[4],
+        candidate_target_hex=WP3_TARGET_HEX,candidate_target_sha256=WP3_TARGET_SHA,
+        prior_native_stop_sha256=WP3_STOP_SHA,host_controls=2,lane_controls=2,
+        host_forwards=4,lane_forwards=4,host_integrations=2,lane_integrations=2,
+        solver_attempts=48,positive_trials=288,
+        proposed_resource_ceiling=dict(base['proposed_resource_ceiling'],packet_total_bytes=8388608))
+
+
+
+
+def wp2_native_seal(root,prior_zip,cpu_out,cpu_identity,r3_archive,r15_archive=None,*,wp3_archive=None):
     """Build a prospective seal from independently reviewed actual evidence.
     Does not create a marker, mutate Git, or grant dispatch."""
     from pathlib import Path
@@ -1338,7 +1372,8 @@ def wp2_native_seal(root,prior_zip,cpu_out,cpu_identity,r3_archive,r15_archive=N
         return str(p)
     r3_archive=archive(r3_archive);r15_archive=None if r15_archive is None else archive(r15_archive)
     prior=read_wp2_cpu_evidence(read_packet(prior_zip,dict(bytes=31364,sha256=WP2_CPU_EVIDENCE_SHA),31364))
-    review=review_wp2_current_cpu(root,cpu_out,cpu_identity,prior,r3_archive,r15_archive)
+    wp3_archive=None if wp3_archive is None else external(wp3_archive)
+    review=review_wp2_current_cpu(root,cpu_out,cpu_identity,prior,r3_archive,r15_archive,wp3_archive=wp3_archive)
     p=review['plan']
     need(nq.git(root,'rev-parse',p['source']+'^{tree}').decode().strip()==p['tree'],'WP2 seal source')
     raw=nq.git(root,'show',p['source']+':'+nq.CONTRACT)
@@ -1352,37 +1387,46 @@ def wp2_native_seal(root,prior_zip,cpu_out,cpu_identity,r3_archive,r15_archive=N
         quaternion_norm_error=lim['reset_quat_error'],quaternion_scope='PROPOSED_ALL_POST_EULER',
         strict_physical_excess=0,forbidden_contacts=0,matched_contact_identity=True,
         failure_policy='GLOBAL_STOP_NO_RETRY',mode_preference='M1_ONLY_IF_BOTH_MATCHED_PASS')
-    return dict(schema='LF1_WP2_NATIVE_STATIC_SEAL_1',prior_zip=prior_zip,
+    result=dict(schema='LF1_WP2_NATIVE_STATIC_SEAL_1',prior_zip=prior_zip,
         prior_zip_sha256=WP2_CPU_EVIDENCE_SHA,cpu_out=cpu_out,cpu_identity=cpu_identity,
         r3_archive=r3_archive,r15_archive=r15_archive,review=review,acceptance=acceptance,
         scope='MATCHED_CANONICAL_TEMPLATE_RECONSTRUCTION',
         historical_fullstate_restored=False,native_authorized=False)
+    if wp3_archive is not None:
+        acceptance.update(matched_scope='ONE_STEP_M1_M2_SCALAR',same_solve_viability=True,
+                          immutable_candidate_target=True,endpoint_reprojection=False)
+        result.update(schema='LF1_WP3_NATIVE_STATIC_SEAL_1',wp3_archive=wp3_archive,
+                      scope='MATCHED_ONE_STEP_CANONICAL_TEMPLATE_RECONSTRUCTION')
+    return result
 
 
 def wp2_native_grant(seal_commit,seal):
     """Prospective exact Owner payload. Issuance is a distinct human decision."""
     from .lf1_p0 import digest
     from .lf1_r4_diagnostic_binding import canon,sha
-    need(digest(seal_commit,40) and seal['schema']=='LF1_WP2_NATIVE_STATIC_SEAL_1'
-         and seal['native_authorized'] is False and seal['scope']=='MATCHED_CANONICAL_TEMPLATE_RECONSTRUCTION',
-         'WP2 prospective Owner scope')
+    one=seal['schema']=='LF1_WP3_NATIVE_STATIC_SEAL_1'
+    need(digest(seal_commit,40) and seal['schema']==('LF1_WP3_NATIVE_STATIC_SEAL_1' if one else 'LF1_WP2_NATIVE_STATIC_SEAL_1')
+         and seal['native_authorized'] is False and seal['scope']==('MATCHED_ONE_STEP_CANONICAL_TEMPLATE_RECONSTRUCTION' if one else 'MATCHED_CANONICAL_TEMPLATE_RECONSTRUCTION'),
+         'WP2/WP3 prospective Owner scope')
     p=seal['review']['plan']
-    need(sha(canon(p))==seal['review']['plan_sha256'] and
-         p['research_cap']==12 and p['host_controls']==8 and p['lane_controls']==12 and
-         p['host_forwards']==88 and p['lane_forwards']==132 and p['host_integrations']==80 and
-         p['lane_integrations']==120 and p['solver_attempts']==1584 and p['positive_trials']==9504,
-         'WP2 prospective numerical budget')
-    return dict(schema='LF1_WP2_NATIVE_OWNER_ONCE_1',seal_commit=seal_commit,
+    budget=dict(host_controls=2,lane_controls=2,host_forwards=4,lane_forwards=4,host_integrations=2,lane_integrations=2,
+                solver_attempts=48,positive_trials=288) if one else dict(host_controls=8,lane_controls=12,host_forwards=88,
+                lane_forwards=132,host_integrations=80,lane_integrations=120,solver_attempts=1584,positive_trials=9504)
+    need(sha(canon(p))==seal['review']['plan_sha256'] and p['research_cap']==12 and
+         all(p[k]==v for k,v in budget.items()),'WP2/WP3 prospective numerical budget')
+    if one:
+        from .lf1_r4_solver_exit_witness import WP3_TARGET_SHA,WP3_TARGET_HEX
+        need(p['horizon']==1 and p['candidate_target_sha256']==WP3_TARGET_SHA and
+             p['candidate_target_hex']==WP3_TARGET_HEX,'WP3 grant target identity')
+    return dict(schema='LF1_WP3_NATIVE_OWNER_ONCE_1' if one else 'LF1_WP2_NATIVE_OWNER_ONCE_1',seal_commit=seal_commit,
         seal_sha256=sha(canon(seal)),plan_sha256=seal['review']['plan_sha256'],
         acceptance_sha256=sha(canon(seal['acceptance'])),
-        scope=seal['scope'],research_cap=12,host_controls=8,lane_controls=12,
-        host_forwards=88,lane_forwards=132,host_integrations=80,lane_integrations=120,
-        solver_attempts=1584,positive_trials=9504,model_constructions=1,templates=1,
+        scope=seal['scope'],research_cap=12,**budget,model_constructions=1,templates=1,
         reset=0,actor=0,optimizer_updates=0,retry_allowed=False,
         historical_fullstate_restored=False,production_authorized=False)
 
 
-def wp2_native_context():
+def wp2_native_context(*,horizon=10):
     """Exact local source->seal->grant chain plus retained CPU/R3/seed evidence.
     No role is inherited from LF0 or any consumed diagnostic."""
     import os
@@ -1391,6 +1435,9 @@ def wp2_native_context():
     from .lf1_p1_transaction import _stop_log_bytes
     from .lf1_r4_diagnostic_binding import canon,sha
     from .lf1_seed_scope import verify_lf1_seeds
+    need(type(horizon) is int and horizon in (1,10),'WP2/WP3 authority horizon')
+    one=horizon==1
+    seal_path,grant_path=(WP3_SEAL,WP3_GRANT) if one else (WP2_SEAL,WP2_GRANT)
     root=Path.cwd()
     need(root==Path(__file__).resolve().parents[2] and 'LF0_NATIVE_ROLE' not in os.environ,
          'WP2 isolated native checkout')
@@ -1399,42 +1446,45 @@ def wp2_native_context():
     need(git('symbolic-ref','--short','HEAD').decode().strip()==nq.BRANCH
          and not git('status','--porcelain','--untracked-files=no'),'WP2 native clean branch')
     try:
-        sb=_stop_log_bytes(nq.seed_source_path(root,WP2_SEAL))
-        gb=_stop_log_bytes(nq.seed_source_path(root,WP2_GRANT))
+        sb=_stop_log_bytes(nq.seed_source_path(root,seal_path))
+        gb=_stop_log_bytes(nq.seed_source_path(root,grant_path))
     except (OSError,ValueError) as exc:
         raise RuntimeError('WP2 HELD: distinct static seal and Owner grant required') from exc
     seal=nq.exact_json(sb);grant=nq.exact_json(gb)
     head=rev('HEAD');seal_commit=rev('HEAD^')
-    need(grant==wp2_native_grant(seal_commit,seal),'WP2 exact Owner grant')
+    need((seal['schema']=='LF1_WP3_NATIVE_STATIC_SEAL_1')==one and
+         grant==wp2_native_grant(seal_commit,seal),'WP2/WP3 exact Owner grant')
     p=seal['review']['plan']
     need(seal==wp2_native_seal(root,seal['prior_zip'],seal['cpu_out'],seal['cpu_identity'],
-         seal['r3_archive'],seal['r15_archive']),'WP2 independent current CPU seal')
-    for parent,child,path,value in ((p['source'],seal_commit,WP2_SEAL,seal),
-                                     (seal_commit,head,WP2_GRANT,grant)):
+         seal['r3_archive'],seal['r15_archive'],wp3_archive=seal['wp3_archive'] if one else None),'WP2/WP3 independent current CPU seal')
+    for parent,child,path,value in ((p['source'],seal_commit,seal_path,seal),
+                                     (seal_commit,head,grant_path,grant)):
         old.verify_git_edge(git,parent,child,path,value)
     need(rev(head+':G1_RESEARCH_RULES.md')==nq.ROOT_BLOB,'WP2 root ABI')
     c_raw=git('show','HEAD:'+nq.CONTRACT)
     need(sha(c_raw)==old.CONTRACT_SHA==p['contract_sha256'],'WP2 frozen contract')
     c=nq.validate_contract(nq.exact_json(c_raw))
     raw,evidence,extra=wp2_retained_r3(root,seal['r3_archive'])
-    need(sha(raw)==p['r3_archive_sha256'] and not set(extra)&{WP2_SEAL,WP2_GRANT},
+    need(sha(raw)==p['r3_archive_sha256'] and not set(extra)&{seal_path,grant_path,WP2_SEAL,WP2_GRANT},
          'WP2 exact retained R3')
-    seed=verify_lf1_seeds(root,c,extra={**extra,WP2_SEAL:sb,WP2_GRANT:gb})
+    if one:extra.update(wp3_retired_markers(root))
+    seed=verify_lf1_seeds(root,c,extra={**extra,seal_path:sb,grant_path:gb})
     need(sha(canon(seed))==seal['review']['seed_receipt_sha256'],'WP2 native seed receipt')
-    slot=Path.home()/('lf1_wp2_once_'+sha(gb))
+    slot=Path.home()/(('lf1_wp3_once_' if one else 'lf1_wp2_once_')+sha(gb))
     need(slot==slot.resolve() and not slot.is_relative_to(root),'WP2 external one-use namespace')
     auth=dict(head=head,seal_commit=seal_commit,seal_sha256=sha(sb),grant_sha256=sha(gb),
               plan_sha256=grant['plan_sha256'],scope=grant['scope'],production_authorized=False)
     return root,c,slot,seal,auth,raw,evidence
 
 
-def _wp2_argv(role):
+def _wp2_argv(role,*,horizon=10):
     import sys
     need(role in ('wp2_native_supervise','wp2_native_worker'),'WP2 process role')
-    return [sys.executable,'-B','-c','from '+__name__+' import '+role+'; '+role+'()']
+    need(type(horizon) is int and horizon in (1,10),'WP2/WP3 argv horizon')
+    return [sys.executable,'-B','-c','from '+__name__+' import '+role+'; '+role+('()' if horizon==10 else '(horizon=1)')]
 
 
-def wp2_native_worker():
+def wp2_native_worker(*,horizon=10):
     """Only an exact claimed child can construct a native model. No training."""
     import os,sys,signal,ctypes
     from contextlib import ExitStack
@@ -1443,18 +1493,18 @@ def wp2_native_worker():
     from . import model_binding as mb
     from .lf1_p1_chain import write_packet
     from .lf1_r4_r3_held import WarningWitness
-    root,c,slot,seal,auth,raw,evidence=wp2_native_context()
+    root,c,slot,seal,auth,raw,evidence=wp2_native_context(horizon=horizon)
     pid=os.getppid()
     need(pid>1 and os.getsid(0)==os.getpid() and
          ctypes.CDLL(None,use_errno=True).prctl(1,signal.SIGKILL,0,0,0)==0 and os.getppid()==pid,
          'WP2 worker parent guard')
-    t._gradient_cmdline(pid,_wp2_argv('wp2_native_supervise'))
-    t._gradient_cmdline(os.getpid(),_wp2_argv('wp2_native_worker'))
+    t._gradient_cmdline(pid,_wp2_argv('wp2_native_supervise',horizon=horizon))
+    t._gradient_cmdline(os.getpid(),_wp2_argv('wp2_native_worker',horizon=horizon))
     need(t._stop_log_bytes(slot/'claim.json')==b.canon(dict(auth=auth,pid=pid)),
          'WP2 live exclusive claim')
     dispatch=t._stop_log_bytes(slot/'monitor'/'dispatch.json')
     need(dispatch==b.canon(dict(schema='LF1_HELD_CHILD_1',supervisor_pid=pid,
-         argv_sha256=b.sha(b.canon(_wp2_argv('wp2_native_worker'))),runtime_authorized=False)),
+         argv_sha256=b.sha(b.canon(_wp2_argv('wp2_native_worker',horizon=horizon))),runtime_authorized=False)),
          'WP2 worker dispatch')
     def save(name,value):return write_packet(slot/name,b.canon(value),16777216)
     save('worker_once.json',dict(pid=os.getpid(),dispatch_sha256=b.sha(dispatch),auth=auth))
@@ -1505,35 +1555,38 @@ def wp2_native_worker():
     live()
 
 
-def wp2_native_supervise():
+def wp2_native_supervise(*,horizon=10):
     """Bounded supervisor; exact distinct Owner marker must already exist.
     Namespace consumption precedes child dispatch; no automatic retry."""
     import os
     from . import lf1_p1_transaction as t,lf1_r4_diagnostic_binding as b
     from .lf1_p1_chain import write_packet
     from .lf1_r4_solver_exit_witness import read_wp2_prefix,reconcile_wp2_packet
-    root,c,slot,seal,auth,raw,evidence=wp2_native_context()
-    t._gradient_cmdline(os.getpid(),_wp2_argv('wp2_native_supervise'))
+    root,c,slot,seal,auth,raw,evidence=wp2_native_context(horizon=horizon)
+    t._gradient_cmdline(os.getpid(),_wp2_argv('wp2_native_supervise',horizon=horizon))
     t._gradient_remote_head(auth['head'])
     t.gradient_dependency_inventory(root)
     p=seal['review']['plan'];r=p['proposed_resource_ceiling']
-    need(r['packet_total_bytes']==41943040 and r['artifact_bytes']==c['resources']['artifact_bytes']
+    need(r['packet_total_bytes']==(8388608 if horizon==1 else 41943040) and r['artifact_bytes']==c['resources']['artifact_bytes']
          and r['gpu_total_mib']==c['resources']['gpu_total_mib']
          and r['gpu_used_mib_exclusive']==c['resources']['gpu_used_mib_exclusive'],
          'WP2 native resource contract')
     t._exclusive_directory(slot)
     def save(name,value):return write_packet(slot/name,b.canon(value),16777216)
     save('claim.json',dict(auth=auth,pid=os.getpid()))
-    child=t._run_monitored_child(t._exclusive_directory(slot/'monitor'),_wp2_argv('wp2_native_worker'),
+    child=t._run_monitored_child(t._exclusive_directory(slot/'monitor'),_wp2_argv('wp2_native_worker',horizon=horizon),
         cwd=root,environ=dict(os.environ),sample=lambda:t.production_gpu_sample(c),
         deadline_seconds=r['deadline_seconds'],interval_seconds=r['sample_interval_seconds'],log_cap=r['log_bytes'])
     review=None;error=None
     if child['group_quiescent'] is True:
         try:
             inputs=b._historical_inputs(root,seal['r15_archive'])
-            validate=lambda i,raw,ops:reconcile_wp2_packet(raw,ops,inputs,c['limits'],evidence['setup'],i)
+            import numpy as np
+            candidate=np.frombuffer(bytes.fromhex(p['candidate_target_hex']),dtype=np.float32).copy() if horizon==1 else None
+            validate=lambda i,raw,ops:reconcile_wp2_packet(raw,ops,inputs,c['limits'],evidence['setup'],i,
+                                    horizon=horizon,candidate_target=candidate)
             if (slot/'controls').exists():
-                review=read_wp2_prefix(slot/'controls',auth['plan_sha256'],validate,limits=c['limits'])
+                review=read_wp2_prefix(slot/'controls',auth['plan_sha256'],validate,limits=c['limits'],horizon=horizon)
             total=0
             for path in slot.rglob('*'):
                 need(not path.is_symlink(),'WP2 native evidence symlink')
@@ -1547,7 +1600,7 @@ def wp2_native_supervise():
     if complete:
         try:
             need(t._stop_log_bytes(slot/'candidate.json')==b.canon(review),'WP2 independent candidate reconciliation')
-            monitor=t.read_gradient_monitor(slot/'monitor',_wp2_argv('wp2_native_worker'),c,
+            monitor=t.read_gradient_monitor(slot/'monitor',_wp2_argv('wp2_native_worker',horizon=horizon),c,
                 b.sha(t._stop_log_bytes(slot/'monitor'/'dispatch.json')),
                 b.sha(t._stop_log_bytes(slot/'monitor'/'child_result.json')))
         except (OSError,ValueError,KeyError,TypeError,RuntimeError) as exc:
@@ -1560,6 +1613,15 @@ def wp2_native_supervise():
     print('WP2_NATIVE_RESULT '+b.canon(result).decode(),flush=True)
     need(complete,'WP2 native STOP')
     return result
+
+
+def wp3_retired_markers(root):
+    """Exact consumed WP2 marker bytes, classified separately from seeds."""
+    from pathlib import Path
+    from .lf1_p1_chain import read_packet
+    return {k:read_packet(Path(root)/k,dict(bytes=n,sha256=s),4096) for k,n,s in (
+        (WP2_SEAL,3924,'91ee8507db9e5639ffb0e198511f677598f0f6e44b920bb21aaebffe455ad102'),
+        (WP2_GRANT,755,'a7283ff5258e51238a7248a7440c7ee989bb7c0ea27d03b35d7139d42b79df47'))}
 
 
 def wp2_retained_r3(root,r3_archive):
@@ -1620,7 +1682,7 @@ def wp2_cpu_argv(root,r3_archive,r15_archive,kwargs):
     return [sys.executable,'-B','-c',code,*args,canon(kwargs).decode()]
 
 
-def wp2_final_static(root, r3_archive, *, r15_archive=None, abstract_log=None, abstract_out=None, abstract_log_identity=None, integrated_out=None):
+def wp2_final_static(root, r3_archive, *, r15_archive=None, abstract_log=None, abstract_out=None, abstract_log_identity=None, integrated_out=None,wp3_archive=None):
     """Integrated CPU host admission or exact-source abstract model preflight.
 
     Default route retains the original full test suite. An explicit accepted
@@ -1666,6 +1728,7 @@ def wp2_final_static(root, r3_archive, *, r15_archive=None, abstract_log=None, a
                 identity=reports[0]['artifacts']['worker.log']
                 kwargs=dict(abstract_log=str(path),abstract_log_identity=identity,
                             abstract_out=str(_exclusive_directory(out/'model')))
+            if wp3_archive is not None:kwargs['wp3_archive']=str(Path(wp3_archive).absolute())
             argv=wp2_cpu_argv(root,r3_archive,r15_archive,kwargs)
             child=_run_monitored_child(_exclusive_directory(out/stage),argv,cwd=root,
                 environ=dict(os.environ),sample=lambda:dict(free_bytes=shutil.disk_usage(out).free,
@@ -1721,6 +1784,17 @@ def wp2_final_static(root, r3_archive, *, r15_archive=None, abstract_log=None, a
             artifact_bytes=c['resources']['artifact_bytes'],
             log_bytes=c['resources']['log_bytes'],sample_interval_seconds=c['resources']['sample_interval_seconds']),
         runtime_authorized=False,scientific_acceptance=False)
+    candidate=None
+    if wp3_archive is not None:
+        from .lf1_r4_solver_exit_witness import read_wp3_stop_archive,WP3_STOP_SHA
+        path=Path(wp3_archive).absolute()
+        need(path==path.resolve() and not path.is_relative_to(root),'WP3 external prior STOP archive')
+        reference=read_wp3_stop_archive(read_packet(path,dict(bytes=68741,sha256=WP3_STOP_SHA),68741),
+                                        retained_root=Path.home(),inputs=inputs)
+        extra.update(wp3_retired_markers(root))
+        plan=wp3_plan(plan)
+        candidate=np.frombuffer(bytes.fromhex(plan['candidate_target_hex']),dtype=np.float32).copy()
+        print('WP3_RETAINED_REFERENCE '+b.canon(reference).decode(),flush=True)
     print('WP2_MATCHED_STATIC_PLAN '+b.canon(plan).decode(),flush=True)
     if abstract_log is not None:
         # The previous exact host run is retained as a prerequisite, never
@@ -1775,6 +1849,7 @@ def wp2_final_static(root, r3_archive, *, r15_archive=None, abstract_log=None, a
             'docs/research_rules/CURRENT_STATE.md','docs/research_rules/ACTIVE_EXPERIMENT.md',
             'docs/research_rules/TASK_LEDGER.md','docs/research_rules/CHANGELOG.md',
             'docs/research_rules/EVIDENCE_INDEX.md','docs/research_rules/LF1_P1_R4_DESIGN.md'}
+        if wp3_archive is not None:permitted.update((WP2_SEAL,WP2_GRANT))
         need(set(changed)<=permitted and git('rev-parse','HEAD:G1_RESEARCH_RULES.md')==nq.ROOT_BLOB,
              'WP2 abstract source scope')
         need(git('merge-base',source,'a3b9f64d4521f4400070298322dea0b7413b7bdf')==
@@ -1842,7 +1917,7 @@ def wp2_final_static(root, r3_archive, *, r15_archive=None, abstract_log=None, a
                     witness=WarningWitness()
                     try:
                         with witness:
-                            reports[mode]=bound['archived_interface'](template,research_carry=mode)
+                            reports[mode]=bound['archived_interface'](template,research_carry=mode,candidate_target=candidate)
                     except (ValueError,TypeError,RuntimeError,NotImplementedError) as exc:
                         traceback.print_exc()
                         reports[mode]=dict(fixed_schema=False,error=type(exc).__name__+': '+str(exc)[:4096])
