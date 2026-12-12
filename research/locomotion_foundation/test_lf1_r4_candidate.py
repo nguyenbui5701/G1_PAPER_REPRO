@@ -626,3 +626,64 @@ class R4CandidateTest(unittest.TestCase):
                 self.assertEqual(np.asarray(w['contact_state']).tolist(),[1,0])
         self.assertEqual(jax.config.x64_enabled,original_x64)
 
+        # Full 14-slot/96-row receipt; synthetic model, not actual G1.
+        # Preserve a sub-FP32 joint excess and reject unrelated row evidence.
+        from .lf1_r4_solver_exit_witness import read_wp2_physical
+        with enable_x64():
+            addresses=[58,59,60,61,62,63,64,68,72,76,80,84,88,92]
+            dims=[1]*6+[3]*8
+            types=[1]*29+[3]*29+[5]*6+[6]*32
+            layout=dict(address=addresses,dim=dims,types=types)
+            bounds=j.tile(j.array([[-1.,1.]],j.float32),(29,1))
+            gain=j.zeros((29,10),j.float32).at[:,0].set(1.)
+            bias=j.zeros_like(gain)
+            m=NS(ngeom=3,opt=NS(cone=0,gravity=j.array([0.,0.,-9.81],j.float32)),
+                body_mass=j.ones(3,j.float32),geom_bodyid=np.array([0,1,2]),
+                actuator_ctrlrange=bounds,actuator_biasprm=bias,actuator_gainprm=gain,
+                actuator_forcerange=bounds,actuator_forcelimited=j.ones(29,j.bool_),
+                jnt_range=j.concatenate([j.zeros((1,2),j.float32),bounds]),
+                jnt_actfrcrange=j.concatenate([j.zeros((1,2),j.float32),bounds]))
+            rows=[dict(gear=[1.,0.,0.,0.,0.,0.],joint=i+1,actuator=i,
+                control_range=[-1.,1.],joint_range=[-1.,1.],
+                actuator_force_range=[-1.,1.],joint_force_range=[-1.,1.],
+                actuator_force_limited=True,gain=[1.]+[0.]*9,bias=[0.]*10) for i in range(29)]
+            ids=dict(left_foot=1,right_foot=2,floor=0)
+            witness=dict(rows=rows,actuator_gravity_compensation=False,
+                geom_count=3,geom_ids=ids,mass=3.,gravity=[0.,0.,-9.81])
+            limits=dict(range_abs=1e-6,force_abs=.001,contact_tangent=.01,contact_load_bw=.05)
+            c=NS(geom=j.tile(j.array([[0,1]],j.int32),(14,1)),
+                dist=j.ones(14,j.float32).at[6].set(-.001),
+                includemargin=j.zeros(14,j.float32),efc_address=tuple(addresses),dim=tuple(dims),
+                pos=j.zeros((14,3),j.float32),frame=j.broadcast_to(
+                    j.array([[0.,0.,1.],[1.,0.,0.],[0.,1.,0.]],j.float32),(14,3,3)))
+            sup=NS(contact_force=lambda m,d,i:j.sum(d.efc_force[addresses[i]:
+                   addresses[i]+(1 if dims[i]==1 else 4)])[None],
+                jac=lambda m,d,p,body:(j.zeros((35,3),j.float32),None))
+            for dt in (j.float32,j.float64):
+                q=j.zeros(36,dt).at[3].set(1.).at[7].set(j.asarray(1.+2.**-30,dt))
+                v=j.zeros(35,dt)
+                d=NS(contact=c,ncon=14,efc_force=j.zeros(96,j.float64).at[64:68].set(1.),
+                    efc_type=j.asarray(types,j.int32),efc_J=j.zeros((96,35),j.float32),
+                    efc_aref=j.zeros(96,j.float32),qacc=j.zeros(35,j.float64),
+                    qvel=v,qpos=q,ctrl=j.zeros(29,j.float32),time=j.zeros((),j.float32),
+                    actuator_length=q[7:],actuator_velocity=v[6:],actuator_force=j.zeros(29,dt),
+                    qfrc_actuator=j.zeros(35,dt),actuator_moment=j.zeros((29,35),j.float32))
+                p=native_binding.physical_sample(j,m,d,ids,raw_trace=True)
+                w=cs['mjx_contact_witness'](jax,j,sup,m,d,ids,raw_trace=True)
+                trace={k:getattr(d,k) for k in ('ctrl','actuator_force','qfrc_actuator','qacc',
+                       'efc_force','efc_type','efc_J','efc_aref','time')}
+                p,w,trace=jax.tree_util.tree_map(np.asarray,(p,w,trace))
+                q,v=np.asarray(q),np.asarray(v)
+                report=read_wp2_physical(p,w,q,v,trace,witness,limits,layout)
+                self.assertEqual(report['range_excess_max']['joint_excess'],2.**-30 if dt==j.float64 else 0.)
+                self.assertEqual(report['force_error_max'],0.)
+                self.assertEqual(report['slip']['contact_state'],[1,0])
+                self.assertFalse(report['physical_safety_qualified'])
+                for key,index in (('pyramid_J',(6,0,0)),('qacc',(0,)),('time',())):
+                    bad=copy.deepcopy(w);bad[key][index]+=1
+                    with self.assertRaises(ValueError):
+                        read_wp2_physical(p,bad,q,v,trace,witness,limits,layout)
+                bad=copy.deepcopy(p);bad['joint_excess'][0]+=1.
+                with self.assertRaises(ValueError):
+                    read_wp2_physical(bad,w,q,v,trace,witness,limits,layout)
+        self.assertEqual(jax.config.x64_enabled,original_x64)

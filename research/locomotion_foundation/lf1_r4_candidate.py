@@ -524,11 +524,12 @@ def wp2_control_capture(jax,jp,forward,euler,full_m,sample,contact_sample,model,
     template=schema(leaves)
     def capture_observation(pre,solved,post,packet):
         row=capture_pair(pre,solved,post,full_m(model,solved),sample(solved),jp.asarray)
+        row['trace']['time']=solved.time
         row.update(raw_mass=solved.qM,contact=contact_sample(solved))
         return dict(physics=row,solver=packet)
     def endpoint_observation(d,packet):
         keys=('qacc','qacc_smooth','qfrc_smooth','qfrc_constraint','efc_force','efc_J','efc_aref',
-              'ctrl','qfrc_actuator','actuator_force')
+              'ctrl','qfrc_actuator','actuator_force','efc_type','time')
         return dict(solver=packet,mass=full_m(model,d),trace={k:getattr(d,k) for k in keys},
                     qpos=d.qpos,qvel=d.qvel,physical=sample(d),contact=contact_sample(d))
     if interface_only:
@@ -623,7 +624,7 @@ def wp2_control_capture(jax,jp,forward,euler,full_m,sample,contact_sample,model,
     if not ok:return initial,receipt(3,failure(packet,endpoint))
     return pre,receipt(0,endpoint=endpoint_observation(endpoint,packet))
 
-def wp2_r3_archive(raw, *, root=None):
+def wp2_r3_archive(raw, *, root=None, contract=None, outer_review_path=None):
     """Read exact consumed R3 archive; classify only canonical slot JSON paths.
 
     Optional root composes the existing prior metadata bridge, never grants
@@ -659,6 +660,8 @@ def wp2_r3_archive(raw, *, root=None):
     metadata={'m463_runs/'+slot+'/'+name[5:]:values[name] for name in members
               if name.startswith('slot/') and name.endswith('.json')}
     need(len(metadata)==9,'WP2 R3 slot metadata inventory')
+    seed_receipt=None
+    need(root is not None or (contract is None and outer_review_path is None),'WP2 metadata root required')
     if root is not None:
         from pathlib import Path
         from .lf1_r4_r3_runtime_held import prior_seed_metadata,SEAL,GRANT
@@ -672,7 +675,18 @@ def wp2_r3_archive(raw, *, root=None):
                 dict(bytes=size,sha256=grant[key]),8192)
         need(not set(prior)&set(metadata),'WP2 R3 prior metadata collision')
         metadata={**prior,**metadata}
-    return dict(metadata=metadata,binding=json.loads(values['slot/binding.json']),
+        if outer_review_path is not None:
+            from . import native_qualification as nq
+            need(type(outer_review_path) is str and outer_review_path.startswith('m463_runs/')
+                 and outer_review_path.endswith('.json') and outer_review_path not in metadata
+                 and outer_review_path in nq.seed_scope_paths(root),'WP2 exact outer review path')
+            review_raw=values['outer/independent.review.json']
+            metadata[outer_review_path]=read_packet(safe_path(root,outer_review_path),
+                dict(bytes=len(review_raw),sha256=hashlib.sha256(review_raw).hexdigest()),262144)
+        if contract is not None:
+            from .lf1_seed_scope import verify_lf1_seeds
+            seed_receipt=verify_lf1_seeds(root,contract,extra=metadata)
+    return dict(metadata=metadata,seed_receipt=seed_receipt,binding=json.loads(values['slot/binding.json']),
         setup=json.loads(values['slot/setup.json']),seal_sha256=grant['seal_sha256'],
         grant_sha256=grant['grant_sha256'],outer_review=values['outer/independent.review.json'],
         runtime_authorized=False,scientific_acceptance=False)
@@ -706,12 +720,13 @@ def project_wp2_contact(native_raw, slip_raw):
     return contact,slip
 
 
-def bind_wp2_model(api, root, inputs, r3_raw):
+def bind_wp2_model(api, root, inputs, r3_raw, *, research_cap=3):
     """Held binding for an already-constructed exact R15 API; no dispatch.
 
     Reuse existing model-copy, binding-record and dependency verifiers. The
-    original cap 3 stays fixed; cap 12 needs distinct approved model/budget
-    binding. This factory performs no make_data, reset, forward or integration.
+    Original model is verified first. Cap12 is an abstract-only proposal;
+    its numerical execution still requires a distinct approved contract.
+    This factory performs no make_data, reset, forward or integration.
     """
     from pathlib import Path
     import numpy as np
@@ -722,9 +737,12 @@ def bind_wp2_model(api, root, inputs, r3_raw):
     root=Path(root).resolve()
     evidence=wp2_r3_archive(r3_raw)
     old.inspect_binding(evidence['binding'],inputs)
+    old.inspect_setup(evidence['setup'],inputs)
     b.compare_effective_binding(inputs['identity'],api)
     actual=old.binding_record(inputs,api)
     env=api['env'];model=env.mjx_model
+    need(type(research_cap) is int and research_cap in (3,12) and int(model.opt.iterations)==3,
+         'WP2 held budget')
     need(env.n_substeps==STEPS and env.lf0_raw_trace is True and
          (model.nq,model.nv,model.nu,model.na)==(36,35,29,0),'WP2 exact model scope')
     copy=mb.compare_model_copies(np,env.mj_model,model)
@@ -743,8 +761,14 @@ def bind_wp2_model(api, root, inputs, r3_raw):
     adapter=root/'research'/'locomotion_foundation'/'model_binding.py'
     live=solver._linesearch
     need(Path(live.__code__.co_filename).resolve()==adapter.resolve(),'WP2 active adapter origin')
+    # The baseline is not edited. Only the private abstract candidate has an
+    # alternate static iteration count; no original line-search fallback.
+    if research_cap==12:
+        model=model.replace(opt=model.opt.replace(iterations=12))
+        need(int(model.opt.iterations)==12 and int(env.mjx_model.opt.iterations)==3,
+             'WP2 private budget identity')
     projected=bind_wp2_forward(solver,forward,adapter.read_bytes(),Path(solver.__file__).read_bytes(),
-        Path(forward.__file__).read_bytes(),jax,jp,live,research_wide=True,research_cap=3)
+        Path(forward.__file__).read_bytes(),jax,jp,live,research_wide=True,research_cap=research_cap)
     contact_raw,slip_raw=project_wp2_contact(Path(nb.__file__).read_bytes(),Path(lc.__file__).read_bytes())
     slip_scope=dict(vars(lc))
     exec(compile(slip_raw,'<WP2 slip>','exec'),slip_scope)
@@ -753,6 +777,58 @@ def bind_wp2_model(api, root, inputs, r3_raw):
     ids=env.lf0_model_witness['geom_ids']
     def contact_sample(d):
         return contact_scope['mjx_contact_witness'](jax,jp,support,model,d,ids,raw_trace=True)
-    return dict(model=model,forward=projected,euler=forward.euler,full_m=support.full_m,
-        sample=env._lf0_physical_sample,contact_sample=contact_sample,binding=actual,
-        setup_reference=evidence['setup'],runtime_authorized=False,scientific_acceptance=False)
+    def archived_interface(template, *, research_carry):
+        """Held abstract-only closure; caller must separately authorize real
+        template creation and device transfer. No numeric forward or Euler."""
+        from .lf1_r4_r15_raw_research import f32_json
+        need(research_carry in ('M1','M2') and jax.config.x64_enabled,'WP2 archive carry mode')
+        layout=old._layout(template,inputs)
+        need(b.canon(layout)==b.canon(evidence['setup']['layout']),'WP2 archived layout identity')
+        coupled=('qacc','qacc_warmstart','efc_force','qfrc_constraint')
+        widened=coupled+('qpos','qvel') if research_carry=='M2' else coupled
+        states={};targets={};restored={}
+        for lane in (4,5,7):
+            leaves=inputs['candidates'][lane]
+            need(b.lane_digest(leaves)==b.LANE_DIGESTS[lane],'WP2 lane source identity')
+            d,receipt=b.restore_candidate(jax.tree_util,jax.device_put,jax.block_until_ready,
+                template,leaves,inputs['reference_leaves'],old.TREE)
+            need(receipt==evidence['setup']['restored'][str(lane)],'WP2 restored receipt identity')
+            wide=d.replace(**{k:getattr(d,k).astype(jp.float64) for k in widened})
+            pairs,tree=jax.tree_util.tree_flatten_with_path(wide)
+            before,old_tree=jax.tree_util.tree_flatten_with_path(d)
+            need(tree==old_tree and len(pairs)==len(before)==122,'WP2 promoted tree')
+            for (path,x),(old_path,y) in zip(pairs,before):
+                name=jax.tree_util.keystr(path)
+                need(name==jax.tree_util.keystr(old_path),'WP2 promoted path')
+                a,z=np.asarray(x),np.asarray(y)
+                if name in {'.'+k for k in widened}:
+                    need(z.dtype==np.float32 and a.dtype==np.float64 and
+                         a.astype(z.dtype).tobytes()==z.tobytes(),'WP2 exact promotion '+name)
+                else:
+                    need(a.dtype==z.dtype and a.tobytes()==z.tobytes(),'WP2 untouched carry '+name)
+            row=inputs['selected_rows'][b.ROWS.index((lane,0))]
+            need((row['lane'],row['index'])==(lane,0),'WP2 archived target row')
+            target=f32_json(np,row['extras']['lf0_target'],(29,))
+            targets[lane]=jax.device_put(target)
+            states[lane]=wide;restored[str(lane)]=receipt
+        reports={}
+        for lane in (4,5,7):
+            _,report=wp2_control_capture(jax,jp,projected,forward.euler,support.full_m,
+                env._lf0_physical_sample,contact_sample,model,states[lane],targets[lane],
+                research_carry=research_carry,interface_only=True)
+            reports[str(lane)]=report
+        batch=jax.tree_util.tree_map(lambda *xs:jp.stack(xs),*(states[l] for l in (4,5,7)))
+        target=jp.stack([targets[l] for l in (4,5,7)])
+        _,reports['batch']=wp2_control_capture(jax,jp,projected,forward.euler,support.full_m,
+            env._lf0_physical_sample,contact_sample,model,batch,target,
+            research_carry=research_carry,research_batch=True,interface_only=True)
+        return dict(restored=restored,interfaces=reports,carry=research_carry,research_cap=research_cap,
+            fixed_schema=all(x['fixed_schema'] and x['leaf_count']==122 for x in reports.values()),
+            actual_forward_calls=0,actual_integrations=0,runtime_authorized=False,
+            scientific_acceptance=False)
+    result=dict(binding=actual,setup_reference=evidence['setup'],archived_interface=archived_interface,
+        research_cap=research_cap,runtime_authorized=False,scientific_acceptance=False)
+    if research_cap==3:
+        result.update(model=model,forward=projected,euler=forward.euler,full_m=support.full_m,
+            sample=env._lf0_physical_sample,contact_sample=contact_sample)
+    return result

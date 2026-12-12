@@ -597,11 +597,123 @@ def read_wp2_solve(raw,mass,trace,*,research_cap=3,research_wide=False):
         scale32=float(np.float32(ex['meaninertia'].item())*np.float32(35))
         need(np.isfinite(scale32) and scale32>0,'WP2 wide scale')
         norm=float(np.linalg.norm(ref['gradient']))/scale32
-        result.update(independent_scaled_gradient=norm,
+        returned=float(np.linalg.norm(ref['boundary']['returned_balance']))/scale32
+        result.update(independent_scaled_gradient=norm,returned_scaled_balance=returned,
+            frozen_returned_balance_comparison=bool(term==1 and returned<tol),
             frozen_gradient_comparison=bool(term==1 and norm<tol),
             boundary_residual_max={k:float(np.max(np.abs(ref['boundary'][k]))) for k in
                 ('returned_balance','transmission_error','constitutive_error')})
     return result
+
+
+def read_wp2_physical(p,contact,q,v,t,model,limits,layout):
+    """Independent same-solve typed reference, not a safety acceptance gate.
+
+    Reuse historical force/contact arithmetic without its FP32-only range
+    adapter. The exact compiled R15 device bounds are binary32. Keep raw
+    measured values at their original precision, even for an unsafe sample.
+    """
+    from pathlib import Path
+    from types import FunctionType
+    import hashlib
+    from . import qualification_reader as qr
+    raw=Path(qr.__file__).read_bytes()
+    need(hashlib.sha1(b'blob '+str(len(raw)).encode()+b'\0'+raw).hexdigest()==
+         '6c34d53d853b93fc3f7df59cd9cb7b59e162d901','WP2 independent reader source')
+    def same(a,b):
+        return isinstance(a,np.ndarray) and isinstance(b,np.ndarray) and a.dtype==b.dtype and a.shape==b.shape and a.tobytes()==b.tobytes()
+    def f(x,shape):
+        need(isinstance(x,np.ndarray) and x.shape==shape and x.dtype in (np.float32,np.float64)
+             and np.isfinite(x).all(),'WP2 typed physical array')
+        return x
+    for key,value in (('qpos',q[7:]),('qvel',v[6:]),('ctrl',t['ctrl']),
+                      ('actuator_force',t['actuator_force']),('joint_applied_force',t['qfrc_actuator'][6:]),
+                      ('contact_geom',contact['geom']),('contact_dist',contact['dist']),
+                      ('contact_margin',contact['margin'])):
+        need(same(p[key],value),'WP2 physical sample identity '+key)
+    for key,value in (('qpos',q),('qvel',v),('ctrl',t['ctrl']),('qacc',t['qacc']),
+                      ('efc_force',t['efc_force']),('efc_type',t['efc_type']),('time',t['time'])):
+        need(same(contact[key],value),'WP2 contact same-solve '+key)
+    for k,lk in (('efc_type','types'),('efc_address','address'),('dim','dim')):
+        x=contact[k]
+        need(isinstance(x,np.ndarray) and x.dtype.kind in 'iu' and
+             np.array_equal(x,np.asarray(layout[lk])),'WP2 contact layout '+k)
+    j=f(t['efc_J'],(96,35));aref=f(t['efc_aref'],(96,))
+    acc=f(t['qacc'],(35,));vel=f(v,(35,))
+    cj=f(contact['pyramid_J'],(14,4,35));ca=f(contact['pyramid_aref'],(14,4))
+    rr=f(contact['pyramid_residual'],(14,4));rv=f(contact['pyramid_velocity'],(14,4))
+    mean=f(contact['row_mean_velocity'],(14,))
+    used=set()
+    for i,(a,d) in enumerate(zip(layout['address'],layout['dim'])):
+        need(type(a) is int and type(d) is int and d in (1,3,4,6),'WP2 contact row address')
+        n=1 if d==1 else 2*(d-1)
+        need(0<=a and a+n<=96 and not used.intersection(range(a,a+n)),'WP2 contact row overlap')
+        used.update(range(a,a+n))
+        need(np.all(t['efc_type'][a:a+n]==(5 if d==1 else 6)),'WP2 row type')
+        if d==3:
+            need(same(cj[i],j[a:a+4]) and same(ca[i],aref[a:a+4]),'WP2 contact J/aref transport')
+        else:
+            need(not np.any(cj[i]) and not np.any(ca[i]) and not np.any(rr[i]) and not np.any(rv[i]),
+                 'WP2 unused pyramid row')
+    need(used==set(np.flatnonzero(np.isin(t['efc_type'],(5,6)))),'WP2 contact row coverage')
+    # Independent FP64 dot reference and the actual arithmetic precision's
+    # roundoff bound (not a new physical/numerical acceptance tolerance).
+    def dot(x,offset,observed):
+        dt=np.result_type(cj.dtype,x.dtype,offset.dtype)
+        need(observed.dtype==dt,'WP2 contact dot dtype')
+        a=cj.astype(np.float64);b=x.astype(np.float64);o=offset.astype(np.float64)
+        expected=a@b-o
+        eps=max(np.finfo(np.result_type(cj.dtype,x.dtype)).eps,np.finfo(dt).eps)
+        bound=(np.abs(a)@np.abs(b)+np.abs(o))*(2*(35+2)*eps)
+        error=np.abs(expected-observed.astype(np.float64))
+        need(np.all(error<=bound),'WP2 contact dot arithmetic')
+        return float(error.max())
+    residual_error=dot(acc,ca,rr)
+    velocity_error=dot(vel,np.zeros((14,4),dtype=np.result_type(cj.dtype,vel.dtype)),rv)
+    mean_error=np.abs(rv.astype(np.float64).mean(axis=1)-mean.astype(np.float64))
+    need(mean.dtype==rv.dtype and np.all(mean_error<=np.sum(np.abs(rv.astype(np.float64)),axis=1)
+         *4*np.finfo(rv.dtype).eps),'WP2 row mean arithmetic')
+    # Historical model receipt holds CPU values; its independently checked
+    # device copy is FP32. Represent these coefficients exactly before replay.
+    model32={**model,'rows':[{**row,**{k:np.asarray(row[k],np.float32).astype(np.float64).tolist()
+        for k in ('control_range','joint_range','actuator_force_range','joint_force_range','gain','bias','gear')}}
+        for row in model['rows']]}
+    families=(('ctrl','control_range','ctrl_excess'),('qpos','joint_range','joint_excess'),
+        ('requested_force','actuator_force_range','requested_force_excess'),
+        ('actuator_force','actuator_force_range','applied_force_excess'),
+        ('joint_applied_force','joint_force_range','joint_applied_excess'),
+        ('transmission_force','joint_force_range','transmission_force_excess'))
+    peaks={};errors={}
+    for key,bound,reported in families:
+        x=f(p[key],(29,));y=f(p[reported],(29,))
+        bounds=np.asarray([row[bound] for row in model32['rows']],np.float32)
+        need(bounds.shape==(29,2) and np.isfinite(bounds).all() and np.all(bounds[:,0]<=bounds[:,1]),
+             'WP2 range bounds')
+        dt=np.result_type(x.dtype,bounds.dtype)
+        need(y.dtype==dt and np.all(y>=0),'WP2 range receipt dtype/sign '+reported)
+        limit=np.array([row['actuator_force_limited'] for row in model32['rows']],dtype=np.bool_) if bound=='actuator_force_range' else np.ones(29,np.bool_)
+        expected=np.where(limit,np.maximum(np.maximum(bounds[:,0]-x,x-bounds[:,1]),np.zeros((),dt)),np.zeros((),dt))
+        wide=x.astype(np.float64);bb=bounds.astype(np.float64)
+        actual=np.where(limit,np.maximum(np.maximum(bb[:,0]-wide,wide-bb[:,1]),0.),0.)
+        errors[reported]=float(np.max(np.abs(expected.astype(np.float64)-y.astype(np.float64))))
+        peaks[reported]=float(actual.max())
+    range_error=max(errors.values())
+    need(range_error<=limits['range_abs'],'WP2 typed range reconstruction')
+    # Preserve the existing independently implemented force and geometry
+    # arithmetic. Only replace its already-verified range subroutine locally.
+    source=qr.replay_physical_sample
+    need(source.__globals__ is vars(qr),'WP2 force reference identity')
+    replay=FunctionType(source.__code__,dict(vars(qr),replay_physical_ranges=lambda *args:range_error),
+                        source.__name__,source.__defaults__,source.__closure__)
+    host={k:x.tolist() for k,x in p.items()}
+    force_error=float(replay(np,host,model32,limits))
+    w={k:x.tolist() for k,x in contact.items()}
+    slip=qr.replay_slip(np,dict(lf0_contact_detail=w,lf0_physical=host,
+        lf0_slip_by_foot=w['slip_by_foot'],lf0_load_bw=w['load_bw'],
+        lf0_reward_raw={'feet_slip':w['slip']}),model32,limits)
+    return dict(range_error_max=range_error,range_excess_max=peaks,force_error_max=force_error,
+        row_residual_error_max=residual_error,row_velocity_error_max=velocity_error,
+        slip=slip,contact_measurement_valid=True,physical_safety_qualified=False)
 
 
 def read_wp2_control(record,row,lane,tick,expected_start,model,limits,metadata,*,research_carry=None,research_cap=3,research_lane=None):
@@ -670,19 +782,16 @@ def read_wp2_control(record,row,lane,tick,expected_start,model,limits,metadata,*
         prev={k:arr(expected_start[k],(36 if k=='qpos' else 35,),dtype) for k in ('qpos','qvel')}
         reports=[];residual=[];position_residual=[];quat_norm_error=[];quat_residual=[]
         need((model is None)==(limits is None),'WP2 physical reference scope')
-        physical_errors=[]
+        physical_reports=[];post_joint_excess=[]
+        if model is not None:
+            from .lf1_r4_r15_raw_research import f32_json
+            need(type(metadata) is dict and 'layout' in metadata and
+                 type(row) is dict and (row['lane'],row['index'])==(lane,tick),'WP2 physical archive scope')
+            archived_target=f32_json(np,row['extras']['lf0_target'],(29,))
+            joint_bounds=np.asarray([r['joint_range'] for r in model['rows']],np.float32).astype(np.float64)
         def check_physical(p,contact,q,v,t):
             if model is None:return
-            from .qualification_reader import replay_physical_sample
-            # Identity before the existing mathematical reconstruction.
-            # No FP32 downcast to make a mixed-precision sample pass.
-            for key,value in (('qpos',q[7:]),('qvel',v[6:]),('ctrl',t['ctrl']),
-                              ('actuator_force',t['actuator_force']),
-                              ('joint_applied_force',t['qfrc_actuator'][6:]),
-                              ('contact_geom',contact['geom']),('contact_dist',contact['dist']),
-                              ('contact_margin',contact['margin'])):
-                need(same(p[key],value),'WP2 physical sample identity '+key)
-            physical_errors.append(float(replay_physical_sample(np,{k:x.tolist() for k,x in p.items()},model,limits)))
+            physical_reports.append(read_wp2_physical(p,contact,q,v,t,model,limits,metadata['layout']))
         dt=float(np.float32(.002));target=None
         for item in prefix:
             need(type(item) is dict and set(item)=={'physics','solver'},'WP2 carry row')
@@ -694,6 +803,10 @@ def read_wp2_control(record,row,lane,tick,expected_start,model,limits,metadata,*
             ctrl=arr(t['ctrl'],(29,),np.float32)
             if target is None:target=ctrl
             need(same(target,ctrl),'WP2 constant target')
+            if model is not None:
+                need(same(archived_target,ctrl),'WP2 archived target identity')
+                qpost=prev['qpos'][7:].astype(np.float64)
+                post_joint_excess.append(float(np.maximum(np.maximum(joint_bounds[:,0]-qpost,qpost-joint_bounds[:,1]),0.).max()))
             mass=p['mass'];need(same(mass,p['raw_mass']),'WP2 raw/full dense mass')
             rep=read_wp2_solve(item['solver'],mass,t,research_cap=research_cap,research_wide=True)
             reports.append(rep)
@@ -730,15 +843,18 @@ def read_wp2_control(record,row,lane,tick,expected_start,model,limits,metadata,*
         valid=all(x['measurement_valid'] for x in reports)
         agreement=all(x['decision_agreement'] for x in reports)
         comparison=all(x.get('frozen_gradient_comparison',False) for x in reports)
+        returned_comparison=all(x.get('frozen_returned_balance_comparison',False) for x in reports)
         return dict(measurement_valid=valid,decision_agreement=agreement,frozen_gradient_comparison=comparison,
             operation_complete=True,accepted_control=False,
+            frozen_returned_balance_comparison=returned_comparison,
             solver_reports=reports,velocity_rounding_residual_max=max(residual),
             translational_joint_rounding_residual_max=max(position_residual),quaternion_norm_error_max=max(quat_norm_error),
             quaternion_rounding_residual_max=max(quat_residual),
             endpoint_view_difference=endpoint_delta,completed_forwards=nf,completed_integrations=ni,
-            physical_reconstruction_evaluated=bool(physical_errors),physical_reconstruction_samples=len(physical_errors),
-            physical_range_reference_precision='FP32_HISTORICAL' if physical_errors else None,
-            physical_reconstruction_max=max(physical_errors) if physical_errors else None,
+            physical_reconstruction_evaluated=bool(physical_reports),physical_reconstruction_samples=len(physical_reports),
+            physical_range_reference_precision='TYPED_R15_DEVICE_BOUNDS' if physical_reports else None,
+            physical_reconstruction_max=max(x['force_error_max'] for x in physical_reports) if physical_reports else None,
+            physical_reports=physical_reports,post_euler_joint_excess_max=max(post_joint_excess) if post_joint_excess else None,
             physical_safety_qualified=False,quaternion_reference_evaluated=True,full_quaternion_reference_verified=False,
             scientific_acceptance=False,runtime_authorized=False,production_authorized=False)
     need(type(record) is dict and set(record)=={'physics','solver','endpoint_solver','endpoint_mass','endpoint_trace'},'WP2 control inventory')
