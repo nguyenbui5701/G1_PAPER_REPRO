@@ -104,8 +104,12 @@ class R4CandidateTest(unittest.TestCase):
                       done=np.asarray(False),timeout=np.asarray(True),qpos=endq,qvel=endv)
         record=dict(mode=1,stage=0,forwards=11,integrations=10,prefix=tuple(rows),
                     endpoint=dict(qpos=endq,qvel=endv,trace=dict(ctrl=u)))
+        import hashlib
+        digest=lambda x:hashlib.sha256(x.tobytes()).hexdigest()
         review=dict(mode='M1',lanes=[4],accepted_control=True,operation_complete=True,
-                    reports=[dict(full_control_prefix_replayed=10)])
+                    reports=[dict(full_control_prefix_replayed=10,
+                        requested_target_sha256=digest(sampled['requested_target']),
+                        applied_target_sha256=digest(u),terminal_qpos_sha256=digest(endq),terminal_qvel_sha256=digest(endv))])
         transition=dict(observation=obs,action=act,reward=terminal['reward'],discount=np.asarray(0.,np.float32),
              next_observation=terminal['observation'],extras=dict(policy_extras=sampled['policy_extras'],
                 state_extras=dict(truncation=np.asarray(1.,np.float32),lf0_target=sampled['requested_target'])))
@@ -115,6 +119,10 @@ class R4CandidateTest(unittest.TestCase):
                           ('reward',np.asarray(0.,np.float32))):
             with self.assertRaises(ValueError):
                 read_full_control_transition(record,review,sampled,terminal,dict(transition,**{key:value}))
+        other=np.zeros(29,np.float32)
+        bad=copy.deepcopy(transition);bad['extras']['state_extras']['lf0_target']=other
+        with self.assertRaisesRegex(ValueError,'WP3 PPO independent control binding'):
+            read_full_control_transition(record,review,dict(sampled,requested_target=other),terminal,bad)
         bad=copy.deepcopy(transition);bad['extras']['policy_extras']['log_prob']=np.asarray(-4.,np.float32)
         with self.assertRaises(ValueError):read_full_control_transition(record,review,sampled,terminal,bad)
         bad=copy.deepcopy(record);bad['prefix'][5]['physics']['trace']['ctrl'][0]=.001
@@ -744,6 +752,65 @@ class R4CandidateTest(unittest.TestCase):
                             self.assertEqual(np.asarray(x).tobytes(),np.asarray(y).tobytes())
                         wrong=out.replace(qpos=out.qpos.astype(j.float64 if mode=='M1' else j.float32))
                         with self.assertRaises(ValueError):serializer.from_bytes(wrong,raw)
+            # Exercise the actual shared host coordinator with an M1-only
+            # synthetic ten-step physical fixture, including late STOPs.
+            # No compiled G1 forward, solver or integration is dispatched.
+            from .native_binding import SUBSTEP_EXCESS_FIELDS
+            m=model()
+            cm.jnt_range=j.asarray([[-1.,1.]]+[r['joint_range'] for r in m['rows']],j.float32)
+            z=lambda n,d=j.float64:j.zeros(n,dtype=d)
+            init=Carry(z(36,j.float32).at[3].set(1.),z(35,j.float32),z(29,j.float32),
+                z(35),z(35),z(96),z(35),j.eye(35,dtype=j.float32),z(35,j.float32),
+                z(35,j.float32),z((96,35),j.float32),z(96,j.float32),j.asarray(0.,j.float32),
+                z(35,j.float32),z(29,j.float32),z(96,j.int32))
+            u=np.zeros(29,np.float32)
+            row=dict(lane=4,index=0,extras=dict(lf0_target=u.tolist()))
+            start=dict(qpos=np.asarray(init.qpos),qvel=np.asarray(init.qvel))
+            def sample(d):
+                return {**{k:z(29) for k in SUBSTEP_EXCESS_FIELDS},
+                    'non_foot_floor_contacts':j.asarray(0,j.int32),'foot_foot_contact':j.asarray(0,j.int32)}
+            for stage,expected in ((0,(0,11,10,10)),(7,(7,4,3,3)),(8,(8,4,4,3))):
+                calls=[0,0]
+                def f(m,d):
+                    calls[0]+=1
+                    acc=z(35).at[6].set(-1e6 if stage==7 and calls[0]==4 else .1*calls[0])
+                    return d.replace(qacc=acc,qacc_warmstart=acc),dict(
+                        solver_niter=j.asarray(1,j.int32),prev_cost=j.asarray(1.,j.float64),
+                        scaled_improvement=j.asarray(1.,j.float64),gradient_stop=j.asarray(True),
+                        scaled_gradient=j.asarray(0.,j.float64),tolerance=j.asarray(1e-8,j.float32)),{},dict(
+                        termination=j.asarray(1,j.int32),status=j.asarray(1,j.int32))
+                def e(m,d):
+                    calls[1]+=1
+                    v=d.qvel+d.qacc*m.opt.timestep
+                    q=d.qpos.at[:3].add(v[:3]*m.opt.timestep).at[7:].add(v[6:]*m.opt.timestep)
+                    if stage==8 and calls[1]==4:v=v.at[6].add(.001)
+                    return d.replace(qpos=q,qvel=v)
+                out,p=wp2_control_capture(jax,j,f,e,lambda m,d:d.qM,sample,lambda d:{},
+                    cm,init,j.asarray(u),research_carry='M1',strict_physical=True,
+                    viability_model=m,requested_target=u,full_control=True)
+                self.assertEqual((int(p['stage']),int(p['forwards']),int(p['integrations']),len(p['prefix'])),expected)
+                self.assertEqual(calls,list(expected[1:3]))
+                if stage:self.assertIs(out,init)
+                host=jax.tree_util.tree_map(np.asarray,p)
+                with patch('research.locomotion_foundation.lf1_r4_solver_exit_witness.read_wp2_solve',
+                        return_value=dict(measurement_valid=True,decision_agreement=True,frozen_gradient_comparison=True)), \
+                     patch('research.locomotion_foundation.lf1_r4_solver_exit_witness.read_wp2_physical',
+                        return_value=dict(force_error_max=0.)):
+                    args=(row,4,0,start,m,{},dict(layout={}))
+                    kw=dict(research_carry='M1',candidate_target=u,full_control=True)
+                    result=read_wp2_control(host,*args,**kw)
+                    self.assertEqual(result['full_control_prefix_replayed'],expected[3])
+                    self.assertFalse(result['transition_committable'])
+                    if stage:self.assertTrue(result['independent_physical_stop_replayed'])
+                    bad=copy.deepcopy(host)
+                    bad['prefix'][0]['physics']['trace']['pre_qpos']=bad['prefix'][0]['physics']['trace']['pre_qpos'].copy()
+                    bad['prefix'][0]['physics']['trace']['pre_qpos'][7]+=.001
+                    with self.assertRaisesRegex(ValueError,'WP2 forward state identity'):
+                        read_wp2_control(bad,*args,**kw)
+            with self.assertRaisesRegex(ValueError,'WP3 full-control native HELD'):
+                wp2_control_capture(jax,j,f,e,lambda m,d:d.qM,sample,lambda d:{},
+                    NS(nq=36),init,j.asarray(u),research_carry='M1',strict_physical=True,
+                    viability_model=m,requested_target=u,full_control=True)
             # Reuse the exclusive durable writer; independent prefix reader
             # must not infer completion or permit retry after a pending BEGIN.
             from tempfile import TemporaryDirectory

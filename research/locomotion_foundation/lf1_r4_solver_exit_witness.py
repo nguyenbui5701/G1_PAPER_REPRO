@@ -1574,6 +1574,11 @@ def read_full_control_transition(record,control_review,sampled,terminal,transiti
     arr(extras['raw_action'],(29,),np.float32);arr(extras['log_prob'],(),np.float32)
     requested=arr(sampled['requested_target'],(29,),np.float32)
     e=record['endpoint'];u=arr(e['trace']['ctrl'],(29,),np.float32)
+    digest=lambda x:hashlib.sha256(x.tobytes()).hexdigest()
+    report=control_review['reports'][0]
+    need(report['requested_target_sha256']==digest(requested) and report['applied_target_sha256']==digest(u)
+         and report['terminal_qpos_sha256']==digest(e['qpos']) and report['terminal_qvel_sha256']==digest(e['qvel']),
+         'WP3 PPO independent control binding')
     need(all(same(x['physics']['trace']['ctrl'],u) for x in record['prefix']),'WP3 PPO fixed evaluated target')
     need(same(terminal['qpos'],e['qpos']) and same(terminal['qvel'],e['qvel']),'WP3 PPO terminal physical identity')
     for obs in (sampled['observation'],terminal['observation']):
@@ -1888,7 +1893,10 @@ def read_wp2_control(record,row,lane,tick,expected_start,model,limits,metadata,*
             physical_safety_qualified=False,quaternion_reference_evaluated=True,full_quaternion_reference_verified=False,
             scientific_acceptance=False,runtime_authorized=False,production_authorized=False)
         if full_control:
-            result.update(full_control_prefix_replayed=n,transition_committable=False)
+            digest=lambda x:hashlib.sha256(x.tobytes()).hexdigest()
+            result.update(full_control_prefix_replayed=n,transition_committable=False,
+                requested_target_sha256=digest(requested),applied_target_sha256=digest(target),
+                terminal_qpos_sha256=digest(end['qpos']),terminal_qvel_sha256=digest(end['qvel']))
         return result
     need(type(record) is dict and set(record)=={'physics','solver','endpoint_solver','endpoint_mass','endpoint_trace'},'WP2 control inventory')
     def at(x,i):
