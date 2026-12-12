@@ -832,3 +832,123 @@ def bind_wp2_model(api, root, inputs, r3_raw, *, research_cap=3):
         result.update(model=model,forward=projected,euler=forward.euler,full_m=support.full_m,
             sample=env._lf0_physical_sample,contact_sample=contact_sample)
     return result
+
+def wp2_final_static(root, r3_archive, *, r15_archive=None):
+    """Integrated CPU admission, no model, native dispatch or SGD.
+
+    Use the original R15 test suite and exact seed verifier with recovered
+    R3 evidence. Output is a static receipt, never a native grant.
+    """
+    import os,sys,hashlib,zipfile,io
+    from pathlib import Path
+    from . import native_qualification as nq
+    from . import lf1_r4_diagnostic_binding as b,lf1_r4_diagnostic_runtime as old
+    from .lf1_r3_archive import regular,safe_path
+    from .lf1_p1_chain import read_packet
+    from .lf1_seed_scope import _r15_function,verify_lf1_seeds
+    from .lf1_r4_r15_raw_research import f32_json
+    from .source_inventory import inventory,host_bootstrap_identity
+    import numpy as np
+    root=Path(root).resolve()
+    forbidden={'jax','jaxlib','mujoco','mujoco_playground','brax','optax','flax'}
+    def fresh():
+        need(not any(k.split('.')[0] in forbidden for k in sys.modules),
+             'WP2 pre-test import boundary')
+    need(Path.cwd()==root==Path(__file__).resolve().parents[2] and
+         os.environ.get('JAX_PLATFORMS')=='cpu' and os.environ.get('CUDA_VISIBLE_DEVICES')==''
+         and 'LF0_NATIVE_ROLE' not in os.environ,'WP2 fresh CPU checkout')
+    fresh()
+    boot=host_bootstrap_identity(root,executable=sys.executable,prefix=sys.prefix,environ=os.environ)
+    need(not boot['reasons'],'WP2 pinned CPU bootstrap '+str(boot['reasons']))
+    need(not inventory()['reasons'],'WP2 installed dependencies')
+    def git(*args):return nq.git(root,*args).decode().strip()
+    source=git('rev-parse','HEAD');tree=git('rev-parse','HEAD^{tree}')
+    need(git('symbolic-ref','--short','HEAD')==nq.BRANCH and
+         not git('status','--porcelain','--untracked-files=no'),'WP2 static clean branch')
+    for py in sorted((root/'research'/'locomotion_foundation').glob('*.py')):
+        compile(py.read_bytes(),str(py),'exec',dont_inherit=True)
+    print('WP2_SOURCE_COMPILE_PASS',flush=True)
+    c_raw=nq.git(root,'show','HEAD:'+nq.CONTRACT)
+    need(b.sha(c_raw)==old.CONTRACT_SHA,'WP2 frozen contract identity')
+    c=nq.validate_contract(nq.exact_json(c_raw))
+    with regular(Path(r3_archive).absolute()) as (f,st):
+        need(st.st_size==144536,'WP2 R3 archive size')
+        raw=f.read(144537)
+    evidence=wp2_r3_archive(raw)
+    # Preserve every consumed slot file, including the binary pending packet.
+    prefix=next(k.split('/')[1] for k in evidence['metadata'])
+    slot=safe_path(root,'m463_runs/'+prefix)
+    with zipfile.ZipFile(io.BytesIO(raw)) as z:
+        entries={n[5:]:z.read(n) for n in z.namelist() if n.startswith('slot/')}
+    actual=set()
+    need(slot.is_dir(),'WP2 consumed R3 reservation missing')
+    for q in slot.rglob('*'):
+        need(not q.is_symlink(),'WP2 R3 retention symlink')
+        if q.is_file():actual.add(q.relative_to(slot).as_posix())
+        else:need(q.is_dir(),'WP2 R3 retention nonregular')
+    need(actual==set(entries),'WP2 R3 retained slot inventory')
+    for name,value in entries.items():
+        path=safe_path(root,'m463_runs/'+prefix+'/'+name)
+        need(read_packet(path,dict(bytes=len(value),sha256=b.sha(value)),4*1024*1024)==value,
+             'WP2 R3 retained slot identity '+name)
+    # Match an optional outer review only by exact bytes in the frozen scan.
+    # Unknown JSON is still rejected by the original verifier.
+    review=evidence['outer_review'];matches=[]
+    for name in nq.seed_scope_paths(root):
+        if not name.startswith('m463_runs/') or name in evidence['metadata']:continue
+        path=safe_path(root,name)
+        if path.stat().st_size!=len(review):continue
+        with regular(path) as (f,st):
+            if f.read(len(review)+1)==review:matches.append(name)
+    need(len(matches)<=1,'WP2 ambiguous outer review retention')
+    outer=matches[0] if matches else None
+    extra=wp2_r3_archive(raw,root=root,outer_review_path=outer)['metadata']
+    print('WP2_R3_RETENTION '+b.canon(dict(files=len(entries),outer_review_path=outer,
+        metadata_count=len(extra),archive_sha256=b.sha(raw),runtime_authorized=False)).decode(),flush=True)
+    inputs=b.prepare_inputs(root,r15_archive)
+    old.historical_check(inputs)
+    old.inspect_binding(evidence['binding'],inputs)
+    old.inspect_setup(evidence['setup'],inputs)
+    targets={}
+    for lane in (4,5,7):
+        row=inputs['selected_rows'][b.ROWS.index((lane,0))]
+        target=f32_json(np,row['extras']['lf0_target'],(29,))
+        targets[str(lane)]=b.sha(target.tobytes(order='C'))
+    plan=dict(schema='LF1_WP2_MATCHED_STATIC_1',source=source,tree=tree,
+        contract_sha256=b.sha(c_raw),r3_archive_sha256=b.sha(raw),
+        r15_historical_plan_sha256=b.sha(b.canon(inputs['plan'])),
+        r15_input_receipts=inputs['receipts'],
+        lane_digests={str(k):v for k,v in b.LANE_DIGESTS.items()},target_sha256=targets,
+        modes=['M1','M2'],lane_order=[4,5,7],tick=0,research_cap=12,
+        positive_trials_per_iteration=6,host_controls=8,lane_controls=12,
+        host_forwards=88,lane_forwards=132,host_integrations=80,lane_integrations=120,
+        solver_attempts=1584,positive_trials=9504,reset=0,actor=0,optimizer_updates=0,
+        static_model_constructions=0,proposed_native_model_constructions=1,
+        proposed_resource_ceiling=dict(gpu_total_mib=c['resources']['gpu_total_mib'],
+            gpu_used_mib_exclusive=c['resources']['gpu_used_mib_exclusive'],
+            deadline_seconds=3600,packet_bytes=4194304,artifact_bytes=c['resources']['artifact_bytes'],
+            log_bytes=c['resources']['log_bytes'],sample_interval_seconds=c['resources']['sample_interval_seconds']),
+        runtime_authorized=False,scientific_acceptance=False)
+    print('WP2_MATCHED_STATIC_PLAN '+b.canon(plan).decode(),flush=True)
+    del inputs
+    # The original suite owns its own fresh pinned CPU bootstrap.
+    seed_receipts=[]
+    def verify(path,contract):
+        seed=verify_lf1_seeds(path,contract,extra=extra)
+        seed_receipts.append(b.sha(b.canon(seed)))
+        fresh()
+        return seed
+    fresh()
+    _r15_function(nq.static_admission,verify_seeds=verify)(root)
+    import jax,jaxlib
+    need(jax.__version__==jaxlib.__version__=='0.4.35' and jax.default_backend()=='cpu'
+         and all(d.platform=='cpu' for d in jax.devices()),'WP2 static CPU backend')
+    need(len(seed_receipts)==1 and git('rev-parse','HEAD')==source and
+         git('rev-parse','HEAD^{tree}')==tree and
+         not git('status','--porcelain','--untracked-files=no'),'WP2 static source/seed drift')
+    receipt=dict(plan_sha256=b.sha(b.canon(plan)),source=source,tree=tree,
+        seed_receipt_sha256=seed_receipts[0],integrated_static_regression=True,
+        archived_input_identity=True,actual_model_binding=False,actual_abstract_interface=False,
+        native_authorized=False,production_authorized=False,scientific_acceptance=False)
+    print('WP2_FINAL_STATIC_HOST_RECEIPT '+b.canon(receipt).decode(),flush=True)
+    return receipt
