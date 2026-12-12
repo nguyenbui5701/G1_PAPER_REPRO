@@ -868,6 +868,34 @@ class R4CandidateTest(unittest.TestCase):
             invalid=dict(short_plan,host_integrations=3)
             with self.assertRaises(ValueError):
                 wp2_native_grant('b'*40,dict(seal,review=dict(plan=invalid,plan_sha256=sha(canon(invalid)))))
+            from .lf1_r4_solver_exit_witness import WP3_M1_NATIVE_SHA,WP3_M1_NATIVE_GRANT
+            from .lf1_r4_candidate import wp3_plan
+            base_full=dict(schema='LF1_WP2_MATCHED_STATIC_2',research_cap=12,modes=['M1','M2'],
+                lane_order=[4,5,7],proposed_resource_ceiling={})
+            full_plan=wp3_plan(base_full,full_control=True)
+            self.assertEqual((full_plan['modes'],full_plan['horizon'],full_plan['host_controls'],
+                full_plan['host_forwards'],full_plan['host_integrations'],full_plan['solver_attempts'],
+                full_plan['positive_trials']),(['M1'],10,1,11,10,132,792))
+            self.assertEqual(full_plan['prior_matched_native_sha256'],WP3_M1_NATIVE_SHA)
+            self.assertEqual(full_plan['prior_matched_grant_sha256'],WP3_M1_NATIVE_GRANT)
+            from .lf1_r4_candidate import WP3_FULL_SEAL,WP3_FULL_GRANT,WP3_FULL_SCOPE
+            self.assertEqual(len({WP2_SEAL,WP2_GRANT,WP3_SEAL,WP3_GRANT,WP3_FULL_SEAL,WP3_FULL_GRANT}),6)
+            self.assertNotEqual(_wp2_argv('wp2_native_worker',full_control=True),_wp2_argv('wp2_native_worker'))
+            with self.assertRaises(ValueError):_wp2_argv('wp2_native_worker',horizon=1,full_control=True)
+            full_plan['tick']=0
+            full_accept=dict(same_solve_viability=True,immutable_candidate_target=True,endpoint_reprojection=False,
+                complete_substeps=10,partial_control_commit=False)
+            full_seal=dict(schema='LF1_WP3_M1_FULL_STATIC_SEAL_1',scope=WP3_FULL_SCOPE,native_authorized=False,
+                review=dict(plan=full_plan,plan_sha256=sha(canon(full_plan))),acceptance=full_accept)
+            full_grant=wp2_native_grant('b'*40,full_seal)
+            self.assertEqual(full_grant['schema'],'LF1_WP3_M1_FULL_OWNER_ONCE_1')
+            self.assertEqual((full_grant['host_controls'],full_grant['host_forwards'],full_grant['host_integrations']),(1,11,10))
+            self.assertFalse(full_grant['production_authorized']);self.assertFalse(full_grant['retry_allowed'])
+            for key,value in (('host_controls',2),('modes',['M1','M2']),('horizon',1),('prior_matched_grant_sha256','0'*64)):
+                invalid=dict(full_plan,**{key:value})
+                with self.assertRaises(ValueError):wp2_native_grant('b'*40,dict(full_seal,review=dict(plan=invalid,plan_sha256=sha(canon(invalid)))))
+            self.assertEqual(wp3_plan(base_full)['horizon'],1)
+            with self.assertRaises(ValueError):wp3_plan(base_full,full_control=1)
             with self.assertRaises(ValueError):read_wp3_stop_archive(b'0'*68741)
             # Outer prefix and binary packet checks use synthetic CPU-only
             # callbacks, not a native worker or a new authorization.

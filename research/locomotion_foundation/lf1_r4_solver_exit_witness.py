@@ -1077,11 +1077,13 @@ WP3_M1_NATIVE_SHA='22159046d0cf2fde77357516a373ce0d07ca29cebaa91f90214fa9fc1ce06
 WP3_M1_NATIVE_GRANT='9e4b03b2b821ddeeb749efc590f3c143c0fb7cf26e6fc89ac567ba7f845858c4'
 
 
-def read_wp3_m1_evidence(raw,requested):
+def read_wp3_m1_evidence(raw,requested,*,retained_root=None):
     """Retain consumed WP3 evidence and test next successor algebraically.
     No new solve; actual M1 endpoint is the next proposed forward state.
     A positive result does not certify 20 ms or resurrect the grant."""
     import io,json,zipfile
+    from pathlib import Path
+    from .lf1_p1_chain import directory,read_packet
     need(type(raw) is bytes and len(raw)==128814 and hashlib.sha256(raw).hexdigest()==WP3_M1_NATIVE_SHA,
          'WP3 M1 actual archive identity')
     need(isinstance(requested,np.ndarray) and requested.dtype==np.float32 and requested.shape==(29,) and
@@ -1089,9 +1091,30 @@ def read_wp3_m1_evidence(raw,requested):
          'WP3 M1 original requested target identity')
     slot='lf1_wp3_once_'+WP3_M1_NATIVE_GRANT+'/'
     with zipfile.ZipFile(io.BytesIO(raw)) as z:
-        need(len(set(z.namelist()))==len(z.namelist()) and z.testzip() is None,'WP3 M1 archive inventory')
+        names=[x.filename for x in z.infolist() if not x.is_dir()]
+        need(len(set(z.namelist()))==len(z.namelist()) and len(names)==28 and z.testzip() is None
+             and all(n.startswith((slot,'wp3_matched_native_V752uCUf/')) for n in names),'WP3 M1 archive inventory')
+        payload={n[len(slot):]:z.read(n) for n in names if n.startswith(slot)}
+        need(len(payload)==26,'WP3 M1 consumed reservation count')
+        if retained_root is not None:
+            base=directory(Path(retained_root)/slot.rstrip('/'))
+            actual=set()
+            for f in base.rglob('*'):
+                need(not f.is_symlink(),'WP3 M1 reservation symlink')
+                if f.is_file():actual.add(f.relative_to(base).as_posix())
+                else:need(f.is_dir(),'WP3 M1 reservation type')
+            need(actual==set(payload),'WP3 M1 reservation inventory')
+            for k,v in payload.items():
+                need(read_packet(base/k,dict(bytes=len(v),sha256=hashlib.sha256(v).hexdigest()),4194304)==v,
+                     'WP3 M1 reservation bytes '+k)
         def get(k):return z.read(slot+k)
         stop=json.loads(get('stop.json'));model=json.loads(get('binding.json'))['model']
+        need(json.loads(get('claim.json'))['auth']==stop['auth']==json.loads(get('worker_once.json'))['auth']
+             and json.loads(get('candidate.json'))==stop['review']
+             and json.loads(get('monitor/child_result.json'))==stop['child'],'WP3 M1 retained receipt linkage')
+        for k,r in stop['child']['artifacts'].items():
+            v=get('monitor/'+k)
+            need(r==dict(bytes=len(v),sha256=hashlib.sha256(v).hexdigest()),'WP3 M1 monitor artifact identity')
         need(stop['auth']['grant_sha256']==WP3_M1_NATIVE_GRANT and
              stop['auth']['head']=='e5bfc1530a2e2f579324e40d8d05c96a7417d60a' and
              stop['retry_allowed'] is False and stop['matched_diagnostic_complete'] is False and
@@ -1118,14 +1141,17 @@ def read_wp3_m1_evidence(raw,requested):
          'WP3 M1 actual immutable target')
     e=first['endpoint']
     check=read_one_step_viability(model,requested,u,q[7:],v[6:],e['trace']['qacc'][6:],None,research_carry='M1')
-    return dict(archive_sha256=WP3_M1_NATIVE_SHA,prior_m1_accepted=True,prior_m2_stage=1,
+    result=dict(archive_sha256=WP3_M1_NATIVE_SHA,prior_m1_accepted=True,prior_m2_stage=1,
         prior_grant_consumed=True,target_sha256=WP3_TARGET_SHA,
         next_successor_conditional_feasible=check['applied_in_conditional_interval'],
         next_successor_actual_integration=False,actual_new_forward_calls=0,actual_integrations=0,
         scientific_acceptance=False,runtime_authorized=False)
+    if retained_root is not None:
+        result.update(retained=True,retained_files=26)
+    return result
 
 
-def review_wp2_current_cpu(root,out,expected,prior,r3_archive,r15_archive=None,*,wp3_archive=None):
+def review_wp2_current_cpu(root,out,expected,prior,r3_archive,r15_archive=None,*,wp3_archive=None,wp3_m1_archive=None):
     """Independent review of current integrated CPU directory, before seal.
     A reviewed immutable receipt identity is mandatory; no producer PASS flag
     alone, and no relabeling the previous exact CPU archive."""
@@ -1136,6 +1162,8 @@ def review_wp2_current_cpu(root,out,expected,prior,r3_archive,r15_archive=None,*
     from .lf1_r4_candidate import wp2_cpu_argv,wp3_plan
     from .lf1_r3_archive import regular
     from . import native_qualification as nq
+    full_control=wp3_m1_archive is not None
+    need(not full_control or wp3_archive is not None,'WP3 M1 independent archive scope')
     root=Path(root).resolve();out=directory(Path(out))
     need(out==out.resolve() and not out.is_relative_to(root),'WP2 external current CPU evidence')
     def canon(v):return json.dumps(v,sort_keys=True,separators=(',',':'),allow_nan=False).encode()
@@ -1161,6 +1189,7 @@ def review_wp2_current_cpu(root,out,expected,prior,r3_archive,r15_archive=None,*
         kwargs={} if stage=='static' else dict(abstract_log=str(out/'static'/'worker.log'),
             abstract_log_identity=integrated['static']['artifacts']['worker.log'],abstract_out=str(out/'model'))
         if wp3_archive is not None:kwargs['wp3_archive']=str(wp3_archive)
+        if full_control:kwargs['wp3_m1_archive']=str(wp3_m1_archive)
         argv=wp2_cpu_argv(root,r3_archive,r15_archive,kwargs)
         with regular(slot/'dispatch.json') as (f,st):
             need(0<st.st_size<=4096,'WP2 current CPU dispatch bound')
@@ -1186,7 +1215,7 @@ def review_wp2_current_cpu(root,out,expected,prior,r3_archive,r15_archive=None,*
     p=one(logs['static'],'WP2_MATCHED_STATIC_PLAN')
     expected_plan=dict(prior['plan'],source=p['source'],tree=p['tree'])
     if wp3_archive is not None:
-        expected_plan=wp3_plan(expected_plan)
+        expected_plan=wp3_plan(expected_plan,full_control=full_control)
         ref=one(logs['static'],'WP3_RETAINED_REFERENCE')
         need(ref==one(logs['abstract'],'WP3_RETAINED_REFERENCE') and ref['archive_sha256']==WP3_STOP_SHA
              and ref['target_sha256']==WP3_TARGET_SHA and ref['target_hex']==WP3_TARGET_HEX
@@ -1195,6 +1224,17 @@ def review_wp2_current_cpu(root,out,expected,prior,r3_archive,r15_archive=None,*
              and ref['scientific_acceptance'] is False and ref['runtime_authorized'] is False,'WP3 exact-source reference receipt')
         read_wp3_stop_archive(read_packet(wp3_archive,dict(bytes=68741,sha256=WP3_STOP_SHA),68741),
                               retained_root=Path.home())
+        if full_control:
+            from .lf1_r4_candidate import wp3_retired_markers
+            from . import lf1_r4_diagnostic_binding as b
+            from .lf1_r4_r15_raw_research import f32_json
+            wp3_retired_markers(root,full_control=True)
+            inputs=b._historical_inputs(root,r15_archive)
+            requested=f32_json(np,inputs['selected_rows'][b.ROWS.index((4,0))]['extras']['lf0_target'],(29,))
+            m1=read_wp3_m1_evidence(read_packet(wp3_m1_archive,dict(bytes=128814,sha256=WP3_M1_NATIVE_SHA),128814),
+                                    requested,retained_root=Path.home())
+            need(m1==one(logs['static'],'WP3_M1_RETAINED_REFERENCE')==one(logs['abstract'],'WP3_M1_RETAINED_REFERENCE')
+                 and m1['next_successor_conditional_feasible'] is True,'WP3 M1 independent archive receipt')
     need(p==one(logs['abstract'],'WP2_MATCHED_STATIC_PLAN') and p==expected_plan,'WP2 current CPU numerical plan')
     def git(*args):return nq.git(root,*args).decode().strip()
     need(git('rev-parse',p['source']+'^{tree}')==p['tree'] and
@@ -1216,7 +1256,7 @@ def review_wp2_current_cpu(root,out,expected,prior,r3_archive,r15_archive=None,*
          and static['source']==final['source']==p['source'] and static['tree']==final['tree']==p['tree']
          and static['plan_sha256']==final['plan_sha256']==plan_sha and static['integrated_static_regression'] is True
          and static['archived_input_identity'] is True and final['prior_static_log_sha256']==sha(logs['static'])
-         and final['both_modes_fixed_schema'] is True and final['abstract_eligible_modes']==['M1','M2']
+         and final['both_modes_fixed_schema'] is (not full_control) and final['abstract_eligible_modes']==p['modes']
          and final['actual_model_binding'] is True and final['actual_template_leaves']==122
          and final['historical_fullstate_restored'] is False and final['historical_static_aux_identity_verified'] is False
          and final['actual_candidate_forward_calls']==final['actual_integrations']==final['reset']==final['actor']==final['optimizer_updates']==0
@@ -1226,13 +1266,13 @@ def review_wp2_current_cpu(root,out,expected,prior,r3_archive,r15_archive=None,*
     for line in logs['abstract'].decode().splitlines():
         if not line.startswith('WP2_ABSTRACT_MODE '):continue
         m=parse(line.split(' ',1)[1].encode());mode=m['mode'];v=m['report']
-        need(mode in ('M1','M2') and mode not in modes and v['carry']==mode and v['research_cap']==12
+        need(mode in p['modes'] and mode not in modes and v['carry']==mode and v['research_cap']==12
              and all(v[k] is True for k in ('fixed_schema','precision_warning_free','candidate_axis0_roundtrip_verified','candidate_static_structure_verified'))
              and not any('scatter inputs have incompatible types' in w['message'] for w in v['warning_witness']['warnings'])
              and v['actual_forward_calls']==v['actual_integrations']==0,'WP2 current CPU mode')
         need(set(v['interfaces'])==({'4'} if wp3_archive is not None else {'4','5','7','batch'}),'WP2 current CPU cases')
         if wp3_archive is not None:
-            need(v['candidate_target_sha256']==WP3_TARGET_SHA and v['horizon']==1 and
+            need(v['candidate_target_sha256']==WP3_TARGET_SHA and v['horizon']==(10 if full_control else 1) and
                  "['physics']['wide_post_qvel']" in v['interfaces']['4']['abstract_capture_schema']['substep'],
                  'WP3 actual abstract viability boundary')
         for k,x in v['interfaces'].items():
@@ -1241,9 +1281,9 @@ def review_wp2_current_cpu(root,out,expected,prior,r3_archive,r15_archive=None,*
                  and x['packet_cap_bytes']==cap and 0<x['complete_packet_fixture_bytes']<=x['conservative_packet_bound_bytes']<=cap,
                  'WP2 current CPU interface')
         modes[mode]={k:x['conservative_packet_bound_bytes'] for k,x in v['interfaces'].items()}
-    need(set(modes)=={'M1','M2'},'WP2 current CPU mode inventory')
+    need(set(modes)==set(p['modes']),'WP2 current CPU mode inventory')
     return dict(plan=p,plan_sha256=plan_sha,seed_receipt_sha256=seed,tests=count,
-                interfaces=2 if wp3_archive is not None else 8,binding_sha256=final['binding_sha256'],modes=modes,integrated=expected,
+                interfaces=1 if full_control else 2 if wp3_archive is not None else 8,binding_sha256=final['binding_sha256'],modes=modes,integrated=expected,
                 dispatch_sha256=dispatch_digests,
                 static_log_sha256=sha(logs['static']),abstract_log_sha256=sha(logs['abstract']),
                 historical_fullstate_restored=False,native_authorized=False,scientific_acceptance=False)
