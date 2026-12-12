@@ -722,7 +722,13 @@ def wp2_control_capture(jax,jp,forward,euler,full_m,sample,contact_sample,model,
             operation('END','forward',forwards,lanes,dict(attempts=attempts,positive_trials=trials))
         forwards+=1
         packet=dict(exit=pack_exit(jp,ex),metadata=meta,history=h)
-        ok=(bool(jp.all(h['termination']==1)) and bool(jp.all((h['status']==0)|(h['status']==1)))
+        # Forward is an observation at the input state, never an integration.
+        # Check exact transport before allowing the next Euler.
+        import numpy as np
+        def same_state(k):
+            x,y=(np.asarray(jax.device_get(getattr(z,k))) for z in (data,solved))
+            return x.dtype==y.dtype and x.shape==y.shape and x.tobytes()==y.tobytes()
+        ok=(all(same_state(k) for k in ('qpos','qvel')) and bool(jp.all(h['termination']==1)) and bool(jp.all((h['status']==0)|(h['status']==1)))
             and bool(jp.all(ex['gradient_stop'])) and bool(jp.all(jp.isfinite(ex['scaled_gradient'])))
             and bool(jp.all(ex['scaled_gradient']<ex['tolerance'])) and valid_tree(solved)
             and bool(jp.array_equal(solved.qacc,solved.qacc_warmstart))
@@ -967,9 +973,9 @@ def bind_wp2_model(api, root, inputs, r3_raw, *, research_cap=3):
     ids=env.lf0_model_witness['geom_ids']
     def contact_sample(d):
         return contact_scope['mjx_contact_witness'](jax,jp,support,model,d,ids,raw_trace=True)
-    def archived_interface(template, *, research_carry):
-        """Held abstract-only closure; caller must separately authorize real
-        template creation and device transfer. No numeric forward or Euler."""
+    def archived_cases(template, *, research_carry):
+        """Common canonical-template reconstruction, no forward or Euler.
+        Not an assertion of historical static auxiliary identity."""
         from .lf1_r4_r15_raw_research import f32_json
         need(research_carry in ('M1','M2') and jax.config.x64_enabled,'WP2 archive carry mode')
         layout=old._layout(template,inputs)
@@ -987,17 +993,8 @@ def bind_wp2_model(api, root, inputs, r3_raw, *, research_cap=3):
             target=f32_json(np,row['extras']['lf0_target'],(29,))
             targets[lane]=jax.device_put(target)
             states[lane]=wide;restored[str(lane)]=receipt
-        reports={}
-        for lane in (4,5,7):
-            _,report=wp2_control_capture(jax,jp,projected,forward.euler,support.full_m,
-                env._lf0_physical_sample,contact_sample,model,states[lane],targets[lane],
-                research_carry=research_carry,interface_only=True,strict_physical=True)
-            reports[str(lane)]=report
         batch=jax.tree_util.tree_map(lambda *xs:jp.stack(xs),*(states[l] for l in (4,5,7)))
         target=jp.stack([targets[l] for l in (4,5,7)])
-        _,reports['batch']=wp2_control_capture(jax,jp,projected,forward.euler,support.full_m,
-            env._lf0_physical_sample,contact_sample,model,batch,target,
-            research_carry=research_carry,research_batch=True,interface_only=True,strict_physical=True)
         # Verify actual candidate batch assembly, not historical batch parity.
         batch_pairs,btree=jax.tree_util.tree_flatten_with_path(batch)
         for i,lane in enumerate((4,5,7)):
@@ -1008,6 +1005,19 @@ def bind_wp2_model(api, root, inputs, r3_raw, *, research_cap=3):
                 need(bp==sp and ax.shape==(3,)+ay.shape and ax.dtype==ay.dtype
                      and ax[i].tobytes()==ay.tobytes(),'WP2 axis0 roundtrip '+jax.tree_util.keystr(sp))
             need(np.asarray(target[i]).tobytes()==np.asarray(targets[lane]).tobytes(),'WP2 axis0 target')
+        return states,targets,batch,target,restored,layout
+    def archived_interface(template, *, research_carry):
+        """Abstract-only closure; reuse exact canonical case assembly."""
+        states,targets,batch,target,restored,_=archived_cases(template,research_carry=research_carry)
+        reports={}
+        for lane in (4,5,7):
+            _,report=wp2_control_capture(jax,jp,projected,forward.euler,support.full_m,
+                env._lf0_physical_sample,contact_sample,model,states[lane],targets[lane],
+                research_carry=research_carry,interface_only=True,strict_physical=True)
+            reports[str(lane)]=report
+        _,reports['batch']=wp2_control_capture(jax,jp,projected,forward.euler,support.full_m,
+            env._lf0_physical_sample,contact_sample,model,batch,target,
+            research_carry=research_carry,research_batch=True,interface_only=True,strict_physical=True)
         return dict(restored=restored,interfaces=reports,carry=research_carry,research_cap=research_cap,
             candidate_axis0_roundtrip_verified=True,candidate_static_structure_verified=True,
             historical_static_aux_identity_verified=False,historical_fullstate_restored=False,
@@ -1015,6 +1025,7 @@ def bind_wp2_model(api, root, inputs, r3_raw, *, research_cap=3):
             actual_forward_calls=0,actual_integrations=0,runtime_authorized=False,
             scientific_acceptance=False)
     result=dict(binding=actual,setup_reference=evidence['setup'],archived_interface=archived_interface,
+        archived_cases=archived_cases,
         research_cap=research_cap,runtime_authorized=False,scientific_acceptance=False)
     if research_cap==3:
         result.update(model=model,forward=projected,euler=forward.euler,full_m=support.full_m,

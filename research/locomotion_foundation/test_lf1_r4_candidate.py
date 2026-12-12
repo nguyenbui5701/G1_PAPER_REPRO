@@ -499,6 +499,17 @@ class R4CandidateTest(unittest.TestCase):
                             self.assertFalse(report['accepted_control'] or report['physical_safety_qualified'])
                             self.assertTrue(report['quaternion_reference_evaluated'])
                             self.assertTrue(np.isfinite(report['quaternion_rounding_residual_max']))
+                            self.assertTrue(report['forward_state_identity'] and report['endpoint_state_identity'])
+                            for key in ('qpos','qvel'):
+                                bad=copy.deepcopy(host)
+                                bad['prefix'][0]['physics']['trace']['pre_'+key]=bad['prefix'][0]['physics']['trace']['pre_'+key].copy()
+                                bad['prefix'][0]['physics']['trace']['pre_'+key][0]+=0.01
+                                with self.assertRaisesRegex(ValueError,'WP2 forward state identity'):
+                                    read_wp2_control(bad,None,0,0,start,None,None,None,research_carry=mode)
+                                bad=copy.deepcopy(host);bad['endpoint'][key]=bad['endpoint'][key].copy()
+                                bad['endpoint'][key][0]+=0.01
+                                with self.assertRaisesRegex(ValueError,'WP2 endpoint state identity'):
+                                    read_wp2_control(bad,None,0,0,start,None,None,None,research_carry=mode)
                         serializer=TypedLeafSerializer(jax,np,4*1024*1024)
                         raw=serializer.to_bytes(out);restored=serializer.from_bytes(out,raw)
                         for x,y in zip(jax.tree_util.tree_leaves(out),jax.tree_util.tree_leaves(restored)):
@@ -527,6 +538,10 @@ class R4CandidateTest(unittest.TestCase):
                 with self.assertRaises(ValueError):WP2OperationJournal(td,'a'*64,3)
                 with self.assertRaises(ValueError):read_wp2_operations(td,'b'*64,3)
                 with self.assertRaises(ValueError):journal('BEGIN','euler',1,3,{})
+            from .lf1_r4_solver_exit_witness import read_wp2_cpu_evidence
+            for invalid in (b'',b'0'*31364,bytearray(31364)):
+                with self.assertRaisesRegex(ValueError,'WP2 actual CPU ZIP identity'):
+                    read_wp2_cpu_evidence(invalid)
             # Outer prefix and binary packet checks use synthetic CPU-only
             # callbacks, not a native worker or a new authorization.
             from pathlib import Path

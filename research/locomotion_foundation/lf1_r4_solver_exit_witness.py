@@ -721,6 +721,102 @@ def read_wp2_physical(p,contact,q,v,t,model,limits,layout):
 WP2_PACKET_CAPS=(4194304,8388608)
 
 
+# Actual accepted CPU evidence, kept separate from future source admission.
+WP2_CPU_EVIDENCE_SHA='0089cb2040a365bd7425755871092146cadac78a835ba89b38b90bc246b2ca37'
+WP2_CPU_SOURCE='f0ba4d982f1c1009529e97cfa21acf3bc0659dcc'
+WP2_CPU_TREE='ce1d77ee8874f62c098f1e12d8c203fe8e141fee'
+
+
+def read_wp2_cpu_evidence(raw):
+    """Exact retained actual CPU evidence. No model, native imports or grant.
+    Digest locks the original ZIP, and independently recheck the critical
+    links. This is not static admission for any changed source."""
+    import io,json,zipfile,re
+    def canon(v):return json.dumps(v,sort_keys=True,separators=(',',':'),allow_nan=False).encode()
+    def sha(v):return hashlib.sha256(v).hexdigest()
+    need(type(raw) is bytes and len(raw)==31364 and sha(raw)==WP2_CPU_EVIDENCE_SHA,'WP2 actual CPU ZIP identity')
+    prefix='wp2_integrated_cpu_Ue84yrwK/'
+    pins={
+        'receipt.txt':(346,'e5bc8b5ccce2bc18df061d749ffe83f22bc13b76efb54ad7819ff9ea793afa16'),
+        'terminal.log':(1082,'0ccbd567fcd103f5df2e2f13a74856829a6c2c409623e14049dc9bd37838cea0'),
+        'integrated/integrated.json':(948,'99a453c48830ad1f804632ba84ee84f4b906ec89ff3f198b4f4d6e752f041db3'),
+        'integrated/static/child_result.json':(419,'86da7bc45263aecef14735fdd07bf5a7bc3a7e0cc84f7ca6cf8ecd474ed41832'),
+        'integrated/static/resource.jsonl':(3908,'49efa5db8438fbfc034f2d81e0a84c4032eb419cf3eb8f7b7f71fece15fa2dc6'),
+        'integrated/static/dispatch.json':(162,'567b245af2a6a4cc3d0ac1cf34ae64bb55978513c7073acdf11b0e7bd985e86c'),
+        'integrated/static/worker.log':(98650,'6c2dc5255a0092cf9ff37116085fa4c33688b0232b8de73cbbb61e88ff624a85'),
+        'integrated/abstract/child_result.json':(420,'52a89da2dc27c219ad907ff9df1faf2766c59e085bb35ef3cb7db046c3764812'),
+        'integrated/abstract/resource.jsonl':(1796,'5f2ce7016ca247b4369cd6e28a6eee5bb66d4f2de9d6afeb6221115770d65a36'),
+        'integrated/abstract/dispatch.json':(162,'f63cf6b17799acbb1194bfa21f50fd5d89c4f06a580f2b97b79d96fc6ca076a2'),
+        'integrated/abstract/worker.log':(152634,'b206e91f424c423a6acf151c3452758aa3f85f0632e8a3e06d5702ebe2c7a87f')}
+    with zipfile.ZipFile(io.BytesIO(raw)) as z:
+        files=[x for x in z.infolist() if not x.is_dir()]
+        need(len(files)==len(pins) and {x.filename for x in files}=={prefix+k for k in pins}
+             and z.testzip() is None,'WP2 actual CPU ZIP inventory/CRC')
+        values={}
+        for k,(size,digest) in pins.items():
+            need(z.getinfo(prefix+k).file_size==size,'WP2 CPU member size')
+            v=z.read(prefix+k);need(len(v)==size and sha(v)==digest,'WP2 CPU member digest')
+            values[k]=v
+    def one(log,tag):
+        rows=[x[len(tag)+1:] for x in log.decode().splitlines() if x.startswith(tag+' ')]
+        need(len(rows)==1,'WP2 CPU marker '+tag)
+        obj=json.loads(rows[0]);need(canon(obj)==rows[0].encode(),'WP2 CPU canonical marker '+tag)
+        return obj
+    integrated=json.loads(values['integrated/integrated.json'])
+    need(all(integrated[k] is False for k in ('native_authorized','production_authorized','scientific_acceptance')),
+         'WP2 CPU no authority')
+    logs={}
+    for stage in ('static','abstract'):
+        base='integrated/'+stage+'/'
+        child=json.loads(values[base+'child_result.json'])
+        need(child==integrated[stage] and child['status']=='CHILD_EXIT_ZERO' and child['worker_rc']==0
+             and child['group_quiescent'] is True and child['error'] is None and child['cleanup_error'] is None,
+             'WP2 CPU child result')
+        for k in ('worker.log','resource.jsonl'):
+            v=values[base+k]
+            need(child['artifacts'][k]==dict(bytes=len(v),sha256=sha(v)),'WP2 CPU child artifact')
+        logs[stage]=values[base+'worker.log']
+    plan=one(logs['static'],'WP2_MATCHED_STATIC_PLAN')
+    need(plan==one(logs['abstract'],'WP2_MATCHED_STATIC_PLAN') and
+         plan['source']==WP2_CPU_SOURCE and plan['tree']==WP2_CPU_TREE and sha(canon(plan))==
+         '913ccc89eb9b32d304977f8ef68f05ab45319869744a2e2c7e4f4787b2cb802a','WP2 CPU plan')
+    static=one(logs['static'],'WP2_FINAL_STATIC_HOST_RECEIPT')
+    final=one(logs['abstract'],'WP2_ABSTRACT_RECEIPT')
+    seed=one(logs['static'],'LF0_HISTORICAL_SEED_RECEIPT')
+    need(sha(canon(seed))==static['seed_receipt_sha256']==final['seed_receipt_sha256'] and
+         static['plan_sha256']==final['plan_sha256']==sha(canon(plan)) and
+         final['prior_static_log_sha256']==sha(logs['static']),'WP2 CPU receipt chain')
+    lines=logs['static'].decode().splitlines()
+    need(sum(bool(re.fullmatch(r'Ran 474 tests in [0-9.]+s',x)) for x in lines)==1 and lines.count('OK')==1
+         and one(logs['static'],'LF0_STATIC_ADMISSION_PASS')['focused_count']==474,'WP2 CPU test result')
+    modes={}
+    for line in logs['abstract'].decode().splitlines():
+        if not line.startswith('WP2_ABSTRACT_MODE '):continue
+        m=json.loads(line.split(' ',1)[1]);mode=m['mode'];v=m['report']
+        need(mode in ('M1','M2') and mode not in modes and v['carry']==mode and v['research_cap']==12
+             and v['fixed_schema'] is True and v['precision_warning_free'] is True
+             and v['candidate_axis0_roundtrip_verified'] is True and v['candidate_static_structure_verified'] is True
+             and v['historical_fullstate_restored'] is False and v['historical_static_aux_identity_verified'] is False
+             and v['actual_forward_calls']==v['actual_integrations']==0,'WP2 CPU mode evidence')
+        need(set(v['interfaces'])=={'4','5','7','batch'},'WP2 CPU interface inventory')
+        for k,x in v['interfaces'].items():
+            cap=8388608 if k=='batch' else 4194304
+            need(x['leaf_count']==122 and x['fixed_schema'] is True and not any(x['differences'].values())
+                 and x['packet_cap_bytes']==cap and 0<x['complete_packet_fixture_bytes']<=x['conservative_packet_bound_bytes']<=cap,
+                 'WP2 CPU interface evidence')
+        modes[mode]=dict(warnings=v['warning_witness']['warning_count'],
+                         interfaces={k:x['conservative_packet_bound_bytes'] for k,x in v['interfaces'].items()})
+    need(set(modes)=={'M1','M2'} and modes['M1']['warnings']==2 and modes['M2']['warnings']==0
+         and final['abstract_eligible_modes']==['M1','M2'] and final['both_modes_fixed_schema'] is True
+         and final['actual_model_binding'] is True and final['actual_template_leaves']==122
+         and final['actual_candidate_forward_calls']==final['actual_integrations']==final['reset']==final['actor']==final['optimizer_updates']==0
+         and final['historical_fullstate_restored'] is False and final['native_authorized'] is False,'WP2 CPU final disposition')
+    return dict(source=WP2_CPU_SOURCE,tree=WP2_CPU_TREE,archive_sha256=WP2_CPU_EVIDENCE_SHA,
+         plan_sha256=sha(canon(plan)),seed_receipt_sha256=sha(canon(seed)),tests=474,interfaces=8,
+         modes=modes,plan=plan,actual_abstract_interface=True,historical_fullstate_restored=False,
+         native_authorized=False,scientific_acceptance=False)
+
+
 def decode_wp2_packet(raw,*,batch=False):
     """Decode the existing finite LF0 leaf format without JAX or a trusted
     producer template. Empty containers are recovered only at known edges."""
@@ -812,11 +908,16 @@ def reconcile_wp2_packet(raw,operations,inputs,limits,metadata,control_index):
     accepted=True
     for report in reports:
         accepted=accepted and all(report[k] is True for k in ('measurement_valid','decision_agreement',
-            'frozen_gradient_comparison','frozen_returned_balance_comparison','physical_reconstruction_evaluated'))
+            'frozen_gradient_comparison','frozen_returned_balance_comparison','physical_reconstruction_evaluated',
+            'forward_state_identity','endpoint_state_identity'))
         accepted=accepted and report['physical_reconstruction_samples']==11 and report['post_euler_joint_excess_max']==0
         accepted=accepted and all(report[k]<=limits['euler_abs'] for k in ('velocity_rounding_residual_max',
             'translational_joint_rounding_residual_max','quaternion_rounding_residual_max'))
-        accepted=accepted and all(p['range_error_max']<=limits['range_abs'] and p['force_error_max']<=limits['force_abs']
+        # Proposed reuse of the existing quaternion norm bound for every
+        # integration (not a new tolerance or a relaxation of reset gates).
+        accepted=accepted and report['quaternion_norm_error_max']<=limits['reset_quat_error']
+        accepted=accepted and all(v==0 for v in report['endpoint_view_difference'].values())
+        accepted=accepted and all(p['contact_measurement_valid'] is True and p['range_error_max']<=limits['range_abs'] and p['force_error_max']<=limits['force_abs']
             and p['strict_contact_screen'] is True and all(v==0 for v in p['range_excess_max'].values()) for p in report['physical_reports'])
         accepted=accepted and all(all(v<=limits['force_abs'] for v in s['boundary_residual_max'].values())
                                   for s in report['solver_reports'])
@@ -1112,7 +1213,7 @@ def read_wp2_control(record,row,lane,tick,expected_start,model,limits,metadata,*
             p=item['physics'];t=p['trace']
             for k,dim in (('qpos',36),('qvel',35)):
                 need(same(arr(p['input_'+k],(dim,),dtype),prev[k]),'WP2 carry lineage')
-                arr(t['pre_'+k],(dim,),dtype)
+                need(same(arr(t['pre_'+k],(dim,),dtype),prev[k]),'WP2 forward state identity '+k)
                 prev[k]=arr(t['post_'+k],(dim,),dtype)
             ctrl=arr(t['ctrl'],(29,),np.float32)
             if target is None:target=ctrl
@@ -1153,6 +1254,7 @@ def read_wp2_control(record,row,lane,tick,expected_start,model,limits,metadata,*
         for k,dim in (('qpos',36),('qvel',35)):
             a=arr(end[k],(dim,),dtype)
             endpoint_delta[k]=float(np.max(np.abs(a.astype(np.float64)-prev[k].astype(np.float64))))
+            need(same(a,prev[k]),'WP2 endpoint state identity '+k)
         reports.append(read_wp2_solve(end['solver'],end['mass'],end['trace'],research_cap=research_cap,research_wide=True))
         need(same(arr(end['trace']['ctrl'],(29,),np.float32),target),'WP2 endpoint target identity')
         check_physical(end['physical'],end['contact'],end['qpos'],end['qvel'],end['trace'])
@@ -1166,7 +1268,8 @@ def read_wp2_control(record,row,lane,tick,expected_start,model,limits,metadata,*
             solver_reports=reports,velocity_rounding_residual_max=max(residual),
             translational_joint_rounding_residual_max=max(position_residual),quaternion_norm_error_max=max(quat_norm_error),
             quaternion_rounding_residual_max=max(quat_residual),
-            endpoint_view_difference=endpoint_delta,completed_forwards=nf,completed_integrations=ni,
+            endpoint_view_difference=endpoint_delta,forward_state_identity=True,endpoint_state_identity=True,
+            completed_forwards=nf,completed_integrations=ni,
             physical_reconstruction_evaluated=bool(physical_reports),physical_reconstruction_samples=len(physical_reports),
             physical_range_reference_precision='TYPED_R15_DEVICE_BOUNDS' if physical_reports else None,
             physical_reconstruction_max=max(x['force_error_max'] for x in physical_reports) if physical_reports else None,
