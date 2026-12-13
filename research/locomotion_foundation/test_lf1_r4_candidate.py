@@ -622,8 +622,19 @@ class R4CandidateTest(unittest.TestCase):
                         capture(terminal_views=False)
                     with self.assertRaisesRegex(ValueError,'WP3 viability capture scope'):
                         capture(strict_physical=False)
-                    with self.assertRaisesRegex(ValueError,'WP2 actual physical gate'):
+                    # Full-control with no journal retains the historical WP3
+                    # denial. One-step with no journal retains the WP2 denial.
+                    with self.assertRaisesRegex(ValueError,'WP3 full-control native HELD'):
                         capture(operation=None)
+                    with self.assertRaisesRegex(ValueError,'WP2 actual physical gate'):
+                        capture(operation=None,full_control=False,terminal_views=False,horizon=1)
+                    with self.assertRaisesRegex(ValueError,'WP4 actual dispatch requires'):
+                        capture(full_control=False,terminal_views=False,horizon=1)
+                    legacy=WP2OperationJournal(out,'b'*64,0)
+                    with self.assertRaisesRegex(ValueError,'WP3 full-control native HELD'):
+                        capture(operation=legacy)
+                    live.assert_called_once_with()
+                    self.assertEqual(list(out.iterdir()),[])
                 with patch.object(candidate,'wp4_live_worker',return_value=(
                         None,None,slot,None,dict(plan_sha256='c'*64),None,None)):
                     with self.assertRaisesRegex(ValueError,'WP4 physical dispatch exact live reservation'):

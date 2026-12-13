@@ -765,7 +765,10 @@ def wp2_control_capture(jax,jp,forward,euler,full_m,sample,contact_sample,model,
     # authorize the 20 ms profile.
     actual_g1=not interface_only and getattr(model,'nq',None)==36
     if actual_g1:
+        # Preserve the original full-control denial classification at the
+        # shared gate. Missing authority must never reach either live worker.
         need(strict_physical is True and isinstance(operation,WP2OperationJournal),
+             'WP3 full-control native HELD' if full_control else
              'WP2 actual physical gate and operation journal required')
         need(operation.wp4 is False or (operation.wp4 is True and full_control and terminal_views),
              'WP4 actual dispatch requires full-control terminal views')
