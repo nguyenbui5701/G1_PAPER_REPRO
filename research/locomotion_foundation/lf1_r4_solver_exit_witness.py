@@ -1976,7 +1976,8 @@ def read_wp4_initial(raw,inputs,*,lane=4):
     optimizer, normalizer and collector/SGD keys must not be sliced.
     """
     from .fullstate import decode_leaf_packet
-    from .lf1_r4_lineage import inventory,extract_lane,INITIAL_SHA,DATA_PREFIX
+    from .lf1_r4_lineage import inventory,extract_lane,INITIAL_SHA
+    from .lf1_r4_solver_witness import same
     from .lf1_r4_r15_raw_research import f32_json
     need(type(lane) is int and lane==4,'WP4 initial lane scope')
     candidates=inventory(raw,decode_leaf_packet)
@@ -2013,6 +2014,49 @@ def read_wp4_initial(raw,inputs,*,lane=4):
         archived_observation_bound=True,archived_rng_bound=True,actual_restore_verified=False,
         actual_policy_rng_verified=False,runtime_authorized=False)
     return env,receipt
+
+
+def read_wp4_sampling(jax,np,network,root_key,data,rows,limits):
+    """Replay exact pinned sampling from the recorded logits and key chain.
+
+    Independent FP64 density is separate from the same-library RNG replay.
+    This is not independent PRNG arithmetic or proof of persisted provenance.
+    """
+    from .lf1_p1 import exact_limits
+    from .lf1_r4_solver_witness import same
+    from .lf1_r4_candidate import density_reference
+    exact_limits(limits)
+    need(type(rows) is list and len(rows)==2 and np.asarray(root_key).shape==(2,)
+         and np.asarray(root_key).dtype==np.uint32,'WP4 sampling inventory')
+    _,key=jax.random.split(root_key)
+    dist=network.parametric_action_distribution
+    max_error=0.
+    for t,row in enumerate(rows):
+        need(type(row) is dict and set(row)=={'obs','key','logits','action','extras'}
+             and set(row['extras'])=={'raw_action','log_prob'},'WP4 sampling row')
+        key,draw=jax.random.split(key)
+        need(same(np.asarray(draw),row['key']),'WP4 sample key lineage')
+        for k,n in (('state',103),('privileged_state',216)):
+            obs=row['obs'][k]
+            need(obs.shape==(1,n) and obs.dtype==np.float32 and
+                 same(obs,np.asarray(data.observation[k])[:,t]),'WP4 sample observation '+k)
+        logits=row['logits'];raw=row['extras']['raw_action'];lp=row['extras']['log_prob']
+        for x,shape in ((logits,(1,58)),(raw,(1,29)),(lp,(1,)),(row['action'],(1,29))):
+            need(isinstance(x,np.ndarray) and x.dtype==np.float32 and x.shape==shape
+                 and np.isfinite(x).all(),'WP4 sampling typed array')
+        need(same(raw,np.asarray(data.extras['policy_extras']['raw_action'])[:,t])
+             and same(lp,np.asarray(data.extras['policy_extras']['log_prob'])[:,t])
+             and same(row['action'],np.asarray(data.action)[:,t]),'WP4 sample transport')
+        actual=dist.sample_no_postprocessing(jax.device_put(logits),draw)
+        need(same(np.asarray(actual),raw),'WP4 pinned RNG sample replay')
+        need(same(np.asarray(dist.postprocess(actual)),row['action']),'WP4 sampled action replay')
+        err=float(np.max(np.abs(density_reference(np,raw,logits)-lp)))
+        need(err<=limits['logprob_abs'],'WP4 sampled density replay')
+        max_error=max(max_error,err)
+    return dict(samples=2,rng_replay_draws=2,pinned_rng_replay=True,
+        independent_prng_arithmetic_verified=False,behavior_density_max_error=max_error,
+        actor_logits_origin_independently_verified=False,physical_provenance_verified=False,
+        runtime_authorized=False)
 
 
 def read_wp4_learning(np,data,weights,gae,witness,metrics,limits):

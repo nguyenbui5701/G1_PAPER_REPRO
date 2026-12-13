@@ -1338,7 +1338,78 @@ def wp4_substeps(jp,initial,requested,views,packet):
     return summary
 
 
-def wp4_pre_sgd(jax,jp,np,network,losses,state,data,key,limits):
+def wp4_restore_initial(jax,jp,np,template,raw,inputs):
+    """Held restore from an exact original typed template, never a reset.
+
+    Require the original 16-lane full-tree ABI before selecting lane 4.
+    Preserve the archived learner and RNG; widen only the explicit M1 Data
+    fields. The resulting scalar policy draws are NEW, not R15 batch replay.
+    """
+    from .lf1_r4_solver_exit_witness import read_wp4_initial
+    from .fullstate import TypedLeafSerializer
+    need(jax.config.x64_enabled,'WP4 initial restore x64 scope')
+    env,receipt=read_wp4_initial(raw,inputs)
+    serializer=TypedLeafSerializer(jax,np,len(raw))
+    original=serializer.from_bytes(template,raw)
+    need(serializer.to_bytes(original)==raw,'WP4 original fullstate byte roundtrip')
+    selected=jax.tree_util.tree_map(lambda x:jax.device_put(x[4:5]),original['environment'])
+    pairs,_=jax.tree_util.tree_flatten_with_path(selected)
+    need(len(pairs)==len(env),'WP4 selected environment leaf inventory')
+    for path,value in pairs:
+        key=jax.tree_util.keystr(path);a=np.asarray(value);b=env[key]
+        need(a.shape==(1,)+b.shape and a.dtype==b.dtype
+             and a[0].tobytes()==b.tobytes(),'WP4 selected lane identity '+key)
+    scalar=jax.tree_util.tree_map(lambda x:x[0],selected['state'].data)
+    wide=wp2_prepare_carry(jax,jp,np,scalar,research_carry='M1')
+    selected=dict(selected,state=selected['state'].replace(
+        data=jax.tree_util.tree_map(lambda x:x[None,...],wide)))
+    result=jax.tree_util.tree_map(lambda x:jax.device_put(x) if isinstance(x,np.ndarray) else x,
+        dict(original,environment=selected))
+    from .lf1_p1_transaction import pack
+    frozen=lambda s:{k:v for k,v in s.items() if k!='environment'}
+    need(pack(jax,np,frozen(original))==pack(jax,np,frozen(result)),
+         'WP4 unsliced learner and RNG identity')
+    return result,dict(receipt,original_template_roundtrip=True,
+        lane_environment_roundtrip=True,M1_promotion_verified=True,
+        actual_restore_verified=True,actual_policy_rng_verified=False)
+
+
+def wp4_collect_policy(jax,jp,np,network,networks,state,collect,limits):
+    """Capture real logits/keys from the existing policy; no optimizer call.
+
+    The supplied held collector still requires a separately admitted physical
+    provider. This orchestration does not grant or bypass native authority.
+    """
+    from .behavior_numerics import capture_inference
+    from .lf1_p1 import exact_limits
+    from .lf1_p1_transaction import pack
+    exact_limits(limits)
+    need(jax.config.x64_enabled,'WP4 sampling x64 scope')
+    frozen=lambda s:{k:s[k] for k in ('params','normalizer','optimizer','collector_key','sgd_key')}
+    before=pack(jax,np,frozen(state))
+    captured=[];rows=[]
+    maker=capture_inference(network,networks.make_inference_fn,captured)
+    policy=maker((state['normalizer'],state['params'].policy,state['params'].value))
+    next_key,draw=jax.random.split(state['collector_key'])
+    def recorded(obs,key):
+        need(len(rows)<2 and not captured,'WP4 policy draw cardinality')
+        action,extras=policy(obs,key)
+        need(len(captured)==1,'WP4 actual logits cardinality')
+        row=dict(obs=jax.tree_util.tree_map(lambda x:np.asarray(x).copy(),obs),
+            key=np.asarray(key).copy(),logits=np.asarray(captured.pop()).copy(),
+            action=np.asarray(action).copy(),
+            extras=jax.tree_util.tree_map(lambda x:np.asarray(x).copy(),extras))
+        rows.append(row)
+        return action,extras
+    successor,data,valid=collect(state['environment'],recorded,draw)
+    need(valid.shape==(1,2) and valid.dtype==jp.bool_ and bool(jp.all(valid))
+         and len(rows)==2 and not captured,'WP4 complete collection evidence')
+    need(pack(jax,np,frozen(state))==before,'WP4 frozen learner after collection')
+    return dict(environment=successor,data=data,sampling=rows,next_collector_key=next_key,
+                sampling_review_pending=True,optimizer_updates=0,committed=False,runtime_authorized=False)
+
+
+def wp4_pre_sgd(jax,jp,np,network,losses,state,data,key,limits,*,sampling):
     """Held two-control learning probe, not a production gradient certificate.
 
     Reuse pinned loss and GAE. No optimizer call; the independent reader
@@ -1347,13 +1418,15 @@ def wp4_pre_sgd(jax,jp,np,network,losses,state,data,key,limits):
     from .lf1_p1 import native_gae,exact_limits
     from .lf1_p1_ppo_witness import compiled_gradient
     from .lf1_p1_transaction import pack,flat,gradient_norm_evidence
-    from .lf1_r4_solver_exit_witness import read_wp4_learning
+    from .lf1_r4_solver_exit_witness import read_wp4_learning,read_wp4_sampling
     exact_limits(limits)
     need(jax.config.x64_enabled and data.reward.shape==(1,2)
          and all(x.shape[:2]==(1,2) for x in jax.tree_util.tree_leaves(data)),
          'WP4 bounded learning shape')
+    sampling_review=read_wp4_sampling(jax,np,network,state['collector_key'],data,sampling,limits)
     params=state['params'];normalizer=state['normalizer']
     before=pack(jax,np,dict(params=params,normalizer=normalizer))
+    optimizer_before=pack(jax,np,dict(optimizer=state['optimizer']))
     gae=jax.tree_util.tree_map(np.asarray,native_gae(jax,jp,network,losses,state,data))
     (value,(metrics,witness)),grad=compiled_gradient(jax,losses,network)(params,normalizer,data,key)
     jax.block_until_ready((value,metrics,witness,grad))
@@ -1364,15 +1437,18 @@ def wp4_pre_sgd(jax,jp,np,network,losses,state,data,key,limits):
     need(all(x.dtype==jp.float32 and bool(jp.all(jp.isfinite(x)))
              for x in jax.tree_util.tree_leaves((value,metrics,grad))), 'WP4 finite backward')
     after=pack(jax,np,dict(params=params,normalizer=normalizer))
-    need(after==before,'WP4 frozen weights')
+    need(after==before and pack(jax,np,dict(optimizer=state['optimizer']))==optimizer_before,
+         'WP4 frozen weights/optimizer')
     w=jax.tree_util.tree_map(np.asarray,witness)
     report=read_wp4_learning(np,data,flat(np,before),gae,w,
                              flat(np,pack(jax,np,dict(metrics=metrics))),limits)
     return dict(gae=gae,witness=w,gradient=grad,metrics=metrics,value=value,
         weights_before=before,weights_after=after,independent_forward=report,
+        sampling_review=sampling_review,
         gradient_norm=gradient_norm_evidence(np,[np.asarray(x) for x in jax.tree_util.tree_leaves(grad)]),
         optimizer_updates=0,runtime_authorized=False,scientific_acceptance=False,
-        actual_policy_rng_verified=False,independent_gradient_origin_verified=False)
+        actual_policy_rng_verified=sampling_review['pinned_rng_replay'],
+        independent_gradient_origin_verified=False)
 
 
 def wp4_static_plan(root,r3_archive,wp3_pass_archive,*,r15_archive=None,run_static=False):
@@ -1434,7 +1510,7 @@ def wp4_static_plan(root,r3_archive,wp3_pass_archive,*,r15_archive=None,run_stat
         projection_sha256={k:b.sha(v.encode()) for k,v in projected.items()},
         lanes=1,unroll=2,mode='M1',control_dt=.02,sim_dt=.002,solver_cap=12,
         proposed_caps=dict(controls=2,forwards=22,integrations=20,solver_attempts=264,
-                           positive_trials=1584,policy_draws=2,backward_attempts=1,resets=0,
+                           positive_trials=1584,policy_draws=2,rng_replay_draws=2,backward_attempts=1,resets=0,
                            optimizer_updates=0,committed_training_transitions=0),
         proposed_resource_ceiling=c['resources'],frozen_limits=c['limits'],
         remaining=['actual_source_and_pinned_suite','actual_initial_scalar_restore_and_sampling_rng_replay',
