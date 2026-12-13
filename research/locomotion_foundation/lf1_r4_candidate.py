@@ -1139,6 +1139,26 @@ def project_wp2_contact(native_raw, slip_raw):
 
 
 
+def wp4_target(np,model,action,requested,qpos,qvel,limits):
+    """Prepare a fixed-target proposal for a NEW policy sample, without a solve.
+
+    Existing typed C1 arithmetic is used at the exact current position only.
+    This is not a 20 ms reachability bound. The same-solve viability and strict
+    physical gates must accept every subsequent integration or STOP.
+    """
+    from .lf1_p1 import exact_limits
+    from .qualification_reader import replay_target
+    exact_limits(limits)
+    for x,shape in ((action,(29,)),(requested,(29,)),(qpos,(36,)),(qvel,(35,))):
+        need(isinstance(x,np.ndarray) and x.shape==shape and x.dtype==np.float32
+             and np.isfinite(x).all(),'WP4 dynamic target schema')
+    replay_target(np,action,requested,model,limits)
+    # archived_target selects the existing exact direct-target arithmetic;
+    # provenance here is a new sampled action, not an R15 archived action.
+    q=qpos[7:];v=qvel[6:]
+    return project_c1(np,model,requested,q,v,q,q,archived_target=True)
+
+
 def wp4_host_projection(native_raw, joystick_raw=None):
     """Compile the held scalar host projection from immutable R15 sources.
 
@@ -1172,12 +1192,14 @@ def wp4_host_projection(native_raw, joystick_raw=None):
         '            w=canonical_contact(data)')
     collector=extract('collector_factory')
     collector=replace_unique(collector,'*, qualification_only=False,',
-        '*, canonical_control, qualification_only=False,')
+        '*, canonical_control, limits, qualification_only=False,')
     collector=replace_unique(collector,'    rollout_shape(lanes,unroll,qualification_only=qualification_only)\n',
         '    rollout_shape(lanes,unroll,qualification_only=qualification_only)\n'
         '    if (not qualification_only or not env.lf0_raw_trace or (lanes,unroll)!=(1,2)\n'
         '        or not callable(canonical_control) or not callable(operation)):\n'
-        '        raise ValueError("WP4 held scalar collector scope")\n')
+        '        raise ValueError("WP4 held scalar collector scope")\n'
+        '    from .lf1_p1 import exact_limits\n'
+        '    exact_limits(limits)\n')
     collector=replace_unique(collector,'    reset=jax.jit(jax.vmap(env.reset))\n    step=jax.jit(jax.vmap(env.step))\n','')
     a=collector.index('    def init(key):\n')
     b=collector.index('    def collect(carry,policy,key):\n')
@@ -1188,9 +1210,17 @@ def wp4_host_projection(native_raw, joystick_raw=None):
         '            def control(initial,target):\n'
         '                if not bool(jp.array_equal(target,requested[0])):\n'
         '                    raise ValueError("WP4 requested target identity")\n'
-        '                views,packet=canonical_control(initial,target)\n'
+        '                import numpy as np\n'
+        '                from .lf1_r4_solver_exit_witness import read_wp4_target\n'
+        '                act,req,q,v=map(np.asarray,(action[0],target,initial.qpos,initial.qvel))\n'
+        '                proposal=wp4_target(np,env.lf0_model_witness,act,req,q,v,limits)\n'
+        '                read_wp4_target(np,env.lf0_model_witness,act,req,q,v,proposal,limits)\n'
+        '                views,packet=canonical_control(initial,target,proposal["applied"])\n'
         '                substeps=wp4_substeps(jp,initial,target,views,packet)\n'
-        '                applied.append(jp.asarray(packet["endpoint"]["trace"]["ctrl"]))\n'
+        '                u=np.asarray(packet["endpoint"]["trace"]["ctrl"])\n'
+        '                if u.dtype!=np.float32 or u.shape!=(29,) or u.tobytes()!=proposal["applied"].tobytes():\n'
+        '                    raise ValueError("WP4 applied proposal/receipt identity")\n'
+        '                applied.append(jp.asarray(u))\n'
         '                return views,substeps\n'
         '            applied=[]\n'
         '            scalar=jax.tree_util.tree_map(lambda x:x[0],state)\n'
@@ -1345,7 +1375,7 @@ def wp4_pre_sgd(jax,jp,np,network,losses,state,data,key,limits):
         actual_policy_rng_verified=False,independent_gradient_origin_verified=False)
 
 
-def wp4_static_plan(root,r3_archive,wp3_pass_archive,*,r15_archive=None):
+def wp4_static_plan(root,r3_archive,wp3_pass_archive,*,r15_archive=None,run_static=False):
     """Offline prospective plan, NOT final static admission or a grant.
 
     Reopen the exact consumed PASS using the existing independent reader and
@@ -1357,9 +1387,12 @@ def wp4_static_plan(root,r3_archive,wp3_pass_archive,*,r15_archive=None):
     from . import native_qualification as nq
     from . import lf1_r4_diagnostic_binding as b,lf1_r4_diagnostic_runtime as old
     from .lf1_p1_chain import read_packet
-    from .lf1_r4_solver_exit_witness import read_wp3_pass_archive,WP3_CANON_PASS_SHA
+    from .lf1_r4_solver_exit_witness import read_wp3_pass_archive,WP3_CANON_PASS_SHA,read_wp4_initial
+    from .lf1_r4_r15_raw_research import source_reader
+    from .lf1_seed_scope import _r15_function,verify_lf1_seeds
     from .source_projection import prepare_native_source
     from .lf1_p1 import exact_limits
+    need(type(run_static) is bool,'WP4 static scope')
     root=Path(root).resolve()
     need(Path.cwd()==root==Path(__file__).resolve().parents[2] and
          os.environ.get('JAX_PLATFORMS')=='cpu' and os.environ.get('CUDA_VISIBLE_DEVICES')==''
@@ -1371,6 +1404,9 @@ def wp4_static_plan(root,r3_archive,wp3_pass_archive,*,r15_archive=None):
     need(nq.is_sha(source,40) and nq.is_sha(tree,40)
          and not nq.git(root,'status','--porcelain','--untracked-files=no'),
          'WP4 clean source identity')
+    need(nq.git(root,'symbolic-ref','--short','HEAD').decode().strip()==nq.BRANCH
+         and nq.git(root,'rev-parse','HEAD:G1_RESEARCH_RULES.md').decode().strip()==nq.ROOT_BLOB,
+         'WP4 active branch and root ABI')
     directory=root/'research'/'locomotion_foundation'
     b.bind_sources(directory)
     raw=nq.git(root,'show',source+':'+nq.CONTRACT)
@@ -1381,6 +1417,8 @@ def wp4_static_plan(root,r3_archive,wp3_pass_archive,*,r15_archive=None):
     old.historical_check(inputs)
     old.inspect_binding(evidence['binding'],inputs)
     old.inspect_setup(evidence['setup'],inputs)
+    with source_reader(root,r15_archive) as get:
+        _,initial=read_wp4_initial(get('N4_initial.leaf',7051706),inputs)
     path=Path(wp3_pass_archive).absolute()
     need(path==path.resolve() and not path.is_relative_to(root),'WP4 external consumed PASS archive')
     _,_,prior=read_wp3_pass_archive(read_packet(path,dict(bytes=320373,sha256=WP3_CANON_PASS_SHA),320373),
@@ -1389,22 +1427,43 @@ def wp4_static_plan(root,r3_archive,wp3_pass_archive,*,r15_archive=None):
     prepared=prepare_native_source()
     projected=wp4_host_projection((directory/'native_binding.py').read_bytes(),
                                   Path(prepared['source_path']).read_bytes())
-    return dict(schema='LF1_WP4_HELD_PROPOSAL_1',source=source,tree=tree,contract_sha256=b.sha(raw),
+    plan=dict(schema='LF1_WP4_HELD_PROPOSAL_2',source=source,tree=tree,contract_sha256=b.sha(raw),
         r3_archive_sha256=b.sha(r3_raw),r15_input_receipts=inputs['receipts'],
-        prior_pass=prior,retired_markers_bound=True,
+        prior_pass=prior,initial_evidence=initial,retired_markers_bound=True,
+        target_rule='TYPED_C1_CURRENT_POSITION_FIXED_TARGET_STRICT_SAME_SOLVE_STOP',
         projection_sha256={k:b.sha(v.encode()) for k,v in projected.items()},
         lanes=1,unroll=2,mode='M1',control_dt=.02,sim_dt=.002,solver_cap=12,
         proposed_caps=dict(controls=2,forwards=22,integrations=20,solver_attempts=264,
                            positive_trials=1584,policy_draws=2,backward_attempts=1,resets=0,
                            optimizer_updates=0,committed_training_transitions=0),
         proposed_resource_ceiling=c['resources'],frozen_limits=c['limits'],
-        remaining=['actual_source_and_pinned_suite','initial_full_state_observation_rng_lineage',
-                   'canonical_new_target_provider_and_independent_physical_reader',
+        remaining=['actual_source_and_pinned_suite','actual_initial_scalar_restore_and_sampling_rng_replay',
+                   'distinct_live_dynamic_target_provider_and_independent_physical_reader',
                    'actual_environment_dtype_reward_contact_parity',
                    'independent_observation_reward_rng_and_gradient_evidence',
                    'distinct_numerical_acceptance_and_one_use_authority'],
         final_static_admission=False,numerical_approved=False,runtime_authorized=False,
         production_authorized=False,scientific_acceptance=False)
+    if run_static:
+        # One integrated CPU invocation after archive and projection binding.
+        # Retired metadata is passed through the existing exact R15 bridge.
+        from .lf1_r4_diagnostic_binding import canon
+        receipts=[]
+        def verify(path,contract):
+            result=verify_lf1_seeds(path,contract,extra=extra)
+            receipts.append(b.sha(canon(result)))
+            return result
+        print('WP4_HELD_PLAN '+canon(plan).decode(),flush=True)
+        _r15_function(nq.static_admission,verify_seeds=verify)(root)
+        import jax,jaxlib
+        need(jax.__version__==jaxlib.__version__=='0.4.35' and jax.default_backend()=='cpu'
+             and all(d.platform=='cpu' for d in jax.devices()),'WP4 static CPU identity')
+        need(len(receipts)==1 and nq.git(root,'rev-parse','HEAD').decode().strip()==source
+             and nq.git(root,'rev-parse','HEAD^{tree}').decode().strip()==tree
+             and not nq.git(root,'status','--porcelain','--untracked-files=no'),'WP4 static source drift')
+        plan.update(integrated_static_regression=True,seed_receipt_sha256=receipts[0])
+        print('WP4_HELD_STATIC_RECEIPT '+canon(plan).decode(),flush=True)
+    return plan
 
 
 def wp2_prepare_carry(jax,jp,np,data,*,research_carry):

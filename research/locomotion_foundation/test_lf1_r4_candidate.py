@@ -35,6 +35,23 @@ class R4CandidateTest(unittest.TestCase):
         p['applied'][25]=u[25]
         with self.assertRaises(ValueError):read_projection(np,m,u,q,v,q,q,p,archived_target=True)
         with self.assertRaises(ValueError):project_c1(np,m,u,q,v,q,q)
+        # New sampled action -> requested target -> independently replayed
+        # fixed point projection; no new solve or archived-action inference.
+        from .lf1_r4_candidate import wp4_target
+        from .lf1_r4_solver_exit_witness import read_wp4_target
+        limits=dict(action_abs=1e-6,range_abs=1e-6,logprob_abs=1e-4,
+                    critic_abs=1e-4,gae_abs=1e-4,euler_abs=1e-6)
+        m=model();action=np.ones(29,np.float32);requested=np.full(29,.3,np.float32)
+        qpos=np.zeros(36,np.float32);qpos[3]=1
+        qvel=np.zeros(35,np.float32)
+        p=wp4_target(np,m,action,requested,qpos,qvel,limits)
+        self.assertTrue(read_wp4_target(np,m,action,requested,qpos,qvel,p,limits)['measurement_valid'])
+        self.assertTrue(np.all(p['applied']<requested))
+        self.assertFalse(p['reachability_certified'])
+        with self.assertRaises(ValueError):wp4_target(np,m,action,requested+.1,qpos,qvel,limits)
+        with self.assertRaises(ValueError):wp4_target(np,m,action.astype(np.float64),requested,qpos,qvel,limits)
+        p['applied'][0]=requested[0]
+        with self.assertRaises(ValueError):read_wp4_target(np,m,action,requested,qpos,qvel,p,limits)
     def test_robust_interval(self):
         q=np.zeros(29,np.float32);a=np.ones_like(q);p=project_c1(np,model(),a,q,q,q-.05,q+.05)
         self.assertTrue(np.all(p['applied'].astype(np.float64)<=10/75-float(np.float32(.05))))

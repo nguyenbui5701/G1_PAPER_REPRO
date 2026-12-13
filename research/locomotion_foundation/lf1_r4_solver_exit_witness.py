@@ -1953,6 +1953,68 @@ def read_full_control_transition(record,control_review,sampled,terminal,transiti
     return result
 
 
+def read_wp4_target(np,model,action,requested,qpos,qvel,proposal,limits):
+    """Independent requested-target and point-interval replay, no producer call."""
+    from .lf1_p1 import exact_limits
+    from .qualification_reader import replay_target
+    from .lf1_r4_candidate import read_projection
+    exact_limits(limits)
+    for x,shape in ((action,(29,)),(requested,(29,)),(qpos,(36,)),(qvel,(35,))):
+        need(isinstance(x,np.ndarray) and x.shape==shape and x.dtype==np.float32
+             and np.isfinite(x).all(),'WP4 independent target schema')
+    error=replay_target(np,action,requested,model,limits)
+    q=qpos[7:];v=qvel[6:]
+    report=read_projection(np,model,requested,q,v,q,q,proposal,archived_target=True)
+    return dict(report,requested_target_error=error,point_interval_only=True,
+                future_feasibility_certified=False)
+
+
+def read_wp4_initial(raw,inputs,*,lane=4):
+    """Exact N4 full learner/environment evidence, not an actual restore.
+
+    Retain all 393 leaves. Select only the environment lane; parameters,
+    optimizer, normalizer and collector/SGD keys must not be sliced.
+    """
+    from .fullstate import decode_leaf_packet
+    from .lf1_r4_lineage import inventory,extract_lane,INITIAL_SHA,DATA_PREFIX
+    from .lf1_r4_r15_raw_research import f32_json
+    need(type(lane) is int and lane==4,'WP4 initial lane scope')
+    candidates=inventory(raw,decode_leaf_packet)
+    header,arrays=decode_leaf_packet(np,raw)
+    prefix="['environment']"
+    environment={k[len(prefix):]:v for k,v in arrays.items() if k.startswith(prefix+'[')}
+    env=extract_lane(environment,lane)
+    need(len(environment)>122 and all(v.shape[0]==16 for v in environment.values()),
+         'WP4 full environment coverage')
+    for k,v in candidates[lane].items():
+        key="['state'].data"+k
+        need(key in env and same(env[key],v) and same(v,inputs['candidates'][lane][k]),
+             'WP4 exact initial Data leaf '+k)
+    row=[x for x in inputs['selected_rows'] if (x['lane'],x['index'])==(lane,0)]
+    need(len(row)==1,'WP4 initial observation row')
+    for k,n in (('state',103),('privileged_state',216)):
+        a=env["['state'].obs['"+k+"']"]
+        need(same(a,f32_json(np,row[0]['observation'][k],(n,))),'WP4 initial observation '+k)
+    for k in ("['reset_keys']","['state'].info['rng']"):
+        a=env[k];need(a.shape==(2,) and a.dtype==np.uint32,'WP4 environment RNG '+k)
+    for k in ('collector_key','sgd_key'):
+        a=arrays["['"+k+"']"];need(a.shape==(2,) and a.dtype==np.uint32,'WP4 learner RNG '+k)
+    for k in ('env_steps','optimizer_updates','rollouts'):
+        a=arrays["['"+k+"']"];need(a.shape==() and a.dtype.kind in 'iu' and int(a)==0,
+                                    'WP4 initial zero counter '+k)
+    a=env["['episodes']"];need(a.shape==() and a.dtype==np.int32 and int(a)==0,'WP4 episode origin')
+    for k in ('params','optimizer','normalizer'):
+        need(any(x.startswith("['"+k+"']") for x in arrays),'WP4 learner inventory '+k)
+    digest=lambda x:hashlib.sha256(x.tobytes()).hexdigest()
+    receipt=dict(initial_sha256=INITIAL_SHA,structure_sha256=header['structure_sha256'],
+        total_leaves=len(arrays),environment_leaves=len(env),lane=lane,Data_leaves=122,
+        lane_environment_sha256={k:digest(v) for k,v in sorted(env.items())},
+        unsliced_learner_sha256={k:digest(v) for k,v in sorted(arrays.items()) if not k.startswith(prefix+'[')},
+        archived_observation_bound=True,archived_rng_bound=True,actual_restore_verified=False,
+        actual_policy_rng_verified=False,runtime_authorized=False)
+    return env,receipt
+
+
 def read_wp4_learning(np,data,weights,gae,witness,metrics,limits):
     """Independent forward learning replay for a supplied 1x2 WP4 transition.
 
