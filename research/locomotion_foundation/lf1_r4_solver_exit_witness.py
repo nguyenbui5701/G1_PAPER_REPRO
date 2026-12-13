@@ -727,13 +727,16 @@ def read_iteration_trace(history,w,mass,trace,metadata):
                 scientific_acceptance=False,runtime_authorized=False)
 
 
-def read_wp2_search(p,start,gradient,direction,result,receipt,*,research_wide=False,adaptive=False,vectorized=False,gradient_out=None):
+def read_wp2_search(p,start,gradient,direction,result,receipt,*,research_wide=False,adaptive=False,vectorized=False,gradient_out=None,search_rule=None):
     """Independent host replay of recorded rounded trials, not runtime admission.
     Invalid arithmetic cannot qualify; historical R3 receipt schema stays separate.
     Wide receipts require an explicit research-only opt-in.
     """
     need(type(research_wide) is bool,'WP2 reader precision mode')
     need(type(adaptive) is bool and (not adaptive or research_wide),'WP4 adaptive reader scope')
+    need(search_rule is None or (type(search_rule) is str and
+         search_rule=='CONSTRAINT_PIECEWISE_QUADRATIC_V1' and research_wide and not adaptive),
+         'WP5 R5 held reader scope')
     dtype=np.float64 if research_wide else np.float32
     def arr(x,shape,dtype):
         need(isinstance(x,np.ndarray) and x.shape==shape and x.dtype==dtype,'WP2 receipt schema')
@@ -753,9 +756,35 @@ def read_wp2_search(p,start,gradient,direction,result,receipt,*,research_wide=Fa
     direction_agreement=bool((direction_slope>=0)==(status==2))
     changes=reference_objective_delta(p,a,trials[:n],batch=True) if vectorized and n>1 else None
     comparisons=[]
+    if search_rule is not None and n:
+        # Independent monotone derivative bisection (not producer knots).
+        # The oracle alpha comparison is a proposed held-only check, not
+        # a change to any frozen gradient/force/physical tolerance.
+        x=p['j']@a-p['aref'];vrow=p['j']@v
+        linear=float(v@(p['m']@a-p['fs']))
+        curvature=float(v@(p['m']@v))
+        def deriv(step):
+            y=x+step*vrow
+            force=np.where(p['fr'],np.clip(p['d']*y,-p['fl'],p['fl']),
+                           p['d']*np.where(p['bilateral'],y,np.minimum(y,0.)))
+            return linear+step*curvature+float(force@vrow)
+        need(curvature>0 and np.isfinite([deriv(0.),deriv(1.)]).all()
+             and deriv(0.)<0,'WP5 R5 independent derivative')
+        lo,hi=0.,1.
+        if deriv(1.)<=0:oracle_alpha=1.
+        else:
+            for _ in range(64):
+                mid=(lo+hi)*.5
+                if deriv(mid)<0:lo=mid
+                else:hi=mid
+            oracle_alpha=(lo+hi)*.5
+        first=float(points[0,0])
+        need(0<first<=1 and abs(first-oracle_alpha)<=1e-10,
+             'WP5 R5 held alpha oracle disagreement')
     for i in range(n):
         alpha,delta,slope=points[i];trial=trials[i]
         expected_alpha=2.**-i
+        if search_rule is not None:expected_alpha*=first
         if adaptive and i==5:
             # Reconstruct the recorded schedule and independent oracle
             # schedule from the preceding evaluated point.
@@ -792,7 +821,7 @@ def read_wp2_search(p,start,gradient,direction,result,receipt,*,research_wide=Fa
         scientific_acceptance=False,runtime_authorized=False)
 
 
-def read_wp2_solve(raw,mass,trace,*,research_cap=3,research_wide=False,adaptive=False,vectorized=False):
+def read_wp2_solve(raw,mass,trace,*,research_cap=3,research_wide=False,adaptive=False,vectorized=False,search_rule=None):
     """Read candidate attempts and accepted Newton updates separately.
 
     Reuse common exit/FP64 reference checks; never apply historical R3
@@ -802,6 +831,9 @@ def read_wp2_solve(raw,mass,trace,*,research_cap=3,research_wide=False,adaptive=
     need(type(research_cap) is int and research_cap in (3,12),'WP2 reader research budget')
     need(type(research_wide) is bool,'WP2 solve reader precision mode')
     need(type(adaptive) is bool and (not adaptive or (research_wide and research_cap==12)),'WP4 adaptive solve reader scope')
+    need(search_rule is None or (type(search_rule) is str and
+         search_rule=='CONSTRAINT_PIECEWISE_QUADRATIC_V1' and research_wide and research_cap==12 and not adaptive),
+         'WP5 R5 held solve reader scope')
     dtype=np.float64 if research_wide else np.float32
     need(type(raw) is dict and set(raw)=={'exit','metadata','history'},'WP2 solve inventory')
     c=raw['history']
@@ -849,7 +881,7 @@ def read_wp2_solve(raw,mass,trace,*,research_cap=3,research_wide=False,adaptive=
     equal=lambda x,y:x.tobytes()==y.tobytes()
     a,g=ex['initial_qacc'],ex['initial_grad'];reports=[]
     if vectorized:
-        need(adaptive,'WP5 vectorized solve scope')
+        need(adaptive or search_rule is not None,'WP5 vectorized solve scope')
     for i in range(attempts):
         need(equal(a,h['start'][i]) and equal(g,h['grad'][i]),'WP2 solve continuity')
         metric=float(h['scaled_gradient'][i]);need(metric>=tol,'WP2 unreachable attempt')
@@ -857,7 +889,7 @@ def read_wp2_solve(raw,mass,trace,*,research_cap=3,research_wide=False,adaptive=
         b=h['result'][i]
         gradients=[]
         report=read_wp2_search(p,a,g,h['direction'][i],b,receipt,research_wide=research_wide,
-                               adaptive=adaptive,vectorized=vectorized,gradient_out=gradients)
+                               adaptive=adaptive,vectorized=vectorized,gradient_out=gradients,search_rule=search_rule)
         v=b.astype(np.float64)
         peak=lambda x:float(np.max(np.abs(x)))
         report.update(pre_gradient_metric_error=abs(metric-float(np.linalg.norm(g.astype(np.float64)))/scale),
