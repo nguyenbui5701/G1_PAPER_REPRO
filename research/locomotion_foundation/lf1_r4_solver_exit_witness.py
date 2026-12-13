@@ -1850,7 +1850,8 @@ def read_wp2_prefix(out,plan_sha256,validate,*,limits=None,horizon=10,full_contr
     return result
 
 
-def read_wp2_operations(out,plan_sha256,control_index,*,horizon=10,full_control=False,wp4=False):
+def read_wp2_operations(out,plan_sha256,control_index,*,horizon=10,full_control=False,wp4=False,
+                        wp5_lanes=None,wp5_reset=False):
     """Independent durable operation prefix reader; does not call the producer.
 
     Unknown completion of a pending BEGIN is intentionally not estimated.
@@ -1861,12 +1862,19 @@ def read_wp2_operations(out,plan_sha256,control_index,*,horizon=10,full_control=
     from .lf1_r3_archive import regular
     from .lf1_p0 import digest
     out=Path(out)
-    need(type(horizon) is int and horizon in (1,10),'WP2/WP3 operation reader horizon')
+    wp5=wp5_lanes is not None
+    need(type(wp5_reset) is bool and (not wp5_reset or wp5),'WP5 journal reader reset scope')
+    need(type(horizon) is int and horizon in ((0,) if wp5_reset else (1,10)),'WP2/WP3 operation reader horizon')
     need(type(full_control) is bool and (not full_control or horizon==10),'WP3 full-control operation reader scope')
     need(type(wp4) is bool and (not wp4 or full_control),'WP4 operation reader scope')
+    if wp5:
+        need(not wp4 and type(wp5_lanes) is int and 1<=wp5_lanes<=16 and
+             ((wp5_reset and wp5_lanes==1 and not full_control) or
+              (not wp5_reset and full_control)),'WP5 held journal reader scope')
+    cap=(48 if wp5_reset else 2) if wp5 else (2 if wp4 else 1 if full_control else 2 if horizon==1 else 8)
     need(out.is_dir() and not out.is_symlink() and digest(plan_sha256) and
-         type(control_index) is int and 0<=control_index<(2 if wp4 else 1 if full_control else 2 if horizon==1 else 8),'WP2 operation reader scope')
-    lanes=3 if not full_control and horizon==10 and control_index in (3,7) else 1
+         type(control_index) is int and 0<=control_index<cap,'WP2 operation reader scope')
+    lanes=wp5_lanes if wp5 else (3 if not full_control and horizon==10 and control_index in (3,7) else 1)
     names={x.name for x in out.iterdir()};pending=None
     nf=ni=attempts=trials=0;forward_counts=[]
     for seq in range(2*horizon+1):
@@ -1887,6 +1895,7 @@ def read_wp2_operations(out,plan_sha256,control_index,*,horizon=10,full_control=
             expected=dict(plan_sha256=plan_sha256,control_index=control_index,sequence=seq,
                  phase=phase,kind=kind,index=seq//2,lanes=lanes,detail=detail)
             if wp4:expected['scope']='WP4_DYNAMIC_M1'
+            if wp5:expected['scope']='WP5_CANONICAL_RESET_M1' if wp5_reset else 'WP5_FRESH_BATCH_M1'
             need(row==expected,'WP2 operation event identity')
             if phase=='BEGIN' or kind=='euler':
                 need(detail=={},'WP2 operation empty detail')
@@ -1909,6 +1918,7 @@ def read_wp2_operations(out,plan_sha256,control_index,*,horizon=10,full_control=
         forward_counts=forward_counts,pending=pending,actual_completion_known=pending is None,operation_sequence_complete=nf==horizon+1 and ni==horizon,
         runtime_authorized=False,scientific_acceptance=False,retry_allowed=False)
     if wp4:result['scope']='WP4_DYNAMIC_M1'
+    if wp5:result['scope']='WP5_CANONICAL_RESET_M1' if wp5_reset else 'WP5_FRESH_BATCH_M1'
     return result
 
 
@@ -2298,11 +2308,12 @@ def read_wp4_learner_boundary(np,evidence,obs,raw,scaled,reward,done,limits,*,re
                 runtime_authorized=False,scientific_acceptance=False)
 
 
-def read_wp5_physical_edge(jax,out,tick,receipts,operations,inputs,limits,metadata):
+def read_wp5_physical_edge(jax,out,tick,receipts,operations,inputs,limits,metadata,*,journal_plan_sha256=None):
     """Independent persisted all-lane physical edge; no native dispatch.
 
-    Operations must be supplied by the separate durable journal reader.
-    This verifies counts against that report, not the journal's origin.
+    With a plan digest, reconstruct operations from the reserved sibling
+    journal, never a caller summary. The report-only path remains held
+    for fixtures and cannot establish durable journal origin.
     For STOP preserve the whole batch without inventing a causal replay.
     """
     from pathlib import Path
@@ -2338,13 +2349,19 @@ def read_wp5_physical_edge(jax,out,tick,receipts,operations,inputs,limits,metada
     proposal.update(schema=SCHEMA,reachability_certified=False,runtime_authorized=False)
     dynamic=dict(start={k:initial['.'+k] for k in ('qpos','qvel')},
                  action=pre["['action']"],requested=pre["['requested']"],proposal=proposal)
+    journal_bound=journal_plan_sha256 is not None
+    if journal_bound:
+        need(operations is None,'WP5 durable journal cannot accept caller summary')
+        operations=read_wp2_operations(out/('control_%02d.operations'%tick),journal_plan_sha256,tick,
+            full_control=True,wp5_lanes=initial['.qpos'].shape[0])
+    else:need(type(operations) is dict,'WP5 fixture operation report required')
     packet_raw=raw('physical_packet')
     review=reconcile_wp2_packet(packet_raw,operations,inputs,limits,metadata,tick,
         full_control=True,wp4_dynamic=dynamic,adaptive=True,wp5_batch=True)
     result=dict(physical_review=review,full_Data_transport_verified=False,
                 learning_transport_verified=False,independent_all_Data_arithmetic_verified=False,
-                journal_origin_verified=False,runtime_authorized=False,scientific_acceptance=False)
-    if review['stage']!=0:
+                journal_origin_verified=journal_bound,runtime_authorized=False,scientific_acceptance=False)
+    if not review['accepted_control']:
         need(all((phase+'_%02d.leaf'%tick) not in receipts and
                  not (out/(phase+'_%02d.leaf'%tick)).exists()
                  for phase in ('physical_post','terminal','post','transition')),

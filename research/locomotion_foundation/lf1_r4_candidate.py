@@ -716,22 +716,32 @@ class WP2OperationJournal:
     Reuse the canonical exclusive fsync writer. BEGIN without END is unknown
     completion, never a retry opportunity. This object does not dispatch.
     """
-    def __init__(self,out,plan_sha256,control_index,*,horizon=10,full_control=False,wp4=False):
+    def __init__(self,out,plan_sha256,control_index,*,horizon=10,full_control=False,wp4=False,
+                 wp5_lanes=None,wp5_reset=False):
         from .lf1_p1_chain import directory
         from .lf1_p0 import digest
         self.out=directory(out)
-        need(type(horizon) is int and horizon in (1,10),'WP2/WP3 operation horizon')
+        wp5=wp5_lanes is not None
+        need(type(wp5_reset) is bool and (not wp5_reset or wp5),'WP5 journal reset scope')
+        need(type(horizon) is int and horizon in ((0,) if wp5_reset else (1,10)),'WP2/WP3 operation horizon')
         need(type(full_control) is bool and (not full_control or horizon==10),'WP3 full-control journal scope')
         need(type(wp4) is bool and (not wp4 or full_control),'WP4 journal scope')
+        if wp5:
+            need(not wp4 and type(wp5_lanes) is int and 1<=wp5_lanes<=16 and
+                 ((wp5_reset and wp5_lanes==1 and not full_control) or
+                  (not wp5_reset and full_control)),'WP5 held journal scope')
+        cap=(48 if wp5_reset else 2) if wp5 else (2 if wp4 else 1 if full_control else 2 if horizon==1 else 8)
         need(not any(self.out.iterdir()) and digest(plan_sha256) and
-             type(control_index) is int and 0<=control_index<(2 if wp4 else 1 if full_control else 2 if horizon==1 else 8),'WP2 operation reservation')
+             type(control_index) is int and 0<=control_index<cap,'WP2 operation reservation')
         self.horizon=horizon;self.full_control=full_control;self.wp4=wp4
         self.plan=plan_sha256;self.index=control_index
-        self.lanes=3 if not full_control and horizon==10 and control_index%4==3 else 1
+        self.wp5=wp5;self.wp5_reset=wp5_reset;self.failed=False
+        self.lanes=wp5_lanes if wp5 else (3 if not full_control and horizon==10 and control_index%4==3 else 1)
         self.next=0;self.pending=False;self.attempts=0;self.trials=0
     def __call__(self,phase,kind,index,lanes,detail):
         from .lf1_p1_chain import write_packet
         from .lf1_r4_diagnostic_binding import canon
+        need(not self.failed,'WP5 journal write failed; no retry')
         need(phase in ('BEGIN','END') and self.next<2*self.horizon+1 and index==self.next//2 and
              kind==('forward' if self.next%2==0 else 'euler') and lanes==self.lanes,
              'WP2 operation order')
@@ -747,7 +757,12 @@ class WP2OperationJournal:
         row=dict(plan_sha256=self.plan,control_index=self.index,sequence=self.next,
                  phase=phase,kind=kind,index=index,lanes=lanes,detail=detail)
         if self.wp4:row['scope']='WP4_DYNAMIC_M1'
-        write_packet(self.out/('%02d.%s'%(self.next,phase.lower())),canon(row),4096)
+        if self.wp5:row['scope']='WP5_CANONICAL_RESET_M1' if self.wp5_reset else 'WP5_FRESH_BATCH_M1'
+        try:
+            write_packet(self.out/('%02d.%s'%(self.next,phase.lower())),canon(row),4096)
+        except BaseException:
+            if self.wp5:self.failed=True
+            raise
         if phase=='BEGIN':self.pending=True
         else:
             if kind=='forward':
@@ -768,7 +783,7 @@ def wp2_control_capture(jax,jp,forward,euler,full_m,sample,contact_sample,model,
     from .lf1_r4_solver_witness import STEPS
     need(type(reset_only) is bool and (not reset_only or
          (horizon==0 and research_carry=='M1' and strict_physical and not full_control and
-          not research_batch and operation is None)),'WP5 reset capture scope')
+          not research_batch)),'WP5 reset capture scope')
     need(type(horizon) is int and horizon in ((0,) if reset_only else (1,STEPS)),
          'WP2/WP3 capture horizon')
     # No consumed WP2/WP4 authority can execute a WP5 reset. The common
@@ -789,7 +804,7 @@ def wp2_control_capture(jax,jp,forward,euler,full_m,sample,contact_sample,model,
     need((viability_model is not None)==viability and (requested_target is not None)==viability and
          (not viability or (strict_physical and (not research_batch or full_control))),'WP3 viability capture scope')
     if full_control and research_batch:
-        need(operation is None and (interface_only or getattr(model,'nq',None)!=36),
+        need(interface_only or getattr(model,'nq',None)!=36,
              'WP5 actual batch full-control dispatch HELD')
     # Actual G1 full-control is gated by the distinct one-use worker chain.
     # A synthetic callback, raw journal, or a matched one-step grant cannot
@@ -849,6 +864,14 @@ def wp2_control_capture(jax,jp,forward,euler,full_m,sample,contact_sample,model,
          type(strict_physical) is bool,'WP2 batch/interface scope')
     need(operation is None or (not interface_only and isinstance(operation,WP2OperationJournal)),
          'WP2 operation witness scope')
+    if operation is not None:
+        wp5_scope=reset_only or (full_control and research_batch)
+        need(operation.wp5==wp5_scope and operation.wp5_reset==reset_only,
+             'WP5 operation witness mode')
+        if wp5_scope:
+            need(operation.horizon==horizon and operation.lanes==(initial.ctrl.shape[0] if research_batch else 1)
+                 and operation.next==0 and not operation.pending and not operation.failed,
+                 'WP5 fresh operation reservation')
     if (full_control or reset_only) and getattr(model,'nq',None)==36:
         # Pin the upstream normalization implementation used by this profile.
         import hashlib

@@ -35,6 +35,48 @@ class LF1TransactionTest(unittest.TestCase):
             with self.assertRaises(ValueError):w('physical_packet',0,value)
             self.assertFalse(any(q.iterdir()))
 
+    def test_wp5_scoped_durable_journal_readback(self):
+        import tempfile
+        import jax
+        from pathlib import Path
+        from .lf1_r4_solver_exit_witness import read_wp2_operations
+        with tempfile.TemporaryDirectory() as d:
+            p=Path(d)/'capture';p.mkdir()
+            plan='a'*64
+            w=t.WP5EvidenceCapture(p,jax,np,attempt_bytes=1048576,reserve_bytes=1,packet_cap=65536)
+            w('physical_pre',0,dict(q=np.zeros((2,36),np.float32)))
+            before=w.used
+            j=w.operation_journal(0,plan,2)
+            self.assertEqual(w.used-before,42*4096)
+            for seq in range(21):
+                kind='forward' if seq%2==0 else 'euler'
+                j('BEGIN',kind,seq//2,2,{})
+                j('END',kind,seq//2,2,dict(attempts=2,positive_trials=3) if kind=='forward' else {})
+            report=read_wp2_operations(p/'control_00.operations',plan,0,full_control=True,wp5_lanes=2)
+            self.assertEqual((report['lane_forwards'],report['lane_integrations'],report['solver_attempts'],
+                              report['positive_trials']),(22,20,22,33))
+            self.assertTrue(report['operation_sequence_complete'])
+            self.assertFalse(report['runtime_authorized'] or report['retry_allowed'])
+            with self.assertRaises(ValueError):
+                read_wp2_operations(p/'control_00.operations',plan,0,full_control=True,wp5_lanes=1)
+            with self.assertRaises(ValueError):
+                read_wp2_operations(p/'control_00.operations',plan,0,full_control=True,wp4=True)
+            reset=w.operation_journal(0,plan,1,reset_only=True)
+            reset('BEGIN','forward',0,1,{})
+            pending=read_wp2_operations(p/'reset_00.operations',plan,0,horizon=0,wp5_lanes=1,wp5_reset=True)
+            self.assertFalse(pending['actual_completion_known'] or pending['retry_allowed'])
+            self.assertEqual(pending['host_forwards'],0)
+            reset('END','forward',0,1,dict(attempts=1,positive_trials=1))
+            complete=read_wp2_operations(p/'reset_00.operations',plan,0,horizon=0,wp5_lanes=1,wp5_reset=True)
+            self.assertTrue(complete['operation_sequence_complete'])
+            self.assertEqual((complete['lane_forwards'],complete['lane_integrations']),(1,0))
+            with self.assertRaises(FileExistsError):w.operation_journal(0,plan,1,reset_only=True)
+            self.assertTrue(w.failed)
+            q=Path(d)/'cap';q.mkdir()
+            small=t.WP5EvidenceCapture(q,jax,np,attempt_bytes=8191,reserve_bytes=1,packet_cap=65536)
+            with self.assertRaises(ValueError):small.operation_journal(0,plan,1,reset_only=True)
+            self.assertFalse(any(q.iterdir()))
+
     def test_scoped_rollout_admission_operation_budget(self):
         import tempfile
         from pathlib import Path

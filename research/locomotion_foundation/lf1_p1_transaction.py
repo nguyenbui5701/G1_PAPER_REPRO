@@ -1370,6 +1370,40 @@ class WP5EvidenceCapture:
         self.attempt=attempt_bytes;self.reserve=reserve_bytes;self.used=0
         self.receipts={};self.failed=False
 
+    def operation_journal(self,index,plan_sha256,lanes,*,reset_only=False):
+        """Reserve bounded held journal storage in the same evidence namespace.
+
+        Charge every possible event before dispatch; this is a serialized
+        byte allowance, not a measured filesystem allocation ceiling.
+        The journal cannot grant native authority.
+        """
+        from .lf1_r4_candidate import WP2OperationJournal
+        from .lf1_p0 import digest
+        need(not self.failed,'WP5 evidence sink failed; no retry')
+        try:
+            need(type(reset_only) is bool and type(index) is int and
+                 0<=index<(48 if reset_only else 2) and digest(plan_sha256) and
+                 type(lanes) is int and 1<=lanes<=16 and (not reset_only or lanes==1),
+                 'WP5 evidence journal scope')
+            if not reset_only:
+                need(('physical_pre_%02d.leaf'%index) in self.receipts,
+                     'WP5 journal requires persisted physical input')
+            horizon=0 if reset_only else 10
+            allowance=2*(2*horizon+1)*4096
+            if self.external:
+                wp5_evidence_parent(attempt_bytes=self.attempt-self.used,reserve_bytes=self.reserve)
+            v=os.statvfs(self.out)
+            need(self.used+allowance<=self.attempt and v.f_bavail*v.f_frsize>=allowance+self.reserve,
+                 'WP5 journal payload cap/reserve')
+            path=self.out/('%s_%02d.operations'%('reset' if reset_only else 'control',index))
+            journal=WP2OperationJournal(_exclusive_directory(path),plan_sha256,index,horizon=horizon,
+                full_control=not reset_only,wp5_lanes=lanes,wp5_reset=reset_only)
+            self.used+=allowance
+            return journal
+        except BaseException:
+            self.failed=True
+            raise
+
     def __call__(self,phase,tick,value):
         need(not self.failed,'WP5 evidence sink failed; no retry')
         try:
