@@ -919,8 +919,12 @@ def read_wp2_solve(raw,mass,trace,*,research_cap=3,research_wide=False,adaptive=
         receipt={k:np.asarray(h[k][i]) for k in ('status','count','points','representable','trials')}
         b=h['result'][i]
         gradients=[]
-        report=read_wp2_search(p,a,g,h['direction'][i],b,receipt,research_wide=research_wide,
-                               adaptive=adaptive,vectorized=vectorized,gradient_out=gradients,search_rule=search_rule)
+        try:
+            report=read_wp2_search(p,a,g,h['direction'][i],b,receipt,research_wide=research_wide,
+                                   adaptive=adaptive,vectorized=vectorized,gradient_out=gradients,search_rule=search_rule)
+        except ValueError as exc:
+            if search_rule is None:raise
+            raise ValueError('WP5 R5 Newton attempt %d: %s'%(i,exc)) from exc
         v=b.astype(np.float64)
         peak=lambda x:float(np.max(np.abs(x)))
         report.update(pre_gradient_metric_error=abs(metric-float(np.linalg.norm(g.astype(np.float64)))/scale),
@@ -2943,7 +2947,13 @@ def read_wp5_reset_packet(out,index,receipts,plan_sha256,inputs,limits,metadata,
                 if isinstance(tree,dict):return {k:select(x,i) for k,x in tree.items()}
                 need(tree.shape[:1]==shape,'WP5 reset endpoint lane axis')
                 return np.asarray(tree[i])
-            accepted=all([review_lane(q[i],v[i],u[i],select(end,i)) for i in range(lanes)])
+            rows=[]
+            for i in range(lanes):
+                try:rows.append(review_lane(q[i],v[i],u[i],select(end,i)))
+                except ValueError as exc:
+                    if search_rule is None:raise
+                    raise ValueError('WP5 R5 reset %s index %d lane %d: %s'%(out.name,index,i,exc)) from exc
+            accepted=all(rows)
         else:accepted=review_lane(q,v,u,end)
     name='reset_post_%02d.leaf'%index
     if not post or not accepted:

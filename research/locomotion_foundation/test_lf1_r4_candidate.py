@@ -843,6 +843,36 @@ class R4CandidateTest(unittest.TestCase):
             bad_r5['points'][0,0]*=.5
             with self.assertRaisesRegex(ValueError,'alpha oracle disagreement'):
                 read_wp2_search(ap,*ax[-3:],r5_b,bad_r5,research_wide=True,search_rule=rule)
+            # Deterministic cancellation at the originating alpha-reader boundary.
+            # (1+2^-52)^2 rounds to 1+2^-51, hiding the exact +2^-104
+            # residual. Coordinate 1 still moves, so the trial is representable.
+            cm=np.eye(35,dtype=np.float64);cm[0,0]=1.+2.**-52
+            ca=np.zeros(35,np.float64);ca[0]=1.+2.**-52
+            tiny=2.**-104
+            cv=np.zeros(35,np.float64);cv[:2]=[-tiny,tiny]
+            cf=np.zeros(35,np.float64);cf[:2]=[1.+2.**-51,tiny]
+            cj=np.zeros((96,35),np.float64);cz=np.zeros(96,np.float64)
+            cp=reference_problem(cm,dict(qfrc_smooth=cf,qacc_smooth=np.linalg.solve(cm,cf),
+                efc_J=cj,efc_aref=cz),dict(efc_D=cz,efc_frictionloss=cz),
+                dict(ne=np.array(0,np.int32),nf=np.array(0,np.int32),cone=np.array(0,np.int32),
+                     friction_enabled=np.array(True,np.bool_)),research_wide=True)
+            self.assertEqual(float((cm@ca-cf)[0]),0.)
+            def cancellation_trial(alpha):
+                trial=ca+alpha*cv
+                points=np.zeros((6,3),np.float64)
+                points[0]=[alpha,(.5*alpha**2-alpha)*tiny**2,-alpha*tiny**2]
+                trials=np.zeros((6,35),np.float64);trials[0]=trial
+                moved=np.zeros(6,np.bool_);moved[0]=True
+                return trial,dict(status=np.array(1,np.int32),count=np.array(1,np.int32),
+                    points=points,representable=moved,trials=trials)
+            cb,cr=cancellation_trial(1.)
+            self.assertTrue(read_wp2_search(cp,ca,-cv,cv,cb,cr,
+                research_wide=True,search_rule=rule)['decision_agreement'])
+            # A genuinely wrong root, with internally consistent Armijo and
+            # trial bytes, must still STOP after exact sign reconstruction.
+            cb,cr=cancellation_trial(.25)
+            with self.assertRaisesRegex(ValueError,'alpha oracle disagreement'):
+                read_wp2_search(cp,ca,-cv,cv,cb,cr,research_wide=True,search_rule=rule)
             with self.assertRaisesRegex(ValueError,'held search scope'):
                 wp2_search(jax,j,*map(j.asarray,ax),research_wide=True,adaptive=True,search_rule=rule)
             with self.assertRaisesRegex(ValueError,'held reader scope'):
