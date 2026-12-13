@@ -180,7 +180,8 @@ class LF1TransactionTest(unittest.TestCase):
         plan=wp5_contract()
         self.assertEqual((plan['control_batches'],plan['max_reset_batches']),(4096,4224))
         self.assertEqual((plan['lanes'],plan['unroll'],plan['updates'],plan['reader_workers'],plan['deadline_seconds']),
-                         (8192,32,40,16,4100))
+                         (8192,32,40,16,7200))
+        self.assertEqual(plan['reference_budget_seconds'],6000)
         self.assertFalse(plan['numerical_approved'] or plan['resource_qualified'] or plan['runtime_authorized'])
         from types import SimpleNamespace
         from unittest.mock import patch
@@ -549,9 +550,9 @@ class LF1TransactionTest(unittest.TestCase):
         def review(b):return wp5_replay_projection([a,b],contract,'8:2')
         self.assertFalse(review(a)['replay_deadline_risk'])
         self.assertEqual(review(a)['transaction_replay_projection_ns'],5*contract['control_batches'])
-        # At 4100 s, 4096 groups times 1 s is still below the hard cap.
+        # 4096 groups times 1 s is below the reference screen, not an actual native PASS.
         self.assertFalse(review(dict(a,parallel_ns=10**9))['replay_deadline_risk'])
-        over=contract['deadline_seconds']*10**9//contract['control_batches']+1
+        over=contract['reference_budget_seconds']*10**9//contract['control_batches']+1
         for k in ('recheck_ns','parallel_ns','read_ns','post_replay_ns','pack_ns'):
             self.assertTrue(review(dict(a,**{k:over}))['replay_deadline_risk'])
         for k in ('write_readback_ns','elapsed_ns'):
@@ -560,8 +561,15 @@ class LF1TransactionTest(unittest.TestCase):
         combined=wp5_replay_projection([a,a],contract,'8:2',
             learner_probe=dict(fused_ns=[60*10**9,60*10**9]))
         self.assertEqual(combined['learner_reference_projection_ns'],4800*10**9)
-        self.assertTrue(combined['replay_deadline_risk'])
+        self.assertFalse(combined['replay_deadline_risk'])
         self.assertFalse(combined['native_overhead_measured'])
+        exact=(contract['reference_budget_seconds']*10**9-5*contract['control_batches'])//(2*contract['updates'])
+        for delta,risk in ((-1,False),(0,True),(1,True)):
+            edge=wp5_replay_projection([a,a],contract,'8:2',
+                learner_probe=dict(fused_ns=[exact+delta,exact+delta]))
+            self.assertEqual(edge['replay_deadline_risk'],risk)
+        with self.assertRaisesRegex(ValueError,'resource margin'):
+            wp5_replay_projection([a,a],dict(contract,reference_budget_seconds=contract['deadline_seconds']),'8:2')
         warm=[dict(a,control=i) for i in (0,1,0,1)]
         first=[dict(a,control=i,parallel_ns=10**9) for i in (0,1)]
         timing=dict(startup_ns=100,shutdown_ns=200,workers=contract['reader_workers'])
@@ -1948,8 +1956,9 @@ class LF1TransactionTest(unittest.TestCase):
         def raw(last):
             return b''.join(t.canonical(dict(elapsed=x,sample=sample))+b'\n' for x in (0.,last))
         with patch.object(nq,'validate_contract',return_value=contract):
-            self.assertEqual(t.gradient_resource_reader(raw(4099.),contract,wp5=True)['last_elapsed'],4099.)
-            for last,wp5 in ((3600.,False),(4100.,True),(4101.,True)):
+            self.assertEqual(t.gradient_resource_reader(raw(7199.),contract,wp5=True)['last_elapsed'],7199.)
+            self.assertEqual(t.gradient_resource_reader(raw(4100.),contract,wp5=True)['last_elapsed'],4100.)
+            for last,wp5 in ((3600.,False),(7200.,True),(7201.,True)):
                 with self.assertRaisesRegex(ValueError,'gradient sample clock'):
                     t.gradient_resource_reader(raw(last),contract,wp5=wp5)
             with self.assertRaises(ValueError):t.gradient_resource_reader(raw(1.),contract,wp5=1)

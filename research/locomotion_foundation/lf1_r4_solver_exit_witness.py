@@ -4042,11 +4042,15 @@ def read_wp2_control(record,row,lane,tick,expected_start,model,limits,metadata,*
 def wp5_replay_projection(probes,contract,device,*,learner_probe=None,pool_timing=None,warmup_probes=None):
     """Conservative physical/learner resource screen, not full native timing.
 
-    Historical two-row calls are unchanged. The integrated screen uses two
+    Historical two-row timing arithmetic is unchanged. The integrated screen uses two
     full warm pairs, charges startup/shutdown of BOTH runtime pools and adds
     BOTH complete first pairs as a conservative warm-up allowance.
     """
     import re
+    reference_budget=contract['reference_budget_seconds']
+    hard_deadline=contract['deadline_seconds']
+    need(type(reference_budget) is int and type(hard_deadline) is int and
+         0<reference_budget<hard_deadline,'WP5 reference/native resource margin')
     lifecycle=pool_timing is not None
     need((len(probes)==4 if lifecycle else len(probes)==2)
          and (warmup_probes is not None)==lifecycle
@@ -4093,7 +4097,7 @@ def wp5_replay_projection(probes,contract,device,*,learner_probe=None,pool_timin
                         steady_state_samples=len(probes)) if lifecycle else {}),
                 combined_reference_projection_ns=total+learning,
                 native_overhead_measured=False,
-                replay_deadline_risk=not matched or total+learning>=contract['deadline_seconds']*10**9)
+                replay_deadline_risk=not matched or total+learning>=reference_budget*10**9)
 
 
 def read_wp4_cpu_admission(root,out,source,tree,argv,reports,*,wp5=False):

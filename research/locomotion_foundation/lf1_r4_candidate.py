@@ -2191,8 +2191,10 @@ def wp5_contract():
         storage='/data/nguyenbui/iarl',shard_bytes=8*gib,physical_bytes=physical,
         auxiliary_bytes=auxiliary,stop_bytes=ceilings['log_bytes'],attempt_bytes=physical+auxiliary,
         reserve_bytes=128*gib,gpu_bytes=ceilings['gpu_total_mib']*1048576,
-        # WP5-only Owner allowance: 3600 s target + at most 500 s.
-        deadline_seconds=4100,gpu_used_mib_exclusive=ceilings['gpu_used_mib_exclusive'],
+        # WP5-only Owner timing flexibility (2026-12-13): resource, not physics.
+        # 6000 s reference screen leaves 1200 s unmeasured native/other margin.
+        # The full monitored transaction still has one absolute hard stop.
+        reference_budget_seconds=6000,deadline_seconds=7200,gpu_used_mib_exclusive=ceilings['gpu_used_mib_exclusive'],
         sample_interval_seconds=ceilings['sample_interval_seconds'],cpu_child_seconds=3600,cpu_log_bytes=16777216,
         strict_physical_excess=0,forbidden_contacts=0,solver_cap=12,control_dt=.02,sim_dt=.002,
         # Independent preaccept, three byte rechecks, independent cold replay.
@@ -4295,7 +4297,7 @@ def verify_wp5_owner_chain(root,seal,seal_commit,head,*,reserved=False):
     need(contract['resource_qualified'] is False and contract['numerical_approved'] is False
          and all(probe.get(k) is True for k in ('forward_parity','gradient_proposal_pass',
                                                'adam_proposal_pass','loss_proposal_pass'))
-         and type(projection) is int and 0<projection<contract['deadline_seconds']*10**9
+         and type(projection) is int and 0<projection<contract['reference_budget_seconds']*10**9
          and rebuilt['cpu_review'].get('native_overhead_measured') is False,
          'WP5 prospective numerical/resource preflight HELD')
     return slot
