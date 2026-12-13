@@ -692,6 +692,9 @@ class R4CandidateTest(unittest.TestCase):
         self.assertNotEqual(WP4_GRANT,WP4_R2_GRANT)
         self.assertNotEqual(WP4_SEAL,WP4_R3_SEAL)
         self.assertNotEqual(WP4_GRANT,WP4_R3_GRANT)
+        held=dict(p,retained_learning={'scope':'RETAINED_R3_TRAJECTORY_ONE_BACKWARD_ZERO_PHYSICS_ZERO_SGD'})
+        with self.assertRaisesRegex(ValueError,'learning-only grant HELD'):
+            wp4_native_grant('a'*40,dict(seal,plan=held,plan_sha256=sha(canon(held))))
         bad_rule=dict(p,learner_packet_rule='LEGACY')
         with self.assertRaises(ValueError):
             wp4_native_grant('a'*40,dict(seal,plan=bad_rule,plan_sha256=sha(canon(bad_rule))))
@@ -1672,6 +1675,18 @@ class R4CandidateTest(unittest.TestCase):
                 return out,identity
             out,identity=backward_fixture('backward',stacked)
             checked=read_wp4_backward(out,identity,root,receipt)
+            pending=Path(td)/'pending';pending.mkdir()
+            input_raw=(out/'input.leaf').read_bytes()
+            pi=write_packet(pending/'input.leaf',input_raw,16777216)
+            pre=read_wp4_backward(pending,None,root,receipt,retained_input=pi)
+            self.assertEqual(pre['backward_attempts'],0)
+            self.assertTrue(pre['collection_inputs_verified'] and pre['frozen_learner_verified'])
+            self.assertFalse(pre['independent_gradient_origin_verified'])
+            with self.assertRaises(ValueError):
+                read_wp4_backward(pending,None,root,receipt,retained_input=dict(pi,sha256='0'*64))
+            (pending/'backward.begin').write_bytes(b'not a pending input')
+            with self.assertRaisesRegex(ValueError,'retained pre-backward inventory'):
+                read_wp4_backward(pending,None,root,receipt,retained_input=pi)
             self.assertTrue(checked['collection_inputs_verified'])
             self.assertFalse(checked['independent_gradient_origin_verified'])
             out,identity=backward_fixture('bad-backward',stacked._replace(reward=stacked.reward+1))

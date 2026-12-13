@@ -2395,10 +2395,11 @@ def read_wp4_physical_prefix(out,plan_sha256,inputs,limits,metadata,*,collection
     return result
 
 
-def read_wp4_backward(out,manifest_receipt,collection_out,collection_receipt):
+def read_wp4_backward(out,manifest_receipt,collection_out,collection_receipt,*,retained_input=None):
     """Read completed backward transport without a gradient or optimizer call.
 
     Checks exact persisted input/collection and parameter/gradient inventory.
+    Retained mode reads only a pinned pre-backward input, never a completion.
     Does not establish correctness of the derivative itself.
     """
     import json
@@ -2410,26 +2411,28 @@ def read_wp4_backward(out,manifest_receipt,collection_out,collection_receipt):
     out,collection_out=Path(out),Path(collection_out)
     need(out.is_dir() and not out.is_symlink() and collection_out.is_dir() and
          not collection_out.is_symlink(),'WP4 backward directory')
-    raw=read_packet(out/'manifest.json',manifest_receipt,65536)
-    m=json.loads(raw);names={'input.leaf','gae.leaf','output.leaf'}
-    need(type(m) is dict and canon(m)==raw and m==dict(schema='LF1_WP4_BACKWARD_1',
-         artifacts=m.get('artifacts'),collection=collection_receipt,backward_attempts=1,
-         optimizer_updates=0,independent_gradient_origin_verified=False) and
-         set(m['artifacts'])==names and {x.name for x in out.iterdir()}==
-         names|{'manifest.json','backward.begin','backward.end'},'WP4 backward manifest inventory')
-    need(_stop_log_bytes(out/'backward.begin')==canon(dict(attempt=0,input=m['artifacts']['input.leaf']))
-         and _stop_log_bytes(out/'backward.end')==canon(dict(attempt=0,completed=True)),
-         'WP4 backward operation receipt')
+    pending=retained_input is not None
+    if pending:
+        need(manifest_receipt is None and {x.name for x in out.iterdir()}=={'input.leaf'},
+             'WP4 retained pre-backward inventory')
+    else:
+        raw=read_packet(out/'manifest.json',manifest_receipt,65536)
+        m=json.loads(raw);names={'input.leaf','gae.leaf','output.leaf'}
+        need(type(m) is dict and canon(m)==raw and m==dict(schema='LF1_WP4_BACKWARD_1',
+             artifacts=m.get('artifacts'),collection=collection_receipt,backward_attempts=1,
+             optimizer_updates=0,independent_gradient_origin_verified=False) and
+             set(m['artifacts'])==names and {x.name for x in out.iterdir()}==
+             names|{'manifest.json','backward.begin','backward.end'},'WP4 backward manifest inventory')
+        need(_stop_log_bytes(out/'backward.begin')==canon(dict(attempt=0,input=m['artifacts']['input.leaf']))
+             and _stop_log_bytes(out/'backward.end')==canon(dict(attempt=0,completed=True)),
+             'WP4 backward operation receipt')
     def decode(root,name,receipt,cap):
         return decode_leaf_packet(np,read_packet(root/name,receipt,cap))[1]
     c_raw=read_packet(collection_out/'manifest.json',collection_receipt,65536)
     c=json.loads(c_raw)
     need(canon(c)==c_raw and c['schema']=='LF1_WP4_COLLECTION_1','WP4 backward collection identity')
     collection=c['artifacts']
-    a=decode(out,'input.leaf',m['artifacts']['input.leaf'],16777216)
-    z=decode(out,'output.leaf',m['artifacts']['output.leaf'],16777216)
-    gae=decode(out,'gae.leaf',m['artifacts']['gae.leaf'],16777216)
-    need(bool(gae),'WP4 persisted GAE inventory')
+    a=decode(out,'input.leaf',retained_input if pending else m['artifacts']['input.leaf'],16777216)
     def section(leaves,prefix):
         return {k[len(prefix):]:v for k,v in leaves.items() if k.startswith(prefix)}
     def same(x,y):
@@ -2441,6 +2444,22 @@ def read_wp4_backward(out,manifest_receipt,collection_out,collection_receipt):
          ('sample_01.leaf',"['sampling'][1]",4194304)]:
         expected=decode(collection_out,name,collection[name],cap)
         need(same(section(a,prefix),expected),'WP4 retained backward input '+name)
+    if pending:
+        prefixes=("[\'data\']","[\'learner\']","[\'sampling\'][0]","[\'sampling\'][1]")
+        key=a["['key']"]
+        need(key.dtype==np.uint32 and key.shape==(2,) and
+             all(k=="['key']" or any(k.startswith(p) for p in prefixes) for k in a),
+             'WP4 retained input key/inventory')
+        need(read_packet(collection_out/'learner_before.leaf',collection['learner_before.leaf'],16777216)==
+             read_packet(collection_out/'learner_after.leaf',collection['learner_after.leaf'],16777216),
+             'WP4 retained frozen learner')
+        return dict(input_leaves=len(a),section_counts=[len(section(a,p)) for p in prefixes],
+                    collection_inputs_verified=True,frozen_learner_verified=True,
+                    backward_attempts=0,optimizer_updates=0,independent_gradient_origin_verified=False,
+                    runtime_authorized=False,production_authorized=False,scientific_acceptance=False)
+    z=decode(out,'output.leaf',m['artifacts']['output.leaf'],16777216)
+    gae=decode(out,'gae.leaf',m['artifacts']['gae.leaf'],16777216)
+    need(bool(gae),'WP4 persisted GAE inventory')
     need(same(section(a,"['learner']"),section(z,"['learner']")),'WP4 retained learner immutable')
     params=section(a,"['learner']['params']")
     grad=section(z,"['gradient']")
@@ -2451,6 +2470,80 @@ def read_wp4_backward(out,manifest_receipt,collection_out,collection_receipt):
                 gradient_norm=gradient_norm_evidence(np,list(grad.values())),
                 independent_gradient_origin_verified=False,runtime_authorized=False,
                 production_authorized=False,scientific_acceptance=False)
+
+
+def wp4_gradient_reference(np,a):
+    """Independent FP64 derivative of the frozen detached PPO surrogate.
+
+    Retained 1x2 inputs only. No JAX/optimizer/RNG, no new numerical gate;
+    FP32 roundoff and native derivative parity remain unqualified.
+    """
+    P="['learner']['params']";N="['learner']['normalizer']";D="['data']"
+    E=D+".extras['policy_extras']"
+    def checked(k,shape):
+        x=a[k]
+        need(x.shape==shape and x.dtype==np.float32 and np.isfinite(x).all(),
+             'WP4 gradient reference schema '+k)
+        return x.astype(np.float64)
+    weights={};layers={};observations={}
+    for branch,q,sizes in (('policy','state',(103,512,256,64,58)),
+                            ('value','privileged_state',(216,256,256,256,256,1))):
+        m=checked(N+".mean['"+q+"']",(sizes[0],));s=checked(N+".std['"+q+"']",(sizes[0],))
+        need(np.all(s>0),'WP4 gradient reference normalizer')
+        x=checked(D+".observation['"+q+"']",(1,2,sizes[0]))[0]
+        observations[branch]=(x-m)/s
+        layers[branch]=[]
+        for i,(n,k) in enumerate(zip(sizes,sizes[1:])):
+            prefix=P+'.'+branch+"['params']['hidden_"+str(i)+"']"
+            wk=prefix+"['kernel']";bk=prefix+"['bias']"
+            weights[wk]=checked(wk,(n,k));weights[bk]=checked(bk,(k,))
+            layers[branch].append((wk,bk,i<len(sizes)-2))
+        if branch=='value':
+            last=(checked(D+".next_observation['privileged_state']",(1,2,216))[0,-1:]-m)/s
+    need(set(weights)=={k for k in a if k.startswith(P)},'WP4 gradient reference parameter inventory')
+    def sigmoid(x):return np.exp(-np.logaddexp(0.,-x))
+    def forward(branch,x):
+        cache=[]
+        for wk,bk,active in layers[branch]:
+            z=x@weights[wk]+weights[bk];cache.append((wk,bk,x,z,active))
+            x=z*sigmoid(z) if active else z
+        return x,cache
+    def reverse(cache,g):
+        out={}
+        for wk,bk,x,z,active in reversed(cache):
+            if active:
+                s=sigmoid(z);g=g*s*(1+z*(1-s))
+            out[wk]=x.T@g;out[bk]=g.sum(axis=0);g=g@weights[wk].T
+        return out
+    raw=checked(E+"['raw_action']",(1,2,29))[0];old=checked(E+"['log_prob']",(1,2))[0]
+    reward=.1*checked(D+'.reward',(1,2))[0]
+    discount=checked(D+'.discount',(1,2));tr=checked(D+".extras['state_extras']['truncation']",(1,2))
+    need(np.all(discount==1) and np.all(tr==0),'WP4 gradient reference no-reset scope')
+    val,vc=forward('value',observations['value']);val=val[:,0]
+    boot=float(forward('value',last)[0][0,0]);delta=reward+.98*np.r_[val[1:],boot]-val
+    vs=val+np.array([delta[0]+.98*.95*delta[1],delta[1]])
+    adv=reward+.98*np.r_[vs[1:],boot]-val;adv=(adv-adv.mean())/(adv.std()+1e-8)
+    logits,pc=forward('policy',observations['policy']);mu,s=np.split(logits,2,axis=-1)
+    sigma=np.logaddexp(0.,s)+.001;diff=raw-mu
+    logp=(-.5*(diff/sigma)**2-.5*np.log(2*np.pi)-np.log(sigma)
+          -2*(np.log(2)-raw-np.logaddexp(0.,-2*raw))).sum(axis=-1)
+    ratio=np.exp(logp-old)
+    need(np.isfinite(ratio).all() and not np.any((ratio==.8)|(ratio==1.2)),
+         'WP4 gradient reference clipping kink/nonfinite')
+    active=((adv>=0)&(ratio<1.2))|((adv<0)&(ratio>.8))
+    jac=np.concatenate((diff/sigma**2,(diff**2/sigma**3-1/sigma)*sigmoid(s)),axis=-1)
+    grad=reverse(pc,(-adv*ratio*active/2)[:,None]*jac)
+    grad.update(reverse(vc,((val-vs)*.25)[:,None]))
+    need(set(grad)==set(weights) and all(g.shape==weights[k].shape and np.isfinite(g).all()
+         for k,g in grad.items()),'WP4 gradient reference finite inventory')
+    policy=-float(np.minimum(ratio*adv,np.clip(ratio,.8,1.2)*adv).mean())
+    value=.25*float(np.mean((val-vs)**2))
+    report=dict(gradient_leaves=len(grad),gradient_elements=sum(g.size for g in grad.values()),
+        gradient_norms={b:float(np.sqrt(sum(np.sum(g*g) for k,g in grad.items() if '.'+b+"['" in k)))
+                        for b in ('policy','value')},policy_loss=policy,value_loss=value,
+        logprob_max_error=float(np.max(np.abs(logp-old))),
+        independent_gradient_origin_verified=False,numerical_gate=None)
+    return report,grad
 
 
 def read_wp4_learning(np,data,weights,gae,witness,metrics,limits):
@@ -2979,6 +3072,26 @@ def read_wp4_cpu_admission(root,out,source,tree,argv,reports):
     if 'learner_packet_rule' in p:
         need(p['learner_packet_rule']=='EXACT_HOST_INT_COUNTER_AND_TYPED_ARRAY_V1' and
              a.get('actual_learner_packet_roundtrip') is True,'WP4 independent actual learner packet roundtrip')
+    if 'retained_learning' in p:
+        from .lf1_r4_candidate import WP4_R3_SLOT,WP4_RETAINED_SCOPE
+        retained=p['retained_learning'];old=Path.home()/WP4_R3_SLOT
+        need(retained['scope']==WP4_RETAINED_SCOPE and retained['runtime_authorized'] is False and
+             retained['collection']==dict(bytes=1373,sha256='eb2f4ba8f34066cf80e1d0ae8c951810d01b5263c54842cf0413c561c7445716') and
+             retained['input']==dict(bytes=5721087,sha256='6c7ec72239770ce572c8a4a99d0c1409f03fe1793e504cb7ec12a7251008c7b1') and
+             p['proposed_caps']==dict(controls=0,forwards=0,integrations=0,solver_attempts=0,
+                 positive_trials=0,policy_draws=0,rng_replay_draws=0,backward_attempts=1,resets=0,
+                 optimizer_updates=0,committed_training_transitions=0),
+             'WP4 independent retained scope/identity')
+        actual=read_wp4_backward(old/'backward',None,old/'collection',retained['collection'],
+                                 retained_input=retained['input'])
+        need(actual==retained['transport'] and actual['input_leaves']==376 and
+             actual['section_counts']==[294,67,7,7] and
+             a.get('actual_retained_input_roundtrip') is True and
+             a.get('actual_retained_input_sha256')==retained['input']['sha256'],
+             'WP4 independent retained input roundtrip')
+        need(retained['gradient_reference']==dict(rule='DETACHED_PPO_FP64_ANALYTICAL_V1',
+             gradient_leaves=18,gradient_elements=457979,independent_gradient_origin_verified=False,
+             numerical_gate=None),'WP4 independent retained reference scope')
     for k in ('actual_collector_execution','rounding_values_qualified','actual_reward_qualified',
               'dynamic_provider_authorized','final_static_admission','runtime_authorized',
               'production_authorized','scientific_acceptance'):
@@ -3062,6 +3175,30 @@ def read_wp4_stop(slot,plan_sha256):
         retry_allowed=False,optimizer_updates=0,committed_training_transitions=0)
 
 
+def wp4_dictionary(flat,prefix):
+    """Reconstruct only exact persisted dictionary paths, no eval of source."""
+    import ast,re
+    token=re.compile(r"\[('(?:[^'\\]|\\.)*')\]")
+    result={}
+    count=0
+    for key,value in flat.items():
+        if not key.startswith(prefix):continue
+        path=key[len(prefix):]
+        parts=[]
+        while path:
+            m=token.match(path)
+            need(m is not None,'WP4 persisted dictionary path '+key)
+            parts.append(ast.literal_eval(m.group(1)));path=path[m.end():]
+        need(bool(parts),'WP4 empty dictionary path')
+        d=result
+        for part in parts[:-1]:
+            d=d.setdefault(part,{})
+            need(type(d) is dict,'WP4 dictionary collision')
+        need(parts[-1] not in d,'WP4 duplicate dictionary path')
+        d[parts[-1]]=value;count+=1
+    need(count>0,'WP4 missing dictionary section '+prefix)
+    return result
+
 def read_wp4_runtime(root,slot,seal,auth,c,evidence):
     """Independent host-only persisted replay; no second policy draw or gradient."""
     from pathlib import Path
@@ -3102,35 +3239,14 @@ def read_wp4_runtime(root,slot,seal,auth,c,evidence):
     a=leaves('input.leaf');g=leaves('gae.leaf');z=leaves('output.leaf')
     # Only the observed typed dictionary paths and Transition field roots are
     # reconstructed; no eval, producer object, or JAX template needed.
-    token=re.compile(r"\[('(?:[^'\\]|\\.)*')\]")
-    def dictionary(flat,prefix):
-        result={}
-        count=0
-        for key,value in flat.items():
-            if not key.startswith(prefix):continue
-            path=key[len(prefix):]
-            parts=[]
-            while path:
-                m=token.match(path)
-                need(m is not None,'WP4 persisted dictionary path '+key)
-                parts.append(ast.literal_eval(m.group(1)));path=path[m.end():]
-            need(bool(parts),'WP4 empty dictionary path')
-            d=result
-            for part in parts[:-1]:
-                d=d.setdefault(part,{})
-                need(type(d) is dict,'WP4 dictionary collision')
-            need(parts[-1] not in d,'WP4 duplicate dictionary path')
-            d[parts[-1]]=value;count+=1
-        need(count>0,'WP4 missing dictionary section '+prefix)
-        return result
     prefix="['data']"
-    data=SimpleNamespace(**{k:dictionary(a,prefix+'.'+k) for k in ('observation','next_observation','extras')},
+    data=SimpleNamespace(**{k:wp4_dictionary(a,prefix+'.'+k) for k in ('observation','next_observation','extras')},
         **{k:a[prefix+'.'+k] for k in ('action','reward','discount')})
     learner="['learner']"
     weights={k[len(learner):]:v for k,v in a.items() if k.startswith(learner+"['params']") or
              k.startswith(learner+"['normalizer']")}
     metrics={k:v for k,v in z.items() if k.startswith("['metrics']")}
-    forward=read_wp4_learning(np,data,weights,dictionary(g,''),dictionary(z,"['witness']"),metrics,c['limits'])
+    forward=read_wp4_learning(np,data,weights,wp4_dictionary(g,''),wp4_dictionary(z,"['witness']"),metrics,c['limits'])
     need(forward==candidate['forward'] and forward['forward_existing_limits_pass'] is True,
          'WP4 independent persisted forward replay')
     accounting=read_wp4_stop(slot,auth['plan_sha256'])

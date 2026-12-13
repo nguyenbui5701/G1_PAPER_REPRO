@@ -1575,6 +1575,43 @@ def wp4_collect_policy(jax,jp,np,network,networks,state,collect,limits,*,evidenc
                 sampling_review_pending=True,optimizer_updates=0,committed=False,runtime_authorized=False)
 
 
+def wp4_restore_retained(jax,np,types,state,raw):
+    """Bind the exact retained R3 packet to the actual pinned learner type.
+
+    The caller MUST read the fixed historical digest and independently reconcile
+    the collection before this call. Rebuild Transition with the pinned Brax
+    class, not an arbitrary deserialized object; the frozen learner and key
+    come from independently restored N4 state.
+    """
+    from .fullstate import decode_leaf_packet
+    from .lf1_r4_solver_exit_witness import wp4_dictionary
+    from .lf1_p1_transaction import pack,_gradient_typed_packet
+    import hashlib
+    need(len(raw)==5721087 and hashlib.sha256(raw).hexdigest()==
+         '6c7ec72239770ce572c8a4a99d0c1409f03fe1793e504cb7ec12a7251008c7b1',
+         'WP4 exact retained input digest')
+    _,a=decode_leaf_packet(np,raw)
+    p="['data']"
+    data=types.Transition(**{k:wp4_dictionary(a,p+'.'+k) for k in
+        ('observation','next_observation','extras')},
+        **{k:a[p+'.'+k] for k in ('action','reward','discount')})
+    need(data.reward.shape==(1,2) and len(jax.tree_util.tree_leaves(data))==294 and
+         all(x.shape[:2]==(1,2) for x in jax.tree_util.tree_leaves(data)),
+         'WP4 retained transition inventory')
+    sampling=[wp4_dictionary(a,"['sampling'][%d]"%i) for i in range(2)]
+    key=np.asarray(jax.random.split(state['sgd_key'])[1])
+    need(key.dtype==np.uint32 and key.shape==(2,) and key.tobytes()==a["['key']"].tobytes(),
+         'WP4 retained backward RNG key identity')
+    template=dict(data=data,sampling=sampling,key=key,
+                  learner={k:v for k,v in state.items() if k!='environment'})
+    restored=_gradient_typed_packet(jax,np,raw,template)
+    need(pack(jax,np,template)==raw and pack(jax,np,restored)==raw and
+         all(type(restored['learner'][k]) is int and restored['learner'][k]==0
+             for k in ('env_steps','optimizer_updates','rollouts')),
+         'WP4 retained full backward input roundtrip')
+    return restored
+
+
 def wp4_pre_sgd(jax,jp,np,network,losses,state,data,key,limits,*,sampling,evidence_out,collection_out,collection_receipt,initial_raw,inputs,physical_out,plan_sha256,physical_metadata,activity=None,adaptive=False):
     """Held two-control learning probe, not a production gradient certificate.
 
@@ -1805,6 +1842,27 @@ def wp4_static_plan(root,r3_archive,wp3_pass_archive,*,r15_archive=None,run_stat
     _,_,prior=read_wp3_pass_archive(read_packet(path,dict(bytes=320373,sha256=WP3_CANON_PASS_SHA),320373),
                     retained_root=Path.home(),inputs=inputs,limits=c['limits'],metadata=evidence['setup'])
     extra.update(wp3_retired_markers(root,full_control=True,canonical=True,wp4=True))
+    # R3 stopped before backward BEGIN: bind actual historical collection/input,
+    # not the missing completed-backward manifest or a fresh physical run.
+    from .lf1_r4_solver_exit_witness import read_wp4_backward,read_wp4_carry,wp4_gradient_reference
+    from .fullstate import decode_leaf_packet
+    import numpy as np
+    retained=Path.home()/WP4_R3_SLOT
+    ci=dict(bytes=1373,sha256='eb2f4ba8f34066cf80e1d0ae8c951810d01b5263c54842cf0413c561c7445716')
+    bi=dict(bytes=5721087,sha256='6c7ec72239770ce572c8a4a99d0c1409f03fe1793e504cb7ec12a7251008c7b1')
+    carry=read_wp4_carry(retained/'collection',ci,initial_raw=initial_raw,inputs=inputs)
+    learning=read_wp4_backward(retained/'backward',None,retained/'collection',ci,retained_input=bi)
+    need(learning['input_leaves']==376 and learning['section_counts']==[294,67,7,7] and
+         carry['archived_initial_source_verified'],'WP4 exact R3 retained inventory')
+    grad_report,_=wp4_gradient_reference(np,decode_leaf_packet(np,
+        read_packet(retained/'backward'/'input.leaf',bi,16777216))[1])
+    retained_learning=dict(scope=WP4_RETAINED_SCOPE,collection=ci,input=bi,transport=learning,
+        archived_carry=carry,gradient_reference=dict(rule='DETACHED_PPO_FP64_ANALYTICAL_V1',
+            gradient_leaves=grad_report['gradient_leaves'],gradient_elements=grad_report['gradient_elements'],
+            independent_gradient_origin_verified=False,numerical_gate=None),runtime_authorized=False)
+    # Float diagnostics are not part of the plan identity: BLAS reduction
+    # order is not an exact frozen byte contract across CPU processes.
+    print('WP4_RETAINED_GRADIENT_REFERENCE '+b.canon(grad_report).decode(),flush=True)
     prepared=prepare_native_source()
     projected=wp4_host_projection((directory/'native_binding.py').read_bytes(),
                                   Path(prepared['source_path']).read_bytes())
@@ -1813,20 +1871,20 @@ def wp4_static_plan(root,r3_archive,wp3_pass_archive,*,r15_archive=None,run_stat
         prior_pass=prior,initial_evidence=initial,retired_markers_bound=True,
         target_rule='TYPED_C1_CURRENT_POSITION_FIXED_TARGET_STRICT_SAME_SOLVE_STOP',
         search_rule=WP4_SEARCH_RULE,learner_packet_rule=WP4_LEARNER_PACKET_RULE,
+        retained_learning=retained_learning,
         projection_sha256={k:b.sha(v.encode()) for k,v in projected.items()},
         lanes=1,unroll=2,mode='M1',control_dt=.02,sim_dt=.002,solver_cap=12,
-        proposed_caps=dict(controls=2,forwards=22,integrations=20,solver_attempts=264,
-                           positive_trials=1584,policy_draws=2,rng_replay_draws=2,backward_attempts=1,resets=0,
+        proposed_caps=dict(controls=0,forwards=0,integrations=0,solver_attempts=0,
+                           positive_trials=0,policy_draws=0,rng_replay_draws=0,backward_attempts=1,resets=0,
                            optimizer_updates=0,committed_training_transitions=0),
         proposed_resource_ceiling=c['resources'],frozen_limits=c['limits'],
         proposed_evidence_packet_caps=dict(physical=4194304,dynamic_target=65536,carry=4194304,learner=16777216),
         proposed_leaf_payload_ceiling_bytes=156*1048576+131072,
         proposed_evidence_schema=dict(collection='LF1_WP4_COLLECTION_1',backward='LF1_WP4_BACKWARD_1'),
-        remaining=['actual_source_and_pinned_suite','actual_initial_scalar_restore_and_sampling_rng_replay',
-                   'distinct_live_dynamic_target_provider_and_independent_physical_reader',
-                   'actual_environment_dtype_reward_contact_parity',
-                   'independent_observation_reward_rng_and_gradient_evidence',
-                   'distinct_numerical_acceptance_and_one_use_authority'],
+        remaining=['actual_source_and_pinned_suite','trusted_retained_transition_and_rng_key_template',
+                   'distinct_retained_learning_worker_and_supervisor',
+                   'actual_native_gradient_and_independent_numerical_acceptance',
+                   'distinct_learning_only_seal_and_one_use_authority'],
         final_static_admission=False,numerical_approved=False,runtime_authorized=False,
         production_authorized=False,scientific_acceptance=False)
     if run_static:
@@ -1944,6 +2002,10 @@ def wp4_static_plan(root,r3_archive,wp3_pass_archive,*,r15_archive=None,run_stat
                      all(type(recovered[k]) is int and recovered[k]==0
                          for k in ('env_steps','optimizer_updates','rollouts')),
                      'WP4 actual learner packet roundtrip')
+                raw_input=read_packet(Path.home()/WP4_R3_SLOT/'backward/input.leaf',
+                    plan['retained_learning']['input'],16777216)
+                retained_input=wp4_restore_retained(jax,np,api['types'],restored,raw_input)
+                need(retained_input['data'].reward.shape==(1,2),'WP4 retained learner boundary')
                 network=bind_candidate_network(jax,jp,network,wp4_sampling=True)
                 bound=bind_wp2_model(api,root,inputs,r3_raw,research_cap=12,adaptive=True)
                 # Reuse the exact baseline template inside wide arithmetic;
@@ -2014,6 +2076,8 @@ def wp4_static_plan(root,r3_archive,wp3_pass_archive,*,r15_archive=None,run_stat
                     actual_model_binding_sha256=b.sha(b.canon(binding)),restore=restore,
                     actual_policy_abstract_schema=True,actual_m1_abstract_schema=True,
                     actual_learner_packet_roundtrip=True,
+                    actual_retained_input_roundtrip=True,
+                    actual_retained_input_sha256=plan['retained_learning']['input']['sha256'],
                     actual_projected_environment_binding=True,actual_collector_interface=True,
                     actual_collector_execution=False,wide_observation_schema=wide_obs_schema,
                     observation_schema=obs_schema,observation_fp32=obs_schema==expected,
@@ -3194,7 +3258,9 @@ WP4_SEAL='docs/research_rules/LF1_WP4_PRE_SGD_R4_STATIC_SEAL.json'
 WP4_GRANT='docs/research_rules/LF1_WP4_PRE_SGD_R4_OWNER_ONCE.json'
 WP4_LEARNER_PACKET_RULE='EXACT_HOST_INT_COUNTER_AND_TYPED_ARRAY_V1'
 WP4_SEARCH_RULE='DYADIC_FIRST_FIVE_PREDICTED_LAST_TRIAL_V1'
+# Historical full-control scope; not the prospective R4 retained scope.
 WP4_SCOPE='TWO_DYNAMIC_M1_CONTROLS_ONE_BACKWARD_ZERO_SGD'
+WP4_RETAINED_SCOPE='RETAINED_R3_TRAJECTORY_ONE_BACKWARD_ZERO_PHYSICS_ZERO_SGD'
 # Only the actual reserved worker initializes this process-local context,
 # before native imports. It never substitutes for per-dispatch Git/claim checks.
 _WP4_ACTIVE_WORKER=None
@@ -3245,6 +3311,8 @@ def wp4_native_seal(root,cpu_out,cpu_identity,r3_archive,wp3_pass_archive,r15_ar
         need(len(rows)==1,'WP4 seal marker '+tag)
         return nq.exact_json(rows[0].encode())
     p=marker('static','WP4_HELD_PLAN')
+    need('retained_learning' not in p,
+         'WP4 R4 retained learning-only seal HELD; full-control seal prohibited')
     abstract=marker('abstract','WP4_ABSTRACT_BOUNDARY')
     host=marker('static','WP4_HELD_STATIC_RECEIPT')
     need(b.sha(b.canon(p))==review['plan_sha256'],'WP4 plan receipt identity')
@@ -3305,6 +3373,8 @@ def wp4_native_grant(seal_commit,seal):
          and seal['plan'].get('search_rule')==WP4_SEARCH_RULE
          and seal['plan'].get('learner_packet_rule')==WP4_LEARNER_PACKET_RULE,
          'WP4 distinct prospective grant scope')
+    need('retained_learning' not in seal['plan'],
+         'WP4 R4 retained learning-only grant HELD; full-control grant prohibited')
     need(seal['plan']['proposed_caps']==dict(controls=2,forwards=22,integrations=20,solver_attempts=264,
          positive_trials=1584,policy_draws=2,rng_replay_draws=2,backward_attempts=1,resets=0,
          optimizer_updates=0,committed_training_transitions=0),'WP4 exact grant budget')
