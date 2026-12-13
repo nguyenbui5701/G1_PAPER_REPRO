@@ -1352,11 +1352,14 @@ class WP5EvidenceCapture:
     durable receipt; a missing receipt is an incomplete/unknown event.
     Byte caps count serialized payload, not filesystem allocation or VRAM.
     """
-    def __init__(self,out,jax,np,*,attempt_bytes,reserve_bytes,packet_cap,external=False):
+    def __init__(self,out,jax,np,*,attempt_bytes,reserve_bytes,packet_cap,external=False,compact=False):
         self.out=directory(out)
         need(type(external) is bool and self.out.is_absolute() and self.out.resolve()==self.out,
              'WP5 evidence path scope')
         self.external=external
+        need(type(compact) is bool,'WP5 compact storage scope')
+        self.compact=compact
+        self.logical_bytes=0;self.stored_bytes=0
         if external:
             report=wp5_evidence_parent(attempt_bytes=attempt_bytes,reserve_bytes=reserve_bytes)
             need(self.out.parent==Path(report['path']),'WP5 external reserved child')
@@ -1369,6 +1372,25 @@ class WP5EvidenceCapture:
         self.jax=jax;self.np=np;self.cap=packet_cap
         self.attempt=attempt_bytes;self.reserve=reserve_bytes;self.used=0
         self.receipts={};self.failed=False
+
+    def resource_report(self):
+        """Actual local bytes for this reserved namespace, no GPU estimate."""
+        files=directories=allocated=0
+        for root,dirs,names in os.walk(self.out,followlinks=False):
+            for p in [Path(root)]+[Path(root)/n for n in names]:
+                st=p.lstat()
+                need(st.st_dev==self.out.stat().st_dev and
+                     (stat.S_ISREG(st.st_mode) or stat.S_ISDIR(st.st_mode)),
+                     'WP5 allocation inventory')
+                allocated+=st.st_blocks*512
+                if stat.S_ISDIR(st.st_mode):directories+=1
+                else:files+=1
+            need(all(not (Path(root)/n).is_symlink() for n in dirs),'WP5 directory inventory')
+        v=os.statvfs(self.out)
+        return dict(logical_leaf_bytes=self.logical_bytes,stored_leaf_bytes=self.stored_bytes,
+                    charged_serialized_bytes=self.used,allocated_bytes=allocated,
+                    files=files,directories=directories,free_bytes=v.f_bavail*v.f_frsize,
+                    reserve_bytes=self.reserve,resource_qualified=False,runtime_authorized=False)
 
     def operation_journal(self,index,plan_sha256,lanes,*,reset_only=False):
         """Reserve bounded held journal storage in the same evidence namespace.
@@ -1408,27 +1430,34 @@ class WP5EvidenceCapture:
         need(not self.failed,'WP5 evidence sink failed; no retry')
         try:
             initial=phase in ('initial_reset_pre','initial_reset_post')
-            reset=phase in ('reset_pre','reset_packet','reset_post')
+            reset=phase in ('reset_key','reset_pre','reset_packet','reset_post','reset_delivery')
             need(type(tick) is int and ((initial and tick==-1) or (reset and 0<=tick<48) or
                  (phase in ('pre','physical_pre','physical_packet','physical_post','terminal',
                             'fresh_reset_pre','fresh_reset_post','post','transition') and 0<=tick<2)),
                  'WP5 held evidence event')
             name='%s_%02d.leaf'%(phase,tick)
             need(name not in self.receipts,'WP5 duplicate evidence event')
+            from .lf1_p1_chain import encode_wp5_packet,read_wp5_packet
             raw=pack(self.jax,self.np,value,self.cap)
-            receipt=dict(bytes=len(raw),sha256=sha(raw))
+            stored=encode_wp5_packet(raw,self.cap) if self.compact else raw
+            receipt=dict(bytes=len(stored),sha256=sha(stored))
             meta=canonical(receipt)
-            total=len(raw)+len(meta)
+            total=len(stored)+len(meta)
             if self.external:
                 wp5_evidence_parent(attempt_bytes=self.attempt-self.used,reserve_bytes=self.reserve)
             v=os.statvfs(self.out)
             need(self.used+total<=self.attempt and v.f_bavail*v.f_frsize>=total+self.reserve,
                  'WP5 evidence payload cap/reserve')
-            actual=write_packet(self.out/name,raw,self.cap)
+            actual=write_packet(self.out/name,stored,self.cap)
             need(actual==receipt,'WP5 evidence write identity')
-            need(read_packet(self.out/name,receipt,self.cap)==raw,'WP5 evidence durable readback')
+            need(read_wp5_packet(self.out/name,receipt,self.cap)==raw,'WP5 evidence durable readback')
             write_packet(self.out/(name+'.receipt'),meta,4096)
             self.used+=total;self.receipts[name]=receipt
+            self.logical_bytes+=len(raw);self.stored_bytes+=len(stored)
+            # Check the real filesystem reserve after the durable write;
+            # serialized accounting is not a bound on block allocation.
+            v=os.statvfs(self.out)
+            need(v.f_bavail*v.f_frsize>=self.reserve,'WP5 filesystem reserve after write')
         except BaseException:
             self.failed=True
             raise
@@ -3015,6 +3044,58 @@ def production_gpu_sample(contract):
 
 
 # Separate production-shape native diagnostic. No production authority or SGD.
+def wp5_learner_abstract(jax,jp,optax,stats,losses,network,types,specs):
+    """Production shape learner ABI only: trace existing normalizer/GAE/loss/Adam.
+
+    Uses the actual pinned network/optimizer factories; no numerical rollout,
+    backward execution, parameter update, training transition or authority.
+    Caller must supply admitted installed dependencies; this is not a worker.
+    """
+    from .lf1_p1_learner import scientific_parameter_template,make_production_optimizer
+    from .lf1_p1 import native_gae
+    need(git_blob(Path(inspect.getfile(stats)).read_bytes())==STATS_BLOB,
+         'WP5 abstract pinned statistics')
+    bind_installed_optimizer(optax)
+    learner=scientific_parameter_template(jax,jp,network,losses,stats,specs)
+    p,n=learner['params'],learner['normalizer']
+    optimizer=make_production_optimizer(optax)
+    oschema=jax.eval_shape(optimizer.init,p)
+    def shape(lanes):
+        def a(*tail):return jax.ShapeDtypeStruct((lanes,UNROLL)+tail,jp.float32)
+        obs={k:a(d) for k,d in OBS.items()}
+        return types.Transition(observation=obs,action=a(29),reward=a(),discount=a(),
+            next_observation=dict(obs),extras={'policy_extras':{'raw_action':a(29),'log_prob':a()},
+                                               'state_extras':{'truncation':a()}})
+    data=shape(LANES);mb=shape(BATCH)
+    key=jax.ShapeDtypeStruct((2,),jp.uint32)
+    norm=jax.eval_shape(stats.update,n,data.observation)
+    gae=jax.eval_shape(lambda p,n,d:native_gae(jax,jp,network,losses,dict(params=p,normalizer=n),d),
+                       p,n,data)
+    (loss,(metrics,witness)),grad=jax.eval_shape(compiled_gradient(jax,losses,network),p,norm,mb,key)
+    def apply(p,o,g):
+        updates,new=optimizer.update(g,o,p)
+        return optax.apply_updates(p,updates),new,updates
+    after,adam,updates=jax.eval_shape(apply,p,oschema,grad)
+    def same_schema(a,b,label):
+        x,tx=jax.tree_util.tree_flatten(a);y,ty=jax.tree_util.tree_flatten(b)
+        need(tx==ty and len(x)==len(y) and all(i.shape==j.shape and i.dtype==j.dtype for i,j in zip(x,y)),
+             'WP5 abstract '+label)
+    same_schema(n,norm,'normalizer ABI')
+    for obj,label in ((grad,'gradient'),(updates,'updates'),(after,'params')):
+        same_schema(p,obj,label)
+    same_schema(oschema,adam,'Adam ABI')
+    need(all(x.dtype==jp.float32 for x in jax.tree_util.tree_leaves((p,norm,gae,loss,metrics,witness,grad,updates,after))),
+         'WP5 abstract FP32 learner ABI')
+    need(gae['vs'].shape==gae['advantages'].shape==(LANES,UNROLL)
+         and gae['bootstrap'].shape==(LANES,) and loss.shape==(),
+         'WP5 abstract GAE/loss shape')
+    return dict(rollout_shape=[LANES,UNROLL],minibatch_shape=[BATCH,UNROLL],optimizer_updates=UPDATES,
+                normalizer_schema=True,gae_schema=True,gradient_schema=True,adam_schema=True,
+                numerical_backward_calls=0,numerical_optimizer_updates=0,
+                actual_rollout_bound=False,resource_qualified=False,production_admission=False,
+                runtime_authorized=False,scientific_acceptance=False)
+
+
 def rollout_admission_contract():
     """Prospective one-use diagnostic using the existing N5 research seed."""
     from .lf1_p0 import LF0_CONTRACT,budget

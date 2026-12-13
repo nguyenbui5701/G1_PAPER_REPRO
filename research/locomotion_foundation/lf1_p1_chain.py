@@ -49,6 +49,33 @@ def write_packet(path,raw,cap):
     finally:os.close(fd)
     return dict(bytes=len(raw),sha256=sha(raw))
 
+WP5_COMPACT_MAGIC=b'LF1WP5Z1'
+
+def encode_wp5_packet(raw,cap):
+    """Lossless optional storage envelope; retain raw if compression expands."""
+    import zlib
+    need(type(raw) is bytes and 0<len(raw)<=cap<=PACKET_CAP,'WP5 logical packet cap')
+    encoded=WP5_COMPACT_MAGIC+len(raw).to_bytes(8,'big')+hashlib.sha256(raw).digest()+zlib.compress(raw,level=1)
+    return encoded if len(encoded)<len(raw) else raw
+
+def read_wp5_packet(path,receipt,cap):
+    """Verify stored bytes, then bounded logical bytes. No legacy format change."""
+    import zlib
+    need(type(cap) is int and 0<cap<=PACKET_CAP,'WP5 read cap')
+    raw=read_packet(path,receipt,cap)
+    if not raw.startswith(WP5_COMPACT_MAGIC):return raw
+    offset=len(WP5_COMPACT_MAGIC)
+    need(len(raw)>offset+40,'WP5 compact header')
+    size=int.from_bytes(raw[offset:offset+8],'big')
+    want=raw[offset+8:offset+40]
+    need(len(raw)<size<=cap,'WP5 compact logical cap')
+    d=zlib.decompressobj()
+    try:logical=d.decompress(raw[offset+40:],size+1)
+    except zlib.error as exc:raise ValueError('WP5 compact stream') from exc
+    need(len(logical)==size and d.eof and not d.unused_data and not d.unconsumed_tail
+         and hashlib.sha256(logical).digest()==want,'WP5 compact logical identity')
+    return logical
+
 def write_state(path,jax,np,state,rollout):
     raw=leaf_packet(jax,np,state,CAP)
     read_state(np,raw,sha(raw),rollout)

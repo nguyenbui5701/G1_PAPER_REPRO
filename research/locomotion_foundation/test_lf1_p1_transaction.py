@@ -35,6 +35,35 @@ class LF1TransactionTest(unittest.TestCase):
             with self.assertRaises(ValueError):w('physical_packet',0,value)
             self.assertFalse(any(q.iterdir()))
 
+    def test_wp5_lossless_compact_evidence_and_allocation(self):
+        import tempfile
+        import jax
+        from pathlib import Path
+        from .lf1_p1_chain import read_wp5_packet,WP5_COMPACT_MAGIC
+        with tempfile.TemporaryDirectory() as td:
+            out=Path(td)/'capture';out.mkdir()
+            w=t.WP5EvidenceCapture(out,jax,np,attempt_bytes=1048576,reserve_bytes=1,
+                                   packet_cap=65536,compact=True)
+            value=dict(bits=np.full(8192,0x7fc00000,np.uint32))
+            w('physical_packet',0,value)
+            name='physical_packet_00.leaf';raw=t.pack(jax,np,value,65536)
+            receipt=w.receipts[name];stored=t.read_packet(out/name,receipt,65536)
+            self.assertTrue(stored.startswith(WP5_COMPACT_MAGIC))
+            self.assertLess(len(stored),len(raw))
+            self.assertEqual(read_wp5_packet(out/name,receipt,65536),raw)
+            report=w.resource_report()
+            self.assertEqual(report['logical_leaf_bytes'],len(raw))
+            self.assertEqual(report['stored_leaf_bytes'],len(stored))
+            self.assertEqual(report['files'],2)
+            self.assertGreaterEqual(report['allocated_bytes'],0)
+            self.assertFalse(report['resource_qualified'])
+            for i,bad in enumerate((stored+b'x',stored[:-1],stored[:16]+b'x'*32+stored[48:])):
+                p=out/('bad_%d'%i)
+                r=t.write_packet(p,bad,65536)
+                with self.assertRaises(ValueError):read_wp5_packet(p,r,65536)
+            with self.assertRaises(ValueError):read_wp5_packet(out/name,receipt,4096)
+            with self.assertRaises(ValueError):read_wp5_packet(out/name,dict(receipt,sha256='0'*64),65536)
+
     def test_wp5_scoped_durable_journal_readback(self):
         import tempfile
         import jax

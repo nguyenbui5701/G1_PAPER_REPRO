@@ -2320,7 +2320,7 @@ def read_wp5_physical_edge(jax,out,tick,receipts,operations,inputs,limits,metada
     """
     from pathlib import Path
     from .fullstate import decode_leaf_packet
-    from .lf1_p1_chain import read_packet
+    from .lf1_p1_chain import read_packet,read_wp5_packet
     from .lf1_r4_candidate import SCHEMA
     from .lf1_r4_diagnostic_binding import canon
     need(type(tick) is int and tick in (0,1),'WP5 physical edge tick')
@@ -2334,7 +2334,7 @@ def read_wp5_physical_edge(jax,out,tick,receipts,operations,inputs,limits,metada
         side_receipt=dict(bytes=len(sidecar),sha256=hashlib.sha256(sidecar).hexdigest())
         need(read_packet(out/(name+'.receipt'),side_receipt,4096)==sidecar,
              'WP5 physical receipt identity')
-        return read_packet(out/name,receipt,268435456)
+        return read_wp5_packet(out/name,receipt,268435456)
     def read(phase):return decode_leaf_packet(np,raw(phase))[1]
     def section(leaves,prefix):return {k[len(prefix):]:v for k,v in leaves.items() if k.startswith(prefix)}
     def same(a,b):return a.dtype==b.dtype and a.shape==b.shape and a.tobytes()==b.tobytes()
@@ -2402,6 +2402,16 @@ def read_wp5_physical_edge(jax,out,tick,receipts,operations,inputs,limits,metada
     for k in ('qpos','qvel'):
         need(same(row[ex+"['lf0_wp5_target']['start_"+k+"']"],initial['.'+k]),
              'WP5 persisted projection start '+k)
+    # Reconstruct original typed learner values from the transition, not
+    # the fixed-schema environment carry. Compare the actual terminal delivery.
+    t=read('terminal')
+    obs=wp4_dictionary(t,"['state'].obs")
+    raw_reward=wp4_dictionary(t,"['state'].info['lf0_reward_raw']")
+    metrics=wp4_dictionary(t,"['state'].metrics")
+    scaled={k[7:]:v for k,v in metrics.items() if k.startswith('reward/')}
+    wide=wp4_dictionary(row,ex+"['lf0_wp4_learner_boundary']")
+    read_wp4_learner_boundary(np,wide,obs,raw_reward,scaled,t["['state'].reward"],
+                              t["['state'].done"],limits,research_batch=True)
     # Verify sidecars for the exact terminal, post and transition read by
     # the independent reset reader; never replace terminal by reset obs.
     reset_receipts={}
@@ -2412,6 +2422,9 @@ def read_wp5_physical_edge(jax,out,tick,receipts,operations,inputs,limits,metada
     reset_review=read_wp5_reset_edge(jax,np,out,tick,reset_receipts)
     result.update(full_Data_transport_verified=True,learning_transport_verified=True,
                   reset_edge=reset_review)
+    if journal_bound:
+        result['reset_lineage']=read_wp5_reset_lineage(jax,np,out,receipts,tick,journal_plan_sha256,
+                                                       inputs,limits,metadata)
     return result
 
 
@@ -2423,7 +2436,7 @@ def read_wp5_reset_packet(out,index,receipts,plan_sha256,inputs,limits,metadata,
     """
     from pathlib import Path
     from .fullstate import decode_leaf_packet
-    from .lf1_p1_chain import read_packet
+    from .lf1_p1_chain import read_packet,read_wp5_packet
     from .lf1_r4_diagnostic_binding import canon
     need(type(index) is int and 0<=index<48 and type(post) is bool,'WP5 reset packet scope')
     out=Path(out)
@@ -2432,7 +2445,7 @@ def read_wp5_reset_packet(out,index,receipts,plan_sha256,inputs,limits,metadata,
         receipt=receipts[name];side=canon(receipt)
         need(read_packet(out/(name+'.receipt'),dict(bytes=len(side),
             sha256=hashlib.sha256(side).hexdigest()),4096)==side,'WP5 reset receipt identity')
-        return read_packet(out/name,receipt,268435456)
+        return read_wp5_packet(out/name,receipt,268435456)
     def same(a,b):
         return a.dtype==b.dtype and a.shape==b.shape and a.tobytes()==b.tobytes()
     initial=decode_leaf_packet(np,raw('pre'))[1]
@@ -2502,6 +2515,99 @@ def read_wp5_reset_packet(out,index,receipts,plan_sha256,inputs,limits,metadata,
                 scientific_acceptance=False)
 
 
+def read_wp5_reset_lineage(jax,np,out,receipts,tick,plan_sha256,inputs,limits,metadata,*,initial_only=False):
+    """Bind actual provider keys and 122-leaf Data to initial/fresh lane order.
+
+    Original random draws and pose projection arithmetic are not inferred
+    from key equality; that requires separate actual sampling replay.
+    """
+    from pathlib import Path
+    from .lf1_p1_chain import read_packet,read_wp5_packet
+    from .fullstate import decode_leaf_packet
+    from .lf1_r4_diagnostic_binding import canon
+    from .qualification_reader import replay_reset_velocity,replay_reset_geometry,reset_distribution_summary
+    out=Path(out)
+    need(type(tick) is int and tick in (0,1) and type(initial_only) is bool,'WP5 reset lineage scope')
+    def read(phase,index):
+        name=phase+'_%02d.leaf'%index
+        receipt=receipts[name];side=canon(receipt)
+        need(read_packet(out/(name+'.receipt'),dict(bytes=len(side),
+             sha256=hashlib.sha256(side).hexdigest()),4096)==side,'WP5 reset lineage sidecar')
+        return decode_leaf_packet(np,read_wp5_packet(out/name,receipt,268435456))[1]
+    def same(a,b):return a.dtype==b.dtype and a.shape==b.shape and a.tobytes()==b.tobytes()
+    keys="['reset_keys']";episodes="['episodes']";prefix="['state'].data"
+    def split(key,n):
+        need(key.shape==(2,) and key.dtype==np.uint32,'WP5 reset lineage key schema')
+        return np.asarray(jax.random.split(jax.numpy.asarray(key),n))
+    seed=read('initial_reset_pre',-1);carry=read('initial_reset_post',-1)
+    need(set(seed)=={"['input_key']","['root']","['keys']","['reset_root']"},'WP5 initial key inventory')
+    _,kr,kk=split(seed["['input_key']"],3)
+    lanes=len(carry[keys])
+    need(1<=lanes<=16 and same(kr,seed["['root']"]) and same(kk,seed["['reset_root']"])
+         and same(seed["['keys']"],split(kr,lanes)) and same(carry[keys],split(kk,lanes))
+         and same(carry[episodes],np.zeros(lanes,np.int32)),'WP5 initial reset RNG chain')
+    ordinal=0
+    sampled_joints=[];effective_joints=[];indices=[]
+    def bind(index,key,state,lane):
+        saved=read('reset_key',index)
+        need(set(saved)=={"['key']"} and same(saved["['key']"],key),'WP5 reset provider key lineage')
+        review=read_wp5_reset_packet(out,index,receipts,plan_sha256,inputs,limits,metadata,post=True)
+        need(review['accepted_reset'] and review['post_transport_verified'],'WP5 reset provider accepted delivery')
+        data=read('reset_post',index)
+        target={k[len(prefix):]:v[lane] for k,v in state.items() if k.startswith(prefix+'.')}
+        need(len(data)==122 and set(data)==set(target) and all(same(data[k],target[k]) for k in data),
+             'WP5 reset provider full Data lane lineage')
+        geom_prefix="['state'].info['lf0_reset_geometry']"
+        geom=wp4_dictionary({k:np.asarray(v[lane]) for k,v in state.items() if k.startswith(geom_prefix)},geom_prefix)
+        replay_reset_velocity(np,geom,target['.qvel'])
+        model=inputs['model']
+        centers=target['.geom_xpos'];rot=target['.geom_xmat'].reshape((-1,3,3))
+        need(centers.ndim==2 and centers.shape[1]==3 and len(centers)==len(rot),
+             'WP5 reset actual geom schema')
+        feet=[model['geom_ids'][k] for k in ('left_foot','right_foot')]
+        ids=model['reset_geometry']['collision_pose']['ids']
+        replay_reset_geometry(np,geom,target['.qpos'],model,limits,centers=centers[feet],
+             rotations=rot[feet],self_centers=centers[ids],self_rotations=rot[ids])
+        sampled_joints.append(geom['sampled_qpos'][7:]);effective_joints.append(target['.qpos'][7:])
+        indices.append(geom['pose_index'])
+        delivery=read('reset_delivery',index)
+        need(same(delivery["['key']"],key),'WP5 reset learner key lineage')
+        obs=wp4_dictionary(delivery,"['observation']")
+        raw=wp4_dictionary(delivery,"['raw']")
+        scaled=wp4_dictionary(delivery,"['scaled']")
+        reward=delivery["['reward']"];done=delivery["['done']"]
+        for k,v in obs.items():
+            need(same(v,state["['state'].obs["+repr(k)+"]"][lane]),'WP5 reset observation lineage')
+        for k,v in raw.items():
+            need(same(v,state["['state'].info['lf0_reward_raw']["+repr(k)+"]"][lane]),'WP5 reset raw reward lineage')
+        for k,v in scaled.items():
+            need(same(v,state["['state'].metrics["+repr('reward/'+k)+"]"][lane]),'WP5 reset scaled reward lineage')
+        need(same(reward,state["['state'].reward"][lane]) and same(done,state["['state'].done"][lane]),
+             'WP5 reset learner scalar lineage')
+        read_wp4_learner_boundary(np,wp4_dictionary(delivery,"['wide']"),obs,raw,scaled,reward,done,limits)
+        return index+1
+    for lane in range(lanes):ordinal=bind(ordinal,seed["['keys']"][lane],carry,lane)
+    if not initial_only:
+        for t in range(tick+1):
+            terminal=read('terminal',t);post=read('post',t)
+            closed=terminal["['closed']"]
+            need(closed.shape==(lanes,) and closed.dtype==np.bool_,'WP5 fresh reset lineage mask')
+            for lane in np.flatnonzero(closed):
+                _,key=split(terminal[keys][lane],2)
+                ordinal=bind(ordinal,key,post,lane)
+    # No unbound provider reset may be silently skipped or consumed twice.
+    for phase in ('reset_key','reset_pre','reset_packet','reset_post','reset_delivery'):
+        expected={'%s_%02d.leaf'%(phase,i) for i in range(ordinal)}
+        actual={k for k in receipts if k.startswith(phase+'_')}
+        need(actual==expected,'WP5 reset provider ordinal inventory '+phase)
+    distribution=reset_distribution_summary(np,np.stack(sampled_joints),np.stack(effective_joints),
+                                            np.asarray(indices),inputs['model']['neutral'][7:])
+    return dict(reset_key_Data_lineage_verified=True,reset_count=ordinal,
+                reset_geometry_replayed=True,distribution_diagnostic=distribution,
+                reset_sampling_verified=False,reset_distribution_verified=False,
+                runtime_authorized=False,scientific_acceptance=False)
+
+
 def read_wp5_reset_edge(jax,np,out,tick,receipts):
     """Independent persisted terminal/transition/successor leaf transport.
     
@@ -2511,13 +2617,13 @@ def read_wp5_reset_edge(jax,np,out,tick,receipts):
     """
     from pathlib import Path
     from .fullstate import decode_leaf_packet
-    from .lf1_p1_chain import read_packet
+    from .lf1_p1_chain import read_wp5_packet
     need(type(tick) is int and 0<=tick<2,'WP5 held reset tick')
     names={p+'_%02d.leaf'%tick for p in ('terminal','post','transition')}
     need(type(receipts) is dict and set(receipts)==names,'WP5 reset edge receipts')
     def read(phase):
         name=phase+'_%02d.leaf'%tick
-        return decode_leaf_packet(np,read_packet(Path(out)/name,receipts[name],268435456))[1]
+        return decode_leaf_packet(np,read_wp5_packet(Path(out)/name,receipts[name],268435456))[1]
     pre,post,row=map(read,('terminal','post','transition'))
     mask="['closed']";keys="['reset_keys']";episodes="['episodes']";prefix="['state']"
     need(set(pre)==set(post)|{mask} and mask not in post,'WP5 reset edge inventory')

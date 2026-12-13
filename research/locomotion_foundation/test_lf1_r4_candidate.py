@@ -63,6 +63,37 @@ class R4CandidateTest(unittest.TestCase):
         with self.assertRaises(ValueError):wp4_target(np,m,action.astype(np.float64),requested,qpos,qvel,limits)
         p['applied'][0]=requested[0]
         with self.assertRaises(ValueError):read_wp4_target(np,m,action,requested,qpos,qvel,p,limits)
+    def test_wp5_vectorized_terminal_delivery(self):
+        # Device-only transport fixture; no actual G1 or solver execution.
+        import jax
+        import jax.numpy as jp
+        from types import SimpleNamespace
+        from .lf1_r4_candidate import wp5_terminal_delivery
+        D=namedtuple('DeviceData','qvel ctrl')
+        S=namedtuple('DeviceState','data reward')
+        class Env:
+            def step(self,s,a,*,control):
+                views,sub=control(s.data,a)
+                return S(views['raw'],jp.sum(sub['trace']['force']))
+        a=jp.zeros((3,29),jp.float32)
+        d=D(jp.zeros((3,35),jp.float32),a)
+        s=S(d,jp.zeros(3,jp.float32))
+        v=dict(raw=d,evaluated=d)
+        sub=dict(count=jp.full((3,),10,jp.int32),finite=jp.ones(3,jp.bool_),
+                 trace=dict(force=jp.broadcast_to(jp.arange(3,dtype=jp.float32),(10,3))))
+        deliver=jax.jit(lambda s,a,u,v,b:wp5_terminal_delivery(jax,jp,Env(),s,a,u,v,b))
+        terminal,valid=deliver(s,a,a,v,sub)
+        np.testing.assert_array_equal(terminal.reward,[0.,10.,20.])
+        np.testing.assert_array_equal(valid,[True,True,True])
+        changed=a.at[1,0].set(-0.)
+        _,valid=deliver(s,a,changed,v,sub)
+        np.testing.assert_array_equal(valid,[True,False,True])
+        wrong=dict(v,evaluated=d._replace(qvel=d.qvel.at[2,0].set(1.)))
+        _,valid=deliver(s,a,a,wrong,sub)
+        np.testing.assert_array_equal(valid,[True,True,False])
+        _,valid=deliver(s,a,a,v,dict(sub,count=sub['count'].at[0].set(9)))
+        np.testing.assert_array_equal(valid,[False,True,True])
+
     def test_wp5_fresh_batch_reconcile_and_stop(self):
         # Exercise routing and complete-lane inventory; the existing
         # independent scalar physical/solver arithmetic is separately tested.
@@ -1819,18 +1850,23 @@ class R4CandidateTest(unittest.TestCase):
         self.assertIn("'lf0_wp5_target':target_evidence",batch)
         self.assertIn('WP5 exact lane pre-control carry identity',batch)
         self.assertIn('WP5 terminal full Data transport',batch)
-        self.assertIn('WP5 control consumption cardinality',batch)
+        self.assertIn('deliver=jax.jit(',batch)
+        self.assertIn('terminal,delivery_valid=deliver(',batch)
+        self.assertNotIn('terminals.append(terminal)',batch)
+        self.assertIn('physical_finalize(evidence,tick)',batch)
+        self.assertIn('learner_evidence=terminal_info.pop(',batch)
         self.assertLess(batch.index('evidence("physical_pre"'),batch.index('canonical_control(state.data'))
         self.assertLess(batch.index('evidence("physical_packet"'),batch.index('review=physical_accept(evidence,tick)'))
         self.assertLess(batch.index('review=physical_accept(evidence,tick)'),batch.index('substeps=wp4_substeps'))
-        self.assertLess(batch.index('WP5 independent physical preaccept STOP'),batch.index('terminal=env.step(scalar,action[i],control=control)'))
+        self.assertLess(batch.index('WP5 independent physical preaccept STOP'),batch.index('terminal,delivery_valid=deliver('))
         self.assertNotIn('physical_accept',projected)
         self.assertNotIn('jax.vmap(env.step)',batch)
         self.assertNotIn('WP4 fresh reset HELD',batch)
         self.assertNotIn('WP4 natural closure: fresh reset HELD',batch)
         self.assertIn('WP5 canonical reset provider HELD',batch)
         self.assertIn('return yes(args) if bool(closed) else args',batch)
-        self.assertIn('env.reset(k) for k in seeds',batch)
+        self.assertIn('reset_lane(k,evidence) for k in seeds',batch)
+        self.assertIn('evidence("reset_delivery",reset_ordinal,',batch)
         self.assertIn('evidence("initial_reset_pre",-1,',batch)
         self.assertIn('evidence("initial_reset_post",-1,',batch)
         self.assertLess(batch.index('evidence("terminal",tick,'),batch.index('evidence("fresh_reset_pre",tick,'))
