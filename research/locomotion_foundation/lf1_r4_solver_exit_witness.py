@@ -1500,11 +1500,13 @@ def review_wp2_current_cpu(root,out,expected,prior,r3_archive,r15_archive=None,*
                 historical_fullstate_restored=False,native_authorized=False,scientific_acceptance=False)
 
 
-def decode_wp2_packet(raw,*,batch=False):
+def decode_wp2_packet(raw,*,batch=False,wp5_batch=False):
     """Decode the existing finite LF0 leaf format without JAX or a trusted
     producer template. Empty containers are recovered only at known edges."""
     from .fullstate import decode_leaf_packet
-    need(type(batch) is bool and type(raw) is bytes and 0<len(raw)<=WP2_PACKET_CAPS[int(batch)],'WP2 packet cap')
+    need(type(batch) is bool and type(wp5_batch) is bool and (not wp5_batch or batch)
+         and type(raw) is bytes and 0<len(raw)<=(268435456 if wp5_batch else WP2_PACKET_CAPS[int(batch)]),
+         'WP2 packet cap')
     _,leaves=decode_leaf_packet(np,raw)
     root={}
     for path,value in leaves.items():
@@ -1541,30 +1543,31 @@ def decode_wp2_packet(raw,*,batch=False):
     return root
 
 
-def reconcile_wp2_packet(raw,operations,inputs,limits,metadata,control_index,*,horizon=10,candidate_target=None,full_control=False,wp4_dynamic=None,adaptive=False):
+def reconcile_wp2_packet(raw,operations,inputs,limits,metadata,control_index,*,horizon=10,candidate_target=None,full_control=False,wp4_dynamic=None,adaptive=False,wp5_batch=False):
     """Independent packet/journal replay on archived or explicit dynamic starts.
     Dynamic per-packet acceptance is conditional on supplied inputs; the
     ordered prefix reader binds qpos/qvel continuity, not fullstate or learning.
     Diagnostic acceptance is separate from global science and authorization."""
     dynamic=wp4_dynamic is not None
+    need(type(wp5_batch) is bool and (not wp5_batch or (dynamic and adaptive)), 'WP5 independent batch scope')
     need(type(adaptive) is bool and (not adaptive or dynamic),'WP4 adaptive reconcile scope')
     need(not dynamic or (full_control and type(wp4_dynamic) is dict and
          set(wp4_dynamic)=={'start','action','requested','proposal'} and candidate_target is None and
-         operations.get('scope')=='WP4_DYNAMIC_M1'),'WP4 dynamic reconcile scope')
+         operations.get('scope')==('WP5_FRESH_BATCH_M1' if wp5_batch else 'WP4_DYNAMIC_M1')),'WP4 dynamic reconcile scope')
     need(dynamic or 'scope' not in operations,'WP2/WP3 historical journal scope')
     if dynamic:
         start=wp4_dynamic['start']
         need(type(start) is dict and set(start)=={'qpos','qvel'},'WP4 dynamic start inventory')
         target_review=read_wp4_target(np,inputs['model'],wp4_dynamic['action'],wp4_dynamic['requested'],
-            start['qpos'],start['qvel'],wp4_dynamic['proposal'],limits)
+            start['qpos'],start['qvel'],wp4_dynamic['proposal'],limits,research_batch=wp5_batch)
         need(target_review['measurement_valid'] is True,'WP4 target replay')
         candidate_target=wp4_dynamic['proposal']['applied']
-        if control_index==0:
+        if control_index==0 and not wp5_batch:
             for k in ('qpos','qvel'):
                 need(start[k].tobytes()==inputs['candidates'][4]['.'+k].astype(np.float32).tobytes(),
                      'WP4 initial archived start identity '+k)
-        dynamic_scope=dict(scope='WP4_DYNAMIC_M1',target_review=target_review,
-            archive_initial_qpos_qvel_bound=control_index==0,
+        dynamic_scope=dict(scope='WP5_FRESH_BATCH_M1' if wp5_batch else 'WP4_DYNAMIC_M1',target_review=target_review,
+            archive_initial_qpos_qvel_bound=control_index==0 and not wp5_batch,
             raw_start_qpos_sha256=hashlib.sha256(start['qpos'].tobytes()).hexdigest(),
             raw_start_qvel_sha256=hashlib.sha256(start['qvel'].tobytes()).hexdigest(),
             current_start_source_bound=False,learning_provenance_verified=False)
@@ -1573,18 +1576,52 @@ def reconcile_wp2_packet(raw,operations,inputs,limits,metadata,control_index,*,h
     need(type(horizon) is int and horizon in (1,10) and (candidate_target is not None)==(horizon==1 or full_control),'WP2/WP3 reconcile scope')
     one=horizon==1
     need(type(control_index) is int and 0<=control_index<(2 if dynamic else 1 if full_control else 2 if one else 8),'WP2 control index')
-    record=decode_wp2_packet(raw,batch=not one and control_index%4==3)
+    record=decode_wp2_packet(raw,batch=wp5_batch or (not one and control_index%4==3),wp5_batch=wp5_batch)
     mode='M1' if control_index<(1 if one else 4) else 'M2'
     lanes=(4,) if one or full_control else (4,5,7) if control_index%4==3 else ((4,5,7)[control_index%4],)
+    if wp5_batch:
+        lanes=tuple(range(start['qpos'].shape[0]))
+        need(1<=len(lanes)<=16,'WP5 batch lane count')
     need(operations['control_index']==control_index and operations['lanes']==len(lanes)
          and operations['pending'] is None and operations['host_forwards']==int(record['forwards'])
          and operations['host_integrations']==int(record['integrations']),'WP2 packet operation reconciliation')
     dtype=np.float32 if mode=='M1' else np.float64
-    starts=[{k:inputs['candidates'][lane]['.'+k].astype(dtype) for k in ('qpos','qvel')} for lane in lanes]
-    batch=len(lanes)==3
+    starts=[] if dynamic else [{k:inputs['candidates'][lane]['.'+k].astype(dtype) for k in ('qpos','qvel')} for lane in lanes]
+    batch=wp5_batch or len(lanes)==3
     if not dynamic:start={k:np.stack([s[k] for s in starts]) for k in starts[0]} if batch else starts[0]
     reports=[]
-    for i,lane in enumerate(lanes if int(record['stage'])==0 else lanes[:1]):
+    if wp5_batch:
+        # Every numeric lane leaf is selected explicitly. Counters are host
+        # call counts, not lane counts. STOP is retained as a whole batch;
+        # never replay only the first lane or assert its causal attribution.
+        need(int(record['mode'])==1,'WP5 batch M1 mode')
+        stage=int(record['stage']);n=len(record['prefix'])
+        if stage!=0:
+            need(any(k.startswith("['data'].") for k in record['failed']) and
+                 any(k.startswith("['solver']") for k in record['failed']),
+                 'WP5 STOP full failure payload required')
+        expected={0:(11,10,10),1:(n+1,n,n),2:(n+1,n+1,n),
+                  3:(11,10,10),4:(n+1,n,n),5:(n+1,n+1,n),
+                  6:(11,10,10),7:(n+1,n,n),8:(n+1,n+1,n)}
+        need(stage in expected and (int(record['forwards']),int(record['integrations']),n)==expected[stage]
+             and (stage not in (1,2,4,5,7,8) or n<10)
+             and bool(record['failed'])==(stage!=0) and bool(record['endpoint'])==(stage==0),
+             'WP5 batch packet chronology')
+        def select(x,i):
+            if isinstance(x,dict):return {k:select(v,i) for k,v in x.items()}
+            if isinstance(x,tuple):return tuple(select(v,i) for v in x)
+            need(isinstance(x,np.ndarray) and x.ndim>0 and x.shape[0]==len(lanes),
+                 'WP5 complete batch lane axis')
+            return np.asarray(x[i])
+        for i in lanes:
+            lane_record=dict(record,prefix=select(record['prefix'],i),
+                endpoint=select(record['endpoint'],i),failed=select(record['failed'],i))
+            if stage==0:
+                reports.append(read_wp2_control(lane_record,None,i,control_index,select(start,i),
+                    inputs['model'],limits,metadata,research_carry='M1',research_cap=12,
+                    horizon=horizon,candidate_target=candidate_target[i],full_control=True,
+                    dynamic_requested=wp4_dynamic['requested'][i],adaptive=adaptive,wp5_batch_lane=True))
+    for i,lane in enumerate(() if wp5_batch else lanes if int(record['stage'])==0 else lanes[:1]):
         if dynamic:
             reports.append(read_wp2_control(record,None,lane,control_index,start,inputs['model'],limits,metadata,
                 research_carry='M1',research_cap=12,horizon=horizon,candidate_target=candidate_target,
@@ -1623,11 +1660,17 @@ def reconcile_wp2_packet(raw,operations,inputs,limits,metadata,control_index,*,h
         need(x.dtype==y.dtype==np.int32,'WP2 failed operation count dtype')
         counts.append(dict(attempts=int(np.sum(x)),positive_trials=int(np.sum(y))))
     need(counts==operations['forward_counts'],'WP2 per-forward operation count identity')
+    if wp5_batch:
+        need(sum(x['attempts'] for x in counts)==operations['solver_attempts'] and
+             sum(x['positive_trials'] for x in counts)==operations['positive_trials'] and
+             all(0<=x['attempts']<=12*len(lanes) and 0<=x['positive_trials']<=6*x['attempts']
+                 for x in counts),'WP5 batch solver accounting')
     if int(record['stage'])!=0:
         result=dict(mode=mode,lanes=list(lanes),accepted_control=False,operation_complete=False,
                     stage=int(record['stage']),reports=reports,scientific_acceptance=False,
                     runtime_authorized=False)
         if dynamic:result.update(dynamic_scope)
+        if wp5_batch:result.update(whole_batch_stop_retained=True,independent_stop_cause_verified=False)
         return result
     need(operations['operation_sequence_complete'] is True,'WP2 complete operation sequence')
     solves=[s for report in reports for s in report['solver_reports']]
@@ -2255,6 +2298,101 @@ def read_wp4_learner_boundary(np,evidence,obs,raw,scaled,reward,done,limits,*,re
                 runtime_authorized=False,scientific_acceptance=False)
 
 
+def read_wp5_physical_edge(jax,out,tick,receipts,operations,inputs,limits,metadata):
+    """Independent persisted all-lane physical edge; no native dispatch.
+
+    Operations must be supplied by the separate durable journal reader.
+    This verifies counts against that report, not the journal's origin.
+    For STOP preserve the whole batch without inventing a causal replay.
+    """
+    from pathlib import Path
+    from .fullstate import decode_leaf_packet
+    from .lf1_p1_chain import read_packet
+    from .lf1_r4_candidate import SCHEMA
+    from .lf1_r4_diagnostic_binding import canon
+    need(type(tick) is int and tick in (0,1),'WP5 physical edge tick')
+    out=Path(out)
+    def raw(phase,index=tick):
+        name=phase+'_%02d.leaf'%index
+        receipt=receipts[name]
+        sidecar=canon(receipt)
+        side_receipt=dict(bytes=len(sidecar),sha256=hashlib.sha256(sidecar).hexdigest())
+        need(read_packet(out/(name+'.receipt'),side_receipt,4096)==sidecar,
+             'WP5 physical receipt identity')
+        return read_packet(out/name,receipt,268435456)
+    def read(phase):return decode_leaf_packet(np,raw(phase))[1]
+    def section(leaves,prefix):return {k[len(prefix):]:v for k,v in leaves.items() if k.startswith(prefix)}
+    def same(a,b):return a.dtype==b.dtype and a.shape==b.shape and a.tobytes()==b.tobytes()
+    def equal(a,b):return set(a)==set(b) and all(same(a[k],b[k]) for k in a)
+    pre=read('physical_pre');initial=section(pre,"['state']")
+    incoming=section(read('pre'),"['state'].data")
+    # Fresh source has no archived lane. Bind the actual first reset or
+    # immediately preceding successor as a separate persisted edge.
+    need(raw('pre')== (raw('initial_reset_post',-1) if tick==0 else raw('post',tick-1)),
+         'WP5 incoming environment continuity')
+    need(len(initial)==122 and equal(initial,incoming),'WP5 full Data pre-control binding')
+    fields=('requested','applied','lower','upper','correction','neutral_conflict',
+            'initial_outside','outward_risk','reach_within_joint','force_rounding_bound')
+    proposal={k:pre["['proposal']['"+k+"']"] for k in fields}
+    need(len(pre)==122+2+len(fields),'WP5 physical pre inventory')
+    proposal.update(schema=SCHEMA,reachability_certified=False,runtime_authorized=False)
+    dynamic=dict(start={k:initial['.'+k] for k in ('qpos','qvel')},
+                 action=pre["['action']"],requested=pre["['requested']"],proposal=proposal)
+    packet_raw=raw('physical_packet')
+    review=reconcile_wp2_packet(packet_raw,operations,inputs,limits,metadata,tick,
+        full_control=True,wp4_dynamic=dynamic,adaptive=True,wp5_batch=True)
+    result=dict(physical_review=review,full_Data_transport_verified=False,
+                learning_transport_verified=False,independent_all_Data_arithmetic_verified=False,
+                journal_origin_verified=False,runtime_authorized=False,scientific_acceptance=False)
+    if review['stage']!=0:
+        need(all((phase+'_%02d.leaf'%tick) not in receipts and
+                 not (out/(phase+'_%02d.leaf'%tick)).exists()
+                 for phase in ('physical_post','terminal','post','transition')),
+             'WP5 physical STOP cannot produce a successor')
+        return result
+    packet=decode_wp2_packet(packet_raw,batch=True,wp5_batch=True)
+    post=read('physical_post');raw_data=section(post,"['raw']")
+    evaluated=section(post,"['evaluated']")
+    terminal=section(read('terminal'),"['state'].data")
+    need(len(post)==244 and set(raw_data)==set(evaluated)==set(initial)
+         and all(initial[k].shape==raw_data[k].shape==evaluated[k].shape and
+                 initial[k].dtype==raw_data[k].dtype==evaluated[k].dtype for k in initial)
+         and equal(raw_data,terminal),'WP5 complete terminal Data transport')
+    for k in ('qpos','qvel'):
+        need(same(initial['.'+k],packet['prefix'][0]['physics']['input_'+k]) and
+             same(raw_data['.'+k],packet['prefix'][-1]['physics']['trace']['post_'+k]) and
+             same(evaluated['.'+k],packet['endpoint'][k]),'WP5 same-solve primary Data '+k)
+    need(same(raw_data['.ctrl'],proposal['applied']) and
+         same(evaluated['.ctrl'],packet['endpoint']['trace']['ctrl']),
+         'WP5 same-solve terminal applied target')
+    # Bind every endpoint trace field that is a Data leaf, not just ctrl.
+    for k,v in packet['endpoint']['trace'].items():
+        if '.'+k in evaluated:
+            need(same(evaluated['.'+k],v),'WP5 evaluated endpoint trace '+k)
+    row=read('transition');ex=".extras['state_extras']"
+    need(same(row['.action'],dynamic['action']) and
+         same(row[ex+"['lf0_target']"],dynamic['requested']) and
+         same(row[ex+"['lf0_applied_target']"],proposal['applied']),
+         'WP5 physical to PPO action/target transport')
+    for k in fields:
+        need(same(row[ex+"['lf0_wp5_target']['proposal']['"+k+"']"],proposal[k]),
+             'WP5 persisted projection identity '+k)
+    for k in ('qpos','qvel'):
+        need(same(row[ex+"['lf0_wp5_target']['start_"+k+"']"],initial['.'+k]),
+             'WP5 persisted projection start '+k)
+    # Verify sidecars for the exact terminal, post and transition read by
+    # the independent reset reader; never replace terminal by reset obs.
+    reset_receipts={}
+    for phase in ('terminal','post','transition'):
+        raw(phase)
+        name=phase+'_%02d.leaf'%tick
+        reset_receipts[name]=receipts[name]
+    reset_review=read_wp5_reset_edge(jax,np,out,tick,reset_receipts)
+    result.update(full_Data_transport_verified=True,learning_transport_verified=True,
+                  reset_edge=reset_review)
+    return result
+
+
 def read_wp5_reset_edge(jax,np,out,tick,receipts):
     """Independent persisted terminal/transition/successor leaf transport.
     
@@ -2786,7 +2924,7 @@ def read_wp3_normalized_carry(raw,evaluated):
     return False
 
 
-def read_wp2_control(record,row,lane,tick,expected_start,model,limits,metadata,*,research_carry=None,research_cap=3,research_lane=None,horizon=10,candidate_target=None,full_control=False,dynamic_requested=None,adaptive=False):
+def read_wp2_control(record,row,lane,tick,expected_start,model,limits,metadata,*,research_carry=None,research_cap=3,research_lane=None,horizon=10,candidate_target=None,full_control=False,dynamic_requested=None,adaptive=False,wp5_batch_lane=False):
     """Read existing R3 capture schema with WP2 solve receipts, not R3 admission."""
     from .lf1_r4_serial_measurement import serial_measurement
     from .lf1_r4_solver_witness import STEPS
@@ -2796,10 +2934,13 @@ def read_wp2_control(record,row,lane,tick,expected_start,model,limits,metadata,*
          (horizon==STEPS and research_carry=='M1')),'WP3 full-control reader scope')
     viability=one or full_control
     dynamic=dynamic_requested is not None
+    need(type(wp5_batch_lane) is bool and (not wp5_batch_lane or
+         (dynamic and adaptive and type(lane) is int and 0<=lane<16)),
+         'WP5 lane replay scope')
     need(type(adaptive) is bool and (not adaptive or (dynamic and research_cap==12)),'WP4 adaptive control reader scope')
     need(not dynamic or (full_control and row is None and type(tick) is int and tick in (0,1)),
          'WP4 dynamic physical reader scope')
-    need((candidate_target is not None)==viability and (not viability or (research_lane is None and lane==4 and (dynamic or tick==0)
+    need((candidate_target is not None)==viability and (not viability or (research_lane is None and (lane==4 or wp5_batch_lane) and (dynamic or tick==0)
          and model is not None and limits is not None and research_carry in ('M1','M2'))),'WP3 reader scope')
     if viability:
         from .lf1_r4_r15_raw_research import f32_json

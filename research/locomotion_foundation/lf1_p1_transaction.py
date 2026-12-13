@@ -1320,6 +1320,85 @@ def prepare_production_loader():
     return scope['load_production_native']
 
 
+def wp5_evidence_parent(*,attempt_bytes,reserve_bytes):
+    """Read-only prospective external root check; no reservation or authority."""
+    need(type(attempt_bytes) is int and attempt_bytes>0 and
+         type(reserve_bytes) is int and reserve_bytes>0,'WP5 prospective resource caps')
+    p=Path('/data/nguyenbui/iarl')
+    need(p.resolve()==p and p.is_dir() and not p.is_symlink(),'WP5 external root identity')
+    rows=[]
+    for line in Path('/proc/self/mountinfo').read_text().splitlines():
+        left,right=line.split(' - ',1);a=left.split();b=right.split()
+        if a[4]=='/data':rows.append((a,b))
+    need(len(rows)==1,'WP5 exact data mount')
+    a,b=rows[0]
+    need(a[3]=='/' and 'rw' in a[5].split(',') and b[:2]==['ext4','/dev/sda2']
+         and 'rw' in b[2].split(','),'WP5 pinned external filesystem')
+    st=p.stat();mount=Path('/data').stat()
+    need(st.st_dev==mount.st_dev and a[2]=='%d:%d'%(os.major(st.st_dev),os.minor(st.st_dev))
+         and st.st_uid==os.geteuid() and stat.S_IMODE(st.st_mode)==0o750
+         and os.access(p,os.W_OK|os.X_OK),'WP5 external ownership/device')
+    v=os.statvfs(p);free=v.f_bavail*v.f_frsize
+    need(free>=attempt_bytes+reserve_bytes,'WP5 external capacity and reserve')
+    return dict(path=str(p),device=a[2],free_bytes=free,attempt_bytes=attempt_bytes,
+                reserve_bytes=reserve_bytes,resource_qualified=False,runtime_authorized=False)
+
+
+class WP5EvidenceCapture:
+    """Held bounded event sink using the existing exclusive fsync writer.
+
+    Requires an already reserved empty directory. No model calls, no
+    authorization, no automatic retry. Each durable leaf has a separate
+    durable receipt; a missing receipt is an incomplete/unknown event.
+    Byte caps count serialized payload, not filesystem allocation or VRAM.
+    """
+    def __init__(self,out,jax,np,*,attempt_bytes,reserve_bytes,packet_cap,external=False):
+        self.out=directory(out)
+        need(type(external) is bool and self.out.is_absolute() and self.out.resolve()==self.out,
+             'WP5 evidence path scope')
+        self.external=external
+        if external:
+            report=wp5_evidence_parent(attempt_bytes=attempt_bytes,reserve_bytes=reserve_bytes)
+            need(self.out.parent==Path(report['path']),'WP5 external reserved child')
+        else:
+            need(Path('/data/nguyenbui/iarl') not in self.out.parents,
+                 'WP5 external path requires explicit resource binding')
+        need(not any(self.out.iterdir()) and type(attempt_bytes) is int and attempt_bytes>0
+             and type(reserve_bytes) is int and reserve_bytes>0 and type(packet_cap) is int
+             and 0<packet_cap<=PACKET_CAP,'WP5 evidence reservation/caps')
+        self.jax=jax;self.np=np;self.cap=packet_cap
+        self.attempt=attempt_bytes;self.reserve=reserve_bytes;self.used=0
+        self.receipts={};self.failed=False
+
+    def __call__(self,phase,tick,value):
+        need(not self.failed,'WP5 evidence sink failed; no retry')
+        try:
+            initial=phase in ('initial_reset_pre','initial_reset_post')
+            need(type(tick) is int and ((initial and tick==-1) or
+                 (phase in ('pre','physical_pre','physical_packet','physical_post','terminal',
+                            'fresh_reset_pre','fresh_reset_post','post','transition') and 0<=tick<2)),
+                 'WP5 held evidence event')
+            name='%s_%02d.leaf'%(phase,tick)
+            need(name not in self.receipts,'WP5 duplicate evidence event')
+            raw=pack(self.jax,self.np,value,self.cap)
+            receipt=dict(bytes=len(raw),sha256=sha(raw))
+            meta=canonical(receipt)
+            total=len(raw)+len(meta)
+            if self.external:
+                wp5_evidence_parent(attempt_bytes=self.attempt-self.used,reserve_bytes=self.reserve)
+            v=os.statvfs(self.out)
+            need(self.used+total<=self.attempt and v.f_bavail*v.f_frsize>=total+self.reserve,
+                 'WP5 evidence payload cap/reserve')
+            actual=write_packet(self.out/name,raw,self.cap)
+            need(actual==receipt,'WP5 evidence write identity')
+            need(read_packet(self.out/name,receipt,self.cap)==raw,'WP5 evidence durable readback')
+            write_packet(self.out/(name+'.receipt'),meta,4096)
+            self.used+=total;self.receipts[name]=receipt
+        except BaseException:
+            self.failed=True
+            raise
+
+
 def production_evidence_floor(free_bytes):
     """Lower bound for the existing uncompressed full-block packet writer.
 

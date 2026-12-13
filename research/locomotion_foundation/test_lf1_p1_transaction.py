@@ -12,6 +12,29 @@ class LF1TransactionTest(unittest.TestCase):
                 a["['normalizer']."+name+"['"+k+"']"]=np.full(d,v,np.float32)
         return a
 
+    def test_wp5_durable_evidence_budget_and_stop(self):
+        import tempfile
+        import jax
+        from pathlib import Path
+        with tempfile.TemporaryDirectory() as d:
+            p=Path(d)/'capture';p.mkdir()
+            value=dict(bits=np.array([0x7fc00000,1],np.uint32))
+            w=t.WP5EvidenceCapture(p,jax,np,attempt_bytes=65536,reserve_bytes=1,packet_cap=65536)
+            w('physical_packet',0,value)
+            name='physical_packet_00.leaf';receipt=w.receipts[name]
+            raw=t.read_packet(p/name,receipt,65536)
+            self.assertEqual(raw,t.pack(jax,np,value,65536))
+            self.assertEqual((p/(name+'.receipt')).read_bytes(),t.canonical(receipt))
+            self.assertEqual(w.used,len(raw)+len(t.canonical(receipt)))
+            with self.assertRaises(ValueError):w('physical_packet',0,value)
+            self.assertTrue(w.failed)
+            with self.assertRaises(ValueError):w('physical_post',0,value)
+            self.assertFalse((p/'physical_post_00.leaf').exists())
+            q=Path(d)/'cap';q.mkdir()
+            w=t.WP5EvidenceCapture(q,jax,np,attempt_bytes=1,reserve_bytes=1,packet_cap=65536)
+            with self.assertRaises(ValueError):w('physical_packet',0,value)
+            self.assertFalse(any(q.iterdir()))
+
     def test_scoped_rollout_admission_operation_budget(self):
         import tempfile
         from pathlib import Path

@@ -755,7 +755,7 @@ class WP2OperationJournal:
             self.next+=1;self.pending=False
 
 
-def wp2_control_capture(jax,jp,forward,euler,full_m,sample,contact_sample,model,initial,target,*,research_carry,research_batch=False,interface_only=False,strict_physical=False,operation=None,horizon=10,viability_model=None,requested_target=None,full_control=False,terminal_views=False):
+def wp2_control_capture(jax,jp,forward,euler,full_m,sample,contact_sample,model,initial,target,*,research_carry,research_batch=False,interface_only=False,strict_physical=False,operation=None,horizon=10,viability_model=None,requested_target=None,full_control=False,terminal_views=False,reset_only=False):
     """Held host qualification; optional whole-batch gate, no worker or admission.
 
     R3 capture is immutable. Reuse its receipt and physical capture primitives,
@@ -766,12 +766,20 @@ def wp2_control_capture(jax,jp,forward,euler,full_m,sample,contact_sample,model,
     from .lf1_r4_solver_attribution import capture_pair
     import numpy as np
     from .lf1_r4_solver_witness import STEPS
-    need(type(horizon) is int and horizon in (1,STEPS),'WP2/WP3 capture horizon')
+    need(type(reset_only) is bool and (not reset_only or
+         (horizon==0 and research_carry=='M1' and strict_physical and not full_control and
+          not research_batch and operation is None)),'WP5 reset capture scope')
+    need(type(horizon) is int and horizon in ((0,) if reset_only else (1,STEPS)),
+         'WP2/WP3 capture horizon')
+    # No consumed WP2/WP4 authority can execute a WP5 reset. The common
+    # numerical path is available for abstract and non-G1 fixture use.
+    need(not reset_only or interface_only or getattr(model,'nq',None)!=36,
+         'WP5 actual canonical reset dispatch HELD')
     one=horizon==1
     need(type(full_control) is bool and (not full_control or
          (horizon==STEPS and research_carry=='M1')),
          'WP3 full-control M1 scope')
-    need(type(terminal_views) is bool and (not terminal_views or (full_control and not interface_only)),
+    need(type(terminal_views) is bool and (not terminal_views or ((full_control or reset_only) and not interface_only)),
          'WP4 explicit terminal view scope')
     # Only the held consumer requests both actual Data views. Default WP3
     # return contract stays unchanged, including every historical STOP.
@@ -841,7 +849,7 @@ def wp2_control_capture(jax,jp,forward,euler,full_m,sample,contact_sample,model,
          type(strict_physical) is bool,'WP2 batch/interface scope')
     need(operation is None or (not interface_only and isinstance(operation,WP2OperationJournal)),
          'WP2 operation witness scope')
-    if full_control and getattr(model,'nq',None)==36:
+    if (full_control or reset_only) and getattr(model,'nq',None)==36:
         # Pin the upstream normalization implementation used by this profile.
         import hashlib
         from pathlib import Path
@@ -871,6 +879,9 @@ def wp2_control_capture(jax,jp,forward,euler,full_m,sample,contact_sample,model,
         euler=lambda m,d:jax.vmap(lambda x:e(m,x))(d)
         full_m=lambda m,d:jax.vmap(lambda x:mass_fn(m,x))(d)
         sample=jax.vmap(sample_fn);contact_sample=jax.vmap(contact_fn)
+    if reset_only:
+        need(bool(jp.all(initial.qvel==0)) and bool(jp.array_equal(target,initial.qpos[7:]))
+             and bool(jp.array_equal(initial.ctrl,target)), 'WP5 reset initial target/twist')
     leaves,structure=jax.tree_util.tree_flatten(initial)
     schema=lambda xs:tuple((x.shape,x.dtype,getattr(x,'weak_type',False)) for x in xs)
     template=schema(leaves)
@@ -896,6 +907,10 @@ def wp2_control_capture(jax,jp,forward,euler,full_m,sample,contact_sample,model,
             need(x.shape==shape[:-1] and x.dtype==jp.bool_,'WP2 contact validity schema')
             valid=valid&jp.all(x)
             physical={**physical,'contact_witness_valid':x}
+            if reset_only:
+                reset_valid=witness['reset_valid']
+                need(reset_valid.shape==() and reset_valid.dtype==jp.bool_,'WP5 reset contact schema')
+                valid=valid&reset_valid
         return physical,valid
     def joint_screen(data):
         q=data.qpos[...,7:]
@@ -918,6 +933,17 @@ def wp2_control_capture(jax,jp,forward,euler,full_m,sample,contact_sample,model,
               'ctrl','qfrc_actuator','actuator_force','efc_type','time')
         return dict(solver=packet,mass=full_m(model,d),trace={k:getattr(d,k) for k in keys},
                     qpos=d.qpos,qvel=d.qvel,physical=sample(d),contact=contact_sample(d))
+    if interface_only and reset_only:
+        d,ex,meta,h=jax.eval_shape(lambda x:forward(model,x),initial)
+        result,st=jax.tree_util.tree_flatten(d)
+        need(st==structure and len(result)==len(leaves)==122 and schema(result)==template,
+             'WP5 reset canonical Data abstract schema')
+        jax.eval_shape(physical_screen,d)
+        jax.eval_shape(lambda z,x,m,h:endpoint_observation(z,dict(exit=pack_exit(jp,x),metadata=m,history=h)),
+                       d,ex,meta,h)
+        return initial,dict(interface_only=True,leaf_count=122,fixed_schema=True,
+            actual_forward_calls=0,actual_integrations=0,reset_physics_verified=False,
+            runtime_authorized=False,scientific_acceptance=False)
     if interface_only:
         # Compare the *entire* Data PyTree, not only the six known leaves.
         # Reject unexpected precision promotion rather than silently casting
@@ -1040,7 +1066,7 @@ def wp2_control_capture(jax,jp,forward,euler,full_m,sample,contact_sample,model,
         if getattr(model,'nq',None)==36:
             exact_model_scale=bool(jp.all(ex['tolerance']==model.opt.tolerance)) and bool(jp.all(ex['meaninertia']==model.stat.meaninertia))
         position_identity=same_state('qpos')
-        if full_control:
+        if full_control or reset_only:
             from .lf1_r4_solver_exit_witness import read_wp3_normalized_carry
             raw,ev=(np.asarray(jax.device_get(x.qpos)) for x in (data,solved))
             if research_batch:
@@ -1125,6 +1151,8 @@ def wp2_control_capture(jax,jp,forward,euler,full_m,sample,contact_sample,model,
     if strict_physical:
         physical,safe=physical_screen(endpoint)
         if not bool(safe):return carry_result(initial),receipt(6,failure(packet,endpoint,physical))
+    if reset_only:
+        need(forwards==1 and integrations==0 and not prefix,'WP5 reset exact forward cardinality')
     return carry_result(pre,endpoint),receipt(0,endpoint=endpoint_observation(endpoint,packet))
 
 def wp2_r3_archive(raw, *, root=None, contract=None, outer_review_path=None):
@@ -2508,7 +2536,16 @@ def bind_wp2_model(api, root, inputs, r3_raw, *, research_cap=3,adaptive=False):
         return states,targets,batch,target,restored,layout
     def reset_interface(template,qpos,qvel,ctrl):
         """Abstract M1 reset forward from a fresh FP32 make_data template."""
+        from .fullstate import leaf_packet
         need(research_cap==12 and adaptive,'WP5 reset interface solver scope')
+        # make_data allocates the original model's zero-step template, not a
+        # carried terminal state. Keep its FP32 ABI before M1 promotion.
+        with jax.experimental.disable_x64():
+            fresh=api['mjx'].make_data(env.mjx_model)
+        if template is not None:
+            need(leaf_packet(jax,np,template,16777216)==leaf_packet(jax,np,fresh,16777216),
+                 'WP5 reset template must be fresh make_data')
+        template=fresh
         for x,n in ((qpos,36),(qvel,35),(ctrl,29)):
             need(x.shape==(n,) and x.dtype==jp.float32,'WP5 reset input schema')
         need(np.all(np.asarray(qvel)==0) and
@@ -2516,14 +2553,10 @@ def bind_wp2_model(api, root, inputs, r3_raw, *, research_cap=3,adaptive=False):
              'WP5 reset zero twist/target identity')
         initial=wp2_prepare_carry(jax,jp,np,template.replace(qpos=qpos,qvel=qvel,ctrl=ctrl),
                                   research_carry='M1')
-        evaluated,exit_witness,metadata,history=jax.eval_shape(lambda d:projected(model,d),initial)
-        before,st=jax.tree_util.tree_flatten_with_path(initial)
-        after,et=jax.tree_util.tree_flatten_with_path(evaluated)
-        need(st==et and len(before)==len(after)==122 and all(
-            a==b and x.shape==y.shape and x.dtype==y.dtype for (a,x),(b,y) in zip(before,after)),
-            'WP5 reset canonical Data abstract schema')
-        return dict(leaf_count=122,fixed_schema=True,actual_forward_calls=0,
-                    reset_physics_verified=False,runtime_authorized=False)
+        _,report=wp2_control_capture(jax,jp,projected,forward.euler,support.full_m,
+            env._lf0_physical_sample,contact_sample,model,initial,ctrl,
+            research_carry='M1',interface_only=True,strict_physical=True,horizon=0,reset_only=True)
+        return report
     def archived_interface(template, *, research_carry,candidate_target=None,full_control=False,full_control_batch=False):
         """Abstract-only closure; reuse exact canonical case assembly."""
         states,targets,batch,target,restored,_=archived_cases(template,research_carry=research_carry)

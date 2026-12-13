@@ -63,6 +63,70 @@ class R4CandidateTest(unittest.TestCase):
         with self.assertRaises(ValueError):wp4_target(np,m,action.astype(np.float64),requested,qpos,qvel,limits)
         p['applied'][0]=requested[0]
         with self.assertRaises(ValueError):read_wp4_target(np,m,action,requested,qpos,qvel,p,limits)
+    def test_wp5_fresh_batch_reconcile_and_stop(self):
+        # Exercise routing and complete-lane inventory; the existing
+        # independent scalar physical/solver arithmetic is separately tested.
+        import jax,copy
+        from unittest.mock import patch
+        from types import SimpleNamespace
+        from .fullstate import leaf_packet
+        from .lf1_r4_candidate import wp2_control_capture
+        from .lf1_r4_solver_exit_witness import reconcile_wp2_packet
+        with self.assertRaisesRegex(ValueError,'actual canonical reset dispatch HELD'):
+            wp2_control_capture(None,None,None,None,None,None,None,SimpleNamespace(nq=36),
+                None,None,research_carry='M1',strict_physical=True,horizon=0,reset_only=True)
+        lanes=2
+        counter=lambda x:np.array(x,np.int32)
+        tolerance=np.float32(1e-6)
+        start=dict(qpos=np.zeros((lanes,36),np.float32),qvel=np.zeros((lanes,35),np.float32))
+        action=np.zeros((lanes,29),np.float32)
+        dynamic=dict(start=start,action=action,requested=action.copy(),proposal=dict(applied=action.copy()))
+        inputs=dict(model={},identity=dict(model_copy=dict(options=dict(tolerance=float(tolerance)))))
+        solve=dict(exit=dict(tolerance=np.full(lanes,tolerance,np.float32)),
+            history=dict(attempts=np.ones(lanes,np.int32),history=dict(count=np.ones(lanes,np.int32))))
+        packet=dict(mode=counter(1),stage=counter(0),forwards=counter(11),integrations=counter(10),
+                    prefix=tuple(dict(solver=solve) for _ in range(10)),
+                    endpoint=dict(solver=solve),failed={})
+        ops=dict(scope='WP5_FRESH_BATCH_M1',control_index=0,lanes=lanes,pending=None,
+                 host_forwards=11,host_integrations=10,operation_sequence_complete=True,
+                 forward_counts=[dict(attempts=2,positive_trials=2)]*11,solver_attempts=22,positive_trials=22)
+        limits=dict(euler_abs=1e-6,reset_quat_error=1e-5,range_abs=1e-6,force_abs=1e-5)
+        lane_report=dict(measurement_valid=True,decision_agreement=True,frozen_gradient_comparison=True,
+            frozen_returned_balance_comparison=True,physical_reconstruction_evaluated=True,
+            raw_carry_lineage_verified=True,canonical_forward_relation_verified=True,
+            canonical_endpoint_relation_verified=True,physical_reconstruction_samples=11,
+            post_euler_joint_excess_max=0.,velocity_rounding_residual_max=0.,
+            translational_joint_rounding_residual_max=0.,quaternion_rounding_residual_max=0.,
+            quaternion_norm_error_max=0.,endpoint_normalized=False,endpoint_view_difference=dict(qpos=0.,qvel=0.),
+            physical_reports=[dict(contact_measurement_valid=True,range_error_max=0.,force_error_max=0.,
+                strict_contact_screen=True,range_excess_max=dict(ctrl=0.))]*11,
+            solver_reports=[dict(measurement_valid=True,attempts=1,positive_trials=1,boundary_residual_max=dict(force=0.))]*11)
+        def check(value,operation=ops):
+            return reconcile_wp2_packet(leaf_packet(jax,np,value,268435456),operation,inputs,limits,{},0,
+                full_control=True,wp4_dynamic=dynamic,adaptive=True,wp5_batch=True)
+        module='research.locomotion_foundation.lf1_r4_solver_exit_witness.'
+        with patch(module+'read_wp4_target',return_value=dict(measurement_valid=True)), \
+             patch(module+'read_wp2_control',return_value=lane_report) as reader:
+            result=check(packet)
+            self.assertTrue(result['accepted_control'])
+            self.assertFalse(result['archive_initial_qpos_qvel_bound'] or result['runtime_authorized'])
+            self.assertEqual([c.args[2] for c in reader.call_args_list],[0,1])
+            bad=copy.deepcopy(packet)
+            bad['endpoint']['solver']['exit']['tolerance']=np.full(1,tolerance,np.float32)
+            with self.assertRaises(ValueError):check(bad)
+            with self.assertRaises(ValueError):check(packet,dict(ops,solver_attempts=21))
+            reader.reset_mock()
+            stop=dict(packet,stage=counter(1),forwards=counter(1),integrations=counter(0),
+                prefix=(),endpoint={},failed={"['solver']['exit']['tolerance']|<f4":np.full(lanes,tolerance,np.float32).view(np.uint32),
+                    "['solver']['history']['attempts']|<i4":np.ones(lanes,np.int32),
+                    "['solver']['history']['history']['count']|<i4":np.ones(lanes,np.int32),
+                    "['data'].qpos|<f4":start['qpos'].view(np.uint32)})
+            sr=check(stop,dict(ops,host_forwards=1,host_integrations=0,operation_sequence_complete=False,
+                forward_counts=[dict(attempts=2,positive_trials=2)],solver_attempts=2,positive_trials=2))
+            self.assertFalse(sr['accepted_control'] or sr['independent_stop_cause_verified'])
+            self.assertTrue(sr['whole_batch_stop_retained'])
+            reader.assert_not_called()
+
     def test_robust_interval(self):
         q=np.zeros(29,np.float32);a=np.ones_like(q);p=project_c1(np,model(),a,q,q,q-.05,q+.05)
         self.assertTrue(np.all(p['applied'].astype(np.float64)<=10/75-float(np.float32(.05))))
