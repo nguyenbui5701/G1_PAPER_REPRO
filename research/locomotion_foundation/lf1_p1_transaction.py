@@ -1684,8 +1684,11 @@ class WP5Rollout:
         self.jax,self.jp,self.np=api['jax'],api['jp'],api['np']
         self.plan=plan_sha256
         self.search_rule=bound.get('search_rule')
-        # No R5 rollout can use the historical R4 transaction/grant.
-        need(self.search_rule is None,'WP5 R5 rollout authority HELD')
+        if self.search_rule is not None:
+            from .lf1_r4_candidate import WP5_R5_SEARCH_RULE,wp5_live_worker
+            need(self.search_rule==WP5_R5_SEARCH_RULE and all(x.external for x in captures),'WP5 R5 rollout authority HELD')
+            context=wp5_live_worker(capture=captures[0],plan_sha256=plan_sha256)
+            need(context[4].get('search_rule')==self.search_rule,'WP5 R5 rollout sealed rule')
         self.inputs,self.metadata,self.limits=inputs,metadata,limits
         self.size=WP5_SHARD
         self.parts=[]
@@ -1734,6 +1737,15 @@ class WP5Rollout:
                 initial.append(self.jax.device_get(init(key,evidence=sink)))
             carry=self._join(initial,0)
             self.check_resources()
+            if self.search_rule is not None:
+                from .lf1_r4_solver_exit_witness import read_wp5_reset_lineage
+                for i,(sink,_,_) in enumerate(self.parts):
+                    self.current=(i,-1);self.check_deadline()
+                    review=read_wp5_reset_lineage(self.jax,self.np,sink.out,sink.receipts,0,
+                        self.plan,self.inputs,self.limits,self.metadata,initial_only=True,search_rule=self.search_rule)
+                    need(review['reset_key_Data_lineage_verified'] is True and review['reset_count']==self.size
+                         and review['reset_batches']==1,'WP5 R5 initial reset gate STOP')
+                print('WP5_R5_INITIAL_RESET_GATE_PASS lanes='+str(len(self.parts)*self.size),flush=True)
         except BaseException as exc:
             self.stop(exc)
             raise
