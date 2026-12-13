@@ -2868,3 +2868,103 @@ def read_wp2_control(record,row,lane,tick,expected_start,model,limits,metadata,*
         physical=physical,solver_reports=reports,logical_solve_records=len(reports),
         logical_attempts=sum(x['attempts'] for x in reports),logical_positive_trials=sum(x['positive_trials'] for x in reports),
         actual_dispatch_proven=False,scientific_acceptance=False,runtime_authorized=False,production_authorized=False)
+
+
+
+def read_wp4_cpu_admission(root,out,source,tree,argv,reports):
+    """Independent CPU monitor/receipt reader, not a runtime seal or grant.
+
+    Reopen both children only after process-group quiescence. The existing
+    GPU monitor reader has a different sample schema; reuse the bounded
+    regular-file reader and canonical packet format, not its GPU policy.
+    """
+    import json,math,re
+    from pathlib import Path
+    from .lf1_p1_transaction import _stop_log_bytes,gradient_test_inventory
+    from .lf1_r4_diagnostic_binding import canon,sha
+    from . import native_qualification as nq
+    out=Path(out).absolute()
+    need(out==out.resolve() and out.is_dir() and not out.is_relative_to(Path(root).resolve()),
+         'WP4 independent CPU evidence root')
+    need(set(argv)==set(reports)=={'static','abstract'},'WP4 CPU stage inventory')
+    logs={};monitor={}
+    for stage in ('static','abstract'):
+        folder=out/stage
+        need(folder.is_dir() and not folder.is_symlink() and
+             {p.name for p in folder.iterdir()}=={'dispatch.json','worker.log','resource.jsonl','child_result.json'},
+             'WP4 CPU monitor inventory '+stage)
+        raw={k:_stop_log_bytes(folder/k) for k in ('dispatch.json','worker.log','resource.jsonl','child_result.json')}
+        d=nq.exact_json(raw['dispatch.json'])
+        need(type(d['supervisor_pid']) is int and d['supervisor_pid']>0 and
+             raw['dispatch.json']==canon(dict(schema='LF1_HELD_CHILD_1',argv_sha256=sha(canon(argv[stage])),
+                 supervisor_pid=d['supervisor_pid'],runtime_authorized=False)),'WP4 CPU dispatch identity')
+        artifacts={k:dict(bytes=len(raw[k]),sha256=sha(raw[k])) for k in ('worker.log','resource.jsonl')}
+        resource=raw['resource.jsonl']
+        need(0<len(resource)<=16777216 and resource.endswith(b'\n') and
+             0<len(raw['worker.log'])<=16777216,'WP4 CPU monitor bounds')
+        elapsed=[];free=[]
+        for line in resource.splitlines():
+            need(0<len(line)<=65536,'WP4 CPU resource row bound')
+            row=json.loads(line)
+            need(type(row) is dict and set(row)=={'elapsed','sample'} and canon(row)==line,
+                 'WP4 CPU resource row schema')
+            t=row['elapsed'];s=row['sample']
+            need(type(t) in (int,float) and math.isfinite(t) and 0<=t<3600 and
+                 (not elapsed or t>elapsed[-1]) and type(s) is dict and
+                 set(s)=={'free_bytes','cpu_only'} and s['cpu_only'] is True and
+                 type(s['free_bytes']) is int and s['free_bytes']>=0,'WP4 CPU resource sample')
+            elapsed.append(t);free.append(s['free_bytes'])
+        need(len(elapsed)>=2,'WP4 CPU resource endpoints')
+        expected=dict(schema='LF1_HELD_CHILD_RESULT_2',status='CHILD_EXIT_ZERO',worker_rc=0,error=None,
+            samples=len(elapsed),artifacts=artifacts,group_quiescent=True,cleanup_error=None,
+            committed=False,runtime_authorized=False)
+        need(raw['child_result.json']==canon(expected) and canon(reports[stage])==canon(expected),
+             'WP4 CPU child result/evidence reconciliation')
+        logs[stage]=raw['worker.log']
+        monitor[stage]=dict(dispatch_sha256=sha(raw['dispatch.json']),child_sha256=sha(raw['child_result.json']),
+            supervisor_pid=d['supervisor_pid'],artifacts=artifacts,samples=len(elapsed),
+            min_sampled_free_bytes=min(free),first_elapsed=elapsed[0],last_elapsed=elapsed[-1])
+    need(monitor['static']['supervisor_pid']==monitor['abstract']['supervisor_pid'],
+         'WP4 CPU common supervisor identity')
+    def marker(stage,tag):
+        rows=[x[len(tag)+1:] for x in logs[stage].decode().splitlines() if x.startswith(tag+' ')]
+        need(len(rows)==1,'WP4 CPU unique marker '+tag)
+        value=nq.exact_json(rows[0].encode())
+        need(type(value) is dict and canon(value)==rows[0].encode(),'WP4 CPU marker canonical '+tag)
+        return value
+    p=marker('static','WP4_HELD_PLAN')
+    final=marker('static','WP4_HELD_STATIC_RECEIPT')
+    seed=marker('static','LF0_HISTORICAL_SEED_RECEIPT')
+    count=gradient_test_inventory(Path(root),logs['static'])
+    lines=logs['static'].decode().splitlines()
+    need(count>0 and sum(bool(re.fullmatch(r'Ran '+str(count)+r' tests? in [0-9.]+s',x))
+         for x in lines)==1 and lines.count('OK')==1,'WP4 independent CPU test inventory')
+    need(p['schema']=='LF1_WP4_HELD_PROPOSAL_2' and p['source']==source and p['tree']==tree and
+         marker('static','LF0_STATIC_ADMISSION_PASS')==dict(source_head=source,source_tree=tree,
+              contract_sha256=p['contract_sha256'],focused_count=count) and
+         final==dict(p,integrated_static_regression=True,seed_receipt_sha256=sha(canon(seed))),
+         'WP4 independent current host identity')
+    a=marker('abstract','WP4_ABSTRACT_BOUNDARY')
+    need(a['schema']=='LF1_WP4_ABSTRACT_BOUNDARY_3' and a['source']==source and a['tree']==tree and
+         a['plan_sha256']==sha(canon(p)) and a['host_log_sha256']==sha(logs['static']),
+         'WP4 independent abstract provenance')
+    for k in ('actual_policy_abstract_schema','actual_m1_abstract_schema','actual_projected_environment_binding',
+              'actual_collector_interface','observation_fp32','reward_fp32'):
+        need(a[k] is True,'WP4 independent abstract gate '+k)
+    for k in ('actual_collector_execution','rounding_values_qualified','actual_reward_qualified',
+              'dynamic_provider_authorized','final_static_admission','runtime_authorized',
+              'production_authorized','scientific_acceptance'):
+        need(a[k] is False,'WP4 independent abstract scope '+k)
+    for k in ('reset','actual_forward_calls','actual_integrations','actual_policy_draws','backward_attempts','optimizer_updates'):
+        need(type(a[k]) is int and a[k]==0,'WP4 independent zero operation '+k)
+    need(type(a['model_constructions']) is int and a['model_constructions']==1 and
+         a['observation_schema']=={'state':dict(shape=[103],dtype='float32'),
+                                   'privileged_state':dict(shape=[216],dtype='float32')},
+         'WP4 independent learner schema')
+    for k in ('final_static_admission','numerical_approved','runtime_authorized','production_authorized','scientific_acceptance'):
+        need(p[k] is False,'WP4 independent held plan '+k)
+    return dict(schema='LF1_WP4_CPU_INDEPENDENT_REVIEW_1',source=source,tree=tree,
+        plan_sha256=sha(canon(p)),host_test_count=count,abstract_sha256=sha(canon(a)),
+        monitor=monitor,cpu_boundaries_verified=True,resource_qualified=False,
+        final_static_admission=False,runtime_authorized=False,production_authorized=False,
+        scientific_acceptance=False)

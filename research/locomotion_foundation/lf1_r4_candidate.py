@@ -1698,7 +1698,7 @@ def wp4_static_plan(root,r3_archive,wp3_pass_archive,*,r15_archive=None,run_stat
         out=Path(integrated_out).absolute()
         need(out==out.resolve() and not out.is_relative_to(root),'WP4 external integrated evidence')
         out=_exclusive_directory(out)
-        reports={}
+        reports={};argv={}
         code=("from research.locomotion_foundation.lf1_r4_candidate import wp4_static_plan;"
               "import sys,json; a=sys.argv[1:]; kw=dict(r15_archive=a[3] or None);"
               "kw.update(json.loads(a[4])); wp4_static_plan(a[0],a[1],a[2],**kw)")
@@ -1711,8 +1711,9 @@ def wp4_static_plan(root,r3_archive,wp3_pass_archive,*,r15_archive=None,run_stat
                 kwargs=dict(static_log=str(out/'static'/'worker.log'),
                             static_log_identity=reports['static']['artifacts']['worker.log'],
                             abstract_out=str(_exclusive_directory(out/'model')))
+            argv[stage]=[sys.executable,'-B','-c',code,*args,b.canon(kwargs).decode()]
             child=_run_monitored_child(_exclusive_directory(out/stage),
-                [sys.executable,'-B','-c',code,*args,b.canon(kwargs).decode()],cwd=root,
+                argv[stage],cwd=root,
                 environ=dict(os.environ),sample=lambda:dict(free_bytes=shutil.disk_usage(out).free,
                     cpu_only=True),deadline_seconds=3600,interval_seconds=2,log_cap=16777216)
             reports[stage]=child
@@ -1722,8 +1723,20 @@ def wp4_static_plan(root,r3_archive,wp3_pass_archive,*,r15_archive=None,run_stat
         complete=(set(reports)=={'static','abstract'} and
                   all(x['status']=='CHILD_EXIT_ZERO' and x['worker_rc']==0
                       and x['group_quiescent'] is True and x['cleanup_error'] is None for x in reports.values()))
-        receipt=dict(schema='LF1_WP4_INTEGRATED_CPU_1',source=source,tree=tree,
-                     stages=reports,status='CPU_BOUNDARIES_COMPLETE' if complete else 'STOP',
+        review=None;error=None
+        if complete:
+            from .lf1_r4_solver_exit_witness import read_wp4_cpu_admission
+            try:
+                review=read_wp4_cpu_admission(root,out,source,tree,argv,reports)
+                need(nq.git(root,'rev-parse','HEAD').decode().strip()==source and
+                     nq.git(root,'rev-parse','HEAD^{tree}').decode().strip()==tree and
+                     not nq.git(root,'status','--porcelain','--untracked-files=no'),
+                     'WP4 integrated CPU source drift')
+            except (OSError,ValueError,KeyError,TypeError,RuntimeError) as exc:
+                error=type(exc).__name__+': '+str(exc)[:1024];complete=False
+        receipt=dict(schema='LF1_WP4_INTEGRATED_CPU_2',source=source,tree=tree,
+                     stages=reports,independent_review=review,review_error=error,
+                     status='CPU_BOUNDARIES_COMPLETE' if complete else 'STOP',
                      final_static_admission=False,runtime_authorized=False,
                      production_authorized=False,scientific_acceptance=False,retry_allowed=False)
         write_packet(out/'integrated.json',b.canon(receipt),16777216)

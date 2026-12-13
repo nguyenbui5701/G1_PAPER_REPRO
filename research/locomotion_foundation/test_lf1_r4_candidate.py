@@ -574,6 +574,70 @@ class R4CandidateTest(unittest.TestCase):
             with self.assertRaises(ValueError):read_wp2_search(p,a,g,v,b,receipt)
         self.assertEqual(jax.config.x64_enabled,original)
 
+    def test_wp4_integrated_cpu_independent_receipts(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from unittest.mock import patch
+        from .lf1_r4_diagnostic_binding import canon,sha
+        from .lf1_r4_solver_exit_witness import read_wp4_cpu_admission
+        source='a'*40;tree='b'*40
+        plan=dict(schema='LF1_WP4_HELD_PROPOSAL_2',source=source,tree=tree,contract_sha256='c'*64,
+            final_static_admission=False,numerical_approved=False,runtime_authorized=False,
+            production_authorized=False,scientific_acceptance=False)
+        seed=dict(synthetic=True)
+        def marker(tag,x):return tag.encode()+b' '+canon(x)+b'\n'
+        host=(marker('WP4_HELD_PLAN',plan)+marker('LF0_HISTORICAL_SEED_RECEIPT',seed)+
+              marker('LF0_STATIC_ADMISSION_PASS',dict(source_head=source,source_tree=tree,
+                   contract_sha256=plan['contract_sha256'],focused_count=1))+
+              marker('WP4_HELD_STATIC_RECEIPT',dict(plan,integrated_static_regression=True,
+                   seed_receipt_sha256=sha(canon(seed))))+b'Ran 1 test in 0.01s\nOK\n')
+        a=dict(schema='LF1_WP4_ABSTRACT_BOUNDARY_3',source=source,tree=tree,plan_sha256=sha(canon(plan)),
+            host_log_sha256=sha(host),model_constructions=1,
+            observation_schema={'state':dict(shape=[103],dtype='float32'),
+                'privileged_state':dict(shape=[216],dtype='float32')})
+        a.update({k:True for k in ('actual_policy_abstract_schema','actual_m1_abstract_schema',
+            'actual_projected_environment_binding','actual_collector_interface','observation_fp32','reward_fp32')})
+        a.update({k:False for k in ('actual_collector_execution','rounding_values_qualified',
+            'actual_reward_qualified','dynamic_provider_authorized','final_static_admission',
+            'runtime_authorized','production_authorized','scientific_acceptance')})
+        a.update({k:0 for k in ('reset','actual_forward_calls','actual_integrations',
+            'actual_policy_draws','backward_attempts','optimizer_updates')})
+        with TemporaryDirectory() as tmp:
+            root=Path(tmp)/'checkout';root.mkdir()
+            out=Path(tmp)/'evidence';out.mkdir()
+            argv={k:['python3',k] for k in ('static','abstract')};reports={}
+            def stage(k,log):
+                p=out/k;p.mkdir(exist_ok=True)
+                resource=b''.join(canon(dict(elapsed=t,sample=dict(free_bytes=100,cpu_only=True)))+b'\n'
+                    for t in (0.1,0.2))
+                (p/'worker.log').write_bytes(log);(p/'resource.jsonl').write_bytes(resource)
+                (p/'dispatch.json').write_bytes(canon(dict(schema='LF1_HELD_CHILD_1',
+                    argv_sha256=sha(canon(argv[k])),supervisor_pid=123,runtime_authorized=False)))
+                artifacts={n:dict(bytes=len(raw),sha256=sha(raw)) for n,raw in
+                    (('worker.log',log),('resource.jsonl',resource))}
+                reports[k]=dict(schema='LF1_HELD_CHILD_RESULT_2',status='CHILD_EXIT_ZERO',worker_rc=0,error=None,
+                    samples=2,artifacts=artifacts,group_quiescent=True,cleanup_error=None,
+                    committed=False,runtime_authorized=False)
+                (p/'child_result.json').write_bytes(canon(reports[k]))
+            stage('static',host);stage('abstract',marker('WP4_ABSTRACT_BOUNDARY',a))
+            with patch('research.locomotion_foundation.lf1_p1_transaction.gradient_test_inventory',return_value=1):
+                def review():return read_wp4_cpu_admission(root,out,source,tree,argv,reports)
+                result=review()
+                self.assertTrue(result['cpu_boundaries_verified'])
+                self.assertFalse(result['final_static_admission'] or result['runtime_authorized'])
+                # Zero exit and correctly rehashed packets are not sufficient.
+                for bad in (dict(a,actual_integrations=1),dict(a,host_log_sha256='d'*64),
+                            dict(a,actual_projected_environment_binding=False)):
+                    stage('abstract',marker('WP4_ABSTRACT_BOUNDARY',bad))
+                    with self.assertRaises(ValueError):review()
+                stage('abstract',marker('WP4_ABSTRACT_BOUNDARY',a))
+                (out/'abstract'/'worker.log').write_bytes(b'tampered')
+                with self.assertRaises(ValueError):review()
+                stage('abstract',marker('WP4_ABSTRACT_BOUNDARY',a))
+                (out/'abstract'/'dispatch.json').write_bytes(canon(dict(schema='LF1_HELD_CHILD_1',
+                    argv_sha256='e'*64,supervisor_pid=123,runtime_authorized=False)))
+                with self.assertRaises(ValueError):review()
+
     def test_wp2_pinned_solver_projection(self):
         import ast
         from importlib.metadata import distribution
