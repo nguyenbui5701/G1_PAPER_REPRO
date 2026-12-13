@@ -190,48 +190,32 @@ def reference_problem(mass, trace, witness, metadata,*,research_wide=False):
                 bilateral=rows<ne+nf,center=center,lambda_min=eig)
 
 
-def reference_eval(p,acc,*,returned=None,_vectors=None):
+def reference_eval(p,acc,*,returned=None):
     """Independent objective and optional returned dynamics boundary measurement.
 
     The optional packet preserves its actual dtype; no transport tolerance,
     native provenance or acceptance is implied by this measurement.
     """
     if type(p) is tuple:
-        # Bounded independent problems, not an assumption of shared coefficients.
-        need(_vectors is None and 1<=len(p)<=8 and isinstance(acc,np.ndarray)
+        # Preserve the original per-problem BLAS dispatch and reduction order.
+        # Stacked matmul is not bitwise portable across CPU/BLAS builds.
+        need(1<=len(p)<=8 and isinstance(acc,np.ndarray)
              and acc.shape==(len(p),35) and np.isfinite(acc).all() and
              (returned is None or (type(returned) is tuple and len(returned)==len(p))),
              'WP5 batched reference evaluation')
-        a=acc.astype(np.float64,copy=False)
-        m,j,d,fl,fr,bi,aref=(np.stack([q[k] for q in p]) for k in
-            ('m','j','d','fl','fr','bilateral','aref'))
-        x=(j@a[...,None])[...,0]-aref
-        threshold=np.divide(fl,d,out=np.zeros_like(fl),where=fr)
-        linear=fr&(np.abs(x)>=threshold);active=(bi|(x<0))&~linear
-        force=np.where(active,-d*x,0.)
-        force[linear]=-fl[linear]*np.sign(x[linear])
-        ma=(m@a[...,None])[...,0];constraint=(j.swapaxes(-2,-1)@force[...,None])[...,0]
-        # Retain the existing per-problem objective, Hessian, boundary and
-        # finite checks, including the original masked reduction order.
-        return [reference_eval(q,acc[i],returned=None if returned is None else returned[i],
-                 _vectors=tuple(z[i] for z in (x,threshold,linear,active,force,ma,constraint)))
+        return [reference_eval(q,acc[i],returned=None if returned is None else returned[i])
                 for i,q in enumerate(p)]
     a=np.asarray(acc,dtype=np.float64)
     need(a.shape==(35,) and np.isfinite(a).all(),'reference acceleration')
-    m,j,d=p['m'],p['j'],p['d'];fl=p['fl']
-    if _vectors is None:
-        x=j@a-p['aref'];fr=p['fr']
-        active=p['bilateral']|(x<0)
-        threshold=np.zeros(96,np.float64);threshold[fr]=fl[fr]/d[fr]
-        linear=fr&(np.abs(x)>=threshold)
-        active=active&~linear
-        force=np.where(active,-d*x,0.)
-        force[linear]=-fl[linear]*np.sign(x[linear])
-        ma=m@a;constraint=j.T@force
-    else:
-        x,threshold,linear,active,force,ma,constraint=_vectors
+    m,j,d=p['m'],p['j'],p['d'];x=j@a-p['aref'];fr=p['fr'];fl=p['fl']
+    active=p['bilateral']|(x<0)
+    threshold=np.zeros(96,np.float64);threshold[fr]=fl[fr]/d[fr]
+    linear=fr&(np.abs(x)>=threshold)
+    active=active&~linear
+    force=np.where(active,-d*x,0.)
+    force[linear]=-fl[linear]*np.sign(x[linear])
     penalty=.5*np.sum(d[active]*x[active]**2)+np.sum(fl[linear]*(np.abs(x[linear])-.5*threshold[linear]))
-    delta=a-p['center']
+    delta=a-p['center'];ma=m@a;constraint=j.T@force
     obj=.5*float(delta@(m@delta))+float(penalty)
     source_cost=.5*float((ma-p['fs'])@(a-p['sm']))+float(penalty)
     grad=ma-p['fs']-constraint
@@ -497,53 +481,36 @@ def reference_objective_delta(p, start, trial,*,batch=False):
     gate or a change to the historical independent Newton solver.
     """
     a=np.asarray(start,dtype=np.float64);b=np.asarray(trial,dtype=np.float64)
-    cross=type(p) is tuple
-    if cross:
+    if type(p) is tuple:
         need(batch is True and 1<=len(p)<=8 and a.shape==(len(p),35)
              and b.ndim==3 and b.shape[0]==len(p) and 1<=b.shape[1]<=6 and b.shape[2]==35
              and np.isfinite(a).all() and np.isfinite(b).all(),'WP5 cross-lane delta acceleration')
-        m,j,d,fl,fr,bi,aref,fs=(np.stack([q[k] for q in p]) for k in
-            ('m','j','d','fl','fr','bilateral','aref','fs'))
-        v=b-a[:,None,:]
-        x=((j@a[...,None])[...,0]-aref)[:,None,:]
-        dx=(j[:,None]@v[...,None])[...,0];y=x+dx
-        d=d[:,None,:];fl=fl[:,None,:];fr=fr[:,None,:];bi=bi[:,None,:]
-    else:
-        need(type(batch) is bool and a.shape==(35,) and
+        # Match the original reader's single-trial scalar and multi-trial
+        # within-attempt vectorized reductions, without a cross-problem matmul.
+        return np.stack([reference_objective_delta(q,x,y,batch=True) if len(y)>1 else
+                         np.array([reference_objective_delta(q,x,y[0])],np.float64)
+                         for q,x,y in zip(p,a,b)])
+    need(type(batch) is bool and a.shape==(35,) and
          (b.ndim==2 and 1<=len(b)<=6 and b.shape[1]==35 if batch else b.shape==(35,))
          and np.isfinite(a).all() and np.isfinite(b).all(),
-             'reference delta acceleration')
-        v=b-a
-        m,j,d,fl,fr,bi=(p[k] for k in ('m','j','d','fl','fr','bilateral'))
-        def apply(matrix):
-            return (matrix@v[...,None])[...,0] if batch else matrix@v
-        x=j@a-p['aref'];dx=apply(j);y=x+dx
+         'reference delta acceleration')
+    v=b-a
+    m,j,d,fl,fr,bi=(p[k] for k in ('m','j','d','fl','fr','bilateral'))
+    def apply(matrix):
+        return (matrix@v[...,None])[...,0] if batch else matrix@v
+    x=j@a-p['aref'];dx=apply(j);y=x+dx
     c0=np.where(bi,x,np.minimum(x,0.));c1=np.where(bi,y,np.minimum(y,0.))
     cd=np.where(bi|((x<0)&(y<0)),dx,c1-c0)
     penalty=.5*d*cd*(c1+c0)
-    if cross:
-        # Do not perform friction-only arithmetic on non-friction rows.
-        dfc=np.where(fr,d,0.);flc=np.where(fr,fl,0.)
-        th=np.divide(fl,d,out=np.zeros_like(fl),where=fr)
-        xf,yf,df=(np.where(fr,z,0.) for z in (x,y,dx))
-    else:
-        dfc,flc=d[fr],fl[fr];th=flc/dfc
-        xf,yf,df=x[fr],y[...,fr],dx[...,fr]
-    u0=np.abs(xf);u1=np.abs(yf)
+    th=fl[fr]/d[fr];u0=np.abs(x[fr]);u1=np.abs(y[...,fr])
     c0=np.minimum(u0,th);c1=np.minimum(u1,th)
-    friction_delta=.5*dfc*(c1-c0)*(c1+c0)+flc*(np.maximum(u1-th,0)-np.maximum(u0-th,0))
+    friction_delta=.5*d[fr]*(c1-c0)*(c1+c0)+fl[fr]*(np.maximum(u1-th,0)-np.maximum(u0-th,0))
     # Inside one Huber region, use dx directly: x+dx may round back to x.
+    xf,yf,df=x[fr],y[...,fr],dx[...,fr]
     quadratic=(u0<=th)&(u1<=th)
     saturated=(u0>=th)&(u1>=th)&(np.sign(xf)==np.sign(yf))
-    loss=np.where(quadratic,.5*dfc*df*(xf+yf),
-                  np.where(saturated,flc*np.sign(xf)*df,friction_delta))
-    if cross:
-        penalty=np.where(fr,loss,penalty)
-        dot=lambda x,y:(x[...,None,:]@y[...,None])[...,0,0]
-        delta=dot(v,((m@a[...,None])[...,0]-fs)[:,None,:])+dot(.5*v,(m[:,None]@v[...,None])[...,0])+np.sum(penalty,axis=-1,dtype=np.float64)
-        need(np.isfinite(delta).all(),'reference delta arithmetic')
-        return delta
-    penalty[...,fr]=loss
+    penalty[...,fr]=np.where(quadratic,.5*d[fr]*df*(xf+yf),
+                         np.where(saturated,fl[fr]*np.sign(xf)*df,friction_delta))
     if batch:
         dot=lambda x,y: (x[:,None,:]@y[...,None]).reshape(len(v))
         delta=dot(v,m@a-p['fs'])+dot(.5*v,apply(m))+np.sum(penalty,axis=-1,dtype=np.float64)
