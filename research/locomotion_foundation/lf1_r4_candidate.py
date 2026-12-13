@@ -2192,8 +2192,9 @@ def wp5_contract():
         deadline_seconds=ceilings['rollout_deadline_seconds'],gpu_used_mib_exclusive=ceilings['gpu_used_mib_exclusive'],
         sample_interval_seconds=ceilings['sample_interval_seconds'],cpu_child_seconds=3600,cpu_log_bytes=16777216,
         strict_physical_excess=0,forbidden_contacts=0,solver_cap=12,control_dt=.02,sim_dt=.002,
-        # Preaccept, finalization, captured audit and persisted transaction.
-        pre_update_physical_passes=4,post_update_physical_passes=1,
+        # Independent preaccept, three byte rechecks, independent cold replay.
+        pre_update_physical_passes=1,stored_identity_passes=3,post_update_physical_passes=1,
+        shared_reader_bytes=PACKET_CAP,
         independent_before_update=True,partial_commit=False,stop_policy='GLOBAL_STOP_NO_RETRY',
         resource_qualified=False,numerical_approved=False,runtime_authorized=False,retry_allowed=False)
 
@@ -2292,6 +2293,9 @@ def wp4_static_plan(root,r3_archive,wp3_pass_archive,*,r15_archive=None,run_stat
                      'WP4 integrated CPU source drift')
             except (OSError,ValueError,KeyError,TypeError,RuntimeError) as exc:
                 error=type(exc).__name__+': '+str(exc)[:1024];complete=False
+        if complete and wp5 and review['replay_deadline_risk']:
+            error='WP5 replay deadline or storage device risk'
+            complete=False
         receipt=dict(schema='LF1_WP5_INTEGRATED_CPU_2' if wp5 else 'LF1_WP4_INTEGRATED_CPU_2',source=source,tree=tree,
                      stages=reports,independent_review=review,review_error=error,
                      status='CPU_BOUNDARIES_COMPLETE' if complete else 'STOP',
@@ -2299,7 +2303,7 @@ def wp4_static_plan(root,r3_archive,wp3_pass_archive,*,r15_archive=None,run_stat
                      production_authorized=False,scientific_acceptance=False,retry_allowed=False)
         write_packet(out/'integrated.json',b.canon(receipt),16777216)
         print(('WP5_INTEGRATED_CPU_RECEIPT ' if wp5 else 'WP4_INTEGRATED_CPU_RECEIPT ')+b.canon(receipt).decode(),flush=True)
-        need(complete,'WP4 integrated CPU STOP; retain all evidence')
+        need(complete,('WP5' if wp5 else 'WP4')+' integrated CPU STOP; retain all evidence')
         return receipt
     need(not inventory()['reasons'],'WP4 exact installed dependencies')
     for py in sorted((root/'research'/'locomotion_foundation').glob('*.py')):
@@ -2615,7 +2619,8 @@ def wp4_static_plan(root,r3_archive,wp3_pass_archive,*,r15_archive=None,run_stat
                             packet=read_packet(folder/'packet.leaf',
                                 nq.exact_json((folder/'receipt.json').read_bytes()),4194304)
                             report['wp5_replay'].append(read_wp4_dynamic_packet(retained_root/'physical',i,
-                                packet,ops,inputs,c['limits'],evidence['setup'],adaptive=True,wp5_probe=True))
+                                packet,ops,inputs,c['limits'],evidence['setup'],adaptive=True,wp5_probe=True,
+                                probe_dir=abstract_out))
                 print('WP4_ABSTRACT_BOUNDARY '+b.canon(report).decode(),flush=True)
                 # Abstract transport schema only; actual rounding, physical
                 # reward/observation provenance and gradient remain held.
@@ -4194,6 +4199,7 @@ def wp4_native_seal(root,cpu_out,cpu_identity,r3_archive,wp3_pass_archive,r15_ar
     if wp5:
         batch=wp4_host_projection((root/'research/locomotion_foundation/native_binding.py').read_bytes(),
                                    Path(prepared['source_path']).read_bytes(),research_batch=True)
+        need(not review['replay_deadline_risk'],'WP5 resource risk blocks static seal')
         need(p['wp5_projection_sha256']=={k:b.sha(v.encode()) for k,v in batch.items()},
              'WP5 sealed batch projection')
         numerical=dict(scope=p['wp5_contract']['scope'],solver=p['search_rule'],target=p['target_rule'],

@@ -175,9 +175,14 @@ def _candidate_rollout(jax,jp,np,optax,stats,losses,network,state,audited,
     if wp5 is None:
         report=read_pre_sgd(np,path,manifest_receipt,model,limits)
     else:
-        from .lf1_r4_solver_exit_witness import wp5_reader_group
-        with wp5_reader_group():
-            report=read_pre_sgd(np,path,manifest_receipt,model,limits,research_projection=True,wp5=wp5)
+        from .lf1_r4_solver_exit_witness import _wp5_live
+        ledger=_wp5_live.get()
+        need(ledger is not None and ledger['pending'] is None and
+             len(ledger['edges'])==ROWS//wp5.size and
+             all(n==1 for _,n in ledger['edges'].values()),'WP5 captured live replay inventory')
+        report=read_pre_sgd(np,path,manifest_receipt,model,limits,research_projection=True,wp5=wp5)
+        need(all(n==2 for _,n in ledger['edges'].values()),'WP5 persisted replay inventory')
+        wp5.check_resources()
     need(report['pre_sgd_measurements_pass'] is True,'persisted pre-SGD gate')
     if wp5 is None:
         need(type(operation_events) is OperationJournal,'actual operation journal required')
@@ -235,6 +240,7 @@ def _candidate_rollout(jax,jp,np,optax,stats,losses,network,state,audited,
         weights=put('weights.leaf',dict(params=params,normalizer=normalizer))
         mb=jax.tree_util.tree_map(lambda x:x[row['indices']],data)
         key=jp.asarray(row['loss_key'])
+        if wp5 is not None:wp5.check_resources(auxiliary_only=True)
         # Charge the update attempt before backward, even if Adam never runs.
         journal.append(dict(kind='sgd_begin',rollout=local_rollout,update=i))
         (loss,(metrics,witness)),grad=grad_fn(params,normalizer,mb,key)
@@ -247,6 +253,7 @@ def _candidate_rollout(jax,jp,np,optax,stats,losses,network,state,audited,
                               behavior,gae,row['indices'],limits)
         need(replay['existing_numerical_limits_pass'],'actual minibatch numeric gate')
         w=put('witness.leaf',witness);g=put('gradient.leaf',dict(params=grad))
+        if wp5 is not None:wp5.check_resources(auxiliary_only=True)
         # Separate durable Adam invocation witness; no retry on STOP.
         adam_begin=write_packet(directory_name/'adam_begin.json',canonical(dict(update=i,gradient=g['sha256'])),MANIFEST_CAP)
         p2,o2,u=apply(params,os,grad)
@@ -1419,12 +1426,16 @@ class WP5EvidenceCapture:
             self.failed=True
             raise ValueError('WP5 lifecycle order')
 
-    def resource_report(self):
-        """Actual local bytes for this reserved namespace, no GPU estimate."""
+    @staticmethod
+    def allocation(path,exclude=()):
+        """Measure a namespace once, excluding only separately charged shards."""
         files=directories=allocated=serialized=0
         def fail(exc):raise exc
-        device=self.out.stat().st_dev
-        for root,dirs,names in os.walk(self.out,followlinks=False,onerror=fail):
+        device=path.stat().st_dev
+        for root,dirs,names in os.walk(path,followlinks=False,onerror=fail):
+            if Path(root)==path:
+                need(set(exclude)<=set(dirs),'WP5 missing allocation root')
+                dirs[:]=[d for d in dirs if d not in exclude]
             for p in [Path(root)]+[Path(root)/n for n in names]:
                 st=p.lstat()
                 need(st.st_dev==device and
@@ -1434,6 +1445,10 @@ class WP5EvidenceCapture:
                 if stat.S_ISDIR(st.st_mode):directories+=1
                 else:files+=1;serialized+=st.st_size
             need(all(not (Path(root)/n).is_symlink() for n in dirs),'WP5 directory inventory')
+        return files,directories,allocated,serialized
+
+    def resource_report(self):
+        files,directories,allocated,serialized=self.allocation(self.out)
         v=os.statvfs(self.out)
         return dict(logical_leaf_bytes=self.logical_bytes,stored_leaf_bytes=self.stored_bytes,
                     charged_serialized_bytes=self.used,serialized_bytes=serialized,allocated_bytes=allocated,
@@ -1514,7 +1529,7 @@ class WP5EvidenceCapture:
 
 
 class WP5Rollout:
-    """Single-use, lockstep host coordinator. No optimizer or authority.
+    """Single-use, lockstep host coordinator. No dispatch authority.
 
     One actor call per tick over all lanes. Bound individual M1 packets and
     keep the wide carry on host between dispatches. No shard draws a policy.
@@ -1566,6 +1581,7 @@ class WP5Rollout:
         try:
             for i,(sink,init,_) in enumerate(self.parts):
                 self.current=(i,-1)
+                self.check_deadline()
                 initial.append(self.jax.device_get(init(key,evidence=sink)))
             carry=self._join(initial,0)
             self.check_resources()
@@ -1597,6 +1613,7 @@ class WP5Rollout:
             rows=[]
             for i,(sink,_,step) in enumerate(self.parts):
                 self.current=(i,tick)
+                self.check_deadline()
                 sl=slice(i*self.size,(i+1)*self.size)
                 take=lambda tree:jax.tree_util.tree_map(lambda x:x[sl],tree)
                 def sampled(obs,k):
@@ -1628,12 +1645,26 @@ class WP5Rollout:
         return dict(totals,phase=self.phase,within_budget=all(x['within_budget'] for x in rows),free_bytes=min(x['free_bytes'] for x in rows),
                     reserve_bytes=rows[0]['reserve_bytes'],resource_qualified=False,runtime_authorized=False)
 
-    def check_resources(self):
-        """Reconcile actual filesystem blocks after initialization and each global tick."""
+    def check_deadline(self):
         if self.parts[0][0].external:
             import time
             need(time.monotonic()<self.deadline,'WP5 rollout deadline STOP')
-            need(self.resource_report()['within_budget'],'WP5 physical shard allocation STOP')
+
+    def check_resources(self,*,auxiliary_only=False):
+        """Keep room for STOP. Shards are immutable during optimizer work."""
+        if self.parts[0][0].external:
+            from .lf1_r4_candidate import wp5_contract
+            budget=wp5_contract()
+            self.check_deadline()
+            if not auxiliary_only:
+                need(self.resource_report()['within_budget'],'WP5 physical shard allocation STOP')
+            root=self.parts[0][0].out.parent
+            _,_,allocated,serialized=WP5EvidenceCapture.allocation(root,{s.out.name for s,_,_ in self.parts})
+            fs=os.statvfs(root)
+            need(max(allocated,serialized)+budget['stop_bytes']<=budget['auxiliary_bytes'] and
+                 fs.f_bavail*fs.f_frsize>=budget['reserve_bytes']+budget['stop_bytes'],
+                 'WP5 auxiliary allocation STOP')
+            self.check_deadline()
 
     def stop(self,exc):
         """Best effort immediately on failure. A killed worker needs cold replay."""
@@ -1684,14 +1715,15 @@ class WP5Rollout:
         """Use for initial write_state before collection and for both later edges."""
         return dict(state,environment=self.boundary_index(end,state['environment']))
 
-    def audit(self,api,state,path):
+    def audit(self,api,state,path,*,journal=None):
         """Connect the same candidate policy, actual capture and transaction inputs."""
         from .lf1_p1 import PreSGDCapture
         from .lf1_p1_learner import make_production_audit
+        if journal is not None:require_production_authority()
         need(self.phase=='ready' and state['rollouts']==0,'WP5 fresh audit only')
         from .lf1_r4_solver_exit_witness import wp5_reader_group
         try:
-            with wp5_reader_group():
+            with wp5_reader_group(live=True):
                 _,audit,network=make_production_audit(self.jax,self.jp,api['optax'],api['networks'],
                     api['losses'],api['stats'],api['specs'],return_network=True,wp5=True)
                 capture=PreSGDCapture(path,self.jax,self.np,self.inputs['model'],self.limits,
@@ -1711,7 +1743,45 @@ class WP5Rollout:
                 after=pack(self.jax,self.np,self.boundary(collected,True),CAP)
                 bind_pre_sgd_fullstate(self.np,before,after,get('weights.leaf'),get('start.leaf'),
                                        get('end.leaf'),rollout=0)
-                return result,network,receipt
+                if journal is None:return result,network,receipt
+                return _candidate_rollout(self.jax,self.jp,self.np,api['optax'],api['stats'],
+                    api['losses'],network,state,result,root=path.parent,rollout_path=path,
+                    manifest_receipt=receipt,model=self.inputs['model'],limits=self.limits,
+                    journal=journal,local_rollout=0,wp5=self)
+        except BaseException as exc:
+            self.stop(exc)
+            raise
+
+    def transaction(self,api,state,header):
+        """Held single fresh rollout. Reopen the journal and independently
+        replay the candidate outside the live reader group before returning.
+        """
+        require_production_authority()
+        from .lf1_p0 import JournalWriter,read_journal
+        sink=self.parts[0][0]
+        need(self.phase=='ready' and sink.external and header['block']==1 and
+             header['contract']==self.plan,'WP5 fresh transaction scope')
+        root=directory(sink.out.parent)
+        try:
+            self.check_resources()
+            states=_exclusive_directory(root/'states')
+            initial=write_state(states/'boundary_00.leaf',self.jax,self.np,self.boundary(state,False),0)
+            need(header['initial']==initial['sha256'],'WP5 initial snapshot identity')
+            journal=JournalWriter(root/'journal.jsonl',header)
+            try:
+                journal.append(dict(kind='collect_begin',rollout=0,before=header['initial']))
+                candidate,result=self.audit(api,state,root/'rollout_00',journal=journal)
+            finally:journal.close()
+            self.check_resources()
+            records=read_journal(journal.path)
+            need(records==journal.records,'WP5 persisted journal drift')
+            chain={'boundary_00.leaf':initial,'collected_00.leaf':result['collected'],
+                   'boundary_01.leaf':result['candidate']}
+            review=read_transaction(self.jax,self.np,root,0,header,records,result['transaction'],
+                                    chain,self.inputs['model'],self.limits,wp5=self)
+            self.check_resources()
+            self.phase='reviewed'
+            return candidate,dict(result,independent_review=review,committed=False)
         except BaseException as exc:
             self.stop(exc)
             raise
@@ -1724,6 +1794,7 @@ class WP5Rollout:
         from types import SimpleNamespace
         np=self.np
         need(self.phase=='collected' and 0<=tick<UNROLL,'WP5 complete physical collection required')
+        self.check_deadline()
         for i,(sink,_,_) in enumerate(self.parts):
             sl=slice(i*self.size,(i+1)*self.size)
             need(not sink.failed and sink.pending is None,'WP5 failed physical capture')

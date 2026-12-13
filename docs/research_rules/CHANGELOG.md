@@ -2263,3 +2263,8 @@ Extended the existing WP5 projection, physical reader and learner transaction in
 
 Foundation-first v2.4.5. Parent a5a04ff6ae86ae6109b59ff7028363fd94056d7d. Engineering GO, throughput HOLD, no native dispatch, seal or grant. ZERO FIT, ZERO PPO SGD, LF1 production NO_GO.
 Extended the existing WP5 projection and CPU supervisor with sparse reset scatter, physical trace and production actor schema checks, retained parallel/scalar comparison, deadline risk and mounted-storage snapshot. Scoped CPU workers reuse read_wp2_control in lane order. Live lineage checks only the new reset group and offline transaction replay still checks the complete chain. Reuse decoded physical records. Record actual allocated and serialized bytes, add cold STOP reconstruction from durable END events and bind the rebuilt CPU seal to a separate numerical digest and two distinct Git edges. No historical grant reuse.
+
+### WP5 scalable physical replay, single-rollout transaction and monitored admission — 2026-12-13 ICT
+
+IARL v2.4.5 active. Parent 2c6f08fd09a85d16974fae5c2d9c206d58752a5a. Engineering GO. Replay deadline HOLD. ZERO FIT, ZERO PPO SGD, LF1 production NO_GO. No seal, grant, native command or retry.
+Consolidated WP5 live physical evidence review, ordered shared-buffer CPU replay, exact viability checks and held single-rollout journal integration. Added optimizer STOP accounting and end-to-end packet I/O risk screening to the existing CPU path. Source and focused checks only. No new Python file, marker, solver, reward, tolerance or resource limit change.

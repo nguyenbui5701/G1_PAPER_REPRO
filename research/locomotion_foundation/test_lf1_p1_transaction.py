@@ -173,6 +173,24 @@ class LF1TransactionTest(unittest.TestCase):
             self.assertEqual(bad['issues'],['shard_000/control_00.operations'])
             self.assertFalse(bad['runtime_authorized'])
 
+            from .lf1_p0 import JournalWriter,header
+            h=header(1,'1'*64,'2'*64,'3'*40,plan,'4'*64)
+            writer=JournalWriter(slot/'journal.jsonl',h)
+            writer.append(dict(kind='collect_begin',rollout=0,before=h['initial']))
+            writer.append(dict(kind='pre_sgd',rollout=0,controls=t.ROWS,behavior_packet=plan,
+                               physical_packet=plan,gae_packet=plan))
+            writer.append(dict(kind='sgd_begin',rollout=0,update=0))
+            writer.close()
+            review=read_wp5_stop(slot,plan)
+            self.assertEqual(review['training_prefix']['attempted_updates'],1)
+            self.assertEqual(review['training_prefix']['completed_updates'],0)
+            self.assertIn('physical/collection mismatch',review['issues'])
+            writer.path.write_bytes(writer.path.read_bytes()[:-1])
+            review=read_wp5_stop(slot,plan)
+            self.assertIsNone(review['training_prefix'])
+            self.assertEqual(review['charged_optimizer_cap'],40)
+            self.assertIn('journal.jsonl',review['issues'])
+
     def test_wp5_incremental_empty_reset_never_certifies_root(self):
         import jax,tempfile
         from pathlib import Path
@@ -315,6 +333,93 @@ class LF1TransactionTest(unittest.TestCase):
                 with self.assertRaises(ValueError):read({})
                 w('terminal',0,carry)
                 with self.assertRaises(ValueError):read()
+
+    def test_wp5_live_edge_reuse_and_cold_replay(self):
+        """Isolate reader lifecycle from solver math with a typed transport fixture."""
+        import jax,tempfile
+        from pathlib import Path
+        from collections import namedtuple
+        from unittest.mock import patch
+        from . import lf1_r4_solver_exit_witness as reader
+        from .lf1_r4_candidate import WP5_SHARD as n
+        D=namedtuple('Data',['qpos','qvel','ctrl']+['spare%d'%i for i in range(119)])
+        S=namedtuple('State','data obs info metrics reward done')
+        T=namedtuple('Transition','action extras')
+        z=np.zeros(n,np.float32)
+        q=np.zeros((n,36),np.float32);v=q[:,:35];u=q[:,:29]
+        data=D(q,v,u,*([z]*119))
+        state=S(data,dict(state=z),dict(lf0_reward_raw=dict(x=z)),{'reward/x':z},z,z)
+        carry=dict(state=state,reset_keys=np.zeros((n,2),np.uint32),episodes=z)
+        proposal=dict.fromkeys(('requested','applied','lower','upper','correction','neutral_conflict',
+            'initial_outside','outward_risk','reach_within_joint','force_rounding_bound'),u)
+        ex=dict(lf0_target=u,lf0_applied_target=u,lf0_physical=dict(ctrl=u),
+            lf0_wp5_target=dict(proposal=proposal,start_qpos=q,start_qvel=v),
+            lf0_substeps=dict(trace=dict(x=z[:,None]),maxima=dict(x=z),positive_counts=dict(x=z.astype(np.int32))),
+            lf0_wp4_learner_boundary=dict(x=z))
+        inputs=dict(model={},identity=dict(model_copy=dict(options=dict(tolerance=1e-8))))
+        limits={'test':1}
+        def reconcile(*args,decoded_out,**kw):
+            decoded_out.update(prefix=[dict(physics=dict(input_qpos=q,input_qvel=v,physical=dict(x=z),
+                trace=dict(post_qpos=q,post_qvel=v)))],endpoint=dict(qpos=q,qvel=v,
+                trace=dict(ctrl=u),physical=dict(ctrl=u)))
+            return dict(accepted_control=True,reports=[{}]*n)
+        plan='a'*64
+        with tempfile.TemporaryDirectory() as d, patch.object(reader,'read_wp4_learner_boundary'), \
+                patch.object(reader,'read_wp5_reset_edge',return_value=dict(closed_lanes=0)), \
+                patch.object(reader,'read_wp5_reset_lineage',return_value=dict(current_group_verified=True,reset_count=0)), \
+                patch.object(reader,'reconcile_wp2_packet',side_effect=reconcile) as ref:
+            root=Path(d)
+            w=t.WP5EvidenceCapture(root,jax,np,attempt_bytes=1<<23,reserve_bytes=1,packet_cap=1<<21,compact=True)
+            w('initial_reset_post',-1,carry);w('pre',0,carry)
+            w('physical_pre',0,dict(state=data,action=u,requested=u,proposal=proposal))
+            j=w.operation_journal(0,plan,n)
+            for i in range(21):
+                kind='forward' if i%2==0 else 'euler'
+                j('BEGIN',kind,i//2,n,{})
+                j('END',kind,i//2,n,dict(attempts=n,positive_trials=n) if kind=='forward' else {})
+            w('physical_packet',0,dict(x=z))
+            def edge(**kw):
+                return reader.read_wp5_physical_edge(jax,root,0,w.receipts,None,inputs,limits,
+                    dict(layout={}),journal_plan_sha256=plan,**kw)
+            token=reader._wp5_live.set(dict(pending=None,edges={},cap=4096))
+            try:
+                edge(preaccept=True)
+                with self.assertRaises(ValueError):edge(preaccept=True)
+                w('physical_post',0,dict(raw=data,evaluated=data))
+                w('terminal',0,carry);w('post',0,carry)
+                w('transition',0,T(u,dict(state_extras=ex)))
+                limits['test']=2
+                with self.assertRaisesRegex(ValueError,'preaccepted physical identity'):edge(reset_start=1)
+                limits['test']=1
+                edge(reset_start=1)
+                # End-of-rollout sentinel is checked separately by the full reader.
+                w.receipts['transition_31.leaf']=w.receipts['transition_00.leaf']
+                edge(completed_rollout=True)
+                path=root/'physical_packet_00.leaf'
+                old=path.read_bytes();path.write_bytes(old[:-1]+bytes([old[-1]^1]))
+                with self.assertRaisesRegex(ValueError,'artifact digest'):edge(completed_rollout=True)
+                path.write_bytes(old)
+                edge(completed_rollout=True)
+                with self.assertRaises(ValueError):edge(completed_rollout=True)
+                self.assertEqual(ref.call_count,1)
+            finally:reader._wp5_live.reset(token)
+            edge(completed_rollout=True)
+            self.assertEqual(ref.call_count,2)
+
+    def test_wp5_transaction_deadline_and_authority(self):
+        from .lf1_r4_candidate import wp5_contract
+        from .lf1_r4_solver_exit_witness import wp5_replay_projection
+        contract=wp5_contract()
+        a=dict(elapsed_ns=1,write_readback_ns=1,read_ns=1,recheck_ns=1,
+               packet_bytes=20,stored_bytes=10,device='8:2')
+        def review(b):return wp5_replay_projection([a,b],contract,'8:2')
+        self.assertFalse(review(a)['replay_deadline_risk'])
+        for k in ('recheck_ns','write_readback_ns','elapsed_ns','read_ns'):
+            self.assertTrue(review(dict(a,**{k:10**9}))['replay_deadline_risk'])
+        self.assertTrue(review(dict(a,device='8:3'))['replay_deadline_risk'])
+        with self.assertRaises(ValueError):review(dict(a,elapsed_ns=True))
+        with self.assertRaisesRegex(RuntimeError,'HELD'):
+            t.WP5Rollout.transaction(None,None,None,None)
 
     def test_scoped_rollout_admission_operation_budget(self):
         import tempfile
