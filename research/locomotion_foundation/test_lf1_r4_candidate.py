@@ -13,6 +13,14 @@ class R4CandidateTest(unittest.TestCase):
     def test_wp5_live_worker_requires_distinct_claim(self):
         from . import lf1_r4_candidate as c
         from unittest.mock import patch
+        from .lf1_r4_solver_exit_witness import reconcile_wp2_packet,read_wp5_reset_packet
+        rule=c.WP5_R5_SEARCH_RULE
+        with self.assertRaisesRegex(ValueError,'held model scope'):
+            c.bind_wp2_model(None,None,None,None,research_cap=12,adaptive=True,search_rule=rule)
+        with self.assertRaisesRegex(ValueError,'independent batch scope'):
+            reconcile_wp2_packet(None,None,None,None,None,0,search_rule=rule)
+        with self.assertRaisesRegex(ValueError,'reset packet rule'):
+            read_wp5_reset_packet(None,0,None,None,None,None,None,search_rule='INVALID')
         with patch.object(c,'_WP5_ACTIVE_WORKER',None):
             with self.assertRaisesRegex(RuntimeError,'WP5 actual runtime HELD'):c.wp5_live_worker()
             with self.assertRaisesRegex(RuntimeError,'WP5 actual runtime HELD'):
