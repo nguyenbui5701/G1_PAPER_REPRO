@@ -5,6 +5,7 @@ import math
 SIZES=(103,512,256,64,58)
 ROW_BLOCK=2048
 WP5_SHARD=64  # Physical evidence stays bounded independently of the policy batch.
+WP5_R5_SEARCH_RULE='CONSTRAINT_PIECEWISE_QUADRATIC_V1'
 SCHEMA='LF1_R4_C1_CONDITIONAL_1'
 
 def need(ok,msg):
@@ -491,7 +492,7 @@ def wp2_search(jax,jp,mass,jac,aref,fs,d,fl,bilateral,friction,a,g,p,*,research_
     """
     need(type(adaptive) is bool and (not adaptive or research_wide),'WP4 adaptive search scope')
     need(search_rule is None or (type(search_rule) is str and
-         search_rule=='CONSTRAINT_PIECEWISE_QUADRATIC_V1' and research_wide and not adaptive),
+         search_rule==WP5_R5_SEARCH_RULE and research_wide and not adaptive),
          'WP5 R5 held search scope')
     valid=_wp2_input_valid(jax,jp,mass,jac,aref,fs,d,fl,bilateral,friction,a,g,p,research_wide=research_wide)
     m,j,r,f,k,l,z,grad,direction=(x.astype(jp.float64) for x in (mass,jac,aref,fs,d,fl,a,g,p))
@@ -690,7 +691,7 @@ def project_wp2_solver(raw, *, research_cap=3, research_wide=False):
     return out
 
 
-def bind_wp2_forward(solver,forward,adapter_raw,solver_raw,forward_raw,jax,jp,original_adapter,*,research_wide=False,research_cap=3,adaptive=False):
+def bind_wp2_forward(solver,forward,adapter_raw,solver_raw,forward_raw,jax,jp,original_adapter,*,research_wide=False,research_cap=3,adaptive=False,search_rule=None):
     """Private held forward factory; no import of MJX, global patch or dispatch.
     Consumer must independently bind model provenance, resources and authority.
     Scoped x64 must surround trace and execution; unsupported dtype fails closed.
@@ -709,6 +710,8 @@ def bind_wp2_forward(solver,forward,adapter_raw,solver_raw,forward_raw,jax,jp,or
     need(type(research_cap) is int and (research_cap==3 or (research_wide and research_cap==12)),
          'WP2 forward research budget')
     need(type(adaptive) is bool and (not adaptive or (research_wide and research_cap==12)),'WP4 adaptive forward scope')
+    need(search_rule is None or (search_rule==WP5_R5_SEARCH_RULE and research_wide and
+         research_cap==12 and not adaptive),'WP5 R5 held forward scope')
     dtype=jp.float64 if research_wide else jp.float32
     def context_valid(ctx):
         valid=jp.asarray(True)
@@ -728,7 +731,7 @@ def bind_wp2_forward(solver,forward,adapter_raw,solver_raw,forward_raw,jax,jp,or
                 &jp.isfinite(m.opt.tolerance)&(m.opt.tolerance>0)
                 &jp.isfinite(m.stat.meaninertia)&(m.stat.meaninertia>0))
     def search(m,d,ctx):
-        return wp2_search(jax,jp,*args(m,d,ctx),research_wide=research_wide,adaptive=adaptive)
+        return wp2_search(jax,jp,*args(m,d,ctx),research_wide=research_wide,adaptive=adaptive,search_rule=search_rule)
     scope=dict(vars(solver),need=need,wp2_linesearch=search,wp2_context_valid=context_valid,
                wp2_initial_valid=initial_valid)
     exec(compile(project_wp2_solver(solver_raw,research_cap=research_cap,research_wide=research_wide),'<WP2 held solver>','exec'),scope)
@@ -2759,7 +2762,7 @@ def wp2_prepare_carry(jax,jp,np,data,*,research_carry):
     return result
 
 
-def bind_wp2_model(api, root, inputs, r3_raw, *, research_cap=3,adaptive=False):
+def bind_wp2_model(api, root, inputs, r3_raw, *, research_cap=3,adaptive=False,search_rule=None):
     """Held binding for an already-constructed exact R15 API; no dispatch.
 
     Reuse existing model-copy, binding-record and dependency verifiers. The
@@ -2773,6 +2776,8 @@ def bind_wp2_model(api, root, inputs, r3_raw, *, research_cap=3,adaptive=False):
     from . import native_binding as nb,learning_contract as lc,model_binding as mb
     from .source_inventory import file_witness
     from .lf1_r4_solver_witness import STEPS
+    need(search_rule is None or (search_rule==WP5_R5_SEARCH_RULE and research_cap==12
+         and adaptive is False),'WP5 R5 held model scope')
     root=Path(root).resolve()
     evidence=wp2_r3_archive(r3_raw)
     old.inspect_binding(evidence['binding'],inputs)
@@ -2808,7 +2813,7 @@ def bind_wp2_model(api, root, inputs, r3_raw, *, research_cap=3,adaptive=False):
         need(int(model.opt.iterations)==12 and int(env.mjx_model.opt.iterations)==3,
              'WP2 private budget identity')
     projected=bind_wp2_forward(solver,forward,adapter.read_bytes(),Path(solver.__file__).read_bytes(),
-        Path(forward.__file__).read_bytes(),jax,jp,live,research_wide=True,research_cap=research_cap,adaptive=adaptive)
+        Path(forward.__file__).read_bytes(),jax,jp,live,research_wide=True,research_cap=research_cap,adaptive=adaptive,search_rule=search_rule)
     contact_raw,slip_raw=project_wp2_contact(Path(nb.__file__).read_bytes(),Path(lc.__file__).read_bytes())
     slip_scope=dict(vars(lc))
     exec(compile(slip_raw,'<WP2 slip>','exec'),slip_scope)
@@ -2858,7 +2863,9 @@ def bind_wp2_model(api, root, inputs, r3_raw, *, research_cap=3,adaptive=False):
         future live scope; neither the evidence sink nor plan is authority.
         """
         from .fullstate import leaf_packet
-        need(research_cap==12 and adaptive,'WP5 reset interface solver scope')
+        need(research_cap==12 and (adaptive or search_rule==WP5_R5_SEARCH_RULE),'WP5 reset interface solver scope')
+        # R5 can bind the abstract interface but cannot use the R4 grant.
+        need(search_rule is None or capture is None,'WP5 R5 reset authority HELD')
         batch=qpos.ndim==2
         prefix=qpos.shape[:-1]
         need(not batch or 1<=qpos.shape[0]<=WP5_SHARD,'WP5 reset batch size')
@@ -2966,6 +2973,7 @@ def bind_wp2_model(api, root, inputs, r3_raw, *, research_cap=3,adaptive=False):
         from .fullstate import leaf_packet
         full_control=auth['scope'] in (WP3_FULL_SCOPE,WP3_CANON_SCOPE)
         horizon=1 if auth['scope']=='MATCHED_ONE_STEP_CANONICAL_TEMPLATE_RECONSTRUCTION' else 10
+        need(search_rule is None,'WP5 R5 matched authority HELD')
         need(research_cap==12 and jax.default_backend()=='gpu','WP2 native cap12 scope')
         _gradient_cmdline(os.getpid(),_wp2_argv('wp2_native_worker',horizon=horizon,full_control=full_control))
         _gradient_cmdline(os.getppid(),_wp2_argv('wp2_native_supervise',horizon=horizon,full_control=full_control))
@@ -3060,7 +3068,7 @@ def bind_wp2_model(api, root, inputs, r3_raw, *, research_cap=3,adaptive=False):
         import os
         from .lf1_r4_solver_exit_witness import WP3_TARGET_HEX
         from .lf1_p1_transaction import wp5_learner_abstract,wp5_learner_probe
-        need(research_cap==12 and adaptive and jax.config.x64_enabled and
+        need(research_cap==12 and (adaptive or search_rule==WP5_R5_SEARCH_RULE) and jax.config.x64_enabled and
              os.environ.get('JAX_PLATFORMS')=='cpu' and os.environ.get('CUDA_VISIBLE_DEVICES')=='' and
              'LF0_NATIVE_ROLE' not in os.environ and jax.default_backend()=='cpu',
              'WP5 CPU-only abstract interface')
@@ -3208,6 +3216,7 @@ def bind_wp2_model(api, root, inputs, r3_raw, *, research_cap=3,adaptive=False):
         from .lf1_p0 import digest
         from .lf1_p1 import exact_limits
         need(research_cap==12 and digest(plan_sha256),'WP4 provider scope')
+        need(search_rule is None,'WP5 R5 live provider authority HELD')
         exact_limits(limits)
         if wp5_capture is not None:
             from .lf1_p1_transaction import WP5EvidenceCapture
@@ -3361,6 +3370,7 @@ def bind_wp2_model(api, root, inputs, r3_raw, *, research_cap=3,adaptive=False):
         bind_dynamic_environment=bind_dynamic_environment,
         reset_interface=reset_interface,wp5_abstract_interface=wp5_abstract_interface,
         research_cap=research_cap,runtime_authorized=False,scientific_acceptance=False)
+    if search_rule is not None:result['search_rule']=search_rule
     if research_cap==3:
         result.update(model=model,forward=projected,euler=forward.euler,full_m=support.full_m,
             sample=env._lf0_physical_sample,contact_sample=contact_sample)
