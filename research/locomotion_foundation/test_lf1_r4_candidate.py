@@ -1262,6 +1262,39 @@ class R4CandidateTest(unittest.TestCase):
         self.assertNotIn("reset_closed(",projected)
         self.assertIn("WP4 fresh reset HELD",projected)
         with self.assertRaises(ValueError):wp4_host_projection(native_raw+b' ')
+        from .lf1_r4_candidate import wp4_substeps
+        from types import SimpleNamespace
+        with enable_x64():
+            from .native_binding import SUBSTEP_EXCESS_FIELDS
+            q=np.zeros(36,np.float32);q[3]=1
+            v=np.zeros(35,np.float32);u=np.full(29,.125,np.float32)
+            requested=np.full(29,.25,np.float32);initial=SimpleNamespace(qpos=q.copy(),qvel=v.copy())
+            prefix=[]
+            for _ in range(10):
+                nxt=q.copy();nxt[0]+=np.float32(.01)
+                row={k:np.zeros(29,np.float32) for k in SUBSTEP_EXCESS_FIELDS+
+                     ('requested_force','actuator_force','joint_applied_force','transmission_force')}
+                row.update(qpos=q[7:].copy(),qvel=v[6:].copy(),ctrl=u.copy(),
+                           foot_foot_contact=np.array(False),non_foot_floor_contacts=np.array(0,np.int32))
+                prefix.append(dict(physics=dict(input_qpos=q.copy(),input_qvel=v.copy(),
+                    trace=dict(ctrl=u.copy(),pre_qpos=q.copy(),pre_qvel=v.copy(),
+                               post_qpos=nxt.copy(),post_qvel=v.copy()),physical=row)))
+                q=nxt
+            views={k:SimpleNamespace(qpos=q.copy(),qvel=v.copy(),ctrl=u.copy())
+                   for k in ('raw','evaluated')}
+            packet=dict(mode=1,stage=0,forwards=11,integrations=10,prefix=prefix,failed={},
+                        endpoint=dict(qpos=q.copy(),qvel=v.copy(),trace=dict(ctrl=u.copy())))
+            summary=wp4_substeps(j,initial,requested,views,packet)
+            self.assertEqual(int(summary['count']),10)
+            np.testing.assert_array_equal(np.asarray(summary['trace']['ctrl']),np.tile(u,(10,1)))
+            import copy
+            for mutate in ('incomplete','carry','ctrl','joint_excess'):
+                bad=copy.deepcopy(packet)
+                if mutate=='incomplete':bad['integrations']=9
+                elif mutate=='carry':bad['prefix'][0]['physics']['input_qpos'][0]=1
+                elif mutate=='ctrl':bad['prefix'][4]['physics']['trace']['ctrl'][0]=.2
+                else:bad['prefix'][2]['physics']['physical']['joint_excess'][0]=.01
+                with self.assertRaises(ValueError):wp4_substeps(j,initial,requested,views,bad)
         for nr,sr in ((native_raw+b' ',slip_raw),(native_raw,slip_raw+b' ')):
             with self.assertRaises(ValueError):project_wp2_contact(nr,sr)
         with self.assertRaises(ValueError):wp2_r3_archive(b'')

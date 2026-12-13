@@ -1953,6 +1953,54 @@ def read_full_control_transition(record,control_review,sampled,terminal,transiti
     return result
 
 
+def read_wp4_learning(np,data,weights,gae,witness,metrics,limits):
+    """Independent forward learning replay for a supplied 1x2 WP4 transition.
+
+    The caller must bind persisted typed inputs and frozen weights. This
+    reader does not establish native physical, RNG, reward or gradient origin.
+    No extra numeric tolerance or new acceptance status.
+    """
+    from .lf1_p1 import exact_limits,replay_gae
+    from .lf1_p1_ppo_witness import replay_minibatch
+    from .lf1_p1_transaction import bind_loss_inputs,loss_reference
+    exact_limits(limits)
+    policy=data.extras['policy_extras'];extra=data.extras['state_extras']
+    need(set(policy)=={'raw_action','log_prob'},'WP4 policy extras')
+    behavior=dict(obs=np.asarray(data.observation['state']),raw=np.asarray(policy['raw_action']),
+                  delivered=np.asarray(policy['log_prob']),action=np.asarray(data.action))
+    bind_loss_inputs(np,data,behavior,gae,lanes=1,unroll=2)
+    for k in ('state','privileged_state'):
+        a,b=np.asarray(data.observation[k])[:,1],np.asarray(data.next_observation[k])[:,0]
+        need(a.dtype==b.dtype==np.float32 and a.shape==b.shape
+             and a.tobytes()==b.tobytes(),'WP4 next observation continuity '+k)
+    need(np.all(np.asarray(data.discount)==1) and np.all(np.asarray(extra['truncation'])==0),
+         'WP4 natural closure/reset is outside the held probe')
+    for k in ('lf0_target','lf0_applied_target'):
+        x=np.asarray(extra[k])
+        need(x.shape==(1,2,29) and x.dtype==np.float32 and np.isfinite(x).all(),
+             'WP4 distinct target inventory '+k)
+    sub=extra['lf0_substeps']
+    applied=np.asarray(extra['lf0_applied_target'])
+    ctrl=np.asarray(sub['trace']['ctrl'])
+    endctrl=np.asarray(extra['lf0_physical']['ctrl'])
+    expected=np.broadcast_to(applied[:,:,None,:],(1,2,10,29))
+    need(ctrl.dtype==endctrl.dtype==np.float32 and ctrl.shape==expected.shape
+         and endctrl.shape==applied.shape and ctrl.tobytes()==expected.tobytes()
+         and endctrl.tobytes()==applied.tobytes(),'WP4 actual applied target transport')
+    need(np.max(np.abs(np.tanh(behavior['raw'].astype(np.float64))-behavior['action']))
+         <=limits['action_abs'],'WP4 raw policy action identity')
+    gref=replay_gae(np,weights,gae,1,2,limits)
+    need(gref['pass_gate'],'WP4 independent GAE')
+    replay=replay_minibatch(np,witness,weights,behavior,gae,np.array([0],np.int32),limits,unroll=2)
+    need(replay['existing_numerical_limits_pass'],'WP4 independent loss inputs')
+    need(np.max(np.abs(witness['target_logp'].astype(np.float64)-witness['behavior_logp']))
+         <=limits['logprob_abs'],'WP4 frozen behavior/target density')
+    return dict(gae_reference=gref,loss_replay=replay,loss_reference=loss_reference(np,witness,metrics),
+        forward_existing_limits_pass=True,physical_provenance_verified=False,
+        actual_policy_rng_verified=False,reward_recomputed=False,gradient_origin_verified=False,
+        production_authorized=False,runtime_authorized=False,scientific_acceptance=False)
+
+
 def read_wp3_normalized_carry(raw,evaluated):
     """Independent finite FP32 normalization replay, scalar G1 M1 only.
 

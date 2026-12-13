@@ -1311,29 +1311,20 @@ def wp4_substeps(jp,initial,requested,views,packet):
 def wp4_pre_sgd(jax,jp,np,network,losses,state,data,key,limits):
     """Held two-control learning probe, not a production gradient certificate.
 
-    Reuse pinned loss/GAE and independent references. No optimizer call;
-    caller must separately bind actual policy sampling and physical lineage.
+    Reuse pinned loss and GAE. No optimizer call; the independent reader
+    recomputes forward arithmetic from the frozen input/weight evidence.
     """
-    from .lf1_p1 import native_gae,replay_gae,exact_limits
-    from .lf1_p1_ppo_witness import compiled_gradient,replay_minibatch
-    from .lf1_p1_transaction import bind_loss_inputs,loss_reference,pack,flat,gradient_norm_evidence
+    from .lf1_p1 import native_gae,exact_limits
+    from .lf1_p1_ppo_witness import compiled_gradient
+    from .lf1_p1_transaction import pack,flat,gradient_norm_evidence
+    from .lf1_r4_solver_exit_witness import read_wp4_learning
     exact_limits(limits)
     need(jax.config.x64_enabled and data.reward.shape==(1,2)
          and all(x.shape[:2]==(1,2) for x in jax.tree_util.tree_leaves(data)),
          'WP4 bounded learning shape')
     params=state['params'];normalizer=state['normalizer']
     before=pack(jax,np,dict(params=params,normalizer=normalizer))
-    weights=flat(np,before)
-    policy=data.extras['policy_extras']
-    behavior=dict(obs=np.asarray(data.observation['state']),raw=np.asarray(policy['raw_action']),
-                  delivered=np.asarray(policy['log_prob']),action=np.asarray(data.action))
-    gae=native_gae(jax,jp,network,losses,state,data)
-    gae=jax.tree_util.tree_map(np.asarray,gae)
-    bind_loss_inputs(np,data,behavior,gae,lanes=1,unroll=2)
-    gref=replay_gae(np,weights,gae,1,2,limits)
-    need(gref['pass_gate'],'WP4 independent GAE')
-    need(np.max(np.abs(np.tanh(behavior['raw'].astype(np.float64))-behavior['action']))
-         <=limits['action_abs'],'WP4 raw policy action identity')
+    gae=jax.tree_util.tree_map(np.asarray,native_gae(jax,jp,network,losses,state,data))
     (value,(metrics,witness)),grad=compiled_gradient(jax,losses,network)(params,normalizer,data,key)
     jax.block_until_ready((value,metrics,witness,grad))
     need(jax.tree_util.tree_structure(params)==jax.tree_util.tree_structure(grad)
@@ -1342,18 +1333,78 @@ def wp4_pre_sgd(jax,jp,np,network,losses,state,data,key,limits):
          'WP4 gradient schema')
     need(all(x.dtype==jp.float32 and bool(jp.all(jp.isfinite(x)))
              for x in jax.tree_util.tree_leaves((value,metrics,grad))), 'WP4 finite backward')
+    after=pack(jax,np,dict(params=params,normalizer=normalizer))
+    need(after==before,'WP4 frozen weights')
     w=jax.tree_util.tree_map(np.asarray,witness)
-    replay=replay_minibatch(np,w,weights,behavior,gae,np.array([0],np.int32),limits,unroll=2)
-    need(replay['existing_numerical_limits_pass'],'WP4 independent loss inputs')
-    need(np.max(np.abs(w['target_logp'].astype(np.float64)-w['behavior_logp']))
-         <=limits['logprob_abs'],'WP4 frozen behavior/target density')
-    need(pack(jax,np,dict(params=params,normalizer=normalizer))==before,'WP4 frozen weights')
-    report=loss_reference(np,w,flat(np,pack(jax,np,dict(metrics=metrics))))
+    report=read_wp4_learning(np,data,flat(np,before),gae,w,
+                             flat(np,pack(jax,np,dict(metrics=metrics))),limits)
     return dict(gae=gae,witness=w,gradient=grad,metrics=metrics,value=value,
-        gae_reference=gref,loss_replay=replay,loss_reference=report,
+        weights_before=before,weights_after=after,independent_forward=report,
         gradient_norm=gradient_norm_evidence(np,[np.asarray(x) for x in jax.tree_util.tree_leaves(grad)]),
         optimizer_updates=0,runtime_authorized=False,scientific_acceptance=False,
         actual_policy_rng_verified=False,independent_gradient_origin_verified=False)
+
+
+def wp4_static_plan(root,r3_archive,wp3_pass_archive,*,r15_archive=None):
+    """Offline prospective plan, NOT final static admission or a grant.
+
+    Reopen the exact consumed PASS using the existing independent reader and
+    compile the prospective host projections from the installed pinned source.
+    All remaining gates are explicit; no numerical or native dispatch here.
+    """
+    import os,sys
+    from pathlib import Path
+    from . import native_qualification as nq
+    from . import lf1_r4_diagnostic_binding as b,lf1_r4_diagnostic_runtime as old
+    from .lf1_p1_chain import read_packet
+    from .lf1_r4_solver_exit_witness import read_wp3_pass_archive,WP3_CANON_PASS_SHA
+    from .source_projection import prepare_native_source
+    from .lf1_p1 import exact_limits
+    root=Path(root).resolve()
+    need(Path.cwd()==root==Path(__file__).resolve().parents[2] and
+         os.environ.get('JAX_PLATFORMS')=='cpu' and os.environ.get('CUDA_VISIBLE_DEVICES')==''
+         and 'LF0_NATIVE_ROLE' not in os.environ,'WP4 fresh CPU checkout')
+    need(not any(k.split('.')[0] in {'jax','jaxlib','mujoco','mujoco_playground','brax','optax','flax'}
+                 for k in sys.modules),'WP4 pre-test import boundary')
+    source=nq.git(root,'rev-parse','HEAD').decode().strip()
+    tree=nq.git(root,'rev-parse','HEAD^{tree}').decode().strip()
+    need(nq.is_sha(source,40) and nq.is_sha(tree,40)
+         and not nq.git(root,'status','--porcelain','--untracked-files=no'),
+         'WP4 clean source identity')
+    directory=root/'research'/'locomotion_foundation'
+    b.bind_sources(directory)
+    raw=nq.git(root,'show',source+':'+nq.CONTRACT)
+    need(b.sha(raw)==old.CONTRACT_SHA,'WP4 exact frozen contract')
+    c=nq.validate_contract(nq.exact_json(raw));exact_limits(c['limits'])
+    r3_raw,evidence,extra=wp2_retained_r3(root,r3_archive)
+    inputs=b.prepare_inputs(root,r15_archive)
+    old.historical_check(inputs)
+    old.inspect_binding(evidence['binding'],inputs)
+    old.inspect_setup(evidence['setup'],inputs)
+    path=Path(wp3_pass_archive).absolute()
+    need(path==path.resolve() and not path.is_relative_to(root),'WP4 external consumed PASS archive')
+    _,_,prior=read_wp3_pass_archive(read_packet(path,dict(bytes=320373,sha256=WP3_CANON_PASS_SHA),320373),
+                    retained_root=Path.home(),inputs=inputs,limits=c['limits'],metadata=evidence['setup'])
+    extra.update(wp3_retired_markers(root,full_control=True,canonical=True,wp4=True))
+    prepared=prepare_native_source()
+    projected=wp4_host_projection((directory/'native_binding.py').read_bytes(),
+                                  Path(prepared['source_path']).read_bytes())
+    return dict(schema='LF1_WP4_HELD_PROPOSAL_1',source=source,tree=tree,contract_sha256=b.sha(raw),
+        r3_archive_sha256=b.sha(r3_raw),r15_input_receipts=inputs['receipts'],
+        prior_pass=prior,retired_markers_bound=True,
+        projection_sha256={k:b.sha(v.encode()) for k,v in projected.items()},
+        lanes=1,unroll=2,mode='M1',control_dt=.02,sim_dt=.002,solver_cap=12,
+        proposed_caps=dict(controls=2,forwards=22,integrations=20,solver_attempts=264,
+                           positive_trials=1584,policy_draws=2,backward_attempts=1,resets=0,
+                           optimizer_updates=0,committed_training_transitions=0),
+        proposed_resource_ceiling=c['resources'],frozen_limits=c['limits'],
+        remaining=['actual_source_and_pinned_suite','initial_full_state_observation_rng_lineage',
+                   'canonical_new_target_provider_and_independent_physical_reader',
+                   'actual_environment_dtype_reward_contact_parity',
+                   'independent_observation_reward_rng_and_gradient_evidence',
+                   'distinct_numerical_acceptance_and_one_use_authority'],
+        final_static_admission=False,numerical_approved=False,runtime_authorized=False,
+        production_authorized=False,scientific_acceptance=False)
 
 
 def wp2_prepare_carry(jax,jp,np,data,*,research_carry):
