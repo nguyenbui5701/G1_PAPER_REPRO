@@ -2229,8 +2229,9 @@ WP5_BOOTSTRAP_CONSUMED_SEAL='docs/research_rules/LF1_WP5_R4_BOOTSTRAP_STATIC_SEA
 WP5_BOOTSTRAP_CONSUMED_GRANT='docs/research_rules/LF1_WP5_R4_BOOTSTRAP_OWNER_ONCE.json'
 WP5_SEAL='docs/research_rules/LF1_WP5_R4_PRECISION_STATIC_SEAL.json'
 WP5_GRANT='docs/research_rules/LF1_WP5_R4_PRECISION_OWNER_ONCE.json'
-WP5_R5_FRESH_SEAL='docs/research_rules/LF1_WP5_R5_FRESH_STATIC_SEAL.json'
-WP5_R5_FRESH_GRANT='docs/research_rules/LF1_WP5_R5_FRESH_OWNER_ONCE.json'
+# Distinct prospective authority after the consumed R5 native reader STOP.
+WP5_R5_FRESH_SEAL='docs/research_rules/LF1_WP5_R5_ORACLE_STATIC_SEAL.json'
+WP5_R5_FRESH_GRANT='docs/research_rules/LF1_WP5_R5_ORACLE_OWNER_ONCE.json'
 
 
 def wp5_contract():
@@ -4003,6 +4004,29 @@ def wp3_retired_markers(root,*,full_control=False,canonical=False,wp4=False,wp5=
              account['recorded_complete_counts']==dict(lane_forwards=128,lane_integrations=0,
                  solver_attempts=1106,positive_trials=1955) and marker['phase']=='initializing' and
              marker['current']==[1,-1] and marker['retry_allowed'] is False,'WP5 R5 consumed precision STOP')
+        # Consumed fresh R5 authority: exact historical bytes, never reused.
+        for k,n,d in (
+            ('docs/research_rules/LF1_WP5_R5_FRESH_STATIC_SEAL.json',14369,
+             '202041b3097b03ccf451c020204458dde317056e878ef632684b531eb3dcda31'),
+            ('docs/research_rules/LF1_WP5_R5_FRESH_OWNER_ONCE.json',821,
+             '36900f91bb4712550235935245109ed79b9958a020f89ff1ea8a8b613baf2b1f')):
+            result[k]=read_packet(Path(root)/k,dict(bytes=n,sha256=d),65536)
+        slot=Path('/data/nguyenbui/iarl/lf1_wp5_once_e058505b40b82b912c9e255f2039fda7c44184751d223fa8198c9ee72db6b780')
+        need(slot==slot.resolve() and slot.is_dir(),'WP5 R5 consumed fresh reservation')
+        stopped=exact_json(read_packet(slot/'stop.json',dict(bytes=2339,
+            sha256='d5543081d91384864384a39574e310053b0530e35016c79bb8defd81d3c81119'),65536))
+        marker=exact_json(read_packet(slot/'wp5_stop.json',dict(bytes=237,
+            sha256='14c3f835a001f56332aea6bb80d880e3c347303d08bc992fdff00cc6051d54a3'),4096))
+        read_packet(slot/'monitor'/'worker.log',dict(bytes=23946,
+            sha256='3d70b35ead029fbd551049d73b7c7ae39cfcacf9cf93d002fac5d4925c34426f'),65536)
+        account=stopped['stop_accounting']
+        need(stopped['auth']['plan_sha256']==marker['plan_sha256']==slot.name[len('lf1_wp5_once_'):] and
+             stopped['child']['group_quiescent'] is True and stopped['retry_allowed'] is False and
+             stopped['candidate_review_complete'] is False and account['journals']==14 and
+             account['training_prefix'] is None and account['committed_optimizer_updates']==0 and
+             account['recorded_complete_counts']==dict(lane_forwards=896,lane_integrations=0,
+                 solver_attempts=5926,positive_trials=5926) and marker['phase']=='initializing' and
+             marker['current']==[13,-1] and marker['retry_allowed'] is False,'WP5 R5 consumed oracle STOP')
     return result
 
 

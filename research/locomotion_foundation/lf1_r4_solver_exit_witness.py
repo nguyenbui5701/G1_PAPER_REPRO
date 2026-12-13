@@ -768,13 +768,39 @@ def read_wp2_search(p,start,gradient,direction,result,receipt,*,research_wide=Fa
             force=np.where(p['fr'],np.clip(p['d']*y,-p['fl'],p['fl']),
                            p['d']*np.where(p['bilateral'],y,np.minimum(y,0.)))
             return linear+step*curvature+float(force@vrow)
-        need(curvature>0 and np.isfinite([deriv(0.),deriv(1.)]).all()
-             and deriv(0.)<0,'WP5 R5 independent derivative')
+        d0,d1=deriv(0.),deriv(1.)
+        need(curvature>0 and np.isfinite([curvature,d0,d1]).all(),
+             'WP5 R5 independent derivative')
         first=float(points[0,0])
         lo,hi=max(0.,first-1e-10),min(1.,first+1e-10)
         dl,dh=deriv(lo),deriv(hi)
-        need(0<first<=1 and np.isfinite([dl,dh]).all() and dl<=0
-             and (hi==1. or dh>=0),'WP5 R5 held alpha oracle disagreement')
+        need(0<first<=1 and np.isfinite([dl,dh]).all(),
+             'WP5 R5 held alpha oracle disagreement')
+        if not (d0<0 and dl<=0 and (hi==1. or dh>=0)):
+            # A near-stationary derivative can suffer sign reversal from
+            # cancellation. Re-evaluate the finite rejected predicate from
+            # original binary64 operands as exact dyadic rationals. Keep
+            # the original interval and inequalities; no tolerance waiver.
+            from fractions import Fraction
+            def exact(x):return Fraction.from_float(float(x))
+            def vector(xs):return [exact(x) for x in xs]
+            def dot(xs,ys):return sum((x*y for x,y in zip(xs,ys)),Fraction(0))
+            av,vv=vector(a),vector(v)
+            em,ej=[vector(row) for row in p['m']],[vector(row) for row in p['j']]
+            ex=[dot(row,av)-r for row,r in zip(ej,vector(p['aref']))]
+            ev=[dot(row,vv) for row in ej]
+            el=dot(vv,[dot(row,av)-f for row,f in zip(em,vector(p['fs']))])
+            ec=dot(vv,[dot(row,vv) for row in em])
+            ed,ef=vector(p['d']),vector(p['fl'])
+            def exact_deriv(step):
+                t=exact(step)
+                y=[x+t*z for x,z in zip(ex,ev)]
+                force=[min(max(k*x,-l),l) if fr else k*(x if bi else min(x,Fraction(0)))
+                       for x,k,l,fr,bi in zip(y,ed,ef,p['fr'],p['bilateral'])]
+                return el+t*ec+dot(force,ev)
+            need(ec>0 and exact_deriv(0.)<0,'WP5 R5 independent derivative')
+            need(exact_deriv(lo)<=0 and (hi==1. or exact_deriv(hi)>=0),
+                 'WP5 R5 held alpha oracle disagreement')
     for i in range(n):
         alpha,delta,slope=points[i];trial=trials[i]
         expected_alpha=2.**-i
@@ -4144,6 +4170,26 @@ def wp5_replay_projection(probes,contract,device,*,learner_probe=None,pool_timin
                 replay_deadline_risk=not matched or total+learning>=reference_budget*10**9)
 
 
+# Exact native STOP packets for the originating reader regression.
+WP5_R5_ORACLE_STOP_SLOT='/data/nguyenbui/iarl/lf1_wp5_once_e058505b40b82b912c9e255f2039fda7c44184751d223fa8198c9ee72db6b780'
+WP5_R5_ORACLE_STOP_PINS=(
+    (1742938,'bfc0a0735e837dbc52a1b45c1a0b69f15968ed0d27cca9809be720ed12c40765'),
+    (1769021,'6180d54bbcf1f295ba4c8e1f56832ec10310eb8b513552f311b6906c965d35ea'),
+    (1759368,'decd09d0f4df98c3ae2fc8c06d4d858b56998b59db80d15331a4c8b6635343ef'),
+    (1740917,'d8bb5fec915dcb35598d0e29c9c9c7dff72664991202065d3cc6bb7c380d6e3d'),
+    (1779553,'73421ecfb1d7c049eed9a7ca1d1de48795a848989b56ca2dd938149a359858e0'),
+    (1795273,'ac82f374e7c0778d9960b7f6f23ee252a6cca22ca51906be24d16156c7d1aae5'),
+    (1765693,'baf291fd77a2799f7776f09686ac6a33e53932a7c31eb07261dcea204f205d56'),
+    (1778041,'8e79901f0d7bf7dbdc6b4e6d05359cfb489664120da3cd91ab7828ba3b6c731b'),
+    (1745995,'c4936d4bbc2014ace520af4777d8cc933444cdf8dd5d7ec3e644d2230037d898'),
+    (1831276,'5f2a78045e25c7cc6ab9fcbe7f560719274ff3b4824392cfd1374bfad2e937c2'),
+    (1742619,'168a3c6b111528876c0cd6c272f3ed1ecf631c783468d17ada5b9431d3720730'),
+    (1737840,'cf043c9ca2e5e38b68aca6eea9e75b327fbc643d86ab30f3f2f5324b2e2085c7'),
+    (1762116,'c8ad8f3ab0c80b3e4f1256a716dc14240eb7fa95b674b9936cca33ff1812dfe9'),
+    (1788758,'5699a2df2178cd2da5ed24a6faf1f61c13109559cab41bab81727b661ef810ea'),
+)
+
+
 def wp5_r5_retained_reset_probe(jax,jp,limits):
     """Pinned CPU frozen-problem replay, no actual MJX forward or reset.
 
@@ -4218,8 +4264,47 @@ def wp5_r5_retained_reset_probe(jax,jp,limits):
         need(grad<tol and res<=limits['force_abs'],'WP5 R5 retained convergence STOP lane '+str(lane))
         rows.append(dict(lane=lane,attempts=attempts,positive_trials=trials,
                          scaled_gradient=grad,reference_force_residual=res))
+    # Exercise the original native reader on all retained forward packets.
+    # No native reset, integration, policy draw or optimizer step.
+    native_start=time.monotonic()
+    native_pins=[dict(bytes=n,sha256=h) for n,h in WP5_R5_ORACLE_STOP_PINS]
+    native=dict(packet_pins=native_pins,lanes=0,attempts=0,positive_trials=0,
+                max_scaled_gradient=0.,max_returned_balance=0.,max_boundary_residual=0.)
+    for shard,pin in enumerate(native_pins):
+        path=Path(WP5_R5_ORACLE_STOP_SLOT)/('shard_%03d'%shard)/'reset_packet_00.leaf'
+        side=canon(pin)
+        need(read_packet(Path(str(path)+'.receipt'),dict(bytes=len(side),
+             sha256=hashlib.sha256(side).hexdigest()),4096)==side,'WP5 R5 native retained packet receipt')
+        rec=decode_wp2_packet(read_wp5_packet(path,pin,268435456),batch=True,wp5_batch=True)
+        need(int(rec['stage'])==0 and int(rec['mode'])==1 and int(rec['forwards'])==1 and
+             int(rec['integrations'])==0 and not rec['prefix'] and not rec['failed'],
+             'WP5 R5 native retained reset chronology')
+        end=rec['endpoint']
+        need(end['mass'].shape==(64,35,35),'WP5 R5 native retained lane coverage')
+        def select(tree,lane):
+            if isinstance(tree,dict):return {k:select(x,lane) for k,x in tree.items()}
+            need(tree.shape[:1]==(64,),'WP5 R5 native retained lane axis')
+            return np.asarray(tree[lane])
+        for lane in range(64):
+            solver,mass,trace=(select(end[k],lane) for k in ('solver','mass','trace'))
+            try:
+                sr=read_wp2_solve(solver,mass,trace,research_cap=12,research_wide=True,
+                                  search_rule=WP5_R5_SEARCH_RULE)
+            except ValueError as exc:
+                raise ValueError('WP5 R5 retained native reader STOP shard %d lane %d: %s'%(shard,lane,exc)) from exc
+            need(all(sr[k] is True for k in ('measurement_valid','decision_agreement',
+                 'frozen_gradient_comparison','frozen_returned_balance_comparison')) and
+                 all(x<=limits['force_abs'] for x in sr['boundary_residual_max'].values()),
+                 'WP5 R5 native retained solver gate shard %d lane %d'%(shard,lane))
+            native['lanes']+=1;native['attempts']+=sr['attempts'];native['positive_trials']+=sr['positive_trials']
+            native['max_scaled_gradient']=max(native['max_scaled_gradient'],sr['independent_scaled_gradient'])
+            native['max_returned_balance']=max(native['max_returned_balance'],sr['returned_scaled_balance'])
+            native['max_boundary_residual']=max(native['max_boundary_residual'],max(sr['boundary_residual_max'].values()))
+    need((native['lanes'],native['attempts'],native['positive_trials'])==(896,5926,5926),
+         'WP5 R5 native retained replay accounting')
+    native['elapsed_seconds']=time.monotonic()-native_start
     return dict(search_rule=WP5_R5_SEARCH_RULE,packet_pins=list(pins),jax_version=jax.__version__,
-        rows=rows,compile_seconds=compile_seconds,execute_seconds=execute_seconds,
+        rows=rows,native_retained_reader=native,compile_seconds=compile_seconds,execute_seconds=execute_seconds,
         reader_seconds=reader_seconds,elapsed_seconds=time.monotonic()-start,
         actual_forward_calls=0,actual_integrations=0,actual_optimizer_updates=0,
         native_resource_qualified=False,runtime_authorized=False)
@@ -4378,7 +4463,14 @@ def read_wp4_cpu_admission(root,out,source,tree,argv,reports,*,wp5=False,r5_rese
                  and 0<=row['scaled_gradient']<tol and
                  0<=row['reference_force_residual']<=p['frozen_limits']['force_abs'],
                  'WP5 R5 retained lane result')
-        for v in (trace['forward_lower_seconds'],*(probe[k] for k in
+        native=probe['native_retained_reader']
+        need(native['packet_pins']==[dict(bytes=n,sha256=h) for n,h in WP5_R5_ORACLE_STOP_PINS]
+             and all(type(native[k]) is int for k in ('lanes','attempts','positive_trials'))
+             and (native['lanes'],native['attempts'],native['positive_trials'])==(896,5926,5926)
+             and 0<=native['max_scaled_gradient']<tol and 0<=native['max_returned_balance']<tol
+             and 0<=native['max_boundary_residual']<=p['frozen_limits']['force_abs'],
+             'WP5 R5 native retained numerical replay')
+        for v in (trace['forward_lower_seconds'],native['elapsed_seconds'],*(probe[k] for k in
                   ('compile_seconds','execute_seconds','reader_seconds','elapsed_seconds'))):
             need(type(v) in (int,float) and math.isfinite(v) and 0<=v<3600,'WP5 R5 CPU measured timing')
         need(storage['path']==contract['storage'] and
@@ -4390,6 +4482,7 @@ def read_wp4_cpu_admission(root,out,source,tree,argv,reports,*,wp5=False,r5_rese
             plan_sha256=sha(canon(p)),host_test_count=count,abstract_sha256=sha(canon(a)),
             monitor=monitor,retained_lanes=len(rows),retained_attempts=sum(x['attempts'] for x in rows),
             retained_positive_trials=sum(x['positive_trials'] for x in rows),lane100=rows[100],
+            native_retained_reader=native,
             cpu_boundaries_verified=True,resource_qualified=False,final_static_admission=False,
             runtime_authorized=False,production_authorized=False,scientific_acceptance=False)
         if r5_reset:return r5_review
