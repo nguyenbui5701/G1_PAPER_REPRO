@@ -757,7 +757,7 @@ def read_wp2_search(p,start,gradient,direction,result,receipt,*,research_wide=Fa
     changes=reference_objective_delta(p,a,trials[:n],batch=True) if vectorized and n>1 else None
     comparisons=[]
     if search_rule is not None and n:
-        # Independent monotone derivative bisection (not producer knots).
+        # Independent monotone derivative bracket (not producer knots).
         # The oracle alpha comparison is a proposed held-only check, not
         # a change to any frozen gradient/force/physical tolerance.
         x=p['j']@a-p['aref'];vrow=p['j']@v
@@ -770,17 +770,11 @@ def read_wp2_search(p,start,gradient,direction,result,receipt,*,research_wide=Fa
             return linear+step*curvature+float(force@vrow)
         need(curvature>0 and np.isfinite([deriv(0.),deriv(1.)]).all()
              and deriv(0.)<0,'WP5 R5 independent derivative')
-        lo,hi=0.,1.
-        if deriv(1.)<=0:oracle_alpha=1.
-        else:
-            for _ in range(64):
-                mid=(lo+hi)*.5
-                if deriv(mid)<0:lo=mid
-                else:hi=mid
-            oracle_alpha=(lo+hi)*.5
         first=float(points[0,0])
-        need(0<first<=1 and abs(first-oracle_alpha)<=1e-10,
-             'WP5 R5 held alpha oracle disagreement')
+        lo,hi=max(0.,first-1e-10),min(1.,first+1e-10)
+        dl,dh=deriv(lo),deriv(hi)
+        need(0<first<=1 and np.isfinite([dl,dh]).all() and dl<=0
+             and (hi==1. or dh>=0),'WP5 R5 held alpha oracle disagreement')
     for i in range(n):
         alpha,delta,slope=points[i];trial=trials[i]
         expected_alpha=2.**-i
@@ -811,7 +805,18 @@ def read_wp2_search(p,start,gradient,direction,result,receipt,*,research_wide=Fa
         oracle=float(changes[i]) if changes is not None else reference_objective_delta(p,a,trial)
         oracle_slope=float(g.astype(np.float64)@displacement)
         accepted=actual_moved and oracle_slope<0 and oracle<0 and oracle<=1e-4*oracle_slope
-        comparisons.append(dict(rounded_trial_match=bool(np.array_equal(expected,trial)),
+        rounded_match=bool(np.array_equal(expected,trial))
+        if search_rule is not None and not rounded_match:
+            # R5 alpha is not dyadic. Actual CPU JIT can contract multiply/add;
+            # independently reconstruct correctly rounded binary64 FMA only
+            # on differing coordinates. No ULP/absolute tolerance waiver.
+            # This two-form arithmetic identity is held pending native review.
+            from fractions import Fraction
+            step=Fraction.from_float(float(alpha))
+            rounded_match=all(float(Fraction.from_float(float(a[k]))+
+                step*Fraction.from_float(float(v[k])))==trial[k]
+                for k in np.flatnonzero(expected!=trial))
+        comparisons.append(dict(rounded_trial_match=rounded_match,
             decision_match=bool(recorded==accepted),delta_error=float(delta-oracle),slope_error=float(slope-oracle_slope)))
     need(b.tobytes()==(trials[n-1] if status==1 else a).tobytes(),'WP2 result binding')
     residual=reference_eval(p,b)['gradient']
