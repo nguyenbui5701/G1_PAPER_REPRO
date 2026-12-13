@@ -1383,6 +1383,12 @@ def wp4_host_projection(native_raw, joystick_raw=None, *, research_batch=False):
     if research_batch:
         # Keep WP4's exact default emitted source and historical digests.
         # Only this explicit held adapter replaces the scalar delivery block.
+        # No direct inherited legacy reset can enter the batch M1 route.
+        start_reset=bound.index('        def reset(self,rng,fixture_scale=None):\n')
+        end_reset=bound.index('        def step(self,state,action,*,control):\n',start_reset)
+        bound=bound[:start_reset]+(
+            '        def reset(self,rng,fixture_scale=None):\n'
+            '            raise ValueError("WP5 canonical reset provider HELD")\n\n')+bound[end_reset:]
         collector=replace_unique(collector,'(lanes,unroll)!=(1,2)',
             'not (type(lanes) is int and 1<=lanes<=16 and unroll==2)')
         begin=collector.index('            def control(initial,target):\n')
@@ -1398,16 +1404,20 @@ def wp4_host_projection(native_raw, joystick_raw=None, *, research_batch=False):
             dynamic=dict(start=dict(qpos=q.copy(),qvel=v.copy()),action=act.copy(),
                          requested=req.copy(),proposal=proposal)
             # Persist the actual batch inputs before calling the provider.
-            start=leaf_packet(jax,np,state.data,268435456)
-            evidence("physical_pre",tick,dict(state=state.data,action=action,requested=requested,
-                     proposal={k:x for k,x in proposal.items() if isinstance(x,np.ndarray)}))
-            if leaf_packet(jax,np,state.data,268435456)!=start:
-                raise ValueError("WP5 evidence input carry mutation")
+            pre=dict(state=state.data,action=action,requested=requested,
+                     proposal={k:x for k,x in proposal.items() if isinstance(x,np.ndarray)})
+            start=leaf_packet(jax,np,pre,268435456)
+            evidence("physical_pre",tick,pre)
+            if leaf_packet(jax,np,dict(state=state.data,action=action,requested=requested,
+                    proposal={k:x for k,x in proposal.items() if isinstance(x,np.ndarray)}),268435456)!=start:
+                raise ValueError("WP5 evidence input carry/target mutation")
+            read_wp4_target(np,env.lf0_model_witness,act,req,q,v,proposal,limits,research_batch=True)
             views,packet=canonical_control(state.data,requested,proposal["applied"],dynamic=dynamic)
             # Retain incomplete/STOP packets before any successor or PPO row.
             evidence("physical_packet",tick,packet)
-            if leaf_packet(jax,np,state.data,268435456)!=start:
-                raise ValueError("WP5 input carry mutation")
+            if leaf_packet(jax,np,dict(state=state.data,action=action,requested=requested,
+                    proposal={k:x for k,x in proposal.items() if isinstance(x,np.ndarray)}),268435456)!=start:
+                raise ValueError("WP5 input carry/target mutation")
             substeps=wp4_substeps(jp,state.data,requested,views,packet,research_batch=True)
             applied=jp.asarray(proposal["applied"])
             u=np.asarray(packet["endpoint"]["trace"]["ctrl"])
@@ -1538,13 +1548,29 @@ def wp4_substeps(jp,initial,requested,views,packet,*,research_batch=False):
     need(np.asarray(applied).shape==prefix+(29,) and np.asarray(applied).dtype==np.float32,
          'WP4 applied target schema')
     q,v=initial.qpos,initial.qvel
+    if research_batch:
+        from .lf1_r4_solver_exit_witness import read_wp3_normalized_carry
+        def qpos_lineage(raw,evaluated,*,endpoint=False):
+            a,b=np.asarray(raw),np.asarray(evaluated)
+            need(a.shape==b.shape==prefix+(36,) and a.dtype==b.dtype==np.float32
+                 and np.isfinite(a).all() and np.isfinite(b).all(),'WP5 qpos lineage schema')
+            for i in range(prefix[0]):
+                if endpoint:
+                    need(all(abs(float(np.linalg.norm(x[3:7].astype(np.float64)))-1.)<=1e-5
+                             for x in (a[i],b[i])),'WP5 terminal quaternion norm')
+                need(exact(a[i],b[i]) or read_wp3_normalized_carry(a[i],b[i]),
+                     'WP5 same-solve qpos lineage lane '+str(i))
     for r in rows:
         t=r['trace'];s=r['physical']
         need(exact(r['input_qpos'],q) and exact(r['input_qvel'],v),'WP4 input carry lineage')
         need(exact(t['ctrl'],applied) and exact(s['ctrl'],applied)
              and exact(s['qpos'],t['pre_qpos'][...,7:]) and exact(s['qvel'],t['pre_qvel'][...,6:]),
              'WP4 substep physical identity')
+        if research_batch:
+            qpos_lineage(q,t['pre_qpos'])
+            need(exact(v,t['pre_qvel']),'WP5 same-solve qvel lineage')
         q,v=t['post_qpos'],t['post_qvel']
+    if research_batch:qpos_lineage(q,endpoint['qpos'],endpoint=True)
     need(exact(q,views['raw'].qpos) and exact(v,views['raw'].qvel)
          and exact(endpoint['qpos'],views['evaluated'].qpos)
          and exact(endpoint['qvel'],views['evaluated'].qvel)

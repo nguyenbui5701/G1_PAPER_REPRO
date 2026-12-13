@@ -1761,6 +1761,10 @@ class R4CandidateTest(unittest.TestCase):
         self.assertNotIn('jax.vmap(env.step)',batch)
         self.assertIn('WP4 fresh reset HELD',batch)
         self.assertIn('WP4 natural closure: fresh reset HELD',batch)
+        self.assertIn('WP5 canonical reset provider HELD',batch)
+        self.assertNotIn('WP5 canonical reset provider HELD',projected)
+        self.assertIn('WP5 evidence input carry/target mutation',batch)
+        self.assertIn('WP5 input carry/target mutation',batch)
         with self.assertRaises(ValueError):wp4_host_projection(native_raw,research_batch=1)
         # Independent reader fixture: no actual G1, Actor or backward call.
         from tempfile import TemporaryDirectory
@@ -1918,6 +1922,26 @@ class R4CandidateTest(unittest.TestCase):
             bad['prefix'][2]['physics']['physical']['joint_excess'][1,0]=.01
             with self.assertRaises(ValueError):
                 wp4_substeps(j,bi,stack(requested),bv,bad,research_batch=True)
+            # Matched lane 0 remains intact; lane 1 cannot forge a solved
+            # pose/twist by changing physical and trace fields together.
+            for mutate in ('solved_pose','solved_twist','endpoint_pose','endpoint_quat'):
+                bad=copy.deepcopy(bp);bad_views=copy.deepcopy(bv)
+                if mutate=='solved_pose':
+                    p=bad['prefix'][2]['physics']
+                    p['trace']['pre_qpos'][1,7]=np.float32(.125)
+                    p['physical']['qpos'][1,0]=np.float32(.125)
+                elif mutate=='solved_twist':
+                    p=bad['prefix'][2]['physics']
+                    p['trace']['pre_qvel'][1,6]=np.float32(.125)
+                    p['physical']['qvel'][1,0]=np.float32(.125)
+                elif mutate=='endpoint_pose':
+                    bad['endpoint']['qpos'][1,7]=np.float32(.125)
+                    bad_views['evaluated'].qpos[1,7]=np.float32(.125)
+                else:
+                    bad['endpoint']['qpos'][1,3]=np.float32(2.)
+                    bad_views['evaluated'].qpos[1,3]=np.float32(2.)
+                with self.assertRaises(ValueError):
+                    wp4_substeps(j,bi,stack(requested),bad_views,bad,research_batch=True)
             for mutate in ('incomplete','carry','ctrl','joint_excess'):
                 bad=copy.deepcopy(packet)
                 if mutate=='incomplete':bad['integrations']=9
