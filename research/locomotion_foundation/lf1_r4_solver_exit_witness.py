@@ -2193,7 +2193,7 @@ def read_wp4_sampling(jax,np,network,root_key,data,rows,limits,*,activity=None,r
         runtime_authorized=False)
 
 
-def read_wp4_learner_boundary(np,evidence,obs,raw,scaled,reward,done,limits):
+def read_wp4_learner_boundary(np,evidence,obs,raw,scaled,reward,done,limits,*,research_batch=False):
     """Independent exact FP32 rounding and existing reward sum comparison.
 
     No producer helper call, no new observation error tolerance. Proves
@@ -2203,6 +2203,11 @@ def read_wp4_learner_boundary(np,evidence,obs,raw,scaled,reward,done,limits):
     from .native_binding import BINARY_RAW_REWARDS
     from .qualification_reader import replay_reward_terms
     exact_limits(limits)
+    need(type(research_batch) is bool,'WP5 independent learner boundary scope')
+    prefix=np.asarray(reward).shape if research_batch else ()
+    if research_batch:
+        from .lf1_p0 import LANES
+        need(len(prefix)==1 and 1<=prefix[0]<=LANES,'WP5 independent learner batch shape')
     need(type(limits['reward_abs']) is float and limits['reward_abs']==1e-5,
          'WP4 frozen reward tolerance')
     need(type(evidence) is dict and set(evidence)=={'observation','raw','scaled','reward','done'}
@@ -2219,22 +2224,30 @@ def read_wp4_learner_boundary(np,evidence,obs,raw,scaled,reward,done,limits):
         need(np.isfinite(expected).all() and b.tobytes()==expected.tobytes(),
              'WP4 exact learner rounding identity')
         return float(np.max(np.abs(a.astype(np.float64)-b.astype(np.float64))))
-    obs_error={k:check(evidence['observation'][k],obs[k],(n,))
+    obs_error={k:check(evidence['observation'][k],obs[k],prefix+(n,))
                for k,n in (('state',103),('privileged_state',216))}
-    raw_error={k:check(evidence['raw'][k],raw[k],(),k in BINARY_RAW_REWARDS) for k in raw}
-    scaled_error={k:check(evidence['scaled'][k],scaled[k],()) for k in scaled}
-    reward_error=check(evidence['reward'],reward,())
-    check(evidence['done'],done,(),True)
-    need(float(np.asarray(evidence['done'])) in (0.,1.) and
-         float(np.asarray(done)) in (0.,1.),'WP4 binary termination delivery')
+    raw_error={k:check(evidence['raw'][k],raw[k],prefix,k in BINARY_RAW_REWARDS) for k in raw}
+    scaled_error={k:check(evidence['scaled'][k],scaled[k],prefix) for k in scaled}
+    reward_error=check(evidence['reward'],reward,prefix)
+    check(evidence['done'],done,prefix,True)
+    need(all(np.all((z==0)|(z==1)) for z in
+             (np.asarray(evidence['done']),np.asarray(done))),'WP4 binary termination delivery')
     names=tuple(sorted(scaled))
-    report=replay_reward_terms({k:float(np.asarray(evidence['scaled'][k])) for k in names},
-                               float(np.asarray(evidence['reward'])),names,
-                               tolerance=limits['reward_abs'])
-    delivered=replay_reward_terms({k:float(np.asarray(scaled[k])) for k in names},
-                               float(np.asarray(reward)),names,tolerance=limits['reward_abs'])
-    need(report['comparison_pass'] is True and delivered['comparison_pass'] is True
-         and reward_error<=limits['reward_abs'],'WP4 frozen reward transport comparison')
+    wide_terms={k:np.asarray(evidence['scaled'][k]) for k in names}
+    delivered_terms={k:np.asarray(scaled[k]) for k in names}
+    wide_reward,delivered_reward=np.asarray(evidence['reward']),np.asarray(reward)
+    wide_max=delivered_max=0.
+    for ix in np.ndindex(prefix):
+        report=replay_reward_terms({k:float(wide_terms[k][ix]) for k in names},
+                                   float(wide_reward[ix]),names,tolerance=limits['reward_abs'])
+        delivered=replay_reward_terms({k:float(delivered_terms[k][ix]) for k in names},
+                                       float(delivered_reward[ix]),names,tolerance=limits['reward_abs'])
+        need(report['comparison_pass'] is True and delivered['comparison_pass'] is True
+             and reward_error<=limits['reward_abs'],'WP4 frozen reward transport comparison')
+        wide_max=max(wide_max,report['error']);delivered_max=max(delivered_max,delivered['error'])
+    if research_batch:
+        report=dict(rows=prefix[0],max_error=wide_max,comparison_pass=True,numerical_approved=False)
+        delivered=dict(rows=prefix[0],max_error=delivered_max,comparison_pass=True,numerical_approved=False)
     return dict(exact_rounding=True,observation_rounding_max=obs_error,
                 raw_reward_rounding_max=raw_error,scaled_reward_rounding_max=scaled_error,
                 total_reward_rounding_error=reward_error,wide_reward_sum=report,

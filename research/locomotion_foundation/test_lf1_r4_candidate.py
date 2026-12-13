@@ -1826,9 +1826,10 @@ class R4CandidateTest(unittest.TestCase):
             reward=sum(scaled.values())*.02
             done=j.array(False)
             d=wp4_learner_boundary(j,obs,raw,scaled,reward,done)
-            def review(x):
+            def review(x,*,research_batch=False):
                 return read_wp4_learner_boundary(np,x['evidence'],x['observation'],
-                            x['raw'],x['scaled'],x['reward'],x['done'],limits)
+                            x['raw'],x['scaled'],x['reward'],x['done'],limits,
+                            research_batch=research_batch)
             self.assertTrue(review(d)['exact_rounding'])
             self.assertEqual(d['evidence']['observation']['state'].dtype,j.float64)
             shape=jax.eval_shape(lambda a,b,c,d,e:wp4_learner_boundary(j,a,b,c,d,e),
@@ -1842,6 +1843,23 @@ class R4CandidateTest(unittest.TestCase):
             bad=wp4_learner_boundary(j,dict(obs,state=obs['state'].at[0].set(j.float64(1e100))),
                                      raw,scaled,reward,done)
             with self.assertRaises(ValueError):review(bad)
+            args=jax.tree_util.tree_map(lambda v:j.stack((v,v)),(obs,raw,scaled,reward,done))
+            bd=wp4_learner_boundary(j,*args,research_batch=True)
+            self.assertEqual(review(bd,research_batch=True)['wide_reward_sum']['rows'],2)
+            with self.assertRaises(ValueError):
+                review(dict(bd,reward=bd['reward'].at[1].add(.001)),research_batch=True)
+            with self.assertRaises(ValueError):
+                review(wp4_learner_boundary(j,*args[:3],args[3].at[1].add(.001),
+                           args[4],research_batch=True),research_batch=True)
+            with self.assertRaises(ValueError):
+                review(wp4_learner_boundary(j,*args[:4],j.array([0.,2.],j.float32),
+                           research_batch=True),research_batch=True)
+            with self.assertRaises(ValueError):wp4_learner_boundary(j,*args)
+            from .lf1_p0 import LANES
+            full=jax.tree_util.tree_map(lambda v:jax.ShapeDtypeStruct((LANES,)+v.shape[1:],v.dtype),args)
+            abstract=jax.eval_shape(lambda *a:wp4_learner_boundary(j,*a,research_batch=True),*full)
+            self.assertEqual(abstract['observation']['state'].shape,(LANES,103))
+            self.assertEqual(abstract['reward'].dtype,j.float32)
         from .lf1_r4_candidate import wp4_substeps
         from types import SimpleNamespace
         with enable_x64():
@@ -1868,6 +1886,20 @@ class R4CandidateTest(unittest.TestCase):
             self.assertEqual(int(summary['count']),10)
             np.testing.assert_array_equal(np.asarray(summary['trace']['ctrl']),np.tile(u,(10,1)))
             import copy
+            stack=lambda x:np.stack((x,x))
+            bi=SimpleNamespace(qpos=stack(initial.qpos),qvel=stack(initial.qvel))
+            bv={k:SimpleNamespace(qpos=stack(x.qpos),qvel=stack(x.qvel),ctrl=stack(x.ctrl))
+                for k,x in views.items()}
+            bp=dict(packet,prefix=jax.tree_util.tree_map(stack,packet['prefix']),
+                    endpoint=jax.tree_util.tree_map(stack,packet['endpoint']))
+            bs=wp4_substeps(j,bi,stack(requested),bv,bp,research_batch=True)
+            np.testing.assert_array_equal(np.asarray(bs['count']),[10,10])
+            np.testing.assert_array_equal(np.asarray(bs['trace']['ctrl']),np.stack(
+                (np.asarray(summary['trace']['ctrl']),)*2,axis=1))
+            bad=copy.deepcopy(bp)
+            bad['prefix'][2]['physics']['physical']['joint_excess'][1,0]=.01
+            with self.assertRaises(ValueError):
+                wp4_substeps(j,bi,stack(requested),bv,bad,research_batch=True)
             for mutate in ('incomplete','carry','ctrl','joint_excess'):
                 bad=copy.deepcopy(packet)
                 if mutate=='incomplete':bad['integrations']=9

@@ -998,6 +998,12 @@ class LF1TransactionTest(unittest.TestCase):
                 self.assertEqual(pilot['control_solver_attempts'],34603008)
                 self.assertEqual(pilot['control_positive_trials'],207618048)
                 self.assertEqual(pilot['naive_scalar_packet_projection_bytes'],452332093440)
+                physical=pilot['physical_summary_payload']
+                self.assertEqual(physical['per_control_f32'],1405)
+                self.assertEqual(physical['per_control_f64'],2101)
+                self.assertEqual(physical['all_rows_f64_with_split'],t.ROWS*2109)
+                self.assertTrue(physical['excludes_raw_trace_and_solver_witness'])
+                self.assertFalse(physical['independent_physical_proof'] or physical['retention_approved'])
                 self.assertIsNone(pilot['reset_solver_budget'])
                 self.assertFalse(pilot['numerical_approved'] or pilot['runtime_authorized'])
                 self.assertTrue(floor['packet_payloads_fit_individual_cap'])

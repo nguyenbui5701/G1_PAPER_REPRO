@@ -1345,6 +1345,14 @@ def production_evidence_floor(free_bytes):
     per_rollout=behavior+logits+gae+UPDATES*per_update
     block=ROLLOUTS*per_rollout
     resources=budget(1)['resources']
+    # Existing LF0 summary payload only (six 29D maxima/count vectors,
+    # count, finite, two legacy contact counts). Preserve source precision;
+    # optional split contact attribution adds two more int32 counters.
+    from .native_binding import SUBSTEP_EXCESS_FIELDS
+    axes=len(SUBSTEP_EXCESS_FIELDS)*29
+    need(axes==174,'WP5 physical summary inventory')
+    summary_f32=axes*(4+4)+4+1+2*4
+    summary_f64=axes*(8+4)+4+1+2*4
     return dict(parameters=parameters,behavior_bytes=behavior,logits_bytes=logits,
                 gae_bytes=gae,update_bytes=per_update,rollout_bytes=per_rollout,
                 block_bytes=block,free_bytes=free_bytes,
@@ -1354,6 +1362,12 @@ def production_evidence_floor(free_bytes):
                     control_forwards=11*ROWS,control_integrations=10*ROWS,
                     control_solver_attempts=11*12*ROWS,control_positive_trials=11*12*6*ROWS,
                     reset_solver_budget=None,minimum_dense_evidence_bytes=per_rollout,
+                    physical_summary_payload=dict(per_control_f32=summary_f32,per_control_f64=summary_f64,
+                        optional_split_contact_bytes_per_control=8,
+                        all_rows_f32=ROWS*summary_f32,all_rows_f64=ROWS*summary_f64,
+                        all_rows_f64_with_split=ROWS*(summary_f64+8),
+                        excludes_raw_trace_and_solver_witness=True,
+                        independent_physical_proof=False,retention_approved=False),
                     free_bytes_meet_dense_floor=free_bytes>=per_rollout,
                     scalar_r3_packet_bytes=1725510,
                     naive_scalar_packet_projection_bytes=1725510*ROWS,

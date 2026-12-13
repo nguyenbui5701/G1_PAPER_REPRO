@@ -1250,13 +1250,18 @@ def wp4_target(np,model,action,requested,qpos,qvel,limits,*,research_batch=False
     return project_c1(np,model,requested,q,v,q,q,archived_target=True)
 
 
-def wp4_learner_boundary(jp,obs,raw,scaled,reward,done):
+def wp4_learner_boundary(jp,obs,raw,scaled,reward,done,*,research_batch=False):
     """Explicit FP32 transport AFTER observation and reward evaluation.
 
     Retain original precision values. Never narrow Data/contact evidence.
     Actual finite, rounding and reward checks belong to independent reader.
     """
     from .native_binding import BINARY_RAW_REWARDS
+    need(type(research_batch) is bool,'WP5 learner boundary scope')
+    prefix=reward.shape if research_batch else ()
+    if research_batch:
+        from .lf1_p0 import LANES
+        need(len(prefix)==1 and 1<=prefix[0]<=LANES,'WP5 learner batch shape')
     need(type(obs) is dict and set(obs)=={'state','privileged_state'}
          and type(raw) is dict and type(scaled) is dict and set(raw)==set(scaled)
          and bool(raw),'WP4 learner boundary inventory')
@@ -1264,11 +1269,11 @@ def wp4_learner_boundary(jp,obs,raw,scaled,reward,done):
         need(x.shape==shape and (x.dtype in (jp.float32,jp.float64)
              or (allow_bool and x.dtype==jp.bool_)),'WP4 learner boundary input schema')
         return x.astype(jp.float32)
-    return dict(observation={k:f32(obs[k],(n,)) for k,n in
+    return dict(observation={k:f32(obs[k],prefix+(n,)) for k,n in
                             (('state',103),('privileged_state',216))},
-        raw={k:f32(v,(),k in BINARY_RAW_REWARDS) for k,v in raw.items()},
-        scaled={k:f32(v,()) for k,v in scaled.items()},
-        reward=f32(reward,()),done=f32(done,(),True),
+        raw={k:f32(v,prefix,k in BINARY_RAW_REWARDS) for k,v in raw.items()},
+        scaled={k:f32(v,prefix) for k,v in scaled.items()},
+        reward=f32(reward,prefix),done=f32(done,prefix,True),
         evidence=dict(observation=obs,raw=raw,scaled=scaled,reward=reward,done=done))
 
 
@@ -1434,7 +1439,7 @@ def wp4_host_projection(native_raw, joystick_raw=None):
     return dict(binding=binding,joystick=source)
 
 
-def wp4_substeps(jp,initial,requested,views,packet):
+def wp4_substeps(jp,initial,requested,views,packet,*,research_batch=False):
     """Translate complete same-solve M1 rows to existing LF0 evidence schema.
 
     No forward/Euler. Transport checks are not independent solver or model
@@ -1451,19 +1456,22 @@ def wp4_substeps(jp,initial,requested,views,packet):
          and int(packet['forwards'])==11 and int(packet['integrations'])==10
          and len(packet['prefix'])==10 and not packet['failed'],'WP4 complete M1 packet')
     req=np.asarray(requested)
-    need(req.shape==(29,) and req.dtype==np.float32 and np.isfinite(req).all(),'WP4 request schema')
+    need(type(research_batch) is bool,'WP5 substeps scope')
+    if research_batch:need(req.ndim==2 and 1<=req.shape[0]<=16,'WP5 bounded substeps batch')
+    prefix=(req.shape[0],) if research_batch else ()
+    need(req.shape==prefix+(29,) and req.dtype==np.float32 and np.isfinite(req).all(),'WP4 request schema')
     need(type(views) is dict and set(views)=={'raw','evaluated'}
          and all(views[k] is not None for k in views),'WP4 terminal views')
     rows=[x['physics'] for x in packet['prefix']]
     endpoint=packet['endpoint'];applied=endpoint['trace']['ctrl']
-    need(np.asarray(applied).shape==(29,) and np.asarray(applied).dtype==np.float32,
+    need(np.asarray(applied).shape==prefix+(29,) and np.asarray(applied).dtype==np.float32,
          'WP4 applied target schema')
     q,v=initial.qpos,initial.qvel
     for r in rows:
         t=r['trace'];s=r['physical']
         need(exact(r['input_qpos'],q) and exact(r['input_qvel'],v),'WP4 input carry lineage')
         need(exact(t['ctrl'],applied) and exact(s['ctrl'],applied)
-             and exact(s['qpos'],t['pre_qpos'][7:]) and exact(s['qvel'],t['pre_qvel'][6:]),
+             and exact(s['qpos'],t['pre_qpos'][...,7:]) and exact(s['qvel'],t['pre_qvel'][...,6:]),
              'WP4 substep physical identity')
         q,v=t['post_qpos'],t['post_qvel']
     need(exact(q,views['raw'].qpos) and exact(v,views['raw'].qvel)
@@ -1479,19 +1487,30 @@ def wp4_substeps(jp,initial,requested,views,packet):
     for k in trace:
         need(all(np.asarray(x[k]).dtype==np.asarray(trace[k]).dtype for x in physical),
              'WP4 trace dtype changed '+k)
-    summary=dict(count=jp.int32(10),finite=jp.array(True),trace=trace,
+    if research_batch:
+        for k in trace:need(trace[k].shape[:2]==(10,prefix[0]),'WP5 substep trace lane coverage '+k)
+    summary=dict(count=jp.full(prefix,10,dtype=jp.int32),finite=jp.ones(prefix,dtype=jp.bool_),trace=trace,
         maxima={k:jp.max(trace[k],axis=0) for k in SUBSTEP_EXCESS_FIELDS},
         positive_counts={k:jp.sum(trace[k]>0,axis=0,dtype=jp.int32) for k in SUBSTEP_EXCESS_FIELDS},
-        foot_foot_ticks=jp.sum(trace['foot_foot_contact'],dtype=jp.int32),
-        other_contact_ticks=jp.sum(trace['non_foot_floor_contacts']>0,dtype=jp.int32))
+        foot_foot_ticks=jp.sum(trace['foot_foot_contact'],axis=0,dtype=jp.int32),
+        other_contact_ticks=jp.sum(trace['non_foot_floor_contacts']>0,axis=0,dtype=jp.int32))
     for key in ('nonfoot_floor','self_contact'):
         if key+'_count' in trace:
-            summary[key+'_ticks']=jp.sum(trace[key+'_count']>0,dtype=jp.int32)
+            summary[key+'_ticks']=jp.sum(trace[key+'_count']>0,axis=0,dtype=jp.int32)
     def lists(x):
         return {k:lists(v) for k,v in x.items()} if type(x) is dict else np.asarray(x).tolist()
-    replay_substeps(lists(summary))
+    if research_batch:
+        # Reuse the exact independent per-lane arithmetic; time axis is 0.
+        # Keep every raw row for this bounded research path. No compact-only
+        # evidence is admitted and no failed lane is discarded.
+        def lane(x,i,trace_field=False):
+            if type(x) is dict:return {k:lane(v,i,trace_field or k=='trace') for k,v in x.items()}
+            a=np.asarray(x)
+            return (a[:,i] if trace_field else a[i]).tolist()
+        for i in range(prefix[0]):replay_substeps(lane(summary,i))
+    else:replay_substeps(lists(summary))
     need(all(np.all(np.asarray(trace[k])==0) for k in SUBSTEP_EXCESS_FIELDS)
-         and int(summary['foot_foot_ticks'])==0 and int(summary['other_contact_ticks'])==0,
+         and bool(jp.all(summary['foot_foot_ticks']==0)) and bool(jp.all(summary['other_contact_ticks']==0)),
          'WP4 strict physical substeps')
     return summary
 
