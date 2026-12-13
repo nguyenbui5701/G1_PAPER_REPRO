@@ -1683,6 +1683,9 @@ class WP5Rollout:
                  for x in captures) and len({x.out for x in captures})==len(captures),'WP5 fresh shard inventory')
         self.jax,self.jp,self.np=api['jax'],api['jp'],api['np']
         self.plan=plan_sha256
+        self.search_rule=bound.get('search_rule')
+        # No R5 rollout can use the historical R4 transaction/grant.
+        need(self.search_rule is None,'WP5 R5 rollout authority HELD')
         self.inputs,self.metadata,self.limits=inputs,metadata,limits
         self.size=WP5_SHARD
         self.parts=[]
@@ -1976,7 +1979,7 @@ class WP5Rollout:
             if i==0:root=seed["['input_key']"]
             exact({'key':root},{'key':seed["['input_key']"]},'WP5 shard reset key')
             edge=read_wp5_physical_edge(self.jax,sink.out,tick,receipts,None,self.inputs,self.limits,
-                self.metadata,journal_plan_sha256=self.plan,completed_rollout=True)
+                self.metadata,journal_plan_sha256=self.plan,completed_rollout=True,search_rule=self.search_rule)
             need(edge['physical_review']['accepted_control'] is True and edge['journal_origin_verified']
                  and edge['full_Data_transport_verified'] and edge['learning_transport_verified'],
                  'WP5 pre-SGD physical replay')
