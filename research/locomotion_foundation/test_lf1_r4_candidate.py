@@ -802,7 +802,7 @@ class R4CandidateTest(unittest.TestCase):
                         return_value=dict(measurement_valid=True,decision_agreement=True,frozen_gradient_comparison=True)), \
                      patch('research.locomotion_foundation.lf1_r4_solver_exit_witness.read_wp2_physical',
                         return_value=dict(force_error_max=0.)):
-                    args=(row,4,0,start,m,{},dict(layout={}))
+                    args=(row,4,0,start,m,dict(reset_quat_error=1e-5),dict(layout={}))
                     kw=dict(research_carry='M1',candidate_target=u,full_control=True)
                     result=read_wp2_control(host,*args,**kw)
                     self.assertEqual(result['full_control_prefix_replayed'],expected[3])
@@ -918,6 +918,24 @@ class R4CandidateTest(unittest.TestCase):
             for key,value in (('host_controls',2),('modes',['M1','M2']),('horizon',1),('prior_matched_grant_sha256','0'*64)):
                 invalid=dict(full_plan,**{key:value})
                 with self.assertRaises(ValueError):wp2_native_grant('b'*40,dict(full_seal,review=dict(plan=invalid,plan_sha256=sha(canon(invalid)))))
+            from .lf1_r4_candidate import WP3_CANON_SEAL,WP3_CANON_GRANT,WP3_CANON_SCOPE,WP3_CANON_TRANSPORT
+            from .lf1_r4_solver_exit_witness import WP3_FULL_STOP_SHA,WP3_FULL_STOP_GRANT,read_wp3_full_stop_archive
+            self.assertEqual(len({WP2_SEAL,WP2_GRANT,WP3_SEAL,WP3_GRANT,WP3_FULL_SEAL,WP3_FULL_GRANT,WP3_CANON_SEAL,WP3_CANON_GRANT}),8)
+            cp=wp3_plan(base_full,full_control=True,canonical=True);cp['tick']=0
+            self.assertEqual((cp['prior_full_stop_sha256'],cp['prior_full_grant_sha256']),(WP3_FULL_STOP_SHA,WP3_FULL_STOP_GRANT))
+            ca=dict(full_accept,canonical_quaternion_transport=WP3_CANON_TRANSPORT,
+                alpha_representation='EXACT_SIX_DYADIC_CONSTANTS',state_identity='RAW_CARRY_BYTE_EXACT_EVALUATED_QUATERNION_REPLAY',
+                quaternion_norm_error=1e-5,quaternion_scope='RAW_EVALUATED_AND_ALL_POST_EULER',
+                terminal_transport='RAW_AND_EVALUATED_DISTINCT_WP4_HOLD')
+            cs=dict(full_seal,schema='LF1_WP3_M1_FULL_STATIC_SEAL_2',scope=WP3_CANON_SCOPE,
+                acceptance=ca,review=dict(plan=cp,plan_sha256=sha(canon(cp))))
+            cg=wp2_native_grant('b'*40,cs)
+            self.assertEqual(cg['schema'],'LF1_WP3_M1_FULL_OWNER_ONCE_2')
+            self.assertEqual(cg['host_controls'],1)
+            self.assertFalse(cg['retry_allowed'] or cg['production_authorized'])
+            with self.assertRaises(ValueError):wp3_plan(base_full,canonical=True)
+            with self.assertRaises(ValueError):wp2_native_grant('b'*40,dict(cs,acceptance=dict(ca,canonical_quaternion_transport='allclose')))
+            with self.assertRaises(ValueError):read_wp3_full_stop_archive(b'',np.zeros(29,np.float32),retained_root='.')
             self.assertEqual(wp3_plan(base_full)['horizon'],1)
             with self.assertRaises(ValueError):wp3_plan(base_full,full_control=1)
             with self.assertRaises(ValueError):read_wp3_stop_archive(b'0'*68741)

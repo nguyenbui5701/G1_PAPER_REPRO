@@ -1151,7 +1151,150 @@ def read_wp3_m1_evidence(raw,requested,*,retained_root=None):
     return result
 
 
-def review_wp2_current_cpu(root,out,expected,prior,r3_archive,r15_archive=None,*,wp3_archive=None,wp3_m1_archive=None):
+WP3_FULL_STOP_SHA='1c1ad074eeb7fb08c11e53b888124032229d8807d7c2f625d6d770c5ba92c9fe'
+WP3_FULL_STOP_GRANT='c8cbc964d5261db0f72bc469ba2083b0184ad6409129554847965889533efdec'
+
+
+def read_wp3_full_stop_archive(raw,requested,*,retained_root):
+    """Exact consumed 8 ms archive, independent numerical replay, no dispatch.
+
+    Historical alpha deviations are reported, never passed to a corrected
+    acceptance gate. The old STOP and the original bytes remain immutable.
+    """
+    import io,json,zipfile
+    from pathlib import Path
+    from .lf1_p1_chain import directory,read_packet
+    sha=lambda v:hashlib.sha256(v).hexdigest()
+    canon=lambda v:json.dumps(v,sort_keys=True,separators=(',',':'),allow_nan=False).encode()
+    need(type(raw) is bytes and len(raw)==193714 and sha(raw)==WP3_FULL_STOP_SHA,'WP3 full STOP archive identity')
+    need(isinstance(requested,np.ndarray) and requested.dtype==np.float32 and requested.shape==(29,)
+         and sha(requested.tobytes())=='4eb0026a141b4eea5657885d6535e9e382b2cfef55dc4a764f86030ebb4855e1',
+         'WP3 full STOP requested target')
+    slot='lf1_wp3_m1_full_once_'+WP3_FULL_STOP_GRANT+'/'
+    outer='wp3_m1_full_native_I363oRJj/'
+    with zipfile.ZipFile(io.BytesIO(raw)) as z:
+        names=[x.filename for x in z.infolist() if not x.is_dir()]
+        need(len(set(z.namelist()))==len(z.namelist()) and len(names)==33 and z.testzip() is None
+             and {n for n in names if not n.startswith(slot)}=={outer+'receipt.txt',outer+'terminal.log'},
+             'WP3 full STOP archive inventory')
+        payload={n[len(slot):]:z.read(n) for n in names if n.startswith(slot)}
+        need(len(payload)==31,'WP3 full STOP reservation count')
+        base=directory(Path(retained_root)/slot.rstrip('/'))
+        actual=set()
+        for f in base.rglob('*'):
+            need(not f.is_symlink(),'WP3 full STOP reservation symlink')
+            if f.is_file():actual.add(f.relative_to(base).as_posix())
+            else:need(f.is_dir(),'WP3 full STOP reservation type')
+        need(actual==set(payload),'WP3 full STOP retained inventory')
+        for k,v in payload.items():
+            need(read_packet(base/k,dict(bytes=len(v),sha256=sha(v)),4194304)==v,
+                 'WP3 full STOP retained bytes '+k)
+        need(sha(z.read(outer+'terminal.log'))=='ed0bce742a821b8c5d8c54aead8163e2609e4a22c1e30bb22680e038e65c4c24',
+             'WP3 full STOP terminal identity')
+    def parse(k):
+        v=json.loads(payload[k]);need(canon(v)==payload[k],'WP3 full STOP canonical '+k);return v
+    stop=parse('stop.json');claim=parse('claim.json');worker=parse('worker_once.json')
+    auth=stop['auth'];child=stop['child'];dispatch=parse('monitor/dispatch.json')
+    need(auth==claim['auth']==worker['auth'] and auth['grant_sha256']==WP3_FULL_STOP_GRANT
+         and auth['head']=='ff1caa88d827c18c543bc5ce0357b83ad5d9e208'
+         and auth['seal_commit']=='e198acc891e11e6e68918579a627d51cbb1f7622'
+         and auth['seal_sha256']=='423c4be6fe5b7639a6ade639d872aa3c03e58cf2aac32f73d72ae922f8973794'
+         and auth['plan_sha256']=='cee632054da754476541b6fdf9a22de3233e8b5b57fa8cf9dcbc758c4e86f301'
+         and auth['production_authorized'] is False and stop['retry_allowed'] is False
+         and stop['scientific_acceptance'] is False and stop['full_control_diagnostic_complete'] is False
+         and stop['review'] is None and stop['error']=='ValueError: R4 solver witness: WP2 trial order'
+         and child==parse('monitor/child_result.json') and child['status']=='STOP' and child['worker_rc']==1
+         and child['group_quiescent'] is True and child['cleanup_error'] is None
+         and dispatch['supervisor_pid']==claim['pid'] and worker['dispatch_sha256']==sha(payload['monitor/dispatch.json'])
+         and worker['pid']!=claim['pid'],'WP3 full STOP consumed disposition')
+    for k,v in child['artifacts'].items():
+        b=payload['monitor/'+k];need(v==dict(bytes=len(b),sha256=sha(b)),'WP3 full STOP monitor artifact')
+    ops=read_wp2_operations(base/'controls'/'00'/'operations',auth['plan_sha256'],0,full_control=True)
+    counts=[dict(attempts=n,positive_trials=m) for n,m in ((6,7),(4,7),(7,14),(4,9),(5,15))]
+    need(ops['pending'] is None and ops['host_forwards']==5 and ops['host_integrations']==4
+         and ops['solver_attempts']==26 and ops['positive_trials']==52
+         and ops['forward_counts']==counts and not ops['operation_sequence_complete'],'WP3 full STOP operations')
+    packet=payload['controls/00/packet.leaf']
+    need(parse('controls/00/receipt.json')==dict(bytes=809377,sha256='b654c63ce7aa256291d23c33db37382e86bd70d27c4aaba0c11e91fc30029d96')
+         and len(packet)==809377 and sha(packet)==parse('controls/00/receipt.json')['sha256'],'WP3 full STOP packet')
+    record=decode_wp2_packet(packet)
+    need(tuple(int(record[k]) for k in ('mode','stage','forwards','integrations'))==(1,1,5,4)
+         and len(record['prefix'])==4 and not record['endpoint'],'WP3 full STOP chronology')
+    model=parse('binding.json')['model']
+    need(sha(canon(model))=='46f0aebcbfd981fa7e0459f7858467bb900825c9a99e20cbf2b3a02031386956','WP3 full STOP model')
+    data={};solver={}
+    for key,bits in record['failed'].items():
+        path,_,typestr=key.partition('|');dt=np.dtype(typestr)
+        value=bits.view(dt) if dt.kind=='f' else bits
+        if path.startswith("['data']."):
+            data[path[len("['data']."):]]=value
+        elif path.startswith("['solver']"):
+            node=ast.parse('root'+path,mode='eval').body;keys=[]
+            while isinstance(node,ast.Subscript):
+                need(isinstance(node.slice,ast.Constant) and type(node.slice.value) is str,'WP3 full STOP solver path')
+                keys.append(node.slice.value);node=node.value
+            keys.reverse();need(keys[0]=='solver' and len(keys)>=3,'WP3 full STOP solver path scope')
+            dst=solver
+            for k in keys[1:-1]:dst=dst.setdefault(k,{})
+            need(keys[-1] not in dst,'WP3 full STOP solver duplicate');dst[keys[-1]]=value
+        else:raise ValueError('WP3 full STOP unexpected failure leaf')
+    prev=record['prefix'][0]['physics'];q=prev['input_qpos'];v=prev['input_qvel']
+    reports=[];dt=float(np.float32(.002))
+    for i in range(5):
+        if i<4:
+            item=record['prefix'][i];p=item['physics'];trace=p['trace'];s=item['solver'];mass=p['mass']
+            need(p['input_qpos'].tobytes()==q.tobytes()==trace['pre_qpos'].tobytes()
+                 and p['input_qvel'].tobytes()==v.tobytes()==trace['pre_qvel'].tobytes(),'WP3 full STOP prefix state')
+        else:
+            trace=data;s=solver;mass=data['qM']
+            need(data['qvel'].tobytes()==v.tobytes() and q.tobytes()!=data['qpos'].tobytes()
+                 and read_wp3_normalized_carry(q,data['qpos']),'WP3 full STOP observed normalization')
+        need(sha(trace['ctrl'].tobytes())==WP3_TARGET_SHA,'WP3 full STOP target')
+        ex=s['exit'];h=s['history']['history'];n=int(s['history']['attempts'])
+        need(n==counts[i]['attempts'] and int(s['history']['termination'])==1
+             and float(ex['tolerance'])==float(np.float32(1e-8)),'WP3 full STOP solver state')
+        problem=reference_problem(mass,trace,ex,s['metadata'],research_wide=True)
+        ev=reference_eval(problem,trace['qacc'],returned={k:trace[k] for k in ('efc_force','qfrc_constraint')})
+        scale=float(np.float32(ex['meaninertia'])*np.float32(35))
+        grad=float(np.linalg.norm(ev['gradient']))/scale;balance=float(np.linalg.norm(ev['boundary']['returned_balance']))/scale
+        need(grad<float(ex['tolerance']) and balance<float(ex['tolerance']),'WP3 full STOP numerical residual')
+        trials=bad=0
+        for k in range(n):
+            start=h['start'][k];g=h['grad'][k];direction=h['direction'][k];count=int(h['count'][k])
+            for j in range(count):
+                alpha,delta,slope=h['points'][k,j];trial=h['trials'][k,j];expected=2.**-j
+                if alpha!=expected:
+                    need(j==4 and float(alpha).hex()=='0x1.fffffffffffffp-5','WP3 full STOP unexpected alpha')
+                    bad+=1
+                need(np.array_equal(start+alpha*direction,trial),'WP3 full STOP rounded trial')
+                displacement=trial-start;actual=bool(np.any(displacement!=0))
+                oracle=reference_objective_delta(problem,start,trial);oslope=float(g@displacement)
+                accepted=actual and oslope<0 and oracle<0 and oracle<=1e-4*oslope
+                recorded=actual and slope<0 and delta<0 and delta<=1e-4*slope
+                need(accepted==recorded==(int(h['status'][k])==1 and j==count-1),'WP3 full STOP Armijo decision')
+                trials+=1
+        need(trials==counts[i]['positive_trials'] and bad==(0,0,1,1,2)[i],'WP3 full STOP trial inventory')
+        reports.append(dict(attempts=n,trials=trials,alpha_identity_failures=bad,gradient=grad,balance=balance))
+        if i<4:
+            vn=v.astype(np.float64)+dt*trace['qacc'];qn=q.astype(np.float64)
+            omega=vn[3:6];half=.5*dt*float(np.linalg.norm(omega))
+            rot=np.r_[np.cos(half),.5*dt*np.sinc(half/np.pi)*omega]
+            x=qn[3];u=qn[4:7];quat=np.r_[x*rot[0]-u@rot[1:],x*rot[1:]+rot[0]*u+np.cross(u,rot[1:])]
+            quat/=np.linalg.norm(quat)
+            expected=np.r_[qn[:3]+dt*vn[:3],quat,qn[7:]+dt*vn[6:]]
+            q=trace['post_qpos'];v=trace['post_qvel']
+            need(expected.astype(np.float32).tobytes()==q.tobytes()
+                 and vn.astype(np.float32).tobytes()==v.tobytes(),'WP3 full STOP Euler replay')
+    viability=read_one_step_viability(model,requested,data['ctrl'],data['qpos'][7:],data['qvel'][6:],data['qacc'][6:],None,research_carry='M1')
+    need(viability['applied_in_conditional_interval'] is True,'WP3 full STOP conditional next step')
+    return dict(archive_sha256=WP3_FULL_STOP_SHA,prior_grant_sha256=WP3_FULL_STOP_GRANT,
+        retained=True,retained_files=31,stage=1,prior_disposition='STOP',forward_counts=counts,
+        solver_records=5,trial_decisions=52,historical_alpha_identity_failures=4,euler_replays=4,
+        observed_normalization_replayed=True,conditional_next_step_feasible=True,
+        actual_candidate_forward_calls=0,actual_integrations=0,scientific_acceptance=False,runtime_authorized=False)
+
+
+def review_wp2_current_cpu(root,out,expected,prior,r3_archive,r15_archive=None,*,wp3_archive=None,wp3_m1_archive=None,wp3_full_archive=None):
     """Independent review of current integrated CPU directory, before seal.
     A reviewed immutable receipt identity is mandatory; no producer PASS flag
     alone, and no relabeling the previous exact CPU archive."""
@@ -1163,6 +1306,8 @@ def review_wp2_current_cpu(root,out,expected,prior,r3_archive,r15_archive=None,*
     from .lf1_r3_archive import regular
     from . import native_qualification as nq
     full_control=wp3_m1_archive is not None
+    canonical=wp3_full_archive is not None
+    need(canonical==full_control,'WP3 corrected full-control independent archive scope')
     need(not full_control or wp3_archive is not None,'WP3 M1 independent archive scope')
     root=Path(root).resolve();out=directory(Path(out))
     need(out==out.resolve() and not out.is_relative_to(root),'WP2 external current CPU evidence')
@@ -1190,6 +1335,7 @@ def review_wp2_current_cpu(root,out,expected,prior,r3_archive,r15_archive=None,*
             abstract_log_identity=integrated['static']['artifacts']['worker.log'],abstract_out=str(out/'model'))
         if wp3_archive is not None:kwargs['wp3_archive']=str(wp3_archive)
         if full_control:kwargs['wp3_m1_archive']=str(wp3_m1_archive)
+        if canonical:kwargs['wp3_full_archive']=str(wp3_full_archive)
         argv=wp2_cpu_argv(root,r3_archive,r15_archive,kwargs)
         with regular(slot/'dispatch.json') as (f,st):
             need(0<st.st_size<=4096,'WP2 current CPU dispatch bound')
@@ -1215,7 +1361,7 @@ def review_wp2_current_cpu(root,out,expected,prior,r3_archive,r15_archive=None,*
     p=one(logs['static'],'WP2_MATCHED_STATIC_PLAN')
     expected_plan=dict(prior['plan'],source=p['source'],tree=p['tree'])
     if wp3_archive is not None:
-        expected_plan=wp3_plan(expected_plan,full_control=full_control)
+        expected_plan=wp3_plan(expected_plan,full_control=full_control,canonical=canonical)
         ref=one(logs['static'],'WP3_RETAINED_REFERENCE')
         need(ref==one(logs['abstract'],'WP3_RETAINED_REFERENCE') and ref['archive_sha256']==WP3_STOP_SHA
              and ref['target_sha256']==WP3_TARGET_SHA and ref['target_hex']==WP3_TARGET_HEX
@@ -1228,17 +1374,25 @@ def review_wp2_current_cpu(root,out,expected,prior,r3_archive,r15_archive=None,*
             from .lf1_r4_candidate import wp3_retired_markers
             from . import lf1_r4_diagnostic_binding as b
             from .lf1_r4_r15_raw_research import f32_json
-            wp3_retired_markers(root,full_control=True)
+            wp3_retired_markers(root,full_control=True,canonical=canonical)
             inputs=b._historical_inputs(root,r15_archive)
             requested=f32_json(np,inputs['selected_rows'][b.ROWS.index((4,0))]['extras']['lf0_target'],(29,))
             m1=read_wp3_m1_evidence(read_packet(wp3_m1_archive,dict(bytes=128814,sha256=WP3_M1_NATIVE_SHA),128814),
                                     requested,retained_root=Path.home())
             need(m1==one(logs['static'],'WP3_M1_RETAINED_REFERENCE')==one(logs['abstract'],'WP3_M1_RETAINED_REFERENCE')
                  and m1['next_successor_conditional_feasible'] is True,'WP3 M1 independent archive receipt')
+            if canonical:
+                full=read_wp3_full_stop_archive(read_packet(wp3_full_archive,dict(bytes=193714,sha256=WP3_FULL_STOP_SHA),193714),
+                    requested,retained_root=Path.home())
+                need(full==one(logs['static'],'WP3_FULL_STOP_RETAINED_REFERENCE')==one(logs['abstract'],'WP3_FULL_STOP_RETAINED_REFERENCE'),
+                     'WP3 canonical independent full STOP receipt')
     need(p==one(logs['abstract'],'WP2_MATCHED_STATIC_PLAN') and p==expected_plan,'WP2 current CPU numerical plan')
     def git(*args):return nq.git(root,*args).decode().strip()
     need(git('rev-parse',p['source']+'^{tree}')==p['tree'] and
          git('merge-base',p['source'],WP2_CPU_SOURCE)==WP2_CPU_SOURCE,'WP2 current CPU source lineage')
+    if canonical:
+        need(git('merge-base',p['source'],'ff1caa88d827c18c543bc5ce0357b83ad5d9e208')==
+             'ff1caa88d827c18c543bc5ce0357b83ad5d9e208','WP3 canonical consumed grant ancestry')
     # HEAD may be the later seal/grant commit; test source must be identical.
     need(not git('diff','--name-only',p['source'],'HEAD','research/locomotion_foundation'),
          'WP2 current CPU test source drift')
@@ -1894,6 +2048,8 @@ def read_wp2_control(record,row,lane,tick,expected_start,model,limits,metadata,*
         prev={k:arr(expected_start[k],(36 if k=='qpos' else 35,),dtype) for k in ('qpos','qvel')}
         reports=[];residual=[];position_residual=[];quat_norm_error=[];quat_residual=[]
         normalized_substeps=[]
+        if full_control:
+            need(limits is not None and limits['reset_quat_error']==1e-5,'WP3 canonical frozen quaternion bound')
         need((model is None)==(limits is None),'WP2 physical reference scope')
         physical_reports=[];post_joint_excess=[]
         if model is not None:
@@ -1912,6 +2068,9 @@ def read_wp2_control(record,row,lane,tick,expected_start,model,limits,metadata,*
             for k,dim in (('qpos',36),('qvel',35)):
                 need(same(arr(p['input_'+k],(dim,),dtype),prev[k]),'WP2 carry lineage')
                 evaluated=arr(t['pre_'+k],(dim,),dtype)
+                if full_control and k=='qpos':
+                    need(all(abs(float(np.linalg.norm(x[3:7].astype(np.float64)))-1.)<=limits['reset_quat_error']
+                        for x in (prev[k],evaluated)),'WP3 raw/evaluated quaternion norm')
                 if not same(evaluated,prev[k]):
                     need(full_control and k=='qpos' and limits is not None and limits['reset_quat_error']==1e-5 and
                          read_wp3_normalized_carry(prev[k],evaluated),'WP2 forward state identity '+k)
@@ -1924,6 +2083,9 @@ def read_wp2_control(record,row,lane,tick,expected_start,model,limits,metadata,*
                 need(same(candidate_target if viability else archived_target,ctrl),'WP2/WP3 target identity')
                 qwide=arr(p['wide_post_qpos'],(36,),np.float64)
                 need(same(qwide.astype(dtype),prev['qpos']),'WP2 wide-to-carry identity')
+                if full_control:
+                    need(all(abs(float(np.linalg.norm(x[3:7].astype(np.float64)))-1.)<=limits['reset_quat_error']
+                        for x in (qwide,prev['qpos'])),'WP3 wide/carry quaternion norm')
                 if viability:
                     vwide=arr(p['wide_post_qvel'],(35,),np.float64)
                     check=read_one_step_viability(model,requested,ctrl,t['pre_qpos'][7:],t['pre_qvel'][6:],
@@ -1973,6 +2135,9 @@ def read_wp2_control(record,row,lane,tick,expected_start,model,limits,metadata,*
         for k,dim in (('qpos',36),('qvel',35)):
             a=arr(end[k],(dim,),dtype)
             endpoint_delta[k]=float(np.max(np.abs(a.astype(np.float64)-prev[k].astype(np.float64))))
+            if full_control and k=='qpos':
+                need(all(abs(float(np.linalg.norm(x[3:7].astype(np.float64)))-1.)<=limits['reset_quat_error']
+                    for x in (a,prev[k])),'WP3 raw/evaluated endpoint quaternion norm')
             need(same(a,prev[k]) or (full_control and k=='qpos' and limits is not None and
                  limits['reset_quat_error']==1e-5 and read_wp3_normalized_carry(prev[k],a)),
                  'WP2 endpoint state identity '+k)
