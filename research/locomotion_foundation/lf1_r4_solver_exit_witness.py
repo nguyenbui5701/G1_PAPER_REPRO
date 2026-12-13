@@ -2095,7 +2095,8 @@ def read_wp4_learner_boundary(np,evidence,obs,raw,scaled,reward,done,limits):
     scaled_error={k:check(evidence['scaled'][k],scaled[k],()) for k in scaled}
     reward_error=check(evidence['reward'],reward,())
     check(evidence['done'],done,(),True)
-    need(float(np.asarray(done)) in (0.,1.),'WP4 binary termination delivery')
+    need(float(np.asarray(evidence['done'])) in (0.,1.) and
+         float(np.asarray(done)) in (0.,1.),'WP4 binary termination delivery')
     names=tuple(sorted(scaled))
     report=replay_reward_terms({k:float(np.asarray(evidence['scaled'][k])) for k in names},
                                float(np.asarray(evidence['reward'])),names,
