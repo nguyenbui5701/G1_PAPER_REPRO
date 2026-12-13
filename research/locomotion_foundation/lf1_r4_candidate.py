@@ -1247,6 +1247,9 @@ def wp4_host_projection(native_raw, joystick_raw=None):
     bound=replace_unique(bound,
         '            w=mjx_contact_witness(jax,jp,support,self.mjx_model,data,self.lf0_model_witness[\'geom_ids\'],raw_trace=self.lf0_raw_trace)',
         '            w=canonical_contact(data)')
+    bound=replace_unique(bound,
+        '            w=mjx_contact_witness(jax,jp,support,self.mjx_model,data,self.lf0_model_witness[\'geom_ids\'],raw_trace=False)',
+        '            w=canonical_contact(data)')
     collector=extract('collector_factory')
     collector=replace_unique(collector,'*, qualification_only=False,',
         '*, canonical_control, limits, qualification_only=False,')
@@ -1263,6 +1266,16 @@ def wp4_host_projection(native_raw, joystick_raw=None):
     need(a<b,'WP4 reset section')
     collector=collector[:a]+('    def init(key):\n'
         '        raise ValueError("WP4 fresh reset HELD")\n\n')+collector[b:]
+    collector=replace_unique(collector,'    def collect(carry,policy,key):',
+        '    def collect(carry,policy,key,*,evidence):\n'
+        '        if not callable(evidence):raise ValueError("WP4 carry evidence required")')
+    collector=replace_unique(collector,'            action,extras=policy(state.obs,draw)\n',
+        '            evidence("pre",tick,dict(state=state,reset_keys=keys,episodes=episodes))\n'
+        '            action,extras=policy(state.obs,draw)\n')
+    collector=replace_unique(collector,'        data=jax.tree_util.tree_map(lambda *xs:jp.stack(xs,axis=1),*samples)\n',
+        '            evidence("post",tick,dict(state=state,reset_keys=keys,episodes=episodes))\n'
+        '            evidence("transition",tick,samples[-1])\n'
+        '        data=jax.tree_util.tree_map(lambda *xs:jp.stack(xs,axis=1),*samples)\n')
     collector=replace_unique(collector,'            terminal=step(state,action)\n',
         '            def control(initial,target):\n'
         '                if not bool(jp.array_equal(target,requested[0])):\n'
@@ -1467,7 +1480,7 @@ def wp4_restore_initial(jax,jp,np,template,raw,inputs):
         actual_restore_verified=True,actual_policy_rng_verified=False)
 
 
-def wp4_collect_policy(jax,jp,np,network,networks,state,collect,limits):
+def wp4_collect_policy(jax,jp,np,network,networks,state,collect,limits,*,evidence_out,initial_raw,inputs):
     """Capture real logits/keys from the existing policy; no optimizer call.
 
     The supplied held collector still requires a separately admitted physical
@@ -1476,10 +1489,28 @@ def wp4_collect_policy(jax,jp,np,network,networks,state,collect,limits):
     from .behavior_numerics import capture_inference
     from .lf1_p1 import exact_limits
     from .lf1_p1_transaction import pack
+    from .lf1_p1_chain import write_packet,read_packet
+    from .lf1_r4_diagnostic_binding import canon
+    from .lf1_r4_solver_exit_witness import read_wp4_carry
+    from pathlib import Path
+    from .lf1_p1_transaction import _exclusive_directory
     exact_limits(limits)
     need(jax.config.x64_enabled and getattr(network.parametric_action_distribution,
          '_wp4_fp32_sampling',False) is True,'WP4 bound FP32 sampling scope')
-    frozen=lambda s:{k:s[k] for k in ('params','normalizer','optimizer','collector_key','sgd_key')}
+    out=_exclusive_directory(Path(evidence_out))
+    receipts={};events=[]
+    cap=4194304
+    def save(name,value,limit=cap):
+        need(name not in receipts,'WP4 exclusive evidence name')
+        raw=pack(jax,np,value,limit)
+        receipts[name]=write_packet(out/name,raw,limit)
+        need(read_packet(out/name,receipts[name],limit)==raw,'WP4 retained packet identity')
+    def evidence(phase,tick,value):
+        order=[(p,t) for t in range(2) for p in ('pre','post','transition')]
+        need(len(events)<len(order) and (phase,tick)==order[len(events)],'WP4 carry evidence order')
+        save('%s_%02d.leaf'%(phase,tick),value)
+        events.append((phase,tick))
+    frozen=lambda s:{k:v for k,v in s.items() if k!='environment'}
     before=pack(jax,np,frozen(state))
     captured=[];rows=[]
     maker=capture_inference(network,networks.make_inference_fn,captured)
@@ -1493,17 +1524,29 @@ def wp4_collect_policy(jax,jp,np,network,networks,state,collect,limits):
             key=np.asarray(key).copy(),logits=np.asarray(captured.pop()).copy(),
             action=np.asarray(action).copy(),
             extras=jax.tree_util.tree_map(lambda x:np.asarray(x).copy(),extras))
+        save('sample_%02d.leaf'%len(rows),row)
         rows.append(row)
         return action,extras
-    successor,data,valid=collect(state['environment'],recorded,draw)
+    save('learner_before.leaf',frozen(state),16777216)
+    successor,data,valid=collect(state['environment'],recorded,draw,evidence=evidence)
     need(valid.shape==(1,2) and valid.dtype==jp.bool_ and bool(jp.all(valid))
          and len(rows)==2 and not captured,'WP4 complete collection evidence')
     need(pack(jax,np,frozen(state))==before,'WP4 frozen learner after collection')
+    need(len(events)==6,'WP4 complete carry evidence')
+    save('learner_after.leaf',frozen(state),16777216)
+    save('transition.leaf',data,16777216)
+    save('successor.leaf',successor)
+    manifest=dict(schema='LF1_WP4_COLLECTION_1',artifacts=receipts)
+    identity=write_packet(out/'manifest.json',canon(manifest),65536)
+    carry_review=read_wp4_carry(out,identity,initial_raw=initial_raw,inputs=inputs)
+    need(carry_review['environment_byte_chain_verified'] and carry_review['archived_initial_source_verified'],
+         'WP4 persisted carry and archive chain')
     return dict(environment=successor,data=data,sampling=rows,next_collector_key=next_key,
+                evidence_manifest=identity,carry_review=carry_review,
                 sampling_review_pending=True,optimizer_updates=0,committed=False,runtime_authorized=False)
 
 
-def wp4_pre_sgd(jax,jp,np,network,losses,state,data,key,limits,*,sampling):
+def wp4_pre_sgd(jax,jp,np,network,losses,state,data,key,limits,*,sampling,evidence_out,collection_out,collection_receipt,initial_raw,inputs,physical_out,plan_sha256,physical_metadata):
     """Held two-control learning probe, not a production gradient certificate.
 
     Reuse pinned loss and GAE. No optimizer call; the independent reader
@@ -1512,7 +1555,18 @@ def wp4_pre_sgd(jax,jp,np,network,losses,state,data,key,limits,*,sampling):
     from .lf1_p1 import native_gae,exact_limits
     from .lf1_p1_ppo_witness import compiled_gradient
     from .lf1_p1_transaction import pack,flat,gradient_norm_evidence
-    from .lf1_r4_solver_exit_witness import read_wp4_learning,read_wp4_sampling
+    from .lf1_r4_solver_exit_witness import (read_wp4_learning,read_wp4_sampling,read_wp4_carry,
+        read_wp4_backward,read_wp4_physical_prefix)
+    from .lf1_p1_chain import write_packet,read_packet
+    from .lf1_p1_transaction import _exclusive_directory,_gradient_typed_packet
+    from .lf1_r4_diagnostic_binding import canon
+    from pathlib import Path
+    out=_exclusive_directory(Path(evidence_out))
+    receipts={};cap=16777216
+    def retain(name,value):
+        raw=pack(jax,np,value,cap)
+        receipts[name]=write_packet(out/name,raw,cap)
+        return _gradient_typed_packet(jax,np,read_packet(out/name,receipts[name],cap),value)
     exact_limits(limits)
     need(jax.config.x64_enabled and getattr(network.parametric_action_distribution,
          '_wp4_fp32_sampling',False) is True and data.reward.shape==(1,2)
@@ -1521,13 +1575,34 @@ def wp4_pre_sgd(jax,jp,np,network,losses,state,data,key,limits,*,sampling):
     expected_key=jax.random.split(state['sgd_key'])[1]
     need(np.asarray(key).dtype==np.uint32 and np.asarray(key).shape==(2,) and
          np.asarray(key).tobytes()==np.asarray(expected_key).tobytes(),'WP4 bounded backward RNG')
+    # Bind persisted collection to the actual backward inputs before any
+    # replay draw or gradient attempt; a valid but unrelated rollout is STOP.
+    carry_review=read_wp4_carry(collection_out,collection_receipt,initial_raw=initial_raw,inputs=inputs)
+    need(carry_review['archived_initial_source_verified'],'WP4 archive before backward')
+    physical_review=read_wp4_physical_prefix(physical_out,plan_sha256,inputs,limits,physical_metadata,
+        collection_out=collection_out,collection_receipt=collection_receipt)
+    need(physical_review['two_control_physical_prefix_complete'] and
+         physical_review['collection_Data_transport_verified'],'WP4 independent physical gate before backward')
+    import json
+    collection_path=Path(collection_out)
+    collection=json.loads(read_packet(collection_path/'manifest.json',collection_receipt,65536))['artifacts']
+    for name,obj,bound in [('transition.leaf',data,cap),
+            ('learner_before.leaf',{k:v for k,v in state.items() if k!='environment'},cap),
+            *[('sample_%02d.leaf'%t,sampling[t],4194304) for t in range(2)]]:
+        need(read_packet(collection_path/name,collection[name],bound)==pack(jax,np,obj,bound),
+             'WP4 backward input/collection identity '+name)
     sampling_review=read_wp4_sampling(jax,np,network,state['collector_key'],data,sampling,limits)
     params=state['params'];normalizer=state['normalizer']
     before=pack(jax,np,dict(params=params,normalizer=normalizer))
     optimizer_before=pack(jax,np,dict(optimizer=state['optimizer']))
+    retained=retain('input.leaf',dict(data=data,key=key,sampling=sampling,
+        learner={k:v for k,v in state.items() if k!='environment'}))
     gae=jax.tree_util.tree_map(np.asarray,native_gae(jax,jp,network,losses,state,data))
+    gae=retain('gae.leaf',gae)
+    write_packet(out/'backward.begin',canon(dict(attempt=0,input=receipts['input.leaf'])),4096)
     (value,(metrics,witness)),grad=compiled_gradient(jax,losses,network)(params,normalizer,data,key)
     jax.block_until_ready((value,metrics,witness,grad))
+    write_packet(out/'backward.end',canon(dict(attempt=0,completed=True)),4096)
     need(jax.tree_util.tree_structure(params)==jax.tree_util.tree_structure(grad)
          and all(a.dtype==b.dtype==jp.float32 and a.shape==b.shape
                  for a,b in zip(jax.tree_util.tree_leaves(params),jax.tree_util.tree_leaves(grad))),
@@ -1538,9 +1613,16 @@ def wp4_pre_sgd(jax,jp,np,network,losses,state,data,key,limits,*,sampling):
     need(after==before and pack(jax,np,dict(optimizer=state['optimizer']))==optimizer_before,
          'WP4 frozen weights/optimizer')
     w=jax.tree_util.tree_map(np.asarray,witness)
-    report=read_wp4_learning(np,data,flat(np,before),gae,w,
-                             flat(np,pack(jax,np,dict(metrics=metrics))),limits)
+    retained_output=retain('output.leaf',dict(value=value,metrics=metrics,witness=w,gradient=grad,
+        learner={k:v for k,v in state.items() if k!='environment'}))
+    report=read_wp4_learning(np,retained['data'],flat(np,before),gae,retained_output['witness'],
+                             flat(np,pack(jax,np,dict(metrics=retained_output['metrics']))),limits)
+    manifest=dict(schema='LF1_WP4_BACKWARD_1',artifacts=receipts,backward_attempts=1,
+        collection=collection_receipt,optimizer_updates=0,independent_gradient_origin_verified=False)
+    evidence_manifest=write_packet(out/'manifest.json',canon(manifest),65536)
+    transport=read_wp4_backward(out,evidence_manifest,collection_out,collection_receipt)
     return dict(gae=gae,witness=w,gradient=grad,metrics=metrics,value=value,
+        evidence_manifest=evidence_manifest,backward_transport=transport,physical_review=physical_review,
         weights_before=before,weights_after=after,independent_forward=report,
         sampling_review=sampling_review,
         gradient_norm=gradient_norm_evidence(np,[np.asarray(x) for x in jax.tree_util.tree_leaves(grad)]),
@@ -1683,6 +1765,9 @@ def wp4_static_plan(root,r3_archive,wp3_pass_archive,*,r15_archive=None,run_stat
                            positive_trials=1584,policy_draws=2,rng_replay_draws=2,backward_attempts=1,resets=0,
                            optimizer_updates=0,committed_training_transitions=0),
         proposed_resource_ceiling=c['resources'],frozen_limits=c['limits'],
+        proposed_evidence_packet_caps=dict(physical=4194304,dynamic_target=65536,carry=4194304,learner=16777216),
+        proposed_leaf_payload_ceiling_bytes=156*1048576+131072,
+        proposed_evidence_schema=dict(collection='LF1_WP4_COLLECTION_1',backward='LF1_WP4_BACKWARD_1'),
         remaining=['actual_source_and_pinned_suite','actual_initial_scalar_restore_and_sampling_rng_replay',
                    'distinct_live_dynamic_target_provider_and_independent_physical_reader',
                    'actual_environment_dtype_reward_contact_parity',
@@ -1817,20 +1902,27 @@ def wp4_static_plan(root,r3_archive,wp3_pass_archive,*,r15_archive=None,run_stat
                 # Use the actual pinned Joystick observation routine on the
                 # M1 Data schema, with exact source FP32 RNG draws. No fabricated
                 # endpoint or values are executed; this detects the learner ABI.
-                ns={'__name__':'lf0_private_wp4_abstract','__file__':prepared['source_path']}
-                exec(compile(projected['joystick'],'<WP4 abstract Joystick>','exec'),ns)
+                projected_env,factory=bound['bind_dynamic_environment'](projected,prepared,c['limits'])
+                def held_callback(*args,**kwargs):
+                    raise ValueError('WP4 CPU abstract: numerical callback HELD')
+                init,collect=factory(jax,jp,api['types'],projected_env,lanes=1,unroll=2,
+                    canonical_control=held_callback,limits=c['limits'],qualification_only=True,
+                    operation=held_callback)
+                import inspect
+                need('evidence' in inspect.signature(collect).parameters and callable(init),
+                     'WP4 actual collector interface')
                 scalar=jax.tree_util.tree_map(lambda x:x[0],restored['environment']['state'])
                 def obs_shape(d,info,contact):
-                    return ns['LF0Joystick']._get_obs(env,d,dict(info),contact)
+                    return projected_env._get_obs(d,dict(info),contact)
                 witness=WarningWitness()
                 def reward_shape(d,info,metrics,contact):
                     # Shape trace only, not an actual reward or terminal value.
-                    done=ns['LF0Joystick']._get_termination(env,d)
+                    done=projected_env._get_termination(d)
                     first=(info['feet_air_time']>0.) & contact
-                    terms=ns['LF0Joystick']._get_reward(env,d,scalar.info['last_act'],
+                    terms=projected_env._get_reward(d,scalar.info['last_act'],
                         dict(info),dict(metrics),done,first,contact)
-                    scaled={k:v*env._config.reward_config.scales[k] for k,v in terms.items()}
-                    return dict(raw=terms,scaled=scaled,reward=sum(scaled.values())*env.dt,
+                    scaled={k:v*projected_env._config.reward_config.scales[k] for k,v in terms.items()}
+                    return dict(raw=terms,scaled=scaled,reward=sum(scaled.values())*projected_env.dt,
                                 done=done)
                 with witness:
                     observations=jax.eval_shape(obs_shape,scalar.data,scalar.info,scalar.info['last_contact'])
@@ -1855,7 +1947,8 @@ def wp4_static_plan(root,r3_archive,wp3_pass_archive,*,r15_archive=None,run_stat
                     host_log_sha256=hashlib.sha256(log).hexdigest(),plan_sha256=b.sha(b.canon(plan)),
                     actual_model_binding_sha256=b.sha(b.canon(binding)),restore=restore,
                     actual_policy_abstract_schema=True,actual_m1_abstract_schema=True,
-                    wide_observation_schema=wide_obs_schema,
+                    actual_projected_environment_binding=True,actual_collector_interface=True,
+                    actual_collector_execution=False,wide_observation_schema=wide_obs_schema,
                     observation_schema=obs_schema,observation_fp32=obs_schema==expected,
                     wide_reward_schema=reward_schema,delivered_schema=delivered_schema,
                     reward_fp32=bool(reward_fp32),rounding_values_qualified=False,
@@ -2090,8 +2183,122 @@ def bind_wp2_model(api, root, inputs, r3_raw, *, research_cap=3):
         validate=lambda i,raw,ops:reconcile_wp2_packet(raw,ops,inputs,limits,evidence['setup'],i,
                                          horizon=horizon,candidate_target=candidate,full_control=full_control)
         return wp2_execute_prefix(out,auth['plan_sha256'],step,validate,limits=limits,horizon=horizon,full_control=full_control)
+    def bind_dynamic_environment(projected_source,prepared,limits):
+        """Bind the existing model to the private WP4 step and collector ABI.
+
+        No constructor, model compilation, reset or numerical step. Keep the
+        original R15 environment instance for historical template/identity.
+        The private instance shares only the verified initialized attributes.
+        """
+        from mujoco_playground._src import mjx_env
+        from .source_projection import config_digest
+        from .lf1_p1 import exact_limits
+        import inspect
+        exact_limits(limits)
+        need(research_cap==12 and type(projected_source) is dict and
+             set(projected_source)=={'binding','joystick'} and
+             isinstance(projected_source['joystick'],str),'WP4 projected environment scope')
+        ns={'__name__':'lf0_private_wp4_bound','__file__':prepared['source_path']}
+        exec(compile(projected_source['joystick'],'<WP4 bound Joystick>','exec'),ns)
+        scope=dict(vars(nb),wp4_target=wp4_target,wp4_substeps=wp4_substeps)
+        exec(compile(projected_source['binding'],'<WP4 canonical binding>','exec'),scope)
+        cls=scope['bound_class'](ns['LF0Joystick'],jax,jp,api['mj'],api['mjx'],support,
+            env.lf0_stage,env.lf0_tier,asset_root=prepared['asset_root'],
+            base_env_cls=mjx_env.MjxEnv,mjx_forward_module=forward,
+            expected_config_sha256=env.lf0_config_sha256,qualification_only=True,
+            raw_trace=True,reset_limits=limits,canonical_contact=contact_sample)
+        # The verified upstream hierarchy must use ordinary instance storage.
+        # Never silently drop slots or reconstruct a second model.
+        need(all(not getattr(base,'__slots__',()) for base in type(env).__mro__+cls.__mro__
+                 if base is not object),'WP4 environment instance storage')
+        projected_env=object.__new__(cls)
+        vars(projected_env).update(vars(env))
+        need(set(vars(projected_env))==set(vars(env)) and
+             all(vars(projected_env)[k] is v for k,v in vars(env).items()) and
+             projected_env.mj_model is env.mj_model and projected_env.mjx_model is env.mjx_model and
+             projected_env.lf0_model_witness is env.lf0_model_witness and
+             config_digest(projected_env._config)==env.lf0_config_sha256 and
+             projected_env.n_substeps==10,'WP4 exact initialized environment identity')
+        factory=scope['collector_factory']
+        need('control' in inspect.signature(projected_env.step).parameters and
+             {'canonical_control','limits','operation'}<=set(inspect.signature(factory).parameters),
+             'WP4 actual step/collector signatures')
+        return projected_env,factory
+    def dynamic_provider(out,plan_sha256,limits):
+        """WP4 provider assembly using the same private M1 solver and reader.
+
+        Deliberately source-held: wp2_control_capture still rejects WP4 for
+        actual G1 until a distinct live one-use authority is implemented.
+        No call to this factory constitutes runtime admission.
+        """
+        from .lf1_p1_transaction import _exclusive_directory
+        from .lf1_p1_chain import write_packet,read_packet
+        from .lf1_r4_solver_exit_witness import WP2_PACKET_CAPS,read_wp2_operations,read_wp4_dynamic_packet,read_wp4_physical_prefix
+        from .fullstate import leaf_packet
+        from .lf1_p0 import digest
+        from .lf1_p1 import exact_limits
+        need(research_cap==12 and digest(plan_sha256),'WP4 provider scope')
+        exact_limits(limits)
+        out=_exclusive_directory(Path(out))
+        controls=_exclusive_directory(out/'controls')
+        targets=_exclusive_directory(out/'targets')
+        data_out=_exclusive_directory(out/'data')
+        next_index=0
+        def validate(i,raw,ops):
+            return read_wp4_dynamic_packet(out,i,raw,ops,inputs,limits,evidence['setup'])
+        def control(initial,requested,applied,*,dynamic):
+            nonlocal next_index
+            need(next_index<2 and type(dynamic) is dict and
+                 set(dynamic)=={'start','action','requested','proposal'},'WP4 dynamic control scope')
+            # This guard is deliberately before reservation or any native call.
+            # No caller-provided callback/flag can unlock actual G1.
+            need(getattr(model,'nq',None)!=36,'WP4 actual provider HELD: distinct one-use admission required')
+            i=next_index
+            for x,y in ((initial.qpos,dynamic['start']['qpos']),(initial.qvel,dynamic['start']['qvel']),
+                        (requested,dynamic['requested']),(applied,dynamic['proposal']['applied'])):
+                a,z=np.asarray(x),np.asarray(y)
+                need(a.dtype==z.dtype and a.shape==z.shape and a.tobytes()==z.tobytes(),
+                    'WP4 dynamic provider input identity')
+            from .lf1_r4_solver_exit_witness import read_wp4_target
+            read_wp4_target(np,inputs['model'],dynamic['action'],dynamic['requested'],
+                dynamic['start']['qpos'],dynamic['start']['qvel'],dynamic['proposal'],limits)
+            numeric=dict(dynamic,proposal={k:v for k,v in dynamic['proposal'].items() if isinstance(v,np.ndarray)})
+            receipt=write_packet(targets/('%02d.leaf'%i),leaf_packet(jax,np,numeric,65536),65536)
+            write_packet(targets/('%02d.json'%i),b.canon(receipt),4096)
+            data_slot=_exclusive_directory(data_out/('%02d'%i))
+            initial_receipt=write_packet(data_slot/'initial.leaf',leaf_packet(jax,np,initial,4194304),4194304)
+            write_packet(data_slot/'initial.json',b.canon(initial_receipt),4096)
+            slot=_exclusive_directory(controls/('%02d'%i))
+            journal=WP2OperationJournal(_exclusive_directory(slot/'operations'),plan_sha256,i,full_control=True,wp4=True)
+            views,packet=wp2_control_capture(jax,jp,projected,forward.euler,support.full_m,
+                env._lf0_physical_sample,contact_sample,model,initial,jp.asarray(applied),
+                research_carry='M1',strict_physical=True,operation=journal,horizon=10,
+                viability_model=inputs['model'],requested_target=np.asarray(requested),
+                full_control=True,terminal_views=True)
+            raw=leaf_packet(jax,np,jax.block_until_ready(packet),WP2_PACKET_CAPS[0])
+            receipt=write_packet(slot/'packet.leaf',raw,WP2_PACKET_CAPS[0])
+            write_packet(slot/'receipt.json',b.canon(receipt),4096)
+            ops=read_wp2_operations(slot/'operations',plan_sha256,i,full_control=True,wp4=True)
+            report=validate(i,read_packet(slot/'packet.leaf',receipt,WP2_PACKET_CAPS[0]),ops)
+            accepted=report['accepted_control'] is True
+            write_packet(slot/'decision.json',b.canon(dict(plan_sha256=plan_sha256,index=i,
+                packet=receipt,report_sha256=b.sha(b.canon(report)),accepted=accepted)),4096)
+            if accepted:
+                need(type(views) is dict and set(views)=={'raw','evaluated'} and
+                     all(views[k] is not None for k in views),'WP4 complete terminal Data views')
+                terminal_receipt=write_packet(data_slot/'terminal.leaf',leaf_packet(jax,np,views,4194304),4194304)
+                write_packet(data_slot/'terminal.json',b.canon(terminal_receipt),4096)
+            review=read_wp4_physical_prefix(out,plan_sha256,inputs,limits,evidence['setup'])
+            need(accepted and (i==0 or review['two_control_physical_prefix_complete']),
+                 'WP4 independent physical STOP')
+            next_index+=1
+            return views,packet
+        return dict(control=control,contact=contact_sample,
+            review=lambda:read_wp4_physical_prefix(out,plan_sha256,inputs,limits,evidence['setup']),
+            runtime_authorized=False)
     result=dict(binding=actual,setup_reference=evidence['setup'],archived_interface=archived_interface,
-        archived_cases=archived_cases,run_matched=run_matched,
+        archived_cases=archived_cases,run_matched=run_matched,dynamic_provider=dynamic_provider,
+        bind_dynamic_environment=bind_dynamic_environment,
         research_cap=research_cap,runtime_authorized=False,scientific_acceptance=False)
     if research_cap==3:
         result.update(model=model,forward=projected,euler=forward.euler,full_m=support.full_m,

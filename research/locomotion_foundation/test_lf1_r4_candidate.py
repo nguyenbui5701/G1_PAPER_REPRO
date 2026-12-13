@@ -1397,10 +1397,74 @@ class R4CandidateTest(unittest.TestCase):
         self.assertIn("'lf0_applied_target':applied",projected)
         self.assertIn("terminal.data.ctrl==applied",projected)
         self.assertIn('canonical_control(initial,target,proposal["applied"],dynamic=dynamic)',projected)
+        self.assertEqual(projected.count('w=canonical_contact(data)'),2)
+        self.assertIn('evidence("pre",tick,',projected)
+        self.assertIn('evidence("post",tick,',projected)
+        self.assertIn('evidence("transition",tick,samples[-1])',projected)
+        self.assertLess(projected.index('evidence("pre",tick,'),projected.index('action,extras=policy(state.obs,draw)'))
+        self.assertLess(projected.index('evidence("transition",tick,samples[-1])'),projected.index('data=jax.tree_util.tree_map'))
         self.assertNotIn("jax.vmap(env.step)",projected)
         self.assertNotIn("reset_closed(",projected)
         self.assertIn("WP4 fresh reset HELD",projected)
         with self.assertRaises(ValueError):wp4_host_projection(native_raw+b' ')
+        # Independent reader fixture: no actual G1, Actor or backward call.
+        from tempfile import TemporaryDirectory
+        from .fullstate import leaf_packet
+        from .lf1_p1_chain import write_packet
+        from .lf1_r4_diagnostic_binding import canon
+        from .lf1_r4_solver_exit_witness import read_wp4_carry,read_wp4_backward
+        D=namedtuple('WP4Data','qpos qvel ctrl')
+        S=namedtuple('WP4State','data obs reward done')
+        T=namedtuple('WP4Transition','observation action reward discount next_observation extras')
+        def carry(i):
+            obs={k:np.full((1,n),i,np.float32) for k,n in (('state',103),('privileged_state',216))}
+            s=S(D(np.full((1,36),i,np.float32),np.zeros((1,35),np.float32),
+                  np.full((1,29),i,np.float32)),obs,np.full(1,i,np.float32),np.zeros(1,np.float32))
+            return dict(state=s,reset_keys=np.zeros((1,2),np.uint32),episodes=np.zeros(1,np.int32))
+        carries=[carry(i) for i in range(3)]
+        rows=[];samples=[]
+        learner=dict(params={'weight':np.ones(2,np.float32)},optimizer={'step':np.array(0,np.int32)})
+        for t in range(2):
+            a,z=carries[t]['state'],carries[t+1]['state']
+            extras=dict(raw_action=np.zeros((1,29),np.float32),log_prob=np.zeros(1,np.float32))
+            rows.append(T(a.obs,np.zeros((1,29),np.float32),z.reward,np.ones(1,np.float32),z.obs,
+                dict(policy_extras=extras,state_extras={'lf0_applied_target':z.data.ctrl})))
+            samples.append(dict(obs=a.obs,action=rows[-1].action,extras=extras))
+        stacked=jax.tree_util.tree_map(lambda *xs:np.stack(xs,axis=1),*rows)
+        with TemporaryDirectory() as td:
+            def emit(root,values,manifest):
+                root.mkdir()
+                receipts={k:write_packet(root/k,leaf_packet(jax,np,v,16777216),16777216) for k,v in values.items()}
+                return receipts,write_packet(root/'manifest.json',canon(dict(manifest,artifacts=receipts)),65536)
+            root=Path(td)/'collection'
+            values={'learner_before.leaf':learner,'learner_after.leaf':learner,
+                    'transition.leaf':stacked,'successor.leaf':carries[2]}
+            for t in range(2):
+                for name,value in (('pre',carries[t]),('post',carries[t+1]),('transition',rows[t]),('sample',samples[t])):
+                    values['%s_%02d.leaf'%(name,t)]=value
+            _,receipt=emit(root,values,dict(schema='LF1_WP4_COLLECTION_1'))
+            self.assertTrue(read_wp4_carry(root,receipt)['environment_byte_chain_verified'])
+            self.assertFalse(read_wp4_carry(root,receipt)['archived_initial_source_verified'])
+            bad=Path(td)/'bad-carry'
+            _,bad_receipt=emit(bad,dict(values,**{'pre_01.leaf':carries[0]}),dict(schema='LF1_WP4_COLLECTION_1'))
+            with self.assertRaisesRegex(ValueError,'full environment byte continuity'):read_wp4_carry(bad,bad_receipt)
+            def backward_fixture(name,input_data):
+                out=Path(td)/name
+                fields={'input.leaf':dict(data=input_data,sampling=samples,learner=learner,key=np.zeros(2,np.uint32)),
+                    'gae.leaf':dict(value=np.ones((1,2),np.float32)),
+                    'output.leaf':dict(learner=learner,gradient={'weight':np.ones(2,np.float32)})}
+                artifacts,identity=emit(out,fields,dict(schema='LF1_WP4_BACKWARD_1',collection=receipt,
+                    backward_attempts=1,optimizer_updates=0,independent_gradient_origin_verified=False))
+                write_packet(out/'backward.begin',canon(dict(attempt=0,input=artifacts['input.leaf'])),4096)
+                write_packet(out/'backward.end',canon(dict(attempt=0,completed=True)),4096)
+                return out,identity
+            out,identity=backward_fixture('backward',stacked)
+            checked=read_wp4_backward(out,identity,root,receipt)
+            self.assertTrue(checked['collection_inputs_verified'])
+            self.assertFalse(checked['independent_gradient_origin_verified'])
+            out,identity=backward_fixture('bad-backward',stacked._replace(reward=stacked.reward+1))
+            with self.assertRaisesRegex(ValueError,'retained backward input transition'):
+                read_wp4_backward(out,identity,root,receipt)
         from .lf1_r4_candidate import wp4_learner_boundary
         from .lf1_r4_solver_exit_witness import read_wp4_learner_boundary
         limits=dict(action_abs=1e-6,range_abs=1e-6,logprob_abs=1e-4,

@@ -2169,6 +2169,267 @@ def read_wp4_learner_boundary(np,evidence,obs,raw,scaled,reward,done,limits):
                 runtime_authorized=False,scientific_acceptance=False)
 
 
+def read_wp4_carry(out,manifest_receipt,*,initial_raw=None,inputs=None):
+    """Independent persisted transport replay; no collector, JAX or physics call.
+
+    Full environment bytes are compared at every control boundary. This is
+    transport identity only: the archive, physical solve, RNG and numerical
+    origin require their own readers before any runtime admission.
+    """
+    import json
+    from pathlib import Path
+    from .fullstate import decode_leaf_packet
+    from .lf1_p1_chain import read_packet
+    from .lf1_r4_diagnostic_binding import canon
+    out=Path(out)
+    need(out.is_dir() and not out.is_symlink(),'WP4 collection directory')
+    raw=read_packet(out/'manifest.json',manifest_receipt,65536)
+    manifest=json.loads(raw)
+    names={'learner_before.leaf','learner_after.leaf','transition.leaf','successor.leaf'}
+    names|={'%s_%02d.leaf'%(phase,t) for phase in ('pre','post','transition','sample') for t in range(2)}
+    need(type(manifest) is dict and set(manifest)=={'schema','artifacts'} and
+         manifest['schema']=='LF1_WP4_COLLECTION_1' and canon(manifest)==raw and
+         set(manifest['artifacts'])==names and {x.name for x in out.iterdir()}==names|{'manifest.json'},
+         'WP4 collection manifest inventory')
+    def packet(name):
+        limit=16777216 if name in ('learner_before.leaf','learner_after.leaf','transition.leaf') else 4194304
+        return read_packet(out/name,manifest['artifacts'][name],limit)
+    def same(a,b):
+        return a.dtype==b.dtype and a.shape==b.shape and a.tobytes()==b.tobytes()
+    need(packet('learner_before.leaf')==packet('learner_after.leaf'),'WP4 persisted frozen learner')
+    need(packet('post_00.leaf')==packet('pre_01.leaf') and
+         packet('post_01.leaf')==packet('successor.leaf'),'WP4 full environment byte continuity')
+    _,data=decode_leaf_packet(np,packet('transition.leaf'))
+    archived=False
+    need((initial_raw is None)==(inputs is None),'WP4 archive scope')
+    if initial_raw is not None:
+        env,_=read_wp4_initial(initial_raw,inputs)
+        _,initial=decode_leaf_packet(np,packet('pre_00.leaf'))
+        need(set(initial)==set(env),'WP4 initial full environment inventory')
+        # Independent exact promotion reference, limited to the qualified M1
+        # derived/contact storage paths. All remaining leaves stay unchanged.
+        wide=('act_dot','actuator_force','actuator_moment','actuator_velocity',
+              'cacc','cdof','cdof_dot','cfrc_ext','cfrc_int','cinert','contact.dist',
+              'contact.frame','contact.pos','crb','cvel','efc_D','efc_J','efc_aref',
+              'efc_frictionloss','efc_pos','qLD','qM','qacc_smooth','qfrc_actuator',
+              'qfrc_bias','qfrc_gravcomp','qfrc_passive','qfrc_smooth','xanchor','xaxis',
+              'qacc','qacc_warmstart','efc_force','qfrc_constraint','sensordata')
+        prefix="['state'].data."
+        promotions={prefix+k:(np.float32,np.float64) for k in wide}
+        promotions.update({prefix+'contact.'+k:(np.int32,np.int64) for k in ('geom','geom1','geom2')})
+        need(set(promotions)<=set(env),'WP4 archived M1 promotion inventory')
+        for k,v in env.items():
+            if k in promotions:
+                src,dst=promotions[k]
+                need(v.dtype==src,'WP4 archived promotion source '+k)
+                v=v.astype(dst)
+            need(same(initial[k],v[None,...]),'WP4 archive to first carry '+k)
+        _,all_initial=decode_leaf_packet(np,initial_raw)
+        _,learner=decode_leaf_packet(np,packet('learner_before.leaf'))
+        expected={k:v for k,v in all_initial.items() if not k.startswith("['environment'][")}
+        need(set(expected)==set(learner) and all(same(v,learner[k]) for k,v in expected.items()),
+             'WP4 archived frozen learner full inventory')
+        archived=True
+    for t in range(2):
+        _,pre=decode_leaf_packet(np,packet('pre_%02d.leaf'%t))
+        _,post=decode_leaf_packet(np,packet('post_%02d.leaf'%t))
+        _,row=decode_leaf_packet(np,packet('transition_%02d.leaf'%t))
+        _,sample=decode_leaf_packet(np,packet('sample_%02d.leaf'%t))
+        need(set(row)==set(data),'WP4 transition leaf inventory')
+        for k,v in row.items():
+            x=data[k]
+            need(x.shape[:2]==(1,2) and same(x[:,t],v),'WP4 exact stacked transition '+k)
+        for k,n in (('state',103),('privileged_state',216)):
+            suffix="['"+k+"']"
+            a=pre["['state'].obs"+suffix];b=post["['state'].obs"+suffix]
+            need(a.shape==b.shape==(1,n) and a.dtype==b.dtype==np.float32 and
+                 same(a,row['.observation'+suffix]) and same(b,row['.next_observation'+suffix]) and
+                 same(a,sample["['obs']"+suffix]),'WP4 environment observation transport '+k)
+        for k in ("['reset_keys']","['episodes']"):
+            need(same(pre[k],post[k]),'WP4 no-reset carry '+k)
+        for k,n in (('qpos',36),('qvel',35),('ctrl',29)):
+            for m in (pre,post):
+                x=m["['state'].data."+k]
+                need(x.shape==(1,n) and x.dtype==np.float32,'WP4 M1 carry schema '+k)
+        need(same(post["['state'].data.ctrl"],row[".extras['state_extras']['lf0_applied_target']"]) and
+             same(sample["['action']"],row['.action']) and
+             same(post["['state'].reward"],row['.reward']),
+             'WP4 applied target/action/reward transport')
+        for k in ('raw_action','log_prob'):
+            need(same(sample["['extras']['"+k+"']"],row[".extras['policy_extras']['"+k+"']"]),
+                 'WP4 sampling transport '+k)
+        need(np.all(post["['state'].done"]==0) and np.all(row['.discount']==1),
+             'WP4 natural closure is outside probe')
+    return dict(environment_byte_chain_verified=True,transition_transport_verified=True,
+                frozen_learner_bytes_verified=True,controls=2,physical_origin_verified=False,
+                archived_initial_source_verified=archived,gradient_origin_verified=False,
+                runtime_authorized=False,production_authorized=False,scientific_acceptance=False)
+
+
+def read_wp4_dynamic_packet(out,i,raw,ops,inputs,limits,metadata):
+    """Read exact target payload and delegate to canonical physical replay."""
+    import json
+    from pathlib import Path
+    from .fullstate import decode_leaf_packet
+    from .lf1_p1_chain import read_packet
+    from .lf1_p1_transaction import _stop_log_bytes
+    from .lf1_r4_diagnostic_binding import canon
+    from .lf1_r4_candidate import SCHEMA
+    need(type(i) is int and i in (0,1),'WP4 target index')
+    targets=Path(out)/'targets'
+    record=_stop_log_bytes(targets/('%02d.json'%i));receipt=json.loads(record)
+    need(canon(receipt)==record,'WP4 target receipt canonical')
+    _,leaves=decode_leaf_packet(np,read_packet(targets/('%02d.leaf'%i),receipt,65536))
+    dynamic={'action':leaves.pop("['action']"),'requested':leaves.pop("['requested']"),
+        'start':{k:leaves.pop("['start']['"+k+"']") for k in ('qpos','qvel')},'proposal':{}}
+    fields=('requested','applied','lower','upper','correction','neutral_conflict','initial_outside',
+        'outward_risk','reach_within_joint','force_rounding_bound')
+    dynamic['proposal']={k:leaves.pop("['proposal']['"+k+"']") for k in fields}
+    need(not leaves,'WP4 target packet inventory')
+    dynamic['proposal'].update(schema=SCHEMA,reachability_certified=False,runtime_authorized=False)
+    return reconcile_wp2_packet(raw,ops,inputs,limits,metadata,i,full_control=True,wp4_dynamic=dynamic)
+
+
+def read_wp4_physical_prefix(out,plan_sha256,inputs,limits,metadata,*,collection_out=None,collection_receipt=None):
+    """Standalone ordered physical and full Data transport reader.
+
+    No solver/forward, Actor, backward or producer callback. Data transport is
+    distinguished from independent derivation of all cached Data leaves.
+    """
+    import json
+    from pathlib import Path
+    from .fullstate import decode_leaf_packet
+    from .lf1_p1_chain import read_packet
+    from .lf1_p1_transaction import _stop_log_bytes
+    from .lf1_r4_diagnostic_binding import canon
+    out=Path(out)
+    need(out.is_dir() and not out.is_symlink() and {p.name for p in out.iterdir()}==
+         {'controls','targets','data'},'WP4 physical evidence inventory')
+    for d in ('controls','targets','data'):
+        need((out/d).is_dir() and not (out/d).is_symlink(),'WP4 physical evidence directory '+d)
+    need((collection_out is None)==(collection_receipt is None),'WP4 physical collection scope')
+    validate=lambda i,raw,ops:read_wp4_dynamic_packet(out,i,raw,ops,inputs,limits,metadata)
+    report=read_wp2_prefix(out/'controls',plan_sha256,validate,limits=limits,full_control=True,wp4=True)
+    result=dict(report,collection_Data_transport_verified=False,fullstate_continuity_verified=False,
+                independent_all_Data_arithmetic_verified=False)
+    if not report['two_control_physical_prefix_complete']:
+        return result
+    need({p.name for p in (out/'targets').iterdir()}==
+         {'%02d.%s'%(i,s) for i in range(2) for s in ('json','leaf')} and
+         {p.name for p in (out/'data').iterdir()}=={'00','01'},'WP4 complete physical artifact inventory')
+    def decoded(path,name,cap):
+        raw=_stop_log_bytes(path/(name+'.json'));receipt=json.loads(raw)
+        need(canon(receipt)==raw,'WP4 Data receipt canonical')
+        return decode_leaf_packet(np,read_packet(path/(name+'.leaf'),receipt,cap))[1]
+    def same(a,b):return a.dtype==b.dtype and a.shape==b.shape and a.tobytes()==b.tobytes()
+    def section(leaves,prefix):
+        return {k[len(prefix):]:v for k,v in leaves.items() if k.startswith(prefix)}
+    collection=None
+    if collection_out is not None:
+        collection_out=Path(collection_out)
+        carry=read_wp4_carry(collection_out,collection_receipt)
+        need(carry['environment_byte_chain_verified'],'WP4 physical collection carry')
+        raw=read_packet(collection_out/'manifest.json',collection_receipt,65536)
+        collection=json.loads(raw)['artifacts']
+        def collected(name):
+            return decode_leaf_packet(np,read_packet(collection_out/name,collection[name],4194304))[1]
+    previous=None
+    for i in range(2):
+        d=out/'data'/('%02d'%i)
+        need(d.is_dir() and not d.is_symlink() and {p.name for p in d.iterdir()}==
+             {'initial.leaf','initial.json','terminal.leaf','terminal.json'},'WP4 complete Data inventory')
+        initial=decoded(d,'initial',4194304);terminal=decoded(d,'terminal',4194304)
+        raw=section(terminal,"['raw']");evaluated=section(terminal,"['evaluated']")
+        need(len(initial)==len(raw)==len(evaluated)==122 and set(initial)==set(raw)==set(evaluated) and
+             len(terminal)==244,'WP4 full Data leaf schema')
+        need(all(initial[k].dtype==raw[k].dtype==evaluated[k].dtype and
+             initial[k].shape==raw[k].shape==evaluated[k].shape for k in initial),'WP4 fixed Data schema')
+        if previous is not None:
+            need(all(same(previous[k],initial[k]) for k in initial),'WP4 raw Data carry across controls')
+        previous=raw
+        slot=out/'controls'/('%02d'%i)
+        receipt=json.loads(_stop_log_bytes(slot/'receipt.json'))
+        packet=decode_wp2_packet(read_packet(slot/'packet.leaf',receipt,WP2_PACKET_CAPS[0]))
+        for k in ('qpos','qvel'):
+            need(same(initial['.'+k],packet['prefix'][0]['physics']['input_'+k]) and
+                 same(raw['.'+k],packet['prefix'][-1]['physics']['trace']['post_'+k]) and
+                 same(evaluated['.'+k],packet['endpoint'][k]),'WP4 Data/physical packet identity '+k)
+        need(same(raw['.ctrl'],packet['endpoint']['trace']['ctrl']) and
+             same(evaluated['.ctrl'],raw['.ctrl']),'WP4 terminal applied target identity')
+        if collection is not None:
+            pre=section(collected('pre_%02d.leaf'%i),"['state'].data")
+            post=section(collected('post_%02d.leaf'%i),"['state'].data")
+            need(set(pre)==set(post)==set(initial) and all(same(pre[k],initial[k][None,...]) and
+                 same(post[k],raw[k][None,...]) for k in initial),'WP4 physical/collector full Data bytes')
+            target=decoded(out/'targets','%02d'%i,65536)
+            sample=collected('sample_%02d.leaf'%i);row=collected('transition_%02d.leaf'%i)
+            need(same(sample["['action']"][0],target["['action']"]) and
+                 same(row[".extras['state_extras']['lf0_target']"][0],target["['requested']"]) and
+                 same(row[".extras['state_extras']['lf0_applied_target']"][0],target["['proposal']['applied']"]),
+                 'WP4 sampled/requested/applied physical learning binding')
+    result.update(full_Data_continuity_verified=True,fullstate_continuity_verified=collection is not None,
+                  collection_Data_transport_verified=collection is not None)
+    return result
+
+
+def read_wp4_backward(out,manifest_receipt,collection_out,collection_receipt):
+    """Read completed backward transport without a gradient or optimizer call.
+
+    Checks exact persisted input/collection and parameter/gradient inventory.
+    Does not establish correctness of the derivative itself.
+    """
+    import json
+    from pathlib import Path
+    from .fullstate import decode_leaf_packet
+    from .lf1_p1_chain import read_packet
+    from .lf1_p1_transaction import _stop_log_bytes,gradient_norm_evidence
+    from .lf1_r4_diagnostic_binding import canon
+    out,collection_out=Path(out),Path(collection_out)
+    need(out.is_dir() and not out.is_symlink() and collection_out.is_dir() and
+         not collection_out.is_symlink(),'WP4 backward directory')
+    raw=read_packet(out/'manifest.json',manifest_receipt,65536)
+    m=json.loads(raw);names={'input.leaf','gae.leaf','output.leaf'}
+    need(type(m) is dict and canon(m)==raw and m==dict(schema='LF1_WP4_BACKWARD_1',
+         artifacts=m.get('artifacts'),collection=collection_receipt,backward_attempts=1,
+         optimizer_updates=0,independent_gradient_origin_verified=False) and
+         set(m['artifacts'])==names and {x.name for x in out.iterdir()}==
+         names|{'manifest.json','backward.begin','backward.end'},'WP4 backward manifest inventory')
+    need(_stop_log_bytes(out/'backward.begin')==canon(dict(attempt=0,input=m['artifacts']['input.leaf']))
+         and _stop_log_bytes(out/'backward.end')==canon(dict(attempt=0,completed=True)),
+         'WP4 backward operation receipt')
+    def decode(root,name,receipt,cap):
+        return decode_leaf_packet(np,read_packet(root/name,receipt,cap))[1]
+    c_raw=read_packet(collection_out/'manifest.json',collection_receipt,65536)
+    c=json.loads(c_raw)
+    need(canon(c)==c_raw and c['schema']=='LF1_WP4_COLLECTION_1','WP4 backward collection identity')
+    collection=c['artifacts']
+    a=decode(out,'input.leaf',m['artifacts']['input.leaf'],16777216)
+    z=decode(out,'output.leaf',m['artifacts']['output.leaf'],16777216)
+    gae=decode(out,'gae.leaf',m['artifacts']['gae.leaf'],16777216)
+    need(bool(gae),'WP4 persisted GAE inventory')
+    def section(leaves,prefix):
+        return {k[len(prefix):]:v for k,v in leaves.items() if k.startswith(prefix)}
+    def same(x,y):
+        return set(x)==set(y) and all(v.dtype==y[k].dtype and v.shape==y[k].shape and
+                 v.tobytes()==y[k].tobytes() for k,v in x.items())
+    for name,prefix,cap in [('transition.leaf',"['data']",16777216),
+         ('learner_before.leaf',"['learner']",16777216),
+         ('sample_00.leaf',"['sampling'][0]",4194304),
+         ('sample_01.leaf',"['sampling'][1]",4194304)]:
+        expected=decode(collection_out,name,collection[name],cap)
+        need(same(section(a,prefix),expected),'WP4 retained backward input '+name)
+    need(same(section(a,"['learner']"),section(z,"['learner']")),'WP4 retained learner immutable')
+    params=section(a,"['learner']['params']")
+    grad=section(z,"['gradient']")
+    need(bool(params) and set(params)==set(grad) and all(v.dtype==grad[k].dtype==np.float32
+         and v.shape==grad[k].shape for k,v in params.items()),'WP4 persisted gradient schema')
+    return dict(backward_attempts=1,optimizer_updates=0,collection_inputs_verified=True,
+                frozen_learner_verified=True,gradient_schema_verified=True,
+                gradient_norm=gradient_norm_evidence(np,list(grad.values())),
+                independent_gradient_origin_verified=False,runtime_authorized=False,
+                production_authorized=False,scientific_acceptance=False)
+
+
 def read_wp4_learning(np,data,weights,gae,witness,metrics,limits):
     """Independent forward learning replay for a supplied 1x2 WP4 transition.
 
