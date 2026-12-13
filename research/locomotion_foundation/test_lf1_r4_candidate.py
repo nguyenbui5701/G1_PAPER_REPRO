@@ -403,6 +403,34 @@ class R4CandidateTest(unittest.TestCase):
             self.assertTrue(np.isfinite(lp).all())
             self.assertLessEqual(float(np.max(abs(lp-density_reference(np,raw,logits)))),1e-4)
             np.testing.assert_array_equal(action,np.asarray(jax.device_get(base.parametric_action_distribution.postprocess(j.asarray(raw)))))
+            # Pinned distribution and exact collector split order; synthetic
+            # observations only, no native step or real environment provenance.
+            from .lf1_r4_solver_exit_witness import read_wp4_sampling
+            from types import SimpleNamespace
+            import copy
+            limits=dict(action_abs=1e-6,range_abs=1e-6,logprob_abs=1e-4,
+                        critic_abs=1e-4,gae_abs=1e-4,euler_abs=1e-6)
+            root=jax.random.PRNGKey(101);_,key=jax.random.split(root)
+            rows=[]
+            for tick in range(2):
+                key,draw=jax.random.split(key)
+                obs={'state':j.full((1,103),tick,j.float32),
+                     'privileged_state':j.full((1,216),tick,j.float32)}
+                logit=candidate.policy_network.apply(norm,params,obs)
+                z=d.sample_no_postprocessing(logit,draw)
+                row=dict(obs=obs,key=draw,logits=logit,action=d.postprocess(z),
+                         extras=dict(raw_action=z,log_prob=d.log_prob(logit,z)))
+                rows.append(jax.tree_util.tree_map(np.asarray,row))
+            data=SimpleNamespace(observation={k:np.stack([r['obs'][k] for r in rows],axis=1)
+                             for k in rows[0]['obs']},
+                action=np.stack([r['action'] for r in rows],axis=1),
+                extras={'policy_extras':{k:np.stack([r['extras'][k] for r in rows],axis=1)
+                                         for k in rows[0]['extras']}})
+            self.assertTrue(read_wp4_sampling(jax,np,candidate,root,data,rows,limits)['pinned_rng_replay'])
+            bad=copy.deepcopy(rows);bad[0]['key']=bad[0]['key'].astype(np.float32)
+            with self.assertRaises(ValueError):read_wp4_sampling(jax,np,candidate,root,data,bad,limits)
+            bad=copy.deepcopy(rows);bad[1]['extras']['raw_action'][0,0]+=np.float32(.1)
+            with self.assertRaises(ValueError):read_wp4_sampling(jax,np,candidate,root,data,bad,limits)
         self.assertEqual(jax.config.x64_enabled,original)
 
     def test_candidate_rejects_unbound_or_wrong_distribution(self):

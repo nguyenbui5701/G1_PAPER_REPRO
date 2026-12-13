@@ -1447,8 +1447,8 @@ def wp4_pre_sgd(jax,jp,np,network,losses,state,data,key,limits,*,sampling):
         sampling_review=sampling_review,
         gradient_norm=gradient_norm_evidence(np,[np.asarray(x) for x in jax.tree_util.tree_leaves(grad)]),
         optimizer_updates=0,runtime_authorized=False,scientific_acceptance=False,
-        actual_policy_rng_verified=sampling_review['pinned_rng_replay'],
-        independent_gradient_origin_verified=False)
+        pinned_rng_replay=sampling_review['pinned_rng_replay'],
+        actual_policy_rng_verified=False,independent_gradient_origin_verified=False)
 
 
 def wp4_static_plan(root,r3_archive,wp3_pass_archive,*,r15_archive=None,run_static=False):

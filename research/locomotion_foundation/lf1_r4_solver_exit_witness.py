@@ -1977,7 +1977,9 @@ def read_wp4_initial(raw,inputs,*,lane=4):
     """
     from .fullstate import decode_leaf_packet
     from .lf1_r4_lineage import inventory,extract_lane,INITIAL_SHA
-    from .lf1_r4_solver_witness import same
+    def same(a,b):
+        return (isinstance(a,np.ndarray) and isinstance(b,np.ndarray) and a.dtype==b.dtype
+                and a.shape==b.shape and a.tobytes()==b.tobytes())
     from .lf1_r4_r15_raw_research import f32_json
     need(type(lane) is int and lane==4,'WP4 initial lane scope')
     candidates=inventory(raw,decode_leaf_packet)
@@ -2023,7 +2025,9 @@ def read_wp4_sampling(jax,np,network,root_key,data,rows,limits):
     This is not independent PRNG arithmetic or proof of persisted provenance.
     """
     from .lf1_p1 import exact_limits
-    from .lf1_r4_solver_witness import same
+    def same(a,b):
+        return (isinstance(a,np.ndarray) and isinstance(b,np.ndarray) and a.dtype==b.dtype
+                and a.shape==b.shape and a.tobytes()==b.tobytes())
     from .lf1_r4_candidate import density_reference
     exact_limits(limits)
     need(type(rows) is list and len(rows)==2 and np.asarray(root_key).shape==(2,)
