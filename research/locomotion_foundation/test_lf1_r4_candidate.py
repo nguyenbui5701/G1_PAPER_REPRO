@@ -1349,6 +1349,34 @@ class R4CandidateTest(unittest.TestCase):
         self.assertNotIn("reset_closed(",projected)
         self.assertIn("WP4 fresh reset HELD",projected)
         with self.assertRaises(ValueError):wp4_host_projection(native_raw+b' ')
+        from .lf1_r4_candidate import wp4_learner_boundary
+        from .lf1_r4_solver_exit_witness import read_wp4_learner_boundary
+        limits=dict(action_abs=1e-6,range_abs=1e-6,logprob_abs=1e-4,
+                    critic_abs=1e-4,gae_abs=1e-4,euler_abs=1e-6,reward_abs=1e-5)
+        with enable_x64():
+            obs={'state':j.linspace(-1,1,103,dtype=j.float64),
+                 'privileged_state':j.linspace(-1,1,216,dtype=j.float64)}
+            raw={'torques':j.array(.123456789,j.float64),'termination':j.array(False)}
+            scaled={'torques':j.array(-.0123456789,j.float64),'termination':j.array(0.,j.float64)}
+            reward=sum(scaled.values())*.02
+            done=j.array(False)
+            d=wp4_learner_boundary(j,obs,raw,scaled,reward,done)
+            def review(x):
+                return read_wp4_learner_boundary(np,x['evidence'],x['observation'],
+                            x['raw'],x['scaled'],x['reward'],x['done'],limits)
+            self.assertTrue(review(d)['exact_rounding'])
+            self.assertEqual(d['evidence']['observation']['state'].dtype,j.float64)
+            shape=jax.eval_shape(lambda a,b,c,d,e:wp4_learner_boundary(j,a,b,c,d,e),
+                                 obs,raw,scaled,reward,done)
+            self.assertEqual(shape['observation']['state'].dtype,j.float32)
+            self.assertEqual(shape['reward'].dtype,j.float32)
+            bad=dict(d,reward=d['reward']+j.float32(.001))
+            with self.assertRaises(ValueError):review(bad)
+            bad=dict(d,observation=dict(d['observation'],state=d['observation']['state'].at[0].set(0.)))
+            with self.assertRaises(ValueError):review(bad)
+            bad=wp4_learner_boundary(j,dict(obs,state=obs['state'].at[0].set(j.float64(1e100))),
+                                     raw,scaled,reward,done)
+            with self.assertRaises(ValueError):review(bad)
         from .lf1_r4_candidate import wp4_substeps
         from types import SimpleNamespace
         with enable_x64():

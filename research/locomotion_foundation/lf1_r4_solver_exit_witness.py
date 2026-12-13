@@ -2063,6 +2063,54 @@ def read_wp4_sampling(jax,np,network,root_key,data,rows,limits):
         runtime_authorized=False)
 
 
+def read_wp4_learner_boundary(np,evidence,obs,raw,scaled,reward,done,limits):
+    """Independent exact FP32 rounding and existing reward sum comparison.
+
+    No producer helper call, no new observation error tolerance. Proves
+    delivery from supplied wide values, NOT their physical or RNG origin.
+    """
+    from .lf1_p1 import exact_limits
+    from .native_binding import BINARY_RAW_REWARDS
+    from .qualification_reader import replay_reward_terms
+    exact_limits(limits)
+    need(type(limits['reward_abs']) is float and limits['reward_abs']==1e-5,
+         'WP4 frozen reward tolerance')
+    need(type(evidence) is dict and set(evidence)=={'observation','raw','scaled','reward','done'}
+         and set(obs)==set(evidence['observation'])=={'state','privileged_state'}
+         and set(raw)==set(scaled)==set(evidence['raw'])==set(evidence['scaled'])
+         and bool(raw),'WP4 independent learner boundary inventory')
+    def check(x,y,shape,allow_bool=False):
+        a,b=np.asarray(x),np.asarray(y)
+        need(a.shape==b.shape==shape and b.dtype==np.float32 and
+             (a.dtype in (np.float32,np.float64) or (allow_bool and a.dtype==np.bool_))
+             and np.isfinite(a).all() and np.isfinite(b).all(),'WP4 finite learner rounding schema')
+        with np.errstate(over='ignore',invalid='ignore'):
+            expected=a.astype(np.float32)
+        need(np.isfinite(expected).all() and b.tobytes()==expected.tobytes(),
+             'WP4 exact learner rounding identity')
+        return float(np.max(np.abs(a.astype(np.float64)-b.astype(np.float64))))
+    obs_error={k:check(evidence['observation'][k],obs[k],(n,))
+               for k,n in (('state',103),('privileged_state',216))}
+    raw_error={k:check(evidence['raw'][k],raw[k],(),k in BINARY_RAW_REWARDS) for k in raw}
+    scaled_error={k:check(evidence['scaled'][k],scaled[k],()) for k in scaled}
+    reward_error=check(evidence['reward'],reward,())
+    check(evidence['done'],done,(),True)
+    need(float(np.asarray(done)) in (0.,1.),'WP4 binary termination delivery')
+    names=tuple(sorted(scaled))
+    report=replay_reward_terms({k:float(np.asarray(evidence['scaled'][k])) for k in names},
+                               float(np.asarray(evidence['reward'])),names,
+                               tolerance=limits['reward_abs'])
+    delivered=replay_reward_terms({k:float(np.asarray(scaled[k])) for k in names},
+                               float(np.asarray(reward)),names,tolerance=limits['reward_abs'])
+    need(report['comparison_pass'] is True and delivered['comparison_pass'] is True
+         and reward_error<=limits['reward_abs'],'WP4 frozen reward transport comparison')
+    return dict(exact_rounding=True,observation_rounding_max=obs_error,
+                raw_reward_rounding_max=raw_error,scaled_reward_rounding_max=scaled_error,
+                total_reward_rounding_error=reward_error,wide_reward_sum=report,
+                delivered_reward_sum=delivered,physical_provenance_verified=False,
+                runtime_authorized=False,scientific_acceptance=False)
+
+
 def read_wp4_learning(np,data,weights,gae,witness,metrics,limits):
     """Independent forward learning replay for a supplied 1x2 WP4 transition.
 
@@ -2085,6 +2133,14 @@ def read_wp4_learning(np,data,weights,gae,witness,metrics,limits):
              and a.tobytes()==b.tobytes(),'WP4 next observation continuity '+k)
     need(np.all(np.asarray(data.discount)==1) and np.all(np.asarray(extra['truncation'])==0),
          'WP4 natural closure/reset is outside the held probe')
+    def at(tree,t):
+        return {k:at(v,t) for k,v in tree.items()} if type(tree) is dict else np.asarray(tree)[0,t]
+    boundary=[]
+    for t in range(2):
+        boundary.append(read_wp4_learner_boundary(np,at(extra['lf0_wp4_learner_boundary'],t),
+            at(data.next_observation,t),at(extra['lf0_wp4_raw_reward'],t),
+            {k[7:]:v for k,v in at(extra['lf0_reward_scaled_terms'],t).items()},
+            np.asarray(data.reward)[0,t],np.asarray(extra['lf0_terminal'],dtype=np.float32)[0,t],limits))
     for k in ('lf0_target','lf0_applied_target'):
         x=np.asarray(extra[k])
         need(x.shape==(1,2,29) and x.dtype==np.float32 and np.isfinite(x).all(),
@@ -2106,7 +2162,7 @@ def read_wp4_learning(np,data,weights,gae,witness,metrics,limits):
     need(np.max(np.abs(witness['target_logp'].astype(np.float64)-witness['behavior_logp']))
          <=limits['logprob_abs'],'WP4 frozen behavior/target density')
     return dict(gae_reference=gref,loss_replay=replay,loss_reference=loss_reference(np,witness,metrics),
-        forward_existing_limits_pass=True,physical_provenance_verified=False,
+        learner_boundary=boundary,forward_existing_limits_pass=True,physical_provenance_verified=False,
         actual_policy_rng_verified=False,reward_recomputed=False,gradient_origin_verified=False,
         production_authorized=False,runtime_authorized=False,scientific_acceptance=False)
 

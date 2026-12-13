@@ -1192,6 +1192,28 @@ def wp4_target(np,model,action,requested,qpos,qvel,limits):
     return project_c1(np,model,requested,q,v,q,q,archived_target=True)
 
 
+def wp4_learner_boundary(jp,obs,raw,scaled,reward,done):
+    """Explicit FP32 transport AFTER observation and reward evaluation.
+
+    Retain original precision values. Never narrow Data/contact evidence.
+    Actual finite, rounding and reward checks belong to independent reader.
+    """
+    from .native_binding import BINARY_RAW_REWARDS
+    need(type(obs) is dict and set(obs)=={'state','privileged_state'}
+         and type(raw) is dict and type(scaled) is dict and set(raw)==set(scaled)
+         and bool(raw),'WP4 learner boundary inventory')
+    def f32(x,shape,allow_bool=False):
+        need(x.shape==shape and (x.dtype in (jp.float32,jp.float64)
+             or (allow_bool and x.dtype==jp.bool_)),'WP4 learner boundary input schema')
+        return x.astype(jp.float32)
+    return dict(observation={k:f32(obs[k],(n,)) for k,n in
+                            (('state',103),('privileged_state',216))},
+        raw={k:f32(v,(),k in BINARY_RAW_REWARDS) for k,v in raw.items()},
+        scaled={k:f32(v,()) for k,v in scaled.items()},
+        reward=f32(reward,()),done=f32(done,(),True),
+        evidence=dict(observation=obs,raw=raw,scaled=scaled,reward=reward,done=done))
+
+
 def wp4_host_projection(native_raw, joystick_raw=None):
     """Compile the held scalar host projection from immutable R15 sources.
 
@@ -1258,13 +1280,21 @@ def wp4_host_projection(native_raw, joystick_raw=None):
         '            applied=[]\n'
         '            scalar=jax.tree_util.tree_map(lambda x:x[0],state)\n'
         '            terminal=env.step(scalar,action[0],control=control)\n'
+        '            from .lf1_r4_solver_exit_witness import read_wp4_learner_boundary\n'
+        '            import numpy as np\n'
+        '            read_wp4_learner_boundary(np,terminal.info["lf0_wp4_learner_boundary"],\n'
+        '                terminal.obs,terminal.info["lf0_reward_raw"],\n'
+        '                {k[7:]:v for k,v in terminal.metrics.items() if k.startswith("reward/")},\n'
+        '                terminal.reward,terminal.done,limits)\n'
         '            if len(applied)!=1:raise ValueError("WP4 control cardinality")\n'
         '            terminal=jax.tree_util.tree_map(lambda x:x[None,...],terminal)\n'
         '            applied=applied[0][None,:]\n')
     collector=replace_unique(collector,'terminal.data.ctrl==requested','terminal.data.ctrl==applied')
     collector=replace_unique(collector,'terminal.info[\'motor_targets\']==requested','terminal.info[\'motor_targets\']==applied')
     collector=replace_unique(collector,"'lf0_target':requested,'lf0_valid':witness,",
-        "'lf0_target':requested,'lf0_applied_target':applied,'lf0_valid':witness,")
+        "'lf0_target':requested,'lf0_applied_target':applied,'lf0_valid':witness,\n"
+        "                                  'lf0_wp4_learner_boundary':terminal.info['lf0_wp4_learner_boundary'],\n"
+        "                                  'lf0_wp4_raw_reward':terminal.info['lf0_reward_raw'],")
     a=collector.index('            if bool(jp.any(closed)):\n')
     b=collector.index('            if not bool(jp.all(episodes==expected_episodes)):',a)
     need(a<b,'WP4 closed section')
@@ -1306,8 +1336,8 @@ def wp4_host_projection(native_raw, joystick_raw=None):
         '    state.info["motor_targets"] = integrated_data.ctrl\n')
 
     # Preserve the original FP32 random stream despite scoped x64 dynamics.
-    # Exact anchors, not a global dtype/config change. Do not cast observations
-    # or rewards to manufacture an admitted learning dtype.
+    # Exact anchors, not a global dtype/config change. The explicit output
+    # boundary below is separate from all physical arithmetic.
     for name in ('gyro','gravity','joint_angles','joint_vel','linvel'):
         old='jax.random.uniform(noise_rng, shape='+name+'.shape)'
         source=replace_unique(source,old,old[:-1]+', dtype=jp.float32)')
@@ -1317,6 +1347,16 @@ def wp4_host_projection(native_raw, joystick_raw=None):
         '        push2_rng,\n        dtype=jp.float32,\n        minval=')
     from .source_projection import project_geometry_reset,project_dynamic_reset
     source=project_dynamic_reset(project_geometry_reset(source))
+    source=replace_unique(source,
+        '    state = state.replace(data=integrated_data, obs=obs, reward=reward, done=done)',
+        '    from research.locomotion_foundation.lf1_r4_candidate import wp4_learner_boundary\n'
+        '    delivery = wp4_learner_boundary(jp, obs, state.info["lf0_reward_raw"], rewards, reward, done)\n'
+        '    state.info["lf0_wp4_learner_boundary"] = delivery["evidence"]\n'
+        '    state.info["lf0_reward_raw"] = delivery["raw"]\n'
+        '    for k, v in delivery["scaled"].items():\n'
+        '      state.metrics[f"reward/{k}"] = v\n'
+        '    obs, reward, done = delivery["observation"], delivery["reward"], delivery["done"]\n'
+        '    state = state.replace(data=integrated_data, obs=obs, reward=reward, done=done)')
     compile(source,'<held WP4 joystick>','exec')
     return dict(binding=binding,joystick=source)
 
@@ -1792,26 +1832,37 @@ def wp4_static_plan(root,r3_archive,wp3_pass_archive,*,r15_archive=None,run_stat
                     observations=jax.eval_shape(obs_shape,scalar.data,scalar.info,scalar.info['last_contact'])
                     rewards=jax.eval_shape(reward_shape,scalar.data,scalar.info,scalar.metrics,
                                            scalar.info['last_contact'])
-                obs_schema={k:dict(shape=list(v.shape),dtype=str(v.dtype)) for k,v in observations.items()}
+                # Trace the SAME output boundary used by projected step.
+                delivery=jax.eval_shape(lambda o,r:wp4_learner_boundary(jp,o,r['raw'],
+                    r['scaled'],r['reward'],r['done']),observations,rewards)
+                wide_obs_schema={k:dict(shape=list(v.shape),dtype=str(v.dtype)) for k,v in observations.items()}
+                obs_schema={k:dict(shape=list(v.shape),dtype=str(v.dtype))
+                            for k,v in delivery['observation'].items()}
                 expected={'state':dict(shape=[103],dtype='float32'),
                           'privileged_state':dict(shape=[216],dtype='float32')}
                 reward_schema=jax.tree_util.tree_map(lambda x:dict(shape=list(x.shape),dtype=str(x.dtype)),rewards)
-                reward_fp32=(rewards['reward'].shape==() and rewards['reward'].dtype==jp.float32
-                    and all(v.shape==() and v.dtype==jp.float32 for v in rewards['scaled'].values()))
-                report=dict(schema='LF1_WP4_ABSTRACT_BOUNDARY_2',source=source,tree=tree,
+                delivered_schema=jax.tree_util.tree_map(lambda x:dict(shape=list(x.shape),dtype=str(x.dtype)),
+                    {k:v for k,v in delivery.items() if k!='evidence'})
+                reward_fp32=(delivery['reward'].shape==() and delivery['reward'].dtype==jp.float32
+                    and delivery['done'].shape==() and delivery['done'].dtype==jp.float32
+                    and all(v.shape==() and v.dtype==jp.float32 for group in ('raw','scaled')
+                            for v in delivery[group].values()))
+                report=dict(schema='LF1_WP4_ABSTRACT_BOUNDARY_3',source=source,tree=tree,
                     host_log_sha256=hashlib.sha256(log).hexdigest(),plan_sha256=b.sha(b.canon(plan)),
                     actual_model_binding_sha256=b.sha(b.canon(binding)),restore=restore,
                     actual_policy_abstract_schema=True,actual_m1_abstract_schema=True,
+                    wide_observation_schema=wide_obs_schema,
                     observation_schema=obs_schema,observation_fp32=obs_schema==expected,
-                    reward_schema=reward_schema,reward_fp32=bool(reward_fp32),
+                    wide_reward_schema=reward_schema,delivered_schema=delivered_schema,
+                    reward_fp32=bool(reward_fp32),rounding_values_qualified=False,
                     warning_witness=witness.receipt(),model_constructions=1,
                     reset=0,actual_forward_calls=0,actual_integrations=0,actual_policy_draws=0,
                     backward_attempts=0,optimizer_updates=0,actual_reward_qualified=False,
                     dynamic_provider_authorized=False,final_static_admission=False,
                     runtime_authorized=False,production_authorized=False,scientific_acceptance=False)
                 print('WP4_ABSTRACT_BOUNDARY '+b.canon(report).decode(),flush=True)
-                # An FP64 observation is a decision-relevant HOLD, not a reason
-                # to silently cast. Actual reward/contact/gradient still open.
+                # Abstract transport schema only; actual rounding, physical
+                # reward/observation provenance and gradient remain held.
                 need(report['observation_fp32'] and report['reward_fp32'],
                      'WP4 learner observation/reward precision HOLD')
         guard()
