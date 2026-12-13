@@ -403,6 +403,22 @@ class R4CandidateTest(unittest.TestCase):
             self.assertTrue(np.isfinite(lp).all())
             self.assertLessEqual(float(np.max(abs(lp-density_reference(np,raw,logits)))),1e-4)
             np.testing.assert_array_equal(action,np.asarray(jax.device_get(base.parametric_action_distribution.postprocess(j.asarray(raw)))))
+            # Pinned default normal uses x64-dependent dtype. Only WP4 binds
+            # an explicit FP32 normal draw; historical binder remains identical.
+            wp4=bind_candidate_network(jax,j,base,wp4_sampling=True)
+            wd=wp4.parametric_action_distribution
+            self.assertIsNot(wd,d)
+            self.assertIs(wd._base._postprocessor,d._base._postprocessor)
+            sample_key=jax.random.PRNGKey(71)
+            logits32=j.asarray(logits[:1],dtype=j.float32)
+            with enable_x64(False):
+                expected=np.asarray(d.sample_no_postprocessing(logits32,sample_key))
+            actual=np.asarray(wd.sample_no_postprocessing(logits32,sample_key))
+            self.assertEqual(actual.dtype,np.float32)
+            np.testing.assert_array_equal(actual,expected)
+            self.assertEqual(wd.entropy(logits32,sample_key).dtype,j.float32)
+            self.assertEqual(jax.grad(lambda x:j.sum(wd.entropy(x,sample_key)))(logits32).dtype,j.float32)
+            candidate=wp4;d=wd
             # Pinned distribution and exact collector split order; synthetic
             # observations only, no native step or real environment provenance.
             from .lf1_r4_solver_exit_witness import read_wp4_sampling

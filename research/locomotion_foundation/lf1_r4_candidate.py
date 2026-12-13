@@ -53,14 +53,47 @@ def actor_apply(jax,jp):
         return compiled(*args)
     return guarded
 
-def bind_candidate_network(jax,jp,network):
-    """Distinct held binder; historical learner and R15 untouched."""
+def bind_candidate_network(jax,jp,network,*,wp4_sampling=False):
+    """Held candidate; optional exact FP32 sampling inside scoped FP64 physics.
+
+    Keep the pinned density arithmetic, distribution and entropy objective.
+    Only the default dtype of the normal draw is made explicit for WP4.
+    """
     from .behavior_numerics import StableDensity
-    need(jax.config.x64_enabled,'R4 scope')
-    # The production factory already owns the validated R15 density adapter.
-    need(type(network.parametric_action_distribution) is StableDensity,
-         'R4 requires exact production StableDensity')
-    return replace(network,policy_network=replace(network.policy_network,apply=actor_apply(jax,jp)))
+    need(jax.config.x64_enabled and type(wp4_sampling) is bool,'R4 scope')
+    density=network.parametric_action_distribution
+    need(type(density) is StableDensity,'R4 requires exact production StableDensity')
+    if wp4_sampling:
+        import ast,copy,hashlib,inspect,textwrap
+        from pathlib import Path
+        from types import MethodType
+        base=density._base
+        module=inspect.getmodule(type(base))
+        raw=Path(module.__file__).read_bytes()
+        need(hashlib.sha1(b'blob '+str(len(raw)).encode()+b'\0'+raw).hexdigest()
+             =='971a4a9abd0a9145eecec387a203ab7be8261a98','WP4 pinned Brax distribution')
+        source=raw.decode('utf-8')
+        nodes=ast.parse(source).body
+        normal=[n for n in nodes if isinstance(n,ast.ClassDef) and n.name=='NormalDistribution']
+        tanh=[n for n in nodes if isinstance(n,ast.ClassDef) and n.name=='NormalTanhDistribution']
+        need(len(normal)==len(tanh)==1 and type(base) is module.NormalTanhDistribution,
+             'WP4 distribution class identity')
+        text=ast.get_source_segment(source,normal[0])
+        old='jax.random.normal(seed, shape=self.loc.shape)'
+        need(text.count(old)==1,'WP4 normal sampling anchor')
+        text=text.replace(old,'jax.random.normal(seed, shape=self.loc.shape, dtype=self.loc.dtype)')
+        scope=dict(vars(module))
+        exec(compile(text,'<WP4 pinned normal FP32 draw>','exec'),scope)
+        methods=[n for n in tanh[0].body if isinstance(n,ast.FunctionDef) and n.name=='create_dist']
+        need(len(methods)==1 and not methods[0].decorator_list,'WP4 create_dist anchor')
+        text=textwrap.dedent(ast.get_source_segment(source,methods[0]))
+        exec(compile(text,'<WP4 pinned create_dist>','exec'),scope)
+        base=copy.copy(base)
+        base.create_dist=MethodType(scope['create_dist'],base)
+        density=StableDensity(jax,jp,base)
+        density._wp4_fp32_sampling=True
+    return replace(network,policy_network=replace(network.policy_network,apply=actor_apply(jax,jp)),
+                   parametric_action_distribution=density)
 
 def density_reference(np,raw,logits):
     z=np.asarray(raw,np.float64);p=np.asarray(logits,np.float64)
@@ -1272,6 +1305,18 @@ def wp4_host_projection(native_raw, joystick_raw=None):
         '    state.info["lf0_substeps"] = substeps\n'
         '    state.info["motor_targets"] = integrated_data.ctrl\n')
 
+    # Preserve the original FP32 random stream despite scoped x64 dynamics.
+    # Exact anchors, not a global dtype/config change. Do not cast observations
+    # or rewards to manufacture an admitted learning dtype.
+    for name in ('gyro','gravity','joint_angles','joint_vel','linvel'):
+        old='jax.random.uniform(noise_rng, shape='+name+'.shape)'
+        source=replace_unique(source,old,old[:-1]+', dtype=jp.float32)')
+    source=replace_unique(source,'jax.random.uniform(push1_rng, maxval=2 * jp.pi)',
+        'jax.random.uniform(push1_rng, maxval=2 * jp.pi, dtype=jp.float32)')
+    source=replace_unique(source,'        push2_rng,\n        minval=',
+        '        push2_rng,\n        dtype=jp.float32,\n        minval=')
+    from .source_projection import project_geometry_reset,project_dynamic_reset
+    source=project_dynamic_reset(project_geometry_reset(source))
     compile(source,'<held WP4 joystick>','exec')
     return dict(binding=binding,joystick=source)
 
@@ -1350,6 +1395,10 @@ def wp4_restore_initial(jax,jp,np,template,raw,inputs):
     need(jax.config.x64_enabled,'WP4 initial restore x64 scope')
     env,receipt=read_wp4_initial(raw,inputs)
     serializer=TypedLeafSerializer(jax,np,len(raw))
+    # eval_shape is not an allocated template. Materialize host placeholders
+    # only, preserving exact tree auxiliary structure; values come from raw.
+    template=jax.tree_util.tree_map(lambda x:np.zeros(x.shape,np.dtype(x.dtype))
+        if isinstance(x,jax.ShapeDtypeStruct) else x,template)
     original=serializer.from_bytes(template,raw)
     need(serializer.to_bytes(original)==raw,'WP4 original fullstate byte roundtrip')
     selected=jax.tree_util.tree_map(lambda x:jax.device_put(x[4:5]),original['environment'])
@@ -1384,7 +1433,8 @@ def wp4_collect_policy(jax,jp,np,network,networks,state,collect,limits):
     from .lf1_p1 import exact_limits
     from .lf1_p1_transaction import pack
     exact_limits(limits)
-    need(jax.config.x64_enabled,'WP4 sampling x64 scope')
+    need(jax.config.x64_enabled and getattr(network.parametric_action_distribution,
+         '_wp4_fp32_sampling',False) is True,'WP4 bound FP32 sampling scope')
     frozen=lambda s:{k:s[k] for k in ('params','normalizer','optimizer','collector_key','sgd_key')}
     before=pack(jax,np,frozen(state))
     captured=[];rows=[]
@@ -1420,9 +1470,13 @@ def wp4_pre_sgd(jax,jp,np,network,losses,state,data,key,limits,*,sampling):
     from .lf1_p1_transaction import pack,flat,gradient_norm_evidence
     from .lf1_r4_solver_exit_witness import read_wp4_learning,read_wp4_sampling
     exact_limits(limits)
-    need(jax.config.x64_enabled and data.reward.shape==(1,2)
+    need(jax.config.x64_enabled and getattr(network.parametric_action_distribution,
+         '_wp4_fp32_sampling',False) is True and data.reward.shape==(1,2)
          and all(x.shape[:2]==(1,2) for x in jax.tree_util.tree_leaves(data)),
          'WP4 bounded learning shape')
+    expected_key=jax.random.split(state['sgd_key'])[1]
+    need(np.asarray(key).dtype==np.uint32 and np.asarray(key).shape==(2,) and
+         np.asarray(key).tobytes()==np.asarray(expected_key).tobytes(),'WP4 bounded backward RNG')
     sampling_review=read_wp4_sampling(jax,np,network,state['collector_key'],data,sampling,limits)
     params=state['params'];normalizer=state['normalizer']
     before=pack(jax,np,dict(params=params,normalizer=normalizer))
@@ -1451,7 +1505,27 @@ def wp4_pre_sgd(jax,jp,np,network,losses,state,data,key,limits,*,sampling):
         actual_policy_rng_verified=False,independent_gradient_origin_verified=False)
 
 
-def wp4_static_plan(root,r3_archive,wp3_pass_archive,*,r15_archive=None,run_static=False):
+def _cpu_abstract_loader(guard):
+    """Existing exact CPU-only R4 loader projection, shared by WP2 and WP4."""
+    from . import native_qualification as nq,lf1_r4_diagnostic_runtime as old
+    from .source_inventory import host_bootstrap_identity
+    loader=old._loader_source()
+    for before,after in (
+        ('require_grant()','require_abstract()'),
+        ('native_bootstrap_identity(root,','host_bootstrap_identity(root,'),
+        ("os.environ.get('CUDA_VISIBLE_DEVICES')==c['resources']['gpu_uuid']",
+         "os.environ.get('CUDA_VISIBLE_DEVICES')==''"),
+        ("jax.default_backend()=='gpu'","jax.default_backend()=='cpu'"),
+        ("jax.local_devices()[0].platform=='gpu'","jax.local_devices()[0].platform=='cpu'")):
+        need(loader.count(before)==1,'WP2 abstract loader anchor '+before)
+        loader=loader.replace(before,after)
+    guard()
+    scope=dict(vars(nq),require_abstract=guard,host_bootstrap_identity=host_bootstrap_identity)
+    exec(compile(loader,'<WP2 CPU abstract loader>','exec',dont_inherit=True),scope)
+    return scope['load_diagnostic']
+
+
+def wp4_static_plan(root,r3_archive,wp3_pass_archive,*,r15_archive=None,run_static=False,abstract_out=None,static_log=None):
     """Offline prospective plan, NOT final static admission or a grant.
 
     Reopen the exact consumed PASS using the existing independent reader and
@@ -1468,7 +1542,8 @@ def wp4_static_plan(root,r3_archive,wp3_pass_archive,*,r15_archive=None,run_stat
     from .lf1_seed_scope import _r15_function,verify_lf1_seeds
     from .source_projection import prepare_native_source
     from .lf1_p1 import exact_limits
-    need(type(run_static) is bool,'WP4 static scope')
+    need(type(run_static) is bool and (abstract_out is None)==(static_log is None)
+         and not (run_static and abstract_out is not None),'WP4 static scope')
     root=Path(root).resolve()
     need(Path.cwd()==root==Path(__file__).resolve().parents[2] and
          os.environ.get('JAX_PLATFORMS')=='cpu' and os.environ.get('CUDA_VISIBLE_DEVICES')==''
@@ -1494,7 +1569,8 @@ def wp4_static_plan(root,r3_archive,wp3_pass_archive,*,r15_archive=None,run_stat
     old.inspect_binding(evidence['binding'],inputs)
     old.inspect_setup(evidence['setup'],inputs)
     with source_reader(root,r15_archive) as get:
-        _,initial=read_wp4_initial(get('N4_initial.leaf',7051706),inputs)
+        initial_raw=get('N4_initial.leaf',7051706)
+        _,initial=read_wp4_initial(initial_raw,inputs)
     path=Path(wp3_pass_archive).absolute()
     need(path==path.resolve() and not path.is_relative_to(root),'WP4 external consumed PASS archive')
     _,_,prior=read_wp3_pass_archive(read_packet(path,dict(bytes=320373,sha256=WP3_CANON_PASS_SHA),320373),
@@ -1539,6 +1615,109 @@ def wp4_static_plan(root,r3_archive,wp3_pass_archive,*,r15_archive=None,run_stat
              and not nq.git(root,'status','--porcelain','--untracked-files=no'),'WP4 static source drift')
         plan.update(integrated_static_regression=True,seed_receipt_sha256=receipts[0])
         print('WP4_HELD_STATIC_RECEIPT '+canon(plan).decode(),flush=True)
+    if abstract_out is not None:
+        # Separate fresh CPU process: exact host log and source identity first.
+        import hashlib,re
+        from contextlib import ExitStack
+        from .lf1_p1_transaction import gradient_test_inventory
+        from .lf1_p1_chain import directory
+        from .lf1_p1_learner import make_production_network,training_fullstate_template
+        from . import model_binding as mb
+        from .lf1_r4_r3_held import WarningWitness
+        path=Path(static_log).absolute()
+        need(path==path.resolve() and not path.is_relative_to(root),'WP4 external static log')
+        log=nq.file_bytes(path,16777216);lines=log.decode().splitlines()
+        def entry(tag):
+            rows=[x[len(tag)+1:] for x in lines if x.startswith(tag+' ')]
+            need(len(rows)==1,'WP4 retained static marker '+tag)
+            return nq.exact_json(rows[0].encode())
+        count=gradient_test_inventory(root,log)
+        need(count>0 and sum(bool(re.fullmatch(r'Ran '+str(count)+r' tests? in [0-9.]+s',x))
+             for x in lines)==1 and lines.count('OK')==1,'WP4 actual static suite')
+        seed=verify_lf1_seeds(root,c,extra=extra)
+        need(entry('WP4_HELD_PLAN')==plan and
+             entry('LF0_STATIC_ADMISSION_PASS')==dict(source_head=source,source_tree=tree,
+                 contract_sha256=b.sha(raw),focused_count=count) and
+             entry('WP4_HELD_STATIC_RECEIPT')==dict(plan,integrated_static_regression=True,
+                 seed_receipt_sha256=b.sha(b.canon(seed))) and
+             entry('LF0_HISTORICAL_SEED_RECEIPT')==seed,'WP4 exact prior host receipt')
+        out=Path(abstract_out).absolute()
+        need(out==out.resolve() and not out.is_relative_to(root),'WP4 external abstract directory')
+        out=directory(out);need(not any(out.iterdir()),'WP4 empty abstract directory')
+        def guard():
+            need(os.environ.get('JAX_PLATFORMS')=='cpu' and os.environ.get('CUDA_VISIBLE_DEVICES')==''
+                 and 'LF0_NATIVE_ROLE' not in os.environ and nq.git(root,'rev-parse','HEAD').decode().strip()==source,
+                 'WP4 CPU abstract guard')
+        api=_cpu_abstract_loader(guard)(root,c,out)
+        jax,jp,np=api['jax'],api['jp'],api['np']
+        need(jax.__version__=='0.4.35' and not jax.config.x64_enabled,'WP4 abstract CPU precision')
+        from jax.experimental import enable_x64
+        with ExitStack() as stack:
+            guard()
+            os.environ['LF0_NATIVE_ROLE']='worker'
+            try:
+                for k,installer in [('collision_adapter',mb.install_plane_box_adapter),
+                    ('solver_adapter',mb.install_cpu_style_solver_adapter),
+                    ('spatial_force_adapter',mb.install_spatial_force_adapter)]:
+                    api[k],undo=installer(root,c,api);stack.callback(undo)
+            finally:
+                os.environ.pop('LF0_NATIVE_ROLE',None)
+            guard()
+            env=api['env']
+            binding=old.binding_record(inputs,api)
+            network=make_production_network(jax,jp,api['networks'],api['stats'])
+            template=training_fullstate_template(jax,jp,api['optax'],network,api['losses'],
+                        api['stats'],api['specs'],env,qualification_only=True,lanes=16)
+            with enable_x64():
+                restored,restore=wp4_restore_initial(jax,jp,np,template,initial_raw,inputs)
+                network=bind_candidate_network(jax,jp,network,wp4_sampling=True)
+                bound=bind_wp2_model(api,root,inputs,r3_raw,research_cap=12)
+                # Reuse actual physical interface qualification, no numeric solve.
+                data_template=api['mjx'].make_data(env.mjx_model)
+                from .lf1_r4_solver_exit_witness import WP3_TARGET_HEX
+                u=np.frombuffer(bytes.fromhex(WP3_TARGET_HEX),np.float32).copy()
+                physics=bound['archived_interface'](data_template,research_carry='M1',
+                                                    candidate_target=u,full_control=True)
+                need(physics['fixed_schema'],'WP4 actual M1 abstract schema')
+                policy=api['networks'].make_inference_fn(network)((restored['normalizer'],
+                    restored['params'].policy,restored['params'].value))
+                action,extra=jax.eval_shape(policy,restored['environment']['state'].obs,
+                                            restored['collector_key'])
+                need(action.shape==(1,29) and action.dtype==jp.float32 and
+                     extra['raw_action'].shape==(1,29) and extra['raw_action'].dtype==jp.float32
+                     and extra['log_prob'].shape==(1,) and extra['log_prob'].dtype==jp.float32,
+                     'WP4 abstract actual policy dtype')
+                # Use the actual pinned Joystick observation routine on the
+                # M1 Data schema, with exact source FP32 RNG draws. No fabricated
+                # endpoint or values are executed; this detects the learner ABI.
+                ns={'__name__':'lf0_private_wp4_abstract','__file__':prepared['source_path']}
+                exec(compile(projected['joystick'],'<WP4 abstract Joystick>','exec'),ns)
+                scalar=jax.tree_util.tree_map(lambda x:x[0],restored['environment']['state'])
+                def obs_shape(d,info,contact):
+                    return ns['LF0Joystick']._get_obs(env,d,dict(info),contact)
+                witness=WarningWitness()
+                with witness:
+                    observations=jax.eval_shape(obs_shape,scalar.data,scalar.info,scalar.info['last_contact'])
+                obs_schema={k:dict(shape=list(v.shape),dtype=str(v.dtype)) for k,v in observations.items()}
+                expected={'state':dict(shape=[103],dtype='float32'),
+                          'privileged_state':dict(shape=[216],dtype='float32')}
+                report=dict(schema='LF1_WP4_ABSTRACT_BOUNDARY_1',source=source,tree=tree,
+                    host_log_sha256=hashlib.sha256(log).hexdigest(),plan_sha256=b.sha(b.canon(plan)),
+                    actual_model_binding_sha256=b.sha(b.canon(binding)),restore=restore,
+                    actual_policy_abstract_schema=True,actual_m1_abstract_schema=True,
+                    observation_schema=obs_schema,observation_fp32=obs_schema==expected,
+                    warning_witness=witness.receipt(),model_constructions=1,
+                    reset=0,actual_forward_calls=0,actual_integrations=0,actual_policy_draws=0,
+                    backward_attempts=0,optimizer_updates=0,actual_reward_qualified=False,
+                    dynamic_provider_authorized=False,final_static_admission=False,
+                    runtime_authorized=False,production_authorized=False,scientific_acceptance=False)
+                print('WP4_ABSTRACT_BOUNDARY '+b.canon(report).decode(),flush=True)
+                # An FP64 observation is a decision-relevant HOLD, not a reason
+                # to silently cast. Actual reward/contact/gradient still open.
+                need(report['observation_fp32'],'WP4 learner observation precision HOLD')
+        guard()
+        need(not jax.config.x64_enabled,'WP4 scoped x64 restored')
+        return report
     return plan
 
 
@@ -2435,25 +2614,14 @@ def wp2_final_static(root, r3_archive, *, r15_archive=None, abstract_log=None, a
         # Reuse canonical loader projection; the only semantic changes are
         # its explicit CPU backend/bootstrap and its CPU-only admission.
         # Do not call or grant any historical native role.
-        loader=old._loader_source()
-        for before,after in (
-            ('require_grant()','require_abstract()'),
-            ('native_bootstrap_identity(root,','host_bootstrap_identity(root,'),
-            ("os.environ.get('CUDA_VISIBLE_DEVICES')==c['resources']['gpu_uuid']",
-             "os.environ.get('CUDA_VISIBLE_DEVICES')==''"),
-            ("jax.default_backend()=='gpu'","jax.default_backend()=='cpu'"),
-            ("jax.local_devices()[0].platform=='gpu'","jax.local_devices()[0].platform=='cpu'")):
-            need(loader.count(before)==1,'WP2 abstract loader anchor '+before)
-            loader=loader.replace(before,after)
         def guard():
             need(os.environ.get('JAX_PLATFORMS')=='cpu' and os.environ.get('CUDA_VISIBLE_DEVICES')==''
                  and 'LF0_NATIVE_ROLE' not in os.environ and git('rev-parse','HEAD')==source,
                  'WP2 CPU abstract guard')
-        scope=dict(vars(nq),require_abstract=guard,host_bootstrap_identity=host_bootstrap_identity)
-        exec(compile(loader,'<WP2 CPU abstract loader>','exec',dont_inherit=True),scope)
+        loader=_cpu_abstract_loader(guard)
         print('WP2_ABSTRACT_MODEL_BEGIN '+b.canon(dict(model_constructions=1,templates=1,
               reset=0,logical_candidate_forwards=0,integrations=0,native_authorized=False)).decode(),flush=True)
-        api=scope['load_diagnostic'](root,c,out)
+        api=loader(root,c,out)
         jax=api['jax']
         need(jax.__version__=='0.4.35' and not jax.config.x64_enabled,'WP2 abstract baseline precision')
         from jax.experimental import enable_x64

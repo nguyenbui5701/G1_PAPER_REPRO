@@ -41,17 +41,22 @@ def make_production_optimizer(optax):
     return optax.chain(optax.clip_by_global_norm(1.),optax.adam(1e-4))
 
 
-def training_fullstate_template(jax,jp,optax,network,losses,stats,specs,env):
+def training_fullstate_template(jax,jp,optax,network,losses,stats,specs,env,*,qualification_only=False,lanes=LANES):
     """Abstract production carry and learner schema, not a native reset.
 
     eval_shape traces the pinned reset program without executing it. Actual
     native trace compatibility and device allocation require qualification.
     No collector init, reset RNG consumption, Adam update or integration.
     """
-    if (env.lf0_qualification_only is not False or env.lf0_raw_trace is not False
+    if type(qualification_only) is not bool or type(lanes) is not int:
+        raise ValueError('LF1 abstract template scope')
+    if qualification_only:
+        if lanes!=16 or env.lf0_qualification_only is not True or env.lf0_raw_trace is not True:
+            raise ValueError('WP4 exact historical N4 template scope')
+    elif (env.lf0_qualification_only is not False or env.lf0_raw_trace is not False
             or env.lf0_stage!='LF1' or env.lf0_tier!=0):
         raise ValueError('LF1 compact training template environment')
-    rollout_shape(LANES,UNROLL,qualification_only=False)
+    rollout_shape(lanes,UNROLL,qualification_only=qualification_only)
     def shape():
         key=jax.random.PRNGKey(0)
         params=losses.PPONetworkParams(policy=network.policy_network.init(key),
@@ -61,13 +66,13 @@ def training_fullstate_template(jax,jp,optax,network,losses,stats,specs,env):
         return dict(params=params,normalizer=normalizer,
                     optimizer=make_production_optimizer(optax).init(params))
     learner=jax.eval_shape(shape)
-    state=jax.eval_shape(jax.vmap(env.reset),jax.ShapeDtypeStruct((LANES,2),jp.uint32))
-    if (state.obs['state'].shape!=(LANES,103)
-            or state.obs['privileged_state'].shape!=(LANES,216)):
+    state=jax.eval_shape(jax.vmap(env.reset),jax.ShapeDtypeStruct((lanes,2),jp.uint32))
+    if (state.obs['state'].shape!=(lanes,103)
+            or state.obs['privileged_state'].shape!=(lanes,216)):
         raise ValueError('LF1 abstract observation shape')
     return dict(learner,environment=dict(state=state,
-                reset_keys=jax.ShapeDtypeStruct((LANES,2),jp.uint32),
-                episodes=jax.ShapeDtypeStruct((LANES,),jp.int32)),
+                reset_keys=jax.ShapeDtypeStruct((lanes,2),jp.uint32),
+                episodes=jax.ShapeDtypeStruct((lanes,),jp.int32)),
                 collector_key=jax.ShapeDtypeStruct((2,),jp.uint32),
                 sgd_key=jax.ShapeDtypeStruct((2,),jp.uint32),
                 env_steps=0,optimizer_updates=0,rollouts=0)
