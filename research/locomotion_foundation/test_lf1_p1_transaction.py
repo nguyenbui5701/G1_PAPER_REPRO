@@ -12,6 +12,38 @@ class LF1TransactionTest(unittest.TestCase):
                 a["['normalizer']."+name+"['"+k+"']"]=np.full(d,v,np.float32)
         return a
 
+    def test_wp5_direct_live_packet_identity(self):
+        import copy,json,struct
+        import jax
+        from .fullstate import LEAF_MAGIC
+        value=dict(a=np.array([-0.,1.],np.float32),b=np.array([0x7fc00000],np.uint32),
+                   c=np.arange(12,dtype=np.int32).reshape(3,4).T,
+                   scalar=np.array(3,np.int32),empty=np.empty((0,3),np.float64))
+        raw=t.pack(jax,np,value)
+        t.exact(t.flat(np,raw),t.flat(np,raw,jax=jax,expected=value),'direct identity')
+        for changed in (dict(value,a=np.array([0.,1.],np.float32)),
+                        dict(value,a=value['a'].astype(np.float64)),
+                        dict(value,a=value['a'].reshape(1,2)),dict(value,other=1),
+                        dict(value,a=np.array([-0.,2.],np.float32)),
+                        dict(value,a=np.array([np.nan,1.],np.float32))):
+            with self.assertRaises(ValueError):t.flat(np,raw,jax=jax,expected=changed)
+        with self.assertRaises(ValueError):t.flat(np,raw,jax=jax,expected=value,cap=len(raw)-1)
+        for bad in (raw[:-1]+bytes([raw[-1]^1]),raw+b'x'):
+            with self.assertRaises(ValueError):t.flat(np,bad,jax=jax,expected=value)
+        start=len(LEAF_MAGIC)+8
+        end=start+int.from_bytes(raw[len(LEAF_MAGIC):start],'big')
+        header=json.loads(raw[start:end]);payload=raw[end:]
+        for kind in ('structure','dtype alias','leaf order'):
+            h=copy.deepcopy(header);p=payload
+            if kind=='structure':h['structure_sha256']='0'*64
+            elif kind=='dtype alias':h['leaves'][0]['dtype']='float32'
+            else:
+                rows=h['leaves'];k=rows[0]['bytes'];l=rows[1]['bytes']
+                p=payload[k:k+l]+payload[:k]+payload[k+l:];rows[0],rows[1]=rows[1],rows[0]
+            meta=json.dumps(h,sort_keys=True,separators=(',',':'),allow_nan=False).encode()
+            bad=LEAF_MAGIC+struct.pack('>Q',len(meta))+meta+p
+            with self.assertRaises(ValueError):t.flat(np,bad,jax=jax,expected=value)
+
     def test_wp5_durable_evidence_budget_and_stop(self):
         import tempfile
         import jax

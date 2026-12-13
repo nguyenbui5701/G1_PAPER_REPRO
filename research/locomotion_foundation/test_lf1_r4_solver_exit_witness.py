@@ -3,6 +3,43 @@ import numpy as np
 from . import lf1_r4_solver_exit_witness as w
 
 class SolverExitHeldTest(unittest.TestCase):
+    def test_wp5_cross_lane_reference_exact(self):
+        rng=np.random.default_rng(18426011)
+        for group in range(48):
+            ps=[];starts=[];trials=[];returns=[]
+            count=1+group%6
+            for lane in range(8):
+                a=rng.normal(size=(35,35));m=a.T@a+np.eye(35)
+                j=rng.normal(size=(96,35));d=rng.uniform(.01,3.,96)
+                fr=(np.arange(96)<(group+lane)%25)&(np.arange(96)%3==0)
+                fl=np.where(fr,rng.uniform(.01,2.,96),0.);fs=rng.normal(size=35)
+                p=dict(m=m,j=j,d=d,fl=fl,fr=fr,bilateral=np.arange(96)<30,
+                       aref=rng.normal(size=96),fs=fs,sm=rng.normal(size=35),
+                       center=np.linalg.solve(m,fs))
+                x=rng.normal(size=35)*10.**(group%5-2)
+                y=x+rng.normal(size=(count,35))*10.**(group%7-5)
+                if count>1:y[0]=x
+                ps.append(p);starts.append(x);trials.append(y)
+                returns.append(dict(efc_force=rng.normal(size=96),qfrc_constraint=rng.normal(size=35)))
+            a=np.stack(starts);b=np.stack(trials)
+            expected=np.stack([w.reference_objective_delta(p,x,y,batch=True) if count>1 else
+                               np.array([w.reference_objective_delta(p,x,y[0])])
+                               for p,x,y in zip(ps,a,b)])
+            actual=w.reference_objective_delta(tuple(ps),a,b,batch=True)
+            self.assertEqual(actual.tobytes(),expected.tobytes())
+            refs=w.reference_eval(tuple(ps),a,returned=tuple(returns))
+            for p,x,ret,got in zip(ps,a,returns,refs):
+                ref=w.reference_eval(p,x,returned=ret)
+                for k in ('objective','source_cost'):
+                    self.assertEqual(np.float64(ref[k]).tobytes(),np.float64(got[k]).tobytes())
+                for k in ('gradient','hessian','force','constraint_force','active'):
+                    self.assertEqual(ref[k].tobytes(),got[k].tobytes())
+                for k in ('returned_balance','transmission_error','constitutive_error'):
+                    self.assertEqual(ref['boundary'][k].tobytes(),got['boundary'][k].tobytes())
+        a[-1,0]=np.nan
+        with self.assertRaises(ValueError):w.reference_eval(tuple(ps),a)
+        with self.assertRaises(ValueError):w.reference_objective_delta(tuple(ps),a,b,batch=True)
+
     def test_exit_cap_and_cost_are_not_convergence(self):
         r=w.exit_flags(3,1.,10.,.001)
         self.assertTrue(r['flags']['iteration_cap'])

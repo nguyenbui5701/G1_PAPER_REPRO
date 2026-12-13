@@ -25,8 +25,28 @@ def require_production_authority():
     # Deliberately no caller-supplied boolean or environment-variable bypass.
     raise RuntimeError('LF1 production transaction HELD: no reviewed supervisor/authority')
 
-def flat(np,raw):
-    return decode_leaf_packet(np,raw)[1]
+def flat(np,raw,*,jax=None,expected=None,cap=PACKET_CAP):
+    if jax is None:
+        need(expected is None,'WP5 identity requires tree API')
+        return decode_leaf_packet(np,raw)[1]
+    # Reuse the pinned decoder. The existing read-only view avoids leaf copies.
+    need(type(raw) is bytes and 0<len(raw)<=cap<=PACKET_CAP,'WP5 identity packet cap')
+    from .lf1_r4_solver_exit_witness import _WP5PacketView
+    header,arrays=decode_leaf_packet(np,_WP5PacketView(raw))
+    pairs,structure=jax.tree_util.tree_flatten_with_path(expected)
+    need(header['structure_sha256']==hashlib.sha256(str(structure).encode()).hexdigest()
+         and len(pairs)==len(header['leaves']),'WP5 live tree identity')
+    for (path,value),row in zip(pairs,header['leaves']):
+        name=jax.tree_util.keystr(path)
+        a=np.asarray(value)
+        need(name==row['path'] and a.dtype.str==row['dtype'] and list(a.shape)==row['shape'],
+             'WP5 live leaf schema '+name)
+        # Exact byte identity, including signed zero; decoded finite values
+        # imply the matching live leaf is finite. No second packet or hash.
+        need(np.array_equal(np.ascontiguousarray(a).reshape(-1).view(np.uint8),
+                            arrays[name].reshape(-1).view(np.uint8)),
+             'WP5 live leaf bytes '+name)
+    return arrays
 
 def pack(jax,np,value,cap=PACKET_CAP):
     return leaf_packet(jax,np,value,cap)
@@ -1717,8 +1737,8 @@ class WP5Rollout:
             if carry is not None:
                 sl=slice(i*self.size,(i+1)*self.size)
                 live=self.jax.tree_util.tree_map(lambda x:x[sl],carry)
-                need(pack(self.jax,np,live,sink.cap)==raw,'WP5 live boundary identity')
-            leaves=flat(np,raw)
+                leaves=flat(np,raw,jax=self.jax,expected=live,cap=sink.cap)
+            else:leaves=flat(np,raw)
             need(all(x.ndim and len(x)==self.size for x in leaves.values()),'WP5 persisted carry width')
             anchors.append(anchor_from_state(dict(environment=leaves)))
             hashes.append(np.frombuffer(hashlib.sha256(raw).digest(),dtype=np.uint8))
