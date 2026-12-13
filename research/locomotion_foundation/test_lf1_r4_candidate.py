@@ -610,7 +610,7 @@ class R4CandidateTest(unittest.TestCase):
         from tempfile import TemporaryDirectory
         from types import SimpleNamespace as NS
         from unittest.mock import patch
-        from .lf1_r4_candidate import wp2_control_capture,WP2OperationJournal
+        from .lf1_r4_candidate import wp2_control_capture,WP2OperationJournal,WP4_SCOPE,WP4_RETAINED_SCOPE
         from . import lf1_r4_candidate as candidate
         jax=NS(config=NS(x64_enabled=True))
         m=NS(nq=36,opt=NS(disableflags=16384,integrator=0,timestep=np.asarray(.002,np.float32)))
@@ -627,7 +627,7 @@ class R4CandidateTest(unittest.TestCase):
             slot=Path(tmp);out=slot/'physical'/'controls'/'00'/'operations'
             out.mkdir(parents=True)
             journal=WP2OperationJournal(out,'b'*64,0,full_control=True,wp4=True)
-            context=(None,None,slot,None,dict(plan_sha256='b'*64),None,None)
+            context=(None,None,slot,None,dict(plan_sha256='b'*64,scope=WP4_SCOPE),None,None)
             def capture(**overrides):
                 kwargs=dict(research_carry='M1',strict_physical=True,operation=journal,
                     horizon=10,viability_model={},requested_target=u,full_control=True,terminal_views=True)
@@ -664,25 +664,30 @@ class R4CandidateTest(unittest.TestCase):
                     live.assert_called_once_with()
                     self.assertEqual(list(out.iterdir()),[])
                 with patch.object(candidate,'wp4_live_worker',return_value=(
-                        None,None,slot,None,dict(plan_sha256='c'*64),None,None)):
+                        None,None,slot,None,dict(plan_sha256='c'*64,scope=WP4_SCOPE),None,None)):
                     with self.assertRaisesRegex(ValueError,'WP4 physical dispatch exact live reservation'):
+                        capture()
+                with patch.object(candidate,'wp4_live_worker',return_value=(
+                        None,None,slot,None,dict(plan_sha256='b'*64,scope=WP4_RETAINED_SCOPE),None,None)):
+                    with self.assertRaisesRegex(ValueError,'retained authority prohibits physical dispatch'):
                         capture()
         self.assertEqual(calls,[])
 
     def test_wp4_distinct_runtime_budget_and_stop_prefix(self):
         from pathlib import Path
         from tempfile import TemporaryDirectory
-        from .lf1_r4_candidate import wp4_native_grant,WP4_SCOPE,WP4_SEAL,WP4_GRANT,WP3_CANON_GRANT
+        from .lf1_r4_candidate import wp4_native_grant,WP4_SCOPE,WP4_RETAINED_SCOPE,WP4_SEAL,WP4_GRANT,WP3_CANON_GRANT
         from .lf1_r4_solver_exit_witness import read_wp4_stop,wp4_artifact_total
         from .lf1_r4_diagnostic_binding import canon,sha
         p=dict(search_rule='DYADIC_FIRST_FIVE_PREDICTED_LAST_TRIAL_V1',
-            learner_packet_rule='EXACT_HOST_INT_COUNTER_AND_TYPED_ARRAY_V1',proposed_caps=dict(controls=2,forwards=22,integrations=20,solver_attempts=264,
-            positive_trials=1584,policy_draws=2,rng_replay_draws=2,backward_attempts=1,resets=0,
+            learner_packet_rule='EXACT_HOST_INT_COUNTER_AND_TYPED_ARRAY_V1',
+            retained_learning={'scope':WP4_RETAINED_SCOPE},proposed_caps=dict(controls=0,forwards=0,integrations=0,solver_attempts=0,
+            positive_trials=0,policy_draws=0,rng_replay_draws=0,backward_attempts=1,resets=0,
             optimizer_updates=0,committed_training_transitions=0))
-        seal=dict(schema='LF1_WP4_PRE_SGD_STATIC_SEAL_1',scope=WP4_SCOPE,native_authorized=False,
+        seal=dict(schema='LF1_WP4_PRE_SGD_STATIC_SEAL_1',scope=WP4_RETAINED_SCOPE,native_authorized=False,
             production_authorized=False,plan=p,plan_sha256=sha(canon(p)),acceptance={},resources={})
         grant=wp4_native_grant('a'*40,seal)
-        self.assertEqual(grant['scope'],WP4_SCOPE)
+        self.assertEqual(grant['scope'],WP4_RETAINED_SCOPE)
         self.assertFalse(grant['retry_allowed'] or grant['production_authorized'])
         self.assertNotEqual(WP4_GRANT,WP3_CANON_GRANT)
         from .lf1_r4_candidate import WP4_R1_SEAL,WP4_R1_GRANT,WP4_R2_SEAL,WP4_R2_GRANT,WP4_R3_SEAL,WP4_R3_GRANT
@@ -692,9 +697,18 @@ class R4CandidateTest(unittest.TestCase):
         self.assertNotEqual(WP4_GRANT,WP4_R2_GRANT)
         self.assertNotEqual(WP4_SEAL,WP4_R3_SEAL)
         self.assertNotEqual(WP4_GRANT,WP4_R3_GRANT)
-        held=dict(p,retained_learning={'scope':'RETAINED_R3_TRAJECTORY_ONE_BACKWARD_ZERO_PHYSICS_ZERO_SGD'})
-        with self.assertRaisesRegex(ValueError,'learning-only grant HELD'):
+        held=dict(p,retained_learning={'scope':WP4_SCOPE})
+        with self.assertRaisesRegex(ValueError,'learning-only grant required'):
             wp4_native_grant('a'*40,dict(seal,plan=held,plan_sha256=sha(canon(held))))
+        with self.assertRaises(ValueError):
+            wp4_native_grant('a'*40,dict(seal,scope=WP4_SCOPE))
+        for field in ('controls','forwards','integrations','solver_attempts','positive_trials','policy_draws','rng_replay_draws','resets'):
+            altered=dict(p,proposed_caps=dict(p['proposed_caps'],**{field:1}))
+            with self.assertRaises(ValueError):
+                wp4_native_grant('a'*40,dict(seal,plan=altered,plan_sha256=sha(canon(altered))))
+        bool_cap=dict(p,proposed_caps=dict(p['proposed_caps'],controls=False))
+        with self.assertRaises(ValueError):
+            wp4_native_grant('a'*40,dict(seal,plan=bool_cap,plan_sha256=sha(canon(bool_cap))))
         bad_rule=dict(p,learner_packet_rule='LEGACY')
         with self.assertRaises(ValueError):
             wp4_native_grant('a'*40,dict(seal,plan=bad_rule,plan_sha256=sha(canon(bad_rule))))
@@ -702,8 +716,54 @@ class R4CandidateTest(unittest.TestCase):
         bad=dict(p,proposed_caps=dict(p['proposed_caps'],optimizer_updates=1))
         with self.assertRaises(ValueError):
             wp4_native_grant('a'*40,dict(seal,plan=bad,plan_sha256=sha(canon(bad))))
+        # Full-sized synthetic derivative comparison: no JAX or native call.
+        from .lf1_r4_solver_exit_witness import wp4_gradient_reference
+        P="['learner']['params']";N="['learner']['normalizer']";D="['data']"
+        E=D+".extras['policy_extras']";a={}
+        for branch,q,sizes in (('policy','state',(103,512,256,64,58)),
+                               ('value','privileged_state',(216,256,256,256,256,1))):
+            a[N+".mean['"+q+"']"]=np.zeros(sizes[0],np.float32)
+            a[N+".std['"+q+"']"]=np.ones(sizes[0],np.float32)
+            a[D+".observation['"+q+"']"]=np.zeros((1,2,sizes[0]),np.float32)
+            for i,(n,k) in enumerate(zip(sizes,sizes[1:])):
+                prefix=P+'.'+branch+"['params']['hidden_"+str(i)+"']"
+                a[prefix+"['kernel']"]=np.zeros((n,k),np.float32)
+                a[prefix+"['bias']"]=np.zeros(k,np.float32)
+        a[D+".next_observation['privileged_state']"]=np.zeros((1,2,216),np.float32)
+        a[D+'.reward']=np.array([[1.,2.]],np.float32);a[D+'.discount']=np.ones((1,2),np.float32)
+        a[D+".extras['state_extras']['truncation']"]=np.zeros((1,2),np.float32)
+        raw=np.zeros((1,2,29),np.float32);a[E+"['raw_action']"]=raw
+        a[E+"['log_prob']"]=density_reference(np,raw,np.zeros((1,2,58),np.float32)).astype(np.float32)
+        report,grad=wp4_gradient_reference(np,a)
+        self.assertEqual((report['gradient_leaves'],report['gradient_elements']),(18,457979))
+        actual={"['gradient']"+k[len(P):]:v.astype(np.float32) for k,v in grad.items()}
+        measured,_=wp4_gradient_reference(np,a,actual)
+        self.assertTrue(measured['comparison']['comparison_complete'])
+        self.assertIsNone(measured['comparison']['acceptance_gate'])
+        key=next(iter(actual));changed=dict(actual);changed[key]=actual[key]+np.float32(1.)
+        measured,_=wp4_gradient_reference(np,a,changed)
+        self.assertGreater(measured['comparison']['max_abs_error'],.99)
+        self.assertFalse(measured['independent_gradient_origin_verified'])
+        for bad in (actual[key].astype(np.float64),np.full_like(actual[key],np.nan),
+                    actual[key].reshape(-1)[:1]):
+            with self.assertRaises(ValueError):wp4_gradient_reference(np,a,dict(actual,**{key:bad}))
+        missing=dict(actual);del missing[key]
+        with self.assertRaises(ValueError):wp4_gradient_reference(np,a,missing)
         from .lf1_r4_candidate import wp4_live_worker
         with self.assertRaises(ValueError):wp4_live_worker()
+        with TemporaryDirectory() as tmp:
+            slot=Path(tmp)
+            self.assertFalse(read_wp4_stop(slot,'b'*64,retained=True)['activity_complete'])
+            activity=slot/'activity';activity.mkdir()
+            for i,phase in enumerate(('begin','end')):
+                (activity/('%02d.json'%i)).write_bytes(canon(dict(plan_sha256='b'*64,kind='backward',index=0,phase=phase)))
+                r=read_wp4_stop(slot,'b'*64,retained=True)
+                self.assertEqual(r['activity_complete'],i==1)
+                self.assertEqual(r['backward_completed'],i)
+                self.assertFalse(any(r['completed_counts'].values()))
+            (slot/'physical').mkdir()
+            with self.assertRaisesRegex(ValueError,'prohibits new physical'):
+                read_wp4_stop(slot,'b'*64,retained=True)
         with TemporaryDirectory() as tmp:
             slot=Path(tmp)
             self.assertFalse(read_wp4_stop(slot,'b'*64)['activity_complete'])

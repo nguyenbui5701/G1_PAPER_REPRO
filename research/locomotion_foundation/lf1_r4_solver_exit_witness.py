@@ -2095,7 +2095,7 @@ def read_wp4_initial(raw,inputs,*,lane=4):
     return env,receipt
 
 
-def read_wp4_sampling(jax,np,network,root_key,data,rows,limits,*,activity=None):
+def read_wp4_sampling(jax,np,network,root_key,data,rows,limits,*,activity=None,replay=True):
     """Replay exact pinned sampling from the recorded logits and key chain.
 
     Independent FP64 density is separate from the same-library RNG replay.
@@ -2109,6 +2109,7 @@ def read_wp4_sampling(jax,np,network,root_key,data,rows,limits,*,activity=None):
     exact_limits(limits)
     need(type(rows) is list and len(rows)==2 and np.asarray(root_key).shape==(2,)
          and np.asarray(root_key).dtype==np.uint32,'WP4 sampling inventory')
+    need(type(replay) is bool,'WP4 sampling replay scope')
     _,key=jax.random.split(root_key)
     dist=network.parametric_action_distribution
     max_error=0.
@@ -2128,16 +2129,22 @@ def read_wp4_sampling(jax,np,network,root_key,data,rows,limits,*,activity=None):
         need(same(raw,np.asarray(data.extras['policy_extras']['raw_action'])[:,t])
              and same(lp,np.asarray(data.extras['policy_extras']['log_prob'])[:,t])
              and same(row['action'],np.asarray(data.action)[:,t]),'WP4 sample transport')
-        if activity is not None:activity('rng_replay',t,'begin')
-        actual=dist.sample_no_postprocessing(jax.device_put(logits),draw)
-        jax.block_until_ready(actual)
-        if activity is not None:activity('rng_replay',t,'end')
-        need(same(np.asarray(actual),raw),'WP4 pinned RNG sample replay')
-        need(same(np.asarray(dist.postprocess(actual)),row['action']),'WP4 sampled action replay')
+        if replay:
+            if activity is not None:activity('rng_replay',t,'begin')
+            actual=dist.sample_no_postprocessing(jax.device_put(logits),draw)
+            jax.block_until_ready(actual)
+            if activity is not None:activity('rng_replay',t,'end')
+            need(same(np.asarray(actual),raw),'WP4 pinned RNG sample replay')
+            need(same(np.asarray(dist.postprocess(actual)),row['action']),'WP4 sampled action replay')
+        else:
+            # Historical R3 already replayed these draws. Reconcile exact key
+            # lineage and independent tanh/density without a new draw.
+            need(np.max(np.abs(np.tanh(raw.astype(np.float64))-row['action']))
+                 <=limits['action_abs'],'WP4 retained sampled action')
         err=float(np.max(np.abs(density_reference(np,raw,logits)-lp)))
         need(err<=limits['logprob_abs'],'WP4 sampled density replay')
         max_error=max(max_error,err)
-    return dict(samples=2,rng_replay_draws=2,pinned_rng_replay=True,
+    return dict(samples=2,rng_replay_draws=2 if replay else 0,pinned_rng_replay=replay,
         independent_prng_arithmetic_verified=False,behavior_density_max_error=max_error,
         actor_logits_origin_independently_verified=False,physical_provenance_verified=False,
         runtime_authorized=False)
@@ -2472,7 +2479,7 @@ def read_wp4_backward(out,manifest_receipt,collection_out,collection_receipt,*,r
                 production_authorized=False,scientific_acceptance=False)
 
 
-def wp4_gradient_reference(np,a):
+def wp4_gradient_reference(np,a,actual=None):
     """Independent FP64 derivative of the frozen detached PPO surrogate.
 
     Retained 1x2 inputs only. No JAX/optimizer/RNG, no new numerical gate;
@@ -2543,6 +2550,25 @@ def wp4_gradient_reference(np,a):
                         for b in ('policy','value')},policy_loss=policy,value_loss=value,
         logprob_max_error=float(np.max(np.abs(logp-old))),
         independent_gradient_origin_verified=False,numerical_gate=None)
+    if actual is not None:
+        prefix="['gradient']"
+        observed={P+k[len(prefix):]:v for k,v in actual.items() if k.startswith(prefix)}
+        need(set(observed)==set(grad),'WP4 actual gradient reference inventory')
+        rows={}
+        for k,ref in sorted(grad.items()):
+            x=observed[k]
+            need(x.dtype==np.float32 and x.shape==ref.shape and np.isfinite(x).all(),
+                 'WP4 actual gradient comparison schema '+k)
+            x=x.astype(np.float64);d=x-ref
+            rn=float(np.linalg.norm(ref.ravel()));xn=float(np.linalg.norm(x.ravel()))
+            en=float(np.linalg.norm(d.ravel()))
+            rows[k]=dict(elements=ref.size,reference_l2=rn,actual_l2=xn,error_l2=en,
+                max_abs_error=float(np.max(np.abs(d))),relative_l2=None if rn==0 else en/rn,
+                cosine=None if rn==0 or xn==0 else float(np.dot(x.ravel(),ref.ravel())/(rn*xn)))
+        report['comparison']=dict(leaves=rows,actual_gradient_elements=sum(x.size for x in observed.values()),
+            max_abs_error=max(v['max_abs_error'] for v in rows.values()),
+            error_l2=float(np.sqrt(sum(v['error_l2']**2 for v in rows.values()))),
+            comparison_complete=True,acceptance_gate=None)
     return report,grad
 
 
@@ -3087,6 +3113,9 @@ def read_wp4_cpu_admission(root,out,source,tree,argv,reports):
         need(actual==retained['transport'] and actual['input_leaves']==376 and
              actual['section_counts']==[294,67,7,7] and
              a.get('actual_retained_input_roundtrip') is True and
+             a.get('actual_retained_gradient_abstract') is True and
+             retained.get('historical_physical_verified') is True and
+             retained.get('historical_physical_plan_sha256')=='68daebc9649cdb3894b9a4684a0f4e73c736d53cdc29047011f07ac5203c2df4' and
              a.get('actual_retained_input_sha256')==retained['input']['sha256'],
              'WP4 independent retained input roundtrip')
         need(retained['gradient_reference']==dict(rule='DETACHED_PPO_FP64_ANALYTICAL_V1',
@@ -3129,14 +3158,18 @@ def wp4_artifact_total(out,cap):
     return total
 
 
-def read_wp4_stop(slot,plan_sha256):
+def read_wp4_stop(slot,plan_sha256,*,retained=False):
     """Read actual durable prefixes; absence or pending BEGIN is not success."""
     from pathlib import Path
     from .lf1_p1_transaction import _stop_log_bytes
     from .lf1_r4_diagnostic_binding import canon
     slot=Path(slot)
-    order=[(k,i,p) for i in range(2) for k in ('policy','control') for p in ('begin','end')]
-    order += [(k,i,p) for k,n in (('rng_replay',2),('backward',1)) for i in range(n) for p in ('begin','end')]
+    need(type(retained) is bool,'WP4 operation scope')
+    order=[] if retained else [(k,i,p) for i in range(2) for k in ('policy','control') for p in ('begin','end')]
+    order += [(k,i,p) for k,n in (('rng_replay',0 if retained else 2),('backward',1)) for i in range(n) for p in ('begin','end')]
+    if retained:
+        need(not any((slot/n).exists() or (slot/n).is_symlink() for n in ('physical','collection')),
+             'WP4 retained scope prohibits new physical/collection evidence')
     activity=slot/'activity'
     seen=[];names=set()
     if activity.exists():
@@ -3164,15 +3197,47 @@ def read_wp4_stop(slot,plan_sha256):
             ('host_forwards','host_integrations','solver_attempts','positive_trials')}
     need(counts['host_forwards']<=22 and counts['host_integrations']<=20 and
          counts['solver_attempts']<=264 and counts['positive_trials']<=1584,'WP4 STOP physical budget')
+    if retained:
+        need(not ops and not any(counts.values()),'WP4 retained zero physical operations')
     return dict(activity_complete=seen==order,activity_events=len(seen),physical_operations=ops,completed_counts=counts,
         policy_draws_completed=sum(k=='policy' and p=='end' for k,i,p in seen),
         replay_draws_completed=sum(k=='rng_replay' and p=='end' for k,i,p in seen),
         backward_completed=sum(k=='backward' and p=='end' for k,i,p in seen),
         pending_activity=list(seen[-1]) if seen and seen[-1][2]=='begin' else None,
-        actual_completion_known=seen==order and len(ops)==2 and all(x['operation_sequence_complete'] for x in ops),
-        reserved_caps=dict(controls=2,forwards=22,integrations=20,solver_attempts=264,positive_trials=1584,
-            policy_draws=2,rng_replay_draws=2,backward_attempts=1),
+        actual_completion_known=seen==order and len(ops)==(0 if retained else 2) and all(x['operation_sequence_complete'] for x in ops),
+        reserved_caps=dict(controls=0 if retained else 2,forwards=0 if retained else 22,
+            integrations=0 if retained else 20,solver_attempts=0 if retained else 264,
+            positive_trials=0 if retained else 1584,policy_draws=0 if retained else 2,
+            rng_replay_draws=0 if retained else 2,backward_attempts=1),
         retry_allowed=False,optimizer_updates=0,committed_training_transitions=0)
+
+
+def read_wp4_retained_physical(slot,inputs,limits,metadata,collection_receipt):
+    """Read consumed R3 physical and durable STOP evidence; never dispatch."""
+    from pathlib import Path
+    from .lf1_p1_chain import read_packet
+    from .native_qualification import exact_json
+    slot=Path(slot)
+    plan='68daebc9649cdb3894b9a4684a0f4e73c736d53cdc29047011f07ac5203c2df4'
+    stopped=exact_json(read_packet(slot/'stop.json',dict(bytes=3260,
+        sha256='69e715883f26805cf171b959ab369087f2133e86bc260ca65ba2634c511291c8'),65536))
+    need(stopped['auth']['plan_sha256']==plan and stopped['child']['group_quiescent'] is True and
+         stopped['pre_sgd_probe_complete'] is False and stopped['retry_allowed'] is False,
+         'WP4 consumed R3 STOP identity')
+    account=read_wp4_stop(slot,plan)
+    need(account==stopped['stop_accounting'] and account['activity_events']==12 and
+         account['pending_activity'] is None and account['backward_completed']==0 and
+         account['policy_draws_completed']==account['replay_draws_completed']==2 and
+         account['completed_counts']==dict(host_forwards=22,host_integrations=20,solver_attempts=91,
+                                          positive_trials=175) and
+         len(account['physical_operations'])==2 and
+         all(x['operation_sequence_complete'] for x in account['physical_operations']),
+         'WP4 retained historical operation reconciliation')
+    result=read_wp4_physical_prefix(slot/'physical',plan,inputs,limits,metadata,
+        collection_out=slot/'collection',collection_receipt=collection_receipt,adaptive=True)
+    need(result['two_control_physical_prefix_complete'] and result['collection_Data_transport_verified'],
+         'WP4 retained historical physical gate')
+    return result
 
 
 def wp4_dictionary(flat,prefix):
@@ -3210,7 +3275,9 @@ def read_wp4_runtime(root,slot,seal,auth,c,evidence):
     from .lf1_r4_r15_raw_research import source_reader
     from .fullstate import decode_leaf_packet
     slot=Path(slot)
-    need(auth['scope']=='TWO_DYNAMIC_M1_CONTROLS_ONE_BACKWARD_ZERO_SGD' and
+    from .lf1_r4_candidate import WP4_R3_SLOT,WP4_SCOPE,WP4_RETAINED_SCOPE
+    retained=auth['scope']==WP4_RETAINED_SCOPE
+    need(auth['scope'] in (WP4_SCOPE,WP4_RETAINED_SCOPE) and auth['scope']==seal['scope'] and
          auth['plan_sha256']==seal['plan_sha256'],'WP4 runtime review scope')
     def doc(path):return nq.exact_json(_stop_log_bytes(path))
     def identity(path):
@@ -3224,12 +3291,20 @@ def read_wp4_runtime(root,slot,seal,auth,c,evidence):
     for k in ('original_template_roundtrip','lane_environment_roundtrip','M1_promotion_verified','actual_restore_verified'):
         need(restore[k] is True,'WP4 runtime restore '+k)
     candidate=doc(slot/'candidate.json')
-    col=slot/'collection';back=slot/'backward'
+    historical=Path.home()/WP4_R3_SLOT if retained else slot
+    col=historical/'collection';back=slot/'backward'
     ci=identity(col/'manifest.json');bi=identity(back/'manifest.json')
+    if retained:
+        need(ci==seal['plan']['retained_learning']['collection'] and
+             identity(back/'input.leaf')==seal['plan']['retained_learning']['input'],
+             'WP4 runtime exact historical backward input')
     need(ci==candidate['collection'] and bi==candidate['backward'],'WP4 runtime manifest identity')
     carry=read_wp4_carry(col,ci,initial_raw=initial_raw,inputs=inputs)
-    physical=read_wp4_physical_prefix(slot/'physical',auth['plan_sha256'],inputs,c['limits'],evidence['setup'],
-        collection_out=col,collection_receipt=ci,adaptive=seal['plan'].get('search_rule')=='DYADIC_FIRST_FIVE_PREDICTED_LAST_TRIAL_V1')
+    if retained:
+        physical=read_wp4_retained_physical(historical,inputs,c['limits'],evidence['setup'],ci)
+    else:
+        physical=read_wp4_physical_prefix(slot/'physical',auth['plan_sha256'],inputs,c['limits'],evidence['setup'],
+            collection_out=col,collection_receipt=ci,adaptive=seal['plan'].get('search_rule')=='DYADIC_FIRST_FIVE_PREDICTED_LAST_TRIAL_V1')
     transport=read_wp4_backward(back,bi,col,ci)
     need(carry==candidate['carry'] and physical==candidate['physical'] and transport==candidate['transport']
          and physical['two_control_physical_prefix_complete'] and physical['collection_Data_transport_verified']
@@ -3249,13 +3324,15 @@ def read_wp4_runtime(root,slot,seal,auth,c,evidence):
     forward=read_wp4_learning(np,data,weights,wp4_dictionary(g,''),wp4_dictionary(z,"['witness']"),metrics,c['limits'])
     need(forward==candidate['forward'] and forward['forward_existing_limits_pass'] is True,
          'WP4 independent persisted forward replay')
-    accounting=read_wp4_stop(slot,auth['plan_sha256'])
+    accounting=read_wp4_stop(slot,auth['plan_sha256'],retained=retained)
     need(accounting['activity_complete'] and accounting['actual_completion_known']
-         and accounting['completed_counts']['host_forwards']==22 and accounting['completed_counts']['host_integrations']==20
-         and accounting['policy_draws_completed']==accounting['replay_draws_completed']==2
+         and accounting['completed_counts']['host_forwards']==(0 if retained else 22)
+         and accounting['completed_counts']['host_integrations']==(0 if retained else 20)
+         and accounting['policy_draws_completed']==accounting['replay_draws_completed']==(0 if retained else 2)
          and accounting['backward_completed']==1,'WP4 completed operation reconciliation')
     sampling=candidate['sampling']
-    need(sampling['samples']==sampling['rng_replay_draws']==2 and sampling['pinned_rng_replay'] is True
+    need(sampling['samples']==2 and sampling['rng_replay_draws']==(0 if retained else 2)
+         and sampling['pinned_rng_replay'] is (not retained)
          and sampling['behavior_density_max_error']<=c['limits']['logprob_abs']
          and candidate['gradient_norm']==transport['gradient_norm']
          and candidate['optimizer_updates']==candidate['committed_training_transitions']==0,
@@ -3264,7 +3341,15 @@ def read_wp4_runtime(root,slot,seal,auth,c,evidence):
     need(not any('scatter inputs have incompatible types' in x['message'] for x in warnings['warnings']),
          'WP4 persisted precision warning')
     total=wp4_artifact_total(slot,seal['resources']['artifact_bytes'])
-    return dict(carry=carry,physical=physical,backward=transport,forward=forward,
-        activity=accounting,aggregate_artifact_bytes=total,worker_rng_replay_reported=True,
+    comparison=None
+    if retained:
+        comparison,_=wp4_gradient_reference(np,a,actual=z)
+        need(comparison['comparison']['comparison_complete'] and
+             comparison['comparison']['actual_gradient_elements']==457979,
+             'WP4 retained independent gradient comparison inventory')
+    result=dict(carry=carry,physical=physical,backward=transport,forward=forward,
+        activity=accounting,aggregate_artifact_bytes=total,worker_rng_replay_reported=not retained,
         independent_prng_arithmetic_verified=False,independent_gradient_origin_verified=False,
         reward_recomputed=False,scientific_acceptance=False,production_authorized=False)
+    if retained:result['gradient_comparison']=comparison
+    return result
