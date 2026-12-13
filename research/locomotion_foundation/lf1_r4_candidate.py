@@ -1525,7 +1525,7 @@ def _cpu_abstract_loader(guard):
     return scope['load_diagnostic']
 
 
-def wp4_static_plan(root,r3_archive,wp3_pass_archive,*,r15_archive=None,run_static=False,abstract_out=None,static_log=None):
+def wp4_static_plan(root,r3_archive,wp3_pass_archive,*,r15_archive=None,run_static=False,abstract_out=None,static_log=None,static_log_identity=None,integrated_out=None):
     """Offline prospective plan, NOT final static admission or a grant.
 
     Reopen the exact consumed PASS using the existing independent reader and
@@ -1541,9 +1541,12 @@ def wp4_static_plan(root,r3_archive,wp3_pass_archive,*,r15_archive=None,run_stat
     from .lf1_r4_r15_raw_research import source_reader
     from .lf1_seed_scope import _r15_function,verify_lf1_seeds
     from .source_projection import prepare_native_source
+    from .source_inventory import host_bootstrap_identity,inventory
     from .lf1_p1 import exact_limits
-    need(type(run_static) is bool and (abstract_out is None)==(static_log is None)
-         and not (run_static and abstract_out is not None),'WP4 static scope')
+    need(type(run_static) is bool and (abstract_out is None)==(static_log is None)==(static_log_identity is None)
+         and not (run_static and abstract_out is not None)
+         and not (integrated_out is not None and (run_static or abstract_out is not None)),
+         'WP4 static scope')
     root=Path(root).resolve()
     need(Path.cwd()==root==Path(__file__).resolve().parents[2] and
          os.environ.get('JAX_PLATFORMS')=='cpu' and os.environ.get('CUDA_VISIBLE_DEVICES')==''
@@ -1558,6 +1561,53 @@ def wp4_static_plan(root,r3_archive,wp3_pass_archive,*,r15_archive=None,run_stat
     need(nq.git(root,'symbolic-ref','--short','HEAD').decode().strip()==nq.BRANCH
          and nq.git(root,'rev-parse','HEAD:G1_RESEARCH_RULES.md').decode().strip()==nq.ROOT_BLOB,
          'WP4 active branch and root ABI')
+    boot=host_bootstrap_identity(root,executable=sys.executable,prefix=sys.prefix,environ=os.environ)
+    need(not boot['reasons'],'WP4 pinned CPU bootstrap '+str(boot['reasons']))
+    if integrated_out is not None:
+        # Reuse the exact existing monitored child and exclusive packet writer.
+        # Host and abstract children must never share a JAX process or run after STOP.
+        import shutil
+        from .lf1_p1_transaction import _exclusive_directory,_run_monitored_child
+        from .lf1_p1_chain import write_packet
+        out=Path(integrated_out).absolute()
+        need(out==out.resolve() and not out.is_relative_to(root),'WP4 external integrated evidence')
+        out=_exclusive_directory(out)
+        reports={}
+        code=("from research.locomotion_foundation.lf1_r4_candidate import wp4_static_plan;"
+              "import sys,json; a=sys.argv[1:]; kw=dict(r15_archive=a[3] or None);"
+              "kw.update(json.loads(a[4])); wp4_static_plan(a[0],a[1],a[2],**kw)")
+        args=[str(root),str(Path(r3_archive).absolute()),str(Path(wp3_pass_archive).absolute()),
+              '' if r15_archive is None else str(Path(r15_archive).absolute())]
+        for stage in ('static','abstract'):
+            if stage=='static':
+                kwargs=dict(run_static=True)
+            else:
+                kwargs=dict(static_log=str(out/'static'/'worker.log'),
+                            static_log_identity=reports['static']['artifacts']['worker.log'],
+                            abstract_out=str(_exclusive_directory(out/'model')))
+            child=_run_monitored_child(_exclusive_directory(out/stage),
+                [sys.executable,'-B','-c',code,*args,b.canon(kwargs).decode()],cwd=root,
+                environ=dict(os.environ),sample=lambda:dict(free_bytes=shutil.disk_usage(out).free,
+                    cpu_only=True),deadline_seconds=3600,interval_seconds=2,log_cap=16777216)
+            reports[stage]=child
+            if not (child['status']=='CHILD_EXIT_ZERO' and child['worker_rc']==0
+                    and child['group_quiescent'] is True and child['cleanup_error'] is None):
+                break
+        complete=(set(reports)=={'static','abstract'} and
+                  all(x['status']=='CHILD_EXIT_ZERO' and x['worker_rc']==0
+                      and x['group_quiescent'] is True and x['cleanup_error'] is None for x in reports.values()))
+        receipt=dict(schema='LF1_WP4_INTEGRATED_CPU_1',source=source,tree=tree,
+                     stages=reports,status='CPU_BOUNDARIES_COMPLETE' if complete else 'STOP',
+                     final_static_admission=False,runtime_authorized=False,
+                     production_authorized=False,scientific_acceptance=False,retry_allowed=False)
+        write_packet(out/'integrated.json',b.canon(receipt),16777216)
+        print('WP4_INTEGRATED_CPU_RECEIPT '+b.canon(receipt).decode(),flush=True)
+        need(complete,'WP4 integrated CPU STOP; retain all evidence')
+        return receipt
+    need(not inventory()['reasons'],'WP4 exact installed dependencies')
+    for py in sorted((root/'research'/'locomotion_foundation').glob('*.py')):
+        compile(py.read_bytes(),str(py),'exec',dont_inherit=True)
+    print('WP4_SOURCE_COMPILE_PASS',flush=True)
     directory=root/'research'/'locomotion_foundation'
     b.bind_sources(directory)
     raw=nq.git(root,'show',source+':'+nq.CONTRACT)
@@ -1626,7 +1676,9 @@ def wp4_static_plan(root,r3_archive,wp3_pass_archive,*,r15_archive=None,run_stat
         from .lf1_r4_r3_held import WarningWitness
         path=Path(static_log).absolute()
         need(path==path.resolve() and not path.is_relative_to(root),'WP4 external static log')
-        log=nq.file_bytes(path,16777216);lines=log.decode().splitlines()
+        need(type(static_log_identity) is dict and set(static_log_identity)=={'bytes','sha256'},
+             'WP4 exact static log receipt')
+        log=read_packet(path,static_log_identity,16777216);lines=log.decode().splitlines()
         def entry(tag):
             rows=[x[len(tag)+1:] for x in lines if x.startswith(tag+' ')]
             need(len(rows)==1,'WP4 retained static marker '+tag)
@@ -1641,6 +1693,17 @@ def wp4_static_plan(root,r3_archive,wp3_pass_archive,*,r15_archive=None,run_stat
              entry('WP4_HELD_STATIC_RECEIPT')==dict(plan,integrated_static_regression=True,
                  seed_receipt_sha256=b.sha(b.canon(seed))) and
              entry('LF0_HISTORICAL_SEED_RECEIPT')==seed,'WP4 exact prior host receipt')
+        archived=entry('LF0_R15_ARCHIVED_CPU_REPLAY')
+        need(set(archived)=={'N4','N5'},'WP4 archived replay inventory')
+        for name,n in (('N4',512),('N5',262144)):
+            row=archived[name]
+            need(row['rows']==n and row['pass'] is True and row['invalid_flat_ids']==[]
+                 and row['action_domain'] is True and 0<=row['action_max_error']<=1e-6,
+                 'WP4 archived action replay')
+            for key in ('independent','matched','stacked'):
+                v=row[key]
+                need(v['violations']==v['nonfinite']==0 and v['first_failures']==[]
+                     and 0<=v['max_error']<=1e-4,'WP4 archived density replay')
         out=Path(abstract_out).absolute()
         need(out==out.resolve() and not out.is_relative_to(root),'WP4 external abstract directory')
         out=directory(out);need(not any(out.iterdir()),'WP4 empty abstract directory')
@@ -1696,16 +1759,31 @@ def wp4_static_plan(root,r3_archive,wp3_pass_archive,*,r15_archive=None,run_stat
                 def obs_shape(d,info,contact):
                     return ns['LF0Joystick']._get_obs(env,d,dict(info),contact)
                 witness=WarningWitness()
+                def reward_shape(d,info,metrics,contact):
+                    # Shape trace only, not an actual reward or terminal value.
+                    done=ns['LF0Joystick']._get_termination(env,d)
+                    first=(info['feet_air_time']>0.) & contact
+                    terms=ns['LF0Joystick']._get_reward(env,d,scalar.info['last_act'],
+                        dict(info),dict(metrics),done,first,contact)
+                    scaled={k:v*env._config.reward_config.scales[k] for k,v in terms.items()}
+                    return dict(raw=terms,scaled=scaled,reward=sum(scaled.values())*env.dt,
+                                done=done)
                 with witness:
                     observations=jax.eval_shape(obs_shape,scalar.data,scalar.info,scalar.info['last_contact'])
+                    rewards=jax.eval_shape(reward_shape,scalar.data,scalar.info,scalar.metrics,
+                                           scalar.info['last_contact'])
                 obs_schema={k:dict(shape=list(v.shape),dtype=str(v.dtype)) for k,v in observations.items()}
                 expected={'state':dict(shape=[103],dtype='float32'),
                           'privileged_state':dict(shape=[216],dtype='float32')}
-                report=dict(schema='LF1_WP4_ABSTRACT_BOUNDARY_1',source=source,tree=tree,
+                reward_schema=jax.tree_util.tree_map(lambda x:dict(shape=list(x.shape),dtype=str(x.dtype)),rewards)
+                reward_fp32=(rewards['reward'].shape==() and rewards['reward'].dtype==jp.float32
+                    and all(v.shape==() and v.dtype==jp.float32 for v in rewards['scaled'].values()))
+                report=dict(schema='LF1_WP4_ABSTRACT_BOUNDARY_2',source=source,tree=tree,
                     host_log_sha256=hashlib.sha256(log).hexdigest(),plan_sha256=b.sha(b.canon(plan)),
                     actual_model_binding_sha256=b.sha(b.canon(binding)),restore=restore,
                     actual_policy_abstract_schema=True,actual_m1_abstract_schema=True,
                     observation_schema=obs_schema,observation_fp32=obs_schema==expected,
+                    reward_schema=reward_schema,reward_fp32=bool(reward_fp32),
                     warning_witness=witness.receipt(),model_constructions=1,
                     reset=0,actual_forward_calls=0,actual_integrations=0,actual_policy_draws=0,
                     backward_attempts=0,optimizer_updates=0,actual_reward_qualified=False,
@@ -1714,9 +1792,12 @@ def wp4_static_plan(root,r3_archive,wp3_pass_archive,*,r15_archive=None,run_stat
                 print('WP4_ABSTRACT_BOUNDARY '+b.canon(report).decode(),flush=True)
                 # An FP64 observation is a decision-relevant HOLD, not a reason
                 # to silently cast. Actual reward/contact/gradient still open.
-                need(report['observation_fp32'],'WP4 learner observation precision HOLD')
+                need(report['observation_fp32'] and report['reward_fp32'],
+                     'WP4 learner observation/reward precision HOLD')
         guard()
         need(not jax.config.x64_enabled,'WP4 scoped x64 restored')
+        need(nq.git(root,'rev-parse','HEAD^{tree}').decode().strip()==tree and
+             not nq.git(root,'status','--porcelain','--untracked-files=no'),'WP4 abstract source drift')
         return report
     return plan
 
