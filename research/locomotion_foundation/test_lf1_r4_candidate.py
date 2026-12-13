@@ -768,6 +768,24 @@ class R4CandidateTest(unittest.TestCase):
             self.assertEqual((int(new_r['status']),int(new_r['count'])),(1,6))
             np.testing.assert_array_equal(new_r['points'][:5,0],np.array([1.,.5,.25,.125,.0625]))
             self.assertLess(new_r['points'][5,0],.03125)
+            # Held R5: solve the active-set crossing in the first trial.
+            rule='CONSTRAINT_PIECEWISE_QUADRATIC_V1'
+            r5_fn=jax.jit(lambda *x:wp2_search(jax,j,*x,research_wide=True,search_rule=rule))
+            r5_b,r5_r=r5_fn(*map(j.asarray,ax))
+            r5_b=np.asarray(r5_b);r5_r={k:np.asarray(x) for k,x in r5_r.items()}
+            self.assertEqual((int(r5_r['status']),int(r5_r['count'])),(1,1))
+            self.assertAlmostEqual(float(r5_r['points'][0,0]),(1.+256.*.001)/257.,places=12)
+            r5_report=read_wp2_search(ap,*ax[-3:],r5_b,r5_r,research_wide=True,search_rule=rule)
+            self.assertTrue(r5_report['measurement_valid'] and r5_report['decision_agreement'])
+            self.assertFalse(r5_report['runtime_authorized'] or r5_report['scientific_acceptance'])
+            bad_r5={**r5_r,'points':r5_r['points'].copy()}
+            bad_r5['points'][0,0]*=.5
+            with self.assertRaisesRegex(ValueError,'alpha oracle disagreement'):
+                read_wp2_search(ap,*ax[-3:],r5_b,bad_r5,research_wide=True,search_rule=rule)
+            with self.assertRaisesRegex(ValueError,'held search scope'):
+                wp2_search(jax,j,*map(j.asarray,ax),research_wide=True,adaptive=True,search_rule=rule)
+            with self.assertRaisesRegex(ValueError,'held reader scope'):
+                read_wp2_search(ap,*ax[-3:],r5_b,r5_r,research_wide=True,adaptive=True,search_rule=rule)
             scalar=read_wp2_search(ap,*ax[-3:],new_b,new_r,research_wide=True,adaptive=True)
             self.assertTrue(scalar['decision_agreement'])
             self.assertEqual(scalar,read_wp2_search(ap,*ax[-3:],new_b,new_r,research_wide=True,
