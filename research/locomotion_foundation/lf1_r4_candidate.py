@@ -1277,13 +1277,14 @@ def wp4_learner_boundary(jp,obs,raw,scaled,reward,done,*,research_batch=False):
         evidence=dict(observation=obs,raw=raw,scaled=scaled,reward=reward,done=done))
 
 
-def wp4_host_projection(native_raw, joystick_raw=None):
+def wp4_host_projection(native_raw, joystick_raw=None, *, research_batch=False):
     """Compile the held scalar host projection from immutable R15 sources.
 
     No execution, native loader, reset or authorization. Reuse the pinned
     collector body and bound environment, not a second PPO collector.
     """
     import ast, hashlib
+    need(type(research_batch) is bool,'WP5 host projection scope')
     from .source_projection import project_fixture_joystick, replace_unique
     need(type(native_raw) is bytes and hashlib.sha1(
         b'blob '+str(len(native_raw)).encode()+b'\0'+native_raw).hexdigest()
@@ -1379,6 +1380,76 @@ def wp4_host_projection(native_raw, joystick_raw=None):
     collector=collector[:a]+('            if bool(jp.any(closed)):\n'
         '                raise ValueError("WP4 natural closure: fresh reset HELD")\n'
         '            state=terminal\n')+collector[b:]
+    if research_batch:
+        # Keep WP4's exact default emitted source and historical digests.
+        # Only this explicit held adapter replaces the scalar delivery block.
+        collector=replace_unique(collector,'(lanes,unroll)!=(1,2)',
+            'not (type(lanes) is int and 1<=lanes<=16 and unroll==2)')
+        begin=collector.index('            def control(initial,target):\n')
+        end=collector.index('            applied=applied[0][None,:]\n',begin)+len('            applied=applied[0][None,:]\n')
+        need(begin<end,'WP5 batch delivery source anchors')
+        collector=collector[:begin]+'''            import numpy as np
+            from .lf1_r4_candidate import wp4_target,wp4_substeps
+            from .lf1_r4_solver_exit_witness import read_wp4_target,read_wp4_learner_boundary
+            from .fullstate import leaf_packet
+            act,req,q,v=map(np.asarray,(action,requested,state.data.qpos,state.data.qvel))
+            proposal=wp4_target(np,env.lf0_model_witness,act,req,q,v,limits,research_batch=True)
+            read_wp4_target(np,env.lf0_model_witness,act,req,q,v,proposal,limits,research_batch=True)
+            dynamic=dict(start=dict(qpos=q.copy(),qvel=v.copy()),action=act.copy(),
+                         requested=req.copy(),proposal=proposal)
+            # Persist the actual batch inputs before calling the provider.
+            start=leaf_packet(jax,np,state.data,268435456)
+            evidence("physical_pre",tick,dict(state=state.data,action=action,requested=requested,
+                     proposal={k:x for k,x in proposal.items() if isinstance(x,np.ndarray)}))
+            if leaf_packet(jax,np,state.data,268435456)!=start:
+                raise ValueError("WP5 evidence input carry mutation")
+            views,packet=canonical_control(state.data,requested,proposal["applied"],dynamic=dynamic)
+            # Retain incomplete/STOP packets before any successor or PPO row.
+            evidence("physical_packet",tick,packet)
+            if leaf_packet(jax,np,state.data,268435456)!=start:
+                raise ValueError("WP5 input carry mutation")
+            substeps=wp4_substeps(jp,state.data,requested,views,packet,research_batch=True)
+            applied=jp.asarray(proposal["applied"])
+            u=np.asarray(packet["endpoint"]["trace"]["ctrl"])
+            if u.dtype!=np.float32 or u.shape!=(lanes,29) or u.tobytes()!=np.asarray(applied).tobytes():
+                raise ValueError("WP5 applied proposal/receipt identity")
+            def lane(x,i):
+                return jax.tree_util.tree_map(lambda a:a[i],x)
+            def sub_lane(x,i):
+                return {k:(jax.tree_util.tree_map(lambda a:a[:,i],v) if k=="trace"
+                           else lane(v,i)) for k,v in x.items()}
+            # Only observation/reward/command logic is scalar here. Do not
+            # re-solve, re-integrate or call the original env physics path.
+            terminals=[]
+            for i in range(lanes):
+                scalar=lane(state,i)
+                initial_packet=leaf_packet(jax,np,scalar.data,16777216)
+                calls=[]
+                def control(initial,target):
+                    if calls or leaf_packet(jax,np,initial,16777216)!=initial_packet:
+                        raise ValueError("WP5 exact lane pre-control carry identity")
+                    if (target.shape!=(29,) or target.dtype!=jp.float32
+                            or np.asarray(target).tobytes()!=req[i].tobytes()):
+                        raise ValueError("WP5 lane requested target identity")
+                    calls.append(True)
+                    return lane(views,i),sub_lane(substeps,i)
+                terminal=env.step(scalar,action[i],control=control)
+                if len(calls)!=1:
+                    raise ValueError("WP5 control consumption cardinality")
+                read_wp4_learner_boundary(np,terminal.info["lf0_wp4_learner_boundary"],
+                    terminal.obs,terminal.info["lf0_reward_raw"],
+                    {k[7:]:v for k,v in terminal.metrics.items() if k.startswith("reward/")},
+                    terminal.reward,terminal.done,limits)
+                if leaf_packet(jax,np,terminal.data,16777216)!=leaf_packet(jax,np,lane(views["raw"],i),16777216):
+                    raise ValueError("WP5 terminal full Data transport")
+                terminals.append(terminal)
+            terminal=jax.tree_util.tree_map(lambda *xs:jp.stack(xs),*terminals)
+            target_evidence=dict(start_qpos=q,start_qvel=v,
+                proposal={k:x for k,x in proposal.items() if isinstance(x,np.ndarray)})
+            evidence("physical_post",tick,dict(raw=views["raw"],evaluated=views["evaluated"]))
+'''+collector[end:]
+        collector=replace_unique(collector,"'lf0_applied_target':applied,'lf0_valid':witness,",
+            "'lf0_applied_target':applied,'lf0_wp5_target':target_evidence,'lf0_valid':witness,")
     binding=bound+'\n\n'+collector+'\n'
     compile(binding,'<held WP4 native binding>','exec')
     if joystick_raw is None:return dict(binding=binding,joystick=None)

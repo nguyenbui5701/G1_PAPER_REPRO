@@ -1744,6 +1744,24 @@ class R4CandidateTest(unittest.TestCase):
         self.assertNotIn("reset_closed(",projected)
         self.assertIn("WP4 fresh reset HELD",projected)
         with self.assertRaises(ValueError):wp4_host_projection(native_raw+b' ')
+        # Exact same pinned collector body, held batch control provider.
+        batch=wp4_host_projection(native_raw,research_batch=True)['binding']
+        compile(batch,'<WP5 held batch collector>','exec')
+        self.assertEqual(projected,wp4_host_projection(native_raw,research_batch=False)['binding'])
+        self.assertIn('1<=lanes<=16',batch)
+        self.assertIn('canonical_control(state.data,requested,proposal["applied"],dynamic=dynamic)',batch)
+        self.assertEqual(batch.count('canonical_control('),1)
+        self.assertIn('wp4_substeps(jp,state.data,requested,views,packet,research_batch=True)',batch)
+        self.assertIn("'lf0_wp5_target':target_evidence",batch)
+        self.assertIn('WP5 exact lane pre-control carry identity',batch)
+        self.assertIn('WP5 terminal full Data transport',batch)
+        self.assertIn('WP5 control consumption cardinality',batch)
+        self.assertLess(batch.index('evidence("physical_pre"'),batch.index('canonical_control(state.data'))
+        self.assertLess(batch.index('evidence("physical_packet"'),batch.index('substeps=wp4_substeps'))
+        self.assertNotIn('jax.vmap(env.step)',batch)
+        self.assertIn('WP4 fresh reset HELD',batch)
+        self.assertIn('WP4 natural closure: fresh reset HELD',batch)
+        with self.assertRaises(ValueError):wp4_host_projection(native_raw,research_batch=1)
         # Independent reader fixture: no actual G1, Actor or backward call.
         from tempfile import TemporaryDirectory
         from .fullstate import leaf_packet
