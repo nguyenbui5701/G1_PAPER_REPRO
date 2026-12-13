@@ -11,7 +11,7 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 import numpy as np
 from .lf1_r4_solver_witness import need
-from .lf1_r4_candidate import WP5_SHARD
+from .lf1_r4_candidate import WP5_SHARD,WP5_R5_SEARCH_RULE
 
 SOLVER_SHA='4242b02a04faab36a3d27fb61d214c5ac2092790e2556868b888df1828c993b5'
 SOLVER_BLOB='6d3d4f212223afeca8a0020f9e9c9c29855cd19b'
@@ -735,7 +735,7 @@ def read_wp2_search(p,start,gradient,direction,result,receipt,*,research_wide=Fa
     need(type(research_wide) is bool,'WP2 reader precision mode')
     need(type(adaptive) is bool and (not adaptive or research_wide),'WP4 adaptive reader scope')
     need(search_rule is None or (type(search_rule) is str and
-         search_rule=='CONSTRAINT_PIECEWISE_QUADRATIC_V1' and research_wide and not adaptive),
+         search_rule==WP5_R5_SEARCH_RULE and research_wide and not adaptive),
          'WP5 R5 held reader scope')
     dtype=np.float64 if research_wide else np.float32
     def arr(x,shape,dtype):
@@ -837,7 +837,7 @@ def read_wp2_solve(raw,mass,trace,*,research_cap=3,research_wide=False,adaptive=
     need(type(research_wide) is bool,'WP2 solve reader precision mode')
     need(type(adaptive) is bool and (not adaptive or (research_wide and research_cap==12)),'WP4 adaptive solve reader scope')
     need(search_rule is None or (type(search_rule) is str and
-         search_rule=='CONSTRAINT_PIECEWISE_QUADRATIC_V1' and research_wide and research_cap==12 and not adaptive),
+         search_rule==WP5_R5_SEARCH_RULE and research_wide and research_cap==12 and not adaptive),
          'WP5 R5 held solve reader scope')
     dtype=np.float64 if research_wide else np.float32
     need(type(raw) is dict and set(raw)=={'exit','metadata','history'},'WP2 solve inventory')
@@ -1690,7 +1690,7 @@ def _wp5_frame_schema(p,contact,q,v,trace,*,end):
     return tuple(map(schema,(p,contact,q,v,trace)))
 
 
-def _wp5_read_lanes(indices,record,start,model,limits,metadata,tick,target,requested):
+def _wp5_read_lanes(indices,record,start,model,limits,metadata,tick,target,requested,search_rule=None):
     """Select ordered lanes locally. Only descriptors cross the process pipe."""
     buffer=_wp5_workers.get()
     need(indices and tuple(indices)==tuple(range(indices[0],indices[-1]+1)),'WP5 contiguous lanes')
@@ -1742,7 +1742,7 @@ def _wp5_read_lanes(indices,record,start,model,limits,metadata,tick,target,reque
         result=read_wp2_control(lane,None,i,tick,{k:np.asarray(v[i]) for k,v in start.items()},
             model,limits,metadata,research_carry='M1',research_cap=12,horizon=10,
             candidate_target=target[i],full_control=True,dynamic_requested=requested[i],
-            adaptive=True,wp5_batch_lane=True)
+            adaptive=search_rule is None,wp5_batch_lane=True,search_rule=search_rule)
         if buffer is not None:
             solves=result['solver_reports']
             need(len(solves)==11 and all(solve['measurement_valid'] and
@@ -1803,13 +1803,15 @@ def wp5_reader_group(*,live=False,timing=None):
     if timing is not None:timing['shutdown_ns']=time.monotonic_ns()-closing
 
 
-def reconcile_wp2_packet(raw,operations,inputs,limits,metadata,control_index,*,horizon=10,candidate_target=None,full_control=False,wp4_dynamic=None,adaptive=False,wp5_batch=False,decoded_out=None):
+def reconcile_wp2_packet(raw,operations,inputs,limits,metadata,control_index,*,horizon=10,candidate_target=None,full_control=False,wp4_dynamic=None,adaptive=False,wp5_batch=False,decoded_out=None,search_rule=None):
     """Independent packet/journal replay on archived or explicit dynamic starts.
     Dynamic per-packet acceptance is conditional on supplied inputs; the
     ordered prefix reader binds qpos/qvel continuity, not fullstate or learning.
     Diagnostic acceptance is separate from global science and authorization."""
     dynamic=wp4_dynamic is not None
-    need(type(wp5_batch) is bool and (not wp5_batch or (dynamic and adaptive)), 'WP5 independent batch scope')
+    need(search_rule is None or (search_rule==WP5_R5_SEARCH_RULE and wp5_batch and
+         dynamic and adaptive is False),'WP5 R5 independent batch scope')
+    need(type(wp5_batch) is bool and (not wp5_batch or (dynamic and (adaptive or search_rule is not None))), 'WP5 independent batch scope')
     need(type(adaptive) is bool and (not adaptive or dynamic),'WP4 adaptive reconcile scope')
     need(not dynamic or (full_control and type(wp4_dynamic) is dict and
          set(wp4_dynamic)=={'start','action','requested','proposal'} and candidate_target is None and
@@ -1889,7 +1891,7 @@ def reconcile_wp2_packet(raw,operations,inputs,limits,metadata,control_index,*,h
                           failed=prepare(record['failed']))
         if stage==0:
             args=(batch_record,start,inputs['model'],limits,metadata,control_index,
-                  candidate_target,wp4_dynamic['requested'])
+                  candidate_target,wp4_dynamic['requested'],search_rule)
             if group is None:reports=_wp5_read_lanes(lanes,*args)
             else:
                 pool,_,workers,_=group
@@ -2600,7 +2602,7 @@ def read_wp4_learner_boundary(np,evidence,obs,raw,scaled,reward,done,limits,*,re
                 runtime_authorized=False,scientific_acceptance=False)
 
 
-def read_wp5_physical_edge(jax,out,tick,receipts,operations,inputs,limits,metadata,*,journal_plan_sha256=None,preaccept=False,completed_rollout=False,reset_start=None):
+def read_wp5_physical_edge(jax,out,tick,receipts,operations,inputs,limits,metadata,*,journal_plan_sha256=None,preaccept=False,completed_rollout=False,reset_start=None,search_rule=None):
     """Independent persisted all-lane physical edge; no native dispatch.
 
     With a plan digest, reconstruct operations from the reserved sibling
@@ -2615,6 +2617,7 @@ def read_wp5_physical_edge(jax,out,tick,receipts,operations,inputs,limits,metada
     from .lf1_p1_chain import read_packet,read_wp5_packet
     from .lf1_r4_candidate import SCHEMA
     from .lf1_r4_diagnostic_binding import canon
+    need(search_rule is None or search_rule==WP5_R5_SEARCH_RULE,'WP5 R5 physical edge rule')
     need(type(tick) is int and 0<=tick<32,'WP5 physical edge tick')
     need(type(completed_rollout) is bool and (not completed_rollout or
          (not preaccept and journal_plan_sha256 is not None and 'transition_31.leaf' in receipts)),
@@ -2654,7 +2657,7 @@ def read_wp5_physical_edge(jax,out,tick,receipts,operations,inputs,limits,metada
         def binding(ops):
             return hashlib.sha256(canon([journal_plan_sha256,tick,ops,identity(source),
                 inputs['model'],inputs['identity']['model_copy']['options']['tolerance'],
-                limits,metadata['layout']])).digest()
+                limits,metadata['layout']]+([search_rule] if search_rule is not None else []))).digest()
         if completed_rollout:
             digest,count=ledger['edges'][key]
             need(count<2,'WP5 excess live edge review')
@@ -2669,7 +2672,7 @@ def read_wp5_physical_edge(jax,out,tick,receipts,operations,inputs,limits,metada
                 runtime_authorized=False,scientific_acceptance=False)
             if tick==31:
                 result['reset_lineage']=read_wp5_reset_lineage(jax,np,out,receipts,tick,
-                    journal_plan_sha256,inputs,limits,metadata)
+                    journal_plan_sha256,inputs,limits,metadata,search_rule=search_rule)
             ledger['edges'][key]=(digest,count+1)
             return result
     # A completed cold rollout has no writer in flight. Reuse the one
@@ -2719,8 +2722,8 @@ def read_wp5_physical_edge(jax,out,tick,receipts,operations,inputs,limits,metada
                 need(preaccept and key==owner and sink.receipts is receipts,'WP5 pending writer identity')
             try:
                 review=reconcile_wp2_packet(payload,operations,inputs,limits,metadata,tick,
-                    full_control=True,wp4_dynamic=dynamic,adaptive=True,wp5_batch=True,
-                    decoded_out=None if preaccept and ledger is None else packet)
+                    full_control=True,wp4_dynamic=dynamic,adaptive=search_rule is None,wp5_batch=True,
+                    decoded_out=None if preaccept and ledger is None else packet,search_rule=search_rule)
             finally:
                 if writing is not None:
                     ledger['writing']=None
@@ -2817,7 +2820,7 @@ def read_wp5_physical_edge(jax,out,tick,receipts,operations,inputs,limits,metada
                   reset_edge=reset_review)
     if journal_bound and (not completed_rollout or tick==31):
         result['reset_lineage']=read_wp5_reset_lineage(jax,np,out,receipts,tick,journal_plan_sha256,
-                                                       inputs,limits,metadata,reset_start=reset_start)
+                                                       inputs,limits,metadata,reset_start=reset_start,search_rule=search_rule)
     if ledger is not None:
         need(reset_start is not None and result['reset_lineage']['current_group_verified'] is True
              and result['reset_lineage']['reset_count']==reset_review['closed_lanes'],
@@ -2827,7 +2830,7 @@ def read_wp5_physical_edge(jax,out,tick,receipts,operations,inputs,limits,metada
     return result
 
 
-def read_wp5_reset_packet(out,index,receipts,plan_sha256,inputs,limits,metadata,*,post=False):
+def read_wp5_reset_packet(out,index,receipts,plan_sha256,inputs,limits,metadata,*,post=False,search_rule=None):
     """Fresh scalar or batched reset with same-solve review before delivery.
 
     Reset sampling/episode-key provenance is a separate lifecycle proof.
@@ -2837,6 +2840,7 @@ def read_wp5_reset_packet(out,index,receipts,plan_sha256,inputs,limits,metadata,
     from .fullstate import decode_leaf_packet
     from .lf1_p1_chain import read_packet,read_wp5_packet
     from .lf1_r4_diagnostic_binding import canon
+    need(search_rule is None or search_rule==WP5_R5_SEARCH_RULE,'WP5 R5 reset packet rule')
     need(type(index) is int and 0<=index<48 and type(post) is bool,'WP5 reset packet scope')
     out=Path(out)
     def raw(phase):
@@ -2895,7 +2899,7 @@ def read_wp5_reset_packet(out,index,receipts,plan_sha256,inputs,limits,metadata,
              all(abs(float(np.linalg.norm(x[3:7].astype(np.float64)))-1.)<=limits['reset_quat_error']
                  for x in (q,z)) and (same(q,z) or read_wp3_normalized_carry(q,z)),
              'WP5 reset evaluated pose/target identity')
-        sr=read_wp2_solve(solver,end['mass'],t,research_cap=12,research_wide=True,adaptive=True)
+        sr=read_wp2_solve(solver,end['mass'],t,research_cap=12,research_wide=True,adaptive=search_rule is None,search_rule=search_rule)
         pr=read_wp2_physical(end['physical'],end['contact'],z,w,t,inputs['model'],limits,metadata['layout'])
         rv=end['contact']['reset_valid']
         need(rv.shape==() and rv.dtype==np.bool_,'WP5 reset contact flag')
@@ -2930,7 +2934,7 @@ def read_wp5_reset_packet(out,index,receipts,plan_sha256,inputs,limits,metadata,
                 scientific_acceptance=False)
 
 
-def read_wp5_reset_lineage(jax,np,out,receipts,tick,plan_sha256,inputs,limits,metadata,*,initial_only=False,reset_start=None):
+def read_wp5_reset_lineage(jax,np,out,receipts,tick,plan_sha256,inputs,limits,metadata,*,initial_only=False,reset_start=None,search_rule=None):
     """Bind actual provider keys and 122-leaf Data to initial/fresh lane order.
 
     Original random draws and pose projection arithmetic are not inferred
@@ -2942,6 +2946,7 @@ def read_wp5_reset_lineage(jax,np,out,receipts,tick,plan_sha256,inputs,limits,me
     from .lf1_r4_diagnostic_binding import canon
     from .qualification_reader import replay_reset_velocity,replay_reset_geometry,reset_distribution_summary
     out=Path(out)
+    need(search_rule is None or search_rule==WP5_R5_SEARCH_RULE,'WP5 R5 reset lineage rule')
     need(type(tick) is int and 0<=tick<32 and type(initial_only) is bool,'WP5 reset lineage scope')
     def read(phase,index):
         name=phase+'_%02d.leaf'%index
@@ -3012,7 +3017,7 @@ def read_wp5_reset_lineage(jax,np,out,receipts,tick,plan_sha256,inputs,limits,me
     def group(index,batch_keys,state,ids):
         saved=read('reset_key',index)
         need(set(saved)=={"['key']"} and same(saved["['key']"],batch_keys),'WP5 reset provider key lineage')
-        review=read_wp5_reset_packet(out,index,receipts,plan_sha256,inputs,limits,metadata,post=True)
+        review=read_wp5_reset_packet(out,index,receipts,plan_sha256,inputs,limits,metadata,post=True,search_rule=search_rule)
         need(review['accepted_reset'] and review['post_transport_verified'],'WP5 reset provider accepted delivery')
         data=read('reset_post',index);delivery=read('reset_delivery',index)
         need(all(x.shape[:1]==(len(ids),) for x in (*data.values(),*delivery.values())),
@@ -3713,7 +3718,7 @@ def read_wp3_normalized_carry(raw,evaluated):
     return False
 
 
-def read_wp2_control(record,row,lane,tick,expected_start,model,limits,metadata,*,research_carry=None,research_cap=3,research_lane=None,horizon=10,candidate_target=None,full_control=False,dynamic_requested=None,adaptive=False,wp5_batch_lane=False):
+def read_wp2_control(record,row,lane,tick,expected_start,model,limits,metadata,*,research_carry=None,research_cap=3,research_lane=None,horizon=10,candidate_target=None,full_control=False,dynamic_requested=None,adaptive=False,wp5_batch_lane=False,search_rule=None):
     """Read existing R3 capture schema with WP2 solve receipts, not R3 admission."""
     from .lf1_r4_serial_measurement import serial_measurement
     from .lf1_r4_solver_witness import STEPS
@@ -3723,8 +3728,10 @@ def read_wp2_control(record,row,lane,tick,expected_start,model,limits,metadata,*
          (horizon==STEPS and research_carry=='M1')),'WP3 full-control reader scope')
     viability=one or full_control
     dynamic=dynamic_requested is not None
+    need(search_rule is None or (search_rule==WP5_R5_SEARCH_RULE and wp5_batch_lane and
+         dynamic and research_cap==12 and adaptive is False),'WP5 R5 held control reader scope')
     need(type(wp5_batch_lane) is bool and (not wp5_batch_lane or
-         (dynamic and adaptive and type(lane) is int and 0<=lane<WP5_SHARD)),
+         (dynamic and (adaptive or search_rule is not None) and type(lane) is int and 0<=lane<WP5_SHARD)),
          'WP5 lane replay scope')
     need(type(adaptive) is bool and (not adaptive or (dynamic and research_cap==12)),'WP4 adaptive control reader scope')
     need(not dynamic or (full_control and row is None and type(tick) is int and 0<=tick<(32 if wp5_batch_lane else 2)),
@@ -3892,7 +3899,7 @@ def read_wp2_control(record,row,lane,tick,expected_start,model,limits,metadata,*
                     trace={k:data_raw["['data']."+k] for k in ('qacc','qacc_smooth','qfrc_smooth',
                          'efc_force','qfrc_constraint','efc_J','efc_aref')}
                     result['failed_solve_review']=read_wp2_solve(solver_raw,data_raw["['data'].qM"],trace,
-                         research_cap=research_cap,research_wide=True,adaptive=adaptive,vectorized=wp5_batch_lane)
+                         research_cap=research_cap,research_wide=True,adaptive=adaptive,vectorized=wp5_batch_lane,search_rule=search_rule)
                 except (ValueError,KeyError,TypeError,FloatingPointError,OverflowError) as exc:
                     result['failed_solve_reader_error']=type(exc).__name__+': '+str(exc)[:512]
             if not full_control:return result
@@ -3977,7 +3984,7 @@ def read_wp2_control(record,row,lane,tick,expected_start,model,limits,metadata,*
                 for qpost in (qwide[7:],prev['qpos'][7:].astype(np.float64)):
                     post_joint_excess.append(float(np.maximum(np.maximum(joint_bounds[:,0]-qpost,qpost-joint_bounds[:,1]),0.).max()))
             mass=p['mass'];need(same(mass,p['raw_mass']),'WP2 raw/full dense mass')
-            rep=read_wp2_solve(item['solver'],mass,t,research_cap=research_cap,research_wide=True,adaptive=adaptive,vectorized=wp5_batch_lane)
+            rep=read_wp2_solve(item['solver'],mass,t,research_cap=research_cap,research_wide=True,adaptive=adaptive,vectorized=wp5_batch_lane,search_rule=search_rule)
             reports.append(rep)
             check_physical(p['physical'],p['contact'],t['pre_qpos'],t['pre_qvel'],t)
             a=arr(t['qacc'],(35,),np.float64)
@@ -4023,7 +4030,7 @@ def read_wp2_control(record,row,lane,tick,expected_start,model,limits,metadata,*
             need(same(a,prev[k]) or (full_control and k=='qpos' and limits is not None and
                  limits['reset_quat_error']==1e-5 and read_wp3_normalized_carry(prev[k],a)),
                  'WP2 endpoint state identity '+k)
-        reports.append(read_wp2_solve(end['solver'],end['mass'],end['trace'],research_cap=research_cap,research_wide=True,adaptive=adaptive,vectorized=wp5_batch_lane))
+        reports.append(read_wp2_solve(end['solver'],end['mass'],end['trace'],research_cap=research_cap,research_wide=True,adaptive=adaptive,vectorized=wp5_batch_lane,search_rule=search_rule))
         need(same(arr(end['trace']['ctrl'],(29,),np.float32),target),'WP2 endpoint target identity')
         check_physical(end['physical'],end['contact'],end['qpos'],end['qvel'],end['trace'])
         valid=all(x['measurement_valid'] for x in reports)
