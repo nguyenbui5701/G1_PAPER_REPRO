@@ -189,7 +189,12 @@ def _candidate_rollout(jax,jp,np,optax,stats,losses,network,state,audited,
     The eventual supervisor must provide admitted device/network, actual
     collector and counters; no callable or self-reported PASS grants authority.
     """
-    require_production_authority()
+    if wp5 is None:require_production_authority()
+    else:
+        from .lf1_r4_candidate import wp5_live_worker
+        wp5_live_worker()
+        need(wp5.parts[0][0].out.parent==Path(root) and wp5.plan==journal.records[0]['event']['value']['contract'],
+             'WP5 optimizer transaction scope')
     root=directory(root);path=directory(rollout_path)
     need(audited['pre_sgd_measurements_pass'] is True,'audit status')
     if wp5 is None:
@@ -1617,7 +1622,13 @@ class WP5Rollout:
         self.phase='initializing'
         import time
         from .lf1_r4_candidate import wp5_contract
-        self.deadline=time.monotonic()+wp5_contract()['deadline_seconds']
+        local_deadline=time.monotonic()+wp5_contract()['deadline_seconds']
+        if self.parts[0][0].external:
+            from .lf1_r4_candidate import wp5_live_worker
+            wp5_live_worker(capture=self.parts[0][0],plan_sha256=self.plan)
+            self.check_deadline()
+            self.deadline=min(self.deadline,local_deadline)
+        else:self.deadline=local_deadline
         initial=[]
         try:
             for i,(sink,init,_) in enumerate(self.parts):
@@ -1631,6 +1642,17 @@ class WP5Rollout:
             raise
         self.phase='ready'
         return carry
+
+    def initialize_state(self,api,seed):
+        """Reuse exactly one scratch network/audit instance for this rollout."""
+        from .lf1_p1_learner import make_production_audit
+        from .lf1_r4_candidate import wp5_live_worker
+        wp5_live_worker(capture=self.parts[0][0],plan_sha256=self.plan)
+        need(self.phase=='fresh' and not hasattr(self,'_learner') and seed==FRESH_TRAIN_ROOT,
+             'WP5 fresh learner scope')
+        self._learner=make_production_audit(self.jax,self.jp,api['optax'],api['networks'],
+            api['losses'],api['stats'],api['specs'],return_network=True,wp5=True)
+        return self._learner[0](seed,self.initialize)
 
     def collect(self,carry,policy,key):
         need(self.phase=='ready','WP5 rollout phase')
@@ -1765,13 +1787,19 @@ class WP5Rollout:
         """Connect the same candidate policy, actual capture and transaction inputs."""
         from .lf1_p1 import PreSGDCapture
         from .lf1_p1_learner import make_production_audit
-        if journal is not None:require_production_authority()
+        if journal is not None:
+            from .lf1_r4_candidate import wp5_live_worker
+            wp5_live_worker(capture=self.parts[0][0],plan_sha256=self.plan)
+            need(hasattr(self,'_learner'),'WP5 scratch learner initialization required')
         need(self.phase=='ready' and state['rollouts']==0,'WP5 fresh audit only')
         from .lf1_r4_solver_exit_witness import wp5_reader_group
         try:
             with wp5_reader_group(live=True):
-                _,audit,network=make_production_audit(self.jax,self.jp,api['optax'],api['networks'],
-                    api['losses'],api['stats'],api['specs'],return_network=True,wp5=True)
+                learner=getattr(self,'_learner',None)
+                if learner is None:
+                    learner=make_production_audit(self.jax,self.jp,api['optax'],api['networks'],
+                        api['losses'],api['stats'],api['specs'],return_network=True,wp5=True)
+                _,audit,network=learner
                 capture=PreSGDCapture(path,self.jax,self.np,self.inputs['model'],self.limits,
                                       research_projection=True,wp5=self)
                 if self.parts[0][0].external:
@@ -1802,9 +1830,11 @@ class WP5Rollout:
         """Held single fresh rollout. Reopen the journal and independently
         replay the candidate outside the live reader group before returning.
         """
-        require_production_authority()
+        from .lf1_r4_candidate import wp5_live_worker
+        wp5_live_worker()
         from .lf1_p0 import JournalWriter,read_journal
         sink=self.parts[0][0]
+        wp5_live_worker(capture=sink,plan_sha256=self.plan)
         need(self.phase=='ready' and sink.external and header['block']==1 and
              header['contract']==self.plan,'WP5 fresh transaction scope')
         root=directory(sink.out.parent)

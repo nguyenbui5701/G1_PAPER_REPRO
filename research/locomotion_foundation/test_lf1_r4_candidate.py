@@ -10,6 +10,16 @@ def model():
         for i in range(29)])
 
 class R4CandidateTest(unittest.TestCase):
+    def test_wp5_live_worker_requires_distinct_claim(self):
+        from . import lf1_r4_candidate as c
+        from unittest.mock import patch
+        with patch.object(c,'_WP5_ACTIVE_WORKER',None):
+            with self.assertRaisesRegex(RuntimeError,'WP5 actual runtime HELD'):c.wp5_live_worker()
+            with self.assertRaisesRegex(RuntimeError,'WP5 actual runtime HELD'):
+                c.wp5_live_worker(operation=object())
+        with patch.object(c,'wp5_native_context',side_effect=RuntimeError('WP5 HELD')):
+            with self.assertRaisesRegex(RuntimeError,'WP5 HELD'):c.wp5_native_supervise()
+
     def test_wp5_one_use_reservation_identity(self):
         import tempfile
         from pathlib import Path

@@ -527,8 +527,11 @@ class LF1TransactionTest(unittest.TestCase):
         def review(b):return wp5_replay_projection([a,b],contract,'8:2')
         self.assertFalse(review(a)['replay_deadline_risk'])
         self.assertEqual(review(a)['transaction_replay_projection_ns'],5*contract['control_batches'])
+        # At 4100 s, 4096 groups times 1 s is still below the hard cap.
+        self.assertFalse(review(dict(a,parallel_ns=10**9))['replay_deadline_risk'])
+        over=contract['deadline_seconds']*10**9//contract['control_batches']+1
         for k in ('recheck_ns','parallel_ns','read_ns','post_replay_ns','pack_ns'):
-            self.assertTrue(review(dict(a,**{k:10**9}))['replay_deadline_risk'])
+            self.assertTrue(review(dict(a,**{k:over}))['replay_deadline_risk'])
         for k in ('write_readback_ns','elapsed_ns'):
             with self.assertRaises(ValueError):review(dict(a,**{k:2}))
         self.assertTrue(review(dict(a,device='8:3'))['replay_deadline_risk'])
@@ -536,6 +539,8 @@ class LF1TransactionTest(unittest.TestCase):
         with self.assertRaises(ValueError):review(dict(a,post_scalar_identity=False))
         with self.assertRaisesRegex(RuntimeError,'HELD'):
             t.WP5Rollout.transaction(None,None,None,None)
+        with self.assertRaisesRegex(RuntimeError,'HELD'):
+            t.require_production_authority()
 
     def test_scoped_rollout_admission_operation_budget(self):
         import tempfile

@@ -809,8 +809,13 @@ def wp2_control_capture(jax,jp,forward,euler,full_m,sample,contact_sample,model,
          'WP2/WP3 capture horizon')
     # No consumed WP2/WP4 authority can execute a WP5 reset. The common
     # numerical path is available for abstract and non-G1 fixture use.
-    need(not reset_only or interface_only or getattr(model,'nq',None)!=36,
-         'WP5 actual canonical reset dispatch HELD')
+    wp5_actual=not interface_only and getattr(model,'nq',None)==36 and (reset_only or (full_control and research_batch))
+    if wp5_actual:
+        need(isinstance(operation,WP2OperationJournal) and operation.wp5 and
+             operation.wp5_reset==reset_only and operation.compact and terminal_views,
+             'WP5 actual canonical reset dispatch HELD' if reset_only else
+             'WP5 actual batch full-control dispatch HELD')
+        wp5_live_worker(operation=operation)
     one=horizon==1
     need(type(full_control) is bool and (not full_control or
          (horizon==STEPS and research_carry=='M1')),
@@ -824,9 +829,6 @@ def wp2_control_capture(jax,jp,forward,euler,full_m,sample,contact_sample,model,
     viability=one or full_control
     need((viability_model is not None)==viability and (requested_target is not None)==viability and
          (not viability or (strict_physical and (not research_batch or full_control))),'WP3 viability capture scope')
-    if full_control and research_batch:
-        need(interface_only or getattr(model,'nq',None)!=36,
-             'WP5 actual batch full-control dispatch HELD')
     # Actual G1 full-control is gated by the distinct one-use worker chain.
     # A synthetic callback, raw journal, or a matched one-step grant cannot
     # authorize the 20 ms profile.
@@ -839,7 +841,7 @@ def wp2_control_capture(jax,jp,forward,euler,full_m,sample,contact_sample,model,
              'WP2 actual physical gate and operation journal required')
         need(operation.wp4 is False or (operation.wp4 is True and full_control and terminal_views),
              'WP4 actual dispatch requires full-control terminal views')
-    if full_control and actual_g1:
+    if full_control and actual_g1 and not wp5_actual:
         if operation.wp4 is True:
             _,_,slot,_,auth,_,_=wp4_live_worker()
             need(auth.get('scope')==WP4_SCOPE,'WP4 retained authority prohibits physical dispatch')
@@ -2797,7 +2799,8 @@ def bind_wp2_model(api, root, inputs, r3_raw, *, research_cap=3,adaptive=False):
             need(type(capture) is WP5EvidenceCapture and digest(plan_sha256) and
                  type(index) is int and 0<=index<48 and template is None and reset_key is not None
                  and reset_key.shape==prefix+(2,) and reset_key.dtype==jp.uint32,'WP5 reset provider scope')
-            need(getattr(model,'nq',None)!=36,'WP5 actual reset provider HELD')
+            if getattr(model,'nq',None)==36:
+                wp5_live_worker(capture=capture,plan_sha256=plan_sha256)
         else:need(plan_sha256 is None and index is None and limits is None and reset_key is None,
                   'WP5 abstract reset has no journal')
         # make_data allocates the original model's zero-step template, not a
@@ -3117,7 +3120,8 @@ def bind_wp2_model(api, root, inputs, r3_raw, *, research_cap=3,adaptive=False):
                 return data
             def batch_control(initial,requested,applied,*,dynamic):
                 nonlocal pending,verified_resets
-                need(getattr(model,'nq',None)!=36,'WP5 actual batch provider HELD')
+                if getattr(model,'nq',None)==36:
+                    wp5_live_worker(capture=wp5_capture,plan_sha256=plan_sha256)
                 need(not pending and not reset_pending and next_tick<32,'WP5 batch provider order')
                 need(type(dynamic) is dict and set(dynamic)=={'start','action','requested','proposal'},
                      'WP5 batch provider dynamic input')
@@ -4203,10 +4207,12 @@ def wp4_native_seal(root,cpu_out,cpu_identity,r3_archive,wp3_pass_archive,r15_ar
         need(not review['replay_deadline_risk'],'WP5 resource risk blocks static seal')
         need(p['wp5_projection_sha256']=={k:b.sha(v.encode()) for k,v in batch.items()},
              'WP5 sealed batch projection')
+        from .lf1_p1_transaction import FRESH_TRAIN_ROOT,STAGE_PLAN_SHA
         numerical=dict(scope=p['wp5_contract']['scope'],solver=p['search_rule'],target=p['target_rule'],
             limits=c['limits'],contract_sha256=b.sha(raw),actor_dtype='float32',physics='M1',
             solver_cap=p['solver_cap'],control_dt=p['control_dt'],sim_dt=p['sim_dt'],
             reset_source='LF0_FRESH_ONLY',training_parent=None,retained_training_rows=0,
+            train_root=FRESH_TRAIN_ROOT,seed_plan_sha256=STAGE_PLAN_SHA,
             shape=[p['lanes'],p['unroll']],minibatch=abstract['wp5']['learning']['minibatch_shape'],
             requirements=p['wp5_contract'],gpu_uuid=c['resources']['gpu_uuid'],
             actual_binding=abstract['actual_model_binding_sha256'],trace_sha256=b.sha(b.canon(abstract['wp5'])),
@@ -4234,7 +4240,7 @@ def wp4_native_seal(root,cpu_out,cpu_identity,r3_archive,wp3_pass_archive,r15_ar
         resources=resources,acceptance=acceptance,native_authorized=False,production_authorized=False)
 
 
-def verify_wp5_owner_chain(root,seal,seal_commit,head):
+def verify_wp5_owner_chain(root,seal,seal_commit,head,*,reserved=False):
     """Check distinct single-file edges. Never create a marker or activate a worker."""
     from . import native_qualification as nq,lf1_r4_diagnostic_runtime as old
     from .lf1_r4_diagnostic_binding import canon,sha
@@ -4265,11 +4271,225 @@ def verify_wp5_owner_chain(root,seal,seal_commit,head):
          'WP5 reservation digest')
     slot=Path(parent['path'])/('lf1_wp5_once_'+seal['plan_sha256'])
     legacy_slot=Path(parent['path'])/('lf1_wp5_once_'+seal['numerical_sha256'])
-    need(all(not q.exists() and not q.is_symlink() for q in (slot,legacy_slot)),
-         'WP5 consumed one-use reservation')
-    need(seal['contract']['resource_qualified'] and seal['contract']['numerical_approved'],
+    need(type(reserved) is bool and not legacy_slot.is_symlink() and
+         (legacy_slot==slot or not legacy_slot.exists()) and not slot.is_symlink() and
+         (slot.is_dir() if reserved else not slot.exists()),'WP5 consumed one-use reservation')
+    # Preserve the independent qualification gates. Current prospective
+    # contract has both flags false; no existing marker can activate WP5.
+    need(seal['contract']['resource_qualified'] is True and seal['contract']['numerical_approved'] is True,
          'WP5 numerical/resource contract HELD')
-    raise RuntimeError('WP5 actual runtime HELD')
+    return slot
+
+
+
+# Distinct bounded WP5 scope; no LF1 production authorization.
+_WP5_ACTIVE_WORKER=None
+
+
+def _wp5_argv(role):
+    import sys
+    need(role in ('wp5_native_worker','wp5_native_supervise'),'WP5 process role')
+    return [sys.executable,'-B','-c','from '+__name__+' import '+role+'; '+role+'()']
+
+
+def wp5_native_context(*,reserved=False):
+    """Reconcile the exact WP5 source/seal/grant before any allocation."""
+    import os
+    from pathlib import Path
+    from . import native_qualification as nq,lf1_p1_transaction as t
+    from .lf1_r4_diagnostic_binding import canon,sha
+    from .lf1_seed_scope import verify_lf1_seeds
+    root=Path.cwd()
+    need(root==Path(__file__).resolve().parents[2] and 'LF0_NATIVE_ROLE' not in os.environ,
+         'WP5 isolated checkout')
+    try:
+        sb=t._stop_log_bytes(root/WP5_SEAL);gb=t._stop_log_bytes(root/WP5_GRANT)
+    except (OSError,ValueError) as exc:
+        raise RuntimeError('WP5 HELD: distinct static seal and Owner grant required') from exc
+    seal=nq.exact_json(sb)
+    head=nq.git(root,'rev-parse','HEAD').decode().strip()
+    seal_commit=nq.git(root,'rev-parse','HEAD^').decode().strip()
+    slot=verify_wp5_owner_chain(root,seal,seal_commit,head,reserved=reserved)
+    c=nq.validate_contract(nq.exact_json(nq.git(root,'show','HEAD:'+nq.CONTRACT)))
+    raw,evidence,extra=wp2_retained_r3(root,seal['r3_archive'])
+    extra.update(wp3_retired_markers(root,full_control=True,canonical=True,wp4=True,wp5=True))
+    need(not set(extra)&{WP5_SEAL,WP5_GRANT},'WP5 metadata collision')
+    seed=verify_lf1_seeds(root,c,extra={**extra,WP5_SEAL:sb,WP5_GRANT:gb})
+    need(sha(canon(seed))==seal['seed_receipt_sha256'],'WP5 exact seed receipt')
+    auth=dict(head=head,seal_commit=seal_commit,seal_sha256=sha(sb),grant_sha256=sha(gb),
+        plan_sha256=seal['plan_sha256'],scope=seal['contract']['scope'],production_authorized=False)
+    return root,c,slot,seal,auth,raw,evidence
+
+
+def wp5_live_worker(*,capture=None,plan_sha256=None,operation=None):
+    """Bound physical and optimizer dispatch to the same claimed process."""
+    import os,time,re
+    from . import lf1_p1_transaction as t
+    from .lf1_r4_diagnostic_binding import canon,sha
+    if _WP5_ACTIVE_WORKER is None or _WP5_ACTIVE_WORKER[0]!=os.getpid():
+        raise RuntimeError('WP5 actual runtime HELD: no claimed WP5 worker')
+    _,context,pid,deadline=_WP5_ACTIVE_WORKER
+    root,c,slot,seal,auth,_,_=context
+    need(os.getppid()==pid and os.getsid(0)==os.getpid() and time.monotonic()<deadline,
+         'WP5 live worker/deadline')
+    need(t._stop_log_bytes(slot/'claim.json')==canon(dict(auth=auth,pid=pid,deadline=deadline)),
+         'WP5 live claim drift')
+    dispatch=t._stop_log_bytes(slot/'monitor'/'dispatch.json')
+    need(dispatch==canon(dict(schema='LF1_HELD_CHILD_1',supervisor_pid=pid,
+         argv_sha256=sha(canon(_wp5_argv('wp5_native_worker'))),runtime_authorized=False)) and
+         t._stop_log_bytes(slot/'worker_once.json')==canon(dict(pid=os.getpid(),auth=auth,
+         dispatch_sha256=sha(dispatch))),'WP5 live worker receipt drift')
+    if capture is not None:
+        need(type(capture) is t.WP5EvidenceCapture and capture.external and not capture.failed and
+             capture.out.parent==slot and re.fullmatch(r'shard_[0-9]{3}',capture.out.name) and
+             int(capture.out.name[6:])<128 and plan_sha256==auth['plan_sha256'],'WP5 live capture scope')
+    else:need(plan_sha256 is None,'WP5 plan without capture')
+    if operation is not None:
+        need(isinstance(operation,WP2OperationJournal) and operation.wp5 and operation.compact and
+             operation.plan==auth['plan_sha256'] and operation.out.parent.parent==slot and
+             re.fullmatch(r'shard_[0-9]{3}',operation.out.parent.name) and
+             int(operation.out.parent.name[6:])<128 and operation.next==0 and not operation.pending and
+             not operation.failed and operation.out.name==('%s_%02d.operations'%
+             ('reset' if operation.wp5_reset else 'control',operation.index)),
+             'WP5 live operation scope')
+    return context
+
+
+def wp5_native_worker():
+    """Held scratch worker assembly; the distinct approval gate stays closed."""
+    import os,time,signal,ctypes,math
+    from contextlib import ExitStack
+    from pathlib import Path
+    from . import native_qualification as nq,lf1_p1_transaction as t
+    from . import lf1_r4_diagnostic_runtime as old,lf1_r4_diagnostic_binding as b,model_binding as mb
+    from .lf1_p1_chain import write_packet
+    from .lf1_p0 import header
+    from .lf1_r4_r3_held import WarningWitness
+    from .source_projection import prepare_native_source
+    global _WP5_ACTIVE_WORKER
+    pid=os.getppid()
+    need(_WP5_ACTIVE_WORKER is None and pid>1 and
+         ctypes.CDLL(None,use_errno=True).prctl(1,signal.SIGKILL,0,0,0)==0 and os.getppid()==pid,
+         'WP5 worker parent death guard')
+    context=wp5_native_context(reserved=True)
+    root,c,slot,seal,auth,raw,evidence=context
+    t._gradient_cmdline(pid,_wp5_argv('wp5_native_supervise'))
+    t._gradient_cmdline(os.getpid(),_wp5_argv('wp5_native_worker'))
+    claim=nq.exact_json(t._stop_log_bytes(slot/'claim.json'))
+    deadline=claim['deadline']
+    need(type(deadline) in (int,float) and math.isfinite(deadline) and
+         0<deadline-time.monotonic()<=seal['contract']['deadline_seconds'] and
+         claim==dict(auth=auth,pid=pid,deadline=deadline) and os.getsid(0)==os.getpid(),
+         'WP5 exact claimed worker')
+    dispatch=t._stop_log_bytes(slot/'monitor'/'dispatch.json')
+    need(dispatch==b.canon(dict(schema='LF1_HELD_CHILD_1',supervisor_pid=pid,
+         argv_sha256=b.sha(b.canon(_wp5_argv('wp5_native_worker'))),runtime_authorized=False)),
+         'WP5 dispatch identity')
+    def save(name,value):return write_packet(slot/name,b.canon(value),16777216)
+    save('worker_once.json',dict(pid=os.getpid(),auth=auth,dispatch_sha256=b.sha(dispatch)))
+    _WP5_ACTIVE_WORKER=(os.getpid(),context,pid,deadline)
+    def live():
+        wp5_live_worker()
+        need(nq.git(root,'rev-parse','HEAD').decode().strip()==auth['head'] and
+             not nq.git(root,'status','--porcelain','--untracked-files=no') and
+             b.sha(t._stop_log_bytes(root/WP5_SEAL))==auth['seal_sha256'] and
+             b.sha(t._stop_log_bytes(root/WP5_GRANT))==auth['grant_sha256'],'WP5 live source drift')
+    witness=WarningWitness()
+    try:
+        with witness,ExitStack() as stack:
+            inputs=b._historical_inputs(root,seal['r15_archive'])
+            old.historical_check(inputs)
+            scope=dict(vars(nq),require_grant=live)
+            exec(compile(old._loader_source(),'<WP5 exact held loader>','exec',dont_inherit=True),scope)
+            live();save('model.begin',dict(model_constructions=1,reset=0,optimizer_updates=0))
+            api=scope['load_diagnostic'](root,c,slot)
+            os.environ['LF0_NATIVE_ROLE']='worker'
+            try:
+                for key,installer in [('collision_adapter',mb.install_plane_box_adapter),
+                    ('solver_adapter',mb.install_cpu_style_solver_adapter),
+                    ('spatial_force_adapter',mb.install_spatial_force_adapter)]:
+                    api[key],undo=installer(root,c,api);stack.callback(undo)
+            finally:os.environ.pop('LF0_NATIVE_ROLE',None)
+            jax,jp,np=api['jax'],api['jp'],api['np']
+            need(jax.__version__=='0.4.35' and jax.default_backend()=='gpu' and not jax.config.x64_enabled,
+                 'WP5 baseline native precision')
+            binding=old.binding_record(inputs,api)
+            need(b.sha(b.canon(binding))==seal['binding_sha256'],'WP5 model binding')
+            save('binding.json',binding)
+            save('optimizer_binding.json',t.bind_installed_optimizer(api['optax']))
+            prepared=prepare_native_source()
+            projected=wp4_host_projection((root/'research/locomotion_foundation/native_binding.py').read_bytes(),
+                Path(prepared['source_path']).read_bytes(),research_batch=True)
+            need({k:b.sha(v.encode()) for k,v in projected.items()}==seal['projection'],'WP5 projection identity')
+            plan=seal['contract']
+            with jax.experimental.enable_x64():
+                bound=bind_wp2_model(api,root,inputs,raw,research_cap=12,adaptive=True)
+                captures=[t.WP5EvidenceCapture(t._exclusive_directory(slot/('shard_%03d'%i)),jax,np,
+                    attempt_bytes=plan['shard_bytes'],reserve_bytes=plan['reserve_bytes'],
+                    packet_cap=plan['packet_cap'],external=True,compact=True)
+                    for i in range(plan['lanes']//plan['shard_lanes'])]
+                rollout=t.WP5Rollout(api,bound,projected,prepared,c['limits'],inputs,evidence['setup'],
+                                    auth['plan_sha256'],captures)
+                rollout.deadline=deadline
+                need(seal['numerical']['train_root']==t.FRESH_TRAIN_ROOT and
+                     seal['numerical']['seed_plan_sha256']==t.STAGE_PLAN_SHA,'WP5 sealed fresh seed')
+                state=rollout.initialize_state(api,seal['numerical']['train_root'])
+                live()
+                initial=t.pack(jax,np,rollout.boundary(state,False),t.CAP)
+                h=header(1,auth['plan_sha256'],t.sha(initial),seal['source'],auth['plan_sha256'],t.STAGE_PLAN_SHA)
+                candidate,result=rollout.transaction(api,state,h)
+                need(candidate['env_steps']==plan['controls'] and candidate['optimizer_updates']==plan['updates']
+                     and candidate['rollouts']==1 and result['committed'] is False,'WP5 candidate counters')
+                save('candidate.json',dict(header=h,transaction=result['transaction'],collected=result['collected'],
+                    candidate=result['candidate'],independent_review=result['independent_review'],
+                    candidate_transitions=plan['controls'],candidate_updates=plan['updates'],
+                    committed=False,production_authorized=False,scientific_acceptance=False))
+            need(not jax.config.x64_enabled,'WP5 scoped x64 restored')
+        live()
+    finally:
+        _WP5_ACTIVE_WORKER=None
+        save('warnings.json',witness.receipt())
+    need(not any('scatter inputs have incompatible types' in x['message'] for x in witness.receipt()['warnings']),
+         'WP5 native precision warning')
+    need(time.monotonic()<deadline,'WP5 final worker deadline')
+
+
+def wp5_native_supervise():
+    """Held one-use supervisor, using the existing bounded process monitor."""
+    import os,time
+    from . import lf1_p1_transaction as t,lf1_r4_diagnostic_binding as b
+    from .lf1_p1_chain import write_packet
+    from .lf1_r4_solver_exit_witness import read_wp5_stop
+    root,c,slot,seal,auth,_,_=wp5_native_context()
+    t._gradient_cmdline(os.getpid(),_wp5_argv('wp5_native_supervise'))
+    t._gradient_remote_head(auth['head']);t.gradient_dependency_inventory(root)
+    plan=seal['contract']
+    deadline=time.monotonic()+plan['deadline_seconds']
+    t._exclusive_directory(slot)
+    def save(name,value):return write_packet(slot/name,b.canon(value),16777216)
+    save('claim.json',dict(auth=auth,pid=os.getpid(),deadline=deadline))
+    child=t._run_monitored_child(t._exclusive_directory(slot/'monitor'),_wp5_argv('wp5_native_worker'),
+        cwd=root,environ=dict(os.environ),sample=lambda:t.production_gpu_sample(c),
+        deadline_seconds=deadline-time.monotonic(),interval_seconds=plan['sample_interval_seconds'],
+        log_cap=plan['stop_bytes'])
+    accounting=None;monitor=None;error=None
+    if child['group_quiescent'] is True:
+        try:
+            accounting=read_wp5_stop(slot,auth['plan_sha256'])
+            if child['status']=='CHILD_EXIT_ZERO' and child['worker_rc']==0:
+                monitor=t.read_gradient_monitor(slot/'monitor',_wp5_argv('wp5_native_worker'),c,
+                    b.sha(t._stop_log_bytes(slot/'monitor'/'dispatch.json')),
+                    b.sha(t._stop_log_bytes(slot/'monitor'/'child_result.json')),wp5=True)
+        except (OSError,ValueError,KeyError,TypeError,RuntimeError) as exc:
+            error=type(exc).__name__+': '+str(exc)[:1024]
+    # Completion of the held candidate is not permission to promote it.
+    # Independent optimizer/gradient acceptance and full resource review remain
+    # separate unresolved admission gates; no success receipt or checkpoint.
+    report=dict(schema='LF1_WP5_HELD_WORKER_RESULT_1',auth=auth,child=child,monitor=monitor,
+        stop_accounting=accounting,error=error,within_deadline=time.monotonic()<deadline,
+        committed=False,production_authorized=False,scientific_acceptance=False,retry_allowed=False)
+    save('stop.json',report)
+    raise RuntimeError('WP5 final independent learning/resource admission HELD; no retry')
 
 
 def wp4_native_grant(seal_commit,seal):
