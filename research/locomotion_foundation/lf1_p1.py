@@ -457,7 +457,13 @@ def read_tick(np,p,previous,model_rows,lanes,*,projected_model=None,action=None,
     for k in ('discount','reward','truncation'):array(np,p[k],(lanes,),f32)
     for k in ('lf0_command','lf0_next_command','lf0_successor_command','actor_command','critic_command','next_actor_command','next_critic_command'):
         array(np,p[k],(lanes,3),f32)
-    for k in ('lf0_load_bw','slip'):array(np,p[k],(lanes,2),f32)
+    # M1 force/contact witnesses retain their source precision. Exact
+    # dtype and bytes are compared to the physical transition before SGD.
+    def physical(k,shape):
+        x=p[k]
+        need(x.dtype==f32 or (projected and x.dtype==np.float64),'physical precision '+k)
+        return array(np,x,shape,x.dtype)
+    for k in ('lf0_load_bw','slip'):physical(k,(lanes,2))
     for k in ('lf0_contact_state','lf0_contact_active_count','lf0_contact_proof_count','lf0_contact_approach_count'):
         array(np,p[k],(lanes,2),kind='iu')
     for k in ('ctrl','lf0_target'):array(np,p[k],(lanes,29),f32)
@@ -490,7 +496,7 @@ def read_tick(np,p,previous,model_rows,lanes,*,projected_model=None,action=None,
         replay_compact_contact(*(p[k][i].tolist() for k in ('lf0_contact_state','lf0_load_bw','lf0_contact_active_count','lf0_contact_proof_count','lf0_contact_approach_count')))
     need(np.all(p['slip']>=0),'actual contact slip')
     if projected:
-        from .lf1_r4_candidate import SCHEMA
+        from .lf1_r4_candidate import SCHEMA,WP5_SHARD
         from .lf1_r4_solver_exit_witness import read_wp4_target
         need(projected_model['rows']==model_rows,'WP5 exact model rows')
         array(np,action,(lanes,29),f32)
@@ -504,8 +510,8 @@ def read_tick(np,p,previous,model_rows,lanes,*,projected_model=None,action=None,
              p['wp5_applied'].tobytes()==p['ctrl'].tobytes(),'WP5 requested/applied target identity')
         # Validate every lane using the existing independent bounded reader.
         # Chunking here only bounds host replay, not dynamics or policy shape.
-        for i in range(0,lanes,16):
-            sl=slice(i,min(i+16,lanes))
+        for i in range(0,lanes,WP5_SHARD):
+            sl=slice(i,min(i+WP5_SHARD,lanes))
             proposal={k:p['wp5_'+k][sl] for k in fields}
             proposal.update(schema=SCHEMA,reachability_certified=False,runtime_authorized=False)
             report=read_wp4_target(np,projected_model,action[sl],p['lf0_target'][sl],
@@ -519,11 +525,13 @@ def read_tick(np,p,previous,model_rows,lanes,*,projected_model=None,action=None,
            ('actuator_force','actuator_force_range'),('joint_applied_force','joint_force_range'),('transmission_force','joint_force_range'))
     peak=0.;hard={}
     for k in ('qpos','qvel','requested_force','actuator_force','joint_applied_force','transmission_force'):
-        array(np,p['endpoint_'+k],(lanes,29),f32)
+        if k in ('qpos','qvel'):array(np,p['endpoint_'+k],(lanes,29),f32)
+        else:physical('endpoint_'+k,(lanes,29))
     for k,(raw,bound) in zip(AXES,pairs):
-        m=array(np,p['max_'+k],(lanes,29),f32)
+        m=physical('max_'+k,(lanes,29))
         c=array(np,p['count_'+k],(lanes,29),kind='iu')
-        a=array(np,p['endpoint_'+k],(lanes,29),f32)
+        a=physical('endpoint_'+k,(lanes,29))
+        need(m.dtype==a.dtype,'substep/endpoint precision '+k)
         need(np.all(m>=0) and np.all(a>=0) and np.all((c>=0)&(c<=10)) and np.array_equal(m>0,c>0),'substep magnitude/count')
         bounds=np.asarray([r[bound] for r in model_rows],f32)
         need(bounds.shape==(29,2) and np.isfinite(bounds).all() and np.all(bounds[:,0]<=bounds[:,1]),'model bounds')
@@ -654,7 +662,7 @@ def json_write(path,value):
     return dict(bytes=len(raw),sha256=sha(raw))
 
 
-def read_pre_sgd(np,path,manifest_receipt,model,limits,*,lanes=LANES,unroll=UNROLL,archive=None,research_projection=False):
+def read_pre_sgd(np,path,manifest_receipt,model,limits,*,lanes=LANES,unroll=UNROLL,archive=None,research_projection=False,wp5=None):
     """Read all persisted packets, independently recompute numerical gates.
 
     Result is a pre-update measurement receipt only. Full parent binding, raw
@@ -670,6 +678,11 @@ def read_pre_sgd(np,path,manifest_receipt,model,limits,*,lanes=LANES,unroll=UNRO
     need(type(manifest_receipt.get('bytes')) is int and 0<manifest_receipt['bytes']<=CAP,'manifest cap')
     need(type(research_projection) is bool and not (research_projection and archive is not None),
          'WP5 projected pre-SGD reader scope')
+    if wp5 is not None:
+        from .lf1_p1_transaction import WP5Rollout
+        need(type(wp5) is WP5Rollout and research_projection and (lanes,unroll)==(LANES,UNROLL)
+             and wp5.inputs['model'] is model and wp5.limits is limits and len(wp5.parts)*wp5.size==LANES,
+             'WP5 physical transaction scope')
     if archive is not None:
         from .lf1_r3_archive import R2Archive
         need(type(archive) is R2Archive and archive.verified,'R2 archive reader identity')
@@ -718,6 +731,7 @@ def read_pre_sgd(np,path,manifest_receipt,model,limits,*,lanes=LANES,unroll=UNRO
         projection_args=(dict(projected_model=model,action=behavior['action'][:,t],limits=limits)
                          if research_projection else {})
         previous,report=read_tick(np,p,previous,model['rows'],lanes,**projection_args)
+        if wp5 is not None:wp5.verify_tick(t,p,behavior,gae)
         closed[:,t]=p['lf0_closed']
         need(np.array_equal(behavior['obs'][:,t,9:12],p['actor_command']) and
              np.array_equal(gae['obs'][:,t,9:12],p['critic_command']),'network/physical command binding')
@@ -745,17 +759,22 @@ def read_pre_sgd(np,path,manifest_receipt,model,limits,*,lanes=LANES,unroll=UNRO
         result.update(research_projected_numeric_transport_pass=passed,
                       requested_applied_replay=True,projection_start_provenance_verified=False,
                       same_solve_viability_verified=False,production_admission=False)
+        if wp5 is not None:
+            result.update(pre_sgd_measurements_pass=passed,same_solve_viability_verified=True,
+                          projection_start_provenance_verified=True,physical_plan_sha256=wp5.plan,
+                          reset_distribution_verified=False)
     return result
 
 
 class PreSGDCapture:
     """Exclusive held capture adapter for the separate P1 audit-only learner."""
-    def __init__(self,path,jax,np,model,limits,*,lanes=LANES,unroll=UNROLL,research_projection=False):
+    def __init__(self,path,jax,np,model,limits,*,lanes=LANES,unroll=UNROLL,research_projection=False,wp5=None):
         exact_limits(limits)
         self.path=Path(path);self.jax=jax;self.np=np
         self.model=model;self.limits=limits;self.lanes=lanes;self.unroll=unroll
         need(type(research_projection) is bool,'WP5 capture scope')
         self.research_projection=research_projection
+        self.wp5=wp5
         need(self.path.parent.is_dir() and not self.path.parent.is_symlink(),'capture parent')
         self.path.mkdir(exist_ok=False)
 
@@ -792,7 +811,7 @@ class PreSGDCapture:
             manifest=json_write(path/'manifest.json',dict(schema=schema,lanes=self.lanes,
                                                          unroll=self.unroll,artifacts=receipts))
             report=read_pre_sgd(np,path,manifest,self.model,self.limits,lanes=self.lanes,unroll=self.unroll,
-                                research_projection=self.research_projection)
+                                research_projection=self.research_projection,wp5=self.wp5)
             json_write(path/'report.json',report)
             return report['pre_sgd_measurements_pass']
         except BaseException as exc:

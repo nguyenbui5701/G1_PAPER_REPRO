@@ -108,6 +108,54 @@ class LF1TransactionTest(unittest.TestCase):
             with self.assertRaises(ValueError):small.operation_journal(0,plan,1,reset_only=True)
             self.assertFalse((q/'reset_00.operations').exists())
 
+    def test_wp5_compact_last_tick_and_pending_append(self):
+        import jax,tempfile
+        from pathlib import Path
+        from .lf1_r4_candidate import wp5_contract,wp4_cpu_argv
+        from .lf1_r4_solver_exit_witness import read_wp2_operations
+        plan=wp5_contract()
+        self.assertEqual((plan['control_batches'],plan['max_reset_batches']),(4096,4224))
+        self.assertFalse(plan['runtime_authorized'])
+        with tempfile.TemporaryDirectory() as d:
+            p=Path(d)
+            argv=wp4_cpu_argv(p,p,p,None,p,'static',wp5=True)
+            self.assertEqual(t.json.loads(argv[-1]),dict(run_static=True,wp5=True))
+            sink=t.WP5EvidenceCapture(p,jax,np,attempt_bytes=1048576,reserve_bytes=1,
+                packet_cap=65536,compact=True)
+            n=plan['shard_lanes']
+            sink('physical_pre',31,dict(ctrl=np.zeros((n,29),np.float32)))
+            log=sink.operation_journal(31,'a'*64,n)
+            path=p/'control_31.operations'
+            def read():return read_wp2_operations(path,'a'*64,31,full_control=True,wp5_lanes=n)
+            for i in range(21):
+                kind=('forward','euler')[i%2]
+                log('BEGIN',kind,i//2,n,{})
+                if i==20:self.assertFalse(read()['actual_completion_known'])
+                log('END',kind,i//2,n,{} if i%2 else dict(attempts=n,positive_trials=2*n))
+            self.assertEqual(read()['lane_forwards'],11*n)
+            self.assertEqual([x.name for x in path.iterdir()],['events.jsonl'])
+            file=path/'events.jsonl'
+            raw=file.read_bytes()
+            for bad in (raw[:-1],raw+raw,raw.replace(b'"lanes":64',b'"lanes":63',1)):
+                file.write_bytes(bad)
+                with self.assertRaises(ValueError):read()
+
+    def test_wp5_wide_actor_fp32_normalizer_abstract(self):
+        import jax,jax.numpy as jp,optax
+        from brax.training.agents.ppo import losses,networks
+        from brax.training.acme import running_statistics as stats,specs
+        from brax.training import types
+        from .lf1_p1_learner import make_production_audit
+        with jax.experimental.enable_x64():
+            _,_,network=make_production_audit(jax,jp,optax,networks,losses,stats,specs,
+                                              return_network=True,wp5=True)
+            result=t.wp5_learner_abstract(jax,jp,optax,stats,losses,network,types,specs)
+            self.assertTrue(jax.config.x64_enabled)
+            self.assertEqual(result['rollout_shape'],[8192,32])
+            self.assertEqual(result['minibatch_shape'],[1024,32])
+            self.assertEqual(result['numerical_optimizer_updates'],0)
+            self.assertFalse(result['runtime_authorized'])
+
     def test_wp5_independent_reset_packet_before_delivery(self):
         # Fixture tests provenance/acceptance routing, not native dynamics.
         import tempfile
@@ -125,7 +173,7 @@ class LF1TransactionTest(unittest.TestCase):
         packet=dict(mode=counter(1),stage=counter(0),forwards=counter(1),
             integrations=counter(0),prefix=(),failed={},endpoint=dict(qpos=q,qvel=v,
             trace=dict(ctrl=u),solver=dict(exit=dict(tolerance=tol),history=dict(attempts=counter(1),
-            history=dict(count=counter(1)))),mass=np.eye(35),physical={},contact=dict(reset_valid=np.array(True))))
+            history=dict(count=counter(1)))),mass=np.eye(35),physical=dict(ctrl=u),contact=dict(reset_valid=np.array(True))))
         inputs=dict(model={},identity=dict(model_copy=dict(options=dict(tolerance=float(tol)))))
         limits=dict(reset_quat_error=1e-5,range_abs=1e-6,force_abs=1e-5)
         sr=dict(measurement_valid=True,decision_agreement=True,frozen_gradient_comparison=True,
@@ -143,6 +191,27 @@ class LF1TransactionTest(unittest.TestCase):
             w('reset_packet',0,packet)
             def read(**kw):return read_wp5_reset_packet(p,0,w.receipts,plan,inputs,limits,dict(layout={}),**kw)
             with patch(module+'read_wp2_solve',return_value=sr),patch(module+'read_wp2_physical',return_value=pr):
+                # All lanes in one journal and one endpoint, including a
+                # negative case where only the final contact flag is false.
+                for bad in (False,True):
+                    out=Path(d)/('batch'+str(bad));out.mkdir()
+                    sink=t.WP5EvidenceCapture(out,jax,np,attempt_bytes=1048576,reserve_bytes=1,
+                        packet_cap=65536,compact=True)
+                    tile=lambda tree:jax.tree_util.tree_map(lambda v:np.stack([v]*3),tree)
+                    batch=tile(data)
+                    end=tile(packet['endpoint'])
+                    end['contact']['reset_valid'][2]=not bad
+                    sink('reset_pre',0,batch)
+                    log=sink.operation_journal(0,plan,3,reset_only=True)
+                    log('BEGIN','forward',0,3,{})
+                    log('END','forward',0,3,dict(attempts=3,positive_trials=3))
+                    sink('reset_packet',0,dict(packet,endpoint=end))
+                    result=read_wp5_reset_packet(out,0,sink.receipts,plan,inputs,limits,dict(layout={}))
+                    self.assertIs(result['accepted_reset'],not bad)
+                    if not bad:
+                        sink('reset_post',0,batch)
+                        self.assertTrue(read_wp5_reset_packet(out,0,sink.receipts,plan,inputs,limits,
+                            dict(layout={}),post=True)['post_transport_verified'])
                 self.assertTrue(read()['accepted_reset'])
                 self.assertFalse(read()['reset_sampling_verified'])
                 with patch(module+'read_wp2_solve',return_value=dict(sr,frozen_gradient_comparison=False)):

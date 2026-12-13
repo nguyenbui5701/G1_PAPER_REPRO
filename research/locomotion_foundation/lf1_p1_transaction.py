@@ -163,7 +163,7 @@ def bind_pre_sgd_fullstate(np,before,collected,weights,start,end,*,rollout):
 
 def _candidate_rollout(jax,jp,np,optax,stats,losses,network,state,audited,
                        *,root,rollout_path,manifest_receipt,model,limits,journal,local_rollout,
-                       operation_events=None):
+                       operation_events=None,wp5=None):
     """Prepared actual transaction body, hard-held at entry.
 
     The eventual supervisor must provide admitted device/network, actual
@@ -172,18 +172,26 @@ def _candidate_rollout(jax,jp,np,optax,stats,losses,network,state,audited,
     require_production_authority()
     root=directory(root);path=directory(rollout_path)
     need(audited['pre_sgd_measurements_pass'] is True,'audit status')
-    report=read_pre_sgd(np,path,manifest_receipt,model,limits)
+    report=read_pre_sgd(np,path,manifest_receipt,model,limits,research_projection=wp5 is not None,wp5=wp5)
     need(report['pre_sgd_measurements_pass'] is True,'persisted pre-SGD gate')
-    need(type(operation_events) is OperationJournal,'actual operation journal required')
-    operation_events.verify_rollout(local_rollout,[x['reset_count'] for x in report['physical']])
+    if wp5 is None:
+        need(type(operation_events) is OperationJournal,'actual operation journal required')
+        operation_events.verify_rollout(local_rollout,[x['reset_count'] for x in report['physical']])
+    else:
+        # WP5 uses durable per-shard forward/Euler journals, not the historical
+        # full-width operation order (fresh lanes can close within each shard).
+        need(operation_events is None and local_rollout==state['rollouts']==0 and
+             report['same_solve_viability_verified'] and report['physical_plan_sha256']==wp5.plan,
+             'WP5 one-rollout physical binding')
     m=manifest(path/'manifest.json',manifest_receipt,PACKET_CAP);a=m['artifacts']
     def get(name):return read_packet(path/name,a[name],PACKET_CAP)
     def fields(name):return {k[2:-2]:v for k,v in flat(np,get(name)).items()}
     behavior=fields('behavior.leaf');gae=fields('gae.leaf')
     data=audited['data'];bind_loss_inputs(np,data,behavior,gae)
-    r=state['rollouts'];before=pack(jax,np,state,CAP)
+    r=state['rollouts']
     collected=dict(state,environment=audited['environment'],collector_key=audited['collector_key'])
-    c=pack(jax,np,collected,CAP)
+    before=pack(jax,np,state if wp5 is None else wp5.boundary(state,False),CAP)
+    c=pack(jax,np,collected if wp5 is None else wp5.boundary(collected,True),CAP)
     bind_pre_sgd_fullstate(np,before,c,get('weights.leaf'),get('start.leaf'),
                            get('end.leaf'),rollout=r)
     journal.append(dict(kind='pre_sgd',rollout=local_rollout,controls=ROWS,
@@ -195,6 +203,10 @@ def _candidate_rollout(jax,jp,np,optax,stats,losses,network,state,audited,
     need(read_packet(boundary,dict(bytes=len(before),sha256=sha(before)),CAP)==before,'initial boundary packet')
     work=root/('optimizer_%02d'%local_rollout);work.mkdir(exist_ok=False)
     collected_receipt=write_packet(states/('collected_%02d.leaf'%local_rollout),c,CAP)
+    if wp5 is not None:
+        # Physical and auxiliary evidence already verified and retained.
+        data=data._replace(extras=dict(policy_extras=data.extras['policy_extras'],
+            state_extras=dict(truncation=data.extras['state_extras']['truncation'])))
     normalizer,norm_report=bind_normalizer(jax,np,stats,state['normalizer'],data.observation,r)
     norm=write_packet(work/'normalizer.leaf',pack(jax,np,dict(normalizer=normalizer)),PACKET_CAP)
     params=state['params'];os=state['optimizer']
@@ -250,8 +262,10 @@ def _candidate_rollout(jax,jp,np,optax,stats,losses,network,state,audited,
     candidate=dict(collected,params=params,optimizer=os,normalizer=normalizer,
                    sgd_key=jp.asarray(final),env_steps=state['env_steps']+ROWS,
                    optimizer_updates=state['optimizer_updates']+UPDATES,rollouts=r+1)
-    candidate_receipt=write_state(states/('boundary_%02d.leaf'%(local_rollout+1)),jax,np,candidate,r+1)
-    transaction_receipt=write_packet(work/'manifest.json',canonical(dict(schema='LF1_P1_OPTIMIZER_1',
+    persisted=candidate if wp5 is None else wp5.boundary(candidate,True)
+    candidate_receipt=write_state(states/('boundary_%02d.leaf'%(local_rollout+1)),jax,np,persisted,r+1)
+    schema='LF1_P1_OPTIMIZER_1' if wp5 is None else 'LF1_WP5_SHARDED_OPTIMIZER_1'
+    transaction_receipt=write_packet(work/'manifest.json',canonical(dict(schema=schema,
         rollout=r,normalizer=norm,initial_optimizer=initial_optimizer,updates=receipts,before=sha(before),collected=collected_receipt,
         candidate=candidate_receipt,pre_sgd=manifest_receipt['sha256'])),MANIFEST_CAP)
     journal.append(dict(kind='rollout_end',rollout=local_rollout,after=candidate_receipt['sha256']))
@@ -302,7 +316,7 @@ def read_update_edge(np,path,receipt,*,previous,normalizer,expected_row,event,gl
     return after,dict(edge=edge,adam=adam,loss_reference=loss_report,numerical=report,manifest=receipt['sha256'])
 
 def read_transaction(jax,np,root,local_rollout,header,journal,receipt,chain_receipts,
-                     model,limits):
+                     model,limits,*,wp5=None):
     """Held independent one-rollout transaction replay and final state binding.
 
     Still does not replay Adam moment arithmetic or prove gradient origin.
@@ -318,7 +332,8 @@ def read_transaction(jax,np,root,local_rollout,header,journal,receipt,chain_rece
     work=directory(root/('optimizer_%02d'%local_rollout))
     tx=manifest(work/'manifest.json',receipt,MANIFEST_CAP)
     need(set(tx)=={'schema','rollout','normalizer','initial_optimizer','updates','before','collected','candidate','pre_sgd'}
-         and tx['schema']=='LF1_P1_OPTIMIZER_1' and type(tx['rollout']) is int and tx['rollout']==r,
+         and tx['schema']==('LF1_P1_OPTIMIZER_1' if wp5 is None else 'LF1_WP5_SHARDED_OPTIMIZER_1')
+         and type(tx['rollout']) is int and tx['rollout']==r,
          'transaction manifest')
     def state(name):return read_packet(states/name,chain_receipts[name],CAP)
     a='boundary_%02d.leaf'%local_rollout;b='boundary_%02d.leaf'%(local_rollout+1)
@@ -335,7 +350,8 @@ def read_transaction(jax,np,root,local_rollout,header,journal,receipt,chain_rece
     path=directory(root/('rollout_%02d'%local_rollout))
     mp=path/'manifest.json'
     mr=dict(bytes=mp.stat().st_size,sha256=tx['pre_sgd'])
-    report=read_pre_sgd(np,path,mr,model,limits)
+    need(wp5 is None or (local_rollout==r==0 and header['block']==1),'WP5 fresh transaction only')
+    report=read_pre_sgd(np,path,mr,model,limits,research_projection=wp5 is not None,wp5=wp5)
     need(report['pre_sgd_measurements_pass'] is True,'actual pre-SGD measurements')
     a=manifest(mp,mr,PACKET_CAP)['artifacts']
     need(a['behavior.leaf']['sha256']==pre[0]['behavior_packet'] and
@@ -349,6 +365,12 @@ def read_transaction(jax,np,root,local_rollout,header,journal,receipt,chain_rece
     bind_anchor(np,before,sha(before),r,get('start.leaf'))
     bind_anchor(np,collected,sha(collected),r,get('end.leaf'))
     _,_,bg=read_state(np,before,sha(before),r);_,_,fg=read_state(np,final,sha(final),r+1)
+    if wp5 is not None:
+        # bind_rollout has already compared collected and final carries bytewise.
+        for end,groups in ((False,bg),(True,fg)):
+            index=wp5.boundary_index(end)
+            exact(groups['environment'],flat(np,pack(jax,np,dict(environment=index))),
+                  'WP5 persisted shard inventory')
     normalizer=flat(np,read_packet(work/'normalizer.leaf',tx['normalizer'],PACKET_CAP))
     exact(normalizer,fg['normalizer'],'final normalizer identity')
     norm=normalizer_reference(np,bg['normalizer'],normalizer,
@@ -1372,6 +1394,17 @@ class WP5EvidenceCapture:
         self.jax=jax;self.np=np;self.cap=packet_cap
         self.attempt=attempt_bytes;self.reserve=reserve_bytes;self.used=0
         self.receipts={};self.failed=False
+        self.pending=None
+
+    def lifecycle(self,kind,n,edge):
+        from .lf1_r4_candidate import WP5_SHARD
+        need(not self.failed and kind in ('reset','control') and type(n) is int and 0<n<=WP5_SHARD,
+             'WP5 operation scope')
+        if edge=='begin' and self.pending is None:self.pending=(kind,n)
+        elif edge=='end' and self.pending==(kind,n):self.pending=None
+        else:
+            self.failed=True
+            raise ValueError('WP5 lifecycle order')
 
     def resource_report(self):
         """Actual local bytes for this reserved namespace, no GPU estimate."""
@@ -1399,13 +1432,13 @@ class WP5EvidenceCapture:
         byte allowance, not a measured filesystem allocation ceiling.
         The journal cannot grant native authority.
         """
-        from .lf1_r4_candidate import WP2OperationJournal
+        from .lf1_r4_candidate import WP2OperationJournal,WP5_SHARD
         from .lf1_p0 import digest
         need(not self.failed,'WP5 evidence sink failed; no retry')
         try:
             need(type(reset_only) is bool and type(index) is int and
-                 0<=index<(48 if reset_only else 2) and digest(plan_sha256) and
-                 type(lanes) is int and 1<=lanes<=16 and (not reset_only or lanes==1),
+                 0<=index<(48 if reset_only else UNROLL) and digest(plan_sha256) and
+                 type(lanes) is int and 1<=lanes<=WP5_SHARD,
                  'WP5 evidence journal scope')
             pre_phase='reset_pre' if reset_only else 'physical_pre'
             need(('%s_%02d.leaf'%(pre_phase,index)) in self.receipts,
@@ -1419,7 +1452,7 @@ class WP5EvidenceCapture:
                  'WP5 journal payload cap/reserve')
             path=self.out/('%s_%02d.operations'%('reset' if reset_only else 'control',index))
             journal=WP2OperationJournal(_exclusive_directory(path),plan_sha256,index,horizon=horizon,
-                full_control=not reset_only,wp5_lanes=lanes,wp5_reset=reset_only)
+                full_control=not reset_only,wp5_lanes=lanes,wp5_reset=reset_only,compact=self.compact)
             self.used+=allowance
             return journal
         except BaseException:
@@ -1433,7 +1466,7 @@ class WP5EvidenceCapture:
             reset=phase in ('reset_key','reset_pre','reset_packet','reset_post','reset_delivery')
             need(type(tick) is int and ((initial and tick==-1) or (reset and 0<=tick<48) or
                  (phase in ('pre','physical_pre','physical_packet','physical_post','terminal',
-                            'fresh_reset_pre','fresh_reset_post','post','transition') and 0<=tick<2)),
+                            'fresh_reset_pre','fresh_reset_post','post','transition') and 0<=tick<UNROLL)),
                  'WP5 held evidence event')
             name='%s_%02d.leaf'%(phase,tick)
             need(name not in self.receipts,'WP5 duplicate evidence event')
@@ -1461,6 +1494,194 @@ class WP5EvidenceCapture:
         except BaseException:
             self.failed=True
             raise
+
+
+class WP5Rollout:
+    """Single-use, lockstep host coordinator. No optimizer or authority.
+
+    One actor call per tick over all lanes. Bound individual M1 packets and
+    keep the wide carry on host between dispatches. No shard draws a policy.
+    Durable operation counts come from each physical journal, including STOP.
+    """
+    def __init__(self,api,bound,projected,prepared,limits,inputs,metadata,plan_sha256,captures):
+        from .lf1_r4_candidate import WP5_SHARD
+        from .lf1_p0 import digest
+        need(digest(plan_sha256) and len(captures)*WP5_SHARD==LANES and
+             all(type(x) is WP5EvidenceCapture and x.compact and not x.failed and not x.receipts
+                 for x in captures) and len({x.out for x in captures})==len(captures),'WP5 fresh shard inventory')
+        self.jax,self.jp,self.np=api['jax'],api['jp'],api['np']
+        self.plan=plan_sha256
+        self.inputs,self.metadata,self.limits=inputs,metadata,limits
+        self.size=WP5_SHARD
+        self.parts=[]
+        self.phase='fresh'
+        need(len({x.out.parent for x in captures})==len({x.reserve for x in captures})==
+             len({x.external for x in captures})==1,'WP5 common shard storage')
+        if captures[0].external:
+            wp5_evidence_parent(attempt_bytes=sum(x.attempt for x in captures),reserve_bytes=captures[0].reserve)
+        def held(*args):raise ValueError('WP5 scalar reset prohibited')
+        env,factory=bound['bind_dynamic_environment'](projected,prepared,limits,canonical_reset=held)
+        for i,sink in enumerate(captures):
+            provider=bound['dynamic_provider'](sink.out,plan_sha256,limits,wp5_capture=sink)
+            init,step=factory(self.jax,self.jp,api['types'],env,lanes=self.size,unroll=UNROLL,
+                offset=i*self.size,qualification_only=True,limits=limits,operation=sink.lifecycle,batch_reset=provider['reset'],
+                canonical_control=provider['control'],physical_accept=provider['physical_accept'],
+                physical_finalize=provider['physical_finalize'])
+            self.parts.append((sink,init,step))
+
+    def _join(self,rows,axis):
+        return self.jax.tree_util.tree_map(lambda *xs:self.np.concatenate(xs,axis=axis),*rows)
+
+    def initialize(self,key):
+        need(self.phase=='fresh','WP5 initial phase')
+        self.phase='initializing'
+        initial=[self.jax.device_get(init(key,evidence=sink)) for sink,init,_ in self.parts]
+        carry=self._join(initial,0)
+        self.phase='ready'
+        return carry
+
+    def collect(self,carry,policy,key):
+        from .lf1_p1 import META,RESET_FIELDS
+        need(self.phase=='ready','WP5 rollout phase')
+        self.phase='collecting'
+        jax=self.jax
+        ticks=[]
+        for tick in range(UNROLL):
+            source=key
+            key,draw=jax.random.split(key)
+            action,extra=policy(jax.device_put(carry['state'].obs),draw)
+            need(action.shape==(LANES,29) and action.dtype==self.jp.float32,'WP5 full policy shape')
+            rows=[]
+            for i,(sink,_,step) in enumerate(self.parts):
+                sl=slice(i*self.size,(i+1)*self.size)
+                take=lambda tree:jax.tree_util.tree_map(lambda x:x[sl],tree)
+                def sampled(obs,k):
+                    need(bool(self.jp.array_equal(k,draw)),'WP5 shard policy key')
+                    return take(action),take(extra)
+                successor,data,valid=step(jax.device_put(take(carry)),sampled,source,
+                    evidence=sink,stream_tick=tick)
+                need(not sink.failed and sink.pending is None and bool(self.jp.all(valid)),
+                     'WP5 unfinished physical shard')
+                # Raw substeps, reset certificates and wide rewards remain in
+                # the independently accepted transition on disk.
+                ex=data.extras['state_extras']
+                keep={k:ex[k] for k in set(META)|set(RESET_FIELDS.values())|
+                      {'lf0_physical','lf0_slip_by_foot','lf0_wp5_target'}}
+                keep['lf0_substeps']={k:v for k,v in ex['lf0_substeps'].items() if k!='trace'}
+                data=data._replace(extras=dict(data.extras,state_extras=keep))
+                rows.append(jax.device_get((successor,data,valid)))
+            carry,data,valid=self._join(rows,0)
+            ticks.append((data,valid))
+        data,valid=self._join(ticks,1)
+        self.phase='collected'
+        return carry,data,valid
+
+    def resource_report(self):
+        rows=[sink.resource_report() for sink,_,_ in self.parts]
+        totals={k:sum(x[k] for x in rows) for k in ('logical_leaf_bytes','stored_leaf_bytes',
+                'charged_serialized_bytes','allocated_bytes','files','directories')}
+        return dict(totals,phase=self.phase,free_bytes=min(x['free_bytes'] for x in rows),
+                    reserve_bytes=rows[0]['reserve_bytes'],resource_qualified=False,runtime_authorized=False)
+
+    def boundary_index(self,end,carry=None):
+        """Read every full shard. Keep ordered logical hashes and exact anchors.
+
+        The index alone is never a recoverable fullstate or a parent checkpoint.
+        """
+        from .lf1_p1_chain import read_wp5_packet,anchor_from_state
+        need(type(end) is bool and self.phase in (('collected',) if end else ('ready','collected'))
+             and len(self.parts)*self.size==LANES,'WP5 boundary scope')
+        name='post_31.leaf' if end else 'initial_reset_post_-1.leaf'
+        np=self.np
+        if carry is not None:
+            need(all(x.shape[0]==LANES for x in self.jax.tree_util.tree_leaves(carry)),
+                 'WP5 live carry width')
+        anchors=[];hashes=[]
+        for i,(sink,_,_) in enumerate(self.parts):
+            need(not sink.failed and sink.pending is None,'WP5 boundary capture')
+            raw=read_wp5_packet(sink.out/name,sink.receipts[name],sink.cap)
+            if carry is not None:
+                sl=slice(i*self.size,(i+1)*self.size)
+                live=self.jax.tree_util.tree_map(lambda x:x[sl],carry)
+                need(pack(self.jax,np,live,sink.cap)==raw,'WP5 live boundary identity')
+            leaves=flat(np,raw)
+            need(all(x.ndim and len(x)==self.size for x in leaves.values()),'WP5 persisted carry width')
+            anchors.append(anchor_from_state(dict(environment=leaves)))
+            hashes.append(np.frombuffer(hashlib.sha256(raw).digest(),dtype=np.uint8))
+        a={k[2:-2]:v for k,v in self._join(anchors,0).items()}
+        return dict(lf0_assignment={k:a[k] for k in ('kind','slot','tick')},
+                    episodes=a['episode'],command=a['command'],shard_sha256=np.stack(hashes),
+                    plan_sha256=np.frombuffer(bytes.fromhex(self.plan),dtype=np.uint8))
+
+    def boundary(self,state,end):
+        """Use for initial write_state before collection and for both later edges."""
+        return dict(state,environment=self.boundary_index(end,state['environment']))
+
+    def audit(self,api,state,path):
+        """Connect the same candidate policy, actual capture and transaction inputs."""
+        from .lf1_p1 import PreSGDCapture
+        from .lf1_p1_learner import make_production_audit
+        need(self.phase=='ready' and state['rollouts']==0,'WP5 fresh audit only')
+        _,audit,network=make_production_audit(self.jax,self.jp,api['optax'],api['networks'],
+            api['losses'],api['stats'],api['specs'],return_network=True,wp5=True)
+        capture=PreSGDCapture(path,self.jax,self.np,self.inputs['model'],self.limits,
+                              research_projection=True,wp5=self)
+        result=audit(state,self.collect,capture=capture)
+        path=Path(path)
+        raw=(path/'manifest.json').read_bytes()
+        receipt=dict(bytes=len(raw),sha256=sha(raw))
+        files=manifest(path/'manifest.json',receipt,PACKET_CAP)['artifacts']
+        def get(name):return read_packet(path/name,files[name],PACKET_CAP)
+        collected=dict(state,environment=result['environment'],collector_key=result['collector_key'])
+        before=pack(self.jax,self.np,self.boundary(state,False),CAP)
+        after=pack(self.jax,self.np,self.boundary(collected,True),CAP)
+        bind_pre_sgd_fullstate(self.np,before,after,get('weights.leaf'),get('start.leaf'),
+                               get('end.leaf'),rollout=0)
+        return result,network,receipt
+
+    def verify_tick(self,tick,packet,behavior,gae):
+        """Reopen physical evidence and compare every loss input by lane."""
+        from .lf1_r4_solver_exit_witness import read_wp5_physical_edge,wp4_dictionary
+        from .lf1_p1_chain import read_wp5_packet
+        from .lf1_p1 import tick_packet
+        from types import SimpleNamespace
+        np=self.np
+        need(self.phase=='collected' and 0<=tick<UNROLL,'WP5 complete physical collection required')
+        for i,(sink,_,_) in enumerate(self.parts):
+            sl=slice(i*self.size,(i+1)*self.size)
+            need(not sink.failed and sink.pending is None,'WP5 failed physical capture')
+            receipts=sink.receipts
+            def read(name):return flat(np,read_wp5_packet(sink.out/name,receipts[name],sink.cap))
+            seed=read('initial_reset_pre_-1.leaf')
+            need(int(seed["['offset']"])==sl.start and int(seed["['width']"])==LANES,'WP5 shard order')
+            if i==0:root=seed["['input_key']"]
+            exact({'key':root},{'key':seed["['input_key']"]},'WP5 shard reset key')
+            edge=read_wp5_physical_edge(self.jax,sink.out,tick,receipts,None,self.inputs,self.limits,
+                self.metadata,journal_plan_sha256=self.plan,completed_rollout=True)
+            need(edge['physical_review']['accepted_control'] is True and edge['journal_origin_verified']
+                 and edge['full_Data_transport_verified'] and edge['learning_transport_verified'],
+                 'WP5 pre-SGD physical replay')
+            if tick==UNROLL-1:
+                need(edge['reset_lineage']['reset_key_Data_lineage_verified'] is True,
+                     'WP5 final reset lineage')
+            row=read('transition_%02d.leaf'%tick)
+            pre=read('pre_%02d.leaf'%tick)
+            data=SimpleNamespace(**{k:wp4_dictionary(row,'.'+k) for k in
+                ('observation','next_observation','extras')},reward=row['.reward'],discount=row['.discount'])
+            for k,v in vars(data).items():
+                setattr(data,k,self.jax.tree_util.tree_map(lambda x:x[:,None],v))
+            actual=tick_packet(np,data,0,research_projection=True)
+            exact({k:v[sl] for k,v in packet.items()},actual,'WP5 tick physical identity')
+            expected={'.action':behavior['action'][sl,tick],
+                ".extras['policy_extras']['raw_action']":behavior['raw'][sl,tick],
+                ".extras['policy_extras']['log_prob']":behavior['delivered'][sl,tick],
+                ".observation['state']":behavior['obs'][sl,tick],
+                ".observation['privileged_state']":gae['obs'][sl,tick]}
+            for k in ('state','privileged_state'):
+                name=".obs["+repr(k)+"]"
+                exact({k:pre["['state']"+name]},{k:expected[".observation["+repr(k)+"]"]},'WP5 pre obs')
+            if tick==UNROLL-1:expected[".next_observation['privileged_state']"]=gae['last_obs'][sl]
+            exact(expected,{k:row[k] for k in expected},'WP5 physical learner binding')
 
 
 def production_evidence_floor(free_bytes):
@@ -3056,7 +3277,10 @@ def wp5_learner_abstract(jax,jp,optax,stats,losses,network,types,specs):
     need(git_blob(Path(inspect.getfile(stats)).read_bytes())==STATS_BLOB,
          'WP5 abstract pinned statistics')
     bind_installed_optimizer(optax)
-    learner=scientific_parameter_template(jax,jp,network,losses,stats,specs)
+    # Brax init_state selects the statistics dtype from the global x64 flag.
+    # Initialize the same FP32 learner as LF0 before tracing wide M1/actor.
+    with jax.experimental.disable_x64():
+        learner=scientific_parameter_template(jax,jp,network,losses,stats,specs)
     p,n=learner['params'],learner['normalizer']
     optimizer=make_production_optimizer(optax)
     oschema=jax.eval_shape(optimizer.init,p)

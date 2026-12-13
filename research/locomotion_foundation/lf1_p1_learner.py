@@ -78,11 +78,14 @@ def training_fullstate_template(jax,jp,optax,network,losses,stats,specs,env,*,qu
                 env_steps=0,optimizer_updates=0,rollouts=0)
 
 
-def make_production_audit(jax,jp,optax,networks,losses,stats,specs,*,return_network=False):
+def make_production_audit(jax,jp,optax,networks,losses,stats,specs,*,return_network=False,wp5=False):
     if type(return_network) is not bool:raise ValueError('network return schema')
     lanes,unroll=LANES,UNROLL
     rollout_shape(lanes,unroll,qualification_only=False)
     network=make_production_network(jax,jp,networks,stats)
+    if wp5:
+        from .lf1_r4_candidate import bind_candidate_network
+        network=bind_candidate_network(jax,jp,network,wp4_sampling=True)
     optimizer=make_production_optimizer(optax)
     infer=networks.make_inference_fn(network)
 
@@ -94,10 +97,12 @@ def make_production_audit(jax,jp,optax,networks,losses,stats,specs,*,return_netw
         if type(seed) is not int or not 0<=seed<2**32:
             raise ValueError('seed')
         actor,critic,reset_key,collect,sgd=jax.random.split(jax.random.PRNGKey(seed),5)
-        params=losses.PPONetworkParams(policy=network.policy_network.init(actor),
-                                      value=network.value_network.init(critic))
-        normalizer=stats.init_state({'state':specs.Array((103,),jp.float32),
-                                     'privileged_state':specs.Array((216,),jp.float32)})
+        from contextlib import nullcontext
+        with jax.experimental.disable_x64() if wp5 else nullcontext():
+            params=losses.PPONetworkParams(policy=network.policy_network.init(actor),
+                                          value=network.value_network.init(critic))
+            normalizer=stats.init_state({'state':specs.Array((103,),jp.float32),
+                                         'privileged_state':specs.Array((216,),jp.float32)})
         environment=reset(reset_key)
         obs=environment['state'].obs
         if obs['state'].shape!=(lanes,103) or obs['privileged_state'].shape!=(lanes,216):
