@@ -786,6 +786,37 @@ class R4CandidateTest(unittest.TestCase):
                 wp2_search(jax,j,*map(j.asarray,ax),research_wide=True,adaptive=True,search_rule=rule)
             with self.assertRaisesRegex(ValueError,'held reader scope'):
                 read_wp2_search(ap,*ax[-3:],r5_b,r5_r,research_wide=True,adaptive=True,search_rule=rule)
+            # Non-dyadic alpha exposes CPU JIT FMA contraction. Construct
+            # the exact fused alternative, independent of compiler choice,
+            # and reject a different adjacent value (not an error tolerance).
+            from fractions import Fraction
+            fa=az.copy();fa[0]=-.003
+            fv=av.copy();fv[0]=.123456789
+            fr=ar.copy();fr[0]=-fa[0]-.001
+            fs=fa+av
+            fp=reference_problem(am,dict(qfrc_smooth=fs,qacc_smooth=fs,efc_J=aj,efc_aref=fr),
+                dict(efc_D=ad,efc_frictionloss=af),
+                dict(ne=np.array(0,np.int32),nf=np.array(0,np.int32),cone=np.array(0,np.int32),
+                     friction_enabled=np.array(True,np.bool_)),research_wide=True)
+            fb,freceipt=r5_fn(*map(j.asarray,(am,aj,fr,fs,ad,af,ab,ab,fa,-av,fv)))
+            fb=np.asarray(fb);freceipt={k:np.asarray(x) for k,x in freceipt.items()}
+            self.assertEqual((int(freceipt['status']),int(freceipt['count'])),(1,1))
+            self.assertTrue(read_wp2_search(fp,fa,-av,fv,fb,freceipt,
+                                            research_wide=True,search_rule=rule)['decision_agreement'])
+            alpha=float(freceipt['points'][0,0])
+            fused=float(Fraction.from_float(float(fa[0]))+
+                        Fraction.from_float(alpha)*Fraction.from_float(float(fv[0])))
+            split=float(fa[0]+alpha*fv[0])
+            ftrial=fb.copy();ftrial[0]=fused
+            fpacket={**freceipt,'trials':freceipt['trials'].copy()}
+            fpacket['trials'][0]=ftrial
+            self.assertTrue(read_wp2_search(fp,fa,-av,fv,ftrial,fpacket,
+                                            research_wide=True,search_rule=rule)['decision_agreement'])
+            bad=ftrial.copy();bad[0]=np.nextafter(max(split,fused),np.inf)
+            bpacket={**fpacket,'trials':fpacket['trials'].copy()}
+            bpacket['trials'][0]=bad
+            self.assertFalse(read_wp2_search(fp,fa,-av,fv,bad,bpacket,
+                                             research_wide=True,search_rule=rule)['decision_agreement'])
             scalar=read_wp2_search(ap,*ax[-3:],new_b,new_r,research_wide=True,adaptive=True)
             self.assertTrue(scalar['decision_agreement'])
             self.assertEqual(scalar,read_wp2_search(ap,*ax[-3:],new_b,new_r,research_wide=True,
