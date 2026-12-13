@@ -1383,12 +1383,71 @@ def wp4_host_projection(native_raw, joystick_raw=None, *, research_batch=False):
     if research_batch:
         # Keep WP4's exact default emitted source and historical digests.
         # Only this explicit held adapter replaces the scalar delivery block.
-        # No direct inherited legacy reset can enter the batch M1 route.
-        start_reset=bound.index('        def reset(self,rng,fixture_scale=None):\n')
-        end_reset=bound.index('        def step(self,state,action,*,control):\n',start_reset)
-        bound=bound[:start_reset]+(
-            '        def reset(self,rng,fixture_scale=None):\n'
-            '            raise ValueError("WP5 canonical reset provider HELD")\n\n')+bound[end_reset:]
+        # Explicit dependency: historical WP4 binder cannot construct this
+        # batch class without a separately qualified reset provider.
+        bound=replace_unique(bound,'canonical_contact=None):',
+            'canonical_contact=None, canonical_reset=None):')
+        bound=replace_unique(bound,'    class BoundLF0(projected_cls):\n',
+            '    if not callable(canonical_reset):\n'
+            '        raise ValueError("WP5 canonical reset provider HELD")\n'
+            '    class BoundLF0(projected_cls):\n'
+            '        def _lf0_canonical_reset(self,qpos,qvel,ctrl):\n'
+            '            return canonical_reset(qpos,qvel,ctrl)\n\n')
+        bound=replace_unique(bound,'            state=super().reset(rng,fixture_scale)\n',
+            '            if fixture_scale is not None:\n'
+            '                raise ValueError("WP5 natural reset only")\n'
+            '            state=super().reset(rng,fixture_scale)\n'
+            '            from .lf1_r4_candidate import wp4_learner_boundary\n'
+            '            raw=state.info["lf0_reward_raw"]\n'
+            '            scaled={k[7:]:v for k,v in state.metrics.items() if k.startswith("reward/")}\n'
+            '            delivery=wp4_learner_boundary(jp,state.obs,raw,scaled,state.reward,state.done)\n'
+            '            metrics=dict(state.metrics)\n'
+            '            metrics.update({"reward/"+k:v for k,v in delivery["scaled"].items()})\n'
+            '            info=dict(state.info,lf0_wp4_learner_boundary=delivery["evidence"],lf0_reward_raw=delivery["raw"])\n'
+            '            state=state.replace(obs=delivery["observation"],reward=delivery["reward"],done=delivery["done"],metrics=metrics,info=info)\n')
+        # Reuse the original init, closure and fresh_boundary chronology;
+        # host selection avoids tracing an effectful provider on open lanes.
+        fresh=replace_unique(extract('fresh_boundary'),
+            '    return jax.lax.cond(closed,yes,lambda args:args,(terminal_state,key,episode))',
+            '    args=(terminal_state,key,episode)\n'
+            '    return yes(args) if bool(closed) else args')
+        original=extract('collector_factory')
+        initial=original[original.index('    def init(key):\n'):original.index('    def reset_closed(')]
+        initial=replace_unique(initial,'    def init(key):',
+            '    def init(key,*,evidence):\n'
+            '        if not callable(evidence):raise ValueError("WP5 initial reset evidence required")')
+        initial=replace_unique(initial,'        state=reset(jax.random.split(kr,lanes))',
+            '        seeds=jax.random.split(kr,lanes)\n'
+            '        evidence("initial_reset_pre",-1,dict(root=kr,keys=seeds,reset_root=kk))\n'
+            '        state=jax.tree_util.tree_map(lambda *xs:jp.stack(xs),*(env.reset(k) for k in seeds))')
+        initial=replace_unique(initial,
+            '        return dict(state=state,reset_keys=jax.random.split(kk,lanes),episodes=jp.zeros(lanes,jp.int32))',
+            '        carry=dict(state=state,reset_keys=jax.random.split(kk,lanes),episodes=jp.zeros(lanes,jp.int32))\n'
+            '        evidence("initial_reset_post",-1,carry)\n'
+            '        return carry')
+        collector=replace_unique(collector,
+            '    def init(key):\n        raise ValueError("WP4 fresh reset HELD")\n\n',initial+
+            '    def reset_closed(state,keys,episodes,closed):\n'
+            '        rows=[fresh_boundary(jax,jp,env.reset,\n'
+            '            jax.tree_util.tree_map(lambda x:x[i],state),keys[i],episodes[i],closed[i])\n'
+            '            for i in range(lanes)]\n'
+            '        return jax.tree_util.tree_map(lambda *xs:jp.stack(xs),*rows)\n\n')
+        closure=original[original.index('            if bool(jp.any(closed)):\n'):
+                         original.index('            if not bool(jp.all(episodes==expected_episodes)):')]
+        closure=replace_unique(closure,'                nclosed=int(jp.sum(closed))',
+            '                nclosed=int(jp.sum(closed))\n'
+            '                evidence("fresh_reset_pre",tick,dict(state=terminal,reset_keys=keys,episodes=episodes,closed=closed))')
+        closure=replace_unique(closure,'            else:\n                state=terminal\n',
+            '                evidence("fresh_reset_post",tick,dict(state=state,reset_keys=keys,episodes=episodes,closed=closed))\n'
+            '            else:\n                state=terminal\n')
+        collector=replace_unique(collector,
+            '            if bool(jp.any(closed)):\n'
+            '                raise ValueError("WP4 natural closure: fresh reset HELD")\n'
+            '            state=terminal\n',closure)
+        collector=replace_unique(collector,'            expected_episodes=episodes+closed.astype(jp.int32)',
+            '            evidence("terminal",tick,dict(state=terminal,reset_keys=keys,episodes=episodes,closed=closed))\n'
+            '            expected_episodes=episodes+closed.astype(jp.int32)')
+        bound=bound+'\n\n'+fresh
         collector=replace_unique(collector,'(lanes,unroll)!=(1,2)',
             'not (type(lanes) is int and 1<=lanes<=16 and unroll==2)')
         begin=collector.index('            def control(initial,target):\n')
@@ -1506,6 +1565,32 @@ def wp4_host_projection(native_raw, joystick_raw=None, *, research_batch=False):
         '        push2_rng,\n        dtype=jp.float32,\n        minval=')
     from .source_projection import project_geometry_reset,project_dynamic_reset
     source=project_dynamic_reset(project_geometry_reset(source))
+    if research_batch:
+        source=replace_unique(source,
+            '    data = mjx_env.init(self.mjx_model, qpos=qpos, qvel=qvel, ctrl=qpos[7:])',
+            '    data = self._lf0_canonical_reset(qpos,qvel,qpos[7:])')
+        # Preserve FP32 reset draws and defaults with scoped x64.
+        a=source.index('  def reset(self,')
+        z=source.index('  def step(self,',a)
+        reset=source[a:z]
+        for old in ('jax.random.uniform(key, (2,), minval=-0.5, maxval=0.5)',
+                    'jax.random.uniform(key, (1,), minval=-3.14, maxval=3.14)',
+                    'jax.random.uniform(key, (29,), minval=0.5, maxval=1.5)',
+                    'jax.random.uniform(key, (6,), minval=-0.5, maxval=0.5)',
+                    'jax.random.uniform(key, (1,), minval=1.25, maxval=1.5)'):
+            reset=replace_unique(reset,old,old[:-1]+', dtype=jp.float32)')
+        reset=replace_unique(reset,'        push_rng,\n        minval=',
+            '        push_rng,\n        dtype=jp.float32,\n        minval=')
+        for old in ('jp.zeros(self.mjx_model.nv)','jp.zeros(self.mjx_model.nu)',
+                    'jp.zeros(2)','jp.zeros(())'):
+            need(old in reset,'WP5 reset FP32 anchor '+old)
+            reset=reset.replace(old,old[:-1]+', dtype=jp.float32)')
+        reset=replace_unique(reset,'jp.array([0, jp.pi])','jp.array([0, jp.pi], dtype=jp.float32)')
+        reset=replace_unique(reset,'jp.array([0.0, 0.0])','jp.array([0.0, 0.0], dtype=jp.float32)')
+        reset=replace_unique(reset,'jp.array([0, 0, 1])','jp.array([0, 0, 1], dtype=jp.int32)')
+        reset=replace_unique(reset,'        "step": 0,','        "step": jp.int32(0),')
+        reset=replace_unique(reset,'        "push_step": 0,','        "push_step": jp.int32(0),')
+        source=source[:a]+reset+source[z:]
     source=replace_unique(source,
         '    state = state.replace(data=integrated_data, obs=obs, reward=reward, done=done)',
         '    from research.locomotion_foundation.lf1_r4_candidate import wp4_learner_boundary\n'
@@ -2421,6 +2506,24 @@ def bind_wp2_model(api, root, inputs, r3_raw, *, research_cap=3,adaptive=False):
                      and ax[i].tobytes()==ay.tobytes(),'WP2 axis0 roundtrip '+jax.tree_util.keystr(sp))
             need(np.asarray(target[i]).tobytes()==np.asarray(targets[lane]).tobytes(),'WP2 axis0 target')
         return states,targets,batch,target,restored,layout
+    def reset_interface(template,qpos,qvel,ctrl):
+        """Abstract M1 reset forward from a fresh FP32 make_data template."""
+        need(research_cap==12 and adaptive,'WP5 reset interface solver scope')
+        for x,n in ((qpos,36),(qvel,35),(ctrl,29)):
+            need(x.shape==(n,) and x.dtype==jp.float32,'WP5 reset input schema')
+        need(np.all(np.asarray(qvel)==0) and
+             np.asarray(ctrl).tobytes()==np.asarray(qpos)[7:].tobytes(),
+             'WP5 reset zero twist/target identity')
+        initial=wp2_prepare_carry(jax,jp,np,template.replace(qpos=qpos,qvel=qvel,ctrl=ctrl),
+                                  research_carry='M1')
+        evaluated,exit_witness,metadata,history=jax.eval_shape(lambda d:projected(model,d),initial)
+        before,st=jax.tree_util.tree_flatten_with_path(initial)
+        after,et=jax.tree_util.tree_flatten_with_path(evaluated)
+        need(st==et and len(before)==len(after)==122 and all(
+            a==b and x.shape==y.shape and x.dtype==y.dtype for (a,x),(b,y) in zip(before,after)),
+            'WP5 reset canonical Data abstract schema')
+        return dict(leaf_count=122,fixed_schema=True,actual_forward_calls=0,
+                    reset_physics_verified=False,runtime_authorized=False)
     def archived_interface(template, *, research_carry,candidate_target=None,full_control=False,full_control_batch=False):
         """Abstract-only closure; reuse exact canonical case assembly."""
         states,targets,batch,target,restored,_=archived_cases(template,research_carry=research_carry)
@@ -2627,6 +2730,7 @@ def bind_wp2_model(api, root, inputs, r3_raw, *, research_cap=3,adaptive=False):
     result=dict(binding=actual,setup_reference=evidence['setup'],archived_interface=archived_interface,
         archived_cases=archived_cases,run_matched=run_matched,dynamic_provider=dynamic_provider,
         bind_dynamic_environment=bind_dynamic_environment,
+        reset_interface=reset_interface,
         research_cap=research_cap,runtime_authorized=False,scientific_acceptance=False)
     if research_cap==3:
         result.update(model=model,forward=projected,euler=forward.euler,full_m=support.full_m,

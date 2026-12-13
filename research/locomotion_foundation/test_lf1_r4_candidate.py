@@ -1759,9 +1759,17 @@ class R4CandidateTest(unittest.TestCase):
         self.assertLess(batch.index('evidence("physical_pre"'),batch.index('canonical_control(state.data'))
         self.assertLess(batch.index('evidence("physical_packet"'),batch.index('substeps=wp4_substeps'))
         self.assertNotIn('jax.vmap(env.step)',batch)
-        self.assertIn('WP4 fresh reset HELD',batch)
-        self.assertIn('WP4 natural closure: fresh reset HELD',batch)
+        self.assertNotIn('WP4 fresh reset HELD',batch)
+        self.assertNotIn('WP4 natural closure: fresh reset HELD',batch)
         self.assertIn('WP5 canonical reset provider HELD',batch)
+        self.assertIn('return yes(args) if bool(closed) else args',batch)
+        self.assertIn('env.reset(k) for k in seeds',batch)
+        self.assertIn('evidence("initial_reset_pre",-1,',batch)
+        self.assertIn('evidence("initial_reset_post",-1,',batch)
+        self.assertLess(batch.index('evidence("terminal",tick,'),batch.index('evidence("fresh_reset_pre",tick,'))
+        self.assertIn('evidence("fresh_reset_post",tick,',batch)
+        self.assertIn('assert_lifecycle_schema(jax,jp,state,successor)',batch)
+        self.assertNotIn('jax.vmap(env.reset)',batch)
         self.assertNotIn('WP5 canonical reset provider HELD',projected)
         self.assertIn('WP5 evidence input carry/target mutation',batch)
         self.assertIn('WP5 input carry/target mutation',batch)
@@ -1807,6 +1815,47 @@ class R4CandidateTest(unittest.TestCase):
             bad=Path(td)/'bad-carry'
             _,bad_receipt=emit(bad,dict(values,**{'pre_01.leaf':carries[0]}),dict(schema='LF1_WP4_COLLECTION_1'))
             with self.assertRaisesRegex(ValueError,'full environment byte continuity'):read_wp4_carry(bad,bad_receipt)
+            # Persist a mixed closed/open edge without native physics.
+            from .lf1_r4_solver_exit_witness import read_wp5_reset_edge
+            FS=namedtuple('WP5ResetState','data obs reward done info')
+            obs={k:np.ones((2,n),np.float32) for k,n in (('state',103),('privileged_state',216))}
+            keys=np.asarray(jax.random.split(jax.random.PRNGKey(17),2))
+            ep=np.array([0,3],np.int32);closed=np.array([True,False])
+            q=np.zeros((2,36),np.float32);q[:,3]=1
+            v=np.zeros((2,35),np.float32);v[0,0]=1
+            terminal=FS(D(q,v,q[:,7:].copy()),obs,np.ones(2,np.float32),
+                        closed.astype(np.float32),dict(step=np.array([12,9],np.int32)))
+            post_keys=keys.copy();post_keys[0]=np.asarray(jax.random.split(keys[0])[0])
+            post_obs={k:x.copy() for k,x in obs.items()}
+            for x in post_obs.values():x[0]=0
+            fresh=FS(D(q,np.zeros_like(v),q[:,7:].copy()),post_obs,np.array([0,1],np.float32),
+                     np.zeros(2,np.float32),dict(step=np.array([0,9],np.int32)))
+            edge_row=T(obs,np.zeros((2,29),np.float32),terminal.reward,(~closed).astype(np.float32),obs,
+                dict(state_extras=dict(lf0_closed=closed,lf0_terminal=closed,truncation=np.zeros(2,np.float32),
+                     lf0_episode=ep,lf0_successor_episode=ep+closed.astype(np.int32))))
+            edge={'terminal_00.leaf':dict(state=terminal,reset_keys=keys,episodes=ep,closed=closed),
+                  'post_00.leaf':dict(state=fresh,reset_keys=post_keys,episodes=ep+closed.astype(np.int32)),
+                  'transition_00.leaf':edge_row}
+            edge_out=Path(td)/'reset-edge'
+            edge_receipts,_=emit(edge_out,edge,dict(schema='WP5_RESET_EDGE_FIXTURE'))
+            er=read_wp5_reset_edge(jax,np,edge_out,0,edge_receipts)
+            self.assertEqual(er['closed_lanes'],1)
+            self.assertTrue(er['reset_rng_episode_continuity'])
+            self.assertFalse(er['canonical_reset_physics_verified'])
+            for kind in ('open_key','closed_key','episode','terminal_obs'):
+                bad_edge=dict(edge)
+                if kind=='terminal_obs':
+                    bad_edge['transition_00.leaf']=edge_row._replace(next_observation=post_obs)
+                else:
+                    item=dict(edge['post_00.leaf'])
+                    if kind=='episode':item['episodes']=ep.copy()
+                    else:
+                        changed=post_keys.copy();changed[1 if kind=='open_key' else 0,0]^=np.uint32(1)
+                        item['reset_keys']=changed
+                    bad_edge['post_00.leaf']=item
+                eo=Path(td)/('reset-'+kind)
+                rr,_=emit(eo,bad_edge,dict(schema='WP5_RESET_EDGE_FIXTURE'))
+                with self.assertRaises(ValueError):read_wp5_reset_edge(jax,np,eo,0,rr)
             def backward_fixture(name,input_data):
                 out=Path(td)/name
                 fields={'input.leaf':dict(data=input_data,sampling=samples,learner=learner,key=np.zeros(2,np.uint32)),

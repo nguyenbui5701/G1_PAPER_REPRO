@@ -2255,6 +2255,73 @@ def read_wp4_learner_boundary(np,evidence,obs,raw,scaled,reward,done,limits,*,re
                 runtime_authorized=False,scientific_acceptance=False)
 
 
+def read_wp5_reset_edge(jax,np,out,tick,receipts):
+    """Independent persisted terminal/transition/successor leaf transport.
+    
+    Distinct natural-closure lifecycle; no native solve or producer callback.
+    Key continuity uses the pinned RNG primitive, not a new PRNG algorithm.
+    Does not certify reset sampling, solver, fullstate static aux or authority.
+    """
+    from pathlib import Path
+    from .fullstate import decode_leaf_packet
+    from .lf1_p1_chain import read_packet
+    need(type(tick) is int and 0<=tick<2,'WP5 held reset tick')
+    names={p+'_%02d.leaf'%tick for p in ('terminal','post','transition')}
+    need(type(receipts) is dict and set(receipts)==names,'WP5 reset edge receipts')
+    def read(phase):
+        name=phase+'_%02d.leaf'%tick
+        return decode_leaf_packet(np,read_packet(Path(out)/name,receipts[name],268435456))[1]
+    pre,post,row=map(read,('terminal','post','transition'))
+    mask="['closed']";keys="['reset_keys']";episodes="['episodes']";prefix="['state']"
+    need(set(pre)==set(post)|{mask} and mask not in post,'WP5 reset edge inventory')
+    closed=pre[mask]
+    need(closed.dtype==np.bool_ and closed.ndim==1 and 1<=len(closed)<=16,'WP5 reset mask')
+    lanes=len(closed)
+    def same(a,b):return a.dtype==b.dtype and a.shape==b.shape and a.tobytes()==b.tobytes()
+    for k in post:
+        a,z=pre[k],post[k]
+        need(a.shape==z.shape and a.dtype==z.dtype and a.ndim>0 and a.shape[0]==lanes,
+             'WP5 reset edge leaf schema '+k)
+        need(same(a[~closed],z[~closed]),'WP5 open lane changed '+k)
+    need(pre[keys].shape==(lanes,2) and pre[keys].dtype==np.uint32 and
+         pre[episodes].shape==(lanes,) and pre[episodes].dtype==np.int32 and
+         np.all(pre[episodes]>=0) and np.all(pre[episodes]<np.iinfo(np.int32).max),
+         'WP5 reset RNG/episode schema')
+    expected=pre[keys].copy()
+    for i in np.flatnonzero(closed):
+        expected[i]=np.asarray(jax.random.split(jax.numpy.asarray(pre[keys][i]))[0])
+    need(same(expected,post[keys]) and same(pre[episodes]+closed.astype(np.int32),post[episodes]),
+         'WP5 reset RNG/episode continuity')
+    done=pre[prefix+'.done'];step=pre[prefix+".info['step']"]
+    need(done.shape==step.shape==(lanes,) and done.dtype==np.float32 and step.dtype==np.int32
+         and np.all((done==0)|(done==1)),'WP5 terminal mask schema')
+    timeout=(step>=1000)&(done==0)
+    need(same(closed,(done!=0)|timeout),'WP5 natural closure identity')
+    need(same(row['.reward'],pre[prefix+'.reward']) and
+         same(row['.discount'],(~closed).astype(np.float32)),'WP5 terminal reward/discount identity')
+    for k,n in (('state',103),('privileged_state',216)):
+        suffix="['"+k+"']"
+        obs=pre[prefix+'.obs'+suffix]
+        need(obs.shape==(lanes,n) and obs.dtype==np.float32 and
+             same(obs,row['.next_observation'+suffix]),'WP5 terminal observation identity '+k)
+    ex=".extras['state_extras']"
+    for k,v in (('lf0_closed',closed),('lf0_terminal',done!=0),('truncation',timeout.astype(np.float32)),
+                ('lf0_episode',pre[episodes]),('lf0_successor_episode',post[episodes])):
+        need(same(row[ex+"['"+k+"']"],v),'WP5 reset transition identity '+k)
+    # Reset states have zero reward/done and zero physical velocity; the
+    # actual support/geometry/solver reconstruction remains a separate gate.
+    for k in ('.done','.reward',".info['step']",'.data.qvel'):
+        need(np.all(post[prefix+k][closed]==0),'WP5 reset zero boundary '+k)
+    q=post[prefix+'.data.qpos'];v=post[prefix+'.data.qvel'];u=post[prefix+'.data.ctrl']
+    need(q.shape==(lanes,36) and v.shape==(lanes,35) and u.shape==(lanes,29) and
+         q.dtype==v.dtype==u.dtype==np.float32 and same(q[closed,7:],u[closed]),
+         'WP5 reset M1 primary target identity')
+    return dict(terminal_transition_verified=True,open_lane_leaf_identity=True,
+                reset_rng_episode_continuity=True,closed_lanes=int(closed.sum()),
+                canonical_reset_physics_verified=False,all_Data_arithmetic_verified=False,
+                runtime_authorized=False,scientific_acceptance=False)
+
+
 def read_wp4_carry(out,manifest_receipt,*,initial_raw=None,inputs=None):
     """Independent persisted transport replay; no collector, JAX or physics call.
 
