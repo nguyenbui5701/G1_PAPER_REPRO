@@ -1280,8 +1280,8 @@ class R4CandidateTest(unittest.TestCase):
                     counts=read_wp2_operations(events,'d'*64,i,full_control=True,wp4=True)
                     self.assertEqual(counts['scope'],'WP4_DYNAMIC_M1')
                     self.assertTrue(counts['operation_sequence_complete'])
-                    for j,k in enumerate(('host_forwards','host_integrations','solver_attempts','positive_trials')):
-                        dynamic_totals[j]+=counts[k]
+                    for count_index,k in enumerate(('host_forwards','host_integrations','solver_attempts','positive_trials')):
+                        dynamic_totals[count_index]+=counts[k]
                     with self.assertRaises(ValueError):read_wp2_operations(events,'d'*64,i,full_control=True)
                     raw=b'held synthetic dynamic packet'
                     receipt=write_packet(control/'packet.leaf',raw,4194304)
