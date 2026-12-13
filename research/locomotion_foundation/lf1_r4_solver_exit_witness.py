@@ -4274,8 +4274,10 @@ def read_wp4_cpu_admission(root,out,source,tree,argv,reports,*,wp5=False):
              and contract['physical_bytes']==128*contract['shard_bytes']
              and contract['attempt_bytes']==contract['physical_bytes']+contract['auxiliary_bytes']
              and contract['attempt_bytes']>contract['reserve_bytes']>0,'WP5 CPU trace sizing')
-        for k in ('collector_constructed','physics_schema','reset_terminal_schema','vectorized_delivery_schema'):
+        for k in ('collector_constructed','physics_schema','reset_terminal_schema','vectorized_delivery_schema',
+                  'scheduler_fp32_parity','terminal_lowering'):
             need(trace[k] is True,'WP5 abstract gate '+k)
+        need(trace['reset_lowering_sizes']==[1,32,64],'WP5 actual CPU reset lowering coverage')
         for k in ('actual_reset_calls','actual_forward_calls','actual_integrations','actual_optimizer_updates'):
             need(type(trace[k]) is int and trace[k]==0,'WP5 CPU zero '+k)
         for k in ('actual_reset_distribution_verified','resource_qualified','runtime_authorized','scientific_acceptance'):

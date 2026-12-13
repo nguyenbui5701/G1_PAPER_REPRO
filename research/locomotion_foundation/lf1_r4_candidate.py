@@ -1522,10 +1522,35 @@ def wp4_host_projection(native_raw, joystick_raw=None, *, research_batch=False):
             '            metrics.update({"reward/"+k:v for k,v in delivery["scaled"].items()})\n'
             '            info=dict(state.info,lf0_wp4_learner_boundary=delivery["evidence"],lf0_reward_raw=delivery["raw"])\n'
             '            state=state.replace(obs=delivery["observation"],reward=delivery["reward"],done=delivery["done"],metrics=metrics,info=info)\n')
-        # Default integer draws in LF0 command_hooks must remain int32.
-        for name,argument in (('lf0_assign','key'),('lf0_advance','info,closed')):
-            old='            return self.'+name+'('+argument+')'
-            bound=replace_unique(bound,old,'            with jax.experimental.disable_x64():\n    '+old)
+        # Reuse the immutable LF0 scheduler body. Nested disable_x64 inside
+        # an x64 JIT traced successfully but failed MLIR lowering on 0.4.35.
+        # Explicit strong int32 bounds/indices preserve the original RNG law
+        # without a trace-local precision switch. Hash the private projection
+        # together with the existing binding; leave LF0 source unchanged.
+        from pathlib import Path
+        command_raw=Path(__file__).with_name('learning_contract.py').read_bytes()
+        need(hashlib.sha1(b'blob '+str(len(command_raw)).encode()+b'\0'+command_raw).hexdigest()
+             =='6d1a724e25e0b3260dbb6815c66dbf9c6013ca79','WP5 pinned command scheduler')
+        command_text=command_raw.decode('utf-8')
+        nodes=[n for n in ast.parse(command_text).body if isinstance(n,ast.FunctionDef)
+               and n.name=='command_hooks']
+        need(len(nodes)==1,'WP5 scheduler source identity')
+        command_source=ast.get_source_segment(command_text,nodes[0])
+        command_source=replace_unique(command_source,
+            'jax.random.randint(k_kind, (), 0, 5)',
+            'jax.random.randint(k_kind, (), jp.int32(0), jp.int32(5), dtype=jp.int32)')
+        command_source=replace_unique(command_source,
+            'jp.where(kind == 0, steady.shape[0], transitions.shape[0])',
+            'jp.where(kind == 0, jp.int32(steady.shape[0]), jp.int32(transitions.shape[0]))')
+        command_source=replace_unique(command_source,
+            'jax.random.randint(k_slot, (), 0, n, dtype=jp.int32)',
+            'jax.random.randint(k_slot, (), jp.int32(0), n, dtype=jp.int32)')
+        command_source=replace_unique(command_source,
+            'jp.clip(tick-99, 0, 25)','jp.clip(tick-jp.int32(99), jp.int32(0), jp.int32(25))')
+        command_source=replace_unique(command_source,
+            'jp.clip(tick-299, 0, 25)','jp.clip(tick-jp.int32(299), jp.int32(0), jp.int32(25))')
+        # The private env installs this projected scheduler after checking the
+        # shared historical instance identity; the original env is untouched.
         # Trace sampling and delivery independently of the single effectful
         # batched forward. Pass the exact prefix through to avoid repeated FK.
         bound=replace_unique(bound,'def reset(self,rng,fixture_scale=None):',
@@ -1697,7 +1722,7 @@ def wp4_host_projection(native_raw, joystick_raw=None, *, research_batch=False):
             '                    or final.get("learning_transport_verified") is not True\n'
             '                    or final.get("journal_origin_verified") is not True):\n'
             '                raise ValueError("WP5 independent lifecycle STOP")\n')
-    binding=bound+'\n\n'+collector+'\n'
+    binding=(command_source+'\n\n' if research_batch else '')+bound+'\n\n'+collector+'\n'
     compile(binding,'<held WP4 native binding>','exec')
     if joystick_raw is None:return dict(binding=binding,joystick=None)
     source=project_fixture_joystick(joystick_raw)
@@ -2169,8 +2194,10 @@ def _cpu_abstract_loader(guard):
 WP5_CONSUMED_SEAL='docs/research_rules/LF1_WP5_STATIC_SEAL.json'
 WP5_CONSUMED_GRANT='docs/research_rules/LF1_WP5_OWNER_ONCE.json'
 # Distinct metadata only; do not overwrite or revive the consumed authority.
-WP5_SEAL='docs/research_rules/LF1_WP5_R4_BOOTSTRAP_STATIC_SEAL.json'
-WP5_GRANT='docs/research_rules/LF1_WP5_R4_BOOTSTRAP_OWNER_ONCE.json'
+WP5_BOOTSTRAP_CONSUMED_SEAL='docs/research_rules/LF1_WP5_R4_BOOTSTRAP_STATIC_SEAL.json'
+WP5_BOOTSTRAP_CONSUMED_GRANT='docs/research_rules/LF1_WP5_R4_BOOTSTRAP_OWNER_ONCE.json'
+WP5_SEAL='docs/research_rules/LF1_WP5_R4_PRECISION_STATIC_SEAL.json'
+WP5_GRANT='docs/research_rules/LF1_WP5_R4_PRECISION_OWNER_ONCE.json'
 
 
 def wp5_contract():
@@ -2984,6 +3011,10 @@ def bind_wp2_model(api, root, inputs, r3_raw, *, research_cap=3,adaptive=False):
              projected_env.lf0_model_witness is env.lf0_model_witness and
              config_digest(projected_env._config)==env.lf0_config_sha256 and
              projected_env.n_substeps==10,'WP4 exact initialized environment identity')
+        if reset_parameter:
+            need(scope['command_hooks'] is not nb.command_hooks,'WP5 typed scheduler projection')
+            projected_env.lf0_assign,projected_env.lf0_advance=scope['command_hooks'](
+                jax,jp,nb.cells(env.lf0_stage,env.lf0_tier),nb.transition_cases(env.lf0_stage,env.lf0_tier))
         factory=scope['collector_factory']
         need('control' in inspect.signature(projected_env.step).parameters and
              {'canonical_control','limits','operation'}<=set(inspect.signature(factory).parameters),
@@ -3022,7 +3053,30 @@ def bind_wp2_model(api, root, inputs, r3_raw, *, research_cap=3,adaptive=False):
             info=dict(state.info);wide=info.pop('lf0_wp4_learner_boundary')
             return state.replace(info=info),wide
         keys=jax.ShapeDtypeStruct((WP5_SHARD,2),jp.uint32)
-        _,_,prepare,finish=candidate._wp5_kernels
+        _,deliver,prepare,finish=candidate._wp5_kernels
+        # Pure scheduler parity, not an environment reset or native dispatch.
+        # Compare exact leaves against the original FP32 scheduler under the
+        # actual pinned JAX version, including the refresh/closed branches.
+        with jax.experimental.disable_x64():
+            old_assign,old_advance=nb.command_hooks(jax,jp,nb.cells(env.lf0_stage,env.lf0_tier),
+                                                  nb.transition_cases(env.lf0_stage,env.lf0_tier))
+            probe_keys=jax.random.split(jax.random.PRNGKey(3128693107),WP5_SHARD)
+            old_state,old_command=jax.device_get(jax.jit(jax.vmap(old_assign))(probe_keys))
+            def advance_probe(advance,state,cmd):
+                ticks=jp.asarray([0,99,100,299,300,499,499,1],dtype=jp.int32)
+                state=dict(state,tick=jp.resize(ticks,(WP5_SHARD,)))
+                closed=jp.arange(WP5_SHARD,dtype=jp.int32)%8==6
+                return jax.jit(jax.vmap(advance))(dict(lf0_assignment=state,command=cmd),closed)
+            old_next=jax.device_get(advance_probe(old_advance,old_state,old_command))
+        typed_state,typed_command=jax.device_get(jax.jit(jax.vmap(candidate.lf0_assign))(probe_keys))
+        typed_next=jax.device_get(advance_probe(candidate.lf0_advance,typed_state,typed_command))
+        expected,expected_tree=jax.tree_util.tree_flatten((old_state,old_command,old_next))
+        actual,actual_tree=jax.tree_util.tree_flatten((typed_state,typed_command,typed_next))
+        need(expected_tree==actual_tree and all(x.dtype==y.dtype and x.shape==y.shape and
+             x.tobytes()==y.tobytes() for x,y in zip(expected,actual)),'WP5 exact FP32 scheduler parity')
+        # eval_shape alone missed the actual first-reset lowering failure.
+        # Lower the actual shared kernels (no compiled execution or dispatch).
+        prepare.lower(keys)
         sample=jax.eval_shape(prepare,keys)
         q,v=sample[:2]
         need(q.shape==(WP5_SHARD,36) and v.shape==(WP5_SHARD,35) and
@@ -3030,6 +3084,7 @@ def bind_wp2_model(api, root, inputs, r3_raw, *, research_cap=3,adaptive=False):
         def evaluate(q,v):
             return projected(model,fresh.replace(qpos=q,qvel=v,ctrl=q[7:]))[0]
         evaluated=jax.eval_shape(jax.vmap(evaluate),q,v)
+        finish.lower(keys,evaluated,sample)
         reset,reset_wide=strip(jax.eval_shape(finish,keys,evaluated,sample))
         def delivery(state,action):
             requested=jax.vmap(candidate.lf0_target)(action)[0]
@@ -3041,8 +3096,14 @@ def bind_wp2_model(api, root, inputs, r3_raw, *, research_cap=3,adaptive=False):
                 dict(raw=state.data,evaluated=state.data),sub)
             terminal,wide=strip(terminal)
             return terminal,wide,valid
-        terminal,terminal_wide,valid=jax.eval_shape(delivery,reset,
-                                                   jax.ShapeDtypeStruct((WP5_SHARD,29),jp.float32))
+        action_shape=jax.ShapeDtypeStruct((WP5_SHARD,29),jp.float32)
+        def delivery_inputs(state):
+            sub=dict(state.info['lf0_substeps'])
+            sub['trace']=jax.tree_util.tree_map(lambda x:jp.swapaxes(x,0,1),sub['trace'])
+            return sub
+        sub_shape=jax.eval_shape(delivery_inputs,reset)
+        deliver.lower(reset,action_shape,action_shape,dict(raw=reset.data,evaluated=reset.data),sub_shape)
+        terminal,terminal_wide,valid=jax.eval_shape(delivery,reset,action_shape)
         def schema(tree):
             pairs,structure=jax.tree_util.tree_flatten_with_path(tree)
             return structure,{jax.tree_util.keystr(p):(x.shape,x.dtype) for p,x in pairs}
@@ -3077,6 +3138,12 @@ def bind_wp2_model(api, root, inputs, r3_raw, *, research_cap=3,adaptive=False):
                                          closed,ids,batch_keys,new)
         fresh_sizes=[1,WP5_SHARD//2,WP5_SHARD]
         for count in fresh_sizes:
+            if count!=WP5_SHARD:
+                sparse_keys=jax.ShapeDtypeStruct((count,2),jp.uint32)
+                prepare.lower(sparse_keys)
+                sparse_sample=jax.eval_shape(prepare,sparse_keys)
+                sparse_data=jax.eval_shape(jax.vmap(evaluate),*sparse_sample[:2])
+                finish.lower(sparse_keys,sparse_data,sparse_sample)
             merged,ks,ep=jax.eval_shape(splice,terminal,keys,jax.ShapeDtypeStruct((count,),jp.int32))
             need(schema(merged)==schema(reset) and ks==keys and ep.shape==(WP5_SHARD,)
                  and ep.dtype==jp.int32,'WP5 fresh reset scatter schema')
@@ -3090,6 +3157,7 @@ def bind_wp2_model(api, root, inputs, r3_raw, *, research_cap=3,adaptive=False):
         need(packet['conservative_packet_bound_bytes']<=contract['packet_cap'] and
              complete+contract['journal_bytes']<contract['physical_bytes'],'WP5 physical budget floor')
         return dict(fresh_reset_sizes=fresh_sizes,data_schema_sha256=data_digest,
+                    scheduler_fp32_parity=True,reset_lowering_sizes=fresh_sizes,terminal_lowering=True,
                     complete_control_packet_bytes=complete,
                     trace_fields=len(source),shard_lanes=WP5_SHARD,shards=8192//WP5_SHARD,collector_constructed=True,
                     carry_array_bytes=per_shard*(8192//WP5_SHARD),physical_packet_bound=packet['conservative_packet_bound_bytes'],
@@ -3758,6 +3826,27 @@ def wp3_retired_markers(root,*,full_control=False,canonical=False,wp4=False,wp5=
              account['training_prefix'] is None and account['committed_optimizer_updates']==0 and
              not any(account['recorded_complete_counts'].values()),
              'WP5 consumed pre-reset STOP scope')
+        for k,n,d in (
+            (WP5_BOOTSTRAP_CONSUMED_SEAL,11123,'88cf24d17407f422b93c4135ab99665e2c2b44adf3848ad3fe6560eb48cd2e8e'),
+            (WP5_BOOTSTRAP_CONSUMED_GRANT,812,'891e287e06ff5fd972ca0ea56ef80fada84baa4f857da9b4daa946c6008f8979')):
+            result[k]=read_packet(Path(root)/k,dict(bytes=n,sha256=d),65536)
+        slot=Path('/data/nguyenbui/iarl/lf1_wp5_once_9452b5d2a36ff4ef571d2c0aaa7bb6c6c7c0f7e05676316e28983ee145c0e6e5')
+        need(slot==slot.resolve() and slot.is_dir(),'WP5 consumed reset reservation')
+        stopped=exact_json(read_packet(slot/'stop.json',dict(bytes=2282,
+            sha256='7009c2d6d0fab1ec192bef7b357f1630ba50807f1da42a78d13bfa3ebdfc2b50'),65536))
+        read_packet(slot/'monitor'/'worker.log',dict(bytes=26609,
+            sha256='a21b6a3729f80dc9d045f6135f5f8d8df96a1dedb7a3baf3fba86c122826cd81'),65536)
+        marker=exact_json(read_packet(slot/'wp5_stop.json',dict(bytes=236,
+            sha256='c370583c4ad2811d902550bac2ea58a41e4a660fe3391ffe0b38bc6c637da0ce'),4096))
+        account=stopped['stop_accounting']
+        need(stopped['auth']['plan_sha256']==marker['plan_sha256']==slot.name[len('lf1_wp5_once_'):] and
+             stopped['child']['group_quiescent'] is True and stopped['retry_allowed'] is False and
+             stopped['candidate_review_complete'] is False and account['journals']==1 and
+             account['training_prefix'] is None and account['committed_optimizer_updates']==0 and
+             account['recorded_complete_counts']==dict(lane_forwards=64,lane_integrations=0,
+                 solver_attempts=544,positive_trials=968) and marker['phase']=='initializing' and
+             marker['current']==[0,-1] and marker['retry_allowed'] is False,
+             'WP5 consumed first-reset lowering STOP scope')
     return result
 
 
