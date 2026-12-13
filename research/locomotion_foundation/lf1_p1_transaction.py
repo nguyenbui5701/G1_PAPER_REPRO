@@ -275,10 +275,23 @@ def _candidate_rollout(jax,jp,np,optax,stats,losses,network,state,audited,
         need(jax.tree_util.tree_structure(grad)==jax.tree_util.tree_structure(params)
              and all(x.dtype==jp.float32 and bool(jp.all(jp.isfinite(x)))
                      for x in jax.tree_util.tree_leaves((loss,metrics,grad))),'gradient finite/schema')
-        replay=replay_minibatch(np,witness,flat(np,pack(jax,np,dict(params=params,normalizer=normalizer))),
-                              behavior,gae,row['indices'],limits)
-        need(replay['existing_numerical_limits_pass'],'actual minibatch numeric gate')
-        w=put('witness.leaf',witness);g=put('gradient.leaf',dict(params=grad))
+        if wp5 is None:
+            replay=replay_minibatch(np,witness,flat(np,pack(jax,np,dict(params=params,normalizer=normalizer))),
+                                  behavior,gae,row['indices'],limits)
+            need(replay['existing_numerical_limits_pass'],'actual minibatch numeric gate')
+            w=put('witness.leaf',witness);g=put('gradient.leaf',dict(params=grad))
+        else:
+            # Persist actual backward evidence even if independent acceptance stops before Adam.
+            w=put('witness.leaf',witness);g=put('gradient.leaf',dict(params=grad))
+            actual_gradient=flat(np,read_packet(directory_name/'gradient.leaf',g,PACKET_CAP))
+            actual_weights=flat(np,read_packet(directory_name/'weights.leaf',weights,PACKET_CAP))
+            replay=replay_minibatch(np,witness,actual_weights,behavior,gae,row['indices'],limits,
+                                    gradient=actual_gradient)
+            metric=put('metrics.leaf',dict(loss=loss,metrics=metrics))
+            loss_report=loss_reference(np,witness,flat(np,read_packet(directory_name/'metrics.leaf',metric,PACKET_CAP)))
+            proposal=wp5_learning_gate(np,replay['gradient_reference'],loss=loss_report)
+            need(replay['existing_numerical_limits_pass'] and proposal['gradient_proposal_pass']
+                 and proposal['loss_proposal_pass'],'WP5 independent gradient/loss proposal STOP before Adam')
         if wp5 is not None:wp5.check_resources(auxiliary_only=True)
         # Separate durable Adam invocation witness; no retry on STOP.
         adam_begin=write_packet(directory_name/'adam_begin.json',canonical(dict(update=i,gradient=g['sha256'])),MANIFEST_CAP)
@@ -292,7 +305,13 @@ def _candidate_rollout(jax,jp,np,optax,stats,losses,network,state,audited,
                                  flat(np,pack(jax,np,dict(params=u))))
         need(edge['adam_count']==r*UPDATES+i+1,'global Adam count')
         post=write_packet(directory_name/'after.leaf',after,PACKET_CAP)
-        metric=put('metrics.leaf',dict(loss=loss,metrics=metrics))
+        if wp5 is None:metric=put('metrics.leaf',dict(loss=loss,metrics=metrics))
+        else:
+            # Reject the candidate optimizer edge before exposing its successor.
+            adam=adam_reference(np,flat(np,previous),flat(np,read_packet(directory_name/'after.leaf',post,PACKET_CAP)),
+                actual_gradient,flat(np,read_packet(directory_name/'updates.leaf',update,PACKET_CAP)),wp5=True)
+            need(wp5_learning_gate(np,replay['gradient_reference'],adam=adam)['adam_proposal_pass'],
+                 'WP5 independent Adam proposal STOP before next update')
         receipt=write_packet(directory_name/'manifest.json',canonical(dict(
             update=i,previous=sha(previous),schedule=inputs,weights=weights,
             witness=w,gradient=g,adam_begin=adam_begin,updates=update,after=post,metrics=metric)),MANIFEST_CAP)
@@ -353,9 +372,15 @@ def read_update_edge(np,path,receipt,*,previous,normalizer,expected_row,event,gl
     need(set(metrics)==names and all(v.shape==() and v.dtype==np.float32 and np.isfinite(v)
                                     for v in metrics.values()),'actual loss metrics')
     exact({'loss':metrics["['loss']"]},{'loss':metrics["['metrics']['total_loss']"]},'total loss')
-    adam=adam_reference(np,before,flat(np,after),grad,flat(np,read('updates')))
+    adam=adam_reference(np,before,flat(np,after),grad,flat(np,read('updates')),wp5=wp5)
     loss_report=loss_reference(np,witness,metrics)
-    return after,dict(edge=edge,adam=adam,loss_reference=loss_report,numerical=report,manifest=receipt['sha256'])
+    gate={}
+    if wp5:
+        proposal=wp5_learning_gate(np,report['gradient_reference'],adam=adam,loss=loss_report)
+        need(all(proposal[k] is True for k in ('gradient_proposal_pass','adam_proposal_pass','loss_proposal_pass')),
+             'WP5 cold learner numerical proposal STOP')
+        gate['learner_proposal']=proposal
+    return after,dict(edge=edge,adam=adam,loss_reference=loss_report,numerical=report,manifest=receipt['sha256'],**gate)
 
 def read_transaction(jax,np,root,local_rollout,header,journal,receipt,chain_receipts,
                      model,limits,*,wp5=None):
@@ -453,6 +478,9 @@ def read_transaction(jax,np,root,local_rollout,header,journal,receipt,chain_rece
             clip_branch_mismatch_rows=sum(x['clip_branch_mismatch_rows'] for x in refs),
             adam_max_abs_errors={k:max(x['adam']['max_abs_errors'][k] for x in reports)
                                  for k in ('mu','nu','update','param')},
+            gradient_proposal_pass=all(x['learner_proposal']['gradient_proposal_pass'] is True for x in reports),
+            adam_proposal_pass=all(x['learner_proposal']['adam_proposal_pass'] is True for x in reports),
+            loss_proposal_pass=all(x['learner_proposal']['loss_proposal_pass'] is True for x in reports),
             gradient_numerical_gate=None,adam_numerical_gate=None,accepted=False)
         wp5.check_deadline()
     return dict(state_edge=edge,normalizer=norm,updates=reports,**learning,
@@ -462,7 +490,7 @@ def read_transaction(jax,np,root,local_rollout,header,journal,receipt,chain_rece
                 fullstate_parent_bound=False,committed=False,runtime_authorized=False)
 
 
-def adam_reference(np,before,after,grad,updates):
+def adam_reference(np,before,after,grad,updates,*,wp5=False):
     """Independent real-number reference for clip-global-norm(1) then Adam.
 
     Expected Optax chain layout is checked, not guessed from a single counter.
@@ -485,6 +513,11 @@ def adam_reference(np,before,after,grad,updates):
     scale=1. if norm<=1. else 1./norm
     step=edge['adam_count']
     errors=dict(mu=0.,nu=0.,update=0.,param=0.)
+    scaled={}
+    if wp5:
+        from .lf1_r4_candidate import wp5_contract
+        proposal=wp5_contract()['learner_acceptance']
+        scaled=dict.fromkeys(errors,0.)
     for k,x in p.items():
         suffix=k[len("['params']"):]
         mk=prefix+'.mu'+suffix;vk=prefix+'.nu'+suffix
@@ -500,9 +533,55 @@ def adam_reference(np,before,after,grad,updates):
                          ('param',x.astype(np.float64)+ur,after[k])]:
             need(np.isfinite(a).all(),'Adam reference finite')
             errors[name]=max(errors[name],float(np.max(np.abs(a-b))))
+            if wp5:
+                scale_error=np.abs(a-b)/(proposal['adam_atol'][name]+proposal['adam_rtol'][name]*np.abs(a))
+                need(np.isfinite(scale_error).all(),'WP5 Adam mixed error finite')
+                scaled[name]=max(scaled[name],float(np.max(scale_error)))
     return dict(global_norm=float(norm),clip_scale=float(scale),count=step,
+                **(dict(proposal_scaled_errors=scaled) if wp5 else {}),
                 max_abs_errors=errors,installed_optimizer_binding=False,
                 independent_numeric_gate=None,adam_arithmetic_verified=False)
+
+def wp5_learning_gate(np,gradient,*,adam=None,loss=None):
+    """Evaluate the prospective WP5-only numerical proposal, never grant authority.
+
+    No fitted tolerance, no changes to frozen R15 forward/GAE thresholds.
+    All comparisons must be independent, finite, complete and from the same
+    bound current-weight edge. A relevant clipping kink or branch mismatch
+    is STOP rather than guessing the native subgradient.
+    """
+    from .lf1_r4_candidate import wp5_contract
+    a=wp5_contract()['learner_acceptance']
+    cmp=gradient['comparison'];leaves=cmp['leaves']
+    need(gradient['rows']==BATCH*UNROLL and gradient['gradient_leaves']==18
+         and gradient['gradient_elements']==457979 and cmp['comparison_complete'] is True
+         and len(leaves)==18 and sum(x['elements'] for x in leaves.values())==457979,
+         'WP5 gradient gate inventory')
+    def bounded(x,limit):
+        return type(x) in (int,float) and np.isfinite(x) and 0<=x<=limit
+    gradient_ok=(gradient['clip_relevant_tie_rows']==0 and gradient['clip_branch_mismatch_rows']==0
+        and bounded(gradient['advantage_normalization_max_error'],a['advantage_abs'])
+        and bounded(gradient['ratio_max_error'],a['ratio_abs'])
+        and all(bounded(x['max_abs_error'],a['gradient_abs']) and
+                bounded(x['reference_l2'],float('inf')) and
+                bounded(x['error_l2'],a['gradient_l2_atol']*np.sqrt(x['elements'])+
+                        a['gradient_l2_rtol']*x['reference_l2']) for x in leaves.values()))
+    adam_ok=None
+    if adam is not None:
+        scaled=adam['proposal_scaled_errors']
+        need(set(scaled)==set(a['adam_atol']),'WP5 Adam gate inventory')
+        adam_ok=all(bounded(x,1.) for x in scaled.values())
+    loss_ok=None
+    if loss is not None:
+        metrics=loss['metric_errors']
+        need(set(metrics)=={'policy_loss','v_loss','entropy_loss','total_loss'},'WP5 loss gate inventory')
+        loss_ok=(bounded(loss['advantage_max_error'],a['advantage_abs']) and
+                 bounded(loss['ratio_max_error'],a['ratio_abs']) and
+                 all(bounded(x,a['loss_abs']) for x in metrics.values()))
+    return dict(rule=a['rule'],gradient_proposal_pass=bool(gradient_ok),
+                adam_proposal_pass=adam_ok,loss_proposal_pass=loss_ok,
+                accepted=False,numerical_approved=False,runtime_authorized=False)
+
 
 def loss_reference(np,w,metrics):
     """Independent scalar PPO loss diagnostics from persisted actual aux.
@@ -2409,7 +2488,7 @@ def _scientific_worker_candidate(root,c,out,*,block,snapshot,seed_plan,snapshot_
 
 
 def _run_monitored_child(out,argv,*,cwd,environ,sample,deadline_seconds,
-                         interval_seconds,log_cap):
+                         interval_seconds,log_cap,deadline_at=None):
     """Host process primitive for future supervisor, no native authorization.
 
     All resource inputs must be bound to the frozen production contract by
@@ -2436,6 +2515,10 @@ def _run_monitored_child(out,argv,*,cwd,environ,sample,deadline_seconds,
     p=None;rc=None;error=None;logs=None;samples=0;group_quiescent=None
     cleanup_error=None
     start=time.monotonic();deadline=start+deadline_seconds
+    if deadline_at is not None:
+        need(type(deadline_at) in (float,int) and math.isfinite(deadline_at) and start<deadline_at,
+             'absolute child deadline')
+        deadline=min(deadline,deadline_at)
     def group_alive():
         try:os.killpg(p.pid,0)
         except ProcessLookupError:return False
@@ -3514,6 +3597,111 @@ def production_gpu_sample(contract):
 
 
 # Separate production-shape native diagnostic. No production authority or SGD.
+def wp5_learner_probe(np,limits):
+    """Full-shape distinct synthetic rows, independent closed-form gradient.
+
+    Zero hidden weights intentionally isolate the final bias derivative.
+    Not native FP32 gradient/Adam parity and not fresh on-policy experience.
+    Time both fused reference passes required by the bounded transaction.
+    """
+    import time
+    n,u=BATCH,UNROLL
+    shape=(n,u)
+    ids=np.arange(n*u,dtype=np.float64).reshape(shape)
+    obs=np.broadcast_to((ids/(n*u)).astype(np.float32)[...,None],shape+(103,)).copy()
+    privileged=np.broadcast_to(((ids+1)/(n*u)).astype(np.float32)[...,None],shape+(216,)).copy()
+    raw=(.2*np.sin(ids[...,None]*.017+np.arange(29)*.13)).astype(np.float32)
+    weights={};gradient={}
+    for branch,q,sizes in (('policy','state',(103,512,256,64,58)),
+                           ('value','privileged_state',(216,256,256,256,256,1))):
+        weights["['normalizer'].mean['"+q+"']"]=np.zeros(sizes[0],np.float32)
+        weights["['normalizer'].std['"+q+"']"]=np.ones(sizes[0],np.float32)
+        for i,(a,b) in enumerate(zip(sizes,sizes[1:])):
+            k="['params']."+branch+"['params']['hidden_"+str(i)+"']"
+            for suffix,size in (("['kernel']",(a,b)),("['bias']",(b,))):
+                weights[k+suffix]=np.zeros(size,np.float32)
+                gradient[k+suffix]=np.zeros(size,np.float32)
+    sigma=np.log(2.)+.001
+    z=raw.astype(np.float64)
+    logp=np.sum(-.5*(z/sigma)**2-.5*np.log(2*np.pi)-np.log(sigma)
+                -2*(np.log(2.)-z-np.logaddexp(0.,-2*z)),axis=-1)
+    old=logp.astype(np.float32)
+    reward=(.2*np.sin(ids*.031)).astype(np.float32)
+    discount=np.ones(shape,np.float32);tr=np.zeros(shape,np.float32)
+    discount[::3,-1]=0;discount[1::3,-1]=0;tr[1::3,-1]=1
+    term=(1-discount)*(1-tr)
+    # Zero critic, independently evaluate GAE as finite sums of future deltas.
+    delta=reward.astype(np.float64)*.1*(1-tr)
+    vs=np.zeros(shape,np.float64)
+    for i in range(u):
+        carry=np.ones(n,np.float64)
+        for j in range(i,u):
+            vs[:,i]+=carry*delta[:,j]
+            carry*=.98*.95*(1-term[:,j])*(1-tr[:,j])
+    adv=(reward.astype(np.float64)*.1+.98*(1-term)*np.concatenate(
+          (vs[:,1:],np.zeros((n,1))),axis=1))*(1-tr)
+    vs=vs.astype(np.float32);adv=adv.astype(np.float32)
+    a=adv.astype(np.float64);a=(a-a.mean())/(a.std()+1e-8)
+    ratio=np.exp(logp-old.astype(np.float64))
+    jac=np.concatenate((z/sigma**2,.5*(z*z/sigma**3-1/sigma)),axis=-1)
+    gradient["['params'].policy['params']['hidden_3']['bias']"]=(
+        np.sum((-a*ratio/(n*u))[...,None]*jac,axis=(0,1))).astype(np.float32)
+    gradient["['params'].value['params']['hidden_4']['bias']"]=np.array(
+        [-.5*vs.astype(np.float64).mean()],np.float32)
+    behavior=dict(obs=obs,raw=raw,delivered=old)
+    gae=dict(obs=privileged,last_obs=privileged[:,-1].copy(),reward=reward,
+             discount=discount,truncation=tr)
+    witness=dict(logits=np.zeros((u,n,58),np.float32),baseline=np.zeros((u,n),np.float32),
+        bootstrap=np.zeros(n,np.float32),target_logp=old.T.copy(),behavior_logp=old.T.copy(),
+        vs=vs.T.copy(),raw_advantages=adv.T.copy(),advantages=a.astype(np.float32).T.copy(),
+        ratio=np.ones((u,n),np.float32),rewards=(reward*np.float32(.1)).T.copy(),
+        truncation=tr.T.copy(),termination=term.T.copy())
+    # Construct an independent first-step, zero-moment Adam fixture on the
+    # same parameter inventory; no call to Optax or the runtime optimizer.
+    prefix="['optimizer'][1][0]";counter=prefix+'.count'
+    before={k:v for k,v in weights.items() if k.startswith("['params']")}
+    after={};updates={}
+    before[counter]=np.array(0,np.int32);after[counter]=np.array(1,np.int32)
+    norm=np.sqrt(sum(float(np.sum(g.astype(np.float64)**2)) for g in gradient.values()))
+    scale=min(1.,1./norm) if norm else 1.
+    for k,g in gradient.items():
+        suffix=k[len("['params']"):]
+        mk,vk=prefix+'.mu'+suffix,prefix+'.nu'+suffix
+        before[mk]=np.zeros_like(g);before[vk]=np.zeros_like(g)
+        v=g.astype(np.float64)*scale
+        after[mk]=(.1*v).astype(np.float32);after[vk]=(.001*v*v).astype(np.float32)
+        updates[k]=(-1e-4*v/(np.abs(v)+1e-8)).astype(np.float32)
+        after[k]=(before[k]+updates[k]).astype(np.float32)
+    policy=-float(a.mean());value=.25*float(np.mean(vs.astype(np.float64)**2))
+    metrics={"['metrics']['"+k+"']":np.array(v,np.float32) for k,v in
+             dict(policy_loss=policy,v_loss=value,entropy_loss=0.,total_loss=policy+value).items()}
+    indices=np.arange(n,dtype=np.int32)
+    start=time.perf_counter_ns()
+    legacy=replay_minibatch(np,witness,weights,behavior,gae,indices,limits)
+    legacy_ns=time.perf_counter_ns()-start
+    need(legacy['existing_numerical_limits_pass'],'WP5 synthetic forward reference')
+    elapsed=[];reports=[]
+    for _ in range(2):
+        start=time.perf_counter_ns()
+        fused=replay_minibatch(np,witness,weights,behavior,gae,indices,limits,gradient=gradient)
+        ref=fused['gradient_reference']
+        adam=adam_reference(np,before,after,gradient,updates,wp5=True)
+        loss=loss_reference(np,witness,metrics)
+        gate=wp5_learning_gate(np,ref,adam=adam,loss=loss)
+        elapsed.append(time.perf_counter_ns()-start)
+        need(all(gate[k] is True for k in ('gradient_proposal_pass','adam_proposal_pass','loss_proposal_pass'))
+             and fused['existing_numerical_limits_pass']
+             and fused['gae']==legacy['gae']
+             and abs(fused['actor_max_error']-legacy['actor_max_error'])<1e-10,
+             'WP5 synthetic full-shape fused parity')
+        reports.append(ref['comparison']['max_abs_error'])
+    return dict(rule='WP5_DISTINCT_SYNTHETIC_FINAL_BIAS_V1',rows=n*u,
+        distinct_observation_rows=n*u,gradient_elements=457979,gradient_leaves=18,
+        legacy_ns=legacy_ns,fused_ns=elapsed,max_gradient_abs_error=max(reports),
+        forward_parity=True,gradient_proposal_pass=True,adam_proposal_pass=True,loss_proposal_pass=True,
+        native_backward_calls=0,native_optimizer_updates=0,resource_qualified=False,runtime_authorized=False)
+
+
 def wp5_learner_abstract(jax,jp,optax,stats,losses,network,types,specs):
     """Production shape learner ABI only: trace existing normalizer/GAE/loss/Adam.
 

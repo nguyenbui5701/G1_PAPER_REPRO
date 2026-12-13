@@ -535,6 +535,14 @@ class LF1TransactionTest(unittest.TestCase):
         for k in ('write_readback_ns','elapsed_ns'):
             with self.assertRaises(ValueError):review(dict(a,**{k:2}))
         self.assertTrue(review(dict(a,device='8:3'))['replay_deadline_risk'])
+        combined=wp5_replay_projection([a,a],contract,'8:2',
+            learner_probe=dict(fused_ns=[60*10**9,60*10**9]))
+        self.assertEqual(combined['learner_reference_projection_ns'],4800*10**9)
+        self.assertTrue(combined['replay_deadline_risk'])
+        self.assertFalse(combined['native_overhead_measured'])
+        from .lf1_r4_solver_exit_witness import read_wp5_exit
+        with self.assertRaises((ValueError,KeyError)):
+            read_wp5_exit('.',dict(plan_sha256='a'*64),{},dict(plan_sha256='a'*64,within_limits=False))
         with self.assertRaises(ValueError):review(dict(a,elapsed_ns=True))
         with self.assertRaises(ValueError):review(dict(a,post_scalar_identity=False))
         with self.assertRaisesRegex(RuntimeError,'HELD'):
@@ -672,6 +680,28 @@ class LF1TransactionTest(unittest.TestCase):
                 journal=None,local_rollout=0)
 
 
+    def test_wp5_proposed_learner_gate_fail_closed(self):
+        leaf=dict(elements=1,reference_l2=0.,error_l2=0.,max_abs_error=0.)
+        leaves={str(i):dict(leaf) for i in range(18)}
+        leaves['17']['elements']=457979-17
+        g=dict(rows=32768,gradient_leaves=18,gradient_elements=457979,
+               clip_relevant_tie_rows=0,clip_branch_mismatch_rows=0,
+               advantage_normalization_max_error=0.,ratio_max_error=0.,
+               comparison=dict(comparison_complete=True,leaves=leaves))
+        report=t.wp5_learning_gate(np,g)
+        self.assertTrue(report['gradient_proposal_pass'])
+        self.assertFalse(report['accepted'] or report['numerical_approved'] or report['runtime_authorized'])
+        for k in ('clip_relevant_tie_rows','clip_branch_mismatch_rows'):
+            self.assertFalse(t.wp5_learning_gate(np,dict(g,**{k:1}))['gradient_proposal_pass'])
+        leaves['0']['error_l2']=1e-6
+        self.assertFalse(t.wp5_learning_gate(np,g)['gradient_proposal_pass'])
+        leaves['0']['error_l2']=0.
+        leaves['0']['max_abs_error']=float('nan')
+        self.assertFalse(t.wp5_learning_gate(np,g)['gradient_proposal_pass'])
+        leaves['0']['max_abs_error']=0.
+        self.assertFalse(t.wp5_learning_gate(np,g,adam=dict(proposal_scaled_errors=
+            dict(mu=1.01,nu=0.,update=0.,param=0.)))['adam_proposal_pass'])
+
     def test_adam_reference_clipped_and_moment_tamper(self):
         p="['params'].policy";prefix="['optimizer'][1][0]"
         c=prefix+'.count';m=prefix+'.mu.policy';v=prefix+'.nu.policy'
@@ -683,7 +713,11 @@ class LF1TransactionTest(unittest.TestCase):
         self.assertLess(result['max_abs_errors']['mu'],1e-7)
         self.assertIsNone(result['independent_numeric_gate'])
         self.assertFalse(result['adam_arithmetic_verified'])
+        proposed=t.adam_reference(np,before,after,{p:arr(2)},{p:arr(-.0001)},wp5=True)
+        self.assertTrue(all(x<=1 for x in proposed['proposal_scaled_errors'].values()))
         after[m]=arr(.4)
+        proposed=t.adam_reference(np,before,after,{p:arr(2)},{p:arr(-.0001)},wp5=True)
+        self.assertGreater(proposed['proposal_scaled_errors']['mu'],1.)
         self.assertGreater(t.adam_reference(np,before,after,{p:arr(2)},{p:arr(-.0001)})['max_abs_errors']['mu'],.29)
         after[v]=arr(-1)
         with self.assertRaises(ValueError):t.adam_reference(np,before,after,{p:arr(2)},{p:arr(-.0001)})

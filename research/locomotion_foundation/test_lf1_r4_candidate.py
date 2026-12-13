@@ -36,10 +36,10 @@ class R4CandidateTest(unittest.TestCase):
                     ('symbolic-ref','--short','HEAD'):nq.BRANCH.encode(),
                     ('status','--porcelain','--untracked-files=no'):b''}[args]
         with tempfile.TemporaryDirectory() as d, patch.object(nq,'git',side_effect=git), \
-             patch.object(old,'verify_git_edge'), patch.object(c,'wp4_native_seal',return_value=seal), \
+             patch.object(old,'verify_git_edge') as edge, patch.object(c,'wp4_native_seal',return_value=seal), \
              patch.object(t,'wp5_evidence_parent',return_value=dict(path=d)):
             def verify():return c.verify_wp5_owner_chain(Path(d),seal,seal_commit,head)
-            with self.assertRaisesRegex(ValueError,'numerical/resource contract HELD'):verify()
+            with self.assertRaisesRegex(ValueError,'numerical/resource.*HELD'):verify()
             for key in ('plan_sha256','numerical_sha256'):
                 slot=Path(d)/('lf1_wp5_once_'+seal[key])
                 slot.mkdir()
@@ -48,6 +48,18 @@ class R4CandidateTest(unittest.TestCase):
                 slot.symlink_to(Path(d)/'missing')
                 with self.assertRaisesRegex(ValueError,'consumed one-use reservation'):verify()
                 slot.unlink()
+            # Synthetic chain only: a prospective exact grant must not
+            # assert measured actual resource qualification in advance.
+            seal['cpu_review'].update(learner_probe=dict(forward_parity=True,gradient_proposal_pass=True,
+                adam_proposal_pass=True,loss_proposal_pass=True),native_overhead_measured=False,
+                combined_reference_projection_ns=1)
+            self.assertEqual(verify(),Path(d)/('lf1_wp5_once_'+seal['plan_sha256']))
+            grant=edge.call_args.args[-1]
+            self.assertTrue(grant['numerical_approved'] and grant['prospective_resource_only'])
+            self.assertFalse(grant['actual_resource_qualified'] or grant['production_authorized'])
+            self.assertFalse(seal['contract']['resource_qualified'] or seal['contract']['numerical_approved'])
+            seal['cpu_review']['combined_reference_projection_ns']=4100*10**9
+            with self.assertRaisesRegex(ValueError,'numerical/resource.*HELD'):verify()
 
     def test_projection_force(self):
         q=np.zeros(29,np.float32);a=np.ones_like(q);p=project_c1(np,model(),a,q,q,q,q)

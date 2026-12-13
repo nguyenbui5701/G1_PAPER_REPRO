@@ -2199,6 +2199,12 @@ def wp5_contract():
         pre_update_physical_passes=1,stored_identity_passes=3,post_update_physical_passes=1,
         shared_reader_bytes=PACKET_CAP,evidence_writers=1,max_pending_packets=1,
         independent_before_update=True,partial_commit=False,stop_policy='GLOBAL_STOP_NO_RETRY',
+        learner_acceptance=dict(rule='WP5_FP64_DETACHED_MIXED_ERROR_V1',
+            gradient_abs=2e-5,gradient_l2_atol=1e-7,gradient_l2_rtol=1e-3,
+            advantage_abs=1e-5,ratio_abs=1e-4,loss_abs=1e-5,
+            adam_atol=dict(mu=2e-7,nu=1e-9,update=1e-8,param=2e-7),
+            adam_rtol=dict(mu=2e-5,nu=5e-5,update=2e-4,param=2e-6),
+            clipping='STOP_RELEVANT_KINK_OR_BRANCH_MISMATCH'),
         resource_qualified=False,numerical_approved=False,runtime_authorized=False,retry_allowed=False)
 
 
@@ -2984,7 +2990,7 @@ def bind_wp2_model(api, root, inputs, r3_raw, *, research_cap=3,adaptive=False):
         """
         import os
         from .lf1_r4_solver_exit_witness import WP3_TARGET_HEX
-        from .lf1_p1_transaction import wp5_learner_abstract
+        from .lf1_p1_transaction import wp5_learner_abstract,wp5_learner_probe
         need(research_cap==12 and adaptive and jax.config.x64_enabled and
              os.environ.get('JAX_PLATFORMS')=='cpu' and os.environ.get('CUDA_VISIBLE_DEVICES')=='' and
              'LF0_NATIVE_ROLE' not in os.environ and jax.default_backend()=='cpu',
@@ -3066,6 +3072,7 @@ def bind_wp2_model(api, root, inputs, r3_raw, *, research_cap=3,adaptive=False):
                  and ep.dtype==jp.int32,'WP5 fresh reset scatter schema')
         learning=wp5_learner_abstract(jax,jp,api['optax'],api['stats'],api['losses'],network,
                                      api['types'],api['specs'])
+        learner_probe=wp5_learner_probe(np,limits)
         per_shard=sum(int(x.size)*np.dtype(x.dtype).itemsize for x in jax.tree_util.tree_leaves(reset))
         # Count bytes before compression. Never credit an assumed ratio.
         contract=wp5_contract()
@@ -3079,7 +3086,7 @@ def bind_wp2_model(api, root, inputs, r3_raw, *, research_cap=3,adaptive=False):
                     physical_complete_fixture_bytes=packet['complete_packet_fixture_bytes'],
                     physics_schema=physics['fixed_schema'],data_leaves=len(schema(reset.data)[1]),reset_terminal_schema=True,vectorized_delivery_schema=True,
                     reset_wide_leaves=len(schema(reset_wide)[1]),terminal_wide_leaves=len(schema(terminal_wide)[1]),
-                    learning=learning,actual_reset_calls=0,actual_forward_calls=0,actual_integrations=0,
+                    learning=learning,learner_probe=learner_probe,actual_reset_calls=0,actual_forward_calls=0,actual_integrations=0,
                     actual_optimizer_updates=0,actual_reset_distribution_verified=False,
                     resource_qualified=False,runtime_authorized=False,scientific_acceptance=False)
     def dynamic_provider(out,plan_sha256,limits,*,wp5_capture=None):
@@ -4258,7 +4265,10 @@ def verify_wp5_owner_chain(root,seal,seal_commit,head,*,reserved=False):
     grant=dict(schema='LF1_WP5_OWNER_ONCE_2',scope=seal['contract']['scope'],seal_commit=seal_commit,
                numerical_sha256=seal['numerical_sha256'],source=seal['source'],tree=seal['tree'],
                cpu_sha256=seal['cpu_identity']['sha256'],max_rollouts=1,production_authorized=False,
-               seal_sha256=sha(canon(seal)),plan_sha256=seal['plan_sha256'],retry_allowed=False)
+               seal_sha256=sha(canon(seal)),plan_sha256=seal['plan_sha256'],
+               learner_acceptance_sha256=sha(canon(seal['contract']['learner_acceptance'])),
+               prospective_resource_only=True,actual_resource_qualified=False,
+               numerical_approved=True,retry_allowed=False)
     old.verify_git_edge(git,seal_commit,head,WP5_GRANT,grant)
     need(not rebuilt['cpu_review']['replay_deadline_risk'],'WP5 pre-update replay projects beyond the deadline')
     from .lf1_p1_transaction import wp5_evidence_parent
@@ -4274,10 +4284,16 @@ def verify_wp5_owner_chain(root,seal,seal_commit,head,*,reserved=False):
     need(type(reserved) is bool and not legacy_slot.is_symlink() and
          (legacy_slot==slot or not legacy_slot.exists()) and not slot.is_symlink() and
          (slot.is_dir() if reserved else not slot.exists()),'WP5 consumed one-use reservation')
-    # Preserve the independent qualification gates. Current prospective
-    # contract has both flags false; no existing marker can activate WP5.
-    need(seal['contract']['resource_qualified'] is True and seal['contract']['numerical_approved'] is True,
-         'WP5 numerical/resource contract HELD')
+    # The exact Owner edge approves the proposal for one bounded attempt.
+    # Static resource feasibility is not actual transaction qualification.
+    probe=rebuilt['cpu_review'].get('learner_probe',{})
+    projection=rebuilt['cpu_review'].get('combined_reference_projection_ns')
+    need(contract['resource_qualified'] is False and contract['numerical_approved'] is False
+         and all(probe.get(k) is True for k in ('forward_parity','gradient_proposal_pass',
+                                               'adam_proposal_pass','loss_proposal_pass'))
+         and type(projection) is int and 0<projection<contract['deadline_seconds']*10**9
+         and rebuilt['cpu_review'].get('native_overhead_measured') is False,
+         'WP5 prospective numerical/resource preflight HELD')
     return slot
 
 
@@ -4317,7 +4333,9 @@ def wp5_native_context(*,reserved=False):
     seed=verify_lf1_seeds(root,c,extra={**extra,WP5_SEAL:sb,WP5_GRANT:gb})
     need(sha(canon(seed))==seal['seed_receipt_sha256'],'WP5 exact seed receipt')
     auth=dict(head=head,seal_commit=seal_commit,seal_sha256=sha(sb),grant_sha256=sha(gb),
-        plan_sha256=seal['plan_sha256'],scope=seal['contract']['scope'],production_authorized=False)
+        plan_sha256=seal['plan_sha256'],scope=seal['contract']['scope'],
+        learner_acceptance_sha256=sha(canon(seal['contract']['learner_acceptance'])),
+        numerical_approved=True,prospective_resource_only=True,production_authorized=False)
     return root,c,slot,seal,auth,raw,evidence
 
 
@@ -4440,10 +4458,11 @@ def wp5_native_worker():
                 candidate,result=rollout.transaction(api,state,h)
                 need(candidate['env_steps']==plan['controls'] and candidate['optimizer_updates']==plan['updates']
                      and candidate['rollouts']==1 and result['committed'] is False,'WP5 candidate counters')
-                save('candidate.json',dict(header=h,transaction=result['transaction'],collected=result['collected'],
+                receipt=save('candidate.json',dict(header=h,transaction=result['transaction'],collected=result['collected'],
                     candidate=result['candidate'],independent_review=result['independent_review'],
                     candidate_transitions=plan['controls'],candidate_updates=plan['updates'],
                     committed=False,production_authorized=False,scientific_acceptance=False))
+                print('WP5_COLD_REVIEW_RECEIPT '+b.canon(dict(auth=auth,candidate=receipt)).decode(),flush=True)
             need(not jax.config.x64_enabled,'WP5 scoped x64 restored')
         live()
     finally:
@@ -4459,7 +4478,7 @@ def wp5_native_supervise():
     import os,time
     from . import lf1_p1_transaction as t,lf1_r4_diagnostic_binding as b
     from .lf1_p1_chain import write_packet
-    from .lf1_r4_solver_exit_witness import read_wp5_stop
+    from .lf1_r4_solver_exit_witness import read_wp5_stop,read_wp5_exit
     root,c,slot,seal,auth,_,_=wp5_native_context()
     t._gradient_cmdline(os.getpid(),_wp5_argv('wp5_native_supervise'))
     t._gradient_remote_head(auth['head']);t.gradient_dependency_inventory(root)
@@ -4471,8 +4490,8 @@ def wp5_native_supervise():
     child=t._run_monitored_child(t._exclusive_directory(slot/'monitor'),_wp5_argv('wp5_native_worker'),
         cwd=root,environ=dict(os.environ),sample=lambda:t.production_gpu_sample(c),
         deadline_seconds=deadline-time.monotonic(),interval_seconds=plan['sample_interval_seconds'],
-        log_cap=plan['stop_bytes'])
-    accounting=None;monitor=None;error=None
+        log_cap=plan['stop_bytes'],deadline_at=deadline)
+    accounting=None;monitor=None;exit_review=None;error=None
     if child['group_quiescent'] is True:
         try:
             accounting=read_wp5_stop(slot,auth['plan_sha256'])
@@ -4480,16 +4499,57 @@ def wp5_native_supervise():
                 monitor=t.read_gradient_monitor(slot/'monitor',_wp5_argv('wp5_native_worker'),c,
                     b.sha(t._stop_log_bytes(slot/'monitor'/'dispatch.json')),
                     b.sha(t._stop_log_bytes(slot/'monitor'/'child_result.json')),wp5=True)
+                exit_review=read_wp5_exit(slot,auth,monitor,accounting)
+                need(time.monotonic()<deadline,'WP5 final exit review deadline')
         except (OSError,ValueError,KeyError,TypeError,RuntimeError) as exc:
             error=type(exc).__name__+': '+str(exc)[:1024]
-    # Completion of the held candidate is not permission to promote it.
-    # Independent optimizer/gradient acceptance and full resource review remain
-    # separate unresolved admission gates; no success receipt or checkpoint.
+    # The exit record is deliberately not an admitted checkpoint. An exact
+    # zero supervisor exit, receipt marker, no STOP and independent Owner
+    # review are required before the candidate can even be considered.
     report=dict(schema='LF1_WP5_HELD_WORKER_RESULT_1',auth=auth,child=child,monitor=monitor,
-        stop_accounting=accounting,error=error,within_deadline=time.monotonic()<deadline,
+        stop_accounting=accounting,exit_review=exit_review,error=error,within_deadline=time.monotonic()<deadline,
         committed=False,production_authorized=False,scientific_acceptance=False,retry_allowed=False)
+    if error is None and exit_review is not None and report['within_deadline']:
+        try:
+            # Physical evidence is immutable after group quiescence; only the
+            # auxiliary namespace grows during final review/receipt writing.
+            import math
+            started=deadline-plan['deadline_seconds']
+            need(math.isfinite(started) and time.monotonic()<deadline,'WP5 final clock')
+            physical_alloc=accounting['allocated_bytes']-accounting['auxiliary_bytes']
+            physical_serial=accounting['serialized_bytes']-accounting['auxiliary_serialized_bytes']
+            need(0<=physical_alloc<=plan['physical_bytes'] and
+                 0<=physical_serial<=plan['physical_bytes'],'WP5 final physical storage')
+            shards={'shard_%03d'%i for i in range(plan['lanes']//plan['shard_lanes'])}
+            def final_storage():
+                _,_,allocated,serialized=t.WP5EvidenceCapture.allocation(slot,shards)
+                fs=os.statvfs(slot)
+                need(max(allocated,serialized)+plan['stop_bytes']<=plan['auxiliary_bytes']
+                     and max(physical_alloc+allocated,physical_serial+serialized)+plan['stop_bytes']<=plan['attempt_bytes']
+                     and fs.f_bavail*fs.f_frsize>=plan['reserve_bytes']+plan['stop_bytes']
+                     and time.monotonic()<deadline,'WP5 final auxiliary storage/deadline')
+                return dict(allocated_bytes=allocated,serialized_bytes=serialized,
+                            free_bytes=fs.f_bavail*fs.f_frsize)
+            final_storage()
+            report.update(schema='LF1_WP5_FINAL_WORKER_RESULT_1',candidate_review_complete=True,
+                resource_policy='SAMPLED_GPU_DURABLE_STORAGE_ABSOLUTE_DEADLINE',
+                actual_resource_qualified_pending_zero_exit=True,candidate_eligible=False)
+            receipt=save('exit.json',report)
+            storage=final_storage()
+            result=dict(schema='LF1_WP5_FINAL_EXIT_RECEIPT_1',auth=auth,receipt=receipt,
+                final_storage=storage,elapsed_seconds=time.monotonic()-started,
+                sampled_gpu_limits_verified=True,instantaneous_gpu_peak_verified=False,
+                actual_resource_qualified_pending_zero_exit=True,candidate_eligible=False,
+                committed=False,production_authorized=False,scientific_acceptance=False,retry_allowed=False)
+            print('WP5_FINAL_EXIT_RECEIPT '+b.canon(result).decode(),flush=True)
+            need(time.monotonic()<deadline,'WP5 final receipt watchdog')
+            return result
+        except (OSError,ValueError,KeyError,TypeError,RuntimeError) as exc:
+            report.update(error=type(exc).__name__+': '+str(exc)[:1024])
+    report.update(candidate_review_complete=False,actual_resource_qualified_pending_zero_exit=False,
+                  candidate_eligible=False,within_deadline=time.monotonic()<deadline)
     save('stop.json',report)
-    raise RuntimeError('WP5 final independent learning/resource admission HELD; no retry')
+    raise RuntimeError('WP5 final independent learning/resource admission STOP; no retry')
 
 
 def wp4_native_grant(seal_commit,seal):

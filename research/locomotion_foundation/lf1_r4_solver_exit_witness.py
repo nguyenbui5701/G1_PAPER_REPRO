@@ -3505,7 +3505,7 @@ def wp4_gradient_reference(np,a,actual=None,*,detached=None,critic_out=None):
         observed_logp=detached['target_logp'].T.reshape(count).astype(np.float64)
         need(np.all(observed_ratio>=0),'WP5 detached ratio domain')
         grad={k:np.zeros_like(v) for k,v in weights.items()}
-        policy=value=logerr=ratioerr=0.;ties=mismatch=0
+        policy=value=logerr=ratioerr=0.;ties=mismatch=relevant_ties=0
         for begin in range(0,count,4096):
             sl=slice(begin,min(begin+4096,count));ad=adv[sl]
             logits,pc=forward('policy',observations['policy'][sl])
@@ -3516,7 +3516,10 @@ def wp4_gradient_reference(np,a,actual=None,*,detached=None,critic_out=None):
             ar=observed_ratio[sl];aa=observed_adv[sl]
             actual_active=((aa>=0)&(ar<np.float32(1.2)))|((aa<0)&(ar>np.float32(.8)))
             ties+=int(np.count_nonzero((ratio==.8)|(ratio==1.2)|(ar==np.float32(.8))|(ar==np.float32(1.2))))
-            mismatch+=int(np.count_nonzero(active!=actual_active))
+            relevant_ties+=int(np.count_nonzero(
+                ((ad>0)&(ratio==1.2))|((ad<0)&(ratio==.8))|
+                ((aa>0)&(ar==np.float32(1.2)))|((aa<0)&(ar==np.float32(.8)))))
+            mismatch+=int(np.count_nonzero((active!=actual_active)&((ad!=0)|(aa!=0))))
             part=reverse(pc,(-ad*ratio*active/count)[:,None]*jac)
             part.update(reverse(vc,((val-vs[sl])*(.5/count))[:,None]))
             for k,v in part.items():grad[k]+=v
@@ -3525,7 +3528,7 @@ def wp4_gradient_reference(np,a,actual=None,*,detached=None,critic_out=None):
             logerr=max(logerr,float(np.max(np.abs(logp-observed_logp[sl]))))
             ratioerr=max(ratioerr,float(np.max(np.abs(ratio-ar))))
         extra=dict(reference_scope='WP5_CONDITIONAL_ON_REPLAY_CHECKED_DETACHED_TARGETS',rows=count,
-                   clip_tie_rows=ties,clip_branch_mismatch_rows=mismatch,
+                   clip_tie_rows=ties,clip_relevant_tie_rows=relevant_ties,clip_branch_mismatch_rows=mismatch,
                    advantage_normalization_max_error=float(np.max(np.abs(adv-observed_adv))),ratio_max_error=ratioerr)
     need(set(grad)==set(weights) and all(g.shape==weights[k].shape and np.isfinite(g).all()
          for k,g in grad.items()),'WP4 gradient reference finite inventory')
@@ -4009,7 +4012,7 @@ def read_wp2_control(record,row,lane,tick,expected_start,model,limits,metadata,*
 
 
 
-def wp5_replay_projection(probes,contract,device):
+def wp5_replay_projection(probes,contract,device,*,learner_probe=None):
     """Conservative two-sample resource screen, never throughput qualification."""
     import re
     need(len(probes)==2 and (contract['pre_update_physical_passes'],contract['stored_identity_passes'],
@@ -4028,11 +4031,19 @@ def wp5_replay_projection(probes,contract,device):
     post=max(r['post_replay_ns'] for r in probes)*batches
     total=pre+post*contract['post_update_physical_passes']
     matched=all(r['device']==device for r in probes)
+    learning=0
+    if learner_probe is not None:
+        need(type(learner_probe['fused_ns']) is list and len(learner_probe['fused_ns'])==2
+             and all(type(x) is int and x>0 for x in learner_probe['fused_ns']),
+             'WP5 full-shape learner timing')
+        learning=2*contract['updates']*max(learner_probe['fused_ns'])
     return dict(replay_pass_projection_ns=replay,storage_projection_ns=storage,
                 post_update_replay_projection_ns=post,full_rollout_measured=False,
                 pre_update_replay_projection_ns=pre,transaction_replay_projection_ns=total,
-                storage_device_matched=matched,
-                replay_deadline_risk=not matched or total>=contract['deadline_seconds']*10**9)
+                storage_device_matched=matched,learner_reference_projection_ns=learning,
+                combined_reference_projection_ns=total+learning,
+                native_overhead_measured=False,
+                replay_deadline_risk=not matched or total+learning>=contract['deadline_seconds']*10**9)
 
 
 def read_wp4_cpu_admission(root,out,source,tree,argv,reports,*,wp5=False):
@@ -4177,9 +4188,22 @@ def read_wp4_cpu_admission(root,out,source,tree,argv,reports,*,wp5=False):
                  and row['retained_sha256']==retained_hashes[i] and type(row['elapsed_ns']) is int
                  and 0<row['elapsed_ns']<=contract['cpu_child_seconds']*10**9
                  and 0<row['packet_bytes']<=a['wp5']['physical_packet_bound'],'WP5 replay probe')
-        projection=wp5_replay_projection(probes,contract,storage['device'])
+        learner_probe=a['wp5']['learner_probe']
+        need(learner_probe['rule']=='WP5_DISTINCT_SYNTHETIC_FINAL_BIAS_V1' and
+             learner_probe['rows']==learner_probe['distinct_observation_rows']==32768 and
+             learner_probe['gradient_elements']==457979 and learner_probe['gradient_leaves']==18 and
+             type(learner_probe['legacy_ns']) is int and learner_probe['legacy_ns']>0 and
+             type(learner_probe['max_gradient_abs_error']) in (int,float) and
+             0<=learner_probe['max_gradient_abs_error']<=contract['learner_acceptance']['gradient_abs'] and
+             learner_probe['forward_parity'] is learner_probe['gradient_proposal_pass'] is True and
+             learner_probe['adam_proposal_pass'] is learner_probe['loss_proposal_pass'] is True and
+             learner_probe['native_backward_calls']==learner_probe['native_optimizer_updates']==0 and
+             learner_probe['resource_qualified'] is learner_probe['runtime_authorized'] is False,
+             'WP5 independent learner probe scope')
+        projection=wp5_replay_projection(probes,contract,storage['device'],learner_probe=learner_probe)
         need(sum(r[k] for r in probes for k in ('parallel_ns','read_ns','recheck_ns','pack_ns','post_replay_ns'))
-             <=monitor['abstract']['last_elapsed']*10**9,'WP5 probe exceeds monitored stage')
+             +learner_probe['legacy_ns']+sum(learner_probe['fused_ns'])
+             <=monitor['abstract']['last_elapsed']*10**9,'WP5 probes exceed monitored stage')
         trace=a['wp5']
         need(trace['fresh_reset_sizes']==[1,32,64] and
              trace['data_schema_sha256']=='59c282488cf461ae8511466e24cc9e14725c742d23661c63c459cf3b3ef653a5'
@@ -4205,7 +4229,7 @@ def read_wp4_cpu_admission(root,out,source,tree,argv,reports,*,wp5=False):
             'WP5 learner abstract ABI')
     return dict(schema='LF1_WP5_CPU_INDEPENDENT_REVIEW_2' if wp5 else 'LF1_WP4_CPU_INDEPENDENT_REVIEW_1',source=source,tree=tree,
         **(dict(projection,
-                storage_snapshot=storage,retained_probe=probes) if wp5 else {}),
+                storage_snapshot=storage,retained_probe=probes,learner_probe=learner_probe) if wp5 else {}),
         plan_sha256=sha(canon(p)),host_test_count=count,abstract_sha256=sha(canon(a)),
         monitor=monitor,cpu_boundaries_verified=True,resource_qualified=False,
         final_static_admission=False,runtime_authorized=False,production_authorized=False,
@@ -4346,7 +4370,7 @@ def read_wp5_stop(slot,plan_sha256):
         training_prefix=training,charged_optimizer_cap=plan['updates'],committed_optimizer_updates=0,
         missing_shards=128-len(shards),incomplete_pairs=missing_pairs,
         pending=pending,issues=sorted(issues),allocated_bytes=allocated,serialized_bytes=serialized,
-        auxiliary_bytes=auxiliary,files=files,directories=directories,
+        auxiliary_bytes=auxiliary,auxiliary_serialized_bytes=auxiliary_serialized,files=files,directories=directories,
         within_limits=all(counts[k]<=ceilings[k] for k in counts) and
             max(shards.values(),default=0)<=plan['shard_bytes'] and
             max(shard_serialized.values(),default=0)<=plan['shard_bytes'] and
@@ -4354,6 +4378,96 @@ def read_wp5_stop(slot,plan_sha256):
             and max(allocated,serialized)<=plan['attempt_bytes'] and v.f_bavail*v.f_frsize>=plan['reserve_bytes'],
         actual_completion_known=False,resource_qualified=False,scientific_acceptance=False,
         runtime_authorized=False,retry_allowed=False,committed=False)
+
+
+def read_wp5_exit(slot,auth,monitor,accounting):
+    """Cold final-exit integrity check after the entire worker group is quiescent.
+
+    The expensive independent arithmetic is executed from durable packets by
+    read_transaction inside the monitored worker. Rebind its exact monitored
+    receipt, journal, update manifests and final typed state here; do not run a
+    third redundant full physical/gradient replay. This remains a held
+    candidate integrity receipt, not a production or scientific acceptance.
+    """
+    import numpy as np
+    from pathlib import Path
+    from . import lf1_p1_transaction as t
+    from .lf1_p1_chain import manifest,read_packet,MANIFEST_CAP
+    from .lf1_p1_state import CAP,read_state
+    from .lf1_p0 import read_journal,replay
+    from .lf1_r4_candidate import wp5_contract
+    from .lf1_r4_diagnostic_binding import canon,sha
+    from .native_qualification import exact_json
+    slot=Path(slot);plan=wp5_contract()
+    need(auth.get('learner_acceptance_sha256')==sha(canon(plan['learner_acceptance']))
+         and auth.get('numerical_approved') is True and auth.get('prospective_resource_only') is True
+         and auth.get('production_authorized') is False,'WP5 final Owner numerical proposal binding')
+    need(accounting['plan_sha256']==auth['plan_sha256'] and accounting['within_limits'] is True
+         and accounting['marker_sha256'] is None and accounting['missing_shards']==0
+         and accounting['incomplete_pairs']==0 and not accounting['pending'] and not accounting['issues']
+         and accounting['recorded_complete_counts']['lane_integrations']==plan['lane_integrations'],
+         'WP5 final physical accounting')
+    need(monitor['resources']['sample_limits_verified'] is True,'WP5 final sampled GPU resource gate')
+    log=t._stop_log_bytes(slot/'monitor'/'worker.log')
+    need(sha(log)==monitor['warnings']['log_sha256'],'WP5 final monitored log identity')
+    prefix='WP5_COLD_REVIEW_RECEIPT '
+    markers=[x[len(prefix):].encode() for x in log.decode().splitlines() if x.startswith(prefix)]
+    need(len(markers)==1,'WP5 final unique monitored cold review receipt')
+    receipt=exact_json(markers[0])
+    need(canon(receipt)==markers[0] and set(receipt)=={'auth','candidate'}
+         and receipt['auth']==auth,'WP5 final worker review authority')
+    record=manifest(slot/'candidate.json',receipt['candidate'],MANIFEST_CAP)
+    need(set(record)=={'header','transaction','collected','candidate','independent_review',
+         'candidate_transitions','candidate_updates','committed','production_authorized','scientific_acceptance'}
+         and all(record[k] is False for k in ('committed','production_authorized','scientific_acceptance'))
+         and record['candidate_transitions']==plan['controls'] and record['candidate_updates']==plan['updates'],
+         'WP5 final candidate scope')
+    header=record['header']
+    need(header['contract']==header['lineage']==auth['plan_sha256'] and header['block']==1,
+         'WP5 final candidate plan')
+    rows=read_journal(slot/'journal.jsonl');status=replay(header,rows)
+    need(status==accounting['training_prefix'] and status['completed_rollouts']==1
+         and status['completed_collection_controls']==status['charged_control_cap']==plan['controls']
+         and status['attempted_updates']==status['completed_updates']==plan['updates']
+         and status['pending']=='collect','WP5 final one-rollout journal')
+    tx=manifest(slot/'optimizer_00'/'manifest.json',record['transaction'],MANIFEST_CAP)
+    need(tx['schema']=='LF1_WP5_SHARDED_OPTIMIZER_1' and tx['rollout']==0
+         and tx['before']==header['initial'] and tx['collected']==record['collected']
+         and tx['candidate']==record['candidate'],'WP5 final transaction identity')
+    final=read_packet(slot/'states'/'boundary_01.leaf',record['candidate'],CAP)
+    read_state(np,final,record['candidate']['sha256'],1)
+    collected=read_packet(slot/'states'/'collected_00.leaf',record['collected'],CAP)
+    read_state(np,collected,record['collected']['sha256'],0)
+    review=record['independent_review'];edge=review['state_edge']
+    need(edge['typed_state_edges_verified'] is True and edge['before']==header['initial']
+         and edge['collected']==record['collected']['sha256'] and edge['after']==record['candidate']['sha256']
+         and review['typed_optimizer_chain_verified'] is True and review['committed'] is False,
+         'WP5 final cold state identity')
+    completed=[x['event'] for x in rows if x['event']['kind']=='sgd_end']
+    updates=review['updates']
+    need(len(completed)==len(updates)==len(tx['updates'])==plan['updates'],
+         'WP5 final update inventory')
+    for i,(event,report,identity) in enumerate(zip(completed,updates,tx['updates'])):
+        need(event['update']==i and event['metrics']==identity['sha256']==report['manifest']
+             and report['edge']['adam_count']==i+1
+             and report['numerical']['existing_numerical_limits_pass'] is True,
+             'WP5 final update identity')
+        actual=manifest(slot/'optimizer_00'/('update_%02d'%i)/'manifest.json',identity,MANIFEST_CAP)
+        need(actual['update']==i,'WP5 final retained manifest')
+        gate=t.wp5_learning_gate(np,report['numerical']['gradient_reference'],
+                                adam=report['adam'],loss=report['loss_reference'])
+        need(gate==report['learner_proposal'] and all(gate[k] is True for k in
+             ('gradient_proposal_pass','adam_proposal_pass','loss_proposal_pass')),
+             'WP5 final learner proposal')
+    need(rows[-1]['event']==dict(kind='rollout_end',rollout=0,after=record['candidate']['sha256']),
+         'WP5 final candidate journal edge')
+    return dict(schema='LF1_WP5_FINAL_EXIT_REVIEW_1',candidate_receipt=receipt['candidate'],
+                journal_sha256=status['journal_sha256'],transaction_sha256=record['transaction']['sha256'],
+                candidate_sha256=record['candidate']['sha256'],candidate_counters_verified=True,
+                monitored_cold_review_bound=True,all_learner_proposals_pass=True,
+                sampled_gpu_limits_verified=True,physical_accounting_verified=True,
+                actual_resource_qualified=False,numerical_approved=True,candidate_eligible=False,
+                committed=False,production_authorized=False,scientific_acceptance=False,retry_allowed=False)
 
 
 def read_wp4_stop(slot,plan_sha256,*,retained=False):
