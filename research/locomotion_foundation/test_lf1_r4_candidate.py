@@ -26,6 +26,13 @@ class R4CandidateTest(unittest.TestCase):
         import json
         self.assertEqual(json.loads(c.wp4_cpu_argv('.', '.', '.', None, '.', 'static',
                          wp5=True,r5_reset=True)[-1]),dict(run_static=True,wp5=True,r5_reset=True))
+        self.assertEqual(json.loads(c.wp4_cpu_argv('.', '.', '.', None, '.', 'static',
+                         wp5=True,r5_fresh=True)[-1]),dict(run_static=True,wp5=True,r5_fresh=True))
+        with self.assertRaisesRegex(ValueError,'fresh CPU argv scope'):
+            c.wp4_cpu_argv('.', '.', '.', None, '.', 'static',wp5=True,r5_reset=True,r5_fresh=True)
+        self.assertNotEqual(c.WP5_R5_FRESH_SEAL,c.WP5_SEAL)
+        self.assertNotEqual(c.WP5_R5_FRESH_GRANT,c.WP5_GRANT)
+        self.assertNotEqual(c._wp5_argv('wp5_native_worker'),c._wp5_argv('wp5_native_worker',r5_fresh=True))
         with self.assertRaisesRegex(ValueError,'held model scope'):
             c.bind_wp2_model(None,None,None,None,research_cap=12,adaptive=True,search_rule=rule)
         with self.assertRaisesRegex(ValueError,'independent batch scope'):
