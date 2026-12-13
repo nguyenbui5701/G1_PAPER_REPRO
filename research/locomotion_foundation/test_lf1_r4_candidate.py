@@ -10,6 +10,35 @@ def model():
         for i in range(29)])
 
 class R4CandidateTest(unittest.TestCase):
+    def test_wp5_one_use_reservation_identity(self):
+        import tempfile
+        from pathlib import Path
+        from unittest.mock import patch
+        from . import lf1_r4_candidate as c, native_qualification as nq
+        from . import lf1_r4_diagnostic_runtime as old, lf1_p1_transaction as t
+        head='a'*40; source='b'*40; seal_commit='c'*40
+        seal=dict(schema='LF1_WP5_CPU_STATIC_SEAL_2',contract=c.wp5_contract(),
+                  source=source,tree='d'*40,plan_sha256='1'*64,numerical_sha256='2'*64,
+                  cpu_identity=dict(sha256='3'*64),cpu_out='cpu',r3_archive='r3',
+                  wp3_pass_archive='wp3',r15_archive='r15',cpu_review=dict(replay_deadline_risk=False))
+        def git(root,*args):
+            return {('rev-parse','HEAD'):head.encode(),
+                    ('symbolic-ref','--short','HEAD'):nq.BRANCH.encode(),
+                    ('status','--porcelain','--untracked-files=no'):b''}[args]
+        with tempfile.TemporaryDirectory() as d, patch.object(nq,'git',side_effect=git), \
+             patch.object(old,'verify_git_edge'), patch.object(c,'wp4_native_seal',return_value=seal), \
+             patch.object(t,'wp5_evidence_parent',return_value=dict(path=d)):
+            def verify():return c.verify_wp5_owner_chain(Path(d),seal,seal_commit,head)
+            with self.assertRaisesRegex(ValueError,'numerical/resource contract HELD'):verify()
+            for key in ('plan_sha256','numerical_sha256'):
+                slot=Path(d)/('lf1_wp5_once_'+seal[key])
+                slot.mkdir()
+                with self.assertRaisesRegex(ValueError,'consumed one-use reservation'):verify()
+                slot.rmdir()
+                slot.symlink_to(Path(d)/'missing')
+                with self.assertRaisesRegex(ValueError,'consumed one-use reservation'):verify()
+                slot.unlink()
+
     def test_projection_force(self):
         q=np.zeros(29,np.float32);a=np.ones_like(q);p=project_c1(np,model(),a,q,q,q,q)
         self.assertTrue(np.all(p['applied'].astype(np.float64)<=10/75))

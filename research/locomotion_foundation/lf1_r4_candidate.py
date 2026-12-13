@@ -2182,14 +2182,15 @@ def wp5_contract():
     auxiliary=128*gib
     resets=(LANES+ROWS)//WP5_SHARD
     return dict(scope='WP5_FRESH_M1_ONE_ROLLOUT',lanes=LANES,unroll=UNROLL,shard_lanes=WP5_SHARD,
-        controls=ROWS,policy_draws=UNROLL,updates=UPDATES,control_batches=calls,reader_workers=8,
+        controls=ROWS,policy_draws=UNROLL,updates=UPDATES,control_batches=calls,reader_workers=16,
         max_reset_batches=resets,max_reset_lanes=LANES+ROWS,max_lane_forwards=11*ROWS+LANES+ROWS,
         max_solver_attempts=12*(11*ROWS+LANES+ROWS),max_positive_trials=72*(11*ROWS+LANES+ROWS),
         lane_integrations=10*ROWS,packet_cap=PACKET_CAP,journal_bytes=4096*(42*calls+2*resets),
         storage='/data/nguyenbui/iarl',shard_bytes=8*gib,physical_bytes=physical,
         auxiliary_bytes=auxiliary,stop_bytes=ceilings['log_bytes'],attempt_bytes=physical+auxiliary,
         reserve_bytes=128*gib,gpu_bytes=ceilings['gpu_total_mib']*1048576,
-        deadline_seconds=ceilings['rollout_deadline_seconds'],gpu_used_mib_exclusive=ceilings['gpu_used_mib_exclusive'],
+        # WP5-only Owner allowance: 3600 s target + at most 500 s.
+        deadline_seconds=4100,gpu_used_mib_exclusive=ceilings['gpu_used_mib_exclusive'],
         sample_interval_seconds=ceilings['sample_interval_seconds'],cpu_child_seconds=3600,cpu_log_bytes=16777216,
         strict_physical_excess=0,forbidden_contacts=0,solver_cap=12,control_dt=.02,sim_dt=.002,
         # Independent preaccept, three byte rechecks, independent cold replay.
@@ -4258,8 +4259,14 @@ def verify_wp5_owner_chain(root,seal,seal_commit,head):
     contract=seal['contract']
     parent=wp5_evidence_parent(attempt_bytes=contract['attempt_bytes'],reserve_bytes=contract['reserve_bytes'])
     from pathlib import Path
-    slot=Path(parent['path'])/('lf1_wp5_once_'+seal['numerical_sha256'])
-    need(not slot.exists() and not slot.is_symlink(),'WP5 consumed one-use reservation')
+    # The plan digest binds the existing collector, journals and cold STOP.
+    # A previous numerical-digest reservation must not be revived either.
+    need(nq.is_sha(seal['plan_sha256'],64) and nq.is_sha(seal['numerical_sha256'],64),
+         'WP5 reservation digest')
+    slot=Path(parent['path'])/('lf1_wp5_once_'+seal['plan_sha256'])
+    legacy_slot=Path(parent['path'])/('lf1_wp5_once_'+seal['numerical_sha256'])
+    need(all(not q.exists() and not q.is_symlink() for q in (slot,legacy_slot)),
+         'WP5 consumed one-use reservation')
     need(seal['contract']['resource_qualified'] and seal['contract']['numerical_approved'],
          'WP5 numerical/resource contract HELD')
     raise RuntimeError('WP5 actual runtime HELD')

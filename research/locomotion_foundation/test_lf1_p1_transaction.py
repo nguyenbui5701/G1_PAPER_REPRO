@@ -179,7 +179,20 @@ class LF1TransactionTest(unittest.TestCase):
         from .lf1_r4_solver_exit_witness import read_wp2_operations
         plan=wp5_contract()
         self.assertEqual((plan['control_batches'],plan['max_reset_batches']),(4096,4224))
-        self.assertFalse(plan['runtime_authorized'])
+        self.assertEqual((plan['lanes'],plan['unroll'],plan['updates'],plan['reader_workers'],plan['deadline_seconds']),
+                         (8192,32,40,16,4100))
+        self.assertFalse(plan['numerical_approved'] or plan['resource_qualified'] or plan['runtime_authorized'])
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        r=t.WP5Rollout.__new__(t.WP5Rollout)
+        r.parts=[(SimpleNamespace(external=True),None,None)]
+        with patch('time.monotonic',return_value=5000.):
+            with self.assertRaises(ValueError):r.check_deadline()
+            for deadline in (float('nan'),float('inf'),True,4999.,5000.):
+                r.deadline=deadline
+                with self.assertRaises(ValueError):r.check_deadline()
+            r.deadline=5000.001
+            r.check_deadline()
         with tempfile.TemporaryDirectory() as d:
             p=Path(d)
             argv=wp4_cpu_argv(p,p,p,None,p,'static',wp5=True)
@@ -1190,8 +1203,26 @@ class LF1TransactionTest(unittest.TestCase):
                   deadline_seconds=deadline,interval_seconds=.05,log_cap=cap)
 
     def test_monitored_child_actual_stdout_stderr_and_no_retry(self):
-        import tempfile,json
+        import tempfile,json,time
         from pathlib import Path
+        from unittest.mock import patch
+        real_clock=time.monotonic
+        read=t._stop_log_bytes
+        expired=[False]
+        def late_read(path):
+            raw=read(path)
+            expired[0]=True
+            return raw
+        with tempfile.TemporaryDirectory() as d:
+            out=Path(d)
+            with patch.object(t,'_stop_log_bytes',side_effect=late_read), \
+                 patch('time.monotonic',side_effect=lambda:real_clock()+(20. if expired[0] else 0.)):
+                r=self.run_child_fixture(out,"print('completed',flush=True)")
+            self.assertEqual(r['status'],'STOP')
+            self.assertEqual(r['worker_rc'],0)
+            self.assertIs(r['group_quiescent'],True)
+            self.assertIn('final evidence exceeded deadline',r['error'])
+            self.assertEqual(json.loads((out/'child_result.json').read_bytes()),r)
         with tempfile.TemporaryDirectory() as d:
             out=Path(d)
             r=self.run_child_fixture(out,"import sys; print('stdout',flush=True); print('stderr',file=sys.stderr,flush=True)")

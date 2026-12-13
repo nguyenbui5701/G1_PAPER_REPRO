@@ -263,6 +263,7 @@ def _candidate_rollout(jax,jp,np,optax,stats,losses,network,state,audited,
         if wp5 is not None:wp5.check_resources(auxiliary_only=True)
         # Charge the update attempt before backward, even if Adam never runs.
         journal.append(dict(kind='sgd_begin',rollout=local_rollout,update=i))
+        if wp5 is not None:wp5.check_deadline()
         (loss,(metrics,witness)),grad=grad_fn(params,normalizer,mb,key)
         jax.block_until_ready((loss,metrics,witness,grad))
         check_witness(np,witness,lanes=BATCH,unroll=UNROLL)
@@ -276,6 +277,7 @@ def _candidate_rollout(jax,jp,np,optax,stats,losses,network,state,audited,
         if wp5 is not None:wp5.check_resources(auxiliary_only=True)
         # Separate durable Adam invocation witness; no retry on STOP.
         adam_begin=write_packet(directory_name/'adam_begin.json',canonical(dict(update=i,gradient=g['sha256'])),MANIFEST_CAP)
+        if wp5 is not None:wp5.check_deadline()
         p2,o2,u=apply(params,os,grad)
         jax.block_until_ready((p2,o2,u))
         after=pack(jax,np,dict(params=p2,optimizer=o2))
@@ -291,6 +293,7 @@ def _candidate_rollout(jax,jp,np,optax,stats,losses,network,state,audited,
             witness=w,gradient=g,adam_begin=adam_begin,updates=update,after=post,metrics=metric)),MANIFEST_CAP)
         journal.append(dict(kind='sgd_end',rollout=local_rollout,update=i,metrics=receipt['sha256']))
         receipts.append(receipt);params,os,previous=p2,o2,after
+        if wp5 is not None:wp5.check_deadline()
     candidate=dict(collected,params=params,optimizer=os,normalizer=normalizer,
                    sgd_key=jp.asarray(final),env_steps=state['env_steps']+ROWS,
                    optimizer_updates=state['optimizer_updates']+UPDATES,rollouts=r+1)
@@ -425,11 +428,13 @@ def read_transaction(jax,np,root,local_rollout,header,journal,receipt,chain_rece
          {'update_%02d'%i for i in range(UPDATES)},'optimizer rollout inventory')
     previous=first;reports=[]
     for i,row in enumerate(rows):
+        if wp5 is not None:wp5.check_deadline()
         previous,rep=read_update_edge(np,work/('update_%02d'%i),tx['updates'][i],
             previous=previous,normalizer=normalizer,expected_row=row,event=updates[i],
             global_update=r*UPDATES+i+1,behavior=behavior,gae=gae,limits=limits)
         reports.append(rep)
     exact(dict(fg['params'],**fg['optimizer']),flat(np,previous),'final optimizer state')
+    if wp5 is not None:wp5.check_deadline()
     return dict(state_edge=edge,normalizer=norm,updates=reports,
                 reset_counts=[x['reset_count'] for x in report['physical']],
                 typed_optimizer_chain_verified=True,
@@ -1642,6 +1647,7 @@ class WP5Rollout:
         ticks=[]
         for tick in range(UNROLL):
             self.current=(None,tick)
+            self.check_deadline()
             source=key
             key,draw=jax.random.split(key)
             action,extra=policy(jax.device_put(carry['state'].obs),draw)
@@ -1683,8 +1689,10 @@ class WP5Rollout:
 
     def check_deadline(self):
         if self.parts[0][0].external:
-            import time
-            need(time.monotonic()<self.deadline,'WP5 rollout deadline STOP')
+            import time,math
+            deadline=getattr(self,'deadline',None)
+            need(type(deadline) in (int,float) and math.isfinite(deadline) and
+                 time.monotonic()<deadline,'WP5 rollout deadline STOP')
 
     def check_resources(self,*,auxiliary_only=False):
         """Keep room for STOP. Shards are immutable during optimizer work."""
@@ -1732,6 +1740,7 @@ class WP5Rollout:
                  'WP5 live carry width')
         anchors=[];hashes=[]
         for i,(sink,_,_) in enumerate(self.parts):
+            self.check_deadline()
             need(not sink.failed and sink.pending is None,'WP5 boundary capture')
             raw=read_wp5_packet(sink.out/name,sink.receipts[name],sink.cap)
             if carry is not None:
@@ -1742,6 +1751,7 @@ class WP5Rollout:
             need(all(x.ndim and len(x)==self.size for x in leaves.values()),'WP5 persisted carry width')
             anchors.append(anchor_from_state(dict(environment=leaves)))
             hashes.append(np.frombuffer(hashlib.sha256(raw).digest(),dtype=np.uint8))
+        self.check_deadline()
         a={k[2:-2]:v for k,v in self._join(anchors,0).items()}
         return dict(lf0_assignment={k:a[k] for k in ('kind','slot','tick')},
                     episodes=a['episode'],command=a['command'],shard_sha256=np.stack(hashes),
@@ -1832,6 +1842,7 @@ class WP5Rollout:
         need(self.phase=='collected' and 0<=tick<UNROLL,'WP5 complete physical collection required')
         self.check_deadline()
         for i,(sink,_,_) in enumerate(self.parts):
+            self.check_deadline()
             sl=slice(i*self.size,(i+1)*self.size)
             need(not sink.failed and sink.pending is None,'WP5 failed physical capture')
             receipts=sink.receipts
@@ -1866,6 +1877,7 @@ class WP5Rollout:
                 exact({k:pre["['state']"+name]},{k:expected[".observation["+repr(k)+"]"]},'WP5 pre obs')
             if tick==UNROLL-1:expected[".next_observation['privileged_state']"]=gae['last_obs'][sl]
             exact(expected,{k:row[k] for k in expected},'WP5 physical learner binding')
+        self.check_deadline()
 
 
 def production_evidence_floor(free_bytes):
@@ -2465,6 +2477,9 @@ def _run_monitored_child(out,argv,*,cwd,environ,sample,deadline_seconds,
             if path.exists():
                 raw=_stop_log_bytes(path)
                 logs[name]=dict(bytes=len(raw),sha256=sha(raw))
+        # Zero exit is insufficient if final log/reap/hash exceeded deadline.
+        if error is None and time.monotonic()>=deadline:
+            error='child watchdog: final evidence exceeded deadline'
         report=dict(schema='LF1_HELD_CHILD_RESULT_2',status='STOP' if error else 'CHILD_EXIT_ZERO',
                     worker_rc=rc,error=error,samples=samples,artifacts=logs,
                     group_quiescent=group_quiescent,cleanup_error=cleanup_error,
