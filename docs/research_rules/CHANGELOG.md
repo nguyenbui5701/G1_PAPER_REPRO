@@ -2268,3 +2268,8 @@ Extended the existing WP5 projection and CPU supervisor with sparse reset scatte
 
 IARL v2.4.5 active. Parent 2c6f08fd09a85d16974fae5c2d9c206d58752a5a. Engineering GO. Replay deadline HOLD. ZERO FIT, ZERO PPO SGD, LF1 production NO_GO. No seal, grant, native command or retry.
 Consolidated WP5 live physical evidence review, ordered shared-buffer CPU replay, exact viability checks and held single-rollout journal integration. Added optimizer STOP accounting and end-to-end packet I/O risk screening to the existing CPU path. Source and focused checks only. No new Python file, marker, solver, reward, tolerance or resource limit change.
+
+### WP5 vectorized independent physical reference and compact same-solve evidence — 2026-12-13 ICT
+
+IARL v2.4.5 active. Parent a0f23f645f43cafc848b66bb439c61e1b0c2f069. Engineering GO, throughput HOLD. No lab release, native grant, seal or retry. ZERO FIT, ZERO PPO SGD, LF1 production NO_GO.
+Updated lf1_r4_solver_exit_witness.py, lf1_p1_chain.py and the two existing test modules. Preserved raw and LF1WP5Z1 reads. LF1WP5D1 shares only identical payload bytes while preserving the original header, logical digest, type, path, shape and lane order. No new source file, producer physics, tolerance, reward, stochastic action, optimizer or authority change.

@@ -295,7 +295,6 @@ def read_one_step_viability(model,requested,applied,q,v,acceleration,packet,*,re
         for k in fields:
             x=packet[k];need(isinstance(x,np.ndarray) and x.shape==(29,) and x.dtype==np.float64
                              and np.isfinite(x).all(),'WP3 reader envelope field')
-    else:packet={k:np.empty(29,np.float64) for k in fields}
     dt=float(np.float32(model['timestep']));need(dt==float(np.float32(.002)),'WP3 reader timestep')
     # All finite IEEE inputs are dyadic. The largest denominator is a
     # common multiple, so integer cross-products retain exact comparisons.
@@ -303,19 +302,19 @@ def read_one_step_viability(model,requested,applied,q,v,acceleration,packet,*,re
         pairs=[float(x).as_integer_ratio() for x in values]
         scale=max(d for _,d in pairs)
         return [scale]+[n*(scale//d) for n,d in pairs]
+    x=q.astype(np.float64);y=v.astype(np.float64)
+    def outward(a,b,direction):
+        return np.nextafter(a+np.nextafter(dt*b,direction),direction)
+    vl=outward(y,acceleration,-np.inf);vh=outward(y,acceleration,np.inf)
+    ql=outward(x,vl,-np.inf);qh=outward(x,vh,np.inf)
+    cl,ch,cvl,cvh=(a.astype(dtype).astype(np.float64) for a in (ql,qh,vl,vh))
+    expected=(ql,qh,vl,vh,cl,ch,cvl,cvh,np.minimum(np.minimum(x,ql),cl),np.maximum(np.maximum(x,qh),ch))
+    need(np.isfinite(expected).all(),'WP3 reader finite enclosure')
+    if supplied:
+        need(all(np.array_equal(packet[k],z) for k,z in zip(fields,expected)),'WP3 independent Euler enclosure')
+    else:packet=dict(zip(fields,expected))
     for i in range(29):
-        x,y,z=map(float,(q[i],v[i],acceleration[i]))
-        vl=math.nextafter(y+math.nextafter(dt*z,-math.inf),-math.inf)
-        vh=math.nextafter(y+math.nextafter(dt*z,math.inf),math.inf)
-        ql=math.nextafter(x+math.nextafter(dt*vl,-math.inf),-math.inf)
-        qh=math.nextafter(x+math.nextafter(dt*vh,math.inf),math.inf)
-        cl,ch,cvl,cvh=map(lambda z:float(dtype(z)),(ql,qh,vl,vh))
-        expected=(ql,qh,vl,vh,cl,ch,cvl,cvh,min(x,ql,cl),max(x,qh,ch))
-        need(all(math.isfinite(t) for t in expected),'WP3 reader finite enclosure')
-        if supplied:need(tuple(float(packet[k][i]) for k in fields)==expected,'WP3 independent Euler enclosure')
-        else:
-            for k,value in zip(fields,expected):packet[k][i]=value
-        d,X,Y,Z,H,V0,V1,Q0,Q1=scaled(x,y,z,dt,vl,vh,ql,qh)
+        d,X,Y,Z,H,V0,V1,Q0,Q1=scaled(x[i],y[i],acceleration[i],dt,vl[i],vh[i],ql[i],qh[i])
         ev=Y*d+H*Z
         eq=X*d*d+H*ev
         need(V0*d<=ev<=V1*d and Q0*d*d<=eq<=Q1*d*d,'WP3 exact rational Euler enclosure')
@@ -331,32 +330,39 @@ def read_one_step_viability(model,requested,applied,q,v,acceleration,packet,*,re
     else:feasible=True
     # Independently check the evaluated target itself, not just the proposal:
     # exact rational arithmetic on device-typed gains/limits and hull edges.
-    for i,row in enumerate(model['rows']):
-        gain=float(np.float32(row['gain'][0]))
-        low,high=map(lambda x:float(np.float32(x)),row['joint_force_range'])
-        if row['actuator_force_limited']:
-            alo,ahi=map(lambda x:float(np.float32(x)),row['actuator_force_range'])
-            low,high=max(low,alo),min(high,ahi)
+    rows=model['rows']
+    for i,row in enumerate(rows):
         k=float(row['gain'][0])
         need((row['joint'],row['actuator'],row['qpos'],row['dof'])==(i+1,i,i+7,i+6)
              # MuJoCo actuator_gear is a six-component vector.
              and tuple(row['gear'])==(1.,)+(0.,)*5 and k>0
              and tuple(row['gain'])==(k,)+(0.,)*9 and tuple(row['bias'])==(0.,-k)+(0.,)*8
              and type(row['actuator_force_limited']) is bool,'WP3 reader transmission')
-        jlo,jhi=map(lambda x:float(np.float32(x)),row['joint_range'])
-        clo,chi=map(lambda x:float(np.float32(x)),row['control_range'])
-        neutral=float(np.float32(model['neutral'][7+i]))
-        slo,shi=max(jlo,clo,neutral-.5),min(jhi,chi,neutral+.5)
-        x,y=float(packet['reach_lo'][i]),float(packet['reach_hi'][i])
-        mag=float(gain)*(max(abs(slo),abs(shi))+max(abs(x),abs(y)))
-        need(math.isfinite(mag) and mag<float(np.finfo(np.float32).max)/4,'WP3 reader force arithmetic')
-        unit=math.ldexp(1.,-24)
-        delta=math.nextafter((4*unit/(1-4*unit))*float(gain)*
-                    (max(abs(slo),abs(shi))+max(abs(x),abs(y)))+4*math.ldexp(1.,-126),math.inf)
-        if supplied:need(delta==float(p['force_rounding_bound'][i]),'WP3 independent force guard')
-        d,U,G,K,L,R,A,B=scaled(applied[i],delta,gain,low,high,x,y)
-        feasible=(feasible and jlo<=x<=y<=jhi and slo<=float(applied[i])<=shi and
-                  (L+G)*d<=K*(U-B) and K*(U-A)<=(R-G)*d)
+    def bounds(name):
+        b=np.asarray([r[name] for r in rows],np.float32).astype(np.float64)
+        need(b.shape==(29,2) and np.isfinite(b).all(),'WP3 device force bounds')
+        return b.T
+    gain=np.asarray([r['gain'][0] for r in rows],np.float32).astype(np.float64)
+    limited=np.asarray([r['actuator_force_limited'] for r in rows])
+    low,high=bounds('joint_force_range')
+    alo,ahi=bounds('actuator_force_range')
+    low=np.where(limited,np.maximum(low,alo),low)
+    high=np.where(limited,np.minimum(high,ahi),high)
+    jlo,jhi=bounds('joint_range');clo,chi=bounds('control_range')
+    neutral=np.asarray(model['neutral'][7:],np.float32).astype(np.float64)
+    slo=np.maximum(np.maximum(jlo,clo),neutral-.5)
+    shi=np.minimum(np.minimum(jhi,chi),neutral+.5)
+    x,y=packet['reach_lo'],packet['reach_hi']
+    span=np.maximum(np.abs(slo),np.abs(shi))+np.maximum(np.abs(x),np.abs(y))
+    mag=gain*span
+    need(np.all(np.isfinite(mag)&(mag<float(np.finfo(np.float32).max)/4)),'WP3 reader force arithmetic')
+    unit=math.ldexp(1.,-24)
+    delta=np.nextafter((4*unit/(1-4*unit))*gain*span+4*math.ldexp(1.,-126),np.inf)
+    if supplied:need(np.array_equal(delta,p['force_rounding_bound']),'WP3 independent force guard')
+    feasible=feasible and np.all((jlo<=x)&(x<=y)&(y<=jhi)&(slo<=applied)&(applied<=shi))
+    for values in zip(applied,delta,gain,low,high,x,y):
+        d,U,G,K,L,R,A,B=scaled(*values)
+        feasible=feasible and (L+G)*d<=K*(U-B) and K*(U-A)<=(R-G)*d
     feasible=bool(feasible)
     if supplied:need(packet['applied_in_conditional_interval'] is feasible,'WP3 reader feasibility disposition')
     observed=None
@@ -448,30 +454,39 @@ def reference_target_step(model,mass,trace,witness,metadata,*,research_carry='M1
         runtime_authorized=False,scientific_acceptance=False)
 
 
-def reference_objective_delta(p, start, trial):
+def reference_objective_delta(p, start, trial,*,batch=False):
     """Offline FP64 factored objective change on the actual rounded step.
 
     Separate arithmetic from reference_eval's total objective, not a runtime
     gate or a change to the historical independent Newton solver.
     """
     a=np.asarray(start,dtype=np.float64);b=np.asarray(trial,dtype=np.float64)
-    need(a.shape==b.shape==(35,) and np.isfinite(a).all() and np.isfinite(b).all(),
+    need(type(batch) is bool and a.shape==(35,) and
+         (b.ndim==2 and 1<=len(b)<=6 and b.shape[1]==35 if batch else b.shape==(35,))
+         and np.isfinite(a).all() and np.isfinite(b).all(),
          'reference delta acceleration')
     v=b-a
     m,j,d,fl,fr,bi=(p[k] for k in ('m','j','d','fl','fr','bilateral'))
-    x=j@a-p['aref'];dx=j@v;y=x+dx
+    def apply(matrix):
+        return (matrix@v[...,None])[...,0] if batch else matrix@v
+    x=j@a-p['aref'];dx=apply(j);y=x+dx
     c0=np.where(bi,x,np.minimum(x,0.));c1=np.where(bi,y,np.minimum(y,0.))
     cd=np.where(bi|((x<0)&(y<0)),dx,c1-c0)
     penalty=.5*d*cd*(c1+c0)
-    th=fl[fr]/d[fr];u0=np.abs(x[fr]);u1=np.abs(y[fr])
+    th=fl[fr]/d[fr];u0=np.abs(x[fr]);u1=np.abs(y[...,fr])
     c0=np.minimum(u0,th);c1=np.minimum(u1,th)
     friction_delta=.5*d[fr]*(c1-c0)*(c1+c0)+fl[fr]*(np.maximum(u1-th,0)-np.maximum(u0-th,0))
     # Inside one Huber region, use dx directly: x+dx may round back to x.
-    xf,yf,df=x[fr],y[fr],dx[fr]
+    xf,yf,df=x[fr],y[...,fr],dx[...,fr]
     quadratic=(u0<=th)&(u1<=th)
     saturated=(u0>=th)&(u1>=th)&(np.sign(xf)==np.sign(yf))
-    penalty[fr]=np.where(quadratic,.5*d[fr]*df*(xf+yf),
+    penalty[...,fr]=np.where(quadratic,.5*d[fr]*df*(xf+yf),
                          np.where(saturated,fl[fr]*np.sign(xf)*df,friction_delta))
+    if batch:
+        dot=lambda x,y: (x[:,None,:]@y[...,None]).reshape(len(v))
+        delta=dot(v,m@a-p['fs'])+dot(.5*v,apply(m))+np.sum(penalty,axis=-1,dtype=np.float64)
+        need(np.isfinite(delta).all(),'reference delta arithmetic')
+        return delta
     delta=float(v@(m@a-p['fs'])+.5*v@(m@v)+np.sum(penalty,dtype=np.float64))
     need(np.isfinite(delta),'reference delta arithmetic')
     return delta
@@ -690,7 +705,7 @@ def read_iteration_trace(history,w,mass,trace,metadata):
                 scientific_acceptance=False,runtime_authorized=False)
 
 
-def read_wp2_search(p,start,gradient,direction,result,receipt,*,research_wide=False,adaptive=False):
+def read_wp2_search(p,start,gradient,direction,result,receipt,*,research_wide=False,adaptive=False,vectorized=False,gradient_out=None):
     """Independent host replay of recorded rounded trials, not runtime admission.
     Invalid arithmetic cannot qualify; historical R3 receipt schema stays separate.
     Wide receipts require an explicit research-only opt-in.
@@ -714,6 +729,7 @@ def read_wp2_search(p,start,gradient,direction,result,receipt,*,research_wide=Fa
     need((status==1 and n>0) or (status==2 and n==0) or (status==3 and n==6),'WP2 exit prefix')
     direction_slope=float(g.astype(np.float64)@v.astype(np.float64))
     direction_agreement=bool((direction_slope>=0)==(status==2))
+    changes=reference_objective_delta(p,a,trials[:n],batch=True) if vectorized and n>1 else None
     comparisons=[]
     for i in range(n):
         alpha,delta,slope=points[i];trial=trials[i]
@@ -722,7 +738,7 @@ def read_wp2_search(p,start,gradient,direction,result,receipt,*,research_wide=Fa
             # Reconstruct the recorded schedule and independent oracle
             # schedule from the preceding evaluated point.
             prev=trials[4]
-            oracle_delta=reference_objective_delta(p,a,prev)
+            oracle_delta=float(changes[4]) if changes is not None else reference_objective_delta(p,a,prev)
             oracle_slope=float(g.astype(np.float64)@(prev.astype(np.float64)-a.astype(np.float64)))
             choices=[]
             for change,prior_slope in ((float(points[4,1]),float(points[4,2])),(oracle_delta,oracle_slope)):
@@ -741,19 +757,20 @@ def read_wp2_search(p,start,gradient,direction,result,receipt,*,research_wide=Fa
         need(bool(moved[i])==actual_moved,'WP2 displacement flag')
         recorded=actual_moved and slope<0 and delta<0 and delta<=1e-4*slope
         need(recorded==(status==1 and i==n-1),'WP2 accepted prefix')
-        oracle=reference_objective_delta(p,a,trial)
+        oracle=float(changes[i]) if changes is not None else reference_objective_delta(p,a,trial)
         oracle_slope=float(g.astype(np.float64)@displacement)
         accepted=actual_moved and oracle_slope<0 and oracle<0 and oracle<=1e-4*oracle_slope
         comparisons.append(dict(rounded_trial_match=bool(np.array_equal(expected,trial)),
             decision_match=bool(recorded==accepted),delta_error=float(delta-oracle),slope_error=float(slope-oracle_slope)))
     need(b.tobytes()==(trials[n-1] if status==1 else a).tobytes(),'WP2 result binding')
     residual=reference_eval(p,b)['gradient']
+    if gradient_out is not None:gradient_out.append(residual)
     return dict(measurement_valid=True,decision_agreement=direction_agreement and all(x['decision_match'] and x['rounded_trial_match'] for x in comparisons),
         comparisons=comparisons,force_residual_max=float(np.max(np.abs(residual))),
         scientific_acceptance=False,runtime_authorized=False)
 
 
-def read_wp2_solve(raw,mass,trace,*,research_cap=3,research_wide=False,adaptive=False):
+def read_wp2_solve(raw,mass,trace,*,research_cap=3,research_wide=False,adaptive=False,vectorized=False):
     """Read candidate attempts and accepted Newton updates separately.
 
     Reuse common exit/FP64 reference checks; never apply historical R3
@@ -809,18 +826,25 @@ def read_wp2_solve(raw,mass,trace,*,research_cap=3,research_wide=False,adaptive=
     need(term==expected and (term!=2 or n==research_cap),'WP2 final termination')
     equal=lambda x,y:x.tobytes()==y.tobytes()
     a,g=ex['initial_qacc'],ex['initial_grad'];reports=[]
+    if vectorized:
+        need(adaptive,'WP5 vectorized solve scope')
+        vectors=h['result'][:attempts,:,None]
+        ma=(p['m']@vectors)[...,0]
+        jaref=(p['j']@vectors)[...,0]-p['aref']
     for i in range(attempts):
         need(equal(a,h['start'][i]) and equal(g,h['grad'][i]),'WP2 solve continuity')
         metric=float(h['scaled_gradient'][i]);need(metric>=tol,'WP2 unreachable attempt')
         receipt={k:np.asarray(h[k][i]) for k in ('status','count','points','representable','trials')}
         b=h['result'][i]
-        report=read_wp2_search(p,a,g,h['direction'][i],b,receipt,research_wide=research_wide,adaptive=adaptive)
+        gradients=[]
+        report=read_wp2_search(p,a,g,h['direction'][i],b,receipt,research_wide=research_wide,
+                               adaptive=adaptive,vectorized=vectorized,gradient_out=gradients)
         v=b.astype(np.float64)
         peak=lambda x:float(np.max(np.abs(x)))
         report.update(pre_gradient_metric_error=abs(metric-float(np.linalg.norm(g.astype(np.float64)))/scale),
-            post_Ma_residual=peak(h['post_Ma'][i]-p['m']@v),
-            post_Jaref_residual=peak(h['post_Jaref'][i]-(p['j']@v-p['aref'])),
-            post_gradient_residual=peak(h['post_grad'][i]-reference_eval(p,b)['gradient']))
+            post_Ma_residual=peak(h['post_Ma'][i]-(ma[i] if vectorized else p['m']@v)),
+            post_Jaref_residual=peak(h['post_Jaref'][i]-(jaref[i] if vectorized else p['j']@v-p['aref'])),
+            post_gradient_residual=peak(h['post_grad'][i]-gradients[0]))
         if statuses[i]!=1:
             need(equal(a,b) and equal(g,h['post_grad'][i]) and metric==final_gradient,'WP2 rejected update changed state')
         a,g=b,h['post_grad'][i];reports.append(report)
@@ -860,14 +884,18 @@ def read_wp2_physical(p,contact,q,v,t,model,limits,layout):
     raw=Path(qr.__file__).read_bytes()
     need(hashlib.sha1(b'blob '+str(len(raw)).encode()+b'\0'+raw).hexdigest()==
          '6c34d53d853b93fc3f7df59cd9cb7b59e162d901','WP2 independent reader source')
+    batch=q.ndim==2
+    prefix=q.shape[:1] if batch else ()
+    need((not batch or 1<=len(q)<=WP5_SHARD) and q.shape==prefix+(36,)
+         and v.shape==prefix+(35,),'WP5 physical sample width')
     def same(a,b):
         return isinstance(a,np.ndarray) and isinstance(b,np.ndarray) and a.dtype==b.dtype and a.shape==b.shape and a.tobytes()==b.tobytes()
     def f(x,shape):
-        need(isinstance(x,np.ndarray) and x.shape==shape and x.dtype in (np.float32,np.float64)
+        need(isinstance(x,np.ndarray) and x.shape==prefix+shape and x.dtype in (np.float32,np.float64)
              and np.isfinite(x).all(),'WP2 typed physical array')
         return x
-    for key,value in (('qpos',q[7:]),('qvel',v[6:]),('ctrl',t['ctrl']),
-                      ('actuator_force',t['actuator_force']),('joint_applied_force',t['qfrc_actuator'][6:]),
+    for key,value in (('qpos',q[...,7:]),('qvel',v[...,6:]),('ctrl',t['ctrl']),
+                      ('actuator_force',t['actuator_force']),('joint_applied_force',t['qfrc_actuator'][...,6:]),
                       ('contact_geom',contact['geom']),('contact_dist',contact['dist']),
                       ('contact_margin',contact['margin'])):
         need(same(p[key],value),'WP2 physical sample identity '+key)
@@ -877,7 +905,7 @@ def read_wp2_physical(p,contact,q,v,t,model,limits,layout):
     for k,lk in (('efc_type','types'),('efc_address','address'),('dim','dim')):
         x=contact[k]
         need(isinstance(x,np.ndarray) and x.dtype.kind in 'iu' and
-             np.array_equal(x,np.asarray(layout[lk])),'WP2 contact layout '+k)
+             np.array_equal(x,np.broadcast_to(layout[lk],prefix+(len(layout[lk]),))),'WP2 contact layout '+k)
     j=f(t['efc_J'],(96,35));aref=f(t['efc_aref'],(96,))
     acc=f(t['qacc'],(35,));vel=f(v,(35,))
     cj=f(contact['pyramid_J'],(14,4,35));ca=f(contact['pyramid_aref'],(14,4))
@@ -889,29 +917,32 @@ def read_wp2_physical(p,contact,q,v,t,model,limits,layout):
         n=1 if d==1 else 2*(d-1)
         need(0<=a and a+n<=96 and not used.intersection(range(a,a+n)),'WP2 contact row overlap')
         used.update(range(a,a+n))
-        need(np.all(t['efc_type'][a:a+n]==(5 if d==1 else 6)),'WP2 row type')
+        need(np.all(t['efc_type'][...,a:a+n]==(5 if d==1 else 6)),'WP2 row type')
         if d==3:
-            need(same(cj[i],j[a:a+4]) and same(ca[i],aref[a:a+4]),'WP2 contact J/aref transport')
+            need(same(cj[...,i,:,:],j[...,a:a+4,:]) and same(ca[...,i,:],aref[...,a:a+4]),'WP2 contact J/aref transport')
         else:
-            need(not np.any(cj[i]) and not np.any(ca[i]) and not np.any(rr[i]) and not np.any(rv[i]),
+            need(not np.any(cj[...,i,:,:]) and not np.any(ca[...,i,:]) and not np.any(rr[...,i,:]) and not np.any(rv[...,i,:]),
                  'WP2 unused pyramid row')
-    need(used==set(np.flatnonzero(np.isin(t['efc_type'],(5,6)))),'WP2 contact row coverage')
+    need(used==set(np.flatnonzero(np.isin(layout['types'],(5,6)))),'WP2 contact row coverage')
     # Independent FP64 dot reference and the actual arithmetic precision's
     # roundoff bound (not a new physical/numerical acceptance tolerance).
     def dot(x,offset,observed):
         dt=np.result_type(cj.dtype,x.dtype,offset.dtype)
         need(observed.dtype==dt,'WP2 contact dot dtype')
         a=cj.astype(np.float64);b=x.astype(np.float64);o=offset.astype(np.float64)
-        expected=a@b-o
+        if batch:b=b[:,None,:,None]
+        def product(m,v):
+            return (m@v)[...,0] if batch else m@v
+        expected=product(a,b)-o
         eps=max(np.finfo(np.result_type(cj.dtype,x.dtype)).eps,np.finfo(dt).eps)
-        bound=(np.abs(a)@np.abs(b)+np.abs(o))*(2*(35+2)*eps)
+        bound=(product(np.abs(a),np.abs(b))+np.abs(o))*(2*(35+2)*eps)
         error=np.abs(expected-observed.astype(np.float64))
         need(np.all(error<=bound),'WP2 contact dot arithmetic')
-        return float(error.max())
+        return error.max(axis=(-2,-1))
     residual_error=dot(acc,ca,rr)
-    velocity_error=dot(vel,np.zeros((14,4),dtype=np.result_type(cj.dtype,vel.dtype)),rv)
-    mean_error=np.abs(rv.astype(np.float64).mean(axis=1)-mean.astype(np.float64))
-    need(mean.dtype==rv.dtype and np.all(mean_error<=np.sum(np.abs(rv.astype(np.float64)),axis=1)
+    velocity_error=dot(vel,np.zeros(prefix+(14,4),dtype=np.result_type(cj.dtype,vel.dtype)),rv)
+    mean_error=np.abs(rv.astype(np.float64).mean(axis=-1)-mean.astype(np.float64))
+    need(mean.dtype==rv.dtype and np.all(mean_error<=np.sum(np.abs(rv.astype(np.float64)),axis=-1)
          *4*np.finfo(rv.dtype).eps),'WP2 row mean arithmetic')
     # Historical model receipt holds CPU values; its independently checked
     # device copy is FP32. Represent these coefficients exactly before replay.
@@ -935,25 +966,30 @@ def read_wp2_physical(p,contact,q,v,t,model,limits,layout):
         expected=np.where(limit,np.maximum(np.maximum(bounds[:,0]-x,x-bounds[:,1]),np.zeros((),dt)),np.zeros((),dt))
         wide=x.astype(np.float64);bb=bounds.astype(np.float64)
         actual=np.where(limit,np.maximum(np.maximum(bb[:,0]-wide,wide-bb[:,1]),0.),0.)
-        errors[reported]=float(np.max(np.abs(expected.astype(np.float64)-y.astype(np.float64))))
-        peaks[reported]=float(actual.max())
-    range_error=max(errors.values())
-    need(range_error<=limits['range_abs'],'WP2 typed range reconstruction')
+        errors[reported]=np.max(np.abs(expected.astype(np.float64)-y.astype(np.float64)),axis=-1)
+        peaks[reported]=actual.max(axis=-1)
+    range_error=np.maximum.reduce(list(errors.values()))
+    need(np.all(range_error<=limits['range_abs']),'WP2 typed range reconstruction')
     # Preserve the existing independently implemented force and geometry
     # arithmetic. Only replace its already-verified range subroutine locally.
     source=qr.replay_physical_sample
     need(source.__globals__ is vars(qr),'WP2 force reference identity')
-    replay=FunctionType(source.__code__,dict(vars(qr),replay_physical_ranges=lambda *args:range_error),
-                        source.__name__,source.__defaults__,source.__closure__)
-    host={k:x.tolist() for k,x in p.items()}
-    force_error=float(replay(np,host,model32,limits))
-    w={k:x.tolist() for k,x in contact.items()}
-    slip=qr.replay_slip(np,dict(lf0_contact_detail=w,lf0_physical=host,
-        lf0_slip_by_foot=w['slip_by_foot'],lf0_load_bw=w['load_bw'],
-        lf0_reward_raw={'feet_slip':w['slip']}),model32,limits)
-    return dict(range_error_max=range_error,range_excess_max=peaks,force_error_max=force_error,
-        row_residual_error_max=residual_error,row_velocity_error_max=velocity_error,
-        slip=slip,contact_measurement_valid=True,strict_contact_screen=bool(host['non_foot_floor_contacts']==0 and not host['foot_foot_contact']),physical_safety_qualified=False)
+    # Keep the pinned demand and support/slip oracle per sample. No
+    # cross-frame reduction may mask a failing actuator or contact.
+    def finish(i):
+        replay=FunctionType(source.__code__,dict(vars(qr),replay_physical_ranges=lambda *args:float(range_error[i] if batch else range_error)),
+                            source.__name__,source.__defaults__,source.__closure__)
+        def get(x):return float(x[i] if batch else x)
+        host={k:(x[i] if batch else x).tolist() for k,x in p.items()}
+        force_error=float(replay(np,host,model32,limits))
+        w={k:(x[i] if batch else x).tolist() for k,x in contact.items()}
+        slip=qr.replay_slip(np,dict(lf0_contact_detail=w,lf0_physical=host,
+            lf0_slip_by_foot=w['slip_by_foot'],lf0_load_bw=w['load_bw'],
+            lf0_reward_raw={'feet_slip':w['slip']}),model32,limits)
+        return dict(range_error_max=get(range_error),range_excess_max={k:get(v) for k,v in peaks.items()},force_error_max=force_error,
+            row_residual_error_max=get(residual_error),row_velocity_error_max=get(velocity_error),
+            slip=slip,contact_measurement_valid=True,strict_contact_screen=bool(host['non_foot_floor_contacts']==0 and not host['foot_foot_contact']),physical_safety_qualified=False)
+    return [finish(i) for i in range(len(q))] if batch else finish(None)
 
 
 # Proposed WP2 evidence sizes: not a new native grant or a change to
@@ -3023,7 +3059,9 @@ def read_wp4_dynamic_packet(out,i,raw,ops,inputs,limits,metadata,*,adaptive=Fals
         return np.broadcast_to(x,(n,)+x.shape) if isinstance(x,np.ndarray) else x
     row=decode_wp2_packet(raw)
     for k in ('prefix','endpoint'):row[k]=jax.tree_util.tree_map(batch,row[k])
+    packed_start=time.monotonic_ns()
     packet=leaf_packet(jax,np,row,PACKET_CAP)
+    pack_ns=time.monotonic_ns()-packed_start
     witness=jax.tree_util.tree_map(batch,dynamic)
     counts=[{k:v*n for k,v in r.items()} for r in ops['forward_counts']]
     replay_ops=dict(ops,scope='WP5_FRESH_BATCH_M1',lanes=n,forward_counts=counts,
@@ -3044,18 +3082,26 @@ def read_wp4_dynamic_packet(out,i,raw,ops,inputs,limits,metadata,*,adaptive=Fals
         written=time.monotonic_ns()
         reopened=read_wp5_packet(path,receipt,PACKET_CAP)
         started=time.monotonic_ns()
-        review=reconcile_wp2_packet(reopened,replay_ops,inputs,limits,metadata,i,full_control=True,
-                                    wp4_dynamic=witness,adaptive=True,wp5_batch=True)
+        def reconcile(payload):
+            return reconcile_wp2_packet(payload,replay_ops,inputs,limits,metadata,i,
+                full_control=True,wp4_dynamic=witness,adaptive=True,wp5_batch=True)
+        review=reconcile(reopened)
         finished=time.monotonic_ns()
         for _ in range(wp5_contract()['stored_identity_passes']):
             read_packet(path,receipt,PACKET_CAP)
         checked=time.monotonic_ns()
-    elapsed=finished-started
-    need(review['accepted_control'] and len(review['reports'])==n and
-         all(canon(item)==canon(reference['reports'][0]) for item in review['reports']),
-         'WP5 retained parallel/scalar physical replay mismatch')
-    return dict(control=i,lanes=n,packet_bytes=len(packet),elapsed_ns=elapsed,
+        # Reopen and repeat every calculation, without live certificates.
+        # The OS page cache and the worker pool may still be warm.
+        post=reconcile(read_wp5_packet(path,receipt,PACKET_CAP))
+        ended=time.monotonic_ns()
+    expected=canon(reference['reports'][0])
+    for result in (review,post):
+        need(result['accepted_control'] and len(result['reports'])==n and
+             all(canon(item)==expected for item in result['reports']),
+             'WP5 retained parallel/scalar physical replay mismatch')
+    return dict(control=i,lanes=n,packet_bytes=len(packet),elapsed_ns=finished-started,
                 stored_bytes=len(stored),write_readback_ns=written-start,read_ns=started-written,
+                pack_ns=pack_ns,post_replay_ns=ended-checked,post_scalar_identity=True,
                 recheck_ns=checked-finished,device='%d:%d'%(os.major(device),os.minor(device)),
                 retained_sha256=hashlib.sha256(raw).hexdigest(),scalar_identity=True)
 
@@ -3582,7 +3628,7 @@ def read_wp2_control(record,row,lane,tick,expected_start,model,limits,metadata,*
                     trace={k:data_raw["['data']."+k] for k in ('qacc','qacc_smooth','qfrc_smooth',
                          'efc_force','qfrc_constraint','efc_J','efc_aref')}
                     result['failed_solve_review']=read_wp2_solve(solver_raw,data_raw["['data'].qM"],trace,
-                         research_cap=research_cap,research_wide=True,adaptive=adaptive)
+                         research_cap=research_cap,research_wide=True,adaptive=adaptive,vectorized=wp5_batch_lane)
                 except (ValueError,KeyError,TypeError,FloatingPointError,OverflowError) as exc:
                     result['failed_solve_reader_error']=type(exc).__name__+': '+str(exc)[:512]
             if not full_control:return result
@@ -3621,8 +3667,15 @@ def read_wp2_control(record,row,lane,tick,expected_start,model,limits,metadata,*
                  (dynamic or (type(row) is dict and (row['lane'],row['index'])==(lane,tick))),'WP2 physical reference scope')
             archived_target=None if dynamic else f32_json(np,row['extras']['lf0_target'],(29,))
             joint_bounds=np.asarray([r['joint_range'] for r in model['rows']],np.float32).astype(np.float64)
+        frames=[]
         def check_physical(p,contact,q,v,t):
             if model is None:return
+            if wp5_batch_lane and stage==0:
+                if frames:
+                    need(set(p)==set(frames[0][0]) and set(contact)==set(frames[0][1]),
+                         'WP5 physical frame inventory')
+                frames.append((p,contact,q,v,t))
+                return
             physical_reports.append(read_wp2_physical(p,contact,q,v,t,model,limits,metadata['layout']))
         dt=float(np.float32(.002));target=None
         for item in prefix:
@@ -3658,7 +3711,7 @@ def read_wp2_control(record,row,lane,tick,expected_start,model,limits,metadata,*
                 for qpost in (qwide[7:],prev['qpos'][7:].astype(np.float64)):
                     post_joint_excess.append(float(np.maximum(np.maximum(joint_bounds[:,0]-qpost,qpost-joint_bounds[:,1]),0.).max()))
             mass=p['mass'];need(same(mass,p['raw_mass']),'WP2 raw/full dense mass')
-            rep=read_wp2_solve(item['solver'],mass,t,research_cap=research_cap,research_wide=True,adaptive=adaptive)
+            rep=read_wp2_solve(item['solver'],mass,t,research_cap=research_cap,research_wide=True,adaptive=adaptive,vectorized=wp5_batch_lane)
             reports.append(rep)
             check_physical(p['physical'],p['contact'],t['pre_qpos'],t['pre_qvel'],t)
             a=arr(t['qacc'],(35,),np.float64)
@@ -3704,9 +3757,20 @@ def read_wp2_control(record,row,lane,tick,expected_start,model,limits,metadata,*
             need(same(a,prev[k]) or (full_control and k=='qpos' and limits is not None and
                  limits['reset_quat_error']==1e-5 and read_wp3_normalized_carry(prev[k],a)),
                  'WP2 endpoint state identity '+k)
-        reports.append(read_wp2_solve(end['solver'],end['mass'],end['trace'],research_cap=research_cap,research_wide=True,adaptive=adaptive))
+        reports.append(read_wp2_solve(end['solver'],end['mass'],end['trace'],research_cap=research_cap,research_wide=True,adaptive=adaptive,vectorized=wp5_batch_lane))
         need(same(arr(end['trace']['ctrl'],(29,),np.float32),target),'WP2 endpoint target identity')
         check_physical(end['physical'],end['contact'],end['qpos'],end['qvel'],end['trace'])
+        if frames:
+            # Ten substeps plus evaluated endpoint from the same lane.
+            # Keep raw precision. np.stack must never silently promote a bad frame.
+            need(len(frames)==11,'WP5 physical frame inventory')
+            def stack(xs):
+                if type(xs[0]) is dict:
+                    return {k:stack([x[k] for x in xs]) for k in xs[-1]}
+                need(all(isinstance(x,np.ndarray) and x.dtype==xs[0].dtype for x in xs),
+                     'WP5 physical frame dtype')
+                return np.stack(xs)
+            physical_reports=read_wp2_physical(*(stack(xs) for xs in zip(*frames)),model,limits,metadata['layout'])
         valid=all(x['measurement_valid'] for x in reports)
         agreement=all(x['decision_agreement'] for x in reports)
         comparison=all(x.get('frozen_gradient_comparison',False) for x in reports)
@@ -3764,16 +3828,19 @@ def wp5_replay_projection(probes,contract,device):
          contract['post_update_physical_passes'])==(1,3,1),'WP5 probe scope')
     for row in probes:
         need(all(type(row[k]) is int and row[k]>0 for k in
-             ('elapsed_ns','read_ns','write_readback_ns','recheck_ns','stored_bytes','packet_bytes'))
+             ('elapsed_ns','read_ns','write_readback_ns','recheck_ns','pack_ns','post_replay_ns','stored_bytes','packet_bytes'))
+             and row['post_scalar_identity'] is True
              and row['stored_bytes']<=row['packet_bytes']<=contract['packet_cap']
              and re.fullmatch(r'[0-9]+:[0-9]+',row['device']),'WP5 probe bytes and timing')
     batches=contract['control_batches']
     replay=max(r['elapsed_ns']+r['read_ns'] for r in probes)*batches
-    storage=max(r['write_readback_ns']+r['recheck_ns'] for r in probes)*batches
+    storage=max(r['pack_ns']+r['write_readback_ns']+r['recheck_ns'] for r in probes)*batches
     pre=replay*contract['pre_update_physical_passes']+storage
-    total=pre+replay*contract['post_update_physical_passes']
+    post=max(r['post_replay_ns'] for r in probes)*batches
+    total=pre+post*contract['post_update_physical_passes']
     matched=all(r['device']==device for r in probes)
     return dict(replay_pass_projection_ns=replay,storage_projection_ns=storage,
+                post_update_replay_projection_ns=post,full_rollout_measured=False,
                 pre_update_replay_projection_ns=pre,transaction_replay_projection_ns=total,
                 storage_device_matched=matched,
                 replay_deadline_risk=not matched or total>=contract['deadline_seconds']*10**9)
@@ -3922,7 +3989,7 @@ def read_wp4_cpu_admission(root,out,source,tree,argv,reports,*,wp5=False):
                  and 0<row['elapsed_ns']<=contract['cpu_child_seconds']*10**9
                  and 0<row['packet_bytes']<=a['wp5']['physical_packet_bound'],'WP5 replay probe')
         projection=wp5_replay_projection(probes,contract,storage['device'])
-        need(sum(r[k] for r in probes for k in ('elapsed_ns','write_readback_ns','read_ns','recheck_ns'))
+        need(sum(r[k] for r in probes for k in ('elapsed_ns','write_readback_ns','read_ns','recheck_ns','pack_ns','post_replay_ns'))
              <=monitor['abstract']['last_elapsed']*10**9,'WP5 probe exceeds monitored stage')
         trace=a['wp5']
         need(trace['fresh_reset_sizes']==[1,32,64] and

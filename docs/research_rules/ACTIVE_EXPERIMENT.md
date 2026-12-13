@@ -3467,3 +3467,8 @@ Retain the 3600 s ceiling. Reduce repeated all-lane arithmetic and I/O while pre
 
 IARL v2.4.5 active. Parent 2c6f08fd09a85d16974fae5c2d9c206d58752a5a. Engineering GO. Replay deadline HOLD. ZERO FIT, ZERO PPO SGD, LF1 production NO_GO. No seal, grant, native command or retry.
 Decision question. Can one fresh 8192 x 32 rollout retain every physical and PPO gate within 3600 s? Local monitored replay and storage screen exceeds the limit even before updates. Preserve preaccept before delivery, all-lane lifecycle before successor, independent persisted pre-SGD review and cold replay. Reduce dense packet work and independent CPU cost before requesting a pinned run. Any later monitored CPU output must be on the same device as the external evidence store for meaningful I/O measurement. No cleanup or lab run requested.
+
+### WP5 vectorized independent physical reference and compact same-solve evidence — 2026-12-13 ICT
+
+IARL v2.4.5 active. Parent a0f23f645f43cafc848b66bb439c61e1b0c2f069. Engineering GO, throughput HOLD. No lab release, native grant, seal or retry. ZERO FIT, ZERO PPO SGD, LF1 production NO_GO.
+Decision. Do not issue integrated lab qualification. Even the faster retained 64-lane group consumed 2.239291 s for evidence and two reviews versus 0.87890625 s available per group for all work. Address the joint cost of two independent reviews and packet materialization on the existing CPU path before requesting lab work. Keep the 3600 s ceiling, all raw evidence including failed lanes, independent preaccept and post-transaction review. No training, fresh distribution or locomotion claim.

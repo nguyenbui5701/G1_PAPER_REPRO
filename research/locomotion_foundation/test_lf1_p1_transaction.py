@@ -64,6 +64,31 @@ class LF1TransactionTest(unittest.TestCase):
             with self.assertRaises(ValueError):read_wp5_packet(out/name,receipt,4096)
             with self.assertRaises(ValueError):read_wp5_packet(out/name,dict(receipt,sha256='0'*64),65536)
 
+    def test_wp5_distinct_leaf_spans_reconstruct_failed_bits(self):
+        import tempfile,jax,zlib,struct
+        from pathlib import Path
+        from .lf1_p1_chain import WP5_DISTINCT_MAGIC,encode_wp5_packet,read_wp5_packet
+        cap=1<<20
+        bits=np.arange(64*1024,dtype=np.uint32).reshape(64,-1)
+        bits[-1,:3]=[0x7fc00001,0x80000000,0]
+        other=bits.copy();other[-1,1]=0
+        raw=t.pack(jax,np,dict(failed=dict(data=bits,solver=bits.copy(),near=other)),cap)
+        stored=encode_wp5_packet(raw,cap)
+        self.assertTrue(stored.startswith(WP5_DISTINCT_MAGIC))
+        self.assertLess(len(stored),len(zlib.compress(raw,1)))
+        with tempfile.TemporaryDirectory() as td:
+            def read(name,packet):
+                path=Path(td)/name
+                return read_wp5_packet(path,t.write_packet(path,packet,cap),cap)
+            self.assertEqual(read('ok',stored),raw)
+            body=zlib.decompress(stored[48:])
+            for i,(offset,value) in enumerate(((0,8193),(4,cap+1),(8,1),(12,cap),(16,0))):
+                altered=bytearray(body)
+                struct.pack_into('>I',altered,offset,value)
+                with self.assertRaises(ValueError):read(str(i),stored[:48]+zlib.compress(altered))
+            for i,packet in enumerate((stored[:-1],stored+b'x',stored[:16]+bytes(32)+stored[48:])):
+                with self.assertRaises(ValueError):read('bad%d'%i,packet)
+
     def test_wp5_scoped_durable_journal_readback(self):
         import tempfile
         import jax
@@ -411,13 +436,15 @@ class LF1TransactionTest(unittest.TestCase):
         from .lf1_r4_solver_exit_witness import wp5_replay_projection
         contract=wp5_contract()
         a=dict(elapsed_ns=1,write_readback_ns=1,read_ns=1,recheck_ns=1,
+               pack_ns=1,post_replay_ns=1,post_scalar_identity=True,
                packet_bytes=20,stored_bytes=10,device='8:2')
         def review(b):return wp5_replay_projection([a,b],contract,'8:2')
         self.assertFalse(review(a)['replay_deadline_risk'])
-        for k in ('recheck_ns','write_readback_ns','elapsed_ns','read_ns'):
+        for k in ('recheck_ns','write_readback_ns','elapsed_ns','read_ns','post_replay_ns','pack_ns'):
             self.assertTrue(review(dict(a,**{k:10**9}))['replay_deadline_risk'])
         self.assertTrue(review(dict(a,device='8:3'))['replay_deadline_risk'])
         with self.assertRaises(ValueError):review(dict(a,elapsed_ns=True))
+        with self.assertRaises(ValueError):review(dict(a,post_scalar_identity=False))
         with self.assertRaisesRegex(RuntimeError,'HELD'):
             t.WP5Rollout.transaction(None,None,None,None)
 

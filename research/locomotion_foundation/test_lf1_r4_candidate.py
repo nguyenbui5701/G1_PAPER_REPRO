@@ -677,7 +677,10 @@ class R4CandidateTest(unittest.TestCase):
             self.assertEqual((int(new_r['status']),int(new_r['count'])),(1,6))
             np.testing.assert_array_equal(new_r['points'][:5,0],np.array([1.,.5,.25,.125,.0625]))
             self.assertLess(new_r['points'][5,0],.03125)
-            self.assertTrue(read_wp2_search(ap,*ax[-3:],new_b,new_r,research_wide=True,adaptive=True)['decision_agreement'])
+            scalar=read_wp2_search(ap,*ax[-3:],new_b,new_r,research_wide=True,adaptive=True)
+            self.assertTrue(scalar['decision_agreement'])
+            self.assertEqual(scalar,read_wp2_search(ap,*ax[-3:],new_b,new_r,research_wide=True,
+                                                   adaptive=True,vectorized=True))
             with self.assertRaises(ValueError):
                 read_wp2_search(ap,*ax[-3:],new_b,new_r,research_wide=True)
             tampered={**new_r,'points':new_r['points'].copy()}
@@ -2222,6 +2225,16 @@ class R4CandidateTest(unittest.TestCase):
                 self.assertEqual(report['range_excess_max']['joint_excess'],2.**-30 if dt==j.float64 else 0.)
                 self.assertEqual(report['force_error_max'],0.)
                 self.assertEqual(report['slip']['contact_state'],[1,0])
+                batch=jax.tree_util.tree_map(lambda a:np.stack([a]*11),(p,w,q,v,trace))
+                def review():return read_wp2_physical(*batch,witness,limits,layout)
+                self.assertEqual(review(),[report]*11)
+                for field,index in ((batch[0]['joint_excess'],(10,0)),
+                                    (batch[1]['pyramid_velocity'],(7,6,0)),
+                                    (batch[1]['pyramid_J'],(2,6,0,0))):
+                    before=field[index]
+                    field[index]+=1
+                    with self.assertRaises(ValueError):review()
+                    field[index]=before
                 self.assertFalse(report['physical_safety_qualified'])
                 for key,index in (('pyramid_J',(6,0,0)),('qacc',(0,)),('time',())):
                     bad=copy.deepcopy(w);bad[key][index]+=1
