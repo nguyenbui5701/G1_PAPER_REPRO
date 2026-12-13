@@ -84,7 +84,9 @@ class R4CandidateTest(unittest.TestCase):
             self.assertFalse(seal['contract']['resource_qualified'] or seal['contract']['numerical_approved'])
             seal['cpu_review']['combined_reference_projection_ns']=4100*10**9
             self.assertEqual(verify(),Path(d)/('lf1_wp5_once_'+seal['plan_sha256']))
-            seal['cpu_review']['combined_reference_projection_ns']=6000*10**9
+            seal['cpu_review']['combined_reference_projection_ns']=6135575879340
+            self.assertEqual(verify(),Path(d)/('lf1_wp5_once_'+seal['plan_sha256']))
+            seal['cpu_review']['combined_reference_projection_ns']=8400*10**9
             with self.assertRaisesRegex(ValueError,'numerical/resource.*HELD'):verify()
 
     def test_projection_force(self):

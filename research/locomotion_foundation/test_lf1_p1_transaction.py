@@ -180,8 +180,8 @@ class LF1TransactionTest(unittest.TestCase):
         plan=wp5_contract()
         self.assertEqual((plan['control_batches'],plan['max_reset_batches']),(4096,4224))
         self.assertEqual((plan['lanes'],plan['unroll'],plan['updates'],plan['reader_workers'],plan['deadline_seconds']),
-                         (8192,32,40,16,7200))
-        self.assertEqual(plan['reference_budget_seconds'],6000)
+                         (8192,32,40,16,10800))
+        self.assertEqual(plan['reference_budget_seconds'],8400)
         self.assertFalse(plan['numerical_approved'] or plan['resource_qualified'] or plan['runtime_authorized'])
         from types import SimpleNamespace
         from unittest.mock import patch
@@ -1956,9 +1956,9 @@ class LF1TransactionTest(unittest.TestCase):
         def raw(last):
             return b''.join(t.canonical(dict(elapsed=x,sample=sample))+b'\n' for x in (0.,last))
         with patch.object(nq,'validate_contract',return_value=contract):
-            self.assertEqual(t.gradient_resource_reader(raw(7199.),contract,wp5=True)['last_elapsed'],7199.)
+            self.assertEqual(t.gradient_resource_reader(raw(10799.),contract,wp5=True)['last_elapsed'],10799.)
             self.assertEqual(t.gradient_resource_reader(raw(4100.),contract,wp5=True)['last_elapsed'],4100.)
-            for last,wp5 in ((3600.,False),(7200.,True),(7201.,True)):
+            for last,wp5 in ((3600.,False),(10800.,True),(10801.,True)):
                 with self.assertRaisesRegex(ValueError,'gradient sample clock'):
                     t.gradient_resource_reader(raw(last),contract,wp5=wp5)
             with self.assertRaises(ValueError):t.gradient_resource_reader(raw(1.),contract,wp5=1)

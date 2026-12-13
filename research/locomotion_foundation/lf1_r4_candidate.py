@@ -2195,9 +2195,10 @@ def wp5_contract():
         auxiliary_bytes=auxiliary,stop_bytes=ceilings['log_bytes'],attempt_bytes=physical+auxiliary,
         reserve_bytes=128*gib,gpu_bytes=ceilings['gpu_total_mib']*1048576,
         # WP5-only Owner timing flexibility (2026-12-13): resource, not physics.
-        # 6000 s reference screen leaves 1200 s unmeasured native/other margin.
+        # Resource-only revision: retain slow probes; 8400 s reference screen
+        # leaves 2400 s for unmeasured native/other work (not a measured bound).
         # The full monitored transaction still has one absolute hard stop.
-        reference_budget_seconds=6000,deadline_seconds=7200,gpu_used_mib_exclusive=ceilings['gpu_used_mib_exclusive'],
+        reference_budget_seconds=8400,deadline_seconds=10800,gpu_used_mib_exclusive=ceilings['gpu_used_mib_exclusive'],
         sample_interval_seconds=ceilings['sample_interval_seconds'],cpu_child_seconds=3600,cpu_log_bytes=16777216,
         strict_physical_excess=0,forbidden_contacts=0,solver_cap=12,control_dt=.02,sim_dt=.002,
         # Independent preaccept, three byte rechecks, independent cold replay.
