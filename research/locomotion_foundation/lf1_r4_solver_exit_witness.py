@@ -4225,7 +4225,7 @@ def wp5_r5_retained_reset_probe(jax,jp,limits):
         native_resource_qualified=False,runtime_authorized=False)
 
 
-def read_wp4_cpu_admission(root,out,source,tree,argv,reports,*,wp5=False,r5_reset=False):
+def read_wp4_cpu_admission(root,out,source,tree,argv,reports,*,wp5=False,r5_reset=False,r5_fresh=False):
     """Independent CPU monitor/receipt reader, not a runtime seal or grant.
 
     Reopen both children only after process-group quiescence. The existing
@@ -4238,6 +4238,7 @@ def read_wp4_cpu_admission(root,out,source,tree,argv,reports,*,wp5=False,r5_rese
     from .lf1_r4_diagnostic_binding import canon,sha
     from . import native_qualification as nq
     need(type(r5_reset) is bool and (not r5_reset or wp5),'WP5 R5 independent CPU scope')
+    need(type(r5_fresh) is bool and (not r5_fresh or (wp5 and not r5_reset)),'WP5 R5 fresh independent CPU scope')
     out=Path(out).absolute()
     need(out==out.resolve() and out.is_dir() and not out.is_relative_to(Path(root).resolve()),
          'WP4 independent CPU evidence root')
@@ -4294,14 +4295,14 @@ def read_wp4_cpu_admission(root,out,source,tree,argv,reports,*,wp5=False,r5_rese
     lines=logs['static'].decode().splitlines()
     need(count>0 and sum(bool(re.fullmatch(r'Ran '+str(count)+r' tests? in [0-9.]+s',x))
          for x in lines)==1 and lines.count('OK')==1,'WP4 independent CPU test inventory')
-    need(p['schema']==('LF1_WP5_R5_RESET_CPU_PROPOSAL_1' if r5_reset else 'LF1_WP5_CPU_PROPOSAL_2' if wp5 else 'LF1_WP4_HELD_PROPOSAL_2') and p['source']==source and p['tree']==tree and
-         p.get('search_rule')==(WP5_R5_SEARCH_RULE if r5_reset else 'DYADIC_FIRST_FIVE_PREDICTED_LAST_TRIAL_V1') and
+    need(p['schema']==('LF1_WP5_R5_FRESH_CPU_PROPOSAL_1' if r5_fresh else 'LF1_WP5_R5_RESET_CPU_PROPOSAL_1' if r5_reset else 'LF1_WP5_CPU_PROPOSAL_2' if wp5 else 'LF1_WP4_HELD_PROPOSAL_2') and p['source']==source and p['tree']==tree and
+         p.get('search_rule')==(WP5_R5_SEARCH_RULE if r5_reset or r5_fresh else 'DYADIC_FIRST_FIVE_PREDICTED_LAST_TRIAL_V1') and
          marker('static','LF0_STATIC_ADMISSION_PASS')==dict(source_head=source,source_tree=tree,
               contract_sha256=p['contract_sha256'],focused_count=count) and
          final==dict(p,integrated_static_regression=True,seed_receipt_sha256=sha(canon(seed))),
          'WP4 independent current host identity')
     a=marker('abstract','WP4_ABSTRACT_BOUNDARY')
-    need(a['schema']==('LF1_WP5_R5_RESET_ABSTRACT_1' if r5_reset else 'LF1_WP5_ABSTRACT_BOUNDARY_2' if wp5 else 'LF1_WP4_ABSTRACT_BOUNDARY_3') and a['source']==source and a['tree']==tree and
+    need(a['schema']==('LF1_WP5_R5_FRESH_ABSTRACT_1' if r5_fresh else 'LF1_WP5_R5_RESET_ABSTRACT_1' if r5_reset else 'LF1_WP5_ABSTRACT_BOUNDARY_2' if wp5 else 'LF1_WP4_ABSTRACT_BOUNDARY_3') and a['source']==source and a['tree']==tree and
          a['plan_sha256']==sha(canon(p)) and a['host_log_sha256']==sha(logs['static']),
          'WP4 independent abstract provenance')
     for k in ('actual_policy_abstract_schema','actual_m1_abstract_schema','actual_projected_environment_binding',
@@ -4345,10 +4346,10 @@ def read_wp4_cpu_admission(root,out,source,tree,argv,reports,*,wp5=False,r5_rese
          'WP4 independent learner schema')
     for k in ('final_static_admission','numerical_approved','runtime_authorized','production_authorized','scientific_acceptance'):
         need(p[k] is False,'WP4 independent held plan '+k)
-    if r5_reset:
+    if r5_reset or r5_fresh:
         from .lf1_r4_candidate import wp5_r5_reset_contract
         contract=wp5_r5_reset_contract()
-        need(canon(p['reset_contract'])==canon(contract) and (p['lanes'],p['unroll'])==(8192,0)
+        need(canon(p['reset_contract'])==canon(contract) and (p['lanes'],p['unroll'])==(8192,32 if r5_fresh else 0)
              and p['mode']=='M1' and p['solver_cap']==12 and p['retired_markers_bound'] is True,
              'WP5 R5 reset-only plan')
         trace=a['r5_reset'];probe=a['r5_retained_probe'];storage=a['r5_storage']
@@ -4385,12 +4386,13 @@ def read_wp4_cpu_admission(root,out,source,tree,argv,reports,*,wp5=False,r5_rese
              and type(storage['free_bytes']) is int and storage['free_bytes']>=storage['attempt_bytes']+storage['reserve_bytes']
              and storage['runtime_authorized'] is storage['resource_qualified'] is False,
              'WP5 R5 storage snapshot')
-        return dict(schema='LF1_WP5_R5_RESET_CPU_REVIEW_1',source=source,tree=tree,
+        r5_review=dict(schema='LF1_WP5_R5_RESET_CPU_REVIEW_1',source=source,tree=tree,
             plan_sha256=sha(canon(p)),host_test_count=count,abstract_sha256=sha(canon(a)),
             monitor=monitor,retained_lanes=len(rows),retained_attempts=sum(x['attempts'] for x in rows),
             retained_positive_trials=sum(x['positive_trials'] for x in rows),lane100=rows[100],
             cpu_boundaries_verified=True,resource_qualified=False,final_static_admission=False,
             runtime_authorized=False,production_authorized=False,scientific_acceptance=False)
+        if r5_reset:return r5_review
     if wp5:
         from .lf1_r4_candidate import wp5_contract
         contract=wp5_contract()
@@ -4459,7 +4461,8 @@ def read_wp4_cpu_admission(root,out,source,tree,argv,reports,*,wp5=False,r5_rese
             numerical_backward_calls=0,numerical_optimizer_updates=0,actual_rollout_bound=False,
             resource_qualified=False,production_admission=False,runtime_authorized=False,scientific_acceptance=False)),
             'WP5 learner abstract ABI')
-    return dict(schema='LF1_WP5_CPU_INDEPENDENT_REVIEW_2' if wp5 else 'LF1_WP4_CPU_INDEPENDENT_REVIEW_1',source=source,tree=tree,
+    return dict(schema='LF1_WP5_R5_FRESH_CPU_REVIEW_1' if r5_fresh else 'LF1_WP5_CPU_INDEPENDENT_REVIEW_2' if wp5 else 'LF1_WP4_CPU_INDEPENDENT_REVIEW_1',source=source,tree=tree,
+        **(dict(r5_reset_review=r5_review,reference_capacity_scope='HISTORICAL_R4_PACKET_PROXY_NOT_R5_NATIVE') if r5_fresh else {}),
         **(dict(projection,
                 storage_snapshot=storage,retained_probe=probes,learner_probe=learner_probe,
                 reader_pool_timing=pool_timing) if wp5 else {}),
