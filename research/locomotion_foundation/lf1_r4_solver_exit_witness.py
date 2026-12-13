@@ -3415,14 +3415,18 @@ def read_wp4_backward(out,manifest_receipt,collection_out,collection_receipt,*,r
                 production_authorized=False,scientific_acceptance=False)
 
 
-def wp4_gradient_reference(np,a,actual=None):
+def wp4_gradient_reference(np,a,actual=None,*,detached=None):
     """Independent FP64 derivative of the frozen detached PPO surrogate.
 
-    Retained 1x2 inputs only. No JAX/optimizer/RNG, no new numerical gate;
-    FP32 roundoff and native derivative parity remain unqualified.
+    Historical WP4 retains its exact 1x2 GAE path. WP5 uses replay-checked
+    detached targets, not a derivative through GAE. The reference is a
+    diagnostic, with no new numerical gate or authorization.
     """
     P="['learner']['params']";N="['learner']['normalizer']";D="['data']"
     E=D+".extras['policy_extras']"
+    shape=(1,2) if detached is None else a[E+"['log_prob']"].shape
+    need(len(shape)==2 and 1<=shape[0]<=1024 and 1<=shape[1]<=32,'WP5 reference shape')
+    count=shape[0]*shape[1]
     def checked(k,shape):
         x=a[k]
         need(x.shape==shape and x.dtype==np.float32 and np.isfinite(x).all(),
@@ -3433,7 +3437,7 @@ def wp4_gradient_reference(np,a,actual=None):
                             ('value','privileged_state',(216,256,256,256,256,1))):
         m=checked(N+".mean['"+q+"']",(sizes[0],));s=checked(N+".std['"+q+"']",(sizes[0],))
         need(np.all(s>0),'WP4 gradient reference normalizer')
-        x=checked(D+".observation['"+q+"']",(1,2,sizes[0]))[0]
+        x=checked(D+".observation['"+q+"']",shape+(sizes[0],)).reshape(count,sizes[0])
         observations[branch]=(x-m)/s
         layers[branch]=[]
         for i,(n,k) in enumerate(zip(sizes,sizes[1:])):
@@ -3441,7 +3445,7 @@ def wp4_gradient_reference(np,a,actual=None):
             wk=prefix+"['kernel']";bk=prefix+"['bias']"
             weights[wk]=checked(wk,(n,k));weights[bk]=checked(bk,(k,))
             layers[branch].append((wk,bk,i<len(sizes)-2))
-        if branch=='value':
+        if branch=='value' and detached is None:
             last=(checked(D+".next_observation['privileged_state']",(1,2,216))[0,-1:]-m)/s
     need(set(weights)=={k for k in a if k.startswith(P)},'WP4 gradient reference parameter inventory')
     def sigmoid(x):return np.exp(-np.logaddexp(0.,-x))
@@ -3458,34 +3462,72 @@ def wp4_gradient_reference(np,a,actual=None):
                 s=sigmoid(z);g=g*s*(1+z*(1-s))
             out[wk]=x.T@g;out[bk]=g.sum(axis=0);g=g@weights[wk].T
         return out
-    raw=checked(E+"['raw_action']",(1,2,29))[0];old=checked(E+"['log_prob']",(1,2))[0]
-    reward=.1*checked(D+'.reward',(1,2))[0]
-    discount=checked(D+'.discount',(1,2));tr=checked(D+".extras['state_extras']['truncation']",(1,2))
-    need(np.all(discount==1) and np.all(tr==0),'WP4 gradient reference no-reset scope')
-    val,vc=forward('value',observations['value']);val=val[:,0]
-    boot=float(forward('value',last)[0][0,0]);delta=reward+.98*np.r_[val[1:],boot]-val
-    vs=val+np.array([delta[0]+.98*.95*delta[1],delta[1]])
-    adv=reward+.98*np.r_[vs[1:],boot]-val;adv=(adv-adv.mean())/(adv.std()+1e-8)
-    logits,pc=forward('policy',observations['policy']);mu,s=np.split(logits,2,axis=-1)
-    sigma=np.logaddexp(0.,s)+.001;diff=raw-mu
-    logp=(-.5*(diff/sigma)**2-.5*np.log(2*np.pi)-np.log(sigma)
-          -2*(np.log(2)-raw-np.logaddexp(0.,-2*raw))).sum(axis=-1)
-    ratio=np.exp(logp-old)
-    need(np.isfinite(ratio).all() and not np.any((ratio==.8)|(ratio==1.2)),
-         'WP4 gradient reference clipping kink/nonfinite')
-    active=((adv>=0)&(ratio<1.2))|((adv<0)&(ratio>.8))
-    jac=np.concatenate((diff/sigma**2,(diff**2/sigma**3-1/sigma)*sigmoid(s)),axis=-1)
-    grad=reverse(pc,(-adv*ratio*active/2)[:,None]*jac)
-    grad.update(reverse(vc,((val-vs)*.25)[:,None]))
+    def density(logits,raw,old):
+        mu,s=np.split(logits,2,axis=-1)
+        sigma=np.logaddexp(0.,s)+.001;diff=raw-mu
+        logp=(-.5*(diff/sigma)**2-.5*np.log(2*np.pi)-np.log(sigma)
+              -2*(np.log(2)-raw-np.logaddexp(0.,-2*raw))).sum(axis=-1)
+        ratio=np.exp(logp-old)
+        need(np.isfinite(ratio).all(),'WP4 gradient reference nonfinite ratio')
+        jac=np.concatenate((diff/sigma**2,(diff**2/sigma**3-1/sigma)*sigmoid(s)),axis=-1)
+        return logp,ratio,jac
+    raw=checked(E+"['raw_action']",shape+(29,)).reshape(count,29)
+    old=checked(E+"['log_prob']",shape).reshape(count)
+    if detached is None:
+        reward=.1*checked(D+'.reward',(1,2))[0]
+        discount=checked(D+'.discount',(1,2));tr=checked(D+".extras['state_extras']['truncation']",(1,2))
+        need(np.all(discount==1) and np.all(tr==0),'WP4 gradient reference no-reset scope')
+        val,vc=forward('value',observations['value']);val=val[:,0]
+        boot=float(forward('value',last)[0][0,0]);delta=reward+.98*np.r_[val[1:],boot]-val
+        vs=val+np.array([delta[0]+.98*.95*delta[1],delta[1]])
+        adv=reward+.98*np.r_[vs[1:],boot]-val;adv=(adv-adv.mean())/(adv.std()+1e-8)
+        logits,pc=forward('policy',observations['policy']);logp,ratio,jac=density(logits,raw,old)
+        need(not np.any((ratio==.8)|(ratio==1.2)),'WP4 gradient reference clipping kink/nonfinite')
+        active=((adv>=0)&(ratio<1.2))|((adv<0)&(ratio>.8))
+        grad=reverse(pc,(-adv*ratio*active/2)[:,None]*jac)
+        grad.update(reverse(vc,((val-vs)*.25)[:,None]))
+        policy=-float(np.minimum(ratio*adv,np.clip(ratio,.8,1.2)*adv).mean())
+        value=.25*float(np.mean((val-vs)**2))
+        logerr=float(np.max(np.abs(logp-old)));extra={}
+    else:
+        need(type(detached) is dict and set(detached)=={'vs','raw_advantages','advantages','ratio','target_logp'},'WP5 detached inventory')
+        for v in detached.values():
+            need(v.shape==shape[::-1] and v.dtype==np.float32 and np.isfinite(v).all(),'WP5 detached shape/dtype')
+        vs=detached['vs'].T.reshape(count).astype(np.float64)
+        adv=detached['raw_advantages'].T.reshape(count).astype(np.float64)
+        adv=(adv-adv.mean())/(adv.std()+1e-8)
+        observed_adv=detached['advantages'].T.reshape(count).astype(np.float64)
+        observed_ratio=detached['ratio'].T.reshape(count)
+        observed_logp=detached['target_logp'].T.reshape(count).astype(np.float64)
+        need(np.all(observed_ratio>=0),'WP5 detached ratio domain')
+        grad={k:np.zeros_like(v) for k,v in weights.items()}
+        policy=value=logerr=ratioerr=0.;ties=mismatch=0
+        for begin in range(0,count,4096):
+            sl=slice(begin,min(begin+4096,count));ad=adv[sl]
+            logits,pc=forward('policy',observations['policy'][sl])
+            val,vc=forward('value',observations['value'][sl]);val=val[:,0]
+            logp,ratio,jac=density(logits,raw[sl],old[sl])
+            active=((ad>=0)&(ratio<1.2))|((ad<0)&(ratio>.8))
+            ar=observed_ratio[sl];aa=observed_adv[sl]
+            actual_active=((aa>=0)&(ar<np.float32(1.2)))|((aa<0)&(ar>np.float32(.8)))
+            ties+=int(np.count_nonzero((ratio==.8)|(ratio==1.2)|(ar==np.float32(.8))|(ar==np.float32(1.2))))
+            mismatch+=int(np.count_nonzero(active!=actual_active))
+            part=reverse(pc,(-ad*ratio*active/count)[:,None]*jac)
+            part.update(reverse(vc,((val-vs[sl])*(.5/count))[:,None]))
+            for k,v in part.items():grad[k]+=v
+            policy-=float(np.sum(np.minimum(ratio*ad,np.clip(ratio,.8,1.2)*ad)))/count
+            value+=.25*float(np.sum((val-vs[sl])**2))/count
+            logerr=max(logerr,float(np.max(np.abs(logp-observed_logp[sl]))))
+            ratioerr=max(ratioerr,float(np.max(np.abs(ratio-ar))))
+        extra=dict(reference_scope='WP5_CONDITIONAL_ON_REPLAY_CHECKED_DETACHED_TARGETS',rows=count,
+                   clip_tie_rows=ties,clip_branch_mismatch_rows=mismatch,
+                   advantage_normalization_max_error=float(np.max(np.abs(adv-observed_adv))),ratio_max_error=ratioerr)
     need(set(grad)==set(weights) and all(g.shape==weights[k].shape and np.isfinite(g).all()
          for k,g in grad.items()),'WP4 gradient reference finite inventory')
-    policy=-float(np.minimum(ratio*adv,np.clip(ratio,.8,1.2)*adv).mean())
-    value=.25*float(np.mean((val-vs)**2))
     report=dict(gradient_leaves=len(grad),gradient_elements=sum(g.size for g in grad.values()),
         gradient_norms={b:float(np.sqrt(sum(np.sum(g*g) for k,g in grad.items() if '.'+b+"['" in k)))
                         for b in ('policy','value')},policy_loss=policy,value_loss=value,
-        logprob_max_error=float(np.max(np.abs(logp-old))),
-        independent_gradient_origin_verified=False,numerical_gate=None)
+        logprob_max_error=logerr,independent_gradient_origin_verified=False,numerical_gate=None,**extra)
     if actual is not None:
         prefix="['gradient']"
         observed={P+k[len(prefix):]:v for k,v in actual.items() if k.startswith(prefix)}

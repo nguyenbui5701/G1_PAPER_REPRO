@@ -170,7 +170,7 @@ def gradient_witness(jax,jp,np,losses,network,params,normalizer,data,key):
     return value,metrics,witness,grad,report
 
 
-def replay_minibatch(np,w,weights,behavior,gae,indices,limits,*,unroll=UNROLL):
+def replay_minibatch(np,w,weights,behavior,gae,indices,limits,*,unroll=UNROLL,gradient=None):
     """Independent current-weight Actor/Critic/GAE replay from selected rollout rows.
     Source packets must be independently verified and current weights bound by
     caller. This does not establish actual stats.update, RNG or Adam arithmetic.
@@ -230,7 +230,30 @@ def replay_minibatch(np,w,weights,behavior,gae,indices,limits,*,unroll=UNROLL):
            values=np.asarray(w['baseline']).T,bootstrap=np.asarray(w['bootstrap']),
            vs=np.asarray(w['vs']).T,advantages=np.asarray(w['raw_advantages']).T)
     result=replay_gae(np,weights,g,n,unroll,limits)
-    return dict(report,actor_max_error=maximum,actual_logits_density_max_error=density_max,
+    report=dict(report,actor_max_error=maximum,actual_logits_density_max_error=density_max,
                 gae=result,existing_numerical_limits_pass=bool(maximum<=limits['logprob_abs']
                 and density_max<=limits['logprob_abs'] and result['pass_gate']),
                 current_weights_bound=False,optimizer_evidence_verified=False,committed=False)
+    if gradient is not None:
+        # Compare every current-weight gradient leaf only after the existing
+        # independent Actor/Critic/GAE gates. The gradient is conditional on
+        # these persisted detached targets, not a new GAE acceptance rule.
+        need(report['existing_numerical_limits_pass'] and (n,unroll)==(BATCH,UNROLL),
+             'WP5 gradient reference needs accepted full minibatch')
+        from .lf1_r4_solver_exit_witness import wp4_gradient_reference
+        P="['learner']['params']";N="['learner']['normalizer']";D="['data']"
+        E=D+".extras['policy_extras']"
+        a={P+k[len("['params']"):]:v for k,v in weights.items() if k.startswith("['params']")}
+        a.update({N+k[len("['normalizer']"):]:v for k,v in weights.items() if k.startswith("['normalizer']")})
+        a.update({D+".observation['state']":obs,D+".observation['privileged_state']":g['obs'],
+                  E+"['raw_action']":raw,E+"['log_prob']":old})
+        need(type(gradient) is dict and all(k.startswith("['params']") for k in gradient),
+             'WP5 gradient packet inventory')
+        actual={"['gradient']"+k[len("['params']"):]:v for k,v in gradient.items()}
+        comparison,_=wp4_gradient_reference(np,a,actual,detached={
+            k:w[k] for k in ('vs','raw_advantages','advantages','ratio','target_logp')})
+        need(comparison['comparison']['comparison_complete'] and comparison['gradient_leaves']==18 and
+             comparison['gradient_elements']==457979 and comparison['rows']==BATCH*UNROLL,
+             'WP5 all-row gradient reference inventory')
+        report['gradient_reference']=comparison
+    return report

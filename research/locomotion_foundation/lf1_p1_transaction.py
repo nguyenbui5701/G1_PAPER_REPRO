@@ -318,7 +318,7 @@ def subset(a,name):
     return {k:v for k,v in a.items() if k.startswith("['"+name+"']")}
 
 def read_update_edge(np,path,receipt,*,previous,normalizer,expected_row,event,global_update,
-                     behavior,gae,limits):
+                     behavior,gae,limits,wp5=False):
     """Re-open an actual update edge; never trust producer metrics/booleans."""
     path=directory(path)
     u=manifest(path/'manifest.json',receipt,MANIFEST_CAP)
@@ -338,9 +338,11 @@ def read_update_edge(np,path,receipt,*,previous,normalizer,expected_row,event,gl
     weights=flat(np,read('weights'))
     exact(dict(subset(before,'params'),**normalizer),weights,'current weights and normalizer')
     witness=fields('witness')
-    report=replay_minibatch(np,witness,weights,behavior,gae,expected_row['indices'],limits)
-    need(report['existing_numerical_limits_pass'],'independent minibatch replay')
+    need(type(wp5) is bool,'WP5 update reader scope')
     grad=flat(np,read('gradient'))
+    report=replay_minibatch(np,witness,weights,behavior,gae,expected_row['indices'],limits,
+                            gradient=grad if wp5 else None)
+    need(report['existing_numerical_limits_pass'],'independent minibatch replay')
     marker=manifest(path/'adam_begin.json',u['adam_begin'],MANIFEST_CAP)
     need(marker==dict(update=event['update'],gradient=u['gradient']['sha256']),'Adam begin witness')
     after=read('after')
@@ -436,11 +438,24 @@ def read_transaction(jax,np,root,local_rollout,header,journal,receipt,chain_rece
         if wp5 is not None:wp5.check_deadline()
         previous,rep=read_update_edge(np,work/('update_%02d'%i),tx['updates'][i],
             previous=previous,normalizer=normalizer,expected_row=row,event=updates[i],
-            global_update=r*UPDATES+i+1,behavior=behavior,gae=gae,limits=limits)
+            global_update=r*UPDATES+i+1,behavior=behavior,gae=gae,limits=limits,wp5=wp5 is not None)
         reports.append(rep)
     exact(dict(fg['params'],**fg['optimizer']),flat(np,previous),'final optimizer state')
-    if wp5 is not None:wp5.check_deadline()
-    return dict(state_edge=edge,normalizer=norm,updates=reports,
+    learning={}
+    if wp5 is not None:
+        refs=[x['numerical']['gradient_reference'] for x in reports]
+        need(len(refs)==UPDATES and all(x['comparison']['comparison_complete'] and
+             x['rows']==BATCH*UNROLL and x['gradient_elements']==457979 for x in refs),
+             'WP5 complete independent gradient diagnostic coverage')
+        learning['learning_reference']=dict(gradient_comparisons=len(refs),adam_references=len(reports),
+            gradient_max_abs_error=max(x['comparison']['max_abs_error'] for x in refs),
+            clip_tie_rows=sum(x['clip_tie_rows'] for x in refs),
+            clip_branch_mismatch_rows=sum(x['clip_branch_mismatch_rows'] for x in refs),
+            adam_max_abs_errors={k:max(x['adam']['max_abs_errors'][k] for x in reports)
+                                 for k in ('mu','nu','update','param')},
+            gradient_numerical_gate=None,adam_numerical_gate=None,accepted=False)
+        wp5.check_deadline()
+    return dict(state_edge=edge,normalizer=norm,updates=reports,**learning,
                 reset_counts=[x['reset_count'] for x in report['physical']],
                 typed_optimizer_chain_verified=True,
                 adam_arithmetic_verified=False,gradient_origin_verified=False,

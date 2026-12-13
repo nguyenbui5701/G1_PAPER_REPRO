@@ -934,6 +934,30 @@ class R4CandidateTest(unittest.TestCase):
             with self.assertRaises(ValueError):wp4_gradient_reference(np,a,dict(actual,**{key:bad}))
         missing=dict(actual);del missing[key]
         with self.assertRaises(ValueError):wp4_gradient_reference(np,a,missing)
+        # Preserve the historical arithmetic; repeat rows into a different
+        # shape and compare the mean detached objective, not a new rollout.
+        expanded={k:(np.tile(v,(3,2)+(1,)*(v.ndim-2))
+                     if k.startswith(D) and v.ndim>=2 and v.shape[:2]==(1,2) else v)
+                  for k,v in a.items()}
+        vs=np.tile(np.array([[.2862],[.2]],np.float32),(2,3))
+        adv=np.tile(np.array([[.296],[.2]],np.float32),(2,3))
+        normalized=((adv.astype(np.float64)-float(adv.astype(np.float64).mean()))/
+                    (float(adv.astype(np.float64).std())+1e-8)).astype(np.float32)
+        detached=dict(vs=vs,raw_advantages=adv,advantages=normalized,
+                      ratio=np.ones((4,3),np.float32),
+                      target_logp=expanded[E+"['log_prob']"].T.copy())
+        batched,_=wp4_gradient_reference(np,expanded,actual,detached=detached)
+        self.assertEqual((batched['rows'],batched['gradient_elements']),(12,457979))
+        self.assertLess(batched['comparison']['max_abs_error'],1e-6)
+        self.assertEqual(batched['clip_tie_rows'],0)
+        bad=dict(detached,ratio=detached['ratio'].copy());bad['ratio'][0,0]=np.float32(.8)
+        report,_=wp4_gradient_reference(np,expanded,actual,detached=bad)
+        self.assertEqual(report['clip_tie_rows'],1)
+        self.assertIsNone(report['numerical_gate'])
+        tamper,_=wp4_gradient_reference(np,expanded,changed,detached=detached)
+        self.assertGreater(tamper['comparison']['max_abs_error'],.99)
+        with self.assertRaises(ValueError):
+            wp4_gradient_reference(np,expanded,actual,detached=dict(detached,vs=vs.T))
         from .lf1_r4_candidate import wp4_live_worker
         with self.assertRaises(ValueError):wp4_live_worker()
         with TemporaryDirectory() as tmp:
