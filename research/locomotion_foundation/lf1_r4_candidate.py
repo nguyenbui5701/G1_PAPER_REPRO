@@ -700,7 +700,7 @@ class WP2OperationJournal:
             self.next+=1;self.pending=False
 
 
-def wp2_control_capture(jax,jp,forward,euler,full_m,sample,contact_sample,model,initial,target,*,research_carry,research_batch=False,interface_only=False,strict_physical=False,operation=None,horizon=10,viability_model=None,requested_target=None,full_control=False):
+def wp2_control_capture(jax,jp,forward,euler,full_m,sample,contact_sample,model,initial,target,*,research_carry,research_batch=False,interface_only=False,strict_physical=False,operation=None,horizon=10,viability_model=None,requested_target=None,full_control=False,terminal_views=False):
     """Held host qualification; optional whole-batch gate, no worker or admission.
 
     R3 capture is immutable. Reuse its receipt and physical capture primitives,
@@ -716,6 +716,12 @@ def wp2_control_capture(jax,jp,forward,euler,full_m,sample,contact_sample,model,
     need(type(full_control) is bool and (not full_control or
          (horizon==STEPS and research_carry=='M1' and not research_batch)),
          'WP3 full-control M1 scope')
+    need(type(terminal_views) is bool and (not terminal_views or (full_control and not interface_only)),
+         'WP4 explicit terminal view scope')
+    # Only the held consumer requests both actual Data views. Default WP3
+    # return contract stays unchanged, including every historical STOP.
+    def carry_result(raw,evaluated=None):
+        return dict(raw=raw,evaluated=evaluated) if terminal_views else raw
     viability=one or full_control
     need((viability_model is not None)==viability and (requested_target is not None)==viability and
          (not viability or (strict_physical and not research_batch)),'WP3 viability capture scope')
@@ -976,10 +982,10 @@ def wp2_control_capture(jax,jp,forward,euler,full_m,sample,contact_sample,model,
     pre=initial
     for _ in range(horizon):
         solved,packet,ok=solve(pre.replace(ctrl=target))
-        if not ok:return initial,receipt(1,failure(packet,solved))
+        if not ok:return carry_result(initial),receipt(1,failure(packet,solved))
         if strict_physical:
             physical,safe=physical_screen(solved)
-            if not bool(safe):return initial,receipt(4,failure(packet,solved,physical))
+            if not bool(safe):return carry_result(initial),receipt(4,failure(packet,solved,physical))
         if viability:
             # Use acceleration from this exact evaluated target; never
             # substitute the projection proposal after a solve.
@@ -992,7 +998,7 @@ def wp2_control_capture(jax,jp,forward,euler,full_m,sample,contact_sample,model,
                 viable=check['applied_in_conditional_interval'] is True
             except (ValueError,FloatingPointError,OverflowError):
                 viable=False
-            if not viable:return initial,receipt(7,failure(packet,solved))
+            if not viable:return carry_result(initial),receipt(7,failure(packet,solved))
         # The only allowed carry rounding is qpos/qvel, once after wide Euler.
         wide=solved.replace(qpos=solved.qpos.astype(jp.float64),qvel=solved.qvel.astype(jp.float64))
         if operation is not None:operation('BEGIN','euler',integrations,lanes,{})
@@ -1002,22 +1008,22 @@ def wp2_control_capture(jax,jp,forward,euler,full_m,sample,contact_sample,model,
             operation('END','euler',integrations,lanes,{})
         integrations+=1
         if post.qpos.dtype!=jp.float64 or post.qvel.dtype!=jp.float64:
-            return initial,receipt(2,failure(packet,post))
+            return carry_result(initial),receipt(2,failure(packet,post))
         # Screen wide post-Euler state before M1 rounding can hide a crossing.
         if strict_physical and not bool(joint_screen(post)):
-            return initial,receipt(5,failure(packet,post))
+            return carry_result(initial),receipt(5,failure(packet,post))
         wide_qpos=post.qpos;wide_qvel=post.qvel
         wide_post=post
         post=post.replace(qpos=post.qpos.astype(physical_dtype),qvel=post.qvel.astype(physical_dtype))
         if full_control and not all(np.isfinite(x).all() and abs(float(np.linalg.norm(x))-1.)<=1e-5
              for x in (np.asarray(jax.device_get(wide_qpos[3:7]),np.float64),
                        np.asarray(jax.device_get(post.qpos[3:7]),np.float64))):
-            return initial,receipt(2,failure(packet,wide_post))
+            return carry_result(initial),receipt(2,failure(packet,wide_post))
         if strict_physical and not bool(joint_screen(post)):
-            return initial,receipt(5,failure(packet,post))
+            return carry_result(initial),receipt(5,failure(packet,post))
         if not valid_tree(post) or not all(bool(jp.array_equal(getattr(post,k),getattr(solved,k)))
                 for k in coupled+('ctrl',)):
-            return initial,receipt(2,failure(packet,post))
+            return carry_result(initial),receipt(2,failure(packet,post))
         if viability:
             measured={k:np.asarray(jax.device_get(x)) for k,x in
                 (('wide_q',wide_qpos[7:]),('wide_v',wide_qvel[6:]),
@@ -1027,14 +1033,14 @@ def wp2_control_capture(jax,jp,forward,euler,full_m,sample,contact_sample,model,
                              research_carry=research_carry,post=measured)['conditional_step_accepted']
             except (ValueError,FloatingPointError,OverflowError):
                 checked=False
-            if not checked:return initial,receipt(8,failure(packet,wide_post,viability=measured))
+            if not checked:return carry_result(initial),receipt(8,failure(packet,wide_post,viability=measured))
         prefix.append(capture_observation(pre,solved,post,packet,wide_qpos,wide_qvel));pre=post
     endpoint,packet,ok=solve(pre)
-    if not ok:return initial,receipt(3,failure(packet,endpoint))
+    if not ok:return carry_result(initial),receipt(3,failure(packet,endpoint))
     if strict_physical:
         physical,safe=physical_screen(endpoint)
-        if not bool(safe):return initial,receipt(6,failure(packet,endpoint,physical))
-    return pre,receipt(0,endpoint=endpoint_observation(endpoint,packet))
+        if not bool(safe):return carry_result(initial),receipt(6,failure(packet,endpoint,physical))
+    return carry_result(pre,endpoint),receipt(0,endpoint=endpoint_observation(endpoint,packet))
 
 def wp2_r3_archive(raw, *, root=None, contract=None, outer_review_path=None):
     """Read exact consumed R3 archive; classify only canonical slot JSON paths.
@@ -1743,11 +1749,11 @@ def wp2_native_supervise(*,horizon=10,full_control=False):
     return result
 
 
-def wp3_retired_markers(root,*,full_control=False,canonical=False):
+def wp3_retired_markers(root,*,full_control=False,canonical=False,wp4=False):
     """Exact consumed WP2 marker bytes, classified separately from seeds."""
     from pathlib import Path
     from .lf1_p1_chain import read_packet
-    need(type(full_control) is bool and type(canonical) is bool and (not canonical or full_control),'WP3 retired marker scope')
+    need(type(full_control) is bool and type(canonical) is bool and (not canonical or full_control) and type(wp4) is bool and (not wp4 or canonical),'WP3 retired marker scope')
     rows=(
         (WP2_SEAL,3924,'91ee8507db9e5639ffb0e198511f677598f0f6e44b920bb21aaebffe455ad102'),
         (WP2_GRANT,755,'a7283ff5258e51238a7248a7440c7ee989bb7c0ea27d03b35d7139d42b79df47'))
@@ -1757,6 +1763,9 @@ def wp3_retired_markers(root,*,full_control=False,canonical=False):
     if canonical:
         rows+=((WP3_FULL_SEAL,4780,'423c4be6fe5b7639a6ade639d872aa3c03e58cf2aac32f73d72ae922f8973794'),
                (WP3_FULL_GRANT,759,'c8cbc964d5261db0f72bc469ba2083b0184ad6409129554847965889533efdec'))
+    if wp4:
+        rows+=((WP3_CANON_SEAL,5433,'f64727e7504b111a7fc3e7f7fb540a5886f995d78dd50be7fe7823db8f78abfc'),
+               (WP3_CANON_GRANT,761,'0e401076dd1854fc8a0e1ea7e79fe1d334c0a3881170c47c974d0afd33192333'))
     return {k:read_packet(Path(root)/k,dict(bytes=n,sha256=s),8192) for k,n,s in rows}
 
 

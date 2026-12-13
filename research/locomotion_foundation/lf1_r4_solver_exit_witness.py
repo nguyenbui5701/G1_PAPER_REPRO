@@ -1754,12 +1754,104 @@ def read_wp2_operations(out,plan_sha256,control_index,*,horizon=10,full_control=
         runtime_authorized=False,scientific_acceptance=False,retry_allowed=False)
 
 
-def read_full_control_transition(record,control_review,sampled,terminal,transition):
+WP3_CANON_PASS_SHA='8fe1d227f3d3afd77f77493e3c424d2b5b8df859ab3de544a7cfd8f9263f3632'
+WP3_CANON_PASS_GRANT='0e401076dd1854fc8a0e1ea7e79fe1d334c0a3881170c47c974d0afd33192333'
+
+
+def read_wp3_pass_archive(raw,*,retained_root,inputs,limits,metadata):
+    """Bind the consumed actual PASS to WP4; reuse exact WP3 reconciliation.
+
+    Returns (decoded physical record, independent control report, receipt).
+    No action sample, observation, reward, optimizer or new runtime authority
+    is inferred from these physical bytes.
+    """
+    import io,json,zipfile
+    from pathlib import Path
+    from .lf1_p1_chain import directory,read_packet
+    sha=lambda b:hashlib.sha256(b).hexdigest()
+    canon=lambda x:json.dumps(x,sort_keys=True,separators=(',',':'),allow_nan=False).encode()
+    need(type(raw) is bytes and len(raw)==320373 and sha(raw)==WP3_CANON_PASS_SHA,'WP4 consumed PASS archive identity')
+    slot='lf1_wp3_m1_canonical_once_'+WP3_CANON_PASS_GRANT+'/'
+    outer='wp3_m1_canonical_native_aVUSP4Ud/'
+    with zipfile.ZipFile(io.BytesIO(raw)) as z:
+        names=[i.filename for i in z.infolist() if not i.is_dir()]
+        need(len(set(z.namelist()))==len(z.namelist()) and len(names)==59 and z.testzip() is None
+             and {n for n in names if not n.startswith(slot)}=={outer+'receipt.txt',outer+'terminal.log'},
+             'WP4 consumed PASS inventory')
+        payload={n[len(slot):]:z.read(n) for n in names if n.startswith(slot)}
+        need(len(payload)==57,'WP4 consumed reservation count')
+        need(sha(z.read(outer+'terminal.log'))=='23e02be6c4464d1ab30a25188ff89ff94fb1c6e2a391b7337c540479d880c3dd',
+             'WP4 terminal log identity')
+    base=directory(Path(retained_root)/slot.rstrip('/'))
+    actual=set()
+    for f in base.rglob('*'):
+        need(not f.is_symlink(),'WP4 consumed reservation symlink')
+        if f.is_file():actual.add(f.relative_to(base).as_posix())
+        else:need(f.is_dir(),'WP4 consumed reservation type')
+    need(actual==set(payload),'WP4 consumed retained inventory')
+    for k,v in payload.items():
+        need(read_packet(base/k,dict(bytes=len(v),sha256=sha(v)),4194304)==v,'WP4 retained bytes '+k)
+    def parse(k):
+        x=json.loads(payload[k]);need(canon(x)==payload[k],'WP4 canonical '+k);return x
+    end=parse('exit.json');claim=parse('claim.json');worker=parse('worker_once.json');auth=end['auth']
+    need(auth==claim['auth']==worker['auth'] and auth['grant_sha256']==WP3_CANON_PASS_GRANT
+         and auth['head']=='ef7d5e5e7022c2e0fb0b49154697ab4b2fd0ec02'
+         and auth['seal_commit']=='2a33e3ed6f47ef7ae4eba8d5ffe0d48932eae0c3'
+         and auth['seal_sha256']=='f64727e7504b111a7fc3e7f7fb540a5886f995d78dd50be7fe7823db8f78abfc'
+         and auth['plan_sha256']=='6c1d7e4743be6bb5228e39648579c29de14f8318dbd1e5981a25f830ba4a6844'
+         and auth['scope']=='M1_FULL_CONTROL_CANONICAL_QUATERNION_RECONSTRUCTION'
+         and auth['production_authorized'] is False and end['full_control_diagnostic_complete'] is True
+         and end['error'] is None and end['retry_allowed'] is False and end['scientific_acceptance'] is False
+         and end['production_authorized'] is False,'WP4 consumed PASS authority')
+    child=parse('monitor/child_result.json');dispatch=parse('monitor/dispatch.json')
+    need(child==end['child'] and child['status']=='CHILD_EXIT_ZERO' and child['worker_rc']==0
+         and child['group_quiescent'] is True and child['error'] is None and child['cleanup_error'] is None
+         and dispatch['supervisor_pid']==claim['pid'] and worker['pid']!=claim['pid']
+         and worker['dispatch_sha256']==sha(payload['monitor/dispatch.json'])==end['monitor']['dispatch_sha256']
+         and sha(payload['monitor/child_result.json'])==end['monitor']['child_sha256'],'WP4 consumed monitor')
+    for k,v in child['artifacts'].items():
+        b=payload['monitor/'+k];need(v==dict(bytes=len(b),sha256=sha(b)),'WP4 monitor artifact')
+    need(sha(payload['binding.json'])=='0518619bde99a16696387ef7bd85d0032266ef20531f764b1fb4def8a8874a02',
+         'WP4 consumed model binding')
+    packet=payload['controls/00/packet.leaf'];identity=dict(bytes=1725510,
+        sha256='e753fe36bca01ba8ca90853ab8027ce770e75df653e7c1f1fe62b8c692ef79cd')
+    need(parse('controls/00/receipt.json')==identity and len(packet)==identity['bytes']
+         and sha(packet)==identity['sha256'],'WP4 actual packet identity')
+    target=np.frombuffer(bytes.fromhex(WP3_TARGET_HEX),np.float32).copy()
+    reports=[]
+    def validate(index,b,ops):
+        need(index==0 and b==packet,'WP4 consumed control identity')
+        report=reconcile_wp2_packet(b,ops,inputs,limits,metadata,index,
+            candidate_target=target,full_control=True)
+        reports.append(report);return report
+    review=read_wp2_prefix(base/'controls',auth['plan_sha256'],validate,limits=limits,full_control=True)
+    need(review==end['review']==parse('candidate.json') and review['full_control_complete'] is True
+         and review['counts']==dict(host_forwards=11,lane_forwards=11,host_integrations=10,lane_integrations=10,
+             solver_attempts=48,positive_trials=98)
+         and len(reports)==1 and reports[0]['accepted_control'] is True,'WP4 independently replayed PASS')
+    record=decode_wp2_packet(packet);r=reports[0]['reports'][0]
+    need(r['endpoint_normalized'] is True and r['normalized_substeps']==[4]
+         and r['raw_terminal_qpos_sha256']=='ab3dfc93193b07ad0d758527f0d499ab0fd33423592053eb5743b4dc4afa0107'
+         and r['terminal_qpos_sha256']=='83080308fc0a1c07795f971718689a7bf884e901dbd892443db03a148660e9c2'
+         and r['raw_terminal_qvel_sha256']==r['terminal_qvel_sha256']=='cd4b2e335d6631aa26e7fcc8b8e2f7388324a4d445a98af3397904cad30eeb71',
+         'WP4 actual terminal identities')
+    receipt=dict(archive_sha256=WP3_CANON_PASS_SHA,prior_grant_sha256=WP3_CANON_PASS_GRANT,
+        retained_files=57,packet=identity,full_control_diagnostic_complete=True,counts=review['counts'],
+        raw_qpos_sha256=r['raw_terminal_qpos_sha256'],evaluated_qpos_sha256=r['terminal_qpos_sha256'],
+        terminal_qvel_sha256=r['terminal_qvel_sha256'],endpoint_normalized=True,
+        policy_sample_available=False,observation_reward_available=False,
+        actual_collector_verified=False,production_authorized=False,runtime_authorized=False,scientific_acceptance=False)
+    return record,reports[0],receipt
+
+
+def read_full_control_transition(record,control_review,sampled,terminal,transition,*,canonical=False,model=None,limits=None,density=None):
     """Held single-control PPO transport audit. No Actor, reward evaluation,
     RNG, reset or learner update. Caller supplies independently reconciled
     full-control and real terminal evidence; this does not prove provenance.
     Reject incomplete physical controls instead of inventing PPO transitions.
     """
+    need(type(canonical) is bool and (canonical==(model is not None)==(limits is not None)==(density is not None)),
+         'WP4 explicit canonical transport scope')
     need(int(record['mode'])==1 and int(record['stage'])==0 and int(record['forwards'])==11 and
          int(record['integrations'])==10 and len(record['prefix'])==10 and
          control_review['mode']=='M1' and control_review['accepted_control'] is True and
@@ -1772,7 +1864,7 @@ def read_full_control_transition(record,control_review,sampled,terminal,transiti
         return (isinstance(a,np.ndarray) and isinstance(b,np.ndarray) and a.dtype==b.dtype and
                 a.shape==b.shape and np.isfinite(a).all() and np.isfinite(b).all() and a.tobytes()==b.tobytes())
     need(set(sampled)=={'observation','action','policy_extras','requested_target'} and
-         set(terminal)=={'observation','reward','done','timeout','qpos','qvel'} and
+         set(terminal)=={'observation','reward','done','timeout','qpos','qvel'}|({'raw_qpos','raw_qvel'} if canonical else set()) and
          set(transition)=={'observation','action','reward','discount','next_observation','extras'},
          'WP3 PPO evidence inventory')
     def arr(x,shape,dtype):
@@ -1788,7 +1880,19 @@ def read_full_control_transition(record,control_review,sampled,terminal,transiti
     report=control_review['reports'][0]
     # WP4 owns actual collector semantics. Do not silently substitute the
     # evaluated endpoint for the raw Euler carry in a held PPO transition.
-    need(not report.get('endpoint_normalized',False),'WP3 PPO raw/evaluated terminal requires WP4 binding')
+    need(canonical or not report.get('endpoint_normalized',False),'WP3 PPO raw/evaluated terminal requires WP4 binding')
+    if canonical:
+        need(report['raw_carry_lineage_verified'] is True and report['canonical_forward_relation_verified'] is True
+             and report['canonical_endpoint_relation_verified'] is True,'WP4 canonical dynamics lineage')
+        last=record['prefix'][-1]['physics']['trace']
+        rawq=arr(last['post_qpos'],(36,),np.float32);rawv=arr(last['post_qvel'],(35,),np.float32)
+        eq=arr(e['qpos'],(36,),np.float32);ev=arr(e['qvel'],(35,),np.float32)
+        need(same(rawq,terminal['raw_qpos']) and same(rawv,terminal['raw_qvel']) and same(rawv,ev)
+             and digest(rawq)==report['raw_terminal_qpos_sha256'] and digest(rawv)==report['raw_terminal_qvel_sha256']
+             and report['endpoint_normalized'] is (not same(rawq,eq))
+             and (same(rawq,eq) or read_wp3_normalized_carry(rawq,eq)), 'WP4 raw/evaluated terminal binding')
+        need(limits['reset_quat_error']==1e-5 and all(abs(float(np.linalg.norm(x[3:7].astype(np.float64)))-1.)<=limits['reset_quat_error']
+             for x in (rawq,eq)),'WP4 terminal quaternion norm')
     need(report['requested_target_sha256']==digest(requested) and report['applied_target_sha256']==digest(u)
          and report['terminal_qpos_sha256']==digest(e['qpos']) and report['terminal_qvel_sha256']==digest(e['qvel']),
          'WP3 PPO independent control binding')
@@ -1801,7 +1905,7 @@ def read_full_control_transition(record,control_review,sampled,terminal,transiti
     need(not(done and timeout),'WP3 PPO closure')
     reward=arr(terminal['reward'],(),np.float32)
     ex=transition['extras']
-    need(set(ex)=={'policy_extras','state_extras'} and set(ex['state_extras'])=={'truncation','lf0_target'},
+    need(set(ex)=={'policy_extras','state_extras'} and set(ex['state_extras'])=={'truncation','lf0_target'}|({'lf0_applied_target'} if canonical else set()),
          'WP3 PPO held extras inventory')
     need(same(sampled['observation'],transition['observation']) and same(act,transition['action']) and
          same(extras,ex['policy_extras']) and same(requested,ex['state_extras']['lf0_target']) and
@@ -1809,9 +1913,44 @@ def read_full_control_transition(record,control_review,sampled,terminal,transiti
          same(np.asarray(not(done or timeout),np.float32),transition['discount']) and
          same(np.asarray(timeout,np.float32),ex['state_extras']['truncation']),
          'WP3 PPO immutable policy/terminal transport')
-    return dict(transport_valid=True,physical_control_complete=True,policy_sample_preserved=True,
+    result=dict(transport_valid=True,physical_control_complete=True,policy_sample_preserved=True,
         behavior_density_recomputed=False,reward_recomputed=False,actual_collector_verified=False,
         production_authorized=False,scientific_acceptance=False,runtime_authorized=False)
+    if canonical:
+        from .lf1_r4_candidate import density_reference
+        need(same(ex['state_extras']['lf0_applied_target'],u),'WP4 immutable applied target')
+        need(limits['action_abs']==1e-6 and limits['logprob_abs']==1e-4,'WP4 frozen learning limits')
+        need(set(density)=={'behavior_logits','target_logits','target_log_prob'},'WP4 density inventory')
+        raw=extras['raw_action'];behavior=arr(density['behavior_logits'],(58,),np.float32)
+        target_logits=arr(density['target_logits'],(58,),np.float32)
+        target_lp=arr(density['target_log_prob'],(),np.float32)
+        action_error=float(np.max(np.abs(np.tanh(raw.astype(np.float64))-act.astype(np.float64))))
+        lp0=float(density_reference(np,raw,behavior));lp1=float(density_reference(np,raw,target_logits))
+        error0=abs(lp0-float(extras['log_prob']));error1=abs(lp1-float(target_lp))
+        need(action_error<=limits['action_abs'] and max(error0,error1)<=limits['logprob_abs'],
+             'WP4 NormalTanh action/density consistency')
+        need(model.get('compiled_schema_pass') is True and len(model['rows'])==29 and len(model['neutral'])==36,
+             'WP4 requested target model')
+        # Independent scalar residual map from the sampled Tanh action, never
+        # invert a clipped or projected actuator target into a policy action.
+        ref=[]
+        for i,row in enumerate(model['rows']):
+            center=np.float32(model['neutral'][7+i]);lo,hi=map(np.float32,row['control_range'])
+            z=act[i];weight=abs(z)
+            edge=min(hi,center+np.float32(.5)) if z>=0 else max(lo,center-np.float32(.5))
+            need(lo<=center<=hi and lo<hi,'WP4 requested target bounds')
+            ref.append((np.float32(1)-weight)*center+weight*edge)
+        request_error=float(np.max(np.abs(np.asarray(ref,np.float64)-requested.astype(np.float64))))
+        need(request_error<=limits['action_abs'],'WP4 requested target from policy action')
+        with np.errstate(over='ignore',under='ignore'):
+            ratio=float(np.exp(lp1-lp0))
+        need(np.isfinite(ratio) and ratio>0,'WP4 independent ratio finite')
+        result.update(raw_evaluated_terminal_bound=True,endpoint_normalized=report['endpoint_normalized'],
+            behavior_density_recomputed=True,target_density_recomputed=True,action_error=action_error,
+            behavior_logprob_error=error0,target_logprob_error=error1,requested_target_error=request_error,
+            reference_importance_ratio=ratio,ratio_from_same_raw_action=True,
+            actor_logits_origin_verified=False,actual_ppo_loss_verified=False,gae_recomputed=False)
+    return result
 
 
 def read_wp3_normalized_carry(raw,evaluated):

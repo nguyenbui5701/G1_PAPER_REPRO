@@ -128,6 +128,39 @@ class R4CandidateTest(unittest.TestCase):
         bad=copy.deepcopy(record);bad['prefix'][5]['physics']['trace']['ctrl'][0]=.001
         with self.assertRaises(ValueError):read_full_control_transition(bad,review,sampled,terminal,transition)
         with self.assertRaises(ValueError):read_full_control_transition(dict(record,stage=7,integrations=4),review,sampled,terminal,transition)
+        # WP4 explicit dual terminal view with actual WP3 endpoint quaternion
+        # bits, but SYNTHETIC policy/observation/reward/density (not an actual rollout).
+        rawq=endq.copy();evalq=endq.copy()
+        rawq[3:7]=np.array([1056386136,991352962,999775846,1063268435],np.uint32).view(np.float32)
+        evalq[3:7]=np.array([1056386138,991352963,999775847,1063268437],np.uint32).view(np.float32)
+        rr=copy.deepcopy(record);rr['prefix'][-1]['physics']['trace'].update(post_qpos=rawq,post_qvel=endv)
+        rr['endpoint']['qpos']=evalq
+        logits=np.zeros(58,np.float32);target_logits=logits.copy();target_logits[0]=.01
+        raw=np.full(29,.1,np.float32);act=np.tanh(raw)
+        req=(abs(act)*np.float32(.3)).astype(np.float32)
+        ss=dict(sampled,action=act,requested_target=req,policy_extras=dict(raw_action=raw,
+            log_prob=np.asarray(density_reference(np,raw,logits),np.float32)))
+        tt=dict(terminal,qpos=evalq,raw_qpos=rawq,raw_qvel=endv)
+        rv=copy.deepcopy(review);rv['reports'][0].update(requested_target_sha256=digest(req),
+            terminal_qpos_sha256=digest(evalq),raw_terminal_qpos_sha256=digest(rawq),
+            raw_terminal_qvel_sha256=digest(endv),endpoint_normalized=True,raw_carry_lineage_verified=True,
+            canonical_forward_relation_verified=True,canonical_endpoint_relation_verified=True)
+        tx=dict(transition,action=act,extras=dict(policy_extras=ss['policy_extras'],
+            state_extras=dict(truncation=np.asarray(1.,np.float32),lf0_target=req,lf0_applied_target=u)))
+        den=dict(behavior_logits=logits,target_logits=target_logits,
+            target_log_prob=np.asarray(density_reference(np,raw,target_logits),np.float32))
+        kw=dict(canonical=True,model=m,limits=dict(reset_quat_error=1e-5,action_abs=1e-6,logprob_abs=1e-4),density=den)
+        checked=read_full_control_transition(rr,rv,ss,tt,tx,**kw)
+        self.assertTrue(checked['transport_valid'] and checked['raw_evaluated_terminal_bound'] and checked['behavior_density_recomputed'])
+        self.assertFalse(checked['actual_collector_verified'] or checked['actual_ppo_loss_verified'])
+        for bad in (dict(tt,raw_qpos=evalq),dict(tt,qpos=rawq),dict(tt,raw_qvel=endv+1)):
+            with self.assertRaises(ValueError):read_full_control_transition(rr,rv,ss,bad,tx,**kw)
+        bad=copy.deepcopy(tx);bad['extras']['state_extras']['lf0_applied_target']=req
+        with self.assertRaises(ValueError):read_full_control_transition(rr,rv,ss,tt,bad,**kw)
+        bad=dict(den,target_log_prob=np.asarray(0.,np.float32))
+        with self.assertRaises(ValueError):read_full_control_transition(rr,rv,ss,tt,tx,**dict(kw,density=bad))
+        from .lf1_r4_solver_exit_witness import read_wp3_pass_archive
+        with self.assertRaises(ValueError):read_wp3_pass_archive(b'',retained_root='.',inputs={},limits={},metadata={})
         # The offline fixed-state reference must re-solve each new target.
         # Synthetic identity mass/zero constraints: no simulator dispatch.
         from .lf1_r4_solver_exit_witness import reference_target_step
@@ -797,6 +830,17 @@ class R4CandidateTest(unittest.TestCase):
                 self.assertEqual((int(p['stage']),int(p['forwards']),int(p['integrations']),len(p['prefix'])),expected)
                 self.assertEqual(calls,list(expected[1:3]))
                 if stage:self.assertIs(out,init)
+                calls[:]=[0,0]
+                views,vpacket=wp2_control_capture(jax,j,f,e,lambda m,d:d.qM,sample,lambda d:{},
+                    cm,init,j.asarray(u),research_carry='M1',strict_physical=True,
+                    viability_model=m,requested_target=u,full_control=True,terminal_views=True)
+                self.assertEqual(calls,list(expected[1:3]))
+                self.assertEqual(int(vpacket['stage']),stage)
+                if stage:
+                    self.assertIs(views['raw'],init);self.assertIsNone(views['evaluated'])
+                else:
+                    np.testing.assert_array_equal(views['raw'].qpos,out.qpos)
+                    np.testing.assert_array_equal(views['evaluated'].qpos,vpacket['endpoint']['qpos'])
                 host=jax.tree_util.tree_map(np.asarray,p)
                 with patch('research.locomotion_foundation.lf1_r4_solver_exit_witness.read_wp2_solve',
                         return_value=dict(measurement_valid=True,decision_agreement=True,frozen_gradient_comparison=True)), \
