@@ -3118,6 +3118,9 @@ def wp2_final_static(root, r3_archive, *, r15_archive=None, abstract_log=None, a
 WP4_SEAL='docs/research_rules/LF1_WP4_PRE_SGD_STATIC_SEAL.json'
 WP4_GRANT='docs/research_rules/LF1_WP4_PRE_SGD_OWNER_ONCE.json'
 WP4_SCOPE='TWO_DYNAMIC_M1_CONTROLS_ONE_BACKWARD_ZERO_SGD'
+# Only the actual reserved worker initializes this process-local context,
+# before native imports. It never substitutes for per-dispatch Git/claim checks.
+_WP4_ACTIVE_WORKER=None
 
 
 def wp4_native_seal(root,cpu_out,cpu_identity,r3_archive,wp3_pass_archive,r15_archive=None):
@@ -3220,6 +3223,9 @@ def wp4_native_grant(seal_commit,seal):
          and seal['scope']==WP4_SCOPE and seal['native_authorized'] is False
          and seal['production_authorized'] is False and sha(canon(seal['plan']))==seal['plan_sha256'],
          'WP4 distinct prospective grant scope')
+    need(seal['plan']['proposed_caps']==dict(controls=2,forwards=22,integrations=20,solver_attempts=264,
+         positive_trials=1584,policy_draws=2,rng_replay_draws=2,backward_attempts=1,resets=0,
+         optimizer_updates=0,committed_training_transitions=0),'WP4 exact grant budget')
     return dict(schema='LF1_WP4_PRE_SGD_OWNER_ONCE_1',scope=WP4_SCOPE,seal_commit=seal_commit,
         seal_sha256=sha(canon(seal)),plan_sha256=seal['plan_sha256'],
         acceptance_sha256=sha(canon(seal['acceptance'])),resources_sha256=sha(canon(seal['resources'])),
@@ -3275,8 +3281,21 @@ def wp4_live_worker(*,reserved=False):
     """No caller capability flag can substitute for the actual claimed process."""
     import os
     from . import lf1_p1_transaction as t,lf1_r4_diagnostic_binding as b
-    context=wp4_native_context()
+    if reserved:
+        need(_WP4_ACTIVE_WORKER is None,'WP4 worker already initialized')
+        context=wp4_native_context()
+    else:
+        need(_WP4_ACTIVE_WORKER is not None and _WP4_ACTIVE_WORKER[0]==os.getpid(),
+             'WP4 actual worker context required before native dispatch')
+        context=_WP4_ACTIVE_WORKER[1]
     root,c,slot,seal,auth,_,_=context
+    from . import native_qualification as nq
+    need(nq.git(root,'rev-parse','HEAD').decode().strip()==auth['head'] and
+         nq.git(root,'symbolic-ref','--short','HEAD').decode().strip()==nq.BRANCH and
+         not nq.git(root,'status','--porcelain','--untracked-files=no') and
+         b.sha(t._stop_log_bytes(root/WP4_SEAL))==auth['seal_sha256'] and
+         b.sha(t._stop_log_bytes(root/WP4_GRANT))==auth['grant_sha256'],
+         'WP4 live source/seal/grant drift')
     pid=os.getppid()
     t._gradient_cmdline(pid,_wp4_argv('wp4_native_supervise'))
     t._gradient_cmdline(os.getpid(),_wp4_argv('wp4_native_worker'))
@@ -3306,18 +3325,21 @@ def wp4_native_worker():
     from .lf1_p1_learner import make_production_network,training_fullstate_template
     from .source_projection import prepare_native_source
     from .lf1_r4_solver_exit_witness import wp4_artifact_total
+    global _WP4_ACTIVE_WORKER
     pid=os.getppid()
     need(pid>1 and ctypes.CDLL(None,use_errno=True).prctl(1,signal.SIGKILL,0,0,0)==0 and os.getppid()==pid,
          'WP4 worker parent death guard')
-    root,c,slot,seal,auth,raw,evidence=wp4_live_worker(reserved=True)
+    context=wp4_live_worker(reserved=True)
+    root,c,slot,seal,auth,raw,evidence=context
     def save(name,value):return write_packet(slot/name,b.canon(value),16777216)
     save('worker_once.json',dict(pid=os.getpid(),dispatch_sha256=b.sha(t._stop_log_bytes(slot/'monitor'/'dispatch.json')),auth=auth))
+    _WP4_ACTIVE_WORKER=(os.getpid(),context)
     def live():
         need(os.getppid()==pid and nq.git(root,'rev-parse','HEAD').decode().strip()==auth['head']
              and not nq.git(root,'status','--porcelain','--untracked-files=no')
              and t._stop_log_bytes(slot/'claim.json')==b.canon(dict(auth=auth,pid=pid)),
              'WP4 live worker drift')
-        wp4_artifact_total(slot,seal['resources']['artifact_bytes'])
+        wp4_artifact_total(slot,seal['resources']['artifact_bytes']-16777216)
     inputs=b._historical_inputs(root,seal['r15_archive'])
     old.historical_check(inputs)
     need(inputs['receipts']==seal['plan']['r15_input_receipts'],'WP4 runtime archive identity')
@@ -3392,7 +3414,9 @@ def wp4_native_worker():
                     optimizer_updates=0,committed_training_transitions=0,independent_gradient_origin_verified=False,
                     production_authorized=False,scientific_acceptance=False))
             need(not jax.config.x64_enabled,'WP4 x64 scope restored')
-    finally:save('warnings.json',witness.receipt())
+    finally:
+        _WP4_ACTIVE_WORKER=None
+        save('warnings.json',witness.receipt())
     need(not any('scatter inputs have incompatible types' in x['message'] for x in witness.receipt()['warnings']),
          'WP4 native precision warning')
     live()
@@ -3412,7 +3436,7 @@ def wp4_native_supervise():
     def save(name,value):return write_packet(slot/name,b.canon(value),16777216)
     save('claim.json',dict(auth=auth,pid=os.getpid()))
     def sample():
-        wp4_artifact_total(slot,r['artifact_bytes'])
+        wp4_artifact_total(slot,r['artifact_bytes']-16777216)
         return t.production_gpu_sample(c)
     child=t._run_monitored_child(t._exclusive_directory(slot/'monitor'),_wp4_argv('wp4_native_worker'),
         cwd=root,environ=dict(os.environ),sample=sample,deadline_seconds=r['deadline_seconds'],
@@ -3437,6 +3461,8 @@ def wp4_native_supervise():
     try:wp4_artifact_total(slot,r['artifact_bytes']-len(b.canon(result)))
     except (OSError,ValueError) as exc:
         complete=False;result.update(pre_sgd_probe_complete=False,error='WP4 final aggregate cap: '+str(exc)[:512])
+        # Retain the STOP receipt even if the cap was already exceeded by
+        # failed evidence; never delete or truncate evidence to meet the cap.
     save('exit.json' if complete else 'stop.json',result)
     print('WP4_NATIVE_RESULT '+b.canon(result).decode(),flush=True)
     need(complete,'WP4 native STOP; no retry')

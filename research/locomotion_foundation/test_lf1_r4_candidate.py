@@ -580,7 +580,9 @@ class R4CandidateTest(unittest.TestCase):
         from .lf1_r4_candidate import wp4_native_grant,WP4_SCOPE,WP4_SEAL,WP4_GRANT,WP3_CANON_GRANT
         from .lf1_r4_solver_exit_witness import read_wp4_stop,wp4_artifact_total
         from .lf1_r4_diagnostic_binding import canon,sha
-        p=dict(proposed_caps=dict(controls=2,optimizer_updates=0,backward_attempts=1))
+        p=dict(proposed_caps=dict(controls=2,forwards=22,integrations=20,solver_attempts=264,
+            positive_trials=1584,policy_draws=2,rng_replay_draws=2,backward_attempts=1,resets=0,
+            optimizer_updates=0,committed_training_transitions=0))
         seal=dict(schema='LF1_WP4_PRE_SGD_STATIC_SEAL_1',scope=WP4_SCOPE,native_authorized=False,
             production_authorized=False,plan=p,plan_sha256=sha(canon(p)),acceptance={},resources={})
         grant=wp4_native_grant('a'*40,seal)
@@ -588,6 +590,11 @@ class R4CandidateTest(unittest.TestCase):
         self.assertFalse(grant['retry_allowed'] or grant['production_authorized'])
         self.assertNotEqual(WP4_GRANT,WP3_CANON_GRANT)
         with self.assertRaises(ValueError):wp4_native_grant('a'*40,dict(seal,scope='WP3'))
+        bad=dict(proposed_caps=dict(p['proposed_caps'],optimizer_updates=1))
+        with self.assertRaises(ValueError):
+            wp4_native_grant('a'*40,dict(seal,plan=bad,plan_sha256=sha(canon(bad))))
+        from .lf1_r4_candidate import wp4_live_worker
+        with self.assertRaises(ValueError):wp4_live_worker()
         with TemporaryDirectory() as tmp:
             slot=Path(tmp)
             self.assertFalse(read_wp4_stop(slot,'b'*64)['activity_complete'])
