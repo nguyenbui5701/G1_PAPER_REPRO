@@ -15,6 +15,17 @@ class R4CandidateTest(unittest.TestCase):
         from unittest.mock import patch
         from .lf1_r4_solver_exit_witness import reconcile_wp2_packet,read_wp5_reset_packet
         rule=c.WP5_R5_SEARCH_RULE
+        plan=c.wp5_r5_reset_contract()
+        self.assertEqual((plan['lanes'],plan['shards'],plan['max_solver_attempts'],plan['max_positive_trials']),
+                         (8192,128,98304,589824))
+        self.assertFalse(any(plan[k] for k in ('lane_integrations','controls','policy_draws','backward_attempts',
+                                              'optimizer_updates','committed_training_transitions','native_release')))
+        self.assertEqual(plan['search_rule'],rule)
+        with self.assertRaisesRegex(ValueError,'CPU argv scope'):
+            c.wp4_cpu_argv('.', '.', '.', None, '.', 'static',r5_reset=True)
+        import json
+        self.assertEqual(json.loads(c.wp4_cpu_argv('.', '.', '.', None, '.', 'static',
+                         wp5=True,r5_reset=True)[-1]),dict(run_static=True,wp5=True,r5_reset=True))
         with self.assertRaisesRegex(ValueError,'held model scope'):
             c.bind_wp2_model(None,None,None,None,research_cap=12,adaptive=True,search_rule=rule)
         with self.assertRaisesRegex(ValueError,'independent batch scope'):
