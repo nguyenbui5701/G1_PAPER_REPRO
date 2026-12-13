@@ -696,15 +696,16 @@ class WP2OperationJournal:
     Reuse the canonical exclusive fsync writer. BEGIN without END is unknown
     completion, never a retry opportunity. This object does not dispatch.
     """
-    def __init__(self,out,plan_sha256,control_index,*,horizon=10,full_control=False):
+    def __init__(self,out,plan_sha256,control_index,*,horizon=10,full_control=False,wp4=False):
         from .lf1_p1_chain import directory
         from .lf1_p0 import digest
         self.out=directory(out)
         need(type(horizon) is int and horizon in (1,10),'WP2/WP3 operation horizon')
         need(type(full_control) is bool and (not full_control or horizon==10),'WP3 full-control journal scope')
+        need(type(wp4) is bool and (not wp4 or full_control),'WP4 journal scope')
         need(not any(self.out.iterdir()) and digest(plan_sha256) and
-             type(control_index) is int and 0<=control_index<(1 if full_control else 2 if horizon==1 else 8),'WP2 operation reservation')
-        self.horizon=horizon;self.full_control=full_control
+             type(control_index) is int and 0<=control_index<(2 if wp4 else 1 if full_control else 2 if horizon==1 else 8),'WP2 operation reservation')
+        self.horizon=horizon;self.full_control=full_control;self.wp4=wp4
         self.plan=plan_sha256;self.index=control_index
         self.lanes=3 if not full_control and horizon==10 and control_index%4==3 else 1
         self.next=0;self.pending=False;self.attempts=0;self.trials=0
@@ -725,6 +726,7 @@ class WP2OperationJournal:
         else:need(detail=={},'WP2 operation Euler payload')
         row=dict(plan_sha256=self.plan,control_index=self.index,sequence=self.next,
                  phase=phase,kind=kind,index=index,lanes=lanes,detail=detail)
+        if self.wp4:row['scope']='WP4_DYNAMIC_M1'
         write_packet(self.out/('%02d.%s'%(self.next,phase.lower())),canon(row),4096)
         if phase=='BEGIN':self.pending=True
         else:
@@ -762,8 +764,8 @@ def wp2_control_capture(jax,jp,forward,euler,full_m,sample,contact_sample,model,
     # A synthetic callback, raw journal, or a matched one-step grant cannot
     # authorize the 20 ms profile.
     if full_control and not interface_only and getattr(model,'nq',None)==36:
-        need(isinstance(operation,WP2OperationJournal) and operation.full_control is True,
-             'WP3 full-control native HELD')
+        need(isinstance(operation,WP2OperationJournal) and operation.full_control is True
+             and operation.wp4 is False,'WP3 full-control native HELD')
         import os,json
         from .lf1_p1_transaction import _gradient_cmdline,_stop_log_bytes
         from .lf1_r4_diagnostic_binding import canon
@@ -797,8 +799,8 @@ def wp2_control_capture(jax,jp,forward,euler,full_m,sample,contact_sample,model,
     need(type(research_batch) is bool and type(interface_only) is bool and
          type(strict_physical) is bool,'WP2 batch/interface scope')
     if not interface_only and getattr(model,'nq',None)==36:
-        need(strict_physical and isinstance(operation,WP2OperationJournal),
-             'WP2 actual physical gate and operation journal required')
+        need(strict_physical and isinstance(operation,WP2OperationJournal) and operation.wp4 is False,
+             'WP2 actual physical gate and operation journal required; WP4 native HELD')
     need(operation is None or (not interface_only and isinstance(operation,WP2OperationJournal)),
          'WP2 operation witness scope')
     if full_control and getattr(model,'nq',None)==36:
@@ -1270,7 +1272,9 @@ def wp4_host_projection(native_raw, joystick_raw=None):
         '                act,req,q,v=map(np.asarray,(action[0],target,initial.qpos,initial.qvel))\n'
         '                proposal=wp4_target(np,env.lf0_model_witness,act,req,q,v,limits)\n'
         '                read_wp4_target(np,env.lf0_model_witness,act,req,q,v,proposal,limits)\n'
-        '                views,packet=canonical_control(initial,target,proposal["applied"])\n'
+        '                dynamic=dict(start=dict(qpos=q.copy(),qvel=v.copy()),action=act.copy(),\n'
+        '                    requested=req.copy(),proposal=proposal)\n'
+        '                views,packet=canonical_control(initial,target,proposal["applied"],dynamic=dynamic)\n'
         '                substeps=wp4_substeps(jp,initial,target,views,packet)\n'
         '                u=np.asarray(packet["endpoint"]["trace"]["ctrl"])\n'
         '                if u.dtype!=np.float32 or u.shape!=(29,) or u.tobytes()!=proposal["applied"].tobytes():\n'

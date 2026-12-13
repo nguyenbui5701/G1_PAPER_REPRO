@@ -1484,14 +1484,37 @@ def decode_wp2_packet(raw,*,batch=False):
     return root
 
 
-def reconcile_wp2_packet(raw,operations,inputs,limits,metadata,control_index,*,horizon=10,candidate_target=None,full_control=False):
-    """Independent packet and journal reconciliation on exact archived starts.
+def reconcile_wp2_packet(raw,operations,inputs,limits,metadata,control_index,*,horizon=10,candidate_target=None,full_control=False,wp4_dynamic=None):
+    """Independent packet/journal replay on archived or explicit dynamic starts.
+    Dynamic per-packet acceptance is conditional on supplied inputs; the
+    ordered prefix reader binds qpos/qvel continuity, not fullstate or learning.
     Diagnostic acceptance is separate from global science and authorization."""
-    need(type(full_control) is bool and (not full_control or (horizon==10 and control_index==0)),
-         'WP3 full-control reconcile scope')
+    dynamic=wp4_dynamic is not None
+    need(not dynamic or (full_control and type(wp4_dynamic) is dict and
+         set(wp4_dynamic)=={'start','action','requested','proposal'} and candidate_target is None and
+         operations.get('scope')=='WP4_DYNAMIC_M1'),'WP4 dynamic reconcile scope')
+    need(dynamic or 'scope' not in operations,'WP2/WP3 historical journal scope')
+    if dynamic:
+        start=wp4_dynamic['start']
+        need(type(start) is dict and set(start)=={'qpos','qvel'},'WP4 dynamic start inventory')
+        target_review=read_wp4_target(np,inputs['model'],wp4_dynamic['action'],wp4_dynamic['requested'],
+            start['qpos'],start['qvel'],wp4_dynamic['proposal'],limits)
+        need(target_review['measurement_valid'] is True,'WP4 target replay')
+        candidate_target=wp4_dynamic['proposal']['applied']
+        if control_index==0:
+            for k in ('qpos','qvel'):
+                need(start[k].tobytes()==inputs['candidates'][4]['.'+k].astype(np.float32).tobytes(),
+                     'WP4 initial archived start identity '+k)
+        dynamic_scope=dict(scope='WP4_DYNAMIC_M1',target_review=target_review,
+            archive_initial_qpos_qvel_bound=control_index==0,
+            raw_start_qpos_sha256=hashlib.sha256(start['qpos'].tobytes()).hexdigest(),
+            raw_start_qvel_sha256=hashlib.sha256(start['qvel'].tobytes()).hexdigest(),
+            current_start_source_bound=False,learning_provenance_verified=False)
+    need(type(full_control) is bool and (not full_control or (horizon==10 and (control_index in (0,1) if dynamic else control_index==0))),
+         'WP3/WP4 full-control reconcile scope')
     need(type(horizon) is int and horizon in (1,10) and (candidate_target is not None)==(horizon==1 or full_control),'WP2/WP3 reconcile scope')
     one=horizon==1
-    need(type(control_index) is int and 0<=control_index<(1 if full_control else 2 if one else 8),'WP2 control index')
+    need(type(control_index) is int and 0<=control_index<(2 if dynamic else 1 if full_control else 2 if one else 8),'WP2 control index')
     record=decode_wp2_packet(raw,batch=not one and control_index%4==3)
     mode='M1' if control_index<(1 if one else 4) else 'M2'
     lanes=(4,) if one or full_control else (4,5,7) if control_index%4==3 else ((4,5,7)[control_index%4],)
@@ -1501,13 +1524,18 @@ def reconcile_wp2_packet(raw,operations,inputs,limits,metadata,control_index,*,h
     dtype=np.float32 if mode=='M1' else np.float64
     starts=[{k:inputs['candidates'][lane]['.'+k].astype(dtype) for k in ('qpos','qvel')} for lane in lanes]
     batch=len(lanes)==3
-    start={k:np.stack([s[k] for s in starts]) for k in starts[0]} if batch else starts[0]
+    if not dynamic:start={k:np.stack([s[k] for s in starts]) for k in starts[0]} if batch else starts[0]
     reports=[]
     for i,lane in enumerate(lanes if int(record['stage'])==0 else lanes[:1]):
-        rows=[row for row in inputs['selected_rows'] if (row['lane'],row['index'])==(lane,0)]
-        need(len(rows)==1,'WP2 archived row inventory')
-        reports.append(read_wp2_control(record,rows[0],lane,0,start,inputs['model'],limits,metadata,
-                      research_carry=mode,research_cap=12,research_lane=i if batch else None,horizon=horizon,candidate_target=candidate_target,full_control=full_control))
+        if dynamic:
+            reports.append(read_wp2_control(record,None,lane,control_index,start,inputs['model'],limits,metadata,
+                research_carry='M1',research_cap=12,horizon=horizon,candidate_target=candidate_target,
+                full_control=True,dynamic_requested=wp4_dynamic['requested']))
+        else:
+            rows=[row for row in inputs['selected_rows'] if (row['lane'],row['index'])==(lane,0)]
+            need(len(rows)==1,'WP2 archived row inventory')
+            reports.append(read_wp2_control(record,rows[0],lane,0,start,inputs['model'],limits,metadata,
+                          research_carry=mode,research_cap=12,research_lane=i if batch else None,horizon=horizon,candidate_target=candidate_target,full_control=full_control))
     # The tolerance is an immutable device model option, not a parameter
     # that a packet is allowed to choose to satisfy its own gradient gate.
     frozen=np.asarray(inputs['identity']['model_copy']['options']['tolerance'],np.float32)
@@ -1538,9 +1566,11 @@ def reconcile_wp2_packet(raw,operations,inputs,limits,metadata,control_index,*,h
         counts.append(dict(attempts=int(np.sum(x)),positive_trials=int(np.sum(y))))
     need(counts==operations['forward_counts'],'WP2 per-forward operation count identity')
     if int(record['stage'])!=0:
-        return dict(mode=mode,lanes=list(lanes),accepted_control=False,operation_complete=False,
+        result=dict(mode=mode,lanes=list(lanes),accepted_control=False,operation_complete=False,
                     stage=int(record['stage']),reports=reports,scientific_acceptance=False,
                     runtime_authorized=False)
+        if dynamic:result.update(dynamic_scope)
+        return result
     need(operations['operation_sequence_complete'] is True,'WP2 complete operation sequence')
     solves=[s for report in reports for s in report['solver_reports']]
     need(len(solves)==(horizon+1)*len(lanes) and all(s.get('measurement_valid') is True for s in solves),
@@ -1574,11 +1604,13 @@ def reconcile_wp2_packet(raw,operations,inputs,limits,metadata,control_index,*,h
     # These are proposed diagnostic acceptance comparisons, not a global
     # physical or scientific certificate. Cross-mode/same-mode matched
     # comparisons and historical static evidence are separate gates.
-    return dict(mode=mode,lanes=list(lanes),accepted_control=bool(accepted),operation_complete=True,
+    result=dict(mode=mode,lanes=list(lanes),accepted_control=bool(accepted),operation_complete=True,
                 stage=0,reports=reports,scientific_acceptance=False,runtime_authorized=False)
+    if dynamic:result.update(dynamic_scope)
+    return result
 
 
-def read_wp2_prefix(out,plan_sha256,validate,*,limits=None,horizon=10,full_control=False):
+def read_wp2_prefix(out,plan_sha256,validate,*,limits=None,horizon=10,full_control=False,wp4=False):
     """Read eight ordered control reservations; retain unknown completion.
     The caller binds exact archive/model references in validate(index,raw,ops)."""
     from pathlib import Path
@@ -1590,6 +1622,8 @@ def read_wp2_prefix(out,plan_sha256,validate,*,limits=None,horizon=10,full_contr
     need(out.is_dir() and not out.is_symlink() and digest(plan_sha256),'WP2 prefix scope')
     need(type(horizon) is int and horizon in (1,10),'WP2/WP3 prefix horizon')
     need(type(full_control) is bool and (not full_control or horizon==10),'WP3 full-control reader scope')
+    need(type(wp4) is bool and (not wp4 or full_control),'WP4 ordered physical prefix scope')
+    previous_end=None;dynamic_links=0
     one=horizon==1
     names={p.name for p in out.iterdir()}
     completed=[];pending=None;scalar_packets={};matched=[];totals={k:0 for k in ('host_forwards','host_integrations','lane_forwards',
@@ -1602,7 +1636,7 @@ def read_wp2_prefix(out,plan_sha256,validate,*,limits=None,horizon=10,full_contr
             raw=f.read(4097);need(len(raw)==st.st_size,'WP2 prefix manifest length')
         obj=json.loads(raw);need(canonical(obj)==raw,'WP2 prefix manifest canonical')
         return obj
-    for i in range(1 if full_control else 2 if one else 8):
+    for i in range(2 if wp4 else 1 if full_control else 2 if one else 8):
         name='%02d'%i
         if name not in names:break
         names.remove(name);slot=out/name
@@ -1612,7 +1646,7 @@ def read_wp2_prefix(out,plan_sha256,validate,*,limits=None,horizon=10,full_contr
         if 'operations' not in inventory:
             need(not inventory,'WP2 control missing operations')
             pending=dict(index=i,reason='RESERVED_NO_OPERATIONS',completion_known=False);break
-        ops=read_wp2_operations(slot/'operations',plan_sha256,i,horizon=horizon,full_control=full_control)
+        ops=read_wp2_operations(slot/'operations',plan_sha256,i,horizon=horizon,full_control=full_control,wp4=wp4)
         for k in totals:totals[k]+=ops[k]
         if 'receipt.json' not in inventory:
             need('decision.json' not in inventory,'WP2 decision without receipt')
@@ -1621,6 +1655,17 @@ def read_wp2_prefix(out,plan_sha256,validate,*,limits=None,horizon=10,full_contr
         receipt=read_small(slot/'receipt.json')
         raw=read_packet(slot/'packet.leaf',receipt,WP2_PACKET_CAPS[int(not full_control and not one and i%4==3)])
         report=validate(i,raw,ops)
+        if wp4:
+            need(report.get('scope')=='WP4_DYNAMIC_M1' and
+                 report.get('archive_initial_qpos_qvel_bound') is (i==0),'WP4 dynamic prefix report scope')
+            start=tuple(report['raw_start_'+k+'_sha256'] for k in ('qpos','qvel'))
+            need(all(digest(x) for x in start),'WP4 dynamic start digests')
+            if i:
+                need(previous_end==start,'WP4 raw terminal to next input continuity')
+            if report['accepted_control'] is True:
+                need(len(report['reports'])==1,'WP4 scalar physical report inventory')
+                previous_end=tuple(report['reports'][0]['raw_terminal_'+k+'_sha256'] for k in ('qpos','qvel'))
+                need(all(digest(x) for x in previous_end),'WP4 dynamic terminal digests')
         need(not full_control or report['accepted_control'] is not True or ops['operation_sequence_complete'] is True,
              'WP3 full-control incomplete operation acceptance')
         expected=dict(plan_sha256=plan_sha256,index=i,packet=receipt,
@@ -1630,6 +1675,7 @@ def read_wp2_prefix(out,plan_sha256,validate,*,limits=None,horizon=10,full_contr
             pending=dict(index=i,reason='NO_DECISION',operations=ops,completion_known=False);break
         need(read_small(slot/'decision.json')==expected,'WP2 independent decision digest')
         completed.append(dict(index=i,accepted=expected['accepted'],packet=receipt))
+        if wp4 and i:dynamic_links+=1
         if not expected['accepted']:break
         if limits is not None and one:
             packet=decode_wp2_packet(raw)
@@ -1687,17 +1733,23 @@ def read_wp2_prefix(out,plan_sha256,validate,*,limits=None,horizon=10,full_contr
                      solver_attempts=48,positive_trials=288)
     if full_control:caps=dict(host_forwards=11,host_integrations=10,lane_forwards=11,lane_integrations=10,
                              solver_attempts=132,positive_trials=792)
+    if wp4:caps={k:2*v for k,v in caps.items()}
     need(all(0<=totals[k]<=v for k,v in caps.items()),'WP2 global operation caps')
     result=dict(completed=completed,pending=pending,counts=totals,
                 matched_inventory_complete=not full_control and len(completed)==(2 if one else 8) and all(x['accepted'] for x in completed),
                 matched_comparisons=matched,matched_parity_verified=not full_control and len(matched)==(1 if one else 6) and all(x['pass_comparison'] for x in matched),
                 retry_allowed=False,scientific_acceptance=False,runtime_authorized=False)
-    if full_control:
+    if wp4:
+        result.update(scope='WP4_DYNAMIC_M1',qpos_qvel_continuity_verified=dynamic_links==1,
+            two_control_physical_prefix_complete=pending is None and len(completed)==2 and
+                all(x['accepted'] for x in completed) and dynamic_links==1,
+            fullstate_continuity_verified=False,learning_provenance_verified=False)
+    elif full_control:
         result['full_control_complete']=pending is None and len(completed)==1 and completed[0]['accepted'] is True
     return result
 
 
-def read_wp2_operations(out,plan_sha256,control_index,*,horizon=10,full_control=False):
+def read_wp2_operations(out,plan_sha256,control_index,*,horizon=10,full_control=False,wp4=False):
     """Independent durable operation prefix reader; does not call the producer.
 
     Unknown completion of a pending BEGIN is intentionally not estimated.
@@ -1710,8 +1762,9 @@ def read_wp2_operations(out,plan_sha256,control_index,*,horizon=10,full_control=
     out=Path(out)
     need(type(horizon) is int and horizon in (1,10),'WP2/WP3 operation reader horizon')
     need(type(full_control) is bool and (not full_control or horizon==10),'WP3 full-control operation reader scope')
+    need(type(wp4) is bool and (not wp4 or full_control),'WP4 operation reader scope')
     need(out.is_dir() and not out.is_symlink() and digest(plan_sha256) and
-         type(control_index) is int and 0<=control_index<(1 if full_control else 2 if horizon==1 else 8),'WP2 operation reader scope')
+         type(control_index) is int and 0<=control_index<(2 if wp4 else 1 if full_control else 2 if horizon==1 else 8),'WP2 operation reader scope')
     lanes=3 if not full_control and horizon==10 and control_index in (3,7) else 1
     names={x.name for x in out.iterdir()};pending=None
     nf=ni=attempts=trials=0;forward_counts=[]
@@ -1730,8 +1783,10 @@ def read_wp2_operations(out,plan_sha256,control_index,*,horizon=10,full_control=
             need(type(row) is dict and json.dumps(row,sort_keys=True,separators=(',',':'),allow_nan=False).encode()==raw,
                  'WP2 operation canonical event')
             detail=row.get('detail')
-            need(row==dict(plan_sha256=plan_sha256,control_index=control_index,sequence=seq,
-                 phase=phase,kind=kind,index=seq//2,lanes=lanes,detail=detail),'WP2 operation event identity')
+            expected=dict(plan_sha256=plan_sha256,control_index=control_index,sequence=seq,
+                 phase=phase,kind=kind,index=seq//2,lanes=lanes,detail=detail)
+            if wp4:expected['scope']='WP4_DYNAMIC_M1'
+            need(row==expected,'WP2 operation event identity')
             if phase=='BEGIN' or kind=='euler':
                 need(detail=={},'WP2 operation empty detail')
             else:
@@ -1748,10 +1803,12 @@ def read_wp2_operations(out,plan_sha256,control_index,*,horizon=10,full_control=
         break
     need(not names,'WP2 operation noncontiguous or extra events')
     need(nf<=horizon+1 and ni<=horizon and attempts<=12*(horizon+1)*lanes and trials<=72*(horizon+1)*lanes,'WP2 operation budget')
-    return dict(control_index=control_index,lanes=lanes,host_forwards=nf,host_integrations=ni,
+    result=dict(control_index=control_index,lanes=lanes,host_forwards=nf,host_integrations=ni,
         lane_forwards=lanes*nf,lane_integrations=lanes*ni,solver_attempts=attempts,positive_trials=trials,
         forward_counts=forward_counts,pending=pending,actual_completion_known=pending is None,operation_sequence_complete=nf==horizon+1 and ni==horizon,
         runtime_authorized=False,scientific_acceptance=False,retry_allowed=False)
+    if wp4:result['scope']='WP4_DYNAMIC_M1'
+    return result
 
 
 WP3_CANON_PASS_SHA='8fe1d227f3d3afd77f77493e3c424d2b5b8df859ab3de544a7cfd8f9263f3632'
@@ -2203,7 +2260,7 @@ def read_wp3_normalized_carry(raw,evaluated):
     return False
 
 
-def read_wp2_control(record,row,lane,tick,expected_start,model,limits,metadata,*,research_carry=None,research_cap=3,research_lane=None,horizon=10,candidate_target=None,full_control=False):
+def read_wp2_control(record,row,lane,tick,expected_start,model,limits,metadata,*,research_carry=None,research_cap=3,research_lane=None,horizon=10,candidate_target=None,full_control=False,dynamic_requested=None):
     """Read existing R3 capture schema with WP2 solve receipts, not R3 admission."""
     from .lf1_r4_serial_measurement import serial_measurement
     from .lf1_r4_solver_witness import STEPS
@@ -2212,11 +2269,16 @@ def read_wp2_control(record,row,lane,tick,expected_start,model,limits,metadata,*
     need(type(full_control) is bool and (not full_control or
          (horizon==STEPS and research_carry=='M1')),'WP3 full-control reader scope')
     viability=one or full_control
-    need((candidate_target is not None)==viability and (not viability or (research_lane is None and lane==4 and tick==0
+    dynamic=dynamic_requested is not None
+    need(not dynamic or (full_control and row is None and type(tick) is int and tick in (0,1)),
+         'WP4 dynamic physical reader scope')
+    need((candidate_target is not None)==viability and (not viability or (research_lane is None and lane==4 and (dynamic or tick==0)
          and model is not None and limits is not None and research_carry in ('M1','M2'))),'WP3 reader scope')
     if viability:
         from .lf1_r4_r15_raw_research import f32_json
-        requested=f32_json(np,row['extras']['lf0_target'],(29,))
+        requested=dynamic_requested if dynamic else f32_json(np,row['extras']['lf0_target'],(29,))
+        need(isinstance(requested,np.ndarray) and requested.shape==(29,) and
+             requested.dtype==np.float32 and np.isfinite(requested).all(),'WP4/WP3 requested target')
         need(isinstance(candidate_target,np.ndarray) and candidate_target.shape==(29,)
              and candidate_target.dtype==np.float32 and np.isfinite(candidate_target).all(),'WP3 reader target')
     if research_carry is not None:
@@ -2409,8 +2471,8 @@ def read_wp2_control(record,row,lane,tick,expected_start,model,limits,metadata,*
         if model is not None:
             from .lf1_r4_r15_raw_research import f32_json
             need(type(metadata) is dict and 'layout' in metadata and
-                 type(row) is dict and (row['lane'],row['index'])==(lane,tick),'WP2 physical archive scope')
-            archived_target=f32_json(np,row['extras']['lf0_target'],(29,))
+                 (dynamic or (type(row) is dict and (row['lane'],row['index'])==(lane,tick))),'WP2 physical reference scope')
+            archived_target=None if dynamic else f32_json(np,row['extras']['lf0_target'],(29,))
             joint_bounds=np.asarray([r['joint_range'] for r in model['rows']],np.float32).astype(np.float64)
         def check_physical(p,contact,q,v,t):
             if model is None:return

@@ -938,6 +938,12 @@ class R4CandidateTest(unittest.TestCase):
                     result=read_wp2_control(host,*args,**kw)
                     self.assertEqual(result['full_control_prefix_replayed'],expected[3])
                     self.assertFalse(result['transition_committable'])
+                    # Same synthetic numeric packet, explicit dynamic target and current start.
+                    dynamic=read_wp2_control(host,None,4,1,start,m,dict(reset_quat_error=1e-5),dict(layout={}),
+                        dynamic_requested=u,**kw)
+                    self.assertEqual(dynamic,result)
+                    with self.assertRaises(ValueError):read_wp2_control(host,row,4,1,start,m,
+                        dict(reset_quat_error=1e-5),dict(layout={}),dynamic_requested=u,**kw)
                     if stage:self.assertTrue(result['independent_physical_stop_replayed'])
                     bad=copy.deepcopy(host)
                     bad['prefix'][0]['physics']['trace']['pre_qpos']=bad['prefix'][0]['physics']['trace']['pre_qpos'].copy()
@@ -1149,6 +1155,51 @@ class R4CandidateTest(unittest.TestCase):
                     WP2OperationJournal(Path(td),'d'*64,1,full_control=True)
                 with self.assertRaises(ValueError):
                     read_wp2_operations(full/'00'/'operations','d'*64,1,full_control=True)
+                # Explicit WP4 journal profile is distinct from consumed WP3.
+                dynamic_totals=[0,0,0,0]
+                from .lf1_p1_chain import write_packet
+                dynamic_root=Path(td)/'wp4-prefix';dynamic_root.mkdir()
+                def dynamic_validate(i,raw,ops):
+                    self.assertEqual(raw,b'held synthetic dynamic packet')
+                    self.assertEqual(ops['scope'],'WP4_DYNAMIC_M1')
+                    return dict(scope='WP4_DYNAMIC_M1',accepted_control=True,
+                        archive_initial_qpos_qvel_bound=i==0,raw_start_qpos_sha256=str(i)*64,
+                        raw_start_qvel_sha256=str(i)*64,
+                        reports=[dict(raw_terminal_qpos_sha256=str(i+1)*64,
+                                      raw_terminal_qvel_sha256=str(i+1)*64)])
+                for i in range(2):
+                    control=dynamic_root/('%02d'%i);control.mkdir()
+                    events=control/'operations';events.mkdir()
+                    journal=WP2OperationJournal(events,'d'*64,i,full_control=True,wp4=True)
+                    for seq in range(21):
+                        kind='forward' if seq%2==0 else 'euler'
+                        journal('BEGIN',kind,seq//2,1,{})
+                        journal('END',kind,seq//2,1,dict(attempts=12,positive_trials=72) if kind=='forward' else {})
+                    counts=read_wp2_operations(events,'d'*64,i,full_control=True,wp4=True)
+                    self.assertEqual(counts['scope'],'WP4_DYNAMIC_M1')
+                    self.assertTrue(counts['operation_sequence_complete'])
+                    for j,k in enumerate(('host_forwards','host_integrations','solver_attempts','positive_trials')):
+                        dynamic_totals[j]+=counts[k]
+                    with self.assertRaises(ValueError):read_wp2_operations(events,'d'*64,i,full_control=True)
+                    raw=b'held synthetic dynamic packet'
+                    receipt=write_packet(control/'packet.leaf',raw,4194304)
+                    write_packet(control/'receipt.json',canon(receipt),4096)
+                    report=dynamic_validate(i,raw,counts)
+                    write_packet(control/'decision.json',canon(dict(plan_sha256='d'*64,index=i,
+                        packet=receipt,report_sha256=sha(canon(report)),accepted=True)),4096)
+                dynamic_read=read_wp2_prefix(dynamic_root,'d'*64,dynamic_validate,full_control=True,wp4=True)
+                self.assertTrue(dynamic_read['two_control_physical_prefix_complete'])
+                self.assertTrue(dynamic_read['qpos_qvel_continuity_verified'])
+                self.assertFalse(dynamic_read['fullstate_continuity_verified'])
+                def wrong_start(i,raw,ops):
+                    row=dynamic_validate(i,raw,ops)
+                    if i:row['raw_start_qpos_sha256']='f'*64
+                    return row
+                with self.assertRaisesRegex(ValueError,'WP4 raw terminal to next input continuity'):
+                    read_wp2_prefix(dynamic_root,'d'*64,wrong_start,full_control=True,wp4=True)
+                self.assertEqual(dynamic_totals,[22,20,264,1584])
+                with self.assertRaises(ValueError):WP2OperationJournal(Path(td),'d'*64,2,full_control=True,wp4=True)
+                with self.assertRaises(ValueError):read_wp2_operations(full/'00'/'operations','d'*64,0,full_control=True,wp4=True)
                 (full/'01').mkdir()
                 with self.assertRaises(ValueError):
                     read_wp2_prefix(full,'d'*64,full_validate,full_control=True)
@@ -1345,6 +1396,7 @@ class R4CandidateTest(unittest.TestCase):
         compile(projected,'<WP4 static host projection>','exec')
         self.assertIn("'lf0_applied_target':applied",projected)
         self.assertIn("terminal.data.ctrl==applied",projected)
+        self.assertIn('canonical_control(initial,target,proposal["applied"],dynamic=dynamic)',projected)
         self.assertNotIn("jax.vmap(env.step)",projected)
         self.assertNotIn("reset_closed(",projected)
         self.assertIn("WP4 fresh reset HELD",projected)
