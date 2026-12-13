@@ -1636,9 +1636,11 @@ _wp5_live=ContextVar('wp5_live_edges',default=None)
 _wp5_workers=ContextVar('wp5_cpu_readers',default=None)
 
 
-def _wp5_attach(buffer):
+def _wp5_attach(buffer,ready=None):
     # Spawned workers share exactly one bounded, parent-owned batch.
     _wp5_workers.set(memoryview(buffer).cast('B').toreadonly())
+    # A blocking initializer forces the complete pool to start before any task.
+    if ready is not None:ready.wait()
 
 
 def _wp5_frame_schema(p,contact,q,v,trace,*,end):
@@ -1721,21 +1723,28 @@ def _wp5_read_lanes(indices,record,start,model,limits,metadata,tick,target,reque
 
 
 @contextmanager
-def wp5_reader_group(*,live=False):
-    """One bounded group per audit. Spawn avoids forking a live JAX process."""
-    import multiprocessing as mp,os
+def wp5_reader_group(*,live=False,timing=None):
+    """One bounded group per audit. Charge pool startup once, not per edge."""
+    import multiprocessing as mp,os,time
     from concurrent.futures import ProcessPoolExecutor,ThreadPoolExecutor
     from .lf1_r4_candidate import wp5_contract
-    need(type(live) is bool and _wp5_workers.get() is None,'WP5 nested reader group')
+    need(type(live) is bool and _wp5_workers.get() is None and
+         (timing is None or type(timing) is dict and not timing),'WP5 nested reader group or timing')
     contract=wp5_contract()
     cap=contract['reader_workers']
     need(contract['evidence_writers']==contract['max_pending_packets']==1,'WP5 writer bound')
     ctx=mp.get_context('spawn')
     need(os.environ.get('OPENBLAS_NUM_THREADS')=='1' and os.environ.get('OMP_NUM_THREADS')=='1',
          'WP5 CPU reader thread limits')
+    start=time.monotonic_ns()
     buffer=ctx.RawArray('B',contract['shared_reader_bytes'])
-    with ProcessPoolExecutor(max_workers=cap,mp_context=ctx,initializer=_wp5_attach,initargs=(buffer,)) as pool, \
+    ready=ctx.Barrier(cap,timeout=60)
+    with ProcessPoolExecutor(max_workers=cap,mp_context=ctx,initializer=_wp5_attach,initargs=(buffer,ready)) as pool, \
             ThreadPoolExecutor(max_workers=contract['evidence_writers'],thread_name_prefix='wp5-evidence') as writer:
+        # Lazy spawn otherwise charges worker startup to the first edge.
+        jobs=[pool.submit(os.getpid) for _ in range(cap)]
+        for job in jobs:job.result(timeout=60)
+        if timing is not None:timing.update(startup_ns=time.monotonic_ns()-start,workers=cap)
         token=_wp5_workers.set((pool,memoryview(buffer).cast('B'),cap,writer))
         # Private to this synchronous audit. No serialized PASS input or
         # reuse by the independent post-transaction reader.
@@ -1753,6 +1762,8 @@ def wp5_reader_group(*,live=False):
                 _,sink,_,future=ledger.pop('writing')
                 sink.failed=True
                 future.result()
+        closing=time.monotonic_ns()
+    if timing is not None:timing['shutdown_ns']=time.monotonic_ns()-closing
 
 
 def reconcile_wp2_packet(raw,operations,inputs,limits,metadata,control_index,*,horizon=10,candidate_target=None,full_control=False,wp4_dynamic=None,adaptive=False,wp5_batch=False,decoded_out=None):
@@ -2624,54 +2635,70 @@ def read_wp5_physical_edge(jax,out,tick,receipts,operations,inputs,limits,metada
                     journal_plan_sha256,inputs,limits,metadata)
             ledger['edges'][key]=(digest,count+1)
             return result
-    pre=read('physical_pre');initial=section(pre,"['state']")
-    before=raw('pre')
-    carry=decode_leaf_packet(np,before)[1]
-    incoming=section(carry,"['state'].data")
-    # Fresh source has no archived lane. Bind the actual first reset or
-    # immediately preceding successor as a separate persisted edge.
-    need(before== (raw('initial_reset_post',-1) if tick==0 else raw('post',tick-1)),
-         'WP5 incoming environment continuity')
-    need(len(initial)==122 and equal(initial,incoming),'WP5 full Data pre-control binding')
-    fields=('requested','applied','lower','upper','correction','neutral_conflict',
-            'initial_outside','outward_risk','reach_within_joint','force_rounding_bound')
-    proposal={k:pre["['proposal']['"+k+"']"] for k in fields}
-    need(len(pre)==122+2+len(fields),'WP5 physical pre inventory')
-    proposal.update(schema=SCHEMA,reachability_certified=False,runtime_authorized=False)
-    dynamic=dict(start={k:initial['.'+k] for k in ('qpos','qvel')},
-                 action=pre["['action']"],requested=pre["['requested']"],proposal=proposal)
-    journal_bound=journal_plan_sha256 is not None
-    if journal_bound:
-        need(operations is None,'WP5 durable journal cannot accept caller summary')
-        operations=read_wp2_operations(out/('control_%02d.operations'%tick),journal_plan_sha256,tick,
-            full_control=True,wp5_lanes=initial['.qpos'].shape[0])
-    else:need(type(operations) is dict,'WP5 fixture operation report required')
-    need(reset_start is None or (journal_bound and not preaccept and not completed_rollout),
-         'WP5 incremental live reset scope')
-    packet={}
-    if ledger is not None and not preaccept:
-        pending,signature,packet=ledger['pending']
-        need(pending==key and signature==binding(operations),'WP5 preaccepted physical identity')
-        raw('physical_packet',stored=True)
-        review=dict(accepted_control=True,independent_replay_reused=True)
-    else:
-        writing=ledger.get('writing') if ledger is not None else None
-        if writing is None:
-            payload=raw('physical_packet')
+    # A completed cold rollout has no writer in flight. Reuse the one
+    # bounded I/O thread to authenticate and expand THIS packet while the
+    # independent reader checks pre-carry, target and operation journal.
+    # No future edge, producer result, live cache or second reader pool.
+    group=_wp5_workers.get()
+    cold_read=(group[3].submit(raw,'physical_packet')
+               if ledger is None and completed_rollout and group is not None else None)
+    try:
+        pre=read('physical_pre');initial=section(pre,"['state']")
+        before=raw('pre')
+        carry=decode_leaf_packet(np,before)[1]
+        incoming=section(carry,"['state'].data")
+        # Fresh source has no archived lane. Bind the actual first reset or
+        # immediately preceding successor as a separate persisted edge.
+        need(before== (raw('initial_reset_post',-1) if tick==0 else raw('post',tick-1)),
+             'WP5 incoming environment continuity')
+        need(len(initial)==122 and equal(initial,incoming),'WP5 full Data pre-control binding')
+        fields=('requested','applied','lower','upper','correction','neutral_conflict',
+                'initial_outside','outward_risk','reach_within_joint','force_rounding_bound')
+        proposal={k:pre["['proposal']['"+k+"']"] for k in fields}
+        need(len(pre)==122+2+len(fields),'WP5 physical pre inventory')
+        proposal.update(schema=SCHEMA,reachability_certified=False,runtime_authorized=False)
+        dynamic=dict(start={k:initial['.'+k] for k in ('qpos','qvel')},
+                     action=pre["['action']"],requested=pre["['requested']"],proposal=proposal)
+        journal_bound=journal_plan_sha256 is not None
+        if journal_bound:
+            need(operations is None,'WP5 durable journal cannot accept caller summary')
+            operations=read_wp2_operations(out/('control_%02d.operations'%tick),journal_plan_sha256,tick,
+                full_control=True,wp5_lanes=initial['.qpos'].shape[0])
+        else:need(type(operations) is dict,'WP5 fixture operation report required')
+        need(reset_start is None or (journal_bound and not preaccept and not completed_rollout),
+             'WP5 incremental live reset scope')
+        packet={}
+        if ledger is not None and not preaccept:
+            pending,signature,packet=ledger['pending']
+            need(pending==key and signature==binding(operations),'WP5 preaccepted physical identity')
+            raw('physical_packet',stored=True)
+            review=dict(accepted_control=True,independent_replay_reused=True)
         else:
-            owner,sink,payload,future=writing
-            need(preaccept and key==owner and sink.receipts is receipts,'WP5 pending writer identity')
-        try:
-            review=reconcile_wp2_packet(payload,operations,inputs,limits,metadata,tick,
-                full_control=True,wp4_dynamic=dynamic,adaptive=True,wp5_batch=True,
-                decoded_out=None if preaccept and ledger is None else packet)
-        finally:
-            if writing is not None:
-                ledger['writing']=None
-                receipt=future.result()
-                need(not sink.failed and receipt==receipts['physical_packet_%02d.leaf'%tick],
-                     'WP5 durable packet barrier')
-                raw('physical_packet',stored=True)
+            writing=ledger.get('writing') if ledger is not None else None
+            if writing is None:
+                payload=cold_read.result() if cold_read is not None else raw('physical_packet')
+            else:
+                owner,sink,payload,future=writing
+                need(preaccept and key==owner and sink.receipts is receipts,'WP5 pending writer identity')
+            try:
+                review=reconcile_wp2_packet(payload,operations,inputs,limits,metadata,tick,
+                    full_control=True,wp4_dynamic=dynamic,adaptive=True,wp5_batch=True,
+                    decoded_out=None if preaccept and ledger is None else packet)
+            finally:
+                if writing is not None:
+                    ledger['writing']=None
+                    receipt=future.result()
+                    need(not sink.failed and receipt==receipts['physical_packet_%02d.leaf'%tick],
+                         'WP5 durable packet barrier')
+                    raw('physical_packet',stored=True)
+    except BaseException as exc:
+        if cold_read is not None:
+            # Drain even if metadata fails; preserve the first causal failure.
+            try:cold_read.result()
+            except BaseException as failure:
+                if failure is not exc and hasattr(exc,'add_note'):
+                    exc.add_note('WP5 concurrent cold read failed: '+str(failure)[:256])
+        raise
     result=dict(physical_review=review,full_Data_transport_verified=False,
                 learning_transport_verified=False,independent_all_Data_arithmetic_verified=False,
                 journal_origin_verified=journal_bound,runtime_authorized=False,scientific_acceptance=False)
@@ -4012,12 +4039,29 @@ def read_wp2_control(record,row,lane,tick,expected_start,model,limits,metadata,*
 
 
 
-def wp5_replay_projection(probes,contract,device,*,learner_probe=None):
-    """Conservative two-sample resource screen, never throughput qualification."""
+def wp5_replay_projection(probes,contract,device,*,learner_probe=None,pool_timing=None,warmup_probes=None):
+    """Conservative physical/learner resource screen, not full native timing.
+
+    Historical two-row calls are unchanged. The integrated screen uses two
+    full warm pairs, charges startup/shutdown of BOTH runtime pools and adds
+    BOTH complete first pairs as a conservative warm-up allowance.
+    """
     import re
-    need(len(probes)==2 and (contract['pre_update_physical_passes'],contract['stored_identity_passes'],
+    lifecycle=pool_timing is not None
+    need((len(probes)==4 if lifecycle else len(probes)==2)
+         and (warmup_probes is not None)==lifecycle
+         and (contract['pre_update_physical_passes'],contract['stored_identity_passes'],
          contract['post_update_physical_passes'])==(1,3,1),'WP5 probe scope')
-    for row in probes:
+    overhead=0
+    if lifecycle:
+        need(type(pool_timing) is dict and set(pool_timing)=={'startup_ns','shutdown_ns','workers'}
+             and type(pool_timing['workers']) is int and pool_timing['workers']==contract['reader_workers']
+             and all(type(pool_timing[k]) is int and pool_timing[k]>0 for k in ('startup_ns','shutdown_ns'))
+             and type(warmup_probes) is list and len(warmup_probes)==2
+             and [r['control'] for r in probes]==[0,1,0,1]
+             and [r['control'] for r in warmup_probes]==[0,1],'WP5 pool lifecycle scope')
+    all_probes=(warmup_probes+probes) if lifecycle else probes
+    for row in all_probes:
         need(all(type(row[k]) is int and row[k]>0 for k in
              ('elapsed_ns','parallel_ns','read_ns','write_readback_ns','recheck_ns','pack_ns','post_replay_ns','stored_bytes','packet_bytes'))
              and row['parallel_ns']>=max(row['elapsed_ns'],row['write_readback_ns'])
@@ -4029,8 +4073,12 @@ def wp5_replay_projection(probes,contract,device,*,learner_probe=None):
     storage=max(r['pack_ns']+r['recheck_ns'] for r in probes)*batches
     pre=replay*contract['pre_update_physical_passes']+storage
     post=max(r['post_replay_ns'] for r in probes)*batches
-    total=pre+post*contract['post_update_physical_passes']
-    matched=all(r['device']==device for r in probes)
+    if lifecycle:
+        overhead=2*(pool_timing['startup_ns']+pool_timing['shutdown_ns']+
+            sum(r[k] for r in warmup_probes for k in
+                ('parallel_ns','read_ns','recheck_ns','pack_ns','post_replay_ns')))
+    total=pre+post*contract['post_update_physical_passes']+overhead
+    matched=all(r['device']==device for r in all_probes)
     learning=0
     if learner_probe is not None:
         need(type(learner_probe['fused_ns']) is list and len(learner_probe['fused_ns'])==2
@@ -4041,6 +4089,8 @@ def wp5_replay_projection(probes,contract,device,*,learner_probe=None):
                 post_update_replay_projection_ns=post,full_rollout_measured=False,
                 pre_update_replay_projection_ns=pre,transaction_replay_projection_ns=total,
                 storage_device_matched=matched,learner_reference_projection_ns=learning,
+                **(dict(reader_pool_and_warmup_projection_ns=overhead,
+                        steady_state_samples=len(probes)) if lifecycle else {}),
                 combined_reference_projection_ns=total+learning,
                 native_overhead_measured=False,
                 replay_deadline_risk=not matched or total+learning>=contract['deadline_seconds']*10**9)
@@ -4182,8 +4232,9 @@ def read_wp4_cpu_admission(root,out,source,tree,argv,reports,*,wp5=False):
         probes=a['wp5_replay']
         retained_hashes=('07192449b1aff02cd0e232cc65895ca4a8cfb72d133de96342083a58b6f9354f',
                          '8c02583ae5da5a496f8892b04b2eec93b43b938fe6984da230a7529c8bf5b0ce')
-        need(type(probes) is list and len(probes)==2,'WP5 replay coverage')
-        for i,row in enumerate(probes):
+        need(type(probes) is list and len(probes)==6,'WP5 replay coverage')
+        for j,row in enumerate(probes):
+            i=j%2
             need(row['control']==i and row['lanes']==WP5_SHARD and row['scalar_identity'] is True
                  and row['retained_sha256']==retained_hashes[i] and type(row['elapsed_ns']) is int
                  and 0<row['elapsed_ns']<=contract['cpu_child_seconds']*10**9
@@ -4200,8 +4251,11 @@ def read_wp4_cpu_admission(root,out,source,tree,argv,reports,*,wp5=False):
              learner_probe['native_backward_calls']==learner_probe['native_optimizer_updates']==0 and
              learner_probe['resource_qualified'] is learner_probe['runtime_authorized'] is False,
              'WP5 independent learner probe scope')
-        projection=wp5_replay_projection(probes,contract,storage['device'],learner_probe=learner_probe)
+        pool_timing=a['wp5_pool_timing']
+        projection=wp5_replay_projection(probes[2:],contract,storage['device'],learner_probe=learner_probe,
+                                         pool_timing=pool_timing,warmup_probes=probes[:2])
         need(sum(r[k] for r in probes for k in ('parallel_ns','read_ns','recheck_ns','pack_ns','post_replay_ns'))
+             +pool_timing['startup_ns']+pool_timing['shutdown_ns']
              +learner_probe['legacy_ns']+sum(learner_probe['fused_ns'])
              <=monitor['abstract']['last_elapsed']*10**9,'WP5 probes exceed monitored stage')
         trace=a['wp5']
@@ -4229,7 +4283,8 @@ def read_wp4_cpu_admission(root,out,source,tree,argv,reports,*,wp5=False):
             'WP5 learner abstract ABI')
     return dict(schema='LF1_WP5_CPU_INDEPENDENT_REVIEW_2' if wp5 else 'LF1_WP4_CPU_INDEPENDENT_REVIEW_1',source=source,tree=tree,
         **(dict(projection,
-                storage_snapshot=storage,retained_probe=probes,learner_probe=learner_probe) if wp5 else {}),
+                storage_snapshot=storage,retained_probe=probes,learner_probe=learner_probe,
+                reader_pool_timing=pool_timing) if wp5 else {}),
         plan_sha256=sha(canon(p)),host_test_count=count,abstract_sha256=sha(canon(a)),
         monitor=monitor,cpu_boundaries_verified=True,resource_qualified=False,
         final_static_admission=False,runtime_authorized=False,production_authorized=False,

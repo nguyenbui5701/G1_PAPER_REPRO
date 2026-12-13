@@ -499,7 +499,29 @@ class LF1TransactionTest(unittest.TestCase):
                 with self.assertRaises(ValueError):edge(completed_rollout=True)
                 self.assertEqual(ref.call_count,1)
             finally:reader._wp5_live.reset(token)
-            edge(completed_rollout=True)
+            # Cold reader may overlap only this authenticated packet read
+            # with metadata. The same independent reference still executes.
+            from . import lf1_p1_chain as chain
+            started=Event();released=Event();actual_read=chain.read_wp5_packet
+            def overlap(path,*args,**kw):
+                if path.name=='physical_packet_00.leaf':
+                    started.set()
+                    if not released.wait(5):raise TimeoutError('cold read not overlapped')
+                if path.name=='physical_pre_00.leaf':
+                    if not started.wait(5):raise TimeoutError('cold read not started')
+                    released.set()
+                return actual_read(path,*args,**kw)
+            group_token=reader._wp5_workers.set((None,None,16,writer))
+            try:
+                with patch.object(chain,'read_wp5_packet',side_effect=overlap):
+                    edge(completed_rollout=True)
+                self.assertTrue(started.is_set() and released.is_set())
+                path=root/'physical_packet_00.leaf'
+                old=path.read_bytes();path.write_bytes(old[:-1]+bytes([old[-1]^1]))
+                try:
+                    with self.assertRaisesRegex(ValueError,'artifact digest'):edge(completed_rollout=True)
+                finally:path.write_bytes(old)
+            finally:reader._wp5_workers.reset(group_token)
             self.assertEqual(ref.call_count,2)
             # New isolated scope, fail durable I/O even with successful arithmetic.
             ledger=dict(pending=None,writing=None,writer=writer,edges={},cap=4096)
@@ -540,6 +562,21 @@ class LF1TransactionTest(unittest.TestCase):
         self.assertEqual(combined['learner_reference_projection_ns'],4800*10**9)
         self.assertTrue(combined['replay_deadline_risk'])
         self.assertFalse(combined['native_overhead_measured'])
+        warm=[dict(a,control=i) for i in (0,1,0,1)]
+        first=[dict(a,control=i,parallel_ns=10**9) for i in (0,1)]
+        timing=dict(startup_ns=100,shutdown_ns=200,workers=contract['reader_workers'])
+        adjusted=wp5_replay_projection(warm,contract,'8:2',pool_timing=timing,warmup_probes=first)
+        self.assertEqual(adjusted['reader_pool_and_warmup_projection_ns'],2*(300+2*(10**9+4)))
+        self.assertEqual(adjusted['transaction_replay_projection_ns'],
+                         5*contract['control_batches']+adjusted['reader_pool_and_warmup_projection_ns'])
+        self.assertEqual(adjusted['steady_state_samples'],4)
+        self.assertFalse(adjusted['full_rollout_measured'])
+        with self.assertRaises(ValueError):
+            wp5_replay_projection(warm,contract,'8:2',pool_timing=dict(timing,workers=1),warmup_probes=first)
+        with self.assertRaises(ValueError):
+            wp5_replay_projection(warm[:2],contract,'8:2',pool_timing=timing,warmup_probes=first)
+        self.assertTrue(wp5_replay_projection(warm,contract,'8:2',pool_timing=timing,
+            warmup_probes=[dict(first[0],device='8:3'),first[1]])['replay_deadline_risk'])
         from .lf1_r4_solver_exit_witness import read_wp5_exit
         with self.assertRaises((ValueError,KeyError)):
             read_wp5_exit('.',dict(plan_sha256='a'*64),{},dict(plan_sha256='a'*64,within_limits=False))

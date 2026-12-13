@@ -2619,17 +2619,21 @@ def wp4_static_plan(root,r3_archive,wp3_pass_archive,*,r15_archive=None,run_stat
                     report['wp5_storage']=wp5_evidence_parent(attempt_bytes=contract['attempt_bytes'],
                                                                reserve_bytes=contract['reserve_bytes'])
                     retained_root=Path.home()/WP4_R3_SLOT
-                    report['wp5_replay']=[]
-                    with wp5_reader_group():
-                        for i in range(2):
-                            folder=retained_root/'physical'/'controls'/('%02d'%i)
-                            ops=read_wp2_operations(folder/'operations',
-                                retained_learning['historical_physical_plan_sha256'],i,full_control=True,wp4=True)
-                            packet=read_packet(folder/'packet.leaf',
-                                nq.exact_json((folder/'receipt.json').read_bytes()),4194304)
-                            report['wp5_replay'].append(read_wp4_dynamic_packet(retained_root/'physical',i,
-                                packet,ops,inputs,c['limits'],evidence['setup'],adaptive=True,wp5_probe=True,
-                                probe_dir=abstract_out))
+                    report['wp5_replay']=[];report['wp5_pool_timing']={}
+                    with wp5_reader_group(timing=report['wp5_pool_timing']):
+                        # Match the earlier capacity protocol: one complete
+                        # first pair plus two measured pairs in one pool.
+                        # All six retained probes must pass both parity checks.
+                        for repeat in range(3):
+                            for i in range(2):
+                                folder=retained_root/'physical'/'controls'/('%02d'%i)
+                                ops=read_wp2_operations(folder/'operations',
+                                    retained_learning['historical_physical_plan_sha256'],i,full_control=True,wp4=True)
+                                packet=read_packet(folder/'packet.leaf',
+                                    nq.exact_json((folder/'receipt.json').read_bytes()),4194304)
+                                report['wp5_replay'].append(read_wp4_dynamic_packet(retained_root/'physical',i,
+                                    packet,ops,inputs,c['limits'],evidence['setup'],adaptive=True,wp5_probe=True,
+                                    probe_dir=abstract_out))
                 print('WP4_ABSTRACT_BOUNDARY '+b.canon(report).decode(),flush=True)
                 # Abstract transport schema only; actual rounding, physical
                 # reward/observation provenance and gradient remain held.
