@@ -2272,7 +2272,31 @@ def wp5_contract():
         resource_qualified=False,numerical_approved=False,runtime_authorized=False,retry_allowed=False)
 
 
-def wp4_cpu_argv(root,r3_archive,wp3_pass_archive,r15_archive,out,stage,host_identity=None,*,wp5=False):
+def wp5_r5_reset_contract():
+    """Prospective initial-reset-only contract, never a training grant."""
+    from .lf1_p1_transaction import FRESH_TRAIN_ROOT,STAGE_PLAN_SHA
+    base=wp5_contract()
+    lanes=base['lanes'];shards=lanes//base['shard_lanes']
+    need((lanes,shards,base['shard_lanes'])==(8192,128,64),'WP5 R5 reset shape')
+    return dict(schema='LF1_WP5_R5_RESET_CONTRACT_1',scope='WP5_R5_M1_INITIAL_RESET_ONLY',
+        search_rule=WP5_R5_SEARCH_RULE,mode='M1',lanes=lanes,shard_lanes=base['shard_lanes'],
+        shards=shards,max_reset_batches=shards,max_reset_lanes=lanes,max_lane_forwards=lanes,
+        solver_cap=12,max_positive_trials_per_attempt=6,max_solver_attempts=lanes*12,
+        max_positive_trials=lanes*12*6,lane_integrations=0,controls=0,policy_draws=0,
+        backward_attempts=0,optimizer_updates=0,committed_training_transitions=0,
+        train_root=FRESH_TRAIN_ROOT,seed_plan_sha256=STAGE_PLAN_SHA,
+        packet_cap=base['packet_cap'],storage=base['storage'],shard_bytes=base['shard_bytes'],
+        attempt_bytes=base['attempt_bytes'],reserve_bytes=base['reserve_bytes'],
+        gpu_bytes=base['gpu_bytes'],gpu_used_mib_exclusive=base['gpu_used_mib_exclusive'],
+        sample_interval_seconds=base['sample_interval_seconds'],deadline_seconds=base['deadline_seconds'],
+        cpu_child_seconds=base['cpu_child_seconds'],cpu_log_bytes=base['cpu_log_bytes'],
+        strict_physical_excess=0,forbidden_contacts=0,stop_policy=base['stop_policy'],
+        held_alpha_bracket_abs=1e-10,rounding_rule='EXACT_SPLIT_OR_FUSED_BINARY64_V1',
+        native_release=False,resource_qualified=False,numerical_approved=False,
+        runtime_authorized=False,production_authorized=False,retry_allowed=False)
+
+
+def wp4_cpu_argv(root,r3_archive,wp3_pass_archive,r15_archive,out,stage,host_identity=None,*,wp5=False,r5_reset=False):
     """One command builder for CPU dispatch and independent seal reconstruction."""
     import sys
     from pathlib import Path
@@ -2288,10 +2312,12 @@ def wp4_cpu_argv(root,r3_archive,wp3_pass_archive,r15_archive,out,stage,host_ide
         static_log=str(Path(out)/'static'/'worker.log'),static_log_identity=host_identity,
         abstract_out=str(Path(out)/'model'))
     if wp5:kwargs['wp5']=True
+    need(type(r5_reset) is bool and (not r5_reset or wp5),'WP5 R5 CPU argv scope')
+    if r5_reset:kwargs['r5_reset']=True
     return [sys.executable,'-B','-c',code,*args,canon(kwargs).decode()]
 
 
-def wp4_static_plan(root,r3_archive,wp3_pass_archive,*,r15_archive=None,run_static=False,abstract_out=None,static_log=None,static_log_identity=None,integrated_out=None,wp5=False):
+def wp4_static_plan(root,r3_archive,wp3_pass_archive,*,r15_archive=None,run_static=False,abstract_out=None,static_log=None,static_log_identity=None,integrated_out=None,wp5=False,r5_reset=False):
     """Offline prospective plan, NOT final static admission or a grant.
 
     Reopen the exact consumed PASS using the existing independent reader and
@@ -2309,6 +2335,7 @@ def wp4_static_plan(root,r3_archive,wp3_pass_archive,*,r15_archive=None,run_stat
     from .source_projection import prepare_native_source
     from .source_inventory import host_bootstrap_identity,inventory
     from .lf1_p1 import exact_limits
+    need(type(r5_reset) is bool and (not r5_reset or wp5),'WP5 R5 CPU scope')
     need(type(wp5) is bool and type(run_static) is bool and (abstract_out is None)==(static_log is None)==(static_log_identity is None)
          and not (run_static and abstract_out is not None)
          and not (integrated_out is not None and (run_static or abstract_out is not None)),
@@ -2342,7 +2369,7 @@ def wp4_static_plan(root,r3_archive,wp3_pass_archive,*,r15_archive=None,run_stat
         for stage in ('static','abstract'):
             if stage=='abstract':_exclusive_directory(out/'model')
             argv[stage]=wp4_cpu_argv(root,r3_archive,wp3_pass_archive,r15_archive,out,stage,
-                None if stage=='static' else reports['static']['artifacts']['worker.log'],wp5=wp5)
+                None if stage=='static' else reports['static']['artifacts']['worker.log'],wp5=wp5,r5_reset=r5_reset)
             child=_run_monitored_child(_exclusive_directory(out/stage),
                 argv[stage],cwd=root,
                 environ=dict(os.environ,OPENBLAS_NUM_THREADS='1',OMP_NUM_THREADS='1') if wp5 else dict(os.environ),
@@ -2359,17 +2386,17 @@ def wp4_static_plan(root,r3_archive,wp3_pass_archive,*,r15_archive=None,run_stat
         if complete:
             from .lf1_r4_solver_exit_witness import read_wp4_cpu_admission
             try:
-                review=read_wp4_cpu_admission(root,out,source,tree,argv,reports,wp5=wp5)
+                review=read_wp4_cpu_admission(root,out,source,tree,argv,reports,wp5=wp5,r5_reset=r5_reset)
                 need(nq.git(root,'rev-parse','HEAD').decode().strip()==source and
                      nq.git(root,'rev-parse','HEAD^{tree}').decode().strip()==tree and
                      not nq.git(root,'status','--porcelain','--untracked-files=no'),
                      'WP4 integrated CPU source drift')
             except (OSError,ValueError,KeyError,TypeError,RuntimeError) as exc:
                 error=type(exc).__name__+': '+str(exc)[:1024];complete=False
-        if complete and wp5 and review['replay_deadline_risk']:
+        if complete and wp5 and not r5_reset and review['replay_deadline_risk']:
             error='WP5 replay deadline or storage device risk'
             complete=False
-        receipt=dict(schema='LF1_WP5_INTEGRATED_CPU_2' if wp5 else 'LF1_WP4_INTEGRATED_CPU_2',source=source,tree=tree,
+        receipt=dict(schema='LF1_WP5_R5_RESET_CPU_1' if r5_reset else 'LF1_WP5_INTEGRATED_CPU_2' if wp5 else 'LF1_WP4_INTEGRATED_CPU_2',source=source,tree=tree,
                      stages=reports,independent_review=review,review_error=error,
                      status='CPU_BOUNDARIES_COMPLETE' if complete else 'STOP',
                      final_static_admission=False,runtime_authorized=False,
@@ -2399,7 +2426,7 @@ def wp4_static_plan(root,r3_archive,wp3_pass_archive,*,r15_archive=None,run_stat
     need(path==path.resolve() and not path.is_relative_to(root),'WP4 external consumed PASS archive')
     _,_,prior=read_wp3_pass_archive(read_packet(path,dict(bytes=320373,sha256=WP3_CANON_PASS_SHA),320373),
                     retained_root=Path.home(),inputs=inputs,limits=c['limits'],metadata=evidence['setup'])
-    extra.update(wp3_retired_markers(root,full_control=True,canonical=True,wp4=True,wp5=wp5))
+    extra.update(wp3_retired_markers(root,full_control=True,canonical=True,wp4=True,wp5=wp5,r5_reset=r5_reset))
     # R3 stopped before backward BEGIN: bind actual historical collection/input,
     # not the missing completed-backward manifest or a fresh physical run.
     from .lf1_r4_solver_exit_witness import (read_wp4_backward,read_wp4_carry,wp4_gradient_reference,
@@ -2460,6 +2487,12 @@ def wp4_static_plan(root,r3_archive,wp3_pass_archive,*,r15_archive=None,run_stat
         for k in ('proposed_evidence_packet_caps','proposed_leaf_payload_ceiling_bytes',
                   'proposed_evidence_schema','proposed_resource_ceiling'):
             del plan[k]
+        if r5_reset:
+            del plan['wp5_contract']
+            plan.update(schema='LF1_WP5_R5_RESET_CPU_PROPOSAL_1',unroll=0,
+                search_rule=WP5_R5_SEARCH_RULE,reset_contract=wp5_r5_reset_contract(),
+                remaining=['actual_pinned_cpu_review','distinct_reset_only_seal_and_owner_grant',
+                           'actual_all_lane_reset_distribution_physical_review'])
     if run_static:
         # One integrated CPU invocation after archive and projection binding.
         # Retired metadata is passed through the existing exact R15 bridge.
@@ -2673,7 +2706,16 @@ def wp4_static_plan(root,r3_archive,wp3_pass_archive,*,r15_archive=None,run_stat
                     backward_attempts=0,optimizer_updates=0,actual_reward_qualified=False,
                     dynamic_provider_authorized=False,final_static_admission=False,
                     runtime_authorized=False,production_authorized=False,scientific_acceptance=False)
-                if wp5:
+                if r5_reset:
+                    from .lf1_r4_solver_exit_witness import wp5_r5_retained_reset_probe
+                    from .lf1_p1_transaction import wp5_evidence_parent
+                    report['schema']='LF1_WP5_R5_RESET_ABSTRACT_1'
+                    r5=bind_wp2_model(api,root,inputs,r3_raw,research_cap=12,search_rule=WP5_R5_SEARCH_RULE)
+                    report['r5_reset']=r5['wp5_abstract_interface'](batch_projection,prepared,c['limits'],network)
+                    contract=plan['reset_contract']
+                    report['r5_storage']=wp5_evidence_parent(attempt_bytes=contract['attempt_bytes'],reserve_bytes=contract['reserve_bytes'])
+                    report['r5_retained_probe']=wp5_r5_retained_reset_probe(jax,jp,c['limits'])
+                elif wp5:
                     report['schema']='LF1_WP5_ABSTRACT_BOUNDARY_2'
                     report['wp5']=bound['wp5_abstract_interface'](batch_projection,prepared,c['limits'],network)
                     from .lf1_r4_solver_exit_witness import (wp5_reader_group,read_wp2_operations,
@@ -3074,10 +3116,11 @@ def bind_wp2_model(api, root, inputs, r3_raw, *, research_cap=3,adaptive=False,s
              'WP5 CPU-only abstract interface')
         with jax.experimental.disable_x64():
             template=api['mjx'].make_data(env.mjx_model)
-        target=np.tile(np.frombuffer(bytes.fromhex(WP3_TARGET_HEX),dtype=np.float32),(WP5_SHARD,1))
-        physics=archived_interface(template,research_carry='M1',candidate_target=target,
-                                  full_control=True,full_control_batch=True)
-        need(physics['fixed_schema'],'WP5 abstract full-control batch Data')
+        if search_rule is None:
+            target=np.tile(np.frombuffer(bytes.fromhex(WP3_TARGET_HEX),dtype=np.float32),(WP5_SHARD,1))
+            physics=archived_interface(template,research_carry='M1',candidate_target=target,
+                                      full_control=True,full_control_batch=True)
+            need(physics['fixed_schema'],'WP5 abstract full-control batch Data')
         fresh=wp2_prepare_carry(jax,jp,np,template,research_carry='M1')
         def held(*args,**kwargs):raise ValueError('WP5 abstract numerical dispatch prohibited')
         candidate,factory=bind_dynamic_environment(projected_source,prepared,limits,canonical_reset=held)
@@ -3122,6 +3165,29 @@ def bind_wp2_model(api, root, inputs, r3_raw, *, research_cap=3,adaptive=False,s
         evaluated=jax.eval_shape(jax.vmap(evaluate),q,v)
         finish.lower(keys,evaluated,sample)
         reset,reset_wide=strip(jax.eval_shape(finish,keys,evaluated,sample))
+        if search_rule is not None:
+            # Lower actual private forward with same-solve witness. No dispatch.
+            import time
+            start=time.monotonic()
+            full=lambda q,v:projected(model,fresh.replace(qpos=q,qvel=v,ctrl=q[7:]))
+            lowered=jax.jit(jax.vmap(full)).lower(q,v)
+            lower_seconds=time.monotonic()-start
+            pairs,structure=jax.tree_util.tree_flatten_with_path(reset.data)
+            need(len(pairs)==122 and structure==jax.tree_util.tree_structure(evaluated)
+                 and all(x.shape==y.shape and x.dtype==y.dtype for x,y in zip(
+                     jax.tree_util.tree_leaves(reset.data),jax.tree_util.tree_leaves(evaluated))),
+                 'WP5 R5 actual reset schema')
+            need(all(reset.obs[k].shape==(WP5_SHARD,n) and reset.obs[k].dtype==jp.float32
+                     for k,n in (('state',103),('privileged_state',216))),
+                 'WP5 R5 reset learner observation schema')
+            return dict(search_rule=search_rule,shard_lanes=WP5_SHARD,data_leaves=len(pairs),
+                data_schema_sha256=b.sha(b.canon([(jax.tree_util.keystr(k),list(v.shape),str(v.dtype))
+                                                 for k,v in pairs])),
+                scheduler_fp32_parity=True,prepare_lowered=True,forward_lowered=lowered is not None,
+                finish_lowered=True,forward_lower_seconds=lower_seconds,
+                actual_reset_calls=0,actual_forward_calls=0,actual_integrations=0,
+                actual_optimizer_updates=0,resource_qualified=False,runtime_authorized=False,
+                scientific_acceptance=False)
         def delivery(state,action):
             requested=jax.vmap(candidate.lf0_target)(action)[0]
             # Only shape fixtures for already evaluated Data/substep inputs.
@@ -3766,7 +3832,7 @@ def wp2_native_supervise(*,horizon=10,full_control=False):
     return result
 
 
-def wp3_retired_markers(root,*,full_control=False,canonical=False,wp4=False,wp5=False):
+def wp3_retired_markers(root,*,full_control=False,canonical=False,wp4=False,wp5=False,r5_reset=False):
     """Exact consumed marker bytes, classified separately from seeds.
 
     WP5 opts into the consumed R4 identity; R4 canonical seal reconstruction
@@ -3774,6 +3840,7 @@ def wp3_retired_markers(root,*,full_control=False,canonical=False,wp4=False,wp5=
     """
     from pathlib import Path
     from .lf1_p1_chain import read_packet
+    need(type(r5_reset) is bool and (not r5_reset or wp5),'WP5 R5 retired marker scope')
     need(type(full_control) is bool and type(canonical) is bool and (not canonical or full_control) and
          type(wp4) is bool and (not wp4 or canonical) and type(wp5) is bool and
          (not wp5 or wp4),'WP3 retired marker scope')
@@ -3885,6 +3952,26 @@ def wp3_retired_markers(root,*,full_control=False,canonical=False,wp4=False,wp5=
                  solver_attempts=544,positive_trials=968) and marker['phase']=='initializing' and
              marker['current']==[0,-1] and marker['retry_allowed'] is False,
              'WP5 consumed first-reset lowering STOP scope')
+    if r5_reset:
+        for k,n,d in ((WP5_SEAL,11121,'2f69bbcc0abe1b56b79f6c5d9cb3b1247cf58896f03fde5aa3589aa658da5fac'),
+                      (WP5_GRANT,812,'131d1dcc70ff867fad3cf165e5383b731b8af9851fc776d3bbdcd8068ae989c6')):
+            result[k]=read_packet(Path(root)/k,dict(bytes=n,sha256=d),65536)
+        slot=Path('/data/nguyenbui/iarl/lf1_wp5_once_1b08609fd3ea2abe70465580953dde2afb16ec3b54fbf6684ec20faeba866ddc')
+        need(slot==slot.resolve() and slot.is_dir(),'WP5 R5 consumed precision reservation')
+        stopped=exact_json(read_packet(slot/'stop.json',dict(bytes=2285,
+            sha256='56739864d6458fb93b02efa203d67d7b1f21ec1493425a0b8f027ba59cd68589'),65536))
+        marker=exact_json(read_packet(slot/'wp5_stop.json',dict(bytes=236,
+            sha256='c744009234cd8c014642bde3bd7fcccee6a00a89b30dc9d56fef244f76fe5c0d'),4096))
+        read_packet(slot/'monitor'/'worker.log',dict(bytes=22461,
+            sha256='023d6bc06a5736680d0004c7012d02dd32ae175881c06b58cc6e3d153c78ce86'),65536)
+        account=stopped['stop_accounting']
+        need(stopped['auth']['plan_sha256']==marker['plan_sha256']==slot.name[len('lf1_wp5_once_'):] and
+             stopped['child']['group_quiescent'] is True and stopped['retry_allowed'] is False and
+             stopped['candidate_review_complete'] is False and account['journals']==2 and
+             account['training_prefix'] is None and account['committed_optimizer_updates']==0 and
+             account['recorded_complete_counts']==dict(lane_forwards=128,lane_integrations=0,
+                 solver_attempts=1106,positive_trials=1955) and marker['phase']=='initializing' and
+             marker['current']==[1,-1] and marker['retry_allowed'] is False,'WP5 R5 consumed precision STOP')
     return result
 
 
