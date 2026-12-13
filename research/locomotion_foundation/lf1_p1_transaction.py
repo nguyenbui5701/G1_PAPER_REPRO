@@ -3064,7 +3064,7 @@ def bind_installed_optimizer(optax):
     return verify_optimizer_candidate(optimizer_dependency_witness(optax))
 
 
-def gradient_resource_reader(raw,contract):
+def gradient_resource_reader(raw,contract,*,wp5=False):
     """Independent sampled-memory evidence; never an instantaneous peak proof.
 
     The child monitor includes pre-launch and final samples. Only the sampled
@@ -3075,6 +3075,11 @@ def gradient_resource_reader(raw,contract):
     from .lf1_p0 import budget
     c=validate_contract(contract)
     res=budget(1)['resources']
+    need(type(wp5) is bool,'resource reader scope')
+    deadline=res['rollout_deadline_seconds']
+    if wp5:
+        from .lf1_r4_candidate import wp5_contract
+        deadline=wp5_contract()['deadline_seconds']
     need(type(raw) is bytes and 0<len(raw)<=res['log_bytes'] and raw.endswith(b'\n'),
          'gradient resource evidence bound')
     elapsed=[];used=[]
@@ -3084,7 +3089,7 @@ def gradient_resource_reader(raw,contract):
         need(type(row) is dict and set(row)=={'elapsed','sample'} and
              canonical(row)==line,'gradient sample schema')
         t=row['elapsed'];s=row['sample']
-        need(type(t) in (int,float) and math.isfinite(t) and 0<=t<res['rollout_deadline_seconds']
+        need(type(t) in (int,float) and math.isfinite(t) and 0<=t<deadline
              and (not elapsed or t>elapsed[-1]),'gradient sample clock')
         need(type(s) is dict and set(s)=={'uuid','total_mib','used_mib'}
              and s['uuid']==c['resources']['gpu_uuid']
@@ -3298,7 +3303,7 @@ def gradient_warning_attribution(raw):
                 runtime_authorized=False)
 
 
-def read_gradient_monitor(out,argv,contract,dispatch_sha,child_sha):
+def read_gradient_monitor(out,argv,contract,dispatch_sha,child_sha,*,wp5=False):
     """Rebuild a zero-exit report from independently bound process files."""
     out=directory(out)
     need({p.name for p in out.iterdir()}=={'dispatch.json','worker.log','resource.jsonl',
@@ -3312,7 +3317,7 @@ def read_gradient_monitor(out,argv,contract,dispatch_sha,child_sha):
     for name in ('resource.jsonl','worker.log'):
         raw=_stop_log_bytes(out/name)
         artifacts[name]=dict(bytes=len(raw),sha256=sha(raw))
-        if name=='resource.jsonl':resources=gradient_resource_reader(raw,contract)
+        if name=='resource.jsonl':resources=gradient_resource_reader(raw,contract,wp5=wp5)
         else:warnings=gradient_warning_attribution(raw)
     child=_stop_log_bytes(out/'child_result.json')
     need(sha(child)==child_sha and child==canonical(dict(schema='LF1_HELD_CHILD_RESULT_2',

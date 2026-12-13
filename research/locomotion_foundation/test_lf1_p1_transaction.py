@@ -1862,6 +1862,22 @@ class LF1TransactionTest(unittest.TestCase):
             for bad in (a,b,a+a+b,a+b+b,a+b.replace(b'cpu',b'gpu')):
                 with self.assertRaises(ValueError):t.verify_gradient_static(bad)
 
+    def test_wp5_resource_reader_deadline_scope(self):
+        from unittest.mock import patch
+        from . import native_qualification as nq
+        from .lf1_p0 import budget
+        res=budget(1)['resources']
+        contract={'resources':{'gpu_uuid':'GPU-test'}}
+        sample=dict(uuid='GPU-test',total_mib=res['gpu_total_mib'],used_mib=0)
+        def raw(last):
+            return b''.join(t.canonical(dict(elapsed=x,sample=sample))+b'\n' for x in (0.,last))
+        with patch.object(nq,'validate_contract',return_value=contract):
+            self.assertEqual(t.gradient_resource_reader(raw(4099.),contract,wp5=True)['last_elapsed'],4099.)
+            for last,wp5 in ((3600.,False),(4100.,True),(4101.,True)):
+                with self.assertRaisesRegex(ValueError,'gradient sample clock'):
+                    t.gradient_resource_reader(raw(last),contract,wp5=wp5)
+            with self.assertRaises(ValueError):t.gradient_resource_reader(raw(1.),contract,wp5=1)
+
     def test_gradient_monitor_cpu_replay_and_tamper(self):
         import tempfile,sys,os
         from pathlib import Path
