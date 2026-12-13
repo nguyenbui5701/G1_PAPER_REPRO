@@ -71,7 +71,12 @@ class R4CandidateTest(unittest.TestCase):
                 self.assertEqual(obj.phase,'initializing')
                 self.assertEqual(events,[0,1,'STOP'])
             else:
-                obj.initialize(None)
+                from contextlib import redirect_stdout
+                import io
+                emitted=io.StringIO()
+                with redirect_stdout(emitted):
+                    obj.initialize(None)
+                self.assertEqual(emitted.getvalue(),'WP5_R5_INITIAL_RESET_GATE_PASS lanes=128\n')
                 self.assertEqual(obj.phase,'ready')
                 self.assertEqual(events,[0,1])
 
