@@ -2166,8 +2166,11 @@ def _cpu_abstract_loader(guard):
     return scope['load_diagnostic']
 
 
-WP5_SEAL='docs/research_rules/LF1_WP5_STATIC_SEAL.json'
-WP5_GRANT='docs/research_rules/LF1_WP5_OWNER_ONCE.json'
+WP5_CONSUMED_SEAL='docs/research_rules/LF1_WP5_STATIC_SEAL.json'
+WP5_CONSUMED_GRANT='docs/research_rules/LF1_WP5_OWNER_ONCE.json'
+# Distinct metadata only; do not overwrite or revive the consumed authority.
+WP5_SEAL='docs/research_rules/LF1_WP5_R4_BOOTSTRAP_STATIC_SEAL.json'
+WP5_GRANT='docs/research_rules/LF1_WP5_R4_BOOTSTRAP_OWNER_ONCE.json'
 
 
 def wp5_contract():
@@ -3735,6 +3738,25 @@ def wp3_retired_markers(root,*,full_control=False,canonical=False,wp4=False,wp5=
                      r['review']['gradient_comparison']['comparison']['actual_gradient_elements']==457979 and
                      r['review']['gradient_comparison']['comparison']['acceptance_gate'] is None,
                      'WP4 R4 consumed measurement scope')
+        # The first WP5 grant is consumed even though it stopped before reset.
+        # Bind exact metadata and external STOP; never classify by wildcard.
+        for k,n,d in (
+            (WP5_CONSUMED_SEAL,11115,'5ce8846d2d8b6198f5d4696e0a24949b8ef598739c4aa8042bd4a27260eb5849'),
+            (WP5_CONSUMED_GRANT,812,'d16f4ccf46367a9ac03cba7fef80b2b8cc3f47cc417bd53741a97c160e47ec6c')):
+            result[k]=read_packet(Path(root)/k,dict(bytes=n,sha256=d),65536)
+        slot=Path('/data/nguyenbui/iarl/lf1_wp5_once_9f8039b7f7bcf5eee5198637b215772f1bc7b0ac93956f91e0e471a53f63f95f')
+        need(slot==slot.resolve() and slot.is_dir(),'WP5 consumed initial reservation')
+        stopped=exact_json(read_packet(slot/'stop.json',dict(bytes=2209,
+            sha256='b085239b10d94a8109baaee292090a531e036ace1005d856d5a27feb3a79ba21'),65536))
+        read_packet(slot/'monitor'/'worker.log',dict(bytes=20363,
+            sha256='5355c0ee84c48c651458d61cc64c787c1c4dab9ae6431730e1e419729c11a5cb'),65536)
+        account=stopped['stop_accounting']
+        need(stopped['auth']['plan_sha256']==slot.name[len('lf1_wp5_once_'):] and
+             stopped['child']['group_quiescent'] is True and stopped['retry_allowed'] is False and
+             stopped['candidate_review_complete'] is False and account['journals']==0 and
+             account['training_prefix'] is None and account['committed_optimizer_updates']==0 and
+             not any(account['recorded_complete_counts'].values()),
+             'WP5 consumed pre-reset STOP scope')
     return result
 
 
@@ -4423,6 +4445,12 @@ def wp5_native_worker():
         with witness,ExitStack() as stack:
             inputs=b._historical_inputs(root,seal['r15_archive'])
             old.historical_check(inputs)
+            # Source inventory explicitly requires a fresh interpreter.
+            # Authenticate the sealed projection before the loader imports native packages.
+            prepared=prepare_native_source()
+            projected=wp4_host_projection((root/'research/locomotion_foundation/native_binding.py').read_bytes(),
+                Path(prepared['source_path']).read_bytes(),research_batch=True)
+            need({k:b.sha(v.encode()) for k,v in projected.items()}==seal['projection'],'WP5 projection identity')
             scope=dict(vars(nq),require_grant=live)
             exec(compile(old._loader_source(),'<WP5 exact held loader>','exec',dont_inherit=True),scope)
             live();save('model.begin',dict(model_constructions=1,reset=0,optimizer_updates=0))
@@ -4441,10 +4469,6 @@ def wp5_native_worker():
             need(b.sha(b.canon(binding))==seal['binding_sha256'],'WP5 model binding')
             save('binding.json',binding)
             save('optimizer_binding.json',t.bind_installed_optimizer(api['optax']))
-            prepared=prepare_native_source()
-            projected=wp4_host_projection((root/'research/locomotion_foundation/native_binding.py').read_bytes(),
-                Path(prepared['source_path']).read_bytes(),research_batch=True)
-            need({k:b.sha(v.encode()) for k,v in projected.items()}==seal['projection'],'WP5 projection identity')
             plan=seal['contract']
             with jax.experimental.enable_x64():
                 bound=bind_wp2_model(api,root,inputs,raw,research_cap=12,adaptive=True)

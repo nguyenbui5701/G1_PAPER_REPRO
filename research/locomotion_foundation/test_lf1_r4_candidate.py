@@ -20,6 +20,30 @@ class R4CandidateTest(unittest.TestCase):
         with patch.object(c,'wp5_native_context',side_effect=RuntimeError('WP5 HELD')):
             with self.assertRaisesRegex(RuntimeError,'WP5 HELD'):c.wp5_native_supervise()
 
+    def test_wp5_native_bootstrap_precedes_loader(self):
+        # Actual first WP5 STOP: source_inventory.inventory rejects a native-imported
+        # interpreter. Lock the originating call order and exact projection gate.
+        import ast,inspect,textwrap
+        from . import lf1_r4_candidate as c
+        tree=ast.parse(textwrap.dedent(inspect.getsource(c.wp5_native_worker)))
+        calls=[n for n in ast.walk(tree) if isinstance(n,ast.Call)]
+        def only(pred):
+            rows=[n for n in calls if pred(n)]
+            self.assertEqual(len(rows),1)
+            return rows[0].lineno
+        def named(n,name):
+            return isinstance(n.func,ast.Name) and n.func.id==name
+        prepare=only(lambda n:named(n,'prepare_native_source'))
+        projection=only(lambda n:named(n,'wp4_host_projection'))
+        binding=only(lambda n:named(n,'need') and len(n.args)==2 and
+                     isinstance(n.args[1],ast.Constant) and n.args[1].value=='WP5 projection identity')
+        loader=only(lambda n:isinstance(n.func,ast.Subscript) and
+                    isinstance(n.func.value,ast.Name) and n.func.value.id=='scope' and
+                    isinstance(n.func.slice,ast.Constant) and n.func.slice.value=='load_diagnostic')
+        self.assertTrue(prepare<projection<binding<loader)
+        self.assertNotEqual(c.WP5_SEAL,c.WP5_CONSUMED_SEAL)
+        self.assertNotEqual(c.WP5_GRANT,c.WP5_CONSUMED_GRANT)
+
     def test_wp5_one_use_reservation_identity(self):
         import tempfile
         from pathlib import Path
