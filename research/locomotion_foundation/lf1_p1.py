@@ -342,7 +342,7 @@ def critic_reference(np,weights,obs):
     return out.reshape(obs.shape[:-1])
 
 
-def replay_gae(np,weights,p,lanes,unroll,limits):
+def replay_gae(np,weights,p,lanes,unroll,limits,*,_reference_values=None):
     """All rows, frozen critic and pinned Brax GAE; no trusted PASS flags."""
     need(type(lanes) is int and 1<=lanes<=LANES and type(unroll) is int and 1<=unroll<=UNROLL,'GAE shape')
     need(set(p)=={'obs','last_obs','reward','discount','truncation','values','bootstrap','vs','advantages'},'GAE inventory')
@@ -354,7 +354,14 @@ def replay_gae(np,weights,p,lanes,unroll,limits):
     array(np,p['bootstrap'],(lanes,),np.float32)
     d=p['discount'];tr=p['truncation']
     need(np.all((d==0)|(d==1)) and np.all((tr==0)|(tr==1)) and np.all((tr==0)|(d==0)),'GAE boundary')
-    value=critic_reference(np,weights,x);boot=critic_reference(np,weights,last)
+    # Only the independent cold minibatch reader supplies values calculated
+    # by its own FP64 forward/backward reference, never producer witness data.
+    if _reference_values is None:value=critic_reference(np,weights,x)
+    else:
+        value=_reference_values
+        need(isinstance(value,np.ndarray) and value.shape==n and value.dtype==np.float64
+             and np.isfinite(value).all(),'fused independent critic values')
+    boot=critic_reference(np,weights,last)
     term=(1-d.astype(np.float64))*(1-tr)
     mask=1-tr.astype(np.float64)
     rew=p['reward'].astype(np.float64)*.1

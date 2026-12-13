@@ -3415,7 +3415,7 @@ def read_wp4_backward(out,manifest_receipt,collection_out,collection_receipt,*,r
                 production_authorized=False,scientific_acceptance=False)
 
 
-def wp4_gradient_reference(np,a,actual=None,*,detached=None):
+def wp4_gradient_reference(np,a,actual=None,*,detached=None,critic_out=None):
     """Independent FP64 derivative of the frozen detached PPO surrogate.
 
     Historical WP4 retains its exact 1x2 GAE path. WP5 uses replay-checked
@@ -3427,6 +3427,10 @@ def wp4_gradient_reference(np,a,actual=None,*,detached=None):
     shape=(1,2) if detached is None else a[E+"['log_prob']"].shape
     need(len(shape)==2 and 1<=shape[0]<=1024 and 1<=shape[1]<=32,'WP5 reference shape')
     count=shape[0]*shape[1]
+    if critic_out is not None:
+        need(detached is not None and isinstance(critic_out,np.ndarray) and critic_out.shape==shape
+             and critic_out.dtype==np.float64 and critic_out.flags.c_contiguous
+             and critic_out.flags.writeable,'WP5 fused critic output buffer')
     def checked(k,shape):
         x=a[k]
         need(x.shape==shape and x.dtype==np.float32 and np.isfinite(x).all(),
@@ -3506,6 +3510,7 @@ def wp4_gradient_reference(np,a,actual=None,*,detached=None):
             sl=slice(begin,min(begin+4096,count));ad=adv[sl]
             logits,pc=forward('policy',observations['policy'][sl])
             val,vc=forward('value',observations['value'][sl]);val=val[:,0]
+            if critic_out is not None:critic_out.reshape(-1)[sl]=val
             logp,ratio,jac=density(logits,raw[sl],old[sl])
             active=((ad>=0)&(ratio<1.2))|((ad<0)&(ratio>.8))
             ar=observed_ratio[sl];aa=observed_adv[sl]

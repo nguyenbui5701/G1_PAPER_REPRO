@@ -946,7 +946,24 @@ class R4CandidateTest(unittest.TestCase):
         detached=dict(vs=vs,raw_advantages=adv,advantages=normalized,
                       ratio=np.ones((4,3),np.float32),
                       target_logp=expanded[E+"['log_prob']"].T.copy())
-        batched,_=wp4_gradient_reference(np,expanded,actual,detached=detached)
+        critic_out=np.empty((3,4),np.float64)
+        batched,_=wp4_gradient_reference(np,expanded,actual,detached=detached,critic_out=critic_out)
+        from .lf1_p1 import critic_reference,replay_gae
+        weights={k[len("['learner']"):]:v for k,v in expanded.items()
+                 if k.startswith(P) or k.startswith(N)}
+        obs=expanded[D+".observation['privileged_state']"]
+        np.testing.assert_array_equal(critic_out,critic_reference(np,weights,obs))
+        z=np.zeros((3,4),np.float32)
+        gae=dict(obs=obs,last_obs=obs[:,-1],reward=z.copy(),discount=np.ones_like(z),
+                 truncation=z.copy(),values=z.copy(),bootstrap=np.zeros(3,np.float32),
+                 vs=z.copy(),advantages=z.copy())
+        limits=dict(critic_abs=1e-4,gae_abs=1e-4)
+        self.assertEqual(replay_gae(np,weights,gae,3,4,limits),
+                         replay_gae(np,weights,gae,3,4,limits,_reference_values=critic_out))
+        gae['values'][0,0]=.01
+        self.assertFalse(replay_gae(np,weights,gae,3,4,limits,_reference_values=critic_out)['pass_gate'])
+        with self.assertRaises(ValueError):
+            wp4_gradient_reference(np,expanded,actual,detached=detached,critic_out=np.empty((4,3),np.float64))
         self.assertEqual((batched['rows'],batched['gradient_elements']),(12,457979))
         self.assertLess(batched['comparison']['max_abs_error'],1e-6)
         self.assertEqual(batched['clip_tie_rows'],0)

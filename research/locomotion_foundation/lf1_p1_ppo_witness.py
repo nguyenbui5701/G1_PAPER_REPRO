@@ -196,50 +196,16 @@ def replay_minibatch(np,w,weights,behavior,gae,indices,limits,*,unroll=UNROLL,gr
          np.array_equal(w['rewards'],(reward*np.float32(.1)).T) and
          np.array_equal(w['truncation'],tr.T) and
          np.array_equal(w['termination'],((1-discount)*(1-tr)).T),'loss/rollout inputs')
-    # Current minibatch normalizer and params, not old behavior weights.
-    mean=array(np,weights["['normalizer'].mean['state']"],(103,),np.float32)
-    std=array(np,weights["['normalizer'].std['state']"],(103,),np.float32)
-    need(np.all(std>0),'actor normalizer')
-    layers=[];sizes=(103,512,256,64,58)
-    for i,(a,b) in enumerate(zip(sizes,sizes[1:])):
-        prefix="['params'].policy['params']['hidden_"+str(i)+"']"
-        layers.append((array(np,weights[prefix+"['kernel']"],(a,b),np.float32).astype(np.float64),
-                       array(np,weights[prefix+"['bias']"],(b,),np.float32).astype(np.float64)))
-    x=obs.reshape(-1,103);z=raw.reshape(-1,29).astype(np.float64)
-    actual=np.asarray(w['logits']).transpose(1,0,2).reshape(-1,58)
-    target=np.asarray(w['target_logp']).T.reshape(-1)
-    def density(logits,z):
-        mu,s=np.split(logits,2,axis=-1)
-        s=np.logaddexp(0.,s)+.001
-        return np.sum(-.5*((z-mu)/s)**2-.5*math.log(2*math.pi)-np.log(s)
-                      -2*(math.log(2)-z-np.logaddexp(0.,-2*z)),axis=-1)
-    maximum=0.;density_max=0.
-    for begin in range(0,len(x),8192):
-        sl=slice(begin,min(begin+8192,len(x)))
-        y=(x[sl].astype(np.float64)-mean)/std
-        for i,(a,b) in enumerate(layers):
-            y=y@a+b
-            if i!=3:y=y*np.exp(-np.logaddexp(0.,-y))
-        ref=density(y,z[sl]);actual_ref=density(actual[sl].astype(np.float64),z[sl])
-        need(np.isfinite(ref).all() and np.isfinite(actual_ref).all(),'current actor reference')
-        maximum=max(maximum,float(np.max(np.abs(ref-target[sl]))))
-        density_max=max(density_max,float(np.max(np.abs(actual_ref-target[sl]))))
     g=dict(obs=array(np,gae['obs'],(total,unroll,216),np.float32)[indices],
            last_obs=array(np,gae['last_obs'],(total,216),np.float32)[indices],
            reward=reward,discount=discount,truncation=tr,
            values=np.asarray(w['baseline']).T,bootstrap=np.asarray(w['bootstrap']),
            vs=np.asarray(w['vs']).T,advantages=np.asarray(w['raw_advantages']).T)
-    result=replay_gae(np,weights,g,n,unroll,limits)
-    report=dict(report,actor_max_error=maximum,actual_logits_density_max_error=density_max,
-                gae=result,existing_numerical_limits_pass=bool(maximum<=limits['logprob_abs']
-                and density_max<=limits['logprob_abs'] and result['pass_gate']),
-                current_weights_bound=False,optimizer_evidence_verified=False,committed=False)
+    comparison=critic_values=None
     if gradient is not None:
-        # Compare every current-weight gradient leaf only after the existing
-        # independent Actor/Critic/GAE gates. The gradient is conditional on
-        # these persisted detached targets, not a new GAE acceptance rule.
-        need(report['existing_numerical_limits_pass'] and (n,unroll)==(BATCH,UNROLL),
-             'WP5 gradient reference needs accepted full minibatch')
+        # Cold replay: the same independent FP64 forward supplies log-prob
+        # and critic values. No result is accepted until frozen GAE gates pass.
+        need((n,unroll)==(BATCH,UNROLL),'WP5 gradient reference needs full minibatch')
         from .lf1_r4_solver_exit_witness import wp4_gradient_reference
         P="['learner']['params']";N="['learner']['normalizer']";D="['data']"
         E=D+".extras['policy_extras']"
@@ -250,10 +216,51 @@ def replay_minibatch(np,w,weights,behavior,gae,indices,limits,*,unroll=UNROLL,gr
         need(type(gradient) is dict and all(k.startswith("['params']") for k in gradient),
              'WP5 gradient packet inventory')
         actual={"['gradient']"+k[len("['params']"):]:v for k,v in gradient.items()}
+        critic_values=np.empty(shape,np.float64)
         comparison,_=wp4_gradient_reference(np,a,actual,detached={
-            k:w[k] for k in ('vs','raw_advantages','advantages','ratio','target_logp')})
+            k:w[k] for k in ('vs','raw_advantages','advantages','ratio','target_logp')},
+            critic_out=critic_values)
         need(comparison['comparison']['comparison_complete'] and comparison['gradient_leaves']==18 and
              comparison['gradient_elements']==457979 and comparison['rows']==BATCH*UNROLL,
              'WP5 all-row gradient reference inventory')
+    # Current minibatch normalizer and params, not old behavior weights.
+    if gradient is None:
+        mean=array(np,weights["['normalizer'].mean['state']"],(103,),np.float32)
+        std=array(np,weights["['normalizer'].std['state']"],(103,),np.float32)
+        need(np.all(std>0),'actor normalizer')
+        layers=[];sizes=(103,512,256,64,58)
+        for i,(a,b) in enumerate(zip(sizes,sizes[1:])):
+            prefix="['params'].policy['params']['hidden_"+str(i)+"']"
+            layers.append((array(np,weights[prefix+"['kernel']"],(a,b),np.float32).astype(np.float64),
+                           array(np,weights[prefix+"['bias']"],(b,),np.float32).astype(np.float64)))
+    x=obs.reshape(-1,103);z=raw.reshape(-1,29).astype(np.float64)
+    actual=np.asarray(w['logits']).transpose(1,0,2).reshape(-1,58)
+    target=np.asarray(w['target_logp']).T.reshape(-1)
+    def density(logits,z):
+        mu,s=np.split(logits,2,axis=-1)
+        s=np.logaddexp(0.,s)+.001
+        return np.sum(-.5*((z-mu)/s)**2-.5*math.log(2*math.pi)-np.log(s)
+                      -2*(math.log(2)-z-np.logaddexp(0.,-2*z)),axis=-1)
+    maximum=0. if comparison is None else comparison['logprob_max_error'];density_max=0.
+    for begin in range(0,len(x),8192):
+        sl=slice(begin,min(begin+8192,len(x)))
+        if gradient is None:
+            y=(x[sl].astype(np.float64)-mean)/std
+            for i,(a,b) in enumerate(layers):
+                y=y@a+b
+                if i!=3:y=y*np.exp(-np.logaddexp(0.,-y))
+            ref=density(y,z[sl])
+            need(np.isfinite(ref).all(),'current actor reference')
+            maximum=max(maximum,float(np.max(np.abs(ref-target[sl]))))
+        actual_ref=density(actual[sl].astype(np.float64),z[sl])
+        need(np.isfinite(actual_ref).all(),'current actor reference')
+        density_max=max(density_max,float(np.max(np.abs(actual_ref-target[sl]))))
+    result=replay_gae(np,weights,g,n,unroll,limits,_reference_values=critic_values)
+    report=dict(report,actor_max_error=maximum,actual_logits_density_max_error=density_max,
+                gae=result,existing_numerical_limits_pass=bool(maximum<=limits['logprob_abs']
+                and density_max<=limits['logprob_abs'] and result['pass_gate']),
+                current_weights_bound=False,optimizer_evidence_verified=False,committed=False)
+    if comparison is not None:
+        need(report['existing_numerical_limits_pass'],'WP5 fused Actor/Critic/GAE gates')
         report['gradient_reference']=comparison
     return report
