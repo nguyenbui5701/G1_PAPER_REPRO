@@ -1651,8 +1651,8 @@ def wp4_host_projection(native_raw, joystick_raw=None, *, research_batch=False):
             views,packet=canonical_control(state.data,requested,proposal["applied"],dynamic=dynamic)
             # Retain incomplete/STOP packets before any successor or PPO row.
             evidence("physical_packet",tick,packet)
-            # Independent replay reads the persisted journal and packet, not
-            # the provider's claimed stage. Reject before observation/reward.
+            # Replay the immutable snapshot against the persisted journal.
+            # Join verified durable readback before observation/reward.
             review=physical_accept(evidence,tick)
             if (type(review) is not dict or review.get("preaccept_only") is not True
                     or review.get("journal_origin_verified") is not True
@@ -2194,7 +2194,7 @@ def wp5_contract():
         strict_physical_excess=0,forbidden_contacts=0,solver_cap=12,control_dt=.02,sim_dt=.002,
         # Independent preaccept, three byte rechecks, independent cold replay.
         pre_update_physical_passes=1,stored_identity_passes=3,post_update_physical_passes=1,
-        shared_reader_bytes=PACKET_CAP,
+        shared_reader_bytes=PACKET_CAP,evidence_writers=1,max_pending_packets=1,
         independent_before_update=True,partial_commit=False,stop_policy='GLOBAL_STOP_NO_RETRY',
         resource_qualified=False,numerical_approved=False,runtime_authorized=False,retry_allowed=False)
 

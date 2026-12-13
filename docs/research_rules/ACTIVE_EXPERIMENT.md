@@ -3472,3 +3472,8 @@ Decision question. Can one fresh 8192 x 32 rollout retain every physical and PPO
 
 IARL v2.4.5 active. Parent a0f23f645f43cafc848b66bb439c61e1b0c2f069. Engineering GO, throughput HOLD. No lab release, native grant, seal or retry. ZERO FIT, ZERO PPO SGD, LF1 production NO_GO.
 Decision. Do not issue integrated lab qualification. Even the faster retained 64-lane group consumed 2.239291 s for evidence and two reviews versus 0.87890625 s available per group for all work. Address the joint cost of two independent reviews and packet materialization on the existing CPU path before requesting lab work. Keep the 3600 s ceiling, all raw evidence including failed lanes, independent preaccept and post-transaction review. No training, fresh distribution or locomotion claim.
+
+### WP5 multi-lane replay and streaming evidence — 2026-12-13 ICT
+
+IARL v2.4.5 active. Parent 6081578c43539c54087a810e586dfe1e190ae5ea. Engineering GO. Throughput HOLD. No lab release, native, seal or grant. ZERO FIT, ZERO PPO SGD, LF1 production NO_GO.
+Within WP5, reuse the held M1 collector and independent reader. One immutable control snapshot feeds physical verification and one concurrent durable writer. The first acceptance requires a complete journal, independent all-lane arithmetic, verified packet readback and a bound sidecar before observation or successor. Finalization binds learner transport, raw and evaluated Data and reset lineage before the next control. Both pre-SGD checks must finish before update. The separate post-transaction reader still reopens and recalculates from disk. No new dynamics, policy draw, numerical optimizer update or locomotion claim.

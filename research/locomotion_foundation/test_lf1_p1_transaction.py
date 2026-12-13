@@ -51,6 +51,7 @@ class LF1TransactionTest(unittest.TestCase):
             self.assertTrue(stored.startswith(WP5_COMPACT_MAGIC))
             self.assertLess(len(stored),len(raw))
             self.assertEqual(read_wp5_packet(out/name,receipt,65536),raw)
+            self.assertIs(read_wp5_packet(out/name,receipt,65536,expected=raw),raw)
             report=w.resource_report()
             self.assertEqual(report['logical_leaf_bytes'],len(raw))
             self.assertEqual(report['stored_leaf_bytes'],len(stored))
@@ -81,6 +82,12 @@ class LF1TransactionTest(unittest.TestCase):
                 path=Path(td)/name
                 return read_wp5_packet(path,t.write_packet(path,packet,cap),cap)
             self.assertEqual(read('ok',stored),raw)
+            for name,payload in (('dense',raw),('compact',stored)):
+                path=Path(td)/name
+                receipt=t.write_packet(path,payload,cap)
+                self.assertIs(read_wp5_packet(path,receipt,cap,expected=raw),raw)
+                with self.assertRaises(ValueError):
+                    read_wp5_packet(path,receipt,cap,expected=raw[:-1]+bytes([raw[-1]^1]))
             body=zlib.decompress(stored[48:])
             for i,(offset,value) in enumerate(((0,8193),(4,cap+1),(8,1),(12,cap),(16,0))):
                 altered=bytearray(body)
@@ -383,7 +390,11 @@ class LF1TransactionTest(unittest.TestCase):
             lf0_wp4_learner_boundary=dict(x=z))
         inputs=dict(model={},identity=dict(model_copy=dict(options=dict(tolerance=1e-8))))
         limits={'test':1}
+        from concurrent.futures import ThreadPoolExecutor
+        from threading import Event
+        entered=Event()
         def reconcile(*args,decoded_out,**kw):
+            entered.set()
             decoded_out.update(prefix=[dict(physics=dict(input_qpos=q,input_qvel=v,physical=dict(x=z),
                 trace=dict(post_qpos=q,post_qvel=v)))],endpoint=dict(qpos=q,qvel=v,
                 trace=dict(ctrl=u),physical=dict(ctrl=u)))
@@ -395,20 +406,35 @@ class LF1TransactionTest(unittest.TestCase):
                 patch.object(reader,'reconcile_wp2_packet',side_effect=reconcile) as ref:
             root=Path(d)
             w=t.WP5EvidenceCapture(root,jax,np,attempt_bytes=1<<23,reserve_bytes=1,packet_cap=1<<21,compact=True)
-            w('initial_reset_post',-1,carry);w('pre',0,carry)
-            w('physical_pre',0,dict(state=data,action=u,requested=u,proposal=proposal))
-            j=w.operation_journal(0,plan,n)
-            for i in range(21):
-                kind='forward' if i%2==0 else 'euler'
-                j('BEGIN',kind,i//2,n,{})
-                j('END',kind,i//2,n,dict(attempts=n,positive_trials=n) if kind=='forward' else {})
-            w('physical_packet',0,dict(x=z))
-            def edge(**kw):
-                return reader.read_wp5_physical_edge(jax,root,0,w.receipts,None,inputs,limits,
+            w('initial_reset_post',-1,carry)
+            def begin(tick):
+                w('pre',tick,carry)
+                w('physical_pre',tick,dict(state=data,action=u,requested=u,proposal=proposal))
+                j=w.operation_journal(tick,plan,n)
+                for i in range(21):
+                    kind='forward' if i%2==0 else 'euler'
+                    j('BEGIN',kind,i//2,n,{})
+                    j('END',kind,i//2,n,dict(attempts=n,positive_trials=n) if kind=='forward' else {})
+            begin(0)
+            def edge(tick=0,**kw):
+                return reader.read_wp5_physical_edge(jax,root,tick,w.receipts,None,inputs,limits,
                     dict(layout={}),journal_plan_sha256=plan,**kw)
-            token=reader._wp5_live.set(dict(pending=None,edges={},cap=4096))
+            writer=ThreadPoolExecutor(max_workers=1)
+            self.addCleanup(writer.shutdown)
+            ledger=dict(pending=None,writing=None,writer=writer,edges={},cap=4096)
+            token=reader._wp5_live.set(ledger)
             try:
-                edge(preaccept=True)
+                persist=w._persist
+                def after_replay_starts(name,raw):
+                    if not entered.wait(5):raise TimeoutError('serialized evidence')
+                    return persist(name,raw)
+                with patch.object(w,'_persist',side_effect=after_replay_starts):
+                    w('physical_packet',0,dict(x=z))
+                    payload=ledger['writing'][2]
+                    edge(preaccept=True)
+                self.assertIs(ref.call_args.args[0],payload)
+                self.assertIsNone(ledger['writing'])
+                self.assertIsNotNone(ledger['pending'])
                 with self.assertRaises(ValueError):edge(preaccept=True)
                 w('physical_post',0,dict(raw=data,evaluated=data))
                 w('terminal',0,carry);w('post',0,carry)
@@ -430,18 +456,36 @@ class LF1TransactionTest(unittest.TestCase):
             finally:reader._wp5_live.reset(token)
             edge(completed_rollout=True)
             self.assertEqual(ref.call_count,2)
+            # New isolated scope, fail durable I/O even with successful arithmetic.
+            ledger=dict(pending=None,writing=None,writer=writer,edges={},cap=4096)
+            token=reader._wp5_live.set(ledger)
+            try:
+                begin(1)
+                with patch.object(t,'write_packet',side_effect=OSError('disk full')):
+                    w('physical_packet',1,dict(x=z))
+                    with self.assertRaisesRegex(OSError,'disk full'):edge(1,preaccept=True)
+                self.assertEqual(ref.call_count,3)
+                self.assertIsNone(ledger['writing'])
+                self.assertTrue(w.failed)
+                self.assertIsNone(ledger['pending'])
+                self.assertNotIn('physical_packet_01.leaf',w.receipts)
+                with self.assertRaises(ValueError):w('terminal',1,carry)
+            finally:reader._wp5_live.reset(token)
 
     def test_wp5_transaction_deadline_and_authority(self):
         from .lf1_r4_candidate import wp5_contract
         from .lf1_r4_solver_exit_witness import wp5_replay_projection
         contract=wp5_contract()
-        a=dict(elapsed_ns=1,write_readback_ns=1,read_ns=1,recheck_ns=1,
+        a=dict(elapsed_ns=1,parallel_ns=1,write_readback_ns=1,read_ns=1,recheck_ns=1,
                pack_ns=1,post_replay_ns=1,post_scalar_identity=True,
                packet_bytes=20,stored_bytes=10,device='8:2')
         def review(b):return wp5_replay_projection([a,b],contract,'8:2')
         self.assertFalse(review(a)['replay_deadline_risk'])
-        for k in ('recheck_ns','write_readback_ns','elapsed_ns','read_ns','post_replay_ns','pack_ns'):
+        self.assertEqual(review(a)['transaction_replay_projection_ns'],5*contract['control_batches'])
+        for k in ('recheck_ns','parallel_ns','read_ns','post_replay_ns','pack_ns'):
             self.assertTrue(review(dict(a,**{k:10**9}))['replay_deadline_risk'])
+        for k in ('write_readback_ns','elapsed_ns'):
+            with self.assertRaises(ValueError):review(dict(a,**{k:2}))
         self.assertTrue(review(dict(a,device='8:3'))['replay_deadline_risk'])
         with self.assertRaises(ValueError):review(dict(a,elapsed_ns=True))
         with self.assertRaises(ValueError):review(dict(a,post_scalar_identity=False))

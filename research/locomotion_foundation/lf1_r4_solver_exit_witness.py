@@ -232,7 +232,7 @@ def reference_eval(p,acc,*,returned=None):
 
 
 def read_one_step_viability(model,requested,applied,q,v,acceleration,packet,*,research_carry,post=None,research_batch=False):
-    """Independent scalar Euler enclosure and projection replay.
+    """Independent Euler enclosure and projection replay, including raw lane batches.
     Optional post is measured wide/rounded joint q,v, not a new solve.
     Never treats a proposed replacement as the already evaluated target.
     """
@@ -257,29 +257,32 @@ def read_one_step_viability(model,requested,applied,q,v,acceleration,packet,*,re
             need(type(post) is dict and set(post)=={'wide_q','wide_v','carry_q','carry_v'} and
                  all(isinstance(x,np.ndarray) and x.shape==q.shape for x in post.values()),
                  'WP5 independent batch post shape')
-        def lane(x,i):
-            if isinstance(x,np.ndarray):
-                need(x.shape==q.shape,'WP5 independent batch packet shape')
-                return x[i]
-            if type(x) is dict:return {k:lane(z,i) for k,z in x.items()}
-            return x
-        rows=[]
-        for i in range(n):
-            p=None if packet is None else {k:lane(x,i) for k,x in packet.items()
-                if k not in ('lane_feasible','applied_in_conditional_interval')}
-            if p is not None:p['applied_in_conditional_interval']=bool(packet['lane_feasible'][i])
-            rows.append(read_one_step_viability(model,requested[i],applied[i],q[i],v[i],acceleration[i],p,
-                        research_carry=research_carry,post=None if post is None else lane(post,i)))
-        feasible=all(r['applied_in_conditional_interval'] for r in rows)
+        # A supplied projection has a per-lane categorical disposition.
+        # Raw same-solve controls below use a single [lanes,29] enclosure.
         if packet is not None:
+            def lane(x,i):
+                if isinstance(x,np.ndarray):
+                    need(x.shape==q.shape,'WP5 independent batch packet shape')
+                    return x[i]
+                if type(x) is dict:return {k:lane(z,i) for k,z in x.items()}
+                return x
+            rows=[]
+            for i in range(n):
+                p={k:lane(x,i) for k,x in packet.items()
+                    if k not in ('lane_feasible','applied_in_conditional_interval')}
+                p['applied_in_conditional_interval']=bool(packet['lane_feasible'][i])
+                rows.append(read_one_step_viability(model,requested[i],applied[i],q[i],v[i],acceleration[i],p,
+                            research_carry=research_carry,post=None if post is None else lane(post,i)))
+            feasible=all(r['applied_in_conditional_interval'] for r in rows)
             need(packet['applied_in_conditional_interval'] is feasible,'WP5 independent batch disposition')
-        observed=None if post is None else all(r['post_inside_enclosure'] for r in rows)
-        return dict(rows=rows,measurement_valid=True,applied_in_conditional_interval=feasible,
-                    post_inside_enclosure=observed,conditional_step_accepted=feasible and observed is True,
-                    actual_dynamics_verified=False,reachability_certified=False,
-                    physical_safety_qualified=False,scientific_acceptance=False,runtime_authorized=False)
+            observed=None if post is None else all(r['post_inside_enclosure'] for r in rows)
+            return dict(rows=rows,measurement_valid=True,applied_in_conditional_interval=feasible,
+                        post_inside_enclosure=observed,conditional_step_accepted=feasible and observed is True,
+                        actual_dynamics_verified=False,reachability_certified=False,
+                        physical_safety_qualified=False,scientific_acceptance=False,runtime_authorized=False)
+    shape=q.shape if research_batch else (29,)
     for x,dt in ((requested,np.float32),(applied,np.float32),(q,dtype),(v,dtype),(acceleration,np.float64)):
-        need(isinstance(x,np.ndarray) and x.shape==(29,) and x.dtype==dt and np.isfinite(x).all(),
+        need(isinstance(x,np.ndarray) and x.shape==shape and x.dtype==dt and np.isfinite(x).all(),
              'WP3 reader input')
     fields=('wide_q_lower','wide_q_upper','wide_v_lower','wide_v_upper',
             'carry_q_lower','carry_q_upper','carry_v_lower','carry_v_upper','reach_lo','reach_hi')
@@ -313,8 +316,8 @@ def read_one_step_viability(model,requested,applied,q,v,acceleration,packet,*,re
     if supplied:
         need(all(np.array_equal(packet[k],z) for k,z in zip(fields,expected)),'WP3 independent Euler enclosure')
     else:packet=dict(zip(fields,expected))
-    for i in range(29):
-        d,X,Y,Z,H,V0,V1,Q0,Q1=scaled(x[i],y[i],acceleration[i],dt,vl[i],vh[i],ql[i],qh[i])
+    for values in zip(x.flat,y.flat,acceleration.flat,vl.flat,vh.flat,ql.flat,qh.flat):
+        d,X,Y,Z,H,V0,V1,Q0,Q1=scaled(*values[:3],dt,*values[3:])
         ev=Y*d+H*Z
         eq=X*d*d+H*ev
         need(V0*d<=ev<=V1*d and Q0*d*d<=eq<=Q1*d*d,'WP3 exact rational Euler enclosure')
@@ -359,30 +362,38 @@ def read_one_step_viability(model,requested,applied,q,v,acceleration,packet,*,re
     unit=math.ldexp(1.,-24)
     delta=np.nextafter((4*unit/(1-4*unit))*gain*span+4*math.ldexp(1.,-126),np.inf)
     if supplied:need(np.array_equal(delta,p['force_rounding_bound']),'WP3 independent force guard')
-    feasible=feasible and np.all((jlo<=x)&(x<=y)&(y<=jhi)&(slo<=applied)&(applied<=shi))
-    for values in zip(applied,delta,gain,low,high,x,y):
+    inside=(jlo<=x)&(x<=y)&(y<=jhi)&(slo<=applied)&(applied<=shi)
+    forces=np.empty(shape,np.bool_)
+    for i,values in enumerate(zip(applied.flat,delta.flat,np.broadcast_to(gain,shape).flat,
+                                  np.broadcast_to(low,shape).flat,np.broadcast_to(high,shape).flat,x.flat,y.flat)):
         d,U,G,K,L,R,A,B=scaled(*values)
-        feasible=feasible and (L+G)*d<=K*(U-B) and K*(U-A)<=(R-G)*d
-    feasible=bool(feasible)
-    if supplied:need(packet['applied_in_conditional_interval'] is feasible,'WP3 reader feasibility disposition')
+        forces.flat[i]=(L+G)*d<=K*(U-B) and K*(U-A)<=(R-G)*d
+    accepted=np.atleast_1d(np.all(inside&forces,axis=-1))&feasible
+    if supplied:need(packet['applied_in_conditional_interval'] is bool(accepted[0]),'WP3 reader feasibility disposition')
     observed=None
     if post is not None:
         need(type(post) is dict and set(post)=={'wide_q','wide_v','carry_q','carry_v'},'WP3 post inventory')
-        observed=True
+        observed=np.ones(len(accepted),np.bool_)
         for k in ('q','v'):
             wide,carry=post['wide_'+k],post['carry_'+k]
-            need(isinstance(wide,np.ndarray) and wide.shape==(29,) and wide.dtype==np.float64
-                 and isinstance(carry,np.ndarray) and carry.shape==(29,) and carry.dtype==dtype,
+            need(isinstance(wide,np.ndarray) and wide.shape==shape and wide.dtype==np.float64
+                 and isinstance(carry,np.ndarray) and carry.shape==shape and carry.dtype==dtype,
                  'WP3 post schema')
-            observed=observed and np.isfinite(wide).all() and np.isfinite(carry).all() and same(carry,wide.astype(dtype))
+            bits=np.uint32 if dtype==np.float32 else np.uint64
+            observed&=np.all(carry.view(bits)==wide.astype(dtype).view(bits),axis=-1)
             for label,value in (('wide',wide),('carry',carry)):
-                observed=observed and bool(np.all(value>=packet[label+'_'+k+'_lower'])
-                                           and np.all(value<=packet[label+'_'+k+'_upper']))
-        observed=bool(observed)
-    return dict(measurement_valid=True,applied_in_conditional_interval=feasible,post_inside_enclosure=observed,
-                conditional_step_accepted=feasible and observed is True,
-                actual_dynamics_verified=False,reachability_certified=False,
-                physical_safety_qualified=False,scientific_acceptance=False,runtime_authorized=False)
+                observed&=np.all(np.isfinite(value)&(value>=packet[label+'_'+k+'_lower'])
+                                  &(value<=packet[label+'_'+k+'_upper']),axis=-1)
+    def report(ok,seen):
+        return dict(measurement_valid=True,applied_in_conditional_interval=ok,post_inside_enclosure=seen,
+                    conditional_step_accepted=ok and seen is True,
+                    actual_dynamics_verified=False,reachability_certified=False,
+                    physical_safety_qualified=False,scientific_acceptance=False,runtime_authorized=False)
+    result=report(bool(accepted.all()),None if observed is None else bool(observed.all()))
+    if research_batch:
+        result['rows']=[report(bool(ok),None if observed is None else bool(observed[i]))
+                        for i,ok in enumerate(accepted)]
+    return result
 
 
 def reference_target_step(model,mass,trace,witness,metadata,*,research_carry='M1',proposal_cap=5,requested_target=None):
@@ -770,6 +781,15 @@ def read_wp2_search(p,start,gradient,direction,result,receipt,*,research_wide=Fa
         scientific_acceptance=False,runtime_authorized=False)
 
 
+def _wp5_solve_residuals(mass,j,aref,h):
+    """Same matrix-vector reductions with leading lane and attempt axes."""
+    vectors=h['result'][...,None]
+    ma=(mass.astype(np.float64,copy=False)[...,None,:,:]@vectors)[...,0]
+    ja=(j.astype(np.float64,copy=False)[...,None,:,:]@vectors)[...,0]
+    return (np.max(np.abs(h['post_Ma']-ma),axis=-1),
+            np.max(np.abs(h['post_Jaref']-(ja-aref.astype(np.float64,copy=False)[...,None,:])),axis=-1))
+
+
 def read_wp2_solve(raw,mass,trace,*,research_cap=3,research_wide=False,adaptive=False,vectorized=False):
     """Read candidate attempts and accepted Newton updates separately.
 
@@ -826,11 +846,10 @@ def read_wp2_solve(raw,mass,trace,*,research_cap=3,research_wide=False,adaptive=
     need(term==expected and (term!=2 or n==research_cap),'WP2 final termination')
     equal=lambda x,y:x.tobytes()==y.tobytes()
     a,g=ex['initial_qacc'],ex['initial_grad'];reports=[]
+    grouped=vectorized and isinstance(_wp5_workers.get(),memoryview)
     if vectorized:
         need(adaptive,'WP5 vectorized solve scope')
-        vectors=h['result'][:attempts,:,None]
-        ma=(p['m']@vectors)[...,0]
-        jaref=(p['j']@vectors)[...,0]-p['aref']
+        if not grouped:ma,ja=_wp5_solve_residuals(p['m'],p['j'],p['aref'],h)
     for i in range(attempts):
         need(equal(a,h['start'][i]) and equal(g,h['grad'][i]),'WP2 solve continuity')
         metric=float(h['scaled_gradient'][i]);need(metric>=tol,'WP2 unreachable attempt')
@@ -842,9 +861,10 @@ def read_wp2_solve(raw,mass,trace,*,research_cap=3,research_wide=False,adaptive=
         v=b.astype(np.float64)
         peak=lambda x:float(np.max(np.abs(x)))
         report.update(pre_gradient_metric_error=abs(metric-float(np.linalg.norm(g.astype(np.float64)))/scale),
-            post_Ma_residual=peak(h['post_Ma'][i]-(ma[i] if vectorized else p['m']@v)),
-            post_Jaref_residual=peak(h['post_Jaref'][i]-(jaref[i] if vectorized else p['j']@v-p['aref'])),
             post_gradient_residual=peak(h['post_grad'][i]-gradients[0]))
+        if not grouped:
+            report.update(post_Ma_residual=float(ma[i]) if vectorized else peak(h['post_Ma'][i]-p['m']@v),
+                post_Jaref_residual=float(ja[i]) if vectorized else peak(h['post_Jaref'][i]-(p['j']@v-p['aref'])))
         if statuses[i]!=1:
             need(equal(a,b) and equal(g,h['post_grad'][i]) and metric==final_gradient,'WP2 rejected update changed state')
         a,g=b,h['post_grad'][i];reports.append(report)
@@ -1567,6 +1587,21 @@ def _wp2_path(path):
     return tuple(keys)
 
 
+class _WP5PacketView:
+    """Give the pinned LF0 decoder bytes for JSON and read-only views for leaves."""
+    def __init__(self,raw):
+        from .fullstate import LEAF_MAGIC
+        start=len(LEAF_MAGIC)+8
+        self.payload=start+int.from_bytes(raw[len(LEAF_MAGIC):start],'big')
+        self.raw=raw
+        self.view=memoryview(raw)
+
+    def startswith(self,magic):return self.raw.startswith(magic)
+    def __len__(self):return len(self.raw)
+    def __getitem__(self,key):
+        return (self.view if key.start>=self.payload else self.raw)[key]
+
+
 def decode_wp2_packet(raw,*,batch=False,wp5_batch=False):
     """Decode the existing finite LF0 leaf format without JAX or a trusted
     producer template. Empty containers are recovered only at known edges."""
@@ -1574,7 +1609,7 @@ def decode_wp2_packet(raw,*,batch=False,wp5_batch=False):
     need(type(batch) is bool and type(wp5_batch) is bool and (not wp5_batch or batch)
          and type(raw) is bytes and 0<len(raw)<=(268435456 if wp5_batch else WP2_PACKET_CAPS[int(batch)]),
          'WP2 packet cap')
-    _,leaves=decode_leaf_packet(np,raw)
+    _,leaves=decode_leaf_packet(np,_WP5PacketView(raw) if wp5_batch else raw)
     root={}
     for path,value in leaves.items():
         keys=_wp2_path(path)
@@ -1606,23 +1641,92 @@ def _wp5_attach(buffer):
     _wp5_workers.set(memoryview(buffer).cast('B').toreadonly())
 
 
+def _wp5_frame_schema(p,contact,q,v,trace,*,end):
+    def schema(x):
+        if type(x) is dict:return {k:schema(value) for k,value in x.items()}
+        return x.shape,x.dtype
+    # Only substeps have Euler input/output. Their typed carry is checked separately.
+    if not end:
+        trace={k:v for k,v in trace.items() if k not in ('pre_qpos','pre_qvel','post_qpos','post_qvel')}
+    return tuple(map(schema,(p,contact,q,v,trace)))
+
+
 def _wp5_read_lanes(indices,record,start,model,limits,metadata,tick,target,requested):
     """Select ordered lanes locally. Only descriptors cross the process pipe."""
     buffer=_wp5_workers.get()
+    need(indices and tuple(indices)==tuple(range(indices[0],indices[-1]+1)),'WP5 contiguous lanes')
+    sl=slice(indices[0],indices[-1]+1)
     def select(x,i):
         if type(x) is dict:return {k:select(v,i) for k,v in x.items()}
         if type(x) is tuple:return tuple(select(v,i) for v in x)
-        if buffer is not None:
+        if type(x) is list:
             offset,shape,dtype=x
             x=np.ndarray(shape,dtype,buffer=buffer,offset=offset)
         return np.asarray(x[i])
+    # Map shared offsets once per worker, then take read-only lane views.
+    prefix=select(record['prefix'],sl)
+    endpoint=select(record['endpoint'],sl)
+    physical=[[] for _ in indices]
+    if buffer is not None:
+        # Keep adaptive solver decisions ordered. Validate budgets over
+        # [forward,lane,attempt] before replay and bind each lane below.
+        histories=[item['solver']['history'] for item in (*prefix,endpoint)]
+        attempts=np.stack([h['attempts'] for h in histories])
+        counts=np.stack([h['history']['count'] for h in histories])
+        need(attempts.shape==(11,len(indices)) and counts.shape==attempts.shape+(12,)
+             and attempts.dtype==counts.dtype==np.int32 and np.all((attempts>=0)&(attempts<=12))
+             and np.all((counts>=0)&(counts<=6))
+             and not np.any((np.arange(12)>=attempts[...,None]) & (counts!=0)),
+             'WP5 multi-lane adaptive history')
+        trials=counts.sum(axis=2)
+        frame_schema=None
+        for item in (*prefix,None):
+            end=item is None
+            p=endpoint if end else item['physics']
+            t=p['trace']
+            q,v=(p['qpos'],p['qvel']) if end else (t['pre_qpos'],t['pre_qvel'])
+            schema=_wp5_frame_schema(p['physical'],p['contact'],q,v,t,end=end)
+            if frame_schema is None:frame_schema=schema
+            need(frame_schema==schema,'WP5 physical frame inventory or dtype')
+            if not end:
+                check=read_one_step_viability(model,requested[sl],t['ctrl'],q[:,7:],v[:,6:],
+                    t['qacc'][:,6:],None,research_carry='M1',research_batch=True,
+                    post=dict(wide_q=p['wide_post_qpos'][:,7:],wide_v=p['wide_post_qvel'][:,6:],
+                              carry_q=t['post_qpos'][:,7:],carry_v=t['post_qvel'][:,6:]))
+                need(check['conditional_step_accepted'],'WP5 independent multi-lane viability')
+            samples=read_wp2_physical(p['physical'],p['contact'],q,v,t,model,limits,metadata['layout'])
+            need(len(samples)==len(indices),'WP5 physical lane inventory')
+            for dest,sample in zip(physical,samples):dest.append(sample)
     results=[]
-    for i in indices:
-        lane=dict(record,prefix=select(record['prefix'],i),endpoint=select(record['endpoint'],i))
-        results.append(read_wp2_control(lane,None,i,tick,{k:np.asarray(v[i]) for k,v in start.items()},
+    for j,i in enumerate(indices):
+        lane=dict(record,prefix=select(prefix,j),endpoint=select(endpoint,j))
+        result=read_wp2_control(lane,None,i,tick,{k:np.asarray(v[i]) for k,v in start.items()},
             model,limits,metadata,research_carry='M1',research_cap=12,horizon=10,
             candidate_target=target[i],full_control=True,dynamic_requested=requested[i],
-            adaptive=True,wp5_batch_lane=True))
+            adaptive=True,wp5_batch_lane=True)
+        if buffer is not None:
+            solves=result['solver_reports']
+            need(len(solves)==11 and all(solve['measurement_valid'] and
+                 solve['attempts']==len(solve['searches'])==attempts[f,j] and
+                 solve['positive_trials']==trials[f,j] for f,solve in enumerate(solves)),
+                 'WP5 multi-lane adaptive binding')
+            samples=physical[j]
+            need(len(samples)==11 and not result['physical_reconstruction_evaluated'],
+                 'WP5 independent physical group coverage')
+            result.update(physical_reports=samples,physical_reconstruction_evaluated=True,
+                physical_reconstruction_samples=len(samples),physical_range_reference_precision='TYPED_R15_DEVICE_BOUNDS',
+                physical_reconstruction_max=max(x['force_error_max'] for x in samples))
+        results.append(result)
+    if buffer is not None:
+        # Scalar replay has validated every typed input and search chronology.
+        # Reduce each frame over all lanes without stacking dense witnesses.
+        for f,item in enumerate((*prefix,endpoint)):
+            p=item['physics'] if f<len(prefix) else item
+            t=p['trace']
+            ma,ja=_wp5_solve_residuals(p['mass'],t['efc_J'],t['efc_aref'],histories[f]['history'])
+            for j,result in enumerate(results):
+                for a,search in enumerate(result['solver_reports'][f]['searches']):
+                    search.update(post_Ma_residual=float(ma[j,a]),post_Jaref_residual=float(ja[j,a]))
     return results
 
 
@@ -1630,25 +1734,35 @@ def _wp5_read_lanes(indices,record,start,model,limits,metadata,tick,target,reque
 def wp5_reader_group(*,live=False):
     """One bounded group per audit. Spawn avoids forking a live JAX process."""
     import multiprocessing as mp,os
-    from concurrent.futures import ProcessPoolExecutor
+    from concurrent.futures import ProcessPoolExecutor,ThreadPoolExecutor
     from .lf1_r4_candidate import wp5_contract
     need(type(live) is bool and _wp5_workers.get() is None,'WP5 nested reader group')
     contract=wp5_contract()
     cap=contract['reader_workers']
+    need(contract['evidence_writers']==contract['max_pending_packets']==1,'WP5 writer bound')
     ctx=mp.get_context('spawn')
     need(os.environ.get('OPENBLAS_NUM_THREADS')=='1' and os.environ.get('OMP_NUM_THREADS')=='1',
          'WP5 CPU reader thread limits')
     buffer=ctx.RawArray('B',contract['shared_reader_bytes'])
-    with ProcessPoolExecutor(max_workers=cap,mp_context=ctx,initializer=_wp5_attach,initargs=(buffer,)) as pool:
-        token=_wp5_workers.set((pool,memoryview(buffer).cast('B'),cap))
+    with ProcessPoolExecutor(max_workers=cap,mp_context=ctx,initializer=_wp5_attach,initargs=(buffer,)) as pool, \
+            ThreadPoolExecutor(max_workers=contract['evidence_writers'],thread_name_prefix='wp5-evidence') as writer:
+        token=_wp5_workers.set((pool,memoryview(buffer).cast('B'),cap,writer))
         # Private to this synchronous audit. No serialized PASS input or
         # reuse by the independent post-transaction reader.
-        ledger=dict(pending=None,edges={},cap=contract['control_batches']) if live else None
+        ledger=dict(pending=None,writing=None,writer=writer,edges={},cap=contract['control_batches']) if live else None
         scope=_wp5_live.set(ledger)
-        try:yield pool
+        try:
+            yield pool
+            need(ledger is None or (ledger['writing'] is None and ledger['pending'] is None),
+                 'WP5 unfinished live edge')
         finally:
             _wp5_live.reset(scope)
             _wp5_workers.reset(token)
+            if ledger is not None and ledger['writing'] is not None:
+                # Failure before reconciliation must still retain the attempted packet.
+                _,sink,_,future=ledger.pop('writing')
+                sink.failed=True
+                future.result()
 
 
 def reconcile_wp2_packet(raw,operations,inputs,limits,metadata,control_index,*,horizon=10,candidate_target=None,full_control=False,wp4_dynamic=None,adaptive=False,wp5_batch=False,decoded_out=None):
@@ -1740,7 +1854,7 @@ def reconcile_wp2_packet(raw,operations,inputs,limits,metadata,control_index,*,h
                   candidate_target,wp4_dynamic['requested'])
             if group is None:reports=_wp5_read_lanes(lanes,*args)
             else:
-                pool,_,workers=group
+                pool,_,workers,_=group
                 width=(len(lanes)+workers-1)//workers
                 jobs=[pool.submit(_wp5_read_lanes,lanes[i:i+width],*args)
                       for i in range(0,len(lanes),width)]
@@ -2487,7 +2601,8 @@ def read_wp5_physical_edge(jax,out,tick,receipts,operations,inputs,limits,metada
         side_receipt=dict(bytes=len(sidecar),sha256=hashlib.sha256(sidecar).hexdigest())
         need(read_packet(out/(name+'.receipt'),side_receipt,4096)==sidecar,
              'WP5 physical receipt identity')
-        return (read_packet if stored else read_wp5_packet)(out/name,receipt,268435456)
+        if stored:return read_packet(out/name,receipt,268435456,verify_only=True)
+        return read_wp5_packet(out/name,receipt,268435456)
     def read(phase):return decode_leaf_packet(np,raw(phase))[1]
     def section(leaves,prefix):return {k[len(prefix):]:v for k,v in leaves.items() if k.startswith(prefix)}
     def same(a,b):return a.dtype==b.dtype and a.shape==b.shape and a.tobytes()==b.tobytes()
@@ -2550,9 +2665,23 @@ def read_wp5_physical_edge(jax,out,tick,receipts,operations,inputs,limits,metada
         raw('physical_packet',stored=True)
         review=dict(accepted_control=True,independent_replay_reused=True)
     else:
-        review=reconcile_wp2_packet(raw('physical_packet'),operations,inputs,limits,metadata,tick,
-            full_control=True,wp4_dynamic=dynamic,adaptive=True,wp5_batch=True,
-            decoded_out=None if preaccept and ledger is None else packet)
+        writing=ledger.get('writing') if ledger is not None else None
+        if writing is None:
+            payload=raw('physical_packet')
+        else:
+            owner,sink,payload,future=writing
+            need(preaccept and key==owner and sink.receipts is receipts,'WP5 pending writer identity')
+        try:
+            review=reconcile_wp2_packet(payload,operations,inputs,limits,metadata,tick,
+                full_control=True,wp4_dynamic=dynamic,adaptive=True,wp5_batch=True,
+                decoded_out=None if preaccept and ledger is None else packet)
+        finally:
+            if writing is not None:
+                ledger['writing']=None
+                receipt=future.result()
+                need(not sink.failed and receipt==receipts['physical_packet_%02d.leaf'%tick],
+                     'WP5 durable packet barrier')
+                raw('physical_packet',stored=True)
     result=dict(physical_review=review,full_Data_transport_verified=False,
                 learning_transport_verified=False,independent_all_Data_arithmetic_verified=False,
                 journal_origin_verified=journal_bound,runtime_authorized=False,scientific_acceptance=False)
@@ -3075,20 +3204,30 @@ def read_wp4_dynamic_packet(out,i,raw,ops,inputs,limits,metadata,*,adaptive=Fals
     with tempfile.TemporaryDirectory(dir=probe_dir) as tmp:
         path=Path(tmp)/'batch.leaf'
         device=path.parent.stat().st_dev
-        start=time.monotonic_ns()
-        stored=encode_wp5_packet(packet,PACKET_CAP)
-        receipt=write_packet(path,stored,PACKET_CAP)
-        need(read_wp5_packet(path,receipt,PACKET_CAP)==packet,'WP5 monitored durable write')
-        written=time.monotonic_ns()
-        reopened=read_wp5_packet(path,receipt,PACKET_CAP)
-        started=time.monotonic_ns()
+        sidecar=path.with_name(path.name+'.receipt')
+        def persist():
+            stored=encode_wp5_packet(packet,PACKET_CAP)
+            receipt=write_packet(path,stored,PACKET_CAP)
+            need(read_wp5_packet(path,receipt,PACKET_CAP,expected=packet) is packet,
+                 'WP5 monitored durable write')
+            side=write_packet(sidecar,canon(receipt),4096)
+            return receipt,side,time.monotonic_ns()
         def reconcile(payload):
             return reconcile_wp2_packet(payload,replay_ops,inputs,limits,metadata,i,
                 full_control=True,wp4_dynamic=witness,adaptive=True,wp5_batch=True)
-        review=reconcile(reopened)
-        finished=time.monotonic_ns()
+        start=time.monotonic_ns()
+        future=_wp5_workers.get()[3].submit(persist)
+        try:
+            review=reconcile(packet)
+            finished=time.monotonic_ns()
+        finally:
+            receipt,side,written=future.result()
+        joined=time.monotonic_ns()
+        need(read_packet(sidecar,side,4096)==canon(receipt),'WP5 monitored durable identity')
+        read_packet(path,receipt,PACKET_CAP,verify_only=True)
+        rebound=time.monotonic_ns()
         for _ in range(wp5_contract()['stored_identity_passes']):
-            read_packet(path,receipt,PACKET_CAP)
+            read_packet(path,receipt,PACKET_CAP,verify_only=True)
         checked=time.monotonic_ns()
         # Reopen and repeat every calculation, without live certificates.
         # The OS page cache and the worker pool may still be warm.
@@ -3099,10 +3238,11 @@ def read_wp4_dynamic_packet(out,i,raw,ops,inputs,limits,metadata,*,adaptive=Fals
         need(result['accepted_control'] and len(result['reports'])==n and
              all(canon(item)==expected for item in result['reports']),
              'WP5 retained parallel/scalar physical replay mismatch')
-    return dict(control=i,lanes=n,packet_bytes=len(packet),elapsed_ns=finished-started,
-                stored_bytes=len(stored),write_readback_ns=written-start,read_ns=started-written,
+    return dict(control=i,lanes=n,packet_bytes=len(packet),elapsed_ns=finished-start,
+                stored_bytes=receipt['bytes'],write_readback_ns=written-start,
+                parallel_ns=joined-start,read_ns=rebound-joined,
                 pack_ns=pack_ns,post_replay_ns=ended-checked,post_scalar_identity=True,
-                recheck_ns=checked-finished,device='%d:%d'%(os.major(device),os.minor(device)),
+                recheck_ns=checked-rebound,device='%d:%d'%(os.major(device),os.minor(device)),
                 retained_sha256=hashlib.sha256(raw).hexdigest(),scalar_identity=True)
 
 
@@ -3667,15 +3807,17 @@ def read_wp2_control(record,row,lane,tick,expected_start,model,limits,metadata,*
                  (dynamic or (type(row) is dict and (row['lane'],row['index'])==(lane,tick))),'WP2 physical reference scope')
             archived_target=None if dynamic else f32_json(np,row['extras']['lf0_target'],(29,))
             joint_bounds=np.asarray([r['joint_range'] for r in model['rows']],np.float32).astype(np.float64)
-        frames=[]
+        # Only spawned readers reconstruct the physical group across lanes.
+        # This partial lane report stays unaccepted until the worker joins it.
+        grouped=wp5_batch_lane and isinstance(_wp5_workers.get(),memoryview) and stage==0
+        frame_schema=None
         def check_physical(p,contact,q,v,t):
-            if model is None:return
+            nonlocal frame_schema
+            if model is None or grouped:return
             if wp5_batch_lane and stage==0:
-                if frames:
-                    need(set(p)==set(frames[0][0]) and set(contact)==set(frames[0][1]),
-                         'WP5 physical frame inventory')
-                frames.append((p,contact,q,v,t))
-                return
+                schema=_wp5_frame_schema(p,contact,q,v,t,end=len(physical_reports)==10)
+                if frame_schema is None:frame_schema=schema
+                need(frame_schema==schema,'WP5 physical frame inventory or dtype')
             physical_reports.append(read_wp2_physical(p,contact,q,v,t,model,limits,metadata['layout']))
         dt=float(np.float32(.002));target=None
         for item in prefix:
@@ -3702,8 +3844,8 @@ def read_wp2_control(record,row,lane,tick,expected_start,model,limits,metadata,*
                 if full_control:
                     need(all(abs(float(np.linalg.norm(x[3:7].astype(np.float64)))-1.)<=limits['reset_quat_error']
                         for x in (qwide,prev['qpos'])),'WP3 wide/carry quaternion norm')
-                if viability:
-                    vwide=arr(p['wide_post_qvel'],(35,),np.float64)
+                if viability:vwide=arr(p['wide_post_qvel'],(35,),np.float64)
+                if viability and not grouped:
                     check=read_one_step_viability(model,requested,ctrl,t['pre_qpos'][7:],t['pre_qvel'][6:],
                         t['qacc'][6:],None,research_carry=research_carry,
                         post=dict(wide_q=qwide[7:],wide_v=vwide[6:],carry_q=prev['qpos'][7:],carry_v=prev['qvel'][6:]))
@@ -3760,17 +3902,6 @@ def read_wp2_control(record,row,lane,tick,expected_start,model,limits,metadata,*
         reports.append(read_wp2_solve(end['solver'],end['mass'],end['trace'],research_cap=research_cap,research_wide=True,adaptive=adaptive,vectorized=wp5_batch_lane))
         need(same(arr(end['trace']['ctrl'],(29,),np.float32),target),'WP2 endpoint target identity')
         check_physical(end['physical'],end['contact'],end['qpos'],end['qvel'],end['trace'])
-        if frames:
-            # Ten substeps plus evaluated endpoint from the same lane.
-            # Keep raw precision. np.stack must never silently promote a bad frame.
-            need(len(frames)==11,'WP5 physical frame inventory')
-            def stack(xs):
-                if type(xs[0]) is dict:
-                    return {k:stack([x[k] for x in xs]) for k in xs[-1]}
-                need(all(isinstance(x,np.ndarray) and x.dtype==xs[0].dtype for x in xs),
-                     'WP5 physical frame dtype')
-                return np.stack(xs)
-            physical_reports=read_wp2_physical(*(stack(xs) for xs in zip(*frames)),model,limits,metadata['layout'])
         valid=all(x['measurement_valid'] for x in reports)
         agreement=all(x['decision_agreement'] for x in reports)
         comparison=all(x.get('frozen_gradient_comparison',False) for x in reports)
@@ -3828,13 +3959,14 @@ def wp5_replay_projection(probes,contract,device):
          contract['post_update_physical_passes'])==(1,3,1),'WP5 probe scope')
     for row in probes:
         need(all(type(row[k]) is int and row[k]>0 for k in
-             ('elapsed_ns','read_ns','write_readback_ns','recheck_ns','pack_ns','post_replay_ns','stored_bytes','packet_bytes'))
+             ('elapsed_ns','parallel_ns','read_ns','write_readback_ns','recheck_ns','pack_ns','post_replay_ns','stored_bytes','packet_bytes'))
+             and row['parallel_ns']>=max(row['elapsed_ns'],row['write_readback_ns'])
              and row['post_scalar_identity'] is True
              and row['stored_bytes']<=row['packet_bytes']<=contract['packet_cap']
              and re.fullmatch(r'[0-9]+:[0-9]+',row['device']),'WP5 probe bytes and timing')
     batches=contract['control_batches']
-    replay=max(r['elapsed_ns']+r['read_ns'] for r in probes)*batches
-    storage=max(r['pack_ns']+r['write_readback_ns']+r['recheck_ns'] for r in probes)*batches
+    replay=max(r['parallel_ns']+r['read_ns'] for r in probes)*batches
+    storage=max(r['pack_ns']+r['recheck_ns'] for r in probes)*batches
     pre=replay*contract['pre_update_physical_passes']+storage
     post=max(r['post_replay_ns'] for r in probes)*batches
     total=pre+post*contract['post_update_physical_passes']
@@ -3989,7 +4121,7 @@ def read_wp4_cpu_admission(root,out,source,tree,argv,reports,*,wp5=False):
                  and 0<row['elapsed_ns']<=contract['cpu_child_seconds']*10**9
                  and 0<row['packet_bytes']<=a['wp5']['physical_packet_bound'],'WP5 replay probe')
         projection=wp5_replay_projection(probes,contract,storage['device'])
-        need(sum(r[k] for r in probes for k in ('elapsed_ns','write_readback_ns','read_ns','recheck_ns','pack_ns','post_replay_ns'))
+        need(sum(r[k] for r in probes for k in ('parallel_ns','read_ns','recheck_ns','pack_ns','post_replay_ns'))
              <=monitor['abstract']['last_elapsed']*10**9,'WP5 probe exceeds monitored stage')
         trace=a['wp5']
         need(trace['fresh_reset_sizes']==[1,32,64] and

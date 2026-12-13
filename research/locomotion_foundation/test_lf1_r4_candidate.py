@@ -132,6 +132,13 @@ class R4CandidateTest(unittest.TestCase):
             physical_reports=[dict(contact_measurement_valid=True,range_error_max=0.,force_error_max=0.,
                 strict_contact_screen=True,range_excess_max=dict(ctrl=0.))]*11,
             solver_reports=[dict(measurement_valid=True,attempts=1,positive_trials=1,boundary_residual_max=dict(force=0.))]*11)
+        from .lf1_r4_solver_exit_witness import decode_wp2_packet
+        dense=leaf_packet(jax,np,packet,268435456)
+        view=decode_wp2_packet(dense,batch=True,wp5_batch=True)['endpoint']['solver']['exit']['tolerance']
+        self.assertFalse(view.flags.writeable)
+        self.assertTrue(np.shares_memory(view,np.frombuffer(dense,np.uint8)))
+        with self.assertRaisesRegex(ValueError,'leaf digest'):
+            decode_wp2_packet(dense[:-1]+bytes([dense[-1]^1]),batch=True,wp5_batch=True)
         def check(value,operation=ops):
             return reconcile_wp2_packet(leaf_packet(jax,np,value,268435456),operation,inputs,limits,{},0,
                 full_control=True,wp4_dynamic=dynamic,adaptive=True,wp5_batch=True)
@@ -222,10 +229,15 @@ class R4CandidateTest(unittest.TestCase):
         post=dict(wide_q=qq,wide_v=vv,carry_q=qq.astype(np.float32),carry_v=vv.astype(np.float32))
         br=read_one_step_viability(m,req,target,qs,vs,acc,bg,research_carry='M1',research_batch=True,post=post)
         self.assertTrue(br['conditional_step_accepted'])
+        def replay():
+            return read_one_step_viability(m,req,target,qs,vs,acc,None,
+                research_carry='M1',research_batch=True,post=post)
+        self.assertEqual(replay(),br)
         bad=copy.deepcopy(bg);bad['lane_feasible'][0]=False
         with self.assertRaises(ValueError):
             read_one_step_viability(m,req,target,qs,vs,acc,bad,research_carry='M1',research_batch=True)
         post['wide_v'][1,0]+=.001
+        self.assertEqual([r['conditional_step_accepted'] for r in replay()['rows']],[True,False])
         self.assertFalse(read_one_step_viability(m,req,target,qs,vs,acc,bg,
                          research_carry='M1',research_batch=True,post=post)['conditional_step_accepted'])
         # Full-control fixed-target gate: ten independent successor checks

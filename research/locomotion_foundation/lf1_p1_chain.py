@@ -19,7 +19,7 @@ def directory(path):
     need(p.is_dir() and not p.is_symlink(),'evidence directory')
     return p
 
-def read_packet(path,receipt,cap):
+def read_packet(path,receipt,cap,*,verify_only=False):
     """Bound read, regular file, exact bytes and digest; no implicit trust."""
     need(type(receipt) is dict and set(receipt)=={'bytes','sha256'}
          and type(receipt['bytes']) is int and 0<receipt['bytes']<=cap
@@ -29,10 +29,20 @@ def read_packet(path,receipt,cap):
     with os.fdopen(fd,'rb') as f:
         before=os.fstat(f.fileno())
         need(stat.S_ISREG(before.st_mode) and before.st_size==receipt['bytes'],'artifact size/type')
-        raw=f.read(receipt['bytes']+1)
+        if verify_only:
+            h=hashlib.sha256()
+            left=receipt['bytes']
+            while left:
+                block=f.read(min(left,1<<20))
+                need(block,'artifact truncated')
+                h.update(block)
+                left-=len(block)
+            need(not f.read(1) and h.hexdigest()==receipt['sha256'],'artifact digest')
+        else:raw=f.read(receipt['bytes']+1)
         after=os.fstat(f.fileno())
         need((before.st_dev,before.st_ino,before.st_size,before.st_mtime_ns,before.st_ctime_ns)==
              (after.st_dev,after.st_ino,after.st_size,after.st_mtime_ns,after.st_ctime_ns),'artifact changed')
+    if verify_only:return
     need(len(raw)==receipt['bytes'] and sha(raw)==receipt['sha256'],'artifact digest')
     return raw
 
@@ -60,7 +70,7 @@ def encode_wp5_packet(raw,cap):
     from .fullstate import LEAF_MAGIC
     import struct
     magic=WP5_COMPACT_MAGIC
-    body=raw
+    blocks=(raw,)
     if raw.startswith(LEAF_MAGIC) and len(raw)>=65536:
         # The canonical header stays verbatim, including names, shapes,
         # typed failure bits and every digest. Only payload spans may alias.
@@ -81,7 +91,7 @@ def encode_wp5_packet(raw,cap):
                     part=view[end:end+size]
                     end+=size
                     ref=seen.setdefault((size,row['sha256']),i)
-                    if ref!=i and part.tobytes()==spans[ref].tobytes():
+                    if ref!=i and raw.startswith(spans[ref],end-size):
                         saved+=size
                         spans.append(None)
                     else:
@@ -91,49 +101,93 @@ def encode_wp5_packet(raw,cap):
                 need(end==len(raw),'WP5 logical span coverage')
                 if saved>len(table):
                     magic=WP5_DISTINCT_MAGIC
-                    body=b''.join([table]+[x for x in spans if x is not None])
-    encoded=magic+len(raw).to_bytes(8,'big')+hashlib.sha256(raw).digest()+zlib.compress(body,level=1)
+                    blocks=[table]+[x for x in spans if x is not None]
+    compressor=zlib.compressobj(1)
+    chunks=[magic,len(raw).to_bytes(8,'big'),hashlib.sha256(raw).digest()]
+    chunks.extend(compressor.compress(block) for block in blocks)
+    chunks.append(compressor.flush())
+    encoded=b''.join(chunks)
     return encoded if len(encoded)<len(raw) else raw
 
-def read_wp5_packet(path,receipt,cap):
+def read_wp5_packet(path,receipt,cap,*,expected=None):
     """Verify stored bytes, then bounded logical bytes. No legacy format change."""
     import zlib
     need(type(cap) is int and 0<cap<=PACKET_CAP,'WP5 read cap')
+    need(expected is None or type(expected) is bytes and 0<len(expected)<=cap,'WP5 readback input')
+    # Encoded packets must shrink. A same-size write therefore used raw storage.
+    if expected is not None and type(receipt) is dict and receipt.get('bytes')==len(expected):
+        read_packet(path,receipt,cap,verify_only=True)
+        need(not expected.startswith((WP5_COMPACT_MAGIC,WP5_DISTINCT_MAGIC)) and
+             sha(expected)==receipt['sha256'],'WP5 raw readback identity')
+        return expected
     raw=read_packet(path,receipt,cap)
-    if not raw.startswith((WP5_COMPACT_MAGIC,WP5_DISTINCT_MAGIC)):return raw
+    if not raw.startswith((WP5_COMPACT_MAGIC,WP5_DISTINCT_MAGIC)):
+        need(expected is None,'WP5 raw readback size')
+        return raw
     offset=len(WP5_COMPACT_MAGIC)
     need(len(raw)>offset+40,'WP5 compact header')
     size=int.from_bytes(raw[offset:offset+8],'big')
     want=raw[offset+8:offset+40]
     need(len(raw)<size<=cap,'WP5 compact logical cap')
+    # Read back into the immutable snapshot by comparison, without a
+    # second expanded packet. Cold readers reconstruct from stored bytes alone.
+    import struct
+    need(expected is None or len(expected)==size,'WP5 readback size')
     d=zlib.decompressobj()
-    try:logical=d.decompress(raw[offset+40:],size+1)
-    except zlib.error as exc:raise ValueError('WP5 compact stream') from exc
-    need(len(logical)<=size and d.eof and not d.unused_data and not d.unconsumed_tail,
-         'WP5 compact stream bound')
-    if raw.startswith(WP5_DISTINCT_MAGIC):
-        import struct
-        count=int.from_bytes(logical[:4],'big')
-        cursor=4+8*count
-        need(0<count<=WP5_MAX_SPANS and cursor<=len(logical)<size,'WP5 span directory')
-        data=memoryview(logical)
-        parts=[];total=0
-        for i in range(count):
-            length,ref=struct.unpack_from('>II',data,4+8*i)
-            total+=length
-            need(ref<=i and total<=size,'WP5 span reference')
-            if ref==i:
-                need(cursor+length<=len(data),'WP5 span payload')
-                part=data[cursor:cursor+length]
-                cursor+=length
+    source=memoryview(raw)[offset+40:]
+    pos=0
+    def take(n):
+        nonlocal pos
+        if not n:return b''
+        result=[]
+        while n:
+            if d.unconsumed_tail:chunk=d.unconsumed_tail
             else:
-                part=parts[ref]
-                need(len(part)==length,'WP5 span length')
-            parts.append(part)
-        need(cursor==len(data) and total==size,'WP5 span coverage')
-        logical=b''.join(parts)
-    need(len(logical)==size and hashlib.sha256(logical).digest()==want,'WP5 compact logical identity')
+                chunk=source[pos:pos+65536]
+                pos+=len(chunk)
+            try:part=d.decompress(chunk,min(n,1<<20))
+            except zlib.error as exc:raise ValueError('WP5 compact stream') from exc
+            need(not d.unused_data and (part or chunk),'WP5 compact stream bound')
+            result.append(part)
+            n-=len(part)
+        return b''.join(result)
+    distinct=raw.startswith(WP5_DISTINCT_MAGIC)
+    if distinct:
+        count=int.from_bytes(take(4),'big')
+        need(0<count<=WP5_MAX_SPANS and 4+8*count<size,'WP5 span directory')
+        spans=struct.iter_unpack('>II',take(8*count))
+    else:spans=((size,0),)
+    parts=[];total=0;unique=0
+    for i,(length,ref) in enumerate(spans):
+        need(ref<=i and total+length<=size,'WP5 span reference')
+        if ref==i:
+            unique+=length
+            if expected is None:part=take(length)
+            else:
+                for j in range(0,length,1<<20):
+                    width=min(1<<20,length-j)
+                    need(expected.startswith(take(width),total+j),'WP5 streaming readback')
+                part=(total,length)
+        else:
+            part=parts[ref]
+            if expected is None:need(len(part)==length,'WP5 span length')
+            else:
+                start,width=part
+                need(width==length,'WP5 span length')
+                need(expected.startswith(memoryview(expected)[start:start+width],total),
+                     'WP5 span readback')
+        parts.append(part)
+        total+=length
+    need(total==size and (not distinct or unique+4+8*count<size),'WP5 span coverage')
+    # Consume the checksum even if the last output ended exactly at a chunk boundary.
+    try:
+        need(not d.decompress(d.unconsumed_tail,1) and not d.decompress(source[pos:],1)
+             and d.eof and not d.unused_data and not d.unconsumed_tail,'WP5 compact stream bound')
+    except zlib.error as exc:raise ValueError('WP5 compact stream') from exc
+    logical=b''.join(parts) if expected is None else expected
+    need(hashlib.sha256(logical).digest()==want,'WP5 compact logical identity')
     return logical
+
 
 def write_state(path,jax,np,state,rollout):
     raw=leaf_packet(jax,np,state,CAP)

@@ -2273,3 +2273,10 @@ Consolidated WP5 live physical evidence review, ordered shared-buffer CPU replay
 
 IARL v2.4.5 active. Parent a0f23f645f43cafc848b66bb439c61e1b0c2f069. Engineering GO, throughput HOLD. No lab release, native grant, seal or retry. ZERO FIT, ZERO PPO SGD, LF1 production NO_GO.
 Updated lf1_r4_solver_exit_witness.py, lf1_p1_chain.py and the two existing test modules. Preserved raw and LF1WP5Z1 reads. LF1WP5D1 shares only identical payload bytes while preserving the original header, logical digest, type, path, shape and lane order. No new source file, producer physics, tolerance, reward, stochastic action, optimizer or authority change.
+
+### WP5 multi-lane replay and streaming evidence — 2026-12-13 ICT
+
+IARL v2.4.5 active. Parent 6081578c43539c54087a810e586dfe1e190ae5ea. Engineering GO. Throughput HOLD. No lab release, native, seal or grant. ZERO FIT, ZERO PPO SGD, LF1 production NO_GO.
+Updated lf1_p1_chain.py read_packet, encode_wp5_packet and read_wp5_packet for incremental compression, verified 1 MiB readback blocks, digest-only stored checks and exact D1 aliases. Raw, Z1 and D1 cold readers remain available. In lf1_p1_transaction.py WP5EvidenceCapture._persist separates exclusive durable I/O from the caller so both consumers share an immutable snapshot. lf1_r4_candidate.py wp5_contract binds one writer and one outstanding packet. Existing 8 CPU readers, 256 MiB shared buffer and resource ceilings remain unchanged. Rebuild any future CPU proposal from the reviewed source.
+
+In lf1_r4_solver_exit_witness.py the private packet view lets the pinned LF0 decoder validate its original JSON and leaf hashes without copying each dense payload. The shared residual and frame schema helpers keep the multi-lane reader aligned with scalar checks. wp5_reader_group and read_wp5_physical_edge drain the writer before accepting. read_wp4_dynamic_packet and wp5_replay_projection measure the join directly. Extended test_lf1_p1_transaction.py and test_lf1_r4_candidate.py. No new Python files, changes to frozen thresholds, solver producer, reward, action, RNG, optimizer, historical readers or grants.

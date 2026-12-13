@@ -177,7 +177,7 @@ def _candidate_rollout(jax,jp,np,optax,stats,losses,network,state,audited,
     else:
         from .lf1_r4_solver_exit_witness import _wp5_live
         ledger=_wp5_live.get()
-        need(ledger is not None and ledger['pending'] is None and
+        need(ledger is not None and ledger['pending'] is None and ledger['writing'] is None and
              len(ledger['edges'])==ROWS//wp5.size and
              all(n==1 for _,n in ledger['edges'].values()),'WP5 captured live replay inventory')
         report=read_pre_sgd(np,path,manifest_receipt,model,limits,research_projection=True,wp5=wp5)
@@ -1502,8 +1502,23 @@ class WP5EvidenceCapture:
                  'WP5 held evidence event')
             name='%s_%02d.leaf'%(phase,tick)
             need(name not in self.receipts,'WP5 duplicate evidence event')
-            from .lf1_p1_chain import encode_wp5_packet,read_wp5_packet
+            from .lf1_r4_solver_exit_witness import _wp5_live
+            ledger=_wp5_live.get()
+            need(ledger is None or ledger.get('writing') is None,'WP5 durable write still pending')
             raw=pack(self.jax,self.np,value,self.cap)
+            if phase=='physical_packet' and ledger is not None and 'writer' in ledger:
+                need(ledger['pending'] is None,'WP5 prior edge not finalized')
+                future=ledger['writer'].submit(self._persist,name,raw)
+                ledger['writing']=((self.out.resolve(),tick),self,raw,future)
+            else:self._persist(name,raw)
+        except BaseException:
+            self.failed=True
+            raise
+
+    def _persist(self,name,raw):
+        """One immutable input, exclusive write, checked readback and durable sidecar."""
+        from .lf1_p1_chain import encode_wp5_packet,read_wp5_packet
+        try:
             stored=encode_wp5_packet(raw,self.cap) if self.compact else raw
             receipt=dict(bytes=len(stored),sha256=sha(stored))
             meta=canonical(receipt)
@@ -1515,14 +1530,15 @@ class WP5EvidenceCapture:
                  'WP5 evidence payload cap/reserve')
             actual=write_packet(self.out/name,stored,self.cap)
             need(actual==receipt,'WP5 evidence write identity')
-            need(read_wp5_packet(self.out/name,receipt,self.cap)==raw,'WP5 evidence durable readback')
+            need(read_wp5_packet(self.out/name,receipt,self.cap,expected=raw) is raw,'WP5 evidence durable readback')
             write_packet(self.out/(name+'.receipt'),meta,4096)
-            self.used+=total;self.receipts[name]=receipt
-            self.logical_bytes+=len(raw);self.stored_bytes+=len(stored)
             # Check the real filesystem reserve after the durable write;
             # serialized accounting is not a bound on block allocation.
             v=os.statvfs(self.out)
             need(v.f_bavail*v.f_frsize>=self.reserve,'WP5 filesystem reserve after write')
+            self.used+=total;self.receipts[name]=receipt
+            self.logical_bytes+=len(raw);self.stored_bytes+=len(stored)
+            return receipt
         except BaseException:
             self.failed=True
             raise
