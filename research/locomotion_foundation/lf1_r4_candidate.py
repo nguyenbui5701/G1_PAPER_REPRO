@@ -483,13 +483,16 @@ def _wp2_input_valid(jax,jp,mass,jac,aref,fs,d,fl,bilateral,friction,a,g,p,*,res
     return valid&jp.all(d>=0)&jp.all(fl>=0)&jp.all(~(fl>0)|(friction&bilateral&(d>0)))&jp.all(mass==mass.T)
 
 
-def wp2_search(jax,jp,mass,jac,aref,fs,d,fl,bilateral,friction,a,g,p,*,research_wide=False,adaptive=False):
+def wp2_search(jax,jp,mass,jac,aref,fs,d,fl,bilateral,friction,a,g,p,*,research_wide=False,adaptive=False,search_rule=None):
     """Bounded frozen-input search; status 1 accepted, 2 no descent,
     3 exhausted/no representable step, 4 invalid. All six trials are bounded.
     Explicit wide mode is offline only; default FP32 transport is unchanged.
     The separate NumPy reader/reference must not call this arithmetic.
     """
     need(type(adaptive) is bool and (not adaptive or research_wide),'WP4 adaptive search scope')
+    need(search_rule is None or (type(search_rule) is str and
+         search_rule=='CONSTRAINT_PIECEWISE_QUADRATIC_V1' and research_wide and not adaptive),
+         'WP5 R5 held search scope')
     valid=_wp2_input_valid(jax,jp,mass,jac,aref,fs,d,fl,bilateral,friction,a,g,p,research_wide=research_wide)
     m,j,r,f,k,l,z,grad,direction=(x.astype(jp.float64) for x in (mass,jac,aref,fs,d,fl,a,g,p))
     need(z.dtype==jp.float64,'WP2 FP64 delta unavailable')
@@ -500,6 +503,29 @@ def wp2_search(jax,jp,mass,jac,aref,fs,d,fl,bilateral,friction,a,g,p,*,research_
     valid=valid&jp.all(jp.isfinite(base))&jp.all(jp.isfinite(smooth))
     direction_slope=grad@direction
     valid=valid&jp.isfinite(direction_slope)
+    if search_rule is not None:
+        # Exact convex piecewise-quadratic restriction to [0,1].
+        # These are derivative breakpoints, not accepted objective trials.
+        v=j@direction
+        denom=jp.where(v!=0,v,1.)
+        c1=jp.where(v!=0,jp.where(friction,(-threshold-base)/denom,
+                    jp.where(~bilateral,-base/denom,1.)),1.)
+        c2=jp.where(friction&(v!=0),(threshold-base)/denom,1.)
+        knots=jp.sort(jp.concatenate((jp.array([0.,1.],dtype=jp.float64),
+                     jp.clip(c1,0.,1.),jp.clip(c2,0.,1.))))
+        y=base[None,:]+knots[:,None]*v[None,:]
+        force=jp.where(friction,jp.clip(k*y,-l,l),
+                       k*jp.where(bilateral,y,jp.minimum(y,0.)))
+        curvature=direction@(m@direction)
+        der=direction@smooth+knots*curvature+force@v
+        idx=jp.clip(jp.sum(der<0,dtype=jp.int32),1,knots.shape[0]-1)
+        lo,hi=knots[idx-1],knots[idx]
+        dl,dh=der[idx-1],der[idx]
+        alpha0=lo-dl*(hi-lo)/jp.where(dh>dl,dh-dl,1.)
+        alpha0=jp.where(der[-1]<=0,1.,jp.clip(alpha0,lo,hi))
+        step_valid=(jp.all(jp.isfinite(der))&jp.isfinite(alpha0)&
+                    (curvature>0)&(der[0]<0)&(alpha0>0)&(alpha0<=1))
+        valid=valid&((direction_slope>=0)|step_valid)
     status=jp.where(~valid,4,jp.where(direction_slope<0,0,2)).astype(jp.int32)
     # Fixed six slots, valid prefix; count includes only evaluated positive trials.
     initial=(jp.asarray(0,jp.int32),status,a,jp.zeros((6,3),jp.float64),jp.zeros((6,),jp.bool_),jp.zeros((6,35),a.dtype))
@@ -507,6 +533,8 @@ def wp2_search(jax,jp,mass,jac,aref,fs,d,fl,bilateral,friction,a,g,p,*,research_
     def body(state):
         i,_,selected,trace,representable,trials=state
         alpha=jp.asarray((1.,.5,.25,.125,.0625,.03125),dtype=a.dtype)[i]
+        if search_rule is not None:
+            alpha=alpha*alpha0
         if adaptive:
             # Keep the first five trials; change only the final half-step
             # when the rejected point predicts Armijo failure.
