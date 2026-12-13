@@ -2972,7 +2972,8 @@ def bind_wp2_model(api, root, inputs, r3_raw, *, research_cap=3,adaptive=False,s
         capture('reset_packet',index,packet)
         review=read_wp5_reset_packet(capture.out,index,capture.receipts,plan_sha256,inputs,
                                       limits,evidence['setup'],search_rule=search_rule)
-        need(review['accepted_reset'] is True,'WP5 independent reset STOP')
+        need(review['accepted_reset'] is True,'WP5 independent reset STOP '+capture.out.name+
+             ' reset='+str(index)+' stage='+str(review['stage']))
         evaluated=views['evaluated']
         need(evaluated is not None,'WP5 evaluated reset Data')
         capture('reset_post',index,evaluated)
@@ -3330,6 +3331,16 @@ def bind_wp2_model(api, root, inputs, r3_raw, *, research_cap=3,adaptive=False,s
                     plan_sha256=plan_sha256,index=next_reset,limits=limits,reset_key=reset_key)
                 next_reset+=1;reset_pending=False
                 return data
+            def initial_accept(lanes):
+                nonlocal verified_resets
+                need(next_tick==0 and verified_resets==0 and next_reset==1 and not pending and not reset_pending,
+                     'WP5 initial acceptance order')
+                lineage=read_wp5_reset_lineage(jax,np,wp5_capture.out,wp5_capture.receipts,0,
+                    plan_sha256,inputs,limits,evidence['setup'],initial_only=True,search_rule=search_rule)
+                need(lineage['reset_key_Data_lineage_verified'] is True and
+                     lineage['reset_count']==lanes and lineage['reset_batches']==next_reset,
+                     'WP5 initial reset lineage STOP '+wp5_capture.out.name)
+                verified_resets=next_reset
             def batch_control(initial,requested,applied,*,dynamic):
                 nonlocal pending,verified_resets
                 if getattr(model,'nq',None)==36:
@@ -3350,13 +3361,8 @@ def bind_wp2_model(api, root, inputs, r3_raw, *, research_cap=3,adaptive=False,s
                          proposal={k:v for k,v in dynamic['proposal'].items() if isinstance(v,np.ndarray)})
                 need(read_wp5_packet(wp5_capture.out/name,wp5_capture.receipts[name],wp5_capture.cap)==
                      leaf_packet(jax,np,pre,wp5_capture.cap),'WP5 persisted input before dispatch')
-                if next_tick==0:
-                    lineage=read_wp5_reset_lineage(jax,np,wp5_capture.out,wp5_capture.receipts,0,
-                        plan_sha256,inputs,limits,evidence['setup'],initial_only=True,search_rule=search_rule)
-                    need(lineage['reset_key_Data_lineage_verified'] is True and
-                         lineage['reset_count']==initial.ctrl.shape[0] and lineage['reset_batches']==next_reset,
-                         'WP5 initial reset lineage before control')
-                    verified_resets=next_reset
+                if next_tick==0 and verified_resets==0:
+                    initial_accept(initial.ctrl.shape[0])
                 need(verified_resets==next_reset,'WP5 unaccepted intervening reset')
                 journal=wp5_capture.operation_journal(next_tick,plan_sha256,initial.ctrl.shape[0])
                 pending=True
@@ -3389,7 +3395,7 @@ def bind_wp2_model(api, root, inputs, r3_raw, *, research_cap=3,adaptive=False,s
                 else:raise ValueError('WP5 independent lifecycle provider STOP')
                 return review
             return dict(control=batch_control,physical_accept=accept,physical_finalize=finalize,
-                        reset=reset,contact=contact_sample,runtime_authorized=False)
+                        reset=reset,initial_accept=initial_accept,contact=contact_sample,runtime_authorized=False)
         if getattr(model,'nq',None)==36:
             r,c,slot,seal,auth,_,_=wp4_live_worker()
             need(auth.get('scope')==WP4_SCOPE,'WP4 retained authority prohibits dynamic provider')
