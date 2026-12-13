@@ -1692,6 +1692,7 @@ class WP5Rollout:
         self.inputs,self.metadata,self.limits=inputs,metadata,limits
         self.size=WP5_SHARD
         self.parts=[]
+        self.initial_acceptors=[]
         self.current=None
         self.phase='fresh'
         need(len({x.out.parent for x in captures})==len({x.reserve for x in captures})==
@@ -1713,6 +1714,7 @@ class WP5Rollout:
                 canonical_control=provider['control'],physical_accept=provider['physical_accept'],
                 physical_finalize=provider['physical_finalize'])
             self.parts.append((sink,init,step))
+            if self.search_rule is not None:self.initial_acceptors.append(provider['initial_accept'])
 
     def _join(self,rows,axis):
         return self.jax.tree_util.tree_map(lambda *xs:self.np.concatenate(xs,axis=axis),*rows)
@@ -1735,16 +1737,10 @@ class WP5Rollout:
                 self.current=(i,-1)
                 self.check_deadline()
                 initial.append(self.jax.device_get(init(key,evidence=sink)))
+                if self.search_rule is not None:self.initial_acceptors[i](self.size)
             carry=self._join(initial,0)
             self.check_resources()
             if self.search_rule is not None:
-                from .lf1_r4_solver_exit_witness import read_wp5_reset_lineage
-                for i,(sink,_,_) in enumerate(self.parts):
-                    self.current=(i,-1);self.check_deadline()
-                    review=read_wp5_reset_lineage(self.jax,self.np,sink.out,sink.receipts,0,
-                        self.plan,self.inputs,self.limits,self.metadata,initial_only=True,search_rule=self.search_rule)
-                    need(review['reset_key_Data_lineage_verified'] is True and review['reset_count']==self.size
-                         and review['reset_batches']==1,'WP5 R5 initial reset gate STOP')
                 print('WP5_R5_INITIAL_RESET_GATE_PASS lanes='+str(len(self.parts)*self.size),flush=True)
         except BaseException as exc:
             self.stop(exc)
