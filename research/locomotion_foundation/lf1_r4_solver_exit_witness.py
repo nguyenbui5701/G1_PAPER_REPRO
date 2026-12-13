@@ -4646,6 +4646,10 @@ def read_wp5_exit(slot,auth,monitor,accounting):
     need(monitor['resources']['sample_limits_verified'] is True,'WP5 final sampled GPU resource gate')
     log=t._stop_log_bytes(slot/'monitor'/'worker.log')
     need(sha(log)==monitor['warnings']['log_sha256'],'WP5 final monitored log identity')
+    if auth.get('search_rule') is not None:
+        need(auth['search_rule']==WP5_R5_SEARCH_RULE and
+             log.decode().splitlines().count('WP5_R5_INITIAL_RESET_GATE_PASS lanes='+str(plan['lanes']))==1,
+             'WP5 R5 final initial reset gate identity')
     prefix='WP5_COLD_REVIEW_RECEIPT '
     markers=[x[len(prefix):].encode() for x in log.decode().splitlines() if x.startswith(prefix)]
     need(len(markers)==1,'WP5 final unique monitored cold review receipt')
