@@ -475,12 +475,13 @@ def _wp2_input_valid(jax,jp,mass,jac,aref,fs,d,fl,bilateral,friction,a,g,p,*,res
     return valid&jp.all(d>=0)&jp.all(fl>=0)&jp.all(~(fl>0)|(friction&bilateral&(d>0)))&jp.all(mass==mass.T)
 
 
-def wp2_search(jax,jp,mass,jac,aref,fs,d,fl,bilateral,friction,a,g,p,*,research_wide=False):
+def wp2_search(jax,jp,mass,jac,aref,fs,d,fl,bilateral,friction,a,g,p,*,research_wide=False,adaptive=False):
     """Bounded frozen-input search; status 1 accepted, 2 no descent,
     3 exhausted/no representable step, 4 invalid. All six trials are bounded.
     Explicit wide mode is offline only; default FP32 transport is unchanged.
     The separate NumPy reader/reference must not call this arithmetic.
     """
+    need(type(adaptive) is bool and (not adaptive or research_wide),'WP4 adaptive search scope')
     valid=_wp2_input_valid(jax,jp,mass,jac,aref,fs,d,fl,bilateral,friction,a,g,p,research_wide=research_wide)
     m,j,r,f,k,l,z,grad,direction=(x.astype(jp.float64) for x in (mass,jac,aref,fs,d,fl,a,g,p))
     need(z.dtype==jp.float64,'WP2 FP64 delta unavailable')
@@ -498,6 +499,17 @@ def wp2_search(jax,jp,mass,jac,aref,fs,d,fl,bilateral,friction,a,g,p,*,research_
     def body(state):
         i,_,selected,trace,representable,trials=state
         alpha=jp.asarray((1.,.5,.25,.125,.0625,.03125),dtype=a.dtype)[i]
+        if adaptive:
+            # Keep the first five trials; change only the final half-step
+            # when the rejected point predicts Armijo failure.
+            previous_change,previous_slope=trace[4,1],trace[4,2]
+            denom=2.*(previous_change-previous_slope)
+            valid_fit=(previous_slope<0)&(denom>0)&jp.isfinite(denom)
+            estimate=(-previous_slope*.0625)/jp.where(valid_fit,denom,1.)
+            grid=jp.asarray((.03125,.015625,.0078125,.00390625,.001953125,.0009765625),dtype=a.dtype)
+            selected_alpha=jp.max(jp.where(grid<=estimate,grid,grid[-1]))
+            fallback=valid_fit&((previous_change+previous_slope)>2e-4*previous_slope)
+            alpha=jp.where((i==5)&fallback,selected_alpha,alpha)
         trial=a+alpha*p
         delta=trial.astype(jp.float64)-z
         dx=j@delta;y=base+dx
@@ -642,7 +654,7 @@ def project_wp2_solver(raw, *, research_cap=3, research_wide=False):
     return out
 
 
-def bind_wp2_forward(solver,forward,adapter_raw,solver_raw,forward_raw,jax,jp,original_adapter,*,research_wide=False,research_cap=3):
+def bind_wp2_forward(solver,forward,adapter_raw,solver_raw,forward_raw,jax,jp,original_adapter,*,research_wide=False,research_cap=3,adaptive=False):
     """Private held forward factory; no import of MJX, global patch or dispatch.
     Consumer must independently bind model provenance, resources and authority.
     Scoped x64 must surround trace and execution; unsupported dtype fails closed.
@@ -660,6 +672,7 @@ def bind_wp2_forward(solver,forward,adapter_raw,solver_raw,forward_raw,jax,jp,or
     need(type(research_wide) is bool,'WP2 forward research precision mode')
     need(type(research_cap) is int and (research_cap==3 or (research_wide and research_cap==12)),
          'WP2 forward research budget')
+    need(type(adaptive) is bool and (not adaptive or (research_wide and research_cap==12)),'WP4 adaptive forward scope')
     dtype=jp.float64 if research_wide else jp.float32
     def context_valid(ctx):
         valid=jp.asarray(True)
@@ -679,7 +692,7 @@ def bind_wp2_forward(solver,forward,adapter_raw,solver_raw,forward_raw,jax,jp,or
                 &jp.isfinite(m.opt.tolerance)&(m.opt.tolerance>0)
                 &jp.isfinite(m.stat.meaninertia)&(m.stat.meaninertia>0))
     def search(m,d,ctx):
-        return wp2_search(jax,jp,*args(m,d,ctx),research_wide=research_wide)
+        return wp2_search(jax,jp,*args(m,d,ctx),research_wide=research_wide,adaptive=adaptive)
     scope=dict(vars(solver),need=need,wp2_linesearch=search,wp2_context_valid=context_valid,
                wp2_initial_valid=initial_valid)
     exec(compile(project_wp2_solver(solver_raw,research_cap=research_cap,research_wide=research_wide),'<WP2 held solver>','exec'),scope)
@@ -1562,7 +1575,7 @@ def wp4_collect_policy(jax,jp,np,network,networks,state,collect,limits,*,evidenc
                 sampling_review_pending=True,optimizer_updates=0,committed=False,runtime_authorized=False)
 
 
-def wp4_pre_sgd(jax,jp,np,network,losses,state,data,key,limits,*,sampling,evidence_out,collection_out,collection_receipt,initial_raw,inputs,physical_out,plan_sha256,physical_metadata,activity=None):
+def wp4_pre_sgd(jax,jp,np,network,losses,state,data,key,limits,*,sampling,evidence_out,collection_out,collection_receipt,initial_raw,inputs,physical_out,plan_sha256,physical_metadata,activity=None,adaptive=False):
     """Held two-control learning probe, not a production gradient certificate.
 
     Reuse pinned loss and GAE. No optimizer call; the independent reader
@@ -1596,7 +1609,7 @@ def wp4_pre_sgd(jax,jp,np,network,losses,state,data,key,limits,*,sampling,eviden
     carry_review=read_wp4_carry(collection_out,collection_receipt,initial_raw=initial_raw,inputs=inputs)
     need(carry_review['archived_initial_source_verified'],'WP4 archive before backward')
     physical_review=read_wp4_physical_prefix(physical_out,plan_sha256,inputs,limits,physical_metadata,
-        collection_out=collection_out,collection_receipt=collection_receipt)
+        collection_out=collection_out,collection_receipt=collection_receipt,adaptive=adaptive)
     need(physical_review['two_control_physical_prefix_complete'] and
          physical_review['collection_Data_transport_verified'],'WP4 independent physical gate before backward')
     import json
@@ -1799,6 +1812,7 @@ def wp4_static_plan(root,r3_archive,wp3_pass_archive,*,r15_archive=None,run_stat
         r3_archive_sha256=b.sha(r3_raw),r15_input_receipts=inputs['receipts'],
         prior_pass=prior,initial_evidence=initial,retired_markers_bound=True,
         target_rule='TYPED_C1_CURRENT_POSITION_FIXED_TARGET_STRICT_SAME_SOLVE_STOP',
+        search_rule=WP4_SEARCH_RULE,
         projection_sha256={k:b.sha(v.encode()) for k,v in projected.items()},
         lanes=1,unroll=2,mode='M1',control_dt=.02,sim_dt=.002,solver_cap=12,
         proposed_caps=dict(controls=2,forwards=22,integrations=20,solver_attempts=264,
@@ -1919,7 +1933,7 @@ def wp4_static_plan(root,r3_archive,wp3_pass_archive,*,r15_archive=None,run_stat
                 restored,restore=wp4_restore_initial(jax,jp,np,template,initial_raw,inputs)
                 print('WP4_ABSTRACT_RESTORE '+b.canon(restore).decode(),flush=True)
                 network=bind_candidate_network(jax,jp,network,wp4_sampling=True)
-                bound=bind_wp2_model(api,root,inputs,r3_raw,research_cap=12)
+                bound=bind_wp2_model(api,root,inputs,r3_raw,research_cap=12,adaptive=True)
                 # Reuse the exact baseline template inside wide arithmetic;
                 # no second make_data, numeric solve or dtype waiver.
                 from .lf1_r4_solver_exit_witness import WP3_TARGET_HEX
@@ -2061,7 +2075,7 @@ def wp2_prepare_carry(jax,jp,np,data,*,research_carry):
     return result
 
 
-def bind_wp2_model(api, root, inputs, r3_raw, *, research_cap=3):
+def bind_wp2_model(api, root, inputs, r3_raw, *, research_cap=3,adaptive=False):
     """Held binding for an already-constructed exact R15 API; no dispatch.
 
     Reuse existing model-copy, binding-record and dependency verifiers. The
@@ -2084,6 +2098,7 @@ def bind_wp2_model(api, root, inputs, r3_raw, *, research_cap=3):
     env=api['env'];model=env.mjx_model
     need(type(research_cap) is int and research_cap in (3,12) and int(model.opt.iterations)==3,
          'WP2 held budget')
+    need(type(adaptive) is bool and (not adaptive or research_cap==12),'WP4 adaptive model scope')
     need(env.n_substeps==STEPS and env.lf0_raw_trace is True and
          (model.nq,model.nv,model.nu,model.na)==(36,35,29,0),'WP2 exact model scope')
     copy=mb.compare_model_copies(np,env.mj_model,model)
@@ -2109,7 +2124,7 @@ def bind_wp2_model(api, root, inputs, r3_raw, *, research_cap=3):
         need(int(model.opt.iterations)==12 and int(env.mjx_model.opt.iterations)==3,
              'WP2 private budget identity')
     projected=bind_wp2_forward(solver,forward,adapter.read_bytes(),Path(solver.__file__).read_bytes(),
-        Path(forward.__file__).read_bytes(),jax,jp,live,research_wide=True,research_cap=research_cap)
+        Path(forward.__file__).read_bytes(),jax,jp,live,research_wide=True,research_cap=research_cap,adaptive=adaptive)
     contact_raw,slip_raw=project_wp2_contact(Path(nb.__file__).read_bytes(),Path(lc.__file__).read_bytes())
     slip_scope=dict(vars(lc))
     exec(compile(slip_raw,'<WP2 slip>','exec'),slip_scope)
@@ -2279,7 +2294,9 @@ def bind_wp2_model(api, root, inputs, r3_raw, *, research_cap=3):
         need(research_cap==12 and digest(plan_sha256),'WP4 provider scope')
         exact_limits(limits)
         if getattr(model,'nq',None)==36:
-            r,c,slot,_,auth,_,_=wp4_live_worker()
+            r,c,slot,seal,auth,_,_=wp4_live_worker()
+            need(adaptive and seal['plan'].get('search_rule')==WP4_SEARCH_RULE,
+                 'WP4 adaptive provider sealed rule')
             need(r==root and Path(out)==slot/'physical' and plan_sha256==auth['plan_sha256']
                  and limits==c['limits'] and jax.default_backend()=='gpu','WP4 provider live scope')
         out=_exclusive_directory(Path(out))
@@ -2288,7 +2305,7 @@ def bind_wp2_model(api, root, inputs, r3_raw, *, research_cap=3):
         data_out=_exclusive_directory(out/'data')
         next_index=0
         def validate(i,raw,ops):
-            return read_wp4_dynamic_packet(out,i,raw,ops,inputs,limits,evidence['setup'])
+            return read_wp4_dynamic_packet(out,i,raw,ops,inputs,limits,evidence['setup'],adaptive=adaptive)
         def control(initial,requested,applied,*,dynamic):
             nonlocal next_index
             need(next_index<2 and type(dynamic) is dict and
@@ -2333,13 +2350,13 @@ def bind_wp2_model(api, root, inputs, r3_raw, *, research_cap=3):
                      all(views[k] is not None for k in views),'WP4 complete terminal Data views')
                 terminal_receipt=write_packet(data_slot/'terminal.leaf',leaf_packet(jax,np,views,4194304),4194304)
                 write_packet(data_slot/'terminal.json',b.canon(terminal_receipt),4096)
-            review=read_wp4_physical_prefix(out,plan_sha256,inputs,limits,evidence['setup'])
+            review=read_wp4_physical_prefix(out,plan_sha256,inputs,limits,evidence['setup'],adaptive=adaptive)
             need(accepted and (i==0 or review['two_control_physical_prefix_complete']),
                  'WP4 independent physical STOP')
             next_index+=1
             return views,packet
         return dict(control=control,contact=contact_sample,
-            review=lambda:read_wp4_physical_prefix(out,plan_sha256,inputs,limits,evidence['setup']),
+            review=lambda:read_wp4_physical_prefix(out,plan_sha256,inputs,limits,evidence['setup'],adaptive=adaptive),
             runtime_authorized=False)
     result=dict(binding=actual,setup_reference=evidence['setup'],archived_interface=archived_interface,
         archived_cases=archived_cases,run_matched=run_matched,dynamic_provider=dynamic_provider,
@@ -2763,12 +2780,20 @@ def wp3_retired_markers(root,*,full_control=False,canonical=False,wp4=False):
         # overwrite or interpret them as current authority. The R1 STOP
         # reservation is retained outside the repository seed scan.
         for k,n,digest in ((WP4_R1_SEAL,51238,'a8e865d343a682d50816a402866a6aa0dbc7b1684d684dd2ce39fe88ced8a8b6'),
-                          (WP4_R1_GRANT,806,'1049dc77e213d775499ce5e9275d2217b7cbea871fdca93d105e49e577151bd4')):
+                          (WP4_R1_GRANT,806,'1049dc77e213d775499ce5e9275d2217b7cbea871fdca93d105e49e577151bd4'),
+                          (WP4_R2_SEAL,51234,'42820ab0d5732ca16c1fd394132e7d4fe107729a7a23c5072a7b5d6c413c7df4'),
+                          (WP4_R2_GRANT,806,'d509caaa5c0ce8d5e76fbf71842905f62bd9ebf07ead01ada2d22a703029eba0')):
             result[k]=read_packet(Path(root)/k,dict(bytes=n,sha256=digest),65536)
         old_slot=Path.home()/'lf1_wp4_pre_sgd_once_1049dc77e213d775499ce5e9275d2217b7cbea871fdca93d105e49e577151bd4'
         need(old_slot==old_slot.resolve() and old_slot.is_dir(),'WP4 consumed R1 reservation')
         read_packet(old_slot/'stop.json',dict(bytes=2129,
             sha256='70e0dcf957fb11ae9bdf4bb4a04f417d440aac2b2c0966d9d32b238609f46c81'),65536)
+        old_slot=Path.home()/'lf1_wp4_pre_sgd_once_d509caaa5c0ce8d5e76fbf71842905f62bd9ebf07ead01ada2d22a703029eba0'
+        need(old_slot==old_slot.resolve() and old_slot.is_dir(),'WP4 consumed R2 reservation')
+        read_packet(old_slot/'stop.json',dict(bytes=2310,
+            sha256='b624de5c2e6dc569b843426a625446ece5eb3a2f115fdb34f37abc2d2d2a7577'),65536)
+        read_packet(old_slot/'physical/controls/00/packet.leaf',dict(bytes=809377,
+            sha256='eb486eb1fe534415dc544cdd0eda5822363c90783628b122fc3de6d7fd50a399'),4194304)
     return result
 
 
@@ -3137,8 +3162,11 @@ def wp2_final_static(root, r3_archive, *, r15_archive=None, abstract_log=None, a
 # evidence and a distinct Owner GO; no reuse of the old reservation.
 WP4_R1_SEAL='docs/research_rules/LF1_WP4_PRE_SGD_STATIC_SEAL.json'
 WP4_R1_GRANT='docs/research_rules/LF1_WP4_PRE_SGD_OWNER_ONCE.json'
-WP4_SEAL='docs/research_rules/LF1_WP4_PRE_SGD_R2_STATIC_SEAL.json'
-WP4_GRANT='docs/research_rules/LF1_WP4_PRE_SGD_R2_OWNER_ONCE.json'
+WP4_R2_SEAL='docs/research_rules/LF1_WP4_PRE_SGD_R2_STATIC_SEAL.json'
+WP4_R2_GRANT='docs/research_rules/LF1_WP4_PRE_SGD_R2_OWNER_ONCE.json'
+WP4_SEAL='docs/research_rules/LF1_WP4_PRE_SGD_R3_STATIC_SEAL.json'
+WP4_GRANT='docs/research_rules/LF1_WP4_PRE_SGD_R3_OWNER_ONCE.json'
+WP4_SEARCH_RULE='DYADIC_FIRST_FIVE_PREDICTED_LAST_TRIAL_V1'
 WP4_SCOPE='TWO_DYNAMIC_M1_CONTROLS_ONE_BACKWARD_ZERO_SGD'
 # Only the actual reserved worker initializes this process-local context,
 # before native imports. It never substitutes for per-dispatch Git/claim checks.
@@ -3203,6 +3231,7 @@ def wp4_native_seal(root,cpu_out,cpu_identity,r3_archive,wp3_pass_archive,r15_ar
          and p['frozen_limits']==c['limits'] and p['lanes']==1 and p['unroll']==2 and p['mode']=='M1'
          and p['control_dt']==.02 and p['sim_dt']==.002 and p['solver_cap']==12
          and p['target_rule']=='TYPED_C1_CURRENT_POSITION_FIXED_TARGET_STRICT_SAME_SOLVE_STOP'
+         and p.get('search_rule')==WP4_SEARCH_RULE
          and p['proposed_leaf_payload_ceiling_bytes']==156*1048576+131072
          and p['proposed_evidence_packet_caps']==dict(physical=4194304,dynamic_target=65536,carry=4194304,learner=16777216),
          'WP4 exact bounded numerical plan')
@@ -3243,7 +3272,8 @@ def wp4_native_grant(seal_commit,seal):
     from .lf1_r4_diagnostic_binding import canon,sha
     need(digest(seal_commit,40) and seal['schema']=='LF1_WP4_PRE_SGD_STATIC_SEAL_1'
          and seal['scope']==WP4_SCOPE and seal['native_authorized'] is False
-         and seal['production_authorized'] is False and sha(canon(seal['plan']))==seal['plan_sha256'],
+         and seal['production_authorized'] is False and sha(canon(seal['plan']))==seal['plan_sha256']
+         and seal['plan'].get('search_rule')==WP4_SEARCH_RULE,
          'WP4 distinct prospective grant scope')
     need(seal['plan']['proposed_caps']==dict(controls=2,forwards=22,integrations=20,solver_attempts=264,
          positive_trials=1584,policy_draws=2,rng_replay_draws=2,backward_attempts=1,resets=0,
@@ -3413,7 +3443,7 @@ def wp4_native_worker():
                 state,restore=wp4_restore_initial(jax,jp,np,template,initial_raw,inputs)
                 save('restore.json',restore)
                 network=bind_candidate_network(jax,jp,network,wp4_sampling=True)
-                bound=bind_wp2_model(api,root,inputs,raw,research_cap=12)
+                bound=bind_wp2_model(api,root,inputs,raw,research_cap=12,adaptive=True)
                 need(b.sha(b.canon(bound['binding']))==seal['binding_sha256'],'WP4 native model binding')
                 save('binding.json',bound['binding'])
                 projected_env,factory=bound['bind_dynamic_environment'](projected,prepared,c['limits'])
@@ -3428,7 +3458,7 @@ def wp4_native_worker():
                     sampling=collected['sampling'],evidence_out=slot/'backward',collection_out=slot/'collection',
                     collection_receipt=collected['evidence_manifest'],initial_raw=initial_raw,inputs=inputs,
                     physical_out=slot/'physical',plan_sha256=auth['plan_sha256'],physical_metadata=evidence['setup'],
-                    activity=activity)
+                    activity=activity,adaptive=True)
                 need(events==order and learned['optimizer_updates']==0,'WP4 complete pre-SGD operation inventory')
                 save('candidate.json',dict(collection=collected['evidence_manifest'],backward=learned['evidence_manifest'],
                     carry=collected['carry_review'],physical=learned['physical_review'],transport=learned['backward_transport'],

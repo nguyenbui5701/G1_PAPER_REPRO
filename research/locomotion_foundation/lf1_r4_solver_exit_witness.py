@@ -641,12 +641,13 @@ def read_iteration_trace(history,w,mass,trace,metadata):
                 scientific_acceptance=False,runtime_authorized=False)
 
 
-def read_wp2_search(p,start,gradient,direction,result,receipt,*,research_wide=False):
+def read_wp2_search(p,start,gradient,direction,result,receipt,*,research_wide=False,adaptive=False):
     """Independent host replay of recorded rounded trials, not runtime admission.
     Invalid arithmetic cannot qualify; historical R3 receipt schema stays separate.
     Wide receipts require an explicit research-only opt-in.
     """
     need(type(research_wide) is bool,'WP2 reader precision mode')
+    need(type(adaptive) is bool and (not adaptive or research_wide),'WP4 adaptive reader scope')
     dtype=np.float64 if research_wide else np.float32
     def arr(x,shape,dtype):
         need(isinstance(x,np.ndarray) and x.shape==shape and x.dtype==dtype,'WP2 receipt schema')
@@ -667,7 +668,24 @@ def read_wp2_search(p,start,gradient,direction,result,receipt,*,research_wide=Fa
     comparisons=[]
     for i in range(n):
         alpha,delta,slope=points[i];trial=trials[i]
-        need(alpha==2.**-i,'WP2 trial order')
+        expected_alpha=2.**-i
+        if adaptive and i==5:
+            # Reconstruct the recorded schedule and independent oracle
+            # schedule from the preceding evaluated point.
+            prev=trials[4]
+            oracle_delta=reference_objective_delta(p,a,prev)
+            oracle_slope=float(g.astype(np.float64)@(prev.astype(np.float64)-a.astype(np.float64)))
+            choices=[]
+            for change,prior_slope in ((float(points[4,1]),float(points[4,2])),(oracle_delta,oracle_slope)):
+                denom=2.*(change-prior_slope)
+                step=2.**-5
+                if prior_slope<0 and np.isfinite(denom) and denom>0 and change+prior_slope>2e-4*prior_slope:
+                    estimate=-prior_slope/(16.*denom)
+                    step=max([2.**-k for k in range(5,11) if 2.**-k<=estimate] or [2.**-10])
+                choices.append(step)
+            need(choices[0]==choices[1],'WP4 adaptive schedule oracle disagreement')
+            expected_alpha=choices[0]
+        need(alpha==expected_alpha,'WP2 trial order')
         expected=a+dtype(alpha)*v
         displacement=trial.astype(np.float64)-a.astype(np.float64)
         actual_moved=bool(np.any(trial!=a))
@@ -686,7 +704,7 @@ def read_wp2_search(p,start,gradient,direction,result,receipt,*,research_wide=Fa
         scientific_acceptance=False,runtime_authorized=False)
 
 
-def read_wp2_solve(raw,mass,trace,*,research_cap=3,research_wide=False):
+def read_wp2_solve(raw,mass,trace,*,research_cap=3,research_wide=False,adaptive=False):
     """Read candidate attempts and accepted Newton updates separately.
 
     Reuse common exit/FP64 reference checks; never apply historical R3
@@ -695,6 +713,7 @@ def read_wp2_solve(raw,mass,trace,*,research_cap=3,research_wide=False):
     from .lf1_r4_r3_held import unpack_exit
     need(type(research_cap) is int and research_cap in (3,12),'WP2 reader research budget')
     need(type(research_wide) is bool,'WP2 solve reader precision mode')
+    need(type(adaptive) is bool and (not adaptive or (research_wide and research_cap==12)),'WP4 adaptive solve reader scope')
     dtype=np.float64 if research_wide else np.float32
     need(type(raw) is dict and set(raw)=={'exit','metadata','history'},'WP2 solve inventory')
     c=raw['history']
@@ -746,7 +765,7 @@ def read_wp2_solve(raw,mass,trace,*,research_cap=3,research_wide=False):
         metric=float(h['scaled_gradient'][i]);need(metric>=tol,'WP2 unreachable attempt')
         receipt={k:np.asarray(h[k][i]) for k in ('status','count','points','representable','trials')}
         b=h['result'][i]
-        report=read_wp2_search(p,a,g,h['direction'][i],b,receipt,research_wide=research_wide)
+        report=read_wp2_search(p,a,g,h['direction'][i],b,receipt,research_wide=research_wide,adaptive=adaptive)
         v=b.astype(np.float64)
         peak=lambda x:float(np.max(np.abs(x)))
         report.update(pre_gradient_metric_error=abs(metric-float(np.linalg.norm(g.astype(np.float64)))/scale),
@@ -1484,12 +1503,13 @@ def decode_wp2_packet(raw,*,batch=False):
     return root
 
 
-def reconcile_wp2_packet(raw,operations,inputs,limits,metadata,control_index,*,horizon=10,candidate_target=None,full_control=False,wp4_dynamic=None):
+def reconcile_wp2_packet(raw,operations,inputs,limits,metadata,control_index,*,horizon=10,candidate_target=None,full_control=False,wp4_dynamic=None,adaptive=False):
     """Independent packet/journal replay on archived or explicit dynamic starts.
     Dynamic per-packet acceptance is conditional on supplied inputs; the
     ordered prefix reader binds qpos/qvel continuity, not fullstate or learning.
     Diagnostic acceptance is separate from global science and authorization."""
     dynamic=wp4_dynamic is not None
+    need(type(adaptive) is bool and (not adaptive or dynamic),'WP4 adaptive reconcile scope')
     need(not dynamic or (full_control and type(wp4_dynamic) is dict and
          set(wp4_dynamic)=={'start','action','requested','proposal'} and candidate_target is None and
          operations.get('scope')=='WP4_DYNAMIC_M1'),'WP4 dynamic reconcile scope')
@@ -1530,7 +1550,7 @@ def reconcile_wp2_packet(raw,operations,inputs,limits,metadata,control_index,*,h
         if dynamic:
             reports.append(read_wp2_control(record,None,lane,control_index,start,inputs['model'],limits,metadata,
                 research_carry='M1',research_cap=12,horizon=horizon,candidate_target=candidate_target,
-                full_control=True,dynamic_requested=wp4_dynamic['requested']))
+                full_control=True,dynamic_requested=wp4_dynamic['requested'],adaptive=adaptive))
         else:
             rows=[row for row in inputs['selected_rows'] if (row['lane'],row['index'])==(lane,0)]
             need(len(rows)==1,'WP2 archived row inventory')
@@ -2269,7 +2289,7 @@ def read_wp4_carry(out,manifest_receipt,*,initial_raw=None,inputs=None):
                 runtime_authorized=False,production_authorized=False,scientific_acceptance=False)
 
 
-def read_wp4_dynamic_packet(out,i,raw,ops,inputs,limits,metadata):
+def read_wp4_dynamic_packet(out,i,raw,ops,inputs,limits,metadata,*,adaptive=False):
     """Read exact target payload and delegate to canonical physical replay."""
     import json
     from pathlib import Path
@@ -2290,10 +2310,10 @@ def read_wp4_dynamic_packet(out,i,raw,ops,inputs,limits,metadata):
     dynamic['proposal']={k:leaves.pop("['proposal']['"+k+"']") for k in fields}
     need(not leaves,'WP4 target packet inventory')
     dynamic['proposal'].update(schema=SCHEMA,reachability_certified=False,runtime_authorized=False)
-    return reconcile_wp2_packet(raw,ops,inputs,limits,metadata,i,full_control=True,wp4_dynamic=dynamic)
+    return reconcile_wp2_packet(raw,ops,inputs,limits,metadata,i,full_control=True,wp4_dynamic=dynamic,adaptive=adaptive)
 
 
-def read_wp4_physical_prefix(out,plan_sha256,inputs,limits,metadata,*,collection_out=None,collection_receipt=None):
+def read_wp4_physical_prefix(out,plan_sha256,inputs,limits,metadata,*,collection_out=None,collection_receipt=None,adaptive=False):
     """Standalone ordered physical and full Data transport reader.
 
     No solver/forward, Actor, backward or producer callback. Data transport is
@@ -2311,7 +2331,7 @@ def read_wp4_physical_prefix(out,plan_sha256,inputs,limits,metadata,*,collection
     for d in ('controls','targets','data'):
         need((out/d).is_dir() and not (out/d).is_symlink(),'WP4 physical evidence directory '+d)
     need((collection_out is None)==(collection_receipt is None),'WP4 physical collection scope')
-    validate=lambda i,raw,ops:read_wp4_dynamic_packet(out,i,raw,ops,inputs,limits,metadata)
+    validate=lambda i,raw,ops:read_wp4_dynamic_packet(out,i,raw,ops,inputs,limits,metadata,adaptive=adaptive)
     report=read_wp2_prefix(out/'controls',plan_sha256,validate,limits=limits,full_control=True,wp4=True)
     result=dict(report,collection_Data_transport_verified=False,fullstate_continuity_verified=False,
                 independent_all_Data_arithmetic_verified=False)
@@ -2524,7 +2544,7 @@ def read_wp3_normalized_carry(raw,evaluated):
     return False
 
 
-def read_wp2_control(record,row,lane,tick,expected_start,model,limits,metadata,*,research_carry=None,research_cap=3,research_lane=None,horizon=10,candidate_target=None,full_control=False,dynamic_requested=None):
+def read_wp2_control(record,row,lane,tick,expected_start,model,limits,metadata,*,research_carry=None,research_cap=3,research_lane=None,horizon=10,candidate_target=None,full_control=False,dynamic_requested=None,adaptive=False):
     """Read existing R3 capture schema with WP2 solve receipts, not R3 admission."""
     from .lf1_r4_serial_measurement import serial_measurement
     from .lf1_r4_solver_witness import STEPS
@@ -2534,6 +2554,7 @@ def read_wp2_control(record,row,lane,tick,expected_start,model,limits,metadata,*
          (horizon==STEPS and research_carry=='M1')),'WP3 full-control reader scope')
     viability=one or full_control
     dynamic=dynamic_requested is not None
+    need(type(adaptive) is bool and (not adaptive or (dynamic and research_cap==12)),'WP4 adaptive control reader scope')
     need(not dynamic or (full_control and row is None and type(tick) is int and tick in (0,1)),
          'WP4 dynamic physical reader scope')
     need((candidate_target is not None)==viability and (not viability or (research_lane is None and lane==4 and (dynamic or tick==0)
@@ -2699,7 +2720,7 @@ def read_wp2_control(record,row,lane,tick,expected_start,model,limits,metadata,*
                     trace={k:data_raw["['data']."+k] for k in ('qacc','qacc_smooth','qfrc_smooth',
                          'efc_force','qfrc_constraint','efc_J','efc_aref')}
                     result['failed_solve_review']=read_wp2_solve(solver_raw,data_raw["['data'].qM"],trace,
-                         research_cap=research_cap,research_wide=True)
+                         research_cap=research_cap,research_wide=True,adaptive=adaptive)
                 except (ValueError,KeyError,TypeError,FloatingPointError,OverflowError) as exc:
                     result['failed_solve_reader_error']=type(exc).__name__+': '+str(exc)[:512]
             if not full_control:return result
@@ -2775,7 +2796,7 @@ def read_wp2_control(record,row,lane,tick,expected_start,model,limits,metadata,*
                 for qpost in (qwide[7:],prev['qpos'][7:].astype(np.float64)):
                     post_joint_excess.append(float(np.maximum(np.maximum(joint_bounds[:,0]-qpost,qpost-joint_bounds[:,1]),0.).max()))
             mass=p['mass'];need(same(mass,p['raw_mass']),'WP2 raw/full dense mass')
-            rep=read_wp2_solve(item['solver'],mass,t,research_cap=research_cap,research_wide=True)
+            rep=read_wp2_solve(item['solver'],mass,t,research_cap=research_cap,research_wide=True,adaptive=adaptive)
             reports.append(rep)
             check_physical(p['physical'],p['contact'],t['pre_qpos'],t['pre_qvel'],t)
             a=arr(t['qacc'],(35,),np.float64)
@@ -2821,7 +2842,7 @@ def read_wp2_control(record,row,lane,tick,expected_start,model,limits,metadata,*
             need(same(a,prev[k]) or (full_control and k=='qpos' and limits is not None and
                  limits['reset_quat_error']==1e-5 and read_wp3_normalized_carry(prev[k],a)),
                  'WP2 endpoint state identity '+k)
-        reports.append(read_wp2_solve(end['solver'],end['mass'],end['trace'],research_cap=research_cap,research_wide=True))
+        reports.append(read_wp2_solve(end['solver'],end['mass'],end['trace'],research_cap=research_cap,research_wide=True,adaptive=adaptive))
         need(same(arr(end['trace']['ctrl'],(29,),np.float32),target),'WP2 endpoint target identity')
         check_physical(end['physical'],end['contact'],end['qpos'],end['qvel'],end['trace'])
         valid=all(x['measurement_valid'] for x in reports)
@@ -2943,6 +2964,7 @@ def read_wp4_cpu_admission(root,out,source,tree,argv,reports):
     need(count>0 and sum(bool(re.fullmatch(r'Ran '+str(count)+r' tests? in [0-9.]+s',x))
          for x in lines)==1 and lines.count('OK')==1,'WP4 independent CPU test inventory')
     need(p['schema']=='LF1_WP4_HELD_PROPOSAL_2' and p['source']==source and p['tree']==tree and
+         p.get('search_rule')=='DYADIC_FIRST_FIVE_PREDICTED_LAST_TRIAL_V1' and
          marker('static','LF0_STATIC_ADMISSION_PASS')==dict(source_head=source,source_tree=tree,
               contract_sha256=p['contract_sha256'],focused_count=count) and
          final==dict(p,integrated_static_regression=True,seed_receipt_sha256=sha(canon(seed))),
@@ -3067,7 +3089,7 @@ def read_wp4_runtime(root,slot,seal,auth,c,evidence):
     need(ci==candidate['collection'] and bi==candidate['backward'],'WP4 runtime manifest identity')
     carry=read_wp4_carry(col,ci,initial_raw=initial_raw,inputs=inputs)
     physical=read_wp4_physical_prefix(slot/'physical',auth['plan_sha256'],inputs,c['limits'],evidence['setup'],
-        collection_out=col,collection_receipt=ci)
+        collection_out=col,collection_receipt=ci,adaptive=seal['plan'].get('search_rule')=='DYADIC_FIRST_FIVE_PREDICTED_LAST_TRIAL_V1')
     transport=read_wp4_backward(back,bi,col,ci)
     need(carry==candidate['carry'] and physical==candidate['physical'] and transport==candidate['transport']
          and physical['two_control_physical_prefix_complete'] and physical['collection_Data_transport_verified']

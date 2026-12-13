@@ -527,6 +527,34 @@ class R4CandidateTest(unittest.TestCase):
                 wp2_search(jax,j,*map(j.asarray,wide_args))
             with self.assertRaises(ValueError):
                 wp2_search(jax,j,*map(j.asarray,args),research_wide=True)
+            # Reproduce the failed active-set crossing mechanism.
+            am=np.eye(35,dtype=np.float64);aj=np.zeros((96,35),np.float64)
+            ar=np.zeros(96,np.float64);ad=ar.copy();af=ar.copy()
+            az=np.zeros(35,np.float64);av=az.copy();av[0]=1.
+            aj[0,0]=-1.;ar[0]=-.001;ad[0]=256.
+            ab=np.zeros(96,bool)
+            ap=reference_problem(am,dict(qfrc_smooth=av,qacc_smooth=av,efc_J=aj,efc_aref=ar),
+                dict(efc_D=ad,efc_frictionloss=af),
+                dict(ne=np.array(0,np.int32),nf=np.array(0,np.int32),cone=np.array(0,np.int32),
+                     friction_enabled=np.array(True,np.bool_)),research_wide=True)
+            ax=(am,aj,ar,av,ad,af,ab,ab,az,-av,av)
+            old_b,old_r=wide_fn(*map(j.asarray,ax))
+            self.assertEqual((int(old_r['status']),int(old_r['count'])),(3,6))
+            adaptive_fn=jax.jit(lambda *x:wp2_search(jax,j,*x,research_wide=True,adaptive=True))
+            new_b,new_r=adaptive_fn(*map(j.asarray,ax))
+            new_b=np.asarray(new_b);new_r={k:np.asarray(x) for k,x in new_r.items()}
+            self.assertEqual((int(new_r['status']),int(new_r['count'])),(1,6))
+            np.testing.assert_array_equal(new_r['points'][:5,0],np.array([1.,.5,.25,.125,.0625]))
+            self.assertLess(new_r['points'][5,0],.03125)
+            self.assertTrue(read_wp2_search(ap,*ax[-3:],new_b,new_r,research_wide=True,adaptive=True)['decision_agreement'])
+            with self.assertRaises(ValueError):
+                read_wp2_search(ap,*ax[-3:],new_b,new_r,research_wide=True)
+            tampered={**new_r,'points':new_r['points'].copy()}
+            tampered['points'][5,0]=.03125
+            with self.assertRaises(ValueError):
+                read_wp2_search(ap,*ax[-3:],new_b,tampered,research_wide=True,adaptive=True)
+            with self.assertRaises(ValueError):
+                wp2_search(jax,j,*map(j.asarray,args),adaptive=True)
             self.assertEqual(run((*args[:-1],-v))[1]['status'].item(),2)
             bad=d.copy();bad[0]=-1.
             self.assertEqual(run((m,jac,r,v,bad,fl,bi,bi,a,g,v))[1]['status'].item(),4)
@@ -647,7 +675,7 @@ class R4CandidateTest(unittest.TestCase):
         from .lf1_r4_candidate import wp4_native_grant,WP4_SCOPE,WP4_SEAL,WP4_GRANT,WP3_CANON_GRANT
         from .lf1_r4_solver_exit_witness import read_wp4_stop,wp4_artifact_total
         from .lf1_r4_diagnostic_binding import canon,sha
-        p=dict(proposed_caps=dict(controls=2,forwards=22,integrations=20,solver_attempts=264,
+        p=dict(search_rule='DYADIC_FIRST_FIVE_PREDICTED_LAST_TRIAL_V1',proposed_caps=dict(controls=2,forwards=22,integrations=20,solver_attempts=264,
             positive_trials=1584,policy_draws=2,rng_replay_draws=2,backward_attempts=1,resets=0,
             optimizer_updates=0,committed_training_transitions=0))
         seal=dict(schema='LF1_WP4_PRE_SGD_STATIC_SEAL_1',scope=WP4_SCOPE,native_authorized=False,
@@ -656,11 +684,13 @@ class R4CandidateTest(unittest.TestCase):
         self.assertEqual(grant['scope'],WP4_SCOPE)
         self.assertFalse(grant['retry_allowed'] or grant['production_authorized'])
         self.assertNotEqual(WP4_GRANT,WP3_CANON_GRANT)
-        from .lf1_r4_candidate import WP4_R1_SEAL,WP4_R1_GRANT
+        from .lf1_r4_candidate import WP4_R1_SEAL,WP4_R1_GRANT,WP4_R2_SEAL,WP4_R2_GRANT
         self.assertNotEqual(WP4_SEAL,WP4_R1_SEAL)
         self.assertNotEqual(WP4_GRANT,WP4_R1_GRANT)
+        self.assertNotEqual(WP4_SEAL,WP4_R2_SEAL)
+        self.assertNotEqual(WP4_GRANT,WP4_R2_GRANT)
         with self.assertRaises(ValueError):wp4_native_grant('a'*40,dict(seal,scope='WP3'))
-        bad=dict(proposed_caps=dict(p['proposed_caps'],optimizer_updates=1))
+        bad=dict(p,proposed_caps=dict(p['proposed_caps'],optimizer_updates=1))
         with self.assertRaises(ValueError):
             wp4_native_grant('a'*40,dict(seal,plan=bad,plan_sha256=sha(canon(bad))))
         from .lf1_r4_candidate import wp4_live_worker
@@ -690,6 +720,7 @@ class R4CandidateTest(unittest.TestCase):
         from .lf1_r4_solver_exit_witness import read_wp4_cpu_admission
         source='a'*40;tree='b'*40
         plan=dict(schema='LF1_WP4_HELD_PROPOSAL_2',source=source,tree=tree,contract_sha256='c'*64,
+            search_rule='DYADIC_FIRST_FIVE_PREDICTED_LAST_TRIAL_V1',
             final_static_admission=False,numerical_approved=False,runtime_authorized=False,
             production_authorized=False,scientific_acceptance=False)
         seed=dict(synthetic=True)
