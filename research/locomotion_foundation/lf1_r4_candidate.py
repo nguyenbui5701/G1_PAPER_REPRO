@@ -1138,6 +1138,224 @@ def project_wp2_contact(native_raw, slip_raw):
     return contact,slip
 
 
+
+def wp4_host_projection(native_raw, joystick_raw=None):
+    """Compile the held scalar host projection from immutable R15 sources.
+
+    No execution, native loader, reset or authorization. Reuse the pinned
+    collector body and bound environment, not a second PPO collector.
+    """
+    import ast, hashlib
+    from .source_projection import project_fixture_joystick, replace_unique
+    need(type(native_raw) is bytes and hashlib.sha1(
+        b'blob '+str(len(native_raw)).encode()+b'\0'+native_raw).hexdigest()
+        =='828562c2e20e66f6ad9b57302658d86cb76801a7','WP4 pinned collector source')
+    source=native_raw.decode('utf-8')
+    source_tree=ast.parse(source)
+    def extract(name):
+        nodes=[n for n in source_tree.body if isinstance(n,ast.FunctionDef) and n.name==name]
+        need(len(nodes)==1,'WP4 source function '+name)
+        return ast.get_source_segment(source,nodes[0])
+    bound=extract('bound_class')
+    bound=replace_unique(bound,'raw_trace=False, reset_limits=None):',
+        'raw_trace=False, reset_limits=None, canonical_contact=None):')
+    bound=replace_unique(bound,'    evidence_mode(qualification_only,raw_trace)\n',
+        '    evidence_mode(qualification_only,raw_trace)\n'
+        '    if not qualification_only or not raw_trace or not callable(canonical_contact):\n'
+        '        raise ValueError("WP4 held environment scope")\n')
+    bound=replace_unique(bound,'        def step(self,state,action):',
+        '        def step(self,state,action,*,control):')
+    bound=replace_unique(bound,'terminal=super().step(state,action)',
+        'terminal=super().step(state,action,control=control)')
+    bound=replace_unique(bound,
+        '            w=mjx_contact_witness(jax,jp,support,self.mjx_model,data,self.lf0_model_witness[\'geom_ids\'],raw_trace=self.lf0_raw_trace)',
+        '            w=canonical_contact(data)')
+    collector=extract('collector_factory')
+    collector=replace_unique(collector,'*, qualification_only=False,',
+        '*, canonical_control, qualification_only=False,')
+    collector=replace_unique(collector,'    rollout_shape(lanes,unroll,qualification_only=qualification_only)\n',
+        '    rollout_shape(lanes,unroll,qualification_only=qualification_only)\n'
+        '    if (not qualification_only or not env.lf0_raw_trace or (lanes,unroll)!=(1,2)\n'
+        '        or not callable(canonical_control) or not callable(operation)):\n'
+        '        raise ValueError("WP4 held scalar collector scope")\n')
+    collector=replace_unique(collector,'    reset=jax.jit(jax.vmap(env.reset))\n    step=jax.jit(jax.vmap(env.step))\n','')
+    a=collector.index('    def init(key):\n')
+    b=collector.index('    def collect(carry,policy,key):\n')
+    need(a<b,'WP4 reset section')
+    collector=collector[:a]+('    def init(key):\n'
+        '        raise ValueError("WP4 fresh reset HELD")\n\n')+collector[b:]
+    collector=replace_unique(collector,'            terminal=step(state,action)\n',
+        '            def control(initial,target):\n'
+        '                if not bool(jp.array_equal(target,requested[0])):\n'
+        '                    raise ValueError("WP4 requested target identity")\n'
+        '                views,packet=canonical_control(initial,target)\n'
+        '                substeps=wp4_substeps(jp,initial,target,views,packet)\n'
+        '                applied.append(jp.asarray(packet["endpoint"]["trace"]["ctrl"]))\n'
+        '                return views,substeps\n'
+        '            applied=[]\n'
+        '            scalar=jax.tree_util.tree_map(lambda x:x[0],state)\n'
+        '            terminal=env.step(scalar,action[0],control=control)\n'
+        '            if len(applied)!=1:raise ValueError("WP4 control cardinality")\n'
+        '            terminal=jax.tree_util.tree_map(lambda x:x[None,...],terminal)\n'
+        '            applied=applied[0][None,:]\n')
+    collector=replace_unique(collector,'terminal.data.ctrl==requested','terminal.data.ctrl==applied')
+    collector=replace_unique(collector,'terminal.info[\'motor_targets\']==requested','terminal.info[\'motor_targets\']==applied')
+    collector=replace_unique(collector,"'lf0_target':requested,'lf0_valid':witness,",
+        "'lf0_target':requested,'lf0_applied_target':applied,'lf0_valid':witness,")
+    a=collector.index('            if bool(jp.any(closed)):\n')
+    b=collector.index('            if not bool(jp.all(episodes==expected_episodes)):',a)
+    need(a<b,'WP4 closed section')
+    collector=collector[:a]+('            if bool(jp.any(closed)):\n'
+        '                raise ValueError("WP4 natural closure: fresh reset HELD")\n'
+        '            state=terminal\n')+collector[b:]
+    binding=bound+'\n\n'+collector+'\n'
+    compile(binding,'<held WP4 native binding>','exec')
+    if joystick_raw is None:return dict(binding=binding,joystick=None)
+    source=project_fixture_joystick(joystick_raw)
+    from .source_projection import replace_unique
+    old='  def step(self, state: mjx_env.State, action: jax.Array) -> mjx_env.State:\n'
+    source=replace_unique(source,old,
+        '  def step(self, state: mjx_env.State, action: jax.Array, *, control) -> mjx_env.State:\n'
+        '    if not callable(control):\n'
+        '      raise ValueError("WP4 held control provider required")\n'
+        '    state = state.replace(info=dict(state.info), metrics=dict(state.metrics))\n')
+    old=('    data, substeps = self._lf0_step_evidence(state.data, motor_targets)\n'
+         '    state.info["lf0_substeps"] = substeps\n'
+         '    integrated_data = data\n'
+         '    data = self._lf0_forward_view(integrated_data)\n'
+         '    state.info["motor_targets"] = motor_targets\n')
+    source=replace_unique(source,old,
+        '    views, substeps = control(state.data, motor_targets)\n'
+        '    if (type(views) is not dict or set(views) != {"raw", "evaluated"}\n'
+        '        or views["raw"] is None or views["evaluated"] is None\n'
+        '        or type(substeps) is not dict or not bool(substeps["count"] == self.n_substeps)\n'
+        '        or self.n_substeps != 10 or not bool(substeps["finite"])):\n'
+        '      raise ValueError("WP4 incomplete canonical control")\n'
+        '    integrated_data, data = views["raw"], views["evaluated"]\n'
+        '    if (integrated_data.ctrl.shape != motor_targets.shape\n'
+        '        or integrated_data.ctrl.dtype != motor_targets.dtype\n'
+        '        or integrated_data.ctrl.dtype != data.ctrl.dtype\n'
+        '        or integrated_data.qvel.dtype != data.qvel.dtype\n'
+        '        or not bool(jp.array_equal(integrated_data.ctrl, data.ctrl))\n'
+        '        or not bool(jp.array_equal(integrated_data.qvel, data.qvel))):\n'
+        '      raise ValueError("WP4 inconsistent canonical terminal views")\n'
+        '    state.info["lf0_substeps"] = substeps\n'
+        '    state.info["motor_targets"] = integrated_data.ctrl\n')
+
+    compile(source,'<held WP4 joystick>','exec')
+    return dict(binding=binding,joystick=source)
+
+
+def wp4_substeps(jp,initial,requested,views,packet):
+    """Translate complete same-solve M1 rows to existing LF0 evidence schema.
+
+    No forward/Euler. Transport checks are not independent solver or model
+    qualification; the independent physical reader remains mandatory.
+    """
+    import numpy as np
+    from .native_binding import SUBSTEP_EXCESS_FIELDS
+    from .qualification_reader import replay_substeps
+    def exact(x,y):
+        a,b=np.asarray(x),np.asarray(y)
+        return (a.shape==b.shape and a.dtype==b.dtype and np.isfinite(a).all()
+                and np.isfinite(b).all() and a.tobytes()==b.tobytes())
+    need(type(packet) is dict and int(packet['mode'])==1 and int(packet['stage'])==0
+         and int(packet['forwards'])==11 and int(packet['integrations'])==10
+         and len(packet['prefix'])==10 and not packet['failed'],'WP4 complete M1 packet')
+    req=np.asarray(requested)
+    need(req.shape==(29,) and req.dtype==np.float32 and np.isfinite(req).all(),'WP4 request schema')
+    need(type(views) is dict and set(views)=={'raw','evaluated'}
+         and all(views[k] is not None for k in views),'WP4 terminal views')
+    rows=[x['physics'] for x in packet['prefix']]
+    endpoint=packet['endpoint'];applied=endpoint['trace']['ctrl']
+    need(np.asarray(applied).shape==(29,) and np.asarray(applied).dtype==np.float32,
+         'WP4 applied target schema')
+    q,v=initial.qpos,initial.qvel
+    for r in rows:
+        t=r['trace'];s=r['physical']
+        need(exact(r['input_qpos'],q) and exact(r['input_qvel'],v),'WP4 input carry lineage')
+        need(exact(t['ctrl'],applied) and exact(s['ctrl'],applied)
+             and exact(s['qpos'],t['pre_qpos'][7:]) and exact(s['qvel'],t['pre_qvel'][6:]),
+             'WP4 substep physical identity')
+        q,v=t['post_qpos'],t['post_qvel']
+    need(exact(q,views['raw'].qpos) and exact(v,views['raw'].qvel)
+         and exact(endpoint['qpos'],views['evaluated'].qpos)
+         and exact(endpoint['qvel'],views['evaluated'].qvel)
+         and exact(v,endpoint['qvel'])
+         and exact(applied,views['raw'].ctrl) and exact(applied,views['evaluated'].ctrl),
+         'WP4 terminal transport identity')
+    physical=[r['physical'] for r in rows]
+    need(all(set(x)==set(physical[0]) for x in physical),'WP4 trace inventory')
+    trace={k:jp.stack([jp.asarray(x[k]) for x in physical]) for k in physical[0]}
+    need(all(np.isfinite(np.asarray(x)).all() for x in trace.values()),'WP4 finite trace')
+    for k in trace:
+        need(all(np.asarray(x[k]).dtype==np.asarray(trace[k]).dtype for x in physical),
+             'WP4 trace dtype changed '+k)
+    summary=dict(count=jp.int32(10),finite=jp.array(True),trace=trace,
+        maxima={k:jp.max(trace[k],axis=0) for k in SUBSTEP_EXCESS_FIELDS},
+        positive_counts={k:jp.sum(trace[k]>0,axis=0,dtype=jp.int32) for k in SUBSTEP_EXCESS_FIELDS},
+        foot_foot_ticks=jp.sum(trace['foot_foot_contact'],dtype=jp.int32),
+        other_contact_ticks=jp.sum(trace['non_foot_floor_contacts']>0,dtype=jp.int32))
+    for key in ('nonfoot_floor','self_contact'):
+        if key+'_count' in trace:
+            summary[key+'_ticks']=jp.sum(trace[key+'_count']>0,dtype=jp.int32)
+    def lists(x):
+        return {k:lists(v) for k,v in x.items()} if type(x) is dict else np.asarray(x).tolist()
+    replay_substeps(lists(summary))
+    need(all(np.all(np.asarray(trace[k])==0) for k in SUBSTEP_EXCESS_FIELDS)
+         and int(summary['foot_foot_ticks'])==0 and int(summary['other_contact_ticks'])==0,
+         'WP4 strict physical substeps')
+    return summary
+
+
+def wp4_pre_sgd(jax,jp,np,network,losses,state,data,key,limits):
+    """Held two-control learning probe, not a production gradient certificate.
+
+    Reuse pinned loss/GAE and independent references. No optimizer call;
+    caller must separately bind actual policy sampling and physical lineage.
+    """
+    from .lf1_p1 import native_gae,replay_gae,exact_limits
+    from .lf1_p1_ppo_witness import compiled_gradient,replay_minibatch
+    from .lf1_p1_transaction import bind_loss_inputs,loss_reference,pack,flat,gradient_norm_evidence
+    exact_limits(limits)
+    need(jax.config.x64_enabled and data.reward.shape==(1,2)
+         and all(x.shape[:2]==(1,2) for x in jax.tree_util.tree_leaves(data)),
+         'WP4 bounded learning shape')
+    params=state['params'];normalizer=state['normalizer']
+    before=pack(jax,np,dict(params=params,normalizer=normalizer))
+    weights=flat(np,before)
+    policy=data.extras['policy_extras']
+    behavior=dict(obs=np.asarray(data.observation['state']),raw=np.asarray(policy['raw_action']),
+                  delivered=np.asarray(policy['log_prob']),action=np.asarray(data.action))
+    gae=native_gae(jax,jp,network,losses,state,data)
+    gae=jax.tree_util.tree_map(np.asarray,gae)
+    bind_loss_inputs(np,data,behavior,gae,lanes=1,unroll=2)
+    gref=replay_gae(np,weights,gae,1,2,limits)
+    need(gref['pass_gate'],'WP4 independent GAE')
+    need(np.max(np.abs(np.tanh(behavior['raw'].astype(np.float64))-behavior['action']))
+         <=limits['action_abs'],'WP4 raw policy action identity')
+    (value,(metrics,witness)),grad=compiled_gradient(jax,losses,network)(params,normalizer,data,key)
+    jax.block_until_ready((value,metrics,witness,grad))
+    need(jax.tree_util.tree_structure(params)==jax.tree_util.tree_structure(grad)
+         and all(a.dtype==b.dtype==jp.float32 and a.shape==b.shape
+                 for a,b in zip(jax.tree_util.tree_leaves(params),jax.tree_util.tree_leaves(grad))),
+         'WP4 gradient schema')
+    need(all(x.dtype==jp.float32 and bool(jp.all(jp.isfinite(x)))
+             for x in jax.tree_util.tree_leaves((value,metrics,grad))), 'WP4 finite backward')
+    w=jax.tree_util.tree_map(np.asarray,witness)
+    replay=replay_minibatch(np,w,weights,behavior,gae,np.array([0],np.int32),limits,unroll=2)
+    need(replay['existing_numerical_limits_pass'],'WP4 independent loss inputs')
+    need(np.max(np.abs(w['target_logp'].astype(np.float64)-w['behavior_logp']))
+         <=limits['logprob_abs'],'WP4 frozen behavior/target density')
+    need(pack(jax,np,dict(params=params,normalizer=normalizer))==before,'WP4 frozen weights')
+    report=loss_reference(np,w,flat(np,pack(jax,np,dict(metrics=metrics))))
+    return dict(gae=gae,witness=w,gradient=grad,metrics=metrics,value=value,
+        gae_reference=gref,loss_replay=replay,loss_reference=report,
+        gradient_norm=gradient_norm_evidence(np,[np.asarray(x) for x in jax.tree_util.tree_leaves(grad)]),
+        optimizer_updates=0,runtime_authorized=False,scientific_acceptance=False,
+        actual_policy_rng_verified=False,independent_gradient_origin_verified=False)
+
+
 def wp2_prepare_carry(jax,jp,np,data,*,research_carry):
     """Held explicit G1 Data schema; preserve archived values before widening.
 

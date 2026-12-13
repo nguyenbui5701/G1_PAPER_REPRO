@@ -106,47 +106,11 @@ def project_bound_joystick(raw):
     return source
 
 
-def project_fixture_joystick(raw, *, canonical_control=False):
-    """Exact fixture projection; explicit WP4 held host finalization only.
-
-    The optional callback must supply independently admitted raw/evaluated Data
-    and LF0 substep evidence from the same complete control. It is not a native
-    authority or a JIT/vmap-compatible dynamics provider.
-    """
-    if type(canonical_control) is not bool:
-        raise ValueError('WP4 canonical control projection scope')
+def project_fixture_joystick(raw):
+    """Separate exact fixture projection, no changed natural reset/step default."""
     source=project_bound_joystick(raw)
     for old,new in FIXTURE_ANCHORS+RAW_EVIDENCE_ANCHORS:
         source=replace_unique(source,old,new)
-    if canonical_control:
-        old='  def step(self, state: mjx_env.State, action: jax.Array) -> mjx_env.State:\n'
-        source=replace_unique(source,old,
-            '  def step(self, state: mjx_env.State, action: jax.Array, *, control) -> mjx_env.State:\n'
-            '    if not callable(control):\n'
-            '      raise ValueError("WP4 held control provider required")\n'
-            '    state = state.replace(info=dict(state.info), metrics=dict(state.metrics))\n')
-        old=('    data, substeps = self._lf0_step_evidence(state.data, motor_targets)\n'
-             '    state.info["lf0_substeps"] = substeps\n'
-             '    integrated_data = data\n'
-             '    data = self._lf0_forward_view(integrated_data)\n'
-             '    state.info["motor_targets"] = motor_targets\n')
-        source=replace_unique(source,old,
-            '    views, substeps = control(state.data, motor_targets)\n'
-            '    if (type(views) is not dict or set(views) != {"raw", "evaluated"}\n'
-            '        or views["raw"] is None or views["evaluated"] is None\n'
-            '        or type(substeps) is not dict or not bool(substeps["count"] == self.n_substeps)\n'
-            '        or self.n_substeps != 10 or not bool(substeps["finite"])):\n'
-            '      raise ValueError("WP4 incomplete canonical control")\n'
-            '    integrated_data, data = views["raw"], views["evaluated"]\n'
-            '    if (integrated_data.ctrl.shape != motor_targets.shape\n'
-            '        or integrated_data.ctrl.dtype != motor_targets.dtype\n'
-            '        or integrated_data.ctrl.dtype != data.ctrl.dtype\n'
-            '        or integrated_data.qvel.dtype != data.qvel.dtype\n'
-            '        or not bool(jp.array_equal(integrated_data.ctrl, data.ctrl))\n'
-            '        or not bool(jp.array_equal(integrated_data.qvel, data.qvel))):\n'
-            '      raise ValueError("WP4 inconsistent canonical terminal views")\n'
-            '    state.info["lf0_substeps"] = substeps\n'
-            '    state.info["motor_targets"] = integrated_data.ctrl\n')
     ast.parse(source)
     compile(source,'<held-fixture-lf0-projection>','exec')
     return source

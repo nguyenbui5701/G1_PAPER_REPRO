@@ -1249,6 +1249,19 @@ class R4CandidateTest(unittest.TestCase):
         native_raw=Path(native_binding.__file__).read_bytes()
         slip_raw=Path(learning_contract.__file__).read_bytes()
         contact_src,slip_src=project_wp2_contact(native_raw,slip_raw)
+        # WP4 must preserve both R15 whole-file pins and compile the existing
+        # host collector projection without granting native/reset authority.
+        from .lf1_r4_candidate import wp4_host_projection
+        from .lf1_r4_diagnostic_binding import bind_sources
+        bind_sources(Path(native_binding.__file__).parent)
+        projected=wp4_host_projection(native_raw)['binding']
+        compile(projected,'<WP4 static host projection>','exec')
+        self.assertIn("'lf0_applied_target':applied",projected)
+        self.assertIn("terminal.data.ctrl==applied",projected)
+        self.assertNotIn("jax.vmap(env.step)",projected)
+        self.assertNotIn("reset_closed(",projected)
+        self.assertIn("WP4 fresh reset HELD",projected)
+        with self.assertRaises(ValueError):wp4_host_projection(native_raw+b' ')
         for nr,sr in ((native_raw+b' ',slip_raw),(native_raw,slip_raw+b' ')):
             with self.assertRaises(ValueError):project_wp2_contact(nr,sr)
         with self.assertRaises(ValueError):wp2_r3_archive(b'')
