@@ -2075,7 +2075,7 @@ def read_wp4_initial(raw,inputs,*,lane=4):
     return env,receipt
 
 
-def read_wp4_sampling(jax,np,network,root_key,data,rows,limits):
+def read_wp4_sampling(jax,np,network,root_key,data,rows,limits,*,activity=None):
     """Replay exact pinned sampling from the recorded logits and key chain.
 
     Independent FP64 density is separate from the same-library RNG replay.
@@ -2108,7 +2108,10 @@ def read_wp4_sampling(jax,np,network,root_key,data,rows,limits):
         need(same(raw,np.asarray(data.extras['policy_extras']['raw_action'])[:,t])
              and same(lp,np.asarray(data.extras['policy_extras']['log_prob'])[:,t])
              and same(row['action'],np.asarray(data.action)[:,t]),'WP4 sample transport')
+        if activity is not None:activity('rng_replay',t,'begin')
         actual=dist.sample_no_postprocessing(jax.device_put(logits),draw)
+        jax.block_until_ready(actual)
+        if activity is not None:activity('rng_replay',t,'end')
         need(same(np.asarray(actual),raw),'WP4 pinned RNG sample replay')
         need(same(np.asarray(dist.postprocess(actual)),row['action']),'WP4 sampled action replay')
         err=float(np.max(np.abs(density_reference(np,raw,logits)-lp)))
@@ -2968,3 +2971,159 @@ def read_wp4_cpu_admission(root,out,source,tree,argv,reports):
         monitor=monitor,cpu_boundaries_verified=True,resource_qualified=False,
         final_static_admission=False,runtime_authorized=False,production_authorized=False,
         scientific_acceptance=False)
+
+
+
+def wp4_artifact_total(out,cap):
+    """Bound aggregate evidence, including monitor/model/journal, not just leaves."""
+    import stat
+    from pathlib import Path
+    out=Path(out)
+    need(type(cap) is int and cap>=0 and out.is_dir() and not out.is_symlink(),
+         'WP4 aggregate evidence scope')
+    total=0
+    for path in out.rglob('*'):
+        st=path.lstat()
+        need(stat.S_ISDIR(st.st_mode) or stat.S_ISREG(st.st_mode),'WP4 evidence type')
+        if stat.S_ISREG(st.st_mode):
+            total+=st.st_size
+            need(total<=cap,'WP4 aggregate artifact cap')
+    return total
+
+
+def read_wp4_stop(slot,plan_sha256):
+    """Read actual durable prefixes; absence or pending BEGIN is not success."""
+    from pathlib import Path
+    from .lf1_p1_transaction import _stop_log_bytes
+    from .lf1_r4_diagnostic_binding import canon
+    slot=Path(slot)
+    order=[(k,i,p) for i in range(2) for k in ('policy','control') for p in ('begin','end')]
+    order += [(k,i,p) for k,n in (('rng_replay',2),('backward',1)) for i in range(n) for p in ('begin','end')]
+    activity=slot/'activity'
+    seen=[];names=set()
+    if activity.exists():
+        need(activity.is_dir() and not activity.is_symlink(),'WP4 activity directory')
+        names={x.name for x in activity.iterdir()}
+        for j,(k,i,p) in enumerate(order):
+            name='%02d.json'%j
+            if name not in names:break
+            need(_stop_log_bytes(activity/name)==canon(dict(plan_sha256=plan_sha256,kind=k,index=i,phase=p)),
+                 'WP4 activity journal identity')
+            seen.append((k,i,p));names.remove(name)
+        need(not names,'WP4 noncontiguous activity journal')
+    physical=slot/'physical'/'controls';ops=[]
+    if physical.exists():
+        need(physical.is_dir() and not physical.is_symlink(),'WP4 STOP physical directory')
+        names={x.name for x in physical.iterdir()}
+        need(names in (set(),{'00'},{'00','01'}),'WP4 STOP control inventory')
+        for i in range(len(names)):
+            control=physical/('%02d'%i)
+            need(control.is_dir() and not control.is_symlink(),'WP4 STOP control directory')
+            if (control/'operations').exists():
+                ops.append(read_wp2_operations(control/'operations',plan_sha256,i,full_control=True,wp4=True))
+            else:ops.append(dict(control_index=i,actual_completion_known=False))
+    counts={k:sum(x.get(k,0) for x in ops) for k in
+            ('host_forwards','host_integrations','solver_attempts','positive_trials')}
+    need(counts['host_forwards']<=22 and counts['host_integrations']<=20 and
+         counts['solver_attempts']<=264 and counts['positive_trials']<=1584,'WP4 STOP physical budget')
+    return dict(activity_complete=seen==order,activity_events=len(seen),physical_operations=ops,completed_counts=counts,
+        policy_draws_completed=sum(k=='policy' and p=='end' for k,i,p in seen),
+        replay_draws_completed=sum(k=='rng_replay' and p=='end' for k,i,p in seen),
+        backward_completed=sum(k=='backward' and p=='end' for k,i,p in seen),
+        pending_activity=list(seen[-1]) if seen and seen[-1][2]=='begin' else None,
+        actual_completion_known=seen==order and len(ops)==2 and all(x['operation_sequence_complete'] for x in ops),
+        reserved_caps=dict(controls=2,forwards=22,integrations=20,solver_attempts=264,positive_trials=1584,
+            policy_draws=2,rng_replay_draws=2,backward_attempts=1),
+        retry_allowed=False,optimizer_updates=0,committed_training_transitions=0)
+
+
+def read_wp4_runtime(root,slot,seal,auth,c,evidence):
+    """Independent host-only persisted replay; no second policy draw or gradient."""
+    from pathlib import Path
+    from types import SimpleNamespace
+    import ast,re
+    from . import native_qualification as nq,lf1_r4_diagnostic_binding as b
+    from .lf1_p1_transaction import _stop_log_bytes
+    from .lf1_p1_chain import read_packet
+    from .lf1_r4_r15_raw_research import source_reader
+    from .fullstate import decode_leaf_packet
+    slot=Path(slot)
+    need(auth['scope']=='TWO_DYNAMIC_M1_CONTROLS_ONE_BACKWARD_ZERO_SGD' and
+         auth['plan_sha256']==seal['plan_sha256'],'WP4 runtime review scope')
+    def doc(path):return nq.exact_json(_stop_log_bytes(path))
+    def identity(path):
+        raw=_stop_log_bytes(path)
+        return dict(bytes=len(raw),sha256=b.sha(raw))
+    inputs=b._historical_inputs(root,seal['r15_archive'])
+    need(inputs['receipts']==seal['plan']['r15_input_receipts'],'WP4 runtime review archive')
+    with source_reader(root,seal['r15_archive']) as get:initial_raw=get('N4_initial.leaf',7051706)
+    need(b.sha(_stop_log_bytes(slot/'binding.json'))==seal['binding_sha256'],'WP4 runtime binding digest')
+    restore=doc(slot/'restore.json')
+    for k in ('original_template_roundtrip','lane_environment_roundtrip','M1_promotion_verified','actual_restore_verified'):
+        need(restore[k] is True,'WP4 runtime restore '+k)
+    candidate=doc(slot/'candidate.json')
+    col=slot/'collection';back=slot/'backward'
+    ci=identity(col/'manifest.json');bi=identity(back/'manifest.json')
+    need(ci==candidate['collection'] and bi==candidate['backward'],'WP4 runtime manifest identity')
+    carry=read_wp4_carry(col,ci,initial_raw=initial_raw,inputs=inputs)
+    physical=read_wp4_physical_prefix(slot/'physical',auth['plan_sha256'],inputs,c['limits'],evidence['setup'],
+        collection_out=col,collection_receipt=ci)
+    transport=read_wp4_backward(back,bi,col,ci)
+    need(carry==candidate['carry'] and physical==candidate['physical'] and transport==candidate['transport']
+         and physical['two_control_physical_prefix_complete'] and physical['collection_Data_transport_verified']
+         and carry['archived_initial_source_verified'],'WP4 runtime independent physical/learning transport')
+    manifest=doc(back/'manifest.json')['artifacts']
+    def leaves(name):return decode_leaf_packet(np,read_packet(back/name,manifest[name],16777216))[1]
+    a=leaves('input.leaf');g=leaves('gae.leaf');z=leaves('output.leaf')
+    # Only the observed typed dictionary paths and Transition field roots are
+    # reconstructed; no eval, producer object, or JAX template needed.
+    token=re.compile(r"\[('(?:[^'\\]|\\.)*')\]")
+    def dictionary(flat,prefix):
+        result={}
+        count=0
+        for key,value in flat.items():
+            if not key.startswith(prefix):continue
+            path=key[len(prefix):]
+            parts=[]
+            while path:
+                m=token.match(path)
+                need(m is not None,'WP4 persisted dictionary path '+key)
+                parts.append(ast.literal_eval(m.group(1)));path=path[m.end():]
+            need(bool(parts),'WP4 empty dictionary path')
+            d=result
+            for part in parts[:-1]:
+                d=d.setdefault(part,{})
+                need(type(d) is dict,'WP4 dictionary collision')
+            need(parts[-1] not in d,'WP4 duplicate dictionary path')
+            d[parts[-1]]=value;count+=1
+        need(count>0,'WP4 missing dictionary section '+prefix)
+        return result
+    prefix="['data']"
+    data=SimpleNamespace(**{k:dictionary(a,prefix+'.'+k) for k in ('observation','next_observation','extras')},
+        **{k:a[prefix+'.'+k] for k in ('action','reward','discount')})
+    learner="['learner']"
+    weights={k[len(learner):]:v for k,v in a.items() if k.startswith(learner+"['params']") or
+             k.startswith(learner+"['normalizer']")}
+    metrics={k:v for k,v in z.items() if k.startswith("['metrics']")}
+    forward=read_wp4_learning(np,data,weights,dictionary(g,''),dictionary(z,"['witness']"),metrics,c['limits'])
+    need(forward==candidate['forward'] and forward['forward_existing_limits_pass'] is True,
+         'WP4 independent persisted forward replay')
+    accounting=read_wp4_stop(slot,auth['plan_sha256'])
+    need(accounting['activity_complete'] and accounting['actual_completion_known']
+         and accounting['completed_counts']['host_forwards']==22 and accounting['completed_counts']['host_integrations']==20
+         and accounting['policy_draws_completed']==accounting['replay_draws_completed']==2
+         and accounting['backward_completed']==1,'WP4 completed operation reconciliation')
+    sampling=candidate['sampling']
+    need(sampling['samples']==sampling['rng_replay_draws']==2 and sampling['pinned_rng_replay'] is True
+         and sampling['behavior_density_max_error']<=c['limits']['logprob_abs']
+         and candidate['gradient_norm']==transport['gradient_norm']
+         and candidate['optimizer_updates']==candidate['committed_training_transitions']==0,
+         'WP4 runtime sampling/gradient receipt')
+    warnings=doc(slot/'warnings.json')
+    need(not any('scatter inputs have incompatible types' in x['message'] for x in warnings['warnings']),
+         'WP4 persisted precision warning')
+    total=wp4_artifact_total(slot,seal['resources']['artifact_bytes'])
+    return dict(carry=carry,physical=physical,backward=transport,forward=forward,
+        activity=accounting,aggregate_artifact_bytes=total,worker_rng_replay_reported=True,
+        independent_prng_arithmetic_verified=False,independent_gradient_origin_verified=False,
+        reward_recomputed=False,scientific_acceptance=False,production_authorized=False)

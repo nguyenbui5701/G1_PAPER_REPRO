@@ -764,24 +764,31 @@ def wp2_control_capture(jax,jp,forward,euler,full_m,sample,contact_sample,model,
     # A synthetic callback, raw journal, or a matched one-step grant cannot
     # authorize the 20 ms profile.
     if full_control and not interface_only and getattr(model,'nq',None)==36:
-        need(isinstance(operation,WP2OperationJournal) and operation.full_control is True
-             and operation.wp4 is False,'WP3 full-control native HELD')
-        import os,json
-        from .lf1_p1_transaction import _gradient_cmdline,_stop_log_bytes
-        from .lf1_r4_diagnostic_binding import canon
-        _gradient_cmdline(os.getpid(),_wp2_argv('wp2_native_worker',full_control=True))
-        _gradient_cmdline(os.getppid(),_wp2_argv('wp2_native_supervise',full_control=True))
-        _,_,slot,seal,auth,_,_=wp2_native_context(full_control=True)
-        need(seal['acceptance'].get('canonical_quaternion_transport')=='EXACT_FINITE_FP32_NORMALIZATION_REPLAY_V1'
-             and seal['acceptance']['quaternion_norm_error']==1e-5,'WP3 corrected state-boundary authority HELD')
-        need(operation.out==slot/'controls'/'00'/'operations' and operation.plan==auth['plan_sha256']
-             and operation.index==0 and operation.next==0 and not operation.pending
-             and _stop_log_bytes(slot/'claim.json')==canon(dict(auth=auth,pid=os.getppid())),
-             'WP3 full-control live reservation')
-        worker=json.loads(_stop_log_bytes(slot/'worker_once.json'))
-        need(worker['pid']==os.getpid() and worker['auth']==auth
-             and np.asarray(target).tobytes().hex()==seal['review']['plan']['candidate_target_hex'],
-             'WP3 full-control worker and target identity')
+        if isinstance(operation,WP2OperationJournal) and operation.wp4 is True:
+            _,_,slot,_,auth,_,_=wp4_live_worker()
+            need(terminal_views and operation.full_control is True and
+                 operation.out==slot/'physical'/'controls'/('%02d'%operation.index)/'operations'
+                 and operation.plan==auth['plan_sha256'] and operation.next==0 and not operation.pending,
+                 'WP4 physical dispatch exact live reservation')
+        else:
+            need(isinstance(operation,WP2OperationJournal) and operation.full_control is True
+                 and operation.wp4 is False,'WP3 full-control native HELD')
+            import os,json
+            from .lf1_p1_transaction import _gradient_cmdline,_stop_log_bytes
+            from .lf1_r4_diagnostic_binding import canon
+            _gradient_cmdline(os.getpid(),_wp2_argv('wp2_native_worker',full_control=True))
+            _gradient_cmdline(os.getppid(),_wp2_argv('wp2_native_supervise',full_control=True))
+            _,_,slot,seal,auth,_,_=wp2_native_context(full_control=True)
+            need(seal['acceptance'].get('canonical_quaternion_transport')=='EXACT_FINITE_FP32_NORMALIZATION_REPLAY_V1'
+                 and seal['acceptance']['quaternion_norm_error']==1e-5,'WP3 corrected state-boundary authority HELD')
+            need(operation.out==slot/'controls'/'00'/'operations' and operation.plan==auth['plan_sha256']
+                 and operation.index==0 and operation.next==0 and not operation.pending
+                 and _stop_log_bytes(slot/'claim.json')==canon(dict(auth=auth,pid=os.getppid())),
+                 'WP3 full-control live reservation')
+            worker=json.loads(_stop_log_bytes(slot/'worker_once.json'))
+            need(worker['pid']==os.getpid() and worker['auth']==auth
+                 and np.asarray(target).tobytes().hex()==seal['review']['plan']['candidate_target_hex'],
+                 'WP3 full-control worker and target identity')
     if viability:
         need(isinstance(requested_target,np.ndarray) and requested_target.dtype==np.float32 and
              requested_target.shape==(29,) and np.isfinite(requested_target).all(),'WP3 requested target')
@@ -1480,7 +1487,7 @@ def wp4_restore_initial(jax,jp,np,template,raw,inputs):
         actual_restore_verified=True,actual_policy_rng_verified=False)
 
 
-def wp4_collect_policy(jax,jp,np,network,networks,state,collect,limits,*,evidence_out,initial_raw,inputs):
+def wp4_collect_policy(jax,jp,np,network,networks,state,collect,limits,*,evidence_out,initial_raw,inputs,activity=None):
     """Capture real logits/keys from the existing policy; no optimizer call.
 
     The supplied held collector still requires a separately admitted physical
@@ -1518,7 +1525,10 @@ def wp4_collect_policy(jax,jp,np,network,networks,state,collect,limits,*,evidenc
     next_key,draw=jax.random.split(state['collector_key'])
     def recorded(obs,key):
         need(len(rows)<2 and not captured,'WP4 policy draw cardinality')
+        if activity is not None:activity('policy',len(rows),'begin')
         action,extras=policy(obs,key)
+        jax.block_until_ready((action,extras))
+        if activity is not None:activity('policy',len(rows),'end')
         need(len(captured)==1,'WP4 actual logits cardinality')
         row=dict(obs=jax.tree_util.tree_map(lambda x:np.asarray(x).copy(),obs),
             key=np.asarray(key).copy(),logits=np.asarray(captured.pop()).copy(),
@@ -1546,7 +1556,7 @@ def wp4_collect_policy(jax,jp,np,network,networks,state,collect,limits,*,evidenc
                 sampling_review_pending=True,optimizer_updates=0,committed=False,runtime_authorized=False)
 
 
-def wp4_pre_sgd(jax,jp,np,network,losses,state,data,key,limits,*,sampling,evidence_out,collection_out,collection_receipt,initial_raw,inputs,physical_out,plan_sha256,physical_metadata):
+def wp4_pre_sgd(jax,jp,np,network,losses,state,data,key,limits,*,sampling,evidence_out,collection_out,collection_receipt,initial_raw,inputs,physical_out,plan_sha256,physical_metadata,activity=None):
     """Held two-control learning probe, not a production gradient certificate.
 
     Reuse pinned loss and GAE. No optimizer call; the independent reader
@@ -1591,7 +1601,7 @@ def wp4_pre_sgd(jax,jp,np,network,losses,state,data,key,limits,*,sampling,eviden
             *[('sample_%02d.leaf'%t,sampling[t],4194304) for t in range(2)]]:
         need(read_packet(collection_path/name,collection[name],bound)==pack(jax,np,obj,bound),
              'WP4 backward input/collection identity '+name)
-    sampling_review=read_wp4_sampling(jax,np,network,state['collector_key'],data,sampling,limits)
+    sampling_review=read_wp4_sampling(jax,np,network,state['collector_key'],data,sampling,limits,activity=activity)
     params=state['params'];normalizer=state['normalizer']
     before=pack(jax,np,dict(params=params,normalizer=normalizer))
     optimizer_before=pack(jax,np,dict(optimizer=state['optimizer']))
@@ -1599,10 +1609,12 @@ def wp4_pre_sgd(jax,jp,np,network,losses,state,data,key,limits,*,sampling,eviden
         learner={k:v for k,v in state.items() if k!='environment'}))
     gae=jax.tree_util.tree_map(np.asarray,native_gae(jax,jp,network,losses,state,data))
     gae=retain('gae.leaf',gae)
+    if activity is not None:activity('backward',0,'begin')
     write_packet(out/'backward.begin',canon(dict(attempt=0,input=receipts['input.leaf'])),4096)
     (value,(metrics,witness)),grad=compiled_gradient(jax,losses,network)(params,normalizer,data,key)
     jax.block_until_ready((value,metrics,witness,grad))
     write_packet(out/'backward.end',canon(dict(attempt=0,completed=True)),4096)
+    if activity is not None:activity('backward',0,'end')
     need(jax.tree_util.tree_structure(params)==jax.tree_util.tree_structure(grad)
          and all(a.dtype==b.dtype==jp.float32 and a.shape==b.shape
                  for a,b in zip(jax.tree_util.tree_leaves(params),jax.tree_util.tree_leaves(grad))),
@@ -1649,6 +1661,24 @@ def _cpu_abstract_loader(guard):
     scope=dict(vars(nq),require_abstract=guard,host_bootstrap_identity=host_bootstrap_identity)
     exec(compile(loader,'<WP2 CPU abstract loader>','exec',dont_inherit=True),scope)
     return scope['load_diagnostic']
+
+
+def wp4_cpu_argv(root,r3_archive,wp3_pass_archive,r15_archive,out,stage,host_identity=None):
+    """One command builder for CPU dispatch and independent seal reconstruction."""
+    import sys
+    from pathlib import Path
+    from .lf1_r4_diagnostic_binding import canon
+    need(stage in ('static','abstract') and (host_identity is None)==(stage=='static'),
+         'WP4 CPU stage argv scope')
+    code=("from research.locomotion_foundation.lf1_r4_candidate import wp4_static_plan;"
+          "import sys,json; a=sys.argv[1:]; kw=dict(r15_archive=a[3] or None);"
+          "kw.update(json.loads(a[4])); wp4_static_plan(a[0],a[1],a[2],**kw)")
+    args=[str(Path(root).resolve()),str(Path(r3_archive).absolute()),str(Path(wp3_pass_archive).absolute()),
+          '' if r15_archive is None else str(Path(r15_archive).absolute())]
+    kwargs=dict(run_static=True) if stage=='static' else dict(
+        static_log=str(Path(out)/'static'/'worker.log'),static_log_identity=host_identity,
+        abstract_out=str(Path(out)/'model'))
+    return [sys.executable,'-B','-c',code,*args,canon(kwargs).decode()]
 
 
 def wp4_static_plan(root,r3_archive,wp3_pass_archive,*,r15_archive=None,run_static=False,abstract_out=None,static_log=None,static_log_identity=None,integrated_out=None):
@@ -1699,19 +1729,10 @@ def wp4_static_plan(root,r3_archive,wp3_pass_archive,*,r15_archive=None,run_stat
         need(out==out.resolve() and not out.is_relative_to(root),'WP4 external integrated evidence')
         out=_exclusive_directory(out)
         reports={};argv={}
-        code=("from research.locomotion_foundation.lf1_r4_candidate import wp4_static_plan;"
-              "import sys,json; a=sys.argv[1:]; kw=dict(r15_archive=a[3] or None);"
-              "kw.update(json.loads(a[4])); wp4_static_plan(a[0],a[1],a[2],**kw)")
-        args=[str(root),str(Path(r3_archive).absolute()),str(Path(wp3_pass_archive).absolute()),
-              '' if r15_archive is None else str(Path(r15_archive).absolute())]
         for stage in ('static','abstract'):
-            if stage=='static':
-                kwargs=dict(run_static=True)
-            else:
-                kwargs=dict(static_log=str(out/'static'/'worker.log'),
-                            static_log_identity=reports['static']['artifacts']['worker.log'],
-                            abstract_out=str(_exclusive_directory(out/'model')))
-            argv[stage]=[sys.executable,'-B','-c',code,*args,b.canon(kwargs).decode()]
+            if stage=='abstract':_exclusive_directory(out/'model')
+            argv[stage]=wp4_cpu_argv(root,r3_archive,wp3_pass_archive,r15_archive,out,stage,
+                None if stage=='static' else reports['static']['artifacts']['worker.log'])
             child=_run_monitored_child(_exclusive_directory(out/stage),
                 argv[stage],cwd=root,
                 environ=dict(os.environ),sample=lambda:dict(free_bytes=shutil.disk_usage(out).free,
@@ -2240,9 +2261,8 @@ def bind_wp2_model(api, root, inputs, r3_raw, *, research_cap=3):
     def dynamic_provider(out,plan_sha256,limits):
         """WP4 provider assembly using the same private M1 solver and reader.
 
-        Deliberately source-held: wp2_control_capture still rejects WP4 for
-        actual G1 until a distinct live one-use authority is implemented.
-        No call to this factory constitutes runtime admission.
+        Actual G1 dispatch requires the distinct WP4 live one-use chain.
+        Synthetic fixtures do not establish runtime admission.
         """
         from .lf1_p1_transaction import _exclusive_directory
         from .lf1_p1_chain import write_packet,read_packet
@@ -2252,6 +2272,10 @@ def bind_wp2_model(api, root, inputs, r3_raw, *, research_cap=3):
         from .lf1_p1 import exact_limits
         need(research_cap==12 and digest(plan_sha256),'WP4 provider scope')
         exact_limits(limits)
+        if getattr(model,'nq',None)==36:
+            r,c,slot,_,auth,_,_=wp4_live_worker()
+            need(r==root and Path(out)==slot/'physical' and plan_sha256==auth['plan_sha256']
+                 and limits==c['limits'] and jax.default_backend()=='gpu','WP4 provider live scope')
         out=_exclusive_directory(Path(out))
         controls=_exclusive_directory(out/'controls')
         targets=_exclusive_directory(out/'targets')
@@ -2263,9 +2287,11 @@ def bind_wp2_model(api, root, inputs, r3_raw, *, research_cap=3):
             nonlocal next_index
             need(next_index<2 and type(dynamic) is dict and
                  set(dynamic)=={'start','action','requested','proposal'},'WP4 dynamic control scope')
-            # This guard is deliberately before reservation or any native call.
-            # No caller-provided callback/flag can unlock actual G1.
-            need(getattr(model,'nq',None)!=36,'WP4 actual provider HELD: distinct one-use admission required')
+            # No caller-provided flag or WP3 authority can unlock actual G1.
+            if getattr(model,'nq',None)==36:
+                _,_,slot,_,auth,_,_=wp4_live_worker()
+                need(out==slot/'physical' and plan_sha256==auth['plan_sha256'],
+                     'WP4 dynamic provider live scope')
             i=next_index
             for x,y in ((initial.qpos,dynamic['start']['qpos']),(initial.qvel,dynamic['start']['qvel']),
                         (requested,dynamic['requested']),(applied,dynamic['proposal']['applied'])):
@@ -3086,3 +3112,332 @@ def wp2_final_static(root, r3_archive, *, r15_archive=None, abstract_log=None, a
         native_authorized=False,production_authorized=False,scientific_acceptance=False)
     print('WP2_FINAL_STATIC_HOST_RECEIPT '+b.canon(receipt).decode(),flush=True)
     return receipt
+
+
+# Distinct WP4 qualification only. No marker is issued by these builders.
+WP4_SEAL='docs/research_rules/LF1_WP4_PRE_SGD_STATIC_SEAL.json'
+WP4_GRANT='docs/research_rules/LF1_WP4_PRE_SGD_OWNER_ONCE.json'
+WP4_SCOPE='TWO_DYNAMIC_M1_CONTROLS_ONE_BACKWARD_ZERO_SGD'
+
+
+def wp4_native_seal(root,cpu_out,cpu_identity,r3_archive,wp3_pass_archive,r15_archive=None):
+    """Rebuild a prospective seal from current CPU evidence and retained archives."""
+    from pathlib import Path
+    from . import native_qualification as nq,lf1_r4_diagnostic_binding as b
+    from . import lf1_r4_diagnostic_runtime as old
+    from .lf1_p1_chain import read_packet
+    from .lf1_r4_solver_exit_witness import read_wp4_cpu_admission,read_wp3_pass_archive,WP3_CANON_PASS_SHA,read_wp4_initial
+    from .lf1_r4_r15_raw_research import source_reader
+    from .source_projection import prepare_native_source
+    root=Path(root).resolve()
+    def path(x,external=False):
+        p=Path(x)
+        need(p.is_absolute() and p==p.resolve() and (not external or not p.is_relative_to(root)),
+             'WP4 canonical evidence path')
+        return str(p)
+    cpu_out=path(cpu_out,True);r3_archive=path(r3_archive)
+    wp3_pass_archive=path(wp3_pass_archive,True)
+    r15_archive=None if r15_archive is None else path(r15_archive)
+    out=Path(cpu_out)
+    receipt=nq.exact_json(read_packet(out/'integrated.json',cpu_identity,16777216))
+    need(receipt['schema']=='LF1_WP4_INTEGRATED_CPU_2' and receipt['status']=='CPU_BOUNDARIES_COMPLETE'
+         and receipt['review_error'] is None and receipt['retry_allowed'] is False,
+         'WP4 actual integrated CPU receipt')
+    for k in ('final_static_admission','runtime_authorized','production_authorized','scientific_acceptance'):
+        need(receipt[k] is False,'WP4 CPU receipt scope '+k)
+    source=receipt['source'];tree=receipt['tree']
+    def git(*x):return nq.git(root,*x)
+    need(nq.is_sha(source,40) and nq.is_sha(tree,40) and git('rev-parse',source+'^{tree}').decode().strip()==tree
+         and git('symbolic-ref','--short','HEAD').decode().strip()==nq.BRANCH
+         and git('rev-parse','HEAD:G1_RESEARCH_RULES.md').decode().strip()==nq.ROOT_BLOB
+         and not git('status','--porcelain','--untracked-files=no'),'WP4 seal source identity')
+    # Only the two prospective authority files may differ from tested source.
+    need(set(git('diff','--name-only',source,'HEAD').decode().splitlines())<={WP4_SEAL,WP4_GRANT},
+         'WP4 seal source drift')
+    reports=receipt['stages']
+    argv={k:wp4_cpu_argv(root,r3_archive,wp3_pass_archive,r15_archive,out,k,
+          None if k=='static' else reports['static']['artifacts']['worker.log']) for k in ('static','abstract')}
+    review=read_wp4_cpu_admission(root,out,source,tree,argv,reports)
+    need(review==receipt['independent_review'],'WP4 independent CPU review identity')
+    def marker(stage,tag):
+        raw=read_packet(out/stage/'worker.log',reports[stage]['artifacts']['worker.log'],16777216)
+        rows=[x[len(tag)+1:] for x in raw.decode().splitlines() if x.startswith(tag+' ')]
+        need(len(rows)==1,'WP4 seal marker '+tag)
+        return nq.exact_json(rows[0].encode())
+    p=marker('static','WP4_HELD_PLAN')
+    abstract=marker('abstract','WP4_ABSTRACT_BOUNDARY')
+    host=marker('static','WP4_HELD_STATIC_RECEIPT')
+    need(b.sha(b.canon(p))==review['plan_sha256'],'WP4 plan receipt identity')
+    raw=git('show',source+':'+nq.CONTRACT)
+    need(b.sha(raw)==old.CONTRACT_SHA==p['contract_sha256'],'WP4 frozen contract')
+    c=nq.validate_contract(nq.exact_json(raw))
+    caps=dict(controls=2,forwards=22,integrations=20,solver_attempts=264,positive_trials=1584,
+        policy_draws=2,rng_replay_draws=2,backward_attempts=1,resets=0,optimizer_updates=0,
+        committed_training_transitions=0)
+    need(p['proposed_caps']==caps and p['proposed_resource_ceiling']==c['resources']
+         and p['frozen_limits']==c['limits'] and p['lanes']==1 and p['unroll']==2 and p['mode']=='M1'
+         and p['control_dt']==.02 and p['sim_dt']==.002 and p['solver_cap']==12
+         and p['target_rule']=='TYPED_C1_CURRENT_POSITION_FIXED_TARGET_STRICT_SAME_SOLVE_STOP'
+         and p['proposed_leaf_payload_ceiling_bytes']==156*1048576+131072
+         and p['proposed_evidence_packet_caps']==dict(physical=4194304,dynamic_target=65536,carry=4194304,learner=16777216),
+         'WP4 exact bounded numerical plan')
+    r3_raw,evidence,_=wp2_retained_r3(root,r3_archive)
+    inputs=b._historical_inputs(root,r15_archive)
+    old.historical_check(inputs);old.inspect_binding(evidence['binding'],inputs);old.inspect_setup(evidence['setup'],inputs)
+    with source_reader(root,r15_archive) as get:
+        initial_raw=get('N4_initial.leaf',7051706)
+        _,initial=read_wp4_initial(initial_raw,inputs)
+    _,_,prior=read_wp3_pass_archive(read_packet(wp3_pass_archive,
+        dict(bytes=320373,sha256=WP3_CANON_PASS_SHA),320373),retained_root=Path.home(),
+        inputs=inputs,limits=c['limits'],metadata=evidence['setup'])
+    prepared=prepare_native_source()
+    projected=wp4_host_projection((root/'research/locomotion_foundation/native_binding.py').read_bytes(),
+                                   Path(prepared['source_path']).read_bytes())
+    need(p['r3_archive_sha256']==b.sha(r3_raw) and p['r15_input_receipts']==inputs['receipts']
+         and p['prior_pass']==prior and p['initial_evidence']==initial
+         and p['projection_sha256']=={k:b.sha(v.encode()) for k,v in projected.items()},
+         'WP4 exact retained archive and projection binding')
+    wp3_retired_markers(root,full_control=True,canonical=True,wp4=True)
+    resources=dict(c['resources'],deadline_seconds=min(3600,c['resources']['deadline_seconds']))
+    need(p['proposed_leaf_payload_ceiling_bytes']+2*resources['log_bytes']<resources['artifact_bytes'],
+         'WP4 aggregate cap headroom')
+    acceptance=dict(scope=WP4_SCOPE,strict_physical_excess=0,forbidden_contacts=0,
+        endpoint_reprojection=False,partial_control_commit=False,reset=0,optimizer_updates=0,
+        frozen_limits=c['limits'],quaternion_transport=WP3_CANON_TRANSPORT,
+        independent_gradient_origin_required_for_production=True,failure_policy='GLOBAL_STOP_NO_RETRY')
+    return dict(schema='LF1_WP4_PRE_SGD_STATIC_SEAL_1',scope=WP4_SCOPE,source=source,tree=tree,
+        plan=p,plan_sha256=review['plan_sha256'],cpu_review=review,cpu_identity=cpu_identity,cpu_out=cpu_out,
+        r3_archive=r3_archive,wp3_pass_archive=wp3_pass_archive,r15_archive=r15_archive,
+        binding_sha256=abstract['actual_model_binding_sha256'],seed_receipt_sha256=host['seed_receipt_sha256'],
+        resources=resources,acceptance=acceptance,native_authorized=False,production_authorized=False)
+
+
+def wp4_native_grant(seal_commit,seal):
+    """Pure prospective Owner payload; never writes or approves a grant."""
+    from .lf1_p0 import digest
+    from .lf1_r4_diagnostic_binding import canon,sha
+    need(digest(seal_commit,40) and seal['schema']=='LF1_WP4_PRE_SGD_STATIC_SEAL_1'
+         and seal['scope']==WP4_SCOPE and seal['native_authorized'] is False
+         and seal['production_authorized'] is False and sha(canon(seal['plan']))==seal['plan_sha256'],
+         'WP4 distinct prospective grant scope')
+    return dict(schema='LF1_WP4_PRE_SGD_OWNER_ONCE_1',scope=WP4_SCOPE,seal_commit=seal_commit,
+        seal_sha256=sha(canon(seal)),plan_sha256=seal['plan_sha256'],
+        acceptance_sha256=sha(canon(seal['acceptance'])),resources_sha256=sha(canon(seal['resources'])),
+        caps=seal['plan']['proposed_caps'],model_constructions=1,templates=1,
+        retry_allowed=False,production_authorized=False)
+
+
+def wp4_native_context():
+    """Exact separate source->seal->Owner grant, including CPU and seed evidence."""
+    import os
+    from pathlib import Path
+    from . import native_qualification as nq,lf1_r4_diagnostic_runtime as old
+    from .lf1_p1_transaction import _stop_log_bytes
+    from .lf1_r4_diagnostic_binding import canon,sha
+    from .lf1_seed_scope import verify_lf1_seeds
+    root=Path.cwd()
+    need(root==Path(__file__).resolve().parents[2] and 'LF0_NATIVE_ROLE' not in os.environ,
+         'WP4 isolated native checkout')
+    def git(*x):return nq.git(root,*x)
+    need(git('symbolic-ref','--short','HEAD').decode().strip()==nq.BRANCH
+         and not git('status','--porcelain','--untracked-files=no'),'WP4 clean official branch')
+    try:
+        sb=_stop_log_bytes(root/WP4_SEAL);gb=_stop_log_bytes(root/WP4_GRANT)
+    except (OSError,ValueError) as exc:
+        raise RuntimeError('WP4 HELD: distinct static seal and Owner grant required') from exc
+    seal=nq.exact_json(sb);grant=nq.exact_json(gb)
+    head=git('rev-parse','HEAD').decode().strip();seal_commit=git('rev-parse','HEAD^').decode().strip()
+    need(grant==wp4_native_grant(seal_commit,seal),'WP4 exact Owner grant')
+    old.verify_git_edge(git,seal['source'],seal_commit,WP4_SEAL,seal)
+    old.verify_git_edge(git,seal_commit,head,WP4_GRANT,grant)
+    need(seal==wp4_native_seal(root,seal['cpu_out'],seal['cpu_identity'],seal['r3_archive'],
+         seal['wp3_pass_archive'],seal['r15_archive']),'WP4 independent static seal reconciliation')
+    c=nq.validate_contract(nq.exact_json(git('show','HEAD:'+nq.CONTRACT)))
+    raw,evidence,extra=wp2_retained_r3(root,seal['r3_archive'])
+    extra.update(wp3_retired_markers(root,full_control=True,canonical=True,wp4=True))
+    need(not set(extra)&{WP4_SEAL,WP4_GRANT},'WP4 metadata collision')
+    seed=verify_lf1_seeds(root,c,extra={**extra,WP4_SEAL:sb,WP4_GRANT:gb})
+    need(sha(canon(seed))==seal['seed_receipt_sha256'],'WP4 exact seed receipt')
+    slot=Path.home()/('lf1_wp4_pre_sgd_once_'+sha(gb))
+    need(slot==slot.resolve() and not slot.is_relative_to(root),'WP4 external one-use namespace')
+    auth=dict(head=head,seal_commit=seal_commit,seal_sha256=sha(sb),grant_sha256=sha(gb),
+        plan_sha256=grant['plan_sha256'],scope=WP4_SCOPE,production_authorized=False)
+    return root,c,slot,seal,auth,raw,evidence
+
+
+def _wp4_argv(role):
+    import sys
+    need(role in ('wp4_native_worker','wp4_native_supervise'),'WP4 process role')
+    return [sys.executable,'-B','-c','from '+__name__+' import '+role+'; '+role+'()']
+
+
+def wp4_live_worker(*,reserved=False):
+    """No caller capability flag can substitute for the actual claimed process."""
+    import os
+    from . import lf1_p1_transaction as t,lf1_r4_diagnostic_binding as b
+    context=wp4_native_context()
+    root,c,slot,seal,auth,_,_=context
+    pid=os.getppid()
+    t._gradient_cmdline(pid,_wp4_argv('wp4_native_supervise'))
+    t._gradient_cmdline(os.getpid(),_wp4_argv('wp4_native_worker'))
+    need(pid>1 and os.getsid(0)==os.getpid() and
+         t._stop_log_bytes(slot/'claim.json')==b.canon(dict(auth=auth,pid=pid)),
+         'WP4 claimed isolated worker')
+    dispatch=t._stop_log_bytes(slot/'monitor'/'dispatch.json')
+    need(dispatch==b.canon(dict(schema='LF1_HELD_CHILD_1',supervisor_pid=pid,
+         argv_sha256=b.sha(b.canon(_wp4_argv('wp4_native_worker'))),runtime_authorized=False)),
+         'WP4 dispatch identity')
+    if not reserved:
+        need(t._stop_log_bytes(slot/'worker_once.json')==b.canon(dict(pid=os.getpid(),
+             dispatch_sha256=b.sha(dispatch),auth=auth)),'WP4 exclusive worker identity')
+    return context
+
+
+def wp4_native_worker():
+    """One admitted model, two scalar controls and one backward; no optimizer."""
+    import os,signal,ctypes
+    from pathlib import Path
+    from contextlib import ExitStack
+    from . import native_qualification as nq,lf1_p1_transaction as t
+    from . import lf1_r4_diagnostic_runtime as old,lf1_r4_diagnostic_binding as b,model_binding as mb
+    from .lf1_p1_chain import write_packet
+    from .lf1_r4_r3_held import WarningWitness
+    from .lf1_r4_r15_raw_research import source_reader
+    from .lf1_p1_learner import make_production_network,training_fullstate_template
+    from .source_projection import prepare_native_source
+    from .lf1_r4_solver_exit_witness import wp4_artifact_total
+    pid=os.getppid()
+    need(pid>1 and ctypes.CDLL(None,use_errno=True).prctl(1,signal.SIGKILL,0,0,0)==0 and os.getppid()==pid,
+         'WP4 worker parent death guard')
+    root,c,slot,seal,auth,raw,evidence=wp4_live_worker(reserved=True)
+    def save(name,value):return write_packet(slot/name,b.canon(value),16777216)
+    save('worker_once.json',dict(pid=os.getpid(),dispatch_sha256=b.sha(t._stop_log_bytes(slot/'monitor'/'dispatch.json')),auth=auth))
+    def live():
+        need(os.getppid()==pid and nq.git(root,'rev-parse','HEAD').decode().strip()==auth['head']
+             and not nq.git(root,'status','--porcelain','--untracked-files=no')
+             and t._stop_log_bytes(slot/'claim.json')==b.canon(dict(auth=auth,pid=pid)),
+             'WP4 live worker drift')
+        wp4_artifact_total(slot,seal['resources']['artifact_bytes'])
+    inputs=b._historical_inputs(root,seal['r15_archive'])
+    old.historical_check(inputs)
+    need(inputs['receipts']==seal['plan']['r15_input_receipts'],'WP4 runtime archive identity')
+    with source_reader(root,seal['r15_archive']) as get:initial_raw=get('N4_initial.leaf',7051706)
+    prepared=prepare_native_source()
+    projected=wp4_host_projection((root/'research/locomotion_foundation/native_binding.py').read_bytes(),
+                                  Path(prepared['source_path']).read_bytes())
+    need({k:b.sha(v.encode()) for k,v in projected.items()}==seal['plan']['projection_sha256'],
+         'WP4 runtime source projection identity')
+    activity_out=t._exclusive_directory(slot/'activity')
+    order=[(kind,i,phase) for i in range(2) for kind in ('policy','control') for phase in ('begin','end')]
+    order += [(kind,i,phase) for kind,n in (('rng_replay',2),('backward',1)) for i in range(n) for phase in ('begin','end')]
+    events=[]
+    def activity(kind,i,phase):
+        live()
+        need(len(events)<len(order) and (kind,i,phase)==order[len(events)],'WP4 activity order')
+        write_packet(activity_out/('%02d.json'%len(events)),b.canon(dict(plan_sha256=auth['plan_sha256'],
+            kind=kind,index=i,phase=phase)),4096)
+        events.append((kind,i,phase))
+    def operation(kind,lanes,phase):
+        need(kind=='control' and lanes==1,'WP4 collector operation scope')
+        i=sum(k=='control' and p=='end' for k,_,p in events)
+        activity(kind,i,phase)
+    witness=WarningWitness()
+    try:
+        with witness,ExitStack() as stack:
+            scope=dict(vars(nq),require_grant=live)
+            exec(compile(old._loader_source(),'<WP4 exact held loader>','exec',dont_inherit=True),scope)
+            live();save('model.begin',dict(model_constructions=1,reset=0,optimizer_updates=0))
+            api=scope['load_diagnostic'](root,c,slot)
+            os.environ['LF0_NATIVE_ROLE']='worker'
+            try:
+                for key,installer in [('collision_adapter',mb.install_plane_box_adapter),
+                    ('solver_adapter',mb.install_cpu_style_solver_adapter),
+                    ('spatial_force_adapter',mb.install_spatial_force_adapter)]:
+                    api[key],undo=installer(root,c,api);stack.callback(undo)
+            finally:os.environ.pop('LF0_NATIVE_ROLE',None)
+            jax,jp,np=api['jax'],api['jp'],api['np']
+            need(jax.__version__=='0.4.35' and jax.default_backend()=='gpu' and not jax.config.x64_enabled,
+                 'WP4 baseline native precision')
+            from jax.experimental import enable_x64
+            env=api['env']
+            network=make_production_network(jax,jp,api['networks'],api['stats'])
+            save('template.begin',dict(templates=1,reset=0))
+            template=training_fullstate_template(jax,jp,api['optax'],network,api['losses'],
+                         api['stats'],api['specs'],env,qualification_only=True,lanes=16)
+            live()
+            with enable_x64():
+                state,restore=wp4_restore_initial(jax,jp,np,template,initial_raw,inputs)
+                save('restore.json',restore)
+                network=bind_candidate_network(jax,jp,network,wp4_sampling=True)
+                bound=bind_wp2_model(api,root,inputs,raw,research_cap=12)
+                need(b.sha(b.canon(bound['binding']))==seal['binding_sha256'],'WP4 native model binding')
+                save('binding.json',bound['binding'])
+                projected_env,factory=bound['bind_dynamic_environment'](projected,prepared,c['limits'])
+                provider=bound['dynamic_provider'](slot/'physical',auth['plan_sha256'],c['limits'])
+                _,collect=factory(jax,jp,api['types'],projected_env,lanes=1,unroll=2,
+                    canonical_control=provider['control'],limits=c['limits'],qualification_only=True,operation=operation)
+                collected=wp4_collect_policy(jax,jp,np,network,api['networks'],state,collect,c['limits'],
+                    evidence_out=slot/'collection',initial_raw=initial_raw,inputs=inputs,activity=activity)
+                live()
+                key=jax.random.split(state['sgd_key'])[1]
+                learned=wp4_pre_sgd(jax,jp,np,network,api['losses'],state,collected['data'],key,c['limits'],
+                    sampling=collected['sampling'],evidence_out=slot/'backward',collection_out=slot/'collection',
+                    collection_receipt=collected['evidence_manifest'],initial_raw=initial_raw,inputs=inputs,
+                    physical_out=slot/'physical',plan_sha256=auth['plan_sha256'],physical_metadata=evidence['setup'],
+                    activity=activity)
+                need(events==order and learned['optimizer_updates']==0,'WP4 complete pre-SGD operation inventory')
+                save('candidate.json',dict(collection=collected['evidence_manifest'],backward=learned['evidence_manifest'],
+                    carry=collected['carry_review'],physical=learned['physical_review'],transport=learned['backward_transport'],
+                    forward=learned['independent_forward'],sampling=learned['sampling_review'],gradient_norm=learned['gradient_norm'],
+                    optimizer_updates=0,committed_training_transitions=0,independent_gradient_origin_verified=False,
+                    production_authorized=False,scientific_acceptance=False))
+            need(not jax.config.x64_enabled,'WP4 x64 scope restored')
+    finally:save('warnings.json',witness.receipt())
+    need(not any('scatter inputs have incompatible types' in x['message'] for x in witness.receipt()['warnings']),
+         'WP4 native precision warning')
+    live()
+
+
+def wp4_native_supervise():
+    """One exclusive monitored attempt, independent reader only after quiescence."""
+    import os
+    from . import lf1_p1_transaction as t,lf1_r4_diagnostic_binding as b
+    from .lf1_p1_chain import write_packet
+    from .lf1_r4_solver_exit_witness import read_wp4_runtime,read_wp4_stop,wp4_artifact_total
+    root,c,slot,seal,auth,raw,evidence=wp4_native_context()
+    t._gradient_cmdline(os.getpid(),_wp4_argv('wp4_native_supervise'))
+    t._gradient_remote_head(auth['head']);t.gradient_dependency_inventory(root)
+    r=seal['resources']
+    t._exclusive_directory(slot)
+    def save(name,value):return write_packet(slot/name,b.canon(value),16777216)
+    save('claim.json',dict(auth=auth,pid=os.getpid()))
+    def sample():
+        wp4_artifact_total(slot,r['artifact_bytes'])
+        return t.production_gpu_sample(c)
+    child=t._run_monitored_child(t._exclusive_directory(slot/'monitor'),_wp4_argv('wp4_native_worker'),
+        cwd=root,environ=dict(os.environ),sample=sample,deadline_seconds=r['deadline_seconds'],
+        interval_seconds=r['sample_interval_seconds'],log_cap=r['log_bytes'])
+    review=None;monitor=None;accounting=None;error=None
+    if child['group_quiescent'] is True:
+        try:
+            accounting=read_wp4_stop(slot,auth['plan_sha256'])
+            if child['status']=='CHILD_EXIT_ZERO' and child['worker_rc']==0:
+                monitor=t.read_gradient_monitor(slot/'monitor',_wp4_argv('wp4_native_worker'),c,
+                    b.sha(t._stop_log_bytes(slot/'monitor'/'dispatch.json')),
+                    b.sha(t._stop_log_bytes(slot/'monitor'/'child_result.json')))
+                review=read_wp4_runtime(root,slot,seal,auth,c,evidence)
+        except (OSError,ValueError,KeyError,TypeError,RuntimeError) as exc:
+            error=type(exc).__name__+': '+str(exc)[:1024]
+    complete=bool(review and monitor and error is None and accounting and accounting['activity_complete'])
+    result=dict(schema='LF1_WP4_PRE_SGD_RESULT_1',auth=auth,child=child,monitor=monitor,
+        review=review,stop_accounting=accounting,error=error,pre_sgd_probe_complete=complete,
+        independent_gradient_origin_verified=False,scientific_acceptance=False,
+        production_authorized=False,optimizer_updates=0,committed_training_transitions=0,retry_allowed=False)
+    # Reserve the final receipt itself within the aggregate cap before writing.
+    try:wp4_artifact_total(slot,r['artifact_bytes']-len(b.canon(result)))
+    except (OSError,ValueError) as exc:
+        complete=False;result.update(pre_sgd_probe_complete=False,error='WP4 final aggregate cap: '+str(exc)[:512])
+    save('exit.json' if complete else 'stop.json',result)
+    print('WP4_NATIVE_RESULT '+b.canon(result).decode(),flush=True)
+    need(complete,'WP4 native STOP; no retry')
+    return result

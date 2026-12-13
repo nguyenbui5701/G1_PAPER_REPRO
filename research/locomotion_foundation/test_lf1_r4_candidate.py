@@ -574,6 +574,37 @@ class R4CandidateTest(unittest.TestCase):
             with self.assertRaises(ValueError):read_wp2_search(p,a,g,v,b,receipt)
         self.assertEqual(jax.config.x64_enabled,original)
 
+    def test_wp4_distinct_runtime_budget_and_stop_prefix(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from .lf1_r4_candidate import wp4_native_grant,WP4_SCOPE,WP4_SEAL,WP4_GRANT,WP3_CANON_GRANT
+        from .lf1_r4_solver_exit_witness import read_wp4_stop,wp4_artifact_total
+        from .lf1_r4_diagnostic_binding import canon,sha
+        p=dict(proposed_caps=dict(controls=2,optimizer_updates=0,backward_attempts=1))
+        seal=dict(schema='LF1_WP4_PRE_SGD_STATIC_SEAL_1',scope=WP4_SCOPE,native_authorized=False,
+            production_authorized=False,plan=p,plan_sha256=sha(canon(p)),acceptance={},resources={})
+        grant=wp4_native_grant('a'*40,seal)
+        self.assertEqual(grant['scope'],WP4_SCOPE)
+        self.assertFalse(grant['retry_allowed'] or grant['production_authorized'])
+        self.assertNotEqual(WP4_GRANT,WP3_CANON_GRANT)
+        with self.assertRaises(ValueError):wp4_native_grant('a'*40,dict(seal,scope='WP3'))
+        with TemporaryDirectory() as tmp:
+            slot=Path(tmp)
+            self.assertFalse(read_wp4_stop(slot,'b'*64)['activity_complete'])
+            activity=slot/'activity';activity.mkdir()
+            raw=canon(dict(plan_sha256='b'*64,kind='policy',index=0,phase='begin'))
+            (activity/'00.json').write_bytes(raw)
+            r=read_wp4_stop(slot,'b'*64)
+            self.assertEqual(r['pending_activity'],['policy',0,'begin'])
+            self.assertFalse(r['actual_completion_known'])
+            self.assertEqual(wp4_artifact_total(slot,len(raw)),len(raw))
+            with self.assertRaises(ValueError):wp4_artifact_total(slot,len(raw)-1)
+            (activity/'02.json').write_bytes(raw)
+            with self.assertRaises(ValueError):read_wp4_stop(slot,'b'*64)
+            (activity/'02.json').unlink()
+            (slot/'link').symlink_to(activity/'00.json')
+            with self.assertRaises(ValueError):wp4_artifact_total(slot,10000)
+
     def test_wp4_integrated_cpu_independent_receipts(self):
         from pathlib import Path
         from tempfile import TemporaryDirectory
