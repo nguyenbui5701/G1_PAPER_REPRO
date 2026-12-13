@@ -6,6 +6,8 @@ second solve or counterfactual. It is source preparation only.
 """
 import ast
 import hashlib
+from contextlib import contextmanager
+from contextvars import ContextVar
 import numpy as np
 from .lf1_r4_solver_witness import need
 from .lf1_r4_candidate import WP5_SHARD
@@ -1544,7 +1546,26 @@ def decode_wp2_packet(raw,*,batch=False,wp5_batch=False):
     return root
 
 
-def reconcile_wp2_packet(raw,operations,inputs,limits,metadata,control_index,*,horizon=10,candidate_target=None,full_control=False,wp4_dynamic=None,adaptive=False,wp5_batch=False):
+_wp5_workers=ContextVar('wp5_cpu_readers',default=None)
+
+
+@contextmanager
+def wp5_reader_group():
+    """One bounded group per audit. Spawn avoids forking a live JAX process."""
+    import multiprocessing as mp,os
+    from concurrent.futures import ProcessPoolExecutor
+    from .lf1_r4_candidate import wp5_contract
+    need(_wp5_workers.get() is None,'WP5 nested reader group')
+    cap=wp5_contract()['reader_workers']
+    need(os.environ.get('OPENBLAS_NUM_THREADS')=='1' and os.environ.get('OMP_NUM_THREADS')=='1',
+         'WP5 CPU reader thread limits')
+    with ProcessPoolExecutor(max_workers=cap,mp_context=mp.get_context('spawn')) as pool:
+        token=_wp5_workers.set(pool)
+        try:yield pool
+        finally:_wp5_workers.reset(token)
+
+
+def reconcile_wp2_packet(raw,operations,inputs,limits,metadata,control_index,*,horizon=10,candidate_target=None,full_control=False,wp4_dynamic=None,adaptive=False,wp5_batch=False,decoded_out=None):
     """Independent packet/journal replay on archived or explicit dynamic starts.
     Dynamic per-packet acceptance is conditional on supplied inputs; the
     ordered prefix reader binds qpos/qvel continuity, not fullstate or learning.
@@ -1578,6 +1599,9 @@ def reconcile_wp2_packet(raw,operations,inputs,limits,metadata,control_index,*,h
     one=horizon==1
     need(type(control_index) is int and 0<=control_index<(32 if wp5_batch else 2 if dynamic else 1 if full_control else 2 if one else 8),'WP2 control index')
     record=decode_wp2_packet(raw,batch=wp5_batch or (not one and control_index%4==3),wp5_batch=wp5_batch)
+    if decoded_out is not None:
+        need(wp5_batch and type(decoded_out) is dict and not decoded_out,'WP5 decoder output')
+        decoded_out.update(record)
     mode='M1' if wp5_batch or control_index<(1 if one else 4) else 'M2'
     lanes=(4,) if one or full_control else (4,5,7) if control_index%4==3 else ((4,5,7)[control_index%4],)
     if wp5_batch:
@@ -1614,14 +1638,20 @@ def reconcile_wp2_packet(raw,operations,inputs,limits,metadata,control_index,*,h
             need(isinstance(x,np.ndarray) and x.ndim>0 and x.shape[0]==len(lanes),
                  'WP5 complete batch lane axis')
             return np.asarray(x[i])
+        pool=_wp5_workers.get()
+        jobs=[]
         for i in lanes:
             lane_record=dict(record,prefix=select(record['prefix'],i),
                 endpoint=select(record['endpoint'],i),failed=select(record['failed'],i))
             if stage==0:
-                reports.append(read_wp2_control(lane_record,None,i,control_index,select(start,i),
-                    inputs['model'],limits,metadata,research_carry='M1',research_cap=12,
-                    horizon=horizon,candidate_target=candidate_target[i],full_control=True,
-                    dynamic_requested=wp4_dynamic['requested'][i],adaptive=adaptive,wp5_batch_lane=True))
+                args=(lane_record,None,i,control_index,select(start,i),inputs['model'],limits,metadata)
+                kw=dict(research_carry='M1',research_cap=12,horizon=horizon,
+                    candidate_target=candidate_target[i],full_control=True,
+                    dynamic_requested=wp4_dynamic['requested'][i],adaptive=adaptive,wp5_batch_lane=True)
+                if pool is None:reports.append(read_wp2_control(*args,**kw))
+                else:jobs.append(pool.submit(read_wp2_control,*args,**kw))
+        # Keep lane order and propagate every worker failure before acceptance.
+        reports.extend(job.result() for job in jobs)
     for i,lane in enumerate(() if wp5_batch else lanes if int(record['stage'])==0 else lanes[:1]):
         if dynamic:
             reports.append(read_wp2_control(record,None,lane,control_index,start,inputs['model'],limits,metadata,
@@ -2322,7 +2352,7 @@ def read_wp4_learner_boundary(np,evidence,obs,raw,scaled,reward,done,limits,*,re
                 runtime_authorized=False,scientific_acceptance=False)
 
 
-def read_wp5_physical_edge(jax,out,tick,receipts,operations,inputs,limits,metadata,*,journal_plan_sha256=None,preaccept=False,completed_rollout=False):
+def read_wp5_physical_edge(jax,out,tick,receipts,operations,inputs,limits,metadata,*,journal_plan_sha256=None,preaccept=False,completed_rollout=False,reset_start=None):
     """Independent persisted all-lane physical edge; no native dispatch.
 
     With a plan digest, reconstruct operations from the reserved sibling
@@ -2357,10 +2387,12 @@ def read_wp5_physical_edge(jax,out,tick,receipts,operations,inputs,limits,metada
     def same(a,b):return a.dtype==b.dtype and a.shape==b.shape and a.tobytes()==b.tobytes()
     def equal(a,b):return set(a)==set(b) and all(same(a[k],b[k]) for k in a)
     pre=read('physical_pre');initial=section(pre,"['state']")
-    incoming=section(read('pre'),"['state'].data")
+    before=raw('pre')
+    carry=decode_leaf_packet(np,before)[1]
+    incoming=section(carry,"['state'].data")
     # Fresh source has no archived lane. Bind the actual first reset or
     # immediately preceding successor as a separate persisted edge.
-    need(raw('pre')== (raw('initial_reset_post',-1) if tick==0 else raw('post',tick-1)),
+    need(before== (raw('initial_reset_post',-1) if tick==0 else raw('post',tick-1)),
          'WP5 incoming environment continuity')
     need(len(initial)==122 and equal(initial,incoming),'WP5 full Data pre-control binding')
     fields=('requested','applied','lower','upper','correction','neutral_conflict',
@@ -2376,9 +2408,12 @@ def read_wp5_physical_edge(jax,out,tick,receipts,operations,inputs,limits,metada
         operations=read_wp2_operations(out/('control_%02d.operations'%tick),journal_plan_sha256,tick,
             full_control=True,wp5_lanes=initial['.qpos'].shape[0])
     else:need(type(operations) is dict,'WP5 fixture operation report required')
-    packet_raw=raw('physical_packet')
-    review=reconcile_wp2_packet(packet_raw,operations,inputs,limits,metadata,tick,
-        full_control=True,wp4_dynamic=dynamic,adaptive=True,wp5_batch=True)
+    need(reset_start is None or (journal_bound and not preaccept and not completed_rollout),
+         'WP5 incremental live reset scope')
+    packet={}
+    review=reconcile_wp2_packet(raw('physical_packet'),operations,inputs,limits,metadata,tick,
+        full_control=True,wp4_dynamic=dynamic,adaptive=True,wp5_batch=True,
+        decoded_out=None if preaccept else packet)
     result=dict(physical_review=review,full_Data_transport_verified=False,
                 learning_transport_verified=False,independent_all_Data_arithmetic_verified=False,
                 journal_origin_verified=journal_bound,runtime_authorized=False,scientific_acceptance=False)
@@ -2389,10 +2424,12 @@ def read_wp5_physical_edge(jax,out,tick,receipts,operations,inputs,limits,metada
              'WP5 preaccept/physical STOP cannot have a successor')
         if preaccept:result['preaccept_only']=True
         return result
-    packet=decode_wp2_packet(packet_raw,batch=True,wp5_batch=True)
     post=read('physical_post');raw_data=section(post,"['raw']")
     evaluated=section(post,"['evaluated']")
-    terminal=section(read('terminal'),"['state'].data")
+    t=read('terminal')
+    for k in ("['reset_keys']","['episodes']"):
+        need(same(carry[k],t[k]),'WP5 control changed reset lineage '+k)
+    terminal=section(t,"['state'].data")
     need(len(post)==244 and set(raw_data)==set(evaluated)==set(initial)
          and all(initial[k].shape==raw_data[k].shape==evaluated[k].shape and
                  initial[k].dtype==raw_data[k].dtype==evaluated[k].dtype for k in initial)
@@ -2433,7 +2470,6 @@ def read_wp5_physical_edge(jax,out,tick,receipts,operations,inputs,limits,metada
     need(equal(measured,packet['endpoint']['physical']),'WP5 endpoint measurement transport')
     # Reconstruct original typed learner values from the transition, not
     # the fixed-schema environment carry. Compare the actual terminal delivery.
-    t=read('terminal')
     obs=wp4_dictionary(t,"['state'].obs")
     raw_reward=wp4_dictionary(t,"['state'].info['lf0_reward_raw']")
     metrics=wp4_dictionary(t,"['state'].metrics")
@@ -2445,7 +2481,7 @@ def read_wp5_physical_edge(jax,out,tick,receipts,operations,inputs,limits,metada
     # the independent reset reader; never replace terminal by reset obs.
     reset_receipts={}
     for phase in ('terminal','post','transition'):
-        raw(phase)
+        if phase=='post':raw(phase)
         name=phase+'_%02d.leaf'%tick
         reset_receipts[name]=receipts[name]
     reset_review=read_wp5_reset_edge(jax,np,out,tick,reset_receipts)
@@ -2453,7 +2489,7 @@ def read_wp5_physical_edge(jax,out,tick,receipts,operations,inputs,limits,metada
                   reset_edge=reset_review)
     if journal_bound and (not completed_rollout or tick==31):
         result['reset_lineage']=read_wp5_reset_lineage(jax,np,out,receipts,tick,journal_plan_sha256,
-                                                       inputs,limits,metadata)
+                                                       inputs,limits,metadata,reset_start=reset_start)
     return result
 
 
@@ -2560,7 +2596,7 @@ def read_wp5_reset_packet(out,index,receipts,plan_sha256,inputs,limits,metadata,
                 scientific_acceptance=False)
 
 
-def read_wp5_reset_lineage(jax,np,out,receipts,tick,plan_sha256,inputs,limits,metadata,*,initial_only=False):
+def read_wp5_reset_lineage(jax,np,out,receipts,tick,plan_sha256,inputs,limits,metadata,*,initial_only=False,reset_start=None):
     """Bind actual provider keys and 122-leaf Data to initial/fresh lane order.
 
     Original random draws and pose projection arithmetic are not inferred
@@ -2584,21 +2620,28 @@ def read_wp5_reset_lineage(jax,np,out,receipts,tick,plan_sha256,inputs,limits,me
     def split(key,n):
         need(key.shape==(2,) and key.dtype==np.uint32,'WP5 reset lineage key schema')
         return np.asarray(jax.random.split(jax.numpy.asarray(key),n))
-    seed=read('initial_reset_pre',-1);carry=read('initial_reset_post',-1)
-    need(set(seed)=={"['input_key']","['root']","['keys']","['reset_root']","['offset']","['width']"},'WP5 initial key inventory')
-    _,kr,kk=split(seed["['input_key']"],3)
-    lanes=len(carry[keys])
-    need(all(seed[k].shape==() and seed[k].dtype==np.int32 for k in ("['offset']","['width']")),
-         'WP5 reset shard metadata')
-    offset=int(seed["['offset']"])
-    width=int(seed["['width']"])
-    need((width==8192 and lanes==WP5_SHARD and offset%lanes==0 or
-          width==lanes and 1<=lanes<=16 and offset==0) and 0<=offset<=width-lanes,
-         'WP5 initial shard scope')
-    sl=slice(offset,offset+lanes)
-    need(same(kr,seed["['root']"]) and same(kk,seed["['reset_root']"])
-         and same(seed["['keys']"],split(kr,width)[sl]) and same(carry[keys],split(kk,width)[sl])
-         and same(carry[episodes],np.zeros(lanes,np.int32)),'WP5 initial reset RNG chain')
+    # Live finalization checks only the new group after initial acceptance.
+    # Offline transaction replay always starts from the root key.
+    if reset_start is not None:
+        need(not initial_only and type(reset_start) is int and 1<=reset_start<=tick+1,
+             'WP5 incremental reset ordinal')
+        lanes=None
+    else:
+        seed=read('initial_reset_pre',-1);carry=read('initial_reset_post',-1)
+        need(set(seed)=={"['input_key']","['root']","['keys']","['reset_root']","['offset']","['width']"},'WP5 initial key inventory')
+        _,kr,kk=split(seed["['input_key']"],3)
+        lanes=len(carry[keys])
+        need(all(seed[k].shape==() and seed[k].dtype==np.int32 for k in ("['offset']","['width']")),
+             'WP5 reset shard metadata')
+        offset=int(seed["['offset']"])
+        width=int(seed["['width']"])
+        need((width==8192 and lanes==WP5_SHARD and offset%lanes==0 or
+              width==lanes and 1<=lanes<=16 and offset==0) and 0<=offset<=width-lanes,
+             'WP5 initial shard scope')
+        sl=slice(offset,offset+lanes)
+        need(same(kr,seed["['root']"]) and same(kk,seed["['reset_root']"])
+             and same(seed["['keys']"],split(kr,width)[sl]) and same(carry[keys],split(kk,width)[sl])
+             and same(carry[episodes],np.zeros(lanes,np.int32)),'WP5 initial reset RNG chain')
     ordinal=0
     sampled_joints=[];effective_joints=[];indices=[]
     def bind(key,state,lane,data,delivery):
@@ -2644,24 +2687,26 @@ def read_wp5_reset_lineage(jax,np,out,receipts,tick,plan_sha256,inputs,limits,me
             bind(batch_keys[i],state,lane,{k:np.asarray(v[i]) for k,v in data.items()},
                  {k:np.asarray(v[i]) for k,v in delivery.items()})
         return index+1
-    ordinal=group(0,seed["['keys']"],carry,range(lanes))
+    ordinal=group(0,seed["['keys']"],carry,range(lanes)) if reset_start is None else reset_start
     if not initial_only:
-        for t in range(tick+1):
+        for t in range(0 if reset_start is None else tick,tick+1):
             terminal=read('terminal',t)
             closed=terminal["['closed']"]
-            need(closed.shape==(lanes,) and closed.dtype==np.bool_,'WP5 fresh reset lineage mask')
+            if lanes is None:lanes=len(terminal[keys])
+            need(1<=lanes<=WP5_SHARD and closed.shape==(lanes,) and closed.dtype==np.bool_,'WP5 fresh reset lineage mask')
             ids=np.flatnonzero(closed)
             if len(ids):
-                batch_keys=np.stack([split(terminal[keys][lane],2)[1] for lane in ids])
+                batch_keys=np.asarray(jax.vmap(jax.random.split)(jax.numpy.asarray(terminal[keys][ids])))[:,1]
                 ordinal=group(ordinal,batch_keys,read('post',t),ids)
     # No unbound provider reset may be silently skipped or consumed twice.
     for phase in ('reset_key','reset_pre','reset_packet','reset_post','reset_delivery'):
         expected={'%s_%02d.leaf'%(phase,i) for i in range(ordinal)}
         actual={k for k in receipts if k.startswith(phase+'_')}
         need(actual==expected,'WP5 reset provider ordinal inventory '+phase)
-    distribution=reset_distribution_summary(np,np.stack(sampled_joints),np.stack(effective_joints),
+    distribution=None if not indices else reset_distribution_summary(np,np.stack(sampled_joints),np.stack(effective_joints),
                                             np.asarray(indices),inputs['model']['neutral'][7:])
-    return dict(reset_key_Data_lineage_verified=True,reset_count=len(indices),reset_batches=ordinal,
+    return dict(reset_key_Data_lineage_verified=reset_start is None,current_group_verified=True,
+                reset_count=len(indices),reset_batches=ordinal,
                 reset_geometry_replayed=True,distribution_diagnostic=distribution,
                 reset_sampling_verified=False,reset_distribution_verified=False,
                 runtime_authorized=False,scientific_acceptance=False)
@@ -2700,8 +2745,8 @@ def read_wp5_reset_edge(jax,np,out,tick,receipts):
          np.all(pre[episodes]>=0) and np.all(pre[episodes]<np.iinfo(np.int32).max),
          'WP5 reset RNG/episode schema')
     expected=pre[keys].copy()
-    for i in np.flatnonzero(closed):
-        expected[i]=np.asarray(jax.random.split(jax.numpy.asarray(pre[keys][i]))[0])
+    if np.any(closed):
+        expected[closed]=np.asarray(jax.vmap(jax.random.split)(jax.numpy.asarray(pre[keys][closed])))[:,0]
     need(same(expected,post[keys]) and same(pre[episodes]+closed.astype(np.int32),post[episodes]),
          'WP5 reset RNG/episode continuity')
     done=pre[prefix+'.done'];step=pre[prefix+".info['step']"]
@@ -2831,7 +2876,7 @@ def read_wp4_carry(out,manifest_receipt,*,initial_raw=None,inputs=None):
                 runtime_authorized=False,production_authorized=False,scientific_acceptance=False)
 
 
-def read_wp4_dynamic_packet(out,i,raw,ops,inputs,limits,metadata,*,adaptive=False):
+def read_wp4_dynamic_packet(out,i,raw,ops,inputs,limits,metadata,*,adaptive=False,wp5_probe=False):
     """Read exact target payload and delegate to canonical physical replay."""
     import json
     from pathlib import Path
@@ -2852,7 +2897,34 @@ def read_wp4_dynamic_packet(out,i,raw,ops,inputs,limits,metadata,*,adaptive=Fals
     dynamic['proposal']={k:leaves.pop("['proposal']['"+k+"']") for k in fields}
     need(not leaves,'WP4 target packet inventory')
     dynamic['proposal'].update(schema=SCHEMA,reachability_certified=False,runtime_authorized=False)
-    return reconcile_wp2_packet(raw,ops,inputs,limits,metadata,i,full_control=True,wp4_dynamic=dynamic,adaptive=adaptive)
+    reference=reconcile_wp2_packet(raw,ops,inputs,limits,metadata,i,full_control=True,wp4_dynamic=dynamic,adaptive=adaptive)
+    if not wp5_probe:return reference
+    # Repeat only retained bytes. These rows are never training or new physics.
+    import jax,time
+    from .fullstate import leaf_packet
+    from .lf1_p1_chain import PACKET_CAP
+    need(adaptive and reference['accepted_control'] and _wp5_workers.get() is not None,
+         'WP5 retained CPU probe scope')
+    n=WP5_SHARD
+    def batch(x):
+        return np.broadcast_to(x,(n,)+x.shape) if isinstance(x,np.ndarray) else x
+    row=decode_wp2_packet(raw)
+    for k in ('prefix','endpoint'):row[k]=jax.tree_util.tree_map(batch,row[k])
+    packet=leaf_packet(jax,np,row,PACKET_CAP)
+    witness=jax.tree_util.tree_map(batch,dynamic)
+    counts=[{k:v*n for k,v in r.items()} for r in ops['forward_counts']]
+    replay_ops=dict(ops,scope='WP5_FRESH_BATCH_M1',lanes=n,forward_counts=counts,
+                    solver_attempts=n*ops['solver_attempts'],positive_trials=n*ops['positive_trials'],
+                    lane_forwards=n*11,lane_integrations=n*10)
+    started=time.monotonic_ns()
+    review=reconcile_wp2_packet(packet,replay_ops,inputs,limits,metadata,i,full_control=True,
+                                wp4_dynamic=witness,adaptive=True,wp5_batch=True)
+    elapsed=time.monotonic_ns()-started
+    need(review['accepted_control'] and len(review['reports'])==n and
+         all(canon(item)==canon(reference['reports'][0]) for item in review['reports']),
+         'WP5 retained parallel/scalar physical replay mismatch')
+    return dict(control=i,lanes=n,packet_bytes=len(packet),elapsed_ns=elapsed,
+                retained_sha256=hashlib.sha256(raw).hexdigest(),scalar_identity=True)
 
 
 def read_wp4_physical_prefix(out,plan_sha256,inputs,limits,metadata,*,collection_out=None,collection_receipt=None,adaptive=False):
@@ -3620,14 +3692,14 @@ def read_wp4_cpu_admission(root,out,source,tree,argv,reports,*,wp5=False):
     lines=logs['static'].decode().splitlines()
     need(count>0 and sum(bool(re.fullmatch(r'Ran '+str(count)+r' tests? in [0-9.]+s',x))
          for x in lines)==1 and lines.count('OK')==1,'WP4 independent CPU test inventory')
-    need(p['schema']==('LF1_WP5_CPU_PROPOSAL_1' if wp5 else 'LF1_WP4_HELD_PROPOSAL_2') and p['source']==source and p['tree']==tree and
+    need(p['schema']==('LF1_WP5_CPU_PROPOSAL_2' if wp5 else 'LF1_WP4_HELD_PROPOSAL_2') and p['source']==source and p['tree']==tree and
          p.get('search_rule')=='DYADIC_FIRST_FIVE_PREDICTED_LAST_TRIAL_V1' and
          marker('static','LF0_STATIC_ADMISSION_PASS')==dict(source_head=source,source_tree=tree,
               contract_sha256=p['contract_sha256'],focused_count=count) and
          final==dict(p,integrated_static_regression=True,seed_receipt_sha256=sha(canon(seed))),
          'WP4 independent current host identity')
     a=marker('abstract','WP4_ABSTRACT_BOUNDARY')
-    need(a['schema']==('LF1_WP5_ABSTRACT_BOUNDARY_1' if wp5 else 'LF1_WP4_ABSTRACT_BOUNDARY_3') and a['source']==source and a['tree']==tree and
+    need(a['schema']==('LF1_WP5_ABSTRACT_BOUNDARY_2' if wp5 else 'LF1_WP4_ABSTRACT_BOUNDARY_3') and a['source']==source and a['tree']==tree and
          a['plan_sha256']==sha(canon(p)) and a['host_log_sha256']==sha(logs['static']),
          'WP4 independent abstract provenance')
     for k in ('actual_policy_abstract_schema','actual_m1_abstract_schema','actual_projected_environment_binding',
@@ -3679,23 +3751,51 @@ def read_wp4_cpu_admission(root,out,source,tree,argv,reports,*,wp5=False):
              and 'retained_learning' in p and 'learner_packet_rule' in p and
              set(p['wp5_projection_sha256'])=={'binding','joystick'} and
              all(nq.is_sha(x,64) for x in p['wp5_projection_sha256'].values()),'WP5 CPU proposal')
+        storage=a['wp5_storage']
+        need(storage['path']==contract['storage'] and
+             storage['attempt_bytes']==contract['attempt_bytes'] and storage['reserve_bytes']==contract['reserve_bytes']
+             and type(storage['free_bytes']) is int and storage['free_bytes']>=storage['attempt_bytes']+storage['reserve_bytes']
+             and storage['runtime_authorized'] is storage['resource_qualified'] is False
+             and re.fullmatch(r'[0-9]+:[0-9]+',storage['device']),'WP5 monitored storage snapshot')
+        probes=a['wp5_replay']
+        retained_hashes=('07192449b1aff02cd0e232cc65895ca4a8cfb72d133de96342083a58b6f9354f',
+                         '8c02583ae5da5a496f8892b04b2eec93b43b938fe6984da230a7529c8bf5b0ce')
+        need(type(probes) is list and len(probes)==2,'WP5 replay coverage')
+        for i,row in enumerate(probes):
+            need(row['control']==i and row['lanes']==WP5_SHARD and row['scalar_identity'] is True
+                 and row['retained_sha256']==retained_hashes[i] and type(row['elapsed_ns']) is int
+                 and 0<row['elapsed_ns']<=contract['cpu_child_seconds']*10**9
+                 and 0<row['packet_bytes']<=a['wp5']['physical_packet_bound'],'WP5 replay probe')
+        # Even the faster complete packet is a risk signal, never proof of throughput.
+        estimate=min(row['elapsed_ns'] for row in probes)*contract['control_batches']
         trace=a['wp5']
-        need(trace['data_leaves']==122 and trace['shard_lanes']==contract['shard_lanes']
+        need(trace['fresh_reset_sizes']==[1,32,64] and
+             trace['data_schema_sha256']=='59c282488cf461ae8511466e24cc9e14725c742d23661c63c459cf3b3ef653a5'
+             and trace['trace_fields']==22 and trace['data_leaves']==122 and trace['shard_lanes']==contract['shard_lanes']
              and trace['shards']*trace['shard_lanes']==8192 and trace['carry_array_bytes']>0
              and 0<trace['physical_complete_fixture_bytes']<=trace['physical_packet_bound']<=contract['packet_cap']
-             and min(trace['reset_wide_leaves'],trace['terminal_wide_leaves'])>0,'WP5 CPU trace sizing')
+             and trace['reset_wide_leaves']==trace['terminal_wide_leaves']==52
+             and trace['complete_control_packet_bytes']==trace['physical_complete_fixture_bytes']*4096
+             and trace['complete_control_packet_bytes']+contract['journal_bytes']<contract['physical_bytes']
+             and contract['physical_bytes']==128*contract['shard_bytes']
+             and contract['attempt_bytes']==contract['physical_bytes']+contract['auxiliary_bytes']
+             and contract['attempt_bytes']>contract['reserve_bytes']>0,'WP5 CPU trace sizing')
         for k in ('collector_constructed','physics_schema','reset_terminal_schema','vectorized_delivery_schema'):
             need(trace[k] is True,'WP5 abstract gate '+k)
         for k in ('actual_reset_calls','actual_forward_calls','actual_integrations','actual_optimizer_updates'):
             need(type(trace[k]) is int and trace[k]==0,'WP5 CPU zero '+k)
         for k in ('actual_reset_distribution_verified','resource_qualified','runtime_authorized','scientific_acceptance'):
             need(trace[k] is False,'WP5 CPU held scope '+k)
-        need(canon(trace['learning'])==canon(dict(rollout_shape=[8192,32],minibatch_shape=[1024,32],
+        need(canon(trace['learning'])==canon(dict(policy_shape=[8192,29],rollout_shape=[8192,32],minibatch_shape=[1024,32],
             optimizer_updates=40,normalizer_schema=True,gae_schema=True,gradient_schema=True,adam_schema=True,
             numerical_backward_calls=0,numerical_optimizer_updates=0,actual_rollout_bound=False,
             resource_qualified=False,production_admission=False,runtime_authorized=False,scientific_acceptance=False)),
             'WP5 learner abstract ABI')
-    return dict(schema='LF1_WP5_CPU_INDEPENDENT_REVIEW_1' if wp5 else 'LF1_WP4_CPU_INDEPENDENT_REVIEW_1',source=source,tree=tree,
+    return dict(schema='LF1_WP5_CPU_INDEPENDENT_REVIEW_2' if wp5 else 'LF1_WP4_CPU_INDEPENDENT_REVIEW_1',source=source,tree=tree,
+        **(dict(replay_pass_projection_ns=estimate,
+                pre_update_replay_projection_ns=estimate*contract['pre_update_physical_passes'],
+                replay_deadline_risk=estimate*contract['pre_update_physical_passes']>=contract['deadline_seconds']*10**9,
+                storage_snapshot=storage,retained_probe=probes) if wp5 else {}),
         plan_sha256=sha(canon(p)),host_test_count=count,abstract_sha256=sha(canon(a)),
         monitor=monitor,cpu_boundaries_verified=True,resource_qualified=False,
         final_static_admission=False,runtime_authorized=False,production_authorized=False,
@@ -3718,6 +3818,104 @@ def wp4_artifact_total(out,cap):
             total+=st.st_size
             need(total<=cap,'WP4 aggregate artifact cap')
     return total
+
+
+def read_wp5_stop(slot,plan_sha256):
+    """Cold post-exit accounting even if the worker never wrote a STOP file.
+
+    Count durable END events only. A torn journal or missing operation
+    inventory cannot release any budget. No solver acceptance is inferred.
+    """
+    import json,os,re,stat
+    from pathlib import Path
+    from .lf1_p1_transaction import _stop_log_bytes
+    from .lf1_r4_candidate import wp5_contract
+    from .lf1_r4_diagnostic_binding import canon,sha
+    from .lf1_p0 import digest
+    slot=Path(slot)
+    need(digest(plan_sha256) and slot.name=='lf1_wp5_once_'+plan_sha256 and
+         slot.resolve()==slot and slot.is_dir(),'WP5 STOP namespace')
+    plan=wp5_contract()
+    device=slot.stat().st_dev
+    counts=dict.fromkeys(('lane_forwards','lane_integrations','solver_attempts','positive_trials'),0)
+    allocated=serialized=auxiliary=files=directories=journals=0
+    issues=[];pending=[];shards={};missing_pairs=0
+    def fail(exc):raise exc
+    for root,dirs,names in os.walk(slot,onerror=fail,followlinks=False):
+        path=Path(root)
+        rel=path.relative_to(slot)
+        part=rel.parts[0] if rel.parts else ''
+        shard=part.startswith('shard_')
+        if shard:
+            need(re.fullmatch(r'shard_[0-9]{3}',part) and int(part[6:])<128 and
+                 len(rel.parts)<=2,'WP5 STOP shard path')
+        for obj in [path]+[path/name for name in names]:
+            st=obj.lstat()
+            need(st.st_dev==device and (stat.S_ISDIR(st.st_mode) or
+                 (stat.S_ISREG(st.st_mode) and st.st_nlink==1)),'WP5 STOP file identity')
+            amount=st.st_blocks*512
+            allocated+=amount
+            if shard:shards[part]=shards.get(part,0)+amount
+            else:auxiliary+=amount
+            if stat.S_ISDIR(st.st_mode):directories+=1
+            else:serialized+=st.st_size;files+=1
+        need(all(not (path/d).is_symlink() for d in dirs),'WP5 STOP linked directory')
+        if not shard:continue
+        if len(rel.parts)==1:
+            items=set(names)
+            for name in names:
+                if name.endswith('.leaf') and name+'.receipt' not in items:missing_pairs+=1
+                elif name.endswith('.receipt') and name[:-8] not in items:missing_pairs+=1
+            for name in items:
+                match=re.fullmatch(r'(physical|reset)_pre_([0-9]{2})\.leaf',name)
+                if match:
+                    op='reset' if match[1]=='reset' else 'control'
+                    if op+'_'+match[2]+'.operations' not in dirs:issues.append(str(rel/name))
+            continue
+        match=re.fullmatch(r'(control|reset)_([0-9]{2})\.operations',path.name)
+        need(match is not None and not dirs,'WP5 STOP journal namespace')
+        reset=match[1]=='reset';index=int(match[2])
+        try:
+            need(set(names)=={'events.jsonl'},'WP5 STOP compact journal')
+            raw=_stop_log_bytes(path/'events.jsonl')
+            need(0<len(raw)<=(2 if reset else 42)*4096,'WP5 STOP journal size')
+            first=json.loads(raw.split(b'\n',1)[0])
+            lanes=first['lanes']
+            need((reset and index<=32 or not reset and index<32) and
+                 (reset and index>0 or lanes==WP5_SHARD),'WP5 STOP batch width')
+            ops=read_wp2_operations(path,plan_sha256,index,horizon=0 if reset else 10,
+                 full_control=not reset,wp5_lanes=lanes,wp5_reset=reset)
+            journals+=1
+            for k in counts:counts[k]+=ops[k]
+            if ops['pending'] is not None:pending.append(dict(path=str(rel),**ops['pending']))
+            phase='reset' if reset else 'physical'
+            for suffix in ('pre','packet'):
+                leaf=path.parent/('%s_%s_%02d.leaf'%(phase,suffix,index))
+                if not leaf.is_file():issues.append(str(leaf.relative_to(slot)))
+        except (ValueError,KeyError,TypeError,OSError,OverflowError,RecursionError):
+            issues.append(str(rel))
+    marker=slot/'wp5_stop.json'
+    identity=None
+    if marker.exists():
+        raw=_stop_log_bytes(marker)
+        message=json.loads(raw)
+        need(len(raw)<=4096 and raw==canon(message) and message['plan_sha256']==plan_sha256 and
+             message['schema']=='LF1_WP5_STOP_1' and all(message[k] is False for k in
+             ('committed','runtime_authorized','retry_allowed')),'WP5 STOP receipt')
+        identity=sha(raw)
+    ceilings=dict(lane_forwards=plan['max_lane_forwards'],lane_integrations=plan['lane_integrations'],
+                  solver_attempts=plan['max_solver_attempts'],positive_trials=plan['max_positive_trials'])
+    v=os.statvfs(slot)
+    return dict(schema='LF1_WP5_STOP_REVIEW_1',plan_sha256=plan_sha256,marker_sha256=identity,
+        recorded_complete_counts=counts,charged_caps=ceilings,journals=journals,
+        missing_shards=128-len(shards),incomplete_pairs=missing_pairs,
+        pending=pending,issues=sorted(issues),allocated_bytes=allocated,serialized_bytes=serialized,
+        auxiliary_bytes=auxiliary,files=files,directories=directories,
+        within_limits=all(counts[k]<=ceilings[k] for k in counts) and
+            max(shards.values(),default=0)<=plan['shard_bytes'] and auxiliary<=plan['auxiliary_bytes']
+            and max(allocated,serialized)<=plan['attempt_bytes'] and v.f_bavail*v.f_frsize>=plan['reserve_bytes'],
+        actual_completion_known=False,resource_qualified=False,scientific_acceptance=False,
+        runtime_authorized=False,retry_allowed=False,committed=False)
 
 
 def read_wp4_stop(slot,plan_sha256,*,retained=False):

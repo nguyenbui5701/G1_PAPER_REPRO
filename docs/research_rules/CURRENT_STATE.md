@@ -2458,3 +2458,10 @@ The proposed 128 groups of 64 share one 8192-lane actor per tick for 32 ticks. P
 Local WP5 tests 10/10. Combined local suite 119/129 with 10 checkout errors. See EVIDENCE_INDEX.
 
 Keep native execution locked. Open gates include a clean installed-source monitored CPU run and independent review, actual G1 reset sampling and distribution, physical and learning provenance, measured host/device memory, replay latency and filesystem reserve including STOP. Native budgets remain unset. Require separate numerical/resource approval and reviewed one-use dispatch before runtime. No lab command or data removal.
+
+### WP5 integrated qualification and resource-bounded one-rollout readiness — 2026-12-13 ICT
+
+Foundation-first v2.4.5. Parent a5a04ff6ae86ae6109b59ff7028363fd94056d7d. Engineering GO, throughput HOLD, no native dispatch, seal or grant. ZERO FIT, ZERO PPO SGD, LF1 production NO_GO.
+Local CPU G1 model construction and projection tracing reproduced the original 122-leaf tree and matching reset/terminal schemas. Fresh reset scatter was traced at widths 1, 32 and 64. Full policy and learner shape checks passed locally. The retained packet benchmark indicates a deadline problem even for one parallel physical replay. Exact monitored lab CPU admission, actual reset sampling and distribution, resource qualification and online learning remain open. No new lab run or cleanup requested.
+
+Local WP5 subset 12/12. Three modules test_lf1_p1, test_lf1_p1_transaction and test_lf1_r4_candidate ran 131 tests with 121 successes and 10 errors (nine missing Git object 6154ec35fd6ac4120c7166ebd452a81d868d3969, one exact clean checkout guard). Synthetic coordinator preserved all 262144 rows and 32 distinct draws. No waiver. WP4 projection unchanged, native_binding.py blob 828562c2e20e66f6ad9b57302658d86cb76801a7.

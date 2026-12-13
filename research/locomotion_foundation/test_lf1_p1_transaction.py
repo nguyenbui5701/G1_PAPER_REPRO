@@ -140,6 +140,59 @@ class LF1TransactionTest(unittest.TestCase):
                 file.write_bytes(bad)
                 with self.assertRaises(ValueError):read()
 
+    def test_wp5_stop_reopen_pending_torn_and_durable_counts(self):
+        import jax,tempfile
+        from pathlib import Path
+        from .lf1_r4_solver_exit_witness import read_wp5_stop
+        from .lf1_r4_candidate import wp5_contract
+        plan='7'*64
+        with tempfile.TemporaryDirectory() as d:
+            slot=Path(d)/('lf1_wp5_once_'+plan)
+            root=slot/'shard_000';root.mkdir(parents=True)
+            s=t.WP5EvidenceCapture(root,jax,np,attempt_bytes=1048576,reserve_bytes=1,
+                                   packet_cap=65536,compact=True)
+            s('physical_pre',0,dict(ctrl=np.zeros((64,29),np.float32)))
+            j=s.operation_journal(0,plan,64)
+            j('BEGIN','forward',0,64,{})
+            pending=read_wp5_stop(slot,plan)
+            self.assertEqual(pending['pending'][0]['kind'],'forward')
+            self.assertEqual(pending['missing_shards'],127)
+            self.assertEqual(pending['recorded_complete_counts']['lane_forwards'],0)
+            self.assertEqual(pending['charged_caps']['lane_forwards'],wp5_contract()['max_lane_forwards'])
+            j('END','forward',0,64,dict(attempts=8,positive_trials=40))
+            s('physical_packet',0,dict(bits=np.array([0x7fc00000],np.uint32)))
+            r=read_wp5_stop(slot,plan)
+            self.assertEqual(r['recorded_complete_counts'],dict(lane_forwards=64,lane_integrations=0,
+                             solver_attempts=8,positive_trials=40))
+            self.assertEqual(r['serialized_bytes'],s.resource_report()['serialized_bytes'])
+            self.assertFalse(r['actual_completion_known'] or r['retry_allowed'])
+            with self.assertRaises(ValueError):read_wp5_stop(slot,'e'*64)
+            log=root/'control_00.operations'/'events.jsonl'
+            log.write_bytes(log.read_bytes()[:-1])
+            bad=read_wp5_stop(slot,plan)
+            self.assertEqual(bad['issues'],['shard_000/control_00.operations'])
+            self.assertFalse(bad['runtime_authorized'])
+
+    def test_wp5_incremental_empty_reset_never_certifies_root(self):
+        import jax,tempfile
+        from pathlib import Path
+        from .lf1_r4_solver_exit_witness import read_wp5_reset_lineage
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d)
+            s=t.WP5EvidenceCapture(root,jax,np,attempt_bytes=1048576,reserve_bytes=1,
+                                   packet_cap=65536,compact=True)
+            s('terminal',31,dict(closed=np.zeros(64,np.bool_),reset_keys=np.zeros((64,2),np.uint32)))
+            for phase in ('reset_key','reset_pre','reset_packet','reset_post','reset_delivery'):
+                s(phase,0,dict(old=np.array(0)))
+            def review(**kw):
+                return read_wp5_reset_lineage(jax,np,root,s.receipts,31,'a'*64,{},{},{},**kw)
+            live=review(reset_start=1)
+            self.assertEqual(live['reset_batches'],1)
+            self.assertEqual(live['reset_count'],0)
+            self.assertFalse(live['reset_key_Data_lineage_verified'])
+            with self.assertRaises(KeyError):review()
+            with self.assertRaises(ValueError):review(reset_start=2)
+
     def test_wp5_wide_actor_fp32_normalizer_abstract(self):
         import jax,jax.numpy as jp,optax
         from brax.training.agents.ppo import losses,networks
@@ -151,6 +204,7 @@ class LF1TransactionTest(unittest.TestCase):
                                               return_network=True,wp5=True)
             result=t.wp5_learner_abstract(jax,jp,optax,stats,losses,network,types,specs)
             self.assertTrue(jax.config.x64_enabled)
+            self.assertEqual(result['policy_shape'],[8192,29])
             self.assertEqual(result['rollout_shape'],[8192,32])
             self.assertEqual(result['minibatch_shape'],[1024,32])
             self.assertEqual(result['numerical_optimizer_updates'],0)

@@ -2258,3 +2258,8 @@ Added existing regression cases for vectorized all-lane/signed-zero transport, m
 
 Foundation-first v2.4.5. Source parent bebef55e056ec4550eb7d7476f0ffc69225eec63. Engineering only. ZERO FIT, ZERO PPO SGD, LF1 production NO_GO.
 Extended the existing WP5 projection, physical reader and learner transaction in place. Added compact operation journals, batched natural reset, sharded boundary verification and separate monitored CPU and seal schemas. Fixed the M1 tick range and FP32 learner initialization under x64. No frozen science or runtime authority changes. See TASK_LEDGER for the edit map and remaining gates.
+
+### WP5 integrated qualification and resource-bounded one-rollout readiness — 2026-12-13 ICT
+
+Foundation-first v2.4.5. Parent a5a04ff6ae86ae6109b59ff7028363fd94056d7d. Engineering GO, throughput HOLD, no native dispatch, seal or grant. ZERO FIT, ZERO PPO SGD, LF1 production NO_GO.
+Extended the existing WP5 projection and CPU supervisor with sparse reset scatter, physical trace and production actor schema checks, retained parallel/scalar comparison, deadline risk and mounted-storage snapshot. Scoped CPU workers reuse read_wp2_control in lane order. Live lineage checks only the new reset group and offline transaction replay still checks the complete chain. Reuse decoded physical records. Record actual allocated and serialized bytes, add cold STOP reconstruction from durable END events and bind the rebuilt CPU seal to a separate numerical digest and two distinct Git edges. No historical grant reuse.
