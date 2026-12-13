@@ -2308,12 +2308,14 @@ def read_wp4_learner_boundary(np,evidence,obs,raw,scaled,reward,done,limits,*,re
                 runtime_authorized=False,scientific_acceptance=False)
 
 
-def read_wp5_physical_edge(jax,out,tick,receipts,operations,inputs,limits,metadata,*,journal_plan_sha256=None):
+def read_wp5_physical_edge(jax,out,tick,receipts,operations,inputs,limits,metadata,*,journal_plan_sha256=None,preaccept=False):
     """Independent persisted all-lane physical edge; no native dispatch.
 
     With a plan digest, reconstruct operations from the reserved sibling
     journal, never a caller summary. The report-only path remains held
     for fixtures and cannot establish durable journal origin.
+    Preaccept checks the persisted input/packet/journal before any terminal
+    observation or successor. Full lifecycle review remains separate.
     For STOP preserve the whole batch without inventing a causal replay.
     """
     from pathlib import Path
@@ -2322,6 +2324,8 @@ def read_wp5_physical_edge(jax,out,tick,receipts,operations,inputs,limits,metada
     from .lf1_r4_candidate import SCHEMA
     from .lf1_r4_diagnostic_binding import canon
     need(type(tick) is int and tick in (0,1),'WP5 physical edge tick')
+    need(type(preaccept) is bool and (not preaccept or journal_plan_sha256 is not None),
+         'WP5 preaccept requires durable journal')
     out=Path(out)
     def raw(phase,index=tick):
         name=phase+'_%02d.leaf'%index
@@ -2361,11 +2365,12 @@ def read_wp5_physical_edge(jax,out,tick,receipts,operations,inputs,limits,metada
     result=dict(physical_review=review,full_Data_transport_verified=False,
                 learning_transport_verified=False,independent_all_Data_arithmetic_verified=False,
                 journal_origin_verified=journal_bound,runtime_authorized=False,scientific_acceptance=False)
-    if not review['accepted_control']:
+    if preaccept or not review['accepted_control']:
         need(all((phase+'_%02d.leaf'%tick) not in receipts and
                  not (out/(phase+'_%02d.leaf'%tick)).exists()
                  for phase in ('physical_post','terminal','post','transition')),
-             'WP5 physical STOP cannot produce a successor')
+             'WP5 preaccept/physical STOP cannot have a successor')
+        if preaccept:result['preaccept_only']=True
         return result
     packet=decode_wp2_packet(packet_raw,batch=True,wp5_batch=True)
     post=read('physical_post');raw_data=section(post,"['raw']")
@@ -2408,6 +2413,93 @@ def read_wp5_physical_edge(jax,out,tick,receipts,operations,inputs,limits,metada
     result.update(full_Data_transport_verified=True,learning_transport_verified=True,
                   reset_edge=reset_review)
     return result
+
+
+def read_wp5_reset_packet(out,index,receipts,plan_sha256,inputs,limits,metadata,*,post=False):
+    """Fresh scalar reset: independent same-solve reference before delivery.
+
+    Reset sampling/episode-key provenance is a separate lifecycle proof.
+    Reuse the solver and contact/range arithmetic, not a new reset solver.
+    """
+    from pathlib import Path
+    from .fullstate import decode_leaf_packet
+    from .lf1_p1_chain import read_packet
+    from .lf1_r4_diagnostic_binding import canon
+    need(type(index) is int and 0<=index<48 and type(post) is bool,'WP5 reset packet scope')
+    out=Path(out)
+    def raw(phase):
+        name='reset_%s_%02d.leaf'%(phase,index)
+        receipt=receipts[name];side=canon(receipt)
+        need(read_packet(out/(name+'.receipt'),dict(bytes=len(side),
+            sha256=hashlib.sha256(side).hexdigest()),4096)==side,'WP5 reset receipt identity')
+        return read_packet(out/name,receipt,268435456)
+    def same(a,b):
+        return a.dtype==b.dtype and a.shape==b.shape and a.tobytes()==b.tobytes()
+    initial=decode_leaf_packet(np,raw('pre'))[1]
+    need(len(initial)==122,'WP5 reset input Data inventory')
+    q,v,u=(initial['.'+k] for k in ('qpos','qvel','ctrl'))
+    need(q.shape==(36,) and v.shape==(35,) and u.shape==(29,) and
+         q.dtype==v.dtype==u.dtype==np.float32 and np.all(v==0) and same(u,q[7:]),
+         'WP5 reset input pose/twist/target')
+    ops=read_wp2_operations(out/('reset_%02d.operations'%index),plan_sha256,index,
+                            horizon=0,wp5_lanes=1,wp5_reset=True)
+    record=decode_wp2_packet(raw('packet'))
+    stage=int(record['stage'])
+    need(int(record['mode'])==1 and stage in (0,3,6) and int(record['forwards'])==1
+         and int(record['integrations'])==0 and not record['prefix'] and
+         ops['operation_sequence_complete'] and ops['pending'] is None and
+         bool(record['failed'])==(stage!=0) and bool(record['endpoint'])==(stage==0),
+         'WP5 reset operation chronology')
+    frozen=np.asarray(inputs['identity']['model_copy']['options']['tolerance'],np.float32)
+    if stage==0:
+        end=record['endpoint'];solver=end['solver']
+        tol=solver['exit']['tolerance'];h=solver['history']
+        counts=dict(attempts=int(np.sum(h['attempts'])),positive_trials=int(np.sum(h['history']['count'])))
+    else:
+        failed=record['failed']
+        need(any(k.startswith("['data'].") for k in failed),'WP5 reset STOP Data inventory')
+        tol=failed["['solver']['exit']['tolerance']|<f4"]
+        need(tol.dtype==np.uint32,'WP5 reset STOP tolerance bits');tol=tol.view(np.float32)
+        a=failed["['solver']['history']['attempts']|<i4"]
+        n=failed["['solver']['history']['history']['count']|<i4"]
+        need(a.dtype==n.dtype==np.int32,'WP5 reset STOP count dtype')
+        counts=dict(attempts=int(np.sum(a)),positive_trials=int(np.sum(n)))
+        if stage==6:
+            flag=failed["['physical']['reset_contact_valid']||b1"]
+            need(flag.shape==() and flag.dtype==np.bool_,'WP5 reset STOP contact flag')
+    need(frozen.shape==() and np.isfinite(frozen) and frozen>0 and same(tol,frozen)
+         and ops['forward_counts']==[counts],'WP5 reset frozen solver/operation identity')
+    accepted=False
+    if stage==0:
+        z=end['qpos'];w=end['qvel'];t=end['trace']
+        need(same(v,w) and same(u,t['ctrl']) and same(u,z[7:]) and
+             all(abs(float(np.linalg.norm(x[3:7].astype(np.float64)))-1.)<=limits['reset_quat_error']
+                 for x in (q,z)) and (same(q,z) or read_wp3_normalized_carry(q,z)),
+             'WP5 reset evaluated pose/target identity')
+        sr=read_wp2_solve(solver,end['mass'],t,research_cap=12,research_wide=True,adaptive=True)
+        pr=read_wp2_physical(end['physical'],end['contact'],z,w,t,inputs['model'],limits,metadata['layout'])
+        rv=end['contact']['reset_valid']
+        need(rv.shape==() and rv.dtype==np.bool_,'WP5 reset contact flag')
+        accepted=(all(sr[k] is True for k in ('measurement_valid','decision_agreement',
+                    'frozen_gradient_comparison','frozen_returned_balance_comparison'))
+                  and sr['attempts']==counts['attempts'] and sr['positive_trials']==counts['positive_trials']
+                  and all(v<=limits['force_abs'] for v in sr['boundary_residual_max'].values())
+                  and pr['contact_measurement_valid'] is True and pr['strict_contact_screen'] is True
+                  and pr['range_error_max']<=limits['range_abs'] and pr['force_error_max']<=limits['force_abs']
+                  and all(v==0 for v in pr['range_excess_max'].values()) and bool(rv))
+    name='reset_post_%02d.leaf'%index
+    if not post or not accepted:
+        need(name not in receipts and not (out/name).exists(),'WP5 reset before delivery/STOP')
+    else:
+        delivered=decode_leaf_packet(np,raw('post'))[1]
+        need(set(delivered)==set(initial) and all(delivered[k].shape==initial[k].shape and
+             delivered[k].dtype==initial[k].dtype for k in initial),'WP5 reset delivered Data schema')
+        for k,x in [('qpos',end['qpos']),('qvel',end['qvel'])]+list(end['trace'].items()):
+            if '.'+k in delivered:need(same(delivered['.'+k],x),'WP5 reset endpoint Data '+k)
+    return dict(accepted_reset=bool(accepted),stage=stage,post_transport_verified=bool(post and accepted),
+                journal_origin_verified=True,reset_sampling_verified=False,
+                independent_all_Data_arithmetic_verified=False,runtime_authorized=False,
+                scientific_acceptance=False)
 
 
 def read_wp5_reset_edge(jax,np,out,tick,receipts):

@@ -1385,9 +1385,9 @@ class WP5EvidenceCapture:
                  0<=index<(48 if reset_only else 2) and digest(plan_sha256) and
                  type(lanes) is int and 1<=lanes<=16 and (not reset_only or lanes==1),
                  'WP5 evidence journal scope')
-            if not reset_only:
-                need(('physical_pre_%02d.leaf'%index) in self.receipts,
-                     'WP5 journal requires persisted physical input')
+            pre_phase='reset_pre' if reset_only else 'physical_pre'
+            need(('%s_%02d.leaf'%(pre_phase,index)) in self.receipts,
+                 'WP5 journal requires persisted physical input')
             horizon=0 if reset_only else 10
             allowance=2*(2*horizon+1)*4096
             if self.external:
@@ -1408,7 +1408,8 @@ class WP5EvidenceCapture:
         need(not self.failed,'WP5 evidence sink failed; no retry')
         try:
             initial=phase in ('initial_reset_pre','initial_reset_post')
-            need(type(tick) is int and ((initial and tick==-1) or
+            reset=phase in ('reset_pre','reset_packet','reset_post')
+            need(type(tick) is int and ((initial and tick==-1) or (reset and 0<=tick<48) or
                  (phase in ('pre','physical_pre','physical_packet','physical_post','terminal',
                             'fresh_reset_pre','fresh_reset_post','post','transition') and 0<=tick<2)),
                  'WP5 held evidence event')
@@ -1494,6 +1495,15 @@ def production_evidence_floor(free_bytes):
                     free_bytes_meet_dense_floor=free_bytes>=per_rollout,
                     scalar_r3_packet_bytes=1725510,
                     naive_scalar_packet_projection_bytes=1725510*ROWS,
+                    held_chunk_scaling_warning=dict(chunk_lanes=16,
+                        chunks_per_tick=LANES//16,control_batch_calls=ROWS//16,
+                        control_journal_events=42*(ROWS//16),
+                        reset_journal_events=2*(LANES+ROWS),
+                        journal_serialized_allowance_bytes=4096*(42*(ROWS//16)+2*(LANES+ROWS)),
+                        control_packet_cap_projection_bytes=268435456*(ROWS//16),
+                        packet_cap_projection_fits_free_bytes=free_bytes>=268435456*(ROWS//16),
+                        excludes_data_reset_packets_filesystem_and_gpu=True,
+                        production_chunking_approved=False),
                     numerical_approved=False,runtime_authorized=False),
                 packet_payloads_fit_individual_cap=max(behavior,logits,gae,per_update)<=PACKET_CAP,
                 explicit_attempt_cap_present=resources['attempt_bytes'] is not None,

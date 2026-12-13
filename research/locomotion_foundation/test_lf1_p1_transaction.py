@@ -61,6 +61,7 @@ class LF1TransactionTest(unittest.TestCase):
                 read_wp2_operations(p/'control_00.operations',plan,0,full_control=True,wp5_lanes=1)
             with self.assertRaises(ValueError):
                 read_wp2_operations(p/'control_00.operations',plan,0,full_control=True,wp4=True)
+            w('reset_pre',0,dict(q=np.zeros(36,np.float32)))
             reset=w.operation_journal(0,plan,1,reset_only=True)
             reset('BEGIN','forward',0,1,{})
             pending=read_wp2_operations(p/'reset_00.operations',plan,0,horizon=0,wp5_lanes=1,wp5_reset=True)
@@ -74,8 +75,94 @@ class LF1TransactionTest(unittest.TestCase):
             self.assertTrue(w.failed)
             q=Path(d)/'cap';q.mkdir()
             small=t.WP5EvidenceCapture(q,jax,np,attempt_bytes=8191,reserve_bytes=1,packet_cap=65536)
+            small('reset_pre',0,dict(q=np.zeros(36,np.float32)))
             with self.assertRaises(ValueError):small.operation_journal(0,plan,1,reset_only=True)
-            self.assertFalse(any(q.iterdir()))
+            self.assertFalse((q/'reset_00.operations').exists())
+
+    def test_wp5_independent_reset_packet_before_delivery(self):
+        # Fixture tests provenance/acceptance routing, not native dynamics.
+        import tempfile
+        import jax
+        from pathlib import Path
+        from collections import namedtuple
+        from unittest.mock import patch
+        from .lf1_r4_solver_exit_witness import read_wp5_reset_packet
+        D=namedtuple('ResetData',['qpos','qvel','ctrl']+['spare%03d'%i for i in range(119)])
+        q=np.zeros(36,np.float32);q[3]=1
+        v=np.zeros(35,np.float32);u=q[7:].copy()
+        data=D(q,v,u,*[np.zeros((),np.float32) for i in range(119)])
+        counter=lambda x:np.array(x,np.int32)
+        tol=np.array(1e-6,np.float32)
+        packet=dict(mode=counter(1),stage=counter(0),forwards=counter(1),
+            integrations=counter(0),prefix=(),failed={},endpoint=dict(qpos=q,qvel=v,
+            trace=dict(ctrl=u),solver=dict(exit=dict(tolerance=tol),history=dict(attempts=counter(1),
+            history=dict(count=counter(1)))),mass=np.eye(35),physical={},contact=dict(reset_valid=np.array(True))))
+        inputs=dict(model={},identity=dict(model_copy=dict(options=dict(tolerance=float(tol)))))
+        limits=dict(reset_quat_error=1e-5,range_abs=1e-6,force_abs=1e-5)
+        sr=dict(measurement_valid=True,decision_agreement=True,frozen_gradient_comparison=True,
+                frozen_returned_balance_comparison=True,attempts=1,positive_trials=1,boundary_residual_max=dict(force=0.))
+        pr=dict(contact_measurement_valid=True,strict_contact_screen=True,range_error_max=0.,
+                force_error_max=0.,range_excess_max=dict(ctrl=0.))
+        module='research.locomotion_foundation.lf1_r4_solver_exit_witness.'
+        with tempfile.TemporaryDirectory() as d:
+            p=Path(d)/'capture';p.mkdir();plan='a'*64
+            w=t.WP5EvidenceCapture(p,jax,np,attempt_bytes=1048576,reserve_bytes=1,packet_cap=65536)
+            w('reset_pre',0,data)
+            journal=w.operation_journal(0,plan,1,reset_only=True)
+            journal('BEGIN','forward',0,1,{})
+            journal('END','forward',0,1,dict(attempts=1,positive_trials=1))
+            w('reset_packet',0,packet)
+            def read(**kw):return read_wp5_reset_packet(p,0,w.receipts,plan,inputs,limits,dict(layout={}),**kw)
+            with patch(module+'read_wp2_solve',return_value=sr),patch(module+'read_wp2_physical',return_value=pr):
+                self.assertTrue(read()['accepted_reset'])
+                self.assertFalse(read()['reset_sampling_verified'])
+                with patch(module+'read_wp2_solve',return_value=dict(sr,frozen_gradient_comparison=False)):
+                    self.assertFalse(read()['accepted_reset'])
+                w('reset_post',0,data)
+                self.assertTrue(read(post=True)['post_transport_verified'])
+                with self.assertRaises(ValueError):read()
+                with patch(module+'read_wp2_solve',return_value=dict(sr,frozen_gradient_comparison=False)):
+                    with self.assertRaises(ValueError):read(post=True)
+
+    def test_wp5_preaccept_before_successor(self):
+        import tempfile
+        import jax
+        from pathlib import Path
+        from collections import namedtuple
+        from unittest.mock import patch
+        from .lf1_r4_solver_exit_witness import read_wp5_physical_edge
+        D=namedtuple('BatchData',['qpos','qvel','ctrl']+['spare%03d'%i for i in range(119)])
+        S=namedtuple('BatchState','data')
+        q=np.zeros((2,36),np.float32);q[:,3]=1
+        v=np.zeros((2,35),np.float32);u=q[:,7:].copy()
+        d=D(q,v,u,*[np.zeros(2,np.float32) for i in range(119)])
+        carry=dict(state=S(d),reset_keys=np.zeros((2,2),np.uint32),episodes=np.zeros(2,np.int32))
+        fields=('requested','applied','lower','upper','correction','neutral_conflict',
+                'initial_outside','outward_risk','reach_within_joint','force_rounding_bound')
+        proposal={k:u.copy() for k in fields}
+        with tempfile.TemporaryDirectory() as td:
+            out=Path(td)/'capture';out.mkdir();plan='a'*64
+            w=t.WP5EvidenceCapture(out,jax,np,attempt_bytes=1048576,reserve_bytes=1,packet_cap=65536)
+            w('initial_reset_post',-1,carry);w('pre',0,carry)
+            w('physical_pre',0,dict(state=d,action=u,requested=u,proposal=proposal))
+            j=w.operation_journal(0,plan,2)
+            for seq in range(21):
+                kind='forward' if seq%2==0 else 'euler'
+                j('BEGIN',kind,seq//2,2,{})
+                j('END',kind,seq//2,2,dict(attempts=2,positive_trials=2) if kind=='forward' else {})
+            w('physical_packet',0,dict(fixture=np.zeros((),np.int32)))
+            module='research.locomotion_foundation.lf1_r4_solver_exit_witness.'
+            def read(ops=None,**kw):
+                return read_wp5_physical_edge(jax,out,0,w.receipts,ops,{},{},{},
+                                              journal_plan_sha256=plan,preaccept=True,**kw)
+            with patch(module+'reconcile_wp2_packet',return_value=dict(stage=0,accepted_control=True)) as ref:
+                report=read()
+                self.assertTrue(report['preaccept_only'] and report['journal_origin_verified'])
+                self.assertFalse(report['learning_transport_verified'])
+                self.assertEqual(ref.call_args.args[1]['lane_forwards'],22)
+                with self.assertRaises(ValueError):read({})
+                w('terminal',0,carry)
+                with self.assertRaises(ValueError):read()
 
     def test_scoped_rollout_admission_operation_budget(self):
         import tempfile
