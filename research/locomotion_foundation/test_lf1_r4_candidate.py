@@ -574,6 +574,62 @@ class R4CandidateTest(unittest.TestCase):
             with self.assertRaises(ValueError):read_wp2_search(p,a,g,v,b,receipt)
         self.assertEqual(jax.config.x64_enabled,original)
 
+    def test_wp4_actual_guard_order_before_dynamics(self):
+        # Exercise the real nq==36 branch with a host-only model shape and
+        # an explicit mock of the already-reviewed live context. No actual
+        # authority, model construction, forward or integration is executed.
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from types import SimpleNamespace as NS
+        from unittest.mock import patch
+        from .lf1_r4_candidate import wp2_control_capture,WP2OperationJournal
+        from . import lf1_r4_candidate as candidate
+        jax=NS(config=NS(x64_enabled=True))
+        m=NS(nq=36,opt=NS(disableflags=16384,integrator=0,timestep=np.asarray(.002,np.float32)))
+        q=np.zeros(36,np.float32);v=np.zeros(35,np.float32);u=np.zeros(29,np.float32)
+        d=NS(qpos=q,qvel=v,ctrl=u,**{k:np.zeros(1,np.float64) for k in
+            ('qacc','qacc_warmstart','efc_force','qfrc_constraint')})
+        calls=[]
+        # No smooth binding in this callable's globals: the existing
+        # pinned-kinematics check must reject it AFTER both authority gates.
+        def no_forward(*args):
+            calls.append('unexpected native call')
+            raise AssertionError('native callback in host fixture')
+        with TemporaryDirectory() as tmp:
+            slot=Path(tmp);out=slot/'physical'/'controls'/'00'/'operations'
+            out.mkdir(parents=True)
+            journal=WP2OperationJournal(out,'b'*64,0,full_control=True,wp4=True)
+            context=(None,None,slot,None,dict(plan_sha256='b'*64),None,None)
+            def capture(**overrides):
+                kwargs=dict(research_carry='M1',strict_physical=True,operation=journal,
+                    horizon=10,viability_model={},requested_target=u,full_control=True,terminal_views=True)
+                kwargs.update(overrides)
+                return wp2_control_capture(jax,np,no_forward,no_forward,no_forward,no_forward,
+                    no_forward,m,d,u,**kwargs)
+            with patch.object(candidate,'model_arrays',return_value=None):
+                with self.assertRaisesRegex(ValueError,'WP4 actual worker context required'):
+                    capture()
+                with patch.object(candidate,'wp4_live_worker',return_value=context) as live:
+                    # Regression for the contradictory late guard at R1 line 809:
+                    # the valid simulated authority must reach the NEXT pin gate.
+                    with self.assertRaisesRegex(ValueError,'WP3 actual kinematics binding'):
+                        capture()
+                    live.assert_called_once_with()
+                    self.assertEqual(journal.next,0)
+                    self.assertFalse(journal.pending)
+                    self.assertEqual(list(out.iterdir()),[])
+                    with self.assertRaisesRegex(ValueError,'WP4 actual dispatch requires'):
+                        capture(terminal_views=False)
+                    with self.assertRaisesRegex(ValueError,'WP3 viability capture scope'):
+                        capture(strict_physical=False)
+                    with self.assertRaisesRegex(ValueError,'WP2 actual physical gate'):
+                        capture(operation=None)
+                with patch.object(candidate,'wp4_live_worker',return_value=(
+                        None,None,slot,None,dict(plan_sha256='c'*64),None,None)):
+                    with self.assertRaisesRegex(ValueError,'WP4 physical dispatch exact live reservation'):
+                        capture()
+        self.assertEqual(calls,[])
+
     def test_wp4_distinct_runtime_budget_and_stop_prefix(self):
         from pathlib import Path
         from tempfile import TemporaryDirectory
@@ -589,6 +645,9 @@ class R4CandidateTest(unittest.TestCase):
         self.assertEqual(grant['scope'],WP4_SCOPE)
         self.assertFalse(grant['retry_allowed'] or grant['production_authorized'])
         self.assertNotEqual(WP4_GRANT,WP3_CANON_GRANT)
+        from .lf1_r4_candidate import WP4_R1_SEAL,WP4_R1_GRANT
+        self.assertNotEqual(WP4_SEAL,WP4_R1_SEAL)
+        self.assertNotEqual(WP4_GRANT,WP4_R1_GRANT)
         with self.assertRaises(ValueError):wp4_native_grant('a'*40,dict(seal,scope='WP3'))
         bad=dict(proposed_caps=dict(p['proposed_caps'],optimizer_updates=1))
         with self.assertRaises(ValueError):

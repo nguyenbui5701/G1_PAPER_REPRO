@@ -763,8 +763,14 @@ def wp2_control_capture(jax,jp,forward,euler,full_m,sample,contact_sample,model,
     # Actual G1 full-control is gated by the distinct one-use worker chain.
     # A synthetic callback, raw journal, or a matched one-step grant cannot
     # authorize the 20 ms profile.
-    if full_control and not interface_only and getattr(model,'nq',None)==36:
-        if isinstance(operation,WP2OperationJournal) and operation.wp4 is True:
+    actual_g1=not interface_only and getattr(model,'nq',None)==36
+    if actual_g1:
+        need(strict_physical is True and isinstance(operation,WP2OperationJournal),
+             'WP2 actual physical gate and operation journal required')
+        need(operation.wp4 is False or (operation.wp4 is True and full_control and terminal_views),
+             'WP4 actual dispatch requires full-control terminal views')
+    if full_control and actual_g1:
+        if operation.wp4 is True:
             _,_,slot,_,auth,_,_=wp4_live_worker()
             need(terminal_views and operation.full_control is True and
                  operation.out==slot/'physical'/'controls'/('%02d'%operation.index)/'operations'
@@ -805,9 +811,6 @@ def wp2_control_capture(jax,jp,forward,euler,full_m,sample,contact_sample,model,
         need(getattr(initial,k).dtype==dtype,'WP2 initial carry dtype '+k)
     need(type(research_batch) is bool and type(interface_only) is bool and
          type(strict_physical) is bool,'WP2 batch/interface scope')
-    if not interface_only and getattr(model,'nq',None)==36:
-        need(strict_physical and isinstance(operation,WP2OperationJournal) and operation.wp4 is False,
-             'WP2 actual physical gate and operation journal required; WP4 native HELD')
     need(operation is None or (not interface_only and isinstance(operation,WP2OperationJournal)),
          'WP2 operation witness scope')
     if full_control and getattr(model,'nq',None)==36:
@@ -2751,7 +2754,19 @@ def wp3_retired_markers(root,*,full_control=False,canonical=False,wp4=False):
     if wp4:
         rows+=((WP3_CANON_SEAL,5433,'f64727e7504b111a7fc3e7f7fb540a5886f995d78dd50be7fe7823db8f78abfc'),
                (WP3_CANON_GRANT,761,'0e401076dd1854fc8a0e1ea7e79fe1d334c0a3881170c47c974d0afd33192333'))
-    return {k:read_packet(Path(root)/k,dict(bytes=n,sha256=s),8192) for k,n,s in rows}
+    result={k:read_packet(Path(root)/k,dict(bytes=n,sha256=s),8192) for k,n,s in rows}
+    if wp4:
+        # Explicitly classify the consumed WP4 R1 markers. Never delete,
+        # overwrite or interpret them as current authority. The R1 STOP
+        # reservation is retained outside the repository seed scan.
+        for k,n,digest in ((WP4_R1_SEAL,51238,'a8e865d343a682d50816a402866a6aa0dbc7b1684d684dd2ce39fe88ced8a8b6'),
+                          (WP4_R1_GRANT,806,'1049dc77e213d775499ce5e9275d2217b7cbea871fdca93d105e49e577151bd4')):
+            result[k]=read_packet(Path(root)/k,dict(bytes=n,sha256=digest),65536)
+        old_slot=Path.home()/'lf1_wp4_pre_sgd_once_1049dc77e213d775499ce5e9275d2217b7cbea871fdca93d105e49e577151bd4'
+        need(old_slot==old_slot.resolve() and old_slot.is_dir(),'WP4 consumed R1 reservation')
+        read_packet(old_slot/'stop.json',dict(bytes=2129,
+            sha256='70e0dcf957fb11ae9bdf4bb4a04f417d440aac2b2c0966d9d32b238609f46c81'),65536)
+    return result
 
 
 def wp2_retained_r3(root,r3_archive):
@@ -3115,8 +3130,12 @@ def wp2_final_static(root, r3_archive, *, r15_archive=None, abstract_log=None, a
 
 
 # Distinct WP4 qualification only. No marker is issued by these builders.
-WP4_SEAL='docs/research_rules/LF1_WP4_PRE_SGD_STATIC_SEAL.json'
-WP4_GRANT='docs/research_rules/LF1_WP4_PRE_SGD_OWNER_ONCE.json'
+# R1 files are immutable consumed authority. New source requires new R2 CPU
+# evidence and a distinct Owner GO; no reuse of the old reservation.
+WP4_R1_SEAL='docs/research_rules/LF1_WP4_PRE_SGD_STATIC_SEAL.json'
+WP4_R1_GRANT='docs/research_rules/LF1_WP4_PRE_SGD_OWNER_ONCE.json'
+WP4_SEAL='docs/research_rules/LF1_WP4_PRE_SGD_R2_STATIC_SEAL.json'
+WP4_GRANT='docs/research_rules/LF1_WP4_PRE_SGD_R2_OWNER_ONCE.json'
 WP4_SCOPE='TWO_DYNAMIC_M1_CONTROLS_ONE_BACKWARD_ZERO_SGD'
 # Only the actual reserved worker initializes this process-local context,
 # before native imports. It never substitutes for per-dispatch Git/claim checks.
