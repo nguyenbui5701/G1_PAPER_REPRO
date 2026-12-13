@@ -2976,6 +2976,9 @@ def read_wp4_cpu_admission(root,out,source,tree,argv,reports):
     for k in ('actual_policy_abstract_schema','actual_m1_abstract_schema','actual_projected_environment_binding',
               'actual_collector_interface','observation_fp32','reward_fp32'):
         need(a[k] is True,'WP4 independent abstract gate '+k)
+    if 'learner_packet_rule' in p:
+        need(p['learner_packet_rule']=='EXACT_HOST_INT_COUNTER_AND_TYPED_ARRAY_V1' and
+             a.get('actual_learner_packet_roundtrip') is True,'WP4 independent actual learner packet roundtrip')
     for k in ('actual_collector_execution','rounding_values_qualified','actual_reward_qualified',
               'dynamic_provider_authorized','final_static_admission','runtime_authorized',
               'production_authorized','scientific_acceptance'):

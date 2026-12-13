@@ -675,7 +675,8 @@ class R4CandidateTest(unittest.TestCase):
         from .lf1_r4_candidate import wp4_native_grant,WP4_SCOPE,WP4_SEAL,WP4_GRANT,WP3_CANON_GRANT
         from .lf1_r4_solver_exit_witness import read_wp4_stop,wp4_artifact_total
         from .lf1_r4_diagnostic_binding import canon,sha
-        p=dict(search_rule='DYADIC_FIRST_FIVE_PREDICTED_LAST_TRIAL_V1',proposed_caps=dict(controls=2,forwards=22,integrations=20,solver_attempts=264,
+        p=dict(search_rule='DYADIC_FIRST_FIVE_PREDICTED_LAST_TRIAL_V1',
+            learner_packet_rule='EXACT_HOST_INT_COUNTER_AND_TYPED_ARRAY_V1',proposed_caps=dict(controls=2,forwards=22,integrations=20,solver_attempts=264,
             positive_trials=1584,policy_draws=2,rng_replay_draws=2,backward_attempts=1,resets=0,
             optimizer_updates=0,committed_training_transitions=0))
         seal=dict(schema='LF1_WP4_PRE_SGD_STATIC_SEAL_1',scope=WP4_SCOPE,native_authorized=False,
@@ -684,11 +685,16 @@ class R4CandidateTest(unittest.TestCase):
         self.assertEqual(grant['scope'],WP4_SCOPE)
         self.assertFalse(grant['retry_allowed'] or grant['production_authorized'])
         self.assertNotEqual(WP4_GRANT,WP3_CANON_GRANT)
-        from .lf1_r4_candidate import WP4_R1_SEAL,WP4_R1_GRANT,WP4_R2_SEAL,WP4_R2_GRANT
+        from .lf1_r4_candidate import WP4_R1_SEAL,WP4_R1_GRANT,WP4_R2_SEAL,WP4_R2_GRANT,WP4_R3_SEAL,WP4_R3_GRANT
         self.assertNotEqual(WP4_SEAL,WP4_R1_SEAL)
         self.assertNotEqual(WP4_GRANT,WP4_R1_GRANT)
         self.assertNotEqual(WP4_SEAL,WP4_R2_SEAL)
         self.assertNotEqual(WP4_GRANT,WP4_R2_GRANT)
+        self.assertNotEqual(WP4_SEAL,WP4_R3_SEAL)
+        self.assertNotEqual(WP4_GRANT,WP4_R3_GRANT)
+        bad_rule=dict(p,learner_packet_rule='LEGACY')
+        with self.assertRaises(ValueError):
+            wp4_native_grant('a'*40,dict(seal,plan=bad_rule,plan_sha256=sha(canon(bad_rule))))
         with self.assertRaises(ValueError):wp4_native_grant('a'*40,dict(seal,scope='WP3'))
         bad=dict(p,proposed_caps=dict(p['proposed_caps'],optimizer_updates=1))
         with self.assertRaises(ValueError):
@@ -721,6 +727,7 @@ class R4CandidateTest(unittest.TestCase):
         source='a'*40;tree='b'*40
         plan=dict(schema='LF1_WP4_HELD_PROPOSAL_2',source=source,tree=tree,contract_sha256='c'*64,
             search_rule='DYADIC_FIRST_FIVE_PREDICTED_LAST_TRIAL_V1',
+            learner_packet_rule='EXACT_HOST_INT_COUNTER_AND_TYPED_ARRAY_V1',
             final_static_admission=False,numerical_approved=False,runtime_authorized=False,
             production_authorized=False,scientific_acceptance=False)
         seed=dict(synthetic=True)
@@ -735,7 +742,8 @@ class R4CandidateTest(unittest.TestCase):
             observation_schema={'state':dict(shape=[103],dtype='float32'),
                 'privileged_state':dict(shape=[216],dtype='float32')})
         a.update({k:True for k in ('actual_policy_abstract_schema','actual_m1_abstract_schema',
-            'actual_projected_environment_binding','actual_collector_interface','observation_fp32','reward_fp32')})
+            'actual_projected_environment_binding','actual_collector_interface','observation_fp32','reward_fp32',
+            'actual_learner_packet_roundtrip')})
         a.update({k:False for k in ('actual_collector_execution','rounding_values_qualified',
             'actual_reward_qualified','dynamic_provider_authorized','final_static_admission',
             'runtime_authorized','production_authorized','scientific_acceptance')})
@@ -766,7 +774,8 @@ class R4CandidateTest(unittest.TestCase):
                 self.assertFalse(result['final_static_admission'] or result['runtime_authorized'])
                 # Zero exit and correctly rehashed packets are not sufficient.
                 for bad in (dict(a,actual_integrations=1),dict(a,host_log_sha256='d'*64),
-                            dict(a,actual_projected_environment_binding=False)):
+                            dict(a,actual_projected_environment_binding=False),
+                            dict(a,actual_learner_packet_roundtrip=False)):
                     stage('abstract',marker('WP4_ABSTRACT_BOUNDARY',bad))
                     with self.assertRaises(ValueError):review()
                 stage('abstract',marker('WP4_ABSTRACT_BOUNDARY',a))

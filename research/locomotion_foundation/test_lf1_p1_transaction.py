@@ -1050,6 +1050,24 @@ class LF1TransactionTest(unittest.TestCase):
         from pathlib import Path
         import jax
         from brax.training import types
+        # WP4 R3 native failure: Python fullstate counters are legitimate
+        # host scalar leaves, not JAX arrays. Preserve exact counter values
+        # and host types, while retaining strict abstract array schemas.
+        counters=dict(env_steps=0,optimizer_updates=0,rollouts=0)
+        mixed=dict(learner=counters,key=np.array([0,2],np.uint32),
+                   reward=np.array([[-.022384069859981537,-.039420586079359055]],np.float32))
+        packet=t.pack(jax,np,mixed)
+        restored=t._gradient_typed_packet(jax,np,packet,mixed)
+        self.assertEqual(t.pack(jax,np,restored),packet)
+        self.assertTrue(all(type(x) is int for x in restored['learner'].values()))
+        for bad in (1,np.int32(0),np.float64(0),np.array([0],np.int64),True):
+            altered=dict(mixed,learner=dict(counters,env_steps=bad))
+            with self.assertRaisesRegex(ValueError,'gradient packet host counter'):
+                t._gradient_typed_packet(jax,np,t.pack(jax,np,altered),mixed)
+        arrays={k:mixed[k] for k in ('key','reward')}
+        abstract={k:jax.ShapeDtypeStruct(v.shape,v.dtype) for k,v in arrays.items()}
+        self.assertEqual(t.pack(jax,np,t._gradient_typed_packet(jax,np,t.pack(jax,np,arrays),abstract)),
+                         t.pack(jax,np,arrays))
         # Host-only synthetic evidence. No backward, environment, or Adam.
         # Deliberately small parameter mock; production caller must derive its
         # trusted template independently from the actual pinned network.

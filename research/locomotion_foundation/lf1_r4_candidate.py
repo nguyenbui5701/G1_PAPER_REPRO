@@ -1812,7 +1812,7 @@ def wp4_static_plan(root,r3_archive,wp3_pass_archive,*,r15_archive=None,run_stat
         r3_archive_sha256=b.sha(r3_raw),r15_input_receipts=inputs['receipts'],
         prior_pass=prior,initial_evidence=initial,retired_markers_bound=True,
         target_rule='TYPED_C1_CURRENT_POSITION_FIXED_TARGET_STRICT_SAME_SOLVE_STOP',
-        search_rule=WP4_SEARCH_RULE,
+        search_rule=WP4_SEARCH_RULE,learner_packet_rule=WP4_LEARNER_PACKET_RULE,
         projection_sha256={k:b.sha(v.encode()) for k,v in projected.items()},
         lanes=1,unroll=2,mode='M1',control_dt=.02,sim_dt=.002,solver_cap=12,
         proposed_caps=dict(controls=2,forwards=22,integrations=20,solver_attempts=264,
@@ -1932,6 +1932,18 @@ def wp4_static_plan(root,r3_archive,wp3_pass_archive,*,r15_archive=None,run_stat
             with enable_x64():
                 restored,restore=wp4_restore_initial(jax,jp,np,template,initial_raw,inputs)
                 print('WP4_ABSTRACT_RESTORE '+b.canon(restore).decode(),flush=True)
+                # Actual R3 retained learner: verify the same mixed Python
+                # counter/array reader used for backward input and output.
+                from .lf1_p1_transaction import pack,_gradient_typed_packet
+                learner={k:v for k,v in restored.items() if k!='environment'}
+                retained=read_packet(Path.home()/WP4_R3_SLOT/'collection/learner_before.leaf',
+                    dict(bytes=5511778,sha256='9ffd3bd2e94444be01c33635d45586483a7779f49dee0dc0e856cf2e3e29e2b9'),16777216)
+                need(pack(jax,np,learner)==retained,'WP4 R3 retained learner byte identity')
+                recovered=_gradient_typed_packet(jax,np,retained,learner)
+                need(pack(jax,np,recovered)==retained and
+                     all(type(recovered[k]) is int and recovered[k]==0
+                         for k in ('env_steps','optimizer_updates','rollouts')),
+                     'WP4 actual learner packet roundtrip')
                 network=bind_candidate_network(jax,jp,network,wp4_sampling=True)
                 bound=bind_wp2_model(api,root,inputs,r3_raw,research_cap=12,adaptive=True)
                 # Reuse the exact baseline template inside wide arithmetic;
@@ -2001,6 +2013,7 @@ def wp4_static_plan(root,r3_archive,wp3_pass_archive,*,r15_archive=None,run_stat
                     host_log_sha256=hashlib.sha256(log).hexdigest(),plan_sha256=b.sha(b.canon(plan)),
                     actual_model_binding_sha256=b.sha(b.canon(binding)),restore=restore,
                     actual_policy_abstract_schema=True,actual_m1_abstract_schema=True,
+                    actual_learner_packet_roundtrip=True,
                     actual_projected_environment_binding=True,actual_collector_interface=True,
                     actual_collector_execution=False,wide_observation_schema=wide_obs_schema,
                     observation_schema=obs_schema,observation_fp32=obs_schema==expected,
@@ -2782,7 +2795,9 @@ def wp3_retired_markers(root,*,full_control=False,canonical=False,wp4=False):
         for k,n,digest in ((WP4_R1_SEAL,51238,'a8e865d343a682d50816a402866a6aa0dbc7b1684d684dd2ce39fe88ced8a8b6'),
                           (WP4_R1_GRANT,806,'1049dc77e213d775499ce5e9275d2217b7cbea871fdca93d105e49e577151bd4'),
                           (WP4_R2_SEAL,51234,'42820ab0d5732ca16c1fd394132e7d4fe107729a7a23c5072a7b5d6c413c7df4'),
-                          (WP4_R2_GRANT,806,'d509caaa5c0ce8d5e76fbf71842905f62bd9ebf07ead01ada2d22a703029eba0')):
+                          (WP4_R2_GRANT,806,'d509caaa5c0ce8d5e76fbf71842905f62bd9ebf07ead01ada2d22a703029eba0'),
+                          (WP4_R3_SEAL,51294,'a647c6503405a2121cafd4ffe005c7d0691f6d4dccc7c19bf5dd37303c5a5a83'),
+                          (WP4_R3_GRANT,806,'bb49586f1011546060e199c596d539407ecb8b962c1d4285a40173b8f1e45763')):
             result[k]=read_packet(Path(root)/k,dict(bytes=n,sha256=digest),65536)
         old_slot=Path.home()/'lf1_wp4_pre_sgd_once_1049dc77e213d775499ce5e9275d2217b7cbea871fdca93d105e49e577151bd4'
         need(old_slot==old_slot.resolve() and old_slot.is_dir(),'WP4 consumed R1 reservation')
@@ -2794,6 +2809,14 @@ def wp3_retired_markers(root,*,full_control=False,canonical=False,wp4=False):
             sha256='b624de5c2e6dc569b843426a625446ece5eb3a2f115fdb34f37abc2d2d2a7577'),65536)
         read_packet(old_slot/'physical/controls/00/packet.leaf',dict(bytes=809377,
             sha256='eb486eb1fe534415dc544cdd0eda5822363c90783628b122fc3de6d7fd50a399'),4194304)
+        old_slot=Path.home()/WP4_R3_SLOT
+        need(old_slot==old_slot.resolve() and old_slot.is_dir(),'WP4 consumed R3 reservation')
+        for name,n,digest,cap in (
+            ('stop.json',3260,'69e715883f26805cf171b959ab369087f2133e86bc260ca65ba2634c511291c8',65536),
+            ('physical/controls/00/packet.leaf',1725510,'07192449b1aff02cd0e232cc65895ca4a8cfb72d133de96342083a58b6f9354f',4194304),
+            ('physical/controls/01/packet.leaf',1725510,'8c02583ae5da5a496f8892b04b2eec93b43b938fe6984da230a7529c8bf5b0ce',4194304),
+            ('backward/input.leaf',5721087,'6c7ec72239770ce572c8a4a99d0c1409f03fe1793e504cb7ec12a7251008c7b1',16777216)):
+            read_packet(old_slot/name,dict(bytes=n,sha256=digest),cap)
     return result
 
 
@@ -3164,8 +3187,12 @@ WP4_R1_SEAL='docs/research_rules/LF1_WP4_PRE_SGD_STATIC_SEAL.json'
 WP4_R1_GRANT='docs/research_rules/LF1_WP4_PRE_SGD_OWNER_ONCE.json'
 WP4_R2_SEAL='docs/research_rules/LF1_WP4_PRE_SGD_R2_STATIC_SEAL.json'
 WP4_R2_GRANT='docs/research_rules/LF1_WP4_PRE_SGD_R2_OWNER_ONCE.json'
-WP4_SEAL='docs/research_rules/LF1_WP4_PRE_SGD_R3_STATIC_SEAL.json'
-WP4_GRANT='docs/research_rules/LF1_WP4_PRE_SGD_R3_OWNER_ONCE.json'
+WP4_R3_SEAL='docs/research_rules/LF1_WP4_PRE_SGD_R3_STATIC_SEAL.json'
+WP4_R3_GRANT='docs/research_rules/LF1_WP4_PRE_SGD_R3_OWNER_ONCE.json'
+WP4_R3_SLOT='lf1_wp4_pre_sgd_once_bb49586f1011546060e199c596d539407ecb8b962c1d4285a40173b8f1e45763'
+WP4_SEAL='docs/research_rules/LF1_WP4_PRE_SGD_R4_STATIC_SEAL.json'
+WP4_GRANT='docs/research_rules/LF1_WP4_PRE_SGD_R4_OWNER_ONCE.json'
+WP4_LEARNER_PACKET_RULE='EXACT_HOST_INT_COUNTER_AND_TYPED_ARRAY_V1'
 WP4_SEARCH_RULE='DYADIC_FIRST_FIVE_PREDICTED_LAST_TRIAL_V1'
 WP4_SCOPE='TWO_DYNAMIC_M1_CONTROLS_ONE_BACKWARD_ZERO_SGD'
 # Only the actual reserved worker initializes this process-local context,
@@ -3232,6 +3259,8 @@ def wp4_native_seal(root,cpu_out,cpu_identity,r3_archive,wp3_pass_archive,r15_ar
          and p['control_dt']==.02 and p['sim_dt']==.002 and p['solver_cap']==12
          and p['target_rule']=='TYPED_C1_CURRENT_POSITION_FIXED_TARGET_STRICT_SAME_SOLVE_STOP'
          and p.get('search_rule')==WP4_SEARCH_RULE
+         and p.get('learner_packet_rule')==WP4_LEARNER_PACKET_RULE
+         and abstract.get('actual_learner_packet_roundtrip') is True
          and p['proposed_leaf_payload_ceiling_bytes']==156*1048576+131072
          and p['proposed_evidence_packet_caps']==dict(physical=4194304,dynamic_target=65536,carry=4194304,learner=16777216),
          'WP4 exact bounded numerical plan')
@@ -3273,7 +3302,8 @@ def wp4_native_grant(seal_commit,seal):
     need(digest(seal_commit,40) and seal['schema']=='LF1_WP4_PRE_SGD_STATIC_SEAL_1'
          and seal['scope']==WP4_SCOPE and seal['native_authorized'] is False
          and seal['production_authorized'] is False and sha(canon(seal['plan']))==seal['plan_sha256']
-         and seal['plan'].get('search_rule')==WP4_SEARCH_RULE,
+         and seal['plan'].get('search_rule')==WP4_SEARCH_RULE
+         and seal['plan'].get('learner_packet_rule')==WP4_LEARNER_PACKET_RULE,
          'WP4 distinct prospective grant scope')
     need(seal['plan']['proposed_caps']==dict(controls=2,forwards=22,integrations=20,solver_attempts=264,
          positive_trials=1584,policy_draws=2,rng_replay_draws=2,backward_attempts=1,resets=0,

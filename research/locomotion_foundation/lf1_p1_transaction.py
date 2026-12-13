@@ -2168,10 +2168,22 @@ def _gradient_typed_packet(jax,np,raw,template):
          'gradient packet static identity')
     names=[jax.tree_util.keystr(p) for p,_ in pairs]
     need(names==list(leaves),'gradient packet leaf inventory')
+    values=[]
     for name,(_,v) in zip(names,pairs):
         x=leaves[name]
-        need(x.shape==tuple(v.shape) and x.dtype==np.dtype(v.dtype),'gradient packet schema '+name)
-    return jax.tree_util.tree_unflatten(structure,[leaves[n] for n in names])
+        if type(v) is int:
+            # Host counters are serialized by leaf_packet using np.asarray.
+            expected=np.asarray(v)
+            need(expected.dtype.kind in 'iu' and x.shape==expected.shape==()
+                 and x.dtype==expected.dtype and x.tobytes()==expected.tobytes(),
+                 'gradient packet host counter '+name)
+            values.append(v)
+        else:
+            need(hasattr(v,'shape') and hasattr(v,'dtype') and
+                 x.shape==tuple(v.shape) and x.dtype==np.dtype(v.dtype),
+                 'gradient packet schema '+name)
+            values.append(x)
+    return jax.tree_util.tree_unflatten(structure,values)
 
 
 def gradient_fixture_identity(np,data,key,limits):
