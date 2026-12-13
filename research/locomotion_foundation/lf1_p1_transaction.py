@@ -1320,6 +1320,41 @@ def prepare_production_loader():
     return scope['load_production_native']
 
 
+def production_evidence_floor(free_bytes):
+    """Lower bound for the existing uncompressed full-block packet writer.
+
+    Not a resource authorization or proposed smaller block. Count only
+    known dense payloads written by PreSGDCapture and _candidate_rollout.
+    Excludes physical ticks, resets, state snapshots, packet headers, logs,
+    filesystem overhead and reserve. Passing the floor cannot grant admission.
+    """
+    from .lf1_p0 import budget
+    from .lf1_p1_ppo_witness import MINIBATCHES
+    need(type(free_bytes) is int and free_bytes>=0,'production free bytes')
+    # Shapes are the existing pinned actor/critic architecture, not a new NN.
+    layers=((103,512,256,64,58),(216,256,256,256,256,1))
+    parameters=sum((a+1)*b for sizes in layers for a,b in zip(sizes,sizes[1:]))
+    need(parameters==457979 and LANES==MINIBATCHES*BATCH,'production storage schema')
+    behavior=ROWS*((103+2*29+3)*4+2)
+    logits=ROWS*3*58*(4+1)
+    gae=ROWS*(216+6)*4+LANES*(216+1)*4
+    # weights, gradient, updates, after(params+Adam mu+nu) = six FP32
+    # parameter inventories; witness logits + ten time-first scalar arrays,
+    # plus bootstrap. Omit the normalizer, count and all other metadata.
+    per_update=parameters*6*4+BATCH*UNROLL*(58+10)*4+BATCH*4
+    per_rollout=behavior+logits+gae+UPDATES*per_update
+    block=ROLLOUTS*per_rollout
+    resources=budget(1)['resources']
+    return dict(parameters=parameters,behavior_bytes=behavior,logits_bytes=logits,
+                gae_bytes=gae,update_bytes=per_update,rollout_bytes=per_rollout,
+                block_bytes=block,free_bytes=free_bytes,
+                free_bytes_meet_payload_floor=free_bytes>=block,
+                packet_payloads_fit_individual_cap=max(behavior,logits,gae,per_update)<=PACKET_CAP,
+                explicit_attempt_cap_present=resources['attempt_bytes'] is not None,
+                explicit_free_reserve_present=resources['free_reserve_bytes'] is not None,
+                resource_qualified=False,runtime_authorized=False)
+
+
 def supervisor_preflight(root,plan,*,log,receipt,manifest_raw,expected_count):
     """Read-only preflight, independently binds evidence before reservation.
 
@@ -1340,7 +1375,9 @@ def supervisor_preflight(root,plan,*,log,receipt,manifest_raw,expected_count):
     else:
         raise ValueError('fresh lineage already reserved')
     from .lf1_p0 import budget
-    return dict(schema='LF1_P1_SUPERVISOR_PREFLIGHT_1',static=static,
+    from shutil import disk_usage
+    storage=production_evidence_floor(disk_usage(parent).free)
+    return dict(schema='LF1_P1_SUPERVISOR_PREFLIGHT_1',static=static,storage_floor=storage,
                 plan_sha256=sha(canonical(plan)),manifest_sha256=sha(manifest_raw),
                 evidence_parent=str(parent),reserved=_stage_caps(1),
                 resources=budget(1)['resources'],owner_authority_verified=False,

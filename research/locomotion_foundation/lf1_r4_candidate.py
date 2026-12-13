@@ -2868,11 +2868,17 @@ def wp2_native_supervise(*,horizon=10,full_control=False):
     return result
 
 
-def wp3_retired_markers(root,*,full_control=False,canonical=False,wp4=False):
-    """Exact consumed WP2 marker bytes, classified separately from seeds."""
+def wp3_retired_markers(root,*,full_control=False,canonical=False,wp4=False,wp5=False):
+    """Exact consumed marker bytes, classified separately from seeds.
+
+    WP5 opts into the consumed R4 identity; R4 canonical seal reconstruction
+    must keep wp5=False so current markers do not collide with its own scope.
+    """
     from pathlib import Path
     from .lf1_p1_chain import read_packet
-    need(type(full_control) is bool and type(canonical) is bool and (not canonical or full_control) and type(wp4) is bool and (not wp4 or canonical),'WP3 retired marker scope')
+    need(type(full_control) is bool and type(canonical) is bool and (not canonical or full_control) and
+         type(wp4) is bool and (not wp4 or canonical) and type(wp5) is bool and
+         (not wp5 or wp4),'WP3 retired marker scope')
     rows=(
         (WP2_SEAL,3924,'91ee8507db9e5639ffb0e198511f677598f0f6e44b920bb21aaebffe455ad102'),
         (WP2_GRANT,755,'a7283ff5258e51238a7248a7440c7ee989bb7c0ea27d03b35d7139d42b79df47'))
@@ -2915,6 +2921,32 @@ def wp3_retired_markers(root,*,full_control=False,canonical=False,wp4=False):
             ('physical/controls/01/packet.leaf',1725510,'8c02583ae5da5a496f8892b04b2eec93b43b938fe6984da230a7529c8bf5b0ce',4194304),
             ('backward/input.leaf',5721087,'6c7ec72239770ce572c8a4a99d0c1409f03fe1793e504cb7ec12a7251008c7b1',16777216)):
             read_packet(old_slot/name,dict(bytes=n,sha256=digest),cap)
+    if wp5:
+        # Exact R4 consumed evidence, never a production certificate.
+        from .native_qualification import exact_json
+        for k,n,d in ((WP4_SEAL,52796,'07892fee6fb3a5c45ed7929cbc5c6b688f328db7e91cad220de84bee1583e0ca'),
+                      (WP4_GRANT,811,'8be946a19bc94b1a43028ce0fed06943d01c8ce403b9ceafdce980089e86355d')):
+            result[k]=read_packet(Path(root)/k,dict(bytes=n,sha256=d),65536)
+        slot=Path.home()/'lf1_wp4_pre_sgd_once_8be946a19bc94b1a43028ce0fed06943d01c8ce403b9ceafdce980089e86355d'
+        need(slot==slot.resolve() and slot.is_dir(),'WP4 R4 consumed reservation')
+        for name,n,d,cap in (
+            ('exit.json',20841,'f21efc3e515b6616c0e4bdcc2c3d2ee4a755d31aabc6bd8f799de1d58f966733',65536),
+            ('backward/manifest.json',555,'68269cb9f6103fcfb38e38a444e2346b54cffef84d5c2bc59cf337c6e1c4cc39',65536),
+            ('backward/input.leaf',5721087,'6c7ec72239770ce572c8a4a99d0c1409f03fe1793e504cb7ec12a7251008c7b1',16777216),
+            ('backward/output.leaf',7350771,'e8d0dbef129659a24f97d8d7dca75b71461ed8b81dad7adb75d3b02a456dc063',16777216),
+            ('backward/gae.leaf',4000,'17f50de9eac1f6cd755166478309c91e60705ffdbbb02c8c1104e5695a54aeb5',16777216)):
+            raw=read_packet(slot/name,dict(bytes=n,sha256=d),cap)
+            if name=='exit.json':
+                r=exact_json(raw);account=r['stop_accounting']
+                need(r['pre_sgd_probe_complete'] is True and r['retry_allowed'] is False and
+                     r['independent_gradient_origin_verified'] is False and r['scientific_acceptance'] is False and
+                     r['production_authorized'] is False and r['optimizer_updates']==r['committed_training_transitions']==0 and
+                     account['backward_completed']==1 and account['activity_complete'] is True and
+                     not any(account['completed_counts'].values()) and
+                     account['policy_draws_completed']==account['replay_draws_completed']==0 and
+                     r['review']['gradient_comparison']['comparison']['actual_gradient_elements']==457979 and
+                     r['review']['gradient_comparison']['comparison']['acceptance_gate'] is None,
+                     'WP4 R4 consumed measurement scope')
     return result
 
 
