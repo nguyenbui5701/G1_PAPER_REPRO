@@ -227,7 +227,7 @@ def reference_eval(p,acc,*,returned=None):
     return result
 
 
-def read_one_step_viability(model,requested,applied,q,v,acceleration,packet,*,research_carry,post=None):
+def read_one_step_viability(model,requested,applied,q,v,acceleration,packet,*,research_carry,post=None,research_batch=False):
     """Independent scalar Euler enclosure and projection replay.
     Optional post is measured wide/rounded joint q,v, not a new solve.
     Never treats a proposed replacement as the already evaluated target.
@@ -237,6 +237,44 @@ def read_one_step_viability(model,requested,applied,q,v,acceleration,packet,*,re
     from .lf1_r4_candidate import read_projection
     need(research_carry in ('M1','M2'),'WP3 reader carry')
     dtype=np.float32 if research_carry=='M1' else np.float64
+    need(type(research_batch) is bool,'WP5 independent viability scope')
+    if research_batch:
+        need(isinstance(q,np.ndarray) and q.ndim==2 and q.shape[1]==29 and
+             1<=len(q)<=16,'WP5 independent batch shape')
+        for x,dt in ((requested,np.float32),(applied,np.float32),(q,dtype),(v,dtype),(acceleration,np.float64)):
+            need(isinstance(x,np.ndarray) and x.shape==q.shape and x.dtype==dt and
+                 np.isfinite(x).all(),'WP5 independent batch input')
+        n=len(q)
+        if packet is not None:
+            need(type(packet) is dict and type(packet.get('lane_feasible')) is np.ndarray and
+                 packet['lane_feasible'].shape==(n,) and packet['lane_feasible'].dtype==np.bool_ and
+                 type(packet.get('applied_in_conditional_interval')) is bool,
+                 'WP5 independent lane disposition')
+        if post is not None:
+            need(type(post) is dict and set(post)=={'wide_q','wide_v','carry_q','carry_v'} and
+                 all(isinstance(x,np.ndarray) and x.shape==q.shape for x in post.values()),
+                 'WP5 independent batch post shape')
+        def lane(x,i):
+            if isinstance(x,np.ndarray):
+                need(x.shape==q.shape,'WP5 independent batch packet shape')
+                return x[i]
+            if type(x) is dict:return {k:lane(z,i) for k,z in x.items()}
+            return x
+        rows=[]
+        for i in range(n):
+            p=None if packet is None else {k:lane(x,i) for k,x in packet.items()
+                if k not in ('lane_feasible','applied_in_conditional_interval')}
+            if p is not None:p['applied_in_conditional_interval']=bool(packet['lane_feasible'][i])
+            rows.append(read_one_step_viability(model,requested[i],applied[i],q[i],v[i],acceleration[i],p,
+                        research_carry=research_carry,post=None if post is None else lane(post,i)))
+        feasible=all(r['applied_in_conditional_interval'] for r in rows)
+        if packet is not None:
+            need(packet['applied_in_conditional_interval'] is feasible,'WP5 independent batch disposition')
+        observed=None if post is None else all(r['post_inside_enclosure'] for r in rows)
+        return dict(rows=rows,measurement_valid=True,applied_in_conditional_interval=feasible,
+                    post_inside_enclosure=observed,conditional_step_accepted=feasible and observed is True,
+                    actual_dynamics_verified=False,reachability_certified=False,
+                    physical_safety_qualified=False,scientific_acceptance=False,runtime_authorized=False)
     for x,dt in ((requested,np.float32),(applied,np.float32),(q,dtype),(v,dtype),(acceleration,np.float64)):
         need(isinstance(x,np.ndarray) and x.shape==(29,) and x.dtype==dt and np.isfinite(x).all(),
              'WP3 reader input')
@@ -2030,17 +2068,22 @@ def read_full_control_transition(record,control_review,sampled,terminal,transiti
     return result
 
 
-def read_wp4_target(np,model,action,requested,qpos,qvel,proposal,limits):
+def read_wp4_target(np,model,action,requested,qpos,qvel,proposal,limits,*,research_batch=False):
     """Independent requested-target and point-interval replay, no producer call."""
     from .lf1_p1 import exact_limits
     from .qualification_reader import replay_target
     from .lf1_r4_candidate import read_projection
     exact_limits(limits)
+    need(type(research_batch) is bool and isinstance(action,np.ndarray),'WP5 target scope')
+    if research_batch:
+        need(action.ndim==2 and 1<=len(action)<=16,'WP5 target batch shape')
+    prefix=(len(action),) if research_batch else ()
     for x,shape in ((action,(29,)),(requested,(29,)),(qpos,(36,)),(qvel,(35,))):
-        need(isinstance(x,np.ndarray) and x.shape==shape and x.dtype==np.float32
+        need(isinstance(x,np.ndarray) and x.shape==prefix+shape and x.dtype==np.float32
              and np.isfinite(x).all(),'WP4 independent target schema')
-    error=replay_target(np,action,requested,model,limits)
-    q=qpos[7:];v=qvel[6:]
+    error=(max(replay_target(np,a,u,model,limits) for a,u in zip(action,requested))
+           if research_batch else replay_target(np,action,requested,model,limits))
+    q=qpos[...,7:];v=qvel[...,6:]
     report=read_projection(np,model,requested,q,v,q,q,proposal,archived_target=True)
     return dict(report,requested_target_error=error,point_interval_only=True,
                 future_feasibility_certified=False)

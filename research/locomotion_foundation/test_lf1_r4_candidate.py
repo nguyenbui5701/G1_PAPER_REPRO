@@ -48,6 +48,17 @@ class R4CandidateTest(unittest.TestCase):
         self.assertTrue(read_wp4_target(np,m,action,requested,qpos,qvel,p,limits)['measurement_valid'])
         self.assertTrue(np.all(p['applied']<requested))
         self.assertFalse(p['reachability_certified'])
+        a2=np.stack((action,-action));u2=np.stack((requested,-requested))
+        q2=np.stack((qpos,qpos));v2=np.stack((qvel,qvel))
+        bp=wp4_target(np,m,a2,u2,q2,v2,limits,research_batch=True)
+        self.assertTrue(read_wp4_target(np,m,a2,u2,q2,v2,bp,limits,research_batch=True)['measurement_valid'])
+        for i in range(2):
+            scalar=wp4_target(np,m,a2[i],u2[i],q2[i],v2[i],limits)
+            for k,x in scalar.items():
+                if isinstance(x,np.ndarray):np.testing.assert_array_equal(bp[k][i],x)
+        with self.assertRaises(ValueError):wp4_target(np,m,a2,u2,q2,v2,limits)
+        bp['applied'][1,0]=u2[1,0]
+        with self.assertRaises(ValueError):read_wp4_target(np,m,a2,u2,q2,v2,bp,limits,research_batch=True)
         with self.assertRaises(ValueError):wp4_target(np,m,action,requested+.1,qpos,qvel,limits)
         with self.assertRaises(ValueError):wp4_target(np,m,action.astype(np.float64),requested,qpos,qvel,limits)
         p['applied'][0]=requested[0]
@@ -97,6 +108,26 @@ class R4CandidateTest(unittest.TestCase):
             huge=acc.copy();huge[0]=-1e6
             with self.assertRaisesRegex(ValueError,'R4 conditional joint hull outside'):
                 one_step_viability(np,m,a,target,q0,v0,huge,research_carry=mode)
+        # A batch is atomic: one nonviable lane must block the whole batch.
+        qs=np.stack((q,q));vs=qs.copy();req=np.stack((a,a))
+        acc=np.zeros((2,29),np.float64);acc[1,0]=-1000.
+        point=project_c1(np,m,req,qs,vs,qs,qs,archived_target=True)['applied']
+        bg=one_step_viability(np,m,req,point,qs,vs,acc,research_carry='M1',research_batch=True)
+        br=read_one_step_viability(m,req,point,qs,vs,acc,bg,research_carry='M1',research_batch=True)
+        self.assertEqual(bg['lane_feasible'].tolist(),[True,False])
+        self.assertFalse(br['applied_in_conditional_interval'])
+        target=bg['projection']['applied']
+        bg=one_step_viability(np,m,req,target,qs,vs,acc,research_carry='M1',research_batch=True)
+        dt=float(np.float32(.002));vv=vs.astype(np.float64)+dt*acc;qq=qs.astype(np.float64)+dt*vv
+        post=dict(wide_q=qq,wide_v=vv,carry_q=qq.astype(np.float32),carry_v=vv.astype(np.float32))
+        br=read_one_step_viability(m,req,target,qs,vs,acc,bg,research_carry='M1',research_batch=True,post=post)
+        self.assertTrue(br['conditional_step_accepted'])
+        bad=copy.deepcopy(bg);bad['lane_feasible'][0]=False
+        with self.assertRaises(ValueError):
+            read_one_step_viability(m,req,target,qs,vs,acc,bad,research_carry='M1',research_batch=True)
+        post['wide_v'][1,0]+=.001
+        self.assertFalse(read_one_step_viability(m,req,target,qs,vs,acc,bg,
+                         research_carry='M1',research_batch=True,post=post)['conditional_step_accepted'])
         # Full-control fixed-target gate: ten independent successor checks
         # use each current state, not the first acceleration as a bound.
         q0=q.copy();v0=q.copy();u=q.copy();rows=[]
@@ -1229,6 +1260,37 @@ class R4CandidateTest(unittest.TestCase):
                 wp2_control_capture(jax,j,f,e,lambda m,d:d.qM,sample,lambda d:{},
                     NS(nq=36),init,j.asarray(u),research_carry='M1',strict_physical=True,
                     viability_model=m,requested_target=u,full_control=True)
+            batch=jax.tree_util.tree_map(lambda x:j.stack((x,x)),init)
+            ub=np.stack((u,u))
+            with self.assertRaisesRegex(ValueError,'WP5 actual batch full-control dispatch HELD'):
+                wp2_control_capture(jax,j,f,e,lambda m,d:d.qM,sample,lambda d:{},
+                    NS(nq=36),batch,j.asarray(ub),research_carry='M1',research_batch=True,
+                    strict_physical=True,viability_model=m,requested_target=ub,full_control=True)
+            for fail in (False,True):
+                bstart=batch.replace(qpos=batch.qpos.at[1,0].set(1.))
+                def bf(m,d):
+                    acc=z(35).at[6].set(j.where((d.qpos[0]>0)&fail,-1e6,.1))
+                    return d.replace(qacc=acc,qacc_warmstart=acc),dict(
+                        solver_niter=j.asarray(1,j.int32),prev_cost=j.asarray(1.,j.float64),
+                        scaled_improvement=j.asarray(1.,j.float64),gradient_stop=j.asarray(True),
+                        scaled_gradient=j.asarray(0.,j.float64),tolerance=j.asarray(1e-8,j.float32)),{},dict(
+                        termination=j.asarray(1,j.int32),status=j.asarray(1,j.int32))
+                def be(m,d):
+                    v=d.qvel+d.qacc*m.opt.timestep
+                    q=d.qpos.at[:3].add(v[:3]*m.opt.timestep).at[7:].add(v[6:]*m.opt.timestep)
+                    return d.replace(qpos=q,qvel=v)
+                views,packet=wp2_control_capture(jax,j,bf,be,lambda m,d:d.qM,sample,lambda d:{},
+                    cm,bstart,j.asarray(ub),research_carry='M1',research_batch=True,
+                    strict_physical=True,viability_model=m,requested_target=ub,
+                    full_control=True,terminal_views=True)
+                self.assertEqual((int(packet['stage']),int(packet['forwards']),int(packet['integrations'])),
+                                 (7,1,0) if fail else (0,11,10))
+                if fail:
+                    self.assertIs(views['raw'],bstart)
+                    self.assertIsNone(views['evaluated'])
+                else:
+                    self.assertEqual(views['raw'].qpos.shape,(2,36))
+                    self.assertEqual(len(packet['prefix']),10)
             # Actual consumed M1 forward-5 quaternion bits, not a new dynamics solve.
             from .lf1_r4_solver_exit_witness import read_wp3_normalized_carry
             raw=np.zeros(36,np.float32)

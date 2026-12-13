@@ -256,7 +256,7 @@ def read_projection(np,model,action,q,v,reach_lo,reach_hi,p,*,archived_target=Fa
              and p['reach_within_joint'][ix]==(x[ix]>=j[i,0] and y[ix]<=j[i,1]),'R4 read flags')
     return dict(measurement_valid=True,physical_safety_qualified=False,scientific_acceptance=False,runtime_authorized=False)
 
-def one_step_viability(np,model,requested,applied,q,v,acceleration,*,research_carry):
+def one_step_viability(np,model,requested,applied,q,v,acceleration,*,research_carry,research_batch=False):
     """Held algebraic successor gate for a supplied solve, not a forward.
 
     The selected applied target is immutable. The separate proposal is only
@@ -267,8 +267,12 @@ def one_step_viability(np,model,requested,applied,q,v,acceleration,*,research_ca
     """
     need(research_carry in ('M1','M2'),'WP3 carry scope')
     dtype=np.float32 if research_carry=='M1' else np.float64
+    need(type(research_batch) is bool and isinstance(q,np.ndarray),'WP5 viability scope')
+    shape=q.shape
+    need((len(shape)==2 and shape[1]==29 and 1<=shape[0]<=16) if research_batch
+         else shape==(29,),'WP3 one-step input')
     for x,dt in ((requested,np.float32),(applied,np.float32),(q,dtype),(v,dtype),(acceleration,np.float64)):
-        need(isinstance(x,np.ndarray) and x.shape==(29,) and x.dtype==dt and np.isfinite(x).all(),
+        need(isinstance(x,np.ndarray) and x.shape==shape and x.dtype==dt and np.isfinite(x).all(),
              'WP3 one-step input')
     dt=float(np.float32(model['timestep']))
     need(dt==float(np.float32(.002)),'WP3 Euler timestep')
@@ -285,13 +289,16 @@ def one_step_viability(np,model,requested,applied,q,v,acceleration,*,research_ca
     proposal=project_c1(np,model,requested,q,v,lo,hi,archived_target=True)
     _,g,_,_,forces,_,_=model_arrays(np,model,device_bounds=True)
     guard=proposal['force_rounding_bound']
-    feasible=bool(np.all(applied>=proposal['lower']) and np.all(applied<=proposal['upper'])
-                  and np.all(g*(applied.astype(np.float64)-hi)-guard>=forces[:,0])
-                  and np.all(g*(applied.astype(np.float64)-lo)+guard<=forces[:,1]))
-    return dict(research_carry=research_carry,applied=applied.copy(),wide_q_lower=ql,wide_q_upper=qh,
+    lane_feasible=np.all((applied>=proposal['lower']) & (applied<=proposal['upper']) &
+                  (g*(applied.astype(np.float64)-hi)-guard>=forces[:,0]) &
+                  (g*(applied.astype(np.float64)-lo)+guard<=forces[:,1]),axis=-1)
+    feasible=bool(np.all(lane_feasible))
+    result=dict(research_carry=research_carry,applied=applied.copy(),wide_q_lower=ql,wide_q_upper=qh,
         wide_v_lower=vl,wide_v_upper=vh,carry_q_lower=cl,carry_q_upper=ch,carry_v_lower=cvl,carry_v_upper=cvh,
         reach_lo=lo,reach_hi=hi,projection=proposal,applied_in_conditional_interval=feasible,
         actual_dynamics_verified=False,reachability_certified=False,runtime_authorized=False)
+    if research_batch:result['lane_feasible']=lane_feasible
+    return result
 
 
 def substep_screen(np,model,applied,q,v,ctrl,requested_force,actuator_force,joint_force,transmission,reach_lo,reach_hi,*,motion_bounds=None,motion_packet=None,feedback_requested=None,feedback_packets=None,feedback_bounds=None):
@@ -762,7 +769,7 @@ def wp2_control_capture(jax,jp,forward,euler,full_m,sample,contact_sample,model,
     need(type(horizon) is int and horizon in (1,STEPS),'WP2/WP3 capture horizon')
     one=horizon==1
     need(type(full_control) is bool and (not full_control or
-         (horizon==STEPS and research_carry=='M1' and not research_batch)),
+         (horizon==STEPS and research_carry=='M1')),
          'WP3 full-control M1 scope')
     need(type(terminal_views) is bool and (not terminal_views or (full_control and not interface_only)),
          'WP4 explicit terminal view scope')
@@ -772,7 +779,10 @@ def wp2_control_capture(jax,jp,forward,euler,full_m,sample,contact_sample,model,
         return dict(raw=raw,evaluated=evaluated) if terminal_views else raw
     viability=one or full_control
     need((viability_model is not None)==viability and (requested_target is not None)==viability and
-         (not viability or (strict_physical and not research_batch)),'WP3 viability capture scope')
+         (not viability or (strict_physical and (not research_batch or full_control))),'WP3 viability capture scope')
+    if full_control and research_batch:
+        need(operation is None and (interface_only or getattr(model,'nq',None)!=36),
+             'WP5 actual batch full-control dispatch HELD')
     # Actual G1 full-control is gated by the distinct one-use worker chain.
     # A synthetic callback, raw journal, or a matched one-step grant cannot
     # authorize the 20 ms profile.
@@ -814,7 +824,8 @@ def wp2_control_capture(jax,jp,forward,euler,full_m,sample,contact_sample,model,
                  'WP3 full-control worker and target identity')
     if viability:
         need(isinstance(requested_target,np.ndarray) and requested_target.dtype==np.float32 and
-             requested_target.shape==(29,) and np.isfinite(requested_target).all(),'WP3 requested target')
+             requested_target.shape==initial.ctrl.shape and np.isfinite(requested_target).all(),
+             'WP3 requested target')
         model_arrays(np,viability_model,device_bounds=True)
     need(research_carry in ('M1','M2'),'WP2 carry mode')
     need(jax.config.x64_enabled,'WP2 carry scoped x64')
@@ -1032,9 +1043,15 @@ def wp2_control_capture(jax,jp,forward,euler,full_m,sample,contact_sample,model,
         if full_control:
             from .lf1_r4_solver_exit_witness import read_wp3_normalized_carry
             raw,ev=(np.asarray(jax.device_get(x.qpos)) for x in (data,solved))
-            norm_ok=all(x.shape==(36,) and x.dtype==np.float32 and np.isfinite(x).all()
-                and abs(float(np.linalg.norm(x[3:7].astype(np.float64)))-1.)<=1e-5 for x in (raw,ev))
-            position_identity=norm_ok and (position_identity or read_wp3_normalized_carry(raw,ev))
+            if research_batch:
+                position_identity=raw.shape==ev.shape and all(a.shape==z.shape==(36,) and a.dtype==z.dtype==np.float32 and
+                    all(np.isfinite(x).all() and abs(float(np.linalg.norm(x[3:7].astype(np.float64)))-1.)<=1e-5
+                        for x in (a,z)) and (a.tobytes()==z.tobytes() or read_wp3_normalized_carry(a,z))
+                    for a,z in zip(raw,ev))
+            else:
+                norm_ok=all(x.shape==(36,) and x.dtype==np.float32 and np.isfinite(x).all()
+                    and abs(float(np.linalg.norm(x[3:7].astype(np.float64)))-1.)<=1e-5 for x in (raw,ev))
+                position_identity=norm_ok and (position_identity or read_wp3_normalized_carry(raw,ev))
         ok=(exact_model_scale and position_identity and same_state('qvel') and bool(jp.all(h['termination']==1)) and bool(jp.all((h['status']==0)|(h['status']==1)))
             and bool(jp.all(ex['gradient_stop'])) and bool(jp.all(jp.isfinite(ex['scaled_gradient'])))
             and bool(jp.all(ex['scaled_gradient']<ex['tolerance'])) and valid_tree(solved)
@@ -1053,10 +1070,12 @@ def wp2_control_capture(jax,jp,forward,euler,full_m,sample,contact_sample,model,
             # substitute the projection proposal after a solve.
             from .lf1_r4_solver_exit_witness import read_one_step_viability
             q,v,acc,u=(np.asarray(jax.device_get(x)) for x in
-                (solved.qpos[7:],solved.qvel[6:],solved.qacc[6:],solved.ctrl))
+                (solved.qpos[...,7:],solved.qvel[...,6:],solved.qacc[...,6:],solved.ctrl))
             try:
-                gate=one_step_viability(np,viability_model,requested_target,u,q,v,acc,research_carry=research_carry)
-                check=read_one_step_viability(viability_model,requested_target,u,q,v,acc,gate,research_carry=research_carry)
+                gate=one_step_viability(np,viability_model,requested_target,u,q,v,acc,
+                                        research_carry=research_carry,research_batch=research_batch)
+                check=read_one_step_viability(viability_model,requested_target,u,q,v,acc,gate,
+                                              research_carry=research_carry,research_batch=research_batch)
                 viable=check['applied_in_conditional_interval'] is True
             except (ValueError,FloatingPointError,OverflowError):
                 viable=False
@@ -1077,10 +1096,14 @@ def wp2_control_capture(jax,jp,forward,euler,full_m,sample,contact_sample,model,
         wide_qpos=post.qpos;wide_qvel=post.qvel
         wide_post=post
         post=post.replace(qpos=post.qpos.astype(physical_dtype),qvel=post.qvel.astype(physical_dtype))
-        if full_control and not all(np.isfinite(x).all() and abs(float(np.linalg.norm(x))-1.)<=1e-5
-             for x in (np.asarray(jax.device_get(wide_qpos[3:7]),np.float64),
-                       np.asarray(jax.device_get(post.qpos[3:7]),np.float64))):
-            return carry_result(initial),receipt(2,failure(packet,wide_post))
+        if full_control:
+            quat=(np.asarray(jax.device_get(wide_qpos[...,3:7]),np.float64),
+                  np.asarray(jax.device_get(post.qpos[...,3:7]),np.float64))
+            if research_batch:
+                quat_ok=all(np.isfinite(x).all() and all(abs(float(np.linalg.norm(row))-1.)<=1e-5 for row in x) for x in quat)
+            else:
+                quat_ok=all(np.isfinite(x).all() and abs(float(np.linalg.norm(x))-1.)<=1e-5 for x in quat)
+            if not quat_ok:return carry_result(initial),receipt(2,failure(packet,wide_post))
         if strict_physical and not bool(joint_screen(post)):
             return carry_result(initial),receipt(5,failure(packet,post))
         if not valid_tree(post) or not all(bool(jp.array_equal(getattr(post,k),getattr(solved,k)))
@@ -1088,11 +1111,11 @@ def wp2_control_capture(jax,jp,forward,euler,full_m,sample,contact_sample,model,
             return carry_result(initial),receipt(2,failure(packet,post))
         if viability:
             measured={k:np.asarray(jax.device_get(x)) for k,x in
-                (('wide_q',wide_qpos[7:]),('wide_v',wide_qvel[6:]),
-                 ('carry_q',post.qpos[7:]),('carry_v',post.qvel[6:]))}
+                (('wide_q',wide_qpos[...,7:]),('wide_v',wide_qvel[...,6:]),
+                 ('carry_q',post.qpos[...,7:]),('carry_v',post.qvel[...,6:]))}
             try:
                 checked=read_one_step_viability(viability_model,requested_target,u,q,v,acc,gate,
-                             research_carry=research_carry,post=measured)['conditional_step_accepted']
+                             research_carry=research_carry,post=measured,research_batch=research_batch)['conditional_step_accepted']
             except (ValueError,FloatingPointError,OverflowError):
                 checked=False
             if not checked:return carry_result(initial),receipt(8,failure(packet,wide_post,viability=measured))
@@ -1201,7 +1224,7 @@ def project_wp2_contact(native_raw, slip_raw):
 
 
 
-def wp4_target(np,model,action,requested,qpos,qvel,limits):
+def wp4_target(np,model,action,requested,qpos,qvel,limits,*,research_batch=False):
     """Prepare a fixed-target proposal for a NEW policy sample, without a solve.
 
     Existing typed C1 arithmetic is used at the exact current position only.
@@ -1211,13 +1234,19 @@ def wp4_target(np,model,action,requested,qpos,qvel,limits):
     from .lf1_p1 import exact_limits
     from .qualification_reader import replay_target
     exact_limits(limits)
+    need(type(research_batch) is bool and isinstance(action,np.ndarray),'WP5 target scope')
+    if research_batch:
+        need(action.ndim==2 and 1<=len(action)<=16,'WP5 target batch shape')
+    prefix=(len(action),) if research_batch else ()
     for x,shape in ((action,(29,)),(requested,(29,)),(qpos,(36,)),(qvel,(35,))):
-        need(isinstance(x,np.ndarray) and x.shape==shape and x.dtype==np.float32
+        need(isinstance(x,np.ndarray) and x.shape==prefix+shape and x.dtype==np.float32
              and np.isfinite(x).all(),'WP4 dynamic target schema')
-    replay_target(np,action,requested,model,limits)
+    if research_batch:
+        for a,u in zip(action,requested):replay_target(np,a,u,model,limits)
+    else:replay_target(np,action,requested,model,limits)
     # archived_target selects the existing exact direct-target arithmetic;
     # provenance here is a new sampled action, not an R15 archived action.
-    q=qpos[7:];v=qvel[6:]
+    q=qpos[...,7:];v=qvel[...,6:]
     return project_c1(np,model,requested,q,v,q,q,archived_target=True)
 
 
@@ -2276,13 +2305,22 @@ def bind_wp2_model(api, root, inputs, r3_raw, *, research_cap=3,adaptive=False):
                      and ax[i].tobytes()==ay.tobytes(),'WP2 axis0 roundtrip '+jax.tree_util.keystr(sp))
             need(np.asarray(target[i]).tobytes()==np.asarray(targets[lane]).tobytes(),'WP2 axis0 target')
         return states,targets,batch,target,restored,layout
-    def archived_interface(template, *, research_carry,candidate_target=None,full_control=False):
+    def archived_interface(template, *, research_carry,candidate_target=None,full_control=False,full_control_batch=False):
         """Abstract-only closure; reuse exact canonical case assembly."""
         states,targets,batch,target,restored,_=archived_cases(template,research_carry=research_carry)
         reports={}
         need(type(full_control) is bool and (not full_control or
              (candidate_target is not None and research_carry=='M1')),'WP3 full-control abstract scope')
-        if candidate_target is not None:
+        need(type(full_control_batch) is bool and (not full_control_batch or full_control),
+             'WP5 full-control batch abstract scope')
+        if full_control_batch:
+            need(candidate_target.dtype==np.float32 and candidate_target.shape==(3,29),
+                 'WP5 abstract batch target')
+            _,reports['batch']=wp2_control_capture(jax,jp,projected,forward.euler,support.full_m,
+                env._lf0_physical_sample,contact_sample,model,batch,jax.device_put(candidate_target),
+                research_carry=research_carry,research_batch=True,interface_only=True,strict_physical=True,
+                horizon=10,viability_model=inputs['model'],requested_target=np.asarray(target),full_control=True)
+        elif candidate_target is not None:
             need(candidate_target.dtype==np.float32 and candidate_target.shape==(29,),'WP3 abstract target')
             _,reports['4']=wp2_control_capture(jax,jp,projected,forward.euler,support.full_m,
                 env._lf0_physical_sample,contact_sample,model,states[4],jax.device_put(candidate_target),
@@ -2305,6 +2343,7 @@ def bind_wp2_model(api, root, inputs, r3_raw, *, research_cap=3,adaptive=False):
             scientific_acceptance=False)
         if candidate_target is not None:
             result.update(horizon=10 if full_control else 1,candidate_target_sha256=b.sha(candidate_target.tobytes()))
+        if full_control_batch:result.update(abstract_batch_lanes=3,production_batch_qualified=False)
         return result
     def run_matched(template,out,auth,limits,live):
         """Cap12 dispatch only in the distinct one-use child, never abstract."""
