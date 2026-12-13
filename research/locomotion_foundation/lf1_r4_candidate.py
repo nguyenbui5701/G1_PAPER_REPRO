@@ -1731,16 +1731,33 @@ def wp4_static_plan(root,r3_archive,wp3_pass_archive,*,r15_archive=None,run_stat
             network=make_production_network(jax,jp,api['networks'],api['stats'])
             template=training_fullstate_template(jax,jp,api['optax'],network,api['losses'],
                         api['stats'],api['specs'],env,qualification_only=True,lanes=16)
+            # Construct the historical Data template in baseline precision,
+            # exactly as WP2/WP3. In x64, default integer leaves (solver_niter)
+            # change dtype before the strict archive binding even runs.
+            need(not jax.config.x64_enabled,'WP4 historical template precision')
+            data_template=api['mjx'].make_data(env.mjx_model)
+            pairs,structure=jax.tree_util.tree_flatten_with_path(data_template)
+            leaves={jax.tree_util.keystr(k):np.asarray(v) for k,v in pairs}
+            need(len(pairs)==len(leaves)==122 and b.sha(str(structure).encode())==old.TREE,
+                 'WP4 historical Data template tree')
+            exceptions=b.check_reference_schema(inputs['candidates'][4],leaves)
+            need(b.canon(old._layout(data_template,inputs))==b.canon(evidence['setup']['layout']),
+                 'WP4 historical Data template layout')
+            print('WP4_ABSTRACT_DATA_TEMPLATE '+b.canon(dict(leaves=len(leaves),
+                  solver_niter_dtype=str(leaves['.solver_niter'].dtype),
+                  historical_dtype_exceptions=exceptions,x64_enabled=False)).decode(),flush=True)
             with enable_x64():
                 restored,restore=wp4_restore_initial(jax,jp,np,template,initial_raw,inputs)
+                print('WP4_ABSTRACT_RESTORE '+b.canon(restore).decode(),flush=True)
                 network=bind_candidate_network(jax,jp,network,wp4_sampling=True)
                 bound=bind_wp2_model(api,root,inputs,r3_raw,research_cap=12)
-                # Reuse actual physical interface qualification, no numeric solve.
-                data_template=api['mjx'].make_data(env.mjx_model)
+                # Reuse the exact baseline template inside wide arithmetic;
+                # no second make_data, numeric solve or dtype waiver.
                 from .lf1_r4_solver_exit_witness import WP3_TARGET_HEX
                 u=np.frombuffer(bytes.fromhex(WP3_TARGET_HEX),np.float32).copy()
                 physics=bound['archived_interface'](data_template,research_carry='M1',
                                                     candidate_target=u,full_control=True)
+                print('WP4_ABSTRACT_M1_INTERFACE '+b.canon(physics).decode(),flush=True)
                 need(physics['fixed_schema'],'WP4 actual M1 abstract schema')
                 policy=api['networks'].make_inference_fn(network)((restored['normalizer'],
                     restored['params'].policy,restored['params'].value))
@@ -1750,6 +1767,9 @@ def wp4_static_plan(root,r3_archive,wp3_pass_archive,*,r15_archive=None,run_stat
                      extra['raw_action'].shape==(1,29) and extra['raw_action'].dtype==jp.float32
                      and extra['log_prob'].shape==(1,) and extra['log_prob'].dtype==jp.float32,
                      'WP4 abstract actual policy dtype')
+                print('WP4_ABSTRACT_POLICY_SCHEMA '+b.canon(dict(action_dtype=str(action.dtype),
+                      raw_action_dtype=str(extra['raw_action'].dtype),
+                      log_prob_dtype=str(extra['log_prob'].dtype))).decode(),flush=True)
                 # Use the actual pinned Joystick observation routine on the
                 # M1 Data schema, with exact source FP32 RNG draws. No fabricated
                 # endpoint or values are executed; this detects the learner ABI.

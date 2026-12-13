@@ -577,8 +577,34 @@ class R4CandidateTest(unittest.TestCase):
     def test_wp2_pinned_solver_projection(self):
         import ast
         from importlib.metadata import distribution
-        from .lf1_r4_candidate import project_wp2_solver
+        from .lf1_r4_candidate import project_wp2_solver,wp4_static_plan
         from .lf1_r4_r3_held import project_forward
+        # Regression at the actual STOP origin: WP4 must construct its
+        # historical make_data template before entering scoped x64, and
+        # pass that same template to the canonical archived interface.
+        import inspect
+        tree=ast.parse(inspect.getsource(wp4_static_plan))
+        parents={child:node for node in ast.walk(tree) for child in ast.iter_child_nodes(node)}
+        calls=[n for n in ast.walk(tree) if isinstance(n,ast.Call)
+               and isinstance(n.func,ast.Attribute) and n.func.attr=='make_data']
+        self.assertEqual(len(calls),1)
+        n=calls[0]
+        while n in parents:
+            n=parents[n]
+            if isinstance(n,ast.With):
+                self.assertFalse(any(isinstance(item.context_expr,ast.Call)
+                    and isinstance(item.context_expr.func,ast.Name)
+                    and item.context_expr.func.id=='enable_x64' for item in n.items))
+        wide=[n for n in ast.walk(tree) if isinstance(n,ast.With) and
+              any(isinstance(item.context_expr,ast.Call)
+                  and isinstance(item.context_expr.func,ast.Name)
+                  and item.context_expr.func.id=='enable_x64' for item in n.items)]
+        self.assertEqual(len(wide),1)
+        self.assertLess(calls[0].lineno,wide[0].lineno)
+        self.assertTrue(any(isinstance(n,ast.Call) and n.args and
+            isinstance(n.func,ast.Subscript) and isinstance(n.func.slice,ast.Constant)
+            and n.func.slice.value=='archived_interface' and isinstance(n.args[0],ast.Name)
+            and n.args[0].id=='data_template' for n in ast.walk(wide[0])))
         package=distribution('mujoco-mjx')
         raw=package.locate_file('mujoco/mjx/_src/solver.py').read_bytes()
         projected=project_wp2_solver(raw)
