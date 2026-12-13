@@ -103,6 +103,65 @@ class LF1P1Test(unittest.TestCase):
         a['count_joint_excess'][0,0]=0
         with self.assertRaises(ValueError):p.read_tick(np,a,anchor,rows,2)
 
+    def test_wp5_projected_tick_target_transport(self):
+        # Reuse the existing C1 model fixture and independent reader, no solve.
+        from .test_lf1_r4_candidate import model
+        from .lf1_r4_candidate import wp4_target
+        from types import SimpleNamespace
+        import copy
+        m=model();a,anchor,_=physical(15)
+        action=np.ones((2,29),np.float32)
+        q=np.zeros((2,36),np.float32);q[:,3]=1
+        v=np.zeros((2,35),np.float32)
+        requested=np.full((2,29),.3,np.float32)
+        limits=dict(action_abs=1e-6,range_abs=1e-6,logprob_abs=1e-4,
+                    critic_abs=1e-4,gae_abs=1e-4,euler_abs=1e-6)
+        proposal=wp4_target(np,m,action,requested,q,v,limits,research_batch=True)
+        a['lf0_target']=requested.copy();a['ctrl']=proposal['applied'].copy()
+        a['endpoint_requested_force']=(75*a['ctrl']).astype(np.float32)
+        a['endpoint_actuator_force']=a['endpoint_requested_force'].copy()
+        a['endpoint_joint_applied_force']=a['endpoint_requested_force'].copy()
+        a['endpoint_transmission_force']=a['endpoint_requested_force'].copy()
+        a.update(wp5_start_qpos=q,wp5_start_qvel=v)
+        a.update({'wp5_'+k:x for k,x in proposal.items() if isinstance(x,np.ndarray)})
+        def review(packet,act=action):
+            return p.read_tick(np,packet,anchor,m['rows'],2,
+                               projected_model=m,action=act,limits=limits)
+        # Capture transport uses the same flat on-disk field inventory.
+        ex={k:x[:,None,...] for k,x in a.items() if k in p.META}
+        ex['lf0_physical']={'ctrl':a['ctrl'][:,None,:],**{
+            k[len('endpoint_'):]:x[:,None,...] for k,x in a.items() if k.startswith('endpoint_')}}
+        ex['lf0_substeps']=dict(count=a['count'][:,None],finite=a['finite'][:,None],
+            maxima={k:a['max_'+k][:,None,:] for k in p.AXES},
+            positive_counts={k:a['count_'+k][:,None,:] for k in p.AXES},
+            **{k:a[k][:,None] for k in p.CONTACTS})
+        ex['lf0_slip_by_foot']=a['slip'][:,None,:]
+        ex['lf0_wp5_target']=dict(start_qpos=q[:,None,:],start_qvel=v[:,None,:],
+            proposal={k:x[:,None,:] for k,x in proposal.items() if isinstance(x,np.ndarray)})
+        obs={'state':np.zeros((2,1,103),np.float32),'privileged_state':np.zeros((2,1,216),np.float32)}
+        data=SimpleNamespace(extras={'state_extras':ex},observation=obs,next_observation=obs,
+                             reward=a['reward'][:,None],discount=a['discount'][:,None])
+        packet=p.tick_packet(np,data,0,research_projection=True)
+        self.assertEqual(set(packet),set(a))
+        for k in a:np.testing.assert_array_equal(packet[k],a[k])
+        with self.assertRaises(ValueError):p.tick_packet(np,data,0)
+        _,report=review(packet)
+        self.assertTrue(report['requested_applied_replay'])
+        self.assertFalse(report['same_solve_viability_verified'])
+        self.assertFalse(report['projection_start_provenance_verified'])
+        self.assertFalse(report['runtime_authorized'])
+        with self.assertRaises(ValueError):p.read_tick(np,a,anchor,m['rows'],2)
+        for key in ('wp5_applied','wp5_start_qpos','wp5_lower','ctrl','lf0_target'):
+            bad=copy.deepcopy(a);bad[key][1,-1]+=.01
+            with self.assertRaises(ValueError):review(bad)
+        bad=copy.deepcopy(a);bad['wp5_lower']=np.concatenate((bad['wp5_lower'],bad['wp5_lower'][:1]))
+        with self.assertRaises(ValueError):review(bad)
+        bad_action=action.copy();bad_action[1,0]=0
+        with self.assertRaises(ValueError):review(a,bad_action)
+        # Legacy schema cannot be relabelled as a projected record.
+        legacy={k:x for k,x in a.items() if not k.startswith('wp5_')}
+        with self.assertRaises(ValueError):review(legacy)
+
     def test_operation_partial_and_no_extra_reset(self):
         b=lambda k,n:dict(edge='begin',kind=k,n=n)
         e=lambda k,n:dict(edge='end',kind=k,n=n)
@@ -227,6 +286,36 @@ class LF1P1Test(unittest.TestCase):
             self.assertTrue(report['pre_sgd_measurements_pass'])
             self.assertFalse(report['parent_fullstate_bound'])
             self.assertFalse(report['committed'])
+            # Existing writer/reader, distinct held WP5 schema. The raw
+            # stochastic action and old log-probability are unchanged.
+            from .test_lf1_r4_candidate import model as c1_model
+            from .lf1_r4_candidate import wp4_target
+            projected=c1_model()
+            projected['reset_geometry']=model['reset_geometry']
+            q=np.zeros((lanes,36),np.float32);q[:,3]=1.
+            v=np.zeros((lanes,35),np.float32)
+            proposal=wp4_target(np,projected,raw[:,0],raw[:,0],q,v,lim,research_batch=True)
+            expand=lambda x:np.repeat(x[:,None,...],unroll,axis=1)
+            ex['lf0_wp5_target']=dict(start_qpos=expand(q),start_qvel=expand(v),
+                proposal={k:expand(x) for k,x in proposal.items() if isinstance(x,np.ndarray)})
+            wp5=Path(d)/'wp5_rollout'
+            held=p.PreSGDCapture(wp5,jax,np,projected,lim,lanes=lanes,unroll=unroll,
+                                 research_projection=True)
+            self.assertFalse(held(state,env(10),data,logp,logp,logits,logits,logits,gae()))
+            raw_wp5=(wp5/'manifest.json').read_bytes()
+            wp5_id=dict(bytes=len(raw_wp5),sha256=p.sha(raw_wp5))
+            self.assertEqual(json.loads(raw_wp5)['schema'],'LF1_P1_PRE_SGD_WP5_RESEARCH_1')
+            verified=p.read_pre_sgd(np,wp5,wp5_id,projected,lim,lanes=lanes,unroll=unroll,
+                                    research_projection=True)
+            self.assertTrue(verified['research_projected_numeric_transport_pass'])
+            self.assertFalse(verified['pre_sgd_measurements_pass'])
+            self.assertFalse(verified['production_admission'])
+            with self.assertRaises(ValueError):
+                p.read_pre_sgd(np,wp5,wp5_id,projected,lim,lanes=lanes,unroll=unroll)
+            with self.assertRaises(ValueError):
+                p.read_pre_sgd(np,out,receipt,model,lim,lanes=lanes,unroll=unroll,
+                               research_projection=True)
+            del ex['lf0_wp5_target']
             with self.assertRaises(FileExistsError):
                 p.PreSGDCapture(out,jax,np,model,lim,lanes=lanes,unroll=unroll)
             path=out/'tick_01.leaf';raw_tick=path.read_bytes()

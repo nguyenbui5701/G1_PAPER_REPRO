@@ -394,10 +394,12 @@ def state_anchor(np,environment):
                 episode=np.asarray(environment['episodes']),command=np.asarray(st.info['command']))
 
 
-def tick_packet(np,data,t):
+def tick_packet(np,data,t,*,research_projection=False):
     """Lossless lane/tick physical aggregate and endpoint evidence, not raw ten-substep states."""
     ex=data.extras['state_extras'];sub=ex['lf0_substeps']
     def row(a):return np.asarray(a[:,t])
+    need(type(research_projection) is bool,'WP5 projected capture scope')
+    need(('lf0_wp5_target' in ex)==research_projection,'WP5 explicit projected capture')
     p={k:row(ex[k]) for k in META}
     p.update(discount=row(data.discount),reward=row(data.reward),
              actor_command=row(data.observation['state'])[:,9:12],
@@ -411,10 +413,22 @@ def tick_packet(np,data,t):
     for k in CONTACTS:p[k]=row(sub[k])
     for k in ('qpos','qvel','requested_force','actuator_force','joint_applied_force','transmission_force',*AXES):
         p['endpoint_'+k]=row(ex['lf0_physical'][k])
+    if research_projection:
+        # Numeric leaves only; keep the old flat packet schema for old readers.
+        # The provider must supply the actual pre-control state and proposal,
+        # not reconstruct a proposal from the terminal state.
+        d=ex['lf0_wp5_target']
+        fields=('requested','applied','lower','upper','correction','neutral_conflict',
+                'initial_outside','outward_risk','reach_within_joint','force_rounding_bound')
+        need(type(d) is dict and set(d)=={'start_qpos','start_qvel','proposal'}
+             and type(d['proposal']) is dict and set(d['proposal'])==set(fields),
+             'WP5 projected capture inventory')
+        p.update(wp5_start_qpos=row(d['start_qpos']),wp5_start_qvel=row(d['start_qvel']))
+        p.update({'wp5_'+k:row(d['proposal'][k]) for k in fields})
     return p
 
 
-def read_tick(np,p,previous,model_rows,lanes):
+def read_tick(np,p,previous,model_rows,lanes,*,projected_model=None,action=None,limits=None):
     """Continued lane/episode/assignment validation, including all six endpoint ranges.
 
     Substep maxima and counts are actual compact measurements; not an independent
@@ -428,6 +442,12 @@ def read_tick(np,p,previous,model_rows,lanes):
               'next_critic_command','ctrl','count','finite','slip'}|set(CONTACTS)
     expected|={prefix+k for prefix in ('max_','count_') for k in AXES}
     expected|={'endpoint_'+k for k in ('qpos','qvel','requested_force','actuator_force','joint_applied_force','transmission_force',*AXES)}
+    projected=projected_model is not None
+    need(projected==(action is not None) and projected==(limits is not None),'WP5 projected reader scope')
+    if projected:
+        fields=('requested','applied','lower','upper','correction','neutral_conflict',
+                'initial_outside','outward_risk','reach_within_joint','force_rounding_bound')
+        expected|={'wp5_start_qpos','wp5_start_qvel'}|{'wp5_'+k for k in fields}
     need(set(p)==expected,'physical inventory')
     f32=np.float32;boolean=np.bool_
     for k in ('lf0_kind','lf0_slot','lf0_tick','lf0_episode','lf0_successor_episode','lf0_successor_tick','count',*CONTACTS):
@@ -468,7 +488,32 @@ def read_tick(np,p,previous,model_rows,lanes):
             expected_command=np.asarray(transition_numerator(t[j],n+1),f32)/f32(25000)
             need(np.all(np.abs(succ[i]-expected_command)<=1e-7),'actual successor command')
         replay_compact_contact(*(p[k][i].tolist() for k in ('lf0_contact_state','lf0_load_bw','lf0_contact_active_count','lf0_contact_proof_count','lf0_contact_approach_count')))
-    need(np.all(p['slip']>=0) and np.array_equal(p['ctrl'],p['lf0_target']),'actual target/contact')
+    need(np.all(p['slip']>=0),'actual contact slip')
+    if projected:
+        from .lf1_r4_candidate import SCHEMA
+        from .lf1_r4_solver_exit_witness import read_wp4_target
+        need(projected_model['rows']==model_rows,'WP5 exact model rows')
+        array(np,action,(lanes,29),f32)
+        array(np,p['wp5_start_qpos'],(lanes,36),f32)
+        array(np,p['wp5_start_qvel'],(lanes,35),f32)
+        for k in fields:
+            array(np,p['wp5_'+k],(lanes,29))
+        array(np,p['wp5_requested'],(lanes,29),f32)
+        array(np,p['wp5_applied'],(lanes,29),f32)
+        need(p['wp5_requested'].tobytes()==p['lf0_target'].tobytes() and
+             p['wp5_applied'].tobytes()==p['ctrl'].tobytes(),'WP5 requested/applied target identity')
+        # Validate every lane using the existing independent bounded reader.
+        # Chunking here only bounds host replay, not dynamics or policy shape.
+        for i in range(0,lanes,16):
+            sl=slice(i,min(i+16,lanes))
+            proposal={k:p['wp5_'+k][sl] for k in fields}
+            proposal.update(schema=SCHEMA,reachability_certified=False,runtime_authorized=False)
+            report=read_wp4_target(np,projected_model,action[sl],p['lf0_target'][sl],
+                p['wp5_start_qpos'][sl],p['wp5_start_qvel'][sl],proposal,limits,research_batch=True)
+            need(report['measurement_valid'] is True,'WP5 independent projection replay')
+        # Do not infer physical provenance or same-solve viability from this.
+    else:
+        need(np.array_equal(p['ctrl'],p['lf0_target']),'actual target/contact')
     need(len(model_rows)==29,'model axes')
     pairs=(('ctrl','control_range'),('qpos','joint_range'),('requested_force','actuator_force_range'),
            ('actuator_force','actuator_force_range'),('joint_applied_force','joint_force_range'),('transmission_force','joint_force_range'))
@@ -494,8 +539,12 @@ def read_tick(np,p,previous,model_rows,lanes):
     need(np.all((np.maximum(a,b)<=c)&(c<=a+b)) and np.all(p['foot_foot_ticks']<=b),'contact count attribution')
     successor=dict(kind=kind,slot=slot,tick=p['lf0_successor_tick'],episode=p['lf0_successor_episode'],
                    command=succ,known=~closed&(tick<499))
-    return successor,dict(rows=lanes,reset_count=int(closed.sum()),range_max_error=peak,
-                          excess_substep_axis_counts=hard,independent_substep_reconstruction=False)
+    result=dict(rows=lanes,reset_count=int(closed.sum()),range_max_error=peak,
+                excess_substep_axis_counts=hard,independent_substep_reconstruction=False)
+    if projected:
+        result.update(requested_applied_replay=True,projection_start_provenance_verified=False,
+                      same_solve_viability_verified=False,runtime_authorized=False)
+    return successor,result
 
 
 def packet_write(path,jax,np,value,cap=CAP):
@@ -605,7 +654,7 @@ def json_write(path,value):
     return dict(bytes=len(raw),sha256=sha(raw))
 
 
-def read_pre_sgd(np,path,manifest_receipt,model,limits,*,lanes=LANES,unroll=UNROLL,archive=None):
+def read_pre_sgd(np,path,manifest_receipt,model,limits,*,lanes=LANES,unroll=UNROLL,archive=None,research_projection=False):
     """Read all persisted packets, independently recompute numerical gates.
 
     Result is a pre-update measurement receipt only. Full parent binding, raw
@@ -619,6 +668,8 @@ def read_pre_sgd(np,path,manifest_receipt,model,limits,*,lanes=LANES,unroll=UNRO
     need(path.is_dir() and not path.is_symlink(),'rollout directory')
     need(type(lanes) is int and 1<=lanes<=LANES and type(unroll) is int and 1<=unroll<=UNROLL,'rollout shape')
     need(type(manifest_receipt.get('bytes')) is int and 0<manifest_receipt['bytes']<=CAP,'manifest cap')
+    need(type(research_projection) is bool and not (research_projection and archive is not None),
+         'WP5 projected pre-SGD reader scope')
     if archive is not None:
         from .lf1_r3_archive import R2Archive
         need(type(archive) is R2Archive and archive.verified,'R2 archive reader identity')
@@ -626,7 +677,8 @@ def read_pre_sgd(np,path,manifest_receipt,model,limits,*,lanes=LANES,unroll=UNRO
          archive.rollout_get(path,'manifest.json',manifest_receipt))
     m=json.loads(raw)
     need(raw==canonical(m) and type(m) is dict and set(m)=={'schema','lanes','unroll','artifacts'}
-         and m['schema']=='LF1_P1_PRE_SGD_1' and m['lanes']==lanes and m['unroll']==unroll,'manifest identity')
+         and m['schema']==('LF1_P1_PRE_SGD_WP5_RESEARCH_1' if research_projection else 'LF1_P1_PRE_SGD_1')
+         and m['lanes']==lanes and m['unroll']==unroll,'manifest identity')
     receipts=m['artifacts']
     names={'weights.leaf','start.leaf','end.leaf','behavior.leaf','logits.leaf','gae.leaf','resets.json'}
     names|={'tick_%02d.leaf'%t for t in range(unroll)}
@@ -663,7 +715,9 @@ def read_pre_sgd(np,path,manifest_receipt,model,limits,*,lanes=LANES,unroll=UNRO
     lo=np.maximum(bounds[:,0],neutral-np.float32(.5));hi=np.minimum(bounds[:,1],neutral+np.float32(.5))
     for t in range(unroll):
         p=read('tick_%02d.leaf'%t)
-        previous,report=read_tick(np,p,previous,model['rows'],lanes)
+        projection_args=(dict(projected_model=model,action=behavior['action'][:,t],limits=limits)
+                         if research_projection else {})
+        previous,report=read_tick(np,p,previous,model['rows'],lanes,**projection_args)
         closed[:,t]=p['lf0_closed']
         need(np.array_equal(behavior['obs'][:,t,9:12],p['actor_command']) and
              np.array_equal(gae['obs'][:,t,9:12],p['critic_command']),'network/physical command binding')
@@ -682,19 +736,26 @@ def read_pre_sgd(np,path,manifest_receipt,model,limits,*,lanes=LANES,unroll=UNRO
     need(replay_fresh_reset_geometry(np,fresh,closed,limits,model)==int(closed.sum()),'fresh reset reconciliation')
     passed=bool(behavior_report['pass'] and gae_report['pass_gate'] and
                 all(logit_report[k]['nonfinite_rows']==0 for k in ('delivered','stacked','matched')))
-    return dict(rows=lanes*unroll,behavior=behavior_report,logits=logit_report,gae=gae_report,
+    result=dict(rows=lanes*unroll,behavior=behavior_report,logits=logit_report,gae=gae_report,
                 physical=reports,start_sha256=receipts['start.leaf']['sha256'],end_sha256=receipts['end.leaf']['sha256'],
                 weights_sha256=receipts['weights.leaf']['sha256'],fresh_resets=int(closed.sum()),
-                pre_sgd_measurements_pass=passed,parent_fullstate_bound=False,
+                pre_sgd_measurements_pass=passed and not research_projection,parent_fullstate_bound=False,
                 independent_substep_reconstruction=False,committed=False,runtime_authorized=False)
+    if research_projection:
+        result.update(research_projected_numeric_transport_pass=passed,
+                      requested_applied_replay=True,projection_start_provenance_verified=False,
+                      same_solve_viability_verified=False,production_admission=False)
+    return result
 
 
 class PreSGDCapture:
     """Exclusive held capture adapter for the separate P1 audit-only learner."""
-    def __init__(self,path,jax,np,model,limits,*,lanes=LANES,unroll=UNROLL):
+    def __init__(self,path,jax,np,model,limits,*,lanes=LANES,unroll=UNROLL,research_projection=False):
         exact_limits(limits)
         self.path=Path(path);self.jax=jax;self.np=np
         self.model=model;self.limits=limits;self.lanes=lanes;self.unroll=unroll
+        need(type(research_projection) is bool,'WP5 capture scope')
+        self.research_projection=research_projection
         need(self.path.parent.is_dir() and not self.path.parent.is_symlink(),'capture parent')
         self.path.mkdir(exist_ok=False)
 
@@ -720,15 +781,18 @@ class PreSGDCapture:
             put('gae.leaf',gae)
             ex=data.extras['state_extras'];fresh=[]
             for t in range(self.unroll):
-                p=tick_packet(np,data,t);put('tick_%02d.leaf'%t,p)
+                p=tick_packet(np,data,t,research_projection=self.research_projection)
+                put('tick_%02d.leaf'%t,p)
                 ids=np.flatnonzero(p['lf0_closed'])
                 rec=dict(tick=t,lanes=ids.tolist())
                 for k,v in RESET_FIELDS.items():rec[k]=np.asarray(ex[v])[ids,t].tolist()
                 fresh.append(rec)
             receipts['resets.json']=json_write(path/'resets.json',fresh)
-            manifest=json_write(path/'manifest.json',dict(schema='LF1_P1_PRE_SGD_1',lanes=self.lanes,
+            schema='LF1_P1_PRE_SGD_WP5_RESEARCH_1' if self.research_projection else 'LF1_P1_PRE_SGD_1'
+            manifest=json_write(path/'manifest.json',dict(schema=schema,lanes=self.lanes,
                                                          unroll=self.unroll,artifacts=receipts))
-            report=read_pre_sgd(np,path,manifest,self.model,self.limits,lanes=self.lanes,unroll=self.unroll)
+            report=read_pre_sgd(np,path,manifest,self.model,self.limits,lanes=self.lanes,unroll=self.unroll,
+                                research_projection=self.research_projection)
             json_write(path/'report.json',report)
             return report['pre_sgd_measurements_pass']
         except BaseException as exc:
