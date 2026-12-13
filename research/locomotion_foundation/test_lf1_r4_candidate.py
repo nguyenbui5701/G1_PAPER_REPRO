@@ -45,6 +45,36 @@ class R4CandidateTest(unittest.TestCase):
                 c.wp5_live_worker(operation=object())
         with patch.object(c,'wp5_native_context',side_effect=RuntimeError('WP5 HELD')):
             with self.assertRaisesRegex(RuntimeError,'WP5 HELD'):c.wp5_native_supervise()
+        # Synthetic coordinator lifecycle: reject the second initial shard
+        # before the rollout becomes ready. No native reset/learner dispatch.
+        from types import SimpleNamespace
+        from .lf1_p1_transaction import WP5Rollout
+        for fail in (False,True):
+            events=[]
+            obj=WP5Rollout.__new__(WP5Rollout)
+            obj.phase='fresh';obj.search_rule=rule;obj.size=64
+            obj.jax=SimpleNamespace(device_get=lambda x:x)
+            obj.parts=[(SimpleNamespace(external=False),lambda key,evidence:i,None)
+                       for i in range(2)]
+            def accept(i):
+                def call(lanes):
+                    self.assertEqual(lanes,64);events.append(i)
+                    if fail and i==1:raise ValueError('synthetic reset gate STOP')
+                return call
+            obj.initial_acceptors=[accept(0),accept(1)]
+            obj.check_deadline=lambda:None
+            obj.check_resources=lambda:None
+            obj._join=lambda rows,axis:rows
+            obj.stop=lambda exc:events.append('STOP')
+            if fail:
+                with self.assertRaisesRegex(ValueError,'reset gate STOP'):obj.initialize(None)
+                self.assertEqual(obj.phase,'initializing')
+                self.assertEqual(events,[0,1,'STOP'])
+            else:
+                obj.initialize(None)
+                self.assertEqual(obj.phase,'ready')
+                self.assertEqual(events,[0,1])
+
 
     def test_wp5_native_bootstrap_precedes_loader(self):
         # Actual first WP5 STOP: source_inventory.inventory rejects a native-imported
