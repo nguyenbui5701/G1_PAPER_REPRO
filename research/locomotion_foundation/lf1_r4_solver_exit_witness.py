@@ -485,20 +485,18 @@ def reference_objective_delta(p, start, trial,*,batch=False):
         need(batch is True and 1<=len(p)<=8 and a.shape==(len(p),35)
              and b.ndim==3 and b.shape[0]==len(p) and 1<=b.shape[1]<=6 and b.shape[2]==35
              and np.isfinite(a).all() and np.isfinite(b).all(),'WP5 cross-lane delta acceleration')
-        # Match the original reader's single-trial scalar and multi-trial
-        # within-attempt vectorized reductions, without a cross-problem matmul.
-        return np.stack([reference_objective_delta(q,x,y,batch=True) if len(y)>1 else
-                         np.array([reference_objective_delta(q,x,y[0])],np.float64)
+        # Independent lane dispatch only. Every trial uses the scalar oracle.
+        return np.stack([reference_objective_delta(q,x,y,batch=True)
                          for q,x,y in zip(p,a,b)])
     need(type(batch) is bool and a.shape==(35,) and
          (b.ndim==2 and 1<=len(b)<=6 and b.shape[1]==35 if batch else b.shape==(35,))
          and np.isfinite(a).all() and np.isfinite(b).all(),
          'reference delta acceleration')
+    if batch:
+        return np.asarray([reference_objective_delta(p,a,row) for row in b],np.float64)
     v=b-a
     m,j,d,fl,fr,bi=(p[k] for k in ('m','j','d','fl','fr','bilateral'))
-    def apply(matrix):
-        return (matrix@v[...,None])[...,0] if batch else matrix@v
-    x=j@a-p['aref'];dx=apply(j);y=x+dx
+    x=j@a-p['aref'];dx=j@v;y=x+dx
     c0=np.where(bi,x,np.minimum(x,0.));c1=np.where(bi,y,np.minimum(y,0.))
     cd=np.where(bi|((x<0)&(y<0)),dx,c1-c0)
     penalty=.5*d*cd*(c1+c0)
@@ -511,11 +509,6 @@ def reference_objective_delta(p, start, trial,*,batch=False):
     saturated=(u0>=th)&(u1>=th)&(np.sign(xf)==np.sign(yf))
     penalty[...,fr]=np.where(quadratic,.5*d[fr]*df*(xf+yf),
                          np.where(saturated,fl[fr]*np.sign(xf)*df,friction_delta))
-    if batch:
-        dot=lambda x,y: (x[:,None,:]@y[...,None]).reshape(len(v))
-        delta=dot(v,m@a-p['fs'])+dot(.5*v,apply(m))+np.sum(penalty,axis=-1,dtype=np.float64)
-        need(np.isfinite(delta).all(),'reference delta arithmetic')
-        return delta
     delta=float(v@(m@a-p['fs'])+.5*v@(m@v)+np.sum(penalty,dtype=np.float64))
     need(np.isfinite(delta),'reference delta arithmetic')
     return delta
@@ -734,7 +727,7 @@ def read_iteration_trace(history,w,mass,trace,metadata):
                 scientific_acceptance=False,runtime_authorized=False)
 
 
-def read_wp2_search(p,start,gradient,direction,result,receipt,*,research_wide=False,adaptive=False,vectorized=False,gradient_out=None,_reference=None):
+def read_wp2_search(p,start,gradient,direction,result,receipt,*,research_wide=False,adaptive=False,vectorized=False,gradient_out=None):
     """Independent host replay of recorded rounded trials, not runtime admission.
     Invalid arithmetic cannot qualify; historical R3 receipt schema stays separate.
     Wide receipts require an explicit research-only opt-in.
@@ -758,15 +751,7 @@ def read_wp2_search(p,start,gradient,direction,result,receipt,*,research_wide=Fa
     need((status==1 and n>0) or (status==2 and n==0) or (status==3 and n==6),'WP2 exit prefix')
     direction_slope=float(g.astype(np.float64)@v.astype(np.float64))
     direction_agreement=bool((direction_slope>=0)==(status==2))
-    if _reference is None:
-        changes=reference_objective_delta(p,a,trials[:n],batch=True) if vectorized and n>1 else None
-    else:
-        need(adaptive and vectorized and research_wide,'WP5 independent search arithmetic scope')
-        changes,residual=_reference
-        need(isinstance(changes,np.ndarray) and changes.shape==(n,) and changes.dtype==np.float64
-             and np.isfinite(changes).all() and isinstance(residual,np.ndarray) and
-             residual.shape==(35,) and residual.dtype==np.float64 and np.isfinite(residual).all(),
-             'WP5 independent search arithmetic schema')
+    changes=reference_objective_delta(p,a,trials[:n],batch=True) if vectorized and n>1 else None
     comparisons=[]
     for i in range(n):
         alpha,delta,slope=points[i];trial=trials[i]
@@ -800,80 +785,14 @@ def read_wp2_search(p,start,gradient,direction,result,receipt,*,research_wide=Fa
         comparisons.append(dict(rounded_trial_match=bool(np.array_equal(expected,trial)),
             decision_match=bool(recorded==accepted),delta_error=float(delta-oracle),slope_error=float(slope-oracle_slope)))
     need(b.tobytes()==(trials[n-1] if status==1 else a).tobytes(),'WP2 result binding')
-    if _reference is None:residual=reference_eval(p,b)['gradient']
+    residual=reference_eval(p,b)['gradient']
     if gradient_out is not None:gradient_out.append(residual)
     return dict(measurement_valid=True,decision_agreement=direction_agreement and all(x['decision_match'] and x['rounded_trial_match'] for x in comparisons),
         comparisons=comparisons,force_residual_max=float(np.max(np.abs(residual))),
         scientific_acceptance=False,runtime_authorized=False)
 
 
-def _wp5_solve_residuals(mass,j,aref,h):
-    """Same matrix-vector reductions with leading lane and attempt axes."""
-    vectors=h['result'][...,None]
-    ma=(mass.astype(np.float64,copy=False)[...,None,:,:]@vectors)[...,0]
-    ja=(j.astype(np.float64,copy=False)[...,None,:,:]@vectors)[...,0]
-    return (np.max(np.abs(h['post_Ma']-ma),axis=-1),
-            np.max(np.abs(h['post_Jaref']-(ja-aref.astype(np.float64,copy=False)[...,None,:])),axis=-1))
-
-
-def read_wp2_solve(raw,mass,trace,*,research_cap=3,research_wide=False,adaptive=False,vectorized=False,lane_batch=False):
-    """Drive the same ordered validator for scalar or bounded cross-lane inputs.
-
-    Only validated, independent problems are yielded to the batch scheduler.
-    No producer receipt supplies an oracle, decision or precomputed result.
-    """
-    need(type(lane_batch) is bool,'WP5 solve batch scope')
-    if lane_batch:
-        need(research_wide and adaptive and vectorized and research_cap==12 and
-             type(raw) is type(mass) is type(trace) is tuple and
-             1<=len(raw)<=8 and len(raw)==len(mass)==len(trace),'WP5 solve batch inputs')
-        inputs=tuple(zip(raw,mass,trace))
-    else:inputs=((raw,mass,trace),)
-    result=[None]*len(inputs);pending=[]
-    for lane,(w,m,t) in enumerate(inputs):
-        g=_read_wp2_solve(w,m,t,research_cap=research_cap,research_wide=research_wide,
-                          adaptive=adaptive,vectorized=vectorized)
-        try:prepared=next(g)
-        except StopIteration as stop:result[lane]=stop.value
-        else:pending.append((lane,g,prepared))
-    values={lane:None for lane,_,_ in pending}
-    if lane_batch:
-        attempts=[];evaluations=[]
-        for lane,_,(p,h,n,t) in pending:
-            changes=[None]*n;gradients=[None]*n
-            values[lane]=[changes,gradients,None]
-            counts=h['count'][:n]
-            need(np.all((counts>=0)&(counts<=6)),'WP2 receipt status/count')
-            for i,c in enumerate(counts):
-                attempts.append((lane,i,p,h,int(c)))
-                evaluations.append((lane,i,p,h['result'][i]))
-                if c==0:changes[i]=np.empty(0,np.float64)
-        for count in range(1,7):
-            selected=[a for a in attempts if a[4]==count]
-            for off in range(0,len(selected),8):
-                block=selected[off:off+8]
-                delta=reference_objective_delta(tuple(a[2] for a in block),
-                    np.stack([h['start'][i] for _,i,_,h,_ in block]),
-                    np.stack([h['trials'][i,:count] for _,i,_,h,_ in block]),batch=True)
-                for (lane,i,*_),d in zip(block,delta):values[lane][0][i]=d
-        for off in range(0,len(evaluations),8):
-            block=evaluations[off:off+8]
-            ref=reference_eval(tuple(a[2] for a in block),np.stack([a[3] for a in block]))
-            for (lane,i,*_),r in zip(block,ref):values[lane][1][i]=r['gradient']
-        if pending:
-            ref=reference_eval(tuple(a[2][0] for a in pending),
-                np.stack([t['qacc'] for _,_,(_,_,_,t) in pending]),
-                returned=tuple({k:t[k] for k in ('efc_force','qfrc_constraint')}
-                               for _,_,(_,_,_,t) in pending))
-            for (lane,_,_),r in zip(pending,ref):values[lane][2]=r
-    for lane,g,_ in pending:
-        try:g.send(values[lane])
-        except StopIteration as stop:result[lane]=stop.value
-        else:raise ValueError('WP5 incomplete solver reference')
-    return result if lane_batch else result[0]
-
-
-def _read_wp2_solve(raw,mass,trace,*,research_cap=3,research_wide=False,adaptive=False,vectorized=False):
+def read_wp2_solve(raw,mass,trace,*,research_cap=3,research_wide=False,adaptive=False,vectorized=False):
     """Read candidate attempts and accepted Newton updates separately.
 
     Reuse common exit/FP64 reference checks; never apply historical R3
@@ -929,12 +848,8 @@ def _read_wp2_solve(raw,mass,trace,*,research_cap=3,research_wide=False,adaptive
     need(term==expected and (term!=2 or n==research_cap),'WP2 final termination')
     equal=lambda x,y:x.tobytes()==y.tobytes()
     a,g=ex['initial_qacc'],ex['initial_grad'];reports=[]
-    grouped=vectorized and isinstance(_wp5_workers.get(),memoryview)
     if vectorized:
         need(adaptive,'WP5 vectorized solve scope')
-        if not grouped:ma,ja=_wp5_solve_residuals(p['m'],p['j'],p['aref'],h)
-    # Suspend only after the original exit, schema, padding and chronology checks.
-    independent=yield (p,h,attempts,trace)
     for i in range(attempts):
         need(equal(a,h['start'][i]) and equal(g,h['grad'][i]),'WP2 solve continuity')
         metric=float(h['scaled_gradient'][i]);need(metric>=tol,'WP2 unreachable attempt')
@@ -942,15 +857,14 @@ def _read_wp2_solve(raw,mass,trace,*,research_cap=3,research_wide=False,adaptive
         b=h['result'][i]
         gradients=[]
         report=read_wp2_search(p,a,g,h['direction'][i],b,receipt,research_wide=research_wide,
-                               adaptive=adaptive,vectorized=vectorized,gradient_out=gradients,
-                               _reference=None if independent is None else (independent[0][i],independent[1][i]))
+                               adaptive=adaptive,vectorized=vectorized,gradient_out=gradients)
         v=b.astype(np.float64)
         peak=lambda x:float(np.max(np.abs(x)))
         report.update(pre_gradient_metric_error=abs(metric-float(np.linalg.norm(g.astype(np.float64)))/scale),
             post_gradient_residual=peak(h['post_grad'][i]-gradients[0]))
-        if not grouped:
-            report.update(post_Ma_residual=float(ma[i]) if vectorized else peak(h['post_Ma'][i]-p['m']@v),
-                post_Jaref_residual=float(ja[i]) if vectorized else peak(h['post_Jaref'][i]-(p['j']@v-p['aref'])))
+        # Use the same validated scalar problem and reduction in every lane.
+        report.update(post_Ma_residual=peak(h['post_Ma'][i]-p['m']@v),
+            post_Jaref_residual=peak(h['post_Jaref'][i]-(p['j']@v-p['aref'])))
         if statuses[i]!=1:
             need(equal(a,b) and equal(g,h['post_grad'][i]) and metric==final_gradient,'WP2 rejected update changed state')
         a,g=b,h['post_grad'][i];reports.append(report)
@@ -962,7 +876,7 @@ def _read_wp2_solve(raw,mass,trace,*,research_cap=3,research_wide=False,adaptive
         termination=term,exit=observed,searches=reports,solver_convergence_verified=False,
         scientific_acceptance=False,runtime_authorized=False)
     if research_wide:
-        ref=reference_eval(p,trace['qacc'],returned={k:trace[k] for k in ('efc_force','qfrc_constraint')}) if independent is None else independent[2]
+        ref=reference_eval(p,trace['qacc'],returned={k:trace[k] for k in ('efc_force','qfrc_constraint')})
         # Pinned _rescale multiplies the two FP32 scale operands before division.
         scale32=float(np.float32(ex['meaninertia'].item())*np.float32(35))
         need(np.isfinite(scale32) and scale32>0,'WP2 wide scale')
@@ -1783,33 +1697,13 @@ def _wp5_read_lanes(indices,record,start,model,limits,metadata,tick,target,reque
             samples=read_wp2_physical(p['physical'],p['contact'],q,v,t,model,limits,metadata['layout'])
             need(len(samples)==len(indices),'WP5 physical lane inventory')
             for dest,sample in zip(physical,samples):dest.append(sample)
-    # Build lane views once; bind independent solver results to the exact
-    # same objects consumed by the ordered control/physical reader below.
-    lane_records=[dict(record,prefix=select(prefix,j),endpoint=select(endpoint,j))
-                  for j in range(len(indices))]
-    solver_bindings=[[] for _ in indices]
-    if buffer is not None:
-        for f in range(11):
-            batch_inputs=[]
-            for lane in lane_records:
-                item=lane['prefix'][f] if f<10 else lane['endpoint']
-                p=item['physics'] if f<10 else item
-                batch_inputs.append((item['solver'],p['mass'],p['trace']))
-            for off in range(0,len(batch_inputs),8):
-                group=batch_inputs[off:off+8]
-                reviewed=read_wp2_solve(*map(tuple,zip(*group)),research_cap=12,
-                    research_wide=True,adaptive=True,vectorized=True,lane_batch=True)
-                need(len(reviewed)==len(group),'WP5 batch solver result inventory')
-                for j,(operands,report) in enumerate(zip(group,reviewed),off):
-                    solver_bindings[j].append((*operands,report))
     results=[]
     for j,i in enumerate(indices):
-        lane=lane_records[j]
+        lane=dict(record,prefix=select(prefix,j),endpoint=select(endpoint,j))
         result=read_wp2_control(lane,None,i,tick,{k:np.asarray(v[i]) for k,v in start.items()},
             model,limits,metadata,research_carry='M1',research_cap=12,horizon=10,
             candidate_target=target[i],full_control=True,dynamic_requested=requested[i],
-            adaptive=True,wp5_batch_lane=True,
-            _wp5_solver_bindings=tuple(solver_bindings[j]) if buffer is not None else None)
+            adaptive=True,wp5_batch_lane=True)
         if buffer is not None:
             solves=result['solver_reports']
             need(len(solves)==11 and all(solve['measurement_valid'] and
@@ -1823,16 +1717,6 @@ def _wp5_read_lanes(indices,record,start,model,limits,metadata,tick,target,reque
                 physical_reconstruction_samples=len(samples),physical_range_reference_precision='TYPED_R15_DEVICE_BOUNDS',
                 physical_reconstruction_max=max(x['force_error_max'] for x in samples))
         results.append(result)
-    if buffer is not None:
-        # Scalar replay has validated every typed input and search chronology.
-        # Reduce each frame over all lanes without stacking dense witnesses.
-        for f,item in enumerate((*prefix,endpoint)):
-            p=item['physics'] if f<len(prefix) else item
-            t=p['trace']
-            ma,ja=_wp5_solve_residuals(p['mass'],t['efc_J'],t['efc_aref'],histories[f]['history'])
-            for j,result in enumerate(results):
-                for a,search in enumerate(result['solver_reports'][f]['searches']):
-                    search.update(post_Ma_residual=float(ma[j,a]),post_Jaref_residual=float(ja[j,a]))
     return results
 
 
@@ -3342,10 +3226,28 @@ def read_wp4_dynamic_packet(out,i,raw,ops,inputs,limits,metadata,*,adaptive=Fals
         post=reconcile(read_wp5_packet(path,receipt,PACKET_CAP))
         ended=time.monotonic_ns()
     expected=canon(reference['reports'][0])
-    for result in (review,post):
-        need(result['accepted_control'] and len(result['reports'])==n and
-             all(canon(item)==expected for item in result['reports']),
-             'WP5 retained parallel/scalar physical replay mismatch')
+    failures=[]
+    for phase,result in (('review',review),('post',post)):
+        reports=result['reports']
+        if not (result['accepted_control'] and len(reports)==n and
+                all(canon(item)==expected for item in reports)):
+            failures.append(phase)
+            if probe_dir is not None:
+                # STOP evidence, not an acceptance input. Deduplicate only
+                # exact canonical bytes and preserve ordered lane membership.
+                groups={}
+                for lane,item in enumerate(reports):
+                    raw_report=canon(item);key=hashlib.sha256(raw_report).hexdigest()
+                    entry=groups.setdefault(key,dict(lanes=[],report=item))
+                    need(canon(entry['report'])==raw_report,'WP5 report digest collision')
+                    entry['lanes'].append(lane)
+                failure=canon(dict(control=i,phase=phase,expected_lanes=n,
+                    accepted_control=result['accepted_control'],scalar=reference['reports'][0],
+                    groups=groups,runtime_authorized=False,scientific_acceptance=False))
+                name='wp5_probe_%02d_%s_mismatch.json'%(i,phase)
+                receipt=write_packet(Path(probe_dir)/name,failure,16777216)
+                print('WP5_RETAINED_MISMATCH '+canon(dict(name=name,receipt=receipt)).decode(),flush=True)
+    need(not failures,'WP5 retained parallel/scalar physical replay mismatch: '+str(failures))
     return dict(control=i,lanes=n,packet_bytes=len(packet),elapsed_ns=finished-start,
                 stored_bytes=receipt['bytes'],write_readback_ns=written-start,
                 parallel_ns=joined-start,read_ns=rebound-joined,
@@ -3697,7 +3599,7 @@ def read_wp3_normalized_carry(raw,evaluated):
     return False
 
 
-def read_wp2_control(record,row,lane,tick,expected_start,model,limits,metadata,*,research_carry=None,research_cap=3,research_lane=None,horizon=10,candidate_target=None,full_control=False,dynamic_requested=None,adaptive=False,wp5_batch_lane=False,_wp5_solver_bindings=None):
+def read_wp2_control(record,row,lane,tick,expected_start,model,limits,metadata,*,research_carry=None,research_cap=3,research_lane=None,horizon=10,candidate_target=None,full_control=False,dynamic_requested=None,adaptive=False,wp5_batch_lane=False):
     """Read existing R3 capture schema with WP2 solve receipts, not R3 admission."""
     from .lf1_r4_serial_measurement import serial_measurement
     from .lf1_r4_solver_witness import STEPS
@@ -3918,15 +3820,6 @@ def read_wp2_control(record,row,lane,tick,expected_start,model,limits,metadata,*
         # Only spawned readers reconstruct the physical group across lanes.
         # This partial lane report stays unaccepted until the worker joins it.
         grouped=wp5_batch_lane and isinstance(_wp5_workers.get(),memoryview) and stage==0
-        need(_wp5_solver_bindings is None or (grouped and type(_wp5_solver_bindings) is tuple
-             and len(_wp5_solver_bindings)==n+1),'WP5 independent solver binding scope')
-        def read_solve(raw,mass,trace):
-            if _wp5_solver_bindings is None:
-                return read_wp2_solve(raw,mass,trace,research_cap=research_cap,research_wide=True,
-                                      adaptive=adaptive,vectorized=wp5_batch_lane)
-            w,m,t,report=_wp5_solver_bindings[len(reports)]
-            need(w is raw and m is mass and t is trace,'WP5 independent solver input identity')
-            return report
         frame_schema=None
         def check_physical(p,contact,q,v,t):
             nonlocal frame_schema
@@ -3970,7 +3863,7 @@ def read_wp2_control(record,row,lane,tick,expected_start,model,limits,metadata,*
                 for qpost in (qwide[7:],prev['qpos'][7:].astype(np.float64)):
                     post_joint_excess.append(float(np.maximum(np.maximum(joint_bounds[:,0]-qpost,qpost-joint_bounds[:,1]),0.).max()))
             mass=p['mass'];need(same(mass,p['raw_mass']),'WP2 raw/full dense mass')
-            rep=read_solve(item['solver'],mass,t)
+            rep=read_wp2_solve(item['solver'],mass,t,research_cap=research_cap,research_wide=True,adaptive=adaptive,vectorized=wp5_batch_lane)
             reports.append(rep)
             check_physical(p['physical'],p['contact'],t['pre_qpos'],t['pre_qvel'],t)
             a=arr(t['qacc'],(35,),np.float64)
@@ -4016,7 +3909,7 @@ def read_wp2_control(record,row,lane,tick,expected_start,model,limits,metadata,*
             need(same(a,prev[k]) or (full_control and k=='qpos' and limits is not None and
                  limits['reset_quat_error']==1e-5 and read_wp3_normalized_carry(prev[k],a)),
                  'WP2 endpoint state identity '+k)
-        reports.append(read_solve(end['solver'],end['mass'],end['trace']))
+        reports.append(read_wp2_solve(end['solver'],end['mass'],end['trace'],research_cap=research_cap,research_wide=True,adaptive=adaptive,vectorized=wp5_batch_lane))
         need(same(arr(end['trace']['ctrl'],(29,),np.float32),target),'WP2 endpoint target identity')
         check_physical(end['physical'],end['contact'],end['qpos'],end['qvel'],end['trace'])
         valid=all(x['measurement_valid'] for x in reports)

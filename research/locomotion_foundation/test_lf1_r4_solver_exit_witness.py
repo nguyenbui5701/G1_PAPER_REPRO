@@ -24,9 +24,8 @@ class SolverExitHeldTest(unittest.TestCase):
                 ps.append(p);starts.append(x);trials.append(y)
                 returns.append(dict(efc_force=rng.normal(size=96),qfrc_constraint=rng.normal(size=35)))
             a=np.stack(starts);b=np.stack(trials)
-            expected=np.stack([w.reference_objective_delta(p,x,y,batch=True) if count>1 else
-                               np.array([w.reference_objective_delta(p,x,y[0])])
-                               for p,x,y in zip(ps,a,b)])
+            expected=np.array([[w.reference_objective_delta(p,x,z) for z in y]
+                               for p,x,y in zip(ps,a,b)],np.float64)
             actual=w.reference_objective_delta(tuple(ps),a,b,batch=True)
             self.assertEqual(actual.tobytes(),expected.tobytes(),(group,count,'objective_delta'))
             refs=w.reference_eval(tuple(ps),a,returned=tuple(returns))
