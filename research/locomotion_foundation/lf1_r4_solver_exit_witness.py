@@ -4144,7 +4144,88 @@ def wp5_replay_projection(probes,contract,device,*,learner_probe=None,pool_timin
                 replay_deadline_risk=not matched or total+learning>=reference_budget*10**9)
 
 
-def read_wp4_cpu_admission(root,out,source,tree,argv,reports,*,wp5=False):
+def wp5_r5_retained_reset_probe(jax,jp,limits):
+    """Pinned CPU frozen-problem replay, no actual MJX forward or reset.
+
+    Reuse the independent FP64 objective/Hessian and actual R5 line search.
+    The host Newton loop is a retained reference study, not another runtime.
+    """
+    import time
+    from pathlib import Path
+    from .lf1_r4_candidate import wp2_search
+    from .lf1_p1_chain import read_packet,read_wp5_packet
+    from .lf1_r4_diagnostic_binding import canon
+    need(jax.__version__=='0.4.35' and jax.default_backend()=='cpu' and
+         jax.config.x64_enabled,'WP5 R5 pinned CPU probe scope')
+    slot=Path('/data/nguyenbui/iarl/lf1_wp5_once_1b08609fd3ea2abe70465580953dde2afb16ec3b54fbf6684ec20faeba866ddc')
+    pins=(dict(bytes=2066600,sha256='32f23be6d0add55507f1c358a7a20eb55beb864faeb5842115ea6ddc837f58b8'),
+          dict(bytes=2985349,sha256='88f0cfcc897598b9b3bb5436a5678f3ea5376d56c17ea31aacbbeee56c0ae6ef'))
+    start=time.monotonic()
+    problems=[]
+    for shard,pin in enumerate(pins):
+        path=slot/('shard_%03d'%shard)/'reset_packet_00.leaf'
+        side=canon(pin)
+        need(read_packet(Path(str(path)+'.receipt'),dict(bytes=len(side),
+             sha256=hashlib.sha256(side).hexdigest()),4096)==side,'WP5 R5 retained packet receipt')
+        rec=decode_wp2_packet(read_wp5_packet(path,pin,268435456),batch=True,wp5_batch=True)
+        need(int(rec['stage'])==(0 if shard==0 else 3) and int(rec['forwards'])==1 and
+             int(rec['integrations'])==0 and not rec['prefix'],'WP5 R5 retained reset chronology')
+        if shard==0:
+            end=rec['endpoint'];mass=end['mass'];trace=end['trace']
+            ex=end['solver']['exit'];meta=end['solver']['metadata']
+        else:
+            failed=rec['failed']
+            def read(name,dtype):
+                dt=np.dtype(dtype)
+                return failed[name+'|'+dt.str].view(dt)
+            mass=read("['data'].qM",np.float64)
+            trace={k:read("['data']."+k,np.float64) for k in ('qacc_smooth','qfrc_smooth','efc_J','efc_aref')}
+            ex={k:read("['solver']['exit']['"+k+"']",np.float32 if k in ('tolerance','meaninertia') else np.float64)
+                for k in ('efc_D','efc_frictionloss','initial_qacc','tolerance','meaninertia')}
+            meta={k:read("['solver']['metadata']['"+k+"']",np.bool_ if k=='friction_enabled' else np.int32)
+                  for k in ('ne','nf','cone','friction_enabled')}
+        for lane in range(64):
+            select=lambda x:np.asarray(x[lane])
+            problem=reference_problem(select(mass),{k:select(trace[k]) for k in ('qacc_smooth','qfrc_smooth','efc_J','efc_aref')},
+                {k:select(ex[k]) for k in ('efc_D','efc_frictionloss')},
+                {k:select(v) for k,v in meta.items()},research_wide=True)
+            tol=float(ex['tolerance'][lane]);scale=float(ex['meaninertia'][lane])*35
+            need(tol==float(np.float32(1e-8)) and np.isfinite(scale) and scale>0,'WP5 R5 frozen solver limits')
+            problems.append((problem,select(ex['initial_qacc']),scale,tol))
+    def args(p,a,e):
+        g=e['gradient'];direction=np.linalg.solve(e['hessian'],-g)
+        return (p['m'],p['j'],p['aref'],p['fs'],p['d'],p['fl'],p['bilateral'],p['fr'],a,g,direction)
+    p,a,_,_=problems[0]
+    fn=jax.jit(lambda *xs:wp2_search(jax,jp,*xs,research_wide=True,search_rule=WP5_R5_SEARCH_RULE))
+    example=args(p,a,reference_eval(p,a))
+    before=time.monotonic();compiled=fn.lower(*map(jp.asarray,example)).compile()
+    compile_seconds=time.monotonic()-before
+    rows=[];execute_seconds=reader_seconds=0.
+    for lane,(p,a,scale,tol) in enumerate(problems):
+        e=reference_eval(p,a);attempts=trials=0
+        while np.linalg.norm(e['gradient'])/scale>=tol and attempts<12:
+            xs=args(p,a,e)
+            before=time.monotonic();b,raw=compiled(*map(jp.asarray,xs))
+            b,raw=jax.device_get((b,raw));b=np.asarray(b);raw={k:np.asarray(v) for k,v in raw.items()}
+            execute_seconds+=time.monotonic()-before
+            before=time.monotonic()
+            review=read_wp2_search(p,*xs[-3:],b,raw,research_wide=True,search_rule=WP5_R5_SEARCH_RULE)
+            reader_seconds+=time.monotonic()-before
+            need(int(raw['status'])==1 and review['measurement_valid'] and review['decision_agreement'],
+                 'WP5 R5 retained search STOP lane '+str(lane))
+            attempts+=1;trials+=int(raw['count']);a=b;e=reference_eval(p,a)
+        grad=float(np.linalg.norm(e['gradient'])/scale);res=float(np.max(np.abs(e['gradient'])))
+        need(grad<tol and res<=limits['force_abs'],'WP5 R5 retained convergence STOP lane '+str(lane))
+        rows.append(dict(lane=lane,attempts=attempts,positive_trials=trials,
+                         scaled_gradient=grad,reference_force_residual=res))
+    return dict(search_rule=WP5_R5_SEARCH_RULE,packet_pins=list(pins),jax_version=jax.__version__,
+        rows=rows,compile_seconds=compile_seconds,execute_seconds=execute_seconds,
+        reader_seconds=reader_seconds,elapsed_seconds=time.monotonic()-start,
+        actual_forward_calls=0,actual_integrations=0,actual_optimizer_updates=0,
+        native_resource_qualified=False,runtime_authorized=False)
+
+
+def read_wp4_cpu_admission(root,out,source,tree,argv,reports,*,wp5=False,r5_reset=False):
     """Independent CPU monitor/receipt reader, not a runtime seal or grant.
 
     Reopen both children only after process-group quiescence. The existing
@@ -4156,6 +4237,7 @@ def read_wp4_cpu_admission(root,out,source,tree,argv,reports,*,wp5=False):
     from .lf1_p1_transaction import _stop_log_bytes,gradient_test_inventory
     from .lf1_r4_diagnostic_binding import canon,sha
     from . import native_qualification as nq
+    need(type(r5_reset) is bool and (not r5_reset or wp5),'WP5 R5 independent CPU scope')
     out=Path(out).absolute()
     need(out==out.resolve() and out.is_dir() and not out.is_relative_to(Path(root).resolve()),
          'WP4 independent CPU evidence root')
@@ -4212,14 +4294,14 @@ def read_wp4_cpu_admission(root,out,source,tree,argv,reports,*,wp5=False):
     lines=logs['static'].decode().splitlines()
     need(count>0 and sum(bool(re.fullmatch(r'Ran '+str(count)+r' tests? in [0-9.]+s',x))
          for x in lines)==1 and lines.count('OK')==1,'WP4 independent CPU test inventory')
-    need(p['schema']==('LF1_WP5_CPU_PROPOSAL_2' if wp5 else 'LF1_WP4_HELD_PROPOSAL_2') and p['source']==source and p['tree']==tree and
-         p.get('search_rule')=='DYADIC_FIRST_FIVE_PREDICTED_LAST_TRIAL_V1' and
+    need(p['schema']==('LF1_WP5_R5_RESET_CPU_PROPOSAL_1' if r5_reset else 'LF1_WP5_CPU_PROPOSAL_2' if wp5 else 'LF1_WP4_HELD_PROPOSAL_2') and p['source']==source and p['tree']==tree and
+         p.get('search_rule')==(WP5_R5_SEARCH_RULE if r5_reset else 'DYADIC_FIRST_FIVE_PREDICTED_LAST_TRIAL_V1') and
          marker('static','LF0_STATIC_ADMISSION_PASS')==dict(source_head=source,source_tree=tree,
               contract_sha256=p['contract_sha256'],focused_count=count) and
          final==dict(p,integrated_static_regression=True,seed_receipt_sha256=sha(canon(seed))),
          'WP4 independent current host identity')
     a=marker('abstract','WP4_ABSTRACT_BOUNDARY')
-    need(a['schema']==('LF1_WP5_ABSTRACT_BOUNDARY_2' if wp5 else 'LF1_WP4_ABSTRACT_BOUNDARY_3') and a['source']==source and a['tree']==tree and
+    need(a['schema']==('LF1_WP5_R5_RESET_ABSTRACT_1' if r5_reset else 'LF1_WP5_ABSTRACT_BOUNDARY_2' if wp5 else 'LF1_WP4_ABSTRACT_BOUNDARY_3') and a['source']==source and a['tree']==tree and
          a['plan_sha256']==sha(canon(p)) and a['host_log_sha256']==sha(logs['static']),
          'WP4 independent abstract provenance')
     for k in ('actual_policy_abstract_schema','actual_m1_abstract_schema','actual_projected_environment_binding',
@@ -4263,6 +4345,52 @@ def read_wp4_cpu_admission(root,out,source,tree,argv,reports,*,wp5=False):
          'WP4 independent learner schema')
     for k in ('final_static_admission','numerical_approved','runtime_authorized','production_authorized','scientific_acceptance'):
         need(p[k] is False,'WP4 independent held plan '+k)
+    if r5_reset:
+        from .lf1_r4_candidate import wp5_r5_reset_contract
+        contract=wp5_r5_reset_contract()
+        need(canon(p['reset_contract'])==canon(contract) and (p['lanes'],p['unroll'])==(8192,0)
+             and p['mode']=='M1' and p['solver_cap']==12 and p['retired_markers_bound'] is True,
+             'WP5 R5 reset-only plan')
+        trace=a['r5_reset'];probe=a['r5_retained_probe'];storage=a['r5_storage']
+        need(trace['search_rule']==probe['search_rule']==WP5_R5_SEARCH_RULE and
+             trace['shard_lanes']==64 and trace['data_leaves']==122 and
+             nq.is_sha(trace['data_schema_sha256'],64) and probe['jax_version']=='0.4.35',
+             'WP5 R5 exact CPU ABI')
+        for k in ('scheduler_fp32_parity','prepare_lowered','forward_lowered','finish_lowered'):
+            need(trace[k] is True,'WP5 R5 CPU lowering '+k)
+        for report in (trace,probe):
+            for k in ('actual_forward_calls','actual_integrations','actual_optimizer_updates'):
+                need(type(report[k]) is int and report[k]==0,'WP5 R5 CPU zero '+k)
+            need(report['runtime_authorized'] is False,'WP5 R5 CPU authority')
+        need(trace['actual_reset_calls']==0 and trace['resource_qualified'] is False and
+             trace['scientific_acceptance'] is False and probe['native_resource_qualified'] is False,
+             'WP5 R5 held CPU scope')
+        need(probe['packet_pins']==[
+            dict(bytes=2066600,sha256='32f23be6d0add55507f1c358a7a20eb55beb864faeb5842115ea6ddc837f58b8'),
+            dict(bytes=2985349,sha256='88f0cfcc897598b9b3bb5436a5678f3ea5376d56c17ea31aacbbeee56c0ae6ef')],
+            'WP5 R5 retained packet pins')
+        rows=probe['rows'];tol=float(np.float32(1e-8))
+        need(type(rows) is list and len(rows)==128,'WP5 R5 retained lane coverage')
+        for i,row in enumerate(rows):
+            need(row['lane']==i and type(row['attempts']) is int and 0<=row['attempts']<=12
+                 and type(row['positive_trials']) is int and row['attempts']<=row['positive_trials']<=6*row['attempts']
+                 and 0<=row['scaled_gradient']<tol and
+                 0<=row['reference_force_residual']<=p['frozen_limits']['force_abs'],
+                 'WP5 R5 retained lane result')
+        for v in (trace['forward_lower_seconds'],*(probe[k] for k in
+                  ('compile_seconds','execute_seconds','reader_seconds','elapsed_seconds'))):
+            need(type(v) in (int,float) and math.isfinite(v) and 0<=v<3600,'WP5 R5 CPU measured timing')
+        need(storage['path']==contract['storage'] and
+             storage['attempt_bytes']==contract['attempt_bytes'] and storage['reserve_bytes']==contract['reserve_bytes']
+             and type(storage['free_bytes']) is int and storage['free_bytes']>=storage['attempt_bytes']+storage['reserve_bytes']
+             and storage['runtime_authorized'] is storage['resource_qualified'] is False,
+             'WP5 R5 storage snapshot')
+        return dict(schema='LF1_WP5_R5_RESET_CPU_REVIEW_1',source=source,tree=tree,
+            plan_sha256=sha(canon(p)),host_test_count=count,abstract_sha256=sha(canon(a)),
+            monitor=monitor,retained_lanes=len(rows),retained_attempts=sum(x['attempts'] for x in rows),
+            retained_positive_trials=sum(x['positive_trials'] for x in rows),lane100=rows[100],
+            cpu_boundaries_verified=True,resource_qualified=False,final_static_admission=False,
+            runtime_authorized=False,production_authorized=False,scientific_acceptance=False)
     if wp5:
         from .lf1_r4_candidate import wp5_contract
         contract=wp5_contract()
