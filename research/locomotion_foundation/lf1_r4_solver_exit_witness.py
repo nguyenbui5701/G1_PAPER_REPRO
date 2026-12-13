@@ -1397,15 +1397,22 @@ def reconcile_wp2_packet(raw,operations,inputs,limits,metadata,control_index,*,h
     accepted=True
     for report in reports:
         accepted=accepted and all(report[k] is True for k in ('measurement_valid','decision_agreement',
-            'frozen_gradient_comparison','frozen_returned_balance_comparison','physical_reconstruction_evaluated',
-            'forward_state_identity','endpoint_state_identity'))
+            'frozen_gradient_comparison','frozen_returned_balance_comparison','physical_reconstruction_evaluated'))
+        if full_control:
+            accepted=accepted and all(report[k] is True for k in ('raw_carry_lineage_verified',
+                'canonical_forward_relation_verified','canonical_endpoint_relation_verified'))
+        else:
+            accepted=accepted and report['forward_state_identity'] is True and report['endpoint_state_identity'] is True
         accepted=accepted and report['physical_reconstruction_samples']==horizon+1 and report['post_euler_joint_excess_max']==0
         accepted=accepted and all(report[k]<=limits['euler_abs'] for k in ('velocity_rounding_residual_max',
             'translational_joint_rounding_residual_max','quaternion_rounding_residual_max'))
         # Proposed reuse of the existing quaternion norm bound for every
         # integration (not a new tolerance or a relaxation of reset gates).
         accepted=accepted and report['quaternion_norm_error_max']<=limits['reset_quat_error']
-        accepted=accepted and all(v==0 for v in report['endpoint_view_difference'].values())
+        if full_control and report['endpoint_normalized']:
+            accepted=accepted and report['endpoint_view_difference']['qvel']==0 and report['canonical_endpoint_relation_verified'] is True
+        else:
+            accepted=accepted and all(v==0 for v in report['endpoint_view_difference'].values())
         accepted=accepted and all(p['contact_measurement_valid'] is True and p['range_error_max']<=limits['range_abs'] and p['force_error_max']<=limits['force_abs']
             and p['strict_contact_screen'] is True and all(v==0 for v in p['range_excess_max'].values()) for p in report['physical_reports'])
         accepted=accepted and all(all(v<=limits['force_abs'] for v in s['boundary_residual_max'].values())
@@ -1625,6 +1632,9 @@ def read_full_control_transition(record,control_review,sampled,terminal,transiti
     e=record['endpoint'];u=arr(e['trace']['ctrl'],(29,),np.float32)
     digest=lambda x:hashlib.sha256(x.tobytes()).hexdigest()
     report=control_review['reports'][0]
+    # WP4 owns actual collector semantics. Do not silently substitute the
+    # evaluated endpoint for the raw Euler carry in a held PPO transition.
+    need(not report.get('endpoint_normalized',False),'WP3 PPO raw/evaluated terminal requires WP4 binding')
     need(report['requested_target_sha256']==digest(requested) and report['applied_target_sha256']==digest(u)
          and report['terminal_qpos_sha256']==digest(e['qpos']) and report['terminal_qvel_sha256']==digest(e['qvel']),
          'WP3 PPO independent control binding')
@@ -1648,6 +1658,41 @@ def read_full_control_transition(record,control_review,sampled,terminal,transiti
     return dict(transport_valid=True,physical_control_complete=True,policy_sample_preserved=True,
         behavior_density_recomputed=False,reward_recomputed=False,actual_collector_verified=False,
         production_authorized=False,scientific_acceptance=False,runtime_authorized=False)
+
+
+def read_wp3_normalized_carry(raw,evaluated):
+    """Independent finite FP32 normalization replay, scalar G1 M1 only.
+
+    Raw carry and solved qpos remain distinct. Enumerate rounded four-term
+    square reductions (sequential/pairwise plus correctly rounded sum) and
+    division/rounded reciprocal multiplication. No allclose or sign waiver.
+    A result outside this finite arithmetic family fails closed.
+    """
+    from itertools import permutations
+    need(all(isinstance(x,np.ndarray) and x.dtype==np.float32 and x.shape==(36,)
+             and np.isfinite(x).all() for x in (raw,evaluated)),'WP3 normalization schema')
+    if raw[:3].tobytes()!=evaluated[:3].tobytes() or raw[7:].tobytes()!=evaluated[7:].tobytes():
+        return False
+    q=raw[3:7];z=evaluated[3:7]
+    # Reuse the already frozen LF0 reset_quat_error=1e-5 bound for
+    # both representations; never normalize an out-of-domain carry.
+    if any(abs(float(np.linalg.norm(x.astype(np.float64)))-1.)>1e-5 for x in (q,z)):
+        return False
+    # Reject zero, subnormal nonzero coordinates and overflow. Actual G1
+    # unit-quaternion range, not a change to its frozen norm/physical limits.
+    if not np.any(q) or np.any((q!=0)&(np.abs(q)<np.sqrt(np.finfo(np.float32).tiny))) or np.max(np.abs(q))>2:
+        return False
+    squares=q*q
+    sums={np.float32(np.sum(q.astype(np.float64)**2))}
+    for i,j,k,l in permutations(range(4)):
+        sums.add(np.float32(((squares[i]+squares[j])+squares[k])+squares[l]))
+        sums.add(np.float32((squares[i]+squares[j])+(squares[k]+squares[l])))
+    for value in sums:
+        if not np.isfinite(value) or value<=0:continue
+        norm=np.sqrt(value)
+        if (q/norm).tobytes()==z.tobytes() or (q*np.float32(1./norm)).tobytes()==z.tobytes():
+            return True
+    return False
 
 
 def read_wp2_control(record,row,lane,tick,expected_start,model,limits,metadata,*,research_carry=None,research_cap=3,research_lane=None,horizon=10,candidate_target=None,full_control=False):
@@ -1793,7 +1838,9 @@ def read_wp2_control(record,row,lane,tick,expected_start,model,limits,metadata,*
                     post=None if stage==7 else {k:viability_raw["['viability']['"+k+"']"]
                         for k in ('wide_q','wide_v','carry_q','carry_v')}
                     if stage==7:
-                        need(data_raw["['data'].qpos"].tobytes()==start['qpos'].tobytes() and
+                        qeval=data_raw["['data'].qpos"]
+                        need((qeval.tobytes()==start['qpos'].tobytes() or (full_control and
+                             read_wp3_normalized_carry(start['qpos'],qeval))) and
                              data_raw["['data'].qvel"].tobytes()==start['qvel'].tobytes(),'WP3 failed start identity')
                     else:
                         need(post['wide_q'].tobytes()==data_raw["['data'].qpos"][7:].tobytes() and
@@ -1846,6 +1893,7 @@ def read_wp2_control(record,row,lane,tick,expected_start,model,limits,metadata,*
         def same(a,b):return a.dtype==b.dtype and a.shape==b.shape and a.tobytes()==b.tobytes()
         prev={k:arr(expected_start[k],(36 if k=='qpos' else 35,),dtype) for k in ('qpos','qvel')}
         reports=[];residual=[];position_residual=[];quat_norm_error=[];quat_residual=[]
+        normalized_substeps=[]
         need((model is None)==(limits is None),'WP2 physical reference scope')
         physical_reports=[];post_joint_excess=[]
         if model is not None:
@@ -1863,7 +1911,11 @@ def read_wp2_control(record,row,lane,tick,expected_start,model,limits,metadata,*
             p=item['physics'];t=p['trace']
             for k,dim in (('qpos',36),('qvel',35)):
                 need(same(arr(p['input_'+k],(dim,),dtype),prev[k]),'WP2 carry lineage')
-                need(same(arr(t['pre_'+k],(dim,),dtype),prev[k]),'WP2 forward state identity '+k)
+                evaluated=arr(t['pre_'+k],(dim,),dtype)
+                if not same(evaluated,prev[k]):
+                    need(full_control and k=='qpos' and limits is not None and limits['reset_quat_error']==1e-5 and
+                         read_wp3_normalized_carry(prev[k],evaluated),'WP2 forward state identity '+k)
+                    normalized_substeps.append(len(reports))
                 prev[k]=arr(t['post_'+k],(dim,),dtype)
             ctrl=arr(t['ctrl'],(29,),np.float32)
             if target is None:target=ctrl
@@ -1909,7 +1961,9 @@ def read_wp2_control(record,row,lane,tick,expected_start,model,limits,metadata,*
             # A STOP never produces an observation/reward transition.
             failure_report.update(full_control_prefix_replayed=n,
                 prefix_solver_reports=reports,prefix_physical_reports=physical_reports,
-                prefix_forward_state_identity=True,
+                prefix_forward_state_identity=not normalized_substeps,
+                prefix_normalized_substeps=normalized_substeps,
+                prefix_raw_carry_lineage_verified=True,
                 prefix_max_joint_excess=max(post_joint_excess) if post_joint_excess else None,
                 transition_committable=False)
             return failure_report
@@ -1919,7 +1973,9 @@ def read_wp2_control(record,row,lane,tick,expected_start,model,limits,metadata,*
         for k,dim in (('qpos',36),('qvel',35)):
             a=arr(end[k],(dim,),dtype)
             endpoint_delta[k]=float(np.max(np.abs(a.astype(np.float64)-prev[k].astype(np.float64))))
-            need(same(a,prev[k]),'WP2 endpoint state identity '+k)
+            need(same(a,prev[k]) or (full_control and k=='qpos' and limits is not None and
+                 limits['reset_quat_error']==1e-5 and read_wp3_normalized_carry(prev[k],a)),
+                 'WP2 endpoint state identity '+k)
         reports.append(read_wp2_solve(end['solver'],end['mass'],end['trace'],research_cap=research_cap,research_wide=True))
         need(same(arr(end['trace']['ctrl'],(29,),np.float32),target),'WP2 endpoint target identity')
         check_physical(end['physical'],end['contact'],end['qpos'],end['qvel'],end['trace'])
@@ -1943,8 +1999,14 @@ def read_wp2_control(record,row,lane,tick,expected_start,model,limits,metadata,*
             scientific_acceptance=False,runtime_authorized=False,production_authorized=False)
         if full_control:
             digest=lambda x:hashlib.sha256(x.tobytes()).hexdigest()
+            endpoint_exact=same(end['qpos'],prev['qpos']) and same(end['qvel'],prev['qvel'])
             result.update(full_control_prefix_replayed=n,transition_committable=False,
+                forward_state_identity=not normalized_substeps,endpoint_state_identity=endpoint_exact,
+                raw_carry_lineage_verified=True,canonical_forward_relation_verified=True,
+                canonical_endpoint_relation_verified=True,normalized_substeps=normalized_substeps,
+                endpoint_normalized=not endpoint_exact,
                 requested_target_sha256=digest(requested),applied_target_sha256=digest(target),
+                raw_terminal_qpos_sha256=digest(prev['qpos']),raw_terminal_qvel_sha256=digest(prev['qvel']),
                 terminal_qpos_sha256=digest(end['qpos']),terminal_qvel_sha256=digest(end['qvel']))
         return result
     need(type(record) is dict and set(record)=={'physics','solver','endpoint_solver','endpoint_mass','endpoint_trace'},'WP2 control inventory')

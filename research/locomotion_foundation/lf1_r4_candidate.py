@@ -464,7 +464,7 @@ def wp2_search(jax,jp,mass,jac,aref,fs,d,fl,bilateral,friction,a,g,p,*,research_
     def cond(state):return (state[0]<6)&(state[1]==0)
     def body(state):
         i,_,selected,trace,representable,trials=state
-        alpha=jp.ldexp(jp.asarray(1.,a.dtype),-i)
+        alpha=jp.asarray((1.,.5,.25,.125,.0625,.03125),dtype=a.dtype)[i]
         trial=a+alpha*p
         delta=trial.astype(jp.float64)-z
         dx=j@delta;y=base+dx
@@ -731,6 +731,8 @@ def wp2_control_capture(jax,jp,forward,euler,full_m,sample,contact_sample,model,
         _gradient_cmdline(os.getpid(),_wp2_argv('wp2_native_worker',full_control=True))
         _gradient_cmdline(os.getppid(),_wp2_argv('wp2_native_supervise',full_control=True))
         _,_,slot,seal,auth,_,_=wp2_native_context(full_control=True)
+        need(seal['acceptance'].get('canonical_quaternion_transport')=='EXACT_FINITE_FP32_NORMALIZATION_REPLAY_V1'
+             and seal['acceptance']['quaternion_norm_error']==1e-5,'WP3 corrected state-boundary authority HELD')
         need(operation.out==slot/'controls'/'00'/'operations' and operation.plan==auth['plan_sha256']
              and operation.index==0 and operation.next==0 and not operation.pending
              and _stop_log_bytes(slot/'claim.json')==canon(dict(auth=auth,pid=os.getppid())),
@@ -760,6 +762,17 @@ def wp2_control_capture(jax,jp,forward,euler,full_m,sample,contact_sample,model,
              'WP2 actual physical gate and operation journal required')
     need(operation is None or (not interface_only and isinstance(operation,WP2OperationJournal)),
          'WP2 operation witness scope')
+    if full_control and getattr(model,'nq',None)==36:
+        # Pin the upstream normalization implementation used by this profile.
+        import hashlib
+        from pathlib import Path
+        smooth=forward.__globals__.get('smooth')
+        need(smooth is not None,'WP3 actual kinematics binding')
+        for mod,blob in ((smooth,'f52391ed37074424c9a95ae4cd6b8330ca2be96b'),
+                         (smooth.math,'c7fffbcf1a7a679f49f4887f3782a407c292b682')):
+            raw=Path(mod.__file__).read_bytes()
+            need(hashlib.sha1(b'blob '+str(len(raw)).encode()+b'\0'+raw).hexdigest()==blob,
+                 'WP3 normalization source pin')
     if interface_only:
         # Bind the actual private pinned forward and its original Euler/mass
         # functions before any abstract trace. No numerical execution here.
@@ -947,7 +960,12 @@ def wp2_control_capture(jax,jp,forward,euler,full_m,sample,contact_sample,model,
         exact_model_scale=True
         if getattr(model,'nq',None)==36:
             exact_model_scale=bool(jp.all(ex['tolerance']==model.opt.tolerance)) and bool(jp.all(ex['meaninertia']==model.stat.meaninertia))
-        ok=(exact_model_scale and all(same_state(k) for k in ('qpos','qvel')) and bool(jp.all(h['termination']==1)) and bool(jp.all((h['status']==0)|(h['status']==1)))
+        position_identity=same_state('qpos')
+        if full_control and not position_identity:
+            from .lf1_r4_solver_exit_witness import read_wp3_normalized_carry
+            position_identity=read_wp3_normalized_carry(
+                np.asarray(jax.device_get(data.qpos)),np.asarray(jax.device_get(solved.qpos)))
+        ok=(exact_model_scale and position_identity and same_state('qvel') and bool(jp.all(h['termination']==1)) and bool(jp.all((h['status']==0)|(h['status']==1)))
             and bool(jp.all(ex['gradient_stop'])) and bool(jp.all(jp.isfinite(ex['scaled_gradient'])))
             and bool(jp.all(ex['scaled_gradient']<ex['tolerance'])) and valid_tree(solved)
             and bool(jp.array_equal(solved.qacc,solved.qacc_warmstart))

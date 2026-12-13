@@ -402,6 +402,7 @@ class R4CandidateTest(unittest.TestCase):
             b2,rec2=run((*args[:8],a2,g,v*2**-26))
             self.assertEqual((rec2['status'].item(),rec2['count'].item()),(3,6))
             self.assertFalse(rec2['representable'].any())
+            np.testing.assert_array_equal(rec2['points'][:,0],np.array([1.,.5,.25,.125,.0625,.03125],np.float64))
             np.testing.assert_array_equal(b2,a2)
             # The same bounded search can accept a sub-FP32-ULP descent in
             # explicit wide research mode; default producer/reader reject it.
@@ -418,6 +419,11 @@ class R4CandidateTest(unittest.TestCase):
             self.assertEqual(bw.dtype,np.float64)
             self.assertEqual(bw[0],1.+2**-26)
             self.assertEqual(rw['trials'].dtype,np.float64)
+            tiny=list(wide_args);tiny[-1]=wide_args[-1]*2.**-40
+            _,tiny_receipt=wide_fn(*map(j.asarray,tiny))
+            self.assertEqual((int(tiny_receipt['status']),int(tiny_receipt['count'])),(3,6))
+            np.testing.assert_array_equal(np.asarray(tiny_receipt['points'])[:,0],
+                np.array([1.,.5,.25,.125,.0625,.03125],np.float64))
             review=read_wp2_search(pw,*wide_args[-3:],bw,rw,research_wide=True)
             self.assertTrue(review['measurement_valid'] and review['decision_agreement'])
             self.assertFalse(review['runtime_authorized'] or review['scientific_acceptance'])
@@ -811,6 +817,24 @@ class R4CandidateTest(unittest.TestCase):
                 wp2_control_capture(jax,j,f,e,lambda m,d:d.qM,sample,lambda d:{},
                     NS(nq=36),init,j.asarray(u),research_carry='M1',strict_physical=True,
                     viability_model=m,requested_target=u,full_control=True)
+            # Actual consumed M1 forward-5 quaternion bits, not a new dynamics solve.
+            from .lf1_r4_solver_exit_witness import read_wp3_normalized_carry
+            raw=np.zeros(36,np.float32)
+            raw[3:7]=np.array([1056343599,3120944546,985995475,1063280370],np.uint32).view(np.float32)
+            normalized=raw.copy()
+            normalized[3:7]=np.array([1056343601,3120944547,985995477,1063280372],np.uint32).view(np.float32)
+            self.assertTrue(read_wp3_normalized_carry(raw,normalized))
+            bad_raw=raw.copy();bad_raw[3:7]*=np.float32(1.01)
+            self.assertFalse(read_wp3_normalized_carry(bad_raw,normalized))
+            bad_raw=raw.copy();bad_raw[3:7]=0
+            self.assertFalse(read_wp3_normalized_carry(bad_raw,normalized))
+            for i in (0,7):
+                bad=normalized.copy();bad[i]=np.float32(1e-8)
+                self.assertFalse(read_wp3_normalized_carry(raw,bad))
+            bad=normalized.copy();bad[3:7]*=-1
+            self.assertFalse(read_wp3_normalized_carry(raw,bad))
+            bad=normalized.copy();bad[4]=np.nextafter(bad[4],np.float32(-np.inf))
+            self.assertFalse(read_wp3_normalized_carry(raw,bad))
             # Reuse the exclusive durable writer; independent prefix reader
             # must not infer completion or permit retry after a pending BEGIN.
             from tempfile import TemporaryDirectory
