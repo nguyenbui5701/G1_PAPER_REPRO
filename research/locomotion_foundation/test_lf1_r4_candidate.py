@@ -1852,10 +1852,22 @@ class R4CandidateTest(unittest.TestCase):
                 self.assertTrue(br['held_operation_counts_verified'])
                 self.assertEqual(br['correction_lane_forwards'],br['correction_forwards'])
                 self.assertEqual(ops['lane_forwards'],22+br['correction_forwards'])
+                from .lf1_r4_candidate import wp5_contract
+                budget=wp5_contract(c2_held=True)
+                self.assertEqual(budget['baseline_lane_forwards'],wp5_contract()['max_lane_forwards'])
+                self.assertEqual(budget['worst_case_lane_forwards'],13639680)
+                self.assertFalse(budget['numerical_approved'] or budget['runtime_authorized'])
                 self.assertTrue(all(ids in ([0,1],[1]) for ids in ops['forward_lane_ids']))
                 wrong=copy.deepcopy(decoded)
                 wrong['c2_attempts'][0]['attempts'][1]['lane_ids']=np.array([0],np.int32)
                 with self.assertRaisesRegex(ValueError,'selective lane identity'):
+                    read_c2_held_capture(m,requests,batch,wrong,operations=ops)
+                wrong=copy.deepcopy(decoded)
+                # The first accepted lane may not be silently replaced in
+                # the final merged solve even when its target is unchanged.
+                wrong['prefix'][0]['solver']['exit']['warm_input']=wrong['prefix'][0]['solver']['exit']['warm_input'].copy()
+                wrong['prefix'][0]['solver']['exit']['warm_input'][0,0]=1.
+                with self.assertRaisesRegex(ValueError,'retained accepted solve identity'):
                     read_c2_held_capture(m,requests,batch,wrong,operations=ops)
                 self.assertEqual(br['correction_target_changes_by_lane'],[0,br['correction_forwards']])
                 from unittest.mock import patch

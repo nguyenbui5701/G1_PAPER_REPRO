@@ -5263,6 +5263,20 @@ def read_wp4_cpu_admission(root,out,source,tree,argv,reports,*,wp5=False,r5_rese
              +learner_probe['legacy_ns']+sum(learner_probe['fused_ns'])
              <=monitor['abstract']['last_elapsed']*10**9,'WP5 probes exceed monitored stage')
         trace=a['wp5']
+        if r5_fresh and 'c2_correction_contract' in p:
+            need(canon(p['c2_correction_contract'])==canon(wp5_contract(c2_held=True)),
+                 'WP5 C2 held resource proposal identity')
+            c2=trace['c2_selective_lowering']
+            need(c2['rule']=='EXACT_LANE_GATHER_SCATTER_V1' and c2['data_leaves']==122 and
+                 [r['width'] for r in c2['widths']]==list(range(1,WP5_SHARD+1)) and
+                 all(type(r['lower_ns']) is int and r['lower_ns']>0 for r in c2['widths']) and
+                 sum(r['lower_ns'] for r in c2['widths'])<=monitor['abstract']['last_elapsed']*10**9 and
+                 c2['actual_forward_calls']==c2['actual_integrations']==c2['actual_optimizer_updates']==0 and
+                 c2['resource_qualified'] is c2['runtime_authorized'] is False,
+                 'WP5 C2 independent actual lowering coverage')
+            r5_review['c2_selective_lowering']=c2
+            projection['c2_resource_qualified']=False
+            projection['c2_reference_scope']='HISTORICAL_R5_PROXY_NOT_MEASURED_C2'
         need(trace['fresh_reset_sizes']==[1,32,64] and
              trace['data_schema_sha256']=='59c282488cf461ae8511466e24cc9e14725c742d23661c63c459cf3b3ef653a5'
              and trace['trace_fields']==22 and trace['data_leaves']==122 and trace['shard_lanes']==contract['shard_lanes']

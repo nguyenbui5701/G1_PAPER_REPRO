@@ -908,6 +908,31 @@ class WP2OperationJournal:
             self.next+=1;self.pending=False;self.pending_kind=None
 
 
+def wp5_correction_lanes(jax,jp,tree,indices,*,width,replacement=None):
+    """Canonical C2 gather/scatter on every lane-axis leaf, never on model arrays.
+
+    The caller proves sorted unique in-range IDs from the viability gate;
+    this shared kernel binds the Data and solver-result ABI, not authority.
+    """
+    need(type(width) is int and 1<=width<=WP5_SHARD and indices.ndim==1 and
+         1<=indices.shape[0]<=width and indices.dtype==jp.int32,'WP5 C2 gather index schema')
+    xs,structure=jax.tree_util.tree_flatten(tree)
+    need(all(x.ndim>0 and x.shape[0]==width for x in xs),'WP5 C2 full Data lane axis')
+    if replacement is None:return jax.tree_util.tree_map(lambda x:x[indices],tree)
+    ys,other=jax.tree_util.tree_flatten(replacement)
+    need(structure==other and len(xs)==len(ys),'WP5 C2 selective tree identity')
+    out=[]
+    for old,new in zip(xs,ys):
+        need(new.shape==(indices.shape[0],)+old.shape[1:] and old.dtype==new.dtype,
+             'WP5 C2 selective result schema')
+        merged=old.at[indices].set(new)
+        need(merged.shape==old.shape and merged.dtype==old.dtype and
+             getattr(merged,'weak_type',False)==getattr(old,'weak_type',False),
+             'WP5 C2 selective carry schema')
+        out.append(merged)
+    return jax.tree_util.tree_unflatten(structure,out)
+
+
 def wp2_control_capture(jax,jp,forward,euler,full_m,sample,contact_sample,model,initial,target,*,research_carry,research_batch=False,interface_only=False,strict_physical=False,operation=None,horizon=10,viability_model=None,requested_target=None,full_control=False,terminal_views=False,reset_only=False,c2_held=False):
     """Held host qualification; optional whole-batch gate, no worker or admission.
 
@@ -1253,12 +1278,10 @@ def wp2_control_capture(jax,jp,forward,euler,full_m,sample,contact_sample,model,
         selected=len(ids)!=lanes
         need(not selected or (c2_held and research_batch and previous is not None and ids),
              'WP5 C2 selective forward scope')
-        idx=jp.asarray(ids,jp.int32)
         if selected:
             # Gather only from the original pre-state, never a rejected solve.
-            need(all(x.ndim>0 and x.shape[0]==lanes for x in jax.tree_util.tree_leaves(data)),
-                 'WP5 C2 full Data lane axis')
-            evaluated=jax.tree_util.tree_map(lambda x:x[idx],data)
+            idx=jp.asarray(ids,jp.int32)
+            evaluated=wp5_correction_lanes(jax,jp,data,idx,width=lanes)
         else:evaluated=data
         options=dict(lane_ids=ids) if c2_held else {}
         if operation is not None:operation('BEGIN','forward',forwards,len(ids),{},**options)
@@ -1272,11 +1295,7 @@ def wp2_control_capture(jax,jp,forward,euler,full_m,sample,contact_sample,model,
         packet=dict(exit=pack_exit(jp,ex),metadata=meta,history=h)
         if selected:
             # Preserve the accepted solve bit-for-bit for every inactive lane.
-            def merge(old,new):
-                need(old.ndim>0 and old.shape[0]==lanes and new.shape==(len(ids),)+old.shape[1:]
-                     and old.dtype==new.dtype,'WP5 C2 selective result schema')
-                return old.at[idx].set(new)
-            solved,packet=jax.tree_util.tree_map(merge,previous,(solved,packet))
+            solved,packet=wp5_correction_lanes(jax,jp,previous,idx,width=lanes,replacement=(solved,packet))
         # Forward is an observation at the input state, never an integration.
         # Check exact transport before allowing the next Euler.
         import numpy as np
@@ -2424,8 +2443,12 @@ WP5_R5_FRESH_SEAL='docs/research_rules/LF1_WP5_R5_MOTION_STATIC_SEAL.json'
 WP5_R5_FRESH_GRANT='docs/research_rules/LF1_WP5_R5_MOTION_OWNER_ONCE.json'
 
 
-def wp5_contract():
-    """One proposal for the host, independent review and held seal builder."""
+def wp5_contract(*,c2_held=False):
+    """One proposal for the host, independent review and held seal builder.
+
+    The C2 planning overlay is distinct from the unchanged R5 native budget.
+    It is a worst-case engineering bound, never numerical approval.
+    """
     from .lf1_p0 import LANES,UNROLL,ROWS,UPDATES,budget
     from .lf1_p1_chain import PACKET_CAP
     ceilings=budget(1)['resources']
@@ -2437,6 +2460,17 @@ def wp5_contract():
     physical=(LANES//WP5_SHARD)*8*gib
     auxiliary=128*gib
     resets=(LANES+ROWS)//WP5_SHARD
+    need(type(c2_held) is bool,'WP5 C2 planning scope')
+    if c2_held:
+        baseline=11*ROWS+LANES+ROWS
+        extra=4*10*ROWS
+        return dict(scope='WP5_C2_HELD_CORRECTION_PLANNING',proposal_cap=5,
+            baseline_lane_forwards=baseline,max_extra_lane_forwards=extra,
+            worst_case_lane_forwards=baseline+extra,worst_case_solver_attempts=12*(baseline+extra),
+            worst_case_positive_trials=72*(baseline+extra),max_correction_lane_forwards_per_control=40*WP5_SHARD,
+            journal_bytes=4096*(122*calls+2*resets),dense_rejected_frames_per_control=40,
+            packet_cap=PACKET_CAP,reference_budget_seconds=8400,deadline_seconds=10800,
+            resource_qualified=False,numerical_approved=False,runtime_authorized=False,retry_allowed=False)
     return dict(scope='WP5_FRESH_M1_ONE_ROLLOUT',lanes=LANES,unroll=UNROLL,shard_lanes=WP5_SHARD,
         controls=ROWS,policy_draws=UNROLL,updates=UPDATES,control_batches=calls,reader_workers=16,
         max_reset_batches=resets,max_reset_lanes=LANES+ROWS,max_lane_forwards=11*ROWS+LANES+ROWS,
@@ -2687,7 +2721,8 @@ def wp4_static_plan(root,r3_archive,wp3_pass_archive,*,r15_archive=None,run_stat
             del plan[k]
         if r5_fresh:
             plan.update(schema='LF1_WP5_R5_FRESH_CPU_PROPOSAL_1',search_rule=WP5_R5_SEARCH_RULE,
-                reset_contract=wp5_r5_reset_contract(),remaining=['held_motion_C1_decision_study',
+                reset_contract=wp5_r5_reset_contract(),c2_correction_contract=wp5_contract(c2_held=True),
+                remaining=['held_C2_selective_canonical_lowering_and_resource_screen',
                     'motion_aware_runtime_target_binding_and_exact_evidence_contract',
                     'actual_integrated_CPU_review','distinct_fresh_seal_and_owner_grant',
                     'initial_reset_gate_then_one_fresh_rollout'])
@@ -2925,7 +2960,7 @@ def wp4_static_plan(root,r3_archive,wp3_pass_archive,*,r15_archive=None,run_stat
                         from .lf1_r4_solver_exit_witness import wp5_r5_retained_reset_probe
                         report['schema']='LF1_WP5_R5_FRESH_ABSTRACT_1'
                         r5=bind_wp2_model(api,root,inputs,r3_raw,research_cap=12,search_rule=WP5_R5_SEARCH_RULE)
-                        report['wp5']=r5['wp5_abstract_interface'](batch_projection,prepared,c['limits'],network,full_training=True)
+                        report['wp5']=r5['wp5_abstract_interface'](batch_projection,prepared,c['limits'],network,full_training=True,c2_held=True)
                         report['r5_reset']=report['wp5'].pop('r5_reset')
                         report['r5_retained_probe']=wp5_r5_retained_reset_probe(jax,jp,c['limits'],
                             motion_inputs=inputs,motion_metadata=evidence['setup'])
@@ -3315,7 +3350,7 @@ def bind_wp2_model(api, root, inputs, r3_raw, *, research_cap=3,adaptive=False,s
                  for k in ('physical_accept','physical_finalize')),
              'WP5 actual collector preaccept dependency')
         return projected_env,factory
-    def wp5_abstract_interface(projected_source,prepared,limits,network,*,full_training=False):
+    def wp5_abstract_interface(projected_source,prepared,limits,network,*,full_training=False,c2_held=False):
         """One CPU-only trace of reset, M1 batch, delivery and learner ABI.
 
         The temporary pure reset callback is local to eval_shape; neither
@@ -3332,6 +3367,7 @@ def bind_wp2_model(api, root, inputs, r3_raw, *, research_cap=3,adaptive=False,s
             template=api['mjx'].make_data(env.mjx_model)
         need(type(full_training) is bool and (not full_training or search_rule==WP5_R5_SEARCH_RULE),
              'WP5 R5 full training trace scope')
+        need(type(c2_held) is bool and (not c2_held or full_training),'WP5 C2 actual lowering scope')
         if search_rule is None or full_training:
             target=np.tile(np.frombuffer(bytes.fromhex(WP3_TARGET_HEX),dtype=np.float32),(WP5_SHARD,1))
             physics=archived_interface(template,research_carry='M1',candidate_target=target,
@@ -3342,7 +3378,7 @@ def bind_wp2_model(api, root, inputs, r3_raw, *, research_cap=3,adaptive=False,s
         candidate,factory=bind_dynamic_environment(projected_source,prepared,limits,canonical_reset=held)
         init,collect=factory(jax,jp,api['types'],candidate,lanes=WP5_SHARD,unroll=32,
             offset=8192-WP5_SHARD,canonical_control=held,physical_accept=held,physical_finalize=held,
-            operation=held,limits=limits,qualification_only=True)
+            operation=held,limits=limits,qualification_only=True,**(dict(c2_held=True) if c2_held else {}))
         need(callable(init) and callable(collect),'WP5 production collector construction')
         def strip(state):
             info=dict(state.info);wide=info.pop('lf0_wp4_learner_boundary')
@@ -3405,6 +3441,40 @@ def bind_wp2_model(api, root, inputs, r3_raw, *, research_cap=3,adaptive=False,s
                 actual_optimizer_updates=0,resource_qualified=False,runtime_authorized=False,
                 scientific_acceptance=False)
             if not full_training:return r5_report
+        c2_report=None
+        if c2_held:
+            # Actual G1 selective kernel lowering only, on canonical 122-leaf
+            # Data. The producer and this trace share gather/scatter code.
+            from .lf1_r4_r3_held import pack_exit
+            import time
+            full_data=reset.data
+            def evaluate_lanes(data):
+                d,ex,meta,h=jax.vmap(lambda x:projected(model,x))(data)
+                return d,dict(exit=pack_exit(jp,ex),metadata=meta,history=h)
+            previous=jax.eval_shape(evaluate_lanes,full_data)
+            def correction(pre,old,ids,targets):
+                sub=wp5_correction_lanes(jax,jp,pre,ids,width=WP5_SHARD)
+                result=evaluate_lanes(sub.replace(ctrl=targets))
+                return wp5_correction_lanes(jax,jp,old,ids,width=WP5_SHARD,replacement=result)
+            lowers=[]
+            # Cover all legal compact widths, not just a representative size.
+            kernel=jax.jit(correction)
+            for count in range(1,WP5_SHARD+1):
+                ids=jax.ShapeDtypeStruct((count,),jp.int32)
+                targets=jax.ShapeDtypeStruct((count,29),jp.float32)
+                start=time.monotonic_ns()
+                lowered=kernel.lower(full_data,previous,ids,targets)
+                ns=time.monotonic_ns()-start
+                got=jax.eval_shape(correction,full_data,previous,ids,targets)
+                need(jax.tree_util.tree_structure(got)==jax.tree_util.tree_structure(previous) and
+                     all(x.shape==y.shape and x.dtype==y.dtype and x.weak_type==y.weak_type for x,y in zip(
+                         jax.tree_util.tree_leaves(got),jax.tree_util.tree_leaves(previous))),
+                     'WP5 C2 canonical selective result ABI')
+                need(lowered is not None and ns>0,'WP5 C2 actual selective lowering')
+                lowers.append(dict(width=count,lower_ns=ns))
+            c2_report=dict(rule='EXACT_LANE_GATHER_SCATTER_V1',data_leaves=len(jax.tree_util.tree_leaves(full_data)),
+                widths=lowers,actual_forward_calls=0,actual_integrations=0,actual_optimizer_updates=0,
+                resource_qualified=False,runtime_authorized=False)
         def delivery(state,action):
             requested=jax.vmap(candidate.lf0_target)(action)[0]
             # Only shape fixtures for already evaluated Data/substep inputs.
@@ -3484,6 +3554,7 @@ def bind_wp2_model(api, root, inputs, r3_raw, *, research_cap=3,adaptive=False,s
                     physics_schema=physics['fixed_schema'],data_leaves=len(schema(reset.data)[1]),reset_terminal_schema=True,vectorized_delivery_schema=True,
                     reset_wide_leaves=len(schema(reset_wide)[1]),terminal_wide_leaves=len(schema(terminal_wide)[1]),
                     **({'r5_reset':r5_report} if full_training else {}),
+                    **({'c2_selective_lowering':c2_report} if c2_held else {}),
                     learning=learning,learner_probe=learner_probe,actual_reset_calls=0,actual_forward_calls=0,actual_integrations=0,
                     actual_optimizer_updates=0,actual_reset_distribution_verified=False,
                     resource_qualified=False,runtime_authorized=False,scientific_acceptance=False)
