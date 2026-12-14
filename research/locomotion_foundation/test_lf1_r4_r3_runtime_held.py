@@ -158,8 +158,47 @@ class R3RuntimeHeldTest(unittest.TestCase):
                 with self.assertRaises(FileNotFoundError):r.prior_seed_metadata(root,r2_unavailable=True)
                 fake.__enter__.assert_not_called()
                 slot=root/arc.SLOT;slot.mkdir(parents=True)
-                with self.assertRaisesRegex(ValueError,'R2 slot present'):
+                with self.assertRaisesRegex(ValueError,'original pinned SHA256SUMS sidecar required'):
                     r.prior_seed_metadata(root,r2_unavailable=True)
+                # Synthetic exact original manifest; missing leaf bytes never
+                # become replay evidence. Surviving metadata remains pinned.
+                import hashlib,json
+                digest=lambda value:hashlib.sha256(value).hexdigest()
+                log=b'outer log'
+                receipt=r.b.canon(dict(status='STOP',retry_allowed=False,
+                    actual_completion_verified=False,production_admission=False,
+                    optimizer_updates=0,outer_log=dict(bytes=len(log),sha256=digest(log))))
+                outer={'supervisor.log':b'log','outer.log':log,'outer.receipt.json':receipt}
+                outer_dir=root/arc.OUT;outer_dir.mkdir(parents=True)
+                for n,v in outer.items():(outer_dir/n).write_bytes(v)
+                pins={'outer/'+n:digest(v) for n,v in outer.items()}
+                pins.update({n:digest(b'unavailable') for n in arc.LEAVES})
+                pins.update({'slot/meta_%02d.json'%i:digest(b'{}') for i in range(11)})
+                pins.update({'slot/log_%02d.txt'%i:digest(b'log') for i in range(6)})
+                sidecar=root/(arc.OUT+'.SHA256SUMS')
+                sums=''.join(pins[n]+'  '+n+'\n' for n in sorted(pins)).encode()
+                sidecar.write_bytes(sums)
+                m=slot/'meta_00.json';m.write_bytes(b'{}')
+                marks={}
+                for i in range(2):
+                    n='marker%d.json'%i;v=b'{}';(root/n).write_bytes(v)
+                    marks[n]=hashlib.sha1(b'blob 2\0'+v).hexdigest()
+                with patch.object(arc,'MANIFEST_SHA',digest(sums)),patch.object(arc,'MARKERS',marks), \
+                     patch.object(r,'R2_UNAVAILABLE_OUTER',{n:(len(v),digest(v)) for n,v in outer.items()}):
+                    out=r.prior_seed_metadata(root,r2_unavailable=True)
+                    self.assertEqual(out[arc.SLOT+'/meta_00.json'],b'{}')
+                    self.assertNotIn(arc.SLOT+'/meta_01.json',out)
+                    m.write_bytes(b'[]')
+                    with self.assertRaisesRegex(ValueError,'R2 retained metadata digest'):
+                        r.prior_seed_metadata(root,r2_unavailable=True)
+                    m.write_bytes(b'{}')
+                    alien=slot/'unknown.json';alien.write_bytes(b'{}')
+                    with self.assertRaisesRegex(ValueError,'R2 retained member inventory drift'):
+                        r.prior_seed_metadata(root,r2_unavailable=True)
+                    alien.unlink()
+                    sidecar.write_bytes(sums+b'\n')
+                    with self.assertRaisesRegex(ValueError,'R2 original manifest digest'):
+                        r.prior_seed_metadata(root,r2_unavailable=True)
                 p.write_bytes(raw[:-1]+b' ')
                 with self.assertRaises(ValueError):r.prior_seed_metadata(root)
                 p.unlink()

@@ -434,12 +434,13 @@ R2_UNAVAILABLE_OUTER={
     'outer.receipt.json':(613,'b7f0f69b7ad5e78998789666acedb34c33fdc4e3741f9d13fcf45ca95b0a90b4'),
 }
 R2_PARTIAL_ZIP=(4501,'4819966c432e27bbd77310c767d285c617ce2b5a3279e81b44140586e34ecbd1')
-R2_UNAVAILABLE_DISPOSITION='R2_BINARY_UNAVAILABLE_OUTER_ONLY_NO_HISTORICAL_REPLAY'
+R2_UNAVAILABLE_DISPOSITION='R2_BINARY_UNAVAILABLE_RETAINED_METADATA_NO_HISTORICAL_REPLAY'
 
 def prior_seed_metadata(root,*,r2_unavailable=False):
     """Exact metadata bridge; explicit v2.4.7 held CPU availability scope only."""
     import hashlib
-    from .lf1_r3_archive import R2Archive,safe_path,regular,OUT,SLOT,MARKERS
+    from .lf1_r3_archive import (R2Archive,safe_path,regular,OUT,SLOT,MARKERS,
+                                 MANIFEST_SHA,LEAVES,CAP,parse_manifest,stream)
     from . import lf1_r4_r2_stop_forensics as stopped
     need(type(r2_unavailable) is bool,'R2 availability scope')
     root=Path(root).resolve()
@@ -449,9 +450,13 @@ def prior_seed_metadata(root,*,r2_unavailable=False):
             arc.verify()
             extra=arc.seed_metadata()
     else:
-        # Never fabricate, restore or replay unavailable archive members.
-        # Reappearing slot or different ZIP requires strict historical review.
-        need(not safe_path(root,SLOT).exists(),'R2 slot present: strict historical review required')
+        # A consumed reservation may survive deletion of its archived leaves.
+        # Its existence alone proves neither completeness nor original identity.
+        slot=safe_path(root,SLOT)
+        manifest_path=safe_path(root,OUT+'.SHA256SUMS')
+        if slot.exists():
+            need(slot.is_dir() and manifest_path.is_file(),
+                 'R2 slot present: original pinned SHA256SUMS sidecar required')
         archive=safe_path(root,OUT+'.zip')
         if archive.exists():
             size,digest=R2_PARTIAL_ZIP
@@ -475,8 +480,52 @@ def prior_seed_metadata(root,*,r2_unavailable=False):
                  'R2 marker blob')
             extra[path]=raw
         need(len(extra)==3,'R2 available metadata inventory')
+        present=[];missing=[];manifest_verified=False
+        if slot.exists() or manifest_path.exists():
+            # Authenticate the original 59-member manifest, not a newly
+            # generated checksum list. No need for the lost ZIP/leaf bytes.
+            with regular(manifest_path) as (f,st):
+                need(0<st.st_size<=65536,'R2 original manifest bound')
+                raw=f.read(65537)
+            need(b.sha(raw)==MANIFEST_SHA,'R2 original manifest digest')
+            pins=parse_manifest(raw)
+            need(len(pins)==59 and {n for n in pins if n.endswith('.leaf')}==LEAVES
+                 and len([n for n in pins if n.endswith('.json')])==12,
+                 'R2 original manifest inventory')
+            manifest_verified=True
+            actual=set()
+            for prefix,base in (('outer',OUT),('slot',SLOT)):
+                directory=safe_path(root,base)
+                if not directory.exists():continue
+                need(directory.is_dir(),'R2 retained directory type')
+                for path in directory.rglob('*'):
+                    need(not path.is_symlink(),'R2 retained symlink')
+                    if path.is_file():actual.add(prefix+'/'+path.relative_to(directory).as_posix())
+                    else:need(path.is_dir(),'R2 retained nonregular')
+            need(actual<=set(pins),'R2 retained member inventory drift')
+            for member,digest in sorted(pins.items()):
+                prefix,name=member.split('/',1)
+                local=(OUT if prefix=='outer' else SLOT)+'/'+name
+                path=safe_path(root,local)
+                if member not in actual:
+                    missing.append(member);continue
+                cap=1073741824 if member=='slot/candidate/before.leaf' else CAP
+                with regular(path) as (f,st):
+                    need(0<=st.st_size<=cap,'R2 retained member bound '+member)
+                    if member.endswith('.json'):
+                        need(st.st_size>0,'R2 retained metadata empty '+member)
+                        value=f.read(st.st_size+1)
+                        need(len(value)==st.st_size and b.sha(value)==digest,
+                             'R2 retained metadata digest '+member)
+                        if local in extra:need(extra[local]==value,'R2 retained outer digest')
+                        else:extra[local]=value
+                    else:
+                        need(stream(f,cap)==(st.st_size,digest),'R2 retained member digest '+member)
+                present.append(member)
+            need(len(present)+len(missing)==59,'R2 retained member accounting')
         print('LF1_R2_AVAILABILITY '+b.canon(dict(disposition=R2_UNAVAILABLE_DISPOSITION,
               surviving_outer_files=3,verified_metadata=len(extra),partial_zip_present=archive.exists(),
+              original_manifest_verified=manifest_verified,present_members=present,missing_members=missing,
               historical_replay_verified=False,retry_allowed=False,runtime_authorized=False)).decode(),flush=True)
     # This exact held plan is metadata, not a historical seed source.
     # Reuse the existing plan verifier; do not exclude arbitrary JSON.
