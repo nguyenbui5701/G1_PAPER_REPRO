@@ -2577,3 +2577,7 @@ Owner-approved MD-25–28, exact rollout R2 evidence availability and held CRB C
 ## 2026-12-15 — LF1 v2.4.7 accepted CPU closure and held scan engineering
 
 Record Owner CPU acceptance and the existing-provider M1 scan candidate plus its held CPU lowering contract. This task entry leaves governance version v2.4.7 and frozen gate limits unchanged. No runtime or optimizer authority.
+
+## 2026-12-15 — LF1 v2.4.7 G1 scan lowering and integrated resource STOP
+
+Record exact engineering-source CPU observations and retained STOP. Governance version and replay/resource thresholds unchanged. Native physical qualification, measured fresh resource contract and PPO all held.
