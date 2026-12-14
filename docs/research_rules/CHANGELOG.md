@@ -2569,3 +2569,7 @@ Parent 0558aa9c11b91b3df9712be9be36f0f21d7211c4. See CURRENT_STATE latest entry 
 
 ### LF1 v2.4.6 — CRB-scoped CPU launcher repair (2026-12-14 ICT)
 Parent 1e82c87c07b8f05995318d2f6e83f438868272f0. Actual CPU STOP before abstract at historical model_binding pin; 7/7 evidence digests verified. See CURRENT_STATE for exact pins, source changes and limitations. Explicit held WP5 R5 fresh CRB scope through producer/children/reader, immutable old defaults, fix FK reader undefined inputs. Affected existing argv test expanded; new pinned execution pending. No new actual physics/learning operations or authorization. LF1 NO_GO, scope10 consumed/scope11 HOLD. Reviewed revert only.
+
+
+### v2.4.7 — 2026-12-14 ICT
+Owner-approved MD-25–28, exact rollout R2 evidence availability and held CRB CPU admission bridge. See CURRENT_STATE and TASK_LEDGER for evidence, unchanged gates and limits. No new runtime authority.

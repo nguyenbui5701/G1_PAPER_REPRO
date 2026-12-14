@@ -154,6 +154,12 @@ class R3RuntimeHeldTest(unittest.TestCase):
                     self.assertEqual(report['missing_current_metadata'],[])
                     historical,report=classify_scope(root,{},extra={})
                     self.assertEqual(report['unknown'],[name])
+                fake.reset_mock()
+                with self.assertRaises(FileNotFoundError):r.prior_seed_metadata(root,r2_unavailable=True)
+                fake.__enter__.assert_not_called()
+                slot=root/arc.SLOT;slot.mkdir(parents=True)
+                with self.assertRaisesRegex(ValueError,'R2 slot present'):
+                    r.prior_seed_metadata(root,r2_unavailable=True)
                 p.write_bytes(raw[:-1]+b' ')
                 with self.assertRaises(ValueError):r.prior_seed_metadata(root)
                 p.unlink()

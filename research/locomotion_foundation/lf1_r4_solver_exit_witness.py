@@ -5525,7 +5525,7 @@ def wp5_r5_motion_stop_probe(jax,motion_inputs,limits,motion_metadata):
         runtime_target_bound=False,reachability_certified=False,elapsed_seconds=time.monotonic()-held_start)
 
 
-def read_wp4_cpu_admission(root,out,source,tree,argv,reports,*,wp5=False,r5_reset=False,r5_fresh=False,crb_binding=False):
+def read_wp4_cpu_admission(root,out,source,tree,argv,reports,*,wp5=False,r5_reset=False,r5_fresh=False,crb_binding=False,r2_unavailable=False):
     """Independent CPU monitor/receipt reader, not a runtime seal or grant.
 
     Reopen both children only after process-group quiescence. The existing
@@ -5541,6 +5541,7 @@ def read_wp4_cpu_admission(root,out,source,tree,argv,reports,*,wp5=False,r5_rese
     need(type(r5_fresh) is bool and (not r5_fresh or (wp5 and not r5_reset)),'WP5 R5 fresh independent CPU scope')
     need(type(crb_binding) is bool and (not crb_binding or (wp5 and r5_fresh and not r5_reset)),
          'WP5 CRB independent CPU scope')
+    need(type(r2_unavailable) is bool and (not r2_unavailable or crb_binding),'WP5 R2 availability independent CPU scope')
     out=Path(out).absolute()
     need(out==out.resolve() and out.is_dir() and not out.is_relative_to(Path(root).resolve()),
          'WP4 independent CPU evidence root')
@@ -5604,6 +5605,13 @@ def read_wp4_cpu_admission(root,out,source,tree,argv,reports,*,wp5=False,r5_rese
          final==dict(p,integrated_static_regression=True,seed_receipt_sha256=sha(canon(seed))),
          'WP4 independent current host identity')
     a=marker('abstract','WP4_ABSTRACT_BOUNDARY')
+    need(('r2_archive_availability' in p)==('r2_archive_availability' in a)==r2_unavailable,
+         'WP5 CPU R2 availability receipt scope')
+    if r2_unavailable:
+        from .lf1_r4_r3_runtime_held import R2_UNAVAILABLE_DISPOSITION,prior_seed_metadata
+        need(p['r2_archive_availability']==a['r2_archive_availability']==R2_UNAVAILABLE_DISPOSITION,
+             'WP5 CPU R2 availability disposition')
+        prior_seed_metadata(root,r2_unavailable=True)
     need(('crb_binding' in p)==('crb_binding' in a)==crb_binding,'WP5 CPU CRB receipt scope')
     if crb_binding:
         from .lf1_r4_diagnostic_binding import bind_sources

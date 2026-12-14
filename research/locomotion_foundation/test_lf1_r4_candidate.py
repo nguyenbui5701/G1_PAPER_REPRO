@@ -592,6 +592,12 @@ class R4CandidateTest(unittest.TestCase):
             wp5=True,r5_fresh=True,crb_binding=True)[-1])['crb_binding'],True)
         with self.assertRaisesRegex(ValueError,'CRB CPU argv scope'):
             c.wp4_cpu_argv('.', '.', '.', None, '.', 'static',wp5=True,crb_binding=True)
+        self.assertTrue(json.loads(c.wp4_cpu_argv('.', '.', '.', None, '.', 'static',
+            wp5=True,r5_fresh=True,crb_binding=True,r2_unavailable=True)[-1])['r2_unavailable'])
+        self.assertTrue(json.loads(c.wp4_cpu_argv('.', '.', '.', None, '.', 'abstract',{'bytes':1,'sha256':'a'*64},
+            wp5=True,r5_fresh=True,crb_binding=True,r2_unavailable=True)[-1])['r2_unavailable'])
+        with self.assertRaisesRegex(ValueError,'R2 availability CPU argv scope'):
+            c.wp4_cpu_argv('.', '.', '.', None, '.', 'static',wp5=True,r5_fresh=True,r2_unavailable=True)
         self.assertNotEqual(c.WP5_R5_FRESH_SEAL,c.WP5_SEAL)
         self.assertNotEqual(c.WP5_R5_FRESH_GRANT,c.WP5_GRANT)
         self.assertNotEqual(c._wp5_argv('wp5_native_worker'),c._wp5_argv('wp5_native_worker',r5_fresh=True))

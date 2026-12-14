@@ -79,3 +79,7 @@ On research/iarl-foundation-first only, **Thực thi IARL MASTER DIRECTIVE** inv
 
 ## v2.4.6 — Native Runtime Consolidation & Direct Basic Locomotion Learning (2026-12-14 ICT)
 On research/iarl-foundation-first only, **Thực thi IARL MASTER DIRECTIVE** invokes CORE_RULES.md v2.4.6 with MD-01–24 inherited/mandatory. Reuse immutable LF0 R15 native architecture via existing LF1 seams and qualified WP1–WP5 components; minimum necessary C1/C2, device-side batched checks, separate evidence from execution without weakening acceptance. Omit only documented redundant checks; preserve required gates, independent replay, frozen limits, historical STOPs and consumed grants. No duplicate solver/trainer or unjustified Python file. Scope10 Owner-reported consumed STOP; proposed scope11 expansion HOLD. LF1 basic locomotion source/CPU engineering GO; no native/FIT/SGD/marker/seal authority; LF1 production NO_GO. Read newest CURRENT_STATE/ACTIVE_EXPERIMENT and TASK_LEDGER. LF0 CLOSED; A ACTIVE/B HOLD.
+
+
+## v2.4.7 — Historical Evidence Availability & Direct Fresh Scratch PPO Admission
+On research/iarl-foundation-first only, apply CORE_RULES v2.4.7 MD-25–28 plus MD-01–24. Owner reports rollout R2 binary archive/slot unavailable; exact held CPU availability bridge only, strict historical reader and mandatory seed/numerical/physical/learning gates preserved. No native/FIT/SGD/marker/seal authority; read latest CURRENT_STATE/ACTIVE_EXPERIMENT/TASK_LEDGER.

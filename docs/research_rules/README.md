@@ -177,3 +177,6 @@ Owner explicitly GO complete distinct producer+collision identity, focused regre
 
 
 **Latest branch-local revision v2.4.6 (2026-12-14 ICT):** [IARL MASTER DIRECTIVE](CORE_RULES.md) Native Runtime Consolidation & Direct Basic Locomotion Learning; MD-01–24. Reuse LF0 R15 architecture with qualified WP1–WP5; existing source first, decision-relevant checks, minimum necessary physical projection, measured resource closure. See latest CURRENT_STATE, ACTIVE_EXPERIMENT and TASK_LEDGER. Source/CPU engineering GO only; LF1 production NO_GO, Branch A ACTIVE/B HOLD.
+
+
+**Latest active revision v2.4.7 (2026-12-14 ICT):** Owner-approved [CORE_RULES](CORE_RULES.md) MD-25–28, exact rollout R2 binary evidence UNAVAILABLE and held fresh CPU scope only. Read latest CURRENT_STATE/ACTIVE_EXPERIMENT/TASK_LEDGER. No native or PPO authority.

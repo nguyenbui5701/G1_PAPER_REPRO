@@ -427,15 +427,57 @@ def boundary_receipt(raw):
     return dict(bytes=len(raw),sha256=b.sha(raw),source=BOUNDARY_HEAD,tree=BOUNDARY_TREE,
                 tests=6,runtime_authorized=False)
 
-def prior_seed_metadata(root):
-    """Exact archive-aware metadata bridge, no wildcard exclusion."""
-    from .lf1_r3_archive import R2Archive,safe_path
+# Owner-approved v2.4.7 scope: consumed rollout R2, not diagnostic R2.
+R2_UNAVAILABLE_OUTER={
+    'supervisor.log':(8799,'de0b69b2def030504f67f89bc4f576f6176aa4b9dc3f9385e309aed9dd05546e'),
+    'outer.log':(9730,'a574679565f8b39fef061e932734c9ada7a7e81377d691c607c232023c9a62bf'),
+    'outer.receipt.json':(613,'b7f0f69b7ad5e78998789666acedb34c33fdc4e3741f9d13fcf45ca95b0a90b4'),
+}
+R2_PARTIAL_ZIP=(4501,'4819966c432e27bbd77310c767d285c617ce2b5a3279e81b44140586e34ecbd1')
+R2_UNAVAILABLE_DISPOSITION='R2_BINARY_UNAVAILABLE_OUTER_ONLY_NO_HISTORICAL_REPLAY'
+
+def prior_seed_metadata(root,*,r2_unavailable=False):
+    """Exact metadata bridge; explicit v2.4.7 held CPU availability scope only."""
+    import hashlib
+    from .lf1_r3_archive import R2Archive,safe_path,regular,OUT,SLOT,MARKERS
     from . import lf1_r4_r2_stop_forensics as stopped
+    need(type(r2_unavailable) is bool,'R2 availability scope')
     root=Path(root).resolve()
     r.prior_retention(root)
-    with R2Archive(root) as arc:
-        arc.verify()
-        extra=arc.seed_metadata()
+    if not r2_unavailable:
+        with R2Archive(root) as arc:
+            arc.verify()
+            extra=arc.seed_metadata()
+    else:
+        # Never fabricate, restore or replay unavailable archive members.
+        # Reappearing slot or different ZIP requires strict historical review.
+        need(not safe_path(root,SLOT).exists(),'R2 slot present: strict historical review required')
+        archive=safe_path(root,OUT+'.zip')
+        if archive.exists():
+            size,digest=R2_PARTIAL_ZIP
+            read_packet(archive,dict(bytes=size,sha256=digest),size)
+        outer={}
+        for name,(size,digest) in R2_UNAVAILABLE_OUTER.items():
+            path=OUT+'/'+name
+            outer[name]=read_packet(safe_path(root,path),dict(bytes=size,sha256=digest),size)
+        receipt=json.loads(outer['outer.receipt.json'])
+        need(receipt['status']=='STOP' and receipt['retry_allowed'] is False and
+             receipt['actual_completion_verified'] is False and
+             receipt['production_admission'] is False and receipt['optimizer_updates']==0 and
+             receipt['outer_log']==dict(bytes=len(outer['outer.log']),sha256=b.sha(outer['outer.log'])),
+             'R2 surviving STOP receipt')
+        extra={OUT+'/outer.receipt.json':outer['outer.receipt.json']}
+        for path,blob in MARKERS.items():
+            with regular(safe_path(root,path)) as (f,st):
+                need(0<st.st_size<=65536,'R2 marker bound')
+                raw=f.read()
+            need(hashlib.sha1(b'blob '+str(len(raw)).encode()+b'\0'+raw).hexdigest()==blob,
+                 'R2 marker blob')
+            extra[path]=raw
+        need(len(extra)==3,'R2 available metadata inventory')
+        print('LF1_R2_AVAILABILITY '+b.canon(dict(disposition=R2_UNAVAILABLE_DISPOSITION,
+              surviving_outer_files=3,verified_metadata=len(extra),partial_zip_present=archive.exists(),
+              historical_replay_verified=False,retry_allowed=False,runtime_authorized=False)).decode(),flush=True)
     # This exact held plan is metadata, not a historical seed source.
     # Reuse the existing plan verifier; do not exclude arbitrary JSON.
     from .lf1_r4_euler_attribution import verify_plan,PLAN_SHA

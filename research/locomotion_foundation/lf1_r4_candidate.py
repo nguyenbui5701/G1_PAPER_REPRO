@@ -1999,7 +1999,7 @@ def wp2_control_capture(jax,jp,forward,euler,full_m,sample,contact_sample,model,
     if profile:phases['endpoint_ns']+=time.monotonic_ns()-phase_ns
     return carry_result(pre,endpoint),receipt(0,endpoint=observation)
 
-def wp2_r3_archive(raw, *, root=None, contract=None, outer_review_path=None):
+def wp2_r3_archive(raw, *, root=None, contract=None, outer_review_path=None,r2_unavailable=False):
     """Read exact consumed R3 archive; classify only canonical slot JSON paths.
 
     Optional root composes the existing prior metadata bridge, never grants
@@ -2036,6 +2036,7 @@ def wp2_r3_archive(raw, *, root=None, contract=None, outer_review_path=None):
               if name.startswith('slot/') and name.endswith('.json')}
     need(len(metadata)==9,'WP2 R3 slot metadata inventory')
     seed_receipt=None
+    need(type(r2_unavailable) is bool and (root is not None or not r2_unavailable),'WP2 R2 availability scope')
     need(root is not None or (contract is None and outer_review_path is None),'WP2 metadata root required')
     if root is not None:
         from pathlib import Path
@@ -2043,7 +2044,7 @@ def wp2_r3_archive(raw, *, root=None, contract=None, outer_review_path=None):
         from .lf1_r3_archive import safe_path
         from .lf1_p1_chain import read_packet
         root=Path(root).resolve()
-        prior=prior_seed_metadata(root)
+        prior=prior_seed_metadata(root,r2_unavailable=True) if r2_unavailable else prior_seed_metadata(root)
         for path,size,key in ((SEAL,2018,'seal_sha256'),(GRANT,666,'grant_sha256')):
             need(path not in metadata,'WP2 R3 marker collision')
             metadata[path]=read_packet(safe_path(root,path),
@@ -3110,7 +3111,7 @@ def wp5_r5_reset_contract():
         runtime_authorized=False,production_authorized=False,retry_allowed=False)
 
 
-def wp4_cpu_argv(root,r3_archive,wp3_pass_archive,r15_archive,out,stage,host_identity=None,*,wp5=False,r5_reset=False,r5_fresh=False,crb_binding=False):
+def wp4_cpu_argv(root,r3_archive,wp3_pass_archive,r15_archive,out,stage,host_identity=None,*,wp5=False,r5_reset=False,r5_fresh=False,crb_binding=False,r2_unavailable=False):
     """One command builder for CPU dispatch and independent seal reconstruction."""
     import sys
     from pathlib import Path
@@ -3133,10 +3134,12 @@ def wp4_cpu_argv(root,r3_archive,wp3_pass_archive,r15_archive,out,stage,host_ide
     need(type(crb_binding) is bool and (not crb_binding or (wp5 and r5_fresh and not r5_reset)),
          'WP5 CRB CPU argv scope')
     if crb_binding:kwargs['crb_binding']=True
+    need(type(r2_unavailable) is bool and (not r2_unavailable or crb_binding),'WP5 R2 availability CPU argv scope')
+    if r2_unavailable:kwargs['r2_unavailable']=True
     return [sys.executable,'-B','-c',code,*args,canon(kwargs).decode()]
 
 
-def wp4_static_plan(root,r3_archive,wp3_pass_archive,*,r15_archive=None,run_static=False,abstract_out=None,static_log=None,static_log_identity=None,integrated_out=None,wp5=False,r5_reset=False,r5_fresh=False,crb_binding=False):
+def wp4_static_plan(root,r3_archive,wp3_pass_archive,*,r15_archive=None,run_static=False,abstract_out=None,static_log=None,static_log_identity=None,integrated_out=None,wp5=False,r5_reset=False,r5_fresh=False,crb_binding=False,r2_unavailable=False):
     """Offline prospective plan, NOT final static admission or a grant.
 
     Reopen the exact consumed PASS using the existing independent reader and
@@ -3158,6 +3161,7 @@ def wp4_static_plan(root,r3_archive,wp3_pass_archive,*,r15_archive=None,run_stat
     need(type(r5_fresh) is bool and (not r5_fresh or (wp5 and not r5_reset)),'WP5 R5 fresh CPU scope')
     need(type(crb_binding) is bool and (not crb_binding or (wp5 and r5_fresh and not r5_reset)),
          'WP5 CRB CPU scope')
+    need(type(r2_unavailable) is bool and (not r2_unavailable or crb_binding),'WP5 R2 availability CPU scope')
     need(type(wp5) is bool and type(run_static) is bool and (abstract_out is None)==(static_log is None)==(static_log_identity is None)
          and not (run_static and abstract_out is not None)
          and not (integrated_out is not None and (run_static or abstract_out is not None)),
@@ -3192,7 +3196,7 @@ def wp4_static_plan(root,r3_archive,wp3_pass_archive,*,r15_archive=None,run_stat
             if stage=='abstract':_exclusive_directory(out/'model')
             argv[stage]=wp4_cpu_argv(root,r3_archive,wp3_pass_archive,r15_archive,out,stage,
                 None if stage=='static' else reports['static']['artifacts']['worker.log'],wp5=wp5,r5_reset=r5_reset,r5_fresh=r5_fresh,
-                crb_binding=crb_binding)
+                crb_binding=crb_binding,r2_unavailable=r2_unavailable)
             child=_run_monitored_child(_exclusive_directory(out/stage),
                 argv[stage],cwd=root,
                 environ=dict(os.environ,OPENBLAS_NUM_THREADS='1',OMP_NUM_THREADS='1') if wp5 else dict(os.environ),
@@ -3211,7 +3215,7 @@ def wp4_static_plan(root,r3_archive,wp3_pass_archive,*,r15_archive=None,run_stat
             from .lf1_r4_solver_exit_witness import read_wp4_cpu_admission
             try:
                 review=read_wp4_cpu_admission(root,out,source,tree,argv,reports,wp5=wp5,r5_reset=r5_reset,r5_fresh=r5_fresh,
-                    crb_binding=crb_binding)
+                    crb_binding=crb_binding,r2_unavailable=r2_unavailable)
                 need(nq.git(root,'rev-parse','HEAD').decode().strip()==source and
                      nq.git(root,'rev-parse','HEAD^{tree}').decode().strip()==tree and
                      not nq.git(root,'status','--porcelain','--untracked-files=no'),
@@ -3230,6 +3234,7 @@ def wp4_static_plan(root,r3_archive,wp3_pass_archive,*,r15_archive=None,run_stat
                      final_static_admission=False,runtime_authorized=False,
                      production_authorized=False,scientific_acceptance=False,retry_allowed=False)
         if crb_binding:receipt['crb_binding']=True
+        if r2_unavailable:receipt['r2_unavailable']=True
         write_packet(out/'integrated.json',b.canon(receipt),16777216)
         print(('WP5_INTEGRATED_CPU_RECEIPT ' if wp5 else 'WP4_INTEGRATED_CPU_RECEIPT ')+b.canon(receipt).decode(),flush=True)
         need(complete,('WP5' if wp5 else 'WP4')+' integrated CPU STOP; retain all evidence')
@@ -3243,7 +3248,7 @@ def wp4_static_plan(root,r3_archive,wp3_pass_archive,*,r15_archive=None,run_stat
     raw=nq.git(root,'show',source+':'+nq.CONTRACT)
     need(b.sha(raw)==old.CONTRACT_SHA,'WP4 exact frozen contract')
     c=nq.validate_contract(nq.exact_json(raw));exact_limits(c['limits'])
-    r3_raw,evidence,extra=wp2_retained_r3(root,r3_archive)
+    r3_raw,evidence,extra=wp2_retained_r3(root,r3_archive,r2_unavailable=r2_unavailable)
     inputs=b.prepare_inputs(root,r15_archive,crb_binding=crb_binding)
     old.historical_check(inputs)
     old.inspect_binding(evidence['binding'],inputs)
@@ -3332,6 +3337,9 @@ def wp4_static_plan(root,r3_archive,wp3_pass_archive,*,r15_archive=None,run_stat
     if crb_binding:
         from .model_binding import spatial_force_source_witness
         plan['crb_binding']=spatial_force_source_witness(root,c,deterministic_crb=True)['deterministic_crb']
+    if r2_unavailable:
+        from .lf1_r4_r3_runtime_held import R2_UNAVAILABLE_DISPOSITION
+        plan['r2_archive_availability']=R2_UNAVAILABLE_DISPOSITION
     if run_static:
         # One integrated CPU invocation after archive and projection binding.
         # Retired metadata is passed through the existing exact R15 bridge.
@@ -3552,6 +3560,7 @@ def wp4_static_plan(root,r3_archive,wp3_pass_archive,*,r15_archive=None,run_stat
                     dynamic_provider_authorized=False,final_static_admission=False,
                     runtime_authorized=False,production_authorized=False,scientific_acceptance=False)
                 if crb_binding:report['crb_binding']=plan['crb_binding']
+                if r2_unavailable:report['r2_archive_availability']=plan['r2_archive_availability']
                 if r5_reset:
                     from .lf1_r4_solver_exit_witness import wp5_r5_retained_reset_probe
                     from .lf1_p1_transaction import wp5_evidence_parent
@@ -5427,7 +5436,7 @@ def wp3_retired_markers(root,*,full_control=False,canonical=False,wp4=False,wp5=
     return result
 
 
-def wp2_retained_r3(root,r3_archive):
+def wp2_retained_r3(root,r3_archive,*,r2_unavailable=False):
     """One canonical R3 retention verification for CPU and future worker."""
     import io,zipfile
     from pathlib import Path
@@ -5466,7 +5475,7 @@ def wp2_retained_r3(root,r3_archive):
             if f.read(len(review)+1)==review:matches.append(name)
     need(len(matches)<=1,'WP2 ambiguous outer review retention')
     outer=matches[0] if matches else None
-    extra=wp2_r3_archive(raw,root=root,outer_review_path=outer)['metadata']
+    extra=wp2_r3_archive(raw,root=root,outer_review_path=outer,r2_unavailable=r2_unavailable)['metadata']
     print('WP2_R3_RETENTION '+b.canon(dict(files=len(entries),outer_review_path=outer,
         metadata_count=len(extra),archive_sha256=b.sha(raw),runtime_authorized=False)).decode(),flush=True)
     return raw,evidence,extra
