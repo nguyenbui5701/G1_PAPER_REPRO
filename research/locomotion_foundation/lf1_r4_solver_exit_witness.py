@@ -462,7 +462,8 @@ def read_c2_held_capture(model,requested,initial,record):
         raw=row['physics'];trace=raw['trace']
         need(same(raw['input_qpos'],qpos) and same(raw['input_qvel'],qvel) and
              same(trace['pre_qpos'],obs['qpos']) and same(trace['pre_qvel'],obs['qvel']) and
-             same(trace['ctrl'],u) and same(trace['qacc'],t['qacc']) and
+             same(trace['ctrl'],u) and same(raw['mass'],obs['mass']) and
+             all(k in trace and same(trace[k],t[k]) for k in t) and
              equal_tree(row['solver'],obs['solver']),
              'WP5 C2 held accepted solve/physical identity')
         post=dict(wide_q=np.asarray(raw['wide_post_qpos'])[...,7:],wide_v=np.asarray(raw['wide_post_qvel'])[...,6:],
@@ -476,7 +477,8 @@ def read_c2_held_capture(model,requested,initial,record):
          int(record['forwards'])==forwards+1,'WP5 C2 held endpoint identity/count')
     return dict(measurement_valid=True,conditional_steps=10,forward_calls=forwards+1,
                 correction_forwards=forwards-10,applied_targets=np.stack(targets),
-                native_journal_verified=False,runtime_authorized=False,scientific_acceptance=False)
+                native_journal_verified=False,independent_solver_replay_verified=False,
+                runtime_authorized=False,scientific_acceptance=False)
 
 
 def reference_target_step(model,mass,trace,witness,metadata,*,research_carry='M1',proposal_cap=5,requested_target=None,horizon=1):

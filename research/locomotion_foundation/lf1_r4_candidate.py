@@ -1249,6 +1249,9 @@ def wp2_control_capture(jax,jp,forward,euler,full_m,sample,contact_sample,model,
             # solve, never reuse its warmstart, never draw a new action.
             cq,cv=(np.asarray(jax.device_get(x)) for x in (pre.qpos[...,7:],pre.qvel[...,6:]))
             point=project_c1(np,viability_model,requested_target,cq,cv,cq,cq,archived_target=True)
+            if not c2_attempts:
+                need(np.asarray(target).tobytes()==point['applied'].tobytes(),
+                     'WP5 C2 held initial proposal identity')
             target=jp.asarray(point['applied'])
             attempts=[]
             c2_attempts.append(dict(point=point,attempts=attempts))
@@ -4573,8 +4576,9 @@ _WP4_ACTIVE_WORKER=None
 
 def wp4_native_seal(root,cpu_out,cpu_identity,r3_archive,wp3_pass_archive,r15_archive=None,*,wp5=False,r5_fresh=False):
     """Rebuild a prospective seal from current CPU evidence and retained archives."""
-    # The current C1 forecast is a held research treatment, not a bound
-    # target provider. Do not accidentally seal the unchanged point mapping.
+    # C2 correction is CPU-fixture only. The variable-forward journal,
+    # persistent packet codec, collector and cold learner reader are not bound.
+    # Do not accidentally seal the old point mapping.
     need(not r5_fresh,'WP5 motion-aware runtime target binding HELD')
     from pathlib import Path
     from . import native_qualification as nq,lf1_r4_diagnostic_binding as b

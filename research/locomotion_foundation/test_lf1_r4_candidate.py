@@ -1729,6 +1729,8 @@ class R4CandidateTest(unittest.TestCase):
             # first point target outside its next-step force hull.
             from .lf1_r4_solver_exit_witness import read_c2_held_capture
             request=np.zeros(29,np.float32);request[0]=.2
+            q0=np.asarray(init.qpos)[7:];v0=np.asarray(init.qvel)[6:]
+            first=project_c1(np,m,request,q0,v0,q0,q0,archived_target=True)['applied']
             counts=[0,0]
             def cf(m,d):
                 counts[0]+=1
@@ -1742,7 +1744,7 @@ class R4CandidateTest(unittest.TestCase):
                 counts[1]+=1
                 return be(m,d)
             views,packet=wp2_control_capture(jax,j,cf,ce,lambda m,d:d.qM,sample,lambda d:{},
-                cm,init,j.asarray(request),research_carry='M1',strict_physical=True,
+                cm,init,j.asarray(first),research_carry='M1',strict_physical=True,
                 viability_model=m,requested_target=request,full_control=True,terminal_views=True,c2_held=True)
             self.assertEqual((int(packet['stage']),int(packet['integrations'])),(0,10))
             self.assertEqual(counts,[int(packet['forwards']),10])
@@ -1754,6 +1756,42 @@ class R4CandidateTest(unittest.TestCase):
             wrong=dict(packet,endpoint=dict(packet['endpoint'],trace=dict(packet['endpoint']['trace'],ctrl=j.asarray(request))))
             with self.assertRaisesRegex(ValueError,'endpoint identity'):
                 read_c2_held_capture(m,request,init,wrong)
+            # Every extra solve is counted and retained; a changed
+            # rejected target or silently omitted forward is rejected.
+            wrong=dict(packet,forwards=packet['forwards']-1)
+            with self.assertRaisesRegex(ValueError,'endpoint identity/count'):
+                read_c2_held_capture(m,request,init,wrong)
+            import copy
+            wrong=copy.deepcopy(packet)
+            attempt=wrong['c2_attempts'][0]['attempts'][0]
+            attempt['observation']['trace']['ctrl']=j.asarray(request)
+            with self.assertRaisesRegex(ValueError,'evaluated input/target identity'):
+                read_c2_held_capture(m,request,init,wrong)
+            # Same input, impossible acceleration: no Euler and no successor.
+            def impossible(m,d):
+                solved,ex,meta,h=cf(m,d)
+                acc=z(35).at[6].set(-1e6)
+                return solved.replace(qacc=acc,qacc_warmstart=acc),ex,meta,h
+            counts[:]=[0,0]
+            views,stop=wp2_control_capture(jax,j,impossible,ce,lambda m,d:d.qM,sample,lambda d:{},
+                cm,init,j.asarray(first),research_carry='M1',strict_physical=True,
+                viability_model=m,requested_target=request,full_control=True,terminal_views=True,c2_held=True)
+            self.assertEqual((int(stop['stage']),int(stop['forwards']),int(stop['integrations'])),(7,1,0))
+            self.assertIs(views['raw'],init);self.assertIsNone(views['evaluated'])
+            self.assertEqual(counts,[1,0])
+            with self.assertRaisesRegex(ValueError,'C2 held complete capture'):
+                read_c2_held_capture(m,request,init,stop)
+            # Exercise two-lane vectorization with one unchanged safe
+            # request and one lane requiring correction at the first step.
+            requests=np.stack((np.zeros(29,np.float32),request))
+            firsts=np.stack((np.zeros(29,np.float32),first))
+            views,bpacket=wp2_control_capture(jax,j,cf,ce,lambda m,d:d.qM,sample,lambda d:{},
+                cm,batch,j.asarray(firsts),research_carry='M1',research_batch=True,strict_physical=True,
+                viability_model=m,requested_target=requests,full_control=True,terminal_views=True,c2_held=True)
+            br=read_c2_held_capture(m,requests,batch,bpacket)
+            self.assertEqual(br['applied_targets'].shape,(10,2,29))
+            self.assertGreater(br['correction_forwards'],0)
+            self.assertTrue(np.all(br['applied_targets'][:,0]==0.))
             with self.assertRaisesRegex(ValueError,'C2 actual runtime HELD'):
                 wp2_control_capture(jax,j,cf,ce,lambda m,d:d.qM,sample,lambda d:{},
                     NS(nq=36),init,j.asarray(request),research_carry='M1',strict_physical=True,
