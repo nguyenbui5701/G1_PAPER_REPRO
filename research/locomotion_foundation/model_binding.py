@@ -574,7 +574,7 @@ def ordered_newton_gram(jax,jp,jac,coeff,active):
     No regularization, changed active set, or alternate solver.
     """
     if (jac.shape!=(96,35) or coeff.shape!=(96,) or active.shape!=(96,) or
-            jac.dtype!=jp.float64 or coeff.dtype!=jac.dtype or active.dtype!=jp.bool_):
+            jac.dtype not in (jp.float32,jp.float64) or coeff.dtype!=jac.dtype or active.dtype!=jp.bool_):
         raise ValueError('WP5 Newton Gram schema')
     weight=coeff*active
     def step(i,acc):

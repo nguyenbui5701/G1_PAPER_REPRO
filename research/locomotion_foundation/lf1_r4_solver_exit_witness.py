@@ -1089,7 +1089,7 @@ def compare_reference(w,mass,trace,metadata):
 
 WP1_LOG_SHA='1350cd5eb004722e4d0fd6773681f716b070887e48f73ed6e58dc45c9451a244'
 ADAPTER_BLOB='206b4e4b7a01966b4a00918a4fd63c6135a84943'
-CRB_ADAPTER_BLOB='f09e399c6f59bb64e30bdc11c33554f97ab824e2'
+CRB_ADAPTER_BLOB='a3ff9742bc718d617e55c4162ac1ecb58a4b949d'
 ITERATION_FIELDS=('qacc','Ma','Jaref','grad','search','efc_force','qfrc_constraint','cost')
 
 

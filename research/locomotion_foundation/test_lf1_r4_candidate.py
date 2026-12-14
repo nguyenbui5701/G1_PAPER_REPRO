@@ -382,6 +382,15 @@ class R4CandidateTest(unittest.TestCase):
         jac=rng.normal(size=(64,96,35));coeff=rng.uniform(.01,2.,(64,96))
         active=rng.random((64,96))>.5
         with jax.experimental.enable_x64():
+            operands=tuple(map(j.asarray,(jac[0],coeff[0],active[0])))
+            jacobian,weights,mask=operands
+            for invalid in ((jacobian,weights.astype(j.float32),mask),
+                            (jacobian,weights,mask.astype(j.int32)),
+                            (jacobian[:95],weights,mask),
+                            (jacobian,weights[:95],mask),
+                            (jacobian,weights,mask[:95])):
+                with self.assertRaisesRegex(ValueError,'WP5 Newton Gram schema'):
+                    ordered_newton_gram(jax,j,*invalid)
             def newton_kernel(m,jac,d,active,g):
                 h=m+ordered_newton_gram(jax,j,jac,d,active)
                 u=ordered_dense_factor(jax,j,h)
@@ -2056,6 +2065,53 @@ class R4CandidateTest(unittest.TestCase):
             isinstance(n.func,ast.Subscript) and isinstance(n.func.slice,ast.Constant)
             and n.func.slice.value=='archived_interface' and isinstance(n.args[0],ast.Name)
             and n.args[0].id=='data_template' for n in ast.walk(wide[0])))
+        # The canonical CPU loader requires a fresh interpreter for the
+        # pinned shim. Trace the installed projection through the actual
+        # historical fullstate template, with x64 still disabled.
+        import subprocess,sys
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        root=Path(__file__).resolve().parents[2]
+        with TemporaryDirectory() as out:
+            child=subprocess.run([sys.executable,'-B','-c',"""
+import os,sys
+from contextlib import ExitStack
+from pathlib import Path
+from research.locomotion_foundation import model_binding as mb, native_qualification as nq
+from research.locomotion_foundation.lf1_p1_learner import make_production_network, training_fullstate_template
+from research.locomotion_foundation.lf1_r4_candidate import _cpu_abstract_loader
+from research.locomotion_foundation.lf1_r4_diagnostic_binding import bind_sources
+root=Path.cwd()
+def guard():
+    assert os.environ.get('JAX_PLATFORMS')=='cpu' and os.environ.get('CUDA_VISIBLE_DEVICES')==''
+    assert 'LF0_NATIVE_ROLE' not in os.environ
+bind_sources(root/'research/locomotion_foundation',crb_binding=True)
+contract=nq.validate_contract(nq.exact_json((root/nq.CONTRACT).read_bytes()))
+api=_cpu_abstract_loader(guard)(root,contract,Path(sys.argv[1]))
+jax,jp=api['jax'],api['jp']
+import jaxlib
+assert jax.__version__==jaxlib.__version__=='0.4.35' and not jax.config.x64_enabled
+with ExitStack() as stack:
+    os.environ['LF0_NATIVE_ROLE']='worker'
+    try:
+        for install in (mb.install_plane_box_adapter,mb.install_cpu_style_solver_adapter):
+            _,undo=install(root,contract,api)
+            stack.callback(undo)
+        _,undo=mb.install_spatial_force_adapter(root,contract,api,deterministic_crb=True)
+        stack.callback(undo)
+    finally:
+        del os.environ['LF0_NATIVE_ROLE']
+    guard()
+    network=make_production_network(jax,jp,api['networks'],api['stats'])
+    template=training_fullstate_template(jax,jp,api['optax'],network,api['losses'],
+        api['stats'],api['specs'],api['env'],qualification_only=True,lanes=16)
+    state=template['environment']['state']
+    assert state.data.efc_J.shape==(16,96,35) and state.data.efc_D.shape==(16,96)
+    assert state.data.efc_J.dtype==state.data.efc_D.dtype==jp.float32
+    assert state.obs['state'].dtype==state.obs['privileged_state'].dtype==jp.float32
+    assert not jax.config.x64_enabled and template['optimizer_updates']==0
+""",out],cwd=root,capture_output=True,text=True,timeout=60)
+        self.assertEqual(child.returncode,0,child.stdout+child.stderr)
         # Same-scope callable rebinding caused the R6 sparse-reset STOP.
         # Walk this scope only: inner callable bodies own independent names.
         from .lf1_r4_candidate import bind_wp2_model
@@ -2089,7 +2145,6 @@ class R4CandidateTest(unittest.TestCase):
         # Execute the actual pinned solve projection on synthetic arrays only.
         # No model construction, simulator forward, reset, Euler or policy call.
         import copy
-        from pathlib import Path
         from types import SimpleNamespace as NS
         from unittest.mock import patch
         from collections import namedtuple
