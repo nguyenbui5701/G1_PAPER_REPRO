@@ -1679,6 +1679,11 @@ def wp2_control_capture(jax,jp,forward,euler,full_m,sample,contact_sample,model,
                 counts=[compiled_forward.counts(piece[3]) for piece in pieces]
                 host=jax.device_get(counts)
                 attempts=sum(int(x[0]) for x in host);trials=sum(int(x[1]) for x in host)
+            elif compiled_forward is not None:
+                # The full-width path uses the same exact integer reductions
+                # as the selective path, with one scalar-pair host transfer.
+                counts=jax.device_get(compiled_forward.counts(h))
+                attempts,trials=map(int,counts)
             else:
                 jax.block_until_ready((solved,ex,meta,h))
                 attempts=int(jp.sum(h['attempts']))
@@ -1749,7 +1754,9 @@ def wp2_control_capture(jax,jp,forward,euler,full_m,sample,contact_sample,model,
                 transport_ns=transport_ns,merge_ns=merge_ns,validation_ns=end-validation_start,
                 solve_wall_ns=end-solve_start,device_resident=resident),
                 sort_keys=True,separators=(',',':')),flush=True)
-        return solved,packet,ok
+        # Retain the exact host qpos already used by the independent
+        # normalization check for same-solve geometry; no new transfer.
+        return solved,packet,ok,ev
     pre=initial
     for _ in range(horizon):
         if c2_held:
@@ -1758,7 +1765,7 @@ def wp2_control_capture(jax,jp,forward,euler,full_m,sample,contact_sample,model,
             # at each actual pre-state, then use only same-state re-solves
             # to correct an inadmissible target. Never integrate a rejected
             # solve, never reuse its warmstart, never draw a new action.
-            cq,cv=(np.asarray(jax.device_get(x)) for x in (pre.qpos[...,7:],pre.qvel[...,6:]))
+            cq,cv=map(np.asarray,jax.device_get((pre.qpos[...,7:],pre.qvel[...,6:])))
             point=project_c1(np,viability_model,requested_target,cq,cv,cq,cq,archived_target=True)
             if not c2_attempts:
                 need(np.asarray(target).tobytes()==point['applied'].tobytes(),
@@ -1772,9 +1779,10 @@ def wp2_control_capture(jax,jp,forward,euler,full_m,sample,contact_sample,model,
         # Cold independent geometry replay never receives this cache.
         pose_cache={} if compiled_forward is not None and c2_coupled else None
         proof_cache={} if compiled_forward is not None and c2_coupled else None
+        input_warmstart=None
         for proposal_index in range(5 if c2_held else 1):
             if profile:phase_ns=time.monotonic_ns()
-            solved,packet,ok=solve(pre.replace(ctrl=target),active=active,previous=previous)
+            solved,packet,ok,evaluated_qpos=solve(pre.replace(ctrl=target),active=active,previous=previous)
             if profile:
                 done_ns=time.monotonic_ns()
                 phases['forward_ns']+=done_ns-phase_ns
@@ -1782,7 +1790,11 @@ def wp2_control_capture(jax,jp,forward,euler,full_m,sample,contact_sample,model,
             if c2_held:
                 # A nonfinite failed solve is retained by the existing raw
                 # unsigned failure packet, never by the finite leaf codec.
-                attempt=dict(gate=None,input_warmstart=np.asarray(jax.device_get(pre.qacc_warmstart)),
+                # Every correction solves from the immutable pre-state.
+                # Transfer its warmstart once; each receipt owns its bytes.
+                if input_warmstart is None:
+                    input_warmstart=np.asarray(jax.device_get(pre.qacc_warmstart))
+                attempt=dict(gate=None,input_warmstart=input_warmstart.copy(),
                              lane_ids=np.asarray(active,np.int32))
                 attempts.append(attempt)
             if not ok:return carry_result(initial),receipt(1,failure(packet,solved))
@@ -1799,8 +1811,9 @@ def wp2_control_capture(jax,jp,forward,euler,full_m,sample,contact_sample,model,
                     q,v,acc,u=map(np.asarray,jax.device_get(
                         (solved.qpos[...,7:],solved.qvel[...,6:],solved.qacc[...,6:],solved.ctrl)))
                 else:
-                    qpos,qvel,qacc,u=map(np.asarray,jax.device_get(
-                        (solved.qpos,solved.qvel,solved.qacc,solved.ctrl)))
+                    qpos=evaluated_qpos
+                    qvel,qacc,u=map(np.asarray,jax.device_get(
+                        (solved.qvel,solved.qacc,solved.ctrl)))
                     q,v,acc=qpos[...,7:],qvel[...,6:],qacc[...,6:]
                 gate=None
                 try:
@@ -1818,9 +1831,15 @@ def wp2_control_capture(jax,jp,forward,euler,full_m,sample,contact_sample,model,
                 if c2_geometry is not None and gate is not None:
                     import time,json
                     began=time.monotonic_ns()
-                    mass=np.asarray(jax.device_get(attempt['observation']['mass']))
-                    contact_tangent=jax.device_get((solved.efc_J,packet['exit']['efc_D'],
-                                                   packet['exit']['active'])) if c2_coupled else None
+                    if c2_coupled:
+                        mass,jacobian,stiffness,active_rows=jax.device_get(
+                            (attempt['observation']['mass'],solved.efc_J,
+                             packet['exit']['efc_D'],packet['exit']['active']))
+                        mass=np.asarray(mass)
+                        contact_tangent=(jacobian,stiffness,active_rows)
+                    else:
+                        mass=np.asarray(jax.device_get(attempt['observation']['mass']))
+                        contact_tangent=None
                     geometry=wp5_c2_geometry_viability(np,viability_model,c2_geometry,
                         qpos,qvel,qacc,mass,u,gate,constraint=contact_tangent,pose_cache=pose_cache)
                     attempt['geometry']=geometry
@@ -1871,8 +1890,8 @@ def wp2_control_capture(jax,jp,forward,euler,full_m,sample,contact_sample,model,
         wide_post=post
         post=post.replace(qpos=post.qpos.astype(physical_dtype),qvel=post.qvel.astype(physical_dtype))
         if full_control:
-            quat=(np.asarray(jax.device_get(wide_qpos[...,3:7]),np.float64),
-                  np.asarray(jax.device_get(post.qpos[...,3:7]),np.float64))
+            quat=tuple(np.asarray(x,np.float64) for x in jax.device_get(
+                (wide_qpos[...,3:7],post.qpos[...,3:7])))
             if research_batch:
                 quat_ok=all(np.isfinite(x).all() and all(abs(float(np.linalg.norm(row))-1.)<=1e-5 for row in x) for x in quat)
             else:
@@ -1882,8 +1901,8 @@ def wp2_control_capture(jax,jp,forward,euler,full_m,sample,contact_sample,model,
             return carry_result(initial),receipt(5,failure(packet,post))
         if c2_geometry is not None:
             clearance=viability_model['reset_geometry']['collision_pose']['clearance']
-            geometry_post={k:c2_geometry(np.asarray(x)) for k,x in
-                (('wide_gap',wide_qpos),('carry_gap',post.qpos))}
+            geometry_post={k:c2_geometry(np.asarray(x)) for k,x in zip(
+                ('wide_gap','carry_gap'),jax.device_get((wide_qpos,post.qpos)))}
             if not all(np.all(g>=clearance) for g in geometry_post.values()):
                 return carry_result(initial),receipt(8,failure(packet,wide_post,viability=geometry_post))
         if compiled_forward is not None:
@@ -1893,9 +1912,9 @@ def wp2_control_capture(jax,jp,forward,euler,full_m,sample,contact_sample,model,
                 for k in coupled+('ctrl',))
         if not post_ok:return carry_result(initial),receipt(2,failure(packet,post))
         if viability:
-            measured={k:np.asarray(jax.device_get(x)) for k,x in
-                (('wide_q',wide_qpos[...,7:]),('wide_v',wide_qvel[...,6:]),
-                 ('carry_q',post.qpos[...,7:]),('carry_v',post.qvel[...,6:]))}
+            measured=dict(zip(('wide_q','wide_v','carry_q','carry_v'),
+                map(np.asarray,jax.device_get((wide_qpos[...,7:],wide_qvel[...,6:],
+                                              post.qpos[...,7:],post.qvel[...,6:])))))
             try:
                 checked=read_one_step_viability(viability_model,requested_target,u,q,v,acc,gate,
                     research_carry=research_carry,post=measured,research_batch=research_batch,
@@ -1929,7 +1948,7 @@ def wp2_control_capture(jax,jp,forward,euler,full_m,sample,contact_sample,model,
         if profile:phases['capture_ns']+=time.monotonic_ns()-phase_ns
     # Endpoint always retains the last integrated target. No new projection.
     if profile:phase_ns=time.monotonic_ns()
-    endpoint,packet,ok=solve(pre)
+    endpoint,packet,ok,_=solve(pre)
     if not ok:return carry_result(initial),receipt(3,failure(packet,endpoint))
     if strict_physical:
         physical,safe,screen=physical_screen(endpoint)

@@ -411,6 +411,14 @@ class R4CandidateTest(unittest.TestCase):
         self.assertTrue(bool(provider.post_checks(g,g)))
         self.assertFalse(bool(provider.post_checks(g._replace(qfrc_constraint=z.at[0,0].set(1.)),g)))
         self.assertFalse(bool(provider.post_checks(g._replace(qpos=z.at[0,0].set(j.nan)),g)))
+        # Full and partitioned operation counts must equal independent
+        # integer sums for all admitted widths, including zero-trial lanes.
+        for width in (64,16,8,4,2,1):
+            a=np.arange(width,dtype=np.int32)%13
+            trials=np.arange(width*12,dtype=np.int32).reshape(width,12)%7
+            counts=provider.counts(dict(attempts=j.asarray(a),history=dict(count=j.asarray(trials))))
+            self.assertEqual(tuple(map(int,jax.device_get(counts))),
+                             (int(a.sum()),int(trials.sum())))
         self.assertEqual(set(provider.cache),{64,16})  # transport/gates never dispatch forward
         reference={'qM':np.zeros((64,2),np.float32)}
         change={'qM':np.zeros((2,2),np.float32)}
@@ -2386,6 +2394,14 @@ class R4CandidateTest(unittest.TestCase):
             self.assertEqual(counts,[int(packet['forwards']),10])
             report=read_c2_held_capture(m,request,init,packet)
             self.assertGreater(report['correction_forwards'],0)
+            for group in packet['c2_attempts']:
+                attempts=group['attempts']
+                first_warm=attempts[0]['input_warmstart']
+                for attempt in attempts[1:]:
+                    warm=attempt['input_warmstart']
+                    self.assertEqual((warm.shape,warm.dtype,warm.tobytes()),
+                                     (first_warm.shape,first_warm.dtype,first_warm.tobytes()))
+                    self.assertFalse(np.shares_memory(warm,first_warm))
             self.assertFalse(report['runtime_authorized'])
             self.assertEqual(report['applied_targets'].shape,(10,29))
             self.assertGreater(np.ptp(report['applied_targets'][:,0]),0.)
