@@ -3527,8 +3527,8 @@ def bind_wp2_model(api, root, inputs, r3_raw, *, research_cap=3,adaptive=False,s
                 compile_ns=time.monotonic_ns()-start
                 start=time.monotonic_ns()
                 result=jax.block_until_ready(executable(*args))
-                return result,dict(compile_ns=compile_ns,execute_ns=time.monotonic_ns()-start)
-            baseline,t0=timed(evaluate,pre.replace(ctrl=jp.asarray(initial_target)))
+                return result,dict(compile_ns=compile_ns,execute_ns=time.monotonic_ns()-start),executable
+            baseline,t0,full_executable=timed(evaluate,pre.replace(ctrl=jp.asarray(initial_target)))
             d0,_=baseline
             gate=one_step_viability(np,inputs['model'],req,np.asarray(d0.ctrl),
                 np.asarray(d0.qpos)[...,7:],np.asarray(d0.qvel)[...,6:],np.asarray(d0.qacc)[...,6:],
@@ -3540,8 +3540,12 @@ def bind_wp2_model(api, root, inputs, r3_raw, *, research_cap=3,adaptive=False,s
             targets=initial_target.copy()
             if failed:targets[ids]=gate['projection']['applied'][ids]
             ix=jp.asarray(ids,jp.int32)
-            merged,t1=timed(kernel,pre,baseline,ix,jp.asarray(targets[ids]))
-            comparison,t2=timed(evaluate,pre.replace(ctrl=jp.asarray(targets)))
+            merged,t1,_=timed(kernel,pre,baseline,ix,jp.asarray(targets[ids]))
+            # Same signature and original pre-state: reuse the compiled full-width
+            # comparator, rather than charging a redundant compiler invocation.
+            start=time.monotonic_ns()
+            comparison=jax.block_until_ready(full_executable(pre.replace(ctrl=jp.asarray(targets))))
+            t2=dict(compile_ns=0,execute_ns=time.monotonic_ns()-start)
             inactive=[i for i in range(WP5_SHARD) if i not in ids]
             def exact_rows(a,z,rows):
                 ap,at=jax.tree_util.tree_flatten(a);zp,zt=jax.tree_util.tree_flatten(z)

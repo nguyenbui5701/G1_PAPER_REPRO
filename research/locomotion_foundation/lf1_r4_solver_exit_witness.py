@@ -5364,7 +5364,9 @@ def read_wp4_cpu_admission(root,out,source,tree,argv,reports,*,wp5=False,r5_rese
                  sum(r['elapsed_ns'] for r in groups)<=actual['independent_reader_ns'],
                  'WP5 C2 measured reader group timing')
             need(type(actual['timings']) is list and len(actual['timings'])==3 and
-                 all(set(x)=={'compile_ns','execute_ns'} and all(type(n) is int and n>0 for n in x.values()) for x in actual['timings']) and
+                 all(set(x)=={'compile_ns','execute_ns'} and type(x['compile_ns']) is int and
+                     type(x['execute_ns']) is int and x['execute_ns']>0 for x in actual['timings']) and
+                 all(x['compile_ns']>0 for x in actual['timings'][:2]) and actual['timings'][2]['compile_ns']==0 and
                  all(type(actual[k]) is int and actual[k]>0 for k in ('durable_io_ns','independent_reader_ns')) and
                  sum(sum(x.values()) for x in actual['timings'])+actual['durable_io_ns']+actual['independent_reader_ns']
                      <=monitor['abstract']['last_elapsed']*10**9,'WP5 C2 actual monitored timing')
