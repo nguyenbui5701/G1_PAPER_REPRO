@@ -5569,7 +5569,7 @@ def wp5_native_context(*,reserved=False,r5_fresh=False):
 
 # Physical-only C2 admission is deliberately disjoint from WP5 scratch PPO.
 # The Owner executes the exact pinned launcher; no historical grant is used.
-WP5_C2_PHYSICAL_SCOPE='WP5_R6_C2_COMPILED_PHYSICAL_ONLY_ONCE_3'
+WP5_C2_PHYSICAL_SCOPE='WP5_R6_C2_DETERMINISTIC_CRB_PHYSICAL_ONLY_ONCE_4'
 
 
 def wp5_c2_physical_plan(root,cpu_archive,r3_archive,r15_archive,source):
@@ -5590,9 +5590,11 @@ def wp5_c2_physical_plan(root,cpu_archive,r3_archive,r15_archive,source):
          'WP5 C2 physical exact source')
     prior_native='4afd1a60f06c639ddb5dafa85ead466b077ac683'
     prior_geometry='b89a792ea4d8cb4622713e71e93c511d5a2b3938'
-    need(nq.git(root,'rev-parse','HEAD^').decode().strip()==prior_geometry and
-         nq.git(root,'rev-parse','HEAD^^').decode().strip()==prior_native and
-         nq.git(root,'rev-parse','HEAD^^^').decode().strip()==base,
+    prior_compiled='4b870f071bd6bcbbecc94aefaee333c617893fd9'
+    need(nq.git(root,'rev-parse','HEAD^').decode().strip()==prior_compiled and
+         nq.git(root,'rev-parse','HEAD^^').decode().strip()==prior_geometry and
+         nq.git(root,'rev-parse','HEAD^^^').decode().strip()==prior_native and
+         nq.git(root,'rev-parse','HEAD^^^^').decode().strip()==base,
          'WP5 C2 physical requires exact STOP and streaming CPU ancestors')
     prior_slot=Path('/data/nguyenbui/iarl/lf1_wp5_once_23c27839e677fc183a0351687e99fb4b976904d9d144d1bfcfc46beea3c94189')
     prior_stop=dict(bytes=4081,sha256='228fd8c956fb74e711af74d66aa8fcf6d92649a906e7082a747a5dbdbc4b5aa0')
@@ -5613,6 +5615,28 @@ def wp5_c2_physical_plan(root,cpu_archive,r3_archive,r15_archive,source):
     read_packet(geometry_slot/'shard_000'/'physical_packet_00.leaf',
         dict(bytes=17881653,sha256='df0bb9cd88c7e3c2b70cac463e7f060df074f12c1a2faf7c214bba05c714e6a5'),
         268435456,verify_only=True)
+    compiled_slot=Path('/data/nguyenbui/iarl/lf1_wp5_once_9fef8c6fee8906c9c4d9eddaa2ffeea8c3219277af6743e34b17936371751a51')
+    compiled_stop=dict(bytes=9893,sha256='25732fd14918cd81bbca9f7b4efb57d9a34c781fe5bbcc389668bb47c8e9034d')
+    old_compiled=nq.exact_json(read_packet(compiled_slot/'qualification.result.json',compiled_stop,16777216))
+    prior_repro=old_compiled['compiled_repro']
+    need(old_compiled['plan']['source']==prior_compiled and not old_compiled['full_control_pass']
+         and not old_compiled['retry_allowed'] and not prior_repro['exact'] and
+         prior_repro['completed_lane_forwards']==128 and prior_repro['solver_attempts']==748 and
+         prior_repro['positive_trials']==748 and prior_repro['diagnostic_integrations']==0 and
+         old_compiled['cold_accounting']['recorded_complete_counts']==dict(lane_forwards=0,
+             lane_integrations=0,positive_trials=0,solver_attempts=0),
+         'WP5 C2 exact consumed compiled STOP')
+    prior_packets={
+        'input_64.leaf':dict(bytes=5883652,sha256='8b055ca7855ef99926386431c287265cb43c72035568e7941b987cc78da3a8cf'),
+        'w64_r0.leaf':dict(bytes=9522680,sha256='a03ac3e5ca2195ebd1d082a7c122357891951c458a2a61f7976282b96c436761'),
+        'w64_r1.leaf':dict(bytes=9522680,sha256='8b7f67fc5eab62620b280a5a91084f5e52fe9487c26a760ead3eac568a556987')}
+    for name,pin in prior_packets.items():
+        read_packet(compiled_slot/'compiled_repro'/name,pin,32<<20,verify_only=True)
+    raw_binding=read_packet(compiled_slot/'binding.json',
+        dict(bytes=32214,sha256='0518619bde99a16696387ef7bd85d0032266ef20531f764b1fb4def8a8874a02'),16777216)
+    parents=nq.exact_json(raw_binding)['identity']['spatial_force_adapter']['topology']['body_parentid']
+    need(parents==[0,0,1,2,3,4,5,6,1,8,9,10,11,12,1,14,15,16,17,18,19,20,21,22,16,24,25,26,27,28,29],
+         'WP5 C2 exact CRB body topology')
     tree=nq.git(root,'rev-parse','HEAD^{tree}').decode().strip()
     for x in (cpu_archive,r3_archive,r15_archive):
         p=Path(x);need(p.is_absolute() and p==p.resolve() and p.is_file(),'WP5 C2 physical archive path')
@@ -5648,6 +5672,9 @@ def wp5_c2_physical_plan(root,cpu_archive,r3_archive,r15_archive,source):
          and host['search_rule']==WP5_R5_SEARCH_RULE,
          'WP5 C2 prior physical boundary')
     c=nq.validate_contract(nq.exact_json(nq.git(root,'show','HEAD:'+nq.CONTRACT)))
+    from .model_binding import spatial_force_source_witness
+    crb=spatial_force_source_witness(root,c,deterministic_crb=True)['deterministic_crb']
+    need(sha(raw_binding)==abstract['actual_model_binding_sha256'],'WP5 C2 historical binding identity')
     r3,evidence,extra=wp2_retained_r3(root,r3_archive)
     extra.update(wp3_retired_markers(root,full_control=True,canonical=True,wp4=True,wp5=True,r5_reset=True))
     seed=verify_lf1_seeds(root,c,extra=extra)
@@ -5661,8 +5688,10 @@ def wp5_c2_physical_plan(root,cpu_archive,r3_archive,r15_archive,source):
     plan=dict(schema=WP5_C2_PHYSICAL_SCOPE,source=source,tree=tree,prior_cpu=prior,
         prior_integrated_sha256=sha(iraw),prior_cpu_source=base,prior_native_stop=prior_stop,
         prior_stop_slot=str(prior_slot),prior_geometry_stop=geometry_stop,prior_geometry_slot=str(geometry_slot),
+        prior_compiled_stop=compiled_stop,prior_compiled_slot=str(compiled_slot),prior_compiled_packets=prior_packets,
+        crb_adapter=crb,crb_parents=parents,
         compiled_repro_widths=[64,16,8,4,2,1],
-        compiled_repro_lane_order=[23,2,28,18,33,43,0,1,3,4,5,6,7,8,9,10],
+        compiled_repro_lane_order=[16,17,18,19,20,21,22,59,23,2,28,33,43,0,1,3],
         compiled_repro_packet_cap=32<<20,max_repro_lane_forwards=190,
         max_repro_solver_attempts=2280,max_repro_positive_trials=13680,
         max_total_lane_forwards=forwards+190,max_total_solver_attempts=12*(forwards+190),
@@ -5793,7 +5822,19 @@ def wp5_c2_physical_worker(slot,digest):
                 for key,installer in [('collision_adapter',mb.install_plane_box_adapter),
                     ('solver_adapter',mb.install_cpu_style_solver_adapter),
                     ('spatial_force_adapter',mb.install_spatial_force_adapter)]:
-                    api[key],undo=installer(root,c,api);stack.callback(undo)
+                    if key=='spatial_force_adapter':
+                        receipt,undo=installer(root,c,api,deterministic_crb=True)
+                        stack.callback(undo)
+                        crb=receipt.pop('deterministic_crb')
+                        need(crb==plan['crb_adapter'] and receipt['topology']['body_parentid']==plan['crb_parents'],
+                             'WP5 C2 actual deterministic CRB binding')
+                        # Keep the frozen LF0 spatial receipt intact; bind the
+                        # new arithmetic intervention separately, never relabel R15.
+                        api[key]=receipt
+                        save('crb_binding.json',dict(projection=crb,parents=plan['crb_parents'],
+                            legacy_binding_sha256=plan['binding_sha256'],plan_sha256=digest))
+                    else:
+                        api[key],undo=installer(root,c,api);stack.callback(undo)
             finally:os.environ.pop('LF0_NATIVE_ROLE',None)
             jax,jp,np=api['jax'],api['jp'],api['np']
             need(jax.__version__=='0.4.35' and jax.default_backend()=='gpu' and not jax.config.x64_enabled,
@@ -6025,10 +6066,14 @@ def wp5_c2_physical_supervise(cpu_archive,r3_archive,r15_archive,source,approval
                 explicit_lower_compile_measured=bool(repro['complete']),
                 exact_cross_width_native_parity_verified=bool(repro['exact']),
                 all_inputs_qualified=False,cache_misses_after_repro=0)
-        need(repro['complete'] and repro['exact'] and
+        need(repro['complete'] and repro['exact'] and repro['ordered_crb_exact'] and
              repro['completed_lane_forwards']==plan['max_repro_lane_forwards'],
              'WP5 C2 compiled reproducibility STOP')
         from .native_qualification import exact_json
+        need(exact_json(t._stop_log_bytes(slot/'crb_binding.json'))==dict(projection=plan['crb_adapter'],
+             parents=plan['crb_parents'],legacy_binding_sha256=plan['binding_sha256'],plan_sha256=digest) and
+             sha(t._stop_log_bytes(slot/'binding.json'))==plan['binding_sha256'],
+             'WP5 C2 deterministic CRB cold binding')
         need(exact_json(t._stop_log_bytes(slot/'compiled_repro.review.json'))==repro,
              'WP5 C2 compiled live/cold review identity')
         need(child['status']=='CHILD_EXIT_ZERO' and child['worker_rc']==0 and child['cleanup_error'] is None,

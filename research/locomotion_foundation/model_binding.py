@@ -512,9 +512,9 @@ def ordered_body_add(jax,jp,base,indices,contributions):
     return jax.lax.fori_loop(0,indices.shape[0],step,base,unroll=1)
 
 
-def ordered_body_tree(jax,jp,forces,parents):
-    """Children precede parents in reverse compiled body order (checked at install)."""
-    if forces.ndim!=2 or forces.shape!=(parents.shape[0],6):
+def ordered_body_tree(jax,jp,forces,parents,*,components=6):
+    """Ordered reverse body reduction; 6D force or 10D composite inertia."""
+    if components not in (6,10) or parents.ndim!=1 or forces.ndim!=2 or forces.shape!=(parents.shape[0],components):
         raise ValueError('LF0 spatial tree schema')
     def step(i,acc):
         child=forces.shape[0]-i
@@ -539,6 +539,10 @@ def spatial_force_projection(source,name):
         effective=replace_once(original,
             'pyramid[0 : 2 * (condim - 1)].sum()',
             '_lf0_ordered_normal(jax, jp, pyramid, 2 * (condim - 1))')
+    elif name=='crb':
+        effective=replace_once(original,
+            "  def crb_fn(crb_child, crb_body):\n    if crb_child is not None:\n      crb_body += crb_child\n    return crb_body\n\n  crb_body = scan.body_tree(m, crb_fn, 'b', 'b', d.cinert, reverse=True)",
+            '  crb_body = _lf0_ordered_body_tree(jax, jp, d.cinert, jp.asarray(m.body_parentid), components=10)')
     elif name=='rne_postconstraint':
         effective=replace_once(original,'for dim in set(d.contact.dim):',
                                'for dim in sorted(set(d.contact.dim)):')
@@ -553,7 +557,7 @@ def spatial_force_projection(source,name):
     return original,effective
 
 
-def spatial_force_source_witness(root,contract):
+def spatial_force_source_witness(root,contract,*,deterministic_crb=False):
     """Host-only exact installed file and projection identity."""
     from .source_inventory import file_witness
     directory=(Path(root).parent/contract['extra_modules']['mujoco.mjx._src.smooth']['path']).resolve().parent
@@ -570,8 +574,16 @@ def spatial_force_source_witness(root,contract):
         orig,eff=spatial_force_projection(Path(sources[module]['path']).read_text(),name)
         projections[name]=dict(original_sha256=hashlib.sha256(orig.encode()).hexdigest(),
                                effective_sha256=hashlib.sha256(eff.encode()).hexdigest())
-    return dict(mode=SPATIAL_FORCE_MODE,process_local=True,sources=sources,projections=projections,
-                force_time='LF0_ENDPOINT_EFC_PRE_SOLVER_V1')
+    receipt=dict(mode=SPATIAL_FORCE_MODE,process_local=True,sources=sources,projections=projections,
+                 force_time='LF0_ENDPOINT_EFC_PRE_SOLVER_V1')
+    if deterministic_crb:
+        orig,eff=spatial_force_projection(Path(sources['smooth']['path']).read_text(),'crb')
+        receipt['deterministic_crb']=dict(mode='WP5_ORDERED_CRB_REVERSE_BODY_V1',components=10,
+            original_sha256=hashlib.sha256(orig.encode()).hexdigest(),
+            effective_sha256=hashlib.sha256(eff.encode()).hexdigest(),
+            smooth_sha256=sources['smooth']['sha256'],scan_sha256=sources['scan']['sha256'],
+            process_local=True)
+    return receipt
 
 
 def spatial_topology(np,cpu,device):
@@ -593,14 +605,14 @@ def spatial_topology(np,cpu,device):
     return out
 
 
-def install_spatial_force_adapter(root,contract,api):
-    """Only the authorized single-model worker; restore both callables."""
+def install_spatial_force_adapter(root,contract,api,*,deterministic_crb=False):
+    """Authorized single-model worker; restore all installed callables."""
     import os
     import inspect
     import importlib
     if os.environ.get('LF0_NATIVE_ROLE')!='worker':
         raise ValueError('LF0 spatial worker role')
-    receipt=spatial_force_source_witness(root,contract)
+    receipt=spatial_force_source_witness(root,contract,deterministic_crb=deterministic_crb)
     mods={k:importlib.import_module('mujoco.mjx._src.'+k) for k in SPATIAL_FORCE_PINS}
     for k,mod in mods.items():
         if Path(mod.__file__).resolve()!=Path(receipt['sources'][k]['path']):
@@ -619,7 +631,12 @@ def install_spatial_force_adapter(root,contract,api):
     helpers=dict(_lf0_ordered_normal=ordered_normal_sum,_lf0_ordered_body_add=ordered_body_add,
                  _lf0_ordered_body_tree=ordered_body_tree)
     changes=[]
-    for module,name in ((support,'_decode_pyramid'),(smooth,'rne_postconstraint')):
+    targets=[(support,'_decode_pyramid'),(smooth,'rne_postconstraint')]
+    if deterministic_crb:
+        if support.is_sparse(env.mjx_model) or env.mjx_model.ntendon!=0:
+            raise ValueError('WP5 deterministic CRB requires dense tendon-free G1')
+        targets.append((smooth,'crb'))
+    for module,name in targets:
         old=getattr(module,name)
         path=Path(module.__file__).resolve()
         orig,eff=spatial_force_projection(path.read_text(),name)
@@ -627,6 +644,8 @@ def install_spatial_force_adapter(root,contract,api):
                 or inspect.getsource(old).rstrip('\n')!=orig):
             raise ValueError('LF0 spatial callable drift '+name)
         ns=dict(module.__dict__,**helpers)
+        if name=='crb' and hashlib.sha256(eff.encode()).hexdigest()!=receipt['deterministic_crb']['effective_sha256']:
+            raise ValueError('WP5 deterministic CRB effective source drift')
         exec(compile(eff,'<lf0-r7-spatial-'+name+'>','exec'),ns)
         changes.append((module,name,old,ns[name]))
     for module,name,old,new in changes:setattr(module,name,new)

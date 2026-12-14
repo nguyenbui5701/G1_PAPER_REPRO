@@ -67,6 +67,62 @@ class R4CandidateTest(unittest.TestCase):
         got=jax.tree_util.tree_map(lambda *xs:j.concatenate(xs,axis=0),*parts)
         for k in expected:self.assertEqual(np.asarray(expected[k]).tobytes(),np.asarray(got[k]).tobytes())
 
+        # The actual STOP had cinert exact, CRB body 16 unequal: these
+        # three FP64 operands are from retained lane 16, component 0.
+        from .model_binding import ordered_body_tree,spatial_force_projection
+        from .lf1_r4_solver_exit_witness import wp5_c2_crb_reference
+        parents=[0,0,1,2,3,4,5,6,1,8,9,10,11,12,1,14,15,16,17,18,19,20,21,22,16,24,25,26,27,28,29]
+        cinert=np.zeros((64,31,10),np.float64)
+        cinert[:,16,0]=.8943575712914273
+        cinert[:,17,0]=.2630562239334712
+        cinert[:,24,0]=.24874065000642143
+        self.assertNotEqual((cinert[0,16,0]+cinert[0,17,0])+cinert[0,24,0],
+                            (cinert[0,16,0]+cinert[0,24,0])+cinert[0,17,0])
+        expected_crb=cinert.copy()
+        for child in range(30,0,-1):
+            expected_crb[:,parents[child],:]+=expected_crb[:,child,:]
+        expected_crb[:,0,:]=0.
+        with jax.experimental.enable_x64():
+            tree=jax.jit(jax.vmap(lambda x:ordered_body_tree(jax,j,x,j.asarray(parents,j.int32),
+                                                          components=10).at[0].set(0.)))
+            for width in (64,16,8,4,2,1):
+                x=j.asarray(cinert[:width]);exe=tree.lower(x).compile()
+                first,second=(np.asarray(exe(x)) for _ in range(2))
+                self.assertEqual(first.tobytes(),second.tobytes())
+                self.assertEqual(first.tobytes(),expected_crb[:width].tobytes())
+            # Original 6D spatial-force reduction remains the default.
+            raw=j.asarray(cinert[0,:,:6])
+            six=np.asarray(ordered_body_tree(jax,j,raw,j.asarray(parents,j.int32)))
+            ref=cinert[0,:,:6].copy()
+            for child in range(30,0,-1):ref[parents[child]]+=ref[child]
+            self.assertEqual(six.tobytes(),ref.tobytes())
+            with self.assertRaisesRegex(ValueError,'spatial tree schema'):
+                ordered_body_tree(jax,j,raw,j.asarray(parents,j.int32),components=10)
+        wrong=expected_crb.copy();wrong[16,16,0]=np.nextafter(wrong[16,16,0],np.inf)
+        checked=wp5_c2_crb_reference(np,cinert,wrong,parents,list(range(64)))
+        self.assertFalse(checked['exact'])
+        self.assertEqual(checked['mismatched_lanes'],[16])
+        self.assertEqual(checked['mismatched_bodies'],[16])
+        # Exact source-anchor regression; mass construction and world row
+        # handling are not part of the replacement.
+        original="""def crb(m, d):
+  def crb_fn(crb_child, crb_body):
+    if crb_child is not None:
+      crb_body += crb_child
+    return crb_body
+
+  crb_body = scan.body_tree(m, crb_fn, 'b', 'b', d.cinert, reverse=True)
+  crb_body = crb_body.at[0].set(0.0)
+  return d.replace(crb=crb_body)
+"""
+        old,projected=spatial_force_projection(original,'crb')
+        self.assertNotIn('scan.body_tree',projected)
+        self.assertIn('components=10',projected)
+        self.assertEqual(old[old.index('  crb_body = crb_body.at'):],
+                         projected[projected.index('  crb_body = crb_body.at'):])
+        with self.assertRaisesRegex(ValueError,'spatial source anchor'):
+            spatial_force_projection(original.replace('reverse=True','reverse=False'),'crb')
+
         # Persistent AOT executable: exact repeated input, reuse across
         # calls, no ABI recompile and no padding. Synthetic only.
         from .lf1_r4_solver_exit_witness import wp5_c2_compiled_compare,read_wp5_c2_compiled_repro
@@ -110,9 +166,10 @@ class R4CandidateTest(unittest.TestCase):
             digest='a'*64;cap=32<<20
             widths=[64,16,8,4,2,1];order=[23,2,28,18,33,43,0,1,3,4,5,6,7,8,9,10]
             plan=dict(compiled_repro_widths=widths,compiled_repro_lane_order=order,
-                compiled_repro_packet_cap=cap,prior_stop_slot=str(slot),
+                compiled_repro_packet_cap=cap,prior_stop_slot=str(slot),crb_parents=parents,
                 max_repro_lane_forwards=190,max_repro_solver_attempts=2280,max_repro_positive_trials=13680)
             prior=leaf_packet(jax,np,dict(state=state,proposal=dict(applied=state.ctrl)),cap)
+            CRBData=namedtuple('CRBData','qpos ctrl cinert crb')
             for width in widths:
                 ids=list(range(64)) if width==64 else sorted(order[:width])
                 part=jax.tree_util.tree_map(lambda x:x[j.asarray(ids,j.int32)],state)
@@ -121,7 +178,8 @@ class R4CandidateTest(unittest.TestCase):
                     stem='w%02d_r%d'%(width,rep)
                     begin=dict(plan_sha256=digest,width=width,repeat=rep,lane_ids=ids,input=inp)
                     write_packet(out/(stem+'.begin.json'),canon(begin),4096)
-                    result=dict(data=part,exit=dict(cost=j.zeros((width,),j.float32)),metadata={},
+                    output=CRBData(part.qpos,part.ctrl,cinert[ids],expected_crb[ids])
+                    result=dict(data=output,exit=dict(cost=j.zeros((width,),j.float32)),metadata={},
                         history=dict(attempts=j.ones((width,),j.int32),
                                      history=dict(count=j.ones((width,2),j.int32))))
                     receipt=write_packet(out/(stem+'.leaf'),leaf_packet(jax,np,result,cap),cap)
@@ -131,7 +189,8 @@ class R4CandidateTest(unittest.TestCase):
                         attempts=width,positive_trials=2*width)),4096)
             with patch('research.locomotion_foundation.lf1_p1_chain.read_wp5_packet',return_value=prior):
                 review=read_wp5_c2_compiled_repro(slot,plan,digest)
-                self.assertTrue(review['exact'])
+                self.assertTrue(review['exact']);self.assertTrue(review['ordered_crb_exact'])
+                self.assertEqual(sum(x['body_values'] for x in review['ordered_crb_checks']),58900)
                 self.assertEqual(review['completed_lane_forwards'],190)
                 end=out/'w01_r1.end.json';saved=end.read_bytes();end.unlink()
                 stopped=read_wp5_c2_compiled_repro(slot,plan,digest)

@@ -5800,6 +5800,25 @@ def wp5_c2_compiled_compare(np,reference,candidate,ids):
                 compared_lanes=len(ids),compared_leaves=len(reference))
 
 
+def wp5_c2_crb_reference(np,cinert,crb,parents,ids):
+    """Independent host FP64 replay, one child addition at a time."""
+    n=len(parents);width=len(ids)
+    need(n==31 and parents[0]==0 and all(type(p) is int and 0<=p<i
+         for i,p in enumerate(parents) if i) and
+         cinert.shape==crb.shape==(width,n,10) and cinert.dtype==crb.dtype==np.float64 and
+         np.isfinite(cinert).all() and np.isfinite(crb).all(),'WP5 C2 ordered CRB replay schema')
+    ref=cinert.copy()
+    # Separate NumPy implementation, no producer helper or MJX import.
+    for child in range(n-1,0,-1):
+        ref[:,parents[child],:]=ref[:,parents[child],:]+ref[:,child,:]
+    ref[:,0,:]=0.
+    unequal=ref.view(np.uint64)!=crb.view(np.uint64)
+    return dict(exact=not bool(np.any(unequal)),body_values=int(ref.size),
+        mismatched_lanes=[ids[int(i)] for i in np.flatnonzero(np.any(unequal,axis=(1,2)))],
+        mismatched_bodies=np.flatnonzero(np.any(unequal,axis=(0,2))).tolist(),
+        max_abs=float(np.max(np.abs(ref-crb))))
+
+
 def read_wp5_c2_compiled_repro(slot,plan,digest):
     """Cold exact reader of the physical-only compilation diagnostic.
     BEGIN without durable END remains unknown completion. Historical controls
@@ -5826,6 +5845,7 @@ def read_wp5_c2_compiled_repro(slot,plan,digest):
         need(raw==canon(v),'WP5 C2 compiled canonical receipt')
         return v
     rows=[];pending=[];total=attempts=trials=reserved=0
+    crb_parents=plan.get('crb_parents');crb_checks=[]
     base_input=base_result=None;full_header=None;repeat_ok=True;cross_ok=True
     closed_prefix=False
     # Inputs are compared against the exact immutable retained prestate
@@ -5869,6 +5889,9 @@ def read_wp5_c2_compiled_repro(slot,plan,digest):
             need(set(er)=={'begin','output','profile','attempts','positive_trials'} and er['begin']==br,
                  'WP5 C2 diagnostic END identity')
             h,a=decode_leaf_packet(np,read_packet(out/output,er['output'],cap))
+            if crb_parents is not None:
+                check=wp5_c2_crb_reference(np,a["['data'].cinert"],a["['data'].crb"],crb_parents,ids)
+                crb_checks.append(dict(width=width,repeat=rep,**check))
             p=er['profile']
             need(set(p)=={'width','cache_hit','lower_ns','compile_ns','execute_ns'} and
                  p['width']==width and p['cache_hit'] is (rep==1) and
@@ -5919,7 +5942,9 @@ def read_wp5_c2_compiled_repro(slot,plan,digest):
     need(total+reserved<=plan['max_repro_lane_forwards'] and
          attempts+12*reserved<=plan['max_repro_solver_attempts'] and
          trials+72*reserved<=plan['max_repro_positive_trials'],'WP5 C2 compiled diagnostic budget')
-    return dict(complete=complete,exact=complete and repeat_ok and cross_ok,
+    crb_ok=crb_parents is None or (complete and len(crb_checks)==12 and all(x['exact'] for x in crb_checks))
+    return dict(complete=complete,exact=complete and repeat_ok and cross_ok and crb_ok,
+        **(dict(ordered_crb_exact=crb_ok,ordered_crb_checks=crb_checks) if crb_parents is not None else {}),
         same_executable_exact=complete and repeat_ok,
         cross_width_exact=complete and repeat_ok and cross_ok,
         completed_lane_forwards=total,solver_attempts=attempts,positive_trials=trials,
