@@ -21,6 +21,9 @@ class R4CandidateTest(unittest.TestCase):
         self.assertFalse(any(plan[k] for k in ('lane_integrations','controls','policy_draws','backward_attempts',
                                               'optimizer_updates','committed_training_transitions','native_release')))
         self.assertEqual(plan['search_rule'],rule)
+        self.assertEqual(plan['alpha_precision_rule'],c.WP5_R5_PRECISION_RULE)
+        self.assertEqual((plan['held_alpha_bracket_abs'],plan['alpha_local_refinements'],
+                          plan['alpha_bisection_cap']),(1e-10,2,36))
         with self.assertRaisesRegex(ValueError,'CPU argv scope'):
             c.wp4_cpu_argv('.', '.', '.', None, '.', 'static',r5_reset=True)
         import json
@@ -873,6 +876,22 @@ class R4CandidateTest(unittest.TestCase):
             cb,cr=cancellation_trial(.25)
             with self.assertRaisesRegex(ValueError,'alpha oracle disagreement'):
                 read_wp2_search(cp,ca,-cv,cv,cb,cr,research_wide=True,search_rule=rule)
+            # FP64 cancellation makes 0.5 look stationary, so the old
+            # reject-only fallback would let this genuine wrong root pass.
+            linear=float(cv@(cm@ca-cf));curvature=float(cv@(cm@cv))
+            self.assertLessEqual(linear+(.5-1e-10)*curvature,0.)
+            self.assertGreaterEqual(linear+(.5+1e-10)*curvature,0.)
+            cb,cr=cancellation_trial(.5)
+            with self.assertRaisesRegex(ValueError,'alpha oracle disagreement'):
+                read_wp2_search(cp,ca,-cv,cv,cb,cr,research_wide=True,search_rule=rule)
+            # Execute the repaired producer on the same original operands.
+            cb,cr=r5_fn(*map(j.asarray,(cm,cj,cz,cf,cz,cz,ab,ab,ca,-cv,cv)))
+            cb=np.asarray(cb);cr={k:np.asarray(x) for k,x in cr.items()}
+            self.assertEqual((int(cr['status']),int(cr['count'])),(1,1))
+            # The exact unconstrained root is just below one, not bitwise one.
+            self.assertAlmostEqual(float(cr['points'][0,0]),1.,places=14)
+            self.assertTrue(read_wp2_search(cp,ca,-cv,cv,cb,cr,
+                research_wide=True,search_rule=rule)['decision_agreement'])
             with self.assertRaisesRegex(ValueError,'held search scope'):
                 wp2_search(jax,j,*map(j.asarray,ax),research_wide=True,adaptive=True,search_rule=rule)
             with self.assertRaisesRegex(ValueError,'held reader scope'):
