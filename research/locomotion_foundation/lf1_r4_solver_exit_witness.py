@@ -419,7 +419,7 @@ def read_one_step_viability(model,requested,applied,q,v,acceleration,packet,*,re
     return result
 
 
-def read_c2_held_capture(model,requested,initial,record):
+def read_c2_held_capture(model,requested,initial,record,*,operations=None):
     """Replay a complete CPU-held C2 coordinator fixture.
 
     This independent target/solve lineage gate does not replace the persisted
@@ -439,7 +439,12 @@ def read_c2_held_capture(model,requested,initial,record):
     batch=req.ndim==2
     need(req.dtype==np.float32 and req.shape[-1:]==(29,) and req.shape==qpos[...,7:].shape,
          'WP5 C2 held requested target')
-    forwards=0;targets=[]
+    forwards=0;targets=[];counts=[]
+    def account(obs):
+        if operations is not None:
+            h=obs['solver']['history']
+            counts.append(dict(attempts=int(np.sum(np.asarray(h['attempts']))),
+                               positive_trials=int(np.sum(np.asarray(h['history']['count'])))))
     for group,row in zip(record['c2_attempts'],record['prefix']):
         q,v=qpos[...,7:],qvel[...,6:];p=group['point']
         read_projection(np,model,req,q,v,q,q,p,archived_target=True)
@@ -458,7 +463,7 @@ def read_c2_held_capture(model,requested,initial,record):
                 expected=gate['projection']['applied']
                 if batch:expected=np.where(np.array([r['applied_in_conditional_interval'] for r in review['rows']])[:,None],u,expected)
                 need(not same(expected,u),'WP5 C2 held correction progress')
-            forwards+=1
+            forwards+=1;account(obs)
         raw=row['physics'];trace=raw['trace']
         need(same(raw['input_qpos'],qpos) and same(raw['input_qvel'],qvel) and
              same(trace['pre_qpos'],obs['qpos']) and same(trace['pre_qvel'],obs['qvel']) and
@@ -475,8 +480,15 @@ def read_c2_held_capture(model,requested,initial,record):
     end=record['endpoint']
     need(same(end['trace']['ctrl'],targets[-1]) and same(end['qpos'],qpos) and same(end['qvel'],qvel) and
          int(record['forwards'])==forwards+1,'WP5 C2 held endpoint identity/count')
+    account(end)
+    if operations is not None:
+        need(operations.get('scope')=='WP5_C2_HELD_M1' and operations['operation_sequence_complete'] is True and
+             operations['pending'] is None and operations['host_forwards']==forwards+1 and
+             operations['host_integrations']==10 and operations['lanes']==(len(req) if batch else 1) and
+             operations['forward_counts']==counts,'WP5 C2 held journal/attempt count binding')
     return dict(measurement_valid=True,conditional_steps=10,forward_calls=forwards+1,
                 correction_forwards=forwards-10,applied_targets=np.stack(targets),
+                held_operation_counts_verified=operations is not None,
                 native_journal_verified=False,independent_solver_replay_verified=False,
                 runtime_authorized=False,scientific_acceptance=False)
 
@@ -2330,7 +2342,7 @@ def read_wp2_prefix(out,plan_sha256,validate,*,limits=None,horizon=10,full_contr
 
 
 def read_wp2_operations(out,plan_sha256,control_index,*,horizon=10,full_control=False,wp4=False,
-                        wp5_lanes=None,wp5_reset=False):
+                        wp5_lanes=None,wp5_reset=False,c2_held=False):
     """Independent durable operation prefix reader; does not call the producer.
 
     Unknown completion of a pending BEGIN is intentionally not estimated.
@@ -2355,20 +2367,24 @@ def read_wp2_operations(out,plan_sha256,control_index,*,horizon=10,full_control=
          type(control_index) is int and 0<=control_index<cap,'WP2 operation reader scope')
     lanes=wp5_lanes if wp5 else (3 if not full_control and horizon==10 and control_index in (3,7) else 1)
     names={x.name for x in out.iterdir()};pending=None
+    need(type(c2_held) is bool and (not c2_held or
+         (wp5 and full_control and not wp5_reset and 'events.jsonl' in names)),
+         'WP5 held C2 journal reader scope')
+    sequence_cap=6*horizon+1 if c2_held else 2*horizon+1
     compact={}
     if wp5 and 'events.jsonl' in names:
         need(names=={'events.jsonl'},'WP5 mixed operation formats')
         with regular(out/'events.jsonl') as (f,st):
-            need(0<st.st_size<=2*(2*horizon+1)*4096,'WP5 journal byte cap')
+            need(0<st.st_size<=2*sequence_cap*4096,'WP5 journal byte cap')
             payload=f.read(st.st_size+1)
         rows=payload.split(b'\n')
-        need(len(payload)==st.st_size and rows.pop()==b'' and len(rows)<=2*(2*horizon+1)
+        need(len(payload)==st.st_size and rows.pop()==b'' and len(rows)<=2*sequence_cap
              and all(0<len(x)<4096 for x in rows),'WP5 partial or excess journal row')
         compact={'%02d.%s'%(i//2,('begin','end')[i%2]):x for i,x in enumerate(rows)}
         names=set(compact)
-    nf=ni=attempts=trials=0;forward_counts=[]
-    for seq in range(2*horizon+1):
-        kind='forward' if seq%2==0 else 'euler'
+    nf=ni=attempts=trials=step_attempts=0;forward_counts=[]
+    for seq in range(sequence_cap):
+        kind=None if c2_held else ('forward' if seq%2==0 else 'euler')
         for phase in ('BEGIN','END'):
             name='%02d.%s'%(seq,phase.lower())
             if name not in names:
@@ -2384,10 +2400,17 @@ def read_wp2_operations(out,plan_sha256,control_index,*,horizon=10,full_control=
             need(type(row) is dict and json.dumps(row,sort_keys=True,separators=(',',':'),allow_nan=False).encode()==raw,
                  'WP2 operation canonical event')
             detail=row.get('detail')
+            if c2_held:
+                if phase=='BEGIN':kind=row.get('kind')
+                allowed=(kind=='forward' and step_attempts<(5 if ni<horizon else 1)) or (
+                    kind=='euler' and ni<horizon and step_attempts>0)
+                need(allowed,'WP5 C2 independent operation order')
+                index=nf if kind=='forward' else ni
+            else:index=seq//2
             expected=dict(plan_sha256=plan_sha256,control_index=control_index,sequence=seq,
-                 phase=phase,kind=kind,index=seq//2,lanes=lanes,detail=detail)
+                 phase=phase,kind=kind,index=index,lanes=lanes,detail=detail)
             if wp4:expected['scope']='WP4_DYNAMIC_M1'
-            if wp5:expected['scope']='WP5_CANONICAL_RESET_M1' if wp5_reset else 'WP5_FRESH_BATCH_M1'
+            if wp5:expected['scope']='WP5_C2_HELD_M1' if c2_held else ('WP5_CANONICAL_RESET_M1' if wp5_reset else 'WP5_FRESH_BATCH_M1')
             need(row==expected and (not wp5 or raw==json.dumps(expected,sort_keys=True,separators=(',',':')).encode()),'WP2 operation event identity')
             if phase=='BEGIN' or kind=='euler':
                 need(detail=={},'WP2 operation empty detail')
@@ -2398,19 +2421,21 @@ def read_wp2_operations(out,plan_sha256,control_index,*,horizon=10,full_control=
                      0<=detail['positive_trials']<=6*detail['attempts'],'WP2 operation count range')
                 attempts+=detail['attempts'];trials+=detail['positive_trials'];forward_counts.append(detail)
             if phase=='END':
-                if kind=='forward':nf+=1
-                else:ni+=1
+                if kind=='forward':nf+=1;step_attempts+=1
+                else:ni+=1;step_attempts=0
             names.remove(name)
         else:continue
         break
     need(not names,'WP2 operation noncontiguous or extra events')
-    need(nf<=horizon+1 and ni<=horizon and attempts<=12*(horizon+1)*lanes and trials<=72*(horizon+1)*lanes,'WP2 operation budget')
+    forward_cap=5*horizon+1 if c2_held else horizon+1
+    need(nf<=forward_cap and ni<=horizon and attempts<=12*forward_cap*lanes and trials<=72*forward_cap*lanes,'WP2 operation budget')
+    complete=(pending is None and ni==horizon and step_attempts==1) if c2_held else (nf==horizon+1 and ni==horizon)
     result=dict(control_index=control_index,lanes=lanes,host_forwards=nf,host_integrations=ni,
         lane_forwards=lanes*nf,lane_integrations=lanes*ni,solver_attempts=attempts,positive_trials=trials,
-        forward_counts=forward_counts,pending=pending,actual_completion_known=pending is None,operation_sequence_complete=nf==horizon+1 and ni==horizon,
+        forward_counts=forward_counts,pending=pending,actual_completion_known=pending is None,operation_sequence_complete=complete,
         runtime_authorized=False,scientific_acceptance=False,retry_allowed=False)
     if wp4:result['scope']='WP4_DYNAMIC_M1'
-    if wp5:result['scope']='WP5_CANONICAL_RESET_M1' if wp5_reset else 'WP5_FRESH_BATCH_M1'
+    if wp5:result['scope']='WP5_C2_HELD_M1' if c2_held else ('WP5_CANONICAL_RESET_M1' if wp5_reset else 'WP5_FRESH_BATCH_M1')
     return result
 
 

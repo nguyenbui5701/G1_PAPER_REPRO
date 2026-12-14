@@ -811,7 +811,7 @@ class WP2OperationJournal:
     completion, never a retry opportunity. This object does not dispatch.
     """
     def __init__(self,out,plan_sha256,control_index,*,horizon=10,full_control=False,wp4=False,
-                 wp5_lanes=None,wp5_reset=False,compact=False):
+                 wp5_lanes=None,wp5_reset=False,compact=False,c2_held=False):
         from .lf1_p1_chain import directory
         from .lf1_p0 import digest
         self.out=directory(out)
@@ -831,6 +831,10 @@ class WP2OperationJournal:
         self.plan=plan_sha256;self.index=control_index
         need(type(compact) is bool and (not compact or wp5),'WP5 compact journal scope')
         self.compact=compact
+        need(type(c2_held) is bool and (not c2_held or (wp5 and full_control and not wp5_reset and compact)),
+             'WP5 held C2 journal scope')
+        self.c2_held=c2_held
+        self.nf=0;self.ni=0;self.step_attempts=0;self.pending_kind=None
         self.wp5=wp5;self.wp5_reset=wp5_reset;self.failed=False
         self.lanes=wp5_lanes if wp5 else (3 if not full_control and horizon==10 and control_index%4==3 else 1)
         self.next=0;self.pending=False;self.attempts=0;self.trials=0
@@ -838,10 +842,17 @@ class WP2OperationJournal:
         from .lf1_p1_chain import write_packet
         from .lf1_r4_diagnostic_binding import canon
         need(not self.failed,'WP5 journal write failed; no retry')
-        need(phase in ('BEGIN','END') and self.next<2*self.horizon+1 and index==self.next//2 and
-             kind==('forward' if self.next%2==0 else 'euler') and lanes==self.lanes,
-             'WP2 operation order')
         need((phase=='BEGIN') is (not self.pending),'WP2 operation phase')
+        if self.c2_held:
+            allowed=(kind=='forward' and index==self.nf and
+                self.step_attempts<(5 if self.ni<self.horizon else 1)) or (
+                kind=='euler' and index==self.ni and self.ni<self.horizon and self.step_attempts>0)
+            need(phase in ('BEGIN','END') and self.next<6*self.horizon+1 and lanes==self.lanes and
+                 allowed and (phase=='BEGIN' or self.pending_kind==kind),'WP5 C2 operation order')
+        else:
+            need(phase in ('BEGIN','END') and self.next<2*self.horizon+1 and index==self.next//2 and
+                 kind==('forward' if self.next%2==0 else 'euler') and lanes==self.lanes,
+                 'WP2 operation order')
         if phase=='BEGIN':
             need(detail=={},'WP2 operation begin payload')
         elif kind=='forward':
@@ -853,7 +864,7 @@ class WP2OperationJournal:
         row=dict(plan_sha256=self.plan,control_index=self.index,sequence=self.next,
                  phase=phase,kind=kind,index=index,lanes=lanes,detail=detail)
         if self.wp4:row['scope']='WP4_DYNAMIC_M1'
-        if self.wp5:row['scope']='WP5_CANONICAL_RESET_M1' if self.wp5_reset else 'WP5_FRESH_BATCH_M1'
+        if self.wp5:row['scope']='WP5_C2_HELD_M1' if self.c2_held else ('WP5_CANONICAL_RESET_M1' if self.wp5_reset else 'WP5_FRESH_BATCH_M1')
         try:
             if self.compact:
                 import os
@@ -877,11 +888,14 @@ class WP2OperationJournal:
         except BaseException:
             if self.wp5:self.failed=True
             raise
-        if phase=='BEGIN':self.pending=True
+        if phase=='BEGIN':
+            self.pending=True;self.pending_kind=kind
         else:
             if kind=='forward':
                 self.attempts+=detail['attempts'];self.trials+=detail['positive_trials']
-            self.next+=1;self.pending=False
+                self.nf+=1;self.step_attempts+=1
+            else:self.ni+=1;self.step_attempts=0
+            self.next+=1;self.pending=False;self.pending_kind=None
 
 
 def wp2_control_capture(jax,jp,forward,euler,full_m,sample,contact_sample,model,initial,target,*,research_carry,research_batch=False,interface_only=False,strict_physical=False,operation=None,horizon=10,viability_model=None,requested_target=None,full_control=False,terminal_views=False,reset_only=False,c2_held=False):
@@ -901,8 +915,9 @@ def wp2_control_capture(jax,jp,forward,euler,full_m,sample,contact_sample,model,
     if c2_held:
         import os
         need(not interface_only and not reset_only and full_control and strict_physical and
-             research_carry=='M1' and operation is None and getattr(model,'nq',None)!=36 and
-             'LF0_NATIVE_ROLE' not in os.environ and jax.default_backend()=='cpu',
+             research_carry=='M1' and (operation is None or
+                 (research_batch and isinstance(operation,WP2OperationJournal) and operation.c2_held))
+             and getattr(model,'nq',None)!=36 and 'LF0_NATIVE_ROLE' not in os.environ and jax.default_backend()=='cpu',
              'WP5 C2 actual runtime HELD')
     need(type(reset_only) is bool and (not reset_only or
          (horizon==0 and research_carry=='M1' and strict_physical and not full_control and
@@ -991,7 +1006,7 @@ def wp2_control_capture(jax,jp,forward,euler,full_m,sample,contact_sample,model,
          'WP2 operation witness scope')
     if operation is not None:
         wp5_scope=reset_only or (full_control and research_batch)
-        need(operation.wp5==wp5_scope and operation.wp5_reset==reset_only,
+        need(operation.wp5==wp5_scope and operation.wp5_reset==reset_only and operation.c2_held==c2_held,
              'WP5 operation witness mode')
         if wp5_scope:
             need(operation.horizon==horizon and operation.lanes==(initial.ctrl.shape[0] if research_batch else 1)

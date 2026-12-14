@@ -1739,7 +1739,8 @@ class R4CandidateTest(unittest.TestCase):
                     solver_niter=j.asarray(1,j.int32),prev_cost=j.asarray(1.,j.float64),
                     scaled_improvement=j.asarray(1.,j.float64),gradient_stop=j.asarray(True),
                     scaled_gradient=j.asarray(0.,j.float64),tolerance=j.asarray(1e-8,j.float32)),{},dict(
-                    termination=j.asarray(1,j.int32),status=j.asarray(1,j.int32))
+                    termination=j.asarray(1,j.int32),status=j.asarray(1,j.int32),
+                    attempts=j.asarray(1,j.int32),history=dict(count=j.ones(1,j.int32)))
             def ce(m,d):
                 counts[1]+=1
                 return be(m,d)
@@ -1785,10 +1786,26 @@ class R4CandidateTest(unittest.TestCase):
             # request and one lane requiring correction at the first step.
             requests=np.stack((np.zeros(29,np.float32),request))
             firsts=np.stack((np.zeros(29,np.float32),first))
-            views,bpacket=wp2_control_capture(jax,j,cf,ce,lambda m,d:d.qM,sample,lambda d:{},
-                cm,batch,j.asarray(firsts),research_carry='M1',research_batch=True,strict_physical=True,
-                viability_model=m,requested_target=requests,full_control=True,terminal_views=True,c2_held=True)
-            br=read_c2_held_capture(m,requests,batch,bpacket)
+            import tempfile
+            from pathlib import Path
+            from .lf1_r4_candidate import WP2OperationJournal
+            from .lf1_r4_solver_exit_witness import read_wp2_operations
+            with tempfile.TemporaryDirectory() as tmp:
+                path=Path(tmp);plan='a'*64
+                journal=WP2OperationJournal(path,plan,0,full_control=True,wp5_lanes=2,compact=True,c2_held=True)
+                views,bpacket=wp2_control_capture(jax,j,cf,ce,lambda m,d:d.qM,sample,lambda d:{},
+                    cm,batch,j.asarray(firsts),research_carry='M1',research_batch=True,strict_physical=True,
+                    viability_model=m,requested_target=requests,full_control=True,terminal_views=True,
+                    c2_held=True,operation=journal)
+                ops=read_wp2_operations(path,plan,0,full_control=True,wp5_lanes=2,c2_held=True)
+                br=read_c2_held_capture(m,requests,batch,bpacket,operations=ops)
+                self.assertTrue(br['held_operation_counts_verified'])
+                with self.assertRaisesRegex(ValueError,'journal/attempt count binding'):
+                    read_c2_held_capture(m,requests,batch,bpacket,operations=dict(ops,host_forwards=0))
+                with self.assertRaises(ValueError):
+                    read_wp2_operations(path,plan,0,full_control=True,wp5_lanes=2)
+                with self.assertRaisesRegex(ValueError,'C2 operation order'):
+                    journal('BEGIN','forward',ops['host_forwards'],2,{})
             self.assertEqual(br['applied_targets'].shape,(10,2,29))
             self.assertGreater(br['correction_forwards'],0)
             self.assertTrue(np.all(br['applied_targets'][:,0]==0.))
