@@ -304,14 +304,20 @@ def one_step_viability(np,model,requested,applied,q,v,acceleration,*,research_ca
     return result
 
 
-def wp5_c2_geometry_viability(np,model,gap_fn,qpos,qvel,acceleration,mass,applied,gate,*,constraint=None,pose_cache=None):
+def wp5_c2_geometry_viability(np,model,gap_fn,qpos,qvel,acceleration,mass,applied,gate,*,constraint=None,pose_cache=None,force_only_first=False):
     """Held same-solve geometry guard and local target proposal, not a reachability proof.
 
     The LF0 three-pair geometry oracle is evaluated at current, wide and
     rounded predicted joint poses. Common root motion cannot change self-gap.
     The 10 ms linear closing screen is a braking heuristic, NOT a certified
     future gap. Any proposed target must be re-solved and pass all gates.
+    force_only_first is a held counterfactual proposal mode: when the
+    evaluated geometry already passes, defer geometry optimization until
+    after a real same-state force-only re-solve. Never an acceptance waiver.
+    Historical callers retain the original coupled proposal by default.
     """
+    need(type(force_only_first) is bool and (not force_only_first or constraint is not None),
+         'WP5 held force-only proposal scope')
     n=len(qpos);dt=float(np.float32(model['timestep']))
     need(1<=n<=WP5_SHARD and qpos.shape==(n,36) and qpos.dtype==np.float32 and
          qvel.shape==(n,35) and qvel.dtype==np.float32 and
@@ -376,7 +382,13 @@ def wp5_c2_geometry_viability(np,model,gap_fn,qpos,qvel,acceleration,mass,applie
         lower=np.where(applied<lo,interior,lo)
         upper=np.where(applied>hi,interior,hi)
         replacement=interior.copy()
-        for i in np.flatnonzero(~(feasible&gate['lane_feasible'])):
+        # The original force-only path also computed a 29-coordinate
+        # geometric derivative and shrank unrelated joint intervals.
+        # In the held minimum-intervention proposal, only geometry-risk
+        # lanes need that extra work. The force-only proposal still needs
+        # a same-state forward and all original numerical/physical gates.
+        risk=~feasible if force_only_first else ~(feasible&gate['lane_feasible'])
+        for i in np.flatnonzero(risk):
             if np.any(g0[i]<clearance):
                 replacement[i]=clipped[i]
                 continue

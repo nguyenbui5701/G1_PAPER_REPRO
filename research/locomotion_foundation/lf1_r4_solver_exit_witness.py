@@ -516,8 +516,11 @@ def read_wp5_c2_interior_target(applied,gate,geometry,*,coupled=False):
     return result
 
 
-def read_wp5_c2_coupled_geometry(model,gap_fn,obs,gate):
-    """Reconstruct the held proposal from the archived same-solve operands."""
+def read_wp5_c2_coupled_geometry(model,gap_fn,obs,gate,*,force_only_first=False):
+    """Reconstruct the held proposal from the archived same-solve operands.
+    The optional force-only proposal does not change the geometry predicate.
+    """
+    need(type(force_only_first) is bool,'WP5 held force-only reference scope')
     dt=float(np.float32(model['timestep']))
     clearance=model['reset_geometry']['collision_pose']['clearance']
     trace=obs['trace']
@@ -543,7 +546,7 @@ def read_wp5_c2_coupled_geometry(model,gap_fn,obs,gate):
          np.isfinite(solver['efc_D']).all() and np.all(solver['efc_D']>=0),
          'WP5 C2 coupled reference contact tangent')
     for lane in range(len(u)):
-        if safe[lane] and gate['lane_feasible'][lane]:continue
+        if safe[lane] and (gate['lane_feasible'][lane] or force_only_first):continue
         if np.any(current[lane]<clearance):
             replacement[lane]=clipped[lane]
             continue

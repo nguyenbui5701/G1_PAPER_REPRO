@@ -135,6 +135,34 @@ class R4CandidateTest(unittest.TestCase):
         self.assertLessEqual(applied[0,2],np.array(0x3e7ffffe,np.uint32).view(np.float32))
         self.assertEqual(applied[0,3],0.)
         self.assertEqual(applied[1].tobytes(),u[1].tobytes())
+        # Held minimum intervention: a force-only lane has adequate
+        # current/next/forecast gaps. No geometric derivative on that
+        # lane; the proposal is NOT yet evaluated or accepted.
+        quiet=np.zeros_like(v)
+        force_obs=dict(obs,qvel=quiet)
+        counts=[]
+        def force_gap(p):
+            counts.append(len(p))
+            return two_gaps(p)
+        minimal=c.wp5_c2_geometry_viability(np,model,force_gap,q,quiet,acc,mass,u,g,
+            constraint=(jac,stiffness,active),force_only_first=True)
+        independent=read_wp5_c2_coupled_geometry(model,two_gaps,force_obs,g,force_only_first=True)
+        self.assertEqual({k:x.tobytes() for k,x in minimal.items()},
+                         {k:x.tobytes() for k,x in independent.items()})
+        self.assertEqual(counts,[2,2,2])
+        self.assertEqual(minimal['lane_feasible'].tolist(),[True,True])
+        self.assertFalse(g['lane_feasible'][0])
+        self.assertEqual(np.count_nonzero(minimal['replacement'][0]!=u[0]),1)
+        self.assertEqual(minimal['replacement'][1].tobytes(),u[1].tobytes())
+        self.assertLess(minimal['replacement'][0,2],hi[0,2])
+        # For geometry-risk lanes the full correction and unchanged gate
+        # remain in force; the held switch is not a blanket C2 bypass.
+        risky=c.wp5_c2_geometry_viability(np,model,two_gaps,q,v,acc,mass,u,g,
+            constraint=(jac,stiffness,active),force_only_first=True)
+        self.assertEqual({k:x.tobytes() for k,x in risky.items()},
+                         {k:x.tobytes() for k,x in measured.items()})
+        with self.assertRaisesRegex(ValueError,'force-only proposal scope'):
+            c.wp5_c2_geometry_viability(np,model,two_gaps,q,v,acc,mass,u,g,force_only_first=True)
         active[0,0]=False
         tampered=read_wp5_c2_coupled_geometry(model,two_gaps,obs,g)
         self.assertNotEqual(tampered['replacement'][0,0],applied[0,0])
