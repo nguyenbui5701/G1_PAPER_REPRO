@@ -1895,6 +1895,7 @@ def wp4_host_projection(native_raw, joystick_raw=None, *, research_batch=False):
             read_wp4_target(np,env.lf0_model_witness,act,req,q,v,proposal,limits,research_batch=True)
             dynamic=dict(start=dict(qpos=q.copy(),qvel=v.copy()),action=act.copy(),
                          requested=req.copy(),proposal=proposal)
+            if c2_held:dynamic['start']['qacc_warmstart']=np.asarray(state.data.qacc_warmstart).copy()
             # Persist the actual batch inputs before calling the provider.
             pre=dict(state=state.data,action=action,requested=requested,
                      proposal={k:x for k,x in proposal.items() if isinstance(x,np.ndarray)})
@@ -3504,6 +3505,31 @@ def bind_wp2_model(api, root, inputs, r3_raw, *, research_cap=3,adaptive=False,s
         # Compare actual M1 substep sample paths with the projected carry.
         # A terminal built solely from the reset placeholders cannot prove this.
         packet=physics['interfaces']['batch']
+        if c2_held:
+            # Conservative dense-wire ceiling, including the raw mass missing
+            # from endpoint observations, all 50 gates/IDs and STOP evidence.
+            # The actual packet writer still enforces the unchanged byte cap.
+            endpoint_schema=packet['abstract_capture_schema']['endpoint']
+            def size_field(path,shape,dtype):
+                return int(np.prod(shape))*np.dtype(dtype).itemsize+8*(len(path)+128)+512
+            rejected=sum(size_field(path,s[0],s[1]) for path,s in endpoint_schema.items())
+            raw_mass=next(s for path,s in endpoint_schema.items() if path=="['mass']")
+            rejected+=size_field('raw_mass',raw_mass[0],raw_mass[1])
+            # projection: four FP32, two FP64, four bool fields; gate adds
+            # one FP32 applied, ten FP64 envelopes, bool per lane + scalar.
+            shape=(WP5_SHARD,29)
+            projection_bytes=sum(size_field('projection',shape,d) for d in
+                (np.float32,)*4+(np.float64,)*2+(np.bool_,)*4)
+            gate_bytes=projection_bytes+sum(size_field('gate',shape,d) for d in
+                (np.float32,)+(np.float64,)*10)+size_field('lane_feasible',(WP5_SHARD,),np.bool_)+size_field('flag',(),np.bool_)
+            attempt_bytes=gate_bytes+size_field('input_warmstart',(WP5_SHARD,35),np.float64)+size_field('lane_ids',(WP5_SHARD,),np.int32)+size_field('source',(),np.int32)
+            # A late STOP may retain its last complete evaluated observation
+            # in addition to 40 rejected solves; include that extra frame.
+            bound=packet['conservative_packet_bound_bytes']+41*rejected+50*attempt_bytes+10*projection_bytes+4096
+            c2_report.update(dense_packet_bound_bytes=bound,baseline_packet_bound_bytes=packet['conservative_packet_bound_bytes'],
+                rejected_frame_bound_bytes=rejected,attempt_metadata_bound_bytes=attempt_bytes,
+                point_projection_bound_bytes=projection_bytes,packet_cap_bytes=wp5_contract()['packet_cap'],
+                packet_bound_within_cap=bound<=wp5_contract()['packet_cap'])
         rows=packet['abstract_capture_schema']['substep']
         start="['physics']['physical']"
         source={k[len(start):]:(tuple(v[0]),v[1]) for k,v in rows.items() if k.startswith(start)}
@@ -3618,8 +3644,14 @@ def bind_wp2_model(api, root, inputs, r3_raw, *, research_cap=3,adaptive=False,s
                     context=wp5_live_worker(capture=wp5_capture,plan_sha256=plan_sha256)
                     need(context[4].get('search_rule')==search_rule,'WP5 control sealed search rule')
                 need(not pending and not reset_pending and next_tick<32,'WP5 batch provider order')
-                need(type(dynamic) is dict and set(dynamic)=={'start','action','requested','proposal'},
+                need(type(dynamic) is dict and set(dynamic)=={'start','action','requested','proposal'} and
+                     type(dynamic['start']) is dict and set(dynamic['start'])==
+                     ({'qpos','qvel','qacc_warmstart'} if c2_held else {'qpos','qvel'}),
                      'WP5 batch provider dynamic input')
+                if c2_held:
+                    a,z=np.asarray(initial.qacc_warmstart),np.asarray(dynamic['start']['qacc_warmstart'])
+                    need(a.dtype==z.dtype==np.float64 and a.shape==z.shape and a.tobytes()==z.tobytes(),
+                         'WP5 C2 provider same-prestate warmstart identity')
                 read_wp4_target(np,inputs['model'],dynamic['action'],dynamic['requested'],
                     dynamic['start']['qpos'],dynamic['start']['qvel'],dynamic['proposal'],limits,research_batch=True)
                 for x,y in ((initial.qpos,dynamic['start']['qpos']),(initial.qvel,dynamic['start']['qvel']),

@@ -4923,8 +4923,10 @@ def wp5_r5_motion_stop_probe(jax,motion_inputs,limits,motion_metadata):
         ('pre_00.leaf',1910532,'d10e745fa75758974820cddee0ff5ff979948018022d9dd9a98387000352df2c'),
         ('physical_pre_00.leaf',1622181,'967ea5c7605322163f5ceef2ae4b6ce885a117b3188fb9fe2131baf47600281d'),
         ('physical_packet_00.leaf',2680328,'23b92f03f06d57581ed308d810ba6b8f679783c8dba79bfc2f1a60157464e917'))}
+    replay_start=time.monotonic_ns()
     replay=read_wp5_physical_edge(jax,folder,0,receipts,None,motion_inputs,limits,motion_metadata,
                                  journal_plan_sha256=plan,preaccept=True,search_rule=WP5_R5_SEARCH_RULE)
+    replay_ns=time.monotonic_ns()-replay_start
     r=replay['physical_review'];details=r['viability_lane_details']
     need(replay['preaccept_only'] is True and replay['journal_origin_verified'] is True and
          r['accepted_control'] is False and r['stage']==7 and r['independent_stop_cause_verified'] is True and
@@ -4976,7 +4978,7 @@ def wp5_r5_motion_stop_probe(jax,motion_inputs,limits,motion_metadata):
             forecast.append(row)
     return dict(receipts=receipts,lanes=64,viable_lanes=48,violated_lanes=16,
         violations=17,details=details,solver_attempts=374,positive_trials=374,
-        original_stop_reproduced=True,forecasts=forecast,
+        original_stop_reproduced=True,retained_serial_replay_ns=replay_ns,forecasts=forecast,
         forecast_available=bool(forecast),
         forecast_unavailable_reason=None if forecast else 'REFERENCE_TRANSMISSION_SCOPE',
         one_step_fixed_lanes=sum(row['1']['fixed'] for row in forecast),
@@ -5274,9 +5276,28 @@ def read_wp4_cpu_admission(root,out,source,tree,argv,reports,*,wp5=False,r5_rese
                  c2['actual_forward_calls']==c2['actual_integrations']==c2['actual_optimizer_updates']==0 and
                  c2['resource_qualified'] is c2['runtime_authorized'] is False,
                  'WP5 C2 independent actual lowering coverage')
+            plan_c2=p['c2_correction_contract']
+            need(all(type(c2[k]) is int and c2[k]>0 for k in ('dense_packet_bound_bytes','baseline_packet_bound_bytes',
+                     'rejected_frame_bound_bytes','attempt_metadata_bound_bytes','point_projection_bound_bytes','packet_cap_bytes')) and
+                 c2['baseline_packet_bound_bytes']==trace['physical_packet_bound'] and c2['packet_cap_bytes']==contract['packet_cap'] and
+                 c2['dense_packet_bound_bytes']==c2['baseline_packet_bound_bytes']+41*c2['rejected_frame_bound_bytes']+
+                    50*c2['attempt_metadata_bound_bytes']+10*c2['point_projection_bound_bytes']+4096 and
+                 c2['packet_bound_within_cap'] is (c2['dense_packet_bound_bytes']<=contract['packet_cap']),
+                 'WP5 C2 dense packet bound identity')
+            replay_ns=motion['retained_serial_replay_ns']
+            need(type(replay_ns) is int and 0<replay_ns<=motion['elapsed_seconds']*10**9,
+                 'WP5 C2 measured retained serial reference proxy')
+            # This is a cost sensitivity, not a certified rate for C2.
+            # Charge the complete historical serial replay for each 64
+            # correction lanes, twice for preaccept and cold replay.
+            per_lane=(replay_ns+63)//64
+            margin=max(0,contract['reference_budget_seconds']*10**9-projection['combined_reference_projection_ns'])
             r5_review['c2_selective_lowering']=c2
-            projection['c2_resource_qualified']=False
-            projection['c2_reference_scope']='HISTORICAL_R5_PROXY_NOT_MEASURED_C2'
+            projection.update(c2_resource_qualified=False,c2_reference_scope='RETAINED_STAGE7_SERIAL_REPLAY_PROXY_NOT_ACTUAL_C2',
+                c2_retained_serial_replay_ns=replay_ns,c2_reference_proxy_ns_per_lane=per_lane,
+                c2_proxy_max_extra_lane_forwards=min(plan_c2['max_extra_lane_forwards'],margin//(2*per_lane)),
+                c2_worst_case_extra_reference_proxy_ns=2*per_lane*plan_c2['max_extra_lane_forwards'],
+                c2_dense_wire_worst_case_bytes=c2['dense_packet_bound_bytes']*contract['control_batches']+plan_c2['journal_bytes'])
         need(trace['fresh_reset_sizes']==[1,32,64] and
              trace['data_schema_sha256']=='59c282488cf461ae8511466e24cc9e14725c742d23661c63c459cf3b3ef653a5'
              and trace['trace_fields']==22 and trace['data_leaves']==122 and trace['shard_lanes']==contract['shard_lanes']
