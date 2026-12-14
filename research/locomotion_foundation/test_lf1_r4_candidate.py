@@ -1724,6 +1724,40 @@ class R4CandidateTest(unittest.TestCase):
                 else:
                     self.assertEqual(views['raw'].qpos.shape,(2,36))
                     self.assertEqual(len(packet['prefix']),10)
+            # C2 held coordinator: a constant raw request, but independent
+            # per-substep projection. Negative acceleration pushes the
+            # first point target outside its next-step force hull.
+            from .lf1_r4_solver_exit_witness import read_c2_held_capture
+            request=np.zeros(29,np.float32);request[0]=.2
+            counts=[0,0]
+            def cf(m,d):
+                counts[0]+=1
+                acc=z(35).at[6].set(-100.)
+                return d.replace(qacc=acc,qacc_warmstart=acc),dict(
+                    solver_niter=j.asarray(1,j.int32),prev_cost=j.asarray(1.,j.float64),
+                    scaled_improvement=j.asarray(1.,j.float64),gradient_stop=j.asarray(True),
+                    scaled_gradient=j.asarray(0.,j.float64),tolerance=j.asarray(1e-8,j.float32)),{},dict(
+                    termination=j.asarray(1,j.int32),status=j.asarray(1,j.int32))
+            def ce(m,d):
+                counts[1]+=1
+                return be(m,d)
+            views,packet=wp2_control_capture(jax,j,cf,ce,lambda m,d:d.qM,sample,lambda d:{},
+                cm,init,j.asarray(request),research_carry='M1',strict_physical=True,
+                viability_model=m,requested_target=request,full_control=True,terminal_views=True,c2_held=True)
+            self.assertEqual((int(packet['stage']),int(packet['integrations'])),(0,10))
+            self.assertEqual(counts,[int(packet['forwards']),10])
+            report=read_c2_held_capture(m,request,init,packet)
+            self.assertGreater(report['correction_forwards'],0)
+            self.assertFalse(report['runtime_authorized'])
+            self.assertEqual(report['applied_targets'].shape,(10,29))
+            self.assertGreater(np.ptp(report['applied_targets'][:,0]),0.)
+            wrong=dict(packet,endpoint=dict(packet['endpoint'],trace=dict(packet['endpoint']['trace'],ctrl=j.asarray(request))))
+            with self.assertRaisesRegex(ValueError,'endpoint identity'):
+                read_c2_held_capture(m,request,init,wrong)
+            with self.assertRaisesRegex(ValueError,'C2 actual runtime HELD'):
+                wp2_control_capture(jax,j,cf,ce,lambda m,d:d.qM,sample,lambda d:{},
+                    NS(nq=36),init,j.asarray(request),research_carry='M1',strict_physical=True,
+                    viability_model=m,requested_target=request,full_control=True,c2_held=True)
             # Actual consumed M1 forward-5 quaternion bits, not a new dynamics solve.
             from .lf1_r4_solver_exit_witness import read_wp3_normalized_carry
             raw=np.zeros(36,np.float32)

@@ -419,6 +419,66 @@ def read_one_step_viability(model,requested,applied,q,v,acceleration,packet,*,re
     return result
 
 
+def read_c2_held_capture(model,requested,initial,record):
+    """Replay a complete CPU-held C2 coordinator fixture.
+
+    This independent target/solve lineage gate does not replace the persisted
+    native packet/journal reader. No authority follows from this report.
+    """
+    from .lf1_r4_candidate import read_projection
+    need(type(record) is dict and int(record['stage'])==0 and int(record['integrations'])==10 and
+         len(record['prefix'])==len(record['c2_attempts'])==10 and not record['failed'],
+         'WP5 C2 held complete capture')
+    def same(a,b):
+        a,b=np.asarray(a),np.asarray(b)
+        return a.shape==b.shape and a.dtype==b.dtype and a.tobytes()==b.tobytes()
+    def equal_tree(a,b):
+        if type(a) is dict:return type(b) is dict and set(a)==set(b) and all(equal_tree(a[k],b[k]) for k in a)
+        return same(a,b)
+    req=np.asarray(requested);qpos=np.asarray(initial.qpos);qvel=np.asarray(initial.qvel)
+    batch=req.ndim==2
+    need(req.dtype==np.float32 and req.shape[-1:]==(29,) and req.shape==qpos[...,7:].shape,
+         'WP5 C2 held requested target')
+    forwards=0;targets=[]
+    for group,row in zip(record['c2_attempts'],record['prefix']):
+        q,v=qpos[...,7:],qvel[...,6:];p=group['point']
+        read_projection(np,model,req,q,v,q,q,p,archived_target=True)
+        expected=p['applied'];attempts=group['attempts']
+        need(1<=len(attempts)<=5,'WP5 C2 held proposal cap')
+        for i,attempt in enumerate(attempts):
+            obs=attempt['observation'];t=obs['trace'];u=np.asarray(t['ctrl'])
+            need(same(u,expected) and same(obs['qpos'],qpos) and same(obs['qvel'],qvel),
+                 'WP5 C2 held evaluated input/target identity')
+            acc=np.asarray(t['qacc'])[...,6:];gate=attempt['gate']
+            need(gate is not None,'WP5 C2 held missing gate')
+            review=read_one_step_viability(model,req,u,q,v,acc,gate,research_carry='M1',research_batch=batch)
+            accepted=review['applied_in_conditional_interval'] is True
+            need(accepted==(i==len(attempts)-1),'WP5 C2 held first feasible solve')
+            if not accepted:
+                expected=gate['projection']['applied']
+                if batch:expected=np.where(np.array([r['applied_in_conditional_interval'] for r in review['rows']])[:,None],u,expected)
+                need(not same(expected,u),'WP5 C2 held correction progress')
+            forwards+=1
+        raw=row['physics'];trace=raw['trace']
+        need(same(raw['input_qpos'],qpos) and same(raw['input_qvel'],qvel) and
+             same(trace['pre_qpos'],obs['qpos']) and same(trace['pre_qvel'],obs['qvel']) and
+             same(trace['ctrl'],u) and same(trace['qacc'],t['qacc']) and
+             equal_tree(row['solver'],obs['solver']),
+             'WP5 C2 held accepted solve/physical identity')
+        post=dict(wide_q=np.asarray(raw['wide_post_qpos'])[...,7:],wide_v=np.asarray(raw['wide_post_qvel'])[...,6:],
+                  carry_q=np.asarray(trace['post_qpos'])[...,7:],carry_v=np.asarray(trace['post_qvel'])[...,6:])
+        checked=read_one_step_viability(model,req,u,q,v,acc,gate,research_carry='M1',post=post,research_batch=batch)
+        need(checked['conditional_step_accepted'] is True,'WP5 C2 held post enclosure')
+        qpos,qvel=np.asarray(trace['post_qpos']),np.asarray(trace['post_qvel'])
+        targets.append(u.copy())
+    end=record['endpoint']
+    need(same(end['trace']['ctrl'],targets[-1]) and same(end['qpos'],qpos) and same(end['qvel'],qvel) and
+         int(record['forwards'])==forwards+1,'WP5 C2 held endpoint identity/count')
+    return dict(measurement_valid=True,conditional_steps=10,forward_calls=forwards+1,
+                correction_forwards=forwards-10,applied_targets=np.stack(targets),
+                native_journal_verified=False,runtime_authorized=False,scientific_acceptance=False)
+
+
 def reference_target_step(model,mass,trace,witness,metadata,*,research_carry='M1',proposal_cap=5,requested_target=None,horizon=1):
     """Bounded offline fixed-state counterfactual; reuse independent solver.
 

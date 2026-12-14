@@ -884,7 +884,7 @@ class WP2OperationJournal:
             self.next+=1;self.pending=False
 
 
-def wp2_control_capture(jax,jp,forward,euler,full_m,sample,contact_sample,model,initial,target,*,research_carry,research_batch=False,interface_only=False,strict_physical=False,operation=None,horizon=10,viability_model=None,requested_target=None,full_control=False,terminal_views=False,reset_only=False):
+def wp2_control_capture(jax,jp,forward,euler,full_m,sample,contact_sample,model,initial,target,*,research_carry,research_batch=False,interface_only=False,strict_physical=False,operation=None,horizon=10,viability_model=None,requested_target=None,full_control=False,terminal_views=False,reset_only=False,c2_held=False):
     """Held host qualification; optional whole-batch gate, no worker or admission.
 
     R3 capture is immutable. Reuse its receipt and physical capture primitives,
@@ -895,6 +895,15 @@ def wp2_control_capture(jax,jp,forward,euler,full_m,sample,contact_sample,model,
     from .lf1_r4_solver_attribution import capture_pair
     import numpy as np
     from .lf1_r4_solver_witness import STEPS
+    # C2 is engineering-held until its variable-forward journal, persisted
+    # codec and full learner reader are qualified. Never dispatch actual G1.
+    need(type(c2_held) is bool,'WP5 C2 held mode')
+    if c2_held:
+        import os
+        need(not interface_only and not reset_only and full_control and strict_physical and
+             research_carry=='M1' and operation is None and getattr(model,'nq',None)!=36 and
+             'LF0_NATIVE_ROLE' not in os.environ and jax.default_backend()=='cpu',
+             'WP5 C2 actual runtime HELD')
     need(type(reset_only) is bool and (not reset_only or
          (horizon==0 and research_carry=='M1' and strict_physical and not full_control and
           type(research_batch) is bool)),'WP5 reset capture scope')
@@ -1163,6 +1172,7 @@ def wp2_control_capture(jax,jp,forward,euler,full_m,sample,contact_sample,model,
         return st==structure and schema(xs)==template and all(bool(jax.device_get(jp.all(jp.isfinite(x)))) for x in xs)
     need(valid_tree(initial) and bool(jp.all(jp.isfinite(target))),'WP2 initial carry values')
     prefix=[];forwards=integrations=0
+    c2_attempts=[]
     lanes=shape[0] if research_batch else 1
     if operation is not None:
         need(operation.horizon==horizon and operation.lanes==lanes and
@@ -1185,10 +1195,12 @@ def wp2_control_capture(jax,jp,forward,euler,full_m,sample,contact_sample,model,
             result[key]=a.view(np.dtype('u'+str(a.dtype.itemsize))) if a.dtype.kind=='f' else a.copy()
         return result
     def receipt(stage,failed=None,endpoint=None):
-        return dict(mode=jp.asarray(1 if research_carry=='M1' else 2,jp.int32),
+        result=dict(mode=jp.asarray(1 if research_carry=='M1' else 2,jp.int32),
             stage=jp.asarray(stage,jp.int32),forwards=jp.asarray(forwards,jp.int32),
             integrations=jp.asarray(integrations,jp.int32),prefix=tuple(prefix),
             failed={} if failed is None else failed,endpoint={} if endpoint is None else endpoint)
+        if c2_held:result['c2_attempts']=tuple(c2_attempts)
+        return result
     def solve(data):
         nonlocal forwards
         if operation is not None:operation('BEGIN','forward',forwards,lanes,{})
@@ -1230,26 +1242,53 @@ def wp2_control_capture(jax,jp,forward,euler,full_m,sample,contact_sample,model,
         return solved,packet,ok
     pre=initial
     for _ in range(horizon):
-        solved,packet,ok=solve(pre.replace(ctrl=target))
-        if not ok:return carry_result(initial),receipt(1,failure(packet,solved))
-        if strict_physical:
-            physical,safe=physical_screen(solved)
-            if not bool(safe):return carry_result(initial),receipt(4,failure(packet,solved,physical))
-        if viability:
-            # Use acceleration from this exact evaluated target; never
-            # substitute the projection proposal after a solve.
-            from .lf1_r4_solver_exit_witness import read_one_step_viability
-            q,v,acc,u=(np.asarray(jax.device_get(x)) for x in
-                (solved.qpos[...,7:],solved.qvel[...,6:],solved.qacc[...,6:],solved.ctrl))
-            try:
-                gate=one_step_viability(np,viability_model,requested_target,u,q,v,acc,
-                                        research_carry=research_carry,research_batch=research_batch)
-                check=read_one_step_viability(viability_model,requested_target,u,q,v,acc,gate,
-                                              research_carry=research_carry,research_batch=research_batch)
-                viable=check['applied_in_conditional_interval'] is True
-            except (ValueError,FloatingPointError,OverflowError):
-                viable=False
-            if not viable:return carry_result(initial),receipt(7,failure(packet,solved))
+        if c2_held:
+            # One raw policy request per control. Recompute a point proposal
+            # at each actual pre-state, then use only same-state re-solves
+            # to correct an inadmissible target. Never integrate a rejected
+            # solve, never reuse its warmstart, never draw a new action.
+            cq,cv=(np.asarray(jax.device_get(x)) for x in (pre.qpos[...,7:],pre.qvel[...,6:]))
+            point=project_c1(np,viability_model,requested_target,cq,cv,cq,cq,archived_target=True)
+            target=jp.asarray(point['applied'])
+            attempts=[]
+            c2_attempts.append(dict(point=point,attempts=attempts))
+        for proposal_index in range(5 if c2_held else 1):
+            solved,packet,ok=solve(pre.replace(ctrl=target))
+            if c2_held:
+                attempt=dict(observation=endpoint_observation(solved,packet),gate=None)
+                attempts.append(attempt)
+            if not ok:return carry_result(initial),receipt(1,failure(packet,solved))
+            if strict_physical:
+                physical,safe=physical_screen(solved)
+                if not bool(safe):return carry_result(initial),receipt(4,failure(packet,solved,physical))
+            if viability:
+                # Use acceleration from this exact evaluated target; never
+                # substitute the projection proposal after a solve.
+                from .lf1_r4_solver_exit_witness import read_one_step_viability
+                q,v,acc,u=(np.asarray(jax.device_get(x)) for x in
+                    (solved.qpos[...,7:],solved.qvel[...,6:],solved.qacc[...,6:],solved.ctrl))
+                gate=None
+                try:
+                    gate=one_step_viability(np,viability_model,requested_target,u,q,v,acc,
+                                            research_carry=research_carry,research_batch=research_batch)
+                    check=read_one_step_viability(viability_model,requested_target,u,q,v,acc,gate,
+                                                  research_carry=research_carry,research_batch=research_batch)
+                    viable=check['applied_in_conditional_interval'] is True
+                except (ValueError,FloatingPointError,OverflowError):
+                    viable=False
+                    gate=None
+                if c2_held:attempt['gate']=gate
+                if not viable:
+                    # A bounded correction is a NEW forward on the same
+                    # unmodified pre-state. Passing lanes keep their target.
+                    if c2_held and gate is not None and proposal_index<4:
+                        replacement=gate['projection']['applied']
+                        if research_batch:replacement=np.where(gate['lane_feasible'][:,None],u,replacement)
+                        if replacement.tobytes()!=u.tobytes():
+                            target=jp.asarray(replacement)
+                            continue
+                    return carry_result(initial),receipt(7,failure(packet,solved))
+            break
         # The only allowed carry rounding is qpos/qvel, once after wide Euler.
         wide=solved.replace(qpos=solved.qpos.astype(jp.float64),qvel=solved.qvel.astype(jp.float64))
         if operation is not None:operation('BEGIN','euler',integrations,lanes,{})
@@ -1290,6 +1329,7 @@ def wp2_control_capture(jax,jp,forward,euler,full_m,sample,contact_sample,model,
                 checked=False
             if not checked:return carry_result(initial),receipt(8,failure(packet,wide_post,viability=measured))
         prefix.append(capture_observation(pre,solved,post,packet,wide_qpos,wide_qvel));pre=post
+    # Endpoint always retains the last integrated target. No new projection.
     endpoint,packet,ok=solve(pre)
     if not ok:return carry_result(initial),receipt(3,failure(packet,endpoint))
     if strict_physical:
