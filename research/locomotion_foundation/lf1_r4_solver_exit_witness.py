@@ -240,7 +240,7 @@ def reference_eval(p,acc,*,returned=None):
     return result
 
 
-def read_one_step_viability(model,requested,applied,q,v,acceleration,packet,*,research_carry,post=None,research_batch=False):
+def read_one_step_viability(model,requested,applied,q,v,acceleration,packet,*,research_carry,post=None,research_batch=False,detail=False):
     """Independent Euler enclosure and projection replay, including raw lane batches.
     Optional post is measured wide/rounded joint q,v, not a new solve.
     Never treats a proposed replacement as the already evaluated target.
@@ -250,6 +250,8 @@ def read_one_step_viability(model,requested,applied,q,v,acceleration,packet,*,re
     need(research_carry in ('M1','M2'),'WP3 reader carry')
     dtype=np.float32 if research_carry=='M1' else np.float64
     need(type(research_batch) is bool,'WP5 independent viability scope')
+    need(type(detail) is bool and (not detail or (packet is None and post is None and not research_batch)),
+         'WP5 raw viability detail scope')
     if research_batch:
         need(isinstance(q,np.ndarray) and q.ndim==2 and q.shape[1]==29 and
              1<=len(q)<=WP5_SHARD,'WP5 independent batch shape')
@@ -373,10 +375,21 @@ def read_one_step_viability(model,requested,applied,q,v,acceleration,packet,*,re
     if supplied:need(np.array_equal(delta,p['force_rounding_bound']),'WP3 independent force guard')
     inside=(jlo<=x)&(x<=y)&(y<=jhi)&(slo<=applied)&(applied<=shi)
     forces=np.empty(shape,np.bool_)
+    violations=[]
     for i,values in enumerate(zip(applied.flat,delta.flat,np.broadcast_to(gain,shape).flat,
                                   np.broadcast_to(low,shape).flat,np.broadcast_to(high,shape).flat,x.flat,y.flat)):
         d,U,G,K,L,R,A,B=scaled(*values)
-        forces.flat[i]=(L+G)*d<=K*(U-B) and K*(U-A)<=(R-G)*d
+        lower_ok=(L+G)*d<=K*(U-B)
+        upper_ok=K*(U-A)<=(R-G)*d
+        forces.flat[i]=lower_ok and upper_ok
+        if detail and not (inside.flat[i] and forces.flat[i]):
+            violations.append(dict(joint_index=i,position_hull_ok=bool(jlo[i]<=x[i]<=y[i]<=jhi[i]),
+                static_target_ok=bool(slo[i]<=applied[i]<=shi[i]),
+                lower_force_ok=bool(lower_ok),upper_force_ok=bool(upper_ok),
+                reach_lo=float(x[i]),reach_hi=float(y[i]),applied=float(applied[i]),
+                force_lower=float(low[i]),force_upper=float(high[i]),
+                lower_margin=float(gain[i]*(float(applied[i])-y[i])-delta[i]-low[i]),
+                upper_margin=float(high[i]-gain[i]*(float(applied[i])-x[i])-delta[i])))
     accepted=np.atleast_1d(np.all(inside&forces,axis=-1))&feasible
     if supplied:need(packet['applied_in_conditional_interval'] is bool(accepted[0]),'WP3 reader feasibility disposition')
     observed=None
@@ -399,13 +412,14 @@ def read_one_step_viability(model,requested,applied,q,v,acceleration,packet,*,re
                     actual_dynamics_verified=False,reachability_certified=False,
                     physical_safety_qualified=False,scientific_acceptance=False,runtime_authorized=False)
     result=report(bool(accepted.all()),None if observed is None else bool(observed.all()))
+    if detail:result['violations']=violations
     if research_batch:
         result['rows']=[report(bool(ok),None if observed is None else bool(observed[i]))
                         for i,ok in enumerate(accepted)]
     return result
 
 
-def reference_target_step(model,mass,trace,witness,metadata,*,research_carry='M1',proposal_cap=5,requested_target=None):
+def reference_target_step(model,mass,trace,witness,metadata,*,research_carry='M1',proposal_cap=5,requested_target=None,horizon=1):
     """Bounded offline fixed-state counterfactual; reuse independent solver.
 
     Freeze mass, geometry, velocity, constraint parameters and non-actuator
@@ -415,8 +429,11 @@ def reference_target_step(model,mass,trace,witness,metadata,*,research_carry='M1
     Re-solve for each changed target, never reuse old acceleration as proof.
     Not a device forward, rollout, runtime controller or authorization.
     """
-    from .lf1_r4_candidate import model_arrays,project_c1,one_step_viability
+    from .lf1_r4_candidate import model_arrays,project_c1,one_step_viability,read_projection
     need(type(proposal_cap) is int and 1<=proposal_cap<=5 and research_carry in ('M1','M2'),'WP3 reference cap')
+    need(type(horizon) is int and horizon in (1,10) and (horizon==1 or research_carry=='M1'),
+         'WP5 frozen forecast horizon')
+    forecast_stop=None
     _,g,_,c,_,_,_=model_arrays(np,model,device_bounds=True)
     need(model.get('actuator_gravity_compensation') is False and
          all(not r['actuator_force_limited'] for r in model['rows']),'WP3 reference transmission scope')
@@ -464,14 +481,49 @@ def reference_target_step(model,mass,trace,witness,metadata,*,research_carry='M1
         read=read_one_step_viability(model,requested,target,q,v,a[6:],gate,research_carry=research_carry)
         proposed=gate['projection']['applied']
         fixed=bool(target.tobytes()==proposed.tobytes() and read['applied_in_conditional_interval'])
-        history.append(dict(target=target.copy(),acceleration=a.copy(),scaled_gradient=grad,
-            reference_steps=solved['accepted_steps'],gate=gate,fixed_point=fixed))
+        row=dict(target=target.copy(),acceleration=a.copy(),scaled_gradient=grad,
+            reference_steps=solved['accepted_steps'],gate=gate,fixed_point=fixed)
+        if horizon==10:
+            # Hypothetical constant acceleration forecast ONLY. Re-solve at
+            # the frozen initial state when target changes; no future contact
+            # dynamics or acceleration bound is inferred. Use exact device
+            # timestep and the existing same-step enclosure for wide/carry.
+            qk,vk=q.copy(),v.copy()
+            lo=q.astype(np.float64);hi=lo.copy();checks=[]
+            dt=float(np.float32(.002));fixed=False
+            try:
+                for _ in range(horizon):
+                    step=one_step_viability(np,model,requested,target,qk,vk,a[6:],research_carry='M1')
+                    vw=vk.astype(np.float64)+dt*a[6:];qw=qk.astype(np.float64)+dt*vw
+                    post=dict(wide_q=qw,wide_v=vw,carry_q=qw.astype(np.float32),carry_v=vw.astype(np.float32))
+                    r=read_one_step_viability(model,requested,target,qk,vk,a[6:],step,research_carry='M1',post=post)
+                    need(r['post_inside_enclosure'] is True,'WP5 forecast Euler enclosure')
+                    checks.append(r['conditional_step_accepted'])
+                    lo=np.minimum(lo,step['reach_lo']);hi=np.maximum(hi,step['reach_hi'])
+                    qk,vk=post['carry_q'],post['carry_v']
+                motion=project_c1(np,model,requested,q,v,lo,hi,archived_target=True)
+                read_projection(np,model,requested,q,v,lo,hi,motion,archived_target=True)
+                proposed=motion['applied']
+                fixed=bool(target.tobytes()==proposed.tobytes() and all(checks))
+                row.update(forecast_hull_lo=lo,forecast_hull_hi=hi,forecast_projection=motion,
+                           forecast_step_accepted=tuple(checks),fixed_point=fixed)
+            except ValueError as exc:
+                if str(exc) not in ('R4 conditional joint hull outside','R4 empty interval','R4 FP32 interval'):raise
+                forecast_stop=str(exc)
+                row.update(forecast_step_accepted=tuple(checks),forecast_stop=forecast_stop,fixed_point=False)
+            history.append(row)
+            if forecast_stop is not None:break
+        else:history.append(row)
         if fixed:break
         target=proposed
-    return dict(history=tuple(history),fixed_point_found=fixed,
+    result=dict(history=tuple(history),fixed_point_found=fixed,
         candidate_target=history[-1]['target'] if fixed else None,
         counterfactual_fixed_state_only=True,actual_candidate_forward_calls=0,actual_integrations=0,
         runtime_authorized=False,scientific_acceptance=False)
+    if horizon==10:
+        result.update(forecast_horizon=10,forecast_rule='FROZEN_INITIAL_ACCELERATION_FORECAST_V1',
+                      forecast_stop=forecast_stop,reachability_certified=False)
+    return result
 
 
 def reference_objective_delta(p, start, trial,*,batch=False):
@@ -1947,6 +1999,23 @@ def reconcile_wp2_packet(raw,operations,inputs,limits,metadata,control_index,*,h
                 from concurrent.futures import wait
                 wait(jobs)
                 for job in jobs:reports.extend(job.result())
+        elif stage==7 and search_rule is not None:
+            # Reuse scalar independent STOP arithmetic on every lane, not
+            # just the first. Shared batch STOP remains noncommittable even
+            # for lanes whose individual candidate was viable.
+            def select(x,i):
+                if type(x) is dict:return {k:select(v,i) for k,v in x.items()}
+                if type(x) is tuple:return tuple(select(v,i) for v in x)
+                need(isinstance(x,np.ndarray) and x.shape[:1]==(len(lanes),),'WP5 STOP lane axis')
+                return np.asarray(x[i])
+            for i,lane in enumerate(lanes):
+                lane_record=dict(record,prefix=select(record['prefix'],i),
+                    failed=select(record['failed'],i))
+                reports.append(read_wp2_control(lane_record,None,lane,control_index,
+                    select(start,i),inputs['model'],limits,metadata,research_carry='M1',
+                    research_cap=12,horizon=horizon,candidate_target=candidate_target[i],
+                    full_control=True,dynamic_requested=wp4_dynamic['requested'][i],
+                    wp5_batch_lane=True,search_rule=search_rule))
     for i,lane in enumerate(() if wp5_batch else lanes if int(record['stage'])==0 else lanes[:1]):
         if dynamic:
             reports.append(read_wp2_control(record,None,lane,control_index,start,inputs['model'],limits,metadata,
@@ -1996,7 +2065,21 @@ def reconcile_wp2_packet(raw,operations,inputs,limits,metadata,control_index,*,h
                     stage=int(record['stage']),reports=reports,scientific_acceptance=False,
                     runtime_authorized=False)
         if dynamic:result.update(dynamic_scope)
-        if wp5_batch:result.update(whole_batch_stop_retained=True,independent_stop_cause_verified=False)
+        if wp5_batch:
+            result.update(whole_batch_stop_retained=True,independent_stop_cause_verified=False)
+            if int(record['stage'])==7 and search_rule is not None:
+                checked=[r.get('failed_viability_detail') for r in reports]
+                complete=len(checked)==len(lanes) and all(type(x) is list for x in checked)
+                if complete:
+                    complete=all(r.get('failed_target_identity') is True and
+                        r.get('prefix_raw_carry_lineage_verified') is True and
+                        r.get('independent_physical_stop_replayed') is bool(x)
+                        for r,x in zip(reports,checked))
+                result.update(viability_lane_details=checked,
+                    independent_stop_cause_verified=bool(complete and any(checked)),
+                    viable_lanes=sum(x==[] for x in checked),
+                    violated_lanes=sum(bool(x) for x in checked),
+                    unknown_lanes=sum(x is None for x in checked))
         return result
     need(operations['operation_sequence_complete'] is True,'WP2 complete operation sequence')
     solves=[s for report in reports for s in report['solver_reports']]
@@ -3869,7 +3952,7 @@ def read_wp2_control(record,row,lane,tick,expected_start,model,limits,metadata,*
                 need(invalid_contact or any(not np.isfinite(x).all() or np.any(x!=0) for x in values),
                      'WP2 physical STOP without reported violation')
             else:invalid_contact=False
-            replayed=None
+            replayed=None;viability_detail=None
             if stage in (4,5,6) and model is not None:
                 need(limits is not None and len(model['rows'])==29,'WP2 physical STOP reference')
                 if stage==5:
@@ -3930,8 +4013,11 @@ def read_wp2_control(record,row,lane,tick,expected_start,model,limits,metadata,*
                     else:
                         need(post['wide_q'].tobytes()==data_raw["['data'].qpos"][7:].tobytes() and
                              post['wide_v'].tobytes()==data_raw["['data'].qvel"][6:].tobytes(),'WP3 failed wide post identity')
-                    check=read_one_step_viability(model,requested,u,q,v,acc,None,research_carry=research_carry,post=post)
+                    detailed=stage==7 and wp5_batch_lane and search_rule is not None
+                    check=read_one_step_viability(model,requested,u,q,v,acc,None,research_carry=research_carry,post=post,
+                                                  detail=detailed)
                     replayed=not check['applied_in_conditional_interval'] if stage==7 else not check['conditional_step_accepted']
+                    if detailed:viability_detail=check['violations']
                 except (ValueError,FloatingPointError,OverflowError):
                     # A reader failure is not a reproduced physical violation.
                     replayed=None
@@ -3941,6 +4027,8 @@ def read_wp2_control(record,row,lane,tick,expected_start,model,limits,metadata,*
                 stage=stage,completed_forwards=nf,completed_integrations=ni,
                 failure_leaf_count=len(paths),failure_nonfinite_count=nonfinite,
                 scientific_acceptance=False,runtime_authorized=False)
+            if wp5_batch_lane and stage==7 and search_rule is not None:
+                result['failed_viability_detail']=viability_detail
             if viability:
                 # Preserve separate numerical evidence even on a physical STOP.
                 # Reader failure is explicit and never counted as convergence.

@@ -366,6 +366,13 @@ class R4CandidateTest(unittest.TestCase):
         br=read_one_step_viability(m,req,point,qs,vs,acc,bg,research_carry='M1',research_batch=True)
         self.assertEqual(bg['lane_feasible'].tolist(),[True,False])
         self.assertFalse(br['applied_in_conditional_interval'])
+        raw_detail=read_one_step_viability(m,req[1],point[1],qs[1],vs[1],acc[1],None,
+            research_carry='M1',detail=True)
+        self.assertEqual([x['joint_index'] for x in raw_detail['violations']],[0])
+        self.assertFalse(raw_detail['violations'][0]['upper_force_ok'])
+        self.assertTrue(raw_detail['violations'][0]['position_hull_ok'])
+        self.assertEqual(read_one_step_viability(m,req[0],point[0],qs[0],vs[0],acc[0],None,
+            research_carry='M1',detail=True)['violations'],[])
         target=bg['projection']['applied']
         bg=one_step_viability(np,m,req,target,qs,vs,acc,research_carry='M1',research_batch=True)
         dt=float(np.float32(.002));vv=vs.astype(np.float64)+dt*acc;qq=qs.astype(np.float64)+dt*vv
@@ -486,6 +493,19 @@ class R4CandidateTest(unittest.TestCase):
         self.assertFalse(ref['history'][0]['gate']['applied_in_conditional_interval'])
         self.assertTrue(ref['history'][-1]['gate']['applied_in_conditional_interval'])
         self.assertEqual(ref['actual_candidate_forward_calls']+ref['actual_integrations'],0)
+        # A full-control forecast is held and can reject an impossible hull.
+        zero=np.zeros(29,np.float32);zero35=np.zeros(35,np.float64)
+        quiet=dict(trace,ctrl=zero,actuator_force=zero.astype(np.float64),
+            qfrc_actuator=zero35,qacc=zero35,qacc_smooth=zero35,qfrc_smooth=zero35)
+        whole=reference_target_step(m,mass,quiet,witness,metadata,horizon=10)
+        self.assertTrue(whole['fixed_point_found'])
+        self.assertEqual(whole['history'][-1]['forecast_step_accepted'],(True,)*10)
+        self.assertFalse(whole['reachability_certified'] or whole['runtime_authorized'])
+        self.assertEqual(whole['actual_candidate_forward_calls']+whole['actual_integrations'],0)
+        fast=zero35.copy();fast[6]=-10000.
+        impossible=dict(quiet,qacc=fast,qacc_smooth=fast,qfrc_smooth=fast)
+        with self.assertRaisesRegex(ValueError,'R4 conditional joint hull outside'):
+            reference_target_step(m,mass,impossible,witness,metadata,horizon=10)
         changed=np.zeros(29,np.float32)
         alternate=reference_target_step(m,mass,trace,witness,metadata,requested_target=changed)
         self.assertTrue(alternate['fixed_point_found'])

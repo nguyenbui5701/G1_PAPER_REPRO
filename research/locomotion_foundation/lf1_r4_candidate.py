@@ -2291,9 +2291,9 @@ WP5_BOOTSTRAP_CONSUMED_SEAL='docs/research_rules/LF1_WP5_R4_BOOTSTRAP_STATIC_SEA
 WP5_BOOTSTRAP_CONSUMED_GRANT='docs/research_rules/LF1_WP5_R4_BOOTSTRAP_OWNER_ONCE.json'
 WP5_SEAL='docs/research_rules/LF1_WP5_R4_PRECISION_STATIC_SEAL.json'
 WP5_GRANT='docs/research_rules/LF1_WP5_R4_PRECISION_OWNER_ONCE.json'
-# Distinct prospective authority after the consumed R5 precision STOP.
-WP5_R5_FRESH_SEAL='docs/research_rules/LF1_WP5_R5_STABLE_STATIC_SEAL.json'
-WP5_R5_FRESH_GRANT='docs/research_rules/LF1_WP5_R5_STABLE_OWNER_ONCE.json'
+# Motion-aware candidate remains HELD; do not overwrite consumed authority.
+WP5_R5_FRESH_SEAL='docs/research_rules/LF1_WP5_R5_MOTION_STATIC_SEAL.json'
+WP5_R5_FRESH_GRANT='docs/research_rules/LF1_WP5_R5_MOTION_OWNER_ONCE.json'
 
 
 def wp5_contract():
@@ -4115,6 +4115,34 @@ def wp3_retired_markers(root,*,full_control=False,canonical=False,wp4=False,wp5=
              account['recorded_complete_counts']==dict(lane_forwards=2368,lane_integrations=0,
                  solver_attempts=15660,positive_trials=15660) and marker['phase']=='initializing' and
              marker['current']==[36,-1] and marker['retry_allowed'] is False,'WP5 R5 consumed producer precision STOP')
+        for k,n,d in (
+            ('docs/research_rules/LF1_WP5_R5_STABLE_STATIC_SEAL.json',20450,
+             '9a4b70547bfef7f664eab423f917e93e52ab375134b1fa0f8af73eac61a36456'),
+            ('docs/research_rules/LF1_WP5_R5_STABLE_OWNER_ONCE.json',821,
+             '9b39b2527c527e772ffda02d7bd2570ffcb7ccb81e184dcfd0453f7df5d492f5')):
+            result[k]=read_packet(Path(root)/k,dict(bytes=n,sha256=d),65536)
+        slot=Path('/data/nguyenbui/iarl/lf1_wp5_once_2b01850bd84a87cacc8981b0088440fb14c1f9dccd6d4675bc8379325a566bec')
+        need(slot==slot.resolve() and slot.is_dir(),'WP5 R5 consumed stable reservation')
+        stopped=exact_json(read_packet(slot/'stop.json',dict(bytes=2702,
+            sha256='d9aee253e12b01884a89f7aa7d53b570a251e53cf7d085d15e48ab48e962532b'),65536))
+        marker=exact_json(read_packet(slot/'wp5_stop.json',dict(bytes=233,
+            sha256='4b0492149547d9e90bb2284e74bf96f74aff20639bc04701e351359346fd38da'),4096))
+        read_packet(slot/'monitor'/'worker.log',dict(bytes=22966,
+            sha256='2ffe7396b31441dd1b4e1c3f6e199c0e61d0aa989cfb2e57a98a9413a783dd12'),65536)
+        for name,n,d in (
+            ('physical_packet_00.leaf',2680328,'23b92f03f06d57581ed308d810ba6b8f679783c8dba79bfc2f1a60157464e917'),
+            ('physical_pre_00.leaf',1622181,'967ea5c7605322163f5ceef2ae4b6ce885a117b3188fb9fe2131baf47600281d'),
+            ('control_00.operations/events.jsonl',452,'e35f2d4a96c1da5ea7ce544ad209827e52be5e278cff106f042b82195b0787d4')):
+            read_packet(slot/'shard_000'/name,dict(bytes=n,sha256=d),4194304)
+        account=stopped['stop_accounting']
+        need(stopped['auth']['plan_sha256']==marker['plan_sha256']==slot.name[len('lf1_wp5_once_'):] and
+             stopped['child']['group_quiescent'] is True and stopped['retry_allowed'] is False and
+             stopped['candidate_review_complete'] is False and account['journals']==129 and
+             account['training_prefix']['completed_collection_controls']==0 and
+             account['committed_optimizer_updates']==0 and
+             account['recorded_complete_counts']==dict(lane_forwards=8256,lane_integrations=0,
+                 solver_attempts=54655,positive_trials=54655) and marker['phase']=='collecting' and
+             marker['current']==[0,0] and marker['retry_allowed'] is False,'WP5 R5 consumed motion STOP')
     return result
 
 
@@ -4502,6 +4530,9 @@ _WP4_ACTIVE_WORKER=None
 
 def wp4_native_seal(root,cpu_out,cpu_identity,r3_archive,wp3_pass_archive,r15_archive=None,*,wp5=False,r5_fresh=False):
     """Rebuild a prospective seal from current CPU evidence and retained archives."""
+    # The current C1 forecast is a held research treatment, not a bound
+    # target provider. Do not accidentally seal the unchanged point mapping.
+    need(not r5_fresh,'WP5 motion-aware runtime target binding HELD')
     from pathlib import Path
     from . import native_qualification as nq,lf1_r4_diagnostic_binding as b
     from . import lf1_r4_diagnostic_runtime as old
