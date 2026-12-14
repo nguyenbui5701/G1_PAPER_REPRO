@@ -3421,9 +3421,9 @@ def bind_wp2_model(api, root, inputs, r3_raw, *, research_cap=3,adaptive=False,s
         q,v=sample[:2]
         need(q.shape==(WP5_SHARD,36) and v.shape==(WP5_SHARD,35) and
              q.dtype==v.dtype==jp.float32,'WP5 projected reset inputs')
-        def evaluate(q,v):
+        def evaluate_reset(q,v):
             return projected(model,fresh.replace(qpos=q,qvel=v,ctrl=q[7:]))[0]
-        evaluated=jax.eval_shape(jax.vmap(evaluate),q,v)
+        evaluated=jax.eval_shape(jax.vmap(evaluate_reset),q,v)
         finish.lower(keys,evaluated,sample)
         reset,reset_wide=strip(jax.eval_shape(finish,keys,evaluated,sample))
         if search_rule is not None:
@@ -3520,7 +3520,7 @@ def bind_wp2_model(api, root, inputs, r3_raw, *, research_cap=3,adaptive=False,s
             p=dict(proposal,schema=SCHEMA,reachability_certified=False,runtime_authorized=False)
             read_wp4_target(np,inputs['model'],act,req,q,v,p,limits,research_batch=True)
             initial_target=proposal['applied']
-            evaluate=jax.jit(evaluate_lanes)
+            forward_probe=jax.jit(evaluate_lanes)
             def timed(compiled,*args):
                 start=time.monotonic_ns()
                 executable=compiled.lower(*args).compile()
@@ -3528,7 +3528,7 @@ def bind_wp2_model(api, root, inputs, r3_raw, *, research_cap=3,adaptive=False,s
                 start=time.monotonic_ns()
                 result=jax.block_until_ready(executable(*args))
                 return result,dict(compile_ns=compile_ns,execute_ns=time.monotonic_ns()-start),executable
-            baseline,t0,full_executable=timed(evaluate,pre.replace(ctrl=jp.asarray(initial_target)))
+            baseline,t0,full_executable=timed(forward_probe,pre.replace(ctrl=jp.asarray(initial_target)))
             d0,_=baseline
             gate=one_step_viability(np,inputs['model'],req,np.asarray(d0.ctrl),
                 np.asarray(d0.qpos)[...,7:],np.asarray(d0.qvel)[...,6:],np.asarray(d0.qacc)[...,6:],
@@ -3682,7 +3682,7 @@ def bind_wp2_model(api, root, inputs, r3_raw, *, research_cap=3,adaptive=False,s
         def splice(state,keys,ids):
             batch_keys=jax.vmap(jax.random.split)(keys[ids])
             args=prepare(batch_keys[:,1])
-            data=jax.vmap(evaluate)(*args[:2])
+            data=jax.vmap(evaluate_reset)(*args[:2])
             new,_=strip(finish(batch_keys[:,1],data,args))
             closed=jp.zeros((WP5_SHARD,),jp.bool_).at[ids].set(True)
             return candidate._wp5_merge(state,keys,jp.zeros((WP5_SHARD,),jp.int32),
@@ -3693,7 +3693,7 @@ def bind_wp2_model(api, root, inputs, r3_raw, *, research_cap=3,adaptive=False,s
                 sparse_keys=jax.ShapeDtypeStruct((count,2),jp.uint32)
                 prepare.lower(sparse_keys)
                 sparse_sample=jax.eval_shape(prepare,sparse_keys)
-                sparse_data=jax.eval_shape(jax.vmap(evaluate),*sparse_sample[:2])
+                sparse_data=jax.eval_shape(jax.vmap(evaluate_reset),*sparse_sample[:2])
                 finish.lower(sparse_keys,sparse_data,sparse_sample)
             merged,ks,ep=jax.eval_shape(splice,terminal,keys,jax.ShapeDtypeStruct((count,),jp.int32))
             need(schema(merged)==schema(reset) and ks==keys and ep.shape==(WP5_SHARD,)

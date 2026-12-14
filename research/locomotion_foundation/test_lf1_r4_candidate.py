@@ -1369,6 +1369,19 @@ class R4CandidateTest(unittest.TestCase):
             isinstance(n.func,ast.Subscript) and isinstance(n.func.slice,ast.Constant)
             and n.func.slice.value=='archived_interface' and isinstance(n.args[0],ast.Name)
             and n.args[0].id=='data_template' for n in ast.walk(wide[0])))
+        # Same-scope callable rebinding caused the R6 sparse-reset STOP.
+        # Walk this scope only: inner callable bodies own independent names.
+        from .lf1_r4_candidate import bind_wp2_model
+        model_tree=ast.parse(inspect.getsource(bind_wp2_model))
+        interface=next(n for n in ast.walk(model_tree) if isinstance(n,ast.FunctionDef)
+                       and n.name=='wp5_abstract_interface')
+        nodes=[interface]
+        for n in nodes:
+            if n is interface or not isinstance(n,(ast.FunctionDef,ast.AsyncFunctionDef,ast.ClassDef,ast.Lambda)):
+                nodes.extend(ast.iter_child_nodes(n))
+        defined={n.name for n in nodes if isinstance(n,ast.FunctionDef) and n is not interface}
+        stores={n.id for n in nodes if isinstance(n,ast.Name) and isinstance(n.ctx,ast.Store)}
+        self.assertFalse(defined & stores,'WP5 abstract callable rebound in same scope')
         package=distribution('mujoco-mjx')
         raw=package.locate_file('mujoco/mjx/_src/solver.py').read_bytes()
         projected=project_wp2_solver(raw)
