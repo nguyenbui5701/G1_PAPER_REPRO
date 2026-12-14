@@ -2996,7 +2996,7 @@ def read_wp4_learner_boundary(np,evidence,obs,raw,scaled,reward,done,limits,*,re
                 runtime_authorized=False,scientific_acceptance=False)
 
 
-def read_wp5_physical_edge(jax,out,tick,receipts,operations,inputs,limits,metadata,*,journal_plan_sha256=None,preaccept=False,completed_rollout=False,reset_start=None,search_rule=None):
+def read_wp5_physical_edge(jax,out,tick,receipts,operations,inputs,limits,metadata,*,journal_plan_sha256=None,preaccept=False,completed_rollout=False,reset_start=None,search_rule=None,c2_held=False):
     """Independent persisted all-lane physical edge; no native dispatch.
 
     With a plan digest, reconstruct operations from the reserved sibling
@@ -3012,6 +3012,8 @@ def read_wp5_physical_edge(jax,out,tick,receipts,operations,inputs,limits,metada
     from .lf1_r4_candidate import SCHEMA
     from .lf1_r4_diagnostic_binding import canon
     need(search_rule is None or search_rule==WP5_R5_SEARCH_RULE,'WP5 R5 physical edge rule')
+    need(type(c2_held) is bool and (not c2_held or search_rule==WP5_R5_SEARCH_RULE),
+         'WP5 C2 physical edge scope')
     need(type(tick) is int and 0<=tick<32,'WP5 physical edge tick')
     need(type(completed_rollout) is bool and (not completed_rollout or
          (not preaccept and journal_plan_sha256 is not None and 'transition_31.leaf' in receipts)),
@@ -3051,12 +3053,13 @@ def read_wp5_physical_edge(jax,out,tick,receipts,operations,inputs,limits,metada
         def binding(ops):
             return hashlib.sha256(canon([journal_plan_sha256,tick,ops,identity(source),
                 inputs['model'],inputs['identity']['model_copy']['options']['tolerance'],
-                limits,metadata['layout']]+([search_rule] if search_rule is not None else []))).digest()
+                limits,metadata['layout']]+([search_rule] if search_rule is not None else [])+
+                (['WP5_C2_HELD_M1'] if c2_held else []))).digest()
         if completed_rollout:
             digest,count=ledger['edges'][key]
             need(count<2,'WP5 excess live edge review')
             journal=read_wp2_operations(out/('control_%02d.operations'%tick),journal_plan_sha256,
-                tick,full_control=True,wp5_lanes=WP5_SHARD)
+                tick,full_control=True,wp5_lanes=WP5_SHARD,c2_held=c2_held)
             need((binding(journal),canon(identity(delivery)))==digest,'WP5 finalized physical identity')
             for phase,index in source+delivery:raw(phase,index,stored=True)
             # Reconstruct all resets from the root on both pre-SGD reads.
@@ -3097,7 +3100,7 @@ def read_wp5_physical_edge(jax,out,tick,receipts,operations,inputs,limits,metada
         if journal_bound:
             need(operations is None,'WP5 durable journal cannot accept caller summary')
             operations=read_wp2_operations(out/('control_%02d.operations'%tick),journal_plan_sha256,tick,
-                full_control=True,wp5_lanes=initial['.qpos'].shape[0])
+                full_control=True,wp5_lanes=initial['.qpos'].shape[0],c2_held=c2_held)
         else:need(type(operations) is dict,'WP5 fixture operation report required')
         need(reset_start is None or (journal_bound and not preaccept and not completed_rollout),
              'WP5 incremental live reset scope')
@@ -3117,7 +3120,7 @@ def read_wp5_physical_edge(jax,out,tick,receipts,operations,inputs,limits,metada
             try:
                 review=reconcile_wp2_packet(payload,operations,inputs,limits,metadata,tick,
                     full_control=True,wp4_dynamic=dynamic,adaptive=search_rule is None,wp5_batch=True,
-                    decoded_out=None if preaccept and ledger is None else packet,search_rule=search_rule)
+                    decoded_out=None if preaccept and ledger is None else packet,search_rule=search_rule,c2_held=c2_held)
             finally:
                 if writing is not None:
                     ledger['writing']=None
@@ -3161,8 +3164,10 @@ def read_wp5_physical_edge(jax,out,tick,receipts,operations,inputs,limits,metada
         need(same(initial['.'+k],packet['prefix'][0]['physics']['input_'+k]) and
              same(raw_data['.'+k],packet['prefix'][-1]['physics']['trace']['post_'+k]) and
              same(evaluated['.'+k],packet['endpoint'][k]),'WP5 same-solve primary Data '+k)
-    need(same(raw_data['.ctrl'],proposal['applied']) and
-         same(evaluated['.ctrl'],packet['endpoint']['trace']['ctrl']),
+    final_target=packet['prefix'][-1]['physics']['trace']['ctrl'] if c2_held else proposal['applied']
+    need(same(raw_data['.ctrl'],final_target) and
+         same(evaluated['.ctrl'],packet['endpoint']['trace']['ctrl']) and
+         same(raw_data['.ctrl'],evaluated['.ctrl']),
          'WP5 same-solve terminal applied target')
     # Bind every endpoint trace field that is a Data leaf, not just ctrl.
     for k,v in packet['endpoint']['trace'].items():
@@ -3171,8 +3176,14 @@ def read_wp5_physical_edge(jax,out,tick,receipts,operations,inputs,limits,metada
     row=read('transition');ex=".extras['state_extras']"
     need(same(row['.action'],dynamic['action']) and
          same(row[ex+"['lf0_target']"],dynamic['requested']) and
-         same(row[ex+"['lf0_applied_target']"],proposal['applied']),
+         same(row[ex+"['lf0_applied_target']"],final_target),
          'WP5 physical to PPO action/target transport')
+    target_path=ex+"['lf0_wp5_target']['applied_targets']"
+    need((target_path in row)==c2_held,'WP5 C2 persisted learner treatment')
+    if c2_held:
+        expected_targets=np.stack([x['physics']['trace']['ctrl'] for x in packet['prefix']],axis=1)
+        need(same(row[target_path],expected_targets) and same(expected_targets[:,-1],final_target),
+             'WP5 C2 physical to learner applied target sequence')
     for k in fields:
         need(same(row[ex+"['lf0_wp5_target']['proposal']['"+k+"']"],proposal[k]),
              'WP5 persisted projection identity '+k)

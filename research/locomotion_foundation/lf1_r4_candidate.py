@@ -1798,7 +1798,7 @@ def wp4_host_projection(native_raw, joystick_raw=None, *, research_batch=False):
             '        elif stream_tick is not None:raise ValueError("WP5 fixture scope")\n'
             '        for tick in (range(unroll) if stream_tick is None else (stream_tick,)):')
         collector=replace_unique(collector,'*, canonical_control, limits, qualification_only=False,',
-            '*, canonical_control, physical_accept, physical_finalize, limits, offset=0, batch_reset=None, qualification_only=False,')
+            '*, canonical_control, physical_accept, physical_finalize, limits, offset=0, batch_reset=None, qualification_only=False, c2_held=False,')
         collector=replace_unique(collector,'    targets=jax.jit(jax.vmap(env.lf0_target))',
             '    from .lf1_r4_candidate import wp5_terminal_delivery\n'
             '    if not hasattr(env,"_wp5_kernels"):\n'
@@ -1862,8 +1862,13 @@ def wp4_host_projection(native_raw, joystick_raw=None, *, research_batch=False):
             if leaf_packet(jax,np,dict(state=state.data,action=action,requested=requested,
                     proposal={k:x for k,x in proposal.items() if isinstance(x,np.ndarray)}),268435456)!=start:
                 raise ValueError("WP5 input carry/target mutation")
-            substeps=wp4_substeps(jp,state.data,requested,views,packet,research_batch=True)
-            applied=jp.asarray(proposal["applied"])
+            if type(c2_held) is not bool or ("c2_attempts" in packet)!=c2_held:
+                raise ValueError("WP5 C2 explicit collector treatment")
+            if c2_held and (review["physical_review"].get("c2_held") is not True or
+                    review["physical_review"].get("all_attempts_replayed") is not True):
+                raise ValueError("WP5 C2 independent preaccept required")
+            substeps=wp4_substeps(jp,state.data,requested,views,packet,research_batch=True,c2_held=c2_held)
+            applied=jp.asarray(packet["prefix"][-1]["physics"]["trace"]["ctrl"] if c2_held else proposal["applied"])
             u=np.asarray(packet["endpoint"]["trace"]["ctrl"])
             if u.dtype!=np.float32 or u.shape!=(lanes,29) or u.tobytes()!=np.asarray(applied).tobytes():
                 raise ValueError("WP5 applied proposal/receipt identity")
@@ -1883,6 +1888,8 @@ def wp4_host_projection(native_raw, joystick_raw=None, *, research_batch=False):
             assert_lifecycle_schema(jax,jp,state,terminal)
             target_evidence=dict(start_qpos=q,start_qvel=v,
                 proposal={k:x for k,x in proposal.items() if isinstance(x,np.ndarray)})
+            if c2_held:
+                target_evidence["applied_targets"]=jp.swapaxes(substeps["trace"]["ctrl"],0,1)
             evidence("physical_post",tick,dict(raw=views["raw"],evaluated=views["evaluated"]))
 '''+collector[end:]
         collector=replace_unique(collector,"'lf0_applied_target':applied,'lf0_valid':witness,",
@@ -2004,7 +2011,7 @@ def wp4_host_projection(native_raw, joystick_raw=None, *, research_batch=False):
     return dict(binding=binding,joystick=source)
 
 
-def wp4_substeps(jp,initial,requested,views,packet,*,research_batch=False):
+def wp4_substeps(jp,initial,requested,views,packet,*,research_batch=False,c2_held=False):
     """Translate complete same-solve M1 rows to existing LF0 evidence schema.
 
     No forward/Euler. Transport checks are not independent solver or model
@@ -2017,8 +2024,10 @@ def wp4_substeps(jp,initial,requested,views,packet,*,research_batch=False):
         a,b=np.asarray(x),np.asarray(y)
         return (a.shape==b.shape and a.dtype==b.dtype and np.isfinite(a).all()
                 and np.isfinite(b).all() and a.tobytes()==b.tobytes())
+    need(type(c2_held) is bool and ('c2_attempts' in packet)==c2_held,'WP5 C2 substep transport scope')
     need(type(packet) is dict and int(packet['mode'])==1 and int(packet['stage'])==0
-         and int(packet['forwards'])==11 and int(packet['integrations'])==10
+         and (11<=int(packet['forwards'])<=51 if c2_held else int(packet['forwards'])==11)
+         and int(packet['integrations'])==10
          and len(packet['prefix'])==10 and not packet['failed'],'WP4 complete M1 packet')
     req=np.asarray(requested)
     need(type(research_batch) is bool,'WP5 substeps scope')
@@ -2047,13 +2056,15 @@ def wp4_substeps(jp,initial,requested,views,packet,*,research_batch=False):
     for r in rows:
         t=r['trace'];s=r['physical']
         need(exact(r['input_qpos'],q) and exact(r['input_qvel'],v),'WP4 input carry lineage')
-        need(exact(t['ctrl'],applied) and exact(s['ctrl'],applied)
+        row_target=t['ctrl'] if c2_held else applied
+        need(exact(t['ctrl'],row_target) and exact(s['ctrl'],row_target)
              and exact(s['qpos'],t['pre_qpos'][...,7:]) and exact(s['qvel'],t['pre_qvel'][...,6:]),
              'WP4 substep physical identity')
         if research_batch:
             qpos_lineage(q,t['pre_qpos'])
             need(exact(v,t['pre_qvel']),'WP5 same-solve qvel lineage')
         q,v=t['post_qpos'],t['post_qvel']
+    if c2_held:need(exact(rows[-1]['trace']['ctrl'],applied),'WP5 C2 last integrated endpoint target')
     if research_batch:qpos_lineage(q,endpoint['qpos'],endpoint=True)
     need(exact(q,views['raw'].qpos) and exact(v,views['raw'].qvel)
          and exact(endpoint['qpos'],views['evaluated'].qpos)

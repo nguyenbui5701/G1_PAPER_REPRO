@@ -401,12 +401,13 @@ def state_anchor(np,environment):
                 episode=np.asarray(environment['episodes']),command=np.asarray(st.info['command']))
 
 
-def tick_packet(np,data,t,*,research_projection=False):
+def tick_packet(np,data,t,*,research_projection=False,c2_held=False):
     """Lossless lane/tick physical aggregate and endpoint evidence, not raw ten-substep states."""
     ex=data.extras['state_extras'];sub=ex['lf0_substeps']
     def row(a):return np.asarray(a[:,t])
     need(type(research_projection) is bool,'WP5 projected capture scope')
     need(('lf0_wp5_target' in ex)==research_projection,'WP5 explicit projected capture')
+    need(type(c2_held) is bool and (not c2_held or research_projection),'WP5 C2 compact capture scope')
     p={k:row(ex[k]) for k in META}
     p.update(discount=row(data.discount),reward=row(data.reward),
              actor_command=row(data.observation['state'])[:,9:12],
@@ -427,15 +428,16 @@ def tick_packet(np,data,t,*,research_projection=False):
         d=ex['lf0_wp5_target']
         fields=('requested','applied','lower','upper','correction','neutral_conflict',
                 'initial_outside','outward_risk','reach_within_joint','force_rounding_bound')
-        need(type(d) is dict and set(d)=={'start_qpos','start_qvel','proposal'}
+        need(type(d) is dict and set(d)=={'start_qpos','start_qvel','proposal'}|({'applied_targets'} if c2_held else set())
              and type(d['proposal']) is dict and set(d['proposal'])==set(fields),
              'WP5 projected capture inventory')
         p.update(wp5_start_qpos=row(d['start_qpos']),wp5_start_qvel=row(d['start_qvel']))
         p.update({'wp5_'+k:row(d['proposal'][k]) for k in fields})
+        if c2_held:p['wp5_applied_targets']=row(d['applied_targets'])
     return p
 
 
-def read_tick(np,p,previous,model_rows,lanes,*,projected_model=None,action=None,limits=None):
+def read_tick(np,p,previous,model_rows,lanes,*,projected_model=None,action=None,limits=None,c2_held=False):
     """Continued lane/episode/assignment validation, including all six endpoint ranges.
 
     Substep maxima and counts are actual compact measurements; not an independent
@@ -451,10 +453,12 @@ def read_tick(np,p,previous,model_rows,lanes,*,projected_model=None,action=None,
     expected|={'endpoint_'+k for k in ('qpos','qvel','requested_force','actuator_force','joint_applied_force','transmission_force',*AXES)}
     projected=projected_model is not None
     need(projected==(action is not None) and projected==(limits is not None),'WP5 projected reader scope')
+    need(type(c2_held) is bool and (not c2_held or projected),'WP5 C2 compact reader scope')
     if projected:
         fields=('requested','applied','lower','upper','correction','neutral_conflict',
                 'initial_outside','outward_risk','reach_within_joint','force_rounding_bound')
         expected|={'wp5_start_qpos','wp5_start_qvel'}|{'wp5_'+k for k in fields}
+        if c2_held:expected.add('wp5_applied_targets')
     need(set(p)==expected,'physical inventory')
     f32=np.float32;boolean=np.bool_
     for k in ('lf0_kind','lf0_slot','lf0_tick','lf0_episode','lf0_successor_episode','lf0_successor_tick','count',*CONTACTS):
@@ -513,8 +517,12 @@ def read_tick(np,p,previous,model_rows,lanes,*,projected_model=None,action=None,
             array(np,p['wp5_'+k],(lanes,29))
         array(np,p['wp5_requested'],(lanes,29),f32)
         array(np,p['wp5_applied'],(lanes,29),f32)
+        if c2_held:
+            targets=array(np,p['wp5_applied_targets'],(lanes,10,29),f32)
+            final_target=targets[:,-1]
+        else:final_target=p['wp5_applied']
         need(p['wp5_requested'].tobytes()==p['lf0_target'].tobytes() and
-             p['wp5_applied'].tobytes()==p['ctrl'].tobytes(),'WP5 requested/applied target identity')
+             final_target.tobytes()==p['ctrl'].tobytes(),'WP5 requested/applied target identity')
         # Validate every lane using the existing independent bounded reader.
         # Chunking here only bounds host replay, not dynamics or policy shape.
         for i in range(0,lanes,WP5_SHARD):
@@ -685,6 +693,7 @@ def read_pre_sgd(np,path,manifest_receipt,model,limits,*,lanes=LANES,unroll=UNRO
     need(type(manifest_receipt.get('bytes')) is int and 0<manifest_receipt['bytes']<=CAP,'manifest cap')
     need(type(research_projection) is bool and not (research_projection and archive is not None),
          'WP5 projected pre-SGD reader scope')
+    c2_held=bool(getattr(wp5,'c2_held',False))
     if wp5 is not None:
         from .lf1_p1_transaction import WP5Rollout
         need(type(wp5) is WP5Rollout and research_projection and (lanes,unroll)==(LANES,UNROLL)
@@ -697,7 +706,8 @@ def read_pre_sgd(np,path,manifest_receipt,model,limits,*,lanes=LANES,unroll=UNRO
          archive.rollout_get(path,'manifest.json',manifest_receipt))
     m=json.loads(raw)
     need(raw==canonical(m) and type(m) is dict and set(m)=={'schema','lanes','unroll','artifacts'}
-         and m['schema']==('LF1_P1_PRE_SGD_WP5_RESEARCH_1' if research_projection else 'LF1_P1_PRE_SGD_1')
+         and m['schema']==('LF1_P1_PRE_SGD_WP5_C2_HELD_1' if c2_held else
+                           'LF1_P1_PRE_SGD_WP5_RESEARCH_1' if research_projection else 'LF1_P1_PRE_SGD_1')
          and m['lanes']==lanes and m['unroll']==unroll,'manifest identity')
     receipts=m['artifacts']
     names={'weights.leaf','start.leaf','end.leaf','behavior.leaf','logits.leaf','gae.leaf','resets.json'}
@@ -737,7 +747,7 @@ def read_pre_sgd(np,path,manifest_receipt,model,limits,*,lanes=LANES,unroll=UNRO
         p=read('tick_%02d.leaf'%t)
         projection_args=(dict(projected_model=model,action=behavior['action'][:,t],limits=limits)
                          if research_projection else {})
-        previous,report=read_tick(np,p,previous,model['rows'],lanes,**projection_args)
+        previous,report=read_tick(np,p,previous,model['rows'],lanes,c2_held=c2_held,**projection_args)
         if wp5 is not None:wp5.verify_tick(t,p,behavior,gae)
         closed[:,t]=p['lf0_closed']
         need(np.array_equal(behavior['obs'][:,t,9:12],p['actor_command']) and
@@ -767,7 +777,7 @@ def read_pre_sgd(np,path,manifest_receipt,model,limits,*,lanes=LANES,unroll=UNRO
                       requested_applied_replay=True,projection_start_provenance_verified=False,
                       same_solve_viability_verified=False,production_admission=False)
         if wp5 is not None:
-            result.update(pre_sgd_measurements_pass=passed,same_solve_viability_verified=True,
+            result.update(pre_sgd_measurements_pass=passed and not c2_held,same_solve_viability_verified=True,
                           projection_start_provenance_verified=True,physical_plan_sha256=wp5.plan,
                           reset_distribution_verified=False)
     return result
@@ -782,6 +792,8 @@ class PreSGDCapture:
         need(type(research_projection) is bool,'WP5 capture scope')
         self.research_projection=research_projection
         self.wp5=wp5
+        self.c2_held=bool(getattr(wp5,'c2_held',False))
+        need(not self.c2_held or research_projection,'WP5 C2 capture scope')
         need(self.path.parent.is_dir() and not self.path.parent.is_symlink(),'capture parent')
         self.path.mkdir(exist_ok=False)
 
@@ -807,14 +819,15 @@ class PreSGDCapture:
             put('gae.leaf',gae)
             ex=data.extras['state_extras'];fresh=[]
             for t in range(self.unroll):
-                p=tick_packet(np,data,t,research_projection=self.research_projection)
+                p=tick_packet(np,data,t,research_projection=self.research_projection,c2_held=self.c2_held)
                 put('tick_%02d.leaf'%t,p)
                 ids=np.flatnonzero(p['lf0_closed'])
                 rec=dict(tick=t,lanes=ids.tolist())
                 for k,v in RESET_FIELDS.items():rec[k]=np.asarray(ex[v])[ids,t].tolist()
                 fresh.append(rec)
             receipts['resets.json']=json_write(path/'resets.json',fresh)
-            schema='LF1_P1_PRE_SGD_WP5_RESEARCH_1' if self.research_projection else 'LF1_P1_PRE_SGD_1'
+            schema=('LF1_P1_PRE_SGD_WP5_C2_HELD_1' if self.c2_held else
+                    'LF1_P1_PRE_SGD_WP5_RESEARCH_1' if self.research_projection else 'LF1_P1_PRE_SGD_1')
             manifest=json_write(path/'manifest.json',dict(schema=schema,lanes=self.lanes,
                                                          unroll=self.unroll,artifacts=receipts))
             report=read_pre_sgd(np,path,manifest,self.model,self.limits,lanes=self.lanes,unroll=self.unroll,

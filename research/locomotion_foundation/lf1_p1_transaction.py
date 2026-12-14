@@ -1581,7 +1581,7 @@ class WP5EvidenceCapture:
                     files=files,directories=directories,free_bytes=v.f_bavail*v.f_frsize,
                     reserve_bytes=self.reserve,resource_qualified=False,runtime_authorized=False)
 
-    def operation_journal(self,index,plan_sha256,lanes,*,reset_only=False):
+    def operation_journal(self,index,plan_sha256,lanes,*,reset_only=False,c2_held=False):
         """Reserve bounded held journal storage in the same evidence namespace.
 
         Charge every possible event before dispatch; this is a serialized
@@ -1599,8 +1599,10 @@ class WP5EvidenceCapture:
             pre_phase='reset_pre' if reset_only else 'physical_pre'
             need(('%s_%02d.leaf'%(pre_phase,index)) in self.receipts,
                  'WP5 journal requires persisted physical input')
+            need(type(c2_held) is bool and (not c2_held or (not reset_only and not self.external and self.compact)),
+                 'WP5 C2 held journal evidence scope')
             horizon=0 if reset_only else 10
-            allowance=2*(2*horizon+1)*4096
+            allowance=2*((6*horizon+1) if c2_held else (2*horizon+1))*4096
             if self.external:
                 wp5_evidence_parent(attempt_bytes=self.attempt-self.used,reserve_bytes=self.reserve)
             v=os.statvfs(self.out)
@@ -1608,7 +1610,7 @@ class WP5EvidenceCapture:
                  'WP5 journal payload cap/reserve')
             path=self.out/('%s_%02d.operations'%('reset' if reset_only else 'control',index))
             journal=WP2OperationJournal(_exclusive_directory(path),plan_sha256,index,horizon=horizon,
-                full_control=not reset_only,wp5_lanes=lanes,wp5_reset=reset_only,compact=self.compact)
+                full_control=not reset_only,wp5_lanes=lanes,wp5_reset=reset_only,compact=self.compact,c2_held=c2_held)
             self.used+=allowance
             return journal
         except BaseException:
@@ -1675,7 +1677,7 @@ class WP5Rollout:
     keep the wide carry on host between dispatches. No shard draws a policy.
     Durable operation counts come from each physical journal, including STOP.
     """
-    def __init__(self,api,bound,projected,prepared,limits,inputs,metadata,plan_sha256,captures):
+    def __init__(self,api,bound,projected,prepared,limits,inputs,metadata,plan_sha256,captures,*,c2_held=False):
         from .lf1_r4_candidate import WP5_SHARD
         from .lf1_p0 import digest
         need(digest(plan_sha256) and len(captures)*WP5_SHARD==LANES and
@@ -1683,6 +1685,9 @@ class WP5Rollout:
                  for x in captures) and len({x.out for x in captures})==len(captures),'WP5 fresh shard inventory')
         self.jax,self.jp,self.np=api['jax'],api['jp'],api['np']
         self.plan=plan_sha256
+        need(type(c2_held) is bool and (not c2_held or all(not x.external for x in captures)),
+             'WP5 C2 held rollout scope')
+        self.c2_held=c2_held
         self.search_rule=bound.get('search_rule')
         if self.search_rule is not None:
             from .lf1_r4_candidate import WP5_R5_SEARCH_RULE,wp5_live_worker
@@ -1712,7 +1717,7 @@ class WP5Rollout:
             init,step=factory(self.jax,self.jp,api['types'],env,lanes=self.size,unroll=UNROLL,
                 offset=i*self.size,qualification_only=True,limits=limits,operation=sink.lifecycle,batch_reset=provider['reset'],
                 canonical_control=provider['control'],physical_accept=provider['physical_accept'],
-                physical_finalize=provider['physical_finalize'])
+                physical_finalize=provider['physical_finalize'],**(dict(c2_held=True) if c2_held else {}))
             self.parts.append((sink,init,step))
             if self.search_rule is not None:self.initial_acceptors.append(provider['initial_accept'])
 
@@ -1987,7 +1992,8 @@ class WP5Rollout:
             if i==0:root=seed["['input_key']"]
             exact({'key':root},{'key':seed["['input_key']"]},'WP5 shard reset key')
             edge=read_wp5_physical_edge(self.jax,sink.out,tick,receipts,None,self.inputs,self.limits,
-                self.metadata,journal_plan_sha256=self.plan,completed_rollout=True,search_rule=self.search_rule)
+                self.metadata,journal_plan_sha256=self.plan,completed_rollout=True,search_rule=self.search_rule,
+                c2_held=getattr(self,'c2_held',False))
             need(edge['physical_review']['accepted_control'] is True and edge['journal_origin_verified']
                  and edge['full_Data_transport_verified'] and edge['learning_transport_verified'],
                  'WP5 pre-SGD physical replay')
@@ -2000,7 +2006,7 @@ class WP5Rollout:
                 ('observation','next_observation','extras')},reward=row['.reward'],discount=row['.discount'])
             for k,v in vars(data).items():
                 setattr(data,k,self.jax.tree_util.tree_map(lambda x:x[:,None],v))
-            actual=tick_packet(np,data,0,research_projection=True)
+            actual=tick_packet(np,data,0,research_projection=True,c2_held=getattr(self,'c2_held',False))
             exact({k:v[sl] for k,v in packet.items()},actual,'WP5 tick physical identity')
             expected={'.action':behavior['action'][sl,tick],
                 ".extras['policy_extras']['raw_action']":behavior['raw'][sl,tick],
