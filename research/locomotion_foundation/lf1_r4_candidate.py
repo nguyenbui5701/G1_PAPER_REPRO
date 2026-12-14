@@ -2559,8 +2559,10 @@ def wp4_static_plan(root,r3_archive,wp3_pass_archive,*,r15_archive=None,run_stat
             del plan[k]
         if r5_fresh:
             plan.update(schema='LF1_WP5_R5_FRESH_CPU_PROPOSAL_1',search_rule=WP5_R5_SEARCH_RULE,
-                reset_contract=wp5_r5_reset_contract(),remaining=['actual_integrated_CPU_review',
-                    'distinct_fresh_seal_and_owner_grant','initial_reset_gate_then_one_fresh_rollout'])
+                reset_contract=wp5_r5_reset_contract(),remaining=['held_motion_C1_decision_study',
+                    'motion_aware_runtime_target_binding_and_exact_evidence_contract',
+                    'actual_integrated_CPU_review','distinct_fresh_seal_and_owner_grant',
+                    'initial_reset_gate_then_one_fresh_rollout'])
         if r5_reset:
             del plan['wp5_contract']
             plan.update(schema='LF1_WP5_R5_RESET_CPU_PROPOSAL_1',unroll=0,
