@@ -1231,6 +1231,7 @@ def wp2_control_capture(jax,jp,forward,euler,full_m,sample,contact_sample,model,
                 for k,a in enumerate(group['attempts']):
                     accepted_row=j<len(prefix) and k==len(group['attempts'])-1
                     attempts.append(dict(source=np.asarray(1 if accepted_row else 0,np.int32),
+                        input_warmstart=a['input_warmstart'],
                         observation={} if accepted_row else a.get('observation',{}),
                         gate=numeric_gate(a['gate'])))
                 groups.append(dict(point=numeric_projection(group['point']),attempts=tuple(attempts)))
@@ -1295,13 +1296,14 @@ def wp2_control_capture(jax,jp,forward,euler,full_m,sample,contact_sample,model,
             if c2_held:
                 # A nonfinite failed solve is retained by the existing raw
                 # unsigned failure packet, never by the finite leaf codec.
-                attempt=dict(gate=None)
-                if ok:attempt['observation']=endpoint_observation(solved,packet)
+                attempt=dict(gate=None,input_warmstart=np.asarray(jax.device_get(pre.qacc_warmstart)))
                 attempts.append(attempt)
             if not ok:return carry_result(initial),receipt(1,failure(packet,solved))
             if strict_physical:
                 physical,safe=physical_screen(solved)
                 if not bool(safe):return carry_result(initial),receipt(4,failure(packet,solved,physical))
+            if c2_held:
+                attempt['observation']=dict(endpoint_observation(solved,packet),raw_mass=solved.qM)
             if viability:
                 # Use acceleration from this exact evaluated target; never
                 # substitute the projection proposal after a solve.

@@ -1768,6 +1768,10 @@ class R4CandidateTest(unittest.TestCase):
             attempt['observation']['trace']['ctrl']=j.asarray(request)
             with self.assertRaisesRegex(ValueError,'evaluated input/target identity'):
                 read_c2_held_capture(m,request,init,wrong)
+            wrong=copy.deepcopy(packet)
+            wrong['c2_attempts'][0]['attempts'][1]['input_warmstart']=np.ones(35,np.float64)
+            with self.assertRaisesRegex(ValueError,'same-prestate warmstart identity'):
+                read_c2_held_capture(m,request,init,wrong)
             # Same input, impossible acceleration: no Euler and no successor.
             def impossible(m,d):
                 solved,ex,meta,h=cf(m,d)

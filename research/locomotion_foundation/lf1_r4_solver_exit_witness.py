@@ -451,7 +451,7 @@ def read_c2_held_capture(model,requested,initial,record,*,operations=None,physic
         p=row['physics'];t=p['trace']
         keys=('qacc','qacc_smooth','qfrc_smooth','qfrc_constraint','efc_force','efc_J','efc_aref',
               'ctrl','qfrc_actuator','actuator_force','efc_type','time')
-        return dict(solver=row['solver'],mass=p['mass'],trace={k:t[k] for k in keys},
+        return dict(solver=row['solver'],mass=p['mass'],raw_mass=p['raw_mass'],trace={k:t[k] for k in keys},
                     qpos=t['pre_qpos'],qvel=t['pre_qvel'],physical=p['physical'],contact=p['contact'])
     def normalized(raw,ev):
         if same(raw,ev):return True
@@ -460,6 +460,9 @@ def read_c2_held_capture(model,requested,initial,record,*,operations=None,physic
     req=np.asarray(requested)
     qpos=np.asarray(initial['qpos'] if type(initial) is dict else initial.qpos)
     qvel=np.asarray(initial['qvel'] if type(initial) is dict else initial.qvel)
+    warm=np.asarray(initial['qacc_warmstart'] if type(initial) is dict else initial.qacc_warmstart)
+    need(warm.dtype==np.float64 and warm.shape==qvel.shape and np.isfinite(warm).all(),
+         'WP5 C2 initial warmstart schema')
     batch=req.ndim==2
     need(req.dtype==np.float32 and req.shape[-1:]==(29,) and req.shape==qpos[...,7:].shape,
          'WP5 C2 held requested target')
@@ -479,10 +482,12 @@ def read_c2_held_capture(model,requested,initial,record,*,operations=None,physic
         need(1<=len(attempts)<=5,'WP5 C2 held proposal cap')
         for i,attempt in enumerate(attempts):
             source=np.asarray(attempt['source'])
+            need(same(attempt['input_warmstart'],warm),'WP5 C2 same-prestate warmstart identity')
             need(source.shape==() and source.dtype==np.int32 and int(source)==int(i==len(attempts)-1)
                  and bool(attempt['observation'])==(int(source)==0),'WP5 C2 held accepted observation source')
             obs=accepted_observation(row) if int(source)==1 else attempt['observation']
             t=obs['trace'];u=np.asarray(t['ctrl'])
+            need(same(obs['raw_mass'],obs['mass']),'WP5 C2 raw/full dense mass')
             need(same(u,expected) and normalized(qpos,np.asarray(obs['qpos'])) and same(obs['qvel'],qvel),
                  'WP5 C2 held evaluated input/target identity')
             acc=np.asarray(t['qacc'])[...,6:];gate=gate_packet(attempt['gate'])
@@ -525,6 +530,7 @@ def read_c2_held_capture(model,requested,initial,record,*,operations=None,physic
         checked=read_one_step_viability(model,req,u,q,v,acc,gate,research_carry='M1',post=post,research_batch=batch)
         need(checked['conditional_step_accepted'] is True,'WP5 C2 held post enclosure')
         qpos,qvel=np.asarray(trace['post_qpos']),np.asarray(trace['post_qvel'])
+        warm=np.asarray(trace['qacc'])
         targets.append(u.copy())
     end=record['endpoint']
     need(same(end['trace']['ctrl'],targets[-1]) and normalized(qpos,np.asarray(end['qpos'])) and same(end['qvel'],qvel) and
@@ -1913,7 +1919,9 @@ def decode_wp2_packet(raw,*,batch=False,wp5_batch=False,c2_held=False):
             rows=[]
             for i in range(len(attempts)):
                 a=attempts[i];a.setdefault('gate',{});a.setdefault('observation',{})
-                need(set(a)=={'source','gate','observation'} and isinstance(a['source'],np.ndarray) and
+                need(set(a)=={'source','gate','observation','input_warmstart'} and
+                     isinstance(a['input_warmstart'],np.ndarray) and a['input_warmstart'].dtype==np.float64 and
+                     a['input_warmstart'].shape[-1:]==(35,) and isinstance(a['source'],np.ndarray) and
                      a['source'].shape==() and a['source'].dtype==np.int32 and int(a['source']) in (0,1)
                      and type(a['gate']) is dict and type(a['observation']) is dict,
                      'WP5 C2 packet attempt inventory')
@@ -2080,7 +2088,8 @@ def reconcile_wp2_packet(raw,operations,inputs,limits,metadata,control_index,*,h
     need(dynamic or 'scope' not in operations,'WP2/WP3 historical journal scope')
     if dynamic:
         start=wp4_dynamic['start']
-        need(type(start) is dict and set(start)=={'qpos','qvel'},'WP4 dynamic start inventory')
+        need(type(start) is dict and set(start)=={'qpos','qvel'}|({'qacc_warmstart'} if c2_held else set()),
+             'WP4 dynamic start inventory')
         target_review=read_wp4_target(np,inputs['model'],wp4_dynamic['action'],wp4_dynamic['requested'],
             start['qpos'],start['qvel'],wp4_dynamic['proposal'],limits,research_batch=wp5_batch)
         need(target_review['measurement_valid'] is True,'WP4 target replay')
@@ -2144,7 +2153,7 @@ def reconcile_wp2_packet(raw,operations,inputs,limits,metadata,control_index,*,h
                     if accepted:h=record['prefix'][j]['solver']['history']
                     elif a['observation']:h=a['observation']['solver']['history']
                     else:
-                        need(j==n and i==len(g['attempts'])-1 and stage==1,
+                        need(j==n and i==len(g['attempts'])-1 and stage in (1,4),
                              'WP5 C2 missing STOP solve history')
                         h=dict(attempts=record['failed']["['solver']['history']['attempts']|<i4"],
                             history=dict(count=record['failed']["['solver']['history']['history']['count']|<i4"]))
@@ -3095,7 +3104,8 @@ def read_wp5_physical_edge(jax,out,tick,receipts,operations,inputs,limits,metada
         proposal={k:pre["['proposal']['"+k+"']"] for k in fields}
         need(len(pre)==122+2+len(fields),'WP5 physical pre inventory')
         proposal.update(schema=SCHEMA,reachability_certified=False,runtime_authorized=False)
-        dynamic=dict(start={k:initial['.'+k] for k in ('qpos','qvel')},
+        start_fields=('qpos','qvel','qacc_warmstart') if c2_held else ('qpos','qvel')
+        dynamic=dict(start={k:initial['.'+k] for k in start_fields},
                      action=pre["['action']"],requested=pre["['requested']"],proposal=proposal)
         journal_bound=journal_plan_sha256 is not None
         if journal_bound:
