@@ -103,20 +103,66 @@ def _r15_function(function,**bindings):
                         function.__defaults__,function.__closure__)
 
 
-def verify_lf1_seeds(root,c,*,extra=None):
-    """Invoke unchanged R15 historical verifier with exact LF1 scope classification."""
+# Proposed exact v2.4.7 LF1 fresh CPU exception; separate Owner approval
+# required before dispatch. Digest of both identical observed scope scans,
+# including the 35 already-approved LF0 paths. No wildcard or new seed.
+FRESH_MISSING_COUNT=2540
+FRESH_MISSING_SHA='f7307afd125a143a8632af092f33120f7be4f0b7fbd266de682eaa98aa88d5ff'
+FRESH_MISSING_POLICY='LF1_V247_EXACT_2540_ABSENT_NONCONTRIBUTING'
+
+
+def validate_fresh_missing_allowance(pins,required,missing):
+    """Exact reviewed missing inventory; never waive selected/text sources."""
+    old=nq.validate_missing_allowance(pins,required)
+    need(type(missing) in (set,frozenset) and len(missing)==FRESH_MISSING_COUNT
+         and nq.sha(nq.canon(sorted(missing)))==FRESH_MISSING_SHA
+         and old<=missing<=set(pins),'LF1 fresh exact missing inventory')
+    need(not (missing&(set(required)|set(nq.TEXT_SEED_SOURCES))),
+         'LF1 fresh required seed source unavailable')
+    for name in missing:
+        pin=pins[name]
+        need(pin['disposition']=='REVIEWED_NO_NEW_SEED' and pin['selectors']==[]
+             and pin['normalized_sha256'] is None,'LF1 fresh noncontributing source only '+name)
+    return frozenset(missing)
+
+
+def verify_lf1_seeds(root,c,*,extra=None,fresh_seed_availability=False):
+    """Use unchanged R15 arithmetic and exact, explicit LF1 availability scope."""
+    need(type(fresh_seed_availability) is bool,'LF1 fresh seed availability scope')
     c=nq.validate_contract(c)
     root=Path(root).resolve()
+    scans=[]
     def scan(p):
         paths,report=classify_scope(p,c['seed_sources'],extra=extra)
         if Path(p).resolve()==root:
             need(not report['missing_post_lf0'],'consumed LF1 evidence missing')
             need(not report['missing_retired_rollout'],'consumed LF1 rollout evidence missing')
             need(not report.get('missing_current_metadata'),'LF1 current metadata missing')
+        if fresh_seed_availability:scans.append(set(paths))
         return paths
-    result=_r15_function(nq.verify_seeds,seed_scope_paths=scan)(root,c)
+    if fresh_seed_availability:
+        def allowance(pins,required):
+            need(len(scans)==2 and not ((scans[0]|scans[1])-set(pins)),
+                 'LF1 fresh scope scan inventory')
+            return validate_fresh_missing_allowance(pins,required,set(pins)-(scans[0]|scans[1]))
+        result=_r15_function(nq.verify_seeds,seed_scope_paths=scan,
+                             validate_missing_allowance=allowance)(root,c)
+        # Original historical_copies checked lstat and every surviving digest.
+        # Require actual filesystem absence, not merely absence from the scan.
+        missing=result['missing_historical_sources']
+        need(type(missing) is list and missing==sorted(set(missing))
+             and len(missing)==FRESH_MISSING_COUNT
+             and nq.sha(nq.canon(missing))==FRESH_MISSING_SHA
+             and result['raw_source_count']==3802 and result['verified_source_count']==1262
+             and result['selected_source_count']==6 and result['text_seed_rows']==32
+             and result['excluded_count']==159 and result['excluded_sha256']==nq.SEED_REVIEW_FLOOR_SHA
+             and result['disjoint'] is True,'LF1 fresh actual seed evidence')
+        result=dict(result,missing_historical_policy=FRESH_MISSING_POLICY)
+    else:
+        result=_r15_function(nq.verify_seeds,seed_scope_paths=scan)(root,c)
     print('LF1_SEED_SCOPE_REVIEW '+canonical(dict(reviewed_post_lf0_count=12,reviewed_retired_rollout_count=10,
-          historical_pin_count=len(c['seed_sources']),historical_verifier='R15_EXACT',
+          historical_pin_count=len(c['seed_sources']),
+          historical_verifier='R15_EXACT_WITH_LF1_AVAILABILITY' if fresh_seed_availability else 'R15_EXACT',
           runtime_authorized=False)).decode(),flush=True)
     return result
 

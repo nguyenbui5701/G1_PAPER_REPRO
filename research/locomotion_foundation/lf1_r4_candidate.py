@@ -3111,7 +3111,7 @@ def wp5_r5_reset_contract():
         runtime_authorized=False,production_authorized=False,retry_allowed=False)
 
 
-def wp4_cpu_argv(root,r3_archive,wp3_pass_archive,r15_archive,out,stage,host_identity=None,*,wp5=False,r5_reset=False,r5_fresh=False,crb_binding=False,r2_unavailable=False):
+def wp4_cpu_argv(root,r3_archive,wp3_pass_archive,r15_archive,out,stage,host_identity=None,*,wp5=False,r5_reset=False,r5_fresh=False,crb_binding=False,r2_unavailable=False,fresh_seed_availability=False):
     """One command builder for CPU dispatch and independent seal reconstruction."""
     import sys
     from pathlib import Path
@@ -3136,10 +3136,13 @@ def wp4_cpu_argv(root,r3_archive,wp3_pass_archive,r15_archive,out,stage,host_ide
     if crb_binding:kwargs['crb_binding']=True
     need(type(r2_unavailable) is bool and (not r2_unavailable or crb_binding),'WP5 R2 availability CPU argv scope')
     if r2_unavailable:kwargs['r2_unavailable']=True
+    need(type(fresh_seed_availability) is bool and (not fresh_seed_availability or r2_unavailable),
+         'WP5 fresh seed availability CPU argv scope')
+    if fresh_seed_availability:kwargs['fresh_seed_availability']=True
     return [sys.executable,'-B','-c',code,*args,canon(kwargs).decode()]
 
 
-def wp4_static_plan(root,r3_archive,wp3_pass_archive,*,r15_archive=None,run_static=False,abstract_out=None,static_log=None,static_log_identity=None,integrated_out=None,wp5=False,r5_reset=False,r5_fresh=False,crb_binding=False,r2_unavailable=False):
+def wp4_static_plan(root,r3_archive,wp3_pass_archive,*,r15_archive=None,run_static=False,abstract_out=None,static_log=None,static_log_identity=None,integrated_out=None,wp5=False,r5_reset=False,r5_fresh=False,crb_binding=False,r2_unavailable=False,fresh_seed_availability=False):
     """Offline prospective plan, NOT final static admission or a grant.
 
     Reopen the exact consumed PASS using the existing independent reader and
@@ -3162,6 +3165,8 @@ def wp4_static_plan(root,r3_archive,wp3_pass_archive,*,r15_archive=None,run_stat
     need(type(crb_binding) is bool and (not crb_binding or (wp5 and r5_fresh and not r5_reset)),
          'WP5 CRB CPU scope')
     need(type(r2_unavailable) is bool and (not r2_unavailable or crb_binding),'WP5 R2 availability CPU scope')
+    need(type(fresh_seed_availability) is bool and (not fresh_seed_availability or r2_unavailable),
+         'WP5 fresh seed availability CPU scope')
     need(type(wp5) is bool and type(run_static) is bool and (abstract_out is None)==(static_log is None)==(static_log_identity is None)
          and not (run_static and abstract_out is not None)
          and not (integrated_out is not None and (run_static or abstract_out is not None)),
@@ -3196,7 +3201,7 @@ def wp4_static_plan(root,r3_archive,wp3_pass_archive,*,r15_archive=None,run_stat
             if stage=='abstract':_exclusive_directory(out/'model')
             argv[stage]=wp4_cpu_argv(root,r3_archive,wp3_pass_archive,r15_archive,out,stage,
                 None if stage=='static' else reports['static']['artifacts']['worker.log'],wp5=wp5,r5_reset=r5_reset,r5_fresh=r5_fresh,
-                crb_binding=crb_binding,r2_unavailable=r2_unavailable)
+                crb_binding=crb_binding,r2_unavailable=r2_unavailable,fresh_seed_availability=fresh_seed_availability)
             child=_run_monitored_child(_exclusive_directory(out/stage),
                 argv[stage],cwd=root,
                 environ=dict(os.environ,OPENBLAS_NUM_THREADS='1',OMP_NUM_THREADS='1') if wp5 else dict(os.environ),
@@ -3215,7 +3220,7 @@ def wp4_static_plan(root,r3_archive,wp3_pass_archive,*,r15_archive=None,run_stat
             from .lf1_r4_solver_exit_witness import read_wp4_cpu_admission
             try:
                 review=read_wp4_cpu_admission(root,out,source,tree,argv,reports,wp5=wp5,r5_reset=r5_reset,r5_fresh=r5_fresh,
-                    crb_binding=crb_binding,r2_unavailable=r2_unavailable)
+                    crb_binding=crb_binding,r2_unavailable=r2_unavailable,fresh_seed_availability=fresh_seed_availability)
                 need(nq.git(root,'rev-parse','HEAD').decode().strip()==source and
                      nq.git(root,'rev-parse','HEAD^{tree}').decode().strip()==tree and
                      not nq.git(root,'status','--porcelain','--untracked-files=no'),
@@ -3235,6 +3240,7 @@ def wp4_static_plan(root,r3_archive,wp3_pass_archive,*,r15_archive=None,run_stat
                      production_authorized=False,scientific_acceptance=False,retry_allowed=False)
         if crb_binding:receipt['crb_binding']=True
         if r2_unavailable:receipt['r2_unavailable']=True
+        if fresh_seed_availability:receipt['fresh_seed_availability']=True
         write_packet(out/'integrated.json',b.canon(receipt),16777216)
         print(('WP5_INTEGRATED_CPU_RECEIPT ' if wp5 else 'WP4_INTEGRATED_CPU_RECEIPT ')+b.canon(receipt).decode(),flush=True)
         need(complete,('WP5' if wp5 else 'WP4')+' integrated CPU STOP; retain all evidence')
@@ -3340,13 +3346,16 @@ def wp4_static_plan(root,r3_archive,wp3_pass_archive,*,r15_archive=None,run_stat
     if r2_unavailable:
         from .lf1_r4_r3_runtime_held import R2_UNAVAILABLE_DISPOSITION
         plan['r2_archive_availability']=R2_UNAVAILABLE_DISPOSITION
+    if fresh_seed_availability:
+        from .lf1_seed_scope import FRESH_MISSING_POLICY
+        plan['fresh_seed_availability']=FRESH_MISSING_POLICY
     if run_static:
         # One integrated CPU invocation after archive and projection binding.
         # Retired metadata is passed through the existing exact R15 bridge.
         from .lf1_r4_diagnostic_binding import canon
         receipts=[]
         def verify(path,contract):
-            result=verify_lf1_seeds(path,contract,extra=extra)
+            result=verify_lf1_seeds(path,contract,extra=extra,fresh_seed_availability=fresh_seed_availability)
             receipts.append(b.sha(canon(result)))
             return result
         print('WP4_HELD_PLAN '+canon(plan).decode(),flush=True)
@@ -3380,7 +3389,7 @@ def wp4_static_plan(root,r3_archive,wp3_pass_archive,*,r15_archive=None,run_stat
         count=gradient_test_inventory(root,log)
         need(count>0 and sum(bool(re.fullmatch(r'Ran '+str(count)+r' tests? in [0-9.]+s',x))
              for x in lines)==1 and lines.count('OK')==1,'WP4 actual static suite')
-        seed=verify_lf1_seeds(root,c,extra=extra)
+        seed=verify_lf1_seeds(root,c,extra=extra,fresh_seed_availability=fresh_seed_availability)
         need(entry('WP4_HELD_PLAN')==plan and
              entry('LF0_STATIC_ADMISSION_PASS')==dict(source_head=source,source_tree=tree,
                  contract_sha256=b.sha(raw),focused_count=count) and
@@ -3561,6 +3570,7 @@ def wp4_static_plan(root,r3_archive,wp3_pass_archive,*,r15_archive=None,run_stat
                     runtime_authorized=False,production_authorized=False,scientific_acceptance=False)
                 if crb_binding:report['crb_binding']=plan['crb_binding']
                 if r2_unavailable:report['r2_archive_availability']=plan['r2_archive_availability']
+                if fresh_seed_availability:report['fresh_seed_availability']=plan['fresh_seed_availability']
                 if r5_reset:
                     from .lf1_r4_solver_exit_witness import wp5_r5_retained_reset_probe
                     from .lf1_p1_transaction import wp5_evidence_parent

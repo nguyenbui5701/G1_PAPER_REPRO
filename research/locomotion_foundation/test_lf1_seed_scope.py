@@ -50,6 +50,23 @@ class LF1SeedScopeTest(unittest.TestCase):
         self.assertIsNot(verifier.__globals__,s.nq.verify_seeds.__globals__)
         self.assertIs(s.nq.seed_scope_paths,original)
         self.assertEqual(len(s.POST_LF0),12)
+        # Synthetic extension of the original exact allowance. Test the
+        # digest, contributing source and unknown-path rejection separately.
+        old=set(s.nq.MISSING_HISTORICAL_ALLOWANCE)
+        row=dict(disposition='REVIEWED_NO_NEW_SEED',selectors=[],normalized_sha256=None)
+        pins={name:dict(row) for name in old|{'m463_runs/old.json','selected.json'}}
+        pins['selected.json']=dict(disposition='SELECTED',selectors=[['seeds']],normalized_sha256='a'*64)
+        missing=old|{'m463_runs/old.json'}
+        with patch.object(s,'FRESH_MISSING_COUNT',len(missing)),patch.object(s,'FRESH_MISSING_SHA',s.nq.sha(s.nq.canon(sorted(missing)))):
+            self.assertEqual(s.validate_fresh_missing_allowance(pins,{'selected.json'},missing),missing)
+            with self.assertRaisesRegex(ValueError,'exact missing inventory'):
+                s.validate_fresh_missing_allowance(pins,{'selected.json'},old)
+            pins['m463_runs/old.json']['selectors']=[['seeds']]
+            with self.assertRaisesRegex(ValueError,'noncontributing'):
+                s.validate_fresh_missing_allowance(pins,{'selected.json'},missing)
+            pins['m463_runs/old.json']['selectors']=[]
+            with self.assertRaisesRegex(ValueError,'required seed source'):
+                s.validate_fresh_missing_allowance(pins,{'m463_runs/old.json'},missing)
 
     def test_retired_rollout_exact_metadata_and_unknown_rejection(self):
         with tempfile.TemporaryDirectory() as d,redirect_stdout(io.StringIO()):

@@ -5525,7 +5525,7 @@ def wp5_r5_motion_stop_probe(jax,motion_inputs,limits,motion_metadata):
         runtime_target_bound=False,reachability_certified=False,elapsed_seconds=time.monotonic()-held_start)
 
 
-def read_wp4_cpu_admission(root,out,source,tree,argv,reports,*,wp5=False,r5_reset=False,r5_fresh=False,crb_binding=False,r2_unavailable=False):
+def read_wp4_cpu_admission(root,out,source,tree,argv,reports,*,wp5=False,r5_reset=False,r5_fresh=False,crb_binding=False,r2_unavailable=False,fresh_seed_availability=False):
     """Independent CPU monitor/receipt reader, not a runtime seal or grant.
 
     Reopen both children only after process-group quiescence. The existing
@@ -5542,6 +5542,8 @@ def read_wp4_cpu_admission(root,out,source,tree,argv,reports,*,wp5=False,r5_rese
     need(type(crb_binding) is bool and (not crb_binding or (wp5 and r5_fresh and not r5_reset)),
          'WP5 CRB independent CPU scope')
     need(type(r2_unavailable) is bool and (not r2_unavailable or crb_binding),'WP5 R2 availability independent CPU scope')
+    need(type(fresh_seed_availability) is bool and (not fresh_seed_availability or r2_unavailable),
+         'WP5 fresh seed availability independent CPU scope')
     out=Path(out).absolute()
     need(out==out.resolve() and out.is_dir() and not out.is_relative_to(Path(root).resolve()),
          'WP4 independent CPU evidence root')
@@ -5612,6 +5614,8 @@ def read_wp4_cpu_admission(root,out,source,tree,argv,reports,*,wp5=False,r5_rese
         need(p['r2_archive_availability']==a['r2_archive_availability']==R2_UNAVAILABLE_DISPOSITION,
              'WP5 CPU R2 availability disposition')
         prior_seed_metadata(root,r2_unavailable=True)
+    need(('fresh_seed_availability' in p)==('fresh_seed_availability' in a)==fresh_seed_availability,
+         'WP5 CPU fresh seed availability receipt scope')
     need(('crb_binding' in p)==('crb_binding' in a)==crb_binding,'WP5 CPU CRB receipt scope')
     if crb_binding:
         from .lf1_r4_diagnostic_binding import bind_sources
@@ -5623,6 +5627,20 @@ def read_wp4_cpu_admission(root,out,source,tree,argv,reports,*,wp5=False,r5_rese
         expected=spatial_force_source_witness(Path(root),c,deterministic_crb=True)['deterministic_crb']
         need(canon(p['crb_binding'])==canon(a['crb_binding'])==canon(expected),
              'WP5 independent CPU CRB projection identity')
+        if fresh_seed_availability:
+            from .lf1_seed_scope import FRESH_MISSING_POLICY,validate_fresh_missing_allowance
+            from .numerical_proposal import TRACKED_SEED_FIELDS
+            missing=seed['missing_historical_sources']
+            need(type(missing) is list and missing==sorted(set(missing))
+                 and p['fresh_seed_availability']==a['fresh_seed_availability']==seed['missing_historical_policy']==FRESH_MISSING_POLICY,
+                 'WP5 independent fresh seed availability identity')
+            validate_fresh_missing_allowance(c['seed_sources'],TRACKED_SEED_FIELDS,set(missing))
+            need(seed['raw_sources_sha256']==sha(canon(c['seed_sources']))
+                 and seed['raw_source_count']==3802 and seed['verified_source_count']==1262
+                 and seed['selected_source_count']==6 and seed['text_seed_rows']==32
+                 and seed['excluded_count']==159 and seed['excluded_sha256']==nq.SEED_REVIEW_FLOOR_SHA
+                 and seed['disjoint'] is True and seed['runtime_authorized'] is False,
+                 'WP5 independent fresh seed provenance')
     need(a['schema']==('LF1_WP5_R5_FRESH_ABSTRACT_1' if r5_fresh else 'LF1_WP5_R5_RESET_ABSTRACT_1' if r5_reset else 'LF1_WP5_ABSTRACT_BOUNDARY_2' if wp5 else 'LF1_WP4_ABSTRACT_BOUNDARY_3') and a['source']==source and a['tree']==tree and
          a['plan_sha256']==sha(canon(p)) and a['host_log_sha256']==sha(logs['static']),
          'WP4 independent abstract provenance')

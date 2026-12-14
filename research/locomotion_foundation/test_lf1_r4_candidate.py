@@ -598,6 +598,13 @@ class R4CandidateTest(unittest.TestCase):
             wp5=True,r5_fresh=True,crb_binding=True,r2_unavailable=True)[-1])['r2_unavailable'])
         with self.assertRaisesRegex(ValueError,'R2 availability CPU argv scope'):
             c.wp4_cpu_argv('.', '.', '.', None, '.', 'static',wp5=True,r5_fresh=True,r2_unavailable=True)
+        for stage,identity in (('static',None),('abstract',{'bytes':1,'sha256':'a'*64})):
+            args=c.wp4_cpu_argv('.', '.', '.', None, '.', stage,identity,wp5=True,r5_fresh=True,
+                crb_binding=True,r2_unavailable=True,fresh_seed_availability=True)
+            self.assertIs(json.loads(args[-1])['fresh_seed_availability'],True)
+        with self.assertRaisesRegex(ValueError,'fresh seed availability CPU argv scope'):
+            c.wp4_cpu_argv('.', '.', '.', None, '.', 'static',wp5=True,r5_fresh=True,
+                crb_binding=True,fresh_seed_availability=True)
         self.assertNotEqual(c.WP5_R5_FRESH_SEAL,c.WP5_SEAL)
         self.assertNotEqual(c.WP5_R5_FRESH_GRANT,c.WP5_GRANT)
         self.assertNotEqual(c._wp5_argv('wp5_native_worker'),c._wp5_argv('wp5_native_worker',r5_fresh=True))
