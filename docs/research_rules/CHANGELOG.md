@@ -2516,3 +2516,7 @@ Existing C2 projection, control transport and independent packet reader updated.
 ### 2026-12-14 ICT — Coupled WP5 scope 10 preflight and fresh Actor replay
 
 Extended the existing physical-only planner/supervisor and witness. Added worktree plan review, exact consumed scope 9 binding, an approved-plan digest requirement, durable independent fresh Actor check and phase-level wall timing. CORE v2.4.5 remains active. Frozen numerical, physical, PPO and resource contracts remain in force. This is source/CPU evidence only. [Qualification ledger](TASK_LEDGER.md#wp5-r6--coupled-physical-qualification-and-independent-fresh-actor-admission-2026-12-14-ict).
+
+
+## v2.4.6 — 2026-12-14 ICT — Native Runtime Consolidation & Direct Basic Locomotion Learning
+Owner approves MD-17–24, inherited MD-01–16; LF0 R15 native architecture reuse, qualified WP1–WP5 retention, minimum necessary projection, execution/evidence separation, decision-relevant tests, measured throughput and learning-first scorecard. Governance only; scope10 Owner-reported consumed STOP, prior scope11 expansion HOLD; no new runtime, numerical, marker, seal or PPO authority. Source/CPU engineering GO, LF1 production NO_GO. See CORE and TASK_LEDGER. Historical baselines and root ABI unchanged.
