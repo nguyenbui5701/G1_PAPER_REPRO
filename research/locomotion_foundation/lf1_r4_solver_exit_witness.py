@@ -467,6 +467,7 @@ def read_c2_held_capture(model,requested,initial,record,*,operations=None,physic
     need(req.dtype==np.float32 and req.shape[-1:]==(29,) and req.shape==qpos[...,7:].shape,
          'WP5 C2 held requested target')
     forwards=0;targets=[];counts=[];rejected_solves=[];rejected_physical=[]
+    target_changes=np.zeros(len(req) if batch else 1,np.int64)
     need(physical_context is None or (batch and operations is not None and
          set(physical_context)=={'limits','metadata','search_rule','tolerance'} and
          physical_context['search_rule']==WP5_R5_SEARCH_RULE),'WP5 C2 independent numerical scope')
@@ -487,6 +488,8 @@ def read_c2_held_capture(model,requested,initial,record,*,operations=None,physic
                  and bool(attempt['observation'])==(int(source)==0),'WP5 C2 held accepted observation source')
             obs=accepted_observation(row) if int(source)==1 else attempt['observation']
             t=obs['trace'];u=np.asarray(t['ctrl'])
+            need(same(obs['solver']['exit'].get('warm_input'),warm),
+                 'WP5 C2 solver warmstart input identity')
             need(same(obs['raw_mass'],obs['mass']),'WP5 C2 raw/full dense mass')
             need(same(u,expected) and normalized(qpos,np.asarray(obs['qpos'])) and same(obs['qvel'],qvel),
                  'WP5 C2 held evaluated input/target identity')
@@ -498,6 +501,9 @@ def read_c2_held_capture(model,requested,initial,record,*,operations=None,physic
                 expected=gate['projection']['applied']
                 if batch:expected=np.where(np.array([r['applied_in_conditional_interval'] for r in review['rows']])[:,None],u,expected)
                 need(not same(expected,u),'WP5 C2 held correction progress')
+                # Count changed targets separately from actually evaluated lanes.
+                changed=np.any(expected.view(np.uint32)!=u.view(np.uint32),axis=-1)
+                target_changes+=np.atleast_1d(changed).astype(np.int64)
             if physical_context is not None and not accepted:
                 # Rejected target proposals are not integrations, but each
                 # actual evaluated solve must pass the same numerical and
@@ -515,8 +521,13 @@ def read_c2_held_capture(model,requested,initial,record,*,operations=None,physic
                     r=read_wp2_solve(o['solver'],o['mass'],o['trace'],research_cap=12,
                         research_wide=True,vectorized=True,search_rule=physical_context['search_rule'])
                     rejected_solves.append(r)
-                    rejected_physical.append(read_wp2_physical(o['physical'],o['contact'],o['qpos'],o['qvel'],
-                        o['trace'],model,physical_context['limits'],physical_context['metadata']['layout']))
+                # Reuse the existing independent multi-lane physical oracle.
+                # It retains individual force/contact reports, not a mean gate.
+                physical=read_wp2_physical(obs['physical'],obs['contact'],obs['qpos'],obs['qvel'],
+                    obs['trace'],model,physical_context['limits'],physical_context['metadata']['layout'])
+                need(type(physical) is list and len(physical)==len(req),
+                     'WP5 C2 rejected physical lane coverage')
+                rejected_physical.extend(physical)
             forwards+=1;account(obs)
         raw=row['physics'];trace=raw['trace']
         need(same(raw['input_qpos'],qpos) and same(raw['input_qvel'],qvel) and
@@ -533,6 +544,8 @@ def read_c2_held_capture(model,requested,initial,record,*,operations=None,physic
         warm=np.asarray(trace['qacc'])
         targets.append(u.copy())
     end=record['endpoint']
+    need(same(end['solver']['exit'].get('warm_input'),warm),
+         'WP5 C2 endpoint solver warmstart input identity')
     need(same(end['trace']['ctrl'],targets[-1]) and normalized(qpos,np.asarray(end['qpos'])) and same(end['qvel'],qvel) and
          int(record['forwards'])==forwards+1,'WP5 C2 held endpoint identity/count')
     account(end)
@@ -545,6 +558,8 @@ def read_c2_held_capture(model,requested,initial,record,*,operations=None,physic
              operations['open_step_forwards']==1,'WP5 C2 held journal/attempt count binding')
     return dict(measurement_valid=True,conditional_steps=10,forward_calls=forwards+1,
                 correction_forwards=forwards-10,applied_targets=np.stack(targets),
+                correction_lane_forwards=(forwards-10)*len(target_changes),
+                correction_target_changes_by_lane=target_changes.tolist(),
                 held_operation_counts_verified=operations is not None,
                 rejected_solver_reports=rejected_solves,rejected_physical_reports=rejected_physical,
                 native_journal_verified=False,independent_solver_replay_verified=False,
@@ -2376,6 +2391,8 @@ def reconcile_wp2_packet(raw,operations,inputs,limits,metadata,control_index,*,h
     if dynamic:result.update(dynamic_scope)
     if c2_held:
         result.update(c2_held=True,correction_forwards=c2_review['correction_forwards'],
+                      correction_lane_forwards=c2_review['correction_lane_forwards'],
+                      correction_target_changes_by_lane=c2_review['correction_target_changes_by_lane'],
                       all_attempts_replayed=bool(accepted),native_authority=False)
     return result
 

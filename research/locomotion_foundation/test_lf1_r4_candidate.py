@@ -1736,7 +1736,7 @@ class R4CandidateTest(unittest.TestCase):
                 counts[0]+=1
                 acc=z(35).at[6].set(-100.)
                 return d.replace(qacc=acc,qacc_warmstart=acc),dict(
-                    solver_niter=j.asarray(1,j.int32),prev_cost=j.asarray(1.,j.float64),
+                    warm_input=d.qacc_warmstart,solver_niter=j.asarray(1,j.int32),prev_cost=j.asarray(1.,j.float64),
                     scaled_improvement=j.asarray(1.,j.float64),gradient_stop=j.asarray(True),
                     scaled_gradient=j.asarray(0.,j.float64),tolerance=j.asarray(1e-8,j.float32)),{},dict(
                     termination=j.asarray(1,j.int32),status=j.asarray(1,j.int32),
@@ -1771,6 +1771,18 @@ class R4CandidateTest(unittest.TestCase):
             wrong=copy.deepcopy(packet)
             wrong['c2_attempts'][0]['attempts'][1]['input_warmstart']=np.ones(35,np.float64)
             with self.assertRaisesRegex(ValueError,'same-prestate warmstart identity'):
+                read_c2_held_capture(m,request,init,wrong)
+            wrong=copy.deepcopy(packet)
+            wrong['c2_attempts'][0]['attempts'][0]['observation']['solver']['exit']['warm_input']=np.ones(35,np.float64)
+            with self.assertRaisesRegex(ValueError,'solver warmstart input identity'):
+                read_c2_held_capture(m,request,init,wrong)
+            wrong=copy.deepcopy(packet)
+            wrong['prefix'][0]['solver']['exit']['warm_input']=np.ones(35,np.float64)
+            with self.assertRaisesRegex(ValueError,'solver warmstart input identity'):
+                read_c2_held_capture(m,request,init,wrong)
+            wrong=copy.deepcopy(packet)
+            wrong['endpoint']['solver']['exit']['warm_input']=np.ones(35,np.float64)
+            with self.assertRaisesRegex(ValueError,'endpoint solver warmstart input identity'):
                 read_c2_held_capture(m,request,init,wrong)
             # Same input, impossible acceleration: no Euler and no successor.
             def impossible(m,d):
@@ -1814,6 +1826,21 @@ class R4CandidateTest(unittest.TestCase):
                 decoded=decode_wp2_packet(payload,batch=True,wp5_batch=True,c2_held=True)
                 br=read_c2_held_capture(m,requests,batch,decoded,operations=ops)
                 self.assertTrue(br['held_operation_counts_verified'])
+                self.assertEqual(br['correction_lane_forwards'],2*br['correction_forwards'])
+                self.assertEqual(br['correction_target_changes_by_lane'],[0,br['correction_forwards']])
+                from unittest.mock import patch
+                from .lf1_r4_candidate import WP5_R5_SEARCH_RULE
+                ctx=dict(limits={},metadata=dict(layout={}),search_rule=WP5_R5_SEARCH_RULE,tolerance=np.float32(1e-8))
+                mod='research.locomotion_foundation.lf1_r4_solver_exit_witness.'
+                with patch(mod+'read_wp2_solve',return_value={}) as solver_reader, \
+                     patch(mod+'read_wp2_physical',return_value=[{},{}]) as physical_reader:
+                    replay=read_c2_held_capture(m,requests,batch,decoded,operations=ops,physical_context=ctx)
+                    self.assertEqual(solver_reader.call_count,2*br['correction_forwards'])
+                    self.assertEqual(physical_reader.call_count,br['correction_forwards'])
+                    self.assertEqual(len(replay['rejected_physical_reports']),2*br['correction_forwards'])
+                    physical_reader.return_value=[{}]
+                    with self.assertRaisesRegex(ValueError,'rejected physical lane coverage'):
+                        read_c2_held_capture(m,requests,batch,decoded,operations=ops,physical_context=ctx)
                 np.testing.assert_array_equal(br['applied_targets'],
                     read_c2_held_capture(m,requests,batch,bpacket,operations=ops)['applied_targets'])
                 with self.assertRaisesRegex(ValueError,'C2 packet scope'):
