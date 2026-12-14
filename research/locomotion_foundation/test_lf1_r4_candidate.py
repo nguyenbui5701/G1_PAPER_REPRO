@@ -1159,6 +1159,51 @@ class R4CandidateTest(unittest.TestCase):
             with self.assertRaises(ValueError):read_wp4_sampling(jax,np,candidate,root,data,bad,limits)
             bad=copy.deepcopy(rows);bad[1]['extras']['raw_action'][0,0]+=np.float32(.1)
             with self.assertRaises(ValueError):read_wp4_sampling(jax,np,candidate,root,data,bad,limits)
+        # Exercise the same real initialization helper used before the
+        # physical worker's first forward; no mock network or native reset.
+        from brax.training.acme import specs
+        from .behavior_numerics import capture_inference
+        from .lf1_r4_candidate import wp5_c2_fresh_policy_init
+        from .lf1_p1_transaction import FRESH_TRAIN_ROOT
+        with enable_x64(False):
+            with self.assertRaisesRegex(ValueError,'fresh policy outer precision'):
+                wp5_c2_fresh_policy_init(jax,j,networks,stats,specs,0xC2000001)
+        with enable_x64():
+            fresh,parameters,reset_key,collector_key=wp5_c2_fresh_policy_init(
+                jax,j,networks,stats,specs,0xC2000001)
+            self.assertTrue(jax.config.x64_enabled)
+            self.assertTrue(all(v.dtype==j.float32 for v in jax.tree_util.tree_leaves(parameters[1:])))
+            with enable_x64(False):
+                qual=jax.random.fold_in(jax.random.PRNGKey(FRESH_TRAIN_ROOT),0xC2000001)
+                _,_,rk,ck,_=jax.random.split(qual,5)
+                _,ck=jax.random.split(ck)
+            np.testing.assert_array_equal(np.asarray(reset_key),np.asarray(rk))
+            np.testing.assert_array_equal(np.asarray(collector_key),np.asarray(ck))
+            obs={'state':j.broadcast_to(j.linspace(-.1,.1,103,dtype=j.float32),(64,103)),
+                 'privileged_state':j.zeros((64,216),j.float32)}
+            # Separate probe key: never advance the actual collector key.
+            draw=jax.random.fold_in(collector_key,0xF001)
+            captured=[]
+            policy=capture_inference(fresh,networks.make_inference_fn,captured)(parameters)
+            action,extra=policy(obs,draw)
+            jax.block_until_ready((action,extra))
+            self.assertEqual(len(captured),1)
+            logit=captured[0];raw=extra['raw_action'];lp=extra['log_prob']
+            for v,shape in ((logit,(64,58)),(raw,(64,29)),(action,(64,29)),(lp,(64,))):
+                self.assertEqual(v.shape,shape)
+                self.assertEqual(v.dtype,j.float32)
+                self.assertTrue(np.isfinite(np.asarray(v)).all())
+            with enable_x64(False):
+                expected=base.parametric_action_distribution.sample_no_postprocessing(logit,draw)
+            np.testing.assert_array_equal(np.asarray(raw),np.asarray(expected))
+            np.testing.assert_array_equal(np.asarray(action),
+                np.asarray(fresh.parametric_action_distribution.postprocess(raw)))
+            self.assertLessEqual(float(np.max(abs(np.asarray(lp)-density_reference(
+                np,np.asarray(raw),np.asarray(logit))))),limits['logprob_abs'])
+            value=fresh.value_network.apply(parameters[0],parameters[2],obs)
+            self.assertEqual(value.shape,(64,))
+            self.assertEqual(value.dtype,j.float32)
+            self.assertTrue(np.isfinite(np.asarray(value)).all())
         self.assertEqual(jax.config.x64_enabled,original)
 
     def test_candidate_rejects_unbound_or_wrong_distribution(self):

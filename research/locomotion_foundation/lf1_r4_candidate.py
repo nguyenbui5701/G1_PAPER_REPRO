@@ -5574,7 +5574,7 @@ def wp5_native_context(*,reserved=False,r5_fresh=False):
 
 # Physical-only C2 admission is deliberately disjoint from WP5 scratch PPO.
 # The Owner executes the exact pinned launcher; no historical grant is used.
-WP5_C2_PHYSICAL_SCOPE='WP5_R6_C2_NEWTON_DIRECTION_PHYSICAL_ONLY_ONCE_7'
+WP5_C2_PHYSICAL_SCOPE='WP5_R6_C2_FRESH_POLICY_PHYSICAL_ONLY_ONCE_8'
 
 
 def wp5_c2_physical_plan(root,cpu_archive,r3_archive,r15_archive,source):
@@ -5601,7 +5601,8 @@ def wp5_c2_physical_plan(root,cpu_archive,r3_archive,r15_archive,source):
     prior_dynamics_source='092ba2920d707c07c67954af4a219f969c5f7ad8'
     prior_ordered_source='b6f6f13d2cc86b012124e44d9dfe4a62aca33e87'
     prior_dense_source='e9dea0daf9f6f546c4caba031f01547abf860ab4'
-    ancestors=(prior_dense_source,prior_ordered_source,prior_dynamics_source,prior_pin_repair,prior_crb_source,prior_compiled,prior_geometry,prior_native,base)
+    prior_newton_source='a55b6dd8350053a9f5f916bf71939acb919e27e3'
+    ancestors=(prior_newton_source,prior_dense_source,prior_ordered_source,prior_dynamics_source,prior_pin_repair,prior_crb_source,prior_compiled,prior_geometry,prior_native,base)
     need(all(nq.git(root,'rev-parse','HEAD'+'^'*depth).decode().strip()==expected
              for depth,expected in enumerate(ancestors,1)),
          'WP5 C2 physical requires exact STOP and streaming CPU ancestors')
@@ -5727,6 +5728,34 @@ def wp5_c2_physical_plan(root,cpu_archive,r3_archive,r15_archive,source):
         'crb_binding.json':dict(bytes=1452,sha256='af30bb5384ab24af24a4bc2e92ec7451a3da9c1ed8cda6ac9a85f47a19a277d5')}
     for name,pin in dense_packets.items():
         read_packet(dense_slot/name,pin,32<<20,verify_only=True)
+    newton_slot=Path('/data/nguyenbui/iarl/lf1_wp5_once_5b057f77e25d8ddc195fa4d79892a382338aa44e66a8c3486c78895f61ece19d')
+    newton_stop=dict(bytes=25750,sha256='1abeec6580fbaa9a516e39e8058901740fef4e2cc1adc11b2ff3dac3755a560e')
+    old_newton=nq.exact_json(read_packet(newton_slot/'qualification.result.json',newton_stop,16777216))
+    nr=old_newton['compiled_repro']
+    need(old_newton['plan']['source']==prior_newton_source and
+         old_newton['plan_sha256']==newton_slot.name.removeprefix('lf1_wp5_once_') and
+         not old_newton['retry_allowed'] and not old_newton['full_control_pass'] and
+         all(nr[k] is True for k in ('complete','exact','same_executable_exact','cross_width_exact',
+             'ordered_crb_exact','dense_factor_pass','newton_direction_pass')) and
+         nr['completed_lane_forwards']==190 and nr['solver_attempts']==nr['positive_trials']==1126 and
+         nr['diagnostic_integrations']==0 and
+         old_newton['cold_accounting']['recorded_complete_counts']==dict(lane_forwards=933,
+             lane_integrations=640,positive_trials=4359,solver_attempts=4359),
+         'WP5 C2 exact consumed fresh policy scope STOP')
+    newton_packets={
+        'compiled_repro/input_64.leaf':prior_packets['input_64.leaf'],
+        'compiled_repro/w64_r0.leaf':dict(bytes=9522680,sha256='cbb368edf12be56ec99ff35f6243c1148cf991a6f3c212498a0956937ca6f4f8'),
+        'compiled_repro/w01_r0.leaf':dict(bytes=173363,sha256='b3161807253749ecbe8a58bcca57818f45c45a725acf7b6c28311174cad9ced4'),
+        'compiled_repro.review.json':dict(bytes=12870,sha256='a7631dbba9cd6f9e4d0f511a7191e74178cbd34ba0417a1aea9626d1e2acf60d'),
+        'crb_binding.json':dict(bytes=1936,sha256='2a07a7b4205e9566409c5144dc8e87baf2780245e19b3739b85d2b34a62d3a0d'),
+        'retained.review.json':dict(bytes=5351,sha256='65b53037794af88882862c8f7277aab439d192508298aec24ef5f23a7141fab7')}
+    for name,pin in newton_packets.items():
+        read_packet(newton_slot/name,pin,32<<20,verify_only=True)
+    retained_review=nq.exact_json(read_packet(newton_slot/'retained.review.json',
+        newton_packets['retained.review.json'],16777216))
+    need(all(retained_review[k] is True for k in ('accepted_control','all_attempts_replayed','geometry_replayed')) and
+         retained_review['compiled_repro']['exact'] is True and
+         retained_review['correction_lane_forwards']==229,'WP5 C2 prior retained acceptance')
     tree=nq.git(root,'rev-parse','HEAD^{tree}').decode().strip()
     for x in (cpu_archive,r3_archive,r15_archive):
         p=Path(x);need(p.is_absolute() and p==p.resolve() and p.is_file(),'WP5 C2 physical archive path')
@@ -5784,6 +5813,7 @@ def wp5_c2_physical_plan(root,cpu_archive,r3_archive,r15_archive,source):
         prior_dynamics_stop=dynamics_stop,prior_dynamics_slot=str(dynamics_slot),prior_dynamics_packets=dynamics_packets,
         prior_ordered_stop=ordered_stop,prior_ordered_slot=str(ordered_slot),prior_ordered_packets=ordered_packets,
         prior_dense_stop=dense_stop,prior_dense_slot=str(dense_slot),prior_dense_packets=dense_packets,
+        prior_newton_stop=newton_stop,prior_newton_slot=str(newton_slot),prior_newton_packets=newton_packets,
         crb_adapter=crb,crb_parents=parents,dense_factor_reference='FP64_DENSE_BACKWARD_ERROR_V1',
         newton_direction_reference='FP64_NEWTON_DIRECTION_BACKWARD_ERROR_V1',
         compiled_repro_widths=[64,16,8,4,2,1],
@@ -5871,6 +5901,39 @@ def wp5_c2_physical_live(*,out=None,plan_sha256=None,operation=None):
     return ctx
 
 
+def wp5_c2_fresh_policy_init(jax,jp,networks,stats,specs,seed_domain):
+    """One FP32 initialization path for CPU preflight and the physical worker.
+
+    No environment, reset, forward, policy draw or optimizer dispatch.
+    Preserve the existing qualification seed and five-way split.
+    """
+    from .lf1_p1_learner import make_production_network
+    from .lf1_p1_transaction import FRESH_TRAIN_ROOT
+    need(jax.config.x64_enabled and seed_domain==0xC2000001,
+         'WP5 C2 fresh policy outer precision/seed scope')
+    with jax.experimental.disable_x64():
+        base=make_production_network(jax,jp,networks,stats)
+        qual_key=jax.random.fold_in(jax.random.PRNGKey(FRESH_TRAIN_ROOT),seed_domain)
+        ak,vk,rk,ck,_=jax.random.split(qual_key,5)
+        actor=base.policy_network.init(ak)
+        critic=base.value_network.init(vk)
+        normalizer=stats.init_state({'state':specs.Array((103,),jp.float32),
+                                    'privileged_state':specs.Array((216,),jp.float32)})
+        _,key=jax.random.split(ck)
+        need(all(x.dtype==jp.float32 for x in jax.tree_util.tree_leaves((actor,critic))),
+             'WP5 C2 fresh parameter precision')
+        for field in (normalizer.mean,normalizer.std):
+            need(set(field)=={'state','privileged_state'} and
+                 field['state'].shape==(103,) and field['privileged_state'].shape==(216,) and
+                 all(x.dtype==jp.float32 for x in field.values()),
+                 'WP5 C2 fresh normalizer precision')
+    network=bind_candidate_network(jax,jp,base,wp4_sampling=True)
+    need(jax.config.x64_enabled and
+         network.policy_network.init is base.policy_network.init and network.value_network is base.value_network,
+         'WP5 C2 fresh candidate binding identity')
+    return network,(normalizer,actor,critic),rk,key
+
+
 def wp5_c2_physical_worker(slot,digest):
     """Bounded actual GPU physical qualification, not a learner transaction."""
     import ctypes,os,resource,signal,time
@@ -5881,7 +5944,6 @@ def wp5_c2_physical_worker(slot,digest):
     from .lf1_p1_chain import write_packet
     from .lf1_r4_r3_held import WarningWitness
     from .lf1_r4_solver_exit_witness import wp5_reader_group,read_wp2_operations
-    from .lf1_p1_learner import make_production_network
     from .source_projection import prepare_native_source
     global _WP5_C2_PHYSICAL_WORKER
     root=Path.cwd();slot=Path(slot);pid=os.getppid()
@@ -5939,6 +6001,12 @@ def wp5_c2_physical_worker(slot,digest):
             need(b.sha(b.canon(binding))==plan['binding_sha256'],'WP5 C2 actual binding')
             save('binding.json',binding)
             with jax.experimental.enable_x64():
+                # Fail before any retained/native physical forward if the fresh
+                # policy initialization or precision binding cannot be constructed.
+                network,params,rk,key=wp5_c2_fresh_policy_init(jax,jp,api['networks'],api['stats'],
+                    api['specs'],plan['qualification_seed_domain'])
+                policy=api['networks'].make_inference_fn(network)(params)
+                jax.block_until_ready(params)
                 bound=bind_wp2_model(api,root,inputs,r3,research_cap=12,search_rule=WP5_R5_SEARCH_RULE)
                 ledger=dict(limit=plan['correction_cap'],charged=0,pending=None)
                 def sink(i):
@@ -5988,16 +6056,6 @@ def wp5_c2_physical_worker(slot,digest):
                     init,step=factory(jax,jp,api['types'],env,lanes=plan['shard_lanes'],unroll=32,offset=0,
                         qualification_only=True,limits=c['limits'],operation=fresh.lifecycle,batch_reset=provider['reset'],
                         canonical_control=control,physical_accept=accept,physical_finalize=finalize,c2_held=True)
-                    with jax.experimental.disable_x64():
-                        network=bind_candidate_network(jax,jp,make_production_network(jax,jp,api['networks'],api['stats']),
-                                                       wp4_sampling=True)
-                        qual_key=jax.random.fold_in(jax.random.PRNGKey(t.FRESH_TRAIN_ROOT),plan['qualification_seed_domain'])
-                        ak,vk,rk,ck,_=jax.random.split(qual_key,5)
-                        actor=network.policy_network.init(ak);critic=network.value_network.init(vk)
-                        normalizer=api['stats'].init_state({'state':api['specs'].Array((103,),jp.float32),
-                            'privileged_state':api['specs'].Array((216,),jp.float32)})
-                        policy=api['networks'].make_inference_fn(network)((normalizer,actor,critic))
-                        _,key=jax.random.split(ck)
                     begin=time.monotonic_ns()
                     carry=init(rk,evidence=fresh)
                     provider['initial_accept'](plan['shard_lanes'])
@@ -6128,7 +6186,7 @@ def wp5_c2_physical_supervise(cpu_archive,r3_archive,r15_archive,source,approval
                 by_width[k]=dict(lower_ns=first['lower_ns'],compile_ns=first['compile_ns'],
                     diagnostic_first_execute_ns=first['execute_ns'],diagnostic_repeat_execute_ns=repeat['execute_ns'],
                     control_execute_ns=0,reset_execute_ns=0,control_calls=0,reset_calls=0)
-            def execution_rows(items,kind):
+            def execution_rows(items,kind,*,record_widths=True):
                 lane_total=kernel_total=gather_ns=transport_ns=merge_ns=execute_ns=0
                 forward_next={}
                 for row in items:
@@ -6146,8 +6204,10 @@ def wp5_c2_physical_supervise(cpu_archive,r3_archive,r15_archive,source,approval
                         need(k in by_width and x['cache_hit'] is True and x['lower_ns']==x['compile_ns']==0 and
                              type(x['execute_ns']) is int and x['execute_ns']>0,
                              'WP5 C2 actual cached execution identity')
-                        by_width[k][kind+'_execute_ns']+=x['execute_ns']
-                        by_width[k][kind+'_calls']+=1;execute_ns+=x['execute_ns']
+                        if record_widths:
+                            by_width[k][kind+'_execute_ns']+=x['execute_ns']
+                            by_width[k][kind+'_calls']+=1
+                        execute_ns+=x['execute_ns']
                 return dict(logical_forwards=len(items),evaluated_lanes=lane_total,
                     kernel_invocations=kernel_total,gather_ns=gather_ns,transport_ns=transport_ns,
                     merge_ns=merge_ns,execute_ns=execute_ns)
@@ -6155,7 +6215,11 @@ def wp5_c2_physical_supervise(cpu_archive,r3_archive,r15_archive,source,approval
             need(control_profile['kernel_invocations']<=plan['max_control_kernel_invocations'] and
                  reset_profile['kernel_invocations']<=plan['max_reset_kernel_invocations'],
                  'WP5 C2 compiled kernel dispatch cap')
-            profiles=dict(control=control_profile,reset=reset_profile,observed_widths=sorted(map(int,by_width)),
+            need(all(x['shard'] in ('shard_000','shard_001') for x in forwards+resets),'WP5 C2 physical profile shard identity')
+            fresh_profile=execution_rows([x for x in forwards if x['shard']=='shard_001'],'control',record_widths=False)
+            retained_profile=execution_rows([x for x in forwards if x['shard']=='shard_000'],'control',record_widths=False)
+            profiles=dict(control=control_profile,reset=reset_profile,fresh_control=fresh_profile,
+                retained_control=retained_profile,observed_widths=sorted(map(int,by_width)),
                 timings_by_width=by_width,geometry_evaluations=len(geometry),
                 geometry_elapsed_ns=sum(x['elapsed_ns'] for x in geometry),
                 risk_lane_events=sum(len(x['risk_lanes']) for x in geometry),
@@ -6226,6 +6290,9 @@ def wp5_c2_physical_supervise(cpu_archive,r3_archive,r15_archive,source,approval
             fresh_max_extra_lane_forwards_per_control=max(x['correction_lane_forwards'] for x in fresh),
             fresh_max_control_ns=max(x['control_ns'] for x in fresh),
             fresh_max_total_tick_ns=max(x['elapsed_ns'] for x in fresh),
+            fresh_control_profile=profiles['fresh_control'],
+            fresh_mean_tick_ns=sum(x['elapsed_ns'] for x in fresh)/len(fresh),
+            fresh_correction_fraction=fresh_extra/(11*len(fresh)*plan['shard_lanes']),
             extrapolated_control_only_ns=max(x['control_ns'] for x in fresh)*calls,
             extrapolated_tick_ns=max(x['elapsed_ns'] for x in fresh)*calls,
             correction_quota_approved=False,full_rollout_measured=False)
