@@ -6,6 +6,7 @@ SIZES=(103,512,256,64,58)
 ROW_BLOCK=2048
 WP5_SHARD=64  # Physical evidence stays bounded independently of the policy batch.
 WP5_R5_SEARCH_RULE='CONSTRAINT_PIECEWISE_QUADRATIC_V1'
+WP5_R5_PRECISION_RULE='SPLIT26_27_COMPENSATED_DERIVATIVE_V1'
 SCHEMA='LF1_R4_C1_CONDITIONAL_1'
 
 def need(ok,msg):
@@ -505,7 +506,7 @@ def wp2_search(jax,jp,mass,jac,aref,fs,d,fl,bilateral,friction,a,g,p,*,research_
     direction_slope=grad@direction
     valid=valid&jp.isfinite(direction_slope)
     if search_rule is not None:
-        # Exact convex piecewise-quadratic restriction to [0,1].
+        # FP64 predictor of the convex piecewise-quadratic restriction to [0,1].
         # These are derivative breakpoints, not accepted objective trials.
         v=j@direction
         denom=jp.where(v!=0,v,1.)
@@ -524,8 +525,69 @@ def wp2_search(jax,jp,mass,jac,aref,fs,d,fl,bilateral,friction,a,g,p,*,research_
         dl,dh=der[idx-1],der[idx]
         alpha0=lo-dl*(hi-lo)/jp.where(dh>dl,dh-dl,1.)
         alpha0=jp.where(der[-1]<=0,1.,jp.clip(alpha0,lo,hi))
-        step_valid=(jp.all(jp.isfinite(der))&jp.isfinite(alpha0)&
-                    (curvature>0)&(der[0]<0)&(alpha0>0)&(alpha0<=1))
+        # Compensated binary64 root refinement. Split each significand
+        # into 26+27 bits by bitcast: the high-high and cross products
+        # are representable, without a multiply/subtract cancellation.
+        # No optimization_barrier (JAX 0.4.35 lacks its batching rule).
+        def two_sum(a,b):
+            s=a+b;t=s-a
+            return s,(a-(s-t))+(b-t)
+        def add(x,y):
+            s,e=two_sum(x[0],y[0])
+            return two_sum(s,(e+x[1])+y[1])
+        def pair(x):return x,jp.zeros_like(x)
+        def neg(x):return -x[0],-x[1]
+        def split(x):
+            bits=jax.lax.bitcast_convert_type(x,jp.uint64)
+            h=jax.lax.bitcast_convert_type(bits&jp.uint64(0xfffffffff8000000),jp.float64)
+            return h,x-h
+        def mul(x,y):
+            a,b=x[0],y[0];ah,al=split(a);bh,bl=split(b)
+            prod=add(add(pair(ah*bh),pair(ah*bl)),add(pair(al*bh),pair(al*bl)))
+            return add(prod,pair(a*y[1]+x[1]*b))
+        def sum_pair(x):
+            n=x[0].shape[-1];pad=2**(n-1).bit_length()-n
+            pads=[(0,0)]*(x[0].ndim-1)+[(0,pad)]
+            h,l=(jp.pad(t,pads) for t in x)
+            while h.shape[-1]>1:
+                h,l=add((h[...,::2],l[...,::2]),(h[...,1::2],l[...,1::2]))
+            return h[...,0],l[...,0]
+        def dot(x,y):return sum_pair(mul(x,y))
+        def rounded(x):return x[0]+x[1]
+        ex=add(dot(pair(j),pair(z)),neg(pair(r)))
+        ev=dot(pair(j),pair(direction))
+        el=dot(pair(direction),add(dot(pair(m),pair(z)),neg(pair(f))))
+        ec=dot(pair(direction),dot(pair(m),pair(direction)))
+        vv=rounded(ev);cc=rounded(ec)
+        def stable_derivative(t):
+            yy=add(ex,mul(pair(t),ev))
+            ky=mul(pair(k),yy);yr=rounded(yy);kr=rounded(ky)
+            active=jp.where(friction,jp.abs(kr)<l,bilateral|(yr<0.))
+            sat=jp.where(kr<0.,-l,l)
+            force=(jp.where(active,ky[0],jp.where(friction,sat,0.)),jp.where(active,ky[1],0.))
+            der=rounded(add(add(el,mul(pair(t),ec)),dot(force,ev)))
+            slope=cc+jp.sum(jp.where(active,k*vv*vv,0.))
+            return der,slope
+        d0,_=stable_derivative(jp.asarray(0.,jp.float64))
+        d1,_=stable_derivative(jp.asarray(1.,jp.float64))
+        def refine(_,t):
+            dt,ct=stable_derivative(t)
+            return jp.clip(t-dt/jp.where(ct>0.,ct,1.),0.,1.)
+        alpha0=jax.lax.fori_loop(0,2,refine,alpha0)
+        alpha0=jp.where(d1<=0.,1.,alpha0)
+        def bracket(t):
+            lo=jp.maximum(0.,t-1e-10);hi=jp.minimum(1.,t+1e-10)
+            dl,_=stable_derivative(lo);dh,_=stable_derivative(hi)
+            return (t>0.)&(t<=1.)&jp.isfinite(dl)&jp.isfinite(dh)&(dl<=0.)&((hi==1.)|(dh>=0.))
+        # A bounded, derivative-only fallback for a segment crossing. Under
+        # vmap the while-loop stops when all active lanes have a bracket.
+        def pending(state):return (state[0]<36)&~state[4]&(direction_slope<0.)
+        def bisect(state):
+            i,lo,hi,_,_=state;mid=(lo+hi)*.5;dm,_=stable_derivative(mid)
+            return i+1,jp.where(dm<0.,mid,lo),jp.where(dm<0.,hi,mid),mid,bracket(mid)
+        _,_,_,alpha0,ok=jax.lax.while_loop(pending,bisect,
+            (jp.asarray(0,jp.int32),jp.asarray(0.,jp.float64),jp.asarray(1.,jp.float64),alpha0,bracket(alpha0)))
+        step_valid=jp.isfinite(d0)&jp.isfinite(d1)&jp.isfinite(cc)&(cc>0.)&(d0<0.)&ok
         valid=valid&((direction_slope>=0)|step_valid)
     status=jp.where(~valid,4,jp.where(direction_slope<0,0,2)).astype(jp.int32)
     # Fixed six slots, valid prefix; count includes only evaluated positive trials.
@@ -2229,9 +2291,9 @@ WP5_BOOTSTRAP_CONSUMED_SEAL='docs/research_rules/LF1_WP5_R4_BOOTSTRAP_STATIC_SEA
 WP5_BOOTSTRAP_CONSUMED_GRANT='docs/research_rules/LF1_WP5_R4_BOOTSTRAP_OWNER_ONCE.json'
 WP5_SEAL='docs/research_rules/LF1_WP5_R4_PRECISION_STATIC_SEAL.json'
 WP5_GRANT='docs/research_rules/LF1_WP5_R4_PRECISION_OWNER_ONCE.json'
-# Distinct prospective authority after the consumed R5 native reader STOP.
-WP5_R5_FRESH_SEAL='docs/research_rules/LF1_WP5_R5_ORACLE_STATIC_SEAL.json'
-WP5_R5_FRESH_GRANT='docs/research_rules/LF1_WP5_R5_ORACLE_OWNER_ONCE.json'
+# Distinct prospective authority after the consumed R5 precision STOP.
+WP5_R5_FRESH_SEAL='docs/research_rules/LF1_WP5_R5_STABLE_STATIC_SEAL.json'
+WP5_R5_FRESH_GRANT='docs/research_rules/LF1_WP5_R5_STABLE_OWNER_ONCE.json'
 
 
 def wp5_contract():
@@ -2295,6 +2357,8 @@ def wp5_r5_reset_contract():
         cpu_child_seconds=base['cpu_child_seconds'],cpu_log_bytes=base['cpu_log_bytes'],
         strict_physical_excess=0,forbidden_contacts=0,stop_policy=base['stop_policy'],
         held_alpha_bracket_abs=1e-10,rounding_rule='EXACT_SPLIT_OR_FUSED_BINARY64_V1',
+        alpha_precision_rule=WP5_R5_PRECISION_RULE,alpha_local_refinements=2,alpha_bisection_cap=36,
+        alpha_reader_rule='BOUNDED_SIGN_FILTER_EXTENDED_THEN_EXACT_DYADIC_V1',
         native_release=False,resource_qualified=False,numerical_approved=False,
         runtime_authorized=False,production_authorized=False,retry_allowed=False)
 
@@ -4027,6 +4091,30 @@ def wp3_retired_markers(root,*,full_control=False,canonical=False,wp4=False,wp5=
              account['recorded_complete_counts']==dict(lane_forwards=896,lane_integrations=0,
                  solver_attempts=5926,positive_trials=5926) and marker['phase']=='initializing' and
              marker['current']==[13,-1] and marker['retry_allowed'] is False,'WP5 R5 consumed oracle STOP')
+        # The next oracle grant is also consumed. Exact historical scope,
+        # including the real producer-alpha failure, cannot be relabelled.
+        for k,n,d in (
+            ('docs/research_rules/LF1_WP5_R5_ORACLE_STATIC_SEAL.json',15954,
+             '3f6627a351190612990bdff0b43be38be6116a92e1b11e3da94b9b8bbf45e711'),
+            ('docs/research_rules/LF1_WP5_R5_ORACLE_OWNER_ONCE.json',821,
+             '456ef6481270842cc4726256c9e3ed9d646342923d736224952fc137c7857ec4')):
+            result[k]=read_packet(Path(root)/k,dict(bytes=n,sha256=d),65536)
+        slot=Path('/data/nguyenbui/iarl/lf1_wp5_once_8f40a81c214708e952acaf46c6aa741fd855bbc8086b1ab64e707d03f5d2e61c')
+        need(slot==slot.resolve() and slot.is_dir(),'WP5 R5 consumed oracle reservation')
+        stopped=exact_json(read_packet(slot/'stop.json',dict(bytes=2346,
+            sha256='6d3f3a5b2dea1a637dbe914fd6f2a907f4b21516af8470a2d8f03db16a4ede3d'),65536))
+        marker=exact_json(read_packet(slot/'wp5_stop.json',dict(bytes=237,
+            sha256='b648675ea8990ca577669cd9cb2ee3d32a8b1beda8839134b9fd67141b606c53'),4096))
+        read_packet(slot/'monitor'/'worker.log',dict(bytes=24831,
+            sha256='aee06c7bd9016fc455e9d3de4c0c6c3e545fcd46931af8115a07ab5f0a720675'),65536)
+        account=stopped['stop_accounting']
+        need(stopped['auth']['plan_sha256']==marker['plan_sha256']==slot.name[len('lf1_wp5_once_'):] and
+             stopped['child']['group_quiescent'] is True and stopped['retry_allowed'] is False and
+             stopped['candidate_review_complete'] is False and account['journals']==37 and
+             account['training_prefix'] is None and account['committed_optimizer_updates']==0 and
+             account['recorded_complete_counts']==dict(lane_forwards=2368,lane_integrations=0,
+                 solver_attempts=15660,positive_trials=15660) and marker['phase']=='initializing' and
+             marker['current']==[36,-1] and marker['retry_allowed'] is False,'WP5 R5 consumed producer precision STOP')
     return result
 
 
