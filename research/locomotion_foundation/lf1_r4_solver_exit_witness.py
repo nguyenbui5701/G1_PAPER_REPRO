@@ -1974,7 +1974,7 @@ def decode_wp2_packet(raw,*,batch=False,wp5_batch=False,c2_held=False):
         # the known dictionary edges; actual numerical/physical readers
         # still reject missing nonempty G1 metadata and contact fields.
         for row in root['prefix']:
-            row['physics'].setdefault('contact',{})
+            if 'physics' in row:row['physics'].setdefault('contact',{})
             row['solver'].setdefault('metadata',{})
         for g in root['c2_attempts']:
             for a in g['attempts']:
@@ -5322,13 +5322,47 @@ def read_wp4_cpu_admission(root,out,source,tree,argv,reports,*,wp5=False,r5_rese
                  (exact_selected(merged['data'],base['data'],inactive) and
                   exact_selected(merged['solver'],base['solver'],inactive)) is actual['exact_inactive_preserved'],
                  'WP5 C2 actual retained parity evidence')
+            # Rebind the actual input, targets and warmstart from the original
+            # read-only retained source. The raw probe is not its own input authority.
+            from .lf1_p1_chain import read_wp5_packet
+            retained_plan=motion['plan_sha256']
+            need(retained_plan=='2b01850bd84a87cacc8981b0088440fb14c1f9dccd6d4675bc8379325a566bec',
+                 'WP5 C2 retained plan identity')
+            pre_path=Path('/data/nguyenbui/iarl/lf1_wp5_once_'+retained_plan)/'shard_000'/'physical_pre_00.leaf'
+            _,original=decode_leaf_packet(np,read_wp5_packet(pre_path,actual['input_receipt'],contract['packet_cap']))
+            def same(a,b):return a.dtype==b.dtype and a.shape==b.shape and a.tobytes()==b.tobytes()
+            warm=original["['state'].qacc_warmstart"]
+            u=original["['proposal']['applied']"];z=flat["['corrected_target']"]
+            need(same(flat["['input_warmstart']"],warm) and same(flat["['initial_target']"],u) and
+                 z.shape==u.shape and z.dtype==u.dtype and same(z[inactive],u[inactive]) and
+                 same(base['data']['.ctrl'],u) and same(merged['data']['.ctrl'],z) and same(compare['data']['.ctrl'],z) and
+                 all(same(item['solver']['exit']['warm_input'],warm) for item in (base,merged,compare)) and
+                 actual['correction_exercised'] is bool(failed and len(ids)<WP5_SHARD and not same(z,u)),
+                 'WP5 C2 actual same-prestate target/warmstart binding')
             rows=actual['rows']
             need([(r['source'],r['lane']) for r in rows]==
-                 [('baseline',k) for k in range(WP5_SHARD)]+[(name,k) for name in ('merged','comparison') for k in ids] and
+                 [('baseline',k) for k in range(WP5_SHARD)]+[('merged',k) for k in ids]+
+                 [('comparison',k) for k in range(WP5_SHARD)] and
                  all(type(r['attempts']) is int and 0<=r['attempts']<=12 and
                      type(r['positive_trials']) is int and r['attempts']<=r['positive_trials']<=6*r['attempts'] and
                      type(r['numerical']) is type(r['instantaneous_physical']) is bool for r in rows),
                  'WP5 C2 actual independent reader lane inventory')
+            observations={'baseline':base,'merged':merged,'comparison':compare}
+            for r in rows:
+                h=observations[r['source']]['solver']['history'];k=r['lane']
+                need(r['attempts']==int(h['attempts'][k]) and
+                     r['positive_trials']==int(np.sum(h['history']['count'][k])),
+                     'WP5 C2 actual per-lane operation counts')
+            need(len(rows)==actual['actual_lane_forwards'] and
+                 actual['actual_solver_attempts']==sum(r['attempts'] for r in rows) and
+                 actual['actual_positive_trials']==sum(r['positive_trials'] for r in rows),
+                 'WP5 C2 actual aggregate solver accounting')
+            groups=actual['reader_timings']
+            need([(r['source'],r['lanes']) for r in groups]==
+                 [('baseline',WP5_SHARD),('merged',len(ids)),('comparison',WP5_SHARD)] and
+                 all(type(r['elapsed_ns']) is int and r['elapsed_ns']>0 for r in groups) and
+                 sum(r['elapsed_ns'] for r in groups)<=actual['independent_reader_ns'],
+                 'WP5 C2 measured reader group timing')
             need(type(actual['timings']) is list and len(actual['timings'])==3 and
                  all(set(x)=={'compile_ns','execute_ns'} and all(type(n) is int and n>0 for n in x.values()) for x in actual['timings']) and
                  all(type(actual[k]) is int and actual[k]>0 for k in ('durable_io_ns','independent_reader_ns')) and
@@ -5336,7 +5370,7 @@ def read_wp4_cpu_admission(root,out,source,tree,argv,reports,*,wp5=False,r5_rese
                      <=monitor['abstract']['last_elapsed']*10**9,'WP5 C2 actual monitored timing')
             # A failed parity or physical comparison is never an admission.
             # A successful first-retry probe still does not measure a full C2 control/rollout.
-            projection['c2_first_retry_pass']=actual['exact_selected_parity'] and actual['exact_inactive_preserved'] and all(
+            projection['c2_first_retry_pass']=actual['correction_exercised'] and actual['exact_selected_parity'] and actual['exact_inactive_preserved'] and all(
                 r['numerical'] and r['instantaneous_physical'] for r in rows)
             projection['c2_actual_probe_lane_forwards']=actual['actual_lane_forwards']
             plan_c2=p['c2_correction_contract']
@@ -5353,11 +5387,14 @@ def read_wp4_cpu_admission(root,out,source,tree,argv,reports,*,wp5=False,r5_rese
             # This is a cost sensitivity, not a certified rate for C2.
             # Charge the complete historical serial replay for each 64
             # correction lanes, twice for preaccept and cold replay.
-            per_lane=(replay_ns+63)//64
+            retained_per_lane=(replay_ns+63)//64
+            actual_per_lane=max((r['elapsed_ns']+r['lanes']-1)//r['lanes'] for r in groups)
+            per_lane=max(retained_per_lane,actual_per_lane)
             margin=max(0,contract['reference_budget_seconds']*10**9-projection['combined_reference_projection_ns'])
             r5_review['c2_selective_lowering']=c2
-            projection.update(c2_resource_qualified=False,c2_reference_scope='RETAINED_STAGE7_SERIAL_REPLAY_PROXY_NOT_ACTUAL_C2',
-                c2_retained_serial_replay_ns=replay_ns,c2_reference_proxy_ns_per_lane=per_lane,
+            projection.update(c2_resource_qualified=False,c2_reference_scope='MEASURED_RETAINED_FIRST_RETRY_READER_SENSITIVITY_NOT_FULL_CONTROL',
+                c2_retained_serial_replay_ns=replay_ns,c2_measured_reader_ns_per_lane=actual_per_lane,
+                c2_reference_proxy_ns_per_lane=per_lane,
                 c2_proxy_max_extra_lane_forwards=min(plan_c2['max_extra_lane_forwards'],margin//(2*per_lane)),
                 c2_worst_case_extra_reference_proxy_ns=2*per_lane*plan_c2['max_extra_lane_forwards'],
                 c2_dense_wire_worst_case_bytes=c2['dense_packet_bound_bytes']*contract['control_batches']+plan_c2['journal_bytes'])

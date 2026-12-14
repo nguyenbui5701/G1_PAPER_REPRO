@@ -301,7 +301,8 @@ class R4CandidateTest(unittest.TestCase):
             # separately exercise same-solve and physical numerical evidence.
             from .lf1_r4_candidate import WP5_R5_SEARCH_RULE
             c2_targets=np.arange(10*lanes*29,dtype=np.float32).reshape(10,lanes,29)*np.float32(.001)
-            c2=dict(packet,c2_attempts=tuple(dict(point=dict(applied=action.copy()),attempts=(dict(
+            c2=dict(packet,prefix=tuple(dict(solver=solve,physics=dict(fixture=np.zeros(lanes,np.float32))) for _ in range(10)),
+                c2_attempts=tuple(dict(point=dict(applied=action.copy()),attempts=(dict(
                 source=counter(1),input_warmstart=np.zeros((lanes,35),np.float64),lane_ids=np.arange(lanes,dtype=np.int32)),)) for _ in range(10)))
             c2_dynamic=dict(dynamic,start=dict(start,qacc_warmstart=np.zeros((lanes,35),np.float64)))
             c2_ops=dict(ops,scope='WP5_C2_HELD_M1',lane_forwards=11*lanes)

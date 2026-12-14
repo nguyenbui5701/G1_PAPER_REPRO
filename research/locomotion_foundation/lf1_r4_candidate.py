@@ -3572,8 +3572,9 @@ def bind_wp2_model(api, root, inputs, r3_raw, *, research_cap=3,adaptive=False,s
             from .lf1_r4_solver_exit_witness import wp4_dictionary
             _,flat=decode_leaf_packet(np,saved)
             start=time.monotonic_ns()
-            rows=[]
-            for name,chosen in (('baseline',list(range(WP5_SHARD))),('merged',ids),('comparison',ids)):
+            rows=[];reader_timings=[]
+            for name,chosen in (('baseline',list(range(WP5_SHARD))),('merged',ids),('comparison',list(range(WP5_SHARD)))):
+                group_start=time.monotonic_ns()
                 ob=wp4_dictionary(flat,"['"+name+"']")
                 def pick(x,which):
                     if type(x) is dict:return {k:pick(y,which) for k,y in x.items()}
@@ -3596,11 +3597,14 @@ def bind_wp2_model(api, root, inputs, r3_raw, *, research_cap=3,adaptive=False,s
                          'WP5 C2 actual solver warmstart identity')
                     rows.append(dict(source=name,lane=lane,attempts=s['attempts'],positive_trials=s['positive_trials'],
                                      numerical=bool(numerical),instantaneous_physical=bool(safe)))
+                reader_timings.append(dict(source=name,lanes=len(chosen),elapsed_ns=time.monotonic_ns()-group_start))
             reader_ns=time.monotonic_ns()-start
             c2_report['retained_actual_probe']=dict(schema='WP5_C2_RETAINED_CPU_FORWARD_1',
                 input_receipt=pin,packet=receipt,selected_lane_ids=ids,failed_lane_ids=failed,
                 exact_selected_parity=bool(parity),exact_inactive_preserved=bool(preserved),
-                rows=rows,timings=[t0,t1,t2],durable_io_ns=io_ns,independent_reader_ns=reader_ns,
+                rows=rows,timings=[t0,t1,t2],reader_timings=reader_timings,durable_io_ns=io_ns,independent_reader_ns=reader_ns,
+                correction_exercised=bool(failed and len(ids)<WP5_SHARD and targets.tobytes()!=initial_target.tobytes()),
+                actual_solver_attempts=sum(r['attempts'] for r in rows),actual_positive_trials=sum(r['positive_trials'] for r in rows),
                 actual_host_forwards=3,actual_lane_forwards=2*WP5_SHARD+len(ids),
                 actual_integrations=0,actual_policy_draws=0,actual_optimizer_updates=0,
                 resource_qualified=False,runtime_authorized=False)
