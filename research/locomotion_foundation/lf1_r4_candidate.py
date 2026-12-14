@@ -304,7 +304,7 @@ def one_step_viability(np,model,requested,applied,q,v,acceleration,*,research_ca
     return result
 
 
-def wp5_c2_geometry_viability(np,model,gap_fn,qpos,qvel,acceleration,mass,applied,gate,*,constraint=None):
+def wp5_c2_geometry_viability(np,model,gap_fn,qpos,qvel,acceleration,mass,applied,gate,*,constraint=None,pose_cache=None):
     """Held same-solve geometry guard and local target proposal, not a reachability proof.
 
     The LF0 three-pair geometry oracle is evaluated at current, wide and
@@ -330,8 +330,26 @@ def wp5_c2_geometry_viability(np,model,gap_fn,qpos,qvel,acceleration,mass,applie
     wide=current.copy()
     wide[:,7:]+=dt*(qvel[:,6:].astype(np.float64)+dt*acceleration[:,6:])
     rounded=wide.astype(np.float32).astype(np.float64)
+    need(pose_cache is None or (constraint is not None and type(pose_cache) is dict
+         and len(pose_cache)<=1024),'WP5 C2 pose cache scope')
     def gaps(pose):
-        g=np.asarray(gap_fn(pose),np.float64)
+        if pose_cache is None:
+            g=np.asarray(gap_fn(pose),np.float64)
+        else:
+            # The bound oracle evaluates each FP64 pose independently using
+            # one fixed model. Cache only exact bytes within this substep.
+            keys=[row.tobytes() for row in pose]
+            missing={key:row for key,row in zip(keys,pose) if key not in pose_cache}
+            fresh={}
+            if missing:
+                values=np.asarray(gap_fn(np.stack(tuple(missing.values()))),np.float64)
+                need(values.shape==(len(missing),3) and np.isfinite(values).all(),
+                     'WP5 C2 geometry oracle')
+                fresh={key:value.copy() for key,value in zip(missing,values)}
+                for key,value in fresh.items():
+                    if len(pose_cache)>=1024:break
+                    pose_cache[key]=value
+            g=np.stack([pose_cache[key] if key in pose_cache else fresh[key] for key in keys])
         need(g.shape==(len(pose),3) and np.isfinite(g).all(),'WP5 C2 geometry oracle')
         return g
     g0,gw,gr=gaps(current),gaps(wide),gaps(rounded)
@@ -1712,6 +1730,9 @@ def wp2_control_capture(jax,jp,forward,euler,full_m,sample,contact_sample,model,
             c2_attempts.append(dict(point=point,attempts=attempts))
             if profile:phases['point_ns']+=time.monotonic_ns()-phase_ns
         active=list(range(lanes));previous=None
+        # Model-bound producer only, cleared at every new physical pre-state.
+        # Cold independent geometry replay never receives this cache.
+        pose_cache={} if compiled_forward is not None and c2_coupled else None
         for proposal_index in range(5 if c2_held else 1):
             if profile:phase_ns=time.monotonic_ns()
             solved,packet,ok=solve(pre.replace(ctrl=target),active=active,previous=previous)
@@ -1761,7 +1782,7 @@ def wp2_control_capture(jax,jp,forward,euler,full_m,sample,contact_sample,model,
                     contact_tangent=jax.device_get((solved.efc_J,packet['exit']['efc_D'],
                                                    packet['exit']['active'])) if c2_coupled else None
                     geometry=wp5_c2_geometry_viability(np,viability_model,c2_geometry,
-                        qpos,qvel,qacc,mass,u,gate,constraint=contact_tangent)
+                        qpos,qvel,qacc,mass,u,gate,constraint=contact_tangent,pose_cache=pose_cache)
                     attempt['geometry']=geometry
                     viable=viable and bool(np.all(geometry['lane_feasible']))
                     print('WP5_C2_GEOMETRY_PROFILE '+json.dumps(dict(control=operation.index,

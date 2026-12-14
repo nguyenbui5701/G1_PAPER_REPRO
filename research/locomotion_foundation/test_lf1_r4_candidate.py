@@ -100,6 +100,34 @@ class R4CandidateTest(unittest.TestCase):
                                               constraint=(jac,stiffness,active))
         ref=read_wp5_c2_coupled_geometry(model,two_gaps,obs,g)
         self.assertEqual({k:x.tobytes() for k,x in measured.items()},{k:x.tobytes() for k,x in ref.items()})
+        # Exact per-substep producer reuse; the independent reference is
+        # unchanged and receives no cache. Different targets still re-solve.
+        pose_cache={};pose_counts=[]
+        def counted_gaps(p):
+            pose_counts.append(len(p))
+            return two_gaps(p)
+        for _ in range(2):
+            cached=c.wp5_c2_geometry_viability(np,model,counted_gaps,q,v,acc,mass,u,g,
+                constraint=(jac,stiffness,active),pose_cache=pose_cache)
+            self.assertEqual({k:x.tobytes() for k,x in cached.items()},
+                             {k:x.tobytes() for k,x in ref.items()})
+            if _==0:before=sum(pose_counts)
+        self.assertGreater(before,0)
+        self.assertEqual(sum(pose_counts),before)
+        self.assertLessEqual(len(pose_cache),1024)
+        changed=q.copy();changed[1,7]=np.nextafter(changed[1,7],np.float32(np.inf))
+        changed_plain=c.wp5_c2_geometry_viability(np,model,two_gaps,changed,v,acc,mass,u,g,
+            constraint=(jac,stiffness,active))
+        changed_cached=c.wp5_c2_geometry_viability(np,model,counted_gaps,changed,v,acc,mass,u,g,
+            constraint=(jac,stiffness,active),pose_cache=pose_cache)
+        self.assertEqual({k:x.tobytes() for k,x in changed_plain.items()},
+                         {k:x.tobytes() for k,x in changed_cached.items()})
+        self.assertGreater(sum(pose_counts),before)
+        with self.assertRaisesRegex(ValueError,'geometry oracle'):
+            c.wp5_c2_geometry_viability(np,model,lambda p:np.full((len(p),3),np.nan),
+                q,v,acc,mass,u,g,constraint=(jac,stiffness,active),pose_cache={})
+        with self.assertRaisesRegex(ValueError,'pose cache scope'):
+            c.wp5_c2_geometry_viability(np,model,two_gaps,q,v,acc,mass,u,g,pose_cache={})
         applied=measured['replacement']
         self.assertFalse(measured['lane_feasible'][0])
         self.assertGreater(applied[0,0],applied[0,1])

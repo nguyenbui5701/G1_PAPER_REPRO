@@ -2520,3 +2520,7 @@ Extended the existing physical-only planner/supervisor and witness. Added worktr
 
 ## v2.4.6 — 2026-12-14 ICT — Native Runtime Consolidation & Direct Basic Locomotion Learning
 Owner approves MD-17–24, inherited MD-01–16; LF0 R15 native architecture reuse, qualified WP1–WP5 retention, minimum necessary projection, execution/evidence separation, decision-relevant tests, measured throughput and learning-first scorecard. Governance only; scope10 Owner-reported consumed STOP, prior scope11 expansion HOLD; no new runtime, numerical, marker, seal or PPO authority. Source/CPU engineering GO, LF1 production NO_GO. See CORE and TASK_LEDGER. Historical baselines and root ABI unchanged.
+
+
+### LF1 v2.4.6 — first held hot-path consolidation (2026-12-14 ICT)
+Existing C2 geometry producer now has bounded exact same-substep pose reuse; 795 authenticated STOP leaves, 960 basic pose requests/278 distinct exact inputs; isolated synthetic oracle parity only. No new files, no physical or throughput PASS, no production qualification. Cold independent reader unchanged. See TASK_LEDGER. Continue retained C1/C2 and device integration before one combined lab admission; scope11 old expansion HOLD, ZERO native/FIT/SGD, LF1 NO_GO.
