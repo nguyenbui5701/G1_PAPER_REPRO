@@ -54,7 +54,7 @@ def bind_sources(directory,*,crb_binding=False):
     return dict(source_blobs=len(R15_BLOBS), effective_adapters_verified=False)
 
 
-def prepare_inputs(root, archive=None):
+def prepare_inputs(root, archive=None,*,crb_binding=False):
     """New offline binding: exact R15 identity and unbatched N1 Data reference.
 
     Does not reconstruct physics or claim axis-0/static auxiliary parity.
@@ -62,7 +62,7 @@ def prepare_inputs(root, archive=None):
     import os
     need(os.environ.get('JAX_PLATFORMS')=='cpu' and os.environ.get('CUDA_VISIBLE_DEVICES')==''
          and 'LF0_NATIVE_ROLE' not in os.environ,'offline only')
-    return _historical_inputs(root,archive)
+    return _historical_inputs(root,archive,crb_binding=crb_binding)
 
 
 def _historical_inputs(root, archive=None,*,crb_binding=False):

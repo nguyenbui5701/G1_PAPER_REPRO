@@ -2565,3 +2565,7 @@ Parent 67475d3ca709c833b7fd91cb020bb927154249da. EDIT-FIRST: wp2_control_capture
 
 ### LF1 v2.4.6 — Native FK device disposition and bounded 256-lane learner ABI (2026-12-14 ICT)
 Parent 0558aa9c11b91b3df9712be9be36f0f21d7211c4. See CURRENT_STATE latest entry for exact archive rehash (1862 leaves/19 attempts/1216 lane-attempts exact isolated JAX gap arithmetic), source blobs, held native FK and learner ABI, 256x32 proposal and limitations. Existing geometry oracle, retained CPU probe, independent reader, learner abstract and schedule/replay extended; no actual pinned model parity, earlier-state actual solve, native scan, measured full transaction or optimizer execution. No new Python module/test method, no frozen limits or authority change. One integrated exact-source CPU qualification required, not a standalone historical repeat. Scope10 consumed/scope11 HOLD, LF0 CLOSED, LF1 NO_GO, ZERO new actual G1 forwards/integrations/FIT/SGD. Reviewed revert only.
+
+
+### LF1 v2.4.6 — CRB-scoped CPU launcher repair (2026-12-14 ICT)
+Parent 1e82c87c07b8f05995318d2f6e83f438868272f0. Actual CPU STOP before abstract at historical model_binding pin; 7/7 evidence digests verified. See CURRENT_STATE for exact pins, source changes and limitations. Explicit held WP5 R5 fresh CRB scope through producer/children/reader, immutable old defaults, fix FK reader undefined inputs. Affected existing argv test expanded; new pinned execution pending. No new actual physics/learning operations or authorization. LF1 NO_GO, scope10 consumed/scope11 HOLD. Reviewed revert only.

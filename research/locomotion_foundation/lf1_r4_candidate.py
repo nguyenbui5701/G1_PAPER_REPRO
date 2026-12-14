@@ -3110,7 +3110,7 @@ def wp5_r5_reset_contract():
         runtime_authorized=False,production_authorized=False,retry_allowed=False)
 
 
-def wp4_cpu_argv(root,r3_archive,wp3_pass_archive,r15_archive,out,stage,host_identity=None,*,wp5=False,r5_reset=False,r5_fresh=False):
+def wp4_cpu_argv(root,r3_archive,wp3_pass_archive,r15_archive,out,stage,host_identity=None,*,wp5=False,r5_reset=False,r5_fresh=False,crb_binding=False):
     """One command builder for CPU dispatch and independent seal reconstruction."""
     import sys
     from pathlib import Path
@@ -3130,10 +3130,13 @@ def wp4_cpu_argv(root,r3_archive,wp3_pass_archive,r15_archive,out,stage,host_ide
     if r5_reset:kwargs['r5_reset']=True
     need(type(r5_fresh) is bool and (not r5_fresh or (wp5 and not r5_reset)),'WP5 R5 fresh CPU argv scope')
     if r5_fresh:kwargs['r5_fresh']=True
+    need(type(crb_binding) is bool and (not crb_binding or (wp5 and r5_fresh and not r5_reset)),
+         'WP5 CRB CPU argv scope')
+    if crb_binding:kwargs['crb_binding']=True
     return [sys.executable,'-B','-c',code,*args,canon(kwargs).decode()]
 
 
-def wp4_static_plan(root,r3_archive,wp3_pass_archive,*,r15_archive=None,run_static=False,abstract_out=None,static_log=None,static_log_identity=None,integrated_out=None,wp5=False,r5_reset=False,r5_fresh=False):
+def wp4_static_plan(root,r3_archive,wp3_pass_archive,*,r15_archive=None,run_static=False,abstract_out=None,static_log=None,static_log_identity=None,integrated_out=None,wp5=False,r5_reset=False,r5_fresh=False,crb_binding=False):
     """Offline prospective plan, NOT final static admission or a grant.
 
     Reopen the exact consumed PASS using the existing independent reader and
@@ -3153,6 +3156,8 @@ def wp4_static_plan(root,r3_archive,wp3_pass_archive,*,r15_archive=None,run_stat
     from .lf1_p1 import exact_limits
     need(type(r5_reset) is bool and (not r5_reset or wp5),'WP5 R5 CPU scope')
     need(type(r5_fresh) is bool and (not r5_fresh or (wp5 and not r5_reset)),'WP5 R5 fresh CPU scope')
+    need(type(crb_binding) is bool and (not crb_binding or (wp5 and r5_fresh and not r5_reset)),
+         'WP5 CRB CPU scope')
     need(type(wp5) is bool and type(run_static) is bool and (abstract_out is None)==(static_log is None)==(static_log_identity is None)
          and not (run_static and abstract_out is not None)
          and not (integrated_out is not None and (run_static or abstract_out is not None)),
@@ -3186,7 +3191,8 @@ def wp4_static_plan(root,r3_archive,wp3_pass_archive,*,r15_archive=None,run_stat
         for stage in ('static','abstract'):
             if stage=='abstract':_exclusive_directory(out/'model')
             argv[stage]=wp4_cpu_argv(root,r3_archive,wp3_pass_archive,r15_archive,out,stage,
-                None if stage=='static' else reports['static']['artifacts']['worker.log'],wp5=wp5,r5_reset=r5_reset,r5_fresh=r5_fresh)
+                None if stage=='static' else reports['static']['artifacts']['worker.log'],wp5=wp5,r5_reset=r5_reset,r5_fresh=r5_fresh,
+                crb_binding=crb_binding)
             child=_run_monitored_child(_exclusive_directory(out/stage),
                 argv[stage],cwd=root,
                 environ=dict(os.environ,OPENBLAS_NUM_THREADS='1',OMP_NUM_THREADS='1') if wp5 else dict(os.environ),
@@ -3204,7 +3210,8 @@ def wp4_static_plan(root,r3_archive,wp3_pass_archive,*,r15_archive=None,run_stat
         if complete:
             from .lf1_r4_solver_exit_witness import read_wp4_cpu_admission
             try:
-                review=read_wp4_cpu_admission(root,out,source,tree,argv,reports,wp5=wp5,r5_reset=r5_reset,r5_fresh=r5_fresh)
+                review=read_wp4_cpu_admission(root,out,source,tree,argv,reports,wp5=wp5,r5_reset=r5_reset,r5_fresh=r5_fresh,
+                    crb_binding=crb_binding)
                 need(nq.git(root,'rev-parse','HEAD').decode().strip()==source and
                      nq.git(root,'rev-parse','HEAD^{tree}').decode().strip()==tree and
                      not nq.git(root,'status','--porcelain','--untracked-files=no'),
@@ -3222,6 +3229,7 @@ def wp4_static_plan(root,r3_archive,wp3_pass_archive,*,r15_archive=None,run_stat
                      status='CPU_BOUNDARIES_COMPLETE' if complete else 'STOP',
                      final_static_admission=False,runtime_authorized=False,
                      production_authorized=False,scientific_acceptance=False,retry_allowed=False)
+        if crb_binding:receipt['crb_binding']=True
         write_packet(out/'integrated.json',b.canon(receipt),16777216)
         print(('WP5_INTEGRATED_CPU_RECEIPT ' if wp5 else 'WP4_INTEGRATED_CPU_RECEIPT ')+b.canon(receipt).decode(),flush=True)
         need(complete,('WP5' if wp5 else 'WP4')+' integrated CPU STOP; retain all evidence')
@@ -3231,12 +3239,12 @@ def wp4_static_plan(root,r3_archive,wp3_pass_archive,*,r15_archive=None,run_stat
         compile(py.read_bytes(),str(py),'exec',dont_inherit=True)
     print('WP4_SOURCE_COMPILE_PASS',flush=True)
     directory=root/'research'/'locomotion_foundation'
-    b.bind_sources(directory)
+    b.bind_sources(directory,crb_binding=crb_binding)
     raw=nq.git(root,'show',source+':'+nq.CONTRACT)
     need(b.sha(raw)==old.CONTRACT_SHA,'WP4 exact frozen contract')
     c=nq.validate_contract(nq.exact_json(raw));exact_limits(c['limits'])
     r3_raw,evidence,extra=wp2_retained_r3(root,r3_archive)
-    inputs=b.prepare_inputs(root,r15_archive)
+    inputs=b.prepare_inputs(root,r15_archive,crb_binding=crb_binding)
     old.historical_check(inputs)
     old.inspect_binding(evidence['binding'],inputs)
     old.inspect_setup(evidence['setup'],inputs)
@@ -3321,6 +3329,9 @@ def wp4_static_plan(root,r3_archive,wp3_pass_archive,*,r15_archive=None,run_stat
                 search_rule=WP5_R5_SEARCH_RULE,reset_contract=wp5_r5_reset_contract(),
                 remaining=['actual_pinned_cpu_review','distinct_reset_only_seal_and_owner_grant',
                            'actual_all_lane_reset_distribution_physical_review'])
+    if crb_binding:
+        from .model_binding import spatial_force_source_witness
+        plan['crb_binding']=spatial_force_source_witness(root,c,deterministic_crb=True)['deterministic_crb']
     if run_static:
         # One integrated CPU invocation after archive and projection binding.
         # Retired metadata is passed through the existing exact R15 bridge.
@@ -3397,7 +3408,13 @@ def wp4_static_plan(root,r3_archive,wp3_pass_archive,*,r15_archive=None,run_stat
                 for k,installer in [('collision_adapter',mb.install_plane_box_adapter),
                     ('solver_adapter',mb.install_cpu_style_solver_adapter),
                     ('spatial_force_adapter',mb.install_spatial_force_adapter)]:
-                    api[k],undo=installer(root,c,api);stack.callback(undo)
+                    if crb_binding and k=='spatial_force_adapter':
+                        receipt,undo=installer(root,c,api,deterministic_crb=True);stack.callback(undo)
+                        need(receipt.pop('deterministic_crb')==plan['crb_binding'],
+                             'WP5 CPU actual deterministic CRB binding')
+                        api[k]=receipt
+                    else:
+                        api[k],undo=installer(root,c,api);stack.callback(undo)
             finally:
                 os.environ.pop('LF0_NATIVE_ROLE',None)
             guard()
@@ -3534,6 +3551,7 @@ def wp4_static_plan(root,r3_archive,wp3_pass_archive,*,r15_archive=None,run_stat
                     backward_attempts=0,optimizer_updates=0,actual_reward_qualified=False,
                     dynamic_provider_authorized=False,final_static_admission=False,
                     runtime_authorized=False,production_authorized=False,scientific_acceptance=False)
+                if crb_binding:report['crb_binding']=plan['crb_binding']
                 if r5_reset:
                     from .lf1_r4_solver_exit_witness import wp5_r5_retained_reset_probe
                     from .lf1_p1_transaction import wp5_evidence_parent

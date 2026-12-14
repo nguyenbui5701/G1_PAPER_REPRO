@@ -5525,7 +5525,7 @@ def wp5_r5_motion_stop_probe(jax,motion_inputs,limits,motion_metadata):
         runtime_target_bound=False,reachability_certified=False,elapsed_seconds=time.monotonic()-held_start)
 
 
-def read_wp4_cpu_admission(root,out,source,tree,argv,reports,*,wp5=False,r5_reset=False,r5_fresh=False):
+def read_wp4_cpu_admission(root,out,source,tree,argv,reports,*,wp5=False,r5_reset=False,r5_fresh=False,crb_binding=False):
     """Independent CPU monitor/receipt reader, not a runtime seal or grant.
 
     Reopen both children only after process-group quiescence. The existing
@@ -5539,6 +5539,8 @@ def read_wp4_cpu_admission(root,out,source,tree,argv,reports,*,wp5=False,r5_rese
     from . import native_qualification as nq
     need(type(r5_reset) is bool and (not r5_reset or wp5),'WP5 R5 independent CPU scope')
     need(type(r5_fresh) is bool and (not r5_fresh or (wp5 and not r5_reset)),'WP5 R5 fresh independent CPU scope')
+    need(type(crb_binding) is bool and (not crb_binding or (wp5 and r5_fresh and not r5_reset)),
+         'WP5 CRB independent CPU scope')
     out=Path(out).absolute()
     need(out==out.resolve() and out.is_dir() and not out.is_relative_to(Path(root).resolve()),
          'WP4 independent CPU evidence root')
@@ -5602,6 +5604,17 @@ def read_wp4_cpu_admission(root,out,source,tree,argv,reports,*,wp5=False,r5_rese
          final==dict(p,integrated_static_regression=True,seed_receipt_sha256=sha(canon(seed))),
          'WP4 independent current host identity')
     a=marker('abstract','WP4_ABSTRACT_BOUNDARY')
+    need(('crb_binding' in p)==('crb_binding' in a)==crb_binding,'WP5 CPU CRB receipt scope')
+    if crb_binding:
+        from .lf1_r4_diagnostic_binding import bind_sources
+        from .model_binding import spatial_force_source_witness
+        bind_sources(Path(root)/'research/locomotion_foundation',crb_binding=True)
+        contract_raw=nq.git(Path(root),'show',source+':'+nq.CONTRACT)
+        need(sha(contract_raw)==p['contract_sha256'],'WP5 CRB frozen contract identity')
+        c=nq.validate_contract(nq.exact_json(contract_raw))
+        expected=spatial_force_source_witness(Path(root),c,deterministic_crb=True)['deterministic_crb']
+        need(canon(p['crb_binding'])==canon(a['crb_binding'])==canon(expected),
+             'WP5 independent CPU CRB projection identity')
     need(a['schema']==('LF1_WP5_R5_FRESH_ABSTRACT_1' if r5_fresh else 'LF1_WP5_R5_RESET_ABSTRACT_1' if r5_reset else 'LF1_WP5_ABSTRACT_BOUNDARY_2' if wp5 else 'LF1_WP4_ABSTRACT_BOUNDARY_3') and a['source']==source and a['tree']==tree and
          a['plan_sha256']==sha(canon(p)) and a['host_log_sha256']==sha(logs['static']),
          'WP4 independent abstract provenance')
@@ -5834,6 +5847,9 @@ def read_wp4_cpu_admission(root,out,source,tree,argv,reports,*,wp5=False,r5_rese
             base=wp4_dictionary(flat,"['baseline']")
             merged=wp4_dictionary(flat,"['merged']")
             compare=wp4_dictionary(flat,"['comparison']")
+            if crb_binding:
+                need('pilot_learning' in trace and 'pilot_contract' in trace and 'native_fk_screen' in actual,
+                     'WP5 CRB CPU decision evidence required')
             if 'pilot_learning' in trace or 'pilot_contract' in trace:
                 pilot=wp5_contract(pilot_held=True)
                 need(canon(trace['pilot_contract'])==canon(pilot) and
@@ -5851,10 +5867,11 @@ def read_wp4_cpu_admission(root,out,source,tree,argv,reports,*,wp5=False,r5_rese
                      and fk['device_runtime_qualified'] is False,'WP5 retained FK scope')
                 stored=wp4_dictionary(flat,"['native_fk_screen']")
                 need(set(stored)=={'baseline','comparison'},'WP5 retained FK source inventory')
-                scope=inputs['model']['reset_geometry']['collision_pose']
-                clearance=float(scope['clearance'])
-                need(clearance==1e-6,'WP5 retained FK frozen clearance')
-                dt=float(np.float32(inputs['model']['timestep']))
+                # Frozen C2 geometry clearance and canonical 2 ms timestep.
+                # No undefined runtime inputs in this offline receipt reader.
+                clearance=1e-6
+                need(p['sim_dt']==.002,'WP5 retained FK frozen timestep')
+                dt=float(np.float32(p['sim_dt']))
                 fields=('current_gap','wide_gap','carry_gap','forecast_gap')
                 checks=[]
                 for name,ob in (('baseline',base),('comparison',compare)):
