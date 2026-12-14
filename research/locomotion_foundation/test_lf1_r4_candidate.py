@@ -51,7 +51,7 @@ class R4CandidateTest(unittest.TestCase):
         self.assertEqual(bad['replacement'].tobytes(),u.tobytes())
         # Actual fresh STOP boundary (lane39 joint17): one FP32 ULP
         # outside the last evaluated box; never waive the gate.
-        from .lf1_r4_solver_exit_witness import read_wp5_c2_interior_target
+        from .lf1_r4_solver_exit_witness import read_wp5_c2_interior_target,read_wp5_c2_coupled_geometry
         old_u=np.zeros((3,29),np.float32)
         bound=np.float32(.155151576)
         old_u[0,17]=np.nextafter(bound,np.float32(np.inf))
@@ -81,6 +81,35 @@ class R4CandidateTest(unittest.TestCase):
         hi[0,17]=lo[0,17]
         geo_i['replacement']=np.clip(old_u,lo,hi)
         self.assertEqual(c.wp5_c2_interior_target(np,old_u,gate_i,geo_i)[0,17],lo[0,17])
+        # Both closing pairs need braking while a third target is outside its
+        # actuator box. A contact row changes the response of the first pair.
+        q=np.zeros((2,36),np.float32);q[:,3]=1.;q[:,7:9]=[[.0105,.0105],[.03,.03]]
+        v=np.zeros((2,35),np.float32);v[0,6:8]=-1.1
+        u=np.zeros((2,29),np.float32);u[0,2]=np.nextafter(np.float32(.25),np.float32(np.inf))
+        lo=np.full_like(u,-.5);hi=np.full_like(u,.5);hi[0,2]=.25
+        hi[:,3]=lo[:,3]=0.;u[1,3]=np.float32(-0.)
+        g=dict(lane_feasible=np.array([False,True]),projection=dict(applied=np.clip(u,lo,hi),lower=lo,upper=hi))
+        def two_gaps(p):
+            return np.stack((p[:,7],p[:,8],np.ones(len(p))),axis=1)
+        jac=np.zeros((2,96,35),np.float64);jac[0,0,6]=1.
+        stiffness=np.zeros((2,96),np.float64);stiffness[0,0]=.25
+        active=stiffness>0
+        obs=dict(qpos=q,qvel=v,mass=mass,trace=dict(ctrl=u,qacc=acc,efc_J=jac),
+                 solver=dict(exit=dict(efc_D=stiffness,active=active)))
+        measured=c.wp5_c2_geometry_viability(np,model,two_gaps,q,v,acc,mass,u,g,
+                                              constraint=(jac,stiffness,active))
+        ref=read_wp5_c2_coupled_geometry(model,two_gaps,obs,g)
+        self.assertEqual({k:x.tobytes() for k,x in measured.items()},{k:x.tobytes() for k,x in ref.items()})
+        applied=measured['replacement']
+        self.assertFalse(measured['lane_feasible'][0])
+        self.assertGreater(applied[0,0],applied[0,1])
+        self.assertGreater(applied[0,1],0.)
+        self.assertLessEqual(applied[0,2],np.array(0x3e7ffffe,np.uint32).view(np.float32))
+        self.assertEqual(applied[0,3],0.)
+        self.assertEqual(applied[1].tobytes(),u[1].tobytes())
+        active[0,0]=False
+        tampered=read_wp5_c2_coupled_geometry(model,two_gaps,obs,g)
+        self.assertNotEqual(tampered['replacement'][0,0],applied[0,0])
         self.assertEqual(c.wp5_c2_forward_widths(17),(16,1))
         self.assertEqual(c.wp5_c2_forward_widths(63),(16,16,16,8,4,2,1))
         self.assertEqual(c.wp5_c2_forward_widths(64),(64,))
@@ -445,6 +474,11 @@ class R4CandidateTest(unittest.TestCase):
                 c.wp5_live_worker()
         with self.assertRaisesRegex(ValueError,'explicit physical-only approval'):
             c.wp5_c2_physical_supervise(None,None,None,None,'INVALID')
+        with self.assertRaisesRegex(ValueError,'approved plan SHA256 required'):
+            c.wp5_c2_physical_supervise(None,None,None,None,c.WP5_C2_PHYSICAL_SCOPE)
+        with patch.object(c,'wp5_c2_physical_plan',return_value=({'scope':c.WP5_C2_PHYSICAL_SCOPE},None,None,None)):
+            with self.assertRaisesRegex(ValueError,'approved plan identity'):
+                c.wp5_c2_physical_supervise(None,None,None,None,c.WP5_C2_PHYSICAL_SCOPE,approved_plan_sha256='0'*64)
         self.assertNotEqual(c.WP5_C2_PHYSICAL_SCOPE,c.wp5_contract()['scope'])
         from tempfile import TemporaryDirectory
         from pathlib import Path
@@ -1247,6 +1281,24 @@ class R4CandidateTest(unittest.TestCase):
                 np.asarray(fresh.parametric_action_distribution.postprocess(raw)))
             self.assertLessEqual(float(np.max(abs(np.asarray(lp)-density_reference(
                 np,np.asarray(raw),np.asarray(logit))))),limits['logprob_abs'])
+            from .fullstate import leaf_packet,decode_leaf_packet
+            from .lf1_r4_solver_exit_witness import read_wp5_c2_fresh_actor
+            frozen=leaf_packet(jax,np,dict(normalizer=parameters[0],policy=parameters[1]),16777216)
+            weights=decode_leaf_packet(np,frozen)[1]
+            pre={"['state'].obs["+repr(k)+"]":np.asarray(x) for k,x in obs.items()}
+            row={".observation["+repr(k)+"]":np.asarray(x) for k,x in obs.items()}
+            extra_path=".extras['policy_extras']"
+            row.update({'.action':np.asarray(action),extra_path+"['raw_action']":np.asarray(raw),
+                        extra_path+"['log_prob']":np.asarray(lp)})
+            self.assertEqual(read_wp5_c2_fresh_actor(np,weights,pre,row,limits)['rows'],64)
+            bad=dict(row)
+            bad[extra_path+"['log_prob']"]=row[extra_path+"['log_prob']"]+np.float32(.01)
+            with self.assertRaisesRegex(ValueError,'independent fresh Actor action/density'):
+                read_wp5_c2_fresh_actor(np,weights,pre,bad,limits)
+            bad=dict(row)
+            bad[".observation['state']"]=row[".observation['state']"]+np.float32(.01)
+            with self.assertRaisesRegex(ValueError,'fresh Actor observation lineage'):
+                read_wp5_c2_fresh_actor(np,weights,pre,bad,limits)
             value=fresh.value_network.apply(parameters[0],parameters[2],obs)
             self.assertEqual(value.shape,(64,))
             self.assertEqual(value.dtype,j.float32)
@@ -2366,6 +2418,36 @@ class R4CandidateTest(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError,'independent geometry proposal identity'):
                     read_c2_held_capture(geometry_model,requests,batch,wrong,operations=ops,geometry_reference=safe_gap)
                 del geometry_packet,geometry_wire,wrong,ob
+                coupled_dir=Path(compact_tmp)/'coupled';coupled_dir.mkdir()
+                coupled_journal=WP2OperationJournal(coupled_dir,plan,0,full_control=True,
+                                                   wp5_lanes=2,compact=True,c2_held=True)
+                coupled_start=batch.replace(qM=j.broadcast_to(j.eye(35,dtype=j.float64),(2,35,35)),
+                                            efc_J=j.zeros((2,96,35),batch.efc_J.dtype))
+                def tangent_forward(m,d):
+                    solved,ex,meta,h=cf(m,d)
+                    return solved,dict(ex,efc_D=j.zeros(96,j.float32),active=j.zeros(96,j.bool_)),meta,h
+                sample_calls=[0,0]
+                def counted_sample(d):
+                    sample_calls[0]+=1
+                    return sample(d)
+                def counted_contact(d):
+                    sample_calls[1]+=1
+                    return {}
+                _,coupled_packet=wp2_control_capture(jax,j,tangent_forward,ce,lambda m,d:d.qM,counted_sample,counted_contact,
+                    cm,coupled_start,j.asarray(firsts),research_carry='M1',research_batch=True,strict_physical=True,
+                    viability_model=geometry_model,requested_target=requests,full_control=True,terminal_views=True,
+                    c2_held=True,c2_geometry=safe_gap,c2_profile=set(),c2_coupled=True,operation=coupled_journal)
+                self.assertEqual(sample_calls,[int(coupled_packet['forwards'])]*2)
+                coupled_ops=read_wp2_operations(coupled_dir,plan,0,full_control=True,wp5_lanes=2,c2_held=True)
+                coupled_wire=decode_wp2_packet(leaf_packet(jax,np,coupled_packet,268435456),batch=True,
+                                               wp5_batch=True,c2_held=True)
+                self.assertTrue(read_c2_held_capture(geometry_model,requests,coupled_start,coupled_wire,
+                    operations=coupled_ops,geometry_reference=safe_gap,coupled_projection=True)['geometry_replayed'])
+                changed=copy.deepcopy(coupled_wire)
+                changed['c2_attempts'][0]['attempts'][0]['geometry']['replacement'][1,0]=requests[1,0]
+                with self.assertRaisesRegex(ValueError,'independent geometry proposal identity'):
+                    read_c2_held_capture(geometry_model,requests,coupled_start,changed,operations=coupled_ops,
+                                         geometry_reference=safe_gap,coupled_projection=True)
                 # Same held actual fixture, now with independent durable groups.
                 # Reuse the exact previously captured operation events to test
                 # reservation/settlement; this host replay dispatches no solve.

@@ -258,39 +258,15 @@ def read_one_step_viability(model,requested,applied,q,v,acceleration,packet,*,re
         for x,dt in ((requested,np.float32),(applied,np.float32),(q,dtype),(v,dtype),(acceleration,np.float64)):
             need(isinstance(x,np.ndarray) and x.shape==q.shape and x.dtype==dt and
                  np.isfinite(x).all(),'WP5 independent batch input')
-        n=len(q)
         if packet is not None:
             need(type(packet) is dict and type(packet.get('lane_feasible')) is np.ndarray and
-                 packet['lane_feasible'].shape==(n,) and packet['lane_feasible'].dtype==np.bool_ and
+                 packet['lane_feasible'].shape==(len(q),) and packet['lane_feasible'].dtype==np.bool_ and
                  type(packet.get('applied_in_conditional_interval')) is bool,
                  'WP5 independent lane disposition')
         if post is not None:
             need(type(post) is dict and set(post)=={'wide_q','wide_v','carry_q','carry_v'} and
                  all(isinstance(x,np.ndarray) and x.shape==q.shape for x in post.values()),
                  'WP5 independent batch post shape')
-        # A supplied projection has a per-lane categorical disposition.
-        # Raw same-solve controls below use a single [lanes,29] enclosure.
-        if packet is not None:
-            def lane(x,i):
-                if isinstance(x,np.ndarray):
-                    need(x.shape==q.shape,'WP5 independent batch packet shape')
-                    return x[i]
-                if type(x) is dict:return {k:lane(z,i) for k,z in x.items()}
-                return x
-            rows=[]
-            for i in range(n):
-                p={k:lane(x,i) for k,x in packet.items()
-                    if k not in ('lane_feasible','applied_in_conditional_interval')}
-                p['applied_in_conditional_interval']=bool(packet['lane_feasible'][i])
-                rows.append(read_one_step_viability(model,requested[i],applied[i],q[i],v[i],acceleration[i],p,
-                            research_carry=research_carry,post=None if post is None else lane(post,i)))
-            feasible=all(r['applied_in_conditional_interval'] for r in rows)
-            need(packet['applied_in_conditional_interval'] is feasible,'WP5 independent batch disposition')
-            observed=None if post is None else all(r['post_inside_enclosure'] for r in rows)
-            return dict(rows=rows,measurement_valid=True,applied_in_conditional_interval=feasible,
-                        post_inside_enclosure=observed,conditional_step_accepted=feasible and observed is True,
-                        actual_dynamics_verified=False,reachability_certified=False,
-                        physical_safety_qualified=False,scientific_acceptance=False,runtime_authorized=False)
     shape=q.shape if research_batch else (29,)
     for x,dt in ((requested,np.float32),(applied,np.float32),(q,dtype),(v,dtype),(acceleration,np.float64)):
         need(isinstance(x,np.ndarray) and x.shape==shape and x.dtype==dt and np.isfinite(x).all(),
@@ -299,7 +275,8 @@ def read_one_step_viability(model,requested,applied,q,v,acceleration,packet,*,re
             'carry_q_lower','carry_q_upper','carry_v_lower','carry_v_upper','reach_lo','reach_hi')
     supplied=packet is not None
     if supplied:
-        need(type(packet) is dict and set(packet)==set(fields)|{'research_carry','applied','projection',
+        batch_fields={'lane_feasible'} if research_batch else set()
+        need(type(packet) is dict and set(packet)==set(fields)|batch_fields|{'research_carry','applied','projection',
          'applied_in_conditional_interval','actual_dynamics_verified','reachability_certified','runtime_authorized'}
          and packet['research_carry']==research_carry and all(packet[k] is False for k in
          ('actual_dynamics_verified','reachability_certified','runtime_authorized')),'WP3 reader inventory')
@@ -307,7 +284,7 @@ def read_one_step_viability(model,requested,applied,q,v,acceleration,packet,*,re
     if supplied:
         need(same(packet['applied'],applied),'WP3 immutable evaluated target')
         for k in fields:
-            x=packet[k];need(isinstance(x,np.ndarray) and x.shape==(29,) and x.dtype==np.float64
+            x=packet[k];need(isinstance(x,np.ndarray) and x.shape==shape and x.dtype==np.float64
                              and np.isfinite(x).all(),'WP3 reader envelope field')
     dt=float(np.float32(model['timestep']));need(dt==float(np.float32(.002)),'WP3 reader timestep')
     # All finite IEEE inputs are dyadic. The largest denominator is a
@@ -340,7 +317,7 @@ def read_one_step_viability(model,requested,applied,q,v,acceleration,packet,*,re
         read_projection(np,model,requested,q,v,packet['reach_lo'],packet['reach_hi'],
                         packet['projection'],archived_target=True)
         p=packet['projection']
-        feasible=bool(np.all(applied>=p['lower']) and np.all(applied<=p['upper']))
+        feasible=np.all((applied>=p['lower'])&(applied<=p['upper']),axis=-1)
     else:feasible=True
     # Independently check the evaluated target itself, not just the proposal:
     # exact rational arithmetic on device-typed gains/limits and hull edges.
@@ -391,7 +368,10 @@ def read_one_step_viability(model,requested,applied,q,v,acceleration,packet,*,re
                 lower_margin=float(gain[i]*(float(applied[i])-y[i])-delta[i]-low[i]),
                 upper_margin=float(high[i]-gain[i]*(float(applied[i])-x[i])-delta[i])))
     accepted=np.atleast_1d(np.all(inside&forces,axis=-1))&feasible
-    if supplied:need(packet['applied_in_conditional_interval'] is bool(accepted[0]),'WP3 reader feasibility disposition')
+    if supplied:
+        need(packet['applied_in_conditional_interval'] is bool(accepted.all()),'WP3 reader feasibility disposition')
+        if research_batch:
+            need(np.array_equal(packet['lane_feasible'],accepted),'WP5 independent lane feasibility disposition')
     observed=None
     if post is not None:
         need(type(post) is dict and set(post)=={'wide_q','wide_v','carry_q','carry_v'},'WP3 post inventory')
@@ -463,7 +443,7 @@ def wp5_c2_expand_observation(wire,anchor,*,remaining=None):
     return result
 
 
-def read_wp5_c2_interior_target(applied,gate,geometry):
+def read_wp5_c2_interior_target(applied,gate,geometry,*,coupled=False):
     """Independent scalar reconstruction of the bounded FP32 proposal.
 
     The mathematical and physical acceptance readers remain unchanged.
@@ -475,7 +455,7 @@ def read_wp5_c2_interior_target(applied,gate,geometry):
          applied.shape==result.shape==lo.shape==hi.shape and applied.ndim==2 and
          applied.shape[1]==29 and np.all(lo<=hi),'WP5 C2 interior reference schema')
     for i in range(len(applied)):
-        if gate['lane_feasible'][i] or not geometry['lane_feasible'][i]:continue
+        if gate['lane_feasible'][i] or (not coupled and not geometry['lane_feasible'][i]):continue
         for j in range(29):
             x,l,h=map(float,(applied[i,j],lo[i,j],hi[i,j]))
             if x<l:
@@ -488,7 +468,112 @@ def read_wp5_c2_interior_target(applied,gate,geometry):
     return result
 
 
-def read_c2_held_capture(model,requested,initial,record,*,operations=None,physical_context=None,initial_proposal=None,geometry_reference=None,interior_projection=False):
+def read_wp5_c2_coupled_geometry(model,gap_fn,obs,gate):
+    """Reconstruct the held proposal from the archived same-solve operands."""
+    dt=float(np.float32(model['timestep']))
+    clearance=model['reset_geometry']['collision_pose']['clearance']
+    trace=obs['trace']
+    u=trace['ctrl']
+    pre=obs['qpos'].astype(np.float64)
+    wide=pre.copy()
+    wide[:,7:]=pre[:,7:]+dt*(obs['qvel'][:,6:].astype(np.float64)+dt*trace['qacc'][:,6:])
+    current,following,carry=map(gap_fn,(pre,wide,wide.astype(np.float32).astype(np.float64)))
+    need(all(x.shape==(len(u),3) and np.isfinite(x).all() for x in (current,following,carry)),
+         'WP5 C2 coupled reference gaps')
+    next_gap=np.minimum(following,carry)
+    forecast=next_gap+4*np.minimum(next_gap-current,0.)
+    safe=np.all(np.minimum(current,forecast)>=clearance,axis=1)
+    lo,hi=gate['projection']['lower'],gate['projection']['upper']
+    clipped=np.clip(u,lo,hi)
+    clipped[gate['lane_feasible']]=u[gate['lane_feasible']]
+    replacement=read_wp5_c2_interior_target(u,gate,dict(lane_feasible=safe,replacement=clipped),coupled=True)
+    gain=np.array([r['gain'][0] for r in model['rows']],np.float32).astype(np.float64)
+    solver=obs['solver']['exit']
+    need(trace['efc_J'].shape==(len(u),96,35) and
+         solver['active'].shape==solver['efc_D'].shape==(len(u),96) and
+         solver['active'].dtype==np.bool_ and np.isfinite(trace['efc_J']).all() and
+         np.isfinite(solver['efc_D']).all() and np.all(solver['efc_D']>=0),
+         'WP5 C2 coupled reference contact tangent')
+    for lane in range(len(u)):
+        if safe[lane] and gate['lane_feasible'][lane]:continue
+        if np.any(current[lane]<clearance):
+            replacement[lane]=clipped[lane]
+            continue
+        left=lo[lane].astype(np.float64)
+        right=hi[lane].astype(np.float64)
+        target=u[lane].astype(np.float64)
+        point=replacement[lane].astype(np.float64)
+        for j in range(29):
+            if target[j]<left[j]:left[j]=point[j]
+            if target[j]>right[j]:right[j]=point[j]
+        poses=np.tile(wide[lane],(29,1))
+        for j in range(29):
+            poses[j,7+j]+=1e-4
+        sample=gap_fn(poses)
+        deriv=np.stack([(sample[j]-following[lane])/1e-4 for j in range(29)])
+        jac=trace['efc_J'][lane].astype(np.float64)
+        weight=np.where(solver['active'][lane],solver['efc_D'][lane],0.)
+        lhs=obs['mass'][lane]+(jac.T*weight)@jac
+        rhs=np.concatenate((np.zeros((6,29)),np.diag(gain)),axis=0)
+        response=dt*dt*np.linalg.solve(lhs,rhs)[6:]
+        transform=deriv.T@response
+        span=np.stack((response*(left-target),response*(right-target)))
+        min_shift=span.min(axis=0).sum(axis=1)
+        max_shift=span.max(axis=0).sum(axis=1)
+        for j in range(29):
+            q=pre[lane,7+j];w=wide[lane,7+j]
+            base_round=np.float32(w)
+            qmin=w+min_shift[j];qmax=w+max_shift[j]
+            change_lo=max(max(qmax,np.float32(qmax))-max(q,w,base_round),0.)
+            change_hi=min(min(qmin,np.float32(qmin))-min(q,w,base_round),0.)
+            if change_lo:
+                bound=np.nextafter(np.float32(float(lo[lane,j])+change_lo),np.float32(np.inf))
+                left[j]=max(left[j],bound)
+            if change_hi:
+                bound=np.nextafter(np.float32(float(hi[lane,j])+change_hi),np.float32(-np.inf))
+                right[j]=min(right[j],bound)
+        if np.any(left>right):continue
+        point=np.clip(point,left,right)
+        required=np.maximum(2*clearance,(2*clearance+4*current[lane])/5)
+        best=point.copy()
+        def residual(x):
+            pose=wide[lane].copy()
+            pose[7:]+=response@(x-target)
+            rounded=pose.astype(np.float32).astype(np.float64)
+            wide_gap,carry_gap=gap_fn(np.stack((pose,rounded)))
+            return np.minimum(wide_gap,carry_gap)-required
+        margins=residual(best)
+        best_margin=float(min(margins))
+        for _ in range(12):
+            k=int(np.argmin(margins))
+            if margins[k]>=0:break
+            axis=transform[k]
+            scale=float(max(abs(axis)))
+            if scale==0:break
+            corner=np.array([right[j] if a>0 else left[j] if a<0 else point[j] for j,a in enumerate(axis)])
+            if axis@(corner-point)<=-margins[k]:
+                proposal=corner
+            else:
+                ray=axis/scale
+                low,high=0.,max((corner[j]-point[j])/a for j,a in enumerate(ray) if a!=0)
+                for _ in range(32):
+                    mid=(low+high)*.5
+                    trial=np.minimum(np.maximum(point+mid*ray,left),right)
+                    if axis@(trial-point)<-margins[k]:low=mid
+                    else:high=mid
+                proposal=np.minimum(np.maximum(point+high*ray,left),right)
+            point=proposal.astype(np.float32).astype(np.float64)
+            margins=residual(point)
+            margin=float(min(margins))
+            if margin>best_margin:best,best_margin=point.copy(),margin
+            if np.array_equal(point,corner) and margins[k]<0:break
+        replacement[lane]=best
+    need(np.all(replacement>=lo) and np.all(replacement<=hi),'WP5 C2 coupled reference interval')
+    return dict(current_gap=current,wide_gap=following,carry_gap=carry,forecast_gap=forecast,
+                lane_feasible=safe,replacement=replacement)
+
+
+def read_c2_held_capture(model,requested,initial,record,*,operations=None,physical_context=None,initial_proposal=None,geometry_reference=None,interior_projection=False,coupled_projection=False):
     """Replay a complete CPU-held C2 coordinator fixture.
 
     This independent target/solve lineage gate does not replace the persisted
@@ -498,6 +583,9 @@ def read_c2_held_capture(model,requested,initial,record,*,operations=None,physic
     need(geometry_reference is None or callable(geometry_reference),'WP5 C2 geometry reference scope')
     need(type(interior_projection) is bool and (not interior_projection or geometry_reference is not None),
          'WP5 C2 interior reference scope')
+    need(type(coupled_projection) is bool and
+         (not coupled_projection or (geometry_reference is not None and not interior_projection)),
+         'WP5 C2 coupled reference scope')
     need(type(record) is dict and int(record['stage'])==0 and int(record['integrations'])==10 and
          len(record['prefix'])==len(record['c2_attempts'])==10 and not record['failed'],
          'WP5 C2 held complete capture')
@@ -591,9 +679,12 @@ def read_c2_held_capture(model,requested,initial,record,*,operations=None,physic
             failed_ids=[k for k,r in enumerate(review['rows']) if not r['applied_in_conditional_interval']] if batch else ([] if accepted else [0])
             need(('geometry' in attempt)==(geometry_reference is not None),'WP5 C2 geometry witness required')
             if geometry_reference is not None:
-                geometry=wp5_c2_geometry_viability(np,model,geometry_reference,
-                    np.asarray(obs['qpos']),np.asarray(obs['qvel']),np.asarray(t['qacc']),
-                    np.asarray(obs['mass']),u,gate)
+                if coupled_projection:
+                    geometry=read_wp5_c2_coupled_geometry(model,geometry_reference,obs,gate)
+                else:
+                    geometry=wp5_c2_geometry_viability(np,model,geometry_reference,
+                        np.asarray(obs['qpos']),np.asarray(obs['qvel']),np.asarray(t['qacc']),
+                        np.asarray(obs['mass']),u,gate)
                 need(equal_tree(geometry,attempt['geometry']),'WP5 C2 independent geometry proposal identity')
                 failed_ids=sorted(set(failed_ids)|set(np.flatnonzero(~geometry['lane_feasible']).tolist()))
                 accepted=not failed_ids
@@ -2393,7 +2484,7 @@ def wp5_reader_group(*,live=False,timing=None):
     if timing is not None:timing['shutdown_ns']=time.monotonic_ns()-closing
 
 
-def reconcile_wp2_packet(raw,operations,inputs,limits,metadata,control_index,*,horizon=10,candidate_target=None,full_control=False,wp4_dynamic=None,adaptive=False,wp5_batch=False,decoded_out=None,search_rule=None,c2_held=False,segment_context=None,geometry_reference=None,interior_projection=False):
+def reconcile_wp2_packet(raw,operations,inputs,limits,metadata,control_index,*,horizon=10,candidate_target=None,full_control=False,wp4_dynamic=None,adaptive=False,wp5_batch=False,decoded_out=None,search_rule=None,c2_held=False,segment_context=None,geometry_reference=None,interior_projection=False,coupled_projection=False):
     """Independent packet/journal replay on archived or explicit dynamic starts.
     Dynamic per-packet acceptance is conditional on supplied inputs; the
     ordered prefix reader binds qpos/qvel continuity, not fullstate or learning.
@@ -2457,6 +2548,9 @@ def reconcile_wp2_packet(raw,operations,inputs,limits,metadata,control_index,*,h
     if not dynamic:start={k:np.stack([s[k] for s in starts]) for k in starts[0]} if batch else starts[0]
     reports=[];c2_review=None
     if c2_held:
+        need(type(coupled_projection) is bool and
+             (not coupled_projection or (geometry_reference is not None and not interior_projection)),
+             'WP5 C2 packet coupled scope')
         stage=int(record['stage']);n=len(record['prefix']);groups=record['c2_attempts']
         need(int(record['mode'])==1 and stage in range(9) and
              bool(record['failed'])==(stage!=0) and bool(record['endpoint'])==(stage==0),
@@ -2490,8 +2584,11 @@ def reconcile_wp2_packet(raw,operations,inputs,limits,metadata,control_index,*,h
                     if geometry_reference is not None and a['gate']:
                         need('geometry' in a,'WP5 C2 STOP geometry witness missing')
                         ob=wp5_c2_accepted_observation(record['prefix'][j]) if accepted else a['observation']
-                        got=wp5_c2_geometry_viability(np,inputs['model'],geometry_reference,
-                            ob['qpos'],ob['qvel'],ob['trace']['qacc'],ob['mass'],ob['trace']['ctrl'],a['gate'])
+                        if coupled_projection:
+                            got=read_wp5_c2_coupled_geometry(inputs['model'],geometry_reference,ob,a['gate'])
+                        else:
+                            got=wp5_c2_geometry_viability(np,inputs['model'],geometry_reference,
+                                ob['qpos'],ob['qvel'],ob['trace']['qacc'],ob['mass'],ob['trace']['ctrl'],a['gate'])
                         want=a['geometry']
                         need(set(got)==set(want) and all(got[k].shape==want[k].shape and
                              got[k].dtype==want[k].dtype and got[k].tobytes()==want[k].tobytes() for k in got),
@@ -2531,7 +2628,7 @@ def reconcile_wp2_packet(raw,operations,inputs,limits,metadata,control_index,*,h
         c2_review=read_c2_held_capture(inputs['model'],wp4_dynamic['requested'],start,record,
             operations=operations,physical_context=dict(limits=limits,metadata=metadata,
                 search_rule=search_rule,tolerance=frozen),initial_proposal=wp4_dynamic['proposal'],
-                interior_projection=interior_projection,
+                interior_projection=interior_projection,coupled_projection=coupled_projection,
                     **({'geometry_reference':geometry_reference} if geometry_reference is not None else {}))
         if isinstance(groups,_WP5C2Groups):
             need(c2_review['streaming']['groups_loaded']==len(groups)==10,
@@ -3304,6 +3401,43 @@ def read_wp4_sampling(jax,np,network,root_key,data,rows,limits,*,activity=None,r
         runtime_authorized=False)
 
 
+def read_wp5_c2_fresh_actor(np,weights,pre,transition,limits):
+    """Independent frozen Actor and density replay on a persisted fresh tick."""
+    from .lf1_p1 import exact_limits
+    from .lf1_r3_research import actor_candidate
+    from .lf1_r4_candidate import density_reference
+    exact_limits(limits)
+    # The fresh witness stores only Actor and normalizer; adapt its leaf names
+    # to the existing independent Actor reference used by R3.
+    prefix="['policy']"
+    params={}
+    for k,x in weights.items():
+        need(k.startswith((prefix,"['normalizer'].")) and x.dtype==np.float32 and np.isfinite(x).all(),
+             'WP5 C2 frozen Actor leaf')
+        name="['params'].policy"+k[len(prefix):] if k.startswith(prefix) else k
+        params[name]=x
+    for key,width in (('state',103),('privileged_state',216)):
+        a=transition[".observation["+repr(key)+"]"]
+        b=pre["['state'].obs["+repr(key)+"]"]
+        need(a.shape==b.shape==(WP5_SHARD,width) and a.dtype==b.dtype==np.float32 and
+             np.isfinite(a).all() and a.tobytes()==b.tobytes(),'WP5 C2 fresh Actor observation lineage')
+    obs=transition[".observation['state']"]
+    extras=".extras['policy_extras']"
+    raw=transition[extras+"['raw_action']"]
+    lp=transition[extras+"['log_prob']"]
+    action=transition['.action']
+    for x,shape in ((raw,(WP5_SHARD,29)),(action,(WP5_SHARD,29)),(lp,(WP5_SHARD,))):
+        need(x.shape==shape and x.dtype==np.float32 and np.isfinite(x).all(),
+             'WP5 C2 fresh Actor sample schema')
+    logits=actor_candidate(np,params,obs,round_layers=True)
+    action_error=float(np.max(np.abs(np.tanh(raw.astype(np.float64))-action)))
+    logprob_error=float(np.max(np.abs(density_reference(np,raw,logits)-lp)))
+    need(np.all(np.abs(action)<=1) and action_error<=limits['action_abs'] and
+         logprob_error<=limits['logprob_abs'],'WP5 C2 independent fresh Actor action/density')
+    return dict(rows=WP5_SHARD,action_max_error=action_error,logprob_max_error=logprob_error,
+                independent_rng_verified=False,critic_gae_backward_verified=False)
+
+
 def read_wp4_learner_boundary(np,evidence,obs,raw,scaled,reward,done,limits,*,research_batch=False):
     """Independent exact FP32 rounding and existing reward sum comparison.
 
@@ -3366,7 +3500,7 @@ def read_wp4_learner_boundary(np,evidence,obs,raw,scaled,reward,done,limits,*,re
                 runtime_authorized=False,scientific_acceptance=False)
 
 
-def read_wp5_physical_edge(jax,out,tick,receipts,operations,inputs,limits,metadata,*,journal_plan_sha256=None,preaccept=False,completed_rollout=False,reset_start=None,search_rule=None,c2_held=False,geometry_reference=None,interior_projection=False):
+def read_wp5_physical_edge(jax,out,tick,receipts,operations,inputs,limits,metadata,*,journal_plan_sha256=None,preaccept=False,completed_rollout=False,reset_start=None,search_rule=None,c2_held=False,geometry_reference=None,interior_projection=False,coupled_projection=False):
     """Independent persisted all-lane physical edge; no native dispatch.
 
     With a plan digest, reconstruct operations from the reserved sibling
@@ -3384,6 +3518,9 @@ def read_wp5_physical_edge(jax,out,tick,receipts,operations,inputs,limits,metada
     need(search_rule is None or search_rule==WP5_R5_SEARCH_RULE,'WP5 R5 physical edge rule')
     need(geometry_reference is None or (c2_held and callable(geometry_reference)),
          'WP5 C2 physical geometry reference scope')
+    need(type(coupled_projection) is bool and
+         (not coupled_projection or (c2_held and geometry_reference is not None and not interior_projection)),
+         'WP5 C2 physical coupled scope')
     need(type(c2_held) is bool and (not c2_held or search_rule==WP5_R5_SEARCH_RULE),
          'WP5 C2 physical edge scope')
     need(type(tick) is int and 0<=tick<32,'WP5 physical edge tick')
@@ -3434,7 +3571,8 @@ def read_wp5_physical_edge(jax,out,tick,receipts,operations,inputs,limits,metada
                 inputs['model'],inputs['identity']['model_copy']['options']['tolerance'],
                 limits,metadata['layout']]+([search_rule] if search_rule is not None else [])+
                 (['WP5_C2_HELD_M1'] if c2_held else [])+
-                (['LF0_SELF_GAPS_ONE_STEP_AND_LINEAR_10MS_V1'] if geometry_reference is not None else []))).digest()
+                (['LF0_SELF_GAPS_ONE_STEP_AND_LINEAR_10MS_V1'] if geometry_reference is not None else [])+
+                (['C2_COUPLED_CONTACT_TANGENT'] if coupled_projection else []))).digest()
         if completed_rollout:
             digest,count=ledger['edges'][key]
             need(count<2,'WP5 excess live edge review')
@@ -3503,7 +3641,7 @@ def read_wp5_physical_edge(jax,out,tick,receipts,operations,inputs,limits,metada
                     full_control=True,wp4_dynamic=dynamic,adaptive=search_rule is None,wp5_batch=True,
                     decoded_out=None if preaccept and ledger is None else packet,search_rule=search_rule,
                     **(dict(c2_held=True,segment_context=(out,tick,receipts)) if c2_held else {}),
-                    interior_projection=interior_projection,
+                    interior_projection=interior_projection,coupled_projection=coupled_projection,
                     **({'geometry_reference':geometry_reference} if geometry_reference is not None else {}))
             finally:
                 if writing is not None:
