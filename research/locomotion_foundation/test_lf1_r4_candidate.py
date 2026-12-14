@@ -1858,6 +1858,18 @@ class R4CandidateTest(unittest.TestCase):
                 self.assertEqual(budget['worst_case_lane_forwards'],13639680)
                 self.assertFalse(budget['numerical_approved'] or budget['runtime_authorized'])
                 self.assertTrue(all(ids in ([0,1],[1]) for ids in ops['forward_lane_ids']))
+                # Independent durable reader must reject a substituted lane
+                # between BEGIN and END, even when event counts are equal.
+                import json
+                events=path/'events.jsonl';original=events.read_bytes()
+                rows=[json.loads(line) for line in original.splitlines()]
+                chosen=next(x for x in rows if x['kind']=='forward' and x['phase']=='BEGIN' and x['lane_ids']==[1])
+                chosen['lane_ids']=[0]
+                try:
+                    events.write_bytes(b''.join(json.dumps(x,sort_keys=True,separators=(',',':')).encode()+b'\n' for x in rows))
+                    with self.assertRaisesRegex(ValueError,'operation event identity'):
+                        read_wp2_operations(path,plan,0,full_control=True,wp5_lanes=2,c2_held=True)
+                finally:events.write_bytes(original)
                 wrong=copy.deepcopy(decoded)
                 wrong['c2_attempts'][0]['attempts'][1]['lane_ids']=np.array([0],np.int32)
                 with self.assertRaisesRegex(ValueError,'selective lane identity'):
