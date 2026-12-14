@@ -1214,7 +1214,27 @@ def wp2_control_capture(jax,jp,forward,euler,full_m,sample,contact_sample,model,
             stage=jp.asarray(stage,jp.int32),forwards=jp.asarray(forwards,jp.int32),
             integrations=jp.asarray(integrations,jp.int32),prefix=tuple(prefix),
             failed={} if failed is None else failed,endpoint={} if endpoint is None else endpoint)
-        if c2_held:result['c2_attempts']=tuple(c2_attempts)
+        if c2_held:
+            # Finite numeric leaf wire. Preserve every evaluated attempt,
+            # but the last successful solve is already in prefix: reference
+            # it explicitly instead of storing the same dense solve twice.
+            def numeric_projection(p):
+                return {k:v for k,v in p.items() if isinstance(v,np.ndarray)}
+            def numeric_gate(g):
+                if g is None:return {}
+                return {**{k:v for k,v in g.items() if isinstance(v,np.ndarray)},
+                    'projection':numeric_projection(g['projection']),
+                    'applied_in_conditional_interval':np.asarray(g['applied_in_conditional_interval'],np.bool_)}
+            groups=[]
+            for j,group in enumerate(c2_attempts):
+                attempts=[]
+                for k,a in enumerate(group['attempts']):
+                    accepted_row=j<len(prefix) and k==len(group['attempts'])-1
+                    attempts.append(dict(source=np.asarray(1 if accepted_row else 0,np.int32),
+                        observation={} if accepted_row else a.get('observation',{}),
+                        gate=numeric_gate(a['gate'])))
+                groups.append(dict(point=numeric_projection(group['point']),attempts=tuple(attempts)))
+            result['c2_attempts']=tuple(groups)
         return result
     def solve(data):
         nonlocal forwards
@@ -1273,7 +1293,10 @@ def wp2_control_capture(jax,jp,forward,euler,full_m,sample,contact_sample,model,
         for proposal_index in range(5 if c2_held else 1):
             solved,packet,ok=solve(pre.replace(ctrl=target))
             if c2_held:
-                attempt=dict(observation=endpoint_observation(solved,packet),gate=None)
+                # A nonfinite failed solve is retained by the existing raw
+                # unsigned failure packet, never by the finite leaf codec.
+                attempt=dict(gate=None)
+                if ok:attempt['observation']=endpoint_observation(solved,packet)
                 attempts.append(attempt)
             if not ok:return carry_result(initial),receipt(1,failure(packet,solved))
             if strict_physical:

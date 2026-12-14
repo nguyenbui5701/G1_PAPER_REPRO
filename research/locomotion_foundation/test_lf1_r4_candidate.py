@@ -1780,6 +1780,12 @@ class R4CandidateTest(unittest.TestCase):
             self.assertEqual((int(stop['stage']),int(stop['forwards']),int(stop['integrations'])),(7,1,0))
             self.assertIs(views['raw'],init);self.assertIsNone(views['evaluated'])
             self.assertEqual(counts,[1,0])
+            from .fullstate import leaf_packet
+            from .lf1_r4_solver_exit_witness import decode_wp2_packet
+            stop_raw=leaf_packet(jax,np,stop,268435456)
+            stop_decoded=decode_wp2_packet(stop_raw,c2_held=True)
+            self.assertEqual(int(stop_decoded['stage']),7)
+            self.assertFalse(stop_decoded['c2_attempts'][0]['attempts'][0]['gate'])
             with self.assertRaisesRegex(ValueError,'C2 held complete capture'):
                 read_c2_held_capture(m,request,init,stop)
             # Exercise two-lane vectorization with one unchanged safe
@@ -1798,8 +1804,16 @@ class R4CandidateTest(unittest.TestCase):
                     viability_model=m,requested_target=requests,full_control=True,terminal_views=True,
                     c2_held=True,operation=journal)
                 ops=read_wp2_operations(path,plan,0,full_control=True,wp5_lanes=2,c2_held=True)
-                br=read_c2_held_capture(m,requests,batch,bpacket,operations=ops)
+                from .fullstate import leaf_packet
+                from .lf1_r4_solver_exit_witness import decode_wp2_packet
+                payload=leaf_packet(jax,np,bpacket,268435456)
+                decoded=decode_wp2_packet(payload,batch=True,wp5_batch=True,c2_held=True)
+                br=read_c2_held_capture(m,requests,batch,decoded,operations=ops)
                 self.assertTrue(br['held_operation_counts_verified'])
+                np.testing.assert_array_equal(br['applied_targets'],
+                    read_c2_held_capture(m,requests,batch,bpacket,operations=ops)['applied_targets'])
+                with self.assertRaisesRegex(ValueError,'C2 packet scope'):
+                    decode_wp2_packet(payload,batch=True,wp5_batch=True)
                 with self.assertRaisesRegex(ValueError,'journal/attempt count binding'):
                     read_c2_held_capture(m,requests,batch,bpacket,operations=dict(ops,host_forwards=0))
                 with self.assertRaisesRegex(ValueError,'journal/attempt count binding'):

@@ -425,7 +425,7 @@ def read_c2_held_capture(model,requested,initial,record,*,operations=None):
     This independent target/solve lineage gate does not replace the persisted
     native packet/journal reader. No authority follows from this report.
     """
-    from .lf1_r4_candidate import read_projection
+    from .lf1_r4_candidate import read_projection,SCHEMA
     need(type(record) is dict and int(record['stage'])==0 and int(record['integrations'])==10 and
          len(record['prefix'])==len(record['c2_attempts'])==10 and not record['failed'],
          'WP5 C2 held complete capture')
@@ -435,7 +435,31 @@ def read_c2_held_capture(model,requested,initial,record,*,operations=None):
     def equal_tree(a,b):
         if type(a) is dict:return type(b) is dict and set(a)==set(b) and all(equal_tree(a[k],b[k]) for k in a)
         return same(a,b)
-    req=np.asarray(requested);qpos=np.asarray(initial.qpos);qvel=np.asarray(initial.qvel)
+    def projection(p):
+        need(type(p) is dict and all(isinstance(x,np.ndarray) for x in p.values()),
+             'WP5 C2 numeric projection inventory')
+        return dict(p,schema=SCHEMA,reachability_certified=False,runtime_authorized=False)
+    def gate_packet(g):
+        need(type(g) is dict and g,'WP5 C2 held missing gate')
+        flag=g['applied_in_conditional_interval']
+        need(isinstance(flag,np.ndarray) and flag.shape==() and flag.dtype==np.bool_,
+             'WP5 C2 numeric gate disposition')
+        return dict(g,projection=projection(g['projection']),research_carry='M1',
+                    applied_in_conditional_interval=bool(flag),actual_dynamics_verified=False,
+                    reachability_certified=False,runtime_authorized=False)
+    def accepted_observation(row):
+        p=row['physics'];t=p['trace']
+        keys=('qacc','qacc_smooth','qfrc_smooth','qfrc_constraint','efc_force','efc_J','efc_aref',
+              'ctrl','qfrc_actuator','actuator_force','efc_type','time')
+        return dict(solver=row['solver'],mass=p['mass'],trace={k:t[k] for k in keys},
+                    qpos=t['pre_qpos'],qvel=t['pre_qvel'],physical=p['physical'],contact=p['contact'])
+    def normalized(raw,ev):
+        if same(raw,ev):return True
+        if raw.ndim==2:return raw.shape==ev.shape and all(read_wp3_normalized_carry(a,b) or same(a,b) for a,b in zip(raw,ev))
+        return read_wp3_normalized_carry(raw,ev)
+    req=np.asarray(requested)
+    qpos=np.asarray(initial['qpos'] if type(initial) is dict else initial.qpos)
+    qvel=np.asarray(initial['qvel'] if type(initial) is dict else initial.qvel)
     batch=req.ndim==2
     need(req.dtype==np.float32 and req.shape[-1:]==(29,) and req.shape==qpos[...,7:].shape,
          'WP5 C2 held requested target')
@@ -446,16 +470,19 @@ def read_c2_held_capture(model,requested,initial,record,*,operations=None):
             counts.append(dict(attempts=int(np.sum(np.asarray(h['attempts']))),
                                positive_trials=int(np.sum(np.asarray(h['history']['count'])))))
     for group,row in zip(record['c2_attempts'],record['prefix']):
-        q,v=qpos[...,7:],qvel[...,6:];p=group['point']
+        q,v=qpos[...,7:],qvel[...,6:];p=projection(group['point'])
         read_projection(np,model,req,q,v,q,q,p,archived_target=True)
         expected=p['applied'];attempts=group['attempts']
         need(1<=len(attempts)<=5,'WP5 C2 held proposal cap')
         for i,attempt in enumerate(attempts):
-            obs=attempt['observation'];t=obs['trace'];u=np.asarray(t['ctrl'])
-            need(same(u,expected) and same(obs['qpos'],qpos) and same(obs['qvel'],qvel),
+            source=np.asarray(attempt['source'])
+            need(source.shape==() and source.dtype==np.int32 and int(source)==int(i==len(attempts)-1)
+                 and bool(attempt['observation'])==(int(source)==0),'WP5 C2 held accepted observation source')
+            obs=accepted_observation(row) if int(source)==1 else attempt['observation']
+            t=obs['trace'];u=np.asarray(t['ctrl'])
+            need(same(u,expected) and normalized(qpos,np.asarray(obs['qpos'])) and same(obs['qvel'],qvel),
                  'WP5 C2 held evaluated input/target identity')
-            acc=np.asarray(t['qacc'])[...,6:];gate=attempt['gate']
-            need(gate is not None,'WP5 C2 held missing gate')
+            acc=np.asarray(t['qacc'])[...,6:];gate=gate_packet(attempt['gate'])
             review=read_one_step_viability(model,req,u,q,v,acc,gate,research_carry='M1',research_batch=batch)
             accepted=review['applied_in_conditional_interval'] is True
             need(accepted==(i==len(attempts)-1),'WP5 C2 held first feasible solve')
@@ -478,7 +505,7 @@ def read_c2_held_capture(model,requested,initial,record,*,operations=None):
         qpos,qvel=np.asarray(trace['post_qpos']),np.asarray(trace['post_qvel'])
         targets.append(u.copy())
     end=record['endpoint']
-    need(same(end['trace']['ctrl'],targets[-1]) and same(end['qpos'],qpos) and same(end['qvel'],qvel) and
+    need(same(end['trace']['ctrl'],targets[-1]) and normalized(qpos,np.asarray(end['qpos'])) and same(end['qvel'],qvel) and
          int(record['forwards'])==forwards+1,'WP5 C2 held endpoint identity/count')
     account(end)
     if operations is not None:
@@ -1820,7 +1847,7 @@ class _WP5PacketView:
         return (self.view if key.start>=self.payload else self.raw)[key]
 
 
-def decode_wp2_packet(raw,*,batch=False,wp5_batch=False):
+def decode_wp2_packet(raw,*,batch=False,wp5_batch=False,c2_held=False):
     """Decode the existing finite LF0 leaf format without JAX or a trusted
     producer template. Empty containers are recovered only at known edges."""
     from .fullstate import decode_leaf_packet
@@ -1847,6 +1874,30 @@ def decode_wp2_packet(raw,*,batch=False,wp5_batch=False):
     for key in ('failed','endpoint'):
         root.setdefault(key,{})
         need(type(root[key]) is dict,'WP2 packet container')
+    need(type(c2_held) is bool and ('c2_attempts' in root)==c2_held,'WP5 C2 packet scope')
+    if c2_held:
+        groups=root['c2_attempts']
+        need(type(groups) is dict and set(groups)==set(range(len(groups))) and 1<=len(groups)<=10,
+             'WP5 C2 packet group sequence')
+        restored=[]
+        for j in range(len(groups)):
+            g=groups[j];attempts=g.get('attempts',{})
+            need(set(g)=={'point','attempts'} and type(attempts) is dict and
+                 set(attempts)==set(range(len(attempts))) and 1<=len(attempts)<=5,
+                 'WP5 C2 packet attempt sequence')
+            rows=[]
+            for i in range(len(attempts)):
+                a=attempts[i];a.setdefault('gate',{});a.setdefault('observation',{})
+                need(set(a)=={'source','gate','observation'} and isinstance(a['source'],np.ndarray) and
+                     a['source'].shape==() and a['source'].dtype==np.int32 and int(a['source']) in (0,1)
+                     and type(a['gate']) is dict and type(a['observation']) is dict,
+                     'WP5 C2 packet attempt inventory')
+                if int(a['source'])==1:
+                    need(j<len(root['prefix']) and i==len(attempts)-1 and not a['observation'],
+                         'WP5 C2 packet accepted source')
+                rows.append(a)
+            restored.append(dict(point=g['point'],attempts=tuple(rows)))
+        root['c2_attempts']=tuple(restored)
     return root
 
 
