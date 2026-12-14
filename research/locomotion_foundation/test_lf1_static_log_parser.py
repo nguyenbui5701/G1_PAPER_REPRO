@@ -26,3 +26,33 @@ class LF1StaticLogParserTest(unittest.TestCase):
                     boot.replace(R3_MOCK[2], 'R3_FINAL_HELD_HOST {"runtime_authorized":true}',1),
                     boot.replace('\nok\n','\nFAIL\n'),boot+boot):
             with self.assertRaises(ValueError):passed_tests(bad)
+
+        # Actual v2.4.7 merged stdout/stderr: profiles may appear before
+        # the explicit unittest completion; never accept a failed test.
+        import json
+        from .lf1_static_log_parser import CANDIDATE_CASE,GEOMETRY,R2_DIAG
+        encode=lambda x:json.dumps(x,sort_keys=True,separators=(',',':'))
+        profile=GEOMETRY+encode(dict(control=0,elapsed_ns=175515,forward=0,
+            min_forecast_gap=.1,risk_lanes=[],shard='tmppky9l30x'))
+        name='test_wp2_pinned_solver_projection'
+        log=name+' ('+CANDIDATE_CASE+') ... '+profile+'\n'+profile+'\nok\n'
+        self.assertEqual(passed_tests(log),[(name,CANDIDATE_CASE)])
+        for bad in (log.replace('\nok\n','\nFAIL\n'),log.replace('\nok\n','\n'),
+                    log.replace(CANDIDATE_CASE,'synthetic.Case'),
+                    log.replace(GEOMETRY,'UNKNOWN '),log.replace('175515','-1'),
+                    log.replace('"forward":0','"forward":true'),log+log):
+            with self.assertRaises(ValueError):passed_tests(bad)
+        available=dict(disposition='R2_BINARY_UNAVAILABLE_RETAINED_METADATA_NO_HISTORICAL_REPLAY',
+            historical_replay_verified=False,original_manifest_verified=True,partial_zip_present=False,
+            missing_members=['slot/x%02d'%i for i in range(55)],
+            present_members=['outer/a','outer/b','outer/c','slot/meta_00.json'],
+            retry_allowed=False,runtime_authorized=False,surviving_outer_files=3,verified_metadata=4)
+        availability=R2_DIAG+encode(available)
+        extended=seed.replace('\nok\n','\n'+availability+'\nok\n')
+        self.assertEqual(passed_tests(extended),[(R3_SEED_TEST,R3_CASE)])
+        for bad in (extended.replace('historical_replay_verified":false','historical_replay_verified":true'),
+                    extended.replace('\nok\n','\nERROR\n'),
+                    extended.replace('\n'+availability,'\n'+availability+'\n'+availability),
+                    extended.replace('"slot/x00",','')):
+            with self.assertRaises(ValueError):passed_tests(bad)
+
