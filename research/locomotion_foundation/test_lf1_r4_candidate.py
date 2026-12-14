@@ -2377,7 +2377,7 @@ class R4CandidateTest(unittest.TestCase):
         self.assertIn('1<=lanes<=16',batch)
         self.assertIn('canonical_control(state.data,requested,proposal["applied"],dynamic=dynamic)',batch)
         self.assertEqual(batch.count('canonical_control('),1)
-        self.assertIn('wp4_substeps(jp,state.data,requested,views,packet,research_batch=True)',batch)
+        self.assertIn('wp4_substeps(jp,state.data,requested,views,packet,research_batch=True,c2_held=c2_held)',batch)
         self.assertIn("'lf0_wp5_target':target_evidence",batch)
         self.assertIn('WP5 exact lane pre-control carry identity',batch)
         self.assertIn('WP5 terminal full Data transport',batch)
