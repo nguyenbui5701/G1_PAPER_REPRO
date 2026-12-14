@@ -2470,6 +2470,9 @@ def wp5_contract(*,c2_held=False):
             worst_case_lane_forwards=baseline+extra,worst_case_solver_attempts=12*(baseline+extra),
             worst_case_positive_trials=72*(baseline+extra),max_correction_lane_forwards_per_control=40*WP5_SHARD,
             journal_bytes=4096*(122*calls+2*resets),dense_rejected_frames_per_control=40,
+            # Held segmented transport envelope; NOT extra disk allocation or native authority.
+            segmented_control_cap=2*PACKET_CAP,segment_group_cap=PACKET_CAP//4,
+            segment_max_groups=10,segment_sidecar_cap=4096,
             packet_cap=PACKET_CAP,reference_budget_seconds=8400,deadline_seconds=10800,
             resource_qualified=False,numerical_approved=False,runtime_authorized=False,retry_allowed=False)
     return dict(scope='WP5_FRESH_M1_ONE_ROLLOUT',lanes=LANES,unroll=UNROLL,shard_lanes=WP5_SHARD,

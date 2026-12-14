@@ -1544,13 +1544,21 @@ class WP5EvidenceCapture:
     durable receipt; a missing receipt is an incomplete/unknown event.
     Byte caps count serialized payload, not filesystem allocation or VRAM.
     """
-    def __init__(self,out,jax,np,*,attempt_bytes,reserve_bytes,packet_cap,external=False,compact=False):
+    def __init__(self,out,jax,np,*,attempt_bytes,reserve_bytes,packet_cap,external=False,compact=False,c2_segmented=False,c2_budget=None):
         self.out=directory(out)
         need(type(external) is bool and self.out.is_absolute() and self.out.resolve()==self.out,
              'WP5 evidence path scope')
         self.external=external
         need(type(compact) is bool,'WP5 compact storage scope')
         self.compact=compact
+        need(type(c2_segmented) is bool and (not c2_segmented or (compact and not external and packet_cap==PACKET_CAP)),
+             'WP5 C2 segmented held transport scope')
+        need(c2_budget is None or (c2_segmented and type(c2_budget) is dict and
+             set(c2_budget)=={'limit','charged','pending'} and type(c2_budget['limit']) is int and
+             type(c2_budget['charged']) is int and 0<=c2_budget['charged']<=c2_budget['limit'] and
+             c2_budget['limit']<=40*ROWS and c2_budget['pending'] is None),
+             'WP5 C2 held correction resource ledger')
+        self.c2_segmented=c2_segmented;self.c2_reserved=None;self.c2_budget=c2_budget
         self.logical_bytes=0;self.stored_bytes=0
         if external:
             report=wp5_evidence_parent(attempt_bytes=attempt_bytes,reserve_bytes=reserve_bytes)
@@ -1637,6 +1645,21 @@ class WP5EvidenceCapture:
             v=os.statvfs(self.out)
             need(self.used+allowance<=self.attempt and v.f_bavail*v.f_frsize>=allowance+self.reserve,
                  'WP5 journal payload cap/reserve')
+            if self.c2_segmented and c2_held:
+                # Charge the full uncompressed STOP envelope before any BEGIN.
+                # This is one in-flight control, not a reservation for 32 controls.
+                need(self.c2_reserved is None,'WP5 C2 outstanding reservation')
+                self._c2_check_reserve(extra=allowance)
+                budget=self.c2_budget
+                need(budget is not None and budget['pending'] is None and
+                     budget['charged']+40*lanes<=budget['limit'],
+                     'WP5 C2 correction resource reservation STOP')
+                # Reserve the full control correction count; only a durable
+                # packet and journal can release unused quota. A failed write
+                # retains the charge and poisons this one-use sink.
+                budget['charged']+=40*lanes
+                budget['pending']=(str(self.out),plan_sha256,index,lanes)
+                self.c2_reserved=index
             path=self.out/('%s_%02d.operations'%('reset' if reset_only else 'control',index))
             journal=WP2OperationJournal(_exclusive_directory(path),plan_sha256,index,horizon=horizon,
                 full_control=not reset_only,wp5_lanes=lanes,wp5_reset=reset_only,compact=self.compact,c2_held=c2_held)
@@ -1657,6 +1680,8 @@ class WP5EvidenceCapture:
                  'WP5 held evidence event')
             name='%s_%02d.leaf'%(phase,tick)
             need(name not in self.receipts,'WP5 duplicate evidence event')
+            need(self.c2_reserved is None or (phase=='physical_packet' and tick==self.c2_reserved),
+                 'WP5 C2 reserved packet order')
             from .lf1_r4_solver_exit_witness import _wp5_live
             ledger=_wp5_live.get()
             need(ledger is None or ledger.get('writing') is None,'WP5 durable write still pending')
@@ -1673,6 +1698,13 @@ class WP5EvidenceCapture:
                             if int(a['source'])==0 else a for a in attempts)
                     groups.append(dict(g,attempts=attempts))
                 value=dict(value,c2_attempts=tuple(groups))
+                if self.c2_segmented:
+                    self._persist_c2_segments(name,tick,value)
+                    if self.c2_reserved is not None:
+                        self._c2_settle(tick,value)
+                    self.c2_reserved=None
+                    return
+            need(self.c2_reserved is None,'WP5 C2 reserved packet missing groups')
             raw=pack(self.jax,self.np,value,self.cap)
             if phase=='physical_packet' and ledger is not None and 'writer' in ledger:
                 need(ledger['pending'] is None,'WP5 prior edge not finalized')
@@ -1682,6 +1714,78 @@ class WP5EvidenceCapture:
         except BaseException:
             self.failed=True
             raise
+
+    def _c2_check_reserve(self,*,extra=0):
+        """Held pre-dispatch storage charge; no compression ratio assumption."""
+        from .lf1_r4_candidate import wp5_contract
+        c=wp5_contract(c2_held=True)
+        v=os.statvfs(self.out)
+        files=2*(c['segment_max_groups']+1)
+        # Include one sidecar per segment/root, file allocation rounding and
+        # the journal namespace allowance. The actual FS reserve is rechecked.
+        charge=c['segmented_control_cap']+(files//2)*c['segment_sidecar_cap']+(files+2)*v.f_frsize+extra
+        _,_,allocated,serialized=self.allocation(self.out)
+        need(max(self.used,allocated,serialized)+charge<=self.attempt and
+             v.f_bavail*v.f_frsize>=charge+self.reserve,'WP5 C2 full-control STOP reservation')
+        return charge
+
+    def _c2_settle(self,tick,value):
+        """Release only unused quota, after root and journal are durable."""
+        from .lf1_r4_solver_exit_witness import read_wp2_operations
+        budget=self.c2_budget
+        owner,plan,index,width=budget['pending']
+        need(owner==str(self.out) and index==tick==self.c2_reserved,
+             'WP5 C2 correction reservation identity')
+        ops=read_wp2_operations(self.out/('control_%02d.operations'%tick),plan,tick,
+                                full_control=True,wp5_lanes=width,c2_held=True)
+        first=len(ops['forwards_per_step'])+int(ops['open_step_forwards']>0)
+        extra=ops['lane_forwards']-width*first
+        need(ops['pending'] is None and ops['host_forwards']==int(value['forwards']) and
+             ops['host_integrations']==int(value['integrations']) and 0<=extra<=40*width,
+             'WP5 C2 correction settlement identity')
+        # STOP cannot release budget or permit another control.
+        if int(value['stage'])==0:
+            need(ops['operation_sequence_complete'] is True,'WP5 C2 correction settlement complete')
+            budget['charged']-=40*width-extra
+            budget['pending']=None
+        else:self.failed=True
+
+    def _persist_c2_segments(self,name,tick,value):
+        """One root plus bounded ordered group packets; root is the commit point.
+
+        Failure before the root leaves exclusive segment receipts for cold STOP.
+        No successor is implied by this transport. The held provider must still
+        replay every solve and authorize each physical edge independently.
+        """
+        from .lf1_r4_candidate import wp5_contract
+        c=wp5_contract(c2_held=True);np=self.np
+        groups=value['c2_attempts']
+        need(1<=len(groups)<=c['segment_max_groups'],'WP5 C2 segment group inventory')
+        if self.c2_reserved is None:
+            # Retained/fixture transport has no dispatch; nevertheless require
+            # the same reservation before the first exclusive write.
+            self._c2_check_reserve()
+        base={k:v for k,v in value.items() if k!='c2_attempts'}
+        count=len(groups)
+        index=dict(stored_bytes=np.zeros(count,np.int64),logical_bytes=np.zeros(count,np.int64),
+                   stored_sha256=np.zeros((count,32),np.uint8),logical_sha256=np.zeros((count,32),np.uint8))
+        root_size=len(pack(self.jax,np,dict(base,c2_segment_index=index),self.cap))
+        total=root_size
+        # Serialize one group at a time. Charge the uncompressed aggregate
+        # before each durable write, even if all of the data compresses well.
+        for i,g in enumerate(groups):
+            raw=pack(self.jax,np,dict(c2_attempts={i:g}),c['segment_group_cap'])
+            total+=len(raw)
+            need(total<=c['segmented_control_cap'],'WP5 C2 segmented logical cap')
+            segment='c2_group_%02d_%02d.leaf'%(tick,i)
+            need(segment not in self.receipts,'WP5 C2 duplicate segment')
+            receipt=self._persist(segment,raw)
+            index['stored_bytes'][i]=receipt['bytes'];index['logical_bytes'][i]=len(raw)
+            index['stored_sha256'][i]=np.frombuffer(bytes.fromhex(receipt['sha256']),np.uint8)
+            index['logical_sha256'][i]=np.frombuffer(hashlib.sha256(raw).digest(),np.uint8)
+        root=pack(self.jax,np,dict(base,c2_segment_index=index),self.cap)
+        need(len(root)==root_size,'WP5 C2 segment index size identity')
+        self._persist(name,root)
 
     def _persist(self,name,raw):
         """One immutable input, exclusive write, checked readback and durable sidecar."""
@@ -1730,6 +1834,10 @@ class WP5Rollout:
         need(type(c2_held) is bool and (not c2_held or all(not x.external for x in captures)),
              'WP5 C2 held rollout scope')
         self.c2_held=c2_held
+        if any(x.c2_segmented for x in captures):
+            need(c2_held and all(x.c2_segmented and x.c2_budget is captures[0].c2_budget
+                                 and x.c2_budget is not None for x in captures),
+                 'WP5 C2 shared rollout resource ledger')
         self.search_rule=bound.get('search_rule')
         if c2_held:
             from .lf1_r4_candidate import WP5_R5_SEARCH_RULE

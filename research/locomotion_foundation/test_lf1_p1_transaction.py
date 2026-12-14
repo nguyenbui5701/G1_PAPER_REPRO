@@ -268,6 +268,33 @@ class LF1TransactionTest(unittest.TestCase):
             self.assertIsNone(review['training_prefix'])
             self.assertEqual(review['charged_optimizer_cap'],40)
             self.assertIn('journal.jsonl',review['issues'])
+        # C2 variable-forward cold accounting, including an incomplete
+        # correction BEGIN, must not be interpreted as historical R5.
+        with tempfile.TemporaryDirectory() as d:
+            slot=Path(d)/('lf1_wp5_once_'+plan)
+            root=slot/'shard_000';root.mkdir(parents=True)
+            s=t.WP5EvidenceCapture(root,jax,np,attempt_bytes=1048576,reserve_bytes=1,
+                                   packet_cap=65536,compact=True)
+            s('physical_pre',0,dict(ctrl=np.zeros((64,29),np.float32)))
+            j=s.operation_journal(0,plan,64,c2_held=True)
+            j('BEGIN','forward',0,64,{})
+            j('END','forward',0,64,dict(attempts=64,positive_trials=64))
+            j('BEGIN','forward',1,2,{},lane_ids=[1,3])
+            pending=read_wp5_stop(slot,plan,c2_held=True)
+            self.assertEqual(pending['recorded_complete_counts']['lane_forwards'],64)
+            self.assertEqual(pending['c2_completed_correction_lane_forwards'],0)
+            self.assertEqual(pending['c2_pending_correction_lane_forwards'],2)
+            self.assertEqual(pending['charged_caps']['lane_forwards'],wp5_contract(c2_held=True)['worst_case_lane_forwards'])
+            self.assertIn('shard_000/control_00.operations',read_wp5_stop(slot,plan)['issues'])
+            j('END','forward',1,2,dict(attempts=2,positive_trials=2),lane_ids=[1,3])
+            settled=read_wp5_stop(slot,plan,c2_held=True)
+            self.assertEqual(settled['recorded_complete_counts']['lane_forwards'],66)
+            self.assertEqual(settled['c2_completed_correction_lane_forwards'],2)
+            self.assertEqual(settled['c2_pending_correction_lane_forwards'],0)
+            self.assertFalse(settled['runtime_authorized'] or settled['retry_allowed'])
+            # A segment without its final root must be visible to cold STOP.
+            s._persist('c2_group_00_00.leaf',t.pack(jax,np,dict(bits=np.zeros(2,np.uint32)),65536))
+            self.assertIn('shard_000/c2_group_00_00.leaf',read_wp5_stop(slot,plan,c2_held=True)['issues'])
 
     def test_wp5_incremental_empty_reset_never_certifies_root(self):
         import jax,tempfile

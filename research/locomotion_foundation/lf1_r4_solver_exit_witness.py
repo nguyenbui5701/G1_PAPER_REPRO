@@ -1945,14 +1945,79 @@ class _WP5PacketView:
         return (self.view if key.start>=self.payload else self.raw)[key]
 
 
-def decode_wp2_packet(raw,*,batch=False,wp5_batch=False,c2_held=False):
+def wp5_c2_segment_leaves(raw,context,*,verify_only=False):
+    """Authenticate an ordered root/segment inventory before restoring any group.
+
+    Legacy C2 packets remain readable. Root binds both stored and logical
+    digests; no caller-supplied group count or path may expand the envelope.
+    """
+    from pathlib import Path
+    from .fullstate import decode_leaf_packet
+    from .lf1_p1_chain import read_packet,read_wp5_packet
+    from .lf1_r4_candidate import wp5_contract
+    from .lf1_r4_diagnostic_binding import canon
+    c=wp5_contract(c2_held=True)
+    need(type(context) is tuple and len(context)==3 and type(context[1]) is int and
+         0<=context[1]<32 and type(context[2]) is dict and type(verify_only) is bool,
+         'WP5 C2 segment reader scope')
+    out,tick,receipts=context;out=Path(out)
+    need(type(raw) is bytes and 0<len(raw)<=c['packet_cap'],'WP5 C2 root packet cap')
+    _,leaves=decode_leaf_packet(np,_WP5PacketView(raw))
+    prefix="['c2_segment_index']"
+    index={k[len(prefix):]:v for k,v in leaves.items() if k.startswith(prefix)}
+    stem='c2_group_%02d_'%tick
+    names={k for k in receipts if k.startswith(stem)}
+    disk={p.name for p in out.iterdir() if p.name.startswith(stem)}
+    if not index:
+        need(not names and not disk,'WP5 C2 orphan segment inventory')
+        return leaves
+    need(set(index)=={"['stored_bytes']","['logical_bytes']","['stored_sha256']","['logical_sha256']"} and
+         not any(k.startswith("['c2_attempts']") for k in leaves),'WP5 C2 segment root inventory')
+    stored,logical,stored_sha,logical_sha=(index["['"+k+"']"] for k in
+        ('stored_bytes','logical_bytes','stored_sha256','logical_sha256'))
+    n=len(stored) if stored.ndim==1 else 0
+    need(1<=n<=c['segment_max_groups'] and stored.dtype==logical.dtype==np.int64 and
+         logical.shape==(n,) and stored_sha.dtype==logical_sha.dtype==np.uint8 and
+         stored_sha.shape==logical_sha.shape==(n,32) and
+         np.all((0<stored)&(stored<=logical)&(logical<=c['segment_group_cap'])) and
+         len(raw)+sum(map(int,logical))<=c['segmented_control_cap'],'WP5 C2 segment bounds')
+    expected={stem+'%02d.leaf'%i for i in range(n)}
+    need(names==expected and disk==expected|{name+'.receipt' for name in expected},
+         'WP5 C2 segment file inventory')
+    leaves={k:v for k,v in leaves.items() if not k.startswith(prefix)}
+    for i in range(n):
+        name=stem+'%02d.leaf'%i
+        receipt=dict(bytes=int(stored[i]),sha256=stored_sha[i].tobytes().hex())
+        need(receipts[name]==receipt,'WP5 C2 segment receipt binding')
+        side=canon(receipt)
+        need(read_packet(out/(name+'.receipt'),dict(bytes=len(side),sha256=hashlib.sha256(side).hexdigest()),
+                         c['segment_sidecar_cap'])==side,'WP5 C2 segment sidecar')
+        if verify_only:
+            read_packet(out/name,receipt,c['segment_group_cap'],verify_only=True)
+            continue
+        payload=read_wp5_packet(out/name,receipt,c['segment_group_cap'])
+        need(len(payload)==int(logical[i]) and hashlib.sha256(payload).digest()==logical_sha[i].tobytes(),
+             'WP5 C2 segment logical identity')
+        _,group=decode_leaf_packet(np,_WP5PacketView(payload))
+        p="['c2_attempts'][%d]"%i
+        need(group and all(k.startswith(p+'[') for k in group) and not set(group)&set(leaves),
+             'WP5 C2 segment group identity')
+        leaves.update(group)
+    return leaves
+
+
+def decode_wp2_packet(raw,*,batch=False,wp5_batch=False,c2_held=False,segment_context=None):
     """Decode the existing finite LF0 leaf format without JAX or a trusted
     producer template. Empty containers are recovered only at known edges."""
     from .fullstate import decode_leaf_packet
     need(type(batch) is bool and type(wp5_batch) is bool and (not wp5_batch or batch)
          and type(raw) is bytes and 0<len(raw)<=(268435456 if wp5_batch else WP2_PACKET_CAPS[int(batch)]),
          'WP2 packet cap')
-    _,leaves=decode_leaf_packet(np,_WP5PacketView(raw) if wp5_batch else raw)
+    need(segment_context is None or (c2_held and wp5_batch),'WP5 C2 segment context scope')
+    if segment_context is None:
+        _,leaves=decode_leaf_packet(np,_WP5PacketView(raw) if wp5_batch else raw)
+        need(not any(k.startswith("['c2_segment_index']") for k in leaves),'WP5 C2 segment context required')
+    else:leaves=wp5_c2_segment_leaves(raw,segment_context)
     root={}
     for path,value in leaves.items():
         keys=_wp2_path(path)
@@ -2216,7 +2281,7 @@ def wp5_reader_group(*,live=False,timing=None):
     if timing is not None:timing['shutdown_ns']=time.monotonic_ns()-closing
 
 
-def reconcile_wp2_packet(raw,operations,inputs,limits,metadata,control_index,*,horizon=10,candidate_target=None,full_control=False,wp4_dynamic=None,adaptive=False,wp5_batch=False,decoded_out=None,search_rule=None,c2_held=False):
+def reconcile_wp2_packet(raw,operations,inputs,limits,metadata,control_index,*,horizon=10,candidate_target=None,full_control=False,wp4_dynamic=None,adaptive=False,wp5_batch=False,decoded_out=None,search_rule=None,c2_held=False,segment_context=None):
     """Independent packet/journal replay on archived or explicit dynamic starts.
     Dynamic per-packet acceptance is conditional on supplied inputs; the
     ordered prefix reader binds qpos/qvel continuity, not fullstate or learning.
@@ -2258,7 +2323,7 @@ def reconcile_wp2_packet(raw,operations,inputs,limits,metadata,control_index,*,h
     one=horizon==1
     need(type(control_index) is int and 0<=control_index<(32 if wp5_batch else 2 if dynamic else 1 if full_control else 2 if one else 8),'WP2 control index')
     record=decode_wp2_packet(raw,batch=wp5_batch or (not one and control_index%4==3),wp5_batch=wp5_batch,
-        **(dict(c2_held=True) if c2_held else {}))
+        **(dict(c2_held=True,segment_context=segment_context) if c2_held else {}))
     if decoded_out is not None:
         need(wp5_batch and type(decoded_out) is dict and not decoded_out,'WP5 decoder output')
         decoded_out.update(record)
@@ -3200,7 +3265,14 @@ def read_wp5_physical_edge(jax,out,tick,receipts,operations,inputs,limits,metada
         side_receipt=dict(bytes=len(sidecar),sha256=hashlib.sha256(sidecar).hexdigest())
         need(read_packet(out/(name+'.receipt'),side_receipt,4096)==sidecar,
              'WP5 physical receipt identity')
-        if stored:return read_packet(out/name,receipt,268435456,verify_only=True)
+        if stored:
+            if c2_held and phase=='physical_packet':
+                # The root commits the exact segment receipts. Recheck all
+                # stored bytes on every cached-acceptance identity barrier.
+                wp5_c2_segment_leaves(read_wp5_packet(out/name,receipt,268435456),
+                    (out,index,receipts),verify_only=True)
+                return None
+            return read_packet(out/name,receipt,268435456,verify_only=True)
         return read_wp5_packet(out/name,receipt,268435456)
     def read(phase):return decode_leaf_packet(np,raw(phase))[1]
     def section(leaves,prefix):return {k[len(prefix):]:v for k,v in leaves.items() if k.startswith(prefix)}
@@ -3284,7 +3356,7 @@ def read_wp5_physical_edge(jax,out,tick,receipts,operations,inputs,limits,metada
                 review=reconcile_wp2_packet(payload,operations,inputs,limits,metadata,tick,
                     full_control=True,wp4_dynamic=dynamic,adaptive=search_rule is None,wp5_batch=True,
                     decoded_out=None if preaccept and ledger is None else packet,search_rule=search_rule,
-                    **(dict(c2_held=True) if c2_held else {}))
+                    **(dict(c2_held=True,segment_context=(out,tick,receipts)) if c2_held else {}))
             finally:
                 if writing is not None:
                     ledger['writing']=None
@@ -5514,6 +5586,17 @@ def read_wp4_cpu_admission(root,out,source,tree,argv,reports,*,wp5=False,r5_rese
                     50*c2['attempt_metadata_bound_bytes']+10*c2['point_projection_bound_bytes']+4096 and
                  c2['packet_bound_within_cap'] is (c2['dense_packet_bound_bytes']<=contract['packet_cap']),
                  'WP5 C2 dense packet bound identity')
+            # Shape-bound feasibility of segmented transport only. This
+            # neither measures full-control memory nor approves the runtime.
+            root_bound=c2['baseline_packet_bound_bytes']+4096
+            group_bound=5*(c2['rejected_frame_bound_bytes']+c2['attempt_metadata_bound_bytes'])+c2['point_projection_bound_bytes']+4096
+            segmented_bound=c2['dense_packet_bound_bytes']+11*4096
+            need(root_bound<=contract['packet_cap'] and group_bound<=plan_c2['segment_group_cap'] and
+                 segmented_bound<=plan_c2['segmented_control_cap'],'WP5 C2 segmented shape bound')
+            projection.update(c2_segmented_root_shape_bound_bytes=root_bound,
+                c2_segmented_group_shape_bound_bytes=group_bound,
+                c2_segmented_control_shape_bound_bytes=segmented_bound,
+                c2_segmented_shape_bound_within_caps=True)
             replay_ns=motion['retained_serial_replay_ns']
             need(type(replay_ns) is int and 0<replay_ns<=motion['elapsed_seconds']*10**9,
                  'WP5 C2 measured retained serial reference proxy')
@@ -5584,7 +5667,7 @@ def wp4_artifact_total(out,cap):
     return total
 
 
-def read_wp5_stop(slot,plan_sha256):
+def read_wp5_stop(slot,plan_sha256,*,c2_held=False):
     """Cold post-exit accounting even if the worker never wrote a STOP file.
 
     Count durable END events only. A torn journal or missing operation
@@ -5599,9 +5682,12 @@ def read_wp5_stop(slot,plan_sha256):
     slot=Path(slot)
     need(digest(plan_sha256) and slot.name=='lf1_wp5_once_'+plan_sha256 and
          slot.resolve()==slot and slot.is_dir(),'WP5 STOP namespace')
+    need(type(c2_held) is bool,'WP5 STOP correction scope')
     plan=wp5_contract()
+    correction=wp5_contract(c2_held=True) if c2_held else None
     device=slot.stat().st_dev
     counts=dict.fromkeys(('lane_forwards','lane_integrations','solver_attempts','positive_trials'),0)
+    completed_corrections=pending_corrections=0
     allocated=serialized=auxiliary=auxiliary_serialized=files=directories=journals=0
     shard_serialized={}
     issues=[];pending=[];shards={};missing_pairs=0
@@ -5634,6 +5720,29 @@ def read_wp5_stop(slot,plan_sha256):
             for name in names:
                 if name.endswith('.leaf') and name+'.receipt' not in items:missing_pairs+=1
                 elif name.endswith('.receipt') and name[:-8] not in items:missing_pairs+=1
+                segment=re.fullmatch(r'c2_group_([0-9]{2})_([0-9]{2})\.leaf',name)
+                if segment and (not c2_held or 'physical_packet_%s.leaf'%segment[1] not in items):
+                    issues.append(str(rel/name))
+            if c2_held:
+                from .lf1_p1_chain import read_wp5_packet
+                # Cold STOP: even a completed root cannot make missing or
+                # altered group evidence disappear from the issue inventory.
+                for name in sorted(items):
+                    match=re.fullmatch(r'physical_packet_([0-9]{2})\.leaf',name)
+                    if match is None:continue
+                    tick=int(match[1]);stem='c2_group_%02d_'%tick
+                    try:
+                        receipts={}
+                        for leaf in [name]+sorted(x for x in items if x.startswith(stem) and x.endswith('.leaf')):
+                            side=path/(leaf+'.receipt')
+                            need(0<side.stat().st_size<=4096,'WP5 C2 STOP sidecar cap')
+                            raw=_stop_log_bytes(side);rr=json.loads(raw)
+                            need(raw==canon(rr),'WP5 C2 STOP canonical receipt')
+                            receipts[leaf]=rr
+                        wp5_c2_segment_leaves(read_wp5_packet(path/name,receipts[name],plan['packet_cap']),
+                            (path,tick,receipts),verify_only=True)
+                    except (ValueError,KeyError,TypeError,OSError,OverflowError,RecursionError):
+                        issues.append(str(rel/name))
             for name in items:
                 match=re.fullmatch(r'(physical|reset)_pre_([0-9]{2})\.leaf',name)
                 if match:
@@ -5646,15 +5755,21 @@ def read_wp5_stop(slot,plan_sha256):
         try:
             need(set(names)=={'events.jsonl'},'WP5 STOP compact journal')
             raw=_stop_log_bytes(path/'events.jsonl')
-            need(0<len(raw)<=(2 if reset else 42)*4096,'WP5 STOP journal size')
+            need(0<len(raw)<=(2 if reset else 122 if c2_held else 42)*4096,'WP5 STOP journal size')
             first=json.loads(raw.split(b'\n',1)[0])
             lanes=first['lanes']
             need((reset and index<=32 or not reset and index<32) and
                  (reset and index>0 or lanes==WP5_SHARD),'WP5 STOP batch width')
             ops=read_wp2_operations(path,plan_sha256,index,horizon=0 if reset else 10,
-                 full_control=not reset,wp5_lanes=lanes,wp5_reset=reset)
+                 full_control=not reset,wp5_lanes=lanes,wp5_reset=reset,
+                 **(dict(c2_held=True) if c2_held and not reset else {}))
             journals+=1
             for k in counts:counts[k]+=ops[k]
+            if c2_held and not reset:
+                first_forwards=len(ops['forwards_per_step'])+int(ops['open_step_forwards']>0)
+                completed_corrections+=ops['lane_forwards']-lanes*first_forwards
+                if ops['pending'] is not None and ops['pending']['kind']=='forward' and ops['open_step_forwards']>0:
+                    pending_corrections+=ops['pending']['lanes']
             if ops['pending'] is not None:pending.append(dict(path=str(rel),**ops['pending']))
             phase='reset' if reset else 'physical'
             for suffix in ('pre','packet'):
@@ -5692,16 +5807,22 @@ def read_wp5_stop(slot,plan_sha256):
              message['schema']=='LF1_WP5_STOP_1' and all(message[k] is False for k in
              ('committed','runtime_authorized','retry_allowed')),'WP5 STOP receipt')
         identity=sha(raw)
-    ceilings=dict(lane_forwards=plan['max_lane_forwards'],lane_integrations=plan['lane_integrations'],
-                  solver_attempts=plan['max_solver_attempts'],positive_trials=plan['max_positive_trials'])
+    ceilings=dict(lane_forwards=correction['worst_case_lane_forwards'] if c2_held else plan['max_lane_forwards'],
+                  lane_integrations=plan['lane_integrations'],
+                  solver_attempts=correction['worst_case_solver_attempts'] if c2_held else plan['max_solver_attempts'],
+                  positive_trials=correction['worst_case_positive_trials'] if c2_held else plan['max_positive_trials'])
     v=os.statvfs(slot)
     return dict(schema='LF1_WP5_STOP_REVIEW_1',plan_sha256=plan_sha256,marker_sha256=identity,
         recorded_complete_counts=counts,charged_caps=ceilings,journals=journals,
+        **(dict(c2_completed_correction_lane_forwards=completed_corrections,
+                c2_pending_correction_lane_forwards=pending_corrections,
+                c2_full_correction_cap=correction['max_extra_lane_forwards']) if c2_held else {}),
         training_prefix=training,charged_optimizer_cap=plan['updates'],committed_optimizer_updates=0,
         missing_shards=128-len(shards),incomplete_pairs=missing_pairs,
         pending=pending,issues=sorted(issues),allocated_bytes=allocated,serialized_bytes=serialized,
         auxiliary_bytes=auxiliary,auxiliary_serialized_bytes=auxiliary_serialized,files=files,directories=directories,
         within_limits=all(counts[k]<=ceilings[k] for k in counts) and
+            (not c2_held or completed_corrections+pending_corrections<=correction['max_extra_lane_forwards']) and
             max(shards.values(),default=0)<=plan['shard_bytes'] and
             max(shard_serialized.values(),default=0)<=plan['shard_bytes'] and
             max(auxiliary,auxiliary_serialized)<=plan['auxiliary_bytes']

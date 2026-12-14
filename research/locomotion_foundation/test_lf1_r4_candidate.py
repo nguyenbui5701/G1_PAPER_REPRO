@@ -1880,6 +1880,55 @@ class R4CandidateTest(unittest.TestCase):
                                  leaf_packet(jax,np,decoded,268435456))
                 np.testing.assert_array_equal(read_c2_held_capture(m,requests,batch,compact_decoded,
                     operations=ops)['applied_targets'],br['applied_targets'])
+                # Same held actual fixture, now with independent durable groups.
+                # Reuse the exact previously captured operation events to test
+                # reservation/settlement; this host replay dispatches no solve.
+                import json
+                segmented_dir=compact_dir/'segmented';segmented_dir.mkdir()
+                budget_ledger=dict(limit=80,charged=0,pending=None)
+                segmented=WP5EvidenceCapture(segmented_dir,jax,np,attempt_bytes=1<<30,
+                    reserve_bytes=1,packet_cap=268435456,compact=True,c2_segmented=True,
+                    c2_budget=budget_ledger)
+                segmented('physical_pre',0,dict(qpos=batch.qpos))
+                replay_journal=segmented.operation_journal(0,plan,2,c2_held=True)
+                self.assertEqual(budget_ledger['charged'],80)
+                for row in map(json.loads,(path/'events.jsonl').read_bytes().splitlines()):
+                    replay_journal(row['phase'],row['kind'],row['index'],row['lanes'],
+                                   row['detail'],lane_ids=row['lane_ids'])
+                segmented('physical_packet',0,bpacket)
+                self.assertIsNone(budget_ledger['pending'])
+                self.assertEqual(budget_ledger['charged'],br['correction_lane_forwards'])
+                root_raw=read_wp5_packet(segmented_dir/name,segmented.receipts[name],268435456)
+                def reopen():
+                    return decode_wp2_packet(root_raw,batch=True,wp5_batch=True,c2_held=True,
+                        segment_context=(segmented_dir,0,segmented.receipts))
+                self.assertEqual(leaf_packet(jax,np,reopen(),268435456),
+                                 leaf_packet(jax,np,decoded,268435456))
+                np.testing.assert_array_equal(read_c2_held_capture(m,requests,batch,reopen(),
+                    operations=ops)['applied_targets'],br['applied_targets'])
+                with self.assertRaisesRegex(ValueError,'segment context required'):
+                    decode_wp2_packet(root_raw,batch=True,wp5_batch=True,c2_held=True)
+                side=segmented_dir/'c2_group_00_00.leaf.receipt';saved=side.read_bytes()
+                try:
+                    side.write_bytes(saved[:-1])
+                    with self.assertRaises(ValueError):reopen()
+                finally:side.write_bytes(saved)
+                self.assertEqual(leaf_packet(jax,np,reopen(),268435456),
+                                 leaf_packet(jax,np,decoded,268435456))
+                segmented('physical_pre',1,dict(qpos=batch.qpos))
+                with self.assertRaisesRegex(ValueError,'correction resource reservation STOP'):
+                    segmented.operation_journal(1,plan,2,c2_held=True)
+                self.assertFalse((segmented_dir/'control_01.operations').exists())
+                self.assertTrue(segmented.failed)
+                # A too-small shard reservation stops before any journal BEGIN.
+                small_dir=compact_dir/'small';small_dir.mkdir()
+                small=WP5EvidenceCapture(small_dir,jax,np,attempt_bytes=1<<20,reserve_bytes=1,
+                    packet_cap=268435456,compact=True,c2_segmented=True,
+                    c2_budget=dict(limit=80,charged=0,pending=None))
+                small('physical_pre',0,dict(qpos=batch.qpos))
+                with self.assertRaisesRegex(ValueError,'full-control STOP reservation'):
+                    small.operation_journal(0,plan,2,c2_held=True)
+                self.assertFalse((small_dir/'control_00.operations').exists())
                 anchor=wp5_c2_accepted_observation(decoded['prefix'][0])
                 rejected=decoded['c2_attempts'][0]['attempts'][0]['observation']
                 wire=wp5_c2_compact_observation(np,rejected,anchor)
