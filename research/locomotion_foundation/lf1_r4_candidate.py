@@ -5574,7 +5574,7 @@ def wp5_native_context(*,reserved=False,r5_fresh=False):
 
 # Physical-only C2 admission is deliberately disjoint from WP5 scratch PPO.
 # The Owner executes the exact pinned launcher; no historical grant is used.
-WP5_C2_PHYSICAL_SCOPE='WP5_R6_C2_ORDERED_DYNAMICS_PHYSICAL_ONLY_ONCE_5'
+WP5_C2_PHYSICAL_SCOPE='WP5_R6_C2_DENSE_FACTOR_PHYSICAL_ONLY_ONCE_6'
 
 
 def wp5_c2_physical_plan(root,cpu_archive,r3_archive,r15_archive,source):
@@ -5599,7 +5599,8 @@ def wp5_c2_physical_plan(root,cpu_archive,r3_archive,r15_archive,source):
     prior_crb_source='c322ed814cc5b4bfc39425a34820fb26f12d9ed8'
     prior_pin_repair='66f813d4c846d87061929bd45068492008812420'
     prior_dynamics_source='092ba2920d707c07c67954af4a219f969c5f7ad8'
-    ancestors=(prior_dynamics_source,prior_pin_repair,prior_crb_source,prior_compiled,prior_geometry,prior_native,base)
+    prior_ordered_source='b6f6f13d2cc86b012124e44d9dfe4a62aca33e87'
+    ancestors=(prior_ordered_source,prior_dynamics_source,prior_pin_repair,prior_crb_source,prior_compiled,prior_geometry,prior_native,base)
     need(all(nq.git(root,'rev-parse','HEAD'+'^'*depth).decode().strip()==expected
              for depth,expected in enumerate(ancestors,1)),
          'WP5 C2 physical requires exact STOP and streaming CPU ancestors')
@@ -5664,6 +5665,36 @@ def wp5_c2_physical_plan(root,cpu_archive,r3_archive,r15_archive,source):
         'crb_binding.json':dict(bytes=694,sha256='a8fd0919816d37ff57df43f24f2a532c88a209f3712df50a89f7f87258f21b8f')}
     for name,pin in dynamics_packets.items():
         read_packet(dynamics_slot/name,pin,32<<20,verify_only=True)
+    ordered_slot=Path('/data/nguyenbui/iarl/lf1_wp5_once_ca5ceb89cc12cd1ac1e14bdc55dacf0bfab9f8acea5c5cd95c2f61033c678fef')
+    ordered_stop=dict(bytes=16092,sha256='28400c08cc768be92ef3f710b179eaa88d7df395726c3d81f917bdf58d51c3f6')
+    old_ordered=nq.exact_json(read_packet(ordered_slot/'qualification.result.json',ordered_stop,16777216))
+    prior_exact=old_ordered['compiled_repro']
+    need(old_ordered['plan']['source']==prior_ordered_source and
+         old_ordered['plan_sha256']==ordered_slot.name.removeprefix('lf1_wp5_once_') and
+         not old_ordered['retry_allowed'] and not old_ordered['full_control_pass'] and
+         prior_exact['complete'] and prior_exact['same_executable_exact'] and prior_exact['ordered_crb_exact'] and
+         not prior_exact['cross_width_exact'] and not prior_exact['exact'] and
+         prior_exact['completed_lane_forwards']==190 and
+         prior_exact['solver_attempts']==prior_exact['positive_trials']==1126 and
+         prior_exact['diagnostic_integrations']==0 and
+         [x['width'] for x in prior_exact['rows']]==[64,16,8,4,2,1] and
+         all(x['repeat_exact'] for x in prior_exact['rows']) and
+         all(x['cross_width']['exact'] for x in prior_exact['rows'][1:-1]) and
+         prior_exact['rows'][-1]['cross_width']['mismatched_lanes']==[59] and
+         old_ordered['cold_accounting']['recorded_complete_counts']==dict(lane_forwards=0,
+             lane_integrations=0,positive_trials=0,solver_attempts=0),
+         'WP5 C2 exact consumed cross-width STOP')
+    ordered_packets={
+        'compiled_repro/input_64.leaf':prior_packets['input_64.leaf'],
+        'compiled_repro/w64_r0.leaf':dict(bytes=9522680,sha256='15abbece4269a9572871498826fe2b93f6ef85fdbc946ea8bfeb2da09414fb08'),
+        'compiled_repro/w64_r1.leaf':dict(bytes=9522680,sha256='15abbece4269a9572871498826fe2b93f6ef85fdbc946ea8bfeb2da09414fb08'),
+        'compiled_repro/input_01.leaf':dict(bytes=109842,sha256='d98580334d9a5c106d2b5beb0eb9d7a852cd2b6507f9f1556f0651119832ac83'),
+        'compiled_repro/w01_r0.leaf':dict(bytes=173363,sha256='c8265808ab3a58245d062e26862adafeb297894ea5508779d0dd0298ccf32795'),
+        'compiled_repro/w01_r1.leaf':dict(bytes=173363,sha256='c8265808ab3a58245d062e26862adafeb297894ea5508779d0dd0298ccf32795'),
+        'compiled_repro.review.json':dict(bytes=6759,sha256='ccc7bad6c9d3d5d7ae6132ff2bcbd5dfe77fd4fcef19e7f1b5df5042af1645ba'),
+        'crb_binding.json':dict(bytes=1085,sha256='65ac3e9ccb06230dada1b0ed0913adc8011d79e5c80bbee3ba0ecf1d9d5b10e1')}
+    for name,pin in ordered_packets.items():
+        read_packet(ordered_slot/name,pin,32<<20,verify_only=True)
     tree=nq.git(root,'rev-parse','HEAD^{tree}').decode().strip()
     for x in (cpu_archive,r3_archive,r15_archive):
         p=Path(x);need(p.is_absolute() and p==p.resolve() and p.is_file(),'WP5 C2 physical archive path')
@@ -5719,7 +5750,8 @@ def wp5_c2_physical_plan(root,cpu_archive,r3_archive,r15_archive,source):
         prior_stop_slot=str(prior_slot),prior_geometry_stop=geometry_stop,prior_geometry_slot=str(geometry_slot),
         prior_compiled_stop=compiled_stop,prior_compiled_slot=str(compiled_slot),prior_compiled_packets=prior_packets,
         prior_dynamics_stop=dynamics_stop,prior_dynamics_slot=str(dynamics_slot),prior_dynamics_packets=dynamics_packets,
-        crb_adapter=crb,crb_parents=parents,
+        prior_ordered_stop=ordered_stop,prior_ordered_slot=str(ordered_slot),prior_ordered_packets=ordered_packets,
+        crb_adapter=crb,crb_parents=parents,dense_factor_reference='FP64_DENSE_BACKWARD_ERROR_V1',
         compiled_repro_widths=[64,16,8,4,2,1],
         compiled_repro_lane_order=[59,56,57,58,2,3,6,7,8,9,10,53,55,62,63,28],
         compiled_repro_packet_cap=32<<20,max_repro_lane_forwards=190,
@@ -6096,7 +6128,7 @@ def wp5_c2_physical_supervise(cpu_archive,r3_archive,r15_archive,source,approval
                 explicit_lower_compile_measured=bool(repro['complete']),
                 exact_cross_width_native_parity_verified=bool(repro['exact']),
                 all_inputs_qualified=False,cache_misses_after_repro=0)
-        need(repro['complete'] and repro['exact'] and repro['ordered_crb_exact'] and
+        need(repro['complete'] and repro['exact'] and repro['ordered_crb_exact'] and repro['dense_factor_pass'] and
              repro['completed_lane_forwards']==plan['max_repro_lane_forwards'],
              'WP5 C2 compiled reproducibility STOP')
         from .native_qualification import exact_json

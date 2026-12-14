@@ -159,6 +159,60 @@ class R4CandidateTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError,'spatial source anchor'):
                 spatial_force_projection(smooth_source.replace(anchor,anchor.replace('scan.body_tree','other.body_tree'),1),name)
 
+        # Dense factorization must preserve the upper qLD ABI and be
+        # batch-invariant, including width1, with independent residuals.
+        from .model_binding import ordered_dense_factor,ordered_dense_solve
+        from .lf1_r4_solver_exit_witness import wp5_c2_dense_reference
+        for name,anchor in (('factor_m','qh, _ = jax.scipy.linalg.cho_factor(d.qM)'),
+                            ('solve_m','return jax.scipy.linalg.cho_solve((d.qLD, False), x)')):
+            before,after=spatial_force_projection(smooth_source,name)
+            self.assertIn(anchor,before);self.assertNotIn(anchor,after)
+            self.assertIn('_wp5_ordered_dense_',after)
+            # All sparse code must remain exact.
+            self.assertEqual(before[before.index('  depth = []'):],
+                             after[after.index('  depth = []'):])
+            with self.assertRaisesRegex(ValueError,'spatial source anchor'):
+                spatial_force_projection(smooth_source.replace(anchor,anchor.replace('jax.scipy','other.scipy'),1),name)
+        rng=np.random.default_rng(59)
+        q=rng.normal(size=(64,35,35))
+        matrices=q@np.swapaxes(q,-1,-2)+np.eye(35)*.004
+        rhs=rng.normal(size=(64,35))
+        with jax.experimental.enable_x64():
+            def dense_kernel(m,f):
+                u=ordered_dense_factor(jax,j,m)
+                return u,ordered_dense_solve(jax,j,u,f)
+            dense=jax.jit(jax.vmap(dense_kernel));dense_base=None
+            for width in (64,16,8,4,2,1):
+                a,b=j.asarray(matrices[:width]),j.asarray(rhs[:width])
+                ex=dense.lower(a,b).compile()
+                u,x=map(np.asarray,ex(a,b));u2,x2=map(np.asarray,ex(a,b))
+                self.assertEqual(u.tobytes(),u2.tobytes());self.assertEqual(x.tobytes(),x2.tobytes())
+                if dense_base is None:dense_base=(u,x)
+                else:
+                    self.assertEqual(u.tobytes(),dense_base[0][:width].tobytes())
+                    self.assertEqual(x.tobytes(),dense_base[1][:width].tobytes())
+                leaves={"['data']."+k:v for k,v in dict(qM=matrices[:width],qLD=u,qfrc_smooth=rhs[:width],
+                    qacc_smooth=x,qacc=x,qfrc_constraint=np.zeros_like(x)).items()}
+                self.assertTrue(wp5_c2_dense_reference(np,leaves,list(range(width)))['passed'])
+            bad=leaves["['data'].qLD"].copy();bad[0,0,0]*=1.01
+            self.assertFalse(wp5_c2_dense_reference(np,dict(leaves,**{"['data'].qLD":bad}),[0])['passed'])
+            bad=leaves["['data'].qacc_smooth"].copy();bad[0,0]+=1.
+            self.assertFalse(wp5_c2_dense_reference(np,dict(leaves,**{"['data'].qacc_smooth":bad}),[0])['passed'])
+            # Preserve native FP32 and promoted RHS semantics outside the
+            # diagnostic FP64 context; no silent downcast.
+            fp32=ordered_dense_factor(jax,j,4*j.eye(35,dtype=j.float32))
+            self.assertEqual(fp32.dtype,j.float32)
+            for dtype in (j.float32,j.float64):
+                v=ordered_dense_solve(jax,j,fp32,j.full((35,),4.,dtype))
+                self.assertEqual(v.dtype,dtype)
+                self.assertEqual(np.asarray(v).tobytes(),np.ones(35,np.dtype(dtype)).tobytes())
+            indefinite=j.eye(35,dtype=j.float64).at[0,0].set(-1.)
+            self.assertFalse(np.isfinite(np.asarray(ordered_dense_factor(jax,j,indefinite))).all())
+            with self.assertRaisesRegex(ValueError,'dense mass matrix schema'):
+                ordered_dense_factor(jax,j,j.eye(34))
+            with self.assertRaisesRegex(ValueError,'dense solve schema'):
+                ordered_dense_solve(jax,j,j.eye(35),j.zeros(34))
+
         # Persistent AOT executable: exact repeated input, reuse across
         # calls, no ABI recompile and no padding. Synthetic only.
         from .lf1_r4_solver_exit_witness import wp5_c2_compiled_compare,read_wp5_c2_compiled_repro
@@ -203,9 +257,10 @@ class R4CandidateTest(unittest.TestCase):
             widths=[64,16,8,4,2,1];order=[23,2,28,18,33,43,0,1,3,4,5,6,7,8,9,10]
             plan=dict(compiled_repro_widths=widths,compiled_repro_lane_order=order,
                 compiled_repro_packet_cap=cap,prior_stop_slot=str(slot),crb_parents=parents,
+                dense_factor_reference='FP64_DENSE_BACKWARD_ERROR_V1',
                 max_repro_lane_forwards=190,max_repro_solver_attempts=2280,max_repro_positive_trials=13680)
             prior=leaf_packet(jax,np,dict(state=state,proposal=dict(applied=state.ctrl)),cap)
-            CRBData=namedtuple('CRBData','qpos ctrl cinert crb')
+            CRBData=namedtuple('CRBData','qpos ctrl cinert crb qM qLD qfrc_smooth qacc_smooth qacc qfrc_constraint')
             for width in widths:
                 ids=list(range(64)) if width==64 else sorted(order[:width])
                 part=jax.tree_util.tree_map(lambda x:x[j.asarray(ids,j.int32)],state)
@@ -214,7 +269,9 @@ class R4CandidateTest(unittest.TestCase):
                     stem='w%02d_r%d'%(width,rep)
                     begin=dict(plan_sha256=digest,width=width,repeat=rep,lane_ids=ids,input=inp)
                     write_packet(out/(stem+'.begin.json'),canon(begin),4096)
-                    output=CRBData(part.qpos,part.ctrl,cinert[ids],expected_crb[ids])
+                    mass=np.broadcast_to(np.eye(35,dtype=np.float64),(width,35,35)).copy()
+                    force=np.ones((width,35),np.float64)
+                    output=CRBData(part.qpos,part.ctrl,cinert[ids],expected_crb[ids],mass,mass,force,force,force,np.zeros_like(force))
                     result=dict(data=output,exit=dict(cost=j.zeros((width,),j.float32)),metadata={},
                         history=dict(attempts=j.ones((width,),j.int32),
                                      history=dict(count=j.ones((width,2),j.int32))))
@@ -226,6 +283,8 @@ class R4CandidateTest(unittest.TestCase):
             with patch('research.locomotion_foundation.lf1_p1_chain.read_wp5_packet',return_value=prior):
                 review=read_wp5_c2_compiled_repro(slot,plan,digest)
                 self.assertTrue(review['exact']);self.assertTrue(review['ordered_crb_exact'])
+                self.assertTrue(review['dense_factor_pass'])
+                self.assertEqual(sum(x['lane_count'] for x in review['dense_factor_checks']),190)
                 self.assertEqual(sum(x['body_values'] for x in review['ordered_crb_checks']),58900)
                 self.assertEqual(review['completed_lane_forwards'],190)
                 end=out/'w01_r1.end.json';saved=end.read_bytes();end.unlink()

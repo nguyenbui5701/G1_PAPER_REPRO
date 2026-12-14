@@ -524,6 +524,49 @@ def ordered_body_tree(jax,jp,forces,parents,*,components=6):
     return jax.lax.fori_loop(1,forces.shape[0],step,forces,unroll=1)
 
 
+def ordered_dense_factor(jax,jp,mass):
+    """Fixed-order upper Cholesky for the dense 35-DoF G1 mass matrix.
+
+    Preserve dtype and upper-factor ABI. No regularization, pivot floor,
+    symmetrization, library dispatch or padded lane. Invalid pivots propagate
+    nonfinite values to the existing numerical acceptance gates.
+    """
+    if mass.shape!=(35,35) or mass.dtype not in (jp.float32,jp.float64):
+        raise ValueError('WP5 dense mass matrix schema')
+    n=mass.shape[0];ix=jp.arange(n)
+    def step(k,state):
+        a,u=state
+        diag=jp.sqrt(a[k,k])
+        row=jp.where(ix>k,a[k,:]/diag,jp.where(ix==k,diag,0.))
+        u=jax.lax.dynamic_update_index_in_dim(u,row,k,axis=0)
+        a=jp.where((ix[:,None]>k)&(ix[None,:]>k),a-row[:,None]*row[None,:],a)
+        return a,u
+    return jax.lax.fori_loop(0,n,step,(mass,jp.zeros_like(mass)),unroll=1)[1]
+
+
+def ordered_dense_solve(jax,jp,upper,rhs):
+    """Fixed-order solve U.T y=rhs, U x=y; same dense mass boundary."""
+    if upper.shape!=(35,35) or rhs.shape!=(35,) or upper.dtype not in (jp.float32,jp.float64) or rhs.dtype not in (jp.float32,jp.float64):
+        raise ValueError('WP5 dense solve schema')
+    dtype=jp.result_type(upper,rhs)
+    upper=upper.astype(dtype);rhs=rhs.astype(dtype)
+    n=rhs.shape[0];ix=jp.arange(n)
+    def forward(k,state):
+        b,y=state
+        v=b[k]/upper[k,k]
+        y=jax.lax.dynamic_update_index_in_dim(y,v,k,axis=0)
+        b=jp.where(ix>k,b-upper[k,:]*v,b)
+        return b,y
+    y=jax.lax.fori_loop(0,n,forward,(rhs,jp.zeros_like(rhs)),unroll=1)[1]
+    def backward(i,state):
+        k=n-1-i;b,x=state
+        v=b[k]/upper[k,k]
+        x=jax.lax.dynamic_update_index_in_dim(x,v,k,axis=0)
+        b=jp.where(ix<k,b-upper[:,k]*v,b)
+        return b,x
+    return jax.lax.fori_loop(0,n,backward,(y,jp.zeros_like(y)),unroll=1)[1]
+
+
 def spatial_force_projection(source,name):
     """Extract pinned function; change only exact reduction anchors."""
     import ast
@@ -539,6 +582,12 @@ def spatial_force_projection(source,name):
         effective=replace_once(original,
             'pyramid[0 : 2 * (condim - 1)].sum()',
             '_lf0_ordered_normal(jax, jp, pyramid, 2 * (condim - 1))')
+    elif name=='factor_m':
+        effective=replace_once(original,'qh, _ = jax.scipy.linalg.cho_factor(d.qM)',
+                               'qh = _wp5_ordered_dense_factor(jax, jp, d.qM)')
+    elif name=='solve_m':
+        effective=replace_once(original,'return jax.scipy.linalg.cho_solve((d.qLD, False), x)',
+                               'return _wp5_ordered_dense_solve(jax, jp, d.qLD, x)')
     elif name=='com_pos':
         effective=replace_once(original,
             "  # calculate center of mass of each subtree\n  def subtree_sum(carry, xipos, body_mass):\n    pos, mass = xipos * body_mass, body_mass\n    if carry is not None:\n      subtree_pos, subtree_mass = carry\n      pos, mass = pos + subtree_pos, mass + subtree_mass\n    return pos, mass\n\n  pos, mass = scan.body_tree(\n      m, subtree_sum, 'bb', 'bb', d.xipos, m.body_mass, reverse=True\n  )",
@@ -587,11 +636,11 @@ def spatial_force_source_witness(root,contract,*,deterministic_crb=False):
     if deterministic_crb:
         orig,eff=spatial_force_projection(Path(sources['smooth']['path']).read_text(),'crb')
         related={}
-        for name in ('com_pos','rne'):
+        for name in ('com_pos','rne','factor_m','solve_m'):
             before,after=spatial_force_projection(Path(sources['smooth']['path']).read_text(),name)
             related[name]=dict(original_sha256=hashlib.sha256(before.encode()).hexdigest(),
                                effective_sha256=hashlib.sha256(after.encode()).hexdigest())
-        receipt['deterministic_crb']=dict(mode='WP5_ORDERED_DYNAMICS_REVERSE_BODY_V2',components=10,
+        receipt['deterministic_crb']=dict(mode='WP5_ORDERED_DYNAMICS_DENSE_FACTOR_V3',components=10,
             related_projections=related,
             original_sha256=hashlib.sha256(orig.encode()).hexdigest(),
             effective_sha256=hashlib.sha256(eff.encode()).hexdigest(),
@@ -643,13 +692,14 @@ def install_spatial_force_adapter(root,contract,api,*,deterministic_crb=False):
     env=api['env']
     topology=spatial_topology(api['np'],env.mj_model,env.mjx_model)
     helpers=dict(_lf0_ordered_normal=ordered_normal_sum,_lf0_ordered_body_add=ordered_body_add,
-                 _lf0_ordered_body_tree=ordered_body_tree)
+                 _lf0_ordered_body_tree=ordered_body_tree,
+                 _wp5_ordered_dense_factor=ordered_dense_factor,_wp5_ordered_dense_solve=ordered_dense_solve)
     changes=[]
     targets=[(support,'_decode_pyramid'),(smooth,'rne_postconstraint')]
     if deterministic_crb:
         if support.is_sparse(env.mjx_model) or env.mjx_model.ntendon!=0:
             raise ValueError('WP5 deterministic CRB requires dense tendon-free G1')
-        targets.extend((smooth,name) for name in ('com_pos','crb','rne'))
+        targets.extend((smooth,name) for name in ('com_pos','crb','rne','factor_m','solve_m'))
     for module,name in targets:
         old=getattr(module,name)
         path=Path(module.__file__).resolve()
@@ -658,7 +708,7 @@ def install_spatial_force_adapter(root,contract,api,*,deterministic_crb=False):
                 or inspect.getsource(old).rstrip('\n')!=orig):
             raise ValueError('LF0 spatial callable drift '+name)
         ns=dict(module.__dict__,**helpers)
-        if name in ('com_pos','crb','rne'):
+        if name in ('com_pos','crb','rne','factor_m','solve_m'):
             pins=receipt['deterministic_crb'] if name=='crb' else receipt['deterministic_crb']['related_projections'][name]
             if (hashlib.sha256(orig.encode()).hexdigest()!=pins['original_sha256'] or
                     hashlib.sha256(eff.encode()).hexdigest()!=pins['effective_sha256']):

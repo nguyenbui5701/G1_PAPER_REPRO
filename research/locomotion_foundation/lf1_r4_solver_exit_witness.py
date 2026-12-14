@@ -901,7 +901,7 @@ def compare_reference(w,mass,trace,metadata):
 
 WP1_LOG_SHA='1350cd5eb004722e4d0fd6773681f716b070887e48f73ed6e58dc45c9451a244'
 ADAPTER_BLOB='206b4e4b7a01966b4a00918a4fd63c6135a84943'
-CRB_ADAPTER_BLOB='8365b9438ae6e8959194cd022bb55725b6735a4e'
+CRB_ADAPTER_BLOB='c622602d64a3ba60cb2eebe98dbd8e3abb5ef70b'
 ITERATION_FIELDS=('qacc','Ma','Jaref','grad','search','efc_force','qfrc_constraint','cost')
 
 
@@ -5822,6 +5822,56 @@ def wp5_c2_crb_reference(np,cinert,crb,parents,ids):
         max_abs=float(np.max(np.abs(ref-crb))))
 
 
+def wp5_c2_dense_reference(np,leaves,ids):
+    """Independent FP64 backward-error check of actual mass/solve outputs.
+
+    This roundoff-scale check is additional, never a replacement for byte
+    parity or the frozen R5/physical acceptance tolerances. Full constrained
+    force residual is measured separately; its acceptance remains R5's.
+    """
+    n=35;width=len(ids)
+    def field(name,shape):
+        a=leaves["['data']."+name]
+        need(a.shape==shape and a.dtype==np.float64 and np.isfinite(a).all(),
+             'WP5 C2 dense reference schema '+name)
+        return a
+    m=field('qM',(width,n,n));u=field('qLD',(width,n,n))
+    f=field('qfrc_smooth',(width,n));x=field('qacc_smooth',(width,n))
+    cf=field('qfrc_constraint',(width,n));acc=field('qacc',(width,n))
+    positive=np.all(np.diagonal(u,axis1=-2,axis2=-1)>0,axis=-1)
+    symmetric=np.all(m==np.swapaxes(m,-1,-2),axis=(1,2))
+    upper=np.all(np.tril(u,-1)==0.,axis=(1,2))
+    spd=np.ones(width,dtype=bool)
+    for i in range(width):
+        try:np.linalg.cholesky(m[i])
+        except np.linalg.LinAlgError:spd[i]=False
+    def vecnorm(a):return np.max(np.abs(a),axis=-1)
+    def matnorm(a):return np.max(np.sum(np.abs(a),axis=-1),axis=-1)
+    nm=matnorm(m)
+    factor=np.swapaxes(u,-1,-2)@u-m
+    smooth=(m@x[...,None])[...,0]-f
+    total=(m@acc[...,None])[...,0]-f-cf
+    tiny=np.finfo(np.float64).tiny
+    d=np.maximum(nm*vecnorm(x)+vecnorm(f),tiny)
+    e=np.maximum(nm*vecnorm(acc)+vecnorm(f+cf),tiny)
+    fr=matnorm(factor)/np.maximum(nm,tiny)
+    sr=vecnorm(smooth)/d
+    tr=vecnorm(total)/e
+    # Conservative dimension-scaled machine-roundoff bound; no input
+    # tolerance, residual clipping, or production solver threshold change.
+    limit=64*n*np.finfo(np.float64).eps
+    good=positive&symmetric&upper&spd&np.isfinite(fr)&np.isfinite(sr)&np.isfinite(tr)&(fr<=limit)&(sr<=limit)
+    need(all(np.isfinite(a).all() for a in (factor,smooth,total,fr,sr,tr,d,e,nm)),
+         'WP5 C2 dense reference finite residual')
+    return dict(passed=bool(np.all(good)),lane_count=width,
+        failed_lanes=[ids[int(i)] for i in np.flatnonzero(~good)],
+        minimum_pivot=float(np.min(np.diagonal(u,axis1=-2,axis2=-1))),
+        factor_abs_max=float(np.max(np.abs(factor))),factor_relative_max=float(np.max(fr)),
+        smooth_abs_max=float(np.max(np.abs(smooth))),smooth_relative_max=float(np.max(sr)),
+        constrained_abs_max=float(np.max(np.abs(total))),constrained_relative_max=float(np.max(tr)),
+        roundoff_bound=float(limit))
+
+
 def read_wp5_c2_compiled_repro(slot,plan,digest):
     """Cold exact reader of the physical-only compilation diagnostic.
     BEGIN without durable END remains unknown completion. Historical controls
@@ -5849,6 +5899,8 @@ def read_wp5_c2_compiled_repro(slot,plan,digest):
         return v
     rows=[];pending=[];total=attempts=trials=reserved=0
     crb_parents=plan.get('crb_parents');crb_checks=[]
+    dense_rule=plan.get('dense_factor_reference');dense_checks=[]
+    need(dense_rule is None or dense_rule=='FP64_DENSE_BACKWARD_ERROR_V1','WP5 C2 dense reference scope')
     base_input=base_result=None;full_header=None;repeat_ok=True;cross_ok=True
     closed_prefix=False
     # Inputs are compared against the exact immutable retained prestate
@@ -5895,6 +5947,9 @@ def read_wp5_c2_compiled_repro(slot,plan,digest):
             if crb_parents is not None:
                 check=wp5_c2_crb_reference(np,a["['data'].cinert"],a["['data'].crb"],crb_parents,ids)
                 crb_checks.append(dict(width=width,repeat=rep,**check))
+            if dense_rule is not None:
+                check=wp5_c2_dense_reference(np,a,ids)
+                dense_checks.append(dict(width=width,repeat=rep,**check))
             p=er['profile']
             need(set(p)=={'width','cache_hit','lower_ns','compile_ns','execute_ns'} and
                  p['width']==width and p['cache_hit'] is (rep==1) and
@@ -5946,7 +6001,9 @@ def read_wp5_c2_compiled_repro(slot,plan,digest):
          attempts+12*reserved<=plan['max_repro_solver_attempts'] and
          trials+72*reserved<=plan['max_repro_positive_trials'],'WP5 C2 compiled diagnostic budget')
     crb_ok=crb_parents is None or (complete and len(crb_checks)==12 and all(x['exact'] for x in crb_checks))
-    return dict(complete=complete,exact=complete and repeat_ok and cross_ok and crb_ok,
+    dense_ok=dense_rule is None or (complete and len(dense_checks)==12 and all(x['passed'] for x in dense_checks))
+    return dict(complete=complete,exact=complete and repeat_ok and cross_ok and crb_ok and dense_ok,
+        **(dict(dense_factor_pass=dense_ok,dense_factor_checks=dense_checks) if dense_rule is not None else {}),
         **(dict(ordered_crb_exact=crb_ok,ordered_crb_checks=crb_checks) if crb_parents is not None else {}),
         same_executable_exact=complete and repeat_ok,
         cross_width_exact=complete and repeat_ok and cross_ok,
