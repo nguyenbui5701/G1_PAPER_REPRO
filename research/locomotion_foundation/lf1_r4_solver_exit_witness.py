@@ -452,7 +452,7 @@ def read_c2_held_capture(model,requested,initial,record,*,operations=None,physic
         keys=('qacc','qacc_smooth','qfrc_smooth','qfrc_constraint','efc_force','efc_J','efc_aref',
               'ctrl','qfrc_actuator','actuator_force','efc_type','time')
         return dict(solver=row['solver'],mass=p['mass'],raw_mass=p['raw_mass'],trace={k:t[k] for k in keys},
-                    qpos=t['pre_qpos'],qvel=t['pre_qvel'],physical=p['physical'],contact=p['contact'])
+                    qpos=t['pre_qpos'],qvel=t['pre_qvel'],physical=p['physical'],contact=p.get('contact',{}))
     def normalized(raw,ev):
         if same(raw,ev):return True
         if raw.ndim==2:return raw.shape==ev.shape and all(read_wp3_normalized_carry(a,b) or same(a,b) for a,b in zip(raw,ev))
@@ -1970,6 +1970,20 @@ def decode_wp2_packet(raw,*,batch=False,wp5_batch=False,c2_held=False):
                 rows.append(a)
             restored.append(dict(point=g['point'],attempts=tuple(rows)))
         root['c2_attempts']=tuple(restored)
+        # A leaf-only wire has no records for an empty mapping. Restore
+        # the known dictionary edges; actual numerical/physical readers
+        # still reject missing nonempty G1 metadata and contact fields.
+        for row in root['prefix']:
+            row['physics'].setdefault('contact',{})
+            row['solver'].setdefault('metadata',{})
+        for g in root['c2_attempts']:
+            for a in g['attempts']:
+                if a['observation']:
+                    a['observation'].setdefault('contact',{})
+                    a['observation']['solver'].setdefault('metadata',{})
+        if root['endpoint']:
+            root['endpoint'].setdefault('contact',{})
+            root['endpoint']['solver'].setdefault('metadata',{})
     return root
 
 
@@ -4976,7 +4990,7 @@ def wp5_r5_motion_stop_probe(jax,motion_inputs,limits,motion_metadata):
                         proposals=len(check['history']),target_adjustment=None if check['candidate_target'] is None
                         else float(np.max(np.abs(check['candidate_target'].astype(np.float64)-case['ctrl']))))
             forecast.append(row)
-    return dict(receipts=receipts,lanes=64,viable_lanes=48,violated_lanes=16,
+    return dict(plan_sha256=plan,receipts=receipts,lanes=64,viable_lanes=48,violated_lanes=16,
         violations=17,details=details,solver_attempts=374,positive_trials=374,
         original_stop_reproduced=True,retained_serial_replay_ns=replay_ns,forecasts=forecast,
         forecast_available=bool(forecast),
@@ -5276,6 +5290,55 @@ def read_wp4_cpu_admission(root,out,source,tree,argv,reports,*,wp5=False,r5_rese
                  c2['actual_forward_calls']==c2['actual_integrations']==c2['actual_optimizer_updates']==0 and
                  c2['resource_qualified'] is c2['runtime_authorized'] is False,
                  'WP5 C2 independent actual lowering coverage')
+            actual=c2['retained_actual_probe']
+            ids=actual['selected_lane_ids'];failed=actual['failed_lane_ids']
+            need(actual['schema']=='WP5_C2_RETAINED_CPU_FORWARD_1' and
+                 actual['input_receipt']==motion['receipts']['physical_pre_00.leaf'] and
+                 type(ids) is list and ids==sorted(set(ids)) and bool(ids) and
+                 all(type(k) is int and 0<=k<WP5_SHARD for k in ids) and
+                 ids==(failed if failed else [0]) and
+                 actual['actual_host_forwards']==3 and actual['actual_lane_forwards']==2*WP5_SHARD+len(ids) and
+                 actual['actual_integrations']==actual['actual_policy_draws']==actual['actual_optimizer_updates']==0 and
+                 actual['resource_qualified'] is actual['runtime_authorized'] is False,
+                 'WP5 C2 actual retained forward accounting')
+            from .lf1_p1_chain import read_packet
+            from .fullstate import decode_leaf_packet
+            raw=read_packet(out/'model'/'c2_retained_forward.leaf',actual['packet'],contract['packet_cap'])
+            _,flat=decode_leaf_packet(np,raw)
+            need(np.array_equal(flat["['lane_ids']"],np.asarray(ids,np.int32)) and
+                 np.array_equal(flat["['failed_ids']"],np.asarray(failed,np.int32)),
+                 'WP5 C2 actual retained lane identity')
+            base=wp4_dictionary(flat,"['baseline']")
+            merged=wp4_dictionary(flat,"['merged']")
+            compare=wp4_dictionary(flat,"['comparison']")
+            def exact_selected(a,b,indices):
+                if type(a) is dict:
+                    return type(b) is dict and set(a)==set(b) and all(exact_selected(a[k],b[k],indices) for k in a)
+                return a.dtype==b.dtype and a.shape==b.shape and a[indices].tobytes()==b[indices].tobytes()
+            inactive=[i for i in range(WP5_SHARD) if i not in ids]
+            need(len(base['data'])==len(merged['data'])==len(compare['data'])==122 and
+                 (exact_selected(merged['data'],compare['data'],ids) and
+                  exact_selected(merged['solver'],compare['solver'],ids)) is actual['exact_selected_parity'] and
+                 (exact_selected(merged['data'],base['data'],inactive) and
+                  exact_selected(merged['solver'],base['solver'],inactive)) is actual['exact_inactive_preserved'],
+                 'WP5 C2 actual retained parity evidence')
+            rows=actual['rows']
+            need([(r['source'],r['lane']) for r in rows]==
+                 [('baseline',k) for k in range(WP5_SHARD)]+[(name,k) for name in ('merged','comparison') for k in ids] and
+                 all(type(r['attempts']) is int and 0<=r['attempts']<=12 and
+                     type(r['positive_trials']) is int and r['attempts']<=r['positive_trials']<=6*r['attempts'] and
+                     type(r['numerical']) is type(r['instantaneous_physical']) is bool for r in rows),
+                 'WP5 C2 actual independent reader lane inventory')
+            need(type(actual['timings']) is list and len(actual['timings'])==3 and
+                 all(set(x)=={'compile_ns','execute_ns'} and all(type(n) is int and n>0 for n in x.values()) for x in actual['timings']) and
+                 all(type(actual[k]) is int and actual[k]>0 for k in ('durable_io_ns','independent_reader_ns')) and
+                 sum(sum(x.values()) for x in actual['timings'])+actual['durable_io_ns']+actual['independent_reader_ns']
+                     <=monitor['abstract']['last_elapsed']*10**9,'WP5 C2 actual monitored timing')
+            # A failed parity or physical comparison is never an admission.
+            # A successful first-retry probe still does not measure a full C2 control/rollout.
+            projection['c2_first_retry_pass']=actual['exact_selected_parity'] and actual['exact_inactive_preserved'] and all(
+                r['numerical'] and r['instantaneous_physical'] for r in rows)
+            projection['c2_actual_probe_lane_forwards']=actual['actual_lane_forwards']
             plan_c2=p['c2_correction_contract']
             need(all(type(c2[k]) is int and c2[k]>0 for k in ('dense_packet_bound_bytes','baseline_packet_bound_bytes',
                      'rejected_frame_bound_bytes','attempt_metadata_bound_bytes','point_projection_bound_bytes','packet_cap_bytes')) and

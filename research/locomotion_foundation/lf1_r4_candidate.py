@@ -2629,6 +2629,9 @@ def wp4_static_plan(root,r3_archive,wp3_pass_archive,*,r15_archive=None,run_stat
         if complete and wp5 and not r5_reset and review['replay_deadline_risk']:
             error='WP5 replay deadline or storage device risk'
             complete=False
+        if complete and r5_fresh and review.get('c2_first_retry_pass') is not True:
+            error='WP5 C2 retained actual first-retry parity/physical STOP'
+            complete=False
         receipt=dict(schema='LF1_WP5_R5_FRESH_CPU_1' if r5_fresh else 'LF1_WP5_R5_RESET_CPU_1' if r5_reset else 'LF1_WP5_INTEGRATED_CPU_2' if wp5 else 'LF1_WP4_INTEGRATED_CPU_2',source=source,tree=tree,
                      stages=reports,independent_review=review,review_error=error,
                      status='CPU_BOUNDARIES_COMPLETE' if complete else 'STOP',
@@ -2961,10 +2964,12 @@ def wp4_static_plan(root,r3_archive,wp3_pass_archive,*,r15_archive=None,run_stat
                         from .lf1_r4_solver_exit_witness import wp5_r5_retained_reset_probe
                         report['schema']='LF1_WP5_R5_FRESH_ABSTRACT_1'
                         r5=bind_wp2_model(api,root,inputs,r3_raw,research_cap=12,search_rule=WP5_R5_SEARCH_RULE)
-                        report['wp5']=r5['wp5_abstract_interface'](batch_projection,prepared,c['limits'],network,full_training=True,c2_held=True)
-                        report['r5_reset']=report['wp5'].pop('r5_reset')
                         report['r5_retained_probe']=wp5_r5_retained_reset_probe(jax,jp,c['limits'],
                             motion_inputs=inputs,motion_metadata=evidence['setup'])
+                        report['wp5']=r5['wp5_abstract_interface'](batch_projection,prepared,c['limits'],network,
+                            full_training=True,c2_held=True,c2_retained=report['r5_retained_probe']['motion_stop_replay'],
+                            c2_probe_out=out)
+                        report['r5_reset']=report['wp5'].pop('r5_reset')
                     else:report['wp5']=bound['wp5_abstract_interface'](batch_projection,prepared,c['limits'],network)
                     from .lf1_r4_solver_exit_witness import (wp5_reader_group,read_wp2_operations,
                                                              read_wp4_dynamic_packet)
@@ -3351,7 +3356,8 @@ def bind_wp2_model(api, root, inputs, r3_raw, *, research_cap=3,adaptive=False,s
                  for k in ('physical_accept','physical_finalize')),
              'WP5 actual collector preaccept dependency')
         return projected_env,factory
-    def wp5_abstract_interface(projected_source,prepared,limits,network,*,full_training=False,c2_held=False):
+    def wp5_abstract_interface(projected_source,prepared,limits,network,*,full_training=False,c2_held=False,
+                               c2_retained=None,c2_probe_out=None):
         """One CPU-only trace of reset, M1 batch, delivery and learner ABI.
 
         The temporary pure reset callback is local to eval_shape; neither
@@ -3368,7 +3374,9 @@ def bind_wp2_model(api, root, inputs, r3_raw, *, research_cap=3,adaptive=False,s
             template=api['mjx'].make_data(env.mjx_model)
         need(type(full_training) is bool and (not full_training or search_rule==WP5_R5_SEARCH_RULE),
              'WP5 R5 full training trace scope')
-        need(type(c2_held) is bool and (not c2_held or full_training),'WP5 C2 actual lowering scope')
+        need(type(c2_held) is bool and (not c2_held or full_training) and
+             (c2_retained is not None)==(c2_probe_out is not None)==c2_held,
+             'WP5 C2 actual lowering/probe scope')
         if search_rule is None or full_training:
             target=np.tile(np.frombuffer(bytes.fromhex(WP3_TARGET_HEX),dtype=np.float32),(WP5_SHARD,1))
             physics=archived_interface(template,research_carry='M1',candidate_target=target,
@@ -3475,6 +3483,126 @@ def bind_wp2_model(api, root, inputs, r3_raw, *, research_cap=3,adaptive=False,s
                 lowers.append(dict(width=count,lower_ns=ns))
             c2_report=dict(rule='EXACT_LANE_GATHER_SCATTER_V1',data_leaves=len(jax.tree_util.tree_leaves(full_data)),
                 widths=lowers,actual_forward_calls=0,actual_integrations=0,actual_optimizer_updates=0,
+                resource_qualified=False,runtime_authorized=False)
+            # A distinct bounded CPU measurement: exactly one initial forward,
+            # one compact same-prestate retry and one full-width comparator.
+            # No reset, Euler, policy draw, gradient or training dispatch.
+            # The historical R5 native STOP state is read only by exact pin.
+            from .lf1_p1_chain import read_wp5_packet,write_packet
+            from .fullstate import decode_leaf_packet,leaf_packet
+            from .lf1_r4_solver_exit_witness import read_one_step_viability,read_wp4_target,read_wp2_solve,read_wp2_physical
+            from pathlib import Path
+            retained_plan=c2_retained['plan_sha256']
+            need(retained_plan=='2b01850bd84a87cacc8981b0088440fb14c1f9dccd6d4675bc8379325a566bec' and
+                 c2_retained['original_stop_reproduced'] is True,'WP5 C2 retained source identity')
+            pin=c2_retained['receipts']['physical_pre_00.leaf']
+            need(pin==dict(bytes=1622181,sha256='967ea5c7605322163f5ceef2ae4b6ce885a117b3188fb9fe2131baf47600281d'),
+                 'WP5 C2 retained prestate pin')
+            path=Path('/data/nguyenbui/iarl/lf1_wp5_once_'+retained_plan)/'shard_000'/'physical_pre_00.leaf'
+            raw=read_wp5_packet(path,pin,268435456)
+            _,stored=decode_leaf_packet(np,raw)
+            leaves,tree=jax.tree_util.tree_flatten_with_path(full_data)
+            need(len(leaves)==122,'WP5 C2 retained Data inventory')
+            restored=[]
+            for name,abstract in leaves:
+                x=stored["['state']"+jax.tree_util.keystr(name)]
+                need(x.shape==abstract.shape and x.dtype==abstract.dtype and np.isfinite(x).all(),
+                     'WP5 C2 retained Data leaf schema')
+                restored.append(jax.device_put(x))
+            pre=jax.tree_util.tree_unflatten(tree,restored)
+            req=stored["['requested']"];act=stored["['action']"]
+            prefix="['proposal']"
+            proposal={k[len(prefix)+2:-2]:v for k,v in stored.items() if k.startswith(prefix)}
+            need(len(stored)==122+2+len(proposal),'WP5 C2 retained input inventory')
+            need(leaf_packet(jax,np,dict(state=pre,action=act,requested=req,proposal=proposal),268435456)==raw,
+                 'WP5 C2 retained input byte roundtrip')
+            q,v=np.asarray(pre.qpos),np.asarray(pre.qvel)
+            p=dict(proposal,schema=SCHEMA,reachability_certified=False,runtime_authorized=False)
+            read_wp4_target(np,inputs['model'],act,req,q,v,p,limits,research_batch=True)
+            initial_target=proposal['applied']
+            evaluate=jax.jit(evaluate_lanes)
+            def timed(compiled,*args):
+                start=time.monotonic_ns()
+                executable=compiled.lower(*args).compile()
+                compile_ns=time.monotonic_ns()-start
+                start=time.monotonic_ns()
+                result=jax.block_until_ready(executable(*args))
+                return result,dict(compile_ns=compile_ns,execute_ns=time.monotonic_ns()-start)
+            baseline,t0=timed(evaluate,pre.replace(ctrl=jp.asarray(initial_target)))
+            d0,_=baseline
+            gate=one_step_viability(np,inputs['model'],req,np.asarray(d0.ctrl),
+                np.asarray(d0.qpos)[...,7:],np.asarray(d0.qvel)[...,6:],np.asarray(d0.qacc)[...,6:],
+                research_carry='M1',research_batch=True)
+            checked=read_one_step_viability(inputs['model'],req,np.asarray(d0.ctrl),q[...,7:],v[...,6:],
+                np.asarray(d0.qacc)[...,6:],gate,research_carry='M1',research_batch=True)
+            failed=[i for i,r in enumerate(checked['rows']) if not r['applied_in_conditional_interval']]
+            ids=failed if failed else [0]
+            targets=initial_target.copy()
+            if failed:targets[ids]=gate['projection']['applied'][ids]
+            ix=jp.asarray(ids,jp.int32)
+            merged,t1=timed(kernel,pre,baseline,ix,jp.asarray(targets[ids]))
+            comparison,t2=timed(evaluate,pre.replace(ctrl=jp.asarray(targets)))
+            inactive=[i for i in range(WP5_SHARD) if i not in ids]
+            def exact_rows(a,z,rows):
+                ap,at=jax.tree_util.tree_flatten(a);zp,zt=jax.tree_util.tree_flatten(z)
+                return at==zt and all(np.asarray(x).dtype==np.asarray(y).dtype and
+                    np.asarray(x)[rows].tobytes()==np.asarray(y)[rows].tobytes() for x,y in zip(ap,zp))
+            parity=exact_rows(merged,comparison,ids)
+            preserved=exact_rows(merged,baseline,inactive)
+            def observation(result):
+                d,solver_packet=result
+                data={jax.tree_util.keystr(k):x for k,x in jax.tree_util.tree_flatten_with_path(d)[0]}
+                keys=('qacc','qacc_smooth','qfrc_smooth','qfrc_constraint','efc_force','efc_J','efc_aref',
+                      'ctrl','qfrc_actuator','actuator_force','efc_type','time')
+                return dict(data=data,solver=solver_packet,mass=jax.vmap(lambda x:support.full_m(model,x))(d),
+                    trace={k:getattr(d,k) for k in keys},physical=jax.vmap(env._lf0_physical_sample)(d),
+                    contact=jax.vmap(contact_sample)(d))
+            packet=dict(lane_ids=np.asarray(ids,np.int32),failed_ids=np.asarray(failed,np.int32),
+                baseline=observation(baseline),merged=observation(merged),comparison=observation(comparison),
+                input_warmstart=np.asarray(pre.qacc_warmstart),initial_target=initial_target,corrected_target=targets)
+            start=time.monotonic_ns()
+            raw_probe=leaf_packet(jax,np,packet,268435456)
+            receipt=write_packet(Path(c2_probe_out)/'c2_retained_forward.leaf',raw_probe,268435456)
+            from .lf1_p1_chain import read_packet
+            saved=read_packet(Path(c2_probe_out)/'c2_retained_forward.leaf',receipt,268435456)
+            need(saved==raw_probe,'WP5 C2 actual probe durable byte identity')
+            io_ns=time.monotonic_ns()-start
+            # Independent numerical and force/contact replay uses the saved
+            # arrays, not a new forward or the producer's success flags.
+            from .lf1_r4_solver_exit_witness import wp4_dictionary
+            _,flat=decode_leaf_packet(np,saved)
+            start=time.monotonic_ns()
+            rows=[]
+            for name,chosen in (('baseline',list(range(WP5_SHARD))),('merged',ids),('comparison',ids)):
+                ob=wp4_dictionary(flat,"['"+name+"']")
+                def pick(x,which):
+                    if type(x) is dict:return {k:pick(y,which) for k,y in x.items()}
+                    return np.asarray(x[which])
+                selected=pick(ob,chosen)
+                physical=read_wp2_physical(selected['physical'],selected['contact'],selected['data']['.qpos'],
+                    selected['data']['.qvel'],selected['trace'],inputs['model'],limits,evidence['setup']['layout'])
+                need(len(physical)==len(chosen),'WP5 C2 actual physical lane inventory')
+                for j,lane in enumerate(chosen):
+                    a=pick(ob,lane)
+                    s=read_wp2_solve(a['solver'],a['mass'],a['trace'],research_cap=12,research_wide=True,
+                                     vectorized=True,search_rule=WP5_R5_SEARCH_RULE)
+                    f=physical[j]
+                    numerical=all(s.get(k) is True for k in ('measurement_valid','decision_agreement',
+                        'frozen_gradient_comparison','frozen_returned_balance_comparison')) and all(
+                        z<=limits['force_abs'] for z in s['boundary_residual_max'].values())
+                    safe=f['contact_measurement_valid'] is True and f['strict_contact_screen'] is True and all(
+                        z==0 for z in f['range_excess_max'].values()) and f['range_error_max']<=limits['range_abs'] and f['force_error_max']<=limits['force_abs']
+                    need(np.asarray(a['solver']['exit']['warm_input']).tobytes()==np.asarray(pre.qacc_warmstart[lane]).tobytes(),
+                         'WP5 C2 actual solver warmstart identity')
+                    rows.append(dict(source=name,lane=lane,attempts=s['attempts'],positive_trials=s['positive_trials'],
+                                     numerical=bool(numerical),instantaneous_physical=bool(safe)))
+            reader_ns=time.monotonic_ns()-start
+            c2_report['retained_actual_probe']=dict(schema='WP5_C2_RETAINED_CPU_FORWARD_1',
+                input_receipt=pin,packet=receipt,selected_lane_ids=ids,failed_lane_ids=failed,
+                exact_selected_parity=bool(parity),exact_inactive_preserved=bool(preserved),
+                rows=rows,timings=[t0,t1,t2],durable_io_ns=io_ns,independent_reader_ns=reader_ns,
+                actual_host_forwards=3,actual_lane_forwards=2*WP5_SHARD+len(ids),
+                actual_integrations=0,actual_policy_draws=0,actual_optimizer_updates=0,
                 resource_qualified=False,runtime_authorized=False)
         def delivery(state,action):
             requested=jax.vmap(candidate.lf0_target)(action)[0]

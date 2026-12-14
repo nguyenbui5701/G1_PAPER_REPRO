@@ -1848,6 +1848,8 @@ class R4CandidateTest(unittest.TestCase):
                 from .lf1_r4_solver_exit_witness import decode_wp2_packet
                 payload=leaf_packet(jax,np,bpacket,268435456)
                 decoded=decode_wp2_packet(payload,batch=True,wp5_batch=True,c2_held=True)
+                self.assertEqual(decoded['prefix'][0]['physics']['contact'],{})
+                self.assertEqual(decoded['prefix'][0]['solver']['metadata'],{})
                 br=read_c2_held_capture(m,requests,batch,decoded,operations=ops)
                 self.assertTrue(br['held_operation_counts_verified'])
                 self.assertEqual(br['correction_lane_forwards'],br['correction_forwards'])
