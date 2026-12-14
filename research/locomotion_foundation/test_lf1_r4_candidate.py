@@ -10,6 +10,63 @@ def model():
         for i in range(29)])
 
 class R4CandidateTest(unittest.TestCase):
+    def test_wp5_c2_geometry_guard_and_partition(self):
+        """Geometry proposal is not acceptance; no padded or inactive solves."""
+        import numpy as np
+        from . import lf1_r4_candidate as c
+        import jax
+        import jax.numpy as j
+        model=dict(timestep=.002,rows=[dict(gain=[100.]) for _ in range(29)],
+            reset_geometry=dict(collision_pose=dict(pairs=[[8,55],[22,71],[17,31]],
+                ids=[8,55,22,71,17,31],clearance=1e-6)))
+        q=np.zeros((2,36),np.float32);q[:,3]=1.
+        q[:,7]=[.0105,.03]
+        v=np.zeros((2,35),np.float32);v[0,6]=-1.1
+        acc=np.zeros((2,35),np.float64)
+        mass=np.broadcast_to(np.eye(35,dtype=np.float64),(2,35,35)).copy()
+        u=np.zeros((2,29),np.float32)
+        gate=dict(lane_feasible=np.ones(2,np.bool_),projection=dict(applied=u.copy(),
+            lower=np.full_like(u,-.5),upper=np.full_like(u,.5)))
+        def gap(p):
+            return np.stack((np.ones(len(p)),p[:,7],np.ones(len(p))),axis=1)
+        result=c.wp5_c2_geometry_viability(np,model,gap,q,v,acc,mass,u,gate)
+        self.assertEqual(result['lane_feasible'].tolist(),[False,True])
+        self.assertGreater(result['wide_gap'][0,1],0.)
+        self.assertLess(result['forecast_gap'][0,1],0.)
+        target=result['replacement']
+        self.assertGreater(target[0,0],0.)
+        self.assertEqual(target[1].tobytes(),u[1].tobytes())
+        self.assertEqual(target[0,1:].tobytes(),u[0,1:].tobytes())
+        self.assertTrue(np.all(target>=gate['projection']['lower']) and
+                        np.all(target<=gate['projection']['upper']))
+        # Only the newly evaluated solve can pass; the simple identity-mass
+        # fixture has known acceleration response, unlike real contact G1.
+        newer=acc.copy();newer[:,6:]=100.*target.astype(np.float64)
+        accepted=c.wp5_c2_geometry_viability(np,model,gap,q,v,newer,mass,target,gate)
+        self.assertEqual(accepted['lane_feasible'].tolist(),[True,True])
+        # A current overlap cannot be repaired by changing target at same q.
+        overlap=q.copy();overlap[0,7]=-.001
+        bad=c.wp5_c2_geometry_viability(np,model,gap,overlap,v,acc,mass,u,gate)
+        self.assertFalse(bad['lane_feasible'][0])
+        self.assertEqual(bad['replacement'].tobytes(),u.tobytes())
+        self.assertEqual(c.wp5_c2_forward_widths(17),(16,1))
+        self.assertEqual(c.wp5_c2_forward_widths(63),(16,16,16,8,4,2,1))
+        self.assertEqual(c.wp5_c2_forward_widths(64),(64,))
+        for n in range(1,65):
+            widths=c.wp5_c2_forward_widths(n)
+            self.assertEqual(sum(widths),n)
+            self.assertTrue(set(widths)<={64,16,8,4,2,1} and len(widths)<=7)
+        with self.assertRaises(ValueError):c.wp5_c2_forward_widths(0)
+        x=j.arange(64*3,dtype=j.float32).reshape(64,3)
+        ids=j.asarray([0,2,3,5,8,9,10,12,14,16,19,23,28,32,35,40,63],j.int32)
+        selected=x[ids]
+        f=jax.vmap(lambda row:dict(value=row*2+1,bits=row.astype(j.int32)))
+        expected=f(selected);parts=[];offset=0
+        for n in c.wp5_c2_forward_widths(len(ids)):
+            parts.append(f(selected[offset:offset+n]));offset+=n
+        got=jax.tree_util.tree_map(lambda *xs:j.concatenate(xs,axis=0),*parts)
+        for k in expected:self.assertEqual(np.asarray(expected[k]).tobytes(),np.asarray(got[k]).tobytes())
+
     def test_wp5_live_worker_requires_distinct_claim(self):
         from . import lf1_r4_candidate as c
         from unittest.mock import patch
@@ -1902,6 +1959,30 @@ class R4CandidateTest(unittest.TestCase):
                                  leaf_packet(jax,np,decoded,268435456))
                 np.testing.assert_array_equal(read_c2_held_capture(m,requests,batch,compact_decoded,
                     operations=ops)['applied_targets'],br['applied_targets'])
+                # Geometry fields must survive the existing numeric packet
+                # codec, and independent replay must reject tampering/missing
+                # reference. Constant safe geometry isolates wire verification.
+                from .lf1_r4_candidate import wp5_c2_geometry_viability
+                geometry_model=dict(m,reset_geometry=dict(collision_pose=dict(
+                    pairs=[[8,55],[22,71],[17,31]],ids=[8,55,22,71,17,31],clearance=1e-6)))
+                def safe_gap(q):return np.full((len(q),3),.1,np.float64)
+                geometry_packet=copy.deepcopy(decoded)
+                for gi,group in enumerate(geometry_packet['c2_attempts']):
+                    for at in group['attempts']:
+                        ob=wp5_c2_accepted_observation(geometry_packet['prefix'][gi]) if int(at['source']) else at['observation']
+                        at['geometry']=wp5_c2_geometry_viability(np,geometry_model,safe_gap,
+                            ob['qpos'],ob['qvel'],ob['trace']['qacc'],ob['mass'],ob['trace']['ctrl'],at['gate'])
+                geometry_wire=decode_wp2_packet(leaf_packet(jax,np,geometry_packet,268435456),
+                    batch=True,wp5_batch=True,c2_held=True)
+                self.assertTrue(read_c2_held_capture(geometry_model,requests,batch,geometry_wire,
+                    operations=ops,geometry_reference=safe_gap)['geometry_replayed'])
+                with self.assertRaisesRegex(ValueError,'geometry witness required'):
+                    read_c2_held_capture(geometry_model,requests,batch,geometry_wire,operations=ops)
+                wrong=copy.deepcopy(geometry_wire)
+                wrong['c2_attempts'][0]['attempts'][0]['geometry']['forecast_gap']=np.zeros((2,3),np.float64)
+                with self.assertRaisesRegex(ValueError,'independent geometry proposal identity'):
+                    read_c2_held_capture(geometry_model,requests,batch,wrong,operations=ops,geometry_reference=safe_gap)
+                del geometry_packet,geometry_wire,wrong,ob
                 # Same held actual fixture, now with independent durable groups.
                 # Reuse the exact previously captured operation events to test
                 # reservation/settlement; this host replay dispatches no solve.
