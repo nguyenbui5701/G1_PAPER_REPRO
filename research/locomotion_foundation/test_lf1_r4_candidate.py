@@ -1850,7 +1850,7 @@ class R4CandidateTest(unittest.TestCase):
             from pathlib import Path
             from .lf1_r4_candidate import WP2OperationJournal
             from .lf1_r4_solver_exit_witness import read_wp2_operations
-            with tempfile.TemporaryDirectory() as tmp:
+            with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryDirectory() as compact_tmp:
                 path=Path(tmp);plan='a'*64
                 journal=WP2OperationJournal(path,plan,0,full_control=True,wp5_lanes=2,compact=True,c2_held=True)
                 views,bpacket=wp2_control_capture(jax,j,cf,ce,lambda m,d:d.qM,sample,lambda d:{},
@@ -1869,7 +1869,7 @@ class R4CandidateTest(unittest.TestCase):
                 from .lf1_p1_transaction import WP5EvidenceCapture,wp5_c2_compact_observation
                 from .lf1_p1_chain import read_wp5_packet
                 from .lf1_r4_solver_exit_witness import wp5_c2_accepted_observation,wp5_c2_expand_observation
-                compact_dir=path/'compact';compact_dir.mkdir()
+                compact_dir=Path(compact_tmp)
                 sink=WP5EvidenceCapture(compact_dir,jax,np,attempt_bytes=268435456,
                     reserve_bytes=1,packet_cap=268435456,compact=True)
                 sink('physical_packet',0,bpacket)
@@ -1889,6 +1889,9 @@ class R4CandidateTest(unittest.TestCase):
                     wp5_c2_expand_observation(wrong_wire,anchor)
                 with self.assertRaisesRegex(ValueError,'reconstruction allocation cap'):
                     wp5_c2_expand_observation(wire,anchor,remaining=[0])
+                # Evidence capture must never pollute the exclusive journal namespace.
+                self.assertEqual({x.name for x in path.iterdir()},{'events.jsonl'})
+                self.assertEqual(read_wp2_operations(path,plan,0,full_control=True,wp5_lanes=2,c2_held=True),ops)
                 self.assertTrue(br['held_operation_counts_verified'])
                 self.assertEqual(br['correction_lane_forwards'],br['correction_forwards'])
                 self.assertEqual(ops['lane_forwards'],22+br['correction_forwards'])
@@ -1910,6 +1913,7 @@ class R4CandidateTest(unittest.TestCase):
                     with self.assertRaisesRegex(ValueError,'operation event identity'):
                         read_wp2_operations(path,plan,0,full_control=True,wp5_lanes=2,c2_held=True)
                 finally:events.write_bytes(original_event_bytes)
+                self.assertEqual(read_wp2_operations(path,plan,0,full_control=True,wp5_lanes=2,c2_held=True),ops)
                 wrong=copy.deepcopy(decoded)
                 wrong['c2_attempts'][0]['attempts'][1]['lane_ids']=np.array([0],np.int32)
                 with self.assertRaisesRegex(ValueError,'selective lane identity'):
