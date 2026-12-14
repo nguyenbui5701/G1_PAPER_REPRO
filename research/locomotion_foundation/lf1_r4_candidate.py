@@ -395,6 +395,44 @@ def wp5_c2_geometry_viability(np,model,gap_fn,qpos,qvel,acceleration,mass,applie
     return result
 
 
+class _WP5CompiledForward:
+    """Model-lifetime compiled canonical forward, one exact ABI per width.
+
+    No cache eviction, implicit recompilation, padding or altered solver.
+    A new shape/dtype/weak-type/sharding at an existing width fails closed.
+    """
+    def __init__(self,jax,model,forward):
+        self.jax=jax;self.model=model;self.cache={}
+        self.kernel=jax.jit(jax.vmap(lambda d:forward(model,d)))
+
+    def __call__(self,data):
+        import time
+        jax=self.jax
+        leaves,tree=jax.tree_util.tree_flatten(data)
+        need(bool(leaves) and all(x.ndim>0 for x in leaves),'WP5 compiled Data lane axis')
+        width=leaves[0].shape[0]
+        need(width in (64,16,8,4,2,1) and all(x.shape[0]==width for x in leaves),
+             'WP5 compiled forward width')
+        signature=(tree,tuple((x.shape,x.dtype,getattr(x,'weak_type',False),
+                              getattr(x,'sharding',None)) for x in leaves))
+        # Synchronize incoming gather/target updates outside execution timer.
+        jax.block_until_ready(data)
+        hit=width in self.cache;lower_ns=compile_ns=0
+        if hit:
+            expected,executable=self.cache[width]
+            need(signature==expected,'WP5 compiled forward ABI drift width='+str(width))
+        else:
+            began=time.monotonic_ns();lowered=self.kernel.lower(data)
+            lower_ns=time.monotonic_ns()-began
+            began=time.monotonic_ns();executable=lowered.compile()
+            compile_ns=time.monotonic_ns()-began
+            self.cache[width]=(signature,executable)
+        began=time.monotonic_ns()
+        result=jax.block_until_ready(executable(data))
+        return result,dict(width=width,cache_hit=hit,lower_ns=lower_ns,
+                           compile_ns=compile_ns,execute_ns=time.monotonic_ns()-began)
+
+
 def wp5_c2_forward_widths(n):
     """Unpadded deterministic correction partition; no extra evaluated lanes."""
     need(type(n) is int and 1<=n<=WP5_SHARD,'WP5 C2 forward width')
@@ -1035,7 +1073,7 @@ def wp5_correction_lanes(jax,jp,tree,indices,*,width,replacement=None):
     return jax.tree_util.tree_unflatten(structure,out)
 
 
-def wp2_control_capture(jax,jp,forward,euler,full_m,sample,contact_sample,model,initial,target,*,research_carry,research_batch=False,interface_only=False,strict_physical=False,operation=None,horizon=10,viability_model=None,requested_target=None,full_control=False,terminal_views=False,reset_only=False,c2_held=False,c2_compact_capture=False,c2_geometry=None,c2_profile=None):
+def wp2_control_capture(jax,jp,forward,euler,full_m,sample,contact_sample,model,initial,target,*,research_carry,research_batch=False,interface_only=False,strict_physical=False,operation=None,horizon=10,viability_model=None,requested_target=None,full_control=False,terminal_views=False,reset_only=False,c2_held=False,c2_compact_capture=False,c2_geometry=None,c2_profile=None,compiled_forward=None):
     """Held host qualification; optional whole-batch gate, no worker or admission.
 
     R3 capture is immutable. Reuse its receipt and physical capture primitives,
@@ -1065,8 +1103,13 @@ def wp2_control_capture(jax,jp,forward,euler,full_m,sample,contact_sample,model,
          (c2_geometry is None or (c2_held and research_batch and operation is not None and
           callable(c2_geometry) and type(c2_profile) is set)),
          'WP5 C2 geometry/profile scope')
+    need(compiled_forward is None or (type(compiled_forward) is _WP5CompiledForward and
+         compiled_forward.model is model and research_batch and operation is not None and
+         _WP5_C2_PHYSICAL_WORKER is not None and (c2_held or reset_only)),
+         'WP5 C2 persistent physical provider scope')
     if c2_held and getattr(model,'nq',None)==36:
-        need(c2_geometry is not None,'WP5 C2 actual geometry guard required')
+        need(c2_geometry is not None and compiled_forward is not None,
+             'WP5 C2 actual geometry and compiled guard required')
     need(type(reset_only) is bool and (not reset_only or
          (horizon==0 and research_carry=='M1' and strict_physical and not full_control and
           type(research_batch) is bool)),'WP5 reset capture scope')
@@ -1390,6 +1433,9 @@ def wp2_control_capture(jax,jp,forward,euler,full_m,sample,contact_sample,model,
     def solve(data,*,active=None,previous=None):
         nonlocal forwards
         ids=list(range(lanes)) if active is None else active
+        if compiled_forward is not None:
+            import time,json
+            gather_start=time.monotonic_ns()
         selected=len(ids)!=lanes
         need(not selected or (c2_held and research_batch and previous is not None and ids),
              'WP5 C2 selective forward scope')
@@ -1398,36 +1444,45 @@ def wp2_control_capture(jax,jp,forward,euler,full_m,sample,contact_sample,model,
             idx=jp.asarray(ids,jp.int32)
             evaluated=wp5_correction_lanes(jax,jp,data,idx,width=lanes)
         else:evaluated=data
+        if compiled_forward is not None:
+            jax.block_until_ready(evaluated);gather_ns=time.monotonic_ns()-gather_start
         options=dict(lane_ids=ids) if c2_held else {}
         if operation is not None:operation('BEGIN','forward',forwards,len(ids),{},**options)
-        if c2_profile is None:
+        if compiled_forward is None:
             solved,ex,meta,h=forward(model,evaluated)
         else:
-            import time,json
-            pieces=[];timings=[];offset=0
+            pieces=[];timings=[];offset=0;transport_ns=0
             for width in wp5_c2_forward_widths(len(ids)):
-                part=jax.tree_util.tree_map(lambda x:x[offset:offset+width],evaluated)
                 began=time.monotonic_ns()
-                result=forward(model,part);jax.block_until_ready(result)
-                timings.append(dict(width=width,first_width=width not in c2_profile,
-                    synchronized_ns=time.monotonic_ns()-began))
-                c2_profile.add(width);pieces.append(result);offset+=width
+                part=jax.tree_util.tree_map(lambda x:x[offset:offset+width],evaluated)
+                jax.block_until_ready(part);transport_ns+=time.monotonic_ns()-began
+                result,profile=compiled_forward(part)
+                need(profile['cache_hit'] and profile['lower_ns']==profile['compile_ns']==0,
+                     'WP5 C2 unqualified compiled executable')
+                timings.append(profile);pieces.append(result);offset+=width
             need(offset==len(ids),'WP5 C2 partition lane coverage')
+            began=time.monotonic_ns()
             solved,ex,meta,h=pieces[0] if len(pieces)==1 else jax.tree_util.tree_map(
                 lambda *xs:jp.concatenate(xs,axis=0),*pieces)
-            print('WP5_C2_FORWARD_PROFILE '+json.dumps(dict(control=operation.index,
-                shard=operation.out.parent.name,forward=forwards,lanes=len(ids),chunks=timings),
-                sort_keys=True,separators=(',',':')),flush=True)
+            jax.block_until_ready((solved,ex,meta,h));transport_ns+=time.monotonic_ns()-began
         if operation is not None:
             jax.block_until_ready((solved,ex,meta,h))
             attempts=int(jp.sum(h['attempts']))
             trials=int(jp.sum(h['history']['count']))
             operation('END','forward',forwards,len(ids),dict(attempts=attempts,positive_trials=trials),**options)
         forwards+=1
+        if compiled_forward is not None:merge_start=time.monotonic_ns()
         packet=dict(exit=pack_exit(jp,ex),metadata=meta,history=h)
         if selected:
             # Preserve the accepted solve bit-for-bit for every inactive lane.
             solved,packet=wp5_correction_lanes(jax,jp,previous,idx,width=lanes,replacement=(solved,packet))
+        if compiled_forward is not None:
+            jax.block_until_ready((solved,packet))
+            tag='WP5_C2_RESET_FORWARD_PROFILE' if reset_only else 'WP5_C2_FORWARD_PROFILE'
+            print(tag+' '+json.dumps(dict(control=operation.index,shard=operation.out.parent.name,
+                forward=forwards-1,lanes=len(ids),chunks=timings,gather_ns=gather_ns,
+                transport_ns=transport_ns,merge_ns=time.monotonic_ns()-merge_start),
+                sort_keys=True,separators=(',',':')),flush=True)
         # Forward is an observation at the input state, never an integration.
         # Check exact transport before allowing the next Euler.
         import numpy as np
@@ -3329,6 +3384,7 @@ def bind_wp2_model(api, root, inputs, r3_raw, *, research_cap=3,adaptive=False,s
     geometry_profile=set() if geometry_producer is not None else None
     projected=bind_wp2_forward(solver,forward,adapter.read_bytes(),Path(solver.__file__).read_bytes(),
         Path(forward.__file__).read_bytes(),jax,jp,live,research_wide=True,research_cap=research_cap,adaptive=adaptive,search_rule=search_rule)
+    compiled_forward=_WP5CompiledForward(jax,model,projected) if geometry_producer is not None else None
     contact_raw,slip_raw=project_wp2_contact(Path(nb.__file__).read_bytes(),Path(lc.__file__).read_bytes())
     slip_scope=dict(vars(lc))
     exec(compile(slip_raw,'<WP2 slip>','exec'),slip_scope)
@@ -3429,7 +3485,8 @@ def bind_wp2_model(api, root, inputs, r3_raw, *, research_cap=3,adaptive=False,s
         journal=capture.operation_journal(index,plan_sha256,len(qpos) if batch else 1,reset_only=True)
         views,packet=wp2_control_capture(jax,jp,projected,forward.euler,support.full_m,
             env._lf0_physical_sample,contact_sample,model,initial,ctrl,research_carry='M1',
-            strict_physical=True,operation=journal,horizon=0,reset_only=True,terminal_views=True,research_batch=batch)
+            strict_physical=True,operation=journal,horizon=0,reset_only=True,terminal_views=True,research_batch=batch,
+            compiled_forward=compiled_forward)
         capture('reset_packet',index,packet)
         review=read_wp5_reset_packet(capture.out,index,capture.receipts,plan_sha256,inputs,
                                       limits,evidence['setup'],search_rule=search_rule)
@@ -3626,6 +3683,50 @@ def bind_wp2_model(api, root, inputs, r3_raw, *, research_cap=3,adaptive=False,s
         read_wp4_target(np,inputs['model'],act,req,q,v,p,limits,research_batch=True)
         dynamic=dict(start=dict(qpos=q,qvel=v,qacc_warmstart=np.asarray(pre.qacc_warmstart)),
                      action=act,requested=req,proposal=p)
+        # Reproducibility must be established on the actual new executable
+        # BEFORE the retained control. Separate bounded no-Euler diagnostic.
+        from .lf1_p1_transaction import _exclusive_directory
+        from .lf1_p1_chain import write_packet
+        from .fullstate import leaf_packet
+        from .lf1_r4_solver_exit_witness import read_wp5_c2_compiled_repro
+        ctx=wp5_c2_physical_live(out=capture.out,plan_sha256=plan_sha256)
+        plan=ctx['claim']['plan'];slot=ctx['slot']
+        need(compiled_forward is not None and not compiled_forward.cache,
+             'WP5 C2 compiled diagnostic requires unused provider')
+        repro=_exclusive_directory(slot/'compiled_repro')
+        cap=plan['compiled_repro_packet_cap']
+        initial=pre.replace(ctrl=jp.asarray(proposal['applied']))
+        completed_lanes=0
+        for width in plan['compiled_repro_widths']:
+            ids=list(range(WP5_SHARD)) if width==WP5_SHARD else sorted(plan['compiled_repro_lane_order'][:width])
+            part=initial if width==WP5_SHARD else wp5_correction_lanes(jax,jp,initial,jp.asarray(ids,jp.int32),width=WP5_SHARD)
+            inp=write_packet(repro/('input_%02d.leaf'%width),leaf_packet(jax,np,dict(state=part),cap),cap)
+            first=None
+            for rep in range(2):
+                wp5_c2_physical_live(out=capture.out,plan_sha256=plan_sha256)
+                need(completed_lanes+width<=plan['max_repro_lane_forwards'],'WP5 C2 diagnostic forward cap')
+                stem='w%02d_r%d'%(width,rep)
+                begin=dict(plan_sha256=plan_sha256,width=width,repeat=rep,lane_ids=ids,input=inp)
+                write_packet(repro/(stem+'.begin.json'),canon(begin),4096)
+                (solved,ex,meta,h),profile=compiled_forward(part)
+                raw=leaf_packet(jax,np,dict(data=solved,exit=ex,metadata=meta,history=h),cap)
+                result=write_packet(repro/(stem+'.leaf'),raw,cap)
+                attempts=int(jp.sum(h['attempts']));trials=int(jp.sum(h['history']['count']))
+                need(0<=attempts<=12*width and 0<=trials<=6*attempts,'WP5 C2 diagnostic solver budget')
+                write_packet(repro/(stem+'.end.json'),canon(dict(begin=begin,output=result,
+                    profile=profile,attempts=attempts,positive_trials=trials)),4096)
+                completed_lanes+=width
+                if rep==0:first=raw
+                else:
+                    # Byte equality, not approximate cost agreement. The
+                    # cold reader reports differences from the durable packets.
+                    need(first==raw,'WP5 C2 same-executable repeat STOP width='+str(width))
+                del solved,ex,meta,h,raw
+            del first,part
+        parity=read_wp5_c2_compiled_repro(slot,plan,plan_sha256)
+        write_packet(slot/'compiled_repro.review.json',canon(parity),16777216)
+        need(parity['exact'] is True and completed_lanes==plan['max_repro_lane_forwards'] and
+             len(compiled_forward.cache)==6,'WP5 C2 live cross-width exact parity STOP')
         capture('physical_pre',0,dict(state=pre,action=act,requested=req,proposal=proposal))
         journal=capture.operation_journal(0,plan_sha256,WP5_SHARD,c2_held=True)
         start=time.monotonic_ns()
@@ -3634,7 +3735,7 @@ def bind_wp2_model(api, root, inputs, r3_raw, *, research_cap=3,adaptive=False,s
             research_carry='M1',research_batch=True,strict_physical=True,operation=journal,
             horizon=10,viability_model=inputs['model'],requested_target=req,full_control=True,
             terminal_views=True,c2_held=True,c2_compact_capture=True,
-            c2_geometry=geometry_producer,c2_profile=geometry_profile)
+            c2_geometry=geometry_producer,c2_profile=geometry_profile,compiled_forward=compiled_forward)
         jax.block_until_ready((views,packet))
         captured=time.monotonic_ns()
         capture('physical_packet',0,packet)
@@ -3646,62 +3747,12 @@ def bind_wp2_model(api, root, inputs, r3_raw, *, research_cap=3,adaptive=False,s
         review=reconcile_wp2_packet(payload,ops,inputs,limits,evidence['setup'],0,
             full_control=True,wp4_dynamic=dynamic,wp5_batch=True,search_rule=search_rule,
             c2_held=True,segment_context=(capture.out,0,capture.receipts),geometry_reference=geometry_reader)
-        # Cross-width comparison against the consumed first-substep evidence.
-        # Both controls begin at identical 122-leaf retained Data; no extra
-        # GPU forward. Do not compare later divergent state trajectories.
-        from .lf1_r4_solver_exit_witness import decode_wp2_packet,wp5_c2_accepted_observation
-        from . import native_qualification as nq
-        prior=Path(wp5_c2_physical_live()['claim']['plan']['prior_stop_slot'])/'shard_000'
-        started=time.monotonic_ns()
-        def receipt_at(name):
-            p=prior/(name+'.receipt')
-            need(p.is_file() and not p.is_symlink() and 0<p.stat().st_size<=4096,
-                 'WP5 C2 prior receipt scope')
-            return nq.exact_json(p.read_bytes())
-        name='physical_pre_00.leaf'
-        need(read_wp5_packet(prior/name,receipt_at(name),capture.cap)==
-             read_wp5_packet(capture.out/name,capture.receipts[name],capture.cap),
-             'WP5 C2 matched full pre-state identity')
-        name='physical_packet_00.leaf'
-        old_receipts={name:receipt_at(name)}
-        need(old_receipts[name]==dict(bytes=16325753,sha256='40c42df05d0ab5a30ff2ca6d98dc32119a0e6394627faea3ec4d3dc2d606a8d9'),
-             'WP5 C2 matched prior root pin')
-        old_receipts.update({'c2_group_00_%02d.leaf'%i:receipt_at('c2_group_00_%02d.leaf'%i) for i in range(9)})
-        old=decode_wp2_packet(read_wp5_packet(prior/name,old_receipts[name],capture.cap),
-            batch=True,wp5_batch=True,c2_held=True,segment_context=(prior,0,old_receipts),stream_c2=True)
-        new=decode_wp2_packet(payload,batch=True,wp5_batch=True,c2_held=True,
-            segment_context=(capture.out,0,capture.receipts),stream_c2=True)
-        def observed(record,a):
-            return wp5_c2_accepted_observation(record['prefix'][0]) if int(a['source'])==1 else a['observation']
-        def exact_lane(x,y,lane):
-            if isinstance(x,dict):return isinstance(y,dict) and set(x)==set(y) and all(exact_lane(x[k],y[k],lane) for k in x)
-            x,y=np.asarray(x),np.asarray(y)
-            return x.shape==y.shape and x.dtype==y.dtype and x[lane].tobytes()==y[lane].tobytes()
-        old_group=old['c2_attempts'][0];new_group=new['c2_attempts'][0]
-        matches=cross_width=0
-        for a in new_group['attempts']:
-            ob=observed(new,a)
-            if not ob:continue
-            widths={}
-            offset=0;ids=a['lane_ids'].tolist()
-            for width in wp5_c2_forward_widths(len(ids)):
-                widths.update({i:width for i in ids[offset:offset+width]});offset+=width
-            for prev in old_group['attempts']:
-                prior_ob=observed(old,prev)
-                if not prior_ob:continue
-                for lane in sorted(set(ids)&set(prev['lane_ids'].tolist())):
-                    if not exact_lane(ob['trace']['ctrl'],prior_ob['trace']['ctrl'],lane):continue
-                    need(exact_lane(a['input_warmstart'],prev['input_warmstart'],lane) and
-                         exact_lane(ob,prior_ob,lane),
-                         'WP5 C2 matched first-substep observation parity lane=%d old_width=%d new_width=%d'%
-                         (lane,len(prev['lane_ids']),widths[lane]))
-                    matches+=1;cross_width+=int(widths[lane]!=len(prev['lane_ids']))
-        parity=dict(matched_lane_observations=matches,cross_width_matches=cross_width,
-            exact_first_substep_observation_parity=matches>=WP5_SHARD,all_shapes_qualified=False,
-            elapsed_ns=time.monotonic_ns()-started)
-        del old_group,new_group,old,new
+        # Historical cross-run FAIL is immutable. This new qualification
+        # uses the separately budgeted live same-executable and cross-width
+        # comparison on identical input; never equates the old failure to PASS.
         return dict(accepted_control=review['accepted_control'],stage=int(packet['stage']),
-            matched_observation_parity=parity,
+            compiled_repro=dict(exact=parity['exact'],same_executable_exact=parity['same_executable_exact'],
+                cross_width_exact=parity['cross_width_exact'],completed_lane_forwards=parity['completed_lane_forwards']),
             all_attempts_replayed=review.get('all_attempts_replayed',False),
             correction_lane_forwards=review['correction_lane_forwards'],
             geometry_replayed=review.get('geometry_replayed',False),
@@ -4176,7 +4227,8 @@ def bind_wp2_model(api, root, inputs, r3_raw, *, research_cap=3,adaptive=False,s
                     full_control=True,terminal_views=True,c2_held=c2_held,
                     c2_compact_capture=c2_held and wp5_capture.c2_segmented,
                     c2_geometry=geometry_producer if c2_held else None,
-                    c2_profile=geometry_profile if c2_held else None)
+                    c2_profile=geometry_profile if c2_held else None,
+                    compiled_forward=compiled_forward if c2_held else None)
             def accept(capture,tick):
                 nonlocal preaccepted
                 need(capture is wp5_capture and pending and not preaccepted and tick==next_tick,'WP5 preaccept provider order')
@@ -5517,7 +5569,7 @@ def wp5_native_context(*,reserved=False,r5_fresh=False):
 
 # Physical-only C2 admission is deliberately disjoint from WP5 scratch PPO.
 # The Owner executes the exact pinned launcher; no historical grant is used.
-WP5_C2_PHYSICAL_SCOPE='WP5_R6_C2_GEOMETRY_PHYSICAL_ONLY_ONCE_2'
+WP5_C2_PHYSICAL_SCOPE='WP5_R6_C2_COMPILED_PHYSICAL_ONLY_ONCE_3'
 
 
 def wp5_c2_physical_plan(root,cpu_archive,r3_archive,r15_archive,source):
@@ -5537,8 +5589,10 @@ def wp5_c2_physical_plan(root,cpu_archive,r3_archive,r15_archive,source):
          not nq.git(root,'status','--porcelain','--untracked-files=no'),
          'WP5 C2 physical exact source')
     prior_native='4afd1a60f06c639ddb5dafa85ead466b077ac683'
-    need(nq.git(root,'rev-parse','HEAD^').decode().strip()==prior_native and
-         nq.git(root,'rev-parse','HEAD^^').decode().strip()==base,
+    prior_geometry='b89a792ea4d8cb4622713e71e93c511d5a2b3938'
+    need(nq.git(root,'rev-parse','HEAD^').decode().strip()==prior_geometry and
+         nq.git(root,'rev-parse','HEAD^^').decode().strip()==prior_native and
+         nq.git(root,'rev-parse','HEAD^^^').decode().strip()==base,
          'WP5 C2 physical requires exact STOP and streaming CPU ancestors')
     prior_slot=Path('/data/nguyenbui/iarl/lf1_wp5_once_23c27839e677fc183a0351687e99fb4b976904d9d144d1bfcfc46beea3c94189')
     prior_stop=dict(bytes=4081,sha256='228fd8c956fb74e711af74d66aa8fcf6d92649a906e7082a747a5dbdbc4b5aa0')
@@ -5548,6 +5602,16 @@ def wp5_c2_physical_plan(root,cpu_archive,r3_archive,r15_archive,source):
          'WP5 C2 exact consumed STOP')
     read_packet(prior_slot/'shard_000'/'physical_packet_00.leaf',
         dict(bytes=16325753,sha256='40c42df05d0ab5a30ff2ca6d98dc32119a0e6394627faea3ec4d3dc2d606a8d9'),
+        268435456,verify_only=True)
+    geometry_slot=Path('/data/nguyenbui/iarl/lf1_wp5_once_63d897460b30d546e191a7e99654dcd3c2f225f61c0dd118820c63b4b28987ae')
+    geometry_stop=dict(bytes=5257,sha256='96fdfc43279bc3486f17fa2f18504bb873c8724cf95e6abb5866b3fb051a5831')
+    old_geometry=nq.exact_json(read_packet(geometry_slot/'qualification.result.json',geometry_stop,16777216))
+    need(old_geometry['plan']['source']==prior_geometry and not old_geometry['full_control_pass'] and
+         not old_geometry['retry_allowed'] and
+         old_geometry['cold_accounting']['recorded_complete_counts']==dict(lane_forwards=936,lane_integrations=640,
+             positive_trials=4371,solver_attempts=4371),'WP5 C2 exact consumed geometry STOP')
+    read_packet(geometry_slot/'shard_000'/'physical_packet_00.leaf',
+        dict(bytes=17881653,sha256='df0bb9cd88c7e3c2b70cac463e7f060df074f12c1a2faf7c214bba05c714e6a5'),
         268435456,verify_only=True)
     tree=nq.git(root,'rev-parse','HEAD^{tree}').decode().strip()
     for x in (cpu_archive,r3_archive,r15_archive):
@@ -5596,12 +5660,19 @@ def wp5_c2_physical_plan(root,cpu_archive,r3_archive,r15_archive,source):
     forwards=(51*batches*n+resets)
     plan=dict(schema=WP5_C2_PHYSICAL_SCOPE,source=source,tree=tree,prior_cpu=prior,
         prior_integrated_sha256=sha(iraw),prior_cpu_source=base,prior_native_stop=prior_stop,
-        prior_stop_slot=str(prior_slot),
+        prior_stop_slot=str(prior_slot),prior_geometry_stop=geometry_stop,prior_geometry_slot=str(geometry_slot),
+        compiled_repro_widths=[64,16,8,4,2,1],
+        compiled_repro_lane_order=[23,2,28,18,33,43,0,1,3,4,5,6,7,8,9,10],
+        compiled_repro_packet_cap=32<<20,max_repro_lane_forwards=190,
+        max_repro_solver_attempts=2280,max_repro_positive_trials=13680,
+        max_total_lane_forwards=forwards+190,max_total_solver_attempts=12*(forwards+190),
+        max_total_positive_trials=72*(forwards+190),
         geometry_rule='LF0_SELF_GAPS_ONE_STEP_AND_LINEAR_10MS_V1',
         correction_partition=[64,16,8,4,2,1],
         geometry_record_bound_per_attempt=65536,
         max_geometry_fk_evaluations=2*batches*n*(50*61+20),
         max_control_kernel_invocations=batches*(11+40*7),
+        max_reset_kernel_invocations=(1+fresh)*7,max_repro_kernel_invocations=12,
         cpu_archive=str(cpu_archive),r3_archive=str(r3_archive),r15_archive=str(r15_archive),
         seed_receipt_sha256=host['seed_receipt_sha256'],binding_sha256=abstract['actual_model_binding_sha256'],
         projection=host['wp5_projection_sha256'],search_rule=WP5_R5_SEARCH_RULE,
@@ -5744,7 +5815,7 @@ def wp5_c2_physical_worker(slot,digest):
                     save('retained.review.json',row)
                     need(row['accepted_control'] is True and row['all_attempts_replayed'] is True and
                          row['geometry_replayed'] is True and
-                         row['matched_observation_parity']['exact_first_substep_observation_parity'] is True and
+                         row['compiled_repro']['exact'] is True and
                          row['correction_lane_forwards']>0,'WP5 C2 retained actual full-control STOP')
                     # New namespace, new LF0 state, new policy. Never pass
                     # retained Data, target, reset key or trajectory here.
@@ -5840,7 +5911,7 @@ def wp5_c2_physical_supervise(cpu_archive,r3_archive,r15_archive,source,approval
     from . import lf1_p1_transaction as t
     from .lf1_r4_diagnostic_binding import canon,sha
     from .lf1_p1_chain import write_packet,read_packet
-    from .lf1_r4_solver_exit_witness import read_wp5_stop
+    from .lf1_r4_solver_exit_witness import read_wp5_stop,read_wp5_c2_compiled_repro
     root=Path.cwd()
     need(approval==WP5_C2_PHYSICAL_SCOPE,'WP5 C2 explicit physical-only approval')
     plan,c,_,_=wp5_c2_physical_plan(root,cpu_archive,r3_archive,r15_archive,source)
@@ -5884,10 +5955,11 @@ def wp5_c2_physical_supervise(cpu_archive,r3_archive,r15_archive,source,approval
         cwd=root,environ=dict(os.environ),sample=sample,deadline_seconds=deadline-time.monotonic(),
         interval_seconds=wp5_contract()['sample_interval_seconds'],log_cap=16777216,deadline_at=deadline,
         exit_grace_seconds=2.)
-    accounting=None;review=None;resources=None;profiles=None;error=None;passed=False
+    accounting=None;review=None;resources=None;profiles=None;repro=None;screen=None;error=None;passed=False
     try:
         need(child['group_quiescent'] is True,'WP5 C2 physical group quiescence')
         accounting=read_wp5_stop(slot,digest,c2_held=True)
+        repro=read_wp5_c2_compiled_repro(slot,plan,digest)
         artifact=child['artifacts'].get('resource.jsonl')
         if artifact is not None and artifact['bytes']>0:
             samples=[json.loads(line) for line in read_packet(slot/'monitor'/'resource.jsonl',artifact,16777216).splitlines()]
@@ -5911,29 +5983,54 @@ def wp5_c2_physical_supervise(cpu_archive,r3_archive,r15_archive,source,approval
         if log_artifact is not None and log_artifact['bytes']>0:
             log=read_packet(slot/'monitor'/'worker.log',log_artifact,16777216).decode()
             def rows(tag):return [json.loads(x[len(tag)+1:]) for x in log.splitlines() if x.startswith(tag+' ')]
-            forwards=rows('WP5_C2_FORWARD_PROFILE');geometry=rows('WP5_C2_GEOMETRY_PROFILE')
-            seen=set();by_width={};lane_total=0;kernel_total=0;forward_next={}
-            for row in forwards:
-                key=(row['shard'],row['control'])
-                need(row['forward']==forward_next.get(key,0),'WP5 C2 profile forward order')
-                forward_next[key]=row['forward']+1
-                need(tuple(x['width'] for x in row['chunks'])==wp5_c2_forward_widths(row['lanes']),
-                     'WP5 C2 partition profile widths')
-                lane_total+=row['lanes'];kernel_total+=len(row['chunks'])
-                for x in row['chunks']:
-                    k=x['width'];first=k not in seen
-                    need(x['first_width'] is first and type(x['synchronized_ns']) is int and x['synchronized_ns']>0,
-                         'WP5 C2 profile timing identity')
-                    v=by_width.setdefault(str(k),dict(cold_ns=0,warm_ns=0,warm_calls=0))
-                    if first:v['cold_ns']=x['synchronized_ns']
-                    else:v['warm_ns']+=x['synchronized_ns'];v['warm_calls']+=1
-                    seen.add(k)
-            need(kernel_total<=plan['max_control_kernel_invocations'],'WP5 C2 kernel dispatch cap')
-            profiles=dict(logical_forwards=len(forwards),evaluated_lanes=lane_total,
-                kernel_invocations=kernel_total,observed_widths=sorted(seen),timings_by_width=by_width,
-                geometry_evaluations=len(geometry),geometry_elapsed_ns=sum(x['elapsed_ns'] for x in geometry),
+            forwards=rows('WP5_C2_FORWARD_PROFILE');resets=rows('WP5_C2_RESET_FORWARD_PROFILE')
+            geometry=rows('WP5_C2_GEOMETRY_PROFILE')
+            by_width={}
+            for row in repro['rows']:
+                k=str(row['width']);first,repeat=row['first_profile'],row['repeat_profile']
+                by_width[k]=dict(lower_ns=first['lower_ns'],compile_ns=first['compile_ns'],
+                    diagnostic_first_execute_ns=first['execute_ns'],diagnostic_repeat_execute_ns=repeat['execute_ns'],
+                    control_execute_ns=0,reset_execute_ns=0,control_calls=0,reset_calls=0)
+            def execution_rows(items,kind):
+                lane_total=kernel_total=gather_ns=transport_ns=merge_ns=execute_ns=0
+                forward_next={}
+                for row in items:
+                    key=(row['shard'],row['control'])
+                    need(row['forward']==forward_next.get(key,0),'WP5 C2 compiled profile forward order')
+                    forward_next[key]=row['forward']+1
+                    need(tuple(x['width'] for x in row['chunks'])==wp5_c2_forward_widths(row['lanes']),
+                         'WP5 C2 compiled partition widths')
+                    for k in ('gather_ns','transport_ns','merge_ns'):
+                        need(type(row[k]) is int and row[k]>=0,'WP5 C2 compiled transport timing')
+                    gather_ns+=row['gather_ns'];transport_ns+=row['transport_ns'];merge_ns+=row['merge_ns']
+                    lane_total+=row['lanes'];kernel_total+=len(row['chunks'])
+                    for x in row['chunks']:
+                        k=str(x['width'])
+                        need(k in by_width and x['cache_hit'] is True and x['lower_ns']==x['compile_ns']==0 and
+                             type(x['execute_ns']) is int and x['execute_ns']>0,
+                             'WP5 C2 actual cached execution identity')
+                        by_width[k][kind+'_execute_ns']+=x['execute_ns']
+                        by_width[k][kind+'_calls']+=1;execute_ns+=x['execute_ns']
+                return dict(logical_forwards=len(items),evaluated_lanes=lane_total,
+                    kernel_invocations=kernel_total,gather_ns=gather_ns,transport_ns=transport_ns,
+                    merge_ns=merge_ns,execute_ns=execute_ns)
+            control_profile=execution_rows(forwards,'control');reset_profile=execution_rows(resets,'reset')
+            need(control_profile['kernel_invocations']<=plan['max_control_kernel_invocations'] and
+                 reset_profile['kernel_invocations']<=plan['max_reset_kernel_invocations'],
+                 'WP5 C2 compiled kernel dispatch cap')
+            profiles=dict(control=control_profile,reset=reset_profile,observed_widths=sorted(map(int,by_width)),
+                timings_by_width=by_width,geometry_evaluations=len(geometry),
+                geometry_elapsed_ns=sum(x['elapsed_ns'] for x in geometry),
                 risk_lane_events=sum(len(x['risk_lanes']) for x in geometry),
-                compiler_only_time_measured=False,exact_cross_width_native_parity_verified=False)
+                explicit_lower_compile_measured=bool(repro['complete']),
+                exact_cross_width_native_parity_verified=bool(repro['exact']),
+                all_inputs_qualified=False,cache_misses_after_repro=0)
+        need(repro['complete'] and repro['exact'] and
+             repro['completed_lane_forwards']==plan['max_repro_lane_forwards'],
+             'WP5 C2 compiled reproducibility STOP')
+        from .native_qualification import exact_json
+        need(exact_json(t._stop_log_bytes(slot/'compiled_repro.review.json'))==repro,
+             'WP5 C2 compiled live/cold review identity')
         need(child['status']=='CHILD_EXIT_ZERO' and child['worker_rc']==0 and child['cleanup_error'] is None,
              'WP5 C2 physical worker STOP')
         from .native_qualification import exact_json
@@ -5943,10 +6040,11 @@ def wp5_c2_physical_supervise(cpu_archive,r3_archive,r15_archive,source,approval
         reset_lanes=counts['lane_forwards']-11*control_batches*plan['shard_lanes']-review['correction_charged']
         reset_batches=accounting['journals']-control_batches
         need(resources is not None and profiles is not None and
-             profiles['evaluated_lanes']==counts['lane_forwards']-reset_lanes and
-             profiles['logical_forwards']==review['retained']['operations']['host_forwards']+
+             profiles['control']['evaluated_lanes']==counts['lane_forwards']-reset_lanes and
+             profiles['control']['logical_forwards']==review['retained']['operations']['host_forwards']+
                  sum(x['operations']['host_forwards'] for x in review['fresh']) and
-             profiles['geometry_evaluations']==profiles['logical_forwards']-control_batches and
+             profiles['reset']['evaluated_lanes']==reset_lanes and profiles['reset']['logical_forwards']==reset_batches and
+             profiles['geometry_evaluations']==profiles['control']['logical_forwards']-control_batches and
              reset_lanes==plan['shard_lanes']+review['natural_fresh_reset_lanes'] and
              plan['shard_lanes']<=reset_lanes<=plan['max_reset_lanes'] and 1<=reset_batches<=plan['max_reset_batches'],
              'WP5 C2 physical fresh reset journal counts')
@@ -5965,6 +6063,10 @@ def wp5_c2_physical_supervise(cpu_archive,r3_archive,r15_archive,source,approval
              counts['lane_forwards']<=plan['max_lane_forwards'] and
              counts['solver_attempts']<=plan['max_solver_attempts'] and
              counts['positive_trials']<=plan['max_positive_trials'] and
+             counts['lane_forwards']+repro['completed_lane_forwards']<=plan['max_total_lane_forwards'] and
+             counts['solver_attempts']+repro['solver_attempts']<=plan['max_total_solver_attempts'] and
+             counts['positive_trials']+repro['positive_trials']<=plan['max_total_positive_trials'] and
+             review['retained']['compiled_repro']['exact'] is True and
              review['correction_charged']==accounting['c2_completed_correction_lane_forwards']<=plan['correction_cap'] and
              all(review[k]==0 for k in ('backward_attempts','optimizer_updates','retained_training_rows','committed_training_transitions'))
              and all(review[k] is False for k in ('training_authorized','production_authorized','retry_allowed')),
@@ -5972,11 +6074,25 @@ def wp5_c2_physical_supervise(cpu_archive,r3_archive,r15_archive,source,approval
         v=os.statvfs(slot)
         need(v.f_bavail*v.f_frsize>=plan['reserve_bytes']+16777216 and time.monotonic()<deadline,
              'WP5 C2 final physical storage/deadline')
+        # Measured fresh-only sensitivity, not a certified 8192x32 bound.
+        # Do not convert retained diagnostic cost or a tiny sample into a seal.
+        fresh=review['fresh'];calls=wp5_contract()['control_batches']
+        fresh_extra=sum(x['correction_lane_forwards'] for x in fresh)
+        screen=dict(fresh_control_batches=len(fresh),fresh_diagnostic_transitions=len(fresh)*plan['shard_lanes'],
+            fresh_correction_lane_forwards=fresh_extra,
+            fresh_mean_extra_lane_forwards_per_control=fresh_extra/len(fresh),
+            fresh_max_extra_lane_forwards_per_control=max(x['correction_lane_forwards'] for x in fresh),
+            fresh_max_control_ns=max(x['control_ns'] for x in fresh),
+            fresh_max_total_tick_ns=max(x['elapsed_ns'] for x in fresh),
+            extrapolated_control_only_ns=max(x['control_ns'] for x in fresh)*calls,
+            extrapolated_tick_ns=max(x['elapsed_ns'] for x in fresh)*calls,
+            correction_quota_approved=False,full_rollout_measured=False)
         passed=True
     except (OSError,ValueError,KeyError,TypeError,RuntimeError) as exc:
         error=type(exc).__name__+': '+str(exc)[:1024]
     final=dict(schema=WP5_C2_PHYSICAL_SCOPE,plan=plan,plan_sha256=digest,child=child,
-        cold_accounting=accounting,review=review,sampled_resources=resources,native_profiles=profiles,
+        cold_accounting=accounting,compiled_repro=repro,review=review,sampled_resources=resources,
+        native_profiles=profiles,fresh_resource_sensitivity=screen,
         error=error,full_control_pass=passed,
         natural_fresh_reset_covered=bool(passed and review['natural_fresh_reset_lanes']>0),
         sampled_gpu_only=True,full_rollout_measured=False,c2_resource_qualified=False,

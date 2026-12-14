@@ -67,6 +67,81 @@ class R4CandidateTest(unittest.TestCase):
         got=jax.tree_util.tree_map(lambda *xs:j.concatenate(xs,axis=0),*parts)
         for k in expected:self.assertEqual(np.asarray(expected[k]).tobytes(),np.asarray(got[k]).tobytes())
 
+        # Persistent AOT executable: exact repeated input, reuse across
+        # calls, no ABI recompile and no padding. Synthetic only.
+        from .lf1_r4_solver_exit_witness import wp5_c2_compiled_compare,read_wp5_c2_compiled_repro
+        from .lf1_p1_chain import write_packet
+        from .fullstate import leaf_packet
+        from .lf1_r4_diagnostic_binding import canon
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from unittest.mock import patch
+        State=namedtuple('CompiledProbeState','qpos ctrl')
+        state=State(j.arange(64*3,dtype=j.float32).reshape(64,3),j.ones((64,3),j.float32))
+        def kernel(m,d):
+            return d.replace(qpos=d.qpos+m*d.ctrl) if hasattr(d,'replace') else d._replace(qpos=d.qpos+m*d.ctrl)
+        provider=c._WP5CompiledForward(jax,2.,kernel)
+        baseline,first=provider(state);again,repeat=provider(state)
+        self.assertFalse(first['cache_hit']);self.assertTrue(repeat['cache_hit'])
+        self.assertEqual((repeat['lower_ns'],repeat['compile_ns']),(0,0))
+        self.assertGreater(first['compile_ns'],0)
+        self.assertEqual(np.asarray(baseline.qpos).tobytes(),np.asarray(again.qpos).tobytes())
+        self.assertEqual(len(provider.cache),1)
+        with self.assertRaisesRegex(ValueError,'ABI drift'):
+            provider(state._replace(qpos=j.ones((64,4),j.float32)))
+        self.assertEqual(len(provider.cache),1)
+        with self.assertRaisesRegex(ValueError,'forward width'):
+            provider(jax.tree_util.tree_map(lambda x:x[:3],state))
+        small,profile=provider(jax.tree_util.tree_map(lambda x:x[:16],state))
+        self.assertFalse(profile['cache_hit'])
+        self.assertEqual(np.asarray(baseline.qpos[:16]).tobytes(),np.asarray(small.qpos).tobytes())
+        reference={'qM':np.zeros((64,2),np.float32)}
+        change={'qM':np.zeros((2,2),np.float32)}
+        self.assertTrue(wp5_c2_compiled_compare(np,reference,change,[2,28])['exact'])
+        change['qM'][1,0]=np.float32(-0.)
+        diff=wp5_c2_compiled_compare(np,reference,change,[2,28])
+        self.assertFalse(diff['exact']);self.assertEqual(diff['mismatched_lanes'],[28])
+        self.assertEqual(diff['fields'][0]['max_abs'],0.)
+
+        # Cold reader independently binds the exact input subset and
+        # output/solver-count receipts. No actual G1 dispatch in fixture.
+        with TemporaryDirectory() as tmp:
+            slot=Path(tmp);out=slot/'compiled_repro';out.mkdir()
+            digest='a'*64;cap=32<<20
+            widths=[64,16,8,4,2,1];order=[23,2,28,18,33,43,0,1,3,4,5,6,7,8,9,10]
+            plan=dict(compiled_repro_widths=widths,compiled_repro_lane_order=order,
+                compiled_repro_packet_cap=cap,prior_stop_slot=str(slot),
+                max_repro_lane_forwards=190,max_repro_solver_attempts=2280,max_repro_positive_trials=13680)
+            prior=leaf_packet(jax,np,dict(state=state,proposal=dict(applied=state.ctrl)),cap)
+            for width in widths:
+                ids=list(range(64)) if width==64 else sorted(order[:width])
+                part=jax.tree_util.tree_map(lambda x:x[j.asarray(ids,j.int32)],state)
+                inp=write_packet(out/('input_%02d.leaf'%width),leaf_packet(jax,np,dict(state=part),cap),cap)
+                for rep in range(2):
+                    stem='w%02d_r%d'%(width,rep)
+                    begin=dict(plan_sha256=digest,width=width,repeat=rep,lane_ids=ids,input=inp)
+                    write_packet(out/(stem+'.begin.json'),canon(begin),4096)
+                    result=dict(data=part,exit=dict(cost=j.zeros((width,),j.float32)),metadata={},
+                        history=dict(attempts=j.ones((width,),j.int32),
+                                     history=dict(count=j.ones((width,2),j.int32))))
+                    receipt=write_packet(out/(stem+'.leaf'),leaf_packet(jax,np,result,cap),cap)
+                    timing=dict(width=width,cache_hit=bool(rep),lower_ns=0 if rep else 1,
+                        compile_ns=0 if rep else 1,execute_ns=1)
+                    write_packet(out/(stem+'.end.json'),canon(dict(begin=begin,output=receipt,profile=timing,
+                        attempts=width,positive_trials=2*width)),4096)
+            with patch('research.locomotion_foundation.lf1_p1_chain.read_wp5_packet',return_value=prior):
+                review=read_wp5_c2_compiled_repro(slot,plan,digest)
+                self.assertTrue(review['exact'])
+                self.assertEqual(review['completed_lane_forwards'],190)
+                end=out/'w01_r1.end.json';saved=end.read_bytes();end.unlink()
+                stopped=read_wp5_c2_compiled_repro(slot,plan,digest)
+                self.assertFalse(stopped['complete']);self.assertFalse(stopped['exact'])
+                self.assertEqual(stopped['pending'],['w01_r1'])
+                self.assertEqual(stopped['completed_lane_forwards'],189)
+                write_packet(end,saved,4096)
+                leaf=out/'w01_r1.leaf';raw=leaf.read_bytes();leaf.write_bytes(raw[:-1]+bytes([raw[-1]^1]))
+                with self.assertRaises(ValueError):read_wp5_c2_compiled_repro(slot,plan,digest)
+
     def test_wp5_live_worker_requires_distinct_claim(self):
         from . import lf1_r4_candidate as c
         from unittest.mock import patch

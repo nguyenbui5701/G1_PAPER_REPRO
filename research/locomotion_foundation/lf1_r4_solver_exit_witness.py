@@ -5780,6 +5780,153 @@ def wp4_artifact_total(out,cap):
     return total
 
 
+def wp5_c2_compiled_compare(np,reference,candidate,ids):
+    """Exact per-lane comparison of decoded full forward packets, no tolerance."""
+    need(set(reference)==set(candidate) and bool(reference),'WP5 C2 compiled leaf inventory')
+    bad=set();fields=[]
+    for name in sorted(reference):
+        a,b=reference[name],candidate[name]
+        need(a.ndim>0 and a.shape[0]==64 and b.shape==(len(ids),)+a.shape[1:] and
+             a.dtype==b.dtype,'WP5 C2 compiled lane schema '+name)
+        x=a[ids]
+        different=[i for i in range(len(ids)) if x[i].tobytes()!=b[i].tobytes()]
+        if different:
+            lanes=[ids[i] for i in different];bad.update(lanes)
+            # Byte mismatch is the disposition even for signed zero.
+            delta=np.abs(x[different].astype(np.float64)-b[different].astype(np.float64))
+            fields.append(dict(path=name,lanes=lanes,dtype=a.dtype.str,
+                max_abs=float(np.max(delta)) if delta.size else 0.))
+    return dict(exact=not fields,mismatched_lanes=sorted(bad),fields=fields,
+                compared_lanes=len(ids),compared_leaves=len(reference))
+
+
+def read_wp5_c2_compiled_repro(slot,plan,digest):
+    """Cold exact reader of the physical-only compilation diagnostic.
+    BEGIN without durable END remains unknown completion. Historical controls
+    are never re-executed or accepted by this reader.
+    """
+    import json
+    from pathlib import Path
+    from .lf1_p1_chain import read_packet,read_wp5_packet
+    from .lf1_p1_transaction import _stop_log_bytes
+    from .fullstate import decode_leaf_packet
+    from .lf1_r4_diagnostic_binding import canon
+    slot=Path(slot);out=slot/'compiled_repro'
+    widths=plan['compiled_repro_widths'];order=plan['compiled_repro_lane_order']
+    cap=plan['compiled_repro_packet_cap']
+    need(widths==[64,16,8,4,2,1] and len(order)==16 and len(set(order))==16 and
+         all(type(x) is int and 0<=x<64 for x in order) and cap==32<<20,
+         'WP5 C2 compiled diagnostic contract')
+    if not out.exists():
+        return dict(complete=False,exact=False,completed_lane_forwards=0,pending=[],
+                    pending_reserved_lane_forwards=0,solver_attempts=0,positive_trials=0,rows=[])
+    need(out.is_dir() and out.resolve()==out,'WP5 C2 compiled diagnostic path')
+    def load(name):
+        raw=_stop_log_bytes(out/name);v=json.loads(raw)
+        need(raw==canon(v),'WP5 C2 compiled canonical receipt')
+        return v
+    rows=[];pending=[];total=attempts=trials=reserved=0
+    base_input=base_result=None;full_header=None;repeat_ok=True;cross_ok=True
+    closed_prefix=False
+    # Inputs are compared against the exact immutable retained prestate
+    # (only ctrl is replaced by the stored proposal target).
+    old=Path(plan['prior_stop_slot'])/'shard_000'/'physical_pre_00.leaf'
+    _,prior=decode_leaf_packet(np,read_wp5_packet(old,
+        dict(bytes=1622181,sha256='967ea5c7605322163f5ceef2ae4b6ce885a117b3188fb9fe2131baf47600281d'),268435456))
+    wanted={k:v for k,v in prior.items() if k.startswith("['state']")}
+    wanted["['state'].ctrl"]=prior["['proposal']['applied']"]
+    expected_names=set()
+    for width in widths:
+        ids=list(range(64)) if width==64 else sorted(order[:width])
+        input_name='input_%02d.leaf'%width
+        first=None;first_header=None;input_receipt=None;completed=0
+        for rep in range(2):
+            stem='w%02d_r%d'%(width,rep)
+            begin=stem+'.begin.json';end=stem+'.end.json';output=stem+'.leaf'
+            if not (out/begin).exists():
+                need(not (out/end).exists() and not (out/output).exists(),'WP5 C2 orphan diagnostic output')
+                closed_prefix=True;continue
+            need(not closed_prefix,'WP5 C2 diagnostic dispatch after incomplete prefix')
+            expected_names.update((begin,input_name))
+            br=load(begin)
+            need(set(br)=={'plan_sha256','width','repeat','lane_ids','input'} and
+                 br['plan_sha256']==digest and br['width']==width and br['repeat']==rep and
+                 br['lane_ids']==ids,'WP5 C2 diagnostic BEGIN identity')
+            if input_receipt is None:
+                input_receipt=br['input']
+                _,actual=decode_leaf_packet(np,read_packet(out/input_name,input_receipt,cap))
+                check=wp5_c2_compiled_compare(np,wanted,actual,ids)
+                need(check['exact'],'WP5 C2 compiled diagnostic input drift')
+                if width==64:base_input=actual
+                else:need(base_input is not None and wp5_c2_compiled_compare(np,base_input,actual,ids)['exact'],
+                          'WP5 C2 compiled cross-width input mismatch')
+            else:need(input_receipt==br['input'],'WP5 C2 repeat input identity')
+            if not (out/end).exists():
+                if (out/output).exists():expected_names.add(output)
+                pending.append(stem);reserved+=width;closed_prefix=True;continue
+            expected_names.update((end,output))
+            er=load(end)
+            need(set(er)=={'begin','output','profile','attempts','positive_trials'} and er['begin']==br,
+                 'WP5 C2 diagnostic END identity')
+            h,a=decode_leaf_packet(np,read_packet(out/output,er['output'],cap))
+            p=er['profile']
+            need(set(p)=={'width','cache_hit','lower_ns','compile_ns','execute_ns'} and
+                 p['width']==width and p['cache_hit'] is (rep==1) and
+                 all(type(p[k]) is int and p[k]>=0 for k in ('lower_ns','compile_ns','execute_ns')) and
+                 p['execute_ns']>0 and (p['lower_ns']==p['compile_ns']==0 if rep else
+                 p['lower_ns']>0 and p['compile_ns']>0),'WP5 C2 compiled diagnostic executable timing')
+            # Actual canonical solver counts are in the output, not only log.
+            na=int(np.sum(a["['history']['attempts']"]))
+            nt=int(np.sum(a["['history']['history']['count']"]))
+            need(er['attempts']==na and er['positive_trials']==nt and
+                 0<=na<=12*width and 0<=nt<=6*na,'WP5 C2 compiled diagnostic solver accounting')
+            total+=width;attempts+=na;trials+=nt;completed+=1
+            if rep==0:first=a;first_header=h
+            else:
+                need(first is not None and first_header['structure_sha256']==h['structure_sha256'],
+                     'WP5 C2 compiled repeat order')
+                # For same-width reference, compare directly with every lane.
+                diffs=[]
+                need(set(first)==set(a),'WP5 C2 repeat leaf inventory')
+                for k in sorted(first):
+                    x,y=first[k],a[k]
+                    need(x.shape==y.shape and x.dtype==y.dtype and x.shape[0]==width,
+                         'WP5 C2 repeat leaf schema')
+                    bad=[ids[i] for i in range(width) if x[i].tobytes()!=y[i].tobytes()]
+                    if bad:
+                        delta=np.abs(x.astype(np.float64)-y.astype(np.float64))
+                        diffs.append(dict(path=k,lanes=bad,max_abs=float(np.max(delta)) if delta.size else 0.))
+                repeat_ok=repeat_ok and not diffs
+                if width==64:base_result=first;full_header=first_header
+                cross=None
+                # Do not assert cross-width parity before both executions
+                # of this width and the full-width reference are identical.
+                if repeat_ok and width!=64:
+                    need(base_result is not None and full_header['structure_sha256']==h['structure_sha256'],
+                         'WP5 C2 compiled cross-width reference identity')
+                    cross=wp5_c2_compiled_compare(np,base_result,first,ids)
+                    cross_ok=cross_ok and cross['exact']
+                rows.append(dict(width=width,lane_ids=ids,repeat_exact=not diffs,
+                    repeat_fields=diffs,cross_width=cross,first_profile=None,repeat_profile=p))
+            del a
+        if completed==2:rows[-1]['first_profile']=load('w%02d_r0.end.json'%width)['profile']
+        del first
+    names={p.name for p in out.iterdir()}
+    # A power loss between input and BEGIN can leave an orphan input; it
+    # is preserved as incomplete, never mistaken for a successful probe.
+    orphan=sorted(names-expected_names)
+    complete=(len(rows)==len(widths) and not pending and not orphan)
+    need(total+reserved<=plan['max_repro_lane_forwards'] and
+         attempts+12*reserved<=plan['max_repro_solver_attempts'] and
+         trials+72*reserved<=plan['max_repro_positive_trials'],'WP5 C2 compiled diagnostic budget')
+    return dict(complete=complete,exact=complete and repeat_ok and cross_ok,
+        same_executable_exact=complete and repeat_ok,
+        cross_width_exact=complete and repeat_ok and cross_ok,
+        completed_lane_forwards=total,solver_attempts=attempts,positive_trials=trials,
+        pending=pending,pending_reserved_lane_forwards=reserved,orphan=orphan,rows=rows,diagnostic_integrations=0,
+        retained_training_rows=0)
+
+
 def read_wp5_stop(slot,plan_sha256,*,c2_held=False):
     """Cold post-exit accounting even if the worker never wrote a STOP file.
 
