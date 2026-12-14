@@ -2528,3 +2528,7 @@ Existing C2 geometry producer now has bounded exact same-substep pose reuse; 795
 
 ### LF1 v2.4.6 — Integrated retained gate proof consolidation (2026-12-14 ICT)
 Source/CPU held. Existing same-substep geometry reuse combined with exact independent lane proof reuse (320/107 actual retained input identities), local transcribed arithmetic verified; cold independent replay and measured post acceptance unchanged. Geometry lane31 remains STOP; no full native integration, pinned test, resource PASS or new authority. Old scope10 consumed, old scope11 HELD. Continue one consolidated package on pinned lab before distinct physical and scratch release. See TASK_LEDGER. ZERO native/FIT/SGD, LF1 NO_GO.
+
+
+### LF1 v2.4.6 — Device acceptance reduction held integration (2026-12-14 ICT)
+Existing canonical compiled provider combines exact solver/physical/post boolean reductions only. Local unpinned CPU fixtures19/19 and retained physical predicate groups5/5; not pinned actual qualification. One affected CPU-only source/retained reader check next. No new runtime authority, no changed physics or tolerances; full native integration and lane31/resource closure HELD. See TASK_LEDGER. ZERO native/FIT/SGD, LF1 NO_GO.
