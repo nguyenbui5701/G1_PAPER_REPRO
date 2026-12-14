@@ -544,8 +544,31 @@ class _WP5CompiledForward:
             jax,jp,old,ids,width=WP5_SHARD,replacement=new))
         self.pack=jax.jit(lambda d,ex,meta,h:(d,dict(exit=pack_exit(jp,ex),metadata=meta,history=h)))
         self.counts=jax.jit(lambda h:(jp.sum(h['attempts']),jp.sum(h['history']['count'])))
-        self.finite=jax.jit(lambda data:jp.all(jp.stack(
-            [jp.all(jp.isfinite(x)) for x in jax.tree_util.tree_leaves(data)])))
+        def finite(data):
+            return jp.all(jp.stack([jp.all(jp.isfinite(x)) for x in jax.tree_util.tree_leaves(data)]))
+        self.finite=jax.jit(finite)
+        # Only combine exact boolean reductions over already evaluated leaves.
+        # Never fuse force, contact, quaternion normalization or Euler arithmetic
+        # into this kernel: their numerical contracts remain independent.
+        def solve_checks(data,solved,ex,h,tolerance,meaninertia):
+            need(data.qvel.shape==solved.qvel.shape and data.qvel.dtype==solved.qvel.dtype==jp.float32,
+                 'WP5 compiled M1 velocity identity schema')
+            qvel_exact=jp.array_equal(jax.lax.bitcast_convert_type(data.qvel,jp.uint32),
+                                     jax.lax.bitcast_convert_type(solved.qvel,jp.uint32))
+            return (qvel_exact & jp.all(ex['tolerance']==tolerance) &
+                jp.all(ex['meaninertia']==meaninertia) & jp.all(h['termination']==1) &
+                jp.all((h['status']==0)|(h['status']==1)) & jp.all(ex['gradient_stop']) &
+                jp.all(jp.isfinite(ex['scaled_gradient'])) &
+                jp.all(ex['scaled_gradient']<ex['tolerance']) & finite(solved) &
+                jp.array_equal(solved.qacc,solved.qacc_warmstart) &
+                jp.array_equal(solved.ctrl,data.ctrl))
+        self.solve_checks=jax.jit(solve_checks)
+        self.physical_checks=jax.jit(lambda excess,contact,flags:
+            jp.all(jp.stack([jp.all(jp.isfinite(x))&jp.all(x==0) for x in excess]+
+                            [jp.all(x==0) for x in contact]+[jp.all(x) for x in flags])))
+        self.post_checks=jax.jit(lambda post,solved:
+            finite(post)&jp.all(jp.stack([jp.array_equal(getattr(post,k),getattr(solved,k))
+                for k in ('qacc','qacc_warmstart','efc_force','qfrc_constraint','ctrl')])))
 
     def __call__(self,data):
         import time
@@ -1401,27 +1424,33 @@ def wp2_control_capture(jax,jp,forward,euler,full_m,sample,contact_sample,model,
         # Strict range screen, including pre-clamp demand, not an assertion
         # of applied overtorque. Any lane failure holds the whole batch.
         expected_shape=shape
-        valid=jp.asarray(True)
+        valid=jp.asarray(True) if compiled_forward is None else None
+        flags=[]
         for k in SUBSTEP_EXCESS_FIELDS:
             x=physical[k]
             need(x.shape==expected_shape and x.dtype in (jp.float32,jp.float64),
                  'WP2 physical excess schema '+k)
-            valid=valid&jp.all(jp.isfinite(x))&jp.all(x==0)
+            if compiled_forward is None:valid=valid&jp.all(jp.isfinite(x))&jp.all(x==0)
         for k in ('non_foot_floor_contacts','foot_foot_contact'):
             x=physical[k]
             need(x.shape==shape[:-1],'WP2 physical contact schema '+k)
-            valid=valid&jp.all(x==0)
+            if compiled_forward is None:valid=valid&jp.all(x==0)
         if getattr(model,'nq',None)==36:
             witness=contact_sample(data)
             x=witness['valid']
             need(x.shape==shape[:-1] and x.dtype==jp.bool_,'WP2 contact validity schema')
-            valid=valid&jp.all(x)
+            if compiled_forward is None:valid=valid&jp.all(x)
+            else:flags.append(x)
             physical={**physical,'contact_witness_valid':x}
             if reset_only:
                 reset_valid=witness['reset_valid']
                 need(reset_valid.shape==shape[:-1] and reset_valid.dtype==jp.bool_,'WP5 reset contact schema')
-                valid=valid&jp.all(reset_valid)
+                if compiled_forward is None:valid=valid&jp.all(reset_valid)
+                else:flags.append(reset_valid)
                 physical['reset_contact_valid']=reset_valid
+        if compiled_forward is not None:
+            valid=compiled_forward.physical_checks(tuple(physical[k] for k in SUBSTEP_EXCESS_FIELDS),
+                tuple(physical[k] for k in ('non_foot_floor_contacts','foot_foot_contact')),tuple(flags))
         return physical,valid,(raw,witness)
     def joint_screen(data):
         q=data.qpos[...,7:]
@@ -1533,10 +1562,13 @@ def wp2_control_capture(jax,jp,forward,euler,full_m,sample,contact_sample,model,
             fixed_schema=not any(differences.values()),abstract_capture_schema=receipt_schema,
             actual_forward_calls=0,actual_integrations=0,
             scientific_acceptance=False,runtime_authorized=False)
-    def valid_tree(data):
+    def tree_schema_valid(data):
         xs,st=jax.tree_util.tree_flatten(data)
-        if st!=structure or schema(xs)!=template:return False
+        return st==structure and schema(xs)==template
+    def valid_tree(data):
+        if not tree_schema_valid(data):return False
         if compiled_forward is not None:return bool(jax.device_get(compiled_forward.finite(data)))
+        xs=jax.tree_util.tree_leaves(data)
         return all(bool(jax.device_get(jp.all(jp.isfinite(x)))) for x in xs)
     need(valid_tree(initial) and bool(jp.all(jp.isfinite(target))),'WP2 initial carry values')
     prefix=[];forwards=integrations=0
@@ -1683,12 +1715,12 @@ def wp2_control_capture(jax,jp,forward,euler,full_m,sample,contact_sample,model,
             x,y=(np.asarray(jax.device_get(getattr(z,k))) for z in (data,solved))
             return x.dtype==y.dtype and x.shape==y.shape and x.tobytes()==y.tobytes()
         exact_model_scale=True
-        if getattr(model,'nq',None)==36:
+        if compiled_forward is None and getattr(model,'nq',None)==36:
             exact_model_scale=bool(jp.all(ex['tolerance']==model.opt.tolerance)) and bool(jp.all(ex['meaninertia']==model.stat.meaninertia))
-        position_identity=same_state('qpos')
+        raw,ev=map(np.asarray,jax.device_get((data.qpos,solved.qpos)))
+        position_identity=raw.dtype==ev.dtype and raw.shape==ev.shape and raw.tobytes()==ev.tobytes()
         if full_control or reset_only:
             from .lf1_r4_solver_exit_witness import read_wp3_normalized_carry
-            raw,ev=(np.asarray(jax.device_get(x.qpos)) for x in (data,solved))
             if research_batch:
                 position_identity=raw.shape==ev.shape and all(a.shape==z.shape==(36,) and a.dtype==z.dtype==np.float32 and
                     all(np.isfinite(x).all() and abs(float(np.linalg.norm(x[3:7].astype(np.float64)))-1.)<=1e-5
@@ -1698,11 +1730,17 @@ def wp2_control_capture(jax,jp,forward,euler,full_m,sample,contact_sample,model,
                 norm_ok=all(x.shape==(36,) and x.dtype==np.float32 and np.isfinite(x).all()
                     and abs(float(np.linalg.norm(x[3:7].astype(np.float64)))-1.)<=1e-5 for x in (raw,ev))
                 position_identity=norm_ok and (position_identity or read_wp3_normalized_carry(raw,ev))
-        ok=(exact_model_scale and position_identity and same_state('qvel') and bool(jp.all(h['termination']==1)) and bool(jp.all((h['status']==0)|(h['status']==1)))
-            and bool(jp.all(ex['gradient_stop'])) and bool(jp.all(jp.isfinite(ex['scaled_gradient'])))
-            and bool(jp.all(ex['scaled_gradient']<ex['tolerance'])) and valid_tree(solved)
-            and bool(jp.array_equal(solved.qacc,solved.qacc_warmstart))
-            and bool(jp.array_equal(solved.ctrl,data.ctrl)))
+        if compiled_forward is not None:
+            need(getattr(model,'nq',None)==36,'WP5 compiled physical model scope')
+            ok=(position_identity and tree_schema_valid(solved) and
+                bool(jax.device_get(compiled_forward.solve_checks(data,solved,ex,h,
+                    model.opt.tolerance,model.stat.meaninertia))))
+        else:
+            ok=(exact_model_scale and position_identity and same_state('qvel') and bool(jp.all(h['termination']==1)) and bool(jp.all((h['status']==0)|(h['status']==1)))
+                and bool(jp.all(ex['gradient_stop'])) and bool(jp.all(jp.isfinite(ex['scaled_gradient'])))
+                and bool(jp.all(ex['scaled_gradient']<ex['tolerance'])) and valid_tree(solved)
+                and bool(jp.array_equal(solved.qacc,solved.qacc_warmstart))
+                and bool(jp.array_equal(solved.ctrl,data.ctrl)))
         if compiled_forward is not None:
             tag='WP5_C2_RESET_FORWARD_PROFILE' if reset_only else 'WP5_C2_FORWARD_PROFILE'
             end=time.monotonic_ns()
@@ -1848,9 +1886,12 @@ def wp2_control_capture(jax,jp,forward,euler,full_m,sample,contact_sample,model,
                 (('wide_gap',wide_qpos),('carry_gap',post.qpos))}
             if not all(np.all(g>=clearance) for g in geometry_post.values()):
                 return carry_result(initial),receipt(8,failure(packet,wide_post,viability=geometry_post))
-        if not valid_tree(post) or not all(bool(jp.array_equal(getattr(post,k),getattr(solved,k)))
-                for k in coupled+('ctrl',)):
-            return carry_result(initial),receipt(2,failure(packet,post))
+        if compiled_forward is not None:
+            post_ok=tree_schema_valid(post) and bool(jax.device_get(compiled_forward.post_checks(post,solved)))
+        else:
+            post_ok=valid_tree(post) and all(bool(jp.array_equal(getattr(post,k),getattr(solved,k)))
+                for k in coupled+('ctrl',))
+        if not post_ok:return carry_result(initial),receipt(2,failure(packet,post))
         if viability:
             measured={k:np.asarray(jax.device_get(x)) for k,x in
                 (('wide_q',wide_qpos[...,7:]),('wide_v',wide_qvel[...,6:]),

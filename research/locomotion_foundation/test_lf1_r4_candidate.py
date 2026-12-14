@@ -381,7 +381,37 @@ class R4CandidateTest(unittest.TestCase):
             self.assertEqual(np.asarray(merged.ctrl).tobytes(),np.asarray(state.ctrl).tobytes())
             self.assertTrue(bool(provider.finite(merged)))
         self.assertFalse(bool(provider.finite(state._replace(qpos=state.qpos.at[0,0].set(j.nan)))))
-        self.assertEqual(set(provider.cache),{64,16})  # transport never dispatches forward
+        # Native acceptance reductions preserve the old per-field predicates,
+        # including bitwise signed-zero velocity identity and strict threshold.
+        Guard=namedtuple('CompiledGuardState','qpos qvel qacc qacc_warmstart efc_force qfrc_constraint ctrl')
+        z=j.zeros((64,3),j.float32);g=Guard(z,z,z,z,z,z,z)
+        tol=j.float32(1e-6);mean=j.float32(2.)
+        ex=dict(tolerance=j.full((64,),tol),meaninertia=j.full((64,),mean),
+                gradient_stop=j.ones((64,),j.bool_),scaled_gradient=j.zeros((64,),j.float32))
+        h=dict(termination=j.ones((64,),j.int32),status=j.zeros((64,),j.int32))
+        check=lambda d=g,x=ex,w=h:bool(provider.solve_checks(g,d,x,w,tol,mean))
+        self.assertTrue(check())
+        self.assertFalse(check(g._replace(qvel=z.at[0,0].set(-0.))))
+        self.assertFalse(check(g._replace(qacc_warmstart=z.at[0,0].set(1.))))
+        self.assertFalse(check(g._replace(ctrl=z.at[0,0].set(1.))))
+        self.assertFalse(check(g._replace(qpos=z.at[0,0].set(j.nan))))
+        self.assertFalse(check(x=dict(ex,scaled_gradient=ex['scaled_gradient'].at[0].set(tol))))
+        self.assertFalse(check(x=dict(ex,tolerance=ex['tolerance'].at[0].set(j.float32(2e-6)))))
+        self.assertFalse(check(x=dict(ex,meaninertia=ex['meaninertia'].at[0].set(3.))))
+        self.assertFalse(check(x=dict(ex,gradient_stop=ex['gradient_stop'].at[0].set(False))))
+        self.assertFalse(check(w=dict(h,termination=h['termination'].at[0].set(0))))
+        self.assertFalse(check(w=dict(h,status=h['status'].at[0].set(2))))
+        contact=(j.zeros((64,),j.int32),j.zeros((64,),j.bool_))
+        flags=(j.ones((64,),j.bool_),)
+        self.assertTrue(bool(provider.physical_checks((z,)*6,contact,flags)))
+        self.assertFalse(bool(provider.physical_checks((z.at[0,0].set(j.nan),)+(z,)*5,contact,flags)))
+        self.assertFalse(bool(provider.physical_checks((z.at[0,0].set(1.),)+(z,)*5,contact,flags)))
+        self.assertFalse(bool(provider.physical_checks((z,)*6,(contact[0].at[0].set(1),contact[1]),flags)))
+        self.assertFalse(bool(provider.physical_checks((z,)*6,contact,(flags[0].at[0].set(False),))))
+        self.assertTrue(bool(provider.post_checks(g,g)))
+        self.assertFalse(bool(provider.post_checks(g._replace(qfrc_constraint=z.at[0,0].set(1.)),g)))
+        self.assertFalse(bool(provider.post_checks(g._replace(qpos=z.at[0,0].set(j.nan)),g)))
+        self.assertEqual(set(provider.cache),{64,16})  # transport/gates never dispatch forward
         reference={'qM':np.zeros((64,2),np.float32)}
         change={'qM':np.zeros((2,2),np.float32)}
         self.assertTrue(wp5_c2_compiled_compare(np,reference,change,[2,28])['exact'])
