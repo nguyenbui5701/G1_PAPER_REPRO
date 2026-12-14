@@ -1865,6 +1865,30 @@ class R4CandidateTest(unittest.TestCase):
                 self.assertEqual(decoded['prefix'][0]['physics']['contact'],{})
                 self.assertEqual(decoded['prefix'][0]['solver']['metadata'],{})
                 br=read_c2_held_capture(m,requests,batch,decoded,operations=ops)
+                # Exercise the actual durable capture path, not just the delta helper.
+                from .lf1_p1_transaction import WP5EvidenceCapture,wp5_c2_compact_observation
+                from .lf1_p1_chain import read_wp5_packet
+                from .lf1_r4_solver_exit_witness import wp5_c2_accepted_observation,wp5_c2_expand_observation
+                compact_dir=path/'compact';compact_dir.mkdir()
+                sink=WP5EvidenceCapture(compact_dir,jax,np,attempt_bytes=268435456,
+                    reserve_bytes=1,packet_cap=268435456,compact=True)
+                sink('physical_packet',0,bpacket)
+                name='physical_packet_00.leaf'
+                compact_raw=read_wp5_packet(compact_dir/name,sink.receipts[name],268435456)
+                compact_decoded=decode_wp2_packet(compact_raw,batch=True,wp5_batch=True,c2_held=True)
+                self.assertEqual(leaf_packet(jax,np,compact_decoded,268435456),
+                                 leaf_packet(jax,np,decoded,268435456))
+                np.testing.assert_array_equal(read_c2_held_capture(m,requests,batch,compact_decoded,
+                    operations=ops)['applied_targets'],br['applied_targets'])
+                anchor=wp5_c2_accepted_observation(decoded['prefix'][0])
+                rejected=decoded['c2_attempts'][0]['attempts'][0]['observation']
+                wire=wp5_c2_compact_observation(np,rejected,anchor)
+                self.assertTrue(len(wire['lane_ids'])>0)
+                wrong_wire=copy.deepcopy(wire);wrong_wire['dense_sha256'][0]^=np.uint8(1)
+                with self.assertRaisesRegex(ValueError,'compact dense identity'):
+                    wp5_c2_expand_observation(wrong_wire,anchor)
+                with self.assertRaisesRegex(ValueError,'reconstruction allocation cap'):
+                    wp5_c2_expand_observation(wire,anchor,remaining=[0])
                 self.assertTrue(br['held_operation_counts_verified'])
                 self.assertEqual(br['correction_lane_forwards'],br['correction_forwards'])
                 self.assertEqual(ops['lane_forwards'],22+br['correction_forwards'])

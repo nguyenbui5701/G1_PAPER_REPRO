@@ -2994,6 +2994,29 @@ def wp4_static_plan(root,r3_archive,wp3_pass_archive,*,r15_archive=None,run_stat
                                 report['wp5_replay'].append(read_wp4_dynamic_packet(retained_root/'physical',i,
                                     packet,ops,inputs,c['limits'],evidence['setup'],adaptive=True,wp5_probe=True,
                                     probe_dir=abstract_out))
+                        if r5_fresh:
+                            # Same reader group, no second pool or actual forward.
+                            # Compare every rejected solve report on the persisted
+                            # canonical observation, including its solver witness.
+                            from .lf1_r4_solver_exit_witness import wp4_dictionary,wp5_c2_rejected_solvers
+                            from .fullstate import decode_leaf_packet
+                            import time
+                            actual=report['wp5']['c2_selective_lowering']['retained_actual_probe']
+                            saved=read_packet(out/'c2_retained_forward.leaf',actual['packet'],contract['packet_cap'])
+                            _,flat=decode_leaf_packet(np,saved)
+                            ob=wp4_dictionary(flat,"['baseline']")
+                            ids=actual['selected_lane_ids']
+                            began=time.monotonic_ns()
+                            serial_rows=wp5_c2_rejected_solvers(ob,ids,WP5_R5_SEARCH_RULE,pooled=False)
+                            serial_ns=time.monotonic_ns()-began
+                            began=time.monotonic_ns()
+                            pooled_rows=wp5_c2_rejected_solvers(ob,ids,WP5_R5_SEARCH_RULE)
+                            pooled_ns=time.monotonic_ns()-began
+                            serial_sha=b.sha(b.canon(serial_rows));pooled_sha=b.sha(b.canon(pooled_rows))
+                            need(serial_sha==pooled_sha and len(serial_rows)==len(ids),'WP5 C2 pooled retained solver parity')
+                            report['wp5_c2_rejected_reader']=dict(lane_ids=ids,serial_ns=serial_ns,pooled_ns=pooled_ns,
+                                serial_sha256=serial_sha,pooled_sha256=pooled_sha,parallel_used=len(ids)>=4,
+                                resource_qualified=False,runtime_authorized=False)
                 print('WP4_ABSTRACT_BOUNDARY '+b.canon(report).decode(),flush=True)
                 # Abstract transport schema only; actual rounding, physical
                 # reward/observation provenance and gradient remain held.
@@ -3564,6 +3587,21 @@ def bind_wp2_model(api, root, inputs, r3_raw, *, research_cap=3,adaptive=False,s
             packet=dict(lane_ids=np.asarray(ids,np.int32),failed_ids=np.asarray(failed,np.int32),
                 baseline=observation(baseline),merged=observation(merged),comparison=observation(comparison),
                 input_warmstart=np.asarray(pre.qacc_warmstart),initial_target=initial_target,corrected_target=targets)
+            # Exercise the exact storage delta on the actual canonical
+            # rejected/accepted observation pair, not synthetic zeros.
+            from .lf1_p1_transaction import wp5_c2_compact_observation
+            def wire_observation(ob):
+                return dict({k:ob[k] for k in ('solver','mass','trace','physical','contact')},
+                    qpos=ob['data']['.qpos'],qvel=ob['data']['.qvel'],raw_mass=ob['data']['.qM'])
+            dense=wire_observation(packet['baseline'])
+            anchor=wire_observation(packet['merged'])
+            start=time.monotonic_ns()
+            packet['compact_baseline']=wp5_c2_compact_observation(np,dense,anchor)
+            compact_encode_ns=time.monotonic_ns()-start
+            def payload_size(tree):
+                return sum(payload_size(v) for v in tree.values()) if type(tree) is dict else np.asarray(tree).nbytes
+            compact_payload_bytes=payload_size(packet['compact_baseline'])
+            dense_payload_bytes=payload_size(dense)
             start=time.monotonic_ns()
             raw_probe=leaf_packet(jax,np,packet,268435456)
             receipt=write_packet(Path(c2_probe_out)/'c2_retained_forward.leaf',raw_probe,268435456)
@@ -3607,6 +3645,7 @@ def bind_wp2_model(api, root, inputs, r3_raw, *, research_cap=3,adaptive=False,s
                 input_receipt=pin,packet=receipt,selected_lane_ids=ids,failed_lane_ids=failed,
                 exact_selected_parity=bool(parity),exact_inactive_preserved=bool(preserved),
                 rows=rows,timings=[t0,t1,t2],reader_timings=reader_timings,durable_io_ns=io_ns,independent_reader_ns=reader_ns,
+                compact_encode_ns=compact_encode_ns,compact_payload_bytes=compact_payload_bytes,dense_payload_bytes=dense_payload_bytes,
                 correction_exercised=bool(failed and len(ids)<WP5_SHARD and targets.tobytes()!=initial_target.tobytes()),
                 actual_solver_attempts=sum(r['attempts'] for r in rows),actual_positive_trials=sum(r['positive_trials'] for r in rows),
                 actual_host_forwards=3,actual_lane_forwards=2*WP5_SHARD+len(ids),

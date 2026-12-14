@@ -419,6 +419,50 @@ def read_one_step_viability(model,requested,applied,q,v,acceleration,packet,*,re
     return result
 
 
+def wp5_c2_accepted_observation(row):
+    p=row['physics'];t=p['trace']
+    keys=('qacc','qacc_smooth','qfrc_smooth','qfrc_constraint','efc_force','efc_J','efc_aref',
+          'ctrl','qfrc_actuator','actuator_force','efc_type','time')
+    return dict(solver=row['solver'],mass=p['mass'],raw_mass=p['raw_mass'],trace={k:t[k] for k in keys},
+                qpos=t['pre_qpos'],qvel=t['pre_qvel'],physical=p['physical'],contact=p.get('contact',{}))
+
+def wp5_c2_expand_observation(wire,anchor,*,remaining=None):
+    """Independent bounded reconstruction; never infer omitted changed bytes."""
+    import json
+    need(type(wire) is dict and set(wire)=={'wire','lane_ids','dense_sha256','delta'},'WP5 C2 compact inventory')
+    version,ids,want=map(np.asarray,(wire['wire'],wire['lane_ids'],wire['dense_sha256']))
+    width=np.asarray(anchor['qpos']).shape[0]
+    need(1<=width<=WP5_SHARD and version.shape==() and version.dtype==np.int32 and int(version)==1 and
+         ids.ndim==1 and ids.dtype==np.int32 and ids.tolist()==sorted(set(ids.tolist())) and
+         np.all((ids>=0)&(ids<width)) and want.shape==(32,) and want.dtype==np.uint8,
+         'WP5 C2 compact header')
+    changed=np.zeros(width,np.bool_);digest=hashlib.sha256()
+    def restore(base,delta,path):
+        if type(base) is dict:
+            need(type(delta) is dict and set(delta)<=set(base),'WP5 C2 compact delta inventory')
+            return {k:restore(base[k],delta.get(k,{} if type(base[k]) is dict else None),path+'['+repr(k)+']') for k in sorted(base)}
+        a=np.asarray(base)
+        need(a.ndim>0 and a.shape[0]==width and a.dtype.kind in 'biuf' and np.isfinite(a).all(),'WP5 C2 compact anchor')
+        if delta is not None:
+            need(isinstance(delta,np.ndarray) and delta.dtype==a.dtype and delta.shape==(len(ids),)+a.shape[1:] and
+                 np.isfinite(delta).all(),'WP5 C2 compact delta leaf')
+            row_bytes=a.nbytes//width
+            different=np.any(np.frombuffer(delta.tobytes(),np.uint8).reshape(len(ids),row_bytes)!=
+                np.frombuffer(a[ids].tobytes(),np.uint8).reshape(len(ids),row_bytes),axis=1)
+            need(different.any(),'WP5 C2 redundant compact delta')
+            changed[ids]|=different
+            if remaining is not None:
+                need(a.nbytes<=remaining[0],'WP5 C2 compact reconstruction allocation cap')
+                remaining[0]-=a.nbytes
+            a=a.copy();a[ids]=delta
+        digest.update(json.dumps([path,a.dtype.str,list(a.shape)],separators=(',',':')).encode())
+        digest.update(hashlib.sha256(a.tobytes()).digest())
+        return a
+    result=restore(anchor,wire['delta'],'')
+    need(np.array_equal(np.flatnonzero(changed),ids) and digest.digest()==want.tobytes(),'WP5 C2 compact dense identity')
+    return result
+
+
 def read_c2_held_capture(model,requested,initial,record,*,operations=None,physical_context=None):
     """Replay a complete CPU-held C2 coordinator fixture.
 
@@ -447,12 +491,6 @@ def read_c2_held_capture(model,requested,initial,record,*,operations=None,physic
         return dict(g,projection=projection(g['projection']),research_carry='M1',
                     applied_in_conditional_interval=bool(flag),actual_dynamics_verified=False,
                     reachability_certified=False,runtime_authorized=False)
-    def accepted_observation(row):
-        p=row['physics'];t=p['trace']
-        keys=('qacc','qacc_smooth','qfrc_smooth','qfrc_constraint','efc_force','efc_J','efc_aref',
-              'ctrl','qfrc_actuator','actuator_force','efc_type','time')
-        return dict(solver=row['solver'],mass=p['mass'],raw_mass=p['raw_mass'],trace={k:t[k] for k in keys},
-                    qpos=t['pre_qpos'],qvel=t['pre_qvel'],physical=p['physical'],contact=p.get('contact',{}))
     def normalized(raw,ev):
         if same(raw,ev):return True
         if raw.ndim==2:return raw.shape==ev.shape and all(read_wp3_normalized_carry(a,b) or same(a,b) for a,b in zip(raw,ev))
@@ -498,7 +536,7 @@ def read_c2_held_capture(model,requested,initial,record,*,operations=None,physic
             need(same(attempt['input_warmstart'],warm),'WP5 C2 same-prestate warmstart identity')
             need(source.shape==() and source.dtype==np.int32 and int(source)==int(i==len(attempts)-1)
                  and bool(attempt['observation'])==(int(source)==0),'WP5 C2 held accepted observation source')
-            obs=accepted_observation(row) if int(source)==1 else attempt['observation']
+            obs=wp5_c2_accepted_observation(row) if int(source)==1 else attempt['observation']
             inactive=[k for k in all_ids if k not in ids]
             if inactive:
                 need(previous is not None and equal_tree(select_lanes(obs,inactive),select_lanes(previous,inactive)),
@@ -530,15 +568,7 @@ def read_c2_held_capture(model,requested,initial,record,*,operations=None,physic
                 need(np.asarray(obs['solver']['exit']['tolerance']).dtype==np.float32 and
                      np.asarray(obs['solver']['exit']['tolerance']).shape==(len(req),) and
                      np.all(obs['solver']['exit']['tolerance']==frozen),'WP5 C2 frozen rejected tolerance')
-                def lane(x,k):
-                    if type(x) is dict:return {f:lane(v,k) for f,v in x.items()}
-                    need(isinstance(x,np.ndarray) and x.shape[:1]==(len(req),),'WP5 C2 rejected lane axis')
-                    return np.asarray(x[k])
-                for k in failed_ids:
-                    o=lane(obs,k)
-                    r=read_wp2_solve(o['solver'],o['mass'],o['trace'],research_cap=12,
-                        research_wide=True,vectorized=True,search_rule=physical_context['search_rule'])
-                    rejected_solves.append(r)
+                rejected_solves.extend(wp5_c2_rejected_solvers(obs,failed_ids,physical_context['search_rule']))
                 # Reuse the existing independent multi-lane physical oracle.
                 # It retains individual force/contact reports, not a mean gate.
                 rejected=select_lanes(obs,failed_ids)
@@ -1976,11 +2006,21 @@ def decode_wp2_packet(raw,*,batch=False,wp5_batch=False,c2_held=False):
         for row in root['prefix']:
             if 'physics' in row:row['physics'].setdefault('contact',{})
             row['solver'].setdefault('metadata',{})
-        for g in root['c2_attempts']:
+        # Allocate at most one additional logical packet of changed dense
+        # leaves; unchanged leaves alias the already authenticated prefix.
+        remaining=[268435456]
+        for j,g in enumerate(root['c2_attempts']):
             for a in g['attempts']:
-                if a['observation']:
-                    a['observation'].setdefault('contact',{})
-                    a['observation']['solver'].setdefault('metadata',{})
+                obs=a['observation']
+                if 'wire' in obs:
+                    need(batch and int(a['source'])==0 and j<len(root['prefix']),
+                         'WP5 C2 compact anchor scope')
+                    obs.setdefault('delta',{})
+                    a['observation']=wp5_c2_expand_observation(obs,
+                        wp5_c2_accepted_observation(root['prefix'][j]),remaining=remaining)
+                elif obs:
+                    obs.setdefault('contact',{})
+                    obs['solver'].setdefault('metadata',{})
         if root['endpoint']:
             root['endpoint'].setdefault('contact',{})
             root['endpoint']['solver'].setdefault('metadata',{})
@@ -2008,6 +2048,62 @@ def _wp5_frame_schema(p,contact,q,v,trace,*,end):
     return tuple(map(schema,(p,contact,q,v,trace)))
 
 
+def _wp5_shared_select(x,i,buffer):
+    if type(x) is dict:return {k:_wp5_shared_select(v,i,buffer) for k,v in x.items()}
+    if type(x) is tuple:return tuple(_wp5_shared_select(v,i,buffer) for v in x)
+    if type(x) is list:
+        offset,shape,dtype=x
+        x=np.ndarray(shape,dtype,buffer=buffer,offset=offset)
+    return np.asarray(x[i])
+
+
+def _wp5_shared_prepare(x,width,buffer,offset):
+    if type(x) is dict:return {k:_wp5_shared_prepare(v,width,buffer,offset) for k,v in x.items()}
+    if type(x) is tuple:return tuple(_wp5_shared_prepare(v,width,buffer,offset) for v in x)
+    need(isinstance(x,np.ndarray) and x.ndim>0 and x.shape[0]==width,'WP5 complete batch lane axis')
+    if buffer is None:return x
+    end=offset[0]+x.nbytes
+    need(end<=len(buffer) and x.flags.c_contiguous,'WP5 shared batch bound')
+    if x.nbytes:buffer[offset[0]:end]=memoryview(x).cast('B')
+    desc=[offset[0],x.shape,x.dtype.str]
+    offset[0]=end
+    return desc
+
+
+def _wp5_read_rejected_solvers(indices,record,search_rule):
+    buffer=_wp5_workers.get()
+    reports=[]
+    for k in indices:
+        o=_wp5_shared_select(record,k,buffer)
+        reports.append(read_wp2_solve(o['solver'],o['mass'],o['trace'],research_cap=12,
+            research_wide=True,vectorized=True,search_rule=search_rule))
+    return reports
+
+
+def wp5_c2_rejected_solvers(obs,ids,search_rule,*,pooled=True):
+    """Replay all rejected solves in order, sharing the existing bounded pool."""
+    need(type(pooled) is bool and search_rule==WP5_R5_SEARCH_RULE,'WP5 C2 rejected reader scope')
+    width=len(obs['mass'])
+    need(ids and ids==sorted(set(ids)) and all(0<=k<width for k in ids),'WP5 C2 rejected reader IDs')
+    record={k:obs[k] for k in ('solver','mass','trace')}
+    group=_wp5_workers.get()
+    if not pooled or group is None or len(ids)<4:
+        return [read_wp2_solve(o['solver'],o['mass'],o['trace'],research_cap=12,
+            research_wide=True,vectorized=True,search_rule=search_rule)
+            for k in ids for o in [_wp5_shared_select(record,k,None)]]
+    pool,buffer,workers,_=group
+    selected=_wp5_shared_select(record,ids,None)
+    desc=_wp5_shared_prepare(selected,len(ids),buffer,[0])
+    stride=(len(ids)+workers-1)//workers
+    jobs=[pool.submit(_wp5_read_rejected_solvers,tuple(range(i,min(i+stride,len(ids)))),desc,search_rule)
+          for i in range(0,len(ids),stride)]
+    from concurrent.futures import wait
+    wait(jobs)
+    reports=[report for job in jobs for report in job.result()]
+    need(len(reports)==len(ids),'WP5 C2 pooled rejected solver coverage')
+    return reports
+
+
 def _wp5_read_lanes(indices,record,start,model,limits,metadata,tick,target,requested,search_rule=None,*,c2_held=False):
     """Select ordered lanes locally. Only descriptors cross the process pipe."""
     buffer=_wp5_workers.get()
@@ -2017,13 +2113,7 @@ def _wp5_read_lanes(indices,record,start,model,limits,metadata,tick,target,reque
     need(target.shape==(len(requested),10,29) if c2_held else target.shape==(len(requested),29),
          'WP5 pooled target shape')
     sl=slice(indices[0],indices[-1]+1)
-    def select(x,i):
-        if type(x) is dict:return {k:select(v,i) for k,v in x.items()}
-        if type(x) is tuple:return tuple(select(v,i) for v in x)
-        if type(x) is list:
-            offset,shape,dtype=x
-            x=np.ndarray(shape,dtype,buffer=buffer,offset=offset)
-        return np.asarray(x[i])
+    def select(x,i):return _wp5_shared_select(x,i,buffer)
     # Map shared offsets once per worker, then take read-only lane views.
     prefix=select(record['prefix'],sl)
     endpoint=select(record['endpoint'],sl)
@@ -2265,20 +2355,9 @@ def reconcile_wp2_packet(raw,operations,inputs,limits,metadata,control_index,*,h
                  and bool(record['failed'])==(stage!=0) and bool(record['endpoint'])==(stage==0),
                  'WP5 batch packet chronology')
         group=_wp5_workers.get()
-        offset=0
+        offset=[0]
         def prepare(x):
-            nonlocal offset
-            if type(x) is dict:return {k:prepare(v) for k,v in x.items()}
-            if type(x) is tuple:return tuple(prepare(v) for v in x)
-            need(isinstance(x,np.ndarray) and x.ndim>0 and x.shape[0]==len(lanes),
-                 'WP5 complete batch lane axis')
-            if group is None or stage!=0:return x
-            end=offset+x.nbytes
-            need(end<=len(group[1]) and x.flags.c_contiguous,'WP5 shared batch bound')
-            if x.nbytes:group[1][offset:end]=memoryview(x).cast('B')
-            desc=[offset,x.shape,x.dtype.str]
-            offset=end
-            return desc
+            return _wp5_shared_prepare(x,len(lanes),None if group is None or stage!=0 else group[1],offset)
         # Strip C2-specific attempt groups from the accepted lane packet;
         # each is already replayed above, and the common reader has an exact
         # six-field inventory. No duplicate dense copy of rejected solves.
@@ -3763,22 +3842,31 @@ def read_wp4_dynamic_packet(out,i,raw,ops,inputs,limits,metadata,*,adaptive=Fals
         device=path.parent.stat().st_dev
         sidecar=path.with_name(path.name+'.receipt')
         def persist():
+            began=time.monotonic_ns();cpu=time.thread_time_ns()
             stored=encode_wp5_packet(packet,PACKET_CAP)
+            encoded=time.monotonic_ns()
             receipt=write_packet(path,stored,PACKET_CAP)
+            wrote=time.monotonic_ns()
             need(read_wp5_packet(path,receipt,PACKET_CAP,expected=packet) is packet,
                  'WP5 monitored durable write')
+            rebound=time.monotonic_ns()
             side=write_packet(sidecar,canon(receipt),4096)
-            return receipt,side,time.monotonic_ns()
+            ended=time.monotonic_ns()
+            return receipt,side,ended,dict(writer_queue_ns=began-start,codec_ns=encoded-began,
+                durable_write_ns=wrote-encoded,readback_ns=rebound-wrote,sidecar_ns=ended-rebound,
+                writer_thread_cpu_ns=time.thread_time_ns()-cpu)
         def reconcile(payload):
             return reconcile_wp2_packet(payload,replay_ops,inputs,limits,metadata,i,
                 full_control=True,wp4_dynamic=witness,adaptive=True,wp5_batch=True)
         start=time.monotonic_ns()
         future=_wp5_workers.get()[3].submit(persist)
         try:
+            reader_cpu=time.thread_time_ns()
             review=reconcile(packet)
             finished=time.monotonic_ns()
+            reader_cpu=time.thread_time_ns()-reader_cpu
         finally:
-            receipt,side,written=future.result()
+            receipt,side,written,phase_timings=future.result()
         joined=time.monotonic_ns()
         need(read_packet(sidecar,side,4096)==canon(receipt),'WP5 monitored durable identity')
         read_packet(path,receipt,PACKET_CAP,verify_only=True)
@@ -3818,6 +3906,7 @@ def read_wp4_dynamic_packet(out,i,raw,ops,inputs,limits,metadata,*,adaptive=Fals
                 parallel_ns=joined-start,read_ns=rebound-joined,
                 pack_ns=pack_ns,post_replay_ns=ended-checked,post_scalar_identity=True,
                 recheck_ns=checked-rebound,device='%d:%d'%(os.major(device),os.minor(device)),
+                phase_timings=dict(phase_timings,reader_parent_thread_cpu_ns=reader_cpu),
                 retained_sha256=hashlib.sha256(raw).hexdigest(),scalar_identity=True)
 
 
@@ -4628,6 +4717,15 @@ def wp5_replay_projection(probes,contract,device,*,learner_probe=None,pool_timin
              and row['post_scalar_identity'] is True
              and row['stored_bytes']<=row['packet_bytes']<=contract['packet_cap']
              and re.fullmatch(r'[0-9]+:[0-9]+',row['device']),'WP5 probe bytes and timing')
+    if any('phase_timings' in r for r in all_probes):
+        keys=('writer_queue_ns','codec_ns','durable_write_ns','readback_ns','sidecar_ns',
+              'writer_thread_cpu_ns','reader_parent_thread_cpu_ns')
+        for row in all_probes:
+            phase=row.get('phase_timings',{})
+            need(set(phase)==set(keys) and all(type(phase[k]) is int and phase[k]>=0 for k in keys)
+                 and sum(phase[k] for k in keys[:5])==row['write_readback_ns']
+                 and phase['reader_parent_thread_cpu_ns']<=row['elapsed_ns'],
+                 'WP5 replay phase timing identity')
     batches=contract['control_batches']
     replay=max(r['parallel_ns']+r['read_ns'] for r in probes)*batches
     storage=max(r['pack_ns']+r['recheck_ns'] for r in probes)*batches
@@ -5315,6 +5413,38 @@ def read_wp4_cpu_admission(root,out,source,tree,argv,reports,*,wp5=False,r5_rese
                 if type(a) is dict:
                     return type(b) is dict and set(a)==set(b) and all(exact_selected(a[k],b[k],indices) for k in a)
                 return a.dtype==b.dtype and a.shape==b.shape and a[indices].tobytes()==b[indices].tobytes()
+            # Independently reconstruct the actual compact rejected observation
+            # from the persisted same-step accepted anchor. Compare all lanes
+            # and all leaves against the persisted dense baseline.
+            def retained_observation(ob):
+                return dict({k:ob[k] for k in ('solver','mass','trace','physical','contact')},
+                    qpos=ob['data']['.qpos'],qvel=ob['data']['.qvel'],raw_mass=ob['data']['.qM'])
+            dense=retained_observation(base)
+            anchor=retained_observation(merged)
+            wire=wp4_dictionary(flat,"['compact_baseline']")
+            wire.setdefault('delta',{})
+            expanded=wp5_c2_expand_observation(wire,anchor,remaining=[contract['packet_cap']])
+            def payload_size(tree):
+                return sum(payload_size(v) for v in tree.values()) if type(tree) is dict else tree.nbytes
+            need(exact_selected(expanded,dense,list(range(WP5_SHARD))) and
+                 actual['dense_payload_bytes']==payload_size(dense) and
+                 actual['compact_payload_bytes']==payload_size(wire) and
+                 type(actual['compact_encode_ns']) is int and actual['compact_encode_ns']>0,
+                 'WP5 C2 actual compact dense parity')
+            pool_probe=a['wp5_c2_rejected_reader']
+            need(set(pool_probe)=={'lane_ids','serial_ns','pooled_ns','serial_sha256','pooled_sha256',
+                                   'parallel_used','resource_qualified','runtime_authorized'} and
+                 pool_probe['lane_ids']==ids and pool_probe['parallel_used'] is (len(ids)>=4) and
+                 pool_probe['resource_qualified'] is pool_probe['runtime_authorized'] is False and
+                 all(type(pool_probe[k]) is int and pool_probe[k]>0 for k in ('serial_ns','pooled_ns')) and
+                 pool_probe['serial_sha256']==pool_probe['pooled_sha256'],
+                 'WP5 C2 pooled retained reader accounting')
+            serial_replayed=wp5_c2_rejected_solvers(base,ids,WP5_R5_SEARCH_RULE,pooled=False)
+            need(len(serial_replayed)==len(ids) and sha(canon(serial_replayed))==pool_probe['serial_sha256'],
+                 'WP5 C2 pooled retained independent solver parity')
+            projection.update(c2_compact_actual_parity=True,c2_compact_dense_payload_bytes=payload_size(dense),
+                c2_compact_payload_bytes=payload_size(wire),c2_compact_encode_ns=actual['compact_encode_ns'],
+                c2_pooled_rejected_reader=pool_probe)
             inactive=[i for i in range(WP5_SHARD) if i not in ids]
             need(len(base['data'])==len(merged['data'])==len(compare['data'])==122 and
                  (exact_selected(merged['data'],compare['data'],ids) and
@@ -5368,7 +5498,8 @@ def read_wp4_cpu_admission(root,out,source,tree,argv,reports,*,wp5=False,r5_rese
                      type(x['execute_ns']) is int and x['execute_ns']>0 for x in actual['timings']) and
                  all(x['compile_ns']>0 for x in actual['timings'][:2]) and actual['timings'][2]['compile_ns']==0 and
                  all(type(actual[k]) is int and actual[k]>0 for k in ('durable_io_ns','independent_reader_ns')) and
-                 sum(sum(x.values()) for x in actual['timings'])+actual['durable_io_ns']+actual['independent_reader_ns']
+                 sum(sum(x.values()) for x in actual['timings'])+actual['durable_io_ns']+actual['independent_reader_ns']+
+                     actual['compact_encode_ns']+pool_probe['serial_ns']+pool_probe['pooled_ns']
                      <=monitor['abstract']['last_elapsed']*10**9,'WP5 C2 actual monitored timing')
             # A failed parity or physical comparison is never an admission.
             # A successful first-retry probe still does not measure a full C2 control/rollout.

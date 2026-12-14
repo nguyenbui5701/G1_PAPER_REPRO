@@ -1507,6 +1507,35 @@ def wp5_evidence_parent(*,attempt_bytes,reserve_bytes):
                 reserve_bytes=reserve_bytes,resource_qualified=False,runtime_authorized=False)
 
 
+def wp5_c2_compact_observation(np,observed,anchor):
+    """Lossless wire delta, against the final same-step observation only."""
+    import hashlib,json
+    width=np.asarray(anchor['qpos']).shape[0]
+    need(1<=width<=64,'WP5 C2 compact width')
+    changed=np.zeros(width,np.bool_);digest=hashlib.sha256()
+    def visit(a,b,path):
+        if type(a) is dict:
+            need(type(b) is dict and set(a)==set(b),'WP5 C2 compact inventory')
+            return {k:v for k in sorted(a) if (v:=visit(a[k],b[k],path+'['+repr(k)+']')) is not None}
+        a,b=np.asarray(a),np.asarray(b)
+        need(a.shape==b.shape and a.dtype==b.dtype and a.ndim>0 and a.shape[0]==width and
+             a.dtype.kind in 'biuf' and np.isfinite(a).all() and np.isfinite(b).all(),'WP5 C2 compact leaf')
+        raw=a.tobytes()
+        digest.update(json.dumps([path,a.dtype.str,list(a.shape)],separators=(',',':')).encode())
+        digest.update(hashlib.sha256(raw).digest())
+        different=np.any(np.frombuffer(raw,np.uint8).reshape(width,len(raw)//width)!=
+                         np.frombuffer(b.tobytes(),np.uint8).reshape(width,len(raw)//width),axis=1)
+        changed[:]|=different
+        return a if different.any() else None
+    leaves=visit(observed,anchor,'')
+    ids=np.flatnonzero(changed).astype(np.int32)
+    def gather(x):
+        if type(x) is dict:return {k:gather(v) for k,v in x.items() if type(v) is not dict or v}
+        return x[ids]
+    return dict(wire=np.asarray(1,np.int32),lane_ids=ids,dense_sha256=np.frombuffer(digest.digest(),np.uint8).copy(),
+                delta=gather(leaves))
+
+
 class WP5EvidenceCapture:
     """Held bounded event sink using the existing exclusive fsync writer.
 
@@ -1631,6 +1660,19 @@ class WP5EvidenceCapture:
             from .lf1_r4_solver_exit_witness import _wp5_live
             ledger=_wp5_live.get()
             need(ledger is None or ledger.get('writing') is None,'WP5 durable write still pending')
+            if phase=='physical_packet' and 'c2_attempts' in value:
+                # The accepted prefix is the immutable same-step anchor.
+                # Incomplete STOP groups stay dense: no invented anchor.
+                from .lf1_r4_solver_exit_witness import wp5_c2_accepted_observation
+                groups=[]
+                for j,g in enumerate(value['c2_attempts']):
+                    attempts=g['attempts']
+                    if j<len(value['prefix']):
+                        anchor=wp5_c2_accepted_observation(value['prefix'][j])
+                        attempts=tuple(dict(a,observation=wp5_c2_compact_observation(self.np,a['observation'],anchor))
+                            if int(a['source'])==0 else a for a in attempts)
+                    groups.append(dict(g,attempts=attempts))
+                value=dict(value,c2_attempts=tuple(groups))
             raw=pack(self.jax,self.np,value,self.cap)
             if phase=='physical_packet' and ledger is not None and 'writer' in ledger:
                 need(ledger['pending'] is None,'WP5 prior edge not finalized')
