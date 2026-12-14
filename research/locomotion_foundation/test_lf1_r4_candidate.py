@@ -1407,7 +1407,7 @@ class R4CandidateTest(unittest.TestCase):
             __slots__=()
             ne=0;nf=1;nefc=96
             def replace(self,**kw):return self._replace(**kw)
-        original=solver._linesearch;original_x64=jax.config.x64_enabled
+        original_linesearch=solver._linesearch;original_x64=jax.config.x64_enabled
         with enable_x64():
             z=lambda *shape:j.zeros(shape,j.float32)
             solver_model=NS(nv=35,opt=NS(iterations=3,ls_iterations=5,cone=solver.ConeType.PYRAMIDAL,
@@ -1420,7 +1420,7 @@ class R4CandidateTest(unittest.TestCase):
                     z(96).at[0].set(aref),z(96).at[0].set(d),z(96).at[0].set(fl),j.eye(35,dtype=j.float32))
             # The temporary patch is a test fixture for the already-installed
             # historical R15 callable identity, never a candidate worker patch.
-            historical=model_binding.make_cpu_style_linesearch(jax,j,solver,original,35)
+            historical=model_binding.make_cpu_style_linesearch(jax,j,solver,original_linesearch,35)
             with patch.object(solver,'_linesearch',historical):
                 f=bind_wp2_forward(solver,forward,Path(model_binding.__file__).read_bytes(),
                     raw,Path(forward.__file__).read_bytes(),jax,j,historical)
@@ -1864,15 +1864,15 @@ class R4CandidateTest(unittest.TestCase):
                 # Independent durable reader must reject a substituted lane
                 # between BEGIN and END, even when event counts are equal.
                 import json
-                events=path/'events.jsonl';original=events.read_bytes()
-                rows=[json.loads(line) for line in original.splitlines()]
+                events=path/'events.jsonl';original_event_bytes=events.read_bytes()
+                rows=[json.loads(line) for line in original_event_bytes.splitlines()]
                 chosen=next(x for x in rows if x['kind']=='forward' and x['phase']=='BEGIN' and x['lane_ids']==[1])
                 chosen['lane_ids']=[0]
                 try:
                     events.write_bytes(b''.join(json.dumps(x,sort_keys=True,separators=(',',':')).encode()+b'\n' for x in rows))
                     with self.assertRaisesRegex(ValueError,'operation event identity'):
                         read_wp2_operations(path,plan,0,full_control=True,wp5_lanes=2,c2_held=True)
-                finally:events.write_bytes(original)
+                finally:events.write_bytes(original_event_bytes)
                 wrong=copy.deepcopy(decoded)
                 wrong['c2_attempts'][0]['attempts'][1]['lane_ids']=np.array([0],np.int32)
                 with self.assertRaisesRegex(ValueError,'selective lane identity'):
@@ -2341,7 +2341,7 @@ class R4CandidateTest(unittest.TestCase):
                                 self.assertFalse(report['accepted_control'])
                             with self.assertRaises(ValueError):
                                 read_wp2_control(host,None,2,0,start,None,None,None,research_carry=mode,research_lane=2)
-        self.assertIs(solver._linesearch,original)
+        self.assertIs(solver._linesearch,original_linesearch)
         self.assertEqual(jax.config.x64_enabled,original_x64)
 
         # Exact historical contact projection; baseline bytes remain immutable.
