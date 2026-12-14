@@ -1970,10 +1970,14 @@ def _wp5_frame_schema(p,contact,q,v,trace,*,end):
     return tuple(map(schema,(p,contact,q,v,trace)))
 
 
-def _wp5_read_lanes(indices,record,start,model,limits,metadata,tick,target,requested,search_rule=None):
+def _wp5_read_lanes(indices,record,start,model,limits,metadata,tick,target,requested,search_rule=None,*,c2_held=False):
     """Select ordered lanes locally. Only descriptors cross the process pipe."""
     buffer=_wp5_workers.get()
     need(indices and tuple(indices)==tuple(range(indices[0],indices[-1]+1)),'WP5 contiguous lanes')
+    need(type(c2_held) is bool and (not c2_held or search_rule==WP5_R5_SEARCH_RULE),
+         'WP5 C2 pooled replay scope')
+    need(target.shape==(len(requested),10,29) if c2_held else target.shape==(len(requested),29),
+         'WP5 pooled target shape')
     sl=slice(indices[0],indices[-1]+1)
     def select(x,i):
         if type(x) is dict:return {k:select(v,i) for k,v in x.items()}
@@ -2022,7 +2026,8 @@ def _wp5_read_lanes(indices,record,start,model,limits,metadata,tick,target,reque
         result=read_wp2_control(lane,None,i,tick,{k:np.asarray(v[i]) for k,v in start.items()},
             model,limits,metadata,research_carry='M1',research_cap=12,horizon=10,
             candidate_target=target[i],full_control=True,dynamic_requested=requested[i],
-            adaptive=search_rule is None,wp5_batch_lane=True,search_rule=search_rule)
+            adaptive=search_rule is None,wp5_batch_lane=True,search_rule=search_rule,
+            **(dict(c2_held=True) if c2_held else {}))
         if buffer is not None:
             solves=result['solver_reports']
             need(len(solves)==11 and all(solve['measurement_valid'] and
@@ -2195,36 +2200,27 @@ def reconcile_wp2_packet(raw,operations,inputs,limits,metadata,control_index,*,h
         first=groups[0]['point']
         need(all(first[k].tobytes()==wp4_dynamic['proposal'][k].tobytes() for k in first),
              'WP5 C2 persisted initial proposal identity')
-        def select(x,i):
-            if type(x) is dict:return {k:select(v,i) for k,v in x.items()}
-            if type(x) is tuple:return tuple(select(v,i) for v in x)
-            need(isinstance(x,np.ndarray) and x.shape[:1]==(len(lanes),),'WP5 C2 lane axis')
-            return np.asarray(x[i])
-        for i in lanes:
-            lane_record={k:record[k] for k in ('mode','stage','forwards','integrations')}
-            lane_record.update(prefix=select(record['prefix'],i),endpoint=select(record['endpoint'],i),failed={})
-            reports.append(read_wp2_control(lane_record,None,i,control_index,select(start,i),
-                inputs['model'],limits,metadata,research_carry='M1',research_cap=12,
-                candidate_target=c2_review['applied_targets'][:,i],full_control=True,
-                dynamic_requested=wp4_dynamic['requested'][i],wp5_batch_lane=True,
-                search_rule=search_rule,c2_held=True))
-    elif wp5_batch:
+        # Only the accepted ten integrations and endpoint enter the shared
+        # reader pool. The rejected solves above retain their separate replay.
+        candidate_target=np.moveaxis(c2_review['applied_targets'],0,1)
+    if wp5_batch:
         # Every numeric lane leaf is selected explicitly. Counters are host
         # call counts, not lane counts. STOP is retained as a whole batch;
         # never replay only the first lane or assert its causal attribution.
-        need(int(record['mode'])==1,'WP5 batch M1 mode')
         stage=int(record['stage']);n=len(record['prefix'])
-        if stage!=0:
-            need(any(k.startswith("['data'].") for k in record['failed']) and
-                 any(k.startswith("['solver']") for k in record['failed']),
-                 'WP5 STOP full failure payload required')
-        expected={0:(11,10,10),1:(n+1,n,n),2:(n+1,n+1,n),
-                  3:(11,10,10),4:(n+1,n,n),5:(n+1,n+1,n),
-                  6:(11,10,10),7:(n+1,n,n),8:(n+1,n+1,n)}
-        need(stage in expected and (int(record['forwards']),int(record['integrations']),n)==expected[stage]
-             and (stage not in (1,2,4,5,7,8) or n<10)
-             and bool(record['failed'])==(stage!=0) and bool(record['endpoint'])==(stage==0),
-             'WP5 batch packet chronology')
+        if not c2_held:
+            need(int(record['mode'])==1,'WP5 batch M1 mode')
+            if stage!=0:
+                need(any(k.startswith("['data'].") for k in record['failed']) and
+                     any(k.startswith("['solver']") for k in record['failed']),
+                     'WP5 STOP full failure payload required')
+            expected={0:(11,10,10),1:(n+1,n,n),2:(n+1,n+1,n),
+                      3:(11,10,10),4:(n+1,n,n),5:(n+1,n+1,n),
+                      6:(11,10,10),7:(n+1,n,n),8:(n+1,n+1,n)}
+            need(stage in expected and (int(record['forwards']),int(record['integrations']),n)==expected[stage]
+                 and (stage not in (1,2,4,5,7,8) or n<10)
+                 and bool(record['failed'])==(stage!=0) and bool(record['endpoint'])==(stage==0),
+                 'WP5 batch packet chronology')
         group=_wp5_workers.get()
         offset=0
         def prepare(x):
@@ -2240,16 +2236,21 @@ def reconcile_wp2_packet(raw,operations,inputs,limits,metadata,control_index,*,h
             desc=[offset,x.shape,x.dtype.str]
             offset=end
             return desc
-        batch_record=dict(record,prefix=prepare(record['prefix']),endpoint=prepare(record['endpoint']),
+        # Strip C2-specific attempt groups from the accepted lane packet;
+        # each is already replayed above, and the common reader has an exact
+        # six-field inventory. No duplicate dense copy of rejected solves.
+        lane_base={k:record[k] for k in ('mode','stage','forwards','integrations')} if c2_held else record
+        batch_record=dict(lane_base,prefix=prepare(record['prefix']),endpoint=prepare(record['endpoint']),
                           failed=prepare(record['failed']))
         if stage==0:
             args=(batch_record,start,inputs['model'],limits,metadata,control_index,
                   candidate_target,wp4_dynamic['requested'],search_rule)
-            if group is None:reports=_wp5_read_lanes(lanes,*args)
+            options=dict(c2_held=True) if c2_held else {}
+            if group is None:reports=_wp5_read_lanes(lanes,*args,**options)
             else:
                 pool,_,workers,_=group
                 width=(len(lanes)+workers-1)//workers
-                jobs=[pool.submit(_wp5_read_lanes,lanes[i:i+width],*args)
+                jobs=[pool.submit(_wp5_read_lanes,lanes[i:i+width],*args,**options)
                       for i in range(0,len(lanes),width)]
                 # Drain even on a failed lane before any buffer reuse.
                 from concurrent.futures import wait
@@ -4391,7 +4392,7 @@ def read_wp2_control(record,row,lane,tick,expected_start,model,limits,metadata,*
             joint_bounds=np.asarray([r['joint_range'] for r in model['rows']],np.float32).astype(np.float64)
         # Only spawned readers reconstruct the physical group across lanes.
         # This partial lane report stays unaccepted until the worker joins it.
-        grouped=wp5_batch_lane and not c2_held and isinstance(_wp5_workers.get(),memoryview) and stage==0
+        grouped=wp5_batch_lane and isinstance(_wp5_workers.get(),memoryview) and stage==0
         frame_schema=None
         def check_physical(p,contact,q,v,t):
             nonlocal frame_schema

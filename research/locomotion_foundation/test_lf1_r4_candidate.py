@@ -296,6 +296,30 @@ class R4CandidateTest(unittest.TestCase):
                 inputs,limits,{},31,full_control=True,wp4_dynamic=dynamic,adaptive=True,wp5_batch=True)
             self.assertTrue(last['accepted_control'])
             self.assertEqual(last['mode'],'M1')
+            # The C2 accepted rows reuse the same ordered lane dispatcher.
+            # Mock arithmetic here only; the coordinator and reference tests
+            # separately exercise same-solve and physical numerical evidence.
+            from .lf1_r4_candidate import WP5_R5_SEARCH_RULE
+            c2_targets=np.arange(10*lanes*29,dtype=np.float32).reshape(10,lanes,29)*np.float32(.001)
+            c2=dict(packet,c2_attempts=tuple(dict(point=dict(applied=action.copy()),attempts=(dict(
+                source=counter(1),input_warmstart=np.zeros((lanes,35),np.float64)),)) for _ in range(10)))
+            c2_dynamic=dict(dynamic,start=dict(start,qacc_warmstart=np.zeros((lanes,35),np.float64)))
+            c2_ops=dict(ops,scope='WP5_C2_HELD_M1')
+            c2_review=dict(applied_targets=c2_targets,correction_forwards=0,correction_lane_forwards=0,
+                correction_target_changes_by_lane=[0]*lanes,rejected_solver_reports=[],rejected_physical_reports=[])
+            reader.reset_mock()
+            with patch(module+'read_c2_held_capture',return_value=c2_review):
+                cr=reconcile_wp2_packet(leaf_packet(jax,np,c2,268435456),c2_ops,inputs,limits,{},0,
+                    full_control=True,wp4_dynamic=c2_dynamic,wp5_batch=True,
+                    search_rule=WP5_R5_SEARCH_RULE,c2_held=True)
+                self.assertTrue(cr['accepted_control'] and cr['all_attempts_replayed'])
+                self.assertFalse(cr['runtime_authorized'])
+                for k,call in enumerate(reader.call_args_list):
+                    self.assertEqual(call.args[2],k)
+                    self.assertTrue(call.kwargs['c2_held'])
+                    self.assertEqual(set(call.args[0]),{'mode','stage','forwards','integrations','prefix','endpoint','failed'})
+                    np.testing.assert_array_equal(call.kwargs['candidate_target'],c2_targets[:,k])
+                self.assertEqual(reader.call_count,lanes)
             reader.reset_mock()
             bad=copy.deepcopy(packet)
             bad['endpoint']['solver']['exit']['tolerance']=np.full(1,tolerance,np.float32)
