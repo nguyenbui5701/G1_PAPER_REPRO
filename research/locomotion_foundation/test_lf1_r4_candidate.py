@@ -2721,8 +2721,21 @@ class R4CandidateTest(unittest.TestCase):
         # WP4 must preserve both R15 whole-file pins and compile the existing
         # host collector projection without granting native/reset authority.
         from .lf1_r4_candidate import wp4_host_projection
-        from .lf1_r4_diagnostic_binding import bind_sources
-        bind_sources(Path(native_binding.__file__).parent)
+        from .lf1_r4_diagnostic_binding import bind_sources,R15_BLOBS
+        from tempfile import TemporaryDirectory
+        source_dir=Path(native_binding.__file__).parent
+        self.assertEqual(bind_sources(source_dir,crb_binding=True)['source_blobs'],len(R15_BLOBS))
+        with self.assertRaisesRegex(ValueError,'R15 source digest model_binding.py'):
+            bind_sources(source_dir)
+        with TemporaryDirectory() as tmp:
+            tmp=Path(tmp)
+            for name in R15_BLOBS:(tmp/name).write_bytes((source_dir/name).read_bytes())
+            for name in ('model_binding.py','native_binding.py'):
+                original=(tmp/name).read_bytes();(tmp/name).write_bytes(original+b'\n')
+                with self.assertRaisesRegex(ValueError,'R15 source digest '+name):
+                    bind_sources(tmp,crb_binding=True)
+                (tmp/name).write_bytes(original)
+            self.assertEqual(bind_sources(tmp,crb_binding=True)['source_blobs'],len(R15_BLOBS))
         projected=wp4_host_projection(native_raw)['binding']
         compile(projected,'<WP4 static host projection>','exec')
         self.assertIn("'lf0_applied_target':applied",projected)

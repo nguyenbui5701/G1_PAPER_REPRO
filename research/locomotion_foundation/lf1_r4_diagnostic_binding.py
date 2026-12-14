@@ -39,9 +39,13 @@ def lane_digest(leaves):
     return sha(canon({k:sha(v.tobytes(order='C')) for k,v in leaves.items()}))
 
 
-def bind_sources(directory):
+def bind_sources(directory,*,crb_binding=False):
+    """Historical pins remain strict; only explicit CRB scope admits its reviewed blob."""
     from pathlib import Path
+    from .lf1_r4_solver_exit_witness import CRB_ADAPTER_BLOB
+    need(type(crb_binding) is bool,'R15 source binding scope')
     for name, expected in R15_BLOBS.items():
+        if crb_binding and name=='model_binding.py':expected=CRB_ADAPTER_BLOB
         p = Path(directory)/name
         need(p.is_file() and not p.is_symlink() and p.stat().st_size <= 1048576, 'R15 source '+name)
         raw=p.read_bytes()
@@ -61,7 +65,7 @@ def prepare_inputs(root, archive=None):
     return _historical_inputs(root,archive)
 
 
-def _historical_inputs(root, archive=None):
+def _historical_inputs(root, archive=None,*,crb_binding=False):
     """Read the same receipts in the CPU reviewer and the held child."""
     from pathlib import Path
     from .lf1_r4_r15_raw_research import source_reader, PRODUCER_SHA, CAP, SNAPCAP, CONTRACT_SHA, f32_json
@@ -74,7 +78,7 @@ def _historical_inputs(root, archive=None):
     need(sha(contract_raw)==CONTRACT_SHA,'frozen contract')
     contract=json.loads(contract_raw)
     directory=root/'research/locomotion_foundation'
-    bind_sources(directory)
+    bind_sources(directory,crb_binding=crb_binding)
     plan=verify_plan((directory/'lf1_r4_historical_plan.json').read_bytes())
     with source_reader(root,archive) as get:
         raw=get('producer.json',CAP); need(sha(raw)==PRODUCER_SHA,'R15 producer')

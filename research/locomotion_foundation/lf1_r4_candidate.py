@@ -5597,11 +5597,13 @@ def wp5_c2_physical_plan(root,cpu_archive,r3_archive,r15_archive,source):
     prior_geometry='b89a792ea4d8cb4622713e71e93c511d5a2b3938'
     prior_compiled='4b870f071bd6bcbbecc94aefaee333c617893fd9'
     prior_crb_source='c322ed814cc5b4bfc39425a34820fb26f12d9ed8'
-    need(nq.git(root,'rev-parse','HEAD^').decode().strip()==prior_crb_source and
-         nq.git(root,'rev-parse','HEAD^^').decode().strip()==prior_compiled and
-         nq.git(root,'rev-parse','HEAD^^^').decode().strip()==prior_geometry and
-         nq.git(root,'rev-parse','HEAD^^^^').decode().strip()==prior_native and
-         nq.git(root,'rev-parse','HEAD^^^^^').decode().strip()==base,
+    prior_pin_repair='66f813d4c846d87061929bd45068492008812420'
+    need(nq.git(root,'rev-parse','HEAD^').decode().strip()==prior_pin_repair and
+         nq.git(root,'rev-parse','HEAD^^').decode().strip()==prior_crb_source and
+         nq.git(root,'rev-parse','HEAD^^^').decode().strip()==prior_compiled and
+         nq.git(root,'rev-parse','HEAD^^^^').decode().strip()==prior_geometry and
+         nq.git(root,'rev-parse','HEAD^^^^^').decode().strip()==prior_native and
+         nq.git(root,'rev-parse','HEAD^^^^^^').decode().strip()==base,
          'WP5 C2 physical requires exact STOP and streaming CPU ancestors')
     prior_slot=Path('/data/nguyenbui/iarl/lf1_wp5_once_23c27839e677fc183a0351687e99fb4b976904d9d144d1bfcfc46beea3c94189')
     prior_stop=dict(bytes=4081,sha256='228fd8c956fb74e711af74d66aa8fcf6d92649a906e7082a747a5dbdbc4b5aa0')
@@ -5680,6 +5682,8 @@ def wp5_c2_physical_plan(root,cpu_archive,r3_archive,r15_archive,source):
          'WP5 C2 prior physical boundary')
     c=nq.validate_contract(nq.exact_json(nq.git(root,'show','HEAD:'+nq.CONTRACT)))
     from .model_binding import spatial_force_source_witness
+    from .lf1_r4_diagnostic_binding import bind_sources
+    bind_sources(root/'research/locomotion_foundation',crb_binding=True)
     crb=spatial_force_source_witness(root,c,deterministic_crb=True)['deterministic_crb']
     need(sha(raw_binding)==abstract['actual_model_binding_sha256'],'WP5 C2 historical binding identity')
     r3,evidence,extra=wp2_retained_r3(root,r3_archive)
@@ -5814,7 +5818,7 @@ def wp5_c2_physical_worker(slot,digest):
     try:
         with witness,ExitStack() as stack:
             wp5_c2_physical_live()
-            inputs=b._historical_inputs(root,plan['r15_archive'])
+            inputs=b._historical_inputs(root,plan['r15_archive'],crb_binding=True)
             old.historical_check(inputs)
             prepared=prepare_native_source()
             projected=wp4_host_projection((root/'research/locomotion_foundation/native_binding.py').read_bytes(),
