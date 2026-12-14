@@ -516,11 +516,13 @@ def read_wp5_c2_interior_target(applied,gate,geometry,*,coupled=False):
     return result
 
 
-def read_wp5_c2_coupled_geometry(model,gap_fn,obs,gate,*,force_only_first=False):
+def read_wp5_c2_coupled_geometry(model,gap_fn,obs,gate,*,force_only_first=False,recover_closing_gap=False):
     """Reconstruct the held proposal from the archived same-solve operands.
     The optional force-only proposal does not change the geometry predicate.
     """
     need(type(force_only_first) is bool,'WP5 held force-only reference scope')
+    need(type(recover_closing_gap) is bool and (not recover_closing_gap or force_only_first),
+         'WP5 held closing-gap recovery reference scope')
     dt=float(np.float32(model['timestep']))
     clearance=model['reset_geometry']['collision_pose']['clearance']
     trace=obs['trace']
@@ -586,6 +588,13 @@ def read_wp5_c2_coupled_geometry(model,gap_fn,obs,gate,*,force_only_first=False)
         if np.any(left>right):continue
         point=np.clip(point,left,right)
         required=np.maximum(2*clearance,(2*clearance+4*current[lane])/5)
+        if recover_closing_gap:
+            # Independent scalar reconstruction of the held objective;
+            # retain the exact original geometry acceptance above.
+            for pair in range(3):
+                if (next_gap[lane,pair]<current[lane,pair] and
+                    min(current[lane,pair],next_gap[lane,pair],forecast[lane,pair])<clearance):
+                    required[pair]=max(required[pair],current[lane,pair])
         best=point.copy()
         def residual(x):
             pose=wide[lane].copy()

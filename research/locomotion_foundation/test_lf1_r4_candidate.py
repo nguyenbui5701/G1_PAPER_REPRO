@@ -163,6 +163,41 @@ class R4CandidateTest(unittest.TestCase):
                          {k:x.tobytes() for k,x in measured.items()})
         with self.assertRaisesRegex(ValueError,'force-only proposal scope'):
             c.wp5_c2_geometry_viability(np,model,two_gaps,q,v,acc,mass,u,g,force_only_first=True)
+        # Predecessor failure mode: the original projection can pass the
+        # forecast while repeatedly decreasing clearance. Use a diagonal
+        # toy response with enough authority to arrest the closing pair.
+        q2=q.copy();q2[:,7:9]=[[.001,.03],[.03,.03]]
+        v2=np.zeros_like(v);v2[0,6]=-.15
+        u2=np.zeros_like(u);u2[1,3]=np.float32(-0.)
+        m2=mass*.1
+        j2=np.zeros_like(jac);d2=np.zeros_like(stiffness);a2=d2>0
+        g2=dict(lane_feasible=np.ones(2,np.bool_),projection=dict(
+            applied=u2.copy(),lower=np.full_like(u2,-.5),upper=np.full_like(u2,.5)))
+        ob2=dict(qpos=q2,qvel=v2,mass=m2,trace=dict(ctrl=u2,qacc=acc,efc_J=j2),
+                 solver=dict(exit=dict(efc_D=d2,active=a2)))
+        original=c.wp5_c2_geometry_viability(np,model,two_gaps,q2,v2,acc,m2,u2,g2,
+            constraint=(j2,d2,a2),force_only_first=True)
+        recover=c.wp5_c2_geometry_viability(np,model,two_gaps,q2,v2,acc,m2,u2,g2,
+            constraint=(j2,d2,a2),force_only_first=True,recover_closing_gap=True)
+        cold=read_wp5_c2_coupled_geometry(model,two_gaps,ob2,g2,
+            force_only_first=True,recover_closing_gap=True)
+        self.assertEqual({k:x.tobytes() for k,x in recover.items()},
+                         {k:x.tobytes() for k,x in cold.items()})
+        for k in ('current_gap','wide_gap','carry_gap','forecast_gap','lane_feasible'):
+            self.assertEqual(recover[k].tobytes(),original[k].tobytes())
+        self.assertFalse(recover['lane_feasible'][0])
+        self.assertGreater(recover['replacement'][0,0],original['replacement'][0,0])
+        self.assertEqual(recover['replacement'][0,1:].tobytes(),u2[0,1:].tobytes())
+        self.assertEqual(recover['replacement'][1].tobytes(),u2[1].tobytes())
+        toy_acc=acc.copy();toy_acc[:,6:]=1000.*recover['replacement'].astype(np.float64)
+        evaluated=c.wp5_c2_geometry_viability(np,model,two_gaps,q2,v2,toy_acc,m2,
+            recover['replacement'],g2,constraint=(j2,d2,a2))
+        self.assertTrue(evaluated['lane_feasible'].all())
+        self.assertGreaterEqual(min(evaluated['wide_gap'][0,0],evaluated['carry_gap'][0,0]),
+                                evaluated['current_gap'][0,0]-1e-9)
+        with self.assertRaisesRegex(ValueError,'closing-gap recovery scope'):
+            c.wp5_c2_geometry_viability(np,model,two_gaps,q2,v2,acc,m2,u2,g2,
+                constraint=(j2,d2,a2),recover_closing_gap=True)
         active[0,0]=False
         tampered=read_wp5_c2_coupled_geometry(model,two_gaps,obs,g)
         self.assertNotEqual(tampered['replacement'][0,0],applied[0,0])

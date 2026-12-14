@@ -304,7 +304,7 @@ def one_step_viability(np,model,requested,applied,q,v,acceleration,*,research_ca
     return result
 
 
-def wp5_c2_geometry_viability(np,model,gap_fn,qpos,qvel,acceleration,mass,applied,gate,*,constraint=None,pose_cache=None,force_only_first=False):
+def wp5_c2_geometry_viability(np,model,gap_fn,qpos,qvel,acceleration,mass,applied,gate,*,constraint=None,pose_cache=None,force_only_first=False,recover_closing_gap=False):
     """Held same-solve geometry guard and local target proposal, not a reachability proof.
 
     The LF0 three-pair geometry oracle is evaluated at current, wide and
@@ -314,10 +314,17 @@ def wp5_c2_geometry_viability(np,model,gap_fn,qpos,qvel,acceleration,mass,applie
     force_only_first is a held counterfactual proposal mode: when the
     evaluated geometry already passes, defer geometry optimization until
     after a real same-state force-only re-solve. Never an acceptance waiver.
+    recover_closing_gap is a held alternative objective in the SAME
+    projection: aim to arrest closing only on a pair that fails the
+    original geometry screen. It does not strengthen or relax acceptance,
+    certify future viability, or introduce another correction iteration.
     Historical callers retain the original coupled proposal by default.
     """
     need(type(force_only_first) is bool and (not force_only_first or constraint is not None),
          'WP5 held force-only proposal scope')
+    need(type(recover_closing_gap) is bool and (not recover_closing_gap or
+         (constraint is not None and force_only_first)),
+         'WP5 held closing-gap recovery scope')
     n=len(qpos);dt=float(np.float32(model['timestep']))
     need(1<=n<=WP5_SHARD and qpos.shape==(n,36) and qpos.dtype==np.float32 and
          qvel.shape==(n,35) and qvel.dtype==np.float32 and
@@ -428,6 +435,13 @@ def wp5_c2_geometry_viability(np,model,gap_fn,qpos,qvel,acceleration,mass,applie
             x=np.clip(interior[i],l,h).astype(np.float64)
             # Both branches of min(g1,5*g1-4*g0) must clear the proposal cushion.
             required=np.maximum(2*clearance,(2*clearance+4*g0[i])/5)
+            if recover_closing_gap:
+                # The old objective permits a near-20% loss of clearance
+                # at each accepted 2 ms step. On an endangered closing
+                # pair aim at its current gap, without changing the gate
+                # or the force box. Best-effort remains only a proposal.
+                closing=(g1[i]<g0[i])&(worst[i]<clearance)
+                required=np.where(closing,np.maximum(required,g0[i]),required)
             def modeled_gap(target):
                 pose=wide[i].copy()
                 pose[7:]+=response@(target-u)
