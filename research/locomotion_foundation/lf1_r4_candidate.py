@@ -899,7 +899,8 @@ def bind_wp2_forward(solver,forward,adapter_raw,solver_raw,forward_raw,jax,jp,or
     Scoped x64 must surround trace and execution; unsupported dtype fails closed.
     """
     from pathlib import Path
-    from .lf1_r4_solver_exit_witness import project_alpha_adapter
+    from .lf1_r4_solver_exit_witness import project_alpha_adapter,CRB_ADAPTER_BLOB
+    import hashlib
     from .lf1_r4_r3_held import project_forward
     need(jax.config.x64_enabled,'WP2 scoped x64 required')
     need(solver._linesearch is original_adapter and forward.solver is solver
@@ -907,7 +908,11 @@ def bind_wp2_forward(solver,forward,adapter_raw,solver_raw,forward_raw,jax,jp,or
     for path,raw in ((solver.__file__,solver_raw),(forward.__file__,forward_raw),
                      (original_adapter.__code__.co_filename,adapter_raw)):
         need(Path(path).read_bytes()==raw,'WP2 imported source origin')
-    project_alpha_adapter(adapter_raw)  # validate historical adapter pin, never call it
+    # CRB changes only the spatial suffix of model_binding.py. Retain the
+    # original projection pin for historical sources; the reviewed CRB blob
+    # is a separate exact pin, not an unrestricted function-only whitelist.
+    crb_binding=hashlib.sha1(b'blob '+str(len(adapter_raw)).encode()+b'\0'+adapter_raw).hexdigest()==CRB_ADAPTER_BLOB
+    project_alpha_adapter(adapter_raw,crb_binding=crb_binding)  # validate, never call
     need(type(research_wide) is bool,'WP2 forward research precision mode')
     need(type(research_cap) is int and (research_cap==3 or (research_wide and research_cap==12)),
          'WP2 forward research budget')
@@ -5591,10 +5596,12 @@ def wp5_c2_physical_plan(root,cpu_archive,r3_archive,r15_archive,source):
     prior_native='4afd1a60f06c639ddb5dafa85ead466b077ac683'
     prior_geometry='b89a792ea4d8cb4622713e71e93c511d5a2b3938'
     prior_compiled='4b870f071bd6bcbbecc94aefaee333c617893fd9'
-    need(nq.git(root,'rev-parse','HEAD^').decode().strip()==prior_compiled and
-         nq.git(root,'rev-parse','HEAD^^').decode().strip()==prior_geometry and
-         nq.git(root,'rev-parse','HEAD^^^').decode().strip()==prior_native and
-         nq.git(root,'rev-parse','HEAD^^^^').decode().strip()==base,
+    prior_crb_source='c322ed814cc5b4bfc39425a34820fb26f12d9ed8'
+    need(nq.git(root,'rev-parse','HEAD^').decode().strip()==prior_crb_source and
+         nq.git(root,'rev-parse','HEAD^^').decode().strip()==prior_compiled and
+         nq.git(root,'rev-parse','HEAD^^^').decode().strip()==prior_geometry and
+         nq.git(root,'rev-parse','HEAD^^^^').decode().strip()==prior_native and
+         nq.git(root,'rev-parse','HEAD^^^^^').decode().strip()==base,
          'WP5 C2 physical requires exact STOP and streaming CPU ancestors')
     prior_slot=Path('/data/nguyenbui/iarl/lf1_wp5_once_23c27839e677fc183a0351687e99fb4b976904d9d144d1bfcfc46beea3c94189')
     prior_stop=dict(bytes=4081,sha256='228fd8c956fb74e711af74d66aa8fcf6d92649a906e7082a747a5dbdbc4b5aa0')

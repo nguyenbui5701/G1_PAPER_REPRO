@@ -901,12 +901,15 @@ def compare_reference(w,mass,trace,metadata):
 
 WP1_LOG_SHA='1350cd5eb004722e4d0fd6773681f716b070887e48f73ed6e58dc45c9451a244'
 ADAPTER_BLOB='206b4e4b7a01966b4a00918a4fd63c6135a84943'
+CRB_ADAPTER_BLOB='53c5bb802831785c9e8ed498bb9489ee3e70147a'
 ITERATION_FIELDS=('qacc','Ma','Jaref','grad','search','efc_force','qfrc_constraint','cost')
 
 
-def project_alpha_adapter(raw):
-    """Held projection of exact R15 adapter; explicit alpha, no fallback."""
-    need(type(raw) is bytes and hashlib.sha1(b'blob '+str(len(raw)).encode()+b'\0'+raw).hexdigest()==ADAPTER_BLOB,
+def project_alpha_adapter(raw,*,crb_binding=False):
+    """Historical pin by default; explicit WP5 CRB source pin, same solver body."""
+    need(type(crb_binding) is bool,'adapter pin scope')
+    expected=CRB_ADAPTER_BLOB if crb_binding else ADAPTER_BLOB
+    need(type(raw) is bytes and hashlib.sha1(b'blob '+str(len(raw)).encode()+b'\0'+raw).hexdigest()==expected,
          'pinned adapter blob')
     src=raw.decode('utf-8')
     nodes=[n for n in ast.parse(src).body if isinstance(n,ast.FunctionDef) and n.name=='make_cpu_style_linesearch']

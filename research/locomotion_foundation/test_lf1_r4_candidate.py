@@ -1627,7 +1627,15 @@ class R4CandidateTest(unittest.TestCase):
         from . import model_binding
         from .lf1_r4_candidate import bind_wp2_forward
         from .lf1_r4_r3_held import pack_exit
-        from .lf1_r4_solver_exit_witness import read_wp2_solve,read_wp2_control
+        from .lf1_r4_solver_exit_witness import read_wp2_solve,read_wp2_control,project_alpha_adapter
+        # The new CRB blob has a separate exact pin; historical R15 callers
+        # remain strict and even a one-byte edit must be rejected.
+        adapter_raw=Path(model_binding.__file__).read_bytes()
+        self.assertIn('make_cpu_style_linesearch_with_alpha',project_alpha_adapter(adapter_raw,crb_binding=True))
+        with self.assertRaisesRegex(ValueError,'pinned adapter blob'):
+            project_alpha_adapter(adapter_raw)
+        with self.assertRaisesRegex(ValueError,'pinned adapter blob'):
+            project_alpha_adapter(adapter_raw+b'\n',crb_binding=True)
         self.assertEqual(jax.default_backend(),'cpu')
         class FrozenData(namedtuple('FrozenData','qacc qacc_smooth qacc_warmstart qfrc_smooth qfrc_constraint efc_force efc_J efc_aref efc_D efc_frictionloss qM')):
             __slots__=()
