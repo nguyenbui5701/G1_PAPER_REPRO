@@ -463,7 +463,32 @@ def wp5_c2_expand_observation(wire,anchor,*,remaining=None):
     return result
 
 
-def read_c2_held_capture(model,requested,initial,record,*,operations=None,physical_context=None,initial_proposal=None,geometry_reference=None):
+def read_wp5_c2_interior_target(applied,gate,geometry):
+    """Independent scalar reconstruction of the bounded FP32 proposal.
+
+    The mathematical and physical acceptance readers remain unchanged.
+    A proposed target never establishes viability until its own solve.
+    """
+    result=geometry['replacement'].copy()
+    lo,hi=gate['projection']['lower'],gate['projection']['upper']
+    need(applied.dtype==result.dtype==lo.dtype==hi.dtype==np.float32 and
+         applied.shape==result.shape==lo.shape==hi.shape and applied.ndim==2 and
+         applied.shape[1]==29 and np.all(lo<=hi),'WP5 C2 interior reference schema')
+    for i in range(len(applied)):
+        if gate['lane_feasible'][i] or not geometry['lane_feasible'][i]:continue
+        for j in range(29):
+            x,l,h=map(float,(applied[i,j],lo[i,j],hi[i,j]))
+            if x<l:
+                result[i,j]=max(np.nextafter(lo[i,j],hi[i,j]),
+                                min(hi[i,j],np.float32(2*l-x)))
+            elif x>h:
+                result[i,j]=min(np.nextafter(hi[i,j],lo[i,j]),
+                                max(lo[i,j],np.float32(2*h-x)))
+    need(np.all(result>=lo) and np.all(result<=hi),'WP5 C2 interior reference interval')
+    return result
+
+
+def read_c2_held_capture(model,requested,initial,record,*,operations=None,physical_context=None,initial_proposal=None,geometry_reference=None,interior_projection=False):
     """Replay a complete CPU-held C2 coordinator fixture.
 
     This independent target/solve lineage gate does not replace the persisted
@@ -471,6 +496,8 @@ def read_c2_held_capture(model,requested,initial,record,*,operations=None,physic
     """
     from .lf1_r4_candidate import read_projection,SCHEMA,wp5_c2_geometry_viability
     need(geometry_reference is None or callable(geometry_reference),'WP5 C2 geometry reference scope')
+    need(type(interior_projection) is bool and (not interior_projection or geometry_reference is not None),
+         'WP5 C2 interior reference scope')
     need(type(record) is dict and int(record['stage'])==0 and int(record['integrations'])==10 and
          len(record['prefix'])==len(record['c2_attempts'])==10 and not record['failed'],
          'WP5 C2 held complete capture')
@@ -574,6 +601,9 @@ def read_c2_held_capture(model,requested,initial,record,*,operations=None,physic
             need(set(failed_ids)<=set(ids),'WP5 C2 retained lane viability')
             if not accepted:
                 expected=geometry['replacement'] if geometry_reference is not None else gate['projection']['applied']
+                if interior_projection:
+                    need(batch,'WP5 C2 interior batch reference')
+                    expected=read_wp5_c2_interior_target(u,gate,geometry)
                 if batch:expected=np.where(np.isin(np.arange(width),failed_ids)[:,None],expected,u)
                 need(not same(expected,u),'WP5 C2 held correction progress')
                 # Count changed targets separately from actually evaluated lanes.
@@ -2363,7 +2393,7 @@ def wp5_reader_group(*,live=False,timing=None):
     if timing is not None:timing['shutdown_ns']=time.monotonic_ns()-closing
 
 
-def reconcile_wp2_packet(raw,operations,inputs,limits,metadata,control_index,*,horizon=10,candidate_target=None,full_control=False,wp4_dynamic=None,adaptive=False,wp5_batch=False,decoded_out=None,search_rule=None,c2_held=False,segment_context=None,geometry_reference=None):
+def reconcile_wp2_packet(raw,operations,inputs,limits,metadata,control_index,*,horizon=10,candidate_target=None,full_control=False,wp4_dynamic=None,adaptive=False,wp5_batch=False,decoded_out=None,search_rule=None,c2_held=False,segment_context=None,geometry_reference=None,interior_projection=False):
     """Independent packet/journal replay on archived or explicit dynamic starts.
     Dynamic per-packet acceptance is conditional on supplied inputs; the
     ordered prefix reader binds qpos/qvel continuity, not fullstate or learning.
@@ -2501,7 +2531,8 @@ def reconcile_wp2_packet(raw,operations,inputs,limits,metadata,control_index,*,h
         c2_review=read_c2_held_capture(inputs['model'],wp4_dynamic['requested'],start,record,
             operations=operations,physical_context=dict(limits=limits,metadata=metadata,
                 search_rule=search_rule,tolerance=frozen),initial_proposal=wp4_dynamic['proposal'],
-                **({'geometry_reference':geometry_reference} if geometry_reference is not None else {}))
+                interior_projection=interior_projection,
+                    **({'geometry_reference':geometry_reference} if geometry_reference is not None else {}))
         if isinstance(groups,_WP5C2Groups):
             need(c2_review['streaming']['groups_loaded']==len(groups)==10,
                  'WP5 C2 streaming full-control coverage')
@@ -3335,7 +3366,7 @@ def read_wp4_learner_boundary(np,evidence,obs,raw,scaled,reward,done,limits,*,re
                 runtime_authorized=False,scientific_acceptance=False)
 
 
-def read_wp5_physical_edge(jax,out,tick,receipts,operations,inputs,limits,metadata,*,journal_plan_sha256=None,preaccept=False,completed_rollout=False,reset_start=None,search_rule=None,c2_held=False,geometry_reference=None):
+def read_wp5_physical_edge(jax,out,tick,receipts,operations,inputs,limits,metadata,*,journal_plan_sha256=None,preaccept=False,completed_rollout=False,reset_start=None,search_rule=None,c2_held=False,geometry_reference=None,interior_projection=False):
     """Independent persisted all-lane physical edge; no native dispatch.
 
     With a plan digest, reconstruct operations from the reserved sibling
@@ -3472,6 +3503,7 @@ def read_wp5_physical_edge(jax,out,tick,receipts,operations,inputs,limits,metada
                     full_control=True,wp4_dynamic=dynamic,adaptive=search_rule is None,wp5_batch=True,
                     decoded_out=None if preaccept and ledger is None else packet,search_rule=search_rule,
                     **(dict(c2_held=True,segment_context=(out,tick,receipts)) if c2_held else {}),
+                    interior_projection=interior_projection,
                     **({'geometry_reference':geometry_reference} if geometry_reference is not None else {}))
             finally:
                 if writing is not None:

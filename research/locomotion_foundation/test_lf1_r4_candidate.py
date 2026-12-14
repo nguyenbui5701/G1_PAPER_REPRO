@@ -49,6 +49,31 @@ class R4CandidateTest(unittest.TestCase):
         bad=c.wp5_c2_geometry_viability(np,model,gap,overlap,v,acc,mass,u,gate)
         self.assertFalse(bad['lane_feasible'][0])
         self.assertEqual(bad['replacement'].tobytes(),u.tobytes())
+        # Actual fresh STOP boundary (lane39 joint17): one FP32 ULP
+        # outside the last evaluated box; never waive the gate.
+        from .lf1_r4_solver_exit_witness import read_wp5_c2_interior_target
+        old_u=np.zeros((3,29),np.float32)
+        bound=np.float32(.155151576)
+        old_u[0,17]=np.nextafter(bound,np.float32(np.inf))
+        old_u[1,17]=old_u[0,17]
+        hi=np.full_like(old_u,.5);hi[:,17]=bound
+        lo=np.full_like(old_u,-.5);base=np.minimum(old_u,hi)
+        gate_i=dict(lane_feasible=np.array([False,False,True]),projection=dict(lower=lo,upper=hi))
+        geo_i=dict(lane_feasible=np.array([True,False,True]),replacement=base)
+        interior=c.wp5_c2_interior_target(np,old_u,gate_i,geo_i)
+        self.assertEqual(interior.tobytes(),read_wp5_c2_interior_target(old_u,gate_i,geo_i).tobytes())
+        self.assertEqual(interior[0,17],np.nextafter(bound,lo[0,17]))
+        self.assertEqual(interior[1:].tobytes(),base[1:].tobytes())
+        self.assertEqual(interior[0,:17].tobytes(),base[0,:17].tobytes())
+        self.assertEqual(interior[0,18:].tobytes(),base[0,18:].tobytes())
+        # Lower bound and single representable point also remain strict.
+        old_u[0,17]=np.nextafter(lo[0,17],np.float32(-np.inf))
+        geo_i['replacement']=np.clip(old_u,lo,hi)
+        interior=c.wp5_c2_interior_target(np,old_u,gate_i,geo_i)
+        self.assertEqual(interior[0,17],np.nextafter(lo[0,17],hi[0,17]))
+        hi[0,17]=lo[0,17]
+        geo_i['replacement']=np.clip(old_u,lo,hi)
+        self.assertEqual(c.wp5_c2_interior_target(np,old_u,gate_i,geo_i)[0,17],lo[0,17])
         self.assertEqual(c.wp5_c2_forward_widths(17),(16,1))
         self.assertEqual(c.wp5_c2_forward_widths(63),(16,16,16,8,4,2,1))
         self.assertEqual(c.wp5_c2_forward_widths(64),(64,))
@@ -278,6 +303,21 @@ class R4CandidateTest(unittest.TestCase):
         small,profile=provider(jax.tree_util.tree_map(lambda x:x[:16],state))
         self.assertFalse(profile['cache_hit'])
         self.assertEqual(np.asarray(baseline.qpos[:16]).tobytes(),np.asarray(small.qpos).tobytes())
+        # Model-lifetime resident transport uses the same unpadded widths,
+        # independently reconstructed including all untouched lanes.
+        for width in (16,8,4,2,1):
+            indices=j.asarray(np.arange(width)*2,j.int32)
+            picked=provider.gather(state,indices)
+            expected=jax.tree_util.tree_map(lambda x:np.asarray(x)[np.asarray(indices)],state)
+            for a,b in zip(picked,expected):self.assertEqual(np.asarray(a).tobytes(),b.tobytes())
+            new=picked._replace(qpos=picked.qpos+10)
+            merged=provider.merge(state,indices,new)
+            ref=np.asarray(state.qpos).copy();ref[np.asarray(indices)]=np.asarray(new.qpos)
+            self.assertEqual(np.asarray(merged.qpos).tobytes(),ref.tobytes())
+            self.assertEqual(np.asarray(merged.ctrl).tobytes(),np.asarray(state.ctrl).tobytes())
+            self.assertTrue(bool(provider.finite(merged)))
+        self.assertFalse(bool(provider.finite(state._replace(qpos=state.qpos.at[0,0].set(j.nan)))))
+        self.assertEqual(set(provider.cache),{64,16})  # transport never dispatches forward
         reference={'qM':np.zeros((64,2),np.float32)}
         change={'qM':np.zeros((2,2),np.float32)}
         self.assertTrue(wp5_c2_compiled_compare(np,reference,change,[2,28])['exact'])

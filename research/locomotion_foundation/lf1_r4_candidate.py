@@ -395,6 +395,30 @@ def wp5_c2_geometry_viability(np,model,gap_fn,qpos,qvel,acceleration,mass,applie
     return result
 
 
+def wp5_c2_interior_target(np,applied,gate,geometry):
+    """Strict same-state proposal only; never an acceptance or a new action.
+
+    For a geometry-safe lane whose evaluated target lies outside the force
+    interval, take the violated bound plus one inward correction distance
+    (at least one representable FP32 step, if available). Clip to the same
+    existing interval. Leave geometry-risk proposals and other joints intact.
+    """
+    p=gate['projection'];lo,hi=p['lower'],p['upper']
+    base=geometry['replacement']
+    need(applied.dtype==lo.dtype==hi.dtype==base.dtype==np.float32 and
+         applied.shape==lo.shape==hi.shape==base.shape and applied.ndim==2 and
+         applied.shape[1]==29 and np.all(lo<=hi) and np.all(base>=lo) and np.all(base<=hi),
+         'WP5 C2 interior proposal schema')
+    mask=geometry['lane_feasible'][:,None]&~gate['lane_feasible'][:,None]
+    lower=mask&(applied<lo);upper=mask&(applied>hi)
+    l,h,u=(x.astype(np.float64) for x in (lo,hi,applied))
+    inward_lo=np.maximum(np.nextafter(lo,hi),np.minimum(hi,(l+(l-u)).astype(np.float32)))
+    inward_hi=np.minimum(np.nextafter(hi,lo),np.maximum(lo,(h-(u-h)).astype(np.float32)))
+    out=np.where(lower,inward_lo,np.where(upper,inward_hi,base))
+    need(np.all(out>=lo) and np.all(out<=hi),'WP5 C2 interior proposal interval')
+    return out
+
+
 class _WP5CompiledForward:
     """Model-lifetime compiled canonical forward, one exact ABI per width.
 
@@ -404,6 +428,18 @@ class _WP5CompiledForward:
     def __init__(self,jax,model,forward):
         self.jax=jax;self.model=model;self.cache={}
         self.kernel=jax.jit(jax.vmap(lambda d:forward(model,d)))
+        # Reuse the existing lane-axis primitive in model-lifetime compiled
+        # tree kernels. No per-leaf host dispatch, no additional forward width.
+        import jax.numpy as jp
+        from .lf1_r4_r3_held import pack_exit
+        self.gather=jax.jit(lambda data,ids:wp5_correction_lanes(
+            jax,jp,data,ids,width=WP5_SHARD))
+        self.merge=jax.jit(lambda old,ids,new:wp5_correction_lanes(
+            jax,jp,old,ids,width=WP5_SHARD,replacement=new))
+        self.pack=jax.jit(lambda d,ex,meta,h:(d,dict(exit=pack_exit(jp,ex),metadata=meta,history=h)))
+        self.counts=jax.jit(lambda h:(jp.sum(h['attempts']),jp.sum(h['history']['count'])))
+        self.finite=jax.jit(lambda data:jp.all(jp.stack(
+            [jp.all(jp.isfinite(x)) for x in jax.tree_util.tree_leaves(data)])))
 
     def __call__(self,data):
         import time
@@ -1382,7 +1418,9 @@ def wp2_control_capture(jax,jp,forward,euler,full_m,sample,contact_sample,model,
             scientific_acceptance=False,runtime_authorized=False)
     def valid_tree(data):
         xs,st=jax.tree_util.tree_flatten(data)
-        return st==structure and schema(xs)==template and all(bool(jax.device_get(jp.all(jp.isfinite(x)))) for x in xs)
+        if st!=structure or schema(xs)!=template:return False
+        if compiled_forward is not None:return bool(jax.device_get(compiled_forward.finite(data)))
+        return all(bool(jax.device_get(jp.all(jp.isfinite(x)))) for x in xs)
     need(valid_tree(initial) and bool(jp.all(jp.isfinite(target))),'WP2 initial carry values')
     prefix=[];forwards=integrations=0
     c2_attempts=[]
@@ -1440,11 +1478,12 @@ def wp2_control_capture(jax,jp,forward,euler,full_m,sample,contact_sample,model,
         ids=list(range(lanes)) if active is None else active
         if compiled_forward is not None:
             import time,json
-            gather_start=time.monotonic_ns()
+            gather_start=time.monotonic_ns();solve_start=gather_start
         selected=len(ids)!=lanes
+        resident=compiled_forward is not None and c2_held and selected
         need(not selected or (c2_held and research_batch and previous is not None and ids),
              'WP5 C2 selective forward scope')
-        if selected:
+        if selected and not resident:
             # Gather only from the original pre-state, never a rejected solve.
             idx=jp.asarray(ids,jp.int32)
             evaluated=wp5_correction_lanes(jax,jp,data,idx,width=lanes)
@@ -1459,35 +1498,57 @@ def wp2_control_capture(jax,jp,forward,euler,full_m,sample,contact_sample,model,
             pieces=[];timings=[];offset=0;transport_ns=0
             for width in wp5_c2_forward_widths(len(ids)):
                 began=time.monotonic_ns()
-                part=jax.tree_util.tree_map(lambda x:x[offset:offset+width],evaluated)
-                jax.block_until_ready(part);transport_ns+=time.monotonic_ns()-began
+                if resident:
+                    chunk_ids=jp.asarray(ids[offset:offset+width],jp.int32)
+                    part=compiled_forward.gather(data,chunk_ids)
+                    jax.block_until_ready(part);gather_ns+=time.monotonic_ns()-began
+                else:
+                    part=evaluated if len(ids)==width else jax.tree_util.tree_map(lambda x:x[offset:offset+width],evaluated)
+                    jax.block_until_ready(part);transport_ns+=time.monotonic_ns()-began
                 result,profile=compiled_forward(part)
                 need(profile['cache_hit'] and profile['lower_ns']==profile['compile_ns']==0,
                      'WP5 C2 unqualified compiled executable')
                 timings.append(profile);pieces.append(result);offset+=width
             need(offset==len(ids),'WP5 C2 partition lane coverage')
             began=time.monotonic_ns()
-            solved,ex,meta,h=pieces[0] if len(pieces)==1 else jax.tree_util.tree_map(
-                lambda *xs:jp.concatenate(xs,axis=0),*pieces)
-            jax.block_until_ready((solved,ex,meta,h));transport_ns+=time.monotonic_ns()-began
+            if not resident:
+                solved,ex,meta,h=pieces[0] if len(pieces)==1 else jax.tree_util.tree_map(
+                    lambda *xs:jp.concatenate(xs,axis=0),*pieces)
+                jax.block_until_ready((solved,ex,meta,h));transport_ns+=time.monotonic_ns()-began
         if operation is not None:
-            jax.block_until_ready((solved,ex,meta,h))
-            attempts=int(jp.sum(h['attempts']))
-            trials=int(jp.sum(h['history']['count']))
+            if resident:
+                counts=[compiled_forward.counts(piece[3]) for piece in pieces]
+                host=jax.device_get(counts)
+                attempts=sum(int(x[0]) for x in host);trials=sum(int(x[1]) for x in host)
+            else:
+                jax.block_until_ready((solved,ex,meta,h))
+                attempts=int(jp.sum(h['attempts']))
+                trials=int(jp.sum(h['history']['count']))
             operation('END','forward',forwards,len(ids),dict(attempts=attempts,positive_trials=trials),**options)
         forwards+=1
         if compiled_forward is not None:merge_start=time.monotonic_ns()
-        packet=dict(exit=pack_exit(jp,ex),metadata=meta,history=h)
-        if selected:
-            # Preserve the accepted solve bit-for-bit for every inactive lane.
-            solved,packet=wp5_correction_lanes(jax,jp,previous,idx,width=lanes,replacement=(solved,packet))
+        if resident:
+            # Merge each original unpadded chunk directly into the accepted
+            # device tree. No concatenated intermediate compact Data packet.
+            merged=previous;offset=0
+            for width,piece in zip(wp5_c2_forward_widths(len(ids)),pieces):
+                chunk_ids=jp.asarray(ids[offset:offset+width],jp.int32)
+                merged=compiled_forward.merge(merged,chunk_ids,compiled_forward.pack(*piece))
+                offset+=width
+            need(offset==len(ids),'WP5 C2 resident merge coverage')
+            solved,packet=merged
+            ex,meta,h=packet['exit'],packet['metadata'],packet['history']
+        else:
+            if compiled_forward is not None:
+                solved,packet=compiled_forward.pack(solved,ex,meta,h)
+            else:packet=dict(exit=pack_exit(jp,ex),metadata=meta,history=h)
+            if selected:
+                # Preserve the accepted solve bit-for-bit for every inactive lane.
+                solved,packet=wp5_correction_lanes(jax,jp,previous,idx,width=lanes,replacement=(solved,packet))
         if compiled_forward is not None:
             jax.block_until_ready((solved,packet))
-            tag='WP5_C2_RESET_FORWARD_PROFILE' if reset_only else 'WP5_C2_FORWARD_PROFILE'
-            print(tag+' '+json.dumps(dict(control=operation.index,shard=operation.out.parent.name,
-                forward=forwards-1,lanes=len(ids),chunks=timings,gather_ns=gather_ns,
-                transport_ns=transport_ns,merge_ns=time.monotonic_ns()-merge_start),
-                sort_keys=True,separators=(',',':')),flush=True)
+            merge_ns=time.monotonic_ns()-merge_start
+            validation_start=time.monotonic_ns()
         # Forward is an observation at the input state, never an integration.
         # Check exact transport before allowing the next Euler.
         import numpy as np
@@ -1515,6 +1576,14 @@ def wp2_control_capture(jax,jp,forward,euler,full_m,sample,contact_sample,model,
             and bool(jp.all(ex['scaled_gradient']<ex['tolerance'])) and valid_tree(solved)
             and bool(jp.array_equal(solved.qacc,solved.qacc_warmstart))
             and bool(jp.array_equal(solved.ctrl,data.ctrl)))
+        if compiled_forward is not None:
+            tag='WP5_C2_RESET_FORWARD_PROFILE' if reset_only else 'WP5_C2_FORWARD_PROFILE'
+            end=time.monotonic_ns()
+            print(tag+' '+json.dumps(dict(control=operation.index,shard=operation.out.parent.name,
+                forward=forwards-1,lanes=len(ids),chunks=timings,gather_ns=gather_ns,
+                transport_ns=transport_ns,merge_ns=merge_ns,validation_ns=end-validation_start,
+                solve_wall_ns=end-solve_start,device_resident=resident),
+                sort_keys=True,separators=(',',':')),flush=True)
         return solved,packet,ok
     pre=initial
     for _ in range(horizon):
@@ -1586,6 +1655,8 @@ def wp2_control_capture(jax,jp,forward,euler,full_m,sample,contact_sample,model,
                         if geometry is not None:
                             lane_ok=lane_ok&geometry['lane_feasible']
                             replacement=geometry['replacement']
+                            if compiled_forward is not None:
+                                replacement=wp5_c2_interior_target(np,u,gate,geometry)
                         if research_batch:replacement=np.where(lane_ok[:,None],u,replacement)
                         if replacement.tobytes()!=u.tobytes():
                             if research_batch:
@@ -3751,7 +3822,8 @@ def bind_wp2_model(api, root, inputs, r3_raw, *, research_cap=3,adaptive=False,s
                                 capture.receipts['physical_packet_00.leaf'],capture.cap)
         review=reconcile_wp2_packet(payload,ops,inputs,limits,evidence['setup'],0,
             full_control=True,wp4_dynamic=dynamic,wp5_batch=True,search_rule=search_rule,
-            c2_held=True,segment_context=(capture.out,0,capture.receipts),geometry_reference=geometry_reader)
+            c2_held=True,segment_context=(capture.out,0,capture.receipts),geometry_reference=geometry_reader,
+            interior_projection=True)
         # Historical cross-run FAIL is immutable. This new qualification
         # uses the separately budgeted live same-executable and cross-width
         # comparison on identical input; never equates the old failure to PASS.
@@ -4239,7 +4311,7 @@ def bind_wp2_model(api, root, inputs, r3_raw, *, research_cap=3,adaptive=False,s
                 need(capture is wp5_capture and pending and not preaccepted and tick==next_tick,'WP5 preaccept provider order')
                 review=read_wp5_physical_edge(jax,capture.out,tick,capture.receipts,None,
                     inputs,limits,evidence['setup'],journal_plan_sha256=plan_sha256,preaccept=True,
-                    search_rule=search_rule,**(dict(c2_held=True,geometry_reference=geometry_reader) if c2_held else {}))
+                    search_rule=search_rule,**(dict(c2_held=True,geometry_reference=geometry_reader,interior_projection=True) if c2_held else {}))
                 if review['physical_review']['accepted_control']:preaccepted=True
                 return review
             def finalize(capture,tick):
@@ -4248,7 +4320,7 @@ def bind_wp2_model(api, root, inputs, r3_raw, *, research_cap=3,adaptive=False,s
                      and tick==next_tick,'WP5 lifecycle provider order')
                 review=read_wp5_physical_edge(jax,capture.out,tick,capture.receipts,None,
                     inputs,limits,evidence['setup'],journal_plan_sha256=plan_sha256,
-                    reset_start=verified_resets,search_rule=search_rule,**(dict(c2_held=True,geometry_reference=geometry_reader) if c2_held else {}))
+                    reset_start=verified_resets,search_rule=search_rule,**(dict(c2_held=True,geometry_reference=geometry_reader,interior_projection=True) if c2_held else {}))
                 if (all(review[k] is True for k in ('full_Data_transport_verified','learning_transport_verified',
                                                    'journal_origin_verified')) and
                     review['reset_lineage']['current_group_verified'] is True and
@@ -5574,7 +5646,7 @@ def wp5_native_context(*,reserved=False,r5_fresh=False):
 
 # Physical-only C2 admission is deliberately disjoint from WP5 scratch PPO.
 # The Owner executes the exact pinned launcher; no historical grant is used.
-WP5_C2_PHYSICAL_SCOPE='WP5_R6_C2_FRESH_POLICY_PHYSICAL_ONLY_ONCE_8'
+WP5_C2_PHYSICAL_SCOPE='WP5_R6_C2_INTERIOR_RESIDENT_PHYSICAL_ONLY_ONCE_9'
 
 
 def wp5_c2_physical_plan(root,cpu_archive,r3_archive,r15_archive,source):
@@ -5602,7 +5674,8 @@ def wp5_c2_physical_plan(root,cpu_archive,r3_archive,r15_archive,source):
     prior_ordered_source='b6f6f13d2cc86b012124e44d9dfe4a62aca33e87'
     prior_dense_source='e9dea0daf9f6f546c4caba031f01547abf860ab4'
     prior_newton_source='a55b6dd8350053a9f5f916bf71939acb919e27e3'
-    ancestors=(prior_newton_source,prior_dense_source,prior_ordered_source,prior_dynamics_source,prior_pin_repair,prior_crb_source,prior_compiled,prior_geometry,prior_native,base)
+    prior_fresh_source='18253bdc07b0c6316ab655864a16c4da7e28e7d3'
+    ancestors=(prior_fresh_source,prior_newton_source,prior_dense_source,prior_ordered_source,prior_dynamics_source,prior_pin_repair,prior_crb_source,prior_compiled,prior_geometry,prior_native,base)
     need(all(nq.git(root,'rev-parse','HEAD'+'^'*depth).decode().strip()==expected
              for depth,expected in enumerate(ancestors,1)),
          'WP5 C2 physical requires exact STOP and streaming CPU ancestors')
@@ -5756,6 +5829,33 @@ def wp5_c2_physical_plan(root,cpu_archive,r3_archive,r15_archive,source):
     need(all(retained_review[k] is True for k in ('accepted_control','all_attempts_replayed','geometry_replayed')) and
          retained_review['compiled_repro']['exact'] is True and
          retained_review['correction_lane_forwards']==229,'WP5 C2 prior retained acceptance')
+    fresh_slot=Path('/data/nguyenbui/iarl/lf1_wp5_once_89d819026814781a115aaa7b5d8cca53d53ce81fbd3033ca100e1edded4b5d42')
+    fresh_stop=dict(bytes=27132,sha256='ea185b6730393bf601b09df35913fa1fccce5d7093f6334f7c97bfc5a2abf1eb')
+    old_fresh=nq.exact_json(read_packet(fresh_slot/'qualification.result.json',fresh_stop,16777216))
+    need(old_fresh['plan']['source']==prior_fresh_source and
+         old_fresh['plan_sha256']==fresh_slot.name.removeprefix('lf1_wp5_once_') and
+         not old_fresh['retry_allowed'] and not old_fresh['full_control_pass'] and
+         old_fresh['compiled_repro']['exact'] is True and
+         old_fresh['cold_accounting']['recorded_complete_counts']==dict(lane_forwards=2124,
+            lane_integrations=1280,positive_trials=10102,solver_attempts=10102) and
+         old_fresh['cold_accounting']['c2_completed_correction_lane_forwards']==588,
+         'WP5 C2 exact consumed fresh projection STOP')
+    fresh_packets={
+        'fresh.initial.json':dict(bytes=100,sha256='facdca53fce8518d253528cb67d024bc76a72111bc7b9b35346c01c7a9c46893'),
+        'fresh_00.review.json':dict(bytes=5683,sha256='8758abb89d6e112a293d5299df0cf9cfeed1bc847a2e15037650f8d76ada6a20'),
+        'fresh_01.preaccept.json':dict(bytes=422,sha256='e448f1cbd8e6bab36d6c601b90e67215ae2c932ba96aff6a32120acc3dcb9d98'),
+        'shard_001/physical_packet_01.leaf':dict(bytes=2855015,sha256='52ff9d73cf72d21fd86c24ecb17673940db624eccd821dcdf76c1bea9c712c10'),
+        'shard_001/c2_group_01_00.leaf':dict(bytes=6322780,sha256='1ea67cad73877d13148fefd6e3d427cb57063cdbb93f0fb13ab0440a4f7cecf4'),
+        'shard_001/physical_pre_01.leaf':dict(bytes=2097244,sha256='2fa287f6c10ef011ea3eebde1a2307bfd4f145834b0b87496f70944335bbfa64'),
+        'compiled_repro.review.json':dict(bytes=12870,sha256='9a029ac27a9263414df32d3b6ac614931d6ad88e12462b4ac3bec63449f63a07')}
+    for name,pin in fresh_packets.items():
+        read_packet(fresh_slot/name,pin,32<<20,verify_only=True)
+    a=nq.exact_json(read_packet(fresh_slot/'fresh_00.review.json',fresh_packets['fresh_00.review.json'],16777216))
+    b=nq.exact_json(read_packet(fresh_slot/'fresh_01.preaccept.json',fresh_packets['fresh_01.preaccept.json'],16777216))
+    need(all(a[k] is True for k in ('accepted_control','full_Data_transport_verified',
+         'learning_transport_verified','all_attempts_replayed','geometry_replayed')) and
+         a['correction_lane_forwards']==220 and b['accepted_control'] is False and
+         b['correction_lane_forwards']==139,'WP5 C2 prior fresh acceptance and STOP')
     tree=nq.git(root,'rev-parse','HEAD^{tree}').decode().strip()
     for x in (cpu_archive,r3_archive,r15_archive):
         p=Path(x);need(p.is_absolute() and p==p.resolve() and p.is_file(),'WP5 C2 physical archive path')
@@ -5814,6 +5914,8 @@ def wp5_c2_physical_plan(root,cpu_archive,r3_archive,r15_archive,source):
         prior_ordered_stop=ordered_stop,prior_ordered_slot=str(ordered_slot),prior_ordered_packets=ordered_packets,
         prior_dense_stop=dense_stop,prior_dense_slot=str(dense_slot),prior_dense_packets=dense_packets,
         prior_newton_stop=newton_stop,prior_newton_slot=str(newton_slot),prior_newton_packets=newton_packets,
+        prior_fresh_stop=fresh_stop,prior_fresh_slot=str(fresh_slot),prior_fresh_packets=fresh_packets,
+        interior_projection='FP32_INWARD_EXCESS_V1',resident_correction='COMPILED_TREE_CHUNKS_V1',
         crb_adapter=crb,crb_parents=parents,dense_factor_reference='FP64_DENSE_BACKWARD_ERROR_V1',
         newton_direction_reference='FP64_NEWTON_DIRECTION_BACKWARD_ERROR_V1',
         compiled_repro_widths=[64,16,8,4,2,1],
@@ -6187,7 +6289,7 @@ def wp5_c2_physical_supervise(cpu_archive,r3_archive,r15_archive,source,approval
                     diagnostic_first_execute_ns=first['execute_ns'],diagnostic_repeat_execute_ns=repeat['execute_ns'],
                     control_execute_ns=0,reset_execute_ns=0,control_calls=0,reset_calls=0)
             def execution_rows(items,kind,*,record_widths=True):
-                lane_total=kernel_total=gather_ns=transport_ns=merge_ns=execute_ns=0
+                lane_total=kernel_total=gather_ns=transport_ns=merge_ns=execute_ns=validation_ns=solve_wall_ns=resident_calls=0
                 forward_next={}
                 for row in items:
                     key=(row['shard'],row['control'])
@@ -6195,9 +6297,12 @@ def wp5_c2_physical_supervise(cpu_archive,r3_archive,r15_archive,source,approval
                     forward_next[key]=row['forward']+1
                     need(tuple(x['width'] for x in row['chunks'])==wp5_c2_forward_widths(row['lanes']),
                          'WP5 C2 compiled partition widths')
-                    for k in ('gather_ns','transport_ns','merge_ns'):
+                    for k in ('gather_ns','transport_ns','merge_ns','validation_ns','solve_wall_ns'):
                         need(type(row[k]) is int and row[k]>=0,'WP5 C2 compiled transport timing')
                     gather_ns+=row['gather_ns'];transport_ns+=row['transport_ns'];merge_ns+=row['merge_ns']
+                    validation_ns+=row['validation_ns'];solve_wall_ns+=row['solve_wall_ns']
+                    need(type(row['device_resident']) is bool,'WP5 resident profile flag')
+                    resident_calls+=int(row['device_resident'])
                     lane_total+=row['lanes'];kernel_total+=len(row['chunks'])
                     for x in row['chunks']:
                         k=str(x['width'])
@@ -6210,7 +6315,8 @@ def wp5_c2_physical_supervise(cpu_archive,r3_archive,r15_archive,source,approval
                         execute_ns+=x['execute_ns']
                 return dict(logical_forwards=len(items),evaluated_lanes=lane_total,
                     kernel_invocations=kernel_total,gather_ns=gather_ns,transport_ns=transport_ns,
-                    merge_ns=merge_ns,execute_ns=execute_ns)
+                    merge_ns=merge_ns,execute_ns=execute_ns,validation_ns=validation_ns,
+                    solve_wall_ns=solve_wall_ns,resident_calls=resident_calls)
             control_profile=execution_rows(forwards,'control');reset_profile=execution_rows(resets,'reset')
             need(control_profile['kernel_invocations']<=plan['max_control_kernel_invocations'] and
                  reset_profile['kernel_invocations']<=plan['max_reset_kernel_invocations'],
