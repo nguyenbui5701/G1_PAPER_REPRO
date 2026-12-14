@@ -240,7 +240,7 @@ def reference_eval(p,acc,*,returned=None):
     return result
 
 
-def read_one_step_viability(model,requested,applied,q,v,acceleration,packet,*,research_carry,post=None,research_batch=False,detail=False):
+def read_one_step_viability(model,requested,applied,q,v,acceleration,packet,*,research_carry,post=None,research_batch=False,detail=False,proof_cache=None):
     """Independent Euler enclosure and projection replay, including raw lane batches.
     Optional post is measured wide/rounded joint q,v, not a new solve.
     Never treats a proposed replacement as the already evaluated target.
@@ -286,92 +286,140 @@ def read_one_step_viability(model,requested,applied,q,v,acceleration,packet,*,re
         for k in fields:
             x=packet[k];need(isinstance(x,np.ndarray) and x.shape==shape and x.dtype==np.float64
                              and np.isfinite(x).all(),'WP3 reader envelope field')
-    dt=float(np.float32(model['timestep']));need(dt==float(np.float32(.002)),'WP3 reader timestep')
-    # All finite IEEE inputs are dyadic. The largest denominator is a
-    # common multiple, so integer cross-products retain exact comparisons.
-    def scaled(*values):
-        pairs=[float(x).as_integer_ratio() for x in values]
-        scale=max(d for _,d in pairs)
-        return [scale]+[n*(scale//d) for n,d in pairs]
-    x=q.astype(np.float64);y=v.astype(np.float64)
-    def outward(a,b,direction):
-        return np.nextafter(a+np.nextafter(dt*b,direction),direction)
-    vl=outward(y,acceleration,-np.inf);vh=outward(y,acceleration,np.inf)
-    ql=outward(x,vl,-np.inf);qh=outward(x,vh,np.inf)
-    cl,ch,cvl,cvh=(a.astype(dtype).astype(np.float64) for a in (ql,qh,vl,vh))
-    expected=(ql,qh,vl,vh,cl,ch,cvl,cvh,np.minimum(np.minimum(x,ql),cl),np.maximum(np.maximum(x,qh),ch))
-    need(np.isfinite(expected).all(),'WP3 reader finite enclosure')
-    if supplied:
-        need(all(np.array_equal(packet[k],z) for k,z in zip(fields,expected)),'WP3 independent Euler enclosure')
-    else:packet=dict(zip(fields,expected))
-    for values in zip(x.flat,y.flat,acceleration.flat,vl.flat,vh.flat,ql.flat,qh.flat):
-        d,X,Y,Z,H,V0,V1,Q0,Q1=scaled(*values[:3],dt,*values[3:])
-        ev=Y*d+H*Z
-        eq=X*d*d+H*ev
-        need(V0*d<=ev<=V1*d and Q0*d*d<=eq<=Q1*d*d,'WP3 exact rational Euler enclosure')
-    # Independent raw-only route reconstructs the safety condition without
-    # invoking the producer, so a failed projection can still be replayed.
-    need(model.get('compiled_schema_pass') is True and model.get('actuator_gravity_compensation') is False
-         and len(model['rows'])==29 and len(model['neutral'])==36,'WP3 reader model')
-    if supplied:
-        read_projection(np,model,requested,q,v,packet['reach_lo'],packet['reach_hi'],
-                        packet['projection'],archived_target=True)
+    need(proof_cache is None or (research_batch and supplied and not detail and
+         research_carry=='M1' and type(proof_cache) is dict and len(proof_cache)<=384),
+         'WP5 exact proof cache scope')
+    if proof_cache is not None:
+        # This ephemeral live preaccept cache is created empty by the canonical
+        # control loop for one physical substep. Cold persisted replay does
+        # not use it. Reuse only complete independently checked lane inputs,
+        # never an approximate match, a lane ID, or a producer PASS alone.
+        import json
         p=packet['projection']
-        feasible=np.all((applied>=p['lower'])&(applied<=p['upper']),axis=-1)
-    else:feasible=True
-    # Independently check the evaluated target itself, not just the proposal:
-    # exact rational arithmetic on device-typed gains/limits and hull edges.
-    rows=model['rows']
-    for i,row in enumerate(rows):
-        k=float(row['gain'][0])
-        need((row['joint'],row['actuator'],row['qpos'],row['dof'])==(i+1,i,i+7,i+6)
-             # MuJoCo actuator_gear is a six-component vector.
-             and tuple(row['gear'])==(1.,)+(0.,)*5 and k>0
-             and tuple(row['gain'])==(k,)+(0.,)*9 and tuple(row['bias'])==(0.,-k)+(0.,)*8
-             and type(row['actuator_force_limited']) is bool,'WP3 reader transmission')
-    def bounds(name):
-        b=np.asarray([r[name] for r in rows],np.float32).astype(np.float64)
-        need(b.shape==(29,2) and np.isfinite(b).all(),'WP3 device force bounds')
-        return b.T
-    gain=np.asarray([r['gain'][0] for r in rows],np.float32).astype(np.float64)
-    limited=np.asarray([r['actuator_force_limited'] for r in rows])
-    low,high=bounds('joint_force_range')
-    alo,ahi=bounds('actuator_force_range')
-    low=np.where(limited,np.maximum(low,alo),low)
-    high=np.where(limited,np.minimum(high,ahi),high)
-    jlo,jhi=bounds('joint_range');clo,chi=bounds('control_range')
-    neutral=np.asarray(model['neutral'][7:],np.float32).astype(np.float64)
-    slo=np.maximum(np.maximum(jlo,clo),neutral-.5)
-    shi=np.minimum(np.minimum(jhi,chi),neutral+.5)
-    x,y=packet['reach_lo'],packet['reach_hi']
-    span=np.maximum(np.abs(slo),np.abs(shi))+np.maximum(np.abs(x),np.abs(y))
-    mag=gain*span
-    need(np.all(np.isfinite(mag)&(mag<float(np.finfo(np.float32).max)/4)),'WP3 reader force arithmetic')
-    unit=math.ldexp(1.,-24)
-    delta=np.nextafter((4*unit/(1-4*unit))*gain*span+4*math.ldexp(1.,-126),np.inf)
-    if supplied:need(np.array_equal(delta,p['force_rounding_bound']),'WP3 independent force guard')
-    inside=(jlo<=x)&(x<=y)&(y<=jhi)&(slo<=applied)&(applied<=shi)
-    forces=np.empty(shape,np.bool_)
-    violations=[]
-    for i,values in enumerate(zip(applied.flat,delta.flat,np.broadcast_to(gain,shape).flat,
-                                  np.broadcast_to(low,shape).flat,np.broadcast_to(high,shape).flat,x.flat,y.flat)):
-        d,U,G,K,L,R,A,B=scaled(*values)
-        lower_ok=(L+G)*d<=K*(U-B)
-        upper_ok=K*(U-A)<=(R-G)*d
-        forces.flat[i]=lower_ok and upper_ok
-        if detail and not (inside.flat[i] and forces.flat[i]):
-            violations.append(dict(joint_index=i,position_hull_ok=bool(jlo[i]<=x[i]<=y[i]<=jhi[i]),
-                static_target_ok=bool(slo[i]<=applied[i]<=shi[i]),
-                lower_force_ok=bool(lower_ok),upper_force_ok=bool(upper_ok),
-                reach_lo=float(x[i]),reach_hi=float(y[i]),applied=float(applied[i]),
-                force_lower=float(low[i]),force_upper=float(high[i]),
-                lower_margin=float(gain[i]*(float(applied[i])-y[i])-delta[i]-low[i]),
-                upper_margin=float(high[i]-gain[i]*(float(applied[i])-x[i])-delta[i])))
-    accepted=np.atleast_1d(np.all(inside&forces,axis=-1))&feasible
-    if supplied:
-        need(packet['applied_in_conditional_interval'] is bool(accepted.all()),'WP3 reader feasibility disposition')
-        if research_batch:
-            need(np.array_equal(packet['lane_feasible'],accepted),'WP5 independent lane feasibility disposition')
+        names=('requested','applied','lower','upper','correction','neutral_conflict',
+               'initial_outside','outward_risk','reach_within_joint','force_rounding_bound')
+        meta=('schema','reachability_certified','runtime_authorized')
+        need(type(p) is dict and set(p)==set(names)|set(meta) and type(p['schema']) is str
+             and p['reachability_certified'] is False and p['runtime_authorized'] is False,
+             'WP5 cached projection inventory')
+        need(all(isinstance(p[k],np.ndarray) and p[k].shape==shape and
+                 np.isfinite(p[k]).all() for k in names),'WP5 cached projection arrays')
+        need(packet['applied_in_conditional_interval'] is bool(packet['lane_feasible'].all()),
+             'WP5 independent batch disposition')
+        arrays=(requested,applied,q,v,acceleration,packet['applied'],
+                *(packet[k] for k in fields),packet['lane_feasible'],*(p[k] for k in names))
+        model_bytes=json.dumps(model,sort_keys=True,separators=(',',':'),allow_nan=False).encode()
+        header=(model_bytes,research_carry,p['schema'],
+                tuple((x.dtype.str,x.shape[1:]) for x in arrays))
+        keys=[(header,tuple(x[i].tobytes() for x in arrays)) for i in range(len(q))]
+        accepted=np.empty(len(q),np.bool_)
+        missing=[i for i,key in enumerate(keys) if key not in proof_cache]
+        if missing:
+            idx=np.asarray(missing,np.intp)
+            subset={k:(x[idx] if isinstance(x,np.ndarray) else x) for k,x in packet.items()}
+            subset['projection']={k:(x[idx] if isinstance(x,np.ndarray) else x) for k,x in p.items()}
+            subset['applied_in_conditional_interval']=bool(subset['lane_feasible'].all())
+            # Reuse the original independent mathematical implementation
+            # for every new lane proof; no second arithmetic implementation.
+            fresh=read_one_step_viability(model,requested[idx],applied[idx],q[idx],v[idx],
+                acceleration[idx],subset,research_carry=research_carry,research_batch=True)
+            for i,row in zip(missing,fresh['rows']):
+                ok=row['applied_in_conditional_interval']
+                accepted[i]=ok
+                if len(proof_cache)<384:proof_cache[keys[i]]=ok
+        for i,key in enumerate(keys):
+            if key in proof_cache:
+                need(type(proof_cache[key]) is bool,'WP5 cached proof disposition')
+                accepted[i]=proof_cache[key]
+        need(np.array_equal(packet['lane_feasible'],accepted),
+             'WP5 independent cached lane disposition')
+    else:
+        dt=float(np.float32(model['timestep']));need(dt==float(np.float32(.002)),'WP3 reader timestep')
+        # All finite IEEE inputs are dyadic. The largest denominator is a
+        # common multiple, so integer cross-products retain exact comparisons.
+        def scaled(*values):
+            pairs=[float(x).as_integer_ratio() for x in values]
+            scale=max(d for _,d in pairs)
+            return [scale]+[n*(scale//d) for n,d in pairs]
+        x=q.astype(np.float64);y=v.astype(np.float64)
+        def outward(a,b,direction):
+            return np.nextafter(a+np.nextafter(dt*b,direction),direction)
+        vl=outward(y,acceleration,-np.inf);vh=outward(y,acceleration,np.inf)
+        ql=outward(x,vl,-np.inf);qh=outward(x,vh,np.inf)
+        cl,ch,cvl,cvh=(a.astype(dtype).astype(np.float64) for a in (ql,qh,vl,vh))
+        expected=(ql,qh,vl,vh,cl,ch,cvl,cvh,np.minimum(np.minimum(x,ql),cl),np.maximum(np.maximum(x,qh),ch))
+        need(np.isfinite(expected).all(),'WP3 reader finite enclosure')
+        if supplied:
+            need(all(np.array_equal(packet[k],z) for k,z in zip(fields,expected)),'WP3 independent Euler enclosure')
+        else:packet=dict(zip(fields,expected))
+        for values in zip(x.flat,y.flat,acceleration.flat,vl.flat,vh.flat,ql.flat,qh.flat):
+            d,X,Y,Z,H,V0,V1,Q0,Q1=scaled(*values[:3],dt,*values[3:])
+            ev=Y*d+H*Z
+            eq=X*d*d+H*ev
+            need(V0*d<=ev<=V1*d and Q0*d*d<=eq<=Q1*d*d,'WP3 exact rational Euler enclosure')
+        # Independent raw-only route reconstructs the safety condition without
+        # invoking the producer, so a failed projection can still be replayed.
+        need(model.get('compiled_schema_pass') is True and model.get('actuator_gravity_compensation') is False
+             and len(model['rows'])==29 and len(model['neutral'])==36,'WP3 reader model')
+        if supplied:
+            read_projection(np,model,requested,q,v,packet['reach_lo'],packet['reach_hi'],
+                            packet['projection'],archived_target=True)
+            p=packet['projection']
+            feasible=np.all((applied>=p['lower'])&(applied<=p['upper']),axis=-1)
+        else:feasible=True
+        # Independently check the evaluated target itself, not just the proposal:
+        # exact rational arithmetic on device-typed gains/limits and hull edges.
+        rows=model['rows']
+        for i,row in enumerate(rows):
+            k=float(row['gain'][0])
+            need((row['joint'],row['actuator'],row['qpos'],row['dof'])==(i+1,i,i+7,i+6)
+                 # MuJoCo actuator_gear is a six-component vector.
+                 and tuple(row['gear'])==(1.,)+(0.,)*5 and k>0
+                 and tuple(row['gain'])==(k,)+(0.,)*9 and tuple(row['bias'])==(0.,-k)+(0.,)*8
+                 and type(row['actuator_force_limited']) is bool,'WP3 reader transmission')
+        def bounds(name):
+            b=np.asarray([r[name] for r in rows],np.float32).astype(np.float64)
+            need(b.shape==(29,2) and np.isfinite(b).all(),'WP3 device force bounds')
+            return b.T
+        gain=np.asarray([r['gain'][0] for r in rows],np.float32).astype(np.float64)
+        limited=np.asarray([r['actuator_force_limited'] for r in rows])
+        low,high=bounds('joint_force_range')
+        alo,ahi=bounds('actuator_force_range')
+        low=np.where(limited,np.maximum(low,alo),low)
+        high=np.where(limited,np.minimum(high,ahi),high)
+        jlo,jhi=bounds('joint_range');clo,chi=bounds('control_range')
+        neutral=np.asarray(model['neutral'][7:],np.float32).astype(np.float64)
+        slo=np.maximum(np.maximum(jlo,clo),neutral-.5)
+        shi=np.minimum(np.minimum(jhi,chi),neutral+.5)
+        x,y=packet['reach_lo'],packet['reach_hi']
+        span=np.maximum(np.abs(slo),np.abs(shi))+np.maximum(np.abs(x),np.abs(y))
+        mag=gain*span
+        need(np.all(np.isfinite(mag)&(mag<float(np.finfo(np.float32).max)/4)),'WP3 reader force arithmetic')
+        unit=math.ldexp(1.,-24)
+        delta=np.nextafter((4*unit/(1-4*unit))*gain*span+4*math.ldexp(1.,-126),np.inf)
+        if supplied:need(np.array_equal(delta,p['force_rounding_bound']),'WP3 independent force guard')
+        inside=(jlo<=x)&(x<=y)&(y<=jhi)&(slo<=applied)&(applied<=shi)
+        forces=np.empty(shape,np.bool_)
+        violations=[]
+        for i,values in enumerate(zip(applied.flat,delta.flat,np.broadcast_to(gain,shape).flat,
+                                      np.broadcast_to(low,shape).flat,np.broadcast_to(high,shape).flat,x.flat,y.flat)):
+            d,U,G,K,L,R,A,B=scaled(*values)
+            lower_ok=(L+G)*d<=K*(U-B)
+            upper_ok=K*(U-A)<=(R-G)*d
+            forces.flat[i]=lower_ok and upper_ok
+            if detail and not (inside.flat[i] and forces.flat[i]):
+                violations.append(dict(joint_index=i,position_hull_ok=bool(jlo[i]<=x[i]<=y[i]<=jhi[i]),
+                    static_target_ok=bool(slo[i]<=applied[i]<=shi[i]),
+                    lower_force_ok=bool(lower_ok),upper_force_ok=bool(upper_ok),
+                    reach_lo=float(x[i]),reach_hi=float(y[i]),applied=float(applied[i]),
+                    force_lower=float(low[i]),force_upper=float(high[i]),
+                    lower_margin=float(gain[i]*(float(applied[i])-y[i])-delta[i]-low[i]),
+                    upper_margin=float(high[i]-gain[i]*(float(applied[i])-x[i])-delta[i])))
+        accepted=np.atleast_1d(np.all(inside&forces,axis=-1))&feasible
+        if supplied:
+            need(packet['applied_in_conditional_interval'] is bool(accepted.all()),'WP3 reader feasibility disposition')
+            if research_batch:
+                need(np.array_equal(packet['lane_feasible'],accepted),'WP5 independent lane feasibility disposition')
     observed=None
     if post is not None:
         need(type(post) is dict and set(post)=={'wide_q','wide_v','carry_q','carry_v'},'WP3 post inventory')

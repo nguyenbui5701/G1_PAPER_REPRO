@@ -1733,6 +1733,7 @@ def wp2_control_capture(jax,jp,forward,euler,full_m,sample,contact_sample,model,
         # Model-bound producer only, cleared at every new physical pre-state.
         # Cold independent geometry replay never receives this cache.
         pose_cache={} if compiled_forward is not None and c2_coupled else None
+        proof_cache={} if compiled_forward is not None and c2_coupled else None
         for proposal_index in range(5 if c2_held else 1):
             if profile:phase_ns=time.monotonic_ns()
             solved,packet,ok=solve(pre.replace(ctrl=target),active=active,previous=previous)
@@ -1768,7 +1769,8 @@ def wp2_control_capture(jax,jp,forward,euler,full_m,sample,contact_sample,model,
                     gate=one_step_viability(np,viability_model,requested_target,u,q,v,acc,
                                             research_carry=research_carry,research_batch=research_batch)
                     check=read_one_step_viability(viability_model,requested_target,u,q,v,acc,gate,
-                                                  research_carry=research_carry,research_batch=research_batch)
+                        research_carry=research_carry,research_batch=research_batch,
+                        proof_cache=proof_cache if gate is not None else None)
                     viable=check['applied_in_conditional_interval'] is True
                 except (ValueError,FloatingPointError,OverflowError):
                     viable=False
@@ -1855,7 +1857,8 @@ def wp2_control_capture(jax,jp,forward,euler,full_m,sample,contact_sample,model,
                  ('carry_q',post.qpos[...,7:]),('carry_v',post.qvel[...,6:]))}
             try:
                 checked=read_one_step_viability(viability_model,requested_target,u,q,v,acc,gate,
-                             research_carry=research_carry,post=measured,research_batch=research_batch)['conditional_step_accepted']
+                    research_carry=research_carry,post=measured,research_batch=research_batch,
+                    proof_cache=proof_cache if gate is not None else None)['conditional_step_accepted']
             except (ValueError,FloatingPointError,OverflowError):
                 checked=False
             if not checked:return carry_result(initial),receipt(8,failure(packet,wide_post,viability=measured))

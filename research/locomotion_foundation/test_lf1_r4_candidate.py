@@ -896,6 +896,31 @@ class R4CandidateTest(unittest.TestCase):
             return read_one_step_viability(m,req,target,qs,vs,acc,None,
                 research_carry='M1',research_batch=True,post=post)
         self.assertEqual(replay(),br)
+        # Reuse complete exact same-substep proofs, not merely lane IDs.
+        proof_cache={}
+        self.assertEqual(read_one_step_viability(m,req,target,qs,vs,acc,bg,
+            research_carry='M1',research_batch=True,proof_cache=proof_cache),
+            read_one_step_viability(m,req,target,qs,vs,acc,bg,
+            research_carry='M1',research_batch=True))
+        self.assertEqual(len(proof_cache),2)
+        self.assertEqual(read_one_step_viability(m,req,target,qs,vs,acc,bg,
+            research_carry='M1',research_batch=True,post=post,proof_cache=proof_cache),br)
+        self.assertEqual(len(proof_cache),2)
+        changed_gate=copy.deepcopy(bg)
+        changed_gate['projection']['lower'][0,0]=np.nextafter(
+            changed_gate['projection']['lower'][0,0],np.float32(np.inf))
+        with self.assertRaises(ValueError):
+            read_one_step_viability(m,req,target,qs,vs,acc,changed_gate,
+                research_carry='M1',research_batch=True,proof_cache=proof_cache)
+        changed_post={k:x.copy() for k,x in post.items()}
+        changed_post['wide_v'][1,0]+=.001
+        self.assertFalse(read_one_step_viability(m,req,target,qs,vs,acc,bg,
+            research_carry='M1',research_batch=True,post=changed_post,
+            proof_cache=proof_cache)['conditional_step_accepted'])
+        changed_model=copy.deepcopy(m);changed_model['rows'][0]['gain'][0]*=2
+        with self.assertRaises(ValueError):
+            read_one_step_viability(changed_model,req,target,qs,vs,acc,bg,
+                research_carry='M1',research_batch=True,proof_cache=proof_cache)
         bad=copy.deepcopy(bg);bad['lane_feasible'][0]=False
         with self.assertRaises(ValueError):
             read_one_step_viability(m,req,target,qs,vs,acc,bad,research_carry='M1',research_batch=True)
