@@ -477,7 +477,15 @@ def reference_target_step(model,mass,trace,witness,metadata,*,research_carry='M1
         grad=solved['gradient_norm']/scale
         if not solved['final_gradient_target_reached'] or not grad<tol:break
         a=solved['acceleration']
-        gate=one_step_viability(np,model,requested,target,q,v,a[6:],research_carry=research_carry)
+        try:
+            gate=one_step_viability(np,model,requested,target,q,v,a[6:],research_carry=research_carry)
+        except ValueError as exc:
+            if horizon!=10 or str(exc) not in ('R4 conditional joint hull outside','R4 empty interval','R4 FP32 interval'):raise
+            fixed=False;forecast_stop=str(exc)
+            history.append(dict(target=target.copy(),acceleration=a.copy(),scaled_gradient=grad,
+                reference_steps=solved['accepted_steps'],forecast_step_accepted=(),
+                forecast_stop=forecast_stop,fixed_point=False))
+            break
         read=read_one_step_viability(model,requested,target,q,v,a[6:],gate,research_carry=research_carry)
         proposed=gate['projection']['applied']
         fixed=bool(target.tobytes()==proposed.tobytes() and read['applied_in_conditional_interval'])
@@ -4346,7 +4354,7 @@ WP5_R5_STABLE_STOP_PINS=(
 )
 
 
-def wp5_r5_retained_reset_probe(jax,jp,limits):
+def wp5_r5_retained_reset_probe(jax,jp,limits,*,motion_inputs=None,motion_metadata=None):
     """Pinned CPU frozen-problem replay, no actual MJX forward or reset.
 
     Reuse the independent FP64 objective/Hessian and actual R5 line search.
@@ -4531,12 +4539,82 @@ def wp5_r5_retained_reset_probe(jax,jp,limits):
          precision['rejected_old_trials']==[list(x) for x in sorted(failures)] and
          len(precision['corrected_cases'])==2,'WP5 stable native replay coverage')
     precision['elapsed_seconds']=time.monotonic()-stable_start
-    return dict(search_rule=WP5_R5_SEARCH_RULE,packet_pins=list(pins),jax_version=jax.__version__,
+    result=dict(search_rule=WP5_R5_SEARCH_RULE,packet_pins=list(pins),jax_version=jax.__version__,
         rows=rows,native_retained_reader=native,stable_native_replay=precision,
         compile_seconds=compile_seconds,execute_seconds=execute_seconds,
         reader_seconds=reader_seconds,elapsed_seconds=time.monotonic()-start,
         actual_forward_calls=0,actual_integrations=0,actual_optimizer_updates=0,
         native_resource_qualified=False,runtime_authorized=False)
+    need((motion_inputs is None)==(motion_metadata is None),'WP5 held motion study scope')
+    if motion_inputs is not None:
+        from .fullstate import decode_leaf_packet
+        held_start=time.monotonic()
+        plan='2b01850bd84a87cacc8981b0088440fb14c1f9dccd6d4675bc8379325a566bec'
+        folder=Path('/data/nguyenbui/iarl/lf1_wp5_once_'+plan)/'shard_000'
+        receipts={name:dict(bytes=n,sha256=d) for name,n,d in (
+            ('initial_reset_post_-1.leaf',1910532,'d10e745fa75758974820cddee0ff5ff979948018022d9dd9a98387000352df2c'),
+            ('pre_00.leaf',1910532,'d10e745fa75758974820cddee0ff5ff979948018022d9dd9a98387000352df2c'),
+            ('physical_pre_00.leaf',1622181,'967ea5c7605322163f5ceef2ae4b6ce885a117b3188fb9fe2131baf47600281d'),
+            ('physical_packet_00.leaf',2680328,'23b92f03f06d57581ed308d810ba6b8f679783c8dba79bfc2f1a60157464e917'))}
+        replay=read_wp5_physical_edge(jax,folder,0,receipts,None,motion_inputs,limits,motion_metadata,
+                                     journal_plan_sha256=plan,preaccept=True,search_rule=WP5_R5_SEARCH_RULE)
+        r=replay['physical_review'];details=r['viability_lane_details']
+        need(replay['preaccept_only'] is True and replay['journal_origin_verified'] is True and
+             r['accepted_control'] is False and r['stage']==7 and r['independent_stop_cause_verified'] is True and
+             (r['viable_lanes'],r['violated_lanes'],r['unknown_lanes'])==(48,16,0) and
+             sum(map(len,details))==17,'WP5 retained motion STOP causal regression')
+        solves=[x['failed_solve_review'] for x in r['reports']]
+        need(all(s and s['measurement_valid'] and s['decision_agreement'] and
+                 s['frozen_gradient_comparison'] and s['frozen_returned_balance_comparison'] for s in solves) and
+             sum(s['attempts'] for s in solves)==sum(s['positive_trials'] for s in solves)==374,
+             'WP5 retained motion STOP solver separation')
+        rec=decode_wp2_packet(read_wp5_packet(folder/'physical_packet_00.leaf',
+            receipts['physical_packet_00.leaf'],268435456),batch=True,wp5_batch=True)
+        need(int(rec['stage'])==7 and int(rec['forwards'])==1 and int(rec['integrations'])==0 and
+             not rec['prefix'],'WP5 retained first control scope')
+        _,pre=decode_leaf_packet(np,read_wp5_packet(folder/'physical_pre_00.leaf',
+            receipts['physical_pre_00.leaf'],268435456))
+        req=pre["['requested']"];failed=rec['failed']
+        def field(path,dtype):
+            dt=np.dtype(dtype);return failed[path+'|'+dt.str].view(dt)
+        trace={k:field("['data']."+k,np.float32 if k in
+            ('ctrl','qpos','qvel','actuator_length') else np.float64)
+            for k in ('ctrl','qpos','qvel','qacc','qacc_smooth','qfrc_smooth','actuator_moment',
+                      'actuator_length','actuator_force','qfrc_actuator','efc_J','efc_aref')}
+        mass=field("['data'].qM",np.float64)
+        ex={k:field("['solver']['exit']['"+k+"']",np.float32 if k in ('tolerance','meaninertia') else np.float64)
+            for k in ('efc_D','efc_frictionloss','tolerance','meaninertia')}
+        meta={k:field("['solver']['metadata']['"+k+"']",np.bool_ if k=='friction_enabled' else np.int32)
+            for k in ('ne','nf','cone','friction_enabled')}
+        model=motion_inputs['model'];forecast=[]
+        # Held C1 discrimination only. Never write these counterfactual
+        # targets as actual policy actions or as fresh trajectory data.
+        if model.get('actuator_gravity_compensation') is False and all(not row['actuator_force_limited'] for row in model['rows']):
+            for lane in range(64):
+                select=lambda x:np.asarray(x[lane])
+                case={k:select(v) for k,v in trace.items()}
+                args=(model,select(mass),case,{k:select(v) for k,v in ex.items()},
+                      {k:select(v) for k,v in meta.items()})
+                row=dict(lane=lane)
+                for horizon in (1,10):
+                    try:
+                        check=reference_target_step(*args,requested_target=select(req),horizon=horizon)
+                    except ValueError as exc:
+                        if str(exc) not in ('R4 conditional joint hull outside','R4 empty interval','R4 FP32 interval'):raise
+                        row[str(horizon)]=dict(fixed=False,reason=str(exc),proposals=None)
+                    else:
+                        row[str(horizon)]=dict(fixed=check['fixed_point_found'],reason=check.get('forecast_stop'),
+                            proposals=len(check['history']),target_adjustment=None if check['candidate_target'] is None
+                            else float(np.max(np.abs(check['candidate_target'].astype(np.float64)-case['ctrl']))))
+                forecast.append(row)
+        result['motion_stop_replay']=dict(receipts=receipts,lanes=64,viable_lanes=48,violated_lanes=16,
+            violations=17,details=details,solver_attempts=374,positive_trials=374,
+            original_stop_reproduced=True,forecasts=forecast,
+            forecast_scope='FROZEN_INITIAL_STATE_NOT_ACTUAL_DYNAMICS',
+            forecast_horizon=10,actual_forward_calls=0,actual_integrations=0,actual_optimizer_updates=0,
+            runtime_target_bound=False,reachability_certified=False,elapsed_seconds=time.monotonic()-held_start)
+        result['elapsed_seconds']=time.monotonic()-start
+    return result
 
 
 def read_wp4_cpu_admission(root,out,source,tree,argv,reports,*,wp5=False,r5_reset=False,r5_fresh=False):
@@ -4737,6 +4815,18 @@ def read_wp4_cpu_admission(root,out,source,tree,argv,reports,*,wp5=False,r5_rese
             cpu_boundaries_verified=True,resource_qualified=False,final_static_admission=False,
             runtime_authorized=False,production_authorized=False,scientific_acceptance=False)
         if r5_reset:return r5_review
+        motion=probe['motion_stop_replay']
+        need((motion['lanes'],motion['viable_lanes'],motion['violated_lanes'],motion['violations'],
+              motion['solver_attempts'],motion['positive_trials'])==(64,48,16,17,374,374) and
+             motion['original_stop_reproduced'] is True and
+             len(motion['details'])==64 and sum(map(len,motion['details']))==17 and
+             all(motion[k] is False for k in ('runtime_target_bound','reachability_certified')) and
+             all(motion[k]==0 for k in ('actual_forward_calls','actual_integrations','actual_optimizer_updates')) and
+             motion['forecast_scope']=='FROZEN_INITIAL_STATE_NOT_ACTUAL_DYNAMICS' and
+             motion['forecast_horizon']==10 and
+             [x['lane'] for x in motion['forecasts']] in ([],list(range(64))),
+             'WP5 held motion replay receipt')
+        r5_review['motion_stop_replay']=motion
     if wp5:
         from .lf1_r4_candidate import wp5_contract
         contract=wp5_contract()

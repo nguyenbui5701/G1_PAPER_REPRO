@@ -282,9 +282,9 @@ class R4CandidateTest(unittest.TestCase):
         self.assertTrue(np.shares_memory(view,np.frombuffer(dense,np.uint8)))
         with self.assertRaisesRegex(ValueError,'leaf digest'):
             decode_wp2_packet(dense[:-1]+bytes([dense[-1]^1]),batch=True,wp5_batch=True)
-        def check(value,operation=ops):
+        def check(value,operation=ops,search_rule=None):
             return reconcile_wp2_packet(leaf_packet(jax,np,value,268435456),operation,inputs,limits,{},0,
-                full_control=True,wp4_dynamic=dynamic,adaptive=True,wp5_batch=True)
+                full_control=True,wp4_dynamic=dynamic,adaptive=search_rule is None,wp5_batch=True,search_rule=search_rule)
         module='research.locomotion_foundation.lf1_r4_solver_exit_witness.'
         with patch(module+'read_wp4_target',return_value=dict(measurement_valid=True)), \
              patch(module+'read_wp2_control',return_value=lane_report) as reader:
@@ -312,6 +312,23 @@ class R4CandidateTest(unittest.TestCase):
             self.assertFalse(sr['accepted_control'] or sr['independent_stop_cause_verified'])
             self.assertTrue(sr['whole_batch_stop_retained'])
             reader.assert_not_called()
+            from .lf1_r4_candidate import WP5_R5_SEARCH_RULE
+            stop['stage']=counter(7)
+            stop_ops=dict(ops,host_forwards=1,host_integrations=0,operation_sequence_complete=False,
+                forward_counts=[dict(attempts=2,positive_trials=2)],solver_attempts=2,positive_trials=2)
+            base=dict(failed_target_identity=True,prefix_raw_carry_lineage_verified=True)
+            ok=dict(base,failed_viability_detail=[],independent_physical_stop_replayed=False)
+            bad=dict(base,failed_viability_detail=[dict(joint_index=0)],independent_physical_stop_replayed=True)
+            reader.side_effect=[ok,bad]
+            sr=check(stop,stop_ops,WP5_R5_SEARCH_RULE)
+            self.assertFalse(sr['accepted_control'])
+            self.assertTrue(sr['independent_stop_cause_verified'])
+            self.assertEqual((sr['viable_lanes'],sr['violated_lanes'],sr['unknown_lanes']),(1,1,0))
+            self.assertEqual([x.args[2] for x in reader.call_args_list],[0,1])
+            reader.side_effect=[ok,dict(bad,failed_viability_detail=None)]
+            sr=check(stop,stop_ops,WP5_R5_SEARCH_RULE)
+            self.assertFalse(sr['accepted_control'] or sr['independent_stop_cause_verified'])
+            self.assertEqual(sr['unknown_lanes'],1)
 
     def test_robust_interval(self):
         q=np.zeros(29,np.float32);a=np.ones_like(q);p=project_c1(np,model(),a,q,q,q-.05,q+.05)
@@ -504,8 +521,10 @@ class R4CandidateTest(unittest.TestCase):
         self.assertEqual(whole['actual_candidate_forward_calls']+whole['actual_integrations'],0)
         fast=zero35.copy();fast[6]=-10000.
         impossible=dict(quiet,qacc=fast,qacc_smooth=fast,qfrc_smooth=fast)
-        with self.assertRaisesRegex(ValueError,'R4 conditional joint hull outside'):
-            reference_target_step(m,mass,impossible,witness,metadata,horizon=10)
+        stopped=reference_target_step(m,mass,impossible,witness,metadata,horizon=10)
+        self.assertFalse(stopped['fixed_point_found'])
+        self.assertIsNone(stopped['candidate_target'])
+        self.assertEqual(stopped['forecast_stop'],'R4 conditional joint hull outside')
         changed=np.zeros(29,np.float32)
         alternate=reference_target_step(m,mass,trace,witness,metadata,requested_target=changed)
         self.assertTrue(alternate['fixed_point_found'])

@@ -2797,7 +2797,8 @@ def wp4_static_plan(root,r3_archive,wp3_pass_archive,*,r15_archive=None,run_stat
                         r5=bind_wp2_model(api,root,inputs,r3_raw,research_cap=12,search_rule=WP5_R5_SEARCH_RULE)
                         report['wp5']=r5['wp5_abstract_interface'](batch_projection,prepared,c['limits'],network,full_training=True)
                         report['r5_reset']=report['wp5'].pop('r5_reset')
-                        report['r5_retained_probe']=wp5_r5_retained_reset_probe(jax,jp,c['limits'])
+                        report['r5_retained_probe']=wp5_r5_retained_reset_probe(jax,jp,c['limits'],
+                            motion_inputs=inputs,motion_metadata=evidence['setup'])
                     else:report['wp5']=bound['wp5_abstract_interface'](batch_projection,prepared,c['limits'],network)
                     from .lf1_r4_solver_exit_witness import (wp5_reader_group,read_wp2_operations,
                                                              read_wp4_dynamic_packet)
