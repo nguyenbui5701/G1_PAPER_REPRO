@@ -1278,13 +1278,14 @@ class LF1TransactionTest(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError,'HELD'):t.supervise_production(None)
 
 
-    def run_child_fixture(self,out,code,*,deadline=10.,cap=65536,sample=None):
+    def run_child_fixture(self,out,code,*,deadline=10.,cap=65536,sample=None,exit_grace_seconds=0.):
         import os,sys
         if sample is None:sample=lambda:dict(fixture=True)
         # CPU-only Python subprocess, no simulation, CUDA or optimizer imports.
         return t._run_monitored_child(out,[sys.executable,'-B','-c',code],
                   cwd=out,environ=dict(os.environ,JAX_PLATFORMS='cpu'),sample=sample,
-                  deadline_seconds=deadline,interval_seconds=.05,log_cap=cap)
+                  deadline_seconds=deadline,interval_seconds=.05,log_cap=cap,
+                  exit_grace_seconds=exit_grace_seconds)
 
     def test_monitored_child_actual_stdout_stderr_and_no_retry(self):
         import tempfile,json,time
@@ -1366,20 +1367,41 @@ class LF1TransactionTest(unittest.TestCase):
             self.assertIs(r['group_quiescent'],True)
 
     def test_monitored_child_zero_exit_with_lingering_group_is_stop(self):
-        import tempfile
+        import tempfile,os
         from pathlib import Path
+        from unittest.mock import patch
+        # Simulate two transient group observations after actual zero leader
+        # exit, then use the real group check. No cleanup signal is permitted.
         with tempfile.TemporaryDirectory() as d:
-            out=Path(d)
-            code=("import subprocess,sys; subprocess.Popen([sys.executable,'-c',"
-                  "'import time; time.sleep(30)'],stdout=subprocess.DEVNULL,"
-                  "stderr=subprocess.DEVNULL)")
-            r=self.run_child_fixture(out,code,deadline=5.)
-            self.assertEqual(r['status'],'STOP')
+            calls=[];real_killpg=os.killpg
+            def transient(pgid,sig):
+                calls.append(sig)
+                if sig==0 and len(calls)<=2:return None
+                return real_killpg(pgid,sig)
+            with patch.object(t.os,'killpg',side_effect=transient):
+                r=self.run_child_fixture(Path(d),"print('natural teardown',flush=True)",
+                                         deadline=5.,exit_grace_seconds=2.)
+            self.assertEqual(r['status'],'CHILD_EXIT_ZERO')
             self.assertEqual(r['worker_rc'],0)
-            self.assertIn('process group',r['error'])
+            self.assertIs(r['group_quiescent'],True)
+            self.assertIsNone(r['cleanup_error'])
+            self.assertGreaterEqual(len(calls),3)
+            self.assertTrue(all(sig==0 for sig in calls))
             self.assertFalse(r['committed'])
-            # An orphan zombie may keep its process group alive until reaped.
-            if not r['group_quiescent']:self.assertIsNotNone(r['cleanup_error'])
+        for grace in (0.,.2):
+            with self.subTest(exit_grace_seconds=grace), tempfile.TemporaryDirectory() as d:
+                out=Path(d)
+                code=("import subprocess,sys; subprocess.Popen([sys.executable,'-c',"
+                      "'import time; time.sleep(30)'],stdout=subprocess.DEVNULL,"
+                      "stderr=subprocess.DEVNULL)")
+                r=self.run_child_fixture(out,code,deadline=5.,exit_grace_seconds=grace)
+                self.assertEqual(r['status'],'STOP')
+                self.assertEqual(r['worker_rc'],0)
+                self.assertIn('process group',r['error'])
+                if grace:self.assertIn('exit grace',r['error'])
+                self.assertFalse(r['committed'])
+                # An orphan zombie may keep its process group alive until reaped.
+                if not r['group_quiescent']:self.assertIsNotNone(r['cleanup_error'])
 
     def test_monitored_child_sample_failure_prevents_dispatch(self):
         import tempfile

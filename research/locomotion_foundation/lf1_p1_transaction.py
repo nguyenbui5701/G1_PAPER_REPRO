@@ -2551,13 +2551,15 @@ def _scientific_worker_candidate(root,c,out,*,block,snapshot,seed_plan,snapshot_
 
 
 def _run_monitored_child(out,argv,*,cwd,environ,sample,deadline_seconds,
-                         interval_seconds,log_cap,deadline_at=None):
+                         interval_seconds,log_cap,deadline_at=None,exit_grace_seconds=0.):
     """Host process primitive for future supervisor, no native authorization.
 
     All resource inputs must be bound to the frozen production contract by
     the future authorized caller. Tests use only synthetic CPU subprocesses.
     Sample is a blocking bounded callback (GPU query must have its own
     timeout). Only this child's process group may be terminated.
+    An explicitly scoped CPU caller may allow bounded natural teardown after
+    zero leader exit. No signal-assisted success; final quiescence is required.
     """
     import selectors
     import signal
@@ -2568,7 +2570,9 @@ def _run_monitored_child(out,argv,*,cwd,environ,sample,deadline_seconds,
          'child argv')
     need(all(type(x) in (int,float) and math.isfinite(x) and x>0
              for x in (deadline_seconds,interval_seconds)) and
-         type(log_cap) is int and 0<log_cap<=MANIFEST_CAP,'child resource bounds')
+         type(log_cap) is int and 0<log_cap<=MANIFEST_CAP and
+         type(exit_grace_seconds) in (int,float) and math.isfinite(exit_grace_seconds)
+         and 0<=exit_grace_seconds<=2.,'child resource bounds')
     out=directory(out)
     need(not any(out.iterdir()),'child namespace must be empty')
     # Create the claim first, never retry this namespace after any failure.
@@ -2605,18 +2609,25 @@ def _run_monitored_child(out,argv,*,cwd,environ,sample,deadline_seconds,
             with selectors.DefaultSelector() as sel:
                 sel.register(p.stdout,selectors.EVENT_READ)
                 next_sample=time.monotonic()+interval_seconds
-                eof=False
+                eof=False;exit_deadline=None
                 while True:
                     now=time.monotonic()
                     need(now<deadline,'child watchdog')
-                    rc=p.poll()
+                    rc=p.poll();group_pending=False
                     if rc is not None:
-                        need(not group_alive(),'child process group survives leader exit')
-                        if eof:break
+                        group_pending=group_alive()
+                        if group_pending:
+                            need(rc==0 and exit_grace_seconds>0,
+                                 'child process group survives leader exit')
+                            if exit_deadline is None:
+                                exit_deadline=min(deadline,now+exit_grace_seconds)
+                            need(now<exit_deadline,'child process group survives leader exit grace')
+                        elif eof:break
                     if now>=next_sample:
                         observe();next_sample=time.monotonic()+interval_seconds
                     wait=max(0.,min(.1,deadline-time.monotonic(),
-                                    next_sample-time.monotonic()))
+                                    next_sample-time.monotonic(),
+                                    exit_deadline-time.monotonic() if group_pending else .1))
                     if eof:
                         # EOF is not process exit. Keep watchdog and sampling active.
                         time.sleep(wait)

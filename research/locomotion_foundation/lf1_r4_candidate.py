@@ -2607,7 +2607,8 @@ def wp4_static_plan(root,r3_archive,wp3_pass_archive,*,r15_archive=None,run_stat
                 argv[stage],cwd=root,
                 environ=dict(os.environ,OPENBLAS_NUM_THREADS='1',OMP_NUM_THREADS='1') if wp5 else dict(os.environ),
                 sample=lambda:dict(free_bytes=shutil.disk_usage(out).free,
-                    cpu_only=True),deadline_seconds=3600,interval_seconds=2,log_cap=16777216)
+                    cpu_only=True),deadline_seconds=3600,interval_seconds=2,log_cap=16777216,
+                exit_grace_seconds=2. if r5_fresh and stage=='abstract' else 0.)
             reports[stage]=child
             if not (child['status']=='CHILD_EXIT_ZERO' and child['worker_rc']==0
                     and child['group_quiescent'] is True and child['cleanup_error'] is None):
