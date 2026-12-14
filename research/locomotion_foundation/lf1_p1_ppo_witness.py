@@ -64,26 +64,30 @@ def project_loss(losses):
     exec(compile(text,str(path)+'::LF1_HELD_AUX','exec',dont_inherit=True),namespace)
     return namespace['compute_ppo_loss']
 
-def schedule(jax,np,key):
+def schedule(jax,np,key,*,pilot_held=False):
     """Exact R15 split/permutation order. Pure RNG arithmetic, no learner call."""
+    need(type(pilot_held) is bool,'SGD held pilot schedule scope')
+    lanes=256 if pilot_held else LANES
+    batch=lanes//MINIBATCHES
+    need(lanes==MINIBATCHES*batch and (pilot_held or batch==BATCH),'SGD schedule shape')
     k=np.asarray(key)
     need(k.shape==(2,) and k.dtype==np.uint32,'SGD key schema')
     order_rows=[]
     for epoch in range(UPDATES):
         key,kp=jax.random.split(key)
-        order=jax.random.permutation(kp,LANES)
+        order=jax.random.permutation(kp,lanes)
         ids=np.asarray(order)
-        need(ids.shape==(LANES,) and ids.dtype.kind in 'iu' and
-             np.array_equal(np.sort(ids),np.arange(LANES)),'epoch permutation')
+        need(ids.shape==(lanes,) and ids.dtype.kind in 'iu' and
+             np.array_equal(np.sort(ids),np.arange(lanes)),'epoch permutation')
         for mb in range(MINIBATCHES):
             key,kl=jax.random.split(key)
-            idx=ids[mb*BATCH:(mb+1)*BATCH]
+            idx=ids[mb*batch:(mb+1)*batch]
             order_rows.append(dict(epoch=epoch,minibatch=mb,indices=idx.copy(),
                                    loss_key=np.asarray(kl).copy(),next_key=np.asarray(key).copy()))
     return order_rows,np.asarray(key).copy()
 
-def replay_schedule(jax,np,initial,rows,final):
-    expected,key=schedule(jax,np,initial)
+def replay_schedule(jax,np,initial,rows,final,*,pilot_held=False):
+    expected,key=schedule(jax,np,initial,pilot_held=pilot_held)
     need(type(rows) is list and len(rows)==len(expected),'minibatch inventory')
     for a,b in zip(rows,expected):
         need(type(a) is dict and set(a)==set(b),'minibatch schema')

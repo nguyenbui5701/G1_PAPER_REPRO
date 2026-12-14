@@ -5834,6 +5834,74 @@ def read_wp4_cpu_admission(root,out,source,tree,argv,reports,*,wp5=False,r5_rese
             base=wp4_dictionary(flat,"['baseline']")
             merged=wp4_dictionary(flat,"['merged']")
             compare=wp4_dictionary(flat,"['comparison']")
+            if 'pilot_learning' in trace or 'pilot_contract' in trace:
+                pilot=wp5_contract(pilot_held=True)
+                need(canon(trace['pilot_contract'])==canon(pilot) and
+                     canon(trace['pilot_learning'])==canon(dict(trace['learning'],
+                         policy_shape=[256,29],rollout_shape=[256,32],minibatch_shape=[32,32])),
+                     'WP5 held scratch pilot learner ABI')
+                projection['pilot_learner_abi_256_32_held']=True
+                projection['pilot_resource_qualified']=False
+            if 'native_fk_screen' in actual:
+                fk=actual['native_fk_screen']
+                need(set(fk)=={'schema','rows','timings','poses','additional_forwards',
+                               'actual_integrations','device_runtime_qualified'} and
+                     fk['schema']=='LF1_ACTUAL_RETAINED_CPU_FK_SCREEN_1' and
+                     fk['poses']==6*WP5_SHARD and fk['additional_forwards']==fk['actual_integrations']==0
+                     and fk['device_runtime_qualified'] is False,'WP5 retained FK scope')
+                stored=wp4_dictionary(flat,"['native_fk_screen']")
+                need(set(stored)=={'baseline','comparison'},'WP5 retained FK source inventory')
+                scope=inputs['model']['reset_geometry']['collision_pose']
+                clearance=float(scope['clearance'])
+                need(clearance==1e-6,'WP5 retained FK frozen clearance')
+                dt=float(np.float32(inputs['model']['timestep']))
+                fields=('current_gap','wide_gap','carry_gap','forecast_gap')
+                checks=[]
+                for name,ob in (('baseline',base),('comparison',compare)):
+                    v=stored[name]
+                    need(set(v)=={'poses','cpu','device'} and
+                         set(v['poses'])=={'current','wide','rounded'},'WP5 retained FK packet schema')
+                    current=ob['data']['.qpos'].astype(np.float64)
+                    wide=current.copy()
+                    wide[:,7:]+=dt*(ob['data']['.qvel'][:,6:].astype(np.float64)+dt*ob['trace']['qacc'][:,6:])
+                    rounded=wide.astype(np.float32).astype(np.float64)
+                    for key,want in (('current',current),('wide',wide),('rounded',rounded)):
+                        got=v['poses'][key]
+                        need(got.dtype==want.dtype and got.shape==want.shape==(WP5_SHARD,36) and
+                             got.tobytes()==want.tobytes(),'WP5 retained FK exact pose lineage')
+                    for kind in ('cpu','device'):
+                        x=v[kind]
+                        need(set(x)==set(fields)|{'lane_feasible'} and
+                             all(x[k].dtype==np.float64 and x[k].shape==(WP5_SHARD,3)
+                                 and np.isfinite(x[k]).all() for k in fields),
+                             'WP5 retained FK gap schema')
+                        g1=np.minimum(x['wide_gap'],x['carry_gap'])
+                        forecast=g1+4*np.minimum(g1-x['current_gap'],0.)
+                        need(np.array_equal(forecast,x['forecast_gap']) and
+                             x['lane_feasible'].dtype==np.bool_ and
+                             np.array_equal(x['lane_feasible'],np.all(
+                                 np.minimum(np.minimum(x['current_gap'],g1),forecast)>=clearance,axis=1)),
+                             'WP5 retained FK independent screen arithmetic')
+                    cpu,device=v['cpu'],v['device']
+                    checks.append(dict(source=name,
+                        max_gap_error_m={k:float(np.max(np.abs(cpu[k]-device[k]))) for k in fields},
+                        pair_disposition_match=all(np.array_equal(cpu[k]>=clearance,device[k]>=clearance) for k in fields),
+                        lane_disposition_match=bool(np.array_equal(cpu['lane_feasible'],device['lane_feasible']))))
+                need(canon(checks)==canon(fk['rows']) and
+                     [x['source'] for x in fk['timings']]==['baseline','comparison'] and
+                     all(set(x)=={'source','cpu_ns','compile_ns','execute_ns'} and
+                         all(type(x[k]) is int and x[k]>0 for k in ('cpu_ns','execute_ns')) and
+                         type(x['compile_ns']) is int and x['compile_ns']>=0 for x in fk['timings']) and
+                     fk['timings'][0]['compile_ns']>0 and fk['timings'][1]['compile_ns']==0 and
+                     sum(sum(x[k] for k in ('cpu_ns','compile_ns','execute_ns')) for x in fk['timings'])
+                         <=monitor['abstract']['last_elapsed']*10**9,'WP5 retained FK independent report')
+                projection['c2_retained_cpu_fk_disposition_match']=all(
+                    x['pair_disposition_match'] and x['lane_disposition_match'] for x in checks)
+                projection['c2_retained_cpu_fk_runtime_qualified']=False
+            else:
+                # Historical CPU receipts predate this additive witness.
+                need(not any(k.startswith("['native_fk_screen']") for k in flat),
+                     'WP5 unreported retained FK packet')
             def exact_selected(a,b,indices):
                 if type(a) is dict:
                     return type(b) is dict and set(a)==set(b) and all(exact_selected(a[k],b[k],indices) for k in a)

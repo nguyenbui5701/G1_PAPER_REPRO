@@ -3890,13 +3890,21 @@ def wp5_learner_probe(np,limits):
         native_backward_calls=0,native_optimizer_updates=0,resource_qualified=False,runtime_authorized=False)
 
 
-def wp5_learner_abstract(jax,jp,optax,stats,losses,network,types,specs):
+def wp5_learner_abstract(jax,jp,optax,stats,losses,network,types,specs,*,pilot_held=False):
     """Production shape learner ABI only: trace existing normalizer/GAE/loss/Adam.
 
     Uses the actual pinned network/optimizer factories; no numerical rollout,
     backward execution, parameter update, training transition or authority.
     Caller must supply admitted installed dependencies; this is not a worker.
     """
+    need(type(pilot_held) is bool,'WP5 held learner shape scope')
+    lanes,batch=LANES,BATCH
+    if pilot_held:
+        from .lf1_r4_candidate import wp5_contract
+        proposal=wp5_contract(pilot_held=True)
+        lanes,batch=proposal['lanes'],proposal['minibatch_lanes']
+        need(proposal['unroll']==UNROLL and lanes==8*batch and proposal['updates']==UPDATES,
+             'WP5 held pilot learner contract')
     from .lf1_p1_learner import scientific_parameter_template,make_production_optimizer
     from .lf1_p1 import native_gae
     need(git_blob(Path(inspect.getfile(stats)).read_bytes())==STATS_BLOB,
@@ -3915,13 +3923,13 @@ def wp5_learner_abstract(jax,jp,optax,stats,losses,network,types,specs):
         return types.Transition(observation=obs,action=a(29),reward=a(),discount=a(),
             next_observation=dict(obs),extras={'policy_extras':{'raw_action':a(29),'log_prob':a()},
                                                'state_extras':{'truncation':a()}})
-    data=shape(LANES);mb=shape(BATCH)
+    data=shape(lanes);mb=shape(batch)
     key=jax.ShapeDtypeStruct((2,),jp.uint32)
     from brax.training.agents.ppo import networks
     infer=networks.make_inference_fn(network)
-    obs={k:jax.ShapeDtypeStruct((LANES,d),jp.float32) for k,d in OBS.items()}
+    obs={k:jax.ShapeDtypeStruct((lanes,d),jp.float32) for k,d in OBS.items()}
     action,extra=jax.eval_shape(lambda n,p,o,k:infer((n,p.policy,p.value))(o,k),n,p,obs,key)
-    need(action.shape==extra['raw_action'].shape==(LANES,29) and extra['log_prob'].shape==(LANES,)
+    need(action.shape==extra['raw_action'].shape==(lanes,29) and extra['log_prob'].shape==(lanes,)
          and action.dtype==extra['raw_action'].dtype==extra['log_prob'].dtype==jp.float32,
          'WP5 production inference schema')
     norm=jax.eval_shape(stats.update,n,data.observation)
@@ -3942,10 +3950,10 @@ def wp5_learner_abstract(jax,jp,optax,stats,losses,network,types,specs):
     same_schema(oschema,adam,'Adam ABI')
     need(all(x.dtype==jp.float32 for x in jax.tree_util.tree_leaves((p,norm,gae,loss,metrics,witness,grad,updates,after))),
          'WP5 abstract FP32 learner ABI')
-    need(gae['vs'].shape==gae['advantages'].shape==(LANES,UNROLL)
-         and gae['bootstrap'].shape==(LANES,) and loss.shape==(),
+    need(gae['vs'].shape==gae['advantages'].shape==(lanes,UNROLL)
+         and gae['bootstrap'].shape==(lanes,) and loss.shape==(),
          'WP5 abstract GAE/loss shape')
-    return dict(policy_shape=[LANES,29],rollout_shape=[LANES,UNROLL],minibatch_shape=[BATCH,UNROLL],optimizer_updates=UPDATES,
+    return dict(policy_shape=[lanes,29],rollout_shape=[lanes,UNROLL],minibatch_shape=[batch,UNROLL],optimizer_updates=UPDATES,
                 normalizer_schema=True,gae_schema=True,gradient_schema=True,adam_schema=True,
                 numerical_backward_calls=0,numerical_optimizer_updates=0,
                 actual_rollout_bound=False,resource_qualified=False,production_admission=False,

@@ -15,6 +15,16 @@ class LF1PPOWitnessTest(unittest.TestCase):
         self.assertTrue(w.replay_schedule(jax,np,key,rows,end)['rng_schedule_replayed'])
         rows[3]['indices'][0]=rows[3]['indices'][1]
         with self.assertRaises(ValueError):w.replay_schedule(jax,np,key,rows,end)
+        pilot,final=w.schedule(jax,np,key,pilot_held=True)
+        self.assertEqual(len(pilot),40)
+        self.assertTrue(all(x['indices'].shape==(32,) for x in pilot))
+        for i in range(5):
+            ids=np.concatenate([r['indices'] for r in pilot[i*8:(i+1)*8]])
+            np.testing.assert_array_equal(np.sort(ids),np.arange(256))
+        self.assertTrue(w.replay_schedule(jax,np,key,pilot,final,pilot_held=True)['rng_schedule_replayed'])
+        with self.assertRaises(ValueError):w.replay_schedule(jax,np,key,pilot,final)
+        pilot[3]['indices'][0]=pilot[3]['indices'][1]
+        with self.assertRaises(ValueError):w.replay_schedule(jax,np,key,pilot,final,pilot_held=True)
 
     def test_schedule_key_and_order_tamper(self):
         import jax

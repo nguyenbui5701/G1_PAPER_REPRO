@@ -3008,7 +3008,7 @@ WP5_R5_FRESH_SEAL='docs/research_rules/LF1_WP5_R5_MOTION_STATIC_SEAL.json'
 WP5_R5_FRESH_GRANT='docs/research_rules/LF1_WP5_R5_MOTION_OWNER_ONCE.json'
 
 
-def wp5_contract(*,c2_held=False):
+def wp5_contract(*,c2_held=False,pilot_held=False):
     """One proposal for the host, independent review and held seal builder.
 
     The C2 planning overlay is distinct from the unchanged R5 native budget.
@@ -3025,7 +3025,24 @@ def wp5_contract(*,c2_held=False):
     physical=(LANES//WP5_SHARD)*8*gib
     auxiliary=128*gib
     resets=(LANES+ROWS)//WP5_SHARD
-    need(type(c2_held) is bool,'WP5 C2 planning scope')
+    need(type(c2_held) is bool and type(pilot_held) is bool and not (c2_held and pilot_held),
+         'WP5 C2 planning scope')
+    if pilot_held:
+        # Separate numerical proposal, not a substitution for the sealed
+        # 8192x32 transaction. No seed, storage or runtime grant is issued.
+        lanes=256;unroll=UNROLL;rows=lanes*unroll;calls=rows//WP5_SHARD
+        max_reset_lanes=lanes+rows
+        forwards=51*rows+max_reset_lanes
+        return dict(scope='LF1_HELD_SCRATCH_PILOT_256_V1',lanes=lanes,unroll=unroll,
+            shard_lanes=WP5_SHARD,controls=rows,control_batches=calls,policy_draws=unroll,
+            epochs=5,minibatches=8,minibatch_lanes=lanes//8,minibatch_rows=rows//8,
+            updates=UPDATES,proposal_cap=5,max_reset_lanes=max_reset_lanes,
+            max_reset_batches=lanes//WP5_SHARD+calls,max_lane_forwards=forwards,
+            max_solver_attempts=12*forwards,max_positive_trials=72*forwards,
+            lane_integrations=10*rows,max_extra_lane_forwards=40*rows,
+            proposed_deadline_seconds=10800,seed_domain=None,storage_contract=None,
+            measured_full_transaction=False,resource_qualified=False,numerical_approved=False,
+            runtime_authorized=False,production_authorized=False,retry_allowed=False)
     if c2_held:
         baseline=11*ROWS+LANES+ROWS
         extra=4*10*ROWS
@@ -3701,9 +3718,10 @@ def bind_wp2_model(api, root, inputs, r3_raw, *, research_cap=3,adaptive=False,s
              'WP2 private budget identity')
     # Separate CPU kinematics Data instances for proposal and persisted replay.
     # FK only; no CPU dynamics, reset, integration, RNG or model modification.
-    def geometry_oracle(*,device=False):
+    def geometry_oracle(*,device=False,screen=False):
         from .reset_geometry import pose_gaps,SELF_PAIRS,Pose
-        need(type(device) is bool,'WP5 geometry oracle mode')
+        need(type(device) is bool and type(screen) is bool and (not screen or device),
+             'WP5 geometry oracle mode')
         scope=inputs['model']['reset_geometry']['collision_pose']
         ids=np.asarray(scope['ids'],np.int32);sizes=np.asarray(scope['sizes'],np.float64)
         cpu=env.mj_model; mj=api['mj']
@@ -3721,7 +3739,20 @@ def bind_wp2_model(api, root, inputs, r3_raw, *, research_cap=3,adaptive=False,s
             def one(q):
                 pose=smooth.kinematics(model,Pose(qpos=q))
                 return pose_gaps(jp,pose.geom_xpos[indices],pose.geom_xmat[indices],radii)
-            return jax.jit(jax.vmap(one))
+            batch=jax.vmap(one)
+            if screen:
+                # Device-resident geometry disposition only. Reuse the exact
+                # LF0 FK/gaps and the frozen C2 forecast. No target correction
+                # or actual physical acceptance is granted by this kernel.
+                def assess(current,wide,rounded):
+                    g0,gw,gr=batch(current),batch(wide),batch(rounded)
+                    g1=jp.minimum(gw,gr)
+                    forecast=g1+4*jp.minimum(g1-g0,0.)
+                    feasible=jp.all(jp.minimum(jp.minimum(g0,g1),forecast)>=scope['clearance'],axis=1)
+                    return dict(current_gap=g0,wide_gap=gw,carry_gap=gr,forecast_gap=forecast,
+                                lane_feasible=feasible)
+                return jax.jit(assess)
+            return jax.jit(batch)
         work=mj.MjData(cpu)
         def evaluate(q):
             q=np.asarray(q,np.float64)
@@ -4331,6 +4362,55 @@ def bind_wp2_model(api, root, inputs, r3_raw, *, research_cap=3,adaptive=False,s
             packet=dict(lane_ids=np.asarray(ids,np.int32),failed_ids=np.asarray(failed,np.int32),
                 baseline=observation(baseline),merged=observation(merged),comparison=observation(comparison),
                 input_warmstart=np.asarray(pre.qacc_warmstart),initial_target=initial_target,corrected_target=targets)
+            # Evaluate native FK and geometry acceptance arithmetic on the
+            # two already-solved actual retained G1 inputs. No extra forward,
+            # Euler integration, reset or policy draw. CPU MuJoCo FK remains
+            # the independent model reference; do not assume bitwise parity
+            # between CPU and the FP32 model copied into MJX.
+            cpu_geometry=geometry_oracle()
+            device_screen=geometry_oracle(device=True,screen=True)
+            clearance=float(inputs['model']['reset_geometry']['collision_pose']['clearance'])
+            need(clearance==1e-6,'WP5 native FK frozen clearance')
+            dt=float(np.float32(inputs['model']['timestep']))
+            fk_packet={};fk_timings=[];fk_report=[];fk_executable=None
+            for name,result in (('baseline',baseline),('comparison',comparison)):
+                d=result[0]
+                current=np.asarray(d.qpos).astype(np.float64)
+                wide=current.copy()
+                wide[:,7:]+=dt*(np.asarray(d.qvel)[:,6:].astype(np.float64)+dt*np.asarray(d.qacc)[:,6:])
+                rounded=wide.astype(np.float32).astype(np.float64)
+                poses=(current,wide,rounded)
+                began=time.monotonic_ns()
+                g0,gw,gr=(cpu_geometry(x) for x in poses)
+                g1=np.minimum(gw,gr)
+                forecast=g1+4*np.minimum(g1-g0,0.)
+                cpu_result=dict(current_gap=g0,wide_gap=gw,carry_gap=gr,forecast_gap=forecast,
+                    lane_feasible=np.all(np.minimum(np.minimum(g0,g1),forecast)>=clearance,axis=1))
+                cpu_ns=time.monotonic_ns()-began
+                args=tuple(jp.asarray(x) for x in poses)
+                if fk_executable is None:
+                    device_result,timing,fk_executable=timed(device_screen,*args)
+                else:
+                    began=time.monotonic_ns()
+                    device_result=jax.block_until_ready(fk_executable(*args))
+                    timing=dict(compile_ns=0,execute_ns=time.monotonic_ns()-began)
+                device_result={k:np.asarray(v) for k,v in device_result.items()}
+                fields=('current_gap','wide_gap','carry_gap','forecast_gap')
+                need(all(cpu_result[k].shape==device_result[k].shape==(WP5_SHARD,3) and
+                    cpu_result[k].dtype==device_result[k].dtype==np.float64 and
+                    np.isfinite(cpu_result[k]).all() and np.isfinite(device_result[k]).all() for k in fields)
+                    and device_result['lane_feasible'].shape==(WP5_SHARD,) and
+                    device_result['lane_feasible'].dtype==np.bool_,'WP5 actual native FK schema')
+                fk_packet[name]=dict(poses=dict(current=current,wide=wide,rounded=rounded),
+                                     cpu=cpu_result,device=device_result)
+                fk_report.append(dict(source=name,
+                    max_gap_error_m={k:float(np.max(np.abs(cpu_result[k]-device_result[k]))) for k in fields},
+                    pair_disposition_match=all(np.array_equal(cpu_result[k]>=clearance,
+                        device_result[k]>=clearance) for k in fields),
+                    lane_disposition_match=bool(np.array_equal(cpu_result['lane_feasible'],
+                        device_result['lane_feasible']))))
+                fk_timings.append(dict(source=name,cpu_ns=cpu_ns,**timing))
+            packet['native_fk_screen']=fk_packet
             # Exercise the exact storage delta on the actual canonical
             # rejected/accepted observation pair, not synthetic zeros.
             from .lf1_p1_transaction import wp5_c2_compact_observation
@@ -4390,6 +4470,9 @@ def bind_wp2_model(api, root, inputs, r3_raw, *, research_cap=3,adaptive=False,s
                 exact_selected_parity=bool(parity),exact_inactive_preserved=bool(preserved),
                 rows=rows,timings=[t0,t1,t2],reader_timings=reader_timings,durable_io_ns=io_ns,independent_reader_ns=reader_ns,
                 compact_encode_ns=compact_encode_ns,compact_payload_bytes=compact_payload_bytes,dense_payload_bytes=dense_payload_bytes,
+                native_fk_screen=dict(schema='LF1_ACTUAL_RETAINED_CPU_FK_SCREEN_1',
+                    rows=fk_report,timings=fk_timings,poses=6*WP5_SHARD,additional_forwards=0,
+                    actual_integrations=0,device_runtime_qualified=False),
                 correction_exercised=bool(failed and len(ids)<WP5_SHARD and targets.tobytes()!=initial_target.tobytes()),
                 actual_solver_attempts=sum(r['attempts'] for r in rows),actual_positive_trials=sum(r['positive_trials'] for r in rows),
                 actual_host_forwards=3,actual_lane_forwards=2*WP5_SHARD+len(ids),
@@ -4483,6 +4566,8 @@ def bind_wp2_model(api, root, inputs, r3_raw, *, research_cap=3,adaptive=False,s
                  and ep.dtype==jp.int32,'WP5 fresh reset scatter schema')
         learning=wp5_learner_abstract(jax,jp,api['optax'],api['stats'],api['losses'],network,
                                      api['types'],api['specs'])
+        pilot_learning=wp5_learner_abstract(jax,jp,api['optax'],api['stats'],api['losses'],network,
+            api['types'],api['specs'],pilot_held=True) if c2_held else None
         learner_probe=wp5_learner_probe(np,limits)
         per_shard=sum(int(x.size)*np.dtype(x.dtype).itemsize for x in jax.tree_util.tree_leaves(reset))
         # Count bytes before compression. Never credit an assumed ratio.
@@ -4499,7 +4584,9 @@ def bind_wp2_model(api, root, inputs, r3_raw, *, research_cap=3,adaptive=False,s
                     physics_schema=physics['fixed_schema'],data_leaves=len(schema(reset.data)[1]),reset_terminal_schema=True,vectorized_delivery_schema=True,
                     reset_wide_leaves=len(schema(reset_wide)[1]),terminal_wide_leaves=len(schema(terminal_wide)[1]),
                     **({'r5_reset':r5_report} if full_training else {}),
-                    **({'c2_selective_lowering':c2_report} if c2_held else {}),
+                    **({'c2_selective_lowering':c2_report,
+                        'pilot_learning':pilot_learning,'pilot_contract':wp5_contract(pilot_held=True)}
+                        if c2_held else {}),
                     learning=learning,learner_probe=learner_probe,actual_reset_calls=0,actual_forward_calls=0,actual_integrations=0,
                     actual_optimizer_updates=0,actual_reset_distribution_verified=False,
                     resource_qualified=False,runtime_authorized=False,scientific_acceptance=False)
