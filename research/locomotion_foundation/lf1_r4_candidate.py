@@ -5675,7 +5675,9 @@ def wp5_c2_physical_plan(root,cpu_archive,r3_archive,r15_archive,source):
     prior_dense_source='e9dea0daf9f6f546c4caba031f01547abf860ab4'
     prior_newton_source='a55b6dd8350053a9f5f916bf71939acb919e27e3'
     prior_fresh_source='18253bdc07b0c6316ab655864a16c4da7e28e7d3'
-    ancestors=(prior_fresh_source,prior_newton_source,prior_dense_source,prior_ordered_source,prior_dynamics_source,prior_pin_repair,prior_crb_source,prior_compiled,prior_geometry,prior_native,base)
+    # Previous revision stopped in CPU preflight, before any physical claim.
+    prior_interior_preflight='7ec2dd815c68bb1a7429cee66433a5c1c848b390'
+    ancestors=(prior_interior_preflight,prior_fresh_source,prior_newton_source,prior_dense_source,prior_ordered_source,prior_dynamics_source,prior_pin_repair,prior_crb_source,prior_compiled,prior_geometry,prior_native,base)
     need(all(nq.git(root,'rev-parse','HEAD'+'^'*depth).decode().strip()==expected
              for depth,expected in enumerate(ancestors,1)),
          'WP5 C2 physical requires exact STOP and streaming CPU ancestors')

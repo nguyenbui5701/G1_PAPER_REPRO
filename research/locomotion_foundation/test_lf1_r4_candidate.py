@@ -70,7 +70,14 @@ class R4CandidateTest(unittest.TestCase):
         old_u[0,17]=np.nextafter(lo[0,17],np.float32(-np.inf))
         geo_i['replacement']=np.clip(old_u,lo,hi)
         interior=c.wp5_c2_interior_target(np,old_u,gate_i,geo_i)
-        self.assertEqual(interior[0,17],np.nextafter(lo[0,17],hi[0,17]))
+        # -0.5 is an FP32 binade boundary: the outward gap is twice
+        # the inward gap. Reflect the full excess, not exactly one ULP.
+        self.assertEqual(interior[0,17].view(np.uint32),0xbefffffe)
+        self.assertEqual(interior[0,17],np.nextafter(
+            np.nextafter(lo[0,17],hi[0,17]),hi[0,17]))
+        self.assertEqual(interior.tobytes(),
+            read_wp5_c2_interior_target(old_u,gate_i,geo_i).tobytes())
+        self.assertTrue(np.all(interior>=lo) and np.all(interior<=hi))
         hi[0,17]=lo[0,17]
         geo_i['replacement']=np.clip(old_u,lo,hi)
         self.assertEqual(c.wp5_c2_interior_target(np,old_u,gate_i,geo_i)[0,17],lo[0,17])
