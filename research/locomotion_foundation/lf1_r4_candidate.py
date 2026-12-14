@@ -3451,7 +3451,7 @@ def bind_wp2_model(api, root, inputs, r3_raw, *, research_cap=3,adaptive=False,s
                     learning=learning,learner_probe=learner_probe,actual_reset_calls=0,actual_forward_calls=0,actual_integrations=0,
                     actual_optimizer_updates=0,actual_reset_distribution_verified=False,
                     resource_qualified=False,runtime_authorized=False,scientific_acceptance=False)
-    def dynamic_provider(out,plan_sha256,limits,*,wp5_capture=None):
+    def dynamic_provider(out,plan_sha256,limits,*,wp5_capture=None,c2_held=False):
         """WP4 provider assembly using the same private M1 solver and reader.
 
         Actual G1 dispatch requires the distinct WP4 live one-use chain.
@@ -3464,6 +3464,10 @@ def bind_wp2_model(api, root, inputs, r3_raw, *, research_cap=3,adaptive=False,s
         from .lf1_p0 import digest
         from .lf1_p1 import exact_limits
         need(research_cap==12 and digest(plan_sha256),'WP4 provider scope')
+        need(type(c2_held) is bool and (not c2_held or
+             (wp5_capture is not None and search_rule==WP5_R5_SEARCH_RULE and
+              not wp5_capture.external and getattr(model,'nq',None)!=36 and jax.default_backend()=='cpu')),
+             'WP5 C2 actual provider HELD')
         need(search_rule is None or wp5_capture is not None,'WP5 R5 requires fresh batch provider')
         exact_limits(limits)
         if wp5_capture is not None:
@@ -3472,7 +3476,7 @@ def bind_wp2_model(api, root, inputs, r3_raw, *, research_cap=3,adaptive=False,s
             from .lf1_r4_solver_exit_witness import read_wp5_physical_edge,read_wp4_target,read_wp5_reset_lineage
             need(type(wp5_capture) is WP5EvidenceCapture and (adaptive or search_rule==WP5_R5_SEARCH_RULE) and
                  Path(out)==wp5_capture.out,'WP5 batch provider evidence scope')
-            if search_rule is not None:
+            if search_rule is not None and not c2_held:
                 context=wp5_live_worker(capture=wp5_capture,plan_sha256=plan_sha256)
                 need(context[4].get('search_rule')==search_rule,'WP5 R5 sealed batch rule')
             # No old WP4 grant, injected callback or synthetic receipt may
@@ -3524,18 +3528,20 @@ def bind_wp2_model(api, root, inputs, r3_raw, *, research_cap=3,adaptive=False,s
                 if next_tick==0 and verified_resets==0:
                     initial_accept(initial.ctrl.shape[0])
                 need(verified_resets==next_reset,'WP5 unaccepted intervening reset')
-                journal=wp5_capture.operation_journal(next_tick,plan_sha256,initial.ctrl.shape[0])
+                journal=wp5_capture.operation_journal(next_tick,plan_sha256,initial.ctrl.shape[0],
+                    **(dict(c2_held=True) if c2_held else {}))
                 pending=True
                 return wp2_control_capture(jax,jp,projected,forward.euler,support.full_m,
                     env._lf0_physical_sample,contact_sample,model,initial,jp.asarray(applied),
                     research_carry='M1',research_batch=True,strict_physical=True,operation=journal,
                     horizon=10,viability_model=inputs['model'],requested_target=np.asarray(requested),
-                    full_control=True,terminal_views=True)
+                    full_control=True,terminal_views=True,c2_held=c2_held)
             def accept(capture,tick):
                 nonlocal preaccepted
                 need(capture is wp5_capture and pending and not preaccepted and tick==next_tick,'WP5 preaccept provider order')
                 review=read_wp5_physical_edge(jax,capture.out,tick,capture.receipts,None,
-                    inputs,limits,evidence['setup'],journal_plan_sha256=plan_sha256,preaccept=True,search_rule=search_rule)
+                    inputs,limits,evidence['setup'],journal_plan_sha256=plan_sha256,preaccept=True,
+                    search_rule=search_rule,**(dict(c2_held=True) if c2_held else {}))
                 if review['physical_review']['accepted_control']:preaccepted=True
                 return review
             def finalize(capture,tick):
@@ -3544,7 +3550,7 @@ def bind_wp2_model(api, root, inputs, r3_raw, *, research_cap=3,adaptive=False,s
                      and tick==next_tick,'WP5 lifecycle provider order')
                 review=read_wp5_physical_edge(jax,capture.out,tick,capture.receipts,None,
                     inputs,limits,evidence['setup'],journal_plan_sha256=plan_sha256,
-                    reset_start=verified_resets,search_rule=search_rule)
+                    reset_start=verified_resets,search_rule=search_rule,**(dict(c2_held=True) if c2_held else {}))
                 if (all(review[k] is True for k in ('full_Data_transport_verified','learning_transport_verified',
                                                    'journal_origin_verified')) and
                     review['reset_lineage']['current_group_verified'] is True and
@@ -4625,9 +4631,9 @@ _WP4_ACTIVE_WORKER=None
 
 def wp4_native_seal(root,cpu_out,cpu_identity,r3_archive,wp3_pass_archive,r15_archive=None,*,wp5=False,r5_fresh=False):
     """Rebuild a prospective seal from current CPU evidence and retained archives."""
-    # C2 correction is CPU-fixture only. The variable-forward journal,
-    # persistent packet codec, collector and cold learner reader are not bound.
-    # Do not accidentally seal the old point mapping.
+    # C2 correction, codec and collector transport are held engineering
+    # paths. No G1 native binding or approved correction resource contract.
+    # Do not seal the old point mapping or a held C2 result.
     need(not r5_fresh,'WP5 motion-aware runtime target binding HELD')
     from pathlib import Path
     from . import native_qualification as nq,lf1_r4_diagnostic_binding as b

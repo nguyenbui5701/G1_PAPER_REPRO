@@ -2100,7 +2100,8 @@ def reconcile_wp2_packet(raw,operations,inputs,limits,metadata,control_index,*,h
     need(type(horizon) is int and horizon in (1,10) and (candidate_target is not None)==(horizon==1 or full_control),'WP2/WP3 reconcile scope')
     one=horizon==1
     need(type(control_index) is int and 0<=control_index<(32 if wp5_batch else 2 if dynamic else 1 if full_control else 2 if one else 8),'WP2 control index')
-    record=decode_wp2_packet(raw,batch=wp5_batch or (not one and control_index%4==3),wp5_batch=wp5_batch,c2_held=c2_held)
+    record=decode_wp2_packet(raw,batch=wp5_batch or (not one and control_index%4==3),wp5_batch=wp5_batch,
+        **(dict(c2_held=True) if c2_held else {}))
     if decoded_out is not None:
         need(wp5_batch and type(decoded_out) is dict and not decoded_out,'WP5 decoder output')
         decoded_out.update(record)
@@ -3120,7 +3121,8 @@ def read_wp5_physical_edge(jax,out,tick,receipts,operations,inputs,limits,metada
             try:
                 review=reconcile_wp2_packet(payload,operations,inputs,limits,metadata,tick,
                     full_control=True,wp4_dynamic=dynamic,adaptive=search_rule is None,wp5_batch=True,
-                    decoded_out=None if preaccept and ledger is None else packet,search_rule=search_rule,c2_held=c2_held)
+                    decoded_out=None if preaccept and ledger is None else packet,search_rule=search_rule,
+                    **(dict(c2_held=True) if c2_held else {}))
             finally:
                 if writing is not None:
                     ledger['writing']=None

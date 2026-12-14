@@ -150,6 +150,29 @@ class LF1P1Test(unittest.TestCase):
         self.assertFalse(report['same_solve_viability_verified'])
         self.assertFalse(report['projection_start_provenance_verified'])
         self.assertFalse(report['runtime_authorized'])
+        # A distinct C2 compact packet keeps the original point proposal,
+        # but its endpoint is the actual last integrated substep target.
+        c2=copy.deepcopy(a)
+        sequence=np.repeat(c2['wp5_applied'][:,None,:],10,axis=1)
+        sequence[:,5:,:]*=np.float32(.9)
+        c2['wp5_applied_targets']=sequence
+        c2['ctrl']=sequence[:,-1].copy()
+        for key in ('requested_force','actuator_force','joint_applied_force','transmission_force'):
+            c2['endpoint_'+key]=(75*c2['ctrl']).astype(np.float32)
+        ex['lf0_wp5_target']['applied_targets']=sequence[:,None,:,:]
+        ex['lf0_physical']['ctrl']=c2['ctrl'][:,None,:]
+        for key in ('requested_force','actuator_force','joint_applied_force','transmission_force'):
+            ex['lf0_physical'][key]=c2['endpoint_'+key][:,None,:]
+        transported=p.tick_packet(np,data,0,research_projection=True,c2_held=True)
+        for key in c2:np.testing.assert_array_equal(transported[key],c2[key])
+        _,c2report=p.read_tick(np,transported,anchor,m['rows'],2,projected_model=m,
+                              action=action,limits=limits,c2_held=True)
+        self.assertFalse(c2report['same_solve_viability_verified'] or c2report['runtime_authorized'])
+        with self.assertRaises(ValueError):review(transported)
+        with self.assertRaises(ValueError):p.tick_packet(np,data,0,research_projection=True)
+        wrong=copy.deepcopy(transported);wrong['wp5_applied_targets'][:,-1,0]+=.01
+        with self.assertRaisesRegex(ValueError,'requested/applied target identity'):
+            p.read_tick(np,wrong,anchor,m['rows'],2,projected_model=m,action=action,limits=limits,c2_held=True)
         with self.assertRaises(ValueError):p.read_tick(np,a,anchor,m['rows'],2)
         for key in ('wp5_applied','wp5_start_qpos','wp5_lower','ctrl','lf0_target'):
             bad=copy.deepcopy(a);bad[key][1,-1]+=.01

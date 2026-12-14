@@ -1689,7 +1689,10 @@ class WP5Rollout:
              'WP5 C2 held rollout scope')
         self.c2_held=c2_held
         self.search_rule=bound.get('search_rule')
-        if self.search_rule is not None:
+        if c2_held:
+            from .lf1_r4_candidate import WP5_R5_SEARCH_RULE
+            need(self.search_rule==WP5_R5_SEARCH_RULE,'WP5 C2 held rollout rule')
+        if self.search_rule is not None and not c2_held:
             from .lf1_r4_candidate import WP5_R5_SEARCH_RULE,wp5_live_worker
             need(self.search_rule==WP5_R5_SEARCH_RULE and all(x.external for x in captures),'WP5 R5 rollout authority HELD')
             context=wp5_live_worker(capture=captures[0],plan_sha256=plan_sha256)
@@ -1713,7 +1716,8 @@ class WP5Rollout:
         def held(*args):raise ValueError('WP5 scalar reset prohibited')
         env,factory=bound['bind_dynamic_environment'](projected,prepared,limits,canonical_reset=held)
         for i,sink in enumerate(captures):
-            provider=bound['dynamic_provider'](sink.out,plan_sha256,limits,wp5_capture=sink)
+            provider=bound['dynamic_provider'](sink.out,plan_sha256,limits,wp5_capture=sink,
+                **(dict(c2_held=True) if c2_held else {}))
             init,step=factory(self.jax,self.jp,api['types'],env,lanes=self.size,unroll=UNROLL,
                 offset=i*self.size,qualification_only=True,limits=limits,operation=sink.lifecycle,batch_reset=provider['reset'],
                 canonical_control=provider['control'],physical_accept=provider['physical_accept'],
@@ -1745,7 +1749,7 @@ class WP5Rollout:
                 if self.search_rule is not None:self.initial_acceptors[i](self.size)
             carry=self._join(initial,0)
             self.check_resources()
-            if self.search_rule is not None:
+            if self.search_rule is not None and not getattr(self,'c2_held',False):
                 print('WP5_R5_INITIAL_RESET_GATE_PASS lanes='+str(len(self.parts)*self.size),flush=True)
         except BaseException as exc:
             self.stop(exc)
@@ -1993,7 +1997,7 @@ class WP5Rollout:
             exact({'key':root},{'key':seed["['input_key']"]},'WP5 shard reset key')
             edge=read_wp5_physical_edge(self.jax,sink.out,tick,receipts,None,self.inputs,self.limits,
                 self.metadata,journal_plan_sha256=self.plan,completed_rollout=True,search_rule=self.search_rule,
-                c2_held=getattr(self,'c2_held',False))
+                **(dict(c2_held=True) if getattr(self,'c2_held',False) else {}))
             need(edge['physical_review']['accepted_control'] is True and edge['journal_origin_verified']
                  and edge['full_Data_transport_verified'] and edge['learning_transport_verified'],
                  'WP5 pre-SGD physical replay')
