@@ -7,6 +7,7 @@ ROW_BLOCK=2048
 WP5_SHARD=64  # Physical evidence stays bounded independently of the policy batch.
 WP5_R5_SEARCH_RULE='CONSTRAINT_PIECEWISE_QUADRATIC_V1'
 WP5_R5_PRECISION_RULE='SPLIT26_27_COMPENSATED_DERIVATIVE_V1'
+WP5_M1_SCAN_CONTRACT=dict(rule='WP5_M1_GUARDED_SCAN_1',shard_lanes=WP5_SHARD,substeps=10)
 SCHEMA='LF1_R4_C1_CONDITIONAL_1'
 
 def need(ok,msg):
@@ -134,6 +135,24 @@ def projection_inputs(np,action,q,v,reach_lo,reach_hi,*,archived_target=False):
     need(a.dtype==np.float32 and a.shape[-1:]==(29,) and a.size>0 and np.isfinite(a).all() and (archived_target or np.all(abs(a)<=1)) and all(x.shape==a.shape and np.isfinite(x).all() for x in (q,v,l,h)) and np.all(l<=q) and np.all(q<=h),'R4 projection input')
     return a,q,v,l,h
 
+def _target_interval(xp,g,f,slo,shi,x,y,guard):
+    lo=xp.maximum(slo,y+(f[:,0]+guard)/g)
+    hi=xp.minimum(shi,x+(f[:,1]-guard)/g)
+    l=lo.astype(xp.float32);h=hi.astype(xp.float32)
+    l=xp.where(l.astype(xp.float64)<lo,xp.nextafter(l,xp.float32(xp.inf)),l)
+    h=xp.where(h.astype(xp.float64)>hi,xp.nextafter(h,xp.float32(-xp.inf)),h)
+    return l,h,lo<=hi
+
+def _force_rounding_bound(xp,g,slo,shi,x,y):
+    unit=2.**-24
+    magnitude=xp.maximum(abs(slo),abs(shi))+xp.maximum(abs(x),abs(y))
+    return xp.nextafter((4*unit/(1-4*unit))*g*magnitude+
+                        4*float(xp.finfo(xp.float32).tiny),xp.inf)
+
+def _force_feasible(g,f,applied,lo,hi,guard):
+    value=applied.astype(guard.dtype)
+    return ((g*(value-hi)-guard>=f[:,0]) & (g*(value-lo)+guard<=f[:,1]))
+
 def project_c1(np,model,action,q,v,reach_lo,reach_hi,*,archived_target=False,motion_bounds=None,point_feedback=False):
     """Conditional constant target; no certified reachability or dispatch.
 
@@ -168,25 +187,18 @@ def project_c1(np,model,action,q,v,reach_lo,reach_hi,*,archived_target=False,mot
     # roundings along either term (q representation, products, sum). This
     # shrinks the target set; it is not a force-limit or tolerance change.
     if typed:
-        unit=2.**-24
         need(np.all(g*(np.maximum(abs(slo),abs(shi))+np.maximum(abs(x),abs(y)))
                     <float(np.finfo(np.float32).max)/4),'R4 typed force overflow scope')
-        gamma=4*unit/(1-4*unit)
-        guard=np.nextafter(gamma*g*(np.maximum(abs(slo),abs(shi))+np.maximum(abs(x),abs(y)))
-                           +4*float(np.finfo(np.float32).tiny),np.inf)
+        guard=_force_rounding_bound(np,g,slo,shi,x,y)
         need(np.isfinite(guard).all(),'R4 conditional force arithmetic')
     else:guard=0.
-    lo=np.maximum(slo,y+(f[:,0]+guard)/g);hi=np.minimum(shi,x+(f[:,1]-guard)/g)
-    need(np.all(lo<=hi),'R4 empty interval')
-    l=lo.astype(np.float32);h=hi.astype(np.float32)
-    l=np.where(l.astype(np.float64)<lo,np.nextafter(l,np.float32(np.inf)),l)
-    h=np.where(h.astype(np.float64)>hi,np.nextafter(h,np.float32(-np.inf)),h)
+    l,h,ordered=_target_interval(np,g,f,slo,shi,x,y,guard)
+    need(np.all(ordered),'R4 empty interval')
     need(np.isfinite(l).all() and np.isfinite(h).all() and np.all(l<=h),'R4 FP32 interval')
     u=np.minimum(np.maximum(req,l),h)
     if archived_target:
         # No tolerance waiver at either end of the assumed position box.
-        need(np.all(g*(u.astype(np.float64)-y)-guard>=f[:,0]) and
-             np.all(g*(u.astype(np.float64)-x)+guard<=f[:,1]),'R4 typed analytic demand')
+        need(np.all(_force_feasible(g,f,u,x,y,guard)),'R4 typed analytic demand')
     result=dict(schema=SCHEMA,requested=req,applied=u,lower=l,upper=h,correction=u.astype(np.float64)-req,
                 neutral_conflict=(n<l)|(n>h),initial_outside=(q<j[:,0])|(q>j[:,1]),
                 outward_risk=(q+.02*v<j[:,0])|(q+.02*v>j[:,1]),
@@ -259,6 +271,17 @@ def read_projection(np,model,action,q,v,reach_lo,reach_hi,p,*,archived_target=Fa
              and p['reach_within_joint'][ix]==(x[ix]>=j[i,0] and y[ix]<=j[i,1]),'R4 read flags')
     return dict(measurement_valid=True,physical_safety_qualified=False,scientific_acceptance=False,runtime_authorized=False)
 
+def _euler_enclosure(xp,dt,q,v,acceleration):
+    q64=q.astype(xp.float64);v64=v.astype(xp.float64)
+    down=lambda x:xp.nextafter(x,-xp.inf)
+    up=lambda x:xp.nextafter(x,xp.inf)
+    vl=down(v64+down(dt*acceleration));vh=up(v64+up(dt*acceleration))
+    ql=down(q64+down(dt*vl));qh=up(q64+up(dt*vh))
+    cl,ch=ql.astype(q.dtype).astype(xp.float64),qh.astype(q.dtype).astype(xp.float64)
+    cvl,cvh=vl.astype(v.dtype).astype(xp.float64),vh.astype(v.dtype).astype(xp.float64)
+    return ((ql,qh,vl,vh),(cl,ch,cvl,cvh),
+            (xp.minimum(q64,xp.minimum(ql,cl)),xp.maximum(q64,xp.maximum(qh,ch))))
+
 def one_step_viability(np,model,requested,applied,q,v,acceleration,*,research_carry,research_batch=False):
     """Held algebraic successor gate for a supplied solve, not a forward.
 
@@ -279,22 +302,14 @@ def one_step_viability(np,model,requested,applied,q,v,acceleration,*,research_ca
              'WP3 one-step input')
     dt=float(np.float32(model['timestep']))
     need(dt==float(np.float32(.002)),'WP3 Euler timestep')
-    q64=q.astype(np.float64);v64=v.astype(np.float64)
-    down=lambda x:np.nextafter(x,-np.inf)
-    up=lambda x:np.nextafter(x,np.inf)
     with np.errstate(over='raise',invalid='raise'):
-        vl=down(v64+down(dt*acceleration));vh=up(v64+up(dt*acceleration))
-        ql=down(q64+down(dt*vl));qh=up(q64+up(dt*vh))
-        cl,ch=ql.astype(dtype).astype(np.float64),qh.astype(dtype).astype(np.float64)
-        cvl,cvh=vl.astype(dtype).astype(np.float64),vh.astype(dtype).astype(np.float64)
+        (ql,qh,vl,vh),(cl,ch,cvl,cvh),(lo,hi)=_euler_enclosure(np,dt,q,v,acceleration)
     need(all(np.isfinite(x).all() for x in (ql,qh,vl,vh,cl,ch,cvl,cvh)),'WP3 successor finite')
-    lo=np.minimum(q64,np.minimum(ql,cl));hi=np.maximum(q64,np.maximum(qh,ch))
     proposal=project_c1(np,model,requested,q,v,lo,hi,archived_target=True)
     _,g,_,_,forces,_,_=model_arrays(np,model,device_bounds=True)
     guard=proposal['force_rounding_bound']
     lane_feasible=np.all((applied>=proposal['lower']) & (applied<=proposal['upper']) &
-                  (g*(applied.astype(np.float64)-hi)-guard>=forces[:,0]) &
-                  (g*(applied.astype(np.float64)-lo)+guard<=forces[:,1]),axis=-1)
+                        _force_feasible(g,forces,applied,lo,hi,guard),axis=-1)
     feasible=bool(np.all(lane_feasible))
     result=dict(research_carry=research_carry,applied=applied.copy(),wide_q_lower=ql,wide_q_upper=qh,
         wide_v_lower=vl,wide_v_upper=vh,carry_q_lower=cl,carry_q_upper=ch,carry_v_lower=cvl,carry_v_upper=cvh,
@@ -303,6 +318,12 @@ def one_step_viability(np,model,requested,applied,q,v,acceleration,*,research_ca
     if research_batch:result['lane_feasible']=lane_feasible
     return result
 
+
+def _geometry_disposition(xp,g0,gw,gr,clearance):
+    g1=xp.minimum(gw,gr)
+    forecast=g1+4*xp.minimum(g1-g0,0.)
+    worst=xp.minimum(xp.minimum(g0,g1),forecast)
+    return g1,forecast,worst,xp.all(worst>=clearance,axis=-1)
 
 def wp5_c2_geometry_viability(np,model,gap_fn,qpos,qvel,acceleration,mass,applied,gate,*,constraint=None,pose_cache=None,force_only_first=False,recover_closing_gap=False):
     """Held same-solve geometry guard and local target proposal, not a reachability proof.
@@ -366,10 +387,7 @@ def wp5_c2_geometry_viability(np,model,gap_fn,qpos,qvel,acceleration,mass,applie
         need(g.shape==(len(pose),3) and np.isfinite(g).all(),'WP5 C2 geometry oracle')
         return g
     g0,gw,gr=gaps(current),gaps(wide),gaps(rounded)
-    g1=np.minimum(gw,gr)
-    forecast=g1+4*np.minimum(g1-g0,0.)
-    worst=np.minimum(np.minimum(g0,g1),forecast)
-    feasible=np.all(worst>=clearance,axis=1)
+    g1,forecast,worst,feasible=_geometry_disposition(np,g0,gw,gr,clearance)
     p=gate['projection'];lo,hi=p['lower'],p['upper']
     base=np.where(gate['lane_feasible'][:,None],applied,p['applied']).astype(np.float32)
     need(lo.shape==hi.shape==base.shape and np.all(lo<=hi) and
@@ -600,6 +618,130 @@ class _WP5CompiledForward:
         self.post_checks=jax.jit(lambda post,solved:
             finite(post)&jp.all(jp.stack([jp.array_equal(getattr(post,k),getattr(solved,k))
                 for k in ('qacc','qacc_warmstart','efc_force','qfrc_constraint','ctrl')])))
+
+    def control_scan(self,viability_model,sample,contact,geometry,normalize):
+        """Held M1 fast path. A blocked batch has no successor or fallback dispatch."""
+        import jax.numpy as jp
+        import numpy as np
+        from .native_binding import SUBSTEP_EXCESS_FIELDS
+        jax,model=self.jax,self.model
+        need(self.integrate is not None and jax.config.x64_enabled,'WP5 M1 scan scope')
+        need(viability_model.get('actuator_gravity_compensation') is False,'WP5 scan transmission')
+        _,g,joint,_,force,slo,shi=map(jp.asarray,model_arrays(np,viability_model,device_bounds=True))
+        dt=float(np.float32(viability_model['timestep']))
+        clearance=viability_model['reset_geometry']['collision_pose']['clearance']
+        need(dt==float(np.float32(.002)) and clearance==1e-6,'WP5 scan frozen limits')
+        lane_solve=jax.vmap(self.solve_checks,in_axes=(0,0,0,0,None,None))
+        lane_physical=jax.vmap(self.physical_checks)
+        lane_post=jax.vmap(self.post_checks)
+
+        def bits(a,b):
+            return jax.lax.bitcast_convert_type(a,jp.uint32)==jax.lax.bitcast_convert_type(b,jp.uint32)
+
+        def bounded_quaternion(q):
+            return jp.abs(jp.linalg.norm(q.astype(jp.float64),axis=-1)-1.)<=1e-5
+
+        def evaluate(pre):
+            solved,ex,_,history=self.kernel(pre)
+            a,b=pre.qpos,solved.qpos
+            q,z=a[:,3:7],b[:,3:7]
+            quat_ok=jp.all(bits(q,z),axis=-1)|jp.all(bits(jax.vmap(normalize)(q),z),axis=-1)
+            transport=(jp.all(bits(a[:,:3],b[:,:3]),axis=-1)&jp.all(bits(a[:,7:],b[:,7:]),axis=-1)&
+                       bounded_quaternion(q)&bounded_quaternion(z)&quat_ok)
+            solver=transport&lane_solve(pre,solved,ex,history,model.opt.tolerance,model.stat.meaninertia)
+            physical=jax.vmap(sample)(solved)
+            safe=lane_physical(tuple(physical[k] for k in SUBSTEP_EXCESS_FIELDS),
+                (physical['non_foot_floor_contacts'],physical['foot_foot_contact']),
+                (jax.vmap(contact)(solved)['valid'],))
+            counts=(history['attempts'].astype(jp.int32),
+                    jp.sum(history['history']['count'],axis=-1,dtype=jp.int32))
+            return solved,solver,safe,counts
+
+        def interval(x,y):
+            guard=_force_rounding_bound(jp,g,slo,shi,x,y)
+            lo,hi,ordered=_target_interval(jp,g,force,slo,shi,x,y,guard)
+            valid=ordered&(lo<=hi)&(x>=joint[:,0])&(y<=joint[:,1])
+            finite=jp.isfinite(lo)&jp.isfinite(hi)&jp.isfinite(guard)
+            return lo,hi,guard,jp.all(valid&finite,axis=-1)
+
+        def scan(initial,requested):
+            need(initial.qpos.dtype==initial.qvel.dtype==requested.dtype==jp.float32 and
+                 initial.ctrl.shape==requested.shape and requested.shape[-1:]==(29,) and
+                 requested.shape[0] in (64,16,8,4,2,1),'WP5 scan M1 operand ABI')
+            lanes=len(requested)
+            zeros=jp.zeros((lanes,),jp.int32)
+            def row(code,*,forwards=zeros,integrations=zeros,attempts=zeros,trials=zeros):
+                return dict(code=code,forwards=forwards,integrations=integrations,
+                            attempts=attempts,positive_trials=trials)
+
+            def step(pre):
+                q=pre.qpos[:,7:].astype(jp.float64)
+                lo,hi,guard,valid=interval(q,q)
+                target=jp.clip(requested,lo,hi)
+                valid=valid&jp.all(jp.isfinite(requested)&_force_feasible(g,force,target,q,q,guard),axis=-1)
+                point_code=jp.where(valid,0,7).astype(jp.int32)
+
+                def solve(_):
+                    solved,solver,safe,(attempts,trials)=evaluate(pre.replace(ctrl=target))
+                    q,v,acc=solved.qpos[:,7:],solved.qvel[:,6:],solved.qacc[:,6:]
+                    wide,rounded,(x,y)=_euler_enclosure(jp,dt,q,v,acc)
+                    lo,hi,guard,viable=interval(x,y)
+                    actuator=viable&jp.all((target>=lo)&(target<=hi)&
+                                           _force_feasible(g,force,target,x,y,guard),axis=-1)
+                    current=solved.qpos.astype(jp.float64)
+                    prediction=current.at[:,7:].set(q.astype(jp.float64)+dt*(v.astype(jp.float64)+dt*acc))
+                    _,_,_,gap_ok=_geometry_disposition(jp,geometry(current),geometry(prediction),
+                        geometry(prediction.astype(jp.float32).astype(jp.float64)),clearance)
+                    code=jp.where(~solver,1,jp.where(~safe,4,jp.where(actuator&gap_ok,0,7))).astype(jp.int32)
+                    forward_count=jp.ones_like(zeros)
+
+                    def integrate(_):
+                        post=self.integrate(solved.replace(qpos=current,qvel=solved.qvel.astype(jp.float64)))
+                        carry=post.replace(qpos=post.qpos.astype(jp.float32),qvel=post.qvel.astype(jp.float32))
+                        def within(values,bounds):
+                            q,v=values;ql,qh,vl,vh=bounds
+                            return jp.all((q>=ql)&(q<=qh)&(v>=vl)&(v<=vh),axis=-1)
+                        enclosure=within((post.qpos[:,7:],post.qvel[:,6:]),wide)&within(
+                            (carry.qpos[:,7:].astype(jp.float64),carry.qvel[:,6:].astype(jp.float64)),rounded)
+                        gaps=jp.all((geometry(post.qpos)>=clearance)&
+                                    (geometry(carry.qpos.astype(jp.float64))>=clearance),axis=-1)
+                        valid=(lane_post(carry,solved)&bounded_quaternion(post.qpos[:,3:7])&
+                               bounded_quaternion(carry.qpos[:,3:7]))
+                        def joint_ok(data):
+                            q=data.qpos[:,7:]
+                            return jp.all((q>=joint[:,0])&(q<=joint[:,1]),axis=-1)
+                        post_code=jp.where(~valid,2,jp.where(~(joint_ok(post)&joint_ok(carry)),5,
+                            jp.where(enclosure&gaps,0,8))).astype(jp.int32)
+                        kept=jax.lax.cond(jp.any(post_code),lambda:pre,lambda:carry)
+                        return kept,row(post_code,forwards=forward_count,integrations=forward_count,
+                                        attempts=attempts,trials=trials)
+
+                    return jax.lax.cond(jp.any(code),
+                        lambda _: (pre,row(code,forwards=forward_count,attempts=attempts,trials=trials)),
+                        integrate,operand=None)
+
+                return jax.lax.cond(jp.any(point_code),lambda _: (pre,row(point_code)),solve,operand=None)
+
+            def body(carry,_):
+                pre,stopped=carry
+                post,tick=jax.lax.cond(stopped,lambda d: (d,row(zeros)),step,pre)
+                return (post,stopped|jp.any(tick['code'])),tick
+
+            # LF0 uses scan with the same ten Euler substeps. Keep the
+            # endpoint observation separate; it must not replace carry.
+            (boundary,stopped),trace=jax.lax.scan(body,(initial,jp.asarray(False)),None,length=10)
+            def endpoint(pre):
+                solved,solver,safe,(attempts,trials)=evaluate(pre)
+                code=jp.where(~solver,3,jp.where(safe,0,6)).astype(jp.int32)
+                return solved,row(code,forwards=jp.ones_like(zeros),attempts=attempts,trials=trials)
+            evaluated,last=jax.lax.cond(stopped,lambda d: (d,row(zeros)),endpoint,boundary)
+            aborted=stopped|jp.any(last['code'])
+            raw=jax.lax.cond(aborted,lambda:initial,lambda:boundary)
+            evaluated=jax.lax.cond(aborted,lambda:initial,lambda:evaluated)
+            return dict(raw=raw,evaluated=evaluated,boundary=boundary,aborted=aborted,
+                        substeps=trace,endpoint=last)
+
+        return jax.jit(scan)
 
     def __call__(self,data):
         import time
@@ -3330,6 +3472,7 @@ def wp4_static_plan(root,r3_archive,wp3_pass_archive,*,r15_archive=None,run_stat
         if r5_fresh:
             plan.update(schema='LF1_WP5_R5_FRESH_CPU_PROPOSAL_1',search_rule=WP5_R5_SEARCH_RULE,
                 reset_contract=wp5_r5_reset_contract(),c2_correction_contract=wp5_contract(c2_held=True),
+                c2_device_scan_contract=WP5_M1_SCAN_CONTRACT,
                 remaining=['held_C2_selective_canonical_lowering_and_resource_screen',
                     'motion_aware_runtime_target_binding_and_exact_evidence_contract',
                     'actual_integrated_CPU_review','distinct_fresh_seal_and_owner_grant',
@@ -3783,9 +3926,7 @@ def bind_wp2_model(api, root, inputs, r3_raw, *, research_cap=3,adaptive=False,s
                 # or actual physical acceptance is granted by this kernel.
                 def assess(current,wide,rounded):
                     g0,gw,gr=batch(current),batch(wide),batch(rounded)
-                    g1=jp.minimum(gw,gr)
-                    forecast=g1+4*jp.minimum(g1-g0,0.)
-                    feasible=jp.all(jp.minimum(jp.minimum(g0,g1),forecast)>=scope['clearance'],axis=1)
+                    _,forecast,_,feasible=_geometry_disposition(jp,g0,gw,gr,scope['clearance'])
                     return dict(current_gap=g0,wide_gap=gw,carry_gap=gr,forecast_gap=forecast,
                                 lane_feasible=feasible)
                 return jax.jit(assess)
@@ -4312,7 +4453,17 @@ def bind_wp2_model(api, root, inputs, r3_raw, *, research_cap=3,adaptive=False,s
             gap_shape=jax.eval_shape(device_geometry,pose_shape)
             need(gap_shape.shape==(WP5_SHARD,3) and gap_shape.dtype==jp.float64,
                  'WP5 device geometry abstract gap schema')
-            print('LF1_NATIVE_STAGES_LOWERED Euler=1 Geometry=1 FullScan=0 PhysicalPass=0',flush=True)
+            normalize=projected.__globals__['smooth'].math.normalize
+            scan=native.control_scan(inputs['model'],env._lf0_physical_sample,
+                                     contact_sample,device_geometry,normalize)
+            started=time.monotonic_ns()
+            lowered_scan=scan.lower(full_data,jax.ShapeDtypeStruct((WP5_SHARD,29),jp.float32))
+            need('stablehlo.while' in str(lowered_scan.compiler_ir(dialect='stablehlo')),
+                 'WP5 M1 guarded scan lowering')
+            scan_report=dict(**WP5_M1_SCAN_CONTRACT,lower_ns=time.monotonic_ns()-started,
+                actual_integrations=0,actual_forward_calls=0,physical_pass=False,
+                runtime_authorized=False,resource_qualified=False)
+            print('LF1_NATIVE_STAGES_LOWERED Euler=1 Geometry=1 FullScan=1 PhysicalPass=0',flush=True)
             def correction(pre,old,ids,targets):
                 sub=wp5_correction_lanes(jax,jp,pre,ids,width=WP5_SHARD)
                 result=evaluate_lanes(sub.replace(ctrl=targets))
@@ -4335,7 +4486,7 @@ def bind_wp2_model(api, root, inputs, r3_raw, *, research_cap=3,adaptive=False,s
                 lowers.append(dict(width=count,lower_ns=ns))
             c2_report=dict(rule='EXACT_LANE_GATHER_SCATTER_V1',data_leaves=len(jax.tree_util.tree_leaves(full_data)),
                 widths=lowers,actual_forward_calls=0,actual_integrations=0,actual_optimizer_updates=0,
-                resource_qualified=False,runtime_authorized=False)
+                device_scan=scan_report,resource_qualified=False,runtime_authorized=False)
             # A distinct bounded CPU measurement: exactly one initial forward,
             # one compact same-prestate retry and one full-width comparator.
             # No reset, Euler, policy draw, gradient or training dispatch.

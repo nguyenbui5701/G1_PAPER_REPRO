@@ -2573,3 +2573,7 @@ Parent 1e82c87c07b8f05995318d2f6e83f438868272f0. Actual CPU STOP before abstract
 
 ### v2.4.7 — 2026-12-14 ICT
 Owner-approved MD-25–28, exact rollout R2 evidence availability and held CRB CPU admission bridge. See CURRENT_STATE and TASK_LEDGER for evidence, unchanged gates and limits. No new runtime authority.
+
+## 2026-12-15 — LF1 v2.4.7 accepted CPU closure and held scan engineering
+
+Record Owner CPU acceptance and the existing-provider M1 scan candidate plus its held CPU lowering contract. This task entry leaves governance version v2.4.7 and frozen gate limits unchanged. No runtime or optimizer authority.

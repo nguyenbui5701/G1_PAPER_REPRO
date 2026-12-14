@@ -5852,6 +5852,18 @@ def read_wp4_cpu_admission(root,out,source,tree,argv,reports,*,wp5=False,r5_rese
                  c2['actual_forward_calls']==c2['actual_integrations']==c2['actual_optimizer_updates']==0 and
                  c2['resource_qualified'] is c2['runtime_authorized'] is False,
                  'WP5 C2 independent actual lowering coverage')
+            if 'c2_device_scan_contract' in p:
+                from .lf1_r4_candidate import WP5_M1_SCAN_CONTRACT
+                scan=c2['device_scan']
+                contract_scan=p['c2_device_scan_contract']
+                need(contract_scan==WP5_M1_SCAN_CONTRACT and
+                     set(scan)==set(contract_scan)|{'lower_ns','actual_integrations','actual_forward_calls',
+                         'physical_pass','runtime_authorized','resource_qualified'} and
+                     all(scan[k]==v for k,v in contract_scan.items()) and type(scan['lower_ns']) is int and
+                     0<scan['lower_ns']<=monitor['abstract']['last_elapsed']*10**9 and
+                     all(type(scan[k]) is int and scan[k]==0 for k in ('actual_integrations','actual_forward_calls')) and
+                     all(scan[k] is False for k in ('physical_pass','runtime_authorized','resource_qualified')),
+                     'WP5 M1 guarded scan held lowering')
             actual=c2['retained_actual_probe']
             ids=actual['selected_lane_ids'];failed=actual['failed_lane_ids']
             need(actual['schema']=='WP5_C2_RETAINED_CPU_FORWARD_1' and

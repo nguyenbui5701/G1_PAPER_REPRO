@@ -10,6 +10,65 @@ def model():
         for i in range(29)])
 
 class R4CandidateTest(unittest.TestCase):
+    def _check_wp5_guarded_scan(self,jax,j,c):
+        from .native_binding import SUBSTEP_EXCESS_FIELDS
+
+        class Data(namedtuple('ScanData','qpos qvel ctrl qacc qacc_warmstart efc_force qfrc_constraint ticks')):
+            __slots__=()
+            def replace(self,**kwargs):
+                return self._replace(**kwargs)
+
+        witness=dict(model(),reset_geometry=dict(collision_pose=dict(clearance=1e-6)))
+        with jax.experimental.enable_x64():
+            native_model=namedtuple('NativeModel','opt stat')(
+                namedtuple('Opt','tolerance')(j.float32(.01)),
+                namedtuple('Stat','meaninertia')(j.float32(1.)))
+            def forward(m,d):
+                valid=~((d.qpos[1]<0)&(d.ticks>=3))
+                ex=dict(tolerance=m.opt.tolerance,meaninertia=m.stat.meaninertia,
+                        gradient_stop=valid,scaled_gradient=j.float32(0.))
+                history=dict(termination=j.int32(1),status=j.int32(0),attempts=j.int32(1),
+                             history=dict(count=j.array([2,1],j.int32)))
+                return d,ex,{},history
+            def euler(m,d):
+                dt=float(np.float32(.002))
+                v=d.qvel+dt*d.qacc
+                return d.replace(qpos=d.qpos.at[7:].add(dt*v[6:]),qvel=v,ticks=d.ticks+1)
+            def sample(d):
+                return dict({k:j.zeros_like(d.ctrl) for k in SUBSTEP_EXCESS_FIELDS},
+                            non_foot_floor_contacts=j.int32(0),foot_foot_contact=j.asarray(False))
+            def geometry(q):
+                return j.stack((q[:,0]+1.,q[:,0]+1.,q[:,0]+1.),axis=-1)
+            compiled=c._WP5CompiledForward(jax,native_model,forward,euler=euler)
+            scan=compiled.control_scan(witness,sample,lambda d:dict(valid=j.asarray(True)),geometry,lambda q:q)
+            q=j.zeros((2,36),j.float32).at[:,3].set(1.)
+            v=j.zeros((2,35),j.float32).at[:,6].set(.01)
+            u=j.zeros((2,29),j.float32);zeros=j.zeros((2,35),j.float64)
+            init=Data(q,v,u,zeros,zeros,j.zeros((2,1),j.float64),zeros,j.zeros(2,j.int32))
+            exe=scan.lower(init,u).compile()
+            valid=exe(init,u)
+            self.assertFalse(bool(valid['aborted']))
+            self.assertEqual(valid['raw'].ticks.tolist(),[10,10])
+            self.assertEqual(valid['endpoint']['forwards'].tolist(),[1,1])
+            self.assertEqual(valid['substeps']['positive_trials'].tolist(),[[3,3]]*10)
+            one=jax.tree_util.tree_map(lambda a:a[:1],init)
+            single=scan(one,u[:1])
+            for a,b in zip(jax.tree_util.tree_leaves(valid['raw']),jax.tree_util.tree_leaves(single['raw'])):
+                self.assertEqual(np.asarray(a[:1]).tobytes(),np.asarray(b).tobytes())
+            bad=init.replace(qpos=q.at[1,1].set(-1.))
+            stopped=exe(bad,u)
+            self.assertTrue(bool(stopped['aborted']))
+            self.assertEqual(stopped['raw'].ticks.tolist(),[0,0])
+            self.assertEqual(stopped['boundary'].ticks.tolist(),[3,3])
+            self.assertEqual(stopped['substeps']['code'][3].tolist(),[0,1])
+            self.assertEqual(stopped['substeps']['forwards'].tolist(),[[1,1]]*4+[[0,0]]*6)
+            self.assertEqual(stopped['substeps']['integrations'].tolist(),[[1,1]]*3+[[0,0]]*7)
+            self.assertEqual(stopped['endpoint']['forwards'].tolist(),[0,0])
+            geometry_stop=exe(init.replace(qpos=q.at[1,0].set(-1.)),u)
+            self.assertTrue(bool(geometry_stop['aborted']))
+            self.assertEqual(geometry_stop['substeps']['code'][0].tolist(),[0,7])
+            self.assertFalse(np.any(geometry_stop['substeps']['integrations']))
+
     def test_wp5_c2_geometry_guard_and_partition(self):
         """Geometry proposal is not acceptance; no padded or inactive solves."""
         import numpy as np
@@ -209,6 +268,7 @@ class R4CandidateTest(unittest.TestCase):
             self.assertEqual(sum(widths),n)
             self.assertTrue(set(widths)<={64,16,8,4,2,1} and len(widths)<=7)
         with self.assertRaises(ValueError):c.wp5_c2_forward_widths(0)
+        self._check_wp5_guarded_scan(jax,j,c)
         x=j.arange(64*3,dtype=j.float32).reshape(64,3)
         ids=j.asarray([0,2,3,5,8,9,10,12,14,16,19,23,28,32,35,40,63],j.int32)
         selected=x[ids]
