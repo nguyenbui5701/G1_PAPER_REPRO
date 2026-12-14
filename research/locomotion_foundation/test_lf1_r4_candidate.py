@@ -352,7 +352,15 @@ class R4CandidateTest(unittest.TestCase):
         state=State(j.arange(64*3,dtype=j.float32).reshape(64,3),j.ones((64,3),j.float32))
         def kernel(m,d):
             return d.replace(qpos=d.qpos+m*d.ctrl) if hasattr(d,'replace') else d._replace(qpos=d.qpos+m*d.ctrl)
-        provider=c._WP5CompiledForward(jax,2.,kernel)
+        provider=c._WP5CompiledForward(jax,2.,kernel,euler=kernel)
+        # The native accepted-Euler executable must preserve the scalar
+        # callback, exact lane order and dtype without touching forward cache.
+        expected=jax.vmap(lambda d:kernel(2.,d))(state)
+        integrated=provider.integrate(state)
+        self.assertEqual(set(provider.cache),set())
+        for a,b in zip(integrated,expected):
+            self.assertEqual((a.shape,a.dtype,np.asarray(a).tobytes()),
+                             (b.shape,b.dtype,np.asarray(b).tobytes()))
         baseline,first=provider(state);again,repeat=provider(state)
         self.assertFalse(first['cache_hit']);self.assertTrue(repeat['cache_hit'])
         self.assertEqual((repeat['lower_ns'],repeat['compile_ns']),(0,0))

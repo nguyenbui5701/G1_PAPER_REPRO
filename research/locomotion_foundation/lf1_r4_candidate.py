@@ -531,9 +531,14 @@ class _WP5CompiledForward:
     No cache eviction, implicit recompilation, padding or altered solver.
     A new shape/dtype/weak-type/sharding at an existing width fails closed.
     """
-    def __init__(self,jax,model,forward):
+    def __init__(self,jax,model,forward,*,euler=None):
         self.jax=jax;self.model=model;self.cache={}
         self.kernel=jax.jit(jax.vmap(lambda d:forward(model,d)))
+        # Same canonical Euler as the scalar path, bound once to this model.
+        # Keep it a separate executable: pre-Euler acceptance and the durable
+        # operation BEGIN must occur before dispatch. The caller owns the
+        # existing explicit FP64 qpos/qvel promotion and M1 carry rounding.
+        self.integrate=None if euler is None else jax.jit(jax.vmap(lambda d:euler(model,d)))
         # Reuse the existing lane-axis primitive in model-lifetime compiled
         # tree kernels. No per-leaf host dispatch, no additional forward width.
         import jax.numpy as jp
@@ -1277,7 +1282,8 @@ def wp2_control_capture(jax,jp,forward,euler,full_m,sample,contact_sample,model,
          'WP5 C2 coupled capture scope')
     need(compiled_forward is None or (type(compiled_forward) is _WP5CompiledForward and
          compiled_forward.model is model and research_batch and operation is not None and
-         _WP5_C2_PHYSICAL_WORKER is not None and (c2_held or reset_only)),
+         _WP5_C2_PHYSICAL_WORKER is not None and (c2_held or reset_only) and
+         (reset_only or callable(compiled_forward.integrate))),
          'WP5 C2 persistent physical provider scope')
     if c2_held and getattr(model,'nq',None)==36:
         need(c2_geometry is not None and compiled_forward is not None,
@@ -1876,7 +1882,7 @@ def wp2_control_capture(jax,jp,forward,euler,full_m,sample,contact_sample,model,
         # The only allowed carry rounding is qpos/qvel, once after wide Euler.
         wide=solved.replace(qpos=solved.qpos.astype(jp.float64),qvel=solved.qvel.astype(jp.float64))
         if operation is not None:operation('BEGIN','euler',integrations,lanes,{})
-        post=euler(model,wide)
+        post=euler(model,wide) if compiled_forward is None else compiled_forward.integrate(wide)
         if operation is not None:
             jax.block_until_ready(post)
             operation('END','euler',integrations,lanes,{})
@@ -3661,8 +3667,9 @@ def bind_wp2_model(api, root, inputs, r3_raw, *, research_cap=3,adaptive=False,s
              'WP2 private budget identity')
     # Separate CPU kinematics Data instances for proposal and persisted replay.
     # FK only; no CPU dynamics, reset, integration, RNG or model modification.
-    def geometry_oracle():
-        from .reset_geometry import pose_gaps,SELF_PAIRS
+    def geometry_oracle(*,device=False):
+        from .reset_geometry import pose_gaps,SELF_PAIRS,Pose
+        need(type(device) is bool,'WP5 geometry oracle mode')
         scope=inputs['model']['reset_geometry']['collision_pose']
         ids=np.asarray(scope['ids'],np.int32);sizes=np.asarray(scope['sizes'],np.float64)
         cpu=env.mj_model; mj=api['mj']
@@ -3670,6 +3677,17 @@ def bind_wp2_model(api, root, inputs, r3_raw, *, research_cap=3,adaptive=False,s
              ids.tolist()==[8,55,22,71,17,31] and
              np.array_equal(np.asarray(cpu.geom_size)[ids].astype(np.float32),sizes.astype(np.float32)),
              'WP5 C2 exact LF0 geometry binding')
+        if device:
+            # Held trace of the existing R15 FK/geometry, not a replacement
+            # for CPU acceptance. CPU/device model rounding and the frozen
+            # clearance disposition must be qualified on real retained poses.
+            from mujoco.mjx._src import smooth
+            indices=jp.asarray(ids,jp.int32)
+            radii=jp.asarray(sizes,jp.float64)
+            def one(q):
+                pose=smooth.kinematics(model,Pose(qpos=q))
+                return pose_gaps(jp,pose.geom_xpos[indices],pose.geom_xmat[indices],radii)
+            return jax.jit(jax.vmap(one))
         work=mj.MjData(cpu)
         def evaluate(q):
             q=np.asarray(q,np.float64)
@@ -3685,7 +3703,7 @@ def bind_wp2_model(api, root, inputs, r3_raw, *, research_cap=3,adaptive=False,s
     geometry_profile=set() if geometry_producer is not None else None
     projected=bind_wp2_forward(solver,forward,adapter.read_bytes(),Path(solver.__file__).read_bytes(),
         Path(forward.__file__).read_bytes(),jax,jp,live,research_wide=True,research_cap=research_cap,adaptive=adaptive,search_rule=search_rule)
-    compiled_forward=_WP5CompiledForward(jax,model,projected) if geometry_producer is not None else None
+    compiled_forward=_WP5CompiledForward(jax,model,projected,euler=forward.euler) if geometry_producer is not None else None
     contact_raw,slip_raw=project_wp2_contact(Path(nb.__file__).read_bytes(),Path(lc.__file__).read_bytes())
     slip_scope=dict(vars(lc))
     exec(compile(slip_raw,'<WP2 slip>','exec'),slip_scope)
@@ -4172,6 +4190,27 @@ def bind_wp2_model(api, root, inputs, r3_raw, *, research_cap=3,adaptive=False,s
                 d,ex,meta,h=jax.vmap(lambda x:projected(model,x))(data)
                 return d,dict(exit=pack_exit(jp,ex),metadata=meta,history=h)
             previous=jax.eval_shape(evaluate_lanes,full_data)
+            # Lower the exact separate device Euler stage with the production
+            # solved Data ABI, using the same provider as the actual worker.
+            # No forward, integration, or geometry dispatch in these traces.
+            native=_WP5CompiledForward(jax,model,projected,euler=forward.euler)
+            solved=previous[0]
+            wide=solved.replace(qpos=jax.ShapeDtypeStruct(solved.qpos.shape,jp.float64),
+                                qvel=jax.ShapeDtypeStruct(solved.qvel.shape,jp.float64))
+            native.integrate.lower(wide)
+            post=jax.eval_shape(native.integrate,wide)
+            need(post.qpos.dtype==post.qvel.dtype==jp.float64 and
+                 jax.tree_util.tree_structure(post)==jax.tree_util.tree_structure(wide),
+                 'WP5 native Euler abstract carry')
+            # Bind the R15 pure FK kernel, not the host MuJoCo coordinator.
+            # A held FP64 pose trace is not actual geometry parity or admission.
+            device_geometry=geometry_oracle(device=True)
+            pose_shape=jax.ShapeDtypeStruct((WP5_SHARD,36),jp.float64)
+            device_geometry.lower(pose_shape)
+            gap_shape=jax.eval_shape(device_geometry,pose_shape)
+            need(gap_shape.shape==(WP5_SHARD,3) and gap_shape.dtype==jp.float64,
+                 'WP5 device geometry abstract gap schema')
+            print('LF1_NATIVE_STAGES_LOWERED Euler=1 Geometry=1 FullScan=0 PhysicalPass=0',flush=True)
             def correction(pre,old,ids,targets):
                 sub=wp5_correction_lanes(jax,jp,pre,ids,width=WP5_SHARD)
                 result=evaluate_lanes(sub.replace(ctrl=targets))
@@ -6627,9 +6666,21 @@ def wp5_c2_physical_supervise(cpu_archive,r3_archive,r15_archive,source,approval
             need(all(x['shard'] in ('shard_000','shard_001') for x in forwards+resets),'WP5 C2 physical profile shard identity')
             fresh_profile=execution_rows([x for x in forwards if x['shard']=='shard_001'],'control',record_widths=False)
             retained_profile=execution_rows([x for x in forwards if x['shard']=='shard_000'],'control',record_widths=False)
+            # Preserve actual fresh control timing even when a later control
+            # or independent acceptance fails. Stage 0 is producer completion,
+            # NOT independent acceptance, and omits transaction overhead.
+            completed=[x for x in controls if x['shard']=='shard_001' and x['stage']==0]
+            stopped=[x for x in controls if x['shard']=='shard_001' and x['stage']!=0]
+            fresh_wall=dict(completed_controls=len(completed),stopped_controls=len(stopped),
+                completed_elapsed_ns=sum(x['elapsed_ns'] for x in completed),
+                max_completed_control_ns=max((x['elapsed_ns'] for x in completed),default=None),
+                mean_completed_control_ns=(sum(x['elapsed_ns'] for x in completed)/len(completed)
+                                           if completed else None),
+                phase_totals_ns={k:sum(x[k] for x in completed) for k in phase_fields},
+                producer_completion_only=True,full_rollout_measured=False,resource_qualified=False)
             profiles=dict(control=control_profile,reset=reset_profile,fresh_control=fresh_profile,
                 retained_control=retained_profile,observed_widths=sorted(map(int,by_width)),
-                control_wall=controls,
+                control_wall=controls,fresh_completed_control_wall=fresh_wall,
                 timings_by_width=by_width,geometry_evaluations=len(geometry),
                 geometry_elapsed_ns=sum(x['elapsed_ns'] for x in geometry),
                 risk_lane_events=sum(len(x['risk_lanes']) for x in geometry),
