@@ -485,7 +485,9 @@ def read_c2_held_capture(model,requested,initial,record,*,operations=None):
         need(operations.get('scope')=='WP5_C2_HELD_M1' and operations['operation_sequence_complete'] is True and
              operations['pending'] is None and operations['host_forwards']==forwards+1 and
              operations['host_integrations']==10 and operations['lanes']==(len(req) if batch else 1) and
-             operations['forward_counts']==counts,'WP5 C2 held journal/attempt count binding')
+             operations['forward_counts']==counts and
+             operations['forwards_per_step']==[len(g['attempts']) for g in record['c2_attempts']] and
+             operations['open_step_forwards']==1,'WP5 C2 held journal/attempt count binding')
     return dict(measurement_valid=True,conditional_steps=10,forward_calls=forwards+1,
                 correction_forwards=forwards-10,applied_targets=np.stack(targets),
                 held_operation_counts_verified=operations is not None,
@@ -2382,7 +2384,7 @@ def read_wp2_operations(out,plan_sha256,control_index,*,horizon=10,full_control=
              and all(0<len(x)<4096 for x in rows),'WP5 partial or excess journal row')
         compact={'%02d.%s'%(i//2,('begin','end')[i%2]):x for i,x in enumerate(rows)}
         names=set(compact)
-    nf=ni=attempts=trials=step_attempts=0;forward_counts=[]
+    nf=ni=attempts=trials=step_attempts=0;forward_counts=[];forwards_per_step=[]
     for seq in range(sequence_cap):
         kind=None if c2_held else ('forward' if seq%2==0 else 'euler')
         for phase in ('BEGIN','END'):
@@ -2422,7 +2424,9 @@ def read_wp2_operations(out,plan_sha256,control_index,*,horizon=10,full_control=
                 attempts+=detail['attempts'];trials+=detail['positive_trials'];forward_counts.append(detail)
             if phase=='END':
                 if kind=='forward':nf+=1;step_attempts+=1
-                else:ni+=1;step_attempts=0
+                else:
+                    if c2_held:forwards_per_step.append(step_attempts)
+                    ni+=1;step_attempts=0
             names.remove(name)
         else:continue
         break
@@ -2436,6 +2440,7 @@ def read_wp2_operations(out,plan_sha256,control_index,*,horizon=10,full_control=
         runtime_authorized=False,scientific_acceptance=False,retry_allowed=False)
     if wp4:result['scope']='WP4_DYNAMIC_M1'
     if wp5:result['scope']='WP5_C2_HELD_M1' if c2_held else ('WP5_CANONICAL_RESET_M1' if wp5_reset else 'WP5_FRESH_BATCH_M1')
+    if c2_held:result.update(forwards_per_step=forwards_per_step,open_step_forwards=step_attempts)
     return result
 
 

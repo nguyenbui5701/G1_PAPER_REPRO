@@ -842,7 +842,6 @@ class WP2OperationJournal:
         from .lf1_p1_chain import write_packet
         from .lf1_r4_diagnostic_binding import canon
         need(not self.failed,'WP5 journal write failed; no retry')
-        need((phase=='BEGIN') is (not self.pending),'WP2 operation phase')
         if self.c2_held:
             allowed=(kind=='forward' and index==self.nf and
                 self.step_attempts<(5 if self.ni<self.horizon else 1)) or (
@@ -853,6 +852,7 @@ class WP2OperationJournal:
             need(phase in ('BEGIN','END') and self.next<2*self.horizon+1 and index==self.next//2 and
                  kind==('forward' if self.next%2==0 else 'euler') and lanes==self.lanes,
                  'WP2 operation order')
+        need((phase=='BEGIN') is (not self.pending),'WP2 operation phase')
         if phase=='BEGIN':
             need(detail=={},'WP2 operation begin payload')
         elif kind=='forward':

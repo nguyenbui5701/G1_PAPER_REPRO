@@ -1802,6 +1802,8 @@ class R4CandidateTest(unittest.TestCase):
                 self.assertTrue(br['held_operation_counts_verified'])
                 with self.assertRaisesRegex(ValueError,'journal/attempt count binding'):
                     read_c2_held_capture(m,requests,batch,bpacket,operations=dict(ops,host_forwards=0))
+                with self.assertRaisesRegex(ValueError,'journal/attempt count binding'):
+                    read_c2_held_capture(m,requests,batch,bpacket,operations=dict(ops,forwards_per_step=[1]*10))
                 with self.assertRaises(ValueError):
                     read_wp2_operations(path,plan,0,full_control=True,wp5_lanes=2)
                 with self.assertRaisesRegex(ValueError,'C2 operation order'):
