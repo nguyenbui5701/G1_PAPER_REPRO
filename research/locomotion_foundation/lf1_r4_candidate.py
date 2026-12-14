@@ -5574,7 +5574,7 @@ def wp5_native_context(*,reserved=False,r5_fresh=False):
 
 # Physical-only C2 admission is deliberately disjoint from WP5 scratch PPO.
 # The Owner executes the exact pinned launcher; no historical grant is used.
-WP5_C2_PHYSICAL_SCOPE='WP5_R6_C2_DENSE_FACTOR_PHYSICAL_ONLY_ONCE_6'
+WP5_C2_PHYSICAL_SCOPE='WP5_R6_C2_NEWTON_DIRECTION_PHYSICAL_ONLY_ONCE_7'
 
 
 def wp5_c2_physical_plan(root,cpu_archive,r3_archive,r15_archive,source):
@@ -5600,7 +5600,8 @@ def wp5_c2_physical_plan(root,cpu_archive,r3_archive,r15_archive,source):
     prior_pin_repair='66f813d4c846d87061929bd45068492008812420'
     prior_dynamics_source='092ba2920d707c07c67954af4a219f969c5f7ad8'
     prior_ordered_source='b6f6f13d2cc86b012124e44d9dfe4a62aca33e87'
-    ancestors=(prior_ordered_source,prior_dynamics_source,prior_pin_repair,prior_crb_source,prior_compiled,prior_geometry,prior_native,base)
+    prior_dense_source='e9dea0daf9f6f546c4caba031f01547abf860ab4'
+    ancestors=(prior_dense_source,prior_ordered_source,prior_dynamics_source,prior_pin_repair,prior_crb_source,prior_compiled,prior_geometry,prior_native,base)
     need(all(nq.git(root,'rev-parse','HEAD'+'^'*depth).decode().strip()==expected
              for depth,expected in enumerate(ancestors,1)),
          'WP5 C2 physical requires exact STOP and streaming CPU ancestors')
@@ -5695,6 +5696,37 @@ def wp5_c2_physical_plan(root,cpu_archive,r3_archive,r15_archive,source):
         'crb_binding.json':dict(bytes=1085,sha256='65ac3e9ccb06230dada1b0ed0913adc8011d79e5c80bbee3ba0ecf1d9d5b10e1')}
     for name,pin in ordered_packets.items():
         read_packet(ordered_slot/name,pin,32<<20,verify_only=True)
+    dense_slot=Path('/data/nguyenbui/iarl/lf1_wp5_once_eeb3c93484ca5d1414e1533dd0f696046e96d70be4ae1dfe7fc248ccac5046f7')
+    dense_stop=dict(bytes=22235,sha256='41c3e520453ec88cfbb4f87ed93fe2920263d4ce419f9f0dea98e56b77addd0b')
+    old_dense=nq.exact_json(read_packet(dense_slot/'qualification.result.json',dense_stop,16777216))
+    dense_repro=old_dense['compiled_repro']
+    need(old_dense['plan']['source']==prior_dense_source and
+         old_dense['plan_sha256']==dense_slot.name.removeprefix('lf1_wp5_once_') and
+         not old_dense['retry_allowed'] and not old_dense['full_control_pass'] and
+         dense_repro['complete'] and dense_repro['same_executable_exact'] and
+         dense_repro['ordered_crb_exact'] and dense_repro['dense_factor_pass'] and
+         not dense_repro['cross_width_exact'] and not dense_repro['exact'] and
+         dense_repro['completed_lane_forwards']==190 and
+         dense_repro['solver_attempts']==dense_repro['positive_trials']==1126 and
+         dense_repro['diagnostic_integrations']==0 and
+         [x['width'] for x in dense_repro['rows']]==[64,16,8,4,2,1] and
+         all(x['repeat_exact'] for x in dense_repro['rows']) and
+         all(x['cross_width']['exact'] for x in dense_repro['rows'][1:-1]) and
+         dense_repro['rows'][-1]['cross_width']['mismatched_lanes']==[59] and
+         old_dense['cold_accounting']['recorded_complete_counts']==dict(lane_forwards=0,
+             lane_integrations=0,positive_trials=0,solver_attempts=0),
+         'WP5 C2 exact consumed dense-factor STOP')
+    dense_packets={
+        'compiled_repro/input_64.leaf':prior_packets['input_64.leaf'],
+        'compiled_repro/w64_r0.leaf':dict(bytes=9522680,sha256='f7fb81376027b1368b88bca4d932093b9def9b522dc763a1dacd28b99ee410ae'),
+        'compiled_repro/w64_r1.leaf':dict(bytes=9522680,sha256='f7fb81376027b1368b88bca4d932093b9def9b522dc763a1dacd28b99ee410ae'),
+        'compiled_repro/input_01.leaf':dict(bytes=109842,sha256='d98580334d9a5c106d2b5beb0eb9d7a852cd2b6507f9f1556f0651119832ac83'),
+        'compiled_repro/w01_r0.leaf':dict(bytes=173363,sha256='4667dfbc5b3fbb1fc10b070dee975c6b749cf012fbb3fb95688b09602a1eb02b'),
+        'compiled_repro/w01_r1.leaf':dict(bytes=173363,sha256='4667dfbc5b3fbb1fc10b070dee975c6b749cf012fbb3fb95688b09602a1eb02b'),
+        'compiled_repro.review.json':dict(bytes=11256,sha256='b54f9b29f7b994f4e378d32f1f5756ad9015bd55cb48bf181c5d173e15badbcc'),
+        'crb_binding.json':dict(bytes=1452,sha256='af30bb5384ab24af24a4bc2e92ec7451a3da9c1ed8cda6ac9a85f47a19a277d5')}
+    for name,pin in dense_packets.items():
+        read_packet(dense_slot/name,pin,32<<20,verify_only=True)
     tree=nq.git(root,'rev-parse','HEAD^{tree}').decode().strip()
     for x in (cpu_archive,r3_archive,r15_archive):
         p=Path(x);need(p.is_absolute() and p==p.resolve() and p.is_file(),'WP5 C2 physical archive path')
@@ -5751,7 +5783,9 @@ def wp5_c2_physical_plan(root,cpu_archive,r3_archive,r15_archive,source):
         prior_compiled_stop=compiled_stop,prior_compiled_slot=str(compiled_slot),prior_compiled_packets=prior_packets,
         prior_dynamics_stop=dynamics_stop,prior_dynamics_slot=str(dynamics_slot),prior_dynamics_packets=dynamics_packets,
         prior_ordered_stop=ordered_stop,prior_ordered_slot=str(ordered_slot),prior_ordered_packets=ordered_packets,
+        prior_dense_stop=dense_stop,prior_dense_slot=str(dense_slot),prior_dense_packets=dense_packets,
         crb_adapter=crb,crb_parents=parents,dense_factor_reference='FP64_DENSE_BACKWARD_ERROR_V1',
+        newton_direction_reference='FP64_NEWTON_DIRECTION_BACKWARD_ERROR_V1',
         compiled_repro_widths=[64,16,8,4,2,1],
         compiled_repro_lane_order=[59,56,57,58,2,3,6,7,8,9,10,53,55,62,63,28],
         compiled_repro_packet_cap=32<<20,max_repro_lane_forwards=190,
@@ -6129,6 +6163,7 @@ def wp5_c2_physical_supervise(cpu_archive,r3_archive,r15_archive,source,approval
                 exact_cross_width_native_parity_verified=bool(repro['exact']),
                 all_inputs_qualified=False,cache_misses_after_repro=0)
         need(repro['complete'] and repro['exact'] and repro['ordered_crb_exact'] and repro['dense_factor_pass'] and
+             repro['newton_direction_pass'] and
              repro['completed_lane_forwards']==plan['max_repro_lane_forwards'],
              'WP5 C2 compiled reproducibility STOP')
         from .native_qualification import exact_json

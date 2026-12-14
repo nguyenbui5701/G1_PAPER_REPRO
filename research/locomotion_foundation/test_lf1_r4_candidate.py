@@ -213,6 +213,43 @@ class R4CandidateTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError,'dense solve schema'):
                 ordered_dense_solve(jax,j,j.eye(35),j.zeros(34))
 
+        # Exact pinned Newton projection: the same helper serves Context.create
+        # and every subsequent _update_gradient call. No second solver.
+        from .model_binding import ordered_newton_gram
+        from .lf1_r4_solver_exit_witness import wp5_c2_newton_reference
+        solver_source=Path(importlib.util.find_spec('mujoco.mjx._src.solver').origin).read_text()
+        old,new=spatial_force_projection(solver_source,'_update_gradient')
+        self.assertIn('_wp5_ordered_newton_gram',new)
+        self.assertIn('_wp5_ordered_dense_factor',new)
+        self.assertIn('_wp5_ordered_dense_solve',new)
+        self.assertNotIn('jax.scipy.linalg.cho_factor(h)',new)
+        self.assertIn('grad = ctx.Ma - d.qfrc_smooth - ctx.qfrc_constraint',new)
+        self.assertIn('ctx = ctx.replace(grad=grad, Mgrad=mgrad)',new)
+        with self.assertRaisesRegex(ValueError,'spatial source anchor'):
+            spatial_force_projection(solver_source.replace('jax.scipy.linalg.cho_factor(h)','other(h)',1),'_update_gradient')
+        jac=rng.normal(size=(64,96,35));coeff=rng.uniform(.01,2.,(64,96))
+        active=rng.random((64,96))>.5
+        with jax.experimental.enable_x64():
+            def newton_kernel(m,jac,d,active,g):
+                h=m+ordered_newton_gram(jax,j,jac,d,active)
+                u=ordered_dense_factor(jax,j,h)
+                return h,u,-ordered_dense_solve(jax,j,u,g)
+            compiled=jax.jit(jax.vmap(newton_kernel));base_newton=None
+            for width in (64,16,8,4,2,1):
+                args=tuple(j.asarray(v[:width]) for v in (matrices,jac,coeff,active,rhs))
+                executable=compiled.lower(*args).compile()
+                out=tuple(map(np.asarray,executable(*args)))
+                again=tuple(map(np.asarray,executable(*args)))
+                self.assertTrue(all(a.tobytes()==b.tobytes() for a,b in zip(out,again)))
+                if base_newton is None:base_newton=out
+                self.assertTrue(all(a.tobytes()==b[:width].tobytes() for a,b in zip(out,base_newton)))
+                h,u,p=out
+                ref=matrices[:width]+(jac[:width].swapaxes(-1,-2)*(coeff[:width]*active[:width])[:,None,:])@jac[:width]
+                residual=(ref@p[...,None])[...,0]+rhs[:width]
+                scale=np.linalg.norm(ref,np.inf,axis=(1,2))*np.max(np.abs(p),axis=1)+np.max(np.abs(rhs[:width]),axis=1)
+                self.assertTrue(np.all(np.max(np.abs(residual),axis=1)/scale<64*131*np.finfo(np.float64).eps))
+                self.assertTrue(np.all(np.sum(rhs[:width]*p,axis=1)<0))
+
         # Persistent AOT executable: exact repeated input, reuse across
         # calls, no ABI recompile and no padding. Synthetic only.
         from .lf1_r4_solver_exit_witness import wp5_c2_compiled_compare,read_wp5_c2_compiled_repro
@@ -258,9 +295,10 @@ class R4CandidateTest(unittest.TestCase):
             plan=dict(compiled_repro_widths=widths,compiled_repro_lane_order=order,
                 compiled_repro_packet_cap=cap,prior_stop_slot=str(slot),crb_parents=parents,
                 dense_factor_reference='FP64_DENSE_BACKWARD_ERROR_V1',
+                newton_direction_reference='FP64_NEWTON_DIRECTION_BACKWARD_ERROR_V1',
                 max_repro_lane_forwards=190,max_repro_solver_attempts=2280,max_repro_positive_trials=13680)
             prior=leaf_packet(jax,np,dict(state=state,proposal=dict(applied=state.ctrl)),cap)
-            CRBData=namedtuple('CRBData','qpos ctrl cinert crb qM qLD qfrc_smooth qacc_smooth qacc qfrc_constraint')
+            CRBData=namedtuple('CRBData','qpos ctrl cinert crb qM qLD qfrc_smooth qacc_smooth qacc qfrc_constraint efc_J efc_D efc_frictionloss efc_aref')
             for width in widths:
                 ids=list(range(64)) if width==64 else sorted(order[:width])
                 part=jax.tree_util.tree_map(lambda x:x[j.asarray(ids,j.int32)],state)
@@ -271,10 +309,25 @@ class R4CandidateTest(unittest.TestCase):
                     write_packet(out/(stem+'.begin.json'),canon(begin),4096)
                     mass=np.broadcast_to(np.eye(35,dtype=np.float64),(width,35,35)).copy()
                     force=np.ones((width,35),np.float64)
-                    output=CRBData(part.qpos,part.ctrl,cinert[ids],expected_crb[ids],mass,mass,force,force,force,np.zeros_like(force))
-                    result=dict(data=output,exit=dict(cost=j.zeros((width,),j.float32)),metadata={},
+                    zero=np.zeros((width,96),np.float64)
+                    output=CRBData(part.qpos,part.ctrl,cinert[ids],expected_crb[ids],mass,mass,force,force,force,np.zeros_like(force),
+                                   np.zeros((width,96,35),np.float64),zero,zero,zero)
+                    gradient=np.zeros((width,12,35),np.float64);gradient[:,0]=force
+                    status=np.zeros((width,12),np.int32);status[:,0]=1
+                    counts=2*status
+                    meta=dict(ne=np.zeros(width,np.int32),nf=np.zeros(width,np.int32),
+                              cone=np.zeros(width,np.int32),friction_enabled=np.ones(width,np.bool_))
+                    result=dict(data=output,exit=dict(cost=j.zeros((width,),j.float32)),metadata=meta,
                         history=dict(attempts=j.ones((width,),j.int32),
-                                     history=dict(count=j.ones((width,2),j.int32))))
+                                     history=dict(count=counts,status=status,start=np.zeros_like(gradient),
+                                                  grad=gradient,direction=-gradient)))
+                    # Independently reject a non-descent direction on the same inputs.
+                    from .fullstate import decode_leaf_packet
+                    raw=leaf_packet(jax,np,result,cap)
+                    _,leaves=decode_leaf_packet(np,raw)
+                    self.assertTrue(wp5_c2_newton_reference(np,leaves,ids)['passed'])
+                    wrong=leaves["['history']['history']['direction']"].copy();wrong[:,0]*=-1
+                    self.assertFalse(wp5_c2_newton_reference(np,dict(leaves,**{"['history']['history']['direction']":wrong}),ids)['passed'])
                     receipt=write_packet(out/(stem+'.leaf'),leaf_packet(jax,np,result,cap),cap)
                     timing=dict(width=width,cache_hit=bool(rep),lower_ns=0 if rep else 1,
                         compile_ns=0 if rep else 1,execute_ns=1)
@@ -283,7 +336,8 @@ class R4CandidateTest(unittest.TestCase):
             with patch('research.locomotion_foundation.lf1_p1_chain.read_wp5_packet',return_value=prior):
                 review=read_wp5_c2_compiled_repro(slot,plan,digest)
                 self.assertTrue(review['exact']);self.assertTrue(review['ordered_crb_exact'])
-                self.assertTrue(review['dense_factor_pass'])
+                self.assertTrue(review['dense_factor_pass']);self.assertTrue(review['newton_direction_pass'])
+                self.assertEqual(sum(x['directions'] for x in review['newton_direction_checks']),190)
                 self.assertEqual(sum(x['lane_count'] for x in review['dense_factor_checks']),190)
                 self.assertEqual(sum(x['body_values'] for x in review['ordered_crb_checks']),58900)
                 self.assertEqual(review['completed_lane_forwards'],190)

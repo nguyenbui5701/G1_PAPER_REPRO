@@ -901,7 +901,7 @@ def compare_reference(w,mass,trace,metadata):
 
 WP1_LOG_SHA='1350cd5eb004722e4d0fd6773681f716b070887e48f73ed6e58dc45c9451a244'
 ADAPTER_BLOB='206b4e4b7a01966b4a00918a4fd63c6135a84943'
-CRB_ADAPTER_BLOB='c622602d64a3ba60cb2eebe98dbd8e3abb5ef70b'
+CRB_ADAPTER_BLOB='f09e399c6f59bb64e30bdc11c33554f97ab824e2'
 ITERATION_FIELDS=('qacc','Ma','Jaref','grad','search','efc_force','qfrc_constraint','cost')
 
 
@@ -5872,6 +5872,68 @@ def wp5_c2_dense_reference(np,leaves,ids):
         roundoff_bound=float(limit))
 
 
+def wp5_c2_newton_reference(np,leaves,ids):
+    """Independent reconstruction from authenticated iteration-start leaves.
+
+    No producer Gram/factor/solve helper or device dispatch. Verify all
+    attempted directions, not unused zero-filled history or only lane59.
+    """
+    w=len(ids)
+    def field(prefix,name,shape,dtype):
+        a=leaves[prefix+name]
+        need(a.shape==shape and a.dtype==dtype and np.isfinite(a).all(),
+             'WP5 Newton reference schema '+name)
+        return a
+    data=lambda k,shape:field("['data'].",k,shape,np.float64)
+    hist=lambda k,shape,dtype:field("['history']['history']", "['"+k+"']",shape,dtype)
+    meta=lambda k,dtype:field("['metadata']", "['"+k+"']",(w,),dtype)
+    mass=data('qM',(w,35,35));jac=data('efc_J',(w,96,35))
+    coeff=data('efc_D',(w,96));fl=data('efc_frictionloss',(w,96))
+    aref=data('efc_aref',(w,96))
+    start=hist('start',(w,12,35),np.float64);grad=hist('grad',(w,12,35),np.float64)
+    direction=hist('direction',(w,12,35),np.float64)
+    status=hist('status',(w,12),np.int32)
+    attempts=field("['history']", "['attempts']",(w,),np.int32)
+    ne=meta('ne',np.int32);nf=meta('nf',np.int32);cone=meta('cone',np.int32)
+    friction=meta('friction_enabled',np.bool_)
+    need(np.all(coeff>=0) and np.all(fl>=0) and np.all(cone==0) and
+         np.all(ne>=0) and np.all(nf>=0) and np.all(ne+nf<=96) and
+         np.all((attempts>=0)&(attempts<=12)) and
+         np.array_equal(status!=0,np.arange(12)[None,:]<attempts[:,None]),
+         'WP5 Newton reference history scope')
+    limit=64*(96+35)*np.finfo(np.float64).eps
+    bad=set();maxabs=maxrel=0.;minpivot=None;maxslope=None;count=0
+    for i in range(w):
+        j=jac[i];d=coeff[i];f=fl[i]
+        for k in range(int(attempts[i])):
+            x=j@start[i,k]-aref[i]
+            active=x<0;active[:int(ne[i]+nf[i])]=True
+            if friction[i]:
+                rf=f/(d+(d==0)*1e-15)
+                active&=~((f>0)&((x<=-rf)|(x>=rf)))
+            h=mass[i]+(j.T*d*active)@j
+            g,p=grad[i,k],direction[i,k]
+            residual=h@p+g
+            den=np.linalg.norm(h,np.inf)*np.linalg.norm(p,np.inf)+np.linalg.norm(g,np.inf)
+            rel=float(np.linalg.norm(residual,np.inf)/max(den,np.finfo(np.float64).tiny))
+            ab=float(np.linalg.norm(residual,np.inf));slope=float(g@p)
+            need(np.isfinite(h).all() and np.isfinite([den,rel,ab,slope]).all(),
+                 'WP5 Newton reference nonfinite')
+            try:
+                pivot=float(np.min(np.diag(np.linalg.cholesky(h))))
+                minpivot=pivot if minpivot is None else min(minpivot,pivot)
+            except np.linalg.LinAlgError:
+                bad.add(ids[i])
+            if rel>limit or not slope<0:bad.add(ids[i])
+            maxabs=max(maxabs,ab);maxrel=max(maxrel,rel)
+            maxslope=slope if maxslope is None else max(maxslope,slope)
+            count+=1
+    return dict(passed=not bad,lane_count=w,directions=count,failed_lanes=sorted(bad),
+                direction_abs_max=maxabs,direction_relative_max=maxrel,
+                minimum_hessian_pivot=minpivot,maximum_direction_slope=maxslope,
+                roundoff_bound=float(limit))
+
+
 def read_wp5_c2_compiled_repro(slot,plan,digest):
     """Cold exact reader of the physical-only compilation diagnostic.
     BEGIN without durable END remains unknown completion. Historical controls
@@ -5900,6 +5962,8 @@ def read_wp5_c2_compiled_repro(slot,plan,digest):
     rows=[];pending=[];total=attempts=trials=reserved=0
     crb_parents=plan.get('crb_parents');crb_checks=[]
     dense_rule=plan.get('dense_factor_reference');dense_checks=[]
+    newton_rule=plan.get('newton_direction_reference');newton_checks=[]
+    need(newton_rule is None or newton_rule=='FP64_NEWTON_DIRECTION_BACKWARD_ERROR_V1','WP5 Newton reference scope')
     need(dense_rule is None or dense_rule=='FP64_DENSE_BACKWARD_ERROR_V1','WP5 C2 dense reference scope')
     base_input=base_result=None;full_header=None;repeat_ok=True;cross_ok=True
     closed_prefix=False
@@ -5950,6 +6014,9 @@ def read_wp5_c2_compiled_repro(slot,plan,digest):
             if dense_rule is not None:
                 check=wp5_c2_dense_reference(np,a,ids)
                 dense_checks.append(dict(width=width,repeat=rep,**check))
+            if newton_rule is not None:
+                check=wp5_c2_newton_reference(np,a,ids)
+                newton_checks.append(dict(width=width,repeat=rep,**check))
             p=er['profile']
             need(set(p)=={'width','cache_hit','lower_ns','compile_ns','execute_ns'} and
                  p['width']==width and p['cache_hit'] is (rep==1) and
@@ -6002,7 +6069,9 @@ def read_wp5_c2_compiled_repro(slot,plan,digest):
          trials+72*reserved<=plan['max_repro_positive_trials'],'WP5 C2 compiled diagnostic budget')
     crb_ok=crb_parents is None or (complete and len(crb_checks)==12 and all(x['exact'] for x in crb_checks))
     dense_ok=dense_rule is None or (complete and len(dense_checks)==12 and all(x['passed'] for x in dense_checks))
-    return dict(complete=complete,exact=complete and repeat_ok and cross_ok and crb_ok and dense_ok,
+    newton_ok=newton_rule is None or (complete and len(newton_checks)==12 and all(x['passed'] for x in newton_checks) and sum(x['directions'] for x in newton_checks)==attempts and attempts>0)
+    return dict(complete=complete,exact=complete and repeat_ok and cross_ok and crb_ok and dense_ok and newton_ok,
+        **(dict(newton_direction_pass=newton_ok,newton_direction_checks=newton_checks) if newton_rule is not None else {}),
         **(dict(dense_factor_pass=dense_ok,dense_factor_checks=dense_checks) if dense_rule is not None else {}),
         **(dict(ordered_crb_exact=crb_ok,ordered_crb_checks=crb_checks) if crb_parents is not None else {}),
         same_executable_exact=complete and repeat_ok,

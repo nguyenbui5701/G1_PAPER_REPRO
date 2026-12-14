@@ -567,6 +567,22 @@ def ordered_dense_solve(jax,jp,upper,rhs):
     return jax.lax.fori_loop(0,n,backward,(y,jp.zeros_like(y)),unroll=1)[1]
 
 
+def ordered_newton_gram(jax,jp,jac,coeff,active):
+    """Fixed row order for the pyramidal Newton J.T D_active J term.
+
+    Symmetric rank-one products preserve the same mathematical Hessian.
+    No regularization, changed active set, or alternate solver.
+    """
+    if (jac.shape!=(96,35) or coeff.shape!=(96,) or active.shape!=(96,) or
+            jac.dtype!=jp.float64 or coeff.dtype!=jac.dtype or active.dtype!=jp.bool_):
+        raise ValueError('WP5 Newton Gram schema')
+    weight=coeff*active
+    def step(i,acc):
+        row=jac[i]
+        return acc+(row[:,None]*row[None,:])*weight[i]
+    return jax.lax.fori_loop(0,96,step,jp.zeros((35,35),jac.dtype),unroll=1)
+
+
 def spatial_force_projection(source,name):
     """Extract pinned function; change only exact reduction anchors."""
     import ast
@@ -582,6 +598,16 @@ def spatial_force_projection(source,name):
         effective=replace_once(original,
             'pyramid[0 : 2 * (condim - 1)].sum()',
             '_lf0_ordered_normal(jax, jp, pyramid, 2 * (condim - 1))')
+    elif name=='_update_gradient':
+        effective=replace_once(original,
+            '  grad = ctx.Ma - d.qfrc_smooth - ctx.qfrc_constraint',
+            '  if (m.opt.solver!=SolverType.NEWTON or m.opt.cone!=ConeType.PYRAMIDAL or support.is_sparse(m) or m.nv!=35 or d.nefc!=96):\n    raise ValueError("WP5 ordered Newton scope")\n  grad = ctx.Ma - d.qfrc_smooth - ctx.qfrc_constraint')
+        effective=replace_once(effective,
+            'h = (d.efc_J.T * d.efc_D * ctx.active) @ d.efc_J',
+            'h = _wp5_ordered_newton_gram(jax, jp, d.efc_J, d.efc_D, ctx.active)')
+        effective=replace_once(effective,
+            'h_ = jax.scipy.linalg.cho_factor(h)\n    mgrad = jax.scipy.linalg.cho_solve(h_, grad)',
+            'h_ = _wp5_ordered_dense_factor(jax, jp, h)\n    mgrad = _wp5_ordered_dense_solve(jax, jp, h_, grad)')
     elif name=='factor_m':
         effective=replace_once(original,'qh, _ = jax.scipy.linalg.cho_factor(d.qM)',
                                'qh = _wp5_ordered_dense_factor(jax, jp, d.qM)')
@@ -640,7 +666,12 @@ def spatial_force_source_witness(root,contract,*,deterministic_crb=False):
             before,after=spatial_force_projection(Path(sources['smooth']['path']).read_text(),name)
             related[name]=dict(original_sha256=hashlib.sha256(before.encode()).hexdigest(),
                                effective_sha256=hashlib.sha256(after.encode()).hexdigest())
-        receipt['deterministic_crb']=dict(mode='WP5_ORDERED_DYNAMICS_DENSE_FACTOR_V3',components=10,
+        solver_pin=solver_source_witness(root,contract)
+        before,after=spatial_force_projection(Path(solver_pin['solver_path']).read_text(),'_update_gradient')
+        related['_update_gradient']=dict(original_sha256=hashlib.sha256(before.encode()).hexdigest(),
+            effective_sha256=hashlib.sha256(after.encode()).hexdigest())
+        receipt['deterministic_crb']=dict(mode='WP5_ORDERED_DYNAMICS_NEWTON_V4',components=10,
+            solver_source=dict(path=solver_pin['solver_path'],blob=solver_pin['solver_blob'],sha256=solver_pin['solver_sha256']),
             related_projections=related,
             original_sha256=hashlib.sha256(orig.encode()).hexdigest(),
             effective_sha256=hashlib.sha256(eff.encode()).hexdigest(),
@@ -693,13 +724,22 @@ def install_spatial_force_adapter(root,contract,api,*,deterministic_crb=False):
     topology=spatial_topology(api['np'],env.mj_model,env.mjx_model)
     helpers=dict(_lf0_ordered_normal=ordered_normal_sum,_lf0_ordered_body_add=ordered_body_add,
                  _lf0_ordered_body_tree=ordered_body_tree,
-                 _wp5_ordered_dense_factor=ordered_dense_factor,_wp5_ordered_dense_solve=ordered_dense_solve)
+                 _wp5_ordered_dense_factor=ordered_dense_factor,_wp5_ordered_dense_solve=ordered_dense_solve,
+                 _wp5_ordered_newton_gram=ordered_newton_gram)
     changes=[]
     targets=[(support,'_decode_pyramid'),(smooth,'rne_postconstraint')]
     if deterministic_crb:
         if support.is_sparse(env.mjx_model) or env.mjx_model.ntendon!=0:
             raise ValueError('WP5 deterministic CRB requires dense tendon-free G1')
         targets.extend((smooth,name) for name in ('com_pos','crb','rne','factor_m','solve_m'))
+        solver=importlib.import_module('mujoco.mjx._src.solver')
+        sp=receipt['deterministic_crb']['solver_source']
+        if (Path(solver.__file__).resolve()!=Path(sp['path']) or
+                forward.solver is not solver or solver.smooth is not smooth or solver.support is not support or
+                solver._Context.create.__func__.__globals__ is not solver.__dict__ or
+                solver._Context.create.__func__.__globals__.get('_update_gradient') is not solver._update_gradient):
+            raise ValueError('WP5 ordered Newton actual dispatch binding')
+        targets.append((solver,'_update_gradient'))
     for module,name in targets:
         old=getattr(module,name)
         path=Path(module.__file__).resolve()
@@ -708,7 +748,7 @@ def install_spatial_force_adapter(root,contract,api,*,deterministic_crb=False):
                 or inspect.getsource(old).rstrip('\n')!=orig):
             raise ValueError('LF0 spatial callable drift '+name)
         ns=dict(module.__dict__,**helpers)
-        if name in ('com_pos','crb','rne','factor_m','solve_m'):
+        if name in ('com_pos','crb','rne','factor_m','solve_m','_update_gradient'):
             pins=receipt['deterministic_crb'] if name=='crb' else receipt['deterministic_crb']['related_projections'][name]
             if (hashlib.sha256(orig.encode()).hexdigest()!=pins['original_sha256'] or
                     hashlib.sha256(eff.encode()).hexdigest()!=pins['effective_sha256']):
