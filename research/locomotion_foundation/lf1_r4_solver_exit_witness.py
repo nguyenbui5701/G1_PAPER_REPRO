@@ -471,22 +471,38 @@ def read_c2_held_capture(model,requested,initial,record,*,operations=None,physic
     need(physical_context is None or (batch and operations is not None and
          set(physical_context)=={'limits','metadata','search_rule','tolerance'} and
          physical_context['search_rule']==WP5_R5_SEARCH_RULE),'WP5 C2 independent numerical scope')
-    def account(obs):
+    width=len(target_changes);all_ids=list(range(width));evaluated_ids=[]
+    def account(obs,ids):
+        evaluated_ids.append(ids)
         if operations is not None:
             h=obs['solver']['history']
-            counts.append(dict(attempts=int(np.sum(np.asarray(h['attempts']))),
-                               positive_trials=int(np.sum(np.asarray(h['history']['count'])))))
+            a,b=np.asarray(h['attempts']),np.asarray(h['history']['count'])
+            counts.append(dict(attempts=int(np.sum(a[ids] if batch else a)),
+                               positive_trials=int(np.sum(b[ids] if batch else b))))
+    def select_lanes(x,ids):
+        if type(x) is dict:return {k:select_lanes(v,ids) for k,v in x.items()}
+        a=np.asarray(x)
+        need(a.ndim>0 and a.shape[0]==width,'WP5 C2 observation lane axis')
+        return a[ids]
     for group,row in zip(record['c2_attempts'],record['prefix']):
         q,v=qpos[...,7:],qvel[...,6:];p=projection(group['point'])
         read_projection(np,model,req,q,v,q,q,p,archived_target=True)
         expected=p['applied'];attempts=group['attempts']
         need(1<=len(attempts)<=5,'WP5 C2 held proposal cap')
+        ids=all_ids;previous=None
         for i,attempt in enumerate(attempts):
             source=np.asarray(attempt['source'])
+            lane_ids=np.asarray(attempt['lane_ids'])
+            need(lane_ids.dtype==np.int32 and lane_ids.shape==(len(ids),) and lane_ids.tolist()==ids,
+                 'WP5 C2 selective lane identity')
             need(same(attempt['input_warmstart'],warm),'WP5 C2 same-prestate warmstart identity')
             need(source.shape==() and source.dtype==np.int32 and int(source)==int(i==len(attempts)-1)
                  and bool(attempt['observation'])==(int(source)==0),'WP5 C2 held accepted observation source')
             obs=accepted_observation(row) if int(source)==1 else attempt['observation']
+            inactive=[k for k in all_ids if k not in ids]
+            if inactive:
+                need(previous is not None and equal_tree(select_lanes(obs,inactive),select_lanes(previous,inactive)),
+                     'WP5 C2 retained accepted solve identity')
             t=obs['trace'];u=np.asarray(t['ctrl'])
             need(same(obs['solver']['exit'].get('warm_input'),warm),
                  'WP5 C2 solver warmstart input identity')
@@ -497,9 +513,11 @@ def read_c2_held_capture(model,requested,initial,record,*,operations=None,physic
             review=read_one_step_viability(model,req,u,q,v,acc,gate,research_carry='M1',research_batch=batch)
             accepted=review['applied_in_conditional_interval'] is True
             need(accepted==(i==len(attempts)-1),'WP5 C2 held first feasible solve')
+            failed_ids=[k for k,r in enumerate(review['rows']) if not r['applied_in_conditional_interval']] if batch else ([] if accepted else [0])
+            need(set(failed_ids)<=set(ids),'WP5 C2 retained lane viability')
             if not accepted:
                 expected=gate['projection']['applied']
-                if batch:expected=np.where(np.array([r['applied_in_conditional_interval'] for r in review['rows']])[:,None],u,expected)
+                if batch:expected=np.where(np.isin(np.arange(width),failed_ids)[:,None],expected,u)
                 need(not same(expected,u),'WP5 C2 held correction progress')
                 # Count changed targets separately from actually evaluated lanes.
                 changed=np.any(expected.view(np.uint32)!=u.view(np.uint32),axis=-1)
@@ -516,19 +534,21 @@ def read_c2_held_capture(model,requested,initial,record,*,operations=None,physic
                     if type(x) is dict:return {f:lane(v,k) for f,v in x.items()}
                     need(isinstance(x,np.ndarray) and x.shape[:1]==(len(req),),'WP5 C2 rejected lane axis')
                     return np.asarray(x[k])
-                for k in range(len(req)):
+                for k in failed_ids:
                     o=lane(obs,k)
                     r=read_wp2_solve(o['solver'],o['mass'],o['trace'],research_cap=12,
                         research_wide=True,vectorized=True,search_rule=physical_context['search_rule'])
                     rejected_solves.append(r)
                 # Reuse the existing independent multi-lane physical oracle.
                 # It retains individual force/contact reports, not a mean gate.
-                physical=read_wp2_physical(obs['physical'],obs['contact'],obs['qpos'],obs['qvel'],
-                    obs['trace'],model,physical_context['limits'],physical_context['metadata']['layout'])
-                need(type(physical) is list and len(physical)==len(req),
+                rejected=select_lanes(obs,failed_ids)
+                physical=read_wp2_physical(rejected['physical'],rejected['contact'],rejected['qpos'],rejected['qvel'],
+                    rejected['trace'],model,physical_context['limits'],physical_context['metadata']['layout'])
+                need(type(physical) is list and len(physical)==len(failed_ids),
                      'WP5 C2 rejected physical lane coverage')
                 rejected_physical.extend(physical)
-            forwards+=1;account(obs)
+            forwards+=1;account(obs,ids)
+            previous=obs;ids=failed_ids
         raw=row['physics'];trace=raw['trace']
         need(same(raw['input_qpos'],qpos) and same(raw['input_qvel'],qvel) and
              same(trace['pre_qpos'],obs['qpos']) and same(trace['pre_qvel'],obs['qvel']) and
@@ -548,17 +568,19 @@ def read_c2_held_capture(model,requested,initial,record,*,operations=None,physic
          'WP5 C2 endpoint solver warmstart input identity')
     need(same(end['trace']['ctrl'],targets[-1]) and normalized(qpos,np.asarray(end['qpos'])) and same(end['qvel'],qvel) and
          int(record['forwards'])==forwards+1,'WP5 C2 held endpoint identity/count')
-    account(end)
+    account(end,all_ids)
+    lane_forwards=sum(map(len,evaluated_ids))
     if operations is not None:
         need(operations.get('scope')=='WP5_C2_HELD_M1' and operations['operation_sequence_complete'] is True and
              operations['pending'] is None and operations['host_forwards']==forwards+1 and
              operations['host_integrations']==10 and operations['lanes']==(len(req) if batch else 1) and
-             operations['forward_counts']==counts and
+             operations['forward_counts']==counts and operations['forward_lane_ids']==evaluated_ids and
+             operations['lane_forwards']==lane_forwards and
              operations['forwards_per_step']==[len(g['attempts']) for g in record['c2_attempts']] and
              operations['open_step_forwards']==1,'WP5 C2 held journal/attempt count binding')
     return dict(measurement_valid=True,conditional_steps=10,forward_calls=forwards+1,
                 correction_forwards=forwards-10,applied_targets=np.stack(targets),
-                correction_lane_forwards=(forwards-10)*len(target_changes),
+                correction_lane_forwards=lane_forwards-11*width,
                 correction_target_changes_by_lane=target_changes.tolist(),
                 held_operation_counts_verified=operations is not None,
                 rejected_solver_reports=rejected_solves,rejected_physical_reports=rejected_physical,
@@ -1934,7 +1956,9 @@ def decode_wp2_packet(raw,*,batch=False,wp5_batch=False,c2_held=False):
             rows=[]
             for i in range(len(attempts)):
                 a=attempts[i];a.setdefault('gate',{});a.setdefault('observation',{})
-                need(set(a)=={'source','gate','observation','input_warmstart'} and
+                need(set(a)=={'source','gate','observation','input_warmstart','lane_ids'} and
+                     isinstance(a['lane_ids'],np.ndarray) and a['lane_ids'].dtype==np.int32 and
+                     a['lane_ids'].ndim==1 and 1<=len(a['lane_ids'])<=WP5_SHARD and
                      isinstance(a['input_warmstart'],np.ndarray) and a['input_warmstart'].dtype==np.float64 and
                      a['input_warmstart'].shape[-1:]==(35,) and isinstance(a['source'],np.ndarray) and
                      a['source'].shape==() and a['source'].dtype==np.int32 and int(a['source']) in (0,1)
@@ -2164,7 +2188,7 @@ def reconcile_wp2_packet(raw,operations,inputs,limits,metadata,control_index,*,h
                  'WP5 C2 STOP chronology')
             # A failed final solve can lack a finite observation; its history
             # is available in the original unsigned failure payload.
-            observed=[]
+            observed=[];ids_by_forward=[]
             for j,g in enumerate(groups):
                 for i,a in enumerate(g['attempts']):
                     accepted=int(a['source'])==1
@@ -2177,12 +2201,17 @@ def reconcile_wp2_packet(raw,operations,inputs,limits,metadata,control_index,*,h
                              'WP5 C2 missing STOP solve history')
                         h=dict(attempts=record['failed']["['solver']['history']['attempts']|<i4"],
                             history=dict(count=record['failed']["['solver']['history']['history']['count']|<i4"]))
-                    observed.append(dict(attempts=int(np.sum(h['attempts'])),positive_trials=int(np.sum(h['history']['count']))))
+                    ids=a['lane_ids'].tolist()
+                    need(ids==sorted(set(ids)) and all(0<=k<len(lanes) for k in ids),'WP5 C2 STOP lane IDs')
+                    ids_by_forward.append(ids)
+                    observed.append(dict(attempts=int(np.sum(h['attempts'][ids])),positive_trials=int(np.sum(h['history']['count'][ids]))))
             if endpoint_stop:
+                ids_by_forward.append(list(lanes))
                 h=record['failed'];observed.append(dict(
                     attempts=int(np.sum(h["['solver']['history']['attempts']|<i4"])),
                     positive_trials=int(np.sum(h["['solver']['history']['history']['count']|<i4"]))))
-            need(observed==operations['forward_counts'] and
+            need(observed==operations['forward_counts'] and ids_by_forward==operations['forward_lane_ids'] and
+                 sum(map(len,ids_by_forward))==operations['lane_forwards'] and
                  sum(x['attempts'] for x in observed)==operations['solver_attempts'] and
                  sum(x['positive_trials'] for x in observed)==operations['positive_trials'] and
                  operations['forwards_per_step']==[len(g['attempts']) for g in groups[:ni]] and
@@ -2297,12 +2326,13 @@ def reconcile_wp2_packet(raw,operations,inputs,limits,metadata,control_index,*,h
     frames=[]
     if c2_held:
         for j,g in enumerate(record['c2_attempts']):
-            frames.extend(record['prefix'][j] if int(a['source'])==1 else a['observation'] for a in g['attempts'])
-    else:frames=record['prefix']
-    for item in frames:
+            frames.extend((record['prefix'][j] if int(a['source'])==1 else a['observation'],a['lane_ids']) for a in g['attempts'])
+    else:frames=[(item,None) for item in record['prefix']]
+    for item,ids in frames:
         tolerance(item['solver']['exit']['tolerance'])
         h=item['solver']['history']
-        counts.append(dict(attempts=int(np.sum(h['attempts'])),positive_trials=int(np.sum(h['history']['count']))))
+        a,b=h['attempts'],h['history']['count']
+        counts.append(dict(attempts=int(np.sum(a if ids is None else a[ids])),positive_trials=int(np.sum(b if ids is None else b[ids]))))
     if int(record['stage'])==0:
         tolerance(record['endpoint']['solver']['exit']['tolerance'])
         h=record['endpoint']['solver']['history']
@@ -2346,7 +2376,7 @@ def reconcile_wp2_packet(raw,operations,inputs,limits,metadata,control_index,*,h
     need(operations['operation_sequence_complete'] is True,'WP2 complete operation sequence')
     solves=[s for report in reports for s in report['solver_reports']]
     if c2_held:solves.extend(c2_review['rejected_solver_reports'])
-    need(len(solves)==(int(record['forwards']) if c2_held else horizon+1)*len(lanes) and
+    need(len(solves)==(operations['lane_forwards'] if c2_held else (horizon+1)*len(lanes)) and
          all(s.get('measurement_valid') is True for s in solves),
          'WP2 valid solve inventory')
     need(sum(s['attempts'] for s in solves)==operations['solver_attempts']
@@ -2579,12 +2609,15 @@ def read_wp2_operations(out,plan_sha256,control_index,*,horizon=10,full_control=
         compact={'%02d.%s'%(i//2,('begin','end')[i%2]):x for i,x in enumerate(rows)}
         names=set(compact)
     nf=ni=attempts=trials=step_attempts=0;forward_counts=[];forwards_per_step=[]
+    forward_lane_ids=[];all_ids=list(range(lanes));previous_ids=all_ids;ids=all_ids
     for seq in range(sequence_cap):
         kind=None if c2_held else ('forward' if seq%2==0 else 'euler')
         for phase in ('BEGIN','END'):
             name='%02d.%s'%(seq,phase.lower())
             if name not in names:
-                if phase=='END':pending=dict(sequence=seq,kind=kind,lanes=lanes)
+                if phase=='END':
+                    pending=dict(sequence=seq,kind=kind,lanes=len(ids) if c2_held else lanes)
+                    if c2_held:pending['lane_ids']=ids
                 break
             if compact:raw=compact[name]
             else:
@@ -2597,14 +2630,20 @@ def read_wp2_operations(out,plan_sha256,control_index,*,horizon=10,full_control=
                  'WP2 operation canonical event')
             detail=row.get('detail')
             if c2_held:
-                if phase=='BEGIN':kind=row.get('kind')
+                if phase=='BEGIN':
+                    kind=row.get('kind');ids=row.get('lane_ids')
+                    need(type(ids) is list and bool(ids) and all(type(x) is int and 0<=x<lanes for x in ids)
+                         and ids==sorted(set(ids)),'WP5 C2 independent lane IDs')
+                    need(ids==all_ids if kind=='euler' or step_attempts==0 else set(ids)<=set(previous_ids),
+                         'WP5 C2 independent lane order')
                 allowed=(kind=='forward' and step_attempts<(5 if ni<horizon else 1)) or (
                     kind=='euler' and ni<horizon and step_attempts>0)
                 need(allowed,'WP5 C2 independent operation order')
                 index=nf if kind=='forward' else ni
             else:index=seq//2
             expected=dict(plan_sha256=plan_sha256,control_index=control_index,sequence=seq,
-                 phase=phase,kind=kind,index=index,lanes=lanes,detail=detail)
+                 phase=phase,kind=kind,index=index,lanes=len(ids) if c2_held else lanes,detail=detail)
+            if c2_held:expected['lane_ids']=ids
             if wp4:expected['scope']='WP4_DYNAMIC_M1'
             if wp5:expected['scope']='WP5_C2_HELD_M1' if c2_held else ('WP5_CANONICAL_RESET_M1' if wp5_reset else 'WP5_FRESH_BATCH_M1')
             need(row==expected and (not wp5 or raw==json.dumps(expected,sort_keys=True,separators=(',',':')).encode()),'WP2 operation event identity')
@@ -2613,11 +2652,13 @@ def read_wp2_operations(out,plan_sha256,control_index,*,horizon=10,full_control=
             else:
                 need(type(detail) is dict and set(detail)=={'attempts','positive_trials'} and
                      all(type(v) is int for v in detail.values()) and
-                     0<=detail['attempts']<=12*lanes and
+                     0<=detail['attempts']<=12*(len(ids) if c2_held else lanes) and
                      0<=detail['positive_trials']<=6*detail['attempts'],'WP2 operation count range')
                 attempts+=detail['attempts'];trials+=detail['positive_trials'];forward_counts.append(detail)
             if phase=='END':
-                if kind=='forward':nf+=1;step_attempts+=1
+                if kind=='forward':
+                    nf+=1;step_attempts+=1
+                    if c2_held:forward_lane_ids.append(ids);previous_ids=ids
                 else:
                     if c2_held:forwards_per_step.append(step_attempts)
                     ni+=1;step_attempts=0
@@ -2629,12 +2670,12 @@ def read_wp2_operations(out,plan_sha256,control_index,*,horizon=10,full_control=
     need(nf<=forward_cap and ni<=horizon and attempts<=12*forward_cap*lanes and trials<=72*forward_cap*lanes,'WP2 operation budget')
     complete=(pending is None and ni==horizon and step_attempts==1) if c2_held else (nf==horizon+1 and ni==horizon)
     result=dict(control_index=control_index,lanes=lanes,host_forwards=nf,host_integrations=ni,
-        lane_forwards=lanes*nf,lane_integrations=lanes*ni,solver_attempts=attempts,positive_trials=trials,
+        lane_forwards=sum(map(len,forward_lane_ids)) if c2_held else lanes*nf,lane_integrations=lanes*ni,solver_attempts=attempts,positive_trials=trials,
         forward_counts=forward_counts,pending=pending,actual_completion_known=pending is None,operation_sequence_complete=complete,
         runtime_authorized=False,scientific_acceptance=False,retry_allowed=False)
     if wp4:result['scope']='WP4_DYNAMIC_M1'
     if wp5:result['scope']='WP5_C2_HELD_M1' if c2_held else ('WP5_CANONICAL_RESET_M1' if wp5_reset else 'WP5_FRESH_BATCH_M1')
-    if c2_held:result.update(forwards_per_step=forwards_per_step,open_step_forwards=step_attempts)
+    if c2_held:result.update(forwards_per_step=forwards_per_step,open_step_forwards=step_attempts,forward_lane_ids=forward_lane_ids)
     return result
 
 

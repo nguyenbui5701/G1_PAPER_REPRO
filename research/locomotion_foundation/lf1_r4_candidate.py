@@ -838,17 +838,24 @@ class WP2OperationJournal:
         self.wp5=wp5;self.wp5_reset=wp5_reset;self.failed=False
         self.lanes=wp5_lanes if wp5 else (3 if not full_control and horizon==10 and control_index%4==3 else 1)
         self.next=0;self.pending=False;self.attempts=0;self.trials=0
-    def __call__(self,phase,kind,index,lanes,detail):
+    def __call__(self,phase,kind,index,lanes,detail,*,lane_ids=None):
         from .lf1_p1_chain import write_packet
         from .lf1_r4_diagnostic_binding import canon
         need(not self.failed,'WP5 journal write failed; no retry')
         if self.c2_held:
+            ids=list(range(self.lanes)) if lane_ids is None else lane_ids
+            need(type(ids) is list and len(ids)==lanes and all(type(x) is int and 0<=x<self.lanes for x in ids)
+                 and ids==sorted(set(ids)) and bool(ids),'WP5 C2 operation lane IDs')
+            need((ids==list(range(self.lanes)) if kind=='euler' or self.step_attempts==0 else
+                  set(ids)<=set(self.previous_ids)) and (phase=='BEGIN' or ids==self.pending_ids),
+                 'WP5 C2 operation lane order')
             allowed=(kind=='forward' and index==self.nf and
                 self.step_attempts<(5 if self.ni<self.horizon else 1)) or (
                 kind=='euler' and index==self.ni and self.ni<self.horizon and self.step_attempts>0)
-            need(phase in ('BEGIN','END') and self.next<6*self.horizon+1 and lanes==self.lanes and
+            need(phase in ('BEGIN','END') and self.next<6*self.horizon+1 and
                  allowed and (phase=='BEGIN' or self.pending_kind==kind),'WP5 C2 operation order')
         else:
+            need(lane_ids is None,'WP2 historical journal lane scope')
             need(phase in ('BEGIN','END') and self.next<2*self.horizon+1 and index==self.next//2 and
                  kind==('forward' if self.next%2==0 else 'euler') and lanes==self.lanes,
                  'WP2 operation order')
@@ -863,6 +870,7 @@ class WP2OperationJournal:
         else:need(detail=={},'WP2 operation Euler payload')
         row=dict(plan_sha256=self.plan,control_index=self.index,sequence=self.next,
                  phase=phase,kind=kind,index=index,lanes=lanes,detail=detail)
+        if self.c2_held:row['lane_ids']=ids
         if self.wp4:row['scope']='WP4_DYNAMIC_M1'
         if self.wp5:row['scope']='WP5_C2_HELD_M1' if self.c2_held else ('WP5_CANONICAL_RESET_M1' if self.wp5_reset else 'WP5_FRESH_BATCH_M1')
         try:
@@ -890,8 +898,10 @@ class WP2OperationJournal:
             raise
         if phase=='BEGIN':
             self.pending=True;self.pending_kind=kind
+            if self.c2_held:self.pending_ids=ids
         else:
             if kind=='forward':
+                if self.c2_held:self.previous_ids=ids
                 self.attempts+=detail['attempts'];self.trials+=detail['positive_trials']
                 self.nf+=1;self.step_attempts+=1
             else:self.ni+=1;self.step_attempts=0
@@ -1231,23 +1241,42 @@ def wp2_control_capture(jax,jp,forward,euler,full_m,sample,contact_sample,model,
                 for k,a in enumerate(group['attempts']):
                     accepted_row=j<len(prefix) and k==len(group['attempts'])-1
                     attempts.append(dict(source=np.asarray(1 if accepted_row else 0,np.int32),
-                        input_warmstart=a['input_warmstart'],
+                        input_warmstart=a['input_warmstart'],lane_ids=a['lane_ids'],
                         observation={} if accepted_row else a.get('observation',{}),
                         gate=numeric_gate(a['gate'])))
                 groups.append(dict(point=numeric_projection(group['point']),attempts=tuple(attempts)))
             result['c2_attempts']=tuple(groups)
         return result
-    def solve(data):
+    def solve(data,*,active=None,previous=None):
         nonlocal forwards
-        if operation is not None:operation('BEGIN','forward',forwards,lanes,{})
-        solved,ex,meta,h=forward(model,data)
+        ids=list(range(lanes)) if active is None else active
+        selected=len(ids)!=lanes
+        need(not selected or (c2_held and research_batch and previous is not None and ids),
+             'WP5 C2 selective forward scope')
+        idx=jp.asarray(ids,jp.int32)
+        if selected:
+            # Gather only from the original pre-state, never a rejected solve.
+            need(all(x.ndim>0 and x.shape[0]==lanes for x in jax.tree_util.tree_leaves(data)),
+                 'WP5 C2 full Data lane axis')
+            evaluated=jax.tree_util.tree_map(lambda x:x[idx],data)
+        else:evaluated=data
+        options=dict(lane_ids=ids) if c2_held else {}
+        if operation is not None:operation('BEGIN','forward',forwards,len(ids),{},**options)
+        solved,ex,meta,h=forward(model,evaluated)
         if operation is not None:
             jax.block_until_ready((solved,ex,meta,h))
             attempts=int(jp.sum(h['attempts']))
             trials=int(jp.sum(h['history']['count']))
-            operation('END','forward',forwards,lanes,dict(attempts=attempts,positive_trials=trials))
+            operation('END','forward',forwards,len(ids),dict(attempts=attempts,positive_trials=trials),**options)
         forwards+=1
         packet=dict(exit=pack_exit(jp,ex),metadata=meta,history=h)
+        if selected:
+            # Preserve the accepted solve bit-for-bit for every inactive lane.
+            def merge(old,new):
+                need(old.ndim>0 and old.shape[0]==lanes and new.shape==(len(ids),)+old.shape[1:]
+                     and old.dtype==new.dtype,'WP5 C2 selective result schema')
+                return old.at[idx].set(new)
+            solved,packet=jax.tree_util.tree_map(merge,previous,(solved,packet))
         # Forward is an observation at the input state, never an integration.
         # Check exact transport before allowing the next Euler.
         import numpy as np
@@ -1291,12 +1320,14 @@ def wp2_control_capture(jax,jp,forward,euler,full_m,sample,contact_sample,model,
             target=jp.asarray(point['applied'])
             attempts=[]
             c2_attempts.append(dict(point=point,attempts=attempts))
+        active=list(range(lanes));previous=None
         for proposal_index in range(5 if c2_held else 1):
-            solved,packet,ok=solve(pre.replace(ctrl=target))
+            solved,packet,ok=solve(pre.replace(ctrl=target),active=active,previous=previous)
             if c2_held:
                 # A nonfinite failed solve is retained by the existing raw
                 # unsigned failure packet, never by the finite leaf codec.
-                attempt=dict(gate=None,input_warmstart=np.asarray(jax.device_get(pre.qacc_warmstart)))
+                attempt=dict(gate=None,input_warmstart=np.asarray(jax.device_get(pre.qacc_warmstart)),
+                             lane_ids=np.asarray(active,np.int32))
                 attempts.append(attempt)
             if not ok:return carry_result(initial),receipt(1,failure(packet,solved))
             if strict_physical:
@@ -1328,6 +1359,9 @@ def wp2_control_capture(jax,jp,forward,euler,full_m,sample,contact_sample,model,
                         replacement=gate['projection']['applied']
                         if research_batch:replacement=np.where(gate['lane_feasible'][:,None],u,replacement)
                         if replacement.tobytes()!=u.tobytes():
+                            if research_batch:
+                                active=np.flatnonzero(~gate['lane_feasible']).tolist()
+                                previous=(solved,packet)
                             target=jp.asarray(replacement)
                             continue
                     return carry_result(initial),receipt(7,failure(packet,solved))

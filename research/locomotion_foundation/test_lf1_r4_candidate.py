@@ -302,9 +302,9 @@ class R4CandidateTest(unittest.TestCase):
             from .lf1_r4_candidate import WP5_R5_SEARCH_RULE
             c2_targets=np.arange(10*lanes*29,dtype=np.float32).reshape(10,lanes,29)*np.float32(.001)
             c2=dict(packet,c2_attempts=tuple(dict(point=dict(applied=action.copy()),attempts=(dict(
-                source=counter(1),input_warmstart=np.zeros((lanes,35),np.float64)),)) for _ in range(10)))
+                source=counter(1),input_warmstart=np.zeros((lanes,35),np.float64),lane_ids=np.arange(lanes,dtype=np.int32)),)) for _ in range(10)))
             c2_dynamic=dict(dynamic,start=dict(start,qacc_warmstart=np.zeros((lanes,35),np.float64)))
-            c2_ops=dict(ops,scope='WP5_C2_HELD_M1')
+            c2_ops=dict(ops,scope='WP5_C2_HELD_M1',lane_forwards=11*lanes)
             c2_review=dict(applied_targets=c2_targets,correction_forwards=0,correction_lane_forwards=0,
                 correction_target_changes_by_lane=[0]*lanes,rejected_solver_reports=[],rejected_physical_reports=[])
             reader.reset_mock()
@@ -1850,19 +1850,25 @@ class R4CandidateTest(unittest.TestCase):
                 decoded=decode_wp2_packet(payload,batch=True,wp5_batch=True,c2_held=True)
                 br=read_c2_held_capture(m,requests,batch,decoded,operations=ops)
                 self.assertTrue(br['held_operation_counts_verified'])
-                self.assertEqual(br['correction_lane_forwards'],2*br['correction_forwards'])
+                self.assertEqual(br['correction_lane_forwards'],br['correction_forwards'])
+                self.assertEqual(ops['lane_forwards'],22+br['correction_forwards'])
+                self.assertTrue(all(ids in ([0,1],[1]) for ids in ops['forward_lane_ids']))
+                wrong=copy.deepcopy(decoded)
+                wrong['c2_attempts'][0]['attempts'][1]['lane_ids']=np.array([0],np.int32)
+                with self.assertRaisesRegex(ValueError,'selective lane identity'):
+                    read_c2_held_capture(m,requests,batch,wrong,operations=ops)
                 self.assertEqual(br['correction_target_changes_by_lane'],[0,br['correction_forwards']])
                 from unittest.mock import patch
                 from .lf1_r4_candidate import WP5_R5_SEARCH_RULE
                 ctx=dict(limits={},metadata=dict(layout={}),search_rule=WP5_R5_SEARCH_RULE,tolerance=np.float32(1e-8))
                 mod='research.locomotion_foundation.lf1_r4_solver_exit_witness.'
                 with patch(mod+'read_wp2_solve',return_value={}) as solver_reader, \
-                     patch(mod+'read_wp2_physical',return_value=[{},{}]) as physical_reader:
+                     patch(mod+'read_wp2_physical',return_value=[{}]) as physical_reader:
                     replay=read_c2_held_capture(m,requests,batch,decoded,operations=ops,physical_context=ctx)
-                    self.assertEqual(solver_reader.call_count,2*br['correction_forwards'])
+                    self.assertEqual(solver_reader.call_count,br['correction_forwards'])
                     self.assertEqual(physical_reader.call_count,br['correction_forwards'])
-                    self.assertEqual(len(replay['rejected_physical_reports']),2*br['correction_forwards'])
-                    physical_reader.return_value=[{}]
+                    self.assertEqual(len(replay['rejected_physical_reports']),br['correction_forwards'])
+                    physical_reader.return_value=[]
                     with self.assertRaisesRegex(ValueError,'rejected physical lane coverage'):
                         read_c2_held_capture(m,requests,batch,decoded,operations=ops,physical_context=ctx)
                 np.testing.assert_array_equal(br['applied_targets'],
