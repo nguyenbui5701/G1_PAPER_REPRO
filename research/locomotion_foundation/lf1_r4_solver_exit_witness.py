@@ -633,7 +633,7 @@ def read_wp5_c2_coupled_geometry(model,gap_fn,obs,gate,*,force_only_first=False,
                 lane_feasible=safe,replacement=replacement)
 
 
-def read_c2_held_capture(model,requested,initial,record,*,operations=None,physical_context=None,initial_proposal=None,geometry_reference=None,interior_projection=False,coupled_projection=False):
+def read_c2_held_capture(model,requested,initial,record,*,operations=None,physical_context=None,initial_proposal=None,geometry_reference=None,interior_projection=False,coupled_projection=False,force_only_first=False,recover_closing_gap=False):
     """Replay a complete CPU-held C2 coordinator fixture.
 
     This independent target/solve lineage gate does not replace the persisted
@@ -646,6 +646,12 @@ def read_c2_held_capture(model,requested,initial,record,*,operations=None,physic
     need(type(coupled_projection) is bool and
          (not coupled_projection or (geometry_reference is not None and not interior_projection)),
          'WP5 C2 coupled reference scope')
+    # The persisted actual G1 reader retains the historical objective. Only
+    # explicitly matched CPU fixtures may select the held alternatives.
+    need(type(force_only_first) is bool and type(recover_closing_gap) is bool and
+         (not force_only_first or (coupled_projection and physical_context is None)) and
+         (not recover_closing_gap or force_only_first),
+         'WP5 held reader proposal mode')
     need(type(record) is dict and int(record['stage'])==0 and int(record['integrations'])==10 and
          len(record['prefix'])==len(record['c2_attempts'])==10 and not record['failed'],
          'WP5 C2 held complete capture')
@@ -740,7 +746,8 @@ def read_c2_held_capture(model,requested,initial,record,*,operations=None,physic
             need(('geometry' in attempt)==(geometry_reference is not None),'WP5 C2 geometry witness required')
             if geometry_reference is not None:
                 if coupled_projection:
-                    geometry=read_wp5_c2_coupled_geometry(model,geometry_reference,obs,gate)
+                    geometry=read_wp5_c2_coupled_geometry(model,geometry_reference,obs,gate,
+                        force_only_first=force_only_first,recover_closing_gap=recover_closing_gap)
                 else:
                     geometry=wp5_c2_geometry_viability(np,model,geometry_reference,
                         np.asarray(obs['qpos']),np.asarray(obs['qvel']),np.asarray(t['qacc']),

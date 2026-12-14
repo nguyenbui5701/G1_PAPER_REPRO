@@ -2606,18 +2606,25 @@ class R4CandidateTest(unittest.TestCase):
                 _,coupled_packet=wp2_control_capture(jax,j,tangent_forward,ce,lambda m,d:d.qM,counted_sample,counted_contact,
                     cm,coupled_start,j.asarray(firsts),research_carry='M1',research_batch=True,strict_physical=True,
                     viability_model=geometry_model,requested_target=requests,full_control=True,terminal_views=True,
-                    c2_held=True,c2_geometry=safe_gap,c2_profile=set(),c2_coupled=True,operation=coupled_journal)
+                    c2_held=True,c2_geometry=safe_gap,c2_profile=set(),c2_coupled=True,operation=coupled_journal,
+                    force_only_first=True,recover_closing_gap=True)
                 self.assertEqual(sample_calls,[int(coupled_packet['forwards'])]*2)
                 coupled_ops=read_wp2_operations(coupled_dir,plan,0,full_control=True,wp5_lanes=2,c2_held=True)
                 coupled_wire=decode_wp2_packet(leaf_packet(jax,np,coupled_packet,268435456),batch=True,
                                                wp5_batch=True,c2_held=True)
                 self.assertTrue(read_c2_held_capture(geometry_model,requests,coupled_start,coupled_wire,
-                    operations=coupled_ops,geometry_reference=safe_gap,coupled_projection=True)['geometry_replayed'])
+                    operations=coupled_ops,geometry_reference=safe_gap,coupled_projection=True,
+                    force_only_first=True,recover_closing_gap=True)['geometry_replayed'])
+                with self.assertRaisesRegex(ValueError,'held reader proposal mode'):
+                    read_c2_held_capture(geometry_model,requests,coupled_start,coupled_wire,
+                        operations=coupled_ops,geometry_reference=safe_gap,coupled_projection=True,
+                        recover_closing_gap=True)
                 changed=copy.deepcopy(coupled_wire)
                 changed['c2_attempts'][0]['attempts'][0]['geometry']['replacement'][1,0]=requests[1,0]
                 with self.assertRaisesRegex(ValueError,'independent geometry proposal identity'):
                     read_c2_held_capture(geometry_model,requests,coupled_start,changed,operations=coupled_ops,
-                                         geometry_reference=safe_gap,coupled_projection=True)
+                                         geometry_reference=safe_gap,coupled_projection=True,
+                                         force_only_first=True,recover_closing_gap=True)
                 # Same held actual fixture, now with independent durable groups.
                 # Reuse the exact previously captured operation events to test
                 # reservation/settlement; this host replay dispatches no solve.

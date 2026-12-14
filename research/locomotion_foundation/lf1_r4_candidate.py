@@ -1274,7 +1274,7 @@ def wp5_correction_lanes(jax,jp,tree,indices,*,width,replacement=None):
     return jax.tree_util.tree_unflatten(structure,out)
 
 
-def wp2_control_capture(jax,jp,forward,euler,full_m,sample,contact_sample,model,initial,target,*,research_carry,research_batch=False,interface_only=False,strict_physical=False,operation=None,horizon=10,viability_model=None,requested_target=None,full_control=False,terminal_views=False,reset_only=False,c2_held=False,c2_compact_capture=False,c2_geometry=None,c2_profile=None,compiled_forward=None,c2_coupled=False):
+def wp2_control_capture(jax,jp,forward,euler,full_m,sample,contact_sample,model,initial,target,*,research_carry,research_batch=False,interface_only=False,strict_physical=False,operation=None,horizon=10,viability_model=None,requested_target=None,full_control=False,terminal_views=False,reset_only=False,c2_held=False,c2_compact_capture=False,c2_geometry=None,c2_profile=None,compiled_forward=None,c2_coupled=False,force_only_first=False,recover_closing_gap=False):
     """Held host qualification; optional whole-batch gate, no worker or admission.
 
     R3 capture is immutable. Reuse its receipt and physical capture primitives,
@@ -1306,6 +1306,13 @@ def wp2_control_capture(jax,jp,forward,euler,full_m,sample,contact_sample,model,
          'WP5 C2 geometry/profile scope')
     need(type(c2_coupled) is bool and (not c2_coupled or (c2_held and c2_geometry is not None)),
          'WP5 C2 coupled capture scope')
+    # New objectives are available to the existing CPU coordinator fixture only.
+    # Actual G1 remains bound to its reviewed physical-plan rule until a new
+    # explicit scope binds producer, persisted reader and authorization.
+    need(type(force_only_first) is bool and type(recover_closing_gap) is bool and
+         (not force_only_first or (c2_coupled and getattr(model,'nq',None)!=36)) and
+         (not recover_closing_gap or force_only_first),
+         'WP5 held capture proposal mode')
     need(compiled_forward is None or (type(compiled_forward) is _WP5CompiledForward and
          compiled_forward.model is model and research_batch and operation is not None and
          _WP5_C2_PHYSICAL_WORKER is not None and (c2_held or reset_only) and
@@ -1873,7 +1880,8 @@ def wp2_control_capture(jax,jp,forward,euler,full_m,sample,contact_sample,model,
                         mass=np.asarray(jax.device_get(attempt['observation']['mass']))
                         contact_tangent=None
                     geometry=wp5_c2_geometry_viability(np,viability_model,c2_geometry,
-                        qpos,qvel,qacc,mass,u,gate,constraint=contact_tangent,pose_cache=pose_cache)
+                        qpos,qvel,qacc,mass,u,gate,constraint=contact_tangent,pose_cache=pose_cache,
+                        force_only_first=force_only_first,recover_closing_gap=recover_closing_gap)
                     attempt['geometry']=geometry
                     viable=viable and bool(np.all(geometry['lane_feasible']))
                     print('WP5_C2_GEOMETRY_PROFILE '+json.dumps(dict(control=operation.index,
