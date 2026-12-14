@@ -933,7 +933,7 @@ def wp5_correction_lanes(jax,jp,tree,indices,*,width,replacement=None):
     return jax.tree_util.tree_unflatten(structure,out)
 
 
-def wp2_control_capture(jax,jp,forward,euler,full_m,sample,contact_sample,model,initial,target,*,research_carry,research_batch=False,interface_only=False,strict_physical=False,operation=None,horizon=10,viability_model=None,requested_target=None,full_control=False,terminal_views=False,reset_only=False,c2_held=False):
+def wp2_control_capture(jax,jp,forward,euler,full_m,sample,contact_sample,model,initial,target,*,research_carry,research_batch=False,interface_only=False,strict_physical=False,operation=None,horizon=10,viability_model=None,requested_target=None,full_control=False,terminal_views=False,reset_only=False,c2_held=False,c2_compact_capture=False):
     """Held host qualification; optional whole-batch gate, no worker or admission.
 
     R3 capture is immutable. Reuse its receipt and physical capture primitives,
@@ -947,6 +947,8 @@ def wp2_control_capture(jax,jp,forward,euler,full_m,sample,contact_sample,model,
     # C2 is engineering-held until its variable-forward journal, persisted
     # codec and full learner reader are qualified. Never dispatch actual G1.
     need(type(c2_held) is bool,'WP5 C2 held mode')
+    need(type(c2_compact_capture) is bool and (not c2_compact_capture or (c2_held and research_batch)),
+         'WP5 C2 compact capture scope')
     if c2_held:
         import os
         need(not interface_only and not reset_only and full_control and strict_physical and
@@ -1425,6 +1427,18 @@ def wp2_control_capture(jax,jp,forward,euler,full_m,sample,contact_sample,model,
                 checked=False
             if not checked:return carry_result(initial),receipt(8,failure(packet,wide_post,viability=measured))
         prefix.append(capture_observation(pre,solved,post,packet,wide_qpos,wide_qvel));pre=post
+        if c2_compact_capture:
+            # The accepted same-step anchor now exists. Keep exact compact
+            # host bytes, not all rejected device observations until tick end.
+            # A failed/incomplete step returns before this block and stays dense.
+            from .lf1_p1_transaction import wp5_c2_compact_observation
+            from .lf1_r4_solver_exit_witness import wp5_c2_accepted_observation
+            anchor=wp5_c2_accepted_observation(prefix[-1])
+            for rejected in attempts[:-1]:
+                rejected['observation']=wp5_c2_compact_observation(np,rejected['observation'],anchor)
+            attempts[-1]['observation']={}
+            previous=None
+            del anchor
     # Endpoint always retains the last integrated target. No new projection.
     endpoint,packet,ok=solve(pre)
     if not ok:return carry_result(initial),receipt(3,failure(packet,endpoint))
@@ -3853,7 +3867,8 @@ def bind_wp2_model(api, root, inputs, r3_raw, *, research_cap=3,adaptive=False,s
                     env._lf0_physical_sample,contact_sample,model,initial,jp.asarray(applied),
                     research_carry='M1',research_batch=True,strict_physical=True,operation=journal,
                     horizon=10,viability_model=inputs['model'],requested_target=np.asarray(requested),
-                    full_control=True,terminal_views=True,c2_held=c2_held)
+                    full_control=True,terminal_views=True,c2_held=c2_held,
+                    c2_compact_capture=c2_held and wp5_capture.c2_segmented)
             def accept(capture,tick):
                 nonlocal preaccepted
                 need(capture is wp5_capture and pending and not preaccepted and tick==next_tick,'WP5 preaccept provider order')

@@ -463,7 +463,7 @@ def wp5_c2_expand_observation(wire,anchor,*,remaining=None):
     return result
 
 
-def read_c2_held_capture(model,requested,initial,record,*,operations=None,physical_context=None):
+def read_c2_held_capture(model,requested,initial,record,*,operations=None,physical_context=None,initial_proposal=None):
     """Replay a complete CPU-held C2 coordinator fixture.
 
     This independent target/solve lineage gate does not replace the persisted
@@ -504,7 +504,7 @@ def read_c2_held_capture(model,requested,initial,record,*,operations=None,physic
     batch=req.ndim==2
     need(req.dtype==np.float32 and req.shape[-1:]==(29,) and req.shape==qpos[...,7:].shape,
          'WP5 C2 held requested target')
-    forwards=0;targets=[];counts=[];rejected_solves=[];rejected_physical=[]
+    forwards=0;targets=[];counts=[];step_forwards=[];rejected_solves=[];rejected_physical=[]
     target_changes=np.zeros(len(req) if batch else 1,np.int64)
     need(physical_context is None or (batch and operations is not None and
          set(physical_context)=={'limits','metadata','search_rule','tolerance'} and
@@ -513,6 +513,10 @@ def read_c2_held_capture(model,requested,initial,record,*,operations=None,physic
     def account(obs,ids):
         evaluated_ids.append(ids)
         if operations is not None:
+            if physical_context is not None:
+                tol=np.asarray(obs['solver']['exit']['tolerance'])
+                need(tol.dtype==np.float32 and tol.shape==(width,) and
+                     np.all(tol==physical_context['tolerance']),'WP2 packet frozen solver tolerance')
             h=obs['solver']['history']
             a,b=np.asarray(h['attempts']),np.asarray(h['history']['count'])
             counts.append(dict(attempts=int(np.sum(a[ids] if batch else a)),
@@ -522,11 +526,17 @@ def read_c2_held_capture(model,requested,initial,record,*,operations=None,physic
         a=np.asarray(x)
         need(a.ndim>0 and a.shape[0]==width,'WP5 C2 observation lane axis')
         return a[ids]
-    for group,row in zip(record['c2_attempts'],record['prefix']):
+    groups=record['c2_attempts']
+    for j,row in enumerate(record['prefix']):
+        group=groups[j]
+        if j==0 and initial_proposal is not None:
+            need(all(same(v,initial_proposal[k]) for k,v in group['point'].items()),
+                 'WP5 C2 persisted initial proposal identity')
         q,v=qpos[...,7:],qvel[...,6:];p=projection(group['point'])
         read_projection(np,model,req,q,v,q,q,p,archived_target=True)
         expected=p['applied'];attempts=group['attempts']
         need(1<=len(attempts)<=5,'WP5 C2 held proposal cap')
+        step_forwards.append(len(attempts))
         ids=all_ids;previous=None
         for i,attempt in enumerate(attempts):
             source=np.asarray(attempt['source'])
@@ -593,6 +603,10 @@ def read_c2_held_capture(model,requested,initial,record,*,operations=None,physic
         qpos,qvel=np.asarray(trace['post_qpos']),np.asarray(trace['post_qvel'])
         warm=np.asarray(trace['qacc'])
         targets.append(u.copy())
+        # The last observation aliases accepted prefix; all rejected arrays
+        # are dead before loading the next authenticated segment.
+        del group,attempts,attempt,previous,obs,gate,p,expected,review,checked,source,lane_ids
+        if physical_context is not None and 'rejected' in locals():del rejected
     end=record['endpoint']
     need(same(end['solver']['exit'].get('warm_input'),warm),
          'WP5 C2 endpoint solver warmstart input identity')
@@ -606,7 +620,7 @@ def read_c2_held_capture(model,requested,initial,record,*,operations=None,physic
              operations['host_integrations']==10 and operations['lanes']==(len(req) if batch else 1) and
              operations['forward_counts']==counts and operations['forward_lane_ids']==evaluated_ids and
              operations['lane_forwards']==lane_forwards and
-             operations['forwards_per_step']==[len(g['attempts']) for g in record['c2_attempts']] and
+             operations['forwards_per_step']==step_forwards and
              operations['open_step_forwards']==1,'WP5 C2 held journal/attempt count binding')
     return dict(measurement_valid=True,conditional_steps=10,forward_calls=forwards+1,
                 correction_forwards=forwards-10,applied_targets=np.stack(targets),
@@ -615,6 +629,7 @@ def read_c2_held_capture(model,requested,initial,record,*,operations=None,physic
                 held_operation_counts_verified=operations is not None,
                 rejected_solver_reports=rejected_solves,rejected_physical_reports=rejected_physical,
                 native_journal_verified=False,independent_solver_replay_verified=False,
+                **(dict(streaming=dict(groups.stats)) if isinstance(groups,_WP5C2Groups) else {}),
                 runtime_authorized=False,scientific_acceptance=False)
 
 
@@ -1945,7 +1960,19 @@ class _WP5PacketView:
         return (self.view if key.start>=self.payload else self.raw)[key]
 
 
-def wp5_c2_segment_leaves(raw,context,*,verify_only=False):
+class _WP5C2Groups:
+    """Non-caching ordered group source; each access reauthenticates the segment."""
+    def __init__(self,count,load,stats=None):
+        self.count=count;self.load=load;self.stats=stats
+
+    def __len__(self):return self.count
+
+    def __getitem__(self,index):
+        if type(index) is not int or not 0<=index<self.count:raise IndexError(index)
+        return self.load(index)
+
+
+def wp5_c2_segment_leaves(raw,context,*,verify_only=False,stream=False):
     """Authenticate an ordered root/segment inventory before restoring any group.
 
     Legacy C2 packets remain readable. Root binds both stored and logical
@@ -1958,8 +1985,8 @@ def wp5_c2_segment_leaves(raw,context,*,verify_only=False):
     from .lf1_r4_diagnostic_binding import canon
     c=wp5_contract(c2_held=True)
     need(type(context) is tuple and len(context)==3 and type(context[1]) is int and
-         0<=context[1]<32 and type(context[2]) is dict and type(verify_only) is bool,
-         'WP5 C2 segment reader scope')
+         0<=context[1]<32 and type(context[2]) is dict and type(verify_only) is bool and
+         type(stream) is bool and not (stream and verify_only),'WP5 C2 segment reader scope')
     out,tick,receipts=context;out=Path(out)
     need(type(raw) is bytes and 0<len(raw)<=c['packet_cap'],'WP5 C2 root packet cap')
     _,leaves=decode_leaf_packet(np,_WP5PacketView(raw))
@@ -1970,7 +1997,7 @@ def wp5_c2_segment_leaves(raw,context,*,verify_only=False):
     disk={p.name for p in out.iterdir() if p.name.startswith(stem)}
     if not index:
         need(not names and not disk,'WP5 C2 orphan segment inventory')
-        return leaves
+        return (leaves,None) if stream else leaves
     need(set(index)=={"['stored_bytes']","['logical_bytes']","['stored_sha256']","['logical_sha256']"} and
          not any(k.startswith("['c2_attempts']") for k in leaves),'WP5 C2 segment root inventory')
     stored,logical,stored_sha,logical_sha=(index["['"+k+"']"] for k in
@@ -1985,7 +2012,10 @@ def wp5_c2_segment_leaves(raw,context,*,verify_only=False):
     need(names==expected and disk==expected|{name+'.receipt' for name in expected},
          'WP5 C2 segment file inventory')
     leaves={k:v for k,v in leaves.items() if not k.startswith(prefix)}
-    for i in range(n):
+    def read_group(i):
+        need({k for k in receipts if k.startswith(stem)}==expected and
+             {p.name for p in out.iterdir() if p.name.startswith(stem)}==expected|{x+'.receipt' for x in expected},
+             'WP5 C2 segment file inventory')
         name=stem+'%02d.leaf'%i
         receipt=dict(bytes=int(stored[i]),sha256=stored_sha[i].tobytes().hex())
         need(receipts[name]==receipt,'WP5 C2 segment receipt binding')
@@ -1994,7 +2024,7 @@ def wp5_c2_segment_leaves(raw,context,*,verify_only=False):
                          c['segment_sidecar_cap'])==side,'WP5 C2 segment sidecar')
         if verify_only:
             read_packet(out/name,receipt,c['segment_group_cap'],verify_only=True)
-            continue
+            return {}
         payload=read_wp5_packet(out/name,receipt,c['segment_group_cap'])
         need(len(payload)==int(logical[i]) and hashlib.sha256(payload).digest()==logical_sha[i].tobytes(),
              'WP5 C2 segment logical identity')
@@ -2002,11 +2032,13 @@ def wp5_c2_segment_leaves(raw,context,*,verify_only=False):
         p="['c2_attempts'][%d]"%i
         need(group and all(k.startswith(p+'[') for k in group) and not set(group)&set(leaves),
              'WP5 C2 segment group identity')
-        leaves.update(group)
+        return group
+    if stream:return leaves,_WP5C2Groups(n,read_group)
+    for i in range(n):leaves.update(read_group(i))
     return leaves
 
 
-def decode_wp2_packet(raw,*,batch=False,wp5_batch=False,c2_held=False,segment_context=None):
+def decode_wp2_packet(raw,*,batch=False,wp5_batch=False,c2_held=False,segment_context=None,stream_c2=False):
     """Decode the existing finite LF0 leaf format without JAX or a trusted
     producer template. Empty containers are recovered only at known edges."""
     from .fullstate import decode_leaf_packet
@@ -2014,19 +2046,26 @@ def decode_wp2_packet(raw,*,batch=False,wp5_batch=False,c2_held=False,segment_co
          and type(raw) is bytes and 0<len(raw)<=(268435456 if wp5_batch else WP2_PACKET_CAPS[int(batch)]),
          'WP2 packet cap')
     need(segment_context is None or (c2_held and wp5_batch),'WP5 C2 segment context scope')
+    need(type(stream_c2) is bool and (not stream_c2 or (c2_held and wp5_batch)),
+         'WP5 C2 stream scope')
+    streamed=None
     if segment_context is None:
         _,leaves=decode_leaf_packet(np,_WP5PacketView(raw) if wp5_batch else raw)
         need(not any(k.startswith("['c2_segment_index']") for k in leaves),'WP5 C2 segment context required')
+    elif stream_c2:leaves,streamed=wp5_c2_segment_leaves(raw,segment_context,stream=True)
     else:leaves=wp5_c2_segment_leaves(raw,segment_context)
-    root={}
-    for path,value in leaves.items():
-        keys=_wp2_path(path)
-        dst=root
-        for key in keys[:-1]:
-            dst=dst.setdefault(key,{})
-            need(type(dst) is dict,'WP2 packet path collision')
-        need(keys[-1] not in dst,'WP2 packet duplicate')
-        dst[keys[-1]]=value
+    def tree_from_leaves(leaves):
+        result={}
+        for path,value in leaves.items():
+            keys=_wp2_path(path)
+            dst=result
+            for key in keys[:-1]:
+                dst=dst.setdefault(key,{})
+                need(type(dst) is dict,'WP2 packet path collision')
+            need(keys[-1] not in dst,'WP2 packet duplicate')
+            dst[keys[-1]]=value
+        return result
+    root=tree_from_leaves(leaves)
     for key in ('mode','stage','forwards','integrations'):
         x=root.get(key)
         need(isinstance(x,np.ndarray) and x.shape==() and x.dtype==np.int32,'WP2 packet counter')
@@ -2037,14 +2076,20 @@ def decode_wp2_packet(raw,*,batch=False,wp5_batch=False,c2_held=False,segment_co
     for key in ('failed','endpoint'):
         root.setdefault(key,{})
         need(type(root[key]) is dict,'WP2 packet container')
-    need(type(c2_held) is bool and ('c2_attempts' in root)==c2_held,'WP5 C2 packet scope')
+    need(type(c2_held) is bool and (('c2_attempts' in root) or streamed is not None)==c2_held,
+         'WP5 C2 packet scope')
     if c2_held:
-        groups=root['c2_attempts']
-        need(type(groups) is dict and set(groups)==set(range(len(groups))) and 1<=len(groups)<=10,
-             'WP5 C2 packet group sequence')
-        restored=[]
-        for j in range(len(groups)):
-            g=groups[j];attempts=g.get('attempts',{})
+        # Normalize the authenticated accepted anchor once; no group retains
+        # a rejected observation from another substep.
+        for row in root['prefix']:
+            if 'physics' in row:row['physics'].setdefault('contact',{})
+            row['solver'].setdefault('metadata',{})
+        if root['endpoint']:
+            root['endpoint'].setdefault('contact',{})
+            root['endpoint']['solver'].setdefault('metadata',{})
+        prefix_rows=root['prefix']
+        def restore_group(j,g,remaining):
+            attempts=g.get('attempts',{})
             need(set(g)=={'point','attempts'} and type(attempts) is dict and
                  set(attempts)==set(range(len(attempts))) and 1<=len(attempts)<=5,
                  'WP5 C2 packet attempt sequence')
@@ -2060,35 +2105,50 @@ def decode_wp2_packet(raw,*,batch=False,wp5_batch=False,c2_held=False,segment_co
                      and type(a['gate']) is dict and type(a['observation']) is dict,
                      'WP5 C2 packet attempt inventory')
                 if int(a['source'])==1:
-                    need(j<len(root['prefix']) and i==len(attempts)-1 and not a['observation'],
+                    need(j<len(prefix_rows) and i==len(attempts)-1 and not a['observation'],
                          'WP5 C2 packet accepted source')
                 rows.append(a)
-            restored.append(dict(point=g['point'],attempts=tuple(rows)))
-        root['c2_attempts']=tuple(restored)
-        # A leaf-only wire has no records for an empty mapping. Restore
-        # the known dictionary edges; actual numerical/physical readers
-        # still reject missing nonempty G1 metadata and contact fields.
-        for row in root['prefix']:
-            if 'physics' in row:row['physics'].setdefault('contact',{})
-            row['solver'].setdefault('metadata',{})
-        # Allocate at most one additional logical packet of changed dense
-        # leaves; unchanged leaves alias the already authenticated prefix.
-        remaining=[268435456]
-        for j,g in enumerate(root['c2_attempts']):
-            for a in g['attempts']:
+            for a in rows:
                 obs=a['observation']
                 if 'wire' in obs:
-                    need(batch and int(a['source'])==0 and j<len(root['prefix']),
+                    need(batch and int(a['source'])==0 and j<len(prefix_rows),
                          'WP5 C2 compact anchor scope')
                     obs.setdefault('delta',{})
                     a['observation']=wp5_c2_expand_observation(obs,
-                        wp5_c2_accepted_observation(root['prefix'][j]),remaining=remaining)
+                        wp5_c2_accepted_observation(prefix_rows[j]),remaining=remaining)
                 elif obs:
                     obs.setdefault('contact',{})
                     obs['solver'].setdefault('metadata',{})
-        if root['endpoint']:
-            root['endpoint'].setdefault('contact',{})
-            root['endpoint']['solver'].setdefault('metadata',{})
+            return dict(point=g['point'],attempts=tuple(rows))
+        if streamed is None:
+            groups=root['c2_attempts']
+            need(type(groups) is dict and set(groups)==set(range(len(groups))) and 1<=len(groups)<=10,
+                 'WP5 C2 packet group sequence')
+            remaining=[268435456]
+            root['c2_attempts']=tuple(restore_group(j,groups[j],remaining) for j in range(len(groups)))
+        else:
+            # Each logical segment is <=64 MiB; bound additional changed-leaf
+            # allocation independently to the same 64 MiB, never to 512 MiB.
+            from .lf1_r4_candidate import wp5_contract
+            import time,resource
+            cap=wp5_contract(c2_held=True)['segment_group_cap']
+            stats=dict(groups_loaded=0,group_load_ns=0,max_changed_dense_bytes=0,
+                       reader_process_peak_rss_bytes=0,group_allocation_cap_bytes=cap)
+            def load(j):
+                began=time.monotonic_ns();remaining=[cap]
+                group=tree_from_leaves(streamed[j])
+                need(set(group)=={'c2_attempts'} and set(group['c2_attempts'])=={j},
+                     'WP5 C2 streamed group identity')
+                result=restore_group(j,group['c2_attempts'][j],remaining)
+                stats['groups_loaded']+=1
+                stats['group_load_ns']+=time.monotonic_ns()-began
+                stats['max_changed_dense_bytes']=max(stats['max_changed_dense_bytes'],cap-remaining[0])
+                # Linux ru_maxrss is process lifetime high-water, not an
+                # incremental group allocation or a GPU memory measurement.
+                stats['reader_process_peak_rss_bytes']=max(stats['reader_process_peak_rss_bytes'],
+                    int(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss)*1024)
+                return result
+            root['c2_attempts']=_WP5C2Groups(len(streamed),load,stats)
     return root
 
 
@@ -2323,10 +2383,12 @@ def reconcile_wp2_packet(raw,operations,inputs,limits,metadata,control_index,*,h
     one=horizon==1
     need(type(control_index) is int and 0<=control_index<(32 if wp5_batch else 2 if dynamic else 1 if full_control else 2 if one else 8),'WP2 control index')
     record=decode_wp2_packet(raw,batch=wp5_batch or (not one and control_index%4==3),wp5_batch=wp5_batch,
-        **(dict(c2_held=True,segment_context=segment_context) if c2_held else {}))
+        **(dict(c2_held=True,segment_context=segment_context,stream_c2=True) if c2_held else {}))
     if decoded_out is not None:
         need(wp5_batch and type(decoded_out) is dict and not decoded_out,'WP5 decoder output')
-        decoded_out.update(record)
+        # Consumers bind accepted Data/learner transport only. Never cache
+        # the lazy reader or rejected arrays in the live acceptance ledger.
+        decoded_out.update({k:v for k,v in record.items() if k!='c2_attempts'} if c2_held else record)
     mode='M1' if wp5_batch or control_index<(1 if one else 4) else 'M2'
     lanes=(4,) if one or full_control else (4,5,7) if control_index%4==3 else ((4,5,7)[control_index%4],)
     if wp5_batch:
@@ -2352,13 +2414,13 @@ def reconcile_wp2_packet(raw,operations,inputs,limits,metadata,control_index,*,h
             ni=n+int(stage in (2,5,8))
             need(len(groups)==(10 if endpoint_stop else n+1) and
                  int(record['integrations'])==ni and
-                 (n==10 if endpoint_stop else n<10) and
-                 int(record['forwards'])==sum(len(g['attempts']) for g in groups)+int(endpoint_stop),
+                 (n==10 if endpoint_stop else n<10),
                  'WP5 C2 STOP chronology')
             # A failed final solve can lack a finite observation; its history
             # is available in the original unsigned failure payload.
-            observed=[];ids_by_forward=[]
-            for j,g in enumerate(groups):
+            observed=[];ids_by_forward=[];step_forwards=[]
+            for j in range(len(groups)):
+                g=groups[j];step_forwards.append(len(g['attempts']))
                 for i,a in enumerate(g['attempts']):
                     accepted=int(a['source'])==1
                     need(accepted==(j<n and i==len(g['attempts'])-1),
@@ -2374,6 +2436,10 @@ def reconcile_wp2_packet(raw,operations,inputs,limits,metadata,control_index,*,h
                     need(ids==sorted(set(ids)) and all(0<=k<len(lanes) for k in ids),'WP5 C2 STOP lane IDs')
                     ids_by_forward.append(ids)
                     observed.append(dict(attempts=int(np.sum(h['attempts'][ids])),positive_trials=int(np.sum(h['history']['count'][ids]))))
+                del g,a,h
+            need(int(record['forwards'])==sum(step_forwards)+int(endpoint_stop),'WP5 C2 STOP forward count')
+            if isinstance(groups,_WP5C2Groups):
+                need(groups.stats['groups_loaded']==len(groups),'WP5 C2 STOP streaming coverage')
             if endpoint_stop:
                 ids_by_forward.append(list(lanes))
                 h=record['failed'];observed.append(dict(
@@ -2383,21 +2449,22 @@ def reconcile_wp2_packet(raw,operations,inputs,limits,metadata,control_index,*,h
                  sum(map(len,ids_by_forward))==operations['lane_forwards'] and
                  sum(x['attempts'] for x in observed)==operations['solver_attempts'] and
                  sum(x['positive_trials'] for x in observed)==operations['positive_trials'] and
-                 operations['forwards_per_step']==[len(g['attempts']) for g in groups[:ni]] and
-                 operations['open_step_forwards']==(1 if endpoint_stop else 0 if ni>n else len(groups[-1]['attempts'])),
+                 operations['forwards_per_step']==step_forwards[:ni] and
+                 operations['open_step_forwards']==(1 if endpoint_stop else 0 if ni>n else step_forwards[-1]),
                  'WP5 C2 STOP journal count binding')
             return dict(mode=mode,lanes=list(lanes),stage=stage,accepted_control=False,
                 operation_complete=False,whole_batch_stop_retained=True,independent_stop_cause_verified=False,
                 stop_operation_counts_verified=True,reports=[],scientific_acceptance=False,
+                **(dict(c2_streaming=dict(groups.stats)) if isinstance(groups,_WP5C2Groups) else {}),
                 runtime_authorized=False,**dynamic_scope)
         frozen=np.asarray(inputs['identity']['model_copy']['options']['tolerance'],np.float32)
         need(frozen.shape==() and np.isfinite(frozen) and frozen>0,'WP5 C2 frozen model tolerance')
         c2_review=read_c2_held_capture(inputs['model'],wp4_dynamic['requested'],start,record,
             operations=operations,physical_context=dict(limits=limits,metadata=metadata,
-                search_rule=search_rule,tolerance=frozen))
-        first=groups[0]['point']
-        need(all(first[k].tobytes()==wp4_dynamic['proposal'][k].tobytes() for k in first),
-             'WP5 C2 persisted initial proposal identity')
+                search_rule=search_rule,tolerance=frozen),initial_proposal=wp4_dynamic['proposal'])
+        if isinstance(groups,_WP5C2Groups):
+            need(c2_review['streaming']['groups_loaded']==len(groups)==10,
+                 'WP5 C2 streaming full-control coverage')
         # Only the accepted ten integrations and endpoint enter the shared
         # reader pool. The rejected solves above retain their separate replay.
         candidate_target=np.moveaxis(c2_review['applied_targets'],0,1)
@@ -2480,31 +2547,32 @@ def reconcile_wp2_packet(raw,operations,inputs,limits,metadata,control_index,*,h
              'WP2 packet frozen solver tolerance')
     # Check each forward against its durable END; totals alone can hide
     # swapped solve receipts. Failed packets carry the last solver bits.
-    counts=[]
-    frames=[]
     if c2_held:
-        for j,g in enumerate(record['c2_attempts']):
-            frames.extend((record['prefix'][j] if int(a['source'])==1 else a['observation'],a['lane_ids']) for a in g['attempts'])
-    else:frames=[(item,None) for item in record['prefix']]
-    for item,ids in frames:
-        tolerance(item['solver']['exit']['tolerance'])
-        h=item['solver']['history']
-        a,b=h['attempts'],h['history']['count']
-        counts.append(dict(attempts=int(np.sum(a if ids is None else a[ids])),positive_trials=int(np.sum(b if ids is None else b[ids]))))
-    if int(record['stage'])==0:
-        tolerance(record['endpoint']['solver']['exit']['tolerance'])
-        h=record['endpoint']['solver']['history']
-        counts.append(dict(attempts=int(np.sum(h['attempts'])),positive_trials=int(np.sum(h['history']['count']))))
+        # read_c2_held_capture already authenticated each forward's
+        # tolerance, per-END counts and lane IDs in the sole streamed pass.
+        need(c2_review['held_operation_counts_verified'] is True,'WP5 C2 streamed accounting')
+        counts=operations['forward_counts']
     else:
-        failed=record['failed']
-        tol=failed["['solver']['exit']['tolerance']|<f4"]
-        need(tol.dtype==np.uint32,'WP2 failed tolerance bits')
-        tolerance(tol.view(np.float32))
-        x=failed["['solver']['history']['attempts']|<i4"]
-        y=failed["['solver']['history']['history']['count']|<i4"]
-        need(x.dtype==y.dtype==np.int32,'WP2 failed operation count dtype')
-        counts.append(dict(attempts=int(np.sum(x)),positive_trials=int(np.sum(y))))
-    need(counts==operations['forward_counts'],'WP2 per-forward operation count identity')
+        counts=[];frames=[(item,None) for item in record['prefix']]
+        for item,ids in frames:
+            tolerance(item['solver']['exit']['tolerance'])
+            h=item['solver']['history']
+            a,b=h['attempts'],h['history']['count']
+            counts.append(dict(attempts=int(np.sum(a if ids is None else a[ids])),positive_trials=int(np.sum(b if ids is None else b[ids]))))
+        if int(record['stage'])==0:
+            tolerance(record['endpoint']['solver']['exit']['tolerance'])
+            h=record['endpoint']['solver']['history']
+            counts.append(dict(attempts=int(np.sum(h['attempts'])),positive_trials=int(np.sum(h['history']['count']))))
+        else:
+            failed=record['failed']
+            tol=failed["['solver']['exit']['tolerance']|<f4"]
+            need(tol.dtype==np.uint32,'WP2 failed tolerance bits')
+            tolerance(tol.view(np.float32))
+            x=failed["['solver']['history']['attempts']|<i4"]
+            y=failed["['solver']['history']['history']['count']|<i4"]
+            need(x.dtype==y.dtype==np.int32,'WP2 failed operation count dtype')
+            counts.append(dict(attempts=int(np.sum(x)),positive_trials=int(np.sum(y))))
+        need(counts==operations['forward_counts'],'WP2 per-forward operation count identity')
     if wp5_batch:
         need(sum(x['attempts'] for x in counts)==operations['solver_attempts'] and
              sum(x['positive_trials'] for x in counts)==operations['positive_trials'] and
@@ -2583,6 +2651,7 @@ def reconcile_wp2_packet(raw,operations,inputs,limits,metadata,control_index,*,h
                       correction_lane_forwards=c2_review['correction_lane_forwards'],
                       correction_target_changes_by_lane=c2_review['correction_target_changes_by_lane'],
                       all_attempts_replayed=bool(accepted),native_authority=False)
+        if 'streaming' in c2_review:result['c2_streaming']=c2_review['streaming']
     return result
 
 

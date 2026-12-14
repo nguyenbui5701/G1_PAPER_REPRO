@@ -307,7 +307,8 @@ class R4CandidateTest(unittest.TestCase):
             c2_dynamic=dict(dynamic,start=dict(start,qacc_warmstart=np.zeros((lanes,35),np.float64)))
             c2_ops=dict(ops,scope='WP5_C2_HELD_M1',lane_forwards=11*lanes)
             c2_review=dict(applied_targets=c2_targets,correction_forwards=0,correction_lane_forwards=0,
-                correction_target_changes_by_lane=[0]*lanes,rejected_solver_reports=[],rejected_physical_reports=[])
+                correction_target_changes_by_lane=[0]*lanes,rejected_solver_reports=[],rejected_physical_reports=[],
+                held_operation_counts_verified=True)
             reader.reset_mock()
             with patch(module+'read_c2_held_capture',return_value=c2_review):
                 cr=reconcile_wp2_packet(leaf_packet(jax,np,c2,268435456),c2_ops,inputs,limits,{},0,
@@ -1895,24 +1896,57 @@ class R4CandidateTest(unittest.TestCase):
                 for row in map(json.loads,(path/'events.jsonl').read_bytes().splitlines()):
                     replay_journal(row['phase'],row['kind'],row['index'],row['lanes'],
                                    row['detail'],lane_ids=row['lane_ids'])
-                segmented('physical_packet',0,bpacket)
+                # Same canonical held fixture, with early producer compaction
+                # enabled. No extra actual G1 dynamics or dispatch authority.
+                _,compact_capture=wp2_control_capture(jax,j,cf,ce,lambda m,d:d.qM,sample,lambda d:{},
+                    cm,batch,j.asarray(firsts),research_carry='M1',research_batch=True,strict_physical=True,
+                    viability_model=m,requested_target=requests,full_control=True,terminal_views=True,
+                    c2_held=True,c2_compact_capture=True)
+                self.assertIn('wire',compact_capture['c2_attempts'][0]['attempts'][0]['observation'])
+                restored_capture=decode_wp2_packet(leaf_packet(jax,np,compact_capture,268435456),
+                    batch=True,wp5_batch=True,c2_held=True)
+                self.assertEqual(leaf_packet(jax,np,restored_capture,268435456),
+                                 leaf_packet(jax,np,decoded,268435456))
+                segmented('physical_packet',0,compact_capture)
                 self.assertIsNone(budget_ledger['pending'])
                 self.assertEqual(budget_ledger['charged'],br['correction_lane_forwards'])
                 root_raw=read_wp5_packet(segmented_dir/name,segmented.receipts[name],268435456)
-                def reopen():
+                def reopen(*,stream=False):
                     return decode_wp2_packet(root_raw,batch=True,wp5_batch=True,c2_held=True,
-                        segment_context=(segmented_dir,0,segmented.receipts))
+                        segment_context=(segmented_dir,0,segmented.receipts),stream_c2=stream)
                 self.assertEqual(leaf_packet(jax,np,reopen(),268435456),
                                  leaf_packet(jax,np,decoded,268435456))
                 np.testing.assert_array_equal(read_c2_held_capture(m,requests,batch,reopen(),
                     operations=ops)['applied_targets'],br['applied_targets'])
                 with self.assertRaisesRegex(ValueError,'segment context required'):
                     decode_wp2_packet(root_raw,batch=True,wp5_batch=True,c2_held=True)
+                # The production reconciler must load each authenticated group
+                # only once; eager decode is retained solely for parity fixtures.
+                import weakref,gc
+                streamed_record=reopen(stream=True)
+                streamed_groups=streamed_record['c2_attempts']
+                self.assertEqual(streamed_groups.stats['groups_loaded'],0)
+                streamed_review=read_c2_held_capture(m,requests,batch,streamed_record,operations=ops)
+                np.testing.assert_array_equal(streamed_review['applied_targets'],br['applied_targets'])
+                self.assertEqual(streamed_review['correction_lane_forwards'],br['correction_lane_forwards'])
+                self.assertEqual(streamed_review['streaming']['groups_loaded'],10)
+                self.assertLessEqual(streamed_review['streaming']['max_changed_dense_bytes'],64<<20)
+                self.assertGreater(streamed_review['streaming']['reader_process_peak_rss_bytes'],0)
+                group0=streamed_groups[0]
+                self.assertEqual(leaf_packet(jax,np,group0,268435456),
+                                 leaf_packet(jax,np,decoded['c2_attempts'][0],268435456))
+                released=weakref.ref(group0['attempts'][0]['lane_ids'])
+                del group0
+                gc.collect()
+                self.assertIsNone(released())
                 side=segmented_dir/'c2_group_00_00.leaf.receipt';saved=side.read_bytes()
+                lazy=reopen(stream=True)
                 try:
                     side.write_bytes(saved[:-1])
                     with self.assertRaises(ValueError):reopen()
+                    with self.assertRaises(ValueError):lazy['c2_attempts'][0]
                 finally:side.write_bytes(saved)
+                del lazy,streamed_record,streamed_groups
                 self.assertEqual(leaf_packet(jax,np,reopen(),268435456),
                                  leaf_packet(jax,np,decoded,268435456))
                 segmented('physical_pre',1,dict(qpos=batch.qpos))

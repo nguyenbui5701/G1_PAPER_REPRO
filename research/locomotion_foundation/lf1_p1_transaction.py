@@ -1695,7 +1695,7 @@ class WP5EvidenceCapture:
                     if j<len(value['prefix']):
                         anchor=wp5_c2_accepted_observation(value['prefix'][j])
                         attempts=tuple(dict(a,observation=wp5_c2_compact_observation(self.np,a['observation'],anchor))
-                            if int(a['source'])==0 else a for a in attempts)
+                            if int(a['source'])==0 and 'wire' not in a['observation'] else a for a in attempts)
                     groups.append(dict(g,attempts=attempts))
                 value=dict(value,c2_attempts=tuple(groups))
                 if self.c2_segmented:
