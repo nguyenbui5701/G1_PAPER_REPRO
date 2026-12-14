@@ -2524,3 +2524,7 @@ Owner approves MD-17–24, inherited MD-01–16; LF0 R15 native architecture reu
 
 ### LF1 v2.4.6 — first held hot-path consolidation (2026-12-14 ICT)
 Existing C2 geometry producer now has bounded exact same-substep pose reuse; 795 authenticated STOP leaves, 960 basic pose requests/278 distinct exact inputs; isolated synthetic oracle parity only. No new files, no physical or throughput PASS, no production qualification. Cold independent reader unchanged. See TASK_LEDGER. Continue retained C1/C2 and device integration before one combined lab admission; scope11 old expansion HOLD, ZERO native/FIT/SGD, LF1 NO_GO.
+
+
+### LF1 v2.4.6 — Integrated retained gate proof consolidation (2026-12-14 ICT)
+Source/CPU held. Existing same-substep geometry reuse combined with exact independent lane proof reuse (320/107 actual retained input identities), local transcribed arithmetic verified; cold independent replay and measured post acceptance unchanged. Geometry lane31 remains STOP; no full native integration, pinned test, resource PASS or new authority. Old scope10 consumed, old scope11 HELD. Continue one consolidated package on pinned lab before distinct physical and scratch release. See TASK_LEDGER. ZERO native/FIT/SGD, LF1 NO_GO.
