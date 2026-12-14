@@ -1551,8 +1551,11 @@ class WP5EvidenceCapture:
         self.external=external
         need(type(compact) is bool,'WP5 compact storage scope')
         self.compact=compact
-        need(type(c2_segmented) is bool and (not c2_segmented or (compact and not external and packet_cap==PACKET_CAP)),
+        need(type(c2_segmented) is bool and (not c2_segmented or (compact and packet_cap==PACKET_CAP)),
              'WP5 C2 segmented held transport scope')
+        if c2_segmented and external:
+            from .lf1_r4_candidate import wp5_c2_physical_live
+            wp5_c2_physical_live(out=self.out)
         need(c2_budget is None or (c2_segmented and type(c2_budget) is dict and
              set(c2_budget)=={'limit','charged','pending'} and type(c2_budget['limit']) is int and
              type(c2_budget['charged']) is int and 0<=c2_budget['charged']<=c2_budget['limit'] and
@@ -1636,8 +1639,11 @@ class WP5EvidenceCapture:
             pre_phase='reset_pre' if reset_only else 'physical_pre'
             need(('%s_%02d.leaf'%(pre_phase,index)) in self.receipts,
                  'WP5 journal requires persisted physical input')
-            need(type(c2_held) is bool and (not c2_held or (not reset_only and not self.external and self.compact)),
-                 'WP5 C2 held journal evidence scope')
+            need(type(c2_held) is bool and (not c2_held or (not reset_only and self.compact and
+                 (not self.external or self.c2_segmented))), 'WP5 C2 held journal evidence scope')
+            if self.external and self.c2_segmented:
+                from .lf1_r4_candidate import wp5_c2_physical_live
+                wp5_c2_physical_live(out=self.out,plan_sha256=plan_sha256)
             horizon=0 if reset_only else 10
             allowance=2*((6*horizon+1) if c2_held else (2*horizon+1))*4096
             if self.external:

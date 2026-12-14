@@ -944,8 +944,8 @@ def wp2_control_capture(jax,jp,forward,euler,full_m,sample,contact_sample,model,
     from .lf1_r4_solver_attribution import capture_pair
     import numpy as np
     from .lf1_r4_solver_witness import STEPS
-    # C2 is engineering-held until its variable-forward journal, persisted
-    # codec and full learner reader are qualified. Never dispatch actual G1.
+    # Synthetic C2 remains held. Actual G1 requires the separate claimed
+    # physical-only qualification; the scratch PPO gate is unchanged.
     need(type(c2_held) is bool,'WP5 C2 held mode')
     need(type(c2_compact_capture) is bool and (not c2_compact_capture or (c2_held and research_batch)),
          'WP5 C2 compact capture scope')
@@ -954,7 +954,10 @@ def wp2_control_capture(jax,jp,forward,euler,full_m,sample,contact_sample,model,
         need(not interface_only and not reset_only and full_control and strict_physical and
              research_carry=='M1' and (operation is None or
                  (research_batch and isinstance(operation,WP2OperationJournal) and operation.c2_held))
-             and getattr(model,'nq',None)!=36 and 'LF0_NATIVE_ROLE' not in os.environ and jax.default_backend()=='cpu',
+             and 'LF0_NATIVE_ROLE' not in os.environ and
+             ((getattr(model,'nq',None)!=36 and jax.default_backend()=='cpu') or
+              (getattr(model,'nq',None)==36 and _WP5_C2_PHYSICAL_WORKER is not None and
+               research_batch and c2_compact_capture and jax.default_backend()=='gpu')),
              'WP5 C2 actual runtime HELD')
     need(type(reset_only) is bool and (not reset_only or
          (horizon==0 and research_carry=='M1' and strict_physical and not full_control and
@@ -969,7 +972,9 @@ def wp2_control_capture(jax,jp,forward,euler,full_m,sample,contact_sample,model,
              operation.wp5_reset==reset_only and operation.compact and terminal_views,
              'WP5 actual canonical reset dispatch HELD' if reset_only else
              'WP5 actual batch full-control dispatch HELD')
-        wp5_live_worker(operation=operation)
+        if _WP5_C2_PHYSICAL_WORKER is not None:
+            wp5_c2_physical_live(operation=operation)
+        else:wp5_live_worker(operation=operation)
     one=horizon==1
     need(type(full_control) is bool and (not full_control or
          (horizon==STEPS and research_carry=='M1')),
@@ -3214,8 +3219,13 @@ def bind_wp2_model(api, root, inputs, r3_raw, *, research_cap=3,adaptive=False,s
                  type(index) is int and 0<=index<48 and template is None and reset_key is not None
                  and reset_key.shape==prefix+(2,) and reset_key.dtype==jp.uint32,'WP5 reset provider scope')
             if getattr(model,'nq',None)==36:
-                context=wp5_live_worker(capture=capture,plan_sha256=plan_sha256)
-                need(context[4].get('search_rule')==search_rule,'WP5 reset sealed search rule')
+                if _WP5_C2_PHYSICAL_WORKER is not None:
+                    wp5_c2_physical_live(out=capture.out,plan_sha256=plan_sha256)
+                    need(search_rule==WP5_R5_SEARCH_RULE and capture.external and capture.c2_segmented,
+                         'WP5 C2 physical reset scope')
+                else:
+                    context=wp5_live_worker(capture=capture,plan_sha256=plan_sha256)
+                    need(context[4].get('search_rule')==search_rule,'WP5 reset sealed search rule')
         else:need(plan_sha256 is None and index is None and limits is None and reset_key is None,
                   'WP5 abstract reset has no journal')
         # make_data allocates the original model's zero-step template, not a
@@ -3397,6 +3407,79 @@ def bind_wp2_model(api, root, inputs, r3_raw, *, research_cap=3,adaptive=False,s
                  for k in ('physical_accept','physical_finalize')),
              'WP5 actual collector preaccept dependency')
         return projected_env,factory
+    def retained_c2_input(full_data):
+        """Exact retained STOP input, shared by CPU and physical-only probes."""
+        from .lf1_p1_chain import read_wp5_packet
+        from .fullstate import decode_leaf_packet,leaf_packet
+        retained_plan='2b01850bd84a87cacc8981b0088440fb14c1f9dccd6d4675bc8379325a566bec'
+        pin=dict(bytes=1622181,sha256='967ea5c7605322163f5ceef2ae4b6ce885a117b3188fb9fe2131baf47600281d')
+        path=Path('/data/nguyenbui/iarl/lf1_wp5_once_'+retained_plan)/'shard_000'/'physical_pre_00.leaf'
+        raw=read_wp5_packet(path,pin,268435456)
+        _,stored=decode_leaf_packet(np,raw)
+        leaves,tree=jax.tree_util.tree_flatten_with_path(full_data)
+        need(len(leaves)==122,'WP5 C2 retained Data inventory')
+        restored=[]
+        for name,abstract in leaves:
+            x=stored["['state']"+jax.tree_util.keystr(name)]
+            need(x.shape==abstract.shape and x.dtype==abstract.dtype and np.isfinite(x).all(),
+                 'WP5 C2 retained Data leaf schema')
+            restored.append(jax.device_put(x))
+        pre=jax.tree_util.tree_unflatten(tree,restored)
+        req=stored["['requested']"];act=stored["['action']"]
+        prefix="['proposal']"
+        proposal={k[len(prefix)+2:-2]:v for k,v in stored.items() if k.startswith(prefix)}
+        need(len(stored)==122+2+len(proposal),'WP5 C2 retained input inventory')
+        need(leaf_packet(jax,np,dict(state=pre,action=act,requested=req,proposal=proposal),268435456)==raw,
+             'WP5 C2 retained input byte roundtrip')
+        return pre,req,act,proposal
+
+    def retained_c2_control(capture,plan_sha256,limits):
+        """One actual retained control; never returns a successor or a PPO row."""
+        import time
+        from .lf1_p1_chain import read_wp5_packet
+        from .lf1_r4_solver_exit_witness import read_wp4_target,read_wp2_operations,reconcile_wp2_packet
+        from .lf1_r4_diagnostic_binding import canon,sha
+        wp5_c2_physical_live(out=capture.out,plan_sha256=plan_sha256)
+        need(capture.out.name=='shard_000' and capture.external and capture.c2_segmented and
+             search_rule==WP5_R5_SEARCH_RULE and jax.default_backend()=='gpu',
+             'WP5 C2 retained physical-only scope')
+        with jax.experimental.disable_x64():
+            template=api['mjx'].make_data(env.mjx_model)
+        template=wp2_prepare_carry(jax,jp,np,template,research_carry='M1')
+        full_data=jax.tree_util.tree_map(lambda x:jp.broadcast_to(x,(WP5_SHARD,)+x.shape),template)
+        pre,req,act,proposal=retained_c2_input(full_data)
+        p=dict(proposal,schema=SCHEMA,reachability_certified=False,runtime_authorized=False)
+        q,v=np.asarray(pre.qpos),np.asarray(pre.qvel)
+        read_wp4_target(np,inputs['model'],act,req,q,v,p,limits,research_batch=True)
+        dynamic=dict(start=dict(qpos=q,qvel=v,qacc_warmstart=np.asarray(pre.qacc_warmstart)),
+                     action=act,requested=req,proposal=p)
+        capture('physical_pre',0,dict(state=pre,action=act,requested=req,proposal=proposal))
+        journal=capture.operation_journal(0,plan_sha256,WP5_SHARD,c2_held=True)
+        start=time.monotonic_ns()
+        views,packet=wp2_control_capture(jax,jp,projected,forward.euler,support.full_m,
+            env._lf0_physical_sample,contact_sample,model,pre,jp.asarray(proposal['applied']),
+            research_carry='M1',research_batch=True,strict_physical=True,operation=journal,
+            horizon=10,viability_model=inputs['model'],requested_target=req,full_control=True,
+            terminal_views=True,c2_held=True,c2_compact_capture=True)
+        jax.block_until_ready((views,packet))
+        captured=time.monotonic_ns()
+        capture('physical_packet',0,packet)
+        persisted=time.monotonic_ns()
+        ops=read_wp2_operations(capture.out/'control_00.operations',plan_sha256,0,
+                                full_control=True,wp5_lanes=WP5_SHARD,c2_held=True)
+        payload=read_wp5_packet(capture.out/'physical_packet_00.leaf',
+                                capture.receipts['physical_packet_00.leaf'],capture.cap)
+        review=reconcile_wp2_packet(payload,ops,inputs,limits,evidence['setup'],0,
+            full_control=True,wp4_dynamic=dynamic,wp5_batch=True,search_rule=search_rule,
+            c2_held=True,segment_context=(capture.out,0,capture.receipts))
+        return dict(accepted_control=review['accepted_control'],stage=int(packet['stage']),
+            all_attempts_replayed=review.get('all_attempts_replayed',False),
+            correction_lane_forwards=review.get('correction_lane_forwards',0),
+            streaming=review.get('c2_streaming'),review_sha256=sha(canon(review)),
+            operations=ops,dispatch_ns=captured-start,persist_ns=persisted-captured,
+            independent_replay_ns=time.monotonic_ns()-persisted,
+            root_receipt=capture.receipts['physical_packet_00.leaf'],retained_training_rows=0)
+
     def wp5_abstract_interface(projected_source,prepared,limits,network,*,full_training=False,c2_held=False,
                                c2_retained=None,c2_probe_out=None):
         """One CPU-only trace of reset, M1 batch, delivery and learner ABI.
@@ -3539,24 +3622,7 @@ def bind_wp2_model(api, root, inputs, r3_raw, *, research_cap=3,adaptive=False,s
             pin=c2_retained['receipts']['physical_pre_00.leaf']
             need(pin==dict(bytes=1622181,sha256='967ea5c7605322163f5ceef2ae4b6ce885a117b3188fb9fe2131baf47600281d'),
                  'WP5 C2 retained prestate pin')
-            path=Path('/data/nguyenbui/iarl/lf1_wp5_once_'+retained_plan)/'shard_000'/'physical_pre_00.leaf'
-            raw=read_wp5_packet(path,pin,268435456)
-            _,stored=decode_leaf_packet(np,raw)
-            leaves,tree=jax.tree_util.tree_flatten_with_path(full_data)
-            need(len(leaves)==122,'WP5 C2 retained Data inventory')
-            restored=[]
-            for name,abstract in leaves:
-                x=stored["['state']"+jax.tree_util.keystr(name)]
-                need(x.shape==abstract.shape and x.dtype==abstract.dtype and np.isfinite(x).all(),
-                     'WP5 C2 retained Data leaf schema')
-                restored.append(jax.device_put(x))
-            pre=jax.tree_util.tree_unflatten(tree,restored)
-            req=stored["['requested']"];act=stored["['action']"]
-            prefix="['proposal']"
-            proposal={k[len(prefix)+2:-2]:v for k,v in stored.items() if k.startswith(prefix)}
-            need(len(stored)==122+2+len(proposal),'WP5 C2 retained input inventory')
-            need(leaf_packet(jax,np,dict(state=pre,action=act,requested=req,proposal=proposal),268435456)==raw,
-                 'WP5 C2 retained input byte roundtrip')
+            pre,req,act,proposal=retained_c2_input(full_data)
             q,v=np.asarray(pre.qpos),np.asarray(pre.qvel)
             p=dict(proposal,schema=SCHEMA,reachability_certified=False,runtime_authorized=False)
             read_wp4_target(np,inputs['model'],act,req,q,v,p,limits,research_batch=True)
@@ -3792,8 +3858,13 @@ def bind_wp2_model(api, root, inputs, r3_raw, *, research_cap=3,adaptive=False,s
         need(research_cap==12 and digest(plan_sha256),'WP4 provider scope')
         need(type(c2_held) is bool and (not c2_held or
              (wp5_capture is not None and search_rule==WP5_R5_SEARCH_RULE and
-              not wp5_capture.external and getattr(model,'nq',None)!=36 and jax.default_backend()=='cpu')),
+              ((not wp5_capture.external and getattr(model,'nq',None)!=36 and jax.default_backend()=='cpu') or
+               (wp5_capture.external and wp5_capture.c2_segmented and getattr(model,'nq',None)==36 and
+                _WP5_C2_PHYSICAL_WORKER is not None and jax.default_backend()=='gpu')))),
              'WP5 C2 actual provider HELD')
+        if c2_held and getattr(model,'nq',None)==36:
+            wp5_c2_physical_live(out=wp5_capture.out,plan_sha256=plan_sha256)
+            need(wp5_capture.out.name=='shard_001','WP5 C2 fresh-only collector namespace')
         need(search_rule is None or wp5_capture is not None,'WP5 R5 requires fresh batch provider')
         exact_limits(limits)
         if wp5_capture is not None:
@@ -3834,8 +3905,11 @@ def bind_wp2_model(api, root, inputs, r3_raw, *, research_cap=3,adaptive=False,s
             def batch_control(initial,requested,applied,*,dynamic):
                 nonlocal pending,verified_resets
                 if getattr(model,'nq',None)==36:
-                    context=wp5_live_worker(capture=wp5_capture,plan_sha256=plan_sha256)
-                    need(context[4].get('search_rule')==search_rule,'WP5 control sealed search rule')
+                    if c2_held and _WP5_C2_PHYSICAL_WORKER is not None:
+                        wp5_c2_physical_live(out=wp5_capture.out,plan_sha256=plan_sha256)
+                    else:
+                        context=wp5_live_worker(capture=wp5_capture,plan_sha256=plan_sha256)
+                        need(context[4].get('search_rule')==search_rule,'WP5 control sealed search rule')
                 need(not pending and not reset_pending and next_tick<32,'WP5 batch provider order')
                 need(type(dynamic) is dict and set(dynamic)=={'start','action','requested','proposal'} and
                      type(dynamic['start']) is dict and set(dynamic['start'])==
@@ -3965,6 +4039,7 @@ def bind_wp2_model(api, root, inputs, r3_raw, *, research_cap=3,adaptive=False,s
         archived_cases=archived_cases,run_matched=run_matched,dynamic_provider=dynamic_provider,
         bind_dynamic_environment=bind_dynamic_environment,
         reset_interface=reset_interface,wp5_abstract_interface=wp5_abstract_interface,
+        retained_c2_control=retained_c2_control,
         research_cap=research_cap,runtime_authorized=False,scientific_acceptance=False)
     if search_rule is not None:result['search_rule']=search_rule
     if research_cap==3:
@@ -5162,6 +5237,7 @@ def verify_wp5_owner_chain(root,seal,seal_commit,head,*,reserved=False,r5_fresh=
 
 # Distinct bounded WP5 scope; no LF1 production authorization.
 _WP5_ACTIVE_WORKER=None
+_WP5_C2_PHYSICAL_WORKER=None
 
 
 def _wp5_argv(role,*,r5_fresh=False):
@@ -5203,6 +5279,426 @@ def wp5_native_context(*,reserved=False,r5_fresh=False):
         numerical_approved=True,prospective_resource_only=True,production_authorized=False)
     if r5_fresh:auth['search_rule']=WP5_R5_SEARCH_RULE
     return root,c,slot,seal,auth,raw,evidence
+
+
+# Physical-only C2 admission is deliberately disjoint from WP5 scratch PPO.
+# The Owner executes the exact pinned launcher; no historical grant is used.
+WP5_C2_PHYSICAL_SCOPE='WP5_R6_C2_PHYSICAL_ONLY_ONCE_1'
+
+
+def wp5_c2_physical_plan(root,cpu_archive,r3_archive,r15_archive,source):
+    """Reopen the exact accepted CPU archive; bind a new bounded physical scope."""
+    import io,json,tarfile
+    from pathlib import Path
+    from . import native_qualification as nq,lf1_p1_transaction as t
+    from .lf1_r4_diagnostic_binding import canon,sha
+    from .lf1_p1_chain import read_packet
+    from .lf1_seed_scope import verify_lf1_seeds
+    root=Path(root)
+    base='1bcfd85de4c42cf4a832a6fd6c9f4963c41ac395'
+    need(root==Path.cwd()==Path(__file__).resolve().parents[2] and
+         nq.git(root,'rev-parse','HEAD').decode().strip()==source and
+         nq.git(root,'symbolic-ref','--short','HEAD').decode().strip()==nq.BRANCH and
+         nq.git(root,'rev-parse','HEAD:G1_RESEARCH_RULES.md').decode().strip()==nq.ROOT_BLOB and
+         not nq.git(root,'status','--porcelain','--untracked-files=no'),
+         'WP5 C2 physical exact source')
+    need(nq.git(root,'rev-parse','HEAD^').decode().strip()==base,
+         'WP5 C2 physical requires exact streaming CPU parent')
+    tree=nq.git(root,'rev-parse','HEAD^{tree}').decode().strip()
+    for x in (cpu_archive,r3_archive,r15_archive):
+        p=Path(x);need(p.is_absolute() and p==p.resolve() and p.is_file(),'WP5 C2 physical archive path')
+    prior=dict(bytes=10770246,sha256='60c7760f9eee01f395805ff6fa4e75f303be7d52f75f8e08c7e59f02b56b163f')
+    raw=read_packet(Path(cpu_archive),prior,16777216)
+    prefix='wp5_r6_canonical_cpu_20261214_133106_fj08zS/'
+    with tarfile.open(fileobj=io.BytesIO(raw),mode='r:gz') as z:
+        # This is a digest-pinned archive. Do not extract paths to disk.
+        def get(name):return z.extractfile(prefix+name).read()
+        lines=get('receipt.txt').decode().splitlines()
+        pairs=[x.split('  ',1) for x in lines if '  ' in x]
+        need(len(pairs)==12 and len({n for _,n in pairs})==12 and
+             all(sha(get(n))==d for d,n in pairs) and
+             all(x in lines for x in ('BODY_RC=0','TEE_RC=0','ZERO_NATIVE=1','ZERO_PPO_SGD=1')),
+             'WP5 C2 prior CPU archive receipt')
+        iraw=get('evidence/integrated.json')
+        need(sha(iraw)=='b20039e41bb1c818342e37e61cc91b090814b25bb5808b190b3aeabbb278d463',
+             'WP5 C2 prior CPU integrated identity')
+        integrated=nq.exact_json(iraw)
+        def marker(stage,tag):
+            rows=[x[len(tag)+1:] for x in get('evidence/'+stage+'/worker.log').decode().splitlines()
+                  if x.startswith(tag+' ')]
+            need(len(rows)==1,'WP5 C2 prior CPU marker '+tag)
+            return nq.exact_json(rows[0].encode())
+        host=marker('static','WP4_HELD_STATIC_RECEIPT')
+        abstract=marker('abstract','WP4_ABSTRACT_BOUNDARY')
+    review=integrated['independent_review']
+    need(integrated['source']==base and integrated['tree']=='dbd8e0aba34c88efd0f67a02b8cd9ae3902d8f9a'
+         and integrated['status']=='CPU_BOUNDARIES_COMPLETE' and integrated['review_error'] is None
+         and all(integrated[k] is False for k in ('runtime_authorized','production_authorized','scientific_acceptance'))
+         and review['c2_first_retry_pass'] and review['c2_compact_actual_parity']
+         and review['c2_segmented_shape_bound_within_caps'] and not review['c2_resource_qualified']
+         and host['search_rule']==WP5_R5_SEARCH_RULE,
+         'WP5 C2 prior physical boundary')
+    c=nq.validate_contract(nq.exact_json(nq.git(root,'show','HEAD:'+nq.CONTRACT)))
+    r3,evidence,extra=wp2_retained_r3(root,r3_archive)
+    extra.update(wp3_retired_markers(root,full_control=True,canonical=True,wp4=True,wp5=True,r5_reset=True))
+    seed=verify_lf1_seeds(root,c,extra=extra)
+    need(sha(canon(seed))==host['seed_receipt_sha256'] and sha(r3)==host['r3_archive_sha256'],
+         'WP5 C2 physical frozen seed and retained identity')
+    base_contract=wp5_contract()
+    # 1 retained control, 8 fresh controls. Every possible natural fresh
+    # reset is charged, even if no episode actually closes.
+    n=WP5_SHARD;fresh=8;batches=1+fresh;resets=(1+fresh)*n
+    forwards=(51*batches*n+resets)
+    plan=dict(schema=WP5_C2_PHYSICAL_SCOPE,source=source,tree=tree,prior_cpu=prior,
+        prior_integrated_sha256=sha(iraw),prior_cpu_source=base,
+        cpu_archive=str(cpu_archive),r3_archive=str(r3_archive),r15_archive=str(r15_archive),
+        seed_receipt_sha256=host['seed_receipt_sha256'],binding_sha256=abstract['actual_model_binding_sha256'],
+        projection=host['wp5_projection_sha256'],search_rule=WP5_R5_SEARCH_RULE,
+        retained_batches=1,fresh_batches=fresh,shard_lanes=n,
+        max_lane_integrations=10*batches*n,max_lane_forwards=forwards,
+        max_solver_attempts=12*forwards,max_positive_trials=72*forwards,
+        max_reset_lanes=resets,max_reset_batches=1+fresh,max_policy_draws=fresh,
+        correction_cap=40*batches*n,shard_bytes=base_contract['shard_bytes'],
+        reserve_bytes=base_contract['reserve_bytes'],attempt_bytes=2*base_contract['shard_bytes']+(1<<30),
+        deadline_seconds=3600,minimum_available_ram_bytes=2<<30,
+        packet_cap=base_contract['packet_cap'],gpu_uuid=c['resources']['gpu_uuid'],
+        gpu_used_mib_exclusive=base_contract['gpu_used_mib_exclusive'],
+        reference_projection_ns=review['combined_reference_projection_ns'],
+        qualification_seed_domain=0xC2000001,retained_training_rows=0,
+        backward_attempts=0,optimizer_updates=0,committed_training_transitions=0,
+        training_authorized=False,production_authorized=False,retry_allowed=False)
+    return plan,c,r3,evidence
+
+
+def _wp5_c2_physical_argv(slot,digest):
+    import sys
+    return [sys.executable,'-B','-c','from '+__name__+' import wp5_c2_physical_worker; wp5_c2_physical_worker('+repr(str(slot))+','+repr(digest)+')']
+
+
+def wp5_c2_physical_live(*,out=None,plan_sha256=None,operation=None):
+    """Only the claimed physical worker; never a valid wp5_live_worker."""
+    import os,time
+    from pathlib import Path
+    from . import lf1_p1_transaction as t
+    from .lf1_r4_diagnostic_binding import canon,sha
+    ctx=_WP5_C2_PHYSICAL_WORKER
+    need(ctx is not None and _WP5_ACTIVE_WORKER is None and ctx['pid']==os.getpid()
+         and os.getppid()==ctx['parent'] and os.getsid(0)==os.getpid() and
+         time.monotonic()<ctx['claim']['deadline'],'WP5 C2 physical-only worker HELD')
+    slot=ctx['slot'];plan=ctx['claim']['plan'];digest=ctx['digest']
+    need(t._stop_log_bytes(slot/'claim.json')==canon(ctx['claim']) and
+         t._stop_log_bytes(slot/'monitor'/'dispatch.json')==canon(dict(schema='LF1_HELD_CHILD_1',
+             argv_sha256=sha(canon(_wp5_c2_physical_argv(slot,digest))),
+             supervisor_pid=ctx['parent'],runtime_authorized=False)) and
+         t._stop_log_bytes(slot/'worker_once.json')==canon(dict(pid=ctx['pid'],plan_sha256=digest)),
+         'WP5 C2 physical claim drift')
+    if out is not None:
+        out=Path(out)
+        need(out in (slot/'shard_000',slot/'shard_001') and
+             (plan_sha256 is None or plan_sha256==digest),'WP5 C2 physical shard scope')
+    else:need(plan_sha256 is None,'WP5 C2 physical plan without shard')
+    if operation is not None:
+        need(isinstance(operation,WP2OperationJournal) and operation.wp5 and operation.compact
+             and operation.plan==digest and operation.next==0 and not operation.pending and not operation.failed,
+             'WP5 C2 physical journal scope')
+        part=operation.out.parent
+        retained=part==slot/'shard_000'
+        fresh=part==slot/'shard_001'
+        reset=operation.wp5_reset
+        need((retained and not reset and operation.index==0 or fresh and
+              0<=operation.index<(plan['max_reset_batches'] if reset else plan['fresh_batches']))
+             and operation.c2_held is (not reset) and
+             (1<=operation.lanes<=plan['shard_lanes'] if reset and operation.index>0 else
+              operation.lanes==plan['shard_lanes']) and
+             operation.out.name==('%s_%02d.operations'%('reset' if reset else 'control',operation.index)),
+             'WP5 C2 physical bounded dispatch')
+        from . import native_qualification as nq
+        root=Path.cwd()
+        need(nq.git(root,'rev-parse','HEAD').decode().strip()==plan['source'] and
+             nq.git(root,'rev-parse','HEAD^{tree}').decode().strip()==plan['tree'] and
+             not nq.git(root,'status','--porcelain','--untracked-files=no'),
+             'WP5 C2 physical live source drift')
+        key=(part.name,reset,operation.index)
+        need(key not in ctx['dispatches'],'WP5 C2 physical duplicate dispatch')
+        ctx['dispatches'].add(key)
+    return ctx
+
+
+def wp5_c2_physical_worker(slot,digest):
+    """Bounded actual GPU physical qualification, not a learner transaction."""
+    import ctypes,os,resource,signal,time
+    from pathlib import Path
+    from contextlib import ExitStack
+    from . import native_qualification as nq,lf1_p1_transaction as t
+    from . import lf1_r4_diagnostic_runtime as old,lf1_r4_diagnostic_binding as b,model_binding as mb
+    from .lf1_p1_chain import write_packet
+    from .lf1_r4_r3_held import WarningWitness
+    from .lf1_r4_solver_exit_witness import wp5_reader_group,read_wp2_operations
+    from .lf1_p1_learner import make_production_network
+    from .source_projection import prepare_native_source
+    global _WP5_C2_PHYSICAL_WORKER
+    root=Path.cwd();slot=Path(slot);pid=os.getppid()
+    need(_WP5_C2_PHYSICAL_WORKER is None and _WP5_ACTIVE_WORKER is None and pid>1 and
+         ctypes.CDLL(None,use_errno=True).prctl(1,signal.SIGKILL,0,0,0)==0 and os.getppid()==pid,
+         'WP5 C2 physical parent guard')
+    claim=nq.exact_json(t._stop_log_bytes(slot/'claim.json'));p=claim['plan']
+    plan,c,r3,evidence=wp5_c2_physical_plan(root,p['cpu_archive'],p['r3_archive'],p['r15_archive'],p['source'])
+    need(plan==p and b.sha(b.canon(plan))==digest and slot==Path('/data/nguyenbui/iarl')/('lf1_wp5_once_'+digest)
+         and claim['parent']==pid and claim['approval']==WP5_C2_PHYSICAL_SCOPE and
+         0<claim['deadline']-time.monotonic()<=plan['deadline_seconds'] and os.getsid(0)==os.getpid(),
+         'WP5 C2 physical claimed plan')
+    t._gradient_cmdline(os.getpid(),_wp5_c2_physical_argv(slot,digest))
+    def save(name,value):return write_packet(slot/name,b.canon(value),16777216)
+    save('worker_once.json',dict(pid=os.getpid(),plan_sha256=digest))
+    _WP5_C2_PHYSICAL_WORKER=dict(pid=os.getpid(),parent=pid,slot=slot,claim=claim,digest=digest,dispatches=set())
+    witness=WarningWitness()
+    started=time.monotonic_ns()
+    try:
+        with witness,ExitStack() as stack:
+            wp5_c2_physical_live()
+            inputs=b._historical_inputs(root,plan['r15_archive'])
+            old.historical_check(inputs)
+            prepared=prepare_native_source()
+            projected=wp4_host_projection((root/'research/locomotion_foundation/native_binding.py').read_bytes(),
+                Path(prepared['source_path']).read_bytes(),research_batch=True)
+            need({k:b.sha(v.encode()) for k,v in projected.items()}==plan['projection'],'WP5 C2 physical projection')
+            scope=dict(vars(nq),require_grant=wp5_c2_physical_live)
+            exec(compile(old._loader_source(),'<WP5 C2 physical loader>','exec',dont_inherit=True),scope)
+            save('model.begin',dict(model_constructions=1,optimizer_updates=0,physical_only=True))
+            api=scope['load_diagnostic'](root,c,slot)
+            os.environ['LF0_NATIVE_ROLE']='worker'
+            try:
+                for key,installer in [('collision_adapter',mb.install_plane_box_adapter),
+                    ('solver_adapter',mb.install_cpu_style_solver_adapter),
+                    ('spatial_force_adapter',mb.install_spatial_force_adapter)]:
+                    api[key],undo=installer(root,c,api);stack.callback(undo)
+            finally:os.environ.pop('LF0_NATIVE_ROLE',None)
+            jax,jp,np=api['jax'],api['jp'],api['np']
+            need(jax.__version__=='0.4.35' and jax.default_backend()=='gpu' and not jax.config.x64_enabled,
+                 'WP5 C2 actual GPU identity')
+            binding=old.binding_record(inputs,api)
+            need(b.sha(b.canon(binding))==plan['binding_sha256'],'WP5 C2 actual binding')
+            save('binding.json',binding)
+            with jax.experimental.enable_x64():
+                bound=bind_wp2_model(api,root,inputs,r3,research_cap=12,search_rule=WP5_R5_SEARCH_RULE)
+                ledger=dict(limit=plan['correction_cap'],charged=0,pending=None)
+                def sink(i):
+                    return t.WP5EvidenceCapture(t._exclusive_directory(slot/('shard_%03d'%i)),jax,np,
+                        attempt_bytes=plan['shard_bytes'],reserve_bytes=plan['reserve_bytes'],
+                        packet_cap=plan['packet_cap'],external=True,compact=True,c2_segmented=True,c2_budget=ledger)
+                retained=sink(0)
+                timing={}
+                with wp5_reader_group(live=True,timing=timing):
+                    row=bound['retained_c2_control'](retained,digest,c['limits'])
+                    save('retained.review.json',row)
+                    need(row['accepted_control'] is True and row['all_attempts_replayed'] is True and
+                         row['correction_lane_forwards']>0,'WP5 C2 retained actual full-control STOP')
+                    # New namespace, new LF0 state, new policy. Never pass
+                    # retained Data, target, reset key or trajectory here.
+                    fresh=sink(1)
+                    def held(*args):raise ValueError('WP5 C2 scalar reset prohibited')
+                    env,factory=bound['bind_dynamic_environment'](projected,prepared,c['limits'],canonical_reset=held)
+                    provider=bound['dynamic_provider'](fresh.out,digest,c['limits'],wp5_capture=fresh,c2_held=True)
+                    tick_measure={}
+                    def control(*args,**kwargs):
+                        start=time.monotonic_ns()
+                        result=provider['control'](*args,**kwargs)
+                        jax.block_until_ready(result)
+                        tick_measure['control_ns']=time.monotonic_ns()-start
+                        return result
+                    def accept(capture,tick):
+                        start=time.monotonic_ns();result=provider['physical_accept'](capture,tick)
+                        q=result['physical_review']
+                        tick_measure.update(preaccept_ns=time.monotonic_ns()-start,
+                            accepted_control=q['accepted_control'],all_attempts_replayed=q.get('all_attempts_replayed',False),
+                            correction_lane_forwards=q.get('correction_lane_forwards',0),
+                            streaming=q.get('c2_streaming'),physical_review_sha256=b.sha(b.canon(q)))
+                        # STOP evidence must exist even if collector aborts.
+                        save('fresh_%02d.preaccept.json'%tick,dict(tick_measure))
+                        return result
+                    def finalize(capture,tick):
+                        start=time.monotonic_ns();result=provider['physical_finalize'](capture,tick)
+                        tick_measure.update(finalize_ns=time.monotonic_ns()-start,
+                            full_Data_transport_verified=result['full_Data_transport_verified'],
+                            learning_transport_verified=result['learning_transport_verified'],
+                            reset_lineage=result['reset_lineage'])
+                        return result
+                    init,step=factory(jax,jp,api['types'],env,lanes=plan['shard_lanes'],unroll=32,offset=0,
+                        qualification_only=True,limits=c['limits'],operation=fresh.lifecycle,batch_reset=provider['reset'],
+                        canonical_control=control,physical_accept=accept,physical_finalize=finalize,c2_held=True)
+                    with jax.experimental.disable_x64():
+                        network=bind_candidate_network(jax,jp,make_production_network(jax,jp,api['networks'],api['stats']),
+                                                       wp4_sampling=True)
+                        qual_key=jax.random.fold_in(jax.random.PRNGKey(t.FRESH_TRAIN_ROOT),plan['qualification_seed_domain'])
+                        ak,vk,rk,ck,_=jax.random.split(qual_key,5)
+                        actor=network.policy_network.init(ak);critic=network.value_network.init(vk)
+                        normalizer=api['stats'].init_state({'state':api['specs'].Array((103,),jp.float32),
+                            'privileged_state':api['specs'].Array((216,),jp.float32)})
+                        policy=api['networks'].make_inference_fn(network)((normalizer,actor,critic))
+                        _,key=jax.random.split(ck)
+                    begin=time.monotonic_ns()
+                    carry=init(rk,evidence=fresh)
+                    provider['initial_accept'](plan['shard_lanes'])
+                    save('fresh.initial.json',dict(lanes=plan['shard_lanes'],elapsed_ns=time.monotonic_ns()-begin,
+                        distribution_domain=plan['qualification_seed_domain'],initial_reset_accepted=True))
+                    rows=[]
+                    for tick in range(plan['fresh_batches']):
+                        wp5_c2_physical_live(out=fresh.out,plan_sha256=digest)
+                        tick_measure.clear();begin=time.monotonic_ns()
+                        source=key;key,_=jax.random.split(key)
+                        carry,data,valid=step(carry,policy,source,evidence=fresh,stream_tick=tick)
+                        jax.block_until_ready((carry,data,valid))
+                        need(bool(jp.all(valid)) and not fresh.failed and fresh.pending is None,
+                             'WP5 C2 fresh collector STOP')
+                        ops=read_wp2_operations(fresh.out/('control_%02d.operations'%tick),digest,tick,
+                            full_control=True,wp5_lanes=plan['shard_lanes'],c2_held=True)
+                        result=dict(tick_measure,tick=tick,elapsed_ns=time.monotonic_ns()-begin,
+                            operations=ops,closed_lanes_total=int(jp.sum(carry['episodes'])),
+                            root_receipt=fresh.receipts['physical_packet_%02d.leaf'%tick])
+                        save('fresh_%02d.review.json'%tick,result);rows.append(result)
+                        del data,valid
+                        need(fresh.resource_report()['within_budget'],'WP5 C2 physical shard resource STOP')
+                need(ledger['pending'] is None and ledger['charged']==row['correction_lane_forwards']+
+                     sum(x['correction_lane_forwards'] for x in rows),'WP5 C2 physical quota settlement')
+                ms=jax.devices()[0].memory_stats() or {}
+                report=dict(schema=WP5_C2_PHYSICAL_SCOPE,plan_sha256=digest,retained=row,fresh=rows,
+                    fresh_initial_lanes=plan['shard_lanes'],natural_fresh_reset_lanes=int(jp.sum(carry['episodes'])),
+                    pool_timing=timing,correction_charged=ledger['charged'],
+                    retained_resources=retained.resource_report(),fresh_resources=fresh.resource_report(),
+                    worker_peak_rss_bytes=int(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss)*1024,
+                    allocator_peak_bytes_in_use=int(ms['peak_bytes_in_use']) if 'peak_bytes_in_use' in ms else None,
+                    elapsed_ns=time.monotonic_ns()-started,retained_training_rows=0,
+                    backward_attempts=0,optimizer_updates=0,committed_training_transitions=0,
+                    training_authorized=False,production_authorized=False,retry_allowed=False)
+                save('physical.review.json',report)
+        wp5_c2_physical_live()
+    finally:
+        _WP5_C2_PHYSICAL_WORKER=None
+        save('warnings.json',witness.receipt())
+    need(not any('scatter inputs have incompatible types' in x['message'] for x in witness.receipt()['warnings']),
+         'WP5 C2 native precision warning')
+
+
+def wp5_c2_physical_supervise(cpu_archive,r3_archive,r15_archive,source,approval):
+    """One physical-only dispatch. No seal, optimizer call or training grant."""
+    import json,os,time
+    from pathlib import Path
+    from . import lf1_p1_transaction as t
+    from .lf1_r4_diagnostic_binding import canon,sha
+    from .lf1_p1_chain import write_packet,read_packet
+    from .lf1_r4_solver_exit_witness import read_wp5_stop
+    root=Path.cwd()
+    need(approval==WP5_C2_PHYSICAL_SCOPE,'WP5 C2 explicit physical-only approval')
+    plan,c,_,_=wp5_c2_physical_plan(root,cpu_archive,r3_archive,r15_archive,source)
+    t._gradient_remote_head(source);t.gradient_dependency_inventory(root)
+    t.wp5_evidence_parent(attempt_bytes=plan['attempt_bytes'],reserve_bytes=plan['reserve_bytes'])
+    digest=sha(canon(plan));slot=Path('/data/nguyenbui/iarl')/('lf1_wp5_once_'+digest)
+    deadline=time.monotonic()+plan['deadline_seconds']
+    t._exclusive_directory(slot)
+    claim=dict(plan=plan,parent=os.getpid(),deadline=deadline,approval=approval)
+    write_packet(slot/'claim.json',canon(claim),16777216)
+    print('WP5_C2_PHYSICAL_SLOT='+str(slot),flush=True)
+    def sample():
+        gpu=t.production_gpu_sample(c)
+        mem={x.split(':',1)[0]:int(x.split()[1])*1024 for x in Path('/proc/meminfo').read_text().splitlines()
+             if x.startswith(('MemTotal:','MemAvailable:'))}
+        need(mem['MemAvailable']>=plan['minimum_available_ram_bytes'],'WP5 C2 host memory reserve STOP')
+        _,_,allocated,serialized=t.WP5EvidenceCapture.allocation(slot)
+        v=os.statvfs(slot);free=v.f_bavail*v.f_frsize
+        need(max(allocated,serialized)<plan['attempt_bytes'] and free>=plan['reserve_bytes'],
+             'WP5 C2 physical storage STOP')
+        # Sample only this child's own session. Sum RSS is not unique PSS
+        # (shared pages can be counted repeatedly); record separately.
+        group_rss=None;processes=0
+        once=slot/'worker_once.json'
+        try:leader=int(json.loads(once.read_bytes())['pid'])
+        except (OSError,ValueError,KeyError,TypeError):leader=None
+        if leader is not None:
+            group_rss=0
+            for proc in Path('/proc').iterdir():
+                if not proc.name.isdecimal():continue
+                try:
+                    stat=(proc/'stat').read_text().rsplit(')',1)[1].split()
+                    if int(stat[2])!=leader:continue
+                    status=(proc/'status').read_text().splitlines()
+                    rss=next((int(x.split()[1])*1024 for x in status if x.startswith('VmRSS:')),0)
+                    group_rss+=rss;processes+=1
+                except (OSError,ValueError,IndexError):continue
+        return dict(gpu=gpu,host_memory=mem,allocated_bytes=allocated,serialized_bytes=serialized,free_bytes=free,
+                    sampled_group_rss_sum_bytes=group_rss,sampled_group_processes=processes)
+    child=t._run_monitored_child(t._exclusive_directory(slot/'monitor'),_wp5_c2_physical_argv(slot,digest),
+        cwd=root,environ=dict(os.environ),sample=sample,deadline_seconds=deadline-time.monotonic(),
+        interval_seconds=wp5_contract()['sample_interval_seconds'],log_cap=16777216,deadline_at=deadline,
+        exit_grace_seconds=2.)
+    accounting=None;review=None;resources=None;error=None;passed=False
+    try:
+        need(child['group_quiescent'] is True,'WP5 C2 physical group quiescence')
+        accounting=read_wp5_stop(slot,digest,c2_held=True)
+        artifact=child['artifacts'].get('resource.jsonl')
+        if artifact is not None and artifact['bytes']>0:
+            samples=[json.loads(line) for line in read_packet(slot/'monitor'/'resource.jsonl',artifact,16777216).splitlines()]
+            need(len(samples)==child['samples'] and all(a['elapsed']<=z['elapsed'] for a,z in zip(samples,samples[1:])),
+                 'WP5 C2 sampled resource inventory')
+            values=[x['sample'] for x in samples]
+            need(all(x['gpu']['uuid']==plan['gpu_uuid'] and 0<=x['gpu']['used_mib']<plan['gpu_used_mib_exclusive']
+                 and x['host_memory']['MemAvailable']>=plan['minimum_available_ram_bytes']
+                 and x['free_bytes']>=plan['reserve_bytes'] and
+                 max(x['allocated_bytes'],x['serialized_bytes'])<plan['attempt_bytes'] for x in values),
+                 'WP5 C2 monitored resource identity')
+            resources=dict(samples=len(values),sampled_gpu_peak_mib=max(x['gpu']['used_mib'] for x in values),
+                min_available_ram_bytes=min(x['host_memory']['MemAvailable'] for x in values),
+                sampled_group_rss_sum_peak_bytes=max((x['sampled_group_rss_sum_bytes'] for x in values
+                    if x['sampled_group_rss_sum_bytes'] is not None),default=None),
+                peak_allocated_bytes=max(x['allocated_bytes'] for x in values),
+                peak_serialized_bytes=max(x['serialized_bytes'] for x in values),
+                min_free_storage_bytes=min(x['free_bytes'] for x in values),
+                instantaneous_gpu_peak_verified=False)
+        need(child['status']=='CHILD_EXIT_ZERO' and child['worker_rc']==0 and child['cleanup_error'] is None,
+             'WP5 C2 physical worker STOP')
+        from .native_qualification import exact_json
+        review=exact_json(t._stop_log_bytes(slot/'physical.review.json'))
+        counts=accounting['recorded_complete_counts']
+        control_batches=plan['retained_batches']+plan['fresh_batches']
+        reset_lanes=counts['lane_forwards']-11*control_batches*plan['shard_lanes']-review['correction_charged']
+        reset_batches=accounting['journals']-control_batches
+        need(resources is not None and reset_lanes==plan['shard_lanes']+review['natural_fresh_reset_lanes'] and
+             plan['shard_lanes']<=reset_lanes<=plan['max_reset_lanes'] and 1<=reset_batches<=plan['max_reset_batches'],
+             'WP5 C2 physical fresh reset journal counts')
+        need(review['retained']['accepted_control'] is True and review['retained']['all_attempts_replayed'] is True and
+             all(x['tick']==i and all(x[k] is True for k in ('accepted_control','all_attempts_replayed',
+                  'full_Data_transport_verified','learning_transport_verified')) for i,x in enumerate(review['fresh'])),
+             'WP5 C2 actual accepted control and lifecycle coverage')
+        need(review['plan_sha256']==digest and review['schema']==WP5_C2_PHYSICAL_SCOPE and
+             len(review['fresh'])==plan['fresh_batches'] and
+             accounting['within_limits'] and not accounting['issues'] and not accounting['pending'] and
+             accounting['incomplete_pairs']==0 and accounting['training_prefix'] is None and
+             accounting['missing_shards']==126 and
+             max(accounting['allocated_bytes'],accounting['serialized_bytes'])+16777216<=plan['attempt_bytes'] and
+             counts['lane_integrations']==plan['max_lane_integrations'] and
+             counts['lane_forwards']<=plan['max_lane_forwards'] and
+             counts['solver_attempts']<=plan['max_solver_attempts'] and
+             counts['positive_trials']<=plan['max_positive_trials'] and
+             review['correction_charged']==accounting['c2_completed_correction_lane_forwards']<=plan['correction_cap'] and
+             all(review[k]==0 for k in ('backward_attempts','optimizer_updates','retained_training_rows','committed_training_transitions'))
+             and all(review[k] is False for k in ('training_authorized','production_authorized','retry_allowed')),
+             'WP5 C2 physical cold accounting')
+        v=os.statvfs(slot)
+        need(v.f_bavail*v.f_frsize>=plan['reserve_bytes']+16777216 and time.monotonic()<deadline,
+             'WP5 C2 final physical storage/deadline')
+        passed=True
+    except (OSError,ValueError,KeyError,TypeError,RuntimeError) as exc:
+        error=type(exc).__name__+': '+str(exc)[:1024]
+    final=dict(schema=WP5_C2_PHYSICAL_SCOPE,plan=plan,plan_sha256=digest,child=child,
+        cold_accounting=accounting,review=review,sampled_resources=resources,error=error,full_control_pass=passed,
+        natural_fresh_reset_covered=bool(passed and review['natural_fresh_reset_lanes']>0),
+        sampled_gpu_only=True,full_rollout_measured=False,c2_resource_qualified=False,
+        training_authorized=False,production_authorized=False,retry_allowed=False,
+        elapsed_seconds=plan['deadline_seconds']-(deadline-time.monotonic()))
+    write_packet(slot/'qualification.result.json',canon(final),16777216)
+    print('WP5_C2_PHYSICAL_RESULT '+canon(dict(slot=str(slot),full_control_pass=passed,
+        natural_fresh_reset_covered=final['natural_fresh_reset_covered'],training_authorized=False,error=error)).decode(),flush=True)
+    need(passed,'WP5 C2 bounded physical qualification STOP')
+    return final
 
 
 def wp5_live_worker(*,capture=None,plan_sha256=None,operation=None):

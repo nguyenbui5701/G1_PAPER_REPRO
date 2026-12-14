@@ -46,6 +46,27 @@ class R4CandidateTest(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError,'WP5 actual runtime HELD'):c.wp5_live_worker()
             with self.assertRaisesRegex(RuntimeError,'WP5 actual runtime HELD'):
                 c.wp5_live_worker(operation=object())
+        # The separate physical-only route may not inherit or synthesize
+        # an optimizer worker claim; missing authority stops before I/O.
+        with patch.object(c,'_WP5_C2_PHYSICAL_WORKER',None):
+            with self.assertRaisesRegex(ValueError,'physical-only worker HELD'):
+                c.wp5_c2_physical_live()
+        with patch.object(c,'_WP5_C2_PHYSICAL_WORKER',dict(pid=-1)),patch.object(c,'_WP5_ACTIVE_WORKER',None):
+            with self.assertRaisesRegex(ValueError,'physical-only worker HELD'):
+                c.wp5_c2_physical_live()
+            with self.assertRaisesRegex(RuntimeError,'WP5 actual runtime HELD'):
+                c.wp5_live_worker()
+        with self.assertRaisesRegex(ValueError,'explicit physical-only approval'):
+            c.wp5_c2_physical_supervise(None,None,None,None,'INVALID')
+        self.assertNotEqual(c.WP5_C2_PHYSICAL_SCOPE,c.wp5_contract()['scope'])
+        from tempfile import TemporaryDirectory
+        from pathlib import Path
+        from .lf1_p1_transaction import WP5EvidenceCapture
+        with TemporaryDirectory() as tmp, patch.object(c,'_WP5_C2_PHYSICAL_WORKER',None):
+            with self.assertRaisesRegex(ValueError,'physical-only worker HELD'):
+                WP5EvidenceCapture(Path(tmp),None,None,attempt_bytes=1<<30,reserve_bytes=1,
+                    packet_cap=268435456,external=True,compact=True,c2_segmented=True)
+            self.assertEqual(list(Path(tmp).iterdir()),[])
         with patch.object(c,'wp5_native_context',side_effect=RuntimeError('WP5 HELD')):
             with self.assertRaisesRegex(RuntimeError,'WP5 HELD'):c.wp5_native_supervise()
         # Synthetic coordinator lifecycle: reject the second initial shard
