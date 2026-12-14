@@ -123,6 +123,42 @@ class R4CandidateTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,'spatial source anchor'):
             spatial_force_projection(original.replace('reverse=True','reverse=False'),'crb')
 
+        # Ordered COM and RNE reuse the same tree; test the new dimensions
+        # on branching topology, preserving separate FP32 and FP64 dtypes.
+        with jax.experimental.enable_x64():
+            for components,dtype in ((1,np.float32),(3,np.float32),(6,np.float64)):
+                operand=np.zeros((64,31,components),dtype)
+                operand[:,16,:]=1.
+                operand[:,17,:]=np.finfo(dtype).eps/2
+                operand[:,24,:]=np.finfo(dtype).eps/2
+                reference=operand.copy()
+                for child in range(30,0,-1):
+                    reference[:,parents[child],:]+=reference[:,child,:]
+                reducer=jax.jit(jax.vmap(lambda v:ordered_body_tree(jax,j,v,j.asarray(parents,j.int32),
+                                                                  components=components)))
+                for width in (64,16,8,4,2,1):
+                    part=j.asarray(operand[:width]);executable=reducer.lower(part).compile()
+                    first,second=(np.asarray(executable(part)) for _ in range(2))
+                    self.assertEqual(first.dtype,dtype)
+                    self.assertEqual(first.tobytes(),second.tobytes())
+                    self.assertEqual(first.tobytes(),reference[:width].tobytes())
+        # Verify actual pinned upstream functions, not another cloned provider.
+        # Source lookup only; no environment/model creation in CPU regression.
+        import importlib.util
+        spec=importlib.util.find_spec('mujoco.mjx._src.smooth')
+        self.assertIsNotNone(spec)
+        from pathlib import Path
+        smooth_source=Path(spec.origin).read_text()
+        for name,anchor in (('com_pos','  pos, mass = scan.body_tree('),
+                            ('rne','  cfrc = scan.body_tree(m, cfrc_fn,')):
+            before,after=spatial_force_projection(smooth_source,name)
+            self.assertIn(anchor,before);self.assertNotIn(anchor,after)
+            self.assertIn('_lf0_ordered_body_tree',after)
+            self.assertEqual(before[before.index('  cond ='):] if name=='com_pos' else before[before.index('  qfrc_bias ='):],
+                             after[after.index('  cond ='):] if name=='com_pos' else after[after.index('  qfrc_bias ='):])
+            with self.assertRaisesRegex(ValueError,'spatial source anchor'):
+                spatial_force_projection(smooth_source.replace(anchor,anchor.replace('scan.body_tree','other.body_tree'),1),name)
+
         # Persistent AOT executable: exact repeated input, reuse across
         # calls, no ABI recompile and no padding. Synthetic only.
         from .lf1_r4_solver_exit_witness import wp5_c2_compiled_compare,read_wp5_c2_compiled_repro

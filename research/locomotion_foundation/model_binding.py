@@ -513,8 +513,8 @@ def ordered_body_add(jax,jp,base,indices,contributions):
 
 
 def ordered_body_tree(jax,jp,forces,parents,*,components=6):
-    """Ordered reverse body reduction; 6D force or 10D composite inertia."""
-    if components not in (6,10) or parents.ndim!=1 or forces.ndim!=2 or forces.shape!=(parents.shape[0],components):
+    """Ordered reverse body reduction for mass, moment, force or inertia."""
+    if components not in (1,3,6,10) or parents.ndim!=1 or forces.ndim!=2 or forces.shape!=(parents.shape[0],components):
         raise ValueError('LF0 spatial tree schema')
     def step(i,acc):
         child=forces.shape[0]-i
@@ -539,6 +539,14 @@ def spatial_force_projection(source,name):
         effective=replace_once(original,
             'pyramid[0 : 2 * (condim - 1)].sum()',
             '_lf0_ordered_normal(jax, jp, pyramid, 2 * (condim - 1))')
+    elif name=='com_pos':
+        effective=replace_once(original,
+            "  # calculate center of mass of each subtree\n  def subtree_sum(carry, xipos, body_mass):\n    pos, mass = xipos * body_mass, body_mass\n    if carry is not None:\n      subtree_pos, subtree_mass = carry\n      pos, mass = pos + subtree_pos, mass + subtree_mass\n    return pos, mass\n\n  pos, mass = scan.body_tree(\n      m, subtree_sum, 'bb', 'bb', d.xipos, m.body_mass, reverse=True\n  )",
+            "  # Ordered subtree sums; preserve position and mass dtypes separately.\n  parents = jp.asarray(m.body_parentid)\n  body_mass = jp.asarray(m.body_mass)\n  pos = _lf0_ordered_body_tree(jax, jp, d.xipos * body_mass[:, None], parents, components=3)\n  mass = _lf0_ordered_body_tree(jax, jp, body_mass[:, None], parents, components=1)[:, 0]")
+    elif name=='rne':
+        effective=replace_once(original,
+            "  # backward scan up tree: accumulate body forces\n  def cfrc_fn(cfrc_child, cfrc):\n    if cfrc_child is not None:\n      cfrc += cfrc_child\n    return cfrc\n\n  cfrc = scan.body_tree(m, cfrc_fn, 'b', 'b', loc_cfrc, reverse=True)",
+            "  # Ordered reverse body reduction, retaining original local force arithmetic.\n  cfrc = _lf0_ordered_body_tree(jax, jp, loc_cfrc, jp.asarray(m.body_parentid))")
     elif name=='crb':
         effective=replace_once(original,
             "  def crb_fn(crb_child, crb_body):\n    if crb_child is not None:\n      crb_body += crb_child\n    return crb_body\n\n  crb_body = scan.body_tree(m, crb_fn, 'b', 'b', d.cinert, reverse=True)",
@@ -578,7 +586,13 @@ def spatial_force_source_witness(root,contract,*,deterministic_crb=False):
                  force_time='LF0_ENDPOINT_EFC_PRE_SOLVER_V1')
     if deterministic_crb:
         orig,eff=spatial_force_projection(Path(sources['smooth']['path']).read_text(),'crb')
-        receipt['deterministic_crb']=dict(mode='WP5_ORDERED_CRB_REVERSE_BODY_V1',components=10,
+        related={}
+        for name in ('com_pos','rne'):
+            before,after=spatial_force_projection(Path(sources['smooth']['path']).read_text(),name)
+            related[name]=dict(original_sha256=hashlib.sha256(before.encode()).hexdigest(),
+                               effective_sha256=hashlib.sha256(after.encode()).hexdigest())
+        receipt['deterministic_crb']=dict(mode='WP5_ORDERED_DYNAMICS_REVERSE_BODY_V2',components=10,
+            related_projections=related,
             original_sha256=hashlib.sha256(orig.encode()).hexdigest(),
             effective_sha256=hashlib.sha256(eff.encode()).hexdigest(),
             smooth_sha256=sources['smooth']['sha256'],scan_sha256=sources['scan']['sha256'],
@@ -635,7 +649,7 @@ def install_spatial_force_adapter(root,contract,api,*,deterministic_crb=False):
     if deterministic_crb:
         if support.is_sparse(env.mjx_model) or env.mjx_model.ntendon!=0:
             raise ValueError('WP5 deterministic CRB requires dense tendon-free G1')
-        targets.append((smooth,'crb'))
+        targets.extend((smooth,name) for name in ('com_pos','crb','rne'))
     for module,name in targets:
         old=getattr(module,name)
         path=Path(module.__file__).resolve()
@@ -644,8 +658,11 @@ def install_spatial_force_adapter(root,contract,api,*,deterministic_crb=False):
                 or inspect.getsource(old).rstrip('\n')!=orig):
             raise ValueError('LF0 spatial callable drift '+name)
         ns=dict(module.__dict__,**helpers)
-        if name=='crb' and hashlib.sha256(eff.encode()).hexdigest()!=receipt['deterministic_crb']['effective_sha256']:
-            raise ValueError('WP5 deterministic CRB effective source drift')
+        if name in ('com_pos','crb','rne'):
+            pins=receipt['deterministic_crb'] if name=='crb' else receipt['deterministic_crb']['related_projections'][name]
+            if (hashlib.sha256(orig.encode()).hexdigest()!=pins['original_sha256'] or
+                    hashlib.sha256(eff.encode()).hexdigest()!=pins['effective_sha256']):
+                raise ValueError('WP5 ordered dynamics effective source drift '+name)
         exec(compile(eff,'<lf0-r7-spatial-'+name+'>','exec'),ns)
         changes.append((module,name,old,ns[name]))
     for module,name,old,new in changes:setattr(module,name,new)

@@ -5574,7 +5574,7 @@ def wp5_native_context(*,reserved=False,r5_fresh=False):
 
 # Physical-only C2 admission is deliberately disjoint from WP5 scratch PPO.
 # The Owner executes the exact pinned launcher; no historical grant is used.
-WP5_C2_PHYSICAL_SCOPE='WP5_R6_C2_DETERMINISTIC_CRB_PHYSICAL_ONLY_ONCE_4'
+WP5_C2_PHYSICAL_SCOPE='WP5_R6_C2_ORDERED_DYNAMICS_PHYSICAL_ONLY_ONCE_5'
 
 
 def wp5_c2_physical_plan(root,cpu_archive,r3_archive,r15_archive,source):
@@ -5598,12 +5598,10 @@ def wp5_c2_physical_plan(root,cpu_archive,r3_archive,r15_archive,source):
     prior_compiled='4b870f071bd6bcbbecc94aefaee333c617893fd9'
     prior_crb_source='c322ed814cc5b4bfc39425a34820fb26f12d9ed8'
     prior_pin_repair='66f813d4c846d87061929bd45068492008812420'
-    need(nq.git(root,'rev-parse','HEAD^').decode().strip()==prior_pin_repair and
-         nq.git(root,'rev-parse','HEAD^^').decode().strip()==prior_crb_source and
-         nq.git(root,'rev-parse','HEAD^^^').decode().strip()==prior_compiled and
-         nq.git(root,'rev-parse','HEAD^^^^').decode().strip()==prior_geometry and
-         nq.git(root,'rev-parse','HEAD^^^^^').decode().strip()==prior_native and
-         nq.git(root,'rev-parse','HEAD^^^^^^').decode().strip()==base,
+    prior_dynamics_source='092ba2920d707c07c67954af4a219f969c5f7ad8'
+    ancestors=(prior_dynamics_source,prior_pin_repair,prior_crb_source,prior_compiled,prior_geometry,prior_native,base)
+    need(all(nq.git(root,'rev-parse','HEAD'+'^'*depth).decode().strip()==expected
+             for depth,expected in enumerate(ancestors,1)),
          'WP5 C2 physical requires exact STOP and streaming CPU ancestors')
     prior_slot=Path('/data/nguyenbui/iarl/lf1_wp5_once_23c27839e677fc183a0351687e99fb4b976904d9d144d1bfcfc46beea3c94189')
     prior_stop=dict(bytes=4081,sha256='228fd8c956fb74e711af74d66aa8fcf6d92649a906e7082a747a5dbdbc4b5aa0')
@@ -5646,6 +5644,26 @@ def wp5_c2_physical_plan(root,cpu_archive,r3_archive,r15_archive,source):
     parents=nq.exact_json(raw_binding)['identity']['spatial_force_adapter']['topology']['body_parentid']
     need(parents==[0,0,1,2,3,4,5,6,1,8,9,10,11,12,1,14,15,16,17,18,19,20,21,22,16,24,25,26,27,28,29],
          'WP5 C2 exact CRB body topology')
+    dynamics_slot=Path('/data/nguyenbui/iarl/lf1_wp5_once_dd2acb41c79ef3e5fdc579207210cce057b4de382dc8bbfb17f37c69ac36b96d')
+    dynamics_stop=dict(bytes=12166,sha256='64b938f8a1a6753d19c13fa0b426bc2a379375d0021072e33f49f41ecb93d5d2')
+    old_dynamics=nq.exact_json(read_packet(dynamics_slot/'qualification.result.json',dynamics_stop,16777216))
+    repro=old_dynamics['compiled_repro']
+    need(old_dynamics['plan']['source']==prior_dynamics_source and
+         old_dynamics['plan_sha256']==dynamics_slot.name.removeprefix('lf1_wp5_once_') and
+         not old_dynamics['retry_allowed'] and not old_dynamics['full_control_pass'] and
+         not repro['exact'] and repro['completed_lane_forwards']==128 and
+         repro['solver_attempts']==repro['positive_trials']==748 and repro['diagnostic_integrations']==0 and
+         len(repro['ordered_crb_checks'])==2 and
+         all(x['exact'] and x['body_values']==19840 for x in repro['ordered_crb_checks']) and
+         old_dynamics['cold_accounting']['recorded_complete_counts']==dict(lane_forwards=0,
+             lane_integrations=0,positive_trials=0,solver_attempts=0),'WP5 C2 exact consumed ordered CRB STOP')
+    dynamics_packets={
+        'compiled_repro/input_64.leaf':prior_packets['input_64.leaf'],
+        'compiled_repro/w64_r0.leaf':dict(bytes=9522680,sha256='56fceda137100beb2f1d62da4b35879a3a499c6165f0f81237e02507ad1cb495'),
+        'compiled_repro/w64_r1.leaf':dict(bytes=9522680,sha256='9954158434e92cf8d79da6a6080c9a4d21c5cc52c056f7a5f53e16511ef10fa0'),
+        'crb_binding.json':dict(bytes=694,sha256='a8fd0919816d37ff57df43f24f2a532c88a209f3712df50a89f7f87258f21b8f')}
+    for name,pin in dynamics_packets.items():
+        read_packet(dynamics_slot/name,pin,32<<20,verify_only=True)
     tree=nq.git(root,'rev-parse','HEAD^{tree}').decode().strip()
     for x in (cpu_archive,r3_archive,r15_archive):
         p=Path(x);need(p.is_absolute() and p==p.resolve() and p.is_file(),'WP5 C2 physical archive path')
@@ -5700,9 +5718,10 @@ def wp5_c2_physical_plan(root,cpu_archive,r3_archive,r15_archive,source):
         prior_integrated_sha256=sha(iraw),prior_cpu_source=base,prior_native_stop=prior_stop,
         prior_stop_slot=str(prior_slot),prior_geometry_stop=geometry_stop,prior_geometry_slot=str(geometry_slot),
         prior_compiled_stop=compiled_stop,prior_compiled_slot=str(compiled_slot),prior_compiled_packets=prior_packets,
+        prior_dynamics_stop=dynamics_stop,prior_dynamics_slot=str(dynamics_slot),prior_dynamics_packets=dynamics_packets,
         crb_adapter=crb,crb_parents=parents,
         compiled_repro_widths=[64,16,8,4,2,1],
-        compiled_repro_lane_order=[16,17,18,19,20,21,22,59,23,2,28,33,43,0,1,3],
+        compiled_repro_lane_order=[59,56,57,58,2,3,6,7,8,9,10,53,55,62,63,28],
         compiled_repro_packet_cap=32<<20,max_repro_lane_forwards=190,
         max_repro_solver_attempts=2280,max_repro_positive_trials=13680,
         max_total_lane_forwards=forwards+190,max_total_solver_attempts=12*(forwards+190),
