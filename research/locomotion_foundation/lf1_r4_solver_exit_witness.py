@@ -6748,7 +6748,11 @@ def read_wp5_scan_retained(root,slot,plan,plan_sha256,limits,metadata):
     dynamic=dict(start=start,action=leaves["['action']"],requested=leaves["['requested']"],
                  proposal=dict(proposal,schema=SCHEMA,reachability_certified=False,runtime_authorized=False))
     inputs=_historical_inputs(Path(root),plan['r15_archive'],crb_binding=True)
-    geometry=wp5_cpu_geometry(mujoco,np,compile_flat_model(mujoco,root),inputs['model']['reset_geometry']['collision_pose'])
+    # Historical evidence is repository-relative; XML/mesh assets are not.
+    from .source_projection import prepare_native_source
+    prepared=prepare_native_source()
+    geometry=wp5_cpu_geometry(mujoco,np,compile_flat_model(mujoco,prepared['asset_root']),
+                              inputs['model']['reset_geometry']['collision_pose'])
     review=reconcile_wp2_packet(packet('physical_packet_00.leaf'),ops,inputs,limits,metadata,0,
         full_control=True,wp4_dynamic=dynamic,wp5_batch=True,search_rule=plan['search_rule'],
         c2_held=True,segment_context=(shard,0,receipts),geometry_reference=geometry,coupled_projection=True)

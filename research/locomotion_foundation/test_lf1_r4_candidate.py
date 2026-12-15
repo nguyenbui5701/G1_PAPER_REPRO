@@ -755,7 +755,49 @@ class R4CandidateTest(unittest.TestCase):
         from tempfile import TemporaryDirectory
         from pathlib import Path
         from .lf1_p1_transaction import WP5EvidenceCapture
-        from .lf1_r4_solver_exit_witness import read_wp5_stop
+        from .lf1_r4_solver_exit_witness import read_wp5_stop,read_wp5_scan_retained
+        # Regression for R4 cold-reader asset binding; no native dispatch.
+        import sys,types
+        from contextlib import ExitStack
+        from . import lf1_r4_solver_exit_witness as cold_reader
+        from . import lf1_r4_diagnostic_binding as binding
+        from . import lf1_p1_chain as chain,fullstate,model_binding,source_projection
+        with TemporaryDirectory() as tmp:
+            root=Path(tmp)/'repo'
+            root.mkdir()
+            assets=str(Path(tmp)/'installed_playground')
+            raw=b'retained pre'
+            p=dict(schema=c.WP5_C2_SCAN_PHYSICAL_SCOPE,fresh_batches=0,
+                   packet_cap=268435456,retained_logical_sha256=sha(raw),r15_archive='historical.zip')
+            d=sha(canon(p))
+            slot=Path(tmp)/('lf1_wp5_once_'+d)
+            shard=slot/'shard_000'
+            shard.mkdir(parents=True)
+            for name in ('physical_pre_00.leaf','physical_packet_00.leaf'):
+                (shard/(name+'.receipt')).write_bytes(canon(dict(bytes=len(raw),sha256=sha(raw))))
+            leaves={"['state']."+k:None for k in ('qpos','qvel','qacc_warmstart')}
+            leaves.update({"['action']":None,"['requested']":None})
+            fake_mj=types.ModuleType('mujoco')
+            historical=dict(model=dict(reset_geometry=dict(collision_pose={})))
+            with ExitStack() as mocks:
+                mocks.enter_context(patch.dict(sys.modules,{'mujoco':fake_mj}))
+                mocks.enter_context(patch.object(cold_reader,'read_wp2_operations',return_value=dict(scan_segments=[])))
+                mocks.enter_context(patch.object(chain,'read_wp5_packet',return_value=raw))
+                mocks.enter_context(patch.object(fullstate,'decode_leaf_packet',return_value=(None,leaves)))
+                history=mocks.enter_context(patch.object(binding,'_historical_inputs',return_value=historical))
+                prepare=mocks.enter_context(patch.object(source_projection,'prepare_native_source',return_value=dict(asset_root=assets)))
+                compiler=mocks.enter_context(patch.object(model_binding,'compile_flat_model',return_value=object()))
+                mocks.enter_context(patch.object(c,'wp5_cpu_geometry',return_value=object()))
+                replay=mocks.enter_context(patch.object(cold_reader,'reconcile_wp2_packet',return_value=dict(accepted_control=True)))
+                result=read_wp5_scan_retained(root,slot,p,d,{}, {})
+                self.assertTrue(result['physical_review']['accepted_control'])
+                history.assert_called_once_with(root,'historical.zip',crb_binding=True)
+                compiler.assert_called_once_with(fake_mj,assets)
+                prepare.side_effect=ValueError('pinned asset inventory')
+                compiler.reset_mock();replay.reset_mock()
+                with self.assertRaisesRegex(ValueError,'pinned asset inventory'):
+                    read_wp5_scan_retained(root,slot,p,d,{}, {})
+                compiler.assert_not_called();replay.assert_not_called()
         with TemporaryDirectory() as tmp:
             physical=dict(schema=c.WP5_C2_SCAN_PHYSICAL_SCOPE,retained_batches=1,fresh_batches=0,
                 shard_lanes=64,max_lane_integrations=640,max_lane_forwards=3264,max_solver_attempts=39168,
