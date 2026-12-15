@@ -1450,7 +1450,7 @@ def wp5_correction_lanes(jax,jp,tree,indices,*,width,replacement=None):
     return jax.tree_util.tree_unflatten(structure,out)
 
 
-def wp2_control_capture(jax,jp,forward,euler,full_m,sample,contact_sample,model,initial,target,*,research_carry,research_batch=False,interface_only=False,strict_physical=False,operation=None,horizon=10,viability_model=None,requested_target=None,full_control=False,terminal_views=False,reset_only=False,c2_held=False,c2_compact_capture=False,c2_geometry=None,c2_profile=None,compiled_forward=None,c2_coupled=False,force_only_first=False,recover_closing_gap=False,held_scan=None):
+def wp2_control_capture(jax,jp,forward,euler,full_m,sample,contact_sample,model,initial,target,*,research_carry,research_batch=False,interface_only=False,strict_physical=False,operation=None,horizon=10,viability_model=None,requested_target=None,full_control=False,terminal_views=False,reset_only=False,c2_held=False,c2_compact_capture=False,c2_geometry=None,c2_profile=None,compiled_forward=None,c2_coupled=False,force_only_first=False,recover_closing_gap=False,held_scan=None,scan_point_recheck=False):
     """Held host qualification; optional whole-batch gate, no worker or admission.
 
     R3 capture is immutable. Reuse its receipt and physical capture primitives,
@@ -1469,6 +1469,8 @@ def wp2_control_capture(jax,jp,forward,euler,full_m,sample,contact_sample,model,
          isinstance(operation,WP2OperationJournal) and operation.scan_held and
          ((actual_scan and _WP5_C2_PHYSICAL_WORKER is not None and jax.default_backend()=='gpu') or
           (not actual_scan and jax.default_backend()=='cpu'))),'WP5 scan/C2 fixture dispatch scope')
+    need(type(scan_point_recheck) is bool and (not scan_point_recheck or held_scan is not None),
+         'WP5 scan point recheck scope')
     need(type(c2_compact_capture) is bool and (not c2_compact_capture or (c2_held and research_batch)),
          'WP5 C2 compact capture scope')
     if c2_held:
@@ -1519,6 +1521,8 @@ def wp2_control_capture(jax,jp,forward,euler,full_m,sample,contact_sample,model,
             context=wp5_c2_physical_live(operation=operation)
             need(actual_scan==(context['claim']['plan']['schema']==WP5_C2_SCAN_PHYSICAL_SCOPE and not reset_only),
                  'WP5 C2 native scan plan scope')
+            need(scan_point_recheck==(actual_scan and context['claim']['plan'].get(
+                'scan_point_rule')=='HOST_POINT_RECHECK_V1'),'WP5 scan point recheck plan scope')
             if c2_held:
                 rule=context['claim']['plan']['interior_projection']
                 need(rule in ('FP32_INWARD_EXCESS_V1','C2_COUPLED_CONTACT_TANGENT') and
@@ -2011,11 +2015,12 @@ def wp2_control_capture(jax,jp,forward,euler,full_m,sample,contact_sample,model,
     pre=initial;segment=None
     for step in range(horizon):
         if held_scan is not None and segment is None:segment=dispatch_suffix(pre,step)
-        if segment is not None and segment[1][step][0]==0:
+        point_recheck=segment is not None and segment[1][step][0]==0
+        if point_recheck:
             need(segment[1][step]==[0,0,0,0,7],'WP5 scan missing forward outside point STOP')
-            # The durable scan END identifies the exact failed lanes and
-            # proves that no solve or Euler was issued at this point.
-            raise ValueError('WP5 scan point interval STOP before forward at substep '+str(step))
+            # No forward or Euler at the blocked step. Only the separately
+            # approved canonical host projection may release this boundary.
+            need(scan_point_recheck,'WP5 scan point interval STOP before forward at substep '+str(step))
         if c2_held:
             if profile:phase_ns=time.monotonic_ns()
             # One raw policy request per control. Recompute a point proposal
@@ -2023,7 +2028,18 @@ def wp2_control_capture(jax,jp,forward,euler,full_m,sample,contact_sample,model,
             # to correct an inadmissible target. Never integrate a rejected
             # solve, never reuse its warmstart, never draw a new action.
             cq,cv=map(np.asarray,jax.device_get((pre.qpos[...,7:],pre.qvel[...,6:])))
-            point=project_c1(np,viability_model,requested_target,cq,cv,cq,cq,archived_target=True)
+            try:
+                point=project_c1(np,viability_model,requested_target,cq,cv,cq,cq,archived_target=True)
+            except ValueError as exc:
+                if point_recheck:
+                    raise ValueError('WP5 scan point interval STOP before forward at substep '+str(step)) from exc
+                raise
+            if point_recheck:
+                # Host exact projection is valid. No replay of the accepted
+                # prefix; this step is solved once via the canonical C2 path,
+                # with the same strict gates and the same operation budget.
+                print('WP5_SCAN_POINT_HOST_RECHECK_PASS step='+str(step),flush=True)
+                segment=None
             if not c2_attempts:
                 need(np.asarray(target).tobytes()==point['applied'].tobytes(),
                      'WP5 C2 held initial proposal identity')
@@ -4445,7 +4461,8 @@ def bind_wp2_model(api, root, inputs, r3_raw, *, research_cap=3,adaptive=False,s
             horizon=10,viability_model=inputs['model'],requested_target=req,full_control=True,
             terminal_views=True,c2_held=True,c2_compact_capture=True,
             c2_geometry=geometry_producer,c2_profile=geometry_profile,compiled_forward=compiled_forward,
-            c2_coupled=c2_coupled,held_scan=execute_scan)
+            c2_coupled=c2_coupled,held_scan=execute_scan,
+            scan_point_recheck=scan and plan.get('scan_point_rule')=='HOST_POINT_RECHECK_V1')
         jax.block_until_ready((views,packet))
         captured=time.monotonic_ns()
         capture('physical_packet',0,packet)
@@ -6498,7 +6515,7 @@ def wp5_scan_physical_plan(root,cpu_directory,r3_archive,r15_archive,source):
         projection=host['wp5_projection_sha256'],search_rule=WP5_R5_SEARCH_RULE,
         interior_projection='C2_COUPLED_CONTACT_TANGENT',crb_adapter=crb,crb_parents=parents,
         dense_factor_reference='FP64_DENSE_BACKWARD_ERROR_V1',newton_direction_reference='FP64_NEWTON_DIRECTION_BACKWARD_ERROR_V1',
-        cross_width_rule='LF1_CROSS_WIDTH_EQUIVALENCE_V1',
+        cross_width_rule='LF1_CROSS_WIDTH_EQUIVALENCE_V1',scan_point_rule='HOST_POINT_RECHECK_V1',
         compiled_repro_widths=[64,16,8,4,2,1],compiled_repro_lane_order=[59,56,57,58,2,3,6,7,8,9,10,53,55,62,63,28],
         compiled_repro_packet_cap=32<<20,max_repro_lane_forwards=repro,max_repro_solver_attempts=12*repro,
         max_repro_positive_trials=72*repro,max_total_lane_forwards=forwards+repro,

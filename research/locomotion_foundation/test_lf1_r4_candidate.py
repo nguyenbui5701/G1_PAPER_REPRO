@@ -2858,6 +2858,30 @@ with ExitStack() as stack:
                 self.assertEqual({k:v for k,v in hybrid_ops.items() if k!='scan_segments'},coupled_ops)
                 self.assertGreater(len(hybrid_ops['scan_segments']),1)
                 self.assertGreater(hybrid_ops['scan_segments'][-1]['start'],0)
+                # A scan may conservatively reject a point interval without
+                # dispatch. A valid host recheck must preserve the sequential
+                # packet and operation counts, then resume at the next step.
+                point_dir=Path(compact_tmp)/'scan_point_recheck';point_dir.mkdir()
+                point_journal=WP2OperationJournal(point_dir,plan,0,full_control=True,
+                    wp5_lanes=2,compact=True,c2_held=True,scan_held=True)
+                invalid_point=coupled_start.replace(qpos=coupled_start.qpos.at[1,7].set(j.float32(100)))
+                def conservative_scan(pre,req,start):
+                    if int(start)==0:return executor(invalid_point,req,start)
+                    return executor(pre,req,start)
+                _,point_packet=wp2_control_capture(jax,j,tangent_forward,ce,lambda m,d:d.qM,sample,lambda d:{},
+                    scan_model,coupled_start,j.asarray(firsts),research_carry='M1',research_batch=True,strict_physical=True,
+                    viability_model=geometry_model,requested_target=requests,full_control=True,terminal_views=True,
+                    c2_held=True,c2_geometry=safe_gap,c2_profile=set(),c2_coupled=True,operation=point_journal,
+                    force_only_first=True,recover_closing_gap=True,held_scan=conservative_scan,scan_point_recheck=True)
+                point_ops=read_wp2_operations(point_dir,plan,0,full_control=True,wp5_lanes=2,c2_held=True,scan_held=True)
+                self.assertEqual(point_ops['scan_segments'][0]['rows'][0],[0,0,0,0,7])
+                self.assertEqual(point_ops['scan_segments'][1]['start'],1)
+                self.assertEqual({k:v for k,v in point_ops.items() if k!='scan_segments'},coupled_ops)
+                point_wire=decode_wp2_packet(leaf_packet(jax,np,point_packet,268435456),batch=True,wp5_batch=True,c2_held=True)
+                self.assertEqual(leaf_packet(jax,np,point_wire,268435456),leaf_packet(jax,np,coupled_wire,268435456))
+                self.assertTrue(read_c2_held_capture(geometry_model,requests,coupled_start,point_wire,
+                    operations=point_ops,geometry_reference=safe_gap,coupled_projection=True,
+                    force_only_first=True,recover_closing_gap=True)['geometry_replayed'])
                 hybrid_store('physical_packet',0,hybrid)
                 hybrid_raw=read_wp5_packet(hybrid_dir/name,hybrid_store.receipts[name],268435456)
                 hybrid_wire=decode_wp2_packet(hybrid_raw,batch=True,wp5_batch=True,c2_held=True)
@@ -2896,6 +2920,18 @@ with ExitStack() as stack:
                 self.assertFalse(cold['operation_sequence_complete'])
                 self.assertEqual((cold['lane_forwards'],cold['lane_integrations']),(0,0))
                 self.assertEqual(cold['scan_segments'][0]['lane_codes'][0],[0,7])
+                invalid_dir=Path(compact_tmp)/'scan_invalid_recheck';invalid_dir.mkdir()
+                invalid_journal=WP2OperationJournal(invalid_dir,plan,0,full_control=True,
+                    wp5_lanes=2,compact=True,c2_held=True,scan_held=True)
+                with self.assertRaisesRegex(ValueError,'scan point interval STOP before forward'):
+                    wp2_control_capture(jax,j,tangent_forward,ce,lambda m,d:d.qM,sample,lambda d:{},
+                        scan_model,invalid,j.asarray(firsts),research_carry='M1',research_batch=True,
+                        strict_physical=True,viability_model=geometry_model,requested_target=requests,
+                        full_control=True,terminal_views=True,c2_held=True,c2_geometry=safe_gap,
+                        c2_profile=set(),c2_coupled=True,operation=invalid_journal,held_scan=executor,scan_point_recheck=True)
+                invalid_ops=read_wp2_operations(invalid_dir,plan,0,full_control=True,wp5_lanes=2,
+                    c2_held=True,scan_held=True)
+                self.assertEqual((invalid_ops['lane_forwards'],invalid_ops['lane_integrations']),(0,0))
                 with self.assertRaisesRegex(ValueError,'held reader proposal mode'):
                     read_c2_held_capture(geometry_model,requests,coupled_start,coupled_wire,
                         operations=coupled_ops,geometry_reference=safe_gap,coupled_projection=True,

@@ -725,9 +725,15 @@ def read_c2_held_capture(model,requested,initial,record,*,operations=None,physic
         read_projection(np,model,req,q,v,q,q,p,archived_target=True)
         expected=p['applied'];attempts=group['attempts']
         need(1<=len(attempts)<=5,'WP5 C2 held proposal cap')
-        blocking=[s for s in segments.values() if s['blocking']==(j,7)]
+        blocked=[s for s in segments.values() if s['blocking']==(j,7)]
+        # A zero-forward scan point rejection is not a rejected solve.
+        # The canonical point proposal above was independently verified;
+        # any subsequent host re-solve has its own operation witness.
+        point_block=[s for s in blocked if s['rows'][j]==[0,0,0,0,7]]
+        blocking=[s for s in blocked if s['rows'][j][0]>0]
         if segments:
-            need(len(blocking)==int(len(attempts)>1),'WP5 scan correction witness chronology')
+            need(len(blocked)<=1 and (bool(point_block) or
+                 len(blocking)==int(len(attempts)>1)),'WP5 scan correction witness chronology')
         step_forwards.append(len(attempts))
         ids=all_ids;previous=None
         for i,attempt in enumerate(attempts):
@@ -6726,6 +6732,10 @@ def read_wp5_scan_retained(root,slot,plan,plan_sha256,limits,metadata):
          'WP5 scan independent plan identity')
     ops=read_wp2_operations(shard/'control_00.operations',plan_sha256,0,
          full_control=True,wp5_lanes=WP5_SHARD,c2_held=True,scan_held=True)
+    point_blocks=[s for s in ops['scan_segments'] if s['blocking'] is not None and
+        s['rows'][s['blocking'][0]]==[0,0,0,0,7]]
+    need(not point_blocks or plan.get('scan_point_rule')=='HOST_POINT_RECHECK_V1',
+         'WP5 scan cold point fallback authority')
     receipts={p.name.removesuffix('.receipt'):exact_json(_stop_log_bytes(p))
               for p in shard.iterdir() if p.name.endswith('.leaf.receipt')}
     def packet(name):return read_wp5_packet(shard/name,receipts[name],cap)
