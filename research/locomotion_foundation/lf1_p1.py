@@ -865,10 +865,10 @@ def read_pre_sgd(np,path,manifest_receipt,model,limits,*,lanes=LANES,unroll=UNRO
             result.update(pre_sgd_measurements_pass=passed and (not c2_held or pilot_native or consumed_pilot is not None),same_solve_viability_verified=True,
                           projection_start_provenance_verified=True,physical_plan_sha256=wp5.plan,
                           reset_distribution_verified=False)
-    if live is not None:
+    if live is not None and result['pre_sgd_measurements_pass'] is True:
         # Populate only after complete successful first independent acceptance.
         # Store a private copy: callers may annotate their returned report.
-        need(result['pre_sgd_measurements_pass'] is True,'WP5 live pre-SGD numeric reuse gate')
+        # A failed report is returned normally for the existing STOP evidence.
         if cached is None:
             live['pre_sgd_numeric']=dict(owner=wp5,key=numeric_key,reads=1,
                 reports=deepcopy((behavior_report,logit_report,gae_report)))
