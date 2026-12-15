@@ -3528,6 +3528,44 @@ with ExitStack() as stack:
                     physical_reader.return_value=[]
                     with self.assertRaisesRegex(ValueError,'rejected physical lane coverage'):
                         read_c2_held_capture(m,requests,batch,decoded,operations=ops,physical_context=ctx)
+                # Prefix-only reader unit test: the outer C2 reader owns
+                # rejected-solve evidence. Exercise zero and one real fixture
+                # integration; mock the independent solve/contact reports
+                # only because this synthetic dynamics fixture has no G1 model.
+                from .lf1_r4_solver_exit_witness import _wp5_shared_select
+                prefix_limits=dict(reset_quat_error=1e-5,euler_abs=1e-5,
+                                   range_abs=1e-5,force_abs=1e-5)
+                solver_report=dict(measurement_valid=True,decision_agreement=True,
+                    frozen_gradient_comparison=True,frozen_returned_balance_comparison=True,
+                    boundary_residual_max={'returned_balance':0.})
+                physical_report=dict(contact_measurement_valid=True,range_error_max=0.,
+                    force_error_max=0.,strict_contact_screen=True,range_excess_max={'joint_excess':0.})
+                start_lane=dict(qpos=np.asarray(batch.qpos[0]),qvel=np.asarray(batch.qvel[0]))
+                for n in (0,1):
+                    prefix_record=dict(mode=np.asarray(1,np.int32),stage=np.asarray(7,np.int32),
+                        forwards=np.asarray(n+1,np.int32),integrations=np.asarray(n,np.int32),
+                        prefix=_wp5_shared_select(decoded['prefix'][:n],0,None),
+                        failed={'outer_reader_owned':np.asarray(1,np.int32)},endpoint={})
+                    target_rows=br['applied_targets'][:n,0]
+                    def prefix_read(record):
+                        return read_wp2_control(record,None,0,0,start_lane,m,prefix_limits,dict(layout={}),
+                            research_carry='M1',research_cap=12,candidate_target=target_rows,
+                            full_control=True,dynamic_requested=requests[0],wp5_batch_lane=True,
+                            search_rule=WP5_R5_SEARCH_RULE,c2_held=True,partial_prefix=True)
+                    with patch(mod+'read_wp2_solve',return_value=solver_report) as sr, \
+                         patch(mod+'read_wp2_physical',return_value=physical_report) as pr:
+                        report=prefix_read(prefix_record)
+                        self.assertTrue(report['prefix_independent_full_replay_verified'])
+                        self.assertFalse(report['transition_committable'])
+                        self.assertEqual(sr.call_count,n)
+                        self.assertEqual(pr.call_count,n)
+                        with self.assertRaisesRegex(ValueError,'partial lane chronology'):
+                            prefix_read(dict(prefix_record,integrations=np.asarray(n+1,np.int32)))
+                        if n:
+                            wrong=copy.deepcopy(prefix_record)
+                            wrong['prefix'][0]['physics']['input_qpos'][7]+=.01
+                            with self.assertRaisesRegex(ValueError,'carry lineage'):
+                                prefix_read(wrong)
                 np.testing.assert_array_equal(br['applied_targets'],
                     read_c2_held_capture(m,requests,batch,bpacket,operations=ops)['applied_targets'])
                 with self.assertRaisesRegex(ValueError,'C2 packet scope'):
