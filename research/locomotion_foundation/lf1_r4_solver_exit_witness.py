@@ -2768,7 +2768,7 @@ def wp5_reader_group(*,live=False,timing=None):
     if timing is not None:timing['shutdown_ns']=time.monotonic_ns()-closing
 
 
-def reconcile_wp2_packet(raw,operations,inputs,limits,metadata,control_index,*,horizon=10,candidate_target=None,full_control=False,wp4_dynamic=None,adaptive=False,wp5_batch=False,decoded_out=None,search_rule=None,c2_held=False,segment_context=None,geometry_reference=None,interior_projection=False,coupled_projection=False,timing=None,closing_gap_steps=None,point_joint_braking=False,joint_reserve=0.,first_braking_target=None,multi_joint_braking=False):
+def reconcile_wp2_packet(raw,operations,inputs,limits,metadata,control_index,*,horizon=10,candidate_target=None,full_control=False,wp4_dynamic=None,adaptive=False,wp5_batch=False,decoded_out=None,search_rule=None,c2_held=False,segment_context=None,geometry_reference=None,interior_projection=False,coupled_projection=False,timing=None,closing_gap_steps=None,point_joint_braking=False,joint_reserve=0.,first_braking_target=None,multi_joint_braking=False,classify_partial_stop=False):
     """Independent packet/journal replay on archived or explicit dynamic starts.
     Dynamic per-packet acceptance is conditional on supplied inputs; the
     ordered prefix reader binds qpos/qvel continuity, not fullstate or learning.
@@ -2817,6 +2817,9 @@ def reconcile_wp2_packet(raw,operations,inputs,limits,metadata,control_index,*,h
     one=horizon==1
     need(type(control_index) is int and 0<=control_index<(32 if wp5_batch else 2 if dynamic else 1 if full_control else 2 if one else 8),'WP2 control index')
     if timing is not None:decoding=monotonic_ns()
+    need(type(classify_partial_stop) is bool and (not classify_partial_stop or
+         (wp5_batch and c2_held and full_control and coupled_projection and geometry_reference is not None)),
+         'WP5 partial STOP classification scope')
     record=decode_wp2_packet(raw,batch=wp5_batch or (not one and control_index%4==3),wp5_batch=wp5_batch,
         **(dict(c2_held=True,segment_context=segment_context,stream_c2=True) if c2_held else {}))
     if timing is not None:timing.update(target_setup_ns=decoding-began,packet_decode_ns=monotonic_ns()-decoding)
@@ -2866,6 +2869,7 @@ def reconcile_wp2_packet(raw,operations,inputs,limits,metadata,control_index,*,h
             # A failed final solve can lack a finite observation; its history
             # is available in the original unsigned failure payload.
             observed=[];ids_by_forward=[];step_forwards=[];geometry_checks=0;last_geometry_risk=[]
+            partial_disposition=None
             from .lf1_r4_candidate import wp5_c2_geometry_viability
             for j in range(len(groups)):
                 g=groups[j];step_forwards.append(len(g['attempts']))
@@ -2900,6 +2904,49 @@ def reconcile_wp2_packet(raw,operations,inputs,limits,metadata,control_index,*,h
                              got[k].dtype==want[k].dtype and got[k].tobytes()==want[k].tobytes() for k in got),
                              'WP5 C2 STOP independent geometry proposal identity')
                         geometry_checks+=1;last_geometry_risk=np.flatnonzero(~got['lane_feasible']).tolist()
+                        if classify_partial_stop and stage==7 and j==n and i==len(g['attempts'])-1:
+                            # Stage 7 is before Euler. Distinguish a rejected
+                            # successor proposal from numerical/physical
+                            # inconsistency using the actual final merged solve.
+                            # This is a STOP report, not a learning transition.
+                            q,v=ob['qpos'][...,7:],ob['qvel'][...,6:]
+                            acc,u=ob['trace']['qacc'][...,6:],ob['trace']['ctrl']
+                            step_review=read_one_step_viability(inputs['model'],wp4_dynamic['requested'],u,
+                                q,v,acc,a['gate'],research_carry='M1',research_batch=True)
+                            joint_force_ok=np.array([x['applied_in_conditional_interval']
+                                for x in step_review['rows']],np.bool_)
+                            geometry_ok=got['lane_feasible']
+                            failed=~(joint_force_ok&geometry_ok)
+                            need(failed.shape==(len(lanes),) and failed.any(),
+                                 'WP5 stage 7 independently rejected lane')
+                            # Numerical integrity remains a prerequisite. A
+                            # failed solve or provenance mismatch is never
+                            # converted into a policy terminal.
+                            ids=list(lanes)
+                            solves=wp5_c2_rejected_solvers(ob,ids,search_rule)
+                            physics=read_wp2_physical(ob['physical'],ob['contact'],ob['qpos'],ob['qvel'],
+                                ob['trace'],inputs['model'],limits,metadata['layout'])
+                            need(len(solves)==len(physics)==len(lanes),'WP5 STOP classification coverage')
+                            healthy=all(x['measurement_valid'] and x['decision_agreement'] and
+                                x['frozen_gradient_comparison'] and x['frozen_returned_balance_comparison'] and
+                                all(y<=limits['force_abs'] for y in x['boundary_residual_max'].values())
+                                for x in solves)
+                            healthy=healthy and all(x['contact_measurement_valid'] is True and
+                                x['range_error_max']<=limits['range_abs'] and
+                                x['force_error_max']<=limits['force_abs'] and
+                                x['strict_contact_screen'] is True and
+                                all(y==0 for y in x['range_excess_max'].values()) for x in physics)
+                            partial_disposition=dict(
+                                accepted_prefix_steps=n,elapsed_seconds=n*float(np.float32(.002)),
+                                joint_force_rejected_lanes=np.flatnonzero(~joint_force_ok).tolist(),
+                                geometry_rejected_lanes=np.flatnonzero(~geometry_ok).tolist(),
+                                candidate_policy_failure_lanes=np.flatnonzero(failed).tolist() if healthy else [],
+                                other_lanes=np.flatnonzero(~failed).tolist(),
+                                final_solve_and_instantaneous_physics_verified=bool(healthy),
+                                prefix_independent_full_replay_verified=False,
+                                rejected_euler_integrated=False,learning_rows_admitted=0,
+                                lane_local_runtime_authorized=False)
+                            del solves,physics,step_review
                         del ob,got,want
                     ids=a['lane_ids'].tolist()
                     need(ids==sorted(set(ids)) and all(0<=k<len(lanes) for k in ids),'WP5 C2 STOP lane IDs')
@@ -2924,6 +2971,7 @@ def reconcile_wp2_packet(raw,operations,inputs,limits,metadata,control_index,*,h
             return dict(mode=mode,lanes=list(lanes),stage=stage,accepted_control=False,
                 operation_complete=False,whole_batch_stop_retained=True,independent_stop_cause_verified=False,
                 stop_operation_counts_verified=True,reports=[],scientific_acceptance=False,
+                **({'partial_stop_disposition':partial_disposition} if partial_disposition is not None else {}),
                 correction_lane_forwards=operations['lane_forwards']-len(lanes)*(len(step_forwards)+int(endpoint_stop)),
                 **({'geometry_attempts_verified':geometry_checks,'last_geometry_risk_lanes':last_geometry_risk}
                    if geometry_reference is not None else {}),
@@ -4095,6 +4143,7 @@ def read_wp5_physical_edge(jax,out,tick,receipts,operations,inputs,limits,metada
                     point_joint_braking=point_joint_braking,multi_joint_braking=multi_joint_braking,
                     joint_reserve=joint_reserve,
                     first_braking_target=first_braking_target,
+                    classify_partial_stop=terminal_rule=='ACCEPTED_BOUNDARY_JOINT_GEOMETRY_20MS_V3',
                     **({'geometry_reference':geometry_reference} if geometry_reference is not None else {}))
             finally:
                 if writing is not None:
