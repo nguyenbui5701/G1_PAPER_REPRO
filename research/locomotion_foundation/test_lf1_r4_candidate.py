@@ -670,6 +670,12 @@ class R4CandidateTest(unittest.TestCase):
         self.assertEqual(len(provider.cache),1)
         with self.assertRaisesRegex(ValueError,'forward width'):
             provider(jax.tree_util.tree_map(lambda x:x[:3],state))
+        compact=jax.tree_util.tree_map(lambda x:x[:3],state)
+        idx=j.asarray([1],j.int32)
+        picked=provider.gather(compact,idx)
+        np.testing.assert_array_equal(picked.qpos,np.asarray(compact.qpos)[[1]])
+        merged=provider.merge(compact,idx,picked._replace(qpos=picked.qpos+1))
+        np.testing.assert_array_equal(merged.qpos,np.asarray(compact.qpos)+np.asarray([[0],[1],[0]]))
         correction=jax.tree_util.tree_map(lambda x:x[:16],state)
         with self.assertRaisesRegex(ValueError,'unqualified compiled executable'):
             provider(correction,require_cached=True)
@@ -1233,6 +1239,39 @@ class R4CandidateTest(unittest.TestCase):
         np.testing.assert_array_equal(valid,[True,True,False])
         _,valid=deliver(s,a,a,v,dict(sub,count=sub['count'].at[0].set(9)))
         np.testing.assert_array_equal(valid,[False,True,True])
+        # Reuse existing delivery and reward boundaries for an explicit
+        # elapsed-aware fixture; not a projected G1 environment.
+        from .lf1_r4_candidate import wp4_learner_boundary
+        from .qualification_reader import replay_reward_terms
+        P=namedtuple('PartialState','data reward done')
+        class PartialEnv:
+            lf1_elapsed_terminal_rule='ACCEPTED_PREFIX_EVENT_V1'
+            def step(self,s,a,*,control):
+                views,b=control(s.data,a)
+                done=(b['terminal_at']>=0).astype(jp.float32)
+                raw=dict(track=jp.float32(1),termination=done)
+                scaled=dict(track=jp.float32(2),termination=-10*done)
+                obs=dict(state=jp.zeros(103,jp.float32),privileged_state=jp.zeros(216,jp.float32))
+                result=wp4_learner_boundary(jp,obs,raw,scaled,jp.float32(.02)*sum(scaled.values()),done,
+                    accepted_substeps=b['count'])
+                return P(views['raw'],result['reward'],done)
+        n=jp.asarray([10,3,0],jp.int32)
+        partial=dict(sub,count=n,terminal_at=jp.asarray([-1,3,0],jp.int32),
+            accepted_mask=jp.arange(10)[:,None]<n[None,:],elapsed_seconds=n.astype(jp.float32)*jp.float32(.002))
+        with self.assertRaisesRegex(ValueError,'mixed-duration terminal'):
+            deliver(s,a,a,v,partial)
+        ps=P(d,jp.zeros(3,jp.float32),jp.zeros(3,jp.float32))
+        call=jax.jit(lambda st,b:wp5_terminal_delivery(jax,jp,PartialEnv(),st,a,a,v,b,lane_local=True))
+        out,valid=call(ps,partial)
+        np.testing.assert_array_equal(valid,[True,True,True])
+        np.testing.assert_array_equal(out.done,[0,1,1])
+        np.testing.assert_allclose(out.reward,[.04,-.188,-.2],rtol=0,atol=1e-7)
+        for i,count in enumerate((10,3,0)):
+            report=replay_reward_terms(dict(track=2.,termination=-10.*int(i>0)),float(out.reward[i]),
+                ('track','termination'),tolerance=1e-7,accepted_substeps=count)
+            self.assertTrue(report['comparison_pass'])
+        _,valid=call(ps,dict(partial,elapsed_seconds=partial['elapsed_seconds'].at[1].set(.02)))
+        np.testing.assert_array_equal(valid,[True,False,True])
 
     def test_wp5_fresh_batch_reconcile_and_stop(self):
         # Exercise routing and complete-lane inventory; the existing

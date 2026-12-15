@@ -858,8 +858,7 @@ def read_c2_held_capture(model,requested,initial,record,*,operations=None,physic
         need(type(record) is dict and int(record['stage'])==0 and not record['failed']
              and operations is not None and operations.get('scope')=='WP5_C2_LANE_LOCAL_M1'
              and operations.get('operation_sequence_complete') is True
-             and not operations.get('scan_segments') and not point_joint_braking
-             and first_braking_target is None and physical_context is None,
+             and not point_joint_braking and first_braking_target is None and physical_context is None,
              'WP5 C2 lane-local held replay scope')
     elif partial_stop:
         need(type(record) is dict and int(record['stage'])==7 and
@@ -947,6 +946,7 @@ def read_c2_held_capture(model,requested,initial,record,*,operations=None,physic
         if lane_local:
             step_ids=np.flatnonzero(active[j]).tolist()
             width=len(step_ids);all_ids=list(range(width))
+            need(width==original_width or j not in segments,'WP5 scan after lane closure')
             req=full_req[step_ids];qpos=full_q[step_ids];qvel=full_v[step_ids];warm=full_warm[step_ids]
             keep=np.flatnonzero(integrated[j,step_ids]).tolist()
             closed=np.flatnonzero(~integrated[j,step_ids]).tolist()
@@ -972,9 +972,9 @@ def read_c2_held_capture(model,requested,initial,record,*,operations=None,physic
         # any subsequent host re-solve has its own operation witness.
         point_block=[s for s in blocked if s['rows'][j]==[0,0,0,0,7]]
         blocking=[s for s in blocked if s['rows'][j][0]>0]
-        if segments:
+        if segments and (not lane_local or len(step_ids)==original_width):
             need(len(blocked)<=1 and (bool(point_block) or
-                 len(blocking)==int(len(attempts)>1 or final_stop)),'WP5 scan correction witness chronology')
+                 len(blocking)==int(len(attempts)>1 or final_stop or (lane_local and bool(closed)))),'WP5 scan correction witness chronology')
             if not same(expected,p['applied']):
                 need(bool(point_block),'WP5 early joint proposal follows zero-forward scan')
         step_forwards.append(len(attempts))
@@ -1167,6 +1167,8 @@ def read_c2_held_capture(model,requested,initial,record,*,operations=None,physic
     if lane_local:
         width=original_width;all_ids=original_ids;step_ids=original_ids
         qpos,qvel,warm,req=full_q,full_v,full_warm,full_req
+    if lane_local and np.any(life['terminal_at']>=0):
+        need(10 not in segments,'WP5 scan endpoint after lane closure')
     check_scan_input(10)
     end=record['endpoint']
     need(same(end['solver']['exit'].get('warm_input'),warm),
@@ -4160,7 +4162,7 @@ def read_wp5_c2_fresh_actor(np,weights,pre,transition,limits):
                 independent_rng_verified=False,critic_gae_backward_verified=False)
 
 
-def read_wp4_learner_boundary(np,evidence,obs,raw,scaled,reward,done,limits,*,research_batch=False):
+def read_wp4_learner_boundary(np,evidence,obs,raw,scaled,reward,done,limits,*,research_batch=False,accepted_substeps=None):
     """Independent exact FP32 rounding and existing reward sum comparison.
 
     No producer helper call, no new observation error tolerance. Proves
@@ -4199,16 +4201,23 @@ def read_wp4_learner_boundary(np,evidence,obs,raw,scaled,reward,done,limits,*,re
     check(evidence['done'],done,prefix,True)
     need(all(np.all((z==0)|(z==1)) for z in
              (np.asarray(evidence['done']),np.asarray(done))),'WP4 binary termination delivery')
+    if accepted_substeps is not None:
+        n=np.asarray(accepted_substeps)
+        need(n.shape==prefix and n.dtype==np.int32 and np.all((n>=0)&(n<=10))
+             and 'termination' in raw and
+             np.all((n==10)|((np.asarray(done)==1)&(np.asarray(raw['termination'])==1))),
+             'LF1 partial terminal reward/elapsed identity')
     names=tuple(sorted(scaled))
     wide_terms={k:np.asarray(evidence['scaled'][k]) for k in names}
     delivered_terms={k:np.asarray(scaled[k]) for k in names}
     wide_reward,delivered_reward=np.asarray(evidence['reward']),np.asarray(reward)
     wide_max=delivered_max=0.
     for ix in np.ndindex(prefix):
+        duration=None if accepted_substeps is None else int(n[ix])
         report=replay_reward_terms({k:float(wide_terms[k][ix]) for k in names},
-                                   float(wide_reward[ix]),names,tolerance=limits['reward_abs'])
+                                   float(wide_reward[ix]),names,tolerance=limits['reward_abs'],accepted_substeps=duration)
         delivered=replay_reward_terms({k:float(delivered_terms[k][ix]) for k in names},
-                                       float(delivered_reward[ix]),names,tolerance=limits['reward_abs'])
+                                       float(delivered_reward[ix]),names,tolerance=limits['reward_abs'],accepted_substeps=duration)
         need(report['comparison_pass'] is True and delivered['comparison_pass'] is True
              and reward_error<=limits['reward_abs'],'WP4 frozen reward transport comparison')
         wide_max=max(wide_max,report['error']);delivered_max=max(delivered_max,delivered['error'])

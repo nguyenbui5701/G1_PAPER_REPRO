@@ -140,8 +140,12 @@ def replay_substeps(evidence,*,allow_partial=False):
                 other_contact_ticks=sum(v>0 for v in other),physical_pass=None)
 
 
-def replay_reward_terms(terms,reward,expected_terms,*,tolerance=None):
-    """Recompute delivered per-control-tick reward from scaled source terms."""
+def replay_reward_terms(terms,reward,expected_terms,*,tolerance=None,accepted_substeps=None):
+    """Recompute scaled source reward; optional held LF1 partial terminal.
+
+    Full controls retain the historical .02 factor. A terminal event keeps
+    its original full-control weight, even when zero Euler steps ran.
+    """
     if (type(expected_terms) is not tuple or not expected_terms or len(set(expected_terms))!=len(expected_terms)
         or type(terms) is not dict or set(terms)!=set(expected_terms)
         or any(type(v) not in (float,int) or not math.isfinite(v) for v in terms.values())
@@ -149,7 +153,12 @@ def replay_reward_terms(terms,reward,expected_terms,*,tolerance=None):
         raise ValueError('reward inventory')
     if tolerance is not None and (type(tolerance) not in (int,float) or not math.isfinite(tolerance) or tolerance<0):
         raise ValueError('reward tolerance')
-    expected=.02*math.fsum(terms[k] for k in expected_terms)
+    if accepted_substeps is None:
+        expected=.02*math.fsum(terms[k] for k in expected_terms)
+    else:
+        if type(accepted_substeps) is not int or not 0<=accepted_substeps<=10 or 'termination' not in terms:
+            raise ValueError('LF1 elapsed reward inventory')
+        expected=.002*accepted_substeps*math.fsum(terms[k] for k in expected_terms if k!='termination')+.02*terms['termination']
     error=abs(expected-reward)
     return dict(expected=expected,error=error,comparison_pass=None if tolerance is None else error<=tolerance,
                 numerical_approved=False)
