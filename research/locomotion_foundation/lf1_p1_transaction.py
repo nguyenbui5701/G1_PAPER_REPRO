@@ -49,6 +49,12 @@ def flat(np,raw,*,jax=None,expected=None,cap=PACKET_CAP):
     return arrays
 
 def pack(jax,np,value,cap=PACKET_CAP):
+    # Start all device-to-host copies before the canonical serializer waits on
+    # individual leaves. Do not device_get the tree: Python scalar leaves and
+    # its static treedef are part of the existing typed packet ABI.
+    for leaf in jax.tree_util.tree_leaves(value):
+        copy=getattr(leaf,'copy_to_host_async',None)
+        if callable(copy):copy()
     return leaf_packet(jax,np,value,cap)
 
 def norm_leaves(np,a):
@@ -299,7 +305,13 @@ def _candidate_rollout(jax,jp,np,optax,stats,losses,network,state,audited,
     for i,row in enumerate(rows):
         directory_name=work/('update_%02d'%i);directory_name.mkdir(exist_ok=False)
         def put(name,value):
-            return write_packet(directory_name/name,pack(jax,np,value),PACKET_CAP)
+            raw=pack(jax,np,value)
+            if wp5 is not None and name=='witness.leaf':
+                # Existing lossless WP5 envelope; receipts bind stored bytes.
+                # The optimizer state/previous logical hash remains raw.
+                from .lf1_p1_chain import encode_wp5_packet
+                raw=encode_wp5_packet(raw,PACKET_CAP)
+            return write_packet(directory_name/name,raw,PACKET_CAP)
         inputs=put('schedule.leaf',row)
         weights=put('weights.leaf',dict(params=params,normalizer=normalizer))
         mb=jax.tree_util.tree_map(lambda x:x[row['indices']],data)
@@ -341,16 +353,22 @@ def _candidate_rollout(jax,jp,np,optax,stats,losses,network,state,audited,
         jax.block_until_ready((p2,o2,u))
         after=pack(jax,np,dict(params=p2,optimizer=o2))
         update=put('updates.leaf',dict(params=u))
-        edge=bind_optimizer_edge(np,flat(np,previous),flat(np,after),
-                                 flat(np,pack(jax,np,dict(params=grad))),
-                                 flat(np,pack(jax,np,dict(params=u))))
+        # The same immutable persisted gradient/update bytes feed both the
+        # typed edge and independent arithmetic; no second GPU serialization.
+        if wp5 is None:
+            actual_gradient=flat(np,pack(jax,np,dict(params=grad)))
+            actual_updates=flat(np,pack(jax,np,dict(params=u)))
+        else:
+            actual_updates=flat(np,read_packet(directory_name/'updates.leaf',update,PACKET_CAP))
+        before_leaves=flat(np,previous)
+        edge=bind_optimizer_edge(np,before_leaves,flat(np,after),actual_gradient,actual_updates)
         need(edge['adam_count']==r*UPDATES+i+1,'global Adam count')
         post=write_packet(directory_name/'after.leaf',after,PACKET_CAP)
         if wp5 is None:metric=put('metrics.leaf',dict(loss=loss,metrics=metrics))
         else:
             # Reject the candidate optimizer edge before exposing its successor.
-            adam=adam_reference(np,flat(np,previous),flat(np,read_packet(directory_name/'after.leaf',post,PACKET_CAP)),
-                actual_gradient,flat(np,read_packet(directory_name/'updates.leaf',update,PACKET_CAP)),wp5=True)
+            adam=adam_reference(np,before_leaves,flat(np,read_packet(directory_name/'after.leaf',post,PACKET_CAP)),
+                actual_gradient,actual_updates,wp5=True)
             gate=wp5_learning_gate(np,replay['gradient_reference'],adam=adam,pilot_held=pilot_held,
                                    scale_aware_ratio=scale_aware_ratio)
             need(gate['adam_proposal_pass'],
@@ -391,7 +409,12 @@ def read_update_edge(np,path,receipt,*,previous,normalizer,expected_row,event,gl
     names={'manifest.json','adam_begin.json'}|{k+'.leaf' for k in
         ('schedule','weights','witness','gradient','updates','after','metrics')}
     need({p.name for p in path.iterdir()}==names,'update artifact inventory')
-    def read(k):return read_packet(path/(k+'.leaf'),u[k],PACKET_CAP)
+    def read(k):
+        if wp5 and k=='witness':
+            from .lf1_p1_chain import read_wp5_packet
+            # Backward-compatible: accepts raw historical and compact new packets.
+            return read_wp5_packet(path/(k+'.leaf'),u[k],PACKET_CAP)
+        return read_packet(path/(k+'.leaf'),u[k],PACKET_CAP)
     def fields(k):return {a[2:-2]:v for a,v in flat(np,read(k)).items()}
     actual=fields('schedule')
     expected={k:np.asarray(v) for k,v in expected_row.items()}
@@ -408,14 +431,15 @@ def read_update_edge(np,path,receipt,*,previous,normalizer,expected_row,event,gl
     marker=manifest(path/'adam_begin.json',u['adam_begin'],MANIFEST_CAP)
     need(marker==dict(update=event['update'],gradient=u['gradient']['sha256']),'Adam begin witness')
     after=read('after')
-    edge=bind_optimizer_edge(np,before,flat(np,after),grad,flat(np,read('updates')))
+    after_leaves=flat(np,after);update_leaves=flat(np,read('updates'))
+    edge=bind_optimizer_edge(np,before,after_leaves,grad,update_leaves)
     need(edge['adam_count']==global_update,'global Adam update identity')
     metrics=flat(np,read('metrics'))
     names={"['loss']"}|{"['metrics']['"+k+"']" for k in ('total_loss','policy_loss','v_loss','entropy_loss')}
     need(set(metrics)==names and all(v.shape==() and v.dtype==np.float32 and np.isfinite(v)
                                     for v in metrics.values()),'actual loss metrics')
     exact({'loss':metrics["['loss']"]},{'loss':metrics["['metrics']['total_loss']"]},'total loss')
-    adam=adam_reference(np,before,flat(np,after),grad,flat(np,read('updates')),wp5=wp5)
+    adam=adam_reference(np,before,after_leaves,grad,update_leaves,wp5=wp5)
     loss_report=loss_reference(np,witness,metrics,scale_aware_ratio=scale_aware_ratio)
     gate={}
     if wp5:
