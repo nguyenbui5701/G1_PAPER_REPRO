@@ -3021,3 +3021,8 @@ Recovered the complete 8,192-transition on-policy rollout under consumed plan `e
 ### LF1 v2.5.0 — Continuation backend startup correction (2026-12-15 ICT)
 
 Owner run consumed plan `1648b5a0f60497e2ccee4e2a280e366c45eaa6b0df58a0d4a73adaa1c1ca09e0` at `e5b2cd4edfe17940e51d1ef6c0664aa351124f6e`. Worker exited before the PPO journal when the CUDA-only configuration rejected the explicit CPU restore lookup. Zero new physics, zero optimizer attempts, and no candidate. CPU exact restoration reproduced the four prior artifact digests.
+
+
+### LF1 v2.5.0 — Pilot learner gate and first-backward disposition (2026-12-15 ICT)
+
+Consumed continuation `6d488dcf2e43e11dd481ebda38fec2abc7a496a40fafb49d8a2952380995a8e7` at `33d62f343a5bfab0bbb73a06d64071dafa79f5e7` recovered 8,192 accepted original rows with zero new physics. GPU backward 0 completed and persisted its witness. The pilot was rejected by the production-size inventory check before Adam. One attempted update, zero completed optimizer updates, zero Adam invocations, and no candidate checkpoint. Corrected gate replay on the saved witness identifies a numerical HOLD.

@@ -15,7 +15,7 @@ from .lf1_p1_chain import (read_packet, write_packet, manifest, directory,
                           PACKET_CAP, MANIFEST_CAP, write_state, bind_anchor)
 from .lf1_p1_state import CAP, read_state, exact, sha
 from .lf1_p1_ppo_witness import (git_blob, schedule, replay_minibatch, project_loss,
-                                 check_witness, PPO, BATCH, compiled_gradient, gradient_witness)
+                                 check_witness, PPO, BATCH, MINIBATCHES, compiled_gradient, gradient_witness)
 from .fullstate import leaf_packet, decode_leaf_packet
 
 STATS_BLOB='4361e185b49917543dfa759feb521be14aeaa487'
@@ -327,7 +327,7 @@ def _candidate_rollout(jax,jp,np,optax,stats,losses,network,state,audited,
                                     gradient=actual_gradient,pilot_held=pilot_held)
             metric=put('metrics.leaf',dict(loss=loss,metrics=metrics))
             loss_report=loss_reference(np,witness,flat(np,read_packet(directory_name/'metrics.leaf',metric,PACKET_CAP)))
-            proposal=wp5_learning_gate(np,replay['gradient_reference'],loss=loss_report)
+            proposal=wp5_learning_gate(np,replay['gradient_reference'],loss=loss_report,pilot_held=pilot_held)
             need(replay['existing_numerical_limits_pass'] and proposal['gradient_proposal_pass']
                  and proposal['loss_proposal_pass'],'WP5 independent gradient/loss proposal STOP before Adam')
         if wp5 is not None:wp5.check_resources(auxiliary_only=True)
@@ -348,7 +348,7 @@ def _candidate_rollout(jax,jp,np,optax,stats,losses,network,state,audited,
             # Reject the candidate optimizer edge before exposing its successor.
             adam=adam_reference(np,flat(np,previous),flat(np,read_packet(directory_name/'after.leaf',post,PACKET_CAP)),
                 actual_gradient,flat(np,read_packet(directory_name/'updates.leaf',update,PACKET_CAP)),wp5=True)
-            need(wp5_learning_gate(np,replay['gradient_reference'],adam=adam)['adam_proposal_pass'],
+            need(wp5_learning_gate(np,replay['gradient_reference'],adam=adam,pilot_held=pilot_held)['adam_proposal_pass'],
                  'WP5 independent Adam proposal STOP before next update')
         receipt=write_packet(directory_name/'manifest.json',canonical(dict(
             update=i,previous=sha(previous),schedule=inputs,weights=weights,
@@ -414,7 +414,7 @@ def read_update_edge(np,path,receipt,*,previous,normalizer,expected_row,event,gl
     loss_report=loss_reference(np,witness,metrics)
     gate={}
     if wp5:
-        proposal=wp5_learning_gate(np,report['gradient_reference'],adam=adam,loss=loss_report)
+        proposal=wp5_learning_gate(np,report['gradient_reference'],adam=adam,loss=loss_report,pilot_held=pilot_held)
         need(all(proposal[k] is True for k in ('gradient_proposal_pass','adam_proposal_pass','loss_proposal_pass')),
              'WP5 cold learner numerical proposal STOP')
         gate['learner_proposal']=proposal
@@ -600,7 +600,7 @@ def adam_reference(np,before,after,grad,updates,*,wp5=False):
                 max_abs_errors=errors,installed_optimizer_binding=False,
                 independent_numeric_gate=None,adam_arithmetic_verified=False)
 
-def wp5_learning_gate(np,gradient,*,adam=None,loss=None):
+def wp5_learning_gate(np,gradient,*,adam=None,loss=None,pilot_held=False):
     """Evaluate the prospective WP5-only numerical proposal, never grant authority.
 
     No fitted tolerance, no changes to frozen R15 forward/GAE thresholds.
@@ -609,9 +609,11 @@ def wp5_learning_gate(np,gradient,*,adam=None,loss=None):
     is STOP rather than guessing the native subgradient.
     """
     from .lf1_r4_candidate import wp5_contract
-    a=wp5_contract()['learner_acceptance']
+    contract=wp5_contract(pilot_held=pilot_held)
+    a=contract['learner_acceptance']
+    rows=contract['minibatch_rows'] if pilot_held else contract['controls']//MINIBATCHES
     cmp=gradient['comparison'];leaves=cmp['leaves']
-    need(gradient['rows']==BATCH*UNROLL and gradient['gradient_leaves']==18
+    need(type(gradient['rows']) is int and gradient['rows']==rows and gradient['gradient_leaves']==18
          and gradient['gradient_elements']==457979 and cmp['comparison_complete'] is True
          and len(leaves)==18 and sum(x['elements'] for x in leaves.values())==457979,
          'WP5 gradient gate inventory')

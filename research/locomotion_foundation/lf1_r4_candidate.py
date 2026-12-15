@@ -3842,6 +3842,12 @@ def wp5_contract(*,c2_held=False,pilot_held=False,pilot_native=False):
     from .lf1_p0 import LANES,UNROLL,ROWS,UPDATES,budget
     from .lf1_p1_chain import PACKET_CAP
     ceilings=budget(1)['resources']
+    learner_acceptance=dict(rule='WP5_FP64_DETACHED_MIXED_ERROR_V1',
+        gradient_abs=2e-5,gradient_l2_atol=1e-7,gradient_l2_rtol=1e-3,
+        advantage_abs=1e-5,ratio_abs=1e-4,loss_abs=1e-5,
+        adam_atol=dict(mu=2e-7,nu=1e-9,update=1e-8,param=2e-7),
+        adam_rtol=dict(mu=2e-5,nu=5e-5,update=2e-4,param=2e-6),
+        clipping='STOP_RELEVANT_KINK_OR_BRANCH_MISMATCH')
     need((LANES,UNROLL,UPDATES)==(8192,32,40) and LANES%WP5_SHARD==0,'WP5 contract shape')
     calls=ROWS//WP5_SHARD
     # Proposed hard stops, never an estimate of compression or a grant.
@@ -3875,6 +3881,7 @@ def wp5_contract(*,c2_held=False,pilot_held=False,pilot_native=False):
         return dict(scope='LF1_HELD_SCRATCH_PILOT_256_V1',lanes=lanes,unroll=unroll,
             shard_lanes=WP5_SHARD,controls=rows,control_batches=calls,policy_draws=unroll,
             epochs=5,minibatches=8,minibatch_lanes=lanes//8,minibatch_rows=rows//8,
+            learner_acceptance=learner_acceptance,
             updates=UPDATES,proposal_cap=5,max_reset_lanes=max_reset_lanes,
             max_reset_batches=lanes//WP5_SHARD+calls,max_lane_forwards=forwards,
             max_solver_attempts=12*forwards,max_positive_trials=72*forwards,
@@ -3914,12 +3921,7 @@ def wp5_contract(*,c2_held=False,pilot_held=False,pilot_native=False):
         pre_update_physical_passes=1,stored_identity_passes=3,post_update_physical_passes=1,
         shared_reader_bytes=PACKET_CAP,evidence_writers=1,max_pending_packets=1,
         independent_before_update=True,partial_commit=False,stop_policy='GLOBAL_STOP_NO_RETRY',
-        learner_acceptance=dict(rule='WP5_FP64_DETACHED_MIXED_ERROR_V1',
-            gradient_abs=2e-5,gradient_l2_atol=1e-7,gradient_l2_rtol=1e-3,
-            advantage_abs=1e-5,ratio_abs=1e-4,loss_abs=1e-5,
-            adam_atol=dict(mu=2e-7,nu=1e-9,update=1e-8,param=2e-7),
-            adam_rtol=dict(mu=2e-5,nu=5e-5,update=2e-4,param=2e-6),
-            clipping='STOP_RELEVANT_KINK_OR_BRANCH_MISMATCH'),
+        learner_acceptance=learner_acceptance,
         resource_qualified=False,numerical_approved=False,runtime_authorized=False,retry_allowed=False)
 
 

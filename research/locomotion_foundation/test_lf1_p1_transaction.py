@@ -767,26 +767,46 @@ class LF1TransactionTest(unittest.TestCase):
 
 
     def test_wp5_proposed_learner_gate_fail_closed(self):
+        from .lf1_r4_candidate import wp5_contract
         leaf=dict(elements=1,reference_l2=0.,error_l2=0.,max_abs_error=0.)
         leaves={str(i):dict(leaf) for i in range(18)}
         leaves['17']['elements']=457979-17
-        g=dict(rows=32768,gradient_leaves=18,gradient_elements=457979,
+        g=dict(gradient_leaves=18,gradient_elements=457979,
                clip_relevant_tie_rows=0,clip_branch_mismatch_rows=0,
                advantage_normalization_max_error=0.,ratio_max_error=0.,
                comparison=dict(comparison_complete=True,leaves=leaves))
-        report=t.wp5_learning_gate(np,g)
-        self.assertTrue(report['gradient_proposal_pass'])
-        self.assertFalse(report['accepted'] or report['numerical_approved'] or report['runtime_authorized'])
-        for k in ('clip_relevant_tie_rows','clip_branch_mismatch_rows'):
-            self.assertFalse(t.wp5_learning_gate(np,dict(g,**{k:1}))['gradient_proposal_pass'])
-        leaves['0']['error_l2']=1e-6
-        self.assertFalse(t.wp5_learning_gate(np,g)['gradient_proposal_pass'])
-        leaves['0']['error_l2']=0.
-        leaves['0']['max_abs_error']=float('nan')
-        self.assertFalse(t.wp5_learning_gate(np,g)['gradient_proposal_pass'])
-        leaves['0']['max_abs_error']=0.
-        self.assertFalse(t.wp5_learning_gate(np,g,adam=dict(proposal_scaled_errors=
-            dict(mu=1.01,nu=0.,update=0.,param=0.)))['adam_proposal_pass'])
+        loss=dict(advantage_max_error=0.,ratio_max_error=0.,metric_errors=
+                  dict(policy_loss=0.,v_loss=0.,entropy_loss=0.,total_loss=0.))
+        adam=dict(proposal_scaled_errors=dict(mu=0.,nu=0.,update=0.,param=0.))
+        acceptance=wp5_contract()['learner_acceptance']
+        self.assertEqual(wp5_contract(pilot_held=True)['learner_acceptance'],acceptance)
+        self.assertEqual(wp5_contract(pilot_native=True)['learner_acceptance'],acceptance)
+        self.assertTrue(t.wp5_learning_gate(np,dict(g,rows=32768))['gradient_proposal_pass'])
+        with self.assertRaisesRegex(ValueError,'WP5 C2 planning scope'):
+            t.wp5_learning_gate(np,dict(g,rows=1024),pilot_held=1)
+        for pilot,rows,other in ((False,32768,1024),(True,1024,32768)):
+            with self.subTest(pilot=pilot):
+                gradient=dict(g,rows=rows)
+                report=t.wp5_learning_gate(np,gradient,adam=adam,loss=loss,pilot_held=pilot)
+                for key in ('gradient_proposal_pass','adam_proposal_pass','loss_proposal_pass'):
+                    self.assertTrue(report[key])
+                self.assertFalse(report['accepted'] or report['numerical_approved'] or report['runtime_authorized'])
+                for tampered in (dict(gradient,rows=other),dict(gradient,rows=float(rows)),
+                                 dict(gradient,gradient_leaves=17),dict(gradient,gradient_elements=457978)):
+                    with self.assertRaisesRegex(ValueError,'WP5 gradient gate inventory'):
+                        t.wp5_learning_gate(np,tampered,pilot_held=pilot)
+                for key,value in (('clip_relevant_tie_rows',1),('clip_branch_mismatch_rows',1),
+                                  ('ratio_max_error',2.2514797073824866e-4)):
+                    bad=dict(gradient,**{key:value})
+                    self.assertFalse(t.wp5_learning_gate(np,bad,pilot_held=pilot)['gradient_proposal_pass'])
+                for key,value in (('error_l2',1e-6),('max_abs_error',float('nan'))):
+                    bad_leaves=dict(leaves,**{'0':dict(leaf,**{key:value})})
+                    bad=dict(gradient,comparison=dict(comparison_complete=True,leaves=bad_leaves))
+                    self.assertFalse(t.wp5_learning_gate(np,bad,pilot_held=pilot)['gradient_proposal_pass'])
+                bad_adam=dict(proposal_scaled_errors=dict(adam['proposal_scaled_errors'],mu=1.01))
+                self.assertFalse(t.wp5_learning_gate(np,gradient,adam=bad_adam,pilot_held=pilot)['adam_proposal_pass'])
+                bad_loss=dict(loss,metric_errors=dict(loss['metric_errors'],total_loss=2*acceptance['loss_abs']))
+                self.assertFalse(t.wp5_learning_gate(np,gradient,loss=bad_loss,pilot_held=pilot)['loss_proposal_pass'])
 
     def test_adam_reference_clipped_and_moment_tamper(self):
         p="['params'].policy";prefix="['optimizer'][1][0]"

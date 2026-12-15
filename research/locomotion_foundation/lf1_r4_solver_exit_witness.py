@@ -8012,7 +8012,7 @@ def read_wp5_exit(slot,auth,monitor,accounting):
         actual=manifest(slot/'optimizer_00'/('update_%02d'%i)/'manifest.json',identity,MANIFEST_CAP)
         need(actual['update']==i,'WP5 final retained manifest')
         gate=t.wp5_learning_gate(np,report['numerical']['gradient_reference'],
-                                adam=report['adam'],loss=report['loss_reference'])
+                                adam=report['adam'],loss=report['loss_reference'],pilot_held=pilot)
         need(gate==report['learner_proposal'] and all(gate[k] is True for k in
              ('gradient_proposal_pass','adam_proposal_pass','loss_proposal_pass')),
              'WP5 final learner proposal')

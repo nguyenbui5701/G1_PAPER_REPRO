@@ -3992,3 +3992,8 @@ The next bounded run is optimizer-only continuation on the recovered accepted ro
 ### LF1 v2.5.0 — Continuation backend startup correction (2026-12-15 ICT)
 
 Continuation remains optimizer-only on 8,192 independently accepted original transitions. The new plan binds JAX backend order `cuda,cpu` in the recovery worker. CPU carries and typed state are restored before explicit CUDA placement of learner leaves. The consumed plan stays closed. Owner approval of the new digest is required before 40 optimizer updates.
+
+
+### LF1 v2.5.0 — Pilot learner gate and first-backward disposition (2026-12-15 ICT)
+
+HOLD actual continuation. Forward, GAE and scalar loss checks passed on the saved first backward. Independent PPO ratio error at original lane 150, tick 1 is 0.00022514797073824866 against the frozen 0.0001 bound. The plan proposal may bind the source repair and original recovery evidence. Keep the new slot unclaimed pending resolution of the ratio failure. Retain the original accepted rollout and all consumed evidence.

@@ -2750,3 +2750,8 @@ Add read-only consumed-pilot replay and restore on the existing WP5 reader. Exte
 ### LF1 v2.5.0 — Continuation backend startup correction (2026-12-15 ICT)
 
 The existing WP5 continuation binds CUDA-first backend order with CPU available for restore. PPO learner tensors and frozen learner state are explicitly placed on CUDA after exact byte validation.
+
+
+### LF1 v2.5.0 — Pilot learner gate and first-backward disposition (2026-12-15 ICT)
+
+Bind pilot learner gate inventory to the 1,024-row minibatch contract at all live and cold boundaries. Production synthetic reference retains 32,768 rows. Both modes share the unchanged numerical thresholds and require 18 gradient leaves and 457,979 gradient elements.

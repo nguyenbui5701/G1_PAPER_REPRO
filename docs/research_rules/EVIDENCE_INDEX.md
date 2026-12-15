@@ -2951,3 +2951,8 @@ Evidence root `/data/nguyenbui/iarl/lf1_pre_sgd_recovery_ZJbAyT5J`. `pre_sgd_rep
 ### LF1 v2.5.0 — Continuation backend startup correction (2026-12-15 ICT)
 
 Owner archive `/data/nguyenbui/iarl/lf1_direct_scratch_run_ySIh8vvk.tar.gz` SHA256 `04fab63dea3a9eb549c2f9b8c5a3a90028a80db45f868b278613f6f8e0c32a22`. Consumed worker log SHA256 `1c745635e4b4cc439ac304c2888251fcc938c3a3140e9ceafadf85a0ddda34c3`. New CPU evidence `/data/nguyenbui/iarl/lf1_recovery_backend_fix_bEnAe65r` includes 10 passing focused tests, backend regression, and byte-identical restoration. No new execution or optimizer authority.
+
+
+### LF1 v2.5.0 — Pilot learner gate and first-backward disposition (2026-12-15 ICT)
+
+Consumed archive `/data/nguyenbui/iarl/lf1_direct_scratch_run_XaPDfdR6.tar.gz` SHA256 `3e07a3d670bf6595afba72ea4ec486e22bdde974b6c1594caac089b30ddb85e7`. Read-only first-backward replay in `/data/nguyenbui/iarl/lf1_pilot_learner_gate_13gnlHRR/first_backward_replay.json` SHA256 `e1b1fa13f63e88d9d51a23846351c01c48478d9daa9a934bb0d5b42a52b1e2a4`. `ratio_attribution.json` SHA256 `c7ddc85ecc3992dd55516287592c90107602c6993f3698c6361d144538ee18e4`. `targeted_final.log` SHA256 `79b575497be467e872bbb307c025c2ab3a0d24dbe0e6b28d723ccfb13660a85c`.
