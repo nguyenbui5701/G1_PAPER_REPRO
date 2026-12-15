@@ -7094,6 +7094,37 @@ def wp5_pilot_plan(root,*,evaluation_arm=None):
     return plan,c,retained,evidence
 
 
+def validate_m37_evaluation_pair(first,second):
+    """Two distinct arms, one source/model/seed/command contract.
+
+    Pure plan reconciliation; never reserves a slot or grants execution.
+    The exact physical pilot envelope is shared, not its PPO authority.
+    """
+    from .lf1_p0 import digest
+    need(type(first) is dict and type(second) is dict,'M37 pair plan inventory')
+    arms=('M37_CORRECTED','LF1_SCRATCH_CORRECTED')
+    for plan,arm in zip((first,second),arms):
+        scope=plan.get('evaluation')
+        need(type(scope) is dict and set(scope)=={
+                'schema','arm','policy_projections','reset_seed','policy_seed','mode','horizon'}
+             and scope['schema']=='M37_MATCHED_ZERO_SGD_V1' and scope['arm']==arm
+             and scope['mode']=='deterministic' and scope['horizon']==32
+             and plan['schema']==WP5_PILOT_SCOPE and plan['contract']==wp5_contract(pilot_native=True)
+             and plan['optimizer_updates_cap']==plan['new_training_rows_cap']==0
+             and plan['runtime_authorized'] is False and plan['production_authorized'] is False
+             and plan['retry_allowed'] is False,'M37 pair exact arm scope')
+        pins=scope['policy_projections']
+        need(type(pins) is dict and set(pins)==set(arms) and
+             all(digest(v) for v in pins.values()) and pins[arms[0]]!=pins[arms[1]]
+             and scope['reset_seed']==plan['seed'] and
+             type(scope['policy_seed']) is int and scope['policy_seed']!=scope['reset_seed'],
+             'M37 pair policy and seed identity')
+    need(dict(first,evaluation={k:v for k,v in first['evaluation'].items() if k!='arm'})==
+         dict(second,evaluation={k:v for k,v in second['evaluation'].items() if k!='arm'}),
+         'M37 pair common source/model/seed/projection contract')
+    return True
+
+
 def wp5_recovery_plan(root,evidence):
     """Bind the independently accepted consumed rollout to one optimizer-only run."""
     import re
