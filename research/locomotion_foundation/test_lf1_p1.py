@@ -338,6 +338,29 @@ class LF1P1Test(unittest.TestCase):
         self.assertNotIn('qualification_only and',source)
         compile((root/'lf1_p1.py').read_bytes(),str(root/'lf1_p1.py'),'exec')
 
+    def test_wp5_lossless_optimizer_witness_and_prefetch(self):
+        import jax,jax.numpy as jp
+        from .fullstate import leaf_packet
+        from .lf1_p1_transaction import pack
+        from .lf1_p1_chain import (encode_wp5_packet,read_wp5_packet,write_packet,PACKET_CAP)
+        # Deliberate repeated payload, signed zero and Python scalar metadata.
+        data=np.zeros((32,32,58),np.float32);data.flat[0]=-0.
+        value=dict(logits=jax.device_put(data),same=jax.device_put(data),
+                   mask=jp.ones((32,32),jp.bool_),counter=40)
+        raw=leaf_packet(jax,np,value,PACKET_CAP)
+        self.assertEqual(pack(jax,np,value,PACKET_CAP),raw)
+        stored=encode_wp5_packet(raw,PACKET_CAP)
+        self.assertLess(len(stored),len(raw))
+        with tempfile.TemporaryDirectory() as d:
+            for name,payload in (('raw',raw),('compact',stored)):
+                path=Path(d)/name
+                receipt=write_packet(path,payload,PACKET_CAP)
+                self.assertEqual(read_wp5_packet(path,receipt,PACKET_CAP),raw)
+                self.assertIs(read_wp5_packet(path,receipt,PACKET_CAP,expected=raw),raw)
+                path.write_bytes(payload[:-1]+bytes([payload[-1]^1]))
+                with self.assertRaises(ValueError):
+                    read_wp5_packet(path,receipt,PACKET_CAP)
+
     def test_packet_exclusive_typed_readback(self):
         # Existing pinned JAX test bootstrap has run before this module.
         import jax
@@ -426,6 +449,48 @@ class LF1P1Test(unittest.TestCase):
             self.assertTrue(verified['research_projected_numeric_transport_pass'])
             self.assertFalse(verified['pre_sgd_measurements_pass'])
             self.assertFalse(verified['production_admission'])
+            # Exercise the live two-read path using the existing synthetic
+            # projection fixture, not a fake native authority or physics call.
+            from unittest.mock import patch,Mock
+            from .lf1_p1_transaction import WP5Rollout
+            from .lf1_r4_solver_exit_witness import _wp5_live
+            from . import qualification_reader as qr
+            synthetic=WP5Rollout.__new__(WP5Rollout)
+            synthetic.lanes=synthetic.size=lanes
+            synthetic.parts=[None]
+            synthetic.inputs={'model':projected}
+            synthetic.limits=lim
+            synthetic.plan='ab'*32
+            synthetic.pilot_held=synthetic.pilot_native=synthetic.c2_held=synthetic.lane_local=False
+            synthetic.verify_tick=Mock()
+            def read_live():
+                return p.read_pre_sgd(np,wp5,wp5_id,projected,lim,lanes=lanes,unroll=unroll,
+                                      research_projection=True,wp5=synthetic)
+            with patch.object(p,'LANES',lanes),patch.object(p,'UNROLL',unroll), \\
+                 patch.object(qr,'replay_behavior_packet',wraps=qr.replay_behavior_packet) as beh, \\
+                 patch.object(qr,'replay_behavior_logits',wraps=qr.replay_behavior_logits) as log, \\
+                 patch.object(p,'replay_gae',wraps=p.replay_gae) as gae_read:
+                ledger={};token=_wp5_live.set(ledger)
+                try:
+                    first=read_live();self.assertTrue(first['pre_sgd_measurements_pass'])
+                    second=read_live();self.assertEqual(first,second)
+                    self.assertEqual((beh.call_count,log.call_count,gae_read.call_count),(1,1,1))
+                    self.assertEqual(synthetic.verify_tick.call_count,2*unroll)
+                    self.assertEqual(ledger['pre_sgd_numeric']['reads'],2)
+                    with self.assertRaisesRegex(ValueError,'numeric reuse identity'):read_live()
+                finally:_wp5_live.reset(token)
+                # Cold read must independently recompute, not inherit a PASS.
+                self.assertEqual(read_live(),first)
+                self.assertEqual((beh.call_count,log.call_count,gae_read.call_count),(2,2,2))
+                token=_wp5_live.set({})
+                try:
+                    read_live()
+                    path=wp5/'logits.leaf';saved=path.read_bytes()
+                    try:
+                        path.write_bytes(saved[:-1]+bytes([saved[-1]^1]))
+                        with self.assertRaises(ValueError):read_live()
+                    finally:path.write_bytes(saved)
+                finally:_wp5_live.reset(token)
             with self.assertRaises(ValueError):
                 p.read_pre_sgd(np,wp5,wp5_id,projected,lim,lanes=lanes,unroll=unroll)
             with self.assertRaises(ValueError):
