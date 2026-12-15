@@ -65,6 +65,7 @@ class LF1P1Test(unittest.TestCase):
         packet=dict(count=count,terminal_at=np.array([-1,4,0],np.int32),
                     accepted_mask=mask,elapsed_seconds=count.astype(np.float32)*np.float32(.002),
                     lf0_terminal=terminal,lf0_closed=terminal.copy(),
+                    lf0_episode=np.array([0,0,1],np.int32),
                     truncation=np.zeros(n,np.float32),discount=(~terminal).astype(np.float32),
                     lf0_valid=np.ones(n,bool),finite=np.ones(n,bool),
                     lf0_target=target,wp5_applied_targets=applied,wp5_initial_ctrl=initial,ctrl=final,
@@ -73,6 +74,9 @@ class LF1P1Test(unittest.TestCase):
         limits={'reset_quat_error':.00001}
         summary=p.wp5_evaluation_tick_summary(np,packet,q,v,limits)
         self.assertEqual(summary['integrated_substeps'],14)
+        self.assertEqual(summary['first_episode_rows'],2)
+        self.assertEqual(summary['first_episode_integrated_substeps'],14)
+        self.assertEqual(summary['first_episode_terminal_count'],1)
         self.assertEqual(summary['tracking_error_sq_substep_weighted'],[26.,0.,0.])
         self.assertEqual(summary['requested_applied_different_substeps'],2)
         self.assertEqual(summary['zero_duration_terminal_count'],1)
