@@ -153,6 +153,31 @@ def _force_feasible(g,f,applied,lo,hi,guard):
     value=applied.astype(guard.dtype)
     return ((g*(value-hi)-guard>=f[:,0]) & (g*(value-lo)+guard<=f[:,1]))
 
+
+def _wp5_scan_interval(xp,g,joint,force,slo,shi,x,y):
+    """Canonical scan arithmetic; per-joint operands stay on device."""
+    guard=_force_rounding_bound(xp,g,slo,shi,x,y)
+    lo,hi,ordered=_target_interval(xp,g,force,slo,shi,x,y,guard)
+    valid=ordered&(lo<=hi)&(x>=joint[:,0])&(y<=joint[:,1])
+    finite=xp.isfinite(lo)&xp.isfinite(hi)&xp.isfinite(guard)
+    return lo,hi,guard,valid,finite
+
+
+def _wp5_scan_point(xp,g,joint,force,slo,shi,q,requested):
+    """Same decision as the original scan; detailed operands for point-only comparison.
+
+    No dynamics or solver, no tolerance or target-policy change.
+    Callers in the native scan consume only target and valid.
+    """
+    q=q.astype(xp.float64)
+    lo,hi,guard,interval,finite=_wp5_scan_interval(xp,g,joint,force,slo,shi,q,q)
+    target=xp.clip(requested,lo,hi)
+    demand=_force_feasible(g,force,target,q,q,guard)
+    request_finite=xp.isfinite(requested)
+    valid=xp.all(interval&finite,axis=-1)&xp.all(request_finite&demand,axis=-1)
+    return dict(target=target,valid=valid,lower=lo,upper=hi,guard=guard,
+                interval=interval,finite=finite,demand=demand,request_finite=request_finite)
+
 def project_c1(np,model,action,q,v,reach_lo,reach_hi,*,archived_target=False,motion_bounds=None,point_feedback=False):
     """Conditional constant target; no certified reachability or dispatch.
 
@@ -658,10 +683,7 @@ class _WP5CompiledForward:
             return solved,solver,safe,counts,self.pack(solved,ex,meta,history)[1] if capture else None
 
         def interval(x,y):
-            guard=_force_rounding_bound(jp,g,slo,shi,x,y)
-            lo,hi,ordered=_target_interval(jp,g,force,slo,shi,x,y,guard)
-            valid=ordered&(lo<=hi)&(x>=joint[:,0])&(y<=joint[:,1])
-            finite=jp.isfinite(lo)&jp.isfinite(hi)&jp.isfinite(guard)
+            lo,hi,guard,valid,finite=_wp5_scan_interval(jp,g,joint,force,slo,shi,x,y)
             return lo,hi,guard,jp.all(valid&finite,axis=-1)
 
         def scan(initial,requested,start):
@@ -683,10 +705,8 @@ class _WP5CompiledForward:
                 return record
 
             def step(pre):
-                q=pre.qpos[:,7:].astype(jp.float64)
-                lo,hi,guard,valid=interval(q,q)
-                target=jp.clip(requested,lo,hi)
-                valid=valid&jp.all(jp.isfinite(requested)&_force_feasible(g,force,target,q,q,guard),axis=-1)
+                point=_wp5_scan_point(jp,g,joint,force,slo,shi,pre.qpos[:,7:],requested)
+                target,valid=point['target'],point['valid']
                 point_code=jp.where(valid,0,7).astype(jp.int32)
 
                 def solve(_):

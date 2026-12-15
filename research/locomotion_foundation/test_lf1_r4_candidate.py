@@ -20,6 +20,21 @@ class R4CandidateTest(unittest.TestCase):
 
         witness=dict(model(),reset_geometry=dict(collision_pose=dict(clearance=1e-6)))
         with jax.experimental.enable_x64():
+            # Check the actual point-only function used by the scan, including
+            # saturated requests and force-boundary rounding. CPU is not GPU evidence.
+            _,g,joint,_,force,slo,shi=c.model_arrays(np,witness,device_bounds=True)
+            rng=np.random.default_rng(1534070408)
+            q0=rng.uniform(-.29,.29,(64,29)).astype(np.float32)
+            u0=rng.uniform(-.5,.5,(64,29)).astype(np.float32)
+            host=c.project_c1(np,witness,u0,q0,np.zeros_like(q0),q0,q0,archived_target=True)
+            constants=tuple(map(j.asarray,(g,joint,force,slo,shi)))
+            probe=jax.jit(lambda q,u:c._wp5_scan_point(j,*constants,q,u))
+            point=jax.device_get(probe(j.asarray(q0),j.asarray(u0)))
+            self.assertTrue(np.all(point['valid']))
+            for k,v in (('target','applied'),('lower','lower'),('upper','upper')):
+                self.assertEqual(point[k].tobytes(),host[v].tobytes())
+            invalid=q0.copy();invalid[0,0]=1.
+            self.assertFalse(bool(probe(j.asarray(invalid),j.asarray(u0))['valid'][0]))
             native_model=namedtuple('NativeModel','opt stat')(
                 namedtuple('Opt','tolerance')(j.float32(.01)),
                 namedtuple('Stat','meaninertia')(j.float32(1.)))
