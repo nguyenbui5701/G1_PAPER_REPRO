@@ -385,7 +385,7 @@ def wp5_c2_geometry_viability(np,model,gap_fn,qpos,qvel,acceleration,mass,applie
          (constraint is not None and force_only_first)),
          'WP5 held closing-gap recovery scope')
     need(closing_gap_steps is None or
-         (type(closing_gap_steps) is int and closing_gap_steps==6 and recover_closing_gap),
+         (type(closing_gap_steps) is int and closing_gap_steps in (6,11) and recover_closing_gap),
          'WP5 pilot closing-gap proposal horizon')
     n=len(qpos);dt=float(np.float32(model['timestep']))
     need(1<=n<=WP5_SHARD and qpos.shape==(n,36) and qpos.dtype==np.float32 and
@@ -506,10 +506,14 @@ def wp5_c2_geometry_viability(np,model,gap_fn,qpos,qvel,acceleration,mass,applie
                 # pair aim at its current gap, without changing the gate
                 # or the force box. Best-effort remains only a proposal.
                 closing=(g1[i]<g0[i])&(worst[i]<clearance)
-                # The pilot asks for one more physics step of closing
-                # reserve in the proposal; the original gate stays at 10 ms.
-                opening=g0[i] if closing_gap_steps is None else (
-                    2*clearance+(closing_gap_steps-1)*g0[i])/closing_gap_steps
+                opening=g0[i]
+                if closing_gap_steps is not None:
+                    opening=(2*clearance+(closing_gap_steps-1)*g0[i])/closing_gap_steps
+                    if closing_gap_steps==11:
+                        # Bound extra braking over the 12 ms proposal on
+                        # distant pairs. The original 10 ms predicate still
+                        # decides whether the evaluated solve can integrate.
+                        opening=np.minimum(opening,(2*clearance+5*g0[i])/6+0.0003)
                 required=np.where(closing,np.maximum(required,opening),required)
             if joint_risk[i]:
                 sensitivity=np.concatenate((sensitivity,response,-response))
@@ -1581,7 +1585,7 @@ def wp2_control_capture(jax,jp,forward,euler,full_m,sample,contact_sample,model,
                 need(plan['forward_compile_rule']=='LAZY_EXACT_ABI_V1','WP5 pilot forward compile scope')
                 need(plan['joint_proposal_rule']=='SAME_STATE_JOINT_BRAKING_V1',
                      'WP5 pilot joint braking scope')
-                need(plan['closing_gap_proposal_steps']==6,'WP5 pilot closing-gap proposal scope')
+                need(plan['closing_gap_proposal_steps']==11,'WP5 pilot closing-gap proposal scope')
                 require_cached=False
                 joint_proposal=c2_held and c2_coupled
                 if joint_proposal:
@@ -5081,7 +5085,7 @@ def bind_wp2_model(api, root, inputs, r3_raw, *, research_cap=3,adaptive=False,s
             physical_plan=context['claim']['plan']
             c2_coupled=physical_plan['interior_projection']=='C2_COUPLED_CONTACT_TANGENT'
             if pilot_native:
-                need(c2_coupled and physical_plan['closing_gap_proposal_steps']==6,
+                need(c2_coupled and physical_plan['closing_gap_proposal_steps']==11,
                      'WP5 pilot provider closing-gap proposal scope')
             need(pilot_native or wp5_capture.out.name=='shard_001','WP5 C2 fresh-only collector namespace')
         need(search_rule is None or wp5_capture is not None,'WP5 R5 requires fresh batch provider')
@@ -6540,7 +6544,7 @@ def wp5_pilot_plan(root):
         scan_point_rule='HOST_POINT_RECHECK_V1',gpu_uuid=c['resources']['gpu_uuid'],
         forward_compile_rule='LAZY_EXACT_ABI_V1',
         joint_proposal_rule='SAME_STATE_JOINT_BRAKING_V1',
-        closing_gap_proposal_steps=6,
+        closing_gap_proposal_steps=11,
         retained_training_rows=0,learning_rate=.0001,runtime_authorized=False,
         production_authorized=False,retry_allowed=False)
     return plan,c,retained,evidence

@@ -2640,3 +2640,7 @@ Record GPU verification of the joint correction, the subsequent closing-pair fai
 ## 2026-12-15 — LF1 v2.4.9 finite closing reserve and independent proof reuse
 
 Reuse the existing coupled C2 proposal with one extra physics step of closing reserve on failed closing pairs in the direct scratch plan. The independent reader reconstructs the selected proposal and reuses gate arithmetic only within the identical, journal-bound solve. Acceptance, historical defaults, proposal cap and PPO configuration keep their pinned values.
+
+## 2026-12-15 — LF1 v2.4.9 measured geometry reserve outcome and bounded follow-up
+
+Record the fifth pilot's measured throughput and repeated geometry STOP. The next exact direct plan uses a 22 ms proposal with a 0.3 mm cap on additional requested successor gap relative to 12 ms. The original acceptance and historical proposal readers remain available by their existing dispositions.

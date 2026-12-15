@@ -531,7 +531,7 @@ def read_wp5_c2_coupled_geometry(model,gap_fn,obs,gate,*,force_only_first=False,
     need(type(recover_closing_gap) is bool and (not recover_closing_gap or force_only_first),
          'WP5 held closing-gap recovery reference scope')
     need(closing_gap_steps is None or
-         (type(closing_gap_steps) is int and closing_gap_steps==6 and recover_closing_gap),
+         (type(closing_gap_steps) is int and closing_gap_steps in (6,11) and recover_closing_gap),
          'WP5 pilot closing-gap reference horizon')
     dt=float(np.float32(model['timestep']))
     clearance=model['reset_geometry']['collision_pose']['clearance']
@@ -612,8 +612,11 @@ def read_wp5_c2_coupled_geometry(model,gap_fn,obs,gate,*,force_only_first=False,
                 if (next_gap[lane,pair]<current[lane,pair] and
                     min(current[lane,pair],next_gap[lane,pair],forecast[lane,pair])<clearance):
                     now=current[lane,pair]
-                    opening=now if closing_gap_steps is None else (
-                        2*clearance+(closing_gap_steps-1)*now)/closing_gap_steps
+                    opening=now
+                    if closing_gap_steps is not None:
+                        opening=(2*clearance+(closing_gap_steps-1)*now)/closing_gap_steps
+                        if closing_gap_steps==11:
+                            opening=min(opening,(2*clearance+5*now)/6+0.0003)
                     required[pair]=max(required[pair],opening)
         best=point.copy()
         if joint_risk[lane]:
@@ -674,7 +677,7 @@ def read_c2_held_capture(model,requested,initial,record,*,operations=None,physic
     # Historical readers retain their original proposal mode.
     need(type(force_only_first) is bool and type(recover_closing_gap) is bool and
          (not force_only_first or (coupled_projection and
-          (physical_context is None or closing_gap_steps==6))) and
+          (physical_context is None or closing_gap_steps in (6,11)))) and
          (not recover_closing_gap or force_only_first),
          'WP5 held reader proposal mode')
     need(type(record) is dict and int(record['stage'])==0 and int(record['integrations'])==10 and
@@ -2683,7 +2686,7 @@ def reconcile_wp2_packet(raw,operations,inputs,limits,metadata,control_index,*,h
              (not coupled_projection or (geometry_reference is not None and not interior_projection)),
              'WP5 C2 packet coupled scope')
         need(closing_gap_steps is None or
-             (coupled_projection and type(closing_gap_steps) is int and closing_gap_steps==6),
+             (coupled_projection and type(closing_gap_steps) is int and closing_gap_steps in (6,11)),
              'WP5 C2 packet closing-gap proposal scope')
         proposal_mode=dict(force_only_first=closing_gap_steps is not None,
                            recover_closing_gap=closing_gap_steps is not None,
@@ -3762,7 +3765,7 @@ def read_wp5_physical_edge(jax,out,tick,receipts,operations,inputs,limits,metada
         plan=context['claim']['plan']
         need(scan_held and journal_plan_sha256 is not None and
              plan['schema']==WP5_PILOT_SCOPE and coupled_projection and
-             plan['closing_gap_proposal_steps']==6,'WP5 pilot physical reader claim')
+             plan['closing_gap_proposal_steps']==11,'WP5 pilot physical reader claim')
         closing_gap_steps=plan['closing_gap_proposal_steps']
     need(type(tick) is int and 0<=tick<32,'WP5 physical edge tick')
     need(type(completed_rollout) is bool and (not completed_rollout or

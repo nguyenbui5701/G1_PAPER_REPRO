@@ -308,6 +308,14 @@ class R4CandidateTest(unittest.TestCase):
         self.assertLess(moderate['replacement'][0,0],recover['replacement'][0,0])
         self.assertEqual(moderate['replacement'][1:].tobytes(),u2[1:].tobytes())
         self.assertEqual(moderate['lane_feasible'].tobytes(),original['lane_feasible'].tobytes())
+        finite_reserve['closing_gap_steps']=11
+        stronger=c.wp5_c2_geometry_viability(np,model,two_gaps,q2,v2,acc,m2,u2,g2,
+            constraint=(j2,d2,a2),**finite_reserve)
+        cold=read_wp5_c2_coupled_geometry(model,two_gaps,ob2,g2,**finite_reserve)
+        self.assertEqual(stronger['replacement'].tobytes(),cold['replacement'].tobytes())
+        self.assertGreater(stronger['replacement'][0,0],moderate['replacement'][0,0])
+        self.assertLess(stronger['replacement'][0,0],recover['replacement'][0,0])
+        self.assertEqual(stronger['lane_feasible'].tobytes(),original['lane_feasible'].tobytes())
         toy_acc=acc.copy();toy_acc[:,6:]=1000.*recover['replacement'].astype(np.float64)
         evaluated=c.wp5_c2_geometry_viability(np,model,two_gaps,q2,v2,toy_acc,m2,
             recover['replacement'],g2,constraint=(j2,d2,a2))

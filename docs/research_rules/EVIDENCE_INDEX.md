@@ -2911,3 +2911,8 @@ The source review, pinned focused tests and synthetic learner shape/permutation/
 ### LF1 v2.4.9 — Retained minimum-intervention comparison and proof timing (2026-12-15 ICT)
 
 - Host evidence archive /data/nguyenbui/iarl/lf1_geometry_minimum_ZuViO6sI.tar.gz SHA256 80ea5e43b12e121019927811dab3cc9b416042464e19e6ac73efaf4a65dd1cbe. Focused pinned 4/4 log, retained comparison of the original, finite-reserve and full-arrest predictions, exact 64-lane producer/reader agreement across 39 solves, and solve-bound proof timing. Original GPU run and gap archives checked against the preceding evidence index entry. No new GPU/Euler/optimizer operation.
+
+### LF1 v2.4.9 — Fifth GPU STOP and bounded predecessor reserve (2026-12-15 ICT)
+
+- Actual archive /data/nguyenbui/iarl/lf1_direct_scratch_run_YXFDACSE.tar.gz SHA256 fc1bfcf4fea67e260e132891fabe73ff720a47d1e19e1dcadf9ed20658df1501. Plan 192b655589f87c8f37dfd154131eebfd8e269031c1cc725a3464ae28870f2828. Worker SHA256 3ac6ef918e4897af6f4c119f00b28d8ae0750cd6f7c2b01e3438ccfd988484d4, resource samples 040c5074bb74a8bb167c4249ec49d6d4289d36254b50f5be4ec66a2dd3626844, and STOP 29d91f82594bbc4a362a08ca32be0c2a81e5fb744a958ac112c75eeaaadd3d09. Failing packet shard_001/physical_packet_05.leaf SHA256 8f53db9f8b56cbc752b1f99a0982c260c94fca16e9e4a576ef76dc26224ee41c.
+- Follow-up archive /data/nguyenbui/iarl/lf1_geometry_reserve_stop_UsYJGYta.tar.gz SHA256 42b76d5c121c6905d26bb1577674eb4168a7b7d75d797d5222fd0484f8346621. Eleven manifest checks, recorded chronology, GPU timing and partial rewards/tracking, retained-state comparisons and focused tests. The candidate reserve comparison is a fixed-active-set model calculation. No alternate trajectory was run for this analysis.
