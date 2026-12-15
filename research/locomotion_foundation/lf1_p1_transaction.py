@@ -208,6 +208,8 @@ def _candidate_rollout(jax,jp,np,optax,stats,losses,network,state,audited,
     else:
         from .lf1_r4_candidate import wp5_live_worker
         context=wp5_live_worker()
+        need('evaluation' not in context[3] and 'evaluation' not in context[4],
+             'WP5 evaluation claim prohibits optimizer transaction')
         source_plan=journal.records[0]['event']['value']['contract']
         need((wp5.parts[0][0].out.parent==Path(root) and wp5.plan==source_plan) if recovered is None else
              (context[2]==Path(root) and context[3] is recovered and context[4]['plan_sha256']==source_plan and
@@ -2085,7 +2087,9 @@ class WP5Rollout:
         need(not self.pilot_held or self.pilot_native,'WP5 pilot learner initialization HOLD')
         from .lf1_p1_learner import make_production_audit
         from .lf1_r4_candidate import wp5_live_worker
-        wp5_live_worker(capture=self.parts[0][0],plan_sha256=self.plan)
+        context=wp5_live_worker(capture=self.parts[0][0],plan_sha256=self.plan)
+        need('evaluation' not in context[3] and 'evaluation' not in context[4],
+             'WP5 evaluation claim prohibits scratch learner initialization')
         need(self.phase=='fresh' and not hasattr(self,'_learner') and
              seed==(self.seed if self.pilot_native else FRESH_TRAIN_ROOT),
              'WP5 fresh learner scope')
@@ -2094,6 +2098,12 @@ class WP5Rollout:
         return self._learner[0](seed,self.initialize)
 
     def evaluate_frozen(self,api,network,projection):
+        """Reuse the same live all-row reader ledger as the PPO transaction."""
+        from .lf1_r4_solver_exit_witness import wp5_reader_group
+        with wp5_reader_group(live=True):
+            return self._evaluate_frozen(api,network,projection)
+
+    def _evaluate_frozen(self,api,network,projection):
         """Held deterministic assessment using the existing accepted collector.
 
         Requires a distinct source-bound evaluation claim (not an existing
@@ -2158,6 +2168,12 @@ class WP5Rollout:
                  and pack(jax,np,projection,CAP)==initial_projection,
                  'WP5 frozen evaluation coverage or policy mutation')
             self.check_resources()
+            from .lf1_r4_solver_exit_witness import _wp5_live
+            ledger=_wp5_live.get()
+            need(ledger is not None and ledger['pending'] is None and ledger['writing'] is None
+                 and len(ledger['edges'])==UNROLL*len(self.parts)
+                 and all(n==2 for _,n in ledger['edges'].values()),
+                 'WP5 frozen evaluation all-row independent readback')
             steps=sum(x['integrated_substeps'] for x in reports)
             def total(k):return sum(x[k] for x in reports)
             def vector(k):return np.sum([x[k] for x in reports],axis=0,dtype=np.float64)
@@ -2409,7 +2425,9 @@ class WP5Rollout:
         wp5_live_worker()
         from .lf1_p0 import JournalWriter,read_journal
         sink=self.parts[0][0]
-        wp5_live_worker(capture=sink,plan_sha256=self.plan)
+        context=wp5_live_worker(capture=sink,plan_sha256=self.plan)
+        need('evaluation' not in context[3] and 'evaluation' not in context[4],
+             'WP5 evaluation claim prohibits training journal')
         need(self.phase=='ready' and sink.external and header['block']==1 and
              header['contract']==self.plan,'WP5 fresh transaction scope')
         root=directory(sink.out.parent)
