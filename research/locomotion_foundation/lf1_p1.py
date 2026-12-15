@@ -696,8 +696,9 @@ def read_pre_sgd(np,path,manifest_receipt,model,limits,*,lanes=LANES,unroll=UNRO
     c2_held=bool(getattr(wp5,'c2_held',False))
     if wp5 is not None:
         from .lf1_p1_transaction import WP5Rollout
-        need(type(wp5) is WP5Rollout and research_projection and (lanes,unroll)==(LANES,UNROLL)
-             and wp5.inputs['model'] is model and wp5.limits is limits and len(wp5.parts)*wp5.size==LANES,
+        need(type(wp5) is WP5Rollout and research_projection and (lanes,unroll)==(wp5.lanes,UNROLL)
+             and lanes==(256 if wp5.pilot_held else LANES)
+             and wp5.inputs['model'] is model and wp5.limits is limits and len(wp5.parts)*wp5.size==lanes,
              'WP5 physical transaction scope')
     if archive is not None:
         from .lf1_r3_archive import R2Archive

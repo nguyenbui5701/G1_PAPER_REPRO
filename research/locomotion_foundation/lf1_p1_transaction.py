@@ -171,19 +171,19 @@ def bind_optimizer_edge(np,before,after,grad,updates):
     return dict(adam_count=int(n[counts[0]]),parameter_add_max_error=err,
                 adam_arithmetic_verified=False,committed=False)
 
-def bind_pre_sgd_fullstate(np,before,collected,weights,start,end,*,rollout):
+def bind_pre_sgd_fullstate(np,before,collected,weights,start,end,*,rollout,pilot_held=False):
     """Frozen learner/counters and exact anchor binding BEFORE any SGD.
     
     This is a typed collection-edge check, not a native substep or RNG proof.
     """
     from .lf1_p1_state import FROZEN
-    b=read_state(np,before,sha(before),rollout)
-    c=read_state(np,collected,sha(collected),rollout)
+    b=read_state(np,before,sha(before),rollout,pilot_held=pilot_held)
+    c=read_state(np,collected,sha(collected),rollout,pilot_held=pilot_held)
     need(b[:2]==c[:2],'pre-SGD fullstate schema')
     for name in FROZEN:exact(b[2][name],c[2][name],'pre-SGD frozen '+name)
     exact(dict(b[2]['params'],**b[2]['normalizer']),flat(np,weights),'pre-SGD state')
-    bind_anchor(np,before,sha(before),rollout,start)
-    bind_anchor(np,collected,sha(collected),rollout,end)
+    bind_anchor(np,before,sha(before),rollout,start,pilot_held=pilot_held)
+    bind_anchor(np,collected,sha(collected),rollout,end,pilot_held=pilot_held)
     return dict(before=sha(before),collected=sha(collected),weights=sha(weights),
                 typed_collection_edge_verified=True,optimizer_updates=0,
                 rng_replay_verified=False,committed=False,runtime_authorized=False)
@@ -203,6 +203,13 @@ def _candidate_rollout(jax,jp,np,optax,stats,losses,network,state,audited,
         wp5_live_worker()
         need(wp5.parts[0][0].out.parent==Path(root) and wp5.plan==journal.records[0]['event']['value']['contract'],
              'WP5 optimizer transaction scope')
+    pilot_held=bool(getattr(wp5,'pilot_held',False))
+    lanes=wp5.lanes if pilot_held else LANES
+    rows_count=lanes*UNROLL
+    batch=lanes//8 if pilot_held else BATCH
+    need((not pilot_held or (lanes,batch)==(256,32)) and
+         pilot_held==(journal.records[0]['event']['value'].get('schema')=='LF1_P0_PILOT_JOURNAL_1'),
+         'WP5 optimizer pilot scope')
     root=directory(root);path=directory(rollout_path)
     need(audited['pre_sgd_measurements_pass'] is True,'audit status')
     if wp5 is None:
@@ -211,9 +218,9 @@ def _candidate_rollout(jax,jp,np,optax,stats,losses,network,state,audited,
         from .lf1_r4_solver_exit_witness import _wp5_live
         ledger=_wp5_live.get()
         need(ledger is not None and ledger['pending'] is None and ledger['writing'] is None and
-             len(ledger['edges'])==ROWS//wp5.size and
+             len(ledger['edges'])==rows_count//wp5.size and
              all(n==1 for _,n in ledger['edges'].values()),'WP5 captured live replay inventory')
-        report=read_pre_sgd(np,path,manifest_receipt,model,limits,research_projection=True,wp5=wp5)
+        report=read_pre_sgd(np,path,manifest_receipt,model,limits,lanes=lanes,research_projection=True,wp5=wp5)
         need(all(n==2 for _,n in ledger['edges'].values()),'WP5 persisted replay inventory')
         wp5.check_resources()
     need(report['pre_sgd_measurements_pass'] is True,'persisted pre-SGD gate')
@@ -230,14 +237,14 @@ def _candidate_rollout(jax,jp,np,optax,stats,losses,network,state,audited,
     def get(name):return read_packet(path/name,a[name],PACKET_CAP)
     def fields(name):return {k[2:-2]:v for k,v in flat(np,get(name)).items()}
     behavior=fields('behavior.leaf');gae=fields('gae.leaf')
-    data=audited['data'];bind_loss_inputs(np,data,behavior,gae)
+    data=audited['data'];bind_loss_inputs(np,data,behavior,gae,lanes=lanes)
     r=state['rollouts']
     collected=dict(state,environment=audited['environment'],collector_key=audited['collector_key'])
     before=pack(jax,np,state if wp5 is None else wp5.boundary(state,False),CAP)
     c=pack(jax,np,collected if wp5 is None else wp5.boundary(collected,True),CAP)
     bind_pre_sgd_fullstate(np,before,c,get('weights.leaf'),get('start.leaf'),
-                           get('end.leaf'),rollout=r)
-    journal.append(dict(kind='pre_sgd',rollout=local_rollout,controls=ROWS,
+                           get('end.leaf'),rollout=r,pilot_held=pilot_held)
+    journal.append(dict(kind='pre_sgd',rollout=local_rollout,controls=rows_count,
                         behavior_packet=a['behavior.leaf']['sha256'],gae_packet=a['gae.leaf']['sha256'],
                         physical_packet=manifest_receipt['sha256']))
     # Exclusive evidence directory separate from fixed P1 measurement inventory.
@@ -250,12 +257,12 @@ def _candidate_rollout(jax,jp,np,optax,stats,losses,network,state,audited,
         # Physical and auxiliary evidence already verified and retained.
         data=data._replace(extras=dict(policy_extras=data.extras['policy_extras'],
             state_extras=dict(truncation=data.extras['state_extras']['truncation'])))
-    normalizer,norm_report=bind_normalizer(jax,np,stats,state['normalizer'],data.observation,r)
+    normalizer,norm_report=bind_normalizer(jax,np,stats,state['normalizer'],data.observation,r,pilot_held=pilot_held)
     norm=write_packet(work/'normalizer.leaf',pack(jax,np,dict(normalizer=normalizer)),PACKET_CAP)
     params=state['params'];os=state['optimizer']
     from .lf1_p1_learner import make_production_optimizer
     optimizer=make_production_optimizer(optax)
-    rows,final=schedule(jax,np,state['sgd_key'])
+    rows,final=schedule(jax,np,state['sgd_key'],pilot_held=pilot_held)
     # Build one compiled projected objective, not forty distinct JIT functions.
     grad_fn=compiled_gradient(jax,losses,network)
     @jax.jit
@@ -279,7 +286,7 @@ def _candidate_rollout(jax,jp,np,optax,stats,losses,network,state,audited,
         if wp5 is not None:wp5.check_deadline()
         (loss,(metrics,witness)),grad=grad_fn(params,normalizer,mb,key)
         jax.block_until_ready((loss,metrics,witness,grad))
-        check_witness(np,witness,lanes=BATCH,unroll=UNROLL)
+        check_witness(np,witness,lanes=batch,unroll=UNROLL)
         need(jax.tree_util.tree_structure(grad)==jax.tree_util.tree_structure(params)
              and all(x.dtype==jp.float32 and bool(jp.all(jp.isfinite(x)))
                      for x in jax.tree_util.tree_leaves((loss,metrics,grad))),'gradient finite/schema')
@@ -294,7 +301,7 @@ def _candidate_rollout(jax,jp,np,optax,stats,losses,network,state,audited,
             actual_gradient=flat(np,read_packet(directory_name/'gradient.leaf',g,PACKET_CAP))
             actual_weights=flat(np,read_packet(directory_name/'weights.leaf',weights,PACKET_CAP))
             replay=replay_minibatch(np,witness,actual_weights,behavior,gae,row['indices'],limits,
-                                    gradient=actual_gradient)
+                                    gradient=actual_gradient,pilot_held=pilot_held)
             metric=put('metrics.leaf',dict(loss=loss,metrics=metrics))
             loss_report=loss_reference(np,witness,flat(np,read_packet(directory_name/'metrics.leaf',metric,PACKET_CAP)))
             proposal=wp5_learning_gate(np,replay['gradient_reference'],loss=loss_report)
@@ -327,10 +334,10 @@ def _candidate_rollout(jax,jp,np,optax,stats,losses,network,state,audited,
         receipts.append(receipt);params,os,previous=p2,o2,after
         if wp5 is not None:wp5.check_deadline()
     candidate=dict(collected,params=params,optimizer=os,normalizer=normalizer,
-                   sgd_key=jp.asarray(final),env_steps=state['env_steps']+ROWS,
+                   sgd_key=jp.asarray(final),env_steps=state['env_steps']+rows_count,
                    optimizer_updates=state['optimizer_updates']+UPDATES,rollouts=r+1)
     persisted=candidate if wp5 is None else wp5.boundary(candidate,True)
-    candidate_receipt=write_state(states/('boundary_%02d.leaf'%(local_rollout+1)),jax,np,persisted,r+1)
+    candidate_receipt=write_state(states/('boundary_%02d.leaf'%(local_rollout+1)),jax,np,persisted,r+1,pilot_held=pilot_held)
     schema='LF1_P1_OPTIMIZER_1' if wp5 is None else 'LF1_WP5_SHARDED_OPTIMIZER_1'
     transaction_receipt=write_packet(work/'manifest.json',canonical(dict(schema=schema,
         rollout=r,normalizer=norm,initial_optimizer=initial_optimizer,updates=receipts,before=sha(before),collected=collected_receipt,
@@ -345,7 +352,7 @@ def subset(a,name):
     return {k:v for k,v in a.items() if k.startswith("['"+name+"']")}
 
 def read_update_edge(np,path,receipt,*,previous,normalizer,expected_row,event,global_update,
-                     behavior,gae,limits,wp5=False):
+                     behavior,gae,limits,wp5=False,pilot_held=False):
     """Re-open an actual update edge; never trust producer metrics/booleans."""
     path=directory(path)
     u=manifest(path/'manifest.json',receipt,MANIFEST_CAP)
@@ -368,7 +375,7 @@ def read_update_edge(np,path,receipt,*,previous,normalizer,expected_row,event,gl
     need(type(wp5) is bool,'WP5 update reader scope')
     grad=flat(np,read('gradient'))
     report=replay_minibatch(np,witness,weights,behavior,gae,expected_row['indices'],limits,
-                            gradient=grad if wp5 else None)
+                            gradient=grad if wp5 else None,pilot_held=pilot_held)
     need(report['existing_numerical_limits_pass'],'independent minibatch replay')
     marker=manifest(path/'adam_begin.json',u['adam_begin'],MANIFEST_CAP)
     need(marker==dict(update=event['update'],gradient=u['gradient']['sha256']),'Adam begin witness')
@@ -399,8 +406,14 @@ def read_transaction(jax,np,root,local_rollout,header,journal,receipt,chain_rece
     """
     from .lf1_p0 import replay
     from .lf1_p1_state import bind_rollout
+    pilot_held=bool(getattr(wp5,'pilot_held',False))
+    lanes=wp5.lanes if pilot_held else LANES
+    rows_count=lanes*UNROLL
+    batch=lanes//8 if pilot_held else BATCH
+    need((not pilot_held or (lanes,batch)==(256,32)) and
+         pilot_held==(header.get('schema')=='LF1_P0_PILOT_JOURNAL_1'),'WP5 reader pilot scope')
     root=directory(root);states=directory(root/'states')
-    need(type(local_rollout) is int and 0<=local_rollout<38,'local rollout')
+    need(type(local_rollout) is int and 0<=local_rollout<(1 if pilot_held else 38),'local rollout')
     status=replay(header,journal)
     need(status['completed_rollouts']>local_rollout,'incomplete rollout journal')
     r=(header['block']-1)*38+local_rollout
@@ -431,7 +444,7 @@ def read_transaction(jax,np,root,local_rollout,header,journal,receipt,chain_rece
     else:
         from .lf1_r4_solver_exit_witness import wp5_reader_group
         with wp5_reader_group():
-            report=read_pre_sgd(np,path,mr,model,limits,research_projection=True,wp5=wp5)
+            report=read_pre_sgd(np,path,mr,model,limits,lanes=lanes,research_projection=True,wp5=wp5)
     need(report['pre_sgd_measurements_pass'] is True,'actual pre-SGD measurements')
     a=manifest(mp,mr,PACKET_CAP)['artifacts']
     need(a['behavior.leaf']['sha256']==pre[0]['behavior_packet'] and
@@ -441,10 +454,10 @@ def read_transaction(jax,np,root,local_rollout,header,journal,receipt,chain_rece
     behavior=fields('behavior.leaf');gae=fields('gae.leaf')
     edge=bind_rollout(np,before,collected,final,get('weights.leaf'),rollout=r,
                       expected=dict(before=sha(before),collected=sha(collected),
-                                    after=sha(final),weights=a['weights.leaf']['sha256']))
-    bind_anchor(np,before,sha(before),r,get('start.leaf'))
-    bind_anchor(np,collected,sha(collected),r,get('end.leaf'))
-    _,_,bg=read_state(np,before,sha(before),r);_,_,fg=read_state(np,final,sha(final),r+1)
+                                    after=sha(final),weights=a['weights.leaf']['sha256']),pilot_held=pilot_held)
+    bind_anchor(np,before,sha(before),r,get('start.leaf'),pilot_held=pilot_held)
+    bind_anchor(np,collected,sha(collected),r,get('end.leaf'),pilot_held=pilot_held)
+    _,_,bg=read_state(np,before,sha(before),r,pilot_held=pilot_held);_,_,fg=read_state(np,final,sha(final),r+1,pilot_held=pilot_held)
     if wp5 is not None:
         # bind_rollout has already compared collected and final carries bytewise.
         for end,groups in ((False,bg),(True,fg)):
@@ -455,8 +468,8 @@ def read_transaction(jax,np,root,local_rollout,header,journal,receipt,chain_rece
     exact(normalizer,fg['normalizer'],'final normalizer identity')
     norm=normalizer_reference(np,bg['normalizer'],normalizer,
                                {'state':behavior['obs'],'privileged_state':gae['obs']},
-                               previous_count=r*ROWS)
-    rows,key=schedule(jax,np,bg['sgd_key']["['sgd_key']"])
+                               rows=rows_count,previous_count=r*rows_count)
+    rows,key=schedule(jax,np,bg['sgd_key']["['sgd_key']"],pilot_held=pilot_held)
     exact({"['sgd_key']":key},fg['sgd_key'],'final SGD key')
     # Initial optimizer/params packet is reconstructed via trusted structure
     # only by the producer; reader compares first before hash via a persisted
@@ -471,14 +484,14 @@ def read_transaction(jax,np,root,local_rollout,header,journal,receipt,chain_rece
         if wp5 is not None:wp5.check_deadline()
         previous,rep=read_update_edge(np,work/('update_%02d'%i),tx['updates'][i],
             previous=previous,normalizer=normalizer,expected_row=row,event=updates[i],
-            global_update=r*UPDATES+i+1,behavior=behavior,gae=gae,limits=limits,wp5=wp5 is not None)
+            global_update=r*UPDATES+i+1,behavior=behavior,gae=gae,limits=limits,wp5=wp5 is not None,pilot_held=pilot_held)
         reports.append(rep)
     exact(dict(fg['params'],**fg['optimizer']),flat(np,previous),'final optimizer state')
     learning={}
     if wp5 is not None:
         refs=[x['numerical']['gradient_reference'] for x in reports]
         need(len(refs)==UPDATES and all(x['comparison']['comparison_complete'] and
-             x['rows']==BATCH*UNROLL and x['gradient_elements']==457979 for x in refs),
+             x['rows']==batch*UNROLL and x['gradient_elements']==457979 for x in refs),
              'WP5 complete independent gradient diagnostic coverage')
         learning['learning_reference']=dict(gradient_comparisons=len(refs),adam_references=len(reports),
             gradient_max_abs_error=max(x['comparison']['max_abs_error'] for x in refs),
