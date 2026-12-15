@@ -184,12 +184,32 @@ def _wp5_scan_point(xp,g,joint,force,slo,shi,q,requested):
     return dict(target=target,valid=valid,lower=lo,upper=hi,guard=guard,
                 interval=interval,finite=finite,demand=demand,request_finite=request_finite)
 
-def _wp5_point_joint_risk(xp,joints,q,v,*,horizon=3./256.):
-    """Constant-velocity warning, not a certified braking or invariant set."""
+def _wp5_point_joint_risk(xp,joints,q,v,*,horizon=3./256.,acceleration=None,reserve=0.):
+    """Scoped predictive warning, not a certified braking or invariant set.
+
+    Default is the historical constant-velocity point rule. At a fully
+    accepted pilot boundary, V2 also checks a one-substep acceleration
+    forecast in both directions and an inward reserve. It does not widen
+    joint/target limits or assume acceleration persists for a full control.
+    """
     need(horizon in (3./256.,.02),'WP5 joint risk horizon')
+    need((acceleration is None and reserve==0.) or
+         (acceleration is not None and acceleration.shape==q.shape and
+          horizon==.02 and reserve==.001),'WP5 joint risk acceleration scope')
     q,v=q.astype(xp.float64),v.astype(xp.float64)
     distance=xp.where(v<0,q-joints[:,0],joints[:,1]-q)
-    return distance,(v!=0)&(distance<abs(v)*horizon)
+    if acceleration is None:
+        return distance,(v!=0)&(distance<abs(v)*horizon)
+    a=acceleration.astype(xp.float64)
+    dt=float(__import__('struct').unpack('f',__import__('struct').pack('f',.002))[0])
+    # The maximum of actual and one-step projected outward speed is a
+    # warning heuristic. Opposite-direction motion is checked separately.
+    next_v=v+dt*a
+    lower_speed=xp.maximum(xp.maximum(-v,-next_v),0.)
+    upper_speed=xp.maximum(xp.maximum(v,next_v),0.)
+    lower=(lower_speed>0.)&(q-joints[:,0]<reserve+horizon*lower_speed)
+    upper=(upper_speed>0.)&(joints[:,1]-q<reserve+horizon*upper_speed)
+    return distance,lower|upper
 
 
 def _wp5_c2_response(np,mass,jacobian,weight,gain):
@@ -2635,7 +2655,7 @@ def wp5_terminal_delivery(jax,jp,env,state,action,requested,views,substeps):
     return jax.vmap(one)(state,action,requested,views,lane_sub)
 
 
-def wp4_host_projection(native_raw, joystick_raw=None, *, research_batch=False,pilot_held=False,viability_terminal=False):
+def wp4_host_projection(native_raw, joystick_raw=None, *, research_batch=False,pilot_held=False,viability_terminal=False,viability_rule='ACCEPTED_BOUNDARY_OUTWARD_20MS_V1'):
     """Compile the held scalar host projection from immutable R15 sources.
 
     No execution, native loader, reset or authorization. Reuse the pinned
@@ -2646,6 +2666,9 @@ def wp4_host_projection(native_raw, joystick_raw=None, *, research_batch=False,p
     need(type(pilot_held) is bool and (not pilot_held or research_batch),'WP5 pilot collector projection scope')
     need(type(viability_terminal) is bool and (not viability_terminal or pilot_held),
          'WP5 viability terminal projection scope')
+    need(viability_rule=='ACCEPTED_BOUNDARY_OUTWARD_20MS_V1' or
+         (viability_terminal and viability_rule=='ACCEPTED_BOUNDARY_OUTWARD_20MS_V2'),
+         'WP5 viability terminal rule scope')
     from .source_projection import project_fixture_joystick, replace_unique
     need(type(native_raw) is bytes and hashlib.sha1(
         b'blob '+str(len(native_raw)).encode()+b'\0'+native_raw).hexdigest()
@@ -2996,10 +3019,12 @@ def wp4_host_projection(native_raw, joystick_raw=None, *, research_batch=False,p
         source=replace_unique(source,'        "lf0_native_done": jp.array(False),',
             '        "lf0_native_done": jp.array(False),\n'
             '        "lf1_viability_terminal": jp.array(False),')
+        risk_arguments=('horizon=.02, acceleration=integrated_data.qacc_warmstart[6:], reserve=.001'
+                        if viability_rule=='ACCEPTED_BOUNDARY_OUTWARD_20MS_V2' else 'horizon=.02')
         source=replace_unique(source,'    done = native_done | state.info["lf0_fixture_terminal"]',
             '    from research.locomotion_foundation.lf1_r4_candidate import _wp5_point_joint_risk\n'
             '    _, risk = _wp5_point_joint_risk(jp, self.mjx_model.jnt_range[1:].astype(jp.float64),\n'
-            '        integrated_data.qpos[7:], integrated_data.qvel[6:], horizon=.02)\n'
+            '        integrated_data.qpos[7:], integrated_data.qvel[6:], '+risk_arguments+')\n'
             '    preventive = (~native_done) & jp.any(risk)\n'
             '    state.info["lf1_viability_terminal"] = preventive\n'
             '    done = native_done | state.info["lf0_fixture_terminal"] | preventive')
@@ -6667,7 +6692,8 @@ def wp5_pilot_plan(root):
     seed_receipt=verify_lf1_seeds(root,c,extra=extra,fresh_seed_availability=True,pilot_seed=seed)
     prepared=prepare_native_source()
     projection=wp4_host_projection((directory/'native_binding.py').read_bytes(),
-        Path(prepared['source_path']).read_bytes(),research_batch=True,pilot_held=True,viability_terminal=True)
+        Path(prepared['source_path']).read_bytes(),research_batch=True,pilot_held=True,viability_terminal=True,
+        viability_rule='ACCEPTED_BOUNDARY_OUTWARD_20MS_V2')
     contract=wp5_contract(pilot_native=True)
     t.wp5_evidence_parent(attempt_bytes=contract['attempt_bytes'],reserve_bytes=contract['reserve_bytes'])
     crb=mb.spatial_force_source_witness(root,c,deterministic_crb=True)['deterministic_crb']
@@ -6690,7 +6716,7 @@ def wp5_pilot_plan(root):
         point_joint_braking='PREVIOUS_SOLVE_STOPPING_DISTANCE_V1',
         joint_hull_proposal_reserve_rad=0.,
         previous_control_joint_braking=True,
-        viability_terminal_rule='ACCEPTED_BOUNDARY_OUTWARD_20MS_V1',
+        viability_terminal_rule='ACCEPTED_BOUNDARY_OUTWARD_20MS_V2',
         retained_training_rows=0,learning_rate=.0001,runtime_authorized=False,
         production_authorized=False,retry_allowed=False)
     return plan,c,retained,evidence
@@ -7972,7 +7998,8 @@ def wp5_native_worker(*,r5_fresh=False,pilot_sha256=None):
             prepared=prepare_native_source()
             projected=wp4_host_projection((root/'research/locomotion_foundation/native_binding.py').read_bytes(),
                 Path(prepared['source_path']).read_bytes(),research_batch=True,pilot_held=pilot,
-                viability_terminal=pilot and seal.get('viability_terminal_rule')=='ACCEPTED_BOUNDARY_OUTWARD_20MS_V1')
+                viability_terminal=pilot and seal.get('viability_terminal_rule') is not None,
+                viability_rule=seal.get('viability_terminal_rule','ACCEPTED_BOUNDARY_OUTWARD_20MS_V1'))
             need({k:b.sha(v.encode()) for k,v in projected.items()}==seal['projection'],'WP5 projection identity')
             scope=dict(vars(nq),require_grant=live)
             exec(compile(old._loader_source(),'<WP5 exact held loader>','exec',dont_inherit=True),scope)

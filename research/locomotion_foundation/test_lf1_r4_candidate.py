@@ -1283,6 +1283,14 @@ class R4CandidateTest(unittest.TestCase):
         _,old=_wp5_point_joint_risk(np,bounds,q,v)
         np.testing.assert_array_equal(old.any(axis=1),[True,False,False])
         with self.assertRaises(ValueError):_wp5_point_joint_risk(np,bounds,q,v,horizon=1.)
+        # V2 detects acceleration towards either boundary even from rest,
+        # preserves the strict hard bound, and does not warn on inward motion.
+        q=np.zeros((4,29),np.float32);v=np.zeros_like(q);a=np.zeros_like(q,dtype=np.float64)
+        q[:,0]=[-.26,.26,-.26,.26];a[:,0]=[-40.,40.,40.,-40.]
+        _,risk=_wp5_point_joint_risk(np,bounds,q,v,horizon=.02,acceleration=a,reserve=.001)
+        np.testing.assert_array_equal(risk.any(axis=1),[True,True,False,False])
+        with self.assertRaises(ValueError):
+            _wp5_point_joint_risk(np,bounds,q,v,acceleration=a,reserve=.001)
 
     def test_wp5_preventive_terminal_reset_reader(self):
         import jax
@@ -1291,7 +1299,7 @@ class R4CandidateTest(unittest.TestCase):
         from .fullstate import leaf_packet
         from .lf1_p1_chain import write_packet
         from .lf1_r4_solver_exit_witness import read_wp5_reset_edge
-        D=namedtuple('PreventiveData','qpos qvel ctrl')
+        D=namedtuple('PreventiveData','qpos qvel ctrl qacc_warmstart')
         S=namedtuple('PreventiveState','data obs reward done info')
         T=namedtuple('PreventiveTransition','observation action reward discount next_observation extras')
         closed=np.array([True,False]);false=np.zeros(2,np.bool_)
@@ -1303,12 +1311,13 @@ class R4CandidateTest(unittest.TestCase):
         ep=np.array([0,3],np.int32)
         info=dict(step=np.array([12,9],np.int32),lf0_native_done=false,
                   lf0_fixture_terminal=false,lf1_viability_terminal=closed)
-        terminal=S(D(q,v,target),obs,np.array([-.2,1.],np.float32),closed.astype(np.float32),info)
+        acceleration=np.zeros((2,35),np.float64)
+        terminal=S(D(q,v,target,acceleration),obs,np.array([-.2,1.],np.float32),closed.astype(np.float32),info)
         q_reset=q.copy();q_reset[0,7]=0.
         post_obs={k:x.copy() for k,x in obs.items()}
         for x in post_obs.values():x[0]=0.
         post_keys=keys.copy();post_keys[0]=np.asarray(jax.random.split(keys[0])[0])
-        fresh=S(D(q_reset,np.zeros_like(v),target),post_obs,np.array([0.,1.],np.float32),
+        fresh=S(D(q_reset,np.zeros_like(v),target,acceleration),post_obs,np.array([0.,1.],np.float32),
                 np.zeros(2,np.float32),dict(info,step=np.array([0,9],np.int32),lf1_viability_terminal=false))
         transition=T(obs,target,terminal.reward,(~closed).astype(np.float32),obs,
                      dict(state_extras=dict(lf0_closed=closed,lf0_terminal=closed,
@@ -1327,6 +1336,9 @@ class R4CandidateTest(unittest.TestCase):
             result=read_wp5_reset_edge(jax,np,out,0,receipts,viability_terminal_model=model())
             self.assertEqual(result['closed_lanes'],1)
             self.assertEqual(result['preventive_terminal_count'],1)
+            v2=read_wp5_reset_edge(jax,np,out,0,receipts,viability_terminal_model=model(),
+                viability_rule='ACCEPTED_BOUNDARY_OUTWARD_20MS_V2')
+            self.assertEqual(v2['preventive_terminal_count'],1)
             self.assertTrue(result['open_lane_leaf_identity'])
             self.assertTrue(result['reset_rng_episode_continuity'])
             with self.assertRaisesRegex(ValueError,'terminal policy scope'):

@@ -3903,6 +3903,7 @@ def read_wp5_physical_edge(jax,out,tick,receipts,operations,inputs,limits,metada
     point_joint_braking=False
     joint_reserve=0.
     viability_terminal_model=None
+    terminal_rule=None
     if pilot_held and jax.default_backend()!='cpu':
         from .lf1_r4_candidate import wp5_c2_physical_live,WP5_PILOT_SCOPE
         context=wp5_c2_physical_live(out=out,plan_sha256=journal_plan_sha256)
@@ -3918,7 +3919,8 @@ def read_wp5_physical_edge(jax,out,tick,receipts,operations,inputs,limits,metada
         need(plan['previous_control_joint_braking'] is True and joint_reserve==0.,
              'WP5 pilot physical reader previous control braking scope')
         terminal_rule=plan.get('viability_terminal_rule')
-        need(terminal_rule in (None,'ACCEPTED_BOUNDARY_OUTWARD_20MS_V1'),'WP5 pilot terminal rule')
+        need(terminal_rule in (None,'ACCEPTED_BOUNDARY_OUTWARD_20MS_V1',
+                              'ACCEPTED_BOUNDARY_OUTWARD_20MS_V2'),'WP5 pilot terminal rule')
         if terminal_rule is not None:viability_terminal_model=inputs['model']
     need(type(tick) is int and 0<=tick<32,'WP5 physical edge tick')
     need(type(completed_rollout) is bool and (not completed_rollout or
@@ -4163,7 +4165,8 @@ def read_wp5_physical_edge(jax,out,tick,receipts,operations,inputs,limits,metada
         name=phase+'_%02d.leaf'%tick
         reset_receipts[name]=receipts[name]
     reset_review=read_wp5_reset_edge(jax,np,out,tick,reset_receipts,
-        viability_terminal_model=viability_terminal_model)
+        viability_terminal_model=viability_terminal_model,
+        viability_rule=terminal_rule or 'ACCEPTED_BOUNDARY_OUTWARD_20MS_V1')
     result.update(full_Data_transport_verified=True,learning_transport_verified=True,
                   reset_edge=reset_review)
     if journal_bound and (not completed_rollout or tick==31):
@@ -4413,7 +4416,8 @@ def read_wp5_reset_lineage(jax,np,out,receipts,tick,plan_sha256,inputs,limits,me
                 runtime_authorized=False,scientific_acceptance=False)
 
 
-def read_wp5_reset_edge(jax,np,out,tick,receipts,*,viability_terminal_model=None):
+def read_wp5_reset_edge(jax,np,out,tick,receipts,*,viability_terminal_model=None,
+                        viability_rule='ACCEPTED_BOUNDARY_OUTWARD_20MS_V1'):
     """Independent persisted terminal/transition/successor leaf transport.
     
     Distinct natural-closure lifecycle; no native solve or producer callback.
@@ -4456,6 +4460,9 @@ def read_wp5_reset_edge(jax,np,out,tick,receipts,*,viability_terminal_model=None
     reason=prefix+".info['lf1_viability_terminal']"
     need((reason in pre)==(viability_terminal_model is not None),'WP5 terminal policy scope')
     preventive_count=0
+    need(viability_rule=='ACCEPTED_BOUNDARY_OUTWARD_20MS_V1' or
+         (viability_terminal_model is not None and viability_rule=='ACCEPTED_BOUNDARY_OUTWARD_20MS_V2'),
+         'WP5 independent terminal rule')
     if viability_terminal_model is not None:
         q=pre[prefix+'.data.qpos'];v=pre[prefix+'.data.qvel']
         native=pre[prefix+".info['lf0_native_done']"]
@@ -4466,12 +4473,25 @@ def read_wp5_reset_edge(jax,np,out,tick,receipts,*,viability_terminal_model=None
         bounds=np.asarray([r['joint_range'] for r in viability_terminal_model['rows']],np.float32).astype(np.float64)
         need(bounds.shape==(29,2) and np.isfinite(bounds).all(),'WP5 preventive terminal joint bounds')
         predicted=np.zeros(lanes,np.bool_)
+        acceleration=None
+        if viability_rule=='ACCEPTED_BOUNDARY_OUTWARD_20MS_V2':
+            acceleration=pre[prefix+'.data.qacc_warmstart']
+            need(acceleration.shape==(lanes,35) and acceleration.dtype in (np.float32,np.float64) and
+                 np.isfinite(acceleration).all(),'WP5 preventive terminal acceleration')
         for lane in range(lanes):
             if native[lane]:continue
             for j,(low,high) in enumerate(bounds):
                 position=float(q[lane,j+7]);velocity=float(v[lane,j+6])
                 distance=position-low if velocity<0 else high-position
-                if velocity!=0. and distance<abs(velocity)*.02:
+                if acceleration is None:
+                    warning=velocity!=0. and distance<abs(velocity)*.02
+                else:
+                    next_velocity=velocity+float(np.float32(.002))*float(acceleration[lane,j+6])
+                    lower_speed=max(0.,-velocity,-next_velocity)
+                    upper_speed=max(0.,velocity,next_velocity)
+                    warning=((lower_speed>0. and position-low<.001+.02*lower_speed) or
+                             (upper_speed>0. and high-position<.001+.02*upper_speed))
+                if warning:
                     predicted[lane]=True;break
         need(same(pre[reason],predicted) and same(done,(native|predicted).astype(np.float32)),
              'WP5 independent preventive terminal identity')
