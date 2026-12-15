@@ -176,6 +176,36 @@ class R4CandidateTest(unittest.TestCase):
                                               constraint=(jac,stiffness,active))
         ref=read_wp5_c2_coupled_geometry(model,two_gaps,obs,g)
         self.assertEqual({k:x.tobytes() for k,x in measured.items()},{k:x.tobytes() for k,x in ref.items()})
+        # Preserve the FP64 excursion from the fresh tick-3 rounding case.
+        # A diagonal response isolates joint 15 from unrelated G1 operands.
+        q_round=np.zeros((1,36),np.float32);q_round[0,3]=1
+        v_round=np.zeros((1,35),np.float32)
+        a_round=np.zeros((1,35),np.float64)
+        u_round=np.zeros((1,29),np.float32)
+        lo_round=u_round.copy();hi_round=u_round.copy()
+        q_round[0,22]=0.017959846183657646
+        v_round[0,21]=-2.6618361473083496
+        a_round[0,21]=257.1192751858888
+        u_round[0,15]=0.35129299759864807
+        lo_round[0,15]=-0.29999998211860657
+        hi_round[0,15]=0.34699779748916626
+        dt=float(np.float32(model['timestep']))
+        wide=float(q_round[0,22])+dt*(float(v_round[0,21])+dt*a_round[0,21])
+        response=(0.0008042780265167925-wide)/(float(lo_round[0,15])-float(u_round[0,15]))
+        mass_round=np.eye(35,dtype=np.float64)[None]
+        mass_round[0,21,21]=dt*dt*100/response
+        jac_round=np.zeros((1,96,35),np.float64)
+        stiffness_round=np.zeros((1,96),np.float64)
+        active_round=stiffness_round>0
+        gate_round=dict(lane_feasible=np.array([False]),projection=dict(
+            lower=lo_round,upper=hi_round,applied=np.clip(u_round,lo_round,hi_round)))
+        obs_round=dict(qpos=q_round,qvel=v_round,mass=mass_round,
+            trace=dict(ctrl=u_round,qacc=a_round,efc_J=jac_round),
+            solver=dict(exit=dict(efc_D=stiffness_round,active=active_round)))
+        def clear_pairs(p):
+            return np.ones((len(p),3),np.float64)
+        rounded=read_wp5_c2_coupled_geometry(model,clear_pairs,obs_round,gate_round)
+        self.assertEqual(rounded['replacement'][0,15],np.float32(0.3341373801231384))
         # Exact per-substep producer reuse; the independent reference is
         # unchanged and receives no cache. Different targets still re-solve.
         pose_cache={};pose_counts=[]

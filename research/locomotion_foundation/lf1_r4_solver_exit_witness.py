@@ -575,10 +575,12 @@ def read_wp5_c2_coupled_geometry(model,gap_fn,obs,gate,*,force_only_first=False,
         max_shift=span.max(axis=0).sum(axis=1)
         for j in range(29):
             q=pre[lane,7+j];w=wide[lane,7+j]
-            base_round=np.float32(w)
+            # The rounded endpoints still participate in an FP64
+            # enclosure. Scalar min/max can return two FP32 operands.
+            base_round=float(np.float32(w))
             qmin=w+min_shift[j];qmax=w+max_shift[j]
-            change_lo=max(max(qmax,np.float32(qmax))-max(q,w,base_round),0.)
-            change_hi=min(min(qmin,np.float32(qmin))-min(q,w,base_round),0.)
+            change_lo=max(max(qmax,float(np.float32(qmax)))-max(q,w,base_round),0.)
+            change_hi=min(min(qmin,float(np.float32(qmin)))-min(q,w,base_round),0.)
             if change_lo:
                 bound=np.nextafter(np.float32(float(lo[lane,j])+change_lo),np.float32(np.inf))
                 left[j]=max(left[j],bound)

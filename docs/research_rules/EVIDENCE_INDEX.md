@@ -2892,3 +2892,8 @@ The source review, pinned focused tests and synthetic learner shape/permutation/
 
 - Archive `/data/nguyenbui/iarl/lf1_direct_scratch_run_5htTx4bd.tar.gz`, SHA256 `c29d8271fd7213e16acde80bd2e07455757d93aacf0b297d7e2dc10d700970e8`. Exact slot `/data/nguyenbui/iarl/lf1_wp5_once_1c94179379a9a3910df649ec4889beacd7ab581975c368302bcb1dcc5a11ce43`. Supervisor STOP SHA256 `636f2c1be4649bc240f2fd49a05d97a0f43813747061f63209908df2f9d735f1`, worker log SHA256 `07db8c53b5bb927e10dcd1d5479ef80f65346a74c4ff36ce71602be6df53db92`.
 - First reset pre-state stored SHA256 `db5527ebf8b16eae403f3605097d1a38449d0f4dc15b30493eb0f8c3aa6abaed`, logical SHA256 `c173ae185b90ca8edc80ee7a7897cd85427c8c239cd5efe3b6b2065dd1139fde`. Preserved original 64-lane BEGIN with unknown completion. Repair evidence in `/data/nguyenbui/iarl/lf1_direct_scratch_cache_repair_wJHHUgUZ` and pinned focused log SHA256 `c0c8a085008e759b88dae9f0a59195c6b46b1fb008a0ca54b32a516b6e94f79a`.
+
+### LF1 v2.4.9 — Direct pilot C2 preaccept STOP and exact blocked-edge replay (2026-12-15 ICT)
+
+- Actual archive `/data/nguyenbui/iarl/lf1_direct_scratch_run_CtCb3A5S.tar.gz` SHA256 `1b4d0856ee259050972eaa76199b5cbb21c54b9d85e4364977ce60d8ebffc651`. Exact consumed slot `/data/nguyenbui/iarl/lf1_wp5_once_f93ecce5653e1c31dcbe89f1292988461e600eea5e6aa952fca6d254c00abf5c`. Supervisor STOP SHA256 `435f03afae7a2bf7c9fb4ffc1c40f19ecf5892f7da15f6abdc5c8086ee4da74b`.
+- Blocked edge proof and root operands in `/data/nguyenbui/iarl/lf1_direct_scratch_geometry_review_f34piBRh`. Cold repaired reader receipt SHA256 `1ae227d0818d27aa77db2c2db13373a3bcd108e203787158dda1f83d623560db`. The original source, packets, stop receipt and seed lineage are unchanged. No new training or runtime qualification from cold replay.
