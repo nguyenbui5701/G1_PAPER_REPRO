@@ -44,9 +44,13 @@ def exact(a,b,label):
     for key,x in a.items():
         y=b[key]
         # Numeric equality alone accepts signed-zero changes.
-        need(x.dtype==y.dtype and x.shape==y.shape and
-             memoryview(x.reshape(-1)).cast('B')==memoryview(y.reshape(-1)).cast('B'),
-             'leaf bytes '+label+' '+key)
+        need(x.dtype==y.dtype and x.shape==y.shape,'leaf bytes '+label+' '+key)
+        # Compare logical C-order bytes; lane/time slices need not be contiguous.
+        if x.flags.c_contiguous and y.flags.c_contiguous:
+            same=memoryview(x.reshape(-1)).cast('B')==memoryview(y.reshape(-1)).cast('B')
+        else:
+            same=x.tobytes(order='C')==y.tobytes(order='C')
+        need(same,'leaf bytes '+label+' '+key)
 
 def bind_rollout(np,before,collected,after,weights,*,rollout,expected,pilot_held=False):
     """Bind actual typed bytes, not a producer's self-reported PASS.

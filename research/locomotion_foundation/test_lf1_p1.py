@@ -48,6 +48,37 @@ def physical(tick=499,episode=7):
 
 
 class LF1P1Test(unittest.TestCase):
+    def test_wp5_exact_strided_learner_binding(self):
+        from .lf1_p1_state import exact
+        # verify_tick consumes [lane, time, ...] leaf slices, not dense rows.
+        for width in (None,29,103,216):
+            shape=(256,32) if width is None else (256,32,width)
+            parent=np.arange(np.prod(shape),dtype=np.float32).reshape(shape)
+            for shard in range(4):
+                for tick in (0,7,31):
+                    v=parent[shard*64:(shard+1)*64,tick]
+                    self.assertFalse(v.flags.c_contiguous)
+                    exact({'v':v},{'v':v.copy()},'WP5 physical learner binding')
+                    exact({'v':v.copy()},{'v':v},'reverse layout')
+                    bad=v.copy();bad.flat[-1]+=1
+                    with self.assertRaises(ValueError):
+                        exact({'v':v},{'v':bad},'tamper')
+        v=np.zeros((64,32),np.float32)[:,0];bad=v.copy();bad[0]=-0.
+        with self.assertRaises(ValueError):exact({'v':v},{'v':bad},'signed zero')
+        a=np.array([0x7fc00001,0x7fc00002],np.uint32).view(np.float32)
+        exact({'v':a},{'v':a.copy()},'NaN payload')
+        with self.assertRaises(ValueError):exact({'v':a},{'v':a[::-1]},'NaN payload tamper')
+        for a,b in ((np.zeros((0,2)),np.zeros((0,2))),
+                    (np.array(1),np.array(1)),
+                    (np.arange(12).reshape(3,4).T,np.arange(12).reshape(3,4).T.copy()),
+                    (np.arange(10)[::-1],np.arange(10)[::-1].copy())):
+            exact({'v':a},{'v':b},'layout')
+        for a,b in ((np.array([1],np.int32),np.array([1],np.float32)),
+                    (np.array([1]),np.array([[1]]))):
+            with self.assertRaises(ValueError):exact({'v':a},{'v':b},'schema')
+        with self.assertRaises(ValueError):
+            exact({'v':np.array(1)},{'w':np.array(1)},'inventory')
+
     def test_all_lane_gae_and_boundary(self):
         w=critic();g=gae();lim=dict(critic_abs=1e-4,gae_abs=1e-4)
         g['reward'][0,-1]=1.
