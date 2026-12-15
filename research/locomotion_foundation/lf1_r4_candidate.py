@@ -8617,27 +8617,49 @@ def wp5_native_worker(*,r5_fresh=False,pilot_sha256=None):
                 else:
                     seed,seed_sha=seal['numerical']['train_root'],seal['numerical']['seed_plan_sha256']
                     need(seed==t.FRESH_TRAIN_ROOT and seed_sha==t.STAGE_PLAN_SHA,'WP5 sealed fresh seed')
-                state=rollout.initialize_state(api,seed)
-                live()
-                initial=t.pack(jax,np,rollout.boundary(state,False),t.CAP)
-                h=header(1,auth['plan_sha256'],t.sha(initial),seal['source'],auth['plan_sha256'],
-                         seed_sha,pilot_held=pilot)
-                candidate,result=rollout.transaction(api,state,h)
-                need(candidate['env_steps']==plan['controls'] and candidate['optimizer_updates']==plan['updates']
-                     and candidate['rollouts']==1 and result['committed'] is False,'WP5 candidate counters')
-                if pilot:
-                    memory=jax.devices()[0].memory_stats() or {}
-                    need(c2_budget['pending'] is None,'WP5 pilot unsettled corrections')
-                    measured=save('pilot_worker_metrics.json',dict(resources=rollout.resource_report(),
-                        correction_lane_forwards=c2_budget['charged'],scan_timing=bound['scan_timing'],
+                if 'evaluation' in auth:
+                    from flax import serialization
+                    from .lf1_p1_learner import prepare_m37_policy_pair
+                    network,_,pair,review=prepare_m37_policy_pair(jax,jp,np,api['networks'],
+                        api['losses'],api['stats'],api['specs'],serialization,root,
+                        jax.devices()[0],wp5=True)
+                    pins={'M37_CORRECTED':review['m37']['projection']['sha256'],
+                          'LF1_SCRATCH_CORRECTED':review['comparator_projection_sha256']}
+                    need(pins==auth['evaluation']['policy_projections'] and
+                         auth['evaluation']['reset_seed']==seed,
+                         'M37 native policy pair/seed binding')
+                    result=rollout.evaluate_frozen(api,network,pair[auth['evaluation']['arm']])
+                    need(c2_budget['pending'] is None and result['rows']==plan['controls']
+                         and result['new_optimizer_updates']==result['new_training_rows']==0,
+                         'M37 zero-SGD worker accounting')
+                    result.update(correction_lane_forwards=c2_budget['charged'],
+                        scan_timing=bound['scan_timing'],
                         worker_peak_rss_bytes=int(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss)*1024,
-                        allocator_peak_bytes_in_use=memory.get('peak_bytes_in_use')))
-                receipt=save('candidate.json',dict(header=h,transaction=result['transaction'],collected=result['collected'],
-                    candidate=result['candidate'],independent_review=result['independent_review'],
-                    candidate_transitions=plan['controls'],candidate_updates=plan['updates'],
-                    committed=False,production_authorized=False,scientific_acceptance=False,
-                    **(dict(pilot_worker_metrics=measured) if pilot else {})))
-                print('WP5_COLD_REVIEW_RECEIPT '+b.canon(dict(auth=auth,candidate=receipt)).decode(),flush=True)
+                        allocator_peak_bytes_in_use=(jax.devices()[0].memory_stats() or {}).get('peak_bytes_in_use'))
+                    receipt=save('evaluation_arm.json',result)
+                    print('M37_EVALUATION_COLD_REVIEW_RECEIPT '+b.canon(dict(auth=auth,evaluation=receipt)).decode(),flush=True)
+                else:
+                    state=rollout.initialize_state(api,seed)
+                    live()
+                    initial=t.pack(jax,np,rollout.boundary(state,False),t.CAP)
+                    h=header(1,auth['plan_sha256'],t.sha(initial),seal['source'],auth['plan_sha256'],
+                             seed_sha,pilot_held=pilot)
+                    candidate,result=rollout.transaction(api,state,h)
+                    need(candidate['env_steps']==plan['controls'] and candidate['optimizer_updates']==plan['updates']
+                         and candidate['rollouts']==1 and result['committed'] is False,'WP5 candidate counters')
+                    if pilot:
+                        memory=jax.devices()[0].memory_stats() or {}
+                        need(c2_budget['pending'] is None,'WP5 pilot unsettled corrections')
+                        measured=save('pilot_worker_metrics.json',dict(resources=rollout.resource_report(),
+                            correction_lane_forwards=c2_budget['charged'],scan_timing=bound['scan_timing'],
+                            worker_peak_rss_bytes=int(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss)*1024,
+                            allocator_peak_bytes_in_use=memory.get('peak_bytes_in_use')))
+                    receipt=save('candidate.json',dict(header=h,transaction=result['transaction'],collected=result['collected'],
+                        candidate=result['candidate'],independent_review=result['independent_review'],
+                        candidate_transitions=plan['controls'],candidate_updates=plan['updates'],
+                        committed=False,production_authorized=False,scientific_acceptance=False,
+                        **(dict(pilot_worker_metrics=measured) if pilot else {})))
+                    print('WP5_COLD_REVIEW_RECEIPT '+b.canon(dict(auth=auth,candidate=receipt)).decode(),flush=True)
             need(not jax.config.x64_enabled,'WP5 scoped x64 restored')
         live()
     finally:
@@ -8654,7 +8676,7 @@ def wp5_native_supervise(*,r5_fresh=False,pilot_sha256=None):
     from pathlib import Path
     from . import lf1_p1_transaction as t,lf1_r4_diagnostic_binding as b
     from .lf1_p1_chain import write_packet
-    from .lf1_r4_solver_exit_witness import read_wp5_stop,read_wp5_exit
+    from .lf1_r4_solver_exit_witness import read_wp5_stop,read_wp5_exit,read_wp5_evaluation_exit
     pilot=pilot_sha256 is not None
     root,c,slot,seal,auth,_,_=wp5_native_context(r5_fresh=r5_fresh,pilot_sha256=pilot_sha256)
     argv=dict(r5_fresh=r5_fresh,pilot_sha256=pilot_sha256)
@@ -8691,7 +8713,8 @@ def wp5_native_supervise(*,r5_fresh=False,pilot_sha256=None):
                 monitor=t.read_gradient_monitor(slot/'monitor',_wp5_argv('wp5_native_worker',**argv),c,
                     b.sha(t._stop_log_bytes(slot/'monitor'/'dispatch.json')),
                     b.sha(t._stop_log_bytes(slot/'monitor'/'child_result.json')),wp5=True,pilot_plan=plan if pilot else None)
-                exit_review=read_wp5_exit(slot,auth,monitor,accounting)
+                exit_review=(read_wp5_evaluation_exit(slot,auth,monitor,accounting)
+                    if 'evaluation' in auth else read_wp5_exit(slot,auth,monitor,accounting))
                 need(time.monotonic()<deadline,'WP5 final exit review deadline')
         except (OSError,ValueError,KeyError,TypeError,RuntimeError) as exc:
             error=type(exc).__name__+': '+str(exc)[:1024]
@@ -8726,6 +8749,9 @@ def wp5_native_supervise(*,r5_fresh=False,pilot_sha256=None):
             report.update(schema='LF1_WP5_FINAL_WORKER_RESULT_1',candidate_review_complete=True,
                 resource_policy='SAMPLED_GPU_DURABLE_STORAGE_ABSOLUTE_DEADLINE',
                 actual_resource_qualified_pending_zero_exit=True,candidate_eligible=False)
+            if 'evaluation' in auth:
+                report.update(schema='M37_MATCHED_ZERO_SGD_FINAL_ARM_1',
+                    candidate_review_complete=False,evaluation_review_complete=True)
             receipt=save('exit.json',report)
             storage=final_storage()
             result=dict(schema='LF1_WP5_FINAL_EXIT_RECEIPT_1',auth=auth,receipt=receipt,
@@ -8733,13 +8759,18 @@ def wp5_native_supervise(*,r5_fresh=False,pilot_sha256=None):
                 sampled_gpu_limits_verified=True,instantaneous_gpu_peak_verified=False,
                 actual_resource_qualified_pending_zero_exit=True,candidate_eligible=False,
                 committed=False,production_authorized=False,scientific_acceptance=False,retry_allowed=False)
-            if pilot:
+            if 'evaluation' in auth:
+                result.update(schema='M37_MATCHED_ZERO_SGD_ARM_EXIT_1',evaluation_review_complete=True,
+                    evaluated_controls=plan['controls'],optimizer_updates=0,accepted_training_transitions=0,
+                    transitions_per_second=plan['controls']/result['elapsed_seconds'])
+            elif pilot:
                 result.update(pilot_accepted=True,accepted_training_transitions=plan['controls'],
                     optimizer_updates=plan['updates'])
                 if 'original_plan_sha256' in auth:
                     result.update(recovered_training_rows=seal['recovered_training_rows'],new_collection_controls=0)
                 else:result['transitions_per_second']=plan['controls']/result['elapsed_seconds']
-            print('WP5_FINAL_EXIT_RECEIPT '+b.canon(result).decode(),flush=True)
+            print(('M37_EVALUATION_ARM_EXIT_RECEIPT ' if 'evaluation' in auth else
+                   'WP5_FINAL_EXIT_RECEIPT ')+b.canon(result).decode(),flush=True)
             need(time.monotonic()<deadline,'WP5 final receipt watchdog')
             return result
         except (OSError,ValueError,KeyError,TypeError,RuntimeError) as exc:
