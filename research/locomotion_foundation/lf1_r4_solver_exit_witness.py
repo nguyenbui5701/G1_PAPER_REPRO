@@ -560,8 +560,9 @@ def read_wp5_previous_braking_anchor(out,tick,receipts,state,threatened):
     return endpoint,eligible
 
 
-def read_wp5_c2_braking_point(model,q,v,point,prior,*,allowed=None):
+def read_wp5_c2_braking_point(model,q,v,point,prior,*,allowed=None,multi_joint=False):
     """Independently reconstruct the bounded point target for the next solve."""
+    need(type(multi_joint) is bool,'WP5 multi-joint proposal scope')
     bounds=np.asarray([row['joint_range'] for row in model['rows']],np.float32).astype(np.float64)
     gain=np.asarray([row['gain'][0] for row in model['rows']],np.float32).astype(np.float64)
     velocity=v.astype(np.float64);position=q.astype(np.float64)
@@ -582,39 +583,55 @@ def read_wp5_c2_braking_point(model,q,v,point,prior,*,allowed=None):
         static_hi=np.minimum(np.minimum(bounds[:,1],controls[:,1]),neutral+.5)
     for lane in np.flatnonzero(threatened.any(axis=1)):
         ids=np.flatnonzero(threatened[lane])
-        joint=min(ids,key=lambda j:headroom[lane,j]/abs(velocity[lane,j]))
-        sign=1. if velocity[lane,joint]<0 else -1.
+        order=sorted(ids,key=lambda j:headroom[lane,j]/abs(velocity[lane,j]))
         J=trace['efc_J'][lane].astype(np.float64)
         weight=np.where(solver['active'][lane],solver['efc_D'][lane],0.)
         system=prior['mass'][lane]+(J.T*weight)@J
         drive=np.concatenate((np.zeros((6,29)),np.diag(gain)),axis=0)
         response=np.linalg.solve(system,drive)[6:]
-        row=sign*response[joint]
-        need(np.isfinite(row).all(),'WP5 early joint reference contact response')
-        current=target[lane].astype(np.float64)
         old=trace['ctrl'][lane].astype(np.float64)
         lo,hi=(point[k][lane].astype(np.float64) for k in ('lower','upper'))
-        modeled_acceleration=sign*trace['qacc'][lane,joint+6]+row@(current-old)
-        gap=float(headroom[lane,joint])
-        requested_acceleration=float(velocity[lane,joint])**2/(2.*gap) if gap>0 else np.inf
-        missing=requested_acceleration-modeled_acceleration
-        if missing<=0:continue
-        corner=np.array([hi[j] if x>0 else lo[j] if x<0 else current[j]
-                         for j,x in enumerate(row)])
-        scale=float(max(abs(row)))
-        if scale==0:continue
-        if row@(corner-current)<=missing:
-            target[lane]=corner
-        else:
-            ray=row/scale
-            a,b=0.,max((corner[j]-current[j])/x for j,x in enumerate(ray) if x!=0)
-            for _ in range(32):
-                mid=(a+b)*.5
-                bounded=np.minimum(np.maximum(current+mid*ray,lo),hi)
-                if row@(bounded-current)<missing:a=mid
-                else:b=mid
-            target[lane]=np.minimum(np.maximum(current+b*ray,lo),hi)
-        if allowed is not None:
+        original=target[lane].copy()
+        changed=False
+        if multi_joint and len(order)>1:
+            signs=np.array([1. if velocity[lane,j]<0 else -1. for j in order])
+            axes=signs[:,None]*response[order]
+            initial_acc=signs*trace['qacc'][lane,np.array(order)+6]
+            required_all=np.array([float(velocity[lane,j])**2/(2.*float(headroom[lane,j]))
+                                   if headroom[lane,j]>0 else np.inf for j in order])
+            need(np.isfinite(axes).all() and np.isfinite(initial_acc).all(),'WP5 independent multi-joint tangent')
+        for joint in (order if multi_joint else order[:1]):
+            sign=1. if velocity[lane,joint]<0 else -1.
+            row=sign*response[joint]
+            need(np.isfinite(row).all(),'WP5 early joint reference contact response')
+            current=target[lane].astype(np.float64)
+            modeled_acceleration=sign*trace['qacc'][lane,joint+6]+row@(current-old)
+            gap=float(headroom[lane,joint])
+            requested_acceleration=float(velocity[lane,joint])**2/(2.*gap) if gap>0 else np.inf
+            missing=requested_acceleration-modeled_acceleration
+            if missing<=0:continue
+            corner=np.array([hi[j] if x>0 else lo[j] if x<0 else current[j]
+                             for j,x in enumerate(row)])
+            scale=float(max(abs(row)))
+            if scale==0:continue
+            if row@(corner-current)<=missing:
+                candidate=corner.astype(np.float32)
+            else:
+                ray=row/scale
+                a,b=0.,max((corner[j]-current[j])/x for j,x in enumerate(ray) if x!=0)
+                for _ in range(32):
+                    mid=(a+b)*.5
+                    bounded=np.minimum(np.maximum(current+mid*ray,lo),hi)
+                    if row@(bounded-current)<missing:a=mid
+                    else:b=mid
+                candidate=np.minimum(np.maximum(current+b*ray,lo),hi).astype(np.float32)
+            if multi_joint and len(order)>1 and changed:
+                before=initial_acc+axes@(current-old)
+                after=initial_acc+axes@(candidate.astype(np.float64)-old)
+                if np.any(after<np.minimum(before,required_all)):continue
+            target[lane]=candidate
+            changed=True
+        if allowed is not None and changed:
             dt=float(np.float32(model['timestep']))
             a=trace['qacc'][lane,6:]+response@(target[lane].astype(np.float64)-old)
             def edge(direction):
@@ -634,6 +651,11 @@ def read_wp5_c2_braking_point(model,q,v,point,prior,*,allowed=None):
             r=np.where(r.astype(np.float64)>right,np.nextafter(r,np.float32(-np.inf)),r)
             valid=(left<=right)&(l<=r)&np.isfinite(l)&np.isfinite(r)
             target[lane]=np.where(valid,np.minimum(np.maximum(l,target[lane]),r),target[lane])
+        if multi_joint and len(order)>1 and changed:
+            before=initial_acc+axes@(original.astype(np.float64)-old)
+            after=initial_acc+axes@(target[lane].astype(np.float64)-old)
+            if np.any(after<np.minimum(before,required_all)):
+                target[lane]=original
     return target
 
 
@@ -782,7 +804,7 @@ def read_wp5_c2_coupled_geometry(model,gap_fn,obs,gate,*,force_only_first=False,
                 lane_feasible=safe,replacement=replacement)
 
 
-def read_c2_held_capture(model,requested,initial,record,*,operations=None,physical_context=None,initial_proposal=None,geometry_reference=None,interior_projection=False,coupled_projection=False,force_only_first=False,recover_closing_gap=False,closing_gap_steps=None,point_joint_braking=False,joint_reserve=0.,first_braking_target=None):
+def read_c2_held_capture(model,requested,initial,record,*,operations=None,physical_context=None,initial_proposal=None,geometry_reference=None,interior_projection=False,coupled_projection=False,force_only_first=False,recover_closing_gap=False,closing_gap_steps=None,point_joint_braking=False,joint_reserve=0.,first_braking_target=None,multi_joint_braking=False):
     """Replay a complete CPU-held C2 coordinator fixture.
 
     This independent target/solve lineage gate does not replace the persisted
@@ -803,6 +825,8 @@ def read_c2_held_capture(model,requested,initial,record,*,operations=None,physic
          'WP5 held reader proposal mode')
     need(type(point_joint_braking) is bool and (not point_joint_braking or closing_gap_steps==11),
          'WP5 early joint proposal reader scope')
+    need(type(multi_joint_braking) is bool and (not multi_joint_braking or point_joint_braking),
+         'WP5 multi-joint reader scope')
     need(type(record) is dict and int(record['stage'])==0 and int(record['integrations'])==10 and
          len(record['prefix'])==len(record['c2_attempts'])==10 and not record['failed'],
          'WP5 C2 held complete capture')
@@ -877,7 +901,7 @@ def read_c2_held_capture(model,requested,initial,record,*,operations=None,physic
         expected=p['applied'];attempts=group['attempts']
         if point_joint_braking and j:
             prior=wp5_c2_accepted_observation(record['prefix'][j-1])
-            expected=read_wp5_c2_braking_point(model,q,v,p,prior)
+            expected=read_wp5_c2_braking_point(model,q,v,p,prior,multi_joint=multi_joint_braking)
         elif first_braking_target is not None and j==0:
             expected=first_braking_target
         need(1<=len(attempts)<=5,'WP5 C2 held proposal cap')
@@ -2741,7 +2765,7 @@ def wp5_reader_group(*,live=False,timing=None):
     if timing is not None:timing['shutdown_ns']=time.monotonic_ns()-closing
 
 
-def reconcile_wp2_packet(raw,operations,inputs,limits,metadata,control_index,*,horizon=10,candidate_target=None,full_control=False,wp4_dynamic=None,adaptive=False,wp5_batch=False,decoded_out=None,search_rule=None,c2_held=False,segment_context=None,geometry_reference=None,interior_projection=False,coupled_projection=False,timing=None,closing_gap_steps=None,point_joint_braking=False,joint_reserve=0.,first_braking_target=None):
+def reconcile_wp2_packet(raw,operations,inputs,limits,metadata,control_index,*,horizon=10,candidate_target=None,full_control=False,wp4_dynamic=None,adaptive=False,wp5_batch=False,decoded_out=None,search_rule=None,c2_held=False,segment_context=None,geometry_reference=None,interior_projection=False,coupled_projection=False,timing=None,closing_gap_steps=None,point_joint_braking=False,joint_reserve=0.,first_braking_target=None,multi_joint_braking=False):
     """Independent packet/journal replay on archived or explicit dynamic starts.
     Dynamic per-packet acceptance is conditional on supplied inputs; the
     ordered prefix reader binds qpos/qvel continuity, not fullstate or learning.
@@ -2860,7 +2884,7 @@ def reconcile_wp2_packet(raw,operations,inputs,limits,metadata,control_index,*,h
                             p=g['point']
                             expected=(p['applied'] if first_braking_target is None else first_braking_target) if j==0 else read_wp5_c2_braking_point(
                                 inputs['model'],ob['qpos'][...,7:],ob['qvel'][...,6:],p,
-                                wp5_c2_accepted_observation(record['prefix'][j-1]))
+                                wp5_c2_accepted_observation(record['prefix'][j-1]),multi_joint=multi_joint_braking)
                             need(expected.tobytes()==ob['trace']['ctrl'].tobytes(),
                                  'WP5 C2 STOP first solved target')
                         if coupled_projection:
@@ -2908,7 +2932,7 @@ def reconcile_wp2_packet(raw,operations,inputs,limits,metadata,control_index,*,h
             operations=operations,physical_context=dict(limits=limits,metadata=metadata,
                 search_rule=search_rule,tolerance=frozen),initial_proposal=wp4_dynamic['proposal'],
                 interior_projection=interior_projection,coupled_projection=coupled_projection,
-                point_joint_braking=point_joint_braking,
+                point_joint_braking=point_joint_braking,multi_joint_braking=multi_joint_braking,
                 first_braking_target=first_braking_target,
                 **proposal_mode,
                     **({'geometry_reference':geometry_reference} if geometry_reference is not None else {}))
@@ -3901,6 +3925,7 @@ def read_wp5_physical_edge(jax,out,tick,receipts,operations,inputs,limits,metada
     need(type(pilot_held) is bool and (not pilot_held or c2_held),'WP5 pilot physical edge scope')
     closing_gap_steps=None
     point_joint_braking=False
+    multi_joint_braking=False
     joint_reserve=0.
     viability_terminal_model=None
     terminal_rule=None
@@ -3912,8 +3937,9 @@ def read_wp5_physical_edge(jax,out,tick,receipts,operations,inputs,limits,metada
              plan['schema']==WP5_PILOT_SCOPE and coupled_projection and
              plan['closing_gap_proposal_steps']==11,'WP5 pilot physical reader claim')
         closing_gap_steps=plan['closing_gap_proposal_steps']
-        need(plan['point_joint_braking']=='PREVIOUS_SOLVE_STOPPING_DISTANCE_V1',
-             'WP5 pilot physical reader early joint proposal claim')
+        need(plan['point_joint_braking'] in ('PREVIOUS_SOLVE_STOPPING_DISTANCE_V1',
+             'PREVIOUS_SOLVE_STOPPING_DISTANCE_MULTI_V2'),'WP5 pilot physical reader early joint proposal claim')
+        multi_joint_braking=plan['point_joint_braking']=='PREVIOUS_SOLVE_STOPPING_DISTANCE_MULTI_V2'
         point_joint_braking=True
         joint_reserve=plan['joint_hull_proposal_reserve_rad']
         need(plan['previous_control_joint_braking'] is True and joint_reserve==0.,
@@ -4047,7 +4073,7 @@ def read_wp5_physical_edge(jax,out,tick,receipts,operations,inputs,limits,metada
                     prior,eligible=read_wp5_previous_braking_anchor(out,tick,receipts,dynamic['start'],threatened)
                     if eligible.any():
                         first_braking_target=read_wp5_c2_braking_point(inputs['model'],q,v,proposal,
-                            prior,allowed=eligible)
+                            prior,allowed=eligible,multi_joint=multi_joint_braking)
             writing=ledger.get('writing') if ledger is not None else None
             if writing is None:
                 payload=cold_read.result() if cold_read is not None else raw('physical_packet')
@@ -4061,7 +4087,7 @@ def read_wp5_physical_edge(jax,out,tick,receipts,operations,inputs,limits,metada
                     **(dict(c2_held=True,segment_context=(out,tick,receipts)) if c2_held else {}),
                     interior_projection=interior_projection,coupled_projection=coupled_projection,
                     closing_gap_steps=closing_gap_steps,
-                    point_joint_braking=point_joint_braking,
+                    point_joint_braking=point_joint_braking,multi_joint_braking=multi_joint_braking,
                     joint_reserve=joint_reserve,
                     first_braking_target=first_braking_target,
                     **({'geometry_reference':geometry_reference} if geometry_reference is not None else {}))

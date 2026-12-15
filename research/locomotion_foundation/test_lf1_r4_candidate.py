@@ -1363,6 +1363,28 @@ class R4CandidateTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError,'independent preventive terminal identity'):
                 read_wp5_reset_edge(jax,np,out,0,receipts,viability_terminal_model=model())
 
+    def test_wp5_multi_joint_braking_proposal(self):
+        from .lf1_r4_candidate import wp5_c2_braking_point
+        from .lf1_r4_solver_exit_witness import read_wp5_c2_braking_point
+        m=model()
+        q=np.zeros((1,29),np.float32);v=np.zeros_like(q)
+        q[0,:2]=[.295,-.295];v[0,:2]=[1.,-1.]
+        u=np.zeros_like(q);lo=np.full_like(q,-.3);hi=np.full_like(q,.3)
+        mass=np.eye(35,dtype=np.float64)[None];mass[:,6,6]=mass[:,7,7]=.01
+        prior=dict(mass=mass,trace=dict(efc_J=np.zeros((1,96,35),np.float64),
+            ctrl=u,qacc=np.zeros((1,35),np.float64)),
+            solver=dict(exit=dict(efc_D=np.zeros((1,96),np.float64),
+                                   active=np.zeros((1,96),np.bool_))))
+        point=dict(applied=u,lower=lo,upper=hi)
+        single=wp5_c2_braking_point(np,m,q,v,point,prior)
+        coupled=wp5_c2_braking_point(np,m,q,v,point,prior,multi_joint=True)
+        independent=read_wp5_c2_braking_point(m,q,v,point,prior,multi_joint=True)
+        self.assertEqual(coupled.tobytes(),independent.tobytes())
+        self.assertLess(coupled[0,0],0.)
+        self.assertGreater(coupled[0,1],0.)
+        self.assertEqual(single[0,1],0.)
+        self.assertTrue(np.all(coupled>=lo) and np.all(coupled<=hi))
+
     def test_wp5_joint_braking_requires_a_new_solve(self):
         from .lf1_r4_candidate import one_step_viability,wp5_c2_geometry_viability,wp5_c2_braking_point
         from .lf1_r4_solver_exit_witness import read_one_step_viability,read_wp5_c2_coupled_geometry,read_wp5_c2_braking_point
