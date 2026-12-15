@@ -3241,7 +3241,15 @@ with ExitStack() as stack:
                     local_raw=leaf_packet(jax,np,local_packet,268435456)
                     with self.assertRaisesRegex(ValueError,'lane-local packet decoder scope'):
                         decode_wp2_packet(local_raw,batch=True,wp5_batch=True,c2_held=True)
-                    local_wire=decode_wp2_packet(local_raw,batch=True,wp5_batch=True,c2_held=True,lane_local=True)
+                    with self.assertRaisesRegex(ValueError,'completed journal required'):
+                        decode_wp2_packet(local_raw,batch=True,wp5_batch=True,c2_held=True,lane_local=True)
+                    local_wire=decode_wp2_packet(local_raw,batch=True,wp5_batch=True,c2_held=True,
+                        lane_local=True,lane_local_operations=local_ops)
+                    for key,value in (('lane_integrations',sum(expected)+1),
+                                      ('forward_lane_ids',local_ops['forward_lane_ids'][:-1])):
+                        with self.assertRaisesRegex(ValueError,'packet/journal chronology mismatch'):
+                            decode_wp2_packet(local_raw,batch=True,wp5_batch=True,c2_held=True,
+                                lane_local=True,lane_local_operations=dict(local_ops,**{key:value}))
                     sub=wp4_substeps(j,local_start,j.asarray(request),local_views,local_wire,
                         research_batch=True,c2_held=True,lane_local=True)
                     self.assertEqual(sub['count'].tolist(),expected)

@@ -2534,7 +2534,7 @@ def wp5_c2_segment_leaves(raw,context,*,verify_only=False,stream=False):
     return leaves
 
 
-def decode_wp2_packet(raw,*,batch=False,wp5_batch=False,c2_held=False,segment_context=None,stream_c2=False,lane_local=False):
+def decode_wp2_packet(raw,*,batch=False,wp5_batch=False,c2_held=False,segment_context=None,stream_c2=False,lane_local=False,lane_local_operations=None):
     """Decode the existing finite LF0 leaf format without JAX or a trusted
     producer template. Empty containers are recovered only at known edges."""
     from .fullstate import decode_leaf_packet
@@ -2565,6 +2565,8 @@ def decode_wp2_packet(raw,*,batch=False,wp5_batch=False,c2_held=False,segment_co
     need(type(lane_local) is bool and ('lane_local' in root)==lane_local and
          (not lane_local or (c2_held and wp5_batch and segment_context is None and not stream_c2)),
          'WP5 lane-local packet decoder scope')
+    need(lane_local_operations is None or (lane_local and type(lane_local_operations) is dict),
+         'WP5 lane-local journal binding scope')
     for key in ('mode','stage','forwards','integrations'):
         x=root.get(key)
         need(isinstance(x,np.ndarray) and x.shape==() and x.dtype==np.int32,'WP2 packet counter')
@@ -2650,6 +2652,67 @@ def decode_wp2_packet(raw,*,batch=False,wp5_batch=False,c2_held=False,segment_co
                     int(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss)*1024)
                 return result
             root['c2_attempts']=_WP5C2Groups(len(streamed),load,stats)
+    if lane_local and int(root['stage'])==0:
+        # Independent wire/journal chronology only. This does not establish
+        # numerical, physical or learning acceptance. Local attempt IDs are
+        # relative to the active pre-state; durable events use original IDs.
+        ops=lane_local_operations
+        need(type(ops) is dict and ops.get('scope')=='WP5_C2_LANE_LOCAL_M1'
+             and ops.get('operation_sequence_complete') is True and ops.get('pending') is None,
+             'WP5 lane-local completed journal required')
+        life=root['lane_local']
+        need(type(life) is dict and set(life)=={'accepted_substeps','terminal_at','step_active','step_integrated'},
+             'WP5 lane-local wire inventory')
+        n,t,active,integrated=(life[k] for k in
+            ('accepted_substeps','terminal_at','step_active','step_integrated'))
+        width=ops.get('lanes');groups=root['c2_attempts'];steps=len(groups)
+        need(type(width) is int and 1<=width<=WP5_SHARD and 1<=steps<=10
+             and n.dtype==t.dtype==np.int32 and n.shape==t.shape==(width,)
+             and active.dtype==integrated.dtype==np.bool_ and active.shape==integrated.shape==(steps,width)
+             and np.all((t>=-1)&(t<10)) and np.array_equal(n,np.where(t<0,10,t)),
+             'WP5 lane-local wire duration schema')
+        clock=np.arange(steps)[:,None]
+        need(np.array_equal(active,(t[None,:]<0)|(clock<=t[None,:]))
+             and np.array_equal(integrated,clock<n[None,:]) and active.any(axis=1).all()
+             and np.array_equal(integrated.sum(axis=0),n),
+             'WP5 lane-local wire duration chronology')
+        eulers=[];forward_ids=[];per_step=[];open_step=0;row_index=0
+        for j,group in enumerate(groups):
+            ids=np.flatnonzero(active[j]);keep=np.flatnonzero(integrated[j])
+            attempts=group['attempts'];previous=None
+            for k,a in enumerate(attempts):
+                local=a['lane_ids']
+                need(np.all((local>=0)&(local<len(ids))) and local.tolist()==sorted(set(local.tolist()))
+                     and (local.tolist()==list(range(len(ids))) if k==0 else set(local.tolist())<=previous)
+                     and a['input_warmstart'].shape==(len(ids),35),
+                     'WP5 lane-local wire attempt lane identity')
+                previous=set(local.tolist());forward_ids.append(ids[local].tolist())
+                accepted=bool(len(keep)==len(ids) and k==len(attempts)-1)
+                need(int(a['source'])==int(accepted) and (accepted or bool(a['observation'])),
+                     'WP5 lane-local wire attempt source')
+            if len(keep):
+                need(row_index<len(root['prefix']),'WP5 lane-local missing Euler row')
+                trace=root['prefix'][row_index]['physics']['trace']
+                need(trace['ctrl'].shape==(len(keep),29),'WP5 lane-local wire Euler width')
+                eulers.append(keep.tolist());per_step.append(len(attempts));row_index+=1
+            else:
+                need(j==steps-1,'WP5 lane-local empty Euler must close final step')
+                open_step=len(attempts)
+        all_ids=list(range(width));forward_ids.append(all_ids)
+        need(int(root['mode'])==1 and not root['failed'] and bool(root['endpoint'])
+             and root['endpoint']['trace']['ctrl'].shape==(width,29)
+             and row_index==len(root['prefix'])==int(root['integrations'])==ops.get('host_integrations')
+             and len(forward_ids)==int(root['forwards'])==ops.get('host_forwards')
+             and ops.get('accepted_substeps')==n.tolist() and ops.get('terminal_at')==t.tolist()
+             and ops.get('euler_lane_ids')==eulers and ops.get('forward_lane_ids')==forward_ids
+             and ops.get('forwards_per_step')==per_step and ops.get('open_step_forwards')==open_step
+             and ops.get('endpoint_lane_ids')==all_ids
+             and ops.get('active_lane_ids')==np.flatnonzero(t<0).tolist()
+             and ops.get('lane_integrations')==int(n.sum())
+             and ops.get('lane_forwards')==sum(map(len,forward_ids)),
+             'WP5 lane-local packet/journal chronology mismatch')
+    elif lane_local:
+        need(lane_local_operations is None,'WP5 lane-local STOP cannot bind completed journal')
     return root
 
 
