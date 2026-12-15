@@ -184,10 +184,12 @@ def _wp5_scan_point(xp,g,joint,force,slo,shi,q,requested):
     return dict(target=target,valid=valid,lower=lo,upper=hi,guard=guard,
                 interval=interval,finite=finite,demand=demand,request_finite=request_finite)
 
-def _wp5_point_joint_risk(xp,joints,q,v):
+def _wp5_point_joint_risk(xp,joints,q,v,*,horizon=3./256.):
+    """Constant-velocity warning, not a certified braking or invariant set."""
+    need(horizon in (3./256.,.02),'WP5 joint risk horizon')
     q,v=q.astype(xp.float64),v.astype(xp.float64)
     distance=xp.where(v<0,q-joints[:,0],joints[:,1]-q)
-    return distance,(v!=0)&(distance<abs(v)*(3./256.))
+    return distance,(v!=0)&(distance<abs(v)*horizon)
 
 
 def _wp5_c2_response(np,mass,jacobian,weight,gain):
@@ -2633,7 +2635,7 @@ def wp5_terminal_delivery(jax,jp,env,state,action,requested,views,substeps):
     return jax.vmap(one)(state,action,requested,views,lane_sub)
 
 
-def wp4_host_projection(native_raw, joystick_raw=None, *, research_batch=False,pilot_held=False):
+def wp4_host_projection(native_raw, joystick_raw=None, *, research_batch=False,pilot_held=False,viability_terminal=False):
     """Compile the held scalar host projection from immutable R15 sources.
 
     No execution, native loader, reset or authorization. Reuse the pinned
@@ -2642,6 +2644,8 @@ def wp4_host_projection(native_raw, joystick_raw=None, *, research_batch=False,p
     import ast, hashlib
     need(type(research_batch) is bool,'WP5 host projection scope')
     need(type(pilot_held) is bool and (not pilot_held or research_batch),'WP5 pilot collector projection scope')
+    need(type(viability_terminal) is bool and (not viability_terminal or pilot_held),
+         'WP5 viability terminal projection scope')
     from .source_projection import project_fixture_joystick, replace_unique
     need(type(native_raw) is bytes and hashlib.sha1(
         b'blob '+str(len(native_raw)).encode()+b'\0'+native_raw).hexdigest()
@@ -2985,6 +2989,20 @@ def wp4_host_projection(native_raw, joystick_raw=None, *, research_batch=False,p
     if joystick_raw is None:return dict(binding=binding,joystick=None)
     source=project_fixture_joystick(joystick_raw)
     from .source_projection import replace_unique
+    if viability_terminal:
+        # A fully accepted 20 ms control is the only admissible terminal.
+        # Evaluate before the existing reward and command-closure code;
+        # use its ordinary termination penalty, never a fabricated successor.
+        source=replace_unique(source,'        "lf0_native_done": jp.array(False),',
+            '        "lf0_native_done": jp.array(False),\n'
+            '        "lf1_viability_terminal": jp.array(False),')
+        source=replace_unique(source,'    done = native_done | state.info["lf0_fixture_terminal"]',
+            '    from research.locomotion_foundation.lf1_r4_candidate import _wp5_point_joint_risk\n'
+            '    _, risk = _wp5_point_joint_risk(jp, self.mjx_model.jnt_range[1:].astype(jp.float64),\n'
+            '        integrated_data.qpos[7:], integrated_data.qvel[6:], horizon=.02)\n'
+            '    preventive = (~native_done) & jp.any(risk)\n'
+            '    state.info["lf1_viability_terminal"] = preventive\n'
+            '    done = native_done | state.info["lf0_fixture_terminal"] | preventive')
     old='  def step(self, state: mjx_env.State, action: jax.Array) -> mjx_env.State:\n'
     source=replace_unique(source,old,
         '  def step(self, state: mjx_env.State, action: jax.Array, *, control) -> mjx_env.State:\n'
@@ -6649,7 +6667,7 @@ def wp5_pilot_plan(root):
     seed_receipt=verify_lf1_seeds(root,c,extra=extra,fresh_seed_availability=True,pilot_seed=seed)
     prepared=prepare_native_source()
     projection=wp4_host_projection((directory/'native_binding.py').read_bytes(),
-        Path(prepared['source_path']).read_bytes(),research_batch=True,pilot_held=True)
+        Path(prepared['source_path']).read_bytes(),research_batch=True,pilot_held=True,viability_terminal=True)
     contract=wp5_contract(pilot_native=True)
     t.wp5_evidence_parent(attempt_bytes=contract['attempt_bytes'],reserve_bytes=contract['reserve_bytes'])
     crb=mb.spatial_force_source_witness(root,c,deterministic_crb=True)['deterministic_crb']
@@ -6672,6 +6690,7 @@ def wp5_pilot_plan(root):
         point_joint_braking='PREVIOUS_SOLVE_STOPPING_DISTANCE_V1',
         joint_hull_proposal_reserve_rad=0.,
         previous_control_joint_braking=True,
+        viability_terminal_rule='ACCEPTED_BOUNDARY_OUTWARD_20MS_V1',
         retained_training_rows=0,learning_rate=.0001,runtime_authorized=False,
         production_authorized=False,retry_allowed=False)
     return plan,c,retained,evidence
@@ -7952,7 +7971,8 @@ def wp5_native_worker(*,r5_fresh=False,pilot_sha256=None):
             # Authenticate the sealed projection before the loader imports native packages.
             prepared=prepare_native_source()
             projected=wp4_host_projection((root/'research/locomotion_foundation/native_binding.py').read_bytes(),
-                Path(prepared['source_path']).read_bytes(),research_batch=True,pilot_held=pilot)
+                Path(prepared['source_path']).read_bytes(),research_batch=True,pilot_held=pilot,
+                viability_terminal=pilot and seal.get('viability_terminal_rule')=='ACCEPTED_BOUNDARY_OUTWARD_20MS_V1')
             need({k:b.sha(v.encode()) for k,v in projected.items()}==seal['projection'],'WP5 projection identity')
             scope=dict(vars(nq),require_grant=live)
             exec(compile(old._loader_source(),'<WP5 exact held loader>','exec',dont_inherit=True),scope)

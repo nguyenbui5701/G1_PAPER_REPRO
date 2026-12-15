@@ -87,3 +87,7 @@ On research/iarl-foundation-first only, apply CORE_RULES v2.4.7 MD-25–28 plus 
 
 ## v2.4.9 — Owner-directed direct scratch execution
 On research/iarl-foundation-first, apply CORE_RULES.md v2.4.9 MD-34–36 and latest CURRENT_STATE/ACTIVE_EXPERIMENT. Repair existing functions, no serial full CPU or retained/point-only qualification before the next bounded actual fresh scratch invocation; integrate required acceptance in that invocation and use the same accepted rollout for PPO. Preserve physical/learning integrity, one-use source/resource scope and historical evidence. All run outputs and archives under /data/nguyenbui/iarl; Downloads only .sh. No claim of actual training readiness from source-only edits.
+
+
+## v2.5.0 — Owner-directed tolerance-aware learning lifecycle
+On research/iarl-foundation-first apply CORE_RULES.md v2.5.0 MD-37–45 with MD-01–36 inherited. Explicit pilot-only terminal policy, preserve strict hard physics until separate evidence binds any nominal tolerance; no mid-control fabricated terminal. Reuse existing C1/C2/collector/learner, no duplicate qualification. Codex short focused validation; Owner full exact one-use run. No runtime authority from source work. Preserve LF0/legacy pins, consumed evidence and stash; A ACTIVE/B HOLD.

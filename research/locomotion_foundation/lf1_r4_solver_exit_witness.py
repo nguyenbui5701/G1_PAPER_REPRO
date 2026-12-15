@@ -3902,6 +3902,7 @@ def read_wp5_physical_edge(jax,out,tick,receipts,operations,inputs,limits,metada
     closing_gap_steps=None
     point_joint_braking=False
     joint_reserve=0.
+    viability_terminal_model=None
     if pilot_held and jax.default_backend()!='cpu':
         from .lf1_r4_candidate import wp5_c2_physical_live,WP5_PILOT_SCOPE
         context=wp5_c2_physical_live(out=out,plan_sha256=journal_plan_sha256)
@@ -3916,6 +3917,9 @@ def read_wp5_physical_edge(jax,out,tick,receipts,operations,inputs,limits,metada
         joint_reserve=plan['joint_hull_proposal_reserve_rad']
         need(plan['previous_control_joint_braking'] is True and joint_reserve==0.,
              'WP5 pilot physical reader previous control braking scope')
+        terminal_rule=plan.get('viability_terminal_rule')
+        need(terminal_rule in (None,'ACCEPTED_BOUNDARY_OUTWARD_20MS_V1'),'WP5 pilot terminal rule')
+        if terminal_rule is not None:viability_terminal_model=inputs['model']
     need(type(tick) is int and 0<=tick<32,'WP5 physical edge tick')
     need(type(completed_rollout) is bool and (not completed_rollout or
          (not preaccept and journal_plan_sha256 is not None and 'transition_31.leaf' in receipts)),
@@ -4158,7 +4162,8 @@ def read_wp5_physical_edge(jax,out,tick,receipts,operations,inputs,limits,metada
         if phase=='post':raw(phase,stored=True)
         name=phase+'_%02d.leaf'%tick
         reset_receipts[name]=receipts[name]
-    reset_review=read_wp5_reset_edge(jax,np,out,tick,reset_receipts)
+    reset_review=read_wp5_reset_edge(jax,np,out,tick,reset_receipts,
+        viability_terminal_model=viability_terminal_model)
     result.update(full_Data_transport_verified=True,learning_transport_verified=True,
                   reset_edge=reset_review)
     if journal_bound and (not completed_rollout or tick==31):
@@ -4408,7 +4413,7 @@ def read_wp5_reset_lineage(jax,np,out,receipts,tick,plan_sha256,inputs,limits,me
                 runtime_authorized=False,scientific_acceptance=False)
 
 
-def read_wp5_reset_edge(jax,np,out,tick,receipts):
+def read_wp5_reset_edge(jax,np,out,tick,receipts,*,viability_terminal_model=None):
     """Independent persisted terminal/transition/successor leaf transport.
     
     Distinct natural-closure lifecycle; no native solve or producer callback.
@@ -4448,8 +4453,32 @@ def read_wp5_reset_edge(jax,np,out,tick,receipts):
     done=pre[prefix+'.done'];step=pre[prefix+".info['step']"]
     need(done.shape==step.shape==(lanes,) and done.dtype==np.float32 and step.dtype==np.int32
          and np.all((done==0)|(done==1)),'WP5 terminal mask schema')
+    reason=prefix+".info['lf1_viability_terminal']"
+    need((reason in pre)==(viability_terminal_model is not None),'WP5 terminal policy scope')
+    preventive_count=0
+    if viability_terminal_model is not None:
+        q=pre[prefix+'.data.qpos'];v=pre[prefix+'.data.qvel']
+        native=pre[prefix+".info['lf0_native_done']"]
+        fixture=pre[prefix+".info['lf0_fixture_terminal']"]
+        need(q.shape==(lanes,36) and v.shape==(lanes,35) and q.dtype==v.dtype==np.float32 and
+             np.isfinite(q).all() and np.isfinite(v).all() and native.shape==fixture.shape==(lanes,) and
+             native.dtype==fixture.dtype==np.bool_ and not np.any(fixture),'WP5 preventive terminal operands')
+        bounds=np.asarray([r['joint_range'] for r in viability_terminal_model['rows']],np.float32).astype(np.float64)
+        need(bounds.shape==(29,2) and np.isfinite(bounds).all(),'WP5 preventive terminal joint bounds')
+        predicted=np.zeros(lanes,np.bool_)
+        for lane in range(lanes):
+            if native[lane]:continue
+            for j,(low,high) in enumerate(bounds):
+                position=float(q[lane,j+7]);velocity=float(v[lane,j+6])
+                distance=position-low if velocity<0 else high-position
+                if velocity!=0. and distance<abs(velocity)*.02:
+                    predicted[lane]=True;break
+        need(same(pre[reason],predicted) and same(done,(native|predicted).astype(np.float32)),
+             'WP5 independent preventive terminal identity')
+        need(not np.any(post[reason][closed]),'WP5 preventive terminal reset flag')
+        preventive_count=int(predicted.sum())
     timeout=(step>=1000)&(done==0)
-    need(same(closed,(done!=0)|timeout),'WP5 natural closure identity')
+    need(same(closed,(done!=0)|timeout),'WP5 natural or preventive closure identity')
     need(same(row['.reward'],pre[prefix+'.reward']) and
          same(row['.discount'],(~closed).astype(np.float32)),'WP5 terminal reward/discount identity')
     for k,n in (('state',103),('privileged_state',216)):
@@ -4471,6 +4500,7 @@ def read_wp5_reset_edge(jax,np,out,tick,receipts):
          'WP5 reset M1 primary target identity')
     return dict(terminal_transition_verified=True,open_lane_leaf_identity=True,
                 reset_rng_episode_continuity=True,closed_lanes=int(closed.sum()),
+                **({'preventive_terminal_count':preventive_count} if viability_terminal_model is not None else {}),
                 canonical_reset_physics_verified=False,all_Data_arithmetic_verified=False,
                 runtime_authorized=False,scientific_acceptance=False)
 

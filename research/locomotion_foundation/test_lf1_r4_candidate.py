@@ -1270,6 +1270,20 @@ class R4CandidateTest(unittest.TestCase):
             self.assertFalse(sr['accepted_control'] or sr['independent_stop_cause_verified'])
             self.assertEqual(sr['unknown_lanes'],1)
 
+    def test_wp5_preventive_terminal_warning_is_scoped(self):
+        import numpy as np
+        from .lf1_r4_candidate import _wp5_point_joint_risk
+        bounds=np.tile(np.array([-.2618,.2618],np.float64),(29,1))
+        q=np.zeros((3,29),np.float32);v=np.zeros_like(q)
+        q[0,0]=-.24117;v[0,0]=-3.96619
+        q[1,0]=-.24117;v[1,0]=3.96619
+        q[2,0]=.245;v[2,0]=1.
+        _,risk=_wp5_point_joint_risk(np,bounds,q,v,horizon=.02)
+        np.testing.assert_array_equal(risk.any(axis=1),[True,False,True])
+        _,old=_wp5_point_joint_risk(np,bounds,q,v)
+        np.testing.assert_array_equal(old.any(axis=1),[True,False,False])
+        with self.assertRaises(ValueError):_wp5_point_joint_risk(np,bounds,q,v,horizon=1.)
+
     def test_wp5_joint_braking_requires_a_new_solve(self):
         from .lf1_r4_candidate import one_step_viability,wp5_c2_geometry_viability,wp5_c2_braking_point
         from .lf1_r4_solver_exit_witness import read_one_step_viability,read_wp5_c2_coupled_geometry,read_wp5_c2_braking_point
@@ -3794,6 +3808,11 @@ with ExitStack() as stack:
         compile(batch,'<WP5 held batch collector>','exec')
         pilot=wp4_host_projection(native_raw,research_batch=True,pilot_held=True)['binding']
         self.assertIn('wp5_contract(pilot_held=True)["lanes"]',pilot)
+        with self.assertRaisesRegex(ValueError,'viability terminal projection scope'):
+            wp4_host_projection(native_raw,research_batch=True,viability_terminal=True)
+        # Binding-only projection remains identical; policy is in the private joystick.
+        self.assertEqual(pilot,wp4_host_projection(native_raw,research_batch=True,pilot_held=True,
+                         viability_terminal=True)['binding'])
         self.assertIn('width=8192 if lanes==WP5_SHARD else lanes',batch)
         with self.assertRaisesRegex(ValueError,'pilot collector projection scope'):
             wp4_host_projection(native_raw,pilot_held=True)
