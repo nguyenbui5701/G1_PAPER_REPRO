@@ -2107,12 +2107,26 @@ class WP5Rollout:
         from .lf1_p1 import META,RESET_FIELDS
         jax=self.jax
         ticks=[]
+        # The existing native pilot has a persistent executable and fixed
+        # shard width. Keep its actual carry resident between controls; the
+        # legacy held path remains host-joined. A future wider native contract
+        # must explicitly admit this same resident mode and measure VRAM.
+        resident=bool(getattr(self,'pilot_native',False))
+        shard_carry=None
+        if resident:
+            shard_carry=[jax.device_put(jax.tree_util.tree_map(
+                lambda x:x[i*self.size:(i+1)*self.size],carry))
+                for i in range(len(self.parts))]
+            del carry
         for tick in range(UNROLL):
             self.current=(None,tick)
             self.check_deadline()
             source=key
             key,draw=jax.random.split(key)
-            action,extra=policy(jax.device_put(carry['state'].obs),draw)
+            obs=(jax.tree_util.tree_map(lambda *xs:self.jp.concatenate(xs,axis=0),
+                      *(part['state'].obs for part in shard_carry)) if resident else
+                 jax.device_put(carry['state'].obs))
+            action,extra=policy(obs,draw)
             need(action.shape==(self.lanes,29) and action.dtype==self.jp.float32,'WP5 full policy shape')
             rows=[]
             for i,(sink,_,step) in enumerate(self.parts):
@@ -2123,7 +2137,8 @@ class WP5Rollout:
                 def sampled(obs,k):
                     need(bool(self.jp.array_equal(k,draw)),'WP5 shard policy key')
                     return take(action),take(extra)
-                successor,data,valid=step(jax.device_put(take(carry)),sampled,source,
+                incoming=shard_carry[i] if resident else jax.device_put(take(carry))
+                successor,data,valid=step(incoming,sampled,source,
                     evidence=sink,stream_tick=tick)
                 need(not sink.failed and sink.pending is None and bool(self.jp.all(valid)),
                      'WP5 unfinished physical shard')
@@ -2134,10 +2149,19 @@ class WP5Rollout:
                       {'lf0_physical','lf0_slip_by_foot','lf0_wp5_target'}}
                 keep['lf0_substeps']={k:v for k,v in ex['lf0_substeps'].items() if k!='trace'}
                 data=data._replace(extras=dict(data.extras,state_extras=keep))
-                rows.append(jax.device_get((successor,data,valid)))
+                if resident:
+                    # Only learner samples move to host here. Preserve the
+                    # exact accepted/reset successor and its RNG on device.
+                    shard_carry[i]=jax.device_put(successor)
+                    rows.append(jax.device_get((data,valid)))
+                else:
+                    rows.append(jax.device_get((successor,data,valid)))
             self.check_resources()
-            carry,data,valid=self._join(rows,0)
+            if resident:data,valid=self._join(rows,0)
+            else:carry,data,valid=self._join(rows,0)
             ticks.append((data,valid))
+        if resident:
+            carry=self._join(jax.device_get(tuple(shard_carry)),0)
         data,valid=self._join(ticks,1)
         self.phase='collected'
         return carry,data,valid
