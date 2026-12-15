@@ -858,7 +858,8 @@ def read_c2_held_capture(model,requested,initial,record,*,operations=None,physic
         need(type(record) is dict and int(record['stage'])==0 and not record['failed']
              and operations is not None and operations.get('scope')=='WP5_C2_LANE_LOCAL_M1'
              and operations.get('operation_sequence_complete') is True
-             and not point_joint_braking and first_braking_target is None and physical_context is None,
+             and not point_joint_braking and first_braking_target is None
+             and (physical_context is None or geometry_reference is not None),
              'WP5 C2 lane-local held replay scope')
     elif partial_stop:
         need(type(record) is dict and int(record['stage'])==7 and
@@ -913,7 +914,9 @@ def read_c2_held_capture(model,requested,initial,record,*,operations=None,physic
              and operations['accepted_substeps']==n.tolist() and operations['terminal_at']==t.tolist(),
              'WP5 C2 lane-local duration identity')
         full_req=req;full_q=qpos.copy();full_v=qvel.copy();full_warm=warm.copy()
+        start_q=full_q.copy();start_v=full_v.copy()
         last_target=np.asarray(initial['ctrl'] if type(initial) is dict else initial.ctrl).copy()
+        start_target=last_target.copy()
         need(last_target.shape==req.shape and last_target.dtype==np.float32,
              'WP5 C2 lane-local initial target')
         euler_ids=[];open_step=0
@@ -1189,12 +1192,55 @@ def read_c2_held_capture(model,requested,initial,record,*,operations=None,physic
              and sum(x['attempts'] for x in counts)==operations['solver_attempts']
              and sum(x['positive_trials'] for x in counts)==operations['positive_trials'],
              'WP5 C2 lane-local replay journal binding')
-        return dict(measurement_valid=True,conditional_steps=len(euler_ids),forward_calls=forwards+1,
+        report=dict(measurement_valid=True,conditional_steps=len(euler_ids),forward_calls=forwards+1,
             applied_targets=masked_targets,accepted_substeps=n.tolist(),terminal_at=life['terminal_at'].tolist(),
             lane_integrations=int(n.sum()),held_operation_counts_verified=True,
             correction_target_changes_by_lane=target_changes.tolist(),
             runtime_authorized=False,scientific_acceptance=False,native_journal_verified=False,
             independent_solver_replay_verified=False)
+        if physical_context is not None:
+            # Use the canonical scalar reader for each real Euler prefix
+            # plus the actual endpoint; never expand ragged rows to physics.
+            limits=physical_context['limits'];metadata=physical_context['metadata']
+            lane_reports=[]
+            for lane in all_ids:
+                prefix=tuple(_wp5_shared_select(row,ids.index(lane),None)
+                    for row,ids in zip(record['prefix'],euler_ids) if lane in ids)
+                count=int(n[lane])
+                nf=sum(lane in ids for ids in evaluated_ids)
+                lane_record=dict(mode=np.asarray(1,np.int32),stage=np.asarray(0,np.int32),
+                    forwards=np.asarray(nf,np.int32),integrations=np.asarray(count,np.int32),
+                    prefix=prefix,failed={},endpoint=_wp5_shared_select(end,lane,None))
+                lane_reports.append(read_wp2_control(lane_record,None,lane,operations['control_index'],
+                    dict(qpos=start_q[lane],qvel=start_v[lane]),model,limits,metadata,
+                    research_carry='M1',research_cap=12,horizon=10,
+                    candidate_target=masked_targets[:count,lane],full_control=True,
+                    dynamic_requested=full_req[lane],wp5_batch_lane=True,
+                    search_rule=physical_context['search_rule'],c2_held=True,
+                    lane_local=True,initial_target=start_target[lane]))
+            solves=rejected_solves+[s for row in lane_reports for s in row['solver_reports']]
+            physics=rejected_physical+[p for row in lane_reports for p in row['physical_reports']]
+            need(len(solves)==len(physics)==operations['lane_forwards']
+                 and sum(x['attempts'] for x in solves)==operations['solver_attempts']
+                 and sum(x['positive_trials'] for x in solves)==operations['positive_trials'],
+                 'WP5 C2 lane-local independent solve inventory')
+            healthy=all(x['measurement_valid'] and x['decision_agreement'] and
+                x['frozen_gradient_comparison'] and x['frozen_returned_balance_comparison'] and
+                all(y<=limits['force_abs'] for y in x['boundary_residual_max'].values()) for x in solves)
+            healthy=healthy and all(x['contact_measurement_valid'] is True and
+                x['range_error_max']<=limits['range_abs'] and x['force_error_max']<=limits['force_abs'] and
+                x['strict_contact_screen'] is True and all(y==0 for y in x['range_excess_max'].values()) for x in physics)
+            healthy=healthy and all(row['completed_integrations']==int(n[i]) and
+                row['post_euler_joint_excess_max']==0 and
+                max(row[k] for k in ('velocity_rounding_residual_max',
+                    'translational_joint_rounding_residual_max','quaternion_rounding_residual_max'))<=limits['euler_abs']
+                and row['quaternion_norm_error_max']<=limits['reset_quat_error'] for i,row in enumerate(lane_reports))
+            need(healthy,'WP5 C2 lane-local independent physical replay STOP')
+            report.update(independent_solver_replay_verified=True,
+                independent_physical_replay_verified=True,geometry_replayed=True,
+                lane_reports=lane_reports,rejected_solver_reports=rejected_solves,
+                rejected_physical_reports=rejected_physical)
+        return report
     if operations is not None:
         need(operations.get('scope')=='WP5_C2_HELD_M1' and operations['operation_sequence_complete'] is True and
              operations['pending'] is None and operations['host_forwards']==forwards+1 and
@@ -5545,7 +5591,7 @@ def read_wp3_normalized_carry(raw,evaluated):
     return False
 
 
-def read_wp2_control(record,row,lane,tick,expected_start,model,limits,metadata,*,research_carry=None,research_cap=3,research_lane=None,horizon=10,candidate_target=None,full_control=False,dynamic_requested=None,adaptive=False,wp5_batch_lane=False,search_rule=None,c2_held=False,partial_prefix=False):
+def read_wp2_control(record,row,lane,tick,expected_start,model,limits,metadata,*,research_carry=None,research_cap=3,research_lane=None,horizon=10,candidate_target=None,full_control=False,dynamic_requested=None,adaptive=False,wp5_batch_lane=False,search_rule=None,c2_held=False,partial_prefix=False,lane_local=False,initial_target=None):
     """Read existing R3 capture schema with WP2 solve receipts, not R3 admission."""
     from .lf1_r4_serial_measurement import serial_measurement
     from .lf1_r4_solver_witness import STEPS
@@ -5560,6 +5606,11 @@ def read_wp2_control(record,row,lane,tick,expected_start,model,limits,metadata,*
          'WP5 C2 lane reader scope')
     need(type(partial_prefix) is bool and (not partial_prefix or (c2_held and int(record['stage'])==7)),
          'WP5 partial prefix reader scope')
+    need(type(lane_local) is bool and (not lane_local or
+         (c2_held and not partial_prefix and int(record['stage'])==0 and
+          isinstance(initial_target,np.ndarray) and initial_target.shape==(29,) and
+          initial_target.dtype==np.float32 and np.isfinite(initial_target).all())) and
+         (lane_local or initial_target is None),'WP5 lane-local physical reader scope')
     need(search_rule is None or (search_rule==WP5_R5_SEARCH_RULE and wp5_batch_lane and
          dynamic and research_cap==12 and adaptive is False),'WP5 R5 held control reader scope')
     need(type(wp5_batch_lane) is bool and (not wp5_batch_lane or
@@ -5575,7 +5626,7 @@ def read_wp2_control(record,row,lane,tick,expected_start,model,limits,metadata,*
         requested=dynamic_requested if dynamic else f32_json(np,row['extras']['lf0_target'],(29,))
         need(isinstance(requested,np.ndarray) and requested.shape==(29,) and
              requested.dtype==np.float32 and np.isfinite(requested).all(),'WP4/WP3 requested target')
-        need(isinstance(candidate_target,np.ndarray) and candidate_target.shape==((len(record['prefix']) if partial_prefix else 10,29) if c2_held else (29,))
+        need(isinstance(candidate_target,np.ndarray) and candidate_target.shape==((len(record['prefix']) if partial_prefix or lane_local else 10,29) if c2_held else (29,))
              and candidate_target.dtype==np.float32 and np.isfinite(candidate_target).all(),'WP3 reader target')
     if research_carry is not None:
         need(research_carry in ('M1','M2'),'WP2 carry reader mode')
@@ -5593,6 +5644,9 @@ def read_wp2_control(record,row,lane,tick,expected_start,model,limits,metadata,*
         if viability:expected.update({7:(n+1,n,n),8:(n+1,n+1,n)})
         if partial_prefix:
             need(stage==7 and ni==n<10 and n+1<=nf<=5*(n+1),'WP5 C2 partial lane chronology')
+        elif lane_local:
+            need(stage==0 and ni==n<=10 and n+1<=nf<=5*min(n+1,10)+1,
+                 'WP5 C2 lane-local completed chronology')
         elif c2_held:
             need(stage==0 and 11<=nf<=51 and ni==n==10,'WP5 C2 complete lane chronology')
         else:
@@ -5782,17 +5836,17 @@ def read_wp2_control(record,row,lane,tick,expected_start,model,limits,metadata,*
             joint_bounds=np.asarray([r['joint_range'] for r in model['rows']],np.float32).astype(np.float64)
         # Only spawned readers reconstruct the physical group across lanes.
         # This partial lane report stays unaccepted until the worker joins it.
-        grouped=wp5_batch_lane and isinstance(_wp5_workers.get(),memoryview) and stage==0
+        grouped=wp5_batch_lane and isinstance(_wp5_workers.get(),memoryview) and stage==0 and not lane_local
         frame_schema=None
         def check_physical(p,contact,q,v,t):
             nonlocal frame_schema
             if model is None or grouped:return
             if wp5_batch_lane and stage==0:
-                schema=_wp5_frame_schema(p,contact,q,v,t,end=len(physical_reports)==10)
+                schema=_wp5_frame_schema(p,contact,q,v,t,end=len(physical_reports)==(n if lane_local else 10))
                 if frame_schema is None:frame_schema=schema
                 need(frame_schema==schema,'WP5 physical frame inventory or dtype')
             physical_reports.append(read_wp2_physical(p,contact,q,v,t,model,limits,metadata['layout']))
-        dt=float(np.float32(.002));target=None
+        dt=float(np.float32(.002));target=initial_target if lane_local else None
         for item in prefix:
             need(type(item) is dict and set(item)=={'physics','solver'},'WP2 carry row')
             p=item['physics'];t=p['trace']
@@ -5904,15 +5958,15 @@ def read_wp2_control(record,row,lane,tick,expected_start,model,limits,metadata,*
         result=dict(measurement_valid=valid,decision_agreement=agreement,frozen_gradient_comparison=comparison,
             operation_complete=True,accepted_control=False,
             frozen_returned_balance_comparison=returned_comparison,
-            solver_reports=reports,velocity_rounding_residual_max=max(residual),
-            translational_joint_rounding_residual_max=max(position_residual),quaternion_norm_error_max=max(quat_norm_error),
-            quaternion_rounding_residual_max=max(quat_residual),
+            solver_reports=reports,velocity_rounding_residual_max=max(residual,default=0.),
+            translational_joint_rounding_residual_max=max(position_residual,default=0.),quaternion_norm_error_max=max(quat_norm_error,default=0.),
+            quaternion_rounding_residual_max=max(quat_residual,default=0.),
             endpoint_view_difference=endpoint_delta,forward_state_identity=True,endpoint_state_identity=True,
             completed_forwards=nf,completed_integrations=ni,
             physical_reconstruction_evaluated=bool(physical_reports),physical_reconstruction_samples=len(physical_reports),
             physical_range_reference_precision='TYPED_R15_DEVICE_BOUNDS' if physical_reports else None,
             physical_reconstruction_max=max(x['force_error_max'] for x in physical_reports) if physical_reports else None,
-            physical_reports=physical_reports,post_euler_joint_excess_max=max(post_joint_excess) if post_joint_excess else None,
+            physical_reports=physical_reports,post_euler_joint_excess_max=max(post_joint_excess,default=0.) if lane_local or post_joint_excess else None,
             physical_safety_qualified=False,quaternion_reference_evaluated=True,full_quaternion_reference_verified=False,
             scientific_acceptance=False,runtime_authorized=False,production_authorized=False)
         if full_control:
