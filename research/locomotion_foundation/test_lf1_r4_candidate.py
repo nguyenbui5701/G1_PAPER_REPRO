@@ -24,7 +24,7 @@ class R4CandidateTest(unittest.TestCase):
                 namedtuple('Opt','tolerance')(j.float32(.01)),
                 namedtuple('Stat','meaninertia')(j.float32(1.)))
             def forward(m,d):
-                valid=~((d.qpos[1]<0)&(d.ticks>=3))
+                valid=~((d.qpos[1]<0)&(d.ticks>=-d.qpos[1]))
                 ex=dict(tolerance=m.opt.tolerance,meaninertia=m.stat.meaninertia,
                         gradient_stop=valid,scaled_gradient=j.float32(0.))
                 history=dict(termination=j.int32(1),status=j.int32(0),attempts=j.int32(1),
@@ -51,19 +51,21 @@ class R4CandidateTest(unittest.TestCase):
             self.assertEqual(valid['raw'].ticks.tolist(),[10,10])
             self.assertEqual(valid['endpoint']['forwards'].tolist(),[1,1])
             self.assertEqual(valid['substeps']['positive_trials'].tolist(),[[3,3]]*10)
-            one=jax.tree_util.tree_map(lambda a:a[:1],init)
-            single=scan(one,u[:1])
-            for a,b in zip(jax.tree_util.tree_leaves(valid['raw']),jax.tree_util.tree_leaves(single['raw'])):
-                self.assertEqual(np.asarray(a[:1]).tobytes(),np.asarray(b).tobytes())
-            bad=init.replace(qpos=q.at[1,1].set(-1.))
-            stopped=exe(bad,u)
-            self.assertTrue(bool(stopped['aborted']))
-            self.assertEqual(stopped['raw'].ticks.tolist(),[0,0])
-            self.assertEqual(stopped['boundary'].ticks.tolist(),[3,3])
-            self.assertEqual(stopped['substeps']['code'][3].tolist(),[0,1])
-            self.assertEqual(stopped['substeps']['forwards'].tolist(),[[1,1]]*4+[[0,0]]*6)
-            self.assertEqual(stopped['substeps']['integrations'].tolist(),[[1,1]]*3+[[0,0]]*7)
-            self.assertEqual(stopped['endpoint']['forwards'].tolist(),[0,0])
+            for width in (64,16,8,4,2,1):
+                expanded=jax.tree_util.tree_map(lambda a:j.broadcast_to(a[:1],(width,)+a.shape[1:]),init)
+                compare=scan(expanded,expanded.ctrl)
+                for a,b in zip(jax.tree_util.tree_leaves(valid['raw']),jax.tree_util.tree_leaves(compare['raw'])):
+                    self.assertEqual(np.asarray(a[:1]).tobytes(),np.asarray(b[:1]).tobytes())
+            for tick in (1,3,9):
+                bad=init.replace(qpos=q.at[1,1].set(-tick))
+                stopped=exe(bad,u)
+                self.assertTrue(bool(stopped['aborted']))
+                self.assertEqual(stopped['raw'].ticks.tolist(),[0,0])
+                self.assertEqual(stopped['boundary'].ticks.tolist(),[tick,tick])
+                self.assertEqual(stopped['substeps']['code'][tick].tolist(),[0,1])
+                self.assertEqual(stopped['substeps']['forwards'].tolist(),[[1,1]]*(tick+1)+[[0,0]]*(9-tick))
+                self.assertEqual(stopped['substeps']['integrations'].tolist(),[[1,1]]*tick+[[0,0]]*(10-tick))
+                self.assertEqual(stopped['endpoint']['forwards'].tolist(),[0,0])
             geometry_stop=exe(init.replace(qpos=q.at[1,0].set(-1.)),u)
             self.assertTrue(bool(geometry_stop['aborted']))
             self.assertEqual(geometry_stop['substeps']['code'][0].tolist(),[0,7])
@@ -2729,7 +2731,7 @@ with ExitStack() as stack:
                                             efc_J=j.zeros((2,96,35),batch.efc_J.dtype))
                 def tangent_forward(m,d):
                     solved,ex,meta,h=cf(m,d)
-                    return solved,dict(ex,efc_D=j.zeros(96,j.float32),active=j.zeros(96,j.bool_)),meta,h
+                    return solved,dict(ex,meaninertia=j.float32(1),efc_D=j.zeros(96,j.float32),active=j.zeros(96,j.bool_)),meta,h
                 sample_calls=[0,0]
                 def counted_sample(d):
                     sample_calls[0]+=1
@@ -2749,6 +2751,49 @@ with ExitStack() as stack:
                 self.assertTrue(read_c2_held_capture(geometry_model,requests,coupled_start,coupled_wire,
                     operations=coupled_ops,geometry_reference=safe_gap,coupled_projection=True,
                     force_only_first=True,recover_closing_gap=True)['geometry_replayed'])
+                from .lf1_r4_candidate import _WP5CompiledForward
+                scan_model=NS(opt=NS(**vars(cm.opt),tolerance=j.float32(1e-8)),stat=NS(meaninertia=j.float32(1)),
+                              jnt_range=cm.jnt_range)
+                provider=_WP5CompiledForward(jax,scan_model,tangent_forward,euler=ce)
+                scan=provider.control_scan(geometry_model,sample,lambda d:dict(valid=j.asarray(True)),
+                    lambda q:j.full((len(q),3),.1,j.float64),lambda q:q,capture=True)
+                executor=scan.lower(coupled_start,j.asarray(requests),j.int32(0)).compile()
+                hybrid_dir=Path(compact_tmp)/'hybrid';hybrid_dir.mkdir()
+                hybrid_store=WP5EvidenceCapture(hybrid_dir,jax,np,attempt_bytes=268435456,
+                    reserve_bytes=1,packet_cap=268435456,compact=True)
+                hybrid_store('physical_pre',0,dict(initial=coupled_start,requested=requests))
+                hybrid_journal=hybrid_store.operation_journal(0,plan,2,c2_held=True,scan_held=True)
+                _,hybrid=wp2_control_capture(jax,j,tangent_forward,ce,lambda m,d:d.qM,sample,lambda d:{},
+                    scan_model,coupled_start,j.asarray(firsts),research_carry='M1',research_batch=True,strict_physical=True,
+                    viability_model=geometry_model,requested_target=requests,full_control=True,terminal_views=True,
+                    c2_held=True,c2_geometry=safe_gap,c2_profile=set(),c2_coupled=True,operation=hybrid_journal,
+                    force_only_first=True,recover_closing_gap=True,held_scan=executor)
+                hybrid_ops=read_wp2_operations(hybrid_journal.out,plan,0,full_control=True,wp5_lanes=2,
+                                               c2_held=True,scan_held=True)
+                self.assertEqual({k:v for k,v in hybrid_ops.items() if k!='scan_segments'},coupled_ops)
+                self.assertGreater(len(hybrid_ops['scan_segments']),1)
+                self.assertGreater(hybrid_ops['scan_segments'][-1]['start'],0)
+                hybrid_store('physical_packet',0,hybrid)
+                hybrid_raw=read_wp5_packet(hybrid_dir/name,hybrid_store.receipts[name],268435456)
+                hybrid_wire=decode_wp2_packet(hybrid_raw,batch=True,wp5_batch=True,c2_held=True)
+                self.assertEqual(hybrid_raw,leaf_packet(jax,np,coupled_packet,268435456))
+                self.assertTrue(read_c2_held_capture(geometry_model,requests,coupled_start,hybrid_wire,
+                    operations=hybrid_ops,geometry_reference=safe_gap,coupled_projection=True,
+                    force_only_first=True,recover_closing_gap=True)['geometry_replayed'])
+                changed_scan=copy.deepcopy(hybrid_ops)
+                changed_scan['scan_segments'][-1]['input_sha256']='0'*64
+                with self.assertRaisesRegex(ValueError,'scan pre-state and warmstart identity'):
+                    read_c2_held_capture(geometry_model,requests,coupled_start,hybrid_wire,
+                        operations=changed_scan,geometry_reference=safe_gap,coupled_projection=True,
+                        force_only_first=True,recover_closing_gap=True)
+                interrupted=Path(compact_tmp)/'scan_interrupted';interrupted.mkdir()
+                pending=WP2OperationJournal(interrupted,plan,0,full_control=True,
+                                            wp5_lanes=2,compact=True,c2_held=True,scan_held=True)
+                pending.scan(0,binding='b'*64)
+                cold=read_wp2_operations(interrupted,plan,0,full_control=True,wp5_lanes=2,c2_held=True,scan_held=True)
+                self.assertFalse(cold['actual_completion_known'])
+                self.assertEqual(cold['pending'],dict(sequence=0,kind='scan',lanes=2,start=0))
+                self.assertEqual((cold['lane_forwards'],cold['lane_integrations']),(0,0))
                 with self.assertRaisesRegex(ValueError,'held reader proposal mode'):
                     read_c2_held_capture(geometry_model,requests,coupled_start,coupled_wire,
                         operations=coupled_ops,geometry_reference=safe_gap,coupled_projection=True,

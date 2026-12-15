@@ -19,12 +19,16 @@ def directory(path):
     need(p.is_dir() and not p.is_symlink(),'evidence directory')
     return p
 
-def read_packet(path,receipt,cap,*,verify_only=False):
+def read_packet(path,receipt,cap,*,verify_only=False,timing=None):
     """Bound read, regular file, exact bytes and digest; no implicit trust."""
     need(type(receipt) is dict and set(receipt)=={'bytes','sha256'}
          and type(receipt['bytes']) is int and 0<receipt['bytes']<=cap
          and digest(receipt['sha256']),'artifact receipt')
     p=Path(path)
+    if timing is not None:
+        from time import monotonic_ns
+        need(type(timing) is dict and not verify_only,'WP5 stored read timing scope')
+        began=monotonic_ns()
     fd=os.open(p,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK)
     with os.fdopen(fd,'rb') as f:
         before=os.fstat(f.fileno())
@@ -43,7 +47,9 @@ def read_packet(path,receipt,cap,*,verify_only=False):
         need((before.st_dev,before.st_ino,before.st_size,before.st_mtime_ns,before.st_ctime_ns)==
              (after.st_dev,after.st_ino,after.st_size,after.st_mtime_ns,after.st_ctime_ns),'artifact changed')
     if verify_only:return
+    if timing is not None:read=monotonic_ns()
     need(len(raw)==receipt['bytes'] and sha(raw)==receipt['sha256'],'artifact digest')
+    if timing is not None:timing.update(stored_read_ns=read-began,stored_digest_ns=monotonic_ns()-read)
     return raw
 
 def write_packet(path,raw,cap):
@@ -109,20 +115,26 @@ def encode_wp5_packet(raw,cap):
     encoded=b''.join(chunks)
     return encoded if len(encoded)<len(raw) else raw
 
-def read_wp5_packet(path,receipt,cap,*,expected=None):
+def read_wp5_packet(path,receipt,cap,*,expected=None,timing=None):
     """Verify stored bytes, then bounded logical bytes. No legacy format change."""
     import zlib
     need(type(cap) is int and 0<cap<=PACKET_CAP,'WP5 read cap')
     need(expected is None or type(expected) is bytes and 0<len(expected)<=cap,'WP5 readback input')
+    need(timing is None or (type(timing) is dict and not timing and expected is None),
+         'WP5 independent packet timing scope')
     # Encoded packets must shrink. A same-size write therefore used raw storage.
     if expected is not None and type(receipt) is dict and receipt.get('bytes')==len(expected):
         read_packet(path,receipt,cap,verify_only=True)
         need(not expected.startswith((WP5_COMPACT_MAGIC,WP5_DISTINCT_MAGIC)) and
              sha(expected)==receipt['sha256'],'WP5 raw readback identity')
         return expected
-    raw=read_packet(path,receipt,cap)
+    raw=read_packet(path,receipt,cap,timing=timing)
+    if timing is not None:
+        from time import monotonic_ns
+        decoded_start=monotonic_ns()
     if not raw.startswith((WP5_COMPACT_MAGIC,WP5_DISTINCT_MAGIC)):
         need(expected is None,'WP5 raw readback size')
+        if timing is not None:timing.update(decompress_ns=0,logical_digest_ns=0)
         return raw
     offset=len(WP5_COMPACT_MAGIC)
     need(len(raw)>offset+40,'WP5 compact header')
@@ -185,7 +197,10 @@ def read_wp5_packet(path,receipt,cap,*,expected=None):
              and d.eof and not d.unused_data and not d.unconsumed_tail,'WP5 compact stream bound')
     except zlib.error as exc:raise ValueError('WP5 compact stream') from exc
     logical=b''.join(parts) if expected is None else expected
+    if timing is not None:decoded=monotonic_ns()
     need(hashlib.sha256(logical).digest()==want,'WP5 compact logical identity')
+    if timing is not None:
+        timing.update(decompress_ns=decoded-decoded_start,logical_digest_ns=monotonic_ns()-decoded)
     return logical
 
 

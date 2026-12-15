@@ -619,8 +619,8 @@ class _WP5CompiledForward:
             finite(post)&jp.all(jp.stack([jp.array_equal(getattr(post,k),getattr(solved,k))
                 for k in ('qacc','qacc_warmstart','efc_force','qfrc_constraint','ctrl')])))
 
-    def control_scan(self,viability_model,sample,contact,geometry,normalize):
-        """Held M1 fast path. A blocked batch has no successor or fallback dispatch."""
+    def control_scan(self,viability_model,sample,contact,geometry,normalize,*,capture=False):
+        """M1 scan, with a bounded suffix witness for held host correction."""
         import jax.numpy as jp
         import numpy as np
         from .native_binding import SUBSTEP_EXCESS_FIELDS
@@ -642,7 +642,7 @@ class _WP5CompiledForward:
             return jp.abs(jp.linalg.norm(q.astype(jp.float64),axis=-1)-1.)<=1e-5
 
         def evaluate(pre):
-            solved,ex,_,history=self.kernel(pre)
+            solved,ex,meta,history=self.kernel(pre)
             a,b=pre.qpos,solved.qpos
             q,z=a[:,3:7],b[:,3:7]
             quat_ok=jp.all(bits(q,z),axis=-1)|jp.all(bits(jax.vmap(normalize)(q),z),axis=-1)
@@ -655,7 +655,7 @@ class _WP5CompiledForward:
                 (jax.vmap(contact)(solved)['valid'],))
             counts=(history['attempts'].astype(jp.int32),
                     jp.sum(history['history']['count'],axis=-1,dtype=jp.int32))
-            return solved,solver,safe,counts
+            return solved,solver,safe,counts,self.pack(solved,ex,meta,history)[1] if capture else None
 
         def interval(x,y):
             guard=_force_rounding_bound(jp,g,slo,shi,x,y)
@@ -664,15 +664,23 @@ class _WP5CompiledForward:
             finite=jp.isfinite(lo)&jp.isfinite(hi)&jp.isfinite(guard)
             return lo,hi,guard,jp.all(valid&finite,axis=-1)
 
-        def scan(initial,requested):
+        def scan(initial,requested,start):
             need(initial.qpos.dtype==initial.qvel.dtype==requested.dtype==jp.float32 and
                  initial.ctrl.shape==requested.shape and requested.shape[-1:]==(29,) and
                  requested.shape[0] in (64,16,8,4,2,1),'WP5 scan M1 operand ABI')
             lanes=len(requested)
             zeros=jp.zeros((lanes,),jp.int32)
-            def row(code,*,forwards=zeros,integrations=zeros,attempts=zeros,trials=zeros):
-                return dict(code=code,forwards=forwards,integrations=integrations,
+            blank_packet=None
+            if capture:
+                shapes=jax.eval_shape(lambda d:evaluate(d)[-1],initial)
+                blank_packet=jax.tree_util.tree_map(lambda x:jp.zeros(x.shape,x.dtype),shapes)
+            blank_wide=(initial.qpos.astype(jp.float64),initial.qvel.astype(jp.float64))
+            def row(code,*,forwards=zeros,integrations=zeros,attempts=zeros,trials=zeros,frame=None):
+                record=dict(code=code,forwards=forwards,integrations=integrations,
                             attempts=attempts,positive_trials=trials)
+                if capture:
+                    record['frame']=(initial,blank_packet,initial,blank_wide) if frame is None else frame
+                return record
 
             def step(pre):
                 q=pre.qpos[:,7:].astype(jp.float64)
@@ -682,7 +690,7 @@ class _WP5CompiledForward:
                 point_code=jp.where(valid,0,7).astype(jp.int32)
 
                 def solve(_):
-                    solved,solver,safe,(attempts,trials)=evaluate(pre.replace(ctrl=target))
+                    solved,solver,safe,(attempts,trials),packet=evaluate(pre.replace(ctrl=target))
                     q,v,acc=solved.qpos[:,7:],solved.qvel[:,6:],solved.qacc[:,6:]
                     wide,rounded,(x,y)=_euler_enclosure(jp,dt,q,v,acc)
                     lo,hi,guard,viable=interval(x,y)
@@ -714,26 +722,28 @@ class _WP5CompiledForward:
                             jp.where(enclosure&gaps,0,8))).astype(jp.int32)
                         kept=jax.lax.cond(jp.any(post_code),lambda:pre,lambda:carry)
                         return kept,row(post_code,forwards=forward_count,integrations=forward_count,
-                                        attempts=attempts,trials=trials)
+                            attempts=attempts,trials=trials,frame=(solved,packet,carry,(post.qpos,post.qvel)))
 
                     return jax.lax.cond(jp.any(code),
-                        lambda _: (pre,row(code,forwards=forward_count,attempts=attempts,trials=trials)),
+                        lambda _: (pre,row(code,forwards=forward_count,attempts=attempts,trials=trials,
+                            frame=(solved,packet,pre,blank_wide))),
                         integrate,operand=None)
 
                 return jax.lax.cond(jp.any(point_code),lambda _: (pre,row(point_code)),solve,operand=None)
 
-            def body(carry,_):
+            def body(carry,tick_index):
                 pre,stopped=carry
-                post,tick=jax.lax.cond(stopped,lambda d: (d,row(zeros)),step,pre)
+                post,tick=jax.lax.cond(stopped|(tick_index<start),lambda d: (d,row(zeros)),step,pre)
                 return (post,stopped|jp.any(tick['code'])),tick
 
             # LF0 uses scan with the same ten Euler substeps. Keep the
             # endpoint observation separate; it must not replace carry.
-            (boundary,stopped),trace=jax.lax.scan(body,(initial,jp.asarray(False)),None,length=10)
+            (boundary,stopped),trace=jax.lax.scan(body,(initial,jp.asarray(False)),jp.arange(10,dtype=jp.int32))
             def endpoint(pre):
-                solved,solver,safe,(attempts,trials)=evaluate(pre)
+                solved,solver,safe,(attempts,trials),packet=evaluate(pre)
                 code=jp.where(~solver,3,jp.where(safe,0,6)).astype(jp.int32)
-                return solved,row(code,forwards=jp.ones_like(zeros),attempts=attempts,trials=trials)
+                return solved,row(code,forwards=jp.ones_like(zeros),attempts=attempts,trials=trials,
+                                  frame=(solved,packet,pre,blank_wide))
             evaluated,last=jax.lax.cond(stopped,lambda d: (d,row(zeros)),endpoint,boundary)
             aborted=stopped|jp.any(last['code'])
             raw=jax.lax.cond(aborted,lambda:initial,lambda:boundary)
@@ -741,7 +751,8 @@ class _WP5CompiledForward:
             return dict(raw=raw,evaluated=evaluated,boundary=boundary,aborted=aborted,
                         substeps=trace,endpoint=last)
 
-        return jax.jit(scan)
+        if capture:return jax.jit(scan)
+        return jax.jit(lambda initial,requested:scan(initial,requested,0))
 
     def __call__(self,data):
         import time
@@ -1294,7 +1305,7 @@ class WP2OperationJournal:
     completion, never a retry opportunity. This object does not dispatch.
     """
     def __init__(self,out,plan_sha256,control_index,*,horizon=10,full_control=False,wp4=False,
-                 wp5_lanes=None,wp5_reset=False,compact=False,c2_held=False):
+                 wp5_lanes=None,wp5_reset=False,compact=False,c2_held=False,scan_held=False):
         from .lf1_p1_chain import directory
         from .lf1_p0 import digest
         self.out=directory(out)
@@ -1317,10 +1328,31 @@ class WP2OperationJournal:
         need(type(c2_held) is bool and (not c2_held or (wp5 and full_control and not wp5_reset and compact)),
              'WP5 held C2 journal scope')
         self.c2_held=c2_held
+        need(type(scan_held) is bool and (not scan_held or c2_held),'WP5 scan journal mode')
+        self.scan_held=scan_held
         self.nf=0;self.ni=0;self.step_attempts=0;self.pending_kind=None
         self.wp5=wp5;self.wp5_reset=wp5_reset;self.failed=False
         self.lanes=wp5_lanes if wp5 else (3 if not full_control and horizon==10 and control_index%4==3 else 1)
         self.next=0;self.pending=False;self.attempts=0;self.trials=0
+
+    def scan(self,step,*,binding=None,rows=None):
+        """Durable reservation before a suffix dispatch and its exact summary after."""
+        from .lf1_p0 import digest
+        from .lf1_p1_chain import write_packet
+        from .lf1_r4_diagnostic_binding import canon
+        need(self.scan_held and not self.pending and not self.failed and step==self.ni and
+             self.step_attempts==0 and 0<=step<=self.horizon and (binding is None)!=(rows is None),
+             'WP5 scan journal scope')
+        prefix=dict(plan_sha256=self.plan,control_index=self.index,step=step,sequence=self.next,lanes=self.lanes)
+        stamp=self.out/('scan_%02d'%step)
+        if rows is None:
+            need(digest(binding) and not hasattr(self,'scan_pending'),'WP5 scan begin binding')
+            write_packet(stamp.with_suffix('.begin'),canon(dict(prefix,input_sha256=binding)),4096)
+            self.scan_pending=prefix
+        else:
+            need(getattr(self,'scan_pending',None)==prefix,'WP5 scan end binding')
+            write_packet(stamp.with_suffix('.end'),canon(dict(prefix,rows=rows)),4096)
+            del self.scan_pending
     def __call__(self,phase,kind,index,lanes,detail,*,lane_ids=None):
         from .lf1_p1_chain import write_packet
         from .lf1_r4_diagnostic_binding import canon
@@ -1416,7 +1448,7 @@ def wp5_correction_lanes(jax,jp,tree,indices,*,width,replacement=None):
     return jax.tree_util.tree_unflatten(structure,out)
 
 
-def wp2_control_capture(jax,jp,forward,euler,full_m,sample,contact_sample,model,initial,target,*,research_carry,research_batch=False,interface_only=False,strict_physical=False,operation=None,horizon=10,viability_model=None,requested_target=None,full_control=False,terminal_views=False,reset_only=False,c2_held=False,c2_compact_capture=False,c2_geometry=None,c2_profile=None,compiled_forward=None,c2_coupled=False,force_only_first=False,recover_closing_gap=False):
+def wp2_control_capture(jax,jp,forward,euler,full_m,sample,contact_sample,model,initial,target,*,research_carry,research_batch=False,interface_only=False,strict_physical=False,operation=None,horizon=10,viability_model=None,requested_target=None,full_control=False,terminal_views=False,reset_only=False,c2_held=False,c2_compact_capture=False,c2_geometry=None,c2_profile=None,compiled_forward=None,c2_coupled=False,force_only_first=False,recover_closing_gap=False,held_scan=None):
     """Held host qualification; optional whole-batch gate, no worker or admission.
 
     R3 capture is immutable. Reuse its receipt and physical capture primitives,
@@ -1430,6 +1462,10 @@ def wp2_control_capture(jax,jp,forward,euler,full_m,sample,contact_sample,model,
     # Synthetic C2 remains held. Actual G1 requires the separate claimed
     # physical-only qualification; the scratch PPO gate is unchanged.
     need(type(c2_held) is bool,'WP5 C2 held mode')
+    need(held_scan is None or (callable(held_scan) and c2_held and c2_coupled and
+         isinstance(operation,WP2OperationJournal) and operation.scan_held and
+         getattr(model,'nq',None)!=36 and jax.default_backend()=='cpu'),
+         'WP5 scan/C2 fixture dispatch scope')
     need(type(c2_compact_capture) is bool and (not c2_compact_capture or (c2_held and research_batch)),
          'WP5 C2 compact capture scope')
     if c2_held:
@@ -1813,9 +1849,18 @@ def wp2_control_capture(jax,jp,forward,euler,full_m,sample,contact_sample,model,
                 stage=stage,elapsed_ns=elapsed,unattributed_ns=elapsed-sum(phases.values()),**phases),
                 sort_keys=True,separators=(',',':')),flush=True)
         return result
-    def solve(data,*,active=None,previous=None):
+    def solve(data,*,active=None,previous=None,cached=None):
         nonlocal forwards
         ids=list(range(lanes)) if active is None else active
+        if cached is not None:
+            counters,frame=cached
+            solved,packet=frame[:2]
+            need(counters[0]==lanes and ids==list(range(lanes)) and previous is None,
+                 'WP5 scanned initial forward inventory')
+            operation('BEGIN','forward',forwards,lanes,{})
+            operation('END','forward',forwards,lanes,dict(attempts=counters[2],positive_trials=counters[3]))
+            forwards+=1
+            return validate_solve(data,solved,packet)
         if compiled_forward is not None:
             import time,json
             gather_start=time.monotonic_ns();solve_start=gather_start
@@ -1894,6 +1939,19 @@ def wp2_control_capture(jax,jp,forward,euler,full_m,sample,contact_sample,model,
             jax.block_until_ready((solved,packet))
             merge_ns=time.monotonic_ns()-merge_start
             validation_start=time.monotonic_ns()
+        result=validate_solve(data,solved,packet)
+        if compiled_forward is not None:
+            tag='WP5_C2_RESET_FORWARD_PROFILE' if reset_only else 'WP5_C2_FORWARD_PROFILE'
+            end=time.monotonic_ns()
+            print(tag+' '+json.dumps(dict(control=operation.index,shard=operation.out.parent.name,
+                forward=forwards-1,lanes=len(ids),chunks=timings,gather_ns=gather_ns,
+                transport_ns=transport_ns,merge_ns=merge_ns,validation_ns=end-validation_start,
+                solve_wall_ns=end-solve_start,device_resident=resident),
+                sort_keys=True,separators=(',',':')),flush=True)
+        return result
+
+    def validate_solve(data,solved,packet):
+        ex,h=packet['exit'],packet['history']
         # Forward is an observation at the input state, never an integration.
         # Check exact transport before allowing the next Euler.
         import numpy as np
@@ -1927,19 +1985,26 @@ def wp2_control_capture(jax,jp,forward,euler,full_m,sample,contact_sample,model,
                 and bool(jp.all(ex['scaled_gradient']<ex['tolerance'])) and valid_tree(solved)
                 and bool(jp.array_equal(solved.qacc,solved.qacc_warmstart))
                 and bool(jp.array_equal(solved.ctrl,data.ctrl)))
-        if compiled_forward is not None:
-            tag='WP5_C2_RESET_FORWARD_PROFILE' if reset_only else 'WP5_C2_FORWARD_PROFILE'
-            end=time.monotonic_ns()
-            print(tag+' '+json.dumps(dict(control=operation.index,shard=operation.out.parent.name,
-                forward=forwards-1,lanes=len(ids),chunks=timings,gather_ns=gather_ns,
-                transport_ns=transport_ns,merge_ns=merge_ns,validation_ns=end-validation_start,
-                solve_wall_ns=end-solve_start,device_resident=resident),
-                sort_keys=True,separators=(',',':')),flush=True)
         # Retain the exact host qpos already used by the independent
         # normalization check for same-solve geometry; no new transfer.
         return solved,packet,ok,ev
-    pre=initial
-    for _ in range(horizon):
+    def dispatch_suffix(pre,step):
+        from .lf1_p1_chain import sha
+        anchor=jax.device_get((pre.qpos,pre.qvel,pre.qacc_warmstart,requested_target))
+        operation.scan(step,binding=sha(b''.join(np.asarray(x).tobytes() for x in anchor)))
+        outcome=jax.block_until_ready(held_scan(pre,jp.asarray(requested_target),jp.asarray(step,jp.int32)))
+        ticks,last=jax.device_get(tuple({k:v for k,v in outcome[name].items() if k!='frame'}
+                                        for name in ('substeps','endpoint')))
+        def summary(frame):
+            failures=frame['code'][frame['code']!=0]
+            return [int(np.sum(frame[k],dtype=np.int64)) for k in ('forwards','integrations','attempts','positive_trials')]+[int(np.min(failures)) if len(failures) else 0]
+        rows=[summary({k:v[i] for k,v in ticks.items()}) for i in range(horizon)]
+        rows.append(summary(last))
+        operation.scan(step,rows=rows)
+        return outcome,rows
+
+    pre=initial;segment=None
+    for step in range(horizon):
         if c2_held:
             if profile:phase_ns=time.monotonic_ns()
             # One raw policy request per control. Recompute a point proposal
@@ -1961,9 +2026,19 @@ def wp2_control_capture(jax,jp,forward,euler,full_m,sample,contact_sample,model,
         pose_cache={} if compiled_forward is not None and c2_coupled else None
         proof_cache={} if compiled_forward is not None and c2_coupled else None
         input_warmstart=None
+        if held_scan is not None and segment is None:segment=dispatch_suffix(pre,step)
+        cached=None
+        if segment is not None:
+            outcome,rows=segment
+            frame=jax.tree_util.tree_map(lambda x:x[step],outcome['substeps']['frame'])
+            cached=(rows[step],frame)
+            need(rows[step][0]==lanes and np.asarray(frame[0].ctrl).tobytes()==np.asarray(target).tobytes(),
+                 'WP5 scanned initial target or forward mismatch')
         for proposal_index in range(5 if c2_held else 1):
             if profile:phase_ns=time.monotonic_ns()
-            solved,packet,ok,evaluated_qpos=solve(pre.replace(ctrl=target),active=active,previous=previous)
+            from_scan=cached if proposal_index==0 else None
+            solved,packet,ok,evaluated_qpos=solve(pre.replace(ctrl=target),active=active,previous=previous,cached=from_scan)
+            if from_scan is not None:need(ok==(from_scan[0][4]!=1),'WP5 scan solver disposition mismatch')
             if profile:
                 done_ns=time.monotonic_ns()
                 phases['forward_ns']+=done_ns-phase_ns
@@ -1981,6 +2056,7 @@ def wp2_control_capture(jax,jp,forward,euler,full_m,sample,contact_sample,model,
             if not ok:return carry_result(initial),receipt(1,failure(packet,solved))
             if strict_physical:
                 physical,safe,screen=physical_screen(solved)
+                if from_scan is not None:need(bool(safe)==(from_scan[0][4]!=4),'WP5 scan physical disposition mismatch')
                 if not bool(safe):return carry_result(initial),receipt(4,failure(packet,solved,physical))
             if c2_held:
                 attempt['observation']=dict(endpoint_observation(solved,packet,screen=screen),raw_mass=solved.qM)
@@ -2032,6 +2108,10 @@ def wp2_control_capture(jax,jp,forward,euler,full_m,sample,contact_sample,model,
                         min_forecast_gap=float(np.min(geometry['forecast_gap'])),
                         elapsed_ns=time.monotonic_ns()-began),sort_keys=True,separators=(',',':')),flush=True)
                 if not viable:
+                    if from_scan is not None:
+                        need(from_scan[0][4]==7 and from_scan[0][1]==0,
+                             'WP5 scan pre-Euler viability mismatch')
+                        segment=None
                     # A bounded correction is a NEW forward on the same
                     # unmodified pre-state. Passing lanes keep their target.
                     if c2_held and gate is not None and proposal_index<4:
@@ -2052,13 +2132,20 @@ def wp2_control_capture(jax,jp,forward,euler,full_m,sample,contact_sample,model,
                             continue
                     if profile:phases['gate_ns']+=time.monotonic_ns()-phase_ns
                     return carry_result(initial),receipt(7,failure(packet,solved))
+            if from_scan is not None:
+                need(from_scan[0][1]==lanes and from_scan[0][4] in (0,2,5,8),
+                     'WP5 scan missing same-solve Euler')
             if profile:phases['gate_ns']+=time.monotonic_ns()-phase_ns
             break
         if profile:phase_ns=time.monotonic_ns()
         # The only allowed carry rounding is qpos/qvel, once after wide Euler.
         wide=solved.replace(qpos=solved.qpos.astype(jp.float64),qvel=solved.qvel.astype(jp.float64))
         if operation is not None:operation('BEGIN','euler',integrations,lanes,{})
-        post=euler(model,wide) if compiled_forward is None else compiled_forward.integrate(wide)
+        if from_scan is None:
+            post=euler(model,wide) if compiled_forward is None else compiled_forward.integrate(wide)
+        else:
+            _,_,rounded,(wide_qpos,wide_qvel)=from_scan[1]
+            post=rounded.replace(qpos=wide_qpos,qvel=wide_qvel)
         if operation is not None:
             jax.block_until_ready(post)
             operation('END','euler',integrations,lanes,{})
@@ -2104,6 +2191,7 @@ def wp2_control_capture(jax,jp,forward,euler,full_m,sample,contact_sample,model,
             except (ValueError,FloatingPointError,OverflowError):
                 checked=False
             if not checked:return carry_result(initial),receipt(8,failure(packet,wide_post,viability=measured))
+        if from_scan is not None:need(from_scan[0][4]==0,'WP5 scan post-Euler disposition mismatch')
         if profile:
             done_ns=time.monotonic_ns()
             phases['euler_and_post_ns']+=done_ns-phase_ns
@@ -2130,10 +2218,14 @@ def wp2_control_capture(jax,jp,forward,euler,full_m,sample,contact_sample,model,
         if profile:phases['capture_ns']+=time.monotonic_ns()-phase_ns
     # Endpoint always retains the last integrated target. No new projection.
     if profile:phase_ns=time.monotonic_ns()
-    endpoint,packet,ok,_=solve(pre)
+    if held_scan is not None and segment is None:segment=dispatch_suffix(pre,horizon)
+    cached=None if segment is None else (segment[1][-1],segment[0]['endpoint']['frame'])
+    endpoint,packet,ok,_=solve(pre,cached=cached)
+    if cached is not None:need(ok==(cached[0][4]!=3),'WP5 scan endpoint solver mismatch')
     if not ok:return carry_result(initial),receipt(3,failure(packet,endpoint))
     if strict_physical:
         physical,safe,screen=physical_screen(endpoint)
+        if cached is not None:need(bool(safe)==(cached[0][4]!=6),'WP5 scan endpoint physical mismatch')
         if not bool(safe):return carry_result(initial),receipt(6,failure(packet,endpoint,physical))
     if reset_only:
         need(forwards==1 and integrations==0 and not prefix,'WP5 reset exact forward cardinality')
@@ -3473,6 +3565,7 @@ def wp4_static_plan(root,r3_archive,wp3_pass_archive,*,r15_archive=None,run_stat
             plan.update(schema='LF1_WP5_R5_FRESH_CPU_PROPOSAL_1',search_rule=WP5_R5_SEARCH_RULE,
                 reset_contract=wp5_r5_reset_contract(),c2_correction_contract=wp5_contract(c2_held=True),
                 c2_device_scan_contract=WP5_M1_SCAN_CONTRACT,
+                c2_scan_resume_witness=True,
                 remaining=['held_C2_selective_canonical_lowering_and_resource_screen',
                     'motion_aware_runtime_target_binding_and_exact_evidence_contract',
                     'actual_integrated_CPU_review','distinct_fresh_seal_and_owner_grant',
@@ -3758,7 +3851,7 @@ def wp4_static_plan(root,r3_archive,wp3_pass_archive,*,r15_archive=None,run_stat
                                     nq.exact_json((folder/'receipt.json').read_bytes()),4194304)
                                 report['wp5_replay'].append(read_wp4_dynamic_packet(retained_root/'physical',i,
                                     packet,ops,inputs,c['limits'],evidence['setup'],adaptive=True,wp5_probe=True,
-                                    probe_dir=abstract_out))
+                                    probe_dir=abstract_out,profile=r5_fresh))
                         if r5_fresh:
                             # Same reader group, no second pool or actual forward.
                             # Compare every rejected solve report on the persisted
@@ -4455,14 +4548,20 @@ def bind_wp2_model(api, root, inputs, r3_raw, *, research_cap=3,adaptive=False,s
                  'WP5 device geometry abstract gap schema')
             normalize=projected.__globals__['smooth'].math.normalize
             scan=native.control_scan(inputs['model'],env._lf0_physical_sample,
-                                     contact_sample,device_geometry,normalize)
+                                     contact_sample,device_geometry,normalize,capture=True)
             started=time.monotonic_ns()
-            lowered_scan=scan.lower(full_data,jax.ShapeDtypeStruct((WP5_SHARD,29),jp.float32))
+            lowered_scan=scan.lower(full_data,jax.ShapeDtypeStruct((WP5_SHARD,29),jp.float32),
+                                    jax.ShapeDtypeStruct((),jp.int32))
             need('stablehlo.while' in str(lowered_scan.compiler_ir(dialect='stablehlo')),
                  'WP5 M1 guarded scan lowering')
             scan_report=dict(**WP5_M1_SCAN_CONTRACT,lower_ns=time.monotonic_ns()-started,
                 actual_integrations=0,actual_forward_calls=0,physical_pass=False,
                 runtime_authorized=False,resource_qualified=False)
+            scan_shapes=lowered_scan.out_info
+            scan_bytes=sum(int(np.prod(x.shape))*np.dtype(x.dtype).itemsize
+                           for x in jax.tree_util.tree_leaves(scan_shapes))
+            resume_report=dict(suffix_start_dtype='int32',witness_output_bytes=scan_bytes,
+                               scan_dispatches=0,physical_pass=False,runtime_authorized=False)
             print('LF1_NATIVE_STAGES_LOWERED Euler=1 Geometry=1 FullScan=1 PhysicalPass=0',flush=True)
             def correction(pre,old,ids,targets):
                 sub=wp5_correction_lanes(jax,jp,pre,ids,width=WP5_SHARD)
@@ -4486,7 +4585,8 @@ def bind_wp2_model(api, root, inputs, r3_raw, *, research_cap=3,adaptive=False,s
                 lowers.append(dict(width=count,lower_ns=ns))
             c2_report=dict(rule='EXACT_LANE_GATHER_SCATTER_V1',data_leaves=len(jax.tree_util.tree_leaves(full_data)),
                 widths=lowers,actual_forward_calls=0,actual_integrations=0,actual_optimizer_updates=0,
-                device_scan=scan_report,resource_qualified=False,runtime_authorized=False)
+                device_scan=scan_report,device_scan_resume=resume_report,
+                resource_qualified=False,runtime_authorized=False)
             # A distinct bounded CPU measurement: exactly one initial forward,
             # one compact same-prestate retry and one full-width comparator.
             # No reset, Euler, policy draw, gradient or training dispatch.

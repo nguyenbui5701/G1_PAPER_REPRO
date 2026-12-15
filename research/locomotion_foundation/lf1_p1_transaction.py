@@ -1621,7 +1621,7 @@ class WP5EvidenceCapture:
                     files=files,directories=directories,free_bytes=v.f_bavail*v.f_frsize,
                     reserve_bytes=self.reserve,resource_qualified=False,runtime_authorized=False)
 
-    def operation_journal(self,index,plan_sha256,lanes,*,reset_only=False,c2_held=False):
+    def operation_journal(self,index,plan_sha256,lanes,*,reset_only=False,c2_held=False,scan_held=False):
         """Reserve bounded held journal storage in the same evidence namespace.
 
         Charge every possible event before dispatch; this is a serialized
@@ -1641,11 +1641,14 @@ class WP5EvidenceCapture:
                  'WP5 journal requires persisted physical input')
             need(type(c2_held) is bool and (not c2_held or (not reset_only and self.compact and
                  (not self.external or self.c2_segmented))), 'WP5 C2 held journal evidence scope')
+            need(type(scan_held) is bool and (not scan_held or (c2_held and not self.external and
+                 not self.c2_segmented)),'WP5 scan held evidence scope')
             if self.external and self.c2_segmented:
                 from .lf1_r4_candidate import wp5_c2_physical_live
                 wp5_c2_physical_live(out=self.out,plan_sha256=plan_sha256)
             horizon=0 if reset_only else 10
             allowance=2*((6*horizon+1) if c2_held else (2*horizon+1))*4096
+            if scan_held:allowance+=2*(horizon+1)*4096
             if self.external:
                 wp5_evidence_parent(attempt_bytes=self.attempt-self.used,reserve_bytes=self.reserve)
             v=os.statvfs(self.out)
@@ -1668,7 +1671,8 @@ class WP5EvidenceCapture:
                 self.c2_reserved=index
             path=self.out/('%s_%02d.operations'%('reset' if reset_only else 'control',index))
             journal=WP2OperationJournal(_exclusive_directory(path),plan_sha256,index,horizon=horizon,
-                full_control=not reset_only,wp5_lanes=lanes,wp5_reset=reset_only,compact=self.compact,c2_held=c2_held)
+                full_control=not reset_only,wp5_lanes=lanes,wp5_reset=reset_only,compact=self.compact,
+                c2_held=c2_held,scan_held=scan_held)
             self.used+=allowance
             return journal
         except BaseException:

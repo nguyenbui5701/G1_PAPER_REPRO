@@ -2581,3 +2581,7 @@ Record Owner CPU acceptance and the existing-provider M1 scan candidate plus its
 ## 2026-12-15 — LF1 v2.4.7 G1 scan lowering and integrated resource STOP
 
 Record exact engineering-source CPU observations and retained STOP. Governance version and replay/resource thresholds unchanged. Native physical qualification, measured fresh resource contract and PPO all held.
+
+## 2026-12-15 — LF1 v2.4.7 held Scan–C2 and pilot reference engineering
+
+Record held exact same-state scan resume, durable C2 witness and retained replay phase profile. Separate the pilot-scale reference from the unchanged legacy gate. Governance version, frozen scientific/resource limits and runtime authority unchanged.
