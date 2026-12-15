@@ -184,7 +184,7 @@ def _wp5_scan_point(xp,g,joint,force,slo,shi,q,requested):
     return dict(target=target,valid=valid,lower=lo,upper=hi,guard=guard,
                 interval=interval,finite=finite,demand=demand,request_finite=request_finite)
 
-def project_c1(np,model,action,q,v,reach_lo,reach_hi,*,archived_target=False,motion_bounds=None,point_feedback=False):
+def project_c1(np,model,action,q,v,reach_lo,reach_hi,*,archived_target=False,motion_bounds=None,point_feedback=False,proposal_outside_joint=False):
     """Conditional constant target; no certified reachability or dispatch.
 
     archived_target is an offline evidence route: the input is the exact
@@ -207,7 +207,7 @@ def project_c1(np,model,action,q,v,reach_lo,reach_hi,*,archived_target=False,mot
         motion=conditional_motion_envelope(np,q,v,*motion_bounds,horizon=1 if point_feedback else 10)
         reach_lo,reach_hi=motion['reach_lo'],motion['reach_hi']
     a,q,v,x,y=projection_inputs(np,action,q,v,reach_lo,reach_hi,archived_target=archived_target)
-    if typed:
+    if typed and not proposal_outside_joint:
         need(np.all(x>=j[:,0]) and np.all(y<=j[:,1]),'R4 conditional joint hull outside')
     if archived_target:
         req=a.copy()
@@ -239,7 +239,7 @@ def project_c1(np,model,action,q,v,reach_lo,reach_hi,*,archived_target=False,mot
     if point_feedback:result['point_feedback_only']=True
     return result
 
-def read_projection(np,model,action,q,v,reach_lo,reach_hi,p,*,archived_target=False,motion_bounds=None,point_feedback=False):
+def read_projection(np,model,action,q,v,reach_lo,reach_hi,p,*,archived_target=False,motion_bounds=None,point_feedback=False,proposal_outside_joint=False):
     """Independent scalar arithmetic, never calls the projection producer."""
     dynamic=motion_bounds is not None
     need(type(point_feedback) is bool and (not point_feedback or
@@ -261,7 +261,8 @@ def read_projection(np,model,action,q,v,reach_lo,reach_hi,p,*,archived_target=Fa
         need(p['conditional_interval_only'] is True,'R4 conditional disposition')
         extra|={'motion','conditional_interval_only'}
     a,q,v,x,y=projection_inputs(np,action,q,v,reach_lo,reach_hi,archived_target=archived_target)
-    if typed:need(np.all(x>=j[:,0]) and np.all(y<=j[:,1]),'R4 read conditional joint hull outside')
+    if typed and not proposal_outside_joint:
+        need(np.all(x>=j[:,0]) and np.all(y<=j[:,1]),'R4 read conditional joint hull outside')
     fields={'requested':np.float32,'applied':np.float32,'lower':np.float32,'upper':np.float32,'correction':np.float64,
             'neutral_conflict':np.bool_,'initial_outside':np.bool_,'outward_risk':np.bool_,'reach_within_joint':np.bool_}
     if typed:fields['force_rounding_bound']=np.float64
@@ -313,7 +314,7 @@ def _euler_enclosure(xp,dt,q,v,acceleration):
     return ((ql,qh,vl,vh),(cl,ch,cvl,cvh),
             (xp.minimum(q64,xp.minimum(ql,cl)),xp.maximum(q64,xp.maximum(qh,ch))))
 
-def one_step_viability(np,model,requested,applied,q,v,acceleration,*,research_carry,research_batch=False):
+def one_step_viability(np,model,requested,applied,q,v,acceleration,*,research_carry,research_batch=False,joint_proposal=False):
     """Held algebraic successor gate for a supplied solve, not a forward.
 
     The selected applied target is immutable. The separate proposal is only
@@ -325,6 +326,9 @@ def one_step_viability(np,model,requested,applied,q,v,acceleration,*,research_ca
     need(research_carry in ('M1','M2'),'WP3 carry scope')
     dtype=np.float32 if research_carry=='M1' else np.float64
     need(type(research_batch) is bool and isinstance(q,np.ndarray),'WP5 viability scope')
+    need(type(joint_proposal) is bool and
+         (not joint_proposal or (research_batch and research_carry=='M1')),
+         'WP5 same-state joint proposal scope')
     shape=q.shape
     need((len(shape)==2 and shape[1]==29 and 1<=shape[0]<=WP5_SHARD) if research_batch
          else shape==(29,),'WP3 one-step input')
@@ -336,10 +340,14 @@ def one_step_viability(np,model,requested,applied,q,v,acceleration,*,research_ca
     with np.errstate(over='raise',invalid='raise'):
         (ql,qh,vl,vh),(cl,ch,cvl,cvh),(lo,hi)=_euler_enclosure(np,dt,q,v,acceleration)
     need(all(np.isfinite(x).all() for x in (ql,qh,vl,vh,cl,ch,cvl,cvh)),'WP3 successor finite')
-    proposal=project_c1(np,model,requested,q,v,lo,hi,archived_target=True)
+    # Keep the force interval available for a same-state braking proposal
+    # even if the evaluated successor lies outside the joint range.
+    proposal=project_c1(np,model,requested,q,v,lo,hi,archived_target=True,
+                        proposal_outside_joint=joint_proposal)
     _,g,_,_,forces,_,_=model_arrays(np,model,device_bounds=True)
     guard=proposal['force_rounding_bound']
-    lane_feasible=np.all((applied>=proposal['lower']) & (applied<=proposal['upper']) &
+    lane_feasible=np.all(proposal['reach_within_joint'] &
+                        (applied>=proposal['lower']) & (applied<=proposal['upper']) &
                         _force_feasible(g,forces,applied,lo,hi,guard),axis=-1)
     feasible=bool(np.all(lane_feasible))
     result=dict(research_carry=research_carry,applied=applied.copy(),wide_q_lower=ql,wide_q_upper=qh,
@@ -443,6 +451,12 @@ def wp5_c2_geometry_viability(np,model,gap_fn,qpos,qvel,acceleration,mass,applie
         # In the held minimum-intervention proposal, only geometry-risk
         # lanes need that extra work. The force-only proposal still needs
         # a same-state forward and all original numerical/physical gates.
+        joint_risk=~p['reach_within_joint'].all(axis=1)
+        if np.any(joint_risk):
+            # An interior FP32 successor leaves room for wide Euler enclosure.
+            joint=np.asarray([r['joint_range'] for r in model['rows']],np.float32)
+            joint_lo=np.nextafter(joint[:,0],joint[:,1]).astype(np.float64)
+            joint_hi=np.nextafter(joint[:,1],joint[:,0]).astype(np.float64)
         risk=~feasible if force_only_first else ~(feasible&gate['lane_feasible'])
         for i in np.flatnonzero(risk):
             if np.any(g0[i]<clearance):
@@ -491,12 +505,18 @@ def wp5_c2_geometry_viability(np,model,gap_fn,qpos,qvel,acceleration,mass,applie
                 # or the force box. Best-effort remains only a proposal.
                 closing=(g1[i]<g0[i])&(worst[i]<clearance)
                 required=np.where(closing,np.maximum(required,g0[i]),required)
-            def modeled_gap(target):
+            if joint_risk[i]:
+                sensitivity=np.concatenate((sensitivity,response,-response))
+            def deficits(target):
                 pose=wide[i].copy()
                 pose[7:]+=response@(target-u)
-                return np.min(gaps(np.stack((pose,pose.astype(np.float32).astype(np.float64)))),axis=0)
+                rounded_pose=pose.astype(np.float32).astype(np.float64)
+                gap=required-np.min(gaps(np.stack((pose,rounded_pose))),axis=0)
+                if not joint_risk[i]:return gap
+                return np.concatenate((gap,joint_lo-np.minimum(pose[7:],rounded_pose[7:]),
+                    np.maximum(pose[7:],rounded_pose[7:])-joint_hi))
             best=x.copy()
-            deficit=required-modeled_gap(x)
+            deficit=deficits(x)
             best_margin=-float(np.max(deficit))
             for _ in range(12):
                 pair=int(np.argmax(deficit))
@@ -518,7 +538,7 @@ def wp5_c2_geometry_viability(np,model,gap_fn,qpos,qvel,acceleration,mass,applie
                         else:left=mid
                     x=np.clip(x+right*direction,l,h)
                 x=x.astype(np.float32).astype(np.float64)
-                deficit=required-modeled_gap(x)
+                deficit=deficits(x)
                 margin=-float(np.max(deficit))
                 if margin>best_margin:
                     best,best_margin=x.copy(),margin
@@ -1541,6 +1561,7 @@ def wp2_control_capture(jax,jp,forward,euler,full_m,sample,contact_sample,model,
     # numerical path is available for abstract and non-G1 fixture use.
     wp5_actual=not interface_only and getattr(model,'nq',None)==36 and (reset_only or (full_control and research_batch))
     require_cached=True
+    joint_proposal=False
     if wp5_actual:
         need(isinstance(operation,WP2OperationJournal) and operation.wp5 and
              operation.wp5_reset==reset_only and operation.compact and terminal_views,
@@ -1551,7 +1572,10 @@ def wp2_control_capture(jax,jp,forward,euler,full_m,sample,contact_sample,model,
             plan=context['claim']['plan']
             if plan['schema']==WP5_PILOT_SCOPE:
                 need(plan['forward_compile_rule']=='LAZY_EXACT_ABI_V1','WP5 pilot forward compile scope')
+                need(plan['joint_proposal_rule']=='SAME_STATE_JOINT_BRAKING_V1',
+                     'WP5 pilot joint braking scope')
                 require_cached=False
+                joint_proposal=c2_held and c2_coupled
             need(actual_scan==(plan['schema'] in
                   (WP5_C2_SCAN_PHYSICAL_SCOPE,WP5_PILOT_SCOPE) and not reset_only),
                  'WP5 C2 native scan plan scope')
@@ -2133,7 +2157,8 @@ def wp2_control_capture(jax,jp,forward,euler,full_m,sample,contact_sample,model,
                 gate=None
                 try:
                     gate=one_step_viability(np,viability_model,requested_target,u,q,v,acc,
-                                            research_carry=research_carry,research_batch=research_batch)
+                                            research_carry=research_carry,research_batch=research_batch,
+                                            joint_proposal=joint_proposal)
                     check=read_one_step_viability(viability_model,requested_target,u,q,v,acc,gate,
                         research_carry=research_carry,research_batch=research_batch,
                         proof_cache=proof_cache if gate is not None else None)
@@ -6495,6 +6520,7 @@ def wp5_pilot_plan(root):
         search_rule=WP5_R5_SEARCH_RULE,interior_projection='C2_COUPLED_CONTACT_TANGENT',
         scan_point_rule='HOST_POINT_RECHECK_V1',gpu_uuid=c['resources']['gpu_uuid'],
         forward_compile_rule='LAZY_EXACT_ABI_V1',
+        joint_proposal_rule='SAME_STATE_JOINT_BRAKING_V1',
         retained_training_rows=0,learning_rate=.0001,runtime_authorized=False,
         production_authorized=False,retry_allowed=False)
     return plan,c,retained,evidence

@@ -164,7 +164,8 @@ class R4CandidateTest(unittest.TestCase):
         u=np.zeros((2,29),np.float32);u[0,2]=np.nextafter(np.float32(.25),np.float32(np.inf))
         lo=np.full_like(u,-.5);hi=np.full_like(u,.5);hi[0,2]=.25
         hi[:,3]=lo[:,3]=0.;u[1,3]=np.float32(-0.)
-        g=dict(lane_feasible=np.array([False,True]),projection=dict(applied=np.clip(u,lo,hi),lower=lo,upper=hi))
+        g=dict(lane_feasible=np.array([False,True]),projection=dict(applied=np.clip(u,lo,hi),lower=lo,upper=hi,
+            reach_within_joint=np.ones_like(u,np.bool_)))
         def two_gaps(p):
             return np.stack((p[:,7],p[:,8],np.ones(len(p))),axis=1)
         jac=np.zeros((2,96,35),np.float64);jac[0,0,6]=1.
@@ -198,7 +199,8 @@ class R4CandidateTest(unittest.TestCase):
         stiffness_round=np.zeros((1,96),np.float64)
         active_round=stiffness_round>0
         gate_round=dict(lane_feasible=np.array([False]),projection=dict(
-            lower=lo_round,upper=hi_round,applied=np.clip(u_round,lo_round,hi_round)))
+            lower=lo_round,upper=hi_round,applied=np.clip(u_round,lo_round,hi_round),
+            reach_within_joint=np.ones_like(u_round,np.bool_)))
         obs_round=dict(qpos=q_round,qvel=v_round,mass=mass_round,
             trace=dict(ctrl=u_round,qacc=a_round,efc_J=jac_round),
             solver=dict(exit=dict(efc_D=stiffness_round,active=active_round)))
@@ -278,7 +280,8 @@ class R4CandidateTest(unittest.TestCase):
         m2=mass*.1
         j2=np.zeros_like(jac);d2=np.zeros_like(stiffness);a2=d2>0
         g2=dict(lane_feasible=np.ones(2,np.bool_),projection=dict(
-            applied=u2.copy(),lower=np.full_like(u2,-.5),upper=np.full_like(u2,.5)))
+            applied=u2.copy(),lower=np.full_like(u2,-.5),upper=np.full_like(u2,.5),
+            reach_within_joint=np.ones_like(u2,np.bool_)))
         ob2=dict(qpos=q2,qvel=v2,mass=m2,trace=dict(ctrl=u2,qacc=acc,efc_J=j2),
                  solver=dict(exit=dict(efc_D=d2,active=a2)))
         original=c.wp5_c2_geometry_viability(np,model,two_gaps,q2,v2,acc,m2,u2,g2,
@@ -1237,6 +1240,41 @@ class R4CandidateTest(unittest.TestCase):
             sr=check(stop,stop_ops,WP5_R5_SEARCH_RULE)
             self.assertFalse(sr['accepted_control'] or sr['independent_stop_cause_verified'])
             self.assertEqual(sr['unknown_lanes'],1)
+
+    def test_wp5_joint_braking_requires_a_new_solve(self):
+        from .lf1_r4_candidate import one_step_viability,wp5_c2_geometry_viability
+        from .lf1_r4_solver_exit_witness import read_one_step_viability,read_wp5_c2_coupled_geometry
+        m=model()
+        m['reset_geometry']=dict(collision_pose=dict(pairs=[[8,55],[22,71],[17,31]],
+                ids=[8,55,22,71,17,31],clearance=1e-6))
+        q=np.zeros((2,36),np.float32);q[:,3]=1.;q[0,7]=.299
+        v=np.zeros((2,35),np.float32);v[0,6]=1.
+        u=np.zeros((2,29),np.float32);u[0,0]=.29
+        acc=np.zeros((2,35),np.float64)
+        mass=np.repeat(np.eye(35,dtype=np.float64)[None],2,axis=0);mass[:,6,6]=.01
+        jac=np.zeros((2,96,35),np.float64);weight=np.zeros((2,96),np.float64)
+        active=weight.astype(np.bool_)
+        kwargs=dict(research_carry='M1',research_batch=True)
+        with self.assertRaisesRegex(ValueError,'conditional joint hull outside'):
+            one_step_viability(np,m,u,u,q[:,7:],v[:,6:],acc[:,6:],**kwargs)
+        gate=one_step_viability(np,m,u,u,q[:,7:],v[:,6:],acc[:,6:],joint_proposal=True,**kwargs)
+        read=read_one_step_viability(m,u,u,q[:,7:],v[:,6:],acc[:,6:],gate,**kwargs)
+        self.assertEqual([row['applied_in_conditional_interval'] for row in read['rows']],[False,True])
+        def gaps(pose):return np.ones((len(pose),3),np.float64)
+        obs=dict(qpos=q,qvel=v,mass=mass,trace=dict(ctrl=u,qacc=acc,efc_J=jac),
+                 solver=dict(exit=dict(efc_D=weight,active=active)))
+        proposed=wp5_c2_geometry_viability(np,m,gaps,q,v,acc,mass,u,gate,constraint=(jac,weight,active))
+        cold=read_wp5_c2_coupled_geometry(m,gaps,obs,gate)
+        self.assertEqual(proposed['replacement'].tobytes(),cold['replacement'].tobytes())
+        original=u.copy()
+        target=proposed['replacement']
+        self.assertLess(target[0,0],original[0,0])
+        self.assertEqual(target[1].tobytes(),original[1].tobytes())
+        self.assertEqual(target[0,1:].tobytes(),original[0,1:].tobytes())
+        resolved=acc[:,6:]+75.*(target.astype(np.float64)-original)/mass[:,6:,6:].diagonal(axis1=1,axis2=2)
+        gate=one_step_viability(np,m,original,target,q[:,7:],v[:,6:],resolved,**kwargs)
+        self.assertTrue(read_one_step_viability(m,original,target,q[:,7:],v[:,6:],resolved,gate,
+                                                **kwargs)['applied_in_conditional_interval'])
 
     def test_robust_interval(self):
         q=np.zeros(29,np.float32);a=np.ones_like(q);p=project_c1(np,model(),a,q,q,q-.05,q+.05)

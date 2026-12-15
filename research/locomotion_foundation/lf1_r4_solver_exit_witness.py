@@ -362,9 +362,12 @@ def read_one_step_viability(model,requested,applied,q,v,acceleration,packet,*,re
         need(model.get('compiled_schema_pass') is True and model.get('actuator_gravity_compensation') is False
              and len(model['rows'])==29 and len(model['neutral'])==36,'WP3 reader model')
         if supplied:
-            read_projection(np,model,requested,q,v,packet['reach_lo'],packet['reach_hi'],
-                            packet['projection'],archived_target=True)
             p=packet['projection']
+            # Outside-hull batch packets may carry a force-only proposal.
+            # The raw hull and force predicates below still decide viability.
+            read_projection(np,model,requested,q,v,packet['reach_lo'],packet['reach_hi'],p,
+                            archived_target=True,proposal_outside_joint=research_batch and
+                            not bool(p['reach_within_joint'].all()))
             feasible=np.all((applied>=p['lower'])&(applied<=p['upper']),axis=-1)
         else:feasible=True
         # Independently check the evaluated target itself, not just the proposal:
@@ -547,6 +550,11 @@ def read_wp5_c2_coupled_geometry(model,gap_fn,obs,gate,*,force_only_first=False,
          solver['active'].dtype==np.bool_ and np.isfinite(trace['efc_J']).all() and
          np.isfinite(solver['efc_D']).all() and np.all(solver['efc_D']>=0),
          'WP5 C2 coupled reference contact tangent')
+    joint_risk=~gate['projection']['reach_within_joint'].all(axis=1)
+    if np.any(joint_risk):
+        bounds=np.array([r['joint_range'] for r in model['rows']],np.float32)
+        jlo,jhi=(np.nextafter(bounds[:,a],bounds[:,b]).astype(np.float64)
+                 for a,b in ((0,1),(1,0)))
     for lane in range(len(u)):
         if safe[lane] and (gate['lane_feasible'][lane] or force_only_first):continue
         if np.any(current[lane]<clearance):
@@ -598,12 +606,17 @@ def read_wp5_c2_coupled_geometry(model,gap_fn,obs,gate,*,force_only_first=False,
                     min(current[lane,pair],next_gap[lane,pair],forecast[lane,pair])<clearance):
                     required[pair]=max(required[pair],current[lane,pair])
         best=point.copy()
+        if joint_risk[lane]:
+            transform=np.vstack((transform,response,-response))
         def residual(x):
             pose=wide[lane].copy()
             pose[7:]+=response@(x-target)
             rounded=pose.astype(np.float32).astype(np.float64)
             wide_gap,carry_gap=gap_fn(np.stack((pose,rounded)))
-            return np.minimum(wide_gap,carry_gap)-required
+            margins=np.minimum(wide_gap,carry_gap)-required
+            if not joint_risk[lane]:return margins
+            return np.r_[margins,np.minimum(pose[7:],rounded[7:])-jlo,
+                         jhi-np.maximum(pose[7:],rounded[7:])]
         margins=residual(best)
         best_margin=float(min(margins))
         for _ in range(12):
