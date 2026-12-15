@@ -1666,7 +1666,7 @@ class WP5EvidenceCapture:
                     files=files,directories=directories,free_bytes=v.f_bavail*v.f_frsize,
                     reserve_bytes=self.reserve,resource_qualified=False,runtime_authorized=False)
 
-    def operation_journal(self,index,plan_sha256,lanes,*,reset_only=False,c2_held=False,scan_held=False):
+    def operation_journal(self,index,plan_sha256,lanes,*,reset_only=False,c2_held=False,scan_held=False,lane_local=False):
         """Reserve bounded held journal storage in the same evidence namespace.
 
         Charge every possible event before dispatch; this is a serialized
@@ -1694,8 +1694,12 @@ class WP5EvidenceCapture:
                 need(scan_held==(live['claim']['plan']['schema'] in
                      (WP5_C2_SCAN_PHYSICAL_SCOPE,WP5_PILOT_SCOPE) and not reset_only),
                      'WP5 scan journal live scope')
+            # The new chronology is held until physical packet, terminal
+            # reward and learner readers are bound by an exact pilot plan.
+            need(type(lane_local) is bool and (not lane_local or (c2_held and not self.external)),
+                 'WP5 lane-local evidence journal HELD')
             horizon=0 if reset_only else 10
-            allowance=2*((6*horizon+1) if c2_held else (2*horizon+1))*4096
+            allowance=2*(((7 if lane_local else 6)*horizon+1) if c2_held else (2*horizon+1))*4096
             if scan_held:allowance+=2*(horizon+1)*4096
             if self.external:
                 wp5_evidence_parent(attempt_bytes=self.attempt-self.used,reserve_bytes=self.reserve)
@@ -1720,7 +1724,7 @@ class WP5EvidenceCapture:
             path=self.out/('%s_%02d.operations'%('reset' if reset_only else 'control',index))
             journal=WP2OperationJournal(_exclusive_directory(path),plan_sha256,index,horizon=horizon,
                 full_control=not reset_only,wp5_lanes=lanes,wp5_reset=reset_only,compact=self.compact,
-                c2_held=c2_held,scan_held=scan_held)
+                c2_held=c2_held,scan_held=scan_held,lane_local=lane_local)
             self.used+=allowance
             return journal
         except BaseException:

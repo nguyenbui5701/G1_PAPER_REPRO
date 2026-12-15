@@ -10,6 +10,64 @@ def model():
         for i in range(29)])
 
 class R4CandidateTest(unittest.TestCase):
+    def test_wp5_lane_local_journal_duration(self):
+        from tempfile import TemporaryDirectory
+        from pathlib import Path
+        from .lf1_r4_candidate import WP2OperationJournal
+        from .lf1_r4_solver_exit_witness import read_wp2_operations
+        pin='b'*64
+        options=dict(full_control=True,wp5_lanes=2,c2_held=True,lane_local=True)
+        with TemporaryDirectory() as td:
+            path=Path(td)
+            journal=WP2OperationJournal(path,pin,0,compact=True,**options)
+            def op(kind,index,ids):
+                journal('BEGIN',kind,index,len(ids),{},lane_ids=ids)
+                detail=dict(attempts=len(ids),positive_trials=0) if kind in ('forward','endpoint') else {}
+                journal('END',kind,index,len(ids),detail,lane_ids=ids)
+            for k in range(10):
+                ids=[0,1] if k<=3 else [0]
+                op('forward',k,ids)
+                if k==3:
+                    op('terminal',k,[1])
+                    with self.assertRaises(ValueError):
+                        journal('BEGIN','euler',k,2,{},lane_ids=[0,1])
+                    with self.assertRaises(ValueError):
+                        journal('BEGIN','forward',k+1,1,{},lane_ids=[1])
+                op('euler',k,[0,1] if k<3 else [0])
+            op('endpoint',10,[0,1])
+            read=read_wp2_operations(path,pin,0,**options)
+            self.assertTrue(read['operation_sequence_complete'])
+            self.assertEqual(read['accepted_substeps'],[10,3])
+            self.assertEqual(read['terminal_at'],[-1,3])
+            self.assertEqual(read['lane_integrations'],13)
+            self.assertEqual(read['host_integrations'],10)
+            self.assertEqual(read['lane_forwards'],16)
+            self.assertEqual(read['endpoint_lane_ids'],[0,1])
+            self.assertEqual(journal.accepted_substeps,read['accepted_substeps'])
+            self.assertFalse(read['runtime_authorized'])
+            with self.assertRaises(ValueError):
+                read_wp2_operations(path,pin,0,full_control=True,wp5_lanes=2,c2_held=True)
+            with self.assertRaises(ValueError):
+                journal('BEGIN','endpoint',11,2,{},lane_ids=[0,1])
+        with TemporaryDirectory() as td:
+            path=Path(td)
+            journal=WP2OperationJournal(path,pin,0,compact=True,**options)
+            op('forward',0,[0,1])
+            op('terminal',0,[0,1])
+            with self.assertRaises(ValueError):
+                journal('BEGIN','euler',0,2,{},lane_ids=[0,1])
+            journal('BEGIN','endpoint',1,2,{},lane_ids=[0,1])
+            pending=read_wp2_operations(path,pin,0,**options)
+            self.assertFalse(pending['operation_sequence_complete'])
+            self.assertFalse(pending['actual_completion_known'])
+            journal('END','endpoint',1,2,dict(attempts=2,positive_trials=0),lane_ids=[0,1])
+            read=read_wp2_operations(path,pin,0,**options)
+            self.assertTrue(read['operation_sequence_complete'])
+            self.assertEqual(read['accepted_substeps'],[0,0])
+            self.assertEqual(read['terminal_at'],[0,0])
+            self.assertEqual(read['lane_integrations'],0)
+            self.assertEqual(read['lane_forwards'],4)
+
     def test_wp5_c2_numeric_stop_gate_replay(self):
         from .lf1_r4_candidate import one_step_viability
         from .lf1_r4_solver_exit_witness import _wp5_c2_gate_packet,read_one_step_viability

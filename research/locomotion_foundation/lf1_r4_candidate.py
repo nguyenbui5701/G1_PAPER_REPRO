@@ -1486,7 +1486,7 @@ class WP2OperationJournal:
     completion, never a retry opportunity. This object does not dispatch.
     """
     def __init__(self,out,plan_sha256,control_index,*,horizon=10,full_control=False,wp4=False,
-                 wp5_lanes=None,wp5_reset=False,compact=False,c2_held=False,scan_held=False):
+                 wp5_lanes=None,wp5_reset=False,compact=False,c2_held=False,scan_held=False,lane_local=False):
         from .lf1_p1_chain import directory
         from .lf1_p0 import digest
         self.out=directory(out)
@@ -1511,17 +1511,23 @@ class WP2OperationJournal:
         self.c2_held=c2_held
         need(type(scan_held) is bool and (not scan_held or c2_held),'WP5 scan journal mode')
         self.scan_held=scan_held
+        need(type(lane_local) is bool and (not lane_local or c2_held),'WP5 lane-local journal scope')
+        self.lane_local=lane_local
         self.nf=0;self.ni=0;self.step_attempts=0;self.pending_kind=None
         self.wp5=wp5;self.wp5_reset=wp5_reset;self.failed=False
         self.lanes=wp5_lanes if wp5 else (3 if not full_control and horizon==10 and control_index%4==3 else 1)
         self.next=0;self.pending=False;self.attempts=0;self.trials=0
+        if lane_local:
+            self.active_ids=list(range(self.lanes));self.accepted_substeps=[0]*self.lanes
+            self.terminal_at=[-1]*self.lanes;self.step_terminal=False;self.endpoint_done=False
 
     def scan(self,step,*,binding=None,rows=None,lane_codes=None):
         """Durable reservation before a suffix dispatch and its exact summary after."""
         from .lf1_p0 import digest
         from .lf1_p1_chain import write_packet
         from .lf1_r4_diagnostic_binding import canon
-        need(self.scan_held and not self.pending and not self.failed and step==self.ni and
+        need(self.scan_held and (not self.lane_local or (all(x<0 for x in self.terminal_at) and not self.endpoint_done))
+             and not self.pending and not self.failed and step==self.ni and
              self.step_attempts==0 and 0<=step<=self.horizon and (binding is None)!=(rows is None),
              'WP5 scan journal scope')
         prefix=dict(plan_sha256=self.plan,control_index=self.index,step=step,sequence=self.next,lanes=self.lanes)
@@ -1544,14 +1550,31 @@ class WP2OperationJournal:
             ids=list(range(self.lanes)) if lane_ids is None else lane_ids
             need(type(ids) is list and len(ids)==lanes and all(type(x) is int and 0<=x<self.lanes for x in ids)
                  and ids==sorted(set(ids)) and bool(ids),'WP5 C2 operation lane IDs')
-            need((ids==list(range(self.lanes)) if kind=='euler' or self.step_attempts==0 else
-                  set(ids)<=set(self.previous_ids)) and (phase=='BEGIN' or ids==self.pending_ids),
-                 'WP5 C2 operation lane order')
-            allowed=(kind=='forward' and index==self.nf and
-                self.step_attempts<(5 if self.ni<self.horizon else 1)) or (
-                kind=='euler' and index==self.ni and self.ni<self.horizon and self.step_attempts>0)
-            need(phase in ('BEGIN','END') and self.next<6*self.horizon+1 and
-                 allowed and (phase=='BEGIN' or self.pending_kind==kind),'WP5 C2 operation order')
+            if self.lane_local:
+                # Close lanes only after an evaluated attempt. Terminal is a
+                # lifecycle event, not an Euler call or a solver count.
+                ready=self.ni==self.horizon or not self.active_ids
+                allowed=not self.endpoint_done and (
+                    (kind=='forward' and not ready and not self.step_terminal and index==self.nf
+                     and self.step_attempts<5 and
+                     (ids==self.active_ids if self.step_attempts==0 else set(ids)<=set(self.previous_ids))) or
+                    (kind=='terminal' and not ready and not self.step_terminal and index==self.ni
+                     and self.step_attempts>0 and set(ids)<=set(self.active_ids)&set(self.previous_ids)) or
+                    (kind=='euler' and not ready and index==self.ni and self.step_attempts>0
+                     and ids==self.active_ids) or
+                    (kind=='endpoint' and ready and index==self.nf and ids==list(range(self.lanes))))
+                need(phase in ('BEGIN','END') and self.next<7*self.horizon+1 and allowed
+                     and (phase=='BEGIN' or (ids==self.pending_ids and self.pending_kind==kind)),
+                     'WP5 lane-local operation order')
+            else:
+                need((ids==list(range(self.lanes)) if kind=='euler' or self.step_attempts==0 else
+                      set(ids)<=set(self.previous_ids)) and (phase=='BEGIN' or ids==self.pending_ids),
+                     'WP5 C2 operation lane order')
+                allowed=(kind=='forward' and index==self.nf and
+                    self.step_attempts<(5 if self.ni<self.horizon else 1)) or (
+                    kind=='euler' and index==self.ni and self.ni<self.horizon and self.step_attempts>0)
+                need(phase in ('BEGIN','END') and self.next<6*self.horizon+1 and
+                     allowed and (phase=='BEGIN' or self.pending_kind==kind),'WP5 C2 operation order')
         else:
             need(lane_ids is None,'WP2 historical journal lane scope')
             need(phase in ('BEGIN','END') and self.next<2*self.horizon+1 and index==self.next//2 and
@@ -1560,7 +1583,7 @@ class WP2OperationJournal:
         need((phase=='BEGIN') is (not self.pending),'WP2 operation phase')
         if phase=='BEGIN':
             need(detail=={},'WP2 operation begin payload')
-        elif kind=='forward':
+        elif kind in ('forward','endpoint'):
             need(type(detail) is dict and set(detail)=={'attempts','positive_trials'} and
                  all(type(v) is int for v in detail.values()) and
                  0<=detail['attempts']<=12*lanes and
@@ -1570,7 +1593,7 @@ class WP2OperationJournal:
                  phase=phase,kind=kind,index=index,lanes=lanes,detail=detail)
         if self.c2_held:row['lane_ids']=ids
         if self.wp4:row['scope']='WP4_DYNAMIC_M1'
-        if self.wp5:row['scope']='WP5_C2_HELD_M1' if self.c2_held else ('WP5_CANONICAL_RESET_M1' if self.wp5_reset else 'WP5_FRESH_BATCH_M1')
+        if self.wp5:row['scope']='WP5_C2_LANE_LOCAL_M1' if self.lane_local else ('WP5_C2_HELD_M1' if self.c2_held else ('WP5_CANONICAL_RESET_M1' if self.wp5_reset else 'WP5_FRESH_BATCH_M1'))
         try:
             if self.compact:
                 import os
@@ -1598,11 +1621,21 @@ class WP2OperationJournal:
             self.pending=True;self.pending_kind=kind
             if self.c2_held:self.pending_ids=ids
         else:
-            if kind=='forward':
+            if kind in ('forward','endpoint'):
                 if self.c2_held:self.previous_ids=ids
                 self.attempts+=detail['attempts'];self.trials+=detail['positive_trials']
-                self.nf+=1;self.step_attempts+=1
-            else:self.ni+=1;self.step_attempts=0
+                self.nf+=1
+                if kind=='endpoint':self.endpoint_done=True
+                else:self.step_attempts+=1
+            elif kind=='terminal':
+                for i in ids:self.terminal_at[i]=self.ni
+                self.active_ids=[i for i in self.active_ids if i not in ids]
+                self.step_terminal=True
+            else:
+                if self.lane_local:
+                    for i in ids:self.accepted_substeps[i]+=1
+                    self.step_terminal=False
+                self.ni+=1;self.step_attempts=0
             self.next+=1;self.pending=False;self.pending_kind=None
 
 

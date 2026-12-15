@@ -3350,7 +3350,7 @@ def read_wp2_prefix(out,plan_sha256,validate,*,limits=None,horizon=10,full_contr
 
 
 def read_wp2_operations(out,plan_sha256,control_index,*,horizon=10,full_control=False,wp4=False,
-                        wp5_lanes=None,wp5_reset=False,c2_held=False,scan_held=False):
+                        wp5_lanes=None,wp5_reset=False,c2_held=False,scan_held=False,lane_local=False):
     """Independent durable operation prefix reader; does not call the producer.
 
     Unknown completion of a pending BEGIN is intentionally not estimated.
@@ -3382,7 +3382,8 @@ def read_wp2_operations(out,plan_sha256,control_index,*,horizon=10,full_control=
     need(type(c2_held) is bool and (not c2_held or
          (wp5 and full_control and not wp5_reset and ('events.jsonl' in names or scan_names))) and
          (not scan_names or c2_held),'WP5 held C2 journal reader scope')
-    sequence_cap=6*horizon+1 if c2_held else 2*horizon+1
+    need(type(lane_local) is bool and (not lane_local or c2_held),'WP5 lane-local journal reader scope')
+    sequence_cap=(7*horizon+1 if lane_local else 6*horizon+1) if c2_held else 2*horizon+1
     compact={}
     if wp5 and 'events.jsonl' in names:
         need(names=={'events.jsonl'},'WP5 mixed operation formats')
@@ -3397,6 +3398,9 @@ def read_wp2_operations(out,plan_sha256,control_index,*,horizon=10,full_control=
     nf=ni=attempts=trials=step_attempts=0;forward_counts=[];forwards_per_step=[]
     forward_lane_ids=[];all_ids=list(range(lanes));previous_ids=all_ids;ids=all_ids
     completed=[]
+    if lane_local:
+        active=set(all_ids);accepted_substeps=[0]*lanes;terminal_at=[-1]*lanes
+        step_terminal=False;endpoint_done=False;endpoint_lane_ids=[];euler_lane_ids=[]
     for seq in range(sequence_cap):
         kind=None if c2_held else ('forward' if seq%2==0 else 'euler')
         for phase in ('BEGIN','END'):
@@ -3421,20 +3425,35 @@ def read_wp2_operations(out,plan_sha256,control_index,*,horizon=10,full_control=
                     kind=row.get('kind');ids=row.get('lane_ids')
                     need(type(ids) is list and bool(ids) and all(type(x) is int and 0<=x<lanes for x in ids)
                          and ids==sorted(set(ids)),'WP5 C2 independent lane IDs')
-                    need(ids==all_ids if kind=='euler' or step_attempts==0 else set(ids)<=set(previous_ids),
-                         'WP5 C2 independent lane order')
-                allowed=(kind=='forward' and step_attempts<(5 if ni<horizon else 1)) or (
-                    kind=='euler' and ni<horizon and step_attempts>0)
-                need(allowed,'WP5 C2 independent operation order')
-                index=nf if kind=='forward' else ni
+                    if not lane_local:
+                        need(ids==all_ids if kind=='euler' or step_attempts==0 else set(ids)<=set(previous_ids),
+                             'WP5 C2 independent lane order')
+                if lane_local:
+                    selected=set(ids)
+                    if kind=='forward':
+                        allowed=(ni<horizon and bool(active) and not step_terminal and step_attempts<5
+                                 and (selected==active if step_attempts==0 else selected<=set(previous_ids)))
+                    elif kind=='terminal':
+                        allowed=(ni<horizon and step_attempts>0 and not step_terminal and
+                                 selected<=active and selected<=set(previous_ids))
+                    elif kind=='euler':
+                        allowed=ni<horizon and step_attempts>0 and selected==active
+                    else:
+                        allowed=kind=='endpoint' and (ni==horizon or not active) and ids==all_ids
+                    need(allowed and not endpoint_done,'WP5 independent lane-local operation order')
+                else:
+                    allowed=(kind=='forward' and step_attempts<(5 if ni<horizon else 1)) or (
+                        kind=='euler' and ni<horizon and step_attempts>0)
+                    need(allowed,'WP5 C2 independent operation order')
+                index=nf if kind in ('forward','endpoint') else ni
             else:index=seq//2
             expected=dict(plan_sha256=plan_sha256,control_index=control_index,sequence=seq,
                  phase=phase,kind=kind,index=index,lanes=len(ids) if c2_held else lanes,detail=detail)
             if c2_held:expected['lane_ids']=ids
             if wp4:expected['scope']='WP4_DYNAMIC_M1'
-            if wp5:expected['scope']='WP5_C2_HELD_M1' if c2_held else ('WP5_CANONICAL_RESET_M1' if wp5_reset else 'WP5_FRESH_BATCH_M1')
+            if wp5:expected['scope']='WP5_C2_LANE_LOCAL_M1' if lane_local else ('WP5_C2_HELD_M1' if c2_held else ('WP5_CANONICAL_RESET_M1' if wp5_reset else 'WP5_FRESH_BATCH_M1'))
             need(row==expected and (not wp5 or raw==json.dumps(expected,sort_keys=True,separators=(',',':')).encode()),'WP2 operation event identity')
-            if phase=='BEGIN' or kind=='euler':
+            if phase=='BEGIN' or kind in ('euler','terminal'):
                 need(detail=={},'WP2 operation empty detail')
             else:
                 need(type(detail) is dict and set(detail)=={'attempts','positive_trials'} and
@@ -3444,11 +3463,20 @@ def read_wp2_operations(out,plan_sha256,control_index,*,horizon=10,full_control=
                 attempts+=detail['attempts'];trials+=detail['positive_trials'];forward_counts.append(detail)
             if phase=='END':
                 if scan_names:completed.append((ni,kind,tuple(ids),detail))
-                if kind=='forward':
-                    nf+=1;step_attempts+=1
+                if kind in ('forward','endpoint'):
+                    nf+=1
+                    if kind=='endpoint':
+                        endpoint_done=True;endpoint_lane_ids=ids
+                    else:step_attempts+=1
                     if c2_held:forward_lane_ids.append(ids);previous_ids=ids
+                elif kind=='terminal':
+                    for i in ids:terminal_at[i]=ni
+                    active.difference_update(ids);step_terminal=True
                 else:
                     if c2_held:forwards_per_step.append(step_attempts)
+                    if lane_local:
+                        for i in ids:accepted_substeps[i]+=1
+                        euler_lane_ids.append(ids);step_terminal=False
                     ni+=1;step_attempts=0
             names.remove(name)
         else:continue
@@ -3506,7 +3534,7 @@ def read_wp2_operations(out,plan_sha256,control_index,*,horizon=10,full_control=
                          'WP5 scan substep accounting')
                 need(0<=a<=12*f and 0<=t<=6*a,'WP5 scan attempt accounting')
                 if f:
-                    expected=(tick,'forward',tuple(all_ids),dict(attempts=a,positive_trials=t))
+                    expected=(tick,'endpoint' if lane_local and tick==horizon else 'forward',tuple(all_ids),dict(attempts=a,positive_trials=t))
                     need(cursor<len(completed) and completed[cursor]==expected,'WP5 scan forward origin')
                     cursor+=1
                 if e:
@@ -3522,12 +3550,21 @@ def read_wp2_operations(out,plan_sha256,control_index,*,horizon=10,full_control=
     forward_cap=5*horizon+1 if c2_held else horizon+1
     need(nf<=forward_cap and ni<=horizon and attempts<=12*forward_cap*lanes and trials<=72*forward_cap*lanes,'WP2 operation budget')
     complete=(pending is None and ni==horizon and step_attempts==1) if c2_held else (nf==horizon+1 and ni==horizon)
+    if lane_local:
+        complete=pending is None and endpoint_done and (ni==horizon or not active)
+        need(all(n==ni if t<0 else n==t for n,t in zip(accepted_substeps,terminal_at)),
+             'WP5 independent elapsed integration accounting')
+        if complete:
+            need(all(t>=0 or n==horizon for n,t in zip(accepted_substeps,terminal_at)),
+                 'WP5 lane-local completed duration')
     result=dict(control_index=control_index,lanes=lanes,host_forwards=nf,host_integrations=ni,
-        lane_forwards=sum(map(len,forward_lane_ids)) if c2_held else lanes*nf,lane_integrations=lanes*ni,solver_attempts=attempts,positive_trials=trials,
+        lane_forwards=sum(map(len,forward_lane_ids)) if c2_held else lanes*nf,lane_integrations=sum(accepted_substeps) if lane_local else lanes*ni,solver_attempts=attempts,positive_trials=trials,
         forward_counts=forward_counts,pending=pending,actual_completion_known=pending is None,operation_sequence_complete=complete,
         runtime_authorized=False,scientific_acceptance=False,retry_allowed=False)
     if wp4:result['scope']='WP4_DYNAMIC_M1'
-    if wp5:result['scope']='WP5_C2_HELD_M1' if c2_held else ('WP5_CANONICAL_RESET_M1' if wp5_reset else 'WP5_FRESH_BATCH_M1')
+    if wp5:result['scope']='WP5_C2_LANE_LOCAL_M1' if lane_local else ('WP5_C2_HELD_M1' if c2_held else ('WP5_CANONICAL_RESET_M1' if wp5_reset else 'WP5_FRESH_BATCH_M1'))
+    if lane_local:result.update(accepted_substeps=accepted_substeps,terminal_at=terminal_at,
+        active_lane_ids=sorted(active),euler_lane_ids=euler_lane_ids,endpoint_lane_ids=endpoint_lane_ids)
     if c2_held:result.update(forwards_per_step=forwards_per_step,open_step_forwards=step_attempts,forward_lane_ids=forward_lane_ids)
     if scan_names:result['scan_segments']=scan_segments
     return result
