@@ -722,6 +722,7 @@ def read_pre_sgd(np,path,manifest_receipt,model,limits,*,lanes=LANES,unroll=UNRO
     c2_held=bool(getattr(wp5,'c2_held',False))
     lane_local=bool(getattr(wp5,'lane_local',False))
     pilot_native=bool(getattr(wp5,'pilot_native',False))
+    consumed_pilot=getattr(wp5,'consumed_pilot',None)
     need(not lane_local or (c2_held and research_projection and wp5.pilot_held),
          'WP5 lane-local pre-SGD scope')
     if wp5 is not None:
@@ -734,6 +735,10 @@ def read_pre_sgd(np,path,manifest_receipt,model,limits,*,lanes=LANES,unroll=UNRO
             from .lf1_r4_candidate import wp5_live_worker,WP5_PILOT_SCOPE
             need(wp5_live_worker(capture=wp5.parts[0][0],plan_sha256=wp5.plan)[4]['scope']==WP5_PILOT_SCOPE,
                  'WP5 pilot persisted loss input claim')
+        if consumed_pilot is not None:
+            need(not pilot_native and lane_local and wp5.jax.default_backend()=='cpu' and
+                 path==wp5.parts[0][0].out.parent/'rollout_00',
+                 'WP5 consumed pre-SGD reader scope')
     if archive is not None:
         from .lf1_r3_archive import R2Archive
         need(type(archive) is R2Archive and archive.verified,'R2 archive reader identity')
@@ -834,7 +839,7 @@ def read_pre_sgd(np,path,manifest_receipt,model,limits,*,lanes=LANES,unroll=UNRO
                       requested_applied_replay=True,projection_start_provenance_verified=False,
                       same_solve_viability_verified=False,production_admission=False)
         if wp5 is not None:
-            result.update(pre_sgd_measurements_pass=passed and (not c2_held or pilot_native),same_solve_viability_verified=True,
+            result.update(pre_sgd_measurements_pass=passed and (not c2_held or pilot_native or consumed_pilot is not None),same_solve_viability_verified=True,
                           projection_start_provenance_verified=True,physical_plan_sha256=wp5.plan,
                           reset_distribution_verified=False)
     return result

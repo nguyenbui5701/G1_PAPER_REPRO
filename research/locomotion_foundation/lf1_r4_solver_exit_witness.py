@@ -4362,7 +4362,7 @@ def read_wp4_learner_boundary(np,evidence,obs,raw,scaled,reward,done,limits,*,re
                 runtime_authorized=False,scientific_acceptance=False)
 
 
-def read_wp5_physical_edge(jax,out,tick,receipts,operations,inputs,limits,metadata,*,journal_plan_sha256=None,preaccept=False,completed_rollout=False,reset_start=None,search_rule=None,c2_held=False,geometry_reference=None,interior_projection=False,coupled_projection=False,scan_held=False,pilot_held=False,lane_local=False):
+def read_wp5_physical_edge(jax,out,tick,receipts,operations,inputs,limits,metadata,*,journal_plan_sha256=None,preaccept=False,completed_rollout=False,reset_start=None,search_rule=None,c2_held=False,geometry_reference=None,interior_projection=False,coupled_projection=False,scan_held=False,pilot_held=False,lane_local=False,consumed_pilot=None):
     """Independent persisted all-lane physical edge; no native dispatch.
 
     With a plan digest, reconstruct operations from the reserved sibling
@@ -4396,10 +4396,29 @@ def read_wp5_physical_edge(jax,out,tick,receipts,operations,inputs,limits,metada
     joint_reserve=0.
     viability_terminal_model=None
     terminal_rule=None
-    if pilot_held and jax.default_backend()!='cpu':
+    if consumed_pilot is not None:
+        from .lf1_r4_candidate import WP5_PILOT_SCOPE,wp5_contract
+        from .lf1_p1_transaction import _stop_log_bytes
+        from .native_qualification import exact_json
+        shard=Path(out); slot=shard.parent
+        raw=_stop_log_bytes(slot/'plan.json')
+        claim=exact_json(_stop_log_bytes(slot/'claim.json'))['auth']
+        need(pilot_held and lane_local and completed_rollout and not preaccept and
+             jax.default_backend()=='cpu' and _wp5_live.get() is None and
+             slot.parent==Path(wp5_contract(pilot_native=True)['storage']) and
+             shard.resolve()==shard and shard.name in {'shard_%03d'%i for i in range(4)} and
+             slot.name=='lf1_wp5_once_'+journal_plan_sha256 and
+             raw==canon(consumed_pilot) and hashlib.sha256(raw).hexdigest()==journal_plan_sha256 and
+             claim['scope']==WP5_PILOT_SCOPE and claim['plan_sha256']==journal_plan_sha256 and
+             claim['head']==consumed_pilot['source'] and (slot/'stop.json').is_file() and
+             consumed_pilot['contract']==wp5_contract(pilot_native=True),
+             'WP5 consumed pilot read-only scope')
+    if pilot_held and (consumed_pilot is not None or jax.default_backend()!='cpu'):
         from .lf1_r4_candidate import wp5_c2_physical_live,WP5_PILOT_SCOPE
-        context=wp5_c2_physical_live(out=out,plan_sha256=journal_plan_sha256)
-        plan=context['claim']['plan']
+        if consumed_pilot is None:
+            context=wp5_c2_physical_live(out=out,plan_sha256=journal_plan_sha256)
+            plan=context['claim']['plan']
+        else:plan=consumed_pilot
         need(scan_held and journal_plan_sha256 is not None and
              plan['schema']==WP5_PILOT_SCOPE and coupled_projection and
              plan['closing_gap_proposal_steps']==11 and
@@ -7682,20 +7701,27 @@ def read_wp5_stop(slot,plan_sha256,*,c2_held=False,scan_held=False,pilot_native=
     need(type(c2_held) is bool,'WP5 STOP correction scope')
     plan=wp5_contract()
     correction=wp5_contract(c2_held=True) if c2_held else None
-    expected_shards=128;lane_local=False
+    expected_shards=128;lane_local=False;recovery=None
     if pilot_native:
         from .lf1_r4_candidate import WP5_PILOT_SCOPE
         from .native_qualification import exact_json
         physical=exact_json(_stop_log_bytes(slot/'plan.json'))
         claim=exact_json(_stop_log_bytes(slot/'claim.json'))
         plan=wp5_contract(pilot_native=True)
-        need(c2_held and scan_held and physical['schema']==WP5_PILOT_SCOPE and
+        need(c2_held and scan_held and physical['schema'] in (WP5_PILOT_SCOPE,'LF1_WP5_CONTINUE_PRE_SGD_ONCE') and
              physical['contract']==plan and sha(canon(physical))==plan_sha256 and
              claim['auth']['scope']==WP5_PILOT_SCOPE and claim['auth']['plan_sha256']==plan_sha256,
              'WP5 pilot STOP identity')
-        lane_local=physical.get('lane_local_rule')=='ACCEPTED_PREFIX_EVENT_V1'
+        if physical['schema']=='LF1_WP5_CONTINUE_PRE_SGD_ONCE':
+            recovery=physical
+            need(claim['auth']['original_plan_sha256']==recovery['original_plan_sha256'] and
+                 recovery['recovered_training_rows']==plan['controls'] and
+                 all(recovery[k]==0 for k in ('new_collection_controls','new_reset_lanes','new_policy_draws',
+                                              'new_lane_forwards','new_lane_integrations')),
+                 'WP5 recovery STOP lineage')
+        lane_local=recovery is not None or physical.get('lane_local_rule')=='ACCEPTED_PREFIX_EVENT_V1'
         need('lane_local_rule' not in physical or lane_local,'WP5 pilot STOP lane-local rule')
-        expected_shards=plan['lanes']//plan['shard_lanes']
+        expected_shards=0 if recovery is not None else plan['lanes']//plan['shard_lanes']
         correction=dict(correction,worst_case_lane_forwards=plan['max_lane_forwards'],
             worst_case_solver_attempts=plan['max_solver_attempts'],
             worst_case_positive_trials=plan['max_positive_trials'],
@@ -7826,7 +7852,7 @@ def read_wp5_stop(slot,plan_sha256,*,c2_held=False,scan_held=False,pilot_native=
     # Read only a canonical, hash-linked training prefix. An interrupted
     # backward or Adam call never counts as a completed optimizer update.
     from .lf1_p1_transaction import decode_operations
-    from .lf1_p0 import replay
+    from .lf1_p0 import PILOT_JOURNALS,replay
     training=None
     if scan_held and not pilot_native and any((slot/n).exists() for n in ('journal.jsonl','optimizer_00','rollout_00')):
         issues.append('training artifact outside retained physical scope')
@@ -7836,7 +7862,11 @@ def read_wp5_stop(slot,plan_sha256,*,c2_held=False,scan_held=False,pilot_native=
             need(events and len(events)<=4+2*plan['updates'],'WP5 STOP one-rollout journal')
             header=events[0]['event']['value']
             need(header['block']==1 and header['contract']==plan_sha256 and
-                 pilot_native==(header.get('schema')=='LF1_P0_PILOT_JOURNAL_1'),'WP5 STOP plan drift')
+                 pilot_native==(header.get('schema') in PILOT_JOURNALS) and
+                 (recovery is not None)==(header.get('schema')==PILOT_JOURNALS[1]),'WP5 STOP plan drift')
+            if recovery is not None:
+                need(header['lineage']==recovery['original_plan_sha256'] and
+                     header['initial']==recovery['original_boundary']['sha256'],'WP5 recovery STOP header')
             status=replay(header,events)
             need(status['charged_control_cap']<=plan['controls'] and
                  status['attempted_updates']<=plan['updates'],'WP5 STOP one-rollout caps')
@@ -7870,6 +7900,8 @@ def read_wp5_stop(slot,plan_sha256,*,c2_held=False,scan_held=False,pilot_native=
                 c2_full_correction_cap=correction['max_extra_lane_forwards']) if c2_held else {}),
         **(dict(lane_local=True,completed_physical_controls=completed_controls,
                 partial_terminal_count=partial_terminals) if lane_local else {}),
+        **(dict(recovered_physical_accounting=recovery['physical_accounting'],
+                recovered_training_rows=recovery['recovered_training_rows']) if recovery is not None else {}),
         training_prefix=training,charged_optimizer_cap=plan['updates'],committed_optimizer_updates=0,
         missing_shards=expected_shards-len(shards),incomplete_pairs=missing_pairs,
         pending=pending,issues=sorted(issues),allocated_bytes=allocated,serialized_bytes=serialized,
@@ -7898,11 +7930,12 @@ def read_wp5_exit(slot,auth,monitor,accounting):
     from . import lf1_p1_transaction as t
     from .lf1_p1_chain import manifest,read_packet,MANIFEST_CAP
     from .lf1_p1_state import CAP,read_state
-    from .lf1_p0 import read_journal,replay
+    from .lf1_p0 import PILOT_JOURNALS,read_journal,replay
     from .lf1_r4_candidate import wp5_contract,WP5_PILOT_SCOPE
     from .lf1_r4_diagnostic_binding import canon,sha
     from .native_qualification import exact_json
     pilot=auth.get('scope')==WP5_PILOT_SCOPE
+    recovered='original_plan_sha256' in auth
     slot=Path(slot);plan=wp5_contract(pilot_native=pilot)
     need(auth.get('learner_acceptance_sha256')==sha(canon(plan['learner_acceptance']))
          and (pilot or auth.get('numerical_approved') is True) and auth.get('prospective_resource_only') is True
@@ -7910,7 +7943,9 @@ def read_wp5_exit(slot,auth,monitor,accounting):
     need(accounting['plan_sha256']==auth['plan_sha256'] and accounting['within_limits'] is True
          and accounting['marker_sha256'] is None and accounting['missing_shards']==0
          and accounting['incomplete_pairs']==0 and not accounting['pending'] and not accounting['issues']
-         and (accounting.get('completed_physical_controls')==plan['controls']
+         and (accounting.get('completed_physical_controls')==0 and accounting['recovered_training_rows']==plan['controls']
+              and not any(accounting['recorded_complete_counts'].values()) if recovered else
+              accounting.get('completed_physical_controls')==plan['controls']
               if accounting.get('lane_local') is True else
               accounting['recorded_complete_counts']['lane_integrations']==plan['lane_integrations']),
          'WP5 final physical accounting')
@@ -7935,21 +7970,23 @@ def read_wp5_exit(slot,auth,monitor,accounting):
          and record['candidate_transitions']==plan['controls'] and record['candidate_updates']==plan['updates'],
          'WP5 final candidate scope')
     header=record['header']
-    need(header['contract']==header['lineage']==auth['plan_sha256'] and header['block']==1,
+    need(header['contract']==auth['plan_sha256'] and
+         header['lineage']==auth.get('original_plan_sha256',auth['plan_sha256']) and header['block']==1,
          'WP5 final candidate plan')
     if pilot:
         sealed=exact_json(t._stop_log_bytes(slot/'plan.json'))
-        need((sealed.get('lane_local_rule')=='ACCEPTED_PREFIX_EVENT_V1')==
+        need((recovered or sealed.get('lane_local_rule')=='ACCEPTED_PREFIX_EVENT_V1')==
              (accounting.get('lane_local') is True),'WP5 final lane-local plan/accounting identity')
         need(sha(canon(sealed))==auth['plan_sha256'] and
              header['source']==sealed['source']==auth['head'] and
-             header['seed_sha']==sealed['seed_sha256'] and header['schema']=='LF1_P0_PILOT_JOURNAL_1',
+             header['seed_sha']==sealed['seed_sha256'] and header['schema']==PILOT_JOURNALS[int(recovered)],
              'WP5 pilot final source and seed')
     rows=read_journal(slot/'journal.jsonl');status=replay(header,rows)
     need(status==accounting['training_prefix'] and status['completed_rollouts']==1
-         and status['completed_collection_controls']==status['charged_control_cap']==plan['controls']
+         and status['completed_collection_controls']==status['charged_control_cap']==(0 if recovered else plan['controls'])
+         and (not recovered or status['recovered_training_rows']==plan['controls'])
          and status['attempted_updates']==status['completed_updates']==plan['updates']
-         and status['pending']=='collect','WP5 final one-rollout journal')
+         and status['pending']==('snapshot' if pilot else 'collect'),'WP5 final one-rollout journal')
     tx=manifest(slot/'optimizer_00'/'manifest.json',record['transaction'],MANIFEST_CAP)
     need(tx['schema']=='LF1_WP5_SHARDED_OPTIMIZER_1' and tx['rollout']==0
          and tx['before']==header['initial'] and tx['collected']==record['collected']
@@ -7986,16 +8023,20 @@ def read_wp5_exit(slot,auth,monitor,accounting):
         measured=manifest(slot/'pilot_worker_metrics.json',record['pilot_worker_metrics'],MANIFEST_CAP)
         gate=exact_json(t._stop_log_bytes(slot/'pilot_pre_sgd.json'))
         metrics=review['pilot_metrics']
+        exposure=accounting['recovered_physical_accounting'] if recovered else dict(
+            correction_lane_forwards=accounting['c2_completed_correction_lane_forwards'],
+            lane_integrations=accounting['recorded_complete_counts']['lane_integrations'],
+            partial_terminal_count=accounting.get('partial_terminal_count'))
         need(gate['plan_sha256']==auth['plan_sha256'] and gate['rows']==plan['controls']
              and gate['optimizer_updates']==0 and gate['pre_sgd_manifest_sha256']==tx['pre_sgd']['sha256']
-             and measured['correction_lane_forwards']==accounting['c2_completed_correction_lane_forwards']
+             and measured['correction_lane_forwards']==exposure['correction_lane_forwards']
              and measured['resources']['within_budget'] is True
              and metrics['adam_count']==plan['updates'] and metrics['checkpoint_sha256']==record['candidate']['sha256']
              and metrics['reset_lanes']==sum(review['reset_counts'])
              and metrics['changed_parameter_elements']>0,'WP5 pilot final measured evidence')
         if accounting.get('lane_local') is True:
-            need(metrics['lane_integrations']==accounting['recorded_complete_counts']['lane_integrations'] and
-                 metrics['partial_terminal_count']==accounting['partial_terminal_count'] and
+            need(metrics['lane_integrations']==exposure['lane_integrations'] and
+                 metrics['partial_terminal_count']==exposure['partial_terminal_count'] and
                  0<=metrics['intervened_lane_substeps']<=metrics['lane_integrations']<=plan['lane_integrations'],
                  'WP5 final actual duration/learning accounting')
         physical_pilot=dict(pilot_metrics=metrics,collection_gate=gate,worker_metrics=measured)

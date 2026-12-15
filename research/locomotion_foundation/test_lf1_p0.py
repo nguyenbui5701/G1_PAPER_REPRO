@@ -100,11 +100,26 @@ class LF1P0Test(unittest.TestCase):
         for e in events:records.append(p.record(records[-1] if records else None,e))
         out=p.replay(head,records)
         self.assertEqual((out['completed_collection_controls'],out['completed_updates']),(8192,40))
+        self.assertEqual(p.replay(head,records[:-1])['pending'],'snapshot')
         self.assertTrue(out['structural_complete'])
         self.assertFalse(out['runtime_authorized'])
         with self.assertRaises(ValueError):p.replay(h(),records)
         with self.assertRaises(ValueError):p.replay(head,records[:2]+[p.record(records[1],dict(events[2],controls=p.ROWS))])
         with self.assertRaises(ValueError):p.header(2,'2'*64,'1'*64,'3'*40,'4'*64,'5'*64,pilot_held=True)
+
+        recovered=p.header(1,'2'*64,'1'*64,'3'*40,'4'*64,'5'*64,pilot_held=True,recovered=True)
+        resumed=[dict(kind='header',value=recovered),
+                 dict(kind='recover_begin',rollout=0,before=recovered['initial'],original_plan=recovered['lineage']),
+                 *events[2:-1]]
+        records=[]
+        for e in resumed:records.append(p.record(records[-1] if records else None,e))
+        out=p.replay(recovered,records)
+        self.assertEqual((out['charged_control_cap'],out['completed_collection_controls'],
+                          out['recovered_training_rows'],out['completed_updates']),(0,0,8192,40))
+        self.assertEqual(out['pending'],'snapshot')
+        with self.assertRaises(ValueError):p.replay(recovered,[records[0],p.record(records[0],events[1])])
+        with self.assertRaises(ValueError):p.header(1,'4'*64,'1'*64,'3'*40,'4'*64,'5'*64,
+                                                   pilot_held=True,recovered=True)
 
     def test_partial_collection_and_sgd_are_not_committed(self):
         head=h();r=rows(head)

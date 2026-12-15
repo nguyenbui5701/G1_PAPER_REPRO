@@ -91,11 +91,16 @@ def seed_plan(historical,qualification):
                 complete_registry_approved=False,numerical_approved=False,runtime_authorized=False)
 
 
-def header(block,lineage,initial,source,contract,seed_sha,*,pilot_held=False):
+PILOT_JOURNALS=('LF1_P0_PILOT_JOURNAL_1','LF1_P0_PILOT_RECOVERY_JOURNAL_1')
+
+
+def header(block,lineage,initial,source,contract,seed_sha,*,pilot_held=False,recovered=False):
     need(type(block) is int and 1<=block<=MAX_BLOCKS,'block')
     need(all(digest(v) for v in (lineage,initial,contract,seed_sha)) and digest(source,40),'header digest')
     need(type(pilot_held) is bool and (not pilot_held or block==1),'LF1 journal pilot scope')
-    return dict(schema='LF1_P0_PILOT_JOURNAL_1' if pilot_held else 'LF1_P0_BLOCK_JOURNAL_1',block=block,lineage=lineage,
+    need(type(recovered) is bool and (not recovered or (pilot_held and lineage!=contract)),
+         'LF1 recovered journal distinct lineage')
+    return dict(schema=PILOT_JOURNALS[int(recovered)] if pilot_held else 'LF1_P0_BLOCK_JOURNAL_1',block=block,lineage=lineage,
                 initial=initial,source=source,contract=contract,seed_sha=seed_sha)
 
 
@@ -115,10 +120,12 @@ def replay(expected_header,records):
     separately. An incomplete rollout/block never produces a committed parent.
     """
     need(type(expected_header) is dict,'header type')
-    pilot_held=expected_header.get('schema')=='LF1_P0_PILOT_JOURNAL_1'
+    pilot_held=expected_header.get('schema') in PILOT_JOURNALS
+    recovered=expected_header.get('schema')==PILOT_JOURNALS[1]
     need(expected_header==header(
         expected_header['block'],expected_header['lineage'],expected_header['initial'],
-        expected_header['source'],expected_header['contract'],expected_header['seed_sha'],pilot_held=pilot_held),'header identity')
+        expected_header['source'],expected_header['contract'],expected_header['seed_sha'],pilot_held=pilot_held,
+        recovered=recovered),'header identity')
     rows,rollouts=ROWS,ROLLOUTS
     if pilot_held:
         from .lf1_r4_candidate import wp5_contract
@@ -138,8 +145,10 @@ def replay(expected_header,records):
             need(canonical(e)==canonical(dict(kind='header',value=expected_header)),'header record')
             stage='collect'
         elif stage=='collect':
-            need(roll<rollouts and canonical(e)==canonical(dict(kind='collect_begin',rollout=roll,before=state)),'collect begin')
-            charged_controls+=rows
+            event=(dict(kind='recover_begin',rollout=roll,before=state,original_plan=expected_header['lineage'])
+                   if recovered else dict(kind='collect_begin',rollout=roll,before=state))
+            need(roll<rollouts and canonical(e)==canonical(event),'collect begin')
+            if not recovered:charged_controls+=rows
             stage='pre_sgd'
         elif stage=='pre_sgd':
             need(set(e)=={'kind','rollout','controls','behavior_packet','physical_packet','gae_packet'}
@@ -173,7 +182,8 @@ def replay(expected_header,records):
             raise ValueError('record after candidate')
         last=row
     return dict(candidate=candidate,completed_rollouts=roll,charged_control_cap=charged_controls,
-                completed_collection_controls=complete_controls,attempted_updates=attempted_updates,
+                completed_collection_controls=0 if recovered else complete_controls,
+                **({'recovered_training_rows':complete_controls} if recovered else {}),attempted_updates=attempted_updates,
                 completed_updates=updates,pending=None if stage=='end' else stage,
                 journal_sha256=sha(canonical(records)),structural_complete=stage=='end',
                 raw_evidence_verified=False,committed=False,runtime_authorized=False)

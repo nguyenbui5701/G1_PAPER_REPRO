@@ -7055,6 +7055,122 @@ def wp5_pilot_plan(root):
     return plan,c,retained,evidence
 
 
+def wp5_recovery_plan(root,evidence):
+    """Bind the independently accepted consumed rollout to one optimizer-only run."""
+    import re
+    from pathlib import Path
+    from . import native_qualification as nq,lf1_p1_transaction as t
+    from .lf1_p0 import digest,read_journal,replay
+    from .lf1_p1_chain import read_packet,PACKET_CAP
+    from .lf1_r4_diagnostic_binding import canon,sha
+    root=Path(root);evidence=Path(evidence)
+    contract=wp5_contract(pilot_native=True);storage=Path(contract['storage'])
+    need(root==Path.cwd()==Path(__file__).resolve().parents[2] and evidence.resolve()==evidence and
+         evidence.parent==storage and evidence.name.startswith('lf1_pre_sgd_recovery_') and
+         not nq.git(root,'status','--porcelain','--untracked-files=no') and
+         nq.git(root,'symbolic-ref','--short','HEAD').decode().strip()==nq.BRANCH and
+         nq.git(root,'hash-object','G1_RESEARCH_RULES.md').decode().strip()==nq.ROOT_BLOB,
+         'WP5 recovery exact source and evidence root')
+    def inspect(path):
+        raw=t._stop_log_bytes(path)
+        value=nq.exact_json(raw)
+        need(raw==canon(value),'WP5 recovery canonical receipt '+path.name)
+        return value,dict(bytes=len(raw),sha256=sha(raw))
+    restored,restoration=inspect(evidence/'restoration.json')
+    original=restored['original_plan_sha256']
+    need(digest(original) and restored['optimizer_updates']==restored['new_physics']==0 and
+         restored['reset_seed_bound'] is restored['collector_key_split_verified'] is True and
+         restored['runtime_authorized'] is False,'WP5 recovery restored lineage')
+    slot=storage/('lf1_wp5_once_'+original)
+    parent,parent_receipt=inspect(slot/'plan.json')
+    claim,claim_receipt=inspect(slot/'claim.json')
+    stop,stop_receipt=inspect(slot/'stop.json')
+    stop_phase,stop_phase_receipt=inspect(slot/'wp5_stop.json')
+    failure,failure_receipt=inspect(slot/'rollout_00'/'failure.json')
+    inventory,inventory_receipt=inspect(evidence/'inventory.json')
+    operations,operation_receipt=inspect(evidence/'operation_receipts.json')
+    latest,audit=inspect(evidence/'pre_sgd_report.json')
+    _,rng_replay=inspect(evidence/'policy_rng_cpu_replay.json')
+    journal=read_journal(slot/'journal.jsonl');header=journal[0]['event']['value'];status=replay(header,journal)
+    accounting=inventory['stop']
+    count=accounting['recorded_complete_counts']
+    need(parent_receipt['sha256']==original and parent['schema']==WP5_PILOT_SCOPE and
+         parent['contract']==contract and parent['lane_local_rule']=='ACCEPTED_PREFIX_EVENT_V1' and
+         header['source']==claim['auth']['head']==parent['source'] and header['contract']==original and
+         stop['auth']==claim['auth'] and stop['retry_allowed'] is False and
+         stop['child']['group_quiescent'] is True and stop['child']['worker_rc']!=0 and
+         stop_phase['phase']=='collected' and stop_phase['plan_sha256']==original and
+         stop_phase['error']==failure['type']=='TypeError' and
+         failure['message']=='memoryview: casts are restricted to C-contiguous views' and
+         status==accounting['training_prefix'] and status['pending']=='pre_sgd' and
+         status['charged_control_cap']==contract['controls'] and status['attempted_updates']==0 and
+         status['completed_rollouts']==0 and accounting['within_limits'] is True and
+         accounting['completed_physical_controls']==contract['controls'] and not accounting['issues'] and
+         not accounting['pending'] and not accounting['incomplete_pairs'] and
+         latest['pre_sgd_measurements_pass'] is latest['same_solve_viability_verified'] is True and
+         latest['rows']==contract['controls'] and latest['physical_plan_sha256']==original and
+         latest['lane_integrations']==count['lane_integrations'] and
+         latest['partial_terminal_count']==accounting['partial_terminal_count'] and
+         len(latest['physical'])==contract['unroll'] and latest['runtime_authorized'] is False,
+         'WP5 recovery old STOP and independent acceptance')
+    paths=dict(initial='initial_fullstate.leaf',recovered='recovered_fullstate.leaf',
+               indexed='collected_boundary.leaf',learner_inputs='learner_inputs.leaf')
+    artifacts={k:restored[k] for k in paths}
+    for k,name in paths.items():read_packet(evidence/name,artifacts[k],t.CAP,verify_only=True)
+    initial=slot/'states'/'boundary_00.leaf'
+    initial_receipt=dict(bytes=initial.stat().st_size,sha256=header['initial'])
+    read_packet(initial,initial_receipt,t.CAP,verify_only=True)
+    rollout,rollout_receipt=inspect(slot/'rollout_00'/'manifest.json')
+    need(rollout_receipt['sha256']==inventory['rollout_manifest_sha256'] and
+         len(rollout['artifacts'])==inventory['rollout_manifest_entries'] and
+         rollout['artifacts']==failure['artifacts'] and
+         rollout['artifacts']['weights.leaf']['sha256']==latest['weights_sha256'] and
+         (rollout['lanes'],rollout['unroll'])==(contract['lanes'],contract['unroll']),
+         'WP5 recovery manifest and rollout dimensions')
+    for name,receipt in rollout['artifacts'].items():
+        read_packet(slot/'rollout_00'/name,receipt,PACKET_CAP,verify_only=True)
+    shards={('shard_%03d'%i) for i in range(contract['lanes']//contract['shard_lanes'])}
+    need(set(inventory['shards'])==shards,'WP5 recovery physical shard inventory')
+    for shard,files in inventory['shards'].items():
+        directory=slot/shard
+        need(directory.resolve()==directory and set(files)=={f.name for f in directory.glob('*.leaf')},
+             'WP5 recovery physical packet inventory')
+        for name,receipt in files.items():
+            need(re.fullmatch(r'[a-z0-9_\-]+\.leaf',name) is not None and
+                 t._stop_log_bytes(directory/(name+'.receipt'))==canon(receipt),'WP5 recovery packet sidecar')
+            read_packet(directory/name,receipt,PACKET_CAP,verify_only=True)
+    need(set(operations)=={str(f.relative_to(slot)) for shard in shards
+                          for d in (slot/shard).glob('*.operations') for f in d.iterdir()},
+         'WP5 recovery operation inventory')
+    for name,receipt in operations.items():
+        need(re.fullmatch(r'shard_00[0-3]/(?:control|reset)_[0-9]{2}\.operations/[a-z0-9_.]+',name) is not None,
+             'WP5 recovery operation path')
+        path=slot/name
+        need(path.resolve()==path,'WP5 recovery exact operation path')
+        read_packet(path,receipt,16777216,verify_only=True)
+    raw_contract=nq.git(root,'show','HEAD:'+nq.CONTRACT)
+    need(sha(raw_contract)==parent['frozen_contract_sha256'],'WP5 recovery frozen physical contract')
+    c=nq.validate_contract(nq.exact_json(raw_contract))
+    launcher=Path(parent['launcher']['path'])
+    read_packet(launcher,{k:parent['launcher'][k] for k in ('bytes','sha256')},16384,verify_only=True)
+    t.wp5_evidence_parent(attempt_bytes=contract['auxiliary_bytes'],reserve_bytes=contract['reserve_bytes'])
+    return dict(schema='LF1_WP5_CONTINUE_PRE_SGD_ONCE',source=nq.git(root,'rev-parse','HEAD').decode().strip(),
+        tree=nq.git(root,'rev-parse','HEAD^{tree}').decode().strip(),contract=contract,
+        original_plan_sha256=original,original_claim=claim_receipt,original_stop=stop_receipt,
+        original_stop_phase=stop_phase_receipt,original_failure=failure_receipt,
+        original_journal_sha256=status['journal_sha256'],original_boundary=initial_receipt,
+        original_source=parent['source'],seed=parent['seed'],seed_sha256=parent['seed_sha256'],
+        launcher=parent['launcher'],evidence=str(evidence),inventory=inventory_receipt,audit=audit,
+        operations=operation_receipt,
+        restoration=restoration,policy_rng_cpu_replay=rng_replay,restored=artifacts,rollout_manifest=rollout_receipt,
+        physical_accounting=dict(lane_integrations=count['lane_integrations'],
+            partial_terminal_count=accounting['partial_terminal_count'],
+            correction_lane_forwards=accounting['c2_completed_correction_lane_forwards']),
+        recovered_training_rows=contract['controls'],new_collection_controls=0,new_reset_lanes=0,new_policy_draws=0,
+        new_lane_forwards=0,new_lane_integrations=0,optimizer_updates=contract['updates'],
+        runtime_authorized=False,production_authorized=False,retry_allowed=False),c
+
+
 def wp5_native_context(*,reserved=False,r5_fresh=False,pilot_sha256=None):
     """Reconcile the exact WP5 source/seal/grant before any allocation."""
     import os
@@ -7069,6 +7185,22 @@ def wp5_native_context(*,reserved=False,r5_fresh=False,pilot_sha256=None):
     if pilot_sha256 is not None:
         from .lf1_p0 import digest
         need(not r5_fresh and digest(pilot_sha256),'WP5 pilot explicit Owner plan SHA256')
+        storage=Path(wp5_contract(pilot_native=True)['storage'])
+        proposal=storage/('lf1_wp5_recovery_plan_'+pilot_sha256+'.json')
+        if proposal.exists() or proposal.is_symlink():
+            raw=t._stop_log_bytes(proposal)
+            need(sha(raw)==pilot_sha256,'WP5 recovery approved digest')
+            requested=nq.exact_json(raw)
+            plan,c=wp5_recovery_plan(root,requested['evidence'])
+            need(canon(plan)==raw,'WP5 recovery exact plan')
+            slot=storage/('lf1_wp5_once_'+pilot_sha256)
+            need(slot.resolve()==slot and (slot.is_dir() if reserved else not slot.exists()),
+                 'WP5 continuation exclusive slot')
+            auth=dict(head=plan['source'],scope=WP5_PILOT_SCOPE,plan_sha256=pilot_sha256,
+                original_plan_sha256=plan['original_plan_sha256'],
+                learner_acceptance_sha256=sha(canon(plan['contract']['learner_acceptance'])),
+                prospective_resource_only=True,production_authorized=False)
+            return root,c,slot,plan,auth,None,None
         plan,c,raw,evidence=wp5_pilot_plan(root)
         need(sha(canon(plan))==pilot_sha256,'WP5 pilot approved plan identity')
         slot=Path(plan['contract']['storage'])/('lf1_wp5_once_'+pilot_sha256)
@@ -8230,6 +8362,10 @@ def wp5_live_worker(*,capture=None,plan_sha256=None,operation=None):
     _,context,pid,deadline,*extra=_WP5_ACTIVE_WORKER
     root,c,slot,seal,auth,_,_=context
     pilot=auth.get('scope')==WP5_PILOT_SCOPE
+    if 'original_plan_sha256' in auth:
+        need(capture is None and operation is None and plan_sha256 is None and
+             seal['original_plan_sha256']==auth['original_plan_sha256'],
+             'WP5 continuation prohibits physical dispatch')
     shards=4 if pilot else 128
     if pilot:
         need(_WP5_C2_PHYSICAL_WORKER is None and len(extra)==1 and
@@ -8324,6 +8460,48 @@ def wp5_native_worker(*,r5_fresh=False,pilot_sha256=None):
               b.sha(t._stop_log_bytes(root/grant_path))==auth['grant_sha256']),'WP5 live source drift')
     witness=WarningWitness()
     try:
+        if 'original_plan_sha256' in auth:
+            with witness:
+                live()
+                prepared=prepare_native_source()
+                t.apply_lf1_nvcc_compat(root)
+                import jax,jax.numpy as jp,numpy as np,optax,mujoco
+                from mujoco import mjx
+                from mujoco_playground._src import mjx_env
+                from brax.training import types
+                from brax.training.acme import running_statistics as stats,specs
+                from brax.training.agents.ppo import networks,losses
+                need(jax.default_backend()=='gpu' and not jax.config.x64_enabled,'WP5 recovery accelerator binding')
+                save('optimizer_binding.json',t.bind_installed_optimizer(optax))
+                original=slot.parent/('lf1_wp5_once_'+seal['original_plan_sha256'])
+                original_plan=nq.exact_json(t._stop_log_bytes(original/'plan.json'))
+                inputs=b._historical_inputs(root,original_plan['r15_archive'],crb_binding=True)
+                rollout=t.WP5Rollout.consumed_reader(jax,np,original,seal['original_plan_sha256'],
+                    inputs,c['limits'],None,None)
+                api=dict(jp=jp,optax=optax,types=types,env_state=mjx_env.State,networks=networks,
+                         losses=losses,stats=stats,specs=specs)
+                with jax.default_device(jax.devices('cpu')[0]):
+                    template=mjx.make_data(mjx.put_model(mb.compile_flat_model(mujoco,prepared['asset_root'])))
+                    with jax.experimental.enable_x64():restored=rollout.restore_consumed(api,template)
+                with jax.experimental.enable_x64():
+                    h,candidate,result=rollout.continue_transaction(api,restored)
+                plan=seal['contract']
+                need(candidate['env_steps']==plan['controls'] and candidate['optimizer_updates']==plan['updates']
+                     and candidate['rollouts']==1 and result['committed'] is False,'WP5 recovered candidate counters')
+                measured=save('pilot_worker_metrics.json',dict(resources=rollout.resource_report(),
+                    correction_lane_forwards=seal['physical_accounting']['correction_lane_forwards'],
+                    recovered_training_rows=seal['recovered_training_rows'],new_physics_controls=0,
+                    worker_peak_rss_bytes=int(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss)*1024,
+                    allocator_peak_bytes_in_use=(jax.devices()[0].memory_stats() or {}).get('peak_bytes_in_use')))
+                receipt=save('candidate.json',dict(header=h,transaction=result['transaction'],collected=result['collected'],
+                    candidate=result['candidate'],independent_review=result['independent_review'],
+                    candidate_transitions=plan['controls'],candidate_updates=plan['updates'],pilot_worker_metrics=measured,
+                    committed=False,production_authorized=False,scientific_acceptance=False))
+                print('WP5_COLD_REVIEW_RECEIPT '+b.canon(dict(auth=auth,candidate=receipt)).decode(),flush=True)
+                live()
+            need(time.monotonic()<deadline and not any('scatter inputs have incompatible types' in x['message']
+                 for x in witness.receipt()['warnings']),'WP5 continuation deadline or precision warning')
+            return
         with witness,ExitStack() as stack:
             inputs=b._historical_inputs(root,seal['r15_archive'],crb_binding=pilot)
             old.historical_check(inputs)
@@ -8496,8 +8674,10 @@ def wp5_native_supervise(*,r5_fresh=False,pilot_sha256=None):
                 committed=False,production_authorized=False,scientific_acceptance=False,retry_allowed=False)
             if pilot:
                 result.update(pilot_accepted=True,accepted_training_transitions=plan['controls'],
-                    optimizer_updates=plan['updates'],
-                    transitions_per_second=plan['controls']/result['elapsed_seconds'])
+                    optimizer_updates=plan['updates'])
+                if 'original_plan_sha256' in auth:
+                    result.update(recovered_training_rows=seal['recovered_training_rows'],new_collection_controls=0)
+                else:result['transitions_per_second']=plan['controls']/result['elapsed_seconds']
             print('WP5_FINAL_EXIT_RECEIPT '+b.canon(result).decode(),flush=True)
             need(time.monotonic()<deadline,'WP5 final receipt watchdog')
             return result
