@@ -313,3 +313,76 @@ def m37_retained_inference_probe(jax,jp,np,network,historical,projections,*,wp5)
         new_physics_controls=0,new_optimizer_updates=0,
         observation_action_semantics_verified=False,matched_physics_verified=False,
         runtime_authorized=False)
+
+
+def m37_transfer_cpu_check(root,out):
+    """Single short lab-side preflight. Does not create a runtime claim.
+
+    Must start in the existing pinned CPU bootstrap, before importing JAX.
+    Compare the actual installed observation source with the WP5 projection,
+    authenticate both frozen policies, then measure the same-input forward.
+    """
+    import ast,hashlib,os,subprocess,sys
+    from pathlib import Path
+    from research.active_recovery import hard30
+    from .lf1_p0 import canonical,need
+    from .lf1_p1_transaction import apply_lf1_nvcc_compat
+    from .lf1_p1_chain import write_packet,MANIFEST_CAP
+    from .source_inventory import host_bootstrap_identity
+    from .source_projection import prepare_native_source
+    from .lf1_r4_candidate import wp4_host_projection
+    root=Path(root);out=Path(out)
+    need(root==Path.cwd()==Path(__file__).resolve().parents[2] and
+         out.parent==Path('/data/nguyenbui/iarl') and out.resolve()==out and
+         out.is_dir() and not any(out.iterdir()),'M37 CPU preflight paths')
+    def git(*args):return subprocess.check_output(['git',*args],cwd=root)
+    source=git('rev-parse','HEAD').decode().strip()
+    need(git('symbolic-ref','--short','HEAD').decode().strip()=='research/iarl-foundation-first'
+         and not git('status','--porcelain','--untracked-files=no'),'M37 CPU preflight source')
+    boot=host_bootstrap_identity(root,executable=sys.executable,prefix=sys.prefix,environ=os.environ)
+    need(not boot['reasons'],'M37 pinned CPU bootstrap')
+    prepared=prepare_native_source()
+    raw=Path(prepared['source_path']).read_bytes()
+    projected=wp4_host_projection((root/'research/locomotion_foundation/native_binding.py').read_bytes(),
+        raw,research_batch=True,pilot_held=True,viability_terminal=True,
+        viability_rule='ACCEPTED_BOUNDARY_JOINT_GEOMETRY_20MS_V3',lane_local=True)
+    def body(s):
+        matches=[n for n in ast.walk(ast.parse(s)) if isinstance(n,ast.FunctionDef) and n.name=='_get_obs']
+        need(len(matches)==1,'M37 observation method inventory')
+        return ast.dump(matches[0],include_attributes=False).encode()
+    original,corrected=body(raw),body(projected['joystick'])
+    legacy={}
+    for name in ('m463_coverage_env.py','research/active_recovery/env.py'):
+        old=git('show',hard30.BASE+':'+name)
+        blob=hashlib.sha1(b'blob '+str(len(old)).encode()+b'\0'+old).hexdigest()
+        need(blob==hard30.SOURCE_BLOBS[name],'M37 historical observation source '+name)
+        overrides=[n.name for n in ast.walk(ast.parse(old))
+                   if isinstance(n,ast.ClassDef) and any(isinstance(m,ast.FunctionDef)
+                       and m.name=='_get_obs' for m in n.body)]
+        legacy[name]=dict(blob=blob,observation_overrides=overrides)
+    sources=dict(original_observation_ast_sha256=hashlib.sha256(original).hexdigest(),
+        corrected_observation_ast_sha256=hashlib.sha256(corrected).hexdigest(),
+        observation_method_body_identical=original==corrected,legacy_wrapper_sources=legacy,
+        corrected_projection={k:hashlib.sha256(v.encode()).hexdigest() for k,v in projected.items()},
+        full_semantic_abi_verified=False)
+    nvcc=apply_lf1_nvcc_compat(root)
+    import jax,jax.numpy as jp,numpy as np
+    from flax import serialization
+    from brax.training.acme import running_statistics as stats,specs
+    from brax.training.agents.ppo import networks,losses
+    need(jax.__version__=='0.4.35' and jax.default_backend()=='cpu' and
+         not jax.config.x64_enabled,'M37 pinned CPU backend')
+    with jax.experimental.enable_x64():
+        network,historical,pair,receipt=prepare_m37_policy_pair(
+            jax,jp,np,networks,losses,stats,specs,serialization,root,jax.devices('cpu')[0],wp5=True)
+        probe=m37_retained_inference_probe(jax,jp,np,network,historical,pair,wp5=True)
+    need(git('rev-parse','HEAD').decode().strip()==source and
+         not git('status','--porcelain','--untracked-files=no'),'M37 CPU source unchanged')
+    report=dict(schema='LF1_M37_CPU_TRANSFER_CHECK_1',source=source,nvcc=nvcc,
+        source_review=sources,policy_pair=receipt,inference=probe,
+        typed_projection_check_complete=True,matched_physics_verified=False,
+        optimizer_restored=False,runtime_authorized=False,production_authorized=False,
+        new_physics_controls=0,new_optimizer_updates=0)
+    result=write_packet(out/'m37_transfer_check.json',canonical(report),MANIFEST_CAP)
+    print('M37_CPU_TRANSFER_CHECK_COMPLETE '+canonical(result).decode(),flush=True)
+    return report
