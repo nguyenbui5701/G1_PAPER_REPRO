@@ -139,6 +139,12 @@ def _target_interval(xp,g,f,slo,shi,x,y,guard):
     lo=xp.maximum(slo,y+(f[:,0]+guard)/g)
     hi=xp.minimum(shi,x+(f[:,1]-guard)/g)
     l=lo.astype(xp.float32);h=hi.astype(xp.float32)
+    # CUDA R2 returned round-to-nearest on all retained operands. Preserve
+    # the actual narrowing before widening for directed interval rounding.
+    # No bound/tolerance change; the strict demand gate still decides.
+    if xp.__name__=='jax.numpy':
+        from jax import lax
+        l,h=lax.optimization_barrier((l,h))
     l=xp.where(l.astype(xp.float64)<lo,xp.nextafter(l,xp.float32(xp.inf)),l)
     h=xp.where(h.astype(xp.float64)>hi,xp.nextafter(h,xp.float32(-xp.inf)),h)
     return l,h,lo<=hi
