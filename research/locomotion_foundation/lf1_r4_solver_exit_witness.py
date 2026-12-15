@@ -4332,7 +4332,7 @@ def read_wp4_learner_boundary(np,evidence,obs,raw,scaled,reward,done,limits,*,re
                 runtime_authorized=False,scientific_acceptance=False)
 
 
-def read_wp5_physical_edge(jax,out,tick,receipts,operations,inputs,limits,metadata,*,journal_plan_sha256=None,preaccept=False,completed_rollout=False,reset_start=None,search_rule=None,c2_held=False,geometry_reference=None,interior_projection=False,coupled_projection=False,scan_held=False,pilot_held=False):
+def read_wp5_physical_edge(jax,out,tick,receipts,operations,inputs,limits,metadata,*,journal_plan_sha256=None,preaccept=False,completed_rollout=False,reset_start=None,search_rule=None,c2_held=False,geometry_reference=None,interior_projection=False,coupled_projection=False,scan_held=False,pilot_held=False,lane_local=False):
     """Independent persisted all-lane physical edge; no native dispatch.
 
     With a plan digest, reconstruct operations from the reserved sibling
@@ -4356,6 +4356,10 @@ def read_wp5_physical_edge(jax,out,tick,receipts,operations,inputs,limits,metada
     need(type(c2_held) is bool and (not c2_held or search_rule==WP5_R5_SEARCH_RULE),
          'WP5 C2 physical edge scope')
     need(type(pilot_held) is bool and (not pilot_held or c2_held),'WP5 pilot physical edge scope')
+    need(type(lane_local) is bool and (not lane_local or
+         (c2_held and journal_plan_sha256 is not None and geometry_reference is not None and
+          not pilot_held and jax.default_backend()=='cpu' and _wp5_live.get() is None)),
+         'WP5 lane-local physical edge native release HELD')
     closing_gap_steps=None
     point_joint_braking=False
     multi_joint_braking=False
@@ -4440,7 +4444,7 @@ def read_wp5_physical_edge(jax,out,tick,receipts,operations,inputs,limits,metada
             digest,count=ledger['edges'][key]
             need(count<2,'WP5 excess live edge review')
             journal=read_wp2_operations(out/('control_%02d.operations'%tick),journal_plan_sha256,
-                tick,full_control=True,wp5_lanes=WP5_SHARD,c2_held=c2_held,scan_held=scan_held)
+                tick,full_control=True,wp5_lanes=WP5_SHARD,c2_held=c2_held,scan_held=scan_held,lane_local=lane_local)
             need((binding(journal),canon(identity(delivery)))==digest,'WP5 finalized physical identity')
             for phase,index in source+delivery:raw(phase,index,stored=True)
             # Reconstruct all resets from the root on both pre-SGD reads.
@@ -4482,7 +4486,8 @@ def read_wp5_physical_edge(jax,out,tick,receipts,operations,inputs,limits,metada
         if journal_bound:
             need(operations is None,'WP5 durable journal cannot accept caller summary')
             operations=read_wp2_operations(out/('control_%02d.operations'%tick),journal_plan_sha256,tick,
-                full_control=True,wp5_lanes=initial['.qpos'].shape[0],c2_held=c2_held,scan_held=scan_held)
+                full_control=True,wp5_lanes=initial['.qpos'].shape[0],c2_held=c2_held,scan_held=scan_held,
+                lane_local=lane_local)
         else:need(type(operations) is dict,'WP5 fixture operation report required')
         need(reset_start is None or (journal_bound and not preaccept and not completed_rollout),
              'WP5 incremental live reset scope')
@@ -4517,7 +4522,7 @@ def read_wp5_physical_edge(jax,out,tick,receipts,operations,inputs,limits,metada
             try:
                 review=reconcile_wp2_packet(payload,operations,inputs,limits,metadata,tick,
                     full_control=True,wp4_dynamic=dynamic,adaptive=search_rule is None,wp5_batch=True,
-                    decoded_out=None if preaccept and ledger is None and
+                    decoded_out=None if preaccept and ledger is None and not lane_local and
                         terminal_rule!='ACCEPTED_BOUNDARY_JOINT_GEOMETRY_20MS_V3' else packet,search_rule=search_rule,
                     **(dict(c2_held=True,segment_context=(out,tick,receipts)) if c2_held else {}),
                     interior_projection=interior_projection,coupled_projection=coupled_projection,
@@ -4526,6 +4531,7 @@ def read_wp5_physical_edge(jax,out,tick,receipts,operations,inputs,limits,metada
                     joint_reserve=joint_reserve,
                     first_braking_target=first_braking_target,
                     classify_partial_stop=terminal_rule=='ACCEPTED_BOUNDARY_JOINT_GEOMETRY_20MS_V3',
+                    lane_local_initial_target=initial['.ctrl'] if lane_local else None,
                     **({'geometry_reference':geometry_reference} if geometry_reference is not None else {}))
             finally:
                 if writing is not None:
@@ -4580,14 +4586,36 @@ def read_wp5_physical_edge(jax,out,tick,receipts,operations,inputs,limits,metada
          and all(initial[k].shape==raw_data[k].shape==evaluated[k].shape and
                  initial[k].dtype==raw_data[k].dtype==evaluated[k].dtype for k in initial)
          and equal(raw_data,terminal),'WP5 complete terminal Data transport')
-    for k in ('qpos','qvel'):
-        need(same(initial['.'+k],packet['prefix'][0]['physics']['input_'+k]) and
-             same(raw_data['.'+k],packet['prefix'][-1]['physics']['trace']['post_'+k]) and
-             same(evaluated['.'+k],packet['endpoint'][k]),'WP5 same-solve primary Data '+k)
-    if terminal_rule in ('ACCEPTED_BOUNDARY_OUTWARD_20MS_V2','ACCEPTED_BOUNDARY_JOINT_GEOMETRY_20MS_V3'):
-        need(same(raw_data['.qacc_warmstart'],packet['prefix'][-1]['physics']['trace']['qacc']),
-             'WP5 preventive terminal same-solve acceleration lineage')
-    final_target=packet['prefix'][-1]['physics']['trace']['ctrl'] if c2_held else proposal['applied']
+    if lane_local:
+        life=packet['lane_local'];n=life['accepted_substeps'];integrated=life['step_integrated']
+        width=len(n);mask=np.arange(10)[None,:]<n[:,None]
+        need(n.tolist()==review['accepted_substeps'] and life['terminal_at'].tolist()==review['terminal_at'],
+             'WP5 independent lane-local duration binding')
+        carried={k:initial['.'+k].copy() for k in ('qpos','qvel','qacc_warmstart','ctrl')}
+        expected_targets=np.zeros((width,10,29),np.float32)
+        for j,item in enumerate(packet['prefix']):
+            ids=np.flatnonzero(integrated[j]);physics=item['physics'];trace=physics['trace']
+            for k in ('qpos','qvel'):
+                need(same(carried[k][ids],physics['input_'+k]),'WP5 lane-local input carry '+k)
+                carried[k][ids]=trace['post_'+k]
+            carried['qacc_warmstart'][ids]=trace['qacc'];carried['ctrl'][ids]=trace['ctrl']
+            expected_targets[ids,j]=trace['ctrl']
+        for k,z in carried.items():
+            need(same(raw_data['.'+k],z),'WP5 lane-local raw terminal carry '+k)
+        for k in ('qpos','qvel'):
+            need(same(evaluated['.'+k],packet['endpoint'][k]),'WP5 lane-local evaluated endpoint '+k)
+        for k in initial:
+            need(same(raw_data[k][n==0],initial[k][n==0]),'WP5 zero-duration raw Data changed '+k)
+        final_target=carried['ctrl']
+    else:
+        for k in ('qpos','qvel'):
+            need(same(initial['.'+k],packet['prefix'][0]['physics']['input_'+k]) and
+                 same(raw_data['.'+k],packet['prefix'][-1]['physics']['trace']['post_'+k]) and
+                 same(evaluated['.'+k],packet['endpoint'][k]),'WP5 same-solve primary Data '+k)
+        if terminal_rule in ('ACCEPTED_BOUNDARY_OUTWARD_20MS_V2','ACCEPTED_BOUNDARY_JOINT_GEOMETRY_20MS_V3'):
+            need(same(raw_data['.qacc_warmstart'],packet['prefix'][-1]['physics']['trace']['qacc']),
+                 'WP5 preventive terminal same-solve acceleration lineage')
+        final_target=packet['prefix'][-1]['physics']['trace']['ctrl'] if c2_held else proposal['applied']
     need(same(raw_data['.ctrl'],final_target) and
          same(evaluated['.ctrl'],packet['endpoint']['trace']['ctrl']) and
          same(raw_data['.ctrl'],evaluated['.ctrl']),
@@ -4604,8 +4632,8 @@ def read_wp5_physical_edge(jax,out,tick,receipts,operations,inputs,limits,metada
     target_path=ex+"['lf0_wp5_target']['applied_targets']"
     need((target_path in row)==c2_held,'WP5 C2 persisted learner treatment')
     if c2_held:
-        expected_targets=np.stack([x['physics']['trace']['ctrl'] for x in packet['prefix']],axis=1)
-        need(same(row[target_path],expected_targets) and same(expected_targets[:,-1],final_target),
+        if not lane_local:expected_targets=np.stack([x['physics']['trace']['ctrl'] for x in packet['prefix']],axis=1)
+        need(same(row[target_path],expected_targets) and (lane_local or same(expected_targets[:,-1],final_target)),
              'WP5 C2 physical to learner applied target sequence')
     for k in fields:
         need(same(row[ex+"['lf0_wp5_target']['proposal']['"+k+"']"],proposal[k]),
@@ -4616,8 +4644,16 @@ def read_wp5_physical_edge(jax,out,tick,receipts,operations,inputs,limits,metada
     # Bind original substep evidence before interpreting its aggregates.
     steps=wp4_dictionary(row,ex+"['lf0_substeps']")
     trace=steps['trace']
+    if lane_local:
+        need(same(steps['count'],n) and same(steps['terminal_at'],life['terminal_at']) and
+             same(steps['accepted_mask'],mask) and
+             same(steps['elapsed_seconds'],n.astype(np.float32)*np.float32(.002)),
+             'WP5 lane-local learner duration transport')
+        need(all(v.shape[:2]==mask.shape and np.all(v[~mask]==0) for v in trace.values()),
+             'WP5 lane-local inactive trace storage')
     for j,item in enumerate(packet['prefix']):
-        need(equal({k:v[:,j] for k,v in trace.items()},item['physics']['physical']),
+        ids=np.flatnonzero(integrated[j]) if lane_local else slice(None)
+        need(equal({k:v[ids,j] for k,v in trace.items()},item['physics']['physical']),
              'WP5 raw physical substep transport')
     for k in steps['maxima']:
         need(same(steps['maxima'][k],np.max(trace[k],axis=1)) and
@@ -4633,7 +4669,7 @@ def read_wp5_physical_edge(jax,out,tick,receipts,operations,inputs,limits,metada
     scaled={k[7:]:v for k,v in metrics.items() if k.startswith('reward/')}
     wide=wp4_dictionary(row,ex+"['lf0_wp4_learner_boundary']")
     read_wp4_learner_boundary(np,wide,obs,raw_reward,scaled,t["['state'].reward"],
-                              t["['state'].done"],limits,research_batch=True)
+                              t["['state'].done"],limits,research_batch=True,accepted_substeps=n if lane_local else None)
     # Verify sidecars for the exact terminal, post and transition read by
     # the independent reset reader; never replace terminal by reset obs.
     reset_receipts={}
@@ -4646,7 +4682,7 @@ def read_wp5_physical_edge(jax,out,tick,receipts,operations,inputs,limits,metada
     reset_review=read_wp5_reset_edge(jax,np,out,tick,reset_receipts,
         viability_terminal_model=viability_terminal_model,
         viability_rule=terminal_rule or 'ACCEPTED_BOUNDARY_OUTWARD_20MS_V1',
-        geometry_warning=geometry_warning)
+        geometry_warning=geometry_warning,partial_terminal=(n<10) if lane_local else None)
     result.update(full_Data_transport_verified=True,learning_transport_verified=True,
                   reset_edge=reset_review)
     if journal_bound and (not completed_rollout or tick==31):
@@ -4897,7 +4933,7 @@ def read_wp5_reset_lineage(jax,np,out,receipts,tick,plan_sha256,inputs,limits,me
 
 
 def read_wp5_reset_edge(jax,np,out,tick,receipts,*,viability_terminal_model=None,
-                        viability_rule='ACCEPTED_BOUNDARY_OUTWARD_20MS_V1',geometry_warning=None):
+                        viability_rule='ACCEPTED_BOUNDARY_OUTWARD_20MS_V1',geometry_warning=None,partial_terminal=None):
     """Independent persisted terminal/transition/successor leaf transport.
     
     Distinct natural-closure lifecycle; no native solve or producer callback.
@@ -4937,6 +4973,13 @@ def read_wp5_reset_edge(jax,np,out,tick,receipts,*,viability_terminal_model=None
     done=pre[prefix+'.done'];step=pre[prefix+".info['step']"]
     need(done.shape==step.shape==(lanes,) and done.dtype==np.float32 and step.dtype==np.int32
          and np.all((done==0)|(done==1)),'WP5 terminal mask schema')
+    partial_reason=prefix+".info['lf1_partial_terminal']"
+    need((partial_reason in pre)==(partial_terminal is not None),'WP5 partial terminal rule scope')
+    if partial_terminal is not None:
+        need(isinstance(partial_terminal,np.ndarray) and partial_terminal.dtype==np.bool_ and
+             partial_terminal.shape==(lanes,) and same(pre[partial_reason],partial_terminal) and
+             np.all(done[partial_terminal]==1) and not np.any(post[partial_reason][closed]),
+             'WP5 partial true terminal/reset identity')
     reason=prefix+".info['lf1_viability_terminal']"
     need((reason in pre)==(viability_terminal_model is not None),'WP5 terminal policy scope')
     preventive_count=0
@@ -4994,7 +5037,9 @@ def read_wp5_reset_edge(jax,np,out,tick,receipts,*,viability_terminal_model=None
                 if warning:
                     predicted[lane]=True;break
         if v3:predicted=(predicted|geometry_warning)&~native
-        need(same(pre[reason],predicted) and same(done,(native|predicted).astype(np.float32)),
+        expected_done=native|predicted
+        if partial_terminal is not None:expected_done=expected_done|partial_terminal
+        need(same(pre[reason],predicted) and same(done,expected_done.astype(np.float32)),
              'WP5 independent preventive terminal identity')
         need(not np.any(post[reason][closed]),'WP5 preventive terminal reset flag')
         preventive_count=int(predicted.sum())
