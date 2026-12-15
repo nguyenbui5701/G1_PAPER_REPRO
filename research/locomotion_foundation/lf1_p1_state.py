@@ -76,13 +76,13 @@ def bind_rollout(np,before,collected,after,weights,*,rollout,expected,pilot_held
                 fullstate_parent_bound=False,committed=False,runtime_authorized=False)
 
 
-def restore_policy_projection(jax,np,raw,expected,rollout,template,device):
+def restore_policy_projection(jax,np,raw,expected,rollout,template,device,*,pilot_held=False):
     """Verify complete persisted packet, restore only params/normalizer.
 
     Trusted template is constructed from the pinned network, not from packet
     metadata. This is not a training-environment restore or committed parent.
     """
-    _,_,groups=read_state(np,raw,expected,rollout)
+    _,_,groups=read_state(np,raw,expected,rollout,pilot_held=pilot_held)
     need(type(template) is dict and set(template)=={'params','normalizer'},
          'scientific template fields')
     saved=dict(groups['params'],**groups['normalizer'])
@@ -199,3 +199,68 @@ def assemble_pilot_parent(np,recovered,indexed,trained,*,receipts,original_plan)
     for name in FIELDS-{'environment'}:
         exact(result[2][name],a[2][name],'pilot parent trained '+name)
     return raw
+
+
+def _restore_legacy_policy_dict(jax,np,serialization,saved,template,device):
+    """Exact Flax state-dict bridge to the existing trusted LF1 template.
+
+    Reject extra/missing keys, dtype/shape drift and nonfinite leaves before
+    deserialization. No coercion, renaming, permutation or optimizer restore.
+    """
+    need(type(template) is dict and set(template)=={'params','normalizer'},
+         'M37 projection template inventory')
+    target=serialization.to_state_dict(template)
+    def check(a,b,path,*,abstract):
+        if isinstance(b,dict):
+            need(isinstance(a,dict) and set(a)==set(b),'M37 state dict inventory '+path)
+            for k in b:check(a[k],b[k],path+'/'+str(k),abstract=abstract)
+            return
+        need(not isinstance(a,dict) and hasattr(b,'shape') and hasattr(b,'dtype'),
+             'M37 leaf type '+path)
+        x=np.asarray(a)
+        need(x.shape==tuple(b.shape) and x.dtype==np.dtype(b.dtype)
+             and x.dtype.kind in 'iuf' and np.isfinite(x).all(),'M37 leaf schema '+path)
+        if not abstract:
+            exact({path:x},{path:np.asarray(b)},'M37 device roundtrip')
+    check(saved,target,'',abstract=True)
+    restored=serialization.from_state_dict(template,saved)
+    need(jax.tree_util.tree_structure(restored)==jax.tree_util.tree_structure(template),
+         'M37 typed projection structure')
+    restored=jax.device_put(restored,device)
+    jax.block_until_ready(restored)
+    check(saved,serialization.to_state_dict(jax.device_get(restored)),'',abstract=False)
+    return restored
+
+
+def restore_m37_policy_projection(jax,np,serialization,root,template,device):
+    """Authenticate and import the frozen historical M37 weights only.
+
+    Reuse the legacy M462 callback parser and Hard30 historical parent pins.
+    A valid tensor import is not an observation/action semantic proof or a
+    runtime grant. No environment reset, RNG draw, optimizer init or update.
+    """
+    from pathlib import Path
+    from research.active_recovery import hard30
+    from m462_typed_orbax_stage import checkpoint_parts
+    from .fullstate import leaf_packet
+    root=Path(root)
+    evidence=hard30.parent_evidence(root)
+    raw=hard30.pin(root/hard30.PARENT/hard30.POLICY,hard30.PINS[hard30.POLICY])
+    norm,actor,critic=checkpoint_parts(serialization.msgpack_restore(raw))
+    saved=dict(params=dict(policy=actor,value=critic),normalizer=norm)
+    restored=_restore_legacy_policy_dict(jax,np,serialization,saved,template,device)
+    n=restored['normalizer']
+    need(np.asarray(n.count).shape==() and float(np.asarray(n.count))==hard30.INITIAL['normalizer'],
+         'M37 historical normalizer count')
+    need(all(np.all(np.asarray(v)>0) for v in jax.tree_util.tree_leaves(n.std)),
+         'M37 positive normalizer scale')
+    packet=leaf_packet(jax,np,restored,CAP)
+    report=dict(schema='LF1_M37_TYPED_POLICY_PROJECTION_1',
+        historical_policy_sha256=sha(raw),historical_fullstate_sha256=hard30.PINS[hard30.FULL],
+        historical_steps=hard30.INITIAL['steps'],historical_adam=hard30.INITIAL['adam'],
+        historical_normalizer_count=hard30.INITIAL['normalizer'],
+        projection=dict(bytes=len(packet),sha256=sha(packet)),typed_weights_exact=True,
+        observation_action_semantics_verified=False,critic_value_semantics_verified=False,
+        optimizer_restored=False,training_environment_restored=False,
+        new_training_rows=0,new_optimizer_updates=0,runtime_authorized=False)
+    return restored,report,evidence
