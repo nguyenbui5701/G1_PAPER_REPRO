@@ -2648,3 +2648,7 @@ Record the fifth pilot's measured throughput and repeated geometry STOP. The nex
 ## 2026-12-15 — LF1 v2.4.9 early joint-timing proposal
 
 Record actual closure of the earlier geometry boundary and the subsequent ankle range STOP. The direct pilot now requests an earlier bounded contact-tangent joint target before the first solve in a threatened substep. The native scan and independent reader bind the handoff. The original physical predicates and proposal cap still govern actual solves.
+
+## 2026-12-15 — LF1 v2.4.9 contact-set joint proposal margin
+
+Record actual acceptance of early right-ankle braking and the later left-ankle STOP. Add a bounded inward margin inside the existing correction proposal only for evaluated joint-hull violations. Bind the margin in the actual pilot and independent reference. Strict acceptance uses the original physical limits.

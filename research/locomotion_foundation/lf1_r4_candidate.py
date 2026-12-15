@@ -412,7 +412,7 @@ def _geometry_disposition(xp,g0,gw,gr,clearance):
     worst=xp.minimum(xp.minimum(g0,g1),forecast)
     return g1,forecast,worst,xp.all(worst>=clearance,axis=-1)
 
-def wp5_c2_geometry_viability(np,model,gap_fn,qpos,qvel,acceleration,mass,applied,gate,*,constraint=None,pose_cache=None,force_only_first=False,recover_closing_gap=False,closing_gap_steps=None):
+def wp5_c2_geometry_viability(np,model,gap_fn,qpos,qvel,acceleration,mass,applied,gate,*,constraint=None,pose_cache=None,force_only_first=False,recover_closing_gap=False,closing_gap_steps=None,joint_reserve=0.):
     """Held same-solve geometry guard and local target proposal, not a reachability proof.
 
     The LF0 three-pair geometry oracle is evaluated at current, wide and
@@ -435,6 +435,8 @@ def wp5_c2_geometry_viability(np,model,gap_fn,qpos,qvel,acceleration,mass,applie
     need(closing_gap_steps is None or
          (type(closing_gap_steps) is int and closing_gap_steps in (6,11) and recover_closing_gap),
          'WP5 pilot closing-gap proposal horizon')
+    need(joint_reserve==0. or (joint_reserve==0.0004 and closing_gap_steps==11),
+         'WP5 C2 joint proposal reserve')
     n=len(qpos);dt=float(np.float32(model['timestep']))
     need(1<=n<=WP5_SHARD and qpos.shape==(n,36) and qpos.dtype==np.float32 and
          qvel.shape==(n,35) and qvel.dtype==np.float32 and
@@ -507,6 +509,9 @@ def wp5_c2_geometry_viability(np,model,gap_fn,qpos,qvel,acceleration,mass,applie
             joint=np.asarray([r['joint_range'] for r in model['rows']],np.float32)
             joint_lo=np.nextafter(joint[:,0],joint[:,1]).astype(np.float64)
             joint_hi=np.nextafter(joint[:,1],joint[:,0]).astype(np.float64)
+            if joint_reserve:
+                excess_lo=np.maximum(joint[:,0].astype(np.float64)-gate['reach_lo'],0.)
+                excess_hi=np.maximum(gate['reach_hi']-joint[:,1].astype(np.float64),0.)
         risk=~feasible|joint_risk if force_only_first else ~(feasible&gate['lane_feasible'])
         for i in np.flatnonzero(risk):
             if np.any(g0[i]<clearance):
@@ -562,14 +567,20 @@ def wp5_c2_geometry_viability(np,model,gap_fn,qpos,qvel,acceleration,mass,applie
                 required=np.where(closing,np.maximum(required,opening),required)
             if joint_risk[i]:
                 sensitivity=np.concatenate((sensitivity,response,-response))
+                lower_goal,upper_goal=joint_lo,joint_hi
+                if joint_reserve:
+                    # Proposal slack covers a bounded contact-set response
+                    # error only on the side missed by the evaluated solve.
+                    lower_goal=joint_lo+np.minimum(joint_reserve,1.5*excess_lo[i])
+                    upper_goal=joint_hi-np.minimum(joint_reserve,1.5*excess_hi[i])
             def deficits(target):
                 pose=wide[i].copy()
                 pose[7:]+=response@(target-u)
                 rounded_pose=pose.astype(np.float32).astype(np.float64)
                 gap=required-np.min(gaps(np.stack((pose,rounded_pose))),axis=0)
                 if not joint_risk[i]:return gap
-                return np.concatenate((gap,joint_lo-np.minimum(pose[7:],rounded_pose[7:]),
-                    np.maximum(pose[7:],rounded_pose[7:])-joint_hi))
+                return np.concatenate((gap,lower_goal-np.minimum(pose[7:],rounded_pose[7:]),
+                    np.maximum(pose[7:],rounded_pose[7:])-upper_goal))
             best=x.copy()
             deficit=deficits(x)
             best_margin=-float(np.max(deficit))
@@ -1623,6 +1634,7 @@ def wp2_control_capture(jax,jp,forward,euler,full_m,sample,contact_sample,model,
     joint_proposal=False
     closing_gap_steps=None
     point_joint_braking=False
+    joint_reserve=0.
     if wp5_actual:
         need(isinstance(operation,WP2OperationJournal) and operation.wp5 and
              operation.wp5_reset==reset_only and operation.compact and terminal_views,
@@ -1644,6 +1656,8 @@ def wp2_control_capture(jax,jp,forward,euler,full_m,sample,contact_sample,model,
                     need(plan['point_joint_braking']=='PREVIOUS_SOLVE_STOPPING_DISTANCE_V1',
                          'WP5 pilot early joint proposal scope')
                     point_joint_braking=True
+                    joint_reserve=plan['joint_hull_proposal_reserve_rad']
+                    need(joint_reserve==0.0004,'WP5 pilot joint proposal reserve scope')
             need(actual_scan==(plan['schema'] in
                   (WP5_C2_SCAN_PHYSICAL_SCOPE,WP5_PILOT_SCOPE) and not reset_only),
                  'WP5 C2 native scan plan scope')
@@ -2269,7 +2283,7 @@ def wp2_control_capture(jax,jp,forward,euler,full_m,sample,contact_sample,model,
                     geometry=wp5_c2_geometry_viability(np,viability_model,c2_geometry,
                         qpos,qvel,qacc,mass,u,gate,constraint=contact_tangent,pose_cache=pose_cache,
                         force_only_first=force_only_first,recover_closing_gap=recover_closing_gap,
-                        closing_gap_steps=closing_gap_steps)
+                        closing_gap_steps=closing_gap_steps,joint_reserve=joint_reserve)
                     attempt['geometry']=geometry
                     viable=viable and bool(np.all(geometry['lane_feasible']))
                     print('WP5_C2_GEOMETRY_PROFILE '+json.dumps(dict(control=operation.index,
@@ -6616,6 +6630,7 @@ def wp5_pilot_plan(root):
         joint_proposal_rule='SAME_STATE_JOINT_BRAKING_V1',
         closing_gap_proposal_steps=11,
         point_joint_braking='PREVIOUS_SOLVE_STOPPING_DISTANCE_V1',
+        joint_hull_proposal_reserve_rad=0.0004,
         retained_training_rows=0,learning_rate=.0001,runtime_authorized=False,
         production_authorized=False,retry_allowed=False)
     return plan,c,retained,evidence

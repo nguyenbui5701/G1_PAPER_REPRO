@@ -568,7 +568,7 @@ def read_wp5_c2_braking_point(model,q,v,point,prior):
     return target
 
 
-def read_wp5_c2_coupled_geometry(model,gap_fn,obs,gate,*,force_only_first=False,recover_closing_gap=False,closing_gap_steps=None):
+def read_wp5_c2_coupled_geometry(model,gap_fn,obs,gate,*,force_only_first=False,recover_closing_gap=False,closing_gap_steps=None,joint_reserve=0.):
     """Reconstruct the held proposal from the archived same-solve operands.
     The optional force-only proposal does not change the geometry predicate.
     """
@@ -578,6 +578,8 @@ def read_wp5_c2_coupled_geometry(model,gap_fn,obs,gate,*,force_only_first=False,
     need(closing_gap_steps is None or
          (type(closing_gap_steps) is int and closing_gap_steps in (6,11) and recover_closing_gap),
          'WP5 pilot closing-gap reference horizon')
+    need(joint_reserve==0. or (joint_reserve==0.0004 and closing_gap_steps==11),
+         'WP5 C2 joint reference reserve')
     dt=float(np.float32(model['timestep']))
     clearance=model['reset_geometry']['collision_pose']['clearance']
     trace=obs['trace']
@@ -666,6 +668,11 @@ def read_wp5_c2_coupled_geometry(model,gap_fn,obs,gate,*,force_only_first=False,
         best=point.copy()
         if joint_risk[lane]:
             transform=np.vstack((transform,response,-response))
+            lower_goal,upper_goal=jlo,jhi
+            if joint_reserve:
+                qlo,qhi=(bounds[:,i].astype(np.float64) for i in (0,1))
+                lower_goal=jlo+np.clip(1.5*(qlo-gate['reach_lo'][lane]),0.,joint_reserve)
+                upper_goal=jhi-np.clip(1.5*(gate['reach_hi'][lane]-qhi),0.,joint_reserve)
         def residual(x):
             pose=wide[lane].copy()
             pose[7:]+=response@(x-target)
@@ -673,8 +680,8 @@ def read_wp5_c2_coupled_geometry(model,gap_fn,obs,gate,*,force_only_first=False,
             wide_gap,carry_gap=gap_fn(np.stack((pose,rounded)))
             margins=np.minimum(wide_gap,carry_gap)-required
             if not joint_risk[lane]:return margins
-            return np.r_[margins,np.minimum(pose[7:],rounded[7:])-jlo,
-                         jhi-np.maximum(pose[7:],rounded[7:])]
+            return np.r_[margins,np.minimum(pose[7:],rounded[7:])-lower_goal,
+                         upper_goal-np.maximum(pose[7:],rounded[7:])]
         margins=residual(best)
         best_margin=float(min(margins))
         for _ in range(12):
@@ -706,7 +713,7 @@ def read_wp5_c2_coupled_geometry(model,gap_fn,obs,gate,*,force_only_first=False,
                 lane_feasible=safe,replacement=replacement)
 
 
-def read_c2_held_capture(model,requested,initial,record,*,operations=None,physical_context=None,initial_proposal=None,geometry_reference=None,interior_projection=False,coupled_projection=False,force_only_first=False,recover_closing_gap=False,closing_gap_steps=None,point_joint_braking=False):
+def read_c2_held_capture(model,requested,initial,record,*,operations=None,physical_context=None,initial_proposal=None,geometry_reference=None,interior_projection=False,coupled_projection=False,force_only_first=False,recover_closing_gap=False,closing_gap_steps=None,point_joint_braking=False,joint_reserve=0.):
     """Replay a complete CPU-held C2 coordinator fixture.
 
     This independent target/solve lineage gate does not replace the persisted
@@ -851,7 +858,7 @@ def read_c2_held_capture(model,requested,initial,record,*,operations=None,physic
                 if coupled_projection:
                     geometry=read_wp5_c2_coupled_geometry(model,geometry_reference,obs,gate,
                         force_only_first=force_only_first,recover_closing_gap=recover_closing_gap,
-                        closing_gap_steps=closing_gap_steps)
+                        closing_gap_steps=closing_gap_steps,joint_reserve=joint_reserve)
                 else:
                     geometry=wp5_c2_geometry_viability(np,model,geometry_reference,
                         np.asarray(obs['qpos']),np.asarray(obs['qvel']),np.asarray(t['qacc']),
@@ -2663,7 +2670,7 @@ def wp5_reader_group(*,live=False,timing=None):
     if timing is not None:timing['shutdown_ns']=time.monotonic_ns()-closing
 
 
-def reconcile_wp2_packet(raw,operations,inputs,limits,metadata,control_index,*,horizon=10,candidate_target=None,full_control=False,wp4_dynamic=None,adaptive=False,wp5_batch=False,decoded_out=None,search_rule=None,c2_held=False,segment_context=None,geometry_reference=None,interior_projection=False,coupled_projection=False,timing=None,closing_gap_steps=None,point_joint_braking=False):
+def reconcile_wp2_packet(raw,operations,inputs,limits,metadata,control_index,*,horizon=10,candidate_target=None,full_control=False,wp4_dynamic=None,adaptive=False,wp5_batch=False,decoded_out=None,search_rule=None,c2_held=False,segment_context=None,geometry_reference=None,interior_projection=False,coupled_projection=False,timing=None,closing_gap_steps=None,point_joint_braking=False,joint_reserve=0.):
     """Independent packet/journal replay on archived or explicit dynamic starts.
     Dynamic per-packet acceptance is conditional on supplied inputs; the
     ordered prefix reader binds qpos/qvel continuity, not fullstate or learning.
@@ -2744,7 +2751,7 @@ def reconcile_wp2_packet(raw,operations,inputs,limits,metadata,control_index,*,h
              'WP5 C2 packet early joint proposal scope')
         proposal_mode=dict(force_only_first=closing_gap_steps is not None,
                            recover_closing_gap=closing_gap_steps is not None,
-                           closing_gap_steps=closing_gap_steps)
+                           closing_gap_steps=closing_gap_steps,joint_reserve=joint_reserve)
         stage=int(record['stage']);n=len(record['prefix']);groups=record['c2_attempts']
         need(int(record['mode'])==1 and stage in range(9) and
              bool(record['failed'])==(stage!=0) and bool(record['endpoint'])==(stage==0),
@@ -3822,6 +3829,7 @@ def read_wp5_physical_edge(jax,out,tick,receipts,operations,inputs,limits,metada
     need(type(pilot_held) is bool and (not pilot_held or c2_held),'WP5 pilot physical edge scope')
     closing_gap_steps=None
     point_joint_braking=False
+    joint_reserve=0.
     if pilot_held and jax.default_backend()!='cpu':
         from .lf1_r4_candidate import wp5_c2_physical_live,WP5_PILOT_SCOPE
         context=wp5_c2_physical_live(out=out,plan_sha256=journal_plan_sha256)
@@ -3833,6 +3841,8 @@ def read_wp5_physical_edge(jax,out,tick,receipts,operations,inputs,limits,metada
         need(plan['point_joint_braking']=='PREVIOUS_SOLVE_STOPPING_DISTANCE_V1',
              'WP5 pilot physical reader early joint proposal claim')
         point_joint_braking=True
+        joint_reserve=plan['joint_hull_proposal_reserve_rad']
+        need(joint_reserve==0.0004,'WP5 pilot physical reader joint proposal reserve scope')
     need(type(tick) is int and 0<=tick<32,'WP5 physical edge tick')
     need(type(completed_rollout) is bool and (not completed_rollout or
          (not preaccept and journal_plan_sha256 is not None and 'transition_31.leaf' in receipts)),
@@ -3883,7 +3893,7 @@ def read_wp5_physical_edge(jax,out,tick,receipts,operations,inputs,limits,metada
                 (['WP5_C2_HELD_M1'] if c2_held else [])+
                 (['LF0_SELF_GAPS_ONE_STEP_AND_LINEAR_10MS_V1'] if geometry_reference is not None else [])+
                 (['C2_COUPLED_CONTACT_TANGENT'] if coupled_projection else [])+
-                ([closing_gap_steps,plan['point_joint_braking']] if point_joint_braking else []))).digest()
+                ([closing_gap_steps,plan['point_joint_braking'],joint_reserve] if point_joint_braking else []))).digest()
         if completed_rollout:
             digest,count=ledger['edges'][key]
             need(count<2,'WP5 excess live edge review')
@@ -3955,6 +3965,7 @@ def read_wp5_physical_edge(jax,out,tick,receipts,operations,inputs,limits,metada
                     interior_projection=interior_projection,coupled_projection=coupled_projection,
                     closing_gap_steps=closing_gap_steps,
                     point_joint_braking=point_joint_braking,
+                    joint_reserve=joint_reserve,
                     **({'geometry_reference':geometry_reference} if geometry_reference is not None else {}))
             finally:
                 if writing is not None:

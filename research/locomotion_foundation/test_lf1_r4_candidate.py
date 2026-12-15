@@ -1291,6 +1291,14 @@ class R4CandidateTest(unittest.TestCase):
         proposed=wp5_c2_geometry_viability(np,m,gaps,q,v,acc,mass,u,gate,constraint=(jac,weight,active))
         cold=read_wp5_c2_coupled_geometry(m,gaps,obs,gate)
         self.assertEqual(proposed['replacement'].tobytes(),cold['replacement'].tobytes())
+        reserve=dict(force_only_first=True,recover_closing_gap=True,closing_gap_steps=11,joint_reserve=.0004)
+        buffered=wp5_c2_geometry_viability(np,m,gaps,q,v,acc,mass,u,gate,
+            constraint=(jac,weight,active),**reserve)
+        cold=read_wp5_c2_coupled_geometry(m,gaps,obs,gate,**reserve)
+        self.assertEqual(buffered['replacement'].tobytes(),cold['replacement'].tobytes())
+        self.assertLess(buffered['replacement'][0,0],proposed['replacement'][0,0])
+        self.assertEqual(buffered['replacement'][1].tobytes(),u[1].tobytes())
+        self.assertEqual(buffered['lane_feasible'].tobytes(),proposed['lane_feasible'].tobytes())
         original=u.copy()
         target=proposed['replacement']
         self.assertLess(target[0,0],original[0,0])
