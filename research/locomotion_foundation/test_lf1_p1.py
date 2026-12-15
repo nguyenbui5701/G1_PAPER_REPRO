@@ -114,7 +114,14 @@ class LF1P1Test(unittest.TestCase):
             receipts={k:dict(bytes=len(v),sha256=sha(v)) for k,v in
                       (('recovered',r),('indexed',c),('trained',a))}
             return assemble_pilot_parent(np,r,c,a,receipts=receipts,original_plan=original)
-        self.assertEqual(assemble(recovered,indexed,trained),pack(next_state))
+        full=assemble(recovered,indexed,trained)
+        self.assertEqual(full,pack(next_state))
+        from .lf1_p1_state import restore_policy_projection
+        policy=dict(params=next_state['params'],normalizer=next_state['normalizer'])
+        template=jax.tree_util.tree_map(lambda x:jax.ShapeDtypeStruct(x.shape,x.dtype),policy)
+        projection=restore_policy_projection(jax,np,full,sha(full),1,template,
+                                            jax.devices('cpu')[0],pilot_held=True)
+        self.assertEqual(pack(projection),pack(policy))
         for tamper in (dict(next_state,environment=dict(index,episodes=index['episodes']+1)),
                        dict(next_state,environment=index,collector_key=np.array([9,9],np.uint32))):
             with self.assertRaises(ValueError):assemble(recovered,indexed,pack(tamper))
