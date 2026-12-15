@@ -3949,7 +3949,8 @@ def read_wp5_physical_edge(jax,out,tick,receipts,operations,inputs,limits,metada
              'WP5 pilot physical reader previous control braking scope')
         terminal_rule=plan.get('viability_terminal_rule')
         need(terminal_rule in (None,'ACCEPTED_BOUNDARY_OUTWARD_20MS_V1',
-                              'ACCEPTED_BOUNDARY_OUTWARD_20MS_V2'),'WP5 pilot terminal rule')
+                              'ACCEPTED_BOUNDARY_OUTWARD_20MS_V2',
+                              'ACCEPTED_BOUNDARY_JOINT_GEOMETRY_20MS_V3'),'WP5 pilot terminal rule')
         if terminal_rule is not None:viability_terminal_model=inputs['model']
     need(type(tick) is int and 0<=tick<32,'WP5 physical edge tick')
     need(type(completed_rollout) is bool and (not completed_rollout or
@@ -4086,7 +4087,8 @@ def read_wp5_physical_edge(jax,out,tick,receipts,operations,inputs,limits,metada
             try:
                 review=reconcile_wp2_packet(payload,operations,inputs,limits,metadata,tick,
                     full_control=True,wp4_dynamic=dynamic,adaptive=search_rule is None,wp5_batch=True,
-                    decoded_out=None if preaccept and ledger is None else packet,search_rule=search_rule,
+                    decoded_out=None if preaccept and ledger is None and
+                        terminal_rule!='ACCEPTED_BOUNDARY_JOINT_GEOMETRY_20MS_V3' else packet,search_rule=search_rule,
                     **(dict(c2_held=True,segment_context=(out,tick,receipts)) if c2_held else {}),
                     interior_projection=interior_projection,coupled_projection=coupled_projection,
                     closing_gap_steps=closing_gap_steps,
@@ -4112,6 +4114,20 @@ def read_wp5_physical_edge(jax,out,tick,receipts,operations,inputs,limits,metada
     result=dict(physical_review=review,full_Data_transport_verified=False,
                 learning_transport_verified=False,independent_all_Data_arithmetic_verified=False,
                 journal_origin_verified=journal_bound,runtime_authorized=False,scientific_acceptance=False)
+    geometry_warning=None
+    if terminal_rule=='ACCEPTED_BOUNDARY_JOINT_GEOMETRY_20MS_V3' and review['accepted_control']:
+        # A warning is not physical acceptance. Reuse exact accepted input
+        # and post-Euler poses from the final 2 ms integration. No new solve.
+        last=packet['prefix'][-1]['physics']
+        before=np.asarray(geometry_reference(last['input_qpos']),np.float64)
+        after=np.asarray(geometry_reference(last['trace']['post_qpos']),np.float64)
+        clearance=float(inputs['model']['reset_geometry']['collision_pose']['clearance'])
+        need(before.shape==after.shape==(len(initial['.qpos']),3) and
+             np.isfinite(before).all() and np.isfinite(after).all() and
+             np.all(before>=clearance) and np.all(after>=clearance),
+             'WP5 accepted boundary geometry operands')
+        geometry_warning=np.any(after+10.*np.minimum(after-before,0.)<clearance,axis=1)
+        result['boundary_geometry_warning']=geometry_warning.tolist()
     if preaccept or not review['accepted_control']:
         need(all((phase+'_%02d.leaf'%tick) not in receipts and
                  not (out/(phase+'_%02d.leaf'%tick)).exists()
@@ -4137,7 +4153,7 @@ def read_wp5_physical_edge(jax,out,tick,receipts,operations,inputs,limits,metada
         need(same(initial['.'+k],packet['prefix'][0]['physics']['input_'+k]) and
              same(raw_data['.'+k],packet['prefix'][-1]['physics']['trace']['post_'+k]) and
              same(evaluated['.'+k],packet['endpoint'][k]),'WP5 same-solve primary Data '+k)
-    if terminal_rule=='ACCEPTED_BOUNDARY_OUTWARD_20MS_V2':
+    if terminal_rule in ('ACCEPTED_BOUNDARY_OUTWARD_20MS_V2','ACCEPTED_BOUNDARY_JOINT_GEOMETRY_20MS_V3'):
         need(same(raw_data['.qacc_warmstart'],packet['prefix'][-1]['physics']['trace']['qacc']),
              'WP5 preventive terminal same-solve acceleration lineage')
     final_target=packet['prefix'][-1]['physics']['trace']['ctrl'] if c2_held else proposal['applied']
@@ -4198,7 +4214,8 @@ def read_wp5_physical_edge(jax,out,tick,receipts,operations,inputs,limits,metada
         reset_receipts[name]=receipts[name]
     reset_review=read_wp5_reset_edge(jax,np,out,tick,reset_receipts,
         viability_terminal_model=viability_terminal_model,
-        viability_rule=terminal_rule or 'ACCEPTED_BOUNDARY_OUTWARD_20MS_V1')
+        viability_rule=terminal_rule or 'ACCEPTED_BOUNDARY_OUTWARD_20MS_V1',
+        geometry_warning=geometry_warning)
     result.update(full_Data_transport_verified=True,learning_transport_verified=True,
                   reset_edge=reset_review)
     if journal_bound and (not completed_rollout or tick==31):
@@ -4449,7 +4466,7 @@ def read_wp5_reset_lineage(jax,np,out,receipts,tick,plan_sha256,inputs,limits,me
 
 
 def read_wp5_reset_edge(jax,np,out,tick,receipts,*,viability_terminal_model=None,
-                        viability_rule='ACCEPTED_BOUNDARY_OUTWARD_20MS_V1'):
+                        viability_rule='ACCEPTED_BOUNDARY_OUTWARD_20MS_V1',geometry_warning=None):
     """Independent persisted terminal/transition/successor leaf transport.
     
     Distinct natural-closure lifecycle; no native solve or producer callback.
@@ -4492,9 +4509,19 @@ def read_wp5_reset_edge(jax,np,out,tick,receipts,*,viability_terminal_model=None
     reason=prefix+".info['lf1_viability_terminal']"
     need((reason in pre)==(viability_terminal_model is not None),'WP5 terminal policy scope')
     preventive_count=0
+    nominal_band=None
+    v3=viability_rule=='ACCEPTED_BOUNDARY_JOINT_GEOMETRY_20MS_V3'
     need(viability_rule=='ACCEPTED_BOUNDARY_OUTWARD_20MS_V1' or
-         (viability_terminal_model is not None and viability_rule=='ACCEPTED_BOUNDARY_OUTWARD_20MS_V2'),
+         (viability_terminal_model is not None and
+          (viability_rule=='ACCEPTED_BOUNDARY_OUTWARD_20MS_V2' or v3)),
          'WP5 independent terminal rule')
+    geometry_reason=prefix+".info['lf1_geometry_warning']"
+    need((geometry_reason in pre)==v3 and (geometry_warning is not None)==v3,
+         'WP5 terminal geometry scope')
+    if v3:
+        need(isinstance(geometry_warning,np.ndarray) and geometry_warning.dtype==np.bool_ and
+             geometry_warning.shape==(lanes,) and same(pre[geometry_reason],geometry_warning)
+             and not np.any(post[geometry_reason][closed]),'WP5 independent boundary geometry identity')
     if viability_terminal_model is not None:
         q=pre[prefix+'.data.qpos'];v=pre[prefix+'.data.qvel']
         native=pre[prefix+".info['lf0_native_done']"]
@@ -4504,9 +4531,19 @@ def read_wp5_reset_edge(jax,np,out,tick,receipts,*,viability_terminal_model=None
              native.dtype==fixture.dtype==np.bool_ and not np.any(fixture),'WP5 preventive terminal operands')
         bounds=np.asarray([r['joint_range'] for r in viability_terminal_model['rows']],np.float32).astype(np.float64)
         need(bounds.shape==(29,2) and np.isfinite(bounds).all(),'WP5 preventive terminal joint bounds')
+        if v3:
+            # Software nominal band lies inside immutable full XML limits.
+            # This records use of existing physical headroom; it does not
+            # authorize crossing the original joint or target boundaries.
+            need(np.all(bounds[:,1]-bounds[:,0]>.002),'WP5 nominal operating band width')
+            pos=q[:,7:].astype(np.float64)
+            excess=np.maximum(np.maximum(bounds[:,0]+.001-pos,pos-(bounds[:,1]-.001)),0.)
+            need(np.all(pos>=bounds[:,0]) and np.all(pos<=bounds[:,1]),'WP5 hard joint limits unchanged')
+            nominal_band=dict(reserve_rad=.001,endpoint_nominal_excess_max_rad=float(excess.max()),
+                endpoint_band_lanes=int(np.any(excess>0.,axis=1).sum()))
         predicted=np.zeros(lanes,np.bool_)
         acceleration=None
-        if viability_rule=='ACCEPTED_BOUNDARY_OUTWARD_20MS_V2':
+        if viability_rule=='ACCEPTED_BOUNDARY_OUTWARD_20MS_V2' or v3:
             acceleration=pre[prefix+'.data.qacc_warmstart']
             need(acceleration.shape==(lanes,35) and acceleration.dtype in (np.float32,np.float64) and
                  np.isfinite(acceleration).all(),'WP5 preventive terminal acceleration')
@@ -4525,6 +4562,7 @@ def read_wp5_reset_edge(jax,np,out,tick,receipts,*,viability_terminal_model=None
                              (upper_speed>0. and high-position<.001+.02*upper_speed))
                 if warning:
                     predicted[lane]=True;break
+        if v3:predicted=(predicted|geometry_warning)&~native
         need(same(pre[reason],predicted) and same(done,(native|predicted).astype(np.float32)),
              'WP5 independent preventive terminal identity')
         need(not np.any(post[reason][closed]),'WP5 preventive terminal reset flag')
@@ -4553,6 +4591,8 @@ def read_wp5_reset_edge(jax,np,out,tick,receipts,*,viability_terminal_model=None
     return dict(terminal_transition_verified=True,open_lane_leaf_identity=True,
                 reset_rng_episode_continuity=True,closed_lanes=int(closed.sum()),
                 **({'preventive_terminal_count':preventive_count} if viability_terminal_model is not None else {}),
+                **({'nominal_operating_band':nominal_band,
+                    'geometry_warning_count':int(geometry_warning.sum())} if v3 else {}),
                 canonical_reset_physics_verified=False,all_Data_arithmetic_verified=False,
                 runtime_authorized=False,scientific_acceptance=False)
 

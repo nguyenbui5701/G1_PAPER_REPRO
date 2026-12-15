@@ -2699,8 +2699,10 @@ def wp4_host_projection(native_raw, joystick_raw=None, *, research_batch=False,p
     need(type(viability_terminal) is bool and (not viability_terminal or pilot_held),
          'WP5 viability terminal projection scope')
     need(viability_rule=='ACCEPTED_BOUNDARY_OUTWARD_20MS_V1' or
-         (viability_terminal and viability_rule=='ACCEPTED_BOUNDARY_OUTWARD_20MS_V2'),
+         (viability_terminal and viability_rule in ('ACCEPTED_BOUNDARY_OUTWARD_20MS_V2',
+          'ACCEPTED_BOUNDARY_JOINT_GEOMETRY_20MS_V3')),
          'WP5 viability terminal rule scope')
+    v3=viability_rule=='ACCEPTED_BOUNDARY_JOINT_GEOMETRY_20MS_V3'
     from .source_projection import project_fixture_joystick, replace_unique
     need(type(native_raw) is bytes and hashlib.sha1(
         b'blob '+str(len(native_raw)).encode()+b'\0'+native_raw).hexdigest()
@@ -3039,6 +3041,14 @@ def wp4_host_projection(native_raw, joystick_raw=None, *, research_batch=False,p
             '    if jax.default_backend()!="cpu" and wp5_live_worker()[4]["scope"]!=WP5_PILOT_SCOPE:\n'
             '        raise ValueError("WP5 pilot collector runtime scope")\n'
             '    width=wp5_contract(pilot_held=True)["lanes"]\n')
+    if v3:
+        collector=replace_unique(collector,
+            '            terminal,delivery_valid=deliver(state,action,requested,views,substeps)\n',
+            '            warning=np.asarray(review["boundary_geometry_warning"])\n'
+            '            if warning.shape!=(lanes,) or warning.dtype!=np.bool_:\n'
+            '                raise ValueError("WP5 boundary geometry warning schema")\n'
+            '            terminal,delivery_valid=deliver(state,action,requested,views,\n'
+            '                dict(substeps,lf1_geometry_warning=jp.asarray(warning)))\n')
     binding=(command_source+'\n\n' if research_batch else '')+bound+'\n\n'+collector+'\n'
     compile(binding,'<held WP4 native binding>','exec')
     if joystick_raw is None:return dict(binding=binding,joystick=None)
@@ -3051,7 +3061,11 @@ def wp4_host_projection(native_raw, joystick_raw=None, *, research_batch=False,p
         source=replace_unique(source,'        "lf0_native_done": jp.array(False),',
             '        "lf0_native_done": jp.array(False),\n'
             '        "lf1_viability_terminal": jp.array(False),')
-        v2=viability_rule=='ACCEPTED_BOUNDARY_OUTWARD_20MS_V2'
+        if v3:
+            source=replace_unique(source,'        "lf1_viability_terminal": jp.array(False),',
+                '        "lf1_viability_terminal": jp.array(False),\n'
+                '        "lf1_geometry_warning": jp.array(False),')
+        v2=viability_rule=='ACCEPTED_BOUNDARY_OUTWARD_20MS_V2' or v3
         risk_arguments=('horizon=.02, acceleration=integrated_data.qacc_warmstart[6:], reserve=.001'
                         if v2 else 'horizon=.02')
         bounds_expression=('self.mjx_model.jnt_range[1:].astype(jp.float32).astype(jp.float64)'
@@ -3060,7 +3074,8 @@ def wp4_host_projection(native_raw, joystick_raw=None, *, research_batch=False,p
             '    from research.locomotion_foundation.lf1_r4_candidate import _wp5_point_joint_risk\n'
             '    _, risk = _wp5_point_joint_risk(jp, '+bounds_expression+',\n'
             '        integrated_data.qpos[7:], integrated_data.qvel[6:], '+risk_arguments+')\n'
-            '    preventive = (~native_done) & jp.any(risk)\n'
+            ('    preventive = (~native_done) & (jp.any(risk) | geometry_warning)\n'
+             if v3 else '    preventive = (~native_done) & jp.any(risk)\n')+
             '    state.info["lf1_viability_terminal"] = preventive\n'
             '    done = native_done | state.info["lf0_fixture_terminal"] | preventive')
     old='  def step(self, state: mjx_env.State, action: jax.Array) -> mjx_env.State:\n'
@@ -3091,6 +3106,14 @@ def wp4_host_projection(native_raw, joystick_raw=None, *, research_batch=False,p
         '      raise ValueError("WP4 inconsistent canonical terminal views")\n'
         '    state.info["lf0_substeps"] = substeps\n'
         '    state.info["motor_targets"] = integrated_data.ctrl\n')
+
+    if v3:
+        source=replace_unique(source,
+            '    views, substeps = control(state.data, motor_targets)\n',
+            '    views, substeps = control(state.data, motor_targets)\n'
+            '    substeps = dict(substeps)\n'
+            '    geometry_warning = substeps.pop("lf1_geometry_warning")\n'
+            '    state.info["lf1_geometry_warning"] = geometry_warning\n')
 
     # Preserve the original FP32 random stream despite scoped x64 dynamics.
     # Exact anchors, not a global dtype/config change. The explicit output
@@ -6729,7 +6752,7 @@ def wp5_pilot_plan(root):
     prepared=prepare_native_source()
     projection=wp4_host_projection((directory/'native_binding.py').read_bytes(),
         Path(prepared['source_path']).read_bytes(),research_batch=True,pilot_held=True,viability_terminal=True,
-        viability_rule='ACCEPTED_BOUNDARY_OUTWARD_20MS_V2')
+        viability_rule='ACCEPTED_BOUNDARY_JOINT_GEOMETRY_20MS_V3')
     contract=wp5_contract(pilot_native=True)
     t.wp5_evidence_parent(attempt_bytes=contract['attempt_bytes'],reserve_bytes=contract['reserve_bytes'])
     crb=mb.spatial_force_source_witness(root,c,deterministic_crb=True)['deterministic_crb']
@@ -6752,7 +6775,7 @@ def wp5_pilot_plan(root):
         point_joint_braking='PREVIOUS_SOLVE_STOPPING_DISTANCE_MULTI_V2',
         joint_hull_proposal_reserve_rad=0.,
         previous_control_joint_braking=True,
-        viability_terminal_rule='ACCEPTED_BOUNDARY_OUTWARD_20MS_V2',
+        viability_terminal_rule='ACCEPTED_BOUNDARY_JOINT_GEOMETRY_20MS_V3',
         retained_training_rows=0,learning_rate=.0001,runtime_authorized=False,
         production_authorized=False,retry_allowed=False)
     return plan,c,retained,evidence

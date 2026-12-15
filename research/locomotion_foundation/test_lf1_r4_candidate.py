@@ -1339,6 +1339,24 @@ class R4CandidateTest(unittest.TestCase):
             v2=read_wp5_reset_edge(jax,np,out,0,receipts,viability_terminal_model=model(),
                 viability_rule='ACCEPTED_BOUNDARY_OUTWARD_20MS_V2')
             self.assertEqual(v2['preventive_terminal_count'],1)
+            # V3: geometry-only terminal, with no joint warning. Both reset
+            # and open-lane carry are still validated by the persisted reader.
+            geometry_edge=dict(edge)
+            geometry_edge['terminal_00.leaf']=dict(edge['terminal_00.leaf'],
+                state=terminal._replace(data=D(np.zeros_like(q),np.zeros_like(v),target,acceleration),
+                    info=dict(info,lf1_geometry_warning=closed)))
+            geometry_edge['post_00.leaf']=dict(edge['post_00.leaf'],
+                state=fresh._replace(data=D(np.zeros_like(q_reset),np.zeros_like(v),target,acceleration),
+                    info=dict(fresh.info,lf1_geometry_warning=false)))
+            out_geom,receipts_geom=emit('geometry-only',geometry_edge)
+            v3=read_wp5_reset_edge(jax,np,out_geom,0,receipts_geom,viability_terminal_model=model(),
+                viability_rule='ACCEPTED_BOUNDARY_JOINT_GEOMETRY_20MS_V3',geometry_warning=closed)
+            self.assertEqual(v3['geometry_warning_count'],1)
+            self.assertEqual(v3['preventive_terminal_count'],1)
+            self.assertEqual(v3['nominal_operating_band']['endpoint_band_lanes'],0)
+            with self.assertRaisesRegex(ValueError,'independent boundary geometry identity'):
+                read_wp5_reset_edge(jax,np,out_geom,0,receipts_geom,viability_terminal_model=model(),
+                    viability_rule='ACCEPTED_BOUNDARY_JOINT_GEOMETRY_20MS_V3',geometry_warning=false)
             # A stationary near-boundary joint is not a V1 warning; the
             # accepted acceleration operand must affect the V2 decision.
             q_acc=q.copy();q_acc[0,7]=-.298
