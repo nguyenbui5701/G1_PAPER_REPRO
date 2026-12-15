@@ -2735,3 +2735,8 @@ Base 6fdb714d322a1571269486601d80bbfa4a76c853. Exact fresh 256x32 pilot plan now
 ### LF1 v2.5.0 — Final integrated scratch source check (2026-12-15 ICT)
 
 Recognize the lane-local root field in `_wp2_path()`. Mode, journal and inventory remain validated by the decoder. Pin `qualification_reader.py` at blob `f1f92e0e49efcba66c5022de9c6896a7cd560152` in `read_wp2_physical()` after confirming the diff from the previous pin affects only elapsed substep and reward replay. Pinned CPU regression 6/6. No authority or tolerance change.
+
+
+### LF1 v2.5.0 — Full fresh collection / strided pre-SGD binding STOP (2026-12-15 ICT)
+
+Source fix `031e211ee2ff963ae715befc5e7d10cfff2ceb11`: existing `exact` compares logical C-order bytes for strided views, retains zero-copy contiguous path and exact inventory/dtype/shape/bit equality (including signed zero). Extend existing `test_lf1_p1.py` for actual 256x32 lane/time slice shapes, tamper and schema. Standalone equivalent NumPy test reproduced old TypeError and passed three focused cases in the analysis environment; pinned lab regression remains pending. No solver, physics, tolerance, PPO, plan shape, legacy branch or launcher change. Rollback via reviewed revert only. Next: short targeted pinned regression and source-pin/dependency check; generate a distinct plan using existing launcher plan-only interface on clean new HEAD. Owner approval of new digest required, old claim remains consumed and retry forbidden. One integrated actual fresh 256x32 / 40-update run; no standalone full CPU/native campaign, no production GO. All artifacts under /data/nguyenbui/iarl; Downloads only .sh.

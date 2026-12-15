@@ -2936,3 +2936,8 @@ The source review, pinned focused tests and synthetic learner shape/permutation/
 ### LF1 v2.5.0 — Final integrated scratch source check (2026-12-15 ICT)
 
 Pinned CPU regression 6/6 in 24.254 s. `/data/nguyenbui/iarl/lf1_v250_final_source_8SP40gGr/targeted_verified.log` SHA256 `c7413c60028ac122dec4cfa81ef3bf5b962f18ddb6851009c8bf9e94043eee5a`. Checked launcher SHA256 `760de9b13000f242ab7fca0bce830b334c42ff6f69b69cc32591c6915ff45dff`. This receipt covers CPU source checks. No native GPU, rollout, optimizer or resource measurements were produced.
+
+
+### LF1 v2.5.0 — Full fresh collection / strided pre-SGD binding STOP (2026-12-15 ICT)
+
+Uploaded `lf1_direct_scratch_run_Emcxlttu.tar.gz` SHA256 `7979b5f78c237b173ec09fc2b7818723e9848697f03f1aecb722925ff308cf1f`. Plan `eb1d7551ef4a22307ea59f22cc315263a0d243050af71c4b9bab2809bae1e614` SHA verified; worker SHA256 `327fa10bf8a8bcd117f24ba8e64c27ab7d073e1e474341a4905791a6a512e54a`, resource `6fac1d038aa71b2cfffe1e5d396aaf54082cecc868be17aa1837b3d56e08faf5`, terminal `d84cb6cbae6f69968bdca576d8193526a6806a397c42cd8372c7884ce696b1da` verified against included receipts. 39 pre-SGD manifest entries, 82990996 referenced bytes; payloads not supplied. BODY_RC=1 TEE_RC=0. No retrospective authority or modification of STOP evidence.
