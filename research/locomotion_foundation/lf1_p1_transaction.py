@@ -1694,10 +1694,13 @@ class WP5EvidenceCapture:
                 need(scan_held==(live['claim']['plan']['schema'] in
                      (WP5_C2_SCAN_PHYSICAL_SCOPE,WP5_PILOT_SCOPE) and not reset_only),
                      'WP5 scan journal live scope')
-            # The new chronology is held until physical packet, terminal
-            # reward and learner readers are bound by an exact pilot plan.
-            need(type(lane_local) is bool and (not lane_local or (c2_held and not self.external)),
-                 'WP5 lane-local evidence journal HELD')
+            need(type(lane_local) is bool and (not lane_local or c2_held),
+                 'WP5 lane-local evidence journal scope')
+            if self.external:
+                admitted=bool(self.c2_segmented and not reset_only and
+                    live['claim']['plan']['schema']==WP5_PILOT_SCOPE and
+                    live['claim']['plan'].get('lane_local_rule')=='ACCEPTED_PREFIX_EVENT_V1')
+                need(lane_local==admitted,'WP5 external lane-local plan binding')
             horizon=0 if reset_only else 10
             allowance=2*(((7 if lane_local else 6)*horizon+1) if c2_held else (2*horizon+1))*4096
             if scan_held:allowance+=2*(horizon+1)*4096
@@ -1929,8 +1932,11 @@ class WP5Rollout:
         # The private projection declares the ABI; never infer it from a
         # particular tick's count (full-duration ticks use the same schema).
         self.lane_local='lf1_elapsed_terminal_rule="ACCEPTED_PREFIX_EVENT_V1"' in projected['binding']
-        need(not self.lane_local or (pilot_held and c2_held and not self.pilot_native),
-             'WP5 lane-local rollout native release HELD')
+        need(not self.lane_local or (pilot_held and c2_held),
+             'WP5 lane-local rollout scope')
+        if self.pilot_native:
+            need(self.lane_local==(context[3].get('lane_local_rule')=='ACCEPTED_PREFIX_EVENT_V1'),
+                 'WP5 native rollout lane-local projection binding')
         if any(x.c2_segmented for x in captures):
             need(c2_held and all(x.c2_segmented and x.c2_budget is captures[0].c2_budget
                                  and x.c2_budget is not None for x in captures),
@@ -1964,7 +1970,8 @@ class WP5Rollout:
         scope=dict(c2_held=True) if c2_held else {}
         if pilot_held:scope['pilot_held']=True
         for i,sink in enumerate(captures):
-            provider=bound['dynamic_provider'](sink.out,plan_sha256,limits,wp5_capture=sink,**scope)
+            provider=bound['dynamic_provider'](sink.out,plan_sha256,limits,wp5_capture=sink,
+                **dict(scope,**({'lane_local':True} if self.lane_local else {})))
             init,step=factory(self.jax,self.jp,api['types'],env,lanes=self.size,unroll=UNROLL,
                 offset=i*self.size,qualification_only=True,limits=limits,operation=sink.lifecycle,batch_reset=provider['reset'],
                 canonical_control=provider['control'],physical_accept=provider['physical_accept'],
@@ -2251,7 +2258,7 @@ class WP5Rollout:
             c2=dict(c2_held=True) if self.c2_held else {}
             if self.pilot_native:
                 c2.update(geometry_reference=self.geometry_reference,coupled_projection=True,scan_held=True,pilot_held=True)
-            if self.lane_local:
+            if getattr(self,'lane_local',False):
                 c2.update(lane_local=True,geometry_reference=self.geometry_reference)
             edge=read_wp5_physical_edge(self.jax,sink.out,tick,receipts,None,self.inputs,self.limits,
                 self.metadata,journal_plan_sha256=self.plan,completed_rollout=True,search_rule=self.search_rule,**c2)
@@ -2268,7 +2275,7 @@ class WP5Rollout:
             for k,v in vars(data).items():
                 setattr(data,k,self.jax.tree_util.tree_map(lambda x:x[:,None],v))
             actual=tick_packet(np,data,0,research_projection=True,c2_held=getattr(self,'c2_held',False),
-                               lane_local=self.lane_local)
+                               lane_local=getattr(self,'lane_local',False))
             exact({k:v[sl] for k,v in packet.items()},actual,'WP5 tick physical identity')
             expected={'.action':behavior['action'][sl,tick],
                 ".extras['policy_extras']['raw_action']":behavior['raw'][sl,tick],

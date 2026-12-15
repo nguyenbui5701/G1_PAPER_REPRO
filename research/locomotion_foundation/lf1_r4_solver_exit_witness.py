@@ -865,9 +865,8 @@ def read_c2_held_capture(model,requested,initial,record,*,operations=None,physic
          ('lane_local' in record)==lane_local and not (partial_stop and lane_local),
          'WP5 C2 partial replay scope; lane-local acceptance HELD')
     if lane_local:
-        # This is the existing held mathematical replay, not the live
-        # persisted G1 physical/learner gate. Scan and braking lineage are
-        # separate obligations before native release.
+        # This reader grants no authority; the outer physical edge binds
+        # the durable packet, journal, claim and learning lifecycle.
         need(type(record) is dict and int(record['stage'])==0 and not record['failed']
              and operations is not None and operations.get('scope')=='WP5_C2_LANE_LOCAL_M1'
              and operations.get('operation_sequence_complete') is True
@@ -4387,8 +4386,8 @@ def read_wp5_physical_edge(jax,out,tick,receipts,operations,inputs,limits,metada
     need(type(pilot_held) is bool and (not pilot_held or c2_held),'WP5 pilot physical edge scope')
     need(type(lane_local) is bool and (not lane_local or
          (c2_held and journal_plan_sha256 is not None and geometry_reference is not None and
-          not pilot_held and jax.default_backend()=='cpu' and _wp5_live.get() is None)),
-         'WP5 lane-local physical edge native release HELD')
+          (jax.default_backend()=='cpu' and _wp5_live.get() is None or pilot_held))),
+         'WP5 lane-local physical edge claim required')
     closing_gap_steps=None
     point_joint_braking=False
     multi_joint_braking=False
@@ -4401,7 +4400,9 @@ def read_wp5_physical_edge(jax,out,tick,receipts,operations,inputs,limits,metada
         plan=context['claim']['plan']
         need(scan_held and journal_plan_sha256 is not None and
              plan['schema']==WP5_PILOT_SCOPE and coupled_projection and
-             plan['closing_gap_proposal_steps']==11,'WP5 pilot physical reader claim')
+             plan['closing_gap_proposal_steps']==11 and
+             lane_local==(plan.get('lane_local_rule')=='ACCEPTED_PREFIX_EVENT_V1'),
+             'WP5 pilot physical reader claim')
         closing_gap_steps=plan['closing_gap_proposal_steps']
         need(plan['point_joint_braking'] in ('PREVIOUS_SOLVE_STOPPING_DISTANCE_V1',
              'PREVIOUS_SOLVE_STOPPING_DISTANCE_MULTI_V2'),'WP5 pilot physical reader early joint proposal claim')
@@ -4464,7 +4465,7 @@ def read_wp5_physical_edge(jax,out,tick,receipts,operations,inputs,limits,metada
             return hashlib.sha256(canon([journal_plan_sha256,tick,ops,identity(source),
                 inputs['model'],inputs['identity']['model_copy']['options']['tolerance'],
                 limits,metadata['layout']]+([search_rule] if search_rule is not None else [])+
-                (['WP5_C2_HELD_M1'] if c2_held else [])+
+                (['WP5_C2_LANE_LOCAL_M1'] if lane_local else ['WP5_C2_HELD_M1'] if c2_held else [])+
                 (['LF0_SELF_GAPS_ONE_STEP_AND_LINEAR_10MS_V1'] if geometry_reference is not None else [])+
                 (['C2_COUPLED_CONTACT_TANGENT'] if coupled_projection else [])+
                 ([closing_gap_steps,plan['point_joint_braking'],joint_reserve,
@@ -4526,6 +4527,8 @@ def read_wp5_physical_edge(jax,out,tick,receipts,operations,inputs,limits,metada
             need(pending==key and signature==binding(operations),'WP5 preaccepted physical identity')
             raw('physical_packet',stored=True)
             review=dict(accepted_control=True,independent_replay_reused=True)
+            if lane_local:
+                review.update(accepted_substeps=operations['accepted_substeps'],terminal_at=operations['terminal_at'])
         else:
             first_braking_target=None
             if point_joint_braking and tick:
@@ -4538,7 +4541,8 @@ def read_wp5_physical_edge(jax,out,tick,receipts,operations,inputs,limits,metada
                 if threatened.any():
                     need(ledger is None or (out.resolve(),tick-1) in ledger['edges'],
                          'WP5 previous braking requires finalized predecessor')
-                    prior,eligible=read_wp5_previous_braking_anchor(out,tick,receipts,dynamic['start'],threatened)
+                    prior,eligible=read_wp5_previous_braking_anchor(out,tick,receipts,dynamic['start'],threatened,
+                        lane_local=lane_local,journal_plan_sha256=journal_plan_sha256 if lane_local else None)
                     if eligible.any():
                         first_braking_target=read_wp5_c2_braking_point(inputs['model'],q,v,proposal,
                             prior,allowed=eligible,multi_joint=multi_joint_braking)
@@ -4559,7 +4563,7 @@ def read_wp5_physical_edge(jax,out,tick,receipts,operations,inputs,limits,metada
                     point_joint_braking=point_joint_braking,multi_joint_braking=multi_joint_braking,
                     joint_reserve=joint_reserve,
                     first_braking_target=first_braking_target,
-                    classify_partial_stop=terminal_rule=='ACCEPTED_BOUNDARY_JOINT_GEOMETRY_20MS_V3',
+                    classify_partial_stop=not lane_local and terminal_rule=='ACCEPTED_BOUNDARY_JOINT_GEOMETRY_20MS_V3',
                     lane_local_initial_target=initial['.ctrl'] if lane_local else None,
                     **({'geometry_reference':geometry_reference} if geometry_reference is not None else {}))
             finally:
@@ -4584,15 +4588,22 @@ def read_wp5_physical_edge(jax,out,tick,receipts,operations,inputs,limits,metada
     if terminal_rule=='ACCEPTED_BOUNDARY_JOINT_GEOMETRY_20MS_V3' and review['accepted_control']:
         # A warning is not physical acceptance. Reuse exact accepted input
         # and post-Euler poses from the final 2 ms integration. No new solve.
-        last=packet['prefix'][-1]['physics']
-        before=np.asarray(geometry_reference(last['input_qpos']),np.float64)
-        after=np.asarray(geometry_reference(last['trace']['post_qpos']),np.float64)
-        clearance=float(inputs['model']['reset_geometry']['collision_pose']['clearance'])
-        need(before.shape==after.shape==(len(initial['.qpos']),3) and
-             np.isfinite(before).all() and np.isfinite(after).all() and
-             np.all(before>=clearance) and np.all(after>=clearance),
-             'WP5 accepted boundary geometry operands')
-        geometry_warning=np.any(after+10.*np.minimum(after-before,0.)<clearance,axis=1)
+        width=len(initial['.qpos'])
+        # The preventive full-control rule is only evaluated for actual
+        # 20 ms endpoints. Partial lanes already have a true terminal.
+        eligible=(np.asarray(operations['accepted_substeps'])==10 if lane_local else np.ones(width,np.bool_))
+        geometry_warning=np.zeros(width,np.bool_)
+        if eligible.any():
+            need(len(packet['prefix'])==10,'WP5 full-duration geometry prefix')
+            last=packet['prefix'][-1]['physics']
+            before=np.asarray(geometry_reference(last['input_qpos']),np.float64)
+            after=np.asarray(geometry_reference(last['trace']['post_qpos']),np.float64)
+            clearance=float(inputs['model']['reset_geometry']['collision_pose']['clearance'])
+            need(before.shape==after.shape==(int(eligible.sum()),3) and
+                 np.isfinite(before).all() and np.isfinite(after).all() and
+                 np.all(before>=clearance) and np.all(after>=clearance),
+                 'WP5 accepted boundary geometry operands')
+            geometry_warning[eligible]=np.any(after+10.*np.minimum(after-before,0.)<clearance,axis=1)
         result['boundary_geometry_warning']=geometry_warning.tolist()
     if preaccept or not review['accepted_control']:
         need(all((phase+'_%02d.leaf'%tick) not in receipts and

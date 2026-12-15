@@ -1679,12 +1679,14 @@ def wp2_control_capture(jax,jp,forward,euler,full_m,sample,contact_sample,model,
     need(type(c2_held) is bool,'WP5 C2 held mode')
     c2_worker=_WP5_C2_PHYSICAL_WORKER is not None or _wp5_pilot_active()
     lane_local=isinstance(operation,WP2OperationJournal) and operation.lane_local
-    # Explicit held execution: historical/live G1 remains fail-closed until
-    # the mixed-duration independent reader and learner contract are bound.
+    # The actual lane-local path is admitted only by the exact scratch
+    # worker claim below; historical and physical-only scopes stay distinct.
     need(not lane_local or (c2_held and research_batch and full_control and terminal_views
-         and getattr(model,'nq',None)!=36 and jax.default_backend()=='cpu'
-         and compiled_forward is None
-         and operation.scan_held==(held_scan is not None)),'WP5 lane-local native release HELD')
+         and operation.scan_held==(held_scan is not None) and
+         ((getattr(model,'nq',None)!=36 and jax.default_backend()=='cpu' and compiled_forward is None) or
+          (getattr(model,'nq',None)==36 and _wp5_pilot_active() and jax.default_backend()=='gpu'
+           and compiled_forward is not None and held_scan is not None))),
+         'WP5 lane-local native claim required')
     actual_scan=held_scan is not None and getattr(model,'nq',None)==36
     need(held_scan is None or (callable(held_scan) and c2_held and c2_coupled and
          isinstance(operation,WP2OperationJournal) and operation.scan_held and
@@ -1747,6 +1749,9 @@ def wp2_control_capture(jax,jp,forward,euler,full_m,sample,contact_sample,model,
         if c2_worker:
             context=wp5_c2_physical_live(operation=operation)
             plan=context['claim']['plan']
+            need(lane_local==(not reset_only and plan['schema']==WP5_PILOT_SCOPE and
+                 plan.get('lane_local_rule')=='ACCEPTED_PREFIX_EVENT_V1'),
+                 'WP5 actual lane-local plan binding')
             if plan['schema']==WP5_PILOT_SCOPE:
                 need(plan['forward_compile_rule']=='LAZY_EXACT_ABI_V1','WP5 pilot forward compile scope')
                 need(plan['joint_proposal_rule']=='SAME_STATE_JOINT_BRAKING_V1',
@@ -5525,7 +5530,7 @@ def bind_wp2_model(api, root, inputs, r3_raw, *, research_cap=3,adaptive=False,s
                     actual_optimizer_updates=0,actual_reset_distribution_verified=False,
                     resource_qualified=False,runtime_authorized=False,scientific_acceptance=False)
     pilot_scan=[];pilot_scan_timing=[]
-    def dynamic_provider(out,plan_sha256,limits,*,wp5_capture=None,c2_held=False,pilot_held=False):
+    def dynamic_provider(out,plan_sha256,limits,*,wp5_capture=None,c2_held=False,pilot_held=False,lane_local=False):
         """WP4 provider assembly using the same private M1 solver and reader.
 
         Actual G1 dispatch requires the distinct WP4 live one-use chain.
@@ -5539,8 +5544,12 @@ def bind_wp2_model(api, root, inputs, r3_raw, *, research_cap=3,adaptive=False,s
         from .lf1_p1 import exact_limits
         need(research_cap==12 and digest(plan_sha256),'WP4 provider scope')
         pilot_native=pilot_held and wp5_capture is not None and wp5_capture.external
+        need(type(lane_local) is bool and (not lane_local or (pilot_held and c2_held)),
+             'WP5 lane-local provider scope')
         if pilot_native:
-            need(wp5_live_worker(capture=wp5_capture,plan_sha256=plan_sha256)[4]['scope']==WP5_PILOT_SCOPE,
+            live=wp5_live_worker(capture=wp5_capture,plan_sha256=plan_sha256)
+            need(live[4]['scope']==WP5_PILOT_SCOPE and
+                 lane_local==(live[3].get('lane_local_rule')=='ACCEPTED_PREFIX_EVENT_V1'),
                  'WP5 native pilot provider claim')
         need(type(pilot_held) is bool and (not pilot_held or (c2_held and wp5_capture is not None and
              (pilot_native or (not wp5_capture.external and getattr(model,'nq',None)!=36 and jax.default_backend()=='cpu')))),
@@ -5583,7 +5592,8 @@ def bind_wp2_model(api, root, inputs, r3_raw, *, research_cap=3,adaptive=False,s
             preaccepted=False
             reset_pending=False
             geometry_review=dict(c2_held=True,geometry_reference=geometry_reader,
-                interior_projection=not c2_coupled,coupled_projection=c2_coupled,scan_held=pilot_native) if c2_held else {}
+                interior_projection=not c2_coupled,coupled_projection=c2_coupled,scan_held=pilot_native,
+                lane_local=lane_local) if c2_held else {}
             def reset(qpos,qvel,ctrl,reset_key):
                 nonlocal next_reset,reset_pending
                 need((not pending or preaccepted) and not reset_pending and next_reset<48,'WP5 reset provider order')
@@ -5636,7 +5646,7 @@ def bind_wp2_model(api, root, inputs, r3_raw, *, research_cap=3,adaptive=False,s
                     initial_accept(initial.ctrl.shape[0])
                 need(verified_resets==next_reset,'WP5 unaccepted intervening reset')
                 journal=wp5_capture.operation_journal(next_tick,plan_sha256,initial.ctrl.shape[0],
-                    c2_held=c2_held,scan_held=pilot_native)
+                    c2_held=c2_held,scan_held=pilot_native,lane_local=lane_local)
                 pending=True
                 if pilot_native and not pilot_scan:
                     pilot_scan.append(build_c2_scan(pilot_scan_timing,point_joint_braking=True))
@@ -5647,7 +5657,8 @@ def bind_wp2_model(api, root, inputs, r3_raw, *, research_cap=3,adaptive=False,s
                     _,risk=_wp5_point_joint_risk(np,bounds,q,v)
                     if risk.any():
                         prior,eligible=read_wp5_previous_braking_anchor(out,next_tick,wp5_capture.receipts,
-                            dynamic['start'],risk.any(axis=1))
+                            dynamic['start'],risk.any(axis=1),lane_local=lane_local,
+                            journal_plan_sha256=plan_sha256 if lane_local else None)
                         if eligible.any():
                             first_braking=wp5_c2_braking_point(np,inputs['model'],q,v,dynamic['proposal'],
                                 prior,allowed=eligible,multi_joint=physical_plan['point_joint_braking']
@@ -7014,7 +7025,7 @@ def wp5_pilot_plan(root):
     prepared=prepare_native_source()
     projection=wp4_host_projection((directory/'native_binding.py').read_bytes(),
         Path(prepared['source_path']).read_bytes(),research_batch=True,pilot_held=True,viability_terminal=True,
-        viability_rule='ACCEPTED_BOUNDARY_JOINT_GEOMETRY_20MS_V3')
+        viability_rule='ACCEPTED_BOUNDARY_JOINT_GEOMETRY_20MS_V3',lane_local=True)
     contract=wp5_contract(pilot_native=True)
     t.wp5_evidence_parent(attempt_bytes=contract['attempt_bytes'],reserve_bytes=contract['reserve_bytes'])
     crb=mb.spatial_force_source_witness(root,c,deterministic_crb=True)['deterministic_crb']
@@ -7038,6 +7049,7 @@ def wp5_pilot_plan(root):
         joint_hull_proposal_reserve_rad=0.,
         previous_control_joint_braking=True,
         viability_terminal_rule='ACCEPTED_BOUNDARY_JOINT_GEOMETRY_20MS_V3',
+        lane_local_rule='ACCEPTED_PREFIX_EVENT_V1',
         retained_training_rows=0,learning_rate=.0001,runtime_authorized=False,
         production_authorized=False,retry_allowed=False)
     return plan,c,retained,evidence
@@ -8252,6 +8264,7 @@ def wp5_live_worker(*,capture=None,plan_sha256=None,operation=None):
             reset=operation.wp5_reset
             key=(operation.out.parent.name,reset,operation.index)
             need(operation.c2_held is (not reset) and operation.scan_held is (not reset)
+                 and operation.lane_local is (not reset and seal.get('lane_local_rule')=='ACCEPTED_PREFIX_EVENT_V1')
                  and 0<=operation.index<(33 if reset else 32)
                  and (1<=operation.lanes<=64 if reset and operation.index>0 else operation.lanes==64)
                  and key not in extra[0]
@@ -8320,7 +8333,8 @@ def wp5_native_worker(*,r5_fresh=False,pilot_sha256=None):
             projected=wp4_host_projection((root/'research/locomotion_foundation/native_binding.py').read_bytes(),
                 Path(prepared['source_path']).read_bytes(),research_batch=True,pilot_held=pilot,
                 viability_terminal=pilot and seal.get('viability_terminal_rule') is not None,
-                viability_rule=seal.get('viability_terminal_rule','ACCEPTED_BOUNDARY_OUTWARD_20MS_V1'))
+                viability_rule=seal.get('viability_terminal_rule','ACCEPTED_BOUNDARY_OUTWARD_20MS_V1'),
+                lane_local=pilot and seal.get('lane_local_rule')=='ACCEPTED_PREFIX_EVENT_V1')
             need({k:b.sha(v.encode()) for k,v in projected.items()}==seal['projection'],'WP5 projection identity')
             scope=dict(vars(nq),require_grant=live)
             exec(compile(old._loader_source(),'<WP5 exact held loader>','exec',dont_inherit=True),scope)
