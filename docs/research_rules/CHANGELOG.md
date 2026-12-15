@@ -2632,3 +2632,7 @@ Record actual reset acceptance and a consumed preaccept STOP. Preserve FP64 arit
 ## 2026-12-15 — LF1 v2.4.9 joint-range STOP and coupled braking proposal
 
 Record the third consumed direct scratch run and its measured partial results. The existing C2 force interval now supports a same-state braking proposal when the evaluated hull exceeds a joint limit inside the exact direct pilot scope. The existing geometry/contact tangent handles the joint constraints and the independent reader replays the proposal. Actual successor acceptance remains strict. Focused tests and read-only evidence are recorded in the evidence index. No governance, thresholds, learner configuration or historical receipts changed.
+
+## 2026-12-15 — LF1 v2.4.9 actual same-state braking and geometry STOP
+
+Record GPU verification of the joint correction, the subsequent closing-pair failure and the measured partial rollout. Preserve the consumed authority and the independent geometry and resource receipts. No runtime or scientific contract changes.
