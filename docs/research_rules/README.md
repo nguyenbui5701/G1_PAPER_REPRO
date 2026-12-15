@@ -180,3 +180,7 @@ Owner explicitly GO complete distinct producer+collision identity, focused regre
 
 
 **Latest active revision v2.4.7 (2026-12-14 ICT):** Owner-approved [CORE_RULES](CORE_RULES.md) MD-25–28, exact rollout R2 binary evidence UNAVAILABLE and held fresh CPU scope only. Read latest CURRENT_STATE/ACTIVE_EXPERIMENT/TASK_LEDGER. No native or PPO authority.
+
+
+## v2.4.9 — Owner-directed direct scratch execution
+On research/iarl-foundation-first, apply CORE_RULES.md v2.4.9 MD-34–36 and latest CURRENT_STATE/ACTIVE_EXPERIMENT. Repair existing functions, no serial full CPU or retained/point-only qualification before the next bounded actual fresh scratch invocation; integrate required acceptance in that invocation and use the same accepted rollout for PPO. Preserve physical/learning integrity, one-use source/resource scope and historical evidence. All run outputs and archives under /data/nguyenbui/iarl; Downloads only .sh. No claim of actual training readiness from source-only edits.

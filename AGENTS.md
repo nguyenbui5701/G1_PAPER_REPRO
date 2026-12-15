@@ -83,3 +83,7 @@ On research/iarl-foundation-first only, **Thực thi IARL MASTER DIRECTIVE** inv
 
 ## v2.4.7 — Historical Evidence Availability & Direct Fresh Scratch PPO Admission
 On research/iarl-foundation-first only, apply CORE_RULES v2.4.7 MD-25–28 plus MD-01–24. Owner reports rollout R2 binary archive/slot unavailable; exact held CPU availability bridge only, strict historical reader and mandatory seed/numerical/physical/learning gates preserved. No native/FIT/SGD/marker/seal authority; read latest CURRENT_STATE/ACTIVE_EXPERIMENT/TASK_LEDGER.
+
+
+## v2.4.9 — Owner-directed direct scratch execution
+On research/iarl-foundation-first, apply CORE_RULES.md v2.4.9 MD-34–36 and latest CURRENT_STATE/ACTIVE_EXPERIMENT. Repair existing functions, no serial full CPU or retained/point-only qualification before the next bounded actual fresh scratch invocation; integrate required acceptance in that invocation and use the same accepted rollout for PPO. Preserve physical/learning integrity, one-use source/resource scope and historical evidence. All run outputs and archives under /data/nguyenbui/iarl; Downloads only .sh. No claim of actual training readiness from source-only edits.
