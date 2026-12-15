@@ -2777,3 +2777,7 @@ Reuse historical checkpoint parser and LF1 typed template; add shared inference 
 ### IARL v2.5.3 — Pinned M37 transfer integration result (2026-12-16 ICT)
 
 Repair malformed line continuations in the existing pre-SGD fixture so pinned focused transfer tests can import. No production source or numerical contract change.
+
+
+### IARL v2.5.3 — M37 matched ZERO-SGD native evaluation source
+CPU transfer receipt accepted; add separate frozen evaluation operation scope reusing native pilot physical ABI, zero optimizer/journal route, actual elapsed first-episode metrics, monitored cold exit and matched initial carry pair reader. No runtime proof, new training authority or scientific acceptance; short Codex check and exact Owner digests pending.
