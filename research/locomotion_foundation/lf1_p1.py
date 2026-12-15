@@ -357,6 +357,10 @@ def wp5_evaluation_tick_summary(np,p,qpos,qvel,limits):
     err=np.asarray(velocity,np.float64)-command.astype(np.float64)
     # Keep additive numerators, so aggregation never averages per-shard RMSEs.
     weight=count.astype(np.float64)
+    episode=array(np,p['lf0_episode'],(n,),kind='iu')
+    need(np.all(episode>=0),'WP5 evaluation episode domain')
+    first=episode==0
+    first_weight=weight*first
     altered=mask & np.any(applied!=target[:,None,:],axis=-1)
     load=p['lf0_load_bw'];slip=p['slip']
     need(load.shape==slip.shape==(n,2) and np.isfinite(load).all()
@@ -365,6 +369,12 @@ def wp5_evaluation_tick_summary(np,p,qpos,qvel,limits):
     return dict(rows=n,integrated_substeps=int(count.sum()),
         elapsed_lane_seconds=float(count.sum()*.002),
         tracking_error_sq_substep_weighted=np.sum(err*err*weight[:,None],axis=0).tolist(),
+        first_episode_rows=int(first.sum()),
+        first_episode_integrated_substeps=int(count[first].sum()),
+        first_episode_tracking_error_sq_substep_weighted=
+            np.sum(err*err*first_weight[:,None],axis=0).tolist(),
+        first_episode_terminal_count=int((first&terminal).sum()),
+        first_episode_requested_applied_different_substeps=int(altered[first].sum()),
         endpoint_tilt_deg_max=float(max(tilt)),
         terminal_count=int(terminal.sum()),partial_terminal_count=int((count<10).sum()),
         zero_duration_terminal_count=int((count==0).sum()),reset_count=int(closed.sum()),
