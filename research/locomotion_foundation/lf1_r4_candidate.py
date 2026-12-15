@@ -3073,7 +3073,7 @@ def wp4_host_projection(native_raw, joystick_raw=None, *, research_batch=False,p
         source=replace_unique(source,'    done = native_done | state.info["lf0_fixture_terminal"]',
             '    from research.locomotion_foundation.lf1_r4_candidate import _wp5_point_joint_risk\n'
             '    _, risk = _wp5_point_joint_risk(jp, '+bounds_expression+',\n'
-            '        integrated_data.qpos[7:], integrated_data.qvel[6:], '+risk_arguments+')\n'
+            '        integrated_data.qpos[7:], integrated_data.qvel[6:], '+risk_arguments+')\n'+
             ('    preventive = (~native_done) & (jp.any(risk) | geometry_warning)\n'
              if v3 else '    preventive = (~native_done) & jp.any(risk)\n')+
             '    state.info["lf1_viability_terminal"] = preventive\n'
