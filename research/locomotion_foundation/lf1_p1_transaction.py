@@ -2037,6 +2037,7 @@ class WP5Rollout:
             wp5_evidence_parent(attempt_bytes=budget['attempt_bytes'],reserve_bytes=budget['reserve_bytes'])
         def held(*args):raise ValueError('WP5 scalar reset prohibited')
         env,factory=bound['bind_dynamic_environment'](projected,prepared,limits,canonical_reset=held)
+        self._bound_environment=env
         scope=dict(c2_held=True) if c2_held else {}
         if pilot_held:scope['pilot_held']=True
         for i,sink in enumerate(captures):
@@ -2143,7 +2144,27 @@ class WP5Rollout:
             delivered.append((obs,action))
             return action,extra
         try:
+            env=self._bound_environment
+            from .foundation_contract import JOINTS,NEUTRAL
+            model=env.lf0_model_witness
+            need(tuple(row['name'] for row in model['rows'])==tuple(JOINTS)
+                 and all((row['actuator'],row['joint'],row['qpos'],row['dof'])==(i,i+1,i+7,i+6)
+                         for i,row in enumerate(model['rows']))
+                 and np.array_equal(np.asarray(env._default_pose),np.asarray(NEUTRAL,np.float32)),
+                 'M37 corrected live ordered actuator/neutral identity')
             start=self.initialize(jax.random.PRNGKey(scope['reset_seed']))
+            st=start['state'];obs=st.obs
+            need(np.array_equal(np.asarray(obs['state'])[:,9:12],np.asarray(st.info['command']))
+                 and np.array_equal(np.asarray(obs['privileged_state'])[:,9:12],np.asarray(st.info['command']))
+                 and np.array_equal(np.asarray(obs['state'])[:,70:99],np.asarray(st.info['last_act'])),
+                 'M37 live reset observation command/history identity')
+            semantic=dict(corrected_actuator_order=list(JOINTS),neutral_pose=list(NEUTRAL),
+                pd_gain_bias=[dict(name=row['name'],gain=list(row['gain']),bias=list(row['bias']))
+                              for row in model['rows']],
+                corrected_reset_command_history_verified=True,
+                historical_semantic_equivalence_verified=False,
+                target_mapping='LF1 corrected target and C2 accepted substeps',
+                sensor_frame_parity_verified=False)
             start_index=self.boundary_index(False,start)
             end,data,valid=self.collect(start,frozen,jax.random.PRNGKey(scope['policy_seed']))
             need(len(delivered)==UNROLL and valid.shape==(self.lanes,UNROLL)
@@ -2178,7 +2199,7 @@ class WP5Rollout:
             first_steps=sum(x['first_episode_integrated_substeps'] for x in reports)
             def total(k):return sum(x[k] for x in reports)
             def vector(k):return np.sum([x[k] for x in reports],axis=0,dtype=np.float64)
-            result=dict(schema='M37_MATCHED_ZERO_SGD_ARM_1',scope=scope,
+            result=dict(schema='M37_MATCHED_ZERO_SGD_ARM_1',scope=scope,semantic=semantic,
                 policy_projection_sha256=pins[arm],initial_shard_sha256=[
                     bytes(row).hex() for row in start_index['shard_sha256']],
                 final_shard_sha256=[bytes(row).hex() for row in end_index['shard_sha256']],
