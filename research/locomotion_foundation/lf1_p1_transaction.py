@@ -1754,7 +1754,13 @@ class WP5EvidenceCapture:
                 groups=[]
                 for j,g in enumerate(value['c2_attempts']):
                     attempts=g['attempts']
-                    if j<len(value['prefix']):
+                    life=value.get('lane_local')
+                    same_width=(life is None or self.np.array_equal(
+                        life['step_active'][j],life['step_integrated'][j]))
+                    if not same_width:
+                        need(all('wire' not in a['observation'] for a in attempts),
+                             'WP5 C2 ragged step requires dense rejected observations')
+                    if j<len(value['prefix']) and same_width:
                         anchor=wp5_c2_accepted_observation(value['prefix'][j])
                         attempts=tuple(dict(a,observation=wp5_c2_compact_observation(self.np,a['observation'],anchor))
                             if int(a['source'])==0 and 'wire' not in a['observation'] else a for a in attempts)

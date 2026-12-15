@@ -3265,7 +3265,7 @@ with ExitStack() as stack:
                         lambda m,d:d.qM,lane_sample,lambda d:{},cm,local_start,j.asarray(initial_target),
                         research_carry='M1',research_batch=True,strict_physical=True,
                         viability_model=m,requested_target=request,full_control=True,
-                        terminal_views=True,c2_held=True,operation=journal)
+                        terminal_views=True,c2_held=True,operation=journal,c2_compact_capture=True)
                     self.assertEqual(int(local_packet['stage']),0)
                     expected=[0,0] if all_closed else [10,3]
                     expected_terminal=[0,0] if all_closed else [-1,3]
@@ -3289,7 +3289,21 @@ with ExitStack() as stack:
                         with self.assertRaisesRegex(ValueError,'packet/journal chronology mismatch'):
                             decode_wp2_packet(local_raw,batch=True,wp5_batch=True,c2_held=True,
                                 lane_local=True,lane_local_operations=dict(local_ops,**{key:value}))
-                    replay=read_c2_held_capture(m,request,local_start,local_wire,
+                    # Exercise the existing segmented writer on ragged and zero-duration controls.
+                    from .lf1_p1_transaction import WP5EvidenceCapture
+                    from .lf1_p1_chain import read_wp5_packet
+                    sink_dir=path/'segmented';sink_dir.mkdir()
+                    sink=WP5EvidenceCapture(sink_dir,jax,np,attempt_bytes=1<<30,
+                        reserve_bytes=1,packet_cap=268435456,compact=True,c2_segmented=True)
+                    sink('physical_packet',0,local_packet)
+                    name='physical_packet_00.leaf'
+                    raw=read_wp5_packet(sink_dir/name,sink.receipts[name],268435456)
+                    persisted=decode_wp2_packet(raw,batch=True,wp5_batch=True,c2_held=True,
+                        lane_local=True,lane_local_operations=local_ops,
+                        segment_context=(sink_dir,0,sink.receipts))
+                    self.assertEqual(leaf_packet(jax,np,persisted,268435456),
+                                     leaf_packet(jax,np,local_wire,268435456))
+                    replay=read_c2_held_capture(m,request,local_start,persisted,
                         operations=local_ops,lane_local=True)
                     self.assertEqual(replay['accepted_substeps'],expected)
                     self.assertEqual(replay['terminal_at'],expected_terminal)

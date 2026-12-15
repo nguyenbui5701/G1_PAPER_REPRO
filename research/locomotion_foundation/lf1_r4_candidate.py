@@ -1683,7 +1683,7 @@ def wp2_control_capture(jax,jp,forward,euler,full_m,sample,contact_sample,model,
     # the mixed-duration independent reader and learner contract are bound.
     need(not lane_local or (c2_held and research_batch and full_control and terminal_views
          and getattr(model,'nq',None)!=36 and jax.default_backend()=='cpu'
-         and compiled_forward is None and not c2_compact_capture
+         and compiled_forward is None
          and operation.scan_held==(held_scan is not None)),'WP5 lane-local native release HELD')
     actual_scan=held_scan is not None and getattr(model,'nq',None)==36
     need(held_scan is None or (callable(held_scan) and c2_held and c2_coupled and
@@ -2581,7 +2581,9 @@ def wp2_control_capture(jax,jp,forward,euler,full_m,sample,contact_sample,model,
             full_pre=(compiled_forward.merge(full_pre,idx,post) if compiled_forward is not None else
                 wp5_correction_lanes(jax,jp,full_pre,idx,width=width,replacement=post))
             step_integrated[-1][step_ids]=True
-        if c2_compact_capture:
+        if c2_compact_capture and (not lane_local or np.array_equal(step_active[-1],step_integrated[-1])):
+            # A ragged Euler row cannot anchor the full rejected solve.
+            # Keep that closure step dense, including its final attempt.
             # The accepted same-step anchor now exists. Keep exact compact
             # host bytes, not all rejected device observations until tick end.
             # A failed/incomplete step returns before this block and stays dense.

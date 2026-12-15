@@ -2698,7 +2698,7 @@ def decode_wp2_packet(raw,*,batch=False,wp5_batch=False,c2_held=False,segment_co
         return result
     root=tree_from_leaves(leaves)
     need(type(lane_local) is bool and ('lane_local' in root)==lane_local and
-         (not lane_local or (c2_held and wp5_batch and segment_context is None and not stream_c2)),
+         (not lane_local or (c2_held and wp5_batch and not stream_c2)),
          'WP5 lane-local packet decoder scope')
     need(lane_local_operations is None or (lane_local and type(lane_local_operations) is dict),
          'WP5 lane-local journal binding scope')
