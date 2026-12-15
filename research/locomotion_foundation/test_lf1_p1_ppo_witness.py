@@ -115,6 +115,8 @@ class LF1PPOWitnessTest(unittest.TestCase):
         ids=np.array([1,0],np.int32)
         result=w.replay_minibatch(np,aux,weights,b,g,ids,lim,unroll=3)
         self.assertTrue(result['existing_numerical_limits_pass'])
+        with self.assertRaisesRegex(ValueError,'pilot minibatch shape'):
+            w.replay_minibatch(np,aux,weights,b,g,ids,lim,unroll=3,pilot_held=True)
         self.assertFalse(result['current_weights_bound'])
         self.assertFalse(result['committed'])
         aux['target_logp'][0,0]+=.01

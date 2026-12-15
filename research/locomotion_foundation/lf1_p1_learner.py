@@ -78,10 +78,19 @@ def training_fullstate_template(jax,jp,optax,network,losses,stats,specs,env,*,qu
                 env_steps=0,optimizer_updates=0,rollouts=0)
 
 
-def make_production_audit(jax,jp,optax,networks,losses,stats,specs,*,return_network=False,wp5=False):
+def make_production_audit(jax,jp,optax,networks,losses,stats,specs,*,return_network=False,wp5=False,pilot_held=False):
     if type(return_network) is not bool:raise ValueError('network return schema')
+    if type(pilot_held) is not bool or (pilot_held and wp5 is not True):
+        raise ValueError('WP5 pilot learner audit scope')
     lanes,unroll=LANES,UNROLL
-    rollout_shape(lanes,unroll,qualification_only=False)
+    if pilot_held:
+        from .lf1_r4_candidate import wp5_contract
+        proposal=wp5_contract(pilot_held=True)
+        lanes,unroll=proposal['lanes'],proposal['unroll']
+        if (lanes,unroll,proposal['updates'])!=(256,UNROLL,MINIBATCHES*UPDATES):
+            raise ValueError('WP5 pilot learner audit contract')
+    else:
+        rollout_shape(lanes,unroll,qualification_only=False)
     network=make_production_network(jax,jp,networks,stats)
     if wp5:
         from .lf1_r4_candidate import bind_candidate_network
@@ -118,14 +127,14 @@ def make_production_audit(jax,jp,optax,networks,losses,stats,specs,*,return_netw
         """Transactional host candidate: original state is returned only by caller.
         
         collect(env, policy, key) must return (next_env, data, witness).
-        witness is a bool [8192,32] array of actual validity (not safety success).
+        witness is a bool [lanes,unroll] array of actual validity (not safety success).
         Collector must preserve terminal/reset lineage and actual command/reward.
         A false witness or failed finite check raises before any committed update.
         """
         if not finite(state):
             raise ValueError('nonfinite input')
         if (type(state['rollouts']) is not int or state['rollouts']<0
-            or state['env_steps']!=state['rollouts']*LANES*UNROLL
+            or state['env_steps']!=state['rollouts']*lanes*unroll
             or state['optimizer_updates']!=state['rollouts']*MINIBATCHES*UPDATES):
             raise ValueError('rollout counters')
         if type(capture) is not PreSGDCapture or (capture.lanes,capture.unroll)!=(lanes,unroll):

@@ -332,6 +332,20 @@ class LF1TransactionTest(unittest.TestCase):
             self.assertEqual(result['minibatch_shape'],[1024,32])
             self.assertEqual(result['numerical_optimizer_updates'],0)
             self.assertFalse(result['runtime_authorized'])
+            initialize,_,_=make_production_audit(jax,jp,optax,networks,losses,stats,specs,
+                                               return_network=True,wp5=True,pilot_held=True)
+            # Observation-only fixture, no G1 state or optimizer update.
+            from collections import namedtuple
+            Fixture=namedtuple('Fixture','obs')
+            state=initialize(123,lambda key:dict(state=Fixture({k:jp.zeros((256,d),jp.float32) for k,d in t.OBS.items()})))
+            self.assertEqual(state['optimizer_updates'],0)
+            self.assertEqual(state['env_steps'],0)
+            obs={k:jp.zeros((256,32,d),jp.float32) for k,d in t.OBS.items()}
+            _,report=t.bind_normalizer(jax,np,stats,state['normalizer'],obs,0,pilot_held=True)
+            self.assertEqual(report['rows'],8192)
+            self.assertEqual(report['count_after'],8192)
+            with self.assertRaises(ValueError):t.bind_normalizer(jax,np,stats,state['normalizer'],obs,0)
+            with self.assertRaises(ValueError):make_production_audit(jax,jp,optax,networks,losses,stats,specs,pilot_held=True)
 
     def test_wp5_independent_reset_packet_before_delivery(self):
         # Fixture tests provenance/acceptance routing, not native dynamics.

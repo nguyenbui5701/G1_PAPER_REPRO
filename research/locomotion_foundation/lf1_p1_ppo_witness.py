@@ -174,7 +174,7 @@ def gradient_witness(jax,jp,np,losses,network,params,normalizer,data,key):
     return value,metrics,witness,grad,report
 
 
-def replay_minibatch(np,w,weights,behavior,gae,indices,limits,*,unroll=UNROLL,gradient=None):
+def replay_minibatch(np,w,weights,behavior,gae,indices,limits,*,unroll=UNROLL,gradient=None,pilot_held=False):
     """Independent current-weight Actor/Critic/GAE replay from selected rollout rows.
     Source packets must be independently verified and current weights bound by
     caller. This does not establish actual stats.update, RNG or Adam arithmetic.
@@ -187,6 +187,14 @@ def replay_minibatch(np,w,weights,behavior,gae,indices,limits,*,unroll=UNROLL,gr
          and 1<=len(indices)<=BATCH,'selected lane schema')
     n=len(indices);shape=(n,unroll)
     total=behavior['obs'].shape[0]
+    need(type(pilot_held) is bool,'WP5 minibatch pilot scope')
+    full_batch=BATCH
+    if pilot_held:
+        from .lf1_r4_candidate import wp5_contract
+        proposal=wp5_contract(pilot_held=True)
+        full_batch=proposal['minibatch_lanes']
+        need((total,n,unroll)==(proposal['lanes'],full_batch,proposal['unroll']) and
+             (total,full_batch,unroll)==(256,32,UNROLL),'WP5 pilot minibatch shape')
     need(1<=total<=LANES and np.all((indices>=0)&(indices<total)) and
          len(np.unique(indices))==n,'selected lane identity')
     report=check_witness(np,w,lanes=n,unroll=unroll)
@@ -209,7 +217,7 @@ def replay_minibatch(np,w,weights,behavior,gae,indices,limits,*,unroll=UNROLL,gr
     if gradient is not None:
         # Cold replay: the same independent FP64 forward supplies log-prob
         # and critic values. No result is accepted until frozen GAE gates pass.
-        need((n,unroll)==(BATCH,UNROLL),'WP5 gradient reference needs full minibatch')
+        need((n,unroll)==(full_batch,UNROLL),'WP5 gradient reference needs full minibatch')
         from .lf1_r4_solver_exit_witness import wp4_gradient_reference
         P="['learner']['params']";N="['learner']['normalizer']";D="['data']"
         E=D+".extras['policy_extras']"
@@ -225,7 +233,7 @@ def replay_minibatch(np,w,weights,behavior,gae,indices,limits,*,unroll=UNROLL,gr
             k:w[k] for k in ('vs','raw_advantages','advantages','ratio','target_logp')},
             critic_out=critic_values)
         need(comparison['comparison']['comparison_complete'] and comparison['gradient_leaves']==18 and
-             comparison['gradient_elements']==457979 and comparison['rows']==BATCH*UNROLL,
+             comparison['gradient_elements']==457979 and comparison['rows']==full_batch*UNROLL,
              'WP5 all-row gradient reference inventory')
     # Current minibatch normalizer and params, not old behavior weights.
     if gradient is None:

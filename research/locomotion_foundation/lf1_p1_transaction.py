@@ -120,19 +120,27 @@ def bind_loss_inputs(np,data,behavior,gae,*,lanes=LANES,unroll=UNROLL):
         exact({name:x},{name:y},'actual loss input')
     return True
 
-def bind_normalizer(jax,np,stats,old,obs,rollout):
+def bind_normalizer(jax,np,stats,old,obs,rollout,*,pilot_held=False):
     """Actual pinned normalizer call, once per rollout; no parameter update."""
     raw=Path(inspect.getfile(stats)).read_bytes()
     need(git_blob(raw)==STATS_BLOB,'pinned statistics source')
+    need(type(pilot_held) is bool,'WP5 normalizer pilot scope')
+    lanes,unroll=LANES,UNROLL
+    if pilot_held:
+        from .lf1_r4_candidate import wp5_contract
+        proposal=wp5_contract(pilot_held=True)
+        lanes,unroll=proposal['lanes'],proposal['unroll']
+        need((lanes,unroll)==(256,UNROLL),'WP5 normalizer pilot contract')
+    rows=lanes*unroll
     before=flat(np,pack(jax,np,dict(normalizer=old)))
-    need(type(rollout) is int and rollout>=0 and norm_leaves(np,before)==rollout*ROWS,
+    need(type(rollout) is int and rollout>=0 and norm_leaves(np,before)==rollout*rows,
          'normalizer lineage')
-    need(set(obs)==set(OBS) and all(obs[k].shape==(LANES,UNROLL,d) for k,d in OBS.items()),
+    need(set(obs)==set(OBS) and all(obs[k].shape==(lanes,unroll,d) for k,d in OBS.items()),
          'production normalizer input')
     new=stats.update(old,obs)
     jax.block_until_ready(new)
     after=flat(np,pack(jax,np,dict(normalizer=new)))
-    report=normalizer_reference(np,before,after,obs,previous_count=rollout*ROWS)
+    report=normalizer_reference(np,before,after,obs,rows=rows,previous_count=rollout*rows)
     return new,report
 
 def bind_optimizer_edge(np,before,after,grad,updates):
