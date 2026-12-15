@@ -49,6 +49,32 @@ def physical(tick=499,episode=7):
 
 class LF1P1Test(unittest.TestCase):
 
+    def test_m37_matched_pair_contract(self):
+        from copy import deepcopy
+        from .lf1_r4_candidate import WP5_PILOT_SCOPE,wp5_contract,validate_m37_evaluation_pair
+        arms=('M37_CORRECTED','LF1_SCRATCH_CORRECTED')
+        first=dict(schema=WP5_PILOT_SCOPE,contract=wp5_contract(pilot_native=True),
+                   seed=2367729101,optimizer_updates_cap=0,new_training_rows_cap=0,
+                   runtime_authorized=False,production_authorized=False,retry_allowed=False,
+                   source='a'*40,projection={'binding':'b'*64},
+                   evaluation=dict(schema='M37_MATCHED_ZERO_SGD_V1',arm=arms[0],
+                       policy_projections={arms[0]:'c'*64,arms[1]:'d'*64},
+                       reset_seed=2367729101,policy_seed=2367729102,
+                       mode='deterministic',horizon=32))
+        second=dict(first,evaluation=dict(first['evaluation'],arm=arms[1]))
+        self.assertTrue(validate_m37_evaluation_pair(first,second))
+        for kind in ('arm','scope','seed','weights','updates','source','projection'):
+            bad=deepcopy(second)
+            if kind=='arm':bad['evaluation']['arm']=arms[0]
+            elif kind=='scope':bad['evaluation']['mode']='stochastic'
+            elif kind=='seed':bad['evaluation']['reset_seed']+=1
+            elif kind=='weights':bad['evaluation']['policy_projections'][arms[0]]='e'*64
+            elif kind=='updates':bad['optimizer_updates_cap']=1
+            elif kind=='source':bad['source']='f'*40
+            else:bad['projection']['binding']='f'*64
+            with self.subTest(kind=kind),self.assertRaises(ValueError):
+                validate_m37_evaluation_pair(first,bad)
+
     def test_m37_evaluation_elapsed_and_target_summary(self):
         n=3
         count=np.array([10,4,0],np.int32)
