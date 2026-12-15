@@ -570,6 +570,24 @@ class R4CandidateTest(unittest.TestCase):
         self.assertFalse(diff['exact']);self.assertEqual(diff['mismatched_lanes'],[28])
         self.assertEqual(diff['fields'][0]['max_abs'],0.)
 
+        from .lf1_r4_solver_exit_witness import wp5_c2_cross_width_equivalence
+        ref={"['data'].qpos":np.zeros((64,36),np.float32),
+             "['data'].qacc":np.ones((64,35),np.float64),
+             "['exit']['gradient_stop']":np.ones(64,np.bool_),
+             "['exit']['scaled_gradient']":np.zeros(64,np.float64),
+             "['exit']['tolerance']":np.full(64,1e-8,np.float64),
+             "['exit']['iteration_cap']":np.zeros(64,np.bool_),
+             "['history']['termination']":np.ones(64,np.int32)}
+        ref["['data'].qpos"][:,3]=1
+        ids=[59];alt={k:v[ids].copy() for k,v in ref.items()}
+        alt["['data'].qacc"][0,0]+=1e-5
+        self.assertTrue(wp5_c2_cross_width_equivalence(np,ref,alt,ids)['equivalent'])
+        self.assertFalse(wp5_c2_compiled_compare(np,ref,alt,ids)['exact'])
+        for k,index,value in (("['data'].qacc",(0,0),2.),("['data'].qpos",(0,7),1e-7),
+                              ("['exit']['gradient_stop']",0,False),("['exit']['tolerance']",0,2e-8)):
+            bad={n:v.copy() for n,v in alt.items()};bad[k][index]=value
+            self.assertFalse(wp5_c2_cross_width_equivalence(np,ref,bad,ids)['equivalent'])
+
         # Cold reader independently binds the exact input subset and
         # output/solver-count receipts. No actual G1 dispatch in fixture.
         with TemporaryDirectory() as tmp:

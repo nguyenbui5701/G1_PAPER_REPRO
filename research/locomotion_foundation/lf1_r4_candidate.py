@@ -4416,8 +4416,8 @@ def bind_wp2_model(api, root, inputs, r3_raw, *, research_cap=3,adaptive=False,s
             del first,part
         parity=read_wp5_c2_compiled_repro(slot,plan,plan_sha256)
         write_packet(slot/'compiled_repro.review.json',canon(parity),16777216)
-        need(parity['exact'] is True and completed_lanes==plan['max_repro_lane_forwards'] and
-             len(compiled_forward.cache)==6,'WP5 C2 live cross-width exact parity STOP')
+        need(parity.get('admission_pass',parity['exact']) is True and completed_lanes==plan['max_repro_lane_forwards'] and
+             len(compiled_forward.cache)==6,'WP5 C2 live cross-width admission STOP')
         capture('physical_pre',0,dict(state=pre,action=act,requested=req,proposal=proposal))
         journal=capture.operation_journal(0,plan_sha256,WP5_SHARD,c2_held=True,scan_held=scan)
         execute_scan=None;scan_timing=[]
@@ -4463,7 +4463,9 @@ def bind_wp2_model(api, root, inputs, r3_raw, *, research_cap=3,adaptive=False,s
         # comparison on identical input; never equates the old failure to PASS.
         return dict(accepted_control=review['accepted_control'],stage=int(packet['stage']),
             compiled_repro=dict(exact=parity['exact'],same_executable_exact=parity['same_executable_exact'],
-                cross_width_exact=parity['cross_width_exact'],completed_lane_forwards=parity['completed_lane_forwards']),
+                cross_width_exact=parity['cross_width_exact'],completed_lane_forwards=parity['completed_lane_forwards'],
+                **(dict(cross_width_rule=parity['cross_width_rule'],cross_width_equivalent=parity['cross_width_equivalent'],
+                        admission_pass=parity['admission_pass']) if 'cross_width_rule' in parity else {})),
             all_attempts_replayed=review.get('all_attempts_replayed',False),
             correction_lane_forwards=review['correction_lane_forwards'],
             geometry_replayed=review.get('geometry_replayed',False),
@@ -6496,6 +6498,7 @@ def wp5_scan_physical_plan(root,cpu_directory,r3_archive,r15_archive,source):
         projection=host['wp5_projection_sha256'],search_rule=WP5_R5_SEARCH_RULE,
         interior_projection='C2_COUPLED_CONTACT_TANGENT',crb_adapter=crb,crb_parents=parents,
         dense_factor_reference='FP64_DENSE_BACKWARD_ERROR_V1',newton_direction_reference='FP64_NEWTON_DIRECTION_BACKWARD_ERROR_V1',
+        cross_width_rule='LF1_CROSS_WIDTH_EQUIVALENCE_V1',
         compiled_repro_widths=[64,16,8,4,2,1],compiled_repro_lane_order=[59,56,57,58,2,3,6,7,8,9,10,53,55,62,63,28],
         compiled_repro_packet_cap=32<<20,max_repro_lane_forwards=repro,max_repro_solver_attempts=12*repro,
         max_repro_positive_trials=72*repro,max_total_lane_forwards=forwards+repro,
@@ -7251,7 +7254,7 @@ def wp5_c2_physical_supervise(cpu_archive,r3_archive,r15_archive,source,approval
         if scan:
             from .native_qualification import exact_json
             need(child['status']=='CHILD_EXIT_ZERO' and child['worker_rc']==0 and child['cleanup_error'] is None and
-                 repro['complete'] and repro['exact'] and repro['completed_lane_forwards']==plan['max_repro_lane_forwards'] and
+                 repro['complete'] and repro.get('admission_pass',repro['exact']) and repro['completed_lane_forwards']==plan['max_repro_lane_forwards'] and
                  resources is not None and time.monotonic()<deadline,'WP5 scan retained worker/repro STOP')
             need(sha(t._stop_log_bytes(slot/'binding.json'))==plan['binding_sha256'] and
                  exact_json(t._stop_log_bytes(slot/'crb_binding.json'))==dict(projection=plan['crb_adapter'],

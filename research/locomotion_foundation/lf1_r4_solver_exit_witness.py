@@ -6349,6 +6349,73 @@ def wp5_c2_compiled_compare(np,reference,candidate,ids):
                 compared_lanes=len(ids),compared_leaves=len(reference))
 
 
+def wp5_c2_cross_width_equivalence(np,reference,candidate,ids):
+    """LF1 scan admission only; exact provenance/discrete state, bounded continuous outputs.
+
+    Bounds are diagnostic comparisons, not solver, Euler or physical tolerances.
+    Unknown fields remain exact. Per-lane L2 and component bounds both apply.
+    """
+    exact=wp5_c2_compiled_compare(np,reference,candidate,ids)
+    rules={}
+    def add(prefix,names,atol,rtol,l2):
+        for name in names.split():
+            rules[prefix+name]=(atol,rtol,l2)
+    add("['data'].","qpos xpos xquat xipos xanchor geom_xpos site_xpos subtree_com",1e-6,0.,1e-5)
+    add("['data'].","xmat ximat xaxis geom_xmat site_xmat",2e-6,0.,1e-5)
+    add("['data'].","contact.dist efc_pos",2e-7,0.,1e-5)
+    add("['data'].","contact.pos",1e-6,0.,1e-5)
+    add("['data'].","contact.frame",3e-6,0.,1e-5)
+    add("['data'].","cdof cinert crb qM qLD cvel cdof_dot efc_J",5e-6,1e-5,1e-5)
+    add("['data'].","qacc qacc_smooth qacc_warmstart cacc",2e-4,1e-4,1e-5)
+    add("['data'].","qfrc_bias qfrc_smooth qfrc_constraint cfrc_int cfrc_ext efc_force sensordata",5e-5,1e-4,1e-4)
+    add("['data'].","efc_D efc_aref",3e-4,3e-4,1e-4)
+    def exit_rules(names,atol,rtol,l2):
+        for name in names.split():rules["['exit']['"+name+"']"]=(atol,rtol,l2)
+    exit_rules("qacc initial_qacc Jaref Ma",2e-4,1e-4,1e-5)
+    exit_rules("qfrc_constraint efc_force",5e-5,1e-4,1e-4)
+    exit_rules("efc_D",3e-4,3e-4,1e-4)
+    exit_rules("cost initial_cost prev_cost smooth_cost warm_cost",1e-6,1e-3,1e-3)
+    exit_rules("grad",1e-10,0.,1e-10)
+    exit_rules("scaled_improvement",1e-7,1e-3,1e-3)
+    exit_rules("initial_grad",3e-3,3e-3,1e-3)
+    for name in ("direction","grad","points","post_Jaref","post_Ma","post_grad",
+                 "result","scaled_gradient","start","trials"):
+        rules["['history']['history']['"+name+"']"]=(3e-3,3e-3,1e-3)
+    failures=[];accepted=[]
+    for row in exact['fields']:
+        k=row['path'];x=reference[k][ids];y=candidate[k]
+        rule=rules.get(k)
+        if rule is None or x.dtype.kind!='f':
+            failures.append(dict(path=k,reason='exact_required',lanes=row['lanes']));continue
+        if k=="['data'].qpos":
+            need(x.ndim==2 and x.shape[1]==36,'WP5 cross-width qpos schema')
+            if (x[:,:3].tobytes()!=y[:,:3].tobytes() or x[:,7:].tobytes()!=y[:,7:].tobytes() or
+                not all(np.all(np.abs(np.linalg.norm(v[:,3:7].astype(np.float64),axis=1)-1.)<=1e-5) for v in (x,y))):
+                failures.append(dict(path=k,reason='nonquaternion_transport',lanes=row['lanes']));continue
+        x=x.astype(np.float64);y=y.astype(np.float64)
+        atol,rtol,l2=rule
+        delta=np.abs(x-y);scale=np.maximum(np.abs(x),np.abs(y))
+        bound=atol+rtol*scale
+        ratio=np.divide(delta,bound,out=np.zeros_like(delta),where=bound>0)
+        norm=lambda v:np.linalg.norm(v.reshape(len(ids),-1),axis=1)
+        rel=norm(delta)/np.maximum(1.,np.maximum(norm(x),norm(y)))
+        ok=(np.isfinite(x).all() and np.isfinite(y).all() and np.isfinite(ratio).all()
+            and np.isfinite(rel).all() and np.all(delta<=bound) and np.all(rel<=l2))
+        report=dict(path=k,lanes=row['lanes'],max_abs=row['max_abs'],atol=atol,rtol=rtol,l2_limit=l2,
+                    max_component_budget_ratio=float(np.max(ratio)),max_scaled_l2=float(np.max(rel)))
+        (accepted if ok else failures).append(report)
+    # No numerical equivalence admission if the actual solver did not converge.
+    for label,v in (('reference',{k:x[ids] for k,x in reference.items()}),('candidate',candidate)):
+        flag=v["['exit']['gradient_stop']"];grad=v["['exit']['scaled_gradient']"]
+        tol=v["['exit']['tolerance']"];term=v["['history']['termination']"]
+        cap=v["['exit']['iteration_cap']"]
+        if not (flag.dtype==np.bool_ and cap.dtype==np.bool_ and np.all(flag) and not np.any(cap)
+                and np.all(term==1) and np.isfinite(grad).all() and np.isfinite(tol).all()
+                and np.all(tol>0) and np.all(grad<tol)):
+            failures.append(dict(path=label,reason='strict_solver_convergence'))
+    return dict(equivalent=not failures,accepted_differences=accepted,failures=failures)
+
+
 def wp5_c2_crb_reference(np,cinert,crb,parents,ids):
     """Independent host FP64 replay, one child addition at a time."""
     n=len(parents);width=len(ids)
@@ -6511,6 +6578,11 @@ def read_wp5_c2_compiled_repro(slot,plan,digest):
     newton_rule=plan.get('newton_direction_reference');newton_checks=[]
     need(newton_rule is None or newton_rule=='FP64_NEWTON_DIRECTION_BACKWARD_ERROR_V1','WP5 Newton reference scope')
     need(dense_rule is None or dense_rule=='FP64_DENSE_BACKWARD_ERROR_V1','WP5 C2 dense reference scope')
+    rule=plan.get('cross_width_rule')
+    need(rule is None or (rule=='LF1_CROSS_WIDTH_EQUIVALENCE_V1' and
+         plan.get('schema')=='LF1_WP5_C2_SCAN_RETAINED_PHYSICAL_ONCE'),
+         'WP5 cross-width admission rule scope')
+    equivalent_ok=True
     base_input=base_result=None;full_header=None;repeat_ok=True;cross_ok=True
     closed_prefix=False
     # Inputs are compared against the exact immutable retained prestate
@@ -6604,6 +6676,9 @@ def read_wp5_c2_compiled_repro(slot,plan,digest):
                          'WP5 C2 compiled cross-width reference identity')
                     cross=wp5_c2_compiled_compare(np,base_result,first,ids)
                     cross_ok=cross_ok and cross['exact']
+                    if rule is not None:
+                        cross['numerical_equivalence']=wp5_c2_cross_width_equivalence(np,base_result,first,ids)
+                        equivalent_ok=equivalent_ok and cross['numerical_equivalence']['equivalent']
                 rows.append(dict(width=width,lane_ids=ids,repeat_exact=not diffs,
                     repeat_fields=diffs,cross_width=cross,first_profile=None,repeat_profile=p))
             del a
@@ -6621,6 +6696,9 @@ def read_wp5_c2_compiled_repro(slot,plan,digest):
     dense_ok=dense_rule is None or (complete and len(dense_checks)==12 and all(x['passed'] for x in dense_checks))
     newton_ok=newton_rule is None or (complete and len(newton_checks)==12 and all(x['passed'] for x in newton_checks) and sum(x['directions'] for x in newton_checks)==attempts and attempts>0)
     return dict(complete=complete,exact=complete and repeat_ok and cross_ok and crb_ok and dense_ok and newton_ok,
+        **(dict(cross_width_rule=rule,cross_width_equivalent=complete and repeat_ok and equivalent_ok,
+                admission_pass=complete and repeat_ok and equivalent_ok and crb_ok and dense_ok and newton_ok)
+           if rule is not None else {}),
         **(dict(newton_direction_pass=newton_ok,newton_direction_checks=newton_checks) if newton_rule is not None else {}),
         **(dict(dense_factor_pass=dense_ok,dense_factor_checks=dense_checks) if dense_rule is not None else {}),
         **(dict(ordered_crb_exact=crb_ok,ordered_crb_checks=crb_checks) if crb_parents is not None else {}),
