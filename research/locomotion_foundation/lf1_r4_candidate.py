@@ -3043,6 +3043,14 @@ def wp4_host_projection(native_raw, joystick_raw=None, *, research_batch=False,p
             '    width=wp5_contract(pilot_held=True)["lanes"]\n')
     if v3:
         collector=replace_unique(collector,
+            '            review=physical_accept(evidence,tick)\n',
+            '            review=physical_accept(evidence,tick)\n'
+            '            partial=review.get("physical_review",{}).get("partial_stop_disposition")\n'
+            '            if partial is not None:\n'
+            '                import json\n'
+            '                print("WP5_PARTIAL_STOP_DISPOSITION "+json.dumps(dict(tick=tick,**partial),\n'
+            '                    sort_keys=True,separators=(",",":")),flush=True)\n')
+        collector=replace_unique(collector,
             '            terminal,delivery_valid=deliver(state,action,requested,views,substeps)\n',
             '            warning=np.asarray(review["boundary_geometry_warning"])\n'
             '            if warning.shape!=(lanes,) or warning.dtype!=np.bool_:\n'
