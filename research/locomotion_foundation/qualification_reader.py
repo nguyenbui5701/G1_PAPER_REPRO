@@ -82,7 +82,7 @@ def read_gae_evidence(path, receipt, *, lanes, unroll, selected_lanes, max_bytes
                 numerical_approved=False,runtime_authorized=False,integrated_pass=None)
 
 
-def replay_substeps(evidence):
+def replay_substeps(evidence,*,allow_partial=False):
     """Rebuild compact counts/maxima from all ten persisted solver rows.
 
     Coverage and arithmetic only, not a physical PASS. Model/force formulas
@@ -97,7 +97,9 @@ def replay_substeps(evidence):
     attribution={'nonfoot_floor_ticks','self_contact_ticks'}
     if type(evidence) is not dict or set(evidence) not in (base,base|attribution):
         raise ValueError('substep evidence schema')
-    if type(evidence['count']) is not int or evidence['count']!=10 or evidence['finite'] is not True:
+    n=evidence['count']
+    if (type(allow_partial) is not bool or type(n) is not int or
+        not (0<=n<=10 if allow_partial else n==10) or evidence['finite'] is not True):
         raise ValueError('substep coverage/validity')
     trace=evidence['trace']
     extended={'actuator_length','actuator_velocity','contact_geom','contact_dist','contact_margin'}
@@ -106,16 +108,16 @@ def replay_substeps(evidence):
         raise ValueError('substep trace schema')
     for k in names+raw_vectors:
         rows=trace[k]
-        if type(rows) is not list or len(rows)!=10 or any(type(row) is not list or len(row)!=29 or any(type(v) not in (int,float) or not math.isfinite(v) or (k in names and v<0) for v in row) for row in rows):
+        if type(rows) is not list or len(rows)!=n or any(type(row) is not list or len(row)!=29 or any(type(v) not in (int,float) or not math.isfinite(v) or (k in names and v<0) for v in row) for row in rows):
             raise ValueError('substep vector '+k)
     feet=trace['foot_foot_contact']
     other=trace['non_foot_floor_contacts']
-    if type(feet) is not list or len(feet)!=10 or any(type(v) is not bool for v in feet):
+    if type(feet) is not list or len(feet)!=n or any(type(v) is not bool for v in feet):
         raise ValueError('substep foot contact')
-    if type(other) is not list or len(other)!=10 or any(type(v) is not int or v<0 for v in other):
+    if type(other) is not list or len(other)!=n or any(type(v) is not int or v<0 for v in other):
         raise ValueError('substep other contact')
-    maxima={k:[max(trace[k][t][i] for t in range(10)) for i in range(29)] for k in names}
-    counts={k:[sum(trace[k][t][i]>0 for t in range(10)) for i in range(29)] for k in names}
+    maxima={k:[max((trace[k][t][i] for t in range(n)),default=0.) for i in range(29)] for k in names}
+    counts={k:[sum(trace[k][t][i]>0 for t in range(n)) for i in range(29)] for k in names}
     got_counts=evidence['positive_counts']
     got_max=evidence['maxima']
     if (type(got_counts) is not dict or set(got_counts)!=set(names)
@@ -130,11 +132,11 @@ def replay_substeps(evidence):
     if split:
         for key in ('nonfoot_floor','self_contact'):
             a=trace[key+'_count'];v=evidence[key+'_ticks']
-            if type(a) is not list or len(a)!=10 or any(type(x) is not int or x<0 for x in a) or type(v) is not int or v!=sum(x>0 for x in a):
+            if type(a) is not list or len(a)!=n or any(type(x) is not int or x<0 for x in a) or type(v) is not int or v!=sum(x>0 for x in a):
                 raise ValueError('substep contact attribution')
         if any(a+b!=c for a,b,c in zip(trace['nonfoot_floor_count'],trace['self_contact_count'],other)):
             raise ValueError('substep legacy contact conservation')
-    return dict(count=10,maxima=maxima,positive_counts=counts,foot_foot_ticks=sum(feet),
+    return dict(count=n,maxima=maxima,positive_counts=counts,foot_foot_ticks=sum(feet),
                 other_contact_ticks=sum(v>0 for v in other),physical_pass=None)
 
 

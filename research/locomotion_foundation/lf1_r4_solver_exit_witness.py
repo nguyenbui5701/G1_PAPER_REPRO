@@ -848,7 +848,7 @@ def read_c2_held_capture(model,requested,initial,record,*,operations=None,physic
          'WP5 early joint proposal reader scope')
     need(type(multi_joint_braking) is bool and (not multi_joint_braking or point_joint_braking),
          'WP5 multi-joint reader scope')
-    need(type(partial_stop) is bool,'WP5 C2 partial replay scope')
+    need(type(partial_stop) is bool and 'lane_local' not in record,'WP5 C2 partial replay scope; lane-local acceptance HELD')
     if partial_stop:
         need(type(record) is dict and int(record['stage'])==7 and
              int(record['integrations'])==len(record['prefix'])<10 and
@@ -2534,7 +2534,7 @@ def wp5_c2_segment_leaves(raw,context,*,verify_only=False,stream=False):
     return leaves
 
 
-def decode_wp2_packet(raw,*,batch=False,wp5_batch=False,c2_held=False,segment_context=None,stream_c2=False):
+def decode_wp2_packet(raw,*,batch=False,wp5_batch=False,c2_held=False,segment_context=None,stream_c2=False,lane_local=False):
     """Decode the existing finite LF0 leaf format without JAX or a trusted
     producer template. Empty containers are recovered only at known edges."""
     from .fullstate import decode_leaf_packet
@@ -2562,6 +2562,9 @@ def decode_wp2_packet(raw,*,batch=False,wp5_batch=False,c2_held=False,segment_co
             dst[keys[-1]]=value
         return result
     root=tree_from_leaves(leaves)
+    need(type(lane_local) is bool and ('lane_local' in root)==lane_local and
+         (not lane_local or (c2_held and wp5_batch and segment_context is None and not stream_c2)),
+         'WP5 lane-local packet decoder scope')
     for key in ('mode','stage','forwards','integrations'):
         x=root.get(key)
         need(isinstance(x,np.ndarray) and x.shape==() and x.dtype==np.int32,'WP2 packet counter')

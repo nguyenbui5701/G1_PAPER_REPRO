@@ -1678,6 +1678,13 @@ def wp2_control_capture(jax,jp,forward,euler,full_m,sample,contact_sample,model,
     # Actual G1 C2 requires a claimed physical or direct-pilot worker.
     need(type(c2_held) is bool,'WP5 C2 held mode')
     c2_worker=_WP5_C2_PHYSICAL_WORKER is not None or _wp5_pilot_active()
+    lane_local=isinstance(operation,WP2OperationJournal) and operation.lane_local
+    # Explicit held execution: historical/live G1 remains fail-closed until
+    # the mixed-duration independent reader and learner contract are bound.
+    need(not lane_local or (c2_held and research_batch and full_control and terminal_views
+         and getattr(model,'nq',None)!=36 and jax.default_backend()=='cpu'
+         and held_scan is None and compiled_forward is None and not c2_compact_capture
+         and not operation.scan_held),'WP5 lane-local native release HELD')
     actual_scan=held_scan is not None and getattr(model,'nq',None)==36
     need(held_scan is None or (callable(held_scan) and c2_held and c2_coupled and
          isinstance(operation,WP2OperationJournal) and operation.scan_held and
@@ -1727,7 +1734,7 @@ def wp2_control_capture(jax,jp,forward,euler,full_m,sample,contact_sample,model,
     # numerical path is available for abstract and non-G1 fixture use.
     wp5_actual=not interface_only and getattr(model,'nq',None)==36 and (reset_only or (full_control and research_batch))
     require_cached=True
-    joint_proposal=False
+    joint_proposal=lane_local
     closing_gap_steps=None
     point_joint_braking=False
     multi_joint_braking=False
@@ -2044,6 +2051,12 @@ def wp2_control_capture(jax,jp,forward,euler,full_m,sample,contact_sample,model,
         start_ns=time.monotonic_ns()
         phases=dict(point_ns=0,forward_ns=0,gate_ns=0,euler_and_post_ns=0,capture_ns=0,endpoint_ns=0)
     lanes=shape[0] if research_batch else 1
+    width=lanes;all_ids=list(range(width));step_ids=all_ids
+    if lane_local:
+        full_pre=initial;full_requested=requested_target;full_template=template
+        step_active=[];step_integrated=[]
+    def select_rows(tree,ids,from_width):
+        return wp5_correction_lanes(jax,jp,tree,jp.asarray(ids,jp.int32),width=from_width)
     if operation is not None:
         need(operation.horizon==horizon and operation.lanes==lanes and
              (research_carry=='M1' if operation.wp5 else
@@ -2084,20 +2097,26 @@ def wp2_control_capture(jax,jp,forward,euler,full_m,sample,contact_sample,model,
             for j,group in enumerate(c2_attempts):
                 attempts=[]
                 for k,a in enumerate(group['attempts']):
-                    accepted_row=j<len(prefix) and k==len(group['attempts'])-1
+                    accepted_row=(j<len(prefix) and k==len(group['attempts'])-1 and
+                        (not lane_local or np.array_equal(step_active[j],step_integrated[j])))
                     attempts.append(dict(source=np.asarray(1 if accepted_row else 0,np.int32),
                         input_warmstart=a['input_warmstart'],lane_ids=a['lane_ids'],
                         observation={} if accepted_row else a.get('observation',{}),
                         gate=numeric_gate(a['gate']),**({'geometry':a['geometry']} if 'geometry' in a else {})))
                 groups.append(dict(point=numeric_projection(group['point']),attempts=tuple(attempts)))
             result['c2_attempts']=tuple(groups)
+        if lane_local:
+            result['lane_local']=dict(accepted_substeps=np.asarray(operation.accepted_substeps,np.int32),
+                terminal_at=np.asarray(operation.terminal_at,np.int32),
+                step_active=np.asarray(step_active,np.bool_).reshape((-1,width)),
+                step_integrated=np.asarray(step_integrated,np.bool_).reshape((-1,width)))
         if profile:
             elapsed=time.monotonic_ns()-start_ns
             print('WP5_C2_CONTROL_PROFILE '+json.dumps(dict(control=operation.index,shard=operation.out.parent.name,
                 stage=stage,elapsed_ns=elapsed,unattributed_ns=elapsed-sum(phases.values()),**phases),
                 sort_keys=True,separators=(',',':')),flush=True)
         return result
-    def solve(data,*,active=None,previous=None,cached=None):
+    def solve(data,*,active=None,previous=None,cached=None,endpoint=False):
         nonlocal forwards
         ids=list(range(lanes)) if active is None else active
         if cached is not None:
@@ -2123,8 +2142,9 @@ def wp2_control_capture(jax,jp,forward,euler,full_m,sample,contact_sample,model,
         else:evaluated=data
         if compiled_forward is not None:
             jax.block_until_ready(evaluated);gather_ns=time.monotonic_ns()-gather_start
-        options=dict(lane_ids=ids) if c2_held else {}
-        if operation is not None:operation('BEGIN','forward',forwards,len(ids),{},**options)
+        options=dict(lane_ids=[step_ids[i] for i in ids] if lane_local else ids) if c2_held else {}
+        kind='endpoint' if lane_local and endpoint else 'forward'
+        if operation is not None:operation('BEGIN',kind,forwards,len(ids),{},**options)
         if compiled_forward is None:
             solved,ex,meta,h=forward(model,evaluated)
         else:
@@ -2160,7 +2180,7 @@ def wp2_control_capture(jax,jp,forward,euler,full_m,sample,contact_sample,model,
                 jax.block_until_ready((solved,ex,meta,h))
                 attempts=int(jp.sum(h['attempts']))
                 trials=int(jp.sum(h['history']['count']))
-            operation('END','forward',forwards,len(ids),dict(attempts=attempts,positive_trials=trials),**options)
+            operation('END',kind,forwards,len(ids),dict(attempts=attempts,positive_trials=trials),**options)
         forwards+=1
         if compiled_forward is not None:merge_start=time.monotonic_ns()
         if resident:
@@ -2263,6 +2283,15 @@ def wp2_control_capture(jax,jp,forward,euler,full_m,sample,contact_sample,model,
     if point_joint_braking:
         _,_,braking_bounds,_,_,_,_=model_arrays(np,viability_model,device_bounds=True)
     for step in range(horizon):
+        if lane_local:
+            step_ids=list(operation.active_ids)
+            if not step_ids:break
+            lanes=len(step_ids)
+            pre=select_rows(full_pre,step_ids,width)
+            requested_target=full_requested[step_ids]
+            shape=pre.ctrl.shape;template=schema(jax.tree_util.tree_leaves(pre))
+            step_active.append(np.isin(np.arange(width),step_ids))
+            step_integrated.append(np.zeros(width,np.bool_))
         if held_scan is not None and segment is None:segment=dispatch_suffix(pre,step)
         point_recheck=segment is not None and segment[1][step][0]==0
         if point_recheck:
@@ -2315,6 +2344,7 @@ def wp2_control_capture(jax,jp,forward,euler,full_m,sample,contact_sample,model,
             c2_attempts.append(dict(point=point,attempts=attempts))
             if profile:phases['point_ns']+=time.monotonic_ns()-phase_ns
         active=list(range(lanes));previous=None
+        obs_for_capture=None
         # Model-bound producer only, cleared at every new physical pre-state.
         # Cold independent geometry replay never receives this cache.
         pose_cache={} if compiled_forward is not None and c2_coupled else None
@@ -2429,16 +2459,51 @@ def wp2_control_capture(jax,jp,forward,euler,full_m,sample,contact_sample,model,
                             if profile:phases['gate_ns']+=time.monotonic_ns()-phase_ns
                             continue
                     if profile:phases['gate_ns']+=time.monotonic_ns()-phase_ns
-                    return carry_result(initial),receipt(7,failure(packet,solved))
+                    if not lane_local or gate is None:
+                        return carry_result(initial),receipt(7,failure(packet,solved))
+                    # A finite independently reconstructed failed successor
+                    # is a held policy-terminal candidate, not a numerical
+                    # failure. Preserve rejected solve and pre-state; never
+                    # integrate it or replace the raw carry with its qacc.
+                    lane_ok=np.asarray(gate['lane_feasible'],np.bool_)
+                    if geometry is not None:lane_ok=lane_ok&geometry['lane_feasible']
+                    need(lane_ok.shape==(lanes,) and not lane_ok.all(),
+                         'WP5 lane-local rejected successor inventory')
+                    failed_ids=[step_ids[i] for i in np.flatnonzero(~lane_ok)]
+                    operation('BEGIN','terminal',integrations,len(failed_ids),{},lane_ids=failed_ids)
+                    operation('END','terminal',integrations,len(failed_ids),{},lane_ids=failed_ids)
+                    keep=np.flatnonzero(lane_ok).tolist()
+                    if not keep:
+                        break
+                    # Reuse the exact already evaluated successful lanes.
+                    # The full final attempt remains in the evidence group.
+                    old_width=lanes
+                    pre,solved,packet=select_rows((pre,solved,packet),keep,old_width)
+                    obs_for_capture=select_rows(attempt['observation'],keep,old_width)
+                    requested_target=requested_target[keep]
+                    q,v,acc,u=(x[keep] for x in (q,v,acc,u))
+                    step_ids=[step_ids[i] for i in keep]
+                    lanes=len(step_ids);shape=pre.ctrl.shape
+                    template=schema(jax.tree_util.tree_leaves(pre))
+                    gate=one_step_viability(np,viability_model,requested_target,u,q,v,acc,
+                        research_carry=research_carry,research_batch=True,joint_proposal=True)
+                    need(gate['applied_in_conditional_interval'] is True,
+                         'WP5 lane-local retained solve viability')
+                    break
             if from_scan is not None:
                 need(from_scan[0][1]==lanes and from_scan[0][4] in (0,2,5,8),
                      'WP5 scan missing same-solve Euler')
             if profile:phases['gate_ns']+=time.monotonic_ns()-phase_ns
             break
+        if lane_local and not operation.active_ids:
+            break
+        if lane_local:
+            need(step_ids==operation.active_ids,'WP5 lane-local Euler inventory')
         if profile:phase_ns=time.monotonic_ns()
         # The only allowed carry rounding is qpos/qvel, once after wide Euler.
         wide=solved.replace(qpos=solved.qpos.astype(jp.float64),qvel=solved.qvel.astype(jp.float64))
-        if operation is not None:operation('BEGIN','euler',integrations,lanes,{})
+        euler_options=dict(lane_ids=step_ids) if lane_local else {}
+        if operation is not None:operation('BEGIN','euler',integrations,lanes,{},**euler_options)
         if from_scan is None:
             post=euler(model,wide) if compiled_forward is None else compiled_forward.integrate(wide)
         else:
@@ -2446,7 +2511,7 @@ def wp2_control_capture(jax,jp,forward,euler,full_m,sample,contact_sample,model,
             post=rounded.replace(qpos=wide_qpos,qvel=wide_qvel)
         if operation is not None:
             jax.block_until_ready(post)
-            operation('END','euler',integrations,lanes,{})
+            operation('END','euler',integrations,lanes,{},**euler_options)
         integrations+=1
         if post.qpos.dtype!=jp.float64 or post.qvel.dtype!=jp.float64:
             return carry_result(initial),receipt(2,failure(packet,post))
@@ -2495,8 +2560,11 @@ def wp2_control_capture(jax,jp,forward,euler,full_m,sample,contact_sample,model,
             phases['euler_and_post_ns']+=done_ns-phase_ns
             phase_ns=done_ns
         prefix.append(capture_observation(pre,solved,post,packet,wide_qpos,wide_qvel,
-                                         observation=attempt['observation'] if c2_held else None))
+                                         observation=(obs_for_capture if obs_for_capture is not None else attempt['observation']) if c2_held else None))
         pre=post
+        if lane_local:
+            full_pre=wp5_correction_lanes(jax,jp,full_pre,jp.asarray(step_ids,jp.int32),width=width,replacement=post)
+            step_integrated[-1][step_ids]=True
         if c2_compact_capture:
             # The accepted same-step anchor now exists. Keep exact compact
             # host bytes, not all rejected device observations until tick end.
@@ -2515,10 +2583,13 @@ def wp2_control_capture(jax,jp,forward,euler,full_m,sample,contact_sample,model,
             previous=None
         if profile:phases['capture_ns']+=time.monotonic_ns()-phase_ns
     # Endpoint always retains the last integrated target. No new projection.
+    if lane_local:
+        pre=full_pre;requested_target=full_requested;step_ids=all_ids
+        lanes=width;shape=initial.ctrl.shape;template=full_template
     if profile:phase_ns=time.monotonic_ns()
     if held_scan is not None and segment is None:segment=dispatch_suffix(pre,horizon)
     cached=None if segment is None else (segment[1][-1],segment[0]['endpoint']['frame'])
-    endpoint,packet,ok,_=solve(pre,cached=cached)
+    endpoint,packet,ok,_=solve(pre,cached=cached,endpoint=True)
     if cached is not None:need(ok==(cached[0][4]!=3),'WP5 scan endpoint solver mismatch')
     if not ok:return carry_result(initial),receipt(3,failure(packet,endpoint))
     if strict_physical:
@@ -2689,6 +2760,10 @@ def wp5_terminal_delivery(jax,jp,env,state,action,requested,views,substeps):
     every lane's exact input/target/terminal witness before making a row.
     The callback count is a structural trace guard, not a native count.
     """
+    # A mixed-duration physical fixture must never enter the legacy reward
+    # and collector ABI, even if this particular batch has no closed lane.
+    need(not any(k in substeps for k in ('accepted_mask','terminal_at','elapsed_seconds')),
+         'WP5 mixed-duration terminal reward/learner binding HELD')
     def equal(a,b):
         need(a.shape==b.shape and a.dtype==b.dtype,'WP5 device leaf schema')
         if jp.issubdtype(a.dtype,jp.floating):
@@ -3230,8 +3305,8 @@ def wp4_host_projection(native_raw, joystick_raw=None, *, research_batch=False,p
     return dict(binding=binding,joystick=source)
 
 
-def wp4_substeps(jp,initial,requested,views,packet,*,research_batch=False,c2_held=False):
-    """Translate complete same-solve M1 rows to existing LF0 evidence schema.
+def wp4_substeps(jp,initial,requested,views,packet,*,research_batch=False,c2_held=False,lane_local=False):
+    """Translate same-solve M1 rows to LF0 evidence or held masked lane transport.
 
     No forward/Euler. Transport checks are not independent solver or model
     qualification; the independent physical reader remains mandatory.
@@ -3244,10 +3319,14 @@ def wp4_substeps(jp,initial,requested,views,packet,*,research_batch=False,c2_hel
         return (a.shape==b.shape and a.dtype==b.dtype and np.isfinite(a).all()
                 and np.isfinite(b).all() and a.tobytes()==b.tobytes())
     need(type(c2_held) is bool and ('c2_attempts' in packet)==c2_held,'WP5 C2 substep transport scope')
+    need(type(lane_local) is bool and ('lane_local' in packet)==lane_local and
+         (not lane_local or (research_batch and c2_held)),'WP5 lane-local substep transport scope')
     need(type(packet) is dict and int(packet['mode'])==1 and int(packet['stage'])==0
-         and (11<=int(packet['forwards'])<=51 if c2_held else int(packet['forwards'])==11)
-         and int(packet['integrations'])==10
-         and len(packet['prefix'])==10 and not packet['failed'],'WP4 complete M1 packet')
+         and ((2<=int(packet['forwards'])<=51) if lane_local else
+              (11<=int(packet['forwards'])<=51 if c2_held else int(packet['forwards'])==11))
+         and int(packet['integrations'])==len(packet['prefix'])
+         and (0<=len(packet['prefix'])<=10 if lane_local else len(packet['prefix'])==10)
+         and not packet['failed'],'WP4 complete M1 packet')
     req=np.asarray(requested)
     need(type(research_batch) is bool,'WP5 substeps scope')
     if research_batch:need(req.ndim==2 and 1<=req.shape[0]<=WP5_SHARD,'WP5 bounded substeps batch')
@@ -3260,30 +3339,60 @@ def wp4_substeps(jp,initial,requested,views,packet,*,research_batch=False,c2_hel
     need(np.asarray(applied).shape==prefix+(29,) and np.asarray(applied).dtype==np.float32,
          'WP4 applied target schema')
     q,v=initial.qpos,initial.qvel
+    if lane_local:
+        life=packet['lane_local'];width=prefix[0]
+        need(type(life) is dict and set(life)=={'accepted_substeps','terminal_at','step_active','step_integrated'},
+             'WP5 lane-local duration inventory')
+        count,terminal_at,active,integrated=(np.asarray(life[k]) for k in
+            ('accepted_substeps','terminal_at','step_active','step_integrated'))
+        steps=len(packet['c2_attempts'])
+        need(count.shape==terminal_at.shape==(width,) and count.dtype==terminal_at.dtype==np.int32
+             and 1<=steps<=10 and active.shape==integrated.shape==(steps,width)
+             and active.dtype==integrated.dtype==np.bool_ and np.all((terminal_at>=-1)&(terminal_at<10))
+             and np.all(count==np.where(terminal_at<0,10,terminal_at)),
+             'WP5 lane-local duration schema')
+        clock=np.arange(steps)[:,None]
+        need(np.array_equal(active,(terminal_at[None,:]<0)|(clock<=terminal_at[None,:]))
+             and np.array_equal(integrated,clock<count[None,:]) and
+             np.all(active.any(axis=1)) and np.array_equal(integrated.sum(axis=0),count)
+             and int(integrated.any(axis=1).sum())==len(rows),'WP5 lane-local duration chronology')
+        # Terminal lanes have no further physics row. Zero-filled tensor
+        # storage below is explicitly masked and never counted as a solve.
+        accepted_mask=np.arange(10)[:,None]<count[None,:]
+        last_target=np.asarray(initial.ctrl).copy()
+        q,v=np.asarray(q).copy(),np.asarray(v).copy()
     if research_batch:
         from .lf1_r4_solver_exit_witness import read_wp3_normalized_carry
         def qpos_lineage(raw,evaluated,*,endpoint=False):
             a,b=np.asarray(raw),np.asarray(evaluated)
-            need(a.shape==b.shape==prefix+(36,) and a.dtype==b.dtype==np.float32
+            need(a.shape==b.shape and a.ndim==2 and a.shape[-1]==36 and
+                 (lane_local or a.shape==prefix+(36,)) and a.dtype==b.dtype==np.float32
                  and np.isfinite(a).all() and np.isfinite(b).all(),'WP5 qpos lineage schema')
-            for i in range(prefix[0]):
+            for i in range(len(a)):
                 if endpoint:
                     need(all(abs(float(np.linalg.norm(x[3:7].astype(np.float64)))-1.)<=1e-5
                              for x in (a[i],b[i])),'WP5 terminal quaternion norm')
                 need(exact(a[i],b[i]) or read_wp3_normalized_carry(a[i],b[i]),
                      'WP5 same-solve qpos lineage lane '+str(i))
-    for r in rows:
+    for step,r in enumerate(rows):
         t=r['trace'];s=r['physical']
-        need(exact(r['input_qpos'],q) and exact(r['input_qvel'],v),'WP4 input carry lineage')
+        ids=np.flatnonzero(integrated[step]) if lane_local else None
+        q0,v0=(q[ids],v[ids]) if lane_local else (q,v)
+        need(exact(r['input_qpos'],q0) and exact(r['input_qvel'],v0),'WP4 input carry lineage')
         row_target=t['ctrl'] if c2_held else applied
         need(exact(t['ctrl'],row_target) and exact(s['ctrl'],row_target)
              and exact(s['qpos'],t['pre_qpos'][...,7:]) and exact(s['qvel'],t['pre_qvel'][...,6:]),
              'WP4 substep physical identity')
         if research_batch:
-            qpos_lineage(q,t['pre_qpos'])
-            need(exact(v,t['pre_qvel']),'WP5 same-solve qvel lineage')
-        q,v=t['post_qpos'],t['post_qvel']
-    if c2_held:need(exact(rows[-1]['trace']['ctrl'],applied),'WP5 C2 last integrated endpoint target')
+            qpos_lineage(q0,t['pre_qpos'])
+            need(exact(v0,t['pre_qvel']),'WP5 same-solve qvel lineage')
+        if lane_local:
+            q[ids]=np.asarray(t['post_qpos']);v[ids]=np.asarray(t['post_qvel'])
+            last_target[ids]=np.asarray(t['ctrl'])
+        else:q,v=t['post_qpos'],t['post_qvel']
+    if c2_held:
+        need(exact(last_target if lane_local else rows[-1]['trace']['ctrl'],applied),
+             'WP5 C2 last integrated endpoint target')
     if research_batch:qpos_lineage(q,endpoint['qpos'],endpoint=True)
     need(exact(q,views['raw'].qpos) and exact(v,views['raw'].qvel)
          and exact(endpoint['qpos'],views['evaluated'].qpos)
@@ -3292,15 +3401,28 @@ def wp4_substeps(jp,initial,requested,views,packet,*,research_batch=False,c2_hel
          and exact(applied,views['raw'].ctrl) and exact(applied,views['evaluated'].ctrl),
          'WP4 terminal transport identity')
     physical=[r['physical'] for r in rows]
-    need(all(set(x)==set(physical[0]) for x in physical),'WP4 trace inventory')
-    trace={k:jp.stack([jp.asarray(x[k]) for x in physical]) for k in physical[0]}
+    exemplar=endpoint['physical'] if lane_local else physical[0]
+    need(all(set(x)==set(exemplar) for x in physical),'WP4 trace inventory')
+    if lane_local:
+        trace={}
+        for k,value in exemplar.items():
+            value=np.asarray(value)
+            need(value.shape[:1]==(width,),'WP5 lane-local physical trace axis')
+            dense=np.zeros((10,)+value.shape,value.dtype)
+            for step,x in enumerate(physical):
+                ids=np.flatnonzero(integrated[step]);row=np.asarray(x[k])
+                need(row.shape==(len(ids),)+value.shape[1:] and row.dtype==value.dtype,
+                     'WP5 lane-local physical trace shape')
+                dense[step,ids]=row
+            trace[k]=jp.asarray(dense)
+    else:trace={k:jp.stack([jp.asarray(x[k]) for x in physical]) for k in exemplar}
     need(all(np.isfinite(np.asarray(x)).all() for x in trace.values()),'WP4 finite trace')
     for k in trace:
         need(all(np.asarray(x[k]).dtype==np.asarray(trace[k]).dtype for x in physical),
              'WP4 trace dtype changed '+k)
     if research_batch:
         for k in trace:need(trace[k].shape[:2]==(10,prefix[0]),'WP5 substep trace lane coverage '+k)
-    summary=dict(count=jp.full(prefix,10,dtype=jp.int32),finite=jp.ones(prefix,dtype=jp.bool_),trace=trace,
+    summary=dict(count=jp.asarray(count) if lane_local else jp.full(prefix,10,dtype=jp.int32),finite=jp.ones(prefix,dtype=jp.bool_),trace=trace,
         maxima={k:jp.max(trace[k],axis=0) for k in SUBSTEP_EXCESS_FIELDS},
         positive_counts={k:jp.sum(trace[k]>0,axis=0,dtype=jp.int32) for k in SUBSTEP_EXCESS_FIELDS},
         foot_foot_ticks=jp.sum(trace['foot_foot_contact'],axis=0,dtype=jp.int32),
@@ -3317,12 +3439,17 @@ def wp4_substeps(jp,initial,requested,views,packet,*,research_batch=False,c2_hel
         def lane(x,i,trace_field=False):
             if type(x) is dict:return {k:lane(v,i,trace_field or k=='trace') for k,v in x.items()}
             a=np.asarray(x)
-            return (a[:,i] if trace_field else a[i]).tolist()
-        for i in range(prefix[0]):replay_substeps(lane(summary,i))
+            return (a[:int(count[i]),i] if lane_local and trace_field else a[:,i] if trace_field else a[i]).tolist()
+        for i in range(prefix[0]):
+            if lane_local:replay_substeps(lane(summary,i),allow_partial=True)
+            else:replay_substeps(lane(summary,i))
     else:replay_substeps(lists(summary))
     need(all(np.all(np.asarray(trace[k])==0) for k in SUBSTEP_EXCESS_FIELDS)
          and bool(jp.all(summary['foot_foot_ticks']==0)) and bool(jp.all(summary['other_contact_ticks']==0)),
          'WP4 strict physical substeps')
+    if lane_local:
+        summary.update(accepted_mask=jp.asarray(accepted_mask),terminal_at=jp.asarray(terminal_at),
+                       elapsed_seconds=jp.asarray(count,jp.float32)*jp.float32(.002))
     return summary
 
 

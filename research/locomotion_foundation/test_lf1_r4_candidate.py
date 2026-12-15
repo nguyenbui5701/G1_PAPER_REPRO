@@ -3200,6 +3200,72 @@ with ExitStack() as stack:
             from pathlib import Path
             from .lf1_r4_candidate import WP2OperationJournal
             from .lf1_r4_solver_exit_witness import read_wp2_operations
+            # Exercise the canonical coordinator itself with a shrinking
+            # active set. Synthetic accelerations are not G1 qualification.
+            from .lf1_r4_candidate import wp4_substeps
+            def lane_forward(m,d):
+                solved,ex,meta,h=cf(m,d)
+                acceleration=z(35).at[6].set(j.where(d.qpos[0]>0.,100.,0.))
+                return solved.replace(qacc=acceleration,qacc_warmstart=acceleration),ex,meta,h
+            def lane_sample(d):
+                return dict(sample(d),qpos=d.qpos[7:],qvel=d.qvel[6:],ctrl=d.ctrl,
+                    requested_force=z(29),actuator_force=z(29),joint_applied_force=z(29),
+                    transmission_force=z(29),foot_foot_contact=j.asarray(False))
+            for all_closed in (False,True):
+                with tempfile.TemporaryDirectory() as td:
+                    path=Path(td);plan='c'*64
+                    q=batch.qpos.at[1,0].set(1.).at[1,7].set(.2965)
+                    if all_closed:q=q.at[:,0].set(1.).at[:,7].set(.2998)
+                    local_start=batch.replace(qpos=q)
+                    request=np.zeros((2,29),np.float32)
+                    qn,vn=np.asarray(q[:,7:]),np.asarray(local_start.qvel[:,6:])
+                    initial_target=project_c1(np,m,request,qn,vn,qn,qn,archived_target=True)['applied']
+                    journal=WP2OperationJournal(path,plan,0,full_control=True,wp5_lanes=2,
+                        compact=True,c2_held=True,lane_local=True)
+                    local_views,local_packet=wp2_control_capture(jax,j,lane_forward,ce,
+                        lambda m,d:d.qM,lane_sample,lambda d:{},cm,local_start,j.asarray(initial_target),
+                        research_carry='M1',research_batch=True,strict_physical=True,
+                        viability_model=m,requested_target=request,full_control=True,
+                        terminal_views=True,c2_held=True,operation=journal)
+                    self.assertEqual(int(local_packet['stage']),0)
+                    expected=[0,0] if all_closed else [10,3]
+                    expected_terminal=[0,0] if all_closed else [-1,3]
+                    self.assertEqual(local_packet['lane_local']['accepted_substeps'].tolist(),expected)
+                    self.assertEqual(local_packet['lane_local']['terminal_at'].tolist(),expected_terminal)
+                    local_ops=read_wp2_operations(path,plan,0,full_control=True,wp5_lanes=2,
+                        c2_held=True,lane_local=True)
+                    self.assertTrue(local_ops['operation_sequence_complete'])
+                    self.assertEqual(local_ops['lane_integrations'],sum(expected))
+                    self.assertEqual(local_ops['accepted_substeps'],expected)
+                    self.assertEqual(local_ops['terminal_at'],expected_terminal)
+                    local_raw=leaf_packet(jax,np,local_packet,268435456)
+                    with self.assertRaisesRegex(ValueError,'lane-local packet decoder scope'):
+                        decode_wp2_packet(local_raw,batch=True,wp5_batch=True,c2_held=True)
+                    local_wire=decode_wp2_packet(local_raw,batch=True,wp5_batch=True,c2_held=True,lane_local=True)
+                    sub=wp4_substeps(j,local_start,j.asarray(request),local_views,local_wire,
+                        research_batch=True,c2_held=True,lane_local=True)
+                    self.assertEqual(sub['count'].tolist(),expected)
+                    self.assertEqual(sub['terminal_at'].tolist(),expected_terminal)
+                    np.testing.assert_array_equal(np.asarray(sub['accepted_mask']).sum(axis=0),expected)
+                    np.testing.assert_allclose(sub['elapsed_seconds'],np.asarray(expected)*.002,rtol=1e-6)
+                    with self.assertRaisesRegex(ValueError,'lane-local substep transport scope'):
+                        wp4_substeps(j,local_start,j.asarray(request),local_views,local_wire,
+                            research_batch=True,c2_held=True)
+                    if all_closed:
+                        for x,y in zip(jax.tree_util.tree_leaves(local_views['raw']),
+                                       jax.tree_util.tree_leaves(local_start)):
+                            self.assertEqual(np.asarray(x).tobytes(),np.asarray(y).tobytes())
+                    else:
+                        for k in ('qpos','qvel'):
+                            frozen=local_wire['prefix'][2]['physics']['trace']['post_'+k][1]
+                            self.assertEqual(np.asarray(getattr(local_views['raw'],k)[1]).tobytes(),frozen.tobytes())
+                        self.assertEqual([r['physics']['trace']['ctrl'].shape[0] for r in local_wire['prefix']],
+                                         [2]*3+[1]*7)
+                    wrong=dict(local_wire,lane_local=dict(local_wire['lane_local'],
+                        accepted_substeps=np.asarray([10,10],np.int32)))
+                    with self.assertRaisesRegex(ValueError,'lane-local duration'):
+                        wp4_substeps(j,local_start,j.asarray(request),local_views,wrong,
+                            research_batch=True,c2_held=True,lane_local=True)
             with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryDirectory() as compact_tmp:
                 path=Path(tmp);plan='a'*64
                 journal=WP2OperationJournal(path,plan,0,full_control=True,wp5_lanes=2,compact=True,c2_held=True)
