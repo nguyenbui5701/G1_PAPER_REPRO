@@ -99,8 +99,11 @@ def make_production_audit(jax,jp,optax,networks,losses,stats,specs,*,return_netw
     infer=networks.make_inference_fn(network)
 
     def finite(tree):
-        return all(bool(jp.all(jp.isfinite(x))) for x in jax.tree_util.tree_leaves(tree)
-                   if hasattr(x,'dtype') and jp.issubdtype(x.dtype,jp.inexact))
+        # Preserve each predicate and dtype treatment, but transfer the scalar
+        # results as one pytree rather than synchronizing once per leaf.
+        flags=tuple(jp.all(jp.isfinite(x)) for x in jax.tree_util.tree_leaves(tree)
+                    if hasattr(x,'dtype') and jp.issubdtype(x.dtype,jp.inexact))
+        return all(bool(x) for x in jax.device_get(flags))
 
     def initialize(seed, reset):
         if type(seed) is not int or not 0<=seed<2**32:
