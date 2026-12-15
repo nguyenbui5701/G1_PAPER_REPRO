@@ -649,6 +649,9 @@ def read_wp5_c2_braking_point(model,q,v,point,prior,*,allowed=None,multi_joint=F
             l,r=left.astype(np.float32),right.astype(np.float32)
             l=np.where(l.astype(np.float64)<left,np.nextafter(l,np.float32(np.inf)),l)
             r=np.where(r.astype(np.float64)>right,np.nextafter(r,np.float32(-np.inf)),r)
+            if multi_joint:
+                l=np.maximum(l,point['lower'][lane])
+                r=np.minimum(r,point['upper'][lane])
             valid=(left<=right)&(l<=r)&np.isfinite(l)&np.isfinite(r)
             target[lane]=np.where(valid,np.minimum(np.maximum(l,target[lane]),r),target[lane])
         if multi_joint and len(order)>1 and changed:

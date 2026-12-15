@@ -279,6 +279,11 @@ def wp5_c2_braking_point(np,model,q,v,point,prior,*,allowed=None,multi_joint=Fal
             _,_,(x,y)=_euler_enclosure(np,dt,q[lane],v[lane],acc)
             guard=_force_rounding_bound(np,gain,slo,shi,x,y)
             lo,hi,ordered=_target_interval(np,gain,forces,slo,shi,x,y,guard)
+            if multi_joint:
+                # The prior-tangent force forecast must not open the actual
+                # current point interval checked by the scan handoff.
+                lo=np.maximum(lo,point['lower'][lane])
+                hi=np.minimum(hi,point['upper'][lane])
             valid=ordered&(lo<=hi)&np.isfinite(lo)&np.isfinite(hi)
             target[lane]=np.where(valid,np.clip(target[lane],lo,hi),target[lane])
         if multi_joint and len(order)>1 and changed:

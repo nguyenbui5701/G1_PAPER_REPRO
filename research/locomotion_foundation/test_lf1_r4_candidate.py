@@ -1384,6 +1384,14 @@ class R4CandidateTest(unittest.TestCase):
         self.assertGreater(coupled[0,1],0.)
         self.assertEqual(single[0,1],0.)
         self.assertTrue(np.all(coupled>=lo) and np.all(coupled<=hi))
+        # Forecast clipping in the cross-control path cannot enlarge the
+        # current point box, even if the two boxes conflict.
+        narrow=dict(applied=u,lower=np.full_like(q,-.001),upper=np.full_like(q,.001))
+        eligible=np.ones(1,np.bool_)
+        proposed=wp5_c2_braking_point(np,m,q,v,narrow,prior,allowed=eligible,multi_joint=True)
+        reference=read_wp5_c2_braking_point(m,q,v,narrow,prior,allowed=eligible,multi_joint=True)
+        self.assertEqual(proposed.tobytes(),reference.tobytes())
+        self.assertTrue(np.all(proposed>=narrow['lower']) and np.all(proposed<=narrow['upper']))
 
     def test_wp5_joint_braking_requires_a_new_solve(self):
         from .lf1_r4_candidate import one_step_viability,wp5_c2_geometry_viability,wp5_c2_braking_point
