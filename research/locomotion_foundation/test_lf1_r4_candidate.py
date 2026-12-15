@@ -85,6 +85,13 @@ class R4CandidateTest(unittest.TestCase):
             self.assertTrue(bool(geometry_stop['aborted']))
             self.assertEqual(geometry_stop['substeps']['code'][0].tolist(),[0,7])
             self.assertFalse(np.any(geometry_stop['substeps']['integrations']))
+            guarded=compiled.control_scan(witness,sample,lambda d:dict(valid=j.asarray(True)),
+                geometry,lambda q:q,point_joint_braking=True)
+            outward=init.replace(qpos=q.at[1,7].set(.29),qvel=v.at[1,6].set(1.))
+            stopped=guarded(outward,u.at[1,0].set(.29))
+            self.assertEqual(stopped['substeps']['code'][1].tolist(),[0,7])
+            self.assertEqual(stopped['substeps']['forwards'][:2].tolist(),[[1,1],[0,0]])
+            self.assertEqual(stopped['substeps']['integrations'][:2].tolist(),[[1,1],[0,0]])
 
     def test_wp5_c2_geometry_guard_and_partition(self):
         """Geometry proposal is not acceptance; no padded or inactive solves."""
@@ -1260,8 +1267,8 @@ class R4CandidateTest(unittest.TestCase):
             self.assertEqual(sr['unknown_lanes'],1)
 
     def test_wp5_joint_braking_requires_a_new_solve(self):
-        from .lf1_r4_candidate import one_step_viability,wp5_c2_geometry_viability
-        from .lf1_r4_solver_exit_witness import read_one_step_viability,read_wp5_c2_coupled_geometry
+        from .lf1_r4_candidate import one_step_viability,wp5_c2_geometry_viability,wp5_c2_braking_point
+        from .lf1_r4_solver_exit_witness import read_one_step_viability,read_wp5_c2_coupled_geometry,read_wp5_c2_braking_point
         m=model()
         m['reset_geometry']=dict(collision_pose=dict(pairs=[[8,55],[22,71],[17,31]],
                 ids=[8,55,22,71,17,31],clearance=1e-6))
@@ -1293,6 +1300,12 @@ class R4CandidateTest(unittest.TestCase):
         gate=one_step_viability(np,m,original,target,q[:,7:],v[:,6:],resolved,**kwargs)
         self.assertTrue(read_one_step_viability(m,original,target,q[:,7:],v[:,6:],resolved,gate,
                                                 **kwargs)['applied_in_conditional_interval'])
+        point=project_c1(np,m,u,q[:,7:],v[:,6:],q[:,7:],q[:,7:],archived_target=True)
+        braking=wp5_c2_braking_point(np,m,q[:,7:],v[:,6:],point,obs)
+        self.assertEqual(braking.tobytes(),read_wp5_c2_braking_point(
+            m,q[:,7:],v[:,6:],point,obs).tobytes())
+        self.assertLess(braking[0,0],point['applied'][0,0])
+        self.assertEqual(braking[1].tobytes(),point['applied'][1].tobytes())
 
     def test_robust_interval(self):
         q=np.zeros(29,np.float32);a=np.ones_like(q);p=project_c1(np,model(),a,q,q,q-.05,q+.05)

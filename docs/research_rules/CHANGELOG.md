@@ -2644,3 +2644,7 @@ Reuse the existing coupled C2 proposal with one extra physics step of closing re
 ## 2026-12-15 — LF1 v2.4.9 measured geometry reserve outcome and bounded follow-up
 
 Record the fifth pilot's measured throughput and repeated geometry STOP. The next exact direct plan uses a 22 ms proposal with a 0.3 mm cap on additional requested successor gap relative to 12 ms. The original acceptance and historical proposal readers remain available by their existing dispositions.
+
+## 2026-12-15 — LF1 v2.4.9 early joint-timing proposal
+
+Record actual closure of the earlier geometry boundary and the subsequent ankle range STOP. The direct pilot now requests an earlier bounded contact-tangent joint target before the first solve in a threatened substep. The native scan and independent reader bind the handoff. The original physical predicates and proposal cap still govern actual solves.

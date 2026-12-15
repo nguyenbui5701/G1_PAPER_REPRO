@@ -184,6 +184,54 @@ def _wp5_scan_point(xp,g,joint,force,slo,shi,q,requested):
     return dict(target=target,valid=valid,lower=lo,upper=hi,guard=guard,
                 interval=interval,finite=finite,demand=demand,request_finite=request_finite)
 
+def _wp5_point_joint_risk(xp,joints,q,v):
+    q,v=q.astype(xp.float64),v.astype(xp.float64)
+    distance=xp.where(v<0,q-joints[:,0],joints[:,1]-q)
+    return distance,(v!=0)&(distance<abs(v)*(3./256.))
+
+
+def _wp5_c2_response(np,mass,jacobian,weight,gain):
+    rows=jacobian.astype(np.float64)
+    return np.linalg.solve(mass+(rows.T*weight)@rows,np.eye(35,dtype=np.float64)[:,6:]*gain)[6:]
+
+
+def wp5_c2_braking_point(np,model,q,v,point,prior):
+    """First target at a new substep, using the preceding accepted tangent."""
+    _,gain,joints,_,_,_,_=model_arrays(np,model,device_bounds=True)
+    distance,risk=_wp5_point_joint_risk(np,joints,q,v)
+    target=point['applied'].copy()
+    trace=prior['trace'];ex=prior['solver']['exit']
+    for lane in np.flatnonzero(risk.any(axis=1)):
+        ids=np.flatnonzero(risk[lane]);j=ids[np.argmin(distance[lane,ids]/abs(v[lane,ids]))]
+        direction=1. if v[lane,j]<0 else -1.
+        response=_wp5_c2_response(np,prior['mass'][lane],trace['efc_J'][lane],
+                                  ex['efc_D'][lane]*ex['active'][lane],gain)
+        axis=direction*response[j]
+        need(np.isfinite(axis).all(),'WP5 early joint contact response')
+        baseline=target[lane].astype(np.float64)
+        previous=trace['ctrl'][lane].astype(np.float64)
+        lower,upper=(point[k][lane].astype(np.float64) for k in ('lower','upper'))
+        initial=direction*trace['qacc'][lane,j+6]+axis@(baseline-previous)
+        required=float(v[lane,j])**2/(2.*distance[lane,j]) if distance[lane,j]>0 else np.inf
+        deficit=required-initial
+        if deficit<=0:continue
+        endpoint=np.where(axis>0,upper,np.where(axis<0,lower,baseline))
+        scale=float(np.max(np.abs(axis)))
+        if scale==0:continue
+        if axis@(endpoint-baseline)<=deficit:
+            target[lane]=endpoint
+            continue
+        ray=axis/scale
+        moving=ray!=0
+        left,right=0.,float(np.max((endpoint-baseline)[moving]/ray[moving]))
+        for _ in range(32):
+            mid=(left+right)*.5
+            if axis@(np.clip(baseline+mid*ray,lower,upper)-baseline)>=deficit:right=mid
+            else:left=mid
+        target[lane]=np.clip(baseline+right*ray,lower,upper)
+    return target
+
+
 def project_c1(np,model,action,q,v,reach_lo,reach_hi,*,archived_target=False,motion_bounds=None,point_feedback=False,proposal_outside_joint=False):
     """Conditional constant target; no certified reachability or dispatch.
 
@@ -468,12 +516,9 @@ def wp5_c2_geometry_viability(np,model,gap_fn,qpos,qvel,acceleration,mass,applie
             j=np.arange(29)
             pose[j,7+j]+=1e-4
             grad=((gaps(pose)-gw[i])/1e-4).T
-            rows=jacobian[i].astype(np.float64)
-            hessian=mass[i]+(rows.T*(stiffness[i]*active[i]))@rows
             # Fixed active-set tangent of the solved pyramidal objective.
             # Contact changes and FP32 rounding are checked on the next solve.
-            drive=np.eye(35,dtype=np.float64)[:,6:]*gain
-            response=dt*dt*np.linalg.solve(hessian,drive)[6:]
+            response=dt*dt*_wp5_c2_response(np,mass[i],jacobian[i],stiffness[i]*active[i],gain)
             sensitivity=grad@response
             need(np.isfinite(sensitivity).all(),'WP5 C2 coupled sensitivity')
             l,h=lower[i].astype(np.float64),upper[i].astype(np.float64)
@@ -680,7 +725,7 @@ class _WP5CompiledForward:
             finite(post)&jp.all(jp.stack([jp.array_equal(getattr(post,k),getattr(solved,k))
                 for k in ('qacc','qacc_warmstart','efc_force','qfrc_constraint','ctrl')])))
 
-    def control_scan(self,viability_model,sample,contact,geometry,normalize,*,capture=False):
+    def control_scan(self,viability_model,sample,contact,geometry,normalize,*,capture=False,point_joint_braking=False):
         """M1 scan, with a bounded suffix witness for held host correction."""
         import jax.numpy as jp
         import numpy as np
@@ -740,9 +785,12 @@ class _WP5CompiledForward:
                     record['frame']=(initial,blank_packet,initial,blank_wide) if frame is None else frame
                 return record
 
-            def step(pre):
+            def step(pre,index):
                 point=_wp5_scan_point(jp,g,joint,force,slo,shi,pre.qpos[:,7:],requested)
                 target,valid=point['target'],point['valid']
+                if point_joint_braking:
+                    _,risk=_wp5_point_joint_risk(jp,joint,pre.qpos[:,7:],pre.qvel[:,6:])
+                    valid=valid&~((index>0)&jp.any(risk,axis=-1))
                 point_code=jp.where(valid,0,7).astype(jp.int32)
 
                 def solve(_):
@@ -789,7 +837,8 @@ class _WP5CompiledForward:
 
             def body(carry,tick_index):
                 pre,stopped=carry
-                post,tick=jax.lax.cond(stopped|(tick_index<start),lambda d: (d,row(zeros)),step,pre)
+                post,tick=jax.lax.cond(stopped|(tick_index<start),lambda d: (d,row(zeros)),
+                                      lambda d:step(d,tick_index),pre)
                 return (post,stopped|jp.any(tick['code'])),tick
 
             # LF0 uses scan with the same ten Euler substeps. Keep the
@@ -1573,6 +1622,7 @@ def wp2_control_capture(jax,jp,forward,euler,full_m,sample,contact_sample,model,
     require_cached=True
     joint_proposal=False
     closing_gap_steps=None
+    point_joint_braking=False
     if wp5_actual:
         need(isinstance(operation,WP2OperationJournal) and operation.wp5 and
              operation.wp5_reset==reset_only and operation.compact and terminal_views,
@@ -1591,6 +1641,9 @@ def wp2_control_capture(jax,jp,forward,euler,full_m,sample,contact_sample,model,
                 if joint_proposal:
                     force_only_first=recover_closing_gap=True
                     closing_gap_steps=plan['closing_gap_proposal_steps']
+                    need(plan['point_joint_braking']=='PREVIOUS_SOLVE_STOPPING_DISTANCE_V1',
+                         'WP5 pilot early joint proposal scope')
+                    point_joint_braking=True
             need(actual_scan==(plan['schema'] in
                   (WP5_C2_SCAN_PHYSICAL_SCOPE,WP5_PILOT_SCOPE) and not reset_only),
                  'WP5 C2 native scan plan scope')
@@ -2084,6 +2137,8 @@ def wp2_control_capture(jax,jp,forward,euler,full_m,sample,contact_sample,model,
         return outcome,rows
 
     pre=initial;segment=None
+    if point_joint_braking:
+        _,_,braking_bounds,_,_,_,_=model_arrays(np,viability_model,device_bounds=True)
     for step in range(horizon):
         if held_scan is not None and segment is None:segment=dispatch_suffix(pre,step)
         point_recheck=segment is not None and segment[1][step][0]==0
@@ -2114,7 +2169,20 @@ def wp2_control_capture(jax,jp,forward,euler,full_m,sample,contact_sample,model,
             if not c2_attempts:
                 need(np.asarray(target).tobytes()==point['applied'].tobytes(),
                      'WP5 C2 held initial proposal identity')
-            target=jp.asarray(point['applied'])
+            proposed=point['applied']
+            if point_joint_braking and step:
+                _,risk=_wp5_point_joint_risk(np,braking_bounds,cq,cv)
+                lanes_at_risk=np.flatnonzero(risk.any(axis=1))
+                if lanes_at_risk.size:
+                    need(point_recheck,'WP5 scan dispatched before early joint proposal')
+                    prior=prefix[-1];physics=prior['physics'];trace=physics['trace'];ex=prior['solver']['exit']
+                    operands=jax.device_get(dict(mass=physics['mass'],trace={k:trace[k] for k in
+                        ('qacc','ctrl','efc_J')},solver=dict(exit={k:ex[k] for k in ('efc_D','active')})))
+                    proposed=wp5_c2_braking_point(np,viability_model,cq,cv,point,operands)
+                    print('WP5_EARLY_JOINT_PROPOSAL '+json.dumps(dict(control=operation.index,
+                        shard=operation.out.parent.name,substep=step,risk_lanes=lanes_at_risk.tolist(),
+                        changed_lanes=np.flatnonzero(np.any(proposed!=point['applied'],axis=1)).tolist())),flush=True)
+            target=jp.asarray(proposed)
             attempts=[]
             c2_attempts.append(dict(point=point,attempts=attempts))
             if profile:phases['point_ns']+=time.monotonic_ns()-phase_ns
@@ -4460,12 +4528,12 @@ def bind_wp2_model(api, root, inputs, r3_raw, *, research_cap=3,adaptive=False,s
              'WP5 C2 retained input byte roundtrip')
         return pre,req,act,proposal
 
-    def build_c2_scan(timing):
+    def build_c2_scan(timing,*,point_joint_braking=False):
         """Compile lazily after durable scan BEGIN, then reuse the same executable."""
         import time
         candidate_scan=compiled_forward.control_scan(inputs['model'],env._lf0_physical_sample,
             contact_sample,geometry_oracle(device=True),projected.__globals__['smooth'].math.normalize,
-            capture=True)
+            capture=True,point_joint_braking=point_joint_braking)
         executable=None
         def execute(state,requested,start_index):
             nonlocal executable
@@ -5087,6 +5155,8 @@ def bind_wp2_model(api, root, inputs, r3_raw, *, research_cap=3,adaptive=False,s
             if pilot_native:
                 need(c2_coupled and physical_plan['closing_gap_proposal_steps']==11,
                      'WP5 pilot provider closing-gap proposal scope')
+                need(physical_plan['point_joint_braking']=='PREVIOUS_SOLVE_STOPPING_DISTANCE_V1',
+                     'WP5 pilot provider early joint proposal scope')
             need(pilot_native or wp5_capture.out.name=='shard_001','WP5 C2 fresh-only collector namespace')
         need(search_rule is None or wp5_capture is not None,'WP5 R5 requires fresh batch provider')
         exact_limits(limits)
@@ -5164,7 +5234,7 @@ def bind_wp2_model(api, root, inputs, r3_raw, *, research_cap=3,adaptive=False,s
                     c2_held=c2_held,scan_held=pilot_native)
                 pending=True
                 if pilot_native and not pilot_scan:
-                    pilot_scan.append(build_c2_scan(pilot_scan_timing))
+                    pilot_scan.append(build_c2_scan(pilot_scan_timing,point_joint_braking=True))
                 return wp2_control_capture(jax,jp,projected,forward.euler,support.full_m,
                     env._lf0_physical_sample,contact_sample,model,initial,jp.asarray(applied),
                     research_carry='M1',research_batch=True,strict_physical=True,operation=journal,
@@ -6545,6 +6615,7 @@ def wp5_pilot_plan(root):
         forward_compile_rule='LAZY_EXACT_ABI_V1',
         joint_proposal_rule='SAME_STATE_JOINT_BRAKING_V1',
         closing_gap_proposal_steps=11,
+        point_joint_braking='PREVIOUS_SOLVE_STOPPING_DISTANCE_V1',
         retained_training_rows=0,learning_rate=.0001,runtime_authorized=False,
         production_authorized=False,retry_allowed=False)
     return plan,c,retained,evidence
