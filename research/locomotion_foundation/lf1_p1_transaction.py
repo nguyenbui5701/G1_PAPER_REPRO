@@ -2120,7 +2120,7 @@ class WP5Rollout:
         """Held single fresh rollout. Reopen the journal and independently
         replay the candidate outside the live reader group before returning.
         """
-        need(not self.pilot_held,'WP5 pilot transaction HOLD')
+        need(not getattr(self,'pilot_held',False),'WP5 pilot transaction HOLD')
         from .lf1_r4_candidate import wp5_live_worker
         wp5_live_worker()
         from .lf1_p0 import JournalWriter,read_journal
