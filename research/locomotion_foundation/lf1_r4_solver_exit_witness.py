@@ -4630,6 +4630,10 @@ def read_wp5_physical_edge(jax,out,tick,receipts,operations,inputs,limits,metada
          same(row[ex+"['lf0_applied_target']"],final_target),
          'WP5 physical to PPO action/target transport')
     target_path=ex+"['lf0_wp5_target']['applied_targets']"
+    initial_ctrl_path=ex+"['lf0_wp5_target']['initial_ctrl']"
+    need((initial_ctrl_path in row)==lane_local and
+         (not lane_local or same(row[initial_ctrl_path],initial['.ctrl'])),
+         'WP5 lane-local persisted initial ctrl')
     need((target_path in row)==c2_held,'WP5 C2 persisted learner treatment')
     if c2_held:
         if not lane_local:expected_targets=np.stack([x['physics']['trace']['ctrl'] for x in packet['prefix']],axis=1)

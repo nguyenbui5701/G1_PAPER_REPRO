@@ -173,6 +173,24 @@ class LF1P1Test(unittest.TestCase):
         wrong=copy.deepcopy(transported);wrong['wp5_applied_targets'][:,-1,0]+=.01
         with self.assertRaisesRegex(ValueError,'requested/applied target identity'):
             p.read_tick(np,wrong,anchor,m['rows'],2,projected_model=m,action=action,limits=limits,c2_held=True)
+        # Mixed-duration compact transport: a true terminal with no Euler
+        # keeps initial ctrl; a live lane keeps all ten accepted targets.
+        partial=copy.deepcopy(transported)
+        n=np.asarray([10,0],np.int32);mask=np.arange(10)[None,:]<n[:,None]
+        partial.update(count=n,accepted_mask=mask,terminal_at=np.asarray([-1,0],np.int32),
+            elapsed_seconds=n.astype(np.float32)*np.float32(.002),wp5_initial_ctrl=partial['ctrl'].copy())
+        partial['wp5_applied_targets'][1]=0
+        partial['lf0_closed'][1]=partial['lf0_terminal'][1]=True
+        partial['discount'][1]=0;partial['lf0_successor_episode'][1]+=1;partial['lf0_successor_tick'][1]=0
+        def partial_review(packet):
+            return p.read_tick(np,packet,anchor,m['rows'],2,projected_model=m,action=action,
+                limits=limits,c2_held=True,lane_local=True)
+        _,report=partial_review(partial)
+        self.assertEqual(report['lane_integrations'],10)
+        self.assertEqual(report['partial_terminal_count'],1)
+        for key in ('discount','elapsed_seconds','wp5_initial_ctrl','accepted_mask'):
+            bad=copy.deepcopy(partial);bad[key][1]=1 if key!='accepted_mask' else True
+            with self.assertRaises(ValueError):partial_review(bad)
         with self.assertRaises(ValueError):p.read_tick(np,a,anchor,m['rows'],2)
         for key in ('wp5_applied','wp5_start_qpos','wp5_lower','ctrl','lf0_target'):
             bad=copy.deepcopy(a);bad[key][1,-1]+=.01

@@ -4202,6 +4202,12 @@ with ExitStack() as stack:
         batch=wp4_host_projection(native_raw,research_batch=True)['binding']
         compile(batch,'<WP5 held batch collector>','exec')
         pilot=wp4_host_projection(native_raw,research_batch=True,pilot_held=True)['binding']
+        elapsed=wp4_host_projection(native_raw,research_batch=True,pilot_held=True,lane_local=True)['binding']
+        self.assertIn('ACCEPTED_PREFIX_EVENT_V1',elapsed)
+        self.assertIn('accepted_substeps=substeps["count"]',elapsed)
+        self.assertNotIn('ACCEPTED_PREFIX_EVENT_V1',pilot)
+        with self.assertRaisesRegex(ValueError,'lane-local held projection scope'):
+            wp4_host_projection(native_raw,research_batch=True,lane_local=True)
         self.assertIn('wp5_contract(pilot_held=True)["lanes"]',pilot)
         with self.assertRaisesRegex(ValueError,'viability terminal projection scope'):
             wp4_host_projection(native_raw,research_batch=True,viability_terminal=True)

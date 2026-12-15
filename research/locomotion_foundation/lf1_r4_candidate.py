@@ -2841,7 +2841,7 @@ def wp5_terminal_delivery(jax,jp,env,state,action,requested,views,substeps,*,lan
     return jax.vmap(one)(state,action,requested,views,lane_sub)
 
 
-def wp4_host_projection(native_raw, joystick_raw=None, *, research_batch=False,pilot_held=False,viability_terminal=False,viability_rule='ACCEPTED_BOUNDARY_OUTWARD_20MS_V1'):
+def wp4_host_projection(native_raw, joystick_raw=None, *, research_batch=False,pilot_held=False,viability_terminal=False,viability_rule='ACCEPTED_BOUNDARY_OUTWARD_20MS_V1',lane_local=False):
     """Compile the held scalar host projection from immutable R15 sources.
 
     No execution, native loader, reset or authorization. Reuse the pinned
@@ -2852,6 +2852,8 @@ def wp4_host_projection(native_raw, joystick_raw=None, *, research_batch=False,p
     need(type(pilot_held) is bool and (not pilot_held or research_batch),'WP5 pilot collector projection scope')
     need(type(viability_terminal) is bool and (not viability_terminal or pilot_held),
          'WP5 viability terminal projection scope')
+    need(type(lane_local) is bool and (not lane_local or (pilot_held and research_batch)),
+         'WP5 lane-local held projection scope')
     need(viability_rule=='ACCEPTED_BOUNDARY_OUTWARD_20MS_V1' or
          (viability_terminal and viability_rule in ('ACCEPTED_BOUNDARY_OUTWARD_20MS_V2',
           'ACCEPTED_BOUNDARY_JOINT_GEOMETRY_20MS_V3')),
@@ -3211,6 +3213,27 @@ def wp4_host_projection(native_raw, joystick_raw=None, *, research_batch=False,p
             '                raise ValueError("WP5 boundary geometry warning schema")\n'
             '            terminal,delivery_valid=deliver(state,action,requested,views,\n'
             '                dict(substeps,lf1_geometry_warning=jp.asarray(warning)))\n')
+    if lane_local:
+        # Opt-in private pilot ABI only. Reset and step carry the same tree;
+        # a zero-count reset is distinct from a zero-duration terminal.
+        bound=replace_unique(bound,'    class BoundLF0(projected_cls):\n',
+            '    class BoundLF0(projected_cls):\n'
+            '        lf1_elapsed_terminal_rule="ACCEPTED_PREFIX_EVENT_V1"\n')
+        bound=replace_unique(bound,'            return empty_substep_evidence(jp,sample,qualification_only=self.lf0_raw_trace)',
+            '            return dict(empty_substep_evidence(jp,sample,qualification_only=self.lf0_raw_trace),\n'
+            '                accepted_mask=jp.zeros((10,),jp.bool_),terminal_at=jp.int32(-1),elapsed_seconds=jp.float32(0.))')
+        collector=replace_unique(collector,'wp5_terminal_delivery(jax,jp,env,s,a,u,v,sub)',
+            'wp5_terminal_delivery(jax,jp,env,s,a,u,v,sub,lane_local=True)')
+        collector=replace_unique(collector,'wp4_substeps(jp,state.data,requested,views,packet,research_batch=True,c2_held=c2_held)',
+            'wp4_substeps(jp,state.data,requested,views,packet,research_batch=True,c2_held=c2_held,lane_local=True)')
+        collector=replace_unique(collector,'applied=jp.asarray(packet["prefix"][-1]["physics"]["trace"]["ctrl"] if c2_held else proposal["applied"])',
+            'applied=jp.asarray(packet["endpoint"]["trace"]["ctrl"])')
+        collector=replace_unique(collector,'terminal.reward,terminal.done,limits,research_batch=True)\n            terminal=terminal.replace(info=terminal_info)',
+            'terminal.reward,terminal.done,limits,research_batch=True,accepted_substeps=substeps["count"])\n            terminal=terminal.replace(info=terminal_info)')
+        collector=replace_unique(collector,'substep_count=terminal.info[\'lf0_substeps\'][\'count\']==10,',
+            'substep_count=((substeps["count"]==10)|((substeps["terminal_at"]>=0)&(terminal.done==1))),')
+        collector=replace_unique(collector,'target_evidence["applied_targets"]=jp.swapaxes(substeps["trace"]["ctrl"],0,1)',
+            'target_evidence["applied_targets"]=jp.swapaxes(substeps["trace"]["ctrl"],0,1)\n                target_evidence["initial_ctrl"]=state.data.ctrl')
     binding=(command_source+'\n\n' if research_batch else '')+bound+'\n\n'+collector+'\n'
     compile(binding,'<held WP4 native binding>','exec')
     if joystick_raw is None:return dict(binding=binding,joystick=None)
@@ -3240,6 +3263,27 @@ def wp4_host_projection(native_raw, joystick_raw=None, *, research_batch=False,p
              if v3 else '    preventive = (~native_done) & jp.any(risk)\n')+
             '    state.info["lf1_viability_terminal"] = preventive\n'
             '    done = native_done | state.info["lf0_fixture_terminal"] | preventive')
+    if lane_local:
+        source=replace_unique(source,'        "lf0_native_done": jp.array(False),',
+            '        "lf0_native_done": jp.array(False),\n'
+            '        "lf1_partial_terminal": jp.array(False),')
+        source=replace_unique(source,'    done = native_done | state.info["lf0_fixture_terminal"]',
+            '    state.info["lf1_partial_terminal"] = substeps["terminal_at"]>=0\n'
+            '    done = native_done | state.info["lf0_fixture_terminal"] | state.info["lf1_partial_terminal"]')
+        # Exact pinned Joystick clock anchors: preserve original arithmetic
+        # on full controls. Command/step is a decision clock, closed lanes
+        # retain command and reset, while physical phase/air time is elapsed.
+        source=replace_unique(source,'    state.info["feet_air_time"] += self.dt',
+            '    air=state.info["feet_air_time"]\n'
+            '    state.info["feet_air_time"] = jp.where(substeps["count"]==10,air+self.dt,\n'
+            '        air+substeps["elapsed_seconds"].astype(air.dtype))')
+        source=replace_unique(source,'    phase_tp1 = state.info["phase"] + state.info["phase_dt"]',
+            '    phase_delta=state.info["phase_dt"]\n'
+            '    phase_tp1 = state.info["phase"] + jp.where(substeps["count"]==10,phase_delta,\n'
+            '        phase_delta*(substeps["count"].astype(phase_delta.dtype)/10))')
+        source=replace_unique(source,'    state.info["phase"] = jp.fmod(phase_tp1 + jp.pi, 2 * jp.pi) - jp.pi',
+            '    state.info["phase"] = jp.where(substeps["count"]==0,state.info["phase"],\n'
+            '        jp.fmod(phase_tp1 + jp.pi, 2 * jp.pi) - jp.pi)')
     old='  def step(self, state: mjx_env.State, action: jax.Array) -> mjx_env.State:\n'
     source=replace_unique(source,old,
         '  def step(self, state: mjx_env.State, action: jax.Array, *, control) -> mjx_env.State:\n'
@@ -3347,6 +3391,9 @@ def wp4_host_projection(native_raw, joystick_raw=None, *, research_batch=False,p
         '      state.metrics[f"reward/{k}"] = v\n'
         '    obs, reward, done = delivery["observation"], delivery["reward"], delivery["done"]\n'
         '    state = state.replace(data=integrated_data, obs=obs, reward=reward, done=done)')
+    if lane_local:
+        source=replace_unique(source,'wp4_learner_boundary(jp, obs, state.info["lf0_reward_raw"], rewards, reward, done)',
+            'wp4_learner_boundary(jp, obs, state.info["lf0_reward_raw"], rewards, reward, done, accepted_substeps=substeps["count"])')
     compile(source,'<held WP4 joystick>','exec')
     return dict(binding=binding,joystick=source)
 

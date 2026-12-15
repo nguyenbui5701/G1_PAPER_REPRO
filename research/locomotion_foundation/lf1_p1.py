@@ -401,13 +401,17 @@ def state_anchor(np,environment):
                 episode=np.asarray(environment['episodes']),command=np.asarray(st.info['command']))
 
 
-def tick_packet(np,data,t,*,research_projection=False,c2_held=False):
+def tick_packet(np,data,t,*,research_projection=False,c2_held=False,lane_local=False):
     """Lossless lane/tick physical aggregate and endpoint evidence, not raw ten-substep states."""
     ex=data.extras['state_extras'];sub=ex['lf0_substeps']
     def row(a):return np.asarray(a[:,t])
     need(type(research_projection) is bool,'WP5 projected capture scope')
     need(('lf0_wp5_target' in ex)==research_projection,'WP5 explicit projected capture')
     need(type(c2_held) is bool and (not c2_held or research_projection),'WP5 C2 compact capture scope')
+    duration={'accepted_mask','terminal_at','elapsed_seconds'}
+    need(type(lane_local) is bool and (not lane_local or c2_held) and
+         (duration<=set(sub) if lane_local else not duration.intersection(sub)),
+         'WP5 lane-local compact capture scope')
     p={k:row(ex[k]) for k in META}
     p.update(discount=row(data.discount),reward=row(data.reward),
              actor_command=row(data.observation['state'])[:,9:12],
@@ -428,16 +432,19 @@ def tick_packet(np,data,t,*,research_projection=False,c2_held=False):
         d=ex['lf0_wp5_target']
         fields=('requested','applied','lower','upper','correction','neutral_conflict',
                 'initial_outside','outward_risk','reach_within_joint','force_rounding_bound')
-        need(type(d) is dict and set(d)=={'start_qpos','start_qvel','proposal'}|({'applied_targets'} if c2_held else set())
+        need(type(d) is dict and set(d)=={'start_qpos','start_qvel','proposal'}|({'applied_targets'} if c2_held else set())|({'initial_ctrl'} if lane_local else set())
              and type(d['proposal']) is dict and set(d['proposal'])==set(fields),
              'WP5 projected capture inventory')
         p.update(wp5_start_qpos=row(d['start_qpos']),wp5_start_qvel=row(d['start_qvel']))
         p.update({'wp5_'+k:row(d['proposal'][k]) for k in fields})
         if c2_held:p['wp5_applied_targets']=row(d['applied_targets'])
+        if lane_local:
+            p['wp5_initial_ctrl']=row(d['initial_ctrl'])
+            p.update({k:row(sub[k]) for k in duration})
     return p
 
 
-def read_tick(np,p,previous,model_rows,lanes,*,projected_model=None,action=None,limits=None,c2_held=False):
+def read_tick(np,p,previous,model_rows,lanes,*,projected_model=None,action=None,limits=None,c2_held=False,lane_local=False):
     """Continued lane/episode/assignment validation, including all six endpoint ranges.
 
     Substep maxima and counts are actual compact measurements; not an independent
@@ -454,6 +461,8 @@ def read_tick(np,p,previous,model_rows,lanes,*,projected_model=None,action=None,
     projected=projected_model is not None
     need(projected==(action is not None) and projected==(limits is not None),'WP5 projected reader scope')
     need(type(c2_held) is bool and (not c2_held or projected),'WP5 C2 compact reader scope')
+    need(type(lane_local) is bool and (not lane_local or c2_held),'WP5 lane-local compact reader scope')
+    if lane_local:expected|={'wp5_initial_ctrl','accepted_mask','terminal_at','elapsed_seconds'}
     if projected:
         fields=('requested','applied','lower','upper','correction','neutral_conflict',
                 'initial_outside','outward_risk','reach_within_joint','force_rounding_bound')
@@ -490,7 +499,19 @@ def read_tick(np,p,previous,model_rows,lanes,*,projected_model=None,action=None,
     closed=p['lf0_closed'];terminal=p['lf0_terminal'];tr=p['truncation']
     need(np.all((tr==0)|(tr==1)) and not np.any(terminal&(tr!=0)) and np.array_equal(closed,terminal|(tr!=0))
          and np.array_equal(p['discount'],(~closed).astype(f32)),'physical boundary')
-    need(np.all(p['lf0_valid']) and np.all(p['finite']) and np.all(p['count']==10),'measurement validity')
+    count=p['count']
+    if lane_local:
+        n=array(np,count,(lanes,),np.int32)
+        at=array(np,p['terminal_at'],(lanes,),np.int32)
+        mask=array(np,p['accepted_mask'],(lanes,10),boolean)
+        elapsed=array(np,p['elapsed_seconds'],(lanes,),f32)
+        need(np.all((at>=-1)&(at<10)) and np.array_equal(n,np.where(at<0,10,at)) and
+             np.array_equal(mask,np.arange(10)[None,:]<n[:,None]) and
+             np.array_equal(elapsed,n.astype(f32)*f32(.002)) and
+             np.all((n==10)|(terminal&(tr==0)&(p['discount']==0))),
+             'WP5 lane-local compact duration/terminal identity')
+    else:need(np.all(count==10),'measurement validity')
+    need(np.all(p['lf0_valid']) and np.all(p['finite']),'measurement validity')
     need(np.array_equal(p['lf0_successor_episode'],episode+closed.astype(episode.dtype)) and
          np.array_equal(p['lf0_successor_tick'],np.where(closed,0,(tick+1)%500)),'successor counters')
     need(np.array_equal(nxt[closed],command[closed]) and np.array_equal(nxt[~closed],succ[~closed]),'terminal versus successor command')
@@ -519,7 +540,11 @@ def read_tick(np,p,previous,model_rows,lanes,*,projected_model=None,action=None,
         array(np,p['wp5_applied'],(lanes,29),f32)
         if c2_held:
             targets=array(np,p['wp5_applied_targets'],(lanes,10,29),f32)
-            final_target=targets[:,-1]
+            if lane_local:
+                initial=array(np,p['wp5_initial_ctrl'],(lanes,29),f32)
+                need(np.all(targets[~mask]==0),'WP5 inactive target storage')
+                final_target=np.where((count>0)[:,None],targets[np.arange(lanes),np.maximum(count-1,0)],initial)
+            else:final_target=targets[:,-1]
         else:final_target=p['wp5_applied']
         need(p['wp5_requested'].tobytes()==p['lf0_target'].tobytes() and
              final_target.tobytes()==p['ctrl'].tobytes(),'WP5 requested/applied target identity')
@@ -547,7 +572,7 @@ def read_tick(np,p,previous,model_rows,lanes,*,projected_model=None,action=None,
         c=array(np,p['count_'+k],(lanes,29),kind='iu')
         a=physical('endpoint_'+k,(lanes,29))
         need(m.dtype==a.dtype,'substep/endpoint precision '+k)
-        need(np.all(m>=0) and np.all(a>=0) and np.all((c>=0)&(c<=10)) and np.array_equal(m>0,c>0),'substep magnitude/count')
+        need(np.all(m>=0) and np.all(a>=0) and np.all((c>=0)&(c<=count[:,None])) and np.array_equal(m>0,c>0),'substep magnitude/count')
         bounds=np.asarray([r[bound] for r in model_rows],f32)
         need(bounds.shape==(29,2) and np.isfinite(bounds).all() and np.all(bounds[:,0]<=bounds[:,1]),'model bounds')
         x=p['ctrl'] if raw=='ctrl' else p['endpoint_'+raw]
@@ -557,13 +582,14 @@ def read_tick(np,p,previous,model_rows,lanes,*,projected_model=None,action=None,
             ref=np.where(np.asarray([r['actuator_force_limited'] for r in model_rows]),ref,f32(0))
         peak=max(peak,float(np.max(np.abs(ref.astype(np.float64)-a))))
         hard[k]=int(np.sum(c,dtype=np.int64))
-    for k in CONTACTS:need(np.all((p[k]>=0)&(p[k]<=10)),'contact count')
+    for k in CONTACTS:need(np.all((p[k]>=0)&(p[k]<=count)),'contact count')
     a,b,c=(p[k] for k in ('nonfoot_floor_ticks','self_contact_ticks','other_contact_ticks'))
     need(np.all((np.maximum(a,b)<=c)&(c<=a+b)) and np.all(p['foot_foot_ticks']<=b),'contact count attribution')
     successor=dict(kind=kind,slot=slot,tick=p['lf0_successor_tick'],episode=p['lf0_successor_episode'],
                    command=succ,known=~closed&(tick<499))
     result=dict(rows=lanes,reset_count=int(closed.sum()),range_max_error=peak,
                 excess_substep_axis_counts=hard,independent_substep_reconstruction=False)
+    if lane_local:result.update(lane_integrations=int(count.sum()),partial_terminal_count=int((count<10).sum()))
     if projected:
         result.update(requested_applied_replay=True,projection_start_provenance_verified=False,
                       same_solve_viability_verified=False,runtime_authorized=False)
