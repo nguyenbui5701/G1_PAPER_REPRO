@@ -706,6 +706,14 @@ class R4CandidateTest(unittest.TestCase):
         with patch.object(c,'wp5_c2_physical_plan',return_value=({'scope':c.WP5_C2_PHYSICAL_SCOPE},None,None,None)):
             with self.assertRaisesRegex(ValueError,'approved plan identity'):
                 c.wp5_c2_physical_supervise(None,None,None,None,c.WP5_C2_PHYSICAL_SCOPE,approved_plan_sha256='0'*64)
+        with patch.object(c,'wp5_scan_physical_plan',return_value=({'schema':c.WP5_C2_SCAN_PHYSICAL_SCOPE},None,None,None)) as builder, \
+             patch('research.locomotion_foundation.lf1_p1_transaction._gradient_remote_head') as remote:
+            with self.assertRaisesRegex(ValueError,'approved plan SHA256 required'):
+                c.wp5_c2_physical_supervise(None,None,None,None,c.WP5_C2_SCAN_PHYSICAL_SCOPE)
+            builder.assert_not_called()
+            with self.assertRaisesRegex(ValueError,'approved plan identity'):
+                c.wp5_c2_physical_supervise(None,None,None,None,c.WP5_C2_SCAN_PHYSICAL_SCOPE,approved_plan_sha256='0'*64)
+            remote.assert_not_called()
         self.assertNotEqual(c.WP5_C2_PHYSICAL_SCOPE,c.wp5_contract()['scope'])
         from tempfile import TemporaryDirectory
         from pathlib import Path
@@ -721,10 +729,30 @@ class R4CandidateTest(unittest.TestCase):
         # before the rollout becomes ready. No native reset/learner dispatch.
         from types import SimpleNamespace
         from .lf1_p1_transaction import WP5Rollout
+        from unittest.mock import Mock
+        with TemporaryDirectory() as tmp:
+            sinks=[]
+            api=dict(jax=SimpleNamespace(default_backend=lambda:'cpu'),jp=None,np=None,types=None)
+            for i in range(4):
+                path=Path(tmp)/('shard_%03d'%i)
+                path.mkdir()
+                sinks.append(WP5EvidenceCapture(path,None,None,attempt_bytes=1<<30,reserve_bytes=1,
+                    packet_cap=268435456,compact=True))
+            factory=Mock(return_value=(None,None))
+            bound=dict(search_rule=rule,bind_dynamic_environment=lambda *a,**k:(None,factory),
+                dynamic_provider=lambda *a,**k:dict.fromkeys(('reset','control','physical_accept',
+                    'physical_finalize','initial_accept')))
+            pilot=WP5Rollout(api,bound,None,None,None,None,None,'a'*64,sinks,c2_held=True,pilot_held=True)
+            self.assertEqual(pilot.lanes,256)
+            self.assertEqual([(c.kwargs['offset'],c.kwargs['lanes'],c.kwargs['unroll'],c.kwargs['pilot_held'])
+                for c in factory.call_args_list],[(i*64,64,32,True) for i in range(4)])
+            with self.assertRaisesRegex(ValueError,'pilot transaction HOLD'):pilot.transaction(None,None,None)
+            with self.assertRaisesRegex(ValueError,'fresh shard inventory'):
+                WP5Rollout(api,bound,None,None,None,None,None,'a'*64,sinks,c2_held=True)
         for fail in (False,True):
             events=[]
             obj=WP5Rollout.__new__(WP5Rollout)
-            obj.phase='fresh';obj.search_rule=rule;obj.size=64
+            obj.phase='fresh';obj.search_rule=rule;obj.size=64;obj.pilot_held=False
             obj.jax=SimpleNamespace(device_get=lambda x:x)
             obj.parts=[(SimpleNamespace(external=False),lambda key,evidence:i,None)
                        for i in range(2)]
@@ -2795,6 +2823,22 @@ with ExitStack() as stack:
                 self.assertFalse(cold['actual_completion_known'])
                 self.assertEqual(cold['pending'],dict(sequence=0,kind='scan',lanes=2,start=0))
                 self.assertEqual((cold['lane_forwards'],cold['lane_integrations']),(0,0))
+                blocked_dir=Path(compact_tmp)/'scan_blocked_point';blocked_dir.mkdir()
+                point_journal=WP2OperationJournal(blocked_dir,plan,0,full_control=True,
+                    wp5_lanes=2,compact=True,c2_held=True,scan_held=True)
+                invalid=coupled_start.replace(qpos=coupled_start.qpos.at[1,7].set(j.float32(100)))
+                with self.assertRaisesRegex(ValueError,'scan point interval STOP before forward'):
+                    wp2_control_capture(jax,j,tangent_forward,ce,lambda m,d:d.qM,sample,lambda d:{},
+                        scan_model,invalid,j.asarray(firsts),research_carry='M1',research_batch=True,
+                        strict_physical=True,viability_model=geometry_model,requested_target=requests,
+                        full_control=True,terminal_views=True,c2_held=True,c2_geometry=safe_gap,
+                        c2_profile=set(),c2_coupled=True,operation=point_journal,held_scan=executor)
+                cold=read_wp2_operations(blocked_dir,plan,0,full_control=True,wp5_lanes=2,
+                    c2_held=True,scan_held=True)
+                self.assertTrue(cold['actual_completion_known'])
+                self.assertFalse(cold['operation_sequence_complete'])
+                self.assertEqual((cold['lane_forwards'],cold['lane_integrations']),(0,0))
+                self.assertEqual(cold['scan_segments'][0]['lane_codes'][0],[0,7])
                 with self.assertRaisesRegex(ValueError,'held reader proposal mode'):
                     read_c2_held_capture(geometry_model,requests,coupled_start,coupled_wire,
                         operations=coupled_ops,geometry_reference=safe_gap,coupled_projection=True,
@@ -3434,6 +3478,11 @@ with ExitStack() as stack:
         # Exact same pinned collector body, held batch control provider.
         batch=wp4_host_projection(native_raw,research_batch=True)['binding']
         compile(batch,'<WP5 held batch collector>','exec')
+        pilot=wp4_host_projection(native_raw,research_batch=True,pilot_held=True)['binding']
+        self.assertIn('wp5_contract(pilot_held=True)["lanes"]',pilot)
+        self.assertIn('width=8192 if lanes==WP5_SHARD else lanes',batch)
+        with self.assertRaisesRegex(ValueError,'pilot collector projection scope'):
+            wp4_host_projection(native_raw,pilot_held=True)
         self.assertEqual(projected,wp4_host_projection(native_raw,research_batch=False)['binding'])
         self.assertIn('1<=lanes<=16',batch)
         self.assertIn('canonical_control(state.data,requested,proposal["applied"],dynamic=dynamic)',batch)

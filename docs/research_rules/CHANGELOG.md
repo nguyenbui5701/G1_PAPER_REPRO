@@ -2585,3 +2585,7 @@ Record exact engineering-source CPU observations and retained STOP. Governance v
 ## 2026-12-15 — LF1 v2.4.7 held Scan–C2 and pilot reference engineering
 
 Record held exact same-state scan resume, durable C2 witness and retained replay phase profile. Separate the pilot-scale reference from the unchanged legacy gate. Governance version, frozen scientific/resource limits and runtime authority unchanged.
+
+## 2026-12-15 — LF1 v2.4.7 retained native physical and held pilot integration
+
+Add a distinct exact-source physical-only Scan–C2 proposal to the existing worker and independent replay. Preserve per-lane scan dispositions and the pre-forward STOP boundary. Add a CPU-held 256-lane collector/reset projection without granting optimizer or changing the 8192-lane runtime. Exact publication and one-use Owner approval remain required. Governance remains v2.4.7.

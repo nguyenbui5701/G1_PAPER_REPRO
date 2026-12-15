@@ -1641,11 +1641,13 @@ class WP5EvidenceCapture:
                  'WP5 journal requires persisted physical input')
             need(type(c2_held) is bool and (not c2_held or (not reset_only and self.compact and
                  (not self.external or self.c2_segmented))), 'WP5 C2 held journal evidence scope')
-            need(type(scan_held) is bool and (not scan_held or (c2_held and not self.external and
-                 not self.c2_segmented)),'WP5 scan held evidence scope')
+            need(type(scan_held) is bool and (not scan_held or (c2_held and
+                 self.external==self.c2_segmented)),'WP5 scan held evidence scope')
             if self.external and self.c2_segmented:
-                from .lf1_r4_candidate import wp5_c2_physical_live
-                wp5_c2_physical_live(out=self.out,plan_sha256=plan_sha256)
+                from .lf1_r4_candidate import wp5_c2_physical_live,WP5_C2_SCAN_PHYSICAL_SCOPE
+                live=wp5_c2_physical_live(out=self.out,plan_sha256=plan_sha256)
+                need(scan_held==(live['claim']['plan']['schema']==WP5_C2_SCAN_PHYSICAL_SCOPE and not reset_only),
+                     'WP5 scan journal live scope')
             horizon=0 if reset_only else 10
             allowance=2*((6*horizon+1) if c2_held else (2*horizon+1))*4096
             if scan_held:allowance+=2*(horizon+1)*4096
@@ -1746,8 +1748,13 @@ class WP5EvidenceCapture:
         owner,plan,index,width=budget['pending']
         need(owner==str(self.out) and index==tick==self.c2_reserved,
              'WP5 C2 correction reservation identity')
+        scan=False
+        if self.external:
+            from .lf1_r4_candidate import wp5_c2_physical_live,WP5_C2_SCAN_PHYSICAL_SCOPE
+            context=wp5_c2_physical_live(out=self.out,plan_sha256=plan)
+            scan=context['claim']['plan']['schema']==WP5_C2_SCAN_PHYSICAL_SCOPE
         ops=read_wp2_operations(self.out/('control_%02d.operations'%tick),plan,tick,
-                                full_control=True,wp5_lanes=width,c2_held=True)
+                                full_control=True,wp5_lanes=width,c2_held=True,scan_held=scan)
         first=len(ops['forwards_per_step'])+int(ops['open_step_forwards']>0)
         extra=ops['lane_forwards']-width*first
         need(ops['pending'] is None and ops['host_forwards']==int(value['forwards']) and
@@ -1833,10 +1840,15 @@ class WP5Rollout:
     keep the wide carry on host between dispatches. No shard draws a policy.
     Durable operation counts come from each physical journal, including STOP.
     """
-    def __init__(self,api,bound,projected,prepared,limits,inputs,metadata,plan_sha256,captures,*,c2_held=False):
-        from .lf1_r4_candidate import WP5_SHARD
+    def __init__(self,api,bound,projected,prepared,limits,inputs,metadata,plan_sha256,captures,*,c2_held=False,pilot_held=False):
+        from .lf1_r4_candidate import WP5_SHARD,wp5_contract
         from .lf1_p0 import digest
-        need(digest(plan_sha256) and len(captures)*WP5_SHARD==LANES and
+        need(type(pilot_held) is bool and (not pilot_held or (c2_held and
+             api['jax'].default_backend()=='cpu' and all(not x.external for x in captures))),
+             'WP5 pilot rollout scope')
+        self.pilot_held=pilot_held
+        self.lanes=wp5_contract(pilot_held=True)['lanes'] if pilot_held else LANES
+        need(digest(plan_sha256) and len(captures)*WP5_SHARD==self.lanes and
              all(type(x) is WP5EvidenceCapture and x.compact and not x.failed and not x.receipts
                  for x in captures) and len({x.out for x in captures})==len(captures),'WP5 fresh shard inventory')
         self.jax,self.jp,self.np=api['jax'],api['jp'],api['np']
@@ -1866,7 +1878,6 @@ class WP5Rollout:
         need(len({x.out.parent for x in captures})==len({x.reserve for x in captures})==
              len({x.external for x in captures})==1,'WP5 common shard storage')
         if captures[0].external:
-            from .lf1_r4_candidate import wp5_contract
             budget=wp5_contract()
             need(captures[0].out.parent.name=='lf1_wp5_once_'+plan_sha256 and
                  all(x.out.name=='shard_%03d'%i and x.attempt==budget['shard_bytes'] and
@@ -1875,13 +1886,14 @@ class WP5Rollout:
             wp5_evidence_parent(attempt_bytes=budget['attempt_bytes'],reserve_bytes=budget['reserve_bytes'])
         def held(*args):raise ValueError('WP5 scalar reset prohibited')
         env,factory=bound['bind_dynamic_environment'](projected,prepared,limits,canonical_reset=held)
+        scope=dict(c2_held=True) if c2_held else {}
+        if pilot_held:scope['pilot_held']=True
         for i,sink in enumerate(captures):
-            provider=bound['dynamic_provider'](sink.out,plan_sha256,limits,wp5_capture=sink,
-                **(dict(c2_held=True) if c2_held else {}))
+            provider=bound['dynamic_provider'](sink.out,plan_sha256,limits,wp5_capture=sink,**scope)
             init,step=factory(self.jax,self.jp,api['types'],env,lanes=self.size,unroll=UNROLL,
                 offset=i*self.size,qualification_only=True,limits=limits,operation=sink.lifecycle,batch_reset=provider['reset'],
                 canonical_control=provider['control'],physical_accept=provider['physical_accept'],
-                physical_finalize=provider['physical_finalize'],**(dict(c2_held=True) if c2_held else {}))
+                physical_finalize=provider['physical_finalize'],**scope)
             self.parts.append((sink,init,step))
             if self.search_rule is not None:self.initial_acceptors.append(provider['initial_accept'])
 
@@ -1894,6 +1906,7 @@ class WP5Rollout:
         import time
         from .lf1_r4_candidate import wp5_contract
         local_deadline=time.monotonic()+wp5_contract()['deadline_seconds']
+        if self.pilot_held:key=self.jax.random.fold_in(key,0xC2000002)
         if self.parts[0][0].external:
             from .lf1_r4_candidate import wp5_live_worker
             wp5_live_worker(capture=self.parts[0][0],plan_sha256=self.plan)
@@ -1919,6 +1932,7 @@ class WP5Rollout:
 
     def initialize_state(self,api,seed):
         """Reuse exactly one scratch network/audit instance for this rollout."""
+        need(not self.pilot_held,'WP5 pilot learner initialization HOLD')
         from .lf1_p1_learner import make_production_audit
         from .lf1_r4_candidate import wp5_live_worker
         wp5_live_worker(capture=self.parts[0][0],plan_sha256=self.plan)
@@ -1930,6 +1944,7 @@ class WP5Rollout:
 
     def collect(self,carry,policy,key):
         need(self.phase=='ready','WP5 rollout phase')
+        if self.pilot_held:key=self.jax.random.fold_in(key,0xC2000003)
         self.phase='collecting'
         try:
             return self._collect(carry,policy,key)
@@ -1947,7 +1962,7 @@ class WP5Rollout:
             source=key
             key,draw=jax.random.split(key)
             action,extra=policy(jax.device_put(carry['state'].obs),draw)
-            need(action.shape==(LANES,29) and action.dtype==self.jp.float32,'WP5 full policy shape')
+            need(action.shape==(self.lanes,29) and action.dtype==self.jp.float32,'WP5 full policy shape')
             rows=[]
             for i,(sink,_,step) in enumerate(self.parts):
                 self.current=(i,tick)
@@ -2028,11 +2043,11 @@ class WP5Rollout:
         """
         from .lf1_p1_chain import read_wp5_packet,anchor_from_state
         need(type(end) is bool and self.phase in (('collected',) if end else ('ready','collected'))
-             and len(self.parts)*self.size==LANES,'WP5 boundary scope')
+             and len(self.parts)*self.size==self.lanes,'WP5 boundary scope')
         name='post_31.leaf' if end else 'initial_reset_post_-1.leaf'
         np=self.np
         if carry is not None:
-            need(all(x.shape[0]==LANES for x in self.jax.tree_util.tree_leaves(carry)),
+            need(all(x.shape[0]==self.lanes for x in self.jax.tree_util.tree_leaves(carry)),
                  'WP5 live carry width')
         anchors=[];hashes=[]
         for i,(sink,_,_) in enumerate(self.parts):
@@ -2059,6 +2074,7 @@ class WP5Rollout:
 
     def audit(self,api,state,path,*,journal=None):
         """Connect the same candidate policy, actual capture and transaction inputs."""
+        need(not self.pilot_held,'WP5 pilot learning audit HOLD')
         from .lf1_p1 import PreSGDCapture
         from .lf1_p1_learner import make_production_audit
         if journal is not None:
@@ -2104,6 +2120,7 @@ class WP5Rollout:
         """Held single fresh rollout. Reopen the journal and independently
         replay the candidate outside the live reader group before returning.
         """
+        need(not self.pilot_held,'WP5 pilot transaction HOLD')
         from .lf1_r4_candidate import wp5_live_worker
         wp5_live_worker()
         from .lf1_p0 import JournalWriter,read_journal

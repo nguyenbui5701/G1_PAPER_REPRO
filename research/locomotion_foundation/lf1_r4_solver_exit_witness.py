@@ -725,9 +725,9 @@ def read_c2_held_capture(model,requested,initial,record,*,operations=None,physic
         read_projection(np,model,req,q,v,q,q,p,archived_target=True)
         expected=p['applied'];attempts=group['attempts']
         need(1<=len(attempts)<=5,'WP5 C2 held proposal cap')
+        blocking=[s for s in segments.values() if s['blocking']==(j,7)]
         if segments:
-            blocking=[s for s in segments.values() if s['blocking']==(j,7)]
-            need(bool(blocking)==(len(attempts)>1),'WP5 scan correction witness chronology')
+            need(len(blocking)==int(len(attempts)>1),'WP5 scan correction witness chronology')
         step_forwards.append(len(attempts))
         ids=all_ids;previous=None
         for i,attempt in enumerate(attempts):
@@ -765,6 +765,9 @@ def read_c2_held_capture(model,requested,initial,record,*,operations=None,physic
                 need(equal_tree(geometry,attempt['geometry']),'WP5 C2 independent geometry proposal identity')
                 failed_ids=sorted(set(failed_ids)|set(np.flatnonzero(~geometry['lane_feasible']).tolist()))
                 accepted=not failed_ids
+            if i==0 and blocking:
+                need(failed_ids==[k for k,c in enumerate(blocking[0]['lane_codes'][j]) if c==7],
+                     'WP5 scan correction lane dispositions')
             need(accepted==(i==len(attempts)-1),'WP5 C2 held first feasible solve')
             need(set(failed_ids)<=set(ids),'WP5 C2 retained lane viability')
             if not accepted:
@@ -3208,22 +3211,27 @@ def read_wp2_operations(out,plan_sha256,control_index,*,horizon=10,full_control=
                      'WP5 scan incomplete reservation order')
                 pending=dict(sequence=seq,kind='scan',lanes=lanes,start=step)
                 break
-            end=open_scan(stamp+'.end');rows=end.get('rows')
-            need(end==dict(base,rows=rows) and type(rows) is list and len(rows)==horizon+1,
+            end=open_scan(stamp+'.end');rows=end.get('rows');lane_codes=end.get('lane_codes')
+            need(end==dict(base,rows=rows,lane_codes=lane_codes) and type(rows) is list and len(rows)==horizon+1 and
+                 type(lane_codes) is list and len(lane_codes)==len(rows),
                  'WP5 scan return identity')
             cursor=seq;stopped=False;block=None
             for tick,row in enumerate(rows):
                 need(type(row) is list and len(row)==5 and all(type(x) is int for x in row),
                      'WP5 scan counter row')
+                codes=lane_codes[tick]
+                need(type(codes) is list and len(codes)==lanes and all(type(c) is int and 0<=c<=8 for c in codes) and
+                     row[4]==min((c for c in codes if c),default=0),'WP5 scan lane disposition priority')
                 if tick<step or stopped:
                     need(row==[0]*5,'WP5 scan dispatched outside suffix')
                     continue
                 f,e,a,t,code=row
                 if tick==horizon:
-                    need(f==lanes and e==0 and code in (0,3,6),'WP5 scan endpoint accounting')
+                    need(f==lanes and e==0 and set(codes)<={0,3,6},'WP5 scan endpoint accounting')
                 else:
                     need((f,e) in ((lanes,lanes),(lanes,0),(0,0)) and
-                         ((code in (0,2,5,8)) if e else (code in (1,4,7) if f else code==7)),
+                         (set(codes)<={0,2,5,8} if e else
+                          code!=0 and set(codes)<=({0,1,4,7} if f else {0,7})),
                          'WP5 scan substep accounting')
                 need(0<=a<=12*f and 0<=t<=6*a,'WP5 scan attempt accounting')
                 if f:
@@ -3238,7 +3246,8 @@ def read_wp2_operations(out,plan_sha256,control_index,*,horizon=10,full_control=
             if ordinal+1<len(starts):
                 need(block is not None and block[1]==7 and starts[ordinal+1]==block[0]+1,
                      'WP5 scan resume origin')
-            scan_segments.append(dict(start=step,blocking=block,input_sha256=begin['input_sha256'],rows=rows))
+            scan_segments.append(dict(start=step,blocking=block,input_sha256=begin['input_sha256'],
+                                      rows=rows,lane_codes=lane_codes))
     forward_cap=5*horizon+1 if c2_held else horizon+1
     need(nf<=forward_cap and ni<=horizon and attempts<=12*forward_cap*lanes and trials<=72*forward_cap*lanes,'WP2 operation budget')
     complete=(pending is None and ni==horizon and step_attempts==1) if c2_held else (nf==horizon+1 and ni==horizon)
@@ -3676,7 +3685,7 @@ def read_wp4_learner_boundary(np,evidence,obs,raw,scaled,reward,done,limits,*,re
                 runtime_authorized=False,scientific_acceptance=False)
 
 
-def read_wp5_physical_edge(jax,out,tick,receipts,operations,inputs,limits,metadata,*,journal_plan_sha256=None,preaccept=False,completed_rollout=False,reset_start=None,search_rule=None,c2_held=False,geometry_reference=None,interior_projection=False,coupled_projection=False,scan_held=False):
+def read_wp5_physical_edge(jax,out,tick,receipts,operations,inputs,limits,metadata,*,journal_plan_sha256=None,preaccept=False,completed_rollout=False,reset_start=None,search_rule=None,c2_held=False,geometry_reference=None,interior_projection=False,coupled_projection=False,scan_held=False,pilot_held=False):
     """Independent persisted all-lane physical edge; no native dispatch.
 
     With a plan digest, reconstruct operations from the reserved sibling
@@ -3699,6 +3708,8 @@ def read_wp5_physical_edge(jax,out,tick,receipts,operations,inputs,limits,metada
          'WP5 C2 physical coupled scope')
     need(type(c2_held) is bool and (not c2_held or search_rule==WP5_R5_SEARCH_RULE),
          'WP5 C2 physical edge scope')
+    need(type(pilot_held) is bool and (not pilot_held or (c2_held and jax.default_backend()=='cpu')),
+         'WP5 pilot physical edge scope')
     need(type(tick) is int and 0<=tick<32,'WP5 physical edge tick')
     need(type(completed_rollout) is bool and (not completed_rollout or
          (not preaccept and journal_plan_sha256 is not None and 'transition_31.leaf' in receipts)),
@@ -3763,7 +3774,7 @@ def read_wp5_physical_edge(jax,out,tick,receipts,operations,inputs,limits,metada
                 runtime_authorized=False,scientific_acceptance=False)
             if tick==31:
                 result['reset_lineage']=read_wp5_reset_lineage(jax,np,out,receipts,tick,
-                    journal_plan_sha256,inputs,limits,metadata,search_rule=search_rule)
+                    journal_plan_sha256,inputs,limits,metadata,search_rule=search_rule,pilot_held=pilot_held)
             ledger['edges'][key]=(digest,count+1)
             return result
     # A completed cold rollout has no writer in flight. Reuse the one
@@ -3923,7 +3934,7 @@ def read_wp5_physical_edge(jax,out,tick,receipts,operations,inputs,limits,metada
                   reset_edge=reset_review)
     if journal_bound and (not completed_rollout or tick==31):
         result['reset_lineage']=read_wp5_reset_lineage(jax,np,out,receipts,tick,journal_plan_sha256,
-                                                       inputs,limits,metadata,reset_start=reset_start,search_rule=search_rule)
+            inputs,limits,metadata,reset_start=reset_start,search_rule=search_rule,pilot_held=pilot_held)
     if ledger is not None:
         need(reset_start is not None and result['reset_lineage']['current_group_verified'] is True
              and result['reset_lineage']['reset_count']==reset_review['closed_lanes'],
@@ -4043,7 +4054,7 @@ def read_wp5_reset_packet(out,index,receipts,plan_sha256,inputs,limits,metadata,
                 scientific_acceptance=False)
 
 
-def read_wp5_reset_lineage(jax,np,out,receipts,tick,plan_sha256,inputs,limits,metadata,*,initial_only=False,reset_start=None,search_rule=None):
+def read_wp5_reset_lineage(jax,np,out,receipts,tick,plan_sha256,inputs,limits,metadata,*,initial_only=False,reset_start=None,search_rule=None,pilot_held=False):
     """Bind actual provider keys and 122-leaf Data to initial/fresh lane order.
 
     Original random draws and pose projection arithmetic are not inferred
@@ -4056,6 +4067,10 @@ def read_wp5_reset_lineage(jax,np,out,receipts,tick,plan_sha256,inputs,limits,me
     from .qualification_reader import replay_reset_velocity,replay_reset_geometry,reset_distribution_summary
     out=Path(out)
     need(search_rule is None or search_rule==WP5_R5_SEARCH_RULE,'WP5 R5 reset lineage rule')
+    need(type(pilot_held) is bool and (not pilot_held or
+         (search_rule==WP5_R5_SEARCH_RULE and jax.default_backend()=='cpu')),'WP5 pilot reset lineage scope')
+    from .lf1_r4_candidate import wp5_contract
+    rollout_width=wp5_contract(pilot_held=True)['lanes'] if pilot_held else 8192
     need(type(tick) is int and 0<=tick<32 and type(initial_only) is bool,'WP5 reset lineage scope')
     def read(phase,index):
         name=phase+'_%02d.leaf'%index
@@ -4083,8 +4098,8 @@ def read_wp5_reset_lineage(jax,np,out,receipts,tick,plan_sha256,inputs,limits,me
              'WP5 reset shard metadata')
         offset=int(seed["['offset']"])
         width=int(seed["['width']"])
-        need((width==8192 and lanes==WP5_SHARD and offset%lanes==0 or
-              width==lanes and 1<=lanes<=16 and offset==0) and 0<=offset<=width-lanes,
+        need((width==rollout_width and lanes==WP5_SHARD and offset%lanes==0 or
+              not pilot_held and width==lanes and 1<=lanes<=16 and offset==0) and 0<=offset<=width-lanes,
              'WP5 initial shard scope')
         sl=slice(offset,offset+lanes)
         need(same(kr,seed["['root']"]) and same(kk,seed["['reset_root']"])
@@ -6501,9 +6516,13 @@ def read_wp5_c2_compiled_repro(slot,plan,digest):
     closed_prefix=False
     # Inputs are compared against the exact immutable retained prestate
     # (only ctrl is replaced by the stored proposal target).
-    old=Path(plan['prior_stop_slot'])/'shard_000'/'physical_pre_00.leaf'
-    _,prior=decode_leaf_packet(np,read_wp5_packet(old,
-        dict(bytes=1622181,sha256='967ea5c7605322163f5ceef2ae4b6ce885a117b3188fb9fe2131baf47600281d'),268435456))
+    from .lf1_r4_candidate import WP5_C2_SCAN_PHYSICAL_SCOPE
+    if plan.get('schema')==WP5_C2_SCAN_PHYSICAL_SCOPE:
+        old=Path(plan['retained_source']);pin=plan['retained_source_pin']
+    else:
+        old=Path(plan['prior_stop_slot'])/'shard_000'/'physical_pre_00.leaf'
+        pin=dict(bytes=1622181,sha256='967ea5c7605322163f5ceef2ae4b6ce885a117b3188fb9fe2131baf47600281d')
+    _,prior=decode_leaf_packet(np,read_wp5_packet(old,pin,268435456))
     wanted={k:v for k,v in prior.items() if k.startswith("['state']")}
     wanted["['state'].ctrl"]=prior["['proposal']['applied']"]
     expected_names=set()
@@ -6611,6 +6630,45 @@ def read_wp5_c2_compiled_repro(slot,plan,digest):
         completed_lane_forwards=total,solver_attempts=attempts,positive_trials=trials,
         pending=pending,pending_reserved_lane_forwards=reserved,orphan=orphan,rows=rows,diagnostic_integrations=0,
         retained_training_rows=0)
+
+
+def read_wp5_scan_retained(root,slot,plan,plan_sha256,limits,metadata):
+    """Cold independent readback of the one-control native Scan–C2 diagnostic."""
+    import mujoco
+    from pathlib import Path
+    from .model_binding import compile_flat_model
+    from .lf1_r4_candidate import SCHEMA,WP5_C2_SCAN_PHYSICAL_SCOPE,wp5_cpu_geometry
+    from .lf1_r4_diagnostic_binding import _historical_inputs,canon,sha
+    from .lf1_p1_chain import read_wp5_packet
+    from .lf1_p1_transaction import _stop_log_bytes
+    from .native_qualification import exact_json
+    from .fullstate import decode_leaf_packet
+    slot=Path(slot); shard=slot/'shard_000'; cap=plan['packet_cap']
+    need(plan['schema']==WP5_C2_SCAN_PHYSICAL_SCOPE and plan['fresh_batches']==0 and
+         sha(canon(plan))==plan_sha256 and slot.name=='lf1_wp5_once_'+plan_sha256,
+         'WP5 scan independent plan identity')
+    ops=read_wp2_operations(shard/'control_00.operations',plan_sha256,0,
+         full_control=True,wp5_lanes=WP5_SHARD,c2_held=True,scan_held=True)
+    receipts={p.name.removesuffix('.receipt'):exact_json(_stop_log_bytes(p))
+              for p in shard.iterdir() if p.name.endswith('.leaf.receipt')}
+    def packet(name):return read_wp5_packet(shard/name,receipts[name],cap)
+    pre=packet('physical_pre_00.leaf')
+    need(sha(pre)==plan['retained_logical_sha256'],'WP5 scan cold source/record identity')
+    _,leaves=decode_leaf_packet(np,pre)
+    fields=('qpos','qvel','qacc_warmstart')
+    start={k:leaves["['state']."+k] for k in fields}
+    proposal={k[len("['proposal']['"):-2]:v for k,v in leaves.items() if k.startswith("['proposal']['")}
+    dynamic=dict(start=start,action=leaves["['action']"],requested=leaves["['requested']"],
+                 proposal=dict(proposal,schema=SCHEMA,reachability_certified=False,runtime_authorized=False))
+    inputs=_historical_inputs(Path(root),plan['r15_archive'],crb_binding=True)
+    geometry=wp5_cpu_geometry(mujoco,np,compile_flat_model(mujoco,root),inputs['model']['reset_geometry']['collision_pose'])
+    review=reconcile_wp2_packet(packet('physical_packet_00.leaf'),ops,inputs,limits,metadata,0,
+        full_control=True,wp4_dynamic=dynamic,wp5_batch=True,search_rule=plan['search_rule'],
+        c2_held=True,segment_context=(shard,0,receipts),geometry_reference=geometry,coupled_projection=True)
+    return dict(physical_review=review,operations=ops,root_receipt=receipts['physical_packet_00.leaf'],
+                review_sha256=sha(canon({k:v for k,v in review.items() if k!='c2_streaming'})),
+                retained_training_rows=0,resource_qualified=False,
+                runtime_authorized=False)
 
 
 def read_wp5_stop(slot,plan_sha256,*,c2_held=False,scan_held=False):
