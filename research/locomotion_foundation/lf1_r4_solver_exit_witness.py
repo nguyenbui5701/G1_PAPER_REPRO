@@ -7706,7 +7706,7 @@ def read_wp5_stop(slot,plan_sha256,*,c2_held=False,scan_held=False,pilot_native=
     need(type(c2_held) is bool,'WP5 STOP correction scope')
     plan=wp5_contract()
     correction=wp5_contract(c2_held=True) if c2_held else None
-    expected_shards=128;lane_local=False;recovery=None
+    expected_shards=128;lane_local=False;recovery=None;evaluation=None
     if pilot_native:
         from .lf1_r4_candidate import WP5_PILOT_SCOPE
         from .native_qualification import exact_json
@@ -7719,6 +7719,14 @@ def read_wp5_stop(slot,plan_sha256,*,c2_held=False,scan_held=False,pilot_native=
              physical['contract']==plan and sha(canon(physical))==plan_sha256 and
              claim['auth']['scope']==WP5_PILOT_SCOPE and claim['auth']['plan_sha256']==plan_sha256,
              'WP5 pilot STOP identity')
+        evaluation=physical.get('evaluation')
+        if evaluation is not None:
+            need(physical['schema']==WP5_PILOT_SCOPE and
+                 evaluation['schema']=='M37_MATCHED_ZERO_SGD_V1' and
+                 claim['auth'].get('evaluation')==evaluation and
+                 physical['optimizer_updates_cap']==physical['new_training_rows_cap']==
+                    claim['auth']['optimizer_updates_cap']==0,
+                 'M37 evaluation STOP claim')
         if physical['schema']=='LF1_WP5_CONTINUE_PRE_SGD_ONCE':
             recovery=physical
             need(claim['auth']['original_plan_sha256']==recovery['original_plan_sha256'] and
@@ -7861,7 +7869,11 @@ def read_wp5_stop(slot,plan_sha256,*,c2_held=False,scan_held=False,pilot_native=
     from .lf1_p1_transaction import decode_operations
     from .lf1_p0 import PILOT_JOURNALS,replay
     training=None
-    if scan_held and not pilot_native and any((slot/n).exists() for n in ('journal.jsonl','optimizer_00','rollout_00')):
+    if evaluation is not None:
+        if any((slot/n).exists() or (slot/n).is_symlink() for n in
+               ('journal.jsonl','optimizer_00','rollout_00','states','candidate.json')):
+            issues.append('training artifact outside M37 zero-SGD evaluation scope')
+    elif scan_held and not pilot_native and any((slot/n).exists() for n in ('journal.jsonl','optimizer_00','rollout_00')):
         issues.append('training artifact outside retained physical scope')
     elif (slot/'journal.jsonl').exists():
         try:
@@ -7909,7 +7921,8 @@ def read_wp5_stop(slot,plan_sha256,*,c2_held=False,scan_held=False,pilot_native=
                 partial_terminal_count=partial_terminals) if lane_local else {}),
         **(dict(recovered_physical_accounting=recovery['physical_accounting'],
                 recovered_training_rows=recovery['recovered_training_rows']) if recovery is not None else {}),
-        training_prefix=training,charged_optimizer_cap=plan['updates'],committed_optimizer_updates=0,
+        training_prefix=training,charged_optimizer_cap=0 if evaluation is not None else plan['updates'],
+        committed_optimizer_updates=0,
         missing_shards=expected_shards-len(shards),incomplete_pairs=missing_pairs,
         pending=pending,issues=sorted(issues),allocated_bytes=allocated,serialized_bytes=serialized,
         auxiliary_bytes=auxiliary,auxiliary_serialized_bytes=auxiliary_serialized,files=files,directories=directories,
@@ -7921,6 +7934,71 @@ def read_wp5_stop(slot,plan_sha256,*,c2_held=False,scan_held=False,pilot_native=
             and max(allocated,serialized)<=plan['attempt_bytes'] and v.f_bavail*v.f_frsize>=plan['reserve_bytes'],
         actual_completion_known=False,resource_qualified=False,scientific_acceptance=False,
         runtime_authorized=False,retry_allowed=False,committed=False)
+
+
+def read_wp5_evaluation_exit(slot,auth,monitor,accounting):
+    """Cold, monitored zero-SGD exit; reuse physical journal/readback proof.
+
+    The worker has already replayed every edge and exact policy transport.
+    Rebind its durable receipt and reset/final carry without a third replay.
+    No training candidate, locomotion mastery or promotion is implied.
+    """
+    from pathlib import Path
+    from . import lf1_p1_transaction as t
+    from .lf1_p1_chain import manifest,read_wp5_packet,MANIFEST_CAP
+    from .lf1_r4_candidate import wp5_contract,WP5_PILOT_SCOPE
+    from .lf1_r4_diagnostic_binding import canon,sha
+    from .native_qualification import exact_json
+    slot=Path(slot);raw=t._stop_log_bytes(slot/'plan.json');sealed=exact_json(raw)
+    scope=sealed['evaluation'];plan=wp5_contract(pilot_native=True)
+    need(sha(raw)==auth['plan_sha256'] and raw==canon(sealed) and
+         sealed['schema']==WP5_PILOT_SCOPE and sealed['contract']==plan and
+         auth['scope']==WP5_PILOT_SCOPE and sealed['source']==auth['head'] and
+         scope==auth['evaluation'] and scope['schema']=='M37_MATCHED_ZERO_SGD_V1'
+         and sealed['optimizer_updates_cap']==sealed['new_training_rows_cap']==
+             auth['optimizer_updates_cap']==0,'M37 final evaluation authority')
+    need(accounting['plan_sha256']==auth['plan_sha256'] and accounting['within_limits'] is True
+         and accounting['marker_sha256'] is None and accounting['missing_shards']==0
+         and accounting['incomplete_pairs']==0 and not accounting['pending'] and not accounting['issues']
+         and accounting['lane_local'] is True and accounting['completed_physical_controls']==plan['controls']
+         and accounting['training_prefix'] is None and accounting['charged_optimizer_cap']==
+             accounting['committed_optimizer_updates']==0,'M37 final physical/zero-SGD accounting')
+    need(monitor['resources']['sample_limits_verified'] is True,'M37 sampled GPU gate')
+    log=t._stop_log_bytes(slot/'monitor'/'worker.log')
+    need(sha(log)==monitor['warnings']['log_sha256'] and
+         log.decode().splitlines().count('WP5_R5_INITIAL_RESET_GATE_PASS lanes='+str(plan['lanes']))==1,
+         'M37 monitored log/initial gate identity')
+    prefix='M37_EVALUATION_COLD_REVIEW_RECEIPT '
+    markers=[x[len(prefix):].encode() for x in log.decode().splitlines() if x.startswith(prefix)]
+    need(len(markers)==1,'M37 unique evaluation receipt')
+    receipt=exact_json(markers[0])
+    need(canon(receipt)==markers[0] and set(receipt)=={'auth','evaluation'} and receipt['auth']==auth,
+         'M37 monitored evaluation scope')
+    record=manifest(slot/'evaluation_arm.json',receipt['evaluation'],MANIFEST_CAP)
+    need(record['schema']=='M37_MATCHED_ZERO_SGD_ARM_1' and record['scope']==scope and
+         record['policy_projection_sha256']==scope['policy_projections'][scope['arm']] and
+         record['rows']==plan['controls'] and record['new_optimizer_updates']==record['new_training_rows']==0 and
+         record['optimizer_initialized'] is False and record['policy_unchanged'] is True and
+         record['resources']['within_budget'] is True and record['scientific_acceptance'] is False and
+         record['production_authorized'] is False and
+         record['integrated_substeps']==accounting['recorded_complete_counts']['lane_integrations'] and
+         record['partial_terminal_count']==accounting['partial_terminal_count'] and
+         record['correction_lane_forwards']==accounting['c2_completed_correction_lane_forwards'],
+         'M37 exact evaluation result/accounting')
+    for name,key in (('initial_reset_post_-1.leaf','initial_shard_sha256'),
+                     ('post_31.leaf','final_shard_sha256')):
+        hashes=[]
+        for i in range(plan['lanes']//plan['shard_lanes']):
+            path=slot/('shard_%03d'%i)/name
+            meta=t._stop_log_bytes(Path(str(path)+'.receipt'))
+            pin=exact_json(meta)
+            need(meta==canon(pin),'M37 carry sidecar')
+            hashes.append(sha(read_wp5_packet(path,pin,plan['packet_cap'])))
+        need(hashes==record[key],'M37 persisted carry hashes '+key)
+    return dict(schema='M37_MATCHED_ZERO_SGD_ARM_REVIEW_1',record=record,
+        monitored_receipt=receipt['evaluation'],physical_accounting_verified=True,
+        frozen_policy_transport_verified=True,new_optimizer_updates=0,new_training_rows=0,
+        matched_pair_verified=False,scientific_acceptance=False,production_authorized=False)
 
 
 def read_wp5_exit(slot,auth,monitor,accounting):
