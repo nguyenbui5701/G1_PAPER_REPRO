@@ -2656,3 +2656,7 @@ Record actual acceptance of early right-ankle braking and the later left-ankle S
 ## 2026-12-15 — LF1 v2.4.9 preceding-control joint viability proposal
 
 Record the repeated eighth STOP and replace the unproductive same-state margin increment with first-substep braking based on an authenticated preceding endpoint. Use a modeled conditional force proposal while preserving the exact same-state solver, all physical and learning acceptance, and the original natural termination/reset protocol.
+
+
+## 2026-12-15 — IARL Master Directive v2.5.0
+MD-37–45 separate nominal tolerance from immutable hard constraints, lane-local valid terminal/reset from simulation faults, and predictive viability from certified invariance. Initial explicit pilot-only accepted-boundary warning treatment and independent replay; original physical gates unchanged, tolerance and mid-control isolation pending. Source-only, no runtime authority.
