@@ -2781,3 +2781,8 @@ Repair malformed line continuations in the existing pre-SGD fixture so pinned fo
 
 ### IARL v2.5.3 — M37 matched ZERO-SGD native evaluation source
 CPU transfer receipt accepted; add separate frozen evaluation operation scope reusing native pilot physical ABI, zero optimizer/journal route, actual elapsed first-episode metrics, monitored cold exit and matched initial carry pair reader. No runtime proof, new training authority or scientific acceptance; short Codex check and exact Owner digests pending.
+
+
+### IARL v2.5.3 — M37 matched evaluation focused integration check
+
+Correct the final native M37 evaluation ledger predicate to require one persisted read following live physical acceptance. The dedicated optimizer transaction keeps its existing replay count. Runtime remains held for exact Owner approval.

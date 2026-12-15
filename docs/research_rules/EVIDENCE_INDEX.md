@@ -2974,3 +2974,8 @@ Archive lf1_parent_admission_fsg05h9x.tar.gz SHA256 f20b8fbdc5db3f464e420c58faa6
 ### IARL v2.5.3 — Pinned M37 transfer integration result (2026-12-16 ICT)
 
 Report `/data/nguyenbui/iarl/m37_transfer_check_1JwCj0x4/m37_transfer_check.json` SHA256 `3db5255297a177d0db17a511f7506ef07d6889bdafc236e1cd28dfd13d5d6045`. Observation source diff, pinned targeted log and elapsed time accompany the result. Host evidence only. Historical checkpoints, original lab runs and consumed authorities preserved.
+
+
+### IARL v2.5.3 — M37 matched evaluation focused integration check
+
+Focused native integration review: `/data/nguyenbui/iarl/m37_matched_eval_check_XonbYNUH/semantic_review.json` and `/data/nguyenbui/iarl/m37_matched_eval_check_XonbYNUH/targeted_final.log`. Review reuses the accepted CPU transfer receipt without repeating the transfer check. Plan-only artifacts remain under the lab evidence root.

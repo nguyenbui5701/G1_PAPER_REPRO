@@ -2191,9 +2191,11 @@ class WP5Rollout:
             self.check_resources()
             from .lf1_r4_solver_exit_witness import _wp5_live
             ledger=_wp5_live.get()
+            # One persisted read follows live acceptance. PPO has a separate
+            # second read for the learner transaction.
             need(ledger is not None and ledger['pending'] is None and ledger['writing'] is None
                  and len(ledger['edges'])==UNROLL*len(self.parts)
-                 and all(n==2 for _,n in ledger['edges'].values()),
+                 and all(n==1 for _,n in ledger['edges'].values()),
                  'WP5 frozen evaluation all-row independent readback')
             steps=sum(x['integrated_substeps'] for x in reports)
             first_steps=sum(x['first_episode_integrated_substeps'] for x in reports)

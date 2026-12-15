@@ -3106,3 +3106,8 @@ The integrated preflight verified installed/projected observation source identit
 
 ### IARL v2.5.3 — matched native transfer implementation
 Reopened actual archive and source at 39defa28, nine manifest pins PASS. EDIT-FIRST existing lf1_p1.py wp5_evaluation_tick_summary, lf1_p1_transaction.py WP5Rollout.evaluate_frozen/common physical reader + explicit optimizer/journal exclusion, lf1_r4_candidate.py evaluation arm plans and exact native worker/supervisor routing, lf1_r4_solver_exit_witness.py zero-SGD STOP/exit/paired initial carry readback, test_lf1_p1.py two focused fixtures. Reuse pinned checkpoint/import source unchanged. New launcher only in Downloads; local shell and embedded Python syntax PASS, actual pinned repo regressions and semantic review NOT executed here. No new runtime authority, no GPU/reset/SGD. Preserve LF1 scratch HOLD and source/evidence history. Next Codex short test and plan-only; repair directly affected implementation if needed, then Owner reviews exact two digests.
+
+
+### IARL v2.5.3 — M37 matched evaluation focused integration check
+
+At reviewed cf461371, producer finalized each edge at count 0 and evaluation read each edge once. The PPO count of 2 would reject all completed evaluation arms. EDIT-FIRST adjusts only WP5Rollout._evaluate_frozen. Five focused tests pass in 0.608 s. Pinned XML, R15 compiled model, historical wrappers and installed projection were checked. Source rollback is a reviewed revert. No reset, simulator execution, GPU dispatch or optimizer work occurred.
