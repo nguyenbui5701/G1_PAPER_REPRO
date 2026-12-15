@@ -49,6 +49,50 @@ def physical(tick=499,episode=7):
 
 class LF1P1Test(unittest.TestCase):
 
+    def test_m37_evaluation_elapsed_and_target_summary(self):
+        n=3
+        count=np.array([10,4,0],np.int32)
+        mask=np.arange(10)[None,:]<count[:,None]
+        target=np.zeros((n,29),np.float32)
+        applied=np.zeros((n,10,29),np.float32)
+        applied[0,2,0]=.25
+        applied[1,3,0]=.5
+        initial=np.zeros((n,29),np.float32);initial[2,0]=.75
+        final=np.stack((applied[0,9],applied[1,3],initial[2]))
+        q=np.zeros((n,36),np.float32);q[:,3]=1.
+        v=np.zeros((n,35),np.float32);v[:,0]=[1.,2.,100.]
+        terminal=np.array([False,True,True])
+        packet=dict(count=count,terminal_at=np.array([-1,4,0],np.int32),
+                    accepted_mask=mask,elapsed_seconds=count.astype(np.float32)*np.float32(.002),
+                    lf0_terminal=terminal,lf0_closed=terminal.copy(),
+                    truncation=np.zeros(n,np.float32),discount=(~terminal).astype(np.float32),
+                    lf0_valid=np.ones(n,bool),finite=np.ones(n,bool),
+                    lf0_target=target,wp5_applied_targets=applied,wp5_initial_ctrl=initial,ctrl=final,
+                    lf0_command=np.zeros((n,3),np.float32),lf0_load_bw=np.ones((n,2),np.float32),
+                    slip=np.zeros((n,2),np.float32),reward=np.zeros(n,np.float32))
+        limits={'reset_quat_error':.00001}
+        summary=p.wp5_evaluation_tick_summary(np,packet,q,v,limits)
+        self.assertEqual(summary['integrated_substeps'],14)
+        self.assertEqual(summary['tracking_error_sq_substep_weighted'],[26.,0.,0.])
+        self.assertEqual(summary['requested_applied_different_substeps'],2)
+        self.assertEqual(summary['zero_duration_terminal_count'],1)
+        self.assertEqual(summary['partial_terminal_count'],2)
+        self.assertEqual(summary['terminal_count'],2)
+        self.assertEqual(summary['reset_count'],2)
+        self.assertFalse(summary['scientific_acceptance'])
+        from copy import deepcopy
+        for kind in ('duration','mask','inactive','endpoint','discount','valid'):
+            bad=deepcopy(packet)
+            if kind=='duration':bad['elapsed_seconds'][1]=.02
+            elif kind=='mask':bad['accepted_mask'][2,0]=True
+            elif kind=='inactive':bad['wp5_applied_targets'][2,0,0]=1.
+            elif kind=='endpoint':bad['ctrl'][2,0]=0.
+            elif kind=='discount':bad['discount'][1]=1.
+            else:bad['lf0_valid'][0]=False
+            with self.subTest(kind=kind),self.assertRaises(ValueError):
+                p.wp5_evaluation_tick_summary(np,bad,q,v,limits)
+
+
     def test_m37_exact_legacy_projection_bridge(self):
         import jax
         from flax import serialization
