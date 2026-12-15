@@ -2530,15 +2530,14 @@ def wp5_reader_group(*,live=False,timing=None):
     """One bounded group per audit. Charge pool startup once, not per edge."""
     import multiprocessing as mp,os,time
     from concurrent.futures import ProcessPoolExecutor,ThreadPoolExecutor
-    from .lf1_r4_candidate import wp5_contract
+    from .lf1_r4_candidate import wp5_contract,wp5_reader_environment
     need(type(live) is bool and _wp5_workers.get() is None and
          (timing is None or type(timing) is dict and not timing),'WP5 nested reader group or timing')
     contract=wp5_contract()
     cap=contract['reader_workers']
     need(contract['evidence_writers']==contract['max_pending_packets']==1,'WP5 writer bound')
     ctx=mp.get_context('spawn')
-    need(os.environ.get('OPENBLAS_NUM_THREADS')=='1' and os.environ.get('OMP_NUM_THREADS')=='1',
-         'WP5 CPU reader thread limits')
+    wp5_reader_environment(os.environ)
     start=time.monotonic_ns()
     buffer=ctx.RawArray('B',contract['shared_reader_bytes'])
     ready=ctx.Barrier(cap,timeout=60)
@@ -6689,6 +6688,29 @@ def read_wp5_stop(slot,plan_sha256,*,c2_held=False,scan_held=False):
     need(type(c2_held) is bool,'WP5 STOP correction scope')
     plan=wp5_contract()
     correction=wp5_contract(c2_held=True) if c2_held else None
+    expected_shards=128
+    if scan_held:
+        from .lf1_r4_candidate import WP5_C2_SCAN_PHYSICAL_SCOPE
+        from .native_qualification import exact_json
+        claim=exact_json(_stop_log_bytes(slot/'claim.json'))
+        physical=claim['plan']
+        need(c2_held and sha(canon(physical))==plan_sha256 and
+             physical['schema']==claim['approval']==WP5_C2_SCAN_PHYSICAL_SCOPE and
+             physical['retained_batches']==1 and physical['fresh_batches']==0 and
+             physical['shard_lanes']==WP5_SHARD and
+             all(physical[k]==0 for k in ('optimizer_updates','backward_attempts','max_reset_lanes',
+                                         'max_reset_batches','retained_training_rows','committed_training_transitions')) and
+             all(physical[k] is False for k in ('runtime_authorized','training_authorized','production_authorized','retry_allowed')),
+             'WP5 scan STOP exact physical claim')
+        expected_shards=1
+        plan=dict(plan,updates=0,controls=WP5_SHARD,lane_integrations=physical['max_lane_integrations'],
+            shard_bytes=physical['shard_bytes'],attempt_bytes=physical['attempt_bytes'],
+            auxiliary_bytes=physical['attempt_bytes']-physical['shard_bytes'],reserve_bytes=physical['reserve_bytes'],
+            packet_cap=physical['packet_cap'])
+        correction=dict(correction,worst_case_lane_forwards=physical['max_lane_forwards'],
+            worst_case_solver_attempts=physical['max_solver_attempts'],
+            worst_case_positive_trials=physical['max_positive_trials'],
+            max_extra_lane_forwards=physical['correction_cap'])
     device=slot.stat().st_dev
     counts=dict.fromkeys(('lane_forwards','lane_integrations','solver_attempts','positive_trials'),0)
     completed_corrections=pending_corrections=0
@@ -6702,7 +6724,7 @@ def read_wp5_stop(slot,plan_sha256,*,c2_held=False,scan_held=False):
         part=rel.parts[0] if rel.parts else ''
         shard=part.startswith('shard_')
         if shard:
-            need(re.fullmatch(r'shard_[0-9]{3}',part) and int(part[6:])<128 and
+            need(re.fullmatch(r'shard_[0-9]{3}',part) and int(part[6:])<expected_shards and
                  len(rel.parts)<=2,'WP5 STOP shard path')
         for obj in [path]+[path/name for name in names]:
             st=obj.lstat()
@@ -6756,6 +6778,7 @@ def read_wp5_stop(slot,plan_sha256,*,c2_held=False,scan_held=False):
         match=re.fullmatch(r'(control|reset)_([0-9]{2})\.operations',path.name)
         need(match is not None and not dirs,'WP5 STOP journal namespace')
         reset=match[1]=='reset';index=int(match[2])
+        need(not scan_held or (not reset and index==0),'WP5 scan STOP exact journal scope')
         try:
             if 'events.jsonl' in names:
                 raw=_stop_log_bytes(path/'events.jsonl')
@@ -6789,7 +6812,9 @@ def read_wp5_stop(slot,plan_sha256,*,c2_held=False,scan_held=False):
     from .lf1_p1_transaction import decode_operations
     from .lf1_p0 import replay
     training=None
-    if (slot/'journal.jsonl').exists():
+    if scan_held and any((slot/n).exists() for n in ('journal.jsonl','optimizer_00','rollout_00')):
+        issues.append('training artifact outside retained physical scope')
+    elif (slot/'journal.jsonl').exists():
         try:
             events=decode_operations(_stop_log_bytes(slot/'journal.jsonl'))
             need(events and len(events)<=4+2*plan['updates'],'WP5 STOP one-rollout journal')
@@ -6825,11 +6850,11 @@ def read_wp5_stop(slot,plan_sha256,*,c2_held=False,scan_held=False):
                 c2_pending_correction_lane_forwards=pending_corrections,
                 c2_full_correction_cap=correction['max_extra_lane_forwards']) if c2_held else {}),
         training_prefix=training,charged_optimizer_cap=plan['updates'],committed_optimizer_updates=0,
-        missing_shards=128-len(shards),incomplete_pairs=missing_pairs,
+        missing_shards=expected_shards-len(shards),incomplete_pairs=missing_pairs,
         pending=pending,issues=sorted(issues),allocated_bytes=allocated,serialized_bytes=serialized,
         auxiliary_bytes=auxiliary,auxiliary_serialized_bytes=auxiliary_serialized,files=files,directories=directories,
         within_limits=all(counts[k]<=ceilings[k] for k in counts) and
-            (not c2_held or completed_corrections+pending_corrections<=correction['max_extra_lane_forwards']) and
+            (not c2_held or 0<=completed_corrections+pending_corrections<=correction['max_extra_lane_forwards']) and
             max(shards.values(),default=0)<=plan['shard_bytes'] and
             max(shard_serialized.values(),default=0)<=plan['shard_bytes'] and
             max(auxiliary,auxiliary_serialized)<=plan['auxiliary_bytes']

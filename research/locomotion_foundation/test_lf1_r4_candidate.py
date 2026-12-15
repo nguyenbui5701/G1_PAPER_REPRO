@@ -714,10 +714,49 @@ class R4CandidateTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError,'approved plan identity'):
                 c.wp5_c2_physical_supervise(None,None,None,None,c.WP5_C2_SCAN_PHYSICAL_SCOPE,approved_plan_sha256='0'*64)
             remote.assert_not_called()
+        # Correct digest with missing thread limit must fail before publication,
+        # resource probes, reservation, or worker dispatch.
+        import os
+        from .lf1_r4_diagnostic_binding import canon,sha
+        from .lf1_p1_transaction import _exclusive_directory
+        plan={'schema':c.WP5_C2_SCAN_PHYSICAL_SCOPE}
+        approval=sha(canon(plan))
+        for bad in ({}, {'OPENBLAS_NUM_THREADS':'1','OMP_NUM_THREADS':'2'}):
+            with patch.dict(os.environ,bad,clear=True), \
+                 patch.object(c,'wp5_scan_physical_plan',return_value=(plan,None,None,None)), \
+                 patch('research.locomotion_foundation.lf1_p1_transaction._gradient_remote_head') as remote, \
+                 patch('research.locomotion_foundation.lf1_p1_transaction._exclusive_directory') as reserve, \
+                 patch('research.locomotion_foundation.lf1_p1_transaction._run_monitored_child') as worker:
+                with self.assertRaisesRegex(ValueError,'WP5 CPU reader thread limits'):
+                    c.wp5_c2_physical_supervise(None,None,None,None,c.WP5_C2_SCAN_PHYSICAL_SCOPE,
+                        approved_plan_sha256=approval)
+                remote.assert_not_called();reserve.assert_not_called();worker.assert_not_called()
+        self.assertEqual(c.wp5_reader_environment(dict(OPENBLAS_NUM_THREADS='1',OMP_NUM_THREADS='1')),
+                         dict(OPENBLAS_NUM_THREADS='1',OMP_NUM_THREADS='1'))
         self.assertNotEqual(c.WP5_C2_PHYSICAL_SCOPE,c.wp5_contract()['scope'])
         from tempfile import TemporaryDirectory
         from pathlib import Path
         from .lf1_p1_transaction import WP5EvidenceCapture
+        from .lf1_r4_solver_exit_witness import read_wp5_stop
+        with TemporaryDirectory() as tmp:
+            physical=dict(schema=c.WP5_C2_SCAN_PHYSICAL_SCOPE,retained_batches=1,fresh_batches=0,
+                shard_lanes=64,max_lane_integrations=640,max_lane_forwards=3264,max_solver_attempts=39168,
+                max_positive_trials=235008,correction_cap=2560,shard_bytes=1<<30,
+                attempt_bytes=2<<30,reserve_bytes=1,packet_cap=268435456,
+                optimizer_updates=0,backward_attempts=0,max_reset_lanes=0,max_reset_batches=0,
+                retained_training_rows=0,committed_training_transitions=0,runtime_authorized=False,
+                training_authorized=False,production_authorized=False,retry_allowed=False)
+            pin=sha(canon(physical));slot=Path(tmp)/('lf1_wp5_once_'+pin);slot.mkdir()
+            (slot/'claim.json').write_bytes(canon(dict(plan=physical,approval=physical['schema'])))
+            stopped=read_wp5_stop(slot,pin,c2_held=True,scan_held=True)
+            self.assertEqual(stopped['charged_caps'],dict(lane_forwards=3264,lane_integrations=640,
+                solver_attempts=39168,positive_trials=235008))
+            self.assertEqual((stopped['missing_shards'],stopped['charged_optimizer_cap'],
+                stopped['c2_full_correction_cap']),(1,0,2560))
+            self.assertFalse(stopped['actual_completion_known'])
+            (slot/'shard_001').mkdir()
+            with self.assertRaisesRegex(ValueError,'WP5 STOP shard path'):
+                read_wp5_stop(slot,pin,c2_held=True,scan_held=True)
         with TemporaryDirectory() as tmp, patch.object(c,'_WP5_C2_PHYSICAL_WORKER',None):
             with self.assertRaisesRegex(ValueError,'physical-only worker HELD'):
                 WP5EvidenceCapture(Path(tmp),None,None,attempt_bytes=1<<30,reserve_bytes=1,

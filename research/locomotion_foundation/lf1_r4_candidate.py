@@ -4429,6 +4429,7 @@ def bind_wp2_model(api, root, inputs, r3_raw, *, research_cap=3,adaptive=False,s
             def execute_scan(state,requested,start_index):
                 nonlocal executable
                 began=time.monotonic_ns();built=0
+                start_index=jp.asarray(start_index,dtype=jp.int32)
                 if executable is None:
                     executable=candidate_scan.lower(state,requested,start_index).compile()
                     built=time.monotonic_ns()-began
@@ -6850,6 +6851,13 @@ def wp5_c2_physical_plan(root,cpu_archive,r3_archive,r15_archive,source,*,review
     return plan,c,r3,evidence
 
 
+def wp5_reader_environment(environ):
+    """Shared pre-import reader guard, also enforced before one-use reservation."""
+    need(all(environ.get(k)=='1' for k in ('OPENBLAS_NUM_THREADS','OMP_NUM_THREADS')),
+         'WP5 CPU reader thread limits')
+    return dict(OPENBLAS_NUM_THREADS='1',OMP_NUM_THREADS='1')
+
+
 def _wp5_c2_physical_argv(slot,digest):
     import sys
     return [sys.executable,'-B','-c','from '+__name__+' import wp5_c2_physical_worker; wp5_c2_physical_worker('+repr(str(slot))+','+repr(digest)+')']
@@ -6965,6 +6973,8 @@ def wp5_c2_physical_worker(slot,digest):
          0<claim['deadline']-time.monotonic()<=plan['deadline_seconds'] and os.getsid(0)==os.getpid(),
          'WP5 C2 physical claimed plan')
     t._gradient_cmdline(os.getpid(),_wp5_c2_physical_argv(slot,digest))
+    wp5_reader_environment(os.environ)
+    t.gradient_dependency_inventory(root)
     def save(name,value):return write_packet(slot/name,b.canon(value),16777216)
     save('worker_once.json',dict(pid=os.getpid(),plan_sha256=digest))
     _WP5_C2_PHYSICAL_WORKER=dict(pid=os.getpid(),parent=pid,slot=slot,claim=claim,digest=digest,dispatches=set())
@@ -7163,8 +7173,17 @@ def wp5_c2_physical_supervise(cpu_archive,r3_archive,r15_archive,source,approval
     plan,c,_,evidence=builder(root,cpu_archive,r3_archive,r15_archive,source)
     digest=sha(canon(plan))
     need(digest==approved_plan_sha256,'WP5 C2 approved plan identity')
+    # Fail before creating an exclusive claim; both readers inherit the
+    # pinned thread limits from a fresh interpreter, not after NumPy import.
+    reader_env=wp5_reader_environment(os.environ)
     t._gradient_remote_head(source);t.gradient_dependency_inventory(root)
-    t.wp5_evidence_parent(attempt_bytes=plan['attempt_bytes'],reserve_bytes=plan['reserve_bytes'])
+    storage=t.wp5_evidence_parent(attempt_bytes=plan['attempt_bytes'],reserve_bytes=plan['reserve_bytes'])
+    gpu=t.production_gpu_sample(c)
+    mem={x.split(':',1)[0]:int(x.split()[1])*1024 for x in Path('/proc/meminfo').read_text().splitlines()
+         if x.startswith(('MemTotal:','MemAvailable:'))}
+    need(mem['MemAvailable']>=plan['minimum_available_ram_bytes'],'WP5 C2 host memory reserve STOP before claim')
+    print('WP5_C2_PRECLAIM '+canon(dict(plan_sha256=digest,reader_environment=reader_env,
+        gpu=gpu,host_memory=mem,storage=storage,runtime_authorized=False)).decode(),flush=True)
     slot=Path('/data/nguyenbui/iarl')/('lf1_wp5_once_'+digest)
     started=time.monotonic()
     deadline=started+plan['deadline_seconds']
@@ -7257,7 +7276,7 @@ def wp5_c2_physical_supervise(cpu_archive,r3_archive,r15_archive,source,approval
                  'WP5 scan independent accepted control and timing')
             need(accounting['within_limits'] and not accounting['issues'] and not accounting['pending'] and
                  accounting['incomplete_pairs']==0 and accounting['training_prefix'] is None and
-                 accounting['committed_optimizer_updates']==0 and accounting['missing_shards']==127 and
+                 accounting['committed_optimizer_updates']==0 and accounting['missing_shards']==0 and
                  accounting['c2_completed_correction_lane_forwards']==review['correction_lane_forwards']<=plan['correction_cap'] and
                  counts['lane_integrations']==plan['max_lane_integrations'] and
                  all(counts[k]==ops[k] and counts[k]<=plan['max_'+k] for k in counts) and
@@ -7464,6 +7483,8 @@ def wp5_c2_physical_supervise(cpu_archive,r3_archive,r15_archive,source,approval
         sampled_gpu_only=True,full_rollout_measured=False,c2_resource_qualified=False,
         training_authorized=False,production_authorized=False,retry_allowed=False,
         elapsed_seconds=plan['deadline_seconds']-(deadline-time.monotonic()))
+    if scan:
+        final.update(retained_physical_pass=False,resource_qualified=False,optimizer_updates=0)
     write_packet(slot/'qualification.result.json',canon(final),16777216)
     print('WP5_C2_PHYSICAL_RESULT '+canon(dict(slot=str(slot),full_control_pass=physical_pass,
         physical_qualification_pass=passed,
