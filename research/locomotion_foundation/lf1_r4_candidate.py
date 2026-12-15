@@ -6997,8 +6997,14 @@ def _wp5_argv(role,*,r5_fresh=False,pilot_sha256=None):
     return [sys.executable,'-B','-c','from '+__name__+' import '+role+'; '+role+('(r5_fresh=True)' if r5_fresh else '()')]
 
 
-def wp5_pilot_plan(root):
-    """Bind the fresh one-rollout proposal using source and metadata only."""
+def wp5_pilot_plan(root,*,evaluation_arm=None):
+    """Bind the fresh one-rollout physical ABI, optionally ZERO-SGD evaluation.
+
+    Evaluation is a distinct prospective operation scope and exact digest;
+    retaining the physical pilot ABI does not authorize its optimizer.
+    """
+    need(evaluation_arm is None or evaluation_arm in
+         ('M37_CORRECTED','LF1_SCRATCH_CORRECTED'),'M37 evaluation arm')
     from pathlib import Path
     from . import native_qualification as nq,model_binding as mb,lf1_p1_transaction as t
     from .lf1_p1_chain import read_packet
@@ -7026,9 +7032,14 @@ def wp5_pilot_plan(root):
     r3=Path.home()/'lf1_r4_r3_native_a1dec3857e04_tImeWM7K.zip'
     retained,evidence,extra=wp2_retained_r3(root,r3,r2_unavailable=True)
     extra.update(wp3_retired_markers(root,full_control=True,canonical=True,wp4=True,wp5=True,r5_reset=True))
-    seed=4042379911
-    need(seed!=t.FRESH_TRAIN_ROOT,'WP5 separate pilot training root')
+    seed=4042379911 if evaluation_arm is None else 2367729101
+    need(seed!=t.FRESH_TRAIN_ROOT,'WP5 separate pilot root')
     seed_receipt=verify_lf1_seeds(root,c,extra=extra,fresh_seed_availability=True,pilot_seed=seed)
+    if evaluation_arm is not None:
+        policy_seed=2367729102
+        policy_seed_receipt=verify_lf1_seeds(root,c,extra=extra,
+            fresh_seed_availability=True,pilot_seed=policy_seed)
+        seed_receipt=dict(reset=seed_receipt,policy=policy_seed_receipt)
     prepared=prepare_native_source()
     projection=wp4_host_projection((directory/'native_binding.py').read_bytes(),
         Path(prepared['source_path']).read_bytes(),research_batch=True,pilot_held=True,viability_terminal=True,
@@ -7036,7 +7047,8 @@ def wp5_pilot_plan(root):
     contract=wp5_contract(pilot_native=True)
     t.wp5_evidence_parent(attempt_bytes=contract['attempt_bytes'],reserve_bytes=contract['reserve_bytes'])
     crb=mb.spatial_force_source_witness(root,c,deterministic_crb=True)['deterministic_crb']
-    launcher=Path.home()/'Downloads/lf1_direct_scratch_ppo.sh'
+    launcher=Path.home()/'Downloads'/('lf1_direct_scratch_ppo.sh' if evaluation_arm is None
+                                     else 'lf1_m37_matched_eval.sh')
     need(launcher.resolve()==launcher and launcher.is_file(),'WP5 pilot launcher identity')
     script=t._stop_log_bytes(launcher)
     need(0<len(script)<=16384,'WP5 pilot launcher size')
@@ -7059,6 +7071,26 @@ def wp5_pilot_plan(root):
         lane_local_rule='ACCEPTED_PREFIX_EVENT_V1',
         retained_training_rows=0,learning_rate=.0001,runtime_authorized=False,
         production_authorized=False,retry_allowed=False)
+    if evaluation_arm is not None:
+        receipt=Path(contract['storage'])/'m37_transfer_check_1JwCj0x4/m37_transfer_check.json'
+        pin=dict(bytes=3396,sha256='3db5255297a177d0db17a511f7506ef07d6889bdafc236e1cd28dfd13d5d6045')
+        check=nq.exact_json(read_packet(receipt,pin,16777216))
+        need(check['schema']=='LF1_M37_CPU_TRANSFER_CHECK_1' and
+             check['source']=='017b7e8770fb8403fac80865bd2330a97b1af67e' and
+             check['typed_projection_check_complete'] is True and
+             check['new_optimizer_updates']==check['new_physics_controls']==0,
+             'M37 exact typed transfer receipt')
+        for name,blob in (('lf1_p1_state.py','796d163490e39d7b63b0e7adc476085f99e37869'),
+                          ('lf1_p1_learner.py','cb70f7ff95a220b7ecada498da70d2771c35cab3')):
+            need(git('hash-object',str(directory/name)).decode().strip()==blob,
+                 'M37 reviewed transfer source '+name)
+        pair=check['policy_pair']
+        plan.update(evaluation=dict(schema='M37_MATCHED_ZERO_SGD_V1',arm=evaluation_arm,
+             policy_projections={'M37_CORRECTED':pair['m37']['projection']['sha256'],
+                 'LF1_SCRATCH_CORRECTED':pair['comparator_projection_sha256']},
+             reset_seed=seed,policy_seed=policy_seed,mode='deterministic',horizon=32),
+             transfer_check=dict(path=str(receipt),receipt=pin),
+             optimizer_updates_cap=0,new_training_rows_cap=0)
     return plan,c,retained,evidence
 
 
@@ -7210,7 +7242,15 @@ def wp5_native_context(*,reserved=False,r5_fresh=False,pilot_sha256=None):
                 learner_acceptance_sha256=sha(canon(plan['contract']['learner_acceptance'])),
                 prospective_resource_only=True,production_authorized=False)
             return root,c,slot,plan,auth,None,None
-        plan,c,raw,evidence=wp5_pilot_plan(root)
+        evaluation_path=storage/('lf1_m37_eval_plan_'+pilot_sha256+'.json')
+        if evaluation_path.exists() or evaluation_path.is_symlink():
+            evaluation_raw=t._stop_log_bytes(evaluation_path)
+            need(sha(evaluation_raw)==pilot_sha256,'M37 approved evaluation digest')
+            requested=nq.exact_json(evaluation_raw)
+            plan,c,raw,evidence=wp5_pilot_plan(root,evaluation_arm=requested['evaluation']['arm'])
+            need(canon(plan)==evaluation_raw,'M37 exact evaluation plan')
+        else:
+            plan,c,raw,evidence=wp5_pilot_plan(root)
         need(sha(canon(plan))==pilot_sha256,'WP5 pilot approved plan identity')
         slot=Path(plan['contract']['storage'])/('lf1_wp5_once_'+pilot_sha256)
         need(slot.resolve()==slot and (slot.is_dir() if reserved else not slot.exists()),
@@ -7219,6 +7259,10 @@ def wp5_native_context(*,reserved=False,r5_fresh=False,pilot_sha256=None):
             search_rule=WP5_R5_SEARCH_RULE,
             learner_acceptance_sha256=sha(canon(plan['contract']['learner_acceptance'])),
             prospective_resource_only=True,production_authorized=False)
+        if 'evaluation' in plan:
+            need(plan['optimizer_updates_cap']==plan['new_training_rows_cap']==0,
+                 'M37 evaluation zero learning caps')
+            auth.update(evaluation=plan['evaluation'],optimizer_updates_cap=0)
         return root,c,slot,plan,auth,raw,evidence
     seal_path,grant_path=(WP5_R5_FRESH_SEAL,WP5_R5_FRESH_GRANT) if r5_fresh else (WP5_SEAL,WP5_GRANT)
     try:
@@ -8371,6 +8415,10 @@ def wp5_live_worker(*,capture=None,plan_sha256=None,operation=None):
     _,context,pid,deadline,*extra=_WP5_ACTIVE_WORKER
     root,c,slot,seal,auth,_,_=context
     pilot=auth.get('scope')==WP5_PILOT_SCOPE
+    need(('evaluation' in seal)==('evaluation' in auth) and
+         ('evaluation' not in seal or (pilot and seal['evaluation']==auth['evaluation']
+          and seal['optimizer_updates_cap']==seal['new_training_rows_cap']==auth['optimizer_updates_cap']==0)),
+         'WP5 evaluation exact zero learning claim')
     if 'original_plan_sha256' in auth:
         need(capture is None and operation is None and plan_sha256 is None and
              seal['original_plan_sha256']==auth['original_plan_sha256'],
