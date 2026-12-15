@@ -42,6 +42,15 @@ class LF1StaticLogParserTest(unittest.TestCase):
                     log.replace(GEOMETRY,'UNKNOWN '),log.replace('175515','-1'),
                     log.replace('"forward":0','"forward":true'),log+log):
             with self.assertRaises(ValueError):passed_tests(bad)
+        # A point PASS marker is never a unittest completion.
+        point='WP5_SCAN_POINT_HOST_RECHECK_PASS step=0'
+        mixed=log.replace('\n'+profile+'\n','\n'+point+'\n'+profile+'\n')
+        self.assertEqual(passed_tests(mixed),[(name,CANDIDATE_CASE)])
+        for bad in (mixed.replace('step=0','step=10'),mixed.replace('step=0','step=-1'),
+                    mixed.replace(point,point+' unexpected'),mixed.replace(name,'test_other'),
+                    mixed.replace(point,point+'\n'+point),
+                    mixed.replace('\nok\n','\nFAIL\n'),mixed.replace('\nok\n','\n')):
+            with self.assertRaises(ValueError):passed_tests(bad)
         available=dict(disposition='R2_BINARY_UNAVAILABLE_RETAINED_METADATA_NO_HISTORICAL_REPLAY',
             historical_replay_verified=False,original_manifest_verified=True,partial_zip_present=False,
             missing_members=['slot/x%02d'%i for i in range(55)],

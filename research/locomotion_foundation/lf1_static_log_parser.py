@@ -12,6 +12,8 @@ R3_BOOT_TEST='test_integrated_seed_callback_preserves_fresh_array_bootstrap'
 R3_MOCK=('R3_REUSED_ROLE_PROJECTIONS {}','R3_ACCEPTED_BOUNDARY {}','R3_FINAL_HELD_HOST {}')
 GEOMETRY='WP5_C2_GEOMETRY_PROFILE '
 R2_DIAG='LF1_R2_AVAILABILITY '
+POINT_TEST='test_wp2_pinned_solver_projection'
+POINT_RECHECK=re.compile(r'WP5_SCAN_POINT_HOST_RECHECK_PASS step=([0-9])')
 CANDIDATE_CASE='research.locomotion_foundation.test_lf1_r4_candidate.R4CandidateTest'
 
 
@@ -67,8 +69,17 @@ def passed_tests(text):
             i+=1
         elif case==CANDIDATE_CASE and tail.startswith(' ... '+GEOMETRY):
             _geometry_record(tail[len(' ... '+GEOMETRY):])
-            while i<len(lines) and lines[i].startswith(GEOMETRY):
-                _geometry_record(lines[i][len(GEOMETRY):]);i+=1
+            point_steps=set()
+            while i<len(lines):
+                row=lines[i]
+                if row.startswith(GEOMETRY):
+                    _geometry_record(row[len(GEOMETRY):])
+                elif name==POINT_TEST and (point:=POINT_RECHECK.fullmatch(row)) is not None:
+                    step=int(point.group(1))
+                    if step in point_steps:raise ValueError('static duplicate point recheck')
+                    point_steps.add(step)
+                else:break
+                i+=1
             if i>=len(lines) or lines[i]!='ok':raise ValueError('static geometry test completion')
             i+=1
         elif ((case==SCOPE_CASE and name in SCOPE_TESTS) or
