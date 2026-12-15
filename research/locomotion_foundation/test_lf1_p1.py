@@ -49,6 +49,46 @@ def physical(tick=499,episode=7):
 
 class LF1P1Test(unittest.TestCase):
 
+    def test_m37_exact_legacy_projection_bridge(self):
+        import jax
+        from flax import serialization
+        from copy import deepcopy
+        from .lf1_p1_state import _restore_legacy_policy_dict
+        saved=dict(params=dict(policy={'kernel':np.array([1.,-0.],np.float32)},
+                               value={'bias':np.array([2.],np.float32)}),
+                   normalizer={'mean':np.zeros(2,np.float32),'count':np.array(40.,np.float32)})
+        template=jax.tree_util.tree_map(lambda x:jax.ShapeDtypeStruct(x.shape,x.dtype),saved)
+        device=jax.devices('cpu')[0]
+        restored=_restore_legacy_policy_dict(jax,np,serialization,saved,template,device)
+        self.assertEqual(np.asarray(restored['params']['policy']['kernel']).tobytes(),
+                         saved['params']['policy']['kernel'].tobytes())
+        for kind in ('extra','missing','dtype','shape','nonfinite'):
+            bad=deepcopy(saved)
+            if kind=='extra':bad['params']['policy']['extra']=np.zeros(1,np.float32)
+            elif kind=='missing':del bad['params']['value']['bias']
+            elif kind=='dtype':bad['params']['policy']['kernel']=np.zeros(2,np.float64)
+            elif kind=='shape':bad['params']['policy']['kernel']=np.zeros(3,np.float32)
+            else:bad['params']['policy']['kernel'][0]=np.nan
+            with self.subTest(kind=kind),self.assertRaises(ValueError):
+                _restore_legacy_policy_dict(jax,np,serialization,bad,template,device)
+
+    def test_m37_shared_inference_factory(self):
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+        from .lf1_p1_learner import m37_policy_inference
+        network=object();maker=Mock();networks=SimpleNamespace(make_inference_fn=maker)
+        projection=dict(params=SimpleNamespace(policy=object()),normalizer=object())
+        for deterministic in (True,False):
+            m37_policy_inference(network,networks,projection,deterministic=deterministic)
+            maker.assert_called_with(network)
+            maker.return_value.assert_called_with(
+                (projection['normalizer'],projection['params'].policy),deterministic=deterministic)
+        with self.assertRaises(ValueError):
+            m37_policy_inference(network,networks,projection,deterministic=1)
+        with self.assertRaises(ValueError):
+            m37_policy_inference(network,networks,dict(projection,optimizer=object()),deterministic=True)
+
+
     def test_wp5_assemble_trained_pilot_parent(self):
         import jax
         from .fullstate import leaf_packet
