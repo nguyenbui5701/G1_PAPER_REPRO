@@ -10,6 +10,31 @@ def model():
         for i in range(29)])
 
 class R4CandidateTest(unittest.TestCase):
+    def test_wp5_c2_numeric_stop_gate_replay(self):
+        from .lf1_r4_candidate import one_step_viability
+        from .lf1_r4_solver_exit_witness import _wp5_c2_gate_packet,read_one_step_viability
+        q=np.zeros((2,29),np.float32)
+        requested=q.copy();applied=q.copy();applied[1,0]=.2
+        acc=np.zeros((2,29),np.float64)
+        gate=one_step_viability(np,model(),requested,applied,q,q,acc,
+            research_carry='M1',research_batch=True)
+        wire={k:v for k,v in gate.items() if isinstance(v,np.ndarray)}
+        wire['projection']={k:v for k,v in gate['projection'].items() if isinstance(v,np.ndarray)}
+        wire['applied_in_conditional_interval']=np.asarray(gate['applied_in_conditional_interval'],np.bool_)
+        self.assertEqual(wire['lane_feasible'].tolist(),[True,False])
+        restored=_wp5_c2_gate_packet(wire)
+        review=read_one_step_viability(model(),requested,applied,q,q,acc,restored,
+            research_carry='M1',research_batch=True)
+        self.assertEqual([r['applied_in_conditional_interval'] for r in review['rows']],[True,False])
+        self.assertFalse(review['runtime_authorized'])
+        self.assertNotIn('research_carry',wire)
+        with self.assertRaises(ValueError):
+            _wp5_c2_gate_packet(dict(wire,applied_in_conditional_interval=np.asarray(0,np.int32)))
+        with self.assertRaises(ValueError):
+            read_one_step_viability(model(),requested,applied,q,q,acc,
+                _wp5_c2_gate_packet(dict(wire,applied_in_conditional_interval=np.asarray(True,np.bool_))),
+                research_carry='M1',research_batch=True)
+
     def _check_wp5_guarded_scan(self,jax,j,c):
         from .native_binding import SUBSTEP_EXCESS_FIELDS
 

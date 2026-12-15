@@ -807,13 +807,31 @@ def read_wp5_c2_coupled_geometry(model,gap_fn,obs,gate,*,force_only_first=False,
                 lane_feasible=safe,replacement=replacement)
 
 
+def _wp5_c2_numeric_projection(p):
+    from .lf1_r4_candidate import SCHEMA
+    need(type(p) is dict and all(isinstance(x,np.ndarray) for x in p.values()),
+         'WP5 C2 numeric projection inventory')
+    return dict(p,schema=SCHEMA,reachability_certified=False,runtime_authorized=False)
+
+
+def _wp5_c2_gate_packet(g):
+    """Restore the existing numeric C2 wire for independent viability replay."""
+    need(type(g) is dict and g,'WP5 C2 held missing gate')
+    flag=g['applied_in_conditional_interval']
+    need(isinstance(flag,np.ndarray) and flag.shape==() and flag.dtype==np.bool_,
+         'WP5 C2 numeric gate disposition')
+    return dict(g,projection=_wp5_c2_numeric_projection(g['projection']),research_carry='M1',
+                applied_in_conditional_interval=bool(flag),actual_dynamics_verified=False,
+                reachability_certified=False,runtime_authorized=False)
+
+
 def read_c2_held_capture(model,requested,initial,record,*,operations=None,physical_context=None,initial_proposal=None,geometry_reference=None,interior_projection=False,coupled_projection=False,force_only_first=False,recover_closing_gap=False,closing_gap_steps=None,point_joint_braking=False,joint_reserve=0.,first_braking_target=None,multi_joint_braking=False):
     """Replay a complete CPU-held C2 coordinator fixture.
 
     This independent target/solve lineage gate does not replace the persisted
     native packet/journal reader. No authority follows from this report.
     """
-    from .lf1_r4_candidate import read_projection,SCHEMA,wp5_c2_geometry_viability
+    from .lf1_r4_candidate import read_projection,wp5_c2_geometry_viability
     need(geometry_reference is None or callable(geometry_reference),'WP5 C2 geometry reference scope')
     need(type(interior_projection) is bool and (not interior_projection or geometry_reference is not None),
          'WP5 C2 interior reference scope')
@@ -839,18 +857,6 @@ def read_c2_held_capture(model,requested,initial,record,*,operations=None,physic
     def equal_tree(a,b):
         if type(a) is dict:return type(b) is dict and set(a)==set(b) and all(equal_tree(a[k],b[k]) for k in a)
         return same(a,b)
-    def projection(p):
-        need(type(p) is dict and all(isinstance(x,np.ndarray) for x in p.values()),
-             'WP5 C2 numeric projection inventory')
-        return dict(p,schema=SCHEMA,reachability_certified=False,runtime_authorized=False)
-    def gate_packet(g):
-        need(type(g) is dict and g,'WP5 C2 held missing gate')
-        flag=g['applied_in_conditional_interval']
-        need(isinstance(flag,np.ndarray) and flag.shape==() and flag.dtype==np.bool_,
-             'WP5 C2 numeric gate disposition')
-        return dict(g,projection=projection(g['projection']),research_carry='M1',
-                    applied_in_conditional_interval=bool(flag),actual_dynamics_verified=False,
-                    reachability_certified=False,runtime_authorized=False)
     def normalized(raw,ev):
         if same(raw,ev):return True
         if raw.ndim==2:return raw.shape==ev.shape and all(read_wp3_normalized_carry(a,b) or same(a,b) for a,b in zip(raw,ev))
@@ -899,7 +905,7 @@ def read_c2_held_capture(model,requested,initial,record,*,operations=None,physic
         if j==0 and initial_proposal is not None:
             need(all(same(v,initial_proposal[k]) for k,v in group['point'].items()),
                  'WP5 C2 persisted initial proposal identity')
-        q,v=qpos[...,7:],qvel[...,6:];p=projection(group['point'])
+        q,v=qpos[...,7:],qvel[...,6:];p=_wp5_c2_numeric_projection(group['point'])
         read_projection(np,model,req,q,v,q,q,p,archived_target=True)
         expected=p['applied'];attempts=group['attempts']
         if point_joint_braking and j:
@@ -944,7 +950,7 @@ def read_c2_held_capture(model,requested,initial,record,*,operations=None,physic
             need(same(obs['raw_mass'],obs['mass']),'WP5 C2 raw/full dense mass')
             need(same(u,expected) and normalized(qpos,np.asarray(obs['qpos'])) and same(obs['qvel'],qvel),
                  'WP5 C2 held evaluated input/target identity')
-            acc=np.asarray(t['qacc'])[...,6:];gate=gate_packet(attempt['gate'])
+            acc=np.asarray(t['qacc'])[...,6:];gate=_wp5_c2_gate_packet(attempt['gate'])
             if proof_tokens is not None:
                 for lane in ids:proof_tokens[lane]=i*width+lane
             review=read_one_step_viability(model,req,u,q,v,acc,gate,research_carry='M1',
@@ -2912,7 +2918,7 @@ def reconcile_wp2_packet(raw,operations,inputs,limits,metadata,control_index,*,h
                             q,v=ob['qpos'][...,7:],ob['qvel'][...,6:]
                             acc,u=ob['trace']['qacc'][...,6:],ob['trace']['ctrl']
                             step_review=read_one_step_viability(inputs['model'],wp4_dynamic['requested'],u,
-                                q,v,acc,a['gate'],research_carry='M1',research_batch=True)
+                                q,v,acc,_wp5_c2_gate_packet(a['gate']),research_carry='M1',research_batch=True)
                             joint_force_ok=np.array([x['applied_in_conditional_interval']
                                 for x in step_review['rows']],np.bool_)
                             geometry_ok=got['lane_feasible']
