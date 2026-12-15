@@ -106,14 +106,14 @@ def restore_policy_projection(jax,np,raw,expected,rollout,template,device):
     return restored
 
 
-def restore_training_fullstate(jax,np,raw,expected,rollout,template,device):
+def restore_training_fullstate(jax,np,raw,expected,rollout,template,device,*,pilot_held=False):
     """No-reset exact fullstate restore against independently built template.
 
     Python counters stay host integers; all other leaves go to the device.
     Candidate integrity is not committed-parent admission or runtime authority.
     """
     from .fullstate import leaf_packet
-    structure_sha,schema,groups=read_state(np,raw,expected,rollout)
+    structure_sha,schema,groups=read_state(np,raw,expected,rollout,pilot_held=pilot_held)
     need(type(template) is dict and set(template)==FIELDS,'training template fields')
     counters={'rollouts','env_steps','optimizer_updates'}
     need(all(type(template[k]) is int and template[k]==0 for k in counters),
@@ -146,3 +146,56 @@ def restore_training_fullstate(jax,np,raw,expected,rollout,template,device):
     # Exact whole-packet comparison includes all MJX leaves and signed zero.
     need(leaf_packet(jax,np,restored,CAP)==raw,'training fullstate device byte identity')
     return restored
+
+def assemble_pilot_parent(np,recovered,indexed,trained,*,receipts,original_plan):
+    """Assemble a full pilot parent packet from bound, independently reviewed edges.
+
+    The recovered packet supplies the actual MJX carry and its typed structure.
+    Indexed packets supply the verified carry anchors and trained learner leaves.
+    This does not dispatch, reset, draw RNG, train, or itself grant authority.
+    A trusted live template must still verify exact device restore before use.
+    """
+    import struct
+    from .lf1_p0 import canonical,digest
+    from .fullstate import LEAF_MAGIC
+    from .lf1_p1_chain import anchor_from_state
+    need(type(receipts) is dict and set(receipts)=={'recovered','indexed','trained'}
+         and digest(original_plan),'pilot parent receipt inventory')
+    for name,raw in (('recovered',recovered),('indexed',indexed),('trained',trained)):
+        need(receipts[name]==dict(bytes=len(raw),sha256=sha(raw)),'pilot parent receipt '+name)
+    r=read_state(np,recovered,receipts['recovered']['sha256'],0,pilot_held=True)
+    c=read_state(np,indexed,receipts['indexed']['sha256'],0,pilot_held=True)
+    a=read_state(np,trained,receipts['trained']['sha256'],1,pilot_held=True)
+    need(c[:2]==a[:2],'pilot parent indexed schema')
+    for name in FIELDS-{'environment'}:
+        exact(r[2][name],c[2][name],'pilot parent recovered '+name)
+    for name in CARRY:
+        exact(c[2][name],a[2][name],'pilot parent trained carry '+name)
+    exact(anchor_from_state(r[2]),anchor_from_state(c[2]),'pilot parent actual carry anchor')
+    env=r[2]['environment'];index=c[2]['environment']
+    need(all(x.ndim and x.shape[0]==256 for x in env.values()),'pilot parent full carry width')
+    need(index["['environment']['plan_sha256']"].dtype==np.uint8 and
+         index["['environment']['plan_sha256']"].shape==(32,) and
+         index["['environment']['plan_sha256']"].tobytes()==bytes.fromhex(original_plan) and
+         index["['environment']['shard_sha256']"].shape==(4,32) and
+         index["['environment']['shard_sha256']"].dtype==np.uint8,'pilot parent original shard index')
+    # Reuse validated leaf format and exact full-carry structure. Only replace
+    # same-schema non-environment leaves, never reconstruct static types from bytes.
+    h,arrays=decode_leaf_packet(np,recovered)
+    replacements={k:v for name in FIELDS-{'environment'} for k,v in a[2][name].items()}
+    need(set(replacements)==set(arrays)-set(env),'pilot parent replacement inventory')
+    buffers=[]
+    for row in h['leaves']:
+        k=row['path'];x=replacements.get(k,arrays[k])
+        need(x.dtype==arrays[k].dtype and x.shape==arrays[k].shape,'pilot parent leaf schema '+k)
+        raw=x.tobytes(order='C')
+        need(len(raw)==row['bytes'],'pilot parent leaf bytes '+k)
+        row['sha256']=sha(raw);buffers.append(raw)
+    meta=canonical(h)
+    raw=LEAF_MAGIC+struct.pack('>Q',len(meta))+meta+b''.join(buffers)
+    result=read_state(np,raw,sha(raw),1,pilot_held=True)
+    need(result[:2]==r[:2],'pilot parent fullstate structure')
+    exact(result[2]['environment'],env,'pilot parent full carry preserved')
+    for name in FIELDS-{'environment'}:
+        exact(result[2][name],a[2][name],'pilot parent trained '+name)
+    return raw

@@ -48,6 +48,42 @@ def physical(tick=499,episode=7):
 
 
 class LF1P1Test(unittest.TestCase):
+
+    def test_wp5_assemble_trained_pilot_parent(self):
+        import jax
+        from .fullstate import leaf_packet
+        from .lf1_p1_state import assemble_pilot_parent,CAP,sha,read_state
+        from .lf1_p0 import UPDATES
+        n=256;plan='ab'*32
+        anchors=dict(lf0_assignment={k:np.arange(n,dtype=np.int32) for k in ('kind','slot','tick')},
+                     episodes=np.arange(n,dtype=np.int32),command=np.zeros((n,3),np.float32))
+        full=dict(anchors,reset_keys=np.zeros((n,2),np.uint32),qpos=np.ones((n,36),np.float32))
+        index=dict(anchors,plan_sha256=np.frombuffer(bytes.fromhex(plan),np.uint8),
+                   shard_sha256=np.zeros((4,32),np.uint8))
+        state=dict(params={'w':np.zeros(2,np.float32)},optimizer={'count':np.array(0,np.int32)},
+                   normalizer={'mean':np.zeros(2,np.float32)},environment=full,
+                   collector_key=np.array([1,2],np.uint32),sgd_key=np.array([3,4],np.uint32),
+                   env_steps=0,optimizer_updates=0,rollouts=0)
+        next_state=dict(state,params={'w':np.ones(2,np.float32)},optimizer={'count':np.array(UPDATES,np.int32)},
+                        normalizer={'mean':np.ones(2,np.float32)},sgd_key=np.array([5,6],np.uint32),
+                        env_steps=8192,optimizer_updates=UPDATES,rollouts=1)
+        pack=lambda x:leaf_packet(jax,np,x,CAP)
+        recovered=pack(state);indexed=pack(dict(state,environment=index))
+        trained=pack(dict(next_state,environment=index))
+        def assemble(r,c,a,original=plan):
+            receipts={k:dict(bytes=len(v),sha256=sha(v)) for k,v in
+                      (('recovered',r),('indexed',c),('trained',a))}
+            return assemble_pilot_parent(np,r,c,a,receipts=receipts,original_plan=original)
+        self.assertEqual(assemble(recovered,indexed,trained),pack(next_state))
+        for tamper in (dict(next_state,environment=dict(index,episodes=index['episodes']+1)),
+                       dict(next_state,environment=index,collector_key=np.array([9,9],np.uint32))):
+            with self.assertRaises(ValueError):assemble(recovered,indexed,pack(tamper))
+        with self.assertRaises(ValueError):assemble(recovered,indexed,trained,'cd'*32)
+        with self.assertRaises(ValueError):
+            assemble(pack(dict(state,sgd_key=np.array([9,9],np.uint32))),indexed,trained)
+        with self.assertRaises(ValueError):
+            assemble(recovered,indexed,pack(dict(next_state,environment=index,rollouts=0)))
+
     def test_wp5_exact_strided_learner_binding(self):
         from .lf1_p1_state import exact
         # verify_tick consumes [lane, time, ...] leaf slices, not dense rows.
