@@ -2262,14 +2262,18 @@ class WP5Rollout:
                 path=Path(path)
                 raw=(path/'manifest.json').read_bytes()
                 receipt=dict(bytes=len(raw),sha256=sha(raw))
-                files=manifest(path/'manifest.json',receipt,PACKET_CAP)['artifacts']
-                def get(name):return read_packet(path/name,files[name],PACKET_CAP)
-                collected=dict(state,environment=result['environment'],collector_key=result['collector_key'])
-                before=pack(self.jax,self.np,self.boundary(state,False),CAP)
-                after=pack(self.jax,self.np,self.boundary(collected,True),CAP)
-                bind_pre_sgd_fullstate(self.np,before,after,get('weights.leaf'),get('start.leaf'),
-                                       get('end.leaf'),rollout=0,pilot_held=self.pilot_held)
-                if journal is None:return result,network,receipt
+                if journal is None:
+                    # Audit-only callers have no downstream candidate binding.
+                    files=manifest(path/'manifest.json',receipt,PACKET_CAP)['artifacts']
+                    def get(name):return read_packet(path/name,files[name],PACKET_CAP)
+                    collected=dict(state,environment=result['environment'],collector_key=result['collector_key'])
+                    before=pack(self.jax,self.np,self.boundary(state,False),CAP)
+                    after=pack(self.jax,self.np,self.boundary(collected,True),CAP)
+                    bind_pre_sgd_fullstate(self.np,before,after,get('weights.leaf'),get('start.leaf'),
+                                           get('end.leaf'),rollout=0,pilot_held=self.pilot_held)
+                    return result,network,receipt
+                # _candidate_rollout binds the very same fullstate/weight/anchor
+                # receipts before any SGD BEGIN; do not serialize them twice.
                 return _candidate_rollout(self.jax,self.jp,self.np,api['optax'],api['stats'],
                     api['losses'],network,state,result,root=path.parent,rollout_path=path,
                     manifest_receipt=receipt,model=self.inputs['model'],limits=self.limits,
