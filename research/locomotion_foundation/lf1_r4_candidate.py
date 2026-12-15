@@ -7168,6 +7168,7 @@ def wp5_recovery_plan(root,evidence):
             correction_lane_forwards=accounting['c2_completed_correction_lane_forwards']),
         recovered_training_rows=contract['controls'],new_collection_controls=0,new_reset_lanes=0,new_policy_draws=0,
         new_lane_forwards=0,new_lane_integrations=0,optimizer_updates=contract['updates'],
+        jax_platforms='cuda,cpu',
         runtime_authorized=False,production_authorized=False,retry_allowed=False),c
 
 
@@ -8465,7 +8466,11 @@ def wp5_native_worker(*,r5_fresh=False,pilot_sha256=None):
                 live()
                 prepared=prepare_native_source()
                 t.apply_lf1_nvcc_compat(root)
-                import jax,jax.numpy as jp,numpy as np,optax,mujoco
+                # The launcher authenticates CUDA-only bootstrap. Enable the
+                # additional restore device before JAX resolves any backend.
+                import jax
+                jax.config.update('jax_platforms',seal['jax_platforms'])
+                import jax.numpy as jp,numpy as np,optax,mujoco
                 from mujoco import mjx
                 from mujoco_playground._src import mjx_env
                 from brax.training import types
@@ -8483,7 +8488,7 @@ def wp5_native_worker(*,r5_fresh=False,pilot_sha256=None):
                 with jax.default_device(jax.devices('cpu')[0]):
                     template=mjx.make_data(mjx.put_model(mb.compile_flat_model(mujoco,prepared['asset_root'])))
                     with jax.experimental.enable_x64():restored=rollout.restore_consumed(api,template)
-                with jax.experimental.enable_x64():
+                with jax.default_device(jax.devices('cuda')[0]),jax.experimental.enable_x64():
                     h,candidate,result=rollout.continue_transaction(api,restored)
                 plan=seal['contract']
                 need(candidate['env_steps']==plan['controls'] and candidate['optimizer_updates']==plan['updates']

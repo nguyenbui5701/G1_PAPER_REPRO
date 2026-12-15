@@ -3987,3 +3987,8 @@ Consumed plan `eb1d7551ef4a22307ea59f22cc315263a0d243050af71c4b9bab2809bae1e614`
 ### LF1 v2.5.0 — Pre-SGD transaction recovery (2026-12-15 ICT)
 
 The next bounded run is optimizer-only continuation on the recovered accepted rollout. An exact new one-use plan binds the original consumed slot, source and tree, verified packets, reconstructed fullstate, zero new collection controls, and 40 optimizer updates. The existing launcher, independent gradient/loss/Adam witness, cold transaction review and resource monitor remain in use. Distinct Owner approval is required before launch.
+
+
+### LF1 v2.5.0 — Continuation backend startup correction (2026-12-15 ICT)
+
+Continuation remains optimizer-only on 8,192 independently accepted original transitions. The new plan binds JAX backend order `cuda,cpu` in the recovery worker. CPU carries and typed state are restored before explicit CUDA placement of learner leaves. The consumed plan stays closed. Owner approval of the new digest is required before 40 optimizer updates.

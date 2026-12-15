@@ -2745,3 +2745,8 @@ Source fix `031e211ee2ff963ae715befc5e7d10cfff2ceb11`: existing `exact` compares
 ### LF1 v2.5.0 — Pre-SGD transaction recovery (2026-12-15 ICT)
 
 Add read-only consumed-pilot replay and restore on the existing WP5 reader. Extend the existing one-use supervisor, transaction and journal to distinguish recovered transitions from new collection. Bind old packet and operation digests before continuing the existing PPO and independent witness route. The one-rollout cold reader expects the journal to await its snapshot after the final update. No launcher, solver or tolerance change.
+
+
+### LF1 v2.5.0 — Continuation backend startup correction (2026-12-15 ICT)
+
+The existing WP5 continuation binds CUDA-first backend order with CPU available for restore. PPO learner tensors and frozen learner state are explicitly placed on CUDA after exact byte validation.

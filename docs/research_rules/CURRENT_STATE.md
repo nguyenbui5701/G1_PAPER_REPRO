@@ -3016,3 +3016,8 @@ Consumed plan `eb1d7551ef4a22307ea59f22cc315263a0d243050af71c4b9bab2809bae1e614`
 ### LF1 v2.5.0 — Pre-SGD transaction recovery (2026-12-15 ICT)
 
 Recovered the complete 8,192-transition on-policy rollout under consumed plan `eb1d7551ef4a22307ea59f22cc315263a0d243050af71c4b9bab2809bae1e614`. All 128 control-shard batches passed the independent cold packet reader with 81,906 lane integrations, 9 partial terminals and 1,590 successor resets. Existing pre-SGD behavior and GAE gates passed. The reconstructed typed final carry, original learner state and original PPO inputs are bound by packet bytes. Actual optimizer updates and candidate checkpoint remain pending.
+
+
+### LF1 v2.5.0 — Continuation backend startup correction (2026-12-15 ICT)
+
+Owner run consumed plan `1648b5a0f60497e2ccee4e2a280e366c45eaa6b0df58a0d4a73adaa1c1ca09e0` at `e5b2cd4edfe17940e51d1ef6c0664aa351124f6e`. Worker exited before the PPO journal when the CUDA-only configuration rejected the explicit CPU restore lookup. Zero new physics, zero optimizer attempts, and no candidate. CPU exact restoration reproduced the four prior artifact digests.

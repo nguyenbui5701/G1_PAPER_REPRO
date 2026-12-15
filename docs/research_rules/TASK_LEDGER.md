@@ -3070,3 +3070,8 @@ Consumed plan `eb1d7551ef4a22307ea59f22cc315263a0d243050af71c4b9bab2809bae1e614`
 ### LF1 v2.5.0 — Pre-SGD transaction recovery (2026-12-15 ICT)
 
 Base `b5fcf6453b48e3eab4111446cb1ab13b1be09488`. Recovered initial and final collector carries from four ordered typed packets per boundary. Verified original optimizer initialization, normalizer, collector and SGD keys, transition identity and reset key provenance. CPU replay of the policy draws from the derived keys and persisted logits had a maximum raw-action difference of 1.430511474609375e-6. Training inputs remain the exact persisted GPU samples. Pinned CPU regressions 10/10. Zero new physics and SGD. GO for review of a distinct one-use plan. Execution remains subject to Owner approval. Rollback uses a reviewed revert.
+
+
+### LF1 v2.5.0 — Continuation backend startup correction (2026-12-15 ICT)
+
+At the recovered worker startup, request both pinned devices immediately after the process-local NVCC bootstrap and before JAX resolves a backend. Bind learner placement explicitly when entering the existing optimizer transaction. GPU remains the default. Restore checks, accepted rollout, five epochs, Adam, and resource gates retain the existing contract. Pinned CPU regression 10/10. A controlled CUDA-client stub reproduced the original lookup error and verified CPU availability with CUDA prioritized. Explicit device placement was exercised on two CPU devices. Actual CUDA continuation is held. Rollback uses a reviewed revert.

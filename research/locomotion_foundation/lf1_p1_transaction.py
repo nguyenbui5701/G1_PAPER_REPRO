@@ -2439,9 +2439,11 @@ class WP5Rollout:
         del restored_values
         self.check_resources()
         audited=self.recovered_measurements(source,receipt)
+        device=jax.devices('cuda')[0]
         audited.update(environment=collected['environment'],collector_key=collected['collector_key'],
-                       data=jax.device_put(data))
-        state=dict(initial,**jax.device_put({k:initial[k] for k in ('params','normalizer','optimizer','sgd_key')}))
+                       data=jax.device_put(data,device))
+        state=dict(initial,**jax.device_put(
+            {k:initial[k] for k in ('params','normalizer','optimizer','sgd_key')},device))
         states=_exclusive_directory(root/'states')
         before=write_state(states/'boundary_00.leaf',jax,np,self.boundary(state,False),0,pilot_held=True)
         need(before==plan['original_boundary'],'WP5 continuation original boundary')

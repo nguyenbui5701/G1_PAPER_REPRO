@@ -2946,3 +2946,8 @@ Uploaded `lf1_direct_scratch_run_Emcxlttu.tar.gz` SHA256 `7979b5f78c237b173ec09f
 ### LF1 v2.5.0 — Pre-SGD transaction recovery (2026-12-15 ICT)
 
 Evidence root `/data/nguyenbui/iarl/lf1_pre_sgd_recovery_ZJbAyT5J`. `pre_sgd_report.json` SHA256 `ef112941ef15235780b5a87e77a80077fdc99705e3efbac9854d48d243b17221`. `recovered_fullstate.leaf` SHA256 `4589ad2e172c3976d750ff99656d9a3e37a52578d21cb7edfba562eea4b9e90d`. Verified 39 pre-SGD manifest entries, 3,100 physical and lifecycle packets, and receipt-bound 3,048 operation journal and scan files. Pinned test log `targeted_final.log` SHA256 `423ebeec1ab3c54359b753a1b52e474f4ba7f5a87f34b02a7fe6d7a9a0894cc1`. Historical STOP, slot and original authority were preserved.
+
+
+### LF1 v2.5.0 — Continuation backend startup correction (2026-12-15 ICT)
+
+Owner archive `/data/nguyenbui/iarl/lf1_direct_scratch_run_ySIh8vvk.tar.gz` SHA256 `04fab63dea3a9eb549c2f9b8c5a3a90028a80db45f868b278613f6f8e0c32a22`. Consumed worker log SHA256 `1c745635e4b4cc439ac304c2888251fcc938c3a3140e9ceafadf85a0ddda34c3`. New CPU evidence `/data/nguyenbui/iarl/lf1_recovery_backend_fix_bEnAe65r` includes 10 passing focused tests, backend regression, and byte-identical restoration. No new execution or optimizer authority.
