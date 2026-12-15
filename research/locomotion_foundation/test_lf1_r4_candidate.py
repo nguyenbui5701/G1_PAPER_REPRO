@@ -3250,6 +3250,17 @@ with ExitStack() as stack:
                         with self.assertRaisesRegex(ValueError,'packet/journal chronology mismatch'):
                             decode_wp2_packet(local_raw,batch=True,wp5_batch=True,c2_held=True,
                                 lane_local=True,lane_local_operations=dict(local_ops,**{key:value}))
+                    replay=read_c2_held_capture(m,request,local_start,local_wire,
+                        operations=local_ops,lane_local=True)
+                    self.assertEqual(replay['accepted_substeps'],expected)
+                    self.assertEqual(replay['terminal_at'],expected_terminal)
+                    self.assertEqual(replay['lane_integrations'],sum(expected))
+                    self.assertFalse(replay['independent_solver_replay_verified'])
+                    self.assertFalse(replay['runtime_authorized'])
+                    bad=copy.deepcopy(local_wire)
+                    bad['c2_attempts'][0]['attempts'][0]['input_warmstart'][0,0]+=1.
+                    with self.assertRaisesRegex(ValueError,'same-prestate warmstart identity'):
+                        read_c2_held_capture(m,request,local_start,bad,operations=local_ops,lane_local=True)
                     sub=wp4_substeps(j,local_start,j.asarray(request),local_views,local_wire,
                         research_batch=True,c2_held=True,lane_local=True)
                     self.assertEqual(sub['count'].tolist(),expected)

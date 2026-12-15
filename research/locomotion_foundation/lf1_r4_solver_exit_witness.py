@@ -825,7 +825,7 @@ def _wp5_c2_gate_packet(g):
                 reachability_certified=False,runtime_authorized=False)
 
 
-def read_c2_held_capture(model,requested,initial,record,*,operations=None,physical_context=None,initial_proposal=None,geometry_reference=None,interior_projection=False,coupled_projection=False,force_only_first=False,recover_closing_gap=False,closing_gap_steps=None,point_joint_braking=False,joint_reserve=0.,first_braking_target=None,multi_joint_braking=False,partial_stop=False):
+def read_c2_held_capture(model,requested,initial,record,*,operations=None,physical_context=None,initial_proposal=None,geometry_reference=None,interior_projection=False,coupled_projection=False,force_only_first=False,recover_closing_gap=False,closing_gap_steps=None,point_joint_braking=False,joint_reserve=0.,first_braking_target=None,multi_joint_braking=False,partial_stop=False,lane_local=False):
     """Replay a complete CPU-held C2 coordinator fixture.
 
     This independent target/solve lineage gate does not replace the persisted
@@ -848,8 +848,20 @@ def read_c2_held_capture(model,requested,initial,record,*,operations=None,physic
          'WP5 early joint proposal reader scope')
     need(type(multi_joint_braking) is bool and (not multi_joint_braking or point_joint_braking),
          'WP5 multi-joint reader scope')
-    need(type(partial_stop) is bool and 'lane_local' not in record,'WP5 C2 partial replay scope; lane-local acceptance HELD')
-    if partial_stop:
+    need(type(partial_stop) is bool and type(lane_local) is bool and
+         ('lane_local' in record)==lane_local and not (partial_stop and lane_local),
+         'WP5 C2 partial replay scope; lane-local acceptance HELD')
+    if lane_local:
+        # This is the existing held mathematical replay, not the live
+        # persisted G1 physical/learner gate. Scan and braking lineage are
+        # separate obligations before native release.
+        need(type(record) is dict and int(record['stage'])==0 and not record['failed']
+             and operations is not None and operations.get('scope')=='WP5_C2_LANE_LOCAL_M1'
+             and operations.get('operation_sequence_complete') is True
+             and not operations.get('scan_segments') and not point_joint_braking
+             and first_braking_target is None and physical_context is None,
+             'WP5 C2 lane-local held replay scope')
+    elif partial_stop:
         need(type(record) is dict and int(record['stage'])==7 and
              int(record['integrations'])==len(record['prefix'])<10 and
              len(record['c2_attempts'])==len(record['prefix'])+1 and
@@ -885,6 +897,28 @@ def read_c2_held_capture(model,requested,initial,record,*,operations=None,physic
          set(physical_context)=={'limits','metadata','search_rule','tolerance'} and
          physical_context['search_rule']==WP5_R5_SEARCH_RULE),'WP5 C2 independent numerical scope')
     width=len(target_changes);all_ids=list(range(width));evaluated_ids=[]
+    original_width=width;original_ids=all_ids;step_ids=all_ids
+    if lane_local:
+        need(batch,'WP5 C2 lane-local batch scope')
+        life=record['lane_local']
+        n,t,active,integrated=(np.asarray(life[k]) for k in
+            ('accepted_substeps','terminal_at','step_active','step_integrated'))
+        steps=len(record['c2_attempts']);clock=np.arange(steps)[:,None]
+        need(n.dtype==t.dtype==np.int32 and n.shape==t.shape==(width,)
+             and active.dtype==integrated.dtype==np.bool_
+             and active.shape==integrated.shape==(steps,width) and 1<=steps<=10
+             and np.all((t>=-1)&(t<10)) and np.array_equal(n,np.where(t<0,10,t))
+             and np.array_equal(active,(t[None,:]<0)|(clock<=t[None,:]))
+             and np.array_equal(integrated,clock<n[None,:]) and active.any(axis=1).all()
+             and np.array_equal(integrated.sum(axis=0),n)
+             and operations['accepted_substeps']==n.tolist() and operations['terminal_at']==t.tolist(),
+             'WP5 C2 lane-local duration identity')
+        full_req=req;full_q=qpos.copy();full_v=qvel.copy();full_warm=warm.copy()
+        last_target=np.asarray(initial['ctrl'] if type(initial) is dict else initial.ctrl).copy()
+        need(last_target.shape==req.shape and last_target.dtype==np.float32,
+             'WP5 C2 lane-local initial target')
+        euler_ids=[];open_step=0
+        masked_targets=np.zeros((10,width,29),np.float32)
     segments={} if operations is None else {s['start']:s for s in operations.get('scan_segments',())}
     def check_scan_input(tick):
         if tick in segments:
@@ -892,7 +926,7 @@ def read_c2_held_capture(model,requested,initial,record,*,operations=None,physic
             for value in (qpos,qvel,warm,req):h.update(value.tobytes())
             need(h.hexdigest()==segments[tick]['input_sha256'],'WP5 scan pre-state and warmstart identity')
     def account(obs,ids):
-        evaluated_ids.append(ids)
+        evaluated_ids.append([step_ids[k] for k in ids] if lane_local else ids)
         if operations is not None:
             if physical_context is not None:
                 tol=np.asarray(obs['solver']['exit']['tolerance'])
@@ -910,7 +944,14 @@ def read_c2_held_capture(model,requested,initial,record,*,operations=None,physic
     groups=record['c2_attempts']
     for j in range(len(groups)):
         final_stop=partial_stop and j==len(record['prefix'])
-        row=None if final_stop else record['prefix'][j]
+        if lane_local:
+            step_ids=np.flatnonzero(active[j]).tolist()
+            width=len(step_ids);all_ids=list(range(width))
+            req=full_req[step_ids];qpos=full_q[step_ids];qvel=full_v[step_ids];warm=full_warm[step_ids]
+            keep=np.flatnonzero(integrated[j,step_ids]).tolist()
+            closed=np.flatnonzero(~integrated[j,step_ids]).tolist()
+            row=record['prefix'][len(euler_ids)] if keep else None
+        else:row=None if final_stop else record['prefix'][j]
         check_scan_input(j)
         group=groups[j]
         if j==0 and initial_proposal is not None:
@@ -948,7 +989,7 @@ def read_c2_held_capture(model,requested,initial,record,*,operations=None,physic
             need(lane_ids.dtype==np.int32 and lane_ids.shape==(len(ids),) and lane_ids.tolist()==ids,
                  'WP5 C2 selective lane identity')
             need(same(attempt['input_warmstart'],warm),'WP5 C2 same-prestate warmstart identity')
-            need(source.shape==() and source.dtype==np.int32 and int(source)==int(i==len(attempts)-1 and not final_stop)
+            need(source.shape==() and source.dtype==np.int32 and int(source)==int(i==len(attempts)-1 and not final_stop and (not lane_local or not closed))
                  and bool(attempt['observation'])==(int(source)==0),'WP5 C2 held accepted observation source')
             obs=wp5_c2_accepted_observation(row) if int(source)==1 else attempt['observation']
             inactive=[k for k in all_ids if k not in ids]
@@ -985,7 +1026,10 @@ def read_c2_held_capture(model,requested,initial,record,*,operations=None,physic
                 need(failed_ids==[k for k,c in enumerate(blocking[0]['lane_codes'][j]) if c==7],
                      'WP5 scan correction lane dispositions')
             last=i==len(attempts)-1
-            need(accepted==(last and not final_stop),'WP5 C2 held first feasible solve')
+            need(accepted==(last and not final_stop and (not lane_local or not closed)),
+                 'WP5 C2 held first feasible solve')
+            if lane_local and last:
+                need(failed_ids==closed,'WP5 C2 lane-local terminal disposition')
             need(set(failed_ids)<=set(ids),'WP5 C2 retained lane viability')
             if not accepted:
                 expected=geometry['replacement'] if geometry_reference is not None else gate['projection']['applied']
@@ -993,13 +1037,14 @@ def read_c2_held_capture(model,requested,initial,record,*,operations=None,physic
                     need(batch,'WP5 C2 interior batch reference')
                     expected=read_wp5_c2_interior_target(u,gate,geometry)
                 if batch:expected=np.where(np.isin(np.arange(width),failed_ids)[:,None],expected,u)
-                if final_stop and last:
+                if (final_stop or (lane_local and closed)) and last:
                     need(i==4 or same(expected,u),'WP5 C2 STOP before available correction')
                 else:
                     need(not same(expected,u),'WP5 C2 held correction progress')
                     # Count only changes that actually lead to another solve.
                     changed=np.any(expected.view(np.uint32)!=u.view(np.uint32),axis=-1)
-                    target_changes+=np.atleast_1d(changed).astype(np.int64)
+                    if lane_local:target_changes[step_ids]+=np.atleast_1d(changed).astype(np.int64)
+                    else:target_changes+=np.atleast_1d(changed).astype(np.int64)
             if physical_context is not None and not accepted:
                 # Rejected target proposals are not integrations, but each
                 # actual evaluated solve must pass the same numerical and
@@ -1054,6 +1099,22 @@ def read_c2_held_capture(model,requested,initial,record,*,operations=None,physic
             need(failed_ids==sorted(set(joint_failed)|set(geometry_failed)) and failed_ids,
                  'WP5 C2 STOP rejected lanes')
             break
+        if lane_local and not keep:
+            need(j==len(groups)-1 and len(closed)==width,'WP5 C2 lane-local all closed')
+            open_step=len(attempts)
+            break
+        if lane_local and closed:
+            # The final merged observation contains both rejected and
+            # accepted lanes; compare only actual Euler lanes to the row.
+            obs=select_lanes(obs,keep);t=obs['trace']
+            u=np.asarray(t['ctrl']);acc=np.asarray(t['qacc'])[...,6:]
+            req,qpos,qvel,warm,q,v=(a[keep] for a in (req,qpos,qvel,warm,q,v))
+            p=gate['projection']
+            gate={k:(x[keep] if isinstance(x,np.ndarray) else x) for k,x in gate.items()}
+            gate['projection']={k:(x[keep] if isinstance(x,np.ndarray) else x) for k,x in p.items()}
+            gate['applied_in_conditional_interval']=bool(gate['lane_feasible'].all())
+            proof_cache=proof_tokens=None
+            width=len(keep)
         raw=row['physics'];trace=raw['trace']
         need(same(raw['input_qpos'],qpos) and same(raw['input_qvel'],qvel) and
              same(trace['pre_qpos'],obs['qpos']) and same(trace['pre_qvel'],obs['qvel']) and
@@ -1076,6 +1137,11 @@ def read_c2_held_capture(model,requested,initial,record,*,operations=None,physic
         qpos,qvel=np.asarray(trace['post_qpos']),np.asarray(trace['post_qvel'])
         warm=np.asarray(trace['qacc'])
         targets.append(u.copy())
+        if lane_local:
+            retained=[step_ids[k] for k in keep]
+            full_q[retained]=qpos;full_v[retained]=qvel;full_warm[retained]=warm
+            last_target[retained]=u;masked_targets[j,retained]=u
+            euler_ids.append(retained)
         # The last observation aliases accepted prefix; all rejected arrays
         # are dead before loading the next authenticated segment.
         del group,attempts,attempt,previous,obs,gate,p,expected,review,checked,source,lane_ids
@@ -1098,14 +1164,35 @@ def read_c2_held_capture(model,requested,initial,record,*,operations=None,physic
             rejected_lanes=failed_ids,held_operation_counts_verified=True,
             rejected_solver_reports=rejected_solves,rejected_physical_reports=rejected_physical,
             runtime_authorized=False,scientific_acceptance=False)
+    if lane_local:
+        width=original_width;all_ids=original_ids;step_ids=original_ids
+        qpos,qvel,warm,req=full_q,full_v,full_warm,full_req
     check_scan_input(10)
     end=record['endpoint']
     need(same(end['solver']['exit'].get('warm_input'),warm),
          'WP5 C2 endpoint solver warmstart input identity')
-    need(same(end['trace']['ctrl'],targets[-1]) and normalized(qpos,np.asarray(end['qpos'])) and same(end['qvel'],qvel) and
+    need(same(end['trace']['ctrl'],last_target if lane_local else targets[-1]) and normalized(qpos,np.asarray(end['qpos'])) and same(end['qvel'],qvel) and
          int(record['forwards'])==forwards+1,'WP5 C2 held endpoint identity/count')
     account(end,all_ids)
     lane_forwards=sum(map(len,evaluated_ids))
+    if lane_local:
+        need(operations['pending'] is None and operations['host_forwards']==forwards+1
+             and operations['host_integrations']==len(euler_ids)==len(record['prefix'])==int(record['integrations'])
+             and operations['lanes']==width and operations['forward_counts']==counts
+             and operations['forward_lane_ids']==evaluated_ids and operations['lane_forwards']==lane_forwards
+             and operations['euler_lane_ids']==euler_ids and operations['lane_integrations']==int(n.sum())
+             and operations['endpoint_lane_ids']==all_ids
+             and operations['forwards_per_step']==step_forwards[:len(euler_ids)]
+             and operations['open_step_forwards']==open_step
+             and sum(x['attempts'] for x in counts)==operations['solver_attempts']
+             and sum(x['positive_trials'] for x in counts)==operations['positive_trials'],
+             'WP5 C2 lane-local replay journal binding')
+        return dict(measurement_valid=True,conditional_steps=len(euler_ids),forward_calls=forwards+1,
+            applied_targets=masked_targets,accepted_substeps=n.tolist(),terminal_at=life['terminal_at'].tolist(),
+            lane_integrations=int(n.sum()),held_operation_counts_verified=True,
+            correction_target_changes_by_lane=target_changes.tolist(),
+            runtime_authorized=False,scientific_acceptance=False,native_journal_verified=False,
+            independent_solver_replay_verified=False)
     if operations is not None:
         need(operations.get('scope')=='WP5_C2_HELD_M1' and operations['operation_sequence_complete'] is True and
              operations['pending'] is None and operations['host_forwards']==forwards+1 and
