@@ -95,3 +95,7 @@ On research/iarl-foundation-first apply CORE_RULES.md v2.5.0 MD-37–45 with MD-
 
 ## v2.5.1 — Scale-aware numerical acceptance and training-first continuation (2026-12-16 ICT)
 On `research/iarl-foundation-first`, apply CORE_RULES v2.5.1 MD-46–47 with prior directives inherited. The new recovery continuation binds a per-row mixed PPO ratio check. Reuse the accepted original rollout and existing PPO path. Preserve the old evidence and every other numerical and physical gate. Codex runs focused retained checks. The Owner requires a distinct one-use plan for execution.
+
+
+## v2.5.2 — Native high-throughput continuous PPO and bounded evidence (2026-12-16 ICT)
+Apply CORE_RULES MD-48–54 with MD-01–47 inherited. EDIT-FIRST, preserve exact assembled trained parent, target 8192x32/40 updates, retain independent acceptance, compact lossless evidence and bounded retention under an explicit new contract. Short affected tests only; one persistent Owner training invocation after exact plan approval. Do not claim runtime or scientific PASS from source changes. See latest CURRENT_STATE and ACTIVE_EXPERIMENT. LF2–LF9 not activated.
