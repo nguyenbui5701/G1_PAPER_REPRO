@@ -783,7 +783,8 @@ class R4CandidateTest(unittest.TestCase):
             assets=str(Path(tmp)/'installed_playground')
             raw=b'retained pre'
             p=dict(schema=c.WP5_C2_SCAN_PHYSICAL_SCOPE,fresh_batches=0,
-                   packet_cap=268435456,retained_logical_sha256=sha(raw),r15_archive='historical.zip')
+                   packet_cap=268435456,retained_logical_sha256=sha(raw),r15_archive='historical.zip',
+                   search_rule=c.WP5_R5_SEARCH_RULE)
             d=sha(canon(p))
             slot=Path(tmp)/('lf1_wp5_once_'+d)
             shard=slot/'shard_000'
@@ -820,6 +821,7 @@ class R4CandidateTest(unittest.TestCase):
                 replay=mocks.enter_context(patch.object(cold_reader,'reconcile_wp2_packet',return_value=dict(accepted_control=True)))
                 result=read_wp5_scan_retained(root,slot,p,d,{}, {})
                 self.assertTrue(result['physical_review']['accepted_control'])
+                self.assertEqual(replay.call_args.kwargs['search_rule'],c.WP5_R5_SEARCH_RULE)
                 history.assert_called_once_with(root,'historical.zip',crb_binding=True)
                 compiler.assert_called_once_with(fake_mj,assets)
                 self.assertEqual(order,['prepare','mujoco'])
