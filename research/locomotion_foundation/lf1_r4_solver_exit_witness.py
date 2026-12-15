@@ -7669,7 +7669,7 @@ def read_wp5_stop(slot,plan_sha256,*,c2_held=False,scan_held=False,pilot_native=
     need(type(c2_held) is bool,'WP5 STOP correction scope')
     plan=wp5_contract()
     correction=wp5_contract(c2_held=True) if c2_held else None
-    expected_shards=128
+    expected_shards=128;lane_local=False
     if pilot_native:
         from .lf1_r4_candidate import WP5_PILOT_SCOPE
         from .native_qualification import exact_json
@@ -7680,6 +7680,8 @@ def read_wp5_stop(slot,plan_sha256,*,c2_held=False,scan_held=False,pilot_native=
              physical['contract']==plan and sha(canon(physical))==plan_sha256 and
              claim['auth']['scope']==WP5_PILOT_SCOPE and claim['auth']['plan_sha256']==plan_sha256,
              'WP5 pilot STOP identity')
+        lane_local=physical.get('lane_local_rule')=='ACCEPTED_PREFIX_EVENT_V1'
+        need('lane_local_rule' not in physical or lane_local,'WP5 pilot STOP lane-local rule')
         expected_shards=plan['lanes']//plan['shard_lanes']
         correction=dict(correction,worst_case_lane_forwards=plan['max_lane_forwards'],
             worst_case_solver_attempts=plan['max_solver_attempts'],
@@ -7710,6 +7712,7 @@ def read_wp5_stop(slot,plan_sha256,*,c2_held=False,scan_held=False,pilot_native=
     device=slot.stat().st_dev
     counts=dict.fromkeys(('lane_forwards','lane_integrations','solver_attempts','positive_trials'),0)
     completed_corrections=pending_corrections=0
+    completed_controls=partial_terminals=0
     allocated=serialized=auxiliary=auxiliary_serialized=files=directories=journals=0
     shard_serialized={}
     issues=[];pending=[];shards={};missing_pairs=0
@@ -7778,7 +7781,7 @@ def read_wp5_stop(slot,plan_sha256,*,c2_held=False,scan_held=False,pilot_native=
         try:
             if 'events.jsonl' in names:
                 raw=_stop_log_bytes(path/'events.jsonl')
-                need(0<len(raw)<=(2 if reset else 122 if c2_held else 42)*4096,'WP5 STOP journal size')
+                need(0<len(raw)<=(2 if reset else 142 if lane_local else 122 if c2_held else 42)*4096,'WP5 STOP journal size')
                 first=json.loads(raw.split(b'\n',1)[0])
             else:
                 need(scan_held and c2_held and not reset and 'scan_00.begin' in names,'WP5 STOP compact journal')
@@ -7788,12 +7791,16 @@ def read_wp5_stop(slot,plan_sha256,*,c2_held=False,scan_held=False,pilot_native=
                  (reset and index>0 or lanes==WP5_SHARD),'WP5 STOP batch width')
             ops=read_wp2_operations(path,plan_sha256,index,horizon=0 if reset else 10,
                  full_control=not reset,wp5_lanes=lanes,wp5_reset=reset,
-                 **(dict(c2_held=True,scan_held=scan_held) if c2_held and not reset else {}))
+                 **(dict(c2_held=True,scan_held=scan_held,lane_local=lane_local) if c2_held and not reset else {}))
             journals+=1
             for k in counts:counts[k]+=ops[k]
             if c2_held and not reset:
                 first_forwards=len(ops['forwards_per_step'])+int(ops['open_step_forwards']>0)
-                completed_corrections+=ops['lane_forwards']-lanes*first_forwards
+                completed_corrections+=(ops['correction_lane_forwards'] if lane_local else
+                                        ops['lane_forwards']-lanes*first_forwards)
+                if lane_local and ops['operation_sequence_complete']:
+                    completed_controls+=lanes
+                    partial_terminals+=sum(n<10 for n in ops['accepted_substeps'])
                 if ops['pending'] is not None and ops['pending']['kind']=='forward' and ops['open_step_forwards']>0:
                     pending_corrections+=ops['pending']['lanes']
             if ops['pending'] is not None:pending.append(dict(path=str(rel),**ops['pending']))
@@ -7821,8 +7828,10 @@ def read_wp5_stop(slot,plan_sha256,*,c2_held=False,scan_held=False,pilot_native=
             need(status['charged_control_cap']<=plan['controls'] and
                  status['attempted_updates']<=plan['updates'],'WP5 STOP one-rollout caps')
             training=status
-            if status['completed_collection_controls'] and counts['lane_integrations']!=plan['lane_integrations']:
-                issues.append('physical/collection mismatch')
+            if status['completed_collection_controls']:
+                if (completed_controls!=plan['controls'] if lane_local else
+                        counts['lane_integrations']!=plan['lane_integrations']):
+                    issues.append('physical/collection mismatch')
         except (ValueError,KeyError,TypeError,OSError,OverflowError,RecursionError):
             issues.append('journal.jsonl')
     elif (slot/'optimizer_00').exists() or (slot/'rollout_00').exists():
@@ -7846,6 +7855,8 @@ def read_wp5_stop(slot,plan_sha256,*,c2_held=False,scan_held=False,pilot_native=
         **(dict(c2_completed_correction_lane_forwards=completed_corrections,
                 c2_pending_correction_lane_forwards=pending_corrections,
                 c2_full_correction_cap=correction['max_extra_lane_forwards']) if c2_held else {}),
+        **(dict(lane_local=True,completed_physical_controls=completed_controls,
+                partial_terminal_count=partial_terminals) if lane_local else {}),
         training_prefix=training,charged_optimizer_cap=plan['updates'],committed_optimizer_updates=0,
         missing_shards=expected_shards-len(shards),incomplete_pairs=missing_pairs,
         pending=pending,issues=sorted(issues),allocated_bytes=allocated,serialized_bytes=serialized,
@@ -7886,7 +7897,9 @@ def read_wp5_exit(slot,auth,monitor,accounting):
     need(accounting['plan_sha256']==auth['plan_sha256'] and accounting['within_limits'] is True
          and accounting['marker_sha256'] is None and accounting['missing_shards']==0
          and accounting['incomplete_pairs']==0 and not accounting['pending'] and not accounting['issues']
-         and accounting['recorded_complete_counts']['lane_integrations']==plan['lane_integrations'],
+         and (accounting.get('completed_physical_controls')==plan['controls']
+              if accounting.get('lane_local') is True else
+              accounting['recorded_complete_counts']['lane_integrations']==plan['lane_integrations']),
          'WP5 final physical accounting')
     need(monitor['resources']['sample_limits_verified'] is True,'WP5 final sampled GPU resource gate')
     log=t._stop_log_bytes(slot/'monitor'/'worker.log')
@@ -7913,6 +7926,8 @@ def read_wp5_exit(slot,auth,monitor,accounting):
          'WP5 final candidate plan')
     if pilot:
         sealed=exact_json(t._stop_log_bytes(slot/'plan.json'))
+        need((sealed.get('lane_local_rule')=='ACCEPTED_PREFIX_EVENT_V1')==
+             (accounting.get('lane_local') is True),'WP5 final lane-local plan/accounting identity')
         need(sha(canon(sealed))==auth['plan_sha256'] and
              header['source']==sealed['source']==auth['head'] and
              header['seed_sha']==sealed['seed_sha256'] and header['schema']=='LF1_P0_PILOT_JOURNAL_1',
@@ -7965,6 +7980,11 @@ def read_wp5_exit(slot,auth,monitor,accounting):
              and metrics['adam_count']==plan['updates'] and metrics['checkpoint_sha256']==record['candidate']['sha256']
              and metrics['reset_lanes']==sum(review['reset_counts'])
              and metrics['changed_parameter_elements']>0,'WP5 pilot final measured evidence')
+        if accounting.get('lane_local') is True:
+            need(metrics['lane_integrations']==accounting['recorded_complete_counts']['lane_integrations'] and
+                 metrics['partial_terminal_count']==accounting['partial_terminal_count'] and
+                 0<=metrics['intervened_lane_substeps']<=metrics['lane_integrations']<=plan['lane_integrations'],
+                 'WP5 final actual duration/learning accounting')
         physical_pilot=dict(pilot_metrics=metrics,collection_gate=gate,worker_metrics=measured)
     return dict(schema='LF1_WP5_FINAL_EXIT_REVIEW_1',candidate_receipt=receipt['candidate'],
                 journal_sha256=status['journal_sha256'],transaction_sha256=record['transaction']['sha256'],

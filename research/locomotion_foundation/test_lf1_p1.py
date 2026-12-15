@@ -61,6 +61,14 @@ class LF1P1Test(unittest.TestCase):
         self.assertEqual(p.replay_gae(np,w,g,2,3,lim)['failed_lanes'],[1])
         g['truncation'][1,0]=1
         with self.assertRaises(ValueError):p.replay_gae(np,w,g,2,3,lim)
+        # A partial control is a true terminal, not a timeout. Later reset
+        # rewards cannot propagate into its advantage or value target.
+        mixed=gae();mixed['discount'][0,1]=0.;mixed['reward'][0,1]=-.2; mixed['reward'][0,2]=1.
+        mixed['vs'][0]=[-.02*.98*.95,-.02,.1]
+        mixed['advantages'][0]=[-.02*.98,-.02,.1]
+        self.assertTrue(p.replay_gae(np,w,mixed,2,3,lim)['pass_gate'])
+        mixed['vs'][0,1]+=.098
+        self.assertFalse(p.replay_gae(np,w,mixed,2,3,lim)['pass_gate'])
 
     def test_critic_independent_nonzero_and_tamper(self):
         w=critic();g=gae();lim=dict(critic_abs=1e-4,gae_abs=1e-4)

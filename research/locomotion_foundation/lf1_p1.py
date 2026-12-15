@@ -720,7 +720,10 @@ def read_pre_sgd(np,path,manifest_receipt,model,limits,*,lanes=LANES,unroll=UNRO
     need(type(research_projection) is bool and not (research_projection and archive is not None),
          'WP5 projected pre-SGD reader scope')
     c2_held=bool(getattr(wp5,'c2_held',False))
+    lane_local=bool(getattr(wp5,'lane_local',False))
     pilot_native=bool(getattr(wp5,'pilot_native',False))
+    need(not lane_local or (c2_held and research_projection and wp5.pilot_held),
+         'WP5 lane-local pre-SGD scope')
     if wp5 is not None:
         from .lf1_p1_transaction import WP5Rollout
         need(type(wp5) is WP5Rollout and research_projection and (lanes,unroll)==(wp5.lanes,UNROLL)
@@ -738,7 +741,8 @@ def read_pre_sgd(np,path,manifest_receipt,model,limits,*,lanes=LANES,unroll=UNRO
          archive.rollout_get(path,'manifest.json',manifest_receipt))
     m=json.loads(raw)
     need(raw==canonical(m) and type(m) is dict and set(m)=={'schema','lanes','unroll','artifacts'}
-         and m['schema']==('LF1_P1_PRE_SGD_WP5_C2_HELD_1' if c2_held else
+         and m['schema']==('LF1_P1_PRE_SGD_WP5_C2_LANE_LOCAL_1' if lane_local else
+                           'LF1_P1_PRE_SGD_WP5_C2_HELD_1' if c2_held else
                            'LF1_P1_PRE_SGD_WP5_RESEARCH_1' if research_projection else 'LF1_P1_PRE_SGD_1')
          and m['lanes']==lanes and m['unroll']==unroll,'manifest identity')
     receipts=m['artifacts']
@@ -770,7 +774,7 @@ def read_pre_sgd(np,path,manifest_receipt,model,limits,*,lanes=LANES,unroll=UNRO
         array(np,a['command'],(lanes,3),np.float32)
     previous=dict(start,known=np.ones(lanes,dtype=bool))
     closed=np.zeros((lanes,unroll),bool);reports=[]
-    interventions=0
+    interventions=0;lane_integrations=0;partial_terminals=0
     neutral=np.asarray(model['neutral'][7:],np.float32)
     bounds=np.asarray([r['control_range'] for r in model['rows']],np.float32)
     need(neutral.shape==(29,) and bounds.shape==(29,2) and np.isfinite(neutral).all()
@@ -780,12 +784,15 @@ def read_pre_sgd(np,path,manifest_receipt,model,limits,*,lanes=LANES,unroll=UNRO
         p=read('tick_%02d.leaf'%t)
         projection_args=(dict(projected_model=model,action=behavior['action'][:,t],limits=limits)
                          if research_projection else {})
-        previous,report=read_tick(np,p,previous,model['rows'],lanes,c2_held=c2_held,**projection_args)
+        previous,report=read_tick(np,p,previous,model['rows'],lanes,c2_held=c2_held,lane_local=lane_local,**projection_args)
+        lane_integrations+=int(p['count'].sum(dtype=np.int64))
+        partial_terminals+=int(np.count_nonzero(p['count']<10))
         if wp5 is not None:wp5.verify_tick(t,p,behavior,gae)
         if pilot_native:
             need(c2_held,'WP5 pilot requires C2 target transport')
-            interventions+=int(np.count_nonzero(np.any(
-                p['wp5_applied_targets']!=p['lf0_target'][:,None,:],axis=-1)))
+            intervened=np.any(p['wp5_applied_targets']!=p['lf0_target'][:,None,:],axis=-1)
+            if lane_local:intervened=intervened&p['accepted_mask']
+            interventions+=int(np.count_nonzero(intervened))
         closed[:,t]=p['lf0_closed']
         need(np.array_equal(behavior['obs'][:,t,9:12],p['actor_command']) and
              np.array_equal(gae['obs'][:,t,9:12],p['critic_command']),'network/physical command binding')
@@ -818,7 +825,10 @@ def read_pre_sgd(np,path,manifest_receipt,model,limits,*,lanes=LANES,unroll=UNRO
             np.square(observed-command),axis=(0,1))).tolist(),
             reward_mean=float(np.mean(gae['reward'],dtype=np.float64)),
             reset_lanes=int(closed.sum()),intervened_lane_substeps=interventions,
-            intervention_fraction=interventions/(lanes*unroll*10))
+            intervention_fraction=interventions/lane_integrations if lane_integrations else None)
+        if lane_local:result['pilot_metrics'].update(lane_integrations=lane_integrations,
+            partial_terminal_count=partial_terminals)
+    if lane_local:result.update(lane_integrations=lane_integrations,partial_terminal_count=partial_terminals)
     if research_projection:
         result.update(research_projected_numeric_transport_pass=passed,
                       requested_applied_replay=True,projection_start_provenance_verified=False,
@@ -840,6 +850,9 @@ class PreSGDCapture:
         self.research_projection=research_projection
         self.wp5=wp5
         self.c2_held=bool(getattr(wp5,'c2_held',False))
+        self.lane_local=bool(getattr(wp5,'lane_local',False))
+        need(not self.lane_local or (self.c2_held and research_projection and wp5.pilot_held),
+             'WP5 lane-local capture scope')
         need(not self.c2_held or research_projection,'WP5 C2 capture scope')
         need(self.path.parent.is_dir() and not self.path.parent.is_symlink(),'capture parent')
         self.path.mkdir(exist_ok=False)
@@ -866,14 +879,16 @@ class PreSGDCapture:
             put('gae.leaf',gae)
             ex=data.extras['state_extras'];fresh=[]
             for t in range(self.unroll):
-                p=tick_packet(np,data,t,research_projection=self.research_projection,c2_held=self.c2_held)
+                p=tick_packet(np,data,t,research_projection=self.research_projection,c2_held=self.c2_held,
+                              lane_local=self.lane_local)
                 put('tick_%02d.leaf'%t,p)
                 ids=np.flatnonzero(p['lf0_closed'])
                 rec=dict(tick=t,lanes=ids.tolist())
                 for k,v in RESET_FIELDS.items():rec[k]=np.asarray(ex[v])[ids,t].tolist()
                 fresh.append(rec)
             receipts['resets.json']=json_write(path/'resets.json',fresh)
-            schema=('LF1_P1_PRE_SGD_WP5_C2_HELD_1' if self.c2_held else
+            schema=('LF1_P1_PRE_SGD_WP5_C2_LANE_LOCAL_1' if self.lane_local else
+                    'LF1_P1_PRE_SGD_WP5_C2_HELD_1' if self.c2_held else
                     'LF1_P1_PRE_SGD_WP5_RESEARCH_1' if self.research_projection else 'LF1_P1_PRE_SGD_1')
             manifest=json_write(path/'manifest.json',dict(schema=schema,lanes=self.lanes,
                                                          unroll=self.unroll,artifacts=receipts))
