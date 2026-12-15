@@ -12,15 +12,22 @@ CARRY=('environment','collector_key')
 def sha(raw):
     return hashlib.sha256(raw).hexdigest()
 
-def read_state(np,raw,expected,rollout):
+def read_state(np,raw,expected,rollout,*,pilot_held=False):
     need(type(raw) is bytes and 0<len(raw)<=CAP and sha(raw)==expected,'state digest/bound')
-    need(type(rollout) is int and 0<=rollout<=MAX_BLOCKS*ROLLOUTS,'state rollout')
+    need(type(pilot_held) is bool,'state pilot scope')
+    rows,max_rollouts=ROWS,MAX_BLOCKS*ROLLOUTS
+    if pilot_held:
+        from .lf1_r4_candidate import wp5_contract
+        proposal=wp5_contract(pilot_held=True)
+        rows,max_rollouts=proposal['controls'],1
+        need((rows,proposal['updates'])==(8192,UPDATES),'state pilot contract')
+    need(type(rollout) is int and 0<=rollout<=max_rollouts,'state rollout')
     h,a=decode_leaf_packet(np,raw)
     groups={name:{k:v for k,v in a.items() if k=="['"+name+"']" or
                   k.startswith("['"+name+"'][") or k.startswith("['"+name+"'].")}
             for name in FIELDS}
     need(all(groups.values()) and sum(map(len,groups.values()))==len(a),'state field inventory')
-    for name,value in (('rollouts',rollout),('env_steps',rollout*ROWS),
+    for name,value in (('rollouts',rollout),('env_steps',rollout*rows),
                        ('optimizer_updates',rollout*UPDATES)):
         k="['"+name+"']";v=groups[name].get(k)
         need(len(groups[name])==1 and v is not None and v.shape==() and
@@ -41,7 +48,7 @@ def exact(a,b,label):
              memoryview(x.reshape(-1)).cast('B')==memoryview(y.reshape(-1)).cast('B'),
              'leaf bytes '+label+' '+key)
 
-def bind_rollout(np,before,collected,after,weights,*,rollout,expected):
+def bind_rollout(np,before,collected,after,weights,*,rollout,expected,pilot_held=False):
     """Bind actual typed bytes, not a producer's self-reported PASS.
     collected is the fullstate immediately after collection, before any
     normalizer/optimizer mutation, with counters still equal to before.
@@ -50,9 +57,9 @@ def bind_rollout(np,before,collected,after,weights,*,rollout,expected):
     """
     need(type(expected) is dict and set(expected)=={'before','collected','after','weights'},
          'state receipt inventory')
-    b=read_state(np,before,expected['before'],rollout)
-    c=read_state(np,collected,expected['collected'],rollout)
-    a=read_state(np,after,expected['after'],rollout+1)
+    b=read_state(np,before,expected['before'],rollout,pilot_held=pilot_held)
+    c=read_state(np,collected,expected['collected'],rollout,pilot_held=pilot_held)
+    a=read_state(np,after,expected['after'],rollout+1,pilot_held=pilot_held)
     need(b[:2]==c[:2]==a[:2],'state schema drift')
     for name in FROZEN:exact(b[2][name],c[2][name],'collection '+name)
     for name in CARRY:exact(c[2][name],a[2][name],'optimizer '+name)

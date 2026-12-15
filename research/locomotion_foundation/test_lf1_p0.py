@@ -88,6 +88,24 @@ class LF1P0Test(unittest.TestCase):
         self.assertFalse(out['raw_evidence_verified'])
         self.assertFalse(out['runtime_authorized'])
 
+    def test_pilot_journal_single_rollout_and_scope(self):
+        head=p.header(1,'2'*64,'1'*64,'3'*40,'4'*64,'5'*64,pilot_held=True)
+        events=[x['event'] for x in rows(h())[:84]]
+        events[0]=dict(kind='header',value=head)
+        events[2]=dict(events[2],controls=8192)
+        # One header, collect, pre-SGD, 40 begin/end pairs and rollout_end.
+        self.assertEqual(events[-1]['kind'],'rollout_end')
+        events.append(dict(kind='snapshot',sha256=events[-1]['after'],env_steps=8192,optimizer_updates=40))
+        records=[]
+        for e in events:records.append(p.record(records[-1] if records else None,e))
+        out=p.replay(head,records)
+        self.assertEqual((out['completed_collection_controls'],out['completed_updates']),(8192,40))
+        self.assertTrue(out['structural_complete'])
+        self.assertFalse(out['runtime_authorized'])
+        with self.assertRaises(ValueError):p.replay(h(),records)
+        with self.assertRaises(ValueError):p.replay(head,records[:2]+[p.record(records[1],dict(events[2],controls=p.ROWS))])
+        with self.assertRaises(ValueError):p.header(2,'2'*64,'1'*64,'3'*40,'4'*64,'5'*64,pilot_held=True)
+
     def test_partial_collection_and_sgd_are_not_committed(self):
         head=h();r=rows(head)
         a=p.replay(head,r[:2]);b=p.replay(head,r[:4])

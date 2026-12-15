@@ -28,6 +28,14 @@ class LF1StateTest(unittest.TestCase):
         self.assertTrue(result['typed_state_edges_verified'])
         self.assertFalse(result['fullstate_parent_bound'])
         self.assertFalse(result['committed'])
+    def test_pilot_typed_state_edges_do_not_use_production_counters(self):
+        def mutate(b,c,a,w):a['env_steps']=8192
+        raw,h=self.fixture(mutate)
+        self.assertTrue(s.bind_rollout(np,*raw,rollout=0,expected=h,pilot_held=True)['typed_state_edges_verified'])
+        with self.assertRaises(ValueError):s.bind_rollout(np,*raw,rollout=0,expected=h)
+        raw,h=self.fixture()
+        with self.assertRaises(ValueError):s.bind_rollout(np,*raw,rollout=0,expected=h,pilot_held=True)
+
     def test_collection_must_not_change_optimizer_or_weights(self):
         for name in ('params','optimizer','normalizer','sgd_key'):
             def mutate(b,c,a,w):

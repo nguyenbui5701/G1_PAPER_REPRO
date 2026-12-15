@@ -91,10 +91,11 @@ def seed_plan(historical,qualification):
                 complete_registry_approved=False,numerical_approved=False,runtime_authorized=False)
 
 
-def header(block,lineage,initial,source,contract,seed_sha):
+def header(block,lineage,initial,source,contract,seed_sha,*,pilot_held=False):
     need(type(block) is int and 1<=block<=MAX_BLOCKS,'block')
     need(all(digest(v) for v in (lineage,initial,contract,seed_sha)) and digest(source,40),'header digest')
-    return dict(schema='LF1_P0_BLOCK_JOURNAL_1',block=block,lineage=lineage,
+    need(type(pilot_held) is bool and (not pilot_held or block==1),'LF1 journal pilot scope')
+    return dict(schema='LF1_P0_PILOT_JOURNAL_1' if pilot_held else 'LF1_P0_BLOCK_JOURNAL_1',block=block,lineage=lineage,
                 initial=initial,source=source,contract=contract,seed_sha=seed_sha)
 
 
@@ -113,10 +114,18 @@ def replay(expected_header,records):
     controls only on complete collection. SGD attempts/completions are counted
     separately. An incomplete rollout/block never produces a committed parent.
     """
-    need(type(expected_header) is dict and expected_header==header(
+    need(type(expected_header) is dict,'header type')
+    pilot_held=expected_header.get('schema')=='LF1_P0_PILOT_JOURNAL_1'
+    need(expected_header==header(
         expected_header['block'],expected_header['lineage'],expected_header['initial'],
-        expected_header['source'],expected_header['contract'],expected_header['seed_sha']),'header identity')
-    need(type(records) is list and 0<len(records)<=1+ROLLOUTS*(3+2*UPDATES)+1,'journal bound')
+        expected_header['source'],expected_header['contract'],expected_header['seed_sha'],pilot_held=pilot_held),'header identity')
+    rows,rollouts=ROWS,ROLLOUTS
+    if pilot_held:
+        from .lf1_r4_candidate import wp5_contract
+        proposal=wp5_contract(pilot_held=True)
+        rows,rollouts=proposal['controls'],1
+        need((rows,proposal['updates'])==(256*UNROLL,UPDATES),'LF1 journal pilot contract')
+    need(type(records) is list and 0<len(records)<=1+rollouts*(3+2*UPDATES)+1,'journal bound')
     last=None
     roll=0; updates=0; attempted_updates=0; complete_controls=0; charged_controls=0
     stage='header'; state=expected_header['initial']; candidate=None
@@ -129,15 +138,15 @@ def replay(expected_header,records):
             need(canonical(e)==canonical(dict(kind='header',value=expected_header)),'header record')
             stage='collect'
         elif stage=='collect':
-            need(roll<ROLLOUTS and canonical(e)==canonical(dict(kind='collect_begin',rollout=roll,before=state)),'collect begin')
-            charged_controls+=ROWS
+            need(roll<rollouts and canonical(e)==canonical(dict(kind='collect_begin',rollout=roll,before=state)),'collect begin')
+            charged_controls+=rows
             stage='pre_sgd'
         elif stage=='pre_sgd':
             need(set(e)=={'kind','rollout','controls','behavior_packet','physical_packet','gae_packet'}
                  and k=='pre_sgd' and type(e['rollout']) is int and e['rollout']==roll
-                 and type(e['controls']) is int and e['controls']==ROWS
+                 and type(e['controls']) is int and e['controls']==rows
                  and all(digest(e[x]) for x in ('behavior_packet','physical_packet','gae_packet')),'pre-SGD binding')
-            complete_controls+=ROWS
+            complete_controls+=rows
             stage='sgd_begin'
         elif stage=='sgd_begin':
             need(canonical(e)==canonical(dict(kind='sgd_begin',rollout=roll,update=updates%UPDATES)),'SGD begin')
@@ -154,11 +163,11 @@ def replay(expected_header,records):
                  and type(e['rollout']) is int and e['rollout']==roll
                  and digest(e['after']) and e['after']!=state,'rollout candidate')
             state=e['after'];roll+=1
-            stage='snapshot' if roll==ROLLOUTS else 'collect'
+            stage='snapshot' if roll==rollouts else 'collect'
         elif stage=='snapshot':
             b=expected_header['block']
-            need(canonical(e)==canonical(dict(kind='snapshot',sha256=state,env_steps=b*ROLLOUTS*ROWS,
-                         optimizer_updates=b*ROLLOUTS*UPDATES)),'snapshot counter binding')
+            need(canonical(e)==canonical(dict(kind='snapshot',sha256=state,env_steps=b*rollouts*rows,
+                         optimizer_updates=b*rollouts*UPDATES)),'snapshot counter binding')
             candidate=state;stage='end'
         else:
             raise ValueError('record after candidate')

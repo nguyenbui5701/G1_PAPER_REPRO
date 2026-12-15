@@ -204,9 +204,9 @@ def read_wp5_packet(path,receipt,cap,*,expected=None,timing=None):
     return logical
 
 
-def write_state(path,jax,np,state,rollout):
+def write_state(path,jax,np,state,rollout,*,pilot_held=False):
     raw=leaf_packet(jax,np,state,CAP)
-    read_state(np,raw,sha(raw),rollout)
+    read_state(np,raw,sha(raw),rollout,pilot_held=pilot_held)
     return write_packet(path,raw,CAP)
 
 def state_names():
@@ -236,8 +236,8 @@ def anchor_from_state(groups):
         result["['"+name+"']"]=matches[0]
     return result
 
-def bind_anchor(np,state_raw,state_sha,rollout,anchor_raw):
-    _,_,groups=read_state(np,state_raw,state_sha,rollout)
+def bind_anchor(np,state_raw,state_sha,rollout,anchor_raw,*,pilot_held=False):
+    _,_,groups=read_state(np,state_raw,state_sha,rollout,pilot_held=pilot_held)
     _,anchor=decode_leaf_packet(np,anchor_raw)
     exact(anchor_from_state(groups),anchor,'actual environment anchor')
 
@@ -248,6 +248,7 @@ def read_chain(np,root,header,journal,chain_receipt):
     """
     root=directory(root)
     states=directory(root/'states')
+    need(header.get('schema')=='LF1_P0_BLOCK_JOURNAL_1','production state chain scope')
     status=replay(header,journal)
     need(status['structural_complete'],'incomplete block journal')
     m=manifest(states/'manifest.json',chain_receipt,MANIFEST_CAP)
