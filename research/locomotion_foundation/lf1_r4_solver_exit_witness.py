@@ -4108,6 +4108,9 @@ def read_wp5_physical_edge(jax,out,tick,receipts,operations,inputs,limits,metada
         need(same(initial['.'+k],packet['prefix'][0]['physics']['input_'+k]) and
              same(raw_data['.'+k],packet['prefix'][-1]['physics']['trace']['post_'+k]) and
              same(evaluated['.'+k],packet['endpoint'][k]),'WP5 same-solve primary Data '+k)
+    if terminal_rule=='ACCEPTED_BOUNDARY_OUTWARD_20MS_V2':
+        need(same(raw_data['.qacc_warmstart'],packet['prefix'][-1]['physics']['trace']['qacc']),
+             'WP5 preventive terminal same-solve acceleration lineage')
     final_target=packet['prefix'][-1]['physics']['trace']['ctrl'] if c2_held else proposal['applied']
     need(same(raw_data['.ctrl'],final_target) and
          same(evaluated['.ctrl'],packet['endpoint']['trace']['ctrl']) and

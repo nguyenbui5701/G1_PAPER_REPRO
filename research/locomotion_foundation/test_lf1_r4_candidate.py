@@ -1339,6 +1339,19 @@ class R4CandidateTest(unittest.TestCase):
             v2=read_wp5_reset_edge(jax,np,out,0,receipts,viability_terminal_model=model(),
                 viability_rule='ACCEPTED_BOUNDARY_OUTWARD_20MS_V2')
             self.assertEqual(v2['preventive_terminal_count'],1)
+            # A stationary near-boundary joint is not a V1 warning; the
+            # accepted acceleration operand must affect the V2 decision.
+            q_acc=q.copy();q_acc[0,7]=-.298
+            a_acc=acceleration.copy();a_acc[0,6]=-40.
+            acc_edge=dict(edge)
+            acc_edge['terminal_00.leaf']=dict(edge['terminal_00.leaf'],
+                state=terminal._replace(data=D(q_acc,np.zeros_like(v),target,a_acc)))
+            out_acc,receipts_acc=emit('acceleration-only',acc_edge)
+            self.assertEqual(read_wp5_reset_edge(jax,np,out_acc,0,receipts_acc,
+                viability_terminal_model=model(),viability_rule='ACCEPTED_BOUNDARY_OUTWARD_20MS_V2')
+                ['preventive_terminal_count'],1)
+            with self.assertRaisesRegex(ValueError,'independent preventive terminal identity'):
+                read_wp5_reset_edge(jax,np,out_acc,0,receipts_acc,viability_terminal_model=model())
             self.assertTrue(result['open_lane_leaf_identity'])
             self.assertTrue(result['reset_rng_episode_continuity'])
             with self.assertRaisesRegex(ValueError,'terminal policy scope'):

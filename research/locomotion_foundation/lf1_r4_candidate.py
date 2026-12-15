@@ -201,7 +201,8 @@ def _wp5_point_joint_risk(xp,joints,q,v,*,horizon=3./256.,acceleration=None,rese
     if acceleration is None:
         return distance,(v!=0)&(distance<abs(v)*horizon)
     a=acceleration.astype(xp.float64)
-    dt=float(__import__('struct').unpack('f',__import__('struct').pack('f',.002))[0])
+    # Exact FP32 physics timestep promoted to FP64, as in the Euler gate.
+    dt=0.0020000000949949026
     # The maximum of actual and one-step projected outward speed is a
     # warning heuristic. Opposite-direction motion is checked separately.
     next_v=v+dt*a
@@ -3019,11 +3020,14 @@ def wp4_host_projection(native_raw, joystick_raw=None, *, research_batch=False,p
         source=replace_unique(source,'        "lf0_native_done": jp.array(False),',
             '        "lf0_native_done": jp.array(False),\n'
             '        "lf1_viability_terminal": jp.array(False),')
+        v2=viability_rule=='ACCEPTED_BOUNDARY_OUTWARD_20MS_V2'
         risk_arguments=('horizon=.02, acceleration=integrated_data.qacc_warmstart[6:], reserve=.001'
-                        if viability_rule=='ACCEPTED_BOUNDARY_OUTWARD_20MS_V2' else 'horizon=.02')
+                        if v2 else 'horizon=.02')
+        bounds_expression=('self.mjx_model.jnt_range[1:].astype(jp.float32).astype(jp.float64)'
+                           if v2 else 'self.mjx_model.jnt_range[1:].astype(jp.float64)')
         source=replace_unique(source,'    done = native_done | state.info["lf0_fixture_terminal"]',
             '    from research.locomotion_foundation.lf1_r4_candidate import _wp5_point_joint_risk\n'
-            '    _, risk = _wp5_point_joint_risk(jp, self.mjx_model.jnt_range[1:].astype(jp.float64),\n'
+            '    _, risk = _wp5_point_joint_risk(jp, '+bounds_expression+',\n'
             '        integrated_data.qpos[7:], integrated_data.qvel[6:], '+risk_arguments+')\n'
             '    preventive = (~native_done) & jp.any(risk)\n'
             '    state.info["lf1_viability_terminal"] = preventive\n'
