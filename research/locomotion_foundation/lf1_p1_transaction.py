@@ -2552,12 +2552,40 @@ class WP5Rollout:
 
     def verify_tick(self,tick,packet,behavior,gae):
         """Reopen physical evidence and compare every loss input by lane."""
+        return self._verify_physical_tick(tick,packet,behavior,gae)
+
+    def verify_evaluation_tick(self,tick,packet,*,action,observation,next_observation):
+        """Held deterministic evaluation reader; never fabricate PPO extras.
+
+        Reuse the exact same all-lane physical/reset/transport reader. The
+        future evaluation claim must independently authenticate the frozen
+        policy, actual inference and matched reset/command lineage. This
+        entry does not create a native authority or a training transaction.
+        """
+        return self._verify_physical_tick(tick,packet,None,None,evaluation=dict(
+            action=action,observation=observation,next_observation=next_observation))
+
+    def _verify_physical_tick(self,tick,packet,behavior,gae,*,evaluation=None):
+        """Common persisted physical reader for PPO and deterministic assessment."""
         from .lf1_r4_solver_exit_witness import read_wp5_physical_edge,wp4_dictionary
         from .lf1_p1_chain import read_wp5_packet
         from .lf1_p1 import tick_packet
         from types import SimpleNamespace
         np=self.np
         need(self.phase=='collected' and 0<=tick<UNROLL,'WP5 complete physical collection required')
+        need((evaluation is None and behavior is not None and gae is not None) or
+             (type(evaluation) is dict and set(evaluation)=={'action','observation','next_observation'}
+              and behavior is None and gae is None and self.lane_local and self.c2_held),
+             'WP5 physical reader explicit evaluation or PPO mode')
+        if evaluation is not None:
+            from .lf1_p1 import array
+            array(np,evaluation['action'],(self.lanes,29),np.float32)
+            need(np.all(np.abs(evaluation['action'])<=1),'WP5 evaluation action domain')
+            for name in ('observation','next_observation'):
+                need(type(evaluation[name]) is dict and set(evaluation[name])==set(OBS),
+                     'WP5 evaluation observation inventory')
+                for k,width in OBS.items():array(np,evaluation[name][k],(self.lanes,width),np.float32)
+        summaries=[]
         self.check_deadline()
         for i,(sink,_,_) in enumerate(self.parts):
             self.check_deadline()
@@ -2594,17 +2622,32 @@ class WP5Rollout:
             actual=tick_packet(np,data,0,research_projection=True,c2_held=getattr(self,'c2_held',False),
                                lane_local=getattr(self,'lane_local',False))
             exact({k:v[sl] for k,v in packet.items()},actual,'WP5 tick physical identity')
-            expected={'.action':behavior['action'][sl,tick],
-                ".extras['policy_extras']['raw_action']":behavior['raw'][sl,tick],
-                ".extras['policy_extras']['log_prob']":behavior['delivered'][sl,tick],
-                ".observation['state']":behavior['obs'][sl,tick],
-                ".observation['privileged_state']":gae['obs'][sl,tick]}
+            if evaluation is None:
+                expected={'.action':behavior['action'][sl,tick],
+                    ".extras['policy_extras']['raw_action']":behavior['raw'][sl,tick],
+                    ".extras['policy_extras']['log_prob']":behavior['delivered'][sl,tick],
+                    ".observation['state']":behavior['obs'][sl,tick],
+                    ".observation['privileged_state']":gae['obs'][sl,tick]}
+            else:
+                need(not any(k.startswith(".extras['policy_extras']") for k in row),
+                     'WP5 deterministic evaluation must not contain training policy extras')
+                expected={'.action':evaluation['action'][sl]}
+                for name in ('observation','next_observation'):
+                    expected.update({'.'+name+'['+repr(k)+']':v[sl]
+                                     for k,v in evaluation[name].items()})
             for k in ('state','privileged_state'):
                 name=".obs["+repr(k)+"]"
                 exact({k:pre["['state']"+name]},{k:expected[".observation["+repr(k)+"]"]},'WP5 pre obs')
-            if tick==UNROLL-1:expected[".next_observation['privileged_state']"]=gae['last_obs'][sl]
+            if evaluation is None and tick==UNROLL-1:
+                expected[".next_observation['privileged_state']"]=gae['last_obs'][sl]
             exact(expected,{k:row[k] for k in expected},'WP5 physical learner binding')
+            if evaluation is not None:
+                from .lf1_p1 import wp5_evaluation_tick_summary
+                terminal=read('terminal_%02d.leaf'%tick)
+                summaries.append(wp5_evaluation_tick_summary(np,actual,
+                    terminal["['state'].data.qpos"],terminal["['state'].data.qvel"],self.limits))
         self.check_deadline()
+        if evaluation is not None:return summaries
 
 
 def production_evidence_floor(free_bytes):
