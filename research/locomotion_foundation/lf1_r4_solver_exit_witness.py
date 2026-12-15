@@ -6717,7 +6717,6 @@ def read_wp5_c2_compiled_repro(slot,plan,digest):
 
 def read_wp5_scan_retained(root,slot,plan,plan_sha256,limits,metadata):
     """Cold independent readback of the one-control native Scan–C2 diagnostic."""
-    import mujoco
     from pathlib import Path
     from .model_binding import compile_flat_model
     from .lf1_r4_candidate import SCHEMA,WP5_C2_SCAN_PHYSICAL_SCOPE,wp5_cpu_geometry
@@ -6749,8 +6748,10 @@ def read_wp5_scan_retained(root,slot,plan,plan_sha256,limits,metadata):
                  proposal=dict(proposal,schema=SCHEMA,reachability_certified=False,runtime_authorized=False))
     inputs=_historical_inputs(Path(root),plan['r15_archive'],crb_binding=True)
     # Historical evidence is repository-relative; XML/mesh assets are not.
+    # Inventory explicitly requires that no native package is imported yet.
     from .source_projection import prepare_native_source
     prepared=prepare_native_source()
+    import mujoco
     geometry=wp5_cpu_geometry(mujoco,np,compile_flat_model(mujoco,prepared['asset_root']),
                               inputs['model']['reset_geometry']['collision_pose'])
     review=reconcile_wp2_packet(packet('physical_packet_00.leaf'),ops,inputs,limits,metadata,0,

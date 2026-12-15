@@ -795,12 +795,26 @@ class R4CandidateTest(unittest.TestCase):
             fake_mj=types.ModuleType('mujoco')
             historical=dict(model=dict(reset_geometry=dict(collision_pose={})))
             with ExitStack() as mocks:
-                mocks.enter_context(patch.dict(sys.modules,{'mujoco':fake_mj}))
+                # The inventory must precede the MuJoCo import. Intercept
+                # this exact import without pre-populating sys.modules.
+                import builtins
+                real_import=builtins.__import__
+                order=[]
+                def ordered_import(name,*args,**kwargs):
+                    if name=='mujoco':
+                        self.assertEqual(order, ['prepare'])
+                        order.append('mujoco')
+                        return fake_mj
+                    return real_import(name,*args,**kwargs)
+                mocks.enter_context(patch.object(builtins,'__import__',side_effect=ordered_import))
                 mocks.enter_context(patch.object(cold_reader,'read_wp2_operations',return_value=dict(scan_segments=[])))
                 mocks.enter_context(patch.object(chain,'read_wp5_packet',return_value=raw))
                 mocks.enter_context(patch.object(fullstate,'decode_leaf_packet',return_value=(None,leaves)))
                 history=mocks.enter_context(patch.object(binding,'_historical_inputs',return_value=historical))
-                prepare=mocks.enter_context(patch.object(source_projection,'prepare_native_source',return_value=dict(asset_root=assets)))
+                def prepare_assets():
+                    order.append('prepare')
+                    return dict(asset_root=assets)
+                prepare=mocks.enter_context(patch.object(source_projection,'prepare_native_source',side_effect=prepare_assets))
                 compiler=mocks.enter_context(patch.object(model_binding,'compile_flat_model',return_value=object()))
                 mocks.enter_context(patch.object(c,'wp5_cpu_geometry',return_value=object()))
                 replay=mocks.enter_context(patch.object(cold_reader,'reconcile_wp2_packet',return_value=dict(accepted_control=True)))
@@ -808,11 +822,14 @@ class R4CandidateTest(unittest.TestCase):
                 self.assertTrue(result['physical_review']['accepted_control'])
                 history.assert_called_once_with(root,'historical.zip',crb_binding=True)
                 compiler.assert_called_once_with(fake_mj,assets)
+                self.assertEqual(order,['prepare','mujoco'])
+                order.clear()
                 prepare.side_effect=ValueError('pinned asset inventory')
                 compiler.reset_mock();replay.reset_mock()
                 with self.assertRaisesRegex(ValueError,'pinned asset inventory'):
                     read_wp5_scan_retained(root,slot,p,d,{}, {})
                 compiler.assert_not_called();replay.assert_not_called()
+                self.assertEqual(order,[])
         with TemporaryDirectory() as tmp:
             physical=dict(schema=c.WP5_C2_SCAN_PHYSICAL_SCOPE,retained_batches=1,fresh_batches=0,
                 shard_lanes=64,max_lane_integrations=640,max_lane_forwards=3264,max_solver_attempts=39168,
