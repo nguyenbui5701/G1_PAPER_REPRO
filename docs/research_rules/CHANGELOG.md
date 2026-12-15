@@ -2764,3 +2764,7 @@ Apply MD-46–47. Bind the per-row ratio tolerance to new continuation contracts
 
 ### LF1 v2.5.2 — Native throughput and bounded evidence
 MD-48–54 added. Existing transaction/learner/reader code reduces device and packet overhead, compresses new WP5 optimizer witness losslessly and reuses exact live arithmetic; independent cold review retained. Native pilot carry stays resident across ticks. Legacy readers/default held collection preserved. Added focused tests. Source-only package, pinned tests and full-width persistent training/storage integration pending; no dispatch authority.
+
+
+### IARL v2.5.3 — Foundation-enhanced M37 transfer
+Owner selects historical learned M37 as primary transfer candidate with LF0–LF1 corrected foundation. LF1 scratch held as comparator, MD-55–61 add semantic compatibility, explicit warm-start vs resume, capability-driven roadmap, one canonical training runtime and sample efficiency. Governance-only strategy update; no runtime code or physical/numerical threshold change, no new dispatch authority.
