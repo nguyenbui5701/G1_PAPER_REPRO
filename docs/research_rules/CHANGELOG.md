@@ -2772,3 +2772,8 @@ Owner selects historical learned M37 as primary transfer candidate with LF0–LF
 
 ### IARL v2.5.3 — M37 typed policy transfer preflight
 Reuse historical checkpoint parser and LF1 typed template; add shared inference pair, retained 512-row forward probe and single pinned CPU check, plus focused regression source. Actual lab checks, matched native evaluation and adaptation remain pending. No new runtime grant or scientific promotion.
+
+
+### IARL v2.5.3 — Pinned M37 transfer integration result (2026-12-16 ICT)
+
+Repair malformed line continuations in the existing pre-SGD fixture so pinned focused transfer tests can import. No production source or numerical contract change.

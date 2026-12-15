@@ -556,10 +556,10 @@ class LF1P1Test(unittest.TestCase):
             def read_live():
                 return p.read_pre_sgd(np,wp5,wp5_id,projected,lim,lanes=lanes,unroll=unroll,
                                       research_projection=True,wp5=synthetic)
-            with patch.object(p,'LANES',lanes),patch.object(p,'UNROLL',unroll), \\
-                 patch.object(qr,'replay_behavior_packet',wraps=qr.replay_behavior_packet) as beh, \\
-                 patch.object(qr,'replay_behavior_logits',wraps=qr.replay_behavior_logits) as log, \\
-                 patch.object(p,'replay_gae',wraps=p.replay_gae) as gae_read:
+            with (patch.object(p,'LANES',lanes),patch.object(p,'UNROLL',unroll),
+                  patch.object(qr,'replay_behavior_packet',wraps=qr.replay_behavior_packet) as beh,
+                  patch.object(qr,'replay_behavior_logits',wraps=qr.replay_behavior_logits) as log,
+                  patch.object(p,'replay_gae',wraps=p.replay_gae) as gae_read):
                 ledger={};token=_wp5_live.set(ledger)
                 try:
                     first=read_live();self.assertTrue(first['pre_sgd_measurements_pass'])

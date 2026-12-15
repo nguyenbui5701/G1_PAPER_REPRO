@@ -2969,3 +2969,8 @@ Uploaded lf1_final_acceptance_UaKwBz9P.tar.gz SHA256 fc0e6b43a6687f370db70f9569e
 
 ### LF1 actual trained parent assembly (2026-12-16 ICT)
 Archive lf1_parent_admission_fsg05h9x.tar.gz SHA256 f20b8fbdc5db3f464e420c58faa6a7cb1ed0ef7386a927fb6f72a36795591f41. Parent receipt 1409 bytes SHA256 f54b5c737d7f335e4399ca860c9ecefeac75e1e9da078f682d1e85dd56f5e371. Terminal log SHA256 4d4fab78dfbe08531acb0d92cb1afb098842d135b378b88fbaa86ab32a13b7f4; BODY_RC=0 TEE_RC=0; 4/4 shards verified and focused test 1/1. Parent 46053829 bytes SHA256 389637aa35521d9ab6a78babcc0d9a645e39efd42df14874e0b5a7eb61340e8d. Source fc77c568e4f2131c6bb53bc08def0a6a8f4ad56c; actual lab device restore not verified; no runtime authority. New v2.5.2 performance source changes do not establish runtime test evidence.
+
+
+### IARL v2.5.3 — Pinned M37 transfer integration result (2026-12-16 ICT)
+
+Report `/data/nguyenbui/iarl/m37_transfer_check_1JwCj0x4/m37_transfer_check.json` SHA256 `3db5255297a177d0db17a511f7506ef07d6889bdafc236e1cd28dfd13d5d6045`. Observation source diff, pinned targeted log and elapsed time accompany the result. Host evidence only. Historical checkpoints, original lab runs and consumed authorities preserved.
