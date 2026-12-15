@@ -2175,6 +2175,7 @@ class WP5Rollout:
                  and all(n==2 for _,n in ledger['edges'].values()),
                  'WP5 frozen evaluation all-row independent readback')
             steps=sum(x['integrated_substeps'] for x in reports)
+            first_steps=sum(x['first_episode_integrated_substeps'] for x in reports)
             def total(k):return sum(x[k] for x in reports)
             def vector(k):return np.sum([x[k] for x in reports],axis=0,dtype=np.float64)
             result=dict(schema='M37_MATCHED_ZERO_SGD_ARM_1',scope=scope,
@@ -2185,6 +2186,14 @@ class WP5Rollout:
                 elapsed_lane_seconds=total('elapsed_lane_seconds'),
                 endpoint_tracking_rmse=(np.sqrt(vector('tracking_error_sq_substep_weighted')/steps).tolist()
                     if steps else None),
+                first_episode_rows=total('first_episode_rows'),
+                first_episode_integrated_substeps=first_steps,
+                first_episode_endpoint_tracking_rmse=(
+                    np.sqrt(vector('first_episode_tracking_error_sq_substep_weighted')/first_steps).tolist()
+                    if first_steps else None),
+                first_episode_terminal_count=total('first_episode_terminal_count'),
+                first_episode_requested_applied_different_substeps=
+                    total('first_episode_requested_applied_different_substeps'),
                 endpoint_tilt_deg_max=max(x['endpoint_tilt_deg_max'] for x in reports),
                 endpoint_support_load_mean=((vector('endpoint_support_load_substep_weighted')/steps).tolist()
                     if steps else None),
