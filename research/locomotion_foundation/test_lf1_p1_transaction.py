@@ -808,6 +808,30 @@ class LF1TransactionTest(unittest.TestCase):
                 bad_loss=dict(loss,metric_errors=dict(loss['metric_errors'],total_loss=2*acceptance['loss_abs']))
                 self.assertFalse(t.wp5_learning_gate(np,gradient,loss=bad_loss,pilot_held=pilot)['loss_proposal_pass'])
 
+        mixed=dict(pilot_held=True,scale_aware_ratio=True)
+        threshold=wp5_contract(**mixed)['learner_acceptance']
+        self.assertEqual((threshold['ratio_abs'],threshold['ratio_rel']),(1e-4,1e-5))
+        self.assertEqual({k:v for k,v in threshold.items() if k not in ('rule','ratio_rel')},
+                         {k:v for k,v in acceptance.items() if k!='rule'})
+        ref=np.array([1.,104.09659965968949])
+        actual=np.array([1.,104.09637451171875])
+        stats=t.wp5_ratio_error(np,actual,ref,scale_aware_ratio=True)
+        gradient=dict(g,rows=1024,**stats)
+        self.assertGreater(stats['ratio_max_error'],threshold['ratio_abs'])
+        self.assertLess(stats['ratio_scaled_max_error'],1.)
+        report=t.wp5_learning_gate(np,gradient,loss=dict(loss,**stats),**mixed)
+        self.assertTrue(report['gradient_proposal_pass'] and report['loss_proposal_pass'])
+        # A large ratio's allowance must never cover another row's error.
+        actual[0]+=.0002
+        bad=t.wp5_ratio_error(np,actual,ref,scale_aware_ratio=True)
+        self.assertLessEqual(bad['ratio_max_error'],stats['ratio_max_error'])
+        self.assertGreater(bad['ratio_scaled_max_error'],1.)
+        report=t.wp5_learning_gate(np,dict(gradient,**bad),loss=dict(loss,**bad),**mixed)
+        self.assertFalse(report['gradient_proposal_pass'] or report['loss_proposal_pass'])
+        self.assertFalse(t.wp5_learning_gate(np,dict(g,rows=1024),**mixed)['gradient_proposal_pass'])
+        with self.assertRaisesRegex(ValueError,'WP5 ratio reference schema'):
+            t.wp5_ratio_error(np,np.array([np.nan,1.]),ref,scale_aware_ratio=True)
+
     def test_adam_reference_clipped_and_moment_tamper(self):
         p="['params'].policy";prefix="['optimizer'][1][0]"
         c=prefix+'.count';m=prefix+'.mu.policy';v=prefix+'.nu.policy'

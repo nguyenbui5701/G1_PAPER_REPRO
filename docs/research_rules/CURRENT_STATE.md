@@ -3026,3 +3026,8 @@ Owner run consumed plan `1648b5a0f60497e2ccee4e2a280e366c45eaa6b0df58a0d4a73adaa
 ### LF1 v2.5.0 — Pilot learner gate and first-backward disposition (2026-12-15 ICT)
 
 Consumed continuation `6d488dcf2e43e11dd481ebda38fec2abc7a496a40fafb49d8a2952380995a8e7` at `33d62f343a5bfab0bbb73a06d64071dafa79f5e7` recovered 8,192 accepted original rows with zero new physics. GPU backward 0 completed and persisted its witness. The pilot was rejected by the production-size inventory check before Adam. One attempted update, zero completed optimizer updates, zero Adam invocations, and no candidate checkpoint. Corrected gate replay on the saved witness identifies a numerical HOLD.
+
+
+### LF1 v2.5.1 — Scale-aware PPO acceptance and continuation (2026-12-16 ICT)
+
+The corrected gradient and loss gates passed read-only replay of the first 1,024-row GPU backward retained under `6d488dcf2e43e11dd481ebda38fec2abc7a496a40fafb49d8a2952380995a8e7`. Maximum absolute independent gradient ratio error 0.00022514797073824866 and maximum per-row scaled error 0.2363621833. Zero relevant clipping ties or branch mismatches. No Adam update occurred in the consumed run or this review. The 40-update continuation and final checkpoint remain pending.

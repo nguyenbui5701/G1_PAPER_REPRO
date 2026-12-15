@@ -3997,3 +3997,8 @@ Continuation remains optimizer-only on 8,192 independently accepted original tra
 ### LF1 v2.5.0 — Pilot learner gate and first-backward disposition (2026-12-15 ICT)
 
 HOLD actual continuation. Forward, GAE and scalar loss checks passed on the saved first backward. Independent PPO ratio error at original lane 150, tick 1 is 0.00022514797073824866 against the frozen 0.0001 bound. The plan proposal may bind the source repair and original recovery evidence. Keep the new slot unclaimed pending resolution of the ratio failure. Retain the original accepted rollout and all consumed evidence.
+
+
+### LF1 v2.5.1 — Scale-aware PPO acceptance and continuation (2026-12-16 ICT)
+
+Prepare one exact continuation using the accepted 8,192 recovered transitions and 40 planned PPO updates. Apply MD-46 in live and cold learner checks, retain the original normalizer schedule and report large initial ratio movement as a diagnostic. Fresh physics, native qualification and optimizer repeats outside the approved one-use course are out of scope. Launch requires Owner approval of the new digest.

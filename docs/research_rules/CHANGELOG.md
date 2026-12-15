@@ -2755,3 +2755,8 @@ The existing WP5 continuation binds CUDA-first backend order with CPU available 
 ### LF1 v2.5.0 — Pilot learner gate and first-backward disposition (2026-12-15 ICT)
 
 Bind pilot learner gate inventory to the 1,024-row minibatch contract at all live and cold boundaries. Production synthetic reference retains 32,768 rows. Both modes share the unchanged numerical thresholds and require 18 gradient leaves and 457,979 gradient elements.
+
+
+### LF1 v2.5.1 — Scale-aware PPO acceptance and continuation (2026-12-16 ICT)
+
+Apply MD-46–47. Bind the per-row ratio tolerance to new continuation contracts. Share the ratio error calculation across independent gradient and loss reference paths and use it before Adam and in cold review. Historical absolute checks and all other acceptance decisions retain their previous scope.

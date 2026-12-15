@@ -5522,7 +5522,7 @@ def read_wp4_backward(out,manifest_receipt,collection_out,collection_receipt,*,r
                 production_authorized=False,scientific_acceptance=False)
 
 
-def wp4_gradient_reference(np,a,actual=None,*,detached=None,critic_out=None):
+def wp4_gradient_reference(np,a,actual=None,*,detached=None,critic_out=None,scale_aware_ratio=False):
     """Independent FP64 derivative of the frozen detached PPO surrogate.
 
     Historical WP4 retains its exact 1x2 GAE path. WP5 uses replay-checked
@@ -5531,6 +5531,8 @@ def wp4_gradient_reference(np,a,actual=None,*,detached=None,critic_out=None):
     """
     P="['learner']['params']";N="['learner']['normalizer']";D="['data']"
     E=D+".extras['policy_extras']"
+    need(type(scale_aware_ratio) is bool and (not scale_aware_ratio or detached is not None),
+         'WP5 scale-aware gradient reference scope')
     shape=(1,2) if detached is None else a[E+"['log_prob']"].shape
     need(len(shape)==2 and 1<=shape[0]<=1024 and 1<=shape[1]<=32,'WP5 reference shape')
     count=shape[0]*shape[1]
@@ -5601,6 +5603,7 @@ def wp4_gradient_reference(np,a,actual=None,*,detached=None,critic_out=None):
         value=.25*float(np.mean((val-vs)**2))
         logerr=float(np.max(np.abs(logp-old)));extra={}
     else:
+        from .lf1_p1_transaction import wp5_ratio_error
         need(type(detached) is dict and set(detached)=={'vs','raw_advantages','advantages','ratio','target_logp'},'WP5 detached inventory')
         for v in detached.values():
             need(v.shape==shape[::-1] and v.dtype==np.float32 and np.isfinite(v).all(),'WP5 detached shape/dtype')
@@ -5612,7 +5615,8 @@ def wp4_gradient_reference(np,a,actual=None,*,detached=None,critic_out=None):
         observed_logp=detached['target_logp'].T.reshape(count).astype(np.float64)
         need(np.all(observed_ratio>=0),'WP5 detached ratio domain')
         grad={k:np.zeros_like(v) for k,v in weights.items()}
-        policy=value=logerr=ratioerr=0.;ties=mismatch=relevant_ties=0
+        policy=value=logerr=0.;ties=mismatch=relevant_ties=0
+        ratio_errors={}
         for begin in range(0,count,4096):
             sl=slice(begin,min(begin+4096,count));ad=adv[sl]
             logits,pc=forward('policy',observations['policy'][sl])
@@ -5633,10 +5637,11 @@ def wp4_gradient_reference(np,a,actual=None,*,detached=None,critic_out=None):
             policy-=float(np.sum(np.minimum(ratio*ad,np.clip(ratio,.8,1.2)*ad)))/count
             value+=.25*float(np.sum((val-vs[sl])**2))/count
             logerr=max(logerr,float(np.max(np.abs(logp-observed_logp[sl]))))
-            ratioerr=max(ratioerr,float(np.max(np.abs(ratio-ar))))
+            for name,error in wp5_ratio_error(np,ar,ratio,scale_aware_ratio=scale_aware_ratio).items():
+                ratio_errors[name]=max(ratio_errors.get(name,0.),error)
         extra=dict(reference_scope='WP5_CONDITIONAL_ON_REPLAY_CHECKED_DETACHED_TARGETS',rows=count,
                    clip_tie_rows=ties,clip_relevant_tie_rows=relevant_ties,clip_branch_mismatch_rows=mismatch,
-                   advantage_normalization_max_error=float(np.max(np.abs(adv-observed_adv))),ratio_max_error=ratioerr)
+                   advantage_normalization_max_error=float(np.max(np.abs(adv-observed_adv))),**ratio_errors)
     need(set(grad)==set(weights) and all(g.shape==weights[k].shape and np.isfinite(g).all()
          for k,g in grad.items()),'WP4 gradient reference finite inventory')
     report=dict(gradient_leaves=len(grad),gradient_elements=sum(g.size for g in grad.values()),
@@ -7707,7 +7712,9 @@ def read_wp5_stop(slot,plan_sha256,*,c2_held=False,scan_held=False,pilot_native=
         from .native_qualification import exact_json
         physical=exact_json(_stop_log_bytes(slot/'plan.json'))
         claim=exact_json(_stop_log_bytes(slot/'claim.json'))
-        plan=wp5_contract(pilot_native=True)
+        scale_aware_ratio=(physical['schema']=='LF1_WP5_CONTINUE_PRE_SGD_ONCE' and
+                           'ratio_rel' in physical['contract']['learner_acceptance'])
+        plan=wp5_contract(pilot_native=True,scale_aware_ratio=scale_aware_ratio)
         need(c2_held and scan_held and physical['schema'] in (WP5_PILOT_SCOPE,'LF1_WP5_CONTINUE_PRE_SGD_ONCE') and
              physical['contract']==plan and sha(canon(physical))==plan_sha256 and
              claim['auth']['scope']==WP5_PILOT_SCOPE and claim['auth']['plan_sha256']==plan_sha256,
@@ -7936,7 +7943,10 @@ def read_wp5_exit(slot,auth,monitor,accounting):
     from .native_qualification import exact_json
     pilot=auth.get('scope')==WP5_PILOT_SCOPE
     recovered='original_plan_sha256' in auth
-    slot=Path(slot);plan=wp5_contract(pilot_native=pilot)
+    slot=Path(slot)
+    sealed=exact_json(t._stop_log_bytes(slot/'plan.json')) if pilot else None
+    scale_aware_ratio=pilot and recovered and 'ratio_rel' in sealed['contract']['learner_acceptance']
+    plan=wp5_contract(pilot_native=pilot,scale_aware_ratio=scale_aware_ratio)
     need(auth.get('learner_acceptance_sha256')==sha(canon(plan['learner_acceptance']))
          and (pilot or auth.get('numerical_approved') is True) and auth.get('prospective_resource_only') is True
          and auth.get('production_authorized') is False,'WP5 final Owner numerical proposal binding')
@@ -7974,10 +7984,9 @@ def read_wp5_exit(slot,auth,monitor,accounting):
          header['lineage']==auth.get('original_plan_sha256',auth['plan_sha256']) and header['block']==1,
          'WP5 final candidate plan')
     if pilot:
-        sealed=exact_json(t._stop_log_bytes(slot/'plan.json'))
         need((recovered or sealed.get('lane_local_rule')=='ACCEPTED_PREFIX_EVENT_V1')==
              (accounting.get('lane_local') is True),'WP5 final lane-local plan/accounting identity')
-        need(sha(canon(sealed))==auth['plan_sha256'] and
+        need(sha(canon(sealed))==auth['plan_sha256'] and sealed['contract']==plan and
              header['source']==sealed['source']==auth['head'] and
              header['seed_sha']==sealed['seed_sha256'] and header['schema']==PILOT_JOURNALS[int(recovered)],
              'WP5 pilot final source and seed')
@@ -8012,7 +8021,8 @@ def read_wp5_exit(slot,auth,monitor,accounting):
         actual=manifest(slot/'optimizer_00'/('update_%02d'%i)/'manifest.json',identity,MANIFEST_CAP)
         need(actual['update']==i,'WP5 final retained manifest')
         gate=t.wp5_learning_gate(np,report['numerical']['gradient_reference'],
-                                adam=report['adam'],loss=report['loss_reference'],pilot_held=pilot)
+                                adam=report['adam'],loss=report['loss_reference'],pilot_held=pilot,
+                                scale_aware_ratio=scale_aware_ratio)
         need(gate==report['learner_proposal'] and all(gate[k] is True for k in
              ('gradient_proposal_pass','adam_proposal_pass','loss_proposal_pass')),
              'WP5 final learner proposal')

@@ -91,3 +91,7 @@ On research/iarl-foundation-first, apply CORE_RULES.md v2.4.9 MD-34–36 and lat
 
 ## v2.5.0 — Owner-directed tolerance-aware learning lifecycle
 On research/iarl-foundation-first apply CORE_RULES.md v2.5.0 MD-37–45 with MD-01–36 inherited. Explicit pilot-only terminal policy, preserve strict hard physics until separate evidence binds any nominal tolerance; no mid-control fabricated terminal. Reuse existing C1/C2/collector/learner, no duplicate qualification. Codex short focused validation; Owner full exact one-use run. No runtime authority from source work. Preserve LF0/legacy pins, consumed evidence and stash; A ACTIVE/B HOLD.
+
+
+## v2.5.1 — Scale-aware numerical acceptance and training-first continuation (2026-12-16 ICT)
+On `research/iarl-foundation-first`, apply CORE_RULES v2.5.1 MD-46–47 with prior directives inherited. The new recovery continuation binds a per-row mixed PPO ratio check. Reuse the accepted original rollout and existing PPO path. Preserve the old evidence and every other numerical and physical gate. Codex runs focused retained checks. The Owner requires a distinct one-use plan for execution.

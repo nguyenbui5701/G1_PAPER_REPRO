@@ -174,7 +174,8 @@ def gradient_witness(jax,jp,np,losses,network,params,normalizer,data,key):
     return value,metrics,witness,grad,report
 
 
-def replay_minibatch(np,w,weights,behavior,gae,indices,limits,*,unroll=UNROLL,gradient=None,pilot_held=False):
+def replay_minibatch(np,w,weights,behavior,gae,indices,limits,*,unroll=UNROLL,gradient=None,
+                     pilot_held=False,scale_aware_ratio=False):
     """Independent current-weight Actor/Critic/GAE replay from selected rollout rows.
     Source packets must be independently verified and current weights bound by
     caller. This does not establish actual stats.update, RNG or Adam arithmetic.
@@ -188,6 +189,8 @@ def replay_minibatch(np,w,weights,behavior,gae,indices,limits,*,unroll=UNROLL,gr
     n=len(indices);shape=(n,unroll)
     total=behavior['obs'].shape[0]
     need(type(pilot_held) is bool,'WP5 minibatch pilot scope')
+    need(type(scale_aware_ratio) is bool and (not scale_aware_ratio or (pilot_held and gradient is not None)),
+         'WP5 scale-aware minibatch scope')
     full_batch=BATCH
     if pilot_held:
         from .lf1_r4_candidate import wp5_contract
@@ -231,7 +234,7 @@ def replay_minibatch(np,w,weights,behavior,gae,indices,limits,*,unroll=UNROLL,gr
         critic_values=np.empty(shape,np.float64)
         comparison,_=wp4_gradient_reference(np,a,actual,detached={
             k:w[k] for k in ('vs','raw_advantages','advantages','ratio','target_logp')},
-            critic_out=critic_values)
+            critic_out=critic_values,scale_aware_ratio=scale_aware_ratio)
         need(comparison['comparison']['comparison_complete'] and comparison['gradient_leaves']==18 and
              comparison['gradient_elements']==457979 and comparison['rows']==full_batch*UNROLL,
              'WP5 all-row gradient reference inventory')

@@ -311,3 +311,11 @@ Active only on research/iarl-foundation-first; inherit MD-01–36 except the exp
 43. **No accumulated violation.** Fixed absolute outer boundaries; recovery towards nominal, record excursion and duration, never recenter tolerances per step.
 44. **Training continuity.** Use one integrated fresh 256x32 scratch attempt and the same accepted data for 40 updates. Short affected-boundary checks only; separately approve exact source/seed/budget/plan before execution. Owner runs full training; Codex short verification only.
 45. **Evidence-based tolerance and lifecycle.** Independent reader reconstructs actual policy termination and any admitted tolerance from exact persisted operands, records reason/counts, and retains physical/learning/resource checks. No claimed rollout, optimizer update, gait or recursive feasibility from source-only tests. All evidence under /data/nguyenbui/iarl; only .sh in Downloads.
+
+
+## IARL MASTER DIRECTIVE v2.5.1 — Scale-aware Numerical Acceptance and Training-first (2026-12-16 ICT)
+
+Active on `research/iarl-foundation-first`. Inherit MD-01–45. Owner approves this specific PPO ratio comparison for the next source-bound LF1 recovery continuation. Separate approval of the exact one-use plan remains required.
+
+46. **Scale-aware numerical acceptance.** For each row of both independent PPO ratio references, require `abs(actual - reference) <= 1e-4 + 1e-5 * abs(reference)`. Compute each allowance from that row's independent reference before reduction. Preserve absolute-error reporting, finite/nonnegative operands, clipping tie and branch checks, gradient, advantage, scalar loss, Adam, GAE and physical gates. Bind the comparison to the canonical plan and repeat it in the independent optimizer and final readers. Historical plans and evidence retain their original comparison.
+47. **Training-first continuation.** Reuse the 8,192 accepted original on-policy rows and exact recovered pre-SGD state for the 40-update pilot. Use focused retained-evidence checks to resolve concrete blockers and preserve durable STOP evidence. Keep approximate KL, clip fraction and normalizer timing as reported learning diagnostics. Neither changes to the normalizer schedule nor new acceptance criteria are part of this release. The Owner runs the authorized continuation.

@@ -2956,3 +2956,8 @@ Owner archive `/data/nguyenbui/iarl/lf1_direct_scratch_run_ySIh8vvk.tar.gz` SHA2
 ### LF1 v2.5.0 — Pilot learner gate and first-backward disposition (2026-12-15 ICT)
 
 Consumed archive `/data/nguyenbui/iarl/lf1_direct_scratch_run_XaPDfdR6.tar.gz` SHA256 `3e07a3d670bf6595afba72ea4ec486e22bdde974b6c1594caac089b30ddb85e7`. Read-only first-backward replay in `/data/nguyenbui/iarl/lf1_pilot_learner_gate_13gnlHRR/first_backward_replay.json` SHA256 `e1b1fa13f63e88d9d51a23846351c01c48478d9daa9a934bb0d5b42a52b1e2a4`. `ratio_attribution.json` SHA256 `c7ddc85ecc3992dd55516287592c90107602c6993f3698c6361d144538ee18e4`. `targeted_final.log` SHA256 `79b575497be467e872bbb307c025c2ab3a0d24dbe0e6b28d723ccfb13660a85c`.
+
+
+### LF1 v2.5.1 — Scale-aware PPO acceptance and continuation (2026-12-16 ICT)
+
+Retained actual backward replay and normalizer diagnostic `/data/nguyenbui/iarl/lf1_scale_aware_ratio_6XQ3r3tH/retained_ratio_replay.json` SHA256 `f3c9e2b6e06599beae7d63799591e6804c029c02c1cdff0c11bd55fe585f7c18`. Six targeted CPU tests in `/data/nguyenbui/iarl/lf1_scale_aware_ratio_6XQ3r3tH/targeted.log` SHA256 `a426773071a674c211dd503db41ab9c52a3373b2484640120dbbcf8aba8a0b31`. Original records and consumed continuation namespace preserved.

@@ -3833,7 +3833,7 @@ WP5_R5_FRESH_SEAL='docs/research_rules/LF1_WP5_R5_MOTION_STATIC_SEAL.json'
 WP5_R5_FRESH_GRANT='docs/research_rules/LF1_WP5_R5_MOTION_OWNER_ONCE.json'
 
 
-def wp5_contract(*,c2_held=False,pilot_held=False,pilot_native=False):
+def wp5_contract(*,c2_held=False,pilot_held=False,pilot_native=False,scale_aware_ratio=False):
     """One proposal for the host, independent review and held seal builder.
 
     The C2 planning overlay is distinct from the unchanged R5 native budget.
@@ -3860,6 +3860,10 @@ def wp5_contract(*,c2_held=False,pilot_held=False,pilot_native=False):
          'WP5 C2 planning scope')
     need(type(pilot_native) is bool and (not pilot_native or not (c2_held or pilot_held)),
          'WP5 native pilot contract scope')
+    need(type(scale_aware_ratio) is bool and (not scale_aware_ratio or pilot_native or pilot_held),
+         'WP5 scale-aware pilot ratio scope')
+    if scale_aware_ratio:
+        learner_acceptance.update(rule='WP5_FP64_DETACHED_SCALE_AWARE_RATIO_V2',ratio_rel=1e-5)
     if pilot_native:
         base=wp5_contract()
         pilot=wp5_contract(pilot_held=True)
@@ -3871,7 +3875,8 @@ def wp5_contract(*,c2_held=False,pilot_held=False,pilot_native=False):
                 'max_positive_trials','epochs','minibatches','minibatch_lanes','minibatch_rows','proposal_cap')},
             max_extra_lane_forwards=pilot['max_extra_lane_forwards'],
             shard_bytes=32*gib,physical_bytes=physical,auxiliary_bytes=auxiliary,
-            attempt_bytes=physical+auxiliary,minimum_available_ram_bytes=2*gib)
+            attempt_bytes=physical+auxiliary,minimum_available_ram_bytes=2*gib,
+            learner_acceptance=learner_acceptance)
     if pilot_held:
         # Separate numerical proposal, not a substitution for the sealed
         # 8192x32 transaction. No seed, storage or runtime grant is issued.
@@ -7157,7 +7162,8 @@ def wp5_recovery_plan(root,evidence):
     read_packet(launcher,{k:parent['launcher'][k] for k in ('bytes','sha256')},16384,verify_only=True)
     t.wp5_evidence_parent(attempt_bytes=contract['auxiliary_bytes'],reserve_bytes=contract['reserve_bytes'])
     return dict(schema='LF1_WP5_CONTINUE_PRE_SGD_ONCE',source=nq.git(root,'rev-parse','HEAD').decode().strip(),
-        tree=nq.git(root,'rev-parse','HEAD^{tree}').decode().strip(),contract=contract,
+        tree=nq.git(root,'rev-parse','HEAD^{tree}').decode().strip(),
+        contract=wp5_contract(pilot_native=True,scale_aware_ratio=True),
         original_plan_sha256=original,original_claim=claim_receipt,original_stop=stop_receipt,
         original_stop_phase=stop_phase_receipt,original_failure=failure_receipt,
         original_journal_sha256=status['journal_sha256'],original_boundary=initial_receipt,

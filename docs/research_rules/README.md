@@ -184,3 +184,6 @@ Owner explicitly GO complete distinct producer+collision identity, focused regre
 
 ## v2.4.9 — Owner-directed direct scratch execution
 On research/iarl-foundation-first, apply CORE_RULES.md v2.4.9 MD-34–36 and latest CURRENT_STATE/ACTIVE_EXPERIMENT. Repair existing functions, no serial full CPU or retained/point-only qualification before the next bounded actual fresh scratch invocation; integrate required acceptance in that invocation and use the same accepted rollout for PPO. Preserve physical/learning integrity, one-use source/resource scope and historical evidence. All run outputs and archives under /data/nguyenbui/iarl; Downloads only .sh. No claim of actual training readiness from source-only edits.
+
+
+**Latest foundation-first directive v2.5.1 (2026-12-16 ICT).** Apply [CORE_RULES](CORE_RULES.md) MD-46–47 for scale-aware PPO ratio acceptance and training-first recovery continuation. See the latest CURRENT_STATE and ACTIVE_EXPERIMENT for the exact evidence and execution scope.
