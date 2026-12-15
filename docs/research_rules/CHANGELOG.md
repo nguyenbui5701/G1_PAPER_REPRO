@@ -2768,3 +2768,7 @@ MD-48–54 added. Existing transaction/learner/reader code reduces device and pa
 
 ### IARL v2.5.3 — Foundation-enhanced M37 transfer
 Owner selects historical learned M37 as primary transfer candidate with LF0–LF1 corrected foundation. LF1 scratch held as comparator, MD-55–61 add semantic compatibility, explicit warm-start vs resume, capability-driven roadmap, one canonical training runtime and sample efficiency. Governance-only strategy update; no runtime code or physical/numerical threshold change, no new dispatch authority.
+
+
+### IARL v2.5.3 — M37 typed policy transfer preflight
+Reuse historical checkpoint parser and LF1 typed template; add shared inference pair, retained 512-row forward probe and single pinned CPU check, plus focused regression source. Actual lab checks, matched native evaluation and adaptation remain pending. No new runtime grant or scientific promotion.
