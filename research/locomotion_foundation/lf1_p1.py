@@ -764,14 +764,37 @@ def read_pre_sgd(np,path,manifest_receipt,model,limits,*,lanes=LANES,unroll=UNRO
         need(type(r) is dict and set(r)=={'bytes','sha256'} and type(r['bytes']) is int
              and 0<r['bytes']<=CAP and digest(r['sha256']),'artifact bound')
         return (read_fullstate(path/name,r['sha256'],r['bytes']) if archive is None else archive.rollout_get(path,name,r))
-    _,weights=decode_leaf_packet(np,blob('weights.leaf'))
+    # The live audit reads the same sealed pre-SGD manifest twice before
+    # Adam. Reuse only the independent network arithmetic of the first
+    # complete read; authenticate every operand again and still execute all
+    # physical/learner transport, tick, reset and end-anchor checks below.
+    # No persisted PASS flag, recovered scope or cold reader can reuse this.
+    live=None;numeric_key=None;cached=None
+    if wp5 is not None and archive is None and consumed_pilot is None:
+        from .lf1_r4_solver_exit_witness import _wp5_live
+        live=_wp5_live.get()
+        if live is not None:
+            from copy import deepcopy
+            numeric_key=sha(canonical([str(path.resolve()),manifest_receipt,wp5.plan,
+                                       model,limits,lanes,unroll]))
+            cached=live.get('pre_sgd_numeric')
+            if cached is not None:
+                need(cached['owner'] is wp5 and cached['key']==numeric_key and
+                     cached['reads']==1,'WP5 live pre-SGD numeric reuse identity')
     behavior=read('behavior.leaf')
-    behavior_report=replay_behavior_packet(np,weights,behavior,lanes,unroll,limits)
-    logits=read('logits.leaf')
-    logit_report=replay_behavior_logits(np,behavior,logits,lanes,unroll)
-    del logits
     gae=read('gae.leaf')
-    gae_report=replay_gae(np,weights,gae,lanes,unroll,limits)
+    if cached is None:
+        _,weights=decode_leaf_packet(np,blob('weights.leaf'))
+        behavior_report=replay_behavior_packet(np,weights,behavior,lanes,unroll,limits)
+        logits=read('logits.leaf')
+        logit_report=replay_behavior_logits(np,behavior,logits,lanes,unroll)
+        del logits
+        gae_report=replay_gae(np,weights,gae,lanes,unroll,limits)
+    else:
+        from .lf1_p1_chain import read_packet
+        for name in ('weights.leaf','logits.leaf'):
+            read_packet(path/name,receipts[name],CAP,verify_only=True)
+        behavior_report,logit_report,gae_report=deepcopy(cached['reports'])
     start=read('start.leaf');end=read('end.leaf')
     for a in (start,end):
         need(set(a)=={'kind','slot','tick','episode','command'},'anchor inventory')
@@ -842,6 +865,15 @@ def read_pre_sgd(np,path,manifest_receipt,model,limits,*,lanes=LANES,unroll=UNRO
             result.update(pre_sgd_measurements_pass=passed and (not c2_held or pilot_native or consumed_pilot is not None),same_solve_viability_verified=True,
                           projection_start_provenance_verified=True,physical_plan_sha256=wp5.plan,
                           reset_distribution_verified=False)
+    if live is not None:
+        # Populate only after complete successful first independent acceptance.
+        # Store a private copy: callers may annotate their returned report.
+        need(result['pre_sgd_measurements_pass'] is True,'WP5 live pre-SGD numeric reuse gate')
+        if cached is None:
+            live['pre_sgd_numeric']=dict(owner=wp5,key=numeric_key,reads=1,
+                reports=deepcopy((behavior_report,logit_report,gae_report)))
+        else:
+            cached['reads']=2
     return result
 
 
