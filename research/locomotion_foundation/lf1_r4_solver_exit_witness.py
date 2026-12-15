@@ -8001,6 +8001,61 @@ def read_wp5_evaluation_exit(slot,auth,monitor,accounting):
         matched_pair_verified=False,scientific_acceptance=False,production_authorized=False)
 
 
+def read_m37_matched_pair(storage,digests,logs):
+    """Reconcile two successful outer-launcher arms without further physics.
+
+    Caller must have obtained zero supervisor and tee exit codes for both.
+    Exact initial carry equality is required; post-terminal resets are not
+    matched by wall-clock tick. No scientific promotion or training grant.
+    """
+    from pathlib import Path
+    from . import lf1_p1_transaction as t
+    from .lf1_p1_chain import manifest,MANIFEST_CAP
+    from .lf1_r4_candidate import validate_m37_evaluation_pair
+    from .lf1_p0 import digest
+    from .lf1_r4_diagnostic_binding import canon,sha
+    from .native_qualification import exact_json
+    storage=Path(storage)
+    need(storage==Path('/data/nguyenbui/iarl') and len(digests)==len(logs)==2 and
+         len(set(digests))==2 and all(digest(d) for d in digests),'M37 matched pair inputs')
+    plans=[];records=[];receipts=[]
+    for d,log_path in zip(digests,logs):
+        slot=storage/('lf1_wp5_once_'+d)
+        raw=t._stop_log_bytes(slot/'plan.json');plan=exact_json(raw)
+        need(raw==canon(plan) and sha(raw)==d and not (slot/'stop.json').exists(),
+             'M37 pair exact completed plan')
+        log=t._stop_log_bytes(Path(log_path))
+        prefix='M37_EVALUATION_ARM_EXIT_RECEIPT '
+        markers=[x[len(prefix):].encode() for x in log.decode().splitlines() if x.startswith(prefix)]
+        need(len(markers)==1,'M37 pair unique outer receipt')
+        receipt=exact_json(markers[0])
+        need(canon(receipt)==markers[0] and receipt['schema']=='M37_MATCHED_ZERO_SGD_ARM_EXIT_1'
+             and receipt['auth']['plan_sha256']==d and receipt['optimizer_updates']==0
+             and receipt['accepted_training_transitions']==0 and
+             receipt['evaluation_review_complete'] is True,'M37 pair outer receipt identity')
+        ex=manifest(slot/'exit.json',receipt['receipt'],MANIFEST_CAP)
+        need(ex['schema']=='M37_MATCHED_ZERO_SGD_FINAL_ARM_1' and ex['auth']==receipt['auth']
+             and ex['child']['status']=='CHILD_EXIT_ZERO' and ex['child']['worker_rc']==0
+             and ex['child']['group_quiescent'] is True and ex['error'] is None
+             and ex['evaluation_review_complete'] is True and ex['within_deadline'] is True
+             and ex['exit_review']['physical_accounting_verified'] is True
+             and ex['exit_review']['new_optimizer_updates']==ex['exit_review']['new_training_rows']==0,
+             'M37 pair monitored arm completion')
+        record=manifest(slot/'evaluation_arm.json',ex['exit_review']['monitored_receipt'],MANIFEST_CAP)
+        need(record==ex['exit_review']['record'] and record['scope']==plan['evaluation'],
+             'M37 pair exact arm record')
+        plans.append(plan);records.append(record);receipts.append(receipt['receipt'])
+    validate_m37_evaluation_pair(*plans)
+    need(records[0]['initial_shard_sha256']==records[1]['initial_shard_sha256'],
+         'M37 pair initial carry mismatch')
+    return dict(schema='M37_MATCHED_ZERO_SGD_PAIR_1',plan_sha256=list(digests),
+        exit_receipts=receipts,initial_carry_exact=True,matched_initial_cohort=True,
+        post_reset_trajectories_matched=False,arms=records,
+        evaluated_controls=sum(x['rows'] for x in records),
+        new_training_rows=0,new_optimizer_updates=0,scientific_acceptance=False,
+        production_authorized=False,runtime_authorized=False)
+
+
 def read_wp5_exit(slot,auth,monitor,accounting):
     """Cold final-exit integrity check after the entire worker group is quiescent.
 
