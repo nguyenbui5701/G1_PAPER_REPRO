@@ -2931,3 +2931,8 @@ The source review, pinned focused tests and synthetic learner shape/permutation/
 
 - Actual archive /data/nguyenbui/iarl/lf1_direct_scratch_run_WmUGvqKg.tar.gz SHA256 c8d1a720dc093ed54047426af485b535a2157ed8caacfb69e09e46983e009995, STOP SHA256 440c2eb2cc32558c92540da37512949f4ff11b8fa5cd93a44561dfe459945b04. Consumed plan 34c34c5148cbda6eccc5ff14fe8bb01d23596eded2c08d21c5d3aed34883109b. Actual packet shard_002/physical_packet_06.leaf SHA256 02d64790dabb54cb5fe54d498c27fb3379fbc198790a0754f0a045987bf3b204 and accepted predecessor packet physical_packet_05.leaf SHA256 b363b0a1a8facb382db47c86ca86228e43c250de34df6ecacac8d0f0f039bf3c.
 - Focused archive /data/nguyenbui/iarl/lf1_joint_viability_fhdbsfev.tar.gz SHA256 cbac2b2927b6297fc112e54ad1d581b25fc105827d694225f00300161be9ac64. Contains all five retained solved vectors, preceding states, independent target comparison, force-box estimate, exact operation reconciliation and pinned focused tests. The revised proposal was evaluated as a local model only.
+
+
+### LF1 v2.5.0 — Final integrated scratch source check (2026-12-15 ICT)
+
+Pinned CPU regression 6/6 in 24.254 s. `/data/nguyenbui/iarl/lf1_v250_final_source_8SP40gGr/targeted_verified.log` SHA256 `c7413c60028ac122dec4cfa81ef3bf5b962f18ddb6851009c8bf9e94043eee5a`. Checked launcher SHA256 `760de9b13000f242ab7fca0bce830b334c42ff6f69b69cc32591c6915ff45dff`. This receipt covers CPU source checks. No native GPU, rollout, optimizer or resource measurements were produced.

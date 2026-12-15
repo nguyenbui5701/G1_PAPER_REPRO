@@ -2730,3 +2730,8 @@ Base bed38d0205dfd22de0afdb34a079174d92b14693. Bind explicit private lane-local 
 
 ### LF1 v2.5.0 — Exact scratch pilot lane-local runtime integration (2026-12-15 ICT; source only)
 Base 6fdb714d322a1571269486601d80bbfa4a76c853. Exact fresh 256x32 pilot plan now binds lane_local_rule=ACCEPTED_PREFIX_EVENT_V1 and projected hashes; existing native worker, WP5Rollout, dynamic_provider, external operation journal, previous braking anchor, physical replay and pre-SGD/cold accounting use that mode only under the existing one-use claim. Preserve independent preaccept cache with journal/packet receipt binding; full-control geometry warning only on actual 10-step endpoints, partial lanes true terminal. Historical/physical-only scopes remain distinct. No plan SHA generated or approved here, no runtime dispatch, no SGD, no numerical/throughput PASS. Pinned lab regression and exact projection/plan generation still required before Owner authorizes a run. No new Python module, solver/trainer, tolerance change or standalone CPU campaign. Evidence root /data/nguyenbui/iarl.
+
+
+### LF1 v2.5.0 — Final integrated scratch source check (2026-12-15 ICT)
+
+Recognize the lane-local root field in `_wp2_path()`. Mode, journal and inventory remain validated by the decoder. Pin `qualification_reader.py` at blob `f1f92e0e49efcba66c5022de9c6896a7cd560152` in `read_wp2_physical()` after confirming the diff from the previous pin affects only elapsed substep and reward replay. Pinned CPU regression 6/6. No authority or tolerance change.

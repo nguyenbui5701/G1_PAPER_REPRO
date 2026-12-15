@@ -1908,8 +1908,10 @@ def read_wp2_physical(p,contact,q,v,t,model,limits,layout):
     import hashlib
     from . import qualification_reader as qr
     raw=Path(qr.__file__).read_bytes()
+    # LF1 elapsed substep/reward replay changed the file, while the reused
+    # independent force and contact routines retain their R15 arithmetic.
     need(hashlib.sha1(b'blob '+str(len(raw)).encode()+b'\0'+raw).hexdigest()==
-         '6c34d53d853b93fc3f7df59cd9cb7b59e162d901','WP2 independent reader source')
+         'f1f92e0e49efcba66c5022de9c6896a7cd560152','WP2 independent reader source')
     batch=q.ndim==2
     prefix=q.shape[:1] if batch else ()
     need((not batch or 1<=len(q)<=WP5_SHARD) and q.shape==prefix+(36,)
@@ -2587,7 +2589,7 @@ def _wp2_path(path):
     keys.reverse()
     need(isinstance(node,ast.Name) and node.id=='root' and 1<=len(keys)<=12
          and path==''.join('['+repr(k)+']' for k in keys),'WP2 packet path')
-    need(keys[0] in ('mode','stage','forwards','integrations','prefix','failed','endpoint','c2_attempts')
+    need(keys[0] in ('mode','stage','forwards','integrations','prefix','failed','endpoint','c2_attempts','lane_local')
          and all(type(k) is str or
                  (i==1 and keys[0] in ('prefix','c2_attempts') and 0<=k<10) or
                  (i==3 and keys[0]=='c2_attempts' and keys[2]=='attempts' and 0<=k<5)

@@ -3001,3 +3001,8 @@ Base bed38d0205dfd22de0afdb34a079174d92b14693. Bind explicit private lane-local 
 
 ### LF1 v2.5.0 — Exact scratch pilot lane-local runtime integration (2026-12-15 ICT; source only)
 Base 6fdb714d322a1571269486601d80bbfa4a76c853. Exact fresh 256x32 pilot plan now binds lane_local_rule=ACCEPTED_PREFIX_EVENT_V1 and projected hashes; existing native worker, WP5Rollout, dynamic_provider, external operation journal, previous braking anchor, physical replay and pre-SGD/cold accounting use that mode only under the existing one-use claim. Preserve independent preaccept cache with journal/packet receipt binding; full-control geometry warning only on actual 10-step endpoints, partial lanes true terminal. Historical/physical-only scopes remain distinct. No plan SHA generated or approved here, no runtime dispatch, no SGD, no numerical/throughput PASS. Pinned lab regression and exact projection/plan generation still required before Owner authorizes a run. No new Python module, solver/trainer, tolerance change or standalone CPU campaign. Evidence root /data/nguyenbui/iarl.
+
+
+### LF1 v2.5.0 — Final integrated scratch source check (2026-12-15 ICT)
+
+Reviewed base `4a2446c4beb1427fbeaecc014c41236bff1fc3f4`. The lane-local packet reader now reaches its explicit scope and durable journal checks. The independent physical reader pins the exact file containing the elapsed replay additions. The six requested pinned CPU methods passed in 24.254 s. Actual physical rollout, measured runtime and optimizer evidence remain pending one-use Owner authorization.
