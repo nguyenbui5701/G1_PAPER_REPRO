@@ -3293,9 +3293,18 @@ with ExitStack() as stack:
                     from .lf1_p1_transaction import WP5EvidenceCapture
                     from .lf1_p1_chain import read_wp5_packet
                     sink_dir=path/'segmented';sink_dir.mkdir()
+                    budget=dict(limit=80,charged=0,pending=None)
                     sink=WP5EvidenceCapture(sink_dir,jax,np,attempt_bytes=1<<30,
-                        reserve_bytes=1,packet_cap=268435456,compact=True,c2_segmented=True)
+                        reserve_bytes=1,packet_cap=268435456,compact=True,c2_segmented=True,c2_budget=budget)
+                    sink('physical_pre',0,dict(state=local_start))
+                    replay_journal=sink.operation_journal(0,plan,2,c2_held=True,lane_local=True)
+                    import json
+                    for event in map(json.loads,(path/'events.jsonl').read_bytes().splitlines()):
+                        replay_journal(event['phase'],event['kind'],event['index'],event['lanes'],
+                            event['detail'],lane_ids=event['lane_ids'])
                     sink('physical_packet',0,local_packet)
+                    self.assertIsNone(budget['pending'])
+                    self.assertEqual(budget['charged'],local_ops['correction_lane_forwards'])
                     name='physical_packet_00.leaf'
                     raw=read_wp5_packet(sink_dir/name,sink.receipts[name],268435456)
                     persisted=decode_wp2_packet(raw,batch=True,wp5_batch=True,c2_held=True,

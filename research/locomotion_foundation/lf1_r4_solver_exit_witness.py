@@ -523,7 +523,7 @@ def read_wp5_c2_interior_target(applied,gate,geometry,*,coupled=False):
     return result
 
 
-def read_wp5_previous_braking_anchor(out,tick,receipts,state,threatened):
+def read_wp5_previous_braking_anchor(out,tick,receipts,state,threatened,*,lane_local=False,journal_plan_sha256=None):
     """Authenticate the previous accepted endpoint for open predecessor lanes."""
     from pathlib import Path
     from .fullstate import decode_leaf_packet
@@ -531,6 +531,8 @@ def read_wp5_previous_braking_anchor(out,tick,receipts,state,threatened):
     from .lf1_r4_diagnostic_binding import canon
     need(type(tick) is int and 0<tick<32 and threatened.dtype==np.bool_ and
          threatened.shape==state['qpos'].shape[:1],'WP5 previous braking anchor scope')
+    need(type(lane_local) is bool and lane_local==(journal_plan_sha256 is not None),
+         'WP5 previous braking lane-local journal scope')
     out=Path(out);index=tick-1
     def stored(phase):
         name=phase+'_%02d.leaf'%index
@@ -543,16 +545,27 @@ def read_wp5_previous_braking_anchor(out,tick,receipts,state,threatened):
     need(closed.dtype==np.bool_ and closed.shape==threatened.shape,'WP5 previous braking reset mask')
     eligible=threatened&~closed
     if not eligible.any():return None,eligible
+    ops=(read_wp2_operations(out/('control_%02d.operations'%index),journal_plan_sha256,index,
+         full_control=True,wp5_lanes=len(eligible),c2_held=True,scan_held=True,lane_local=True)
+         if lane_local else None)
     prior=decode_wp2_packet(stored('physical_packet'),batch=True,wp5_batch=True,c2_held=True,
-        segment_context=(out,index,receipts),stream_c2=True)
+        segment_context=(out,index,receipts),stream_c2=True,lane_local=lane_local,lane_local_operations=ops)
     need(int(prior['stage'])==0 and int(prior['integrations'])==10 and len(prior['prefix'])==10,
          'WP5 previous braking complete control')
     trace=prior['prefix'][-1]['physics']['trace'];endpoint=prior['endpoint']
+    if lane_local:
+        ids=np.asarray(ops['euler_lane_ids'][-1],np.int32)
+        need(np.all(prior['lane_local']['accepted_substeps'][eligible]==10) and
+             np.all(prior['lane_local']['terminal_at'][eligible]==-1) and
+             np.all(np.isin(np.flatnonzero(eligible),ids)),
+             'WP5 previous braking open predecessor coverage')
+        select=eligible[ids]
+    else:select=eligible
     for k,old in (('qpos',trace['post_qpos']),('qvel',trace['post_qvel']),
                   ('qacc_warmstart',trace['qacc'])):
         z=state[k];t=terminal["['state'].data."+k]
-        need(z.shape==t.shape==old.shape and z.dtype==t.dtype==old.dtype and
-             z[eligible].tobytes()==t[eligible].tobytes()==old[eligible].tobytes(),
+        need(z.shape==t.shape and old.shape==(len(select),)+z.shape[1:] and z.dtype==t.dtype==old.dtype and
+             z[eligible].tobytes()==t[eligible].tobytes()==old[select].tobytes(),
              'WP5 previous braking accepted carry '+k)
     need(endpoint['qpos'][eligible,7:].tobytes()==state['qpos'][eligible,7:].tobytes() and
          endpoint['qvel'][eligible].tobytes()==state['qvel'][eligible].tobytes(),
@@ -858,7 +871,8 @@ def read_c2_held_capture(model,requested,initial,record,*,operations=None,physic
         need(type(record) is dict and int(record['stage'])==0 and not record['failed']
              and operations is not None and operations.get('scope')=='WP5_C2_LANE_LOCAL_M1'
              and operations.get('operation_sequence_complete') is True
-             and not point_joint_braking and first_braking_target is None
+             and (not point_joint_braking or (coupled_projection and closing_gap_steps==11))
+             and (first_braking_target is None or point_joint_braking)
              and (physical_context is None or geometry_reference is not None),
              'WP5 C2 lane-local held replay scope')
     elif partial_stop:
@@ -1187,6 +1201,7 @@ def read_c2_held_capture(model,requested,initial,record,*,operations=None,physic
              and operations['forward_lane_ids']==evaluated_ids and operations['lane_forwards']==lane_forwards
              and operations['euler_lane_ids']==euler_ids and operations['lane_integrations']==int(n.sum())
              and operations['endpoint_lane_ids']==all_ids
+             and operations['correction_lane_forwards']==lane_forwards-width-int(active.sum())
              and operations['forwards_per_step']==step_forwards[:len(euler_ids)]
              and operations['open_step_forwards']==open_step
              and sum(x['attempts'] for x in counts)==operations['solver_attempts']
@@ -3083,7 +3098,8 @@ def reconcile_wp2_packet(raw,operations,inputs,limits,metadata,control_index,*,h
     lane_local=lane_local_initial_target is not None
     need(not lane_local or (c2_held and wp5_batch and dynamic and full_control and
          geometry_reference is not None and not classify_partial_stop and
-         not point_joint_braking and first_braking_target is None),
+         (not point_joint_braking or (coupled_projection and closing_gap_steps==11)) and
+         (first_braking_target is None or point_joint_braking)),
          'WP5 held lane-local reconciliation scope')
     need(geometry_reference is None or (c2_held and callable(geometry_reference)),
          'WP5 C2 independent geometry scope')
@@ -3895,8 +3911,21 @@ def read_wp2_operations(out,plan_sha256,control_index,*,horizon=10,full_control=
         runtime_authorized=False,scientific_acceptance=False,retry_allowed=False)
     if wp4:result['scope']='WP4_DYNAMIC_M1'
     if wp5:result['scope']='WP5_C2_LANE_LOCAL_M1' if lane_local else ('WP5_C2_HELD_M1' if c2_held else ('WP5_CANONICAL_RESET_M1' if wp5_reset else 'WP5_FRESH_BATCH_M1'))
-    if lane_local:result.update(accepted_substeps=accepted_substeps,terminal_at=terminal_at,
-        active_lane_ids=sorted(active),euler_lane_ids=euler_lane_ids,endpoint_lane_ids=endpoint_lane_ids)
+    if lane_local:
+        # Charge only actual extra forwards, not missing integrations of
+        # closed lanes. Each evaluated substep has one active-set baseline;
+        # the full endpoint is a distinct baseline, never a correction.
+        offset=baseline=0
+        for k in forwards_per_step+([step_attempts] if step_attempts else []):
+            need(k>0 and offset+k<=len(forward_lane_ids),'WP5 lane-local baseline journal')
+            baseline+=len(forward_lane_ids[offset]);offset+=k
+        need(offset+int(endpoint_done)==len(forward_lane_ids),'WP5 lane-local forward inventory')
+        baseline+=len(endpoint_lane_ids)
+        correction=result['lane_forwards']-baseline
+        need(0<=correction<=40*lanes,'WP5 lane-local correction accounting')
+        result.update(accepted_substeps=accepted_substeps,terminal_at=terminal_at,
+            active_lane_ids=sorted(active),euler_lane_ids=euler_lane_ids,endpoint_lane_ids=endpoint_lane_ids,
+            correction_lane_forwards=correction)
     if c2_held:result.update(forwards_per_step=forwards_per_step,open_step_forwards=step_attempts,forward_lane_ids=forward_lane_ids)
     if scan_names:result['scan_segments']=scan_segments
     return result

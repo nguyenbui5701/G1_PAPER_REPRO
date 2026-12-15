@@ -2338,7 +2338,8 @@ def wp2_control_capture(jax,jp,forward,euler,full_m,sample,contact_sample,model,
                 _,risk=_wp5_point_joint_risk(np,braking_bounds,cq,cv)
                 lanes_at_risk=np.flatnonzero(risk.any(axis=1))
                 if lanes_at_risk.size:
-                    need(point_recheck,'WP5 scan dispatched before early joint proposal')
+                    need(point_recheck or (lane_local and not scan_available() and segment is None),
+                         'WP5 scan dispatched before early joint proposal')
                     prior=prefix[-1];physics=prior['physics'];trace=physics['trace'];ex=prior['solver']['exit']
                     operands=jax.device_get(dict(mass=physics['mass'],trace={k:trace[k] for k in
                         ('qacc','ctrl','efc_J')},solver=dict(exit={k:ex[k] for k in ('efc_D','active')})))

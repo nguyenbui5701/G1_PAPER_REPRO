@@ -1809,10 +1809,13 @@ class WP5EvidenceCapture:
             from .lf1_r4_candidate import wp5_c2_physical_live,WP5_C2_SCAN_PHYSICAL_SCOPE,WP5_PILOT_SCOPE
             context=wp5_c2_physical_live(out=self.out,plan_sha256=plan)
             scan=context['claim']['plan']['schema'] in (WP5_C2_SCAN_PHYSICAL_SCOPE,WP5_PILOT_SCOPE)
+        lane_local='lane_local' in value
         ops=read_wp2_operations(self.out/('control_%02d.operations'%tick),plan,tick,
-                                full_control=True,wp5_lanes=width,c2_held=True,scan_held=scan)
-        first=len(ops['forwards_per_step'])+int(ops['open_step_forwards']>0)
-        extra=ops['lane_forwards']-width*first
+                                full_control=True,wp5_lanes=width,c2_held=True,scan_held=scan,lane_local=lane_local)
+        if lane_local:extra=ops['correction_lane_forwards']
+        else:
+            first=len(ops['forwards_per_step'])+int(ops['open_step_forwards']>0)
+            extra=ops['lane_forwards']-width*first
         need(ops['pending'] is None and ops['host_forwards']==int(value['forwards']) and
              ops['host_integrations']==int(value['integrations']) and 0<=extra<=40*width,
              'WP5 C2 correction settlement identity')
