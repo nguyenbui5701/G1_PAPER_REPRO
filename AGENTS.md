@@ -99,3 +99,7 @@ On `research/iarl-foundation-first`, apply CORE_RULES v2.5.1 MD-46–47 with pri
 
 ## v2.5.2 — Native high-throughput continuous PPO and bounded evidence (2026-12-16 ICT)
 Apply CORE_RULES MD-48–54 with MD-01–47 inherited. EDIT-FIRST, preserve exact assembled trained parent, target 8192x32/40 updates, retain independent acceptance, compact lossless evidence and bounded retention under an explicit new contract. Short affected tests only; one persistent Owner training invocation after exact plan approval. Do not claim runtime or scientific PASS from source changes. See latest CURRENT_STATE and ACTIVE_EXPERIMENT. LF2–LF9 not activated.
+
+
+## v2.5.3 — Foundation-enhanced M37 policy transfer (Owner GO, 2026-12-16 ICT)
+Apply CORE_RULES MD-55–61 with prior rules inherited as scoped. Original M37 R2 is the first transfer candidate; LF1 scratch continuation HOLD, preserve assembled parent as comparator/fallback. Authenticate historical checkpoint and semantic ABI before transfer. No exact fullstate-resume claim if MDP, optimizer, environment or RNG changes. Reuse existing LF0/LF1 runtime and PPO, one bounded matched ZERO-SGD decision assessment before separately approved adaptation; no duplicate trainer, long qualification chain, new runtime authority or scientific promotion. See latest CURRENT_STATE and ACTIVE_EXPERIMENT.
