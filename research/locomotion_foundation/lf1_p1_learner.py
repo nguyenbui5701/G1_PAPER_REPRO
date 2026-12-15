@@ -258,3 +258,58 @@ def m37_policy_inference(network,networks,projection,*,deterministic):
     return networks.make_inference_fn(network)(
         (projection['normalizer'],projection['params'].policy),
         deterministic=deterministic)
+
+
+def m37_retained_inference_probe(jax,jp,np,network,historical,projections,*,wp5):
+    """Same-input forward attribution on authentic retained LF1 observations.
+
+    All 256 lanes at the first and last tick; no physics, reset, training,
+    optimizer, stochastic sampling or claim of behavioral transfer. Compare
+    the two M37 inference arithmetic implementations before native assessment.
+    """
+    from pathlib import Path
+    from .lf1_p0 import need
+    from .lf1_p1_chain import manifest,MANIFEST_CAP
+    from .lf1_p1 import packet_read
+    need(type(wp5) is bool and (not wp5 or jax.config.x64_enabled),'M37 probe arithmetic scope')
+    root=Path('/data/nguyenbui/iarl/lf1_wp5_once_eb1d7551ef4a22307ea59f22cc315263a0d243050af71c4b9bab2809bae1e614/rollout_00')
+    receipt=dict(bytes=4319,sha256='b526a7df439dcb1d53779498b095e3f0bf7db1d10c841cdbaa3f7b64a29bd7e3')
+    m=manifest(root/'manifest.json',receipt,MANIFEST_CAP)
+    need(m['schema']=='LF1_P1_PRE_SGD_WP5_C2_LANE_LOCAL_1' and
+         (m['lanes'],m['unroll'])==(256,32),'M37 probe observation provenance')
+    r=m['artifacts']
+    behavior=packet_read(root/'behavior.leaf',np,r['behavior.leaf'])
+    gae=packet_read(root/'gae.leaf',np,r['gae.leaf'])
+    a,b=behavior['obs'],gae['obs']
+    need(a.shape==(256,32,103) and b.shape==(256,32,216) and
+         a.dtype==b.dtype==np.float32 and np.isfinite(a).all() and np.isfinite(b).all(),
+         'M37 probe observation ABI')
+    obs=dict(state=jp.asarray(a[:,(0,31),:].reshape(512,103)),
+             privileged_state=jp.asarray(b[:,(0,31),:].reshape(512,216)))
+    need(np.array_equal(np.asarray(obs['state'])[:,9:12],
+                        np.asarray(obs['privileged_state'])[:,9:12]),
+         'M37 probe actor/critic command identity')
+    def forward(net,params):
+        logits=net.policy_network.apply(params['normalizer'],params['params'].policy,obs)
+        action=net.parametric_action_distribution.mode(logits)
+        logits,action=map(np.asarray,jax.device_get((logits,action)))
+        need(logits.shape==(512,58) and action.shape==(512,29) and
+             logits.dtype==action.dtype==np.float32 and np.isfinite(logits).all() and
+             np.isfinite(action).all() and np.all(np.abs(action)<=1),'M37 probe finite action ABI')
+        return logits,action
+    m37=projections['M37_CORRECTED']
+    with jax.experimental.disable_x64():old_logits,old_action=forward(historical,m37)
+    new_logits,new_action=forward(network,m37)
+    _,scratch_action=forward(network,projections['LF1_SCRATCH_CORRECTED'])
+    def delta(x,y):
+        d=x.astype(np.float64)-y.astype(np.float64)
+        return dict(max_abs=float(np.max(np.abs(d))),rmse=float(np.sqrt(np.mean(d*d))))
+    return dict(schema='LF1_M37_RETAINED_INFERENCE_PROBE_1',
+        rollout_manifest=receipt,behavior_receipt=r['behavior.leaf'],gae_receipt=r['gae.leaf'],
+        rows=512,ticks=[0,31],wp5=wp5,
+        old_corrected_m37_logits=delta(old_logits,new_logits),
+        old_corrected_m37_mode_action=delta(old_action,new_action),
+        m37_scratch_mode_action=delta(new_action,scratch_action),
+        new_physics_controls=0,new_optimizer_updates=0,
+        observation_action_semantics_verified=False,matched_physics_verified=False,
+        runtime_authorized=False)
