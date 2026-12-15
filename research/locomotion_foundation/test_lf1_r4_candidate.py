@@ -3303,8 +3303,17 @@ with ExitStack() as stack:
                         segment_context=(sink_dir,0,sink.receipts))
                     self.assertEqual(leaf_packet(jax,np,persisted,268435456),
                                      leaf_packet(jax,np,local_wire,268435456))
-                    replay=read_c2_held_capture(m,request,local_start,persisted,
+                    streamed=decode_wp2_packet(raw,batch=True,wp5_batch=True,c2_held=True,
+                        lane_local=True,lane_local_operations=local_ops,stream_c2=True,
+                        segment_context=(sink_dir,0,sink.receipts))
+                    self.assertEqual(streamed['c2_attempts'].stats['groups_loaded'],0)
+                    replay=read_c2_held_capture(m,request,local_start,streamed,
                         operations=local_ops,lane_local=True)
+                    self.assertEqual(replay['streaming']['groups_loaded'],len(streamed['c2_attempts']))
+                    eager=read_c2_held_capture(m,request,local_start,persisted,
+                        operations=local_ops,lane_local=True)
+                    np.testing.assert_array_equal(replay['applied_targets'],eager['applied_targets'])
+                    self.assertEqual(replay['correction_lane_forwards'],eager['correction_lane_forwards'])
                     self.assertEqual(replay['accepted_substeps'],expected)
                     self.assertEqual(replay['terminal_at'],expected_terminal)
                     self.assertEqual(replay['lane_integrations'],sum(expected))

@@ -1195,6 +1195,8 @@ def read_c2_held_capture(model,requested,initial,record,*,operations=None,physic
         report=dict(measurement_valid=True,conditional_steps=len(euler_ids),forward_calls=forwards+1,
             applied_targets=masked_targets,accepted_substeps=n.tolist(),terminal_at=life['terminal_at'].tolist(),
             lane_integrations=int(n.sum()),held_operation_counts_verified=True,
+            correction_forwards=forwards-len(groups),
+            correction_lane_forwards=lane_forwards-width-int(active.sum()),
             correction_target_changes_by_lane=target_changes.tolist(),
             runtime_authorized=False,scientific_acceptance=False,native_journal_verified=False,
             independent_solver_replay_verified=False)
@@ -1240,6 +1242,9 @@ def read_c2_held_capture(model,requested,initial,record,*,operations=None,physic
                 independent_physical_replay_verified=True,geometry_replayed=True,
                 lane_reports=lane_reports,rejected_solver_reports=rejected_solves,
                 rejected_physical_reports=rejected_physical)
+        if isinstance(groups,_WP5C2Groups):
+            need(groups.stats['groups_loaded']==len(groups),'WP5 C2 lane-local streaming coverage')
+            report['streaming']=dict(groups.stats)
         return report
     if operations is not None:
         need(operations.get('scope')=='WP5_C2_HELD_M1' and operations['operation_sequence_complete'] is True and
@@ -2698,7 +2703,7 @@ def decode_wp2_packet(raw,*,batch=False,wp5_batch=False,c2_held=False,segment_co
         return result
     root=tree_from_leaves(leaves)
     need(type(lane_local) is bool and ('lane_local' in root)==lane_local and
-         (not lane_local or (c2_held and wp5_batch and not stream_c2)),
+         (not lane_local or (c2_held and wp5_batch)),
          'WP5 lane-local packet decoder scope')
     need(lane_local_operations is None or (lane_local and type(lane_local_operations) is dict),
          'WP5 lane-local journal binding scope')
@@ -2811,33 +2816,50 @@ def decode_wp2_packet(raw,*,batch=False,wp5_batch=False,c2_held=False,segment_co
              and np.array_equal(integrated,clock<n[None,:]) and active.any(axis=1).all()
              and np.array_equal(integrated.sum(axis=0),n),
              'WP5 lane-local wire duration chronology')
-        eulers=[];forward_ids=[];per_step=[];open_step=0;row_index=0
-        for j,group in enumerate(groups):
+        # Validate root and journal inventory without loading a streamed group.
+        # Actual group operands are verified by the same lazy load used for replay.
+        eulers=[];row_index=0
+        per_step=ops.get('forwards_per_step');open_step=ops.get('open_step_forwards')
+        forward_ids=ops.get('forward_lane_ids')
+        need(type(per_step) is list and type(open_step) is int and type(forward_ids) is list,
+             'WP5 lane-local packet/journal chronology mismatch')
+        counts=per_step+([open_step] if open_step else [])
+        need(len(counts)==steps and all(type(k) is int and 1<=k<=5 for k in counts),
+             'WP5 lane-local packet/journal chronology mismatch')
+        for j in range(steps):
+            keep=np.flatnonzero(integrated[j])
+            if len(keep):
+                need(row_index<len(root['prefix']) and j<len(per_step) and
+                     root['prefix'][row_index]['physics']['trace']['ctrl'].shape==(len(keep),29),
+                     'WP5 lane-local wire Euler width')
+                eulers.append(keep.tolist());row_index+=1
+            else:
+                need(j==steps-1 and j==len(per_step) and open_step>0,
+                     'WP5 lane-local empty Euler must close final step')
+        def check_group(j,group):
             ids=np.flatnonzero(active[j]);keep=np.flatnonzero(integrated[j])
-            attempts=group['attempts'];previous=None
+            attempts=group['attempts'];previous=None;actual=[]
+            need(len(attempts)==counts[j],'WP5 lane-local packet/journal chronology mismatch')
             for k,a in enumerate(attempts):
                 local=a['lane_ids']
                 need(np.all((local>=0)&(local<len(ids))) and local.tolist()==sorted(set(local.tolist()))
                      and (local.tolist()==list(range(len(ids))) if k==0 else set(local.tolist())<=previous)
                      and a['input_warmstart'].shape==(len(ids),35),
                      'WP5 lane-local wire attempt lane identity')
-                previous=set(local.tolist());forward_ids.append(ids[local].tolist())
+                previous=set(local.tolist());actual.append(ids[local].tolist())
                 accepted=bool(len(keep)==len(ids) and k==len(attempts)-1)
                 need(int(a['source'])==int(accepted) and (accepted or bool(a['observation'])),
                      'WP5 lane-local wire attempt source')
-            if len(keep):
-                need(row_index<len(root['prefix']),'WP5 lane-local missing Euler row')
-                trace=root['prefix'][row_index]['physics']['trace']
-                need(trace['ctrl'].shape==(len(keep),29),'WP5 lane-local wire Euler width')
-                eulers.append(keep.tolist());per_step.append(len(attempts));row_index+=1
-            else:
-                need(j==steps-1,'WP5 lane-local empty Euler must close final step')
-                open_step=len(attempts)
-        all_ids=list(range(width));forward_ids.append(all_ids)
+            offset=sum(counts[:j])
+            need(actual==forward_ids[offset:offset+counts[j]],
+                 'WP5 lane-local packet/journal chronology mismatch')
+            return group
+        all_ids=list(range(width))
         need(int(root['mode'])==1 and not root['failed'] and bool(root['endpoint'])
              and root['endpoint']['trace']['ctrl'].shape==(width,29)
              and row_index==len(root['prefix'])==int(root['integrations'])==ops.get('host_integrations')
-             and len(forward_ids)==int(root['forwards'])==ops.get('host_forwards')
+             and sum(counts)+1==len(forward_ids)==int(root['forwards'])==ops.get('host_forwards')
+             and forward_ids[-1]==all_ids and all(type(ids) is list for ids in forward_ids)
              and ops.get('accepted_substeps')==n.tolist() and ops.get('terminal_at')==t.tolist()
              and ops.get('euler_lane_ids')==eulers and ops.get('forward_lane_ids')==forward_ids
              and ops.get('forwards_per_step')==per_step and ops.get('open_step_forwards')==open_step
@@ -2846,6 +2868,10 @@ def decode_wp2_packet(raw,*,batch=False,wp5_batch=False,c2_held=False,segment_co
              and ops.get('lane_integrations')==int(n.sum())
              and ops.get('lane_forwards')==sum(map(len,forward_ids)),
              'WP5 lane-local packet/journal chronology mismatch')
+        if isinstance(groups,_WP5C2Groups):
+            root['c2_attempts']=_WP5C2Groups(len(groups),lambda j:check_group(j,groups[j]),groups.stats)
+        else:
+            for j,group in enumerate(groups):check_group(j,group)
     elif lane_local:
         need(lane_local_operations is None,'WP5 lane-local STOP cannot bind completed journal')
     return root
@@ -3043,7 +3069,7 @@ def wp5_reader_group(*,live=False,timing=None):
     if timing is not None:timing['shutdown_ns']=time.monotonic_ns()-closing
 
 
-def reconcile_wp2_packet(raw,operations,inputs,limits,metadata,control_index,*,horizon=10,candidate_target=None,full_control=False,wp4_dynamic=None,adaptive=False,wp5_batch=False,decoded_out=None,search_rule=None,c2_held=False,segment_context=None,geometry_reference=None,interior_projection=False,coupled_projection=False,timing=None,closing_gap_steps=None,point_joint_braking=False,joint_reserve=0.,first_braking_target=None,multi_joint_braking=False,classify_partial_stop=False):
+def reconcile_wp2_packet(raw,operations,inputs,limits,metadata,control_index,*,horizon=10,candidate_target=None,full_control=False,wp4_dynamic=None,adaptive=False,wp5_batch=False,decoded_out=None,search_rule=None,c2_held=False,segment_context=None,geometry_reference=None,interior_projection=False,coupled_projection=False,timing=None,closing_gap_steps=None,point_joint_braking=False,joint_reserve=0.,first_braking_target=None,multi_joint_braking=False,classify_partial_stop=False,lane_local_initial_target=None):
     """Independent packet/journal replay on archived or explicit dynamic starts.
     Dynamic per-packet acceptance is conditional on supplied inputs; the
     ordered prefix reader binds qpos/qvel continuity, not fullstate or learning.
@@ -3054,6 +3080,11 @@ def reconcile_wp2_packet(raw,operations,inputs,limits,metadata,control_index,*,h
              'WP5 retained reconciliation timing scope')
         began=monotonic_ns()
     dynamic=wp4_dynamic is not None
+    lane_local=lane_local_initial_target is not None
+    need(not lane_local or (c2_held and wp5_batch and dynamic and full_control and
+         geometry_reference is not None and not classify_partial_stop and
+         not point_joint_braking and first_braking_target is None),
+         'WP5 held lane-local reconciliation scope')
     need(geometry_reference is None or (c2_held and callable(geometry_reference)),
          'WP5 C2 independent geometry scope')
     need(type(c2_held) is bool and (not c2_held or
@@ -3065,7 +3096,7 @@ def reconcile_wp2_packet(raw,operations,inputs,limits,metadata,control_index,*,h
     need(type(adaptive) is bool and (not adaptive or dynamic),'WP4 adaptive reconcile scope')
     need(not dynamic or (full_control and type(wp4_dynamic) is dict and
          set(wp4_dynamic)=={'start','action','requested','proposal'} and candidate_target is None and
-         operations.get('scope')==('WP5_C2_HELD_M1' if c2_held else
+         operations.get('scope')==('WP5_C2_LANE_LOCAL_M1' if lane_local else 'WP5_C2_HELD_M1' if c2_held else
              ('WP5_FRESH_BATCH_M1' if wp5_batch else 'WP4_DYNAMIC_M1'))),'WP4 dynamic reconcile scope')
     need(dynamic or 'scope' not in operations,'WP2/WP3 historical journal scope')
     if dynamic:
@@ -3080,7 +3111,7 @@ def reconcile_wp2_packet(raw,operations,inputs,limits,metadata,control_index,*,h
             for k in ('qpos','qvel'):
                 need(start[k].tobytes()==inputs['candidates'][4]['.'+k].astype(np.float32).tobytes(),
                      'WP4 initial archived start identity '+k)
-        dynamic_scope=dict(scope='WP5_C2_HELD_M1' if c2_held else
+        dynamic_scope=dict(scope='WP5_C2_LANE_LOCAL_M1' if lane_local else 'WP5_C2_HELD_M1' if c2_held else
             ('WP5_FRESH_BATCH_M1' if wp5_batch else 'WP4_DYNAMIC_M1'),target_review=target_review,
             archive_initial_qpos_qvel_bound=control_index==0 and not wp5_batch,
             raw_start_qpos_sha256=hashlib.sha256(start['qpos'].tobytes()).hexdigest(),
@@ -3096,7 +3127,9 @@ def reconcile_wp2_packet(raw,operations,inputs,limits,metadata,control_index,*,h
          (wp5_batch and c2_held and full_control and coupled_projection and geometry_reference is not None)),
          'WP5 partial STOP classification scope')
     record=decode_wp2_packet(raw,batch=wp5_batch or (not one and control_index%4==3),wp5_batch=wp5_batch,
-        **(dict(c2_held=True,segment_context=segment_context,stream_c2=True) if c2_held else {}))
+        **(dict(c2_held=True,segment_context=segment_context,stream_c2=True,
+                lane_local=lane_local,lane_local_operations=operations if lane_local and
+                    operations.get('operation_sequence_complete') is True else None) if c2_held else {}))
     if timing is not None:timing.update(target_setup_ns=decoding-began,packet_decode_ns=monotonic_ns()-decoding)
     if decoded_out is not None:
         need(wp5_batch and type(decoded_out) is dict and not decoded_out,'WP5 decoder output')
@@ -3132,6 +3165,12 @@ def reconcile_wp2_packet(raw,operations,inputs,limits,metadata,control_index,*,h
         need(int(record['mode'])==1 and stage in range(9) and
              bool(record['failed'])==(stage!=0) and bool(record['endpoint'])==(stage==0),
              'WP5 C2 packet disposition')
+        if lane_local and stage:
+            # Retain the original STOP, never classify incomplete physics as a terminal.
+            return dict(mode=mode,lanes=list(lanes),stage=stage,accepted_control=False,
+                operation_complete=False,whole_batch_stop_retained=True,
+                independent_stop_cause_verified=False,reports=[],scientific_acceptance=False,
+                runtime_authorized=False,**dynamic_scope)
         if stage==7 and classify_partial_stop:
             # Use the same C2 chronology for accepted and rejected solves;
             # do not infer a valid prefix from an operation counter.
@@ -3262,21 +3301,33 @@ def reconcile_wp2_packet(raw,operations,inputs,limits,metadata,control_index,*,h
                 runtime_authorized=False,**dynamic_scope)
         frozen=np.asarray(inputs['identity']['model_copy']['options']['tolerance'],np.float32)
         need(frozen.shape==() and np.isfinite(frozen) and frozen>0,'WP5 C2 frozen model tolerance')
-        c2_review=read_c2_held_capture(inputs['model'],wp4_dynamic['requested'],start,record,
+        replay_start=start
+        if lane_local:
+            need(isinstance(lane_local_initial_target,np.ndarray) and
+                 lane_local_initial_target.shape==(len(lanes),29) and
+                 lane_local_initial_target.dtype==np.float32 and np.isfinite(lane_local_initial_target).all(),
+                 'WP5 lane-local initial target schema')
+            replay_start=dict(start,ctrl=lane_local_initial_target)
+        c2_review=read_c2_held_capture(inputs['model'],wp4_dynamic['requested'],replay_start,record,
             operations=operations,physical_context=dict(limits=limits,metadata=metadata,
                 search_rule=search_rule,tolerance=frozen),initial_proposal=wp4_dynamic['proposal'],
                 interior_projection=interior_projection,coupled_projection=coupled_projection,
                 point_joint_braking=point_joint_braking,multi_joint_braking=multi_joint_braking,
-                first_braking_target=first_braking_target,
+                first_braking_target=first_braking_target,lane_local=lane_local,
                 **proposal_mode,
                     **({'geometry_reference':geometry_reference} if geometry_reference is not None else {}))
         if isinstance(groups,_WP5C2Groups):
-            need(c2_review['streaming']['groups_loaded']==len(groups)==10,
+            need(c2_review['streaming']['groups_loaded']==len(groups) and (lane_local or len(groups)==10),
                  'WP5 C2 streaming full-control coverage')
         # Only the accepted ten integrations and endpoint enter the shared
         # reader pool. The rejected solves above retain their separate replay.
         candidate_target=np.moveaxis(c2_review['applied_targets'],0,1)
-    if wp5_batch:
+        if lane_local:
+            need(c2_review['independent_solver_replay_verified'] is True and
+                 c2_review['independent_physical_replay_verified'] is True,
+                 'WP5 lane-local independent replay required')
+            reports=c2_review['lane_reports']
+    if wp5_batch and not lane_local:
         # Every numeric lane leaf is selected explicitly. Counters are host
         # call counts, not lane counts. STOP is retained as a whole batch;
         # never replay only the first lane or assert its causal attribution.
@@ -3438,7 +3489,7 @@ def reconcile_wp2_packet(raw,operations,inputs,limits,metadata,control_index,*,h
          and sum(s['positive_trials'] for s in solves)==operations['positive_trials'],
          'WP2 packet solver operation counts')
     accepted=True
-    for report in reports:
+    for i,report in enumerate(reports):
         accepted=accepted and all(report[k] is True for k in ('measurement_valid','decision_agreement',
             'frozen_gradient_comparison','frozen_returned_balance_comparison','physical_reconstruction_evaluated'))
         if full_control:
@@ -3446,7 +3497,8 @@ def reconcile_wp2_packet(raw,operations,inputs,limits,metadata,control_index,*,h
                 'canonical_forward_relation_verified','canonical_endpoint_relation_verified'))
         else:
             accepted=accepted and report['forward_state_identity'] is True and report['endpoint_state_identity'] is True
-        accepted=accepted and report['physical_reconstruction_samples']==horizon+1 and report['post_euler_joint_excess_max']==0
+        count=c2_review['accepted_substeps'][i] if lane_local else horizon
+        accepted=accepted and report['physical_reconstruction_samples']==count+1 and report['post_euler_joint_excess_max']==0
         accepted=accepted and all(report[k]<=limits['euler_abs'] for k in ('velocity_rounding_residual_max',
             'translational_joint_rounding_residual_max','quaternion_rounding_residual_max'))
         # Proposed reuse of the existing quaternion norm bound for every
@@ -3480,6 +3532,9 @@ def reconcile_wp2_packet(raw,operations,inputs,limits,metadata,control_index,*,h
                       correction_lane_forwards=c2_review['correction_lane_forwards'],
                       correction_target_changes_by_lane=c2_review['correction_target_changes_by_lane'],
                       all_attempts_replayed=bool(accepted),native_authority=False)
+        if lane_local:
+            result.update(accepted_substeps=c2_review['accepted_substeps'],terminal_at=c2_review['terminal_at'],
+                          lane_integrations=c2_review['lane_integrations'])
         if 'streaming' in c2_review:result['c2_streaming']=c2_review['streaming']
         if geometry_reference is not None:
             need(c2_review.get('geometry_replayed') is True,'WP5 C2 geometry replay coverage')
