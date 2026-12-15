@@ -311,6 +311,71 @@ def scientific_native_row(np,raw,model,limits,*,tick,command,terminal):
              flags[0],flags[1],any(flags[2:]),collision,
              gait[0]>=.05 or gait[1]>=.05,tilt],gait]
 
+def wp5_evaluation_tick_summary(np,p,qpos,qvel,limits):
+    """Descriptive metrics from an independently accepted lane-local tick.
+
+    This is not a scientific mastery gate. Endpoint tracking uses the existing
+    prospective base-frame kinematics, not a claim of native sensor parity.
+    Count actual integrated substeps; zero-duration terminals get no tracking
+    or intervention exposure. A terminal is not necessarily a natural fall.
+    """
+    n=len(p['count'])
+    need(n>0,'WP5 evaluation lane inventory')
+    count=array(np,p['count'],(n,),np.int32)
+    at=array(np,p['terminal_at'],(n,),np.int32)
+    mask=array(np,p['accepted_mask'],(n,10),np.bool_)
+    elapsed=array(np,p['elapsed_seconds'],(n,),np.float32)
+    terminal=array(np,p['lf0_terminal'],(n,),np.bool_)
+    closed=array(np,p['lf0_closed'],(n,),np.bool_)
+    trunc=array(np,p['truncation'],(n,),np.float32)
+    discount=array(np,p['discount'],(n,),np.float32)
+    need(np.all((at>=-1)&(at<10)) and np.array_equal(count,np.where(at<0,10,at))
+         and np.array_equal(mask,np.arange(10)[None,:]<count[:,None])
+         and np.array_equal(elapsed,count.astype(np.float32)*np.float32(.002))
+         and np.all((trunc==0)|(trunc==1)) and not np.any(terminal&(trunc!=0))
+         and np.array_equal(closed,terminal|(trunc!=0))
+         and np.array_equal(discount,(~closed).astype(np.float32))
+         and np.all((count==10)|terminal),'WP5 evaluation elapsed/terminal identity')
+    need(np.all(array(np,p['lf0_valid'],(n,),np.bool_))
+         and np.all(array(np,p['finite'],(n,),np.bool_)),
+         'WP5 evaluation physical validity')
+    target=array(np,p['lf0_target'],(n,29),np.float32)
+    applied=array(np,p['wp5_applied_targets'],(n,10,29),np.float32)
+    initial=array(np,p['wp5_initial_ctrl'],(n,29),np.float32)
+    final=array(np,p['ctrl'],(n,29),np.float32)
+    need(np.all(applied[~mask]==0),'WP5 evaluation inactive target storage')
+    expected=np.where((count>0)[:,None],
+        applied[np.arange(n),np.maximum(count-1,0)],initial)
+    need(final.tobytes()==expected.tobytes(),'WP5 evaluation endpoint target')
+    q=array(np,qpos,(n,36),np.float32)
+    v=array(np,qvel,(n,35),np.float32)
+    command=array(np,p['lf0_command'],(n,3),np.float32)
+    velocity=[];tilt=[]
+    for i in range(n):
+        u,a=scientific_base_kinematics(np,q[i],v[i],limits)
+        velocity.append(u);tilt.append(a)
+    err=np.asarray(velocity,np.float64)-command.astype(np.float64)
+    # Keep additive numerators, so aggregation never averages per-shard RMSEs.
+    weight=count.astype(np.float64)
+    altered=mask & np.any(applied!=target[:,None,:],axis=-1)
+    load=p['lf0_load_bw'];slip=p['slip']
+    need(load.shape==slip.shape==(n,2) and np.isfinite(load).all()
+         and np.isfinite(slip).all() and np.all(load>=0) and np.all(slip>=0),
+         'WP5 evaluation support/slip')
+    return dict(rows=n,integrated_substeps=int(count.sum()),
+        elapsed_lane_seconds=float(count.sum()*.002),
+        tracking_error_sq_substep_weighted=np.sum(err*err*weight[:,None],axis=0).tolist(),
+        endpoint_tilt_deg_max=float(max(tilt)),
+        terminal_count=int(terminal.sum()),partial_terminal_count=int((count<10).sum()),
+        zero_duration_terminal_count=int((count==0).sum()),reset_count=int(closed.sum()),
+        truncation_count=int(trunc.sum()),
+        requested_applied_different_substeps=int(altered.sum()),
+        endpoint_support_load_substep_weighted=np.sum(load*weight[:,None],axis=0).tolist(),
+        endpoint_slip_substep_weighted=np.sum(slip*weight[:,None],axis=0).tolist(),
+        reward_sum=float(array(np,p['reward'],(n,),np.float32).astype(np.float64).sum()),
+        native_sensor_parity_verified=False,scientific_acceptance=False)
+
+
 def array(np,x,shape,dtype=None,kind=None):
     need(isinstance(x,np.ndarray) and x.shape==shape and
          (dtype is None or x.dtype==dtype) and (kind is None or x.dtype.kind in kind)
