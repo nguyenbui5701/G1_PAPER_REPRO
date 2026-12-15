@@ -2620,3 +2620,7 @@ Owner feedback supersedes serial qualification for the next bounded fresh scratc
 ## 2026-12-15 — LF1 v2.4.9 direct integrated scratch route
 
 Bind an exact one-use 256 × 32 scratch plan to the existing native C2 collector, loss input and optimizer transaction. Keep frozen semantics, evidence and legacy authority. Add the requested external launcher. Host evidence verifies scoped plumbing. Actual native and PPO admission still require Owner approval of the digest. Governance remains v2.4.9.
+
+## 2026-12-15 — LF1 v2.4.9 direct scratch STOP and compiled forward cache policy
+
+Record the consumed actual reset STOP. Admit lazy exact-ABI compilation inside the distinctly approved direct pilot and retain the warm-cache requirement on historical physical-only paths. No tolerance, optimizer, seed or budget change. Governance remains v2.4.9.

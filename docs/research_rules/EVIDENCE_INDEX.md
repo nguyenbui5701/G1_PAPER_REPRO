@@ -2887,3 +2887,8 @@ Owner feedback supersedes serial qualification for the next bounded fresh scratc
 ### LF1 v2.4.9 — Direct scratch pilot source and host evidence (2026-12-15 ICT)
 
 The source review, pinned focused tests and synthetic learner shape/permutation/normalizer evidence are in /data/nguyenbui/iarl/lf1_direct_scratch_review_z3ru33fe. No actual fresh G1 rollout or optimizer update occurred during source engineering. The exact native pilot plan consumes no historical rollout rows. The consumed v2.4.8 point and recovered physical records retain their original disposition.
+
+### LF1 v2.4.9 — Direct scratch consumed cache STOP (2026-12-15 ICT)
+
+- Archive `/data/nguyenbui/iarl/lf1_direct_scratch_run_5htTx4bd.tar.gz`, SHA256 `c29d8271fd7213e16acde80bd2e07455757d93aacf0b297d7e2dc10d700970e8`. Exact slot `/data/nguyenbui/iarl/lf1_wp5_once_1c94179379a9a3910df649ec4889beacd7ab581975c368302bcb1dcc5a11ce43`. Supervisor STOP SHA256 `636f2c1be4649bc240f2fd49a05d97a0f43813747061f63209908df2f9d735f1`, worker log SHA256 `07db8c53b5bb927e10dcd1d5479ef80f65346a74c4ff36ce71602be6df53db92`.
+- First reset pre-state stored SHA256 `db5527ebf8b16eae403f3605097d1a38449d0f4dc15b30493eb0f8c3aa6abaed`, logical SHA256 `c173ae185b90ca8edc80ee7a7897cd85427c8c239cd5efe3b6b2065dd1139fde`. Preserved original 64-lane BEGIN with unknown completion. Repair evidence in `/data/nguyenbui/iarl/lf1_direct_scratch_cache_repair_wJHHUgUZ` and pinned focused log SHA256 `c0c8a085008e759b88dae9f0a59195c6b46b1fb008a0ca54b32a516b6e94f79a`.

@@ -510,18 +510,26 @@ class R4CandidateTest(unittest.TestCase):
         for a,b in zip(integrated,expected):
             self.assertEqual((a.shape,a.dtype,np.asarray(a).tobytes()),
                              (b.shape,b.dtype,np.asarray(b).tobytes()))
-        baseline,first=provider(state);again,repeat=provider(state)
+        with self.assertRaisesRegex(ValueError,'unqualified compiled executable'):
+            provider(state,require_cached=True)
+        self.assertEqual(set(provider.cache),set())
+        baseline,first=provider(state,require_cached=False)
+        again,repeat=provider(state,require_cached=True)
         self.assertFalse(first['cache_hit']);self.assertTrue(repeat['cache_hit'])
         self.assertEqual((repeat['lower_ns'],repeat['compile_ns']),(0,0))
         self.assertGreater(first['compile_ns'],0)
         self.assertEqual(np.asarray(baseline.qpos).tobytes(),np.asarray(again.qpos).tobytes())
         self.assertEqual(len(provider.cache),1)
         with self.assertRaisesRegex(ValueError,'ABI drift'):
-            provider(state._replace(qpos=j.ones((64,4),j.float32)))
+            provider(state._replace(qpos=j.ones((64,4),j.float32)),require_cached=False)
         self.assertEqual(len(provider.cache),1)
         with self.assertRaisesRegex(ValueError,'forward width'):
             provider(jax.tree_util.tree_map(lambda x:x[:3],state))
-        small,profile=provider(jax.tree_util.tree_map(lambda x:x[:16],state))
+        correction=jax.tree_util.tree_map(lambda x:x[:16],state)
+        with self.assertRaisesRegex(ValueError,'unqualified compiled executable'):
+            provider(correction,require_cached=True)
+        self.assertEqual(set(provider.cache),{64})
+        small,profile=provider(correction,require_cached=False)
         self.assertFalse(profile['cache_hit'])
         self.assertEqual(np.asarray(baseline.qpos[:16]).tobytes(),np.asarray(small.qpos).tobytes())
         # Model-lifetime resident transport uses the same unpadded widths,

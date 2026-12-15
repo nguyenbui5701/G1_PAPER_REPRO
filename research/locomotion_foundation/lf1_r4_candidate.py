@@ -780,9 +780,10 @@ class _WP5CompiledForward:
         if capture:return jax.jit(scan)
         return jax.jit(lambda initial,requested:scan(initial,requested,0))
 
-    def __call__(self,data):
+    def __call__(self,data,*,require_cached=False):
         import time
         jax=self.jax
+        need(type(require_cached) is bool,'WP5 compiled forward cache policy')
         leaves,tree=jax.tree_util.tree_flatten(data)
         need(bool(leaves) and all(x.ndim>0 for x in leaves),'WP5 compiled Data lane axis')
         width=leaves[0].shape[0]
@@ -797,6 +798,7 @@ class _WP5CompiledForward:
             expected,executable=self.cache[width]
             need(signature==expected,'WP5 compiled forward ABI drift width='+str(width))
         else:
+            need(not require_cached,'WP5 C2 unqualified compiled executable')
             began=time.monotonic_ns();lowered=self.kernel.lower(data)
             lower_ns=time.monotonic_ns()-began
             began=time.monotonic_ns();executable=lowered.compile()
@@ -1487,8 +1489,7 @@ def wp2_control_capture(jax,jp,forward,euler,full_m,sample,contact_sample,model,
     from .lf1_r4_solver_attribution import capture_pair
     import numpy as np
     from .lf1_r4_solver_witness import STEPS
-    # Synthetic C2 remains held. Actual G1 requires the separate claimed
-    # physical-only qualification; the scratch PPO gate is unchanged.
+    # Actual G1 C2 requires a claimed physical or direct-pilot worker.
     need(type(c2_held) is bool,'WP5 C2 held mode')
     c2_worker=_WP5_C2_PHYSICAL_WORKER is not None or _wp5_pilot_active()
     actual_scan=held_scan is not None and getattr(model,'nq',None)==36
@@ -1539,6 +1540,7 @@ def wp2_control_capture(jax,jp,forward,euler,full_m,sample,contact_sample,model,
     # No consumed WP2/WP4 authority can execute a WP5 reset. The common
     # numerical path is available for abstract and non-G1 fixture use.
     wp5_actual=not interface_only and getattr(model,'nq',None)==36 and (reset_only or (full_control and research_batch))
+    require_cached=True
     if wp5_actual:
         need(isinstance(operation,WP2OperationJournal) and operation.wp5 and
              operation.wp5_reset==reset_only and operation.compact and terminal_views,
@@ -1546,13 +1548,17 @@ def wp2_control_capture(jax,jp,forward,euler,full_m,sample,contact_sample,model,
              'WP5 actual batch full-control dispatch HELD')
         if c2_worker:
             context=wp5_c2_physical_live(operation=operation)
-            need(actual_scan==(context['claim']['plan']['schema'] in
+            plan=context['claim']['plan']
+            if plan['schema']==WP5_PILOT_SCOPE:
+                need(plan['forward_compile_rule']=='LAZY_EXACT_ABI_V1','WP5 pilot forward compile scope')
+                require_cached=False
+            need(actual_scan==(plan['schema'] in
                   (WP5_C2_SCAN_PHYSICAL_SCOPE,WP5_PILOT_SCOPE) and not reset_only),
                  'WP5 C2 native scan plan scope')
-            need(scan_point_recheck==(actual_scan and context['claim']['plan'].get(
-                'scan_point_rule')=='HOST_POINT_RECHECK_V1'),'WP5 scan point recheck plan scope')
+            need(scan_point_recheck==(actual_scan and plan.get('scan_point_rule')=='HOST_POINT_RECHECK_V1'),
+                 'WP5 scan point recheck plan scope')
             if c2_held:
-                rule=context['claim']['plan']['interior_projection']
+                rule=plan['interior_projection']
                 need(rule in ('FP32_INWARD_EXCESS_V1','C2_COUPLED_CONTACT_TANGENT') and
                      c2_coupled==(rule=='C2_COUPLED_CONTACT_TANGENT'),'WP5 C2 live projection rule')
         else:wp5_live_worker(operation=operation)
@@ -1927,9 +1933,7 @@ def wp2_control_capture(jax,jp,forward,euler,full_m,sample,contact_sample,model,
                 else:
                     part=evaluated if len(ids)==width else jax.tree_util.tree_map(lambda x:x[offset:offset+width],evaluated)
                     jax.block_until_ready(part);transport_ns+=time.monotonic_ns()-began
-                result,profile=compiled_forward(part)
-                need(profile['cache_hit'] and profile['lower_ns']==profile['compile_ns']==0,
-                     'WP5 C2 unqualified compiled executable')
+                result,profile=compiled_forward(part,require_cached=require_cached)
                 timings.append(profile);pieces.append(result);offset+=width
             need(offset==len(ids),'WP5 C2 partition lane coverage')
             began=time.monotonic_ns()
@@ -6490,6 +6494,7 @@ def wp5_pilot_plan(root):
         projection={k:sha(v.encode()) for k,v in projection.items()},crb_adapter=crb,
         search_rule=WP5_R5_SEARCH_RULE,interior_projection='C2_COUPLED_CONTACT_TANGENT',
         scan_point_rule='HOST_POINT_RECHECK_V1',gpu_uuid=c['resources']['gpu_uuid'],
+        forward_compile_rule='LAZY_EXACT_ABI_V1',
         retained_training_rows=0,learning_rate=.0001,runtime_authorized=False,
         production_authorized=False,retry_allowed=False)
     return plan,c,retained,evidence
