@@ -338,6 +338,49 @@ class LF1P1Test(unittest.TestCase):
         self.assertNotIn('qualification_only and',source)
         compile((root/'lf1_p1.py').read_bytes(),str(root/'lf1_p1.py'),'exec')
 
+    def test_wp5_resident_carry_preserves_collection_order(self):
+        import jax,jax.numpy as jp
+        from collections import namedtuple
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        from . import lf1_p1_transaction as t
+        from .lf1_p1 import META,RESET_FIELDS
+        State=namedtuple('State','obs marker')
+        Data=namedtuple('Data','reward extras')
+        lanes,width,ticks=8,2,3
+        carry=dict(state=State(jp.zeros((lanes,2),jp.float32),
+                               jp.arange(lanes,dtype=jp.int32)),
+                   episode=jp.arange(lanes,dtype=jp.int32))
+        def policy(obs,key):
+            a=jax.random.uniform(key,(lanes,29),dtype=jp.float32)
+            return a,dict(marker=obs[:,0])
+        def step(incoming,sampled,source,*,evidence,stream_tick):
+            _,draw=jax.random.split(source)
+            action,extra=sampled(incoming['state'].obs,draw)
+            state=incoming['state']
+            successor=dict(incoming,state=State(state.obs+action[:,:2],
+                                                state.marker+1))
+            z=jp.zeros((width,1),jp.float32)
+            ex={k:z for k in set(META)|set(RESET_FIELDS.values())|
+                {'lf0_physical','lf0_slip_by_foot','lf0_wp5_target'}}
+            ex['lf0_substeps']=dict(count=z,trace=z)
+            data=Data(action[:,0:1],dict(state_extras=ex,
+                       policy_extras=dict(marker=extra['marker'][:,None])))
+            return successor,data,jp.ones((width,1),jp.bool_)
+        def run(resident):
+            r=t.WP5Rollout.__new__(t.WP5Rollout)
+            r.jax,r.jp,r.np=jax,jp,np
+            r.lanes,r.size,r.pilot_native=lanes,width,resident
+            r.parts=[(SimpleNamespace(failed=False,pending=None),None,step)
+                     for _ in range(lanes//width)]
+            r.check_deadline=lambda:None
+            r.check_resources=lambda:None
+            return r._collect(carry,policy,jax.random.PRNGKey(17))
+        with patch.object(t,'UNROLL',ticks):
+            old,new=run(False),run(True)
+        self.assertEqual(old[2].shape,(lanes,ticks))
+        self.assertEqual(t.pack(jax,np,old),t.pack(jax,np,new))
+
     def test_wp5_lossless_optimizer_witness_and_prefetch(self):
         import jax,jax.numpy as jp
         from .fullstate import leaf_packet
