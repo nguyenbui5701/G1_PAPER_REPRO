@@ -196,3 +196,65 @@ def make_production_audit(jax,jp,optax,networks,losses,stats,specs,*,return_netw
     # Production transaction must use exactly this bound network instance.
     if return_network:return initialize,audit_rollout,network
     return initialize,audit_rollout
+
+
+# The accepted host-assembled scratch parent is a fixed comparator, never
+# the initial state of M37 adaptation. Preserve its historical authority.
+M37_SCRATCH_COMPARATOR=dict(
+    directory='lf1_parent_once_f8fbbf77fed0896ba2c780905212aad235c954625d8281dec04c45a6851452e3',
+    fullstate=dict(bytes=46053829,sha256='389637aa35521d9ab6a78babcc0d9a645e39efd42df14874e0b5a7eb61340e8d'))
+
+
+def prepare_m37_policy_pair(jax,jp,np,networks,losses,stats,specs,serialization,
+                            root,device,*,wp5=False):
+    """Prepare immutable M37 and LF1 comparator policies on one corrected ABI.
+
+    No simulation, RNG sampling, optimizer or runtime grant. The external
+    supervisor must separately bind semantic ABI, scope and assessment plan.
+    The optional WP5 arithmetic is the same one used by actual LF1 PPO.
+    """
+    from pathlib import Path
+    from .lf1_p0 import need
+    from .lf1_p1_state import CAP,restore_m37_policy_projection,restore_policy_projection,sha
+    from .lf1_p1_chain import read_packet
+    from .fullstate import leaf_packet
+    need(type(wp5) is bool,'M37 corrected network scope')
+    network=make_production_network(jax,jp,networks,stats)
+    with jax.experimental.disable_x64():
+        template=scientific_parameter_template(jax,jp,network,losses,stats,specs)
+    m37,receipt,evidence=restore_m37_policy_projection(
+        jax,np,serialization,root,template,device)
+    pin=M37_SCRATCH_COMPARATOR
+    path=Path('/data/nguyenbui/iarl')/pin['directory']/'parent.leaf'
+    raw=read_packet(path,pin['fullstate'],CAP)
+    comparator=restore_policy_projection(jax,np,raw,pin['fullstate']['sha256'],
+                                         1,template,device,pilot_held=True)
+    need(float(np.asarray(comparator['normalizer'].count))==8192.,
+         'M37 scratch comparator normalizer count')
+    if wp5:
+        from .lf1_r4_candidate import bind_candidate_network
+        network=bind_candidate_network(jax,jp,network,wp4_sampling=True)
+    # Preserve the legacy network factory for a same-input numerical comparison;
+    # this does not construct the obsolete training environment.
+    cfg=evidence['config']['network_factory']
+    need(tuple(cfg['policy_hidden_layer_sizes'])==(512,256,64)
+         and tuple(cfg['value_hidden_layer_sizes'])==(256,)*4
+         and cfg['value_obs_key']=='privileged_state'
+         and cfg.get('policy_obs_key','state')=='state','M37 historical network ABI')
+    historical=networks.make_ppo_networks({'state':(103,),'privileged_state':(216,)},29,
+        preprocess_observations_fn=stats.normalize,**dict(cfg))
+    projections={'M37_CORRECTED':m37,'LF1_SCRATCH_CORRECTED':comparator}
+    pair_receipt=dict(schema='LF1_M37_MATCHED_POLICY_PAIR_1',m37=receipt,
+        comparator_fullstate=pin['fullstate'],comparator_projection_sha256=
+        sha(leaf_packet(jax,np,comparator,CAP)),wp5=wp5,matched_physics_verified=False,
+        runtime_authorized=False,new_optimizer_updates=0)
+    return network,historical,projections,pair_receipt
+
+
+def m37_policy_inference(network,networks,projection,*,deterministic):
+    """Same pinned inference factory for evaluation or fresh on-policy capture."""
+    if type(deterministic) is not bool or set(projection)!={'params','normalizer'}:
+        raise ValueError('M37 inference projection scope')
+    return networks.make_inference_fn(network)(
+        (projection['normalizer'],projection['params'].policy),
+        deterministic=deterministic)
