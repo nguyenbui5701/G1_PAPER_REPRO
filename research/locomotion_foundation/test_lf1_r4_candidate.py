@@ -858,6 +858,20 @@ class R4CandidateTest(unittest.TestCase):
             self.assertEqual(list(Path(tmp).iterdir()),[])
         with patch.object(c,'wp5_native_context',side_effect=RuntimeError('WP5 HELD')):
             with self.assertRaisesRegex(RuntimeError,'WP5 HELD'):c.wp5_native_supervise()
+        with patch.object(c,'wp5_pilot_plan') as builder:
+            with self.assertRaisesRegex(ValueError,'explicit Owner plan SHA256'):
+                c.wp5_native_supervise(pilot_sha256='not-approved')
+            builder.assert_not_called()
+            builder.return_value=({'schema':c.WP5_PILOT_SCOPE},None,None,None)
+            with self.assertRaisesRegex(ValueError,'approved plan identity'):
+                c.wp5_native_supervise(pilot_sha256='0'*64)
+        contract=c.wp5_contract(pilot_native=True)
+        self.assertEqual((contract['lanes'],contract['controls'],contract['control_batches'],
+                          contract['max_reset_batches'],contract['max_lane_forwards'],contract['updates']),
+                         (256,8192,128,132,426240,40))
+        self.assertEqual(contract['attempt_bytes'],4*contract['shard_bytes']+contract['auxiliary_bytes'])
+        self.assertNotEqual(c._wp5_argv('wp5_native_worker',pilot_sha256='a'*64),
+                            c._wp5_argv('wp5_native_worker',r5_fresh=True))
         # Synthetic coordinator lifecycle: reject the second initial shard
         # before the rollout becomes ready. No native reset/learner dispatch.
         from types import SimpleNamespace

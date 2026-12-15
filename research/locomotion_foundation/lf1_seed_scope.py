@@ -126,7 +126,7 @@ def validate_fresh_missing_allowance(pins,required,missing):
     return frozenset(missing)
 
 
-def verify_lf1_seeds(root,c,*,extra=None,fresh_seed_availability=False):
+def verify_lf1_seeds(root,c,*,extra=None,fresh_seed_availability=False,pilot_seed=None):
     """Use unchanged R15 arithmetic and exact, explicit LF1 availability scope."""
     need(type(fresh_seed_availability) is bool,'LF1 fresh seed availability scope')
     c=nq.validate_contract(c)
@@ -145,8 +145,14 @@ def verify_lf1_seeds(root,c,*,extra=None,fresh_seed_availability=False):
             need(len(scans)==2 and not ((scans[0]|scans[1])-set(pins)),
                  'LF1 fresh scope scan inventory')
             return validate_fresh_missing_allowance(pins,required,set(pins)-(scans[0]|scans[1]))
+        checked=c
+        if pilot_seed is not None:
+            need(type(pilot_seed) is int and 0<=pilot_seed<2**32 and
+                 all(pilot_seed not in values for values in c['seeds'].values()),
+                 'LF1 pilot seed collision')
+            checked=dict(c,seeds=dict(c['seeds'],N1=c['seeds']['N1']+[pilot_seed]))
         result=_r15_function(nq.verify_seeds,seed_scope_paths=scan,
-                             validate_missing_allowance=allowance)(root,c)
+                             validate_missing_allowance=allowance)(root,checked)
         # Original historical_copies checked lstat and every surviving digest.
         # Require actual filesystem absence, not merely absence from the scan.
         missing=result['missing_historical_sources']
@@ -159,6 +165,7 @@ def verify_lf1_seeds(root,c,*,extra=None,fresh_seed_availability=False):
              and result['disjoint'] is True,'LF1 fresh actual seed evidence')
         result=dict(result,missing_historical_policy=FRESH_MISSING_POLICY)
     else:
+        need(pilot_seed is None,'LF1 pilot seed requires reviewed availability scope')
         result=_r15_function(nq.verify_seeds,seed_scope_paths=scan)(root,c)
     print('LF1_SEED_SCOPE_REVIEW '+canonical(dict(reviewed_post_lf0_count=12,reviewed_retired_rollout_count=10,
           historical_pin_count=len(c['seed_sources']),

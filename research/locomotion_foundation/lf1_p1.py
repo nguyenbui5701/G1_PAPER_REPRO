@@ -694,12 +694,17 @@ def read_pre_sgd(np,path,manifest_receipt,model,limits,*,lanes=LANES,unroll=UNRO
     need(type(research_projection) is bool and not (research_projection and archive is not None),
          'WP5 projected pre-SGD reader scope')
     c2_held=bool(getattr(wp5,'c2_held',False))
+    pilot_native=bool(getattr(wp5,'pilot_native',False))
     if wp5 is not None:
         from .lf1_p1_transaction import WP5Rollout
         need(type(wp5) is WP5Rollout and research_projection and (lanes,unroll)==(wp5.lanes,UNROLL)
              and lanes==(256 if wp5.pilot_held else LANES)
              and wp5.inputs['model'] is model and wp5.limits is limits and len(wp5.parts)*wp5.size==lanes,
              'WP5 physical transaction scope')
+        if pilot_native:
+            from .lf1_r4_candidate import wp5_live_worker,WP5_PILOT_SCOPE
+            need(wp5_live_worker(capture=wp5.parts[0][0],plan_sha256=wp5.plan)[4]['scope']==WP5_PILOT_SCOPE,
+                 'WP5 pilot persisted loss input claim')
     if archive is not None:
         from .lf1_r3_archive import R2Archive
         need(type(archive) is R2Archive and archive.verified,'R2 archive reader identity')
@@ -739,6 +744,7 @@ def read_pre_sgd(np,path,manifest_receipt,model,limits,*,lanes=LANES,unroll=UNRO
         array(np,a['command'],(lanes,3),np.float32)
     previous=dict(start,known=np.ones(lanes,dtype=bool))
     closed=np.zeros((lanes,unroll),bool);reports=[]
+    interventions=0
     neutral=np.asarray(model['neutral'][7:],np.float32)
     bounds=np.asarray([r['control_range'] for r in model['rows']],np.float32)
     need(neutral.shape==(29,) and bounds.shape==(29,2) and np.isfinite(neutral).all()
@@ -750,6 +756,10 @@ def read_pre_sgd(np,path,manifest_receipt,model,limits,*,lanes=LANES,unroll=UNRO
                          if research_projection else {})
         previous,report=read_tick(np,p,previous,model['rows'],lanes,c2_held=c2_held,**projection_args)
         if wp5 is not None:wp5.verify_tick(t,p,behavior,gae)
+        if pilot_native:
+            need(c2_held,'WP5 pilot requires C2 target transport')
+            interventions+=int(np.count_nonzero(np.any(
+                p['wp5_applied_targets']!=p['lf0_target'][:,None,:],axis=-1)))
         closed[:,t]=p['lf0_closed']
         need(np.array_equal(behavior['obs'][:,t,9:12],p['actor_command']) and
              np.array_equal(gae['obs'][:,t,9:12],p['critic_command']),'network/physical command binding')
@@ -773,12 +783,22 @@ def read_pre_sgd(np,path,manifest_receipt,model,limits,*,lanes=LANES,unroll=UNRO
                 weights_sha256=receipts['weights.leaf']['sha256'],fresh_resets=int(closed.sum()),
                 pre_sgd_measurements_pass=passed and not research_projection,parent_fullstate_bound=False,
                 independent_substep_reconstruction=False,committed=False,runtime_authorized=False)
+    if pilot_native:
+        # Pinned G1 privileged observations carry unnoised pelvis gyro at
+        # 103:106 and pelvis-local linear velocity at 112:115.
+        observed=gae['obs'][...,[112,113,105]].astype(np.float64)
+        command=gae['obs'][...,9:12].astype(np.float64)
+        result['pilot_metrics']=dict(precontrol_tracking_rmse=np.sqrt(np.mean(
+            np.square(observed-command),axis=(0,1))).tolist(),
+            reward_mean=float(np.mean(gae['reward'],dtype=np.float64)),
+            reset_lanes=int(closed.sum()),intervened_lane_substeps=interventions,
+            intervention_fraction=interventions/(lanes*unroll*10))
     if research_projection:
         result.update(research_projected_numeric_transport_pass=passed,
                       requested_applied_replay=True,projection_start_provenance_verified=False,
                       same_solve_viability_verified=False,production_admission=False)
         if wp5 is not None:
-            result.update(pre_sgd_measurements_pass=passed and not c2_held,same_solve_viability_verified=True,
+            result.update(pre_sgd_measurements_pass=passed and (not c2_held or pilot_native),same_solve_viability_verified=True,
                           projection_start_provenance_verified=True,physical_plan_sha256=wp5.plan,
                           reset_distribution_verified=False)
     return result

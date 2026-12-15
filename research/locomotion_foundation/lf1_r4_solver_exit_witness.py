@@ -3713,8 +3713,12 @@ def read_wp5_physical_edge(jax,out,tick,receipts,operations,inputs,limits,metada
          'WP5 C2 physical coupled scope')
     need(type(c2_held) is bool and (not c2_held or search_rule==WP5_R5_SEARCH_RULE),
          'WP5 C2 physical edge scope')
-    need(type(pilot_held) is bool and (not pilot_held or (c2_held and jax.default_backend()=='cpu')),
-         'WP5 pilot physical edge scope')
+    need(type(pilot_held) is bool and (not pilot_held or c2_held),'WP5 pilot physical edge scope')
+    if pilot_held and jax.default_backend()!='cpu':
+        from .lf1_r4_candidate import wp5_c2_physical_live,WP5_PILOT_SCOPE
+        context=wp5_c2_physical_live(out=out,plan_sha256=journal_plan_sha256)
+        need(scan_held and journal_plan_sha256 is not None and
+             context['claim']['plan']['schema']==WP5_PILOT_SCOPE,'WP5 pilot physical reader claim')
     need(type(tick) is int and 0<=tick<32,'WP5 physical edge tick')
     need(type(completed_rollout) is bool and (not completed_rollout or
          (not preaccept and journal_plan_sha256 is not None and 'transition_31.leaf' in receipts)),
@@ -4072,8 +4076,12 @@ def read_wp5_reset_lineage(jax,np,out,receipts,tick,plan_sha256,inputs,limits,me
     from .qualification_reader import replay_reset_velocity,replay_reset_geometry,reset_distribution_summary
     out=Path(out)
     need(search_rule is None or search_rule==WP5_R5_SEARCH_RULE,'WP5 R5 reset lineage rule')
-    need(type(pilot_held) is bool and (not pilot_held or
-         (search_rule==WP5_R5_SEARCH_RULE and jax.default_backend()=='cpu')),'WP5 pilot reset lineage scope')
+    need(type(pilot_held) is bool and (not pilot_held or search_rule==WP5_R5_SEARCH_RULE),
+         'WP5 pilot reset lineage scope')
+    if pilot_held and jax.default_backend()!='cpu':
+        from .lf1_r4_candidate import wp5_c2_physical_live,WP5_PILOT_SCOPE
+        context=wp5_c2_physical_live(out=out,plan_sha256=plan_sha256)
+        need(context['claim']['plan']['schema']==WP5_PILOT_SCOPE,'WP5 pilot reset lineage claim')
     from .lf1_r4_candidate import wp5_contract
     rollout_width=wp5_contract(pilot_held=True)['lanes'] if pilot_held else 8192
     need(type(tick) is int and 0<=tick<32 and type(initial_only) is bool,'WP5 reset lineage scope')
@@ -6763,7 +6771,7 @@ def read_wp5_scan_retained(root,slot,plan,plan_sha256,limits,metadata):
                 runtime_authorized=False)
 
 
-def read_wp5_stop(slot,plan_sha256,*,c2_held=False,scan_held=False):
+def read_wp5_stop(slot,plan_sha256,*,c2_held=False,scan_held=False,pilot_native=False):
     """Cold post-exit accounting even if the worker never wrote a STOP file.
 
     Count durable END events only. A torn journal or missing operation
@@ -6782,7 +6790,22 @@ def read_wp5_stop(slot,plan_sha256,*,c2_held=False,scan_held=False):
     plan=wp5_contract()
     correction=wp5_contract(c2_held=True) if c2_held else None
     expected_shards=128
-    if scan_held:
+    if pilot_native:
+        from .lf1_r4_candidate import WP5_PILOT_SCOPE
+        from .native_qualification import exact_json
+        physical=exact_json(_stop_log_bytes(slot/'plan.json'))
+        claim=exact_json(_stop_log_bytes(slot/'claim.json'))
+        plan=wp5_contract(pilot_native=True)
+        need(c2_held and scan_held and physical['schema']==WP5_PILOT_SCOPE and
+             physical['contract']==plan and sha(canon(physical))==plan_sha256 and
+             claim['auth']['scope']==WP5_PILOT_SCOPE and claim['auth']['plan_sha256']==plan_sha256,
+             'WP5 pilot STOP identity')
+        expected_shards=plan['lanes']//plan['shard_lanes']
+        correction=dict(correction,worst_case_lane_forwards=plan['max_lane_forwards'],
+            worst_case_solver_attempts=plan['max_solver_attempts'],
+            worst_case_positive_trials=plan['max_positive_trials'],
+            max_extra_lane_forwards=plan['max_extra_lane_forwards'])
+    elif scan_held:
         from .lf1_r4_candidate import WP5_C2_SCAN_PHYSICAL_SCOPE
         from .native_qualification import exact_json
         claim=exact_json(_stop_log_bytes(slot/'claim.json'))
@@ -6871,7 +6894,7 @@ def read_wp5_stop(slot,plan_sha256,*,c2_held=False,scan_held=False):
         match=re.fullmatch(r'(control|reset)_([0-9]{2})\.operations',path.name)
         need(match is not None and not dirs,'WP5 STOP journal namespace')
         reset=match[1]=='reset';index=int(match[2])
-        need(not scan_held or (not reset and index==0),'WP5 scan STOP exact journal scope')
+        need(not scan_held or pilot_native or (not reset and index==0),'WP5 scan STOP exact journal scope')
         try:
             if 'events.jsonl' in names:
                 raw=_stop_log_bytes(path/'events.jsonl')
@@ -6905,14 +6928,15 @@ def read_wp5_stop(slot,plan_sha256,*,c2_held=False,scan_held=False):
     from .lf1_p1_transaction import decode_operations
     from .lf1_p0 import replay
     training=None
-    if scan_held and any((slot/n).exists() for n in ('journal.jsonl','optimizer_00','rollout_00')):
+    if scan_held and not pilot_native and any((slot/n).exists() for n in ('journal.jsonl','optimizer_00','rollout_00')):
         issues.append('training artifact outside retained physical scope')
     elif (slot/'journal.jsonl').exists():
         try:
             events=decode_operations(_stop_log_bytes(slot/'journal.jsonl'))
             need(events and len(events)<=4+2*plan['updates'],'WP5 STOP one-rollout journal')
             header=events[0]['event']['value']
-            need(header['block']==1 and header['contract']==plan_sha256,'WP5 STOP plan drift')
+            need(header['block']==1 and header['contract']==plan_sha256 and
+                 pilot_native==(header.get('schema')=='LF1_P0_PILOT_JOURNAL_1'),'WP5 STOP plan drift')
             status=replay(header,events)
             need(status['charged_control_cap']<=plan['controls'] and
                  status['attempted_updates']<=plan['updates'],'WP5 STOP one-rollout caps')
@@ -6971,12 +6995,13 @@ def read_wp5_exit(slot,auth,monitor,accounting):
     from .lf1_p1_chain import manifest,read_packet,MANIFEST_CAP
     from .lf1_p1_state import CAP,read_state
     from .lf1_p0 import read_journal,replay
-    from .lf1_r4_candidate import wp5_contract
+    from .lf1_r4_candidate import wp5_contract,WP5_PILOT_SCOPE
     from .lf1_r4_diagnostic_binding import canon,sha
     from .native_qualification import exact_json
-    slot=Path(slot);plan=wp5_contract()
+    pilot=auth.get('scope')==WP5_PILOT_SCOPE
+    slot=Path(slot);plan=wp5_contract(pilot_native=pilot)
     need(auth.get('learner_acceptance_sha256')==sha(canon(plan['learner_acceptance']))
-         and auth.get('numerical_approved') is True and auth.get('prospective_resource_only') is True
+         and (pilot or auth.get('numerical_approved') is True) and auth.get('prospective_resource_only') is True
          and auth.get('production_authorized') is False,'WP5 final Owner numerical proposal binding')
     need(accounting['plan_sha256']==auth['plan_sha256'] and accounting['within_limits'] is True
          and accounting['marker_sha256'] is None and accounting['missing_shards']==0
@@ -6998,13 +7023,20 @@ def read_wp5_exit(slot,auth,monitor,accounting):
          and receipt['auth']==auth,'WP5 final worker review authority')
     record=manifest(slot/'candidate.json',receipt['candidate'],MANIFEST_CAP)
     need(set(record)=={'header','transaction','collected','candidate','independent_review',
-         'candidate_transitions','candidate_updates','committed','production_authorized','scientific_acceptance'}
+         'candidate_transitions','candidate_updates','committed','production_authorized','scientific_acceptance'} |
+         ({'pilot_worker_metrics'} if pilot else set())
          and all(record[k] is False for k in ('committed','production_authorized','scientific_acceptance'))
          and record['candidate_transitions']==plan['controls'] and record['candidate_updates']==plan['updates'],
          'WP5 final candidate scope')
     header=record['header']
     need(header['contract']==header['lineage']==auth['plan_sha256'] and header['block']==1,
          'WP5 final candidate plan')
+    if pilot:
+        sealed=exact_json(t._stop_log_bytes(slot/'plan.json'))
+        need(sha(canon(sealed))==auth['plan_sha256'] and
+             header['source']==sealed['source']==auth['head'] and
+             header['seed_sha']==sealed['seed_sha256'] and header['schema']=='LF1_P0_PILOT_JOURNAL_1',
+             'WP5 pilot final source and seed')
     rows=read_journal(slot/'journal.jsonl');status=replay(header,rows)
     need(status==accounting['training_prefix'] and status['completed_rollouts']==1
          and status['completed_collection_controls']==status['charged_control_cap']==plan['controls']
@@ -7015,9 +7047,9 @@ def read_wp5_exit(slot,auth,monitor,accounting):
          and tx['before']==header['initial'] and tx['collected']==record['collected']
          and tx['candidate']==record['candidate'],'WP5 final transaction identity')
     final=read_packet(slot/'states'/'boundary_01.leaf',record['candidate'],CAP)
-    read_state(np,final,record['candidate']['sha256'],1)
+    read_state(np,final,record['candidate']['sha256'],1,pilot_held=pilot)
     collected=read_packet(slot/'states'/'collected_00.leaf',record['collected'],CAP)
-    read_state(np,collected,record['collected']['sha256'],0)
+    read_state(np,collected,record['collected']['sha256'],0,pilot_held=pilot)
     review=record['independent_review'];edge=review['state_edge']
     need(edge['typed_state_edges_verified'] is True and edge['before']==header['initial']
          and edge['collected']==record['collected']['sha256'] and edge['after']==record['candidate']['sha256']
@@ -7041,13 +7073,27 @@ def read_wp5_exit(slot,auth,monitor,accounting):
              'WP5 final learner proposal')
     need(rows[-1]['event']==dict(kind='rollout_end',rollout=0,after=record['candidate']['sha256']),
          'WP5 final candidate journal edge')
+    physical_pilot={}
+    if pilot:
+        measured=manifest(slot/'pilot_worker_metrics.json',record['pilot_worker_metrics'],MANIFEST_CAP)
+        gate=exact_json(t._stop_log_bytes(slot/'pilot_pre_sgd.json'))
+        metrics=review['pilot_metrics']
+        need(gate['plan_sha256']==auth['plan_sha256'] and gate['rows']==plan['controls']
+             and gate['optimizer_updates']==0 and gate['pre_sgd_manifest_sha256']==tx['pre_sgd']['sha256']
+             and measured['correction_lane_forwards']==accounting['c2_completed_correction_lane_forwards']
+             and measured['resources']['within_budget'] is True
+             and metrics['adam_count']==plan['updates'] and metrics['checkpoint_sha256']==record['candidate']['sha256']
+             and metrics['reset_lanes']==sum(review['reset_counts'])
+             and metrics['changed_parameter_elements']>0,'WP5 pilot final measured evidence')
+        physical_pilot=dict(pilot_metrics=metrics,collection_gate=gate,worker_metrics=measured)
     return dict(schema='LF1_WP5_FINAL_EXIT_REVIEW_1',candidate_receipt=receipt['candidate'],
                 journal_sha256=status['journal_sha256'],transaction_sha256=record['transaction']['sha256'],
                 candidate_sha256=record['candidate']['sha256'],candidate_counters_verified=True,
                 monitored_cold_review_bound=True,all_learner_proposals_pass=True,
                 sampled_gpu_limits_verified=True,physical_accounting_verified=True,
                 actual_resource_qualified=False,numerical_approved=True,candidate_eligible=False,
-                committed=False,production_authorized=False,scientific_acceptance=False,retry_allowed=False)
+                committed=False,production_authorized=False,scientific_acceptance=False,retry_allowed=False,
+                **physical_pilot)
 
 
 def read_wp4_stop(slot,plan_sha256,*,retained=False):
