@@ -2093,6 +2093,100 @@ class WP5Rollout:
             api['losses'],api['stats'],api['specs'],return_network=True,wp5=True,pilot_held=self.pilot_held)
         return self._learner[0](seed,self.initialize)
 
+    def evaluate_frozen(self,api,network,projection):
+        """Held deterministic assessment using the existing accepted collector.
+
+        Requires a distinct source-bound evaluation claim (not an existing
+        scratch/PPO authority). No learner init, normalizer update, GAE,
+        backward or optimizer transaction. The supervisor must implement
+        the new claim and independently reconcile both matched arms.
+        """
+        from .lf1_r4_candidate import wp5_live_worker
+        from .lf1_p1_learner import m37_policy_inference
+        from .lf1_p1 import tick_packet
+        from .lf1_p0 import digest
+        context=wp5_live_worker(capture=self.parts[0][0],plan_sha256=self.plan)
+        seal,auth=context[3:5]
+        scope=seal.get('evaluation')
+        need(type(scope) is dict and set(scope)=={
+                'schema','arm','policy_projections','reset_seed','policy_seed','mode','horizon'}
+             and scope['schema']=='M37_MATCHED_ZERO_SGD_V1'
+             and auth.get('evaluation')==scope and scope['mode']=='deterministic'
+             and scope['horizon']==UNROLL and self.phase=='fresh'
+             and self.c2_held and self.lane_local and not hasattr(self,'_learner'),
+             'WP5 distinct frozen evaluation authority required')
+        pins=scope['policy_projections'];arm=scope['arm']
+        need(type(pins) is dict and set(pins)=={'M37_CORRECTED','LF1_SCRATCH_CORRECTED'}
+             and all(digest(v) for v in pins.values()) and arm in pins
+             and all(type(scope[k]) is int and 0<=scope[k]<2**32
+                     for k in ('reset_seed','policy_seed'))
+             and scope['reset_seed']!=scope['policy_seed'],
+             'WP5 frozen evaluation policy/seed identity')
+        jax,jp,np=self.jax,self.jp,self.np
+        initial_projection=pack(jax,np,projection,CAP)
+        need(sha(initial_projection)==pins[arm],'WP5 frozen evaluation policy digest')
+        policy=m37_policy_inference(network,api['networks'],projection,deterministic=True)
+        delivered=[]
+        def frozen(obs,key):
+            action,extra=policy(obs,key)
+            need(type(extra) is dict and not extra,'WP5 deterministic policy extras')
+            delivered.append((obs,action))
+            return action,extra
+        try:
+            start=self.initialize(jax.random.PRNGKey(scope['reset_seed']))
+            start_index=self.boundary_index(False,start)
+            end,data,valid=self.collect(start,frozen,jax.random.PRNGKey(scope['policy_seed']))
+            need(len(delivered)==UNROLL and valid.shape==(self.lanes,UNROLL)
+                 and valid.dtype==np.bool_ and np.all(valid),
+                 'WP5 frozen evaluation collection coverage')
+            end_index=self.boundary_index(True,end)
+            reports=[]
+            for tick in range(UNROLL):
+                obs,action=delivered[tick]
+                obs=jax.device_get(obs);action=np.asarray(jax.device_get(action))
+                exact({'action':action},{'action':np.asarray(data.action[:,tick])},
+                      'WP5 evaluation delivered action')
+                exact({k:np.asarray(v) for k,v in obs.items()},
+                      {k:np.asarray(v[:,tick]) for k,v in data.observation.items()},
+                      'WP5 evaluation delivered observation')
+                packet=tick_packet(np,data,tick,research_projection=True,c2_held=True,lane_local=True)
+                reports.extend(self.verify_evaluation_tick(tick,packet,action=action,
+                    observation={k:np.asarray(v) for k,v in obs.items()},
+                    next_observation={k:np.asarray(v[:,tick]) for k,v in data.next_observation.items()}))
+            need(len(reports)==UNROLL*len(self.parts)
+                 and sum(x['rows'] for x in reports)==self.lanes*UNROLL
+                 and pack(jax,np,projection,CAP)==initial_projection,
+                 'WP5 frozen evaluation coverage or policy mutation')
+            self.check_resources()
+            steps=sum(x['integrated_substeps'] for x in reports)
+            def total(k):return sum(x[k] for x in reports)
+            def vector(k):return np.sum([x[k] for x in reports],axis=0,dtype=np.float64)
+            result=dict(schema='M37_MATCHED_ZERO_SGD_ARM_1',scope=scope,
+                policy_projection_sha256=pins[arm],initial_shard_sha256=[
+                    bytes(row).hex() for row in start_index['shard_sha256']],
+                final_shard_sha256=[bytes(row).hex() for row in end_index['shard_sha256']],
+                rows=total('rows'),integrated_substeps=steps,
+                elapsed_lane_seconds=total('elapsed_lane_seconds'),
+                endpoint_tracking_rmse=(np.sqrt(vector('tracking_error_sq_substep_weighted')/steps).tolist()
+                    if steps else None),
+                endpoint_tilt_deg_max=max(x['endpoint_tilt_deg_max'] for x in reports),
+                endpoint_support_load_mean=((vector('endpoint_support_load_substep_weighted')/steps).tolist()
+                    if steps else None),
+                endpoint_slip_mean=((vector('endpoint_slip_substep_weighted')/steps).tolist()
+                    if steps else None),
+                terminal_count=total('terminal_count'),partial_terminal_count=total('partial_terminal_count'),
+                zero_duration_terminal_count=total('zero_duration_terminal_count'),
+                reset_count=total('reset_count'),truncation_count=total('truncation_count'),
+                requested_applied_different_substeps=total('requested_applied_different_substeps'),
+                reward_sum=total('reward_sum'),resources=self.resource_report(),
+                policy_unchanged=True,optimizer_initialized=False,new_optimizer_updates=0,
+                new_training_rows=0,native_sensor_parity_verified=False,
+                scientific_acceptance=False,production_authorized=False)
+            return result
+        except BaseException as exc:
+            self.stop(exc)
+            raise
+
     def collect(self,carry,policy,key):
         need(self.phase=='ready','WP5 rollout phase')
         if self.pilot_held:key=self.jax.random.fold_in(key,0xC2000003)
