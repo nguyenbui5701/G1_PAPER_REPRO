@@ -2760,3 +2760,7 @@ Bind pilot learner gate inventory to the 1,024-row minibatch contract at all liv
 ### LF1 v2.5.1 — Scale-aware PPO acceptance and continuation (2026-12-16 ICT)
 
 Apply MD-46–47. Bind the per-row ratio tolerance to new continuation contracts. Share the ratio error calculation across independent gradient and loss reference paths and use it before Adam and in cold review. Historical absolute checks and all other acceptance decisions retain their previous scope.
+
+
+### LF1 v2.5.2 — Native throughput and bounded evidence
+MD-48–54 added. Existing transaction/learner/reader code reduces device and packet overhead, compresses new WP5 optimizer witness losslessly and reuses exact live arithmetic; independent cold review retained. Native pilot carry stays resident across ticks. Legacy readers/default held collection preserved. Added focused tests. Source-only package, pinned tests and full-width persistent training/storage integration pending; no dispatch authority.
