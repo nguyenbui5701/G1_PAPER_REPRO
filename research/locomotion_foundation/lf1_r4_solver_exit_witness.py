@@ -8038,7 +8038,7 @@ def read_wp5_exit(slot,auth,monitor,accounting):
             lane_integrations=accounting['recorded_complete_counts']['lane_integrations'],
             partial_terminal_count=accounting.get('partial_terminal_count'))
         need(gate['plan_sha256']==auth['plan_sha256'] and gate['rows']==plan['controls']
-             and gate['optimizer_updates']==0 and gate['pre_sgd_manifest_sha256']==tx['pre_sgd']['sha256']
+             and gate['optimizer_updates']==0 and gate['pre_sgd_manifest_sha256']==tx['pre_sgd']
              and measured['correction_lane_forwards']==exposure['correction_lane_forwards']
              and measured['resources']['within_budget'] is True
              and metrics['adam_count']==plan['updates'] and metrics['checkpoint_sha256']==record['candidate']['sha256']
