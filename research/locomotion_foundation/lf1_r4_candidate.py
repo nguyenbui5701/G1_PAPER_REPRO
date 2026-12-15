@@ -364,7 +364,7 @@ def _geometry_disposition(xp,g0,gw,gr,clearance):
     worst=xp.minimum(xp.minimum(g0,g1),forecast)
     return g1,forecast,worst,xp.all(worst>=clearance,axis=-1)
 
-def wp5_c2_geometry_viability(np,model,gap_fn,qpos,qvel,acceleration,mass,applied,gate,*,constraint=None,pose_cache=None,force_only_first=False,recover_closing_gap=False):
+def wp5_c2_geometry_viability(np,model,gap_fn,qpos,qvel,acceleration,mass,applied,gate,*,constraint=None,pose_cache=None,force_only_first=False,recover_closing_gap=False,closing_gap_steps=None):
     """Held same-solve geometry guard and local target proposal, not a reachability proof.
 
     The LF0 three-pair geometry oracle is evaluated at current, wide and
@@ -374,10 +374,9 @@ def wp5_c2_geometry_viability(np,model,gap_fn,qpos,qvel,acceleration,mass,applie
     force_only_first is a held counterfactual proposal mode: when the
     evaluated geometry already passes, defer geometry optimization until
     after a real same-state force-only re-solve. Never an acceptance waiver.
-    recover_closing_gap is a held alternative objective in the SAME
-    projection: aim to arrest closing only on a pair that fails the
-    original geometry screen. It does not strengthen or relax acceptance,
-    certify future viability, or introduce another correction iteration.
+    recover_closing_gap changes the proposal for a closing pair that fails
+    the original screen. In the direct pilot closing_gap_steps specifies
+    a finite reserve in place of the held fixture's full closing arrest.
     Historical callers retain the original coupled proposal by default.
     """
     need(type(force_only_first) is bool and (not force_only_first or constraint is not None),
@@ -385,6 +384,9 @@ def wp5_c2_geometry_viability(np,model,gap_fn,qpos,qvel,acceleration,mass,applie
     need(type(recover_closing_gap) is bool and (not recover_closing_gap or
          (constraint is not None and force_only_first)),
          'WP5 held closing-gap recovery scope')
+    need(closing_gap_steps is None or
+         (type(closing_gap_steps) is int and closing_gap_steps==6 and recover_closing_gap),
+         'WP5 pilot closing-gap proposal horizon')
     n=len(qpos);dt=float(np.float32(model['timestep']))
     need(1<=n<=WP5_SHARD and qpos.shape==(n,36) and qpos.dtype==np.float32 and
          qvel.shape==(n,35) and qvel.dtype==np.float32 and
@@ -457,7 +459,7 @@ def wp5_c2_geometry_viability(np,model,gap_fn,qpos,qvel,acceleration,mass,applie
             joint=np.asarray([r['joint_range'] for r in model['rows']],np.float32)
             joint_lo=np.nextafter(joint[:,0],joint[:,1]).astype(np.float64)
             joint_hi=np.nextafter(joint[:,1],joint[:,0]).astype(np.float64)
-        risk=~feasible if force_only_first else ~(feasible&gate['lane_feasible'])
+        risk=~feasible|joint_risk if force_only_first else ~(feasible&gate['lane_feasible'])
         for i in np.flatnonzero(risk):
             if np.any(g0[i]<clearance):
                 replacement[i]=clipped[i]
@@ -504,7 +506,11 @@ def wp5_c2_geometry_viability(np,model,gap_fn,qpos,qvel,acceleration,mass,applie
                 # pair aim at its current gap, without changing the gate
                 # or the force box. Best-effort remains only a proposal.
                 closing=(g1[i]<g0[i])&(worst[i]<clearance)
-                required=np.where(closing,np.maximum(required,g0[i]),required)
+                # The pilot asks for one more physics step of closing
+                # reserve in the proposal; the original gate stays at 10 ms.
+                opening=g0[i] if closing_gap_steps is None else (
+                    2*clearance+(closing_gap_steps-1)*g0[i])/closing_gap_steps
+                required=np.where(closing,np.maximum(required,opening),required)
             if joint_risk[i]:
                 sensitivity=np.concatenate((sensitivity,response,-response))
             def deficits(target):
@@ -1562,6 +1568,7 @@ def wp2_control_capture(jax,jp,forward,euler,full_m,sample,contact_sample,model,
     wp5_actual=not interface_only and getattr(model,'nq',None)==36 and (reset_only or (full_control and research_batch))
     require_cached=True
     joint_proposal=False
+    closing_gap_steps=None
     if wp5_actual:
         need(isinstance(operation,WP2OperationJournal) and operation.wp5 and
              operation.wp5_reset==reset_only and operation.compact and terminal_views,
@@ -1574,8 +1581,12 @@ def wp2_control_capture(jax,jp,forward,euler,full_m,sample,contact_sample,model,
                 need(plan['forward_compile_rule']=='LAZY_EXACT_ABI_V1','WP5 pilot forward compile scope')
                 need(plan['joint_proposal_rule']=='SAME_STATE_JOINT_BRAKING_V1',
                      'WP5 pilot joint braking scope')
+                need(plan['closing_gap_proposal_steps']==6,'WP5 pilot closing-gap proposal scope')
                 require_cached=False
                 joint_proposal=c2_held and c2_coupled
+                if joint_proposal:
+                    force_only_first=recover_closing_gap=True
+                    closing_gap_steps=plan['closing_gap_proposal_steps']
             need(actual_scan==(plan['schema'] in
                   (WP5_C2_SCAN_PHYSICAL_SCOPE,WP5_PILOT_SCOPE) and not reset_only),
                  'WP5 C2 native scan plan scope')
@@ -2108,6 +2119,7 @@ def wp2_control_capture(jax,jp,forward,euler,full_m,sample,contact_sample,model,
         # Cold independent geometry replay never receives this cache.
         pose_cache={} if compiled_forward is not None and c2_coupled else None
         proof_cache={} if compiled_forward is not None and c2_coupled else None
+        proof_tokens=list(range(lanes)) if closing_gap_steps is not None else None
         input_warmstart=None
         cached=None
         if segment is not None:
@@ -2159,9 +2171,11 @@ def wp2_control_capture(jax,jp,forward,euler,full_m,sample,contact_sample,model,
                     gate=one_step_viability(np,viability_model,requested_target,u,q,v,acc,
                                             research_carry=research_carry,research_batch=research_batch,
                                             joint_proposal=joint_proposal)
+                    if proof_tokens is not None:
+                        for lane in active:proof_tokens[lane]=proposal_index*lanes+lane
                     check=read_one_step_viability(viability_model,requested_target,u,q,v,acc,gate,
                         research_carry=research_carry,research_batch=research_batch,
-                        proof_cache=proof_cache if gate is not None else None)
+                        proof_cache=proof_cache,proof_tokens=proof_tokens)
                     viable=check['applied_in_conditional_interval'] is True
                 except (ValueError,FloatingPointError,OverflowError):
                     viable=False
@@ -2182,7 +2196,8 @@ def wp2_control_capture(jax,jp,forward,euler,full_m,sample,contact_sample,model,
                         contact_tangent=None
                     geometry=wp5_c2_geometry_viability(np,viability_model,c2_geometry,
                         qpos,qvel,qacc,mass,u,gate,constraint=contact_tangent,pose_cache=pose_cache,
-                        force_only_first=force_only_first,recover_closing_gap=recover_closing_gap)
+                        force_only_first=force_only_first,recover_closing_gap=recover_closing_gap,
+                        closing_gap_steps=closing_gap_steps)
                     attempt['geometry']=geometry
                     viable=viable and bool(np.all(geometry['lane_feasible']))
                     print('WP5_C2_GEOMETRY_PROFILE '+json.dumps(dict(control=operation.index,
@@ -2270,7 +2285,7 @@ def wp2_control_capture(jax,jp,forward,euler,full_m,sample,contact_sample,model,
             try:
                 checked=read_one_step_viability(viability_model,requested_target,u,q,v,acc,gate,
                     research_carry=research_carry,post=measured,research_batch=research_batch,
-                    proof_cache=proof_cache if gate is not None else None)['conditional_step_accepted']
+                    proof_cache=proof_cache,proof_tokens=proof_tokens)['conditional_step_accepted']
             except (ValueError,FloatingPointError,OverflowError):
                 checked=False
             if not checked:return carry_result(initial),receipt(8,failure(packet,wide_post,viability=measured))
@@ -5063,7 +5078,11 @@ def bind_wp2_model(api, root, inputs, r3_raw, *, research_cap=3,adaptive=False,s
         c2_coupled=False
         if c2_held and getattr(model,'nq',None)==36:
             context=wp5_c2_physical_live(out=wp5_capture.out,plan_sha256=plan_sha256)
-            c2_coupled=context['claim']['plan']['interior_projection']=='C2_COUPLED_CONTACT_TANGENT'
+            physical_plan=context['claim']['plan']
+            c2_coupled=physical_plan['interior_projection']=='C2_COUPLED_CONTACT_TANGENT'
+            if pilot_native:
+                need(c2_coupled and physical_plan['closing_gap_proposal_steps']==6,
+                     'WP5 pilot provider closing-gap proposal scope')
             need(pilot_native or wp5_capture.out.name=='shard_001','WP5 C2 fresh-only collector namespace')
         need(search_rule is None or wp5_capture is not None,'WP5 R5 requires fresh batch provider')
         exact_limits(limits)
@@ -6521,6 +6540,7 @@ def wp5_pilot_plan(root):
         scan_point_rule='HOST_POINT_RECHECK_V1',gpu_uuid=c['resources']['gpu_uuid'],
         forward_compile_rule='LAZY_EXACT_ABI_V1',
         joint_proposal_rule='SAME_STATE_JOINT_BRAKING_V1',
+        closing_gap_proposal_steps=6,
         retained_training_rows=0,learning_rate=.0001,runtime_authorized=False,
         production_authorized=False,retry_allowed=False)
     return plan,c,retained,evidence

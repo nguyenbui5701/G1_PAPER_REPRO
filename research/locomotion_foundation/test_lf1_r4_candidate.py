@@ -298,6 +298,16 @@ class R4CandidateTest(unittest.TestCase):
         self.assertGreater(recover['replacement'][0,0],original['replacement'][0,0])
         self.assertEqual(recover['replacement'][0,1:].tobytes(),u2[0,1:].tobytes())
         self.assertEqual(recover['replacement'][1].tobytes(),u2[1].tobytes())
+        finite_reserve=dict(force_only_first=True,recover_closing_gap=True,closing_gap_steps=6)
+        moderate=c.wp5_c2_geometry_viability(np,model,two_gaps,q2,v2,acc,m2,u2,g2,
+            constraint=(j2,d2,a2),**finite_reserve)
+        cold=read_wp5_c2_coupled_geometry(model,two_gaps,ob2,g2,**finite_reserve)
+        self.assertEqual({k:x.tobytes() for k,x in moderate.items()},
+                         {k:x.tobytes() for k,x in cold.items()})
+        self.assertGreater(moderate['replacement'][0,0],original['replacement'][0,0])
+        self.assertLess(moderate['replacement'][0,0],recover['replacement'][0,0])
+        self.assertEqual(moderate['replacement'][1:].tobytes(),u2[1:].tobytes())
+        self.assertEqual(moderate['lane_feasible'].tobytes(),original['lane_feasible'].tobytes())
         toy_acc=acc.copy();toy_acc[:,6:]=1000.*recover['replacement'].astype(np.float64)
         evaluated=c.wp5_c2_geometry_viability(np,model,two_gaps,q2,v2,toy_acc,m2,
             recover['replacement'],g2,constraint=(j2,d2,a2))
@@ -1356,6 +1366,11 @@ class R4CandidateTest(unittest.TestCase):
         self.assertEqual(read_one_step_viability(m,req,target,qs,vs,acc,bg,
             research_carry='M1',research_batch=True,post=post,proof_cache=proof_cache),br)
         self.assertEqual(len(proof_cache),2)
+        solves={}
+        for tokens,size in (([0,1],2),([0,3],3),([0,3],3)):
+            self.assertEqual(read_one_step_viability(m,req,target,qs,vs,acc,bg,
+                research_carry='M1',research_batch=True,post=post,proof_cache=solves,proof_tokens=tokens),br)
+            self.assertEqual(len(solves),size)
         changed_gate=copy.deepcopy(bg)
         changed_gate['projection']['lower'][0,0]=np.nextafter(
             changed_gate['projection']['lower'][0,0],np.float32(np.inf))

@@ -240,7 +240,7 @@ def reference_eval(p,acc,*,returned=None):
     return result
 
 
-def read_one_step_viability(model,requested,applied,q,v,acceleration,packet,*,research_carry,post=None,research_batch=False,detail=False,proof_cache=None):
+def read_one_step_viability(model,requested,applied,q,v,acceleration,packet,*,research_carry,post=None,research_batch=False,detail=False,proof_cache=None,proof_tokens=None):
     """Independent Euler enclosure and projection replay, including raw lane batches.
     Optional post is measured wide/rounded joint q,v, not a new solve.
     Never treats a proposed replacement as the already evaluated target.
@@ -289,6 +289,9 @@ def read_one_step_viability(model,requested,applied,q,v,acceleration,packet,*,re
     need(proof_cache is None or (research_batch and supplied and not detail and
          research_carry=='M1' and type(proof_cache) is dict and len(proof_cache)<=384),
          'WP5 exact proof cache scope')
+    need(proof_tokens is None or (proof_cache is not None and type(proof_tokens) is list and
+         len(proof_tokens)==len(q) and len(set(proof_tokens))==len(q)),
+         'WP5 lane solve identity scope')
     if proof_cache is not None:
         # This ephemeral live preaccept cache is created empty by the canonical
         # control loop for one physical substep. Cold persisted replay does
@@ -311,7 +314,8 @@ def read_one_step_viability(model,requested,applied,q,v,acceleration,packet,*,re
         model_bytes=json.dumps(model,sort_keys=True,separators=(',',':'),allow_nan=False).encode()
         header=(model_bytes,research_carry,p['schema'],
                 tuple((x.dtype.str,x.shape[1:]) for x in arrays))
-        keys=[(header,tuple(x[i].tobytes() for x in arrays)) for i in range(len(q))]
+        keys=[(header, None if proof_tokens is None else proof_tokens[i],
+               tuple(x[i].tobytes() for x in arrays)) for i in range(len(q))]
         accepted=np.empty(len(q),np.bool_)
         missing=[i for i,key in enumerate(keys) if key not in proof_cache]
         if missing:
@@ -519,13 +523,16 @@ def read_wp5_c2_interior_target(applied,gate,geometry,*,coupled=False):
     return result
 
 
-def read_wp5_c2_coupled_geometry(model,gap_fn,obs,gate,*,force_only_first=False,recover_closing_gap=False):
+def read_wp5_c2_coupled_geometry(model,gap_fn,obs,gate,*,force_only_first=False,recover_closing_gap=False,closing_gap_steps=None):
     """Reconstruct the held proposal from the archived same-solve operands.
     The optional force-only proposal does not change the geometry predicate.
     """
     need(type(force_only_first) is bool,'WP5 held force-only reference scope')
     need(type(recover_closing_gap) is bool and (not recover_closing_gap or force_only_first),
          'WP5 held closing-gap recovery reference scope')
+    need(closing_gap_steps is None or
+         (type(closing_gap_steps) is int and closing_gap_steps==6 and recover_closing_gap),
+         'WP5 pilot closing-gap reference horizon')
     dt=float(np.float32(model['timestep']))
     clearance=model['reset_geometry']['collision_pose']['clearance']
     trace=obs['trace']
@@ -556,7 +563,7 @@ def read_wp5_c2_coupled_geometry(model,gap_fn,obs,gate,*,force_only_first=False,
         jlo,jhi=(np.nextafter(bounds[:,a],bounds[:,b]).astype(np.float64)
                  for a,b in ((0,1),(1,0)))
     for lane in range(len(u)):
-        if safe[lane] and (gate['lane_feasible'][lane] or force_only_first):continue
+        if safe[lane] and (gate['lane_feasible'][lane] or (force_only_first and not joint_risk[lane])):continue
         if np.any(current[lane]<clearance):
             replacement[lane]=clipped[lane]
             continue
@@ -604,7 +611,10 @@ def read_wp5_c2_coupled_geometry(model,gap_fn,obs,gate,*,force_only_first=False,
             for pair in range(3):
                 if (next_gap[lane,pair]<current[lane,pair] and
                     min(current[lane,pair],next_gap[lane,pair],forecast[lane,pair])<clearance):
-                    required[pair]=max(required[pair],current[lane,pair])
+                    now=current[lane,pair]
+                    opening=now if closing_gap_steps is None else (
+                        2*clearance+(closing_gap_steps-1)*now)/closing_gap_steps
+                    required[pair]=max(required[pair],opening)
         best=point.copy()
         if joint_risk[lane]:
             transform=np.vstack((transform,response,-response))
@@ -648,7 +658,7 @@ def read_wp5_c2_coupled_geometry(model,gap_fn,obs,gate,*,force_only_first=False,
                 lane_feasible=safe,replacement=replacement)
 
 
-def read_c2_held_capture(model,requested,initial,record,*,operations=None,physical_context=None,initial_proposal=None,geometry_reference=None,interior_projection=False,coupled_projection=False,force_only_first=False,recover_closing_gap=False):
+def read_c2_held_capture(model,requested,initial,record,*,operations=None,physical_context=None,initial_proposal=None,geometry_reference=None,interior_projection=False,coupled_projection=False,force_only_first=False,recover_closing_gap=False,closing_gap_steps=None):
     """Replay a complete CPU-held C2 coordinator fixture.
 
     This independent target/solve lineage gate does not replace the persisted
@@ -661,10 +671,10 @@ def read_c2_held_capture(model,requested,initial,record,*,operations=None,physic
     need(type(coupled_projection) is bool and
          (not coupled_projection or (geometry_reference is not None and not interior_projection)),
          'WP5 C2 coupled reference scope')
-    # The persisted actual G1 reader retains the historical objective. Only
-    # explicitly matched CPU fixtures may select the held alternatives.
+    # Historical readers retain their original proposal mode.
     need(type(force_only_first) is bool and type(recover_closing_gap) is bool and
-         (not force_only_first or (coupled_projection and physical_context is None)) and
+         (not force_only_first or (coupled_projection and
+          (physical_context is None or closing_gap_steps==6))) and
          (not recover_closing_gap or force_only_first),
          'WP5 held reader proposal mode')
     need(type(record) is dict and int(record['stage'])==0 and int(record['integrations'])==10 and
@@ -751,6 +761,10 @@ def read_c2_held_capture(model,requested,initial,record,*,operations=None,physic
                  len(blocking)==int(len(attempts)>1)),'WP5 scan correction witness chronology')
         step_forwards.append(len(attempts))
         ids=all_ids;previous=None
+        # The inactive solve and immutable warmstart are checked below, and
+        # the proof cache also keys the exact target and persisted operands.
+        proof_cache={} if closing_gap_steps is not None else None
+        proof_tokens=list(range(width)) if proof_cache is not None else None
         for i,attempt in enumerate(attempts):
             source=np.asarray(attempt['source'])
             lane_ids=np.asarray(attempt['lane_ids'])
@@ -771,14 +785,18 @@ def read_c2_held_capture(model,requested,initial,record,*,operations=None,physic
             need(same(u,expected) and normalized(qpos,np.asarray(obs['qpos'])) and same(obs['qvel'],qvel),
                  'WP5 C2 held evaluated input/target identity')
             acc=np.asarray(t['qacc'])[...,6:];gate=gate_packet(attempt['gate'])
-            review=read_one_step_viability(model,req,u,q,v,acc,gate,research_carry='M1',research_batch=batch)
+            if proof_tokens is not None:
+                for lane in ids:proof_tokens[lane]=i*width+lane
+            review=read_one_step_viability(model,req,u,q,v,acc,gate,research_carry='M1',
+                research_batch=batch,proof_cache=proof_cache,proof_tokens=proof_tokens)
             accepted=review['applied_in_conditional_interval'] is True
             failed_ids=[k for k,r in enumerate(review['rows']) if not r['applied_in_conditional_interval']] if batch else ([] if accepted else [0])
             need(('geometry' in attempt)==(geometry_reference is not None),'WP5 C2 geometry witness required')
             if geometry_reference is not None:
                 if coupled_projection:
                     geometry=read_wp5_c2_coupled_geometry(model,geometry_reference,obs,gate,
-                        force_only_first=force_only_first,recover_closing_gap=recover_closing_gap)
+                        force_only_first=force_only_first,recover_closing_gap=recover_closing_gap,
+                        closing_gap_steps=closing_gap_steps)
                 else:
                     geometry=wp5_c2_geometry_viability(np,model,geometry_reference,
                         np.asarray(obs['qpos']),np.asarray(obs['qvel']),np.asarray(t['qacc']),
@@ -829,7 +847,8 @@ def read_c2_held_capture(model,requested,initial,record,*,operations=None,physic
              'WP5 C2 held accepted solve/physical identity')
         post=dict(wide_q=np.asarray(raw['wide_post_qpos'])[...,7:],wide_v=np.asarray(raw['wide_post_qvel'])[...,6:],
                   carry_q=np.asarray(trace['post_qpos'])[...,7:],carry_v=np.asarray(trace['post_qvel'])[...,6:])
-        checked=read_one_step_viability(model,req,u,q,v,acc,gate,research_carry='M1',post=post,research_batch=batch)
+        checked=read_one_step_viability(model,req,u,q,v,acc,gate,research_carry='M1',post=post,
+            research_batch=batch,proof_cache=proof_cache,proof_tokens=proof_tokens)
         need(checked['conditional_step_accepted'] is True,'WP5 C2 held post enclosure')
         if geometry_reference is not None:
             clearance=model['reset_geometry']['collision_pose']['clearance']
@@ -2589,7 +2608,7 @@ def wp5_reader_group(*,live=False,timing=None):
     if timing is not None:timing['shutdown_ns']=time.monotonic_ns()-closing
 
 
-def reconcile_wp2_packet(raw,operations,inputs,limits,metadata,control_index,*,horizon=10,candidate_target=None,full_control=False,wp4_dynamic=None,adaptive=False,wp5_batch=False,decoded_out=None,search_rule=None,c2_held=False,segment_context=None,geometry_reference=None,interior_projection=False,coupled_projection=False,timing=None):
+def reconcile_wp2_packet(raw,operations,inputs,limits,metadata,control_index,*,horizon=10,candidate_target=None,full_control=False,wp4_dynamic=None,adaptive=False,wp5_batch=False,decoded_out=None,search_rule=None,c2_held=False,segment_context=None,geometry_reference=None,interior_projection=False,coupled_projection=False,timing=None,closing_gap_steps=None):
     """Independent packet/journal replay on archived or explicit dynamic starts.
     Dynamic per-packet acceptance is conditional on supplied inputs; the
     ordered prefix reader binds qpos/qvel continuity, not fullstate or learning.
@@ -2663,6 +2682,12 @@ def reconcile_wp2_packet(raw,operations,inputs,limits,metadata,control_index,*,h
         need(type(coupled_projection) is bool and
              (not coupled_projection or (geometry_reference is not None and not interior_projection)),
              'WP5 C2 packet coupled scope')
+        need(closing_gap_steps is None or
+             (coupled_projection and type(closing_gap_steps) is int and closing_gap_steps==6),
+             'WP5 C2 packet closing-gap proposal scope')
+        proposal_mode=dict(force_only_first=closing_gap_steps is not None,
+                           recover_closing_gap=closing_gap_steps is not None,
+                           closing_gap_steps=closing_gap_steps)
         stage=int(record['stage']);n=len(record['prefix']);groups=record['c2_attempts']
         need(int(record['mode'])==1 and stage in range(9) and
              bool(record['failed'])==(stage!=0) and bool(record['endpoint'])==(stage==0),
@@ -2697,7 +2722,7 @@ def reconcile_wp2_packet(raw,operations,inputs,limits,metadata,control_index,*,h
                         need('geometry' in a,'WP5 C2 STOP geometry witness missing')
                         ob=wp5_c2_accepted_observation(record['prefix'][j]) if accepted else a['observation']
                         if coupled_projection:
-                            got=read_wp5_c2_coupled_geometry(inputs['model'],geometry_reference,ob,a['gate'])
+                            got=read_wp5_c2_coupled_geometry(inputs['model'],geometry_reference,ob,a['gate'],**proposal_mode)
                         else:
                             got=wp5_c2_geometry_viability(np,inputs['model'],geometry_reference,
                                 ob['qpos'],ob['qvel'],ob['trace']['qacc'],ob['mass'],ob['trace']['ctrl'],a['gate'])
@@ -2741,6 +2766,7 @@ def reconcile_wp2_packet(raw,operations,inputs,limits,metadata,control_index,*,h
             operations=operations,physical_context=dict(limits=limits,metadata=metadata,
                 search_rule=search_rule,tolerance=frozen),initial_proposal=wp4_dynamic['proposal'],
                 interior_projection=interior_projection,coupled_projection=coupled_projection,
+                **proposal_mode,
                     **({'geometry_reference':geometry_reference} if geometry_reference is not None else {}))
         if isinstance(groups,_WP5C2Groups):
             need(c2_review['streaming']['groups_loaded']==len(groups)==10,
@@ -3729,11 +3755,15 @@ def read_wp5_physical_edge(jax,out,tick,receipts,operations,inputs,limits,metada
     need(type(c2_held) is bool and (not c2_held or search_rule==WP5_R5_SEARCH_RULE),
          'WP5 C2 physical edge scope')
     need(type(pilot_held) is bool and (not pilot_held or c2_held),'WP5 pilot physical edge scope')
+    closing_gap_steps=None
     if pilot_held and jax.default_backend()!='cpu':
         from .lf1_r4_candidate import wp5_c2_physical_live,WP5_PILOT_SCOPE
         context=wp5_c2_physical_live(out=out,plan_sha256=journal_plan_sha256)
+        plan=context['claim']['plan']
         need(scan_held and journal_plan_sha256 is not None and
-             context['claim']['plan']['schema']==WP5_PILOT_SCOPE,'WP5 pilot physical reader claim')
+             plan['schema']==WP5_PILOT_SCOPE and coupled_projection and
+             plan['closing_gap_proposal_steps']==6,'WP5 pilot physical reader claim')
+        closing_gap_steps=plan['closing_gap_proposal_steps']
     need(type(tick) is int and 0<=tick<32,'WP5 physical edge tick')
     need(type(completed_rollout) is bool and (not completed_rollout or
          (not preaccept and journal_plan_sha256 is not None and 'transition_31.leaf' in receipts)),
@@ -3783,7 +3813,8 @@ def read_wp5_physical_edge(jax,out,tick,receipts,operations,inputs,limits,metada
                 limits,metadata['layout']]+([search_rule] if search_rule is not None else [])+
                 (['WP5_C2_HELD_M1'] if c2_held else [])+
                 (['LF0_SELF_GAPS_ONE_STEP_AND_LINEAR_10MS_V1'] if geometry_reference is not None else [])+
-                (['C2_COUPLED_CONTACT_TANGENT'] if coupled_projection else []))).digest()
+                (['C2_COUPLED_CONTACT_TANGENT'] if coupled_projection else [])+
+                ([closing_gap_steps] if closing_gap_steps is not None else []))).digest()
         if completed_rollout:
             digest,count=ledger['edges'][key]
             need(count<2,'WP5 excess live edge review')
@@ -3853,6 +3884,7 @@ def read_wp5_physical_edge(jax,out,tick,receipts,operations,inputs,limits,metada
                     decoded_out=None if preaccept and ledger is None else packet,search_rule=search_rule,
                     **(dict(c2_held=True,segment_context=(out,tick,receipts)) if c2_held else {}),
                     interior_projection=interior_projection,coupled_projection=coupled_projection,
+                    closing_gap_steps=closing_gap_steps,
                     **({'geometry_reference':geometry_reference} if geometry_reference is not None else {}))
             finally:
                 if writing is not None:

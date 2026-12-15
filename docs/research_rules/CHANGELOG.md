@@ -2636,3 +2636,7 @@ Record the third consumed direct scratch run and its measured partial results. T
 ## 2026-12-15 — LF1 v2.4.9 actual same-state braking and geometry STOP
 
 Record GPU verification of the joint correction, the subsequent closing-pair failure and the measured partial rollout. Preserve the consumed authority and the independent geometry and resource receipts. No runtime or scientific contract changes.
+
+## 2026-12-15 — LF1 v2.4.9 finite closing reserve and independent proof reuse
+
+Reuse the existing coupled C2 proposal with one extra physics step of closing reserve on failed closing pairs in the direct scratch plan. The independent reader reconstructs the selected proposal and reuses gate arithmetic only within the identical, journal-bound solve. Acceptance, historical defaults, proposal cap and PPO configuration keep their pinned values.
