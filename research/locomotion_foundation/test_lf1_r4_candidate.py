@@ -1284,6 +1284,60 @@ class R4CandidateTest(unittest.TestCase):
         np.testing.assert_array_equal(old.any(axis=1),[True,False,False])
         with self.assertRaises(ValueError):_wp5_point_joint_risk(np,bounds,q,v,horizon=1.)
 
+    def test_wp5_preventive_terminal_reset_reader(self):
+        import jax
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from .fullstate import leaf_packet
+        from .lf1_p1_chain import write_packet
+        from .lf1_r4_solver_exit_witness import read_wp5_reset_edge
+        D=namedtuple('PreventiveData','qpos qvel ctrl')
+        S=namedtuple('PreventiveState','data obs reward done info')
+        T=namedtuple('PreventiveTransition','observation action reward discount next_observation extras')
+        closed=np.array([True,False]);false=np.zeros(2,np.bool_)
+        q=np.zeros((2,36),np.float32);q[:,3]=1.;q[0,7]=-.285
+        v=np.zeros((2,35),np.float32);v[0,6]=-1.
+        target=np.zeros((2,29),np.float32)
+        obs={k:np.ones((2,n),np.float32) for k,n in (('state',103),('privileged_state',216))}
+        keys=np.asarray(jax.random.split(jax.random.PRNGKey(17),2))
+        ep=np.array([0,3],np.int32)
+        info=dict(step=np.array([12,9],np.int32),lf0_native_done=false,
+                  lf0_fixture_terminal=false,lf1_viability_terminal=closed)
+        terminal=S(D(q,v,target),obs,np.array([-.2,1.],np.float32),closed.astype(np.float32),info)
+        q_reset=q.copy();q_reset[0,7]=0.
+        post_obs={k:x.copy() for k,x in obs.items()}
+        for x in post_obs.values():x[0]=0.
+        post_keys=keys.copy();post_keys[0]=np.asarray(jax.random.split(keys[0])[0])
+        fresh=S(D(q_reset,np.zeros_like(v),target),post_obs,np.array([0.,1.],np.float32),
+                np.zeros(2,np.float32),dict(info,step=np.array([0,9],np.int32),lf1_viability_terminal=false))
+        transition=T(obs,target,terminal.reward,(~closed).astype(np.float32),obs,
+                     dict(state_extras=dict(lf0_closed=closed,lf0_terminal=closed,
+                         truncation=np.zeros(2,np.float32),lf0_episode=ep,
+                         lf0_successor_episode=ep+closed.astype(np.int32))))
+        edge={'terminal_00.leaf':dict(state=terminal,reset_keys=keys,episodes=ep,closed=closed),
+              'post_00.leaf':dict(state=fresh,reset_keys=post_keys,episodes=ep+closed.astype(np.int32)),
+              'transition_00.leaf':transition}
+        with TemporaryDirectory() as td:
+            def emit(name,values):
+                out=Path(td)/name;out.mkdir()
+                receipts={k:write_packet(out/k,leaf_packet(jax,np,x,16777216),16777216)
+                          for k,x in values.items()}
+                return out,receipts
+            out,receipts=emit('valid',edge)
+            result=read_wp5_reset_edge(jax,np,out,0,receipts,viability_terminal_model=model())
+            self.assertEqual(result['closed_lanes'],1)
+            self.assertEqual(result['preventive_terminal_count'],1)
+            self.assertTrue(result['open_lane_leaf_identity'])
+            self.assertTrue(result['reset_rng_episode_continuity'])
+            with self.assertRaisesRegex(ValueError,'terminal policy scope'):
+                read_wp5_reset_edge(jax,np,out,0,receipts)
+            bad=dict(edge)
+            bad['terminal_00.leaf']=dict(edge['terminal_00.leaf'],
+                state=terminal._replace(info=dict(info,lf1_viability_terminal=false)))
+            out,receipts=emit('tampered-reason',bad)
+            with self.assertRaisesRegex(ValueError,'independent preventive terminal identity'):
+                read_wp5_reset_edge(jax,np,out,0,receipts,viability_terminal_model=model())
+
     def test_wp5_joint_braking_requires_a_new_solve(self):
         from .lf1_r4_candidate import one_step_viability,wp5_c2_geometry_viability,wp5_c2_braking_point
         from .lf1_r4_solver_exit_witness import read_one_step_viability,read_wp5_c2_coupled_geometry,read_wp5_c2_braking_point

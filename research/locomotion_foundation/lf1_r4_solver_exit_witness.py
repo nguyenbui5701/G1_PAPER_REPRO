@@ -4478,7 +4478,7 @@ def read_wp5_reset_edge(jax,np,out,tick,receipts,*,viability_terminal_model=None
         need(not np.any(post[reason][closed]),'WP5 preventive terminal reset flag')
         preventive_count=int(predicted.sum())
     timeout=(step>=1000)&(done==0)
-    need(same(closed,(done!=0)|timeout),'WP5 natural or preventive closure identity')
+    need(same(closed,(done!=0)|timeout),'WP5 natural closure identity')
     need(same(row['.reward'],pre[prefix+'.reward']) and
          same(row['.discount'],(~closed).astype(np.float32)),'WP5 terminal reward/discount identity')
     for k,n in (('state',103),('privileged_state',216)):
