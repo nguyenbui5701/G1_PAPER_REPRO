@@ -92,6 +92,10 @@ class R4CandidateTest(unittest.TestCase):
             self.assertEqual(stopped['substeps']['code'][1].tolist(),[0,7])
             self.assertEqual(stopped['substeps']['forwards'][:2].tolist(),[[1,1],[0,0]])
             self.assertEqual(stopped['substeps']['integrations'][:2].tolist(),[[1,1],[0,0]])
+            first=guarded(outward,u.at[1,0].set(.29),j.array([False,True]))
+            self.assertEqual(first['substeps']['code'][0].tolist(),[0,7])
+            self.assertEqual(first['substeps']['forwards'][0].tolist(),[0,0])
+            self.assertEqual(first['substeps']['integrations'][0].tolist(),[0,0])
 
     def test_wp5_c2_geometry_guard_and_partition(self):
         """Geometry proposal is not acceptance; no padded or inactive solves."""
@@ -1314,6 +1318,13 @@ class R4CandidateTest(unittest.TestCase):
             m,q[:,7:],v[:,6:],point,obs).tobytes())
         self.assertLess(braking[0,0],point['applied'][0,0])
         self.assertEqual(braking[1].tobytes(),point['applied'][1].tobytes())
+        allowed=np.array([True,False])
+        first=wp5_c2_braking_point(np,m,q[:,7:],v[:,6:],point,obs,allowed=allowed)
+        self.assertEqual(first.tobytes(),read_wp5_c2_braking_point(
+            m,q[:,7:],v[:,6:],point,obs,allowed=allowed).tobytes())
+        self.assertEqual(first[1].tobytes(),point['applied'][1].tobytes())
+        excluded=wp5_c2_braking_point(np,m,q[:,7:],v[:,6:],point,obs,allowed=~allowed)
+        self.assertEqual(excluded.tobytes(),point['applied'].tobytes())
 
     def test_robust_interval(self):
         q=np.zeros(29,np.float32);a=np.ones_like(q);p=project_c1(np,model(),a,q,q,q-.05,q+.05)

@@ -523,15 +523,63 @@ def read_wp5_c2_interior_target(applied,gate,geometry,*,coupled=False):
     return result
 
 
-def read_wp5_c2_braking_point(model,q,v,point,prior):
+def read_wp5_previous_braking_anchor(out,tick,receipts,state,threatened):
+    """Authenticate the previous accepted endpoint for open predecessor lanes."""
+    from pathlib import Path
+    from .fullstate import decode_leaf_packet
+    from .lf1_p1_chain import read_packet,read_wp5_packet
+    from .lf1_r4_diagnostic_binding import canon
+    need(type(tick) is int and 0<tick<32 and threatened.dtype==np.bool_ and
+         threatened.shape==state['qpos'].shape[:1],'WP5 previous braking anchor scope')
+    out=Path(out);index=tick-1
+    def stored(phase):
+        name=phase+'_%02d.leaf'%index
+        receipt=receipts[name];side=canon(receipt)
+        need(read_packet(out/(name+'.receipt'),dict(bytes=len(side),sha256=hashlib.sha256(side).hexdigest()),
+                         4096)==side,'WP5 previous braking receipt')
+        return read_wp5_packet(out/name,receipt,268435456)
+    _,terminal=decode_leaf_packet(np,stored('terminal'))
+    closed=terminal["['closed']"]
+    need(closed.dtype==np.bool_ and closed.shape==threatened.shape,'WP5 previous braking reset mask')
+    eligible=threatened&~closed
+    if not eligible.any():return None,eligible
+    prior=decode_wp2_packet(stored('physical_packet'),batch=True,wp5_batch=True,c2_held=True,
+        segment_context=(out,index,receipts),stream_c2=True)
+    need(int(prior['stage'])==0 and int(prior['integrations'])==10 and len(prior['prefix'])==10,
+         'WP5 previous braking complete control')
+    trace=prior['prefix'][-1]['physics']['trace'];endpoint=prior['endpoint']
+    for k,old in (('qpos',trace['post_qpos']),('qvel',trace['post_qvel']),
+                  ('qacc_warmstart',trace['qacc'])):
+        z=state[k];t=terminal["['state'].data."+k]
+        need(z.shape==t.shape==old.shape and z.dtype==t.dtype==old.dtype and
+             z[eligible].tobytes()==t[eligible].tobytes()==old[eligible].tobytes(),
+             'WP5 previous braking accepted carry '+k)
+    need(endpoint['qpos'][eligible,7:].tobytes()==state['qpos'][eligible,7:].tobytes() and
+         endpoint['qvel'][eligible].tobytes()==state['qvel'][eligible].tobytes(),
+         'WP5 previous braking endpoint position and velocity')
+    return endpoint,eligible
+
+
+def read_wp5_c2_braking_point(model,q,v,point,prior,*,allowed=None):
     """Independently reconstruct the bounded point target for the next solve."""
     bounds=np.asarray([row['joint_range'] for row in model['rows']],np.float32).astype(np.float64)
     gain=np.asarray([row['gain'][0] for row in model['rows']],np.float32).astype(np.float64)
     velocity=v.astype(np.float64);position=q.astype(np.float64)
     headroom=np.where(velocity<0,position-bounds[:,0],bounds[:,1]-position)
     threatened=(velocity!=0)&(headroom<np.abs(velocity)*(3./256.))
+    if allowed is not None:threatened&=allowed[:,None]
     target=point['applied'].copy()
     trace=prior['trace'];solver=prior['solver']['exit']
+    if allowed is not None:
+        neutral=np.asarray(model['neutral'][7:],np.float32).astype(np.float64)
+        controls=np.asarray([r['control_range'] for r in model['rows']],np.float32).astype(np.float64)
+        force=np.asarray([r['joint_force_range'] for r in model['rows']],np.float32).astype(np.float64)
+        limited=np.asarray([r['actuator_force_limited'] for r in model['rows']])
+        actuator=np.asarray([r['actuator_force_range'] for r in model['rows']],np.float32).astype(np.float64)
+        force[limited,0]=np.maximum(force[limited,0],actuator[limited,0])
+        force[limited,1]=np.minimum(force[limited,1],actuator[limited,1])
+        static_lo=np.maximum(np.maximum(bounds[:,0],controls[:,0]),neutral-.5)
+        static_hi=np.minimum(np.minimum(bounds[:,1],controls[:,1]),neutral+.5)
     for lane in np.flatnonzero(threatened.any(axis=1)):
         ids=np.flatnonzero(threatened[lane])
         joint=min(ids,key=lambda j:headroom[lane,j]/abs(velocity[lane,j]))
@@ -540,7 +588,8 @@ def read_wp5_c2_braking_point(model,q,v,point,prior):
         weight=np.where(solver['active'][lane],solver['efc_D'][lane],0.)
         system=prior['mass'][lane]+(J.T*weight)@J
         drive=np.concatenate((np.zeros((6,29)),np.diag(gain)),axis=0)
-        row=sign*np.linalg.solve(system,drive)[joint+6]
+        response=np.linalg.solve(system,drive)[6:]
+        row=sign*response[joint]
         need(np.isfinite(row).all(),'WP5 early joint reference contact response')
         current=target[lane].astype(np.float64)
         old=trace['ctrl'][lane].astype(np.float64)
@@ -556,15 +605,35 @@ def read_wp5_c2_braking_point(model,q,v,point,prior):
         if scale==0:continue
         if row@(corner-current)<=missing:
             target[lane]=corner
-            continue
-        ray=row/scale
-        a,b=0.,max((corner[j]-current[j])/x for j,x in enumerate(ray) if x!=0)
-        for _ in range(32):
-            mid=(a+b)*.5
-            bounded=np.minimum(np.maximum(current+mid*ray,lo),hi)
-            if row@(bounded-current)<missing:a=mid
-            else:b=mid
-        target[lane]=np.minimum(np.maximum(current+b*ray,lo),hi)
+        else:
+            ray=row/scale
+            a,b=0.,max((corner[j]-current[j])/x for j,x in enumerate(ray) if x!=0)
+            for _ in range(32):
+                mid=(a+b)*.5
+                bounded=np.minimum(np.maximum(current+mid*ray,lo),hi)
+                if row@(bounded-current)<missing:a=mid
+                else:b=mid
+            target[lane]=np.minimum(np.maximum(current+b*ray,lo),hi)
+        if allowed is not None:
+            dt=float(np.float32(model['timestep']))
+            a=trace['qacc'][lane,6:]+response@(target[lane].astype(np.float64)-old)
+            def edge(direction):
+                v1=np.nextafter(velocity[lane]+np.nextafter(dt*a,direction),direction)
+                return np.nextafter(position[lane]+np.nextafter(dt*v1,direction),direction)
+            q0=position[lane]
+            x,y=edge(-np.inf),edge(np.inf)
+            x=np.minimum(np.minimum(q0,x),x.astype(np.float32))
+            y=np.maximum(np.maximum(q0,y),y.astype(np.float32))
+            span=np.maximum(abs(static_lo),abs(static_hi))+np.maximum(abs(x),abs(y))
+            unit=2.**-24
+            guard=np.nextafter((4*unit/(1-4*unit))*gain*span+4*2.**-126,np.inf)
+            left=np.maximum(static_lo,y+(force[:,0]+guard)/gain)
+            right=np.minimum(static_hi,x+(force[:,1]-guard)/gain)
+            l,r=left.astype(np.float32),right.astype(np.float32)
+            l=np.where(l.astype(np.float64)<left,np.nextafter(l,np.float32(np.inf)),l)
+            r=np.where(r.astype(np.float64)>right,np.nextafter(r,np.float32(-np.inf)),r)
+            valid=(left<=right)&(l<=r)&np.isfinite(l)&np.isfinite(r)
+            target[lane]=np.where(valid,np.minimum(np.maximum(l,target[lane]),r),target[lane])
     return target
 
 
@@ -713,7 +782,7 @@ def read_wp5_c2_coupled_geometry(model,gap_fn,obs,gate,*,force_only_first=False,
                 lane_feasible=safe,replacement=replacement)
 
 
-def read_c2_held_capture(model,requested,initial,record,*,operations=None,physical_context=None,initial_proposal=None,geometry_reference=None,interior_projection=False,coupled_projection=False,force_only_first=False,recover_closing_gap=False,closing_gap_steps=None,point_joint_braking=False,joint_reserve=0.):
+def read_c2_held_capture(model,requested,initial,record,*,operations=None,physical_context=None,initial_proposal=None,geometry_reference=None,interior_projection=False,coupled_projection=False,force_only_first=False,recover_closing_gap=False,closing_gap_steps=None,point_joint_braking=False,joint_reserve=0.,first_braking_target=None):
     """Replay a complete CPU-held C2 coordinator fixture.
 
     This independent target/solve lineage gate does not replace the persisted
@@ -809,6 +878,8 @@ def read_c2_held_capture(model,requested,initial,record,*,operations=None,physic
         if point_joint_braking and j:
             prior=wp5_c2_accepted_observation(record['prefix'][j-1])
             expected=read_wp5_c2_braking_point(model,q,v,p,prior)
+        elif first_braking_target is not None and j==0:
+            expected=first_braking_target
         need(1<=len(attempts)<=5,'WP5 C2 held proposal cap')
         blocked=[s for s in segments.values() if s['blocking']==(j,7)]
         # A zero-forward scan point rejection is not a rejected solve.
@@ -2670,7 +2741,7 @@ def wp5_reader_group(*,live=False,timing=None):
     if timing is not None:timing['shutdown_ns']=time.monotonic_ns()-closing
 
 
-def reconcile_wp2_packet(raw,operations,inputs,limits,metadata,control_index,*,horizon=10,candidate_target=None,full_control=False,wp4_dynamic=None,adaptive=False,wp5_batch=False,decoded_out=None,search_rule=None,c2_held=False,segment_context=None,geometry_reference=None,interior_projection=False,coupled_projection=False,timing=None,closing_gap_steps=None,point_joint_braking=False,joint_reserve=0.):
+def reconcile_wp2_packet(raw,operations,inputs,limits,metadata,control_index,*,horizon=10,candidate_target=None,full_control=False,wp4_dynamic=None,adaptive=False,wp5_batch=False,decoded_out=None,search_rule=None,c2_held=False,segment_context=None,geometry_reference=None,interior_projection=False,coupled_projection=False,timing=None,closing_gap_steps=None,point_joint_braking=False,joint_reserve=0.,first_braking_target=None):
     """Independent packet/journal replay on archived or explicit dynamic starts.
     Dynamic per-packet acceptance is conditional on supplied inputs; the
     ordered prefix reader binds qpos/qvel continuity, not fullstate or learning.
@@ -2787,7 +2858,7 @@ def reconcile_wp2_packet(raw,operations,inputs,limits,metadata,control_index,*,h
                         ob=wp5_c2_accepted_observation(record['prefix'][j]) if accepted else a['observation']
                         if point_joint_braking and i==0:
                             p=g['point']
-                            expected=p['applied'] if j==0 else read_wp5_c2_braking_point(
+                            expected=(p['applied'] if first_braking_target is None else first_braking_target) if j==0 else read_wp5_c2_braking_point(
                                 inputs['model'],ob['qpos'][...,7:],ob['qvel'][...,6:],p,
                                 wp5_c2_accepted_observation(record['prefix'][j-1]))
                             need(expected.tobytes()==ob['trace']['ctrl'].tobytes(),
@@ -2838,6 +2909,7 @@ def reconcile_wp2_packet(raw,operations,inputs,limits,metadata,control_index,*,h
                 search_rule=search_rule,tolerance=frozen),initial_proposal=wp4_dynamic['proposal'],
                 interior_projection=interior_projection,coupled_projection=coupled_projection,
                 point_joint_braking=point_joint_braking,
+                first_braking_target=first_braking_target,
                 **proposal_mode,
                     **({'geometry_reference':geometry_reference} if geometry_reference is not None else {}))
         if isinstance(groups,_WP5C2Groups):
@@ -3842,7 +3914,8 @@ def read_wp5_physical_edge(jax,out,tick,receipts,operations,inputs,limits,metada
              'WP5 pilot physical reader early joint proposal claim')
         point_joint_braking=True
         joint_reserve=plan['joint_hull_proposal_reserve_rad']
-        need(joint_reserve==0.0004,'WP5 pilot physical reader joint proposal reserve scope')
+        need(plan['previous_control_joint_braking'] is True and joint_reserve==0.,
+             'WP5 pilot physical reader previous control braking scope')
     need(type(tick) is int and 0<=tick<32,'WP5 physical edge tick')
     need(type(completed_rollout) is bool and (not completed_rollout or
          (not preaccept and journal_plan_sha256 is not None and 'transition_31.leaf' in receipts)),
@@ -3883,6 +3956,8 @@ def read_wp5_physical_edge(jax,out,tick,receipts,operations,inputs,limits,metada
     if ledger is not None:
         prior=('initial_reset_post',-1) if tick==0 else ('post',tick-1)
         source=[prior,('pre',tick),('physical_pre',tick),('physical_packet',tick)]
+        if point_joint_braking and tick:
+            source.extend((('terminal',tick-1),('physical_packet',tick-1)))
         delivery=[(k,tick) for k in ('physical_post','terminal','transition','post')]
         def identity(names):
             return [receipts[phase+'_%02d.leaf'%index] for phase,index in names]
@@ -3893,7 +3968,8 @@ def read_wp5_physical_edge(jax,out,tick,receipts,operations,inputs,limits,metada
                 (['WP5_C2_HELD_M1'] if c2_held else [])+
                 (['LF0_SELF_GAPS_ONE_STEP_AND_LINEAR_10MS_V1'] if geometry_reference is not None else [])+
                 (['C2_COUPLED_CONTACT_TANGENT'] if coupled_projection else [])+
-                ([closing_gap_steps,plan['point_joint_braking'],joint_reserve] if point_joint_braking else []))).digest()
+                ([closing_gap_steps,plan['point_joint_braking'],joint_reserve,
+                  plan['previous_control_joint_braking']] if point_joint_braking else []))).digest()
         if completed_rollout:
             digest,count=ledger['edges'][key]
             need(count<2,'WP5 excess live edge review')
@@ -3951,6 +4027,21 @@ def read_wp5_physical_edge(jax,out,tick,receipts,operations,inputs,limits,metada
             raw('physical_packet',stored=True)
             review=dict(accepted_control=True,independent_replay_reused=True)
         else:
+            first_braking_target=None
+            if point_joint_braking and tick:
+                q,v=(dynamic['start'][k][...,i:]
+                     for k,i in (('qpos',7),('qvel',6)))
+                rows=inputs['model']['rows']
+                bounds=np.asarray([r['joint_range'] for r in rows],np.float32).astype(np.float64)
+                distance=np.where(v<0,q-bounds[:,0],bounds[:,1]-q)
+                threatened=np.any((v!=0)&(distance<abs(v.astype(np.float64))*(3./256.)),axis=1)
+                if threatened.any():
+                    need(ledger is None or (out.resolve(),tick-1) in ledger['edges'],
+                         'WP5 previous braking requires finalized predecessor')
+                    prior,eligible=read_wp5_previous_braking_anchor(out,tick,receipts,dynamic['start'],threatened)
+                    if eligible.any():
+                        first_braking_target=read_wp5_c2_braking_point(inputs['model'],q,v,proposal,
+                            prior,allowed=eligible)
             writing=ledger.get('writing') if ledger is not None else None
             if writing is None:
                 payload=cold_read.result() if cold_read is not None else raw('physical_packet')
@@ -3966,6 +4057,7 @@ def read_wp5_physical_edge(jax,out,tick,receipts,operations,inputs,limits,metada
                     closing_gap_steps=closing_gap_steps,
                     point_joint_braking=point_joint_braking,
                     joint_reserve=joint_reserve,
+                    first_braking_target=first_braking_target,
                     **({'geometry_reference':geometry_reference} if geometry_reference is not None else {}))
             finally:
                 if writing is not None:

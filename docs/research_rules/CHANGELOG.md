@@ -2652,3 +2652,7 @@ Record actual closure of the earlier geometry boundary and the subsequent ankle 
 ## 2026-12-15 — LF1 v2.4.9 contact-set joint proposal margin
 
 Record actual acceptance of early right-ankle braking and the later left-ankle STOP. Add a bounded inward margin inside the existing correction proposal only for evaluated joint-hull violations. Bind the margin in the actual pilot and independent reference. Strict acceptance uses the original physical limits.
+
+## 2026-12-15 — LF1 v2.4.9 preceding-control joint viability proposal
+
+Record the repeated eighth STOP and replace the unproductive same-state margin increment with first-substep braking based on an authenticated preceding endpoint. Use a modeled conditional force proposal while preserving the exact same-state solver, all physical and learning acceptance, and the original natural termination/reset protocol.
