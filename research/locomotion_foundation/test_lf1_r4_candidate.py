@@ -2776,7 +2776,8 @@ with ExitStack() as stack:
                 hybrid_store('physical_packet',0,hybrid)
                 hybrid_raw=read_wp5_packet(hybrid_dir/name,hybrid_store.receipts[name],268435456)
                 hybrid_wire=decode_wp2_packet(hybrid_raw,batch=True,wp5_batch=True,c2_held=True)
-                self.assertEqual(hybrid_raw,leaf_packet(jax,np,coupled_packet,268435456))
+                self.assertEqual(leaf_packet(jax,np,hybrid_wire,268435456),
+                                 leaf_packet(jax,np,coupled_wire,268435456))
                 self.assertTrue(read_c2_held_capture(geometry_model,requests,coupled_start,hybrid_wire,
                     operations=hybrid_ops,geometry_reference=safe_gap,coupled_projection=True,
                     force_only_first=True,recover_closing_gap=True)['geometry_replayed'])
