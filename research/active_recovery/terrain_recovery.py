@@ -586,7 +586,114 @@ def a3_resume_contract():
                 strict_success_unchanged=True)
 
 
-def build_native_environment(root,config,claim,*,recovery=False,evaluation=None,fallen_bank=None,recovery_mode='mixed',progressive=False,expanded=True,phase_commands=False,resume_learning=False):
+A4_TRACE_FIELDS=('valid','done','fatal','timeout','stabilized','resume','upright',
+    'nonfoot','support_side','left_load_bw','right_load_bw','tracking_norm',
+    'vx_error','vy_error','yaw_error','forward_progress','slip','ctrl_excess',
+    'joint_excess','world_dx','command_x','command_y','command_yaw',
+    'native_reward','legacy_a3_reward','aligned_reward')
+
+
+def a4_contract():
+    # Provisional engineering criteria, frozen before observing A4 traces.
+    # Functional motion is NOT a strict physical-safety certification.
+    return dict(schema='IARL_V1_A4_GAIT_WINDOW_1',control_dt=.02,window_ticks=100,
+        primary_windows=2,nominal_start_tick=0,command=[.2,0.,0.],
+        linear_rmse_mps=[.15,.15],yaw_rmse_radps=.30,minimum_world_dx_m=.20,
+        minimum_mean_forward_mps=.10,mean_slip_cap_mps=.15,
+        load_fraction=.01,loaded_coverage=.95,minimum_loaded_switches=2,
+        loaded_dwell_ticks=3,physical_excess_tolerance=1e-6,
+        strict_legacy_unchanged=True,not_mastery=True)
+
+
+def a4_aligned_reward(xp,legacy,native,*,phase_active,terminal,relapse,success,
+                      previous_ticks,next_ticks,previous_switches,next_switches):
+    """Resume uses the existing locomotion objective plus bounded,
+    signed progress and event shaping. Outside Resume reward is exact A3.
+    No extra per-control survival bonus or saturated tracking penalty."""
+    t=xp.where(terminal|relapse,0,next_ticks)
+    sw=xp.where(terminal|relapse,0,next_switches)
+    delta=.10*(.98*xp.clip(t/50.,0.,1.)-xp.clip(previous_ticks/50.,0.,1.))
+    delta+=.05*(.98*xp.clip(sw/2.,0.,1.)-xp.clip(previous_switches/2.,0.,1.))
+    delta+=.4*(success&~terminal).astype(xp.float32)-.20*terminal.astype(xp.float32)-.10*(relapse&~terminal).astype(xp.float32)
+    return xp.where(phase_active,native+delta,legacy)
+
+
+def a4_trace_report(np,trace,mode):
+    """Independent host reader of retained per-control operands.
+    No retrospective window search: primary windows begin at command onset.
+    Later complete windows are descriptive only. Invalid/dummy rows cannot pass."""
+    c=a4_contract()
+    a=np.asarray(trace,np.float64)
+    if a.ndim!=2 or a.shape[1]!=len(A4_TRACE_FIELDS):raise ValueError('A4_TRACE_SHAPE')
+    if not np.isfinite(a).all():raise ValueError('A4_TRACE_NONFINITE')
+    d={k:a[:,i] for i,k in enumerate(A4_TRACE_FIELDS)}
+    for k in ('valid','done','fatal','timeout','stabilized','resume','upright','nonfoot'):
+        if not np.isin(d[k],[0,1]).all():raise ValueError('A4_TRACE_BOOLEAN_'+k)
+    valid=d['valid']>0
+    if not np.array_equal(valid,np.arange(len(a))<int(valid.sum())):raise ValueError('A4_TRACE_PREFIX')
+    if not np.isin(d['support_side'][valid],[-1,0,1,2]).all():raise ValueError('A4_TRACE_SUPPORT')
+    for k in ('left_load_bw','right_load_bw','tracking_norm','slip','ctrl_excess','joint_excess'):
+        if np.any(d[k][valid]<0):raise ValueError('A4_TRACE_NEGATIVE_'+k)
+    onset=np.flatnonzero(valid&(d['stabilized']>0))
+    start=(int(onset[0])+1 if len(onset) else None) if mode=='crouch' else c['nominal_start_tick']
+    command=np.stack([d['command_x'],d['command_y'],d['command_yaw']],axis=1)
+    cmd=np.all(np.abs(command-np.asarray(c['command']))<=1e-6,axis=1)
+    eligible=valid&cmd&(d['upright']>0)&(d['nonfoot']==0)&(d['fatal']==0)&(d['timeout']==0)
+    # Last EpisodeWrapper truncation is not a physical failure, but the
+    # window must contain all actual controls. Physical terminal is excluded.
+    eligible&=(d['done']==0)|((np.arange(len(a))==len(a)-1)&(d['fatal']==0)&(d['timeout']==0))
+    streak=sw=last=best=best_sw=0;strict=False
+    if start is not None:
+        for i in range(start,len(a)):
+            if eligible[i] and d['tracking_norm'][i]<=.20 and d['forward_progress'][i]>=.08 and d['support_side'][i]>=0:
+                streak+=1
+                side=int(d['support_side'][i])
+                if side>0:
+                    sw+=int(last>0 and last!=side);last=side
+                best=max(best,streak);best_sw=max(best_sw,sw)
+                strict|=streak>=50 and sw>=2
+            else:streak=sw=last=0
+    windows=[]
+    if start is not None:
+        for lo in range(start,len(a)-c['window_ticks']+1,c['window_ticks']):
+            hi=lo+c['window_ticks']; sl=slice(lo,hi)
+            if not np.all(valid[sl]):break
+            loaded=np.stack([d['left_load_bw'][sl],d['right_load_bw'][sl]],axis=1)>c['load_fraction']
+            side=d['support_side'][sl].astype(int)
+            coverage=float(np.mean(np.any(loaded,axis=1)))
+            switches=last=dwell_side=dwell=0
+            for j in range(len(side)):
+                x=1 if loaded[j,0] and not loaded[j,1] else (2 if loaded[j,1] and not loaded[j,0] else 0)
+                if not eligible[lo+j] or side[j]<0:
+                    last=dwell_side=dwell=0
+                elif x>0 and side[j]==x:
+                    dwell=dwell+1 if dwell_side==x else 1;dwell_side=x
+                    if dwell>=c['loaded_dwell_ticks']:
+                        switches+=int(last>0 and last!=x);last=x
+                else:dwell_side=dwell=0
+            rmse=[float(np.sqrt(np.mean(d[k][sl]**2))) for k in ('vx_error','vy_error','yaw_error')]
+            dx=float(d['world_dx'][sl].sum());forward=float(d['forward_progress'][sl].mean())
+            slip=float(d['slip'][sl].mean())
+            excess=[float(d[k][sl].max()) for k in ('ctrl_excess','joint_excess')]
+            gates=dict(continuous_upright_command=bool(np.all(eligible[sl])),
+                linear_tracking=bool(np.all(np.asarray(rmse[:2])<=c['linear_rmse_mps'])),
+                yaw_tracking=rmse[2]<=c['yaw_rmse_radps'],travel=dx>=c['minimum_world_dx_m'],
+                forward=forward>=c['minimum_mean_forward_mps'],slip=slip<=c['mean_slip_cap_mps'],
+                loaded_coverage=coverage>=c['loaded_coverage'],alternation=switches>=c['minimum_loaded_switches'])
+            motion=all(gates.values());physical=all(v<=c['physical_excess_tolerance'] for v in excess)
+            windows.append(dict(start=lo,end_exclusive=hi,rmse=rmse,world_dx=dx,mean_forward=forward,
+                mean_slip=slip,loaded_coverage=coverage,loaded_switches=switches,max_excess=excess,
+                gates=gates,functional_motion=motion,zero_excess=physical,
+                functional_and_zero_excess=motion and physical))
+    primary=windows[:c['primary_windows']]
+    return dict(start_tick=start,valid_controls=int(valid.sum()),strict_tracking_max=best,
+        strict_switches_max=best_sw,strict_motion_witness=bool(strict),
+        primary_functional=len(primary)==c['primary_windows'] and all(w['functional_motion'] for w in primary),
+        primary_functional_and_zero_excess=len(primary)==c['primary_windows'] and all(w['functional_and_zero_excess'] for w in primary),
+        windows=windows)
+
+
+def build_native_environment(root,config,claim,*,recovery=False,evaluation=None,fallen_bank=None,recovery_mode='mixed',progressive=False,expanded=True,phase_commands=False,resume_learning=False,objective_alignment=False):
     """Original V1 call chain with isolated, reversible slope task projection.
 
     Construct only in the new authorized runtime; preserve all historical
@@ -828,6 +935,10 @@ def build_native_environment(root,config,claim,*,recovery=False,evaluation=None,
                 if resume_learning:
                     s=s.replace(info={**s.info,'terrain_a3_gait':a3_gait_initial(jp)})
                     events.update({k:jp.asarray(0.,jp.float32) for k in A3_GAIT_EVENTS+A3_GAIT_VALUES})
+                if objective_alignment:
+                    events.update({k:jp.asarray(0.,jp.float32) for k in
+                        ('a4_nonfoot','a4_support','a4_tracking','a4_forward','a4_native_reward','a4_legacy_reward',
+                         'a4_vx_error','a4_vy_error','a4_yaw_error')})
                 ev=recovery_metrics(jp,events)
                 s=s.replace(info={**s.info,'terrain_recovery':carry,
                                   **{k:v for k,v in ev.items()}},
@@ -882,7 +993,8 @@ def build_native_environment(root,config,claim,*,recovery=False,evaluation=None,
                 carry['stabilized_once']=prior['stabilized_once']|first_stabilized
                 shaping=progress-.002+(.6 if progressive else .10)*first_stabilized.astype(jp.float32)+(1. if progressive else .40)*success.astype(jp.float32)-1.0*events['fall_event'].astype(jp.float32)
                 shaping=jp.where(terminal,shaping-.20,shaping)
-                reward=jp.where(eligible,shaping,s.reward).astype(s.reward.dtype)
+                native_reward=s.reward
+                reward=jp.where(eligible,shaping,native_reward).astype(s.reward.dtype)
                 carry['paid']=jp.where(terminal,prior['paid'],carry['paid'])
                 events.update(success=success,physical_fall_success=events['physical_fall_success']&success,
                               seeded_getup_success=events['seeded_getup_success']&success,
@@ -949,6 +1061,22 @@ def build_native_environment(root,config,claim,*,recovery=False,evaluation=None,
                     reward=(reward+jp.where(gait_valid,delta,0.)).astype(s.reward.dtype)
                     events.update(gait_metrics)
                     s=s.replace(info={**s.info,'terrain_a3_gait':gait})
+                if objective_alignment:
+                    legacy_reward=reward
+                    # Preserve the actual native locomotion reward during
+                    # Resume. No observation, action, or termination change.
+                    phase=prior['seen_fall']&~prior['paid']&(prior['phase']==STABILIZE)
+                    reward=a4_aligned_reward(jp,legacy_reward,native_reward,phase_active=phase,
+                        terminal=terminal,relapse=events['relapse'],success=events['success'],
+                        previous_ticks=prior['tracking'],next_ticks=carry['tracking'],
+                        previous_switches=prior['switches'],next_switches=carry['switches']).astype(s.reward.dtype)
+                    velocity=self.get_local_linvel(s.data,'pelvis')
+                    yaw=self.get_gyro(s.data,'pelvis')[2]
+                    events.update(a4_nonfoot=post['nonfoot_ground_contact'],a4_support=post['support_side'],
+                        a4_tracking=post['tracking_error'],a4_forward=post['forward_progress'],
+                        a4_native_reward=native_reward,a4_legacy_reward=legacy_reward,
+                        a4_vx_error=velocity[0]-command[0],a4_vy_error=velocity[1]-command[1],
+                        a4_yaw_error=yaw-command[2])
                 ev=recovery_metrics(jp,events)
                 s=s.replace(reward=reward,done=terminal.astype(s.done.dtype),obs=next_obs,
                     info={**s.info,'command':next_cmd,'terrain_recovery':carry,
