@@ -4362,7 +4362,7 @@ def read_wp4_learner_boundary(np,evidence,obs,raw,scaled,reward,done,limits,*,re
                 runtime_authorized=False,scientific_acceptance=False)
 
 
-def read_wp5_physical_edge(jax,out,tick,receipts,operations,inputs,limits,metadata,*,journal_plan_sha256=None,preaccept=False,completed_rollout=False,reset_start=None,search_rule=None,c2_held=False,geometry_reference=None,interior_projection=False,coupled_projection=False,scan_held=False,pilot_held=False,lane_local=False,consumed_pilot=None):
+def read_wp5_physical_edge(jax,out,tick,receipts,operations,inputs,limits,metadata,*,journal_plan_sha256=None,preaccept=False,completed_rollout=False,reset_start=None,search_rule=None,c2_held=False,geometry_reference=None,interior_projection=False,coupled_projection=False,scan_held=False,pilot_held=False,lane_local=False,consumed_pilot=None,learner_operands=None):
     """Independent persisted all-lane physical edge; no native dispatch.
 
     With a plan digest, reconstruct operations from the reserved sibling
@@ -4444,6 +4444,8 @@ def read_wp5_physical_edge(jax,out,tick,receipts,operations,inputs,limits,metada
     need(type(preaccept) is bool and (not preaccept or journal_plan_sha256 is not None),
          'WP5 preaccept requires durable journal')
     out=Path(out)
+    need(learner_operands is None or (type(learner_operands) is dict and not learner_operands and
+         completed_rollout and not preaccept),'WP5 learner operand reuse scope')
     ledger=_wp5_live.get()
     key=(out.resolve(),tick)
     if ledger is not None:
@@ -4497,7 +4499,13 @@ def read_wp5_physical_edge(jax,out,tick,receipts,operations,inputs,limits,metada
             journal=read_wp2_operations(out/('control_%02d.operations'%tick),journal_plan_sha256,
                 tick,full_control=True,wp5_lanes=WP5_SHARD,c2_held=c2_held,scan_held=scan_held,lane_local=lane_local)
             need((binding(journal),canon(identity(delivery)))==digest,'WP5 finalized physical identity')
-            for phase,index in source+delivery:raw(phase,index,stored=True)
+            decoded={}
+            for phase,index in source+delivery:
+                if learner_operands is not None and index==tick and phase in ('pre','transition'):
+                    # Authenticate and decode once instead of a hash-only read
+                    # followed by a second independent read in verify_tick.
+                    decoded[phase]=decode_leaf_packet(np,_WP5PacketView(raw(phase,index)))[1]
+                else:raw(phase,index,stored=True)
             # Reconstruct all resets from the root on both pre-SGD reads.
             result=dict(physical_review=dict(accepted_control=True,independent_replay_reused=True),
                 full_Data_transport_verified=True,learning_transport_verified=True,
@@ -4507,6 +4515,7 @@ def read_wp5_physical_edge(jax,out,tick,receipts,operations,inputs,limits,metada
                 result['reset_lineage']=read_wp5_reset_lineage(jax,np,out,receipts,tick,
                     journal_plan_sha256,inputs,limits,metadata,search_rule=search_rule,pilot_held=pilot_held)
             ledger['edges'][key]=(digest,count+1)
+            if learner_operands is not None:learner_operands.update(decoded)
             return result
     # A completed cold rollout has no writer in flight. Reuse the one
     # bounded I/O thread to authenticate and expand THIS packet while the
@@ -4518,7 +4527,7 @@ def read_wp5_physical_edge(jax,out,tick,receipts,operations,inputs,limits,metada
     try:
         pre=read('physical_pre');initial=section(pre,"['state']")
         before=raw('pre')
-        carry=decode_leaf_packet(np,before)[1]
+        carry=decode_leaf_packet(np,_WP5PacketView(before))[1]
         incoming=section(carry,"['state'].data")
         # Fresh source has no archived lane. Bind the actual first reset or
         # immediately preceding successor as a separate persisted edge.
@@ -4759,6 +4768,7 @@ def read_wp5_physical_edge(jax,out,tick,receipts,operations,inputs,limits,metada
              'WP5 finalized reset group')
         ledger['edges'][key]=((signature,canon(identity(delivery))),0)
         ledger['pending']=None
+    if learner_operands is not None:learner_operands.update(pre=carry,transition=row)
     return result
 
 
