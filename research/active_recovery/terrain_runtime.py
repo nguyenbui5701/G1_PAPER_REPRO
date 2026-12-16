@@ -1188,7 +1188,7 @@ def prepare_native(plan):
                 raw=raw,add_fullstate_hooks=_add_m470_fullstate_hooks)
 
 
-def generated_ppo_source(raw,add_fullstate_hooks,*,recovery=False,resume_learning=False,kneel_learning=False):
+def generated_ppo_source(raw,add_fullstate_hooks,*,recovery=False,resume_learning=False,kneel_learning=False,b3_support=False):
     # Reuse M470 exact reset-edge checkpoint hook and the pinned PPO algorithm.
     generated=add_fullstate_hooks(raw.decode())
     generated=h.once(generated,'    m470_state_checkpoint_fn: Callable[..., None] = lambda *args: None,',
@@ -1226,6 +1226,7 @@ def generated_ppo_source(raw,add_fullstate_hooks,*,recovery=False,resume_learnin
                 'resume_low_speed','tracking_streak_break','command_protocol_fault')+
                 tr.A3_GAIT_EVENTS+('resume_reward_delta','linear_error2','yaw_error2','resume_slip'))
         if kneel_learning:keys+=tuple('getup_'+k for k in tr.A5_EVENTS+tr.B_EVENTS+tr.B_VALUES)
+        if b3_support:keys+=tuple('getup_'+k for k in tr.B3_EVENTS)
         fields=('truncation','terrain_valid')+keys
         generated=h.once(generated,"extra_fields=('truncation','terrain_valid'),",
                          "extra_fields="+repr(fields)+",")
@@ -1877,7 +1878,8 @@ def train_recovery(api,slot,plan):
     staged=slot/'warmstart.orbax'
     orbax.save(str(staged),item=original)
     exact(jax,np,original,orbax.restore(str(staged),item=original),'ORIGINAL_ORBAX')
-    generated=generated_ppo_source(api['raw'],api['add_fullstate_hooks'],recovery=recovery,resume_learning=True,kneel_learning=True)
+    generated=generated_ppo_source(api['raw'],api['add_fullstate_hooks'],recovery=recovery,
+        resume_learning=True,kneel_learning=True,b3_support=plan.get('b3_support',False))
     need(generated.count('env_state = reset_fn(key_envs) if num_resets_per_eval > 0 else env_state')==1,
          'B_CONTINUOUS_COLLECTOR_SOURCE')
     gen_path=slot/'terrain_brax_generated.py'
