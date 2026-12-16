@@ -83,6 +83,13 @@ def recovery_initial(xp):
                 last_support=xp.asarray(0,i),switches=xp.asarray(0,i),curriculum=xp.asarray(False))
 
 
+def recovery_phase_command(xp,carry,desired):
+    """FALLEN includes the uncompleted stand/stabilize phase.
+    STABILIZE means the 25-control witness was earned; now walk."""
+    active=carry['seen_fall']&~carry['paid']
+    return xp.where(active&(carry['phase']==FALLEN),xp.zeros_like(desired),desired)
+
+
 def recovery_transition(xp, old, *, height, up, angular_speed, tracking_error,
                         command_norm, forward_progress, nonfoot_ground_contact, both_feet,
                         valid, reset, seeded_fallen_reset, support_side, spec=RecoverySpec(),
@@ -147,6 +154,27 @@ def recovery_transition(xp, old, *, height, up, angular_speed, tracking_error,
              fatal=~good,timeout=active&timeout,
              keep_recovery_episode=eligible&~success,
              stable_ticks=stable,tracking_ticks=tracking,support_switches=switches)
+    # Overlapping reason counts (not mutually exclusive), only within
+    # the corresponding recovery phase; no reset or dummy credit.
+    stand=eligible&(old['phase']==FALLEN)
+    resume=eligible&(old['phase']==STABILIZE)
+    out.update(stand_controls=stand,resume_controls=resume,
+        stand_low_height=stand&(height<spec.upright_height),
+        stand_low_up=stand&(up<spec.upright_up),
+        stand_no_double_support=stand&~both_feet,
+        stand_nonfoot=stand&nonfoot_ground_contact,
+        stand_angular_speed=stand&(angular_speed>spec.max_stable_angular_speed),
+        resume_low_height=resume&(height<spec.upright_height),
+        resume_low_up=resume&(up<spec.upright_up),
+        resume_nonfoot=resume&nonfoot_ground_contact,
+        resume_no_support=resume&(support_side<0),
+        resume_low_command=resume&(command_norm<spec.min_motion_command),
+        resume_tracking_error=resume&(tracking_error>spec.tracking_error),
+        resume_low_speed=resume&(forward_progress<spec.min_resume_speed),
+        stable_streak_break=stand&(old['stable']>0)&~stable_now,
+        tracking_streak_break=resume&(old['tracking']>0)&~walking,
+        relapse=resume&~walk_upright)
+
     return new,out
 
 
@@ -457,7 +485,7 @@ def progressive_potential(xp,w):
             .10*support*xp.clip(w['height']/.65,0.,1.))
 
 
-def build_native_environment(root,config,claim,*,recovery=False,evaluation=None,fallen_bank=None,recovery_mode='mixed',progressive=False,expanded=True):
+def build_native_environment(root,config,claim,*,recovery=False,evaluation=None,fallen_bank=None,recovery_mode='mixed',progressive=False,expanded=True,phase_commands=False):
     """Original V1 call chain with isolated, reversible slope task projection.
 
     Construct only in the new authorized runtime; preserve all historical
@@ -655,7 +683,8 @@ def build_native_environment(root,config,claim,*,recovery=False,evaluation=None,
                     jp.where(seeded,ix,jp.asarray(-1,jp.int32)))
 
         def _terrain_seed_command(self,command,seeded):
-            return jp.where(seeded,jp.asarray([.2,0.,0.],jp.float32),command)
+            desired=jp.asarray([.2,0.,0.],jp.float32)
+            return jp.where(seeded,jp.zeros_like(desired) if phase_commands else desired,command)
 
         def _terrain_seed_ctrl(self,qpos,seeded,index):
             index=jp.maximum(index,0)
@@ -688,6 +717,13 @@ def build_native_environment(root,config,claim,*,recovery=False,evaluation=None,
                 metrics.update(loads)
                 metrics['terrain_valid']*=seeded_ok.astype(jp.float32)*loads['terrain_contact_load_valid']
                 s=s.replace(info={**s.info,'terrain_recovery_tick':jp.asarray(0,jp.int32)})
+                if phase_commands:
+                    desired=jp.where(s.info['terrain_seeded_start'],
+                                     jp.asarray([.2,0.,0.],jp.float32),s.info['command'])
+                    expected=recovery_phase_command(jp,carry,desired)
+                    coherent=jp.all(s.info['command']==expected)&jp.all(s.obs['state'][9:12]==expected)&jp.all(s.obs['privileged_state'][9:12]==expected)
+                    metrics['terrain_valid']*=coherent.astype(jp.float32)
+                    s=s.replace(info={**s.info,'terrain_desired_command':desired})
                 ev=recovery_metrics(jp,events)
                 s=s.replace(info={**s.info,'terrain_recovery':carry,
                                   **{k:v for k,v in ev.items()}},
@@ -701,6 +737,13 @@ def build_native_environment(root,config,claim,*,recovery=False,evaluation=None,
                 # The recovery AutoReset adapter restores all reset history.
                 # No lifecycle reinitialization on an ordinary control.
                 prior=state.info['terrain_recovery']
+                if phase_commands:
+                    desired=state.info['terrain_desired_command']
+                    active=prior['seen_fall']&~prior['paid']
+                    expected=recovery_phase_command(jp,prior,desired)
+                    coherent=(~active)|(jp.all(command==expected)&
+                        jp.all(state.obs['state'][9:12]==expected)&
+                        jp.all(state.obs['privileged_state'][9:12]==expected))
                 tick=state.info['terrain_recovery_tick']
                 # Fixed matched evaluation perturbation only, not a pose
                 # injection. A fall is counted only from measured contact.
@@ -713,6 +756,7 @@ def build_native_environment(root,config,claim,*,recovery=False,evaluation=None,
             if recovery:
                 metrics.update(recovery_contact_loads(jp,self,s.data))
                 metrics['terrain_valid']*=metrics['terrain_contact_load_valid']
+                if phase_commands:metrics['terrain_valid']*=coherent.astype(jp.float32)
                 post=recovery_witness(jp,self,s,command)
                 carry,events=recovery_transition(jp,prior,**post,reset=jp.asarray(False),
                                                  seeded_fallen_reset=jp.asarray(False))
@@ -754,8 +798,17 @@ def build_native_environment(root,config,claim,*,recovery=False,evaluation=None,
                 held=eligible&~terminal
                 # A refresh coincident with the initial fall is not allowed
                 # to change the command of the new recovery attempt.
-                next_cmd=jp.where(held,command,s.info['command'])
-                next_obs={k:v.at[9:12].set(jp.where(held,command,v[9:12])) for k,v in s.obs.items()}
+                if phase_commands:
+                    # Capture pre-fall intent once, not the possibly refreshed
+                    # command returned by the legacy step. Success also gets
+                    # the desired command before ordinary refresh resumes.
+                    desired=jp.where(events['fall_event'],command,desired)
+                    next_cmd=jp.where(held,recovery_phase_command(jp,carry,desired),s.info['command'])
+                    next_obs={k:v.at[9:12].set(jp.where(held,next_cmd,v[9:12])) for k,v in s.obs.items()}
+                    s=s.replace(info={**s.info,'terrain_desired_command':jp.where(eligible,desired,next_cmd)})
+                else:
+                    next_cmd=jp.where(held,command,s.info['command'])
+                    next_obs={k:v.at[9:12].set(jp.where(held,command,v[9:12])) for k,v in s.obs.items()}
                 ev=recovery_metrics(jp,events)
                 s=s.replace(reward=reward,done=terminal.astype(s.done.dtype),obs=next_obs,
                     info={**s.info,'command':next_cmd,'terrain_recovery':carry,
