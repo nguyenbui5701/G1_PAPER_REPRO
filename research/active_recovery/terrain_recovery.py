@@ -825,7 +825,7 @@ def b2_wrist_pitch_target(xp,target,anchor,previous,joint_range,ctrl_range):
     desired=xp.clip(target,xp.maximum(lo,anchor-.5),xp.minimum(hi,anchor+.5))
     wrist=xp.clip(previous+xp.clip(desired-previous,-.10,.10),lo,hi)
     ix=xp.arange(29)
-    return xp.where((ix==20)|(ix==27),wrist,target)
+    return xp.where(((ix==20)|(ix==27))&(desired!=target),wrist,target)
 
 
 def b2_kneel_potential(xp,height,up,feet,shins,bw,*,kneel=True):
