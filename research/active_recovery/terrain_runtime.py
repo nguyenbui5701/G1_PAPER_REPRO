@@ -283,6 +283,27 @@ def worker(slot,digest):
         '    terrain_initial_fn: Callable[..., None] = lambda *args: None,')
     generated=h.once(generated,'  if num_timesteps == 0:\n',
         '  terrain_initial_fn(training_state)\n  if num_timesteps == 0:\n')
+    # Keep the original PPO update, but reject a nonfinite collected rollout
+    # before its loss can consume reward. Valid rollouts stay device-side.
+    generated=h.once(generated,"extra_fields=('truncation',),",
+        "extra_fields=('truncation','terrain_valid'),")
+    anchor='    assert data.discount.shape[1:] == (unroll_length,)\n'
+    generated=h.once(generated,anchor,anchor+'''    terrain_ok = jnp.all(data.extras['state_extras']['terrain_valid']==1)
+    for terrain_leaf in jax.tree_util.tree_leaves(data):
+      terrain_ok = terrain_ok & jnp.all(jnp.isfinite(terrain_leaf))
+    def terrain_reject(reward):
+      def fail(flag):
+        if not bool(flag):
+          raise RuntimeError('V1_TERRAIN_NONFINITE_ROLLOUT')
+        return True
+      ok = jax.experimental.io_callback(fail,jax.ShapeDtypeStruct((),jnp.bool_),terrain_ok)
+      return jnp.where(ok,reward,jnp.full_like(reward,jnp.nan))
+    terrain_reward = jax.lax.cond(terrain_ok,lambda reward:reward,terrain_reject,data.reward)
+    data = types.Transition(observation=data.observation,action=data.action,
+        reward=terrain_reward,discount=data.discount,next_observation=data.next_observation,
+        extras=data.extras)
+''')
+    compile(generated,'<V1 terrain PPO>','exec')
     gen_path=slot/'terrain_brax_generated.py'
     gen_receipt=write(gen_path,generated.encode())
     import importlib.util
