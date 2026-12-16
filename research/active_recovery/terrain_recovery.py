@@ -211,6 +211,17 @@ def slope_randomizer(jax, xp, original, floor, *, angles=None,recovery=False):
     def randomize(model, rng):
         m,axes=original(model,rng)
         n=rng.shape[0]
+        # The pinned randomizer writes friction to pair indices 0:2. A
+        # compiled whole-body model may sort pairs differently. Reuse its
+        # sampled scalar but bind actual ground pairs by geometry ID.
+        if recovery:
+            import numpy as np
+            indices=np.flatnonzero((model.pair_geom1==floor)|(model.pair_geom2==floor))
+            if len(indices)<=2:raise ValueError('RECOVERY_GROUND_PAIR_INVENTORY')
+            base=xp.broadcast_to(model.pair_friction,(n,)+model.pair_friction.shape)
+            sampled=m.pair_friction[:,0,0]
+            friction=base.at[:,indices,:2].set(sampled[:,None,None])
+            m=m.tree_replace({'pair_friction':friction})
         if angles is None and recovery:
             bucket=xp.arange(n)%8
             degrees=xp.where(bucket<6,0.,xp.where(bucket==6,5.,-5.)).astype(xp.float32)
@@ -229,6 +240,193 @@ def slope_randomizer(jax, xp, original, floor, *, angles=None,recovery=False):
         g=g.at[:,floor,:].set(quats)
         return m.tree_replace({'geom_quat':g}),axes.tree_replace({'geom_quat':0})
     return randomize
+
+
+
+RECOVERY_CONTACT_SCHEMA='IARL_V1_WHOLE_BODY_GROUND_V1'
+RECOVERY_XML_PINS={'scene_mjx_feetonly_flat_terrain.xml':'99b32be5b1a951d4ae148addcbe4ad0f4501fa25',
+                   'g1_mjx_feetonly.xml':'4a7c00cdc92e245914d39b86b69b9329a26c35f5'}
+RECOVERY_EXISTING_GROUND=('left_thigh','right_thigh','left_shin','right_shin',
+                          'left_hand_collision','right_hand_collision')
+
+
+def recovery_contact_contract():
+    return dict(schema=RECOVERY_CONTACT_SCHEMA,xml_blobs=RECOVERY_XML_PINS,
+                existing_ground=list(RECOVERY_EXISTING_GROUND),
+                proxy_rule='body-local compiled mesh bounds; boxes pelvis/torso/head, capsule limb links',
+                new_pair_condim=3,nominal_friction=.6,
+                randomization='same original sampled surface friction on all ground pairs',
+                self_contact='original explicit pairs only',mass_change=False)
+
+
+def recovery_proxy(points,kind):
+    """Geometry-derived primitive, no invented mass or mesh collision."""
+    import numpy as np
+    p=np.asarray(points,np.float64)
+    if p.ndim!=2 or p.shape[1]!=3 or not len(p) or not np.isfinite(p).all():
+        raise ValueError('RECOVERY_PROXY_VERTICES')
+    lo=p.min(axis=0);hi=p.max(axis=0);half=(hi-lo)/2;center=(hi+lo)/2
+    if np.any(half<=.001) or np.any(half>.40):
+        raise ValueError('RECOVERY_PROXY_EXTENT')
+    def fmt(x):return ' '.join(format(float(v),'.17g') for v in np.ravel(x))
+    if kind=='box':
+        return dict(type='box',pos=fmt(center),size=fmt(half))
+    if kind!='capsule':raise ValueError('RECOVERY_PROXY_KIND')
+    axis=int(np.argmax(half))
+    radial=np.delete(p-center,axis,axis=1)
+    radius=float(np.max(np.linalg.norm(radial,axis=1)))
+    # Capsule extends to axial mesh extrema; if short, use a sphere.
+    length=max(float(half[axis])-radius,0.)
+    if length<=.001:
+        return dict(type='sphere',pos=fmt(center),size=fmt([radius]))
+    v=np.zeros(3);v[axis]=length
+    return dict(type='capsule',fromto=fmt(np.r_[center-v,center+v]),size=fmt([radius]))
+
+
+def configure_recovery_contact(env,*,to_mjx=True):
+    """Compile an isolated derived model; never mutate original assets/model.
+
+    Existing explicit pair semantics, body/joint/actuator/sensor ABI and
+    physical parameters must compare exactly before any bank or training.
+    """
+    import hashlib,json
+    import xml.etree.ElementTree as ET
+    from pathlib import Path
+    import numpy as np
+    import mujoco
+    from mujoco import mjx
+    from mujoco_playground._src.locomotion.g1 import base as g1_base
+    original=env.mj_model
+    def need(ok,label):
+        if not ok:raise RuntimeError('RECOVERY_CONTACT_'+label)
+    def digest(raw):return hashlib.sha256(raw).hexdigest()
+    def blob(raw):return hashlib.sha1(b'blob '+str(len(raw)).encode()+b'\0'+raw).hexdigest()
+    scene=Path(env.xml_path)
+    need(scene.name=='scene_mjx_feetonly_flat_terrain.xml','SCENE')
+    assets=g1_base.get_assets()
+    raw=scene.read_bytes();robot_raw=assets['g1_mjx_feetonly.xml']
+    need(blob(raw)==RECOVERY_XML_PINS[scene.name] and
+         blob(robot_raw)==RECOVERY_XML_PINS['g1_mjx_feetonly.xml'],'XML_PIN')
+    tree=ET.fromstring(robot_raw);contact=tree.find('contact')
+    need(contact is not None,'XML_CONTACT')
+    floor=original.geom('floor').id
+    need(floor==0 and int(original.opt.cone)==0,'FLOOR_CONE')
+    obj=mujoco.mjtObj
+    def name(m,t,i):return mujoco.mj_id2name(m,t,int(i))
+    def pairs(m):
+        result={}
+        for i in range(m.npair):
+            key=name(m,obj.mjOBJ_PAIR,i)
+            need(key is not None and key not in result,'PAIR_NAME')
+            result[key]=(i,frozenset((name(m,obj.mjOBJ_GEOM,m.pair_geom1[i]),
+                                     name(m,obj.mjOBJ_GEOM,m.pair_geom2[i]))))
+        return result
+    prior=pairs(original)
+    need({k for k,(_,g) in prior.items() if 'floor' in g}==
+         {'left_foot_floor','right_foot_floor'},'BASE_GROUND_PAIRS')
+    need(np.all(original.geom_contype[1:]==0) and np.all(original.geom_conaffinity[1:]==0),
+         'BASE_IMPLICIT_CONTACT')
+    def mesh_points(body,meshes):
+        bid=original.body(body).id
+        targets=set(meshes);parts=[];found=set()
+        for i in range(original.ngeom):
+            if original.geom_bodyid[i]!=bid or original.geom_type[i]!=mujoco.mjtGeom.mjGEOM_MESH:continue
+            mid=int(original.geom_dataid[i]);mn=name(original,obj.mjOBJ_MESH,mid)
+            if mn not in targets:continue
+            start=int(original.mesh_vertadr[mid]);n=int(original.mesh_vertnum[mid])
+            R=np.empty(9,np.float64);mujoco.mju_quat2Mat(R,original.geom_quat[i])
+            parts.append(original.mesh_vert[start:start+n]@R.reshape(3,3).T+original.geom_pos[i])
+            found.add(mn)
+        need(found==targets,'MESH_'+body)
+        return np.concatenate(parts,axis=0)
+    specs=[('pelvis','pelvis',['pelvis','pelvis_contour_link'],'box'),
+           ('torso','torso_link',['torso_link'],'box'),
+           ('head','torso_link',['head_link'],'box')]
+    # Each upper-limb moving link has its own primitive. Existing hand,
+    # thigh and shin primitives are retained, not duplicated.
+    for side in ('left','right'):
+        for part in ('shoulder_pitch','shoulder_roll','shoulder_yaw','elbow','wrist_roll','wrist_pitch',
+                     'hip_pitch','hip_yaw'):
+            body=side+'_'+part+'_link'
+            specs.append((side+'_'+part,body,[body],'capsule'))
+    proxies=[]
+    for suffix,body,meshes,kind in specs:
+        nodes=tree.findall(".//body[@name='"+body+"']")
+        need(len(nodes)==1 and nodes[0].find('inertial') is not None,'BODY_'+body)
+        attrs=recovery_proxy(mesh_points(body,meshes),kind)
+        key='recovery_'+suffix
+        ET.SubElement(nodes[0],'geom',name=key,**attrs,contype='0',conaffinity='0',
+                      condim='3',mass='0',group='3',rgba='.2 .6 .2 .2')
+        proxies.append(dict(name=key,body=body,**attrs))
+    extra=list(RECOVERY_EXISTING_GROUND)+[p['name'] for p in proxies]
+    for g in extra:
+        ET.SubElement(contact,'pair',name='recovery_floor_'+g,geom1=g,geom2='floor',
+                      condim='3',friction='0.6 0.6')
+    xml=ET.tostring(tree,encoding='utf-8')
+    assets['g1_mjx_feetonly.xml']=xml
+    m=mujoco.MjModel.from_xml_string(raw.decode(),assets=assets)
+    # G1Env changes these three fields after loading XML. Preserve them.
+    m.opt.timestep=original.opt.timestep
+    m.jnt_range[:]=original.jnt_range
+    m.actuator_ctrlrange[:]=original.actuator_ctrlrange
+    m.vis.global_.offwidth=original.vis.global_.offwidth
+    m.vis.global_.offheight=original.vis.global_.offheight
+    for key in ('nq','nv','nu','nbody','njnt','nsite','nsensor','nsensordata','na','nkey'):
+        need(getattr(m,key)==getattr(original,key),'ABI_'+key)
+    invariant=('body_mass','body_inertia','body_ipos','body_iquat','body_pos','body_quat',
+        'body_parentid','body_rootid','body_subtreemass','jnt_type','jnt_bodyid','jnt_qposadr',
+        'jnt_dofadr','jnt_pos','jnt_axis','jnt_range','jnt_limited','jnt_actfrcrange',
+        'dof_armature','dof_damping','dof_frictionloss','qpos0','key_qpos','key_qvel','key_ctrl',
+        'actuator_trnid','actuator_trntype','actuator_gear','actuator_gainprm','actuator_biasprm',
+        'actuator_ctrlrange','actuator_ctrllimited','actuator_forcerange','actuator_forcelimited',
+        'site_bodyid','site_pos','site_quat','sensor_type','sensor_objtype','sensor_objid',
+        'sensor_reftype','sensor_refid','sensor_adr','sensor_dim')
+    for key in invariant:
+        need(np.array_equal(getattr(m,key),getattr(original,key)),'INVARIANT_'+key)
+    for key in ('timestep','gravity','cone','integrator','solver','iterations','ls_iterations',
+                'disableflags','enableflags','tolerance','ls_tolerance'):
+        need(np.array_equal(getattr(m.opt,key),getattr(original.opt,key)),'OPTION_'+key)
+    for kind,n in ((obj.mjOBJ_BODY,m.nbody),(obj.mjOBJ_JOINT,m.njnt),
+                   (obj.mjOBJ_ACTUATOR,m.nu),(obj.mjOBJ_SENSOR,m.nsensor),(obj.mjOBJ_SITE,m.nsite)):
+        need([name(m,kind,i) for i in range(n)]==[name(original,kind,i) for i in range(n)],'NAME_ABI')
+    ids=[i for i in range(m.ngeom) if not (name(m,obj.mjOBJ_GEOM,i) or '').startswith('recovery_')]
+    need(len(ids)==original.ngeom and [name(m,obj.mjOBJ_GEOM,i) for i in ids]==
+         [name(original,obj.mjOBJ_GEOM,i) for i in range(original.ngeom)],'ORIGINAL_GEOMS')
+    for key in ('geom_type','geom_bodyid','geom_pos','geom_quat','geom_size','geom_contype',
+                'geom_conaffinity','geom_friction','geom_condim','geom_solref','geom_solimp'):
+        need(np.array_equal(getattr(m,key)[ids],getattr(original,key)),'GEOM_'+key)
+    now=pairs(m);new_names={'recovery_floor_'+g for g in extra}
+    need(set(now)==set(prior)|new_names and m.ngeom==original.ngeom+len(proxies),'PAIR_INVENTORY')
+    for key,(i,g) in prior.items():
+        j,ng=now[key];need(g==ng,'PAIR_GEOMS_'+key)
+        for attr in ('pair_dim','pair_friction','pair_solref','pair_solreffriction','pair_solimp',
+                     'pair_margin','pair_gap'):
+            need(np.array_equal(getattr(original,attr)[i],getattr(m,attr)[j]),'PAIR_'+attr)
+    for g in extra:
+        j,p=now['recovery_floor_'+g]
+        need(p==frozenset((g,'floor')) and m.pair_dim[j]==3 and
+             np.array_equal(m.pair_friction[j,:2],np.array([.6,.6])),'NEW_PAIR_'+g)
+    need(np.all(m.geom_contype[1:]==0) and np.all(m.geom_conaffinity[1:]==0),'IMPLICIT_CONTACT')
+    # Bind actual compiled operands, not just the XML recipe. Model arrays
+    # identical across CPU bank, MJX train and frozen evaluation.
+    array_pins={}
+    for key in invariant+('geom_type','geom_bodyid','geom_pos','geom_quat','geom_size',
+        'geom_contype','geom_conaffinity','pair_geom1','pair_geom2','pair_dim','pair_friction',
+        'pair_solref','pair_solreffriction','pair_solimp','pair_margin','pair_gap','mesh_vert'):
+        a=np.asarray(getattr(m,key));array_pins[key]=dict(shape=list(a.shape),dtype=str(a.dtype),sha256=digest(a.tobytes()))
+    receipt=dict(contract=recovery_contact_contract(),derived_xml_sha256=digest(xml),
+        proxies=proxies,original_pairs=original.npair,recovery_pairs=m.npair,
+        ground_pairs=sorted(k for k,(_,g) in now.items() if 'floor' in g),
+        pair_inventory=[dict(name=k,geoms=sorted(g),index=i) for k,(i,g) in sorted(now.items())],
+        array_pins=array_pins,mass_and_abi_exact=True)
+    receipt['model_sha256']=digest(json.dumps(receipt,sort_keys=True,separators=(',',':')).encode())
+    env._mj_model=m
+    if to_mjx:
+        env._mjx_model=mjx.put_model(m)
+        # Geom indices can change after adding proxies. Rebind cached IDs.
+        env._post_init()
+    env._recovery_contact_receipt=receipt
+    return receipt
 
 
 def build_native_environment(root,config,claim,*,recovery=False,evaluation=None,fallen_bank=None,recovery_mode='mixed'):
@@ -370,6 +568,10 @@ def build_native_environment(root,config,claim,*,recovery=False,evaluation=None,
                 and tuple(self.mj_model.geom_pos[floor])==(0.,0.,0.)
                 and self.action_size==29 and float(self.dt)==.02,
                 'TERRAIN_ORIGINAL_MODEL')
+            if recovery:
+                model_receipt=configure_recovery_contact(self)
+                h.require(fallen_bank.get('model_sha256')==model_receipt['model_sha256'],
+                          'RECOVERY_BANK_MODEL_DRIFT')
         _terrain_native_step=native_step
         _get_obs=obs
         _reward_feet_phase=feet_phase
@@ -544,7 +746,7 @@ def recovery_metrics(xp,events):
     return {'getup_'+k:xp.asarray(v,xp.float32) for k,v in {**defaults,**events}.items()}
 
 
-def build_fallen_bank(mujoco,model,*,seed=2601630,per_posture=2):
+def build_fallen_bank(mujoco,model,*,seed=2601630,per_posture=2,model_sha256=None):
     """Generate real settled fallen poses in CPU MuJoCo, not teleport success.
 
     Seeded starts are a separate training stratum. They cannot count as
@@ -561,7 +763,11 @@ def build_fallen_bank(mujoco,model,*,seed=2601630,per_posture=2):
     if tuple(model.geom_quat[floor])!=(1.,0.,0.,0.):
         raise ValueError('fallen bank initially flat only')
     pose=model.keyframe('knees_bent').qpos.copy()
-    results=[]
+    if not isinstance(model_sha256,str) or len(model_sha256)!=64:
+        raise ValueError('RECOVERY_BANK_MODEL_PIN')
+    if sum(floor in (a,b) for a,b in zip(model.pair_geom1,model.pair_geom2))<=2:
+        raise ValueError('RECOVERY_BANK_FEET_ONLY_MODEL')
+    results=[];witnesses=[]
     starts=(('prone',np.array([0.,1.,0.])),('supine',np.array([0.,-1.,0.])),
             ('left',np.array([-1.,0.,0.])),('right',np.array([1.,0.,0.])))
     for name,axis in starts:
@@ -582,20 +788,37 @@ def build_fallen_bank(mujoco,model,*,seed=2601630,per_posture=2):
             rotation=d.site_xmat[site].reshape(3,3)
             down=rotation[2,:]
             actual=('prone' if down[0]<0 else 'supine') if abs(down[0])>=abs(down[1]) else ('left' if down[1]<0 else 'right')
-            contact=any(floor in (c.geom1,c.geom2) and
-                        (c.geom2 if c.geom1==floor else c.geom1) not in feet and c.dist<=.005
-                        for c in d.contact)
+            loads=[];force=np.zeros(6,np.float64)
+            for ci,c in enumerate(d.contact):
+                if floor not in (c.geom1,c.geom2):continue
+                mujoco.mj_contactForce(model,d,ci,force)
+                other=c.geom2 if c.geom1==floor else c.geom1
+                loads.append(dict(geom=mujoco.mj_id2name(model,mujoco.mjtObj.mjOBJ_GEOM,other),
+                    nonfoot=other not in feet,dist=float(c.dist),normal_n=float(force[0])))
+            nonfoot_n=sum(x['normal_n'] for x in loads if x['nonfoot'])
+            total_n=sum(x['normal_n'] for x in loads)
+            bw=float(model.body_mass.sum()*abs(model.opt.gravity[2]))
+            contact=nonfoot_n>.01*bw and total_n>.5*bw and np.isfinite([nonfoot_n,total_n]).all()
             forbidden={frozenset(p) for p in (feet,(feet[0],model.geom('right_shin').id),
                                                 (feet[1],model.geom('left_shin').id))}
             bad_contact=any(frozenset((c.geom1,c.geom2)) in forbidden and c.dist<=.005 for c in d.contact)
             min_dist=min((float(c.dist) for c in d.contact if floor in (c.geom1,c.geom2)),default=0.)
-            if (actual!=name or not contact or bad_contact or min_dist<-.08 or d.qpos[2]>.35 or down[2]>.50 or
-                not np.isfinite(d.qpos).all() or not np.isfinite(d.qvel).all() or
-                np.linalg.norm(d.qvel[:6])>1. or np.max(np.abs(d.qvel[6:]))>3.):
-                continue
+            accepted=bool(actual==name and contact and not bad_contact and min_dist>=-.08 and
+                0.<=d.qpos[2]<=.35 and down[2]<=.50 and np.isfinite(d.qpos).all() and
+                np.isfinite(d.qvel).all() and np.linalg.norm(d.qvel[:6])<=1. and
+                np.max(np.abs(d.qvel[6:]))<=3.)
+            row=dict(posture=name,attempt=attempt,actual=actual,pelvis_z=float(d.qpos[2]),
+                     up=float(down[2]),normal_n=total_n,nonfoot_normal_n=nonfoot_n,
+                     min_dist=min_dist,forbidden_contact=bool(bad_contact),
+                     root_speed=float(np.linalg.norm(d.qvel[:6])),
+                     max_joint_speed=float(np.max(np.abs(d.qvel[6:]))),accepted=accepted)
+            print('RECOVERY_BANK_ATTEMPT',seed,row,flush=True)
+            if not accepted:continue
+            witnesses.append(dict(**row,loads=loads))
             q=d.qpos.copy();q[:2]=0.
             results.append((name,q.astype(np.float32),d.qvel.astype(np.float32)));count+=1
             if count==per_posture:break
         if count!=per_posture:raise RuntimeError('MISSING_PHYSICAL_FALLEN_POSTURE_'+name)
     return dict(posture=[a for a,_,_ in results],qpos=np.stack([q for _,q,_ in results]),
-                qvel=np.stack([v for _,_,v in results]),seed=seed,physical_settle=True)
+                qvel=np.stack([v for _,_,v in results]),seed=seed,physical_settle=True,
+                model_sha256=model_sha256,contact_witnesses=witnesses)
