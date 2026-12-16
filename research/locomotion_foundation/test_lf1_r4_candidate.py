@@ -68,6 +68,62 @@ class R4CandidateTest(unittest.TestCase):
             self.assertEqual(read['lane_integrations'],0)
             self.assertEqual(read['lane_forwards'],4)
 
+    def test_wp5_exact_vectorized_gate_matches_scalar(self):
+        from .lf1_r4_candidate import one_step_viability
+        from .lf1_r4_solver_exit_witness import (read_one_step_viability,
+            _wp5_exact_dyadic_batch,_wp5_exact_euler_batch,_wp5_exact_force_batch)
+        rng=np.random.default_rng(264)
+        shape=(64,29)
+        q=rng.uniform(-.05,.05,shape).astype(np.float32)
+        v=rng.uniform(-.2,.2,shape).astype(np.float32)
+        acc=rng.uniform(-2.,2.,shape)
+        requested=rng.uniform(-.25,.25,shape).astype(np.float32)
+        applied=requested.copy()
+        gate=one_step_viability(np,model(),requested,applied,q,v,acc,
+            research_carry='M1',research_batch=True)
+        report=read_one_step_viability(model(),requested,applied,q,v,acc,gate,
+            research_carry='M1',research_batch=True)
+        def row(packet,i):
+            return {k:(row(x,i) if isinstance(x,dict) else x[i].copy() if isinstance(x,np.ndarray)
+                       and x.ndim and x.shape[0]==64 else x)
+                    for k,x in packet.items()}
+        for i,actual in enumerate(report['rows']):
+            scalar=row(gate,i);scalar.pop('lane_feasible')
+            scalar['applied_in_conditional_interval']=bool(gate['lane_feasible'][i])
+            expected=read_one_step_viability(model(),requested[i],applied[i],q[i],v[i],acc[i],scalar,
+                 research_carry='M1')
+            self.assertEqual(actual,expected)
+        # A changed bound or force proof must not be silently accepted.
+        import copy
+        bad=copy.deepcopy(gate);bad['projection']['lower'][3,4]=np.nextafter(
+            bad['projection']['lower'][3,4],np.float32(np.inf))
+        with self.assertRaises(ValueError):
+            read_one_step_viability(model(),requested,applied,q,v,acc,bad,
+                research_carry='M1',research_batch=True)
+        # Exercise non-reduced denominators, extreme finite values,
+        # subnormal mantissas, zeros and signed values against exact ratios.
+        values=[rng.normal(size=(4,29)) for _ in range(8)]
+        values[0].flat[:5]=[0.,-0.,np.nextafter(0.,1.),np.finfo(float).max,-np.finfo(float).max]
+        scale,*ints=_wp5_exact_dyadic_batch(*values)
+        for i,vals in enumerate(zip(*(x.flat for x in values))):
+            for n,x in zip(ints,vals):
+                num,den=float(x).as_integer_ratio()
+                self.assertEqual(int(n.flat[i])*den,num*int(scale.flat[i]))
+        def scalar(*vals):
+            pairs=[float(x).as_integer_ratio() for x in vals]
+            d=max(z for _,z in pairs)
+            return [d]+[n*(d//z) for n,z in pairs]
+        euler=_wp5_exact_euler_batch(*values)
+        lo,hi=_wp5_exact_force_batch(*values[:7])
+        for i,vals in enumerate(zip(*(x.flat for x in values))):
+            d,X,Y,Z,H,V0,V1,Q0,Q1=scalar(*vals)
+            ev=Y*d+H*Z;eq=X*d*d+H*ev
+            self.assertEqual(bool(euler.flat[i]),V0*d<=ev<=V1*d and Q0*d*d<=eq<=Q1*d*d)
+            d,U,G,K,L,R,A,B=scalar(*vals[:7])
+            self.assertEqual(bool(lo.flat[i]),(L+G)*d<=K*(U-B))
+            self.assertEqual(bool(hi.flat[i]),K*(U-A)<=(R-G)*d)
+        with self.assertRaises(ValueError):_wp5_exact_dyadic_batch(np.array([np.inf]))
+
     def test_wp5_c2_numeric_stop_gate_replay(self):
         from .lf1_r4_candidate import one_step_viability
         from .lf1_r4_solver_exit_witness import _wp5_c2_gate_packet,read_one_step_viability
