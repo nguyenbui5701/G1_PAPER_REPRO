@@ -8091,7 +8091,7 @@ def read_wp5_stage1_first_solve_stop(slot,plan_sha256,*,shard=11):
     need(int(record['stage'])==1 and int(record['forwards'])==1 and
          int(record['integrations'])==0 and not record['prefix'],
          'WP5 stage1 first-solve-only scope')
-    _,pre=decode_leaf_packet(np,packet('physical_pre_00.leaf'))
+    _,pre=decode_leaf_packet(np,_WP5PacketView(packet('physical_pre_00.leaf')))
     raw={};solver={}
     for key,bits in record['failed'].items():
         path,sep,typestr=key.partition('|');dt=np.dtype(typestr)
@@ -8117,6 +8117,16 @@ def read_wp5_stage1_first_solve_stop(slot,plan_sha256,*,shard=11):
         else:need(False,'WP5 stage1 unexpected failure field')
     solver.setdefault('metadata',{})
     old={k[len("['state']"):]:v for k,v in pre.items() if k.startswith("['state']")}
+    origin='initial_restore_post_-1.leaf' if shard<4 else 'initial_reset_post_-1.leaf'
+    carry_raw=packet('pre_00.leaf')
+    need(carry_raw==packet(origin),'WP5 stage1 initial carry continuity')
+    _,carry=decode_leaf_packet(np,_WP5PacketView(carry_raw))
+    incoming={k[len("['state'].data"):]:v for k,v in carry.items()
+              if k.startswith("['state'].data")}
+    need(len(old)==122 and set(old)==set(incoming) and
+         all(v.shape==incoming[k].shape and v.dtype==incoming[k].dtype and
+             v.tobytes()==incoming[k].tobytes() for k,v in old.items()),
+         'WP5 stage1 full Data initial identity')
     schema_ok=set(old)==set(raw) and all(old[k].shape==v.shape and old[k].dtype==v.dtype
                                         for k,v in raw.items())
     need(all(x.shape[:1]==(64,) for x in raw.values()),'WP5 stage1 failed Data lane axis')
@@ -8125,7 +8135,10 @@ def read_wp5_stage1_first_solve_stop(slot,plan_sha256,*,shard=11):
     binding=read_json(slot/'binding.json')
     tolerance=binding['identity']['model_copy']['options']['tolerance']
     scans=[s for s in ops.get('scan_segments',()) if s['blocking']==(0,1)]
-    need(len(scans)==1,'WP5 stage1 initial scan disposition')
+    need(len(scans)==1 and scans[0]['start']==0,'WP5 stage1 initial scan disposition')
+    anchor=(old['.qpos'],old['.qvel'],old['.qacc_warmstart'],pre["['requested']"])
+    need(scans[0]['input_sha256']==sha(b''.join(np.asarray(x).tobytes() for x in anchor)),
+         'WP5 stage1 scan input identity')
     codes=scans[0]['lane_codes'][0]
     rows=[]
     def pick(tree,i):
