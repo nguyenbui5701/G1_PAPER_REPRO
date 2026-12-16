@@ -43,6 +43,8 @@ A3_SCHEMA='IARL_V1_STAGE_A3_RESUME_PPO_ONCE_1'
 A4_SCHEMA='IARL_V1_STAGE_A4_GAIT_VALIDATION_ONCE_1'
 A5_SCHEMA='IARL_V1_A5_B_FUNCTIONAL_KNEEL_ADMISSION_ONCE_1'
 B_SCHEMA='IARL_V1_STAGE_B_KNEEL_PPO_ONCE_1'
+B2_SCHEMA='IARL_V1_STAGE_B2_REACHABILITY_CONDITIONAL_PPO_1'
+B2_PRIOR='44bb2c457b5c2826d7e2a4f9c344c076176b7b6c6a384d5475a9c64c8b102fe8'
 B_A5_PLAN='dd4eedf2538779dd3786a5557789b1f5edc1fc8f7be5f9d8857b103ca84d7acc'
 A5_A4_PLAN='efb30f44e73e14addb597d42bb1e90f0bb848e50647151010f46facd2bb5cee2'
 A4_PRIOR_PLAN='163ed5efdac7f8ee7693b9bfd38adac59fa9f6f638894e709d9a4b07e3c688f1'
@@ -614,6 +616,51 @@ def make_b_plan():
     return plan
 
 
+def make_b2_plan():
+    plan=make_b_plan()
+    slot=STORAGE/('iarl_v1_terrain_once_'+B2_PRIOR)
+    pins={'plan.json':(24696,B2_PRIOR),
+          'training.json':(18935,'658e122b105e1aa5f3f3ecb23bc25fa048cce6acdb1e40467e160d258457260c'),
+          'evaluation.json':(748905,'e72114218511518f8e531ce923cec9717c3d7db2c525c1c37cbebb4f820b7299'),
+          'worker_complete.json':(238,'df40d823e48525ed8d78a5e10808ab0b0f50a5cf7b26e8a044b4f3f7bf659343'),
+          'terminal.json':(225,'b55c3986e424763668cac035657d65b01c1ef6dccd7dac9fce4263fdc3c55bd0'),
+          'checkpoint_001310720.json':(519,'347fa297f62f31592fa7466f25a9e81da5d4b53e557091101e8e402c8d9c4e24'),
+          'checkpoint_002621440.json':(519,'f13354f50681433d82e634674f21283af1643b1b6a7a7dcecafacec0a570862b'),
+          'checkpoint_003932160.json':(519,'25e3803543317d06638c024c12c3401dbe364f133131572c121505de76f9a45f'),
+          'checkpoint_005242880.json':(519,'28bf1568cb6e2ef97b36e50d10de862ed77404177cb3c9c10e57bd9a966559b1')}
+    data={k:json.loads(read_pinned(slot/k,dict(bytes=n,sha256=d))) for k,(n,d) in pins.items()}
+    old=data['plan.json'];train=data['training.json'];done=data['worker_complete.json']
+    need(old['schema']==B_SCHEMA and old['source']=='e22cf9f3530f3bef03d9b6beca899f1167f29d9a'
+        and old['b_retained']==plan['b_retained'] and old['recovery_parent']==plan['recovery_parent']
+        and data['terminal.json']['status']=='COMPLETE' and data['terminal.json']['worker_rc']==0
+        and done['training']==receipt(slot/'training.json') and done['evaluation']==receipt(slot/'evaluation.json')
+        and train['new_training_steps']==5242880 and train['actual_adam_updates']==800
+        and len(train['checkpoints'])==4,'B2_RETAINED_B')
+    parents=[dict(label='PROGRESSIVE_R10',row=plan['recovery_parent'],
+                  slot=plan.get('recovery_parent_slot',plan['retained_recovery']['slot']))]
+    for roll,row in zip((5,10,15,20),train['checkpoints']):
+        need(row['steps']==roll*262144 and row['adam']==roll*40 and
+             row==data['checkpoint_%09d.json'%row['steps']],'B2_CHECKPOINT')
+        for k in ('policy','fullstate'):read_pinned(slot/row[k]['name'],row[k])
+        parents.append(dict(label='B_R%d'%roll,row=row,slot=str(slot)))
+    plan.update(schema=B2_SCHEMA,operation='B2_REACHABILITY_THEN_CONDITIONAL_PPO',
+        b2_prior=dict(slot=str(slot),pins={k:dict(bytes=n,sha256=d) for k,(n,d) in pins.items()}),
+        b2_parents=parents,b2_contract=tr.b2_contract(),
+        b2_selection=dict(seed=2602081,repeats=4,horizon=600,episodes=100,controls=60000,
+            banks='train only; development screening, not final holdout',
+            retention='nominal survival and control/position excess; crouch stabilization/handoff within one episode; nominal component RMSE <=1.2 baseline + .02',
+            rank=['kneel stabilization','kneel handoff','negative fatal','first available bilateral load fraction','mean maximum height','negative mean joint excess']),
+        b2_probe=dict(seed=2602091,lanes=8,controls=64,arms=2,
+            first_jump_rad=.10,first_target_tolerance=1e-6,
+            height_gain_m=.02,foot_coverage_gain=.05,foot_load_bw=.10,
+            required_consecutive_loaded_controls=5,
+            gate='measured legacy jump, exact held first target, valid both, no worse fatal or mean/max joint excess, zero target excess, actual loaded foot streak, and height or load coverage gain'),
+        b2_mapping=True,b2_reward=True,train_seed=2602101,eval_seed=2602111,
+        policies=['B2_PARENT','B2_R20'],deadline_seconds=7200)
+    plan['task']=dict(plan['task'],optimizer_policy='fresh Adam after B2 mapping/reward change')
+    return plan
+
+
 def b_bank(plan,name):
     import numpy as np
     data=json.loads(read_pinned(Path(plan['b_retained']['slot'])/name,plan['b_retained']['pins'][name]))
@@ -635,8 +682,8 @@ def plan_for_digest(digest):
     raw=path.read_bytes()
     need(sha(raw)==digest,'APPROVED_DIGEST')
     saved=json.loads(raw)
-    if saved['schema']==B_SCHEMA:current=make_b_plan()
-    else:raise RuntimeError('B_ONLY_BOUNDED_PPO_AUTHORIZED')
+    if saved['schema']==B2_SCHEMA:current=make_b2_plan()
+    else:raise RuntimeError('B2_ONLY_CONDITIONAL_PPO_AUTHORIZED')
     need(raw==canonical(current),'PLAN_DRIFT')
     return current,raw
 
@@ -979,7 +1026,8 @@ def environment_factory(api,plan,slot,claim_name,*,fallen_bank=None):
             phase_commands=plan.get('phase_commands',False),resume_learning=plan.get('resume_learning',False),
             objective_alignment=plan.get('objective_alignment',False),
             functional_handoff=plan.get('functional_handoff',False),bounded_nominal=bounded_nominal,
-            kneel_learning=plan.get('kneel_learning',False))
+            kneel_learning=plan.get('kneel_learning',False),b2_mapping=plan.get('b2_mapping',False),
+            b2_reward=plan.get('b2_reward',False))
         need(seen[-1] is env,'ENVIRONMENT_ID')
         if fallen_bank is not None and 'recovery_check' in plan:
             need(env._recovery_contact_receipt['model_sha256']==plan['recovery_check']['model_sha256'],
@@ -1073,9 +1121,10 @@ def read_bank(plan,name):
 
 def worker(slot,digest):
     plan=verify_claim(slot,digest)
-    need(plan['schema']==B_SCHEMA,'B_ONLY_BOUNDED_PPO_AUTHORIZED')
+    need(plan['schema']==B2_SCHEMA,'B2_ONLY_CONDITIONAL_PPO_AUTHORIZED')
     api=prepare_native(plan)
-    return train_recovery(api,slot,plan)
+    active=b2_admission(api,slot,plan)
+    return train_recovery(api,slot,active)
 
 
 def b_constraint_review(api,slot,env,plan):
@@ -1163,7 +1212,7 @@ def b_native_smoke(api,slot,plan,make_env,parent,generated):
     def subset(tree):return jax.tree_util.tree_map(lambda x:np.asarray(x)[done],tree)
     exact(jax,np,subset(init.data.qpos),subset(after.data.qpos),'B_AUTORESET_QPOS')
     exact(jax,np,subset(init.obs),subset(after.obs),'B_AUTORESET_OBS')
-    for k in ('terrain_recovery','terrain_a3_gait','terrain_a5_window','terrain_b_kneel','terrain_b_potential','terrain_desired_command','command'):
+    for k in ('terrain_recovery','terrain_a3_gait','terrain_a5_window','terrain_b_kneel','terrain_b_potential','terrain_desired_command','command')+(('terrain_b2_anchor',) if plan.get('b2_mapping') else ()):
         exact(jax,np,subset(init.info[k]),subset(after.info[k]),'B_AUTORESET_'+k)
     need(not np.array_equal(np.asarray(init.info['rng']),np.asarray(after.info['rng'])),'B_AUTORESET_RNG')
     record(slot/'b_smoke.json',dict(schema='IARL_V1_B_MIXED_SMOKE_1',lanes=n,controls=2*n,
@@ -1290,8 +1339,9 @@ def train_recovery(api,slot,plan):
         return environment_factory(api,plan,slot,'worker.json',fallen_bank=held if recovery_mode=='kneel' else crouch)(
             evaluation=evaluation,recovery_mode=recovery_mode,bounded_nominal=True)
     ev=evaluate_recovery(api,eval_factory,nets,original,candidate,slot,plan,
-        arms=(('PROGRESSIVE_R10',original),('B_R20',candidate)))
+        arms=((plan['policies'][0],original),(plan['policies'][1],candidate)))
     ev.update(trace_fields=list(tr.A4_TRACE_FIELDS),gait_contract=plan['gait_contract'],b_retained=plan['b_retained'])
+    if plan['schema']==B2_SCHEMA:ev.update(b2_admission=receipt(slot/'b2_admission.json'))
     record(slot/'evaluation.json',ev)
     record(slot/'worker_complete.json',dict(training=receipt(slot/'training.json'),
               evaluation=receipt(slot/'evaluation.json'),zero_sgd_evaluation=True))
@@ -1984,11 +2034,17 @@ def supervise(digest):
         need(rc==0 and (slot/'worker_complete.json').is_file(),'WORKER_FAILED')
         complete=json.loads((slot/'worker_complete.json').read_bytes())
         need(complete['evaluation']==receipt(slot/'evaluation.json'),'FINAL_EVAL_RECEIPT')
-        if plan['schema']==B_SCHEMA:
+        if plan['schema']==B2_SCHEMA:
             import io
             import numpy as np
             need(complete['training']==receipt(slot/'training.json') and complete['zero_sgd_evaluation'] is True,'B_TRAIN_RECEIPT')
             train=json.loads((slot/'training.json').read_bytes())
+            admission=json.loads((slot/'b2_admission.json').read_bytes())
+            need(admission['accepted'] is True and admission['selected'] in plan['b2_parents'] and
+                 admission['selection']==receipt(slot/'selection'/'evaluation.json') and
+                 admission['probe']==receipt(slot/'b2_probe.json') and
+                 train['historical_steps']==admission['selected']['row']['historical_steps']+admission['selected']['row']['steps'],
+                 'B2_ADMISSION_RECEIPT')
             need(train['new_training_steps']==5242880 and train['actual_adam_updates']==800 and
                  train['collector_continuous'] is True and train['forced_epoch_resets']==0,'B_TRAIN_COMPLETION')
             for k,name in (('b_smoke','b_smoke.json'),('constraint_review','b_constraint_review.json')):
@@ -1998,7 +2054,8 @@ def supervise(digest):
                 for k in ('policy','fullstate'):read_pinned(slot/cp[k]['name'],cp[k])
             result=json.loads((slot/'evaluation.json').read_bytes())
             need(len(result['rows'])==80 and all(r['finite'] for r in result['rows']) and
-                 result['zero_sgd'] is True and result['b_retained']==plan['b_retained'],'B_EVAL_COVERAGE')
+                 result['zero_sgd'] is True and result['b_retained']==plan['b_retained'] and
+                 result['b2_admission']==receipt(slot/'b2_admission.json'),'B_EVAL_COVERAGE')
             groups=[json.loads(read_pinned(slot/pin['name'],pin)) for pin in result['groups']]
             need([g['case'] for g in groups]==[c['label'] for c in plan['a5_cases']] and
                  [r for g in groups for r in g['rows']]==result['rows'],'B_GROUP_IDENTITY')
@@ -2101,26 +2158,27 @@ def main():
     group.add_argument('--a4-plan',action='store_true')
     group.add_argument('--a5-plan',action='store_true')
     group.add_argument('--b-plan',action='store_true')
+    group.add_argument('--b2-plan',action='store_true')
     group.add_argument('--check',action='store_true')
     group.add_argument('--recovery-check',action='store_true')
     group.add_argument('--recovery-plan')
     group.add_argument('--run')
     group.add_argument('--worker')
     args=parser.parse_args()
-    if args.plan or args.eval_plan or args.a2_eval_plan or args.a3_plan or args.a4_plan or args.a5_plan or args.recovery_plan or args.check or args.recovery_check:
-        raise RuntimeError('B_ONLY_BOUNDED_PPO_AUTHORIZED')
-    if args.b_plan:
+    if args.plan or args.eval_plan or args.a2_eval_plan or args.a3_plan or args.a4_plan or args.a5_plan or args.b_plan or args.recovery_plan or args.check or args.recovery_check:
+        raise RuntimeError('B2_ONLY_CONDITIONAL_PPO_AUTHORIZED')
+    if args.b2_plan:
         import unittest
         suite=unittest.defaultTestLoader.loadTestsFromName('research.active_recovery.test_terrain_recovery.TerrainRecoveryTest')
         tests=unittest.TextTestRunner(verbosity=2).run(suite)
-        need(tests.wasSuccessful() and tests.testsRun>=32,'B_FOCUSED_REGRESSIONS')
-        plan=make_b_plan()
+        need(tests.wasSuccessful() and tests.testsRun>=35,'B2_FOCUSED_REGRESSIONS')
+        plan=make_b2_plan()
         raw=canonical(plan);digest=sha(raw)
         path=STORAGE/('iarl_v1_terrain_plan_'+digest+'.json')
         if path.exists():need(not path.is_symlink() and path.read_bytes()==raw,'EXISTING_PLAN')
         else:write(path,raw)
-        print('IARL_V1_B_PLAN_FILE='+str(path),flush=True)
-        print('IARL_V1_B_PLAN_SHA256='+digest,flush=True)
+        print('IARL_V1_B2_PLAN_FILE='+str(path),flush=True)
+        print('IARL_V1_B2_PLAN_SHA256='+digest,flush=True)
     elif args.run:supervise(args.run)
     else:
         d=args.worker
