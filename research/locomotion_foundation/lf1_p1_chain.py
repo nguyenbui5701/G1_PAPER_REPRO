@@ -465,8 +465,11 @@ def read_restored_carry(out,receipts,expected,*,cap=PACKET_CAP):
     """
     out=directory(out)
     name='initial_restore_post_-1.leaf'
-    need(digest(expected) and name in receipts and
-         not {'initial_reset_pre_-1.leaf','initial_reset_post_-1.leaf'}&set(receipts),
+    fresh={'initial_reset_pre_-1.leaf','initial_reset_post_-1.leaf'}
+    need(digest(expected) and name in receipts and not fresh&set(receipts) and
+         not any((out/n).exists() or (out/n).is_symlink() or
+                 (out/(n+'.receipt')).exists() or (out/(n+'.receipt')).is_symlink()
+                 for n in fresh),
          'continuation exclusive restored carry origin')
     side=canonical(receipts[name])
     need(read_packet(out/(name+'.receipt'),dict(bytes=len(side),sha256=sha(side)),4096)==side,
