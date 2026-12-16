@@ -415,6 +415,37 @@ class TerrainRecoveryTest(unittest.TestCase):
             np.testing.assert_array_equal(b2_kneel_potential(np,h,up,f,s,bw,kneel=False),
                                           b_kneel_potential(np,h,up,f,s,bw))
 
+    def test_b2_shared_probe_exact_operands(self):
+        from .terrain_runtime import b2_verify_shared_probe
+        n,h=8,4
+        common=dict(initial_qpos=np.zeros((n,36),np.float32),initial_qvel=np.zeros((n,35),np.float32),
+            initial_ctrl=np.zeros((n,29),np.float32),initial_anchor=np.zeros((n,29),np.float32),
+            initial_obs=np.zeros((n,8),np.float32),initial_privileged_obs=np.zeros((n,12),np.float32),
+            initial_rng=np.zeros((n,2),np.uint32),initial_command=np.zeros((n,3),np.float32),
+            initial_seed_index=np.repeat(np.arange(4,dtype=np.int32),2),
+            initial_clock=np.zeros(n,np.int32),initial_tick=np.zeros(n,np.int32),
+            initial_metric__terrain_valid=np.ones(n,np.float32))
+        arrays={'reset_'+k:v.copy() for k,v in common.items()}
+        for label in ('legacy','anchored'):
+            arrays.update({label+'_'+k:v.copy() for k,v in common.items()})
+            arrays[label+'_live']=np.ones((h,n),bool)
+            arrays[label+'_mapping_enabled']=np.full((h,n),label=='anchored',bool)
+            arrays[label+'_action']=np.zeros((h,n,29),np.float32)
+        c=dict(lanes=n,controls=h)
+        self.assertTrue(b2_verify_shared_probe(np,arrays,c)['first_action_exact'])
+        for key,ix,value in (
+            ('anchored_initial_obs',(0,0),1.),
+            ('anchored_initial_ctrl',(0,0),np.float32(-0.)),
+            ('anchored_initial_metric__terrain_valid',(0,),np.nan),
+            ('anchored_initial_rng',(0,0),1),
+            ('anchored_action',(0,0,0),.1),
+            ('anchored_mapping_enabled',(0,0),False)):
+            old=arrays[key][ix].copy()
+            arrays[key][ix]=value
+            with self.assertRaises(RuntimeError):b2_verify_shared_probe(np,arrays,c)
+            arrays[key][ix]=old
+        self.assertTrue(b2_verify_shared_probe(np,arrays,c)['shared_reset'])
+
     def test_b2_wrapped_clock_active_prefix(self):
         from .terrain_runtime import b2_verify_probe_clock
         live=np.array([[1,1],[1,1],[1,0],[1,0]],bool)
