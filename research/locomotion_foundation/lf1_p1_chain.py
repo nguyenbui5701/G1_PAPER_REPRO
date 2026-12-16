@@ -318,3 +318,128 @@ def replay_integrated_candidate(np,root,header,journal,chain_receipt,model,limit
     return dict(chain=chain,measurements=measured,integrated_state_measurement_replay=True,
                 optimizer_evidence_verified=False,rng_replay_verified=False,
                 fullstate_parent_bound=False,committed=False,runtime_authorized=False)
+
+
+CONTINUATION_SCHEMA='LF1_WP5_CONTINUATION_SHARDED_STATE_1'
+CONTINUATION_SHARD=64
+
+
+def _continuation_layout(lanes,rollout):
+    from .lf1_p1_state import continuation_counters
+    counters=continuation_counters(rollout)
+    need(type(lanes) is int and (lanes==LANES or lanes==256 and rollout==1),
+         'continuation checkpoint width')
+    return counters
+
+
+def write_continuation_state(path,jax,np,learner,shards,*,lanes,plan,parent,
+                             storage_cap,reserve_bytes):
+    """Durable, bounded, lossless checkpoint, one shared learner.
+
+    Caller supplies accepted ordered carry shards; no global carry assembly.
+    The exclusive manifest is written LAST. Partial directories are evidence,
+    not checkpoints. No deletion, publication of a committed parent or grant.
+    """
+    from .lf1_p1_state import continuation_learner_identity,continuation_shard_keys
+    path=Path(path)
+    counters=continuation_learner_identity(np,learner)
+    need(counters==_continuation_layout(lanes,counters['rollouts']) and
+         digest(plan) and digest(parent) and
+         type(storage_cap) is int and storage_cap>0 and
+         type(reserve_bytes) is int and reserve_bytes>0 and
+         type(shards) in (list,tuple) and len(shards)==lanes//CONTINUATION_SHARD,
+         'continuation checkpoint contract')
+    directory(path.parent)
+    path.mkdir(exist_ok=False)
+    logical=stored=0;keys=set();parts=[]
+    def put(name,value):
+        nonlocal logical,stored
+        raw=leaf_packet(jax,np,value,PACKET_CAP)
+        encoded=encode_wp5_packet(raw,PACKET_CAP)
+        fs=os.statvfs(path)
+        need(stored+len(encoded)<=storage_cap and
+             fs.f_bavail*fs.f_frsize>=reserve_bytes+len(encoded),
+             'continuation checkpoint storage STOP')
+        receipt=write_packet(path/name,encoded,PACKET_CAP)
+        # Compare against the exact immutable producer bytes, including the
+        # stored receipt; the independent restore never needs these bytes.
+        read_wp5_packet(path/name,receipt,PACKET_CAP,expected=raw)
+        logical+=len(raw);stored+=receipt['bytes']
+        return dict(receipt=receipt,logical_bytes=len(raw),logical_sha256=sha(raw))
+    shared=put('learner.leaf',learner)
+    for i,shard in enumerate(shards):
+        for leaf in jax.tree_util.tree_leaves(shard):
+            need(hasattr(leaf,'shape') and len(leaf.shape)>0 and
+                 leaf.shape[0]==CONTINUATION_SHARD,'continuation carry lane shape')
+        ids=continuation_shard_keys(np,shard)
+        need(len(set(ids))==len(ids) and not keys.intersection(ids),
+             'continuation duplicate reset key')
+        keys.update(ids)
+        parts.append(dict(offset=i*CONTINUATION_SHARD,lanes=CONTINUATION_SHARD,
+            **put('carry_%03d.leaf'%i,shard)))
+    m=dict(schema=CONTINUATION_SCHEMA,plan=plan,parent=parent,lanes=lanes,
+           counters=counters,learner=shared,shards=parts,
+           logical_bytes=logical,stored_bytes=stored)
+    raw=canonical(m)
+    fs=os.statvfs(path)
+    need(stored+len(raw)<=storage_cap and fs.f_bavail*fs.f_frsize>=reserve_bytes+len(raw),
+         'continuation checkpoint manifest storage STOP')
+    # Account allocated bytes (including directory and filesystem block
+    # rounding) before making the manifest visible as a complete checkpoint.
+    allocated=sum(p.stat().st_blocks*512 for p in path.iterdir())+path.stat().st_blocks*512
+    bound=max(fs.f_frsize,4096)
+    need(allocated+((len(raw)+bound-1)//bound+2)*bound<=storage_cap,
+         'continuation checkpoint allocated storage STOP')
+    receipt=write_packet(path/'manifest.json',raw,MANIFEST_CAP)
+    fd=os.open(path.parent,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
+    try:os.fsync(fd)
+    finally:os.close(fd)
+    return receipt
+
+
+def restore_continuation_state(path,jax,np,receipt,learner_template,shard_template,device,
+                               *,lanes,rollout,plan,parent):
+    """Cold typed restore, requiring independently pinned manifest/lineage.
+
+    Returns shared learner and ordered device shards, never a giant packet.
+    This proves checkpoint integrity, not rollout acceptance or authorization.
+    """
+    from .lf1_p1_state import (restore_continuation_packet,continuation_learner_identity,
+                              continuation_shard_keys)
+    path=directory(path)
+    expected=_continuation_layout(lanes,rollout)
+    need(digest(plan) and digest(parent),'continuation checkpoint expected lineage')
+    m=manifest(path/'manifest.json',receipt,MANIFEST_CAP)
+    need(set(m)=={'schema','plan','parent','lanes','counters','learner','shards',
+                 'logical_bytes','stored_bytes'} and m['schema']==CONTINUATION_SCHEMA and
+         m['plan']==plan and m['parent']==parent and m['lanes']==lanes and
+         m['counters']==expected and type(m['shards']) is list and
+         len(m['shards'])==lanes//CONTINUATION_SHARD,'continuation checkpoint manifest')
+    names={'manifest.json','learner.leaf'}|{'carry_%03d.leaf'%i for i in range(len(m['shards']))}
+    need({p.name for p in path.iterdir()}==names,'continuation checkpoint file inventory')
+    logical=stored=0
+    def get(name,row,template):
+        nonlocal logical,stored
+        need(set(row)=={'receipt','logical_bytes','logical_sha256'} and
+             type(row['logical_bytes']) is int and 0<row['logical_bytes']<=PACKET_CAP and
+             digest(row['logical_sha256']),'continuation checkpoint packet inventory')
+        raw=read_wp5_packet(path/name,row['receipt'],PACKET_CAP)
+        need(len(raw)==row['logical_bytes'] and sha(raw)==row['logical_sha256'],
+             'continuation checkpoint logical identity')
+        logical+=len(raw);stored+=row['receipt']['bytes']
+        return restore_continuation_packet(jax,np,raw,template,device)
+    learner=get('learner.leaf',m['learner'],learner_template)
+    need(continuation_learner_identity(np,learner)==expected,'continuation restored counters')
+    parts=[];keys=set()
+    for i,row in enumerate(m['shards']):
+        need(type(row) is dict and set(row)=={'offset','lanes','receipt','logical_bytes','logical_sha256'} and
+             row['offset']==i*CONTINUATION_SHARD and row['lanes']==CONTINUATION_SHARD,
+             'continuation checkpoint shard order')
+        shard=get('carry_%03d.leaf'%i,{k:v for k,v in row.items() if k not in ('offset','lanes')},
+                  shard_template)
+        ids=continuation_shard_keys(np,shard)
+        need(len(set(ids))==len(ids) and not keys.intersection(ids),
+             'continuation restored duplicate reset key')
+        keys.update(ids);parts.append(shard)
+    need(logical==m['logical_bytes'] and stored==m['stored_bytes'],'continuation byte accounting')
+    return learner,tuple(parts)
