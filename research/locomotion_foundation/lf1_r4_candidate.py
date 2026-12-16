@@ -1002,12 +1002,11 @@ class _WP5CompiledForward:
         return self._execute(data,require_cached=require_cached,widths=(64,16,8,4,2,1))
 
     def grouped_forward(self,shards,*,require_cached=False,_profile_journals=None):
-        """Held CPU fixture for wide forward ABI, not live G1 dispatch.
+        """Exact shard split; native calls only in the distinct forward-only profile.
 
-        Reuse the model-bound forward kernel at 128/256/512 lanes and split
-        every output leaf into its original 64-lane evidence shard. A real
-        grouped scan/control scheduler must separately reserve each journal
-        and preserve shard-local stop/terminal decisions before GPU use.
+        The normal CPU fixture remains held. Actual G1 needs an approved
+        monitored claim and all per-shard forward journals before launch.
+        No Euler, control acceptance, terminal or production scheduler.
         """
         import jax.numpy as jp
         jax=self.jax
@@ -5201,7 +5200,7 @@ def bind_wp2_model(api, root, inputs, r3_raw, *, research_cap=3,adaptive=False,s
             solved,ex,meta,h=result
             raw=leaf_packet(jax,np,dict(data=solved,exit=pack_exit(jp,ex),metadata=meta,history=h),cap)
             return write_packet(path/'output.leaf',raw,cap)
-        groups=[];base=None;geometry=None
+        groups=[];geometry=None
         for width,rep,ids in wp5_grouped_profile_schedule():
             wp5_live_worker()
             directory=out/('w%03d_r%d'%(width,rep))
@@ -5213,8 +5212,15 @@ def bind_wp2_model(api, root, inputs, r3_raw, *, research_cap=3,adaptive=False,s
                 require_cached=bool(rep),_profile_journals=journals)
             finished=time.monotonic_ns()
             receipts={str(i):record(path,result) for i,path,result in zip(ids,paths,parts)}
-            groups.append(dict(width=width,repeat=rep,shards=list(ids),timing=timing,
-                wall_ns=finished-began,evidence_ns=time.monotonic_ns()-finished,outputs=receipts))
+            mem=jax.devices()[0].memory_stats() or {}
+            group=dict(width=width,repeat=rep,shards=list(ids),timing=timing,
+                wall_ns=finished-began,evidence_ns=time.monotonic_ns()-finished,outputs=receipts,
+                allocator_peak_bytes_in_use=mem.get('peak_bytes_in_use'))
+            groups.append(group)
+            write_packet(directory/('group_%03d.json'%ids[0]),canon(group),65536)
+            print('WP5_GROUPED_FORWARD_GROUP '+canon(dict(width=width,repeat=rep,shards=list(ids),
+                wall_ns=group['wall_ns'],execute_ns=timing['execute_ns'],cache_hit=timing['cache_hit'],
+                allocator_peak_bytes_in_use=group['allocator_peak_bytes_in_use'])).decode(),flush=True)
             # Same actual 64-lane solved operands, exact three FK pose sets.
             # Measure FK batching only, not the full geometry proposal or SPS.
             if width==64 and rep==1 and ids==(1,):
@@ -5257,6 +5263,7 @@ def bind_wp2_model(api, root, inputs, r3_raw, *, research_cap=3,adaptive=False,s
             attempts,trials=map(int,jax.device_get(compiled_forward.counts(result[3])))
             op('END','forward',0,1,dict(attempts=attempts,positive_trials=trials))
             recovery=dict(input=inp,output=record(path,result),timing=timing,logical_lane=764)
+            write_packet(path/'result.json',canon(recovery),65536)
         return dict(schema='LF1_RETAINED_GROUPED_WORKER_1',inputs=input_receipts,groups=groups,
             geometry=geometry,recovery=recovery,optimizer_updates=0,training_rows=0,
             new_resets=0,new_integrations=0,production_sps_measured=False,training_authorized=False)
