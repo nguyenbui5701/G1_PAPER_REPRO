@@ -319,14 +319,18 @@ def _candidate_rollout(jax,jp,np,optax,stats,losses,network,state,audited,
     # Reuse only kernels owned by the exact existing bound network. Recovery
     # and legacy callers without this lifetime binding retain their old path.
     owner=getattr(wp5,'_learner',None)
-    if owner is not None and owner[2] is network and hasattr(owner[1],'optimizer_kernels'):
-        grad_fn,apply=owner[1].optimizer_kernels
+    cache_owner=owner[1] if owner is not None and owner[2] is network else None
+    kernels=getattr(cache_owner,'_wp5_optimizer_kernels',None)
+    if kernels is not None:
+        grad_fn,apply=kernels
     else:
         grad_fn=compiled_gradient(jax,losses,network)
         @jax.jit
         def apply(p,o,g):
             u,n=optimizer.update(g,o,p)
             return optax.apply_updates(p,u),n,u
+        if cache_owner is not None:
+            cache_owner._wp5_optimizer_kernels=(grad_fn,apply)
     previous=pack(jax,np,dict(params=params,optimizer=os))
     initial_optimizer=write_packet(work/'initial_optimizer.leaf',previous,PACKET_CAP)
     receipts=[]
