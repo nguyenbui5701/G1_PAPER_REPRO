@@ -8534,7 +8534,7 @@ def wp5_live_worker(*,capture=None,plan_sha256=None,operation=None):
     return context
 
 
-def wp5_native_worker(*,r5_fresh=False,pilot_sha256=None):
+def wp5_native_worker(*,r5_fresh=False,pilot_sha256=None,continuation_sha256=None):
     """Run the exact claimed scratch worker."""
     import os,time,signal,ctypes,math,resource
     from contextlib import ExitStack
@@ -8551,15 +8551,17 @@ def wp5_native_worker(*,r5_fresh=False,pilot_sha256=None):
          ctypes.CDLL(None,use_errno=True).prctl(1,signal.SIGKILL,0,0,0)==0 and os.getppid()==pid,
          'WP5 worker parent death guard')
     pilot=pilot_sha256 is not None
-    context=wp5_native_context(reserved=True,r5_fresh=r5_fresh,pilot_sha256=pilot_sha256)
+    continuation=continuation_sha256 is not None
+    training=pilot or continuation
+    argv=dict(r5_fresh=r5_fresh,pilot_sha256=pilot_sha256,continuation_sha256=continuation_sha256)
+    context=wp5_native_context(reserved=True,**argv)
     root,c,slot,seal,auth,raw,evidence=context
-    argv=dict(r5_fresh=r5_fresh,pilot_sha256=pilot_sha256)
     t._gradient_cmdline(pid,_wp5_argv('wp5_native_supervise',**argv))
     t._gradient_cmdline(os.getpid(),_wp5_argv('wp5_native_worker',**argv))
-    if pilot:
+    if training:
         wp5_reader_environment(os.environ)
         t.gradient_dependency_inventory(root)
-        need(t._stop_log_bytes(slot/'plan.json')==b.canon(seal),'WP5 pilot reserved plan')
+        need(t._stop_log_bytes(slot/'plan.json')==b.canon(seal),'WP5 reserved training plan')
     claim=nq.exact_json(t._stop_log_bytes(slot/'claim.json'))
     deadline=claim['deadline']
     need(type(deadline) in (int,float) and math.isfinite(deadline) and
@@ -8572,13 +8574,14 @@ def wp5_native_worker(*,r5_fresh=False,pilot_sha256=None):
          'WP5 dispatch identity')
     def save(name,value):return write_packet(slot/name,b.canon(value),16777216)
     save('worker_once.json',dict(pid=os.getpid(),auth=auth,dispatch_sha256=b.sha(dispatch)))
-    _WP5_ACTIVE_WORKER=(os.getpid(),context,pid,deadline,set()) if pilot else (os.getpid(),context,pid,deadline)
+    _WP5_ACTIVE_WORKER=(os.getpid(),context,pid,deadline,dict(rollout=-1,dispatches=set())) if continuation else (
+        (os.getpid(),context,pid,deadline,set()) if pilot else (os.getpid(),context,pid,deadline))
     seal_path,grant_path=(WP5_R5_FRESH_SEAL,WP5_R5_FRESH_GRANT) if r5_fresh else (WP5_SEAL,WP5_GRANT)
     def live():
         wp5_live_worker()
         need(nq.git(root,'rev-parse','HEAD').decode().strip()==auth['head'] and
              not nq.git(root,'status','--porcelain','--untracked-files=no') and
-             (t._stop_log_bytes(slot/'plan.json')==b.canon(seal) if pilot else
+             (t._stop_log_bytes(slot/'plan.json')==b.canon(seal) if training else
               b.sha(t._stop_log_bytes(root/seal_path))==auth['seal_sha256'] and
               b.sha(t._stop_log_bytes(root/grant_path))==auth['grant_sha256']),'WP5 live source drift')
     witness=WarningWitness()
@@ -8630,16 +8633,17 @@ def wp5_native_worker(*,r5_fresh=False,pilot_sha256=None):
                  for x in witness.receipt()['warnings']),'WP5 continuation deadline or precision warning')
             return
         with witness,ExitStack() as stack:
-            inputs=b._historical_inputs(root,seal['r15_archive'],crb_binding=pilot)
+            inputs=b._historical_inputs(root,seal['r15_archive'],crb_binding=training)
             old.historical_check(inputs)
             # Source inventory explicitly requires a fresh interpreter.
             # Authenticate the sealed projection before the loader imports native packages.
             prepared=prepare_native_source()
             projected=wp4_host_projection((root/'research/locomotion_foundation/native_binding.py').read_bytes(),
                 Path(prepared['source_path']).read_bytes(),research_batch=True,pilot_held=pilot,
-                viability_terminal=pilot and seal.get('viability_terminal_rule') is not None,
+                continuation_held=continuation,
+                viability_terminal=training and seal.get('viability_terminal_rule') is not None,
                 viability_rule=seal.get('viability_terminal_rule','ACCEPTED_BOUNDARY_OUTWARD_20MS_V1'),
-                lane_local=pilot and seal.get('lane_local_rule')=='ACCEPTED_PREFIX_EVENT_V1')
+                lane_local=training and seal.get('lane_local_rule')=='ACCEPTED_PREFIX_EVENT_V1')
             need({k:b.sha(v.encode()) for k,v in projected.items()}==seal['projection'],'WP5 projection identity')
             scope=dict(vars(nq),require_grant=live)
             exec(compile(old._loader_source(),'<WP5 exact held loader>','exec',dont_inherit=True),scope)
@@ -8650,7 +8654,7 @@ def wp5_native_worker(*,r5_fresh=False,pilot_sha256=None):
                 for key,installer in [('collision_adapter',mb.install_plane_box_adapter),
                     ('solver_adapter',mb.install_cpu_style_solver_adapter),
                     ('spatial_force_adapter',mb.install_spatial_force_adapter)]:
-                    if pilot and key=='spatial_force_adapter':
+                    if training and key=='spatial_force_adapter':
                         api[key],undo=installer(root,c,api,deterministic_crb=True)
                         stack.callback(undo)
                         crb=api[key].pop('deterministic_crb')
@@ -8668,8 +8672,76 @@ def wp5_native_worker(*,r5_fresh=False,pilot_sha256=None):
             save('optimizer_binding.json',t.bind_installed_optimizer(api['optax']))
             plan=seal['contract']
             with jax.experimental.enable_x64():
-                bound=bind_wp2_model(api,root,inputs,raw,research_cap=12,adaptive=not (r5_fresh or pilot),
-                    search_rule=WP5_R5_SEARCH_RULE if r5_fresh or pilot else None)
+                bound=bind_wp2_model(api,root,inputs,raw,research_cap=12,adaptive=not (r5_fresh or training),
+                    search_rule=WP5_R5_SEARCH_RULE if r5_fresh or training else None)
+                if continuation:
+                    from .lf1_p0 import JournalWriter,read_journal,replay
+                    from .lf1_p1_chain import manifest
+                    from .lf1_p1_state import continuation_counters
+                    stage=_WP5_ACTIVE_WORKER[4]
+                    state=None;learner=None;journal=None;previous=None;pins=[]
+                    block_started=time.monotonic()
+                    try:
+                        for local in range(plan['rollouts']):
+                            live()
+                            need(stage['rollout']==local-1,'WP5 continuation monotonic rollout')
+                            stage['rollout']=local;stage['dispatches'].clear()
+                            part=t._exclusive_directory(slot/('physical_%02d'%local))
+                            c2_budget=dict(limit=plan['max_extra_lane_forwards'],charged=0,pending=None)
+                            captures=[t.WP5EvidenceCapture(t._exclusive_directory(part/('shard_%03d'%i)),jax,np,
+                                attempt_bytes=plan['shard_bytes'],reserve_bytes=plan['reserve_bytes'],
+                                packet_cap=plan['packet_cap'],external=True,compact=True,c2_segmented=True,c2_budget=c2_budget)
+                                for i in range(plan['lanes']//plan['shard_lanes'])]
+                            rollout=t.WP5Rollout(api,bound,projected,prepared,c['limits'],inputs,evidence['setup'],
+                                auth['plan_sha256'],captures,c2_held=True,continuation_held=True)
+                            rollout.deadline=min(deadline,time.monotonic()+plan['rollout_deadline_seconds'])
+                            reset_key=jax.random.fold_in(jax.random.PRNGKey(seal['seed']),seal['seed_tags']['reset'])
+                            if local==0:
+                                with jax.experimental.disable_x64():
+                                    model_data=api['mjx'].make_data(api['env'].mjx_model)
+                                state=rollout.initialize_continuation_parent(api,model_data,reset_key)
+                                learner=rollout._learner
+                                initial=t.pack(jax,np,rollout.boundary(state,False),t.CAP)
+                                h=header(1,auth['parent_sha256'],t.sha(initial),seal['source'],
+                                         auth['plan_sha256'],seal['seed_sha256'],continuation=True)
+                                journal=JournalWriter(slot/'journal.jsonl',h)
+                            else:
+                                prev=manifest(slot/'checkpoints'/('reviewed_%02d.json'%local),previous,t.MANIFEST_CAP)
+                                m=manifest(slot/'checkpoints'/('rollout_%02d'%local)/'manifest.json',
+                                           prev['checkpoint'],t.MANIFEST_CAP)
+                                restored=tuple(jax.tree_util.tree_map(lambda x:x[i:i+rollout.size],state['environment'])
+                                               for i in range(0,rollout.lanes,rollout.size))
+                                hashes=tuple(row['logical_sha256'] for row in m['shards'])
+                                rollout._learner=learner
+                                state=dict(state,environment=rollout.initialize(reset_key,restored=restored,restored_hashes=hashes))
+                                del restored
+                            state,result=rollout.transaction(api,state,h,journal=journal,local_rollout=local,previous=previous)
+                            previous=result['reviewed_boundary'];pins.append(previous)
+                            need(c2_budget['pending'] is None and
+                                 all(state[k]==v for k,v in continuation_counters(local+2).items()),
+                                 'WP5 continuation accepted counters')
+                            live()
+                            # Drop per-rollout audit objects; only bound model,
+                            # executable cache, learner and accepted carry persist.
+                            del result,rollout,captures
+                        need(read_journal(journal.path)==journal.records,'WP5 continuation final journal')
+                        status=replay(h,journal.records)
+                        need(status['structural_complete'] and status['completed_rollouts']==plan['rollouts'],
+                             'WP5 continuation final block inventory')
+                    finally:
+                        if journal is not None:journal.close()
+                    elapsed=time.monotonic()-block_started
+                    memory=jax.devices()[0].memory_stats() or {}
+                    receipt=save('candidate.json',dict(schema='LF1_WP5_CONTINUATION_WORKER_RESULT_1',
+                        auth=auth,header=h,reviewed_boundaries=pins,counters=continuation_counters(plan['rollouts']+1),
+                        journal_sha256=status['journal_sha256'],elapsed_seconds=elapsed,
+                        training_worker_sps=plan['block_controls']/elapsed,
+                        worker_peak_rss_bytes=int(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss)*1024,
+                        allocator_peak_bytes_in_use=memory.get('peak_bytes_in_use'),
+                        committed=False,production_authorized=False,scientific_acceptance=False))
+                    print('WP5_CONTINUATION_COLD_RECEIPT '+b.canon(dict(auth=auth,candidate=receipt)).decode(),flush=True)
+                    live()
+                    return
                 c2_budget=dict(limit=plan['max_extra_lane_forwards'],charged=0,pending=None) if pilot else None
                 captures=[t.WP5EvidenceCapture(t._exclusive_directory(slot/('shard_%03d'%i)),jax,np,
                     attempt_bytes=plan['shard_bytes'],reserve_bytes=plan['reserve_bytes'],
