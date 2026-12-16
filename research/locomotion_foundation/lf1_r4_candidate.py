@@ -8830,7 +8830,7 @@ def wp5_native_supervise(*,r5_fresh=False,pilot_sha256=None,continuation_sha256=
         cwd=root,environ=dict(os.environ),sample=sample,
         deadline_seconds=deadline-time.monotonic(),interval_seconds=plan['sample_interval_seconds'],
         log_cap=plan['stop_bytes'],deadline_at=deadline,
-        resource_cap=plan.get('monitor_resource_bytes',t.MANIFEST_CAP))
+        resource_cap=plan.get('monitor_resource_bytes',t.MANIFEST_CAP),continuation_progress=continuation)
     if continuation:
         from .lf1_r4_solver_exit_witness import read_wp5_continuation_exit
         error=None;review=None
