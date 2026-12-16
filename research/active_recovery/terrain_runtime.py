@@ -212,6 +212,14 @@ def recovery_base_plan():
         optimizer_initialization='fresh Adam, exact R38 policy and normalizer',
         recovery_reward=dict(potential_scale=.20,step_cost=.002,stabilization_once=.10,
                              resume_once=.40,natural_fall_penalty=1.,terminal_penalty=.20))
+    plan['task']=dict(plan['task'],schema='IARL_V1_GETUP_RESUME_DEV_1',
+        parent=str(Path(retained['slot'])/parent['policy']['name']),
+        historical_steps=45613056,policy_sha256=parent['policy']['sha256'],
+        fullstate_sha256=parent['fullstate']['sha256'],
+        slope_train_deg=[0,5,-5],slope_eval_deg=[0,5,-5],
+        optimizer_policy='fresh Adam for recovery MDP')
+    plan.update(eval_angles=[0,5,-5],eval_headings_rad=[0.],eval_speeds=[.2],
+                eval_repeats=8,bank_check_lanes=256)
     return plan
 
 
@@ -224,7 +232,8 @@ def make_recovery_plan(check_dir):
     need(check['schema']=='IARL_V1_RECOVERY_SHORT_CHECK_1' and
          check['base_plan_sha256']==sha(canonical(plan)) and check['source']==plan['source']
          and check['new_training_steps']==check['optimizer_updates']==0
-         and check['autoreset_verified'] is True and check['all_bank_indices_verified'] is True,
+         and check['autoreset_verified'] is True and check['all_bank_indices_verified'] is True
+         and check['same_episode_verified'] is True,
          'RECOVERY_CHECK_RECEIPT')
     for name,pin in check['banks'].items():read_pinned(path/name,pin)
     need(set(check['banks'])=={'train_bank.json','eval_bank.json'},'RECOVERY_BANK_INVENTORY')
@@ -294,7 +303,7 @@ def evaluation_scan(jax,jp,env,policy,params,init,horizon,*,recovery=False):
         return jax.tree_util.tree_map(lambda x,y:jp.where(
             mask.reshape(mask.shape+(1,)*(x.ndim-mask.ndim)),x,y),a,b)
     def one(c,tick):
-        state,live,count,sums,fault,totals,first_event=c
+        state,live,count,sums,fault,totals,first_event,success_witness=c
         safe=choose(live,state,init)
         action,_=policy((params[0],params[1].policy),deterministic=True)(
             safe.obs,jax.random.PRNGKey(0))
@@ -310,11 +319,15 @@ def evaluation_scan(jax,jp,env,policy,params,init,horizon,*,recovery=False):
             hit=jp.stack(tuple(after.metrics['getup_'+k]>0 for k in events),axis=-1)&valid[:,None]
             totals=totals+hit.astype(jp.int32)
             first_event=jp.where(hit&(first_event<0),tick,first_event)
-        return (choose(valid,after,state),live_next,count,sums,fault,totals,first_event),None
+            success=valid&(after.metrics['getup_success']>0)
+            evidence=jp.stack((after.metrics['getup_tracking_ticks'],
+                               after.metrics['getup_support_switches']),axis=-1).astype(jp.int32)
+            success_witness=jp.where(success[:,None],evidence,success_witness)
+        return (choose(valid,after,state),live_next,count,sums,fault,totals,first_event,success_witness),None
     z=(init,jp.ones(n,jp.bool_),jp.zeros(n,jp.int32),
        jp.zeros((n,len(metrics)),jp.float32),jp.zeros(n,jp.bool_),
-       jp.zeros((n,len(events)),jp.int32),jp.full((n,len(events)),-1,jp.int32))
-    (end,live,count,sums,fault,totals,first_event),_=jax.lax.scan(one,z,jp.arange(horizon,dtype=jp.int32))
+       jp.zeros((n,len(events)),jp.int32),jp.full((n,len(events)),-1,jp.int32),jp.zeros((n,2),jp.int32))
+    (end,live,count,sums,fault,totals,first_event,success_witness),_=jax.lax.scan(one,z,jp.arange(horizon,dtype=jp.int32))
     # EpisodeWrapper's terminal at the horizon is a timeout, not a fall.
     timeout=(end.info['truncation']>0)&(count==horizon)&~fault
     result=dict(count=count,sums=sums,fault=fault,
@@ -326,7 +339,7 @@ def evaluation_scan(jax,jp,env,policy,params,init,horizon,*,recovery=False):
                 initial_min_dist=init.metrics['terrain_min_plane_dist'],
                 final_qpos=end.data.qpos)
     if recovery:
-        result.update(event_totals=totals,first_event=first_event,
+        result.update(event_totals=totals,first_event=first_event,success_witness=success_witness,
             seeded=init.info['terrain_seeded_start'],seed_index=init.info['terrain_seed_index'])
     return result
 
@@ -760,11 +773,15 @@ def evaluate_recovery(api,make_env,nets,original,candidate,slot,plan):
                      and (not counts['seeded_getup_success'] or bool(seeded[i]))
                      and (not counts['physical_fall_success'] or (not bool(seeded[i]) and counts['fall_event']==1))
                      and (not counts['success'] or (first['stabilized'] is not None and
-                            first['success']>first['stabilized'])),'RECOVERY_EVENT_IDENTITY')
+                            first['success']>first['stabilized'] and
+                            out['success_witness'][i,0]>=plan['task']['recovery_spec']['resume_ticks'] and
+                            out['success_witness'][i,1]>=plan['task']['recovery_spec']['min_support_switches'])),'RECOVERY_EVENT_IDENTITY')
                 group_rows.append(dict(policy=name,mode=mode,slope_deg=float(grade),
                     seed_index=i%repeats,seeded=bool(seeded[i]),bank_index=int(out['seed_index'][i]),
                     active_controls=c,dispatched_controls=horizon,finite=valid,
                     survived=bool(out['survived'][i]) and valid,events=counts,first_event=first,
+                    resume_tracking_ticks=int(out['success_witness'][i,0]),
+                    resume_support_switches=int(out['success_witness'][i,1]),
                     tracking_rmse=np.sqrt(sums[:3]/c).tolist() if c and valid else None,
                     world_x_displacement=float(out['final_qpos'][i,0]-out['initial_qpos'][i,0]) if valid else None,
                     mean_slip_mps=float(sums[4]/c) if c and valid else None,
@@ -801,16 +818,19 @@ def recovery_check():
     banks and the real recovery AutoReset adapter. No PPO updates."""
     import tempfile
     import unittest
-    import mujoco
     plan=recovery_base_plan()
+    from m462_ppo_warmstart_run import sample_gpu
+    before=sample_gpu()
+    need(before['total_mib']==12288 and before['used_mib']<plan['sampled_gpu_mib_cap'],'RECOVERY_CHECK_GPU')
     slot=Path(tempfile.mkdtemp(prefix='iarl_v1_recovery_check_',dir=STORAGE))
     record(slot/'check.claim.json',dict(scope='RECOVERY_BANK_AND_NATIVE_LIFECYCLE_ZERO_SGD',source=plan['source']))
     print('IARL_V1_RECOVERY_CHECK_SLOT='+str(slot),flush=True)
     suite=unittest.defaultTestLoader.loadTestsFromName(
         'research.active_recovery.test_terrain_recovery.TerrainRecoveryTest')
     tests=unittest.TextTestRunner(verbosity=2).run(suite)
-    need(tests.wasSuccessful(),'RECOVERY_TESTS')
+    need(tests.wasSuccessful() and tests.testsRun>=8,'RECOVERY_TESTS')
     api=prepare_native(plan)
+    import mujoco
     jax,jp,np=api['jax'],api['jp'],api['np']
     wrapper,registry=api['wrapper'],api['registry']
     parent=load_recovery_parent(api,plan)
@@ -824,15 +844,15 @@ def recovery_check():
         raw={**bank,'qpos':bank['qpos'].tolist(),'qvel':bank['qvel'].tolist()}
         banks[name]=record(slot/name,raw)
         env=environment_factory(api,plan,slot,'check.claim.json',fallen_bank=bank)(recovery_mode='seeded')
-        n=256
+        n=plan['bank_check_lanes']
         keys=lambda offset:jax.random.split(jax.random.PRNGKey(seed+offset),n)
         rand=tr.slope_randomizer(jax,jp,registry.get_domain_randomizer(api['ENV']),
                                  env._floor_geom_id,angles=np.zeros(n,np.float32))
         batched=wrapper.BraxDomainRandomizationVmapWrapper(env,functools.partial(rand,rng=keys(1)))
-        # Use the original EpisodeWrapper and actual production autoreset
-        # implementation; a 1-control timeout exercises every reset lane.
+        # Two controls expose both a true continuation and a forced episode
+        # boundary using the exact production autoreset implementation.
         task=checked_reset(api,plan,recovery_autoreset(api,
-             wrapper.BraxAutoResetWrapper(EpisodeWrapper(batched,episode_length=1,action_repeat=1))))
+             wrapper.BraxAutoResetWrapper(EpisodeWrapper(batched,episode_length=2,action_repeat=1))))
         initial=jax.jit(task.reset)(keys(2));jax.block_until_ready(initial)
         need(np.all(np.asarray(initial.info['terrain_seeded_start'])) and
              set(np.asarray(initial.info['terrain_seed_index']).tolist())==set(range(len(bank['posture']))),
@@ -840,24 +860,40 @@ def recovery_check():
         def one(state):
             action,_=policy(state.obs,jax.random.PRNGKey(0))
             return task.step(state,action)
-        after=jax.jit(one)(initial);jax.block_until_ready(after)
-        need(np.all(np.asarray(after.done)==1) and
-             np.all(np.asarray(after.info['terrain_valid'])==1) and
-             not np.any(np.asarray(after.metrics['getup_success'])),'RECOVERY_AUTORESET_TERMINAL')
-        exact(jax,np,initial.data.qpos,after.data.qpos,'RECOVERY_AUTORESET_QPOS')
-        exact(jax,np,initial.obs,after.obs,'RECOVERY_AUTORESET_OBS')
+        run=jax.jit(one)
+        mid=run(initial);jax.block_until_ready(mid)
+        continuing=np.asarray(mid.done)==0
+        indices=np.asarray(initial.info['terrain_seed_index'])
+        need(set(indices[continuing].tolist())==set(range(len(bank['posture']))) and
+             np.all(np.asarray(mid.info['terrain_recovery']['age'])[continuing]==1)
+             and np.all(np.asarray(mid.info['terrain_recovery']['seeded_fall'])[continuing]),
+             'RECOVERY_SAME_EPISODE_CONTINUATION')
+        after=run(mid);jax.block_until_ready(after)
+        done=np.asarray(after.done)==1
+        need(np.all(done[continuing]) and np.all(np.asarray(mid.info['terrain_valid'])==1)
+             and np.all(np.asarray(after.info['terrain_valid'])==1)
+             and not np.any(np.asarray(mid.metrics['getup_success']))
+             and not np.any(np.asarray(after.metrics['getup_success'])),'RECOVERY_AUTORESET_TERMINAL')
+        def subset(tree):
+            return jax.tree_util.tree_map(lambda x:np.asarray(x)[done],tree)
+        exact(jax,np,subset(initial.data.qpos),subset(after.data.qpos),'RECOVERY_AUTORESET_QPOS')
+        exact(jax,np,subset(initial.obs),subset(after.obs),'RECOVERY_AUTORESET_OBS')
         for k in initial.info['terrain_first_info']:
-            exact(jax,np,initial.info[k],after.info[k],'RECOVERY_AUTORESET_'+k)
+            exact(jax,np,subset(initial.info[k]),subset(after.info[k]),'RECOVERY_AUTORESET_'+k)
         need(not np.array_equal(np.asarray(initial.info['rng']),np.asarray(after.info['rng'])),
              'RECOVERY_AUTORESET_RNG')
-        checks.append(dict(bank=name,lanes=n,physical_controls=n,
+        checks.append(dict(bank=name,lanes=n,physical_controls=2*n,
             seeded=True,all_bank_indices_verified=True,autoreset_verified=True,
-            native_terminal_count=int(np.sum(np.asarray(after.info['truncation'])==0))))
-        del task,batched,env,initial,after
+            same_episode_verified=True,continuing_lanes=int(continuing.sum()),
+            reset_lanes=int(done.sum()),native_terminal_count=int(np.sum(done&(np.asarray(after.info['truncation'])==0)))))
+        del run,task,batched,env,initial,mid,after
         jax.clear_caches()
+    after_gpu=sample_gpu()
+    need(after_gpu['total_mib']==12288 and after_gpu['used_mib']<plan['sampled_gpu_mib_cap'],'RECOVERY_CHECK_GPU_FINAL')
     result=dict(schema='IARL_V1_RECOVERY_SHORT_CHECK_1',source=plan['source'],
         base_plan_sha256=sha(canonical(plan)),banks=banks,checks=checks,
         focused_tests=tests.testsRun,all_bank_indices_verified=True,autoreset_verified=True,
+        same_episode_verified=True,gpu_samples=[before,after_gpu],
         new_training_steps=0,optimizer_updates=0,projected_ppo_sha256=sha(gen.encode()),
         scientific_acceptance=False)
     record(slot/'check.json',result)
@@ -881,7 +917,7 @@ def short_check():
     suite=unittest.defaultTestLoader.loadTestsFromName(
         'research.active_recovery.test_terrain_recovery.TerrainRecoveryTest')
     results=unittest.TextTestRunner(verbosity=2).run(suite)
-    need(results.wasSuccessful() and results.testsRun==7,'FOCUSED_REGRESSION')
+    need(results.wasSuccessful() and results.testsRun>=8,'FOCUSED_REGRESSION')
     from m462_ppo_warmstart_run import sample_gpu
     before=sample_gpu()
     need(before['total_mib']==12288 and before['used_mib']<plan['sampled_gpu_mib_cap'],'CHECK_GPU')
