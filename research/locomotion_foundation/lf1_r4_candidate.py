@@ -1001,7 +1001,7 @@ class _WP5CompiledForward:
     def __call__(self,data,*,require_cached=False):
         return self._execute(data,require_cached=require_cached,widths=(64,16,8,4,2,1))
 
-    def grouped_forward(self,shards,*,require_cached=False):
+    def grouped_forward(self,shards,*,require_cached=False,_profile_journals=None):
         """Held CPU fixture for wide forward ABI, not live G1 dispatch.
 
         Reuse the model-bound forward kernel at 128/256/512 lanes and split
@@ -1011,10 +1011,19 @@ class _WP5CompiledForward:
         """
         import jax.numpy as jp
         jax=self.jax
-        need(jax.default_backend()=='cpu' and getattr(self.model,'nq',None)!=36,
-             'WP5 grouped forward actual G1 HOLD')
-        need(type(shards) is tuple and len(shards) in (2,4,8),
-             'WP5 grouped forward exact shard inventory')
+        live=_profile_journals is not None
+        if live:
+            need(jax.default_backend()=='gpu' and getattr(self.model,'nq',None)==36,
+                 'WP5 grouped profile exact G1 backend')
+            need(type(shards) is tuple and len(shards) in (1,2,4,8) and
+                 type(_profile_journals) is tuple and len(_profile_journals)==len(shards),
+                 'WP5 grouped profile journal inventory')
+            _wp5_grouped_profile_reserve(_profile_journals)
+        else:
+            need(jax.default_backend()=='cpu' and getattr(self.model,'nq',None)!=36,
+                 'WP5 grouped forward actual G1 HOLD')
+            need(type(shards) is tuple and len(shards) in (2,4,8),
+                 'WP5 grouped forward exact shard inventory')
         leaves,structure=jax.tree_util.tree_flatten(shards[0])
         signature=tuple((x.shape,x.dtype,getattr(x,'weak_type',False)) for x in leaves)
         need(bool(leaves) and all(x.ndim>0 and x.shape[0]==WP5_SHARD for x in leaves),
@@ -1023,15 +1032,21 @@ class _WP5CompiledForward:
             xs,st=jax.tree_util.tree_flatten(shard)
             need(st==structure and tuple((x.shape,x.dtype,getattr(x,'weak_type',False)) for x in xs)==signature,
                  'WP5 grouped forward shard ABI mismatch')
-        data=jax.tree_util.tree_map(lambda *xs:jp.concatenate(xs,axis=0),*shards)
-        result,timing=self._execute(data,require_cached=require_cached,widths=(128,256,512))
+        data=shards[0] if len(shards)==1 else jax.tree_util.tree_map(lambda *xs:jp.concatenate(xs,axis=0),*shards)
+        if live:
+            for journal in _profile_journals:journal('BEGIN','forward',0,WP5_SHARD,{})
+        result,timing=self._execute(data,require_cached=require_cached,widths=(64,128,256,512) if live else (128,256,512))
         n=len(shards)*WP5_SHARD
         need(all(x.ndim>0 and x.shape[0]==n for x in jax.tree_util.tree_leaves(result)),
              'WP5 grouped forward output lane axis')
         parts=tuple(jax.tree_util.tree_map(lambda x:x[i*WP5_SHARD:(i+1)*WP5_SHARD],result)
                     for i in range(len(shards)))
+        if live:
+            counts=jax.device_get([self.counts(part[3]) for part in parts])
+            for journal,(attempts,trials) in zip(_profile_journals,counts):
+                journal('END','forward',0,WP5_SHARD,dict(attempts=int(attempts),positive_trials=int(trials)))
         return parts,dict(timing,evidence_shard_lanes=WP5_SHARD,execution_lanes=n,
-                          actual_g1_dispatched=False,runtime_authorized=False)
+                          actual_g1_dispatched=live,runtime_authorized=False)
 
     def _execute(self,data,*,require_cached,widths):
         import time
@@ -7204,12 +7219,46 @@ def _wp5_continuation_active():
             _WP5_ACTIVE_WORKER[1][4].get('scope')==WP5_CONTINUATION_SCOPE)
 
 
+WP5_RETAINED_GROUPED_PROFILE='retained_grouped_v1'
+
+
+def wp5_grouped_profile_schedule():
+    """Exact unpadded 512-input workload, warm and measured at each width."""
+    return tuple((width,rep,tuple(range(start,start+width//64)))
+                 for width in (64,128,256,512) for rep in (0,1)
+                 for start in range(1,9,width//64))
+
+
+def _wp5_grouped_profile_reserve(journals):
+    """Reserve a unique measured group under the existing supervised claim."""
+    _,_,slot,seal,auth,_,_=wp5_live_worker()
+    profile=seal.get('hardware_profile',{})
+    need(profile.get('schema')=='LF1_RETAINED_GROUPED_PROFILE_1' and
+         auth.get('hardware_profile') is True and auth['optimizer_updates']==0,
+         'WP5 grouped actual profile distinct claim')
+    stage=_WP5_ACTIVE_WORKER[4]
+    dispatched=stage['dispatches'];schedule=wp5_grouped_profile_schedule()
+    need(stage['rollout']==-1 and len(dispatched)<len(schedule),'WP5 grouped profile dispatch cap')
+    width,rep,ids=schedule[len(dispatched)]
+    base=slot/'grouped_probe'/('w%03d_r%d'%(width,rep))
+    need(len(journals)==len(ids) and all(isinstance(j,WP2OperationJournal) and
+        j.out==base/('shard_%03d'%i)/'control_00.operations' and j.plan==auth['plan_sha256']
+        and j.index==0 and j.lanes==64 and j.wp5 and j.full_control and j.compact and
+        j.c2_held and j.lane_local and not j.scan_held and not j.wp5_reset and
+        j.next==0 and not j.pending and not j.failed
+        for j,i in zip(journals,ids)),'WP5 grouped exact per-shard journal scope')
+    key=(width,rep,ids)
+    need(key not in dispatched,'WP5 grouped repeated dispatch')
+    dispatched.add(key)
+
+
 def _wp5_argv(role,*,r5_fresh=False,pilot_sha256=None,continuation_sha256=None,profile_window=None):
     import sys
     need(role in ('wp5_native_worker','wp5_native_supervise'),'WP5 process role')
     need(type(r5_fresh) is bool,'WP5 R5 process scope')
-    need(profile_window is None or (type(profile_window) is int and profile_window in (0,1,2,4,8)
-         and continuation_sha256 is not None),'WP5 hardware profile process scope')
+    need(profile_window is None or (continuation_sha256 is not None and
+         (profile_window==WP5_RETAINED_GROUPED_PROFILE or type(profile_window) is int and profile_window in (0,1,2,4,8))),
+         'WP5 hardware profile process scope')
     if continuation_sha256 is not None:
         from .lf1_p0 import digest
         need(not r5_fresh and pilot_sha256 is None and digest(continuation_sha256),
@@ -7235,7 +7284,8 @@ def wp5_pilot_plan(root,*,continuation=False,profile_window=None):
     from .source_projection import prepare_native_source
     root=Path(root)
     need(type(continuation) is bool and (profile_window is None or
-         (continuation and type(profile_window) is int and profile_window in (0,1,2,4,8))),
+         (continuation and (profile_window==WP5_RETAINED_GROUPED_PROFILE or
+          type(profile_window) is int and profile_window in (0,1,2,4,8)))),
          'WP5 plan scope')
     branch=WP5_CONTINUATION_BRANCH if continuation else nq.BRANCH
     def git(*args):return nq.git(root,*args)
@@ -7270,7 +7320,8 @@ def wp5_pilot_plan(root,*,continuation=False,profile_window=None):
     if not continuation:
         t.wp5_evidence_parent(attempt_bytes=contract['attempt_bytes'],reserve_bytes=contract['reserve_bytes'])
     crb=mb.spatial_force_source_witness(root,c,deterministic_crb=True)['deterministic_crb']
-    launcher=Path.home()/'Downloads'/('lf1_hardware_profile.sh' if profile_window is not None else
+    launcher=Path.home()/'Downloads'/('lf1_retained_grouped_profile.sh' if profile_window==WP5_RETAINED_GROUPED_PROFILE else
+                                     'lf1_hardware_profile.sh' if profile_window is not None else
                                      'lf1_continuous_ppo.sh' if continuation else 'lf1_direct_scratch_ppo.sh')
     need(launcher.resolve()==launcher and launcher.is_file(),'WP5 pilot launcher identity')
     script=t._stop_log_bytes(launcher)
@@ -7327,6 +7378,19 @@ def wp5_pilot_plan(root,*,continuation=False,profile_window=None):
                 warmup_controls=1,optimizer_updates=0,training_rows=0,
                 total_vram_target_mib=9830,deadline_seconds=contract['rollout_deadline_seconds'],
                 storage_cap=128<<30,seed_rule='SAME_PROFILE_ROOT_NO_TRAINING_REUSE')
+            if profile_window==WP5_RETAINED_GROUPED_PROFILE:
+                from .lf1_r4_solver_exit_witness import wp5_retained_grouped_inputs,read_wp5_stage1_first_solve_stop
+                retained_inputs=wp5_retained_grouped_inputs()
+                original=Path('/data/nguyenbui/iarl')/('lf1_wp5_continuation_'+retained_inputs['source_plan'])
+                recovery=read_wp5_stage1_first_solve_stop(original,retained_inputs['source_plan'],shard=11,recovery_probe=True)
+                candidates=recovery['rows'][0]['recovery_probe']['candidates']
+                selected=next((x for x in candidates if x['frozen_gradient_screen'] and x['frozen_balance_screen']),None)
+                plan['hardware_profile'].update(schema='LF1_RETAINED_GROUPED_PROFILE_1',controls=0,warmup_controls=0,
+                    physical_kernel_lanes=512,logical_lanes=512,retained_inputs=retained_inputs,
+                    recovery_reference=recovery,recovery_candidate=selected,
+                    widths=[64,128,256,512],repeats=2,max_grouped_lane_forwards=4096,
+                    max_recovery_lane_forwards=1 if selected is not None else 0,
+                    seed_rule='NO_RESET_NO_POLICY_NO_RNG',storage_cap=4<<30)
     return plan,c,retained,evidence
 
 
@@ -8672,6 +8736,9 @@ def wp5_live_worker(*,capture=None,plan_sha256=None,operation=None):
         need(_WP5_C2_PHYSICAL_WORKER is None and len(extra)==1 and
              sha(canon(seal))==auth['plan_sha256'],'WP5 live bounded plan')
     active=slot
+    if seal.get('hardware_profile',{}).get('schema')=='LF1_RETAINED_GROUPED_PROFILE_1':
+        need(capture is None and operation is None and plan_sha256 is None,
+             'WP5 retained grouped profile prohibits rollout operations')
     if continuation:
         stage=extra[0]
         need(type(stage) is dict and set(stage)=={'rollout','dispatches'} and
@@ -8865,6 +8932,14 @@ def wp5_native_worker(*,r5_fresh=False,pilot_sha256=None,continuation_sha256=Non
             with jax.experimental.enable_x64():
                 bound=bind_wp2_model(api,root,inputs,raw,research_cap=12,adaptive=not (r5_fresh or training),
                     search_rule=WP5_R5_SEARCH_RULE if r5_fresh or training else None)
+                if profile_window==WP5_RETAINED_GROUPED_PROFILE:
+                    result=bound['retained_grouped_profile']()
+                    receipt=save('grouped_profile.json',dict(result,auth=auth))
+                    print('WP5_RETAINED_GROUPED_RECEIPT '+b.canon(dict(auth=auth,receipt=receipt)).decode(),flush=True)
+                    live()
+                    need(time.monotonic()<deadline and not any('scatter inputs have incompatible types' in x['message']
+                         for x in witness.receipt()['warnings']),'WP5 grouped profile deadline or precision warning')
+                    return
                 if continuation:
                     from .lf1_p0 import JournalWriter,read_journal,replay
                     from .lf1_p1_chain import manifest
@@ -9041,7 +9116,10 @@ def wp5_native_supervise(*,r5_fresh=False,pilot_sha256=None,continuation_sha256=
         from .lf1_r4_solver_exit_witness import read_wp5_hardware_profile
         review=None;error=None
         try:
-            review=read_wp5_hardware_profile(slot,auth,seal,child,c,_wp5_argv('wp5_native_worker',**argv))
+            if profile_window==WP5_RETAINED_GROUPED_PROFILE:
+                from .lf1_r4_solver_exit_witness import read_wp5_retained_grouped_profile
+                review=read_wp5_retained_grouped_profile(slot,auth,seal,child,c,_wp5_argv('wp5_native_worker',**argv))
+            else:review=read_wp5_hardware_profile(slot,auth,seal,child,c,_wp5_argv('wp5_native_worker',**argv))
             need(time.monotonic()<deadline,'WP5 profile deadline')
         except (OSError,ValueError,KeyError,TypeError,RuntimeError) as exc:
             error=type(exc).__name__+': '+str(exc)[:1024]
