@@ -418,8 +418,10 @@ def build_native_environment(root,config,claim,*,recovery=False,evaluation=None,
                 seeded_ok=seeded_ok&(~s.info['terrain_seeded_start']|~self._get_termination(s.data))
                 metrics['terrain_valid']*=seeded_ok.astype(jp.float32)
                 s=s.replace(info={**s.info,'terrain_recovery_tick':jp.asarray(0,jp.int32)})
-                s=s.replace(info={**s.info,'terrain_recovery':carry},
-                            metrics={**s.metrics,**recovery_metrics(jp,events)})
+                ev=recovery_metrics(jp,events)
+                s=s.replace(info={**s.info,'terrain_recovery':carry,
+                                  **{k:v for k,v in ev.items()}},
+                            metrics={**s.metrics,**ev})
             return s.replace(metrics={**s.metrics,**metrics},
                              info={**s.info,'terrain_valid':metrics['terrain_valid']})
 
@@ -470,11 +472,12 @@ def build_native_environment(root,config,claim,*,recovery=False,evaluation=None,
                 # to change the command of the new recovery attempt.
                 next_cmd=jp.where(held,command,s.info['command'])
                 next_obs={k:v.at[9:12].set(jp.where(held,command,v[9:12])) for k,v in s.obs.items()}
+                ev=recovery_metrics(jp,events)
                 s=s.replace(reward=reward,done=terminal.astype(s.done.dtype),obs=next_obs,
                     info={**s.info,'command':next_cmd,'terrain_recovery':carry,
                           'step':jp.where(terminal,0,s.info['step']),
-                          'terrain_recovery_tick':tick+1},
-                    metrics={**s.metrics,**recovery_metrics(jp,events)})
+                          'terrain_recovery_tick':tick+1,**ev},
+                    metrics={**s.metrics,**ev})
             return s.replace(metrics={**s.metrics,**metrics},
                              info={**s.info,'terrain_valid':metrics['terrain_valid']})
 
