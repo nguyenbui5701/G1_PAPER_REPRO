@@ -256,6 +256,7 @@ def recovery_contact_contract():
                 proxy_rule='body-local compiled mesh bounds; boxes pelvis/torso/head, capsule limb links',
                 new_pair_condim=3,nominal_friction=.6,
                 randomization='same original sampled surface friction on all ground pairs',
+                fallen_qpos_reference='preserve CPU joint angles under lane qpos0 offsets',
                 self_contact='original explicit pairs only',mass_change=False)
 
 
@@ -598,6 +599,10 @@ def build_native_environment(root,config,claim,*,recovery=False,evaluation=None,
                     else jp.asarray(recovery_mode in ('seeded','prone','supine','left','right'))&flat)
             ix=jax.random.randint(k2,(),0,len(qbank))
             fallen=jp.asarray(qbank)[ix].at[:2].add(qpos[:2])
+            # MJX kinematics uses qpos - qpos0. Transport the settled CPU
+            # joint angles into the lane's randomized reference coordinates.
+            reference_delta=self.mjx_model.qpos0[7:]-jp.asarray(self.mj_model.qpos0[7:],qpos.dtype)
+            fallen=fallen.at[7:].add(reference_delta)
             return (jp.where(seeded,fallen,qpos),jp.where(seeded,jp.asarray(vbank)[ix],qvel),seeded,
                     jp.where(seeded,ix,jp.asarray(-1,jp.int32)))
 
