@@ -147,3 +147,174 @@ def development_contract():
                 slope_train_deg=(0,5,-5,10,-10),slope_eval_deg=(0,5,-5,10,-10,15,-15),
                 recovery_spec=vars(RecoverySpec()),optimizer_policy="fresh on changed MDP after review",
                 runtime_authorized=False,scientific_acceptance=False)
+
+
+def plane_normal(xp, quat):
+    """World normal of a MuJoCo plane, wxyz quaternion."""
+    w,x,y,z=quat
+    return xp.stack((2*(x*z+w*y),2*(y*z-w*x),1-2*(x*x+y*y)))
+
+
+def local_height(xp, model, floor, points):
+    """Vertical height above the actual plane at each world XY point."""
+    normal=plane_normal(xp,model.geom_quat[floor])
+    return xp.sum((points-model.geom_pos[floor])*normal,axis=-1)/normal[2]
+
+
+def rotate_reset(xp, model, floor, qpos, qvel):
+    """Rigidly rotate the original randomized flat pose about the plane origin.
+
+    Preserves the original relative robot/plane geometry. Linear root velocity
+    is world-frame; free-joint angular velocity is body-frame. Gravity is not
+    rotated. At zero angle preserve original arrays exactly. Actual reset
+    contact and finite checks remain required before training.
+    """
+    w,x,y,z=model.geom_quat[floor]
+    q=model.geom_quat[floor]
+    v=q[1:];origin=model.geom_pos[floor]
+    def rotate(p):
+        t=2*xp.cross(v,p)
+        return p+w*t+xp.cross(v,t)
+    a=qpos[3];u=qpos[4:7]
+    mul=xp.concatenate((xp.asarray([w*a-xp.dot(v,u)],qpos.dtype),
+                        w*u+a*v+xp.cross(v,u)))
+    pos=xp.concatenate((origin+rotate(qpos[:3]-origin),mul,qpos[7:]))
+    vel=xp.concatenate((rotate(qvel[:3]),qvel[3:]))
+    tilted=xp.any(q[1:]!=0)
+    return xp.where(tilted,pos,qpos),xp.where(tilted,vel,qvel)
+
+
+def slope_assignment(xp, n):
+    """Deterministic flat-retention mixture, stable for arbitrary batch width.
+
+    40% flat, 15% each +/-5 and +/-10 degrees (integer rounding at edges).
+    """
+    bucket=xp.arange(n)%20
+    return xp.where(bucket<8,0.,xp.where(bucket<11,5.,
+           xp.where(bucket<14,-5.,xp.where(bucket<17,10.,-10.)))).astype(xp.float32)
+
+
+def slope_randomizer(jax, xp, original, floor, *, angles=None):
+    """Compose with the original domain randomizer, not replace it."""
+    def randomize(model, rng):
+        m,axes=original(model,rng)
+        n=rng.shape[0]
+        degrees=slope_assignment(xp,n) if angles is None else xp.asarray(angles,xp.float32)
+        if degrees.shape!=(n,):
+            raise ValueError("slope lane inventory")
+        theta=degrees*xp.asarray(math.pi/360,xp.float32)
+        z=xp.zeros_like(theta)
+        quats=xp.stack((xp.cos(theta),z,-xp.sin(theta),z),axis=-1)
+        g=m.geom_quat
+        if axes.geom_quat is None:
+            g=xp.broadcast_to(g,(n,)+g.shape)
+        elif axes.geom_quat!=0 or g.shape[0]!=n:
+            raise ValueError("original geom quaternion batch axis")
+        g=g.at[:,floor,:].set(quats)
+        return m.tree_replace({'geom_quat':g}),axes.tree_replace({'geom_quat':0})
+    return randomize
+
+
+def build_native_environment(root,config,claim,*,recovery=False):
+    """Original V1 call chain with isolated, reversible slope task projection.
+
+    Construct only in the new authorized runtime; preserve all historical
+    source blobs. This method never grants execution by itself.
+    """
+    import inspect
+    from pathlib import Path
+    import jax
+    import jax.numpy as jp
+    import mujoco
+    import m463_coverage_env as legacy
+    from mujoco_playground._src.locomotion.g1 import joystick
+    from . import env,runtime,hard30 as h
+    from .hard30_e2_binding import blob,JOYSTICK_BLOB,extract_method,patch
+    from .hard30_admission import source
+    root=Path(root)
+    h.require(callable(claim) and type(recovery) is bool,'TERRAIN_CONSTRUCTOR')
+    old={p:source(root,p,b) for p,b in h.SOURCE_BLOBS.items()}
+    raw=Path(inspect.getfile(joystick)).read_text()
+    h.require(blob(raw)==JOYSTICK_BLOB,'TERRAIN_JOYSTICK_PIN')
+    scope=dict(vars(joystick),terrain_height=local_height,terrain_reset=rotate_reset)
+    def project(name,edits):
+        text=extract_method(raw,'Joystick',name)
+        projected=patch(text,edits)
+        exec(compile(projected,'<V1 terrain '+name+'>','exec'),scope)
+        return scope[name]
+    reset=project('reset',(('  data = mjx_env.init(self.mjx_model, qpos=qpos, qvel=qvel, ctrl=qpos[7:])',
+        '  qpos,qvel = terrain_reset(jp,self.mjx_model,self._floor_geom_id,qpos,qvel)\n'
+        '  data = mjx_env.init(self.mjx_model, qpos=qpos, qvel=qvel, ctrl=qpos[7:])'),))
+    native_step=project('step',(('  p_fz = p_f[..., -1]',
+        '  p_fz = terrain_height(jp,self.mjx_model,self._floor_geom_id,p_f)'),))
+    obs=project('_get_obs',(('  root_height = data.qpos[2]',
+        '  root_height = terrain_height(jp,self.mjx_model,self._floor_geom_id,data.qpos[:3])'),))
+    feet_phase=project('_reward_feet_phase',(('  foot_z = foot_pos[..., -1]',
+        '  foot_z = terrain_height(jp,self.mjx_model,self._floor_geom_id,foot_pos)'),))
+    clearance=project('_cost_feet_clearance',(('  foot_z = foot_pos[..., -1]',
+        '  foot_z = terrain_height(jp,self.mjx_model,self._floor_geom_id,foot_pos)'),))
+    # Preserve the original XY support proxy and vertical body-weight scale,
+    # but compare contact normal with the real plane normal, not world Z.
+    # This remains a heuristic on slope, not a slope capture theorem.
+    text=old['m463_coverage_env.py']
+    import ast
+    node=next(n for n in ast.parse(text).body if isinstance(n,ast.FunctionDef) and n.name=='r11_sample')
+    sample='\n'.join(text.splitlines()[node.lineno-1:node.end_lineno])+'\n'
+    sample=patch(sample,(('        up=xp.where(fwd,frame[:,0,2],-frame[:,0,2])',
+        '        alignment=frame[:,0,:]@terrain_normal(xp,m.geom_quat[floor])\n'
+        '        up=xp.where(fwd,alignment,-alignment)'),))
+    ln=dict(vars(legacy),terrain_normal=plane_normal)
+    exec(compile(sample,'<V1 terrain R11>','exec'),ln)
+    cov=h.method(text,'CoverageJoystick','step')
+    cov=patch(cov,(('    after = super().step(state, action)',
+                    '    after = self._terrain_native_step(state,action)'),
+                   ('def step(', 'def terrain_coverage_step(')))
+    exec(compile(cov,'<V1 terrain coverage>','exec'),ln)
+    for label,cls,child,call in (
+        ('ptr','PTRHeldCoverageJoystick','coverage','super().step(state,action)'),
+        ('clear','PTRClearHeldCoverageJoystick','ptr','super().step(state, action)')):
+        text_step=patch(h.method(text,cls,'step'),((call,'terrain_'+child+'_step(self,state,action)'),
+                       ('def step(', 'def terrain_'+label+'_step(')))
+        exec(compile(text_step,'<V1 terrain '+label+'>','exec'),ln)
+    vn=dict(vars(env),r11_sample=ln['r11_sample'],terrain_clear_step=ln['terrain_clear_step'])
+    v1=patch(h.method(old['research/active_recovery/env.py'],'IARLHeldCoverageJoystick','step'),
+        (('super().step(state,action)','terrain_clear_step(self,state,action)'),
+         ('def step(', 'def terrain_v1_step(')))
+    exec(compile(v1,'<V1 terrain reward>','exec'),vn)
+    defs=runtime.constructor_definitions(runtime.constructor_source(root))
+    init=runtime.project_constructors(defs,vars(legacy),legacy.CoverageJoystick,claim)
+
+    class TerrainJoystick(env.IARLHeldCoverageJoystick):
+        def __init__(self):
+            init(self,arm='ctrl',config=config)
+            floor=self._floor_geom_id
+            h.require(int(self.mj_model.geom_type[floor])==int(mujoco.mjtGeom.mjGEOM_PLANE)
+                and int(self.mj_model.geom_bodyid[floor])==0
+                and tuple(self.mj_model.geom_quat[floor])==(1.,0.,0.,0.)
+                and tuple(self.mj_model.geom_pos[floor])==(0.,0.,0.)
+                and self.action_size==29 and float(self.dt)==.02,
+                'TERRAIN_ORIGINAL_MODEL')
+        _terrain_native_step=native_step
+        _get_obs=obs
+        _reward_feet_phase=feet_phase
+        _cost_feet_clearance=clearance
+
+        def reset(self,rng):
+            # Keep original wrapper-specific reset fields. The pinned
+            # Joystick reset is called through a private projected method.
+            # Rebuild only the physical data/obs using the same native RNG.
+            # Flat reset uses the exact original V1 chain.
+            original=super().reset(rng)
+            tilted=self.mjx_model.geom_quat[self._floor_geom_id,2]!=0
+            # The native reset returns the same RNG progression as original.
+            native=reset(self,rng)
+            data=jax.tree_util.tree_map(lambda a,b:jp.where(tilted,a,b),native.data,original.data)
+            ob=jax.tree_util.tree_map(lambda a,b:jp.where(tilted,a,b),native.obs,original.obs)
+            return original.replace(data=data,obs=ob)
+
+        def step(self,state,action):
+            return vn['terrain_v1_step'](self,state,action)
+
+    if recovery:
+        raise RuntimeError("TERRAIN_GETUP_NATIVE_BINDING_HELD")
+    return TerrainJoystick()
