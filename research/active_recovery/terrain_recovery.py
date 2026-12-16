@@ -805,6 +805,9 @@ def build_native_environment(root,config,claim,*,recovery=False,evaluation=None,
                     desired=jp.where(events['fall_event'],command,desired)
                     next_cmd=jp.where(held,recovery_phase_command(jp,carry,desired),s.info['command'])
                     next_obs={k:v.at[9:12].set(jp.where(held,next_cmd,v[9:12])) for k,v in s.obs.items()}
+                    next_coherent=jp.all(next_obs['state'][9:12]==next_cmd)&jp.all(next_obs['privileged_state'][9:12]==next_cmd)
+                    events['command_protocol_fault']=~coherent|(held&~next_coherent)
+                    metrics['terrain_valid']*=(~events['command_protocol_fault']).astype(jp.float32)
                     s=s.replace(info={**s.info,'terrain_desired_command':jp.where(eligible,desired,next_cmd)})
                 else:
                     next_cmd=jp.where(held,command,s.info['command'])
@@ -901,7 +904,7 @@ def recovery_witness(xp,env,state,command):
 def recovery_metrics(xp,events):
     defaults=dict(stabilized=False,perturbation=False,upright=False,
                   fatal_native=False,fatal_witness=False,fatal_invalid=False,fatal_forbidden=False,
-                  pelvis_height=0.,up_alignment=0.,target_span=0.)
+                  pelvis_height=0.,up_alignment=0.,target_span=0.,command_protocol_fault=False)
     return {'getup_'+k:xp.asarray(v,xp.float32) for k,v in {**defaults,**events}.items()}
 
 
