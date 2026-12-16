@@ -281,7 +281,7 @@ def _wp5_exact_force_batch(applied,delta,gain,low,high,x,y):
     return (L+G)*d<=K*(U-B),K*(U-A)<=(R-G)*d
 
 
-def read_one_step_viability(model,requested,applied,q,v,acceleration,packet,*,research_carry,post=None,research_batch=False,detail=False,proof_cache=None,proof_tokens=None):
+def read_one_step_viability(model,requested,applied,q,v,acceleration,packet,*,research_carry,post=None,research_batch=False,detail=False,proof_cache=None,proof_tokens=None,_scalar_reference=False):
     """Independent Euler enclosure and projection replay, including raw lane batches.
     Optional post is measured wide/rounded joint q,v, not a new solve.
     Never treats a proposed replacement as the already evaluated target.
@@ -290,7 +290,9 @@ def read_one_step_viability(model,requested,applied,q,v,acceleration,packet,*,re
     from .lf1_r4_candidate import read_projection
     need(research_carry in ('M1','M2'),'WP3 reader carry')
     dtype=np.float32 if research_carry=='M1' else np.float64
-    need(type(research_batch) is bool,'WP5 independent viability scope')
+    need(type(research_batch) is bool and type(_scalar_reference) is bool and
+         (not _scalar_reference or (research_batch and proof_cache is None)),
+         'WP5 independent viability scope')
     need(type(detail) is bool and (not detail or (packet is None and post is None and not research_batch)),
          'WP5 raw viability detail scope')
     if research_batch:
@@ -397,7 +399,7 @@ def read_one_step_viability(model,requested,applied,q,v,acceleration,packet,*,re
         if supplied:
             need(all(np.array_equal(packet[k],z) for k,z in zip(fields,expected)),'WP3 independent Euler enclosure')
         else:packet=dict(zip(fields,expected))
-        if research_batch:
+        if research_batch and not _scalar_reference:
             need(np.all(_wp5_exact_euler_batch(x,y,acceleration,dt,vl,vh,ql,qh)),
                  'WP3 exact rational Euler enclosure')
         else:
@@ -416,7 +418,7 @@ def read_one_step_viability(model,requested,applied,q,v,acceleration,packet,*,re
             # The raw hull and force predicates below still decide viability.
             read_projection(np,model,requested,q,v,packet['reach_lo'],packet['reach_hi'],p,
                             archived_target=True,proposal_outside_joint=research_batch and
-                            not bool(p['reach_within_joint'].all()))
+                            not bool(p['reach_within_joint'].all()),_scalar_reference=_scalar_reference)
             feasible=np.all((applied>=p['lower'])&(applied<=p['upper']),axis=-1)
         else:feasible=True
         # Independently check the evaluated target itself, not just the proposal:
@@ -452,7 +454,7 @@ def read_one_step_viability(model,requested,applied,q,v,acceleration,packet,*,re
         if supplied:need(np.array_equal(delta,p['force_rounding_bound']),'WP3 independent force guard')
         inside=(jlo<=x)&(x<=y)&(y<=jhi)&(slo<=applied)&(applied<=shi)
         violations=[]
-        if research_batch:
+        if research_batch and not _scalar_reference:
             lower_ok,upper_ok=_wp5_exact_force_batch(applied,delta,gain,low,high,x,y)
             forces=lower_ok&upper_ok
         else:
@@ -8131,8 +8133,19 @@ def read_wp5_stage1_first_solve_stop(slot,plan_sha256,*,shard=11):
                                         for k,v in raw.items())
     need(all(x.shape[:1]==(64,) for x in raw.values()),'WP5 stage1 failed Data lane axis')
     ex,h=solver['exit'],solver['history']
-    requested=pre["['proposal']['applied']"]
-    binding=read_json(slot/'binding.json')
+    need(len(record['c2_attempts'])==1 and len(record['c2_attempts'][0]['attempts'])==1,
+         'WP5 stage1 first attempt inventory')
+    group=record['c2_attempts'][0];attempt=group['attempts'][0]
+    need(int(attempt['source'])==0 and not attempt['observation'] and not attempt['gate'] and
+         np.array_equal(attempt['lane_ids'],np.arange(64,dtype=np.int32)) and
+         attempt['input_warmstart'].tobytes()==old['.qacc_warmstart'].tobytes(),
+         'WP5 stage1 immutable first attempt identity')
+    requested=group['point']['applied']
+    need(requested.tobytes()==pre["['proposal']['applied']"].tobytes(),
+         'WP5 stage1 first target identity')
+    binding_raw=_stop_log_bytes(slot/'binding.json')
+    need(sha(binding_raw)==plan['binding_sha256'],'WP5 stage1 model binding digest')
+    binding=json.loads(binding_raw)
     tolerance=binding['identity']['model_copy']['options']['tolerance']
     scans=[s for s in ops.get('scan_segments',()) if s['blocking']==(0,1)]
     need(len(scans)==1 and scans[0]['start']==0,'WP5 stage1 initial scan disposition')
@@ -8140,6 +8153,13 @@ def read_wp5_stage1_first_solve_stop(slot,plan_sha256,*,shard=11):
     need(scans[0]['input_sha256']==sha(b''.join(np.asarray(x).tobytes() for x in anchor)),
          'WP5 stage1 scan input identity')
     codes=scans[0]['lane_codes'][0]
+    need(any(c==1 for c in codes),'WP5 stage1 failed scan lanes')
+    # The raw packet is retained locally, not included in the outer archive.
+    # Bind the externally retained log, but do not claim an external digest
+    # of the failed packet where no such digest was published.
+    log=_stop_log_bytes(slot/'monitor'/'worker.log')
+    need(stop['child']['artifacts']['worker.log']==dict(bytes=len(log),sha256=sha(log)),
+         'WP5 stage1 monitored log identity')
     rows=[]
     def pick(tree,i):
         if isinstance(tree,dict):return {k:pick(v,i) for k,v in tree.items()}
@@ -8181,10 +8201,112 @@ def read_wp5_stage1_first_solve_stop(slot,plan_sha256,*,shard=11):
         source=plan['source'],shard=shard,control=0,substep=0,stage=1,
         failed_scan_lanes=[i for i,c in enumerate(codes) if c==1],data_schema_ok=schema_ok,
         rows=rows,meaninertia_model_identity_verified=False,
+        raw_packet_external_digest_verified=False,
         physical_pre_sha256=receipts['physical_pre_00.leaf']['sha256'],
         physical_packet_sha256=receipts['physical_packet_00.leaf']['sha256'],
         new_forward_calls=0,new_integrations=0,optimizer_updates=0,
         runtime_authorized=False,retry_allowed=False)
+
+
+def benchmark_wp5_retained_gates(slot,plan_sha256,*,shards=(1,2,3,4,5,6,7,8,9,10)):
+    """Matched original scalar vs vector gate replay on retained control 0.
+
+    No model execution. Timings exclude packet loading, geometry, solver,
+    reset and PPO, and omit the live proof cache in both arms. The local
+    packet/sidecar pair is verified; this is not a new physical admission.
+    """
+    import json,time
+    from pathlib import Path
+    from .lf1_p0 import digest
+    from .lf1_p1_chain import read_wp5_packet
+    from .lf1_p1_transaction import _stop_log_bytes
+    from .lf1_r4_diagnostic_binding import canon,sha
+    from .fullstate import decode_leaf_packet
+    slot=Path(slot)
+    need(digest(plan_sha256) and slot.resolve()==slot and
+         slot.name=='lf1_wp5_continuation_'+plan_sha256 and type(shards) is tuple and
+         len(shards)>0 and len(set(shards))==len(shards) and
+         all(type(i) is int and 1<=i<=10 for i in shards),'WP5 retained benchmark scope')
+    plan_raw=_stop_log_bytes(slot/'plan.json');plan=json.loads(plan_raw)
+    stop=json.loads(_stop_log_bytes(slot/'stop.json'))
+    marker=json.loads(_stop_log_bytes(slot/'physical_00'/'wp5_stop.json'))
+    claim=json.loads(_stop_log_bytes(slot/'claim.json'))['auth']
+    need(sha(plan_raw)==plan_sha256 and claim==stop['auth'] and
+         claim['plan_sha256']==plan_sha256 and claim.get('hardware_profile') is True and
+         stop['child']['group_quiescent'] is True and stop['child']['status']=='STOP' and
+         marker['current']==[11,0] and marker['committed'] is False,
+         'WP5 retained benchmark consumed profile')
+    model_raw=_stop_log_bytes(slot/'binding.json')
+    need(sha(model_raw)==plan['binding_sha256'],'WP5 retained benchmark model identity')
+    model=json.loads(model_raw)['model']
+    log=_stop_log_bytes(slot/'monitor'/'worker.log')
+    need(stop['child']['artifacts']['worker.log']==dict(bytes=len(log),sha256=sha(log)),
+         'WP5 retained benchmark log identity')
+    stages=[]
+    for line in log.splitlines():
+        mark=b'WP5_C2_CONTROL_PROFILE '
+        if line.startswith(mark):stages.append(json.loads(line[len(mark):]))
+    results=[]
+    for shard in shards:
+        name='shard_%03d'%shard
+        need(sum(r['shard']==name and r['control']==0 and r['stage']==0 for r in stages)==1,
+             'WP5 retained benchmark completed producer control')
+        out=slot/'physical_00'/name
+        need(out.is_dir() and not out.is_symlink(),'WP5 retained benchmark shard')
+        receipts={}
+        for path in out.glob('*.leaf.receipt'):
+            raw=_stop_log_bytes(path);value=json.loads(raw)
+            need(canon(value)==raw,'WP5 retained benchmark canonical receipt')
+            receipts[path.name[:-8]]=value
+        def packet(name):
+            return read_wp5_packet(out/name,receipts[name],plan['contract']['packet_cap'])
+        ops=read_wp2_operations(out/'control_00.operations',plan_sha256,0,full_control=True,
+            wp5_lanes=64,c2_held=True,scan_held=True,lane_local=True)
+        need(ops['operation_sequence_complete'] and ops['pending'] is None,
+             'WP5 retained benchmark completed journal')
+        record=decode_wp2_packet(packet('physical_packet_00.leaf'),batch=True,wp5_batch=True,
+            c2_held=True,segment_context=(out,0,receipts),lane_local=True,lane_local_operations=ops,
+            stream_c2=True)
+        need(int(record['stage'])==0,'WP5 retained benchmark completed packet')
+        _,pre=decode_leaf_packet(np,_WP5PacketView(packet('physical_pre_00.leaf')))
+        requested=pre["['requested']"]
+        need(requested.shape==(64,29) and requested.dtype==np.float32,
+             'WP5 retained benchmark request schema')
+        active=record['lane_local']['step_active']
+        integrated=record['lane_local']['step_integrated']
+        row_index=0;count=0;joints=0;scalar_ns=vector_ns=0
+        for j,group in enumerate(record['c2_attempts']):
+            req=requested[active[j]]
+            row=record['prefix'][row_index] if integrated[j].any() else None
+            if row is not None:row_index+=1
+            for attempt in group['attempts']:
+                obs=wp5_c2_accepted_observation(row) if int(attempt['source'])==1 else attempt['observation']
+                gate=_wp5_c2_gate_packet(attempt['gate'])
+                args=(model,req,obs['trace']['ctrl'],obs['qpos'][...,7:],
+                      obs['qvel'][...,6:],obs['trace']['qacc'][...,6:],gate)
+                # Alternate measurement order to reduce warm-cache bias.
+                pair={}
+                for scalar in ((True,False) if count%2==0 else (False,True)):
+                    began=time.perf_counter_ns()
+                    report=read_one_step_viability(*args,research_carry='M1',research_batch=True,
+                                                   _scalar_reference=scalar)
+                    elapsed=time.perf_counter_ns()-began
+                    pair[scalar]=report
+                    if scalar:scalar_ns+=elapsed
+                    else:vector_ns+=elapsed
+                need(pair[True]==pair[False],'WP5 retained scalar/vector decision mismatch')
+                count+=1;joints+=req.size
+        need(row_index==len(record['prefix']) and count>0 and scalar_ns>0 and vector_ns>0,
+             'WP5 retained benchmark nonempty inventory')
+        results.append(dict(shard=shard,gate_calls=count,lane_joint_checks=joints,
+            scalar_ns=scalar_ns,vector_ns=vector_ns,speedup=scalar_ns/vector_ns,
+            packet_sha256=receipts['physical_packet_00.leaf']['sha256']))
+    a=sum(r['scalar_ns'] for r in results);b=sum(r['vector_ns'] for r in results)
+    return dict(schema='LF1_RETAINED_GATE_BENCHMARK_1',plan_sha256=plan_sha256,
+        decision_parity=True,rows=results,scalar_ns=a,vector_ns=b,speedup=a/b,
+        measurement_scope='GATE_ONLY_NO_LIVE_CACHE',raw_packet_external_digest_verified=False,
+        production_sps_measured=False,new_forward_calls=0,new_integrations=0,
+        optimizer_updates=0,runtime_authorized=False)
 
 
 def read_wp5_hardware_profile(slot,auth,seal,child,contract,argv):
