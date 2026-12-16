@@ -1854,7 +1854,9 @@ class WP5EvidenceCapture:
     def __call__(self,phase,tick,value):
         need(not self.failed,'WP5 evidence sink failed; no retry')
         try:
-            initial=phase in ('initial_reset_pre','initial_reset_post')
+            initial=phase in ('initial_reset_pre','initial_reset_post','initial_restore_post')
+            need(phase!='initial_restore_post' or not self.external,
+                 'WP5 restored carry engineering sink scope')
             reset=phase in ('reset_key','reset_pre','reset_packet','reset_post','reset_delivery')
             need(type(tick) is int and ((initial and tick==-1) or (reset and 0<=tick<48) or
                  (phase in ('pre','physical_pre','physical_packet','physical_post','terminal',
@@ -2030,9 +2032,15 @@ class WP5Rollout:
     keep the wide carry on host between dispatches. No shard draws a policy.
     Durable operation counts come from each physical journal, including STOP.
     """
-    def __init__(self,api,bound,projected,prepared,limits,inputs,metadata,plan_sha256,captures,*,c2_held=False,pilot_held=False):
+    def __init__(self,api,bound,projected,prepared,limits,inputs,metadata,plan_sha256,captures,*,c2_held=False,pilot_held=False,continuation_held=False):
         from .lf1_r4_candidate import WP5_SHARD,WP5_PILOT_SCOPE,wp5_contract,wp5_live_worker
         from .lf1_p0 import digest
+        need(type(continuation_held) is bool and (not continuation_held or
+             (not pilot_held and c2_held and captures and all(not x.external for x in captures)
+              and api['jax'].default_backend()=='cpu')),
+             'WP5 continuation engineering rollout scope')
+        self.continuation_held=continuation_held
+        self.restored_hashes=()
         self.pilot_native=bool(pilot_held and captures and captures[0].external)
         self.budget=wp5_contract(pilot_native=self.pilot_native)
         self.geometry_reference=bound.get('c2_geometry_reference')
@@ -2060,8 +2068,9 @@ class WP5Rollout:
         # The private projection declares the ABI; never infer it from a
         # particular tick's count (full-duration ticks use the same schema).
         self.lane_local='lf1_elapsed_terminal_rule="ACCEPTED_PREFIX_EVENT_V1"' in projected['binding']
-        need(not self.lane_local or (pilot_held and c2_held),
+        need(not self.lane_local or ((pilot_held or continuation_held) and c2_held),
              'WP5 lane-local rollout scope')
+        need(not continuation_held or self.lane_local,'WP5 continuation lane-local projection required')
         if self.pilot_native:
             need(self.lane_local==(context[3].get('lane_local_rule')=='ACCEPTED_PREFIX_EVENT_V1'),
                  'WP5 native rollout lane-local projection binding')
@@ -2095,8 +2104,10 @@ class WP5Rollout:
             wp5_evidence_parent(attempt_bytes=budget['attempt_bytes'],reserve_bytes=budget['reserve_bytes'])
         def held(*args):raise ValueError('WP5 scalar reset prohibited')
         env,factory=bound['bind_dynamic_environment'](projected,prepared,limits,canonical_reset=held)
+        self._bound_environment=env
         scope=dict(c2_held=True) if c2_held else {}
         if pilot_held:scope['pilot_held']=True
+        if continuation_held:scope['continuation_held']=True
         for i,sink in enumerate(captures):
             provider=bound['dynamic_provider'](sink.out,plan_sha256,limits,wp5_capture=sink,
                 **dict(scope,**({'lane_local':True} if self.lane_local else {})))
@@ -2110,8 +2121,17 @@ class WP5Rollout:
     def _join(self,rows,axis):
         return self.jax.tree_util.tree_map(lambda *xs:self.np.concatenate(xs,axis=axis),*rows)
 
-    def initialize(self,key):
+    def initialize(self,key,*,restored=(),restored_hashes=()):
         need(self.phase=='fresh','WP5 initial phase')
+        continuation=getattr(self,'continuation_held',False)
+        need(type(restored) is tuple and type(restored_hashes) is tuple and
+             len(restored)==len(restored_hashes) and
+             (len(restored) in (4,self.lanes//self.size) if continuation else not restored),
+             'WP5 continuation restored shard inventory')
+        if continuation:
+            from .lf1_p0 import digest
+            need(all(digest(x) for x in restored_hashes),'WP5 restored shard parent pins')
+        self.restored_hashes=restored_hashes
         self.phase='initializing'
         import time
         from .lf1_r4_candidate import wp5_contract
@@ -2128,8 +2148,23 @@ class WP5Rollout:
             for i,(sink,init,_) in enumerate(self.parts):
                 self.current=(i,-1)
                 self.check_deadline()
-                initial.append(self.jax.device_get(init(key,evidence=sink)))
-                if self.search_rule is not None:self.initial_acceptors[i](self.size)
+                if i<len(restored):
+                    value=restored[i];expected=restored_hashes[i]
+                    need(sha(pack(self.jax,self.np,value,sink.cap))==expected,
+                         'WP5 actual restored lane bytes')
+                    sink('initial_restore_post',-1,value)
+                    self.initial_acceptors[i](self.size,restored_sha256=expected)
+                    initial.append(self.jax.device_get(value))
+                else:
+                    initial.append(self.jax.device_get(init(key,evidence=sink)))
+                    if self.search_rule is not None:self.initial_acceptors[i](self.size)
+            if continuation:
+                from .lf1_p1_state import expand_continuation_carry,continuation_shard_keys
+                if len(restored)==4:
+                    expand_continuation_carry(self.jax,self.np,tuple(initial[:4]),tuple(initial[4:]))
+                else:
+                    keys=[x for part in initial for x in continuation_shard_keys(self.np,part)]
+                    need(len(keys)==len(set(keys))==self.lanes,'WP5 restored full-width reset keys')
             carry=self._join(initial,0)
             self.check_resources()
             if self.search_rule is not None and (not getattr(self,'c2_held',False) or self.pilot_native):
@@ -2311,8 +2346,8 @@ class WP5Rollout:
         from .lf1_p1_chain import read_wp5_packet,anchor_from_state
         need(type(end) is bool and self.phase in (('collected',) if end else ('ready','collected'))
              and len(self.parts)*self.size==self.lanes,'WP5 boundary scope')
-        name='post_31.leaf' if end else 'initial_reset_post_-1.leaf'
         np=self.np
+        restored=getattr(self,'restored_hashes',())
         if carry is not None:
             need(all(x.shape[0]==self.lanes for x in self.jax.tree_util.tree_leaves(carry)),
                  'WP5 live carry width')
@@ -2320,7 +2355,12 @@ class WP5Rollout:
         for i,(sink,_,_) in enumerate(self.parts):
             self.check_deadline()
             need(not sink.failed and sink.pending is None,'WP5 boundary capture')
-            raw=read_wp5_packet(sink.out/name,sink.receipts[name],sink.cap)
+            if not end and i<len(restored):
+                from .lf1_p1_chain import read_restored_carry
+                raw=read_restored_carry(sink.out,sink.receipts,restored[i],cap=sink.cap)
+            else:
+                name='post_31.leaf' if end else 'initial_reset_post_-1.leaf'
+                raw=read_wp5_packet(sink.out/name,sink.receipts[name],sink.cap)
             if carry is not None:
                 sl=slice(i*self.size,(i+1)*self.size)
                 live=self.jax.tree_util.tree_map(lambda x:x[sl],carry)
@@ -2640,16 +2680,22 @@ class WP5Rollout:
         np=self.np
         need(self.phase=='collected' and 0<=tick<UNROLL,'WP5 complete physical collection required')
         self.check_deadline()
+        root=None
+        restored=getattr(self,'restored_hashes',())
         for i,(sink,_,_) in enumerate(self.parts):
             self.check_deadline()
             sl=slice(i*self.size,(i+1)*self.size)
             need(not sink.failed and sink.pending is None,'WP5 failed physical capture')
             receipts=sink.receipts
             def read(name):return flat(np,read_wp5_packet(sink.out/name,receipts[name],sink.cap))
-            seed=read('initial_reset_pre_-1.leaf')
-            need(int(seed["['offset']"])==sl.start and int(seed["['width']"])==self.lanes,'WP5 shard order')
-            if i==0:root=seed["['input_key']"]
-            exact({'key':root},{'key':seed["['input_key']"]},'WP5 shard reset key')
+            if i<len(restored):
+                from .lf1_p1_chain import read_restored_carry
+                read_restored_carry(sink.out,receipts,restored[i],cap=sink.cap)
+            else:
+                seed=read('initial_reset_pre_-1.leaf')
+                need(int(seed["['offset']"])==sl.start and int(seed["['width']"])==self.lanes,'WP5 shard order')
+                if root is None:root=seed["['input_key']"]
+                exact({'key':root},{'key':seed["['input_key']"]},'WP5 shard reset key')
             c2=dict(c2_held=True) if self.c2_held else {}
             if self.pilot_native:
                 c2.update(geometry_reference=self.geometry_reference,coupled_projection=True,scan_held=True,pilot_held=True)
@@ -2658,6 +2704,8 @@ class WP5Rollout:
                 c2.update(coupled_projection=True,scan_held=True,pilot_held=True,consumed_pilot=consumed)
             if getattr(self,'lane_local',False):
                 c2.update(lane_local=True,geometry_reference=self.geometry_reference)
+            if getattr(self,'continuation_held',False):
+                c2.update(continuation_held=True,restored_sha256=restored[i] if i<len(restored) else None)
             operands={}
             edge=read_wp5_physical_edge(self.jax,sink.out,tick,receipts,None,self.inputs,self.limits,
                 self.metadata,journal_plan_sha256=self.plan,completed_rollout=True,
