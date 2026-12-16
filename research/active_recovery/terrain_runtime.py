@@ -301,6 +301,7 @@ def worker(slot,digest):
             seen.append(env)
         env=tr.build_native_environment(ROOT,cfg,claim,evaluation=evaluation)
         need(seen[-1] is env,'ENVIRONMENT_ID')
+        seen.clear() # do not retain compiled evaluation envs between groups
         return env
     env=make_env()
     eval_env=make_env()
@@ -351,10 +352,13 @@ def worker(slot,digest):
         clean=numeric_json(np,metrics)
         elapsed=max(time.monotonic()-started,1e-9)
         print('V1_TERRAIN_PROGRESS',json.dumps(dict(new_steps=int(step),target=9961472,
-              elapsed_seconds=elapsed,end_to_end_sps=int(step)/elapsed,metrics=clean),
+              elapsed_seconds=elapsed,end_to_end_sps=int(step)/elapsed,
+              eta_seconds=((9961472-int(step))*elapsed/int(step) if int(step)>0 else None),
+              progress_percent=100*int(step)/9961472,metrics=clean),
               allow_nan=False,sort_keys=True),flush=True)
     cfg=dict(plan['parent_config'])
     cfg.pop('network_factory')
+    # Config report is historical metadata; do not silently discard unknown PPO keys.
     cfg.update(num_timesteps=9961472,num_envs=8192,unroll_length=32,batch_size=1024,
                num_minibatches=8,num_updates_per_batch=5,num_evals=3,num_eval_envs=20,
                num_resets_per_eval=1,seed=TRAIN_SEED,max_devices_per_host=1)
@@ -410,12 +414,21 @@ def supervise(digest):
             if (slot/'worker.log').exists():need((slot/'worker.log').stat().st_size<=LOG_CAP,'LOG_CAP')
         resources()
         with (slot/'worker.log').open('xb') as log:
-            process=subprocess.Popen([sys.executable,'-B','-m',__name__,'--worker',digest],
+            process=subprocess.Popen([sys.executable,'-B','-m','research.active_recovery.terrain_runtime','--worker',digest],
                      cwd=ROOT,stdout=log,stderr=subprocess.STDOUT,start_new_session=True)
+            offset=0
+            def display():
+                nonlocal offset
+                with (slot/'worker.log').open('rb') as stream:
+                    stream.seek(offset)
+                    data=stream.read()
+                    if data:
+                        print(data.decode(errors='replace'),end='',flush=True)
+                        offset=stream.tell()
             while process.poll() is None:
-                resources()
+                resources();display()
                 time.sleep(2)
-            rc=process.wait()
+            rc=process.wait();display()
         resources()
         need(rc==0 and (slot/'worker_complete.json').is_file(),'WORKER_FAILED')
         complete=json.loads((slot/'worker_complete.json').read_bytes())
