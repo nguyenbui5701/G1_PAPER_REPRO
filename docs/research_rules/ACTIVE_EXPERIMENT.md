@@ -2530,3 +2530,8 @@ Independent from LF1; original V1 M37 R2 exact callback policy parent. Seven ori
 ### IARL v2.6.0 — Original V1 Terrain final source check
 
 Owner authorizes one 180-second slope check on the exact supplied launcher. The source correction adapts the pinned Brax final three-item return to the saved two-item typed policy structure used by the matched evaluator. The bound plan records 38 rollouts, 1520 expected Adam updates, rollouts 19 and 38 as checkpoint boundaries, and the digest-derived output slot. Only a successful native check admits plan generation.
+
+
+### IARL v2.6.0 — Original V1 Terrain short integration PASS
+
+The bounded check confirmed the reset, original M37 inference and observation/action/physical transport for 0, +5, -5, +10 and -10 degrees. The approved smoke used the original V1 branch and the pinned launcher. The prospective 38-rollout training and independent matched evaluation remain a distinct one-use invocation.

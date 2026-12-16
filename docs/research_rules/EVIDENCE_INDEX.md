@@ -1789,3 +1789,8 @@ Owner GO source preparation, no runtime or empirical B8 exception. Exact evidenc
 
 ## 2026-12-09 ICT — Owner GO R4-L1 integrated candidate-only PPO / exact one-use
 [Final pre-run review](SCPHC_R4_B73_HELD_TREATMENT.md#2026-12-09-ict--r4-l1-final-pre-run-review-and-owner-go). CORE v2.3.7 narrow one-attempt B8 learning exception; fixed active levels/R BLOCKED/mastery HELD, no empirical B8 closure or promotion. Dispatcher/test/launcher commits af6bd3b413c955344cb6860261a17db6ba48149e / 7a593669a53975ac7b41c17b11dec00a01fa7b33 / 16e252fb60b1e647e517e87c7be6f326d7cc796f, exact local/remote blobs; 27/27 CPU/JIT, bash syntax, wrong-branch actual shell STOP69 with no reservation, predecessor pins verified. Read-only preflight inside single command before outer files; integrated pinned target 27, actual source projection and native/backward resources still unverified. Budget 29884416 train +12000 inherited internal eval (scientific eval0), 4560 optimizer, reset lanes65536/12, all392/14, M37/V1/PPO/physics/PD unchanged. Root-only closure then exact L1 marker issuance authorized separately from source commit; no runtime performed by SA. One-use, no additional preparation/frozen qualification, retry, FIT/CTRL/holdout/calibration/promotion. Branch A ACTIVE/B HOLD.
+
+
+### IARL v2.6.0 — Original V1 Terrain short integration PASS
+
+Terrain native receipt at /data/nguyenbui/iarl/iarl_v1_terrain_check_licush0g/check.json, SHA256 f379b94c8fe965802337775e94741d87dc1afde50ca973ba6de7fda972d55fb1. Outer passing log at /data/nguyenbui/iarl/iarl_v1_terrain_check_outer_xlFEC1a4/check.log. Prior trace STOP at /data/nguyenbui/iarl/iarl_v1_terrain_check_outer_lWCwxx7A/check.log.

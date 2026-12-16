@@ -1489,3 +1489,8 @@ Independent from LF1; original V1 M37 R2 exact callback policy parent. Seven ori
 ### IARL v2.6.0 — Original V1 Terrain final source check
 
 Inspected exact installed Playground Joystick and Brax trainer, compiled the projected PPO source, verified effective configuration keys, audited the reset, reward, collection, checkpoint, and evaluation routes, and checked distinct train/evaluation/check seed domains. Confirmed the stock Brax return structure by AST. Existing terrain suite 7/7 by pinned Python. No training, get-up, or native smoke ran. Review inputs and regression log are in /data/nguyenbui/iarl/iarl_v1_terrain_source_review_SKeqdZ2S. Rollback uses a reviewed revert.
+
+
+### IARL v2.6.0 — Original V1 Terrain short integration PASS
+
+The first short check stopped while tracing the projected PTR method with an unmangled private arm lookup. EDIT-FIRST corrected the one exact anchor in terrain_recovery.build_native_environment using its class-mangled attribute. Original V1 source, checkpoints and prior receipts were preserved. The repeat finished with BODY_RC=0 and TEE_RC=0. Sampled GPU use was 649 and 836 MiB and the lowest reset-plane distance was -0.032911837100982666 m. The pinned PPO projection digest was ea90ca6e624a39f3cc0dbe9c92319c4dd06547f5d6a13750a141f36e7b34cfe1. Evidence at /data/nguyenbui/iarl/iarl_v1_terrain_check_licush0g/check.json. Reviewed revert is the source rollback.

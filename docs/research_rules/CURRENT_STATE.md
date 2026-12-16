@@ -1536,3 +1536,8 @@ Independent from LF1; original V1 M37 R2 exact callback policy parent. Seven ori
 ### IARL v2.6.0 — Original V1 Terrain final source check
 
 Fast-forwarded the isolated Original V1 worktree to reviewed base 298e1d83. The source check authenticated the M37 R2 parent and seven Original V1 source blobs. Seven focused tests passed. The pinned launcher has yet to arrive on the lab host. Native receipt and the training digest remain pending.
+
+
+### IARL v2.6.0 — Original V1 Terrain short integration PASS
+
+The pinned Original V1 Terrain launcher completed its five-lane native smoke at f8f6dfd66363dba255d8e74fdee6b026d64e1e5c. Seven focused tests passed. The receipt reports five physical resets, five controls, zero fresh training steps and zero optimizer updates. Exact Owner approval of the plan digest is pending.

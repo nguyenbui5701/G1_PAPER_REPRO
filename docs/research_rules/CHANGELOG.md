@@ -1428,3 +1428,8 @@ Native slope model/reset/reward, original V1 PPO warm start, fullstate checkpoin
 ### IARL v2.6.0 — Original V1 Terrain final source check
 
 Adapt the returned Brax normalizer, Actor, and Critic to the checkpoint and evaluation ABI. Use plan-bound schedule and expected Adam counters for exact worker checkpoint and completion checks.
+
+
+### IARL v2.6.0 — Original V1 Terrain short integration PASS
+
+Correct the private PTR arm binding in the extracted terrain step and record the bounded actual smoke result.
