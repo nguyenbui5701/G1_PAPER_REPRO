@@ -1730,9 +1730,15 @@ class WP5EvidenceCapture:
         if external:
             report=wp5_evidence_parent(attempt_bytes=attempt_bytes,reserve_bytes=reserve_bytes)
             from .lf1_p0 import digest
+            from .lf1_r4_candidate import _wp5_continuation_active,wp5_c2_physical_live
             slot=self.out.parent
-            need(slot.parent==Path(report['path']) and slot.name.startswith('lf1_wp5_once_')
-                 and digest(slot.name[len('lf1_wp5_once_'):]),'WP5 external reserved child')
+            if _wp5_continuation_active():
+                ctx=wp5_c2_physical_live(out=self.out)
+                need(ctx['slot']==slot.parent and slot.parent.parent==Path(report['path'])
+                     and c2_segmented,'WP5 continuation external reserved child')
+            else:
+                need(slot.parent==Path(report['path']) and slot.name.startswith('lf1_wp5_once_')
+                     and digest(slot.name[len('lf1_wp5_once_'):]),'WP5 external reserved child')
         else:
             need(Path('/data/nguyenbui/iarl') not in self.out.parents,
                  'WP5 external path requires explicit resource binding')
@@ -1808,16 +1814,16 @@ class WP5EvidenceCapture:
             need(type(scan_held) is bool and (not scan_held or (c2_held and
                  self.external==self.c2_segmented)),'WP5 scan held evidence scope')
             if self.external and self.c2_segmented:
-                from .lf1_r4_candidate import wp5_c2_physical_live,WP5_C2_SCAN_PHYSICAL_SCOPE,WP5_PILOT_SCOPE
+                from .lf1_r4_candidate import wp5_c2_physical_live,WP5_C2_SCAN_PHYSICAL_SCOPE,WP5_PILOT_SCOPE,WP5_CONTINUATION_SCOPE
                 live=wp5_c2_physical_live(out=self.out,plan_sha256=plan_sha256)
                 need(scan_held==(live['claim']['plan']['schema'] in
-                     (WP5_C2_SCAN_PHYSICAL_SCOPE,WP5_PILOT_SCOPE) and not reset_only),
+                     (WP5_C2_SCAN_PHYSICAL_SCOPE,WP5_PILOT_SCOPE,WP5_CONTINUATION_SCOPE) and not reset_only),
                      'WP5 scan journal live scope')
             need(type(lane_local) is bool and (not lane_local or c2_held),
                  'WP5 lane-local evidence journal scope')
             if self.external:
                 admitted=bool(self.c2_segmented and not reset_only and
-                    live['claim']['plan']['schema']==WP5_PILOT_SCOPE and
+                    live['claim']['plan']['schema'] in (WP5_PILOT_SCOPE,WP5_CONTINUATION_SCOPE) and
                     live['claim']['plan'].get('lane_local_rule')=='ACCEPTED_PREFIX_EVENT_V1')
                 need(lane_local==admitted,'WP5 external lane-local plan binding')
             horizon=0 if reset_only else 10
@@ -1857,8 +1863,11 @@ class WP5EvidenceCapture:
         need(not self.failed,'WP5 evidence sink failed; no retry')
         try:
             initial=phase in ('initial_reset_pre','initial_reset_post','initial_restore_post')
-            need(phase!='initial_restore_post' or not self.external,
-                 'WP5 restored carry engineering sink scope')
+            if phase=='initial_restore_post' and self.external:
+                from .lf1_r4_candidate import wp5_live_worker,WP5_CONTINUATION_SCOPE
+                ctx=wp5_live_worker(capture=self,plan_sha256=wp5_live_worker()[4]['plan_sha256'])
+                need(ctx[4]['scope']==WP5_CONTINUATION_SCOPE,
+                     'WP5 restored carry live sink scope')
             reset=phase in ('reset_key','reset_pre','reset_packet','reset_post','reset_delivery')
             need(type(tick) is int and ((initial and tick==-1) or (reset and 0<=tick<48) or
                  (phase in ('pre','physical_pre','physical_packet','physical_post','terminal',
@@ -1930,9 +1939,9 @@ class WP5EvidenceCapture:
              'WP5 C2 correction reservation identity')
         scan=False
         if self.external:
-            from .lf1_r4_candidate import wp5_c2_physical_live,WP5_C2_SCAN_PHYSICAL_SCOPE,WP5_PILOT_SCOPE
+            from .lf1_r4_candidate import wp5_c2_physical_live,WP5_C2_SCAN_PHYSICAL_SCOPE,WP5_PILOT_SCOPE,WP5_CONTINUATION_SCOPE
             context=wp5_c2_physical_live(out=self.out,plan_sha256=plan)
-            scan=context['claim']['plan']['schema'] in (WP5_C2_SCAN_PHYSICAL_SCOPE,WP5_PILOT_SCOPE)
+            scan=context['claim']['plan']['schema'] in (WP5_C2_SCAN_PHYSICAL_SCOPE,WP5_PILOT_SCOPE,WP5_CONTINUATION_SCOPE)
         lane_local='lane_local' in value
         ops=read_wp2_operations(self.out/('control_%02d.operations'%tick),plan,tick,
                                 full_control=True,wp5_lanes=width,c2_held=True,scan_held=scan,lane_local=lane_local)
@@ -2035,16 +2044,24 @@ class WP5Rollout:
     Durable operation counts come from each physical journal, including STOP.
     """
     def __init__(self,api,bound,projected,prepared,limits,inputs,metadata,plan_sha256,captures,*,c2_held=False,pilot_held=False,continuation_held=False):
-        from .lf1_r4_candidate import WP5_SHARD,WP5_PILOT_SCOPE,wp5_contract,wp5_live_worker
+        from .lf1_r4_candidate import WP5_SHARD,WP5_PILOT_SCOPE,WP5_CONTINUATION_SCOPE,wp5_contract,wp5_live_worker
         from .lf1_p0 import digest
+        self.continuation_native=bool(continuation_held and captures and captures[0].external)
         need(type(continuation_held) is bool and (not continuation_held or
-             (not pilot_held and c2_held and captures and all(not x.external for x in captures)
-              and api['jax'].default_backend()=='cpu')),
-             'WP5 continuation engineering rollout scope')
+             (not pilot_held and c2_held and captures and
+              ((not self.continuation_native and all(not x.external for x in captures) and
+                api['jax'].default_backend()=='cpu') or
+               (self.continuation_native and all(x.external for x in captures) and
+                api['jax'].default_backend()=='gpu')))),
+             'WP5 continuation rollout scope')
         self.continuation_held=continuation_held
         self.restored_hashes=()
         self.pilot_native=bool(pilot_held and captures and captures[0].external)
-        self.budget=wp5_contract(pilot_native=self.pilot_native)
+        self.budget=wp5_contract(pilot_native=self.pilot_native,continuation=self.continuation_native)
+        if self.continuation_native:
+            context=wp5_live_worker(capture=captures[0],plan_sha256=plan_sha256)
+            need(context[4]['scope']==WP5_CONTINUATION_SCOPE and context[3]['contract']==self.budget,
+                 'WP5 continuation exact live budget')
         self.geometry_reference=bound.get('c2_geometry_reference')
         self.seed=None
         if self.pilot_native:
@@ -2064,7 +2081,7 @@ class WP5Rollout:
         self.jax,self.jp,self.np=api['jax'],api['jp'],api['np']
         self.plan=plan_sha256
         need(type(c2_held) is bool and
-             (not c2_held or self.pilot_native or all(not x.external for x in captures)),
+             (not c2_held or self.pilot_native or self.continuation_native or all(not x.external for x in captures)),
              'WP5 C2 held rollout scope')
         self.c2_held=c2_held
         # The private projection declares the ABI; never infer it from a
@@ -2099,13 +2116,20 @@ class WP5Rollout:
              len({x.external for x in captures})==1,'WP5 common shard storage')
         if captures[0].external:
             budget=self.budget
-            need(captures[0].out.parent.name=='lf1_wp5_once_'+plan_sha256 and
+            need((self.continuation_native or captures[0].out.parent.name=='lf1_wp5_once_'+plan_sha256) and
                  all(x.out.name=='shard_%03d'%i and x.attempt==budget['shard_bytes'] and
                      x.reserve==budget['reserve_bytes'] and x.cap==budget['packet_cap']
                      for i,x in enumerate(captures)),'WP5 ordered external reservations')
-            wp5_evidence_parent(attempt_bytes=budget['attempt_bytes'],reserve_bytes=budget['reserve_bytes'])
+            # Full block capacity is reserved once by the supervisor. Each
+            # active shard checks actual reserve and its own payload cap.
+            if not self.continuation_native:
+                wp5_evidence_parent(attempt_bytes=budget['attempt_bytes'],reserve_bytes=budget['reserve_bytes'])
         def held(*args):raise ValueError('WP5 scalar reset prohibited')
-        env,factory=bound['bind_dynamic_environment'](projected,prepared,limits,canonical_reset=held)
+        if self.continuation_native and '_continuation_environment' in bound:
+            env,factory=bound['_continuation_environment']
+        else:
+            env,factory=bound['bind_dynamic_environment'](projected,prepared,limits,canonical_reset=held)
+            if self.continuation_native:bound['_continuation_environment']=(env,factory)
         self._bound_environment=env
         scope=dict(c2_held=True) if c2_held else {}
         if pilot_held:scope['pilot_held']=True
@@ -2169,7 +2193,10 @@ class WP5Rollout:
                     need(len(keys)==len(set(keys))==self.lanes,'WP5 restored full-width reset keys')
             carry=self._join(initial,0)
             self.check_resources()
-            if self.search_rule is not None and (not getattr(self,'c2_held',False) or self.pilot_native):
+            if continuation:
+                print('WP5_CONTINUATION_INITIAL_GATE_PASS restored=%d fresh=%d'%
+                      (len(restored)*self.size,self.lanes-len(restored)*self.size),flush=True)
+            elif self.search_rule is not None and (not getattr(self,'c2_held',False) or self.pilot_native):
                 print('WP5_R5_INITIAL_RESET_GATE_PASS lanes='+str(len(self.parts)*self.size),flush=True)
         except BaseException as exc:
             self.stop(exc)
@@ -2231,7 +2258,7 @@ class WP5Rollout:
         # shard width. Keep its actual carry resident between controls; the
         # legacy held path remains host-joined. A future wider native contract
         # must explicitly admit this same resident mode and measure VRAM.
-        resident=bool(getattr(self,'pilot_native',False))
+        resident=bool(getattr(self,'pilot_native',False) or getattr(self,'continuation_native',False))
         shard_carry=None
         learner_buffer=None;learner_structure=None;learner_leaves=None
         if resident:
@@ -2341,11 +2368,18 @@ class WP5Rollout:
             if not auxiliary_only:
                 need(self.resource_report()['within_budget'],'WP5 physical shard allocation STOP')
             root=self.parts[0][0].out.parent
-            _,_,allocated,serialized=WP5EvidenceCapture.allocation(root,{s.out.name for s,_,_ in self.parts})
+            if getattr(self,'continuation_native',False):
+                # Charge the complete block namespace once per resource
+                # barrier, including the current auxiliary transaction.
+                _,_,allocated,serialized=WP5EvidenceCapture.allocation(root.parent)
+                cap=budget['attempt_bytes']
+            else:
+                _,_,allocated,serialized=WP5EvidenceCapture.allocation(root,{s.out.name for s,_,_ in self.parts})
+                cap=budget['auxiliary_bytes']
             fs=os.statvfs(root)
-            need(max(allocated,serialized)+budget['stop_bytes']<=budget['auxiliary_bytes'] and
+            need(max(allocated,serialized)+budget['stop_bytes']<=cap and
                  fs.f_bavail*fs.f_frsize>=budget['reserve_bytes']+budget['stop_bytes'],
-                 'WP5 auxiliary allocation STOP')
+                 'WP5 auxiliary/block allocation STOP')
             self.check_deadline()
 
     def stop(self,exc):
@@ -2862,8 +2896,9 @@ class WP5Rollout:
                 if root is None:root=seed["['input_key']"]
                 exact({'key':root},{'key':seed["['input_key']"]},'WP5 shard reset key')
             c2=dict(c2_held=True) if self.c2_held else {}
-            if self.pilot_native:
-                c2.update(geometry_reference=self.geometry_reference,coupled_projection=True,scan_held=True,pilot_held=True)
+            if self.pilot_native or getattr(self,'continuation_native',False):
+                c2.update(geometry_reference=self.geometry_reference,coupled_projection=True,scan_held=True,
+                          pilot_held=self.pilot_native)
             consumed=getattr(self,'consumed_pilot',None)
             if consumed is not None:
                 c2.update(coupled_projection=True,scan_held=True,pilot_held=True,consumed_pilot=consumed)
@@ -3584,7 +3619,7 @@ def gradient_test_inventory(root,log):
     return len(expected)
 
 
-def _gradient_remote_head(head):
+def _gradient_remote_head(head,*,continuation=False):
     """Require publication on the fixed project branch, not a local lookalike.
 
     Repository authorization is scoped to the published marker. This cannot
@@ -3593,7 +3628,8 @@ def _gradient_remote_head(head):
     import subprocess
     from .lf1_p0 import digest
     need(digest(head,40),'gradient published commit')
-    ref='refs/heads/research/iarl-foundation-first'
+    need(type(continuation) is bool,'gradient publication scope')
+    ref='refs/heads/research/lf1-throughput-storage' if continuation else 'refs/heads/research/iarl-foundation-first'
     url='https://github.com/nguyenbui5701/G1_PAPER_REPRO.git'
     transport={k:os.environ[k] for k in ('HTTPS_PROXY','https_proxy','NO_PROXY','no_proxy') if k in os.environ}
     raw=subprocess.check_output(['/usr/bin/git','-c','http.followRedirects=false',
