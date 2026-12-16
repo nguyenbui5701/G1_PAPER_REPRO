@@ -1215,6 +1215,7 @@ def b2_probe_report(np,arrays,contract):
         exit_mask=live&np.concatenate((np.zeros_like(live[:1]),d['stabilized'][:-1].astype(bool)&before_stable[:-1]),axis=0)
         exit_jump=float(np.max(delta[exit_mask])) if np.any(exit_mask) else None
         finite=finite and np.isfinite(max_slew) and np.isfinite(d['lower']).all() and np.isfinite(d['upper']).all()
+        gap=np.max(np.maximum(np.maximum(d['lower']-d['initial_ctrl'],d['initial_ctrl']-d['upper']),0.),axis=-1)
         result[label]=dict(valid=bool(finite and np.all(~live|valid)),active_controls=int(live.sum()),
             fatal=int(np.sum(live&d['fatal'].astype(bool))),terminal=int(np.sum(live&d['done'].astype(bool))),
             first_jump_rad=jump.tolist() if np.isfinite(jump).all() else None,
@@ -1224,7 +1225,7 @@ def b2_probe_report(np,arrays,contract):
             fixed_window_height_m=mean_height,first_foot_coverage=coverage,
             longest_first_foot_streak=best.tolist(),mean_joint_excess=mean_joint,
             max_joint_excess=max_joint,max_ctrl_excess=max_ctrl,
-            envelope_gap_rad=np.max(np.maximum(np.maximum(d['lower']-d['initial_ctrl'],d['initial_ctrl']-d['upper']),0.),axis=-1).tolist())
+            envelope_gap_rad=gap.tolist() if np.isfinite(gap).all() else None)
     a=result['legacy'];b=result['anchored']
     gates=dict(valid_both=a['valid'] and b['valid'] and matched)
     if gates['valid_both']:
