@@ -672,7 +672,7 @@ def numeric_json(np,values):
     return result
 
 
-def evaluation_scan(jax,jp,env,policy,params,init,horizon,*,recovery=False,resume_learning=False,gait_cycle=False,functional_handoff=False):
+def evaluation_scan(jax,jp,env,policy,params,init,horizon,*,recovery=False,resume_learning=False,gait_cycle=False,functional_handoff=False,kneel_learning=False):
     """One no-AutoReset evaluation scan; mask all rows after first terminal.
 
     Inactive lanes use the original initial state as a computational dummy;
@@ -683,7 +683,7 @@ def evaluation_scan(jax,jp,env,policy,params,init,horizon,*,recovery=False,resum
     n=init.data.qpos.shape[0]
     metrics=('terrain_tracking_x2','terrain_tracking_y2','terrain_tracking_yaw2',
              'terrain_world_vx','terrain_slip','terrain_ctrl_excess','terrain_joint_excess')
-    events=(RECOVERY_EVENTS+A2_DIAGNOSTICS+(tr.A3_GAIT_EVENTS if resume_learning else ())+(tr.A5_EVENTS if functional_handoff else ())) if recovery else ()
+    events=(RECOVERY_EVENTS+A2_DIAGNOSTICS+(tr.A3_GAIT_EVENTS if resume_learning else ())+(tr.A5_EVENTS if functional_handoff else ())+(tr.B_EVENTS if kneel_learning else ())) if recovery else ()
     def choose(mask,a,b):
         return jax.tree_util.tree_map(lambda x,y:jp.where(
             mask.reshape(mask.shape+(1,)*(x.ndim-mask.ndim)),x,y),a,b)
@@ -998,7 +998,24 @@ def checked_reset(api,plan,environment):
             def check(valid,dist):
                 need(bool(np.all(valid==1)) and np.isfinite(dist).all()
                      and float(np.min(dist))>=-plan['reset_penetration_limit_m'],'RESET_CONTACT')
-            jax.debug.callback(check,state.metrics['terrain_valid'],state.metrics['terrain_min_plane_dist'])
+            if plan.get('kneel_learning'):
+                def check_b(valid,dist,index,kneel,ctrl,joint,left,right,bw):
+                    bad=(valid!=1)|~np.isfinite(dist)|(dist<-plan['reset_penetration_limit_m'])
+                    print('B_RESET_COUNTS',json.dumps(dict(lanes=int(np.size(valid)),kneel=int(np.sum(kneel)),
+                        crouch=int(np.sum((index>=0)&~kneel)),nominal=int(np.sum(index<0)),bad=int(np.sum(bad)))),flush=True)
+                    if np.any(bad):
+                        ix=np.flatnonzero(bad)[:16]
+                        print('B_RESET_BAD',json.dumps(dict(lanes=ix.tolist(),seed_index=np.ravel(index)[ix].tolist(),
+                            kneel=np.ravel(kneel)[ix].tolist(),valid=np.ravel(valid)[ix].tolist(),
+                            dist=np.ravel(dist)[ix].tolist(),ctrl=np.ravel(ctrl)[ix].tolist(),joint=np.ravel(joint)[ix].tolist(),
+                            left_shin_n=np.ravel(left)[ix].tolist(),right_shin_n=np.ravel(right)[ix].tolist(),
+                            bodyweight_n=np.ravel(bw)[ix].tolist())),flush=True)
+                    check(valid,dist)
+                jax.debug.callback(check_b,state.metrics['terrain_valid'],state.metrics['terrain_min_plane_dist'],
+                    state.info['terrain_seed_index'],state.info['terrain_b_kneel'],state.metrics['terrain_ctrl_excess'],
+                    state.metrics['terrain_joint_excess'],state.metrics['terrain_left_shin_n'],
+                    state.metrics['terrain_right_shin_n'],state.metrics['terrain_bodyweight_n'])
+            else:jax.debug.callback(check,state.metrics['terrain_valid'],state.metrics['terrain_min_plane_dist'])
             return state
     return ResetChecked(environment)
 
@@ -1310,7 +1327,8 @@ def evaluate_recovery(api,make_env,nets,original,candidate,slot,plan,*,arms=None
     a3=plan.get('resume_learning',False)
     a4=plan.get('gait_cycle',False)
     a5=plan.get('functional_handoff',False)
-    events=RECOVERY_EVENTS+A2_DIAGNOSTICS+(tr.A3_GAIT_EVENTS if a3 else ())+(tr.A5_EVENTS if a5 else ())
+    stage_b=plan.get('kneel_learning',False)
+    events=RECOVERY_EVENTS+A2_DIAGNOSTICS+(tr.A3_GAIT_EVENTS if a3 else ())+(tr.A5_EVENTS if a5 else ())+(tr.B_EVENTS if stage_b else ())
     if arms is None:arms=(('RECOVERY_R38',original),('V1_PROGRESSIVE_A',candidate))
     policy=api['networks'].make_inference_fn(nets)
     rows=[];groups=[]
@@ -1371,7 +1389,7 @@ def evaluate_recovery(api,make_env,nets,original,candidate,slot,plan,*,arms=None
              and np.all(np.asarray(init.metrics['terrain_valid'])==1)
              and float(np.min(np.asarray(init.metrics['terrain_min_plane_dist'])))>=
                 -plan['reset_penetration_limit_m'],'RECOVERY_EVAL_RESET')
-        run=jax.jit(lambda pair,state:evaluation_scan(jax,jp,task,policy,pair,state,horizon,recovery=True,resume_learning=a3,gait_cycle=a4,functional_handoff=a5))
+        run=jax.jit(lambda pair,state:evaluation_scan(jax,jp,task,policy,pair,state,horizon,recovery=True,resume_learning=a3,gait_cycle=a4,functional_handoff=a5,kneel_learning=stage_b))
         group_rows=[]
         for name,pair in arms:
             out=jax.device_get(run(pair,init))
@@ -1527,7 +1545,8 @@ def evaluate_recovery(api,make_env,nets,original,candidate,slot,plan,*,arms=None
                 **(dict(primary_functional=sum(r['gait_cycle']['primary_functional'] for r in z),
                          primary_functional_and_zero_excess=sum(r['gait_cycle']['primary_functional_and_zero_excess'] for r in z),
                          strict_motion_witness=sum(r['gait_cycle']['strict_motion_witness'] for r in z)) if a4 else {}),
-                **({k:sum(r['events'][k] for r in z) for k in tr.A3_GAIT_EVENTS} if a3 else {})))
+                **({k:sum(r['events'][k] for r in z) for k in tr.A3_GAIT_EVENTS} if a3 else {}),
+                **({k:sum(r['events'][k] for r in z) for k in tr.B_EVENTS} if stage_b else {})))
     return dict(schema='IARL_V1_GETUP_MATCHED_EVAL_1',rows=rows,groups=groups,summary=summary,
                 shared_reset=True,autoreset=False,new_training_steps=0,optimizer_updates=0,
                 zero_sgd=True,mastery_certified=False)
