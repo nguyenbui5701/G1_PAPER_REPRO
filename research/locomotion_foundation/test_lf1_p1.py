@@ -101,6 +101,40 @@ class LF1P1Test(unittest.TestCase):
         with self.assertRaises(ValueError):
             wp4_host_projection(raw,pilot_held=True,continuation_held=True,**kwargs)
 
+    def test_hardware_profile_scope_and_comparison(self):
+        from .lf1_r4_candidate import _wp5_argv
+        from .lf1_r4_solver_exit_witness import compare_wp5_hardware_profiles
+        argv=_wp5_argv('wp5_native_worker',continuation_sha256='a'*64,profile_window=1)
+        self.assertIn("profile_window=1",argv[-1])
+        compile(argv[-1],'<hardware profile argv>','exec')
+        self.assertNotIn('profile_window',_wp5_argv('wp5_native_worker',continuation_sha256='a'*64)[-1])
+        with self.assertRaises(ValueError):
+            _wp5_argv('wp5_native_worker',pilot_sha256='a'*64,profile_window=1)
+        with self.assertRaises(ValueError):
+            _wp5_argv('wp5_native_worker',continuation_sha256='a'*64,profile_window=3)
+        mem=dict(argument_size_in_bytes=100,output_size_in_bytes=100,
+                 temp_size_in_bytes=100,alias_size_in_bytes=0)
+        row=dict(profile_pass=True,matched_workload_sha256='b'*64,source='c'*40,gpu_uuid='gpu',
+                 total_vram_mib=12288,total_vram_target_mib=9830,physical_kernel_lanes=64,
+                 logical_lanes=8192,production_sps_measured=False,optimizer_updates=0,
+                 training_authorized=False,resident_shards=1,warm_control_sps=100.,sampled_peak_mib=6000,
+                 backward_compile=dict(memory_analysis=mem,executed=False,adam_executed=False,minibatch_rows=32768))
+        second=dict(row,resident_shards=4,warm_control_sps=104.,sampled_peak_mib=8000)
+        best=compare_wp5_hardware_profiles([row,second])
+        self.assertEqual(best['suggested_window'],1)
+        self.assertFalse(best['training_authorized'])
+        self.assertFalse(best['actual_backward_peak_verified'])
+        self.assertEqual(compare_wp5_hardware_profiles([row,dict(second,warm_control_sps=120.)])['suggested_window'],4)
+        with self.assertRaises(ValueError):
+            compare_wp5_hardware_profiles([row,dict(second,matched_workload_sha256='d'*64)])
+        with self.assertRaises(ValueError):
+            compare_wp5_hardware_profiles([row,dict(second,sampled_peak_mib=10000)])
+        with self.assertRaises(ValueError):
+            compare_wp5_hardware_profiles([row,row])
+        bad=dict(row['backward_compile'],memory_analysis={})
+        self.assertIsNone(compare_wp5_hardware_profiles([dict(row,backward_compile=bad),
+                         dict(second,backward_compile=bad)])['suggested_window'])
+
     def test_continuation_resource_contract_and_cache(self):
         from .lf1_r4_candidate import wp5_contract,_wp5_argv,WP5_CONTINUATION_SCOPE
         from .lf1_p1_transaction import WP5EvidenceCapture
