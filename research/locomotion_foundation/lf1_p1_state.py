@@ -250,7 +250,7 @@ def restore_continuation_packet(jax,np,raw,template,device):
     return restored
 
 
-def continuation_learner_identity(np,learner):
+def continuation_learner_identity(jax,np,learner):
     """Validate shared counters and actual optimizer/normalizer exposure."""
     need(type(learner) is dict and set(learner)==FIELDS-{'environment'},
          'continuation shared learner inventory')
@@ -260,6 +260,10 @@ def continuation_learner_identity(np,learner):
     for name in ('collector_key','sgd_key'):
         a=np.asarray(learner[name])
         need(a.shape==(2,) and a.dtype==np.uint32,'continuation shared RNG '+name)
+    leaves=jax.tree_util.tree_flatten_with_path(learner['optimizer'])[0]
+    adam=[np.asarray(v) for k,v in leaves if jax.tree_util.keystr(k).endswith('.count')]
+    need(len(adam)==1 and adam[0].shape==() and adam[0].dtype.kind in 'iu' and
+         int(adam[0])==counters['optimizer_updates'],'continuation actual Adam count')
     n=np.asarray(learner['normalizer'].count)
     need(n.shape==() and n.dtype==np.float32 and float(n)==counters['env_steps'],
          'continuation actual normalizer count')
