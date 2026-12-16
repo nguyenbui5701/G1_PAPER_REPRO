@@ -580,7 +580,7 @@ def evaluation_scan(jax,jp,env,policy,params,init,horizon,*,recovery=False,resum
         if gait_cycle:
             bw=after.metrics['terrain_bodyweight_n']
             cmd=safe.info['command']
-            trace=jp.stack((jp.ones(n),after.done,after.metrics['getup_fatal'],after.metrics['getup_timeout'],
+            trace=jp.stack((jp.ones(n),after.done,after.info['truncation'],after.metrics['getup_fatal'],after.metrics['getup_timeout'],
                 after.metrics['getup_stabilized'],after.metrics['getup_resume_controls'],after.metrics['getup_upright'],
                 after.metrics['getup_a4_nonfoot'],after.metrics['getup_a4_support'],
                 after.metrics['terrain_left_normal_n']/bw,after.metrics['terrain_right_normal_n']/bw,
@@ -1183,6 +1183,7 @@ def evaluate_recovery(api,make_env,nets,original,candidate,slot,plan,*,arms=None
                     if not valid:
                         a4_report['primary_functional']=False
                         a4_report['primary_functional_and_zero_excess']=False
+                        a4_report['strict_motion_witness']=False
                     a4_report.update(trace=trace_pin,trace_lane=i)
                 group_rows.append(dict(policy=name,mode=mode,slope_deg=float(grade),
                     seed_index=i%repeats,seeded=bool(seeded[i]),bank_index=int(out['seed_index'][i]),
