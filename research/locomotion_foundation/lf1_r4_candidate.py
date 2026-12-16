@@ -1677,14 +1677,14 @@ def wp2_control_capture(jax,jp,forward,euler,full_m,sample,contact_sample,model,
     from .lf1_r4_solver_witness import STEPS
     # Actual G1 C2 requires a claimed physical or direct-pilot worker.
     need(type(c2_held) is bool,'WP5 C2 held mode')
-    c2_worker=_WP5_C2_PHYSICAL_WORKER is not None or _wp5_pilot_active()
+    c2_worker=_WP5_C2_PHYSICAL_WORKER is not None or _wp5_pilot_active() or _wp5_continuation_active()
     lane_local=isinstance(operation,WP2OperationJournal) and operation.lane_local
     # The actual lane-local path is admitted only by the exact scratch
     # worker claim below; historical and physical-only scopes stay distinct.
     need(not lane_local or (c2_held and research_batch and full_control and terminal_views
          and operation.scan_held==(held_scan is not None) and
          ((getattr(model,'nq',None)!=36 and jax.default_backend()=='cpu' and compiled_forward is None) or
-          (getattr(model,'nq',None)==36 and _wp5_pilot_active() and jax.default_backend()=='gpu'
+          (getattr(model,'nq',None)==36 and (_wp5_pilot_active() or _wp5_continuation_active()) and jax.default_backend()=='gpu'
            and compiled_forward is not None and held_scan is not None))),
          'WP5 lane-local native claim required')
     actual_scan=held_scan is not None and getattr(model,'nq',None)==36
@@ -1749,10 +1749,10 @@ def wp2_control_capture(jax,jp,forward,euler,full_m,sample,contact_sample,model,
         if c2_worker:
             context=wp5_c2_physical_live(operation=operation)
             plan=context['claim']['plan']
-            need(lane_local==(not reset_only and plan['schema']==WP5_PILOT_SCOPE and
+            need(lane_local==(not reset_only and plan['schema'] in (WP5_PILOT_SCOPE,WP5_CONTINUATION_SCOPE) and
                  plan.get('lane_local_rule')=='ACCEPTED_PREFIX_EVENT_V1'),
                  'WP5 actual lane-local plan binding')
-            if plan['schema']==WP5_PILOT_SCOPE:
+            if plan['schema'] in (WP5_PILOT_SCOPE,WP5_CONTINUATION_SCOPE):
                 need(plan['forward_compile_rule']=='LAZY_EXACT_ABI_V1','WP5 pilot forward compile scope')
                 need(plan['joint_proposal_rule']=='SAME_STATE_JOINT_BRAKING_V1',
                      'WP5 pilot joint braking scope')
@@ -1770,7 +1770,7 @@ def wp2_control_capture(jax,jp,forward,euler,full_m,sample,contact_sample,model,
                     need(plan['previous_control_joint_braking'] is True and joint_reserve==0.,
                          'WP5 pilot previous control joint proposal scope')
             need(actual_scan==(plan['schema'] in
-                  (WP5_C2_SCAN_PHYSICAL_SCOPE,WP5_PILOT_SCOPE) and not reset_only),
+                  (WP5_C2_SCAN_PHYSICAL_SCOPE,WP5_PILOT_SCOPE,WP5_CONTINUATION_SCOPE) and not reset_only),
                  'WP5 C2 native scan plan scope')
             need(scan_point_recheck==(actual_scan and plan.get('scan_point_rule')=='HOST_POINT_RECHECK_V1'),
                  'WP5 scan point recheck plan scope')
@@ -4692,7 +4692,7 @@ def bind_wp2_model(api, root, inputs, r3_raw, *, research_cap=3,adaptive=False,s
                 return jax.jit(assess)
             return jax.jit(batch)
         return wp5_cpu_geometry(mj,np,cpu,scope)
-    c2_worker=_WP5_C2_PHYSICAL_WORKER is not None or _wp5_pilot_active()
+    c2_worker=_WP5_C2_PHYSICAL_WORKER is not None or _wp5_pilot_active() or _wp5_continuation_active()
     geometry_producer=geometry_oracle() if c2_worker else None
     geometry_reader=geometry_oracle() if geometry_producer is not None else None
     geometry_profile=set() if geometry_producer is not None else None
@@ -7258,7 +7258,7 @@ def wp5_recovery_plan(root,evidence):
         runtime_authorized=False,production_authorized=False,retry_allowed=False),c
 
 
-def wp5_native_context(*,reserved=False,r5_fresh=False,pilot_sha256=None):
+def wp5_native_context(*,reserved=False,r5_fresh=False,pilot_sha256=None,continuation_sha256=None):
     """Reconcile the exact WP5 source/seal/grant before any allocation."""
     import os
     from pathlib import Path
@@ -7269,6 +7269,21 @@ def wp5_native_context(*,reserved=False,r5_fresh=False,pilot_sha256=None):
     need(root==Path(__file__).resolve().parents[2] and 'LF0_NATIVE_ROLE' not in os.environ,
          'WP5 isolated checkout')
     need(type(r5_fresh) is bool,'WP5 R5 context scope')
+    if continuation_sha256 is not None:
+        from .lf1_p0 import digest
+        need(not r5_fresh and pilot_sha256 is None and digest(continuation_sha256),
+             'WP5 exact distinct continuation plan digest')
+        plan,c,raw,evidence=wp5_pilot_plan(root,continuation=True)
+        need(sha(canon(plan))==continuation_sha256,'WP5 approved continuation identity')
+        slot=Path(plan['contract']['storage'])/('lf1_wp5_continuation_'+continuation_sha256)
+        need(slot.resolve()==slot and (slot.is_dir() if reserved else not slot.exists()),
+             'WP5 continuation exclusive slot')
+        auth=dict(head=plan['source'],scope=WP5_CONTINUATION_SCOPE,plan_sha256=continuation_sha256,
+            search_rule=WP5_R5_SEARCH_RULE,branch=plan['branch'],
+            parent_sha256=plan['parent_fullstate']['sha256'],
+            learner_acceptance_sha256=sha(canon(plan['contract']['learner_acceptance'])),
+            prospective_resource_only=True,production_authorized=False)
+        return root,c,slot,plan,auth,raw,evidence
     if pilot_sha256 is not None:
         from .lf1_p0 import digest
         need(not r5_fresh and digest(pilot_sha256),'WP5 pilot explicit Owner plan SHA256')
@@ -7808,11 +7823,17 @@ def wp5_c2_physical_live(*,out=None,plan_sha256=None,operation=None):
     from pathlib import Path
     from . import lf1_p1_transaction as t
     from .lf1_r4_diagnostic_binding import canon,sha
-    if _wp5_pilot_active():
+    if _wp5_pilot_active() or _wp5_continuation_active():
         _,_,slot,plan,auth,_,_=wp5_live_worker(operation=operation)
+        continuation=auth['scope']==WP5_CONTINUATION_SCOPE
+        if continuation:
+            active=_WP5_ACTIVE_WORKER[4]['rollout']
+            need(active>=0,'WP5 continuation physical rollout not selected')
+            part=slot/('physical_%02d'%active)
+        else:part=slot
         if out is not None:
-            need(Path(out) in {slot/('shard_%03d'%i) for i in range(4)} and
-                 (plan_sha256 is None or plan_sha256==auth['plan_sha256']),'WP5 pilot C2 shard')
+            need(Path(out) in {part/('shard_%03d'%i) for i in range(128 if continuation else 4)} and
+                 (plan_sha256 is None or plan_sha256==auth['plan_sha256']),'WP5 bounded C2 shard')
         else:need(plan_sha256 is None,'WP5 pilot digest without shard')
         return dict(slot=slot,claim=dict(plan=plan),digest=auth['plan_sha256'])
     ctx=_WP5_C2_PHYSICAL_WORKER
@@ -8449,14 +8470,23 @@ def wp5_live_worker(*,capture=None,plan_sha256=None,operation=None):
     _,context,pid,deadline,*extra=_WP5_ACTIVE_WORKER
     root,c,slot,seal,auth,_,_=context
     pilot=auth.get('scope')==WP5_PILOT_SCOPE
+    continuation=auth.get('scope')==WP5_CONTINUATION_SCOPE
     if 'original_plan_sha256' in auth:
         need(capture is None and operation is None and plan_sha256 is None and
              seal['original_plan_sha256']==auth['original_plan_sha256'],
              'WP5 continuation prohibits physical dispatch')
     shards=4 if pilot else 128
-    if pilot:
+    if pilot or continuation:
         need(_WP5_C2_PHYSICAL_WORKER is None and len(extra)==1 and
-             sha(canon(seal))==auth['plan_sha256'],'WP5 live pilot plan')
+             sha(canon(seal))==auth['plan_sha256'],'WP5 live bounded plan')
+    active=slot
+    if continuation:
+        stage=extra[0]
+        need(type(stage) is dict and set(stage)=={'rollout','dispatches'} and
+             type(stage['rollout']) is int and -1<=stage['rollout']<seal['contract']['rollouts'],
+             'WP5 continuation active rollout')
+        if stage['rollout']>=0:active=slot/('physical_%02d'%stage['rollout'])
+        else:need(capture is None and operation is None,'WP5 continuation before first rollout')
     need(os.getppid()==pid and os.getsid(0)==os.getpid() and time.monotonic()<deadline,
          'WP5 live worker/deadline')
     need(t._stop_log_bytes(slot/'claim.json')==canon(dict(auth=auth,pid=pid,deadline=deadline)),
@@ -8464,37 +8494,39 @@ def wp5_live_worker(*,capture=None,plan_sha256=None,operation=None):
     dispatch=t._stop_log_bytes(slot/'monitor'/'dispatch.json')
     need(dispatch==canon(dict(schema='LF1_HELD_CHILD_1',supervisor_pid=pid,
          argv_sha256=sha(canon(_wp5_argv('wp5_native_worker',
-             r5_fresh=not pilot and auth.get('search_rule')==WP5_R5_SEARCH_RULE,
-             pilot_sha256=auth['plan_sha256'] if pilot else None))),runtime_authorized=False)) and
+             r5_fresh=not (pilot or continuation) and auth.get('search_rule')==WP5_R5_SEARCH_RULE,
+             pilot_sha256=auth['plan_sha256'] if pilot else None,
+             continuation_sha256=auth['plan_sha256'] if continuation else None))),runtime_authorized=False)) and
          t._stop_log_bytes(slot/'worker_once.json')==canon(dict(pid=os.getpid(),auth=auth,
          dispatch_sha256=sha(dispatch))),'WP5 live worker receipt drift')
     if capture is not None:
         need(type(capture) is t.WP5EvidenceCapture and capture.external and not capture.failed and
-             capture.out.parent==slot and re.fullmatch(r'shard_[0-9]{3}',capture.out.name) and
+             capture.out.parent==active and re.fullmatch(r'shard_[0-9]{3}',capture.out.name) and
              int(capture.out.name[6:])<shards and plan_sha256==auth['plan_sha256'] and
-             (not pilot or capture.c2_segmented),'WP5 live capture scope')
+             (not (pilot or continuation) or capture.c2_segmented),'WP5 live capture scope')
     else:need(plan_sha256 is None,'WP5 plan without capture')
     if operation is not None:
         need(isinstance(operation,WP2OperationJournal) and operation.wp5 and operation.compact and
-             operation.plan==auth['plan_sha256'] and operation.out.parent.parent==slot and
+             operation.plan==auth['plan_sha256'] and operation.out.parent.parent==active and
              re.fullmatch(r'shard_[0-9]{3}',operation.out.parent.name) and
              int(operation.out.parent.name[6:])<shards and operation.next==0 and not operation.pending and
              not operation.failed and operation.out.name==('%s_%02d.operations'%
              ('reset' if operation.wp5_reset else 'control',operation.index)),
              'WP5 live operation scope')
-        if pilot:
+        if pilot or continuation:
             from . import native_qualification as nq
             reset=operation.wp5_reset
             key=(operation.out.parent.name,reset,operation.index)
+            dispatches=extra[0]['dispatches'] if continuation else extra[0]
             need(operation.c2_held is (not reset) and operation.scan_held is (not reset)
                  and operation.lane_local is (not reset and seal.get('lane_local_rule')=='ACCEPTED_PREFIX_EVENT_V1')
                  and 0<=operation.index<(33 if reset else 32)
-                 and (1<=operation.lanes<=64 if reset and operation.index>0 else operation.lanes==64)
-                 and key not in extra[0]
-                 and nq.git(root,'rev-parse','HEAD').decode().strip()==seal['source']
-                 and not nq.git(root,'status','--porcelain','--untracked-files=no'),
-                 'WP5 pilot operation cap, source or repeat')
-            extra[0].add(key)
+                 and (1<=operation.lanes<=64 if reset and (continuation or operation.index>0) else operation.lanes==64)
+                 and key not in dispatches
+                 and (continuation or (nq.git(root,'rev-parse','HEAD').decode().strip()==seal['source']
+                      and not nq.git(root,'status','--porcelain','--untracked-files=no'))),
+                 'WP5 bounded operation cap, source or repeat')
+            dispatches.add(key)
     return context
 
 
