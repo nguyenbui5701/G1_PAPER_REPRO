@@ -2979,3 +2979,8 @@ Report `/data/nguyenbui/iarl/m37_transfer_check_1JwCj0x4/m37_transfer_check.json
 ### IARL v2.5.3 — M37 matched evaluation focused integration check
 
 Focused native integration review: `/data/nguyenbui/iarl/m37_matched_eval_check_XonbYNUH/semantic_review.json` and `/data/nguyenbui/iarl/m37_matched_eval_check_XonbYNUH/targeted_final.log`. Review reuses the accepted CPU transfer receipt without repeating the transfer check. Plan-only artifacts remain under the lab evidence root.
+
+
+### IARL v2.5.3 — M37 native post-Euler disposition correction
+
+Read-only retained STOP attribution and focused regression log are stored in `/data/nguyenbui/iarl/m37_post_euler_review_MyX4qrQ9/`. Consumed plan files and original journals remain in the original slot.

@@ -2786,3 +2786,8 @@ CPU transfer receipt accepted; add separate frozen evaluation operation scope re
 ### IARL v2.5.3 — M37 matched evaluation focused integration check
 
 Correct the final native M37 evaluation ledger predicate to require one persisted read following live physical acceptance. The dedicated optimizer transaction keeps its existing replay count. Runtime remains held for exact Owner approval.
+
+
+### IARL v2.5.3 — M37 native post-Euler disposition correction
+
+Persist post-Euler scan failure bits and exact operands when a speculative suffix stops. Permit a code-8 continuation only after successful same-frame canonical host checks and exact replay binding. Preserve the strict boundary for codes 2 and 5.

@@ -4032,3 +4032,8 @@ CPU typed transfer CLOSED on authenticated 3db52552 receipt. Use existing WP5 ph
 ### IARL v2.5.3 — M37 matched evaluation focused integration check
 
 Use the two source-bound `--plan` digests on the repaired clean HEAD only. Deterministic frozen arms share the initial carry and corrected LF1 command schedule. The 32-control horizon admits a bounded stand/slow-forward comparison. The first scheduled command ramp begins at tick 100. Historical M37 uses earlier observation history/phase timing and a direct position target. LF1 delivers the updated history/phase, bounded targets and accepted C2 substeps. Historical sensor-value parity and locomotion transfer remain empirical questions.
+
+
+### IARL v2.5.3 — M37 native post-Euler disposition correction
+
+Code 8 stops scan speculation. Resume only from the identical rounded frame after the canonical host checks and independent C2 replay pass. The reader binds the saved solve and Euler bytes and verifies scan resume at the next substep. Codes 2 and 5 remain hard STOP. Frozen solver, physical constraints, tolerances, operation caps, paired seeds and ZERO-SGD route are unchanged. A native result is still required to assess the corrected route.

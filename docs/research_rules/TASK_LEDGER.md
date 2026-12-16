@@ -3111,3 +3111,8 @@ Reopened actual archive and source at 39defa28, nine manifest pins PASS. EDIT-FI
 ### IARL v2.5.3 — M37 matched evaluation focused integration check
 
 At reviewed cf461371, producer finalized each edge at count 0 and evaluation read each edge once. The PPO count of 2 would reject all completed evaluation arms. EDIT-FIRST adjusts only WP5Rollout._evaluate_frozen. Five focused tests pass in 0.608 s. Pinned XML, R15 compiled model, historical wrappers and installed projection were checked. Source rollback is a reviewed revert. No reset, simulator execution, GPU dispatch or optimizer work occurred.
+
+
+### IARL v2.5.3 — M37 native post-Euler disposition correction
+
+The consumed plan f3e3074436314ecb13e447988a89255e434a1f0985793f374fe100ac683af7d0 has 64 forwards, 64 Euler executions, 352 solver attempts and 352 positive trials at the failed boundary. The retained pre-state matches the scan BEGIN hash. The old journal merged enclosure and geometry into code 8 and omitted solved acceleration and the wide and rounded Euler outputs. Device subpredicate and ULP error remain unattributed. EDIT-FIRST changes the existing scan, capture and reader. Rollback is a reviewed revert. No GPU retry, checkpoint import or optimizer dispatch.

@@ -3061,3 +3061,8 @@ Owner returned actual archive 4769B SHA256 d5f0b53d7eb794b6f9a02d2ea3c25b6e0745f
 ### IARL v2.5.3 — M37 matched evaluation focused integration check
 
 Focused M37 matched evaluation source check found a deterministic exit blocker at cf461371. WP5Rollout now requires one persisted read of each of the 128 finalized physical edges in its evaluation arm. Five pinned CPU regression methods pass. Actual native resource, physical and paired outcome evidence remain pending separate Owner approval.
+
+
+### IARL v2.5.3 — M37 native post-Euler disposition correction
+
+M37 evaluation at 3b7fdf06 consumed its first arm and stopped at tick 0, shard 000, substep 0. Device code 8 on all 64 lanes disagreed with the canonical host acceptance of the same frame. Reset 256/256, zero completed controls, zero SGD. The corrected source retains separate Owner approval for both fresh plan digests.

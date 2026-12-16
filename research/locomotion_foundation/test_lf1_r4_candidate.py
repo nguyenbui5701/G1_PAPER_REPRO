@@ -3491,6 +3491,63 @@ with ExitStack() as stack:
                 self.assertTrue(read_c2_held_capture(geometry_model,requests,coupled_start,hybrid_wire,
                     operations=hybrid_ops,geometry_reference=safe_gap,coupled_projection=True,
                     force_only_first=True,recover_closing_gap=True)['geometry_replayed'])
+                post_dir=Path(compact_tmp)/'scan_post_recheck';post_dir.mkdir()
+                post_journal=WP2OperationJournal(post_dir,plan,0,full_control=True,
+                    wp5_lanes=2,compact=True,c2_held=True,scan_held=True,lane_local=True)
+                safe_start=coupled_start.replace(qpos=coupled_start.qpos.at[:,7:].set(0),
+                                                qvel=j.zeros_like(coupled_start.qvel))
+                safe_request=np.zeros_like(requests)
+                def stationary_forward(m,d):
+                    solved,ex,meta,h=tangent_forward(m,d)
+                    zero=j.zeros_like(solved.qacc)
+                    return solved.replace(qacc=zero,qacc_warmstart=zero),ex,meta,h
+                safe_scan=_WP5CompiledForward(jax,scan_model,stationary_forward,euler=ce).control_scan(
+                    geometry_model,sample,lambda d:dict(valid=j.asarray(True)),
+                    lambda q:j.full((len(q),3),.1,j.float64),lambda q:q,capture=True)
+                def post_blocked(pre,req,start):
+                    result=safe_scan(pre,req,start)
+                    ticks=result['substeps']
+                    if int(start)==0:
+                        self.assertEqual(ticks['integrations'][0].tolist(),[1,1])
+                        self.assertEqual(ticks['code'][0].tolist(),[0,0])
+                        # Preserve the Euler frame and model a conservative
+                        # device-only enclosure stop before the next step.
+                        for name in ('code','forwards','integrations','attempts','positive_trials','post_failure'):
+                            ticks[name]=ticks[name].at[1:].set(0)
+                            result['endpoint'][name]=j.zeros_like(result['endpoint'][name])
+                        ticks['code']=ticks['code'].at[0,0].set(8)
+                        ticks['post_failure']=ticks['post_failure'].at[0,0].set(1)
+                    return result
+                _,post_packet=wp2_control_capture(jax,j,stationary_forward,ce,lambda m,d:d.qM,lane_sample,lambda d:{},
+                    scan_model,safe_start,j.asarray(safe_request),research_carry='M1',research_batch=True,strict_physical=True,
+                    viability_model=geometry_model,requested_target=safe_request,full_control=True,terminal_views=True,
+                    c2_held=True,c2_geometry=safe_gap,c2_profile=set(),c2_coupled=True,operation=post_journal,
+                    force_only_first=True,recover_closing_gap=True,held_scan=post_blocked,scan_point_recheck=True)
+                post_ops=read_wp2_operations(post_dir,plan,0,full_control=True,wp5_lanes=2,c2_held=True,
+                                             scan_held=True,lane_local=True)
+                blocked,resumed=post_ops['scan_segments']
+                self.assertEqual(blocked['blocking'],(0,8))
+                self.assertEqual(blocked['post']['flags'],[1,0])
+                self.assertEqual(resumed['start'],1)
+                self.assertEqual((post_ops['lane_integrations'],post_ops['correction_lane_forwards']),(20,0))
+                post_wire=decode_wp2_packet(leaf_packet(jax,np,post_packet,268435456),batch=True,
+                    wp5_batch=True,c2_held=True,lane_local=True,lane_local_operations=post_ops)
+                self.assertEqual(read_c2_held_capture(geometry_model,safe_request,safe_start,post_wire,
+                    operations=post_ops,geometry_reference=safe_gap,coupled_projection=True,lane_local=True,
+                    force_only_first=True,recover_closing_gap=True)['accepted_substeps'],[10,10])
+                operand_file=post_dir/'scan_00.post'
+                operand_bytes=operand_file.read_bytes()
+                operand_file.write_bytes(bytes([operand_bytes[0]^1])+operand_bytes[1:])
+                try:
+                    with self.assertRaisesRegex(ValueError,'artifact digest'):
+                        read_wp2_operations(post_dir,plan,0,full_control=True,wp5_lanes=2,c2_held=True,
+                                            scan_held=True,lane_local=True)
+                finally:operand_file.write_bytes(operand_bytes)
+                blocked['post']['receipt']['sha256']='0'*64
+                with self.assertRaisesRegex(ValueError,'same-frame post-Euler operands'):
+                    read_c2_held_capture(geometry_model,safe_request,safe_start,post_wire,
+                        operations=post_ops,geometry_reference=safe_gap,coupled_projection=True,lane_local=True,
+                        force_only_first=True,recover_closing_gap=True)
                 changed_scan=copy.deepcopy(hybrid_ops)
                 changed_scan['scan_segments'][-1]['input_sha256']='0'*64
                 with self.assertRaisesRegex(ValueError,'scan pre-state and warmstart identity'):
