@@ -183,13 +183,16 @@ def bind_pre_sgd_fullstate(np,before,collected,weights,start,end,*,rollout,pilot
     This is a typed collection-edge check, not a native substep or RNG proof.
     """
     from .lf1_p1_state import FROZEN
+    from .lf1_p1_chain import anchor_from_state
     b=read_state(np,before,sha(before),rollout,pilot_held=pilot_held)
     c=read_state(np,collected,sha(collected),rollout,pilot_held=pilot_held)
     need(b[:2]==c[:2],'pre-SGD fullstate schema')
     for name in FROZEN:exact(b[2][name],c[2][name],'pre-SGD frozen '+name)
     exact(dict(b[2]['params'],**b[2]['normalizer']),flat(np,weights),'pre-SGD state')
-    bind_anchor(np,before,sha(before),rollout,start,pilot_held=pilot_held)
-    bind_anchor(np,collected,sha(collected),rollout,end,pilot_held=pilot_held)
+    # Both state packets have already passed typed digest and schema checks.
+    # Reuse those decoded leaves instead of decoding the fullstate twice.
+    exact(anchor_from_state(b[2]),flat(np,start),'actual environment anchor')
+    exact(anchor_from_state(c[2]),flat(np,end),'actual environment anchor')
     return dict(before=sha(before),collected=sha(collected),weights=sha(weights),
                 typed_collection_edge_verified=True,optimizer_updates=0,
                 rng_replay_verified=False,committed=False,runtime_authorized=False)
@@ -1936,9 +1939,16 @@ class WP5EvidenceCapture:
 
     def _persist(self,name,raw):
         """One immutable input, exclusive write, checked readback and durable sidecar."""
-        from .lf1_p1_chain import encode_wp5_packet,read_wp5_packet
+        from .lf1_p1_chain import (encode_wp5_packet,read_wp5_packet,
+                                    wp5_predecessor,encode_wp5_pre_alias)
         try:
-            stored=encode_wp5_packet(raw,self.cap) if self.compact else raw
+            stored=None
+            predecessor=wp5_predecessor(name)
+            carry=getattr(self,'_carry_identity',None)
+            if self.compact and predecessor is not None and carry is not None and carry[0]==predecessor:
+                stored=encode_wp5_pre_alias(name,raw,self.receipts[predecessor],carry[1],self.cap)
+            if stored is None:
+                stored=encode_wp5_packet(raw,self.cap) if self.compact else raw
             receipt=dict(bytes=len(stored),sha256=sha(stored))
             meta=canonical(receipt)
             total=len(stored)+len(meta)
@@ -1957,6 +1967,10 @@ class WP5EvidenceCapture:
             need(v.f_bavail*v.f_frsize>=self.reserve,'WP5 filesystem reserve after write')
             self.used+=total;self.receipts[name]=receipt
             self.logical_bytes+=len(raw);self.stored_bytes+=len(stored)
+            if self.compact and (name=='initial_reset_post_-1.leaf' or name.startswith('post_')):
+                # Keep only the last independently read-back carry identity.
+                # The actual alias readback above also authenticates its target.
+                self._carry_identity=(name,dict(bytes=len(raw),sha256=sha(raw)))
             return receipt
         except BaseException:
             self.failed=True
@@ -2577,16 +2591,18 @@ class WP5Rollout:
                 c2.update(coupled_projection=True,scan_held=True,pilot_held=True,consumed_pilot=consumed)
             if getattr(self,'lane_local',False):
                 c2.update(lane_local=True,geometry_reference=self.geometry_reference)
+            operands={}
             edge=read_wp5_physical_edge(self.jax,sink.out,tick,receipts,None,self.inputs,self.limits,
-                self.metadata,journal_plan_sha256=self.plan,completed_rollout=True,search_rule=self.search_rule,**c2)
+                self.metadata,journal_plan_sha256=self.plan,completed_rollout=True,
+                search_rule=self.search_rule,learner_operands=operands,**c2)
             need(edge['physical_review']['accepted_control'] is True and edge['journal_origin_verified']
                  and edge['full_Data_transport_verified'] and edge['learning_transport_verified'],
                  'WP5 pre-SGD physical replay')
             if tick==UNROLL-1:
                 need(edge['reset_lineage']['reset_key_Data_lineage_verified'] is True,
                      'WP5 final reset lineage')
-            row=read('transition_%02d.leaf'%tick)
-            pre=read('pre_%02d.leaf'%tick)
+            need(set(operands)=={'transition','pre'},'WP5 authenticated learner operands')
+            row=operands['transition'];pre=operands['pre']
             data=SimpleNamespace(**{k:wp4_dictionary(row,'.'+k) for k in
                 ('observation','next_observation','extras')},reward=row['.reward'],discount=row['.discount'])
             for k,v in vars(data).items():
