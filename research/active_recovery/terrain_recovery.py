@@ -243,7 +243,7 @@ def build_native_environment(root,config,claim,*,recovery=False,evaluation=None,
     old={p:source(root,p,b) for p,b in h.SOURCE_BLOBS.items()}
     raw=Path(inspect.getfile(joystick)).read_text()
     h.require(blob(raw)==JOYSTICK_BLOB,'TERRAIN_JOYSTICK_PIN')
-    h.require(recovery_mode in ('mixed','prone','supine','left','right','upright','fall_exposure'),
+    h.require(recovery_mode in ('mixed','seeded','prone','supine','left','right','upright','fall_exposure'),
               'RECOVERY_MODE')
     h.require((not recovery and fallen_bank is None) or (recovery and fallen_bank is not None),
               'TERRAIN_RECOVERY_SEED_BANK')
@@ -270,12 +270,13 @@ def build_native_environment(root,config,claim,*,recovery=False,evaluation=None,
         '  yaw = self._terrain_heading(yaw)\n'
         '  quat = math.axis_angle_to_quat(jp.array([0, 0, 1]), yaw)'),
         ('  data = mjx_env.init(self.mjx_model, qpos=qpos, qvel=qvel, ctrl=qpos[7:])',
-        '  qpos,qvel,seeded = self._terrain_seed_pose(qpos,qvel,rng)\n'
+        '  qpos,qvel,seeded,seed_index = self._terrain_seed_pose(qpos,qvel,rng)\n'
         '  qpos,qvel = terrain_reset(jp,self.mjx_model,self._floor_geom_id,qpos,qvel)\n'
         '  data = mjx_env.init(self.mjx_model, qpos=qpos, qvel=qvel, ctrl=qpos[7:])'),
         ('  cmd = self.sample_command(cmd_rng)',
          '  cmd = self._terrain_seed_command(self.sample_command(cmd_rng),seeded)'),
-        ('  metrics = {}','  info["terrain_seeded_start"] = seeded\n  metrics = {}')))
+        ('  metrics = {}','  info["terrain_seeded_start"] = seeded\n'
+         '  info["terrain_seed_index"] = seed_index\n  metrics = {}')))
     native_edits=[('  p_fz = p_f[..., -1]',
         '  p_fz = terrain_height(jp,self.mjx_model,self._floor_geom_id,p_f)')]
     if recovery:
@@ -379,14 +380,15 @@ def build_native_environment(root,config,claim,*,recovery=False,evaluation=None,
 
         def _terrain_seed_pose(self,qpos,qvel,rng):
             if not recovery:
-                return qpos,qvel,jp.asarray(False)
+                return qpos,qvel,jp.asarray(False),jp.asarray(-1,jp.int32)
             k1,k2=jax.random.split(jax.random.fold_in(rng,2601603))
             flat=jp.all(self.mjx_model.geom_quat[self._floor_geom_id,1:]==0)
             seeded=(jax.random.bernoulli(k1,.5)&flat if recovery_mode=='mixed'
-                    else jp.asarray(recovery_mode in ('prone','supine','left','right'))&flat)
+                    else jp.asarray(recovery_mode in ('seeded','prone','supine','left','right'))&flat)
             ix=jax.random.randint(k2,(),0,len(qbank))
             fallen=jp.asarray(qbank)[ix].at[:2].add(qpos[:2])
-            return jp.where(seeded,fallen,qpos),jp.where(seeded,jp.asarray(vbank)[ix],qvel),seeded
+            return (jp.where(seeded,fallen,qpos),jp.where(seeded,jp.asarray(vbank)[ix],qvel),seeded,
+                    jp.where(seeded,ix,jp.asarray(-1,jp.int32)))
 
         def _terrain_seed_command(self,command,seeded):
             return jp.where(seeded&(jp.linalg.norm(command[:2])<.1),
