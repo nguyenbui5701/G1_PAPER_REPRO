@@ -472,7 +472,7 @@ def prepare_native(plan):
                 raw=raw,add_fullstate_hooks=_add_m470_fullstate_hooks)
 
 
-def generated_ppo_source(raw,add_fullstate_hooks):
+def generated_ppo_source(raw,add_fullstate_hooks,*,recovery=False):
     # Reuse M470 exact reset-edge checkpoint hook and the pinned PPO algorithm.
     generated=add_fullstate_hooks(raw.decode())
     generated=h.once(generated,'    m470_state_checkpoint_fn: Callable[..., None] = lambda *args: None,',
@@ -500,6 +500,19 @@ def generated_ppo_source(raw,add_fullstate_hooks):
         reward=terrain_reward,discount=data.discount,next_observation=data.next_observation,
         extras=data.extras)
 ''')
+    if recovery:
+        keys=('getup_fall_event','getup_stabilized','getup_success',
+              'getup_seeded_getup_success','getup_physical_fall_success',
+              'getup_timeout','getup_fatal')
+        fields=('truncation','terrain_valid')+keys
+        generated=h.once(generated,"extra_fields=('truncation','terrain_valid'),",
+                         "extra_fields="+repr(fields)+",")
+        # Counts are actual pre-AutoReset transitions; existing epoch
+        # reduction reports their mean per rollout, not repeated SGD rows.
+        line='    return (new_training_state, state, new_key), metrics'
+        generated=h.once(generated,line,
+            "    metrics = {**metrics, **{k+'_per_rollout': jnp.sum(data.extras['state_extras'][k]) for k in "+
+            repr(keys)+"}}\n"+line)
     compile(generated,'<V1 terrain PPO>','exec')
     return generated
 
@@ -546,6 +559,7 @@ def recovery_autoreset(api,wrapped):
         def reset(self,rng):
             state=super().reset(rng)
             excluded={'first_state','first_obs','rng','steps','truncation','terrain_valid'}
+            excluded.update(k for k in state.info if k.startswith('getup_'))
             state.info['terrain_first_info']={k:v for k,v in state.info.items() if k not in excluded}
             return state
         def step(self,state,action):
@@ -594,7 +608,7 @@ def worker(slot,digest):
     staged=slot/'warmstart.orbax'
     orbax.save(str(staged),item=original)
     exact(jax,np,original,orbax.restore(str(staged),item=original),'ORIGINAL_ORBAX')
-    generated=generated_ppo_source(api['raw'],api['add_fullstate_hooks'])
+    generated=generated_ppo_source(api['raw'],api['add_fullstate_hooks'],recovery=recovery)
     gen_path=slot/'terrain_brax_generated.py'
     gen_receipt=write(gen_path,generated.encode())
     import importlib.util
@@ -633,6 +647,7 @@ def worker(slot,digest):
                                       normalizer_count=float(ts.normalizer_params.count)))
     def save(step,payload):
         ts=payload['training_state'];step=int(step);count=adam_count(ts)
+        need(float(ts.normalizer_params.count)==float(original[0].count)+step,'CHECKPOINT_NORMALIZER_COUNT')
         need(len(checkpoints)<len(checkpoint_steps) and step==checkpoint_steps[len(checkpoints)]
              and int(ts.env_steps)==step and count==step//steps_per_rollout*task['updates_per_rollout'],
              'CHECKPOINT_COUNTER')
@@ -835,7 +850,7 @@ def recovery_check():
     wrapper,registry=api['wrapper'],api['registry']
     parent=load_recovery_parent(api,plan)
     policy=api['networks'].make_inference_fn(api['nets'])((parent[0],parent[1].policy),deterministic=True)
-    gen=generated_ppo_source(api['raw'],api['add_fullstate_hooks'])
+    gen=generated_ppo_source(api['raw'],api['add_fullstate_hooks'],recovery=True)
     base=environment_factory(api,plan,slot,'check.claim.json')()
     banks={};checks=[]
     from brax.envs.wrappers.training import EpisodeWrapper
