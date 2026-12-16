@@ -889,6 +889,13 @@ def read_pre_sgd(np,path,manifest_receipt,model,limits,*,lanes=LANES,unroll=UNRO
     previous=dict(start,known=np.ones(lanes,dtype=bool))
     closed=np.zeros((lanes,unroll),bool);reports=[]
     interventions=0;lane_integrations=0;partial_terminals=0
+    skills={}
+    if continuation:
+        from .foundation_contract import cells,transition_cases
+        tables=(cells('LF1',0),transition_cases('LF1',0))
+        skills={(kind,slot):dict(rows=0,integrated_substeps=0,tracking_sse=np.zeros(3,np.float64),
+            terminal_count=0,reset_count=0,intervened_substeps=0,zero_duration_rows=0)
+            for kind,table in enumerate(tables) for slot in range(len(table))}
     neutral=np.asarray(model['neutral'][7:],np.float32)
     bounds=np.asarray([r['control_range'] for r in model['rows']],np.float32)
     need(neutral.shape==(29,) and bounds.shape==(29,2) and np.isfinite(neutral).all()
@@ -902,11 +909,27 @@ def read_pre_sgd(np,path,manifest_receipt,model,limits,*,lanes=LANES,unroll=UNRO
         lane_integrations+=int(p['count'].sum(dtype=np.int64))
         partial_terminals+=int(np.count_nonzero(p['count']<10))
         if wp5 is not None:wp5.verify_tick(t,p,behavior,gae)
-        if pilot_native:
-            need(c2_held,'WP5 pilot requires C2 target transport')
+        if pilot_native or continuation:
+            need(c2_held,'WP5 C2 metrics require target transport')
             intervened=np.any(p['wp5_applied_targets']!=p['lf0_target'][:,None,:],axis=-1)
             if lane_local:intervened=intervened&p['accepted_mask']
             interventions+=int(np.count_nonzero(intervened))
+            if continuation:
+                # Same unnoised privileged-state ABI as the existing pilot
+                # metric. Weight the pre-control error by actual integrated
+                # substeps; this is not substep-resolved velocity or mastery.
+                error=(gae['obs'][:,t,[112,113,105]].astype(np.float64)-
+                       p['lf0_command'].astype(np.float64))
+                weight=p['count'].astype(np.int64)
+                for (kind,slot),metrics in skills.items():
+                    mask=(p['lf0_kind']==kind)&(p['lf0_slot']==slot)
+                    metrics['rows']+=int(mask.sum())
+                    metrics['integrated_substeps']+=int(weight[mask].sum())
+                    metrics['tracking_sse']+=np.sum(error[mask]**2*weight[mask,None],axis=0)
+                    metrics['terminal_count']+=int(p['lf0_terminal'][mask].sum())
+                    metrics['reset_count']+=int(p['lf0_closed'][mask].sum())
+                    metrics['intervened_substeps']+=int(intervened[mask].sum())
+                    metrics['zero_duration_rows']+=int((weight[mask]==0).sum())
         closed[:,t]=p['lf0_closed']
         need(np.array_equal(behavior['obs'][:,t,9:12],p['actor_command']) and
              np.array_equal(gae['obs'][:,t,9:12],p['critic_command']),'network/physical command binding')
@@ -942,6 +965,26 @@ def read_pre_sgd(np,path,manifest_receipt,model,limits,*,lanes=LANES,unroll=UNRO
             intervention_fraction=interventions/lane_integrations if lane_integrations else None)
         if lane_local:result['pilot_metrics'].update(lane_integrations=lane_integrations,
             partial_terminal_count=partial_terminals)
+    if continuation:
+        need(sum(v['rows'] for v in skills.values())==lanes*unroll and
+             sum(v['integrated_substeps'] for v in skills.values())==lane_integrations and
+             sum(v['reset_count'] for v in skills.values())==int(closed.sum()) and
+             sum(v['intervened_substeps'] for v in skills.values())==interventions,
+             'WP5 continuation per-command exposure accounting')
+        per_command=[]
+        for (kind,slot),v in skills.items():
+            n=v['integrated_substeps']
+            err=v['tracking_sse']
+            per_command.append(dict(kind=kind,slot=slot,case=tables[kind][slot],
+                **{k:x for k,x in v.items() if k!='tracking_sse'},
+                integrated_seconds=n*.002,
+                precontrol_tracking_rmse_weighted=(np.sqrt(err/n).tolist() if n else None),
+                intervention_fraction=v['intervened_substeps']/n if n else None))
+        result['continuation_training_metrics']=dict(stage='LF1',tier=0,per_command=per_command,
+            reward_mean=float(np.mean(gae['reward'],dtype=np.float64)),
+            integrated_substeps=lane_integrations,partial_terminal_count=partial_terminals,
+            intervention_fraction=interventions/lane_integrations if lane_integrations else None,
+            on_policy_training_measurement=True,held_out_evaluation=False,scientific_acceptance=False)
     if lane_local:result.update(lane_integrations=lane_integrations,partial_terminal_count=partial_terminals)
     if research_projection:
         result.update(research_projected_numeric_transport_pass=passed,
