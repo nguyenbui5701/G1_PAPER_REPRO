@@ -5,6 +5,7 @@ from .terrain_recovery import (RecoverySpec, recovery_initial, recovery_transiti
     slope_quaternion, plane_height, plane_normal, local_height, rotate_reset,
     slope_assignment, development_contract, recovery_proxy, recovery_contact_contract,
     recovery_contact_loads, progressive_target, progressive_potential, recovery_phase_command,
+    recovery_command_coherent, recovery_next_command,
     FLAT, FALLEN, STABILIZE, RESUMED)
 
 
@@ -100,6 +101,35 @@ class TerrainRecoveryTest(unittest.TestCase):
         self.assertEqual(s['tracking'],0)
         s,r=self.tick(s,reset=True)
         self.assertFalse(r['stand_controls']|r['resume_controls']|r['success'])
+
+    def test_a2_fall_refresh_edge_and_resume_delivery(self):
+        old=np.array([.2,0.,0.],np.float32)
+        refreshed=np.array([.6,0.,.1],np.float32)
+        s,_=self.fallen(recovery_initial(np))
+        cmd,desired=recovery_next_command(np,old,refreshed,refreshed,s,True,True)
+        np.testing.assert_array_equal(cmd,np.zeros_like(old))
+        np.testing.assert_array_equal(desired,old)
+        for _ in range(3):s,_=self.tick(s,command_norm=0.)
+        cmd,desired=recovery_next_command(np,cmd,refreshed,desired,s,False,True)
+        np.testing.assert_array_equal(cmd,old)
+        for k in range(4):s,_=self.tick(s,both_feet=False,support_side=1+k%2)
+        cmd,desired=recovery_next_command(np,cmd,refreshed,desired,s,False,True)
+        np.testing.assert_array_equal(cmd,old)
+        cmd,desired=recovery_next_command(np,cmd,refreshed,desired,s,False,False)
+        np.testing.assert_array_equal(cmd,refreshed)
+        np.testing.assert_array_equal(desired,refreshed)
+
+    def test_a2_command_coherence_actor_critic_and_nonfinite(self):
+        command=np.array([.2,0.,0.],np.float32)
+        obs={'state':np.zeros(103,np.float32),'privileged_state':np.zeros(216,np.float32)}
+        self.assertFalse(recovery_command_coherent(np,obs,command))
+        obs['state'][9:12]=command
+        self.assertFalse(recovery_command_coherent(np,obs,command))
+        obs['privileged_state'][9:12]=command
+        self.assertTrue(recovery_command_coherent(np,obs,command))
+        command[0]=np.inf
+        obs['state'][9:12]=command;obs['privileged_state'][9:12]=command
+        self.assertFalse(recovery_command_coherent(np,obs,command))
 
     def test_slope_sign(self):
         for deg in (0,5,-5,10,-10,15,-15):
