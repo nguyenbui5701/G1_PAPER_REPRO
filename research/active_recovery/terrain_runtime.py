@@ -39,6 +39,8 @@ TRAINED_PARENT_SOURCE='73d0d092635b7ca98cbeace22a24e60cf282d9d0'
 EVAL_ONLY_SCHEMA='IARL_V1_SLOPE_RETAINED_EVAL_ONCE_1'
 RECOVERY_SCHEMA='IARL_V1_GETUP_PROGRESSIVE_A_ONCE_3'
 A2_SCHEMA='IARL_V1_STAGE_A2_FROZEN_EVAL_ONCE_1'
+A3_SCHEMA='IARL_V1_STAGE_A3_RESUME_PPO_ONCE_1'
+A3_A2_PLAN='73a95a3fb61c6f62a02df1b700b26cbd4f050f459348d8469aef2484a523e9f2'
 A2_PRIOR_PLAN='52c89a83ec2510696b7620dbfaedc592588c3db18cb576ddbd83dc76ecea459b'
 A2_DIAGNOSTICS=('stand_controls','resume_controls','stand_low_height','stand_low_up',
     'stand_no_double_support','stand_nonfoot','stand_angular_speed','resume_low_height',
@@ -357,6 +359,70 @@ def make_a2_plan():
     return plan
 
 
+def make_a3_plan():
+    """Reuse the already admitted model/banks and completed frozen A2.
+    Fresh Adam only: the learning objective and command protocol changed.
+    """
+    plan=make_a2_plan()
+    slot=STORAGE/('iarl_v1_terrain_once_'+A3_A2_PLAN)
+    pins={'plan.json':(12748,A3_A2_PLAN),
+          'evaluation.json':(490900,'2a101a8cfbd72229ec59a7b3b6df3799afb350bdf36bdc13c33a6bbe33c54132'),
+          'terminal.json':(221,'521f0b95250678ff8fc4dfbd18808a5180667c26903ca4d6ea6dca7ec6256b2f'),
+          'worker_complete.json':(1319,'5b4139cbdb99a3f4d9a835d9c42153cebec5f63ba1a874d2071fc7582673537d')}
+    retained={k:json.loads(read_pinned(slot/k,dict(bytes=n,sha256=d))) for k,(n,d) in pins.items()}
+    old=retained['plan.json'];done=retained['worker_complete.json'];ev=retained['evaluation.json']
+    need(old['schema']==A2_SCHEMA and old['source']=='2e735aa6889fae404c4d5ddd98e1592da3bb7660' and
+         retained['terminal.json']['status']=='COMPLETE' and
+         retained['terminal.json']['worker_rc']==0 and
+         done['evaluation']==receipt(slot/'evaluation.json') and
+         done['new_training_steps']==done['optimizer_updates']==0 and
+         done['retained']==old['a2_retained']==plan['a2_retained'] and
+         old['recovery_check']==plan['recovery_check'],'A3_RETAINED_A2')
+    need(len(ev['rows'])==216 and ev['shared_reset'] is True and ev['autoreset'] is False and
+         all(x['finite'] and not x['events']['command_protocol_fault'] for x in ev['rows']),
+         'A3_A2_EVIDENCE')
+    crouch=[x for x in ev['rows'] if x['mode']=='crouch']
+    need(len(crouch)==24 and all(x['events']['stabilized']>0 and
+         x['events']['success']==0 for x in crouch),'A3_RESUME_BOTTLENECK')
+    # Exact retained train bank, no new bank or contact qualification.
+    import numpy as np
+    train=read_bank(plan,'train_bank.json')
+    held=read_bank(plan,'eval_bank.json')
+    need(train['model_sha256']==RECOVERY_PRIOR_MODEL and train['physical_settle'] is True and
+         train['posture']==['crouch']*4 and len(train['contact_witnesses'])==4 and
+         all(w['accepted'] is True for w in train['contact_witnesses']),'A3_TRAIN_BANK')
+    for name,width in (('qpos',36),('qvel',35),('ctrl',29)):
+        need(train[name].shape==(4,width) and np.isfinite(train[name]).all(),'A3_BANK_'+name)
+    need(not any(np.array_equal(a,b) for a in train['qpos'] for b in held['qpos']),
+         'A3_BANK_OVERLAP')
+    comparator=plan['recovery_parent']
+    comparator_slot=plan['retained_recovery']['slot']
+    parent=plan['a2_retained']['checkpoints'][-1]
+    parent_slot=plan['a2_retained']['slot']
+    need(parent['policy']['sha256']=='35fe843b6a2f4438ec000f883f20ce8b0726f4ab88f26429645f75ae7661a76d',
+         'A3_R10_PARENT')
+    plan.update(schema=A3_SCHEMA,operation='RESUME_TRACKING_ALTERNATING_SUPPORT_PPO',
+        a3_retained=dict(slot=str(slot),plan_sha256=A3_A2_PLAN,
+                         pins={k:dict(bytes=n,sha256=d) for k,(n,d) in pins.items()}),
+        recovery_parent=parent,recovery_parent_slot=parent_slot,
+        frozen_comparator=dict(slot=comparator_slot,checkpoint=comparator),
+        resume_learning=True,resume_reward=tr.a3_resume_contract(),history_steps=58195968,
+        train_seed=2601961,eval_seed=old['eval_seed'],
+        curriculum_stage='A3_CROUCH_RESUME_ONLY',
+        policies=['RECOVERY_R38','PROGRESSIVE_R10','V1_A3_R20'],
+        checkpoint_rollouts=[5,10,15,20],expected_adam_updates=800,
+        training_eval_count=5,training_resets_per_eval=0,
+        collector_contract='continuous across evaluation epochs; physical terminal autoreset only',
+        checkpoint_contract='policy and optimizer/RNG snapshot; no collector state or exact continuation claim',
+        new_training_steps_cap=5242880,optimizer_initialization='fresh Adam, exact Progressive R10',
+        deadline_seconds=5400)
+    plan['task']=dict(plan['task'],parent=str(Path(parent_slot)/parent['policy']['name']),
+        proposed_rollouts_per_stage=20,proposed_steps_per_stage=5242880,
+        historical_steps=58195968,policy_sha256=parent['policy']['sha256'],
+        fullstate_sha256=parent['fullstate']['sha256'],optimizer_policy='fresh Adam for A3 reward')
+    return plan
+
+
 def plan_for_digest(digest):
     path=STORAGE/('iarl_v1_terrain_plan_'+digest+'.json')
     need(path.resolve()==path and path.is_file() and not path.is_symlink()
@@ -364,8 +430,8 @@ def plan_for_digest(digest):
     raw=path.read_bytes()
     need(sha(raw)==digest,'APPROVED_DIGEST')
     saved=json.loads(raw)
-    if saved['schema']==A2_SCHEMA:current=make_a2_plan()
-    else:raise RuntimeError('A2_ONLY_FROZEN_EVALUATION_AUTHORIZED')
+    if saved['schema']==A3_SCHEMA:current=make_a3_plan()
+    else:raise RuntimeError('A3_ONLY_BOUNDED_PPO_AUTHORIZED')
     need(raw==canonical(current),'PLAN_DRIFT')
     return current,raw
 
@@ -616,7 +682,7 @@ def prepare_native(plan):
                 raw=raw,add_fullstate_hooks=_add_m470_fullstate_hooks)
 
 
-def generated_ppo_source(raw,add_fullstate_hooks,*,recovery=False):
+def generated_ppo_source(raw,add_fullstate_hooks,*,recovery=False,resume_learning=False):
     # Reuse M470 exact reset-edge checkpoint hook and the pinned PPO algorithm.
     generated=add_fullstate_hooks(raw.decode())
     generated=h.once(generated,'    m470_state_checkpoint_fn: Callable[..., None] = lambda *args: None,',
@@ -649,6 +715,10 @@ def generated_ppo_source(raw,add_fullstate_hooks,*,recovery=False):
               'getup_seeded_getup_success','getup_physical_fall_success',
               'getup_timeout','getup_fatal','getup_curriculum_success','getup_fatal_native',
               'getup_fatal_witness','getup_fatal_invalid','getup_fatal_forbidden')
+        if resume_learning:
+            keys+=tuple('getup_'+k for k in ('resume_controls','resume_tracking_error',
+                'resume_low_speed','tracking_streak_break','command_protocol_fault')+
+                tr.A3_GAIT_EVENTS+('resume_reward_delta','linear_error2','yaw_error2','resume_slip'))
         fields=('truncation','terrain_valid')+keys
         generated=h.once(generated,"extra_fields=('truncation','terrain_valid'),",
                          "extra_fields="+repr(fields)+",")
@@ -676,7 +746,7 @@ def environment_factory(api,plan,slot,claim_name,*,fallen_bank=None):
         env=tr.build_native_environment(ROOT,cfg,claim,evaluation=evaluation,
             recovery=fallen_bank is not None,fallen_bank=fallen_bank,recovery_mode=recovery_mode,
             progressive=fallen_bank is not None and plan.get('progressive',False),expanded=expanded,
-            phase_commands=plan.get('phase_commands',False))
+            phase_commands=plan.get('phase_commands',False),resume_learning=plan.get('resume_learning',False))
         need(seen[-1] is env,'ENVIRONMENT_ID')
         if fallen_bank is not None and 'recovery_check' in plan:
             need(env._recovery_contact_receipt['model_sha256']==plan['recovery_check']['model_sha256'],
@@ -727,14 +797,16 @@ def recovery_autoreset(api,wrapped):
 
 def training_wrapper(api,plan,environment,**kwargs):
     wrapped=api['wrapper'].wrap_for_brax_training(environment,**kwargs)
-    if plan['schema']==RECOVERY_SCHEMA:wrapped=recovery_autoreset(api,wrapped)
+    if plan['schema'] in (RECOVERY_SCHEMA,A3_SCHEMA):wrapped=recovery_autoreset(api,wrapped)
     return checked_reset(api,plan,wrapped)
 
 
-def load_recovery_parent(api,plan):
+def load_recovery_parent(api,plan,*,row=None,slot=None):
     jax,np,serialization=api['jax'],api['np'],api['serialization']
-    row=plan['recovery_parent'];pin=row['policy']
-    raw=read_pinned(Path(plan['retained_recovery']['slot'])/pin['name'],pin)
+    row=plan['recovery_parent'] if row is None else row
+    pin=row['policy']
+    slot=plan.get('recovery_parent_slot',plan['retained_recovery']['slot']) if slot is None else slot
+    raw=read_pinned(Path(slot)/pin['name'],pin)
     pair=serialization.from_bytes(api['original'],raw)
     exact(jax,np,serialization.msgpack_restore(raw),serialization.to_state_dict(pair),'RECOVERY_PARENT_BYTES')
     need(float(np.asarray(pair[0].count))==row['normalizer_count'],'RECOVERY_PARENT_COUNT')
@@ -751,13 +823,12 @@ def read_bank(plan,name):
 
 def worker(slot,digest):
     plan=verify_claim(slot,digest)
-    need(plan['schema']==A2_SCHEMA,'A2_ONLY_FROZEN_EVALUATION_AUTHORIZED')
+    need(plan['schema']==A3_SCHEMA,'A3_ONLY_BOUNDED_PPO_AUTHORIZED')
     api=prepare_native(plan)
-    if plan['schema']==A2_SCHEMA:return evaluate_a2(api,slot,plan)
-    if plan['schema']==EVAL_ONLY_SCHEMA:
-        return evaluate_retained(api,slot,plan)
-    recovery=plan['schema']==RECOVERY_SCHEMA
-    if recovery:api['original']=load_recovery_parent(api,plan)
+    recovery=True
+    ref=plan['frozen_comparator']
+    comparator=load_recovery_parent(api,plan,row=ref['checkpoint'],slot=ref['slot'])
+    api['original']=load_recovery_parent(api,plan)
     jax,jp,np,optax=api['jax'],api['jp'],api['np'],api['optax']
     serialization,networks,losses=api['serialization'],api['networks'],api['losses']
     wrapper,registry,ENV=api['wrapper'],api['registry'],api['ENV']
@@ -766,7 +837,7 @@ def worker(slot,digest):
     staged=slot/'warmstart.orbax'
     orbax.save(str(staged),item=original)
     exact(jax,np,original,orbax.restore(str(staged),item=original),'ORIGINAL_ORBAX')
-    generated=generated_ppo_source(api['raw'],api['add_fullstate_hooks'],recovery=recovery)
+    generated=generated_ppo_source(api['raw'],api['add_fullstate_hooks'],recovery=recovery,resume_learning=True)
     gen_path=slot/'terrain_brax_generated.py'
     gen_receipt=write(gen_path,generated.encode())
     import importlib.util
@@ -817,7 +888,8 @@ def worker(slot,digest):
         exact(jax,np,pair,serialization.from_bytes(pair,p.read_bytes()),'POLICY_READBACK')
         info=dict(steps=step,adam=count,normalizer_count=float(ts.normalizer_params.count),
                   policy=dict(name=p.name,**pr),fullstate=dict(name=q.name,**qr),
-                  reset_boundary=True,exact_restore_requires_same_task_seed_model=True,
+                  reset_boundary=False,exact_resume_supported=False,
+                  checkpoint_kind='policy_optimizer_rng_snapshot_without_collector',
                   historical_steps=historical_steps,new_training_steps=step)
         record(slot/('checkpoint_%09d.json'%step),info);checkpoints.append(info)
     def progress(step,metrics):
@@ -853,13 +925,15 @@ def worker(slot,digest):
                 actual_adam_updates=checkpoints[-1]['adam'],historical_steps=historical_steps,
                 checkpoints=checkpoints,generated=gen_receipt,elapsed_seconds=training_elapsed,
                 end_to_end_sps=total_steps/training_elapsed,metrics=numeric_json(np,metrics),
-                scientific_acceptance=False)
+                scientific_acceptance=False,collector_continuous=True,
+                forced_epoch_resets=plan['training_resets_per_eval'])
     record(slot/'training.json',report)
     jax.clear_caches()
     if recovery:
         # Independent seed bank and no AutoReset for frozen comparison.
         eval_factory=environment_factory(api,plan,slot,'worker.json',fallen_bank=read_bank(plan,'eval_bank.json'))
-        ev=evaluate_recovery(api,eval_factory,nets,original,candidate,slot,plan)
+        ev=evaluate_recovery(api,eval_factory,nets,original,candidate,slot,plan,
+            arms=(('RECOVERY_R38',comparator),('PROGRESSIVE_R10',original),('V1_A3_R20',candidate)))
     else:ev=evaluate_pair(api,make_env,nets,original,candidate,slot,plan)
     record(slot/'evaluation.json',ev)
     record(slot/'worker_complete.json',dict(training=receipt(slot/'training.json'),
