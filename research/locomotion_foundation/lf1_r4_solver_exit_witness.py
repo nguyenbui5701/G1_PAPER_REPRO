@@ -7997,6 +7997,118 @@ def read_wp5_stop(slot,plan_sha256,*,c2_held=False,scan_held=False,pilot_native=
         runtime_authorized=False,retry_allowed=False,committed=False)
 
 
+def read_wp5_hardware_profile(slot,auth,seal,child,contract,argv):
+    """Cold read of a bounded zero-update hardware screening session.
+
+    The live physical reader already checked numerical edges. Here we bind
+    the receipt, exact operation inventory, initial/final carry and resources.
+    Neither a short profile nor compile memory estimates authorize training.
+    """
+    import json,math,os
+    import numpy as np
+    from pathlib import Path
+    from . import lf1_p1_transaction as t
+    from .lf1_p1_chain import manifest,read_wp5_packet,MANIFEST_CAP
+    from .lf1_r4_diagnostic_binding import canon,sha
+    from .fullstate import decode_leaf_packet
+    slot=Path(slot);profile=seal['hardware_profile'];plan=seal['contract'];digest=auth['plan_sha256']
+    need(auth.get('hardware_profile') is True and auth['optimizer_updates']==0 and
+         slot.resolve()==slot and slot.name=='lf1_wp5_continuation_'+digest and
+         child['group_quiescent'] is True and child['status']=='CHILD_EXIT_ZERO' and
+         child['worker_rc']==0 and sha(canon(seal))==digest and
+         t._stop_log_bytes(slot/'plan.json')==canon(seal) and
+         json.loads(t._stop_log_bytes(slot/'claim.json'))['auth']==auth,
+         'WP5 hardware profile claim/exit')
+    log=t._stop_log_bytes(slot/'monitor'/'worker.log')
+    need(child['artifacts']['worker.log']==dict(bytes=len(log),sha256=sha(log)),
+         'WP5 hardware profile log identity')
+    marker=b'WP5_HARDWARE_PROFILE_RECEIPT '
+    rows=[json.loads(line[len(marker):]) for line in log.splitlines() if line.startswith(marker)]
+    need(len(rows)==1 and rows[0]['auth']==auth,'WP5 hardware profile receipt marker')
+    record=manifest(slot/'hardware_profile.json',rows[0]['receipt'],MANIFEST_CAP)
+    need(record['schema']=='LF1_HARDWARE_PROFILE_RESULT_1' and record['auth']==auth and
+         record['profile']==profile and
+         record['optimizer_updates']==record['backward_attempts']==record['training_rows']==0 and
+         record['training_authorized'] is record['production_sps_measured'] is False and
+         record['backward_compile']['executed'] is record['backward_compile']['adam_executed'] is False and
+         record['backward_compile']['minibatch_rows']==plan['minibatch_rows'],
+         'WP5 hardware profile result')
+    need(not (slot/'journal.jsonl').exists() and not (slot/'optimizer_00').exists() and
+         not (slot/'candidate.json').exists() and not (slot/'checkpoints').exists(),
+         'WP5 hardware profile no training namespace')
+    monitor=t.read_gradient_monitor(slot/'monitor',argv,contract,
+        sha(t._stop_log_bytes(slot/'monitor'/'dispatch.json')),
+        sha(t._stop_log_bytes(slot/'monitor'/'child_result.json')),wp5=True,pilot_plan=plan)
+    resources=monitor['resources']
+    need(resources['sampled_peak_mib']<=profile['total_vram_target_mib'] and
+         resources['last_elapsed']<profile['deadline_seconds'] and
+         max(resources['peak_allocated_bytes'],resources['peak_serialized_bytes'])<profile['storage_cap'],
+         'WP5 hardware profile sampled resource cap')
+    warnings=json.loads(t._stop_log_bytes(slot/'warnings.json'))
+    need(not any('scatter inputs have incompatible types' in x['message'] for x in warnings['warnings']),
+         'WP5 hardware profile precision warning')
+    part=slot/'physical_00';n=plan['lanes']//plan['shard_lanes'];ticks=profile['controls']
+    need(ticks==2 and n==128 and {p.name for p in part.iterdir()}=={'shard_%03d'%i for i in range(n)},
+         'WP5 hardware profile shard inventory')
+    for key in ('initial_carry_sha256','successor_carry_sha256','learner_samples_sha256'):
+        need(type(record[key]) is list and len(record[key])==n and
+             all(type(x) is str and len(x)==64 and all(c in '0123456789abcdef' for c in x) for x in record[key]),
+             'WP5 hardware profile hash inventory')
+    actual=0;reset_lanes=0;integrations=0
+    for i in range(n):
+        shard=part/('shard_%03d'%i);restored=i<4
+        origin='initial_restore_post_-1.leaf' if restored else 'initial_reset_post_-1.leaf'
+        other='initial_reset_post_-1.leaf' if restored else 'initial_restore_post_-1.leaf'
+        need(not (shard/other).exists() and not (shard/'wp5_stop.json').exists(),
+             'WP5 hardware profile carry origin')
+        def packet(name):
+            receipt=json.loads(t._stop_log_bytes(shard/(name+'.receipt')))
+            return read_wp5_packet(shard/name,receipt,plan['packet_cap'])
+        need(sha(packet(origin))==record['initial_carry_sha256'][i] and
+             sha(packet('post_01.leaf'))==record['successor_carry_sha256'][i],
+             'WP5 hardware profile carry identity')
+        ops={p.name for p in shard.glob('*.operations')}
+        resets=sorted(x for x in ops if x.startswith('reset_'))
+        need(ops=={'control_00.operations','control_01.operations'}|set(resets) and
+             resets==['reset_%02d.operations'%j for j in range(len(resets))] and
+             len(resets)<=ticks+int(not restored) and (restored or resets),
+             'WP5 hardware profile operation inventory')
+        for tick in range(ticks):
+            op=read_wp2_operations(shard/('control_%02d.operations'%tick),digest,tick,
+                full_control=True,wp5_lanes=64,c2_held=True,scan_held=True,lane_local=True)
+            need(op['operation_sequence_complete'] and op['pending'] is None,
+                 'WP5 hardware profile complete control')
+            actual+=64;integrations+=op['lane_integrations']
+        for j,name in enumerate(resets):
+            _,leaves=decode_leaf_packet(np,packet('reset_key_%02d.leaf'%j))
+            keys=leaves["['key']"]
+            need(keys.ndim==2 and keys.shape[1]==2 and keys.dtype==np.uint32 and
+                 1<=len(keys)<=64 and (restored or j>0 or len(keys)==64),
+                 'WP5 hardware profile reset keys')
+            op=read_wp2_operations(shard/name,digest,j,horizon=0,wp5_lanes=len(keys),wp5_reset=True)
+            need(op['operation_sequence_complete'] and op['pending'] is None,
+                 'WP5 hardware profile complete reset')
+            reset_lanes+=len(keys)
+    need(actual==record['actual_physical_controls']==8192*ticks and
+         7936<=reset_lanes<=7936+actual and integrations<=actual*10,'WP5 hardware profile counters')
+    timing=record['ticks']
+    need(len(timing)==ticks and all(x['tick']==i and x['logical_steps']==8192 and
+         type(x['elapsed_seconds']) in (float,int) and math.isfinite(x['elapsed_seconds']) and
+         x['elapsed_seconds']>0 for i,x in enumerate(timing)), 'WP5 hardware profile timing')
+    _,_,allocated,serialized=t.WP5EvidenceCapture.allocation(slot)
+    fs=os.statvfs(slot)
+    need(max(allocated,serialized)+plan['stop_bytes']<=profile['storage_cap'] and
+         fs.f_bavail*fs.f_frsize>=plan['reserve_bytes'],'WP5 hardware profile final storage')
+    return dict(profile_pass=True,resident_shards=profile['resident_shards'],
+        physical_kernel_lanes=64,logical_lanes=8192,actual_physical_controls=actual,
+        actual_reset_lanes=reset_lanes,lane_integrations=integrations,
+        warm_control_sps=8192/timing[-1]['elapsed_seconds'],
+        sampled_peak_mib=resources['sampled_peak_mib'],allocated_bytes=allocated,
+        backward_compile=record['backward_compile'],profile_receipt=rows[0]['receipt'],
+        monitor=monitor,optimizer_updates=0,production_sps_measured=False,
+        instantaneous_peak_verified=False,committed=False,training_authorized=False)
+
+
 def read_wp5_continuation_exit(slot,auth,seal,child,contract,argv):
     """Cold supervisor review of a distinct multi-rollout worker.
 
