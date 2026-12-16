@@ -67,6 +67,7 @@ def write_packet(path,raw,cap):
 
 WP5_COMPACT_MAGIC=b'LF1WP5Z1'
 WP5_DISTINCT_MAGIC=b'LF1WP5D1'
+WP5_PRE_ALIAS_MAGIC=b'LF1WP5A1'
 WP5_MAX_SPANS=8192
 
 def encode_wp5_packet(raw,cap):
@@ -115,6 +116,30 @@ def encode_wp5_packet(raw,cap):
     encoded=b''.join(chunks)
     return encoded if len(encoded)<len(raw) else raw
 
+def wp5_predecessor(name):
+    """Only canonical pre-control -> previous accepted carry aliases."""
+    import re
+    match=re.fullmatch(r'pre_([0-9]{2})\.leaf',name)
+    if match is None:return None
+    tick=int(match.group(1))
+    if not 0<=tick<UNROLL:return None
+    return 'initial_reset_post_-1.leaf' if tick==0 else 'post_%02d.leaf'%(tick-1)
+
+
+def encode_wp5_pre_alias(name,raw,prior_receipt,prior_identity,cap):
+    """Lossless intra-shard alias; caller must still read back exact bytes."""
+    target=wp5_predecessor(name)
+    need(target is not None and type(raw) is bytes and 0<len(raw)<=cap<=PACKET_CAP,
+         'WP5 carry alias scope')
+    identity=dict(bytes=len(raw),sha256=sha(raw))
+    if identity!=prior_identity:return None
+    need(type(prior_receipt) is dict and set(prior_receipt)=={'bytes','sha256'} and
+         type(prior_receipt['bytes']) is int and 0<prior_receipt['bytes']<=cap and
+         digest(prior_receipt['sha256']),'WP5 carry alias predecessor receipt')
+    encoded=WP5_PRE_ALIAS_MAGIC+canonical(dict(target=target,receipt=prior_receipt,logical=identity))
+    return encoded if len(encoded)<len(raw) else None
+
+
 def read_wp5_packet(path,receipt,cap,*,expected=None,timing=None):
     """Verify stored bytes, then bounded logical bytes. No legacy format change."""
     import zlib
@@ -125,13 +150,38 @@ def read_wp5_packet(path,receipt,cap,*,expected=None,timing=None):
     # Encoded packets must shrink. A same-size write therefore used raw storage.
     if expected is not None and type(receipt) is dict and receipt.get('bytes')==len(expected):
         read_packet(path,receipt,cap,verify_only=True)
-        need(not expected.startswith((WP5_COMPACT_MAGIC,WP5_DISTINCT_MAGIC)) and
+        need(not expected.startswith((WP5_COMPACT_MAGIC,WP5_DISTINCT_MAGIC,WP5_PRE_ALIAS_MAGIC)) and
              sha(expected)==receipt['sha256'],'WP5 raw readback identity')
         return expected
     raw=read_packet(path,receipt,cap,timing=timing)
     if timing is not None:
         from time import monotonic_ns
         decoded_start=monotonic_ns()
+    if raw.startswith(WP5_PRE_ALIAS_MAGIC):
+        p=Path(path)
+        target=wp5_predecessor(p.name)
+        need(target is not None and len(raw)<=4096,'WP5 alias file scope')
+        body=raw[len(WP5_PRE_ALIAS_MAGIC):]
+        alias=json.loads(body)
+        need(type(alias) is dict and set(alias)=={'target','receipt','logical'} and
+             canonical(alias)==body and alias['target']==target,'WP5 alias canonical target')
+        identity=alias['logical']
+        need(type(identity) is dict and set(identity)=={'bytes','sha256'} and
+             type(identity['bytes']) is int and len(raw)<identity['bytes']<=cap and
+             digest(identity['sha256']),'WP5 alias logical identity')
+        side=canonical(alias['receipt'])
+        need(read_packet(p.parent/(target+'.receipt'),dict(bytes=len(side),sha256=sha(side)),4096)==side,
+             'WP5 alias predecessor sidecar')
+        # Target names cannot themselves be aliases; every traversal is at
+        # most one hop and both stored and logical identities are checked.
+        child_timing={} if timing is not None else None
+        logical=read_wp5_packet(p.parent/target,alias['receipt'],cap,
+                                expected=expected,timing=child_timing)
+        need(len(logical)==identity['bytes'] and sha(logical)==identity['sha256'],
+             'WP5 alias predecessor logical identity')
+        if timing is not None:
+            for k,v in child_timing.items():timing[k]=timing.get(k,0)+v
+        return logical
     if not raw.startswith((WP5_COMPACT_MAGIC,WP5_DISTINCT_MAGIC)):
         need(expected is None,'WP5 raw readback size')
         if timing is not None:timing.update(decompress_ns=0,logical_digest_ns=0)
@@ -342,7 +392,7 @@ def write_continuation_state(path,jax,np,learner,shards,*,lanes,plan,parent,
     """
     from .lf1_p1_state import continuation_learner_identity,continuation_shard_keys
     path=Path(path)
-    counters=continuation_learner_identity(np,learner)
+    counters=continuation_learner_identity(jax,np,learner)
     need(counters==_continuation_layout(lanes,counters['rollouts']) and
          digest(plan) and digest(parent) and
          type(storage_cap) is int and storage_cap>0 and
@@ -429,7 +479,7 @@ def restore_continuation_state(path,jax,np,receipt,learner_template,shard_templa
         logical+=len(raw);stored+=row['receipt']['bytes']
         return restore_continuation_packet(jax,np,raw,template,device)
     learner=get('learner.leaf',m['learner'],learner_template)
-    need(continuation_learner_identity(np,learner)==expected,'continuation restored counters')
+    need(continuation_learner_identity(jax,np,learner)==expected,'continuation restored counters')
     parts=[];keys=set()
     for i,row in enumerate(m['shards']):
         need(type(row) is dict and set(row)=={'offset','lanes','receipt','logical_bytes','logical_sha256'} and
