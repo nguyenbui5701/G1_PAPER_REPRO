@@ -5,7 +5,7 @@ from .terrain_recovery import (RecoverySpec, recovery_initial, recovery_transiti
     slope_quaternion, plane_height, plane_normal, local_height, rotate_reset,
     slope_assignment, development_contract, recovery_proxy, recovery_contact_contract,
     recovery_contact_loads, progressive_target, progressive_potential, recovery_phase_command,
-    recovery_command_coherent, recovery_next_command,
+    recovery_command_coherent, recovery_next_command, a3_gait_initial, a3_resume_terms,
     FLAT, FALLEN, STABILIZE, RESUMED)
 
 
@@ -130,6 +130,69 @@ class TerrainRecoveryTest(unittest.TestCase):
         command[0]=np.inf
         obs['state'][9:12]=command;obs['privileged_state'][9:12]=command
         self.assertFalse(recovery_command_coherent(np,obs,command))
+
+    def a3_tick(self,old,**kw):
+        args=dict(active=True,support_side=1,foot_loads=np.array([300.,0.],np.float32),
+                  bodyweight=300.,tracking_x2=.01,tracking_y2=.01,tracking_yaw2=.09,
+                  forward_progress=.15,slip=.01,ctrl_excess=0.,strict_ticks=0,
+                  previous_ticks=0,strict_switches=0,previous_switches=0)
+        args.update(kw)
+        return a3_resume_terms(np,old,**{k:np.asarray(v) for k,v in args.items()})
+
+    def test_a3_raw_switch_independent_of_strict_tracking_and_dwell(self):
+        s=a3_gait_initial(np)
+        for _ in range(3):s,m,d,good=self.a3_tick(s)
+        self.assertTrue(good)
+        self.assertEqual(m['loaded_switch'],0)
+        # Tracking norm exceeds strict .2 throughout, but raw gait is real.
+        s,m,d,_=self.a3_tick(s,support_side=2,foot_loads=[0.,300.])
+        self.assertEqual(m['raw_switch'],1)
+        self.assertEqual(m['loaded_switch'],0)
+        s,m,d,_=self.a3_tick(s,support_side=2,foot_loads=[0.,300.])
+        self.assertEqual(m['loaded_switch'],0)
+        s,m,d,_=self.a3_tick(s,support_side=2,foot_loads=[0.,300.])
+        self.assertEqual(m['loaded_switch'],1)
+        self.assertEqual(m['gait_credit'],1)
+        for side in (1,2,1):
+            for _ in range(3):
+                s,m,d,_=self.a3_tick(s,support_side=side,foot_loads=[300.,0.] if side==1 else [0.,300.])
+        self.assertEqual(s['credits'],2)
+        self.assertEqual(m['gait_credit'],0)
+        s,m,d,_=self.a3_tick(s,active=False)
+        self.assertEqual(s['credits'],2)
+        self.assertEqual(s['raw_last'],0)
+        self.assertEqual(d,0.)
+        self.assertEqual(m['gait_controls'],0)
+
+    def test_a3_no_bonus_for_unloaded_or_stationary_switch_and_finite(self):
+        s=a3_gait_initial(np)
+        for _ in range(3):s,_,_,_=self.a3_tick(s)
+        for _ in range(3):
+            s,m,d,_=self.a3_tick(s,support_side=2,foot_loads=[0.,0.])
+        self.assertEqual(m['loaded_switch'],0)
+        self.assertEqual(m['loaded_support'],0)
+        self.assertLessEqual(d,0.)
+        for _ in range(3):
+            s,m,d,_=self.a3_tick(s,support_side=2,foot_loads=[0.,300.],forward_progress=0.)
+        self.assertEqual(m['loaded_switch'],1)
+        self.assertEqual(m['gait_credit'],0)
+        self.assertLessEqual(d,0.)
+        s,m,d,good=self.a3_tick(s,tracking_yaw2=np.inf)
+        self.assertFalse(good)
+        self.assertEqual(d,0.)
+        self.assertEqual(m['gait_controls'],0)
+
+    def test_a3_strict_progress_is_signed_and_nominal_unchanged(self):
+        s=a3_gait_initial(np)
+        kwargs=dict(tracking_x2=0.,tracking_y2=0.,tracking_yaw2=0.,
+                    slip=0.,forward_progress=.2,ctrl_excess=0.)
+        _,_,up,good=self.a3_tick(s,strict_ticks=10,previous_ticks=9,**kwargs)
+        _,_,down,_=self.a3_tick(s,strict_ticks=0,previous_ticks=10,**kwargs)
+        self.assertTrue(good)
+        self.assertGreater(up,0.)
+        self.assertLess(down,0.)
+        _,_,nominal,_=self.a3_tick(s,active=False,strict_ticks=10,previous_ticks=9,**kwargs)
+        self.assertEqual(nominal,0.)
 
     def test_slope_sign(self):
         for deg in (0,5,-5,10,-10,15,-15):
