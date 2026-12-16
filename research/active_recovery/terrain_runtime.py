@@ -1256,7 +1256,8 @@ def evaluate_recovery(api,make_env,nets,original,candidate,slot,plan,*,arms=None
                     extra=dict(case=case['label'],bounded_nominal=case['bounded'],functional_handoff=accepted,
                         post_handoff_controls=counts['post_handoff_control'],
                         durable_functional=bool(accepted and valid and out['survived'][i] and not counts['post_handoff_fall']),
-                        joint_extrema=numeric_json(np,out['joint_extrema'][i]))
+                        joint_extrema=[[float(v) if np.isfinite(v) else None for v in rr]
+                                       for rr in out['joint_extrema'][i]])
                 group_rows.append(dict(policy=name,mode=mode,slope_deg=float(grade),**extra,
                     seed_index=i%repeats,seeded=bool(seeded[i]),bank_index=int(out['seed_index'][i]),
                     active_controls=c,dispatched_controls=horizon,finite=valid,
@@ -1277,10 +1278,21 @@ def evaluate_recovery(api,make_env,nets,original,candidate,slot,plan,*,arms=None
         report=dict(mode=mode,initial_sha256={k:sha(v.tobytes()) for k,v in witness.items()},
                     rows=group_rows,zero_sgd=True)
         if a5:
-            report.update(case=case['label'],initial_ctrl_sha256=sha(np.asarray(init.data.ctrl).tobytes()),
+            report.update(case=case['label'],joint_extrema_order=['negative_target_min','target_max','negative_qpos_min','qpos_max','abs_force_max'],
+                initial_ctrl_sha256=sha(np.asarray(init.data.ctrl).tobytes()),
                 reset_loads={k:np.asarray(init.metrics[k]).tolist() for k in
                     ('terrain_ground_normal_n','terrain_left_normal_n','terrain_right_normal_n','terrain_left_shin_n',
                      'terrain_right_shin_n','terrain_other_ground_n','terrain_other_ground_active','terrain_bodyweight_n')})
+            if mode=='kneel':
+                loads=report['reset_loads'];bw=np.asarray(loads['terrain_bodyweight_n'])
+                need(np.all(np.asarray(loads['terrain_left_shin_n'])>.01*bw) and
+                     np.all(np.asarray(loads['terrain_right_shin_n'])>.01*bw) and
+                     np.all(np.asarray(loads['terrain_ground_normal_n'])>.5*bw) and
+                     np.all(np.asarray(loads['terrain_other_ground_n'])<=.01*bw) and
+                     not any(loads['terrain_other_ground_active']) and
+                     np.all(np.asarray(init.info['terrain_recovery']['curriculum'])) and
+                     not np.any(np.asarray(init.info['terrain_recovery']['seeded_fall'])),
+                     'A5_NATIVE_KNEEL_LOADS')
             if group==1:
                 old=json.loads((slot/'evaluation_group_00.json').read_bytes())
                 need(old['initial_sha256']==report['initial_sha256'] and old['initial_ctrl_sha256']==report['initial_ctrl_sha256'],
