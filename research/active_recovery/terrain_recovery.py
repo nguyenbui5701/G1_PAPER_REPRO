@@ -514,7 +514,7 @@ def a3_gait_initial(xp):
 
 def a3_resume_terms(xp,old,*,active,support_side,foot_loads,bodyweight,
                     tracking_x2,tracking_y2,tracking_yaw2,forward_progress,slip,ctrl_excess,
-                    strict_ticks,previous_ticks,strict_switches,previous_switches):
+                    strict_ticks,previous_ticks,strict_switches,previous_switches,phase_active=None):
     """Resume shaping and raw gait observation, independent of strict success.
 
     Ground contact alternations are counted independently of tracking. A
@@ -523,6 +523,7 @@ def a3_resume_terms(xp,old,*,active,support_side,foot_loads,bodyweight,
     Dense penalties remain nonpositive to avoid rewarding delayed success.
     """
     i=xp.int32
+    if phase_active is None:phase_active=active
     operands=xp.stack((bodyweight,tracking_x2,tracking_y2,tracking_yaw2,
                       forward_progress,slip,ctrl_excess,foot_loads[0],foot_loads[1]))
     valid=xp.all(xp.isfinite(operands))&(bodyweight>0)&xp.all(foot_loads>=0)&(
@@ -541,7 +542,7 @@ def a3_resume_terms(xp,old,*,active,support_side,foot_loads,bodyweight,
     confirmed=qualified&(dwell>=3)
     loaded_switch=confirmed&(old['loaded_last']>0)&(exclusive!=old['loaded_last'])
     loaded_last=xp.where(active&(support_side>=0),xp.where(confirmed,exclusive,old['loaded_last']),0).astype(i)
-    credit=loaded_switch&(old['credits']<2)&(forward_progress>=.08)
+    credit=loaded_switch&(old['credits']<2)&(forward_progress>=.08)&(slip<=.25)
     carry=dict(raw_last=raw_last,loaded_last=loaded_last,
                dwell_side=xp.where(qualified,exclusive,0).astype(i),dwell=dwell,
                credits=(old['credits']+credit.astype(i)).astype(i))
@@ -553,9 +554,14 @@ def a3_resume_terms(xp,old,*,active,support_side,foot_loads,bodyweight,
                .008*xp.clip(slip/.25,0.,1.)+
                .004*xp.clip(ctrl_excess/.05,0.,1.)+
                .006*(~xp.any(loaded)).astype(xp.float32))
-    progress=.25*(.98*xp.clip(strict_ticks/50.,0.,1.)-xp.clip(previous_ticks/50.,0.,1.))
-    progress+=.10*(.98*xp.clip(strict_switches/2.,0.,1.)-xp.clip(previous_switches/2.,0.,1.))
-    delta=xp.where(active,progress-penalties+.04*credit.astype(xp.float32),0.).astype(xp.float32)
+    # A relapse or terminal cancels the accumulated strict progress
+    # potential. No reward cycling by repeatedly abandoning Resume.
+    next_ticks=xp.where(active,strict_ticks,0)
+    next_switches=xp.where(active,strict_switches,0)
+    progress=.25*(.98*xp.clip(next_ticks/50.,0.,1.)-xp.clip(previous_ticks/50.,0.,1.))
+    progress+=.10*(.98*xp.clip(next_switches/2.,0.,1.)-xp.clip(previous_switches/2.,0.,1.))
+    delta=xp.where(phase_active&valid,progress-xp.where(active,penalties,0.)+
+                   .04*credit.astype(xp.float32),0.).astype(xp.float32)
     metrics=dict(gait_controls=active,raw_left=active&(support_side==1),
         raw_right=active&(support_side==2),raw_double=active&(support_side==0),
         raw_air=active&(support_side<0),raw_switch=raw_switch,
@@ -564,6 +570,7 @@ def a3_resume_terms(xp,old,*,active,support_side,foot_loads,bodyweight,
         resume_ctrl_excess=ctrl_excess,resume_reward_delta=delta,forward_progress=forward_progress,
         linear_error2=lin,yaw_error2=tracking_yaw2)
     metrics={k:xp.where(active,v,0.) for k,v in metrics.items()}
+    metrics['resume_reward_delta']=delta
     return carry,metrics,delta,valid
 
 
@@ -573,7 +580,8 @@ def a3_resume_contract():
                 linear_penalty=.012,yaw_penalty=.016,low_speed_penalty=.008,
                 slip_penalty=.008,slip_scale_mps=.25,ctrl_penalty=.004,ctrl_scale_rad=.05,
                 unloaded_penalty=.006,load_fraction=.01,dwell_ticks=3,
-                switch_bonus=.04,max_switch_credits=2,strict_tick_potential=.25,
+                switch_bonus=.04,max_switch_credits=2,switch_slip_cap_mps=.25,
+                cancel_progress_on_relapse_or_terminal=True,strict_tick_potential=.25,
                 strict_switch_potential=.10,potential_discount=.98,
                 strict_success_unchanged=True)
 
@@ -920,6 +928,7 @@ def build_native_environment(root,config,claim,*,recovery=False,evaluation=None,
                 if resume_learning:
                     gait,gait_metrics,delta,gait_valid=a3_resume_terms(jp,state.info['terrain_a3_gait'],
                         active=events['resume_controls']&~terminal&~events['relapse'],
+                        phase_active=events['resume_controls']|(events['timeout']&(prior['phase']==STABILIZE)),
                         support_side=post['support_side'],
                         foot_loads=jp.stack((metrics['terrain_left_normal_n'],metrics['terrain_right_normal_n'])),
                         bodyweight=metrics['terrain_bodyweight_n'],
