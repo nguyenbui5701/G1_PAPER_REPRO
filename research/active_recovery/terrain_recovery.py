@@ -332,12 +332,16 @@ def build_native_environment(root,config,claim,*,recovery=False,evaluation=None)
 
         def reset(self,rng):
             s=vn['terrain_v1_reset'](self,rng)
-            return s.replace(metrics={**s.metrics,**terrain_metrics(jp,self,s,s.info['command'])})
+            metrics=terrain_metrics(jp,self,s,s.info['command'])
+            return s.replace(metrics={**s.metrics,**metrics},
+                             info={**s.info,'terrain_valid':metrics['terrain_valid']})
 
         def step(self,state,action):
             command=state.info['command']
             s=vn['terrain_v1_step'](self,state,action)
-            return s.replace(metrics={**s.metrics,**terrain_metrics(jp,self,s,command)})
+            metrics=terrain_metrics(jp,self,s,command)
+            return s.replace(metrics={**s.metrics,**metrics},
+                             info={**s.info,'terrain_valid':metrics['terrain_valid']})
 
     if recovery:
         raise RuntimeError("TERRAIN_GETUP_NATIVE_BINDING_HELD")
@@ -368,6 +372,7 @@ def terrain_metrics(xp,env,state,command):
                               d.qpos[7:]-m.jnt_range[1:,1]),0.),0.))
     finite=xp.all(xp.isfinite(d.qpos))&xp.all(xp.isfinite(d.qvel))&xp.all(xp.isfinite(d.ctrl))
     finite=finite&xp.all(xp.isfinite(d.actuator_force))&xp.all(xp.isfinite(tracking))&xp.isfinite(distance)&xp.isfinite(state.reward)
+    finite=finite&xp.all(xp.isfinite(state.obs['state']))&xp.all(xp.isfinite(state.obs['privileged_state']))
     return dict(terrain_tracking_x2=tracking[0]**2,terrain_tracking_y2=tracking[1]**2,
                 terrain_tracking_yaw2=tracking[2]**2,terrain_world_vx=world[0],
                 terrain_height=local_height(xp,m,floor,d.qpos[:3]),
