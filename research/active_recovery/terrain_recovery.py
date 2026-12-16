@@ -838,7 +838,7 @@ def b2_state_potential(xp,w,loads,*,kneel=True):
         loads['terrain_bodyweight_n'],kneel=kneel)
 
 
-def build_native_environment(root,config,claim,*,recovery=False,evaluation=None,fallen_bank=None,recovery_mode='mixed',progressive=False,expanded=True,phase_commands=False,resume_learning=False,objective_alignment=False,functional_handoff=False,bounded_nominal=False,kneel_learning=False,b2_mapping=False,b2_reward=False):
+def build_native_environment(root,config,claim,*,recovery=False,evaluation=None,fallen_bank=None,recovery_mode='mixed',progressive=False,expanded=True,phase_commands=False,resume_learning=False,objective_alignment=False,functional_handoff=False,bounded_nominal=False,kneel_learning=False,b2_mapping=False,b2_reward=False,b2_probe_mode=False):
     """Original V1 call chain with isolated, reversible slope task projection.
 
     Construct only in the new authorized runtime; preserve all historical
@@ -863,6 +863,8 @@ def build_native_environment(root,config,claim,*,recovery=False,evaluation=None,
               'RECOVERY_MODE')
     h.require((not recovery and fallen_bank is None) or (recovery and fallen_bank is not None),
               'TERRAIN_RECOVERY_SEED_BANK')
+    h.require(not b2_probe_mode or (recovery and kneel_learning and b2_mapping and not b2_reward
+              and recovery_mode=='kneel' and evaluation is not None),'B2_PROBE_ONLY_MODE')
     if recovery:
         import numpy as np
         qbank,vbank=map(np.asarray,(fallen_bank['qpos'],fallen_bank['qvel']))
@@ -1027,6 +1029,7 @@ def build_native_environment(root,config,claim,*,recovery=False,evaluation=None,
                 target=jp.where(active,target,nominal)
             if b2_mapping:
                 kneel=state.info['terrain_b_kneel']&active&~carry['stabilized_once']
+                if b2_probe_mode:kneel=kneel&state.info['terrain_b2_probe_anchored']
                 corrected=b2_target(jp,self._default_pose,state.info['terrain_b2_anchor'],state.data.ctrl,
                     action,self.mjx_model.jnt_range[1:],self.mjx_model.actuator_ctrlrange,
                     w['height'],w['up'],state.info['terrain_recovery_tick'])
@@ -1119,6 +1122,7 @@ def build_native_environment(root,config,claim,*,recovery=False,evaluation=None,
                     metrics['terrain_valid']*=jp.isfinite(phi).astype(jp.float32)
                     s=s.replace(info={**s.info,'terrain_b_kneel':kneeling,'terrain_b_potential':phi})
                     if b2_mapping:s=s.replace(info={**s.info,'terrain_b2_anchor':s.data.ctrl})
+                    if b2_probe_mode:s=s.replace(info={**s.info,'terrain_b2_probe_anchored':jp.asarray(False)})
                     events.update({k:jp.asarray(0.,jp.float32) for k in B_EVENTS+B_VALUES})
                     metrics['terrain_valid']*=((metrics['terrain_ctrl_excess']<=1e-6)&
                         (metrics['terrain_joint_excess']<=1e-6)).astype(jp.float32) if recovery_mode=='mixed' else 1.
