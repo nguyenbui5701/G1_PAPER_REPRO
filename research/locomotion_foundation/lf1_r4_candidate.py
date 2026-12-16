@@ -3848,7 +3848,7 @@ WP5_R5_FRESH_SEAL='docs/research_rules/LF1_WP5_R5_MOTION_STATIC_SEAL.json'
 WP5_R5_FRESH_GRANT='docs/research_rules/LF1_WP5_R5_MOTION_OWNER_ONCE.json'
 
 
-def wp5_contract(*,c2_held=False,pilot_held=False,pilot_native=False,scale_aware_ratio=False):
+def wp5_contract(*,c2_held=False,pilot_held=False,pilot_native=False,scale_aware_ratio=False,continuation=False):
     """One proposal for the host, independent review and held seal builder.
 
     The C2 planning overlay is distinct from the unchanged R5 native budget.
@@ -3875,8 +3875,30 @@ def wp5_contract(*,c2_held=False,pilot_held=False,pilot_native=False,scale_aware
          'WP5 C2 planning scope')
     need(type(pilot_native) is bool and (not pilot_native or not (c2_held or pilot_held)),
          'WP5 native pilot contract scope')
+    need(type(continuation) is bool and
+         (not continuation or not (pilot_native or pilot_held or c2_held)),
+         'WP5 distinct continuation contract')
     need(type(scale_aware_ratio) is bool and (not scale_aware_ratio or pilot_native or pilot_held),
          'WP5 scale-aware pilot ratio scope')
+    if continuation:
+        from .lf1_p0 import ROLLOUTS
+        base=wp5_contract()
+        # Bounded prospective caps, not predictions. Retain all raw until
+        # an approved compact reader exists; STOP at cap rather than prune.
+        # Block budget is deliberately not 38 times the dense worst case.
+        forwards=51*ROWS+LANES+ROWS
+        return dict(base,scope=WP5_CONTINUATION_SCOPE,rollouts=ROLLOUTS,
+            block_controls=ROWS*ROLLOUTS,block_updates=UPDATES*ROLLOUTS,
+            max_reset_batches=LANES//WP5_SHARD+calls,max_reset_lanes=LANES+ROWS,
+            max_lane_forwards=forwards,max_solver_attempts=12*forwards,
+            max_positive_trials=72*forwards,max_extra_lane_forwards=40*ROWS,
+            epochs=5,minibatches=8,minibatch_lanes=LANES//8,minibatch_rows=ROWS//8,
+            proposal_cap=5,shard_bytes=8*gib,physical_bytes=1024*gib,
+            auxiliary_bytes=128*gib,checkpoint_bytes=4*gib,
+            attempt_bytes=1024*gib,minimum_available_ram_bytes=2*gib,
+            rollout_deadline_seconds=base['deadline_seconds'],
+            deadline_seconds=ROLLOUTS*base['deadline_seconds'],
+            retention_delete_authorized=False)
     if scale_aware_ratio:
         learner_acceptance.update(rule='WP5_FP64_DETACHED_SCALE_AWARE_RATIO_V2',ratio_rel=1e-5)
     if pilot_native:
@@ -7007,6 +7029,7 @@ _WP5_ACTIVE_WORKER=None
 _WP5_C2_PHYSICAL_WORKER=None
 WP5_PILOT_SCOPE='LF1_WP5_DIRECT_SCRATCH_PPO_256_ONCE'
 WP5_CONTINUATION_SCOPE='LF1_WP5_TRAINED_PARENT_CONTINUATION_1'
+WP5_CONTINUATION_BRANCH='research/lf1-throughput-storage'
 
 
 def _wp5_pilot_active():
@@ -7014,10 +7037,21 @@ def _wp5_pilot_active():
             _WP5_ACTIVE_WORKER[1][4].get('scope')==WP5_PILOT_SCOPE)
 
 
-def _wp5_argv(role,*,r5_fresh=False,pilot_sha256=None):
+def _wp5_continuation_active():
+    return (_WP5_ACTIVE_WORKER is not None and
+            _WP5_ACTIVE_WORKER[1][4].get('scope')==WP5_CONTINUATION_SCOPE)
+
+
+def _wp5_argv(role,*,r5_fresh=False,pilot_sha256=None,continuation_sha256=None):
     import sys
     need(role in ('wp5_native_worker','wp5_native_supervise'),'WP5 process role')
     need(type(r5_fresh) is bool,'WP5 R5 process scope')
+    if continuation_sha256 is not None:
+        from .lf1_p0 import digest
+        need(not r5_fresh and pilot_sha256 is None and digest(continuation_sha256),
+             'WP5 continuation process digest')
+        return [sys.executable,'-B','-c','from '+__name__+' import '+role+'; '+role+
+                '(continuation_sha256='+repr(continuation_sha256)+')']
     if pilot_sha256 is not None:
         from .lf1_p0 import digest
         need(not r5_fresh and digest(pilot_sha256),'WP5 pilot process digest')
@@ -7026,8 +7060,8 @@ def _wp5_argv(role,*,r5_fresh=False,pilot_sha256=None):
     return [sys.executable,'-B','-c','from '+__name__+' import '+role+'; '+role+('(r5_fresh=True)' if r5_fresh else '()')]
 
 
-def wp5_pilot_plan(root):
-    """Bind the fresh one-rollout proposal using source and metadata only."""
+def wp5_pilot_plan(root,*,continuation=False):
+    """Bind pilot or distinct trained-parent plan using shared immutable inputs."""
     from pathlib import Path
     from . import native_qualification as nq,model_binding as mb,lf1_p1_transaction as t
     from .lf1_p1_chain import read_packet
@@ -7035,11 +7069,13 @@ def wp5_pilot_plan(root):
     from .lf1_seed_scope import verify_lf1_seeds
     from .source_projection import prepare_native_source
     root=Path(root)
+    need(type(continuation) is bool,'WP5 plan scope')
+    branch=WP5_CONTINUATION_BRANCH if continuation else nq.BRANCH
     def git(*args):return nq.git(root,*args)
     source=git('rev-parse','HEAD').decode().strip()
     tree=git('rev-parse','HEAD^{tree}').decode().strip()
     need(root==Path.cwd()==Path(__file__).resolve().parents[2]
-         and git('symbolic-ref','--short','HEAD').decode().strip()==nq.BRANCH
+         and git('symbolic-ref','--short','HEAD').decode().strip()==branch
          and git('hash-object','G1_RESEARCH_RULES.md').decode().strip()==nq.ROOT_BLOB
          and not git('status','--porcelain','--untracked-files=no'),'WP5 pilot exact source')
     git('merge-base','--is-ancestor','2c7895722c8995688ee34c543ad5a6acf3926087',source)
@@ -7055,21 +7091,23 @@ def wp5_pilot_plan(root):
     r3=Path.home()/'lf1_r4_r3_native_a1dec3857e04_tImeWM7K.zip'
     retained,evidence,extra=wp2_retained_r3(root,r3,r2_unavailable=True)
     extra.update(wp3_retired_markers(root,full_control=True,canonical=True,wp4=True,wp5=True,r5_reset=True))
-    seed=4042379911
-    need(seed!=t.FRESH_TRAIN_ROOT,'WP5 separate pilot training root')
+    seed=4042379912 if continuation else 4042379911
+    need(seed!=t.FRESH_TRAIN_ROOT,'WP5 separate training/reset root')
     seed_receipt=verify_lf1_seeds(root,c,extra=extra,fresh_seed_availability=True,pilot_seed=seed)
     prepared=prepare_native_source()
     projection=wp4_host_projection((directory/'native_binding.py').read_bytes(),
-        Path(prepared['source_path']).read_bytes(),research_batch=True,pilot_held=True,viability_terminal=True,
+        Path(prepared['source_path']).read_bytes(),research_batch=True,pilot_held=not continuation,
+        continuation_held=continuation,viability_terminal=True,
         viability_rule='ACCEPTED_BOUNDARY_JOINT_GEOMETRY_20MS_V3',lane_local=True)
-    contract=wp5_contract(pilot_native=True)
-    t.wp5_evidence_parent(attempt_bytes=contract['attempt_bytes'],reserve_bytes=contract['reserve_bytes'])
+    contract=wp5_contract(continuation=continuation,pilot_native=not continuation)
+    if not continuation:
+        t.wp5_evidence_parent(attempt_bytes=contract['attempt_bytes'],reserve_bytes=contract['reserve_bytes'])
     crb=mb.spatial_force_source_witness(root,c,deterministic_crb=True)['deterministic_crb']
-    launcher=Path.home()/'Downloads/lf1_direct_scratch_ppo.sh'
+    launcher=Path.home()/'Downloads'/('lf1_continuous_ppo.sh' if continuation else 'lf1_direct_scratch_ppo.sh')
     need(launcher.resolve()==launcher and launcher.is_file(),'WP5 pilot launcher identity')
     script=t._stop_log_bytes(launcher)
     need(0<len(script)<=16384,'WP5 pilot launcher size')
-    plan=dict(schema=WP5_PILOT_SCOPE,source=source,tree=tree,contract=contract,
+    plan=dict(schema=WP5_CONTINUATION_SCOPE if continuation else WP5_PILOT_SCOPE,source=source,tree=tree,contract=contract,
         r3_archive=str(r3),r3_sha256=sha(retained),r15_archive=str(r15),r15_receipt=r15_pin,
         binding_sha256='0518619bde99a16696387ef7bd85d0032266ef20531f764b1fb4def8a8874a02',
         frozen_contract_sha256=sha(raw),seed=seed,seed_sha256=sha(canon(seed_receipt)),
@@ -7088,6 +7126,17 @@ def wp5_pilot_plan(root):
         lane_local_rule='ACCEPTED_PREFIX_EVENT_V1',
         retained_training_rows=0,learning_rate=.0001,runtime_authorized=False,
         production_authorized=False,retry_allowed=False)
+    if continuation:
+        from .lf1_p1_state import PILOT_PARENT_DIRECTORY,PILOT_PARENT_RECEIPT,PILOT_PARENT_FULLSTATE
+        from .lf1_p0 import continuation_block_contract
+        parent=Path(PILOT_PARENT_DIRECTORY)
+        read_packet(parent/'parent.json',PILOT_PARENT_RECEIPT,16777216,verify_only=True)
+        read_packet(parent/'parent.leaf',PILOT_PARENT_FULLSTATE,1073741824,verify_only=True)
+        plan.update(branch=branch,parent_directory=str(parent),parent_receipt=PILOT_PARENT_RECEIPT,
+            parent_fullstate=PILOT_PARENT_FULLSTATE,block_contract=continuation_block_contract(1),
+            seed_tags=dict(reset=0xC2000002),policy_rng_rule='RESTORE_EXACT_NO_FOLD_IN',
+            reset_rule='RESTORE_256_APPEND_7936_THEN_RETAIN_8192',
+            retention_rule='RETAIN_ALL_RAW_UNTIL_APPROVED_COMPACTION')
     return plan,c,retained,evidence
 
 
