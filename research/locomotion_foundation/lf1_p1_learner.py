@@ -98,6 +98,14 @@ def make_production_audit(jax,jp,optax,networks,losses,stats,specs,*,return_netw
         from .lf1_r4_candidate import bind_candidate_network
         network=bind_candidate_network(jax,jp,network,wp4_sampling=True)
     optimizer=make_production_optimizer(optax)
+    # Cache only compiled arithmetic for this bound network instance, never
+    # captured data, gradients, optimizer state or acceptance outcomes.
+    from .lf1_p1_transaction import compiled_gradient
+    grad_fn=compiled_gradient(jax,losses,network)
+    @jax.jit
+    def apply(p,o,g):
+        u,n=optimizer.update(g,o,p)
+        return optax.apply_updates(p,u),n,u
     infer=networks.make_inference_fn(network)
 
     def finite(tree):
@@ -140,6 +148,7 @@ def make_production_audit(jax,jp,optax,networks,losses,stats,specs,*,return_netw
         if not finite(state):
             raise ValueError('nonfinite input')
         if continuation:
+            import numpy as np
             from .lf1_p1_state import continuation_learner_identity
             continuation_learner_identity(jax,np,{k:v for k,v in state.items() if k!='environment'})
         elif (type(state['rollouts']) is not int or state['rollouts']<0
@@ -199,6 +208,9 @@ def make_production_audit(jax,jp,optax,networks,losses,stats,specs,*,return_netw
         return dict(environment=env,data=data,collector_key=ck,pre_sgd_measurements_pass=True,
                     committed=False,optimizer_updates=0)
 
+    # The same audit object owns the exact network and compiled learner
+    # functions for its lifetime. Legacy tuple ABI is unchanged.
+    audit_rollout.optimizer_kernels=(grad_fn,apply)
     # Production transaction must use exactly this bound network instance.
     if return_network:return initialize,audit_rollout,network
     return initialize,audit_rollout
