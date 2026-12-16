@@ -2847,7 +2847,7 @@ def wp5_terminal_delivery(jax,jp,env,state,action,requested,views,substeps,*,lan
     return jax.vmap(one)(state,action,requested,views,lane_sub)
 
 
-def wp4_host_projection(native_raw, joystick_raw=None, *, research_batch=False,pilot_held=False,viability_terminal=False,viability_rule='ACCEPTED_BOUNDARY_OUTWARD_20MS_V1',lane_local=False):
+def wp4_host_projection(native_raw, joystick_raw=None, *, research_batch=False,pilot_held=False,viability_terminal=False,viability_rule='ACCEPTED_BOUNDARY_OUTWARD_20MS_V1',lane_local=False,continuation_held=False):
     """Compile the held scalar host projection from immutable R15 sources.
 
     No execution, native loader, reset or authorization. Reuse the pinned
@@ -2856,9 +2856,12 @@ def wp4_host_projection(native_raw, joystick_raw=None, *, research_batch=False,p
     import ast, hashlib
     need(type(research_batch) is bool,'WP5 host projection scope')
     need(type(pilot_held) is bool and (not pilot_held or research_batch),'WP5 pilot collector projection scope')
-    need(type(viability_terminal) is bool and (not viability_terminal or pilot_held),
+    need(type(continuation_held) is bool and
+         (not continuation_held or (research_batch and not pilot_held and lane_local and viability_terminal)),
+         'WP5 full-width continuation projection scope')
+    need(type(viability_terminal) is bool and (not viability_terminal or pilot_held or continuation_held),
          'WP5 viability terminal projection scope')
-    need(type(lane_local) is bool and (not lane_local or (pilot_held and research_batch)),
+    need(type(lane_local) is bool and (not lane_local or ((pilot_held or continuation_held) and research_batch)),
          'WP5 lane-local held projection scope')
     need(viability_rule=='ACCEPTED_BOUNDARY_OUTWARD_20MS_V1' or
          (viability_terminal and viability_rule in ('ACCEPTED_BOUNDARY_OUTWARD_20MS_V2',
@@ -3203,6 +3206,18 @@ def wp4_host_projection(native_raw, joystick_raw=None, *, research_batch=False,p
             '    if jax.default_backend()!="cpu" and wp5_live_worker()[4]["scope"]!=WP5_PILOT_SCOPE:\n'
             '        raise ValueError("WP5 pilot collector runtime scope")\n'
             '    width=wp5_contract(pilot_held=True)["lanes"]\n')
+    if continuation_held:
+        # Separate prospective width ABI. Never broaden the pilot projection
+        # or its old grant. GPU use remains locked by the distinct live scope.
+        collector=replace_unique(collector,'batch_reset=None, qualification_only=False, c2_held=False,',
+            'batch_reset=None, qualification_only=False, c2_held=False, continuation_held=False,')
+        collector=replace_unique(collector,'    width=8192 if lanes==WP5_SHARD else lanes\n',
+            '    from .lf1_r4_candidate import wp5_live_worker, WP5_CONTINUATION_SCOPE\n'
+            '    if continuation_held is not True or not c2_held or lanes!=WP5_SHARD:\n'
+            '        raise ValueError("WP5 continuation collector held scope")\n'
+            '    if jax.default_backend()!="cpu" and wp5_live_worker()[4]["scope"]!=WP5_CONTINUATION_SCOPE:\n'
+            '        raise ValueError("WP5 continuation collector runtime scope")\n'
+            '    width=8192\n')
     if v3:
         collector=replace_unique(collector,
             '            review=physical_accept(evidence,tick)\n',
@@ -6978,6 +6993,7 @@ def verify_wp5_owner_chain(root,seal,seal_commit,head,*,reserved=False,r5_fresh=
 _WP5_ACTIVE_WORKER=None
 _WP5_C2_PHYSICAL_WORKER=None
 WP5_PILOT_SCOPE='LF1_WP5_DIRECT_SCRATCH_PPO_256_ONCE'
+WP5_CONTINUATION_SCOPE='LF1_WP5_TRAINED_PARENT_CONTINUATION_1'
 
 
 def _wp5_pilot_active():
