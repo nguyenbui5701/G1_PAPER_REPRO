@@ -108,6 +108,63 @@ class R4CandidateTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,'actual G1 HOLD'):
             actual.grouped_forward((state,state))
 
+    def test_wp5_retained_grouped_schedule_and_journal_prefix(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from unittest.mock import patch
+        from . import lf1_r4_candidate as c
+        from .lf1_r4_solver_exit_witness import read_wp2_operations
+        schedule=c.wp5_grouped_profile_schedule()
+        self.assertEqual(len(schedule),30)
+        self.assertEqual(sum(w for w,_,_ in schedule),4096)
+        for width in (64,128,256,512):
+            for rep in (0,1):
+                rows=[ids for w,r,ids in schedule if w==width and r==rep]
+                self.assertEqual(tuple(i for row in rows for i in row),tuple(range(1,9)))
+                self.assertTrue(all(len(row)*64==width for row in rows))
+        digest='c'*64
+        with TemporaryDirectory() as td:
+            slot=Path(td);seal=dict(hardware_profile=dict(schema='LF1_RETAINED_GROUPED_PROFILE_1'))
+            auth=dict(hardware_profile=True,optimizer_updates=0,plan_sha256=digest)
+            stage=dict(rollout=-1,dispatches=set())
+            root=slot/'grouped_probe'/'w064_r0'
+            def journal(i):
+                path=root/('shard_%03d'%i)/'control_00.operations'
+                path.mkdir(parents=True)
+                return c.WP2OperationJournal(path,digest,0,full_control=True,wp5_lanes=64,
+                    compact=True,c2_held=True,lane_local=True)
+            first,second=journal(1),journal(2)
+            context=(None,None,slot,seal,auth,None,None)
+            with patch.object(c,'wp5_live_worker',return_value=context),patch.object(c,'_WP5_ACTIVE_WORKER',(None,context,None,None,stage)):
+                with self.assertRaises(ValueError):c._wp5_grouped_profile_reserve((second,))
+                c._wp5_grouped_profile_reserve((first,))
+                with self.assertRaises(ValueError):c._wp5_grouped_profile_reserve((first,))
+                first('BEGIN','forward',0,64,{})
+                pending=read_wp2_operations(first.out,digest,0,full_control=True,wp5_lanes=64,c2_held=True,lane_local=True)
+                self.assertFalse(pending['actual_completion_known'])
+                first('END','forward',0,64,dict(attempts=70,positive_trials=85))
+                report=read_wp2_operations(first.out,digest,0,full_control=True,wp5_lanes=64,c2_held=True,lane_local=True)
+                self.assertEqual(report['lane_forwards'],64)
+                self.assertEqual(report['lane_integrations'],0)
+                self.assertFalse(report['operation_sequence_complete'])
+                c._wp5_grouped_profile_reserve((second,))
+
+    def test_wp5_factored_reference_recovery():
+        from .lf1_r4_solver_exit_witness import solve_reference,reference_eval
+        m=np.eye(35,dtype=np.float64)
+        fs=np.linspace(.5,1.,35);jac=np.zeros((96,35),np.float64);jac[0,0]=1.
+        aref=np.zeros(96);aref[0]=.25
+        d=np.zeros(96);d[0]=5.
+        p=dict(m=m,fs=fs,sm=fs.copy(),center=fs.copy(),lambda_min=1.,j=jac,aref=aref,d=d,
+            fl=np.zeros(96),fr=np.zeros(96,np.bool_),bilateral=np.zeros(96,np.bool_))
+        start=np.full(35,-.5,np.float64);original=start.copy()
+        report=solve_reference(p,start,step_cap=24,trial_cap=24,trace_metrics=True,factored_delta=True)
+        self.assertEqual(start.tobytes(),original.tobytes())
+        self.assertLess(report['gradient_norm'],1e-8)
+        self.assertLess(report['evaluation']['objective'],reference_eval(p,start)['objective'])
+        self.assertTrue(np.allclose(report['acceleration'],fs,atol=1e-10,rtol=0))
+        self.assertFalse(report['runtime_authorized'])
+
     def test_wp5_exact_vectorized_gate_matches_scalar(self):
         from .lf1_r4_candidate import one_step_viability
         from .lf1_r4_solver_exit_witness import (read_one_step_viability,
@@ -369,6 +426,18 @@ class R4CandidateTest(unittest.TestCase):
                                               constraint=(jac,stiffness,active))
         ref=read_wp5_c2_coupled_geometry(model,two_gaps,obs,g)
         self.assertEqual({k:x.tobytes() for k,x in measured.items()},{k:x.tobytes() for k,x in ref.items()})
+        serial=c.wp5_c2_geometry_viability(np,model,two_gaps,q,v,acc,mass,u,g,
+            constraint=(jac,stiffness,active),_serial_geometry_reference=True)
+        self.assertEqual({k:x.tobytes() for k,x in measured.items()},{k:x.tobytes() for k,x in serial.items()})
+        # Multiple simultaneously risky lanes exercise the grouped FD pose inventory.
+        def duplicate(x):return np.repeat(x[:1],9,axis=0)
+        multi_gate=dict(lane_feasible=duplicate(g['lane_feasible']),
+            projection={k:duplicate(x) for k,x in g['projection'].items()})
+        operands=(np,model,two_gaps,*(duplicate(x) for x in (q,v,acc,mass,u)),multi_gate)
+        constraints=tuple(duplicate(x) for x in (jac,stiffness,active))
+        batched=c.wp5_c2_geometry_viability(*operands,constraint=constraints)
+        scalar=c.wp5_c2_geometry_viability(*operands,constraint=constraints,_serial_geometry_reference=True)
+        self.assertEqual({k:x.tobytes() for k,x in batched.items()},{k:x.tobytes() for k,x in scalar.items()})
         # Preserve the FP64 excursion from the fresh tick-3 rounding case.
         # A diagonal response isolates joint 15 from unrelated G1 operands.
         q_round=np.zeros((1,36),np.float32);q_round[0,3]=1
@@ -449,7 +518,7 @@ class R4CandidateTest(unittest.TestCase):
         independent=read_wp5_c2_coupled_geometry(model,two_gaps,force_obs,g,force_only_first=True)
         self.assertEqual({k:x.tobytes() for k,x in minimal.items()},
                          {k:x.tobytes() for k,x in independent.items()})
-        self.assertEqual(counts,[2,2,2])
+        self.assertEqual(counts,[6])
         self.assertEqual(minimal['lane_feasible'].tolist(),[True,True])
         self.assertFalse(g['lane_feasible'][0])
         self.assertEqual(np.count_nonzero(minimal['replacement'][0]!=u[0]),1)
