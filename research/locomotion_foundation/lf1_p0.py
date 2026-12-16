@@ -83,10 +83,33 @@ def progressive_curriculum(stage='LF1',tier=0):
         assignment_mix='UNIFORM_V1' if i==0 else 'RETAINED_25_PERCENT_PROPOSAL',
         lanes=LANES,unroll=UNROLL,rows_per_rollout=ROWS,updates_per_rollout=UPDATES,
         rollouts_per_block=ROLLOUTS,new_rows_per_block=ROWS*ROLLOUTS,
-        evaluation_checkpoints_rollouts=(10,19,38),
+        monitoring_checkpoints_rollouts=(10,19,38),
+        existing_scientific_first_block=2,
         next_stage=CURRICULUM_STAGES[i+1] if i+1<len(CURRICULUM_STAGES) else None,
         current_engineering_scope=(i==0),native_weighted_sampler_admitted=False,
         runtime_authorized=False,scientific_accepted=False)
+
+
+def continuation_retention_schedule(completed):
+    """Prospective whole-rollout retention policy, never deletion authority.
+
+    Predecessor aliases remain within the same rollout. Preserve entire audit
+    windows and recent raw trees; future retirement requires a durable,
+    independently verified successor and a separate approved evidence contract.
+    Incomplete/STOP and historical evidence are outside this schedule.
+    """
+    need(type(completed) is int and 0<=completed<=ROLLOUTS,
+         'continuation retention completed rollout count')
+    audit={1,10,19,ROLLOUTS}
+    recent=set(range(max(1,completed-1),completed+1))
+    retained=sorted(set(range(1,completed+1))&(audit|recent))
+    older=sorted(set(range(1,completed+1))-set(retained))
+    return dict(schema='LF1_CONTINUATION_RETENTION_PROPOSAL_1',
+        completed=completed,full_audit_rollouts=sorted(audit),
+        keep_recent=2,protected_complete_raw_rollouts=retained,
+        review_for_future_compaction=older,retain_all_checkpoints=True,
+        retain_failure_and_historical=True,delete_authorized=False,
+        compact_contract_admitted=False)
 
 
 def continuation_block_contract(block,*,stage='LF1',tier=0):
@@ -97,6 +120,7 @@ def continuation_block_contract(block,*,stage='LF1',tier=0):
     final=continuation_counters(1+block*ROLLOUTS)
     return dict(schema='LF1_CONTINUATION_BLOCK_CONTRACT_1',block=block,
         curriculum=progressive_curriculum(stage,tier),
+        retention=continuation_retention_schedule(0),
         initial=initial,final=final,fresh_rows=ROLLOUTS*ROWS,
         fresh_optimizer_updates=ROLLOUTS*UPDATES,
         new_initial_lanes=LANES-256 if block==1 else 0,
