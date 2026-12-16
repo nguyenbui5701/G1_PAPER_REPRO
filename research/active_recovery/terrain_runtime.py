@@ -334,6 +334,13 @@ def make_a2_plan():
     need(bank['model_sha256']==RECOVERY_PRIOR_MODEL and bank['physical_settle'] is True and
          len(bank['posture'])==20 and all(bank['posture'].count(m)==4 for m in
               ('crouch','prone','supine','left','right')),'A2_BANK_INVENTORY')
+    # Catch malformed retained bank before claiming the one-use GPU slot.
+    import numpy as np
+    for name,width in (('qpos',36),('qvel',35),('ctrl',29)):
+        a=np.asarray(bank[name],np.float32)
+        need(a.shape==(20,width) and np.isfinite(a).all(),'A2_BANK_'+name)
+    need(len(bank['contact_witnesses'])==20 and
+         all(w['accepted'] is True for w in bank['contact_witnesses']),'A2_BANK_WITNESSES')
     plan.update(schema=A2_SCHEMA,operation='FROZEN_STAGE_A2_CHECKPOINT_SELECTION',
         phase_commands=True,phase_command_protocol='zero until 25 stable controls; restore retained intent; zero on relapse',
         recovery_check=check,a2_retained=dict(slot=str(slot),plan_sha256=A2_PRIOR_PLAN,checkpoints=rows),
@@ -341,6 +348,8 @@ def make_a2_plan():
         eval_episodes=216,eval_dispatched_controls_cap=216000,
         balanced_bank_repeats=True,new_training_steps_cap=0,expected_adam_updates=0,
         phase_metrics=['stand','resume','other'],
+        phase_metric_contract='eligible pre-action lifecycle phase; other includes entry, timeout and nominal controls',
+        durable_success_contract='one success, finite and survives full horizon without subsequent terminal',
         checkpoint_rollouts=[],training_eval_count=0,optimizer_initialization='none: frozen evaluation only',
         deadline_seconds=1800)
     plan['task']=dict(plan['task'],proposed_rollouts_per_stage=0,proposed_steps_per_stage=0,
@@ -453,7 +462,7 @@ def evaluation_scan(jax,jp,env,policy,params,init,horizon,*,recovery=False):
             # evidence of retained locomotion through the full horizon.
             post_success_fault=post_success_fault|(live&(~good|(after.done!=0))&
                 (first_event[:,events.index('success')]>=0)&~success&
-                ~((after.info['truncation']>0)&(tick==horizon-1)))
+                ~(good&(after.info['truncation']>0)&(tick==horizon-1)))
         return (choose(valid,after,state),live_next,count,sums,fault,totals,first_event,success_witness,extrema,joint_extrema,best,phase_counts,phase_sums,post_success_fault),None
     z=(init,jp.ones(n,jp.bool_),jp.zeros(n,jp.int32),
        jp.zeros((n,len(metrics)),jp.float32),jp.zeros(n,jp.bool_),
@@ -741,9 +750,9 @@ def read_bank(plan,name):
 
 def worker(slot,digest):
     plan=verify_claim(slot,digest)
+    need(plan['schema']==A2_SCHEMA,'A2_ONLY_FROZEN_EVALUATION_AUTHORIZED')
     api=prepare_native(plan)
     if plan['schema']==A2_SCHEMA:return evaluate_a2(api,slot,plan)
-    raise RuntimeError('A2_ONLY_FROZEN_EVALUATION_AUTHORIZED')
     if plan['schema']==EVAL_ONLY_SCHEMA:
         return evaluate_retained(api,slot,plan)
     recovery=plan['schema']==RECOVERY_SCHEMA
@@ -1342,6 +1351,7 @@ def main():
         path=STORAGE/('iarl_v1_terrain_plan_'+digest+'.json')
         if path.exists():need(not path.is_symlink() and path.read_bytes()==raw,'EXISTING_PLAN')
         else:write(path,raw)
+        if args.a2_eval_plan:print('IARL_V1_A2_EVAL_PLAN_FILE='+str(path),flush=True)
         print(('IARL_V1_A2_EVAL_PLAN_SHA256=' if args.a2_eval_plan else
                'IARL_V1_RECOVERY_PLAN_SHA256=' if args.recovery_plan else
                'IARL_V1_TERRAIN_EVAL_PLAN_SHA256=' if args.eval_plan else
