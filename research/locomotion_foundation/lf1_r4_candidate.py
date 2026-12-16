@@ -3888,6 +3888,7 @@ def wp5_contract(*,c2_held=False,pilot_held=False,pilot_native=False,scale_aware
         # Block budget is deliberately not 38 times the dense worst case.
         forwards=51*ROWS+LANES+ROWS
         return dict(base,scope=WP5_CONTINUATION_SCOPE,rollouts=ROLLOUTS,
+            learner_acceptance=wp5_contract(pilot_held=True,scale_aware_ratio=True)['learner_acceptance'],
             block_controls=ROWS*ROLLOUTS,block_updates=UPDATES*ROLLOUTS,
             max_reset_batches=LANES//WP5_SHARD+calls,max_reset_lanes=LANES+ROWS,
             max_lane_forwards=forwards,max_solver_attempts=12*forwards,
@@ -8806,12 +8807,14 @@ def wp5_native_supervise(*,r5_fresh=False,pilot_sha256=None,continuation_sha256=
     if training:wp5_reader_environment(os.environ)
     if continuation:
         t.wp5_evidence_parent(attempt_bytes=plan['attempt_bytes'],reserve_bytes=plan['reserve_bytes'])
+    storage_cache={}
     def sample():
         gpu=t.production_gpu_sample(c)
         if not training:return gpu
         available=next(int(x.split()[1])*1024 for x in Path('/proc/meminfo').read_text().splitlines()
                        if x.startswith('MemAvailable:'))
-        _,_,allocated,serialized=t.WP5EvidenceCapture.allocation(slot)
+        _,_,allocated,serialized=(t.WP5EvidenceCapture.continuation_allocation(slot,storage_cache)
+                                   if continuation else t.WP5EvidenceCapture.allocation(slot))
         fs=os.statvfs(slot);free=fs.f_bavail*fs.f_frsize
         need(available>=plan['minimum_available_ram_bytes'] and free>=plan['reserve_bytes']
              and max(allocated,serialized)<plan['attempt_bytes'],'WP5 pilot sampled resources STOP')
