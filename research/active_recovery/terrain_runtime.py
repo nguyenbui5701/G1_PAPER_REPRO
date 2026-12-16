@@ -43,7 +43,7 @@ A2_PRIOR_PLAN='52c89a83ec2510696b7620dbfaedc592588c3db18cb576ddbd83dc76ecea459b'
 A2_DIAGNOSTICS=('stand_controls','resume_controls','stand_low_height','stand_low_up',
     'stand_no_double_support','stand_nonfoot','stand_angular_speed','resume_low_height',
     'resume_low_up','resume_nonfoot','resume_no_support','resume_low_command',
-    'resume_tracking_error','resume_low_speed','stable_streak_break','tracking_streak_break','relapse')
+    'resume_tracking_error','resume_low_speed','stable_streak_break','tracking_streak_break','relapse','command_protocol_fault')
 RECOVERY_PRIOR_PLAN='a42d7526d06d9ae711f742ac6590e97a1a744cf8f1bb856dc0ab31e6741f48b7'
 RECOVERY_PRIOR_MODEL='353c4029c74c3d6f63578fca0cbe132697c691b675fdb34abb733de9c78a8032'
 RECOVERY_EVENTS=('fall_event','stabilized','success','physical_fall_success','seeded_getup_success',
@@ -423,7 +423,7 @@ def evaluation_scan(jax,jp,env,policy,params,init,horizon,*,recovery=False):
         live_next=valid&(after.done==0)
         if recovery:
             hit=jp.stack(tuple(after.metrics['getup_'+k]>0 for k in events),axis=-1)&jp.where(
-                jp.asarray([k.startswith('fatal') for k in events])[None,:],live[:,None],valid[:,None])
+                jp.asarray([k.startswith('fatal') or k=='command_protocol_fault' for k in events])[None,:],live[:,None],valid[:,None])
             x=jp.stack(tuple(after.metrics['getup_'+k] for k in ('pelvis_height','up_alignment','target_span')),axis=-1)
             extrema=jp.maximum(extrema,jp.where(valid[:,None],x,-jp.inf))
             # Compact per-joint maxima: negate lower extrema to reuse max.
@@ -963,6 +963,8 @@ def evaluate_recovery(api,make_env,nets,original,candidate,slot,plan,*,arms=None
         name='evaluation_group_%02d.json'%group
         groups.append(dict(name=name,**record(slot/name,report)));rows.extend(group_rows)
         print('RECOVERY_EVAL_GROUP',mode,flush=True)
+        if plan.get('phase_commands'):
+            need(not any(r['events']['command_protocol_fault'] for r in group_rows),'A2_COMMAND_PROTOCOL_FAULT')
         del run,task,env,init,out
         jax.clear_caches()
     need(len(rows)==plan['eval_episodes'] and
