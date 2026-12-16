@@ -49,6 +49,58 @@ def physical(tick=499,episode=7):
 
 class LF1P1Test(unittest.TestCase):
 
+    def test_progressive_curriculum_and_evaluation_inventory(self):
+        from .lf1_p0 import (CURRICULUM_STAGES,progressive_curriculum,
+            continuation_block_contract,continuation_retention_schedule,target_plan)
+        from .foundation_contract import cells,transition_cases
+        seeds=target_plan(Path(__file__).resolve().parents[2])['seed_plan']
+        for stage,tier in CURRICULUM_STAGES:
+            c=progressive_curriculum(stage,tier)
+            self.assertEqual(c['lanes'],8192)
+            self.assertFalse(c['runtime_authorized'])
+            self.assertEqual(c['current_engineering_scope'],stage=='LF1')
+            for k in ('steady','transition'):
+                table=c[k];weights=table['weights'];old=table['retained']
+                self.assertEqual(len(weights),len(table['cases']))
+                if not all(old):
+                    self.assertEqual(4*sum(w for w,v in zip(weights,old) if v),sum(weights))
+                self.assertEqual(len(set(table['cases'])),len(weights))
+            inv=p.scientific_round_inventory(2,'a'*64,seeds,stage=stage,tier=tier)
+            self.assertEqual(len(inv),32*(len(cells(stage,tier))+len(transition_cases(stage,tier))))
+            self.assertTrue(all(x['stage']==stage and x['tier']==tier for x in inv.values()))
+        self.assertEqual(len(p.scientific_round_inventory(2,'a'*64,seeds)),160)
+        with self.assertRaises(ValueError):progressive_curriculum('LF8',0)
+        block=continuation_block_contract(1)
+        self.assertEqual(block['new_initial_lanes'],7936)
+        self.assertEqual(block['fresh_rows'],9961472)
+        self.assertEqual(block['final']['env_steps'],9969664)
+        self.assertEqual(block['final']['optimizer_updates'],1560)
+        self.assertEqual(continuation_block_contract(2)['new_initial_lanes'],0)
+        self.assertFalse(block['runtime_authorized'])
+        for n in (0,1,10,19,38):
+            ret=continuation_retention_schedule(n)
+            a=set(ret['protected_complete_raw_rollouts'])
+            c=set(ret['review_for_future_compaction'])
+            self.assertEqual(a|c,set(range(1,n+1)))
+            self.assertFalse(a&c)
+            self.assertTrue(set(range(max(1,n-1),n+1))<=a)
+            self.assertFalse(ret['delete_authorized'])
+
+    def test_fullwidth_continuation_projection_stays_distinct(self):
+        from .lf1_r4_candidate import wp4_host_projection
+        raw=(Path(__file__).parent/'native_binding.py').read_bytes()
+        kwargs=dict(research_batch=True,viability_terminal=True,
+            viability_rule='ACCEPTED_BOUNDARY_JOINT_GEOMETRY_20MS_V3',lane_local=True)
+        pilot=wp4_host_projection(raw,pilot_held=True,**kwargs)['binding']
+        wide=wp4_host_projection(raw,continuation_held=True,**kwargs)['binding']
+        compile(wide,'<held continuation projection>','exec')
+        self.assertIn('WP5_CONTINUATION_SCOPE',wide)
+        self.assertIn('width=8192',wide)
+        self.assertNotIn('WP5_CONTINUATION_SCOPE',pilot)
+        self.assertNotEqual(pilot,wide)
+        with self.assertRaises(ValueError):
+            wp4_host_projection(raw,pilot_held=True,continuation_held=True,**kwargs)
+
     def test_continuation_counters_and_journal(self):
         from .lf1_p0 import header,record,replay,ROWS,UPDATES,ROLLOUTS,CONTINUATION_JOURNAL
         from .lf1_p1_state import continuation_counters,read_state,CAP,sha
@@ -127,6 +179,22 @@ class LF1P1Test(unittest.TestCase):
             pack=lambda x:leaf_packet(jax,np,x,1<<20)
             self.assertEqual(pack(restored),pack(learner))
             self.assertTrue(all(pack(a)==pack(b) for a,b in zip(parts,shards)))
+            from .lf1_p0 import sha
+            indexed=dict(learner,environment=dict(
+                shard_sha256=np.stack([np.frombuffer(bytes.fromhex(row['logical_sha256']),np.uint8)
+                                       for row in m['shards']]),
+                plan_sha256=np.frombuffer(bytes.fromhex(kwargs['plan']),np.uint8)))
+            boundary=pack(indexed)
+            restored2,parts2=restore_continuation_state(path,jax,np,receipt,
+                template(learner),template(shards[0]),jax.devices('cpu')[0],
+                rollout=2,boundary_raw=boundary,boundary_sha256=sha(boundary),**kwargs)
+            self.assertEqual(pack(restored2),pack(learner))
+            self.assertEqual(len(parts2),128)
+            wrong=dict(indexed,params={'w':np.array([2.,-0.],np.float32)})
+            bad=pack(wrong)
+            with self.assertRaises(ValueError):
+                restore_continuation_state(path,jax,np,receipt,template(learner),template(shards[0]),
+                    jax.devices('cpu')[0],rollout=2,boundary_raw=bad,boundary_sha256=sha(bad),**kwargs)
             with self.assertRaises(ValueError):
                 restore_continuation_state(path,jax,np,receipt,template(learner),template(shards[0]),
                     jax.devices('cpu')[0],rollout=2,**dict(kwargs,parent='c'*64))
