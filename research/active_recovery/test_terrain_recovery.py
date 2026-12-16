@@ -406,6 +406,15 @@ class TerrainRecoveryTest(unittest.TestCase):
         self.assertGreater(p([100,100],[0,0]),p([100,0],[100,100]))
         self.assertAlmostEqual(float(p([100,0],[100,100])),float(p([0,100],[100,100])),places=6)
 
+    def test_b2_non_kneel_potential_parity(self):
+        rng=np.random.default_rng(2602121)
+        for _ in range(256):
+            h,up=np.float32(rng.uniform(.1,.8)),np.float32(rng.uniform(-1.,1.))
+            f,s=rng.uniform(0,300,2).astype(np.float32),rng.uniform(0,300,2).astype(np.float32)
+            bw=np.float32(300.)
+            np.testing.assert_array_equal(b2_kneel_potential(np,h,up,f,s,bw,kneel=False),
+                                          b_kneel_potential(np,h,up,f,s,bw))
+
     def test_b2_probe_fail_closed(self):
         from .terrain_runtime import b2_probe_report
         n,h=2,8
@@ -418,7 +427,8 @@ class TerrainRecoveryTest(unittest.TestCase):
             data=dict(live=np.ones((h,n),bool),valid=np.ones((h,n),bool),
                 done=np.zeros((h,n)),fatal=np.zeros((h,n)),stabilized=np.zeros((h,n)),
                 ctrl=np.full((h,n,29),0. if anchored else .2,np.float32),
-                initial_ctrl=np.zeros((n,29),np.float32),lower=np.full((n,29),-1.),
+                initial_ctrl=np.zeros((n,29),np.float32),initial_qpos=np.zeros((n,36),np.float32),
+                initial_qvel=np.zeros((n,35),np.float32),lower=np.full((n,29),-1.),
                 upper=np.ones((n,29)),qpos=np.zeros((h,n,36)),qvel=np.zeros((h,n,35)),
                 action=np.zeros((h,n,29)),force=np.zeros((h,n,29)),
                 height=np.full((h,n),.53 if anchored else .5),up=np.ones((h,n)),
@@ -434,6 +444,12 @@ class TerrainRecoveryTest(unittest.TestCase):
         arrays['anchored_joint_excess'][3,0]=0.
         arrays['anchored_valid'][3,0]=False
         self.assertFalse(b2_probe_report(np,arrays,c)['accepted'])
+        arrays['anchored_valid'][3,0]=True
+        arrays['anchored_initial_qpos'][0,0]=.01
+        self.assertFalse(b2_probe_report(np,arrays,c)['accepted'])
+        arrays['anchored_initial_qpos'][0,0]=0.
+        arrays['anchored_initial_ctrl'][0,0]=np.nan
+        self.assertFalse(b2_probe_report(np,arrays,c)['accepted'])
 
     def test_b2_parent_selection_retention_before_kneel_rank(self):
         from .terrain_runtime import b2_select_parent
@@ -445,7 +461,8 @@ class TerrainRecoveryTest(unittest.TestCase):
                 for i in range(4):
                     kneel=case=='kneel_development'
                     rows.append(dict(policy=label,case=case,finite=True,
-                        survived=not(label=='BAD' and case=='uphill_retention'),
+                        survived=True,durable_functional=label!='BAD',
+                        gait_cycle=dict(primary_functional=label!='BAD',primary_functional_and_zero_excess=label!='BAD'),
                         events=dict(command_protocol_fault=0,stabilized=int(kneel and label!='P'),
                             functional_handoff=0,fatal=0,b_kneel_loaded_feet=10 if kneel else 0),
                         active_controls=100,mean_ctrl_excess=0.,mean_joint_excess=0.,
@@ -453,6 +470,10 @@ class TerrainRecoveryTest(unittest.TestCase):
         chosen,reports=b2_select_parent(np,rows,parents)
         self.assertEqual(chosen,parents[1])
         self.assertFalse(reports[2]['eligible'])
+        self.assertIn('crouch_durable_functional',reports[2]['reasons'])
+        self.assertIn('uphill_retention_primary_functional',reports[2]['reasons'])
+        rows[0]['tracking_rmse'][0]=float('nan')
+        with self.assertRaises(RuntimeError):b2_select_parent(np,rows,parents)
 
     def test_slope_sign(self):
         for deg in (0,5,-5,10,-10,15,-15):
