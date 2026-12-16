@@ -545,6 +545,7 @@ def make_a5_plan():
             minimum_total_load_bw=.5,maximum_other_load_bw=.01,other_active_allowed=False,
             min_target_position_margin_rad=.05,settle_seconds=.8,root_speed_cap=.5,joint_speed_cap=2.),
         functional_contract=dict(source='A4 first two fixed windows plus zero excess',
+            durable='survive horizon; all post-handoff controls upright/nonfoot-free and zero excess; >=1 subsequent full window and all complete subsequent windows pass',
             strict_paid_unchanged=True,legacy_attempt_frozen_after_functional=True,
             no_reset_on_handoff=True,nominal_mapping='bounded .5 after handoff',
             qualification_scope='seeded fixed forward .2 m/s only'),deadline_seconds=1800)
@@ -1183,6 +1184,22 @@ def evaluate_recovery(api,make_env,nets,original,candidate,slot,plan,*,arms=None
             initial_qvel=init.data.qvel,initial_obs=init.obs['state'],
             initial_privileged_obs=init.obs['privileged_state']))
         seeded=np.asarray(init.info['terrain_seeded_start'])
+        if a5:
+            # Persist measured reset evidence even if native admission stops.
+            reset_fields=('terrain_valid','terrain_min_plane_dist','terrain_height','terrain_ctrl_excess',
+                'terrain_joint_excess','terrain_ground_normal_n','terrain_left_normal_n','terrain_right_normal_n',
+                'terrain_left_shin_n','terrain_right_shin_n','terrain_other_ground_n','terrain_other_ground_active',
+                'terrain_bodyweight_n')
+            reset_data=dict(case=case['label'],mode=mode,bank_index=np.asarray(init.info['terrain_seed_index']).tolist(),
+                initial_sha256={k:sha(v.tobytes()) for k,v in witness.items()},
+                initial_ctrl_sha256=sha(np.asarray(init.data.ctrl).tobytes()),
+                metrics={k:np.asarray(init.metrics[k]).tolist() for k in reset_fields},
+                qpos=np.asarray(init.data.qpos).tolist(),qvel=np.asarray(init.data.qvel).tolist(),
+                ctrl=np.asarray(init.data.ctrl).tolist())
+            record(slot/('reset_group_%02d.json'%group),reset_data)
+            if mode=='kneel':
+                need(np.all(np.asarray(init.metrics['terrain_ctrl_excess'])<=1e-6) and
+                     np.all(np.asarray(init.metrics['terrain_joint_excess'])<=1e-6),'A5_KNEEL_RESET_LIMITS')
         need(np.all(seeded==(mode in ('prone','supine','left','right','crouch','kneel')))
              and np.all(np.asarray(init.metrics['terrain_valid'])==1)
              and float(np.min(np.asarray(init.metrics['terrain_min_plane_dist'])))>=
@@ -1253,9 +1270,24 @@ def evaluate_recovery(api,make_env,nets,original,candidate,slot,plan,*,arms=None
                         need(first['functional_handoff']==a4_report['start_tick']+199 and
                              counts['post_handoff_control']==c-first['functional_handoff']-1,
                              'A5_HANDOFF_CONTINUATION')
+                    continuation=None
+                    durable=False
+                    if accepted:
+                        tail=trace[first['functional_handoff']+1:c,i,:].astype(np.float64)
+                        col={k:j for j,k in enumerate(tr.A4_TRACE_FIELDS)}
+                        if len(tail):
+                            upright=bool(np.all(tail[:,col['upright']]==1)&np.all(tail[:,col['nonfoot']]==0))
+                            excess=[float(tail[:,col[k]].max()) for k in ('ctrl_excess','joint_excess')]
+                            later=a4_report['windows'][2:]
+                            continuation=dict(controls=len(tail),upright_no_nonfoot=upright,max_excess=excess,
+                                rmse=[float(np.sqrt(np.mean(tail[:,col[k]]**2))) for k in ('vx_error','vy_error','yaw_error')],
+                                world_dx=float(tail[:,col['world_dx']].sum()),mean_slip=float(tail[:,col['slip']].mean()),
+                                complete_windows=len(later),functional_zero_excess_windows=sum(w['functional_and_zero_excess'] for w in later))
+                            durable=bool(valid and out['survived'][i] and upright and not counts['post_handoff_fall'] and
+                                max(excess)<=1e-6 and len(later)>=1 and all(w['functional_and_zero_excess'] for w in later))
                     extra=dict(case=case['label'],bounded_nominal=case['bounded'],functional_handoff=accepted,
-                        post_handoff_controls=counts['post_handoff_control'],
-                        durable_functional=bool(accepted and valid and out['survived'][i] and not counts['post_handoff_fall']),
+                        post_handoff_controls=counts['post_handoff_control'],post_handoff=continuation,
+                        handoff_survived_horizon=bool(accepted and valid and out['survived'][i]),durable_functional=durable,
                         joint_extrema=[[float(v) if np.isfinite(v) else None for v in rr]
                                        for rr in out['joint_extrema'][i]])
                 group_rows.append(dict(policy=name,mode=mode,slope_deg=float(grade),**extra,
@@ -1280,7 +1312,9 @@ def evaluate_recovery(api,make_env,nets,original,candidate,slot,plan,*,arms=None
         if a5:
             report.update(case=case['label'],joint_extrema_order=['negative_target_min','target_max','negative_qpos_min','qpos_max','abs_force_max'],
                 initial_ctrl_sha256=sha(np.asarray(init.data.ctrl).tobytes()),
-                reset_loads={k:np.asarray(init.metrics[k]).tolist() for k in
+                model_force_range=np.asarray(env.mj_model.actuator_forcerange).tolist(),
+                model_force_limited=np.asarray(env.mj_model.actuator_forcelimited).tolist(),
+                reset_receipt=receipt(slot/('reset_group_%02d.json'%group)),reset_loads={k:np.asarray(init.metrics[k]).tolist() for k in
                     ('terrain_ground_normal_n','terrain_left_normal_n','terrain_right_normal_n','terrain_left_shin_n',
                      'terrain_right_shin_n','terrain_other_ground_n','terrain_other_ground_active','terrain_bodyweight_n')})
             if mode=='kneel':
@@ -1763,7 +1797,8 @@ def supervise(digest):
                  [r for g in groups for r in g['rows']]==result['rows'],'A5_GROUP_IDENTITY')
             need(complete['kneel_banks']==result['kneel_banks'] and set(result['kneel_banks'])=={'kneel_train.json','kneel_eval.json'},'A5_BANK_INVENTORY')
             for name,pin in result['kneel_banks'].items():read_pinned(slot/name,pin)
-            for g in groups:
+            for group,g in enumerate(groups):
+                read_pinned(slot/('reset_group_%02d.json'%group),g['reset_receipt'])
                 pin=g['rows'][0]['gait_cycle']['trace']
                 trace=np.load(io.BytesIO(read_pinned(slot/pin['name'],pin)),allow_pickle=False)
                 need(trace.dtype==np.float32 and trace.shape==(600,8,len(tr.A4_TRACE_FIELDS)),'A5_TRACE_LAYOUT')
