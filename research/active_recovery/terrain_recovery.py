@@ -621,7 +621,7 @@ def build_native_environment(root,config,claim,*,recovery=False,evaluation=None,
                 seeded_ok=seeded_ok&(~s.info['terrain_seeded_start']|
                                      (loads['terrain_nonfoot_normal_n']>.01*loads['terrain_bodyweight_n']))
                 metrics.update(loads)
-                metrics['terrain_valid']*=seeded_ok.astype(jp.float32)
+                metrics['terrain_valid']*=seeded_ok.astype(jp.float32)*loads['terrain_contact_load_valid']
                 s=s.replace(info={**s.info,'terrain_recovery_tick':jp.asarray(0,jp.int32)})
                 ev=recovery_metrics(jp,events)
                 s=s.replace(info={**s.info,'terrain_recovery':carry,
@@ -647,6 +647,7 @@ def build_native_environment(root,config,claim,*,recovery=False,evaluation=None,
             metrics=terrain_metrics(jp,self,s,command)
             if recovery:
                 metrics.update(recovery_contact_loads(jp,self,s.data))
+                metrics['terrain_valid']*=metrics['terrain_contact_load_valid']
                 post=recovery_witness(jp,self,s,command)
                 carry,events=recovery_transition(jp,prior,**post,reset=jp.asarray(False),
                                                  seeded_fallen_reset=jp.asarray(False))
@@ -737,9 +738,12 @@ def recovery_contact_loads(xp,env,data):
     normal=xp.where(active,xp.sum(edges,axis=1),0.)
     foot=xp.zeros(pair.shape,xp.bool_)
     for gid in env._feet_geom_id:foot=foot|((g[:,0]==gid)|(g[:,1]==gid))
+    bw=xp.sum(m.body_mass)*xp.abs(m.opt.gravity[2])
+    good=xp.all(~active|xp.all(xp.isfinite(edges)&(edges>=0),axis=1))
+    good=good&xp.isfinite(bw)&(bw>0)&xp.all(~pair|xp.isfinite(c.dist))
     return dict(terrain_ground_normal_n=xp.sum(normal),
                 terrain_nonfoot_normal_n=xp.sum(xp.where(foot,0.,normal)),
-                terrain_bodyweight_n=xp.sum(m.body_mass)*xp.abs(m.opt.gravity[2]))
+                terrain_bodyweight_n=bw,terrain_contact_load_valid=good.astype(xp.float32))
 
 
 def recovery_witness(xp,env,state,command):
