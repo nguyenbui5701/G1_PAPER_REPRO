@@ -37,7 +37,7 @@ WORKER_PLATFORMS='cuda,cpu'
 TRAINED_PARENT_PLAN='70cebd8b7a63472f7a4a5dcacd330e2f8272adb8b1a40e498740cf88d126e9d8'
 TRAINED_PARENT_SOURCE='73d0d092635b7ca98cbeace22a24e60cf282d9d0'
 EVAL_ONLY_SCHEMA='IARL_V1_SLOPE_RETAINED_EVAL_ONCE_1'
-RECOVERY_SCHEMA='IARL_V1_GETUP_TRAIN_EVAL_ONCE_1'
+RECOVERY_SCHEMA='IARL_V1_GETUP_WHOLE_BODY_TRAIN_EVAL_ONCE_2'
 RECOVERY_EVAL_PLAN='e79d602271a88e0e29903cc2082f27bd0b402b49130329ff3c3d95154625ac37'
 RECOVERY_BANK_SEEDS=(2601630,2601730)
 RECOVERY_TRAIN_SEED=2601701
@@ -202,6 +202,7 @@ def recovery_base_plan():
     plan.update(schema=RECOVERY_SCHEMA,operation='FALL_GETUP_RESUME_PPO',
         retained_training=retained,terrain_evaluation_pins=pins,terrain_evaluation_plan=RECOVERY_EVAL_PLAN,
         recovery_parent=parent,history_steps=45613056,train_seed=RECOVERY_TRAIN_SEED,
+        recovery_contact=tr.recovery_contact_contract(),
         eval_seed=RECOVERY_EVAL_SEED,bank_seeds=list(RECOVERY_BANK_SEEDS),
         bank_per_posture=4,recovery_modes=list(RECOVERY_MODES),
         recovery_eval_repeats=8,eval_horizon=RECOVERY_HORIZON,eval_episodes=128,
@@ -235,12 +236,22 @@ def make_recovery_plan(check_dir):
          and check['new_training_steps']==check['optimizer_updates']==0
          and check['autoreset_verified'] is True and check['all_bank_indices_verified'] is True
          and check['same_episode_verified'] is True and check['mixed_verified'] is True
-         and check['evaluation_scan_verified'] is True,
+         and check['evaluation_scan_verified'] is True and check['whole_body_contact_verified'] is True,
          'RECOVERY_CHECK_RECEIPT')
-    for name,pin in check['banks'].items():read_pinned(path/name,pin)
+    model=json.loads(read_pinned(path/'recovery_contact_model.json',check['contact_model']))
+    need(model['contract']==plan['recovery_contact'] and model['mass_and_abi_exact'] is True
+         and len(model['ground_pairs'])>2 and model['model_sha256']==check['model_sha256'],
+         'RECOVERY_MODEL_RECEIPT')
     need(set(check['banks'])=={'train_bank.json','eval_bank.json'},'RECOVERY_BANK_INVENTORY')
+    for name,pin in check['banks'].items():
+        bank=json.loads(read_pinned(path/name,pin))
+        need(bank['model_sha256']==model['model_sha256'] and bank['physical_settle'] is True
+             and len(bank['contact_witnesses'])==len(bank['posture'])==16
+             and all(w['accepted'] and w['nonfoot_normal_n']>0 for w in bank['contact_witnesses']),
+             'RECOVERY_BANK_CONTACT_RECEIPT')
     plan.update(recovery_check=dict(path=str(path),receipt=receipt(path/'check.json'),
-                                    banks=check['banks']))
+                                    banks=check['banks'],contact_model=check['contact_model'],
+                                    model_sha256=model['model_sha256']))
     return plan
 
 
@@ -533,6 +544,9 @@ def environment_factory(api,plan,slot,claim_name,*,fallen_bank=None):
         env=tr.build_native_environment(ROOT,cfg,claim,evaluation=evaluation,
             recovery=fallen_bank is not None,fallen_bank=fallen_bank,recovery_mode=recovery_mode)
         need(seen[-1] is env,'ENVIRONMENT_ID')
+        if fallen_bank is not None and 'recovery_check' in plan:
+            need(env._recovery_contact_receipt['model_sha256']==plan['recovery_check']['model_sha256'],
+                 'RECOVERY_RUNTIME_MODEL_DRIFT')
         seen.clear() # do not retain compiled evaluation envs between groups
         return env
     return make_env
@@ -849,7 +863,7 @@ def recovery_check():
     suite=unittest.defaultTestLoader.loadTestsFromName(
         'research.active_recovery.test_terrain_recovery.TerrainRecoveryTest')
     tests=unittest.TextTestRunner(verbosity=2).run(suite)
-    need(tests.wasSuccessful() and tests.testsRun>=8,'RECOVERY_TESTS')
+    need(tests.wasSuccessful() and tests.testsRun>=9,'RECOVERY_TESTS')
     api=prepare_native(plan)
     import mujoco
     jax,jp,np=api['jax'],api['jp'],api['np']
@@ -858,10 +872,14 @@ def recovery_check():
     policy=api['networks'].make_inference_fn(api['nets'])((parent[0],parent[1].policy),deterministic=True)
     gen=generated_ppo_source(api['raw'],api['add_fullstate_hooks'],recovery=True)
     base=environment_factory(api,plan,slot,'check.claim.json')()
+    model=tr.configure_recovery_contact(base,to_mjx=False)
+    model_pin=record(slot/'recovery_contact_model.json',model)
+    print('RECOVERY_CONTACT_MODEL',model['model_sha256'],len(model['ground_pairs']),flush=True)
     banks={};checks=[]
     from brax.envs.wrappers.training import EpisodeWrapper
     for name,seed in zip(('train_bank.json','eval_bank.json'),RECOVERY_BANK_SEEDS):
-        bank=tr.build_fallen_bank(mujoco,base.mj_model,seed=seed,per_posture=plan['bank_per_posture'])
+        bank=tr.build_fallen_bank(mujoco,base.mj_model,seed=seed,per_posture=plan['bank_per_posture'],
+                                 model_sha256=model['model_sha256'])
         raw={**bank,'qpos':bank['qpos'].tolist(),'qvel':bank['qvel'].tolist()}
         banks[name]=record(slot/name,raw)
         if name=='train_bank.json':train_bank=bank
@@ -905,6 +923,7 @@ def recovery_check():
         need(not np.array_equal(np.asarray(initial.info['rng']),np.asarray(after.info['rng'])),
              'RECOVERY_AUTORESET_RNG')
         checks.append(dict(bank=name,lanes=n,physical_controls=2*n,
+            model_sha256=env._recovery_contact_receipt['model_sha256'],
             seeded=True,all_bank_indices_verified=True,autoreset_verified=True,
             same_episode_verified=True,continuing_lanes=int(continuing.sum()),
             reset_lanes=int(done.sum()),native_terminal_count=int(np.sum(done&(np.asarray(after.info['truncation'])==0)))))
@@ -948,6 +967,7 @@ def recovery_check():
     need(after_gpu['total_mib']==12288 and after_gpu['used_mib']<plan['sampled_gpu_mib_cap'],'RECOVERY_CHECK_GPU_FINAL')
     result=dict(schema='IARL_V1_RECOVERY_SHORT_CHECK_1',source=plan['source'],
         base_plan_sha256=sha(canonical(plan)),banks=banks,checks=checks,
+        contact_model=model_pin,model_sha256=model['model_sha256'],whole_body_contact_verified=True,
         focused_tests=tests.testsRun,all_bank_indices_verified=True,autoreset_verified=True,
         same_episode_verified=True,mixed_verified=True,evaluation_scan_verified=True,
         mixed_lanes=n,mixed_seeded_lanes=int(seeded.sum()),gpu_samples=[before,after_gpu],
