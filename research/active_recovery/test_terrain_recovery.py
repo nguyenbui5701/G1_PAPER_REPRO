@@ -7,7 +7,7 @@ from .terrain_recovery import (RecoverySpec, recovery_initial, recovery_transiti
     recovery_contact_loads, progressive_target, progressive_potential, recovery_phase_command,
     recovery_command_coherent, recovery_next_command, a3_gait_initial, a3_resume_terms,
     A4_TRACE_FIELDS, a4_aligned_reward, a4_trace_report, a5_window_initial, a5_window_step,
-    b_kneel_potential, b_reward_terms, b2_target, b2_kneel_potential, FLAT, FALLEN, STABILIZE, RESUMED)
+    b_kneel_potential, b_reward_terms, b2_target, b2_wrist_pitch_target, b2_kneel_potential, FLAT, FALLEN, STABILIZE, RESUMED)
 
 
 class TerrainRecoveryTest(unittest.TestCase):
@@ -375,6 +375,46 @@ class TerrainRecoveryTest(unittest.TestCase):
         self.assertEqual(p(0),0.)
         self.assertTrue(0<p(.01)<p(.05)<p(.153)<p(1.)<.04)
         self.assertAlmostEqual(float(p(.05)),.02,places=6)
+
+    def test_b2_wrist_pitch_authority_isolated_and_slew(self):
+        rng=np.random.default_rng(2602131)
+        limits=np.tile(np.array([-1.6,1.6],np.float32),(29,1))
+        ctrl=np.tile(np.array([-1.5,1.5],np.float32),(29,1))
+        wrist=np.array([20,27]);other=np.delete(np.arange(29),wrist)
+        for _ in range(64):
+            anchor=rng.uniform(-1.,1.,29).astype(np.float32)
+            previous=anchor.copy()
+            first=b2_wrist_pitch_target(np,anchor,anchor,previous,limits,ctrl)
+            np.testing.assert_array_equal(first,anchor)
+            for tick in range(20):
+                target=b2_target(np,np.zeros(29,np.float32),anchor,previous,
+                    rng.uniform(-1.,1.,29).astype(np.float32),limits,ctrl,.5,.95,tick)
+                corrected=b2_wrist_pitch_target(np,target,anchor,previous,limits,ctrl)
+                np.testing.assert_array_equal(corrected[other],target[other])
+                self.assertTrue(np.all(np.abs(corrected[wrist]-anchor[wrist])<=.500001))
+                self.assertTrue(np.all(np.abs(corrected-previous)<=.100001))
+                self.assertTrue(np.all((corrected>=ctrl[:,0])&(corrected<=ctrl[:,1])))
+                previous=corrected
+
+    def test_b2_joint_attribution_readback(self):
+        from .terrain_runtime import b2_joint_attribution
+        ranges=np.tile(np.array([-1.,1.],np.float32),(29,1))
+        arrays={}
+        for label in ('legacy','anchored'):
+            q=np.zeros((3,2,36),np.float32)
+            q[1,0,7+(20 if label=='legacy' else 27)]=np.float32(1.25)
+            q[2,1,7+3]=np.float32(2.)
+            live=np.array([[1,1],[1,1],[1,0]],bool)
+            arrays[label+'_qpos']=q;arrays[label+'_live']=live
+            arrays[label+'_joint_excess']=np.maximum(np.abs(q[...,7:])-1.,0.).max(-1)
+        out=b2_joint_attribution(np,arrays,ranges)
+        self.assertEqual(out['legacy']['peak_joint_index'],20)
+        self.assertEqual(out['anchored']['peak_joint_index'],27)
+        self.assertEqual(out['anchored']['peak_rad'],.25)
+        self.assertEqual(out['anchored']['peak_tick'],1)
+        self.assertEqual(out['anchored']['exceed_count_by_joint'][3],0)
+        arrays['anchored_joint_excess'][1,0]=0.
+        with self.assertRaises(RuntimeError):b2_joint_attribution(np,arrays,ranges)
 
     def test_b2_target_reset_continuity_and_slew(self):
         q=np.zeros(29,np.float32);a=np.full(29,1.8,np.float32)
