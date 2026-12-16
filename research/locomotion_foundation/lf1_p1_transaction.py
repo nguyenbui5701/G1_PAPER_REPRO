@@ -234,7 +234,8 @@ def _candidate_rollout(jax,jp,np,optax,stats,losses,network,state,audited,
                   recovered['original_plan_sha256']==wp5.plan),
                  'WP5 optimizer transaction scope')
     pilot_held=bool(getattr(wp5,'pilot_held',False))
-    scale_aware_ratio=recovered is not None and 'ratio_rel' in recovered['contract']['learner_acceptance']
+    scale_aware_ratio=(continuation and 'ratio_rel' in wp5.budget['learner_acceptance']) or (
+        recovered is not None and 'ratio_rel' in recovered['contract']['learner_acceptance'])
     lanes=wp5.lanes if pilot_held else LANES
     rows_count=lanes*UNROLL
     batch=lanes//8 if pilot_held else BATCH
@@ -371,12 +372,12 @@ def _candidate_rollout(jax,jp,np,optax,stats,losses,network,state,audited,
             actual_gradient=flat(np,read_packet(directory_name/'gradient.leaf',g,PACKET_CAP))
             actual_weights=flat(np,read_packet(directory_name/'weights.leaf',weights,PACKET_CAP))
             replay=replay_minibatch(np,witness,actual_weights,behavior,gae,row['indices'],limits,
-                                    gradient=actual_gradient,pilot_held=pilot_held,scale_aware_ratio=scale_aware_ratio)
+                                    gradient=actual_gradient,pilot_held=pilot_held,scale_aware_ratio=scale_aware_ratio,continuation=continuation)
             metric=put('metrics.leaf',dict(loss=loss,metrics=metrics))
             loss_report=loss_reference(np,witness,flat(np,read_packet(directory_name/'metrics.leaf',metric,PACKET_CAP)),
                                        scale_aware_ratio=scale_aware_ratio)
             proposal=wp5_learning_gate(np,replay['gradient_reference'],loss=loss_report,pilot_held=pilot_held,
-                                       scale_aware_ratio=scale_aware_ratio)
+                                       scale_aware_ratio=scale_aware_ratio,continuation=continuation)
             need(replay['existing_numerical_limits_pass'] and proposal['gradient_proposal_pass']
                  and proposal['loss_proposal_pass'],'WP5 independent gradient/loss proposal STOP before Adam')
         if wp5 is not None:wp5.check_resources(auxiliary_only=True)
@@ -408,7 +409,7 @@ def _candidate_rollout(jax,jp,np,optax,stats,losses,network,state,audited,
                  'WP5 persisted Adam successor identity')
             adam=adam_reference(np,before_leaves,after_leaves,actual_gradient,actual_updates,wp5=True)
             gate=wp5_learning_gate(np,replay['gradient_reference'],adam=adam,pilot_held=pilot_held,
-                                   scale_aware_ratio=scale_aware_ratio)
+                                   scale_aware_ratio=scale_aware_ratio,continuation=continuation)
             need(gate['adam_proposal_pass'],
                  'WP5 independent Adam proposal STOP before next update')
         receipt=write_packet(directory_name/'manifest.json',canonical(dict(
@@ -437,7 +438,7 @@ def subset(a,name):
     return {k:v for k,v in a.items() if k.startswith("['"+name+"']")}
 
 def read_update_edge(np,path,receipt,*,previous,normalizer,expected_row,event,global_update,
-                     behavior,gae,limits,wp5=False,pilot_held=False,scale_aware_ratio=False):
+                     behavior,gae,limits,wp5=False,pilot_held=False,scale_aware_ratio=False,continuation=False):
     """Re-open an actual update edge; never trust producer metrics/booleans."""
     path=directory(path)
     u=manifest(path/'manifest.json',receipt,MANIFEST_CAP)
@@ -465,7 +466,7 @@ def read_update_edge(np,path,receipt,*,previous,normalizer,expected_row,event,gl
     need(type(wp5) is bool,'WP5 update reader scope')
     grad=flat(np,read('gradient'))
     report=replay_minibatch(np,witness,weights,behavior,gae,expected_row['indices'],limits,
-                            gradient=grad if wp5 else None,pilot_held=pilot_held,scale_aware_ratio=scale_aware_ratio)
+                            gradient=grad if wp5 else None,pilot_held=pilot_held,scale_aware_ratio=scale_aware_ratio,continuation=continuation)
     need(report['existing_numerical_limits_pass'],'independent minibatch replay')
     marker=manifest(path/'adam_begin.json',u['adam_begin'],MANIFEST_CAP)
     need(marker==dict(update=event['update'],gradient=u['gradient']['sha256']),'Adam begin witness')
@@ -483,7 +484,7 @@ def read_update_edge(np,path,receipt,*,previous,normalizer,expected_row,event,gl
     gate={}
     if wp5:
         proposal=wp5_learning_gate(np,report['gradient_reference'],adam=adam,loss=loss_report,pilot_held=pilot_held,
-                                   scale_aware_ratio=scale_aware_ratio)
+                                   scale_aware_ratio=scale_aware_ratio,continuation=continuation)
         need(all(proposal[k] is True for k in ('gradient_proposal_pass','adam_proposal_pass','loss_proposal_pass')),
              'WP5 cold learner numerical proposal STOP')
         gate['learner_proposal']=proposal
@@ -508,7 +509,8 @@ def read_transaction(jax,np,root,local_rollout,header,journal,receipt,chain_rece
     rows_count=lanes*UNROLL
     batch=lanes//8 if pilot_held else BATCH
     recovered=getattr(wp5,'recovery',None)
-    scale_aware_ratio=recovered is not None and 'ratio_rel' in recovered['contract']['learner_acceptance']
+    scale_aware_ratio=(continuation and 'ratio_rel' in wp5.budget['learner_acceptance']) or (
+        recovered is not None and 'ratio_rel' in recovered['contract']['learner_acceptance'])
     need((not pilot_held or (lanes,batch)==(256,32)) and
          pilot_held==(header.get('schema') in PILOT_JOURNALS) and
          (recovered is not None)==(header.get('schema')==PILOT_JOURNALS[1]),'WP5 reader pilot scope')
@@ -595,7 +597,7 @@ def read_transaction(jax,np,root,local_rollout,header,journal,receipt,chain_rece
         previous,rep=read_update_edge(np,work/('update_%02d'%i),tx['updates'][i],
             previous=previous,normalizer=normalizer,expected_row=row,event=updates[i],
             global_update=r*UPDATES+i+1,behavior=behavior,gae=gae,limits=limits,wp5=wp5 is not None,
-            pilot_held=pilot_held,scale_aware_ratio=scale_aware_ratio)
+            pilot_held=pilot_held,scale_aware_ratio=scale_aware_ratio,continuation=continuation)
         reports.append(rep)
     exact(dict(fg['params'],**fg['optimizer']),flat(np,previous),'final optimizer state')
     learning={}
@@ -683,7 +685,7 @@ def adam_reference(np,before,after,grad,updates,*,wp5=False):
                 max_abs_errors=errors,installed_optimizer_binding=False,
                 independent_numeric_gate=None,adam_arithmetic_verified=False)
 
-def wp5_learning_gate(np,gradient,*,adam=None,loss=None,pilot_held=False,scale_aware_ratio=False):
+def wp5_learning_gate(np,gradient,*,adam=None,loss=None,pilot_held=False,scale_aware_ratio=False,continuation=False):
     """Evaluate the prospective WP5-only numerical proposal, never grant authority.
 
     No fitted tolerance, no changes to frozen R15 forward/GAE thresholds.
@@ -692,7 +694,10 @@ def wp5_learning_gate(np,gradient,*,adam=None,loss=None,pilot_held=False,scale_a
     is STOP rather than guessing the native subgradient.
     """
     from .lf1_r4_candidate import wp5_contract
-    contract=wp5_contract(pilot_held=pilot_held,scale_aware_ratio=scale_aware_ratio)
+    need(type(continuation) is bool and (not continuation or (not pilot_held and scale_aware_ratio)),
+         'WP5 continuation numerical gate scope')
+    contract=(wp5_contract(continuation=True) if continuation else
+              wp5_contract(pilot_held=pilot_held,scale_aware_ratio=scale_aware_ratio))
     a=contract['learner_acceptance']
     rows=contract['minibatch_rows'] if pilot_held else contract['controls']//MINIBATCHES
     cmp=gradient['comparison'];leaves=cmp['leaves']
