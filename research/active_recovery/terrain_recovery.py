@@ -617,6 +617,10 @@ def build_native_environment(root,config,claim,*,recovery=False,evaluation=None,
                     reset=jp.asarray(True),seeded_fallen_reset=s.info['terrain_seeded_start'])
                 seeded_ok=~s.info['terrain_seeded_start']|carry['seeded_fall']
                 seeded_ok=seeded_ok&(~s.info['terrain_seeded_start']|~self._get_termination(s.data))
+                loads=recovery_contact_loads(jp,self,s.data)
+                seeded_ok=seeded_ok&(~s.info['terrain_seeded_start']|
+                                     (loads['terrain_nonfoot_normal_n']>.01*loads['terrain_bodyweight_n']))
+                metrics.update(loads)
                 metrics['terrain_valid']*=seeded_ok.astype(jp.float32)
                 s=s.replace(info={**s.info,'terrain_recovery_tick':jp.asarray(0,jp.int32)})
                 ev=recovery_metrics(jp,events)
@@ -642,6 +646,7 @@ def build_native_environment(root,config,claim,*,recovery=False,evaluation=None,
             s=vn['terrain_v1_step'](self,state,action)
             metrics=terrain_metrics(jp,self,s,command)
             if recovery:
+                metrics.update(recovery_contact_loads(jp,self,s.data))
                 post=recovery_witness(jp,self,s,command)
                 carry,events=recovery_transition(jp,prior,**post,reset=jp.asarray(False),
                                                  seeded_fallen_reset=jp.asarray(False))
@@ -721,10 +726,26 @@ def terrain_metrics(xp,env,state,command):
                 terrain_valid=finite.astype(xp.float32))
 
 
+def recovery_contact_loads(xp,env,data):
+    """Same pyramidal dim3 normal-load reduction as the pinned R11 reader."""
+    c=data.contact;m=env.mjx_model;floor=env._floor_geom_id
+    g=xp.asarray(c.geom);adr=xp.asarray(c.efc_address);dim=xp.asarray(c.dim)
+    pair=((g[:,0]==floor)|(g[:,1]==floor))&xp.all(g>=0,axis=-1)
+    ix=xp.clip(adr,0,data.efc_force.shape[0]-4)
+    edges=data.efc_force[ix[:,None]+xp.arange(4)]
+    active=pair&(adr>=0)&(adr<=data.efc_force.shape[0]-4)&(dim==3)&(c.dist<=c.includemargin)
+    normal=xp.where(active,xp.sum(edges,axis=1),0.)
+    foot=xp.zeros(pair.shape,xp.bool_)
+    for gid in env._feet_geom_id:foot=foot|((g[:,0]==gid)|(g[:,1]==gid))
+    return dict(terrain_ground_normal_n=xp.sum(normal),
+                terrain_nonfoot_normal_n=xp.sum(xp.where(foot,0.,normal)),
+                terrain_bodyweight_n=xp.sum(m.body_mass)*xp.abs(m.opt.gravity[2]))
+
+
 def recovery_witness(xp,env,state,command):
     d=state.data;floor=env._floor_geom_id;m=env.mjx_model
     geom=d.contact.geom
-    active=((geom[:,0]==floor)|(geom[:,1]==floor))&xp.all(geom>=0,axis=-1)&(d.contact.dist<=d.contact.includemargin)
+    active=((geom[:,0]==floor)|(geom[:,1]==floor))&xp.all(geom>=0,axis=-1)&(d.contact.efc_address>=0)&(d.contact.dist<=d.contact.includemargin)
     foot=xp.stack(tuple(active&((geom[:,0]==g)|(geom[:,1]==g)) for g in env._feet_geom_id))
     nonfoot=xp.any(active&~xp.any(foot,axis=0))
     feet=xp.any(foot,axis=1)
