@@ -552,3 +552,77 @@ def restore_continuation_state(path,jax,np,receipt,learner_template,shard_templa
                     full_carry_hashes_verified=True,shared_learner_exact=True,
                     typed_device_restore_verified=False,committed=False,runtime_authorized=False)
     return learner,tuple(parts)
+
+
+def read_continuation_retention(root,np,header,reviewed_pins):
+    """Cold audit of the compact restart chain and proposed raw retention.
+
+    The pins must come from the monitored worker's reviewed-boundary receipts.
+    This does not substitute checkpoint hashes for independent physical
+    replay, establish a supervisor commit, prune evidence or authorize reuse.
+    Read once at a retention decision, never in each control.
+    """
+    from .lf1_p0 import (CONTINUATION_JOURNAL,read_journal,
+                        continuation_retention_schedule)
+    from .lf1_p1_state import continuation_counters
+    from .lf1_p1_transaction import WP5EvidenceCapture
+    root=directory(root)
+    need(header.get('schema')==CONTINUATION_JOURNAL and
+         type(reviewed_pins) in (list,tuple) and len(reviewed_pins)<=ROLLOUTS,
+         'continuation retention input scope')
+    records=read_journal(root/'journal.jsonl')
+    status=replay(header,records)
+    need(len(reviewed_pins)<=status['completed_rollouts'],'continuation retention completed prefix')
+    checkpoint_root=directory(root/'checkpoints')
+    parent=header['lineage'];previous_boundary=header['initial'];rows=[]
+    for i,pin in enumerate(reviewed_pins,1):
+        record=manifest(checkpoint_root/('reviewed_%02d.json'%i),pin,MANIFEST_CAP)
+        rollout=1+(header['block']-1)*ROLLOUTS+i
+        counters=continuation_counters(rollout)
+        ends=[j for j,x in enumerate(records) if x['event']['kind']=='rollout_end'
+              and x['event']['rollout']==i-1]
+        need(len(ends)==1,'continuation retention journal end')
+        end=ends[0]
+        if i==ROLLOUTS:
+            need(end+1<len(records) and records[end+1]['event']['kind']=='snapshot',
+                 'continuation final checkpoint snapshot')
+            end+=1
+        prefix=replay(header,records[:end+1])
+        need(record['schema']=='LF1_CONTINUATION_REVIEWED_BOUNDARY_1' and
+             record['plan']==header['contract'] and record['local_rollout']==i and
+             record['parent']==parent and record['counters']==counters and
+             record['journal_sha256']==prefix['journal_sha256'] and
+             record['independent_transaction_review'] is True and record['committed'] is False and
+             record['runtime_authorized'] is False,
+             'continuation retention reviewed receipt identity')
+        boundary=read_packet(root/'states'/('boundary_%02d.leaf'%i),record['boundary'],CAP)
+        edge=manifest(root/('optimizer_%02d'%(i-1))/'manifest.json',
+                      record['transaction'],MANIFEST_CAP)
+        need(edge['before']==previous_boundary and edge['candidate']==record['boundary'] and
+             edge['rollout']==rollout-1 and
+             records[ends[0]]['event']['after']==record['boundary']['sha256'],
+             'continuation retention boundary and transaction chain')
+        proof=restore_continuation_state(checkpoint_root/('rollout_%02d'%i),None,np,
+            record['checkpoint'],None,None,None,lanes=LANES,rollout=rollout,
+            plan=header['contract'],parent=parent,boundary_raw=boundary,
+            boundary_sha256=record['boundary']['sha256'],verify_only=True)
+        need(proof==record['checkpoint_proof'],'continuation retention checkpoint proof drift')
+        actual={}
+        for kind in ('physical','rollout','optimizer'):
+            d=directory(root/('%s_%02d'%(kind,i-1)))
+            _,_,allocated,serialized=WP5EvidenceCapture.allocation(d)
+            actual[kind]=dict(allocated_bytes=allocated,serialized_bytes=serialized)
+        rows.append(dict(rollout=i,receipt=pin,checkpoint=record['checkpoint'],
+                         boundary=record['boundary'],raw_storage=actual))
+        parent=record['checkpoint']['sha256'];previous_boundary=record['boundary']['sha256']
+    schedule=continuation_retention_schedule(len(rows))
+    candidates=set(schedule['review_for_future_compaction'])
+    reclaim=sum(v['allocated_bytes'] for row in rows if row['rollout'] in candidates
+                for v in row['raw_storage'].values())
+    return dict(schema='LF1_CONTINUATION_RETENTION_REVIEW_1',plan=header['contract'],
+        reviewed_boundaries=len(rows),latest_checkpoint_sha256=parent if rows else None,
+        journal_completed_rollouts=status['completed_rollouts'],
+        unreviewed_rollouts_protected=True,raw_candidate_allocated_bytes=reclaim,
+        schedule=schedule,rows=rows,checkpoint_chain_verified=True,
+        physical_replay_replaced=False,delete_authorized=False,
+        committed=False,runtime_authorized=False)
