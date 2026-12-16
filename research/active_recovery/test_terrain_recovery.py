@@ -7,7 +7,7 @@ from .terrain_recovery import (RecoverySpec, recovery_initial, recovery_transiti
     recovery_contact_loads, progressive_target, progressive_potential, recovery_phase_command,
     recovery_command_coherent, recovery_next_command, a3_gait_initial, a3_resume_terms,
     A4_TRACE_FIELDS, a4_aligned_reward, a4_trace_report, a5_window_initial, a5_window_step,
-    b_kneel_potential, b_reward_terms, FLAT, FALLEN, STABILIZE, RESUMED)
+    b_kneel_potential, b_reward_terms, b2_target, b2_kneel_potential, FLAT, FALLEN, STABILIZE, RESUMED)
 
 
 class TerrainRecoveryTest(unittest.TestCase):
@@ -375,6 +375,36 @@ class TerrainRecoveryTest(unittest.TestCase):
         self.assertEqual(p(0),0.)
         self.assertTrue(0<p(.01)<p(.05)<p(.153)<p(1.)<.04)
         self.assertAlmostEqual(float(p(.05)),.02,places=6)
+
+    def test_b2_target_reset_continuity_and_slew(self):
+        q=np.zeros(29,np.float32);a=np.full(29,1.8,np.float32)
+        limits=np.tile(np.array([-2.,2.],np.float32),(29,1))
+        ctrl=np.tile(np.array([-1.9,1.9],np.float32),(29,1))
+        first=b2_target(np,q,a,a,-np.ones(29,np.float32),limits,ctrl,.5,.95,0)
+        np.testing.assert_array_equal(first,a)
+        previous=first
+        for tick in range(1,32):
+            target=b2_target(np,q,a,previous,-np.ones(29,np.float32),limits,ctrl,.5,.95,tick)
+            self.assertTrue(np.all(np.abs(target-previous)<=.100001))
+            self.assertTrue(np.all((target>=ctrl[:,0])&(target<=ctrl[:,1])))
+            previous=target
+        self.assertLess(float(previous[0]),float(first[0]))
+
+    def test_b2_target_standing_center_convergence(self):
+        q=np.zeros(29,np.float32);a=np.full(29,1.8,np.float32)
+        bounds=np.tile(np.array([-2.,2.],np.float32),(29,1));action=np.zeros_like(q)
+        previous=a
+        for tick in range(1,32):
+            previous=b2_target(np,q,a,previous,action,bounds,bounds,.65,1.,tick)
+        np.testing.assert_allclose(previous,q,atol=1e-6)
+
+    def test_b2_first_foot_progress_and_unloading_guard(self):
+        p=lambda feet,shins:b2_kneel_potential(np,.5,.95,np.array(feet,np.float32),
+                                              np.array(shins,np.float32),np.float32(300.))
+        self.assertAlmostEqual(float(p([0,0],[150,150])),float(p([0,0],[0,0])),places=6)
+        self.assertGreater(p([100,0],[100,100]),p([0,0],[150,150]))
+        self.assertGreater(p([100,100],[0,0]),p([100,0],[100,100]))
+        self.assertAlmostEqual(float(p([100,0],[100,100])),float(p([0,100],[100,100])),places=6)
 
     def test_slope_sign(self):
         for deg in (0,5,-5,10,-10,15,-15):
