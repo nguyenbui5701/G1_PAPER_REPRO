@@ -116,19 +116,20 @@ def encode_wp5_packet(raw,cap):
     encoded=b''.join(chunks)
     return encoded if len(encoded)<len(raw) else raw
 
-def wp5_predecessor(name):
+def wp5_predecessor(name,*,restored=False):
     """Only canonical pre-control -> previous accepted carry aliases."""
     import re
     match=re.fullmatch(r'pre_([0-9]{2})\.leaf',name)
     if match is None:return None
     tick=int(match.group(1))
     if not 0<=tick<UNROLL:return None
-    return 'initial_reset_post_-1.leaf' if tick==0 else 'post_%02d.leaf'%(tick-1)
+    need(type(restored) is bool,'WP5 alias origin scope')
+    return ('initial_restore_post_-1.leaf' if restored else 'initial_reset_post_-1.leaf') if tick==0 else 'post_%02d.leaf'%(tick-1)
 
 
-def encode_wp5_pre_alias(name,raw,prior_receipt,prior_identity,cap):
+def encode_wp5_pre_alias(name,raw,prior_receipt,prior_identity,cap,*,restored=False):
     """Lossless intra-shard alias; caller must still read back exact bytes."""
-    target=wp5_predecessor(name)
+    target=wp5_predecessor(name,restored=restored)
     need(target is not None and type(raw) is bytes and 0<len(raw)<=cap<=PACKET_CAP,
          'WP5 carry alias scope')
     identity=dict(bytes=len(raw),sha256=sha(raw))
@@ -159,12 +160,19 @@ def read_wp5_packet(path,receipt,cap,*,expected=None,timing=None):
         decoded_start=monotonic_ns()
     if raw.startswith(WP5_PRE_ALIAS_MAGIC):
         p=Path(path)
-        target=wp5_predecessor(p.name)
-        need(target is not None and len(raw)<=4096,'WP5 alias file scope')
+        need(wp5_predecessor(p.name) is not None and len(raw)<=4096,'WP5 alias file scope')
         body=raw[len(WP5_PRE_ALIAS_MAGIC):]
         alias=json.loads(body)
         need(type(alias) is dict and set(alias)=={'target','receipt','logical'} and
-             canonical(alias)==body and alias['target']==target,'WP5 alias canonical target')
+             canonical(alias)==body,'WP5 alias canonical inventory')
+        restored=alias['target']=='initial_restore_post_-1.leaf'
+        target=wp5_predecessor(p.name,restored=restored)
+        need(alias['target']==target and (not restored or p.name=='pre_00.leaf'),
+             'WP5 alias canonical target')
+        if p.name=='pre_00.leaf':
+            other='initial_reset_post_-1.leaf' if restored else 'initial_restore_post_-1.leaf'
+            need(not (p.parent/other).exists() and not (p.parent/other).is_symlink(),
+                 'WP5 alias ambiguous initial origin')
         identity=alias['logical']
         need(type(identity) is dict and set(identity)=={'bytes','sha256'} and
              type(identity['bytes']) is int and len(raw)<identity['bytes']<=cap and
