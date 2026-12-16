@@ -6,7 +6,7 @@ from .terrain_recovery import (RecoverySpec, recovery_initial, recovery_transiti
     slope_assignment, development_contract, recovery_proxy, recovery_contact_contract,
     recovery_contact_loads, progressive_target, progressive_potential, recovery_phase_command,
     recovery_command_coherent, recovery_next_command, a3_gait_initial, a3_resume_terms,
-    FLAT, FALLEN, STABILIZE, RESUMED)
+    A4_TRACE_FIELDS, a4_aligned_reward, a4_trace_report, FLAT, FALLEN, STABILIZE, RESUMED)
 
 
 class TerrainRecoveryTest(unittest.TestCase):
@@ -207,6 +207,81 @@ class TerrainRecoveryTest(unittest.TestCase):
         self.assertEqual(m['gait_controls'],0)
         self.assertEqual(m['resume_reward_delta'],d)
         self.assertEqual(s['raw_last'],0)
+
+    def a4_fixture(self,n=240):
+        a=np.zeros((n,len(A4_TRACE_FIELDS)),np.float32)
+        col={k:i for i,k in enumerate(A4_TRACE_FIELDS)}
+        for k in ('valid','upright','resume'):a[:,col[k]]=1
+        a[:,col['command_x']]=.2
+        a[:,col['forward_progress']]=.2
+        a[:,col['world_dx']]=.004
+        a[:,col['slip']]=.05
+        a[:,col['yaw_error']]=.24
+        a[:,col['tracking_norm']]=.24
+        for i in range(n):
+            side=1+(i//10)%2
+            a[i,col['support_side']]=side
+            a[i,col['left_load_bw' if side==1 else 'right_load_bw']]=1.
+        return a,col
+
+    def test_a4_functional_motion_is_distinct_from_strict_and_excess(self):
+        a,c=self.a4_fixture()
+        out=a4_trace_report(np,a,'upright')
+        self.assertTrue(out['primary_functional'])
+        self.assertTrue(out['primary_functional_and_zero_excess'])
+        self.assertFalse(out['strict_motion_witness'])
+        a[17,c['ctrl_excess']]=.001
+        out=a4_trace_report(np,a,'upright')
+        self.assertTrue(out['primary_functional'])
+        self.assertFalse(out['primary_functional_and_zero_excess'])
+
+    def test_a4_crouch_windows_start_after_stabilization_no_cherry_pick(self):
+        a,c=self.a4_fixture(350)
+        a[49,c['stabilized']]=1
+        a[:50,c['command_x']]=0
+        a[60,c['nonfoot']]=1
+        out=a4_trace_report(np,a,'crouch')
+        self.assertEqual(out['start_tick'],50)
+        self.assertFalse(out['primary_functional'])
+        self.assertTrue(out['windows'][1]['functional_motion'])
+        self.assertTrue(out['windows'][2]['functional_motion'])
+        a[:,c['stabilized']]=0
+        self.assertFalse(a4_trace_report(np,a,'crouch')['primary_functional'])
+
+    def test_a4_terminal_dummy_and_stationary_cannot_pass(self):
+        a,c=self.a4_fixture(200)
+        a[199,c['done']]=1
+        self.assertFalse(a4_trace_report(np,a,'upright')['primary_functional'])
+        a[199,c['truncation']]=1
+        self.assertTrue(a4_trace_report(np,a,'upright')['primary_functional'])
+        a[199,c['fatal']]=1
+        self.assertFalse(a4_trace_report(np,a,'upright')['primary_functional'])
+        a[150:]=0
+        self.assertFalse(a4_trace_report(np,a,'upright')['primary_functional'])
+        a,c=self.a4_fixture()
+        a[:,c['world_dx']]=0
+        a[:,c['support_side']]=0
+        self.assertFalse(a4_trace_report(np,a,'upright')['primary_functional'])
+
+    def test_a4_reward_exact_outside_resume_and_bounded_signed_progress(self):
+        args=dict(phase_active=True,terminal=False,relapse=False,success=False,
+                  previous_ticks=10,next_ticks=11,previous_switches=0,next_switches=0)
+        def run(**kw):
+            return float(a4_aligned_reward(np,np.float32(-.3),np.float32(.02),
+                **{k:np.asarray(v) for k,v in {**args,**kw}.items()}))
+        self.assertAlmostEqual(run(phase_active=False),-.3,places=6)
+        self.assertGreater(run(),.02)
+        self.assertLess(run(relapse=True),.02)
+        self.assertLess(run(terminal=True,success=True),0.)
+        self.assertGreater(run(success=True),.4)
+
+    def test_a4_trace_rejects_inconsistent_tracking_and_nonprefix(self):
+        a,c=self.a4_fixture()
+        a[0,c['tracking_norm']]=.01
+        with self.assertRaisesRegex(ValueError,'TRACKING_IDENTITY'):a4_trace_report(np,a,'upright')
+        a,c=self.a4_fixture()
+        a[0,c['valid']]=0
+        with self.assertRaisesRegex(ValueError,'PREFIX'):a4_trace_report(np,a,'upright')
 
     def test_slope_sign(self):
         for deg in (0,5,-5,10,-10,15,-15):
