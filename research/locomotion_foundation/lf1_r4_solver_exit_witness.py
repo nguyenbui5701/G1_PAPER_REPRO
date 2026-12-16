@@ -1549,7 +1549,8 @@ def solve_reference(p, start, *, step_cap=64, trial_cap=60, trace_metrics=False,
             # The optional retained recovery probe uses the existing factored
             # change on the actual rounded candidate rather than subtracting
             # two large total costs. Historical reference stays unchanged.
-            accepted_trial=(reference_objective_delta(p,a,candidate)<=1e-4*float(g@(candidate-a))
+            actual_slope=float(g@(candidate-a)) if factored_delta else alpha*slope
+            accepted_trial=(actual_slope<0 and reference_objective_delta(p,a,candidate)<=1e-4*actual_slope
                             if factored_delta else trial['objective']<=e['objective']+1e-4*alpha*slope)
             if accepted_trial:
                 a=candidate;accepted+=1;moved=True;reason='ITERATION_CAP';break
@@ -8141,7 +8142,7 @@ def read_wp5_stage1_first_solve_stop(slot,plan_sha256,*,shard=11,recovery_probe=
     def packet(name):
         return read_wp5_packet(out/name,receipts[name],plan['contract']['packet_cap'])
     if recovery_probe:
-        # Bind the two raw logical packet identities published by the Owner's
+        # Bind the two stored packet identities published by the Owner's
         # successful retained attribution. No other historical slot is admitted.
         need(plan_sha256=='23462c834b365af3876bf0e414beeddb83b3119bdb627113f048b6098f6252ba'
              and shard==11 and receipts['physical_pre_00.leaf']['sha256']=='2c7fb8acb58a8696849500cb7eb40e267497476d4f5698e335bd98f3103f005e'
@@ -8272,7 +8273,7 @@ def read_wp5_stage1_first_solve_stop(slot,plan_sha256,*,shard=11,recovery_probe=
         source=plan['source'],shard=shard,control=0,substep=0,stage=1,
         failed_scan_lanes=[i for i,c in enumerate(codes) if c==1],data_schema_ok=schema_ok,
         rows=rows,meaninertia_model_identity_verified=False,
-        raw_packet_external_digest_verified=recovery_probe,
+        raw_packet_external_digest_verified=False,published_retained_receipts_verified=recovery_probe,
         physical_pre_sha256=receipts['physical_pre_00.leaf']['sha256'],
         physical_packet_sha256=receipts['physical_packet_00.leaf']['sha256'],
         new_forward_calls=0,new_integrations=0,optimizer_updates=0,
