@@ -7,7 +7,7 @@ from .terrain_recovery import (RecoverySpec, recovery_initial, recovery_transiti
     recovery_contact_loads, progressive_target, progressive_potential, recovery_phase_command,
     recovery_command_coherent, recovery_next_command, a3_gait_initial, a3_resume_terms,
     A4_TRACE_FIELDS, a4_aligned_reward, a4_trace_report, a5_window_initial, a5_window_step,
-    FLAT, FALLEN, STABILIZE, RESUMED)
+    b_kneel_potential, b_reward_terms, FLAT, FALLEN, STABILIZE, RESUMED)
 
 
 class TerrainRecoveryTest(unittest.TestCase):
@@ -334,6 +334,29 @@ class TerrainRecoveryTest(unittest.TestCase):
             seeded_fallen_reset=np.asarray(False),support_side=np.int32(-1),kneel_seed=np.asarray(True))
         self.assertTrue(old['curriculum']);self.assertFalse(old['seeded_fall'])
         self.assertEqual(old['phase'],FALLEN);self.assertFalse(old['paid']);self.assertFalse(ev['success'])
+
+    def test_b_load_transfer_requires_feet_not_only_shin_unloading(self):
+        p=lambda feet,shins:b_kneel_potential(np,.5,.95,np.array(feet,np.float32),
+                                              np.array(shins,np.float32),np.float32(300.))
+        self.assertAlmostEqual(float(p([0,0],[150,150])),float(p([0,0],[0,0])),places=6)
+        self.assertGreater(p([100,100],[0,0]),p([100,100],[150,150]))
+        self.assertGreater(p([100,100],[0,0]),p([200,0],[0,0]))
+
+    def test_b_progress_signed_terminal_and_inactive(self):
+        def run(active=True,terminal=False,pre=.3,post=.5):
+            return b_reward_terms(np,active=active,terminal=terminal,
+                pre_potential=np.float32(pre),post_potential=np.float32(post),joint_excess=np.float32(0.))
+        up,p=run();down,_=run(pre=.5,post=.3)
+        self.assertGreater(up,0.);self.assertLess(down,0.);self.assertLess(up+down,0.)
+        self.assertLess(run(terminal=True)[0],0.);self.assertEqual(run(active=False)[0],0.)
+        self.assertEqual(p,0.)
+
+    def test_b_actual_excess_penalty_monotonic_and_bounded(self):
+        p=lambda e:b_reward_terms(np,active=False,terminal=False,
+            pre_potential=np.float32(.3),post_potential=np.float32(.5),joint_excess=np.float32(e))[1]
+        self.assertEqual(p(0),0.)
+        self.assertTrue(0<p(.01)<p(.05)<p(.153)<p(1.)<.04)
+        self.assertAlmostEqual(float(p(.05)),.02,places=6)
 
     def test_slope_sign(self):
         for deg in (0,5,-5,10,-10,15,-15):
