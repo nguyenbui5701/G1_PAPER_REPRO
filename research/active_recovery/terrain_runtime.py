@@ -1,0 +1,460 @@
+"""One-use V1 terrain training/evaluation on the original Brax PPO.
+
+Only new task binding/operational orchestration lives here. Reuse historical
+M37 loader, pinned Playground, stock PPO and existing M470 fullstate hooks.
+No LF1 import, legacy marker mutation or automatic retry.
+"""
+import argparse
+import functools
+import hashlib
+import inspect
+import json
+import math
+import os
+from pathlib import Path
+import shutil
+import signal
+import subprocess
+import sys
+import time
+
+from . import hard30 as h, terrain_recovery as tr
+
+ROOT=Path(__file__).resolve().parents[2]
+STORAGE=Path('/data/nguyenbui/iarl')
+BRANCH='experiment/iarl-v1-recovery'
+LAUNCHER=Path.home()/'Downloads/iarl_v1_terrain.sh'
+TRAIN_SEED=2601601
+EVAL_SEED=2601621
+ANGLES=(0,5,-5,10,-10,15,-15)
+HORIZON=500
+REPEATS=8
+DEADLINE=10800
+OUTPUT_CAP=512*1024**2
+LOG_CAP=16*1024**2
+FREE_RESERVE=2*1024**3
+
+
+def need(value,label):
+    if not value:raise RuntimeError('V1_TERRAIN_'+label)
+
+
+def canonical(value):
+    return (json.dumps(value,sort_keys=True,separators=(',',':'),allow_nan=False)+'\n').encode()
+
+
+def sha(raw):
+    return hashlib.sha256(raw).hexdigest()
+
+
+def receipt(path):
+    raw=Path(path).read_bytes()
+    return dict(bytes=len(raw),sha256=sha(raw))
+
+
+def write(path,raw):
+    path=Path(path)
+    with path.open('xb') as f:
+        f.write(raw);f.flush();os.fsync(f.fileno())
+    need(path.read_bytes()==raw,'DURABLE_READBACK')
+    fd=os.open(path.parent,os.O_RDONLY)
+    try:os.fsync(fd)
+    finally:os.close(fd)
+    return dict(bytes=len(raw),sha256=sha(raw))
+
+
+def record(path,obj):
+    return write(path,canonical(obj))
+
+
+def git(*args):
+    return subprocess.check_output(['git',*args],cwd=ROOT,timeout=30).decode().strip()
+
+
+def make_plan():
+    from m463_push_ppo_train import ssrpc_bootstrap_identity
+    from paper_config import BASE
+    from m462_typed_orbax_stage import PPO_TRAIN_SHA
+    need(Path.cwd()==ROOT and git('symbolic-ref','--short','HEAD')==BRANCH
+         and not git('status','--porcelain','--untracked-files=no'),'SOURCE')
+    need(STORAGE.resolve()==STORAGE and STORAGE.is_dir() and os.access(STORAGE,os.W_OK),'STORAGE')
+    need(LAUNCHER.resolve()==LAUNCHER and LAUNCHER.is_file() and not LAUNCHER.is_symlink(),'LAUNCHER')
+    boot=ssrpc_bootstrap_identity(ROOT)
+    parent=h.parent_evidence(ROOT)
+    nvcc=BASE/'G1_M4_0_G1_PPO_ONE_UPDATE_SMOKE_V1/nvcc_compat.py'
+    need(nvcc.is_file() and not nvcc.is_symlink(),'NVCC')
+    for path,blob in h.SOURCE_BLOBS.items():
+        from .hard30_admission import source
+        source(ROOT,path,blob)
+    return dict(schema='IARL_V1_SLOPE_TRAIN_EVAL_ONCE_1',branch=BRANCH,
+                source=git('rev-parse','HEAD'),tree=git('rev-parse','HEAD^{tree}'),
+                bootstrap=boot,launcher=receipt(LAUNCHER),nvcc=dict(path=str(nvcc),**receipt(nvcc)),
+                brax_train_sha256=PPO_TRAIN_SHA,parent_pins=parent['pins'],
+                parent_config=parent['config'],parent_reward=parent['reward'],
+                task=tr.development_contract(),train_seed=TRAIN_SEED,eval_seed=EVAL_SEED,
+                eval_angles=list(ANGLES),eval_headings_rad=[0.,math.pi],eval_speeds=[.2,.6],
+                eval_repeats=REPEATS,eval_horizon=HORIZON,
+                training_eval_envs=20,training_eval_count=3,
+                training_resets_per_eval=1,reset_penetration_limit_m=.08,
+                deadline_seconds=DEADLINE,output_cap_bytes=OUTPUT_CAP,
+                log_cap_bytes=LOG_CAP,free_reserve_bytes=FREE_RESERVE,
+                sampled_gpu_mib_cap=int(.95*12288),
+                optimizer_initialization='fresh Adam, exact M37 policy/normalizer import',
+                scientific_acceptance=False,runtime_authorized=False)
+
+
+def verify_claim(slot,digest):
+    need(slot==STORAGE/('iarl_v1_terrain_once_'+digest) and slot.resolve()==slot
+         and slot.is_dir() and not slot.is_symlink(),'SLOT')
+    raw=(slot/'plan.json').read_bytes()
+    plan=json.loads(raw)
+    need(sha(raw)==digest and raw==canonical(plan) and raw==canonical(make_plan()),'PLAN_DRIFT')
+    claim=json.loads((slot/'claim.json').read_bytes())
+    need(claim==dict(plan_sha256=digest,supervisor_pid=os.getppid())
+         and not (slot/'worker.json').exists(),'WORKER_CLAIM')
+    record(slot/'worker.json',dict(plan_sha256=digest,pid=os.getpid()))
+    return plan
+
+
+def exact(jax,np,a,b,label):
+    need(jax.tree_util.tree_structure(a)==jax.tree_util.tree_structure(b),label+'_TREE')
+    for x,y in zip(jax.tree_util.tree_leaves(a),jax.tree_util.tree_leaves(b)):
+        x,y=(np.asarray(jax.device_get(v)) for v in (x,y))
+        need(x.shape==y.shape and x.dtype==y.dtype and np.isfinite(x).all()
+             and x.tobytes(order='C')==y.tobytes(order='C'),label+'_BYTES')
+
+
+def numeric_json(np,values):
+    result={}
+    for k,v in values.items():
+        a=np.asarray(v)
+        if a.ndim==0 and a.dtype.kind in 'iufb':
+            need(np.isfinite(a).all(),'METRIC_NONFINITE_'+k)
+            result[k]=a.item()
+    return result
+
+
+def evaluation_scan(jax,jp,env,policy,params,keys,horizon):
+    """One no-AutoReset evaluation scan; mask all rows after first terminal.
+
+    Inactive lanes use the original initial state as a computational dummy;
+    the dispatched controls and actual active-exposure rows are distinguished.
+    No dummy result can contribute to success or tracking.
+    """
+    init=env.reset(keys)
+    n=keys.shape[0]
+    metrics=('terrain_tracking_x2','terrain_tracking_y2','terrain_tracking_yaw2',
+             'terrain_world_vx','terrain_slip','terrain_ctrl_excess','terrain_joint_excess')
+    def choose(mask,a,b):
+        return jax.tree_util.tree_map(lambda x,y:jp.where(
+            mask.reshape(mask.shape+(1,)*(x.ndim-mask.ndim)),x,y),a,b)
+    def one(c,_):
+        state,live,count,sums,fault=c
+        safe=choose(live,state,init)
+        action,_=policy((params[0],params[1].policy),deterministic=True)(
+            safe.obs,jax.random.PRNGKey(0))
+        after=env.step(safe,action)
+        good=(after.metrics['terrain_valid']==1)
+        valid=live&good
+        values=jp.stack(tuple(after.metrics[k] for k in metrics),axis=-1)
+        sums=sums+jp.where(valid[:,None],values,0.)
+        count=count+valid.astype(jp.int32)
+        fault=fault|(live&~good)
+        live_next=valid&(after.done==0)
+        return (choose(valid,after,state),live_next,count,sums,fault),None
+    z=(init,jp.ones(n,jp.bool_),jp.zeros(n,jp.int32),
+       jp.zeros((n,len(metrics)),jp.float32),jp.zeros(n,jp.bool_))
+    (end,live,count,sums,fault),_=jax.lax.scan(one,z,None,length=horizon)
+    # EpisodeWrapper's terminal at the horizon is a timeout, not a fall.
+    timeout=(end.info['truncation']>0)&(count==horizon)&~fault
+    return dict(count=count,sums=sums,fault=fault,
+                survived=(live|timeout)&(count==horizon)&~fault,
+                initial_qpos=init.data.qpos,initial_qvel=init.data.qvel,
+                initial_obs=init.obs['state'],
+                initial_valid=init.metrics['terrain_valid'],
+                initial_min_dist=init.metrics['terrain_min_plane_dist'],
+                final_qpos=end.data.qpos)
+
+
+def evaluate_pair(api,make_env,nets,original,candidate,slot,plan):
+    jax,jp,np=api['jax'],api['jp'],api['np']
+    wrapper,registry=api['wrapper'],api['registry']
+    from brax.envs.wrappers.training import EpisodeWrapper
+    from paper_config import ENV
+    original_randomizer=registry.get_domain_randomizer(ENV)
+    angles=np.repeat(np.asarray(ANGLES,np.float32),REPEATS)
+    n=len(angles);results=[]
+    policy=api['networks'].make_inference_fn(nets)
+    for heading_index,heading in enumerate((0.,math.pi)):
+        for speed_index,speed in enumerate((.2,.6)):
+            env=make_env(evaluation=(heading,speed))
+            keys=jax.random.split(jax.random.fold_in(jax.random.PRNGKey(EVAL_SEED),
+                                    2*heading_index+speed_index),n)
+            model_keys=jax.random.split(jax.random.fold_in(jax.random.PRNGKey(EVAL_SEED+1),
+                                          2*heading_index+speed_index),n)
+            randomizer=tr.slope_randomizer(jax,jp,original_randomizer,env._floor_geom_id,angles=angles)
+            batched=wrapper.BraxDomainRandomizationVmapWrapper(env,
+                              functools.partial(randomizer,rng=model_keys))
+            task=EpisodeWrapper(batched,episode_length=HORIZON,action_repeat=1)
+            run=jax.jit(lambda params:evaluation_scan(jax,jp,task,policy,params,keys,HORIZON))
+            outputs={}
+            for label,params in (('M37',original),('V1_TERRAIN',candidate)):
+                output=jax.device_get(run(params));outputs[label]=output
+                need(np.all(output['initial_valid']==1)
+                     and float(np.min(output['initial_min_dist']))>=-plan['reset_penetration_limit_m'],
+                     'EVALUATION_RESET')
+                for i,angle in enumerate(angles):
+                    c=int(output['count'][i]);values=output['sums'][i].astype(np.float64)
+                    finite=bool(not output['fault'][i] and np.isfinite(values).all())
+                    denom=max(c,1)
+                    results.append(dict(policy=label,slope_deg=float(angle),heading_rad=heading,
+                        nominal_grade_deg=float(angle)*(1 if heading_index==0 else -1),
+                        command_mps=speed,seed_index=i%REPEATS,active_controls=c,
+                        dispatched_controls=HORIZON,finite=finite,
+                        survived=bool(output['survived'][i]) and finite,
+                        tracking_rmse=(np.sqrt(values[:3]/denom).tolist() if c and finite else None),
+                        world_x_displacement=float(output['final_qpos'][i,0]-output['initial_qpos'][i,0])
+                            if finite else None,
+                        mean_slip_mps=float(values[4]/denom) if c and finite else None,
+                        mean_ctrl_excess=float(values[5]/denom) if c and finite else None,
+                        mean_joint_excess=float(values[6]/denom) if c and finite else None))
+            for field in ('initial_qpos','initial_qvel','initial_obs'):
+                need(outputs['M37'][field].tobytes()==outputs['V1_TERRAIN'][field].tobytes(),
+                     'MATCHED_INITIAL_'+field)
+            print('TERRAIN_EVAL_GROUP',heading,speed,flush=True)
+            del run,task,batched,env,outputs
+            jax.clear_caches()
+    # Raw lane rows are small, independent evaluation uses no training samples.
+    summaries=[]
+    for label in ('M37','V1_TERRAIN'):
+        for grade in ANGLES:
+            rows=[x for x in results if x['policy']==label and x['nominal_grade_deg']==grade]
+            summaries.append(dict(policy=label,grade_deg=grade,episodes=len(rows),
+                survived=sum(x['survived'] for x in rows),invalid=sum(not x['finite'] for x in rows),
+                active_controls=sum(x['active_controls'] for x in rows)))
+    return dict(schema='IARL_V1_SLOPE_MATCHED_EVAL_1',rows=results,summary=summaries,
+                matched_reset_exact=True,pushes_disabled=True,zero_sgd=True,
+                mastery_certified=False,held_out_angles=[-15,15])
+
+
+def worker(slot,digest):
+    plan=verify_claim(slot,digest)
+    sys.path.insert(0,str(Path(plan['nvcc']['path']).parent))
+    from nvcc_compat import apply
+    need(receipt(Path(inspect.getfile(apply)))=={k:plan['nvcc'][k] for k in ('bytes','sha256')},'NVCC_DRIFT')
+    print('NVCC',apply(),flush=True)
+    import jax
+    import jax.numpy as jp
+    import numpy as np
+    import optax
+    from flax import serialization
+    from brax.training.agents.ppo import networks,losses,train as ppo
+    from brax.training.acme import running_statistics
+    from mujoco_playground import locomotion,registry,wrapper
+    from orbax import checkpoint as ocp
+    from paper_config import ENV
+    from train import build_paper_config
+    from m463_gate3_cp_eval import h4_shared_frozen_loader
+    from m463_instrument_brax import _add_m470_fullstate_hooks
+    need(jax.__version__=='0.4.35' and jax.default_backend()=='gpu' and
+         jax.process_count()==jax.local_device_count()==1 and not jax.config.x64_enabled,'BACKEND')
+    raw=Path(inspect.getfile(ppo.train)).read_bytes()
+    need(sha(raw)==plan['brax_train_sha256'],'PPO_SOURCE')
+    paper=build_paper_config()
+    need(json.loads(json.dumps(dict(paper.network_factory)))==plan['parent_config']['network_factory'],'NETWORK')
+    path=ROOT/h.PARENT/h.POLICY
+    pinned=h.pin(path,h.PINS[h.POLICY])
+    loader=h4_shared_frozen_loader(29,paper,networks,running_statistics,serialization,jax,jp,np,typed=True)
+    nets,(norm,actor,critic)=loader(path)
+    from m462_typed_orbax_stage import checkpoint_parts
+    source_parts=checkpoint_parts(serialization.msgpack_restore(pinned))
+    for source,typed,label in zip(source_parts,(norm,actor,critic),('NORM','ACTOR','CRITIC')):
+        exact(jax,np,source,serialization.to_state_dict(typed),label)
+    need(float(np.asarray(norm.count))==h.INITIAL['normalizer'],'NORMALIZER_COUNT')
+    original=(norm,losses.PPONetworkParams(policy=actor,value=critic))
+    orbax=ocp.PyTreeCheckpointer()
+    staged=slot/'warmstart.orbax'
+    orbax.save(str(staged),item=original)
+    exact(jax,np,original,orbax.restore(str(staged),item=original),'ORIGINAL_ORBAX')
+    # Reuse M470 exact reset-edge checkpoint hook and the pinned PPO algorithm.
+    generated=_add_m470_fullstate_hooks(raw.decode())
+    generated=h.once(generated,'    m470_state_checkpoint_fn: Callable[..., None] = lambda *args: None,',
+        '    m470_state_checkpoint_fn: Callable[..., None] = lambda *args: None,\n'
+        '    terrain_initial_fn: Callable[..., None] = lambda *args: None,')
+    generated=h.once(generated,'  if num_timesteps == 0:\n',
+        '  terrain_initial_fn(training_state)\n  if num_timesteps == 0:\n')
+    gen_path=slot/'terrain_brax_generated.py'
+    gen_receipt=write(gen_path,generated.encode())
+    import importlib.util
+    module_name='research.active_recovery._terrain_brax_generated'
+    spec=importlib.util.spec_from_file_location(module_name,gen_path)
+    module=importlib.util.module_from_spec(spec);sys.modules[module_name]=module
+    spec.loader.exec_module(module)
+    seen=[]
+    def make_env(evaluation=None):
+        cfg=locomotion.get_default_config(ENV)
+        need(cfg.reward_config.to_dict()==plan['parent_reward'] and bool(cfg.push_config.enable)
+             and float(cfg.action_scale)==.5,'ORIGINAL_CONFIG')
+        cfg.push_config.enable=False
+        def claim(env,config):
+            need(config is cfg and (slot/'worker.json').is_file() and env not in seen,'CONSTRUCTOR')
+            seen.append(env)
+        env=tr.build_native_environment(ROOT,cfg,claim,evaluation=evaluation)
+        need(seen[-1] is env,'ENVIRONMENT_ID')
+        return env
+    env=make_env()
+    eval_env=make_env()
+    floor=env._floor_geom_id
+    original_randomizer=registry.get_domain_randomizer(ENV)
+    need(original_randomizer is not None,'ORIGINAL_DOMAIN_RANDOMIZER')
+    randomizer=tr.slope_randomizer(jax,jp,original_randomizer,floor)
+    class ResetChecked(wrapper.Wrapper):
+        def reset(self,rng):
+            state=self.env.reset(rng)
+            def check(valid,dist):
+                need(bool(np.all(valid==1)) and np.isfinite(dist).all()
+                     and float(np.min(dist))>=-plan['reset_penetration_limit_m'],'RESET_CONTACT')
+            jax.debug.callback(check,state.metrics['terrain_valid'],state.metrics['terrain_min_plane_dist'])
+            return state
+    def wrap(environment,**kwargs):
+        return ResetChecked(wrapper.wrap_for_brax_training(environment,**kwargs))
+    def adam_count(ts):
+        vals=[x for x in jax.tree_util.tree_leaves(ts.optimizer_state,
+                 is_leaf=lambda v:isinstance(v,optax.ScaleByAdamState))
+              if isinstance(x,optax.ScaleByAdamState)]
+        need(len(vals)==1,'ADAM_LAYOUT')
+        return int(np.asarray(jax.device_get(vals[0].count)))
+    checkpoints=[];started=time.monotonic()
+    def initial(ts):
+        exact(jax,np,original,(ts.normalizer_params,ts.params),'ACTUAL_PPO_INITIAL')
+        need(int(ts.env_steps)==0 and adam_count(ts)==0,'FRESH_OPTIMIZER')
+        record(slot/'initial.json',dict(policy_exact=True,steps=0,adam=0,
+                                      normalizer_count=float(ts.normalizer_params.count)))
+    def save(step,payload):
+        ts=payload['training_state'];step=int(step);count=adam_count(ts)
+        need(step in (4980736,9961472) and int(ts.env_steps)==step and count==step//262144*40
+             and len(checkpoints)==step//4980736-1,'CHECKPOINT_COUNTER')
+        pair=(ts.normalizer_params,ts.params)
+        for x in jax.tree_util.tree_leaves(payload):
+            need(np.isfinite(np.asarray(jax.device_get(x))).all(),'CHECKPOINT_FINITE')
+        policy_raw=serialization.to_bytes(pair);full_raw=serialization.to_bytes(payload)
+        p=slot/('policy_%09d.msgpack'%step);q=slot/('fullstate_%09d.msgpack'%step)
+        pr=write(p,policy_raw);qr=write(q,full_raw)
+        exact(jax,np,payload,serialization.from_bytes(payload,q.read_bytes()),'FULLSTATE_READBACK')
+        exact(jax,np,pair,serialization.from_bytes(pair,p.read_bytes()),'POLICY_READBACK')
+        info=dict(steps=step,adam=count,normalizer_count=float(ts.normalizer_params.count),
+                  policy=dict(name=p.name,**pr),fullstate=dict(name=q.name,**qr),
+                  reset_boundary=True,exact_restore_requires_same_task_seed_model=True,
+                  historical_steps=h.INITIAL['steps'],new_training_steps=step)
+        record(slot/('checkpoint_%09d.json'%step),info);checkpoints.append(info)
+    def progress(step,metrics):
+        clean=numeric_json(np,metrics)
+        elapsed=max(time.monotonic()-started,1e-9)
+        print('V1_TERRAIN_PROGRESS',json.dumps(dict(new_steps=int(step),target=9961472,
+              elapsed_seconds=elapsed,end_to_end_sps=int(step)/elapsed,metrics=clean),
+              allow_nan=False,sort_keys=True),flush=True)
+    cfg=dict(plan['parent_config'])
+    cfg.pop('network_factory')
+    cfg.update(num_timesteps=9961472,num_envs=8192,unroll_length=32,batch_size=1024,
+               num_minibatches=8,num_updates_per_batch=5,num_evals=3,num_eval_envs=20,
+               num_resets_per_eval=1,seed=TRAIN_SEED,max_devices_per_host=1)
+    cfg.update(environment=env,eval_env=eval_env,wrap_env_fn=wrap,
+               network_factory=functools.partial(networks.make_ppo_networks,**dict(paper.network_factory)),
+               randomization_fn=randomizer,restore_checkpoint_path=str(staged),
+               progress_fn=progress,m470_state_checkpoint_fn=save,terrain_initial_fn=initial)
+    need(set(cfg)<=set(inspect.signature(module.train).parameters),'PPO_CONFIG_KEYS')
+    _,candidate,metrics=module.train(**cfg)
+    need(len(checkpoints)==2 and checkpoints[-1]['steps']==9961472,'PPO_COMPLETION')
+    final_raw=(slot/checkpoints[-1]['policy']['name']).read_bytes()
+    exact(jax,np,candidate,serialization.from_bytes(candidate,final_raw),'FINAL_POLICY')
+    training_elapsed=time.monotonic()-started
+    report=dict(schema='IARL_V1_TERRAIN_TRAIN_1',new_training_steps=9961472,
+                actual_adam_updates=checkpoints[-1]['adam'],historical_steps=h.INITIAL['steps'],
+                checkpoints=checkpoints,generated=gen_receipt,elapsed_seconds=training_elapsed,
+                end_to_end_sps=9961472/training_elapsed,metrics=numeric_json(np,metrics),
+                scientific_acceptance=False)
+    record(slot/'training.json',report)
+    jax.clear_caches()
+    api=dict(jax=jax,jp=jp,np=np,wrapper=wrapper,registry=registry,networks=networks)
+    ev=evaluate_pair(api,make_env,nets,original,candidate,slot,plan)
+    record(slot/'evaluation.json',ev)
+    record(slot/'worker_complete.json',dict(training=receipt(slot/'training.json'),
+              evaluation=receipt(slot/'evaluation.json'),zero_sgd_evaluation=True))
+    print('V1_TERRAIN_WORKER_COMPLETE',flush=True)
+
+
+def supervise(digest):
+    from m462_ppo_warmstart_run import sample_gpu
+    need(len(digest)==64 and all(x in '0123456789abcdef' for x in digest),'DIGEST')
+    raw=canonical(make_plan())
+    need(sha(raw)==digest,'APPROVED_DIGEST')
+    plan=json.loads(raw)
+    file=STORAGE/('iarl_v1_terrain_plan_'+digest+'.json')
+    need(file.is_file() and not file.is_symlink() and file.read_bytes()==raw,'PLAN_FILE')
+    slot=STORAGE/('iarl_v1_terrain_once_'+digest)
+    slot.mkdir(mode=0o700) # exclusive consumption, no automatic retries
+    write(slot/'plan.json',raw)
+    record(slot/'claim.json',dict(plan_sha256=digest,supervisor_pid=os.getpid()))
+    print('IARL_V1_TERRAIN_SLOT='+str(slot),flush=True)
+    t=time.monotonic();process=None;peak=0;error=None;rc=None
+    try:
+        def resources():
+            nonlocal peak
+            g=sample_gpu()
+            need(g['total_mib']==12288 and 'RTX 3060' in g['name'],'GPU_ID')
+            peak=max(peak,g['used_mib'])
+            need(g['used_mib']<plan['sampled_gpu_mib_cap'],'GPU_CAP')
+            need(shutil.disk_usage(STORAGE).free>=FREE_RESERVE,'DISK_RESERVE')
+            need(sum(p.stat().st_size for p in slot.rglob('*') if p.is_file())<=OUTPUT_CAP,'OUTPUT_CAP')
+            need(time.monotonic()-t<DEADLINE,'DEADLINE')
+            if (slot/'worker.log').exists():need((slot/'worker.log').stat().st_size<=LOG_CAP,'LOG_CAP')
+        resources()
+        with (slot/'worker.log').open('xb') as log:
+            process=subprocess.Popen([sys.executable,'-B','-m',__name__,'--worker',digest],
+                     cwd=ROOT,stdout=log,stderr=subprocess.STDOUT,start_new_session=True)
+            while process.poll() is None:
+                resources()
+                time.sleep(2)
+            rc=process.wait()
+        resources()
+        need(rc==0 and (slot/'worker_complete.json').is_file(),'WORKER_FAILED')
+        complete=json.loads((slot/'worker_complete.json').read_bytes())
+        need(complete['training']==receipt(slot/'training.json') and
+             complete['evaluation']==receipt(slot/'evaluation.json'),'FINAL_RECEIPT')
+    except BaseException as exc:
+        error=repr(exc)
+        if process is not None and process.poll() is None:
+            os.killpg(process.pid,signal.SIGTERM)
+            try:process.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                os.killpg(process.pid,signal.SIGKILL);process.wait()
+        if process is not None:rc=process.returncode
+    record(slot/'terminal.json',dict(status='COMPLETE' if error is None else 'STOP',
+         error=error,worker_rc=rc,peak_sampled_gpu_mib=peak,elapsed_seconds=time.monotonic()-t,
+         plan_sha256=digest,scientific_acceptance=False))
+    if error is not None:raise RuntimeError(error)
+    print('IARL_V1_TERRAIN_COMPLETE',flush=True)
+
+
+def main():
+    parser=argparse.ArgumentParser()
+    group=parser.add_mutually_exclusive_group(required=True)
+    group.add_argument('--plan',action='store_true')
+    group.add_argument('--run')
+    group.add_argument('--worker')
+    args=parser.parse_args()
+    if args.plan:
+        raw=canonical(make_plan());digest=sha(raw)
+        path=STORAGE/('iarl_v1_terrain_plan_'+digest+'.json')
+        if path.exists():need(not path.is_symlink() and path.read_bytes()==raw,'EXISTING_PLAN')
+        else:write(path,raw)
+        print('IARL_V1_TERRAIN_PLAN_SHA256='+digest,flush=True)
+    elif args.run:supervise(args.run)
+    else:
+        d=args.worker
+        need(len(d)==64 and all(x in '0123456789abcdef' for x in d),'WORKER_DIGEST')
+        worker(STORAGE/('iarl_v1_terrain_once_'+d),d)
+
+
+if __name__=='__main__':
+    main()
