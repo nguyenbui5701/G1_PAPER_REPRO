@@ -2,7 +2,8 @@ import unittest
 import math
 import numpy as np
 from .terrain_recovery import (RecoverySpec, recovery_initial, recovery_transition,
-    slope_quaternion, plane_height, development_contract, FLAT, FALLEN, STABILIZE, RESUMED)
+    slope_quaternion, plane_height, plane_normal, local_height, rotate_reset,
+    slope_assignment, development_contract, FLAT, FALLEN, STABILIZE, RESUMED)
 
 
 class TerrainRecoveryTest(unittest.TestCase):
@@ -15,9 +16,43 @@ class TerrainRecoveryTest(unittest.TestCase):
         with self.assertRaises(ValueError):slope_quaternion(21)
         with self.assertRaises(ValueError):slope_quaternion(float('nan'))
 
+    def test_reset_rigid_geometry_and_flat_identity(self):
+        from types import SimpleNamespace
+        q=np.zeros(36,np.float32);q[:3]=[.31,-.2,.75];q[3]=1.
+        v=np.arange(35,dtype=np.float32)*.01
+        for deg in (0,5,-5,10,-10,15,-15):
+            model=SimpleNamespace(geom_quat=np.array([slope_quaternion(deg)],np.float32),
+                                  geom_pos=np.zeros((1,3),np.float32))
+            a,b=rotate_reset(np,model,0,q,v)
+            n=plane_normal(np,model.geom_quat[0])
+            self.assertAlmostEqual(float(n@a[:3]),float(q[2]),places=6)
+            self.assertAlmostEqual(float(local_height(np,model,0,a[:3])*n[2]),float(q[2]),places=6)
+            self.assertAlmostEqual(float(np.linalg.norm(a[3:7])),1.,places=6)
+            self.assertTrue(np.array_equal(a[7:],q[7:]))
+            self.assertTrue(np.array_equal(b[3:],v[3:]))
+            self.assertAlmostEqual(float(np.linalg.norm(b[:3])),float(np.linalg.norm(v[:3])),places=6)
+            if deg==0:
+                self.assertEqual(a.tobytes(),q.tobytes())
+                self.assertEqual(b.tobytes(),v.tobytes())
+        angles=slope_assignment(np,8192)
+        self.assertEqual(len(angles),8192)
+        self.assertEqual({int(k):int((angles==k).sum()) for k in (0,5,-5,10,-10)},
+                         {0:3280,5:1230,-5:1228,10:1227,-10:1227})
+
+    def test_no_stationary_or_turn_only_resume_credit(self):
+        s,_=self.fallen(recovery_initial(np))
+        for _ in range(3):s,r=self.tick(s,command_norm=0.)
+        self.assertEqual(s['phase'],STABILIZE)
+        for _ in range(6):
+            s,r=self.tick(s,forward_progress=0.)
+            self.assertFalse(r['success'])
+        self.assertEqual(s['tracking'],0)
+        for _ in range(4):s,r=self.tick(s,both_feet=False)
+        self.assertTrue(r['physical_fall_success'])
+
     def tick(self,old,**kw):
         args=dict(height=.75,up=.98,angular_speed=.1,tracking_error=.05,
-                  command_norm=.3,nonfoot_ground_contact=False,both_feet=True,
+                  command_norm=.3,forward_progress=.25,nonfoot_ground_contact=False,both_feet=True,
                   valid=True,reset=False,seeded_fallen_reset=False)
         args.update(kw)
         return recovery_transition(np,old,**{k:np.asarray(v) for k,v in args.items()},
