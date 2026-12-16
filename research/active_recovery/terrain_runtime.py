@@ -1628,10 +1628,25 @@ def supervise(digest):
                  and not (slot/'training.json').exists(),'A4_ZERO_SGD')
             result=json.loads((slot/'evaluation.json').read_bytes())
             need(len(result['rows'])==96 and all(r['finite'] for r in result['rows']),'A4_FINITE_COVERAGE')
-            for pin in result['groups']:read_pinned(slot/pin['name'],pin)
+            import io
+            import numpy as np
+            groups=[json.loads(read_pinned(slot/pin['name'],pin)) for pin in result['groups']]
+            need(len(groups)==2 and [x['mode'] for x in groups]==plan['recovery_modes'] and
+                 [r for g in groups for r in g['rows']]==result['rows'],'A4_GROUP_IDENTITY')
             traces={r['gait_cycle']['trace']['name']:r['gait_cycle']['trace'] for r in result['rows']}
-            need(len(traces)==12,'A4_TRACE_INVENTORY')
-            for name,pin in traces.items():read_pinned(slot/name,pin)
+            need(set(traces)=={'a4_trace_%02d_%s.npy'%(g,label) for g in range(2)
+                              for label in plan['policies']},'A4_TRACE_INVENTORY')
+            for name,pin in traces.items():
+                trace=np.load(io.BytesIO(read_pinned(slot/name,pin)),allow_pickle=False)
+                selected=[r for r in result['rows'] if r['gait_cycle']['trace']['name']==name]
+                need(trace.dtype==np.float32 and trace.shape==(600,8,len(tr.A4_TRACE_FIELDS)) and
+                     sorted(r['gait_cycle']['trace_lane'] for r in selected)==list(range(8)),
+                     'A4_TRACE_LAYOUT')
+                for row in selected:
+                    rep=row['gait_cycle'];lane=rep['trace_lane']
+                    need(tr.a4_trace_report(np,trace[:,lane,:],row['mode'])==
+                         {k:v for k,v in rep.items() if k not in ('trace','trace_lane')},
+                         'A4_TRACE_REPORT_READBACK')
         elif plan['schema']==A2_SCHEMA:
             need(complete['retained']==plan['a2_retained'] and
                  complete['new_training_steps']==complete['optimizer_updates']==0 and
