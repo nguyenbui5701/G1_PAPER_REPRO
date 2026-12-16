@@ -5264,6 +5264,11 @@ def bind_wp2_model(api, root, inputs, r3_raw, *, research_cap=3,adaptive=False,s
             del parts
         need(len(groups)==len(wp5_grouped_profile_schedule()) and geometry is not None,
              'WP5 grouped profile schedule complete')
+        # Retain the completed forward phase even if the later full-control
+        # physical gate or reader stops. No retry and no training delivery.
+        phase=dict(schema='LF1_RETAINED_GROUPED_PHASE_1',inputs=input_receipts,groups=groups,
+            geometry=geometry,recovery=recovery,optimizer_updates=0,training_rows=0)
+        write_packet(out/'phase_result.json',canon(phase),1<<20)
         # One matched full control on the existing production 64-lane path.
         from .lf1_p1_transaction import WP5EvidenceCapture
         from .lf1_r4_solver_exit_witness import read_wp2_operations,reconcile_wp2_packet,read_wp4_target,wp5_reader_group
@@ -5330,7 +5335,9 @@ def bind_wp2_model(api, root, inputs, r3_raw, *, research_cap=3,adaptive=False,s
             independent_review_sha256=sha(canon({k:v for k,v in review.items() if k!='c2_streaming'})))
         write_packet(physical/'control_result.json',canon(control),65536)
         print('WP5_RETAINED_CONTROL '+canon(control).decode(),flush=True)
-        need(review['accepted_control'] and budget['pending'] is None,'WP5 retained full-control physical STOP')
+        need(not review['accepted_control'] or budget['pending'] is None,'WP5 retained accepted control unsettled budget')
+        # A completed independent rejection is a measured result, not a
+        # physical admission. Return it to the supervisor without SGD.
         return dict(schema='LF1_RETAINED_GROUPED_WORKER_1',inputs=input_receipts,groups=groups,
             geometry=geometry,recovery=recovery,retained_control=control,optimizer_updates=0,training_rows=0,
             new_resets=0,new_integrations=ops['lane_integrations'],production_sps_measured=False,training_authorized=False)
