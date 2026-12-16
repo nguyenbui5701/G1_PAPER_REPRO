@@ -2466,13 +2466,15 @@ class WP5Rollout:
             raise
 
     def transaction(self,api,state,header,*,journal=None,local_rollout=0,previous=None):
+        """Reopen the journal and independently replay the candidate.
+
+        Legacy single-rollout and distinct continuation scopes remain
+        separate. Neither this method nor its candidate grants authority.
+        """
         if getattr(self,'continuation_held',False):
             return self._continuation_transaction(api,state,header,journal,local_rollout,previous)
         need(journal is None and local_rollout==0 and previous is None,
              'WP5 legacy transaction arguments')
-        """Held single fresh rollout. Reopen the journal and independently
-        replay the candidate outside the live reader group before returning.
-        """
         need(not getattr(self,'pilot_held',False) or self.pilot_native,'WP5 pilot transaction HOLD')
         from .lf1_r4_candidate import wp5_live_worker
         wp5_live_worker()
@@ -2854,10 +2856,7 @@ class WP5Rollout:
             need(not sink.failed and sink.pending is None,'WP5 failed physical capture')
             receipts=sink.receipts
             def read(name):return flat(np,read_wp5_packet(sink.out/name,receipts[name],sink.cap))
-            if i<len(restored):
-                from .lf1_p1_chain import read_restored_carry
-                read_restored_carry(sink.out,receipts,restored[i],cap=sink.cap)
-            else:
+            if i>=len(restored):
                 seed=read('initial_reset_pre_-1.leaf')
                 need(int(seed["['offset']"])==sl.start and int(seed["['width']"])==self.lanes,'WP5 shard order')
                 if root is None:root=seed["['input_key']"]
