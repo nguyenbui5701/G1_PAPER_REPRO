@@ -99,3 +99,7 @@ On `research/iarl-foundation-first`, apply CORE_RULES v2.5.1 MD-46–47 with pri
 
 ## v2.5.2 — Native high-throughput continuous PPO and bounded evidence (2026-12-16 ICT)
 Apply CORE_RULES MD-48–54 with MD-01–47 inherited. EDIT-FIRST, preserve exact assembled trained parent, target 8192x32/40 updates, retain independent acceptance, compact lossless evidence and bounded retention under an explicit new contract. Short affected tests only; one persistent Owner training invocation after exact plan approval. Do not claim runtime or scientific PASS from source changes. See latest CURRENT_STATE and ACTIVE_EXPERIMENT. LF2–LF9 not activated.
+
+
+## 2026-12-16 Owner dual-workstream direction
+Apply latest CORE_RULES.md on this branch; Independent LF1 v2.5.2 throughput/storage continuation ACTIVE; no M37 integration dependency. No legacy runtime grant or unsupported readiness.
