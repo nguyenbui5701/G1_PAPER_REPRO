@@ -445,6 +445,14 @@ def short_check():
     record(slot/'check.claim.json',dict(scope='FIVE_RESETS_FIVE_CONTROLS_ZERO_SGD',
                                         source=plan['source']))
     print('IARL_V1_TERRAIN_CHECK_SLOT='+str(slot),flush=True)
+    import unittest
+    suite=unittest.defaultTestLoader.loadTestsFromName(
+        'research.active_recovery.test_terrain_recovery.TerrainRecoveryTest')
+    results=unittest.TextTestRunner(verbosity=2).run(suite)
+    need(results.wasSuccessful() and results.testsRun==7,'FOCUSED_REGRESSION')
+    from m462_ppo_warmstart_run import sample_gpu
+    before=sample_gpu()
+    need(before['total_mib']==12288 and before['used_mib']<plan['sampled_gpu_mib_cap'],'CHECK_GPU')
     api=prepare_native(plan)
     jax,jp,np=api['jax'],api['jp'],api['np']
     wrapper,registry,ENV=api['wrapper'],api['registry'],api['ENV']
@@ -466,9 +474,11 @@ def short_check():
     @jax.jit
     def one(keys):
         s=task.reset(keys)
-        a,_=policy(s.obs,jax.random.PRNGKey(0))
+        observation=s.obs
+        valid=s.metrics['terrain_valid'];dist=s.metrics['terrain_min_plane_dist']
+        a,_=policy(observation,jax.random.PRNGKey(0))
         nxt=task.step(s,a)
-        return (s.obs,a,s.metrics['terrain_valid'],s.metrics['terrain_min_plane_dist'],
+        return (observation,a,valid,dist,
                 nxt.metrics['terrain_valid'],nxt.metrics['terrain_min_plane_dist'],
                 nxt.data.qpos,nxt.info['terrain_valid'])
     obs,a,valid,dist,after,after_dist,qpos,transport=jax.device_get(one(reset_keys))
@@ -477,7 +487,10 @@ def short_check():
          and np.isfinite(a).all() and np.all(valid==1) and np.all(after==1)
          and np.all(transport==after) and np.isfinite(dist).all()
          and float(np.min(dist))>=-plan['reset_penetration_limit_m'],'SHORT_NATIVE')
+    after_gpu=sample_gpu()
+    need(after_gpu['total_mib']==12288 and after_gpu['used_mib']<plan['sampled_gpu_mib_cap'],'CHECK_GPU_FINAL')
     result=dict(schema='IARL_V1_TERRAIN_SHORT_CHECK_1',source=plan['source'],
+                focused_tests=results.testsRun,gpu_samples=[before,after_gpu],
                 angles=angles.tolist(),physical_resets=5,physical_controls=5,
                 reset_min_plane_dist=dist.tolist(),post_min_plane_dist=after_dist.tolist(),
                 observation_shapes={k:list(v.shape) for k,v in obs.items()},
