@@ -2146,6 +2146,7 @@ class WP5Rollout:
         # must explicitly admit this same resident mode and measure VRAM.
         resident=bool(getattr(self,'pilot_native',False))
         shard_carry=None
+        learner_buffer=None;learner_structure=None;learner_leaves=None
         if resident:
             shard_carry=[jax.device_put(jax.tree_util.tree_map(
                 lambda x:x[i*self.size:(i+1)*self.size],carry))
@@ -2186,16 +2187,36 @@ class WP5Rollout:
                     # Only learner samples move to host here. Preserve the
                     # exact accepted/reset successor and its RNG on device.
                     shard_carry[i]=jax.device_put(successor)
-                    rows.append(jax.device_get((data,valid)))
+                    host=jax.device_get((data,valid))
+                    leaves,structure=jax.tree_util.tree_flatten(host)
+                    if learner_buffer is None:
+                        need(all(x.ndim>=2 and x.shape[:2]==(self.size,1) for x in leaves),
+                             'WP5 resident learner shard layout')
+                        learner_structure=structure
+                        learner_leaves=[self.np.empty((self.lanes,UNROLL)+x.shape[2:],dtype=x.dtype)
+                                        for x in leaves]
+                        learner_buffer=jax.tree_util.tree_unflatten(structure,learner_leaves)
+                    need(structure==learner_structure and len(leaves)==len(learner_leaves),
+                         'WP5 resident learner schema drift')
+                    for dst,src in zip(learner_leaves,leaves):
+                        need(src.dtype==dst.dtype and src.shape==(self.size,1)+dst.shape[2:],
+                             'WP5 resident learner slice layout')
+                        # One direct write to final lane-major/time-major
+                        # buffer. No concatenate of shard rows and no second
+                        # full-rollout copy from a list of tick buffers.
+                        dst[sl,tick:tick+1]=src
                 else:
                     rows.append(jax.device_get((successor,data,valid)))
             self.check_resources()
-            if resident:data,valid=self._join(rows,0)
-            else:carry,data,valid=self._join(rows,0)
-            ticks.append((data,valid))
+            if not resident:
+                carry,data,valid=self._join(rows,0)
+                ticks.append((data,valid))
         if resident:
             carry=self._join(jax.device_get(tuple(shard_carry)),0)
-        data,valid=self._join(ticks,1)
+            need(learner_buffer is not None,'WP5 resident empty rollout')
+            data,valid=learner_buffer
+        else:
+            data,valid=self._join(ticks,1)
         self.phase='collected'
         return carry,data,valid
 
