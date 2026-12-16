@@ -406,6 +406,54 @@ class TerrainRecoveryTest(unittest.TestCase):
         self.assertGreater(p([100,100],[0,0]),p([100,0],[100,100]))
         self.assertAlmostEqual(float(p([100,0],[100,100])),float(p([0,100],[100,100])),places=6)
 
+    def test_b2_probe_fail_closed(self):
+        from .terrain_runtime import b2_probe_report
+        n,h=2,8
+        c=dict(lanes=n,controls=h,foot_load_bw=.1,required_consecutive_loaded_controls=5,
+            first_jump_rad=.1,first_target_tolerance=1e-6,slew_rad=.1,slew_tolerance=1e-6,
+            height_gain_m=.02,foot_coverage_gain=.05)
+        arrays={}
+        for label in ('legacy','anchored'):
+            anchored=label=='anchored'
+            data=dict(live=np.ones((h,n),bool),valid=np.ones((h,n),bool),
+                done=np.zeros((h,n)),fatal=np.zeros((h,n)),stabilized=np.zeros((h,n)),
+                ctrl=np.full((h,n,29),0. if anchored else .2,np.float32),
+                initial_ctrl=np.zeros((n,29),np.float32),lower=np.full((n,29),-1.),
+                upper=np.ones((n,29)),qpos=np.zeros((h,n,36)),qvel=np.zeros((h,n,35)),
+                action=np.zeros((h,n,29)),force=np.zeros((h,n,29)),
+                height=np.full((h,n),.53 if anchored else .5),up=np.ones((h,n)),
+                feet=np.full((h,n,2),40. if anchored else 0.),shins=np.zeros((h,n,2)),
+                bw=np.full((h,n),300.),joint_excess=np.zeros((h,n)),ctrl_excess=np.zeros((h,n)))
+            arrays.update({label+'_'+k:v for k,v in data.items()})
+        self.assertTrue(b2_probe_report(np,arrays,c)['accepted'])
+        arrays['anchored_ctrl'][3,0,0]=.2
+        self.assertFalse(b2_probe_report(np,arrays,c)['accepted'])
+        arrays['anchored_ctrl'][3,0,0]=0.
+        arrays['anchored_joint_excess'][3,0]=.01
+        self.assertFalse(b2_probe_report(np,arrays,c)['accepted'])
+        arrays['anchored_joint_excess'][3,0]=0.
+        arrays['anchored_valid'][3,0]=False
+        self.assertFalse(b2_probe_report(np,arrays,c)['accepted'])
+
+    def test_b2_parent_selection_retention_before_kneel_rank(self):
+        from .terrain_runtime import b2_select_parent
+        parents=[dict(label=x) for x in ('P','GOOD','BAD')]
+        rows=[]
+        for p in parents:
+            label=p['label']
+            for case in ('kneel_development','crouch_retention','flat_retention','uphill_retention','downhill_retention'):
+                for i in range(4):
+                    kneel=case=='kneel_development'
+                    rows.append(dict(policy=label,case=case,finite=True,
+                        survived=not(label=='BAD' and case=='uphill_retention'),
+                        events=dict(command_protocol_fault=0,stabilized=int(kneel and label!='P'),
+                            functional_handoff=0,fatal=0,b_kneel_loaded_feet=10 if kneel else 0),
+                        active_controls=100,mean_ctrl_excess=0.,mean_joint_excess=0.,
+                        tracking_rmse=[.1,.1,.1],max_height_up_target_span=[.5,.9,1.]))
+        chosen,reports=b2_select_parent(np,rows,parents)
+        self.assertEqual(chosen,parents[1])
+        self.assertFalse(reports[2]['eligible'])
+
     def test_slope_sign(self):
         for deg in (0,5,-5,10,-10,15,-15):
             w,x,y,z=slope_quaternion(deg)
