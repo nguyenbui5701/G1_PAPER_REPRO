@@ -863,6 +863,40 @@ def b3_bridge_limit_target(xp,target,anchor,previous,qpos,qvel,joint_range,ctrl_
     return xp.where(tick==0,xp.clip(anchor,lo,hi),result)
 
 
+def b3_support_transfer_target(xp,default,anchor,previous,action,qpos,qvel,joint_range,ctrl_range,
+                               height,up,tick,feet,shins,bw,root_lin,root_ang):
+    """Bridge-only residual authority about the inverse-static PD preload.
+
+    The nonzero residual remains learnable after the first control. Reduce
+    early target excursion and slew when support or root motion is unfavorable.
+    Expand toward standing mapping only with height and bilateral foot load.
+    No claim of physical state invariance; native gates remain authoritative.
+    """
+    lo=xp.maximum(joint_range[:,0],ctrl_range[:,0])
+    hi=xp.minimum(joint_range[:,1],ctrl_range[:,1])
+    f=xp.maximum(feet,0.)/xp.maximum(bw,1e-6)
+    k=xp.maximum(shins,0.)/xp.maximum(bw,1e-6)
+    support=xp.clip((xp.sum(f)+xp.sum(k))/.75,0.,1.)
+    planted=xp.clip(xp.max(f)/.15,0.,1.)
+    bilateral=xp.clip(xp.min(f)/.10,0.,1.)
+    motion=1./(1.+(xp.linalg.norm(root_lin)/.40)**2+(xp.linalg.norm(root_ang)/1.)**2)
+    quality=xp.clip(support*planted*motion,0.,1.)
+    progress=xp.clip((height-.55)/.10,0.,1.)*bilateral
+    time=xp.clip(tick/50.,0.,1.)
+    cap=.12+.23*time+(.88-.23*time)*progress
+    authority=.04+(cap-.04)*quality
+    blend=xp.clip((.65-height)/.10,0.,1.)
+    center=xp.clip(default+blend*(anchor-default),lo,hi)
+    raw=progressive_target(xp,center,action*xp.clip(tick/10.,0.,1.),
+                           joint_range,ctrl_range,height,up,xp.asarray(True))
+    desired=xp.clip(anchor+authority*(raw-anchor),lo,hi)
+    guarded=b3_bridge_limit_target(xp,desired,anchor,previous,qpos,qvel,
+                                  joint_range,ctrl_range,tick)
+    slew=.02+.08*progress*quality
+    result=xp.clip(previous+xp.clip(guarded-previous,-slew,slew),lo,hi)
+    return xp.where(tick==0,xp.clip(anchor,lo,hi),result)
+
+
 def b2_kneel_potential(xp,height,up,feet,shins,bw,*,kneel=True):
     f=xp.maximum(feet,0.)/xp.maximum(bw,1e-6)
     sh=xp.maximum(shins,0.)/xp.maximum(bw,1e-6)
@@ -927,7 +961,7 @@ def b3_sample_bank_index(jax,xp,k3,k4):
     return 4*group+jax.random.randint(k3,(),0,4)
 
 
-def build_native_environment(root,config,claim,*,recovery=False,evaluation=None,fallen_bank=None,recovery_mode='mixed',progressive=False,expanded=True,phase_commands=False,resume_learning=False,objective_alignment=False,functional_handoff=False,bounded_nominal=False,kneel_learning=False,b2_mapping=False,b2_reward=False,b2_probe_mode=False,b2_wrist_authority=False,b3_support=False,b3_limit_guard=False):
+def build_native_environment(root,config,claim,*,recovery=False,evaluation=None,fallen_bank=None,recovery_mode='mixed',progressive=False,expanded=True,phase_commands=False,resume_learning=False,objective_alignment=False,functional_handoff=False,bounded_nominal=False,kneel_learning=False,b2_mapping=False,b2_reward=False,b2_probe_mode=False,b2_wrist_authority=False,b3_support=False,b3_limit_guard=False,b3_transfer_guard=False):
     """Original V1 call chain with isolated, reversible slope task projection.
 
     Construct only in the new authorized runtime; preserve all historical
@@ -957,6 +991,7 @@ def build_native_environment(root,config,claim,*,recovery=False,evaluation=None,
     h.require(not b2_wrist_authority or (recovery and kneel_learning and b2_mapping),'B2_WRIST_SCOPE')
     h.require(not b3_support or (recovery and kneel_learning and b2_mapping and b2_wrist_authority),'B3_SCOPE')
     h.require(not b3_limit_guard or b3_support,'B3_LIMIT_SCOPE')
+    h.require(not b3_transfer_guard or (b3_support and b3_limit_guard),'B3_TRANSFER_SCOPE')
     if recovery:
         import numpy as np
         qbank,vbank=map(np.asarray,(fallen_bank['qpos'],fallen_bank['qvel']))
@@ -1144,10 +1179,20 @@ def build_native_environment(root,config,claim,*,recovery=False,evaluation=None,
                     corrected=b2_wrist_pitch_target(jp,corrected,state.info['terrain_b2_anchor'],state.data.ctrl,
                         self.mjx_model.jnt_range[1:],self.mjx_model.actuator_ctrlrange)
                 if b3_limit_guard:
-                    guarded=b3_bridge_limit_target(jp,corrected,state.info['terrain_b2_anchor'],
-                        state.data.ctrl,state.data.qpos[7:],state.data.qvel[6:],
-                        self.mjx_model.jnt_range[1:],self.mjx_model.actuator_ctrlrange,
-                        state.info['terrain_recovery_tick'])
+                    if b3_transfer_guard:
+                        m=state.metrics
+                        guarded=b3_support_transfer_target(jp,self._default_pose,state.info['terrain_b2_anchor'],
+                            state.data.ctrl,action,state.data.qpos[7:],state.data.qvel[6:],
+                            self.mjx_model.jnt_range[1:],self.mjx_model.actuator_ctrlrange,
+                            w['height'],w['up'],state.info['terrain_recovery_tick'],
+                            jp.stack((m['terrain_left_normal_n'],m['terrain_right_normal_n'])),
+                            jp.stack((m['terrain_left_shin_n'],m['terrain_right_shin_n'])),
+                            m['terrain_bodyweight_n'],state.data.qvel[:3],state.data.qvel[3:6])
+                    else:
+                        guarded=b3_bridge_limit_target(jp,corrected,state.info['terrain_b2_anchor'],
+                            state.data.ctrl,state.data.qpos[7:],state.data.qvel[6:],
+                            self.mjx_model.jnt_range[1:],self.mjx_model.actuator_ctrlrange,
+                            state.info['terrain_recovery_tick'])
                     corrected=jp.where(state.info['terrain_b3_bridge'],guarded,corrected)
                 target=jp.where(kneel,corrected,target)
             return target

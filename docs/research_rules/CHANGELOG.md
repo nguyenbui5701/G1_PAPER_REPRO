@@ -1590,3 +1590,5 @@ B3 PPO projection collects the emitted bridge/bilateral control, stabilization a
 - v2.6.15-V1 (2026-12-16 ICT): B3-R3 contact-aware inverse-static bridge initialization using existing PD control only; retained R2 FK, physical gates, training path and budget. Owner-executed exact fresh digest, one conditional path.
 
 - v2.6.16-V1 (2026-12-16 ICT): retain eight R3 physical poses, add bridge-local actual-state predictive braking; unchanged seven native gates and conditional PPO. New one-use digest only.
+
+- v2.6.17-V1 (2026-12-16 ICT): B3-R5 bridge-local support-conditioned authority and slew, retain R4 predictive guard, exact historical evidence and seven gates, same conditional PPO budget.

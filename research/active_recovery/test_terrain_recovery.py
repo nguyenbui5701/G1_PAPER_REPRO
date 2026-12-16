@@ -887,6 +887,50 @@ class TerrainRecoveryTest(unittest.TestCase):
         self.assertTrue(np.all(np.abs(result-prev)<=.10+1e-12))
         self.assertTrue(np.all(result<prev))
 
+    def test_b3_transfer_guard_anchor_and_slew(self):
+        from .terrain_recovery import b3_support_transfer_target
+        rng=np.random.default_rng(2602200)
+        r=np.tile(np.array([-1.,1.]),(29,1))
+        for _ in range(24):
+            anchor=rng.uniform(-.85,.85,29);prev=anchor.copy()
+            for tick in range(65):
+                q=rng.uniform(-1.1,1.1,29);v=rng.uniform(-12.,12.,29)
+                h=.50 if tick<32 else .66
+                got=b3_support_transfer_target(np,np.zeros(29),anchor,prev,
+                    rng.uniform(-1.,1.,29),q,v,r,r,h,.95,tick,
+                    np.array([160.,100.]),np.array([0.,80.]),327.,
+                    rng.uniform(-.5,.5,3),rng.uniform(-2.,2.,3))
+                if tick==0:np.testing.assert_array_equal(got,anchor)
+                self.assertTrue(np.all(np.abs(got-prev)<=(.02 if tick<32 else .10)+1e-12))
+                self.assertTrue(np.all(np.abs(got)<=1.))
+                self.assertTrue(np.all(np.abs(got[[20,27]]-anchor[[20,27]])<=.5+1e-12))
+                prev=got
+
+    def test_b3_transfer_guard_support_motion_and_nonzero_residual(self):
+        from .terrain_recovery import b3_support_transfer_target
+        r=np.tile(np.array([-1.,1.]),(29,1));z=np.zeros(29)
+        def target(feet,shins,lin,ang):
+            return b3_support_transfer_target(np,z,z,z,np.full(29,.01),z,z,r,r,
+                .50,.95,20,np.array(feet),np.array(shins),327.,np.array(lin),np.array(ang))
+        stable=target([200.,0.],[0.,127.],[0.,0.,0.],[0.,0.,0.])
+        moving=target([200.,0.],[0.,127.],[1.,0.,0.],[0.,3.,0.])
+        unloaded=target([0.,0.],[0.,0.],[0.,0.,0.],[0.,0.,0.])
+        self.assertTrue(np.all(stable>moving))
+        self.assertTrue(np.all(moving>unloaded))
+        self.assertTrue(np.all(unloaded>0.))
+
+    def test_b3_transfer_guard_progress_and_bilateral_load(self):
+        from .terrain_recovery import b3_support_transfer_target
+        r=np.tile(np.array([-1.,1.]),(29,1));z=np.zeros(29)
+        def target(h,feet):
+            return b3_support_transfer_target(np,z,z,z,np.full(29,.10),z,z,r,r,
+                h,.95,50,np.array(feet),np.zeros(2),327.,np.zeros(3),np.zeros(3))
+        low=target(.50,[165.,162.]);high_single=target(.65,[327.,0.])
+        high_both=target(.65,[165.,162.])
+        self.assertTrue(np.all(high_both>high_single))
+        self.assertTrue(np.all(high_both>low))
+        self.assertTrue(np.all(np.abs(high_both)<=.10+1e-12))
+
 
 if __name__=="__main__":
     unittest.main()

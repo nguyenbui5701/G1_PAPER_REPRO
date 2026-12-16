@@ -919,6 +919,52 @@ def retained_b3_r3_banks(plan):
                 prior_probe_accepted=False,zero_sgd=True)
 
 
+def retained_b3_r4_probe(plan):
+    """Authenticate consumed R4 STOP and retained bank identity without dispatch."""
+    import io
+    import numpy as np
+    digest='36de55964ecbc93057c7ac14b61cf1fdff52b9ec1ff421df87abcd1c9749427e'
+    slot=STORAGE/('iarl_v1_terrain_once_'+digest)
+    pins={'plan.json':dict(bytes=43794,sha256=digest),
+          'terminal.json':dict(bytes=257,sha256='9f594d0d5a70c8af28c05be66ed5dda123414c322e9bc957ee34d543f0c587f7'),
+          'worker.log':dict(bytes=2636,sha256='697f5b8eac00d42c9cadd4fd5e8a3fcf25711606097c9b1d5820a76a35ebbf98'),
+          'b2_probe.json':dict(bytes=3155,sha256='cdc80f20ecef05d3f27b11de05f8b6122b71a98b0b121f02118273b8e1d2453b'),
+          'b2_probe.npz':dict(bytes=734405,sha256='d71a611141e740028ec99d478c579d88b8b4767ef6d3cbf095e3171ffc128e1a')}
+    old=json.loads(read_pinned(slot/'plan.json',pins['plan.json']))
+    need(old['source']=='5da14577895c3fd7b4166d502a33a66c5ef1f251' and
+         {k:v for k,v in old.items() if k not in ('source','tree','launcher')}==
+         {k:v for k,v in plan.items() if k not in ('source','tree','launcher')},'B3_R4_PRIOR_PLAN')
+    term=json.loads(read_pinned(slot/'terminal.json',pins['terminal.json']))
+    probe=json.loads(read_pinned(slot/'b2_probe.json',pins['b2_probe.json']))
+    log=read_pinned(slot/'worker.log',pins['worker.log'])
+    need(term['status']=='STOP' and term['worker_rc']==1 and term['plan_sha256']==digest and
+         term['scientific_acceptance'] is False and probe['zero_sgd'] is True and
+         probe['trace']==pins['b2_probe.npz'] and
+         b'B3_RETAINED_PHYSICAL_BANKS 8/8; new CPU bank attempts 0' in log and
+         b'B3_SUPPORT_TRANSFER_NOT_DEMONSTRATED' in log and
+         not (slot/'training.json').exists(),'B3_R4_PRIOR_STOP')
+    retained=plan['b3_retained_banks']
+    for name,pin in retained['banks'].items():
+        read_pinned(slot/name,pin)
+    bank=b3_read_bank(slot,plan,'bridge_train.json',retained['banks']['bridge_train.json'])
+    with np.load(io.BytesIO(read_pinned(slot/'b2_probe.npz',pins['b2_probe.npz'])),allow_pickle=False) as data:
+        arrays={k:data[k] for k in data.files}
+    for label in ('legacy','anchored'):
+        b2_verify_probe_clock(np,arrays[label+'_live'],arrays[label+'_clock'],arrays[label+'_truncation'],
+                             plan['b2_probe']['controls'],plan['b2_probe']['lanes'])
+    shared=b2_verify_shared_probe(np,arrays,plan['b2_probe'])
+    b3_verify_probe_bank(np,arrays,bank)
+    score=b3_probe_report(np,arrays,plan['b2_probe'],plan['b3_contract'])
+    attr=b2_joint_attribution(np,arrays,b2_admitted_joint_ranges(np,plan,arrays['model_joint_range']))
+    need(all(probe[k]==v for k,v in {**shared,**score}.items()) and
+         probe['joint_attribution']==attr and score['accepted'] is False and
+         [k for k,v in score['gates'].items() if not v]==['no_worse_excess'] and
+         attr['anchored']['peak_joint_index']==27 and attr['anchored']['peak_lane']==1 and
+         attr['anchored']['peak_tick']==48,'B3_R4_PRIOR_READBACK')
+    return dict(slot=str(slot),pins=pins,accepted=False,zero_sgd=True,
+                bank_accepted=8,new_bank_attempts=0)
+
+
 def make_b3_plan():
     # Construct and authenticate the historical B2 contract before changing any
     # fields. This is not a new B2 claim or a repeated screening execution.
@@ -967,6 +1013,15 @@ def make_b3_plan():
     plan['b3_contract']['limit_guard']=dict(scope='bridge only before first stabilization; anchored probe only',
         position_margin_cap_rad=.06,prediction_seconds=.04,brake_seconds=.04,activation_band_cap_rad=.10,
         original_slew_rad=.10,wrist_authority_rad=.5,first_action='exact settled anchor',
+        state_limit_guarantee=False)
+    plan['b3_r4_probe_evidence']=retained_b3_r4_probe(plan)
+    plan['b3_transfer_guard']=True
+    plan['b3_contract']['transfer_guard']=dict(scope='bridge only before first stabilization; anchored probe only',
+        load_normalizer_bw=.75,planted_foot_bw=.15,bilateral_foot_bw=.10,
+        root_linear_scale_mps=.40,root_angular_scale_radps=1.,
+        initial_authority=.12,low_height_final_authority=.35,authority_floor=.04,
+        ramp_controls=50,height_progress_m=[.55,.65],initial_slew_rad=.02,
+        maximum_slew_rad=.10,first_action='exact settled anchor',
         state_limit_guarantee=False)
     return plan
 
@@ -1347,7 +1402,8 @@ def environment_factory(api,plan,slot,claim_name,*,fallen_bank=None):
             kneel_learning=plan.get('kneel_learning',False),b2_mapping=plan.get('b2_mapping',False),
             b2_reward=plan.get('b2_reward',False),b2_probe_mode=plan.get('b2_probe_mode',False),
             b2_wrist_authority=plan.get('b2_wrist_authority',False),
-            b3_support=plan.get('b3_support',False),b3_limit_guard=plan.get('b3_limit_guard',False))
+            b3_support=plan.get('b3_support',False),b3_limit_guard=plan.get('b3_limit_guard',False),
+            b3_transfer_guard=plan.get('b3_transfer_guard',False))
         need(seen[-1] is env,'ENVIRONMENT_ID')
         if fallen_bank is not None and 'recovery_check' in plan:
             need(env._recovery_contact_receipt['model_sha256']==plan['recovery_check']['model_sha256'],
@@ -3002,7 +3058,7 @@ def main():
         import unittest
         suite=unittest.defaultTestLoader.loadTestsFromName('research.active_recovery.test_terrain_recovery.TerrainRecoveryTest')
         tests=unittest.TextTestRunner(verbosity=2).run(suite)
-        need(tests.wasSuccessful() and tests.testsRun>=54,'B3_FOCUSED_REGRESSIONS')
+        need(tests.wasSuccessful() and tests.testsRun>=57,'B3_FOCUSED_REGRESSIONS')
         plan=make_b3_plan()
         raw=canonical(plan);digest=sha(raw)
         path=STORAGE/('iarl_v1_terrain_plan_'+digest+'.json')

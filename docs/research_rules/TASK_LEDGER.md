@@ -1651,3 +1651,5 @@ B3 pinned lab integration verified the full focused suite and found a CPU half-k
 - 2026-12-16 ICT — B3-R2 physical STOP reviewed, R3 native inverse-static seed/PD preload held implementation, 51 tests required. Owner runs lab in place of Codex handoff; no SA native or SGD dispatch.
 
 - 2026-12-16 ICT — B3-R3 banks PASS, probe physical STOP reviewed; B3-R4 retained banks and bridge-local predictive target filter implemented, 54 tests required. No new native/SGD by SA.
+
+- 2026-12-16 ICT — B3-R4 consumed physical STOP, retained banks PASS. B3-R5 support-conditioned residual mapping held source, 57 focused tests required, no SGD dispatched by SA.
