@@ -216,7 +216,7 @@ def slope_randomizer(jax, xp, original, floor, *, angles=None):
     return randomize
 
 
-def build_native_environment(root,config,claim,*,recovery=False):
+def build_native_environment(root,config,claim,*,recovery=False,evaluation=None):
     """Original V1 call chain with isolated, reversible slope task projection.
 
     Construct only in the new authorized runtime; preserve all historical
@@ -237,13 +237,18 @@ def build_native_environment(root,config,claim,*,recovery=False):
     old={p:source(root,p,b) for p,b in h.SOURCE_BLOBS.items()}
     raw=Path(inspect.getfile(joystick)).read_text()
     h.require(blob(raw)==JOYSTICK_BLOB,'TERRAIN_JOYSTICK_PIN')
+    h.require(evaluation is None or (type(evaluation) is tuple and len(evaluation)==2 and
+              evaluation[0] in (0.,math.pi) and evaluation[1] in (.2,.6)),'TERRAIN_EVAL_SCOPE')
     scope=dict(vars(joystick),terrain_height=local_height,terrain_reset=rotate_reset)
     def project(name,edits):
         text=extract_method(raw,'Joystick',name)
         projected=patch(text,edits)
         exec(compile(projected,'<V1 terrain '+name+'>','exec'),scope)
         return scope[name]
-    reset=project('reset',(('  data = mjx_env.init(self.mjx_model, qpos=qpos, qvel=qvel, ctrl=qpos[7:])',
+    reset=project('reset',(('  quat = math.axis_angle_to_quat(jp.array([0, 0, 1]), yaw)',
+        '  yaw = self._terrain_heading(yaw)\n'
+        '  quat = math.axis_angle_to_quat(jp.array([0, 0, 1]), yaw)'),
+        ('  data = mjx_env.init(self.mjx_model, qpos=qpos, qvel=qvel, ctrl=qpos[7:])',
         '  qpos,qvel = terrain_reset(jp,self.mjx_model,self._floor_geom_id,qpos,qvel)\n'
         '  data = mjx_env.init(self.mjx_model, qpos=qpos, qvel=qvel, ctrl=qpos[7:])'),))
     native_step=project('step',(('  p_fz = p_f[..., -1]',
@@ -268,7 +273,10 @@ def build_native_environment(root,config,claim,*,recovery=False):
     ln=dict(vars(legacy),terrain_normal=plane_normal,terrain_native_reset=reset)
     exec(compile(sample,'<V1 terrain R11>','exec'),ln)
     cov=h.method(text,'CoverageJoystick','step')
-    cov=patch(cov,(('    after = super().step(state, action)',
+    cov=patch(cov,(('    # 0 = any, 1 = one foot contact, 2 = both foot contacts.',
+        '    disabled = disabled | self._terrain_eval_off\n'
+        '    # 0 = any, 1 = one foot contact, 2 = both foot contacts.'),
+        ('    after = super().step(state, action)',
                     '    after = self._terrain_native_step(state,action)'),
                    ('def step(', 'def terrain_coverage_step(')))
     exec(compile(cov,'<V1 terrain coverage>','exec'),ln)
@@ -301,6 +309,7 @@ def build_native_environment(root,config,claim,*,recovery=False):
 
     class TerrainJoystick(env.IARLHeldCoverageJoystick):
         def __init__(self):
+            self._terrain_eval_off=evaluation is not None
             init(self,arm='ctrl',config=config)
             floor=self._floor_geom_id
             h.require(int(self.mj_model.geom_type[floor])==int(mujoco.mjtGeom.mjGEOM_PLANE)
@@ -314,12 +323,54 @@ def build_native_environment(root,config,claim,*,recovery=False):
         _reward_feet_phase=feet_phase
         _cost_feet_clearance=clearance
 
+        def _terrain_heading(self,yaw):
+            return yaw if evaluation is None else jp.full_like(yaw,evaluation[0])
+
+        def sample_command(self,rng):
+            return (super().sample_command(rng) if evaluation is None else
+                    jp.asarray([evaluation[1],0.,0.],jp.float32))
+
         def reset(self,rng):
-            return vn['terrain_v1_reset'](self,rng)
+            s=vn['terrain_v1_reset'](self,rng)
+            return s.replace(metrics={**s.metrics,**terrain_metrics(jp,self,s,s.info['command'])})
 
         def step(self,state,action):
-            return vn['terrain_v1_step'](self,state,action)
+            command=state.info['command']
+            s=vn['terrain_v1_step'](self,state,action)
+            return s.replace(metrics={**s.metrics,**terrain_metrics(jp,self,s,command)})
 
     if recovery:
         raise RuntimeError("TERRAIN_GETUP_NATIVE_BINDING_HELD")
     return TerrainJoystick()
+
+
+def terrain_metrics(xp,env,state,command):
+    """Actual physical operands, measured before external autoreset."""
+    d=state.data;m=env.mjx_model;floor=env._floor_geom_id
+    velocity=env.get_local_linvel(d,'pelvis')
+    world=env.get_global_linvel(d,'pelvis')
+    yaw=env.get_gyro(d,'pelvis')[2]
+    tracking=xp.concatenate((velocity[:2],xp.reshape(yaw,(1,))))-command
+    co=d.contact;geom=co.geom
+    pair=((geom[:,0]==floor)|(geom[:,1]==floor))&xp.all(geom>=0,axis=-1)
+    distance=xp.min(xp.where(pair,co.dist,0.))
+    contact=xp.stack(tuple(xp.any(pair&((geom[:,0]==foot)|(geom[:,1]==foot))&(co.dist<=co.includemargin))
+                            for foot in env._feet_geom_id))
+    foot_velocity=d.sensordata[env._foot_linvel_sensor_adr]
+    normal=plane_normal(xp,m.geom_quat[floor])
+    tangential=foot_velocity-xp.sum(foot_velocity*normal,axis=-1,keepdims=True)*normal
+    slip=xp.sum(xp.where(contact,xp.linalg.norm(tangential,axis=-1),0.))
+    ctrl_excess=xp.max(xp.where(m.actuator_ctrllimited,
+        xp.maximum(xp.maximum(m.actuator_ctrlrange[:,0]-d.ctrl,
+                              d.ctrl-m.actuator_ctrlrange[:,1]),0.),0.))
+    joint_excess=xp.max(xp.where(m.jnt_limited[1:],
+        xp.maximum(xp.maximum(m.jnt_range[1:,0]-d.qpos[7:],
+                              d.qpos[7:]-m.jnt_range[1:,1]),0.),0.))
+    finite=xp.all(xp.isfinite(d.qpos))&xp.all(xp.isfinite(d.qvel))&xp.all(xp.isfinite(d.ctrl))
+    finite=finite&xp.all(xp.isfinite(d.actuator_force))&xp.all(xp.isfinite(tracking))&xp.isfinite(distance)&xp.isfinite(state.reward)
+    return dict(terrain_tracking_x2=tracking[0]**2,terrain_tracking_y2=tracking[1]**2,
+                terrain_tracking_yaw2=tracking[2]**2,terrain_world_vx=world[0],
+                terrain_height=local_height(xp,m,floor,d.qpos[:3]),
+                terrain_slip=slip,terrain_ctrl_excess=ctrl_excess,
+                terrain_joint_excess=joint_excess,terrain_min_plane_dist=distance,
+                terrain_valid=finite.astype(xp.float32))
