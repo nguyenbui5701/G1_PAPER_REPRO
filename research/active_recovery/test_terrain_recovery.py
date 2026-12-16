@@ -704,5 +704,92 @@ class TerrainRecoveryTest(unittest.TestCase):
         self.assertFalse(c['runtime_authorized'])
 
 
+    def test_b3_bridge_side_physical_load(self):
+        from .terrain_recovery import b3_bridge_side
+        self.assertEqual(int(b3_bridge_side(np,np.array([100.,0.]),np.array([0.,90.]),300.)),0)
+        self.assertEqual(int(b3_bridge_side(np,np.array([0.,100.]),np.array([90.,0.]),300.)),1)
+        for feet,shins in (([100.,100.],[0.,90.]),([0.,0.],[100.,100.]),
+                            ([100.,0.],[90.,0.]),([100.,0.],[90.,90.])):
+            self.assertEqual(int(b3_bridge_side(np,np.array(feet),np.array(shins),300.)),-1)
+
+    def test_b3_support_potential_and_non_kneel_identity(self):
+        from .terrain_recovery import b3_kneel_potential
+        zero=np.zeros(2)
+        self.assertEqual(float(b3_kneel_potential(np,.65,1.,zero,zero,300.)),0.)
+        support=b3_kneel_potential(np,.50,.9,np.array([100.,0.]),np.array([0.,90.]),300.)
+        unsupported=b3_kneel_potential(np,.50,.9,zero,zero,300.)
+        self.assertGreater(float(support),float(unsupported))
+        rng=np.random.default_rng(19)
+        for _ in range(32):
+            h,up=rng.uniform(.20,.75),rng.uniform(-1.,1.)
+            feet,shins=rng.uniform(0.,300.,2),rng.uniform(0.,300.,2)
+            self.assertEqual(b3_kneel_potential(np,h,up,feet,shins,300.,kneel=False),
+                             b2_kneel_potential(np,h,up,feet,shins,300.,kneel=False))
+
+    def test_b3_sampling_fixed_cached_strata(self):
+        from types import SimpleNamespace
+        from .terrain_recovery import b3_sample_bank_index
+        fake=SimpleNamespace(random=SimpleNamespace(randint=lambda key,shape,lo,hi:key))
+        indices=np.array([b3_sample_bank_index(fake,np,i,g) for g in range(4) for i in range(4)])
+        np.testing.assert_array_equal(np.bincount(indices,minlength=12),
+                                      np.array([1]*8+[2]*4))
+
+    def test_b3_probe_bank_binding(self):
+        from .terrain_runtime import b3_verify_probe_bank
+        bank=dict(qpos=np.arange(144,dtype=np.float32).reshape(4,36),
+                  qvel=np.arange(140,dtype=np.float32).reshape(4,35),
+                  ctrl=np.arange(116,dtype=np.float32).reshape(4,29))
+        ids=np.array([0,1,2,3,1,0,3,2],np.int32)
+        arrays=dict(reset_initial_seed_index=ids,reset_initial_qpos=bank['qpos'][ids].copy(),
+                    reset_initial_qvel=bank['qvel'][ids].copy(),reset_initial_ctrl=bank['ctrl'][ids].copy())
+        arrays['reset_initial_qpos'][:,:2]+=1.
+        b3_verify_probe_bank(np,arrays,bank)
+        arrays['reset_initial_ctrl'][0,0]+=.01
+        with self.assertRaisesRegex(RuntimeError,'B3_PROBE_BANK_BINDING'):
+            b3_verify_probe_bank(np,arrays,bank)
+
+    def test_b3_bridge_admission_fails_closed(self):
+        from .terrain_runtime import b3_probe_report
+        n,h=2,8
+        probe=dict(lanes=n,controls=h,foot_load_bw=.1,required_consecutive_loaded_controls=5,
+            first_jump_rad=.1,first_target_tolerance=1e-6,slew_rad=.1,slew_tolerance=1e-6,
+            height_gain_m=.02,foot_coverage_gain=.05)
+        contract=dict(minimum_support_bw=.5,minimum_support_coverage=.5,comparison_tolerance=1e-6)
+        feet=np.array([[100.,0.],[0.,100.]],np.float32)
+        shins=np.array([[0.,90.],[90.,0.]],np.float32)
+        arrays=dict(reset_initial_seed_index=np.array([0,1],np.int32))
+        metrics=dict(terrain_bodyweight_n=np.full(n,300.),terrain_left_normal_n=feet[:,0],
+                     terrain_right_normal_n=feet[:,1],terrain_left_shin_n=shins[:,0],
+                     terrain_right_shin_n=shins[:,1],terrain_ground_normal_n=np.full(n,190.),
+                     terrain_other_ground_n=np.zeros(n),terrain_other_ground_active=np.zeros(n))
+        arrays.update({'reset_initial_metric__'+k:v for k,v in metrics.items()})
+        for label in ('legacy','anchored'):
+            data=dict(live=np.ones((h,n),bool),valid=np.ones((h,n),bool),
+                done=np.zeros((h,n)),fatal=np.zeros((h,n)),stabilized=np.zeros((h,n)),
+                ctrl=np.full((h,n,29),.2 if label=='legacy' else 0.,np.float32),
+                initial_ctrl=np.zeros((n,29),np.float32),initial_qpos=np.zeros((n,36),np.float32),
+                initial_qvel=np.zeros((n,35),np.float32),lower=np.full((n,29),-1.),
+                upper=np.ones((n,29)),qpos=np.zeros((h,n,36)),qvel=np.zeros((h,n,35)),
+                action=np.zeros((h,n,29)),force=np.zeros((h,n,29)),height=np.full((h,n),.46),
+                up=np.ones((h,n)),feet=np.broadcast_to(feet,(h,n,2)).copy(),
+                shins=np.broadcast_to(shins,(h,n,2)).copy(),bw=np.full((h,n),300.),
+                joint_excess=np.zeros((h,n)),ctrl_excess=np.zeros((h,n)),
+                other_ground=np.zeros((h,n)),other_active=np.zeros((h,n)))
+            arrays.update({label+'_'+k:v for k,v in data.items()})
+        result=b3_probe_report(np,arrays,probe,contract)
+        self.assertTrue(result['accepted'])
+        self.assertFalse(result['b2_historical_scorer_on_bridge']['progress'])
+        arrays['anchored_other_active'][:5]=1
+        self.assertFalse(b3_probe_report(np,arrays,probe,contract)['gates']['support_retention'])
+        arrays['anchored_other_active'][:]=0
+        arrays['anchored_joint_excess'][0,0]=.01
+        self.assertFalse(b3_probe_report(np,arrays,probe,contract)['accepted'])
+        arrays['anchored_joint_excess'][0,0]=0.
+        arrays['reset_initial_metric__terrain_left_normal_n'][0]=0.
+        with self.assertRaisesRegex(RuntimeError,'B3_NATIVE_BRIDGE_LOADS'):
+            b3_probe_report(np,arrays,probe,contract)
+
+
+
 if __name__=="__main__":
     unittest.main()
