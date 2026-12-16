@@ -42,6 +42,8 @@ A2_SCHEMA='IARL_V1_STAGE_A2_FROZEN_EVAL_ONCE_1'
 A3_SCHEMA='IARL_V1_STAGE_A3_RESUME_PPO_ONCE_1'
 A4_SCHEMA='IARL_V1_STAGE_A4_GAIT_VALIDATION_ONCE_1'
 A5_SCHEMA='IARL_V1_A5_B_FUNCTIONAL_KNEEL_ADMISSION_ONCE_1'
+B_SCHEMA='IARL_V1_STAGE_B_KNEEL_PPO_ONCE_1'
+B_A5_PLAN='dd4eedf2538779dd3786a5557789b1f5edc1fc8f7be5f9d8857b103ca84d7acc'
 A5_A4_PLAN='efb30f44e73e14addb597d42bb1e90f0bb848e50647151010f46facd2bb5cee2'
 A4_PRIOR_PLAN='163ed5efdac7f8ee7693b9bfd38adac59fa9f6f638894e709d9a4b07e3c688f1'
 A3_A2_PLAN='73a95a3fb61c6f62a02df1b700b26cbd4f050f459348d8469aef2484a523e9f2'
@@ -552,6 +554,80 @@ def make_a5_plan():
     return plan
 
 
+def make_b_plan():
+    plan=make_a5_plan()
+    slot=STORAGE/('iarl_v1_terrain_once_'+B_A5_PLAN)
+    pins={'plan.json':(22853,B_A5_PLAN),
+          'evaluation.json':(332650,'5959f9d0e9bbfb8052f6d4fb0f8db1cb9e89f45d48c751a40be7a921aa6cdf18'),
+          'terminal.json':(224,'7f0c983bde0629f77591fc47880a955b19468093021a149a4a5c96adefd96383'),
+          'worker_complete.json':(1042,'bfa07fa4bc3952cd1382da8a461d39f37a243cc05c0432afcc303d73fb023d2b'),
+          'kneel_train.json':(9589,'b55e1099b45ef18d269537cad8f48fc17fa794e101ad695a5409962d491d43e5'),
+          'kneel_eval.json':(9531,'43988a5e5b8309163108133e8d13e686450e726237ec43e2517d3cbbc8a3a2b5'),
+          'recovery_contact_model.json':(16730,'f0662f79e73dd2e9121294c808c92fd8b85975c4ae6b071fbb002148e2d05e43')}
+    data={k:json.loads(read_pinned(slot/k,dict(bytes=n,sha256=d))) for k,(n,d) in pins.items()}
+    old=data['plan.json'];ev=data['evaluation.json'];done=data['worker_complete.json']
+    need(old['schema']==A5_SCHEMA and old['source']=='c1cc286296f5431422d4fcab9bf8f15ce6966033'
+         and old['recovery_parent']==plan['recovery_parent'] and old['recovery_check']==plan['recovery_check']
+         and data['terminal.json']['status']=='COMPLETE' and data['terminal.json']['worker_rc']==0
+         and done['evaluation']==receipt(slot/'evaluation.json') and done['new_training_steps']==done['optimizer_updates']==0
+         and done['kneel_banks']==ev['kneel_banks'] and len(ev['rows'])==40
+         and all(x['finite'] and not x['events']['command_protocol_fault'] for x in ev['rows'])
+         and data['recovery_contact_model.json']['model_sha256']==RECOVERY_PRIOR_MODEL,'B_RETAINED_A5')
+    for name in ('kneel_train.json','kneel_eval.json'):
+        need(done['kneel_banks'][name]==receipt(slot/name),'B_KNEEL_RECEIPT')
+    import numpy as np
+    for name,seed in zip(('kneel_train.json','kneel_eval.json'),(2602050,2602051)):
+        bank=data[name]
+        need(bank['seed']==seed and bank['model_sha256']==RECOVERY_PRIOR_MODEL and
+             bank['physical_settle'] is True and bank['posture']==['kneel']*4 and
+             len(bank['contact_witnesses'])==4 and all(w['accepted'] is True for w in bank['contact_witnesses']),
+             'B_BANK_ADMISSION')
+        for k,n in (('qpos',36),('qvel',35),('ctrl',29)):
+            x=np.asarray(bank[k],np.float32)
+            need(x.shape==(4,n) and np.isfinite(x).all(),'B_BANK_ARRAY')
+    need(not any(np.array_equal(a,b) for a in data['kneel_train.json']['qpos'] for b in data['kneel_eval.json']['qpos']),
+         'B_HELDOUT_OVERLAP')
+    for pin in ev['groups']:read_pinned(slot/pin['name'],pin)
+    for group,pin in enumerate(ev['groups']):
+        g=json.loads(read_pinned(slot/pin['name'],pin))
+        read_pinned(slot/('reset_group_%02d.json'%group),g['reset_receipt'])
+        q=g['rows'][0]['gait_cycle']['trace'];read_pinned(slot/q['name'],q)
+    cases=[dict(label='kneel_heldout',mode='kneel',seed_group=21,bounded=True,bank='kneel_eval.json'),
+           dict(label='crouch_retention',mode='crouch',seed_group=0,bounded=True),
+           dict(label='flat_retention',mode='upright',seed_group=1,bounded=True,angle=0.),
+           dict(label='uphill_retention',mode='upright',seed_group=22,bounded=True,angle=5.),
+           dict(label='downhill_retention',mode='upright',seed_group=23,bounded=True,angle=-5.)]
+    plan.update(schema=B_SCHEMA,operation='KNEEL_TO_STAND_JOINT_RETENTION_PPO',
+        b_retained=dict(slot=str(slot),plan_sha256=B_A5_PLAN,pins={k:dict(bytes=n,sha256=d) for k,(n,d) in pins.items()}),
+        kneel_learning=True,b_reward=tr.b_contract(),history_steps=58195968,
+        curriculum_stage='B_KNEEL_CROUCH_NOMINAL_SLOPE',
+        train_seed=2602061,checkpoint_rollouts=[5,10,15,20],expected_adam_updates=800,
+        training_eval_count=5,training_resets_per_eval=0,new_training_steps_cap=5242880,
+        optimizer_initialization='fresh Adam, exact Progressive R10',
+        a5_cases=cases,recovery_modes=[x['mode'] for x in cases],
+        policies=['PROGRESSIVE_R10','B_R20'],eval_episodes=80,eval_dispatched_controls_cap=48000,
+        b_training_mix=dict(kneel=.375,crouch=.125,flat_nominal=.25,uphill=.125,downhill=.125,
+                            realized_counts='reported; seeded assignment probabilistic, cached reset by lane'),
+        b_smoke=dict(lanes=64,controls=2,optimizer_updates=0),deadline_seconds=5400)
+    plan['task']=dict(plan['task'],proposed_rollouts_per_stage=20,proposed_steps_per_stage=5242880,
+                       optimizer_policy='fresh Adam for Stage B objective')
+    return plan
+
+
+def b_bank(plan,name):
+    import numpy as np
+    data=json.loads(read_pinned(Path(plan['b_retained']['slot'])/name,plan['b_retained']['pins'][name]))
+    for k in ('qpos','qvel','ctrl'):data[k]=np.asarray(data[k],np.float32)
+    return data
+
+
+def b_mixed_bank(plan):
+    import numpy as np
+    c=read_bank(plan,'train_bank.json');k=b_bank(plan,'kneel_train.json')
+    return dict(model_sha256=RECOVERY_PRIOR_MODEL,posture=c['posture']+k['posture'],
+                **{x:np.concatenate((c[x],k[x]),axis=0) for x in ('qpos','qvel','ctrl')})
+
+
 def plan_for_digest(digest):
     path=STORAGE/('iarl_v1_terrain_plan_'+digest+'.json')
     need(path.resolve()==path and path.is_file() and not path.is_symlink()
@@ -559,8 +635,8 @@ def plan_for_digest(digest):
     raw=path.read_bytes()
     need(sha(raw)==digest,'APPROVED_DIGEST')
     saved=json.loads(raw)
-    if saved['schema']==A5_SCHEMA:current=make_a5_plan()
-    else:raise RuntimeError('A5_ONLY_FROZEN_ADMISSION_AUTHORIZED')
+    if saved['schema']==B_SCHEMA:current=make_b_plan()
+    else:raise RuntimeError('B_ONLY_BOUNDED_PPO_AUTHORIZED')
     need(raw==canonical(current),'PLAN_DRIFT')
     return current,raw
 
@@ -835,7 +911,7 @@ def prepare_native(plan):
                 raw=raw,add_fullstate_hooks=_add_m470_fullstate_hooks)
 
 
-def generated_ppo_source(raw,add_fullstate_hooks,*,recovery=False,resume_learning=False):
+def generated_ppo_source(raw,add_fullstate_hooks,*,recovery=False,resume_learning=False,kneel_learning=False):
     # Reuse M470 exact reset-edge checkpoint hook and the pinned PPO algorithm.
     generated=add_fullstate_hooks(raw.decode())
     generated=h.once(generated,'    m470_state_checkpoint_fn: Callable[..., None] = lambda *args: None,',
@@ -872,6 +948,7 @@ def generated_ppo_source(raw,add_fullstate_hooks,*,recovery=False,resume_learnin
             keys+=tuple('getup_'+k for k in ('resume_controls','resume_tracking_error',
                 'resume_low_speed','tracking_streak_break','command_protocol_fault')+
                 tr.A3_GAIT_EVENTS+('resume_reward_delta','linear_error2','yaw_error2','resume_slip'))
+        if kneel_learning:keys+=tuple('getup_'+k for k in tr.A5_EVENTS+tr.B_EVENTS+tr.B_VALUES)
         fields=('truncation','terrain_valid')+keys
         generated=h.once(generated,"extra_fields=('truncation','terrain_valid'),",
                          "extra_fields="+repr(fields)+",")
@@ -901,7 +978,8 @@ def environment_factory(api,plan,slot,claim_name,*,fallen_bank=None):
             progressive=fallen_bank is not None and plan.get('progressive',False),expanded=expanded,
             phase_commands=plan.get('phase_commands',False),resume_learning=plan.get('resume_learning',False),
             objective_alignment=plan.get('objective_alignment',False),
-            functional_handoff=plan.get('functional_handoff',False),bounded_nominal=bounded_nominal)
+            functional_handoff=plan.get('functional_handoff',False),bounded_nominal=bounded_nominal,
+            kneel_learning=plan.get('kneel_learning',False))
         need(seen[-1] is env,'ENVIRONMENT_ID')
         if fallen_bank is not None and 'recovery_check' in plan:
             need(env._recovery_contact_receipt['model_sha256']==plan['recovery_check']['model_sha256'],
@@ -952,7 +1030,7 @@ def recovery_autoreset(api,wrapped):
 
 def training_wrapper(api,plan,environment,**kwargs):
     wrapped=api['wrapper'].wrap_for_brax_training(environment,**kwargs)
-    if plan['schema'] in (RECOVERY_SCHEMA,A3_SCHEMA):wrapped=recovery_autoreset(api,wrapped)
+    if plan['schema'] in (RECOVERY_SCHEMA,A3_SCHEMA,B_SCHEMA):wrapped=recovery_autoreset(api,wrapped)
     return checked_reset(api,plan,wrapped)
 
 
@@ -978,13 +1056,13 @@ def read_bank(plan,name):
 
 def worker(slot,digest):
     plan=verify_claim(slot,digest)
-    need(plan['schema']==A5_SCHEMA,'A5_ONLY_FROZEN_ADMISSION_AUTHORIZED')
+    need(plan['schema']==B_SCHEMA,'B_ONLY_BOUNDED_PPO_AUTHORIZED')
     api=prepare_native(plan)
-    return evaluate_a5(api,slot,plan)
+    return train_recovery(api,slot,plan)
 
 
-def _historical_a3_worker(api,slot,plan):
-    """Retained implementation; no current CLI or worker authority."""
+def train_recovery(api,slot,plan):
+    """Reuse the A3 PPO route for bounded Stage B; no second trainer."""
     recovery=True
     ref=plan['frozen_comparator']
     comparator=load_recovery_parent(api,plan,row=ref['checkpoint'],slot=ref['slot'])
@@ -997,8 +1075,9 @@ def _historical_a3_worker(api,slot,plan):
     staged=slot/'warmstart.orbax'
     orbax.save(str(staged),item=original)
     exact(jax,np,original,orbax.restore(str(staged),item=original),'ORIGINAL_ORBAX')
-    generated=generated_ppo_source(api['raw'],api['add_fullstate_hooks'],recovery=recovery,resume_learning=True)
-    need(sha(generated.encode())==plan['a3_check']['projected_ppo_sha256'],'A3_PROJECTED_PPO_DRIFT')
+    generated=generated_ppo_source(api['raw'],api['add_fullstate_hooks'],recovery=recovery,resume_learning=True,kneel_learning=True)
+    need(generated.count('env_state = reset_fn(key_envs) if num_resets_per_eval > 0 else env_state')==1,
+         'B_CONTINUOUS_COLLECTOR_SOURCE')
     gen_path=slot/'terrain_brax_generated.py'
     gen_receipt=write(gen_path,generated.encode())
     import importlib.util
@@ -1006,10 +1085,11 @@ def _historical_a3_worker(api,slot,plan):
     spec=importlib.util.spec_from_file_location(module_name,gen_path)
     module=importlib.util.module_from_spec(spec);sys.modules[module_name]=module
     spec.loader.exec_module(module)
-    train_bank=read_bank(plan,'train_bank.json') if recovery else None
+    train_bank=b_mixed_bank(plan)
     make_env=environment_factory(api,plan,slot,'worker.json',fallen_bank=train_bank)
-    env=make_env()
-    eval_env=make_env()
+    b_native_smoke(api,slot,plan,make_env,original,generated)
+    env=make_env(bounded_nominal=True)
+    eval_env=make_env(bounded_nominal=True)
     floor=env._floor_geom_id
     original_randomizer=registry.get_domain_randomizer(ENV)
     need(original_randomizer is not None,'ORIGINAL_DOMAIN_RANDOMIZER')
@@ -1090,12 +1170,14 @@ def _historical_a3_worker(api,slot,plan):
                 forced_epoch_resets=plan['training_resets_per_eval'])
     record(slot/'training.json',report)
     jax.clear_caches()
-    if recovery:
-        # Independent seed bank and no AutoReset for frozen comparison.
-        eval_factory=environment_factory(api,plan,slot,'worker.json',fallen_bank=read_bank(plan,'eval_bank.json'))
-        ev=evaluate_recovery(api,eval_factory,nets,original,candidate,slot,plan,
-            arms=(('RECOVERY_R38',comparator),('PROGRESSIVE_R10',original),('V1_A3_R20',candidate)))
-    else:ev=evaluate_pair(api,make_env,nets,original,candidate,slot,plan)
+    # Independent banks only after PPO; no evaluation feedback to trainer.
+    held=b_bank(plan,'kneel_eval.json');crouch=read_bank(plan,'eval_bank.json')
+    def eval_factory(evaluation=None,recovery_mode='mixed',case=None):
+        return environment_factory(api,plan,slot,'worker.json',fallen_bank=held if recovery_mode=='kneel' else crouch)(
+            evaluation=evaluation,recovery_mode=recovery_mode,bounded_nominal=True)
+    ev=evaluate_recovery(api,eval_factory,nets,original,candidate,slot,plan,
+        arms=(('PROGRESSIVE_R10',original),('B_R20',candidate)))
+    ev.update(trace_fields=list(tr.A4_TRACE_FIELDS),gait_contract=plan['gait_contract'],b_retained=plan['b_retained'])
     record(slot/'evaluation.json',ev)
     record(slot/'worker_complete.json',dict(training=receipt(slot/'training.json'),
               evaluation=receipt(slot/'evaluation.json'),zero_sgd_evaluation=True))
@@ -1151,7 +1233,8 @@ def evaluate_recovery(api,make_env,nets,original,candidate,slot,plan,*,arms=None
     for group,mode in enumerate(plan['recovery_modes']):
         case=plan['a5_cases'][group] if a5 else None
         seed_group=case['seed_group'] if a5 else group
-        angles=np.repeat(np.array([0.,5.,-5.] if mode=='upright' and not a4 else [0.],np.float32),repeats)
+        angles=np.repeat(np.array([case.get('angle',0.)] if plan.get('kneel_learning') else
+            ([0.,5.,-5.] if mode=='upright' and not a4 else [0.]),np.float32),repeats)
         n=len(angles)
         env=make_env(evaluation=(0.,.2),recovery_mode=mode,case=case) if a5 else make_env(evaluation=(0.,.2),recovery_mode=mode)
         rand=tr.slope_randomizer(jax,jp,registry.get_domain_randomizer(api['ENV']),
@@ -1327,7 +1410,7 @@ def evaluate_recovery(api,make_env,nets,original,candidate,slot,plan,*,arms=None
                      np.all(np.asarray(init.info['terrain_recovery']['curriculum'])) and
                      not np.any(np.asarray(init.info['terrain_recovery']['seeded_fall'])),
                      'A5_NATIVE_KNEEL_LOADS')
-            if group==1:
+            if group==1 and not plan.get('kneel_learning'):
                 old=json.loads((slot/'evaluation_group_00.json').read_bytes())
                 need(old['initial_sha256']==report['initial_sha256'] and old['initial_ctrl_sha256']==report['initial_ctrl_sha256'],
                      'A5_NOMINAL_MATCHED_RESET')
@@ -1871,26 +1954,27 @@ def main():
     group.add_argument('--a3-plan',action='store_true')
     group.add_argument('--a4-plan',action='store_true')
     group.add_argument('--a5-plan',action='store_true')
+    group.add_argument('--b-plan',action='store_true')
     group.add_argument('--check',action='store_true')
     group.add_argument('--recovery-check',action='store_true')
     group.add_argument('--recovery-plan')
     group.add_argument('--run')
     group.add_argument('--worker')
     args=parser.parse_args()
-    if args.plan or args.eval_plan or args.a2_eval_plan or args.a3_plan or args.a4_plan or args.recovery_plan or args.check or args.recovery_check:
-        raise RuntimeError('A5_ONLY_FROZEN_ADMISSION_AUTHORIZED')
-    if args.a5_plan:
+    if args.plan or args.eval_plan or args.a2_eval_plan or args.a3_plan or args.a4_plan or args.a5_plan or args.recovery_plan or args.check or args.recovery_check:
+        raise RuntimeError('B_ONLY_BOUNDED_PPO_AUTHORIZED')
+    if args.b_plan:
         import unittest
         suite=unittest.defaultTestLoader.loadTestsFromName('research.active_recovery.test_terrain_recovery.TerrainRecoveryTest')
         tests=unittest.TextTestRunner(verbosity=2).run(suite)
-        need(tests.wasSuccessful() and tests.testsRun>=28,'A5_FOCUSED_REGRESSIONS')
-        plan=make_a5_plan()
+        need(tests.wasSuccessful() and tests.testsRun>=31,'B_FOCUSED_REGRESSIONS')
+        plan=make_b_plan()
         raw=canonical(plan);digest=sha(raw)
         path=STORAGE/('iarl_v1_terrain_plan_'+digest+'.json')
         if path.exists():need(not path.is_symlink() and path.read_bytes()==raw,'EXISTING_PLAN')
         else:write(path,raw)
-        print('IARL_V1_A5_PLAN_FILE='+str(path),flush=True)
-        print('IARL_V1_A5_PLAN_SHA256='+digest,flush=True)
+        print('IARL_V1_B_PLAN_FILE='+str(path),flush=True)
+        print('IARL_V1_B_PLAN_SHA256='+digest,flush=True)
     elif args.run:supervise(args.run)
     else:
         d=args.worker
