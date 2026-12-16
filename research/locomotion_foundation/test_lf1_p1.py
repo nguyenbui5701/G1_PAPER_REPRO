@@ -101,6 +101,37 @@ class LF1P1Test(unittest.TestCase):
         with self.assertRaises(ValueError):
             wp4_host_projection(raw,pilot_held=True,continuation_held=True,**kwargs)
 
+    def test_continuation_resource_contract_and_cache(self):
+        from .lf1_r4_candidate import wp5_contract,_wp5_argv,WP5_CONTINUATION_SCOPE
+        from .lf1_p1_transaction import WP5EvidenceCapture
+        from .lf1_p0 import ROWS,UPDATES,ROLLOUTS
+        c=wp5_contract(continuation=True)
+        self.assertEqual((c['scope'],c['lanes'],c['rollouts']),
+                         (WP5_CONTINUATION_SCOPE,8192,38))
+        self.assertEqual((c['block_controls'],c['block_updates']),(ROWS*ROLLOUTS,UPDATES*ROLLOUTS))
+        self.assertEqual(c['learner_acceptance'],wp5_contract(pilot_held=True,scale_aware_ratio=True)['learner_acceptance'])
+        self.assertFalse(c['retention_delete_authorized'])
+        self.assertIn("continuation_sha256=",_wp5_argv('wp5_native_worker',continuation_sha256='a'*64)[-1])
+        with self.assertRaises(ValueError):
+            _wp5_argv('wp5_native_worker',pilot_sha256='b'*64,continuation_sha256='a'*64)
+        with self.assertRaises(ValueError):wp5_contract(continuation=True,pilot_native=True)
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d)
+            (root/'checkpoints').mkdir()
+            for kind in ('physical','rollout','optimizer'):
+                sub=root/(kind+'_00');sub.mkdir();(sub/'row').write_bytes(b'x'*4096)
+            cache={}
+            self.assertEqual(WP5EvidenceCapture.continuation_allocation(root,cache),
+                             WP5EvidenceCapture.allocation(root))
+            self.assertFalse(cache)
+            (root/'checkpoints'/'reviewed_01.json').write_text('{}')
+            self.assertEqual(WP5EvidenceCapture.continuation_allocation(root,cache),
+                             WP5EvidenceCapture.allocation(root))
+            self.assertEqual(set(cache),{'physical_00','rollout_00','optimizer_00'})
+            active=root/'physical_01';active.mkdir();(active/'row').write_bytes(b'y'*8192)
+            self.assertEqual(WP5EvidenceCapture.continuation_allocation(root,cache),
+                             WP5EvidenceCapture.allocation(root))
+
     def test_continuation_counters_and_journal(self):
         from .lf1_p0 import header,record,replay,ROWS,UPDATES,ROLLOUTS,CONTINUATION_JOURNAL
         from .lf1_p1_state import continuation_counters,read_state,CAP,sha
@@ -155,6 +186,10 @@ class LF1P1Test(unittest.TestCase):
                   reserve_bytes=1,packet_cap=PACKET_CAP,compact=True)
             sink('initial_restore_post',-1,carry)
             self.assertEqual(read_restored_carry(out,sink.receipts,expected),raw)
+            from .lf1_p1_chain import read_wp5_packet,WP5_PRE_ALIAS_MAGIC
+            sink('pre',0,carry)
+            self.assertTrue((out/'pre_00.leaf').read_bytes().startswith(WP5_PRE_ALIAS_MAGIC))
+            self.assertEqual(read_wp5_packet(out/'pre_00.leaf',sink.receipts['pre_00.leaf'],PACKET_CAP),raw)
             review=read_wp5_reset_lineage(jax,np,out,sink.receipts,0,'a'*64,{},{},{},
                 initial_only=True,search_rule=WP5_R5_SEARCH_RULE,restored_sha256=expected)
             self.assertTrue(review['restored_origin_verified'])
