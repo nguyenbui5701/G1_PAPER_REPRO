@@ -1038,7 +1038,7 @@ def build_native_environment(root,config,claim,*,recovery=False,evaluation=None,
                     bw=loads['terrain_bodyweight_n']
                     seeded_ok=seeded_ok&(~kneeling|((loads['terrain_left_shin_n']>.01*bw)&
                         (loads['terrain_right_shin_n']>.01*bw)&(loads['terrain_other_ground_n']<=.01*bw)&
-                        (loads['terrain_ground_normal_n']>.5*bw)&~loads['terrain_other_ground_active']))
+                        (loads['terrain_ground_normal_n']>.5*bw)&(loads['terrain_other_ground_active']==0.)))
                 seeded_ok=seeded_ok&(~s.info['terrain_seeded_start']|jp.where(intermediate,
                      (loads['terrain_ground_normal_n']>.5*loads['terrain_bodyweight_n'])&
                      (loads['terrain_nonfoot_normal_n']<=.01*loads['terrain_bodyweight_n']),
@@ -1330,7 +1330,7 @@ def recovery_contact_loads(xp,env,data,*,kneel=False):
         out.update(terrain_left_shin_n=xp.sum(xp.where(shin[0],normal,0.)),
                    terrain_right_shin_n=xp.sum(xp.where(shin[1],normal,0.)),
                    terrain_other_ground_n=xp.sum(xp.where(other,normal,0.)),
-                   terrain_other_ground_active=xp.any(pair&(adr>=0)&(c.dist<=c.includemargin)&other))
+                   terrain_other_ground_active=xp.any(pair&(adr>=0)&(c.dist<=c.includemargin)&other).astype(xp.float32))
     return out
 
 
