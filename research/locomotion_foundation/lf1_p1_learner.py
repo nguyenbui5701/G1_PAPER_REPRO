@@ -41,7 +41,7 @@ def make_production_optimizer(optax):
     return optax.chain(optax.clip_by_global_norm(1.),optax.adam(1e-4))
 
 
-def training_fullstate_template(jax,jp,optax,network,losses,stats,specs,env,*,qualification_only=False,lanes=LANES):
+def training_fullstate_template(jax,jp,optax,network,losses,stats,specs,env,*,qualification_only=False,lanes=LANES,wp5_parent_data=None):
     """Abstract production carry and learner schema, not a native reset.
 
     eval_shape traces the pinned reset program without executing it. Actual
@@ -50,13 +50,19 @@ def training_fullstate_template(jax,jp,optax,network,losses,stats,specs,env,*,qu
     """
     if type(qualification_only) is not bool or type(lanes) is not int:
         raise ValueError('LF1 abstract template scope')
-    if qualification_only:
+    parent_template=wp5_parent_data is not None
+    if parent_template:
+        if (qualification_only or lanes not in (64,256) or not jax.config.x64_enabled
+                or env.lf0_stage!='LF1' or env.lf0_tier!=0
+                or not callable(getattr(env,'wp5_sample',None))):
+            raise ValueError('WP5 trained parent abstract template scope')
+    elif qualification_only:
         if lanes!=16 or env.lf0_qualification_only is not True or env.lf0_raw_trace is not True:
             raise ValueError('WP4 exact historical N4 template scope')
     elif (env.lf0_qualification_only is not False or env.lf0_raw_trace is not False
             or env.lf0_stage!='LF1' or env.lf0_tier!=0):
         raise ValueError('LF1 compact training template environment')
-    rollout_shape(lanes,UNROLL,qualification_only=qualification_only)
+    if not parent_template:rollout_shape(lanes,UNROLL,qualification_only=qualification_only)
     def shape():
         key=jax.random.PRNGKey(0)
         params=losses.PPONetworkParams(policy=network.policy_network.init(key),
@@ -65,8 +71,25 @@ def training_fullstate_template(jax,jp,optax,network,losses,stats,specs,env,*,qu
                                      'privileged_state':specs.Array((216,),jp.float32)})
         return dict(params=params,normalizer=normalizer,
                     optimizer=make_production_optimizer(optax).init(params))
-    learner=jax.eval_shape(shape)
-    state=jax.eval_shape(jax.vmap(env.reset),jax.ShapeDtypeStruct((lanes,2),jp.uint32))
+    keys=jax.ShapeDtypeStruct((lanes,2),jp.uint32)
+    if parent_template:
+        import numpy as np
+        from .lf1_r4_candidate import wp2_prepare_carry
+        # The scalar template comes from the bound MJX model, not saved leaves.
+        # Use the existing M1 promotion and actual reset delivery program.
+        data=wp2_prepare_carry(jax,jp,np,wp5_parent_data,research_carry='M1')
+        batch=jax.tree_util.tree_map(lambda x:jax.ShapeDtypeStruct((lanes,)+x.shape,x.dtype),data)
+        prepared=jax.eval_shape(jax.vmap(env.wp5_sample),keys)
+        def finish(k,d,s):
+            st=env.reset(k,wp5_data=d,wp5_sample=s)
+            info=dict(st.info);info.pop('lf0_wp4_learner_boundary')
+            return st.replace(info=info)
+        state=jax.eval_shape(jax.vmap(finish),keys,batch,prepared)
+        # Match the original pilot's explicit FP32 learner initialization.
+        with jax.experimental.disable_x64():learner=jax.eval_shape(shape)
+    else:
+        learner=jax.eval_shape(shape)
+        state=jax.eval_shape(jax.vmap(env.reset),keys)
     if (state.obs['state'].shape!=(lanes,103)
             or state.obs['privileged_state'].shape!=(lanes,216)):
         raise ValueError('LF1 abstract observation shape')
