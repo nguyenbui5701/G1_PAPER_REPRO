@@ -138,6 +138,36 @@ class LF1P1Test(unittest.TestCase):
         read_state(np,raw,sha(raw),end['rollouts'],continuation=True)
         with self.assertRaises(ValueError):read_state(np,raw,sha(raw),end['rollouts'])
 
+    def test_wp5_restored_origin_is_not_reset(self):
+        import jax
+        from .lf1_p1_transaction import WP5EvidenceCapture,pack
+        from .lf1_p1_chain import read_restored_carry,PACKET_CAP
+        from .lf1_p0 import sha
+        from .lf1_r4_candidate import WP5_R5_SEARCH_RULE
+        from .lf1_r4_solver_exit_witness import read_wp5_reset_lineage
+        carry=dict(state={'obs':np.zeros((64,3),np.float32)},
+                   reset_keys=np.arange(128,dtype=np.uint32).reshape(64,2),
+                   episodes=np.arange(64,dtype=np.int32))
+        raw=pack(jax,np,carry);expected=sha(raw)
+        with tempfile.TemporaryDirectory() as d:
+            out=Path(d)
+            sink=WP5EvidenceCapture(out,jax,np,attempt_bytes=16<<20,
+                  reserve_bytes=1,packet_cap=PACKET_CAP,compact=True)
+            sink('initial_restore_post',-1,carry)
+            self.assertEqual(read_restored_carry(out,sink.receipts,expected),raw)
+            review=read_wp5_reset_lineage(jax,np,out,sink.receipts,0,'a'*64,{},{},{},
+                initial_only=True,search_rule=WP5_R5_SEARCH_RULE,restored_sha256=expected)
+            self.assertTrue(review['restored_origin_verified'])
+            self.assertEqual((review['reset_count'],review['reset_batches']), (0,0))
+            self.assertFalse((out/'reset_00.operations').exists())
+            with self.assertRaises(ValueError):read_restored_carry(out,sink.receipts,'b'*64)
+            ambiguous=dict(sink.receipts,**{'initial_reset_post_-1.leaf':sink.receipts['initial_restore_post_-1.leaf']})
+            with self.assertRaises(ValueError):read_restored_carry(out,ambiguous,expected)
+            # A modified local file cannot be admitted as the inherited state.
+            target=out/'initial_restore_post_-1.leaf'
+            saved=target.read_bytes();target.write_bytes(saved[:-1]+bytes([saved[-1]^1]))
+            with self.assertRaises(ValueError):read_restored_carry(out,sink.receipts,expected)
+
     def test_continuation_sharded_checkpoint_and_width_migration(self):
         import jax
         from collections import namedtuple
@@ -190,8 +220,18 @@ class LF1P1Test(unittest.TestCase):
                 rollout=2,boundary_raw=boundary,boundary_sha256=sha(boundary),**kwargs)
             self.assertEqual(pack(restored2),pack(learner))
             self.assertEqual(len(parts2),128)
+            proof=restore_continuation_state(path,jax,np,receipt,None,None,None,
+                rollout=2,boundary_raw=boundary,boundary_sha256=sha(boundary),
+                verify_only=True,**kwargs)
+            self.assertTrue(proof['full_carry_hashes_verified'])
+            self.assertTrue(proof['shared_learner_exact'])
+            self.assertFalse(proof['typed_device_restore_verified'])
+            self.assertFalse(proof['committed'])
             wrong=dict(indexed,params={'w':np.array([2.,-0.],np.float32)})
             bad=pack(wrong)
+            with self.assertRaises(ValueError):
+                restore_continuation_state(path,jax,np,receipt,None,None,None,
+                    rollout=2,boundary_raw=bad,boundary_sha256=sha(bad),verify_only=True,**kwargs)
             with self.assertRaises(ValueError):
                 restore_continuation_state(path,jax,np,receipt,template(learner),template(shards[0]),
                     jax.devices('cpu')[0],rollout=2,boundary_raw=bad,boundary_sha256=sha(bad),**kwargs)
