@@ -3463,7 +3463,7 @@ def _scientific_worker_candidate(root,c,out,*,block,snapshot,seed_plan,snapshot_
 
 
 def _run_monitored_child(out,argv,*,cwd,environ,sample,deadline_seconds,
-                         interval_seconds,log_cap,deadline_at=None,exit_grace_seconds=0.,resource_cap=MANIFEST_CAP):
+                         interval_seconds,log_cap,deadline_at=None,exit_grace_seconds=0.,resource_cap=MANIFEST_CAP,continuation_progress=False):
     """Host process primitive for future supervisor, no native authorization.
 
     All resource inputs must be bound to the frozen production contract by
@@ -3484,6 +3484,7 @@ def _run_monitored_child(out,argv,*,cwd,environ,sample,deadline_seconds,
              for x in (deadline_seconds,interval_seconds)) and
          type(log_cap) is int and 0<log_cap<=MANIFEST_CAP and
          type(resource_cap) is int and MANIFEST_CAP<=resource_cap<=128<<20 and
+         type(continuation_progress) is bool and
          type(exit_grace_seconds) in (int,float) and math.isfinite(exit_grace_seconds)
          and 0<=exit_grace_seconds<=2.,'child resource bounds')
     out=directory(out)
@@ -3494,6 +3495,7 @@ def _run_monitored_child(out,argv,*,cwd,environ,sample,deadline_seconds,
         runtime_authorized=False)),MANIFEST_CAP)
     p=None;rc=None;error=None;logs=None;samples=0;group_quiescent=None
     cleanup_error=None
+    progress_tail=b''
     start=time.monotonic();deadline=start+deadline_seconds
     if deadline_at is not None:
         need(type(deadline_at) in (float,int) and math.isfinite(deadline_at) and start<deadline_at,
@@ -3557,6 +3559,30 @@ def _run_monitored_child(out,argv,*,cwd,environ,sample,deadline_seconds,
                         need(log.write(part)==len(part),'child log write')
                         log.flush();os.fsync(log.fileno())
                     need(len(raw)<=remaining,'child log cap')
+                    if continuation_progress:
+                        # Preserve the complete worker log for independent
+                        # review; forward only compact actual progress.
+                        lines=(progress_tail+raw).split(b'\n')
+                        progress_tail=lines.pop()
+                        if len(progress_tail)>MANIFEST_CAP:progress_tail=b''
+                        for line in lines:
+                            marker=b'LF1_CONTINUATION_REVIEWED_BOUNDARY '
+                            if line.startswith(marker):
+                                try:
+                                    row=json.loads(line[len(marker):])
+                                    p=row['progress'];elapsed=time.monotonic()-start
+                                    steps=p['fresh_training_steps'];sps=steps/elapsed
+                                    print('LF1_TRAINING_PROGRESS '+canonical(dict(
+                                        progress=p,monitor_elapsed_seconds=elapsed,
+                                        measured_session_sps_to_boundary=sps,
+                                        estimated_remaining_seconds=(ROLLOUTS-p['completed_rollouts'])*ROWS/sps,
+                                        storage=row['storage'],training_metrics=row['training_metrics'])).decode(),flush=True)
+                                except (KeyError,ValueError,TypeError,ZeroDivisionError):
+                                    # Malformed evidence is still rejected
+                                    # by the independent exit reader.
+                                    pass
+                            elif line.startswith(b'WP5_CONTINUATION_INITIAL_GATE_PASS '):
+                                print(line.decode('ascii',errors='replace'),flush=True)
                 need(rc==0,'child nonzero exit')
                 observe()
                 need(not group_alive(),'child process group survives final sample')
