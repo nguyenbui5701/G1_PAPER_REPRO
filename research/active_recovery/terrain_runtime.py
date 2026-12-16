@@ -45,6 +45,7 @@ A5_SCHEMA='IARL_V1_A5_B_FUNCTIONAL_KNEEL_ADMISSION_ONCE_1'
 B_SCHEMA='IARL_V1_STAGE_B_KNEEL_PPO_ONCE_1'
 B2_SCHEMA='IARL_V1_STAGE_B2_REACHABILITY_CONDITIONAL_PPO_1'
 B2_PRIOR='44bb2c457b5c2826d7e2a4f9c344c076176b7b6c6a384d5475a9c64c8b102fe8'
+B2_SCREENING_PLAN='b0bcd879cb6d23772844f3f465350c2f2a8a14e584f388df4b9c64d42c9349b1'
 B_A5_PLAN='dd4eedf2538779dd3786a5557789b1f5edc1fc8f7be5f9d8857b103ca84d7acc'
 A5_A4_PLAN='efb30f44e73e14addb597d42bb1e90f0bb848e50647151010f46facd2bb5cee2'
 A4_PRIOR_PLAN='163ed5efdac7f8ee7693b9bfd38adac59fa9f6f638894e709d9a4b07e3c688f1'
@@ -658,7 +659,74 @@ def make_b2_plan():
         b2_mapping=True,b2_reward=True,train_seed=2602101,eval_seed=2602111,
         policies=['B2_PARENT','B2_R20'],deadline_seconds=7200)
     plan['task']=dict(plan['task'],optimizer_policy='fresh Adam after B2 mapping/reward change')
+    plan['b2_retained_screening']=retained_b2_screening(plan)
     return plan
+
+
+def retained_b2_screening(plan,destination=None):
+    """Authenticate the completed zero-SGD screening prefix; never reopen its claim."""
+    import numpy as np
+    import io
+    prior=STORAGE/('iarl_v1_terrain_once_'+B2_SCREENING_PLAN)
+    pins={'plan.json':dict(bytes=30531,sha256=B2_SCREENING_PLAN),
+          'terminal.json':dict(bytes=258,sha256='9dcf1f880ee2160a6c4aff6f548e5088fd16aacf4a0bd7ed089fc4688741cc0c'),
+          'worker.log':dict(bytes=5962,sha256='a97dfde620c88e6a442df5a46c3d16431f65a5609e770d03bc51ef74d68ef089'),
+          'b2_selection.json':dict(bytes=1456,sha256='97a4722fe75120ff736ced3ebb5adeeeca4797944698636933ae960005ad50a5'),
+          'selection/evaluation.json':dict(bytes=934898,sha256='a196a3715d19805230c5f4b80449e902fee433e5a28a13955379755ae50c98a2')}
+    old=json.loads(read_pinned(prior/'plan.json',pins['plan.json']))
+    # Only source/tree and this retained-prefix binding may change.
+    need(old['source']=='efe599b0555b3711d7ab960d1436fbd888287f76' and
+         {k:v for k,v in old.items() if k not in ('source','tree')}==
+         {k:v for k,v in plan.items() if k not in ('source','tree','b2_retained_screening')},
+         'B2_SCREENING_PLAN_DRIFT')
+    terminal=json.loads(read_pinned(prior/'terminal.json',pins['terminal.json']))
+    log=read_pinned(prior/'worker.log',pins['worker.log'])
+    need(terminal['status']=='STOP' and terminal['worker_rc']==1 and terminal['plan_sha256']==B2_SCREENING_PLAN
+         and b'RuntimeError: PTR_WRAPPED_CLOCK_REQUIRED' in log,'B2_SCREENING_STOP_CAUSE')
+    sr=json.loads(read_pinned(prior/'b2_selection.json',pins['b2_selection.json']))
+    ev=json.loads(read_pinned(prior/'selection/evaluation.json',pins['selection/evaluation.json']))
+    need(sr['development_only'] is True and sr['zero_sgd'] is True and sr['evaluation']==pins['selection/evaluation.json']
+         and ev['zero_sgd'] is True and ev['autoreset'] is False and ev['shared_reset'] is True
+         and ev['new_training_steps']==ev['optimizer_updates']==0 and len(ev['rows'])==100
+         and len(ev['groups'])==5 and all(r['finite'] and not r['events']['command_protocol_fault'] for r in ev['rows'])
+         and sum(r['dispatched_controls'] for r in ev['rows'])==60000,'B2_SCREENING_SCOPE')
+    chosen,reports=b2_select_parent(np,ev['rows'],plan['b2_parents'])
+    need(chosen==sr['selected'] and chosen['label']=='B_R5' and reports==sr['reports'],'B2_SCREENING_SELECTION')
+    rows=[];copied={'selection/evaluation.json','b2_selection.json'}
+    for i,group in enumerate(ev['groups']):
+        name='selection/evaluation_group_%02d.json'%i
+        need(group['name']==Path(name).name,'B2_SCREENING_GROUP_NAME')
+        pins[name]={k:group[k] for k in ('bytes','sha256')}
+        g=json.loads(read_pinned(prior/name,pins[name]));rows+=g['rows'];copied.add(name)
+        case='kneel_development' if i==0 else plan['a5_cases'][i]['label']
+        need(g['case']==case and len(g['rows'])==20 and g['zero_sgd'] is True,'B2_SCREENING_GROUP')
+        name='selection/reset_group_%02d.json'%i
+        pins[name]=g['reset_receipt'];read_pinned(prior/name,pins[name]);copied.add(name)
+        for parent in plan['b2_parents']:
+            v=[r for r in g['rows'] if r['policy']==parent['label']]
+            need(len(v)==4 and sorted(r['gait_cycle']['trace_lane'] for r in v)==list(range(4)),
+                 'B2_SCREENING_TRACE_LANES')
+            pin=v[0]['gait_cycle']['trace'];name='selection/'+pin['name']
+            need(name=='selection/a4_trace_%02d_%s.npy'%(i,parent['label']),'B2_SCREENING_TRACE_NAME')
+            pins[name]={k:pin[k] for k in ('bytes','sha256')}
+            trace=np.load(io.BytesIO(read_pinned(prior/name,pins[name])),allow_pickle=False)
+            need(trace.shape==(600,4,len(tr.A4_TRACE_FIELDS)) and trace.dtype==np.float32 and np.isfinite(trace).all(),
+                 'B2_SCREENING_TRACE_LAYOUT')
+            for row in v:
+                rep=row['gait_cycle'];lane=rep['trace_lane']
+                need(rep['trace']==pin and np.array_equal(trace[:,lane,0]>0,np.arange(600)<row['active_controls'])
+                     and tr.a4_trace_report(np,trace[:,lane,:],row['mode'])==
+                         {k:v for k,v in rep.items() if k not in ('trace','trace_lane')},'B2_SCREENING_TRACE_READBACK')
+            copied.add(name)
+    need(rows==ev['rows'],'B2_SCREENING_ROW_IDENTITY')
+    binding=dict(slot=str(prior),pins=pins,selected=chosen,screening_episodes=100,
+                 screening_dispatched_controls=60000,new_screening_controls=0)
+    if destination is not None:
+        need(plan['b2_retained_screening']==binding,'B2_SCREENING_BINDING')
+        (destination/'selection').mkdir()
+        for name in sorted(copied):
+            need(write(destination/name,read_pinned(prior/name,pins[name]))==pins[name],'B2_SCREENING_COPY')
+    return binding
 
 
 def b_bank(plan,name):
@@ -1245,6 +1313,7 @@ def b2_reachability_probe(api,slot,plan,parent):
     """Matched frozen policy, exact admitted model, no randomization/AutoReset.
     This isolates mapping only; the new reward is not activated here."""
     import io
+    from brax.envs.wrappers.training import EpisodeWrapper,VmapWrapper
     jax,jp,np=api['jax'],api['jp'],api['np']
     c=plan['b2_probe'];n=c['lanes'];horizon=c['controls']
     pool=jax.random.split(jax.random.PRNGKey(c['seed']),256)
@@ -1262,7 +1331,12 @@ def b2_reachability_probe(api,slot,plan,parent):
         trial=dict(plan,b2_mapping=label=='anchored',b2_reward=False)
         env=environment_factory(api,trial,slot,'worker.json',fallen_bank=bank)(
             evaluation=(0.,.2),recovery_mode='kneel',bounded_nominal=True)
-        init=jax.jit(jax.vmap(env.reset))(keys);jax.block_until_ready(init)
+        # PTR's real clock belongs to the stock EpisodeWrapper. No AutoReset,
+        # no randomization, and no artificial time-limit terminal in the 64-control probe.
+        task=EpisodeWrapper(VmapWrapper(env),episode_length=horizon+1,action_repeat=1)
+        init=jax.jit(task.reset)(keys);jax.block_until_ready(init)
+        need(np.all(np.asarray(init.info['steps'])==0) and np.all(np.asarray(init.info['truncation'])==0),
+             'B2_PROBE_WRAPPED_CLOCK_RESET')
         need(np.all(np.asarray(init.metrics['terrain_valid'])==1) and
              np.array_equal(np.bincount(np.asarray(init.info['terrain_seed_index']),minlength=4),np.full(4,n//4)),
              'B2_PROBE_RESET')
@@ -1273,7 +1347,7 @@ def b2_reachability_probe(api,slot,plan,parent):
         def endpoint(state,action):return env._progressive_target(state,action)
         ends=jax.jit(jax.vmap(endpoint))
         lo=ends(init,-jp.ones((n,29),jp.float32));hi=ends(init,jp.ones((n,29),jp.float32))
-        step=jax.vmap(env.step)
+        step=task.step
         def choose(mask,a,b):
             return jax.tree_util.tree_map(lambda x,y:jp.where(mask.reshape(mask.shape+(1,)*(x.ndim-1)),x,y),a,b)
         def scan(state):
@@ -1285,44 +1359,37 @@ def b2_reachability_probe(api,slot,plan,parent):
                 row=dict(live=live,valid=valid,done=after.done,fatal=m['getup_fatal'],stabilized=m['getup_stabilized'],
                     qpos=after.data.qpos,qvel=after.data.qvel,ctrl=after.data.ctrl,force=after.data.actuator_force,
                     action=action,height=m['terrain_height'],up=m['getup_up_alignment'],
+                    clock=after.info['steps'],truncation=after.info['truncation'],
                     feet=jp.stack((m['terrain_left_normal_n'],m['terrain_right_normal_n']),axis=-1),
                     shins=jp.stack((m['terrain_left_shin_n'],m['terrain_right_shin_n']),axis=-1),
                     bw=m['terrain_bodyweight_n'],joint_excess=m['terrain_joint_excess'],ctrl_excess=m['terrain_ctrl_excess'])
                 return (choose(live&valid,after,before),live&valid&(after.done==0)),row
             return jax.lax.scan(body,(state,jp.ones(n,jp.bool_)),None,length=horizon)[1]
         history=jax.device_get(jax.jit(scan)(init))
+        live=np.asarray(history['live'],bool)
+        need(np.all(np.asarray(history['clock'])[live]==np.broadcast_to(np.arange(1,horizon+1)[:,None],live.shape)[live])
+             and not np.any(np.asarray(history['truncation'])[live]),'B2_PROBE_WRAPPED_CLOCK_STEP')
         for k,v in history.items():arrays[label+'_'+k]=np.asarray(v)
         for k,v in dict(initial_ctrl=init.data.ctrl,initial_qpos=init.data.qpos,initial_qvel=init.data.qvel,lower=lo,upper=hi).items():
             arrays[label+'_'+k]=np.asarray(v)
-        del env,init,history,ends,step
+        del env,task,init,history,ends,step
         jax.clear_caches()
     stream=io.BytesIO();np.savez_compressed(stream,**arrays)
     pin=write(slot/'b2_probe.npz',stream.getvalue())
     out=b2_probe_report(np,arrays,c)
-    out.update(trace=pin,reset_model='exact admitted model, no domain randomization',zero_sgd=True)
+    out.update(trace=pin,reset_model='exact admitted model, no domain randomization',zero_sgd=True,
+        wrapped_clock='Brax EpisodeWrapper/VmapWrapper; horizon+1; action_repeat=1',wrapped_clock_verified=True)
     record(slot/'b2_probe.json',out)
     return out
 
 
 def b2_admission(api,slot,plan):
-    np=api['np']
-    parents=plan['b2_parents'];arms=tuple((p['label'],load_recovery_parent(api,plan,row=p['row'],slot=p['slot'])) for p in parents)
-    dev=slot/'selection';dev.mkdir()
-    sc=plan['b2_selection']
-    selection=dict(plan,b2_mapping=False,b2_reward=False,recovery_eval_repeats=sc['repeats'],
-        eval_seed=sc['seed'],eval_horizon=sc['horizon'],eval_episodes=sc['episodes'],eval_dispatched_controls_cap=sc['controls'],
-        policies=[p['label'] for p in parents],
-        a5_cases=[dict(c,label='kneel_development',bank='kneel_train.json') if c['mode']=='kneel' else c for c in plan['a5_cases']])
-    kneel=b_bank(plan,'kneel_train.json');crouch=read_bank(plan,'train_bank.json')
-    def factory(evaluation=None,recovery_mode='mixed',case=None):
-        return environment_factory(api,selection,slot,'worker.json',fallen_bank=kneel if recovery_mode=='kneel' else crouch)(
-            evaluation=evaluation,recovery_mode=recovery_mode,bounded_nominal=True)
-    result=evaluate_recovery(api,factory,api['nets'],arms[0][1],arms[0][1],dev,selection,arms=arms)
-    record(dev/'evaluation.json',result)
-    selected,reports=b2_select_parent(np,result['rows'],parents)
-    record(slot/'b2_selection.json',dict(selected=selected,reports=reports,development_only=True,
-        evaluation=receipt(dev/'evaluation.json'),zero_sgd=True))
-    pair=dict(arms)[selected['label']]
+    binding=retained_b2_screening(plan,destination=slot)
+    dev=slot/'selection'
+    selected=binding['selected']
+    pair=load_recovery_parent(api,plan,row=selected['row'],slot=selected['slot'])
+    record(slot/'b2_screening_retained.json',binding)
+    print('B2_SCREENING_REUSED',selected['label'],flush=True)
     probe=b2_reachability_probe(api,slot,plan,pair)
     admission=dict(accepted=probe['accepted'],selected=selected,selection=receipt(dev/'evaluation.json'),
         selection_report=receipt(slot/'b2_selection.json'),probe=receipt(slot/'b2_probe.json'),zero_sgd=True)
@@ -2259,7 +2326,10 @@ def supervise(digest):
             probe=json.loads(read_pinned(slot/'b2_probe.json',admission['probe']))
             with np.load(io.BytesIO(read_pinned(slot/'b2_probe.npz',probe['trace'])),allow_pickle=False) as data:
                 recomputed=b2_probe_report(np,{k:data[k] for k in data.files},plan['b2_probe'])
-            need(recomputed['accepted'] and all(probe[k]==v for k,v in recomputed.items()),'B2_PROBE_READBACK')
+            need(recomputed['accepted'] and all(probe[k]==v for k,v in recomputed.items()) and
+                 probe['wrapped_clock_verified'] is True,'B2_PROBE_READBACK')
+            need(json.loads((slot/'b2_screening_retained.json').read_bytes())==plan['b2_retained_screening'],
+                 'B2_SCREENING_RETAINED_RECEIPT')
             need(train['new_training_steps']==5242880 and train['actual_adam_updates']==800 and
                  train['collector_continuous'] is True and train['forced_epoch_resets']==0,'B_TRAIN_COMPLETION')
             for k,name in (('b_smoke','b_smoke.json'),('constraint_review','b_constraint_review.json')):
