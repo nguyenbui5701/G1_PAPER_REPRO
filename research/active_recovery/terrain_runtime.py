@@ -423,6 +423,22 @@ def make_a3_plan():
     return plan
 
 
+def bind_a3_check(plan,check_dir):
+    path=Path(check_dir)
+    need(path.parent==STORAGE and path.resolve()==path and path.is_dir() and
+         path.name.startswith('iarl_v1_a3_check_'),'A3_CHECK_PATH')
+    check=json.loads((path/'check.json').read_bytes())
+    need(check['schema']=='IARL_V1_A3_NATIVE_SMOKE_1' and
+         check['base_plan_sha256']==sha(canonical(plan)) and check['source']==plan['source'] and
+         check['model_sha256']==RECOVERY_PRIOR_MODEL and
+         check['new_training_steps']==check['optimizer_updates']==0 and
+         check['focused_tests']>=18 and check['mixed_autoreset_verified'] is True and
+         check['resume_controls']>0 and check['evaluation_finite'] is True,'A3_CHECK_RECEIPT')
+    read_pinned(path/'evaluation_group_00.json',check['evaluation_group'])
+    return dict(plan,a3_check=dict(path=str(path),receipt=receipt(path/'check.json'),
+                                 evaluation_group=check['evaluation_group']))
+
+
 def plan_for_digest(digest):
     path=STORAGE/('iarl_v1_terrain_plan_'+digest+'.json')
     need(path.resolve()==path and path.is_file() and not path.is_symlink()
@@ -430,7 +446,7 @@ def plan_for_digest(digest):
     raw=path.read_bytes()
     need(sha(raw)==digest,'APPROVED_DIGEST')
     saved=json.loads(raw)
-    if saved['schema']==A3_SCHEMA:current=make_a3_plan()
+    if saved['schema']==A3_SCHEMA:current=bind_a3_check(make_a3_plan(),saved['a3_check']['path'])
     else:raise RuntimeError('A3_ONLY_BOUNDED_PPO_AUTHORIZED')
     need(raw==canonical(current),'PLAN_DRIFT')
     return current,raw
@@ -1134,6 +1150,95 @@ def evaluate_a2(api,slot,plan):
     print('IARL_V1_STAGE_A2_EVAL_COMPLETE',flush=True)
 
 
+def a3_plan_check(plan):
+    """One bounded integration check of the actual A3 environment and
+    generated trainer source. No learning and no repeated model admission."""
+    import tempfile
+    import unittest
+    from m462_ppo_warmstart_run import sample_gpu
+    before=sample_gpu()
+    need(before['total_mib']==12288 and 'RTX 3060' in before['name'] and
+         before['used_mib']<plan['sampled_gpu_mib_cap'],'A3_CHECK_GPU')
+    slot=Path(tempfile.mkdtemp(prefix='iarl_v1_a3_check_',dir=STORAGE))
+    record(slot/'check.claim.json',dict(source=plan['source'],scope='A3_MIXED_AND_RESUME_ZERO_SGD'))
+    print('IARL_V1_A3_CHECK_SLOT='+str(slot),flush=True)
+    suite=unittest.defaultTestLoader.loadTestsFromName('research.active_recovery.test_terrain_recovery.TerrainRecoveryTest')
+    tests=unittest.TextTestRunner(verbosity=2).run(suite)
+    need(tests.wasSuccessful() and tests.testsRun>=18,'A3_FOCUSED_REGRESSIONS')
+    api=prepare_native(plan)
+    jax,jp,np=api['jax'],api['jp'],api['np']
+    wrapper,registry=api['wrapper'],api['registry']
+    parent=load_recovery_parent(api,plan)
+    generated=generated_ppo_source(api['raw'],api['add_fullstate_hooks'],recovery=True,resume_learning=True)
+    # Ensure that this pinned trainer actually carries env_state across
+    # epochs when num_resets_per_eval=0. No extra reset hidden in a hook.
+    need(generated.count('env_state = reset_fn(key_envs) if num_resets_per_eval > 0 else env_state')==1,
+         'A3_CONTINUOUS_COLLECTOR_SOURCE')
+    task=plan['task']
+    need(plan['training_resets_per_eval']==0 and
+         (plan['training_eval_count']-1)*5==task['proposed_rollouts_per_stage']==20 and
+         plan['checkpoint_rollouts']==[5,10,15,20] and
+         task['steps_per_rollout']*20==plan['new_training_steps_cap'] and
+         task['updates_per_rollout']*20==plan['expected_adam_updates'],'A3_PPO_SCHEDULE')
+    train=read_bank(plan,'train_bank.json')
+    env=environment_factory(api,plan,slot,'check.claim.json',fallen_bank=train)()
+    n=32
+    keys=jax.random.split(jax.random.PRNGKey(2601962),n)
+    mk=jax.random.split(jax.random.PRNGKey(2601963),n)
+    rand=tr.slope_randomizer(jax,jp,registry.get_domain_randomizer(api['ENV']),env._floor_geom_id,recovery=True)
+    mixed=training_wrapper(api,plan,env,episode_length=2,action_repeat=1,
+                           randomization_fn=functools.partial(rand,rng=mk))
+    init=jax.jit(mixed.reset)(keys);jax.block_until_ready(init)
+    seeded=np.asarray(init.info['terrain_seeded_start'])
+    need(np.any(seeded) and np.any(~seeded) and
+         np.all(np.asarray(init.info['terrain_recovery']['curriculum'])==seeded),'A3_MIXED_RESET')
+    policy=api['networks'].make_inference_fn(api['nets'])((parent[0],parent[1].policy),deterministic=True)
+    def one(state):
+        action,_=policy(state.obs,jax.random.PRNGKey(0))
+        return mixed.step(state,action)
+    run=jax.jit(one);mid=run(init);jax.block_until_ready(mid)
+    after=run(mid);jax.block_until_ready(after)
+    continuing=np.asarray(mid.done)==0
+    done=np.asarray(after.done)==1
+    need(np.any(continuing&seeded) and np.all(done[continuing]) and
+         np.all(np.asarray(mid.info['terrain_valid'])==1) and
+         np.all(np.asarray(after.info['terrain_valid'])==1) and
+         not np.any(np.asarray(mid.info['getup_command_protocol_fault'])) and
+         not np.any(np.asarray(after.info['getup_command_protocol_fault'])) and
+         not np.any(np.asarray(after.info['getup_success'])),'A3_MIXED_TERMINAL')
+    def subset(tree):return jax.tree_util.tree_map(lambda x:np.asarray(x)[done],tree)
+    exact(jax,np,subset(init.data.qpos),subset(after.data.qpos),'A3_AUTORESET_QPOS')
+    exact(jax,np,subset(init.obs),subset(after.obs),'A3_AUTORESET_OBS')
+    for k in ('terrain_recovery','terrain_a3_gait','terrain_desired_command','command'):
+        exact(jax,np,subset(init.info[k]),subset(after.info[k]),'A3_AUTORESET_'+k)
+    need(not np.array_equal(np.asarray(init.info['rng']),np.asarray(after.info['rng'])),'A3_AUTORESET_RNG')
+    del run,mixed,env,init,mid,after
+    jax.clear_caches()
+    # Actual Resume exposure using the same balanced held-out crouch keys
+    # as A2, one frozen parent arm only and a short horizon.
+    factory=environment_factory(api,plan,slot,'check.claim.json',fallen_bank=read_bank(plan,'eval_bank.json'))
+    small=dict(plan,recovery_modes=['crouch'],eval_horizon=256,eval_episodes=8,
+               eval_dispatched_controls_cap=2048)
+    ev=evaluate_recovery(api,factory,api['nets'],parent,parent,slot,small,
+                         arms=(('PROGRESSIVE_R10',parent),))
+    rows=ev['rows'];resume=sum(x['events']['resume_controls'] for x in rows)
+    gait=sum(x['events']['gait_controls'] for x in rows)
+    need(all(x['finite'] for x in rows) and resume>0 and gait>0,'A3_RESUME_SMOKE')
+    gpu=sample_gpu()
+    need(gpu['total_mib']==12288 and gpu['used_mib']<plan['sampled_gpu_mib_cap'],'A3_CHECK_GPU_FINAL')
+    result=dict(schema='IARL_V1_A3_NATIVE_SMOKE_1',source=plan['source'],
+        base_plan_sha256=sha(canonical(plan)),model_sha256=RECOVERY_PRIOR_MODEL,
+        focused_tests=tests.testsRun,projected_ppo_sha256=sha(generated.encode()),
+        mixed_lanes=n,mixed_dispatched_controls=2*n,mixed_autoreset_verified=True,
+        evaluation_episodes=8,evaluation_dispatched_controls=2048,evaluation_finite=True,
+        resume_controls=resume,gait_controls=gait,evaluation_group=receipt(slot/'evaluation_group_00.json'),
+        gpu_samples=[before,gpu],new_training_steps=0,optimizer_updates=0,
+        scientific_acceptance=False)
+    record(slot/'check.json',result)
+    print('IARL_V1_A3_CHECK_COMPLETE '+str(slot),flush=True)
+    return slot
+
+
 def recovery_check():
     """Reuse admitted whole-body model and full-fall banks. Generate only
     Stage A states, then a short matched reachability and lifecycle check."""
@@ -1429,32 +1534,24 @@ def main():
     group.add_argument('--plan',action='store_true')
     group.add_argument('--eval-plan',action='store_true')
     group.add_argument('--a2-eval-plan',action='store_true')
+    group.add_argument('--a3-plan',action='store_true')
     group.add_argument('--check',action='store_true')
     group.add_argument('--recovery-check',action='store_true')
     group.add_argument('--recovery-plan')
     group.add_argument('--run')
     group.add_argument('--worker')
     args=parser.parse_args()
-    if args.plan or args.eval_plan or args.recovery_plan or args.check or args.recovery_check:
-        raise RuntimeError('A2_ONLY_FROZEN_EVALUATION_AUTHORIZED')
-    if args.a2_eval_plan:
-        import unittest
-        suite=unittest.defaultTestLoader.loadTestsFromName('research.active_recovery.test_terrain_recovery.TerrainRecoveryTest')
-        tests=unittest.TextTestRunner(verbosity=2).run(suite)
-        need(tests.wasSuccessful() and tests.testsRun>=15,'A2_FOCUSED_REGRESSIONS')
-    if args.plan or args.eval_plan or args.a2_eval_plan:
-        plan=make_a2_plan() if args.a2_eval_plan else (make_recovery_plan(args.recovery_plan) if args.recovery_plan else (make_evaluation_plan() if args.eval_plan else make_plan()))
+    if args.plan or args.eval_plan or args.a2_eval_plan or args.recovery_plan or args.check or args.recovery_check:
+        raise RuntimeError('A3_ONLY_BOUNDED_PPO_AUTHORIZED')
+    if args.a3_plan:
+        plan=make_a3_plan()
+        plan=bind_a3_check(plan,a3_plan_check(plan))
         raw=canonical(plan);digest=sha(raw)
         path=STORAGE/('iarl_v1_terrain_plan_'+digest+'.json')
         if path.exists():need(not path.is_symlink() and path.read_bytes()==raw,'EXISTING_PLAN')
         else:write(path,raw)
-        if args.a2_eval_plan:print('IARL_V1_A2_EVAL_PLAN_FILE='+str(path),flush=True)
-        print(('IARL_V1_A2_EVAL_PLAN_SHA256=' if args.a2_eval_plan else
-               'IARL_V1_RECOVERY_PLAN_SHA256=' if args.recovery_plan else
-               'IARL_V1_TERRAIN_EVAL_PLAN_SHA256=' if args.eval_plan else
-               'IARL_V1_TERRAIN_PLAN_SHA256=')+digest,flush=True)
-    elif args.check:short_check()
-    elif args.recovery_check:recovery_check()
+        print('IARL_V1_A3_PLAN_FILE='+str(path),flush=True)
+        print('IARL_V1_A3_PLAN_SHA256='+digest,flush=True)
     elif args.run:supervise(args.run)
     else:
         d=args.worker
