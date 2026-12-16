@@ -660,6 +660,8 @@ def make_b2_plan():
         policies=['B2_PARENT','B2_R20'],deadline_seconds=7200)
     plan['task']=dict(plan['task'],optimizer_policy='fresh Adam after B2 mapping/reward change')
     plan['b2_retained_screening']=retained_b2_screening(plan)
+    plan['b2_r3_evidence']=retained_b2_r3_probe(plan)
+    plan['b2_wrist_authority']=True
     return plan
 
 
@@ -677,7 +679,7 @@ def retained_b2_screening(plan,destination=None):
     # Only source/tree and this retained-prefix binding may change.
     need(old['source']=='efe599b0555b3711d7ab960d1436fbd888287f76' and
          {k:v for k,v in old.items() if k not in ('source','tree')}==
-         {k:v for k,v in plan.items() if k not in ('source','tree','b2_retained_screening')},
+         {k:v for k,v in plan.items() if k not in ('source','tree','b2_retained_screening','b2_r3_evidence','b2_wrist_authority')},
          'B2_SCREENING_PLAN_DRIFT')
     terminal=json.loads(read_pinned(prior/'terminal.json',pins['terminal.json']))
     log=read_pinned(prior/'worker.log',pins['worker.log'])
@@ -727,6 +729,73 @@ def retained_b2_screening(plan,destination=None):
         for name in sorted(copied):
             need(write(destination/name,read_pinned(prior/name,pins[name]))==pins[name],'B2_SCREENING_COPY')
     return binding
+
+
+def b2_joint_attribution(np,arrays,ranges):
+    """Independent per-joint position excess at measured control boundaries."""
+    r=np.asarray(ranges,np.float32)
+    need(r.shape==(29,2) and np.isfinite(r).all() and np.all(r[:,0]<=r[:,1]),'B2_JOINT_RANGES')
+    out={}
+    for label in ('legacy','anchored'):
+        q=np.asarray(arrays[label+'_qpos'])[...,7:]
+        live=np.asarray(arrays[label+'_live'],bool)
+        e=np.maximum(np.maximum(r[:,0]-q,q-r[:,1]),0.)
+        need(q.shape==live.shape+(29,) and np.isfinite(e[live]).all()
+             and np.array_equal(e.max(-1)[live],arrays[label+'_joint_excess'][live]),'B2_JOINT_EXCESS_READBACK')
+        e=np.where(live[...,None],e,0.)
+        tick,lane,joint=map(int,np.unravel_index(np.argmax(e),e.shape))
+        out[label]=dict(max_by_joint_rad=e.max((0,1)).tolist(),
+            exceed_count_by_joint=(e>1e-6).sum((0,1)).tolist(),peak_tick=tick,peak_lane=lane,
+            peak_joint_index=joint,peak_rad=float(e[tick,lane,joint]))
+    return out
+
+
+def retained_b2_r3_probe(plan):
+    """Bind the observed physical STOP; no relaxation or replay of the old claim."""
+    import numpy as np
+    import io
+    digest='43dd15da7acb58ab39b29f0ce68296dbd56044239fbd6b3ecf0d433c491b1332'
+    slot=STORAGE/('iarl_v1_terrain_once_'+digest)
+    pins={'plan.json':dict(bytes=36472,sha256=digest),
+          'terminal.json':dict(bytes=258,sha256='f1f0872322445de3651b76d42339174d13f323a5c89633bb5e67d0beadc5ea81'),
+          'b2_probe.json':dict(bytes=1867,sha256='3964f4f20b8c82aa621c57871b8107c50eae12ef99303201c3f4b90936dba681'),
+          'b2_probe.npz':dict(bytes=732810,sha256='c49bec9e4d193038df2ef309271ad7fdde80b49a48ff8b322b9e84ca578cf38f'),
+          'b2_admission.json':dict(bytes=1157,sha256='87181cac1a22f7e557d4e0ad5dee3c1d39c296bb23ecea82528e963ba2cc0608')}
+    old=json.loads(read_pinned(slot/'plan.json',pins['plan.json']))
+    need(old['source']=='0585cf13abbc739cc513cb897c7b401d4190cc1e' and
+         {k:v for k,v in old.items() if k not in ('source','tree')}==
+         {k:v for k,v in plan.items() if k not in ('source','tree','b2_r3_evidence','b2_wrist_authority')},
+         'B2_R3_PLAN_DRIFT')
+    term=json.loads(read_pinned(slot/'terminal.json',pins['terminal.json']))
+    probe=json.loads(read_pinned(slot/'b2_probe.json',pins['b2_probe.json']))
+    adm=json.loads(read_pinned(slot/'b2_admission.json',pins['b2_admission.json']))
+    need(term['status']=='STOP' and term['worker_rc']==1 and adm['accepted'] is False and
+         adm['zero_sgd'] is True and adm['probe']==pins['b2_probe.json'] and
+         adm['selected']==plan['b2_retained_screening']['selected'] and probe['trace']==pins['b2_probe.npz'],
+         'B2_R3_STOP_RECEIPT')
+    constraint_pin=dict(bytes=21253,sha256='e08efed2344acc4a319f77628a58dad71f50bcdade8b02e6603726b09c3c5936')
+    constraint=json.loads(read_pinned(Path(plan['b2_prior']['slot'])/'b_constraint_review.json',constraint_pin))
+    need(constraint['model_sha256']==plan['recovery_check']['model_sha256'] and
+         constraint['joint_names'][20]=='left_wrist_pitch_joint' and
+         constraint['joint_names'][27]=='right_wrist_pitch_joint','B2_R3_CONSTRAINT_BINDING')
+    ranges=constraint['mjx']['jnt_range'][1:]
+    with np.load(io.BytesIO(read_pinned(slot/'b2_probe.npz',pins['b2_probe.npz'])),allow_pickle=False) as data:
+        arrays={k:data[k] for k in data.files}
+    for label in ('legacy','anchored'):
+        b2_verify_probe_clock(np,arrays[label+'_live'],arrays[label+'_clock'],arrays[label+'_truncation'],
+            plan['b2_probe']['controls'],plan['b2_probe']['lanes'])
+    shared=b2_verify_shared_probe(np,arrays,plan['b2_probe'])
+    score=b2_probe_report(np,arrays,plan['b2_probe'])
+    need(all(probe[k]==v for k,v in shared.items()) and all(probe[k]==v for k,v in score.items())
+         and score['accepted'] is False and len(score['gates'])==7 and
+         [k for k,v in score['gates'].items() if not v]==['no_worse_excess'],'B2_R3_SCORE')
+    attr=b2_joint_attribution(np,arrays,ranges)
+    need(attr['anchored']['peak_joint_index']==27 and attr['anchored']['peak_lane']==4 and
+         attr['anchored']['peak_tick']==39 and attr['legacy']['peak_joint_index']==20,
+         'B2_R3_WRIST_ATTRIBUTION')
+    return dict(slot=str(slot),pins=pins,constraint_pin=constraint_pin,attribution=attr,
+        wrist_pitch_authority_rad=.5,indices=[20,27],scope='seeded kneel before first stabilization',
+        rationale='restore nominal wrist pitch authority about settled ctrl; preserve other targets and physical limits')
 
 
 def b_bank(plan,name):
@@ -1095,7 +1164,8 @@ def environment_factory(api,plan,slot,claim_name,*,fallen_bank=None):
             objective_alignment=plan.get('objective_alignment',False),
             functional_handoff=plan.get('functional_handoff',False),bounded_nominal=bounded_nominal,
             kneel_learning=plan.get('kneel_learning',False),b2_mapping=plan.get('b2_mapping',False),
-            b2_reward=plan.get('b2_reward',False),b2_probe_mode=plan.get('b2_probe_mode',False))
+            b2_reward=plan.get('b2_reward',False),b2_probe_mode=plan.get('b2_probe_mode',False),
+            b2_wrist_authority=plan.get('b2_wrist_authority',False))
         need(seen[-1] is env,'ENVIRONMENT_ID')
         if fallen_bank is not None and 'recovery_check' in plan:
             need(env._recovery_contact_receipt['model_sha256']==plan['recovery_check']['model_sha256'],
@@ -1385,6 +1455,7 @@ def b2_reachability_probe(api,slot,plan,parent):
         env=environment_factory(api,trial,slot,'worker.json',fallen_bank=bank)(
             evaluation=(0.,.2),recovery_mode='kneel',bounded_nominal=True)
         task=EpisodeWrapper(VmapWrapper(env),episode_length=horizon+1,action_repeat=1)
+        arrays['model_joint_range']=np.asarray(env.mjx_model.jnt_range[1:])
         init=jax.jit(task.reset)(keys);jax.block_until_ready(init)
         for k,v in b2_probe_initial_arrays(init).items():arrays['reset_'+k]=np.asarray(jax.device_get(v))
         need(all(np.isfinite(v).all() for v in arrays.values()),'B2_PROBE_RESET_NONFINITE')
@@ -1430,6 +1501,7 @@ def b2_reachability_probe(api,slot,plan,parent):
         pin=save_trace()
         shared=b2_verify_shared_probe(np,arrays,c)
         out=b2_probe_report(np,arrays,c)
+        out['joint_attribution']=b2_joint_attribution(np,arrays,arrays['model_joint_range'])
         out.update(trace=pin,reset_model='one exact admitted model and reset, no domain randomization',
             zero_sgd=True,wrapped_clock='Brax EpisodeWrapper/VmapWrapper; horizon+1; action_repeat=1',
             wrapped_clock_verified=True,**shared)
@@ -2395,6 +2467,8 @@ def supervise(digest):
                 shared=b2_verify_shared_probe(np,arrays,plan['b2_probe'])
                 need(all(probe[k]==v for k,v in shared.items()),'B2_SHARED_PROBE_READBACK')
                 recomputed=b2_probe_report(np,arrays,plan['b2_probe'])
+                need(probe['joint_attribution']==b2_joint_attribution(np,arrays,arrays['model_joint_range']),
+                     'B2_JOINT_ATTRIBUTION_READBACK')
             need(recomputed['accepted'] and all(probe[k]==v for k,v in recomputed.items()) and
                  probe['wrapped_clock_verified'] is True,'B2_PROBE_READBACK')
             need(admission['new_screening_controls']==0 and
@@ -2526,7 +2600,7 @@ def main():
         import unittest
         suite=unittest.defaultTestLoader.loadTestsFromName('research.active_recovery.test_terrain_recovery.TerrainRecoveryTest')
         tests=unittest.TextTestRunner(verbosity=2).run(suite)
-        need(tests.wasSuccessful() and tests.testsRun>=40,'B2_FOCUSED_REGRESSIONS')
+        need(tests.wasSuccessful() and tests.testsRun>=42,'B2_FOCUSED_REGRESSIONS')
         plan=make_b2_plan()
         raw=canonical(plan);digest=sha(raw)
         path=STORAGE/('iarl_v1_terrain_plan_'+digest+'.json')
