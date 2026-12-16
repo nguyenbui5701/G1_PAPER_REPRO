@@ -790,22 +790,43 @@ def build_fallen_bank(mujoco,model,*,seed=2601630,per_posture=2,model_sha256=Non
     pose=model.keyframe('knees_bent').qpos.copy()
     if not isinstance(model_sha256,str) or len(model_sha256)!=64:
         raise ValueError('RECOVERY_BANK_MODEL_PIN')
-    if sum(floor in (a,b) for a,b in zip(model.pair_geom1,model.pair_geom2))<=2:
+    ground_geoms=np.asarray([b if a==floor else a
+        for a,b in zip(model.pair_geom1,model.pair_geom2) if floor in (a,b)])
+    if len(ground_geoms)<=2:
         raise ValueError('RECOVERY_BANK_FEET_ONLY_MODEL')
+    kinds=model.geom_type[ground_geoms]
+    box=kinds==mujoco.mjtGeom.mjGEOM_BOX
+    capsule=kinds==mujoco.mjtGeom.mjGEOM_CAPSULE
+    if not np.all(box|capsule|(kinds==mujoco.mjtGeom.mjGEOM_SPHERE)):
+        raise ValueError('RECOVERY_BANK_GROUND_PRIMITIVE')
+    sizes=model.geom_size[ground_geoms]
     results=[];witnesses=[]
     starts=(('prone',np.array([0.,1.,0.])),('supine',np.array([0.,-1.,0.])),
             ('left',np.array([-1.,0.,0.])),('right',np.array([1.,0.,0.])))
     for name,axis in starts:
+        # The neutral, high drop rolls onto the back. Start lateral
+        # releases near their actual collision surfaces with reachable
+        # motor targets that can produce distinct support configurations.
+        lateral=name in ('left','right')
+        tilt=.35 if lateral else .10
+        spread=.5 if lateral else .04
         count=0
-        for attempt in range(per_posture*12):
+        for attempt in range(per_posture*(24 if lateral else 12)):
             d=mujoco.MjData(model)
             q=pose.copy()
-            angle=math.pi/2+rng.uniform(-.10,.10)
+            angle=math.pi/2+rng.uniform(-tilt,tilt)
             q[3:7]=np.r_[math.cos(angle/2),axis*math.sin(angle/2)]
             q[:2]=0.;q[2]=.80
-            q[7:]=np.clip(q[7:]+rng.uniform(-.04,.04,29),model.jnt_range[1:,0],model.jnt_range[1:,1])
+            q[7:]=np.clip(q[7:]+rng.uniform(-spread,spread,29),model.jnt_range[1:,0],model.jnt_range[1:,1])
             d.qpos[:]=q;d.qvel[:]=0.
             d.ctrl[:]=np.clip(q[7:],model.actuator_ctrlrange[:,0],model.actuator_ctrlrange[:,1])
+            if lateral:
+                mujoco.mj_kinematics(model,d)
+                z_axis=d.geom_xmat[ground_geoms].reshape(-1,3,3)[:,2,:]
+                extent=np.where(box,np.sum(np.abs(z_axis)*sizes,axis=1),
+                                sizes[:,0]+np.where(capsule,np.abs(z_axis[:,2])*sizes[:,1],0.))
+                clearance=np.min(d.geom_xpos[ground_geoms,2]-extent)
+                d.qpos[2]+=.005-clearance
             mujoco.mj_forward(model,d)
             for _ in range(round(1.5/model.opt.timestep)):
                 mujoco.mj_step(model,d)
