@@ -808,19 +808,27 @@ class _WP5CompiledForward:
         # Only combine exact boolean reductions over already evaluated leaves.
         # Never fuse force, contact, quaternion normalization or Euler arithmetic
         # into this kernel: their numerical contracts remain independent.
-        def solve_checks(data,solved,ex,h,tolerance,meaninertia):
+        self.solve_check_names=('qvel_identity','model_tolerance','model_meaninertia',
+            'termination','status','gradient_stop','gradient_finite','gradient_below_tolerance',
+            'finite_data','warmstart_identity','control_identity')
+        def solve_fields(data,solved,ex,h,tolerance,meaninertia):
             need(data.qvel.shape==solved.qvel.shape and data.qvel.dtype==solved.qvel.dtype==jp.float32,
                  'WP5 compiled M1 velocity identity schema')
             qvel_exact=jp.array_equal(jax.lax.bitcast_convert_type(data.qvel,jp.uint32),
                                      jax.lax.bitcast_convert_type(solved.qvel,jp.uint32))
-            return (qvel_exact & jp.all(ex['tolerance']==tolerance) &
-                jp.all(ex['meaninertia']==meaninertia) & jp.all(h['termination']==1) &
-                jp.all((h['status']==0)|(h['status']==1)) & jp.all(ex['gradient_stop']) &
-                jp.all(jp.isfinite(ex['scaled_gradient'])) &
-                jp.all(ex['scaled_gradient']<ex['tolerance']) & finite(solved) &
-                jp.array_equal(solved.qacc,solved.qacc_warmstart) &
-                jp.array_equal(solved.ctrl,data.ctrl))
+            return jp.stack((qvel_exact,jp.all(ex['tolerance']==tolerance),
+                jp.all(ex['meaninertia']==meaninertia),jp.all(h['termination']==1),
+                jp.all((h['status']==0)|(h['status']==1)),jp.all(ex['gradient_stop']),
+                jp.all(jp.isfinite(ex['scaled_gradient'])),
+                jp.all(ex['scaled_gradient']<ex['tolerance']),finite(solved),
+                jp.array_equal(solved.qacc,solved.qacc_warmstart),
+                jp.array_equal(solved.ctrl,data.ctrl)))
+        def solve_checks(data,solved,ex,h,tolerance,meaninertia):
+            return jp.all(solve_fields(data,solved,ex,h,tolerance,meaninertia))
         self.solve_checks=jax.jit(solve_checks)
+        # Same predicates, no new dynamics. Used only for attribution on
+        # failed solves; a successful control pays no extra transfer.
+        self.solve_lane_fields=jax.jit(jax.vmap(solve_fields,in_axes=(0,0,0,0,None,None)))
         self.physical_checks=jax.jit(lambda excess,contact,flags:
             jp.all(jp.stack([jp.all(jp.isfinite(x))&jp.all(x==0) for x in excess]+
                             [jp.all(x==0) for x in contact]+[jp.all(x) for x in flags])))
@@ -2290,19 +2298,40 @@ def wp2_control_capture(jax,jp,forward,euler,full_m,sample,contact_sample,model,
         if full_control or reset_only:
             from .lf1_r4_solver_exit_witness import read_wp3_normalized_carry
             if research_batch:
-                position_identity=raw.shape==ev.shape and all(a.shape==z.shape==(36,) and a.dtype==z.dtype==np.float32 and
+                position_flags=np.asarray([a.shape==z.shape==(36,) and a.dtype==z.dtype==np.float32 and
                     all(np.isfinite(x).all() and abs(float(np.linalg.norm(x[3:7].astype(np.float64)))-1.)<=1e-5
                         for x in (a,z)) and (a.tobytes()==z.tobytes() or read_wp3_normalized_carry(a,z))
-                    for a,z in zip(raw,ev))
+                    for a,z in zip(raw,ev)],np.bool_)
+                position_identity=raw.shape==ev.shape and bool(position_flags.all())
             else:
                 norm_ok=all(x.shape==(36,) and x.dtype==np.float32 and np.isfinite(x).all()
                     and abs(float(np.linalg.norm(x[3:7].astype(np.float64)))-1.)<=1e-5 for x in (raw,ev))
                 position_identity=norm_ok and (position_identity or read_wp3_normalized_carry(raw,ev))
         if compiled_forward is not None:
             need(getattr(model,'nq',None)==36,'WP5 compiled physical model scope')
-            ok=(position_identity and tree_schema_valid(solved) and
+            schema_ok=tree_schema_valid(solved)
+            ok=(position_identity and schema_ok and
                 bool(jax.device_get(compiled_forward.solve_checks(data,solved,ex,h,
                     model.opt.tolerance,model.stat.meaninertia))))
+            if not ok and profile and schema_ok and research_batch and (full_control or reset_only):
+                # Failure-only same-solve lane witnesses. Do not dispatch
+                # another forward, repair a state or change the STOP gate.
+                flags,term,status,gradient,tol=jax.device_get((
+                    compiled_forward.solve_lane_fields(data,solved,ex,h,
+                        model.opt.tolerance,model.stat.meaninertia),
+                    h['termination'],h['status'],ex['scaled_gradient'],ex['tolerance']))
+                rows=[]
+                for i,passed in enumerate(np.asarray(flags)):
+                    failed=[k for k,v in zip(compiled_forward.solve_check_names,passed) if not v]
+                    if i>=len(position_flags) or not position_flags[i]:failed.append('qpos_identity')
+                    if failed:
+                        rows.append(dict(lane=int(step_ids[i]),failed=failed,
+                            termination=int(term[i]),status=int(status[i]),
+                            scaled_gradient=float(gradient[i]) if np.isfinite(gradient[i]) else None,
+                            tolerance=float(tol[i]) if np.isfinite(tol[i]) else None))
+                print('WP5_SOLVE_STOP_ATTRIBUTION '+json.dumps(dict(shard=operation.out.parent.name,
+                    control=operation.index,substep=len(prefix),forward=forwards-1,rows=rows),
+                    sort_keys=True,separators=(',',':')),flush=True)
         else:
             ok=(exact_model_scale and position_identity and same_state('qvel') and bool(jp.all(h['termination']==1)) and bool(jp.all((h['status']==0)|(h['status']==1)))
                 and bool(jp.all(ex['gradient_stop'])) and bool(jp.all(jp.isfinite(ex['scaled_gradient'])))
