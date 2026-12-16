@@ -2768,3 +2768,7 @@ MD-48–54 added. Existing transaction/learner/reader code reduces device and pa
 
 ### LF1 v2.6.0-LF — Mixed-width continuation and lossless evidence
 Add exact cumulative counter contract, shared learner/sharded fullstate and authenticated carry aliases; reuse independently read pre/transition operands and decoded pre-SGD state anchors. Explicit continuation learner/audit/journal mode only. No new trainer, no changes to frozen physical/numerical limits or LF0 immutable files. No native readiness or measured speedup; focused pinned tests pending, full-width worker integration still held.
+
+
+### LF1 v2.6.1-LF — Continued native optimization and progressive curriculum
+Reduce duplicate resident rollout copies, optimizer/state decoding and per-leaf synchronization; cache compiled optimizer kernels in existing authorized transaction only. Prepare distinct 8192-lane continuation projection, mixed-width learner/reader and exact indexed checkpoint restore. Generalize existing LF1 scientific trial transport to LF1–LF3 stage/tier, advisory retention/progression and prospective raw audit window retention. No GPU/SGD or new runtime authority. Pinned tests and full native continuous worker integration pending.
