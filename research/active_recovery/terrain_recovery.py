@@ -108,7 +108,7 @@ def recovery_next_command(xp,old_command,refreshed_command,desired,carry,fall_ev
 def recovery_transition(xp, old, *, height, up, angular_speed, tracking_error,
                         command_norm, forward_progress, nonfoot_ground_contact, both_feet,
                         valid, reset, seeded_fallen_reset, support_side, spec=RecoverySpec(),
-                        curriculum_seed=False):
+                        curriculum_seed=False,kneel_seed=False):
     """Post-physics event accounting, before any AutoReset.
 
     height is measured relative to the actual local ground plane; up is
@@ -158,7 +158,9 @@ def recovery_transition(xp, old, *, height, up, angular_speed, tracking_error,
              curriculum=old['curriculum'])
     fresh=recovery_initial(xp)
     seeded=reset&good&seeded_fallen_reset&fallen
-    intermediate=reset&good&curriculum_seed&(height>=.38)&(height<spec.upright_height)&(up>=.80)&both_feet&~nonfoot_ground_contact
+    crouched=curriculum_seed&(height>=.38)&(height<spec.upright_height)&(up>=.80)&both_feet&~nonfoot_ground_contact
+    kneeling=kneel_seed&(height>=.20)&(height<.55)&(up>=.70)&nonfoot_ground_contact
+    intermediate=reset&good&(crouched|kneeling)
     fresh['phase']=xp.where(seeded|intermediate,FALLEN,FLAT).astype(i)
     fresh['seen_fall']=seeded|intermediate
     fresh['seeded_fall']=seeded
@@ -637,7 +639,7 @@ def a4_trace_report(np,trace,mode):
     for k in ('left_load_bw','right_load_bw','tracking_norm','slip','ctrl_excess','joint_excess'):
         if np.any(d[k][valid]<0):raise ValueError('A4_TRACE_NEGATIVE_'+k)
     onset=np.flatnonzero(valid&(d['stabilized']>0))
-    start=(int(onset[0])+1 if len(onset) else None) if mode=='crouch' else c['nominal_start_tick']
+    start=(int(onset[0])+1 if len(onset) else None) if mode in ('crouch','kneel') else c['nominal_start_tick']
     command=np.stack([d['command_x'],d['command_y'],d['command_yaw']],axis=1)
     cmd=np.all(np.abs(command-np.asarray(c['command']))<=1e-6,axis=1)
     eligible=valid&cmd&(d['upright']>0)&(d['nonfoot']==0)&(d['fatal']==0)&(d['timeout']==0)
@@ -698,7 +700,57 @@ def a4_trace_report(np,trace,mode):
         windows=windows)
 
 
-def build_native_environment(root,config,claim,*,recovery=False,evaluation=None,fallen_bank=None,recovery_mode='mixed',progressive=False,expanded=True,phase_commands=False,resume_learning=False,objective_alignment=False):
+A5_EVENTS=('functional_handoff','post_handoff_control','post_handoff_fall')
+
+
+def a5_window_initial(xp):
+    i=xp.int32
+    return dict(started=xp.asarray(False),finished=xp.asarray(False),accepted=xp.asarray(False),
+        tick=xp.asarray(0,i),windows=xp.asarray(0,i),passed=xp.asarray(True),
+        good=xp.asarray(True),sums=xp.zeros(6,xp.float32),loaded=xp.asarray(0,i),
+        last=xp.asarray(0,i),dwell_side=xp.asarray(0,i),dwell=xp.asarray(0,i),switches=xp.asarray(0,i))
+
+
+def a5_window_step(xp,old,*,start,valid,terminal,upright,nonfoot,command,
+                   errors2,dx,forward,slip,excess,loads_bw,support_side):
+    """Fixed first two A4 windows, online. No strict success credit.
+    Start event is not itself a walking control. Failed windows cannot retry."""
+    i=xp.int32
+    collecting=old['started']&~old['finished']
+    eligible=(valid&~terminal&upright&~nonfoot&
+              xp.all(xp.abs(command-xp.asarray([.2,0.,0.],xp.float32))<=1e-6))
+    operands=xp.concatenate((errors2,xp.stack((dx,forward,slip)),excess,loads_bw))
+    good=eligible&xp.all(xp.isfinite(operands))&xp.all(excess<=1e-6)&xp.all(excess>=0)&xp.all(loads_bw>=0)
+    loaded=loads_bw>.01
+    side=xp.where(loaded[0]&~loaded[1],1,xp.where(loaded[1]&~loaded[0],2,0)).astype(i)
+    single=eligible&(side>0)&(support_side==side)
+    dwell=xp.where(single,xp.where(old['dwell_side']==side,old['dwell']+1,1),0).astype(i)
+    confirmed=single&(dwell>=3)
+    last=xp.where(eligible&(support_side>=0),xp.where(confirmed,side,old['last']),0).astype(i)
+    switches=old['switches']+(confirmed&(old['last']>0)&(side!=old['last'])).astype(i)
+    sums=old['sums']+xp.concatenate((errors2,xp.stack((dx,forward,slip))))
+    coverage=old['loaded']+xp.any(loaded).astype(i)
+    tick=old['tick']+1
+    complete=collecting&(tick==100)
+    window_ok=(old['good']&good&xp.all(xp.isfinite(sums))&
+        xp.all(sums[:3]<=xp.asarray([2.25,2.25,9.],xp.float32))&
+        (sums[3]>=.20)&(sums[4]>=10.)&(sums[5]<=15.)&(coverage>=95)&(switches>=2))
+    passed=old['passed']&window_ok
+    finished=complete&(old['windows']==1)
+    pulse=finished&passed
+    new=dict(started=old['started']|start,finished=old['finished']|finished,
+        accepted=old['accepted']|pulse,tick=xp.where(complete,0,tick).astype(i),
+        windows=old['windows']+complete.astype(i),
+        passed=xp.where(complete,passed,old['passed']),
+        good=xp.where(complete,True,old['good']&good),
+        sums=xp.where(complete,xp.zeros_like(sums),sums),loaded=xp.where(complete,0,coverage).astype(i),
+        last=xp.where(complete,0,last).astype(i),dwell_side=xp.where(complete|~single,0,side).astype(i),
+        dwell=xp.where(complete,0,dwell).astype(i),switches=xp.where(complete,0,switches).astype(i))
+    new={k:(v if k=='started' else xp.where(collecting,v,old[k])) for k,v in new.items()}
+    return new,pulse
+
+
+def build_native_environment(root,config,claim,*,recovery=False,evaluation=None,fallen_bank=None,recovery_mode='mixed',progressive=False,expanded=True,phase_commands=False,resume_learning=False,objective_alignment=False,functional_handoff=False,bounded_nominal=False):
     """Original V1 call chain with isolated, reversible slope task projection.
 
     Construct only in the new authorized runtime; preserve all historical
@@ -719,7 +771,7 @@ def build_native_environment(root,config,claim,*,recovery=False,evaluation=None,
     old={p:source(root,p,b) for p,b in h.SOURCE_BLOBS.items()}
     raw=Path(inspect.getfile(joystick)).read_text()
     h.require(blob(raw)==JOYSTICK_BLOB,'TERRAIN_JOYSTICK_PIN')
-    h.require(recovery_mode in ('mixed','seeded','prone','supine','left','right','upright','fall_exposure','crouch'),
+    h.require(recovery_mode in ('mixed','seeded','prone','supine','left','right','upright','fall_exposure','crouch','kneel'),
               'RECOVERY_MODE')
     h.require((not recovery and fallen_bank is None) or (recovery and fallen_bank is not None),
               'TERRAIN_RECOVERY_SEED_BANK')
@@ -730,19 +782,20 @@ def build_native_environment(root,config,claim,*,recovery=False,evaluation=None,
                   and len(qbank)>=4 and qbank.dtype==vbank.dtype==np.float32
                   and np.isfinite(qbank).all() and np.isfinite(vbank).all()
                   and (set(fallen_bank['posture'])=={'prone','supine','left','right'} or
-                       progressive and set(fallen_bank['posture']) in ({'crouch'},{'prone','supine','left','right','crouch'}))
+                       progressive and set(fallen_bank['posture']) in ({'crouch'},{'kneel'},{'prone','supine','left','right','crouch'}))
                   and len(fallen_bank['posture'])==len(qbank),'RECOVERY_BANK_SCHEMA')
         postures=list(fallen_bank['posture'])
         ctrl_bank=np.asarray(fallen_bank.get('ctrl',qbank[:,7:]))
         h.require(ctrl_bank.shape==(len(qbank),29) and ctrl_bank.dtype==np.float32 and
                   np.isfinite(ctrl_bank).all() and
-                  ('crouch' not in postures or 'ctrl' in fallen_bank),'RECOVERY_BANK_CTRL')
-        if recovery_mode in ('prone','supine','left','right','crouch'):
+                  (not any(p in ('crouch','kneel') for p in postures) or 'ctrl' in fallen_bank),'RECOVERY_BANK_CTRL')
+        if recovery_mode in ('prone','supine','left','right','crouch','kneel'):
             idx=[i for i,p in enumerate(postures) if p==recovery_mode]
             qbank,vbank=qbank[idx],vbank[idx]
             ctrl_bank=ctrl_bank[idx]
             postures=[postures[i] for i in idx]
         crouch_bank=np.asarray([p=='crouch' for p in postures],dtype=bool)
+        kneel_bank=np.asarray([p=='kneel' for p in postures],dtype=bool)
     h.require(evaluation is None or (type(evaluation) is tuple and len(evaluation)==2 and
               evaluation[0] in (0.,math.pi) and evaluation[1] in (.2,.6)),'TERRAIN_EVAL_SCOPE')
     scope=dict(vars(joystick),terrain_height=local_height,terrain_reset=rotate_reset)
@@ -868,16 +921,21 @@ def build_native_environment(root,config,claim,*,recovery=False,evaluation=None,
                     jp.asarray([evaluation[1],0.,0.],jp.float32))
 
         def _terrain_suppress_push(self,info):
-            return (info['terrain_recovery']['seen_fall'] & ~info['terrain_recovery']['paid']
-                    if recovery else jp.asarray(False))
+            return ~self._terrain_allow_refresh(info) if recovery else jp.asarray(False)
 
         def _progressive_target(self,state,action):
             if not expanded:return self._default_pose+action*self._config.action_scale
             carry=state.info['terrain_recovery']
             w=recovery_witness(jp,self,state,state.info['command'])
-            return progressive_target(jp,self._default_pose,action,self.mjx_model.jnt_range[1:],
-                self.mjx_model.actuator_ctrlrange,w['height'],w['up'],
-                carry['seen_fall']&~carry['paid'])
+            active=carry['seen_fall']&~carry['paid']
+            if functional_handoff:active=active&~state.info['terrain_a5_window']['accepted']
+            target=progressive_target(jp,self._default_pose,action,self.mjx_model.jnt_range[1:],
+                self.mjx_model.actuator_ctrlrange,w['height'],w['up'],active)
+            if bounded_nominal:
+                nominal=progressive_target(jp,self._default_pose,action,self.mjx_model.jnt_range[1:],
+                    self.mjx_model.actuator_ctrlrange,jp.asarray(.65),jp.asarray(.90),jp.asarray(True))
+                target=jp.where(active,target,nominal)
+            return target
 
         def _terrain_seed_pose(self,qpos,qvel,rng):
             if not recovery:
@@ -885,7 +943,7 @@ def build_native_environment(root,config,claim,*,recovery=False,evaluation=None,
             k1,k2=jax.random.split(jax.random.fold_in(rng,2601603))
             flat=jp.all(self.mjx_model.geom_quat[self._floor_geom_id,1:]==0)
             seeded=(jax.random.bernoulli(k1,.5)&flat if recovery_mode=='mixed'
-                    else jp.asarray(recovery_mode in ('seeded','prone','supine','left','right','crouch'))&flat)
+                    else jp.asarray(recovery_mode in ('seeded','prone','supine','left','right','crouch','kneel'))&flat)
             ix=jax.random.randint(k2,(),0,len(qbank))
             fallen=jp.asarray(qbank)[ix].at[:2].add(qpos[:2])
             # MJX kinematics uses qpos - qpos0. Transport the settled CPU
@@ -904,12 +962,13 @@ def build_native_environment(root,config,claim,*,recovery=False,evaluation=None,
             # qpos has already been moved into the randomized lane frame;
             # transport the settled target by the same offset, preserving PD load.
             error=jp.asarray(ctrl_bank)[index]-jp.asarray(qbank)[index,7:]
-            crouched=seeded&jp.asarray(crouch_bank)[index]
+            crouched=seeded&(jp.asarray(crouch_bank)[index]|jp.asarray(kneel_bank)[index])
             return jp.where(crouched,qpos[7:]+error,qpos[7:])
 
         def _terrain_allow_refresh(self,info):
             carry=info['terrain_recovery']
-            return ~carry['seen_fall']|carry['paid']
+            completed=info['terrain_a5_window']['accepted'] if functional_handoff else jp.asarray(False)
+            return ~carry['seen_fall']|carry['paid']|completed
 
         def reset(self,rng):
             s=vn['terrain_v1_reset'](self,rng)
@@ -917,12 +976,18 @@ def build_native_environment(root,config,claim,*,recovery=False,evaluation=None,
             if recovery:
                 w=recovery_witness(jp,self,s,s.info['command'])
                 intermediate=s.info['terrain_seeded_start']&jp.asarray(crouch_bank)[jp.maximum(s.info['terrain_seed_index'],0)]
+                kneeling=s.info['terrain_seeded_start']&jp.asarray(kneel_bank)[jp.maximum(s.info['terrain_seed_index'],0)]
                 carry,events=recovery_transition(jp,recovery_initial(jp),**w,
-                    reset=jp.asarray(True),seeded_fallen_reset=s.info['terrain_seeded_start']&~intermediate,
-                    curriculum_seed=intermediate)
+                    reset=jp.asarray(True),seeded_fallen_reset=s.info['terrain_seeded_start']&~intermediate&~kneeling,
+                    curriculum_seed=intermediate,kneel_seed=kneeling)
                 seeded_ok=~s.info['terrain_seeded_start']|carry['seeded_fall']|carry['curriculum']
                 seeded_ok=seeded_ok&(~s.info['terrain_seeded_start']|~self._get_termination(s.data))
-                loads=recovery_contact_loads(jp,self,s.data)
+                loads=recovery_contact_loads(jp,self,s.data,kneel=functional_handoff)
+                if functional_handoff:
+                    bw=loads['terrain_bodyweight_n']
+                    seeded_ok=seeded_ok&(~kneeling|((loads['terrain_left_shin_n']>.01*bw)&
+                        (loads['terrain_right_shin_n']>.01*bw)&(loads['terrain_other_ground_n']<=.01*bw)&
+                        (loads['terrain_ground_normal_n']>.5*bw)&~loads['terrain_other_ground_active']))
                 seeded_ok=seeded_ok&(~s.info['terrain_seeded_start']|jp.where(intermediate,
                      (loads['terrain_ground_normal_n']>.5*loads['terrain_bodyweight_n'])&
                      (loads['terrain_nonfoot_normal_n']<=.01*loads['terrain_bodyweight_n']),
@@ -944,6 +1009,9 @@ def build_native_environment(root,config,claim,*,recovery=False,evaluation=None,
                     events.update({k:jp.asarray(0.,jp.float32) for k in
                         ('a4_nonfoot','a4_support','a4_tracking','a4_forward','a4_native_reward','a4_legacy_reward',
                          'a4_vx_error','a4_vy_error','a4_yaw_error')})
+                if functional_handoff:
+                    s=s.replace(info={**s.info,'terrain_a5_window':a5_window_initial(jp)})
+                    events.update({k:jp.asarray(0.,jp.float32) for k in A5_EVENTS})
                 ev=recovery_metrics(jp,events)
                 s=s.replace(info={**s.info,'terrain_recovery':carry,
                                   **{k:v for k,v in ev.items()}},
@@ -957,9 +1025,10 @@ def build_native_environment(root,config,claim,*,recovery=False,evaluation=None,
                 # The recovery AutoReset adapter restores all reset history.
                 # No lifecycle reinitialization on an ordinary control.
                 prior=state.info['terrain_recovery']
+                post_functional=state.info['terrain_a5_window']['accepted'] if functional_handoff else jp.asarray(False)
                 if phase_commands:
                     desired=state.info['terrain_desired_command']
-                    active=prior['seen_fall']&~prior['paid']
+                    active=prior['seen_fall']&~prior['paid']&~post_functional
                     expected=recovery_phase_command(jp,prior,desired)
                     coherent=recovery_command_coherent(jp,state.obs,command)&((~active)|jp.all(command==expected))
                 tick=state.info['terrain_recovery_tick']
@@ -972,18 +1041,23 @@ def build_native_environment(root,config,claim,*,recovery=False,evaluation=None,
             s=vn['terrain_v1_step'](self,state,action)
             metrics=terrain_metrics(jp,self,s,command)
             if recovery:
-                metrics.update(recovery_contact_loads(jp,self,s.data))
+                metrics.update(recovery_contact_loads(jp,self,s.data,kneel=functional_handoff))
                 metrics['terrain_valid']*=metrics['terrain_contact_load_valid']
                 if phase_commands:metrics['terrain_valid']*=coherent.astype(jp.float32)
                 post=recovery_witness(jp,self,s,command)
                 carry,events=recovery_transition(jp,prior,**post,reset=jp.asarray(False),
                                                  seeded_fallen_reset=jp.asarray(False))
+                if functional_handoff:
+                    # Freeze the legacy attempt at handoff, never forge paid.
+                    # A4 historical strict evidence remains the comparator.
+                    carry={k:jp.where(post_functional,prior[k],v) for k,v in carry.items()}
+                    events={k:jp.where(post_functional,jp.zeros_like(v),v) for k,v in events.items()}
                 # Finite physical data remains mandatory. Original forbidden
                 # inter-limb collision is a terminal failure, not a reset-as-success.
                 fatal=events['fatal']|(s.done!=0)|(metrics['terrain_valid']!=1)
-                relapsed=prior['paid']&(post['height']<=RecoverySpec().fall_height)&post['nonfoot_ground_contact']
+                relapsed=(prior['paid']|post_functional)&(post['height']<=RecoverySpec().fall_height)&post['nonfoot_ground_contact']
                 terminal=fatal|events['timeout']|relapsed
-                eligible=(prior['seen_fall']&~prior['paid'])|events['fall_event']
+                eligible=((prior['seen_fall']&~prior['paid'])|events['fall_event'])&~post_functional
                 success=events['success']&~terminal
                 # Signed progress discourages repeated posture oscillation.
                 potential=lambda w:jp.clip(w['height']/.65,0.,1.)+jp.clip(w['up'],0.,1.)
@@ -992,7 +1066,7 @@ def build_native_environment(root,config,claim,*,recovery=False,evaluation=None,
                 # Bounded, signed progress through commanded walking.
                 resume_potential=lambda ticks:jp.clip(ticks/RecoverySpec().resume_ticks,0.,1.)
                 progress+=.10*(resume_potential(carry['tracking'])-resume_potential(prior['tracking']))
-                stabilized=(prior['phase']==FALLEN)&(carry['phase']==STABILIZE)&~terminal
+                stabilized=(prior['phase']==FALLEN)&(carry['phase']==STABILIZE)&~terminal&~post_functional
                 # Pay stabilization at most once, even after relapse.
                 first_stabilized=stabilized&~prior['stabilized_once']
                 carry['stabilized_once']=prior['stabilized_once']|first_stabilized
@@ -1070,7 +1144,7 @@ def build_native_environment(root,config,claim,*,recovery=False,evaluation=None,
                     legacy_reward=reward
                     # Preserve the actual native locomotion reward during
                     # Resume. No observation, action, or termination change.
-                    phase=prior['seen_fall']&~prior['paid']&(prior['phase']==STABILIZE)
+                    phase=prior['seen_fall']&~prior['paid']&(prior['phase']==STABILIZE)&~post_functional
                     reward=a4_aligned_reward(jp,legacy_reward,native_reward,phase_active=phase,
                         terminal=terminal,relapse=events['relapse'],success=events['success'],
                         previous_ticks=prior['tracking'],next_ticks=carry['tracking'],
@@ -1082,6 +1156,20 @@ def build_native_environment(root,config,claim,*,recovery=False,evaluation=None,
                         a4_native_reward=native_reward,a4_legacy_reward=legacy_reward,
                         a4_vx_error=velocity[0]-command[0],a4_vy_error=velocity[1]-command[1],
                         a4_yaw_error=yaw-command[2])
+                if functional_handoff:
+                    bw=metrics['terrain_bodyweight_n']
+                    window,pulse=a5_window_step(jp,state.info['terrain_a5_window'],
+                        start=events['stabilized']&state.info['terrain_seeded_start'],
+                        valid=(metrics['terrain_valid']==1)&jp.isfinite(reward),terminal=terminal,
+                        upright=events['upright'],nonfoot=post['nonfoot_ground_contact'],command=command,
+                        errors2=jp.stack(tuple(metrics[k] for k in ('terrain_tracking_x2','terrain_tracking_y2','terrain_tracking_yaw2'))),
+                        dx=s.data.qpos[0]-state.data.qpos[0],forward=post['forward_progress'],slip=metrics['terrain_slip'],
+                        excess=jp.stack((metrics['terrain_ctrl_excess'],metrics['terrain_joint_excess'])),
+                        loads_bw=jp.stack((metrics['terrain_left_normal_n'],metrics['terrain_right_normal_n']))/bw,
+                        support_side=post['support_side'])
+                    events.update(functional_handoff=pulse,post_handoff_control=post_functional,
+                                  post_handoff_fall=post_functional&relapsed)
+                    s=s.replace(info={**s.info,'terrain_a5_window':window})
                 ev=recovery_metrics(jp,events)
                 s=s.replace(reward=reward,done=terminal.astype(s.done.dtype),obs=next_obs,
                     info={**s.info,'command':next_cmd,'terrain_recovery':carry,
@@ -1127,7 +1215,7 @@ def terrain_metrics(xp,env,state,command):
                 terrain_valid=finite.astype(xp.float32))
 
 
-def recovery_contact_loads(xp,env,data):
+def recovery_contact_loads(xp,env,data,*,kneel=False):
     """Same pyramidal dim3 normal-load reduction as the pinned R11 reader."""
     c=data.contact;m=env.mjx_model;floor=env._floor_geom_id
     g=xp.asarray(c.geom);adr=xp.asarray(c.efc_address);dim=xp.asarray(c.dim)
@@ -1142,10 +1230,19 @@ def recovery_contact_loads(xp,env,data):
     good=xp.all(~active|xp.all(xp.isfinite(edges)&(edges>=0),axis=1))
     good=good&xp.isfinite(bw)&(bw>0)&xp.all(~pair|xp.isfinite(c.dist))
     foot_loads=xp.stack(tuple(xp.sum(xp.where((g[:,0]==gid)|(g[:,1]==gid),normal,0.)) for gid in env._feet_geom_id))
-    return dict(terrain_ground_normal_n=xp.sum(normal),
+    out=dict(terrain_ground_normal_n=xp.sum(normal),
                 terrain_left_normal_n=foot_loads[0],terrain_right_normal_n=foot_loads[1],
                 terrain_nonfoot_normal_n=xp.sum(xp.where(foot,0.,normal)),
                 terrain_bodyweight_n=bw,terrain_contact_load_valid=good.astype(xp.float32))
+    if kneel:
+        shin=xp.stack(tuple((g[:,0]==gid)|(g[:,1]==gid) for gid in
+                           (env._left_shin_geom_id,env._right_shin_geom_id)))
+        other=~foot&~xp.any(shin,axis=0)
+        out.update(terrain_left_shin_n=xp.sum(xp.where(shin[0],normal,0.)),
+                   terrain_right_shin_n=xp.sum(xp.where(shin[1],normal,0.)),
+                   terrain_other_ground_n=xp.sum(xp.where(other,normal,0.)),
+                   terrain_other_ground_active=xp.any(pair&(adr>=0)&(c.dist<=c.includemargin)&other))
+    return out
 
 
 def recovery_witness(xp,env,state,command):
