@@ -78,10 +78,12 @@ def training_fullstate_template(jax,jp,optax,network,losses,stats,specs,env,*,qu
                 env_steps=0,optimizer_updates=0,rollouts=0)
 
 
-def make_production_audit(jax,jp,optax,networks,losses,stats,specs,*,return_network=False,wp5=False,pilot_held=False):
+def make_production_audit(jax,jp,optax,networks,losses,stats,specs,*,return_network=False,wp5=False,pilot_held=False,continuation=False):
     if type(return_network) is not bool:raise ValueError('network return schema')
     if type(pilot_held) is not bool or (pilot_held and wp5 is not True):
         raise ValueError('WP5 pilot learner audit scope')
+    if type(continuation) is not bool or (continuation and (wp5 is not True or pilot_held)):
+        raise ValueError('WP5 continuation learner scope')
     lanes,unroll=LANES,UNROLL
     if pilot_held:
         from .lf1_r4_candidate import wp5_contract
@@ -106,6 +108,7 @@ def make_production_audit(jax,jp,optax,networks,losses,stats,specs,*,return_netw
         return all(bool(x) for x in jax.device_get(flags))
 
     def initialize(seed, reset):
+        if continuation:raise ValueError('WP5 continuation must restore trained parent')
         if type(seed) is not int or not 0<=seed<2**32:
             raise ValueError('seed')
         actor,critic,reset_key,collect,sgd=jax.random.split(jax.random.PRNGKey(seed),5)
@@ -136,7 +139,10 @@ def make_production_audit(jax,jp,optax,networks,losses,stats,specs,*,return_netw
         """
         if not finite(state):
             raise ValueError('nonfinite input')
-        if (type(state['rollouts']) is not int or state['rollouts']<0
+        if continuation:
+            from .lf1_p1_state import continuation_learner_identity
+            continuation_learner_identity(jax,np,{k:v for k,v in state.items() if k!='environment'})
+        elif (type(state['rollouts']) is not int or state['rollouts']<0
             or state['env_steps']!=state['rollouts']*lanes*unroll
             or state['optimizer_updates']!=state['rollouts']*MINIBATCHES*UPDATES):
             raise ValueError('rollout counters')
