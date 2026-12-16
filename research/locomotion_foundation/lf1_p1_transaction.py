@@ -2032,10 +2032,11 @@ class WP5EvidenceCapture:
                                     wp5_predecessor,encode_wp5_pre_alias)
         try:
             stored=None
-            predecessor=wp5_predecessor(name)
             carry=getattr(self,'_carry_identity',None)
+            restored=bool(carry is not None and carry[0]=='initial_restore_post_-1.leaf')
+            predecessor=wp5_predecessor(name,restored=restored)
             if self.compact and predecessor is not None and carry is not None and carry[0]==predecessor:
-                stored=encode_wp5_pre_alias(name,raw,self.receipts[predecessor],carry[1],self.cap)
+                stored=encode_wp5_pre_alias(name,raw,self.receipts[predecessor],carry[1],self.cap,restored=restored)
             if stored is None:
                 stored=encode_wp5_packet(raw,self.cap) if self.compact else raw
             receipt=dict(bytes=len(stored),sha256=sha(stored))
@@ -2056,7 +2057,7 @@ class WP5EvidenceCapture:
             need(v.f_bavail*v.f_frsize>=self.reserve,'WP5 filesystem reserve after write')
             self.used+=total;self.receipts[name]=receipt
             self.logical_bytes+=len(raw);self.stored_bytes+=len(stored)
-            if self.compact and (name=='initial_reset_post_-1.leaf' or name.startswith('post_')):
+            if self.compact and (name in ('initial_reset_post_-1.leaf','initial_restore_post_-1.leaf') or name.startswith('post_')):
                 # Keep only the last independently read-back carry identity.
                 # The actual alias readback above also authenticates its target.
                 self._carry_identity=(name,dict(bytes=len(raw),sha256=sha(raw)))
