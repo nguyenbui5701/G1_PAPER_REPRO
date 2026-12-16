@@ -301,12 +301,17 @@ def _candidate_rollout(jax,jp,np,optax,stats,losses,network,state,audited,
     from .lf1_p1_learner import make_production_optimizer
     optimizer=make_production_optimizer(optax)
     rows,final=schedule(jax,np,state['sgd_key'],pilot_held=pilot_held)
-    # Build one compiled projected objective, not forty distinct JIT functions.
-    grad_fn=compiled_gradient(jax,losses,network)
-    @jax.jit
-    def apply(p,o,g):
-        u,n=optimizer.update(g,o,p)
-        return optax.apply_updates(p,u),n,u
+    # Reuse only kernels owned by the exact existing bound network. Recovery
+    # and legacy callers without this lifetime binding retain their old path.
+    owner=getattr(wp5,'_learner',None)
+    if owner is not None and owner[2] is network and hasattr(owner[1],'optimizer_kernels'):
+        grad_fn,apply=owner[1].optimizer_kernels
+    else:
+        grad_fn=compiled_gradient(jax,losses,network)
+        @jax.jit
+        def apply(p,o,g):
+            u,n=optimizer.update(g,o,p)
+            return optax.apply_updates(p,u),n,u
     previous=pack(jax,np,dict(params=params,optimizer=os))
     initial_optimizer=write_packet(work/'initial_optimizer.leaf',previous,PACKET_CAP)
     receipts=[]
@@ -331,9 +336,11 @@ def _candidate_rollout(jax,jp,np,optax,stats,losses,network,state,audited,
         (loss,(metrics,witness)),grad=grad_fn(params,normalizer,mb,key)
         jax.block_until_ready((loss,metrics,witness,grad))
         check_witness(np,witness,lanes=batch,unroll=UNROLL)
+        checked=jax.tree_util.tree_leaves((loss,metrics,grad))
         need(jax.tree_util.tree_structure(grad)==jax.tree_util.tree_structure(params)
-             and all(x.dtype==jp.float32 and bool(jp.all(jp.isfinite(x)))
-                     for x in jax.tree_util.tree_leaves((loss,metrics,grad))),'gradient finite/schema')
+             and all(x.dtype==jp.float32 for x in checked)
+             and all(bool(x) for x in jax.device_get(tuple(jp.all(jp.isfinite(x)) for x in checked))),
+             'gradient finite/schema')
         if wp5 is None:
             replay=replay_minibatch(np,witness,flat(np,pack(jax,np,dict(params=params,normalizer=normalizer))),
                                   behavior,gae,row['indices'],limits)
@@ -369,14 +376,18 @@ def _candidate_rollout(jax,jp,np,optax,stats,losses,network,state,audited,
         else:
             actual_updates=flat(np,read_packet(directory_name/'updates.leaf',update,PACKET_CAP))
         before_leaves=flat(np,previous)
-        edge=bind_optimizer_edge(np,before_leaves,flat(np,after),actual_gradient,actual_updates)
+        after_leaves=flat(np,after)
+        edge=bind_optimizer_edge(np,before_leaves,after_leaves,actual_gradient,actual_updates)
         need(edge['adam_count']==r*UPDATES+i+1,'global Adam count')
         post=write_packet(directory_name/'after.leaf',after,PACKET_CAP)
         if wp5 is None:metric=put('metrics.leaf',dict(loss=loss,metrics=metrics))
         else:
             # Reject the candidate optimizer edge before exposing its successor.
-            adam=adam_reference(np,before_leaves,flat(np,read_packet(directory_name/'after.leaf',post,PACKET_CAP)),
-                actual_gradient,actual_updates,wp5=True)
+            # Authenticate persisted bytes independently, then reuse the
+            # decoded leaves of precisely those bytes within this live edge.
+            need(read_packet(directory_name/'after.leaf',post,PACKET_CAP)==after,
+                 'WP5 persisted Adam successor identity')
+            adam=adam_reference(np,before_leaves,after_leaves,actual_gradient,actual_updates,wp5=True)
             gate=wp5_learning_gate(np,replay['gradient_reference'],adam=adam,pilot_held=pilot_held,
                                    scale_aware_ratio=scale_aware_ratio)
             need(gate['adam_proposal_pass'],
@@ -519,12 +530,15 @@ def read_transaction(jax,np,root,local_rollout,header,journal,receipt,chain_rece
     def get(k):return read_packet(path/k,a[k],PACKET_CAP)
     def fields(k):return {x[2:-2]:v for x,v in flat(np,get(k)).items()}
     behavior=fields('behavior.leaf');gae=fields('gae.leaf')
-    edge=bind_rollout(np,before,collected,final,get('weights.leaf'),rollout=r,
+    edge,decoded=bind_rollout(np,before,collected,final,get('weights.leaf'),rollout=r,
                       expected=dict(before=sha(before),collected=sha(collected),
-                                    after=sha(final),weights=a['weights.leaf']['sha256']),pilot_held=pilot_held)
-    bind_anchor(np,before,sha(before),r,get('start.leaf'),pilot_held=pilot_held)
-    bind_anchor(np,collected,sha(collected),r,get('end.leaf'),pilot_held=pilot_held)
-    _,_,bg=read_state(np,before,sha(before),r,pilot_held=pilot_held);_,_,fg=read_state(np,final,sha(final),r+1,pilot_held=pilot_held)
+                                    after=sha(final),weights=a['weights.leaf']['sha256']),
+                      pilot_held=pilot_held,return_groups=True)
+    bg,cg,fg=decoded
+    from .lf1_p1_chain import anchor_from_state
+    exact(anchor_from_state(bg),flat(np,get('start.leaf')),'actual environment anchor')
+    exact(anchor_from_state(cg),flat(np,get('end.leaf')),'actual environment anchor')
+    del cg,decoded
     if pilot_held:
         need((wp5.pilot_native or recovered is not None) and set(bg['params'])==set(fg['params']),'WP5 pilot parameter inventory')
     if wp5 is not None:
