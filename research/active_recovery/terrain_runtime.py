@@ -608,7 +608,7 @@ def make_b_plan():
         policies=['PROGRESSIVE_R10','B_R20'],eval_episodes=80,eval_dispatched_controls_cap=48000,
         b_training_mix=dict(kneel=.375,crouch=.125,flat_nominal=.25,uphill=.125,downhill=.125,
                             realized_counts='reported; seeded assignment probabilistic, cached reset by lane'),
-        b_smoke=dict(lanes=64,controls=2,optimizer_updates=0),deadline_seconds=5400)
+        b_smoke=dict(lanes=64,controls=2,optimizer_updates=0,evalwrapper_scan=True),deadline_seconds=5400)
     plan['task']=dict(plan['task'],proposed_rollouts_per_stage=20,proposed_steps_per_stage=5242880,
                        optimizer_policy='fresh Adam for Stage B objective')
     return plan
@@ -1130,6 +1130,9 @@ def b_native_smoke(api,slot,plan,make_env,parent,generated):
                              env._floor_geom_id,recovery=True)
     wrapped=training_wrapper(api,plan,env,episode_length=2,action_repeat=1,
                              randomization_fn=functools.partial(rand,rng=mk))
+    # Exercise the same Brax metric accumulator that the initial PPO evaluation uses.
+    from brax.envs.wrappers.training import EvalWrapper
+    wrapped=EvalWrapper(wrapped)
     init=jax.jit(wrapped.reset)(keys);jax.block_until_ready(init)
     seeded=np.asarray(init.info['terrain_seeded_start'])
     kneel=np.asarray(init.info['terrain_b_kneel'])
@@ -1139,8 +1142,17 @@ def b_native_smoke(api,slot,plan,make_env,parent,generated):
     def one(state):
         action,_=policy(state.obs,jax.random.PRNGKey(0))
         return wrapped.step(state,action)
-    run=jax.jit(one);mid=run(init);jax.block_until_ready(mid)
-    after=run(mid);jax.block_until_ready(after)
+    def scan_two(state):
+        def body(carry,_):
+            next_state=one(carry)
+            return next_state,next_state
+        return jax.lax.scan(body,state,None,length=2)
+    run=jax.jit(scan_two);after,history=run(init);jax.block_until_ready(after)
+    mid=jax.tree_util.tree_map(lambda x:x[0],history)
+    start_metrics=init.info['eval_metrics'].episode_metrics
+    end_metrics=after.info['eval_metrics'].episode_metrics
+    need(start_metrics.keys()==end_metrics.keys() and all(start_metrics[k].dtype==end_metrics[k].dtype
+        and start_metrics[k].shape==end_metrics[k].shape for k in start_metrics),'B_EVAL_METRIC_CARRY')
     continuing=np.asarray(mid.done)==0;done=np.asarray(after.done)==1
     need(np.any(continuing&kneel) and np.all(done[continuing]) and
          np.all(np.asarray(mid.info['terrain_valid'])==1) and np.all(np.asarray(after.info['terrain_valid'])==1) and
@@ -1156,9 +1168,10 @@ def b_native_smoke(api,slot,plan,make_env,parent,generated):
     need(not np.array_equal(np.asarray(init.info['rng']),np.asarray(after.info['rng'])),'B_AUTORESET_RNG')
     record(slot/'b_smoke.json',dict(schema='IARL_V1_B_MIXED_SMOKE_1',lanes=n,controls=2*n,
         kneel=int(kneel.sum()),crouch=int((seeded&~kneel).sum()),nominal=int((~seeded).sum()),
-        mixed_autoreset_verified=True,projected_ppo_sha256=sha(generated.encode()),
+        mixed_autoreset_verified=True,evalwrapper_scan_verified=True,
+        eval_metric_count=len(start_metrics),projected_ppo_sha256=sha(generated.encode()),
         optimizer_updates=0,new_training_steps=0,constraints=receipt(slot/'b_constraint_review.json')))
-    del run,wrapped,env,init,mid,after
+    del run,wrapped,env,init,mid,after,history,start_metrics,end_metrics
     jax.clear_caches()
 
 
@@ -2100,7 +2113,7 @@ def main():
         import unittest
         suite=unittest.defaultTestLoader.loadTestsFromName('research.active_recovery.test_terrain_recovery.TerrainRecoveryTest')
         tests=unittest.TextTestRunner(verbosity=2).run(suite)
-        need(tests.wasSuccessful() and tests.testsRun>=31,'B_FOCUSED_REGRESSIONS')
+        need(tests.wasSuccessful() and tests.testsRun>=32,'B_FOCUSED_REGRESSIONS')
         plan=make_b_plan()
         raw=canonical(plan);digest=sha(raw)
         path=STORAGE/('iarl_v1_terrain_plan_'+digest+'.json')
