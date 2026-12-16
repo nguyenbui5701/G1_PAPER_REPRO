@@ -254,9 +254,9 @@ def read_wp5_packet(path,receipt,cap,*,expected=None,timing=None):
     return logical
 
 
-def write_state(path,jax,np,state,rollout,*,pilot_held=False):
+def write_state(path,jax,np,state,rollout,*,pilot_held=False,continuation=False):
     raw=leaf_packet(jax,np,state,CAP)
-    read_state(np,raw,sha(raw),rollout,pilot_held=pilot_held)
+    read_state(np,raw,sha(raw),rollout,pilot_held=pilot_held,continuation=continuation)
     return write_packet(path,raw,CAP)
 
 def state_names():
@@ -457,7 +457,7 @@ def write_continuation_state(path,jax,np,learner,shards,*,lanes,plan,parent,
 
 
 def restore_continuation_state(path,jax,np,receipt,learner_template,shard_template,device,
-                               *,lanes,rollout,plan,parent):
+                               *,lanes,rollout,plan,parent,boundary_raw=None,boundary_sha256=None):
     """Cold typed restore, requiring independently pinned manifest/lineage.
 
     Returns shared learner and ordered device shards, never a giant packet.
@@ -476,6 +476,23 @@ def restore_continuation_state(path,jax,np,receipt,learner_template,shard_templa
          len(m['shards'])==lanes//CONTINUATION_SHARD,'continuation checkpoint manifest')
     names={'manifest.json','learner.leaf'}|{'carry_%03d.leaf'%i for i in range(len(m['shards']))}
     need({p.name for p in path.iterdir()}==names,'continuation checkpoint file inventory')
+    # When admitting a real successor, bind the full checkpoint to the
+    # independently reviewed indexed transaction boundary, not just counters.
+    need((boundary_raw is None)==(boundary_sha256 is None),
+         'continuation checkpoint boundary argument pair')
+    boundary=None
+    if boundary_raw is not None:
+        need(lanes==LANES and digest(boundary_sha256),'continuation production boundary scope')
+        _,_,boundary=read_state(np,boundary_raw,boundary_sha256,rollout,continuation=True)
+        env=boundary['environment']
+        pfx="['environment']"
+        index=env[pfx+"['shard_sha256']"]
+        plan_bytes=env[pfx+"['plan_sha256']"]
+        need(index.shape==(lanes//CONTINUATION_SHARD,32) and index.dtype==np.uint8 and
+             plan_bytes.shape==(32,) and plan_bytes.dtype==np.uint8 and
+             plan_bytes.tobytes()==bytes.fromhex(plan),'continuation indexed boundary schema')
+        need([bytes(row).hex() for row in index]==[row['logical_sha256'] for row in m['shards']],
+             'continuation checkpoint/accepted carry hashes')
     logical=stored=0
     def get(name,row,template):
         nonlocal logical,stored
@@ -486,6 +503,10 @@ def restore_continuation_state(path,jax,np,receipt,learner_template,shard_templa
         need(len(raw)==row['logical_bytes'] and sha(raw)==row['logical_sha256'],
              'continuation checkpoint logical identity')
         logical+=len(raw);stored+=row['receipt']['bytes']
+        if boundary is not None and name=='learner.leaf':
+            _,leaves=decode_leaf_packet(np,raw)
+            exact({k:v for group,items in boundary.items() if group!='environment'
+                   for k,v in items.items()},leaves,'continuation accepted learner bytes')
         return restore_continuation_packet(jax,np,raw,template,device)
     learner=get('learner.leaf',m['learner'],learner_template)
     need(continuation_learner_identity(jax,np,learner)==expected,'continuation restored counters')
