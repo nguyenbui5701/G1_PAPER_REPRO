@@ -1423,3 +1423,8 @@ Owner GO source preparation, no runtime or empirical B8 exception. Exact evidenc
 
 ### v2.6.0 Original V1 terrain source package
 Native slope model/reset/reward, original V1 PPO warm start, fullstate checkpoint hooks, matched evaluation and bounded launcher/check. Get-up task binding and physically settled bank generator prepared; separate get-up runtime held. Source-only, no lab regression/SGD claim.
+
+
+### IARL v2.6.0 — Original V1 Terrain final source check
+
+Adapt the returned Brax normalizer, Actor, and Critic to the checkpoint and evaluation ABI. Use plan-bound schedule and expected Adam counters for exact worker checkpoint and completion checks.

@@ -86,12 +86,19 @@ def make_plan():
     for path,blob in h.SOURCE_BLOBS.items():
         from .hard30_admission import source
         source(ROOT,path,blob)
+    task=tr.development_contract()
+    rollouts=task['proposed_rollouts_per_stage']
+    checkpoint_rollouts=[19,38]
+    need(checkpoint_rollouts[-1]==rollouts,'CHECKPOINT_SCHEDULE')
     return dict(schema='IARL_V1_SLOPE_TRAIN_EVAL_ONCE_1',branch=BRANCH,
                 source=git('rev-parse','HEAD'),tree=git('rev-parse','HEAD^{tree}'),
                 bootstrap=boot,launcher=receipt(LAUNCHER),nvcc=dict(path=str(nvcc),**receipt(nvcc)),
                 brax_train_sha256=PPO_TRAIN_SHA,parent_pins=parent['pins'],
                 parent_config=parent['config'],parent_reward=parent['reward'],
-                task=tr.development_contract(),train_seed=TRAIN_SEED,eval_seed=EVAL_SEED,
+                task=task,train_seed=TRAIN_SEED,eval_seed=EVAL_SEED,
+                expected_adam_updates=rollouts*task['updates_per_rollout'],
+                checkpoint_rollouts=checkpoint_rollouts,
+                output_slot_template=str(STORAGE/'iarl_v1_terrain_once_{plan_sha256}'),
                 eval_angles=list(ANGLES),eval_headings_rad=[0.,math.pi],eval_speeds=[.2,.6],
                 eval_repeats=REPEATS,eval_horizon=HORIZON,
                 training_eval_envs=20,training_eval_count=3,
@@ -371,6 +378,10 @@ def worker(slot,digest):
         need(len(vals)==1,'ADAM_LAYOUT')
         return int(np.asarray(jax.device_get(vals[0].count)))
     checkpoints=[];started=time.monotonic()
+    task=plan['task']
+    steps_per_rollout=task['steps_per_rollout']
+    total_steps=task['proposed_steps_per_stage']
+    checkpoint_steps=[i*steps_per_rollout for i in plan['checkpoint_rollouts']]
     def initial(ts):
         exact(jax,np,original,(ts.normalizer_params,ts.params),'ACTUAL_PPO_INITIAL')
         need(int(ts.env_steps)==0 and adam_count(ts)==0,'FRESH_OPTIMIZER')
@@ -378,8 +389,9 @@ def worker(slot,digest):
                                       normalizer_count=float(ts.normalizer_params.count)))
     def save(step,payload):
         ts=payload['training_state'];step=int(step);count=adam_count(ts)
-        need(step in (4980736,9961472) and int(ts.env_steps)==step and count==step//262144*40
-             and len(checkpoints)==step//4980736-1,'CHECKPOINT_COUNTER')
+        need(len(checkpoints)<len(checkpoint_steps) and step==checkpoint_steps[len(checkpoints)]
+             and int(ts.env_steps)==step and count==step//steps_per_rollout*task['updates_per_rollout'],
+             'CHECKPOINT_COUNTER')
         pair=(ts.normalizer_params,ts.params)
         for x in jax.tree_util.tree_leaves(payload):
             need(np.isfinite(np.asarray(jax.device_get(x))).all(),'CHECKPOINT_FINITE')
@@ -396,31 +408,35 @@ def worker(slot,digest):
     def progress(step,metrics):
         clean=numeric_json(np,metrics)
         elapsed=max(time.monotonic()-started,1e-9)
-        print('V1_TERRAIN_PROGRESS',json.dumps(dict(new_steps=int(step),target=9961472,
+        print('V1_TERRAIN_PROGRESS',json.dumps(dict(new_steps=int(step),target=total_steps,
               elapsed_seconds=elapsed,end_to_end_sps=int(step)/elapsed,
-              eta_seconds=((9961472-int(step))*elapsed/int(step) if int(step)>0 else None),
-              progress_percent=100*int(step)/9961472,metrics=clean),
+              eta_seconds=((total_steps-int(step))*elapsed/int(step) if int(step)>0 else None),
+              progress_percent=100*int(step)/total_steps,metrics=clean),
               allow_nan=False,sort_keys=True),flush=True)
     cfg=dict(plan['parent_config'])
     cfg.pop('network_factory')
     # Config report is historical metadata; do not silently discard unknown PPO keys.
-    cfg.update(num_timesteps=9961472,num_envs=8192,unroll_length=32,batch_size=1024,
-               num_minibatches=8,num_updates_per_batch=5,num_evals=3,num_eval_envs=20,
-               num_resets_per_eval=1,seed=TRAIN_SEED,max_devices_per_host=1)
+    cfg.update(num_timesteps=total_steps,num_envs=task['envs'],unroll_length=task['unroll'],
+               batch_size=task['minibatch_lanes'],num_minibatches=task['minibatches'],
+               num_updates_per_batch=task['epochs'],num_evals=plan['training_eval_count'],
+               num_eval_envs=plan['training_eval_envs'],num_resets_per_eval=plan['training_resets_per_eval'],
+               seed=plan['train_seed'],max_devices_per_host=1)
     cfg.update(environment=env,eval_env=eval_env,wrap_env_fn=wrap,
                network_factory=functools.partial(networks.make_ppo_networks,**dict(paper.network_factory)),
                randomization_fn=randomizer,restore_checkpoint_path=str(staged),
                progress_fn=progress,m470_state_checkpoint_fn=save,terrain_initial_fn=initial)
     need(set(cfg)<=set(inspect.signature(module.train).parameters),'PPO_CONFIG_KEYS')
-    _,candidate,metrics=module.train(**cfg)
-    need(len(checkpoints)==2 and checkpoints[-1]['steps']==9961472,'PPO_COMPLETION')
+    _,(normalizer,actor,critic),metrics=module.train(**cfg)
+    candidate=(normalizer,losses.PPONetworkParams(policy=actor,value=critic))
+    need(len(checkpoints)==len(checkpoint_steps) and checkpoints[-1]['steps']==total_steps
+         and checkpoints[-1]['adam']==plan['expected_adam_updates'],'PPO_COMPLETION')
     final_raw=(slot/checkpoints[-1]['policy']['name']).read_bytes()
     exact(jax,np,candidate,serialization.from_bytes(candidate,final_raw),'FINAL_POLICY')
     training_elapsed=time.monotonic()-started
-    report=dict(schema='IARL_V1_TERRAIN_TRAIN_1',new_training_steps=9961472,
+    report=dict(schema='IARL_V1_TERRAIN_TRAIN_1',new_training_steps=total_steps,
                 actual_adam_updates=checkpoints[-1]['adam'],historical_steps=h.INITIAL['steps'],
                 checkpoints=checkpoints,generated=gen_receipt,elapsed_seconds=training_elapsed,
-                end_to_end_sps=9961472/training_elapsed,metrics=numeric_json(np,metrics),
+                end_to_end_sps=total_steps/training_elapsed,metrics=numeric_json(np,metrics),
                 scientific_acceptance=False)
     record(slot/'training.json',report)
     jax.clear_caches()
