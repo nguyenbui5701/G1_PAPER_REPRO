@@ -3897,7 +3897,7 @@ def wp5_contract(*,c2_held=False,pilot_held=False,pilot_native=False,scale_aware
             auxiliary_bytes=128*gib,checkpoint_bytes=4*gib,
             attempt_bytes=1024*gib,minimum_available_ram_bytes=2*gib,
             rollout_deadline_seconds=base['deadline_seconds'],
-            deadline_seconds=ROLLOUTS*base['deadline_seconds'],
+            deadline_seconds=ROLLOUTS*base['deadline_seconds'],monitor_resource_bytes=128<<20,
             retention_delete_authorized=False)
     if scale_aware_ratio:
         learner_acceptance.update(rule='WP5_FP64_DETACHED_SCALE_AWARE_RATIO_V2',ratio_rel=1e-5)
@@ -8741,6 +8741,8 @@ def wp5_native_worker(*,r5_fresh=False,pilot_sha256=None,continuation_sha256=Non
                         committed=False,production_authorized=False,scientific_acceptance=False))
                     print('WP5_CONTINUATION_COLD_RECEIPT '+b.canon(dict(auth=auth,candidate=receipt)).decode(),flush=True)
                     live()
+                    need(time.monotonic()<deadline and not any('scatter inputs have incompatible types' in x['message']
+                         for x in witness.receipt()['warnings']),'WP5 continuation deadline or precision warning')
                     return
                 c2_budget=dict(limit=plan['max_extra_lane_forwards'],charged=0,pending=None) if pilot else None
                 captures=[t.WP5EvidenceCapture(t._exclusive_directory(slot/('shard_%03d'%i)),jax,np,
@@ -8786,23 +8788,27 @@ def wp5_native_worker(*,r5_fresh=False,pilot_sha256=None,continuation_sha256=Non
     need(time.monotonic()<deadline,'WP5 final worker deadline')
 
 
-def wp5_native_supervise(*,r5_fresh=False,pilot_sha256=None):
+def wp5_native_supervise(*,r5_fresh=False,pilot_sha256=None,continuation_sha256=None):
     """Held one-use supervisor, using the existing bounded process monitor."""
     import os,time
     from pathlib import Path
-    from . import lf1_p1_transaction as t,lf1_r4_diagnostic_binding as b
+    from . import lf1_p1_transaction as t,lf1_r4_diagnostic_binding as b,native_qualification as nq
     from .lf1_p1_chain import write_packet
     from .lf1_r4_solver_exit_witness import read_wp5_stop,read_wp5_exit
     pilot=pilot_sha256 is not None
-    root,c,slot,seal,auth,_,_=wp5_native_context(r5_fresh=r5_fresh,pilot_sha256=pilot_sha256)
-    argv=dict(r5_fresh=r5_fresh,pilot_sha256=pilot_sha256)
+    continuation=continuation_sha256 is not None
+    training=pilot or continuation
+    argv=dict(r5_fresh=r5_fresh,pilot_sha256=pilot_sha256,continuation_sha256=continuation_sha256)
+    root,c,slot,seal,auth,_,_=wp5_native_context(**argv)
     t._gradient_cmdline(os.getpid(),_wp5_argv('wp5_native_supervise',**argv))
-    t._gradient_remote_head(auth['head']);t.gradient_dependency_inventory(root)
+    t._gradient_remote_head(auth['head'],continuation=continuation);t.gradient_dependency_inventory(root)
     plan=seal['contract']
-    if pilot:wp5_reader_environment(os.environ)
+    if training:wp5_reader_environment(os.environ)
+    if continuation:
+        t.wp5_evidence_parent(attempt_bytes=plan['attempt_bytes'],reserve_bytes=plan['reserve_bytes'])
     def sample():
         gpu=t.production_gpu_sample(c)
-        if not pilot:return gpu
+        if not training:return gpu
         available=next(int(x.split()[1])*1024 for x in Path('/proc/meminfo').read_text().splitlines()
                        if x.startswith('MemAvailable:'))
         _,_,allocated,serialized=t.WP5EvidenceCapture.allocation(slot)
@@ -8815,12 +8821,42 @@ def wp5_native_supervise(*,r5_fresh=False,pilot_sha256=None):
     t._exclusive_directory(slot)
     def save(name,value):return write_packet(slot/name,b.canon(value),16777216)
     save('claim.json',dict(auth=auth,pid=os.getpid(),deadline=deadline))
-    if pilot:save('plan.json',seal)
+    if training:save('plan.json',seal)
     print('WP5_SLOT='+str(slot),flush=True)
     child=t._run_monitored_child(t._exclusive_directory(slot/'monitor'),_wp5_argv('wp5_native_worker',**argv),
         cwd=root,environ=dict(os.environ),sample=sample,
         deadline_seconds=deadline-time.monotonic(),interval_seconds=plan['sample_interval_seconds'],
-        log_cap=plan['stop_bytes'],deadline_at=deadline)
+        log_cap=plan['stop_bytes'],deadline_at=deadline,
+        resource_cap=plan.get('monitor_resource_bytes',t.MANIFEST_CAP))
+    if continuation:
+        from .lf1_r4_solver_exit_witness import read_wp5_continuation_exit
+        error=None;review=None
+        if child['group_quiescent'] is True:
+            try:
+                review=read_wp5_continuation_exit(slot,auth,seal,child,c,
+                    _wp5_argv('wp5_native_worker',**argv))
+                need(time.monotonic()<deadline,'WP5 continuation final review deadline')
+                need(nq.git(root,'rev-parse','HEAD').decode().strip()==auth['head']
+                     and not nq.git(root,'status','--porcelain','--untracked-files=no'),
+                     'WP5 continuation final source drift')
+            except (OSError,ValueError,KeyError,TypeError,RuntimeError) as exc:
+                error=type(exc).__name__+': '+str(exc)[:1024]
+        success=(error is None and review is not None and review['block_review_complete'] is True)
+        report=dict(schema='LF1_WP5_CONTINUATION_SUPERVISOR_1',auth=auth,child=child,
+            exit_review=review,error=error,within_deadline=time.monotonic()<deadline,
+            candidate_eligible=False,committed=False,production_authorized=False,
+            scientific_acceptance=False,retry_allowed=False)
+        if success and report['within_deadline']:
+            pin=save('exit.json',report)
+            elapsed=time.monotonic()-(deadline-plan['deadline_seconds'])
+            print('WP5_CONTINUATION_FINAL_EXIT '+b.canon(dict(auth=auth,receipt=pin,
+                fresh_training_steps=plan['block_controls'],new_optimizer_updates=plan['block_updates'],
+                elapsed_seconds=elapsed,end_to_end_sps=plan['block_controls']/elapsed,
+                candidate_eligible=False,committed=False)).decode(),flush=True)
+            need(time.monotonic()<deadline,'WP5 continuation receipt watchdog')
+            return report
+        save('stop.json',report)
+        raise RuntimeError('WP5 continuation independent supervisor STOP; no retry')
     accounting=None;monitor=None;exit_review=None;error=None
     if child['group_quiescent'] is True:
         try:
