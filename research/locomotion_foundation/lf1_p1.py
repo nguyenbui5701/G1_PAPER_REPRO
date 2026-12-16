@@ -57,7 +57,7 @@ def gait_diagnostics(rows):
 
 
 
-def scientific_round_inventory(block,snapshot,seed_plan):
+def scientific_round_inventory(block,snapshot,seed_plan,*,stage=None,tier=0):
     """Exact prospective LF1 screen inventory; no native or promotion authority."""
     from .foundation_contract import cells,transition_cases
     need(type(block) is int and 2<=block<=MAX_BLOCKS and digest(snapshot),
@@ -66,14 +66,24 @@ def scientific_round_inventory(block,snapshot,seed_plan):
     need(seed_sha=='b755389fe85d3ec4597ff46d1a3f798b5282b73dd535c981ba8117455e505f35',
          'LF1 frozen seed plan identity')
     seeds=seed_plan['evaluation_rounds'][str(block)]
+    progressive=stage is not None
+    from .lf1_p0 import progressive_curriculum
+    actual='LF1' if stage is None else stage
+    need(progressive or tier==0,'legacy scientific tier')
+    scope=progressive_curriculum(actual,tier)
     entries={}
-    for kind,cases in (('steady',cells('LF1',0)),('transition',transition_cases('LF1',0))):
+    for kind,cases in (('steady',cells(actual,tier)),('transition',transition_cases(actual,tier))):
         for i,case in enumerate(cases):
             for j,seed in enumerate(seeds):
                 name='%s_%02d_%02d.json'%(kind,i,j)
                 entries[name]=dict(schema='LF1_P1_SCIENTIFIC_TRIAL_1',block=block,
                     snapshot=snapshot,seed_sha=seed_sha,kind=kind,case=case,seed=seed)
-    need(len(entries)==budget(block)['evaluation']['trials']==160,'LF1 trial inventory')
+                if progressive:
+                    entries[name].update(schema='LF1_PROGRESSIVE_SCIENTIFIC_TRIAL_1',
+                        stage=actual,tier=tier,curriculum_sha256=sha(canonical(scope)))
+    expected=len(seeds)*(len(cells(actual,tier))+len(transition_cases(actual,tier)))
+    need(len(entries)==expected and (progressive or expected==budget(block)['evaluation']['trials']==160),
+         'LF1 trial inventory')
     return entries
 
 
@@ -110,12 +120,12 @@ def scientific_trial_rows(packet,identity):
     else:
         need(kind=='transition','LF1 trial kind')
         case=tuple(tuple(c) for c in identity['case'])
-        result=transition_trial('LF1',0,case,tracking)
+        result=transition_trial(identity.get('stage','LF1'),identity.get('tier',0),case,tracking)
         status,hard=result['status'],result['hard']
     return case,tracking,gait if status=='complete' else None,status,hard
 
 
-def read_scientific_round(root,receipt,*,block,snapshot,seed_plan):
+def read_scientific_round(root,receipt,*,block,snapshot,seed_plan,stage=None,tier=0):
     """Bounded independent reader of one LF1 evaluation round.
 
     Snapshot digest must come from the external candidate/parent review.
@@ -127,10 +137,18 @@ def read_scientific_round(root,receipt,*,block,snapshot,seed_plan):
     from .lf1_p1_chain import directory,manifest,read_packet,MANIFEST_CAP
     from .qualification_reader import scientific_stage_screen
     root=directory(root)
-    identities=scientific_round_inventory(block,snapshot,seed_plan)
+    identities=scientific_round_inventory(block,snapshot,seed_plan,stage=stage,tier=tier)
     m=manifest(root/'manifest.json',receipt,MANIFEST_CAP)
-    need(set(m)=={'schema','block','snapshot','seed_sha','artifacts'}
-         and m['schema']=='LF1_P1_SCIENTIFIC_ROUND_1'
+    fields={'schema','block','snapshot','seed_sha','artifacts'}
+    schema='LF1_P1_SCIENTIFIC_ROUND_1'
+    if stage is not None:
+        from .lf1_p0 import progressive_curriculum
+        fields|={'stage','tier','curriculum_sha256'}
+        schema='LF1_PROGRESSIVE_SCIENTIFIC_ROUND_1'
+        need(m.get('stage')==stage and m.get('tier')==tier and
+             m.get('curriculum_sha256')==sha(canonical(progressive_curriculum(stage,tier))),
+             'progressive scientific round curriculum')
+    need(set(m)==fields and m['schema']==schema
          and type(m['block']) is int and m['block']==block and m['snapshot']==snapshot
          and m['seed_sha']==sha(canonical(seed_plan))
          and type(m['artifacts']) is dict and set(m['artifacts'])==set(identities),
@@ -151,8 +169,9 @@ def read_scientific_round(root,receipt,*,block,snapshot,seed_plan):
         if g is not None:
             diagnostics[name]=gait_diagnostics(g)
             if identity['kind']=='steady':gait[key]=g
-    need(controls<=budget(block)['evaluation']['control_cap'],'LF1 screen control cap')
-    screen=scientific_stage_screen('LF1',0,seed_plan['evaluation_rounds'][str(block)],
+    cap=budget(block)['evaluation']['control_cap'] if stage is None else len(identities)*500
+    need(controls<=cap,'LF1 screen control cap')
+    screen=scientific_stage_screen(stage or 'LF1',tier,seed_plan['evaluation_rounds'][str(block)],
                                    steady,transitions,gait,scientific_candidate())
     return dict(block=block,snapshot=snapshot,trial_packets=len(identities),
                 recorded_control_rows=controls,screen=screen,gait_diagnostics=diagnostics,
@@ -179,7 +198,7 @@ def scientific_gait_from_raw(np,ex,model,limits):
     return [*result['load_bw'],*result['slip_by_foot'],target]
 
 
-def write_scientific_round(root,*,block,snapshot,seed_plan,trials):
+def write_scientific_round(root,*,block,snapshot,seed_plan,trials,stage=None,tier=0):
     """Exclusive host packet writer for prospective scientific evidence.
 
     The iterable yields (exact filename, paired trial packet). No simulator,
@@ -187,7 +206,7 @@ def write_scientific_round(root,*,block,snapshot,seed_plan,trials):
     write or partial inventory consumes the new namespace; no retry in place.
     """
     from .lf1_p1_chain import directory,write_packet,MANIFEST_CAP
-    identities=scientific_round_inventory(block,snapshot,seed_plan)
+    identities=scientific_round_inventory(block,snapshot,seed_plan,stage=stage,tier=tier)
     root=Path(root)
     directory(root.parent)
     root.mkdir(exist_ok=False)
@@ -200,6 +219,10 @@ def write_scientific_round(root,*,block,snapshot,seed_plan,trials):
     need(set(artifacts)==set(identities),'LF1 scientific writer incomplete inventory')
     m=dict(schema='LF1_P1_SCIENTIFIC_ROUND_1',block=block,snapshot=snapshot,
            seed_sha=sha(canonical(seed_plan)),artifacts=artifacts)
+    if stage is not None:
+        from .lf1_p0 import progressive_curriculum
+        m.update(schema='LF1_PROGRESSIVE_SCIENTIFIC_ROUND_1',stage=stage,tier=tier,
+                 curriculum_sha256=sha(canonical(progressive_curriculum(stage,tier))))
     return write_packet(root/'manifest.json',canonical(m),MANIFEST_CAP)
 
 
@@ -240,17 +263,70 @@ def read_scientific_history(rounds,*,seed_plan):
                 numerical_approved=False,runtime_authorized=False,actual_next=None)
 
 
+def read_progressive_curriculum(rounds,*,seed_plan,stage,tier,retained_reference=None):
+    """Advisory progression from independently re-read existing trial packets.
+
+    Two consecutive screens, retained prior-stage skills and no automatic
+    activation. The existing prospective seed plan is research-screen
+    evidence, not a final held-out claim. Native origin and committed-parent
+    acceptance must be supplied separately by the actual supervisor.
+    """
+    from .lf1_p0 import progressive_curriculum,scientific_candidate
+    from .qualification_reader import scientific_retention,stagnation_review
+    scope=progressive_curriculum(stage,tier)
+    need(type(rounds) in (list,tuple) and len(rounds) in (2,3),
+         'progressive consecutive rounds')
+    def read(row,s,t):
+        need(type(row) is dict and set(row)=={'block','snapshot','root','receipt'} and
+             type(row['block']) is int and digest(row['snapshot']),
+             'progressive round identity')
+        return read_scientific_round(row['root'],row['receipt'],block=row['block'],
+            snapshot=row['snapshot'],seed_plan=seed_plan,stage=s,tier=t)['screen']
+    blocks=[r['block'] for r in rounds]
+    need(blocks==list(range(blocks[0],blocks[0]+len(blocks))) and
+         len({r['snapshot'] for r in rounds})==len(rounds),
+         'progressive distinct ordered snapshots')
+    screens=[read(r,stage,tier) for r in rounds]
+    limits=scientific_candidate()
+    retention=[]
+    if scope['previous_stage']!=(stage,tier):
+        need(retained_reference is not None and retained_reference['block']<blocks[0] and
+             retained_reference['snapshot'] not in {r['snapshot'] for r in rounds},
+             'progressive prior-stage reference required')
+        reference=read(retained_reference,*scope['previous_stage'])
+        need(reference['screen_pass'] is True,'progressive reference not passed')
+        retention=[scientific_retention(reference,x,limits) if x['technical_inventory_valid'] else None
+                   for x in screens]
+    else:need(retained_reference is None,'LF1 initial reference scope')
+    valid=all(x['technical_inventory_valid'] is True for x in screens)
+    passed=valid and all(x['screen_pass'] is True for x in screens[-2:])
+    retained=not retention or all(x is not None and x['retention_pass'] is True for x in retention[-2:])
+    stagnant=stagnation_review(list(zip(blocks,screens)),limits) if len(screens)==3 else None
+    weak=[list(c) for c,n in screens[-1]['quality'].items()
+          if n<limits['min_gait_quality_trials'] or
+             screens[-1]['gait_quality'][c]<limits['min_gait_quality_trials']]
+    decision=('INVALID_EVIDENCE_REVIEW' if not valid else 'RETENTION_REVIEW' if not retained
+              else 'NEXT_STAGE_REVIEW' if passed else 'STAGNATION_REVIEW'
+              if stagnant and stagnant['status']=='STAGNATION_REVIEW_STOP' else 'CONTINUE_CURRENT_STAGE_REVIEW')
+    return dict(stage=stage,tier=tier,blocks=blocks,decision=decision,
+        suggested_next=scope['next_stage'] if decision=='NEXT_STAGE_REVIEW' else None,
+        weak_steady_commands=weak,screens=screens,retention=retention,stagnation=stagnant,
+        native_measurement_origin_verified=False,committed_parent_verified=False,
+        runtime_authorized=False,scientific_accepted=False,actual_next=None)
+
+
 def scientific_fixed_hooks(jax,jp,original_assign,identity):
     """Isolated held evaluation scheduler, preserving reset RNG consumption."""
     from .foundation_contract import cells,transition_cases
     kind=identity['kind']
+    stage,tier=identity.get('stage','LF1'),identity.get('tier',0)
     if kind=='steady':
-        case=tuple(identity['case']);table=cells('LF1',0)
+        case=tuple(identity['case']);table=cells(stage,tier)
         need(case in table,'LF1 fixed steady case')
         plan=(case,case,case);slot=table.index(case);kind_id=0
     else:
         need(kind=='transition','LF1 fixed evaluation kind')
-        case=tuple(tuple(x) for x in identity['case']);table=transition_cases('LF1',0)
+        case=tuple(tuple(x) for x in identity['case']);table=transition_cases(stage,tier)
         need(case in table,'LF1 fixed transition case')
         plan=case;slot=table.index(case);kind_id=1
     fixed=jp.asarray(plan,jp.int32)
