@@ -8101,7 +8101,7 @@ def read_wp5_hardware_profile(slot,auth,seal,child,contract,argv):
     need(max(allocated,serialized)+plan['stop_bytes']<=profile['storage_cap'] and
          fs.f_bavail*fs.f_frsize>=plan['reserve_bytes'],'WP5 hardware profile final storage')
     match=sha(canon(dict(source=seal['source'],parent=seal['parent_fullstate'],seed=seal['seed'],
-        gpu=seal['gpu_uuid'],initial=record['initial_carry_sha256'],successor=record['successor_carry_sha256'],
+        gpu=profile['hardware'],initial=record['initial_carry_sha256'],successor=record['successor_carry_sha256'],
         learner=record['shared_learner_sha256'],transitions=transitions)))
     return dict(profile_pass=True,resident_shards=profile['resident_shards'],
         matched_workload_sha256=match,source=seal['source'],gpu_uuid=seal['gpu_uuid'],
