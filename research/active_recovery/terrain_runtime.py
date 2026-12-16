@@ -651,7 +651,7 @@ def make_b2_plan():
             retention='nominal survival and control/position excess; crouch stabilization/handoff within one episode; nominal component RMSE <=1.2 baseline + .02',
             rank=['kneel stabilization','kneel handoff','negative fatal','bilateral loaded control fraction','mean maximum height','negative mean joint excess']),
         b2_probe=dict(seed=2602091,lanes=8,controls=64,arms=2,
-            first_jump_rad=.10,first_target_tolerance=1e-6,
+            first_jump_rad=.10,first_target_tolerance=1e-6,slew_rad=.10,slew_tolerance=1e-6,
             height_gain_m=.02,foot_coverage_gain=.05,foot_load_bw=.10,
             required_consecutive_loaded_controls=5,
             gate='measured legacy jump, exact held first target, valid both, no worse fatal or mean/max joint excess, zero target excess, actual loaded foot streak, and height or load coverage gain'),
@@ -1193,9 +1193,16 @@ def b2_probe_report(np,arrays,contract):
         else:
             finite=False;best=np.zeros(n,int);coverage=mean_height=mean_joint=max_joint=max_ctrl=None
         jump=np.max(np.abs(d['ctrl'][0]-d['initial_ctrl']),axis=-1)
+        # B2 mapping ends on the first measured stabilization. Measure slew
+        # only while that mapping is active, including the stabilizing control.
+        before_stable=(np.cumsum(d['stabilized'].astype(bool),axis=0)-d['stabilized'].astype(bool))==0
+        delta=np.abs(np.diff(np.concatenate((d['initial_ctrl'][None],d['ctrl']),axis=0),axis=0))
+        max_slew=float(np.max(np.where((live&before_stable)[...,None],delta,0.)))
+        finite=finite and np.isfinite(max_slew) and np.isfinite(d['lower']).all() and np.isfinite(d['upper']).all()
         result[label]=dict(valid=bool(finite and np.all(~live|valid)),active_controls=int(live.sum()),
             fatal=int(np.sum(live&d['fatal'].astype(bool))),terminal=int(np.sum(live&d['done'].astype(bool))),
             first_jump_rad=jump.tolist() if np.isfinite(jump).all() else None,
+            max_pre_stabilization_target_slew_rad=max_slew if np.isfinite(max_slew) else None,
             fixed_window_height_m=mean_height,first_foot_coverage=coverage,
             longest_first_foot_streak=best.tolist(),mean_joint_excess=mean_joint,
             max_joint_excess=max_joint,max_ctrl_excess=max_ctrl,
@@ -1204,7 +1211,8 @@ def b2_probe_report(np,arrays,contract):
     gates=dict(valid_both=a['valid'] and b['valid'])
     if gates['valid_both']:
         gates.update(legacy_jump=max(a['first_jump_rad'])>contract['first_jump_rad'],
-            initial_continuity=max(b['first_jump_rad'])<=contract['first_target_tolerance'],
+            initial_continuity=max(b['first_jump_rad'])<=contract['first_target_tolerance'] and
+                b['max_pre_stabilization_target_slew_rad']<=contract['slew_rad']+contract['slew_tolerance'],
             no_worse_terminal=b['fatal']<=a['fatal'] and b['terminal']<=a['terminal'],
             no_worse_excess=b['mean_joint_excess']<=a['mean_joint_excess']+1e-6 and
                 b['max_joint_excess']<=a['max_joint_excess']+1e-6 and b['max_ctrl_excess']<=1e-6,
@@ -1255,7 +1263,7 @@ def b2_reachability_probe(api,slot,plan,parent):
                 action,_=policy(safe.obs,jax.random.PRNGKey(0))
                 after=step(safe,action);m=after.metrics
                 valid=(m['terrain_valid']==1)&(m['getup_command_protocol_fault']==0)&jp.all(jp.isfinite(action),axis=-1)
-                row=dict(live=live,valid=valid,done=after.done,fatal=m['getup_fatal'],
+                row=dict(live=live,valid=valid,done=after.done,fatal=m['getup_fatal'],stabilized=m['getup_stabilized'],
                     qpos=after.data.qpos,qvel=after.data.qvel,ctrl=after.data.ctrl,force=after.data.actuator_force,
                     action=action,height=m['terrain_height'],up=m['getup_up_alignment'],
                     feet=jp.stack((m['terrain_left_normal_n'],m['terrain_right_normal_n']),axis=-1),
