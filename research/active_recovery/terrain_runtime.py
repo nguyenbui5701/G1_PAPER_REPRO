@@ -287,7 +287,10 @@ def make_recovery_plan(check_dir):
     plan.update(recovery_check=dict(path=str(path),receipt=receipt(path/'check.json'),
                                     banks=check['banks'],contact_model=check['contact_model'],
                                     model_sha256=model['model_sha256'],reachability=check['reachability']))
-    read_pinned(path/'reachability.json',check['reachability'])
+    reach=json.loads(read_pinned(path/'reachability.json',check['reachability']))
+    need(reach['model_sha256']==model['model_sha256'] and reach['zero_sgd'] is True and
+         {(a['mode'],a['expanded']) for a in reach['arms']}=={('crouch',False),('crouch',True),('prone',False),('prone',True)},
+         'REACHABILITY_RECEIPT')
     return plan
 
 
@@ -352,7 +355,7 @@ def evaluation_scan(jax,jp,env,policy,params,init,horizon,*,recovery=False):
         return jax.tree_util.tree_map(lambda x,y:jp.where(
             mask.reshape(mask.shape+(1,)*(x.ndim-mask.ndim)),x,y),a,b)
     def one(c,tick):
-        state,live,count,sums,fault,totals,first_event,success_witness,extrema=c
+        state,live,count,sums,fault,totals,first_event,success_witness,extrema,joint_extrema=c
         safe=choose(live,state,init)
         action,_=policy((params[0],params[1].policy),deterministic=True)(
             safe.obs,jax.random.PRNGKey(0))
@@ -369,17 +372,22 @@ def evaluation_scan(jax,jp,env,policy,params,init,horizon,*,recovery=False):
                 jp.asarray([k.startswith('fatal') for k in events])[None,:],live[:,None],valid[:,None])
             x=jp.stack(tuple(after.metrics['getup_'+k] for k in ('pelvis_height','up_alignment','target_span')),axis=-1)
             extrema=jp.maximum(extrema,jp.where(valid[:,None],x,-jp.inf))
+            # Compact per-joint maxima: negate lower extrema to reuse max.
+            operands=jp.stack((-after.data.ctrl,after.data.ctrl,-after.data.qpos[:,7:],
+                               after.data.qpos[:,7:],jp.abs(after.data.actuator_force)),axis=1)
+            joint_extrema=jp.maximum(joint_extrema,jp.where(valid[:,None,None],operands,-jp.inf))
             totals=totals+hit.astype(jp.int32)
             first_event=jp.where(hit&(first_event<0),tick,first_event)
             success=valid&(after.metrics['getup_success']>0)
             evidence=jp.stack((after.metrics['getup_tracking_ticks'],
                                after.metrics['getup_support_switches']),axis=-1).astype(jp.int32)
             success_witness=jp.where(success[:,None],evidence,success_witness)
-        return (choose(valid,after,state),live_next,count,sums,fault,totals,first_event,success_witness,extrema),None
+        return (choose(valid,after,state),live_next,count,sums,fault,totals,first_event,success_witness,extrema,joint_extrema),None
     z=(init,jp.ones(n,jp.bool_),jp.zeros(n,jp.int32),
        jp.zeros((n,len(metrics)),jp.float32),jp.zeros(n,jp.bool_),
-       jp.zeros((n,len(events)),jp.int32),jp.full((n,len(events)),-1,jp.int32),jp.zeros((n,2),jp.int32),jp.full((n,3),-jp.inf,jp.float32))
-    (end,live,count,sums,fault,totals,first_event,success_witness,extrema),_=jax.lax.scan(one,z,jp.arange(horizon,dtype=jp.int32))
+       jp.zeros((n,len(events)),jp.int32),jp.full((n,len(events)),-1,jp.int32),jp.zeros((n,2),jp.int32),jp.full((n,3),-jp.inf,jp.float32),
+       jp.full((n,5,29),-jp.inf,jp.float32))
+    (end,live,count,sums,fault,totals,first_event,success_witness,extrema,joint_extrema),_=jax.lax.scan(one,z,jp.arange(horizon,dtype=jp.int32))
     # EpisodeWrapper's terminal at the horizon is a timeout, not a fall.
     timeout=(end.info['truncation']>0)&(count==horizon)&~fault
     result=dict(count=count,sums=sums,fault=fault,
@@ -391,7 +399,7 @@ def evaluation_scan(jax,jp,env,policy,params,init,horizon,*,recovery=False):
                 initial_min_dist=init.metrics['terrain_min_plane_dist'],
                 final_qpos=end.data.qpos)
     if recovery:
-        result.update(event_totals=totals,first_event=first_event,success_witness=success_witness,extrema=extrema,
+        result.update(event_totals=totals,first_event=first_event,success_witness=success_witness,extrema=extrema,joint_extrema=joint_extrema,
             seeded=init.info['terrain_seeded_start'],seed_index=init.info['terrain_seed_index'])
     return result
 
@@ -951,6 +959,9 @@ def recovery_check():
                 functools.partial(rand,rng=mk)),**kwargs)
         return env,task,rk
     n=plan['bank_check_lanes'];reaches=[];checks=[]
+    target_envelope=dict(joint_names=[base.mj_model.joint(i).name for i in range(1,30)],
+        default_pose=np.asarray(base._default_pose).tolist(),joint_range=base.mj_model.jnt_range[1:].tolist(),
+        ctrl_range=base.mj_model.actuator_ctrlrange.tolist(),force_range=base.mj_model.actuator_forcerange.tolist())
     # Both policies are identical here; compare only the action mapping.
     # Reuse a materialized reset for the same randomizer keys and model.
     for mode,bank,seed in (('crouch',held,2601940),('prone',retained,2601942)):
@@ -980,13 +991,15 @@ def recovery_check():
                 active_controls=ev['count'].tolist(),bank_indices=ev['seed_index'].tolist(),
                 initial_height=initial['initial_qpos'][:,2].tolist(),
                 maxima=[[float(x) if np.isfinite(x) else None for x in row] for row in ev['extrema']],
-                event_names=list(RECOVERY_EVENTS),event_totals=ev['event_totals'].tolist()))
+                event_names=list(RECOVERY_EVENTS),event_totals=ev['event_totals'].tolist(),
+                joint_extrema_order=['negative_target_min','target_max','negative_qpos_min','qpos_max','abs_force_max'],
+                joint_extrema=[[[float(x) if np.isfinite(x) else None for x in v] for v in row] for row in ev['joint_extrema']]))
             del e,t,k,other,ev
             jax.clear_caches()
         checks.append(dict(mode=mode,all_bank_indices_verified=True,lanes=n))
         del env,task,keys,init
     reach_pin=record(slot/'reachability.json',dict(schema='IARL_V1_PROGRESSIVE_TARGET_PAIRED_1',
-        model_sha256=model['model_sha256'],arms=reaches,zero_sgd=True,mastery_certified=False))
+        model_sha256=model['model_sha256'],target_envelope=target_envelope,arms=reaches,zero_sgd=True,mastery_certified=False))
     # Check the actual mixed training wrapper at bounded width; do not
     # repeat the 8192-lane physical qualification already completed.
     n=plan['mixed_check_lanes']
@@ -994,7 +1007,9 @@ def recovery_check():
     initial=jax.jit(mixed.reset)(keys);jax.block_until_ready(initial)
     seeded=np.asarray(initial.info['terrain_seeded_start']);flat=np.arange(n)%8<6
     need(np.any(seeded) and np.any(flat&~seeded) and not np.any(seeded&~flat),'RECOVERY_MIXED_STRATA')
-    need(np.all(np.asarray(initial.info['terrain_recovery']['curriculum'])==seeded),'CURRICULUM_SEED_IDENTITY')
+    need(np.all(np.asarray(initial.info['terrain_recovery']['curriculum'])==seeded) and
+         set(np.asarray(initial.info['terrain_seed_index'])[seeded].tolist())==set(range(4)),
+         'CURRICULUM_SEED_IDENTITY')
     def one(state):
         action,_=policy(state.obs,jax.random.PRNGKey(0))
         return mixed.step(state,action)
