@@ -1781,6 +1781,31 @@ class WP5EvidenceCapture:
             need(all(not (Path(root)/n).is_symlink() for n in dirs),'WP5 directory inventory')
         return files,directories,allocated,serialized
 
+    @staticmethod
+    def continuation_allocation(root,cache):
+        """Sample only mutable trees after a worker-reviewed boundary.
+
+        Completed raw trees are written exclusively by the single worker
+        and never modified by this no-pruning contract. Cache their measured
+        allocation for intermediate resource barriers, not acceptance.
+        The transaction boundary and final supervisor cold-review measure
+        the entire root again. Live FS reserve is checked independently.
+        """
+        root=directory(root)
+        need(type(cache) is dict,'WP5 continuation allocation cache')
+        for i in range(ROLLOUTS):
+            receipt=root/'checkpoints'/('reviewed_%02d.json'%(i+1))
+            if not receipt.is_file():break
+            need(not receipt.is_symlink(),'WP5 continuation allocation receipt link')
+            for kind in ('physical','rollout','optimizer'):
+                name='%s_%02d'%(kind,i)
+                path=directory(root/name)
+                if name not in cache:cache[name]=WP5EvidenceCapture.allocation(path)
+        need(all((root/n).is_dir() and not (root/n).is_symlink() for n in cache),
+             'WP5 continuation cached namespace missing')
+        active=WP5EvidenceCapture.allocation(root,cache)
+        return tuple(active[i]+sum(v[i] for v in cache.values()) for i in range(4))
+
     def resource_report(self):
         files,directories,allocated,serialized=self.allocation(self.out)
         v=os.statvfs(self.out)
@@ -2055,6 +2080,7 @@ class WP5Rollout:
                 api['jax'].default_backend()=='gpu')))),
              'WP5 continuation rollout scope')
         self.continuation_held=continuation_held
+        self._allocation_cache=bound.setdefault('_continuation_allocation_cache',{}) if self.continuation_native else {}
         self.restored_hashes=()
         self.pilot_native=bool(pilot_held and captures and captures[0].external)
         self.budget=wp5_contract(pilot_native=self.pilot_native,continuation=self.continuation_native)
@@ -2371,7 +2397,7 @@ class WP5Rollout:
             if getattr(self,'continuation_native',False):
                 # Charge the complete block namespace once per resource
                 # barrier, including the current auxiliary transaction.
-                _,_,allocated,serialized=WP5EvidenceCapture.allocation(root.parent)
+                _,_,allocated,serialized=WP5EvidenceCapture.continuation_allocation(root.parent,self._allocation_cache)
                 cap=budget['attempt_bytes']
             else:
                 _,_,allocated,serialized=WP5EvidenceCapture.allocation(root,{s.out.name for s,_,_ in self.parts})
@@ -2579,7 +2605,7 @@ class WP5Rollout:
             if local_rollout==0:
                 need(previous is None and header['block']==1 and header['lineage']==PILOT_PARENT_FULLSTATE['sha256']
                      and header['initial']==sha(before),'WP5 exact initial continuation lineage')
-                parent=header['lineage'];previous_seconds=0.
+                parent=header['lineage'];previous_seconds=0.;previous_storage=None
                 states=_exclusive_directory(root/'states')
                 checkpoints=_exclusive_directory(root/'checkpoints')
                 first=write_state(states/'boundary_00.leaf',jax,np,self.boundary(state,False),r,continuation=True)
@@ -2592,6 +2618,7 @@ class WP5Rollout:
                      prev['boundary']['sha256']==sha(before),
                      'WP5 preceding reviewed checkpoint continuity')
                 first=prev['boundary'];parent=prev['checkpoint']['sha256']
+                previous_storage=prev['storage']
                 previous_seconds=prev['reviewed_transaction_seconds']
                 need(type(previous_seconds) in (int,float) and np.isfinite(previous_seconds)
                      and previous_seconds>0,'WP5 previous transaction clock')
@@ -2630,6 +2657,14 @@ class WP5Rollout:
                 lanes=self.lanes,rollout=r+1,plan=self.plan,parent=parent,
                 boundary_raw=boundary,boundary_sha256=result['candidate']['sha256'],verify_only=True)
             storage=space();self.check_resources()
+            prior_alloc=0 if previous_storage is None else previous_storage['allocated_bytes']
+            incremental=storage['allocated_bytes']-prior_alloc
+            need(incremental>=0,'WP5 continuation unexpected storage shrink')
+            storage.update(incremental_allocated_bytes=incremental,
+                projected_final_allocated_bytes=storage['allocated_bytes']+
+                    (ROLLOUTS-local_rollout-1)*incremental,
+                projection_is_estimate=True,raw_retention_enabled=True,
+                raw_pruning_authorized=False)
             if local_rollout+1==ROLLOUTS:
                 journal.append(dict(kind='snapshot',sha256=result['candidate']['sha256'],
                     env_steps=counters['env_steps'],optimizer_updates=counters['optimizer_updates']))
