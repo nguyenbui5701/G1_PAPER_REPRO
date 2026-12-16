@@ -12,23 +12,38 @@ CARRY=('environment','collector_key')
 def sha(raw):
     return hashlib.sha256(raw).hexdigest()
 
-def read_state(np,raw,expected,rollout,*,pilot_held=False):
+def continuation_counters(rollout):
+    """Exactly one admitted 256x32 pilot followed by full-width rollouts.
+
+    Not a general width-migration policy or a runtime authority. Old readers
+    keep their original zero-origin, fixed-width arithmetic.
+    """
+    need(type(rollout) is int and 1<=rollout<=1+MAX_BLOCKS*ROLLOUTS,
+         'LF1 continuation rollout counter')
+    return dict(rollouts=rollout,env_steps=8192+(rollout-1)*ROWS,
+                optimizer_updates=rollout*UPDATES)
+
+
+def read_state(np,raw,expected,rollout,*,pilot_held=False,continuation=False):
     need(type(raw) is bytes and 0<len(raw)<=CAP and sha(raw)==expected,'state digest/bound')
-    need(type(pilot_held) is bool,'state pilot scope')
+    need(type(pilot_held) is bool and type(continuation) is bool and
+         not (pilot_held and continuation),'state counter scope')
     rows,max_rollouts=ROWS,MAX_BLOCKS*ROLLOUTS
     if pilot_held:
         from .lf1_r4_candidate import wp5_contract
         proposal=wp5_contract(pilot_held=True)
         rows,max_rollouts=proposal['controls'],1
         need((rows,proposal['updates'])==(8192,UPDATES),'state pilot contract')
-    need(type(rollout) is int and 0<=rollout<=max_rollouts,'state rollout')
+    if continuation:expected_counters=continuation_counters(rollout)
+    else:
+        need(type(rollout) is int and 0<=rollout<=max_rollouts,'state rollout')
+        expected_counters=dict(rollouts=rollout,env_steps=rollout*rows,optimizer_updates=rollout*UPDATES)
     h,a=decode_leaf_packet(np,raw)
     groups={name:{k:v for k,v in a.items() if k=="['"+name+"']" or
                   k.startswith("['"+name+"'][") or k.startswith("['"+name+"'].")}
             for name in FIELDS}
     need(all(groups.values()) and sum(map(len,groups.values()))==len(a),'state field inventory')
-    for name,value in (('rollouts',rollout),('env_steps',rollout*rows),
-                       ('optimizer_updates',rollout*UPDATES)):
+    for name,value in expected_counters.items():
         k="['"+name+"']";v=groups[name].get(k)
         need(len(groups[name])==1 and v is not None and v.shape==() and
              v.dtype.kind in 'iu' and int(v)==value,'state counter '+name)
@@ -52,7 +67,7 @@ def exact(a,b,label):
             same=x.tobytes(order='C')==y.tobytes(order='C')
         need(same,'leaf bytes '+label+' '+key)
 
-def bind_rollout(np,before,collected,after,weights,*,rollout,expected,pilot_held=False):
+def bind_rollout(np,before,collected,after,weights,*,rollout,expected,pilot_held=False,continuation=False):
     """Bind actual typed bytes, not a producer's self-reported PASS.
     collected is the fullstate immediately after collection, before any
     normalizer/optimizer mutation, with counters still equal to before.
@@ -61,9 +76,9 @@ def bind_rollout(np,before,collected,after,weights,*,rollout,expected,pilot_held
     """
     need(type(expected) is dict and set(expected)=={'before','collected','after','weights'},
          'state receipt inventory')
-    b=read_state(np,before,expected['before'],rollout,pilot_held=pilot_held)
-    c=read_state(np,collected,expected['collected'],rollout,pilot_held=pilot_held)
-    a=read_state(np,after,expected['after'],rollout+1,pilot_held=pilot_held)
+    b=read_state(np,before,expected['before'],rollout,pilot_held=pilot_held,continuation=continuation)
+    c=read_state(np,collected,expected['collected'],rollout,pilot_held=pilot_held,continuation=continuation)
+    a=read_state(np,after,expected['after'],rollout+1,pilot_held=pilot_held,continuation=continuation)
     need(b[:2]==c[:2]==a[:2],'state schema drift')
     for name in FROZEN:exact(b[2][name],c[2][name],'collection '+name)
     for name in CARRY:exact(c[2][name],a[2][name],'optimizer '+name)
@@ -106,14 +121,14 @@ def restore_policy_projection(jax,np,raw,expected,rollout,template,device):
     return restored
 
 
-def restore_training_fullstate(jax,np,raw,expected,rollout,template,device,*,pilot_held=False):
+def restore_training_fullstate(jax,np,raw,expected,rollout,template,device,*,pilot_held=False,continuation=False):
     """No-reset exact fullstate restore against independently built template.
 
     Python counters stay host integers; all other leaves go to the device.
     Candidate integrity is not committed-parent admission or runtime authority.
     """
     from .fullstate import leaf_packet
-    structure_sha,schema,groups=read_state(np,raw,expected,rollout,pilot_held=pilot_held)
+    structure_sha,schema,groups=read_state(np,raw,expected,rollout,pilot_held=pilot_held,continuation=continuation)
     need(type(template) is dict and set(template)==FIELDS,'training template fields')
     counters={'rollouts','env_steps','optimizer_updates'}
     need(all(type(template[k]) is int and template[k]==0 for k in counters),
@@ -199,3 +214,64 @@ def assemble_pilot_parent(np,recovered,indexed,trained,*,receipts,original_plan)
     for name in FIELDS-{'environment'}:
         exact(result[2][name],a[2][name],'pilot parent trained '+name)
     return raw
+
+
+def restore_continuation_packet(jax,np,raw,template,device):
+    """Restore one bounded shard or shared learner against a trusted template.
+
+    Exact leaf order/static structure/dtype/bytes including signed zero.
+    No template construction from checkpoint metadata, no reset or SGD.
+    Python integers are preserved only where the template declares them.
+    """
+    h,saved=decode_leaf_packet(np,raw)
+    pairs,structure=jax.tree_util.tree_flatten_with_path(template)
+    need(h['structure_sha256']==hashlib.sha256(str(structure).encode()).hexdigest()
+         and len(pairs)==len(saved),'continuation static template')
+    values=[]
+    for (path,leaf),row in zip(pairs,h['leaves']):
+        name=jax.tree_util.keystr(path)
+        need(name==row['path'],'continuation leaf order')
+        a=saved[name]
+        if type(leaf) is int:
+            need(a.shape==() and a.dtype==np.asarray(leaf).dtype,
+                 'continuation host counter dtype')
+            values.append(int(a))
+        else:
+            need(hasattr(leaf,'shape') and hasattr(leaf,'dtype') and
+                 a.shape==tuple(leaf.shape) and a.dtype==np.dtype(leaf.dtype),
+                 'continuation leaf schema '+name)
+            values.append(jax.device_put(a,device))
+    restored=jax.tree_util.tree_unflatten(structure,values)
+    jax.block_until_ready(restored)
+    actual,actual_structure=jax.tree_util.tree_flatten_with_path(restored)
+    need(actual_structure==structure,'continuation restored structure')
+    exact(saved,{jax.tree_util.keystr(k):np.asarray(v) for k,v in actual},
+          'continuation device bytes')
+    return restored
+
+
+def continuation_learner_identity(np,learner):
+    """Validate shared counters and actual optimizer/normalizer exposure."""
+    need(type(learner) is dict and set(learner)==FIELDS-{'environment'},
+         'continuation shared learner inventory')
+    counters=continuation_counters(learner['rollouts'])
+    need(all(type(learner[k]) is int and learner[k]==v for k,v in counters.items()),
+         'continuation shared learner counters')
+    for name in ('collector_key','sgd_key'):
+        a=np.asarray(learner[name])
+        need(a.shape==(2,) and a.dtype==np.uint32,'continuation shared RNG '+name)
+    n=np.asarray(learner['normalizer'].count)
+    need(n.shape==() and n.dtype==np.float32 and float(n)==counters['env_steps'],
+         'continuation actual normalizer count')
+    return counters
+
+
+def continuation_shard_keys(np,shard,*,width=64):
+    """Validate lane-leading carry and return exact reset-key identity rows."""
+    need(type(shard) is dict and set(shard)=={'state','reset_keys','episodes'},
+         'continuation carry inventory')
+    key=np.asarray(shard['reset_keys']);episodes=np.asarray(shard['episodes'])
+    need(key.shape==(width,2) and key.dtype==np.uint32 and
+         episodes.shape==(width,) and episodes.dtype==np.int32 and np.all(episodes>=0),
+         'continuation lane key/episode schema')
+    return [bytes(row) for row in key]
