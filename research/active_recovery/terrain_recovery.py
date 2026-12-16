@@ -815,22 +815,27 @@ def b2_target(xp,default,anchor,previous,action,joint_range,ctrl_range,height,up
     return xp.where(tick==0,xp.clip(anchor,lo,hi),target)
 
 
-def b2_kneel_potential(xp,height,up,feet,shins,bw):
+def b2_kneel_potential(xp,height,up,feet,shins,bw,*,kneel=True):
     f=xp.maximum(feet,0.)/xp.maximum(bw,1e-6)
     sh=xp.maximum(shins,0.)/xp.maximum(bw,1e-6)
     first=xp.clip(xp.max(f)/.25,0.,1.)
     both=xp.clip(xp.min(f)/.25,0.,1.)
-    transfer=xp.clip(xp.sum(f)/.50,0.,1.)*first
-    unload=transfer*(1.-xp.clip(xp.sum(sh)/.50,0.,1.))
-    return (.35*xp.clip((height-.20)/.45,0.,1.)+.20*first+
-            .20*both+.15*unload+.10*xp.clip((up+1.)*.5,0.,1.))
+    load=xp.clip(xp.sum(f)/.50,0.,1.)
+    unloaded=1.-xp.clip(xp.sum(sh)/.50,0.,1.)
+    h=xp.clip((height-.20)/.45,0.,1.)
+    a=xp.clip((up+1.)*.5,0.,1.)
+    # Reuse normalized loads; preserve the Stage B potential and arithmetic
+    # on every non-kneel lane, including its existing finite-state witness.
+    legacy=.40*h+.30*both+.20*(load*both*unloaded)+.10*a
+    changed=.35*h+.20*first+.20*both+.15*(load*first*unloaded)+.10*a
+    return xp.where(kneel,changed,legacy)
 
 
-def b2_state_potential(xp,w,loads):
+def b2_state_potential(xp,w,loads,*,kneel=True):
     return b2_kneel_potential(xp,w['height'],w['up'],
         xp.stack((loads['terrain_left_normal_n'],loads['terrain_right_normal_n'])),
         xp.stack((loads['terrain_left_shin_n'],loads['terrain_right_shin_n'])),
-        loads['terrain_bodyweight_n'])
+        loads['terrain_bodyweight_n'],kneel=kneel)
 
 
 def build_native_environment(root,config,claim,*,recovery=False,evaluation=None,fallen_bank=None,recovery_mode='mixed',progressive=False,expanded=True,phase_commands=False,resume_learning=False,objective_alignment=False,functional_handoff=False,bounded_nominal=False,kneel_learning=False,b2_mapping=False,b2_reward=False):
@@ -1110,7 +1115,7 @@ def build_native_environment(root,config,claim,*,recovery=False,evaluation=None,
                     s=s.replace(info={**s.info,'terrain_a5_window':a5_window_initial(jp)})
                     events.update({k:jp.asarray(0.,jp.float32) for k in A5_EVENTS})
                 if kneel_learning:
-                    phi=(b2_state_potential if b2_reward else b_state_potential)(jp,w,loads)
+                    phi=(b2_state_potential(jp,w,loads,kneel=kneeling) if b2_reward else b_state_potential(jp,w,loads))
                     metrics['terrain_valid']*=jp.isfinite(phi).astype(jp.float32)
                     s=s.replace(info={**s.info,'terrain_b_kneel':kneeling,'terrain_b_potential':phi})
                     if b2_mapping:s=s.replace(info={**s.info,'terrain_b2_anchor':s.data.ctrl})
@@ -1282,7 +1287,8 @@ def build_native_environment(root,config,claim,*,recovery=False,evaluation=None,
                     # Last actual post-control potential is cached in info;
                     # the pinned AutoReset restores it with the reset state.
                     # Avoid a second contact-force reduction every control.
-                    pp=state.info['terrain_b_potential'];pn=(b2_state_potential if b2_reward else b_state_potential)(jp,post,metrics)
+                    pp=state.info['terrain_b_potential']
+                    pn=(b2_state_potential(jp,post,metrics,kneel=kneel) if b2_reward else b_state_potential(jp,post,metrics))
                     s=s.replace(info={**s.info,'terrain_b_potential':pn})
                     delta,penalty=b_reward_terms(jp,active=stand,terminal=terminal,
                         pre_potential=pp,post_potential=pn,joint_excess=metrics['terrain_joint_excess'])
