@@ -4387,8 +4387,8 @@ def read_wp5_physical_edge(jax,out,tick,receipts,operations,inputs,limits,metada
          'WP5 C2 physical edge scope')
     need(type(pilot_held) is bool and (not pilot_held or c2_held),'WP5 pilot physical edge scope')
     need(type(continuation_held) is bool and (not continuation_held or
-         (not pilot_held and c2_held and lane_local and jax.default_backend()=='cpu')),
-         'WP5 continuation physical reader CPU engineering scope')
+         (not pilot_held and c2_held and lane_local)),
+         'WP5 continuation physical reader scope')
     need(type(lane_local) is bool and (not lane_local or
          (c2_held and journal_plan_sha256 is not None and geometry_reference is not None and
           (jax.default_backend()=='cpu' and _wp5_live.get() is None or pilot_held or continuation_held))),
@@ -4416,14 +4416,14 @@ def read_wp5_physical_edge(jax,out,tick,receipts,operations,inputs,limits,metada
              claim['head']==consumed_pilot['source'] and (slot/'stop.json').is_file() and
              consumed_pilot['contract']==wp5_contract(pilot_native=True),
              'WP5 consumed pilot read-only scope')
-    if pilot_held and (consumed_pilot is not None or jax.default_backend()!='cpu'):
-        from .lf1_r4_candidate import wp5_c2_physical_live,WP5_PILOT_SCOPE
+    if (pilot_held or continuation_held) and (consumed_pilot is not None or jax.default_backend()!='cpu'):
+        from .lf1_r4_candidate import wp5_c2_physical_live,WP5_PILOT_SCOPE,WP5_CONTINUATION_SCOPE
         if consumed_pilot is None:
             context=wp5_c2_physical_live(out=out,plan_sha256=journal_plan_sha256)
             plan=context['claim']['plan']
         else:plan=consumed_pilot
         need(scan_held and journal_plan_sha256 is not None and
-             plan['schema']==WP5_PILOT_SCOPE and coupled_projection and
+             plan['schema']==(WP5_CONTINUATION_SCOPE if continuation_held else WP5_PILOT_SCOPE) and coupled_projection and
              plan['closing_gap_proposal_steps']==11 and
              lane_local==(plan.get('lane_local_rule')=='ACCEPTED_PREFIX_EVENT_V1'),
              'WP5 pilot physical reader claim')
@@ -4937,6 +4937,11 @@ def read_wp5_reset_lineage(jax,np,out,receipts,tick,plan_sha256,inputs,limits,me
         from .lf1_p1_chain import read_restored_carry
         need(not pilot_held and search_rule==WP5_R5_SEARCH_RULE and digest(restored_sha256),
              'WP5 restored reset lineage scope')
+        if jax.default_backend()!='cpu':
+            from .lf1_r4_candidate import wp5_c2_physical_live,WP5_CONTINUATION_SCOPE
+            ctx=wp5_c2_physical_live(out=out,plan_sha256=plan_sha256)
+            need(ctx['claim']['plan']['schema']==WP5_CONTINUATION_SCOPE,
+                 'WP5 restored reset lineage live scope')
     # Live finalization checks only the new group after initial acceptance.
     # Offline transaction replay always starts from the root key or parent.
     if reset_start is not None:
