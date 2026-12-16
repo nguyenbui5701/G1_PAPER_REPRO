@@ -21,6 +21,7 @@ class RecoverySpec:
     max_stable_angular_speed: float = 1.0
     stable_ticks: int = 25
     resume_ticks: int = 50
+    min_support_switches: int = 2
     tracking_error: float = .20
     min_motion_command: float = .10
     min_resume_speed: float = .08
@@ -32,7 +33,7 @@ class RecoverySpec:
                 self.max_stable_angular_speed > 0 and self.tracking_error > 0 and
                 self.min_motion_command > 0 and self.min_resume_speed > 0 and
                 all(type(x) is int and x > 0 for x in
-                    (self.stable_ticks, self.resume_ticks, self.recovery_timeout_ticks)) and
+                    (self.stable_ticks, self.resume_ticks, self.min_support_switches, self.recovery_timeout_ticks)) and
                 self.stable_ticks + self.resume_ticks < self.recovery_timeout_ticks):
             raise ValueError("invalid recovery proposal")
 
@@ -78,12 +79,13 @@ def recovery_initial(xp):
     return dict(phase=xp.asarray(FLAT,i),stable=xp.asarray(0,i),
                 tracking=xp.asarray(0,i),age=xp.asarray(0,i),
                 seen_fall=xp.asarray(False),seeded_fall=xp.asarray(False),
-                paid=xp.asarray(False),stabilized_once=xp.asarray(False))
+                paid=xp.asarray(False),stabilized_once=xp.asarray(False),
+                last_support=xp.asarray(0,i),switches=xp.asarray(0,i))
 
 
 def recovery_transition(xp, old, *, height, up, angular_speed, tracking_error,
                         command_norm, forward_progress, nonfoot_ground_contact, both_feet,
-                        valid, reset, seeded_fallen_reset, spec=RecoverySpec()):
+                        valid, reset, seeded_fallen_reset, support_side, spec=RecoverySpec()):
     """Post-physics event accounting, before any AutoReset.
 
     height is measured relative to the actual local ground plane; up is
@@ -98,7 +100,7 @@ def recovery_transition(xp, old, *, height, up, angular_speed, tracking_error,
     finite=(xp.isfinite(height)&xp.isfinite(up)&xp.isfinite(angular_speed)&
             xp.isfinite(tracking_error)&xp.isfinite(command_norm)&xp.isfinite(forward_progress))
     good=(valid&finite&(up>=-1)&(up<=1)&(angular_speed>=0)&
-          (tracking_error>=0)&(command_norm>=0))
+          (tracking_error>=0)&(command_norm>=0)&(support_side>=-1)&(support_side<=2))
     active=good&~reset
     fallen=(height<=spec.fall_height)&(up<=spec.fall_up)&nonfoot_ground_contact
     upright=(height>=spec.upright_height)&(up>=spec.upright_up)&both_feet&~nonfoot_ground_contact
@@ -114,15 +116,22 @@ def recovery_transition(xp, old, *, height, up, angular_speed, tracking_error,
     # After stabilization, walking need not maintain double support.
     established=(old['phase']==STABILIZE)|(stable>=spec.stable_ticks)
     walk_upright=(height>=spec.upright_height)&(up>=spec.upright_up)&~nonfoot_ground_contact
-    tracking=xp.where(eligible&(old['phase']==STABILIZE)&walk_upright&moving,old['tracking']+1,0).astype(i)
-    success=eligible&established&walk_upright&(tracking>=spec.resume_ticks)
+    walking=eligible&(old['phase']==STABILIZE)&walk_upright&moving&(support_side>=0)
+    tracking=xp.where(walking,old['tracking']+1,0).astype(i)
+    # 0=double support, 1=left only, 2=right only, -1=no support.
+    # Require real alternating support, not stationary standing or sliding.
+    single=walking&(support_side>0)
+    switches=xp.where(walking,old['switches']+
+                      (single&(old['last_support']>0)&(support_side!=old['last_support'])).astype(i),0).astype(i)
+    last_support=xp.where(walking,xp.where(single,support_side,old['last_support']),0).astype(i)
+    success=eligible&established&walk_upright&(tracking>=spec.resume_ticks)&(switches>=spec.min_support_switches)
     phase=xp.where(old['paid']|success,RESUMED,
           xp.where(recovering,xp.where(established&walk_upright,STABILIZE,FALLEN),FLAT)).astype(i)
     # A relapsed lane must earn stabilization again.
     stable=xp.where(walk_upright,stable,0).astype(i)
     new=dict(phase=phase,stable=stable,tracking=tracking,age=age,
              seen_fall=seen,seeded_fall=old['seeded_fall'],paid=old['paid']|success,
-             stabilized_once=old['stabilized_once'])
+             stabilized_once=old['stabilized_once'],last_support=last_support,switches=switches)
     fresh=recovery_initial(xp)
     seeded=reset&good&seeded_fallen_reset&fallen
     fresh['phase']=xp.where(seeded,FALLEN,FLAT).astype(i)
@@ -133,7 +142,7 @@ def recovery_transition(xp, old, *, height, up, angular_speed, tracking_error,
              seeded_getup_success=success&old['seeded_fall'],
              fatal=~good,timeout=active&timeout,
              keep_recovery_episode=eligible&~success,
-             stable_ticks=stable,tracking_ticks=tracking)
+             stable_ticks=stable,tracking_ticks=tracking,support_switches=switches)
     return new,out
 
 
@@ -454,7 +463,8 @@ def build_native_environment(root,config,claim,*,recovery=False,evaluation=None,
                 events.update(success=success,physical_fall_success=events['physical_fall_success']&success,
                               seeded_getup_success=events['seeded_getup_success']&success,
                               fatal=fatal,stabilized=stabilized,perturbation=pushed,
-                              upright=post['height']>=RecoverySpec().upright_height)
+                              upright=(post['height']>=RecoverySpec().upright_height)&
+                                  (post['up']>=RecoverySpec().upright_up)&~post['nonfoot_ground_contact'])
                 held=eligible&~terminal
                 # A refresh coincident with the initial fall is not allowed
                 # to change the command of the new recovery attempt.
@@ -510,6 +520,8 @@ def recovery_witness(xp,env,state,command):
     active=((geom[:,0]==floor)|(geom[:,1]==floor))&xp.all(geom>=0,axis=-1)&(d.contact.dist<=d.contact.includemargin)
     foot=xp.stack(tuple(active&((geom[:,0]==g)|(geom[:,1]==g)) for g in env._feet_geom_id))
     nonfoot=xp.any(active&~xp.any(foot,axis=0))
+    feet=xp.any(foot,axis=1)
+    support_side=xp.where(feet[0],xp.where(feet[1],0,1),xp.where(feet[1],2,-1)).astype(xp.int32)
     velocity=env.get_local_linvel(d,'pelvis')[:2];yaw=env.get_gyro(d,'pelvis')[2]
     tracking=xp.linalg.norm(xp.concatenate((velocity,xp.reshape(yaw,(1,))))-command)
     magnitude=xp.linalg.norm(command[:2])
@@ -518,7 +530,7 @@ def recovery_witness(xp,env,state,command):
                 up=d.site_xmat[env._pelvis_imu_site_id][2,2],
                 angular_speed=xp.linalg.norm(env.get_gyro(d,'pelvis')),
                 tracking_error=tracking,command_norm=magnitude,forward_progress=direction,
-                nonfoot_ground_contact=nonfoot,both_feet=xp.all(xp.any(foot,axis=1)),
+                nonfoot_ground_contact=nonfoot,both_feet=xp.all(feet),support_side=support_side,
                 valid=xp.all(xp.isfinite(d.qpos))&xp.all(xp.isfinite(d.qvel)))
 
 
