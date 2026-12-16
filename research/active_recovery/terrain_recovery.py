@@ -90,6 +90,21 @@ def recovery_phase_command(xp,carry,desired):
     return xp.where(active&(carry['phase']==FALLEN),xp.zeros_like(desired),desired)
 
 
+def recovery_command_coherent(xp,obs,command):
+    """Pinned Joystick ABI: privileged_state begins with actor state."""
+    return (xp.all(xp.isfinite(command)) &
+            xp.all(obs['state'][9:12]==command) &
+            xp.all(obs['privileged_state'][9:12]==command))
+
+
+def recovery_next_command(xp,old_command,refreshed_command,desired,carry,fall_event,held):
+    """Resolve the next action's command, not the command of the action
+    that just executed. A fall at the legacy refresh edge retains old intent."""
+    desired=xp.where(fall_event,old_command,desired)
+    delivered=xp.where(held,recovery_phase_command(xp,carry,desired),refreshed_command)
+    return delivered,xp.where(held,desired,delivered)
+
+
 def recovery_transition(xp, old, *, height, up, angular_speed, tracking_error,
                         command_norm, forward_progress, nonfoot_ground_contact, both_feet,
                         valid, reset, seeded_fallen_reset, support_side, spec=RecoverySpec(),
@@ -721,7 +736,7 @@ def build_native_environment(root,config,claim,*,recovery=False,evaluation=None,
                     desired=jp.where(s.info['terrain_seeded_start'],
                                      jp.asarray([.2,0.,0.],jp.float32),s.info['command'])
                     expected=recovery_phase_command(jp,carry,desired)
-                    coherent=jp.all(s.info['command']==expected)&jp.all(s.obs['state'][9:12]==expected)&jp.all(s.obs['privileged_state'][9:12]==expected)
+                    coherent=jp.all(s.info['command']==expected)&recovery_command_coherent(jp,s.obs,expected)
                     metrics['terrain_valid']*=coherent.astype(jp.float32)
                     s=s.replace(info={**s.info,'terrain_desired_command':desired})
                 ev=recovery_metrics(jp,events)
@@ -741,9 +756,7 @@ def build_native_environment(root,config,claim,*,recovery=False,evaluation=None,
                     desired=state.info['terrain_desired_command']
                     active=prior['seen_fall']&~prior['paid']
                     expected=recovery_phase_command(jp,prior,desired)
-                    coherent=(~active)|(jp.all(command==expected)&
-                        jp.all(state.obs['state'][9:12]==expected)&
-                        jp.all(state.obs['privileged_state'][9:12]==expected))
+                    coherent=recovery_command_coherent(jp,state.obs,command)&((~active)|jp.all(command==expected))
                 tick=state.info['terrain_recovery_tick']
                 # Fixed matched evaluation perturbation only, not a pose
                 # injection. A fall is counted only from measured contact.
@@ -802,13 +815,24 @@ def build_native_environment(root,config,claim,*,recovery=False,evaluation=None,
                     # Capture pre-fall intent once, not the possibly refreshed
                     # command returned by the legacy step. Success also gets
                     # the desired command before ordinary refresh resumes.
-                    desired=jp.where(events['fall_event'],command,desired)
-                    next_cmd=jp.where(held,recovery_phase_command(jp,carry,desired),s.info['command'])
-                    next_obs={k:v.at[9:12].set(jp.where(held,next_cmd,v[9:12])) for k,v in s.obs.items()}
-                    next_coherent=jp.all(next_obs['state'][9:12]==next_cmd)&jp.all(next_obs['privileged_state'][9:12]==next_cmd)
-                    events['command_protocol_fault']=~coherent|(held&~next_coherent)
-                    metrics['terrain_valid']*=(~events['command_protocol_fault']).astype(jp.float32)
-                    s=s.replace(info={**s.info,'terrain_desired_command':jp.where(eligible,desired,next_cmd)})
+                    next_cmd,next_desired=recovery_next_command(jp,command,s.info['command'],
+                        desired,carry,events['fall_event'],held)
+                    # Native Joystick constructs obs before refreshing its
+                    # command. Synchronize the command slice also on return
+                    # to ordinary locomotion, without another noise/RNG draw.
+                    next_obs={k:v.at[9:12].set(next_cmd) for k,v in s.obs.items()}
+                    next_coherent=recovery_command_coherent(jp,next_obs,next_cmd)
+                    protocol_fault=~coherent|~next_coherent
+                    events['command_protocol_fault']=protocol_fault
+                    metrics['terrain_valid']*=(~protocol_fault).astype(jp.float32)
+                    terminal=terminal|protocol_fault
+                    events['fatal']=events['fatal']|protocol_fault
+                    events['fatal_invalid']=events['fatal_invalid']|protocol_fault
+                    for key in ('success','physical_fall_success','seeded_getup_success',
+                                'curriculum_success','stabilized'):
+                        events[key]=events[key]&~protocol_fault
+                    carry['paid']=jp.where(protocol_fault,prior['paid'],carry['paid'])
+                    s=s.replace(info={**s.info,'terrain_desired_command':next_desired})
                 else:
                     next_cmd=jp.where(held,command,s.info['command'])
                     next_obs={k:v.at[9:12].set(jp.where(held,command,v[9:12])) for k,v in s.obs.items()}
