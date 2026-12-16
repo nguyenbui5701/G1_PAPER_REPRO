@@ -278,7 +278,7 @@ def numeric_json(np,values):
     return result
 
 
-def evaluation_scan(jax,jp,env,policy,params,init,horizon):
+def evaluation_scan(jax,jp,env,policy,params,init,horizon,*,recovery=False):
     """One no-AutoReset evaluation scan; mask all rows after first terminal.
 
     Inactive lanes use the original initial state as a computational dummy;
@@ -289,11 +289,12 @@ def evaluation_scan(jax,jp,env,policy,params,init,horizon):
     n=init.data.qpos.shape[0]
     metrics=('terrain_tracking_x2','terrain_tracking_y2','terrain_tracking_yaw2',
              'terrain_world_vx','terrain_slip','terrain_ctrl_excess','terrain_joint_excess')
+    events=('fall_event','stabilized','success','physical_fall_success','seeded_getup_success','timeout','fatal','perturbation') if recovery else ()
     def choose(mask,a,b):
         return jax.tree_util.tree_map(lambda x,y:jp.where(
             mask.reshape(mask.shape+(1,)*(x.ndim-mask.ndim)),x,y),a,b)
-    def one(c,_):
-        state,live,count,sums,fault=c
+    def one(c,tick):
+        state,live,count,sums,fault,totals,first_event=c
         safe=choose(live,state,init)
         action,_=policy((params[0],params[1].policy),deterministic=True)(
             safe.obs,jax.random.PRNGKey(0))
@@ -305,13 +306,18 @@ def evaluation_scan(jax,jp,env,policy,params,init,horizon):
         count=count+valid.astype(jp.int32)
         fault=fault|(live&~good)
         live_next=valid&(after.done==0)
-        return (choose(valid,after,state),live_next,count,sums,fault),None
+        if recovery:
+            hit=jp.stack(tuple(after.metrics['getup_'+k]>0 for k in events),axis=-1)&valid[:,None]
+            totals=totals+hit.astype(jp.int32)
+            first_event=jp.where(hit&(first_event<0),tick,first_event)
+        return (choose(valid,after,state),live_next,count,sums,fault,totals,first_event),None
     z=(init,jp.ones(n,jp.bool_),jp.zeros(n,jp.int32),
-       jp.zeros((n,len(metrics)),jp.float32),jp.zeros(n,jp.bool_))
-    (end,live,count,sums,fault),_=jax.lax.scan(one,z,None,length=horizon)
+       jp.zeros((n,len(metrics)),jp.float32),jp.zeros(n,jp.bool_),
+       jp.zeros((n,len(events)),jp.int32),jp.full((n,len(events)),-1,jp.int32))
+    (end,live,count,sums,fault,totals,first_event),_=jax.lax.scan(one,z,jp.arange(horizon,dtype=jp.int32))
     # EpisodeWrapper's terminal at the horizon is a timeout, not a fall.
     timeout=(end.info['truncation']>0)&(count==horizon)&~fault
-    return dict(count=count,sums=sums,fault=fault,
+    result=dict(count=count,sums=sums,fault=fault,
                 survived=(live|timeout)&(count==horizon)&~fault,
                 initial_qpos=init.data.qpos,initial_qvel=init.data.qvel,
                 initial_obs=init.obs['state'],
@@ -319,6 +325,10 @@ def evaluation_scan(jax,jp,env,policy,params,init,horizon):
                 initial_valid=init.metrics['terrain_valid'],
                 initial_min_dist=init.metrics['terrain_min_plane_dist'],
                 final_qpos=end.data.qpos)
+    if recovery:
+        result.update(event_totals=totals,first_event=first_event,
+            seeded=init.info['terrain_seeded_start'],seed_index=init.info['terrain_seed_index'])
+    return result
 
 
 def evaluate_pair(api,make_env,nets,original,candidate,slot,plan,*,middle=None):
@@ -661,11 +671,8 @@ def worker(slot,digest):
                 scientific_acceptance=False)
     record(slot/'training.json',report)
     jax.clear_caches()
-    api=dict(jax=jax,jp=jp,np=np,wrapper=wrapper,registry=registry,networks=networks)
     if recovery:
         # Independent seed bank and no AutoReset for frozen comparison.
-        api['locomotion']=__import__('mujoco_playground',fromlist=['locomotion']).locomotion
-        api['ENV']=ENV
         eval_factory=environment_factory(api,plan,slot,'worker.json',fallen_bank=read_bank(plan,'eval_bank.json'))
         ev=evaluate_recovery(api,eval_factory,nets,original,candidate,slot,plan)
     else:ev=evaluate_pair(api,make_env,nets,original,candidate,slot,plan)
@@ -702,6 +709,159 @@ def evaluate_retained(api,slot,plan):
         retained_training=retained,new_training_steps=0,optimizer_updates=0,
         zero_sgd_evaluation=True))
     print('V1_TERRAIN_EVALUATION_ONLY_COMPLETE',flush=True)
+
+
+def evaluate_recovery(api,make_env,nets,original,candidate,slot,plan):
+    """Frozen R38/candidate comparison on shared, no-AutoReset states.
+
+    Seeded get-up, observed fall after an actual perturbation, and ordinary
+    flat/easy-slope retention are separate strata. Not every push causes a fall.
+    """
+    jax,jp,np=api['jax'],api['jp'],api['np']
+    wrapper,registry=api['wrapper'],api['registry']
+    from brax.envs.wrappers.training import EpisodeWrapper
+    repeats=plan['recovery_eval_repeats'];horizon=plan['eval_horizon']
+    events=('fall_event','stabilized','success','physical_fall_success',
+            'seeded_getup_success','timeout','fatal','perturbation')
+    policy=api['networks'].make_inference_fn(nets)
+    rows=[];groups=[]
+    for group,mode in enumerate(plan['recovery_modes']):
+        angles=np.repeat(np.array([0.,5.,-5.] if mode=='upright' else [0.],np.float32),repeats)
+        n=len(angles)
+        env=make_env(evaluation=(0.,.2),recovery_mode=mode)
+        rand=tr.slope_randomizer(jax,jp,registry.get_domain_randomizer(api['ENV']),
+                                 env._floor_geom_id,angles=angles)
+        keys=lambda offset:jax.random.split(jax.random.fold_in(
+            jax.random.PRNGKey(plan['eval_seed']+offset),group),n)
+        task=EpisodeWrapper(wrapper.BraxDomainRandomizationVmapWrapper(env,
+            functools.partial(rand,rng=keys(1))),episode_length=horizon,action_repeat=1)
+        init=jax.jit(task.reset)(keys(0));jax.block_until_ready(init)
+        witness=jax.device_get(dict(initial_qpos=init.data.qpos,
+            initial_qvel=init.data.qvel,initial_obs=init.obs['state'],
+            initial_privileged_obs=init.obs['privileged_state']))
+        seeded=np.asarray(init.info['terrain_seeded_start'])
+        need(np.all(seeded==(mode in ('prone','supine','left','right')))
+             and np.all(np.asarray(init.metrics['terrain_valid'])==1)
+             and float(np.min(np.asarray(init.metrics['terrain_min_plane_dist'])))>=
+                -plan['reset_penetration_limit_m'],'RECOVERY_EVAL_RESET')
+        run=jax.jit(lambda pair,state:evaluation_scan(jax,jp,task,policy,pair,state,horizon,recovery=True))
+        group_rows=[]
+        for name,pair in (('R38',original),('V1_GETUP',candidate)):
+            out=jax.device_get(run(pair,init))
+            exact(jax,np,witness,{k:out[k] for k in witness},'RECOVERY_MATCHED_RESET')
+            for i,grade in enumerate(angles):
+                c=int(out['count'][i]);sums=out['sums'][i].astype(np.float64)
+                valid=bool(not out['fault'][i] and np.isfinite(sums).all())
+                counts={k:int(out['event_totals'][i,j]) for j,k in enumerate(events)}
+                first={k:(None if out['first_event'][i,j]<0 else int(out['first_event'][i,j]))
+                       for j,k in enumerate(events)}
+                need(counts['success']<=1 and counts['fall_event']<=1 and
+                     counts['success']==counts['seeded_getup_success']+counts['physical_fall_success']
+                     and (not counts['seeded_getup_success'] or bool(seeded[i]))
+                     and (not counts['physical_fall_success'] or (not bool(seeded[i]) and counts['fall_event']==1))
+                     and (not counts['success'] or (first['stabilized'] is not None and
+                            first['success']>first['stabilized'])),'RECOVERY_EVENT_IDENTITY')
+                group_rows.append(dict(policy=name,mode=mode,slope_deg=float(grade),
+                    seed_index=i%repeats,seeded=bool(seeded[i]),bank_index=int(out['seed_index'][i]),
+                    active_controls=c,dispatched_controls=horizon,finite=valid,
+                    survived=bool(out['survived'][i]) and valid,events=counts,first_event=first,
+                    tracking_rmse=np.sqrt(sums[:3]/c).tolist() if c and valid else None,
+                    world_x_displacement=float(out['final_qpos'][i,0]-out['initial_qpos'][i,0]) if valid else None,
+                    mean_slip_mps=float(sums[4]/c) if c and valid else None,
+                    mean_ctrl_excess=float(sums[5]/c) if c and valid else None,
+                    mean_joint_excess=float(sums[6]/c) if c and valid else None))
+        report=dict(mode=mode,initial_sha256={k:sha(v.tobytes()) for k,v in witness.items()},
+                    rows=group_rows,zero_sgd=True)
+        name='evaluation_group_%02d.json'%group
+        groups.append(dict(name=name,**record(slot/name,report)));rows.extend(group_rows)
+        print('RECOVERY_EVAL_GROUP',mode,flush=True)
+        del run,task,env,init,out
+        jax.clear_caches()
+    need(len(rows)==plan['eval_episodes'] and
+         sum(row['dispatched_controls'] for row in rows)==plan['eval_dispatched_controls_cap'],
+         'RECOVERY_EVAL_COVERAGE')
+    summary=[]
+    for label in ('R38','V1_GETUP'):
+        for mode in plan['recovery_modes']:
+            z=[r for r in rows if r['policy']==label and r['mode']==mode]
+            summary.append(dict(policy=label,mode=mode,episodes=len(z),
+                valid=sum(r['finite'] for r in z),survived=sum(r['survived'] for r in z),
+                actual_falls=sum(r['events']['fall_event'] for r in z),
+                perturbed=sum(r['events']['perturbation'] for r in z),
+                stabilized=sum(r['events']['stabilized']>0 for r in z),
+                seeded_success=sum(r['events']['seeded_getup_success'] for r in z),
+                physical_success=sum(r['events']['physical_fall_success'] for r in z)))
+    return dict(schema='IARL_V1_GETUP_MATCHED_EVAL_1',rows=rows,groups=groups,summary=summary,
+                shared_reset=True,autoreset=False,new_training_steps=0,optimizer_updates=0,
+                zero_sgd=True,mastery_certified=False)
+
+
+def recovery_check():
+    """One bounded native integration check, including both physically settled
+    banks and the real recovery AutoReset adapter. No PPO updates."""
+    import tempfile
+    import unittest
+    import mujoco
+    plan=recovery_base_plan()
+    slot=Path(tempfile.mkdtemp(prefix='iarl_v1_recovery_check_',dir=STORAGE))
+    record(slot/'check.claim.json',dict(scope='RECOVERY_BANK_AND_NATIVE_LIFECYCLE_ZERO_SGD',source=plan['source']))
+    print('IARL_V1_RECOVERY_CHECK_SLOT='+str(slot),flush=True)
+    suite=unittest.defaultTestLoader.loadTestsFromName(
+        'research.active_recovery.test_terrain_recovery.TerrainRecoveryTest')
+    tests=unittest.TextTestRunner(verbosity=2).run(suite)
+    need(tests.wasSuccessful(),'RECOVERY_TESTS')
+    api=prepare_native(plan)
+    jax,jp,np=api['jax'],api['jp'],api['np']
+    wrapper,registry=api['wrapper'],api['registry']
+    parent=load_recovery_parent(api,plan)
+    policy=api['networks'].make_inference_fn(api['nets'])((parent[0],parent[1].policy),deterministic=True)
+    gen=generated_ppo_source(api['raw'],api['add_fullstate_hooks'])
+    base=environment_factory(api,plan,slot,'check.claim.json')()
+    banks={};checks=[]
+    from brax.envs.wrappers.training import EpisodeWrapper
+    for name,seed in zip(('train_bank.json','eval_bank.json'),RECOVERY_BANK_SEEDS):
+        bank=tr.build_fallen_bank(mujoco,base.mj_model,seed=seed,per_posture=plan['bank_per_posture'])
+        raw={**bank,'qpos':bank['qpos'].tolist(),'qvel':bank['qvel'].tolist()}
+        banks[name]=record(slot/name,raw)
+        env=environment_factory(api,plan,slot,'check.claim.json',fallen_bank=bank)(recovery_mode='seeded')
+        n=256
+        keys=lambda offset:jax.random.split(jax.random.PRNGKey(seed+offset),n)
+        rand=tr.slope_randomizer(jax,jp,registry.get_domain_randomizer(api['ENV']),
+                                 env._floor_geom_id,angles=np.zeros(n,np.float32))
+        batched=wrapper.BraxDomainRandomizationVmapWrapper(env,functools.partial(rand,rng=keys(1)))
+        # Use the original EpisodeWrapper and actual production autoreset
+        # implementation; a 1-control timeout exercises every reset lane.
+        task=checked_reset(api,plan,recovery_autoreset(api,
+             wrapper.BraxAutoResetWrapper(EpisodeWrapper(batched,episode_length=1,action_repeat=1))))
+        initial=jax.jit(task.reset)(keys(2));jax.block_until_ready(initial)
+        need(np.all(np.asarray(initial.info['terrain_seeded_start'])) and
+             set(np.asarray(initial.info['terrain_seed_index']).tolist())==set(range(len(bank['posture']))),
+             'RECOVERY_BANK_NATIVE_COVERAGE')
+        def one(state):
+            action,_=policy(state.obs,jax.random.PRNGKey(0))
+            return task.step(state,action)
+        after=jax.jit(one)(initial);jax.block_until_ready(after)
+        need(np.all(np.asarray(after.done)==1) and
+             np.all(np.asarray(after.info['terrain_valid'])==1) and
+             not np.any(np.asarray(after.metrics['getup_success'])),'RECOVERY_AUTORESET_TERMINAL')
+        exact(jax,np,initial.data.qpos,after.data.qpos,'RECOVERY_AUTORESET_QPOS')
+        exact(jax,np,initial.obs,after.obs,'RECOVERY_AUTORESET_OBS')
+        for k in initial.info['terrain_first_info']:
+            exact(jax,np,initial.info[k],after.info[k],'RECOVERY_AUTORESET_'+k)
+        need(not np.array_equal(np.asarray(initial.info['rng']),np.asarray(after.info['rng'])),
+             'RECOVERY_AUTORESET_RNG')
+        checks.append(dict(bank=name,lanes=n,physical_controls=n,
+            seeded=True,all_bank_indices_verified=True,autoreset_verified=True,
+            native_terminal_count=int(np.sum(np.asarray(after.info['truncation'])==0))))
+        del task,batched,env,initial,after
+        jax.clear_caches()
+    result=dict(schema='IARL_V1_RECOVERY_SHORT_CHECK_1',source=plan['source'],
+        base_plan_sha256=sha(canonical(plan)),banks=banks,checks=checks,
+        focused_tests=tests.testsRun,all_bank_indices_verified=True,autoreset_verified=True,
+        new_training_steps=0,optimizer_updates=0,projected_ppo_sha256=sha(gen.encode()),
+        scientific_acceptance=False)
+    record(slot/'check.json',result)
+    print('IARL_V1_RECOVERY_CHECK_COMPLETE '+str(slot),flush=True)
 
 
 def short_check():
