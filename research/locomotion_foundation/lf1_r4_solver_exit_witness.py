@@ -4362,7 +4362,7 @@ def read_wp4_learner_boundary(np,evidence,obs,raw,scaled,reward,done,limits,*,re
                 runtime_authorized=False,scientific_acceptance=False)
 
 
-def read_wp5_physical_edge(jax,out,tick,receipts,operations,inputs,limits,metadata,*,journal_plan_sha256=None,preaccept=False,completed_rollout=False,reset_start=None,search_rule=None,c2_held=False,geometry_reference=None,interior_projection=False,coupled_projection=False,scan_held=False,pilot_held=False,lane_local=False,consumed_pilot=None,learner_operands=None,restored_sha256=None):
+def read_wp5_physical_edge(jax,out,tick,receipts,operations,inputs,limits,metadata,*,journal_plan_sha256=None,preaccept=False,completed_rollout=False,reset_start=None,search_rule=None,c2_held=False,geometry_reference=None,interior_projection=False,coupled_projection=False,scan_held=False,pilot_held=False,lane_local=False,consumed_pilot=None,learner_operands=None,restored_sha256=None,continuation_held=False):
     """Independent persisted all-lane physical edge; no native dispatch.
 
     With a plan digest, reconstruct operations from the reserved sibling
@@ -4386,9 +4386,12 @@ def read_wp5_physical_edge(jax,out,tick,receipts,operations,inputs,limits,metada
     need(type(c2_held) is bool and (not c2_held or search_rule==WP5_R5_SEARCH_RULE),
          'WP5 C2 physical edge scope')
     need(type(pilot_held) is bool and (not pilot_held or c2_held),'WP5 pilot physical edge scope')
+    need(type(continuation_held) is bool and (not continuation_held or
+         (not pilot_held and c2_held and lane_local and jax.default_backend()=='cpu')),
+         'WP5 continuation physical reader CPU engineering scope')
     need(type(lane_local) is bool and (not lane_local or
          (c2_held and journal_plan_sha256 is not None and geometry_reference is not None and
-          (jax.default_backend()=='cpu' and _wp5_live.get() is None or pilot_held))),
+          (jax.default_backend()=='cpu' and _wp5_live.get() is None or pilot_held or continuation_held))),
          'WP5 lane-local physical edge claim required')
     closing_gap_steps=None
     point_joint_braking=False
@@ -4447,7 +4450,7 @@ def read_wp5_physical_edge(jax,out,tick,receipts,operations,inputs,limits,metada
     from .lf1_p0 import digest as valid_digest
     from .lf1_p1_chain import read_restored_carry
     restored=restored_sha256 is not None
-    need(not restored or (valid_digest(restored_sha256) and not pilot_held and
+    need(not restored or (valid_digest(restored_sha256) and continuation_held and not pilot_held and
          c2_held and lane_local and journal_plan_sha256 is not None),
          'WP5 continuation physical restored origin scope')
     initial_phase='initial_restore_post' if restored else 'initial_reset_post'
