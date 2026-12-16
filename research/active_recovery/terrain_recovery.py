@@ -790,6 +790,8 @@ def build_fallen_bank(mujoco,model,*,seed=2601630,per_posture=2,model_sha256=Non
     floor=model.geom('floor').id
     site=model.site('imu_in_pelvis').id
     feet=(model.geom('left_foot').id,model.geom('right_foot').id)
+    forbidden=(feet,(feet[0],model.geom('right_shin').id),
+                    (feet[1],model.geom('left_shin').id))
     if tuple(model.geom_quat[floor])!=(1.,0.,0.,0.):
         raise ValueError('fallen bank initially flat only')
     pose=model.keyframe('knees_bent').qpos.copy()
@@ -850,9 +852,10 @@ def build_fallen_bank(mujoco,model,*,seed=2601630,per_posture=2,model_sha256=Non
             total_n=sum(x['normal_n'] for x in loads)
             bw=float(model.body_mass.sum()*abs(model.opt.gravity[2]))
             contact=nonfoot_n>.01*bw and total_n>.5*bw and np.isfinite([nonfoot_n,total_n]).all()
-            forbidden={frozenset(p) for p in (feet,(feet[0],model.geom('right_shin').id),
-                                                (feet[1],model.geom('left_shin').id))}
-            bad_contact=any(frozenset((c.geom1,c.geom2)) in forbidden and c.dist<=.005 for c in d.contact)
+            # The active contact list omits near-touching pairs, including
+            # disabled self-pairs. Measure the existing clearance directly.
+            forbidden_gap=min(mujoco.mj_geomDistance(model,d,a,b,1.,None) for a,b in forbidden)
+            bad_contact=forbidden_gap<=.005
             min_dist=min((float(c.dist) for c in d.contact if floor in (c.geom1,c.geom2)),default=0.)
             accepted=bool(actual==name and contact and not bad_contact and min_dist>=-.08 and
                 0.<=d.qpos[2]<=.35 and down[2]<=.50 and np.isfinite(d.qpos).all() and
@@ -861,6 +864,7 @@ def build_fallen_bank(mujoco,model,*,seed=2601630,per_posture=2,model_sha256=Non
             row=dict(posture=name,attempt=attempt,actual=actual,pelvis_z=float(d.qpos[2]),
                      up=float(down[2]),normal_n=total_n,nonfoot_normal_n=nonfoot_n,
                      min_dist=min_dist,forbidden_contact=bool(bad_contact),
+                     min_forbidden_gap_m=float(forbidden_gap),
                      root_speed=float(np.linalg.norm(d.qvel[:6])),
                      max_joint_speed=float(np.max(np.abs(d.qvel[6:]))),accepted=accepted)
             print('RECOVERY_BANK_ATTEMPT',seed,row,flush=True)
