@@ -6,7 +6,8 @@ from .terrain_recovery import (RecoverySpec, recovery_initial, recovery_transiti
     slope_assignment, development_contract, recovery_proxy, recovery_contact_contract,
     recovery_contact_loads, progressive_target, progressive_potential, recovery_phase_command,
     recovery_command_coherent, recovery_next_command, a3_gait_initial, a3_resume_terms,
-    A4_TRACE_FIELDS, a4_aligned_reward, a4_trace_report, FLAT, FALLEN, STABILIZE, RESUMED)
+    A4_TRACE_FIELDS, a4_aligned_reward, a4_trace_report, a5_window_initial, a5_window_step,
+    FLAT, FALLEN, STABILIZE, RESUMED)
 
 
 class TerrainRecoveryTest(unittest.TestCase):
@@ -282,6 +283,57 @@ class TerrainRecoveryTest(unittest.TestCase):
         a,c=self.a4_fixture()
         a[0,c['valid']]=0
         with self.assertRaisesRegex(ValueError,'PREFIX'):a4_trace_report(np,a,'upright')
+
+    def a5_run(self,a):
+        col={k:i for i,k in enumerate(A4_TRACE_FIELDS)}
+        old=a5_window_initial(np);hits=[]
+        for i,row in enumerate(a):
+            d={k:row[j] for k,j in col.items()}
+            old,pulse=a5_window_step(np,old,start=d['stabilized']>0,valid=d['valid']>0,
+                terminal=d['done']>0,upright=d['upright']>0,nonfoot=d['nonfoot']>0,
+                command=row[[col[k] for k in ('command_x','command_y','command_yaw')]],
+                errors2=row[[col[k] for k in ('vx_error','vy_error','yaw_error')]]**2,
+                dx=d['world_dx'],forward=d['forward_progress'],slip=d['slip'],
+                excess=row[[col[k] for k in ('ctrl_excess','joint_excess')]],
+                loads_bw=row[[col[k] for k in ('left_load_bw','right_load_bw')]],
+                support_side=int(d['support_side']))
+            if pulse:hits.append(i)
+        return old,hits
+
+    def test_a5_online_matches_fixed_host_window_and_one_shot(self):
+        a,c=self.a4_fixture(350)
+        a[49,c['stabilized']]=1;a[:50,c['command_x']]=0.
+        old,hits=self.a5_run(a)
+        self.assertEqual(hits,[249])
+        self.assertTrue(old['accepted'])
+        self.assertTrue(a4_trace_report(np,a,'crouch')['primary_functional_and_zero_excess'])
+        self.assertFalse(a4_trace_report(np,a,'crouch')['strict_motion_witness'])
+
+    def test_a5_failed_primary_window_cannot_retry_after_stabilization(self):
+        a,c=self.a4_fixture(450)
+        a[49,c['stabilized']]=1;a[:50,c['command_x']]=0.
+        a[75,c['ctrl_excess']]=.001
+        a[250,c['stabilized']]=1
+        old,hits=self.a5_run(a)
+        self.assertFalse(old['accepted']);self.assertTrue(old['finished']);self.assertEqual(hits,[])
+        self.assertFalse(a4_trace_report(np,a,'crouch')['primary_functional_and_zero_excess'])
+
+    def test_a5_terminal_or_no_load_does_not_grant_functional(self):
+        a,c=self.a4_fixture(300);a[0,c['stabilized']]=1
+        for bad in ('done','nonfoot'):
+            b=a.copy();b[100,c[bad]]=1
+            self.assertFalse(self.a5_run(b)[0]['accepted'])
+        a[:,[c['left_load_bw'],c['right_load_bw']]]=0.
+        self.assertFalse(self.a5_run(a)[0]['accepted'])
+
+    def test_a5_kneel_seed_is_distinct_and_no_reset_credit(self):
+        old,ev=recovery_transition(np,recovery_initial(np),height=np.float32(.34),up=np.float32(.85),
+            angular_speed=np.float32(0),tracking_error=np.float32(0),command_norm=np.float32(0),
+            forward_progress=np.float32(0),nonfoot_ground_contact=np.asarray(True),
+            both_feet=np.asarray(False),valid=np.asarray(True),reset=np.asarray(True),
+            seeded_fallen_reset=np.asarray(False),support_side=np.int32(-1),kneel_seed=np.asarray(True))
+        self.assertTrue(old['curriculum']);self.assertFalse(old['seeded_fall'])
+        self.assertEqual(old['phase'],FALLEN);self.assertFalse(old['paid']);self.assertFalse(ev['success'])
 
     def test_slope_sign(self):
         for deg in (0,5,-5,10,-10,15,-15):
