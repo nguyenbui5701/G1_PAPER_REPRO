@@ -779,7 +779,7 @@ def evaluate_recovery(api,make_env,nets,original,candidate,slot,plan):
         n=len(angles)
         env=make_env(evaluation=(0.,.2),recovery_mode=mode)
         rand=tr.slope_randomizer(jax,jp,registry.get_domain_randomizer(api['ENV']),
-                                 env._floor_geom_id,angles=angles)
+                                 env._floor_geom_id,angles=angles,recovery=True)
         keys=lambda offset:jax.random.split(jax.random.fold_in(
             jax.random.PRNGKey(plan['eval_seed']+offset),group),n)
         task=EpisodeWrapper(wrapper.BraxDomainRandomizationVmapWrapper(env,
@@ -888,7 +888,7 @@ def recovery_check():
         n=plan['bank_check_lanes']
         keys=lambda offset:jax.random.split(jax.random.PRNGKey(seed+offset),n)
         rand=tr.slope_randomizer(jax,jp,registry.get_domain_randomizer(api['ENV']),
-                                 env._floor_geom_id,angles=np.zeros(n,np.float32))
+                                 env._floor_geom_id,angles=np.zeros(n,np.float32),recovery=True)
         batched=wrapper.BraxDomainRandomizationVmapWrapper(env,functools.partial(rand,rng=keys(1)))
         # Two controls expose both a true continuation and a forced episode
         # boundary using the exact production autoreset implementation.
@@ -965,7 +965,7 @@ def recovery_check():
     ev_env=environment_factory(api,plan,slot,'check.claim.json',fallen_bank=bank)(
         evaluation=(0.,.2),recovery_mode='prone')
     ev_rand=tr.slope_randomizer(jax,jp,registry.get_domain_randomizer(api['ENV']),
-                               ev_env._floor_geom_id,angles=np.zeros(n,np.float32))
+                               ev_env._floor_geom_id,angles=np.zeros(n,np.float32),recovery=True)
     ev_task=EpisodeWrapper(wrapper.BraxDomainRandomizationVmapWrapper(ev_env,
         functools.partial(ev_rand,rng=model_keys)),episode_length=2,action_repeat=1)
     ev_init=jax.jit(ev_task.reset)(reset_keys);jax.block_until_ready(ev_init)
