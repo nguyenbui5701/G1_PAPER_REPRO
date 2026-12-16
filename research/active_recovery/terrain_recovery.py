@@ -500,7 +500,84 @@ def progressive_potential(xp,w):
             .10*support*xp.clip(w['height']/.65,0.,1.))
 
 
-def build_native_environment(root,config,claim,*,recovery=False,evaluation=None,fallen_bank=None,recovery_mode='mixed',progressive=False,expanded=True,phase_commands=False):
+A3_GAIT_EVENTS=('gait_controls','raw_left','raw_right','raw_double','raw_air',
+                'raw_switch','loaded_switch','loaded_support','gait_credit')
+A3_GAIT_VALUES=('left_load_bw','right_load_bw','resume_slip','resume_ctrl_excess',
+                'resume_reward_delta','forward_progress','linear_error2','yaw_error2')
+
+
+def a3_gait_initial(xp):
+    return dict(raw_last=xp.asarray(0,xp.int32),loaded_last=xp.asarray(0,xp.int32),
+                dwell_side=xp.asarray(0,xp.int32),dwell=xp.asarray(0,xp.int32),
+                credits=xp.asarray(0,xp.int32))
+
+
+def a3_resume_terms(xp,old,*,active,support_side,foot_loads,bodyweight,
+                    tracking_x2,tracking_y2,tracking_yaw2,forward_progress,slip,ctrl_excess,
+                    strict_ticks,previous_ticks,strict_switches,previous_switches):
+    """Resume shaping and raw gait observation, independent of strict success.
+
+    Ground contact alternations are counted independently of tracking. A
+    second witness requires exclusive loaded support for three controls.
+    Bonus is capped at two qualified switches per episode (not per relapse).
+    Dense penalties remain nonpositive to avoid rewarding delayed success.
+    """
+    i=xp.int32
+    operands=xp.stack((bodyweight,tracking_x2,tracking_y2,tracking_yaw2,
+                      forward_progress,slip,ctrl_excess,foot_loads[0],foot_loads[1]))
+    valid=xp.all(xp.isfinite(operands))&(bodyweight>0)&xp.all(foot_loads>=0)&(
+        tracking_x2>=0)&(tracking_y2>=0)&(tracking_yaw2>=0)&(slip>=0)&(ctrl_excess>=0)
+    active=active&valid
+    fraction=foot_loads/xp.maximum(bodyweight,1e-6)
+    loaded=fraction>.01
+    single=active&(support_side>0)
+    raw_switch=single&(old['raw_last']>0)&(support_side!=old['raw_last'])
+    raw_last=xp.where(active&(support_side>=0),xp.where(single,support_side,old['raw_last']),0).astype(i)
+    exclusive=xp.where(loaded[0]&~loaded[1],1,xp.where(loaded[1]&~loaded[0],2,0)).astype(i)
+    qualified=single&(exclusive==support_side)
+    dwell=xp.where(qualified,xp.where(old['dwell_side']==exclusive,old['dwell']+1,1),0).astype(i)
+    confirmed=qualified&(dwell>=3)
+    loaded_switch=confirmed&(old['loaded_last']>0)&(exclusive!=old['loaded_last'])
+    loaded_last=xp.where(active&(support_side>=0),xp.where(confirmed,exclusive,old['loaded_last']),0).astype(i)
+    credit=loaded_switch&(old['credits']<2)&(forward_progress>=.08)
+    carry=dict(raw_last=raw_last,loaded_last=loaded_last,
+               dwell_side=xp.where(qualified,exclusive,0).astype(i),dwell=dwell,
+               credits=(old['credits']+credit.astype(i)).astype(i))
+    # Explicit linear/angular scales for shaping only; strict legacy norm
+    # and success counters are NOT modified.
+    lin=tracking_x2+tracking_y2
+    penalties=(.012*xp.clip(lin/.04,0.,1.)+
+               .016*xp.clip(tracking_yaw2/.04,0.,1.)+
+               .008*xp.clip((.08-forward_progress)/.08,0.,1.)+
+               .008*xp.clip(slip/.25,0.,1.)+
+               .004*xp.clip(ctrl_excess/.05,0.,1.)+
+               .006*(~xp.any(loaded)).astype(xp.float32))
+    progress=.25*(.98*xp.clip(strict_ticks/50.,0.,1.)-xp.clip(previous_ticks/50.,0.,1.))
+    progress+=.10*(.98*xp.clip(strict_switches/2.,0.,1.)-xp.clip(previous_switches/2.,0.,1.))
+    delta=xp.where(active,progress-penalties+.04*credit.astype(xp.float32),0.).astype(xp.float32)
+    metrics=dict(gait_controls=active,raw_left=active&(support_side==1),
+        raw_right=active&(support_side==2),raw_double=active&(support_side==0),
+        raw_air=active&(support_side<0),raw_switch=raw_switch,
+        loaded_switch=loaded_switch,loaded_support=active&xp.any(loaded),gait_credit=credit,
+        left_load_bw=fraction[0],right_load_bw=fraction[1],resume_slip=slip,
+        resume_ctrl_excess=ctrl_excess,resume_reward_delta=delta,forward_progress=forward_progress,
+        linear_error2=lin,yaw_error2=tracking_yaw2)
+    metrics={k:xp.where(active,v,0.) for k,v in metrics.items()}
+    return carry,metrics,delta,valid
+
+
+def a3_resume_contract():
+    return dict(schema='IARL_V1_RESUME_SHAPING_1',phase='upright eligible Resume only',
+                linear_error_scale_mps=.2,yaw_error_scale_radps=.2,
+                linear_penalty=.012,yaw_penalty=.016,low_speed_penalty=.008,
+                slip_penalty=.008,slip_scale_mps=.25,ctrl_penalty=.004,ctrl_scale_rad=.05,
+                unloaded_penalty=.006,load_fraction=.01,dwell_ticks=3,
+                switch_bonus=.04,max_switch_credits=2,strict_tick_potential=.25,
+                strict_switch_potential=.10,potential_discount=.98,
+                strict_success_unchanged=True)
+
+
+def build_native_environment(root,config,claim,*,recovery=False,evaluation=None,fallen_bank=None,recovery_mode='mixed',progressive=False,expanded=True,phase_commands=False,resume_learning=False):
     """Original V1 call chain with isolated, reversible slope task projection.
 
     Construct only in the new authorized runtime; preserve all historical
@@ -739,6 +816,9 @@ def build_native_environment(root,config,claim,*,recovery=False,evaluation=None,
                     coherent=jp.all(s.info['command']==expected)&recovery_command_coherent(jp,s.obs,expected)
                     metrics['terrain_valid']*=coherent.astype(jp.float32)
                     s=s.replace(info={**s.info,'terrain_desired_command':desired})
+                if resume_learning:
+                    s=s.replace(info={**s.info,'terrain_a3_gait':a3_gait_initial(jp)})
+                    events.update({k:jp.asarray(0.,jp.float32) for k in A3_GAIT_EVENTS+A3_GAIT_VALUES})
                 ev=recovery_metrics(jp,events)
                 s=s.replace(info={**s.info,'terrain_recovery':carry,
                                   **{k:v for k,v in ev.items()}},
@@ -836,6 +916,28 @@ def build_native_environment(root,config,claim,*,recovery=False,evaluation=None,
                 else:
                     next_cmd=jp.where(held,command,s.info['command'])
                     next_obs={k:v.at[9:12].set(jp.where(held,command,v[9:12])) for k,v in s.obs.items()}
+                if resume_learning:
+                    gait,gait_metrics,delta,gait_valid=a3_resume_terms(jp,state.info['terrain_a3_gait'],
+                        active=events['resume_controls']&~terminal&~events['relapse'],
+                        support_side=post['support_side'],
+                        foot_loads=jp.stack((metrics['terrain_left_normal_n'],metrics['terrain_right_normal_n'])),
+                        bodyweight=metrics['terrain_bodyweight_n'],
+                        tracking_x2=metrics['terrain_tracking_x2'],tracking_y2=metrics['terrain_tracking_y2'],
+                        tracking_yaw2=metrics['terrain_tracking_yaw2'],forward_progress=post['forward_progress'],
+                        slip=metrics['terrain_slip'],ctrl_excess=metrics['terrain_ctrl_excess'],
+                        strict_ticks=carry['tracking'],previous_ticks=prior['tracking'],
+                        strict_switches=carry['switches'],previous_switches=prior['switches'])
+                    gait_valid=gait_valid&jp.isfinite(reward+delta)
+                    metrics['terrain_valid']*=gait_valid.astype(jp.float32)
+                    terminal=terminal|~gait_valid
+                    events['fatal']=events['fatal']|~gait_valid
+                    events['fatal_invalid']=events['fatal_invalid']|~gait_valid
+                    for key in ('success','physical_fall_success','seeded_getup_success','curriculum_success','stabilized'):
+                        events[key]=events[key]&gait_valid
+                    carry['paid']=jp.where(gait_valid,carry['paid'],prior['paid'])
+                    reward=(reward+jp.where(gait_valid,delta,0.)).astype(s.reward.dtype)
+                    events.update(gait_metrics)
+                    s=s.replace(info={**s.info,'terrain_a3_gait':gait})
                 ev=recovery_metrics(jp,events)
                 s=s.replace(reward=reward,done=terminal.astype(s.done.dtype),obs=next_obs,
                     info={**s.info,'command':next_cmd,'terrain_recovery':carry,
@@ -895,7 +997,9 @@ def recovery_contact_loads(xp,env,data):
     bw=xp.sum(m.body_mass)*xp.abs(m.opt.gravity[2])
     good=xp.all(~active|xp.all(xp.isfinite(edges)&(edges>=0),axis=1))
     good=good&xp.isfinite(bw)&(bw>0)&xp.all(~pair|xp.isfinite(c.dist))
+    foot_loads=xp.stack(tuple(xp.sum(xp.where((g[:,0]==gid)|(g[:,1]==gid),normal,0.)) for gid in env._feet_geom_id))
     return dict(terrain_ground_normal_n=xp.sum(normal),
+                terrain_left_normal_n=foot_loads[0],terrain_right_normal_n=foot_loads[1],
                 terrain_nonfoot_normal_n=xp.sum(xp.where(foot,0.,normal)),
                 terrain_bodyweight_n=bw,terrain_contact_load_valid=good.astype(xp.float32))
 
