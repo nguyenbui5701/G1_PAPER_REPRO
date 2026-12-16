@@ -615,6 +615,8 @@ def read_transaction(jax,np,root,local_rollout,header,journal,receipt,chain_rece
             loss_proposal_pass=all(x['learner_proposal']['loss_proposal_pass'] is True for x in reports),
             gradient_numerical_gate=None,adam_numerical_gate=None,accepted=False)
         wp5.check_deadline()
+    if continuation:
+        learning['continuation_training_metrics']=report['continuation_training_metrics']
     if pilot_held:
         delta=[fg['params'][k].astype(np.float64)-v for k,v in bg['params'].items()]
         changed=sum(int(np.count_nonzero(x)) for x in delta)
@@ -2175,6 +2177,29 @@ class WP5Rollout:
         self.phase='ready'
         return carry
 
+    def initialize_continuation_parent(self,api,model_data,reset_key):
+        """Restore the exact trained pilot before allocating new lanes.
+
+        The model_data argument is the original scalar MJX template from the
+        verified bound model. No checkpoint-derived schema or scratch init.
+        The current constructor still holds actual GPU continuation dispatch.
+        """
+        from .lf1_p1_learner import make_production_audit,training_fullstate_template
+        from .lf1_p1_state import load_continuation_parent
+        need(self.continuation_held and self.phase=='fresh' and not hasattr(self,'_learner')
+             and reset_key.shape==(2,) and reset_key.dtype==self.jp.uint32,
+             'WP5 trained parent initializer scope')
+        jax,jp,np=self.jax,self.jp,self.np
+        self._learner=make_production_audit(jax,jp,api['optax'],api['networks'],
+            api['losses'],api['stats'],api['specs'],return_network=True,wp5=True,continuation=True)
+        template=training_fullstate_template(jax,jp,api['optax'],self._learner[2],
+            api['losses'],api['stats'],api['specs'],self._bound_environment,
+            lanes=256,wp5_parent_data=model_data)
+        learner,original=load_continuation_parent(jax,np,template,jax.devices()[0])
+        pins=tuple(sha(pack(jax,np,part)) for part in original)
+        carry=self.initialize(reset_key,restored=original,restored_hashes=pins)
+        return dict(learner,environment=carry)
+
     def initialize_state(self,api,seed):
         """Reuse exactly one scratch network/audit instance for this rollout."""
         need(not self.pilot_held or self.pilot_native,'WP5 pilot learner initialization HOLD')
@@ -2490,7 +2515,8 @@ class WP5Rollout:
         monitored supervisor acceptance or a grant for another invocation.
         """
         import time
-        from .lf1_p0 import CONTINUATION_JOURNAL,JournalWriter,read_journal,replay
+        from .lf1_p0 import (CONTINUATION_JOURNAL,JournalWriter,read_journal,replay,
+                            continuation_retention_schedule)
         from .lf1_p1_state import continuation_counters,PILOT_PARENT_FULLSTATE
         from .lf1_p1_chain import write_continuation_state,restore_continuation_state
         from .lf1_r4_candidate import wp5_live_worker,WP5_CONTINUATION_SCOPE
@@ -2517,7 +2543,7 @@ class WP5Rollout:
             if local_rollout==0:
                 need(previous is None and header['block']==1 and header['lineage']==PILOT_PARENT_FULLSTATE['sha256']
                      and header['initial']==sha(before),'WP5 exact initial continuation lineage')
-                parent=header['lineage']
+                parent=header['lineage'];previous_seconds=0.
                 states=_exclusive_directory(root/'states')
                 checkpoints=_exclusive_directory(root/'checkpoints')
                 first=write_state(states/'boundary_00.leaf',jax,np,self.boundary(state,False),r,continuation=True)
@@ -2530,6 +2556,9 @@ class WP5Rollout:
                      prev['boundary']['sha256']==sha(before),
                      'WP5 preceding reviewed checkpoint continuity')
                 first=prev['boundary'];parent=prev['checkpoint']['sha256']
+                previous_seconds=prev['reviewed_transaction_seconds']
+                need(type(previous_seconds) in (int,float) and np.isfinite(previous_seconds)
+                     and previous_seconds>0,'WP5 previous transaction clock')
                 need(read_packet(states/('boundary_%02d.leaf'%local_rollout),first,CAP)==before,
                      'WP5 previous accepted boundary bytes')
                 manifest(checkpoints/('rollout_%02d'%local_rollout)/'manifest.json',prev['checkpoint'],MANIFEST_CAP)
@@ -2571,13 +2600,26 @@ class WP5Rollout:
             status=replay(header,journal.records)
             elapsed=time.monotonic()-started
             need(elapsed>0,'WP5 continuation measured clock')
+            completed=local_rollout+1
+            total_seconds=previous_seconds+elapsed
+            # Transaction timing starts after this rollout's carry setup.
+            # Do not present this as supervisor end-to-end throughput.
+            sps=completed*ROWS/total_seconds
+            progress=dict(completed_rollouts=completed,target_rollouts=ROLLOUTS,
+                fresh_training_steps=completed*ROWS,fresh_optimizer_updates=completed*UPDATES,
+                reviewed_transaction_seconds=total_seconds,transaction_sps=sps,
+                remaining_transaction_seconds_estimate=(ROLLOUTS-completed)*ROWS/sps,
+                includes_initial_restore_and_reset=False,includes_separate_evaluation=False)
             # The receipt is published only after independent transaction and
             # lossless checkpoint verification; an interrupted edge has none.
             record=dict(schema='LF1_CONTINUATION_REVIEWED_BOUNDARY_1',plan=self.plan,
                 local_rollout=local_rollout+1,counters=counters,parent=parent,
                 transaction=result['transaction'],boundary=result['candidate'],
                 checkpoint=checkpoint,checkpoint_proof=proof,journal_sha256=status['journal_sha256'],
-                elapsed_seconds=elapsed,transitions_per_second=ROWS/elapsed,storage=storage,
+                elapsed_seconds=elapsed,transaction_sps=ROWS/elapsed,storage=storage,
+                reviewed_transaction_seconds=total_seconds,progress=progress,
+                training_metrics=review['continuation_training_metrics'],
+                retention=continuation_retention_schedule(completed),
                 independent_transaction_review=True,committed=False,runtime_authorized=False)
             pin=write_packet(checkpoints/('reviewed_%02d.json'%(local_rollout+1)),canonical(record),MANIFEST_CAP)
             self.check_resources();space()
