@@ -175,7 +175,7 @@ def gradient_witness(jax,jp,np,losses,network,params,normalizer,data,key):
 
 
 def replay_minibatch(np,w,weights,behavior,gae,indices,limits,*,unroll=UNROLL,gradient=None,
-                     pilot_held=False,scale_aware_ratio=False):
+                     pilot_held=False,scale_aware_ratio=False,continuation=False):
     """Independent current-weight Actor/Critic/GAE replay from selected rollout rows.
     Source packets must be independently verified and current weights bound by
     caller. This does not establish actual stats.update, RNG or Adam arithmetic.
@@ -189,7 +189,11 @@ def replay_minibatch(np,w,weights,behavior,gae,indices,limits,*,unroll=UNROLL,gr
     n=len(indices);shape=(n,unroll)
     total=behavior['obs'].shape[0]
     need(type(pilot_held) is bool,'WP5 minibatch pilot scope')
-    need(type(scale_aware_ratio) is bool and (not scale_aware_ratio or (pilot_held and gradient is not None)),
+    need(type(continuation) is bool and (not continuation or
+         (not pilot_held and (total,n,unroll)==(LANES,BATCH,UNROLL) and gradient is not None)),
+         'WP5 continuation minibatch scope')
+    need(type(scale_aware_ratio) is bool and (not scale_aware_ratio or
+         ((pilot_held or continuation) and gradient is not None)),
          'WP5 scale-aware minibatch scope')
     full_batch=BATCH
     if pilot_held:
