@@ -663,10 +663,14 @@ class LF1P1Test(unittest.TestCase):
             data=Data(action[:,0:1],dict(state_extras=ex,
                        policy_extras=dict(marker=extra['marker'][:,None])))
             return successor,data,jp.ones((width,1),jp.bool_)
-        def run(resident):
+        def run(resident,window=None):
             r=t.WP5Rollout.__new__(t.WP5Rollout)
             r.jax,r.jp,r.np=jax,jp,np
-            r.lanes,r.size,r.pilot_native=lanes,width,resident
+            r.lanes,r.size,r.pilot_native=lanes,width,resident and window is None
+            if window is not None:
+                r.continuation_native=True
+                r._hardware_profile=dict(resident_shards=window,controls=2)
+                r._hardware_ticks=[]
             r.parts=[(SimpleNamespace(failed=False,pending=None),None,step)
                      for _ in range(lanes//width)]
             r.check_deadline=lambda:None
@@ -676,6 +680,10 @@ class LF1P1Test(unittest.TestCase):
             old,new=run(False),run(True)
         self.assertEqual(old[2].shape,(lanes,ticks))
         self.assertEqual(t.pack(jax,np,old),t.pack(jax,np,new))
+        baseline=run(True,0)
+        self.assertEqual(baseline[2].shape,(lanes,2))
+        for window in (1,2,4,8):
+            self.assertEqual(t.pack(jax,np,baseline),t.pack(jax,np,run(True,window)))
 
     def test_wp5_lossless_optimizer_witness_and_prefetch(self):
         import jax,jax.numpy as jp
