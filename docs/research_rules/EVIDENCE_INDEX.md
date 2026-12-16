@@ -1868,3 +1868,7 @@ R4 source through 00eb293c279209768263b1c7bdaeaf36f86c2cb7: add bounded wrist-pi
 
 ### B2-R4 pinned lab preflight and joint-range binding
 B2-R4 pre-correction lab archive /data/nguyenbui/iarl/iarl_v1_b2_plan_C8XtyUe0.tar.gz SHA256 6c85b78f955f282967b7ddecac8ba2351a7cc64cd1270f1ee5996d14d17314ae. CPU integration evidence /data/nguyenbui/iarl/iarl_v1_b2_plan_C8XtyUe0/source_integration_cpu.log SHA256 7c1eeefc60e57ab76508bebe77f73d0ba6806a962904533c72b8e82a557dd983. The ready plan must bind the subsequent commit containing 356bbf02.
+
+
+### B3 pinned lab integration STOP
+B3 CPU bridge STOP /data/nguyenbui/iarl/iarl_v1_b3_integration_bMKmH1DT/bank.log SHA256 fb3e5f9e68aa6020299434448758a47e528f18069b70fe349ec5b1ead2af6a01. Attempt attribution bank_attribution.json in the same directory SHA256 c5af258a546d10218f2cf2a0b13e6b8505f0914733cbeb66e1d79b697487e578. Source 46ed97941db78b7df38317b41fc340724573d6e7. Preserved R4 STOP and retained banks.

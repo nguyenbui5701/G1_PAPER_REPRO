@@ -1580,3 +1580,7 @@ R4 source through 00eb293c279209768263b1c7bdaeaf36f86c2cb7: add bounded wrist-pi
 B2-R4 now authenticates the probe joint range against the admitted-model receipt and rejects a changed range even when its attribution values match. The existing joint-attribution regression exercises the rejection.
 
 - v2.6.13-V1 (2026-12-16 ICT): Owner-approved B3 fixed support strata, bridge-local conditional admission and support-gated potential. B2-R4 stays failed; preserve prior constraints and all historical claims. See CORE_RULES and ACTIVE_EXPERIMENT. 47 focused tests required, no automatic execution or promotion.
+
+
+### B3 pinned lab integration STOP
+B3 PPO projection collects the emitted bridge/bilateral control, stabilization and handoff counts through the existing rollout metrics. Earlier stage projection remains byte-identical. B3 bridge admissibility remains held.

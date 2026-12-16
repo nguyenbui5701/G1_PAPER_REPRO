@@ -1641,3 +1641,7 @@ R4 source through 00eb293c279209768263b1c7bdaeaf36f86c2cb7: add bounded wrist-pi
 B2-R4 EDIT-FIRST correction 356bbf02 in terrain_runtime.py and the existing joint-attribution regression. Verified B-R5 screening reuse, R3 failure attribution, wrist ABI and original PPO projection in the pinned lab environment. Final launcher plan binds the corrected checkout. Owner holds execution authority for the new slot.
 
 - 2026-12-16 ICT — B2-R4 consumed physical STOP; Owner GO B3 held source. IARL MASTER DIRECTIVE v2.6.13-V1 — Stage B3 progressive support-transfer curriculum (Owner GO). Exact evidence and scoped CPU/JIT checks in CURRENT_STATE.md and ACTIVE_EXPERIMENT.md; full 47 focused tests/native bank/admission pending. No additional runtime dispatch by SA.
+
+
+### B3 pinned lab integration STOP
+B3 pinned lab integration verified the full focused suite and found a CPU half-kneel admission blocker before any native reset or train call. Closed the independent software issue in 9af82f4b. No released Owner execution digest.
