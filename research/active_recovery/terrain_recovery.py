@@ -777,6 +777,13 @@ def b_kneel_potential(xp,height,up,feet,shins,bw):
             .20*unload+.10*xp.clip((up+1.)*.5,0.,1.))
 
 
+def b_state_potential(xp,w,loads):
+    return b_kneel_potential(xp,w['height'],w['up'],
+        xp.stack((loads['terrain_left_normal_n'],loads['terrain_right_normal_n'])),
+        xp.stack((loads['terrain_left_shin_n'],loads['terrain_right_shin_n'])),
+        loads['terrain_bodyweight_n'])
+
+
 def b_reward_terms(xp,*,active,terminal,pre_potential,post_potential,joint_excess):
     """Signed bounded stand progress, plus actual state excess penalty.
     No pose edits or new hard torque thresholds."""
@@ -1057,7 +1064,9 @@ def build_native_environment(root,config,claim,*,recovery=False,evaluation=None,
                     s=s.replace(info={**s.info,'terrain_a5_window':a5_window_initial(jp)})
                     events.update({k:jp.asarray(0.,jp.float32) for k in A5_EVENTS})
                 if kneel_learning:
-                    s=s.replace(info={**s.info,'terrain_b_kneel':kneeling})
+                    phi=b_state_potential(jp,w,loads)
+                    metrics['terrain_valid']*=jp.isfinite(phi).astype(jp.float32)
+                    s=s.replace(info={**s.info,'terrain_b_kneel':kneeling,'terrain_b_potential':phi})
                     events.update({k:jp.asarray(0.,jp.float32) for k in B_EVENTS+B_VALUES})
                     metrics['terrain_valid']*=((metrics['terrain_ctrl_excess']<=1e-6)&
                         (metrics['terrain_joint_excess']<=1e-6)).astype(jp.float32) if recovery_mode=='mixed' else 1.
@@ -1223,16 +1232,15 @@ def build_native_environment(root,config,claim,*,recovery=False,evaluation=None,
                     kneel=state.info['terrain_b_kneel']
                     seeded=state.info['terrain_seeded_start']
                     stand=kneel&~post_functional&~prior['paid']&~prior['stabilized_once']&(prior['phase']==FALLEN)
-                    before=recovery_contact_loads(jp,self,state.data,kneel=True)
-                    def potential(w,l):
-                        return b_kneel_potential(jp,w['height'],w['up'],
-                            jp.stack((l['terrain_left_normal_n'],l['terrain_right_normal_n'])),
-                            jp.stack((l['terrain_left_shin_n'],l['terrain_right_shin_n'])),l['terrain_bodyweight_n'])
-                    pp=potential(pre,before);pn=potential(post,metrics)
+                    # Last actual post-control potential is cached in info;
+                    # the pinned AutoReset restores it with the reset state.
+                    # Avoid a second contact-force reduction every control.
+                    pp=state.info['terrain_b_potential'];pn=b_state_potential(jp,post,metrics)
+                    s=s.replace(info={**s.info,'terrain_b_potential':pn})
                     delta,penalty=b_reward_terms(jp,active=stand,terminal=terminal,
                         pre_potential=pp,post_potential=pn,joint_excess=metrics['terrain_joint_excess'])
                     reward=(reward+delta-penalty).astype(s.reward.dtype)
-                    bvalid=jp.isfinite(pp)&jp.isfinite(pn)&jp.isfinite(reward)&(before['terrain_contact_load_valid']==1)
+                    bvalid=jp.isfinite(pp)&jp.isfinite(pn)&jp.isfinite(reward)
                     metrics['terrain_valid']*=bvalid.astype(jp.float32)
                     terminal=terminal|~bvalid
                     events['fatal']=events['fatal']|~bvalid;events['fatal_invalid']=events['fatal_invalid']|~bvalid
