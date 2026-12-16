@@ -143,15 +143,15 @@ def numeric_json(np,values):
     return result
 
 
-def evaluation_scan(jax,jp,env,policy,params,keys,horizon):
+def evaluation_scan(jax,jp,env,policy,params,init,horizon):
     """One no-AutoReset evaluation scan; mask all rows after first terminal.
 
     Inactive lanes use the original initial state as a computational dummy;
     the dispatched controls and actual active-exposure rows are distinguished.
     No dummy result can contribute to success or tracking.
     """
-    init=env.reset(keys)
-    n=keys.shape[0]
+    # All policies receive the same materialized reset, outside policy JIT.
+    n=init.data.qpos.shape[0]
     metrics=('terrain_tracking_x2','terrain_tracking_y2','terrain_tracking_yaw2',
              'terrain_world_vx','terrain_slip','terrain_ctrl_excess','terrain_joint_excess')
     def choose(mask,a,b):
@@ -180,19 +180,23 @@ def evaluation_scan(jax,jp,env,policy,params,keys,horizon):
                 survived=(live|timeout)&(count==horizon)&~fault,
                 initial_qpos=init.data.qpos,initial_qvel=init.data.qvel,
                 initial_obs=init.obs['state'],
+                initial_privileged_obs=init.obs['privileged_state'],
                 initial_valid=init.metrics['terrain_valid'],
                 initial_min_dist=init.metrics['terrain_min_plane_dist'],
                 final_qpos=end.data.qpos)
 
 
-def evaluate_pair(api,make_env,nets,original,candidate,slot,plan):
+def evaluate_pair(api,make_env,nets,original,candidate,slot,plan,*,middle=None):
     jax,jp,np=api['jax'],api['jp'],api['np']
     wrapper,registry=api['wrapper'],api['registry']
     from brax.envs.wrappers.training import EpisodeWrapper
     from paper_config import ENV
     original_randomizer=registry.get_domain_randomizer(ENV)
     angles=np.repeat(np.asarray(ANGLES,np.float32),REPEATS)
-    n=len(angles);results=[]
+    n=len(angles);results=[];groups=[]
+    arms=[('M37',original)]
+    if middle is not None:arms.append(('V1_TERRAIN_R19',middle))
+    arms.append(('V1_TERRAIN',candidate))
     policy=api['networks'].make_inference_fn(nets)
     for heading_index,heading in enumerate((0.,math.pi)):
         for speed_index,speed in enumerate((.2,.6)):
@@ -205,18 +209,28 @@ def evaluate_pair(api,make_env,nets,original,candidate,slot,plan):
             batched=wrapper.BraxDomainRandomizationVmapWrapper(env,
                               functools.partial(randomizer,rng=model_keys))
             task=EpisodeWrapper(batched,episode_length=HORIZON,action_repeat=1)
-            run=jax.jit(lambda params:evaluation_scan(jax,jp,task,policy,params,keys,HORIZON))
-            outputs={}
-            for label,params in (('M37',original),('V1_TERRAIN',candidate)):
-                output=jax.device_get(run(params));outputs[label]=output
-                need(np.all(output['initial_valid']==1)
-                     and float(np.min(output['initial_min_dist']))>=-plan['reset_penetration_limit_m'],
-                     'EVALUATION_RESET')
+            # Same model realization, same reset data/obs/RNG/history.
+            # No policy-dependent reset compilation and no relaxed tolerance.
+            init=jax.jit(task.reset)(keys)
+            jax.block_until_ready(init)
+            witness=jax.device_get(dict(initial_qpos=init.data.qpos,
+                initial_qvel=init.data.qvel,initial_obs=init.obs['state'],
+                initial_privileged_obs=init.obs['privileged_state']))
+            need(all(np.isfinite(v).all() for v in witness.values())
+                 and np.all(np.asarray(init.metrics['terrain_valid'])==1)
+                 and float(np.min(np.asarray(init.metrics['terrain_min_plane_dist'])))>=
+                     -plan['reset_penetration_limit_m'],'EVALUATION_RESET')
+            reset_pins={k:sha(np.asarray(v).tobytes()) for k,v in witness.items()}
+            run=jax.jit(lambda params,state:evaluation_scan(jax,jp,task,policy,params,state,HORIZON))
+            group_rows=[]
+            for label,params in arms:
+                output=jax.device_get(run(params,init))
+                exact(jax,np,witness,{k:output[k] for k in witness},'MATCHED_SHARED_RESET')
                 for i,angle in enumerate(angles):
                     c=int(output['count'][i]);values=output['sums'][i].astype(np.float64)
                     finite=bool(not output['fault'][i] and np.isfinite(values).all())
                     denom=max(c,1)
-                    results.append(dict(policy=label,slope_deg=float(angle),heading_rad=heading,
+                    group_rows.append(dict(policy=label,slope_deg=float(angle),heading_rad=heading,
                         nominal_grade_deg=float(angle)*(1 if heading_index==0 else -1),
                         command_mps=speed,seed_index=i%REPEATS,active_controls=c,
                         dispatched_controls=HORIZON,finite=finite,
@@ -227,22 +241,26 @@ def evaluate_pair(api,make_env,nets,original,candidate,slot,plan):
                         mean_slip_mps=float(values[4]/denom) if c and finite else None,
                         mean_ctrl_excess=float(values[5]/denom) if c and finite else None,
                         mean_joint_excess=float(values[6]/denom) if c and finite else None))
-            for field in ('initial_qpos','initial_qvel','initial_obs'):
-                need(outputs['M37'][field].tobytes()==outputs['V1_TERRAIN'][field].tobytes(),
-                     'MATCHED_INITIAL_'+field)
+            group=dict(schema='IARL_V1_TERRAIN_SHARED_RESET_GROUP_1',
+                       heading_rad=heading,command_mps=speed,initial_sha256=reset_pins,
+                       rows=group_rows,zero_sgd=True)
+            group_name='evaluation_group_%02d.json'%len(groups)
+            groups.append(dict(name=group_name,**record(slot/group_name,group)))
+            results.extend(group_rows)
             print('TERRAIN_EVAL_GROUP',heading,speed,flush=True)
-            del run,task,batched,env,outputs
+            del run,task,batched,env,init,output
             jax.clear_caches()
     # Raw lane rows are small, independent evaluation uses no training samples.
     summaries=[]
-    for label in ('M37','V1_TERRAIN'):
+    for label,_ in arms:
         for grade in ANGLES:
             rows=[x for x in results if x['policy']==label and x['nominal_grade_deg']==grade]
             summaries.append(dict(policy=label,grade_deg=grade,episodes=len(rows),
                 survived=sum(x['survived'] for x in rows),invalid=sum(not x['finite'] for x in rows),
                 active_controls=sum(x['active_controls'] for x in rows)))
     return dict(schema='IARL_V1_SLOPE_MATCHED_EVAL_1',rows=results,summary=summaries,
-                matched_reset_exact=True,pushes_disabled=True,zero_sgd=True,
+                groups=groups,matched_reset_exact=True,shared_reset=True,
+                new_training_steps=0,optimizer_updates=0,pushes_disabled=True,zero_sgd=True,
                 mastery_certified=False,held_out_angles=[-15,15])
 
 
