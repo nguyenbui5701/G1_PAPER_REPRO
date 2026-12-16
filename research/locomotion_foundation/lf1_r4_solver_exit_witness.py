@@ -8548,7 +8548,7 @@ def read_wp5_retained_grouped_profile(slot,auth,seal,child,contract,argv):
              for k,x in data.items()),'WP5 grouped Data schema')
         for k in ('.qvel','.ctrl'):
             need(data[k].tobytes()==before["['state']"+k].tobytes(),'WP5 grouped immutable '+k)
-        failed=[];max_gradient=0.;max_balance=0.
+        failed=[];errors=[];max_gradient=0.;max_balance=0.
         for i in range(lanes):
             q=before["['state'].qpos"][i];z=data['.qpos'][i]
             need(q.tobytes()==z.tobytes() or read_wp3_normalized_carry(q,z),
@@ -8559,8 +8559,11 @@ def read_wp5_retained_grouped_profile(slot,auth,seal,child,contract,argv):
                  'WP5 grouped scale/warmstart identity')
             trace={k:data['.'+k][i] for k in ('qacc','qacc_smooth','qfrc_smooth','efc_force',
                 'qfrc_constraint','efc_J','efc_aref')}
-            report=read_wp2_solve(raw,data['.qM'][i],trace,research_cap=12,research_wide=True,
-                                  vectorized=True,search_rule=WP5_R5_SEARCH_RULE)
+            try:
+                report=read_wp2_solve(raw,data['.qM'][i],trace,research_cap=12,research_wide=True,
+                                      vectorized=True,search_rule=WP5_R5_SEARCH_RULE)
+            except (ValueError,KeyError,TypeError,FloatingPointError,OverflowError) as exc:
+                failed.append(i);errors.append(dict(lane=i,error=type(exc).__name__+': '+str(exc)[:512]));continue
             valid=(report.get('measurement_valid') is True and report.get('decision_agreement') is True and
                    report.get('frozen_gradient_comparison') is True and
                    report.get('frozen_returned_balance_comparison') is True)
@@ -8568,8 +8571,8 @@ def read_wp5_retained_grouped_profile(slot,auth,seal,child,contract,argv):
             if 'independent_scaled_gradient' in report:max_gradient=max(max_gradient,report['independent_scaled_gradient'])
             if 'returned_scaled_balance' in report:max_balance=max(max_balance,report['returned_scaled_balance'])
         return dict(lanes=lanes,solver_attempts=attempts,positive_trials=trials,
-                    strict_solver_pass=not failed,failed_lanes=failed,max_independent_gradient=max_gradient,
-                    max_independent_balance=max_balance)
+                    strict_solver_pass=not failed,failed_lanes=failed,reader_errors=errors,
+                    max_independent_gradient=max_gradient,max_independent_balance=max_balance)
     schedule=wp5_grouped_profile_schedule()
     need(type(record['groups']) is list and len(record['groups'])==len(schedule),
          'WP5 grouped exact schedule')
@@ -8587,6 +8590,10 @@ def read_wp5_retained_grouped_profile(slot,auth,seal,child,contract,argv):
              type(group['evidence_ns']) is int and group['evidence_ns']>=0,
              'WP5 grouped matched timing')
         d=out/('w%03d_r%d'%(width,rep))
+        need(t._stop_log_bytes(d/('group_%03d.json'%ids[0]))==canon(group),
+             'WP5 grouped durable timing/packet receipt')
+        mem=group['allocator_peak_bytes_in_use']
+        need(mem is None or type(mem) is int and mem>=0,'WP5 grouped allocator peak schema')
         shard_reports=[]
         for i in ids:
             path=d/('shard_%03d'%i)
@@ -8620,7 +8627,7 @@ def read_wp5_retained_grouped_profile(slot,auth,seal,child,contract,argv):
                 shard_reports.append(check)
             total+=64
         if rep==1:rows.append(dict(width=width,shards=list(ids),execute_ns=p['execute_ns'],
-            wall_ns=group['wall_ns'],evidence_ns=group['evidence_ns'],reviews=shard_reports))
+            wall_ns=group['wall_ns'],evidence_ns=group['evidence_ns'],allocator_peak_bytes_in_use=mem,reviews=shard_reports))
     need(total==4096 and attempts<=12*total and trials<=6*attempts,'WP5 grouped completed budget')
     summaries=[]
     for width in (64,128,256,512):
@@ -8630,6 +8637,7 @@ def read_wp5_retained_grouped_profile(slot,auth,seal,child,contract,argv):
         summaries.append(dict(width=width,measured_lane_forwards=512,
             execute_ns=sum(x['execute_ns'] for x in subset),wall_ns=elapsed,
             evidence_ns=sum(x['evidence_ns'] for x in subset),
+            allocator_cumulative_peak_bytes=max((x['allocator_peak_bytes_in_use'] for x in subset if x['allocator_peak_bytes_in_use'] is not None),default=None),
             forward_only_sps=512e9/elapsed,
             strict_solver_pass=all(x['strict_solver_pass'] for x in checks),
             repeat_exact=all(x['repeat_exact'] for x in checks),
@@ -8646,6 +8654,7 @@ def read_wp5_retained_grouped_profile(slot,auth,seal,child,contract,argv):
         need(profile['max_recovery_lane_forwards']==1 and record['recovery']['logical_lane']==764,
              'WP5 grouped single-lane recovery scope')
         path=out/'recovery';rec=record['recovery']
+        need(t._stop_log_bytes(path/'result.json')==canon(rec),'WP5 grouped durable recovery receipt')
         before=decode(path/'input.leaf',rec['input']);expected=dict(inputs[11])
         a=np.asarray(selected['acceleration'],np.float64)
         need(a.shape==(35,) and sha(a.tobytes())==selected['acceleration_sha256'],
@@ -8680,7 +8689,7 @@ def read_wp5_retained_grouped_profile(slot,auth,seal,child,contract,argv):
     candidates=[x for x in summaries if x['strict_solver_pass'] and x['repeat_exact'] and x['cross_width_equivalent']]
     best=max(candidates,key=lambda x:x['forward_only_sps'])['width'] if candidates and summaries[0] in candidates else None
     return dict(schema='LF1_RETAINED_GROUPED_REVIEW_1',completed_grouped_lane_forwards=total,
-        solver_attempts=attempts,positive_trials=trials,widths=summaries,geometry=geo,
+        grouped_solver_attempts=attempts,grouped_positive_trials=trials,widths=summaries,geometry=geo,
         recovery=recovered,recommended_forward_width=best,resources=resources,
         native_recovery_verified=recovered is not None and recovered['native_recovery_verified'],
         production_sps_measured=False,full_control_scheduler_verified=False,
