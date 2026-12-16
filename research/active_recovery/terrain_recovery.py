@@ -426,8 +426,14 @@ def build_native_environment(root,config,claim,*,recovery=False,evaluation=None,
                 carry['paid']=jp.where(terminal,prior['paid'],carry['paid'])
                 events.update(success=success,physical_fall_success=events['physical_fall_success']&success,
                               seeded_getup_success=events['seeded_getup_success']&success)
-                s=s.replace(reward=reward,done=terminal.astype(s.done.dtype),
-                    info={**s.info,'terrain_recovery':carry,'step':jp.where(terminal,0,s.info['step'])},
+                held=eligible&~terminal
+                # A refresh coincident with the initial fall is not allowed
+                # to change the command of the new recovery attempt.
+                next_cmd=jp.where(held,command,s.info['command'])
+                next_obs={k:v.at[9:12].set(jp.where(held,command,v[9:12])) for k,v in s.obs.items()}
+                s=s.replace(reward=reward,done=terminal.astype(s.done.dtype),obs=next_obs,
+                    info={**s.info,'command':next_cmd,'terrain_recovery':carry,
+                          'step':jp.where(terminal,0,s.info['step'])},
                     metrics={**s.metrics,**recovery_metrics(jp,events)})
             return s.replace(metrics={**s.metrics,**metrics},
                              info={**s.info,'terrain_valid':metrics['terrain_valid']})
@@ -509,7 +515,7 @@ def build_fallen_bank(mujoco,model,*,seed=2601630,per_posture=2):
     pose=model.keyframe('knees_bent').qpos.copy()
     results=[]
     starts=(('prone',np.array([0.,1.,0.])),('supine',np.array([0.,-1.,0.])),
-            ('left',np.array([1.,0.,0.])),('right',np.array([-1.,0.,0.])))
+            ('left',np.array([-1.,0.,0.])),('right',np.array([1.,0.,0.])))
     for name,axis in starts:
         count=0
         for attempt in range(per_posture*12):
