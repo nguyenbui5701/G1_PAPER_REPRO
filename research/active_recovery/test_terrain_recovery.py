@@ -194,6 +194,20 @@ class TerrainRecoveryTest(unittest.TestCase):
         _,_,nominal,_=self.a3_tick(s,active=False,strict_ticks=10,previous_ticks=9,**kwargs)
         self.assertEqual(nominal,0.)
 
+    def test_a3_relapse_cancels_potential_and_slip_cannot_earn_credit(self):
+        s=a3_gait_initial(np)
+        for _ in range(3):s,_,_,_=self.a3_tick(s)
+        for _ in range(3):
+            s,m,d,_=self.a3_tick(s,support_side=2,foot_loads=[0.,300.],slip=.3)
+        self.assertEqual(m['loaded_switch'],1)
+        self.assertEqual(m['gait_credit'],0)
+        s,m,d,_=self.a3_tick(s,active=False,phase_active=True,
+                            previous_ticks=20,previous_switches=1)
+        self.assertAlmostEqual(float(d),-.15,places=6)
+        self.assertEqual(m['gait_controls'],0)
+        self.assertEqual(m['resume_reward_delta'],d)
+        self.assertEqual(s['raw_last'],0)
+
     def test_slope_sign(self):
         for deg in (0,5,-5,10,-10,15,-15):
             w,x,y,z=slope_quaternion(deg)
