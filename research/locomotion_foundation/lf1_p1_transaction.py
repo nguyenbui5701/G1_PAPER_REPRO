@@ -2433,7 +2433,24 @@ class WP5Rollout:
                 raw=read_wp5_packet(sink.out/'post_01.leaf',sink.receipts['post_01.leaf'],sink.cap)
                 need(sha(raw)==end[i],'WP5 profile successor carry hash')
             self.check_resources()
+            # Production minibatch shape only: compile the identical backward
+            # executable without invoking it or constructing synthetic rows.
+            import time
+            begin=time.monotonic()
+            projected=data._replace(extras=dict(policy_extras=data.extras['policy_extras'],
+                state_extras=dict(truncation=data.extras['state_extras']['truncation'])))
+            mb=jax.tree_util.tree_map(lambda x:jax.ShapeDtypeStruct((BATCH,UNROLL)+x.shape[2:],x.dtype),projected)
+            executable=compiled_gradient(jax,api['losses'],network).lower(
+                state['params'],state['normalizer'],mb,jax.ShapeDtypeStruct((2,),self.jp.uint32)).compile()
+            analysis=executable.memory_analysis()
+            memory={k:int(getattr(analysis,k)) for k in ('argument_size_in_bytes','output_size_in_bytes',
+                'temp_size_in_bytes','alias_size_in_bytes','generated_code_size_in_bytes')
+                if analysis is not None and getattr(analysis,k,None) is not None}
+            del executable
+            self.check_resources()
             return dict(schema='LF1_HARDWARE_PROFILE_RESULT_1',profile=profile,
+                backward_compile=dict(minibatch_rows=BATCH*UNROLL,compile_seconds=time.monotonic()-begin,
+                    memory_analysis=memory,executed=False,adam_executed=False),
                 initial_carry_sha256=[bytes(row).hex() for row in initial_hashes],
                 successor_carry_sha256=end,learner_samples_sha256=samples,
                 shared_learner_sha256=identity,ticks=self._hardware_ticks,
@@ -2481,7 +2498,9 @@ class WP5Rollout:
                 # Charge the complete block namespace once per resource
                 # barrier, including the current auxiliary transaction.
                 _,_,allocated,serialized=WP5EvidenceCapture.continuation_allocation(root.parent,self._allocation_cache)
-                cap=budget['attempt_bytes']
+                from .lf1_r4_candidate import wp5_live_worker
+                profile=wp5_live_worker()[3].get('hardware_profile')
+                cap=profile['storage_cap'] if profile else budget['attempt_bytes']
             else:
                 _,_,allocated,serialized=WP5EvidenceCapture.allocation(root,{s.out.name for s,_,_ in self.parts})
                 cap=budget['auxiliary_bytes']
