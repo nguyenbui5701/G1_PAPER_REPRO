@@ -1523,7 +1523,7 @@ def evaluated_descent_candidate(p, acc, direction, points, selected):
                 candidate=candidate,additional_native_evaluations=0,runtime_authorized=False,scientific_acceptance=False)
 
 
-def solve_reference(p, start, *, step_cap=64, trial_cap=60, trace_metrics=False):
+def solve_reference(p, start, *, step_cap=64, trial_cap=60, trace_metrics=False, factored_delta=False):
     """Bounded FP64 offline Newton/backtracking; never a production threshold.
 
     Defaults preserve the historical reference. Explicit smaller caps enable
@@ -1531,7 +1531,7 @@ def solve_reference(p, start, *, step_cap=64, trial_cap=60, trace_metrics=False)
     """
     need(type(step_cap) is int and 1<=step_cap<=64 and type(trial_cap) is int
          and 1<=trial_cap<=60,'offline reference budget')
-    need(type(trace_metrics) is bool,'offline reference trace flag')
+    need(type(trace_metrics) is bool and type(factored_delta) is bool,'offline reference trace flag')
     a=np.asarray(start,dtype=np.float64).copy()
     # Internal numerical stopping rule for this reference only. No LF1 gate.
     target=1e-10*max(1.,float(np.linalg.norm(p['fs'])))
@@ -1546,7 +1546,12 @@ def solve_reference(p, start, *, step_cap=64, trial_cap=60, trace_metrics=False)
             candidate=a+alpha*direction
             if np.array_equal(candidate,a):reason='ROUNDING_STAGNATION';break
             trial=reference_eval(p,candidate);n+=1
-            if trial['objective']<=e['objective']+1e-4*alpha*slope:
+            # The optional retained recovery probe uses the existing factored
+            # change on the actual rounded candidate rather than subtracting
+            # two large total costs. Historical reference stays unchanged.
+            accepted_trial=(reference_objective_delta(p,a,candidate)<=1e-4*float(g@(candidate-a))
+                            if factored_delta else trial['objective']<=e['objective']+1e-4*alpha*slope)
+            if accepted_trial:
                 a=candidate;accepted+=1;moved=True;reason='ITERATION_CAP';break
             alpha*=.5
         point_counts.append(n)
@@ -8048,7 +8053,57 @@ def read_wp5_stop(slot,plan_sha256,*,c2_held=False,scan_held=False,pilot_native=
         runtime_authorized=False,retry_allowed=False,committed=False)
 
 
-def read_wp5_stage1_first_solve_stop(slot,plan_sha256,*,shard=11):
+def wp5_reference_recovery(raw,mass,trace):
+    """Selective *offline* recovery of a verified exhausted same-solve.
+
+    Reuse the independent frozen convex problem and existing Newton reference.
+    Candidate acceleration is not a native warmstart, new physical state,
+    accepted solution or dispatch authority. No other lane is evaluated.
+    """
+    from .lf1_r4_diagnostic_binding import sha
+    c=raw['history'];ex=raw['exit'];h=c['history']
+    need(int(c['termination'])==2 and int(c['status'])==1 and int(c['attempts'])==12 and
+         np.all(h['status']==1),'WP5 reference recovery exhaustion only')
+    tol=float(ex['tolerance'])
+    scale=float(np.float32(ex['meaninertia'].item())*np.float32(35))
+    need(np.isfinite([tol,scale]).all() and tol>0 and scale>0 and
+         float(ex['scaled_gradient'])>=tol,'WP5 recovery frozen scale')
+    p=reference_problem(mass,trace,ex,raw['metadata'],research_wide=True)
+    history=[]
+    for k in range(12):
+        pre=reference_eval(p,h['start'][k]);post=reference_eval(p,h['result'][k])
+        g,di=h['grad'][k],h['direction'][k]
+        residual=pre['hessian']@di+g
+        den=np.linalg.norm(pre['hessian'],np.inf)*np.linalg.norm(di,np.inf)+np.linalg.norm(g,np.inf)
+        count=int(h['count'][k])
+        need(1<=count<=6,'WP5 recovery recorded line search')
+        history.append(dict(attempt=k+1,scaled_gradient_before=float(np.linalg.norm(pre['gradient']))/scale,
+            scaled_gradient_after=float(np.linalg.norm(post['gradient']))/scale,
+            active_changes=int(np.count_nonzero(pre['active']!=post['active'])),
+            newton_relative_residual=float(np.linalg.norm(residual,np.inf)/max(den,np.finfo(np.float64).tiny)),
+            directional_slope=float(g@di),accepted_alpha=float(h['points'][k,count-1,0]),
+            objective_delta=reference_objective_delta(p,h['start'][k],h['result'][k])))
+    candidates=[]
+    for label,start in (('LAST_FAILED_ACCELERATION',trace['qacc']),('ORIGINAL_INITIAL_ACCELERATION',ex['initial_qacc'])):
+        ref=solve_reference(p,start,step_cap=24,trial_cap=24,trace_metrics=True,factored_delta=True)
+        a=ref['acceleration'];e=ref['evaluation']
+        actual=reference_eval(p,a,returned=dict(efc_force=e['force'],qfrc_constraint=e['constraint_force']))
+        grad=float(np.linalg.norm(actual['gradient']))/scale
+        balance=float(np.linalg.norm(actual['boundary']['returned_balance']))/scale
+        candidates.append(dict(start=label,accepted_steps=ref['accepted_steps'],
+            stop_reason=ref['stop_reason'],scaled_gradient=grad,scaled_returned_balance=balance,
+            frozen_gradient_screen=grad<tol,frozen_balance_screen=balance<tol,
+            acceleration_sha256=sha(a.tobytes()),acceleration=a.tolist(),
+            objective_delta_from_failed=reference_objective_delta(p,trace['qacc'],a),
+            line_search_points=ref['line_search_points'],trajectory=ref['trajectory']))
+    return dict(schema='LF1_SELECTIVE_REFERENCE_RECOVERY_1',tolerance=tol,scale=scale,
+        native_history=history,candidates=candidates,
+        native_recovery_verified=False,meaninertia_model_identity_verified=False,
+        reference_only=True,new_forward_calls=0,new_integrations=0,optimizer_updates=0,
+        runtime_authorized=False,scientific_acceptance=False)
+
+
+def read_wp5_stage1_first_solve_stop(slot,plan_sha256,*,shard=11,recovery_probe=False):
     """Read-only attribution of a retained profile's first-solve stage-1 STOP.
 
     The source slot remains consumed. No JAX import, reset, forward, Euler,
@@ -8064,7 +8119,7 @@ def read_wp5_stage1_first_solve_stop(slot,plan_sha256,*,shard=11):
     from .lf1_r4_diagnostic_binding import canon,sha
     from .fullstate import decode_leaf_packet
     slot=Path(slot)
-    need(digest(plan_sha256) and slot.resolve()==slot and
+    need(type(recovery_probe) is bool and digest(plan_sha256) and slot.resolve()==slot and
          slot.name=='lf1_wp5_continuation_'+plan_sha256 and
          type(shard) is int and 0<=shard<128,'WP5 stage1 retained scope')
     def read_json(path):
@@ -8085,6 +8140,13 @@ def read_wp5_stage1_first_solve_stop(slot,plan_sha256,*,shard=11):
     receipts={p.name[:-8]:read_json(p) for p in out.glob('*.leaf.receipt')}
     def packet(name):
         return read_wp5_packet(out/name,receipts[name],plan['contract']['packet_cap'])
+    if recovery_probe:
+        # Bind the two raw logical packet identities published by the Owner's
+        # successful retained attribution. No other historical slot is admitted.
+        need(plan_sha256=='23462c834b365af3876bf0e414beeddb83b3119bdb627113f048b6098f6252ba'
+             and shard==11 and sha(packet('physical_pre_00.leaf'))=='2c7fb8acb58a8696849500cb7eb40e267497476d4f5698e335bd98f3103f005e'
+             and sha(packet('physical_packet_00.leaf'))=='8ccee60813e0b5e9e65b87be4ea33bedeed9baf372562b5051bbe766a070a47f',
+             'WP5 retained recovery published operand identity')
     ops=read_wp2_operations(out/'control_00.operations',plan_sha256,0,full_control=True,
         wp5_lanes=64,c2_held=True,scan_held=True,lane_local=True)
     need(ops['pending'] is None,'WP5 stage1 incomplete journal')
@@ -8194,14 +8256,23 @@ def read_wp5_stage1_first_solve_stop(slot,plan_sha256,*,shard=11):
                 row['independent_solve_review']={k:result.get(k) for k in ('measurement_valid',
                     'decision_agreement','frozen_gradient_comparison','frozen_returned_balance_comparison',
                     'independent_scaled_gradient','boundary_residual_max')}
+                if recovery_probe:
+                    need(i==60 and codes[i]==1 and set(failures)=={'termination','gradient_stop','gradient_below_tolerance'}
+                         and result['measurement_valid'] and result['decision_agreement']
+                         and result['termination']==2 and result['attempts']==12,
+                         'WP5 recovery only independently verified iteration exhaustion')
+                    row['recovery_probe']=wp5_reference_recovery(pick(solver,i),raw['.qM'][i],trace)
             except (ValueError,KeyError,TypeError,FloatingPointError,OverflowError) as exc:
                 row['independent_reader_error']=type(exc).__name__+': '+str(exc)[:1024]
             rows.append(row)
+    if recovery_probe:
+        need([i for i,c in enumerate(codes) if c==1]==[60] and len(rows)==1 and
+             'recovery_probe' in rows[0],'WP5 recovery exact lane and successful reference measurement')
     return dict(schema='LF1_STAGE1_FIRST_SOLVE_ATTRIBUTION_1',plan_sha256=plan_sha256,
         source=plan['source'],shard=shard,control=0,substep=0,stage=1,
         failed_scan_lanes=[i for i,c in enumerate(codes) if c==1],data_schema_ok=schema_ok,
         rows=rows,meaninertia_model_identity_verified=False,
-        raw_packet_external_digest_verified=False,
+        raw_packet_external_digest_verified=recovery_probe,
         physical_pre_sha256=receipts['physical_pre_00.leaf']['sha256'],
         physical_packet_sha256=receipts['physical_packet_00.leaf']['sha256'],
         new_forward_calls=0,new_integrations=0,optimizer_updates=0,
