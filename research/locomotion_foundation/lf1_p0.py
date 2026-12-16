@@ -92,15 +92,18 @@ def seed_plan(historical,qualification):
 
 
 PILOT_JOURNALS=('LF1_P0_PILOT_JOURNAL_1','LF1_P0_PILOT_RECOVERY_JOURNAL_1')
+CONTINUATION_JOURNAL='LF1_P0_CONTINUATION_BLOCK_JOURNAL_1'
 
 
-def header(block,lineage,initial,source,contract,seed_sha,*,pilot_held=False,recovered=False):
+def header(block,lineage,initial,source,contract,seed_sha,*,pilot_held=False,recovered=False,continuation=False):
     need(type(block) is int and 1<=block<=MAX_BLOCKS,'block')
     need(all(digest(v) for v in (lineage,initial,contract,seed_sha)) and digest(source,40),'header digest')
     need(type(pilot_held) is bool and (not pilot_held or block==1),'LF1 journal pilot scope')
     need(type(recovered) is bool and (not recovered or (pilot_held and lineage!=contract)),
          'LF1 recovered journal distinct lineage')
-    return dict(schema=PILOT_JOURNALS[int(recovered)] if pilot_held else 'LF1_P0_BLOCK_JOURNAL_1',block=block,lineage=lineage,
+    need(type(continuation) is bool and not (continuation and (pilot_held or recovered)),
+         'LF1 continuation journal scope')
+    return dict(schema=CONTINUATION_JOURNAL if continuation else PILOT_JOURNALS[int(recovered)] if pilot_held else 'LF1_P0_BLOCK_JOURNAL_1',block=block,lineage=lineage,
                 initial=initial,source=source,contract=contract,seed_sha=seed_sha)
 
 
@@ -122,10 +125,11 @@ def replay(expected_header,records):
     need(type(expected_header) is dict,'header type')
     pilot_held=expected_header.get('schema') in PILOT_JOURNALS
     recovered=expected_header.get('schema')==PILOT_JOURNALS[1]
+    continuation=expected_header.get('schema')==CONTINUATION_JOURNAL
     need(expected_header==header(
         expected_header['block'],expected_header['lineage'],expected_header['initial'],
         expected_header['source'],expected_header['contract'],expected_header['seed_sha'],pilot_held=pilot_held,
-        recovered=recovered),'header identity')
+        recovered=recovered,continuation=continuation),'header identity')
     rows,rollouts=ROWS,ROLLOUTS
     if pilot_held:
         from .lf1_r4_candidate import wp5_contract
@@ -175,13 +179,22 @@ def replay(expected_header,records):
             stage='snapshot' if roll==rollouts else 'collect'
         elif stage=='snapshot':
             b=expected_header['block']
-            need(canonical(e)==canonical(dict(kind='snapshot',sha256=state,env_steps=b*rollouts*rows,
-                         optimizer_updates=b*rollouts*UPDATES)),'snapshot counter binding')
+            if continuation:
+                from .lf1_p1_state import continuation_counters
+                counters=continuation_counters(1+b*rollouts)
+                steps,adam=counters['env_steps'],counters['optimizer_updates']
+            else:steps,adam=b*rollouts*rows,b*rollouts*UPDATES
+            need(canonical(e)==canonical(dict(kind='snapshot',sha256=state,env_steps=steps,
+                         optimizer_updates=adam)),'snapshot counter binding')
             candidate=state;stage='end'
         else:
             raise ValueError('record after candidate')
         last=row
-    return dict(candidate=candidate,completed_rollouts=roll,charged_control_cap=charged_controls,
+    cumulative={}
+    if continuation:
+        from .lf1_p1_state import continuation_counters
+        cumulative=dict(cumulative_counters=continuation_counters(1+(expected_header['block']-1)*ROLLOUTS+roll))
+    return dict(candidate=candidate,completed_rollouts=roll,charged_control_cap=charged_controls,**cumulative,
                 completed_collection_controls=0 if recovered else complete_controls,
                 **({'recovered_training_rows':complete_controls} if recovered else {}),attempted_updates=attempted_updates,
                 completed_updates=updates,pending=None if stage=='end' else stage,
