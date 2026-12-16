@@ -527,8 +527,10 @@ def a3_resume_terms(xp,old,*,active,support_side,foot_loads,bodyweight,
                       forward_progress,slip,ctrl_excess,foot_loads[0],foot_loads[1]))
     valid=xp.all(xp.isfinite(operands))&(bodyweight>0)&xp.all(foot_loads>=0)&(
         tracking_x2>=0)&(tracking_y2>=0)&(tracking_yaw2>=0)&(slip>=0)&(ctrl_excess>=0)
-    active=active&valid
     fraction=foot_loads/xp.maximum(bodyweight,1e-6)
+    lin=tracking_x2+tracking_y2
+    valid=valid&xp.all(xp.isfinite(fraction))&xp.isfinite(lin)
+    active=active&valid
     loaded=fraction>.01
     single=active&(support_side>0)
     raw_switch=single&(old['raw_last']>0)&(support_side!=old['raw_last'])
@@ -545,7 +547,6 @@ def a3_resume_terms(xp,old,*,active,support_side,foot_loads,bodyweight,
                credits=(old['credits']+credit.astype(i)).astype(i))
     # Explicit linear/angular scales for shaping only; strict legacy norm
     # and success counters are NOT modified.
-    lin=tracking_x2+tracking_y2
     penalties=(.012*xp.clip(lin/.04,0.,1.)+
                .016*xp.clip(tracking_yaw2/.04,0.,1.)+
                .008*xp.clip((.08-forward_progress)/.08,0.,1.)+
@@ -927,7 +928,8 @@ def build_native_environment(root,config,claim,*,recovery=False,evaluation=None,
                         slip=metrics['terrain_slip'],ctrl_excess=metrics['terrain_ctrl_excess'],
                         strict_ticks=carry['tracking'],previous_ticks=prior['tracking'],
                         strict_switches=carry['switches'],previous_switches=prior['switches'])
-                    gait_valid=gait_valid&jp.isfinite(reward+delta)
+                    gait_valid=gait_valid&jp.isfinite(reward+delta)&jp.all(jp.isfinite(action))
+                    gait_valid=gait_valid&jp.all(jp.stack(tuple(jp.isfinite(v) for v in metrics.values())))
                     metrics['terrain_valid']*=gait_valid.astype(jp.float32)
                     terminal=terminal|~gait_valid
                     events['fatal']=events['fatal']|~gait_valid
