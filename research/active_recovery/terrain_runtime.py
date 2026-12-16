@@ -1151,7 +1151,7 @@ def b_native_smoke(api,slot,plan,make_env,parent,generated):
     def subset(tree):return jax.tree_util.tree_map(lambda x:np.asarray(x)[done],tree)
     exact(jax,np,subset(init.data.qpos),subset(after.data.qpos),'B_AUTORESET_QPOS')
     exact(jax,np,subset(init.obs),subset(after.obs),'B_AUTORESET_OBS')
-    for k in ('terrain_recovery','terrain_a3_gait','terrain_a5_window','terrain_b_kneel','terrain_desired_command','command'):
+    for k in ('terrain_recovery','terrain_a3_gait','terrain_a5_window','terrain_b_kneel','terrain_b_potential','terrain_desired_command','command'):
         exact(jax,np,subset(init.info[k]),subset(after.info[k]),'B_AUTORESET_'+k)
     need(not np.array_equal(np.asarray(init.info['rng']),np.asarray(after.info['rng'])),'B_AUTORESET_RNG')
     record(slot/'b_smoke.json',dict(schema='IARL_V1_B_MIXED_SMOKE_1',lanes=n,controls=2*n,
