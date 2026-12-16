@@ -47,19 +47,19 @@ class TerrainRecoveryTest(unittest.TestCase):
             s,r=self.tick(s,forward_progress=0.)
             self.assertFalse(r['success'])
         self.assertEqual(s['tracking'],0)
-        for _ in range(4):s,r=self.tick(s,both_feet=False)
+        for k in range(4):s,r=self.tick(s,both_feet=False,support_side=1+k%2)
         self.assertTrue(r['physical_fall_success'])
 
     def tick(self,old,**kw):
         args=dict(height=.75,up=.98,angular_speed=.1,tracking_error=.05,
                   command_norm=.3,forward_progress=.25,nonfoot_ground_contact=False,both_feet=True,
-                  valid=True,reset=False,seeded_fallen_reset=False)
+                  valid=True,reset=False,seeded_fallen_reset=False,support_side=0)
         args.update(kw)
         return recovery_transition(np,old,**{k:np.asarray(v) for k,v in args.items()},
                                   spec=RecoverySpec(stable_ticks=3,resume_ticks=4,recovery_timeout_ticks=20))
 
     def fallen(self,old,**kw):
-        return self.tick(old,height=.2,up=.1,nonfoot_ground_contact=True,both_feet=False,**kw)
+        return self.tick(old,height=.2,up=.1,nonfoot_ground_contact=True,both_feet=False,support_side=-1,**kw)
 
     def test_real_fall_then_resume(self):
         s=recovery_initial(np)
@@ -72,12 +72,24 @@ class TerrainRecoveryTest(unittest.TestCase):
         for _ in range(3):s,r=self.tick(s,command_norm=0.)
         self.assertEqual(s['phase'],STABILIZE)
         for k in range(4):
-            s,r=self.tick(s,both_feet=False)
+            s,r=self.tick(s,both_feet=False,support_side=1+k%2)
             self.assertEqual(bool(r['success']),k==3)
         self.assertTrue(r['physical_fall_success'])
         self.assertEqual(s['phase'],RESUMED)
         s,r=self.tick(s)
         self.assertFalse(r['success'])
+
+    def test_no_sliding_success_without_alternating_support(self):
+        s,_=self.fallen(recovery_initial(np))
+        for _ in range(3):s,r=self.tick(s,command_norm=0.)
+        for _ in range(8):
+            s,r=self.tick(s,both_feet=False,support_side=1)
+            self.assertFalse(r['success'])
+        self.assertEqual(s['switches'],0)
+        self.assertGreaterEqual(s['tracking'],4)
+        for k in range(2):s,r=self.tick(s,both_feet=False,support_side=2-k)
+        self.assertTrue(r['physical_fall_success'])
+        self.assertEqual(s['switches'],2)
 
     def test_reset_is_not_recovery(self):
         s,_=self.fallen(recovery_initial(np))
@@ -92,7 +104,7 @@ class TerrainRecoveryTest(unittest.TestCase):
         self.assertFalse(r['fall_event'])
         self.assertTrue(s['seeded_fall'])
         for _ in range(3):s,r=self.tick(s,command_norm=0.)
-        for _ in range(4):s,r=self.tick(s,both_feet=False)
+        for k in range(4):s,r=self.tick(s,both_feet=False,support_side=1+k%2)
         self.assertTrue(r['seeded_getup_success'])
         self.assertFalse(r['physical_fall_success'])
         s,r=self.tick(s,valid=False)
