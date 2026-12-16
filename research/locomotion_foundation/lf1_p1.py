@@ -71,6 +71,7 @@ def scientific_round_inventory(block,snapshot,seed_plan,*,stage=None,tier=0):
     actual='LF1' if stage is None else stage
     need(progressive or tier==0,'legacy scientific tier')
     scope=progressive_curriculum(actual,tier)
+    curriculum_sha=sha(canonical(scope)) if progressive else None
     entries={}
     for kind,cases in (('steady',cells(actual,tier)),('transition',transition_cases(actual,tier))):
         for i,case in enumerate(cases):
@@ -80,7 +81,7 @@ def scientific_round_inventory(block,snapshot,seed_plan,*,stage=None,tier=0):
                     snapshot=snapshot,seed_sha=seed_sha,kind=kind,case=case,seed=seed)
                 if progressive:
                     entries[name].update(schema='LF1_PROGRESSIVE_SCIENTIFIC_TRIAL_1',
-                        stage=actual,tier=tier,curriculum_sha256=sha(canonical(scope)))
+                        stage=actual,tier=tier,curriculum_sha256=curriculum_sha)
     expected=len(seeds)*(len(cells(actual,tier))+len(transition_cases(actual,tier)))
     need(len(entries)==expected and (progressive or expected==budget(block)['evaluation']['trials']==160),
          'LF1 trial inventory')
@@ -799,7 +800,11 @@ def read_pre_sgd(np,path,manifest_receipt,model,limits,*,lanes=LANES,unroll=UNRO
     lane_local=bool(getattr(wp5,'lane_local',False))
     pilot_native=bool(getattr(wp5,'pilot_native',False))
     consumed_pilot=getattr(wp5,'consumed_pilot',None)
-    need(not lane_local or (c2_held and research_projection and wp5.pilot_held),
+    continuation=bool(getattr(wp5,'continuation_held',False))
+    need(not continuation or (not pilot_native and consumed_pilot is None and
+         lane_local and c2_held and lanes==LANES and research_projection and not wp5.pilot_held),
+         'WP5 continuation pre-SGD scope')
+    need(not lane_local or (c2_held and research_projection and (wp5.pilot_held or continuation)),
          'WP5 lane-local pre-SGD scope')
     if wp5 is not None:
         from .lf1_p1_transaction import WP5Rollout
@@ -811,6 +816,10 @@ def read_pre_sgd(np,path,manifest_receipt,model,limits,*,lanes=LANES,unroll=UNRO
             from .lf1_r4_candidate import wp5_live_worker,WP5_PILOT_SCOPE
             need(wp5_live_worker(capture=wp5.parts[0][0],plan_sha256=wp5.plan)[4]['scope']==WP5_PILOT_SCOPE,
                  'WP5 pilot persisted loss input claim')
+        if continuation and wp5.jax.default_backend()!='cpu':
+            from .lf1_r4_candidate import wp5_live_worker,WP5_CONTINUATION_SCOPE
+            need(wp5_live_worker()[4]['scope']==WP5_CONTINUATION_SCOPE,
+                 'WP5 continuation persisted loss input claim')
         if consumed_pilot is not None:
             need(not pilot_native and lane_local and wp5.jax.default_backend()=='cpu' and
                  path==wp5.parts[0][0].out.parent/'rollout_00',
@@ -822,7 +831,8 @@ def read_pre_sgd(np,path,manifest_receipt,model,limits,*,lanes=LANES,unroll=UNRO
          archive.rollout_get(path,'manifest.json',manifest_receipt))
     m=json.loads(raw)
     need(raw==canonical(m) and type(m) is dict and set(m)=={'schema','lanes','unroll','artifacts'}
-         and m['schema']==('LF1_P1_PRE_SGD_WP5_C2_LANE_LOCAL_1' if lane_local else
+         and m['schema']==('LF1_P1_PRE_SGD_WP5_CONTINUATION_1' if continuation else
+                           'LF1_P1_PRE_SGD_WP5_C2_LANE_LOCAL_1' if lane_local else
                            'LF1_P1_PRE_SGD_WP5_C2_HELD_1' if c2_held else
                            'LF1_P1_PRE_SGD_WP5_RESEARCH_1' if research_projection else 'LF1_P1_PRE_SGD_1')
          and m['lanes']==lanes and m['unroll']==unroll,'manifest identity')
@@ -964,7 +974,12 @@ class PreSGDCapture:
         self.wp5=wp5
         self.c2_held=bool(getattr(wp5,'c2_held',False))
         self.lane_local=bool(getattr(wp5,'lane_local',False))
-        need(not self.lane_local or (self.c2_held and research_projection and wp5.pilot_held),
+        self.continuation=bool(getattr(wp5,'continuation_held',False))
+        need(not self.continuation or (self.lane_local and self.c2_held and
+             research_projection and lanes==LANES and not wp5.pilot_held),
+             'WP5 continuation capture scope')
+        need(not self.lane_local or (self.c2_held and research_projection and
+                                     (wp5.pilot_held or self.continuation)),
              'WP5 lane-local capture scope')
         need(not self.c2_held or research_projection,'WP5 C2 capture scope')
         need(self.path.parent.is_dir() and not self.path.parent.is_symlink(),'capture parent')
@@ -1000,7 +1015,8 @@ class PreSGDCapture:
                 for k,v in RESET_FIELDS.items():rec[k]=np.asarray(ex[v])[ids,t].tolist()
                 fresh.append(rec)
             receipts['resets.json']=json_write(path/'resets.json',fresh)
-            schema=('LF1_P1_PRE_SGD_WP5_C2_LANE_LOCAL_1' if self.lane_local else
+            schema=('LF1_P1_PRE_SGD_WP5_CONTINUATION_1' if self.continuation else
+                    'LF1_P1_PRE_SGD_WP5_C2_LANE_LOCAL_1' if self.lane_local else
                     'LF1_P1_PRE_SGD_WP5_C2_HELD_1' if self.c2_held else
                     'LF1_P1_PRE_SGD_WP5_RESEARCH_1' if self.research_projection else 'LF1_P1_PRE_SGD_1')
             manifest=json_write(path/'manifest.json',dict(schema=schema,lanes=self.lanes,
