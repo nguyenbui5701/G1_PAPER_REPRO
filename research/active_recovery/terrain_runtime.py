@@ -1095,7 +1095,7 @@ def recovery_autoreset(api,wrapped):
 
 def training_wrapper(api,plan,environment,**kwargs):
     wrapped=api['wrapper'].wrap_for_brax_training(environment,**kwargs)
-    if plan['schema'] in (RECOVERY_SCHEMA,A3_SCHEMA,B_SCHEMA):wrapped=recovery_autoreset(api,wrapped)
+    if plan['schema'] in (RECOVERY_SCHEMA,A3_SCHEMA,B_SCHEMA,B2_SCHEMA):wrapped=recovery_autoreset(api,wrapped)
     return checked_reset(api,plan,wrapped)
 
 
@@ -1155,7 +1155,7 @@ def b2_select_parent(np,rows,parents):
         for k in ('mean_ctrl_excess','mean_joint_excess'):
             if mean(v,k)>mean(ref,k)+1e-6:reasons.append('crouch_'+k)
         if count(v,'fatal')>count(ref,'fatal'):reasons.append('crouch_fatal')
-        v=z(label,'kneel_heldout')
+        v=z(label,'kneel_development')
         rank=[count(v,'stabilized'),count(v,'functional_handoff'),-count(v,'fatal'),
               sum(r['events']['b_kneel_loaded_feet'] for r in v)/max(1,sum(r['active_controls'] for r in v)),
               float(np.mean([r['max_height_up_target_span'][0] for r in v])),
@@ -1284,7 +1284,8 @@ def b2_admission(api,slot,plan):
     sc=plan['b2_selection']
     selection=dict(plan,b2_mapping=False,b2_reward=False,recovery_eval_repeats=sc['repeats'],
         eval_seed=sc['seed'],eval_horizon=sc['horizon'],eval_episodes=sc['episodes'],eval_dispatched_controls_cap=sc['controls'],
-        policies=[p['label'] for p in parents])
+        policies=[p['label'] for p in parents],
+        a5_cases=[dict(c,label='kneel_development',bank='kneel_train.json') if c['mode']=='kneel' else c for c in plan['a5_cases']])
     kneel=b_bank(plan,'kneel_train.json');crouch=read_bank(plan,'train_bank.json')
     def factory(evaluation=None,recovery_mode='mixed',case=None):
         return environment_factory(api,selection,slot,'worker.json',fallen_bank=kneel if recovery_mode=='kneel' else crouch)(
@@ -2223,6 +2224,15 @@ def supervise(digest):
                  admission['probe']==receipt(slot/'b2_probe.json') and
                  train['historical_steps']==admission['selected']['row']['historical_steps']+admission['selected']['row']['steps'],
                  'B2_ADMISSION_RECEIPT')
+            selection=json.loads(read_pinned(slot/'selection'/'evaluation.json',admission['selection']))
+            chosen,reports=b2_select_parent(np,selection['rows'],plan['b2_parents'])
+            selection_report=json.loads(read_pinned(slot/'b2_selection.json',admission['selection_report']))
+            need(chosen==admission['selected']==selection_report['selected'] and reports==selection_report['reports'],
+                 'B2_SELECTION_READBACK')
+            probe=json.loads(read_pinned(slot/'b2_probe.json',admission['probe']))
+            with np.load(io.BytesIO(read_pinned(slot/'b2_probe.npz',probe['trace'])),allow_pickle=False) as data:
+                recomputed=b2_probe_report(np,{k:data[k] for k in data.files},plan['b2_probe'])
+            need(recomputed['accepted'] and all(probe[k]==v for k,v in recomputed.items()),'B2_PROBE_READBACK')
             need(train['new_training_steps']==5242880 and train['actual_adam_updates']==800 and
                  train['collector_continuous'] is True and train['forced_epoch_resets']==0,'B_TRAIN_COMPLETION')
             for k,name in (('b_smoke','b_smoke.json'),('constraint_review','b_constraint_review.json')):
