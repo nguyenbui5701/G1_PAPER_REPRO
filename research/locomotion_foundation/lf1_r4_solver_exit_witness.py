@@ -983,6 +983,12 @@ def read_c2_held_capture(model,requested,initial,record,*,operations=None,physic
             expected=first_braking_target
         need(1<=len(attempts)<=5,'WP5 C2 held proposal cap')
         blocked=[s for s in segments.values() if s['blocking']==(j,7)]
+        post_block=[s for s in segments.values() if s['blocking'] in ((j,2),(j,5),(j,8))]
+        if post_block:
+            need(len(post_block)==1 and post_block[0]['blocking']==(j,8)
+                 and 'post' in post_block[0] and len(attempts)==1 and not final_stop
+                 and geometry_reference is not None and width==original_width
+                 and (not lane_local or not closed),'WP5 scan post-Euler recheck scope')
         # A zero-forward scan point rejection is not a rejected solve.
         # The canonical point proposal above was independently verified;
         # any subsequent host re-solve has its own operation witness.
@@ -1150,6 +1156,13 @@ def read_c2_held_capture(model,requested,initial,record,*,operations=None,physic
                 need(gaps.shape==(width,3) and np.isfinite(gaps).all() and np.all(gaps>=clearance),
                      'WP5 C2 independent actual successor geometry')
             del geometry
+        if post_block:
+            operands=(obs['qpos'],obs['qvel'],t['qacc'],u,raw['wide_post_qpos'],raw['wide_post_qvel'],
+                      trace['post_qpos'],trace['post_qvel'])
+            h=hashlib.sha256()
+            for value in operands:h.update(np.asarray(value).tobytes())
+            need(h.hexdigest()==post_block[0]['post']['receipt']['sha256'],
+                 'WP5 scan same-frame post-Euler operands')
         qpos,qvel=np.asarray(trace['post_qpos']),np.asarray(trace['post_qvel'])
         warm=np.asarray(trace['qacc'])
         targets.append(u.copy())
@@ -3725,7 +3738,7 @@ def read_wp2_operations(out,plan_sha256,control_index,*,horizon=10,full_control=
     lanes=wp5_lanes if wp5 else (3 if not full_control and horizon==10 and control_index in (3,7) else 1)
     names={x.name for x in out.iterdir()};pending=None
     need(type(scan_held) is bool and (not scan_held or c2_held),'WP5 scan journal reader mode')
-    scan_names={n for n in names if re.fullmatch(r'scan_(?:0[0-9]|10)\.(?:begin|end)',n)} if scan_held else set()
+    scan_names={n for n in names if re.fullmatch(r'scan_(?:0[0-9]|10)\.(?:begin|end|post)',n)} if scan_held else set()
     need(not scan_held or scan_names,'WP5 scan journal evidence missing')
     names-=scan_names
     need(type(c2_held) is bool and (not c2_held or
@@ -3860,7 +3873,10 @@ def read_wp2_operations(out,plan_sha256,control_index,*,horizon=10,full_control=
                 pending=dict(sequence=seq,kind='scan',lanes=lanes,start=step)
                 break
             end=open_scan(stamp+'.end');rows=end.get('rows');lane_codes=end.get('lane_codes')
-            need(end==dict(base,rows=rows,lane_codes=lane_codes) and type(rows) is list and len(rows)==horizon+1 and
+            post=end.get('post')
+            need(end==dict(base,rows=rows,lane_codes=lane_codes,**({'post':post} if post is not None else {}))
+                 and (post is not None)==(stamp+'.post' in scan_names)
+                 and type(rows) is list and len(rows)==horizon+1 and
                  type(lane_codes) is list and len(lane_codes)==len(rows),
                  'WP5 scan return identity')
             cursor=seq;stopped=False;block=None
@@ -3891,11 +3907,23 @@ def read_wp2_operations(out,plan_sha256,control_index,*,horizon=10,full_control=
                          'WP5 scan Euler origin')
                     cursor+=1
                 if code:stopped=True;block=(tick,code)
+            if post is not None:
+                from .lf1_p1_chain import read_packet
+                need(type(post) is dict and set(post)=={'tick','flags','receipt'}
+                     and type(post['tick']) is int and block in ((post['tick'],2),(post['tick'],5),(post['tick'],8))
+                     and type(post['flags']) is list and len(post['flags'])==lanes
+                     and all(type(flag) is int and 0<=flag<=3 and bool(flag)==(code==8)
+                             for flag,code in zip(post['flags'],lane_codes[post['tick']]))
+                     and type(post['receipt']) is dict and post['receipt'].get('bytes')==
+                         lanes*(4*(36+35+29+36+35)+8*(35+36+35)),
+                     'WP5 scan post-Euler attribution schema')
+                read_packet(out/(stamp+'.post'),post['receipt'],128<<10,verify_only=True)
             if ordinal+1<len(starts):
-                need(block is not None and block[1]==7 and starts[ordinal+1]==block[0]+1,
+                need(block is not None and (block[1]==7 or (block[1]==8 and post is not None))
+                     and starts[ordinal+1]==block[0]+1,
                      'WP5 scan resume origin')
             scan_segments.append(dict(start=step,blocking=block,input_sha256=begin['input_sha256'],
-                                      rows=rows,lane_codes=lane_codes))
+                                      rows=rows,lane_codes=lane_codes,**({'post':post} if post is not None else {})))
     forward_cap=5*horizon+1 if c2_held else horizon+1
     need(nf<=forward_cap and ni<=horizon and attempts<=12*forward_cap*lanes and trials<=72*forward_cap*lanes,'WP2 operation budget')
     complete=(pending is None and ni==horizon and step_attempts==1) if c2_held else (nf==horizon+1 and ni==horizon)

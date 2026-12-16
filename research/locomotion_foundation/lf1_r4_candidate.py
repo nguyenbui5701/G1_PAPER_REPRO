@@ -851,11 +851,12 @@ class _WP5CompiledForward:
                 shapes=jax.eval_shape(lambda d:evaluate(d)[-1],initial)
                 blank_packet=jax.tree_util.tree_map(lambda x:jp.zeros(x.shape,x.dtype),shapes)
             blank_wide=(initial.qpos.astype(jp.float64),initial.qvel.astype(jp.float64))
-            def row(code,*,forwards=zeros,integrations=zeros,attempts=zeros,trials=zeros,frame=None):
+            def row(code,*,forwards=zeros,integrations=zeros,attempts=zeros,trials=zeros,frame=None,post_failure=zeros):
                 record=dict(code=code,forwards=forwards,integrations=integrations,
                             attempts=attempts,positive_trials=trials)
                 if capture:
                     record['frame']=(initial,blank_packet,initial,blank_wide) if frame is None else frame
+                    record['post_failure']=post_failure
                 return record
 
             def step(pre,index):
@@ -898,9 +899,13 @@ class _WP5CompiledForward:
                             return jp.all((q>=joint[:,0])&(q<=joint[:,1]),axis=-1)
                         post_code=jp.where(~valid,2,jp.where(~(joint_ok(post)&joint_ok(carry)),5,
                             jp.where(enclosure&gaps,0,8))).astype(jp.int32)
+                        # For code 8, bit 0 records enclosure and bit 1 geometry.
+                        post_failure=jp.where(post_code==8,
+                            (~enclosure).astype(jp.int32)+2*(~gaps).astype(jp.int32),0)
                         kept=jax.lax.cond(jp.any(post_code),lambda:pre,lambda:carry)
                         return kept,row(post_code,forwards=forward_count,integrations=forward_count,
-                            attempts=attempts,trials=trials,frame=(solved,packet,carry,(post.qpos,post.qvel)))
+                            attempts=attempts,trials=trials,frame=(solved,packet,carry,(post.qpos,post.qvel)),
+                            post_failure=post_failure)
 
                     return jax.lax.cond(jp.any(code),
                         lambda _: (pre,row(code,forwards=forward_count,attempts=attempts,trials=trials,
@@ -1521,7 +1526,7 @@ class WP2OperationJournal:
             self.active_ids=list(range(self.lanes));self.accepted_substeps=[0]*self.lanes
             self.terminal_at=[-1]*self.lanes;self.step_terminal=False;self.endpoint_done=False
 
-    def scan(self,step,*,binding=None,rows=None,lane_codes=None):
+    def scan(self,step,*,binding=None,rows=None,lane_codes=None,post=None):
         """Durable reservation before a suffix dispatch and its exact summary after."""
         from .lf1_p0 import digest
         from .lf1_p1_chain import write_packet
@@ -1533,14 +1538,24 @@ class WP2OperationJournal:
         prefix=dict(plan_sha256=self.plan,control_index=self.index,step=step,sequence=self.next,lanes=self.lanes)
         stamp=self.out/('scan_%02d'%step)
         if rows is None:
-            need(digest(binding) and lane_codes is None and not hasattr(self,'scan_pending'),'WP5 scan begin binding')
+            need(digest(binding) and lane_codes is None and post is None and not hasattr(self,'scan_pending'),
+                 'WP5 scan begin binding')
             write_packet(stamp.with_suffix('.begin'),canon(dict(prefix,input_sha256=binding)),4096)
             self.scan_pending=prefix
         else:
             need(getattr(self,'scan_pending',None)==prefix,'WP5 scan end binding')
             need(type(lane_codes) is list and len(lane_codes)==len(rows)==self.horizon+1 and
                  all(type(c) is list and len(c)==self.lanes for c in lane_codes),'WP5 scan lane disposition inventory')
-            write_packet(stamp.with_suffix('.end'),canon(dict(prefix,rows=rows,lane_codes=lane_codes)),4096)
+            result=dict(prefix,rows=rows,lane_codes=lane_codes)
+            if post is not None:
+                tick,flags,operands=post
+                need(step<=tick<self.horizon and rows[tick][4] in (2,5,8)
+                     and len(flags)==self.lanes and all(type(x) is int and 0<=x<=3 for x in flags)
+                     and all(bool(x)==(code==8) for x,code in zip(flags,lane_codes[tick])),
+                     'WP5 scan post-Euler failure attribution')
+                result['post']=dict(tick=tick,flags=flags,receipt=write_packet(
+                    stamp.with_suffix('.post'),operands,128<<10))
+            write_packet(stamp.with_suffix('.end'),canon(result),4096)
             del self.scan_pending
     def __call__(self,phase,kind,index,lanes,detail,*,lane_ids=None):
         from .lf1_p1_chain import write_packet
@@ -2289,8 +2304,20 @@ def wp2_control_capture(jax,jp,forward,euler,full_m,sample,contact_sample,model,
             return [int(np.sum(frame[k],dtype=np.int64)) for k in ('forwards','integrations','attempts','positive_trials')]+[int(np.min(failures)) if len(failures) else 0]
         rows=[summary({k:v[i] for k,v in ticks.items()}) for i in range(horizon)]
         rows.append(summary(last))
-        operation.scan(step,rows=rows,lane_codes=ticks['code'].tolist()+[last['code'].tolist()])
-        return outcome,rows
+        post=None
+        for tick,row in enumerate(rows[:-1]):
+            if row[4] in (2,5,8):
+                solved,_,carry,wide=jax.tree_util.tree_map(
+                    lambda x:x[tick],outcome['substeps']['frame'])
+                # Store the full lane arrays in solve, wide Euler, M1 order.
+                # Raw bits also preserve nonfinite values on codes 2 and 5.
+                operands=jax.device_get((solved.qpos,solved.qvel,solved.qacc,solved.ctrl,
+                                         *wide,carry.qpos,carry.qvel))
+                post=(tick,ticks['post_failure'][tick].tolist(),
+                      b''.join(np.asarray(x).tobytes() for x in operands))
+                break
+        operation.scan(step,rows=rows,lane_codes=ticks['code'].tolist()+[last['code'].tolist()],post=post)
+        return outcome,rows,None if post is None else post[0]
 
     pre=initial;segment=None
     if point_joint_braking:
@@ -2367,7 +2394,7 @@ def wp2_control_capture(jax,jp,forward,euler,full_m,sample,contact_sample,model,
         input_warmstart=None
         cached=None
         if segment is not None:
-            outcome,rows=segment
+            outcome,rows,_=segment
             frame=jax.tree_util.tree_map(lambda x:x[step],outcome['substeps']['frame'])
             cached=(rows[step],frame)
             need(rows[step][0]==lanes and np.asarray(frame[0].ctrl).tobytes()==np.asarray(target).tobytes(),
@@ -2574,7 +2601,16 @@ def wp2_control_capture(jax,jp,forward,euler,full_m,sample,contact_sample,model,
             except (ValueError,FloatingPointError,OverflowError):
                 checked=False
             if not checked:return carry_result(initial),receipt(8,failure(packet,wide_post,viability=measured))
-        if from_scan is not None:need(from_scan[0][4]==0,'WP5 scan post-Euler disposition mismatch')
+        if from_scan is not None:
+            code=from_scan[0][4]
+            # The scan may stop speculating at its enclosure/geometry screen.
+            # The exact same frame must pass every canonical host gate above.
+            need(code==0 or (code==8 and segment[2]==step and checked is True),
+                 'WP5 scan post-Euler disposition mismatch')
+            if code==8:
+                # The scan did not advance its own carry beyond this frame.
+                # Resume only from the independently checked rounded carry.
+                segment=None
         if profile:
             done_ns=time.monotonic_ns()
             phases['euler_and_post_ns']+=done_ns-phase_ns
