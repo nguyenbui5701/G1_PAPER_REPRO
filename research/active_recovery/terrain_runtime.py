@@ -1309,6 +1309,15 @@ def b2_probe_report(np,arrays,contract):
     return dict(arms=result,gates=gates,matched_initial_state=bool(matched),accepted=all(gates.values()) and len(gates)==7)
 
 
+def b2_verify_probe_clock(np,live,clock,truncation,horizon,lanes):
+    """Actual EpisodeWrapper clock on active rows; no artificial horizon done."""
+    live=np.asarray(live,bool);clock=np.asarray(clock);truncation=np.asarray(truncation)
+    need(live.shape==clock.shape==truncation.shape==(horizon,lanes),'B2_PROBE_CLOCK_LAYOUT')
+    need(np.all(live[0]) and not np.any(live[1:]&~live[:-1]) and
+         np.all(clock[live]==np.broadcast_to(np.arange(1,horizon+1)[:,None],live.shape)[live])
+         and np.all(truncation[live]==0),'B2_PROBE_WRAPPED_CLOCK_STEP')
+
+
 def b2_reachability_probe(api,slot,plan,parent):
     """Matched frozen policy, exact admitted model, no randomization/AutoReset.
     This isolates mapping only; the new reward is not activated here."""
@@ -1366,9 +1375,7 @@ def b2_reachability_probe(api,slot,plan,parent):
                 return (choose(live&valid,after,before),live&valid&(after.done==0)),row
             return jax.lax.scan(body,(state,jp.ones(n,jp.bool_)),None,length=horizon)[1]
         history=jax.device_get(jax.jit(scan)(init))
-        live=np.asarray(history['live'],bool)
-        need(np.all(np.asarray(history['clock'])[live]==np.broadcast_to(np.arange(1,horizon+1)[:,None],live.shape)[live])
-             and not np.any(np.asarray(history['truncation'])[live]),'B2_PROBE_WRAPPED_CLOCK_STEP')
+        b2_verify_probe_clock(np,history['live'],history['clock'],history['truncation'],horizon,n)
         for k,v in history.items():arrays[label+'_'+k]=np.asarray(v)
         for k,v in dict(initial_ctrl=init.data.ctrl,initial_qpos=init.data.qpos,initial_qvel=init.data.qvel,lower=lo,upper=hi).items():
             arrays[label+'_'+k]=np.asarray(v)
@@ -1392,7 +1399,8 @@ def b2_admission(api,slot,plan):
     print('B2_SCREENING_REUSED',selected['label'],flush=True)
     probe=b2_reachability_probe(api,slot,plan,pair)
     admission=dict(accepted=probe['accepted'],selected=selected,selection=receipt(dev/'evaluation.json'),
-        selection_report=receipt(slot/'b2_selection.json'),probe=receipt(slot/'b2_probe.json'),zero_sgd=True)
+        selection_report=receipt(slot/'b2_selection.json'),probe=receipt(slot/'b2_probe.json'),zero_sgd=True,
+        retained_screening=receipt(slot/'b2_screening_retained.json'),new_screening_controls=0)
     record(slot/'b2_admission.json',admission)
     need(admission['accepted'],'B2_REACHABILITY_NOT_DEMONSTRATED')
     row=selected['row']
@@ -2325,10 +2333,14 @@ def supervise(digest):
                  'B2_SELECTION_READBACK')
             probe=json.loads(read_pinned(slot/'b2_probe.json',admission['probe']))
             with np.load(io.BytesIO(read_pinned(slot/'b2_probe.npz',probe['trace'])),allow_pickle=False) as data:
+                for label in ('legacy','anchored'):
+                    b2_verify_probe_clock(np,data[label+'_live'],data[label+'_clock'],data[label+'_truncation'],
+                        plan['b2_probe']['controls'],plan['b2_probe']['lanes'])
                 recomputed=b2_probe_report(np,{k:data[k] for k in data.files},plan['b2_probe'])
             need(recomputed['accepted'] and all(probe[k]==v for k,v in recomputed.items()) and
                  probe['wrapped_clock_verified'] is True,'B2_PROBE_READBACK')
-            need(json.loads((slot/'b2_screening_retained.json').read_bytes())==plan['b2_retained_screening'],
+            need(admission['new_screening_controls']==0 and
+                 json.loads(read_pinned(slot/'b2_screening_retained.json',admission['retained_screening']))==plan['b2_retained_screening'],
                  'B2_SCREENING_RETAINED_RECEIPT')
             need(train['new_training_steps']==5242880 and train['actual_adam_updates']==800 and
                  train['collector_continuous'] is True and train['forced_epoch_resets']==0,'B_TRAIN_COMPLETION')
@@ -2456,7 +2468,7 @@ def main():
         import unittest
         suite=unittest.defaultTestLoader.loadTestsFromName('research.active_recovery.test_terrain_recovery.TerrainRecoveryTest')
         tests=unittest.TextTestRunner(verbosity=2).run(suite)
-        need(tests.wasSuccessful() and tests.testsRun>=38,'B2_FOCUSED_REGRESSIONS')
+        need(tests.wasSuccessful() and tests.testsRun>=39,'B2_FOCUSED_REGRESSIONS')
         plan=make_b2_plan()
         raw=canonical(plan);digest=sha(raw)
         path=STORAGE/('iarl_v1_terrain_plan_'+digest+'.json')
