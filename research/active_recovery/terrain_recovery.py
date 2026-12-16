@@ -586,7 +586,7 @@ def a3_resume_contract():
                 strict_success_unchanged=True)
 
 
-A4_TRACE_FIELDS=('valid','done','fatal','timeout','stabilized','resume','upright',
+A4_TRACE_FIELDS=('valid','done','truncation','fatal','timeout','stabilized','resume','upright',
     'nonfoot','support_side','left_load_bw','right_load_bw','tracking_norm',
     'vx_error','vy_error','yaw_error','forward_progress','slip','ctrl_excess',
     'joint_excess','world_dx','command_x','command_y','command_yaw',
@@ -627,11 +627,13 @@ def a4_trace_report(np,trace,mode):
     if a.ndim!=2 or a.shape[1]!=len(A4_TRACE_FIELDS):raise ValueError('A4_TRACE_SHAPE')
     if not np.isfinite(a).all():raise ValueError('A4_TRACE_NONFINITE')
     d={k:a[:,i] for i,k in enumerate(A4_TRACE_FIELDS)}
-    for k in ('valid','done','fatal','timeout','stabilized','resume','upright','nonfoot'):
+    for k in ('valid','done','truncation','fatal','timeout','stabilized','resume','upright','nonfoot'):
         if not np.isin(d[k],[0,1]).all():raise ValueError('A4_TRACE_BOOLEAN_'+k)
     valid=d['valid']>0
     if not np.array_equal(valid,np.arange(len(a))<int(valid.sum())):raise ValueError('A4_TRACE_PREFIX')
     if not np.isin(d['support_side'][valid],[-1,0,1,2]).all():raise ValueError('A4_TRACE_SUPPORT')
+    error_norm=np.sqrt(sum(d[k][valid]**2 for k in ('vx_error','vy_error','yaw_error')))
+    if not np.allclose(error_norm,d['tracking_norm'][valid],rtol=2e-6,atol=2e-6):raise ValueError('A4_TRACE_TRACKING_IDENTITY')
     for k in ('left_load_bw','right_load_bw','tracking_norm','slip','ctrl_excess','joint_excess'):
         if np.any(d[k][valid]<0):raise ValueError('A4_TRACE_NEGATIVE_'+k)
     onset=np.flatnonzero(valid&(d['stabilized']>0))
@@ -641,7 +643,7 @@ def a4_trace_report(np,trace,mode):
     eligible=valid&cmd&(d['upright']>0)&(d['nonfoot']==0)&(d['fatal']==0)&(d['timeout']==0)
     # Last EpisodeWrapper truncation is not a physical failure, but the
     # window must contain all actual controls. Physical terminal is excluded.
-    eligible&=(d['done']==0)|((np.arange(len(a))==len(a)-1)&(d['fatal']==0)&(d['timeout']==0))
+    eligible&=(d['done']==0)|((np.arange(len(a))==len(a)-1)&(d['truncation']>0)&(d['fatal']==0)&(d['timeout']==0))
     streak=sw=last=best=best_sw=0;strict=False
     if start is not None:
         for i in range(start,len(a)):
@@ -686,7 +688,10 @@ def a4_trace_report(np,trace,mode):
                 gates=gates,functional_motion=motion,zero_excess=physical,
                 functional_and_zero_excess=motion and physical))
     primary=windows[:c['primary_windows']]
-    return dict(start_tick=start,valid_controls=int(valid.sum()),strict_tracking_max=best,
+    resume=valid&(d['resume']>0)
+    rewards={k:(float(d[k][resume].mean()) if np.any(resume) else None) for k in
+             ('native_reward','legacy_a3_reward','aligned_reward')}
+    return dict(start_tick=start,valid_controls=int(valid.sum()),resume_reward_means=rewards,strict_tracking_max=best,
         strict_switches_max=best_sw,strict_motion_witness=bool(strict),
         primary_functional=len(primary)==c['primary_windows'] and all(w['functional_motion'] for w in primary),
         primary_functional_and_zero_excess=len(primary)==c['primary_windows'] and all(w['functional_and_zero_excess'] for w in primary),
