@@ -233,7 +233,8 @@ def make_recovery_plan(check_dir):
          check['base_plan_sha256']==sha(canonical(plan)) and check['source']==plan['source']
          and check['new_training_steps']==check['optimizer_updates']==0
          and check['autoreset_verified'] is True and check['all_bank_indices_verified'] is True
-         and check['same_episode_verified'] is True,
+         and check['same_episode_verified'] is True and check['mixed_verified'] is True
+         and check['evaluation_scan_verified'] is True,
          'RECOVERY_CHECK_RECEIPT')
     for name,pin in check['banks'].items():read_pinned(path/name,pin)
     need(set(check['banks'])=={'train_bank.json','eval_bank.json'},'RECOVERY_BANK_INVENTORY')
@@ -575,6 +576,12 @@ def recovery_autoreset(api,wrapped):
     return RecoveryAutoReset(wrapped.env)
 
 
+def training_wrapper(api,plan,environment,**kwargs):
+    wrapped=api['wrapper'].wrap_for_brax_training(environment,**kwargs)
+    if plan['schema']==RECOVERY_SCHEMA:wrapped=recovery_autoreset(api,wrapped)
+    return checked_reset(api,plan,wrapped)
+
+
 def load_recovery_parent(api,plan):
     jax,np,serialization=api['jax'],api['np'],api['serialization']
     row=plan['recovery_parent'];pin=row['policy']
@@ -625,9 +632,7 @@ def worker(slot,digest):
     need(original_randomizer is not None,'ORIGINAL_DOMAIN_RANDOMIZER')
     randomizer=tr.slope_randomizer(jax,jp,original_randomizer,floor,recovery=recovery)
     def wrap(environment,**kwargs):
-        wrapped=wrapper.wrap_for_brax_training(environment,**kwargs)
-        if recovery:wrapped=recovery_autoreset(api,wrapped)
-        return checked_reset(api,plan,wrapped)
+        return training_wrapper(api,plan,environment,**kwargs)
     def adam_count(ts):
         vals=[x for x in jax.tree_util.tree_leaves(ts.optimizer_state,
                  is_leaf=lambda v:isinstance(v,optax.ScaleByAdamState))
@@ -858,6 +863,7 @@ def recovery_check():
         bank=tr.build_fallen_bank(mujoco,base.mj_model,seed=seed,per_posture=plan['bank_per_posture'])
         raw={**bank,'qpos':bank['qpos'].tolist(),'qvel':bank['qvel'].tolist()}
         banks[name]=record(slot/name,raw)
+        if name=='train_bank.json':train_bank=bank
         env=environment_factory(api,plan,slot,'check.claim.json',fallen_bank=bank)(recovery_mode='seeded')
         n=plan['bank_check_lanes']
         keys=lambda offset:jax.random.split(jax.random.PRNGKey(seed+offset),n)
@@ -903,12 +909,47 @@ def recovery_check():
             reset_lanes=int(done.sum()),native_terminal_count=int(np.sum(done&(np.asarray(after.info['truncation'])==0)))))
         del run,task,batched,env,initial,mid,after
         jax.clear_caches()
+    # Production mixed reset includes nominal, slope and seeded strata.
+    n=32
+    env=environment_factory(api,plan,slot,'check.claim.json',fallen_bank=train_bank)()
+    model_keys=jax.random.split(jax.random.PRNGKey(2601740),n)
+    reset_keys=jax.random.split(jax.random.PRNGKey(2601741),n)
+    rand=tr.slope_randomizer(jax,jp,registry.get_domain_randomizer(api['ENV']),
+                            env._floor_geom_id,recovery=True)
+    mixed=training_wrapper(api,plan,env,episode_length=1000,action_repeat=1,
+                           randomization_fn=functools.partial(rand,rng=model_keys))
+    initial=jax.jit(mixed.reset)(reset_keys);jax.block_until_ready(initial)
+    seeded=np.asarray(initial.info['terrain_seeded_start'])
+    flat=np.arange(n)%8<6
+    need(np.any(seeded) and np.any(flat&~seeded) and not np.any(seeded&~flat),
+         'RECOVERY_MIXED_STRATA')
+    def mixed_one(state):
+        action,_=policy(state.obs,jax.random.PRNGKey(0))
+        return mixed.step(state,action)
+    mid=jax.jit(mixed_one)(initial);jax.block_until_ready(mid)
+    need(np.all(np.asarray(mid.info['terrain_valid'])==1) and
+         not np.any(np.asarray(mid.info['getup_success'])),'RECOVERY_MIXED_NATIVE')
+    # Exercise the same frozen scan used after training, without AutoReset.
+    ev_env=environment_factory(api,plan,slot,'check.claim.json',fallen_bank=bank)(
+        evaluation=(0.,.2),recovery_mode='prone')
+    ev_rand=tr.slope_randomizer(jax,jp,registry.get_domain_randomizer(api['ENV']),
+                               ev_env._floor_geom_id,angles=np.zeros(n,np.float32))
+    ev_task=EpisodeWrapper(wrapper.BraxDomainRandomizationVmapWrapper(ev_env,
+        functools.partial(ev_rand,rng=model_keys)),episode_length=2,action_repeat=1)
+    ev_init=jax.jit(ev_task.reset)(reset_keys);jax.block_until_ready(ev_init)
+    ev_policy=api['networks'].make_inference_fn(api['nets'])
+    ev=jax.device_get(jax.jit(lambda p,state:evaluation_scan(
+        jax,jp,ev_task,ev_policy,p,state,2,recovery=True))(parent,ev_init))
+    need(np.all(ev['initial_valid']==1) and not np.any(ev['fault']) and
+         not np.any(ev['event_totals'][:,2]) and np.all(ev['count']<=2),
+         'RECOVERY_EVALUATION_SCAN')
     after_gpu=sample_gpu()
     need(after_gpu['total_mib']==12288 and after_gpu['used_mib']<plan['sampled_gpu_mib_cap'],'RECOVERY_CHECK_GPU_FINAL')
     result=dict(schema='IARL_V1_RECOVERY_SHORT_CHECK_1',source=plan['source'],
         base_plan_sha256=sha(canonical(plan)),banks=banks,checks=checks,
         focused_tests=tests.testsRun,all_bank_indices_verified=True,autoreset_verified=True,
-        same_episode_verified=True,gpu_samples=[before,after_gpu],
+        same_episode_verified=True,mixed_verified=True,evaluation_scan_verified=True,
+        mixed_lanes=n,mixed_seeded_lanes=int(seeded.sum()),gpu_samples=[before,after_gpu],
         new_training_steps=0,optimizer_updates=0,projected_ppo_sha256=sha(gen.encode()),
         scientific_acceptance=False)
     record(slot/'check.json',result)
