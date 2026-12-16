@@ -222,6 +222,7 @@ def _candidate_rollout(jax,jp,np,optax,stats,losses,network,state,audited,
         from .lf1_r4_candidate import wp5_live_worker,WP5_CONTINUATION_SCOPE
         context=wp5_live_worker()
         source_plan=header['contract']
+        need('hardware_profile' not in context[3],'WP5 hardware profile prohibits optimizer dispatch')
         if continuation:
             need(getattr(wp5,'continuation_held',False) is True and recovered is None and
                  context[4]['scope']==WP5_CONTINUATION_SCOPE and context[2]==Path(root) and
@@ -2283,6 +2284,7 @@ class WP5Rollout:
             raise
 
     def _collect(self,carry,policy,key):
+        import time
         from .lf1_p1 import META,RESET_FIELDS
         jax=self.jax
         ticks=[]
@@ -2291,21 +2293,33 @@ class WP5Rollout:
         # legacy held path remains host-joined. A future wider native contract
         # must explicitly admit this same resident mode and measure VRAM.
         resident=bool(getattr(self,'pilot_native',False) or getattr(self,'continuation_native',False))
+        profile=getattr(self,'_hardware_profile',None)
+        window=profile['resident_shards'] if profile is not None else 0
+        n_ticks=profile['controls'] if profile is not None else UNROLL
+        need(profile is None or (resident and self.continuation_native and n_ticks==2 and window in (0,1,2,4,8)),
+             'WP5 hardware profile collector scope')
         shard_carry=None
         learner_buffer=None;learner_structure=None;learner_leaves=None
         if resident:
-            shard_carry=[jax.device_put(jax.tree_util.tree_map(
-                lambda x:x[i*self.size:(i+1)*self.size],carry))
-                for i in range(len(self.parts))]
+            shard_carry=[jax.tree_util.tree_map(lambda x:x[i*self.size:(i+1)*self.size],carry)
+                         for i in range(len(self.parts))]
+            if not window:shard_carry=[jax.device_put(x) for x in shard_carry]
+            else:shard_carry=list(jax.device_get(tuple(shard_carry)))
             del carry
-        for tick in range(UNROLL):
+        for tick in range(n_ticks):
+            if profile is not None:
+                jax.block_until_ready(tuple(shard_carry))
+                started=time.monotonic()
             self.current=(None,tick)
             self.check_deadline()
             source=key
             key,draw=jax.random.split(key)
-            obs=(jax.tree_util.tree_map(lambda *xs:self.jp.concatenate(xs,axis=0),
-                      *(part['state'].obs for part in shard_carry)) if resident else
-                 jax.device_put(carry['state'].obs))
+            if window:
+                obs=jax.device_put(self._join([part['state'].obs for part in shard_carry],0))
+            else:
+                obs=(jax.tree_util.tree_map(lambda *xs:self.jp.concatenate(xs,axis=0),
+                          *(part['state'].obs for part in shard_carry)) if resident else
+                     jax.device_put(carry['state'].obs))
             action,extra=policy(obs,draw)
             need(action.shape==(self.lanes,29) and action.dtype==self.jp.float32,'WP5 full policy shape')
             rows=[]
@@ -2317,6 +2331,9 @@ class WP5Rollout:
                 def sampled(obs,k):
                     need(bool(self.jp.array_equal(k,draw)),'WP5 shard policy key')
                     return take(action),take(extra)
+                if window and i%window==0:
+                    end=min(i+window,len(self.parts))
+                    shard_carry[i:end]=[jax.device_put(x) for x in shard_carry[i:end]]
                 incoming=shard_carry[i] if resident else jax.device_put(take(carry))
                 successor,data,valid=step(incoming,sampled,source,
                     evidence=sink,stream_tick=tick)
@@ -2339,7 +2356,7 @@ class WP5Rollout:
                         need(all(x.ndim>=2 and x.shape[:2]==(self.size,1) for x in leaves),
                              'WP5 resident learner shard layout')
                         learner_structure=structure
-                        learner_leaves=[self.np.empty((self.lanes,UNROLL)+x.shape[2:],dtype=x.dtype)
+                        learner_leaves=[self.np.empty((self.lanes,n_ticks)+x.shape[2:],dtype=x.dtype)
                                         for x in leaves]
                         learner_buffer=jax.tree_util.tree_unflatten(structure,learner_leaves)
                     need(structure==learner_structure and len(leaves)==len(learner_leaves),
@@ -2351,9 +2368,20 @@ class WP5Rollout:
                         # buffer. No concatenate of shard rows and no second
                         # full-rollout copy from a list of tick buffers.
                         dst[sl,tick:tick+1]=src
+                    if window and ((i+1)%window==0 or i+1==len(self.parts)):
+                        start=i-i%window
+                        shard_carry[start:i+1]=list(jax.device_get(tuple(shard_carry[start:i+1])))
+                        del successor,incoming
                 else:
                     rows.append(jax.device_get((successor,data,valid)))
             self.check_resources()
+            if profile is not None:
+                jax.block_until_ready(tuple(shard_carry))
+                elapsed=time.monotonic()-started
+                ms=jax.devices()[0].memory_stats() or {}
+                self._hardware_ticks.append(dict(tick=tick,logical_steps=self.lanes,elapsed_seconds=elapsed,
+                    allocator_bytes_in_use=ms.get('bytes_in_use'),
+                    allocator_peak_bytes_in_use=ms.get('peak_bytes_in_use')))
             if not resident:
                 carry,data,valid=self._join(rows,0)
                 ticks.append((data,valid))
@@ -2365,6 +2393,55 @@ class WP5Rollout:
             data,valid=self._join(ticks,1)
         self.phase='collected'
         return carry,data,valid
+
+    def hardware_profile(self,api,state):
+        """Exact parent, full logical policy, two physical controls, no SGD.
+
+        Each separately claimed window starts from the same trained parent
+        and reset root. The 64-lane C2 kernel and evidence format are unchanged.
+        The second control is a screening measurement, not production SPS.
+        """
+        from .lf1_r4_candidate import wp5_live_worker
+        from .lf1_p1_state import continuation_learner_identity
+        ctx=wp5_live_worker(capture=self.parts[0][0],plan_sha256=self.plan)
+        profile=ctx[3].get('hardware_profile')
+        need(self.continuation_native and ctx[4].get('hardware_profile') is True
+             and profile is not None and self.phase=='ready','WP5 hardware profile scope')
+        jax,np=self.jax,self.np
+        before={k:v for k,v in state.items() if k!='environment'}
+        continuation_learner_identity(jax,np,before)
+        identity=sha(pack(jax,np,before))
+        initial_hashes=self.boundary_index(False,state['environment'])['shard_sha256']
+        network=self._learner[2]
+        policy=api['networks'].make_inference_fn(network)(
+            (state['normalizer'],state['params'].policy,state['params'].value))
+        _,draw=jax.random.split(state['collector_key'])
+        self._hardware_profile=profile;self._hardware_ticks=[]
+        try:
+            carry,data,valid=self.collect(state['environment'],policy,draw)
+            need(valid.shape==(self.lanes,profile['controls']) and np.all(valid),
+                 'WP5 profile actual control inventory')
+            need(sha(pack(jax,np,before))==identity,'WP5 profile learner mutated')
+            end=[];samples=[]
+            for i in range(len(self.parts)):
+                sl=slice(i*self.size,(i+1)*self.size)
+                end.append(sha(pack(jax,np,jax.tree_util.tree_map(lambda x:x[sl],carry))))
+                samples.append(sha(pack(jax,np,jax.tree_util.tree_map(lambda x:x[sl],data))))
+            # Bind actual accepted carry to its persisted evidence at tick 1.
+            for i,(sink,_,_) in enumerate(self.parts):
+                from .lf1_p1_chain import read_wp5_packet
+                raw=read_wp5_packet(sink.out/'post_01.leaf',sink.receipts['post_01.leaf'],sink.cap)
+                need(sha(raw)==end[i],'WP5 profile successor carry hash')
+            self.check_resources()
+            return dict(schema='LF1_HARDWARE_PROFILE_RESULT_1',profile=profile,
+                initial_carry_sha256=[bytes(row).hex() for row in initial_hashes],
+                successor_carry_sha256=end,learner_samples_sha256=samples,
+                shared_learner_sha256=identity,ticks=self._hardware_ticks,
+                optimizer_updates=0,backward_attempts=0,training_rows=0,
+                actual_physical_controls=self.lanes*profile['controls'],
+                production_sps_measured=False,training_authorized=False)
+        finally:
+            del self._hardware_profile
 
     def resource_report(self):
         if getattr(self,'recovery',None) is not None:
@@ -2589,6 +2666,7 @@ class WP5Rollout:
         from .lf1_p1_chain import write_continuation_state,restore_continuation_state
         from .lf1_r4_candidate import wp5_live_worker,WP5_CONTINUATION_SCOPE
         ctx=wp5_live_worker()
+        need('hardware_profile' not in ctx[3],'WP5 hardware profile prohibits training transaction')
         root=directory(ctx[2]);contract=ctx[3]['contract']
         need(ctx[4]['scope']==WP5_CONTINUATION_SCOPE and
              self.continuation_held and self.phase=='ready' and
