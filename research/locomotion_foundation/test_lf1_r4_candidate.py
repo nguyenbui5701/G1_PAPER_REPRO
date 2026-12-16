@@ -117,6 +117,8 @@ class R4CandidateTest(unittest.TestCase):
             research_carry='M1',research_batch=True)
         report=read_one_step_viability(model(),requested,applied,q,v,acc,gate,
             research_carry='M1',research_batch=True)
+        self.assertEqual(report,read_one_step_viability(model(),requested,applied,q,v,acc,gate,
+            research_carry='M1',research_batch=True,_scalar_reference=True))
         def row(packet,i):
             return {k:(row(x,i) if isinstance(x,dict) else x[i].copy() if isinstance(x,np.ndarray)
                        and x.ndim and x.shape[0]==64 else x)
