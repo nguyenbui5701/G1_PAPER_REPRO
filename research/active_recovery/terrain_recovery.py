@@ -729,6 +729,11 @@ def build_native_environment(root,config,claim,*,recovery=False,evaluation=None,
                               curriculum_success=events['curriculum_success']&success,
                               fatal_native=(s.done!=0),fatal_witness=events['fatal'],
                               fatal_invalid=(metrics['terrain_valid']!=1),
+                              fatal_forbidden=(joystick.collision.geoms_colliding(s.data,self._left_foot_geom_id,self._right_foot_geom_id)|
+                                  joystick.collision.geoms_colliding(s.data,self._left_foot_geom_id,self._right_shin_geom_id)|
+                                  joystick.collision.geoms_colliding(s.data,self._right_foot_geom_id,self._left_shin_geom_id)),
+                              pelvis_height=post['height'],up_alignment=post['up'],
+                              target_span=jp.max(jp.abs(s.data.ctrl-self._default_pose)),
                               fatal=fatal,stabilized=stabilized,perturbation=pushed,
                               upright=(post['height']>=RecoverySpec().upright_height)&
                                   (post['up']>=RecoverySpec().upright_up)&~post['nonfoot_ground_contact'])
@@ -823,7 +828,8 @@ def recovery_witness(xp,env,state,command):
 
 def recovery_metrics(xp,events):
     defaults=dict(stabilized=False,perturbation=False,upright=False,
-                  fatal_native=False,fatal_witness=False,fatal_invalid=False)
+                  fatal_native=False,fatal_witness=False,fatal_invalid=False,fatal_forbidden=False,
+                  pelvis_height=0.,up_alignment=0.,target_span=0.)
     return {'getup_'+k:xp.asarray(v,xp.float32) for k,v in {**defaults,**events}.items()}
 
 
