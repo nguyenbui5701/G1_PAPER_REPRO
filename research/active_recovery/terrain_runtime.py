@@ -37,6 +37,13 @@ WORKER_PLATFORMS='cuda,cpu'
 TRAINED_PARENT_PLAN='70cebd8b7a63472f7a4a5dcacd330e2f8272adb8b1a40e498740cf88d126e9d8'
 TRAINED_PARENT_SOURCE='73d0d092635b7ca98cbeace22a24e60cf282d9d0'
 EVAL_ONLY_SCHEMA='IARL_V1_SLOPE_RETAINED_EVAL_ONCE_1'
+RECOVERY_SCHEMA='IARL_V1_GETUP_TRAIN_EVAL_ONCE_1'
+RECOVERY_EVAL_PLAN='e79d602271a88e0e29903cc2082f27bd0b402b49130329ff3c3d95154625ac37'
+RECOVERY_BANK_SEEDS=(2601630,2601730)
+RECOVERY_TRAIN_SEED=2601701
+RECOVERY_EVAL_SEED=2601721
+RECOVERY_HORIZON=1000
+RECOVERY_MODES=('prone','supine','left','right','fall_exposure','upright')
 TRAINED_RECEIPTS={
     'plan.json':(4508,TRAINED_PARENT_PLAN),
     'initial.json':(72,'7d21ad62b004ea74926bb0f10b2741022956e1bb2ccc58e996b95200872f63af'),
@@ -180,6 +187,52 @@ def make_evaluation_plan():
     return plan
 
 
+def recovery_base_plan():
+    plan=make_plan()
+    retained=retained_training()
+    es=STORAGE/('iarl_v1_terrain_once_'+RECOVERY_EVAL_PLAN)
+    pins={'plan.json':dict(bytes=6695,sha256=RECOVERY_EVAL_PLAN),
+          'evaluation.json':dict(bytes=291833,sha256='1c05ea321286da3d9d1282dc293de7c3f88a72b1c6c31e1a203d2e84bcc041d8'),
+          'terminal.json':dict(bytes=224,sha256='3ded8834faa919d23675febc285a765a5793700eb2b8148b3bbec03f62c6cea3')}
+    for name,pin in pins.items():read_pinned(es/name,pin)
+    parent=retained['checkpoints'][-1]
+    need(parent['steps']==9961472 and parent['adam']==1520 and
+         parent['policy']['sha256']=='360cba6a3db68c785f453091aa6d0d0a901a8d8cd27b1b71639874dbc3bde2f4',
+         'RECOVERY_PARENT')
+    plan.update(schema=RECOVERY_SCHEMA,operation='FALL_GETUP_RESUME_PPO',
+        retained_training=retained,terrain_evaluation_pins=pins,terrain_evaluation_plan=RECOVERY_EVAL_PLAN,
+        recovery_parent=parent,history_steps=45613056,train_seed=RECOVERY_TRAIN_SEED,
+        eval_seed=RECOVERY_EVAL_SEED,bank_seeds=list(RECOVERY_BANK_SEEDS),
+        bank_per_posture=4,recovery_modes=list(RECOVERY_MODES),
+        recovery_eval_repeats=8,eval_horizon=RECOVERY_HORIZON,eval_episodes=128,
+        eval_dispatched_controls_cap=128*RECOVERY_HORIZON,
+        training_slope_mix={'flat':.75,'plus5':.125,'minus5':.125},
+        flat_seeded_probability=.5,eval_velocity_perturbation_mps=1.,
+        eval_perturbation_tick=50,
+        optimizer_initialization='fresh Adam, exact R38 policy and normalizer',
+        recovery_reward=dict(potential_scale=.20,step_cost=.002,stabilization_once=.10,
+                             resume_once=.40,natural_fall_penalty=1.,terminal_penalty=.20))
+    return plan
+
+
+def make_recovery_plan(check_dir):
+    plan=recovery_base_plan()
+    path=Path(check_dir)
+    need(path.parent==STORAGE and path.resolve()==path and path.is_dir()
+         and path.name.startswith('iarl_v1_recovery_check_'),'RECOVERY_CHECK_PATH')
+    check=json.loads((path/'check.json').read_bytes())
+    need(check['schema']=='IARL_V1_RECOVERY_SHORT_CHECK_1' and
+         check['base_plan_sha256']==sha(canonical(plan)) and check['source']==plan['source']
+         and check['new_training_steps']==check['optimizer_updates']==0
+         and check['autoreset_verified'] is True and check['all_bank_indices_verified'] is True,
+         'RECOVERY_CHECK_RECEIPT')
+    for name,pin in check['banks'].items():read_pinned(path/name,pin)
+    need(set(check['banks'])=={'train_bank.json','eval_bank.json'},'RECOVERY_BANK_INVENTORY')
+    plan.update(recovery_check=dict(path=str(path),receipt=receipt(path/'check.json'),
+                                    banks=check['banks']))
+    return plan
+
+
 def plan_for_digest(digest):
     path=STORAGE/('iarl_v1_terrain_plan_'+digest+'.json')
     need(path.resolve()==path and path.is_file() and not path.is_symlink()
@@ -187,7 +240,9 @@ def plan_for_digest(digest):
     raw=path.read_bytes()
     need(sha(raw)==digest,'APPROVED_DIGEST')
     saved=json.loads(raw)
-    current=make_evaluation_plan() if saved['schema']==EVAL_ONLY_SCHEMA else make_plan()
+    if saved['schema']==EVAL_ONLY_SCHEMA:current=make_evaluation_plan()
+    elif saved['schema']==RECOVERY_SCHEMA:current=make_recovery_plan(saved['recovery_check']['path'])
+    else:current=make_plan()
     need(raw==canonical(current),'PLAN_DRIFT')
     return current,raw
 
@@ -426,10 +481,10 @@ def generated_ppo_source(raw,add_fullstate_hooks):
     return generated
 
 
-def environment_factory(api,plan,slot,claim_name):
+def environment_factory(api,plan,slot,claim_name,*,fallen_bank=None):
     locomotion=api['locomotion'];ENV=api['ENV']
     seen=[]
-    def make_env(evaluation=None):
+    def make_env(evaluation=None,recovery_mode='mixed'):
         cfg=locomotion.get_default_config(ENV)
         need(cfg.reward_config.to_dict()==plan['parent_reward'] and bool(cfg.push_config.enable)
              and float(cfg.action_scale)==.5,'ORIGINAL_CONFIG')
@@ -437,7 +492,8 @@ def environment_factory(api,plan,slot,claim_name):
         def claim(env,config):
             need(config is cfg and (slot/claim_name).is_file() and env not in seen,'CONSTRUCTOR')
             seen.append(env)
-        env=tr.build_native_environment(ROOT,cfg,claim,evaluation=evaluation)
+        env=tr.build_native_environment(ROOT,cfg,claim,evaluation=evaluation,
+            recovery=fallen_bank is not None,fallen_bank=fallen_bank,recovery_mode=recovery_mode)
         need(seen[-1] is env,'ENVIRONMENT_ID')
         seen.clear() # do not retain compiled evaluation envs between groups
         return env
@@ -458,11 +514,55 @@ def checked_reset(api,plan,environment):
     return ResetChecked(environment)
 
 
+def recovery_autoreset(api,wrapped):
+    """Preserve terminal reward/metrics and advanced RNG; restore cached
+    reset data, obs AND episode-local history together. Reuse pinned wrapper."""
+    jax,jp,wrapper=api['jax'],api['jp'],api['wrapper']
+    need(isinstance(wrapped,wrapper.BraxAutoResetWrapper),'RECOVERY_AUTORESET_TYPE')
+    class RecoveryAutoReset(wrapper.BraxAutoResetWrapper):
+        def reset(self,rng):
+            state=super().reset(rng)
+            excluded={'first_state','first_obs','rng','steps','truncation','terrain_valid'}
+            state.info['terrain_first_info']={k:v for k,v in state.info.items() if k not in excluded}
+            return state
+        def step(self,state,action):
+            after=super().step(state,action)
+            def restore(x,y):
+                done=after.done.astype(jp.bool_)
+                mask=done.reshape(done.shape+(1,)*(x.ndim-done.ndim))
+                return jp.where(mask,x,y)
+            info=dict(after.info)
+            for k,v in info['terrain_first_info'].items():
+                info[k]=jax.tree_util.tree_map(restore,v,info[k])
+            return after.replace(info=info)
+    return RecoveryAutoReset(wrapped.env)
+
+
+def load_recovery_parent(api,plan):
+    jax,np,serialization=api['jax'],api['np'],api['serialization']
+    row=plan['recovery_parent'];pin=row['policy']
+    raw=read_pinned(Path(plan['retained_training']['slot'])/pin['name'],pin)
+    pair=serialization.from_bytes(api['original'],raw)
+    exact(jax,np,serialization.msgpack_restore(raw),serialization.to_state_dict(pair),'RECOVERY_PARENT_BYTES')
+    need(float(np.asarray(pair[0].count))==row['normalizer_count'],'RECOVERY_PARENT_COUNT')
+    return pair
+
+
+def read_bank(plan,name):
+    import numpy as np
+    check=plan['recovery_check']
+    data=json.loads(read_pinned(Path(check['path'])/name,check['banks'][name]))
+    for k in ('qpos','qvel'):data[k]=np.asarray(data[k],np.float32)
+    return data
+
+
 def worker(slot,digest):
     plan=verify_claim(slot,digest)
     api=prepare_native(plan)
     if plan['schema']==EVAL_ONLY_SCHEMA:
         return evaluate_retained(api,slot,plan)
+    recovery=plan['schema']==RECOVERY_SCHEMA
+    if recovery:api['original']=load_recovery_parent(api,plan)
     jax,jp,np,optax=api['jax'],api['jp'],api['np'],api['optax']
     serialization,networks,losses=api['serialization'],api['networks'],api['losses']
     wrapper,registry,ENV=api['wrapper'],api['registry'],api['ENV']
@@ -479,15 +579,18 @@ def worker(slot,digest):
     spec=importlib.util.spec_from_file_location(module_name,gen_path)
     module=importlib.util.module_from_spec(spec);sys.modules[module_name]=module
     spec.loader.exec_module(module)
-    make_env=environment_factory(api,plan,slot,'worker.json')
+    train_bank=read_bank(plan,'train_bank.json') if recovery else None
+    make_env=environment_factory(api,plan,slot,'worker.json',fallen_bank=train_bank)
     env=make_env()
     eval_env=make_env()
     floor=env._floor_geom_id
     original_randomizer=registry.get_domain_randomizer(ENV)
     need(original_randomizer is not None,'ORIGINAL_DOMAIN_RANDOMIZER')
-    randomizer=tr.slope_randomizer(jax,jp,original_randomizer,floor)
+    randomizer=tr.slope_randomizer(jax,jp,original_randomizer,floor,recovery=recovery)
     def wrap(environment,**kwargs):
-        return checked_reset(api,plan,wrapper.wrap_for_brax_training(environment,**kwargs))
+        wrapped=wrapper.wrap_for_brax_training(environment,**kwargs)
+        if recovery:wrapped=recovery_autoreset(api,wrapped)
+        return checked_reset(api,plan,wrapped)
     def adam_count(ts):
         vals=[x for x in jax.tree_util.tree_leaves(ts.optimizer_state,
                  is_leaf=lambda v:isinstance(v,optax.ScaleByAdamState))
@@ -499,6 +602,7 @@ def worker(slot,digest):
     steps_per_rollout=task['steps_per_rollout']
     total_steps=task['proposed_steps_per_stage']
     checkpoint_steps=[i*steps_per_rollout for i in plan['checkpoint_rollouts']]
+    historical_steps=plan.get('history_steps',h.INITIAL['steps'])
     def initial(ts):
         exact(jax,np,original,(ts.normalizer_params,ts.params),'ACTUAL_PPO_INITIAL')
         need(int(ts.env_steps)==0 and adam_count(ts)==0,'FRESH_OPTIMIZER')
@@ -520,7 +624,7 @@ def worker(slot,digest):
         info=dict(steps=step,adam=count,normalizer_count=float(ts.normalizer_params.count),
                   policy=dict(name=p.name,**pr),fullstate=dict(name=q.name,**qr),
                   reset_boundary=True,exact_restore_requires_same_task_seed_model=True,
-                  historical_steps=h.INITIAL['steps'],new_training_steps=step)
+                  historical_steps=historical_steps,new_training_steps=step)
         record(slot/('checkpoint_%09d.json'%step),info);checkpoints.append(info)
     def progress(step,metrics):
         clean=numeric_json(np,metrics)
@@ -550,15 +654,21 @@ def worker(slot,digest):
     final_raw=(slot/checkpoints[-1]['policy']['name']).read_bytes()
     exact(jax,np,candidate,serialization.from_bytes(candidate,final_raw),'FINAL_POLICY')
     training_elapsed=time.monotonic()-started
-    report=dict(schema='IARL_V1_TERRAIN_TRAIN_1',new_training_steps=total_steps,
-                actual_adam_updates=checkpoints[-1]['adam'],historical_steps=h.INITIAL['steps'],
+    report=dict(schema='IARL_V1_RECOVERY_TRAIN_1' if recovery else 'IARL_V1_TERRAIN_TRAIN_1',new_training_steps=total_steps,
+                actual_adam_updates=checkpoints[-1]['adam'],historical_steps=historical_steps,
                 checkpoints=checkpoints,generated=gen_receipt,elapsed_seconds=training_elapsed,
                 end_to_end_sps=total_steps/training_elapsed,metrics=numeric_json(np,metrics),
                 scientific_acceptance=False)
     record(slot/'training.json',report)
     jax.clear_caches()
     api=dict(jax=jax,jp=jp,np=np,wrapper=wrapper,registry=registry,networks=networks)
-    ev=evaluate_pair(api,make_env,nets,original,candidate,slot,plan)
+    if recovery:
+        # Independent seed bank and no AutoReset for frozen comparison.
+        api['locomotion']=__import__('mujoco_playground',fromlist=['locomotion']).locomotion
+        api['ENV']=ENV
+        eval_factory=environment_factory(api,plan,slot,'worker.json',fallen_bank=read_bank(plan,'eval_bank.json'))
+        ev=evaluate_recovery(api,eval_factory,nets,original,candidate,slot,plan)
+    else:ev=evaluate_pair(api,make_env,nets,original,candidate,slot,plan)
     record(slot/'evaluation.json',ev)
     record(slot/'worker_complete.json',dict(training=receipt(slot/'training.json'),
               evaluation=receipt(slot/'evaluation.json'),zero_sgd_evaluation=True))
@@ -737,17 +847,22 @@ def main():
     group.add_argument('--plan',action='store_true')
     group.add_argument('--eval-plan',action='store_true')
     group.add_argument('--check',action='store_true')
+    group.add_argument('--recovery-check',action='store_true')
+    group.add_argument('--recovery-plan')
     group.add_argument('--run')
     group.add_argument('--worker')
     args=parser.parse_args()
-    if args.plan or args.eval_plan:
-        raw=canonical(make_evaluation_plan() if args.eval_plan else make_plan());digest=sha(raw)
+    if args.plan or args.eval_plan or args.recovery_plan:
+        plan=make_recovery_plan(args.recovery_plan) if args.recovery_plan else (make_evaluation_plan() if args.eval_plan else make_plan())
+        raw=canonical(plan);digest=sha(raw)
         path=STORAGE/('iarl_v1_terrain_plan_'+digest+'.json')
         if path.exists():need(not path.is_symlink() and path.read_bytes()==raw,'EXISTING_PLAN')
         else:write(path,raw)
-        print(('IARL_V1_TERRAIN_EVAL_PLAN_SHA256=' if args.eval_plan else
+        print(('IARL_V1_RECOVERY_PLAN_SHA256=' if args.recovery_plan else
+               'IARL_V1_TERRAIN_EVAL_PLAN_SHA256=' if args.eval_plan else
                'IARL_V1_TERRAIN_PLAN_SHA256=')+digest,flush=True)
     elif args.check:short_check()
+    elif args.recovery_check:recovery_check()
     elif args.run:supervise(args.run)
     else:
         d=args.worker
