@@ -967,43 +967,62 @@ def build_crouch_bank(mujoco,model,*,seed,model_sha256,per_posture=4):
         [side+'_'+part+'_joint' for side in ('left','right') for part in ('hip_pitch','knee','ankle_pitch')]}
     qs=[];vs=[];ctrls=[];rows=[]
     bw=float(model.body_mass.sum()*abs(model.opt.gravity[2]))
-    # Balance the static crouch over the feet. Equal hip and ankle shares
-    # pitched backward during settling; opposite offsets retain foot pitch.
-    balance=.16
+    waist=model.joint('waist_pitch_joint').qposadr[0]
+    shoulders=[model.joint(side+'_shoulder_pitch_joint').qposadr[0] for side in ('left','right')]
+    reference_jitter=.05  # Maximum offset from the pinned V1 randomizer.
     for attempt in range(per_posture*32):
         q=base.copy()
-        bend=rng.uniform(.30,.85)
-        for side in ('left','right'):
-            q[joints[side+'_hip_pitch_joint']]-=bend*.5-balance
-            q[joints[side+'_knee_joint']]+=bend
-            q[joints[side+'_ankle_pitch_joint']]-=bend*.5+balance
-        q[7:]=np.clip(q[7:],lo,hi)
-        d=mujoco.MjData(model);d.qpos[:]=q;d.ctrl[:]=q[7:]
+        bend=rng.uniform(.16,.60)
+        q[waist]+=rng.uniform(0.,.28)
+        q[shoulders]-=.65
+        d=mujoco.MjData(model)
+        # Balance the initial center of mass within the foot boxes. The
+        # opposite hip/ankle offsets keep the initial foot pitch unchanged.
+        lower,upper=-.35,.35
+        for _ in range(12):
+            balance=(lower+upper)*.5
+            d.qpos[:]=q
+            for side in ('left','right'):
+                d.qpos[joints[side+'_hip_pitch_joint']]-=bend*.5-balance
+                d.qpos[joints[side+'_knee_joint']]+=bend
+                d.qpos[joints[side+'_ankle_pitch_joint']]-=bend*.5+balance
+            mujoco.mj_kinematics(model,d)
+            mujoco.mj_comPos(model,d)
+            support_x=(d.geom_xpos[feet[0],0]+d.geom_xpos[feet[1],0])*.5-.025
+            if d.subtree_com[0,0]>support_x:upper=balance
+            else:lower=balance
+        d.qpos[7:]=np.clip(d.qpos[7:],lo,hi)
+        d.ctrl[:]=d.qpos[7:]
         mujoco.mj_kinematics(model,d)
         clearance=min(float(d.geom_xpos[g,2]-np.abs(d.geom_xmat[g].reshape(3,3)[2])@model.geom_size[g]) for g in feet)
         d.qpos[2]+=.002-clearance
         mujoco.mj_forward(model,d)
         for _ in range(round(.8/model.opt.timestep)):mujoco.mj_step(model,d)
         mujoco.mj_forward(model,d)
-        loads={g:0. for g in feet};other=0.;total=0.;dist=0.
+        loads={g:0. for g in feet};other=0.;total=0.;dist=0.;nonfoot_active=False
         for ci,c in enumerate(d.contact):
             if floor not in (c.geom1,c.geom2):continue
             force=np.zeros(6);mujoco.mj_contactForce(model,d,ci,force)
             g=c.geom2 if c.geom1==floor else c.geom1
             total+=float(force[0]);dist=min(dist,float(c.dist))
             if g in loads:loads[g]+=float(force[0])
-            else:other+=float(force[0])
+            else:
+                other+=float(force[0])
+                nonfoot_active|=c.efc_address>=0
         gap=min(mujoco.mj_geomDistance(model,d,a,b,1.,None) for a,b in forbidden)
         up=float(d.site_xmat[site].reshape(3,3)[2,2]);z=float(d.qpos[2])
         root_speed=float(np.linalg.norm(d.qvel[:6]))
         joint_speed=float(np.max(np.abs(d.qvel[6:])))
+        range_margin=float(min(np.min(d.qpos[7:]-lo),np.min(hi-d.qpos[7:]),
+                               np.min(d.ctrl-lo),np.min(hi-d.ctrl)))
         ok=bool(.38<=z<.65 and up>=.80 and min(loads.values())>.01*bw and total>.5*bw and
-                other<=.01*bw and dist>=-.08 and gap>.005 and np.isfinite(d.qpos).all() and
+                not nonfoot_active and other<=.01*bw and range_margin>=reference_jitter and
+                dist>=-.08 and gap>.005 and np.isfinite(d.qpos).all() and
                 np.isfinite(d.qvel).all() and root_speed<=.5 and joint_speed<=2.)
         row=dict(posture='crouch',attempt=attempt,pelvis_z=z,up=up,normal_n=total,
                  nonfoot_normal_n=other,min_dist=dist,min_forbidden_gap_m=float(gap),
                  foot_normal_n=list(loads.values()),root_speed=root_speed,
-                 max_joint_speed=joint_speed,accepted=ok)
+                 max_joint_speed=joint_speed,min_target_position_margin_rad=range_margin,accepted=ok)
         print('RECOVERY_CROUCH_ATTEMPT',seed,row,flush=True)
         if ok:
             q=d.qpos.copy();q[:2]=0.
