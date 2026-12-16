@@ -977,13 +977,48 @@ class _WP5CompiledForward:
         return jax.jit(lambda initial,requested,first_changed=None:scan(initial,requested,0,first_changed))
 
     def __call__(self,data,*,require_cached=False):
+        return self._execute(data,require_cached=require_cached,widths=(64,16,8,4,2,1))
+
+    def grouped_forward(self,shards,*,require_cached=False):
+        """Held CPU fixture for wide forward ABI, not live G1 dispatch.
+
+        Reuse the model-bound forward kernel at 128/256/512 lanes and split
+        every output leaf into its original 64-lane evidence shard. A real
+        grouped scan/control scheduler must separately reserve each journal
+        and preserve shard-local stop/terminal decisions before GPU use.
+        """
+        import jax.numpy as jp
+        jax=self.jax
+        need(jax.default_backend()=='cpu' and getattr(self.model,'nq',None)!=36,
+             'WP5 grouped forward actual G1 HOLD')
+        need(type(shards) is tuple and len(shards) in (2,4,8),
+             'WP5 grouped forward exact shard inventory')
+        leaves,structure=jax.tree_util.tree_flatten(shards[0])
+        signature=tuple((x.shape,x.dtype,getattr(x,'weak_type',False)) for x in leaves)
+        need(bool(leaves) and all(x.ndim>0 and x.shape[0]==WP5_SHARD for x in leaves),
+             'WP5 grouped forward evidence ABI')
+        for shard in shards[1:]:
+            xs,st=jax.tree_util.tree_flatten(shard)
+            need(st==structure and tuple((x.shape,x.dtype,getattr(x,'weak_type',False)) for x in xs)==signature,
+                 'WP5 grouped forward shard ABI mismatch')
+        data=jax.tree_util.tree_map(lambda *xs:jp.concatenate(xs,axis=0),*shards)
+        result,timing=self._execute(data,require_cached=require_cached,widths=(128,256,512))
+        n=len(shards)*WP5_SHARD
+        need(all(x.ndim>0 and x.shape[0]==n for x in jax.tree_util.tree_leaves(result)),
+             'WP5 grouped forward output lane axis')
+        parts=tuple(jax.tree_util.tree_map(lambda x:x[i*WP5_SHARD:(i+1)*WP5_SHARD],result)
+                    for i in range(len(shards)))
+        return parts,dict(timing,evidence_shard_lanes=WP5_SHARD,execution_lanes=n,
+                          actual_g1_dispatched=False,runtime_authorized=False)
+
+    def _execute(self,data,*,require_cached,widths):
         import time
         jax=self.jax
         need(type(require_cached) is bool,'WP5 compiled forward cache policy')
         leaves,tree=jax.tree_util.tree_flatten(data)
         need(bool(leaves) and all(x.ndim>0 for x in leaves),'WP5 compiled Data lane axis')
         width=leaves[0].shape[0]
-        need(width in (64,16,8,4,2,1) and all(x.shape[0]==width for x in leaves),
+        need(width in widths and all(x.shape[0]==width for x in leaves),
              'WP5 compiled forward width')
         signature=(tree,tuple((x.shape,x.dtype,getattr(x,'weak_type',False),
                               getattr(x,'sharding',None)) for x in leaves))
@@ -2316,22 +2351,27 @@ def wp2_control_capture(jax,jp,forward,euler,full_m,sample,contact_sample,model,
             if not ok and profile and schema_ok and research_batch and (full_control or reset_only):
                 # Failure-only same-solve lane witnesses. Do not dispatch
                 # another forward, repair a state or change the STOP gate.
-                flags,term,status,gradient,tol=jax.device_get((
-                    compiled_forward.solve_lane_fields(data,solved,ex,h,
-                        model.opt.tolerance,model.stat.meaninertia),
-                    h['termination'],h['status'],ex['scaled_gradient'],ex['tolerance']))
-                rows=[]
-                for i,passed in enumerate(np.asarray(flags)):
-                    failed=[k for k,v in zip(compiled_forward.solve_check_names,passed) if not v]
-                    if i>=len(position_flags) or not position_flags[i]:failed.append('qpos_identity')
-                    if failed:
-                        rows.append(dict(lane=int(step_ids[i]),failed=failed,
-                            termination=int(term[i]),status=int(status[i]),
-                            scaled_gradient=float(gradient[i]) if np.isfinite(gradient[i]) else None,
-                            tolerance=float(tol[i]) if np.isfinite(tol[i]) else None))
-                print('WP5_SOLVE_STOP_ATTRIBUTION '+json.dumps(dict(shard=operation.out.parent.name,
-                    control=operation.index,substep=len(prefix),forward=forwards-1,rows=rows),
-                    sort_keys=True,separators=(',',':')),flush=True)
+                try:
+                    flags,term,status,gradient,tol=jax.device_get((
+                        compiled_forward.solve_lane_fields(data,solved,ex,h,
+                            model.opt.tolerance,model.stat.meaninertia),
+                        h['termination'],h['status'],ex['scaled_gradient'],ex['tolerance']))
+                    rows=[]
+                    for i,passed in enumerate(np.asarray(flags)):
+                        failed=[k for k,v in zip(compiled_forward.solve_check_names,passed) if not v]
+                        if i>=len(position_flags) or not position_flags[i]:failed.append('qpos_identity')
+                        if failed:
+                            rows.append(dict(lane=int(step_ids[i]),failed=failed,
+                                termination=int(term[i]),status=int(status[i]),
+                                scaled_gradient=float(gradient[i]) if np.isfinite(gradient[i]) else None,
+                                tolerance=float(tol[i]) if np.isfinite(tol[i]) else None))
+                    print('WP5_SOLVE_STOP_ATTRIBUTION '+json.dumps(dict(shard=operation.out.parent.name,
+                        control=operation.index,substep=len(prefix),forward=forwards-1,rows=rows),
+                        sort_keys=True,separators=(',',':')),flush=True)
+                except (ValueError,TypeError,KeyError,IndexError,RuntimeError) as exc:
+                    # Attribution is optional; the raw failure packet remains
+                    # mandatory even when this compact diagnostic is unavailable.
+                    print('WP5_SOLVE_STOP_ATTRIBUTION_UNAVAILABLE '+type(exc).__name__,flush=True)
         else:
             ok=(exact_model_scale and position_identity and same_state('qvel') and bool(jp.all(h['termination']==1)) and bool(jp.all((h['status']==0)|(h['status']==1)))
                 and bool(jp.all(ex['gradient_stop'])) and bool(jp.all(jp.isfinite(ex['scaled_gradient'])))
