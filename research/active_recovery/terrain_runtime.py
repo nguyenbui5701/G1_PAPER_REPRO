@@ -41,6 +41,8 @@ RECOVERY_SCHEMA='IARL_V1_GETUP_PROGRESSIVE_A_ONCE_3'
 A2_SCHEMA='IARL_V1_STAGE_A2_FROZEN_EVAL_ONCE_1'
 A3_SCHEMA='IARL_V1_STAGE_A3_RESUME_PPO_ONCE_1'
 A4_SCHEMA='IARL_V1_STAGE_A4_GAIT_VALIDATION_ONCE_1'
+A5_SCHEMA='IARL_V1_A5_B_FUNCTIONAL_KNEEL_ADMISSION_ONCE_1'
+A5_A4_PLAN='efb30f44e73e14addb597d42bb1e90f0bb848e50647151010f46facd2bb5cee2'
 A4_PRIOR_PLAN='163ed5efdac7f8ee7693b9bfd38adac59fa9f6f638894e709d9a4b07e3c688f1'
 A3_A2_PLAN='73a95a3fb61c6f62a02df1b700b26cbd4f050f459348d8469aef2484a523e9f2'
 A2_PRIOR_PLAN='52c89a83ec2510696b7620dbfaedc592588c3db18cb576ddbd83dc76ecea459b'
@@ -505,6 +507,50 @@ def make_a4_plan():
     return plan
 
 
+def make_a5_plan():
+    """One frozen paired mapping/handoff and two independent kneel banks."""
+    plan=make_a4_plan()
+    slot=STORAGE/('iarl_v1_terrain_once_'+A5_A4_PLAN)
+    pins={'plan.json':(20969,A5_A4_PLAN),
+          'evaluation.json':(567787,'9bd928a72ad8018429f55d2f5fd473d5c066d30b2883d5a7c52bd47d1180739c'),
+          'terminal.json':(224,'b6cd605e7b94b47aa584efe0ba4046186347bc5b691d6445338789b6ac90ed20'),
+          'worker_complete.json':(1386,'d575eb4ba581c85d37afab3f5717739390ebe3e7bbc422624099d46c58d0750c')}
+    old={k:json.loads(read_pinned(slot/k,dict(bytes=n,sha256=d))) for k,(n,d) in pins.items()}
+    ev=old['evaluation.json']
+    need(old['plan.json']['schema']==A4_SCHEMA and old['plan.json']['source']=='6a9d6e0a25a49e675b0539ba0b04de07ce3a47b4'
+         and old['terminal.json']['status']=='COMPLETE' and old['terminal.json']['worker_rc']==0
+         and old['worker_complete.json']['evaluation']==receipt(slot/'evaluation.json')
+         and old['worker_complete.json']['new_training_steps']==old['worker_complete.json']['optimizer_updates']==0
+         and old['plan.json']['recovery_check']==plan['recovery_check']
+         and old['plan.json']['gait_contract']==tr.a4_contract(),'A5_RETAINED_A4')
+    need(len(ev['rows'])==96 and all(x['finite'] for x in ev['rows']),'A5_A4_COVERAGE')
+    crouch=[x for x in ev['rows'] if x['policy']=='PROGRESSIVE_R10' and x['mode']=='crouch']
+    need(len(crouch)==8 and sum(x['gait_cycle']['primary_functional_and_zero_excess'] for x in crouch)==7
+         and all(x['events']['success']==0 for x in crouch),'A5_CROUCH_EVIDENCE')
+    for pin in ev['groups']:read_pinned(slot/pin['name'],pin)
+    traces={x['gait_cycle']['trace']['name']:x['gait_cycle']['trace'] for x in ev['rows']}
+    need(len(traces)==12,'A5_A4_TRACES')
+    for name,pin in traces.items():read_pinned(slot/name,pin)
+    cases=[dict(label='nominal_legacy',mode='upright',seed_group=1,bounded=False),
+           dict(label='nominal_bounded',mode='upright',seed_group=1,bounded=True),
+           dict(label='crouch_handoff',mode='crouch',seed_group=0,bounded=True),
+           dict(label='kneel_train',mode='kneel',seed_group=20,bounded=True,bank='kneel_train.json'),
+           dict(label='kneel_eval',mode='kneel',seed_group=21,bounded=True,bank='kneel_eval.json')]
+    plan.update(schema=A5_SCHEMA,operation='FUNCTIONAL_HANDOFF_KNEEL_ADMISSION',
+        a5_retained=dict(slot=str(slot),plan_sha256=A5_A4_PLAN,pins={k:dict(bytes=n,sha256=d) for k,(n,d) in pins.items()}),
+        a5_cases=cases,functional_handoff=True,policies=['PROGRESSIVE_R10'],
+        recovery_modes=[x['mode'] for x in cases],eval_episodes=40,eval_dispatched_controls_cap=24000,
+        kneel_contract=dict(seeds=[2602050,2602051],poses_per_bank=4,attempt_cap_per_bank=384,
+            pelvis_height_m=[.20,.55],minimum_up=.70,minimum_shin_load_bw=.01,
+            minimum_total_load_bw=.5,maximum_other_load_bw=.01,other_active_allowed=False,
+            min_target_position_margin_rad=.05,settle_seconds=.8,root_speed_cap=.5,joint_speed_cap=2.),
+        functional_contract=dict(source='A4 first two fixed windows plus zero excess',
+            strict_paid_unchanged=True,legacy_attempt_frozen_after_functional=True,
+            no_reset_on_handoff=True,nominal_mapping='bounded .5 after handoff',
+            qualification_scope='seeded fixed forward .2 m/s only'),deadline_seconds=1800)
+    return plan
+
+
 def plan_for_digest(digest):
     path=STORAGE/('iarl_v1_terrain_plan_'+digest+'.json')
     need(path.resolve()==path and path.is_file() and not path.is_symlink()
@@ -512,8 +558,8 @@ def plan_for_digest(digest):
     raw=path.read_bytes()
     need(sha(raw)==digest,'APPROVED_DIGEST')
     saved=json.loads(raw)
-    if saved['schema']==A4_SCHEMA:current=make_a4_plan()
-    else:raise RuntimeError('A4_ONLY_FROZEN_EVALUATION_AUTHORIZED')
+    if saved['schema']==A5_SCHEMA:current=make_a5_plan()
+    else:raise RuntimeError('A5_ONLY_FROZEN_ADMISSION_AUTHORIZED')
     need(raw==canonical(current),'PLAN_DRIFT')
     return current,raw
 
@@ -549,7 +595,7 @@ def numeric_json(np,values):
     return result
 
 
-def evaluation_scan(jax,jp,env,policy,params,init,horizon,*,recovery=False,resume_learning=False,gait_cycle=False):
+def evaluation_scan(jax,jp,env,policy,params,init,horizon,*,recovery=False,resume_learning=False,gait_cycle=False,functional_handoff=False):
     """One no-AutoReset evaluation scan; mask all rows after first terminal.
 
     Inactive lanes use the original initial state as a computational dummy;
@@ -560,7 +606,7 @@ def evaluation_scan(jax,jp,env,policy,params,init,horizon,*,recovery=False,resum
     n=init.data.qpos.shape[0]
     metrics=('terrain_tracking_x2','terrain_tracking_y2','terrain_tracking_yaw2',
              'terrain_world_vx','terrain_slip','terrain_ctrl_excess','terrain_joint_excess')
-    events=(RECOVERY_EVENTS+A2_DIAGNOSTICS+(tr.A3_GAIT_EVENTS if resume_learning else ())) if recovery else ()
+    events=(RECOVERY_EVENTS+A2_DIAGNOSTICS+(tr.A3_GAIT_EVENTS if resume_learning else ())+(tr.A5_EVENTS if functional_handoff else ())) if recovery else ()
     def choose(mask,a,b):
         return jax.tree_util.tree_map(lambda x,y:jp.where(
             mask.reshape(mask.shape+(1,)*(x.ndim-mask.ndim)),x,y),a,b)
@@ -654,6 +700,9 @@ def evaluation_scan(jax,jp,env,policy,params,init,horizon,*,recovery=False,resum
             seeded=init.info['terrain_seeded_start'],seed_index=init.info['terrain_seed_index'])
     if resume_learning:result['gait_sums']=gait_sums
     if gait_cycle:result['a4_trace']=trace
+    if functional_handoff:
+        result['a5_accepted']=end.info['terrain_a5_window']['accepted']
+        result['a5_strict_paid']=end.info['terrain_recovery']['paid']
     return result
 
 
@@ -838,7 +887,7 @@ def generated_ppo_source(raw,add_fullstate_hooks,*,recovery=False,resume_learnin
 def environment_factory(api,plan,slot,claim_name,*,fallen_bank=None):
     locomotion=api['locomotion'];ENV=api['ENV']
     seen=[]
-    def make_env(evaluation=None,recovery_mode='mixed',expanded=True):
+    def make_env(evaluation=None,recovery_mode='mixed',expanded=True,bounded_nominal=False):
         cfg=locomotion.get_default_config(ENV)
         need(cfg.reward_config.to_dict()==plan['parent_reward'] and bool(cfg.push_config.enable)
              and float(cfg.action_scale)==.5,'ORIGINAL_CONFIG')
@@ -850,7 +899,8 @@ def environment_factory(api,plan,slot,claim_name,*,fallen_bank=None):
             recovery=fallen_bank is not None,fallen_bank=fallen_bank,recovery_mode=recovery_mode,
             progressive=fallen_bank is not None and plan.get('progressive',False),expanded=expanded,
             phase_commands=plan.get('phase_commands',False),resume_learning=plan.get('resume_learning',False),
-            objective_alignment=plan.get('objective_alignment',False))
+            objective_alignment=plan.get('objective_alignment',False),
+            functional_handoff=plan.get('functional_handoff',False),bounded_nominal=bounded_nominal)
         need(seen[-1] is env,'ENVIRONMENT_ID')
         if fallen_bank is not None and 'recovery_check' in plan:
             need(env._recovery_contact_receipt['model_sha256']==plan['recovery_check']['model_sha256'],
@@ -927,9 +977,9 @@ def read_bank(plan,name):
 
 def worker(slot,digest):
     plan=verify_claim(slot,digest)
-    need(plan['schema']==A4_SCHEMA,'A4_ONLY_FROZEN_EVALUATION_AUTHORIZED')
+    need(plan['schema']==A5_SCHEMA,'A5_ONLY_FROZEN_ADMISSION_AUTHORIZED')
     api=prepare_native(plan)
-    return evaluate_a4(api,slot,plan)
+    return evaluate_a5(api,slot,plan)
 
 
 def _historical_a3_worker(api,slot,plan):
@@ -1092,24 +1142,27 @@ def evaluate_recovery(api,make_env,nets,original,candidate,slot,plan,*,arms=None
     repeats=plan['recovery_eval_repeats'];horizon=plan['eval_horizon']
     a3=plan.get('resume_learning',False)
     a4=plan.get('gait_cycle',False)
-    events=RECOVERY_EVENTS+A2_DIAGNOSTICS+(tr.A3_GAIT_EVENTS if a3 else ())
+    a5=plan.get('functional_handoff',False)
+    events=RECOVERY_EVENTS+A2_DIAGNOSTICS+(tr.A3_GAIT_EVENTS if a3 else ())+(tr.A5_EVENTS if a5 else ())
     if arms is None:arms=(('RECOVERY_R38',original),('V1_PROGRESSIVE_A',candidate))
     policy=api['networks'].make_inference_fn(nets)
     rows=[];groups=[]
     for group,mode in enumerate(plan['recovery_modes']):
+        case=plan['a5_cases'][group] if a5 else None
+        seed_group=case['seed_group'] if a5 else group
         angles=np.repeat(np.array([0.,5.,-5.] if mode=='upright' and not a4 else [0.],np.float32),repeats)
         n=len(angles)
-        env=make_env(evaluation=(0.,.2),recovery_mode=mode)
+        env=make_env(evaluation=(0.,.2),recovery_mode=mode,case=case) if a5 else make_env(evaluation=(0.,.2),recovery_mode=mode)
         rand=tr.slope_randomizer(jax,jp,registry.get_domain_randomizer(api['ENV']),
                                  env._floor_geom_id,angles=angles,recovery=True)
         keys=lambda offset:jax.random.split(jax.random.fold_in(
-            jax.random.PRNGKey(plan['eval_seed']+offset),group),n)
+            jax.random.PRNGKey(plan['eval_seed']+offset),seed_group),n)
         task=EpisodeWrapper(wrapper.BraxDomainRandomizationVmapWrapper(env,
             functools.partial(rand,rng=keys(1))),episode_length=horizon,action_repeat=1)
         reset_keys=keys(0)
-        if plan.get('balanced_bank_repeats') and mode in ('crouch','prone','supine','left','right'):
+        if plan.get('balanced_bank_repeats') and mode in ('crouch','prone','supine','left','right','kneel'):
             # Select keys by the exact existing reset-index draw, before physics.
-            pool=jax.random.split(jax.random.fold_in(jax.random.PRNGKey(plan['eval_seed']),100+group),256)
+            pool=jax.random.split(jax.random.fold_in(jax.random.PRNGKey(plan['eval_seed']),100+seed_group),256)
             def bank_index(key):
                 # Exact pinned Joystick.reset consumes four splits before
                 # the injected _terrain_seed_pose call. The Vmap wrapper
@@ -1122,7 +1175,7 @@ def evaluate_recovery(api,make_env,nets,original,candidate,slot,plan,*,arms=None
             need(len(chosen)==repeats,'A2_BALANCED_KEYS')
             reset_keys=pool[np.asarray(chosen)]
         init=jax.jit(task.reset)(reset_keys);jax.block_until_ready(init)
-        if plan.get('balanced_bank_repeats') and mode in ('crouch','prone','supine','left','right'):
+        if plan.get('balanced_bank_repeats') and mode in ('crouch','prone','supine','left','right','kneel'):
             # Verify the actual reset output, not only the predicted RNG index.
             ids=np.asarray(init.info['terrain_seed_index'])
             need(np.array_equal(np.bincount(ids,minlength=4),np.full(4,repeats//4)),'A2_BALANCED_RESET')
@@ -1130,11 +1183,11 @@ def evaluate_recovery(api,make_env,nets,original,candidate,slot,plan,*,arms=None
             initial_qvel=init.data.qvel,initial_obs=init.obs['state'],
             initial_privileged_obs=init.obs['privileged_state']))
         seeded=np.asarray(init.info['terrain_seeded_start'])
-        need(np.all(seeded==(mode in ('prone','supine','left','right','crouch')))
+        need(np.all(seeded==(mode in ('prone','supine','left','right','crouch','kneel')))
              and np.all(np.asarray(init.metrics['terrain_valid'])==1)
              and float(np.min(np.asarray(init.metrics['terrain_min_plane_dist'])))>=
                 -plan['reset_penetration_limit_m'],'RECOVERY_EVAL_RESET')
-        run=jax.jit(lambda pair,state:evaluation_scan(jax,jp,task,policy,pair,state,horizon,recovery=True,resume_learning=a3,gait_cycle=a4))
+        run=jax.jit(lambda pair,state:evaluation_scan(jax,jp,task,policy,pair,state,horizon,recovery=True,resume_learning=a3,gait_cycle=a4,functional_handoff=a5))
         group_rows=[]
         for name,pair in arms:
             out=jax.device_get(run(pair,init))
@@ -1156,8 +1209,8 @@ def evaluate_recovery(api,make_env,nets,original,candidate,slot,plan,*,arms=None
                        for j,k in enumerate(events)}
                 need(counts['success']<=1 and counts['fall_event']<=1 and
                      counts['success']==counts['seeded_getup_success']+counts['physical_fall_success']+counts['curriculum_success']
-                     and (not counts['curriculum_success'] or mode=='crouch')
-                     and (not counts['seeded_getup_success'] or mode!='crouch')
+                     and (not counts['curriculum_success'] or mode in ('crouch','kneel'))
+                     and (not counts['seeded_getup_success'] or mode not in ('crouch','kneel'))
                      and (not counts['seeded_getup_success'] or bool(seeded[i]))
                      and (not counts['physical_fall_success'] or (not bool(seeded[i]) and counts['fall_event']==1))
                      and (not counts['success'] or (first['stabilized'] is not None and
@@ -1189,7 +1242,22 @@ def evaluate_recovery(api,make_env,nets,original,candidate,slot,plan,*,arms=None
                         a4_report['primary_functional_and_zero_excess']=False
                         a4_report['strict_motion_witness']=False
                     a4_report.update(trace=trace_pin,trace_lane=i)
-                group_rows.append(dict(policy=name,mode=mode,slope_deg=float(grade),
+                extra={}
+                if a5:
+                    accepted=bool(out['a5_accepted'][i]);pulse=counts['functional_handoff']
+                    need(pulse==int(accepted) and pulse<=1 and bool(out['a5_strict_paid'][i])==bool(counts['success']),
+                         'A5_LIFECYCLE_IDENTITY')
+                    need(not valid or accepted==bool(mode in ('crouch','kneel') and a4_report['primary_functional_and_zero_excess']),
+                         'A5_ONLINE_HOST_PARITY')
+                    if accepted:
+                        need(first['functional_handoff']==a4_report['start_tick']+199 and
+                             counts['post_handoff_control']==c-first['functional_handoff']-1,
+                             'A5_HANDOFF_CONTINUATION')
+                    extra=dict(case=case['label'],bounded_nominal=case['bounded'],functional_handoff=accepted,
+                        post_handoff_controls=counts['post_handoff_control'],
+                        durable_functional=bool(accepted and valid and out['survived'][i] and not counts['post_handoff_fall']),
+                        joint_extrema=numeric_json(np,out['joint_extrema'][i]))
+                group_rows.append(dict(policy=name,mode=mode,slope_deg=float(grade),**extra,
                     seed_index=i%repeats,seeded=bool(seeded[i]),bank_index=int(out['seed_index'][i]),
                     active_controls=c,dispatched_controls=horizon,finite=valid,
                     survived=bool(out['survived'][i]) and valid,events=counts,first_event=first,
@@ -1208,6 +1276,15 @@ def evaluate_recovery(api,make_env,nets,original,candidate,slot,plan,*,arms=None
                     mean_joint_excess=float(sums[6]/c) if c and valid else None))
         report=dict(mode=mode,initial_sha256={k:sha(v.tobytes()) for k,v in witness.items()},
                     rows=group_rows,zero_sgd=True)
+        if a5:
+            report.update(case=case['label'],initial_ctrl_sha256=sha(np.asarray(init.data.ctrl).tobytes()),
+                reset_loads={k:np.asarray(init.metrics[k]).tolist() for k in
+                    ('terrain_ground_normal_n','terrain_left_normal_n','terrain_right_normal_n','terrain_left_shin_n',
+                     'terrain_right_shin_n','terrain_other_ground_n','terrain_other_ground_active','terrain_bodyweight_n')})
+            if group==1:
+                old=json.loads((slot/'evaluation_group_00.json').read_bytes())
+                need(old['initial_sha256']==report['initial_sha256'] and old['initial_ctrl_sha256']==report['initial_ctrl_sha256'],
+                     'A5_NOMINAL_MATCHED_RESET')
         name='evaluation_group_%02d.json'%group
         groups.append(dict(name=name,**record(slot/name,report)));rows.extend(group_rows)
         print('RECOVERY_EVAL_GROUP',mode,flush=True)
@@ -1220,9 +1297,12 @@ def evaluate_recovery(api,make_env,nets,original,candidate,slot,plan,*,arms=None
          'RECOVERY_EVAL_COVERAGE')
     summary=[]
     for label,_ in arms:
-        for mode in plan['recovery_modes']:
-            z=[r for r in rows if r['policy']==label and r['mode']==mode]
+        for group,mode in enumerate(plan['recovery_modes']):
+            z=[r for r in rows if r['policy']==label and r['mode']==mode and
+               (not a5 or r['case']==plan['a5_cases'][group]['label'])]
             summary.append(dict(policy=label,mode=mode,episodes=len(z),
+                **(dict(case=plan['a5_cases'][group]['label'],functional_handoff=sum(r['functional_handoff'] for r in z),
+                       durable_functional=sum(r['durable_functional'] for r in z)) if a5 else {}),
                 valid=sum(r['finite'] for r in z),survived=sum(r['survived'] for r in z),
                 actual_falls=sum(r['events']['fall_event'] for r in z),
                 perturbed=sum(r['events']['perturbation'] for r in z),
@@ -1238,6 +1318,42 @@ def evaluate_recovery(api,make_env,nets,original,candidate,slot,plan,*,arms=None
     return dict(schema='IARL_V1_GETUP_MATCHED_EVAL_1',rows=rows,groups=groups,summary=summary,
                 shared_reset=True,autoreset=False,new_training_steps=0,optimizer_updates=0,
                 zero_sgd=True,mastery_certified=False)
+
+
+def evaluate_a5(api,slot,plan):
+    import mujoco
+    np=api['np']
+    parent=load_recovery_parent(api,plan)
+    held=read_bank(plan,'eval_bank.json')
+    banks={};bank_pins={}
+    def make_env(evaluation=None,recovery_mode='mixed',case=None):
+        bank=held
+        if case.get('bank'):
+            if not banks:
+                base=environment_factory(api,plan,slot,'worker.json')()
+                receipt_model=tr.configure_recovery_contact(base,to_mjx=False)
+                need(receipt_model['model_sha256']==RECOVERY_PRIOR_MODEL,'A5_MODEL_DRIFT')
+                record(slot/'recovery_contact_model.json',receipt_model)
+                for name,seed in zip(('kneel_train.json','kneel_eval.json'),plan['kneel_contract']['seeds']):
+                    x=tr.build_crouch_bank(mujoco,base.mj_model,seed=seed,model_sha256=RECOVERY_PRIOR_MODEL,
+                                         per_posture=4,posture='kneel')
+                    banks[name]=x
+                    bank_pins[name]=record(slot/name,{**x,**{k:x[k].tolist() for k in ('qpos','qvel','ctrl')}})
+                need(not any(np.array_equal(a,b) for a in banks['kneel_train.json']['qpos']
+                             for b in banks['kneel_eval.json']['qpos']),'A5_KNEEL_BANK_OVERLAP')
+                del base
+            bank=banks[case['bank']]
+        return environment_factory(api,plan,slot,'worker.json',fallen_bank=bank)(
+            evaluation=evaluation,recovery_mode=recovery_mode,bounded_nominal=case['bounded'])
+    result=evaluate_recovery(api,make_env,api['nets'],parent,parent,slot,plan,
+                             arms=(('PROGRESSIVE_R10',parent),))
+    result.update(operation=plan['operation'],retained=plan['a5_retained'],gait_contract=plan['gait_contract'],
+        functional_contract=plan['functional_contract'],kneel_banks=bank_pins,
+        trace_fields=list(tr.A4_TRACE_FIELDS),trace_layout='time,lane,field; float32 NPY')
+    record(slot/'evaluation.json',result)
+    record(slot/'worker_complete.json',dict(evaluation=receipt(slot/'evaluation.json'),
+        retained=plan['a5_retained'],kneel_banks=bank_pins,new_training_steps=0,optimizer_updates=0))
+    print('IARL_V1_STAGE_A5_ADMISSION_COMPLETE',flush=True)
 
 
 def evaluate_a4(api,slot,plan):
@@ -1623,7 +1739,29 @@ def supervise(digest):
         need(rc==0 and (slot/'worker_complete.json').is_file(),'WORKER_FAILED')
         complete=json.loads((slot/'worker_complete.json').read_bytes())
         need(complete['evaluation']==receipt(slot/'evaluation.json'),'FINAL_EVAL_RECEIPT')
-        if plan['schema']==A4_SCHEMA:
+        if plan['schema']==A5_SCHEMA:
+            need(complete['retained']==plan['a5_retained'] and complete['new_training_steps']==complete['optimizer_updates']==0
+                 and not (slot/'training.json').exists(),'A5_ZERO_SGD')
+            import io
+            import numpy as np
+            result=json.loads((slot/'evaluation.json').read_bytes())
+            need(len(result['rows'])==40 and all(r['finite'] for r in result['rows']),'A5_FINITE_COVERAGE')
+            groups=[json.loads(read_pinned(slot/pin['name'],pin)) for pin in result['groups']]
+            need([g['case'] for g in groups]==[c['label'] for c in plan['a5_cases']] and
+                 [r for g in groups for r in g['rows']]==result['rows'],'A5_GROUP_IDENTITY')
+            need(complete['kneel_banks']==result['kneel_banks'] and set(result['kneel_banks'])=={'kneel_train.json','kneel_eval.json'},'A5_BANK_INVENTORY')
+            for name,pin in result['kneel_banks'].items():read_pinned(slot/name,pin)
+            for g in groups:
+                pin=g['rows'][0]['gait_cycle']['trace']
+                trace=np.load(io.BytesIO(read_pinned(slot/pin['name'],pin)),allow_pickle=False)
+                need(trace.dtype==np.float32 and trace.shape==(600,8,len(tr.A4_TRACE_FIELDS)),'A5_TRACE_LAYOUT')
+                for row in g['rows']:
+                    rep=row['gait_cycle'];lane=rep['trace_lane']
+                    need(rep['trace']==pin and tr.a4_trace_report(np,trace[:,lane,:],row['mode'])==
+                         {k:v for k,v in rep.items() if k not in ('trace','trace_lane')},'A5_TRACE_READBACK')
+            need(groups[0]['initial_sha256']==groups[1]['initial_sha256'] and
+                 groups[0]['initial_ctrl_sha256']==groups[1]['initial_ctrl_sha256'],'A5_NOMINAL_RESET_IDENTITY')
+        elif plan['schema']==A4_SCHEMA:
             need(complete['retained']==plan['a4_retained'] and complete['new_training_steps']==complete['optimizer_updates']==0
                  and not (slot/'training.json').exists(),'A4_ZERO_SGD')
             result=json.loads((slot/'evaluation.json').read_bytes())
@@ -1685,26 +1823,27 @@ def main():
     group.add_argument('--a2-eval-plan',action='store_true')
     group.add_argument('--a3-plan',action='store_true')
     group.add_argument('--a4-plan',action='store_true')
+    group.add_argument('--a5-plan',action='store_true')
     group.add_argument('--check',action='store_true')
     group.add_argument('--recovery-check',action='store_true')
     group.add_argument('--recovery-plan')
     group.add_argument('--run')
     group.add_argument('--worker')
     args=parser.parse_args()
-    if args.plan or args.eval_plan or args.a2_eval_plan or args.a3_plan or args.recovery_plan or args.check or args.recovery_check:
-        raise RuntimeError('A4_ONLY_FROZEN_EVALUATION_AUTHORIZED')
-    if args.a4_plan:
+    if args.plan or args.eval_plan or args.a2_eval_plan or args.a3_plan or args.a4_plan or args.recovery_plan or args.check or args.recovery_check:
+        raise RuntimeError('A5_ONLY_FROZEN_ADMISSION_AUTHORIZED')
+    if args.a5_plan:
         import unittest
         suite=unittest.defaultTestLoader.loadTestsFromName('research.active_recovery.test_terrain_recovery.TerrainRecoveryTest')
         tests=unittest.TextTestRunner(verbosity=2).run(suite)
-        need(tests.wasSuccessful() and tests.testsRun>=24,'A4_FOCUSED_REGRESSIONS')
-        plan=make_a4_plan()
+        need(tests.wasSuccessful() and tests.testsRun>=28,'A5_FOCUSED_REGRESSIONS')
+        plan=make_a5_plan()
         raw=canonical(plan);digest=sha(raw)
         path=STORAGE/('iarl_v1_terrain_plan_'+digest+'.json')
         if path.exists():need(not path.is_symlink() and path.read_bytes()==raw,'EXISTING_PLAN')
         else:write(path,raw)
-        print('IARL_V1_A4_PLAN_FILE='+str(path),flush=True)
-        print('IARL_V1_A4_PLAN_SHA256='+digest,flush=True)
+        print('IARL_V1_A5_PLAN_FILE='+str(path),flush=True)
+        print('IARL_V1_A5_PLAN_SHA256='+digest,flush=True)
     elif args.run:supervise(args.run)
     else:
         d=args.worker
