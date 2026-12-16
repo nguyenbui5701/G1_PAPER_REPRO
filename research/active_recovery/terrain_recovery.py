@@ -1380,13 +1380,16 @@ def build_fallen_bank(mujoco,model,*,seed=2601630,per_posture=2,model_sha256=Non
                 model_sha256=model_sha256,contact_witnesses=witnesses)
 
 
-def build_crouch_bank(mujoco,model,*,seed,model_sha256,per_posture=4):
-    """Physical low-standing starts: geometric initialization then PD settling.
-    No reference trajectory or standing reset is counted as policy success."""
+def build_crouch_bank(mujoco,model,*,seed,model_sha256,per_posture=4,posture='crouch'):
+    """Physical crouch or bilateral shin-supported kneel starts.
+    Same native PD settling; no reference motion or reset earns success."""
     import numpy as np
+    if posture not in ('crouch','kneel'):raise ValueError('INTERMEDIATE_POSTURE')
+    kneel=posture=='kneel'
     rng=np.random.default_rng(seed)
     floor=model.geom('floor').id
     feet=(model.geom('left_foot').id,model.geom('right_foot').id)
+    shins=(model.geom('left_shin').id,model.geom('right_shin').id)
     site=model.site('imu_in_pelvis').id
     forbidden=(feet,(feet[0],model.geom('right_shin').id),(feet[1],model.geom('left_shin').id))
     base=model.keyframe('knees_bent').qpos.copy()
@@ -1400,22 +1403,29 @@ def build_crouch_bank(mujoco,model,*,seed,model_sha256,per_posture=4):
     waist=model.joint('waist_pitch_joint').qposadr[0]
     shoulders=[model.joint(side+'_shoulder_pitch_joint').qposadr[0] for side in ('left','right')]
     reference_jitter=.05  # Maximum offset from the pinned V1 randomizer.
-    for attempt in range(per_posture*32):
+    for attempt in range(per_posture*(96 if kneel else 32)):
         q=base.copy()
-        bend=rng.uniform(.16,.60)
+        bend=rng.uniform(.16,.60) if not kneel else rng.uniform(1.45,2.20)
         q[waist]+=rng.uniform(0.,.28)
         q[shoulders]-=.65
         d=mujoco.MjData(model)
         # Balance the initial center of mass within the foot boxes. The
         # opposite hip/ankle offsets keep the initial foot pitch unchanged.
         lower,upper=-.35,.35
-        for _ in range(12):
+        for _ in range(12 if not kneel else 1):
             balance=(lower+upper)*.5
             d.qpos[:]=q
             for side in ('left','right'):
-                d.qpos[joints[side+'_hip_pitch_joint']]-=bend*.5-balance
-                d.qpos[joints[side+'_knee_joint']]+=bend
-                d.qpos[joints[side+'_ankle_pitch_joint']]-=bend*.5+balance
+                if kneel:
+                    # Deep knee flexion, upright-ish thigh, plantarflexion.
+                    # Candidate is only a geometric seed; admit measured load after settling.
+                    d.qpos[joints[side+'_hip_pitch_joint']]=rng.uniform(-.45,.15)
+                    d.qpos[joints[side+'_knee_joint']]=bend+rng.uniform(-.035,.035)
+                    d.qpos[joints[side+'_ankle_pitch_joint']]=rng.uniform(-.25,.45)
+                else:
+                    d.qpos[joints[side+'_hip_pitch_joint']]-=bend*.5-balance
+                    d.qpos[joints[side+'_knee_joint']]+=bend
+                    d.qpos[joints[side+'_ankle_pitch_joint']]-=bend*.5+balance
             mujoco.mj_kinematics(model,d)
             mujoco.mj_comPos(model,d)
             support_x=(d.geom_xpos[feet[0],0]+d.geom_xpos[feet[1],0])*.5-.025
@@ -1425,11 +1435,17 @@ def build_crouch_bank(mujoco,model,*,seed,model_sha256,per_posture=4):
         d.ctrl[:]=d.qpos[7:]
         mujoco.mj_kinematics(model,d)
         clearance=min(float(d.geom_xpos[g,2]-np.abs(d.geom_xmat[g].reshape(3,3)[2])@model.geom_size[g]) for g in feet)
+        if kneel:
+            for g in shins:
+                if int(model.geom_type[g])!=int(mujoco.mjtGeom.mjGEOM_CAPSULE):raise RuntimeError('KNEEL_SHIN_GEOMETRY')
+                low=float(d.geom_xpos[g,2]-model.geom_size[g,0]-abs(d.geom_xmat[g].reshape(3,3)[2,2])*model.geom_size[g,1])
+                clearance=min(clearance,low)
         d.qpos[2]+=.002-clearance
         mujoco.mj_forward(model,d)
         for _ in range(round(.8/model.opt.timestep)):mujoco.mj_step(model,d)
         mujoco.mj_forward(model,d)
-        loads={g:0. for g in feet};other=0.;total=0.;dist=0.;nonfoot_active=False
+        loads={g:0. for g in feet};shin_loads={g:0. for g in shins}
+        other=0.;total=0.;dist=0.;nonfoot_active=False;other_active=False;other_ground=0.
         for ci,c in enumerate(d.contact):
             if floor not in (c.geom1,c.geom2):continue
             force=np.zeros(6);mujoco.mj_contactForce(model,d,ci,force)
@@ -1439,26 +1455,33 @@ def build_crouch_bank(mujoco,model,*,seed,model_sha256,per_posture=4):
             else:
                 other+=float(force[0])
                 nonfoot_active|=c.efc_address>=0
+                if g in shin_loads:shin_loads[g]+=float(force[0])
+                else:
+                    other_ground+=float(force[0]);other_active|=c.efc_address>=0
         gap=min(mujoco.mj_geomDistance(model,d,a,b,1.,None) for a,b in forbidden)
         up=float(d.site_xmat[site].reshape(3,3)[2,2]);z=float(d.qpos[2])
         root_speed=float(np.linalg.norm(d.qvel[:6]))
         joint_speed=float(np.max(np.abs(d.qvel[6:])))
         range_margin=float(min(np.min(d.qpos[7:]-lo),np.min(hi-d.qpos[7:]),
                                np.min(d.ctrl-lo),np.min(hi-d.ctrl)))
-        ok=bool(.38<=z<.65 and up>=.80 and min(loads.values())>.01*bw and total>.5*bw and
-                not nonfoot_active and other<=.01*bw and range_margin>=reference_jitter and
+        posture_ok=(.20<=z<.55 and up>=.70 and min(shin_loads.values())>.01*bw and
+                     not other_active and other_ground<=.01*bw) if kneel else (
+                    .38<=z<.65 and up>=.80 and min(loads.values())>.01*bw and
+                    not nonfoot_active and other<=.01*bw)
+        ok=bool(posture_ok and total>.5*bw and range_margin>=reference_jitter and
                 dist>=-.08 and gap>.005 and np.isfinite(d.qpos).all() and
-                np.isfinite(d.qvel).all() and root_speed<=.5 and joint_speed<=2.)
-        row=dict(posture='crouch',attempt=attempt,pelvis_z=z,up=up,normal_n=total,
+                np.isfinite(d.qvel).all() and np.isfinite(d.ctrl).all() and root_speed<=.5 and joint_speed<=2.)
+        row=dict(posture=posture,attempt=attempt,pelvis_z=z,up=up,normal_n=total,
                  nonfoot_normal_n=other,min_dist=dist,min_forbidden_gap_m=float(gap),
-                 foot_normal_n=list(loads.values()),root_speed=root_speed,
+                 foot_normal_n=list(loads.values()),shin_normal_n=list(shin_loads.values()),
+                 other_ground_n=other_ground,other_ground_active=bool(other_active),bodyweight_n=bw,root_speed=root_speed,
                  max_joint_speed=joint_speed,min_target_position_margin_rad=range_margin,accepted=ok)
-        print('RECOVERY_CROUCH_ATTEMPT',seed,row,flush=True)
+        print('RECOVERY_INTERMEDIATE_ATTEMPT',seed,row,flush=True)
         if ok:
             q=d.qpos.copy();q[:2]=0.
             qs.append(q.astype(np.float32));vs.append(d.qvel.astype(np.float32))
             ctrls.append(d.ctrl.astype(np.float32));rows.append(row)
             if len(qs)==per_posture:break
-    if len(qs)!=per_posture:raise RuntimeError('MISSING_PHYSICAL_CROUCH')
-    return dict(posture=['crouch']*per_posture,qpos=np.stack(qs),qvel=np.stack(vs),ctrl=np.stack(ctrls),
+    if len(qs)!=per_posture:raise RuntimeError('MISSING_PHYSICAL_'+posture.upper())
+    return dict(posture=[posture]*per_posture,qpos=np.stack(qs),qvel=np.stack(vs),ctrl=np.stack(ctrls),
                 seed=seed,physical_settle=True,model_sha256=model_sha256,contact_witnesses=rows)
