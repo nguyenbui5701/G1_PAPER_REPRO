@@ -8447,6 +8447,247 @@ def wp5_retained_grouped_inputs():
                 historical_training_rows=0,runtime_authorized=False)
 
 
+def read_wp5_retained_grouped_profile(slot,auth,seal,child,contract,argv):
+    """Cold forward-only width comparison, never a physical control admission."""
+    import json
+    from pathlib import Path
+    from . import lf1_p1_transaction as t
+    from .lf1_p1_chain import manifest,read_packet,read_wp5_packet,MANIFEST_CAP
+    from .lf1_r4_diagnostic_binding import canon,sha
+    from .fullstate import decode_leaf_packet
+    from .lf1_r4_candidate import wp5_grouped_profile_schedule
+    slot=Path(slot);profile=seal['hardware_profile'];plan=seal['contract']
+    digest=auth['plan_sha256'];out=slot/'grouped_probe';cap=32<<20
+    need(profile['schema']=='LF1_RETAINED_GROUPED_PROFILE_1' and
+         auth.get('hardware_profile') is True and auth['optimizer_updates']==0 and
+         slot.resolve()==slot and slot.name=='lf1_wp5_continuation_'+digest and
+         out.resolve()==out and child['group_quiescent'] is True and
+         child['status']=='CHILD_EXIT_ZERO' and child['worker_rc']==0 and
+         sha(canon(seal))==digest and t._stop_log_bytes(slot/'plan.json')==canon(seal) and
+         json.loads(t._stop_log_bytes(slot/'claim.json'))['auth']==auth,
+         'WP5 retained grouped exact claim/exit')
+    need(profile['widths']==[64,128,256,512] and profile['repeats']==2 and
+         profile['controls']==0 and profile['max_grouped_lane_forwards']==4096 and
+         profile['max_recovery_lane_forwards'] in (0,1),
+         'WP5 retained grouped operation budget')
+    log=t._stop_log_bytes(slot/'monitor'/'worker.log')
+    need(child['artifacts']['worker.log']==dict(bytes=len(log),sha256=sha(log)),
+         'WP5 grouped monitored log identity')
+    marker=b'WP5_RETAINED_GROUPED_RECEIPT '
+    receipts=[json.loads(x[len(marker):]) for x in log.splitlines() if x.startswith(marker)]
+    need(len(receipts)==1 and receipts[0]['auth']==auth,'WP5 grouped monitored result')
+    record=manifest(slot/'grouped_profile.json',receipts[0]['receipt'],MANIFEST_CAP)
+    need(record['schema']=='LF1_RETAINED_GROUPED_WORKER_1' and record['auth']==auth and
+         all(type(record[k]) is int and record[k]==0 for k in
+             ('optimizer_updates','training_rows','new_resets','new_integrations')) and
+         record['production_sps_measured'] is record['training_authorized'] is False,
+         'WP5 grouped worker scope')
+    need(not any((slot/name).exists() for name in
+         ('physical_00','journal.jsonl','optimizer_00','candidate.json','checkpoints','hardware_profile.json')),
+         'WP5 grouped prohibits training namespace')
+    monitor=t.read_gradient_monitor(slot/'monitor',argv,contract,
+        sha(t._stop_log_bytes(slot/'monitor'/'dispatch.json')),
+        sha(t._stop_log_bytes(slot/'monitor'/'child_result.json')),wp5=True,pilot_plan=plan)
+    resources=monitor['resources']
+    need(resources['sampled_peak_mib']<=profile['total_vram_target_mib'] and
+         resources['last_elapsed']<profile['deadline_seconds'] and
+         max(resources['peak_allocated_bytes'],resources['peak_serialized_bytes'])<profile['storage_cap'],
+         'WP5 grouped sampled resource cap')
+    warnings=json.loads(t._stop_log_bytes(slot/'warnings.json'))
+    need(not any('scatter inputs have incompatible types' in x['message'] for x in warnings['warnings']),
+         'WP5 grouped precision warning')
+    need(wp5_retained_grouped_inputs()==profile['retained_inputs'],'WP5 grouped retained source drift')
+    def decode(path,receipt):
+        return decode_leaf_packet(np,read_packet(path,receipt,cap))[1]
+    inputs={}
+    for row in profile['retained_inputs']['inputs']:
+        i=row['shard'];pre=read_wp5_packet(Path(row['pre_path']),row['pre_receipt'],profile['retained_inputs']['packet_cap'])
+        need(sha(pre)==row['pre_logical_sha256'],'WP5 grouped retained logical input')
+        _,leaves=decode_leaf_packet(np,_WP5PacketView(pre))
+        expected={k:v for k,v in leaves.items() if k.startswith("['state']")}
+        expected["['state'].ctrl"]=leaves["['proposal']['applied']"]
+        if i==11:expected={k:v[60:61] for k,v in expected.items()}
+        actual=decode(out/'inputs'/('shard_%03d.leaf'%i),record['inputs'][str(i)])
+        need(len(actual)==122 and set(actual)==set(expected) and all(
+            x.shape==actual[k].shape and x.dtype==actual[k].dtype and x.tobytes()==actual[k].tobytes()
+            for k,x in expected.items()),'WP5 grouped exact restored input')
+        inputs[i]=actual
+    need(set(record['inputs'])==set(map(str,inputs)) and set(inputs)==set((*range(1,9),11)),
+         'WP5 grouped input inventory')
+    rr=profile['recovery_reference']['rows'][0]
+    def solver_row(leaves,i):
+        raw={}
+        for key,x in leaves.items():
+            if key.startswith("['data']"):continue
+            node=ast.parse('root'+key,mode='eval').body;keys=[]
+            while isinstance(node,ast.Subscript):
+                need(isinstance(node.slice,ast.Constant) and type(node.slice.value) is str,
+                     'WP5 grouped solver path')
+                keys.append(node.slice.value);node=node.value
+            keys.reverse()
+            need(isinstance(node,ast.Name) and node.id=='root' and keys and keys[0] in
+                 ('exit','metadata','history'),'WP5 grouped solver inventory')
+            dst=raw
+            for k in keys[:-1]:dst=dst.setdefault(k,{})
+            need(keys[-1] not in dst,'WP5 grouped duplicate solver leaf')
+            dst[keys[-1]]=np.asarray(x[i])
+        return raw
+    def review_output(path,leaves,before,lanes):
+        op=read_wp2_operations(path/'control_00.operations',digest,0,full_control=True,
+            wp5_lanes=lanes,c2_held=True,lane_local=True)
+        attempts=int(np.sum(leaves["['history']['attempts']"]))
+        trials=int(np.sum(leaves["['history']['history']['count']"]))
+        need(op['pending'] is None and op['host_forwards']==1 and op['lane_forwards']==lanes and
+             op['host_integrations']==op['lane_integrations']==0 and
+             op['solver_attempts']==attempts and op['positive_trials']==trials and
+             not op['operation_sequence_complete'],'WP5 grouped forward-only journal accounting')
+        data={k[len("['data']"):]:v for k,v in leaves.items() if k.startswith("['data']")}
+        need(len(data)==122 and all(x.ndim>0 and x.shape[0]==lanes for x in leaves.values()) and
+             set(data)=={k[len("['state']"):] for k in before} and all(
+             x.shape==before["['state']"+k].shape and x.dtype==before["['state']"+k].dtype
+             for k,x in data.items()),'WP5 grouped Data schema')
+        for k in ('.qvel','.ctrl'):
+            need(data[k].tobytes()==before["['state']"+k].tobytes(),'WP5 grouped immutable '+k)
+        failed=[];max_gradient=0.;max_balance=0.
+        for i in range(lanes):
+            q=before["['state'].qpos"][i];z=data['.qpos'][i]
+            need(q.tobytes()==z.tobytes() or read_wp3_normalized_carry(q,z),
+                 'WP5 grouped position transport')
+            raw=solver_row(leaves,i);ex=raw['exit']
+            need(float(ex['tolerance'])==rr['tolerance'] and float(ex['meaninertia'])==rr['meaninertia'] and
+                 data['.qacc'][i].tobytes()==data['.qacc_warmstart'][i].tobytes(),
+                 'WP5 grouped scale/warmstart identity')
+            trace={k:data['.'+k][i] for k in ('qacc','qacc_smooth','qfrc_smooth','efc_force',
+                'qfrc_constraint','efc_J','efc_aref')}
+            report=read_wp2_solve(raw,data['.qM'][i],trace,research_cap=12,research_wide=True,
+                                  vectorized=True,search_rule=WP5_R5_SEARCH_RULE)
+            valid=(report.get('measurement_valid') is True and report.get('decision_agreement') is True and
+                   report.get('frozen_gradient_comparison') is True and
+                   report.get('frozen_returned_balance_comparison') is True)
+            if not valid:failed.append(i)
+            if 'independent_scaled_gradient' in report:max_gradient=max(max_gradient,report['independent_scaled_gradient'])
+            if 'returned_scaled_balance' in report:max_balance=max(max_balance,report['returned_scaled_balance'])
+        return dict(lanes=lanes,solver_attempts=attempts,positive_trials=trials,
+                    strict_solver_pass=not failed,failed_lanes=failed,max_independent_gradient=max_gradient,
+                    max_independent_balance=max_balance)
+    schedule=wp5_grouped_profile_schedule()
+    need(type(record['groups']) is list and len(record['groups'])==len(schedule),
+         'WP5 grouped exact schedule')
+    warm={};baseline={};rows=[];total=0;attempts=0;trials=0
+    for group,(width,rep,ids) in zip(record['groups'],schedule):
+        need((group['width'],group['repeat'],tuple(group['shards']))==(width,rep,ids) and
+             set(group['outputs'])==set(map(str,ids)),'WP5 grouped recorded schedule')
+        p=group['timing']
+        need(p['width']==p['execution_lanes']==width and p['evidence_shard_lanes']==64 and
+             p['actual_g1_dispatched'] is True and p['runtime_authorized'] is False and
+             p['cache_hit'] is (rep==1 or ids[0]!=1) and all(type(p[k]) is int and p[k]>=0
+             for k in ('lower_ns','compile_ns','execute_ns')) and p['execute_ns']>0 and
+             (p['lower_ns']==p['compile_ns']==0 if p['cache_hit'] else p['lower_ns']>0 and p['compile_ns']>0) and
+             type(group['wall_ns']) is int and group['wall_ns']>=p['execute_ns'] and
+             type(group['evidence_ns']) is int and group['evidence_ns']>=0,
+             'WP5 grouped matched timing')
+        d=out/('w%03d_r%d'%(width,rep))
+        shard_reports=[]
+        for i in ids:
+            path=d/('shard_%03d'%i)
+            receipt=group['outputs'][str(i)]
+            leaves=decode(path/'output.leaf',receipt)
+            if rep==0:
+                # Durable first-pass packet and operation inventory. The
+                # measured repeat must match its bytes before its full solver
+                # verification can also qualify the first pass.
+                op=read_wp2_operations(path/'control_00.operations',digest,0,full_control=True,
+                    wp5_lanes=64,c2_held=True,lane_local=True)
+                na=int(np.sum(leaves["['history']['attempts']"]))
+                nt=int(np.sum(leaves["['history']['history']['count']"]))
+                need(op['pending'] is None and op['host_forwards']==1 and op['lane_forwards']==64 and
+                     op['lane_integrations']==0 and op['solver_attempts']==na and
+                     op['positive_trials']==nt,'WP5 grouped warm journal')
+                warm[(width,i)]=receipt
+                attempts+=na;trials+=nt
+            else:
+                check=review_output(path,leaves,inputs[i],64)
+                attempts+=check['solver_attempts'];trials+=check['positive_trials']
+                check.update(shard=i,repeat_exact=warm[(width,i)]==receipt)
+                if width==64:baseline[i]=receipt
+                else:
+                    base_path=out/'w064_r1'/('shard_%03d'%i)/'output.leaf'
+                    ref=decode(base_path,baseline[i])
+                    exact=wp5_c2_compiled_compare(np,ref,leaves,list(range(64)))
+                    eq=wp5_c2_cross_width_equivalence(np,ref,leaves,list(range(64)))
+                    check.update(cross_width_exact=exact['exact'],cross_width_equivalent=eq['equivalent'],
+                                 cross_width_failures=[x['path'] for x in eq['failures']])
+                shard_reports.append(check)
+            total+=64
+        if rep==1:rows.append(dict(width=width,shards=list(ids),execute_ns=p['execute_ns'],
+            wall_ns=group['wall_ns'],evidence_ns=group['evidence_ns'],reviews=shard_reports))
+    need(total==4096 and attempts<=12*total and trials<=6*attempts,'WP5 grouped completed budget')
+    summaries=[]
+    for width in (64,128,256,512):
+        subset=[x for x in rows if x['width']==width];checks=[c for x in subset for c in x['reviews']]
+        need(len(checks)==8,'WP5 grouped measured lane inventory')
+        elapsed=sum(x['wall_ns'] for x in subset)
+        summaries.append(dict(width=width,measured_lane_forwards=512,
+            execute_ns=sum(x['execute_ns'] for x in subset),wall_ns=elapsed,
+            evidence_ns=sum(x['evidence_ns'] for x in subset),
+            forward_only_sps=512e9/elapsed,
+            strict_solver_pass=all(x['strict_solver_pass'] for x in checks),
+            repeat_exact=all(x['repeat_exact'] for x in checks),
+            cross_width_exact=all(x.get('cross_width_exact',True) for x in checks),
+            cross_width_equivalent=all(x.get('cross_width_equivalent',True) for x in checks),
+            shards=checks))
+    # Separate single-lane warmstart experiment, not a modification to the
+    # historical raw state or an accepted successor.
+    recovered=None;selected=profile['recovery_candidate']
+    if selected is None:
+        need(record['recovery'] is None and profile['max_recovery_lane_forwards']==0 and
+             not (out/'recovery').exists(),'WP5 grouped no recovery authority')
+    else:
+        need(profile['max_recovery_lane_forwards']==1 and record['recovery']['logical_lane']==764,
+             'WP5 grouped single-lane recovery scope')
+        path=out/'recovery';rec=record['recovery']
+        before=decode(path/'input.leaf',rec['input']);expected=dict(inputs[11])
+        a=np.asarray(selected['acceleration'],np.float64)
+        need(a.shape==(35,) and sha(a.tobytes())==selected['acceleration_sha256'],
+             'WP5 grouped independent warmstart identity')
+        expected["['state'].qacc_warmstart"]=a[None,:]
+        need(set(before)==set(expected) and all(x.dtype==before[k].dtype and x.shape==before[k].shape and
+             x.tobytes()==before[k].tobytes() for k,x in expected.items()),
+             'WP5 grouped recovery changed only warmstart')
+        leaves=decode(path/'output.leaf',rec['output'])
+        recovered=review_output(path,leaves,before,1)
+        recovered.update(logical_lane=764,reference_start=selected['start'],
+                         native_recovery_verified=recovered['strict_solver_pass'],timing=rec['timing'])
+    # Verify the FK measurement independently from the measured forward data.
+    from .source_projection import prepare_native_source
+    from .model_binding import compile_flat_model
+    from .lf1_r4_candidate import wp5_cpu_geometry
+    prepared=prepare_native_source()
+    import mujoco
+    binding=json.loads(t._stop_log_bytes(slot/'binding.json'))
+    need(sha(canon(binding))==seal['binding_sha256'],'WP5 grouped native model binding')
+    geometry=wp5_cpu_geometry(mujoco,np,compile_flat_model(mujoco,prepared['asset_root']),
+        binding['model']['reset_geometry']['collision_pose'])
+    base=decode(out/'w064_r1'/'shard_001'/'output.leaf',baseline[1])
+    current=base["['data'].qpos"].astype(np.float64);wide=current.copy()
+    dt=float(np.float32(binding['model']['timestep']))
+    wide[:,7:]+=dt*(base["['data'].qvel"][:,6:].astype(np.float64)+dt*base["['data'].qacc"][:,6:])
+    poses=np.concatenate((current,wide,wide.astype(np.float32).astype(np.float64)),axis=0)
+    geo=record['geometry']
+    need(geo['exact'] is True and geo['poses']==192 and geo['shard']==1 and
+         all(type(geo[k]) is int and geo[k]>0 for k in ('serial_ns','batch_ns')) and
+         sha(geometry(poses).tobytes())==geo['result_sha256'],'WP5 grouped independent CPU FK identity')
+    candidates=[x for x in summaries if x['strict_solver_pass'] and x['repeat_exact'] and x['cross_width_equivalent']]
+    best=max(candidates,key=lambda x:x['forward_only_sps'])['width'] if candidates and summaries[0] in candidates else None
+    return dict(schema='LF1_RETAINED_GROUPED_REVIEW_1',completed_grouped_lane_forwards=total,
+        solver_attempts=attempts,positive_trials=trials,widths=summaries,geometry=geo,
+        recovery=recovered,recommended_forward_width=best,resources=resources,
+        native_recovery_verified=recovered is not None and recovered['native_recovery_verified'],
+        production_sps_measured=False,full_control_scheduler_verified=False,
+        new_resets=0,new_integrations=0,optimizer_updates=0,training_rows=0,
+        training_authorized=False,retry_allowed=False)
+
+
 def read_wp5_hardware_profile(slot,auth,seal,child,contract,argv):
     """Cold read of a bounded zero-update hardware screening session.
 
