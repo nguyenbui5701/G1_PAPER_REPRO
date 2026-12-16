@@ -750,7 +750,42 @@ def a5_window_step(xp,old,*,start,valid,terminal,upright,nonfoot,command,
     return new,pulse
 
 
-def build_native_environment(root,config,claim,*,recovery=False,evaluation=None,fallen_bank=None,recovery_mode='mixed',progressive=False,expanded=True,phase_commands=False,resume_learning=False,objective_alignment=False,functional_handoff=False,bounded_nominal=False):
+B_EVENTS=('b_kneel_control','b_crouch_control','b_nominal_control','b_kneel_stabilized',
+          'b_kneel_handoff','b_joint_excess_control','b_kneel_joint_excess_control',
+          'b_kneel_loaded_feet','b_kneel_shin_unloaded')
+B_VALUES=('b_joint_excess_rad','b_kneel_height','b_stand_delta','b_joint_penalty')
+
+
+def b_contract():
+    return dict(schema='IARL_V1_B_KNEEL_LEARNING_1',gamma=.98,
+        height_weight=.40,foot_weight=.30,unload_weight=.20,up_weight=.10,
+        potential_scale=.50,foot_fraction_per_side=.25,transfer_fraction=.50,
+        joint_penalty_scale=.04,joint_penalty_reference_rad=.05,
+        joint_excess_witness_tolerance=1e-6,physics_unchanged=True,
+        mixed_flat_seed_probability=2/3,kneel_given_seed=.75)
+
+
+def b_kneel_potential(xp,height,up,feet,shins,bw):
+    """Measured load-transfer potential; unloading alone cannot earn credit."""
+    f=xp.maximum(feet,0.)/xp.maximum(bw,1e-6)
+    sh=xp.maximum(shins,0.)/xp.maximum(bw,1e-6)
+    foot=xp.clip(xp.min(f)/.25,0.,1.)
+    transfer=xp.clip(xp.sum(f)/.50,0.,1.)*foot
+    unload=transfer*(1.-xp.clip(xp.sum(sh)/.50,0.,1.))
+    return (.40*xp.clip((height-.20)/.45,0.,1.)+.30*foot+
+            .20*unload+.10*xp.clip((up+1.)*.5,0.,1.))
+
+
+def b_reward_terms(xp,*,active,terminal,pre_potential,post_potential,joint_excess):
+    """Signed bounded stand progress, plus actual state excess penalty.
+    No pose edits or new hard torque thresholds."""
+    delta=xp.where(active,.50*(.98*xp.where(terminal,0.,post_potential)-pre_potential),0.)
+    e=xp.maximum(joint_excess,0.)
+    penalty=.04*(e/(.05+e))
+    return delta,penalty
+
+
+def build_native_environment(root,config,claim,*,recovery=False,evaluation=None,fallen_bank=None,recovery_mode='mixed',progressive=False,expanded=True,phase_commands=False,resume_learning=False,objective_alignment=False,functional_handoff=False,bounded_nominal=False,kneel_learning=False):
     """Original V1 call chain with isolated, reversible slope task projection.
 
     Construct only in the new authorized runtime; preserve all historical
@@ -782,7 +817,7 @@ def build_native_environment(root,config,claim,*,recovery=False,evaluation=None,
                   and len(qbank)>=4 and qbank.dtype==vbank.dtype==np.float32
                   and np.isfinite(qbank).all() and np.isfinite(vbank).all()
                   and (set(fallen_bank['posture'])=={'prone','supine','left','right'} or
-                       progressive and set(fallen_bank['posture']) in ({'crouch'},{'kneel'},{'prone','supine','left','right','crouch'}))
+                       progressive and set(fallen_bank['posture']) in ({'crouch'},{'kneel'},{'crouch','kneel'},{'prone','supine','left','right','crouch'}))
                   and len(fallen_bank['posture'])==len(qbank),'RECOVERY_BANK_SCHEMA')
         postures=list(fallen_bank['posture'])
         ctrl_bank=np.asarray(fallen_bank.get('ctrl',qbank[:,7:]))
@@ -796,6 +831,8 @@ def build_native_environment(root,config,claim,*,recovery=False,evaluation=None,
             postures=[postures[i] for i in idx]
         crouch_bank=np.asarray([p=='crouch' for p in postures],dtype=bool)
         kneel_bank=np.asarray([p=='kneel' for p in postures],dtype=bool)
+        if kneel_learning and recovery_mode=='mixed':
+            h.require(postures==['crouch']*4+['kneel']*4,'B_MIXED_TRAIN_BANK')
     h.require(evaluation is None or (type(evaluation) is tuple and len(evaluation)==2 and
               evaluation[0] in (0.,math.pi) and evaluation[1] in (.2,.6)),'TERRAIN_EVAL_SCOPE')
     scope=dict(vars(joystick),terrain_height=local_height,terrain_reset=rotate_reset)
@@ -944,7 +981,13 @@ def build_native_environment(root,config,claim,*,recovery=False,evaluation=None,
             flat=jp.all(self.mjx_model.geom_quat[self._floor_geom_id,1:]==0)
             seeded=(jax.random.bernoulli(k1,.5)&flat if recovery_mode=='mixed'
                     else jp.asarray(recovery_mode in ('seeded','prone','supine','left','right','crouch','kneel'))&flat)
-            ix=jax.random.randint(k2,(),0,len(qbank))
+            if kneel_learning and recovery_mode=='mixed':
+                # 75% flat lanes; 2/3 of flat lanes seeded, 3/4 of seeded kneel.
+                # Expectations, not exact realized reset counts.
+                k3,k4=jax.random.split(k2)
+                seeded=jax.random.bernoulli(k1,2/3)&flat
+                ix=jax.random.randint(k3,(),0,4)+4*jax.random.bernoulli(k4,.75).astype(jp.int32)
+            else:ix=jax.random.randint(k2,(),0,len(qbank))
             fallen=jp.asarray(qbank)[ix].at[:2].add(qpos[:2])
             # MJX kinematics uses qpos - qpos0. Transport the settled CPU
             # joint angles into the lane's randomized reference coordinates.
@@ -1012,6 +1055,11 @@ def build_native_environment(root,config,claim,*,recovery=False,evaluation=None,
                 if functional_handoff:
                     s=s.replace(info={**s.info,'terrain_a5_window':a5_window_initial(jp)})
                     events.update({k:jp.asarray(0.,jp.float32) for k in A5_EVENTS})
+                if kneel_learning:
+                    s=s.replace(info={**s.info,'terrain_b_kneel':kneeling})
+                    events.update({k:jp.asarray(0.,jp.float32) for k in B_EVENTS+B_VALUES})
+                    metrics['terrain_valid']*=((metrics['terrain_ctrl_excess']<=1e-6)&
+                        (metrics['terrain_joint_excess']<=1e-6)).astype(jp.float32) if recovery_mode=='mixed' else 1.
                 ev=recovery_metrics(jp,events)
                 s=s.replace(info={**s.info,'terrain_recovery':carry,
                                   **{k:v for k,v in ev.items()}},
@@ -1170,6 +1218,34 @@ def build_native_environment(root,config,claim,*,recovery=False,evaluation=None,
                     events.update(functional_handoff=pulse,post_handoff_control=post_functional,
                                   post_handoff_fall=post_functional&relapsed)
                     s=s.replace(info={**s.info,'terrain_a5_window':window})
+                if kneel_learning:
+                    kneel=state.info['terrain_b_kneel']
+                    seeded=state.info['terrain_seeded_start']
+                    stand=kneel&~post_functional&~prior['paid']&(prior['phase']==FALLEN)
+                    before=recovery_contact_loads(jp,self,state.data,kneel=True)
+                    def potential(w,l):
+                        return b_kneel_potential(jp,w['height'],w['up'],
+                            jp.stack((l['terrain_left_normal_n'],l['terrain_right_normal_n'])),
+                            jp.stack((l['terrain_left_shin_n'],l['terrain_right_shin_n'])),l['terrain_bodyweight_n'])
+                    pp=potential(pre,before);pn=potential(post,metrics)
+                    delta,penalty=b_reward_terms(jp,active=stand,terminal=terminal,
+                        pre_potential=pp,post_potential=pn,joint_excess=metrics['terrain_joint_excess'])
+                    reward=(reward+delta-penalty).astype(s.reward.dtype)
+                    bvalid=jp.isfinite(pp)&jp.isfinite(pn)&jp.isfinite(reward)&(before['terrain_contact_load_valid']==1)
+                    metrics['terrain_valid']*=bvalid.astype(jp.float32)
+                    terminal=terminal|~bvalid
+                    events['fatal']=events['fatal']|~bvalid;events['fatal_invalid']=events['fatal_invalid']|~bvalid
+                    for key in ('success','physical_fall_success','seeded_getup_success','curriculum_success','stabilized','functional_handoff'):
+                        events[key]=events[key]&bvalid
+                    carry['paid']=jp.where(bvalid,carry['paid'],prior['paid'])
+                    excess=metrics['terrain_joint_excess'];bw=metrics['terrain_bodyweight_n']
+                    events.update(b_kneel_control=kneel,b_crouch_control=seeded&~kneel,b_nominal_control=~seeded,
+                        b_kneel_stabilized=kneel&events['stabilized'],b_kneel_handoff=kneel&events['functional_handoff'],
+                        b_joint_excess_control=excess>1e-6,b_kneel_joint_excess_control=kneel&(excess>1e-6),
+                        b_kneel_loaded_feet=kneel&(metrics['terrain_left_normal_n']>.01*bw)&(metrics['terrain_right_normal_n']>.01*bw),
+                        b_kneel_shin_unloaded=kneel&(metrics['terrain_left_shin_n']+metrics['terrain_right_shin_n']<=.01*bw),
+                        b_joint_excess_rad=excess,b_kneel_height=jp.where(kneel,post['height'],0.),
+                        b_stand_delta=delta,b_joint_penalty=penalty)
                 ev=recovery_metrics(jp,events)
                 s=s.replace(reward=reward,done=terminal.astype(s.done.dtype),obs=next_obs,
                     info={**s.info,'command':next_cmd,'terrain_recovery':carry,
