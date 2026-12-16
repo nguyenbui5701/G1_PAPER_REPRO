@@ -426,6 +426,7 @@ def evaluation_scan(jax,jp,env,policy,params,init,horizon,*,recovery=False):
         # Do not accept a step just because its underlying operands were
         # finite: squared tracking/derived reductions can also overflow.
         good=(after.metrics['terrain_valid']==1)&jp.all(jp.isfinite(values),axis=-1)
+        good=good&jp.all(jp.isfinite(action),axis=-1)&jp.isfinite(after.reward)
         proposed=sums+values
         good=good&jp.all(jp.isfinite(proposed),axis=-1)
         valid=live&good
