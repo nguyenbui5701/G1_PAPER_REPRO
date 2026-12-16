@@ -2385,7 +2385,7 @@ def main():
         import unittest
         suite=unittest.defaultTestLoader.loadTestsFromName('research.active_recovery.test_terrain_recovery.TerrainRecoveryTest')
         tests=unittest.TextTestRunner(verbosity=2).run(suite)
-        need(tests.wasSuccessful() and tests.testsRun>=37,'B2_FOCUSED_REGRESSIONS')
+        need(tests.wasSuccessful() and tests.testsRun>=38,'B2_FOCUSED_REGRESSIONS')
         plan=make_b2_plan()
         raw=canonical(plan);digest=sha(raw)
         path=STORAGE/('iarl_v1_terrain_plan_'+digest+'.json')
