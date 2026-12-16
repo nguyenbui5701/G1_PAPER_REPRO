@@ -349,7 +349,7 @@ def project_c1(np,model,action,q,v,reach_lo,reach_hi,*,archived_target=False,mot
     if point_feedback:result['point_feedback_only']=True
     return result
 
-def read_projection(np,model,action,q,v,reach_lo,reach_hi,p,*,archived_target=False,motion_bounds=None,point_feedback=False,proposal_outside_joint=False):
+def read_projection(np,model,action,q,v,reach_lo,reach_hi,p,*,archived_target=False,motion_bounds=None,point_feedback=False,proposal_outside_joint=False,_scalar_reference=False):
     """Independent projection replay; scalar historical and vector typed batches.
 
     The batched path uses distinct NumPy operations in the original scalar
@@ -382,7 +382,8 @@ def read_projection(np,model,action,q,v,reach_lo,reach_hi,p,*,archived_target=Fa
     if typed:fields['force_rounding_bound']=np.float64
     need(set(p)==set(fields)|extra|{'schema','reachability_certified','runtime_authorized'} and p['schema']==SCHEMA and p['reachability_certified'] is False and p['runtime_authorized'] is False,'R4 packet')
     for k,d in fields.items():need(isinstance(p[k],np.ndarray) and p[k].shape==a.shape and p[k].dtype==d and np.isfinite(p[k]).all(),'R4 packet '+k)
-    if typed and a.ndim==2:
+    need(type(_scalar_reference) is bool,'R4 scalar reference scope')
+    if typed and a.ndim==2 and not _scalar_reference:
         # Preserve the scalar operation order and directed FP32 rounding.
         magnitude=np.maximum(abs(slo),abs(shi))+np.maximum(abs(x),abs(y))
         need(np.all(g*magnitude<float(np.finfo(np.float32).max)/4),
