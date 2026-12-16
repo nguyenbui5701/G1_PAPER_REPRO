@@ -1584,3 +1584,5 @@ B2-R4 now authenticates the probe joint range against the admitted-model receipt
 
 ### B3 pinned lab integration STOP
 B3 PPO projection collects the emitted bridge/bilateral control, stabilization and handoff counts through the existing rollout metrics. Earlier stage projection remains byte-identical. B3 bridge admissibility remains held.
+
+- v2.6.14-V1 (2026-12-16 ICT): B3-R2 bridge-only bounded interior COM/support FK initialization; balanced side budget, unchanged physical gates, preserve Codex collector fix and all previous-stage paths. Full 49 regressions and new exact digest required.

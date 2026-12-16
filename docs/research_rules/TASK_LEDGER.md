@@ -1645,3 +1645,5 @@ B2-R4 EDIT-FIRST correction 356bbf02 in terrain_runtime.py and the existing join
 
 ### B3 pinned lab integration STOP
 B3 pinned lab integration verified the full focused suite and found a CPU half-kneel admission blocker before any native reset or train call. Closed the independent software issue in 9af82f4b. No released Owner execution digest.
+
+- 2026-12-16 ICT — B3-R2 held bridge seed correction after 384/0 physical STOP. Evidence and 1000 interior/16 side-order fixture results in CURRENT_STATE/ACTIVE_EXPERIMENT; 49 focused tests and native CPU/MJX integration pending. No training dispatched.

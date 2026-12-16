@@ -867,6 +867,14 @@ def make_b3_plan():
         b3_support=True,curriculum_stage='B3_SUPPORT_STRATIFIED_CACHED_RESET',
         b3_contract=dict(schema='IARL_V1_B3_SUPPORT_1',bank_seeds=[2602150,2602151],
             bank_poses=4,bank_attempt_cap=384,bank_settle_seconds=.8,
+            bank_side_attempt_cap=192,bank_seed_method='bounded COM/sole/opposite-shin FK fit',
+            bank_fk_max_nfev=32,bank_seed_margin_cap_rad=.12,
+            prior_bank_stop=dict(archive_sha256='e47b8c502d3a8e91c49ae6aa30298de08bb3c87f7b1e811ff877035d18463eb6',
+                source='46ed97941db78b7df38317b41fc340724573d6e7',
+                integration_head='67d87a657f730ee5e67d20304017aefdec22da83',
+                bank_log_sha256='fb3e5f9e68aa6020299434448758a47e528f18069b70fe349ec5b1ead2af6a01',
+                attribution_sha256='c5af258a546d10218f2cf2a0b13e6b8505f0914733cbeb66e1d79b697487e578',
+                attempted=384,admitted=0,matching_side=18,zero_sgd=True),
             minimum_support_bw=.50,minimum_foot_bw=.10,minimum_shin_bw=.01,
             minimum_support_coverage=.50,comparison_tolerance=1e-6,
             reward='B2 height and upright potential gated by measured foot+shin load; other terms unchanged',
@@ -1658,7 +1666,18 @@ def b3_read_bank(slot,plan,name,pin):
     for i,w in enumerate(x['contact_witnesses']):
         bw=w['bodyweight_n']
         need(w['accepted'] is True and w['posture']=='bridge' and
-             0<=w['attempt']<c['bank_attempt_cap'] and np.isfinite(bw) and bw>0 and
+             0<=w['attempt']<c['bank_attempt_cap'] and w['attempt']%2==i%2 and
+             w['requested_side']==w['measured_side']==i%2 and
+             1<=w['fk_nfev']<=c['bank_fk_max_nfev'] and
+             np.isfinite([w['fk_cost'],w['fk_support_height_delta_m'],w['fk_com_error_m'],
+                 w['fk_foot_up'],w['fk_estimated_pelvis_z'],w['initial_margin_rad'],
+                 w['position_margin_rad'],w['control_margin_rad']]).all() and
+             w['initial_margin_rad']>=.05-1e-6 and
+             0<=w['position_margin_joint']<29 and 0<=w['control_margin_joint']<29 and
+             abs(w['min_target_position_margin_rad']-min(w['position_margin_rad'],w['control_margin_rad']))<=1e-12 and
+             abs(w['position_margin_rad']-float(np.min(np.minimum(x['qpos'][i,7:]-lo,hi-x['qpos'][i,7:]))))<=1e-6 and
+             abs(w['control_margin_rad']-float(np.min(np.minimum(x['ctrl'][i]-lo,hi-x['ctrl'][i]))))<=1e-6 and
+             np.isfinite(bw) and bw>0 and
              int(tr.b3_bridge_side(np,np.asarray(w['foot_normal_n']),np.asarray(w['shin_normal_n']),bw))==i%2 and
              .20<=w['pelvis_z']<.55 and w['up']>=.70 and w['normal_n']>.5*bw and
              not w['other_ground_active'] and w['other_ground_n']<=.01*bw and
@@ -2874,7 +2893,7 @@ def main():
         import unittest
         suite=unittest.defaultTestLoader.loadTestsFromName('research.active_recovery.test_terrain_recovery.TerrainRecoveryTest')
         tests=unittest.TextTestRunner(verbosity=2).run(suite)
-        need(tests.wasSuccessful() and tests.testsRun>=47,'B3_FOCUSED_REGRESSIONS')
+        need(tests.wasSuccessful() and tests.testsRun>=49,'B3_FOCUSED_REGRESSIONS')
         plan=make_b3_plan()
         raw=canonical(plan);digest=sha(raw)
         path=STORAGE/('iarl_v1_terrain_plan_'+digest+'.json')

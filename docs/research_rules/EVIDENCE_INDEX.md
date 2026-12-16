@@ -1872,3 +1872,6 @@ B2-R4 pre-correction lab archive /data/nguyenbui/iarl/iarl_v1_b2_plan_C8XtyUe0.t
 
 ### B3 pinned lab integration STOP
 B3 CPU bridge STOP /data/nguyenbui/iarl/iarl_v1_b3_integration_bMKmH1DT/bank.log SHA256 fb3e5f9e68aa6020299434448758a47e528f18069b70fe349ec5b1ead2af6a01. Attempt attribution bank_attribution.json in the same directory SHA256 c5af258a546d10218f2cf2a0b13e6b8505f0914733cbeb66e1d79b697487e578. Source 46ed97941db78b7df38317b41fc340724573d6e7. Preserved R4 STOP and retained banks.
+
+### B3-R2 independent archive review
+Owner archive SHA256 e47b8c502d3a8e91c49ae6aa30298de08bb3c87f7b1e811ff877035d18463eb6, integration.log cc405146525499b18523ecfb75f24d63ff4b4243b8109bb55863516e19595b1c, bank.log fb3e5f9e68aa6020299434448758a47e528f18069b70fe349ec5b1ead2af6a01, bank_attribution.json c5af258a546d10218f2cf2a0b13e6b8505f0914733cbeb66e1d79b697487e578, final_projection.log f70efb8a7d749d51af5ee91e4f22e4097876cff6d6ec297b81c4808585dd0db1; plan.log 1254a889bd2e6e248160576643f3a11646549c26e5d2cde8bdfd5d46eaaf69df. All 384 rows independently parsed. Physical STOP retained; no new empirical admission.

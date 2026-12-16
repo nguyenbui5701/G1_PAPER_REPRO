@@ -790,6 +790,29 @@ class TerrainRecoveryTest(unittest.TestCase):
             b3_probe_report(np,arrays,probe,contract)
 
 
+    def test_b3_seed_bounds_interior_without_model_mutation(self):
+        from .terrain_recovery import b3_seed_bounds
+        lo=np.full(29,-1.);hi=np.full(29,1.);lo[0]=-.15;hi[0]=.15
+        old_lo=lo.copy();old_hi=hi.copy()
+        a,b=b3_seed_bounds(np,lo,hi)
+        np.testing.assert_array_equal(lo,old_lo);np.testing.assert_array_equal(hi,old_hi)
+        np.testing.assert_allclose(a[1:],-.88)
+        np.testing.assert_allclose(b[1:],.88)
+        self.assertAlmostEqual(a[0],-.075);self.assertAlmostEqual(b[0],.075)
+        hi[0]=-.04
+        with self.assertRaisesRegex(ValueError,'B3_SEED_INTERIOR'):
+            b3_seed_bounds(np,lo,hi)
+
+    def test_b3_bridge_order_independent_side_completion(self):
+        from .terrain_recovery import b3_bridge_order
+        for sides in ([0,0,1,1],[1,1,0,0],[1,0,0,1],[0,1,0,1]):
+            order=b3_bridge_order(sides)
+            self.assertEqual([sides[i] for i in order],[0,1,0,1])
+            self.assertEqual(sorted(order),list(range(4)))
+        for sides in ([0,0,0,1],[1,1,1,1],[0,1],[-1,0,1,1]):
+            with self.assertRaisesRegex(ValueError,'B3_BRIDGE_BALANCE'):
+                b3_bridge_order(sides)
+
 
 if __name__=="__main__":
     unittest.main()

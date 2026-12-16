@@ -1621,6 +1621,102 @@ def build_fallen_bank(mujoco,model,*,seed=2601630,per_posture=2,model_sha256=Non
                 model_sha256=model_sha256,contact_witnesses=witnesses)
 
 
+def b3_seed_bounds(np,lo,hi):
+    """Interior seed only; do not change compiled physical ranges."""
+    lo=np.asarray(lo);hi=np.asarray(hi)
+    if lo.shape!=(29,) or hi.shape!=(29,) or not np.all(np.isfinite(lo)&np.isfinite(hi)):
+        raise ValueError('B3_SEED_RANGE')
+    margin=np.minimum(.12,.25*(hi-lo))
+    if np.any(margin<.05):raise ValueError('B3_SEED_INTERIOR')
+    return lo+margin,hi-margin
+
+
+def b3_bridge_order(sides):
+    """Exactly two poses per side, in the existing mixed-bank ABI order."""
+    a=[i for i,v in enumerate(sides) if v==0]
+    b=[i for i,v in enumerate(sides) if v==1]
+    if len(sides)!=4 or len(a)!=2 or len(b)!=2:raise ValueError('B3_BRIDGE_BALANCE')
+    return [a[0],b[0],a[1],b[1]]
+
+
+def b3_balanced_bridge_seed(mujoco,model,d,q,lo,hi,feet,shins,plant,rng):
+    """Bounded CPU FK fit, not a dynamic equilibrium or admission proof.
+
+    Fit the planted sole and opposite shin to a common support plane and
+    place projected COM between them. All variables stay inside the original
+    joint/ctrl intersection with an interior seed buffer. Native settling
+    still determines acceptance; no state/control modification after it.
+    """
+    import numpy as np
+    from scipy.optimize import least_squares
+    low,high=b3_seed_bounds(np,lo,hi)
+    q=q.copy();q[7:]=np.clip(q[7:],low,high)
+    sides=('left','right')
+    names=[s+'_'+j+'_joint' for s in sides for j in
+           ('hip_pitch','hip_roll','hip_yaw','knee','ankle_pitch','ankle_roll')]
+    names+=['waist_pitch_joint']
+    ids=np.asarray([int(model.joint(n).qposadr[0]) for n in names])
+    if np.any(ids<7) or len(set(ids.tolist()))!=len(ids):raise ValueError('B3_SEED_JOINT_ABI')
+    foot=feet[plant];shin=shins[1-plant]
+    for g in feet:
+        if int(model.geom_type[g])!=int(mujoco.mjtGeom.mjGEOM_BOX):raise ValueError('B3_FOOT_GEOMETRY')
+    for g in shins:
+        if int(model.geom_type[g])!=int(mujoco.mjtGeom.mjGEOM_CAPSULE):raise ValueError('B3_SHIN_GEOMETRY')
+    # The geometric target is randomized, while the side schedule is balanced.
+    fraction=float(rng.uniform(.55,.80))
+    flex=float(rng.uniform(.8,1.75));ratio=float(rng.uniform(.40,.65))
+    q[ids[6*plant]]=-ratio*flex;q[ids[6*plant+3]]=flex
+    q[ids[6*plant+4]]=-(1.-ratio)*flex
+    other=1-plant
+    q[ids[6*other]]=rng.uniform(-.40,.15)
+    q[ids[6*other+3]]=rng.uniform(1.45,2.20)
+    q[ids[6*other+4]]=rng.uniform(-.20,.40)
+    q[7:]=np.clip(q[7:],low,high)
+    lb=np.r_[[-.25,-.30],low[ids-7]]
+    ub=np.r_[[.25,.30],high[ids-7]]
+    x0=np.clip(np.r_[0.,0.,q[ids]],lb,ub)
+    def geometry(x):
+        d.qpos[:]=q
+        roll,pitch=x[:2];cr,sr=np.cos(roll*.5),np.sin(roll*.5)
+        cp,sp=np.cos(pitch*.5),np.sin(pitch*.5)
+        d.qpos[3:7]=(cr*cp,sr*cp,cr*sp,-sr*sp)
+        d.qpos[ids]=x[2:]
+        mujoco.mj_kinematics(model,d);mujoco.mj_comPos(model,d)
+        def box_bottom(g):
+            R=d.geom_xmat[g].reshape(3,3)
+            return float(d.geom_xpos[g,2]-np.abs(R[2])@model.geom_size[g])
+        def capsule_bottom(g):
+            R=d.geom_xmat[g].reshape(3,3)
+            return float(d.geom_xpos[g,2]-model.geom_size[g,0]-abs(R[2,2])*model.geom_size[g,1])
+        fl=box_bottom(foot);sl=capsule_bottom(shin)
+        foot_R=d.geom_xmat[foot].reshape(3,3)
+        foot_xy=d.geom_xpos[foot,:2]-foot_R[:2,2]*model.geom_size[foot,2]
+        axis=d.geom_xmat[shin].reshape(3,3)[:,2]
+        # Smooth endpoint selection near a horizontal capsule.
+        shin_xy=d.geom_xpos[shin,:2]-axis[:2]*model.geom_size[shin,1]*np.tanh(axis[2]/.08)
+        support=fraction*foot_xy+(1.-fraction)*shin_xy
+        com=d.subtree_com[0,:2]-support
+        unwanted=np.array([box_bottom(feet[1-plant]),capsule_bottom(shins[plant])])-min(fl,sl)
+        height=float(d.qpos[2]+.002-min(fl,sl))
+        return fl,sl,foot_R[:,2],com,unwanted,height
+    def residual(x):
+        fl,sl,normal,com,unwanted,height=geometry(x)
+        # SI-scaled soft geometric objectives, not new physical pass gates.
+        return np.r_[(fl-sl)/.015,normal[:2]/.10,max(0.,.95-normal[2])/.10,
+                     com/.025,np.maximum(.015-unwanted,0.)/.015,
+                     max(0.,.32-height)/.04,max(0.,height-.52)/.04,
+                     .08*(x-x0)]
+    fit=least_squares(residual,x0,bounds=(lb,ub),max_nfev=32,
+                      ftol=1e-5,xtol=1e-5,gtol=1e-5)
+    fl,sl,normal,com,unwanted,height=geometry(fit.x)
+    if not np.isfinite(d.qpos).all() or not np.isfinite(fit.fun).all():
+        raise RuntimeError('B3_SEED_NONFINITE')
+    return dict(fk_cost=float(fit.cost),fk_nfev=int(fit.nfev),fk_support_height_delta_m=float(fl-sl),
+                fk_com_error_m=float(np.linalg.norm(com)),fk_foot_up=float(normal[2]),
+                fk_unwanted_clearance_m=unwanted.tolist(),fk_estimated_pelvis_z=height,
+                initial_margin_rad=float(min(np.min(d.qpos[7:]-lo),np.min(hi-d.qpos[7:]))))
+
+
 def build_crouch_bank(mujoco,model,*,seed,model_sha256,per_posture=4,posture='crouch'):
     """Physical crouch or bilateral shin-supported kneel starts.
     Same native PD settling; no reference motion or reset earns success."""
@@ -1641,68 +1737,46 @@ def build_crouch_bank(mujoco,model,*,seed,model_sha256,per_posture=4,posture='cr
     if np.any(lo>=hi):raise RuntimeError('CROUCH_TARGET_BOUNDS')
     joints={name:model.joint(name).qposadr[0] for name in
         [side+'_'+part+'_joint' for side in ('left','right') for part in ('hip_pitch','knee','ankle_pitch')]}
-    qs=[];vs=[];ctrls=[];rows=[]
+    qs=[];vs=[];ctrls=[];rows=[];bridge_sides=[]
     bw=float(model.body_mass.sum()*abs(model.opt.gravity[2]))
     waist=model.joint('waist_pitch_joint').qposadr[0]
     shoulders=[model.joint(side+'_shoulder_pitch_joint').qposadr[0] for side in ('left','right')]
     reference_jitter=.05  # Maximum offset from the pinned V1 randomizer.
     for attempt in range(per_posture*(96 if kneel else 32)):
+        # Equal independent search budget per side; one failure cannot starve the other.
+        plant=attempt%2 if bridge else -1
+        if bridge and bridge_sides.count(plant)>=2:continue
         q=base.copy()
         bend=rng.uniform(.16,.60) if not kneel else rng.uniform(1.45,2.20)
         q[waist]+=rng.uniform(0.,.28)
         q[shoulders]-=.65
         d=mujoco.MjData(model)
-        # Balance the initial center of mass within the foot boxes. The
-        # opposite hip/ankle offsets keep the initial foot pitch unchanged.
-        lower,upper=-.35,.35
-        for _ in range(12 if not kneel else 1):
-            balance=(lower+upper)*.5
-            d.qpos[:]=q
-            for side in ('left','right'):
-                if bridge and side==('left','right')[len(qs)%2]:
-                    # Plant one foot under a bent leg; keep approximate foot pitch.
-                    hip=rng.uniform(-.85,-.35);knee=rng.uniform(.85,1.50)
-                    d.qpos[joints[side+'_hip_pitch_joint']]=hip
-                    d.qpos[joints[side+'_knee_joint']]=knee
-                    d.qpos[joints[side+'_ankle_pitch_joint']]=-hip-knee+rng.uniform(-.08,.08)
-                elif kneel:
-                    # Deep knee flexion, upright-ish thigh, plantarflexion.
-                    # Candidate is only a geometric seed; admit measured load after settling.
-                    d.qpos[joints[side+'_hip_pitch_joint']]=rng.uniform(-.45,.15)
-                    d.qpos[joints[side+'_knee_joint']]=bend+rng.uniform(-.035,.035)
-                    d.qpos[joints[side+'_ankle_pitch_joint']]=rng.uniform(-.25,.45)
-                else:
-                    d.qpos[joints[side+'_hip_pitch_joint']]-=bend*.5-balance
-                    d.qpos[joints[side+'_knee_joint']]+=bend
-                    d.qpos[joints[side+'_ankle_pitch_joint']]-=bend*.5+balance
-            mujoco.mj_kinematics(model,d)
-            mujoco.mj_comPos(model,d)
-            support_x=(d.geom_xpos[feet[0],0]+d.geom_xpos[feet[1],0])*.5-.025
-            if d.subtree_com[0,0]>support_x:upper=balance
-            else:lower=balance
+        seed_fit={}
         if bridge:
-            # Fit the planted sole to the opposite shin using CPU FK before
-            # settling. No result is accepted based on this geometric guess.
-            plant=len(qs)%2;side=('left','right')[plant]
-            hip_i,knee_i,ankle_i=(joints[side+'_'+part+'_joint']
-                                  for part in ('hip_pitch','knee','ankle_pitch'))
-            other=shins[1-plant]
-            if int(model.geom_type[other])!=int(mujoco.mjtGeom.mjGEOM_CAPSULE):
-                raise RuntimeError('B3_SHIN_GEOMETRY')
-            best=None;ratio=rng.uniform(.38,.65);pitch=rng.uniform(-.08,.08)
-            for flex in np.linspace(.45,2.25,19):
-                d.qpos[hip_i]=-ratio*flex
-                d.qpos[knee_i]=flex
-                d.qpos[ankle_i]=-(1.-ratio)*flex+pitch
-                d.qpos[7:]=np.clip(d.qpos[7:],lo,hi)
+            seed_fit=b3_balanced_bridge_seed(mujoco,model,d,q,lo,hi,feet,shins,plant,rng)
+        else:
+            # Balance the initial center of mass within the foot boxes. The
+            # opposite hip/ankle offsets keep the initial foot pitch unchanged.
+            lower,upper=-.35,.35
+            for _ in range(12 if not kneel else 1):
+                balance=(lower+upper)*.5
+                d.qpos[:]=q
+                for side in ('left','right'):
+                    if kneel:
+                        # Deep knee flexion, upright-ish thigh, plantarflexion.
+                        # Candidate is only a geometric seed; admit measured load after settling.
+                        d.qpos[joints[side+'_hip_pitch_joint']]=rng.uniform(-.45,.15)
+                        d.qpos[joints[side+'_knee_joint']]=bend+rng.uniform(-.035,.035)
+                        d.qpos[joints[side+'_ankle_pitch_joint']]=rng.uniform(-.25,.45)
+                    else:
+                        d.qpos[joints[side+'_hip_pitch_joint']]-=bend*.5-balance
+                        d.qpos[joints[side+'_knee_joint']]+=bend
+                        d.qpos[joints[side+'_ankle_pitch_joint']]-=bend*.5+balance
                 mujoco.mj_kinematics(model,d)
-                g=feet[plant]
-                foot_low=float(d.geom_xpos[g,2]-np.abs(d.geom_xmat[g].reshape(3,3)[2])@model.geom_size[g])
-                shin_low=float(d.geom_xpos[other,2]-model.geom_size[other,0]-
-                               abs(d.geom_xmat[other].reshape(3,3)[2,2])*model.geom_size[other,1])
-                gap=abs(foot_low-shin_low)
-                if best is None or gap<best[0]:best=(gap,d.qpos.copy())
-            d.qpos[:]=best[1]
+                mujoco.mj_comPos(model,d)
+                support_x=(d.geom_xpos[feet[0],0]+d.geom_xpos[feet[1],0])*.5-.025
+                if d.subtree_com[0,0]>support_x:upper=balance
+                else:lower=balance
         d.qpos[7:]=np.clip(d.qpos[7:],lo,hi)
         d.ctrl[:]=d.qpos[7:]
         mujoco.mj_kinematics(model,d)
@@ -1742,7 +1816,7 @@ def build_crouch_bank(mujoco,model,*,seed,model_sha256,per_posture=4,posture='cr
                     not nonfoot_active and other<=.01*bw)
         if bridge:
             side=b3_bridge_side(np,np.asarray(list(loads.values())),np.asarray(list(shin_loads.values())),bw)
-            posture_ok=(.20<=z<.55 and up>=.70 and int(side)==len(qs)%2 and
+            posture_ok=(.20<=z<.55 and up>=.70 and int(side)==plant and
                         not other_active and other_ground<=.01*bw)
         ok=bool(posture_ok and total>.5*bw and range_margin>=reference_jitter and
                 dist>=-.08 and gap>.005 and np.isfinite(d.qpos).all() and
@@ -1752,13 +1826,23 @@ def build_crouch_bank(mujoco,model,*,seed,model_sha256,per_posture=4,posture='cr
                  foot_normal_n=list(loads.values()),shin_normal_n=list(shin_loads.values()),
                  other_ground_n=other_ground,other_ground_active=bool(other_active),bodyweight_n=bw,root_speed=root_speed,
                  max_joint_speed=joint_speed,min_target_position_margin_rad=range_margin,accepted=ok)
+        if bridge:
+            q_margin=np.minimum(d.qpos[7:]-lo,hi-d.qpos[7:])
+            ctrl_margin=np.minimum(d.ctrl-lo,hi-d.ctrl)
+            row.update(requested_side=plant,measured_side=int(side),**seed_fit,
+                position_margin_rad=float(np.min(q_margin)),position_margin_joint=int(np.argmin(q_margin)),
+                control_margin_rad=float(np.min(ctrl_margin)),control_margin_joint=int(np.argmin(ctrl_margin)))
         print('RECOVERY_INTERMEDIATE_ATTEMPT',seed,row,flush=True)
         if ok:
             q=d.qpos.copy();q[:2]=0.
             qs.append(q.astype(np.float32));vs.append(d.qvel.astype(np.float32))
             ctrls.append(d.ctrl.astype(np.float32));rows.append(row)
+            if bridge:bridge_sides.append(plant)
             if len(qs)==per_posture:break
     if len(qs)!=per_posture:raise RuntimeError('MISSING_PHYSICAL_'+posture.upper())
+    if bridge:
+        order=b3_bridge_order(bridge_sides)
+        qs,vs,ctrls,rows=([values[i] for i in order] for values in (qs,vs,ctrls,rows))
     bank=dict(posture=['kneel' if bridge else posture]*per_posture,qpos=np.stack(qs),qvel=np.stack(vs),ctrl=np.stack(ctrls),
                 seed=seed,physical_settle=True,model_sha256=model_sha256,contact_witnesses=rows)
     if bridge:bank['bridge_side']=[0,1,0,1]
