@@ -5124,7 +5124,7 @@ def bind_wp2_model(api, root, inputs, r3_raw, *, research_cap=3,adaptive=False,s
                  for k in ('physical_accept','physical_finalize')),
              'WP5 actual collector preaccept dependency')
         return projected_env,factory
-    def retained_c2_input(full_data,scan_plan=None):
+    def retained_c2_input(full_data,scan_plan=None,*,profile_row=None):
         """Exact retained STOP input, shared by CPU and physical-only probes."""
         from .lf1_p1_chain import read_wp5_packet
         from .fullstate import decode_leaf_packet,leaf_packet
@@ -5134,8 +5134,15 @@ def bind_wp2_model(api, root, inputs, r3_raw, *, research_cap=3,adaptive=False,s
         if scan_plan is not None:
             need(scan_plan['schema']==WP5_C2_SCAN_PHYSICAL_SCOPE,'WP5 scan retained state scope')
             path=Path(scan_plan['retained_source']);pin=scan_plan['retained_source_pin']
+        if profile_row is not None:
+            _,_,_,seal,_,_,_=wp5_live_worker()
+            profile=seal['hardware_profile']
+            need(scan_plan is None and profile['schema']=='LF1_RETAINED_GROUPED_PROFILE_1' and
+                 profile_row in profile['retained_inputs']['inputs'],'WP5 grouped retained input claim')
+            path=Path(profile_row['pre_path']);pin=profile_row['pre_receipt']
         raw=read_wp5_packet(path,pin,268435456)
         need(scan_plan is None or b.sha(raw)==scan_plan['retained_logical_sha256'],'WP5 scan retained logical identity')
+        need(profile_row is None or b.sha(raw)==profile_row['pre_logical_sha256'],'WP5 grouped retained logical identity')
         _,stored=decode_leaf_packet(np,raw)
         leaves,tree=jax.tree_util.tree_flatten_with_path(full_data)
         need(len(leaves)==122,'WP5 C2 retained Data inventory')
@@ -5153,6 +5160,106 @@ def bind_wp2_model(api, root, inputs, r3_raw, *, research_cap=3,adaptive=False,s
         need(leaf_packet(jax,np,dict(state=pre,action=act,requested=req,proposal=proposal),268435456)==raw,
              'WP5 C2 retained input byte roundtrip')
         return pre,req,act,proposal
+
+    def retained_grouped_profile():
+        """One supervised forward-only matched probe. No collector or Euler."""
+        import time
+        from .lf1_p1_transaction import _exclusive_directory
+        from .lf1_p1_chain import write_packet
+        from .fullstate import leaf_packet
+        from .lf1_r4_diagnostic_binding import canon,sha
+        from .lf1_r4_r3_held import pack_exit
+        _,_,slot,seal,auth,_,_=wp5_live_worker()
+        profile=seal['hardware_profile'];digest=auth['plan_sha256']
+        need(profile['schema']=='LF1_RETAINED_GROUPED_PROFILE_1' and
+             compiled_forward is not None and not compiled_forward.cache and
+             search_rule==WP5_R5_SEARCH_RULE and jax.default_backend()=='gpu',
+             'WP5 grouped profile actual source scope')
+        rr=profile['recovery_reference']['rows'][0]
+        need(float(np.asarray(model.opt.tolerance))==rr['tolerance'] and
+             float(np.asarray(model.stat.meaninertia))==rr['meaninertia'],
+             'WP5 grouped profile actual model scale identity')
+        cap=32<<20
+        out=_exclusive_directory(slot/'grouped_probe')
+        inputs_out=_exclusive_directory(out/'inputs')
+        with jax.experimental.disable_x64():
+            template=api['mjx'].make_data(env.mjx_model)
+        template=wp2_prepare_carry(jax,jp,np,template,research_carry='M1')
+        full_data=jax.tree_util.tree_map(lambda x:jp.broadcast_to(x,(WP5_SHARD,)+x.shape),template)
+        states={};input_receipts={}
+        for row in profile['retained_inputs']['inputs']:
+            i=row['shard'];pre,_,_,proposal=retained_c2_input(full_data,profile_row=row)
+            state=pre.replace(ctrl=jp.asarray(proposal['applied']))
+            if i==11:state=compiled_forward.gather(state,jp.asarray([60],jp.int32))
+            states[i]=state
+            input_receipts[str(i)]=write_packet(inputs_out/('shard_%03d.leaf'%i),
+                leaf_packet(jax,np,dict(state=state),cap),cap)
+        def journal(path,lanes):
+            return WP2OperationJournal(_exclusive_directory(path/'control_00.operations'),digest,0,
+                full_control=True,wp5_lanes=lanes,compact=True,c2_held=True,lane_local=True)
+        def record(path,result):
+            solved,ex,meta,h=result
+            raw=leaf_packet(jax,np,dict(data=solved,exit=pack_exit(jp,ex),metadata=meta,history=h),cap)
+            return write_packet(path/'output.leaf',raw,cap)
+        groups=[];base=None;geometry=None
+        for width,rep,ids in wp5_grouped_profile_schedule():
+            wp5_live_worker()
+            directory=out/('w%03d_r%d'%(width,rep))
+            if not directory.exists():_exclusive_directory(directory)
+            paths=tuple(_exclusive_directory(directory/('shard_%03d'%i)) for i in ids)
+            journals=tuple(journal(path,64) for path in paths)
+            began=time.monotonic_ns()
+            parts,timing=compiled_forward.grouped_forward(tuple(states[i] for i in ids),
+                require_cached=bool(rep),_profile_journals=journals)
+            finished=time.monotonic_ns()
+            receipts={str(i):record(path,result) for i,path,result in zip(ids,paths,parts)}
+            groups.append(dict(width=width,repeat=rep,shards=list(ids),timing=timing,
+                wall_ns=finished-began,evidence_ns=time.monotonic_ns()-finished,outputs=receipts))
+            # Same actual 64-lane solved operands, exact three FK pose sets.
+            # Measure FK batching only, not the full geometry proposal or SPS.
+            if width==64 and rep==1 and ids==(1,):
+                solved=parts[0][0]
+                q,v,acc=jax.device_get((solved.qpos,solved.qvel,solved.qacc))
+                current=np.asarray(q,np.float64);wide=current.copy()
+                dt=float(np.float32(inputs['model']['timestep']))
+                wide[:,7:]+=dt*(np.asarray(v[:,6:],np.float64)+dt*np.asarray(acc[:,6:],np.float64))
+                rounded=wide.astype(np.float32).astype(np.float64)
+                began=time.monotonic_ns()
+                serial=np.concatenate(tuple(geometry_producer(x) for x in (current,wide,rounded)),axis=0)
+                serial_ns=time.monotonic_ns()-began
+                began=time.monotonic_ns()
+                batched=geometry_producer(np.concatenate((current,wide,rounded),axis=0))
+                batch_ns=time.monotonic_ns()-began
+                need(serial.tobytes()==batched.tobytes(),'WP5 grouped CPU FK exact parity')
+                geometry=dict(shard=1,poses=192,serial_ns=serial_ns,batch_ns=batch_ns,
+                    result_sha256=sha(serial.tobytes()),exact=True)
+            del parts
+        need(len(groups)==len(wp5_grouped_profile_schedule()) and geometry is not None,
+             'WP5 grouped profile schedule complete')
+        recovery=None
+        selected=profile['recovery_candidate']
+        if selected is not None:
+            wp5_live_worker()
+            stage=_WP5_ACTIVE_WORKER[4]
+            key=('recovery',11,60)
+            need(len(stage['dispatches'])==len(wp5_grouped_profile_schedule()) and key not in stage['dispatches']
+                 and profile['max_recovery_lane_forwards']==1,'WP5 single recovery reservation')
+            stage['dispatches'].add(key)
+            path=_exclusive_directory(out/'recovery')
+            a=np.asarray(selected['acceleration'],np.float64)
+            need(a.shape==(35,) and np.isfinite(a).all() and sha(a.tobytes())==selected['acceleration_sha256'],
+                 'WP5 recovery candidate acceleration identity')
+            state=states[11].replace(qacc_warmstart=jp.asarray(a[None,:],dtype=states[11].qacc_warmstart.dtype))
+            inp=write_packet(path/'input.leaf',leaf_packet(jax,np,dict(state=state),cap),cap)
+            op=journal(path,1)
+            op('BEGIN','forward',0,1,{})
+            result,timing=compiled_forward(state)
+            attempts,trials=map(int,jax.device_get(compiled_forward.counts(result[3])))
+            op('END','forward',0,1,dict(attempts=attempts,positive_trials=trials))
+            recovery=dict(input=inp,output=record(path,result),timing=timing,logical_lane=764)
+        return dict(schema='LF1_RETAINED_GROUPED_WORKER_1',inputs=input_receipts,groups=groups,
+            geometry=geometry,recovery=recovery,optimizer_updates=0,training_rows=0,
+            new_resets=0,new_integrations=0,production_sps_measured=False,training_authorized=False)
 
     def build_c2_scan(timing,*,point_joint_braking=False):
         """Compile lazily after durable scan BEGIN, then reuse the same executable."""
@@ -6004,7 +6111,7 @@ def bind_wp2_model(api, root, inputs, r3_raw, *, research_cap=3,adaptive=False,s
         archived_cases=archived_cases,run_matched=run_matched,dynamic_provider=dynamic_provider,
         bind_dynamic_environment=bind_dynamic_environment,
         reset_interface=reset_interface,wp5_abstract_interface=wp5_abstract_interface,
-        retained_c2_control=retained_c2_control,
+        retained_c2_control=retained_c2_control,retained_grouped_profile=retained_grouped_profile,
         c2_geometry_reference=geometry_reader,scan_timing=pilot_scan_timing,
         research_cap=research_cap,runtime_authorized=False,scientific_acceptance=False)
     if search_rule is not None:result['search_rule']=search_rule
