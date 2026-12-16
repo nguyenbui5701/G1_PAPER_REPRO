@@ -402,19 +402,28 @@ def write_continuation_state(path,jax,np,learner,shards,*,lanes,plan,parent,
     directory(path.parent)
     path.mkdir(exist_ok=False)
     logical=stored=0;keys=set();parts=[]
+    def allocation():
+        return sum(p.stat().st_blocks*512 for p in path.iterdir())+path.stat().st_blocks*512
+    def reserve(size):
+        fs=os.statvfs(path)
+        block=max(fs.f_frsize,4096)
+        charge=((size+block-1)//block+2)*block
+        need(stored+size<=storage_cap and allocation()+charge<=storage_cap and
+             fs.f_bavail*fs.f_frsize>=reserve_bytes+charge,
+             'continuation checkpoint storage STOP')
     def put(name,value):
         nonlocal logical,stored
         raw=leaf_packet(jax,np,value,PACKET_CAP)
         encoded=encode_wp5_packet(raw,PACKET_CAP)
-        fs=os.statvfs(path)
-        need(stored+len(encoded)<=storage_cap and
-             fs.f_bavail*fs.f_frsize>=reserve_bytes+len(encoded),
-             'continuation checkpoint storage STOP')
+        reserve(len(encoded))
         receipt=write_packet(path/name,encoded,PACKET_CAP)
         # Compare against the exact immutable producer bytes, including the
         # stored receipt; the independent restore never needs these bytes.
         read_wp5_packet(path/name,receipt,PACKET_CAP,expected=raw)
         logical+=len(raw);stored+=receipt['bytes']
+        fs=os.statvfs(path)
+        need(max(stored,allocation())<=storage_cap and fs.f_bavail*fs.f_frsize>=reserve_bytes,
+             'continuation checkpoint actual storage STOP')
         return dict(receipt=receipt,logical_bytes=len(raw),logical_sha256=sha(raw))
     shared=put('learner.leaf',learner)
     for i,shard in enumerate(shards):
@@ -431,16 +440,16 @@ def write_continuation_state(path,jax,np,learner,shards,*,lanes,plan,parent,
            counters=counters,learner=shared,shards=parts,
            logical_bytes=logical,stored_bytes=stored)
     raw=canonical(m)
+    reserve(len(raw))
+    receipt=write_packet(path/'manifest.pending',raw,MANIFEST_CAP)
     fs=os.statvfs(path)
-    need(stored+len(raw)<=storage_cap and fs.f_bavail*fs.f_frsize>=reserve_bytes+len(raw),
-         'continuation checkpoint manifest storage STOP')
-    # Account allocated bytes (including directory and filesystem block
-    # rounding) before making the manifest visible as a complete checkpoint.
-    allocated=sum(p.stat().st_blocks*512 for p in path.iterdir())+path.stat().st_blocks*512
-    bound=max(fs.f_frsize,4096)
-    need(allocated+((len(raw)+bound-1)//bound+2)*bound<=storage_cap,
-         'continuation checkpoint allocated storage STOP')
-    receipt=write_packet(path/'manifest.json',raw,MANIFEST_CAP)
+    need(max(stored+len(raw),allocation())<=storage_cap and fs.f_bavail*fs.f_frsize>=reserve_bytes,
+         'continuation checkpoint manifest allocation STOP')
+    # An incomplete or over-budget directory has no final manifest.
+    os.rename(path/'manifest.pending',path/'manifest.json')
+    fd=os.open(path,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
+    try:os.fsync(fd)
+    finally:os.close(fd)
     fd=os.open(path.parent,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
     try:os.fsync(fd)
     finally:os.close(fd)
