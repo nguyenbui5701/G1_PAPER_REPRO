@@ -356,7 +356,7 @@ def plan_for_digest(digest):
     saved=json.loads(raw)
     if saved['schema']==A2_SCHEMA:current=make_a2_plan()
     elif saved['schema']==EVAL_ONLY_SCHEMA:current=make_evaluation_plan()
-    elif saved['schema']==RECOVERY_SCHEMA:current=make_recovery_plan(saved['recovery_check']['path'])
+    elif saved['schema']==RECOVERY_SCHEMA:raise RuntimeError('A2_PPO_HELD_PENDING_FROZEN_SELECTION')
     else:current=make_plan()
     need(raw==canonical(current),'PLAN_DRIFT')
     return current,raw
@@ -437,7 +437,10 @@ def evaluation_scan(jax,jp,env,policy,params,init,horizon,*,recovery=False):
                                after.metrics['getup_support_switches']),axis=-1).astype(jp.int32)
             success_witness=jp.where(success[:,None],evidence,success_witness)
             streak=jp.stack(tuple(after.metrics['getup_'+k] for k in ('stable_ticks','tracking_ticks','support_switches')),axis=-1).astype(jp.int32)
-            best=jp.maximum(best,jp.where(valid[:,None],streak,0))
+            phase_mask=jp.stack((after.metrics['getup_stand_controls']>0,
+                                 after.metrics['getup_resume_controls']>0,
+                                 after.metrics['getup_resume_controls']>0),axis=-1)
+            best=jp.maximum(best,jp.where(valid[:,None]&phase_mask,streak,0))
         return (choose(valid,after,state),live_next,count,sums,fault,totals,first_event,success_witness,extrema,joint_extrema,best),None
     z=(init,jp.ones(n,jp.bool_),jp.zeros(n,jp.int32),
        jp.zeros((n,len(metrics)),jp.float32),jp.zeros(n,jp.bool_),
@@ -896,6 +899,10 @@ def evaluate_recovery(api,make_env,nets,original,candidate,slot,plan,*,arms=None
             # Select keys by the exact existing reset-index draw, before physics.
             pool=jax.random.split(jax.random.fold_in(jax.random.PRNGKey(plan['eval_seed']),100+group),256)
             def bank_index(key):
+                # Exact pinned Joystick.reset consumes four splits before
+                # the injected _terrain_seed_pose call. The Vmap wrapper
+                # and projected reset chain pass the lane key unchanged.
+                for _ in range(4):key,_=jax.random.split(key)
                 _,k2=jax.random.split(jax.random.fold_in(key,2601603))
                 return jax.random.randint(k2,(),0,4)
             indices=np.asarray(jax.vmap(bank_index)(pool))
@@ -904,8 +911,7 @@ def evaluate_recovery(api,make_env,nets,original,candidate,slot,plan,*,arms=None
             reset_keys=pool[np.asarray(chosen)]
         init=jax.jit(task.reset)(reset_keys);jax.block_until_ready(init)
         if plan.get('balanced_bank_repeats') and mode in ('crouch','prone','supine','left','right'):
-            # The pinned reset wrapper may split keys; select by the actual
-            # output below rather than assume the internal RNG path.
+            # Verify the actual reset output, not only the predicted RNG index.
             ids=np.asarray(init.info['terrain_seed_index'])
             need(np.array_equal(np.bincount(ids,minlength=4),np.full(4,repeats//4)),'A2_BALANCED_RESET')
         witness=jax.device_get(dict(initial_qpos=init.data.qpos,
@@ -980,7 +986,7 @@ def evaluate_recovery(api,make_env,nets,original,candidate,slot,plan,*,arms=None
 
 
 def evaluate_a2(api,slot,plan):
-    """Early worker branch: no optimizer, trainer import or SGD invocation."""
+    """Early worker branch: no optimizer initialization or PPO invocation."""
     jax,np,serialization=api['jax'],api['np'],api['serialization']
     original=load_recovery_parent(api,plan)
     arms=[('RECOVERY_R38',original)]
@@ -1091,7 +1097,7 @@ def recovery_check():
                 active_controls=ev['count'].tolist(),bank_indices=ev['seed_index'].tolist(),
                 initial_height=initial['initial_qpos'][:,2].tolist(),
                 maxima=[[float(x) if np.isfinite(x) else None for x in row] for row in ev['extrema']],
-                event_names=list(RECOVERY_EVENTS),event_totals=ev['event_totals'].tolist(),
+                event_names=list(RECOVERY_EVENTS+A2_DIAGNOSTICS),event_totals=ev['event_totals'].tolist(),
                 joint_extrema_order=['negative_target_min','target_max','negative_qpos_min','qpos_max','abs_force_max'],
                 joint_extrema=[[[float(x) if np.isfinite(x) else None for x in v] for v in row] for row in ev['joint_extrema']]))
             del e,t,k,other,ev
@@ -1296,7 +1302,13 @@ def main():
     group.add_argument('--run')
     group.add_argument('--worker')
     args=parser.parse_args()
-    if args.plan or args.eval_plan or args.recovery_plan or args.a2_eval_plan:
+    if args.recovery_plan:raise RuntimeError('A2_PPO_HELD_PENDING_FROZEN_SELECTION')
+    if args.a2_eval_plan:
+        import unittest
+        suite=unittest.defaultTestLoader.loadTestsFromName('research.active_recovery.test_terrain_recovery.TerrainRecoveryTest')
+        tests=unittest.TextTestRunner(verbosity=2).run(suite)
+        need(tests.wasSuccessful() and tests.testsRun>=13,'A2_FOCUSED_REGRESSIONS')
+    if args.plan or args.eval_plan or args.a2_eval_plan:
         plan=make_a2_plan() if args.a2_eval_plan else (make_recovery_plan(args.recovery_plan) if args.recovery_plan else (make_evaluation_plan() if args.eval_plan else make_plan()))
         raw=canonical(plan);digest=sha(raw)
         path=STORAGE/('iarl_v1_terrain_plan_'+digest+'.json')
