@@ -4,7 +4,7 @@ import numpy as np
 from .terrain_recovery import (RecoverySpec, recovery_initial, recovery_transition,
     slope_quaternion, plane_height, plane_normal, local_height, rotate_reset,
     slope_assignment, development_contract, recovery_proxy, recovery_contact_contract,
-    recovery_contact_loads, FLAT, FALLEN, STABILIZE, RESUMED)
+    recovery_contact_loads, progressive_target, progressive_potential, FLAT, FALLEN, STABILIZE, RESUMED)
 
 
 class TerrainRecoveryTest(unittest.TestCase):
@@ -33,6 +33,32 @@ class TerrainRecoveryTest(unittest.TestCase):
         self.assertEqual(loads['terrain_ground_normal_n'],36.)
         self.assertEqual(loads['terrain_nonfoot_normal_n'],26.)
         self.assertEqual(loads['terrain_bodyweight_n'],30.)
+
+    def test_progressive_mapping_bounded_and_nominal_exact(self):
+        default=np.array([0.,.4,-.3],np.float32)
+        action=np.array([1.,1.,-1.],np.float32)
+        joint=np.array([[-2.,2.],[-1.,.9],[-1.1,1.]],np.float32)
+        ctrl=np.array([[-1.4,1.4],[-.8,.8],[-.9,.9]],np.float32)
+        exact=progressive_target(np,default,action,joint,ctrl,.2,0.,False)
+        np.testing.assert_array_equal(exact,default+action*.5)
+        expanded=progressive_target(np,default,action,joint,ctrl,.2,0.,True)
+        np.testing.assert_allclose(expanded,[1.25,.8,-.9],atol=1e-6)
+        upright=progressive_target(np,default,action,joint,ctrl,.65,.90,True)
+        self.assertAlmostEqual(float(upright[0]),.5)
+        w=dict(height=np.float32(.2),up=np.float32(-.8),support_side=np.int32(-1))
+        self.assertGreater(progressive_potential(np,{**w,'up':np.float32(-.3)}),progressive_potential(np,w))
+
+    def test_crouch_success_never_counts_as_full_getup(self):
+        s,r=self.tick(recovery_initial(np),height=.5,up=.9,reset=True,curriculum_seed=True)
+        self.assertTrue(s['curriculum'])
+        self.assertFalse(s['seeded_fall'])
+        self.assertFalse(r['success'])
+        for _ in range(3):s,r=self.tick(s,command_norm=0.)
+        for k in range(4):s,r=self.tick(s,both_feet=False,support_side=1+k%2)
+        self.assertTrue(r['curriculum_success'])
+        self.assertFalse(r['seeded_getup_success'])
+        self.assertFalse(r['physical_fall_success'])
+        self.assertTrue(r['success'])
 
     def test_slope_sign(self):
         for deg in (0,5,-5,10,-10,15,-15):
