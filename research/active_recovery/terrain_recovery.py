@@ -400,8 +400,7 @@ def build_native_environment(root,config,claim,*,recovery=False,evaluation=None,
                     jp.where(seeded,ix,jp.asarray(-1,jp.int32)))
 
         def _terrain_seed_command(self,command,seeded):
-            return jp.where(seeded&(jp.linalg.norm(command[:2])<.1),
-                            jp.asarray([.2,0.,0.],jp.float32),command)
+            return jp.where(seeded,jp.asarray([.2,0.,0.],jp.float32),command)
 
         def _terrain_allow_refresh(self,info):
             carry=info['terrain_recovery']
@@ -454,6 +453,9 @@ def build_native_environment(root,config,claim,*,recovery=False,evaluation=None,
                 # Signed progress discourages repeated posture oscillation.
                 potential=lambda w:jp.clip(w['height']/.65,0.,1.)+jp.clip(w['up'],0.,1.)
                 progress=.20*(potential(post)-potential(pre))
+                # Bounded, signed progress through commanded walking.
+                resume_potential=lambda ticks:jp.clip(ticks/RecoverySpec().resume_ticks,0.,1.)
+                progress+=.10*(resume_potential(carry['tracking'])-resume_potential(prior['tracking']))
                 stabilized=(prior['phase']==FALLEN)&(carry['phase']==STABILIZE)&~terminal
                 # Pay stabilization at most once, even after relapse.
                 first_stabilized=stabilized&~prior['stabilized_once']
