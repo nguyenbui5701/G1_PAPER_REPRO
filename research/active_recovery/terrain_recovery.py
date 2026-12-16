@@ -78,7 +78,7 @@ def recovery_initial(xp):
     return dict(phase=xp.asarray(FLAT,i),stable=xp.asarray(0,i),
                 tracking=xp.asarray(0,i),age=xp.asarray(0,i),
                 seen_fall=xp.asarray(False),seeded_fall=xp.asarray(False),
-                paid=xp.asarray(False))
+                paid=xp.asarray(False),stabilized_once=xp.asarray(False))
 
 
 def recovery_transition(xp, old, *, height, up, angular_speed, tracking_error,
@@ -121,7 +121,8 @@ def recovery_transition(xp, old, *, height, up, angular_speed, tracking_error,
     # A relapsed lane must earn stabilization again.
     stable=xp.where(walk_upright,stable,0).astype(i)
     new=dict(phase=phase,stable=stable,tracking=tracking,age=age,
-             seen_fall=seen,seeded_fall=old['seeded_fall'],paid=old['paid']|success)
+             seen_fall=seen,seeded_fall=old['seeded_fall'],paid=old['paid']|success,
+             stabilized_once=old['stabilized_once'])
     fresh=recovery_initial(xp)
     seeded=reset&good&seeded_fallen_reset&fallen
     fresh['phase']=xp.where(seeded,FALLEN,FLAT).astype(i)
@@ -403,6 +404,7 @@ def build_native_environment(root,config,claim,*,recovery=False,evaluation=None,
                 carry,events=recovery_transition(jp,recovery_initial(jp),**w,
                     reset=jp.asarray(True),seeded_fallen_reset=s.info['terrain_seeded_start'])
                 seeded_ok=~s.info['terrain_seeded_start']|carry['seeded_fall']
+                seeded_ok=seeded_ok&(~s.info['terrain_seeded_start']|~self._get_termination(s.data))
                 metrics['terrain_valid']*=seeded_ok.astype(jp.float32)
                 s=s.replace(info={**s.info,'terrain_recovery_tick':jp.asarray(0,jp.int32)})
                 s=s.replace(info={**s.info,'terrain_recovery':carry},
@@ -440,7 +442,10 @@ def build_native_environment(root,config,claim,*,recovery=False,evaluation=None,
                 potential=lambda w:jp.clip(w['height']/.65,0.,1.)+jp.clip(w['up'],0.,1.)
                 progress=.20*(potential(post)-potential(pre))
                 stabilized=(prior['phase']==FALLEN)&(carry['phase']==STABILIZE)&~terminal
-                shaping=progress-.002+.10*stabilized.astype(jp.float32)+.40*success.astype(jp.float32)-1.0*events['fall_event'].astype(jp.float32)
+                # Pay stabilization at most once, even after relapse.
+                first_stabilized=stabilized&~prior['stabilized_once']
+                carry['stabilized_once']=prior['stabilized_once']|first_stabilized
+                shaping=progress-.002+.10*first_stabilized.astype(jp.float32)+.40*success.astype(jp.float32)-1.0*events['fall_event'].astype(jp.float32)
                 shaping=jp.where(terminal,shaping-.20,shaping)
                 reward=jp.where(eligible,shaping,s.reward).astype(s.reward.dtype)
                 carry['paid']=jp.where(terminal,prior['paid'],carry['paid'])
@@ -555,14 +560,17 @@ def build_fallen_bank(mujoco,model,*,seed=2601630,per_posture=2):
             for _ in range(round(1.5/model.opt.timestep)):
                 mujoco.mj_step(model,d)
             mujoco.mj_forward(model,d)
-            z=d.site_xmat[site].reshape(3,3)[:,2]
-            actual=('prone' if z[0]>0 else 'supine') if abs(z[0])>=abs(z[1]) else ('left' if z[1]>0 else 'right')
+            rotation=d.site_xmat[site].reshape(3,3)
+            down=rotation[2,:]
+            actual=('prone' if down[0]<0 else 'supine') if abs(down[0])>=abs(down[1]) else ('left' if down[1]<0 else 'right')
             contact=any(floor in (c.geom1,c.geom2) and
                         (c.geom2 if c.geom1==floor else c.geom1) not in feet and c.dist<=.005
                         for c in d.contact)
-            forbidden={(feet[0],feet[1]),(feet[1],feet[0])}
-            bad_contact=any((c.geom1,c.geom2) in forbidden and c.dist<=.005 for c in d.contact)
-            if (actual!=name or not contact or bad_contact or d.qpos[2]>.35 or z[2]>.50 or
+            forbidden={frozenset(p) for p in (feet,(feet[0],model.geom('right_shin').id),
+                                                (feet[1],model.geom('left_shin').id))}
+            bad_contact=any(frozenset((c.geom1,c.geom2)) in forbidden and c.dist<=.005 for c in d.contact)
+            min_dist=min((float(c.dist) for c in d.contact if floor in (c.geom1,c.geom2)),default=0.)
+            if (actual!=name or not contact or bad_contact or min_dist<-.08 or d.qpos[2]>.35 or down[2]>.50 or
                 not np.isfinite(d.qpos).all() or not np.isfinite(d.qvel).all() or
                 np.linalg.norm(d.qvel[:6])>1. or np.max(np.abs(d.qvel[6:]))>3.):
                 continue
