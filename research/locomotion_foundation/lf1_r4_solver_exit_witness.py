@@ -240,6 +240,47 @@ def reference_eval(p,acc,*,returned=None):
     return result
 
 
+def _wp5_exact_dyadic_batch(*values):
+    """Independent exact common-denominator integers for finite binary64.
+
+    NumPy broadcasts the original operands and extracts IEEE sign, exponent
+    and significand. Object arrays use arbitrary-precision Python integers:
+    no fixed-width multiply overflow, floating approximation or tolerance.
+    The scale can be larger than as_integer_ratio's reduced denominator;
+    both yield exactly the same rational comparisons. Scalar historical
+    readers retain their original as_integer_ratio implementation.
+    """
+    arrays=np.broadcast_arrays(*(np.asarray(x,dtype=np.float64) for x in values))
+    need(bool(arrays),'WP5 exact dyadic operands')
+    mant=[];exponents=[]
+    common=np.zeros(arrays[0].shape,np.int32)
+    for a in arrays:
+        need(np.isfinite(a).all(),'WP5 exact dyadic finite operands')
+        bits=a.view(np.uint64)
+        e=((bits>>np.uint64(52))&np.uint64(2047)).astype(np.int32)
+        frac=(bits&np.uint64((1<<52)-1)).astype(np.int64)
+        m=frac+np.where(e==0,0,1<<52)
+        m=np.where((bits>>np.uint64(63))!=0,-m,m)
+        exponent=np.where(e==0,-1074,e-1075).astype(np.int32)
+        exponent=np.where(m==0,0,exponent).astype(np.int32)
+        mant.append(m);exponents.append(exponent)
+        common=np.minimum(common,exponent)
+    scale=np.left_shift(np.ones(common.shape,dtype=object),(-common).astype(object))
+    return [scale]+[np.left_shift(m.astype(object),(e-common).astype(object))
+                    for m,e in zip(mant,exponents)]
+
+
+def _wp5_exact_euler_batch(q,v,acc,dt,vl,vh,ql,qh):
+    d,X,Y,Z,H,V0,V1,Q0,Q1=_wp5_exact_dyadic_batch(q,v,acc,dt,vl,vh,ql,qh)
+    ev=Y*d+H*Z;eq=X*d*d+H*ev
+    return (V0*d<=ev)&(ev<=V1*d)&(Q0*d*d<=eq)&(eq<=Q1*d*d)
+
+
+def _wp5_exact_force_batch(applied,delta,gain,low,high,x,y):
+    d,U,G,K,L,R,A,B=_wp5_exact_dyadic_batch(applied,delta,gain,low,high,x,y)
+    return (L+G)*d<=K*(U-B),K*(U-A)<=(R-G)*d
+
+
 def read_one_step_viability(model,requested,applied,q,v,acceleration,packet,*,research_carry,post=None,research_batch=False,detail=False,proof_cache=None,proof_tokens=None):
     """Independent Euler enclosure and projection replay, including raw lane batches.
     Optional post is measured wide/rounded joint q,v, not a new solve.
@@ -356,11 +397,15 @@ def read_one_step_viability(model,requested,applied,q,v,acceleration,packet,*,re
         if supplied:
             need(all(np.array_equal(packet[k],z) for k,z in zip(fields,expected)),'WP3 independent Euler enclosure')
         else:packet=dict(zip(fields,expected))
-        for values in zip(x.flat,y.flat,acceleration.flat,vl.flat,vh.flat,ql.flat,qh.flat):
-            d,X,Y,Z,H,V0,V1,Q0,Q1=scaled(*values[:3],dt,*values[3:])
-            ev=Y*d+H*Z
-            eq=X*d*d+H*ev
-            need(V0*d<=ev<=V1*d and Q0*d*d<=eq<=Q1*d*d,'WP3 exact rational Euler enclosure')
+        if research_batch:
+            need(np.all(_wp5_exact_euler_batch(x,y,acceleration,dt,vl,vh,ql,qh)),
+                 'WP3 exact rational Euler enclosure')
+        else:
+            for values in zip(x.flat,y.flat,acceleration.flat,vl.flat,vh.flat,ql.flat,qh.flat):
+                d,X,Y,Z,H,V0,V1,Q0,Q1=scaled(*values[:3],dt,*values[3:])
+                ev=Y*d+H*Z
+                eq=X*d*d+H*ev
+                need(V0*d<=ev<=V1*d and Q0*d*d<=eq<=Q1*d*d,'WP3 exact rational Euler enclosure')
         # Independent raw-only route reconstructs the safety condition without
         # invoking the producer, so a failed projection can still be replayed.
         need(model.get('compiled_schema_pass') is True and model.get('actuator_gravity_compensation') is False
@@ -406,22 +451,26 @@ def read_one_step_viability(model,requested,applied,q,v,acceleration,packet,*,re
         delta=np.nextafter((4*unit/(1-4*unit))*gain*span+4*math.ldexp(1.,-126),np.inf)
         if supplied:need(np.array_equal(delta,p['force_rounding_bound']),'WP3 independent force guard')
         inside=(jlo<=x)&(x<=y)&(y<=jhi)&(slo<=applied)&(applied<=shi)
-        forces=np.empty(shape,np.bool_)
         violations=[]
-        for i,values in enumerate(zip(applied.flat,delta.flat,np.broadcast_to(gain,shape).flat,
-                                      np.broadcast_to(low,shape).flat,np.broadcast_to(high,shape).flat,x.flat,y.flat)):
-            d,U,G,K,L,R,A,B=scaled(*values)
-            lower_ok=(L+G)*d<=K*(U-B)
-            upper_ok=K*(U-A)<=(R-G)*d
-            forces.flat[i]=lower_ok and upper_ok
-            if detail and not (inside.flat[i] and forces.flat[i]):
-                violations.append(dict(joint_index=i,position_hull_ok=bool(jlo[i]<=x[i]<=y[i]<=jhi[i]),
-                    static_target_ok=bool(slo[i]<=applied[i]<=shi[i]),
-                    lower_force_ok=bool(lower_ok),upper_force_ok=bool(upper_ok),
-                    reach_lo=float(x[i]),reach_hi=float(y[i]),applied=float(applied[i]),
-                    force_lower=float(low[i]),force_upper=float(high[i]),
-                    lower_margin=float(gain[i]*(float(applied[i])-y[i])-delta[i]-low[i]),
-                    upper_margin=float(high[i]-gain[i]*(float(applied[i])-x[i])-delta[i])))
+        if research_batch:
+            lower_ok,upper_ok=_wp5_exact_force_batch(applied,delta,gain,low,high,x,y)
+            forces=lower_ok&upper_ok
+        else:
+            forces=np.empty(shape,np.bool_)
+            for i,values in enumerate(zip(applied.flat,delta.flat,np.broadcast_to(gain,shape).flat,
+                                          np.broadcast_to(low,shape).flat,np.broadcast_to(high,shape).flat,x.flat,y.flat)):
+                d,U,G,K,L,R,A,B=scaled(*values)
+                lower_ok=(L+G)*d<=K*(U-B)
+                upper_ok=K*(U-A)<=(R-G)*d
+                forces.flat[i]=lower_ok and upper_ok
+                if detail and not (inside.flat[i] and forces.flat[i]):
+                    violations.append(dict(joint_index=i,position_hull_ok=bool(jlo[i]<=x[i]<=y[i]<=jhi[i]),
+                        static_target_ok=bool(slo[i]<=applied[i]<=shi[i]),
+                        lower_force_ok=bool(lower_ok),upper_force_ok=bool(upper_ok),
+                        reach_lo=float(x[i]),reach_hi=float(y[i]),applied=float(applied[i]),
+                        force_lower=float(low[i]),force_upper=float(high[i]),
+                        lower_margin=float(gain[i]*(float(applied[i])-y[i])-delta[i]-low[i]),
+                        upper_margin=float(high[i]-gain[i]*(float(applied[i])-x[i])-delta[i])))
         accepted=np.atleast_1d(np.all(inside&forces,axis=-1))&feasible
         if supplied:
             need(packet['applied_in_conditional_interval'] is bool(accepted.all()),'WP3 reader feasibility disposition')
