@@ -2764,3 +2764,7 @@ Apply MD-46–47. Bind the per-row ratio tolerance to new continuation contracts
 
 ### LF1 v2.5.2 — Native throughput and bounded evidence
 MD-48–54 added. Existing transaction/learner/reader code reduces device and packet overhead, compresses new WP5 optimizer witness losslessly and reuses exact live arithmetic; independent cold review retained. Native pilot carry stays resident across ticks. Legacy readers/default held collection preserved. Added focused tests. Source-only package, pinned tests and full-width persistent training/storage integration pending; no dispatch authority.
+
+
+### LF1 v2.6.0-LF — Mixed-width continuation and lossless evidence
+Add exact cumulative counter contract, shared learner/sharded fullstate and authenticated carry aliases; reuse independently read pre/transition operands and decoded pre-SGD state anchors. Explicit continuation learner/audit/journal mode only. No new trainer, no changes to frozen physical/numerical limits or LF0 immutable files. No native readiness or measured speedup; focused pinned tests pending, full-width worker integration still held.
