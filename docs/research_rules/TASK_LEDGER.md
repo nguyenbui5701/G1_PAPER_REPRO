@@ -1655,3 +1655,5 @@ B3 pinned lab integration verified the full focused suite and found a CPU half-k
 - 2026-12-16 ICT — B3-R4 consumed physical STOP, retained banks PASS. B3-R5 support-conditioned residual mapping held source, 57 focused tests required, no SGD dispatched by SA.
 
 - 2026-12-16 ICT — Owner GO B4, retained R5 physical STOP, separate exploratory admission and independent scientific report implemented. Four local helper regressions PASS; 61 pinned tests/current native smoke/actual PPO pending. No SA runtime dispatch.
+
+- 2026-12-16 ICT — B4 consumed COMPLETE technical, 5242880 steps/800 Adam, 96 evaluation episodes; scientific non-acceptance (27/39), bridge and bilateral kneel zero stabilization. Evidence independently reviewed; preserve four checkpoints; B5 proposal held pending distinct owner GO. No source, runtime, or acceptance grant.
