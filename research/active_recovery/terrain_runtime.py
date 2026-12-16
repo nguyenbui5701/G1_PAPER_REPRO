@@ -432,7 +432,7 @@ def bind_a3_check(plan,check_dir):
          check['base_plan_sha256']==sha(canonical(plan)) and check['source']==plan['source'] and
          check['model_sha256']==RECOVERY_PRIOR_MODEL and
          check['new_training_steps']==check['optimizer_updates']==0 and
-         check['focused_tests']>=18 and check['mixed_autoreset_verified'] is True and
+         check['focused_tests']>=19 and check['mixed_autoreset_verified'] is True and
          check['resume_controls']>0 and check['evaluation_finite'] is True,'A3_CHECK_RECEIPT')
     read_pinned(path/'evaluation_group_00.json',check['evaluation_group'])
     return dict(plan,a3_check=dict(path=str(path),receipt=receipt(path/'check.json'),
@@ -1079,7 +1079,7 @@ def evaluate_recovery(api,make_env,nets,original,candidate,slot,plan,*,arms=None
                          and gc<=counts['resume_controls'] and counts['gait_credit']<=2 and
                          counts['gait_credit']<=counts['loaded_switch'],'A3_GAIT_ACCOUNTING')
                     gait_report=dict(controls=gc,means={k:(float(out['gait_sums'][i,j])/gc
-                         if gc and valid else None) for j,k in enumerate(tr.A3_GAIT_VALUES)},
+                         if gc and valid else None) for j,k in enumerate(tr.A3_GAIT_VALUES) if k!='resume_reward_delta'},
                          reward_delta_sum=float(out['gait_sums'][i,tr.A3_GAIT_VALUES.index('resume_reward_delta')]) if valid else None)
                 group_rows.append(dict(policy=name,mode=mode,slope_deg=float(grade),
                     seed_index=i%repeats,seeded=bool(seeded[i]),bank_index=int(out['seed_index'][i]),
@@ -1164,7 +1164,7 @@ def a3_plan_check(plan):
     print('IARL_V1_A3_CHECK_SLOT='+str(slot),flush=True)
     suite=unittest.defaultTestLoader.loadTestsFromName('research.active_recovery.test_terrain_recovery.TerrainRecoveryTest')
     tests=unittest.TextTestRunner(verbosity=2).run(suite)
-    need(tests.wasSuccessful() and tests.testsRun>=18,'A3_FOCUSED_REGRESSIONS')
+    need(tests.wasSuccessful() and tests.testsRun>=19,'A3_FOCUSED_REGRESSIONS')
     api=prepare_native(plan)
     jax,jp,np=api['jax'],api['jp'],api['np']
     wrapper,registry=api['wrapper'],api['registry']
