@@ -366,18 +366,58 @@ def scientific_base_kinematics(np,qpos,qvel,limits):
     return [float(local[0]),float(local[1]),float(v[5])],math.degrees(math.acos(float(np.clip(R[2,2],-1.,1.))))
 
 
-def scientific_native_row(np,raw,model,limits,*,tick,command,terminal):
-    """Same-state raw contact and ten substeps; no native origin claim."""
+def scientific_native_row(np,raw,model,limits,*,tick,command,terminal,c2_lane_local=None):
+    """Same-state raw contact and actual accepted substeps.
+
+    Default historical ten-substep ABI is unchanged. The optional C2 lane
+    operand must originate from an independently accepted physical edge;
+    this host row converter itself does not prove native origin or dispatch.
+    A partial duration can only be a terminal trial (no gait mastery credit).
+    """
     from .qualification_reader import replay_substeps,replay_physical_ranges
     exact_limits(limits)
     need(type(tick) is int and 0<=tick<500 and type(terminal) is bool,'LF1 tick boundary')
-    gait=scientific_gait_from_raw(np,raw,model,limits)
     w=raw['lf0_contact_detail'];physical=raw['lf0_physical'];sub=raw['lf0_substeps']
-    measured=replay_substeps(sub)
-    trace=sub['trace'];target=gait[4]
-    need(all(v==target for v in trace['ctrl']),'LF1 all-substep target identity')
+    if c2_lane_local is None:
+        gait=scientific_gait_from_raw(np,raw,model,limits)
+        measured=replay_substeps(sub)
+        trace=sub['trace'];target=gait[4]
+        need(all(v==target for v in trace['ctrl']),'LF1 all-substep target identity')
+    else:
+        need(type(c2_lane_local) is dict and set(c2_lane_local)=={'initial_ctrl','applied_targets'},
+             'LF1 C2 scientific target inventory')
+        fields={'accepted_mask','terminal_at','elapsed_seconds'}
+        need(fields<=set(sub),'LF1 C2 scientific duration inventory')
+        n=sub['count'];at=sub['terminal_at'];mask=np.asarray(sub['accepted_mask'])
+        need(type(n) is int and 0<=n<=10 and type(at) is int and -1<=at<10 and
+             n==(10 if at<0 else at) and (n==10 or terminal) and
+             mask.shape==(10,) and mask.dtype==np.bool_ and
+             np.array_equal(mask,np.arange(10)<n) and
+             np.float32(sub['elapsed_seconds'])==np.float32(n)*np.float32(.002),
+             'LF1 C2 scientific accepted duration')
+        targets=np.asarray(c2_lane_local['applied_targets'],np.float32)
+        initial=np.asarray(c2_lane_local['initial_ctrl'],np.float32)
+        need(targets.shape==(10,29) and initial.shape==(29,) and
+             np.isfinite(targets).all() and np.isfinite(initial).all() and
+             np.all(targets[~mask]==0),'LF1 C2 scientific target schema')
+        target=targets[n-1] if n else initial
+        need(np.array_equal(target,np.asarray(physical['ctrl'],np.float32)),
+             'LF1 C2 scientific endpoint applied target')
+        # Zero padding is storage, not an Euler step. Trim only after checking
+        # the accepted prefix mask and all inactive storage.
+        trace={}
+        for k,v in sub['trace'].items():
+            a=np.asarray(v)
+            need(a.ndim>=1 and a.shape[0]==10 and np.all(a[~mask]==0),
+                 'LF1 C2 scientific padded trace '+k)
+            trace[k]=a[mask].tolist()
+        need(np.array_equal(np.asarray(trace['ctrl'],np.float32).reshape(n,29),targets[mask]),
+             'LF1 C2 scientific per-substep applied target')
+        sub=dict({k:v for k,v in sub.items() if k not in fields},trace=trace)
+        measured=replay_substeps(sub,allow_partial=True)
+        gait=scientific_gait_from_raw(np,dict(raw,lf0_target=physical['ctrl']),model,limits)
     need(replay_physical_ranges(physical,model['rows'])<=limits['range_abs'],'LF1 endpoint range replay')
-    for i in range(10):
+    for i in range(measured['count']):
         need(replay_physical_ranges({k:v[i] for k,v in trace.items()},model['rows'])<=limits['range_abs'],
              'LF1 substep range replay')
     flags=[any(x>0 for x in physical[k]) or any(x>0 for x in measured['maxima'][k]) for k in AXES]
