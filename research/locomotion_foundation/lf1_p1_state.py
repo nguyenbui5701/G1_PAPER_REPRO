@@ -67,7 +67,7 @@ def exact(a,b,label):
             same=x.tobytes(order='C')==y.tobytes(order='C')
         need(same,'leaf bytes '+label+' '+key)
 
-def bind_rollout(np,before,collected,after,weights,*,rollout,expected,pilot_held=False,continuation=False):
+def bind_rollout(np,before,collected,after,weights,*,rollout,expected,pilot_held=False,continuation=False,return_groups=False):
     """Bind actual typed bytes, not a producer's self-reported PASS.
     collected is the fullstate immediately after collection, before any
     normalizer/optimizer mutation, with counters still equal to before.
@@ -86,9 +86,11 @@ def bind_rollout(np,before,collected,after,weights,*,rollout,expected,pilot_held
          sha(weights)==expected['weights'],'weights digest/bound')
     _,w=decode_leaf_packet(np,weights)
     exact(dict(b[2]['params'],**b[2]['normalizer']),w,'pre-SGD weights')
-    return dict(rollout=rollout,**expected,typed_state_edges_verified=True,
+    need(type(return_groups) is bool,'state decoded group scope')
+    report=dict(rollout=rollout,**expected,typed_state_edges_verified=True,
                 optimizer_evidence_verified=False,rng_replay_verified=False,
                 fullstate_parent_bound=False,committed=False,runtime_authorized=False)
+    return (report,(b[2],c[2],a[2])) if return_groups else report
 
 
 def restore_policy_projection(jax,np,raw,expected,rollout,template,device):
