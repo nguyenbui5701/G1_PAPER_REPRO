@@ -126,11 +126,12 @@ def bind_loss_inputs(np,data,behavior,gae,*,lanes=LANES,unroll=UNROLL):
         exact({name:x},{name:y},'actual loss input')
     return True
 
-def bind_normalizer(jax,np,stats,old,obs,rollout,*,pilot_held=False):
+def bind_normalizer(jax,np,stats,old,obs,rollout,*,pilot_held=False,continuation=False):
     """Actual pinned normalizer call, once per rollout; no parameter update."""
     raw=Path(inspect.getfile(stats)).read_bytes()
     need(git_blob(raw)==STATS_BLOB,'pinned statistics source')
-    need(type(pilot_held) is bool,'WP5 normalizer pilot scope')
+    need(type(pilot_held) is bool and type(continuation) is bool and not (pilot_held and continuation),
+         'WP5 normalizer counter scope')
     lanes,unroll=LANES,UNROLL
     if pilot_held:
         from .lf1_r4_candidate import wp5_contract
@@ -139,14 +140,18 @@ def bind_normalizer(jax,np,stats,old,obs,rollout,*,pilot_held=False):
         need((lanes,unroll)==(256,UNROLL),'WP5 normalizer pilot contract')
     rows=lanes*unroll
     before=flat(np,pack(jax,np,dict(normalizer=old)))
-    need(type(rollout) is int and rollout>=0 and norm_leaves(np,before)==rollout*rows,
-         'normalizer lineage')
+    need(type(rollout) is int and rollout>=0,'normalizer rollout')
+    if continuation:
+        from .lf1_p1_state import continuation_counters
+        previous_count=continuation_counters(rollout)['env_steps']
+    else:previous_count=rollout*rows
+    need(norm_leaves(np,before)==previous_count,'normalizer lineage')
     need(set(obs)==set(OBS) and all(obs[k].shape==(lanes,unroll,d) for k,d in OBS.items()),
          'production normalizer input')
     new=stats.update(old,obs)
     jax.block_until_ready(new)
     after=flat(np,pack(jax,np,dict(normalizer=new)))
-    report=normalizer_reference(np,before,after,obs,rows=rows,previous_count=rollout*rows)
+    report=normalizer_reference(np,before,after,obs,rows=rows,previous_count=previous_count)
     return new,report
 
 def bind_optimizer_edge(np,before,after,grad,updates):
@@ -177,15 +182,15 @@ def bind_optimizer_edge(np,before,after,grad,updates):
     return dict(adam_count=int(n[counts[0]]),parameter_add_max_error=err,
                 adam_arithmetic_verified=False,committed=False)
 
-def bind_pre_sgd_fullstate(np,before,collected,weights,start,end,*,rollout,pilot_held=False):
+def bind_pre_sgd_fullstate(np,before,collected,weights,start,end,*,rollout,pilot_held=False,continuation=False):
     """Frozen learner/counters and exact anchor binding BEFORE any SGD.
     
     This is a typed collection-edge check, not a native substep or RNG proof.
     """
     from .lf1_p1_state import FROZEN
     from .lf1_p1_chain import anchor_from_state
-    b=read_state(np,before,sha(before),rollout,pilot_held=pilot_held)
-    c=read_state(np,collected,sha(collected),rollout,pilot_held=pilot_held)
+    b=read_state(np,before,sha(before),rollout,pilot_held=pilot_held,continuation=continuation)
+    c=read_state(np,collected,sha(collected),rollout,pilot_held=pilot_held,continuation=continuation)
     need(b[:2]==c[:2],'pre-SGD fullstate schema')
     for name in FROZEN:exact(b[2][name],c[2][name],'pre-SGD frozen '+name)
     exact(dict(b[2]['params'],**b[2]['normalizer']),flat(np,weights),'pre-SGD state')
