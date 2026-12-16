@@ -793,7 +793,47 @@ def b_reward_terms(xp,*,active,terminal,pre_potential,post_potential,joint_exces
     return delta,penalty
 
 
-def build_native_environment(root,config,claim,*,recovery=False,evaluation=None,fallen_bank=None,recovery_mode='mixed',progressive=False,expanded=True,phase_commands=False,resume_learning=False,objective_alignment=False,functional_handoff=False,bounded_nominal=False,kneel_learning=False):
+def b2_contract():
+    return dict(schema='IARL_V1_B2_REACHABILITY_1',target_slew_rad_per_control=.10,
+        action_ramp_controls=10,anchor_height_m=.55,standing_height_m=.65,
+        height_weight=.35,first_foot_weight=.20,bilateral_weight=.20,
+        unload_weight=.15,up_weight=.10,progress_scale=.50,gamma=.98,
+        joint_penalty='unchanged B',physics_changed=False)
+
+
+def b2_target(xp,default,anchor,previous,action,joint_range,ctrl_range,height,up,tick):
+    """Kneel-local experimental target mapping, not a new physical limit.
+    At reset, exactly hold the admitted settled ctrl; then ramp action authority.
+    The center approaches the old standing center as measured height rises."""
+    lo=xp.maximum(joint_range[:,0],ctrl_range[:,0])
+    hi=xp.minimum(joint_range[:,1],ctrl_range[:,1])
+    blend=xp.clip((.65-height)/.10,0.,1.)
+    center=xp.clip(default+blend*(anchor-default),lo,hi)
+    ramp=xp.clip(tick/10.,0.,1.)
+    raw=progressive_target(xp,center,action*ramp,joint_range,ctrl_range,height,up,xp.asarray(True))
+    target=xp.clip(previous+xp.clip(raw-previous,-.10,.10),lo,hi)
+    return xp.where(tick==0,xp.clip(anchor,lo,hi),target)
+
+
+def b2_kneel_potential(xp,height,up,feet,shins,bw):
+    f=xp.maximum(feet,0.)/xp.maximum(bw,1e-6)
+    sh=xp.maximum(shins,0.)/xp.maximum(bw,1e-6)
+    first=xp.clip(xp.max(f)/.25,0.,1.)
+    both=xp.clip(xp.min(f)/.25,0.,1.)
+    transfer=xp.clip(xp.sum(f)/.50,0.,1.)*first
+    unload=transfer*(1.-xp.clip(xp.sum(sh)/.50,0.,1.))
+    return (.35*xp.clip((height-.20)/.45,0.,1.)+.20*first+
+            .20*both+.15*unload+.10*xp.clip((up+1.)*.5,0.,1.))
+
+
+def b2_state_potential(xp,w,loads):
+    return b2_kneel_potential(xp,w['height'],w['up'],
+        xp.stack((loads['terrain_left_normal_n'],loads['terrain_right_normal_n'])),
+        xp.stack((loads['terrain_left_shin_n'],loads['terrain_right_shin_n'])),
+        loads['terrain_bodyweight_n'])
+
+
+def build_native_environment(root,config,claim,*,recovery=False,evaluation=None,fallen_bank=None,recovery_mode='mixed',progressive=False,expanded=True,phase_commands=False,resume_learning=False,objective_alignment=False,functional_handoff=False,bounded_nominal=False,kneel_learning=False,b2_mapping=False,b2_reward=False):
     """Original V1 call chain with isolated, reversible slope task projection.
 
     Construct only in the new authorized runtime; preserve all historical
@@ -980,6 +1020,12 @@ def build_native_environment(root,config,claim,*,recovery=False,evaluation=None,
                 nominal=progressive_target(jp,self._default_pose,action,self.mjx_model.jnt_range[1:],
                     self.mjx_model.actuator_ctrlrange,jp.asarray(.65),jp.asarray(.90),jp.asarray(True))
                 target=jp.where(active,target,nominal)
+            if b2_mapping:
+                kneel=state.info['terrain_b_kneel']&active&~carry['stabilized_once']
+                corrected=b2_target(jp,self._default_pose,state.info['terrain_b2_anchor'],state.data.ctrl,
+                    action,self.mjx_model.jnt_range[1:],self.mjx_model.actuator_ctrlrange,
+                    w['height'],w['up'],state.info['terrain_recovery_tick'])
+                target=jp.where(kneel,corrected,target)
             return target
 
         def _terrain_seed_pose(self,qpos,qvel,rng):
@@ -1064,9 +1110,10 @@ def build_native_environment(root,config,claim,*,recovery=False,evaluation=None,
                     s=s.replace(info={**s.info,'terrain_a5_window':a5_window_initial(jp)})
                     events.update({k:jp.asarray(0.,jp.float32) for k in A5_EVENTS})
                 if kneel_learning:
-                    phi=b_state_potential(jp,w,loads)
+                    phi=(b2_state_potential if b2_reward else b_state_potential)(jp,w,loads)
                     metrics['terrain_valid']*=jp.isfinite(phi).astype(jp.float32)
                     s=s.replace(info={**s.info,'terrain_b_kneel':kneeling,'terrain_b_potential':phi})
+                    if b2_mapping:s=s.replace(info={**s.info,'terrain_b2_anchor':s.data.ctrl})
                     events.update({k:jp.asarray(0.,jp.float32) for k in B_EVENTS+B_VALUES})
                     metrics['terrain_valid']*=((metrics['terrain_ctrl_excess']<=1e-6)&
                         (metrics['terrain_joint_excess']<=1e-6)).astype(jp.float32) if recovery_mode=='mixed' else 1.
@@ -1235,7 +1282,7 @@ def build_native_environment(root,config,claim,*,recovery=False,evaluation=None,
                     # Last actual post-control potential is cached in info;
                     # the pinned AutoReset restores it with the reset state.
                     # Avoid a second contact-force reduction every control.
-                    pp=state.info['terrain_b_potential'];pn=b_state_potential(jp,post,metrics)
+                    pp=state.info['terrain_b_potential'];pn=(b2_state_potential if b2_reward else b_state_potential)(jp,post,metrics)
                     s=s.replace(info={**s.info,'terrain_b_potential':pn})
                     delta,penalty=b_reward_terms(jp,active=stand,terminal=terminal,
                         pre_potential=pp,post_potential=pn,joint_excess=metrics['terrain_joint_excess'])
