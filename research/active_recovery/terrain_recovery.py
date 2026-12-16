@@ -953,13 +953,16 @@ def build_crouch_bank(mujoco,model,*,seed,model_sha256,per_posture=4):
         [side+'_'+part+'_joint' for side in ('left','right') for part in ('hip_pitch','knee','ankle_pitch')]}
     qs=[];vs=[];rows=[]
     bw=float(model.body_mass.sum()*abs(model.opt.gravity[2]))
+    # Balance the static crouch over the feet. Equal hip and ankle shares
+    # pitched backward during settling; opposite offsets retain foot pitch.
+    balance=.16
     for attempt in range(per_posture*32):
         q=base.copy()
         bend=rng.uniform(.30,.85)
         for side in ('left','right'):
-            q[joints[side+'_hip_pitch_joint']]-=bend*.5
+            q[joints[side+'_hip_pitch_joint']]-=bend*.5-balance
             q[joints[side+'_knee_joint']]+=bend
-            q[joints[side+'_ankle_pitch_joint']]-=bend*.5
+            q[joints[side+'_ankle_pitch_joint']]-=bend*.5+balance
         q[7:]=np.clip(q[7:],lo,hi)
         d=mujoco.MjData(model);d.qpos[:]=q;d.ctrl[:]=q[7:]
         mujoco.mj_kinematics(model,d)
@@ -978,13 +981,15 @@ def build_crouch_bank(mujoco,model,*,seed,model_sha256,per_posture=4):
             else:other+=float(force[0])
         gap=min(mujoco.mj_geomDistance(model,d,a,b,1.,None) for a,b in forbidden)
         up=float(d.site_xmat[site].reshape(3,3)[2,2]);z=float(d.qpos[2])
+        root_speed=float(np.linalg.norm(d.qvel[:6]))
+        joint_speed=float(np.max(np.abs(d.qvel[6:])))
         ok=bool(.38<=z<.65 and up>=.80 and min(loads.values())>.01*bw and total>.5*bw and
                 other<=.01*bw and dist>=-.08 and gap>.005 and np.isfinite(d.qpos).all() and
-                np.isfinite(d.qvel).all() and np.linalg.norm(d.qvel[:6])<=.5 and
-                np.max(np.abs(d.qvel[6:]))<=2.)
+                np.isfinite(d.qvel).all() and root_speed<=.5 and joint_speed<=2.)
         row=dict(posture='crouch',attempt=attempt,pelvis_z=z,up=up,normal_n=total,
                  nonfoot_normal_n=other,min_dist=dist,min_forbidden_gap_m=float(gap),
-                 foot_normal_n=list(loads.values()),accepted=ok)
+                 foot_normal_n=list(loads.values()),root_speed=root_speed,
+                 max_joint_speed=joint_speed,accepted=ok)
         print('RECOVERY_CROUCH_ATTEMPT',seed,row,flush=True)
         if ok:
             q=d.qpos.copy();q[:2]=0.;qs.append(q.astype(np.float32));vs.append(d.qvel.astype(np.float32));rows.append(row)
