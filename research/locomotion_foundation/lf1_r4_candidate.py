@@ -5552,7 +5552,7 @@ def bind_wp2_model(api, root, inputs, r3_raw, *, research_cap=3,adaptive=False,s
                     actual_optimizer_updates=0,actual_reset_distribution_verified=False,
                     resource_qualified=False,runtime_authorized=False,scientific_acceptance=False)
     pilot_scan=[];pilot_scan_timing=[]
-    def dynamic_provider(out,plan_sha256,limits,*,wp5_capture=None,c2_held=False,pilot_held=False,lane_local=False):
+    def dynamic_provider(out,plan_sha256,limits,*,wp5_capture=None,c2_held=False,pilot_held=False,lane_local=False,continuation_held=False):
         """WP4 provider assembly using the same private M1 solver and reader.
 
         Actual G1 dispatch requires the distinct WP4 live one-use chain.
@@ -5566,7 +5566,11 @@ def bind_wp2_model(api, root, inputs, r3_raw, *, research_cap=3,adaptive=False,s
         from .lf1_p1 import exact_limits
         need(research_cap==12 and digest(plan_sha256),'WP4 provider scope')
         pilot_native=pilot_held and wp5_capture is not None and wp5_capture.external
-        need(type(lane_local) is bool and (not lane_local or (pilot_held and c2_held)),
+        need(type(continuation_held) is bool and (not continuation_held or
+             (not pilot_held and c2_held and lane_local and wp5_capture is not None and
+              not wp5_capture.external and getattr(model,'nq',None)!=36 and jax.default_backend()=='cpu')),
+             'WP5 continuation provider engineering scope')
+        need(type(lane_local) is bool and (not lane_local or ((pilot_held or continuation_held) and c2_held)),
              'WP5 lane-local provider scope')
         if pilot_native:
             live=wp5_live_worker(capture=wp5_capture,plan_sha256=plan_sha256)
@@ -5610,6 +5614,7 @@ def bind_wp2_model(api, root, inputs, r3_raw, *, research_cap=3,adaptive=False,s
             next_tick=0
             next_reset=0
             verified_resets=0
+            initial_accepted=False
             pending=False
             preaccepted=False
             reset_pending=False
@@ -5624,17 +5629,23 @@ def bind_wp2_model(api, root, inputs, r3_raw, *, research_cap=3,adaptive=False,s
                     plan_sha256=plan_sha256,index=next_reset,limits=limits,reset_key=reset_key)
                 next_reset+=1;reset_pending=False
                 return data
-            def initial_accept(lanes):
-                nonlocal verified_resets
-                need(next_tick==0 and verified_resets==0 and next_reset==1 and not pending and not reset_pending,
+            def initial_accept(lanes,*,restored_sha256=None):
+                nonlocal verified_resets,initial_accepted
+                restored=restored_sha256 is not None
+                need(not restored or continuation_held,'WP5 restored initial provider scope')
+                need(not initial_accepted and next_tick==0 and verified_resets==0 and
+                     next_reset==(0 if restored else 1) and not pending and not reset_pending,
                      'WP5 initial acceptance order')
                 lineage=read_wp5_reset_lineage(jax,np,wp5_capture.out,wp5_capture.receipts,0,
                     plan_sha256,inputs,limits,evidence['setup'],initial_only=True,search_rule=search_rule,
-                    pilot_held=pilot_held)
+                    pilot_held=pilot_held,restored_sha256=restored_sha256)
                 need(lineage['reset_key_Data_lineage_verified'] is True and
-                     lineage['reset_count']==lanes and lineage['reset_batches']==next_reset,
-                     'WP5 initial reset lineage STOP '+wp5_capture.out.name)
-                verified_resets=next_reset
+                     lineage['reset_count']==(0 if restored else lanes) and lineage['reset_batches']==next_reset
+                     and (not restored or lineage['restored_origin_verified'] is True),
+                     'WP5 initial carry lineage STOP '+wp5_capture.out.name)
+                if continuation_held:
+                    geometry_review.update(continuation_held=True,restored_sha256=restored_sha256)
+                verified_resets=next_reset;initial_accepted=True
             def batch_control(initial,requested,applied,*,dynamic):
                 nonlocal pending,verified_resets
                 if getattr(model,'nq',None)==36:
@@ -5664,9 +5675,11 @@ def bind_wp2_model(api, root, inputs, r3_raw, *, research_cap=3,adaptive=False,s
                          proposal={k:v for k,v in dynamic['proposal'].items() if isinstance(v,np.ndarray)})
                 need(read_wp5_packet(wp5_capture.out/name,wp5_capture.receipts[name],wp5_capture.cap)==
                      leaf_packet(jax,np,pre,wp5_capture.cap),'WP5 persisted input before dispatch')
-                if next_tick==0 and verified_resets==0:
+                if next_tick==0 and not initial_accepted:
+                    # Restored lanes must have an explicit parent hash before
+                    # dispatch. An implicit initial accept remains fresh-only.
                     initial_accept(initial.ctrl.shape[0])
-                need(verified_resets==next_reset,'WP5 unaccepted intervening reset')
+                need(initial_accepted and verified_resets==next_reset,'WP5 unaccepted intervening reset')
                 journal=wp5_capture.operation_journal(next_tick,plan_sha256,initial.ctrl.shape[0],
                     c2_held=c2_held,scan_held=pilot_native,lane_local=lane_local)
                 pending=True
