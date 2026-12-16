@@ -456,6 +456,76 @@ def write_continuation_state(path,jax,np,learner,shards,*,lanes,plan,parent,
     return receipt
 
 
+def read_restored_carry(out,receipts,expected,*,cap=PACKET_CAP):
+    """Rebind a restored shard to an externally authenticated parent hash.
+
+    The expected logical hash is from the exact restored parent or accepted
+    checkpoint manifest, not from a self-reported local origin receipt.
+    A restored carry must never masquerade as an initial reset.
+    """
+    out=directory(out)
+    name='initial_restore_post_-1.leaf'
+    need(digest(expected) and name in receipts and
+         not {'initial_reset_pre_-1.leaf','initial_reset_post_-1.leaf'}&set(receipts),
+         'continuation exclusive restored carry origin')
+    side=canonical(receipts[name])
+    need(read_packet(out/(name+'.receipt'),dict(bytes=len(side),sha256=sha(side)),4096)==side,
+         'continuation restored carry receipt')
+    raw=read_wp5_packet(out/name,receipts[name],cap)
+    need(sha(raw)==expected,'continuation restored carry parent identity')
+    return raw
+
+
+def continuation_boundary_manifest(path,np,receipt,boundary_raw,boundary_sha256,*,rollout,plan,parent):
+    """Cold verify checkpoint bytes against the independently pinned index.
+
+    Does not allocate a second device carry. Native typed restore remains a
+    separate check at admission/restart. No runtime or deletion authority.
+    """
+    path=directory(path)
+    expected=_continuation_layout(LANES,rollout)
+    need(digest(plan) and digest(parent) and digest(boundary_sha256),
+         'continuation checkpoint boundary pin')
+    m=manifest(path/'manifest.json',receipt,MANIFEST_CAP)
+    need(set(m)=={'schema','plan','parent','lanes','counters','learner','shards',
+                 'logical_bytes','stored_bytes'} and m['schema']==CONTINUATION_SCHEMA and
+         (m['plan'],m['parent'],m['lanes'],m['counters'])==(plan,parent,LANES,expected)
+         and type(m['shards']) is list and len(m['shards'])==LANES//CONTINUATION_SHARD,
+         'continuation checkpoint boundary manifest')
+    _,_,groups=read_state(np,boundary_raw,boundary_sha256,rollout,continuation=True)
+    env=groups['environment']
+    index=env["['environment']['shard_sha256']"];plan_id=env["['environment']['plan_sha256']"]
+    need(index.shape==(LANES//CONTINUATION_SHARD,32) and index.dtype==np.uint8 and
+         plan_id.shape==(32,) and plan_id.dtype==np.uint8 and plan_id.tobytes()==bytes.fromhex(plan),
+         'continuation boundary hash index')
+    names={'manifest.json','learner.leaf'}|{'carry_%03d.leaf'%i for i in range(len(index))}
+    need({p.name for p in path.iterdir()}==names,'continuation checkpoint boundary inventory')
+    logical=stored=0
+    def get(name,row):
+        nonlocal logical,stored
+        need(type(row) is dict and set(row)=={'receipt','logical_bytes','logical_sha256'} and
+             type(row['logical_bytes']) is int and 0<row['logical_bytes']<=PACKET_CAP and
+             digest(row['logical_sha256']),'continuation checkpoint packet metadata')
+        raw=read_wp5_packet(path/name,row['receipt'],PACKET_CAP)
+        need(len(raw)==row['logical_bytes'] and sha(raw)==row['logical_sha256'],
+             'continuation checkpoint packet identity')
+        logical+=len(raw);stored+=row['receipt']['bytes']
+        return raw
+    _,leaves=decode_leaf_packet(np,get('learner.leaf',m['learner']))
+    exact({k:v for group,items in groups.items() if group!='environment'
+           for k,v in items.items()},leaves,'continuation accepted learner bytes')
+    for i,row in enumerate(m['shards']):
+        need(type(row) is dict and set(row)=={'offset','lanes','receipt','logical_bytes','logical_sha256'} and
+             (row['offset'],row['lanes'])==(i*CONTINUATION_SHARD,CONTINUATION_SHARD) and
+             row['logical_sha256']==bytes(index[i]).hex(),'continuation accepted carry index')
+        get('carry_%03d.leaf'%i,{k:v for k,v in row.items() if k not in ('offset','lanes')})
+    need((logical,stored)==(m['logical_bytes'],m['stored_bytes']),'continuation checkpoint byte accounting')
+    return dict(counters=expected,boundary_sha256=boundary_sha256,checkpoint=receipt,
+                plan=plan,parent=parent,logical_bytes=logical,stored_bytes=stored,
+                full_carry_hashes_verified=True,shared_learner_exact=True,
+                typed_device_restore_verified=False,committed=False,runtime_authorized=False)
+
+
 def restore_continuation_state(path,jax,np,receipt,learner_template,shard_template,device,
                                *,lanes,rollout,plan,parent,boundary_raw=None,boundary_sha256=None):
     """Cold typed restore, requiring independently pinned manifest/lineage.
