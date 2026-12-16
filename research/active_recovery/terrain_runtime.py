@@ -1095,7 +1095,7 @@ def environment_factory(api,plan,slot,claim_name,*,fallen_bank=None):
             objective_alignment=plan.get('objective_alignment',False),
             functional_handoff=plan.get('functional_handoff',False),bounded_nominal=bounded_nominal,
             kneel_learning=plan.get('kneel_learning',False),b2_mapping=plan.get('b2_mapping',False),
-            b2_reward=plan.get('b2_reward',False))
+            b2_reward=plan.get('b2_reward',False),b2_probe_mode=plan.get('b2_probe_mode',False))
         need(seen[-1] is env,'ENVIRONMENT_ID')
         if fallen_bank is not None and 'recovery_check' in plan:
             need(env._recovery_contact_receipt['model_sha256']==plan['recovery_check']['model_sha256'],
@@ -1318,9 +1318,50 @@ def b2_verify_probe_clock(np,live,clock,truncation,horizon,lanes):
          and np.all(truncation[live]==0),'B2_PROBE_WRAPPED_CLOCK_STEP')
 
 
+def b2_probe_initial_arrays(state):
+    """Measured reset operands; no reconstruction or coordinate injection."""
+    out=dict(initial_qpos=state.data.qpos,initial_qvel=state.data.qvel,
+        initial_ctrl=state.data.ctrl,initial_obs=state.obs['state'],
+        initial_privileged_obs=state.obs['privileged_state'],
+        initial_anchor=state.info['terrain_b2_anchor'],initial_rng=state.info['rng'],
+        initial_command=state.info['command'],initial_seed_index=state.info['terrain_seed_index'],
+        initial_clock=state.info['steps'],initial_tick=state.info['terrain_recovery_tick'])
+    out.update({'initial_metric__'+k:v for k,v in state.metrics.items()})
+    return out
+
+
+def b2_verify_shared_probe(np,arrays,contract):
+    """Compare actual branch operands and first frozen action, not reset recipes."""
+    n=contract['lanes'];h=contract['controls']
+    def same(a,b,k):
+        x=np.asarray(a);y=np.asarray(b)
+        need(x.shape==y.shape and x.dtype==y.dtype and np.isfinite(x).all() and
+             np.isfinite(y).all() and x.tobytes(order='C')==y.tobytes(order='C'),
+             'B2_SHARED_RESET_'+k)
+    keys={k[len('reset_'):] for k in arrays if k.startswith('reset_initial_')}
+    need({'initial_qpos','initial_qvel','initial_ctrl','initial_obs','initial_privileged_obs',
+          'initial_anchor','initial_rng','initial_command','initial_seed_index','initial_clock',
+          'initial_tick','initial_metric__terrain_valid'}<=keys,'B2_SHARED_RESET_FIELDS')
+    for label in ('legacy','anchored'):
+        need({k[len(label)+1:] for k in arrays if k.startswith(label+'_initial_')}==keys,
+             'B2_SHARED_RESET_KEYS_'+label)
+        for k in sorted(keys):same(arrays['reset_'+k],arrays[label+'_'+k],label+'_'+k)
+        live=np.asarray(arrays[label+'_live'],bool);mode=np.asarray(arrays[label+'_mapping_enabled'])
+        need(live.shape==mode.shape==(h,n) and np.all(mode[live]==(label=='anchored')),
+             'B2_PROBE_SWITCH_'+label)
+    same(arrays['reset_initial_anchor'],arrays['reset_initial_ctrl'],'ANCHOR')
+    same(arrays['legacy_action'][0],arrays['anchored_action'][0],'FIRST_ACTION')
+    need(np.all(arrays['reset_initial_clock']==0) and np.all(arrays['reset_initial_tick']==0) and
+         np.all(arrays['reset_initial_metric__terrain_valid']==1),'B2_SHARED_RESET_ADMISSION')
+    ids=np.asarray(arrays['reset_initial_seed_index'])
+    need(ids.shape==(n,) and np.all((ids>=0)&(ids<4)) and
+         np.array_equal(np.bincount(ids,minlength=4),np.full(4,n//4)),'B2_SHARED_RESET_BANK')
+    return dict(shared_reset=True,initial_fields=len(keys),first_action_exact=True,
+                mapping_switch_verified=True)
+
+
 def b2_reachability_probe(api,slot,plan,parent):
-    """Matched frozen policy, exact admitted model, no randomization/AutoReset.
-    This isolates mapping only; the new reward is not activated here."""
+    """One admitted reset, one model and one compiled scan; mapping-only comparison."""
     import io
     from brax.envs.wrappers.training import EpisodeWrapper,VmapWrapper
     jax,jp,np=api['jax'],api['jp'],api['np']
@@ -1335,58 +1376,72 @@ def b2_reachability_probe(api,slot,plan,parent):
     need(len(chosen)==n,'B2_PROBE_KEYS');keys=pool[np.asarray(chosen)]
     bank=b_bank(plan,'kneel_train.json')
     policy=api['networks'].make_inference_fn(api['nets'])((parent[0],parent[1].policy),deterministic=True)
-    arrays={};reference=None
-    for label in ('legacy','anchored'):
-        trial=dict(plan,b2_mapping=label=='anchored',b2_reward=False)
+    arrays={};completed=[];pin=None
+    def save_trace():
+        stream=io.BytesIO();np.savez_compressed(stream,**arrays)
+        return write(slot/'b2_probe.npz',stream.getvalue())
+    try:
+        trial=dict(plan,b2_mapping=True,b2_reward=False,b2_probe_mode=True)
         env=environment_factory(api,trial,slot,'worker.json',fallen_bank=bank)(
             evaluation=(0.,.2),recovery_mode='kneel',bounded_nominal=True)
-        # PTR's real clock belongs to the stock EpisodeWrapper. No AutoReset,
-        # no randomization, and no artificial time-limit terminal in the 64-control probe.
         task=EpisodeWrapper(VmapWrapper(env),episode_length=horizon+1,action_repeat=1)
         init=jax.jit(task.reset)(keys);jax.block_until_ready(init)
-        need(np.all(np.asarray(init.info['steps'])==0) and np.all(np.asarray(init.info['truncation'])==0),
-             'B2_PROBE_WRAPPED_CLOCK_RESET')
+        for k,v in b2_probe_initial_arrays(init).items():arrays['reset_'+k]=np.asarray(jax.device_get(v))
+        need(all(np.isfinite(v).all() for v in arrays.values()),'B2_PROBE_RESET_NONFINITE')
+        need(np.all(np.asarray(init.info['steps'])==0) and np.all(np.asarray(init.info['truncation'])==0)
+             and np.all(np.asarray(init.info['terrain_recovery_tick'])==0),'B2_PROBE_WRAPPED_CLOCK_RESET')
         need(np.all(np.asarray(init.metrics['terrain_valid'])==1) and
              np.array_equal(np.bincount(np.asarray(init.info['terrain_seed_index']),minlength=4),np.full(4,n//4)),
              'B2_PROBE_RESET')
-        witness=jax.device_get(dict(qpos=init.data.qpos,qvel=init.data.qvel,ctrl=init.data.ctrl,obs=init.obs,
-            loads=init.metrics))
-        if reference is None:reference=witness
-        else:exact(jax,np,reference,witness,'B2_PROBE_MATCHED_RESET')
-        def endpoint(state,action):return env._progressive_target(state,action)
-        ends=jax.jit(jax.vmap(endpoint))
-        lo=ends(init,-jp.ones((n,29),jp.float32));hi=ends(init,jp.ones((n,29),jp.float32))
-        step=task.step
+        need(np.array_equal(np.asarray(init.info['terrain_b2_anchor']),np.asarray(init.data.ctrl)),
+             'B2_PROBE_ANCHOR')
         def choose(mask,a,b):
             return jax.tree_util.tree_map(lambda x,y:jp.where(mask.reshape(mask.shape+(1,)*(x.ndim-1)),x,y),a,b)
-        def scan(state):
+        def scan(shared,anchored):
+            # Both invocations receive the same immutable reset pytree. Only this
+            # explicit probe flag differs; there is no second reset or model.
+            state=shared.replace(info={**shared.info,
+                'terrain_b2_probe_anchored':jp.full((n,),anchored,jp.bool_)})
+            witness=b2_probe_initial_arrays(state)
+            ends=jax.vmap(env._progressive_target)
+            lo=ends(state,-jp.ones((n,29),jp.float32));hi=ends(state,jp.ones((n,29),jp.float32))
             def body(carry,_):
                 before,live=carry;safe=choose(live,before,state)
                 action,_=policy(safe.obs,jax.random.PRNGKey(0))
-                after=step(safe,action);m=after.metrics
+                after=task.step(safe,action);m=after.metrics
                 valid=(m['terrain_valid']==1)&(m['getup_command_protocol_fault']==0)&jp.all(jp.isfinite(action),axis=-1)
                 row=dict(live=live,valid=valid,done=after.done,fatal=m['getup_fatal'],stabilized=m['getup_stabilized'],
                     qpos=after.data.qpos,qvel=after.data.qvel,ctrl=after.data.ctrl,force=after.data.actuator_force,
                     action=action,height=m['terrain_height'],up=m['getup_up_alignment'],
                     clock=after.info['steps'],truncation=after.info['truncation'],
+                    mapping_enabled=after.info['terrain_b2_probe_anchored'],
                     feet=jp.stack((m['terrain_left_normal_n'],m['terrain_right_normal_n']),axis=-1),
                     shins=jp.stack((m['terrain_left_shin_n'],m['terrain_right_shin_n']),axis=-1),
                     bw=m['terrain_bodyweight_n'],joint_excess=m['terrain_joint_excess'],ctrl_excess=m['terrain_ctrl_excess'])
                 return (choose(live&valid,after,before),live&valid&(after.done==0)),row
-            return jax.lax.scan(body,(state,jp.ones(n,jp.bool_)),None,length=horizon)[1]
-        history=jax.device_get(jax.jit(scan)(init))
-        b2_verify_probe_clock(np,history['live'],history['clock'],history['truncation'],horizon,n)
-        for k,v in history.items():arrays[label+'_'+k]=np.asarray(v)
-        for k,v in dict(initial_ctrl=init.data.ctrl,initial_qpos=init.data.qpos,initial_qvel=init.data.qvel,lower=lo,upper=hi).items():
-            arrays[label+'_'+k]=np.asarray(v)
-        del env,task,init,history,ends,step
+            history=jax.lax.scan(body,(state,jp.ones(n,jp.bool_)),None,length=horizon)[1]
+            return dict(**history,**witness,lower=lo,upper=hi)
+        run=jax.jit(scan)
+        for label in ('legacy','anchored'):
+            out=jax.device_get(run(init,jp.asarray(label=='anchored',jp.bool_)))
+            for k,v in out.items():arrays[label+'_'+k]=np.asarray(v)
+            completed.append(label)
+            b2_verify_probe_clock(np,out['live'],out['clock'],out['truncation'],horizon,n)
+        pin=save_trace()
+        shared=b2_verify_shared_probe(np,arrays,c)
+        out=b2_probe_report(np,arrays,c)
+        out.update(trace=pin,reset_model='one exact admitted model and reset, no domain randomization',
+            zero_sgd=True,wrapped_clock='Brax EpisodeWrapper/VmapWrapper; horizon+1; action_repeat=1',
+            wrapped_clock_verified=True,**shared)
+        record(slot/'b2_probe.json',out)
+    except Exception as exc:
+        # Persist the real reset and any completed arm before failing closed.
+        if pin is None and arrays:pin=save_trace()
+        record(slot/'b2_probe.json',dict(accepted=False,completed_arms=completed,trace=pin,
+            error=type(exc).__name__+': '+str(exc),zero_sgd=True))
+        raise
+    finally:
         jax.clear_caches()
-    stream=io.BytesIO();np.savez_compressed(stream,**arrays)
-    pin=write(slot/'b2_probe.npz',stream.getvalue())
-    out=b2_probe_report(np,arrays,c)
-    out.update(trace=pin,reset_model='exact admitted model, no domain randomization',zero_sgd=True,
-        wrapped_clock='Brax EpisodeWrapper/VmapWrapper; horizon+1; action_repeat=1',wrapped_clock_verified=True)
-    record(slot/'b2_probe.json',out)
     return out
 
 
@@ -2336,7 +2391,10 @@ def supervise(digest):
                 for label in ('legacy','anchored'):
                     b2_verify_probe_clock(np,data[label+'_live'],data[label+'_clock'],data[label+'_truncation'],
                         plan['b2_probe']['controls'],plan['b2_probe']['lanes'])
-                recomputed=b2_probe_report(np,{k:data[k] for k in data.files},plan['b2_probe'])
+                arrays={k:data[k] for k in data.files}
+                shared=b2_verify_shared_probe(np,arrays,plan['b2_probe'])
+                need(all(probe[k]==v for k,v in shared.items()),'B2_SHARED_PROBE_READBACK')
+                recomputed=b2_probe_report(np,arrays,plan['b2_probe'])
             need(recomputed['accepted'] and all(probe[k]==v for k,v in recomputed.items()) and
                  probe['wrapped_clock_verified'] is True,'B2_PROBE_READBACK')
             need(admission['new_screening_controls']==0 and
@@ -2468,7 +2526,7 @@ def main():
         import unittest
         suite=unittest.defaultTestLoader.loadTestsFromName('research.active_recovery.test_terrain_recovery.TerrainRecoveryTest')
         tests=unittest.TextTestRunner(verbosity=2).run(suite)
-        need(tests.wasSuccessful() and tests.testsRun>=39,'B2_FOCUSED_REGRESSIONS')
+        need(tests.wasSuccessful() and tests.testsRun>=40,'B2_FOCUSED_REGRESSIONS')
         plan=make_b2_plan()
         raw=canonical(plan);digest=sha(raw)
         path=STORAGE/('iarl_v1_terrain_plan_'+digest+'.json')
