@@ -4,7 +4,8 @@ import numpy as np
 from .terrain_recovery import (RecoverySpec, recovery_initial, recovery_transition,
     slope_quaternion, plane_height, plane_normal, local_height, rotate_reset,
     slope_assignment, development_contract, recovery_proxy, recovery_contact_contract,
-    recovery_contact_loads, progressive_target, progressive_potential, FLAT, FALLEN, STABILIZE, RESUMED)
+    recovery_contact_loads, progressive_target, progressive_potential, recovery_phase_command,
+    FLAT, FALLEN, STABILIZE, RESUMED)
 
 
 class TerrainRecoveryTest(unittest.TestCase):
@@ -59,6 +60,46 @@ class TerrainRecoveryTest(unittest.TestCase):
         self.assertFalse(r['seeded_getup_success'])
         self.assertFalse(r['physical_fall_success'])
         self.assertTrue(r['success'])
+
+    def test_a2_command_switch_only_after_stable_witness_and_relapse(self):
+        desired=np.array([.2,0.,0.],np.float32)
+        s,r=self.tick(recovery_initial(np),height=.5,up=.9,reset=True,curriculum_seed=True)
+        self.assertTrue(s['curriculum'])
+        np.testing.assert_array_equal(recovery_phase_command(np,s,desired),np.zeros(3,np.float32))
+        for k in range(3):
+            s,r=self.tick(s,command_norm=0.)
+            self.assertEqual(bool(r['stand_controls']),True)
+            self.assertEqual(bool(r['success']),False)
+            np.testing.assert_array_equal(recovery_phase_command(np,s,desired),
+                desired if k==2 else np.zeros(3,np.float32))
+        s,r=self.tick(s,height=.5,command_norm=.2)
+        self.assertTrue(r['relapse'])
+        self.assertEqual(s['phase'],FALLEN)
+        np.testing.assert_array_equal(recovery_phase_command(np,s,desired),np.zeros(3,np.float32))
+        for _ in range(3):s,r=self.tick(s,command_norm=0.)
+        for k in range(4):s,r=self.tick(s,both_feet=False,support_side=1+k%2,command_norm=.2)
+        self.assertTrue(r['curriculum_success'])
+        self.assertFalse(r['seeded_getup_success']|r['physical_fall_success'])
+        np.testing.assert_array_equal(recovery_phase_command(np,s,desired),desired)
+        np.testing.assert_array_equal(recovery_phase_command(np,recovery_initial(np),desired),desired)
+
+    def test_a2_diagnostics_retain_failed_streak_causes(self):
+        s,_=self.fallen(recovery_initial(np))
+        s,_=self.tick(s,command_norm=0.)
+        self.assertEqual(s['stable'],1)
+        s,r=self.tick(s,command_norm=0.,both_feet=False,support_side=1,angular_speed=1.1)
+        self.assertTrue(r['stable_streak_break'])
+        self.assertTrue(r['stand_no_double_support']&r['stand_angular_speed'])
+        self.assertEqual(s['stable'],0)
+        for _ in range(3):s,r=self.tick(s,command_norm=0.)
+        s,r=self.tick(s,both_feet=False,support_side=1)
+        self.assertEqual(s['tracking'],1)
+        s,r=self.tick(s,forward_progress=.01,tracking_error=.3)
+        self.assertTrue(r['tracking_streak_break'])
+        self.assertTrue(r['resume_low_speed']&r['resume_tracking_error'])
+        self.assertEqual(s['tracking'],0)
+        s,r=self.tick(s,reset=True)
+        self.assertFalse(r['stand_controls']|r['resume_controls']|r['success'])
 
     def test_slope_sign(self):
         for deg in (0,5,-5,10,-10,15,-15):
