@@ -47,3 +47,7 @@ Follow CORE_RULES v2.3.3, latest CURRENT_STATE and ACTIVE_EXPERIMENT. Held E1 pu
 
 ## v2.3.7 — R4-L1 Owner bounded-learning authorization
 Apply CORE_RULES.md v2.3.7 with earlier directives inherited. Only the exact one-use R4-L1 candidate PPO marker may authorize bounded learning before empirical B8 closure, with fixed active levels, relative R BLOCKED, mastery/promotion HELD and all original gates intact. No separate preparation/frozen run, retry or additional scientific evaluation. No authority outside the exact marker.
+
+
+## 2026-12-16 Owner dual-workstream direction
+Apply latest CORE_RULES.md on this branch; Original M37 slope and physical fall/get-up/resume ACTIVE; earlier B HOLD superseded for new engineering. No legacy runtime grant or unsupported readiness.
