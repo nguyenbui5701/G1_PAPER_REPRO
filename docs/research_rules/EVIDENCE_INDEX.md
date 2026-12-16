@@ -1794,3 +1794,7 @@ Owner GO source preparation, no runtime or empirical B8 exception. Exact evidenc
 ### IARL v2.6.0 — Original V1 Terrain short integration PASS
 
 Terrain native receipt at /data/nguyenbui/iarl/iarl_v1_terrain_check_licush0g/check.json, SHA256 f379b94c8fe965802337775e94741d87dc1afde50ca973ba6de7fda972d55fb1. Outer passing log at /data/nguyenbui/iarl/iarl_v1_terrain_check_outer_xlFEC1a4/check.log. Prior trace STOP at /data/nguyenbui/iarl/iarl_v1_terrain_check_outer_lWCwxx7A/check.log.
+
+
+### V1 Stage A lab integration and alignment correction (2026-12-16 ICT)
+V1 Stage A pre-alignment-fix integrated evidence at 95c81b335: /data/nguyenbui/iarl/iarl_v1_terrain_check_outer_QuQp4KET.tar.gz, SHA256 acc15074adf27108aea305732a88a3d9a4f112392eabbdad206e145acc132e98. Native receipt SHA256 db978a23f6324d5faaff5882c9744869bc357cd060ef62635eaf12da792f80f0. Paired reachability SHA256 62e157368a95e34af4f8a42460085b691a13e20ddcf4cadd8833380ac1126ae4. Prior STOP archives dyH6nkb6, kKwVSuX1 and gNtVKUoW under the same evidence root remain intact.
