@@ -845,6 +845,48 @@ class TerrainRecoveryTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,'B3_STATIC_ACTUATOR_OPERANDS'):
             b3_static_target(np,zero,g,gain,bias,zero,zero,lo,lo+.10)
 
+    def test_b3_limit_guard_anchor_and_slew(self):
+        from .terrain_recovery import b3_bridge_limit_target
+        r=np.tile(np.array([-1.,1.]),(29,1))
+        rng=np.random.default_rng(2602190)
+        for _ in range(64):
+            anchor=rng.uniform(-.9,.9,29);prev=anchor.copy()
+            for tick in range(16):
+                q=rng.uniform(-1.2,1.2,29);v=rng.uniform(-10.,10.,29)
+                target=rng.uniform(-1.,1.,29)
+                got=b3_bridge_limit_target(np,target,anchor,prev,q,v,r,r,tick)
+                if tick==0:np.testing.assert_array_equal(got,anchor)
+                self.assertTrue(np.all(np.abs(got-prev)<=.1+1e-12))
+                self.assertTrue(np.all(np.abs(got)<=1.))
+                self.assertTrue(np.all(np.abs(got[[20,27]]-anchor[[20,27]])<=.5+1e-12))
+                prev=got
+
+    def test_b3_limit_guard_predictive_braking(self):
+        from .terrain_recovery import b3_bridge_limit_target
+        r=np.tile(np.array([-1.,1.]),(29,1))
+        z=np.zeros(29)
+        for direction in (-1.,1.):
+            q=np.full(29,direction*.85);v=np.full(29,direction*4.)
+            prev=np.full(29,direction*.90);target=np.full(29,direction*.99)
+            anchor=prev.copy()
+            result=b3_bridge_limit_target(np,target,anchor,prev,q,v,r,r,1)
+            self.assertTrue(np.all(direction*(result-prev)<0.))
+            self.assertTrue(np.all(direction*result<.90))
+        result=b3_bridge_limit_target(np,z,z,z,z,z,r,r,1)
+        np.testing.assert_array_equal(result,z)
+
+    def test_b3_limit_guard_narrow_joint_intersection(self):
+        from .terrain_recovery import b3_bridge_limit_target
+        j=np.tile(np.array([-.2,.2]),(29,1))
+        c=np.tile(np.array([-.1,.15]),(29,1))
+        z=np.zeros(29)
+        prev=np.full(29,.12);target=np.full(29,.15)
+        result=b3_bridge_limit_target(np,target,z,prev,prev,np.ones(29)*4.,j,c,1)
+        self.assertTrue(np.all(result>=-.1))
+        self.assertTrue(np.all(result<=.15))
+        self.assertTrue(np.all(np.abs(result-prev)<=.10+1e-12))
+        self.assertTrue(np.all(result<prev))
+
 
 if __name__=="__main__":
     unittest.main()

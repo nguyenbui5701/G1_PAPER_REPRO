@@ -1878,3 +1878,6 @@ Owner archive SHA256 e47b8c502d3a8e91c49ae6aa30298de08bb3c87f7b1e811ff877035d184
 
 ### B3-R2 archive independent readback
 Archive 745608b9acb8cacd96c2c32033caf0dcb44a3795117fcdbc44bbf1f19d2cc4e1; qualification.log 6de8d27f1205182f778eab1dbceffb0f111306e450ad7ed7618f988e99e5ff7d; abi.json 1771eb045490e0ded30b71af201b32354d0b5ae3cab4bea816a43bd2c5414118; bank_attribution.json b83a42d4c39338d01fe868c64b4fbe097c6a1f59ab31140db0154214cd7f03b1. All 384 rows independently parsed; retained physical STOP, no training.
+
+### B3-R3 owner archive independent review
+Archive SHA256 9f2d817e3d3ba8e9077ec5ed18addaf72f1f7469c08b7a3e848ba175abdcaeff; plan.json 42153B/27e451f7bb49287ff3962ccfe952b528777282f537d7cc252969268a805c4e41; terminal.json 257B/62c2e2922731aa992ca3475e1e7d57b93729c87823fcd7dd036db1cc43df4ce0; worker.log 86902B/ce483faaac30d77562881b2da9a5222c54c0425db6967f8d1a2fef58fdade271; b2_probe.json 3202B/9af6c735aaeafb8c28b69a152095e85f7960d92da4efc2747173815b22bb3990; b2_probe.npz 736610B/56ce222ceaa48baf4225a942e5e013a5049397f9b045d5c79785fba1cfd8a9c0; outer.log 87803B/9787c68019056016b8b8275cc26140f7c6db03591ec6007c6bb3d0ac54d10c44. Expected missing bank/admission pins independently reconstructed from worker log, see CURRENT_STATE; original lab file identity pending. Physical banks 8/8; probe STOP; zero SGD.

@@ -828,6 +828,41 @@ def b2_wrist_pitch_target(xp,target,anchor,previous,joint_range,ctrl_range):
     return xp.where(((ix==20)|(ix==27))&(desired!=target),wrist,target)
 
 
+def b3_bridge_limit_target(xp,target,anchor,previous,qpos,qvel,joint_range,ctrl_range,tick):
+    """Bridge-local predictive target braking, not a physical state guarantee.
+
+    Preserve the first settled action and the existing .10 rad slew. Avoid
+    driving into narrow joint ranges; when the projected actual position
+    approaches an endpoint, prefer an inward PD target. Preserve the R4
+    wrist-pitch envelope. A contact impulse can still exceed state limits,
+    so the independent native admission gate remains mandatory.
+    """
+    lo=xp.maximum(joint_range[:,0],ctrl_range[:,0])
+    hi=xp.minimum(joint_range[:,1],ctrl_range[:,1])
+    # Margin scales with range width; never change compiled model limits.
+    margin=xp.minimum(.06,.20*(hi-lo))
+    il=lo+margin;iu=hi-margin
+    desired=xp.clip(target,il,iu)
+    projected=qpos+.04*qvel
+    band=xp.minimum(.10,.30*(hi-lo))
+    near_lo=xp.clip((lo+band-projected)/xp.maximum(band,1e-6),0.,1.)
+    near_hi=xp.clip((projected-hi+band)/xp.maximum(band,1e-6),0.,1.)
+    brake=xp.clip(qpos-.04*qvel,il,iu)
+    # At an outward boundary, request at least an interior braking target.
+    inward_lo=xp.clip(lo+band,il,iu)
+    inward_hi=xp.clip(hi-band,il,iu)
+    desired=desired+near_lo*xp.maximum(xp.maximum(brake,inward_lo)-desired,0.)
+    desired=desired-near_hi*xp.maximum(desired-xp.minimum(brake,inward_hi),0.)
+    ix=xp.arange(29);wrist=(ix==20)|(ix==27)
+    el=xp.where(wrist,xp.maximum(lo,anchor-.5),lo)
+    eu=xp.where(wrist,xp.minimum(hi,anchor+.5),hi)
+    desired=xp.clip(desired,el,eu)
+    # Slew is a harder contract than interior margin: approach it gradually
+    # if the preceding target was closer to the physical endpoint.
+    result=xp.clip(previous+xp.clip(desired-previous,-.10,.10),lo,hi)
+    return xp.where(tick==0,xp.clip(anchor,lo,hi),result)
+
+
 def b2_kneel_potential(xp,height,up,feet,shins,bw,*,kneel=True):
     f=xp.maximum(feet,0.)/xp.maximum(bw,1e-6)
     sh=xp.maximum(shins,0.)/xp.maximum(bw,1e-6)
@@ -892,7 +927,7 @@ def b3_sample_bank_index(jax,xp,k3,k4):
     return 4*group+jax.random.randint(k3,(),0,4)
 
 
-def build_native_environment(root,config,claim,*,recovery=False,evaluation=None,fallen_bank=None,recovery_mode='mixed',progressive=False,expanded=True,phase_commands=False,resume_learning=False,objective_alignment=False,functional_handoff=False,bounded_nominal=False,kneel_learning=False,b2_mapping=False,b2_reward=False,b2_probe_mode=False,b2_wrist_authority=False,b3_support=False):
+def build_native_environment(root,config,claim,*,recovery=False,evaluation=None,fallen_bank=None,recovery_mode='mixed',progressive=False,expanded=True,phase_commands=False,resume_learning=False,objective_alignment=False,functional_handoff=False,bounded_nominal=False,kneel_learning=False,b2_mapping=False,b2_reward=False,b2_probe_mode=False,b2_wrist_authority=False,b3_support=False,b3_limit_guard=False):
     """Original V1 call chain with isolated, reversible slope task projection.
 
     Construct only in the new authorized runtime; preserve all historical
@@ -921,6 +956,7 @@ def build_native_environment(root,config,claim,*,recovery=False,evaluation=None,
               and recovery_mode=='kneel' and evaluation is not None),'B2_PROBE_ONLY_MODE')
     h.require(not b2_wrist_authority or (recovery and kneel_learning and b2_mapping),'B2_WRIST_SCOPE')
     h.require(not b3_support or (recovery and kneel_learning and b2_mapping and b2_wrist_authority),'B3_SCOPE')
+    h.require(not b3_limit_guard or b3_support,'B3_LIMIT_SCOPE')
     if recovery:
         import numpy as np
         qbank,vbank=map(np.asarray,(fallen_bank['qpos'],fallen_bank['qvel']))
@@ -1107,6 +1143,12 @@ def build_native_environment(root,config,claim,*,recovery=False,evaluation=None,
                 if b2_wrist_authority:
                     corrected=b2_wrist_pitch_target(jp,corrected,state.info['terrain_b2_anchor'],state.data.ctrl,
                         self.mjx_model.jnt_range[1:],self.mjx_model.actuator_ctrlrange)
+                if b3_limit_guard:
+                    guarded=b3_bridge_limit_target(jp,corrected,state.info['terrain_b2_anchor'],
+                        state.data.ctrl,state.data.qpos[7:],state.data.qvel[6:],
+                        self.mjx_model.jnt_range[1:],self.mjx_model.actuator_ctrlrange,
+                        state.info['terrain_recovery_tick'])
+                    corrected=jp.where(state.info['terrain_b3_bridge'],guarded,corrected)
                 target=jp.where(kneel,corrected,target)
             return target
 
