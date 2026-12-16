@@ -832,12 +832,17 @@ def recovery_witness(xp,env,state,command):
     tracking=xp.linalg.norm(xp.concatenate((velocity,xp.reshape(yaw,(1,))))-command)
     magnitude=xp.linalg.norm(command[:2])
     direction=xp.sum(velocity*command[:2])/xp.maximum(magnitude,xp.asarray(1e-6,xp.float32))
+    # The compiled rotation can drift by one ULP at upright. Measure a
+    # cosine from its vertical row; zero or nonfinite rows still fail.
+    vertical=d.site_xmat[env._pelvis_imu_site_id][2]
+    up=xp.clip(vertical[2]/xp.linalg.norm(vertical),-1.,1.)
     return dict(height=local_height(xp,m,floor,d.qpos[:3]),
-                up=d.site_xmat[env._pelvis_imu_site_id][2,2],
+                up=up,
                 angular_speed=xp.linalg.norm(env.get_gyro(d,'pelvis')),
                 tracking_error=tracking,command_norm=magnitude,forward_progress=direction,
                 nonfoot_ground_contact=nonfoot,both_feet=xp.all(feet),support_side=support_side,
-                valid=xp.all(xp.isfinite(d.qpos))&xp.all(xp.isfinite(d.qvel)))
+                valid=xp.all(xp.isfinite(d.qpos))&xp.all(xp.isfinite(d.qvel))&
+                    xp.all(xp.isfinite(vertical)))
 
 
 def recovery_metrics(xp,events):
