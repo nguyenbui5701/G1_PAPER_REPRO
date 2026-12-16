@@ -815,6 +815,19 @@ def b2_target(xp,default,anchor,previous,action,joint_range,ctrl_range,height,up
     return xp.where(tick==0,xp.clip(anchor,lo,hi),target)
 
 
+def b2_wrist_pitch_target(xp,target,anchor,previous,joint_range,ctrl_range):
+    """Keep only wrist pitch at nominal +/- .5 rad authority about settled ctrl.
+    Preserve other 27 targets exactly, physical limits and existing .10 slew.
+    A smaller action envelope is a testable hypothesis, not a state-limit guarantee.
+    """
+    lo=xp.maximum(joint_range[:,0],ctrl_range[:,0])
+    hi=xp.minimum(joint_range[:,1],ctrl_range[:,1])
+    desired=xp.clip(target,xp.maximum(lo,anchor-.5),xp.minimum(hi,anchor+.5))
+    wrist=xp.clip(previous+xp.clip(desired-previous,-.10,.10),lo,hi)
+    ix=xp.arange(29)
+    return xp.where((ix==20)|(ix==27),wrist,target)
+
+
 def b2_kneel_potential(xp,height,up,feet,shins,bw,*,kneel=True):
     f=xp.maximum(feet,0.)/xp.maximum(bw,1e-6)
     sh=xp.maximum(shins,0.)/xp.maximum(bw,1e-6)
@@ -838,7 +851,7 @@ def b2_state_potential(xp,w,loads,*,kneel=True):
         loads['terrain_bodyweight_n'],kneel=kneel)
 
 
-def build_native_environment(root,config,claim,*,recovery=False,evaluation=None,fallen_bank=None,recovery_mode='mixed',progressive=False,expanded=True,phase_commands=False,resume_learning=False,objective_alignment=False,functional_handoff=False,bounded_nominal=False,kneel_learning=False,b2_mapping=False,b2_reward=False,b2_probe_mode=False):
+def build_native_environment(root,config,claim,*,recovery=False,evaluation=None,fallen_bank=None,recovery_mode='mixed',progressive=False,expanded=True,phase_commands=False,resume_learning=False,objective_alignment=False,functional_handoff=False,bounded_nominal=False,kneel_learning=False,b2_mapping=False,b2_reward=False,b2_probe_mode=False,b2_wrist_authority=False):
     """Original V1 call chain with isolated, reversible slope task projection.
 
     Construct only in the new authorized runtime; preserve all historical
@@ -865,6 +878,7 @@ def build_native_environment(root,config,claim,*,recovery=False,evaluation=None,
               'TERRAIN_RECOVERY_SEED_BANK')
     h.require(not b2_probe_mode or (recovery and kneel_learning and b2_mapping and not b2_reward
               and recovery_mode=='kneel' and evaluation is not None),'B2_PROBE_ONLY_MODE')
+    h.require(not b2_wrist_authority or (recovery and kneel_learning and b2_mapping),'B2_WRIST_SCOPE')
     if recovery:
         import numpy as np
         qbank,vbank=map(np.asarray,(fallen_bank['qpos'],fallen_bank['qvel']))
@@ -999,6 +1013,13 @@ def build_native_environment(root,config,claim,*,recovery=False,evaluation=None,
                 model_receipt=configure_recovery_contact(self)
                 h.require(fallen_bank.get('model_sha256')==model_receipt['model_sha256'],
                           'RECOVERY_BANK_MODEL_DRIFT')
+            if b2_wrist_authority:
+                m=self.mj_model
+                h.require(float(config.action_scale)==.5 and all(
+                    int(m.actuator_trnid[i,0])==i+1 and int(m.jnt_qposadr[i+1])==i+7 and
+                    mujoco.mj_id2name(m,mujoco.mjtObj.mjOBJ_JOINT,i+1)==name
+                    for i,name in ((20,'left_wrist_pitch_joint'),(27,'right_wrist_pitch_joint'))),
+                    'B2_WRIST_JOINT_ABI')
         _terrain_native_step=native_step
         _get_obs=obs
         _reward_feet_phase=feet_phase
@@ -1033,6 +1054,9 @@ def build_native_environment(root,config,claim,*,recovery=False,evaluation=None,
                 corrected=b2_target(jp,self._default_pose,state.info['terrain_b2_anchor'],state.data.ctrl,
                     action,self.mjx_model.jnt_range[1:],self.mjx_model.actuator_ctrlrange,
                     w['height'],w['up'],state.info['terrain_recovery_tick'])
+                if b2_wrist_authority:
+                    corrected=b2_wrist_pitch_target(jp,corrected,state.info['terrain_b2_anchor'],state.data.ctrl,
+                        self.mjx_model.jnt_range[1:],self.mjx_model.actuator_ctrlrange)
                 target=jp.where(kneel,corrected,target)
             return target
 
