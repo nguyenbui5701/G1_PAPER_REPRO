@@ -33,6 +33,7 @@ DEADLINE=10800
 OUTPUT_CAP=512*1024**2
 LOG_CAP=16*1024**2
 FREE_RESERVE=2*1024**3
+WORKER_PLATFORMS='cuda,cpu'
 
 
 def need(value,label):
@@ -92,7 +93,8 @@ def make_plan():
     need(checkpoint_rollouts[-1]==rollouts,'CHECKPOINT_SCHEDULE')
     return dict(schema='IARL_V1_SLOPE_TRAIN_EVAL_ONCE_1',branch=BRANCH,
                 source=git('rev-parse','HEAD'),tree=git('rev-parse','HEAD^{tree}'),
-                bootstrap=boot,launcher=receipt(LAUNCHER),nvcc=dict(path=str(nvcc),**receipt(nvcc)),
+                bootstrap=boot,worker_jax_platforms=WORKER_PLATFORMS,
+                launcher=receipt(LAUNCHER),nvcc=dict(path=str(nvcc),**receipt(nvcc)),
                 brax_train_sha256=PPO_TRAIN_SHA,parent_pins=parent['pins'],
                 parent_config=parent['config'],parent_reward=parent['reward'],
                 task=task,train_seed=TRAIN_SEED,eval_seed=EVAL_SEED,
@@ -246,6 +248,13 @@ def evaluate_pair(api,make_env,nets,original,candidate,slot,plan):
 
 def prepare_native(plan):
     """Shared short check and Owner worker bootstrap/policy import."""
+    # Historical plan/bootstrap remains CUDA-only. Register a CPU device
+    # locally before importing JAX so debug/io callbacks can execute.
+    # CUDA remains first and is still the required default compute backend.
+    need(os.environ.get('JAX_PLATFORMS')=='cuda' and 'jax' not in sys.modules
+         and 'jaxlib' not in sys.modules and plan['worker_jax_platforms']==WORKER_PLATFORMS,
+         'CALLBACK_PLATFORM_BOOTSTRAP')
+    os.environ['JAX_PLATFORMS']=WORKER_PLATFORMS
     sys.path.insert(0,str(Path(plan['nvcc']['path']).parent))
     from nvcc_compat import apply
     need(receipt(Path(inspect.getfile(apply)))=={k:plan['nvcc'][k] for k in ('bytes','sha256')},'NVCC_DRIFT')
@@ -265,6 +274,8 @@ def prepare_native(plan):
     from m463_instrument_brax import _add_m470_fullstate_hooks
     need(jax.__version__=='0.4.35' and jax.default_backend()=='gpu' and
          jax.process_count()==jax.local_device_count()==1 and not jax.config.x64_enabled,'BACKEND')
+    need(bool(jax.local_devices(backend='cpu')),'CALLBACK_CPU_DEVICE')
+    print('V1_TERRAIN_BACKENDS',jax.default_backend(),WORKER_PLATFORMS,flush=True)
     raw=Path(inspect.getfile(ppo.train)).read_bytes()
     need(sha(raw)==plan['brax_train_sha256'],'PPO_SOURCE')
     paper=build_paper_config()
@@ -335,6 +346,20 @@ def environment_factory(api,plan,slot,claim_name):
     return make_env
 
 
+def checked_reset(api,plan,environment):
+    """Same reset gate for the production and focused check paths."""
+    jax,np,wrapper=api['jax'],api['np'],api['wrapper']
+    class ResetChecked(wrapper.Wrapper):
+        def reset(self,rng):
+            state=self.env.reset(rng)
+            def check(valid,dist):
+                need(bool(np.all(valid==1)) and np.isfinite(dist).all()
+                     and float(np.min(dist))>=-plan['reset_penetration_limit_m'],'RESET_CONTACT')
+            jax.debug.callback(check,state.metrics['terrain_valid'],state.metrics['terrain_min_plane_dist'])
+            return state
+    return ResetChecked(environment)
+
+
 def worker(slot,digest):
     plan=verify_claim(slot,digest)
     api=prepare_native(plan)
@@ -361,16 +386,8 @@ def worker(slot,digest):
     original_randomizer=registry.get_domain_randomizer(ENV)
     need(original_randomizer is not None,'ORIGINAL_DOMAIN_RANDOMIZER')
     randomizer=tr.slope_randomizer(jax,jp,original_randomizer,floor)
-    class ResetChecked(wrapper.Wrapper):
-        def reset(self,rng):
-            state=self.env.reset(rng)
-            def check(valid,dist):
-                need(bool(np.all(valid==1)) and np.isfinite(dist).all()
-                     and float(np.min(dist))>=-plan['reset_penetration_limit_m'],'RESET_CONTACT')
-            jax.debug.callback(check,state.metrics['terrain_valid'],state.metrics['terrain_min_plane_dist'])
-            return state
     def wrap(environment,**kwargs):
-        return ResetChecked(wrapper.wrap_for_brax_training(environment,**kwargs))
+        return checked_reset(api,plan,wrapper.wrap_for_brax_training(environment,**kwargs))
     def adam_count(ts):
         vals=[x for x in jax.tree_util.tree_leaves(ts.optimizer_state,
                  is_leaf=lambda v:isinstance(v,optax.ScaleByAdamState))
@@ -484,7 +501,12 @@ def short_check():
     from brax.envs.wrappers.training import EpisodeWrapper
     batched=wrapper.BraxDomainRandomizationVmapWrapper(env,
                                  functools.partial(randomizer,rng=model_keys))
-    task=EpisodeWrapper(batched,episode_length=1000,action_repeat=1)
+    task=checked_reset(api,plan,EpisodeWrapper(batched,episode_length=1000,action_repeat=1))
+    # Exercise io_callback's real GPU-to-CPU placement as well (the PPO
+    # failure branch uses this primitive). No physics or optimizer here.
+    probe=jax.jit(lambda x:jax.experimental.io_callback(
+        lambda v:np.asarray(v,dtype=np.int32),jax.ShapeDtypeStruct((),jp.int32),x))
+    need(int(jax.device_get(probe(jp.asarray(1,jp.int32))))==1,'IO_CALLBACK_PROBE')
     policy=api['networks'].make_inference_fn(api['nets'])(
         (api['original'][0],api['original'][1].policy),deterministic=True)
     @jax.jit
@@ -507,6 +529,8 @@ def short_check():
     need(after_gpu['total_mib']==12288 and after_gpu['used_mib']<plan['sampled_gpu_mib_cap'],'CHECK_GPU_FINAL')
     result=dict(schema='IARL_V1_TERRAIN_SHORT_CHECK_1',source=plan['source'],
                 focused_tests=results.testsRun,gpu_samples=[before,after_gpu],
+                worker_jax_platforms=WORKER_PLATFORMS,default_backend=jax.default_backend(),
+                reset_callback_exercised=True,io_callback_exercised=True,
                 angles=angles.tolist(),physical_resets=5,physical_controls=5,
                 reset_min_plane_dist=dist.tolist(),post_min_plane_dist=after_dist.tolist(),
                 observation_shapes={k:list(v.shape) for k,v in obs.items()},
