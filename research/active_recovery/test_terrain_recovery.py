@@ -3,10 +3,37 @@ import math
 import numpy as np
 from .terrain_recovery import (RecoverySpec, recovery_initial, recovery_transition,
     slope_quaternion, plane_height, plane_normal, local_height, rotate_reset,
-    slope_assignment, development_contract, FLAT, FALLEN, STABILIZE, RESUMED)
+    slope_assignment, development_contract, recovery_proxy, recovery_contact_contract,
+    recovery_contact_loads, FLAT, FALLEN, STABILIZE, RESUMED)
 
 
 class TerrainRecoveryTest(unittest.TestCase):
+    def test_whole_body_proxy_and_load_witness(self):
+        from types import SimpleNamespace as NS
+        p=np.array([[-.08,-.03,-.02],[.08,.03,.02]])
+        box=recovery_proxy(p,'box')
+        self.assertEqual(box['type'],'box')
+        np.testing.assert_allclose(np.fromstring(box['size'],sep=' '),[.08,.03,.02])
+        capsule=recovery_proxy(p,'capsule')
+        self.assertEqual(capsule['type'],'capsule')
+        self.assertAlmostEqual(float(capsule['size']),math.hypot(.03,.02))
+        with self.assertRaises(ValueError):recovery_proxy(np.zeros((2,3)),'box')
+        contract=recovery_contact_contract()
+        self.assertEqual(len(contract['existing_ground']),6)
+        self.assertFalse(contract['mass_change'])
+        # 4 pyramidal edges per dim3 contact, plus an inactive and a
+        # self-contact slot that must not contribute to ground support.
+        c=NS(geom=np.array([[0,1],[2,0],[0,3],[1,2]]),
+            efc_address=np.array([0,4,-1,8]),dim=np.array([3,3,3,3]),
+            dist=np.zeros(4),includemargin=np.zeros(4))
+        d=NS(contact=c,efc_force=np.array([1.,2.,3.,4.,5.,6.,7.,8.,100.,100.,100.,100.]))
+        env=NS(_floor_geom_id=0,_feet_geom_id=[1,4],
+            mjx_model=NS(body_mass=np.array([0.,3.]),opt=NS(gravity=np.array([0.,0.,-10.]))))
+        loads=recovery_contact_loads(np,env,d)
+        self.assertEqual(loads['terrain_ground_normal_n'],36.)
+        self.assertEqual(loads['terrain_nonfoot_normal_n'],26.)
+        self.assertEqual(loads['terrain_bodyweight_n'],30.)
+
     def test_slope_sign(self):
         for deg in (0,5,-5,10,-10,15,-15):
             w,x,y,z=slope_quaternion(deg)
