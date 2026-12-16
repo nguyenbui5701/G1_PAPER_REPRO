@@ -7083,16 +7083,19 @@ def _wp5_continuation_active():
             _WP5_ACTIVE_WORKER[1][4].get('scope')==WP5_CONTINUATION_SCOPE)
 
 
-def _wp5_argv(role,*,r5_fresh=False,pilot_sha256=None,continuation_sha256=None):
+def _wp5_argv(role,*,r5_fresh=False,pilot_sha256=None,continuation_sha256=None,profile_window=None):
     import sys
     need(role in ('wp5_native_worker','wp5_native_supervise'),'WP5 process role')
     need(type(r5_fresh) is bool,'WP5 R5 process scope')
+    need(profile_window is None or (type(profile_window) is int and profile_window in (0,1,2,4,8)
+         and continuation_sha256 is not None),'WP5 hardware profile process scope')
     if continuation_sha256 is not None:
         from .lf1_p0 import digest
         need(not r5_fresh and pilot_sha256 is None and digest(continuation_sha256),
              'WP5 continuation process digest')
         return [sys.executable,'-B','-c','from '+__name__+' import '+role+'; '+role+
-                '(continuation_sha256='+repr(continuation_sha256)+')']
+                '(continuation_sha256='+repr(continuation_sha256)+
+                (',profile_window='+repr(profile_window) if profile_window is not None else '')+')']
     if pilot_sha256 is not None:
         from .lf1_p0 import digest
         need(not r5_fresh and digest(pilot_sha256),'WP5 pilot process digest')
@@ -7101,7 +7104,7 @@ def _wp5_argv(role,*,r5_fresh=False,pilot_sha256=None,continuation_sha256=None):
     return [sys.executable,'-B','-c','from '+__name__+' import '+role+'; '+role+('(r5_fresh=True)' if r5_fresh else '()')]
 
 
-def wp5_pilot_plan(root,*,continuation=False):
+def wp5_pilot_plan(root,*,continuation=False,profile_window=None):
     """Bind pilot or distinct trained-parent plan using shared immutable inputs."""
     from pathlib import Path
     from . import native_qualification as nq,model_binding as mb,lf1_p1_transaction as t
@@ -7110,7 +7113,9 @@ def wp5_pilot_plan(root,*,continuation=False):
     from .lf1_seed_scope import verify_lf1_seeds
     from .source_projection import prepare_native_source
     root=Path(root)
-    need(type(continuation) is bool,'WP5 plan scope')
+    need(type(continuation) is bool and (profile_window is None or
+         (continuation and type(profile_window) is int and profile_window in (0,1,2,4,8))),
+         'WP5 plan scope')
     branch=WP5_CONTINUATION_BRANCH if continuation else nq.BRANCH
     def git(*args):return nq.git(root,*args)
     source=git('rev-parse','HEAD').decode().strip()
@@ -7132,7 +7137,7 @@ def wp5_pilot_plan(root,*,continuation=False):
     r3=Path.home()/'lf1_r4_r3_native_a1dec3857e04_tImeWM7K.zip'
     retained,evidence,extra=wp2_retained_r3(root,r3,r2_unavailable=True)
     extra.update(wp3_retired_markers(root,full_control=True,canonical=True,wp4=True,wp5=True,r5_reset=True))
-    seed=4042379912 if continuation else 4042379911
+    seed=4042379913 if profile_window is not None else 4042379912 if continuation else 4042379911
     need(seed!=t.FRESH_TRAIN_ROOT,'WP5 separate training/reset root')
     seed_receipt=verify_lf1_seeds(root,c,extra=extra,fresh_seed_availability=True,pilot_seed=seed)
     prepared=prepare_native_source()
@@ -7144,7 +7149,8 @@ def wp5_pilot_plan(root,*,continuation=False):
     if not continuation:
         t.wp5_evidence_parent(attempt_bytes=contract['attempt_bytes'],reserve_bytes=contract['reserve_bytes'])
     crb=mb.spatial_force_source_witness(root,c,deterministic_crb=True)['deterministic_crb']
-    launcher=Path.home()/'Downloads'/('lf1_continuous_ppo.sh' if continuation else 'lf1_direct_scratch_ppo.sh')
+    launcher=Path.home()/'Downloads'/('lf1_hardware_profile.sh' if profile_window is not None else
+                                     'lf1_continuous_ppo.sh' if continuation else 'lf1_direct_scratch_ppo.sh')
     need(launcher.resolve()==launcher and launcher.is_file(),'WP5 pilot launcher identity')
     script=t._stop_log_bytes(launcher)
     need(0<len(script)<=16384,'WP5 pilot launcher size')
@@ -7178,6 +7184,12 @@ def wp5_pilot_plan(root,*,continuation=False):
             seed_tags=dict(reset=0xC2000002),policy_rng_rule='RESTORE_EXACT_NO_FOLD_IN',
             reset_rule='RESTORE_256_APPEND_7936_THEN_RETAIN_8192',
             retention_rule='RETAIN_ALL_RAW_UNTIL_APPROVED_COMPACTION')
+        if profile_window is not None:
+            plan['hardware_profile']=dict(schema='LF1_HARDWARE_PROFILE_1',resident_shards=profile_window,
+                physical_kernel_lanes=WP5_SHARD,logical_lanes=contract['lanes'],controls=2,
+                warmup_controls=1,optimizer_updates=0,training_rows=0,
+                total_vram_target_mib=9830,deadline_seconds=contract['rollout_deadline_seconds'],
+                storage_cap=128<<30,seed_rule='SAME_PROFILE_ROOT_NO_TRAINING_REUSE')
     return plan,c,retained,evidence
 
 
@@ -7299,7 +7311,7 @@ def wp5_recovery_plan(root,evidence):
         runtime_authorized=False,production_authorized=False,retry_allowed=False),c
 
 
-def wp5_native_context(*,reserved=False,r5_fresh=False,pilot_sha256=None,continuation_sha256=None):
+def wp5_native_context(*,reserved=False,r5_fresh=False,pilot_sha256=None,continuation_sha256=None,profile_window=None):
     """Reconcile the exact WP5 source/seal/grant before any allocation."""
     import os
     from pathlib import Path
@@ -7309,12 +7321,13 @@ def wp5_native_context(*,reserved=False,r5_fresh=False,pilot_sha256=None,continu
     root=Path.cwd()
     need(root==Path(__file__).resolve().parents[2] and 'LF0_NATIVE_ROLE' not in os.environ,
          'WP5 isolated checkout')
-    need(type(r5_fresh) is bool,'WP5 R5 context scope')
+    need(type(r5_fresh) is bool and (profile_window is None or continuation_sha256 is not None),
+         'WP5 R5 context scope')
     if continuation_sha256 is not None:
         from .lf1_p0 import digest
         need(not r5_fresh and pilot_sha256 is None and digest(continuation_sha256),
              'WP5 exact distinct continuation plan digest')
-        plan,c,raw,evidence=wp5_pilot_plan(root,continuation=True)
+        plan,c,raw,evidence=wp5_pilot_plan(root,continuation=True,profile_window=profile_window)
         need(sha(canon(plan))==continuation_sha256,'WP5 approved continuation identity')
         slot=Path(plan['contract']['storage'])/('lf1_wp5_continuation_'+continuation_sha256)
         need(slot.resolve()==slot and (slot.is_dir() if reserved else not slot.exists()),
@@ -7324,6 +7337,7 @@ def wp5_native_context(*,reserved=False,r5_fresh=False,pilot_sha256=None,continu
             parent_sha256=plan['parent_fullstate']['sha256'],
             learner_acceptance_sha256=sha(canon(plan['contract']['learner_acceptance'])),
             prospective_resource_only=True,production_authorized=False)
+        if profile_window is not None:auth.update(hardware_profile=True,optimizer_updates=0)
         return root,c,slot,plan,auth,raw,evidence
     if pilot_sha256 is not None:
         from .lf1_p0 import digest
@@ -8537,7 +8551,8 @@ def wp5_live_worker(*,capture=None,plan_sha256=None,operation=None):
          argv_sha256=sha(canon(_wp5_argv('wp5_native_worker',
              r5_fresh=not (pilot or continuation) and auth.get('search_rule')==WP5_R5_SEARCH_RULE,
              pilot_sha256=auth['plan_sha256'] if pilot else None,
-             continuation_sha256=auth['plan_sha256'] if continuation else None))),runtime_authorized=False)) and
+             continuation_sha256=auth['plan_sha256'] if continuation else None,
+             profile_window=seal.get('hardware_profile',{}).get('resident_shards')))),runtime_authorized=False)) and
          t._stop_log_bytes(slot/'worker_once.json')==canon(dict(pid=os.getpid(),auth=auth,
          dispatch_sha256=sha(dispatch))),'WP5 live worker receipt drift')
     if capture is not None:
@@ -8561,7 +8576,8 @@ def wp5_live_worker(*,capture=None,plan_sha256=None,operation=None):
             dispatches=extra[0]['dispatches'] if continuation else extra[0]
             need(operation.c2_held is (not reset) and operation.scan_held is (not reset)
                  and operation.lane_local is (not reset and seal.get('lane_local_rule')=='ACCEPTED_PREFIX_EVENT_V1')
-                 and 0<=operation.index<(33 if reset else 32)
+                 and 0<=operation.index<((seal['hardware_profile']['controls']+1 if reset else seal['hardware_profile']['controls'])
+                     if 'hardware_profile' in seal else (33 if reset else 32))
                  and (1<=operation.lanes<=64 if reset and (continuation or operation.index>0) else operation.lanes==64)
                  and key not in dispatches
                  and (continuation or (nq.git(root,'rev-parse','HEAD').decode().strip()==seal['source']
@@ -8571,7 +8587,7 @@ def wp5_live_worker(*,capture=None,plan_sha256=None,operation=None):
     return context
 
 
-def wp5_native_worker(*,r5_fresh=False,pilot_sha256=None,continuation_sha256=None):
+def wp5_native_worker(*,r5_fresh=False,pilot_sha256=None,continuation_sha256=None,profile_window=None):
     """Run the exact claimed scratch worker."""
     import os,time,signal,ctypes,math,resource
     from contextlib import ExitStack
@@ -8590,7 +8606,7 @@ def wp5_native_worker(*,r5_fresh=False,pilot_sha256=None,continuation_sha256=Non
     pilot=pilot_sha256 is not None
     continuation=continuation_sha256 is not None
     training=pilot or continuation
-    argv=dict(r5_fresh=r5_fresh,pilot_sha256=pilot_sha256,continuation_sha256=continuation_sha256)
+    argv=dict(r5_fresh=r5_fresh,pilot_sha256=pilot_sha256,continuation_sha256=continuation_sha256,profile_window=profile_window)
     context=wp5_native_context(reserved=True,**argv)
     root,c,slot,seal,auth,raw,evidence=context
     t._gradient_cmdline(pid,_wp5_argv('wp5_native_supervise',**argv))
@@ -8602,7 +8618,7 @@ def wp5_native_worker(*,r5_fresh=False,pilot_sha256=None,continuation_sha256=Non
     claim=nq.exact_json(t._stop_log_bytes(slot/'claim.json'))
     deadline=claim['deadline']
     need(type(deadline) in (int,float) and math.isfinite(deadline) and
-         0<deadline-time.monotonic()<=seal['contract']['deadline_seconds'] and
+         0<deadline-time.monotonic()<=seal.get('hardware_profile',seal['contract'])['deadline_seconds'] and
          claim==dict(auth=auth,pid=pid,deadline=deadline) and os.getsid(0)==os.getpid(),
          'WP5 exact claimed worker')
     dispatch=t._stop_log_bytes(slot/'monitor'/'dispatch.json')
@@ -8719,7 +8735,7 @@ def wp5_native_worker(*,r5_fresh=False,pilot_sha256=None,continuation_sha256=Non
                     state=None;learner=None;journal=None;previous=None;pins=[]
                     block_started=time.monotonic()
                     try:
-                        for local in range(plan['rollouts']):
+                        for local in range(1 if profile_window is not None else plan['rollouts']):
                             live()
                             need(stage['rollout']==local-1,'WP5 continuation monotonic rollout')
                             stage['rollout']=local;stage['dispatches'].clear()
@@ -8737,6 +8753,17 @@ def wp5_native_worker(*,r5_fresh=False,pilot_sha256=None,continuation_sha256=Non
                                 with jax.experimental.disable_x64():
                                     model_data=api['mjx'].make_data(api['env'].mjx_model)
                                 state=rollout.initialize_continuation_parent(api,model_data,reset_key)
+                                if profile_window is not None:
+                                    from .lf1_r4_solver_exit_witness import wp5_reader_group
+                                    with wp5_reader_group(live=True):
+                                        profile=rollout.hardware_profile(api,state)
+                                    need(not any('scatter inputs have incompatible types' in x['message']
+                                             for x in witness.receipt()['warnings']),'WP5 profile precision warning')
+                                    receipt=save('hardware_profile.json',dict(profile,auth=auth,
+                                        initialization_and_profile_seconds=time.monotonic()-block_started))
+                                    print('WP5_HARDWARE_PROFILE_RECEIPT '+b.canon(dict(auth=auth,receipt=receipt)).decode(),flush=True)
+                                    live()
+                                    return
                                 learner=rollout._learner
                                 initial=t.pack(jax,np,rollout.boundary(state,False),t.CAP)
                                 h=header(1,auth['parent_sha256'],t.sha(initial),seal['source'],
@@ -8825,7 +8852,7 @@ def wp5_native_worker(*,r5_fresh=False,pilot_sha256=None,continuation_sha256=Non
     need(time.monotonic()<deadline,'WP5 final worker deadline')
 
 
-def wp5_native_supervise(*,r5_fresh=False,pilot_sha256=None,continuation_sha256=None):
+def wp5_native_supervise(*,r5_fresh=False,pilot_sha256=None,continuation_sha256=None,profile_window=None):
     """Held one-use supervisor, using the existing bounded process monitor."""
     import os,time
     from pathlib import Path
@@ -8835,14 +8862,15 @@ def wp5_native_supervise(*,r5_fresh=False,pilot_sha256=None,continuation_sha256=
     pilot=pilot_sha256 is not None
     continuation=continuation_sha256 is not None
     training=pilot or continuation
-    argv=dict(r5_fresh=r5_fresh,pilot_sha256=pilot_sha256,continuation_sha256=continuation_sha256)
+    argv=dict(r5_fresh=r5_fresh,pilot_sha256=pilot_sha256,continuation_sha256=continuation_sha256,profile_window=profile_window)
     root,c,slot,seal,auth,_,_=wp5_native_context(**argv)
     t._gradient_cmdline(os.getpid(),_wp5_argv('wp5_native_supervise',**argv))
     t._gradient_remote_head(auth['head'],continuation=continuation);t.gradient_dependency_inventory(root)
     plan=seal['contract']
     if training:wp5_reader_environment(os.environ)
     if continuation:
-        t.wp5_evidence_parent(attempt_bytes=plan['attempt_bytes'],reserve_bytes=plan['reserve_bytes'])
+        t.wp5_evidence_parent(attempt_bytes=seal.get('hardware_profile',{}).get('storage_cap',plan['attempt_bytes']),
+                              reserve_bytes=plan['reserve_bytes'])
     storage_cache={}
     def sample():
         gpu=t.production_gpu_sample(c)
@@ -8852,11 +8880,14 @@ def wp5_native_supervise(*,r5_fresh=False,pilot_sha256=None,continuation_sha256=
         _,_,allocated,serialized=(t.WP5EvidenceCapture.continuation_allocation(slot,storage_cache)
                                    if continuation else t.WP5EvidenceCapture.allocation(slot))
         fs=os.statvfs(slot);free=fs.f_bavail*fs.f_frsize
+        profile=seal.get('hardware_profile')
         need(available>=plan['minimum_available_ram_bytes'] and free>=plan['reserve_bytes']
-             and max(allocated,serialized)<plan['attempt_bytes'],'WP5 pilot sampled resources STOP')
+             and max(allocated,serialized)<(profile['storage_cap'] if profile else plan['attempt_bytes'])
+             and (profile is None or gpu['used_mib']<=profile['total_vram_target_mib']),
+             'WP5 sampled resources STOP')
         return dict(gpu=gpu,available_ram_bytes=available,free_bytes=free,
                     allocated_bytes=allocated,serialized_bytes=serialized)
-    deadline=time.monotonic()+plan['deadline_seconds']
+    deadline=time.monotonic()+seal.get('hardware_profile',plan)['deadline_seconds']
     t._exclusive_directory(slot)
     def save(name,value):return write_packet(slot/name,b.canon(value),16777216)
     save('claim.json',dict(auth=auth,pid=os.getpid(),deadline=deadline))
@@ -8867,6 +8898,22 @@ def wp5_native_supervise(*,r5_fresh=False,pilot_sha256=None,continuation_sha256=
         deadline_seconds=deadline-time.monotonic(),interval_seconds=plan['sample_interval_seconds'],
         log_cap=plan['stop_bytes'],deadline_at=deadline,
         resource_cap=plan.get('monitor_resource_bytes',t.MANIFEST_CAP),continuation_progress=continuation)
+    if profile_window is not None:
+        from .lf1_r4_solver_exit_witness import read_wp5_hardware_profile
+        review=None;error=None
+        try:
+            review=read_wp5_hardware_profile(slot,auth,seal,child,c,_wp5_argv('wp5_native_worker',**argv))
+            need(time.monotonic()<deadline,'WP5 profile deadline')
+        except (OSError,ValueError,KeyError,TypeError,RuntimeError) as exc:
+            error=type(exc).__name__+': '+str(exc)[:1024]
+        report=dict(schema='LF1_HARDWARE_PROFILE_EXIT_1',auth=auth,child=child,review=review,error=error,
+                    optimizer_updates=0,committed=False,training_authorized=False,retry_allowed=False)
+        if error is None and review is not None:
+            save('exit.json',report)
+            print('LF1_HARDWARE_PROFILE_EXIT '+b.canon(review).decode(),flush=True)
+            return report
+        save('stop.json',report)
+        raise RuntimeError('WP5 hardware profile STOP; no retry')
     if continuation:
         from .lf1_r4_solver_exit_witness import read_wp5_continuation_exit
         error=None;review=None
