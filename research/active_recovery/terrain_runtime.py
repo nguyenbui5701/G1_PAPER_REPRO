@@ -210,7 +210,8 @@ def recovery_base_plan():
         flat_seeded_probability=.5,eval_velocity_perturbation_mps=1.,
         eval_perturbation_tick=50,
         optimizer_initialization='fresh Adam, exact R38 policy and normalizer',
-        recovery_reward=dict(potential_scale=.20,step_cost=.002,stabilization_once=.10,
+        seeded_command=[.2,0.,0.],
+        recovery_reward=dict(potential_scale=.20,resume_progress_scale=.10,step_cost=.002,stabilization_once=.10,
                              resume_once=.40,natural_fall_penalty=1.,terminal_penalty=.20))
     plan['task']=dict(plan['task'],schema='IARL_V1_GETUP_RESUME_DEV_1',
         parent=str(Path(retained['slot'])/parent['policy']['name']),
