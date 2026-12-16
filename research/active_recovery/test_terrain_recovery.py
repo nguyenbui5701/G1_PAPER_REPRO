@@ -449,7 +449,16 @@ class TerrainRecoveryTest(unittest.TestCase):
         self.assertFalse(b2_probe_report(np,arrays,c)['accepted'])
         arrays['anchored_initial_qpos'][0,0]=0.
         arrays['anchored_initial_ctrl'][0,0]=np.nan
-        self.assertFalse(b2_probe_report(np,arrays,c)['accepted'])
+        report=b2_probe_report(np,arrays,c)
+        self.assertFalse(report['accepted'])
+        import json
+        json.dumps(report,allow_nan=False)
+        arrays['anchored_initial_ctrl'][0,0]=0.
+        arrays['anchored_stabilized'][4,0]=1
+        arrays['anchored_ctrl'][5:,0,0]=.2
+        report=b2_probe_report(np,arrays,c)
+        self.assertEqual(report['arms']['anchored']['post_stabilization_exit_controls'],1)
+        self.assertAlmostEqual(report['arms']['anchored']['post_stabilization_exit_jump_rad'],.2,places=6)
 
     def test_b2_parent_selection_retention_before_kneel_rank(self):
         from .terrain_runtime import b2_select_parent
