@@ -5161,7 +5161,7 @@ def bind_wp2_model(api, root, inputs, r3_raw, *, research_cap=3,adaptive=False,s
         return pre,req,act,proposal
 
     def retained_grouped_profile():
-        """One supervised forward-only matched probe. No collector or Euler."""
+        """One supervised recovery, matched forward and retained physical-control probe. No collector or SGD."""
         import time
         from .lf1_p1_transaction import _exclusive_directory
         from .lf1_p1_chain import write_packet
@@ -5288,7 +5288,9 @@ def bind_wp2_model(api, root, inputs, r3_raw, *, research_cap=3,adaptive=False,s
         scan_timing=[]
         execute_scan=build_c2_scan(scan_timing,point_joint_braking=True)
         began=time.monotonic_ns()
-        with wp5_reader_group(live=True):
+        # No learner edge exists here: use the same independent pool with
+        # synchronous packet persistence rather than the live learner ledger.
+        with wp5_reader_group():
             views,packet=wp2_control_capture(jax,jp,projected,forward.euler,support.full_m,
                 env._lf0_physical_sample,contact_sample,model,pre,jp.asarray(proposal['applied']),
                 research_carry='M1',research_batch=True,strict_physical=True,operation=journal_control,
@@ -5322,6 +5324,9 @@ def bind_wp2_model(api, root, inputs, r3_raw, *, research_cap=3,adaptive=False,s
         elapsed=time.monotonic_ns()-began
         control=dict(summary,accepted_control=review['accepted_control'],review_ns=time.monotonic_ns()-persisted,
             elapsed_ns=elapsed,physical_control_sps=64e9/elapsed if review['accepted_control'] else None,
+            accepted_substeps=review.get('accepted_substeps'),terminal_at=review.get('terminal_at'),
+            all_attempts_replayed=review.get('all_attempts_replayed',False),
+            geometry_replayed=review.get('geometry_replayed',False),
             independent_review_sha256=sha(canon({k:v for k,v in review.items() if k!='c2_streaming'})))
         write_packet(physical/'control_result.json',canon(control),65536)
         print('WP5_RETAINED_CONTROL '+canon(control).decode(),flush=True)
@@ -8267,6 +8272,8 @@ def wp5_c2_physical_live(*,out=None,plan_sha256=None,operation=None):
             part=slot/('physical_%02d'%active)
         else:part=slot
         if out is not None:
+            if plan.get('hardware_profile',{}).get('schema')=='LF1_RETAINED_GROUPED_PROFILE_1':
+                need(Path(out)==part/'shard_001','WP5 grouped retained C2 shard only')
             need(Path(out) in {part/('shard_%03d'%i) for i in range(128 if continuation else 4)} and
                  (plan_sha256 is None or plan_sha256==auth['plan_sha256']),'WP5 bounded C2 shard')
         else:need(plan_sha256 is None,'WP5 pilot digest without shard')
