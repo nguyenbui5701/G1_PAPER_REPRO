@@ -126,7 +126,7 @@ class R4CandidateTest(unittest.TestCase):
         with TemporaryDirectory() as td:
             slot=Path(td);seal=dict(hardware_profile=dict(schema='LF1_RETAINED_GROUPED_PROFILE_1'))
             auth=dict(hardware_profile=True,optimizer_updates=0,plan_sha256=digest)
-            stage=dict(rollout=-1,dispatches=set())
+            stage=dict(rollout=-1,dispatches={('recovery',11,60)})
             root=slot/'grouped_probe'/'w064_r0'
             def journal(i):
                 path=root/('shard_%03d'%i)/'control_00.operations'
@@ -148,8 +148,10 @@ class R4CandidateTest(unittest.TestCase):
                 self.assertEqual(report['lane_integrations'],0)
                 self.assertFalse(report['operation_sequence_complete'])
                 c._wp5_grouped_profile_reserve((second,))
+                stage['rollout']=0
+                with self.assertRaises(ValueError):c._wp5_grouped_profile_reserve((second,))
 
-    def test_wp5_factored_reference_recovery():
+    def test_wp5_factored_reference_recovery(self):
         from .lf1_r4_solver_exit_witness import solve_reference,reference_eval
         m=np.eye(35,dtype=np.float64)
         fs=np.linspace(.5,1.,35);jac=np.zeros((96,35),np.float64);jac[0,0]=1.
