@@ -37,13 +37,18 @@ WORKER_PLATFORMS='cuda,cpu'
 TRAINED_PARENT_PLAN='70cebd8b7a63472f7a4a5dcacd330e2f8272adb8b1a40e498740cf88d126e9d8'
 TRAINED_PARENT_SOURCE='73d0d092635b7ca98cbeace22a24e60cf282d9d0'
 EVAL_ONLY_SCHEMA='IARL_V1_SLOPE_RETAINED_EVAL_ONCE_1'
-RECOVERY_SCHEMA='IARL_V1_GETUP_WHOLE_BODY_TRAIN_EVAL_ONCE_2'
+RECOVERY_SCHEMA='IARL_V1_GETUP_PROGRESSIVE_A_ONCE_3'
+RECOVERY_PRIOR_PLAN='a42d7526d06d9ae711f742ac6590e97a1a744cf8f1bb856dc0ab31e6741f48b7'
+RECOVERY_PRIOR_MODEL='353c4029c74c3d6f63578fca0cbe132697c691b675fdb34abb733de9c78a8032'
+RECOVERY_EVENTS=('fall_event','stabilized','success','physical_fall_success','seeded_getup_success',
+                 'timeout','fatal','perturbation','curriculum_success','fatal_native','fatal_witness',
+                 'fatal_invalid','fatal_forbidden')
 RECOVERY_EVAL_PLAN='e79d602271a88e0e29903cc2082f27bd0b402b49130329ff3c3d95154625ac37'
-RECOVERY_BANK_SEEDS=(2601630,2601730)
-RECOVERY_TRAIN_SEED=2601701
-RECOVERY_EVAL_SEED=2601721
+RECOVERY_BANK_SEEDS=(2601830,2601930)
+RECOVERY_TRAIN_SEED=2601801
+RECOVERY_EVAL_SEED=2601821
 RECOVERY_HORIZON=1000
-RECOVERY_MODES=('prone','supine','left','right','fall_exposure','upright')
+RECOVERY_MODES=('crouch','prone','supine','left','right','fall_exposure','upright')
 TRAINED_RECEIPTS={
     'plan.json':(4508,TRAINED_PARENT_PLAN),
     'initial.json':(72,'7d21ad62b004ea74926bb0f10b2741022956e1bb2ccc58e996b95200872f63af'),
@@ -187,6 +192,29 @@ def make_evaluation_plan():
     return plan
 
 
+def retained_recovery():
+    slot=STORAGE/('iarl_v1_terrain_once_'+RECOVERY_PRIOR_PLAN)
+    pins={
+        'plan.json':(9491,RECOVERY_PRIOR_PLAN),
+        'training.json':(7286,'75c3d6663a4c2d0575a6049ef826f493ef0dbea18599b959ed970c751d245991'),
+        'evaluation.json':(100679,'1f7d851689ee7af2dba910c48c96ed284c899012531c88c8ccc297f057e6e479'),
+        'terminal.json':(224,'9409fff2644ff94275e3003a867e09f764729714bcf026bf5b317953da6a8f10'),
+        'checkpoint_009961472.json':(471,'62f84592dd6deef49caaea6e0801dfb3917d078d83a80fc6666656b0bda3f42d')}
+    raw={k:json.loads(read_pinned(slot/k,dict(bytes=n,sha256=d))) for k,(n,d) in pins.items()}
+    old=raw['plan.json'];row=raw['checkpoint_009961472.json']
+    need(old['source']=='6211ce577a7ece70b58f5dda1ed59a2348e74b75' and
+         raw['terminal.json']['status']=='COMPLETE' and row==raw['training.json']['checkpoints'][-1] and
+         row['steps']==9961472 and row['adam']==1520 and row['normalizer_count']==456654848.,
+         'PROGRESSIVE_PARENT')
+    for k in ('policy','fullstate'):read_pinned(slot/row[k]['name'],row[k])
+    check=old['recovery_check'];cp=Path(check['path'])
+    need(check['model_sha256']==RECOVERY_PRIOR_MODEL and cp.parent==STORAGE,'RETAINED_CONTACT_MODEL')
+    read_pinned(cp/'check.json',check['receipt'])
+    read_pinned(cp/'recovery_contact_model.json',check['contact_model'])
+    for name,pin in check['banks'].items():read_pinned(cp/name,pin)
+    return dict(slot=str(slot),parent=row,check=check,plan_sha256=RECOVERY_PRIOR_PLAN)
+
+
 def recovery_base_plan():
     plan=make_plan()
     retained=retained_training()
@@ -199,29 +227,35 @@ def recovery_base_plan():
     need(parent['steps']==9961472 and parent['adam']==1520 and
          parent['policy']['sha256']=='360cba6a3db68c785f453091aa6d0d0a901a8d8cd27b1b71639874dbc3bde2f4',
          'RECOVERY_PARENT')
-    plan.update(schema=RECOVERY_SCHEMA,operation='FALL_GETUP_RESUME_PPO',
+    previous=retained_recovery()
+    parent=previous['parent']
+    plan.update(schema=RECOVERY_SCHEMA,operation='PROGRESSIVE_CROUCH_TO_STAND_RESUME_PPO',
+        retained_recovery=previous,progressive=True,checkpoint_rollouts=[5,10],expected_adam_updates=400,
         retained_training=retained,terrain_evaluation_pins=pins,terrain_evaluation_plan=RECOVERY_EVAL_PLAN,
-        recovery_parent=parent,history_steps=45613056,train_seed=RECOVERY_TRAIN_SEED,
+        recovery_parent=parent,history_steps=55574528,train_seed=RECOVERY_TRAIN_SEED,
         recovery_contact=tr.recovery_contact_contract(),
         eval_seed=RECOVERY_EVAL_SEED,bank_seeds=list(RECOVERY_BANK_SEEDS),
         bank_per_posture=4,recovery_modes=list(RECOVERY_MODES),
-        recovery_eval_repeats=8,eval_horizon=RECOVERY_HORIZON,eval_episodes=128,
-        eval_dispatched_controls_cap=128*RECOVERY_HORIZON,
+        recovery_eval_repeats=8,eval_horizon=RECOVERY_HORIZON,eval_episodes=144,
+        eval_dispatched_controls_cap=144*RECOVERY_HORIZON,
         training_slope_mix={'flat':.75,'plus5':.125,'minus5':.125},
         flat_seeded_probability=.5,eval_velocity_perturbation_mps=1.,
         eval_perturbation_tick=50,
-        optimizer_initialization='fresh Adam, exact R38 policy and normalizer',
+        optimizer_initialization='fresh Adam, exact Recovery R38 policy and normalizer',
+        recovery_mapping=dict(legacy_scale=.5,recovery_max_scale=1.25,clamp='joint and ctrl intersection'),
+        curriculum_stage='A_CROUCH_ONLY',entropy_cost=.001,
         seeded_command=[.2,0.,0.],
-        recovery_reward=dict(potential_scale=.20,resume_progress_scale=.10,step_cost=.002,stabilization_once=.10,
-                             resume_once=.40,natural_fall_penalty=1.,terminal_penalty=.20))
+        recovery_reward=dict(potential_scale=1.,potential_discount=.98,resume_progress_scale=.10,step_cost=.002,stabilization_once=.60,
+                             resume_once=1.,natural_fall_penalty=1.,terminal_penalty=.20))
     plan['task']=dict(plan['task'],schema='IARL_V1_GETUP_RESUME_DEV_1',
-        parent=str(Path(retained['slot'])/parent['policy']['name']),
-        historical_steps=45613056,policy_sha256=parent['policy']['sha256'],
+        parent=str(Path(previous['slot'])/parent['policy']['name']),
+        proposed_rollouts_per_stage=10,proposed_steps_per_stage=2621440,
+        historical_steps=55574528,policy_sha256=parent['policy']['sha256'],
         fullstate_sha256=parent['fullstate']['sha256'],
         slope_train_deg=[0,5,-5],slope_eval_deg=[0,5,-5],
         optimizer_policy='fresh Adam for recovery MDP')
     plan.update(eval_angles=[0,5,-5],eval_headings_rad=[0.],eval_speeds=[.2],
-                eval_repeats=8,bank_check_lanes=256,mixed_check_lanes=8192)
+                eval_repeats=8,bank_check_lanes=32,mixed_check_lanes=128)
     return plan
 
 
@@ -241,18 +275,19 @@ def make_recovery_plan(check_dir):
          'RECOVERY_CHECK_RECEIPT')
     model=json.loads(read_pinned(path/'recovery_contact_model.json',check['contact_model']))
     need(model['contract']==plan['recovery_contact'] and model['mass_and_abi_exact'] is True
-         and len(model['ground_pairs'])>2 and model['model_sha256']==check['model_sha256'],
+         and len(model['ground_pairs'])>2 and model['model_sha256']==check['model_sha256']==RECOVERY_PRIOR_MODEL,
          'RECOVERY_MODEL_RECEIPT')
     need(set(check['banks'])=={'train_bank.json','eval_bank.json'},'RECOVERY_BANK_INVENTORY')
     for name,pin in check['banks'].items():
         bank=json.loads(read_pinned(path/name,pin))
         need(bank['model_sha256']==model['model_sha256'] and bank['physical_settle'] is True
-             and len(bank['contact_witnesses'])==len(bank['posture'])==16
-             and all(w['accepted'] and w['nonfoot_normal_n']>0 for w in bank['contact_witnesses']),
+             and len(bank['contact_witnesses'])==len(bank['posture'])==(4 if name=='train_bank.json' else 20)
+             and all(w['accepted'] for w in bank['contact_witnesses']),
              'RECOVERY_BANK_CONTACT_RECEIPT')
     plan.update(recovery_check=dict(path=str(path),receipt=receipt(path/'check.json'),
                                     banks=check['banks'],contact_model=check['contact_model'],
-                                    model_sha256=model['model_sha256']))
+                                    model_sha256=model['model_sha256'],reachability=check['reachability']))
+    read_pinned(path/'reachability.json',check['reachability'])
     return plan
 
 
@@ -312,12 +347,12 @@ def evaluation_scan(jax,jp,env,policy,params,init,horizon,*,recovery=False):
     n=init.data.qpos.shape[0]
     metrics=('terrain_tracking_x2','terrain_tracking_y2','terrain_tracking_yaw2',
              'terrain_world_vx','terrain_slip','terrain_ctrl_excess','terrain_joint_excess')
-    events=('fall_event','stabilized','success','physical_fall_success','seeded_getup_success','timeout','fatal','perturbation') if recovery else ()
+    events=RECOVERY_EVENTS if recovery else ()
     def choose(mask,a,b):
         return jax.tree_util.tree_map(lambda x,y:jp.where(
             mask.reshape(mask.shape+(1,)*(x.ndim-mask.ndim)),x,y),a,b)
     def one(c,tick):
-        state,live,count,sums,fault,totals,first_event,success_witness=c
+        state,live,count,sums,fault,totals,first_event,success_witness,extrema=c
         safe=choose(live,state,init)
         action,_=policy((params[0],params[1].policy),deterministic=True)(
             safe.obs,jax.random.PRNGKey(0))
@@ -330,18 +365,21 @@ def evaluation_scan(jax,jp,env,policy,params,init,horizon,*,recovery=False):
         fault=fault|(live&~good)
         live_next=valid&(after.done==0)
         if recovery:
-            hit=jp.stack(tuple(after.metrics['getup_'+k]>0 for k in events),axis=-1)&valid[:,None]
+            hit=jp.stack(tuple(after.metrics['getup_'+k]>0 for k in events),axis=-1)&jp.where(
+                jp.asarray([k.startswith('fatal') for k in events])[None,:],live[:,None],valid[:,None])
+            x=jp.stack(tuple(after.metrics['getup_'+k] for k in ('pelvis_height','up_alignment','target_span')),axis=-1)
+            extrema=jp.maximum(extrema,jp.where(valid[:,None],x,-jp.inf))
             totals=totals+hit.astype(jp.int32)
             first_event=jp.where(hit&(first_event<0),tick,first_event)
             success=valid&(after.metrics['getup_success']>0)
             evidence=jp.stack((after.metrics['getup_tracking_ticks'],
                                after.metrics['getup_support_switches']),axis=-1).astype(jp.int32)
             success_witness=jp.where(success[:,None],evidence,success_witness)
-        return (choose(valid,after,state),live_next,count,sums,fault,totals,first_event,success_witness),None
+        return (choose(valid,after,state),live_next,count,sums,fault,totals,first_event,success_witness,extrema),None
     z=(init,jp.ones(n,jp.bool_),jp.zeros(n,jp.int32),
        jp.zeros((n,len(metrics)),jp.float32),jp.zeros(n,jp.bool_),
-       jp.zeros((n,len(events)),jp.int32),jp.full((n,len(events)),-1,jp.int32),jp.zeros((n,2),jp.int32))
-    (end,live,count,sums,fault,totals,first_event,success_witness),_=jax.lax.scan(one,z,jp.arange(horizon,dtype=jp.int32))
+       jp.zeros((n,len(events)),jp.int32),jp.full((n,len(events)),-1,jp.int32),jp.zeros((n,2),jp.int32),jp.full((n,3),-jp.inf,jp.float32))
+    (end,live,count,sums,fault,totals,first_event,success_witness,extrema),_=jax.lax.scan(one,z,jp.arange(horizon,dtype=jp.int32))
     # EpisodeWrapper's terminal at the horizon is a timeout, not a fall.
     timeout=(end.info['truncation']>0)&(count==horizon)&~fault
     result=dict(count=count,sums=sums,fault=fault,
@@ -353,7 +391,7 @@ def evaluation_scan(jax,jp,env,policy,params,init,horizon,*,recovery=False):
                 initial_min_dist=init.metrics['terrain_min_plane_dist'],
                 final_qpos=end.data.qpos)
     if recovery:
-        result.update(event_totals=totals,first_event=first_event,success_witness=success_witness,
+        result.update(event_totals=totals,first_event=first_event,success_witness=success_witness,extrema=extrema,
             seeded=init.info['terrain_seeded_start'],seed_index=init.info['terrain_seed_index'])
     return result
 
@@ -517,7 +555,8 @@ def generated_ppo_source(raw,add_fullstate_hooks,*,recovery=False):
     if recovery:
         keys=('getup_fall_event','getup_stabilized','getup_success',
               'getup_seeded_getup_success','getup_physical_fall_success',
-              'getup_timeout','getup_fatal')
+              'getup_timeout','getup_fatal','getup_curriculum_success','getup_fatal_native',
+              'getup_fatal_witness','getup_fatal_invalid','getup_fatal_forbidden')
         fields=('truncation','terrain_valid')+keys
         generated=h.once(generated,"extra_fields=('truncation','terrain_valid'),",
                          "extra_fields="+repr(fields)+",")
@@ -534,7 +573,7 @@ def generated_ppo_source(raw,add_fullstate_hooks,*,recovery=False):
 def environment_factory(api,plan,slot,claim_name,*,fallen_bank=None):
     locomotion=api['locomotion'];ENV=api['ENV']
     seen=[]
-    def make_env(evaluation=None,recovery_mode='mixed'):
+    def make_env(evaluation=None,recovery_mode='mixed',expanded=True):
         cfg=locomotion.get_default_config(ENV)
         need(cfg.reward_config.to_dict()==plan['parent_reward'] and bool(cfg.push_config.enable)
              and float(cfg.action_scale)==.5,'ORIGINAL_CONFIG')
@@ -543,7 +582,8 @@ def environment_factory(api,plan,slot,claim_name,*,fallen_bank=None):
             need(config is cfg and (slot/claim_name).is_file() and env not in seen,'CONSTRUCTOR')
             seen.append(env)
         env=tr.build_native_environment(ROOT,cfg,claim,evaluation=evaluation,
-            recovery=fallen_bank is not None,fallen_bank=fallen_bank,recovery_mode=recovery_mode)
+            recovery=fallen_bank is not None,fallen_bank=fallen_bank,recovery_mode=recovery_mode,
+            progressive=fallen_bank is not None and plan.get('progressive',False),expanded=expanded)
         need(seen[-1] is env,'ENVIRONMENT_ID')
         if fallen_bank is not None and 'recovery_check' in plan:
             need(env._recovery_contact_receipt['model_sha256']==plan['recovery_check']['model_sha256'],
@@ -601,7 +641,7 @@ def training_wrapper(api,plan,environment,**kwargs):
 def load_recovery_parent(api,plan):
     jax,np,serialization=api['jax'],api['np'],api['serialization']
     row=plan['recovery_parent'];pin=row['policy']
-    raw=read_pinned(Path(plan['retained_training']['slot'])/pin['name'],pin)
+    raw=read_pinned(Path(plan['retained_recovery']['slot'])/pin['name'],pin)
     pair=serialization.from_bytes(api['original'],raw)
     exact(jax,np,serialization.msgpack_restore(raw),serialization.to_state_dict(pair),'RECOVERY_PARENT_BYTES')
     need(float(np.asarray(pair[0].count))==row['normalizer_count'],'RECOVERY_PARENT_COUNT')
@@ -695,6 +735,7 @@ def worker(slot,digest):
               allow_nan=False,sort_keys=True),flush=True)
     cfg=dict(plan['parent_config'])
     cfg.pop('network_factory')
+    if recovery:cfg['entropy_cost']=plan['entropy_cost']
     # Config report is historical metadata; do not silently discard unknown PPO keys.
     cfg.update(num_timesteps=total_steps,num_envs=task['envs'],unroll_length=task['unroll'],
                batch_size=task['minibatch_lanes'],num_minibatches=task['minibatches'],
@@ -770,8 +811,7 @@ def evaluate_recovery(api,make_env,nets,original,candidate,slot,plan):
     wrapper,registry=api['wrapper'],api['registry']
     from brax.envs.wrappers.training import EpisodeWrapper
     repeats=plan['recovery_eval_repeats'];horizon=plan['eval_horizon']
-    events=('fall_event','stabilized','success','physical_fall_success',
-            'seeded_getup_success','timeout','fatal','perturbation')
+    events=RECOVERY_EVENTS
     policy=api['networks'].make_inference_fn(nets)
     rows=[];groups=[]
     for group,mode in enumerate(plan['recovery_modes']):
@@ -789,13 +829,13 @@ def evaluate_recovery(api,make_env,nets,original,candidate,slot,plan):
             initial_qvel=init.data.qvel,initial_obs=init.obs['state'],
             initial_privileged_obs=init.obs['privileged_state']))
         seeded=np.asarray(init.info['terrain_seeded_start'])
-        need(np.all(seeded==(mode in ('prone','supine','left','right')))
+        need(np.all(seeded==(mode in ('prone','supine','left','right','crouch')))
              and np.all(np.asarray(init.metrics['terrain_valid'])==1)
              and float(np.min(np.asarray(init.metrics['terrain_min_plane_dist'])))>=
                 -plan['reset_penetration_limit_m'],'RECOVERY_EVAL_RESET')
         run=jax.jit(lambda pair,state:evaluation_scan(jax,jp,task,policy,pair,state,horizon,recovery=True))
         group_rows=[]
-        for name,pair in (('R38',original),('V1_GETUP',candidate)):
+        for name,pair in (('RECOVERY_R38',original),('V1_PROGRESSIVE_A',candidate)):
             out=jax.device_get(run(pair,init))
             exact(jax,np,witness,{k:out[k] for k in witness},'RECOVERY_MATCHED_RESET')
             for i,grade in enumerate(angles):
@@ -805,7 +845,9 @@ def evaluate_recovery(api,make_env,nets,original,candidate,slot,plan):
                 first={k:(None if out['first_event'][i,j]<0 else int(out['first_event'][i,j]))
                        for j,k in enumerate(events)}
                 need(counts['success']<=1 and counts['fall_event']<=1 and
-                     counts['success']==counts['seeded_getup_success']+counts['physical_fall_success']
+                     counts['success']==counts['seeded_getup_success']+counts['physical_fall_success']+counts['curriculum_success']
+                     and (not counts['curriculum_success'] or mode=='crouch')
+                     and (not counts['seeded_getup_success'] or mode!='crouch')
                      and (not counts['seeded_getup_success'] or bool(seeded[i]))
                      and (not counts['physical_fall_success'] or (not bool(seeded[i]) and counts['fall_event']==1))
                      and (not counts['success'] or (first['stabilized'] is not None and
@@ -816,6 +858,7 @@ def evaluate_recovery(api,make_env,nets,original,candidate,slot,plan):
                     seed_index=i%repeats,seeded=bool(seeded[i]),bank_index=int(out['seed_index'][i]),
                     active_controls=c,dispatched_controls=horizon,finite=valid,
                     survived=bool(out['survived'][i]) and valid,events=counts,first_event=first,
+                    max_height_up_target_span=[float(v) if np.isfinite(v) else None for v in out['extrema'][i]],
                     resume_tracking_ticks=int(out['success_witness'][i,0]),
                     resume_support_switches=int(out['success_witness'][i,1]),
                     tracking_rmse=np.sqrt(sums[:3]/c).tolist() if c and valid else None,
@@ -834,7 +877,7 @@ def evaluate_recovery(api,make_env,nets,original,candidate,slot,plan):
          sum(row['dispatched_controls'] for row in rows)==plan['eval_dispatched_controls_cap'],
          'RECOVERY_EVAL_COVERAGE')
     summary=[]
-    for label in ('R38','V1_GETUP'):
+    for label in ('RECOVERY_R38','V1_PROGRESSIVE_A'):
         for mode in plan['recovery_modes']:
             z=[r for r in rows if r['policy']==label and r['mode']==mode]
             summary.append(dict(policy=label,mode=mode,episodes=len(z),
@@ -843,6 +886,7 @@ def evaluate_recovery(api,make_env,nets,original,candidate,slot,plan):
                 perturbed=sum(r['events']['perturbation'] for r in z),
                 stabilized=sum(r['events']['stabilized']>0 for r in z),
                 seeded_success=sum(r['events']['seeded_getup_success'] for r in z),
+                curriculum_success=sum(r['events']['curriculum_success'] for r in z),
                 physical_success=sum(r['events']['physical_fall_success'] for r in z)))
     return dict(schema='IARL_V1_GETUP_MATCHED_EVAL_1',rows=rows,groups=groups,summary=summary,
                 shared_reset=True,autoreset=False,new_training_steps=0,optimizer_updates=0,
