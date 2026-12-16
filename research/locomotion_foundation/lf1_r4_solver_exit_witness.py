@@ -4362,7 +4362,7 @@ def read_wp4_learner_boundary(np,evidence,obs,raw,scaled,reward,done,limits,*,re
                 runtime_authorized=False,scientific_acceptance=False)
 
 
-def read_wp5_physical_edge(jax,out,tick,receipts,operations,inputs,limits,metadata,*,journal_plan_sha256=None,preaccept=False,completed_rollout=False,reset_start=None,search_rule=None,c2_held=False,geometry_reference=None,interior_projection=False,coupled_projection=False,scan_held=False,pilot_held=False,lane_local=False,consumed_pilot=None,learner_operands=None):
+def read_wp5_physical_edge(jax,out,tick,receipts,operations,inputs,limits,metadata,*,journal_plan_sha256=None,preaccept=False,completed_rollout=False,reset_start=None,search_rule=None,c2_held=False,geometry_reference=None,interior_projection=False,coupled_projection=False,scan_held=False,pilot_held=False,lane_local=False,consumed_pilot=None,learner_operands=None,restored_sha256=None):
     """Independent persisted all-lane physical edge; no native dispatch.
 
     With a plan digest, reconstruct operations from the reserved sibling
@@ -4444,6 +4444,15 @@ def read_wp5_physical_edge(jax,out,tick,receipts,operations,inputs,limits,metada
     need(type(preaccept) is bool and (not preaccept or journal_plan_sha256 is not None),
          'WP5 preaccept requires durable journal')
     out=Path(out)
+    from .lf1_p0 import digest as valid_digest
+    from .lf1_p1_chain import read_restored_carry
+    restored=restored_sha256 is not None
+    need(not restored or (valid_digest(restored_sha256) and not pilot_held and
+         c2_held and lane_local and journal_plan_sha256 is not None),
+         'WP5 continuation physical restored origin scope')
+    initial_phase='initial_restore_post' if restored else 'initial_reset_post'
+    if restored and tick==0:
+        read_restored_carry(out,receipts,restored_sha256)
     need(learner_operands is None or (type(learner_operands) is dict and not learner_operands and
          completed_rollout and not preaccept),'WP5 learner operand reuse scope')
     ledger=_wp5_live.get()
@@ -4477,7 +4486,7 @@ def read_wp5_physical_edge(jax,out,tick,receipts,operations,inputs,limits,metada
     def same(a,b):return a.dtype==b.dtype and a.shape==b.shape and a.tobytes()==b.tobytes()
     def equal(a,b):return set(a)==set(b) and all(same(a[k],b[k]) for k in a)
     if ledger is not None:
-        prior=('initial_reset_post',-1) if tick==0 else ('post',tick-1)
+        prior=(initial_phase,-1) if tick==0 else ('post',tick-1)
         source=[prior,('pre',tick),('physical_pre',tick),('physical_packet',tick)]
         if point_joint_braking and tick:
             source.extend((('terminal',tick-1),('physical_packet',tick-1)))
@@ -4513,7 +4522,8 @@ def read_wp5_physical_edge(jax,out,tick,receipts,operations,inputs,limits,metada
                 runtime_authorized=False,scientific_acceptance=False)
             if tick==31:
                 result['reset_lineage']=read_wp5_reset_lineage(jax,np,out,receipts,tick,
-                    journal_plan_sha256,inputs,limits,metadata,search_rule=search_rule,pilot_held=pilot_held)
+                    journal_plan_sha256,inputs,limits,metadata,search_rule=search_rule,pilot_held=pilot_held,
+                    restored_sha256=restored_sha256)
             ledger['edges'][key]=(digest,count+1)
             if learner_operands is not None:learner_operands.update(decoded)
             return result
@@ -4531,7 +4541,7 @@ def read_wp5_physical_edge(jax,out,tick,receipts,operations,inputs,limits,metada
         incoming=section(carry,"['state'].data")
         # Fresh source has no archived lane. Bind the actual first reset or
         # immediately preceding successor as a separate persisted edge.
-        need(before== (raw('initial_reset_post',-1) if tick==0 else raw('post',tick-1)),
+        need(before== (raw(initial_phase,-1) if tick==0 else raw('post',tick-1)),
              'WP5 incoming environment continuity')
         need(len(initial)==122 and equal(initial,incoming),'WP5 full Data pre-control binding')
         fields=('requested','applied','lower','upper','correction','neutral_conflict',
@@ -4761,7 +4771,8 @@ def read_wp5_physical_edge(jax,out,tick,receipts,operations,inputs,limits,metada
                   reset_edge=reset_review)
     if journal_bound and (not completed_rollout or tick==31):
         result['reset_lineage']=read_wp5_reset_lineage(jax,np,out,receipts,tick,journal_plan_sha256,
-            inputs,limits,metadata,reset_start=reset_start,search_rule=search_rule,pilot_held=pilot_held)
+            inputs,limits,metadata,reset_start=reset_start,search_rule=search_rule,pilot_held=pilot_held,
+            restored_sha256=restored_sha256)
     if ledger is not None:
         need(reset_start is not None and result['reset_lineage']['current_group_verified'] is True
              and result['reset_lineage']['reset_count']==reset_review['closed_lanes'],
@@ -4882,7 +4893,7 @@ def read_wp5_reset_packet(out,index,receipts,plan_sha256,inputs,limits,metadata,
                 scientific_acceptance=False)
 
 
-def read_wp5_reset_lineage(jax,np,out,receipts,tick,plan_sha256,inputs,limits,metadata,*,initial_only=False,reset_start=None,search_rule=None,pilot_held=False):
+def read_wp5_reset_lineage(jax,np,out,receipts,tick,plan_sha256,inputs,limits,metadata,*,initial_only=False,reset_start=None,search_rule=None,pilot_held=False,restored_sha256=None):
     """Bind actual provider keys and 122-leaf Data to initial/fresh lane order.
 
     Original random draws and pose projection arithmetic are not inferred
@@ -4915,12 +4926,27 @@ def read_wp5_reset_lineage(jax,np,out,receipts,tick,plan_sha256,inputs,limits,me
     def split(key,n):
         need(key.shape==(2,) and key.dtype==np.uint32,'WP5 reset lineage key schema')
         return np.asarray(jax.random.split(jax.numpy.asarray(key),n))
+    # Restored lanes have no initial reset provider operation. Their exact
+    # origin is independently pinned to the parent before any new control.
+    restored=restored_sha256 is not None
+    if restored:
+        from .lf1_p0 import digest
+        from .lf1_p1_chain import read_restored_carry
+        need(not pilot_held and search_rule==WP5_R5_SEARCH_RULE and digest(restored_sha256),
+             'WP5 restored reset lineage scope')
     # Live finalization checks only the new group after initial acceptance.
-    # Offline transaction replay always starts from the root key.
+    # Offline transaction replay always starts from the root key or parent.
     if reset_start is not None:
-        need(not initial_only and type(reset_start) is int and 1<=reset_start<=tick+1,
+        need(not initial_only and type(reset_start) is int and
+             (0 if restored else 1)<=reset_start<=tick+1,
              'WP5 incremental reset ordinal')
         lanes=None
+    elif restored:
+        carry=decode_leaf_packet(np,read_restored_carry(out,receipts,restored_sha256))[1]
+        lanes=len(carry[keys])
+        need(lanes==WP5_SHARD and carry[keys].shape==(lanes,2) and carry[keys].dtype==np.uint32
+             and carry[episodes].shape==(lanes,) and carry[episodes].dtype==np.int32
+             and np.all(carry[episodes]>=0),'WP5 restored carry key/episode schema')
     else:
         seed=read('initial_reset_pre',-1);carry=read('initial_reset_post',-1)
         need(set(seed)=={"['input_key']","['root']","['keys']","['reset_root']","['offset']","['width']"},'WP5 initial key inventory')
@@ -4982,7 +5008,7 @@ def read_wp5_reset_lineage(jax,np,out,receipts,tick,plan_sha256,inputs,limits,me
             bind(batch_keys[i],state,lane,{k:np.asarray(v[i]) for k,v in data.items()},
                  {k:np.asarray(v[i]) for k,v in delivery.items()})
         return index+1
-    ordinal=group(0,seed["['keys']"],carry,range(lanes)) if reset_start is None else reset_start
+    ordinal=(0 if restored else group(0,seed["['keys']"],carry,range(lanes))) if reset_start is None else reset_start
     if not initial_only:
         for t in range(0 if reset_start is None else tick,tick+1):
             terminal=read('terminal',t)
@@ -5002,6 +5028,8 @@ def read_wp5_reset_lineage(jax,np,out,receipts,tick,plan_sha256,inputs,limits,me
                                             np.asarray(indices),inputs['model']['neutral'][7:])
     return dict(reset_key_Data_lineage_verified=reset_start is None,current_group_verified=True,
                 reset_count=len(indices),reset_batches=ordinal,
+                **(dict(restored_origin_verified=reset_start is None,
+                        initial_reset_count=0) if restored else {}),
                 reset_geometry_replayed=True,distribution_diagnostic=distribution,
                 reset_sampling_verified=False,reset_distribution_verified=False,
                 runtime_authorized=False,scientific_acceptance=False)
