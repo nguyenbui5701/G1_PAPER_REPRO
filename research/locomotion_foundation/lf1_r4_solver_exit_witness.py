@@ -8144,8 +8144,8 @@ def read_wp5_stage1_first_solve_stop(slot,plan_sha256,*,shard=11,recovery_probe=
         # Bind the two raw logical packet identities published by the Owner's
         # successful retained attribution. No other historical slot is admitted.
         need(plan_sha256=='23462c834b365af3876bf0e414beeddb83b3119bdb627113f048b6098f6252ba'
-             and shard==11 and sha(packet('physical_pre_00.leaf'))=='2c7fb8acb58a8696849500cb7eb40e267497476d4f5698e335bd98f3103f005e'
-             and sha(packet('physical_packet_00.leaf'))=='8ccee60813e0b5e9e65b87be4ea33bedeed9baf372562b5051bbe766a070a47f',
+             and shard==11 and receipts['physical_pre_00.leaf']['sha256']=='2c7fb8acb58a8696849500cb7eb40e267497476d4f5698e335bd98f3103f005e'
+             and receipts['physical_packet_00.leaf']['sha256']=='8ccee60813e0b5e9e65b87be4ea33bedeed9baf372562b5051bbe766a070a47f',
              'WP5 retained recovery published operand identity')
     ops=read_wp2_operations(out/'control_00.operations',plan_sha256,0,full_control=True,
         wp5_lanes=64,c2_held=True,scan_held=True,lane_local=True)
@@ -8378,6 +8378,72 @@ def benchmark_wp5_retained_gates(slot,plan_sha256,*,shards=(1,2,3,4,5,6,7,8,9,10
         measurement_scope='GATE_ONLY_NO_LIVE_CACHE',raw_packet_external_digest_verified=False,
         production_sps_measured=False,new_forward_calls=0,new_integrations=0,
         optimizer_updates=0,runtime_authorized=False)
+
+
+def wp5_retained_grouped_inputs():
+    """Read-only exact input inventory for a new bounded forward diagnostic.
+
+    Bind original monitored STOP, published packet pins from the Owner's
+    retained report, and each local immutable pre-control Data. This is not
+    permission to reuse old training rows or dispatch any native operation.
+    """
+    import json
+    from pathlib import Path
+    from .lf1_p1_chain import read_wp5_packet
+    from .lf1_p1_transaction import _stop_log_bytes
+    from .lf1_r4_diagnostic_binding import canon,sha
+    from .fullstate import decode_leaf_packet
+    digest='23462c834b365af3876bf0e414beeddb83b3119bdb627113f048b6098f6252ba'
+    slot=Path('/data/nguyenbui/iarl')/('lf1_wp5_continuation_'+digest)
+    anchors={'plan.json':digest,'claim.json':'578d7aae225eba4b2424a25b1edd48527e62cdd1d50e94257a514222726d3a0e',
+        'binding.json':'0518619bde99a16696387ef7bd85d0032266ef20531f764b1fb4def8a8874a02',
+        'physical_00/wp5_stop.json':'c166458691396fa6b63694e377213553df5c440f91518bf0df12fdfd54bc5d90',
+        'stop.json':'388982f74ece97c798f6c3afae72f47ae3d320a008fad55897fa7b167f6e8420',
+        'monitor/worker.log':'92abea24ee1e58833272c29ff67f87f91d87d30712f46337268eab5ea20864eb'}
+    need(slot.resolve()==slot and slot.is_dir(),'WP5 retained grouped source')
+    for name,pin in anchors.items():
+        path=slot/name
+        need(path.resolve()==path and sha(_stop_log_bytes(path))==pin,
+             'WP5 retained grouped original anchor '+name)
+    old=json.loads(_stop_log_bytes(slot/'plan.json'));cap=old['contract']['packet_cap']
+    pins=('4ff535424c50b9ccac8a0e867c373e5144a6f11bee10180df680105cefb79453',
+          '4c090af7f5315028fe34f87039745ac924435be00ff1c6989fda1a00d9728534',
+          'eb1d4bbf133c59866fd76e7aab34c19270182270578c91e7402ce681bd4826b5',
+          '2a9a4b501d6cf2ad9a494d4ec3d722b7205894ea9a036cf2224bd5f11448af27',
+          'f6d52ab0940a6b6b0e609472945c64dea45f50dea63fab4911c59ef643788f50',
+          '322ddc4ba295271cdaf234cf0a6510184afe0ccecd57aeba07a03f8018f9ed73',
+          '491bbe5638888a0987f659105834ad71e805f333e2bf1baca5bf23709500299c',
+          '6877f4ddbf0db2faa1d353891d809b5718a082d39a96156a584d061146b9f874',
+          '8ccee60813e0b5e9e65b87be4ea33bedeed9baf372562b5051bbe766a070a47f')
+    rows=[]
+    for i,pin in zip((*range(1,9),11),pins):
+        path=slot/'physical_00'/('shard_%03d'%i)
+        need(path.resolve()==path and path.is_dir(),'WP5 retained grouped shard')
+        def packet(name):
+            raw=_stop_log_bytes(path/(name+'.receipt'));receipt=json.loads(raw)
+            need(canon(receipt)==raw,'WP5 retained grouped canonical sidecar')
+            return read_wp5_packet(path/name,receipt,cap),receipt
+        _,receipt=packet('physical_packet_00.leaf')
+        need(receipt['sha256']==pin,'WP5 retained grouped published packet pin')
+        pre,pin_pre=packet('physical_pre_00.leaf')
+        carry,_=packet('pre_00.leaf')
+        origin='initial_restore_post_-1.leaf' if i<4 else 'initial_reset_post_-1.leaf'
+        need(carry==packet(origin)[0],'WP5 retained grouped initial carry')
+        _,x=decode_leaf_packet(np,_WP5PacketView(pre))
+        _,y=decode_leaf_packet(np,_WP5PacketView(carry))
+        state={k[len("['state']"):]:v for k,v in x.items() if k.startswith("['state']")}
+        incoming={k[len("['state'].data"):]:v for k,v in y.items() if k.startswith("['state'].data")}
+        need(len(state)==122 and set(state)==set(incoming) and
+             all(v.shape==incoming[k].shape and v.dtype==incoming[k].dtype and
+                 v.tobytes()==incoming[k].tobytes() and np.isfinite(v).all()
+                 for k,v in state.items()),'WP5 retained grouped exact Data')
+        target=x["['proposal']['applied']"]
+        need(target.shape==(64,29) and target.dtype==np.float32 and np.isfinite(target).all(),
+             'WP5 retained grouped target')
+        rows.append(dict(shard=i,pre_path=str(path/'physical_pre_00.leaf'),pre_receipt=pin_pre,
+            pre_logical_sha256=sha(pre),original_packet_sha256=pin))
+    return dict(source_plan=digest,anchors=anchors,inputs=rows,packet_cap=cap,
+                historical_training_rows=0,runtime_authorized=False)
 
 
 def read_wp5_hardware_profile(slot,auth,seal,child,contract,argv):
