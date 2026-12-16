@@ -1061,11 +1061,93 @@ def worker(slot,digest):
     return train_recovery(api,slot,plan)
 
 
+def b_constraint_review(api,slot,env,plan):
+    """Inspect the admitted compiled model, not a new hardware force cap."""
+    import mujoco
+    np=api['np'];m=env.mj_model;x=env.mjx_model
+    names=[mujoco.mj_id2name(m,mujoco.mjtObj.mjOBJ_JOINT,i) for i in range(1,m.njnt)]
+    need(m.njnt==30 and m.nu==29 and np.array_equal(m.jnt_qposadr[1:],np.arange(7,36)) and
+         np.array_equal(m.actuator_trnid[:,0],np.arange(1,30)) and
+         np.all(m.actuator_trntype==int(mujoco.mjtTrn.mjTRN_JOINT)),'B_JOINT_ACTUATOR_ABI')
+    need(np.all(m.jnt_limited[1:]) and not (int(m.opt.disableflags)&int(mujoco.mjtDisableBit.mjDSBL_LIMIT)) and
+         not (int(m.opt.disableflags)&int(mujoco.mjtDisableBit.mjDSBL_CONSTRAINT)),'B_JOINT_LIMIT_DISABLED')
+    arrays=('jnt_range','jnt_limited','jnt_margin','jnt_solref','jnt_solimp','jnt_actfrcrange',
+            'jnt_actfrclimited','actuator_ctrlrange','actuator_ctrllimited','actuator_forcerange',
+            'actuator_forcelimited','actuator_gear','actuator_gainprm','actuator_biasprm')
+    cpu={k:np.asarray(getattr(m,k)).tolist() for k in arrays if hasattr(m,k)}
+    native={k:np.asarray(getattr(x,k)).tolist() for k in arrays if hasattr(x,k)}
+    for k in ('jnt_range','jnt_limited','actuator_ctrlrange','actuator_ctrllimited','actuator_forcelimited','actuator_forcerange'):
+        actual=np.asarray(getattr(x,k));expected=np.asarray(getattr(m,k)).astype(actual.dtype)
+        need(np.array_equal(actual,expected),'B_NATIVE_CONSTRAINT_'+k)
+    prior=json.loads(read_pinned(Path(plan['b_retained']['slot'])/'evaluation.json',
+                                 plan['b_retained']['pins']['evaluation.json']))
+    kneel=[r for r in prior['rows'] if r['mode']=='kneel']
+    ext=np.asarray([r['joint_extrema'] for r in kneel],np.float64)
+    need(ext.shape==(16,5,29) and np.isfinite(ext).all(),'B_A5_JOINT_EXTREMA')
+    lo=m.jnt_range[1:,0];hi=m.jnt_range[1:,1]
+    e=np.maximum(np.maximum(lo+ext[:,2,:],ext[:,3,:]-hi),0.)
+    # CPU joint ranges are the nominal reference; this is attribution of
+    # saved extrema, not a substep constraint/force verification.
+    attribution=[dict(joint=name,max_saved_position_excess_rad=float(e[:,i].max()),
+                      peak_saved_actuator_force=float(ext[:,4,i].max()))
+                 for i,name in enumerate(names)]
+    report=dict(schema='IARL_V1_B_CONSTRAINT_REVIEW_1',model_sha256=env._recovery_contact_receipt['model_sha256'],
+        joint_names=names,cpu=cpu,mjx=native,solver=dict(**{k:float(getattr(m.opt,k)) for k in
+            ('timestep','tolerance','ls_tolerance','iterations','ls_iterations','solver','integrator','disableflags','enableflags')}),
+        joint_limits_enabled=True,actuator_force_limited_count=int(np.sum(m.actuator_forcelimited)),
+        joint_force_limited_count=(int(np.sum(m.jnt_actfrclimited[1:])) if hasattr(m,'jnt_actfrclimited') else None),
+        joint_force_limit_mjx_fields_present=all(hasattr(x,k) for k in ('jnt_actfrclimited','jnt_actfrcrange')),
+        a5_kneel_extrema=attribution,force_safety_certified=False,physics_changed=False)
+    record(slot/'b_constraint_review.json',report)
+
+
+def b_native_smoke(api,slot,plan,make_env,parent,generated):
+    """One short in-worker mixed AutoReset check; no optimizer."""
+    jax,jp,np=api['jax'],api['jp'],api['np']
+    env=make_env(bounded_nominal=True)
+    b_constraint_review(api,slot,env,plan)
+    n=plan['b_smoke']['lanes']
+    keys=jax.random.split(jax.random.PRNGKey(plan['train_seed']+1),n)
+    mk=jax.random.split(jax.random.PRNGKey(plan['train_seed']+2),n)
+    rand=tr.slope_randomizer(jax,jp,api['registry'].get_domain_randomizer(api['ENV']),
+                             env._floor_geom_id,recovery=True)
+    wrapped=training_wrapper(api,plan,env,episode_length=2,action_repeat=1,
+                             randomization_fn=functools.partial(rand,rng=mk))
+    init=jax.jit(wrapped.reset)(keys);jax.block_until_ready(init)
+    seeded=np.asarray(init.info['terrain_seeded_start'])
+    kneel=np.asarray(init.info['terrain_b_kneel'])
+    need(np.any(kneel) and np.any(seeded&~kneel) and np.any(~seeded) and
+         np.all(np.asarray(init.info['terrain_recovery']['curriculum'])==seeded),'B_MIXED_RESET')
+    policy=api['networks'].make_inference_fn(api['nets'])((parent[0],parent[1].policy),deterministic=True)
+    def one(state):
+        action,_=policy(state.obs,jax.random.PRNGKey(0))
+        return wrapped.step(state,action)
+    run=jax.jit(one);mid=run(init);jax.block_until_ready(mid)
+    after=run(mid);jax.block_until_ready(after)
+    continuing=np.asarray(mid.done)==0;done=np.asarray(after.done)==1
+    need(np.any(continuing&kneel) and np.all(done[continuing]) and
+         np.all(np.asarray(mid.info['terrain_valid'])==1) and np.all(np.asarray(after.info['terrain_valid'])==1) and
+         not np.any(np.asarray(mid.info['getup_command_protocol_fault'])) and
+         not np.any(np.asarray(after.info['getup_command_protocol_fault'])) and
+         not np.any(np.asarray(after.info['getup_success'])) and
+         not np.any(np.asarray(after.info['getup_functional_handoff'])),'B_MIXED_TERMINAL')
+    def subset(tree):return jax.tree_util.tree_map(lambda x:np.asarray(x)[done],tree)
+    exact(jax,np,subset(init.data.qpos),subset(after.data.qpos),'B_AUTORESET_QPOS')
+    exact(jax,np,subset(init.obs),subset(after.obs),'B_AUTORESET_OBS')
+    for k in ('terrain_recovery','terrain_a3_gait','terrain_a5_window','terrain_b_kneel','terrain_desired_command','command'):
+        exact(jax,np,subset(init.info[k]),subset(after.info[k]),'B_AUTORESET_'+k)
+    need(not np.array_equal(np.asarray(init.info['rng']),np.asarray(after.info['rng'])),'B_AUTORESET_RNG')
+    record(slot/'b_smoke.json',dict(schema='IARL_V1_B_MIXED_SMOKE_1',lanes=n,controls=2*n,
+        kneel=int(kneel.sum()),crouch=int((seeded&~kneel).sum()),nominal=int((~seeded).sum()),
+        mixed_autoreset_verified=True,projected_ppo_sha256=sha(generated.encode()),
+        optimizer_updates=0,new_training_steps=0,constraints=receipt(slot/'b_constraint_review.json')))
+    del run,wrapped,env,init,mid,after
+    jax.clear_caches()
+
+
 def train_recovery(api,slot,plan):
     """Reuse the A3 PPO route for bounded Stage B; no second trainer."""
     recovery=True
-    ref=plan['frozen_comparator']
-    comparator=load_recovery_parent(api,plan,row=ref['checkpoint'],slot=ref['slot'])
     api['original']=load_recovery_parent(api,plan)
     jax,jp,np,optax=api['jax'],api['jp'],api['np'],api['optax']
     serialization,networks,losses=api['serialization'],api['networks'],api['losses']
@@ -1111,6 +1193,7 @@ def train_recovery(api,slot,plan):
     def initial(ts):
         exact(jax,np,original,(ts.normalizer_params,ts.params),'ACTUAL_PPO_INITIAL')
         need(int(ts.env_steps)==0 and adam_count(ts)==0,'FRESH_OPTIMIZER')
+        need(json.loads((slot/'b_smoke.json').read_bytes())['projected_ppo_sha256']==sha(generated.encode()),'B_SMOKE_PPO_DRIFT')
         record(slot/'initial.json',dict(policy_exact=True,steps=0,adam=0,
                                       normalizer_count=float(ts.normalizer_params.count)))
     def save(step,payload):
@@ -1167,7 +1250,8 @@ def train_recovery(api,slot,plan):
                 checkpoints=checkpoints,generated=gen_receipt,elapsed_seconds=training_elapsed,
                 end_to_end_sps=total_steps/training_elapsed,metrics=numeric_json(np,metrics),
                 scientific_acceptance=False,collector_continuous=True,
-                forced_epoch_resets=plan['training_resets_per_eval'])
+                forced_epoch_resets=plan['training_resets_per_eval'],b_smoke=receipt(slot/'b_smoke.json'),
+                constraint_review=receipt(slot/'b_constraint_review.json'))
     record(slot/'training.json',report)
     jax.clear_caches()
     # Independent banks only after PPO; no evaluation feedback to trainer.
@@ -1868,7 +1952,37 @@ def supervise(digest):
         need(rc==0 and (slot/'worker_complete.json').is_file(),'WORKER_FAILED')
         complete=json.loads((slot/'worker_complete.json').read_bytes())
         need(complete['evaluation']==receipt(slot/'evaluation.json'),'FINAL_EVAL_RECEIPT')
-        if plan['schema']==A5_SCHEMA:
+        if plan['schema']==B_SCHEMA:
+            import io
+            import numpy as np
+            need(complete['training']==receipt(slot/'training.json') and complete['zero_sgd_evaluation'] is True,'B_TRAIN_RECEIPT')
+            train=json.loads((slot/'training.json').read_bytes())
+            need(train['new_training_steps']==5242880 and train['actual_adam_updates']==800 and
+                 train['collector_continuous'] is True and train['forced_epoch_resets']==0,'B_TRAIN_COMPLETION')
+            for k,name in (('b_smoke','b_smoke.json'),('constraint_review','b_constraint_review.json')):
+                read_pinned(slot/name,train[k])
+            for cp in train['checkpoints']:
+                need(json.loads((slot/('checkpoint_%09d.json'%cp['steps'])).read_bytes())==cp,'B_CHECKPOINT_RECEIPT')
+                for k in ('policy','fullstate'):read_pinned(slot/cp[k]['name'],cp[k])
+            result=json.loads((slot/'evaluation.json').read_bytes())
+            need(len(result['rows'])==80 and all(r['finite'] for r in result['rows']) and
+                 result['zero_sgd'] is True and result['b_retained']==plan['b_retained'],'B_EVAL_COVERAGE')
+            groups=[json.loads(read_pinned(slot/pin['name'],pin)) for pin in result['groups']]
+            need([g['case'] for g in groups]==[c['label'] for c in plan['a5_cases']] and
+                 [r for g in groups for r in g['rows']]==result['rows'],'B_GROUP_IDENTITY')
+            for group,g in enumerate(groups):
+                read_pinned(slot/('reset_group_%02d.json'%group),g['reset_receipt'])
+                for label in plan['policies']:
+                    rows=[r for r in g['rows'] if r['policy']==label]
+                    need(len(rows)==8 and sorted(r['gait_cycle']['trace_lane'] for r in rows)==list(range(8)),'B_TRACE_LANES')
+                    pin=rows[0]['gait_cycle']['trace']
+                    trace=np.load(io.BytesIO(read_pinned(slot/pin['name'],pin)),allow_pickle=False)
+                    need(trace.dtype==np.float32 and trace.shape==(600,8,len(tr.A4_TRACE_FIELDS)),'B_TRACE_LAYOUT')
+                    for row in rows:
+                        rep=row['gait_cycle'];lane=rep['trace_lane']
+                        need(rep['trace']==pin and tr.a4_trace_report(np,trace[:,lane,:],row['mode'])==
+                             {k:v for k,v in rep.items() if k not in ('trace','trace_lane')},'B_TRACE_READBACK')
+        elif plan['schema']==A5_SCHEMA:
             need(complete['retained']==plan['a5_retained'] and complete['new_training_steps']==complete['optimizer_updates']==0
                  and not (slot/'training.json').exists(),'A5_ZERO_SGD')
             import io
