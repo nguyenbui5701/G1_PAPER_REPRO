@@ -467,7 +467,7 @@ def numeric_json(np,values):
     return result
 
 
-def evaluation_scan(jax,jp,env,policy,params,init,horizon,*,recovery=False):
+def evaluation_scan(jax,jp,env,policy,params,init,horizon,*,recovery=False,resume_learning=False):
     """One no-AutoReset evaluation scan; mask all rows after first terminal.
 
     Inactive lanes use the original initial state as a computational dummy;
@@ -478,12 +478,12 @@ def evaluation_scan(jax,jp,env,policy,params,init,horizon,*,recovery=False):
     n=init.data.qpos.shape[0]
     metrics=('terrain_tracking_x2','terrain_tracking_y2','terrain_tracking_yaw2',
              'terrain_world_vx','terrain_slip','terrain_ctrl_excess','terrain_joint_excess')
-    events=(RECOVERY_EVENTS+A2_DIAGNOSTICS) if recovery else ()
+    events=(RECOVERY_EVENTS+A2_DIAGNOSTICS+(tr.A3_GAIT_EVENTS if resume_learning else ())) if recovery else ()
     def choose(mask,a,b):
         return jax.tree_util.tree_map(lambda x,y:jp.where(
             mask.reshape(mask.shape+(1,)*(x.ndim-mask.ndim)),x,y),a,b)
     def one(c,tick):
-        state,live,count,sums,fault,totals,first_event,success_witness,extrema,joint_extrema,best,phase_counts,phase_sums,post_success_fault=c
+        state,live,count,sums,fault,totals,first_event,success_witness,extrema,joint_extrema,best,phase_counts,phase_sums,post_success_fault,gait_sums=c
         safe=choose(live,state,init)
         action,_=policy((params[0],params[1].policy),deterministic=True)(
             safe.obs,jax.random.PRNGKey(0))
@@ -493,11 +493,15 @@ def evaluation_scan(jax,jp,env,policy,params,init,horizon,*,recovery=False):
         # finite: squared tracking/derived reductions can also overflow.
         good=(after.metrics['terrain_valid']==1)&jp.all(jp.isfinite(values),axis=-1)
         good=good&jp.all(jp.isfinite(action),axis=-1)&jp.isfinite(after.reward)
+        if resume_learning:
+            gait_values=jp.stack(tuple(after.metrics['getup_'+k] for k in tr.A3_GAIT_VALUES),axis=-1)
+            good=good&jp.all(jp.isfinite(gait_values)&jp.isfinite(gait_sums+gait_values),axis=-1)
         proposed=sums+values
         good=good&jp.all(jp.isfinite(proposed),axis=-1)
         valid=live&good
         sums=jp.where(valid[:,None],proposed,sums)
         count=count+valid.astype(jp.int32)
+        if resume_learning:gait_sums=jp.where(valid[:,None],gait_sums+gait_values,gait_sums)
         fault=fault|(live&~good)
         live_next=valid&(after.done==0)
         if recovery:
@@ -530,13 +534,14 @@ def evaluation_scan(jax,jp,env,policy,params,init,horizon,*,recovery=False):
             post_success_fault=post_success_fault|(live&(~good|(after.done!=0))&
                 (first_event[:,events.index('success')]>=0)&~success&
                 ~(good&(after.info['truncation']>0)&(tick==horizon-1)))
-        return (choose(valid,after,state),live_next,count,sums,fault,totals,first_event,success_witness,extrema,joint_extrema,best,phase_counts,phase_sums,post_success_fault),None
+        return (choose(valid,after,state),live_next,count,sums,fault,totals,first_event,success_witness,extrema,joint_extrema,best,phase_counts,phase_sums,post_success_fault,gait_sums),None
     z=(init,jp.ones(n,jp.bool_),jp.zeros(n,jp.int32),
        jp.zeros((n,len(metrics)),jp.float32),jp.zeros(n,jp.bool_),
        jp.zeros((n,len(events)),jp.int32),jp.full((n,len(events)),-1,jp.int32),jp.zeros((n,2),jp.int32),jp.full((n,3),-jp.inf,jp.float32),
        jp.full((n,5,29),-jp.inf,jp.float32),jp.zeros((n,3),jp.int32),
-       jp.zeros((n,3),jp.int32),jp.zeros((n,3,3),jp.float32),jp.zeros(n,jp.bool_))
-    (end,live,count,sums,fault,totals,first_event,success_witness,extrema,joint_extrema,best,phase_counts,phase_sums,post_success_fault),_=jax.lax.scan(one,z,jp.arange(horizon,dtype=jp.int32))
+       jp.zeros((n,3),jp.int32),jp.zeros((n,3,3),jp.float32),jp.zeros(n,jp.bool_),
+       jp.zeros((n,len(tr.A3_GAIT_VALUES) if resume_learning else 0),jp.float32))
+    (end,live,count,sums,fault,totals,first_event,success_witness,extrema,joint_extrema,best,phase_counts,phase_sums,post_success_fault,gait_sums),_=jax.lax.scan(one,z,jp.arange(horizon,dtype=jp.int32))
     # EpisodeWrapper's terminal at the horizon is a timeout, not a fall.
     timeout=(end.info['truncation']>0)&(count==horizon)&~fault
     result=dict(count=count,sums=sums,fault=fault,
@@ -551,6 +556,7 @@ def evaluation_scan(jax,jp,env,policy,params,init,horizon,*,recovery=False):
         result.update(event_totals=totals,first_event=first_event,success_witness=success_witness,extrema=extrema,joint_extrema=joint_extrema,best_streaks=best,
             phase_counts=phase_counts,phase_sums=phase_sums,post_success_fault=post_success_fault,
             seeded=init.info['terrain_seeded_start'],seed_index=init.info['terrain_seed_index'])
+    if resume_learning:result['gait_sums']=gait_sums
     return result
 
 
@@ -980,7 +986,8 @@ def evaluate_recovery(api,make_env,nets,original,candidate,slot,plan,*,arms=None
     wrapper,registry=api['wrapper'],api['registry']
     from brax.envs.wrappers.training import EpisodeWrapper
     repeats=plan['recovery_eval_repeats'];horizon=plan['eval_horizon']
-    events=RECOVERY_EVENTS+A2_DIAGNOSTICS
+    a3=plan.get('resume_learning',False)
+    events=RECOVERY_EVENTS+A2_DIAGNOSTICS+(tr.A3_GAIT_EVENTS if a3 else ())
     if arms is None:arms=(('RECOVERY_R38',original),('V1_PROGRESSIVE_A',candidate))
     policy=api['networks'].make_inference_fn(nets)
     rows=[];groups=[]
@@ -1022,7 +1029,7 @@ def evaluate_recovery(api,make_env,nets,original,candidate,slot,plan,*,arms=None
              and np.all(np.asarray(init.metrics['terrain_valid'])==1)
              and float(np.min(np.asarray(init.metrics['terrain_min_plane_dist'])))>=
                 -plan['reset_penetration_limit_m'],'RECOVERY_EVAL_RESET')
-        run=jax.jit(lambda pair,state:evaluation_scan(jax,jp,task,policy,pair,state,horizon,recovery=True))
+        run=jax.jit(lambda pair,state:evaluation_scan(jax,jp,task,policy,pair,state,horizon,recovery=True,resume_learning=a3))
         group_rows=[]
         for name,pair in arms:
             out=jax.device_get(run(pair,init))
@@ -1049,6 +1056,15 @@ def evaluate_recovery(api,make_env,nets,original,candidate,slot,plan,*,arms=None
                 need(not valid or np.isfinite(ps).all(),'A2_PHASE_NONFINITE')
                 phase_report={k:dict(controls=int(pc[j]),tracking_rmse=(np.sqrt(ps[j]/pc[j]).tolist()
                     if pc[j] and valid else None)) for j,k in enumerate(('stand','resume','other'))}
+                gait_report={}
+                if a3:
+                    gc=counts['gait_controls']
+                    need(sum(counts[k] for k in ('raw_left','raw_right','raw_double','raw_air'))==gc
+                         and gc<=counts['resume_controls'] and counts['gait_credit']<=2 and
+                         counts['gait_credit']<=counts['loaded_switch'],'A3_GAIT_ACCOUNTING')
+                    gait_report=dict(controls=gc,means={k:(float(out['gait_sums'][i,j])/gc
+                         if gc and valid else None) for j,k in enumerate(tr.A3_GAIT_VALUES)},
+                         reward_delta_sum=float(out['gait_sums'][i,tr.A3_GAIT_VALUES.index('resume_reward_delta')]) if valid else None)
                 group_rows.append(dict(policy=name,mode=mode,slope_deg=float(grade),
                     seed_index=i%repeats,seeded=bool(seeded[i]),bank_index=int(out['seed_index'][i]),
                     active_controls=c,dispatched_controls=horizon,finite=valid,
@@ -1057,7 +1073,7 @@ def evaluate_recovery(api,make_env,nets,original,candidate,slot,plan,*,arms=None
                     best_stable_ticks=int(out['best_streaks'][i,0]),
                     best_tracking_ticks=int(out['best_streaks'][i,1]),
                     best_support_switches=int(out['best_streaks'][i,2]),
-                    phase_tracking=phase_report,post_success_fault=bool(out['post_success_fault'][i]),
+                    phase_tracking=phase_report,raw_gait=gait_report,post_success_fault=bool(out['post_success_fault'][i]),
                     durable_success=bool(counts['success'] and valid and out['survived'][i] and not out['post_success_fault'][i]),
                     resume_tracking_ticks=int(out['success_witness'][i,0]),
                     resume_support_switches=int(out['success_witness'][i,1]),
@@ -1090,7 +1106,8 @@ def evaluate_recovery(api,make_env,nets,original,candidate,slot,plan,*,arms=None
                 seeded_success=sum(r['events']['seeded_getup_success'] for r in z),
                 curriculum_success=sum(r['events']['curriculum_success'] for r in z),
                 physical_success=sum(r['events']['physical_fall_success'] for r in z),
-                durable_success=sum(r['durable_success'] for r in z)))
+                durable_success=sum(r['durable_success'] for r in z),
+                **({k:sum(r['events'][k] for r in z) for k in tr.A3_GAIT_EVENTS} if a3 else {})))
     return dict(schema='IARL_V1_GETUP_MATCHED_EVAL_1',rows=rows,groups=groups,summary=summary,
                 shared_reset=True,autoreset=False,new_training_steps=0,optimizer_updates=0,
                 zero_sgd=True,mastery_certified=False)
@@ -1386,6 +1403,11 @@ def supervise(digest):
                  and not (slot/'training.json').exists(),'FINAL_ZERO_SGD')
         else:
             need(complete['training']==receipt(slot/'training.json'),'FINAL_TRAIN_RECEIPT')
+            train=json.loads((slot/'training.json').read_bytes())
+            need(train['new_training_steps']==plan['new_training_steps_cap'] and
+                 train['actual_adam_updates']==plan['expected_adam_updates'] and
+                 train['collector_continuous'] is True and train['forced_epoch_resets']==0,
+                 'A3_TRAIN_COMPLETION')
     except BaseException as exc:
         error=repr(exc)
         if process is not None and process.poll() is None:
