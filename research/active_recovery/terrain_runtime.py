@@ -34,6 +34,18 @@ OUTPUT_CAP=512*1024**2
 LOG_CAP=16*1024**2
 FREE_RESERVE=2*1024**3
 WORKER_PLATFORMS='cuda,cpu'
+TRAINED_PARENT_PLAN='70cebd8b7a63472f7a4a5dcacd330e2f8272adb8b1a40e498740cf88d126e9d8'
+TRAINED_PARENT_SOURCE='73d0d092635b7ca98cbeace22a24e60cf282d9d0'
+EVAL_ONLY_SCHEMA='IARL_V1_SLOPE_RETAINED_EVAL_ONCE_1'
+TRAINED_RECEIPTS={
+    'plan.json':(4508,TRAINED_PARENT_PLAN),
+    'initial.json':(72,'7d21ad62b004ea74926bb0f10b2741022956e1bb2ccc58e996b95200872f63af'),
+    'training.json':(5288,'5d2c2fad21428f8e3a032977cc5a06c1cdf25a9c78bd6fb8eedfaa9a8e5d5891'),
+    'terminal.json':(257,'e1ece8007006ab2fd429b82790fdfe27de5b099c9ceb230cb0637710dbc6b003'),
+    'worker.log':(17533,'d3474ee1550e1e1b16c012de4b9d68a7088dd7d57d308ede29fb85ebb8c91074'),
+    'checkpoint_004980736.json':(470,'cda135a435f189566b32aa950fd214b90566aca40c46fe0ef407d18048cdbda2'),
+    'checkpoint_009961472.json':(471,'8e00177ae01244348b1fead470e6f2a1c336a02509484154e4136720365d2869'),
+}
 
 
 def need(value,label):
@@ -112,12 +124,80 @@ def make_plan():
                 scientific_acceptance=False,runtime_authorized=False)
 
 
+def read_pinned(path,pin):
+    path=Path(path)
+    need(path.resolve()==path and path.is_file() and not path.is_symlink()
+         and path.stat().st_size==pin['bytes'],'RETAINED_PATH_'+path.name)
+    raw=path.read_bytes()
+    need(len(raw)==pin['bytes'] and sha(raw)==pin['sha256'],'RETAINED_HASH_'+path.name)
+    return raw
+
+
+def retained_training():
+    """Authenticate the completed training prefix without reopening its claim."""
+    slot=STORAGE/('iarl_v1_terrain_once_'+TRAINED_PARENT_PLAN)
+    pins={name:dict(bytes=size,sha256=digest)
+          for name,(size,digest) in TRAINED_RECEIPTS.items()}
+    data={name:read_pinned(slot/name,pin) for name,pin in pins.items()}
+    old=json.loads(data['plan.json'])
+    training=json.loads(data['training.json'])
+    terminal=json.loads(data['terminal.json'])
+    initial=json.loads(data['initial.json'])
+    need(old['source']==TRAINED_PARENT_SOURCE and
+         initial==dict(adam=0,normalizer_count=436731904.,policy_exact=True,steps=0)
+         and terminal['status']=='STOP' and terminal['plan_sha256']==TRAINED_PARENT_PLAN
+         and b'V1_TERRAIN_MATCHED_INITIAL_initial_obs' in data['worker.log']
+         and training['new_training_steps']==9961472 and training['actual_adam_updates']==1520
+         and training['historical_steps']==35651584 and len(training['checkpoints'])==2,
+         'RETAINED_TRAINING_PREFIX')
+    checkpoints=[]
+    for step,adam in ((4980736,760),(9961472,1520)):
+        row=json.loads(data['checkpoint_%09d.json'%step])
+        need(row==training['checkpoints'][len(checkpoints)] and row['steps']==step
+             and row['adam']==adam and row['normalizer_count']==436731904+step,
+             'RETAINED_CHECKPOINT_COUNTER')
+        for kind in ('policy','fullstate'):
+            pin=row[kind]
+            need(pin['name']==kind+'_%09d.msgpack'%step,'RETAINED_CHECKPOINT_NAME')
+            read_pinned(slot/pin['name'],pin)
+        checkpoints.append(row)
+    return dict(slot=str(slot),receipts=pins,checkpoints=checkpoints,
+                source=TRAINED_PARENT_SOURCE,plan_sha256=TRAINED_PARENT_PLAN)
+
+
+def make_evaluation_plan():
+    plan=make_plan()
+    retained=retained_training()
+    name='research/active_recovery/terrain_recovery.py'
+    need(git('rev-parse',TRAINED_PARENT_SOURCE+':'+name)==git('rev-parse','HEAD:'+name),
+         'RETAINED_ENVIRONMENT_DRIFT')
+    plan.update(schema=EVAL_ONLY_SCHEMA,operation='FROZEN_EVALUATION_ONLY',
+                retained_training=retained,policies=['M37','V1_TERRAIN_R19','V1_TERRAIN'],
+                eval_episodes=672,eval_dispatched_controls_cap=336000,
+                reset_group_lanes=56,reset_groups=4,
+                new_training_steps_cap=0,expected_adam_updates=0,
+                optimizer_initialization='none: evaluation only',deadline_seconds=1800)
+    return plan
+
+
+def plan_for_digest(digest):
+    path=STORAGE/('iarl_v1_terrain_plan_'+digest+'.json')
+    need(path.resolve()==path and path.is_file() and not path.is_symlink()
+         and path.stat().st_size<=65536,'PLAN_FILE')
+    raw=path.read_bytes()
+    need(sha(raw)==digest,'APPROVED_DIGEST')
+    saved=json.loads(raw)
+    current=make_evaluation_plan() if saved['schema']==EVAL_ONLY_SCHEMA else make_plan()
+    need(raw==canonical(current),'PLAN_DRIFT')
+    return current,raw
+
+
 def verify_claim(slot,digest):
     need(slot==STORAGE/('iarl_v1_terrain_once_'+digest) and slot.resolve()==slot
          and slot.is_dir() and not slot.is_symlink(),'SLOT')
     raw=(slot/'plan.json').read_bytes()
-    plan=json.loads(raw)
-    need(sha(raw)==digest and raw==canonical(plan) and raw==canonical(make_plan()),'PLAN_DRIFT')
+    plan,approved=plan_for_digest(digest)
+    need(raw==approved,'CLAIM_PLAN_DRIFT')
     claim=json.loads((slot/'claim.json').read_bytes())
     need(claim==dict(plan_sha256=digest,supervisor_pid=os.getppid())
          and not (slot/'worker.json').exists(),'WORKER_CLAIM')
@@ -381,6 +461,8 @@ def checked_reset(api,plan,environment):
 def worker(slot,digest):
     plan=verify_claim(slot,digest)
     api=prepare_native(plan)
+    if plan['schema']==EVAL_ONLY_SCHEMA:
+        return evaluate_retained(api,slot,plan)
     jax,jp,np,optax=api['jax'],api['jp'],api['np'],api['optax']
     serialization,networks,losses=api['serialization'],api['networks'],api['losses']
     wrapper,registry,ENV=api['wrapper'],api['registry'],api['ENV']
@@ -483,6 +565,35 @@ def worker(slot,digest):
     print('V1_TERRAIN_WORKER_COMPLETE',flush=True)
 
 
+def evaluate_retained(api,slot,plan):
+    """No train call, no optimizer initialization, no historical slot writes."""
+    jax,np,serialization=api['jax'],api['np'],api['serialization']
+    original=api['original']
+    retained=plan['retained_training']
+    need(retained==retained_training(),'RETAINED_INPUT_DRIFT')
+    candidates=[]
+    for row in retained['checkpoints']:
+        pin=row['policy']
+        raw=read_pinned(Path(retained['slot'])/pin['name'],pin)
+        pair=serialization.from_bytes(original,raw)
+        decoded=serialization.msgpack_restore(raw)
+        exact(jax,np,decoded,serialization.to_state_dict(pair),'RETAINED_POLICY')
+        need(float(np.asarray(pair[0].count))==row['normalizer_count'],'RETAINED_NORMALIZER')
+        candidates.append(pair)
+    make_env=environment_factory(api,plan,slot,'worker.json')
+    result=evaluate_pair(api,make_env,api['nets'],original,candidates[1],slot,plan,
+                         middle=candidates[0])
+    need(len(result['rows'])==plan['eval_episodes'] and
+         sum(r['dispatched_controls'] for r in result['rows'])==
+             plan['eval_dispatched_controls_cap'],'RETAINED_EVAL_COVERAGE')
+    result.update(retained_training=retained,operation=plan['operation'])
+    record(slot/'evaluation.json',result)
+    record(slot/'worker_complete.json',dict(evaluation=receipt(slot/'evaluation.json'),
+        retained_training=retained,new_training_steps=0,optimizer_updates=0,
+        zero_sgd_evaluation=True))
+    print('V1_TERRAIN_EVALUATION_ONLY_COMPLETE',flush=True)
+
+
 def short_check():
     """One bounded integration smoke, no optimizer or learner updates.
 
@@ -560,11 +671,7 @@ def short_check():
 def supervise(digest):
     from m462_ppo_warmstart_run import sample_gpu
     need(len(digest)==64 and all(x in '0123456789abcdef' for x in digest),'DIGEST')
-    raw=canonical(make_plan())
-    need(sha(raw)==digest,'APPROVED_DIGEST')
-    plan=json.loads(raw)
-    file=STORAGE/('iarl_v1_terrain_plan_'+digest+'.json')
-    need(file.is_file() and not file.is_symlink() and file.read_bytes()==raw,'PLAN_FILE')
+    plan,raw=plan_for_digest(digest)
     slot=STORAGE/('iarl_v1_terrain_once_'+digest)
     slot.mkdir(mode=0o700) # exclusive consumption, no automatic retries
     write(slot/'plan.json',raw)
@@ -580,7 +687,7 @@ def supervise(digest):
             need(g['used_mib']<plan['sampled_gpu_mib_cap'],'GPU_CAP')
             need(shutil.disk_usage(STORAGE).free>=FREE_RESERVE,'DISK_RESERVE')
             need(sum(p.stat().st_size for p in slot.rglob('*') if p.is_file())<=OUTPUT_CAP,'OUTPUT_CAP')
-            need(time.monotonic()-t<DEADLINE,'DEADLINE')
+            need(time.monotonic()-t<plan['deadline_seconds'],'DEADLINE')
             if (slot/'worker.log').exists():need((slot/'worker.log').stat().st_size<=LOG_CAP,'LOG_CAP')
         resources()
         with (slot/'worker.log').open('xb') as log:
@@ -602,8 +709,13 @@ def supervise(digest):
         resources()
         need(rc==0 and (slot/'worker_complete.json').is_file(),'WORKER_FAILED')
         complete=json.loads((slot/'worker_complete.json').read_bytes())
-        need(complete['training']==receipt(slot/'training.json') and
-             complete['evaluation']==receipt(slot/'evaluation.json'),'FINAL_RECEIPT')
+        need(complete['evaluation']==receipt(slot/'evaluation.json'),'FINAL_EVAL_RECEIPT')
+        if plan['schema']==EVAL_ONLY_SCHEMA:
+            need(complete['retained_training']==plan['retained_training']==retained_training()
+                 and complete['new_training_steps']==complete['optimizer_updates']==0
+                 and not (slot/'training.json').exists(),'FINAL_ZERO_SGD')
+        else:
+            need(complete['training']==receipt(slot/'training.json'),'FINAL_TRAIN_RECEIPT')
     except BaseException as exc:
         error=repr(exc)
         if process is not None and process.poll() is None:
@@ -623,16 +735,18 @@ def main():
     parser=argparse.ArgumentParser()
     group=parser.add_mutually_exclusive_group(required=True)
     group.add_argument('--plan',action='store_true')
+    group.add_argument('--eval-plan',action='store_true')
     group.add_argument('--check',action='store_true')
     group.add_argument('--run')
     group.add_argument('--worker')
     args=parser.parse_args()
-    if args.plan:
-        raw=canonical(make_plan());digest=sha(raw)
+    if args.plan or args.eval_plan:
+        raw=canonical(make_evaluation_plan() if args.eval_plan else make_plan());digest=sha(raw)
         path=STORAGE/('iarl_v1_terrain_plan_'+digest+'.json')
         if path.exists():need(not path.is_symlink() and path.read_bytes()==raw,'EXISTING_PLAN')
         else:write(path,raw)
-        print('IARL_V1_TERRAIN_PLAN_SHA256='+digest,flush=True)
+        print(('IARL_V1_TERRAIN_EVAL_PLAN_SHA256=' if args.eval_plan else
+               'IARL_V1_TERRAIN_PLAN_SHA256=')+digest,flush=True)
     elif args.check:short_check()
     elif args.run:supervise(args.run)
     else:
