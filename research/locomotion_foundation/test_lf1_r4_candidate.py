@@ -68,6 +68,40 @@ class R4CandidateTest(unittest.TestCase):
             self.assertEqual(read['lane_integrations'],0)
             self.assertEqual(read['lane_forwards'],4)
 
+    def test_wp5_grouped_forward_preserves_evidence_shards(self):
+        import jax
+        import jax.numpy as j
+        from .lf1_r4_candidate import _WP5CompiledForward
+        from types import SimpleNamespace
+        self.assertEqual(jax.default_backend(),'cpu')
+        State=namedtuple('GroupedProbe','qpos ctrl')
+        state=State(j.arange(64*3,dtype=j.float32).reshape(64,3),j.ones((64,3),j.float32))
+        provider=_WP5CompiledForward(jax,2.,lambda m,d:d._replace(qpos=d.qpos+m*d.ctrl))
+        for count in (2,4,8):
+            shards=tuple(state._replace(qpos=state.qpos+j.float32(i*200)) for i in range(count))
+            with self.assertRaisesRegex(ValueError,'unqualified compiled executable'):
+                provider.grouped_forward(shards,require_cached=True)
+            parts,timing=provider.grouped_forward(shards)
+            self.assertEqual(timing['execution_lanes'],count*64)
+            self.assertEqual(timing['evidence_shard_lanes'],64)
+            self.assertFalse(timing['runtime_authorized'])
+            self.assertEqual(len(parts),count)
+            for src,dst in zip(shards,parts):
+                scalar,_=provider(src)
+                for x,y in zip(scalar,dst):
+                    self.assertEqual(np.asarray(x).tobytes(),np.asarray(y).tobytes())
+            _,repeat=provider.grouped_forward(shards,require_cached=True)
+            self.assertTrue(repeat['cache_hit'])
+        with self.assertRaises(ValueError):
+            provider.grouped_forward((state,))
+        with self.assertRaises(ValueError):
+            provider.grouped_forward((state,state._replace(qpos=state.qpos[:32])))
+        with self.assertRaisesRegex(ValueError,'forward width'):
+            provider(State(j.zeros((128,3),j.float32),j.zeros((128,3),j.float32)))
+        actual=_WP5CompiledForward(jax,SimpleNamespace(nq=36),lambda m,d:d)
+        with self.assertRaisesRegex(ValueError,'actual G1 HOLD'):
+            actual.grouped_forward((state,state))
+
     def test_wp5_exact_vectorized_gate_matches_scalar(self):
         from .lf1_r4_candidate import one_step_viability
         from .lf1_r4_solver_exit_witness import (read_one_step_viability,
