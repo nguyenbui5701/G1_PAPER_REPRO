@@ -8448,7 +8448,7 @@ def wp5_retained_grouped_inputs():
 
 
 def read_wp5_retained_grouped_profile(slot,auth,seal,child,contract,argv):
-    """Cold forward-only width comparison, never a physical control admission."""
+    """Cold matched width comparison and retained physical-control receipt review; no learning admission."""
     import json
     from pathlib import Path
     from . import lf1_p1_transaction as t
@@ -8467,8 +8467,9 @@ def read_wp5_retained_grouped_profile(slot,auth,seal,child,contract,argv):
          json.loads(t._stop_log_bytes(slot/'claim.json'))['auth']==auth,
          'WP5 retained grouped exact claim/exit')
     need(profile['widths']==[64,128,256,512] and profile['repeats']==2 and
-         profile['controls']==0 and profile['max_grouped_lane_forwards']==4096 and
-         profile['max_recovery_lane_forwards'] in (0,1),
+         profile['controls']==1 and profile['retained_control_shard']==1 and
+         profile['max_control_lane_forwards']==51*64 and profile['max_control_lane_integrations']==640 and
+         profile['max_grouped_lane_forwards']==4096 and profile['max_recovery_lane_forwards'] in (0,1),
          'WP5 retained grouped operation budget')
     log=t._stop_log_bytes(slot/'monitor'/'worker.log')
     need(child['artifacts']['worker.log']==dict(bytes=len(log),sha256=sha(log)),
@@ -8479,11 +8480,12 @@ def read_wp5_retained_grouped_profile(slot,auth,seal,child,contract,argv):
     record=manifest(slot/'grouped_profile.json',receipts[0]['receipt'],MANIFEST_CAP)
     need(record['schema']=='LF1_RETAINED_GROUPED_WORKER_1' and record['auth']==auth and
          all(type(record[k]) is int and record[k]==0 for k in
-             ('optimizer_updates','training_rows','new_resets','new_integrations')) and
+             ('optimizer_updates','training_rows','new_resets')) and
+         type(record['new_integrations']) is int and 0<=record['new_integrations']<=640 and
          record['production_sps_measured'] is record['training_authorized'] is False,
          'WP5 grouped worker scope')
     need(not any((slot/name).exists() for name in
-         ('physical_00','journal.jsonl','optimizer_00','candidate.json','checkpoints','hardware_profile.json')),
+         ('journal.jsonl','optimizer_00','candidate.json','checkpoints','hardware_profile.json')),
          'WP5 grouped prohibits training namespace')
     monitor=t.read_gradient_monitor(slot/'monitor',argv,contract,
         sha(t._stop_log_bytes(slot/'monitor'/'dispatch.json')),
@@ -8686,6 +8688,44 @@ def read_wp5_retained_grouped_profile(slot,auth,seal,child,contract,argv):
     need(geo['exact'] is True and geo['poses']==192 and geo['shard']==1 and
          all(type(geo[k]) is int and geo[k]>0 for k in ('serial_ns','batch_ns')) and
          sha(geometry(poses).tobytes())==geo['result_sha256'],'WP5 grouped independent CPU FK identity')
+    # Rebind the full-control result produced by the independent live CPU
+    # replay. Do not repeat the same expensive all-lane arithmetic merely
+    # to report timings; no successor or learner row was produced.
+    physical=slot/'physical_00';part=physical/'shard_001';control=record['retained_control']
+    need(physical.resolve()==physical and part.resolve()==part and
+         {p.name for p in physical.iterdir()}=={'shard_001','control_execution.json','control_result.json'} and
+         t._stop_log_bytes(physical/'control_result.json')==canon(control) and
+         control['shard']==1 and control['stage']==0 and control['accepted_control'] is True and
+         control['all_attempts_replayed'] is True and control['geometry_replayed'] is True,
+         'WP5 retained full-control independent receipt')
+    execution=json.loads(t._stop_log_bytes(physical/'control_execution.json'))
+    need(all(control[k]==v for k,v in execution.items()),'WP5 retained control execution binding')
+    receipt_paths={p.name[:-8]:json.loads(t._stop_log_bytes(p)) for p in part.glob('*.leaf.receipt')}
+    for key in ('physical_pre','physical_packet'):
+        name=key+'_00.leaf'
+        need(receipt_paths[name]==control[key],'WP5 retained control packet receipt')
+        payload=read_wp5_packet(part/name,control[key],plan['packet_cap'])
+        if key=='physical_pre':
+            original=next(x for x in profile['retained_inputs']['inputs'] if x['shard']==1)
+            need(sha(payload)==original['pre_logical_sha256'],'WP5 retained full-control exact pre-state')
+        else:
+            decoded_control=decode_wp2_packet(payload,batch=True,wp5_batch=True,c2_held=True,
+                segment_context=(part,0,receipt_paths),lane_local=True,stream_c2=True,
+                lane_local_operations=read_wp2_operations(part/'control_00.operations',digest,0,full_control=True,
+                    wp5_lanes=64,c2_held=True,scan_held=True,lane_local=True))
+            need(int(decoded_control['stage'])==0,'WP5 retained control accepted packet')
+    ops=read_wp2_operations(part/'control_00.operations',digest,0,full_control=True,
+                wp5_lanes=64,c2_held=True,scan_held=True,lane_local=True)
+    need(ops['pending'] is None and ops['operation_sequence_complete'] is True and
+         ops['lane_integrations']==control['lane_integrations']==record['new_integrations'] and
+         ops['lane_forwards']==control['lane_forwards']<=profile['max_control_lane_forwards'] and
+         ops['accepted_substeps']==control['accepted_substeps'] and ops['terminal_at']==control['terminal_at'] and
+         control['lane_integrations']<=profile['max_control_lane_integrations'] and
+         all(type(control[k]) is int and control[k]>=0 for k in ('execute_ns','review_ns','evidence_ns','elapsed_ns')) and
+         control['elapsed_ns']>0 and control['physical_control_sps']==64e9/control['elapsed_ns'],
+         'WP5 retained full-control accounting/timing')
+    need(not any(p.name.startswith(('reset_','transition_','post_','terminal_','fresh_reset_')) for p in part.iterdir()),
+         'WP5 retained control prohibits learning delivery or resets')
     candidates=[x for x in summaries if x['strict_solver_pass'] and x['repeat_exact'] and x['cross_width_equivalent']]
     best=max(candidates,key=lambda x:x['forward_only_sps'])['width'] if candidates and summaries[0] in candidates else None
     return dict(schema='LF1_RETAINED_GROUPED_REVIEW_1',completed_grouped_lane_forwards=total,
@@ -8693,7 +8733,7 @@ def read_wp5_retained_grouped_profile(slot,auth,seal,child,contract,argv):
         recovery=recovered,recommended_forward_width=best,resources=resources,
         native_recovery_verified=recovered is not None and recovered['native_recovery_verified'],
         production_sps_measured=False,full_control_scheduler_verified=False,
-        new_resets=0,new_integrations=0,optimizer_updates=0,training_rows=0,
+        retained_control=control,new_resets=0,new_integrations=ops['lane_integrations'],optimizer_updates=0,training_rows=0,
         training_authorized=False,retry_allowed=False)
 
 
