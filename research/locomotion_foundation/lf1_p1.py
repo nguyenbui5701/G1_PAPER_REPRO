@@ -991,7 +991,8 @@ def read_pre_sgd(np,path,manifest_receipt,model,limits,*,lanes=LANES,unroll=UNRO
                       requested_applied_replay=True,projection_start_provenance_verified=False,
                       same_solve_viability_verified=False,production_admission=False)
         if wp5 is not None:
-            result.update(pre_sgd_measurements_pass=passed and (not c2_held or pilot_native or consumed_pilot is not None),same_solve_viability_verified=True,
+            result.update(pre_sgd_measurements_pass=passed and (not c2_held or pilot_native or consumed_pilot is not None or
+                              (continuation and getattr(wp5,'continuation_native',False))),same_solve_viability_verified=True,
                           projection_start_provenance_verified=True,physical_plan_sha256=wp5.plan,
                           reset_distribution_verified=False)
     if live is not None and result['pre_sgd_measurements_pass'] is True:
