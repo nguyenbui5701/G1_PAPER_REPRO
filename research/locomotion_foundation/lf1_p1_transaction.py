@@ -2091,10 +2091,12 @@ class WP5Rollout:
         self.restored_hashes=()
         self.pilot_native=bool(pilot_held and captures and captures[0].external)
         self.budget=wp5_contract(pilot_native=self.pilot_native,continuation=self.continuation_native)
+        self._profile_contract=None
         if self.continuation_native:
             context=wp5_live_worker(capture=captures[0],plan_sha256=plan_sha256)
             need(context[4]['scope']==WP5_CONTINUATION_SCOPE and context[3]['contract']==self.budget,
                  'WP5 continuation exact live budget')
+            self._profile_contract=context[3].get('hardware_profile')
         self.geometry_reference=bound.get('c2_geometry_reference')
         self.seed=None
         if self.pilot_native:
@@ -2498,8 +2500,7 @@ class WP5Rollout:
                 # Charge the complete block namespace once per resource
                 # barrier, including the current auxiliary transaction.
                 _,_,allocated,serialized=WP5EvidenceCapture.continuation_allocation(root.parent,self._allocation_cache)
-                from .lf1_r4_candidate import wp5_live_worker
-                profile=wp5_live_worker()[3].get('hardware_profile')
+                profile=getattr(self,'_profile_contract',None)
                 cap=profile['storage_cap'] if profile else budget['attempt_bytes']
             else:
                 _,_,allocated,serialized=WP5EvidenceCapture.allocation(root,{s.out.name for s,_,_ in self.parts})
