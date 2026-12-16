@@ -158,7 +158,8 @@ def plane_normal(xp, quat):
 def local_height(xp, model, floor, points):
     """Vertical height above the actual plane at each world XY point."""
     normal=plane_normal(xp,model.geom_quat[floor])
-    return xp.sum((points-model.geom_pos[floor])*normal,axis=-1)/normal[2]
+    height=xp.sum((points-model.geom_pos[floor])*normal,axis=-1)/normal[2]
+    return xp.where(xp.any(model.geom_quat[floor,1:]!=0),height,points[...,2])
 
 
 def rotate_reset(xp, model, floor, qpos, qvel):
@@ -262,8 +263,9 @@ def build_native_environment(root,config,claim,*,recovery=False):
     sample='\n'.join(text.splitlines()[node.lineno-1:node.end_lineno])+'\n'
     sample=patch(sample,(('        up=xp.where(fwd,frame[:,0,2],-frame[:,0,2])',
         '        alignment=frame[:,0,:]@terrain_normal(xp,m.geom_quat[floor])\n'
+        '        alignment=xp.where(xp.any(m.geom_quat[floor,1:]!=0),alignment,frame[:,0,2])\n'
         '        up=xp.where(fwd,alignment,-alignment)'),))
-    ln=dict(vars(legacy),terrain_normal=plane_normal)
+    ln=dict(vars(legacy),terrain_normal=plane_normal,terrain_native_reset=reset)
     exec(compile(sample,'<V1 terrain R11>','exec'),ln)
     cov=h.method(text,'CoverageJoystick','step')
     cov=patch(cov,(('    after = super().step(state, action)',
@@ -276,7 +278,20 @@ def build_native_environment(root,config,claim,*,recovery=False):
         text_step=patch(h.method(text,cls,'step'),((call,'terrain_'+child+'_step(self,state,action)'),
                        ('def step(', 'def terrain_'+label+'_step(')))
         exec(compile(text_step,'<V1 terrain '+label+'>','exec'),ln)
-    vn=dict(vars(env),r11_sample=ln['r11_sample'],terrain_clear_step=ln['terrain_clear_step'])
+    # Project the reset call chain too: one native init, not two solves.
+    for label,cls,child,call in (
+        ('coverage','CoverageJoystick','native','super().reset(rng)'),
+        ('ptr','PTRHeldCoverageJoystick','coverage','super().reset(rng)'),
+        ('clear','PTRClearHeldCoverageJoystick','ptr','super().reset(rng)')):
+        text_reset=patch(h.method(text,cls,'reset'),((call,'terrain_'+child+'_reset(self,rng)'),
+            ('def reset(', 'def terrain_'+label+'_reset(')))
+        exec(compile(text_reset,'<V1 terrain '+label+' reset>','exec'),ln)
+    vn=dict(vars(env),r11_sample=ln['r11_sample'],terrain_clear_step=ln['terrain_clear_step'],
+            terrain_clear_reset=ln['terrain_clear_reset'])
+    v1_reset=patch(h.method(old['research/active_recovery/env.py'],'IARLHeldCoverageJoystick','reset'),
+        (('super().reset(rng)','terrain_clear_reset(self,rng)'),
+         ('def reset(', 'def terrain_v1_reset(')))
+    exec(compile(v1_reset,'<V1 terrain reset>','exec'),vn)
     v1=patch(h.method(old['research/active_recovery/env.py'],'IARLHeldCoverageJoystick','step'),
         (('super().step(state,action)','terrain_clear_step(self,state,action)'),
          ('def step(', 'def terrain_v1_step(')))
@@ -300,17 +315,7 @@ def build_native_environment(root,config,claim,*,recovery=False):
         _cost_feet_clearance=clearance
 
         def reset(self,rng):
-            # Keep original wrapper-specific reset fields. The pinned
-            # Joystick reset is called through a private projected method.
-            # Rebuild only the physical data/obs using the same native RNG.
-            # Flat reset uses the exact original V1 chain.
-            original=super().reset(rng)
-            tilted=self.mjx_model.geom_quat[self._floor_geom_id,2]!=0
-            # The native reset returns the same RNG progression as original.
-            native=reset(self,rng)
-            data=jax.tree_util.tree_map(lambda a,b:jp.where(tilted,a,b),native.data,original.data)
-            ob=jax.tree_util.tree_map(lambda a,b:jp.where(tilted,a,b),native.obs,original.obs)
-            return original.replace(data=data,obs=ob)
+            return vn['terrain_v1_reset'](self,rng)
 
         def step(self,state,action):
             return vn['terrain_v1_step'](self,state,action)
