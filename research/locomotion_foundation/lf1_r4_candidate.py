@@ -350,7 +350,11 @@ def project_c1(np,model,action,q,v,reach_lo,reach_hi,*,archived_target=False,mot
     return result
 
 def read_projection(np,model,action,q,v,reach_lo,reach_hi,p,*,archived_target=False,motion_bounds=None,point_feedback=False,proposal_outside_joint=False):
-    """Independent scalar arithmetic, never calls the projection producer."""
+    """Independent projection replay; scalar historical and vector typed batches.
+
+    The batched path uses distinct NumPy operations in the original scalar
+    order (no fused operations, no producer calls, no tolerance).
+    """
     dynamic=motion_bounds is not None
     need(type(point_feedback) is bool and (not point_feedback or
          (archived_target and reach_lo is None and reach_hi is None)),
@@ -378,6 +382,32 @@ def read_projection(np,model,action,q,v,reach_lo,reach_hi,p,*,archived_target=Fa
     if typed:fields['force_rounding_bound']=np.float64
     need(set(p)==set(fields)|extra|{'schema','reachability_certified','runtime_authorized'} and p['schema']==SCHEMA and p['reachability_certified'] is False and p['runtime_authorized'] is False,'R4 packet')
     for k,d in fields.items():need(isinstance(p[k],np.ndarray) and p[k].shape==a.shape and p[k].dtype==d and np.isfinite(p[k]).all(),'R4 packet '+k)
+    if typed and a.ndim==2:
+        # Preserve the scalar operation order and directed FP32 rounding.
+        magnitude=np.maximum(abs(slo),abs(shi))+np.maximum(abs(x),abs(y))
+        need(np.all(g*magnitude<float(np.finfo(np.float32).max)/4),
+             'R4 read typed force overflow scope')
+        unit=math.ldexp(1.,-24)
+        guard=np.nextafter((4*unit/(1-4*unit))*g*magnitude+4*math.ldexp(1.,-126),np.inf)
+        need(np.array_equal(p['force_rounding_bound'],guard),'R4 read force rounding bound')
+        low=np.maximum(slo,y+(f[:,0]+guard)/g)
+        high=np.minimum(shi,x+(f[:,1]-guard)/g)
+        l,h=low.astype(np.float32),high.astype(np.float32)
+        l=np.where(l.astype(np.float64)<low,np.nextafter(l,np.float32(np.inf)),l)
+        h=np.where(h.astype(np.float64)>high,np.nextafter(h,np.float32(-np.inf)),h)
+        need(np.all(low<=high) and np.all(l<=h) and np.array_equal(p['lower'],l)
+             and np.array_equal(p['upper'],h),'R4 read interval')
+        u=np.minimum(np.maximum(a,l),h)
+        value=u.astype(np.float64)
+        need(np.all(f[:,0]<=g*(value-y)-guard) and np.all(g*(value-x)+guard<=f[:,1]),
+             'R4 read typed analytic demand')
+        need(np.array_equal(p['requested'],a) and np.array_equal(p['applied'],u)
+             and np.array_equal(p['correction'],value-a.astype(np.float64)),'R4 read target')
+        expected=dict(neutral_conflict=(n<l)|(n>h),initial_outside=(q<j[:,0])|(q>j[:,1]),
+                      outward_risk=(q+.02*v<j[:,0])|(q+.02*v>j[:,1]),
+                      reach_within_joint=(x>=j[:,0])&(y<=j[:,1]))
+        need(all(np.array_equal(p[k],v) for k,v in expected.items()),'R4 read flags')
+        return dict(measurement_valid=True,physical_safety_qualified=False,scientific_acceptance=False,runtime_authorized=False)
     for ix in np.ndindex(a.shape):
         i=ix[-1];guard=0.
         if typed:
