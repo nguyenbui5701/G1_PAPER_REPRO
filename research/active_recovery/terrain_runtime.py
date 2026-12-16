@@ -237,8 +237,8 @@ def evaluate_pair(api,make_env,nets,original,candidate,slot,plan):
                 mastery_certified=False,held_out_angles=[-15,15])
 
 
-def worker(slot,digest):
-    plan=verify_claim(slot,digest)
+def prepare_native(plan):
+    """Shared short check and Owner worker bootstrap/policy import."""
     sys.path.insert(0,str(Path(plan['nvcc']['path']).parent))
     from nvcc_compat import apply
     need(receipt(Path(inspect.getfile(apply)))=={k:plan['nvcc'][k] for k in ('bytes','sha256')},'NVCC_DRIFT')
@@ -272,12 +272,15 @@ def worker(slot,digest):
         exact(jax,np,source,serialization.to_state_dict(typed),label)
     need(float(np.asarray(norm.count))==h.INITIAL['normalizer'],'NORMALIZER_COUNT')
     original=(norm,losses.PPONetworkParams(policy=actor,value=critic))
-    orbax=ocp.PyTreeCheckpointer()
-    staged=slot/'warmstart.orbax'
-    orbax.save(str(staged),item=original)
-    exact(jax,np,original,orbax.restore(str(staged),item=original),'ORIGINAL_ORBAX')
+    return dict(jax=jax,jp=jp,np=np,optax=optax,serialization=serialization,
+                networks=networks,losses=losses,locomotion=locomotion,registry=registry,
+                wrapper=wrapper,ocp=ocp,ENV=ENV,paper=paper,nets=nets,original=original,
+                raw=raw,add_fullstate_hooks=_add_m470_fullstate_hooks)
+
+
+def generated_ppo_source(raw,add_fullstate_hooks):
     # Reuse M470 exact reset-edge checkpoint hook and the pinned PPO algorithm.
-    generated=_add_m470_fullstate_hooks(raw.decode())
+    generated=add_fullstate_hooks(raw.decode())
     generated=h.once(generated,'    m470_state_checkpoint_fn: Callable[..., None] = lambda *args: None,',
         '    m470_state_checkpoint_fn: Callable[..., None] = lambda *args: None,\n'
         '    terrain_initial_fn: Callable[..., None] = lambda *args: None,')
@@ -304,13 +307,11 @@ def worker(slot,digest):
         extras=data.extras)
 ''')
     compile(generated,'<V1 terrain PPO>','exec')
-    gen_path=slot/'terrain_brax_generated.py'
-    gen_receipt=write(gen_path,generated.encode())
-    import importlib.util
-    module_name='research.active_recovery._terrain_brax_generated'
-    spec=importlib.util.spec_from_file_location(module_name,gen_path)
-    module=importlib.util.module_from_spec(spec);sys.modules[module_name]=module
-    spec.loader.exec_module(module)
+    return generated
+
+
+def environment_factory(api,plan,slot,claim_name):
+    locomotion=api['locomotion'];ENV=api['ENV']
     seen=[]
     def make_env(evaluation=None):
         cfg=locomotion.get_default_config(ENV)
@@ -318,12 +319,35 @@ def worker(slot,digest):
              and float(cfg.action_scale)==.5,'ORIGINAL_CONFIG')
         cfg.push_config.enable=False
         def claim(env,config):
-            need(config is cfg and (slot/'worker.json').is_file() and env not in seen,'CONSTRUCTOR')
+            need(config is cfg and (slot/claim_name).is_file() and env not in seen,'CONSTRUCTOR')
             seen.append(env)
         env=tr.build_native_environment(ROOT,cfg,claim,evaluation=evaluation)
         need(seen[-1] is env,'ENVIRONMENT_ID')
         seen.clear() # do not retain compiled evaluation envs between groups
         return env
+    return make_env
+
+
+def worker(slot,digest):
+    plan=verify_claim(slot,digest)
+    api=prepare_native(plan)
+    jax,jp,np,optax=api['jax'],api['jp'],api['np'],api['optax']
+    serialization,networks,losses=api['serialization'],api['networks'],api['losses']
+    wrapper,registry,ENV=api['wrapper'],api['registry'],api['ENV']
+    ocp,paper,nets,original=api['ocp'],api['paper'],api['nets'],api['original']
+    orbax=ocp.PyTreeCheckpointer()
+    staged=slot/'warmstart.orbax'
+    orbax.save(str(staged),item=original)
+    exact(jax,np,original,orbax.restore(str(staged),item=original),'ORIGINAL_ORBAX')
+    generated=generated_ppo_source(api['raw'],api['add_fullstate_hooks'])
+    gen_path=slot/'terrain_brax_generated.py'
+    gen_receipt=write(gen_path,generated.encode())
+    import importlib.util
+    module_name='research.active_recovery._terrain_brax_generated'
+    spec=importlib.util.spec_from_file_location(module_name,gen_path)
+    module=importlib.util.module_from_spec(spec);sys.modules[module_name]=module
+    spec.loader.exec_module(module)
+    make_env=environment_factory(api,plan,slot,'worker.json')
     env=make_env()
     eval_env=make_env()
     floor=env._floor_geom_id
@@ -408,6 +432,60 @@ def worker(slot,digest):
     print('V1_TERRAIN_WORKER_COMPLETE',flush=True)
 
 
+def short_check():
+    """One bounded integration smoke, no optimizer or learner updates.
+
+    Same pinned source, M37 import, projection, slope model and collector ABI
+    as Owner training. Five physical resets and five controls. No evaluation
+    mastery claim, no consumption of the Owner training digest.
+    """
+    import tempfile
+    plan=make_plan()
+    slot=Path(tempfile.mkdtemp(prefix='iarl_v1_terrain_check_',dir=STORAGE))
+    record(slot/'check.claim.json',dict(scope='FIVE_RESETS_FIVE_CONTROLS_ZERO_SGD',
+                                        source=plan['source']))
+    print('IARL_V1_TERRAIN_CHECK_SLOT='+str(slot),flush=True)
+    api=prepare_native(plan)
+    jax,jp,np=api['jax'],api['jp'],api['np']
+    wrapper,registry,ENV=api['wrapper'],api['registry'],api['ENV']
+    gen=generated_ppo_source(api['raw'],api['add_fullstate_hooks'])
+    compile(gen,'<V1 terrain checked PPO projection>','exec')
+    make_env=environment_factory(api,plan,slot,'check.claim.json')
+    env=make_env()
+    angles=np.asarray([0.,5.,-5.,10.,-10.],np.float32)
+    model_keys=jax.random.split(jax.random.PRNGKey(2601640),5)
+    reset_keys=jax.random.split(jax.random.PRNGKey(2601641),5)
+    randomizer=tr.slope_randomizer(jax,jp,registry.get_domain_randomizer(ENV),
+                                  env._floor_geom_id,angles=angles)
+    from brax.envs.wrappers.training import EpisodeWrapper
+    batched=wrapper.BraxDomainRandomizationVmapWrapper(env,
+                                 functools.partial(randomizer,rng=model_keys))
+    task=EpisodeWrapper(batched,episode_length=1000,action_repeat=1)
+    policy=api['networks'].make_inference_fn(api['nets'])(
+        (api['original'][0],api['original'][1].policy),deterministic=True)
+    @jax.jit
+    def one(keys):
+        s=task.reset(keys)
+        a,_=policy(s.obs,jax.random.PRNGKey(0))
+        nxt=task.step(s,a)
+        return (s.obs,a,s.metrics['terrain_valid'],s.metrics['terrain_min_plane_dist'],
+                nxt.metrics['terrain_valid'],nxt.metrics['terrain_min_plane_dist'],
+                nxt.data.qpos,nxt.info['terrain_valid'])
+    obs,a,valid,dist,after,after_dist,qpos,transport=jax.device_get(one(reset_keys))
+    need(obs['state'].shape==(5,103) and obs['privileged_state'].shape==(5,216)
+         and a.shape==(5,29) and qpos.shape==(5,36)
+         and np.isfinite(a).all() and np.all(valid==1) and np.all(after==1)
+         and np.all(transport==after) and np.isfinite(dist).all()
+         and float(np.min(dist))>=-plan['reset_penetration_limit_m'],'SHORT_NATIVE')
+    result=dict(schema='IARL_V1_TERRAIN_SHORT_CHECK_1',source=plan['source'],
+                angles=angles.tolist(),physical_resets=5,physical_controls=5,
+                reset_min_plane_dist=dist.tolist(),post_min_plane_dist=after_dist.tolist(),
+                observation_shapes={k:list(v.shape) for k,v in obs.items()},
+                action_shape=list(a.shape),new_training_steps=0,optimizer_updates=0,
+                projected_ppo_sha256=sha(gen.encode()),scientific_acceptance=False)
+    print('IARL_V1_TERRAIN_CHECK_COMPLETE '+str(record(slot/'check.json',result)),flush=True)
+
+
 def supervise(digest):
     from m462_ppo_warmstart_run import sample_gpu
     need(len(digest)==64 and all(x in '0123456789abcdef' for x in digest),'DIGEST')
@@ -474,6 +552,7 @@ def main():
     parser=argparse.ArgumentParser()
     group=parser.add_mutually_exclusive_group(required=True)
     group.add_argument('--plan',action='store_true')
+    group.add_argument('--check',action='store_true')
     group.add_argument('--run')
     group.add_argument('--worker')
     args=parser.parse_args()
@@ -483,6 +562,7 @@ def main():
         if path.exists():need(not path.is_symlink() and path.read_bytes()==raw,'EXISTING_PLAN')
         else:write(path,raw)
         print('IARL_V1_TERRAIN_PLAN_SHA256='+digest,flush=True)
+    elif args.check:short_check()
     elif args.run:supervise(args.run)
     else:
         d=args.worker
