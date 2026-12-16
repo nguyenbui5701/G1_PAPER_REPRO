@@ -505,7 +505,7 @@ def _geometry_disposition(xp,g0,gw,gr,clearance):
     worst=xp.minimum(xp.minimum(g0,g1),forecast)
     return g1,forecast,worst,xp.all(worst>=clearance,axis=-1)
 
-def wp5_c2_geometry_viability(np,model,gap_fn,qpos,qvel,acceleration,mass,applied,gate,*,constraint=None,pose_cache=None,force_only_first=False,recover_closing_gap=False,closing_gap_steps=None,joint_reserve=0.):
+def wp5_c2_geometry_viability(np,model,gap_fn,qpos,qvel,acceleration,mass,applied,gate,*,constraint=None,pose_cache=None,force_only_first=False,recover_closing_gap=False,closing_gap_steps=None,joint_reserve=0.,_serial_geometry_reference=False):
     """Held same-solve geometry guard and local target proposal, not a reachability proof.
 
     The LF0 three-pair geometry oracle is evaluated at current, wide and
@@ -570,7 +570,13 @@ def wp5_c2_geometry_viability(np,model,gap_fn,qpos,qvel,acceleration,mass,applie
             g=np.stack([pose_cache[key] if key in pose_cache else fresh[key] for key in keys])
         need(g.shape==(len(pose),3) and np.isfinite(g).all(),'WP5 C2 geometry oracle')
         return g
-    g0,gw,gr=gaps(current),gaps(wide),gaps(rounded)
+    need(type(_serial_geometry_reference) is bool,'WP5 geometry reference mode')
+    if _serial_geometry_reference:
+        g0,gw,gr=gaps(current),gaps(wide),gaps(rounded)
+    else:
+        # The bound FP64 FK oracle evaluates poses independently. Group the
+        # three original inventories without changing pose arithmetic/order.
+        g0,gw,gr=np.split(gaps(np.concatenate((current,wide,rounded),axis=0)),3)
     g1,forecast,worst,feasible=_geometry_disposition(np,g0,gw,gr,clearance)
     p=gate['projection'];lo,hi=p['lower'],p['upper']
     base=np.where(gate['lane_feasible'][:,None],applied,p['applied']).astype(np.float32)
@@ -606,14 +612,29 @@ def wp5_c2_geometry_viability(np,model,gap_fn,qpos,qvel,acceleration,mass,applie
                 excess_lo=np.maximum(joint[:,0].astype(np.float64)-gate['reach_lo'],0.)
                 excess_hi=np.maximum(gate['reach_hi']-joint[:,1].astype(np.float64),0.)
         risk=~feasible|joint_risk if force_only_first else ~(feasible&gate['lane_feasible'])
+        # Batch the same finite-difference poses for the eligible risk lanes.
+        # Retain scalar response/target search and the independent reader.
+        # Keep each batch <= 232 poses (eight 29-joint rows), no extra FK.
+        gradients={}
+        if not _serial_geometry_reference:
+            eligible=np.flatnonzero(risk&np.all(g0>=clearance,axis=1))
+            joints=np.arange(29)
+            for start in range(0,len(eligible),8):
+                ids=eligible[start:start+8]
+                poses=np.repeat(wide[ids,None,:],29,axis=1)
+                poses[:,joints,7+joints]+=1e-4
+                vals=gaps(poses.reshape(-1,36)).reshape(len(ids),29,3)
+                for i,vv in zip(ids,vals):gradients[int(i)]=((vv-gw[i])/1e-4).T
         for i in np.flatnonzero(risk):
             if np.any(g0[i]<clearance):
                 replacement[i]=clipped[i]
                 continue
-            pose=np.repeat(wide[i:i+1],29,axis=0)
-            j=np.arange(29)
-            pose[j,7+j]+=1e-4
-            grad=((gaps(pose)-gw[i])/1e-4).T
+            if _serial_geometry_reference:
+                pose=np.repeat(wide[i:i+1],29,axis=0)
+                j=np.arange(29)
+                pose[j,7+j]+=1e-4
+                grad=((gaps(pose)-gw[i])/1e-4).T
+            else:grad=gradients[int(i)]
             # Fixed active-set tangent of the solved pyramidal objective.
             # Contact changes and FP32 rounding are checked on the next solve.
             response=dt*dt*_wp5_c2_response(np,mass[i],jacobian[i],stiffness[i]*active[i],gain)
