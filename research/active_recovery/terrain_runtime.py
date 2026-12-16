@@ -434,9 +434,21 @@ def bind_a3_check(plan,check_dir):
          check['new_training_steps']==check['optimizer_updates']==0 and
          check['focused_tests']>=19 and check['mixed_autoreset_verified'] is True and
          check['resume_controls']>0 and check['evaluation_finite'] is True,'A3_CHECK_RECEIPT')
-    read_pinned(path/'evaluation_group_00.json',check['evaluation_group'])
+    group=json.loads(read_pinned(path/'evaluation_group_00.json',check['evaluation_group']))
+    rows=group['rows']
+    need(group['mode']=='crouch' and group['zero_sgd'] is True and len(rows)==8 and
+         all(x['policy']=='PROGRESSIVE_R10' and x['finite'] and x['dispatched_controls']==256 and
+             not x['events']['command_protocol_fault'] for x in rows) and
+         sum(x['events']['resume_controls'] for x in rows)==check['resume_controls'] and
+         sum(x['events']['gait_controls'] for x in rows)==check['gait_controls']>0 and
+         check['mixed_lanes']==32 and check['mixed_dispatched_controls']==64 and
+         check['evaluation_episodes']==8 and check['evaluation_dispatched_controls']==2048,
+         'A3_CHECK_SCOPE')
+    projected=check['projected_ppo_sha256']
+    need(isinstance(projected,str) and len(projected)==64 and
+         all(x in '0123456789abcdef' for x in projected),'A3_PROJECTED_PPO_PIN')
     return dict(plan,a3_check=dict(path=str(path),receipt=receipt(path/'check.json'),
-                                 evaluation_group=check['evaluation_group']))
+                                 evaluation_group=check['evaluation_group'],projected_ppo_sha256=projected))
 
 
 def plan_for_digest(digest):
@@ -860,6 +872,7 @@ def worker(slot,digest):
     orbax.save(str(staged),item=original)
     exact(jax,np,original,orbax.restore(str(staged),item=original),'ORIGINAL_ORBAX')
     generated=generated_ppo_source(api['raw'],api['add_fullstate_hooks'],recovery=recovery,resume_learning=True)
+    need(sha(generated.encode())==plan['a3_check']['projected_ppo_sha256'],'A3_PROJECTED_PPO_DRIFT')
     gen_path=slot/'terrain_brax_generated.py'
     gen_receipt=write(gen_path,generated.encode())
     import importlib.util
