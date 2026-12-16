@@ -762,6 +762,7 @@ def b_contract():
         potential_scale=.50,foot_fraction_per_side=.25,transfer_fraction=.50,
         joint_penalty_scale=.04,joint_penalty_reference_rad=.05,
         joint_excess_witness_tolerance=1e-6,physics_unchanged=True,
+        extra_stand_shaping='before first stabilization only; no relapse bonus cycling',
         mixed_flat_seed_probability=2/3,kneel_given_seed=.75)
 
 
@@ -1221,7 +1222,7 @@ def build_native_environment(root,config,claim,*,recovery=False,evaluation=None,
                 if kneel_learning:
                     kneel=state.info['terrain_b_kneel']
                     seeded=state.info['terrain_seeded_start']
-                    stand=kneel&~post_functional&~prior['paid']&(prior['phase']==FALLEN)
+                    stand=kneel&~post_functional&~prior['paid']&~prior['stabilized_once']&(prior['phase']==FALLEN)
                     before=recovery_contact_loads(jp,self,state.data,kneel=True)
                     def potential(w,l):
                         return b_kneel_potential(jp,w['height'],w['up'],
@@ -1238,6 +1239,10 @@ def build_native_environment(root,config,claim,*,recovery=False,evaluation=None,
                     for key in ('success','physical_fall_success','seeded_getup_success','curriculum_success','stabilized','functional_handoff'):
                         events[key]=events[key]&bvalid
                     carry['paid']=jp.where(bvalid,carry['paid'],prior['paid'])
+                    # A nonfinite B transition cannot latch functional completion.
+                    s=s.replace(info={**s.info,'terrain_a5_window':{
+                        k:jp.where(bvalid,v,state.info['terrain_a5_window'][k])
+                        for k,v in s.info['terrain_a5_window'].items()}})
                     excess=metrics['terrain_joint_excess'];bw=metrics['terrain_bodyweight_n']
                     events.update(b_kneel_control=kneel,b_crouch_control=seeded&~kneel,b_nominal_control=~seeded,
                         b_kneel_stabilized=kneel&events['stabilized'],b_kneel_handoff=kneel&events['functional_handoff'],
