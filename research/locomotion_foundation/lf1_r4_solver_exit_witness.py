@@ -7969,6 +7969,150 @@ def read_wp5_stop(slot,plan_sha256,*,c2_held=False,scan_held=False,pilot_native=
         runtime_authorized=False,retry_allowed=False,committed=False)
 
 
+def read_wp5_continuation_exit(slot,auth,seal,child,contract,argv):
+    """Cold supervisor review of a distinct multi-rollout worker.
+
+    All numerical and physical acceptance is already independently replayed
+    inside each worker transaction. Rebind its durable receipts, checkpoint
+    chain, operation journals and sampled resources; do not run physics or
+    repeat numerical PPO arithmetic. A STOP never admits a partial block.
+    """
+    import json,re
+    import numpy as np
+    from pathlib import Path
+    from . import lf1_p1_transaction as t
+    from .lf1_p1_chain import (read_continuation_retention,manifest,read_packet,
+                               read_wp5_packet,MANIFEST_CAP)
+    from .lf1_p1_state import continuation_counters
+    from .lf1_p0 import read_journal,replay
+    from .lf1_r4_candidate import wp5_contract,WP5_CONTINUATION_SCOPE
+    from .lf1_r4_diagnostic_binding import canon,sha
+    from .fullstate import decode_leaf_packet
+    slot=Path(slot);plan=wp5_contract(continuation=True)
+    digest=auth['plan_sha256']
+    need(slot.resolve()==slot and slot.name=='lf1_wp5_continuation_'+digest and
+         child['group_quiescent'] is True and auth['scope']==seal['schema']==WP5_CONTINUATION_SCOPE
+         and seal['contract']==plan and sha(canon(seal))==digest and
+         t._stop_log_bytes(slot/'plan.json')==canon(seal),'WP5 continuation exit identity')
+    claim=json.loads(t._stop_log_bytes(slot/'claim.json'))
+    need(claim['auth']==auth,'WP5 continuation exit claim')
+    log=t._stop_log_bytes(slot/'monitor'/'worker.log')
+    need(child['artifacts']['worker.log']==dict(bytes=len(log),sha256=sha(log)),
+         'WP5 continuation worker log identity')
+    pins=[];candidate=None
+    for line in log.splitlines():
+        marker=b'LF1_CONTINUATION_REVIEWED_BOUNDARY '
+        if line.startswith(marker):
+            raw=line[len(marker):];row=json.loads(raw)
+            need(canon(row)==raw and row['local_rollout']==len(pins)+1 and row['plan']==digest,
+                 'WP5 continuation reviewed log order')
+            pin=row.pop('receipt')
+            saved=manifest(slot/'checkpoints'/('reviewed_%02d'%(len(pins)+1)+'.json'),pin,MANIFEST_CAP)
+            need(saved==row,'WP5 continuation logged boundary mismatch')
+            pins.append(pin)
+        marker=b'WP5_CONTINUATION_COLD_RECEIPT '
+        if line.startswith(marker):
+            raw=line[len(marker):];row=json.loads(raw)
+            need(candidate is None and canon(row)==raw and row['auth']==auth,
+                 'WP5 continuation final worker marker')
+            candidate=row['candidate']
+    journal_path=slot/'journal.jsonl'
+    if not journal_path.exists():
+        need(not pins and child['status']!='CHILD_EXIT_ZERO','WP5 continuation missing journal')
+        return dict(block_review_complete=False,reviewed_rollouts=0,actual_completion_known=False,
+                    committed=False,retry_allowed=False)
+    records=read_journal(journal_path);h=records[0]['event']['value'];status=replay(h,records)
+    need(h['contract']==digest and h['source']==auth['head'] and h['lineage']==auth['parent_sha256']
+         and h['seed_sha']==seal['seed_sha256'] and h['block']==1,
+         'WP5 continuation exit journal identity')
+    retention=read_continuation_retention(slot,np,h,pins) if pins else None
+    if child['status']!='CHILD_EXIT_ZERO' or child['worker_rc']!=0:
+        return dict(block_review_complete=False,reviewed_rollouts=len(pins),retention=retention,
+            journal=status,actual_completion_known=False,committed=False,retry_allowed=False)
+    need(len(pins)==plan['rollouts'] and candidate is not None and status['structural_complete']
+         and status['completed_updates']==plan['block_updates'] and
+         status['completed_collection_controls']==plan['block_controls'] and
+         status['attempted_updates']==plan['block_updates'],
+         'WP5 continuation full block journal')
+    result=manifest(slot/'candidate.json',candidate,MANIFEST_CAP)
+    need(result['schema']=='LF1_WP5_CONTINUATION_WORKER_RESULT_1' and result['auth']==auth
+         and result['header']==h and result['reviewed_boundaries']==pins
+         and result['journal_sha256']==status['journal_sha256']
+         and result['counters']==continuation_counters(plan['rollouts']+1)
+         and result['committed'] is result['production_authorized'] is result['scientific_acceptance'] is False,
+         'WP5 continuation candidate identity')
+    monitor=t.read_gradient_monitor(slot/'monitor',argv,contract,
+        sha(t._stop_log_bytes(slot/'monitor'/'dispatch.json')),
+        sha(t._stop_log_bytes(slot/'monitor'/'child_result.json')),wp5=True,pilot_plan=plan)
+    warnings=json.loads(t._stop_log_bytes(slot/'warnings.json'))
+    need(not any('scatter inputs have incompatible types' in x['message'] for x in warnings['warnings']),
+         'WP5 continuation precision warning')
+    # Read operation journals once after quiescence. Every completed logical
+    # control has exactly one journal; partial physical durations are summed.
+    counts=dict.fromkeys(('lane_forwards','lane_integrations','solver_attempts','positive_trials'),0)
+    total_resets=total_controls=corrections=0
+    for local in range(plan['rollouts']):
+        part=slot/('physical_%02d'%local)
+        need({p.name for p in part.iterdir()}=={'shard_%03d'%i for i in range(128)},
+             'WP5 continuation physical shard inventory')
+        current=dict.fromkeys(counts,0);reset_lanes=control_lanes=extra=0
+        for i in range(128):
+            shard=part/('shard_%03d'%i)
+            restored=local>0 or i<4
+            origin='initial_restore_post_-1.leaf' if restored else 'initial_reset_post_-1.leaf'
+            other='initial_reset_post_-1.leaf' if restored else 'initial_restore_post_-1.leaf'
+            need((shard/origin).is_file() and not (shard/other).exists() and
+                 not (shard/'wp5_stop.json').exists(),'WP5 continuation origin inventory')
+            ops=sorted(p.name for p in shard.glob('*.operations'))
+            expected={'control_%02d.operations'%tick for tick in range(32)}
+            resets=sorted(n for n in ops if n.startswith('reset_'))
+            need(set(ops)==expected|set(resets) and
+                 resets==['reset_%02d.operations'%j for j in range(len(resets))] and
+                 len(resets)<=32+int(not restored),'WP5 continuation operation inventory')
+            for tick in range(32):
+                op=read_wp2_operations(shard/('control_%02d.operations'%tick),digest,tick,
+                    full_control=True,wp5_lanes=64,c2_held=True,scan_held=True,lane_local=True)
+                need(op['operation_sequence_complete'] and op['pending'] is None,
+                     'WP5 continuation incomplete control journal')
+                control_lanes+=64;extra+=op['correction_lane_forwards']
+                for k in current:current[k]+=op[k]
+            for j,name in enumerate(resets):
+                key='reset_key_%02d.leaf'%j
+                receipt=json.loads(t._stop_log_bytes(shard/(key+'.receipt')))
+                _,leaves=decode_leaf_packet(np,read_wp5_packet(shard/key,receipt,plan['packet_cap']))
+                keys=leaves["['key']"]
+                need(keys.ndim==2 and keys.shape[1]==2 and keys.dtype==np.uint32 and
+                     1<=len(keys)<=64 and (restored or j>0 or len(keys)==64),
+                     'WP5 continuation reset batch schema')
+                op=read_wp2_operations(shard/name,digest,j,horizon=0,wp5_lanes=len(keys),wp5_reset=True)
+                need(op['operation_sequence_complete'] and op['pending'] is None,
+                     'WP5 continuation incomplete reset journal')
+                reset_lanes+=len(keys)
+                for k in current:current[k]+=op[k]
+            need(restored or resets,'WP5 continuation missing fresh reset')
+        initial=7936 if local==0 else 0
+        need(control_lanes==plan['controls'] and initial<=reset_lanes<=initial+control_lanes
+             and current['lane_integrations']<=plan['lane_integrations']
+             and current['lane_forwards']<=plan['max_lane_forwards']
+             and current['solver_attempts']<=plan['max_solver_attempts']
+             and current['positive_trials']<=plan['max_positive_trials']
+             and extra<=plan['max_extra_lane_forwards'],'WP5 continuation operation cap')
+        for k in counts:counts[k]+=current[k]
+        total_controls+=control_lanes;total_resets+=reset_lanes;corrections+=extra
+    _,_,allocated,serialized=t.WP5EvidenceCapture.allocation(slot)
+    import os
+    fs=os.statvfs(slot);free=fs.f_bavail*fs.f_frsize
+    need(total_controls==plan['block_controls'] and
+         max(allocated,serialized)+plan['stop_bytes']<=plan['attempt_bytes'] and
+         free>=plan['reserve_bytes']+plan['stop_bytes'],'WP5 continuation final storage cap')
+    return dict(block_review_complete=True,reviewed_rollouts=len(pins),retention=retention,
+        journal=status,monitor=monitor,candidate=candidate,counters=result['counters'],
+        operation_counts=counts,actual_logical_controls=total_controls,actual_reset_lanes=total_resets,
+        correction_lane_forwards=corrections,allocated_bytes=allocated,serialized_bytes=serialized,
+        free_bytes=free,worker_metrics=result,committed=False,runtime_authorized=False,
+        scientific_acceptance=False,retry_allowed=False)
+
+
 def read_wp5_exit(slot,auth,monitor,accounting):
     """Cold final-exit integrity check after the entire worker group is quiescent.
 
