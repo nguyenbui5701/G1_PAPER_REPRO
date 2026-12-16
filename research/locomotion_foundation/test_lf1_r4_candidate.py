@@ -69,6 +69,12 @@ class R4CandidateTest(unittest.TestCase):
             self.assertEqual(read['lane_forwards'],4)
 
     def test_wp5_grouped_forward_preserves_evidence_shards(self):
+        import os
+        import sys
+        from pathlib import Path
+        if 'jax' not in sys.modules and os.environ.get('JAX_PLATFORMS')=='cpu':
+            from .lf1_p1_transaction import apply_lf1_nvcc_compat
+            apply_lf1_nvcc_compat(Path(__file__).resolve().parents[2])
         import jax
         import jax.numpy as j
         from .lf1_r4_candidate import _WP5CompiledForward
