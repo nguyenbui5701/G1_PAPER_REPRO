@@ -211,16 +211,28 @@ def _candidate_rollout(jax,jp,np,optax,stats,losses,network,state,audited,
     The eventual supervisor must provide admitted device/network, actual
     collector and counters; no callable or self-reported PASS grants authority.
     """
+    from .lf1_p0 import CONTINUATION_JOURNAL
+    header=journal.records[0]['event']['value']
+    continuation=header.get('schema')==CONTINUATION_JOURNAL
     recovered=getattr(wp5,'recovery',None)
-    if wp5 is None:require_production_authority()
+    if wp5 is None:
+        require_production_authority()
+        need(not continuation,'continuation requires native WP5 scope')
     else:
-        from .lf1_r4_candidate import wp5_live_worker
+        from .lf1_r4_candidate import wp5_live_worker,WP5_CONTINUATION_SCOPE
         context=wp5_live_worker()
-        source_plan=journal.records[0]['event']['value']['contract']
-        need((wp5.parts[0][0].out.parent==Path(root) and wp5.plan==source_plan) if recovered is None else
-             (context[2]==Path(root) and context[3] is recovered and context[4]['plan_sha256']==source_plan and
-              recovered['original_plan_sha256']==wp5.plan),
-             'WP5 optimizer transaction scope')
+        source_plan=header['contract']
+        if continuation:
+            need(getattr(wp5,'continuation_held',False) is True and recovered is None and
+                 context[4]['scope']==WP5_CONTINUATION_SCOPE and context[2]==Path(root) and
+                 context[4]['plan_sha256']==source_plan==wp5.plan and
+                 wp5.parts[0][0].out.parent==Path(root)/('physical_%02d'%local_rollout),
+                 'WP5 distinct continuation optimizer scope')
+        else:
+            need((wp5.parts[0][0].out.parent==Path(root) and wp5.plan==source_plan) if recovered is None else
+                 (context[2]==Path(root) and context[3] is recovered and context[4]['plan_sha256']==source_plan and
+                  recovered['original_plan_sha256']==wp5.plan),
+                 'WP5 optimizer transaction scope')
     pilot_held=bool(getattr(wp5,'pilot_held',False))
     scale_aware_ratio=recovered is not None and 'ratio_rel' in recovered['contract']['learner_acceptance']
     lanes=wp5.lanes if pilot_held else LANES
@@ -268,9 +280,11 @@ def _candidate_rollout(jax,jp,np,optax,stats,losses,network,state,audited,
     else:
         # WP5 uses durable per-shard forward/Euler journals, not the historical
         # full-width operation order (fresh lanes can close within each shard).
-        need(operation_events is None and local_rollout==state['rollouts']==0 and
+        expected_rollout=(1+(header['block']-1)*ROLLOUTS+local_rollout) if continuation else 0
+        need(operation_events is None and state['rollouts']==expected_rollout and
+             (continuation or local_rollout==0) and
              report['same_solve_viability_verified'] and report['physical_plan_sha256']==wp5.plan,
-             'WP5 one-rollout physical binding')
+             'WP5 exact physical rollout binding')
     m=manifest(path/'manifest.json',manifest_receipt,PACKET_CAP);a=m['artifacts']
     def get(name):return read_packet(path/name,a[name],PACKET_CAP)
     def fields(name):return {k[2:-2]:v for k,v in flat(np,get(name)).items()}
@@ -281,7 +295,7 @@ def _candidate_rollout(jax,jp,np,optax,stats,losses,network,state,audited,
     before=pack(jax,np,state if wp5 is None else wp5.boundary(state,False),CAP)
     c=pack(jax,np,collected if wp5 is None else wp5.boundary(collected,True),CAP)
     bind_pre_sgd_fullstate(np,before,c,get('weights.leaf'),get('start.leaf'),
-                           get('end.leaf'),rollout=r,pilot_held=pilot_held)
+                           get('end.leaf'),rollout=r,pilot_held=pilot_held,continuation=continuation)
     journal.append(dict(kind='pre_sgd',rollout=local_rollout,controls=rows_count,
                         behavior_packet=a['behavior.leaf']['sha256'],gae_packet=a['gae.leaf']['sha256'],
                         physical_packet=manifest_receipt['sha256']))
@@ -295,7 +309,8 @@ def _candidate_rollout(jax,jp,np,optax,stats,losses,network,state,audited,
         # Physical and auxiliary evidence already verified and retained.
         data=data._replace(extras=dict(policy_extras=data.extras['policy_extras'],
             state_extras=dict(truncation=data.extras['state_extras']['truncation'])))
-    normalizer,norm_report=bind_normalizer(jax,np,stats,state['normalizer'],data.observation,r,pilot_held=pilot_held)
+    normalizer,norm_report=bind_normalizer(jax,np,stats,state['normalizer'],data.observation,r,
+                                            pilot_held=pilot_held,continuation=continuation)
     norm=write_packet(work/'normalizer.leaf',pack(jax,np,dict(normalizer=normalizer)),PACKET_CAP)
     params=state['params'];os=state['optimizer']
     from .lf1_p1_learner import make_production_optimizer
@@ -402,7 +417,8 @@ def _candidate_rollout(jax,jp,np,optax,stats,losses,network,state,audited,
                    sgd_key=jp.asarray(final),env_steps=state['env_steps']+rows_count,
                    optimizer_updates=state['optimizer_updates']+UPDATES,rollouts=r+1)
     persisted=candidate if wp5 is None else wp5.boundary(candidate,True)
-    candidate_receipt=write_state(states/('boundary_%02d.leaf'%(local_rollout+1)),jax,np,persisted,r+1,pilot_held=pilot_held)
+    candidate_receipt=write_state(states/('boundary_%02d.leaf'%(local_rollout+1)),jax,np,persisted,r+1,
+                                  pilot_held=pilot_held,continuation=continuation)
     schema='LF1_P1_OPTIMIZER_1' if wp5 is None else 'LF1_WP5_SHARDED_OPTIMIZER_1'
     transaction_receipt=write_packet(work/'manifest.json',canonical(dict(schema=schema,
         rollout=r,normalizer=norm,initial_optimizer=initial_optimizer,updates=receipts,before=sha(before),collected=collected_receipt,
@@ -476,8 +492,13 @@ def read_transaction(jax,np,root,local_rollout,header,journal,receipt,chain_rece
     Still does not replay Adam moment arithmetic or prove gradient origin.
     Does not establish a committed/trained parent.
     """
-    from .lf1_p0 import replay
-    from .lf1_p1_state import bind_rollout
+    from .lf1_p0 import replay,CONTINUATION_JOURNAL
+    from .lf1_p1_state import bind_rollout,continuation_counters
+    continuation=header.get('schema')==CONTINUATION_JOURNAL
+    need(not continuation or (getattr(wp5,'continuation_held',False) is True and
+         wp5.plan==header['contract'] and wp5.lanes==LANES and
+         wp5.parts[0][0].out.parent==Path(root)/('physical_%02d'%local_rollout)),
+         'WP5 continuation independent transaction scope')
     pilot_held=bool(getattr(wp5,'pilot_held',False))
     lanes=wp5.lanes if pilot_held else LANES
     rows_count=lanes*UNROLL
@@ -491,7 +512,7 @@ def read_transaction(jax,np,root,local_rollout,header,journal,receipt,chain_rece
     need(type(local_rollout) is int and 0<=local_rollout<(1 if pilot_held else 38),'local rollout')
     status=replay(header,journal)
     need(status['completed_rollouts']>local_rollout,'incomplete rollout journal')
-    r=(header['block']-1)*38+local_rollout
+    r=(header['block']-1)*ROLLOUTS+local_rollout+int(continuation)
     work=directory(root/('optimizer_%02d'%local_rollout))
     tx=manifest(work/'manifest.json',receipt,MANIFEST_CAP)
     need(set(tx)=={'schema','rollout','normalizer','initial_optimizer','updates','before','collected','candidate','pre_sgd'}
@@ -514,7 +535,8 @@ def read_transaction(jax,np,root,local_rollout,header,journal,receipt,chain_rece
     path=directory((wp5.parts[0][0].out.parent if recovered is not None else root)/('rollout_%02d'%local_rollout))
     mp=path/'manifest.json'
     mr=dict(bytes=mp.stat().st_size,sha256=tx['pre_sgd'])
-    need(wp5 is None or (local_rollout==r==0 and header['block']==1),'WP5 fresh transaction only')
+    need(wp5 is None or continuation or (local_rollout==r==0 and header['block']==1),
+         'WP5 transaction scope')
     if wp5 is None:
         report=read_pre_sgd(np,path,mr,model,limits)
     elif recovered is not None:
@@ -533,7 +555,7 @@ def read_transaction(jax,np,root,local_rollout,header,journal,receipt,chain_rece
     edge,decoded=bind_rollout(np,before,collected,final,get('weights.leaf'),rollout=r,
                       expected=dict(before=sha(before),collected=sha(collected),
                                     after=sha(final),weights=a['weights.leaf']['sha256']),
-                      pilot_held=pilot_held,return_groups=True)
+                      pilot_held=pilot_held,continuation=continuation,return_groups=True)
     bg,cg,fg=decoded
     from .lf1_p1_chain import anchor_from_state
     exact(anchor_from_state(bg),flat(np,get('start.leaf')),'actual environment anchor')
@@ -551,7 +573,8 @@ def read_transaction(jax,np,root,local_rollout,header,journal,receipt,chain_rece
     exact(normalizer,fg['normalizer'],'final normalizer identity')
     norm=normalizer_reference(np,bg['normalizer'],normalizer,
                                {'state':behavior['obs'],'privileged_state':gae['obs']},
-                               rows=rows_count,previous_count=r*rows_count)
+                               rows=rows_count,previous_count=(
+                                   continuation_counters(r)['env_steps'] if continuation else r*rows_count))
     rows,key=schedule(jax,np,bg['sgd_key']["['sgd_key']"],pilot_held=pilot_held)
     exact({"['sgd_key']":key},fg['sgd_key'],'final SGD key')
     # Initial optimizer/params packet is reconstructed via trusted structure
