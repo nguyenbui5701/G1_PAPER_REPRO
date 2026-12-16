@@ -894,8 +894,8 @@ def evaluate_recovery(api,make_env,nets,original,candidate,slot,plan):
 
 
 def recovery_check():
-    """One bounded native integration check, including both physically settled
-    banks and the real recovery AutoReset adapter. No PPO updates."""
+    """Reuse admitted whole-body model and full-fall banks. Generate only
+    Stage A states, then a short matched reachability and lifecycle check."""
     import tempfile
     import unittest
     plan=recovery_base_plan()
@@ -903,12 +903,11 @@ def recovery_check():
     before=sample_gpu()
     need(before['total_mib']==12288 and before['used_mib']<plan['sampled_gpu_mib_cap'],'RECOVERY_CHECK_GPU')
     slot=Path(tempfile.mkdtemp(prefix='iarl_v1_recovery_check_',dir=STORAGE))
-    record(slot/'check.claim.json',dict(scope='RECOVERY_BANK_AND_NATIVE_LIFECYCLE_ZERO_SGD',source=plan['source']))
+    record(slot/'check.claim.json',dict(scope='PROGRESSIVE_A_REACHABILITY_ZERO_SGD',source=plan['source']))
     print('IARL_V1_RECOVERY_CHECK_SLOT='+str(slot),flush=True)
-    suite=unittest.defaultTestLoader.loadTestsFromName(
-        'research.active_recovery.test_terrain_recovery.TerrainRecoveryTest')
-    tests=unittest.TextTestRunner(verbosity=2).run(suite)
-    need(tests.wasSuccessful() and tests.testsRun>=9,'RECOVERY_TESTS')
+    tests=unittest.TextTestRunner(verbosity=2).run(unittest.defaultTestLoader.loadTestsFromName(
+        'research.active_recovery.test_terrain_recovery.TerrainRecoveryTest'))
+    need(tests.wasSuccessful() and tests.testsRun>=11,'RECOVERY_TESTS')
     api=prepare_native(plan)
     import mujoco
     jax,jp,np=api['jax'],api['jp'],api['np']
@@ -918,115 +917,111 @@ def recovery_check():
     gen=generated_ppo_source(api['raw'],api['add_fullstate_hooks'],recovery=True)
     base=environment_factory(api,plan,slot,'check.claim.json')()
     model=tr.configure_recovery_contact(base,to_mjx=False)
+    need(model['model_sha256']==RECOVERY_PRIOR_MODEL,'PROGRESSIVE_MODEL_DRIFT')
     model_pin=record(slot/'recovery_contact_model.json',model)
-    print('RECOVERY_CONTACT_MODEL',model['model_sha256'],len(model['ground_pairs']),flush=True)
-    banks={};checks=[]
+    previous=plan['retained_recovery']['check']
+    retained=json.loads(read_pinned(Path(previous['path'])/'eval_bank.json',previous['banks']['eval_bank.json']))
+    for k in ('qpos','qvel'):retained[k]=np.asarray(retained[k],np.float32)
+    train=tr.build_crouch_bank(mujoco,base.mj_model,seed=RECOVERY_BANK_SEEDS[0],
+                              model_sha256=model['model_sha256'],per_posture=4)
+    held=tr.build_crouch_bank(mujoco,base.mj_model,seed=RECOVERY_BANK_SEEDS[1],
+                             model_sha256=model['model_sha256'],per_posture=4)
+    need(not any(np.array_equal(a,b) for a in train['qpos'] for b in held['qpos']),'CROUCH_BANK_OVERLAP')
+    eval_bank={**retained,'posture':retained['posture']+held['posture'],
+               'qpos':np.concatenate((retained['qpos'],held['qpos'])),
+               'qvel':np.concatenate((retained['qvel'],held['qvel'])),
+               'contact_witnesses':retained['contact_witnesses']+held['contact_witnesses'],
+               'crouch_seed':held['seed']}
+    banks={}
+    for name,bank in (('train_bank.json',train),('eval_bank.json',eval_bank)):
+        banks[name]=record(slot/name,{**bank,'qpos':bank['qpos'].tolist(),'qvel':bank['qvel'].tolist()})
     from brax.envs.wrappers.training import EpisodeWrapper
-    for name,seed in zip(('train_bank.json','eval_bank.json'),RECOVERY_BANK_SEEDS):
-        bank=tr.build_fallen_bank(mujoco,base.mj_model,seed=seed,per_posture=plan['bank_per_posture'],
-                                 model_sha256=model['model_sha256'])
-        raw={**bank,'qpos':bank['qpos'].tolist(),'qvel':bank['qvel'].tolist()}
-        banks[name]=record(slot/name,raw)
-        if name=='train_bank.json':train_bank=bank
-        env=environment_factory(api,plan,slot,'check.claim.json',fallen_bank=bank)(recovery_mode='seeded')
-        n=plan['bank_check_lanes']
-        keys=lambda offset:jax.random.split(jax.random.PRNGKey(seed+offset),n)
-        rand=tr.slope_randomizer(jax,jp,registry.get_domain_randomizer(api['ENV']),
-                                 env._floor_geom_id,angles=np.zeros(n,np.float32),recovery=True)
-        batched=wrapper.BraxDomainRandomizationVmapWrapper(env,functools.partial(rand,rng=keys(1)))
-        # Two controls expose both a true continuation and a forced episode
-        # boundary using the exact production autoreset implementation.
-        task=checked_reset(api,plan,recovery_autoreset(api,
-             wrapper.BraxAutoResetWrapper(EpisodeWrapper(batched,episode_length=2,action_repeat=1))))
-        initial=jax.jit(task.reset)(keys(2));jax.block_until_ready(initial)
-        need(np.all(np.asarray(initial.info['terrain_seeded_start'])) and
-             set(np.asarray(initial.info['terrain_seed_index']).tolist())==set(range(len(bank['posture']))),
-             'RECOVERY_BANK_NATIVE_COVERAGE')
-        def one(state):
-            action,_=policy(state.obs,jax.random.PRNGKey(0))
-            return task.step(state,action)
-        run=jax.jit(one)
-        mid=run(initial);jax.block_until_ready(mid)
-        continuing=np.asarray(mid.done)==0
-        indices=np.asarray(initial.info['terrain_seed_index'])
-        need(set(indices[continuing].tolist())==set(range(len(bank['posture']))) and
-             np.all(np.asarray(mid.info['terrain_recovery']['age'])[continuing]==1)
-             and np.all(np.asarray(mid.info['terrain_recovery']['seeded_fall'])[continuing]),
-             'RECOVERY_SAME_EPISODE_CONTINUATION')
-        after=run(mid);jax.block_until_ready(after)
-        done=np.asarray(after.done)==1
-        need(np.all(done[continuing]) and np.all(np.asarray(mid.info['terrain_valid'])==1)
-             and np.all(np.asarray(after.info['terrain_valid'])==1)
-             and not np.any(np.asarray(mid.metrics['getup_success']))
-             and not np.any(np.asarray(after.metrics['getup_success'])),'RECOVERY_AUTORESET_TERMINAL')
-        def subset(tree):
-            return jax.tree_util.tree_map(lambda x:np.asarray(x)[done],tree)
-        exact(jax,np,subset(initial.data.qpos),subset(after.data.qpos),'RECOVERY_AUTORESET_QPOS')
-        exact(jax,np,subset(initial.obs),subset(after.obs),'RECOVERY_AUTORESET_OBS')
-        for k in initial.info['terrain_first_info']:
-            exact(jax,np,subset(initial.info[k]),subset(after.info[k]),'RECOVERY_AUTORESET_'+k)
-        need(not np.array_equal(np.asarray(initial.info['rng']),np.asarray(after.info['rng'])),
-             'RECOVERY_AUTORESET_RNG')
-        checks.append(dict(bank=name,lanes=n,physical_controls=2*n,
-            model_sha256=env._recovery_contact_receipt['model_sha256'],
-            reset_min_nonfoot_normal_n=float(np.min(np.asarray(initial.metrics['terrain_nonfoot_normal_n']))),
-            reset_min_plane_dist=float(np.min(np.asarray(initial.metrics['terrain_min_plane_dist']))),
-            seeded=True,all_bank_indices_verified=True,autoreset_verified=True,
-            same_episode_verified=True,continuing_lanes=int(continuing.sum()),
-            reset_lanes=int(done.sum()),native_terminal_count=int(np.sum(done&(np.asarray(after.info['truncation'])==0)))))
-        del run,task,batched,env,initial,mid,after
-        jax.clear_caches()
-    # Production mixed reset includes nominal, slope and seeded strata.
+    def setup(bank,mode,n,seed,expanded=True,mixed=False,episode_length=1000):
+        env=environment_factory(api,plan,slot,'check.claim.json',fallen_bank=bank)(
+            evaluation=None if mixed else (0.,.2),recovery_mode=mode,expanded=expanded)
+        mk=jax.random.split(jax.random.PRNGKey(seed),n)
+        rk=jax.random.split(jax.random.PRNGKey(seed+1),n)
+        rand=tr.slope_randomizer(jax,jp,registry.get_domain_randomizer(api['ENV']),env._floor_geom_id,
+            angles=None if mixed else np.zeros(n,np.float32),recovery=True)
+        kwargs=dict(episode_length=episode_length,action_repeat=1)
+        if mixed:
+            task=training_wrapper(api,plan,env,randomization_fn=functools.partial(rand,rng=mk),**kwargs)
+        else:
+            task=EpisodeWrapper(wrapper.BraxDomainRandomizationVmapWrapper(env,
+                functools.partial(rand,rng=mk)),**kwargs)
+        return env,task,rk
+    n=plan['bank_check_lanes'];reaches=[];checks=[]
+    # Both policies are identical here; compare only the action mapping.
+    # Reuse a materialized reset for the same randomizer keys and model.
+    for mode,bank,seed in (('crouch',held,2601940),('prone',retained,2601942)):
+        if mode=='crouch':
+            # Constructor expects either the crouch-only or combined bank.
+            bank=held
+        env,task,keys=setup(bank,mode,n,seed)
+        init=jax.jit(task.reset)(keys);jax.block_until_ready(init)
+        need(np.all(np.asarray(init.metrics['terrain_valid'])==1) and
+             np.all(np.asarray(init.info['terrain_seeded_start'])) and
+             set(np.asarray(init.info['terrain_seed_index']).tolist())==set(range(4)),'PROGRESSIVE_BANK_NATIVE')
+        initial=jax.device_get(dict(initial_qpos=init.data.qpos,initial_qvel=init.data.qvel,
+            initial_obs=init.obs['state'],initial_privileged_obs=init.obs['privileged_state']))
+        for expanded in (False,True):
+            e,t,k=setup(bank,mode,n,seed,expanded=expanded)
+            other=jax.jit(t.reset)(k);jax.block_until_ready(other)
+            # Different reset compilation can cause last-bit differences;
+            # enforce one shared actual reset and equal physical model.
+            need(e._recovery_contact_receipt['model_sha256']==model['model_sha256'],
+                 'REACHABILITY_MODEL')
+            need(np.all(np.asarray(other.metrics['terrain_valid'])==1),'REACHABILITY_RESET')
+            ev=jax.device_get(jax.jit(lambda pair,state:evaluation_scan(
+                jax,jp,t,api['networks'].make_inference_fn(api['nets']),pair,state,128,recovery=True))(parent,init))
+            exact(jax,np,initial,{k:ev[k] for k in initial},'REACHABILITY_SHARED_RESET')
+            need(not np.any(ev['fault']),'REACHABILITY_NONFINITE')
+            reaches.append(dict(mode=mode,expanded=expanded,lanes=n,dispatched_controls=n*128,
+                active_controls=ev['count'].tolist(),bank_indices=ev['seed_index'].tolist(),
+                initial_height=initial['initial_qpos'][:,2].tolist(),
+                maxima=[[float(x) if np.isfinite(x) else None for x in row] for row in ev['extrema']],
+                event_names=list(RECOVERY_EVENTS),event_totals=ev['event_totals'].tolist()))
+            del e,t,k,other,ev
+            jax.clear_caches()
+        checks.append(dict(mode=mode,all_bank_indices_verified=True,lanes=n))
+        del env,task,keys,init
+    reach_pin=record(slot/'reachability.json',dict(schema='IARL_V1_PROGRESSIVE_TARGET_PAIRED_1',
+        model_sha256=model['model_sha256'],arms=reaches,zero_sgd=True,mastery_certified=False))
+    # Check the actual mixed training wrapper at bounded width; do not
+    # repeat the 8192-lane physical qualification already completed.
     n=plan['mixed_check_lanes']
-    env=environment_factory(api,plan,slot,'check.claim.json',fallen_bank=train_bank)()
-    model_keys=jax.random.split(jax.random.PRNGKey(2601740),n)
-    reset_keys=jax.random.split(jax.random.PRNGKey(2601741),n)
-    rand=tr.slope_randomizer(jax,jp,registry.get_domain_randomizer(api['ENV']),
-                            env._floor_geom_id,recovery=True)
-    mixed=training_wrapper(api,plan,env,episode_length=1000,action_repeat=1,
-                           randomization_fn=functools.partial(rand,rng=model_keys))
-    initial=jax.jit(mixed.reset)(reset_keys);jax.block_until_ready(initial)
-    seeded=np.asarray(initial.info['terrain_seeded_start'])
-    flat=np.arange(n)%8<6
-    need(np.any(seeded) and np.any(flat&~seeded) and not np.any(seeded&~flat),
-         'RECOVERY_MIXED_STRATA')
-    def mixed_one(state):
+    env,mixed,keys=setup(train,'mixed',n,2601950,mixed=True,episode_length=2)
+    initial=jax.jit(mixed.reset)(keys);jax.block_until_ready(initial)
+    seeded=np.asarray(initial.info['terrain_seeded_start']);flat=np.arange(n)%8<6
+    need(np.any(seeded) and np.any(flat&~seeded) and not np.any(seeded&~flat),'RECOVERY_MIXED_STRATA')
+    need(np.all(np.asarray(initial.info['terrain_recovery']['curriculum'])==seeded),'CURRICULUM_SEED_IDENTITY')
+    def one(state):
         action,_=policy(state.obs,jax.random.PRNGKey(0))
         return mixed.step(state,action)
-    mid=jax.jit(mixed_one)(initial);jax.block_until_ready(mid)
-    mixed_gpu=sample_gpu()
-    need(mixed_gpu['total_mib']==12288 and mixed_gpu['used_mib']<plan['sampled_gpu_mib_cap'],'RECOVERY_MIXED_GPU')
-    need(np.all(np.asarray(mid.info['terrain_valid'])==1) and
-         not np.any(np.asarray(mid.info['getup_success'])),'RECOVERY_MIXED_NATIVE')
-    mixed_lanes=n;mixed_seeded_lanes=int(seeded.sum())
-    print('RECOVERY_MIXED_FULL_WIDTH',mixed_lanes,mixed_seeded_lanes,mixed_gpu,flush=True)
-    del mixed,env,initial,mid,mixed_one
-    jax.clear_caches()
-    # Exercise the same frozen scan used after training, without AutoReset.
-    n=32
-    model_keys=jax.random.split(jax.random.PRNGKey(2601742),n)
-    reset_keys=jax.random.split(jax.random.PRNGKey(2601743),n)
-    ev_env=environment_factory(api,plan,slot,'check.claim.json',fallen_bank=bank)(
-        evaluation=(0.,.2),recovery_mode='prone')
-    ev_rand=tr.slope_randomizer(jax,jp,registry.get_domain_randomizer(api['ENV']),
-                               ev_env._floor_geom_id,angles=np.zeros(n,np.float32),recovery=True)
-    ev_task=EpisodeWrapper(wrapper.BraxDomainRandomizationVmapWrapper(ev_env,
-        functools.partial(ev_rand,rng=model_keys)),episode_length=2,action_repeat=1)
-    ev_init=jax.jit(ev_task.reset)(reset_keys);jax.block_until_ready(ev_init)
-    ev_policy=api['networks'].make_inference_fn(api['nets'])
-    ev=jax.device_get(jax.jit(lambda p,state:evaluation_scan(
-        jax,jp,ev_task,ev_policy,p,state,2,recovery=True))(parent,ev_init))
-    need(np.all(ev['initial_valid']==1) and not np.any(ev['fault']) and
-         not np.any(ev['event_totals'][:,2]) and np.all(ev['count']<=2),
-         'RECOVERY_EVALUATION_SCAN')
-    after_gpu=sample_gpu()
-    need(after_gpu['total_mib']==12288 and after_gpu['used_mib']<plan['sampled_gpu_mib_cap'],'RECOVERY_CHECK_GPU_FINAL')
+    run=jax.jit(one);mid=run(initial);jax.block_until_ready(mid)
+    continuing=seeded&(np.asarray(mid.done)==0)
+    need(np.any(continuing) and np.all(np.asarray(mid.info['terrain_recovery']['age'])[continuing]==1),
+         'RECOVERY_SAME_EPISODE')
+    after=run(mid);jax.block_until_ready(after)
+    done=np.asarray(after.done)==1
+    need(np.all(done[continuing]) and np.all(np.asarray(mid.info['terrain_valid'])==1) and
+         np.all(np.asarray(after.info['terrain_valid'])==1) and
+         not np.any(np.asarray(mid.info['getup_success'])) and
+         not np.any(np.asarray(after.info['getup_success'])),'RECOVERY_AUTORESET_TERMINAL')
+    def subset(tree):return jax.tree_util.tree_map(lambda x:np.asarray(x)[done],tree)
+    exact(jax,np,subset(initial.data.qpos),subset(after.data.qpos),'RECOVERY_AUTORESET_QPOS')
+    exact(jax,np,subset(initial.obs),subset(after.obs),'RECOVERY_AUTORESET_OBS')
+    for k in initial.info['terrain_first_info']:
+        exact(jax,np,subset(initial.info[k]),subset(after.info[k]),'RECOVERY_AUTORESET_'+k)
+    need(not np.array_equal(np.asarray(initial.info['rng']),np.asarray(after.info['rng'])),'RECOVERY_AUTORESET_RNG')
+    gpu=sample_gpu()
+    need(gpu['total_mib']==12288 and gpu['used_mib']<plan['sampled_gpu_mib_cap'],'RECOVERY_CHECK_GPU_FINAL')
     result=dict(schema='IARL_V1_RECOVERY_SHORT_CHECK_1',source=plan['source'],
-        base_plan_sha256=sha(canonical(plan)),banks=banks,checks=checks,
+        base_plan_sha256=sha(canonical(plan)),banks=banks,checks=checks,reachability=reach_pin,
         contact_model=model_pin,model_sha256=model['model_sha256'],whole_body_contact_verified=True,
         focused_tests=tests.testsRun,all_bank_indices_verified=True,autoreset_verified=True,
         same_episode_verified=True,mixed_verified=True,evaluation_scan_verified=True,
-        mixed_lanes=mixed_lanes,mixed_seeded_lanes=mixed_seeded_lanes,gpu_samples=[before,mixed_gpu,after_gpu],
+        mixed_lanes=n,mixed_seeded_lanes=int(seeded.sum()),gpu_samples=[before,gpu],
         new_training_steps=0,optimizer_updates=0,projected_ppo_sha256=sha(gen.encode()),
         scientific_acceptance=False)
     record(slot/'check.json',result)
