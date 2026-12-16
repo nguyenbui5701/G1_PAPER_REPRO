@@ -648,7 +648,7 @@ def make_b2_plan():
         b2_parents=parents,b2_contract=tr.b2_contract(),
         b2_selection=dict(seed=2602081,repeats=4,horizon=600,episodes=100,controls=60000,
             banks='train only; development screening, not final holdout',
-            retention='nominal survival and control/position excess; crouch stabilization/handoff within one episode; nominal component RMSE <=1.2 baseline + .02',
+            retention='valid reference; nominal survival and control/position excess; nominal primary functional and functional+zero excess within one episode; crouch stabilization/handoff/durable within one episode; nominal component RMSE <=1.2 baseline + .02',
             rank=['kneel stabilization','kneel handoff','negative fatal','bilateral loaded control fraction','mean maximum height','negative mean joint excess']),
         b2_probe=dict(seed=2602091,lanes=8,controls=64,arms=2,
             first_jump_rad=.10,first_target_tolerance=1e-6,slew_rad=.10,slew_tolerance=1e-6,
@@ -1135,15 +1135,24 @@ def b2_select_parent(np,rows,parents):
         return out
     def count(v,k):return sum(bool(r['events'][k]) for r in v)
     def mean(v,k):return float(np.mean([r[k] for r in v]))
+    def valid_rows(v):
+        return len(v)==20 and all(r['finite'] and not r['events']['command_protocol_fault']
+            and r['active_controls']>0 and np.isfinite(r['tracking_rmse']).all()
+            and np.isfinite(r['max_height_up_target_span']).all()
+            and np.isfinite([r['mean_ctrl_excess'],r['mean_joint_excess']]).all() for r in v)
     base=parents[0]['label'];reports=[]
+    need(valid_rows([r for r in rows if r['policy']==base]),'B2_INVALID_RETENTION_REFERENCE')
     for p in parents:
         label=p['label'];reasons=[]
         own=[r for r in rows if r['policy']==label]
-        if len(own)!=20 or not all(r['finite'] and not r['events']['command_protocol_fault'] for r in own):
+        if not valid_rows(own):
             reports.append(dict(label=label,eligible=False,reasons=['invalid'],rank=None));continue
         for case in ('flat_retention','uphill_retention','downhill_retention'):
             v=z(label,case);ref=z(base,case)
             if sum(r['survived'] for r in v)<sum(r['survived'] for r in ref):reasons.append(case+'_survival')
+            for k in ('primary_functional','primary_functional_and_zero_excess'):
+                if sum(r['gait_cycle'][k] for r in v)<sum(r['gait_cycle'][k] for r in ref)-1:
+                    reasons.append(case+'_'+k)
             for k in ('mean_ctrl_excess','mean_joint_excess'):
                 if mean(v,k)>mean(ref,k)+1e-6:reasons.append(case+'_'+k)
             a=np.asarray([r['tracking_rmse'] for r in v]);q=np.asarray([r['tracking_rmse'] for r in ref])
@@ -1155,6 +1164,8 @@ def b2_select_parent(np,rows,parents):
         for k in ('mean_ctrl_excess','mean_joint_excess'):
             if mean(v,k)>mean(ref,k)+1e-6:reasons.append('crouch_'+k)
         if count(v,'fatal')>count(ref,'fatal'):reasons.append('crouch_fatal')
+        if sum(r['durable_functional'] for r in v)<sum(r['durable_functional'] for r in ref)-1:
+            reasons.append('crouch_durable_functional')
         v=z(label,'kneel_development')
         rank=[count(v,'stabilized'),count(v,'functional_handoff'),-count(v,'fatal'),
               sum(r['events']['b_kneel_loaded_feet'] for r in v)/max(1,sum(r['active_controls'] for r in v)),
@@ -1170,6 +1181,8 @@ def b2_select_parent(np,rows,parents):
 def b2_probe_report(np,arrays,contract):
     """Independent host score over fixed exposure. Invalid/padded rows cannot improve score."""
     result={}
+    matched=all(np.array_equal(arrays['legacy_'+k],arrays['anchored_'+k]) and
+                np.isfinite(arrays['legacy_'+k]).all() for k in ('initial_ctrl','initial_qpos','initial_qvel'))
     for label in ('legacy','anchored'):
         d={k[len(label)+1:]:v for k,v in arrays.items() if k.startswith(label+'_')}
         live=d['live'].astype(bool);valid=d['valid'].astype(bool)
@@ -1178,7 +1191,8 @@ def b2_probe_report(np,arrays,contract):
         need(d['ctrl'].shape==(h,n,29) and d['initial_ctrl'].shape==(n,29),'B2_PROBE_TARGET_LAYOUT')
         ok=live&valid
         numeric=('ctrl','qpos','qvel','action','force','height','up','feet','shins','bw','joint_excess','ctrl_excess')
-        finite=all(np.isfinite(d[k][live]).all() for k in numeric)
+        finite=all(np.isfinite(d[k][live]).all() for k in numeric) and all(
+            np.isfinite(d[k]).all() for k in ('initial_ctrl','initial_qpos','initial_qvel','lower','upper'))
         if finite and np.all(d['bw'][live]>0):
             feet=np.divide(d['feet'],d['bw'][...,None],out=np.zeros_like(d['feet']),where=d['bw'][...,None]>0)
             loaded=ok&(np.max(feet,axis=-1)>=contract['foot_load_bw'])
@@ -1198,17 +1212,21 @@ def b2_probe_report(np,arrays,contract):
         before_stable=(np.cumsum(d['stabilized'].astype(bool),axis=0)-d['stabilized'].astype(bool))==0
         delta=np.abs(np.diff(np.concatenate((d['initial_ctrl'][None],d['ctrl']),axis=0),axis=0))
         max_slew=float(np.max(np.where((live&before_stable)[...,None],delta,0.)))
+        exit_mask=live&np.concatenate((np.zeros_like(live[:1]),d['stabilized'][:-1].astype(bool)&before_stable[:-1]),axis=0)
+        exit_jump=float(np.max(delta[exit_mask])) if np.any(exit_mask) else None
         finite=finite and np.isfinite(max_slew) and np.isfinite(d['lower']).all() and np.isfinite(d['upper']).all()
         result[label]=dict(valid=bool(finite and np.all(~live|valid)),active_controls=int(live.sum()),
             fatal=int(np.sum(live&d['fatal'].astype(bool))),terminal=int(np.sum(live&d['done'].astype(bool))),
             first_jump_rad=jump.tolist() if np.isfinite(jump).all() else None,
             max_pre_stabilization_target_slew_rad=max_slew if np.isfinite(max_slew) else None,
+            post_stabilization_exit_controls=int(exit_mask.sum()),
+            post_stabilization_exit_jump_rad=exit_jump if exit_jump is not None and np.isfinite(exit_jump) else None,
             fixed_window_height_m=mean_height,first_foot_coverage=coverage,
             longest_first_foot_streak=best.tolist(),mean_joint_excess=mean_joint,
             max_joint_excess=max_joint,max_ctrl_excess=max_ctrl,
             envelope_gap_rad=np.max(np.maximum(np.maximum(d['lower']-d['initial_ctrl'],d['initial_ctrl']-d['upper']),0.),axis=-1).tolist())
     a=result['legacy'];b=result['anchored']
-    gates=dict(valid_both=a['valid'] and b['valid'])
+    gates=dict(valid_both=a['valid'] and b['valid'] and matched)
     if gates['valid_both']:
         gates.update(legacy_jump=max(a['first_jump_rad'])>contract['first_jump_rad'],
             initial_continuity=max(b['first_jump_rad'])<=contract['first_target_tolerance'] and
@@ -1219,7 +1237,7 @@ def b2_probe_report(np,arrays,contract):
             loaded_streak=max(b['longest_first_foot_streak'])>=contract['required_consecutive_loaded_controls'],
             progress=b['fixed_window_height_m']>=a['fixed_window_height_m']+contract['height_gain_m'] or
                 b['first_foot_coverage']>=a['first_foot_coverage']+contract['foot_coverage_gain'])
-    return dict(arms=result,gates=gates,accepted=all(gates.values()) and len(gates)==7)
+    return dict(arms=result,gates=gates,matched_initial_state=bool(matched),accepted=all(gates.values()) and len(gates)==7)
 
 
 def b2_reachability_probe(api,slot,plan,parent):
