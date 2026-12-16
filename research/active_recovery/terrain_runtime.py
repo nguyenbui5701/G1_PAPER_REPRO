@@ -649,7 +649,7 @@ def make_b2_plan():
         b2_selection=dict(seed=2602081,repeats=4,horizon=600,episodes=100,controls=60000,
             banks='train only; development screening, not final holdout',
             retention='nominal survival and control/position excess; crouch stabilization/handoff within one episode; nominal component RMSE <=1.2 baseline + .02',
-            rank=['kneel stabilization','kneel handoff','negative fatal','first available bilateral load fraction','mean maximum height','negative mean joint excess']),
+            rank=['kneel stabilization','kneel handoff','negative fatal','bilateral loaded control fraction','mean maximum height','negative mean joint excess']),
         b2_probe=dict(seed=2602091,lanes=8,controls=64,arms=2,
             first_jump_rad=.10,first_target_tolerance=1e-6,
             height_gain_m=.02,foot_coverage_gain=.05,foot_load_bw=.10,
@@ -1125,6 +1125,184 @@ def worker(slot,digest):
     api=prepare_native(plan)
     active=b2_admission(api,slot,plan)
     return train_recovery(api,slot,active)
+
+
+def b2_select_parent(np,rows,parents):
+    """Screen on development bank only. Frozen order resolves exact ties."""
+    def z(label,case):
+        out=[r for r in rows if r['policy']==label and r['case']==case]
+        need(len(out)==4,'B2_SELECTION_COVERAGE')
+        return out
+    def count(v,k):return sum(bool(r['events'][k]) for r in v)
+    def mean(v,k):return float(np.mean([r[k] for r in v]))
+    base=parents[0]['label'];reports=[]
+    for p in parents:
+        label=p['label'];reasons=[]
+        own=[r for r in rows if r['policy']==label]
+        if len(own)!=20 or not all(r['finite'] and not r['events']['command_protocol_fault'] for r in own):
+            reports.append(dict(label=label,eligible=False,reasons=['invalid'],rank=None));continue
+        for case in ('flat_retention','uphill_retention','downhill_retention'):
+            v=z(label,case);ref=z(base,case)
+            if sum(r['survived'] for r in v)<sum(r['survived'] for r in ref):reasons.append(case+'_survival')
+            for k in ('mean_ctrl_excess','mean_joint_excess'):
+                if mean(v,k)>mean(ref,k)+1e-6:reasons.append(case+'_'+k)
+            a=np.asarray([r['tracking_rmse'] for r in v]);q=np.asarray([r['tracking_rmse'] for r in ref])
+            if np.any(np.sqrt(np.mean(a*a,axis=0))>1.2*np.sqrt(np.mean(q*q,axis=0))+.02):
+                reasons.append(case+'_tracking')
+        v=z(label,'crouch_retention');ref=z(base,'crouch_retention')
+        for k in ('stabilized','functional_handoff'):
+            if count(v,k)<count(ref,k)-1:reasons.append('crouch_'+k)
+        for k in ('mean_ctrl_excess','mean_joint_excess'):
+            if mean(v,k)>mean(ref,k)+1e-6:reasons.append('crouch_'+k)
+        if count(v,'fatal')>count(ref,'fatal'):reasons.append('crouch_fatal')
+        v=z(label,'kneel_heldout')
+        rank=[count(v,'stabilized'),count(v,'functional_handoff'),-count(v,'fatal'),
+              sum(r['events']['b_kneel_loaded_feet'] for r in v)/max(1,sum(r['active_controls'] for r in v)),
+              float(np.mean([r['max_height_up_target_span'][0] for r in v])),
+              -mean(v,'mean_joint_excess')]
+        reports.append(dict(label=label,eligible=not reasons,reasons=reasons,rank=rank))
+    eligible=[(i,r) for i,r in enumerate(reports) if r['eligible']]
+    need(bool(eligible),'B2_NO_ELIGIBLE_PARENT')
+    i,_=max(eligible,key=lambda x:tuple(x[1]['rank']))
+    return parents[i],reports
+
+
+def b2_probe_report(np,arrays,contract):
+    """Independent host score over fixed exposure. Invalid/padded rows cannot improve score."""
+    result={}
+    for label in ('legacy','anchored'):
+        d={k[len(label)+1:]:v for k,v in arrays.items() if k.startswith(label+'_')}
+        live=d['live'].astype(bool);valid=d['valid'].astype(bool)
+        h=contract['controls'];n=contract['lanes']
+        need(live.shape==(h,n) and np.all(live[0]) and not np.any(live[1:]&~live[:-1]),'B2_PROBE_PREFIX')
+        need(d['ctrl'].shape==(h,n,29) and d['initial_ctrl'].shape==(n,29),'B2_PROBE_TARGET_LAYOUT')
+        ok=live&valid
+        numeric=('ctrl','qpos','qvel','action','force','height','up','feet','shins','bw','joint_excess','ctrl_excess')
+        finite=all(np.isfinite(d[k][live]).all() for k in numeric)
+        if finite and np.all(d['bw'][live]>0):
+            feet=np.divide(d['feet'],d['bw'][...,None],out=np.zeros_like(d['feet']),where=d['bw'][...,None]>0)
+            loaded=ok&(np.max(feet,axis=-1)>=contract['foot_load_bw'])
+            streak=np.zeros(n,int);best=np.zeros(n,int)
+            for row in loaded:
+                streak=np.where(row,streak+1,0);best=np.maximum(best,streak)
+            coverage=float(loaded.mean())
+            mean_height=float(np.where(ok,d['height'],0.).mean())
+            mean_joint=float(np.where(ok,d['joint_excess'],0.).sum()/max(1,ok.sum()))
+            max_joint=float(np.max(np.where(ok,d['joint_excess'],0.)))
+            max_ctrl=float(np.max(np.where(ok,d['ctrl_excess'],0.)))
+        else:
+            finite=False;best=np.zeros(n,int);coverage=mean_height=mean_joint=max_joint=max_ctrl=None
+        jump=np.max(np.abs(d['ctrl'][0]-d['initial_ctrl']),axis=-1)
+        result[label]=dict(valid=bool(finite and np.all(~live|valid)),active_controls=int(live.sum()),
+            fatal=int(np.sum(live&d['fatal'].astype(bool))),terminal=int(np.sum(live&d['done'].astype(bool))),
+            first_jump_rad=jump.tolist() if np.isfinite(jump).all() else None,
+            fixed_window_height_m=mean_height,first_foot_coverage=coverage,
+            longest_first_foot_streak=best.tolist(),mean_joint_excess=mean_joint,
+            max_joint_excess=max_joint,max_ctrl_excess=max_ctrl,
+            envelope_gap_rad=np.max(np.maximum(np.maximum(d['lower']-d['initial_ctrl'],d['initial_ctrl']-d['upper']),0.),axis=-1).tolist())
+    a=result['legacy'];b=result['anchored']
+    gates=dict(valid_both=a['valid'] and b['valid'])
+    if gates['valid_both']:
+        gates.update(legacy_jump=max(a['first_jump_rad'])>contract['first_jump_rad'],
+            initial_continuity=max(b['first_jump_rad'])<=contract['first_target_tolerance'],
+            no_worse_terminal=b['fatal']<=a['fatal'] and b['terminal']<=a['terminal'],
+            no_worse_excess=b['mean_joint_excess']<=a['mean_joint_excess']+1e-6 and
+                b['max_joint_excess']<=a['max_joint_excess']+1e-6 and b['max_ctrl_excess']<=1e-6,
+            loaded_streak=max(b['longest_first_foot_streak'])>=contract['required_consecutive_loaded_controls'],
+            progress=b['fixed_window_height_m']>=a['fixed_window_height_m']+contract['height_gain_m'] or
+                b['first_foot_coverage']>=a['first_foot_coverage']+contract['foot_coverage_gain'])
+    return dict(arms=result,gates=gates,accepted=all(gates.values()) and len(gates)==7)
+
+
+def b2_reachability_probe(api,slot,plan,parent):
+    """Matched frozen policy, exact admitted model, no randomization/AutoReset.
+    This isolates mapping only; the new reward is not activated here."""
+    import io
+    jax,jp,np=api['jax'],api['jp'],api['np']
+    c=plan['b2_probe'];n=c['lanes'];horizon=c['controls']
+    pool=jax.random.split(jax.random.PRNGKey(c['seed']),256)
+    def bank_index(key):
+        for _ in range(4):key,_=jax.random.split(key)
+        _,k2=jax.random.split(jax.random.fold_in(key,2601603))
+        return jax.random.randint(k2,(),0,4)
+    ids=np.asarray(jax.vmap(bank_index)(pool))
+    chosen=[int(i) for j in range(4) for i in np.flatnonzero(ids==j)[:n//4]]
+    need(len(chosen)==n,'B2_PROBE_KEYS');keys=pool[np.asarray(chosen)]
+    bank=b_bank(plan,'kneel_train.json')
+    policy=api['networks'].make_inference_fn(api['nets'])((parent[0],parent[1].policy),deterministic=True)
+    arrays={};reference=None
+    for label in ('legacy','anchored'):
+        trial=dict(plan,b2_mapping=label=='anchored',b2_reward=False)
+        env=environment_factory(api,trial,slot,'worker.json',fallen_bank=bank)(
+            evaluation=(0.,.2),recovery_mode='kneel',bounded_nominal=True)
+        init=jax.jit(jax.vmap(env.reset))(keys);jax.block_until_ready(init)
+        need(np.all(np.asarray(init.metrics['terrain_valid'])==1) and
+             np.array_equal(np.bincount(np.asarray(init.info['terrain_seed_index']),minlength=4),np.full(4,n//4)),
+             'B2_PROBE_RESET')
+        witness=jax.device_get(dict(qpos=init.data.qpos,qvel=init.data.qvel,ctrl=init.data.ctrl,obs=init.obs,
+            loads=init.metrics))
+        if reference is None:reference=witness
+        else:exact(jax,np,reference,witness,'B2_PROBE_MATCHED_RESET')
+        def endpoint(state,action):return env._progressive_target(state,action)
+        ends=jax.jit(jax.vmap(endpoint))
+        lo=ends(init,-jp.ones((n,29),jp.float32));hi=ends(init,jp.ones((n,29),jp.float32))
+        step=jax.vmap(env.step)
+        def choose(mask,a,b):
+            return jax.tree_util.tree_map(lambda x,y:jp.where(mask.reshape(mask.shape+(1,)*(x.ndim-1)),x,y),a,b)
+        def scan(state):
+            def body(carry,_):
+                before,live=carry;safe=choose(live,before,state)
+                action,_=policy(safe.obs,jax.random.PRNGKey(0))
+                after=step(safe,action);m=after.metrics
+                valid=(m['terrain_valid']==1)&(m['getup_command_protocol_fault']==0)&jp.all(jp.isfinite(action),axis=-1)
+                row=dict(live=live,valid=valid,done=after.done,fatal=m['getup_fatal'],
+                    qpos=after.data.qpos,qvel=after.data.qvel,ctrl=after.data.ctrl,force=after.data.actuator_force,
+                    action=action,height=m['terrain_height'],up=m['getup_up_alignment'],
+                    feet=jp.stack((m['terrain_left_normal_n'],m['terrain_right_normal_n']),axis=-1),
+                    shins=jp.stack((m['terrain_left_shin_n'],m['terrain_right_shin_n']),axis=-1),
+                    bw=m['terrain_bodyweight_n'],joint_excess=m['terrain_joint_excess'],ctrl_excess=m['terrain_ctrl_excess'])
+                return (choose(live&valid,after,before),live&valid&(after.done==0)),row
+            return jax.lax.scan(body,(state,jp.ones(n,jp.bool_)),None,length=horizon)[1]
+        history=jax.device_get(jax.jit(scan)(init))
+        for k,v in history.items():arrays[label+'_'+k]=np.asarray(v)
+        for k,v in dict(initial_ctrl=init.data.ctrl,initial_qpos=init.data.qpos,initial_qvel=init.data.qvel,lower=lo,upper=hi).items():
+            arrays[label+'_'+k]=np.asarray(v)
+        del env,init,history,ends,step
+        jax.clear_caches()
+    stream=io.BytesIO();np.savez_compressed(stream,**arrays)
+    pin=write(slot/'b2_probe.npz',stream.getvalue())
+    out=b2_probe_report(np,arrays,c)
+    out.update(trace=pin,reset_model='exact admitted model, no domain randomization',zero_sgd=True)
+    record(slot/'b2_probe.json',out)
+    return out
+
+
+def b2_admission(api,slot,plan):
+    np=api['np']
+    parents=plan['b2_parents'];arms=tuple((p['label'],load_recovery_parent(api,plan,row=p['row'],slot=p['slot'])) for p in parents)
+    dev=slot/'selection';dev.mkdir()
+    sc=plan['b2_selection']
+    selection=dict(plan,b2_mapping=False,b2_reward=False,recovery_eval_repeats=sc['repeats'],
+        eval_seed=sc['seed'],eval_horizon=sc['horizon'],eval_episodes=sc['episodes'],eval_dispatched_controls_cap=sc['controls'],
+        policies=[p['label'] for p in parents])
+    kneel=b_bank(plan,'kneel_train.json');crouch=read_bank(plan,'train_bank.json')
+    def factory(evaluation=None,recovery_mode='mixed',case=None):
+        return environment_factory(api,selection,slot,'worker.json',fallen_bank=kneel if recovery_mode=='kneel' else crouch)(
+            evaluation=evaluation,recovery_mode=recovery_mode,bounded_nominal=True)
+    result=evaluate_recovery(api,factory,api['nets'],arms[0][1],arms[0][1],dev,selection,arms=arms)
+    record(dev/'evaluation.json',result)
+    selected,reports=b2_select_parent(np,result['rows'],parents)
+    record(slot/'b2_selection.json',dict(selected=selected,reports=reports,development_only=True,
+        evaluation=receipt(dev/'evaluation.json'),zero_sgd=True))
+    pair=dict(arms)[selected['label']]
+    probe=b2_reachability_probe(api,slot,plan,pair)
+    admission=dict(accepted=probe['accepted'],selected=selected,selection=receipt(dev/'evaluation.json'),
+        selection_report=receipt(slot/'b2_selection.json'),probe=receipt(slot/'b2_probe.json'),zero_sgd=True)
+    record(slot/'b2_admission.json',admission)
+    need(admission['accepted'],'B2_REACHABILITY_NOT_DEMONSTRATED')
+    row=selected['row']
+    return dict(plan,recovery_parent=row,recovery_parent_slot=selected['slot'],
+        history_steps=row['historical_steps']+row['steps'])
 
 
 def b_constraint_review(api,slot,env,plan):
