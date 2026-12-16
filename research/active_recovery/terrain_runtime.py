@@ -340,6 +340,7 @@ def make_a2_plan():
         policies=['RECOVERY_R38','PROGRESSIVE_R5','PROGRESSIVE_R10'],
         eval_episodes=216,eval_dispatched_controls_cap=216000,
         balanced_bank_repeats=True,new_training_steps_cap=0,expected_adam_updates=0,
+        phase_metrics=['stand','resume','other'],
         checkpoint_rollouts=[],training_eval_count=0,optimizer_initialization='none: frozen evaluation only',
         deadline_seconds=1800)
     plan['task']=dict(plan['task'],proposed_rollouts_per_stage=0,proposed_steps_per_stage=0,
@@ -355,9 +356,7 @@ def plan_for_digest(digest):
     need(sha(raw)==digest,'APPROVED_DIGEST')
     saved=json.loads(raw)
     if saved['schema']==A2_SCHEMA:current=make_a2_plan()
-    elif saved['schema']==EVAL_ONLY_SCHEMA:current=make_evaluation_plan()
-    elif saved['schema']==RECOVERY_SCHEMA:raise RuntimeError('A2_PPO_HELD_PENDING_FROZEN_SELECTION')
-    else:current=make_plan()
+    else:raise RuntimeError('A2_ONLY_FROZEN_EVALUATION_AUTHORIZED')
     need(raw==canonical(current),'PLAN_DRIFT')
     return current,raw
 
@@ -409,15 +408,19 @@ def evaluation_scan(jax,jp,env,policy,params,init,horizon,*,recovery=False):
         return jax.tree_util.tree_map(lambda x,y:jp.where(
             mask.reshape(mask.shape+(1,)*(x.ndim-mask.ndim)),x,y),a,b)
     def one(c,tick):
-        state,live,count,sums,fault,totals,first_event,success_witness,extrema,joint_extrema,best=c
+        state,live,count,sums,fault,totals,first_event,success_witness,extrema,joint_extrema,best,phase_counts,phase_sums,post_success_fault=c
         safe=choose(live,state,init)
         action,_=policy((params[0],params[1].policy),deterministic=True)(
             safe.obs,jax.random.PRNGKey(0))
         after=env.step(safe,action)
-        good=(after.metrics['terrain_valid']==1)
-        valid=live&good
         values=jp.stack(tuple(after.metrics[k] for k in metrics),axis=-1)
-        sums=sums+jp.where(valid[:,None],values,0.)
+        # Do not accept a step just because its underlying operands were
+        # finite: squared tracking/derived reductions can also overflow.
+        good=(after.metrics['terrain_valid']==1)&jp.all(jp.isfinite(values),axis=-1)
+        proposed=sums+values
+        good=good&jp.all(jp.isfinite(proposed),axis=-1)
+        valid=live&good
+        sums=jp.where(valid[:,None],proposed,sums)
         count=count+valid.astype(jp.int32)
         fault=fault|(live&~good)
         live_next=valid&(after.done==0)
@@ -441,12 +444,23 @@ def evaluation_scan(jax,jp,env,policy,params,init,horizon,*,recovery=False):
                                  after.metrics['getup_resume_controls']>0,
                                  after.metrics['getup_resume_controls']>0),axis=-1)
             best=jp.maximum(best,jp.where(valid[:,None]&phase_mask,streak,0))
-        return (choose(valid,after,state),live_next,count,sums,fault,totals,first_event,success_witness,extrema,joint_extrema,best),None
+            stand=after.metrics['getup_stand_controls']>0
+            resume=after.metrics['getup_resume_controls']>0
+            phase_valid=valid[:,None]&jp.stack((stand,resume,~stand&~resume),axis=-1)
+            phase_counts=phase_counts+phase_valid.astype(jp.int32)
+            phase_sums=phase_sums+jp.where(phase_valid[:,:,None],values[:,None,:3],0.)
+            # A completed recovery followed by a terminal failure is not
+            # evidence of retained locomotion through the full horizon.
+            post_success_fault=post_success_fault|(live&(~good|(after.done!=0))&
+                (first_event[:,events.index('success')]>=0)&~success&
+                ~((after.info['truncation']>0)&(tick==horizon-1)))
+        return (choose(valid,after,state),live_next,count,sums,fault,totals,first_event,success_witness,extrema,joint_extrema,best,phase_counts,phase_sums,post_success_fault),None
     z=(init,jp.ones(n,jp.bool_),jp.zeros(n,jp.int32),
        jp.zeros((n,len(metrics)),jp.float32),jp.zeros(n,jp.bool_),
        jp.zeros((n,len(events)),jp.int32),jp.full((n,len(events)),-1,jp.int32),jp.zeros((n,2),jp.int32),jp.full((n,3),-jp.inf,jp.float32),
-       jp.full((n,5,29),-jp.inf,jp.float32),jp.zeros((n,3),jp.int32))
-    (end,live,count,sums,fault,totals,first_event,success_witness,extrema,joint_extrema,best),_=jax.lax.scan(one,z,jp.arange(horizon,dtype=jp.int32))
+       jp.full((n,5,29),-jp.inf,jp.float32),jp.zeros((n,3),jp.int32),
+       jp.zeros((n,3),jp.int32),jp.zeros((n,3,3),jp.float32),jp.zeros(n,jp.bool_))
+    (end,live,count,sums,fault,totals,first_event,success_witness,extrema,joint_extrema,best,phase_counts,phase_sums,post_success_fault),_=jax.lax.scan(one,z,jp.arange(horizon,dtype=jp.int32))
     # EpisodeWrapper's terminal at the horizon is a timeout, not a fall.
     timeout=(end.info['truncation']>0)&(count==horizon)&~fault
     result=dict(count=count,sums=sums,fault=fault,
@@ -459,6 +473,7 @@ def evaluation_scan(jax,jp,env,policy,params,init,horizon,*,recovery=False):
                 final_qpos=end.data.qpos)
     if recovery:
         result.update(event_totals=totals,first_event=first_event,success_witness=success_witness,extrema=extrema,joint_extrema=joint_extrema,best_streaks=best,
+            phase_counts=phase_counts,phase_sums=phase_sums,post_success_fault=post_success_fault,
             seeded=init.info['terrain_seeded_start'],seed_index=init.info['terrain_seed_index'])
     return result
 
@@ -728,6 +743,7 @@ def worker(slot,digest):
     plan=verify_claim(slot,digest)
     api=prepare_native(plan)
     if plan['schema']==A2_SCHEMA:return evaluate_a2(api,slot,plan)
+    raise RuntimeError('A2_ONLY_FROZEN_EVALUATION_AUTHORIZED')
     if plan['schema']==EVAL_ONLY_SCHEMA:
         return evaluate_retained(api,slot,plan)
     recovery=plan['schema']==RECOVERY_SCHEMA
@@ -943,6 +959,12 @@ def evaluate_recovery(api,make_env,nets,original,candidate,slot,plan,*,arms=None
                             first['success']>first['stabilized'] and
                             out['success_witness'][i,0]>=plan['task']['recovery_spec']['resume_ticks'] and
                             out['success_witness'][i,1]>=plan['task']['recovery_spec']['min_support_switches'])),'RECOVERY_EVENT_IDENTITY')
+                pc=out['phase_counts'][i];ps=out['phase_sums'][i].astype(np.float64)
+                need(int(pc.sum())==c and int(pc[0])==counts['stand_controls'] and
+                     int(pc[1])==counts['resume_controls'],'A2_PHASE_ACCOUNTING')
+                need(not valid or np.isfinite(ps).all(),'A2_PHASE_NONFINITE')
+                phase_report={k:dict(controls=int(pc[j]),tracking_rmse=(np.sqrt(ps[j]/pc[j]).tolist()
+                    if pc[j] and valid else None)) for j,k in enumerate(('stand','resume','other'))}
                 group_rows.append(dict(policy=name,mode=mode,slope_deg=float(grade),
                     seed_index=i%repeats,seeded=bool(seeded[i]),bank_index=int(out['seed_index'][i]),
                     active_controls=c,dispatched_controls=horizon,finite=valid,
@@ -951,6 +973,8 @@ def evaluate_recovery(api,make_env,nets,original,candidate,slot,plan,*,arms=None
                     best_stable_ticks=int(out['best_streaks'][i,0]),
                     best_tracking_ticks=int(out['best_streaks'][i,1]),
                     best_support_switches=int(out['best_streaks'][i,2]),
+                    phase_tracking=phase_report,post_success_fault=bool(out['post_success_fault'][i]),
+                    durable_success=bool(counts['success'] and valid and out['survived'][i] and not out['post_success_fault'][i]),
                     resume_tracking_ticks=int(out['success_witness'][i,0]),
                     resume_support_switches=int(out['success_witness'][i,1]),
                     tracking_rmse=np.sqrt(sums[:3]/c).tolist() if c and valid else None,
@@ -981,7 +1005,8 @@ def evaluate_recovery(api,make_env,nets,original,candidate,slot,plan,*,arms=None
                 stabilized=sum(r['events']['stabilized']>0 for r in z),
                 seeded_success=sum(r['events']['seeded_getup_success'] for r in z),
                 curriculum_success=sum(r['events']['curriculum_success'] for r in z),
-                physical_success=sum(r['events']['physical_fall_success'] for r in z)))
+                physical_success=sum(r['events']['physical_fall_success'] for r in z),
+                durable_success=sum(r['durable_success'] for r in z)))
     return dict(schema='IARL_V1_GETUP_MATCHED_EVAL_1',rows=rows,groups=groups,summary=summary,
                 shared_reset=True,autoreset=False,new_training_steps=0,optimizer_updates=0,
                 zero_sgd=True,mastery_certified=False)
@@ -1304,12 +1329,13 @@ def main():
     group.add_argument('--run')
     group.add_argument('--worker')
     args=parser.parse_args()
-    if args.recovery_plan:raise RuntimeError('A2_PPO_HELD_PENDING_FROZEN_SELECTION')
+    if args.plan or args.eval_plan or args.recovery_plan or args.check or args.recovery_check:
+        raise RuntimeError('A2_ONLY_FROZEN_EVALUATION_AUTHORIZED')
     if args.a2_eval_plan:
         import unittest
         suite=unittest.defaultTestLoader.loadTestsFromName('research.active_recovery.test_terrain_recovery.TerrainRecoveryTest')
         tests=unittest.TextTestRunner(verbosity=2).run(suite)
-        need(tests.wasSuccessful() and tests.testsRun>=13,'A2_FOCUSED_REGRESSIONS')
+        need(tests.wasSuccessful() and tests.testsRun>=15,'A2_FOCUSED_REGRESSIONS')
     if args.plan or args.eval_plan or args.a2_eval_plan:
         plan=make_a2_plan() if args.a2_eval_plan else (make_recovery_plan(args.recovery_plan) if args.recovery_plan else (make_evaluation_plan() if args.eval_plan else make_plan()))
         raw=canonical(plan);digest=sha(raw)
