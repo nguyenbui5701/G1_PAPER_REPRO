@@ -47,6 +47,63 @@ def scientific_candidate():
                 min_consecutive_rounds=2)
 
 
+# Only LF1 is currently admitted for engineering. LF2/LF3 are prospective
+# stage configurations, not an automatic dispatch or promotion mechanism.
+CURRICULUM_STAGES=(('LF1',0),('LF2',0),('LF2',1),('LF2',2),('LF3',2))
+
+
+def progressive_curriculum(stage='LF1',tier=0):
+    """One canonical command ABI, with retained inventories across stages.
+
+    Weight integers specify a prospective *assignment* distribution, not
+    guaranteed lane/transition quotas. Actual duration, terminals and reset
+    mix must be measured. The native scheduler/independent reader must bind
+    any future weighted sampler before using it. LF1 keeps its existing
+    uniform-within-kind assignment and 4:1 steady/transition proposal.
+    """
+    from .foundation_contract import cells,transition_cases
+    need(type(stage) is str and type(tier) is int and
+         (stage,tier) in CURRICULUM_STAGES,'progressive curriculum stage')
+    i=CURRICULUM_STAGES.index((stage,tier))
+    old=CURRICULUM_STAGES[i-1] if i else (stage,tier)
+    def table(fn):
+        current=tuple(fn(stage,tier));previous=set(fn(*old))
+        need(previous<=set(current) and len(set(current))==len(current),
+             'progressive retained command inventory')
+        retained=tuple(x in previous for x in current)
+        n=sum(retained);m=len(current)-n
+        # Exact 25% previous-tier assignments when new cases exist,
+        # uniform within each group; mirror pairs keep equal probability.
+        weights=tuple(m if v else 3*n for v in retained) if m else (1,)*len(current)
+        need(all(w>0 for w in weights),'progressive positive weights')
+        return dict(cases=current,weights=weights,retained=retained)
+    return dict(schema='LF1_PROGRESSIVE_CURRICULUM_1',stage=stage,tier=tier,
+        previous_stage=old,steady=table(cells),transition=table(transition_cases),
+        steady_kind_weight=4,transition_kind_weight=1,
+        assignment_mix='UNIFORM_V1' if i==0 else 'RETAINED_25_PERCENT_PROPOSAL',
+        lanes=LANES,unroll=UNROLL,rows_per_rollout=ROWS,updates_per_rollout=UPDATES,
+        rollouts_per_block=ROLLOUTS,new_rows_per_block=ROWS*ROLLOUTS,
+        evaluation_checkpoints_rollouts=(10,19,38),
+        next_stage=CURRICULUM_STAGES[i+1] if i+1<len(CURRICULUM_STAGES) else None,
+        current_engineering_scope=(i==0),native_weighted_sampler_admitted=False,
+        runtime_authorized=False,scientific_accepted=False)
+
+
+def continuation_block_contract(block,*,stage='LF1',tier=0):
+    """Budget proposal for exact parent continuation; no runtime grant."""
+    from .lf1_p1_state import continuation_counters
+    need(type(block) is int and 1<=block<=MAX_BLOCKS,'continuation block')
+    initial=continuation_counters(1+(block-1)*ROLLOUTS)
+    final=continuation_counters(1+block*ROLLOUTS)
+    return dict(schema='LF1_CONTINUATION_BLOCK_CONTRACT_1',block=block,
+        curriculum=progressive_curriculum(stage,tier),
+        initial=initial,final=final,fresh_rows=ROLLOUTS*ROWS,
+        fresh_optimizer_updates=ROLLOUTS*UPDATES,
+        new_initial_lanes=LANES-256 if block==1 else 0,
+        prior_lanes_retained=256 if block==1 else LANES,
+        runtime_authorized=False,resource_qualified=False)
+
+
 def budget(block):
     need(type(block) is int and 1<=block<=MAX_BLOCKS,'block index')
     controls=ROLLOUTS*ROWS
