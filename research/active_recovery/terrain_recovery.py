@@ -196,12 +196,16 @@ def slope_assignment(xp, n):
            xp.where(bucket<14,-5.,xp.where(bucket<17,10.,-10.)))).astype(xp.float32)
 
 
-def slope_randomizer(jax, xp, original, floor, *, angles=None):
+def slope_randomizer(jax, xp, original, floor, *, angles=None,recovery=False):
     """Compose with the original domain randomizer, not replace it."""
     def randomize(model, rng):
         m,axes=original(model,rng)
         n=rng.shape[0]
-        degrees=slope_assignment(xp,n) if angles is None else xp.asarray(angles,xp.float32)
+        if angles is None and recovery:
+            bucket=xp.arange(n)%8
+            degrees=xp.where(bucket<6,0.,xp.where(bucket==6,5.,-5.)).astype(xp.float32)
+        else:
+            degrees=slope_assignment(xp,n) if angles is None else xp.asarray(angles,xp.float32)
         if degrees.shape!=(n,):
             raise ValueError("slope lane inventory")
         theta=degrees*xp.asarray(math.pi/360,xp.float32)
@@ -217,7 +221,7 @@ def slope_randomizer(jax, xp, original, floor, *, angles=None):
     return randomize
 
 
-def build_native_environment(root,config,claim,*,recovery=False,evaluation=None,fallen_bank=None):
+def build_native_environment(root,config,claim,*,recovery=False,evaluation=None,fallen_bank=None,recovery_mode='mixed'):
     """Original V1 call chain with isolated, reversible slope task projection.
 
     Construct only in the new authorized runtime; preserve all historical
@@ -238,7 +242,9 @@ def build_native_environment(root,config,claim,*,recovery=False,evaluation=None,
     old={p:source(root,p,b) for p,b in h.SOURCE_BLOBS.items()}
     raw=Path(inspect.getfile(joystick)).read_text()
     h.require(blob(raw)==JOYSTICK_BLOB,'TERRAIN_JOYSTICK_PIN')
-    h.require((not recovery and fallen_bank is None) or (recovery and fallen_bank is not None and evaluation is None),
+    h.require(recovery_mode in ('mixed','prone','supine','left','right','upright','fall_exposure'),
+              'RECOVERY_MODE')
+    h.require((not recovery and fallen_bank is None) or (recovery and fallen_bank is not None),
               'TERRAIN_RECOVERY_SEED_BANK')
     if recovery:
         import numpy as np
@@ -248,6 +254,9 @@ def build_native_environment(root,config,claim,*,recovery=False,evaluation=None,
                   and np.isfinite(qbank).all() and np.isfinite(vbank).all()
                   and set(fallen_bank['posture'])=={'prone','supine','left','right'}
                   and len(fallen_bank['posture'])==len(qbank),'RECOVERY_BANK_SCHEMA')
+        if recovery_mode in ('prone','supine','left','right'):
+            idx=[i for i,p in enumerate(fallen_bank['posture']) if p==recovery_mode]
+            qbank,vbank=qbank[idx],vbank[idx]
     h.require(evaluation is None or (type(evaluation) is tuple and len(evaluation)==2 and
               evaluation[0] in (0.,math.pi) and evaluation[1] in (.2,.6)),'TERRAIN_EVAL_SCOPE')
     scope=dict(vars(joystick),terrain_height=local_height,terrain_reset=rotate_reset)
@@ -302,7 +311,7 @@ def build_native_environment(root,config,claim,*,recovery=False,evaluation=None,
     exec(compile(sample,'<V1 terrain R11>','exec'),ln)
     cov=h.method(text,'CoverageJoystick','step')
     cov=patch(cov,(('    # 0 = any, 1 = one foot contact, 2 = both foot contacts.',
-        '    disabled = disabled | self._terrain_eval_off\n'
+        '    disabled = disabled | self._terrain_eval_off | self._terrain_suppress_push(info)\n'
         '    # 0 = any, 1 = one foot contact, 2 = both foot contacts.'),
         ('    after = super().step(state, action)',
                     '    after = self._terrain_native_step(state,action)'),
@@ -363,11 +372,17 @@ def build_native_environment(root,config,claim,*,recovery=False,evaluation=None,
             return (super().sample_command(rng) if evaluation is None else
                     jp.asarray([evaluation[1],0.,0.],jp.float32))
 
+        def _terrain_suppress_push(self,info):
+            return (info['terrain_recovery']['seen_fall'] & ~info['terrain_recovery']['paid']
+                    if recovery else jp.asarray(False))
+
         def _terrain_seed_pose(self,qpos,qvel,rng):
             if not recovery:
                 return qpos,qvel,jp.asarray(False)
             k1,k2=jax.random.split(jax.random.fold_in(rng,2601603))
-            seeded=jax.random.bernoulli(k1,.5)
+            flat=jp.all(self.mjx_model.geom_quat[self._floor_geom_id,1:]==0)
+            seeded=(jax.random.bernoulli(k1,.5)&flat if recovery_mode=='mixed'
+                    else jp.asarray(recovery_mode in ('prone','supine','left','right'))&flat)
             ix=jax.random.randint(k2,(),0,len(qbank))
             fallen=jp.asarray(qbank)[ix].at[:2].add(qpos[:2])
             return jp.where(seeded,fallen,qpos),jp.where(seeded,jp.asarray(vbank)[ix],qvel),seeded
@@ -389,6 +404,7 @@ def build_native_environment(root,config,claim,*,recovery=False,evaluation=None,
                     reset=jp.asarray(True),seeded_fallen_reset=s.info['terrain_seeded_start'])
                 seeded_ok=~s.info['terrain_seeded_start']|carry['seeded_fall']
                 metrics['terrain_valid']*=seeded_ok.astype(jp.float32)
+                s=s.replace(info={**s.info,'terrain_recovery_tick':jp.asarray(0,jp.int32)})
                 s=s.replace(info={**s.info,'terrain_recovery':carry},
                             metrics={**s.metrics,**recovery_metrics(jp,events)})
             return s.replace(metrics={**s.metrics,**metrics},
@@ -397,17 +413,16 @@ def build_native_environment(root,config,claim,*,recovery=False,evaluation=None,
         def step(self,state,action):
             command=state.info['command']
             if recovery:
-                # The pinned autoreset restores data/obs but not every info
-                # field. On a true boundary reinitialize recovery accounting
-                # using the restored physical pose; never count reset as get-up.
-                boundary=state.info['steps']==0
-                command=jp.where(boundary,state.obs['state'][9:12],command)
+                # The recovery AutoReset adapter restores all reset history.
+                # No lifecycle reinitialization on an ordinary control.
+                prior=state.info['terrain_recovery']
+                tick=state.info['terrain_recovery_tick']
+                # Fixed matched evaluation perturbation only, not a pose
+                # injection. A fall is counted only from measured contact.
+                pushed=(tick==50)&(recovery_mode=='fall_exposure')
+                v=state.data.qvel.at[1].add(jp.where(pushed,1.0,0.))
+                state=state.replace(data=state.data.replace(qvel=v))
                 pre=recovery_witness(jp,self,state,command)
-                fresh,_=recovery_transition(jp,recovery_initial(jp),**pre,
-                    reset=jp.asarray(True),seeded_fallen_reset=state.info['terrain_seeded_start'])
-                prior={k:jp.where(boundary,fresh[k],v)
-                       for k,v in state.info['terrain_recovery'].items()}
-                state=state.replace(info={**state.info,'command':command,'terrain_recovery':prior})
             s=vn['terrain_v1_step'](self,state,action)
             metrics=terrain_metrics(jp,self,s,command)
             if recovery:
@@ -416,20 +431,23 @@ def build_native_environment(root,config,claim,*,recovery=False,evaluation=None,
                                                  seeded_fallen_reset=jp.asarray(False))
                 # Finite physical data remains mandatory. Original forbidden
                 # inter-limb collision is a terminal failure, not a reset-as-success.
-                fatal=events['fatal']|(s.done!=0)
+                fatal=events['fatal']|(s.done!=0)|(metrics['terrain_valid']!=1)
                 relapsed=prior['paid']&(post['height']<=RecoverySpec().fall_height)&post['nonfoot_ground_contact']
                 terminal=fatal|events['timeout']|relapsed
                 eligible=(prior['seen_fall']&~prior['paid'])|events['fall_event']
                 success=events['success']&~terminal
                 # Signed progress discourages repeated posture oscillation.
                 potential=lambda w:jp.clip(w['height']/.65,0.,1.)+jp.clip(w['up'],0.,1.)
-                progress=.075*(potential(post)-potential(pre))
-                shaping=progress-.001+.20*success.astype(jp.float32)-.40*events['fall_event'].astype(jp.float32)
-                shaping=jp.where(terminal,-.20,shaping)
+                progress=.20*(potential(post)-potential(pre))
+                stabilized=(prior['phase']==FALLEN)&(carry['phase']==STABILIZE)&~terminal
+                shaping=progress-.002+.10*stabilized.astype(jp.float32)+.40*success.astype(jp.float32)-1.0*events['fall_event'].astype(jp.float32)
+                shaping=jp.where(terminal,shaping-.20,shaping)
                 reward=jp.where(eligible,shaping,s.reward).astype(s.reward.dtype)
                 carry['paid']=jp.where(terminal,prior['paid'],carry['paid'])
                 events.update(success=success,physical_fall_success=events['physical_fall_success']&success,
-                              seeded_getup_success=events['seeded_getup_success']&success)
+                              seeded_getup_success=events['seeded_getup_success']&success,
+                              fatal=fatal,stabilized=stabilized,perturbation=pushed,
+                              upright=post['height']>=RecoverySpec().upright_height)
                 held=eligible&~terminal
                 # A refresh coincident with the initial fall is not allowed
                 # to change the command of the new recovery attempt.
@@ -437,7 +455,8 @@ def build_native_environment(root,config,claim,*,recovery=False,evaluation=None,
                 next_obs={k:v.at[9:12].set(jp.where(held,command,v[9:12])) for k,v in s.obs.items()}
                 s=s.replace(reward=reward,done=terminal.astype(s.done.dtype),obs=next_obs,
                     info={**s.info,'command':next_cmd,'terrain_recovery':carry,
-                          'step':jp.where(terminal,0,s.info['step'])},
+                          'step':jp.where(terminal,0,s.info['step']),
+                          'terrain_recovery_tick':tick+1},
                     metrics={**s.metrics,**recovery_metrics(jp,events)})
             return s.replace(metrics={**s.metrics,**metrics},
                              info={**s.info,'terrain_valid':metrics['terrain_valid']})
@@ -497,7 +516,8 @@ def recovery_witness(xp,env,state,command):
 
 
 def recovery_metrics(xp,events):
-    return {'getup_'+k:xp.asarray(v,xp.float32) for k,v in events.items()}
+    defaults=dict(stabilized=False,perturbation=False,upright=False)
+    return {'getup_'+k:xp.asarray(v,xp.float32) for k,v in {**defaults,**events}.items()}
 
 
 def build_fallen_bank(mujoco,model,*,seed=2601630,per_posture=2):
@@ -535,12 +555,14 @@ def build_fallen_bank(mujoco,model,*,seed=2601630,per_posture=2):
             for _ in range(round(1.5/model.opt.timestep)):
                 mujoco.mj_step(model,d)
             mujoco.mj_forward(model,d)
-            z=d.site_xmat[site].reshape(3,3)[2]
-            actual=('supine' if z[0]>0 else 'prone') if abs(z[0])>=abs(z[1]) else ('left' if z[1]<0 else 'right')
+            z=d.site_xmat[site].reshape(3,3)[:,2]
+            actual=('prone' if z[0]>0 else 'supine') if abs(z[0])>=abs(z[1]) else ('left' if z[1]>0 else 'right')
             contact=any(floor in (c.geom1,c.geom2) and
                         (c.geom2 if c.geom1==floor else c.geom1) not in feet and c.dist<=.005
                         for c in d.contact)
-            if (actual!=name or not contact or d.qpos[2]>.35 or z[2]>.50 or
+            forbidden={(feet[0],feet[1]),(feet[1],feet[0])}
+            bad_contact=any((c.geom1,c.geom2) in forbidden and c.dist<=.005 for c in d.contact)
+            if (actual!=name or not contact or bad_contact or d.qpos[2]>.35 or z[2]>.50 or
                 not np.isfinite(d.qpos).all() or not np.isfinite(d.qvel).all() or
                 np.linalg.norm(d.qvel[:6])>1. or np.max(np.abs(d.qvel[6:]))>3.):
                 continue
