@@ -45,6 +45,9 @@ A5_SCHEMA='IARL_V1_A5_B_FUNCTIONAL_KNEEL_ADMISSION_ONCE_1'
 B_SCHEMA='IARL_V1_STAGE_B_KNEEL_PPO_ONCE_1'
 B2_SCHEMA='IARL_V1_STAGE_B2_REACHABILITY_CONDITIONAL_PPO_1'
 B3_SCHEMA='IARL_V1_STAGE_B3_SUPPORT_TRANSFER_CONDITIONAL_PPO_1'
+B4_SCHEMA='IARL_V1_STAGE_B4_BOUNDED_SUPPORT_TRANSFER_PPO_1'
+B4_REQUIRED_GATES=('valid_both','initial_continuity','no_worse_terminal','no_worse_excess','loaded_streak','support_retention')
+B4_SCIENCE_FIELDS=('height_m','support_bw','other_ground_bw','other_ground_active')
 B2_PRIOR='44bb2c457b5c2826d7e2a4f9c344c076176b7b6c6a384d5475a9c64c8b102fe8'
 B2_SCREENING_PLAN='b0bcd879cb6d23772844f3f465350c2f2a8a14e584f388df4b9c64d42c9349b1'
 B_A5_PLAN='dd4eedf2538779dd3786a5557789b1f5edc1fc8f7be5f9d8857b103ca84d7acc'
@@ -1026,6 +1029,196 @@ def make_b3_plan():
     return plan
 
 
+def b4_exploratory_report(probe,contract):
+    """New learning-only decision; never rewrite the historical B3 score."""
+    gates=probe['gates']
+    need(set(gates)==set(B4_REQUIRED_GATES)|{'height_retention'} and
+         all(type(v) is bool for v in gates.values()) and
+         probe['accepted'] is all(gates.values()),'B4_HISTORICAL_GATE_IDENTITY')
+    need(tuple(contract['required_probe_gates'])==B4_REQUIRED_GATES and
+         contract['height_gate']=='deferred_to_independent_evaluation','B4_GATE_CONTRACT')
+    anchored=probe['arms']['anchored']
+    required={k:gates[k] for k in B4_REQUIRED_GATES}
+    required.update(zero_fatal=anchored['fatal']==0,
+        zero_terminal=anchored['terminal']==0,
+        full_exposure=anchored['active_controls']==contract['required_anchored_controls'])
+    return dict(schema='IARL_V1_B4_EXPLORATORY_ADMISSION_1',
+        accepted=all(required.values()),gates=required,
+        historical_b3_accepted=probe['accepted'],historical_b3_gates=dict(gates),
+        height_retention=bool(gates['height_retention']),
+        anchored_joint_excess=dict(mean_rad=anchored['mean_joint_excess'],max_rad=anchored['max_joint_excess']),
+        scientific_acceptance=False,mastery_certified=False)
+
+
+def retained_b3_r5_probe(plan):
+    """Authenticate the consumed R5 STOP and its exact physical bank/trace."""
+    import io
+    import numpy as np
+    digest='748babd3c24022abed2d5f83d57fd69446db9c69d262a9995f724d4b344bc36d'
+    slot=STORAGE/('iarl_v1_terrain_once_'+digest)
+    pins={'plan.json':dict(bytes=45040,sha256=digest),
+          'terminal.json':dict(bytes=257,sha256='cdf34f30480c012c99ee526e1550e1a730b03861ad0d9d03f4bbbff70cefce46'),
+          'worker.log':dict(bytes=2636,sha256='090b7d3e0f92e9f253fd5cb68b3f52b0cc0c707902d697413a8905e8138c876f'),
+          'b2_probe.json':dict(bytes=2989,sha256='dea5cada17ca636d0e4b5567188cd8764072e271e52b840341f46217c1ebf3fa'),
+          'b2_probe.npz':dict(bytes=739911,sha256='fdd1fa2f07b8f2c6793bb6007cd3bbd90d9a9824a0842decf7f16dfd8b68acc6'),
+          'b3_admission.json':dict(bytes=4158,sha256='ffc21e7211c2f66ad33a154ef078ae31af36d4d49f10b60048fcf356dd87256b')}
+    old=json.loads(read_pinned(slot/'plan.json',pins['plan.json']))
+    need(old['source']=='efed6512e86b11690145db2640cefc173dbefabf' and
+         {k:v for k,v in old.items() if k not in ('source','tree','launcher')}==
+         {k:v for k,v in plan.items() if k not in ('source','tree','launcher')},'B4_R5_PRIOR_PLAN')
+    term=json.loads(read_pinned(slot/'terminal.json',pins['terminal.json']))
+    probe=json.loads(read_pinned(slot/'b2_probe.json',pins['b2_probe.json']))
+    log=read_pinned(slot/'worker.log',pins['worker.log'])
+    adm=json.loads(read_pinned(slot/'b3_admission.json',pins['b3_admission.json']))
+    retained=plan['b3_retained_banks']
+    need(term['status']=='STOP' and term['worker_rc']==1 and term['plan_sha256']==digest and
+         term['scientific_acceptance'] is False and probe['zero_sgd'] is True and
+         probe['trace']==pins['b2_probe.npz'] and
+         b'B3_RETAINED_PHYSICAL_BANKS 8/8; new CPU bank attempts 0' in log and
+         b'B3_SUPPORT_TRANSFER_NOT_DEMONSTRATED' in log and not (slot/'training.json').exists() and
+         adm==dict(accepted=False,selected=plan['b2_retained_screening']['selected'],banks=retained['banks'],
+             retained_banks=retained,new_bank_attempts=0,probe=pins['b2_probe.json'],
+             retained_r4=plan['b3_r4_evidence'],new_screening_controls=0,zero_sgd=True),'B4_R5_STOP')
+    bank=b3_read_bank(slot,plan,'bridge_train.json',retained['banks']['bridge_train.json'])
+    held=b3_read_bank(slot,plan,'bridge_eval.json',retained['banks']['bridge_eval.json'])
+    b3_check_bank_overlap(np,plan,bank,held)
+    b4_verify_probe_readback(np,slot,plan,probe,bank)
+    need(probe['accepted'] is False and [k for k,v in probe['gates'].items() if not v]==['height_retention'] and
+         probe['arms']['anchored']['fatal']==0 and probe['arms']['anchored']['terminal']==0,
+         'B4_R5_HISTORICAL_STOP')
+    return dict(slot=str(slot),pins=pins,accepted=False,zero_sgd=True,bank_accepted=8,
+        new_bank_attempts=0,failed_gate='height_retention')
+
+
+def make_b4_plan():
+    plan=make_b3_plan() # exactly reconstruct R5, then authenticate before changing anything
+    plan['b4_r5_probe_evidence']=retained_b3_r5_probe(plan)
+    plan.update(schema=B4_SCHEMA,operation='BOUNDED_EXPLORATORY_PPO_THEN_SCIENTIFIC_EVALUATION',
+        policies=['B4_PARENT','B4_R20'])
+    plan['b4_contract']=dict(schema='IARL_V1_B4_EXPLORATORY_AND_SCIENCE_1',
+        required_probe_gates=list(B4_REQUIRED_GATES),height_gate='deferred_to_independent_evaluation',
+        required_anchored_controls=512,probe_reuse='exact retained R5 trace; no new probe controls',
+        scientific_height_window_controls=plan['eval_horizon'],
+        scientific_height_tolerance_m=1e-6,physical_excess_tolerance_rad=1e-6,
+        support_minimum_bw=.50,other_ground_cap_bw=.01,minimum_bridge_support_coverage=.50,
+        science_comparison_tolerance=1e-6,
+        minimum_strict_durable_episodes_per_recovery_case=1,
+        acceptance='review only; no automatic promotion or Stage C activation')
+    return plan
+
+
+def b_admission_name(plan):
+    return 'b4_admission' if plan['schema']==B4_SCHEMA else 'b3_admission' if plan['schema']==B3_SCHEMA else 'b2_admission'
+
+
+def b4_episode_physical(np,trace,physical,contract):
+    """Read full fixed-window height/support and absolute excess from actual traces."""
+    a=np.asarray(trace);p=np.asarray(physical)
+    h=contract['scientific_height_window_controls']
+    need(a.shape==(h,len(tr.A4_TRACE_FIELDS)) and p.shape==(h,len(B4_SCIENCE_FIELDS)) and
+         np.isfinite(a).all() and np.isfinite(p).all(),'B4_PHYSICAL_SHAPE')
+    col={k:i for i,k in enumerate(tr.A4_TRACE_FIELDS)}
+    valid=a[:,col['valid']]==1
+    need(np.array_equal(valid,np.arange(h)<int(valid.sum())) and
+         np.all(p[~valid]==0) and np.all(p[valid,1:3]>=0) and
+         np.all(np.isin(p[valid,3],[0,1])),'B4_PHYSICAL_MASK')
+    support=valid&(p[:,1]>=contract['support_minimum_bw'])&(
+        p[:,2]<=contract['other_ground_cap_bw'])&(p[:,3]==0)
+    joint=np.where(valid,a[:,col['joint_excess']],0.)
+    ctrl=np.where(valid,a[:,col['ctrl_excess']],0.)
+    need(np.all(joint>=0) and np.all(ctrl>=0),'B4_PHYSICAL_EXCESS')
+    tol=contract['physical_excess_tolerance_rad']
+    return dict(active_controls=int(valid.sum()),
+        fixed_window_height_m=float(np.where(valid,p[:,0],0.).astype(np.float64).mean()),
+        support_coverage=float(support.mean()),
+        peak_height_m=float(p[valid,0].max()) if np.any(valid) else None,
+        max_joint_excess_rad=float(joint.max()),max_ctrl_excess_rad=float(ctrl.max()),
+        mean_joint_excess_rad=float(joint.astype(np.float64).sum()/max(1,int(valid.sum()))),
+        joint_exceed_controls=int(np.sum(valid&(joint>tol))),
+        ctrl_exceed_controls=int(np.sum(valid&(ctrl>tol))),
+        zero_excess_full_horizon=bool(np.all(valid) and np.max(joint)<=tol and np.max(ctrl)<=tol))
+
+
+def b4_scientific_report(rows,plan):
+    """Separate post-PPO scientific review; a failed science gate is not a rerun trigger."""
+    c=plan['b4_contract'];n=plan['recovery_eval_repeats'];h=plan['eval_horizon']
+    need(len(rows)==plan['eval_episodes'] and len(plan['policies'])==2,'B4_SCIENCE_COVERAGE')
+    def summarize(z):
+        need(len(z)==n and sorted(r['gait_cycle']['trace_lane'] for r in z)==list(range(n)),
+             'B4_SCIENCE_LANES')
+        p=[r['b4_physical'] for r in z]
+        need(all(v['active_controls']==r['active_controls'] for v,r in zip(p,z)),
+             'B4_SCIENCE_ACTIVE')
+        return dict(episodes=n,finite=sum(bool(r['finite']) for r in z),
+            survived=sum(bool(r['survived']) for r in z),
+            fatal=sum(bool(r['events']['fatal']) for r in z),
+            stood=sum(bool(r['finite'] and v['peak_height_m'] is not None and
+                           v['peak_height_m']>=plan['task']['recovery_spec']['upright_height']) for r,v in zip(z,p)),
+            stabilized=sum(bool(r['finite'] and r['events']['stabilized']) for r in z),
+            resumed=sum(bool(r['finite'] and r['events']['resume_controls']) for r in z),
+            functional_handoff=sum(bool(r['functional_handoff']) for r in z),
+            durable_functional=sum(bool(r['durable_functional']) for r in z),
+            strict_durable=sum(bool(r['finite'] and r['durable_functional'] and r['survived'] and
+                not r['events']['fatal'] and v['zero_excess_full_horizon']) for r,v in zip(z,p)),
+            primary_functional=sum(bool(r['gait_cycle']['primary_functional']) for r in z),
+            primary_functional_zero_excess=sum(bool(r['gait_cycle']['primary_functional_and_zero_excess']) for r in z),
+            fixed_window_height_m=sum(v['fixed_window_height_m'] for v in p)/n,
+            support_coverage=sum(v['support_coverage'] for v in p)/n,
+            mean_joint_excess_rad=sum(v['mean_joint_excess_rad']*v['active_controls'] for v in p)/
+                max(1,sum(v['active_controls'] for v in p)),
+            max_joint_excess_rad=max(v['max_joint_excess_rad'] for v in p),
+            max_ctrl_excess_rad=max(v['max_ctrl_excess_rad'] for v in p),
+            joint_exceed_controls=sum(v['joint_exceed_controls'] for v in p),
+            ctrl_exceed_controls=sum(v['ctrl_exceed_controls'] for v in p),
+            zero_excess_full_horizon_episodes=sum(v['zero_excess_full_horizon'] for v in p),
+            mean_tracking_rmse=[sum(r['tracking_rmse'][i] for r in z)/n for i in range(3)]
+                if all(r['tracking_rmse'] is not None for r in z) else None)
+    cases={}
+    for case in plan['a5_cases']:
+        name=case['label'];a,b=[summarize([r for r in rows if r['case']==name and r['policy']==label])
+                               for label in plan['policies']]
+        gates=dict(finite=b['finite']==n,terminal_retention=b['survived']>=a['survived'] and b['fatal']<=a['fatal'],
+                   absolute_target_excess=b['max_ctrl_excess_rad']<=c['physical_excess_tolerance_rad'],
+                   joint_excess_retention=b['max_joint_excess_rad']<=a['max_joint_excess_rad']+c['physical_excess_tolerance_rad'] and
+                       b['mean_joint_excess_rad']<=a['mean_joint_excess_rad']+c['physical_excess_tolerance_rad'],
+                   functional_retention=b['primary_functional']>=a['primary_functional'] and
+                       b['primary_functional_zero_excess']>=a['primary_functional_zero_excess'])
+        if name in ('bridge_heldout','kneel_heldout'):
+            gates.update(height_retention=b['fixed_window_height_m']+c['scientific_height_tolerance_m']>=a['fixed_window_height_m'],
+                support_retention=b['support_coverage']+c['science_comparison_tolerance']>=a['support_coverage'] and
+                    (name!='bridge_heldout' or b['support_coverage']>=c['minimum_bridge_support_coverage']),
+                stand_stabilize_resume=all(b[k]>=max(1,a[k]) for k in ('stood','stabilized','resumed','functional_handoff')),
+                strict_durable_recovery=b['strict_durable']>=max(a['strict_durable'],c['minimum_strict_durable_episodes_per_recovery_case']))
+        elif name=='crouch_retention':
+            gates['recovery_retention']=all(b[k]>=a[k] for k in ('stabilized','functional_handoff','durable_functional','strict_durable'))
+        cases[name]=dict(parent=a,candidate=b,gates=gates,all_gates_met=all(gates.values()))
+    need(sum(x['parent']['episodes']+x['candidate']['episodes'] for x in cases.values())==len(rows),
+         'B4_SCIENCE_CASE_IDENTITY')
+    return dict(schema='IARL_V1_B4_SCIENTIFIC_REVIEW_1',cases=cases,
+        fixed_window_controls=h,physical_excess_tolerance_rad=c['physical_excess_tolerance_rad'],
+        all_review_gates_met=all(v['all_gates_met'] for v in cases.values()),
+        scientific_acceptance=False,mastery_certified=False,automatic_promotion=False,
+        stage_c_authorized=False,zero_sgd=True)
+
+
+def b4_verify_probe_readback(np,slot,plan,probe,bank):
+    import io
+    with np.load(io.BytesIO(read_pinned(slot/'b2_probe.npz',probe['trace'])),allow_pickle=False) as data:
+        arrays={k:data[k] for k in data.files}
+    for label in ('legacy','anchored'):
+        b2_verify_probe_clock(np,arrays[label+'_live'],arrays[label+'_clock'],arrays[label+'_truncation'],
+            plan['b2_probe']['controls'],plan['b2_probe']['lanes'])
+    shared=b2_verify_shared_probe(np,arrays,plan['b2_probe'])
+    b3_verify_probe_bank(np,arrays,bank)
+    recomputed=b3_probe_report(np,arrays,plan['b2_probe'],plan['b3_contract'])
+    ranges=b2_admitted_joint_ranges(np,plan,arrays['model_joint_range'])
+    need(all(probe[k]==v for k,v in {**shared,**recomputed}.items()) and
+         probe['joint_attribution']==b2_joint_attribution(np,arrays,ranges) and
+         probe['wrapped_clock_verified'] is True and probe['zero_sgd'] is True,
+         'B4_PROBE_READBACK')
+    return recomputed
+
+
 def b_bank(plan,name):
     import numpy as np
     data=json.loads(read_pinned(Path(plan['b_retained']['slot'])/name,plan['b_retained']['pins'][name]))
@@ -1038,7 +1231,7 @@ def b_mixed_bank(plan,slot=None):
     c=read_bank(plan,'train_bank.json');k=b_bank(plan,'kneel_train.json')
     if plan.get('b3_support'):
         need(slot is not None,'B3_TRAIN_BANK_SLOT')
-        admission=json.loads((slot/'b3_admission.json').read_bytes())
+        admission=json.loads((slot/(b_admission_name(plan)+'.json')).read_bytes())
         bridge=b3_read_bank(slot,plan,'bridge_train.json',admission['banks']['bridge_train.json'])
         return dict(model_sha256=RECOVERY_PRIOR_MODEL,posture=c['posture']+k['posture']+bridge['posture'],
             bridge_side=[-1]*8+bridge['bridge_side'],
@@ -1054,8 +1247,8 @@ def plan_for_digest(digest):
     raw=path.read_bytes()
     need(sha(raw)==digest,'APPROVED_DIGEST')
     saved=json.loads(raw)
-    if saved['schema']==B3_SCHEMA:current=make_b3_plan()
-    else:raise RuntimeError('B3_ONLY_CONDITIONAL_PPO_AUTHORIZED')
+    if saved['schema']==B4_SCHEMA:current=make_b4_plan()
+    else:raise RuntimeError('B4_ONLY_CONDITIONAL_PPO_AUTHORIZED')
     need(raw==canonical(current),'PLAN_DRIFT')
     return current,raw
 
@@ -1091,7 +1284,7 @@ def numeric_json(np,values):
     return result
 
 
-def evaluation_scan(jax,jp,env,policy,params,init,horizon,*,recovery=False,resume_learning=False,gait_cycle=False,functional_handoff=False,kneel_learning=False,b3_support=False):
+def evaluation_scan(jax,jp,env,policy,params,init,horizon,*,recovery=False,resume_learning=False,gait_cycle=False,functional_handoff=False,kneel_learning=False,b3_support=False,b4_science=False):
     """One no-AutoReset evaluation scan; mask all rows after first terminal.
 
     Inactive lanes use the original initial state as a computational dummy;
@@ -1099,6 +1292,7 @@ def evaluation_scan(jax,jp,env,policy,params,init,horizon,*,recovery=False,resum
     No dummy result can contribute to success or tracking.
     """
     # All policies receive the same materialized reset, outside policy JIT.
+    need(not b4_science or gait_cycle,'B4_SCIENCE_TRACE_SCOPE')
     n=init.data.qpos.shape[0]
     metrics=('terrain_tracking_x2','terrain_tracking_y2','terrain_tracking_yaw2',
              'terrain_world_vx','terrain_slip','terrain_ctrl_excess','terrain_joint_excess')
@@ -1133,6 +1327,13 @@ def evaluation_scan(jax,jp,env,policy,params,init,horizon,*,recovery=False,resum
                 cmd[:,0],cmd[:,1],cmd[:,2],after.metrics['getup_a4_native_reward'],
                 after.metrics['getup_a4_legacy_reward'],after.reward),axis=-1).astype(jp.float32)
             good=good&jp.all(jp.isfinite(trace),axis=-1)&(bw>0)
+        if b4_science:
+            m=after.metrics
+            total=(m['terrain_left_normal_n']+m['terrain_right_normal_n']+
+                   m['terrain_left_shin_n']+m['terrain_right_shin_n'])/bw
+            physical=jp.stack((m['terrain_height'],total,m['terrain_other_ground_n']/bw,
+                               m['terrain_other_ground_active']),axis=-1).astype(jp.float32)
+            good=good&jp.all(jp.isfinite(physical),axis=-1)
         proposed=sums+values
         good=good&jp.all(jp.isfinite(proposed),axis=-1)
         valid=live&good
@@ -1172,6 +1373,7 @@ def evaluation_scan(jax,jp,env,policy,params,init,horizon,*,recovery=False,resum
                 (first_event[:,events.index('success')]>=0)&~success&
                 ~(good&(after.info['truncation']>0)&(tick==horizon-1)))
         emitted=jp.where(valid[:,None],trace,0.) if gait_cycle else None
+        if b4_science:emitted=(emitted,jp.where(valid[:,None],physical,0.))
         return (choose(valid,after,state),live_next,count,sums,fault,totals,first_event,success_witness,extrema,joint_extrema,best,phase_counts,phase_sums,post_success_fault,gait_sums),emitted
     z=(init,jp.ones(n,jp.bool_),jp.zeros(n,jp.int32),
        jp.zeros((n,len(metrics)),jp.float32),jp.zeros(n,jp.bool_),
@@ -1195,7 +1397,8 @@ def evaluation_scan(jax,jp,env,policy,params,init,horizon,*,recovery=False,resum
             phase_counts=phase_counts,phase_sums=phase_sums,post_success_fault=post_success_fault,
             seeded=init.info['terrain_seeded_start'],seed_index=init.info['terrain_seed_index'])
     if resume_learning:result['gait_sums']=gait_sums
-    if gait_cycle:result['a4_trace']=trace
+    if b4_science:result['a4_trace'],result['b4_trace']=trace
+    elif gait_cycle:result['a4_trace']=trace
     if functional_handoff:
         result['a5_accepted']=end.info['terrain_a5_window']['accepted']
         result['a5_strict_paid']=end.info['terrain_recovery']['paid']
@@ -1471,7 +1674,7 @@ def recovery_autoreset(api,wrapped):
 
 def training_wrapper(api,plan,environment,**kwargs):
     wrapped=api['wrapper'].wrap_for_brax_training(environment,**kwargs)
-    if plan['schema'] in (RECOVERY_SCHEMA,A3_SCHEMA,B_SCHEMA,B2_SCHEMA,B3_SCHEMA):wrapped=recovery_autoreset(api,wrapped)
+    if plan['schema'] in (RECOVERY_SCHEMA,A3_SCHEMA,B_SCHEMA,B2_SCHEMA,B3_SCHEMA,B4_SCHEMA):wrapped=recovery_autoreset(api,wrapped)
     return checked_reset(api,plan,wrapped)
 
 
@@ -1497,9 +1700,9 @@ def read_bank(plan,name):
 
 def worker(slot,digest):
     plan=verify_claim(slot,digest)
-    need(plan['schema']==B3_SCHEMA,'B3_ONLY_CONDITIONAL_PPO_AUTHORIZED')
+    need(plan['schema']==B4_SCHEMA,'B4_ONLY_CONDITIONAL_PPO_AUTHORIZED')
     api=prepare_native(plan)
-    active=b3_admission(api,slot,plan)
+    active=b4_admission(api,slot,plan)
     return train_recovery(api,slot,active)
 
 
@@ -1942,6 +2145,33 @@ def b3_admission(api,slot,plan):
     return plan
 
 
+def b4_admission(api,slot,plan):
+    """Reuse authenticated R5 controls; the existing mixed native smoke is still mandatory."""
+    np=api['np']
+    retained=plan['b3_retained_banks'];prior=Path(retained['slot'])
+    evidence=plan['b4_r5_probe_evidence'];r5=Path(evidence['slot'])
+    pins={}
+    for name,pin in retained['banks'].items():
+        pins[name]=write(slot/name,read_pinned(prior/name,pin))
+        need(pins[name]==pin,'B4_RETAINED_BANK_COPY')
+    train=b3_read_bank(slot,plan,'bridge_train.json',pins['bridge_train.json'])
+    held=b3_read_bank(slot,plan,'bridge_eval.json',pins['bridge_eval.json'])
+    b3_check_bank_overlap(np,plan,train,held)
+    for name in ('b2_probe.json','b2_probe.npz'):
+        pin=evidence['pins'][name]
+        need(write(slot/name,read_pinned(r5/name,pin))==pin,'B4_RETAINED_PROBE_COPY')
+    probe=json.loads(read_pinned(slot/'b2_probe.json',evidence['pins']['b2_probe.json']))
+    b4_verify_probe_readback(np,slot,plan,probe,train)
+    decision=b4_exploratory_report(probe,plan['b4_contract'])
+    admission=dict(**decision,selected=plan['b2_retained_screening']['selected'],banks=pins,
+        retained_banks=retained,retained_r5=evidence,probe=evidence['pins']['b2_probe.json'],
+        new_bank_attempts=0,new_probe_controls=0,new_screening_controls=0,zero_sgd=True)
+    record(slot/'b4_admission.json',admission)
+    need(admission['accepted'],'B4_EXPLORATORY_ADMISSION')
+    print('B4_EXPLORATORY_ADMISSION PASS; R5 remains STOP; new bank/probe controls 0; mixed smoke required',flush=True)
+    return plan
+
+
 def b_constraint_review(api,slot,env,plan):
     """Inspect the admitted compiled model, not a new hardware force cap."""
     import mujoco
@@ -2163,7 +2393,7 @@ def train_recovery(api,slot,plan):
     def eval_factory(evaluation=None,recovery_mode='mixed',case=None):
         bank=held if recovery_mode=='kneel' else crouch
         if plan.get('b3_support') and case and case.get('bank')=='bridge_eval.json':
-            admission=json.loads((slot/'b3_admission.json').read_bytes())
+            admission=json.loads((slot/(b_admission_name(plan)+'.json')).read_bytes())
             bank=b3_read_bank(slot,plan,'bridge_eval.json',admission['banks']['bridge_eval.json'])
         return environment_factory(api,plan,slot,'worker.json',fallen_bank=bank)(
             evaluation=evaluation,recovery_mode=recovery_mode,bounded_nominal=True)
@@ -2172,6 +2402,11 @@ def train_recovery(api,slot,plan):
     ev.update(trace_fields=list(tr.A4_TRACE_FIELDS),gait_contract=plan['gait_contract'],b_retained=plan['b_retained'])
     if plan['schema']==B2_SCHEMA:ev.update(b2_admission=receipt(slot/'b2_admission.json'))
     if plan['schema']==B3_SCHEMA:ev.update(b3_admission=receipt(slot/'b3_admission.json'))
+    if plan['schema']==B4_SCHEMA:
+        ev.update(b4_admission=receipt(slot/'b4_admission.json'))
+        science=b4_scientific_report(ev['rows'],plan)
+        ev['b4_science_fields']=list(B4_SCIENCE_FIELDS)
+        ev['b4_science']=record(slot/'b4_science.json',science)
     record(slot/'evaluation.json',ev)
     record(slot/'worker_complete.json',dict(training=receipt(slot/'training.json'),
               evaluation=receipt(slot/'evaluation.json'),zero_sgd_evaluation=True))
@@ -2221,6 +2456,7 @@ def evaluate_recovery(api,make_env,nets,original,candidate,slot,plan,*,arms=None
     a4=plan.get('gait_cycle',False)
     a5=plan.get('functional_handoff',False)
     stage_b=plan.get('kneel_learning',False)
+    b4_science=plan['schema']==B4_SCHEMA
     events=RECOVERY_EVENTS+A2_DIAGNOSTICS+(tr.A3_GAIT_EVENTS if a3 else ())+(tr.A5_EVENTS if a5 else ())+(tr.B_EVENTS if stage_b else ())+(tr.B3_EVENTS if plan.get('b3_support') else ())
     if arms is None:arms=(('RECOVERY_R38',original),('V1_PROGRESSIVE_A',candidate))
     policy=api['networks'].make_inference_fn(nets)
@@ -2282,7 +2518,7 @@ def evaluate_recovery(api,make_env,nets,original,candidate,slot,plan,*,arms=None
              and np.all(np.asarray(init.metrics['terrain_valid'])==1)
              and float(np.min(np.asarray(init.metrics['terrain_min_plane_dist'])))>=
                 -plan['reset_penetration_limit_m'],'RECOVERY_EVAL_RESET')
-        run=jax.jit(lambda pair,state:evaluation_scan(jax,jp,task,policy,pair,state,horizon,recovery=True,resume_learning=a3,gait_cycle=a4,functional_handoff=a5,kneel_learning=stage_b,b3_support=plan.get('b3_support',False)))
+        run=jax.jit(lambda pair,state:evaluation_scan(jax,jp,task,policy,pair,state,horizon,recovery=True,resume_learning=a3,gait_cycle=a4,functional_handoff=a5,kneel_learning=stage_b,b3_support=plan.get('b3_support',False),b4_science=b4_science))
         group_rows=[]
         for name,pair in arms:
             out=jax.device_get(run(pair,init))
@@ -2296,6 +2532,12 @@ def evaluate_recovery(api,make_env,nets,original,candidate,slot,plan,*,arms=None
                 trace_name='a4_trace_%02d_%s.npy'%(group,name)
                 write(slot/trace_name,stream.getvalue())
                 trace_pin=dict(name=trace_name,**receipt(slot/trace_name))
+            if b4_science:
+                physical=np.asarray(out['b4_trace'],np.float32)
+                need(physical.shape==(horizon,n,len(B4_SCIENCE_FIELDS)) and np.isfinite(physical).all(),'B4_SCIENCE_TRACE')
+                stream=io.BytesIO();np.save(stream,physical,allow_pickle=False)
+                name4='b4_trace_%02d_%s.npy'%(group,name)
+                physical_pin=dict(name=name4,**write(slot/name4,stream.getvalue()))
             for i,grade in enumerate(angles):
                 c=int(out['count'][i]);sums=out['sums'][i].astype(np.float64)
                 valid=bool(not out['fault'][i] and np.isfinite(sums).all())
@@ -2368,6 +2610,9 @@ def evaluate_recovery(api,make_env,nets,original,candidate,slot,plan,*,arms=None
                         handoff_survived_horizon=bool(accepted and valid and out['survived'][i]),durable_functional=durable,
                         joint_extrema=[[float(v) if np.isfinite(v) else None for v in rr]
                                        for rr in out['joint_extrema'][i]])
+                if b4_science:
+                    extra['b4_physical']=b4_episode_physical(np,trace[:,i,:],physical[:,i,:],plan['b4_contract'])
+                    extra['b4_physical_trace']=physical_pin
                 group_rows.append(dict(policy=name,mode=mode,slope_deg=float(grade),**extra,
                     seed_index=i%repeats,seeded=bool(seeded[i]),bank_index=int(out['seed_index'][i]),
                     active_controls=c,dispatched_controls=horizon,finite=valid,
@@ -2867,12 +3112,29 @@ def supervise(digest):
         need(rc==0 and (slot/'worker_complete.json').is_file(),'WORKER_FAILED')
         complete=json.loads((slot/'worker_complete.json').read_bytes())
         need(complete['evaluation']==receipt(slot/'evaluation.json'),'FINAL_EVAL_RECEIPT')
-        if plan['schema'] in (B2_SCHEMA,B3_SCHEMA):
+        if plan['schema'] in (B2_SCHEMA,B3_SCHEMA,B4_SCHEMA):
             import io
             import numpy as np
             need(complete['training']==receipt(slot/'training.json') and complete['zero_sgd_evaluation'] is True,'B_TRAIN_RECEIPT')
             train=json.loads((slot/'training.json').read_bytes())
-            if plan['schema']==B3_SCHEMA:
+            if plan['schema']==B4_SCHEMA:
+                admission=json.loads((slot/'b4_admission.json').read_bytes())
+                retained=plan['b3_retained_banks'];evidence=plan['b4_r5_probe_evidence']
+                need(admission['banks']==retained['banks'] and admission['retained_banks']==retained and
+                     admission['retained_r5']==evidence and admission['selected']==plan['b2_retained_screening']['selected'] and
+                     admission['probe']==evidence['pins']['b2_probe.json'] and
+                     admission['zero_sgd'] is True and admission['new_bank_attempts']==0 and
+                     admission['new_probe_controls']==0 and admission['new_screening_controls']==0 and
+                     train['historical_steps']==plan['history_steps'],'B4_ADMISSION_RECEIPT')
+                bridge_train=b3_read_bank(slot,plan,'bridge_train.json',admission['banks']['bridge_train.json'])
+                bridge_eval=b3_read_bank(slot,plan,'bridge_eval.json',admission['banks']['bridge_eval.json'])
+                b3_check_bank_overlap(np,plan,bridge_train,bridge_eval)
+                probe=json.loads(read_pinned(slot/'b2_probe.json',admission['probe']))
+                need(probe['trace']==evidence['pins']['b2_probe.npz'],'B4_R5_TRACE_PIN')
+                b4_verify_probe_readback(np,slot,plan,probe,bridge_train)
+                decision=b4_exploratory_report(probe,plan['b4_contract'])
+                need(decision['accepted'] and all(admission[k]==v for k,v in decision.items()),'B4_ADMISSION_READBACK')
+            elif plan['schema']==B3_SCHEMA:
                 admission=json.loads((slot/'b3_admission.json').read_bytes())
                 need(admission['accepted'] is True and admission['zero_sgd'] is True and
                      admission['new_screening_controls']==0 and admission['retained_r4']==plan['b3_r4_evidence'] and
@@ -2934,7 +3196,7 @@ def supervise(digest):
                 need(json.loads((slot/('checkpoint_%09d.json'%cp['steps'])).read_bytes())==cp,'B_CHECKPOINT_RECEIPT')
                 for k in ('policy','fullstate'):read_pinned(slot/cp[k]['name'],cp[k])
             result=json.loads((slot/'evaluation.json').read_bytes())
-            admission_name='b3_admission' if plan['schema']==B3_SCHEMA else 'b2_admission'
+            admission_name=b_admission_name(plan)
             need(len(result['rows'])==plan['eval_episodes'] and
                  sum(r['dispatched_controls'] for r in result['rows'])==plan['eval_dispatched_controls_cap'] and
                  all(r['finite'] for r in result['rows']) and
@@ -2945,7 +3207,7 @@ def supervise(digest):
                  [r for g in groups for r in g['rows']]==result['rows'],'B_GROUP_IDENTITY')
             for group,g in enumerate(groups):
                 reset=json.loads(read_pinned(slot/('reset_group_%02d.json'%group),g['reset_receipt']))
-                if plan['schema']==B3_SCHEMA and g['case']=='bridge_heldout':
+                if plan['schema'] in (B3_SCHEMA,B4_SCHEMA) and g['case']=='bridge_heldout':
                     b3_native_bridge_loads(np,reset['metrics'],reset['bank_index'])
                 for label in plan['policies']:
                     rows=[r for r in g['rows'] if r['policy']==label]
@@ -2953,10 +3215,22 @@ def supervise(digest):
                     pin=rows[0]['gait_cycle']['trace']
                     trace=np.load(io.BytesIO(read_pinned(slot/pin['name'],pin)),allow_pickle=False)
                     need(trace.dtype==np.float32 and trace.shape==(600,8,len(tr.A4_TRACE_FIELDS)),'B_TRACE_LAYOUT')
+                    if plan['schema']==B4_SCHEMA:
+                        pp=rows[0]['b4_physical_trace']
+                        physical=np.load(io.BytesIO(read_pinned(slot/pp['name'],pp)),allow_pickle=False)
+                        need(physical.dtype==np.float32 and physical.shape==(600,8,len(B4_SCIENCE_FIELDS)),'B4_TRACE_LAYOUT')
                     for row in rows:
                         rep=row['gait_cycle'];lane=rep['trace_lane']
+                        if plan['schema']==B4_SCHEMA:
+                            need(row['b4_physical_trace']==pp and row['b4_physical']==
+                                 b4_episode_physical(np,trace[:,lane,:],physical[:,lane,:],plan['b4_contract']),
+                                 'B4_TRACE_READBACK')
                         need(rep['trace']==pin and tr.a4_trace_report(np,trace[:,lane,:],row['mode'])==
                              {k:v for k,v in rep.items() if k not in ('trace','trace_lane')},'B_TRACE_READBACK')
+            if plan['schema']==B4_SCHEMA:
+                science=json.loads(read_pinned(slot/'b4_science.json',result['b4_science']))
+                need(result['b4_science_fields']==list(B4_SCIENCE_FIELDS) and
+                     science==b4_scientific_report(result['rows'],plan),'B4_SCIENCE_READBACK')
         elif plan['schema']==A5_SCHEMA:
             need(complete['retained']==plan['a5_retained'] and complete['new_training_steps']==complete['optimizer_updates']==0
                  and not (slot/'training.json').exists(),'A5_ZERO_SGD')
@@ -3053,20 +3327,21 @@ def main():
     group.add_argument('--worker')
     args=parser.parse_args()
     if args.plan or args.eval_plan or args.a2_eval_plan or args.a3_plan or args.a4_plan or args.a5_plan or args.b_plan or args.recovery_plan or args.check or args.recovery_check:
-        raise RuntimeError('B3_ONLY_CONDITIONAL_PPO_AUTHORIZED')
+        raise RuntimeError('B4_ONLY_CONDITIONAL_PPO_AUTHORIZED')
     if args.b2_plan or args.b3_plan:
         import unittest
         suite=unittest.defaultTestLoader.loadTestsFromName('research.active_recovery.test_terrain_recovery.TerrainRecoveryTest')
         tests=unittest.TextTestRunner(verbosity=2).run(suite)
-        need(tests.wasSuccessful() and tests.testsRun>=57,'B3_FOCUSED_REGRESSIONS')
-        plan=make_b3_plan()
+        need(tests.wasSuccessful() and tests.testsRun>=61,'B4_FOCUSED_REGRESSIONS')
+        plan=make_b4_plan()
         raw=canonical(plan);digest=sha(raw)
         path=STORAGE/('iarl_v1_terrain_plan_'+digest+'.json')
         if path.exists():need(not path.is_symlink() and path.read_bytes()==raw,'EXISTING_PLAN')
         else:write(path,raw)
         print('IARL_V1_B2_PLAN_FILE='+str(path),flush=True)
         print('IARL_V1_B2_PLAN_SHA256='+digest,flush=True) # existing launcher ABI
-        print('IARL_V1_B3_PLAN_SHA256='+digest,flush=True)
+        print('IARL_V1_B3_PLAN_SHA256='+digest,flush=True) # compatibility
+        print('IARL_V1_B4_PLAN_SHA256='+digest,flush=True)
     elif args.run:supervise(args.run)
     else:
         d=args.worker

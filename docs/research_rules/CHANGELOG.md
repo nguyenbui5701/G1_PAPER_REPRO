@@ -1592,3 +1592,5 @@ B3 PPO projection collects the emitted bridge/bilateral control, stabilization a
 - v2.6.16-V1 (2026-12-16 ICT): retain eight R3 physical poses, add bridge-local actual-state predictive braking; unchanged seven native gates and conditional PPO. New one-use digest only.
 
 - v2.6.17-V1 (2026-12-16 ICT): B3-R5 bridge-local support-conditioned authority and slew, retain R4 predictive guard, exact historical evidence and seven gates, same conditional PPO budget.
+
+- v2.6.18-V1 (2026-12-16 ICT): B4 Owner-approved learning-only admission from unchanged R5 retained probe; defer height retention to separate heldout scientific review. Same physical gates/resources/training budget. No auto promotion.

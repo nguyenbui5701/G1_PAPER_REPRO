@@ -931,6 +931,82 @@ class TerrainRecoveryTest(unittest.TestCase):
         self.assertTrue(np.all(high_both>low))
         self.assertTrue(np.all(np.abs(high_both)<=.10+1e-12))
 
+    def test_b4_exploratory_height_deferred_without_relabel(self):
+        from .terrain_runtime import b4_exploratory_report,B4_REQUIRED_GATES
+        gates={k:True for k in B4_REQUIRED_GATES};gates['height_retention']=False
+        p=dict(accepted=False,gates=gates,arms={'anchored':dict(fatal=0,terminal=0,
+            active_controls=512,mean_joint_excess=.001,max_joint_excess=.015)})
+        c=dict(required_probe_gates=list(B4_REQUIRED_GATES),height_gate='deferred_to_independent_evaluation',
+               required_anchored_controls=512)
+        report=b4_exploratory_report(p,c)
+        self.assertTrue(report['accepted'])
+        self.assertFalse(report['historical_b3_accepted'])
+        self.assertFalse(report['height_retention'])
+        self.assertFalse(report['scientific_acceptance'])
+        self.assertFalse(p['accepted'])
+        self.assertFalse(p['gates']['height_retention'])
+
+    def test_b4_exploratory_fails_each_physical_gate_and_incomplete_exposure(self):
+        from .terrain_runtime import b4_exploratory_report,B4_REQUIRED_GATES
+        c=dict(required_probe_gates=list(B4_REQUIRED_GATES),height_gate='deferred_to_independent_evaluation',
+               required_anchored_controls=512)
+        for failure in B4_REQUIRED_GATES+('fatal','terminal','active_controls'):
+            gates={k:k!=failure for k in B4_REQUIRED_GATES};gates['height_retention']=False
+            a=dict(fatal=int(failure=='fatal'),terminal=int(failure=='terminal'),
+                   active_controls=511 if failure=='active_controls' else 512,
+                   mean_joint_excess=.001,max_joint_excess=.015)
+            self.assertFalse(b4_exploratory_report(dict(accepted=False,gates=gates,arms={'anchored':a}),c)['accepted'])
+        gates={k:True for k in B4_REQUIRED_GATES};gates['height_retention']=False
+        with self.assertRaisesRegex(RuntimeError,'B4_HISTORICAL_GATE_IDENTITY'):
+            b4_exploratory_report(dict(accepted=True,gates=gates,arms={'anchored':a}),c)
+
+    def test_b4_physical_trace_fixed_denominator_and_padding(self):
+        from .terrain_runtime import b4_episode_physical
+        c=dict(scientific_height_window_controls=4,support_minimum_bw=.5,other_ground_cap_bw=.01,
+               physical_excess_tolerance_rad=1e-6)
+        a=np.zeros((4,len(A4_TRACE_FIELDS)),np.float32)
+        a[:2,A4_TRACE_FIELDS.index('valid')]=1
+        a[1,A4_TRACE_FIELDS.index('joint_excess')]=.02
+        p=np.array([[.5,1.,0.,0.],[.5,1.,0.,1.],[0.,0.,0.,0.],[0.,0.,0.,0.]],np.float32)
+        r=b4_episode_physical(np,a,p,c)
+        self.assertEqual(r['fixed_window_height_m'],.25)
+        self.assertEqual(r['support_coverage'],.25)
+        self.assertEqual(r['peak_height_m'],.5)
+        self.assertEqual(r['joint_exceed_controls'],1)
+        self.assertFalse(r['zero_excess_full_horizon'])
+        p[3,0]=1.
+        with self.assertRaisesRegex(RuntimeError,'B4_PHYSICAL_MASK'):
+            b4_episode_physical(np,a,p,c)
+
+    def test_b4_science_separate_no_automatic_promotion(self):
+        from .terrain_runtime import b4_scientific_report
+        plan=dict(recovery_eval_repeats=1,eval_horizon=4,eval_episodes=2,
+            policies=['B4_PARENT','B4_R20'],a5_cases=[dict(label='bridge_heldout')],
+            task=dict(recovery_spec=dict(upright_height=.65)),
+            b4_contract=dict(physical_excess_tolerance_rad=1e-6,scientific_height_tolerance_m=1e-6,
+                minimum_bridge_support_coverage=.5,science_comparison_tolerance=1e-6,
+                minimum_strict_durable_episodes_per_recovery_case=1))
+        def row(label,good):
+            p=dict(active_controls=4,fixed_window_height_m=.7 if good else .5,
+                   peak_height_m=.7 if good else .5,support_coverage=1.,
+                   max_joint_excess_rad=0.,max_ctrl_excess_rad=0.,mean_joint_excess_rad=0.,
+                   joint_exceed_controls=0,ctrl_exceed_controls=0,zero_excess_full_horizon=True)
+            return dict(case='bridge_heldout',policy=label,b4_physical=p,active_controls=4,
+                finite=True,survived=True,events=dict(fatal=0,stabilized=int(good),resume_controls=int(good)),
+                functional_handoff=good,durable_functional=good,
+                gait_cycle=dict(trace_lane=0,primary_functional=good,primary_functional_and_zero_excess=good),
+                tracking_rmse=[0.,0.,0.])
+        rows=[row('B4_PARENT',False),row('B4_R20',True)]
+        report=b4_scientific_report(rows,plan)
+        self.assertTrue(report['all_review_gates_met'])
+        self.assertFalse(report['scientific_acceptance'])
+        self.assertFalse(report['stage_c_authorized'])
+        rows[1]['b4_physical']['fixed_window_height_m']=.4
+        self.assertFalse(b4_scientific_report(rows,plan)['all_review_gates_met'])
+        rows[1]['b4_physical']['fixed_window_height_m']=.7
+        rows[1]['b4_physical']['zero_excess_full_horizon']=False
+        self.assertFalse(b4_scientific_report(rows,plan)['all_review_gates_met'])
+
 
 if __name__=="__main__":
     unittest.main()
