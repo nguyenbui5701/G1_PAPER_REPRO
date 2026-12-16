@@ -5588,15 +5588,19 @@ def bind_wp2_model(api, root, inputs, r3_raw, *, research_cap=3,adaptive=False,s
         from .lf1_p1 import exact_limits
         need(research_cap==12 and digest(plan_sha256),'WP4 provider scope')
         pilot_native=pilot_held and wp5_capture is not None and wp5_capture.external
+        continuation_native=continuation_held and wp5_capture is not None and wp5_capture.external
+        training_native=pilot_native or continuation_native
         need(type(continuation_held) is bool and (not continuation_held or
              (not pilot_held and c2_held and lane_local and wp5_capture is not None and
-              not wp5_capture.external and getattr(model,'nq',None)!=36 and jax.default_backend()=='cpu')),
-             'WP5 continuation provider engineering scope')
+              ((not wp5_capture.external and getattr(model,'nq',None)!=36 and jax.default_backend()=='cpu') or
+               (continuation_native and getattr(model,'nq',None)==36 and jax.default_backend()=='gpu'
+                and _wp5_continuation_active())))),
+             'WP5 continuation provider scope')
         need(type(lane_local) is bool and (not lane_local or ((pilot_held or continuation_held) and c2_held)),
              'WP5 lane-local provider scope')
-        if pilot_native:
+        if training_native:
             live=wp5_live_worker(capture=wp5_capture,plan_sha256=plan_sha256)
-            need(live[4]['scope']==WP5_PILOT_SCOPE and
+            need(live[4]['scope']==(WP5_CONTINUATION_SCOPE if continuation_native else WP5_PILOT_SCOPE) and
                  lane_local==(live[3].get('lane_local_rule')=='ACCEPTED_PREFIX_EVENT_V1'),
                  'WP5 native pilot provider claim')
         need(type(pilot_held) is bool and (not pilot_held or (c2_held and wp5_capture is not None and
@@ -5613,12 +5617,12 @@ def bind_wp2_model(api, root, inputs, r3_raw, *, research_cap=3,adaptive=False,s
             context=wp5_c2_physical_live(out=wp5_capture.out,plan_sha256=plan_sha256)
             physical_plan=context['claim']['plan']
             c2_coupled=physical_plan['interior_projection']=='C2_COUPLED_CONTACT_TANGENT'
-            if pilot_native:
+            if training_native:
                 need(c2_coupled and physical_plan['closing_gap_proposal_steps']==11,
                      'WP5 pilot provider closing-gap proposal scope')
                 need(physical_plan['point_joint_braking'] in ('PREVIOUS_SOLVE_STOPPING_DISTANCE_V1',
                      'PREVIOUS_SOLVE_STOPPING_DISTANCE_MULTI_V2'),'WP5 pilot provider early joint proposal scope')
-            need(pilot_native or wp5_capture.out.name=='shard_001','WP5 C2 fresh-only collector namespace')
+            need(training_native or wp5_capture.out.name=='shard_001','WP5 C2 fresh-only collector namespace')
         need(search_rule is None or wp5_capture is not None,'WP5 R5 requires fresh batch provider')
         exact_limits(limits)
         if wp5_capture is not None:
@@ -5641,7 +5645,7 @@ def bind_wp2_model(api, root, inputs, r3_raw, *, research_cap=3,adaptive=False,s
             preaccepted=False
             reset_pending=False
             geometry_review=dict(c2_held=True,geometry_reference=geometry_reader,
-                interior_projection=not c2_coupled,coupled_projection=c2_coupled,scan_held=pilot_native,
+                interior_projection=not c2_coupled,coupled_projection=c2_coupled,scan_held=training_native,
                 lane_local=lane_local) if c2_held else {}
             def reset(qpos,qvel,ctrl,reset_key):
                 nonlocal next_reset,reset_pending
@@ -5703,12 +5707,12 @@ def bind_wp2_model(api, root, inputs, r3_raw, *, research_cap=3,adaptive=False,s
                     initial_accept(initial.ctrl.shape[0])
                 need(initial_accepted and verified_resets==next_reset,'WP5 unaccepted intervening reset')
                 journal=wp5_capture.operation_journal(next_tick,plan_sha256,initial.ctrl.shape[0],
-                    c2_held=c2_held,scan_held=pilot_native,lane_local=lane_local)
+                    c2_held=c2_held,scan_held=training_native,lane_local=lane_local)
                 pending=True
-                if pilot_native and not pilot_scan:
+                if training_native and not pilot_scan:
                     pilot_scan.append(build_c2_scan(pilot_scan_timing,point_joint_braking=True))
                 first_braking=None
-                if pilot_native and next_tick:
+                if training_native and next_tick:
                     q,v=(dynamic['start'][k][...,i:] for k,i in (('qpos',7),('qvel',6)))
                     _,_,bounds,_,_,_,_=model_arrays(np,inputs['model'],device_bounds=True)
                     _,risk=_wp5_point_joint_risk(np,bounds,q,v)
@@ -5729,7 +5733,7 @@ def bind_wp2_model(api, root, inputs, r3_raw, *, research_cap=3,adaptive=False,s
                     c2_geometry=geometry_producer if c2_held else None,
                     c2_profile=geometry_profile if c2_held else None,
                     compiled_forward=compiled_forward if c2_held else None,c2_coupled=c2_coupled,
-                    held_scan=pilot_scan[0] if pilot_native else None,scan_point_recheck=pilot_native,
+                    held_scan=pilot_scan[0] if training_native else None,scan_point_recheck=training_native,
                     first_braking_target=first_braking)
             def accept(capture,tick):
                 nonlocal preaccepted
