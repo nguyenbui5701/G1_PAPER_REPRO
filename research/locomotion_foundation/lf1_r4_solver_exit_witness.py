@@ -8054,7 +8054,7 @@ def read_wp5_hardware_profile(slot,auth,seal,child,contract,argv):
         need(type(record[key]) is list and len(record[key])==n and
              all(type(x) is str and len(x)==64 and all(c in '0123456789abcdef' for c in x) for x in record[key]),
              'WP5 hardware profile hash inventory')
-    actual=0;reset_lanes=0;integrations=0
+    actual=0;reset_lanes=0;integrations=0;transitions=[]
     for i in range(n):
         shard=part/('shard_%03d'%i);restored=i<4
         origin='initial_restore_post_-1.leaf' if restored else 'initial_reset_post_-1.leaf'
@@ -8079,6 +8079,7 @@ def read_wp5_hardware_profile(slot,auth,seal,child,contract,argv):
             need(op['operation_sequence_complete'] and op['pending'] is None,
                  'WP5 hardware profile complete control')
             actual+=64;integrations+=op['lane_integrations']
+            transitions.append(sha(packet('transition_%02d.leaf'%tick)))
         for j,name in enumerate(resets):
             _,leaves=decode_leaf_packet(np,packet('reset_key_%02d.leaf'%j))
             keys=leaves["['key']"]
@@ -8099,7 +8100,12 @@ def read_wp5_hardware_profile(slot,auth,seal,child,contract,argv):
     fs=os.statvfs(slot)
     need(max(allocated,serialized)+plan['stop_bytes']<=profile['storage_cap'] and
          fs.f_bavail*fs.f_frsize>=plan['reserve_bytes'],'WP5 hardware profile final storage')
+    match=sha(canon(dict(source=seal['source'],parent=seal['parent_fullstate'],seed=seal['seed'],
+        gpu=seal['gpu_uuid'],initial=record['initial_carry_sha256'],successor=record['successor_carry_sha256'],
+        learner=record['shared_learner_sha256'],transitions=transitions)))
     return dict(profile_pass=True,resident_shards=profile['resident_shards'],
+        matched_workload_sha256=match,source=seal['source'],gpu_uuid=seal['gpu_uuid'],
+        total_vram_mib=12288,total_vram_target_mib=profile['total_vram_target_mib'],
         physical_kernel_lanes=64,logical_lanes=8192,actual_physical_controls=actual,
         actual_reset_lanes=reset_lanes,lane_integrations=integrations,
         warm_control_sps=8192/timing[-1]['elapsed_seconds'],
@@ -8107,6 +8113,55 @@ def read_wp5_hardware_profile(slot,auth,seal,child,contract,argv):
         backward_compile=record['backward_compile'],profile_receipt=rows[0]['receipt'],
         monitor=monitor,optimizer_updates=0,production_sps_measured=False,
         instantaneous_peak_verified=False,committed=False,training_authorized=False)
+
+
+def compare_wp5_hardware_profiles(reviews):
+    """Advisory only: compare already cold-reviewed exact matched workloads.
+
+    A short two-control screen cannot establish steady production SPS, actual
+    backward/Adam peak or freedom from OOM. No plan/dispatch authority.
+    Prefer lower sampled memory among candidates within 5% of fastest.
+    """
+    import math
+    from .lf1_p0 import digest
+    need(type(reviews) in (tuple,list) and len(reviews)>=2,'WP5 profile comparison requires two accepted windows')
+    keys=('matched_workload_sha256','source','gpu_uuid','total_vram_mib','total_vram_target_mib')
+    first=reviews[0]
+    need(digest(first['matched_workload_sha256']) and
+         all(all(row[k]==first[k] for k in keys) for row in reviews),
+         'WP5 hardware profile unmatched workload/source/GPU')
+    windows=[row['resident_shards'] for row in reviews]
+    need(len(set(windows))==len(windows) and all(type(x) is int and x in (0,1,2,4,8) for x in windows),
+         'WP5 hardware profile duplicate or invalid window')
+    candidates=[]
+    for row in reviews:
+        need(row['profile_pass'] is True and row['production_sps_measured'] is False and
+             row['optimizer_updates']==0 and row['training_authorized'] is False and
+             row['physical_kernel_lanes']==64 and row['logical_lanes']==8192 and
+             type(row['warm_control_sps']) in (int,float) and math.isfinite(row['warm_control_sps']) and
+             row['warm_control_sps']>0 and type(row['sampled_peak_mib']) is int and
+             0<=row['sampled_peak_mib']<=row['total_vram_target_mib'],
+             'WP5 profile comparison result scope')
+        compile=row['backward_compile'];mem=compile['memory_analysis']
+        need(compile['executed'] is compile['adam_executed'] is False and
+             compile['minibatch_rows']==32768,'WP5 profile compile-only scope')
+        fields=('argument_size_in_bytes','output_size_in_bytes','temp_size_in_bytes','alias_size_in_bytes')
+        estimate=None
+        if all(type(mem.get(k)) is int and mem[k]>=0 for k in fields):
+            estimate=sum(mem[k] for k in fields[:3])-mem[fields[3]]
+            need(estimate>=0,'WP5 profile compile memory accounting')
+        if estimate is not None and estimate<row['total_vram_target_mib']*(1<<20):
+            candidates.append(dict(resident_shards=row['resident_shards'],warm_control_sps=row['warm_control_sps'],
+                sampled_peak_mib=row['sampled_peak_mib'],backward_compile_estimated_bytes=estimate))
+    if not candidates:
+        return dict(suggested_window=None,reason='NO_COMPLETE_MEMORY_SCREEN',
+                    production_sps_measured=False,actual_backward_peak_verified=False,training_authorized=False)
+    fastest=max(x['warm_control_sps'] for x in candidates)
+    chosen=min((x for x in candidates if x['warm_control_sps']>=.95*fastest),
+               key=lambda x:(x['sampled_peak_mib'],-x['warm_control_sps'],x['resident_shards']))
+    return dict(suggested_window=chosen['resident_shards'],screen=chosen,
+        compared_windows=windows,reason='MATCHED_TWO_CONTROL_SCREEN_ONLY',
+        production_sps_measured=False,actual_backward_peak_verified=False,training_authorized=False)
 
 
 def read_wp5_continuation_exit(slot,auth,seal,child,contract,argv):
