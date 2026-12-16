@@ -495,6 +495,7 @@ def make_a4_plan():
             terminal_penalty=.20,relapse_penalty=.10,additional_living_bonus=0.,
             outside_resume='exact A3',evaluation_only=True),
         recovery_modes=['crouch','upright'],eval_angles=[0.],eval_headings_rad=[0.],eval_speeds=[.2],
+        resume_reward=dict(legacy_a3=tr.a3_resume_contract(),active_objective='a4_reward_contract'),
         eval_horizon=600,eval_episodes=96,eval_dispatched_controls_cap=57600,
         checkpoint_rollouts=[],expected_adam_updates=0,new_training_steps_cap=0,
         training_eval_count=0,optimizer_initialization='none: frozen evaluation only',
@@ -929,7 +930,10 @@ def worker(slot,digest):
     need(plan['schema']==A4_SCHEMA,'A4_ONLY_FROZEN_EVALUATION_AUTHORIZED')
     api=prepare_native(plan)
     return evaluate_a4(api,slot,plan)
-    # Historical A3 worker retained below; current dispatch cannot enter it.
+
+
+def _historical_a3_worker(api,slot,plan):
+    """Retained implementation; no current CLI or worker authority."""
     recovery=True
     ref=plan['frozen_comparator']
     comparator=load_recovery_parent(api,plan,row=ref['checkpoint'],slot=ref['slot'])
@@ -1678,7 +1682,7 @@ def main():
         import unittest
         suite=unittest.defaultTestLoader.loadTestsFromName('research.active_recovery.test_terrain_recovery.TerrainRecoveryTest')
         tests=unittest.TextTestRunner(verbosity=2).run(suite)
-        need(tests.wasSuccessful() and tests.testsRun>=23,'A4_FOCUSED_REGRESSIONS')
+        need(tests.wasSuccessful() and tests.testsRun>=24,'A4_FOCUSED_REGRESSIONS')
         plan=make_a4_plan()
         raw=canonical(plan);digest=sha(raw)
         path=STORAGE/('iarl_v1_terrain_plan_'+digest+'.json')
