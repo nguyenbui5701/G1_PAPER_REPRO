@@ -415,6 +415,22 @@ class TerrainRecoveryTest(unittest.TestCase):
             np.testing.assert_array_equal(b2_kneel_potential(np,h,up,f,s,bw,kneel=False),
                                           b_kneel_potential(np,h,up,f,s,bw))
 
+    def test_b2_wrapped_clock_active_prefix(self):
+        from .terrain_runtime import b2_verify_probe_clock
+        live=np.array([[1,1],[1,1],[1,0],[1,0]],bool)
+        clock=np.array([[1,1],[2,2],[3,1],[4,1]],np.int32)
+        truncation=np.zeros_like(clock)
+        b2_verify_probe_clock(np,live,clock,truncation,4,2)
+        clock[2,0]=0
+        with self.assertRaises(RuntimeError):
+            b2_verify_probe_clock(np,live,clock,truncation,4,2)
+        clock[2,0]=3;truncation[3,0]=1
+        with self.assertRaises(RuntimeError):
+            b2_verify_probe_clock(np,live,clock,truncation,4,2)
+        truncation[3,0]=0;live[3,1]=True
+        with self.assertRaises(RuntimeError):
+            b2_verify_probe_clock(np,live,clock,truncation,4,2)
+
     def test_b2_probe_fail_closed(self):
         from .terrain_runtime import b2_probe_report
         n,h=2,8
