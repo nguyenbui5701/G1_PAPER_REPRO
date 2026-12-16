@@ -7185,7 +7185,23 @@ def wp5_pilot_plan(root,*,continuation=False,profile_window=None):
             reset_rule='RESTORE_256_APPEND_7936_THEN_RETAIN_8192',
             retention_rule='RETAIN_ALL_RAW_UNTIL_APPROVED_COMPACTION')
         if profile_window is not None:
+            import os,subprocess
+            gpu=subprocess.check_output(['nvidia-smi','-i',plan['gpu_uuid'],
+                '--query-gpu=uuid,name,driver_version,memory.total','--format=csv,noheader,nounits'],
+                text=True,timeout=5).strip().split(',')
+            need(len(gpu)==4 and gpu[0].strip()==plan['gpu_uuid'] and int(gpu[3].strip())==12288,
+                 'WP5 hardware profile exact GPU identity')
+            allocator={k:os.environ.get(k) for k in ('XLA_PYTHON_CLIENT_PREALLOCATE',
+                'XLA_PYTHON_CLIENT_MEM_FRACTION','XLA_PYTHON_CLIENT_ALLOCATOR','TF_GPU_ALLOCATOR','XLA_FLAGS',
+                'OPENBLAS_NUM_THREADS','OMP_NUM_THREADS')}
+            need(allocator['XLA_PYTHON_CLIENT_PREALLOCATE']=='false' and
+                 all(allocator[k] is None for k in ('XLA_PYTHON_CLIENT_MEM_FRACTION',
+                      'XLA_PYTHON_CLIENT_ALLOCATOR','TF_GPU_ALLOCATOR')),
+                 'WP5 hardware profile explicit allocator environment')
+            wp5_reader_environment(os.environ)
             plan['hardware_profile']=dict(schema='LF1_HARDWARE_PROFILE_1',resident_shards=profile_window,
+                hardware=dict(gpu_uuid=gpu[0].strip(),gpu_name=gpu[1].strip(),driver=gpu[2].strip(),
+                              total_mib=int(gpu[3].strip()),allocator_environment=allocator),
                 physical_kernel_lanes=WP5_SHARD,logical_lanes=contract['lanes'],controls=2,
                 warmup_controls=1,optimizer_updates=0,training_rows=0,
                 total_vram_target_mib=9830,deadline_seconds=contract['rollout_deadline_seconds'],
@@ -8538,7 +8554,8 @@ def wp5_live_worker(*,capture=None,plan_sha256=None,operation=None):
     if continuation:
         stage=extra[0]
         need(type(stage) is dict and set(stage)=={'rollout','dispatches'} and
-             type(stage['rollout']) is int and -1<=stage['rollout']<seal['contract']['rollouts'],
+             type(stage['rollout']) is int and
+             -1<=stage['rollout']<(1 if 'hardware_profile' in seal else seal['contract']['rollouts']),
              'WP5 continuation active rollout')
         if stage['rollout']>=0:active=slot/('physical_%02d'%stage['rollout'])
         else:need(capture is None and operation is None,'WP5 continuation before first rollout')
@@ -8757,6 +8774,7 @@ def wp5_native_worker(*,r5_fresh=False,pilot_sha256=None,continuation_sha256=Non
                                     from .lf1_r4_solver_exit_witness import wp5_reader_group
                                     with wp5_reader_group(live=True):
                                         profile=rollout.hardware_profile(api,state)
+                                    need(c2_budget['pending'] is None,'WP5 profile unsettled corrections')
                                     need(not any('scatter inputs have incompatible types' in x['message']
                                              for x in witness.receipt()['warnings']),'WP5 profile precision warning')
                                     receipt=save('hardware_profile.json',dict(profile,auth=auth,
