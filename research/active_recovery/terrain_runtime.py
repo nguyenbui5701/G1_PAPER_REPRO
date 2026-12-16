@@ -282,6 +282,7 @@ def make_recovery_plan(check_dir):
         bank=json.loads(read_pinned(path/name,pin))
         need(bank['model_sha256']==model['model_sha256'] and bank['physical_settle'] is True
              and len(bank['contact_witnesses'])==len(bank['posture'])==(4 if name=='train_bank.json' else 20)
+             and len(bank['ctrl'])==len(bank['posture']) and all(len(x)==29 for x in bank['ctrl'])
              and all(w['accepted'] for w in bank['contact_witnesses']),
              'RECOVERY_BANK_CONTACT_RECEIPT')
     plan.update(recovery_check=dict(path=str(path),receipt=receipt(path/'check.json'),
@@ -660,7 +661,7 @@ def read_bank(plan,name):
     import numpy as np
     check=plan['recovery_check']
     data=json.loads(read_pinned(Path(check['path'])/name,check['banks'][name]))
-    for k in ('qpos','qvel'):data[k]=np.asarray(data[k],np.float32)
+    for k in ('qpos','qvel','ctrl'):data[k]=np.asarray(data[k],np.float32)
     return data
 
 
@@ -938,11 +939,12 @@ def recovery_check():
     eval_bank={**retained,'posture':retained['posture']+held['posture'],
                'qpos':np.concatenate((retained['qpos'],held['qpos'])),
                'qvel':np.concatenate((retained['qvel'],held['qvel'])),
+               'ctrl':np.concatenate((retained['qpos'][:,7:],held['ctrl'])),
                'contact_witnesses':retained['contact_witnesses']+held['contact_witnesses'],
                'crouch_seed':held['seed']}
     banks={}
     for name,bank in (('train_bank.json',train),('eval_bank.json',eval_bank)):
-        banks[name]=record(slot/name,{**bank,'qpos':bank['qpos'].tolist(),'qvel':bank['qvel'].tolist()})
+        banks[name]=record(slot/name,{**bank,**{k:bank[k].tolist() for k in ('qpos','qvel','ctrl')}})
     from brax.envs.wrappers.training import EpisodeWrapper
     def setup(bank,mode,n,seed,expanded=True,mixed=False,episode_length=1000):
         env=environment_factory(api,plan,slot,'check.claim.json',fallen_bank=bank)(

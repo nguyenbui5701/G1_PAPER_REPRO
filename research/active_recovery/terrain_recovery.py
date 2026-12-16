@@ -492,9 +492,14 @@ def build_native_environment(root,config,claim,*,recovery=False,evaluation=None,
                        progressive and set(fallen_bank['posture']) in ({'crouch'},{'prone','supine','left','right','crouch'}))
                   and len(fallen_bank['posture'])==len(qbank),'RECOVERY_BANK_SCHEMA')
         postures=list(fallen_bank['posture'])
+        ctrl_bank=np.asarray(fallen_bank.get('ctrl',qbank[:,7:]))
+        h.require(ctrl_bank.shape==(len(qbank),29) and ctrl_bank.dtype==np.float32 and
+                  np.isfinite(ctrl_bank).all() and
+                  ('crouch' not in postures or 'ctrl' in fallen_bank),'RECOVERY_BANK_CTRL')
         if recovery_mode in ('prone','supine','left','right','crouch'):
             idx=[i for i,p in enumerate(postures) if p==recovery_mode]
             qbank,vbank=qbank[idx],vbank[idx]
+            ctrl_bank=ctrl_bank[idx]
             postures=[postures[i] for i in idx]
         crouch_bank=np.asarray([p=='crouch' for p in postures],dtype=bool)
     h.require(evaluation is None or (type(evaluation) is tuple and len(evaluation)==2 and
@@ -505,13 +510,14 @@ def build_native_environment(root,config,claim,*,recovery=False,evaluation=None,
         projected=patch(text,edits)
         exec(compile(projected,'<V1 terrain '+name+'>','exec'),scope)
         return scope[name]
+    reset_ctrl='  ctrl = self._terrain_seed_ctrl(qpos,seeded,seed_index)\n' if progressive else '  ctrl = qpos[7:]\n'
     reset=project('reset',(('  quat = math.axis_angle_to_quat(jp.array([0, 0, 1]), yaw)',
         '  yaw = self._terrain_heading(yaw)\n'
         '  quat = math.axis_angle_to_quat(jp.array([0, 0, 1]), yaw)'),
         ('  data = mjx_env.init(self.mjx_model, qpos=qpos, qvel=qvel, ctrl=qpos[7:])',
         '  qpos,qvel,seeded,seed_index = self._terrain_seed_pose(qpos,qvel,rng)\n'
         '  qpos,qvel = terrain_reset(jp,self.mjx_model,self._floor_geom_id,qpos,qvel)\n'
-        '  data = mjx_env.init(self.mjx_model, qpos=qpos, qvel=qvel, ctrl=qpos[7:])'),
+        +reset_ctrl+'  data = mjx_env.init(self.mjx_model, qpos=qpos, qvel=qvel, ctrl=ctrl)'),
         ('  cmd = self.sample_command(cmd_rng)',
          '  cmd = self._terrain_seed_command(self.sample_command(cmd_rng),seeded)'),
         ('  metrics = {}','  info["terrain_seeded_start"] = seeded\n'
@@ -650,6 +656,14 @@ def build_native_environment(root,config,claim,*,recovery=False,evaluation=None,
 
         def _terrain_seed_command(self,command,seeded):
             return jp.where(seeded,jp.asarray([.2,0.,0.],jp.float32),command)
+
+        def _terrain_seed_ctrl(self,qpos,seeded,index):
+            index=jp.maximum(index,0)
+            # qpos has already been moved into the randomized lane frame;
+            # transport the settled target by the same offset, preserving PD load.
+            error=jp.asarray(ctrl_bank)[index]-jp.asarray(qbank)[index,7:]
+            crouched=seeded&jp.asarray(crouch_bank)[index]
+            return jp.where(crouched,qpos[7:]+error,qpos[7:])
 
         def _terrain_allow_refresh(self,info):
             carry=info['terrain_recovery']
@@ -951,7 +965,7 @@ def build_crouch_bank(mujoco,model,*,seed,model_sha256,per_posture=4):
     if np.any(lo>=hi):raise RuntimeError('CROUCH_TARGET_BOUNDS')
     joints={name:model.joint(name).qposadr[0] for name in
         [side+'_'+part+'_joint' for side in ('left','right') for part in ('hip_pitch','knee','ankle_pitch')]}
-    qs=[];vs=[];rows=[]
+    qs=[];vs=[];ctrls=[];rows=[]
     bw=float(model.body_mass.sum()*abs(model.opt.gravity[2]))
     # Balance the static crouch over the feet. Equal hip and ankle shares
     # pitched backward during settling; opposite offsets retain foot pitch.
@@ -992,8 +1006,10 @@ def build_crouch_bank(mujoco,model,*,seed,model_sha256,per_posture=4):
                  max_joint_speed=joint_speed,accepted=ok)
         print('RECOVERY_CROUCH_ATTEMPT',seed,row,flush=True)
         if ok:
-            q=d.qpos.copy();q[:2]=0.;qs.append(q.astype(np.float32));vs.append(d.qvel.astype(np.float32));rows.append(row)
+            q=d.qpos.copy();q[:2]=0.
+            qs.append(q.astype(np.float32));vs.append(d.qvel.astype(np.float32))
+            ctrls.append(d.ctrl.astype(np.float32));rows.append(row)
             if len(qs)==per_posture:break
     if len(qs)!=per_posture:raise RuntimeError('MISSING_PHYSICAL_CROUCH')
-    return dict(posture=['crouch']*per_posture,qpos=np.stack(qs),qvel=np.stack(vs),
+    return dict(posture=['crouch']*per_posture,qpos=np.stack(qs),qvel=np.stack(vs),ctrl=np.stack(ctrls),
                 seed=seed,physical_settle=True,model_sha256=model_sha256,contact_witnesses=rows)
