@@ -750,6 +750,19 @@ def b2_joint_attribution(np,arrays,ranges):
     return out
 
 
+def b2_admitted_joint_ranges(np,plan,reported):
+    """Bind a probe's range operand to the retained compiled-model receipt."""
+    pin=plan['b2_r3_evidence']['constraint_pin']
+    path=Path(plan['b2_prior']['slot'])/'b_constraint_review.json'
+    constraint=json.loads(read_pinned(path,pin))
+    expected=np.asarray(constraint['mjx']['jnt_range'][1:],np.float32)
+    actual=np.asarray(reported)
+    need(constraint['model_sha256']==plan['recovery_check']['model_sha256'] and
+         expected.shape==actual.shape==(29,2) and actual.dtype==expected.dtype and
+         actual.tobytes()==expected.tobytes(),'B2_JOINT_RANGE_BINDING')
+    return expected
+
+
 def retained_b2_r3_probe(plan):
     """Bind the observed physical STOP; no relaxation or replay of the old claim."""
     import numpy as np
@@ -1456,6 +1469,7 @@ def b2_reachability_probe(api,slot,plan,parent):
             evaluation=(0.,.2),recovery_mode='kneel',bounded_nominal=True)
         task=EpisodeWrapper(VmapWrapper(env),episode_length=horizon+1,action_repeat=1)
         arrays['model_joint_range']=np.asarray(env.mjx_model.jnt_range[1:])
+        ranges=b2_admitted_joint_ranges(np,plan,arrays['model_joint_range'])
         init=jax.jit(task.reset)(keys);jax.block_until_ready(init)
         for k,v in b2_probe_initial_arrays(init).items():arrays['reset_'+k]=np.asarray(jax.device_get(v))
         need(all(np.isfinite(v).all() for v in arrays.values()),'B2_PROBE_RESET_NONFINITE')
@@ -1501,7 +1515,7 @@ def b2_reachability_probe(api,slot,plan,parent):
         pin=save_trace()
         shared=b2_verify_shared_probe(np,arrays,c)
         out=b2_probe_report(np,arrays,c)
-        out['joint_attribution']=b2_joint_attribution(np,arrays,arrays['model_joint_range'])
+        out['joint_attribution']=b2_joint_attribution(np,arrays,ranges)
         out.update(trace=pin,reset_model='one exact admitted model and reset, no domain randomization',
             zero_sgd=True,wrapped_clock='Brax EpisodeWrapper/VmapWrapper; horizon+1; action_repeat=1',
             wrapped_clock_verified=True,**shared)
@@ -2467,7 +2481,8 @@ def supervise(digest):
                 shared=b2_verify_shared_probe(np,arrays,plan['b2_probe'])
                 need(all(probe[k]==v for k,v in shared.items()),'B2_SHARED_PROBE_READBACK')
                 recomputed=b2_probe_report(np,arrays,plan['b2_probe'])
-                need(probe['joint_attribution']==b2_joint_attribution(np,arrays,arrays['model_joint_range']),
+                ranges=b2_admitted_joint_ranges(np,plan,arrays['model_joint_range'])
+                need(probe['joint_attribution']==b2_joint_attribution(np,arrays,ranges),
                      'B2_JOINT_ATTRIBUTION_READBACK')
             need(recomputed['accepted'] and all(probe[k]==v for k,v in recomputed.items()) and
                  probe['wrapped_clock_verified'] is True,'B2_PROBE_READBACK')

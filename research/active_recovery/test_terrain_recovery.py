@@ -397,7 +397,10 @@ class TerrainRecoveryTest(unittest.TestCase):
                 previous=corrected
 
     def test_b2_joint_attribution_readback(self):
-        from .terrain_runtime import b2_joint_attribution
+        import json
+        from unittest.mock import patch
+        from . import terrain_runtime as runtime
+        b2_joint_attribution=runtime.b2_joint_attribution
         ranges=np.tile(np.array([-1.,1.],np.float32),(29,1))
         arrays={}
         for label in ('legacy','anchored'):
@@ -413,6 +416,17 @@ class TerrainRecoveryTest(unittest.TestCase):
         self.assertEqual(out['anchored']['peak_rad'],.25)
         self.assertEqual(out['anchored']['peak_tick'],1)
         self.assertEqual(out['anchored']['exceed_count_by_joint'][3],0)
+        pin=dict(bytes=0,sha256='test')
+        plan=dict(b2_r3_evidence=dict(constraint_pin=pin),b2_prior=dict(slot='/retained'),
+                  recovery_check=dict(model_sha256='test-model'))
+        receipt=dict(model_sha256='test-model',mjx=dict(jnt_range=[[0.,0.]]+ranges.tolist()))
+        changed=ranges.copy()
+        changed[0,1]+=.25
+        self.assertEqual(b2_joint_attribution(np,arrays,changed),out)
+        with patch.object(runtime,'read_pinned',return_value=json.dumps(receipt).encode()):
+            np.testing.assert_array_equal(runtime.b2_admitted_joint_ranges(np,plan,ranges),ranges)
+            with self.assertRaisesRegex(RuntimeError,'B2_JOINT_RANGE_BINDING'):
+                runtime.b2_admitted_joint_ranges(np,plan,changed)
         arrays['anchored_joint_excess'][1,0]=0.
         with self.assertRaises(RuntimeError):b2_joint_attribution(np,arrays,ranges)
 
