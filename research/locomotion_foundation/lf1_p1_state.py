@@ -279,3 +279,68 @@ def continuation_shard_keys(np,shard,*,width=64):
          episodes.shape==(width,) and episodes.dtype==np.int32 and np.all(episodes>=0),
          'continuation lane key/episode schema')
     return [bytes(row) for row in key]
+
+
+PILOT_PARENT_DIRECTORY='/data/nguyenbui/iarl/lf1_parent_once_f8fbbf77fed0896ba2c780905212aad235c954625d8281dec04c45a6851452e3'
+PILOT_PARENT_RECEIPT=dict(bytes=1409,sha256='f54b5c737d7f335e4399ca860c9ecefeac75e1e9da078f682d1e85dd56f5e371')
+PILOT_PARENT_FULLSTATE=dict(bytes=46053829,sha256='389637aa35521d9ab6a78babcc0d9a645e39efd42df14874e0b5a7eb61340e8d')
+
+
+def load_continuation_parent(jax,np,template,device):
+    """Exact authenticated pilot parent import; no old reset or learner init.
+
+    Template must come from the pinned native environment and learner shape,
+    not from the packet itself. This function grants no execution authority.
+    """
+    from pathlib import Path
+    from .lf1_p1_chain import manifest,read_packet,MANIFEST_CAP
+    path=Path(PILOT_PARENT_DIRECTORY)
+    receipt=manifest(path/'parent.json',PILOT_PARENT_RECEIPT,MANIFEST_CAP)
+    need(receipt['schema']=='LF1_TRAINED_PILOT_PARENT_RECEIPT_V1' and
+         receipt['status']=='PARENT_FULLSTATE_ASSEMBLED' and
+         receipt['fullstate']==PILOT_PARENT_FULLSTATE and
+         receipt['fullstate_path']==str(path/'parent.leaf') and
+         receipt['host_fullstate_assembled'] is True and
+         receipt['full_carry_shards_verified']==4 and
+         receipt['eligible_for_continuation_preflight'] is True and
+         receipt['cumulative_rollouts']==1 and receipt['cumulative_transitions']==8192 and
+         receipt['cumulative_updates']==40 and receipt['historical_stop_preserved'] is True and
+         receipt['runtime_authorized'] is False,'continuation admitted pilot parent receipt')
+    raw=read_packet(path/'parent.leaf',PILOT_PARENT_FULLSTATE,CAP)
+    state=restore_training_fullstate(jax,np,raw,PILOT_PARENT_FULLSTATE['sha256'],1,
+                                    template,device,pilot_held=True)
+    learner={k:v for k,v in state.items() if k!='environment'}
+    continuation_learner_identity(jax,np,learner)
+    carry=state['environment']
+    need(all(hasattr(x,'shape') and x.ndim>0 and x.shape[0]==256
+             for x in jax.tree_util.tree_leaves(carry)),'continuation original carry width')
+    shards=tuple(jax.tree_util.tree_map(lambda x:x[i:i+64],carry)
+                 for i in range(0,256,64))
+    keys=[key for shard in shards for key in continuation_shard_keys(np,shard)]
+    need(len(set(keys))==256,'continuation original reset key uniqueness')
+    return learner,shards
+
+
+def expand_continuation_carry(jax,np,original,fresh):
+    """Append only accepted new reset shards, never clone the original lanes.
+
+    The native reset producer/independent reader must bind fresh seed domains,
+    actual reset acceptance and global lane offsets before calling this helper.
+    The helper checks schema/order/keys and does not perform any reset or grant.
+    """
+    from .lf1_p0 import LANES
+    need(type(original) is tuple and len(original)==4 and
+         type(fresh) is tuple and len(fresh)==LANES//64-4,'continuation width migration inventory')
+    reference,structure=jax.tree_util.tree_flatten(original[0])
+    keys=set()
+    for i,shard in enumerate(original+fresh):
+        leaves,tree=jax.tree_util.tree_flatten(shard)
+        need(tree==structure and len(leaves)==len(reference) and
+             all(a.shape==b.shape and a.dtype==b.dtype and a.ndim>0 and a.shape[0]==64
+                 for a,b in zip(leaves,reference)),'continuation migration shard schema')
+        ids=continuation_shard_keys(np,shard)
+        need(len(set(ids))==64 and not keys.intersection(ids),'continuation migration reset key collision')
+        keys.update(ids)
+        if i>=4:
+            need(np.all(np.asarray(shard['episodes'])==0),'continuation new lane episode origin')
+    return original+fresh
