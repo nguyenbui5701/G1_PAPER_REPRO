@@ -8568,7 +8568,8 @@ def read_wp5_retained_grouped_profile(slot,auth,seal,child,contract,argv):
                 failed.append(i);errors.append(dict(lane=i,error=type(exc).__name__+': '+str(exc)[:512]));continue
             valid=(report.get('measurement_valid') is True and report.get('decision_agreement') is True and
                    report.get('frozen_gradient_comparison') is True and
-                   report.get('frozen_returned_balance_comparison') is True)
+                   report.get('frozen_returned_balance_comparison') is True and
+                   all(v<=contract['limits']['force_abs'] for v in report['boundary_residual_max'].values()))
             if not valid:failed.append(i)
             if 'independent_scaled_gradient' in report:max_gradient=max(max_gradient,report['independent_scaled_gradient'])
             if 'returned_scaled_balance' in report:max_balance=max(max_balance,report['returned_scaled_balance'])
@@ -8692,11 +8693,16 @@ def read_wp5_retained_grouped_profile(slot,auth,seal,child,contract,argv):
     # replay. Do not repeat the same expensive all-lane arithmetic merely
     # to report timings; no successor or learner row was produced.
     physical=slot/'physical_00';part=physical/'shard_001';control=record['retained_control']
-    need(physical.resolve()==physical and part.resolve()==part and
+    phase=json.loads(t._stop_log_bytes(out/'phase_result.json',cap=1<<20))
+    need(phase==dict(schema='LF1_RETAINED_GROUPED_PHASE_1',inputs=record['inputs'],groups=record['groups'],
+         geometry=record['geometry'],recovery=record['recovery'],optimizer_updates=0,training_rows=0),
+         'WP5 retained grouped phase receipt')
+    accepted=control['accepted_control']
+    need(type(accepted) is bool and physical.resolve()==physical and part.resolve()==part and
          {p.name for p in physical.iterdir()}=={'shard_001','control_execution.json','control_result.json'} and
          t._stop_log_bytes(physical/'control_result.json')==canon(control) and
-         control['shard']==1 and control['stage']==0 and control['accepted_control'] is True and
-         control['all_attempts_replayed'] is True and control['geometry_replayed'] is True,
+         control['shard']==1 and (not accepted or (control['stage']==0 and
+         control['all_attempts_replayed'] is True and control['geometry_replayed'] is True)),
          'WP5 retained full-control independent receipt')
     execution=json.loads(t._stop_log_bytes(physical/'control_execution.json'))
     need(all(control[k]==v for k,v in execution.items()),'WP5 retained control execution binding')
@@ -8713,16 +8719,17 @@ def read_wp5_retained_grouped_profile(slot,auth,seal,child,contract,argv):
                 segment_context=(part,0,receipt_paths),lane_local=True,stream_c2=True,
                 lane_local_operations=read_wp2_operations(part/'control_00.operations',digest,0,full_control=True,
                     wp5_lanes=64,c2_held=True,scan_held=True,lane_local=True))
-            need(int(decoded_control['stage'])==0,'WP5 retained control accepted packet')
+            need(int(decoded_control['stage'])==control['stage'],'WP5 retained control packet stage')
     ops=read_wp2_operations(part/'control_00.operations',digest,0,full_control=True,
                 wp5_lanes=64,c2_held=True,scan_held=True,lane_local=True)
-    need(ops['pending'] is None and ops['operation_sequence_complete'] is True and
+    need(ops['pending'] is None and ops['operation_sequence_complete']==control['operation_sequence_complete'] and
+         (not accepted or ops['operation_sequence_complete'] is True) and
          ops['lane_integrations']==control['lane_integrations']==record['new_integrations'] and
          ops['lane_forwards']==control['lane_forwards']<=profile['max_control_lane_forwards'] and
-         ops['accepted_substeps']==control['accepted_substeps'] and ops['terminal_at']==control['terminal_at'] and
+         (not accepted or (ops['accepted_substeps']==control['accepted_substeps'] and ops['terminal_at']==control['terminal_at'])) and
          control['lane_integrations']<=profile['max_control_lane_integrations'] and
          all(type(control[k]) is int and control[k]>=0 for k in ('execute_ns','review_ns','evidence_ns','elapsed_ns')) and
-         control['elapsed_ns']>0 and control['physical_control_sps']==64e9/control['elapsed_ns'],
+         control['elapsed_ns']>0 and control['physical_control_sps']==(64e9/control['elapsed_ns'] if accepted else None),
          'WP5 retained full-control accounting/timing')
     need(not any(p.name.startswith(('reset_','transition_','post_','terminal_','fresh_reset_')) for p in part.iterdir()),
          'WP5 retained control prohibits learning delivery or resets')
