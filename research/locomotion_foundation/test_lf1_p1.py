@@ -49,6 +49,125 @@ def physical(tick=499,episode=7):
 
 class LF1P1Test(unittest.TestCase):
 
+    def test_continuation_counters_and_journal(self):
+        from .lf1_p0 import header,record,replay,ROWS,UPDATES,ROLLOUTS,CONTINUATION_JOURNAL
+        from .lf1_p1_state import continuation_counters,read_state,CAP,sha
+        from .fullstate import leaf_packet
+        import jax
+        self.assertEqual(continuation_counters(1),dict(rollouts=1,env_steps=8192,optimizer_updates=40))
+        self.assertEqual(continuation_counters(2),dict(rollouts=2,env_steps=270336,optimizer_updates=80))
+        h=header(1,'a'*64,'b'*64,'c'*40,'d'*64,'e'*64,continuation=True)
+        self.assertEqual(h['schema'],CONTINUATION_JOURNAL)
+        rows=[]
+        def append(e):rows.append(record(rows[-1] if rows else None,e))
+        append(dict(kind='header',value=h));state=h['initial']
+        for r in range(ROLLOUTS):
+            append(dict(kind='collect_begin',rollout=r,before=state))
+            append(dict(kind='pre_sgd',rollout=r,controls=ROWS,behavior_packet='a'*64,
+                        physical_packet='c'*64,gae_packet='d'*64))
+            for u in range(UPDATES):
+                append(dict(kind='sgd_begin',rollout=r,update=u))
+                append(dict(kind='sgd_end',rollout=r,update=u,metrics='e'*64))
+            state=('%064x'%(r+1))
+            append(dict(kind='rollout_end',rollout=r,after=state))
+        end=continuation_counters(1+ROLLOUTS)
+        bad=dict(kind='snapshot',sha256=state,env_steps=ROLLOUTS*ROWS,optimizer_updates=ROLLOUTS*UPDATES)
+        with self.assertRaises(ValueError):replay(h,rows+[record(rows[-1],bad)])
+        append(dict(kind='snapshot',sha256=state,env_steps=end['env_steps'],optimizer_updates=end['optimizer_updates']))
+        report=replay(h,rows)
+        self.assertTrue(report['structural_complete'])
+        self.assertEqual(report['completed_collection_controls'],ROLLOUTS*ROWS)
+        self.assertEqual(report['cumulative_counters'],end)
+        self.assertFalse(report['committed'])
+        packet=dict(params={'w':np.ones(1,np.float32)},optimizer={'x':np.ones(1,np.float32)},
+                    normalizer={'x':np.ones(1,np.float32)},environment={'x':np.ones((64,1),np.float32)},
+                    collector_key=np.array([1,2],np.uint32),sgd_key=np.array([3,4],np.uint32),**end)
+        raw=leaf_packet(jax,np,packet,CAP)
+        read_state(np,raw,sha(raw),end['rollouts'],continuation=True)
+        with self.assertRaises(ValueError):read_state(np,raw,sha(raw),end['rollouts'])
+
+    def test_continuation_sharded_checkpoint_and_width_migration(self):
+        import jax
+        from collections import namedtuple
+        from .lf1_p1_state import continuation_counters,expand_continuation_carry
+        from .lf1_p1_chain import write_continuation_state,restore_continuation_state,manifest,MANIFEST_CAP
+        from .fullstate import leaf_packet
+        Norm=namedtuple('Norm','count mean')
+        Adam=namedtuple('Adam','count mu')
+        def carry(i):
+            keys=np.stack((np.arange(i*64,(i+1)*64,dtype=np.uint32),
+                           np.full(64,27,np.uint32)),axis=1)
+            return dict(state={'obs':np.full((64,3),i,np.float32)},
+                        reset_keys=keys,episodes=np.zeros(64,np.int32))
+        initial=tuple(carry(i) for i in range(4))
+        fresh=tuple(carry(i) for i in range(4,128))
+        shards=expand_continuation_carry(jax,np,initial,fresh)
+        self.assertTrue(all(shards[i] is initial[i] for i in range(4)))
+        with self.assertRaises(ValueError):
+            expand_continuation_carry(jax,np,initial,(initial[0],)+fresh[1:])
+        counters=continuation_counters(2)
+        learner=dict(params={'w':np.array([1.,-0.],np.float32)},
+                     optimizer=(Adam(np.array(80,np.int32),np.zeros(2,np.float32)),),
+                     normalizer=Norm(np.array(270336,np.float32),np.zeros(2,np.float32)),
+                     collector_key=np.array([5,6],np.uint32),sgd_key=np.array([7,8],np.uint32),
+                     **counters)
+        def template(tree):
+            return jax.tree_util.tree_map(lambda x: x if type(x) is int else
+                jax.ShapeDtypeStruct(x.shape,x.dtype),tree)
+        with tempfile.TemporaryDirectory() as d:
+            path=Path(d)/'state'
+            kwargs=dict(lanes=8192,plan='a'*64,parent='b'*64)
+            receipt=write_continuation_state(path,jax,np,learner,shards,
+                        storage_cap=16<<20,reserve_bytes=1,**kwargs)
+            m=manifest(path/'manifest.json',receipt,MANIFEST_CAP)
+            self.assertEqual(len(m['shards']),128)
+            self.assertEqual(len(list(path.glob('learner.leaf'))),1)
+            restored,parts=restore_continuation_state(path,jax,np,receipt,
+                template(learner),template(shards[0]),jax.devices('cpu')[0],rollout=2,**kwargs)
+            pack=lambda x:leaf_packet(jax,np,x,1<<20)
+            self.assertEqual(pack(restored),pack(learner))
+            self.assertTrue(all(pack(a)==pack(b) for a,b in zip(parts,shards)))
+            with self.assertRaises(ValueError):
+                restore_continuation_state(path,jax,np,receipt,template(learner),template(shards[0]),
+                    jax.devices('cpu')[0],rollout=2,**dict(kwargs,parent='c'*64))
+            tampered=path/'carry_127.leaf';raw=tampered.read_bytes()
+            tampered.write_bytes(raw[:-1]+bytes([raw[-1]^1]))
+            with self.assertRaises(ValueError):
+                restore_continuation_state(path,jax,np,receipt,template(learner),template(shards[0]),
+                    jax.devices('cpu')[0],rollout=2,**kwargs)
+            with self.assertRaises(ValueError):
+                write_continuation_state(Path(d)/'bad',jax,np,
+                    dict(learner,optimizer=(Adam(np.array(40,np.int32),np.zeros(2,np.float32)),)),
+                    shards,storage_cap=16<<20,reserve_bytes=1,**kwargs)
+
+    def test_wp5_lossless_predecessor_alias(self):
+        import jax
+        from .lf1_p1_transaction import WP5EvidenceCapture,pack
+        from .lf1_p1_chain import read_wp5_packet,WP5_PRE_ALIAS_MAGIC,PACKET_CAP
+        # Cover the existing capture writer, not only an isolated encoder.
+        with tempfile.TemporaryDirectory() as d:
+            sink=WP5EvidenceCapture(Path(d),jax,np,attempt_bytes=16<<20,
+                  reserve_bytes=1,packet_cap=PACKET_CAP,compact=True)
+            value=dict(carry=np.arange(64*256,dtype=np.float32).reshape(64,256))
+            raw=pack(jax,np,value)
+            first=sink._persist('initial_reset_post_-1.leaf',raw)
+            pre=sink._persist('pre_00.leaf',raw)
+            target=Path(d)/'initial_reset_post_-1.leaf'
+            alias=Path(d)/'pre_00.leaf'
+            self.assertTrue(alias.read_bytes().startswith(WP5_PRE_ALIAS_MAGIC))
+            self.assertLess(pre['bytes'],first['bytes'])
+            self.assertEqual(read_wp5_packet(alias,pre,PACKET_CAP),raw)
+            self.assertIs(read_wp5_packet(alias,pre,PACKET_CAP,expected=raw),raw)
+            altered=value['carry'].copy();altered.flat[0]=-0.
+            changed=pack(jax,np,dict(carry=altered))
+            sink._persist('post_00.leaf',raw)
+            different=sink._persist('pre_01.leaf',changed)
+            self.assertFalse((Path(d)/'pre_01.leaf').read_bytes().startswith(WP5_PRE_ALIAS_MAGIC))
+            self.assertEqual(read_wp5_packet(Path(d)/'pre_01.leaf',different,PACKET_CAP),changed)
+            saved=target.read_bytes();target.write_bytes(saved[:-1]+bytes([saved[-1]^1]))
+            with self.assertRaises(ValueError):read_wp5_packet(alias,pre,PACKET_CAP)
+
+
     def test_wp5_assemble_trained_pilot_parent(self):
         import jax
         from .fullstate import leaf_packet
