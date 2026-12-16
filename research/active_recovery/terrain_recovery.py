@@ -313,6 +313,10 @@ def build_native_environment(root,config,claim,*,recovery=False,evaluation=None,
         ('clear','PTRClearHeldCoverageJoystick','ptr','super().step(state, action)')):
         text_step=patch(h.method(text,cls,'step'),((call,'terrain_'+child+'_step(self,state,action)'),
                        ('def step(', 'def terrain_'+label+'_step(')))
+        if label=='ptr':
+            # The extracted method runs outside its original class body.
+            text_step=patch(text_step,(('arm=self.__ptr_arm,',
+                'arm=self._PTRHeldCoverageJoystick__ptr_arm,'),))
         exec(compile(text_step,'<V1 terrain '+label+'>','exec'),ln)
     # Project the reset call chain too: one native init, not two solves.
     for label,cls,child,call in (
