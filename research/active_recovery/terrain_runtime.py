@@ -221,7 +221,7 @@ def recovery_base_plan():
         slope_train_deg=[0,5,-5],slope_eval_deg=[0,5,-5],
         optimizer_policy='fresh Adam for recovery MDP')
     plan.update(eval_angles=[0,5,-5],eval_headings_rad=[0.],eval_speeds=[.2],
-                eval_repeats=8,bank_check_lanes=256)
+                eval_repeats=8,bank_check_lanes=256,mixed_check_lanes=8192)
     return plan
 
 
@@ -236,7 +236,8 @@ def make_recovery_plan(check_dir):
          and check['new_training_steps']==check['optimizer_updates']==0
          and check['autoreset_verified'] is True and check['all_bank_indices_verified'] is True
          and check['same_episode_verified'] is True and check['mixed_verified'] is True
-         and check['evaluation_scan_verified'] is True and check['whole_body_contact_verified'] is True,
+         and check['evaluation_scan_verified'] is True and check['whole_body_contact_verified'] is True
+         and check['mixed_lanes']==plan['mixed_check_lanes'],
          'RECOVERY_CHECK_RECEIPT')
     model=json.loads(read_pinned(path/'recovery_contact_model.json',check['contact_model']))
     need(model['contract']==plan['recovery_contact'] and model['mass_and_abi_exact'] is True
@@ -924,13 +925,15 @@ def recovery_check():
              'RECOVERY_AUTORESET_RNG')
         checks.append(dict(bank=name,lanes=n,physical_controls=2*n,
             model_sha256=env._recovery_contact_receipt['model_sha256'],
+            reset_min_nonfoot_normal_n=float(np.min(np.asarray(initial.metrics['terrain_nonfoot_normal_n']))),
+            reset_min_plane_dist=float(np.min(np.asarray(initial.metrics['terrain_min_plane_dist']))),
             seeded=True,all_bank_indices_verified=True,autoreset_verified=True,
             same_episode_verified=True,continuing_lanes=int(continuing.sum()),
             reset_lanes=int(done.sum()),native_terminal_count=int(np.sum(done&(np.asarray(after.info['truncation'])==0)))))
         del run,task,batched,env,initial,mid,after
         jax.clear_caches()
     # Production mixed reset includes nominal, slope and seeded strata.
-    n=32
+    n=plan['mixed_check_lanes']
     env=environment_factory(api,plan,slot,'check.claim.json',fallen_bank=train_bank)()
     model_keys=jax.random.split(jax.random.PRNGKey(2601740),n)
     reset_keys=jax.random.split(jax.random.PRNGKey(2601741),n)
@@ -947,9 +950,18 @@ def recovery_check():
         action,_=policy(state.obs,jax.random.PRNGKey(0))
         return mixed.step(state,action)
     mid=jax.jit(mixed_one)(initial);jax.block_until_ready(mid)
+    mixed_gpu=sample_gpu()
+    need(mixed_gpu['total_mib']==12288 and mixed_gpu['used_mib']<plan['sampled_gpu_mib_cap'],'RECOVERY_MIXED_GPU')
     need(np.all(np.asarray(mid.info['terrain_valid'])==1) and
          not np.any(np.asarray(mid.info['getup_success'])),'RECOVERY_MIXED_NATIVE')
+    mixed_lanes=n;mixed_seeded_lanes=int(seeded.sum())
+    print('RECOVERY_MIXED_FULL_WIDTH',mixed_lanes,mixed_seeded_lanes,mixed_gpu,flush=True)
+    del mixed,env,initial,mid,mixed_one
+    jax.clear_caches()
     # Exercise the same frozen scan used after training, without AutoReset.
+    n=32
+    model_keys=jax.random.split(jax.random.PRNGKey(2601742),n)
+    reset_keys=jax.random.split(jax.random.PRNGKey(2601743),n)
     ev_env=environment_factory(api,plan,slot,'check.claim.json',fallen_bank=bank)(
         evaluation=(0.,.2),recovery_mode='prone')
     ev_rand=tr.slope_randomizer(jax,jp,registry.get_domain_randomizer(api['ENV']),
@@ -970,7 +982,7 @@ def recovery_check():
         contact_model=model_pin,model_sha256=model['model_sha256'],whole_body_contact_verified=True,
         focused_tests=tests.testsRun,all_bank_indices_verified=True,autoreset_verified=True,
         same_episode_verified=True,mixed_verified=True,evaluation_scan_verified=True,
-        mixed_lanes=n,mixed_seeded_lanes=int(seeded.sum()),gpu_samples=[before,after_gpu],
+        mixed_lanes=mixed_lanes,mixed_seeded_lanes=mixed_seeded_lanes,gpu_samples=[before,mixed_gpu,after_gpu],
         new_training_steps=0,optimizer_updates=0,projected_ppo_sha256=sha(gen.encode()),
         scientific_acceptance=False)
     record(slot/'check.json',result)
