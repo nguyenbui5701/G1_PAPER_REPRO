@@ -102,8 +102,12 @@ class LF1P1Test(unittest.TestCase):
             wp4_host_projection(raw,pilot_held=True,continuation_held=True,**kwargs)
 
     def test_hardware_profile_scope_and_comparison(self):
+        from unittest.mock import patch
+        from . import lf1_p1_transaction as t,lf1_r4_solver_exit_witness as w
+        from .lf1_p1_chain import write_packet
+        from .lf1_r4_diagnostic_binding import canon,sha
         from .lf1_r4_candidate import _wp5_argv
-        from .lf1_r4_solver_exit_witness import compare_wp5_hardware_profiles
+        from .lf1_r4_solver_exit_witness import compare_wp5_hardware_profiles,read_wp5_hardware_profile
         argv=_wp5_argv('wp5_native_worker',continuation_sha256='a'*64,profile_window=1)
         self.assertIn("profile_window=1",argv[-1])
         compile(argv[-1],'<hardware profile argv>','exec')
@@ -134,6 +138,41 @@ class LF1P1Test(unittest.TestCase):
         bad=dict(row['backward_compile'],memory_analysis={})
         self.assertIsNone(compare_wp5_hardware_profiles([dict(row,backward_compile=bad),
                          dict(second,backward_compile=bad)])['suggested_window'])
+        profile=dict(controls=2,total_vram_target_mib=9830,deadline_seconds=10800,storage_cap=128<<30)
+        seal=dict(hardware_profile=profile,contract=dict(lanes=8192,shard_lanes=64,
+                  minibatch_rows=32768,packet_cap=4096))
+        digest=sha(canon(seal))
+        auth=dict(plan_sha256=digest,hardware_profile=True,optimizer_updates=0)
+        carry=b'synthetic carry'
+        record=dict(row,schema='LF1_HARDWARE_PROFILE_RESULT_1',auth=auth,profile=profile,
+            backward_attempts=0,training_rows=0,initial_carry_sha256=[sha(carry)]*128,
+            successor_carry_sha256=[sha(carry)]*128,transition_artifact_sha256=[sha(b'accepted')]*256)
+        with tempfile.TemporaryDirectory() as d:
+            slot=Path(d)/('lf1_wp5_continuation_'+digest)
+            monitor=slot/'monitor';monitor.mkdir(parents=True)
+            (slot/'claim.json').write_bytes(canon(dict(auth=auth)))
+            (slot/'plan.json').write_bytes(canon(seal))
+            (slot/'warnings.json').write_bytes(canon(dict(warnings=[])))
+            receipt=write_packet(slot/'hardware_profile.json',canon(record),65536)
+            marker=b'WP5_HARDWARE_PROFILE_RECEIPT '+canon(dict(auth=auth,receipt=receipt))
+            log=write_packet(monitor/'worker.log',marker,4096)
+            for name in ('dispatch.json','child_result.json'):(monitor/name).write_bytes(b'{}')
+            child=dict(group_quiescent=True,status='CHILD_EXIT_ZERO',worker_rc=0,
+                       artifacts={'worker.log':log})
+            part=slot/'physical_00'
+            for i in range(128):(part/('shard_%03d'%i)).mkdir(parents=True)
+            shard=part/'shard_000'
+            for tick in range(2):(shard/('control_%02d.operations'%tick)).mkdir()
+            for name,raw in (('initial_restore_post_-1.leaf',carry),('post_01.leaf',carry),
+                             ('transition_00.leaf',b'tampered transition with matching sidecar')):
+                pin=write_packet(shard/name,raw,4096)
+                (shard/(name+'.receipt')).write_bytes(canon(pin))
+            resources=dict(sampled_peak_mib=0,last_elapsed=1,peak_allocated_bytes=0,peak_serialized_bytes=0)
+            with patch.object(t,'read_gradient_monitor',return_value=dict(resources=resources)), \
+                    patch.object(w,'read_wp2_operations',return_value=dict(
+                        operation_sequence_complete=True,pending=None,lane_integrations=640)):
+                with self.assertRaisesRegex(ValueError,'WP5 hardware profile transition identity'):
+                    read_wp5_hardware_profile(slot,auth,seal,child,{},argv)
 
     def test_continuation_resource_contract_and_cache(self):
         from .lf1_r4_candidate import wp5_contract,_wp5_argv,WP5_CONTINUATION_SCOPE

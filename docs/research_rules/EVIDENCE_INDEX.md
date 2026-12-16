@@ -2974,3 +2974,8 @@ Archive lf1_parent_admission_fsg05h9x.tar.gz SHA256 f20b8fbdc5db3f464e420c58faa6
 ### LF1 v2.6.2-LF — Focused continuation source and plan check
 
 Pinned CPU regression output and read-only parent and disk inventory under /data/nguyenbui/iarl/lf1_v262_source_check_iITUTqX8. Original GPU code-8 STOP evidence stays in its consumed slot. The checks provide no runtime authorization.
+
+
+### LF1 v2.6.3-LF — Focused hardware profile source check (2026-12-16 ICT)
+
+Pinned CPU tests, syntax, parent and storage verification are recorded under `/data/nguyenbui/iarl/lf1_v263_source_check_TIoqBSRm`. The read-only hardware snapshot is `/data/nguyenbui/iarl/lf1_hardware_inspect_qcT66Ybu/hardware.log`. This evidence covers source and plan preparation.

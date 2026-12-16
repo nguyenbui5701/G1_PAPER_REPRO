@@ -2405,6 +2405,8 @@ class WP5Rollout:
         """
         from .lf1_r4_candidate import wp5_live_worker
         from .lf1_p1_state import continuation_learner_identity
+        from .lf1_p1_chain import read_wp5_packet
+        from .lf1_r4_solver_exit_witness import _wp5_live
         ctx=wp5_live_worker(capture=self.parts[0][0],plan_sha256=self.plan)
         profile=ctx[3].get('hardware_profile')
         need(self.continuation_native and ctx[4].get('hardware_profile') is True
@@ -2424,14 +2426,19 @@ class WP5Rollout:
             need(valid.shape==(self.lanes,profile['controls']) and np.all(valid),
                  'WP5 profile actual control inventory')
             need(sha(pack(jax,np,before))==identity,'WP5 profile learner mutated')
-            end=[];samples=[]
-            for i in range(len(self.parts)):
+            ledger=_wp5_live.get()
+            expected_edges={(sink.out.resolve(),tick) for sink,_,_ in self.parts
+                            for tick in range(profile['controls'])}
+            need(ledger is not None and ledger['pending'] is None and ledger['writing'] is None
+                 and ledger['edges'].keys()==expected_edges,
+                 'WP5 hardware profile finalized physical edges')
+            end=[];transitions=[]
+            for i,(sink,_,_) in enumerate(self.parts):
                 sl=slice(i*self.size,(i+1)*self.size)
                 end.append(sha(pack(jax,np,jax.tree_util.tree_map(lambda x:x[sl],carry))))
-                samples.append(sha(pack(jax,np,jax.tree_util.tree_map(lambda x:x[sl],data))))
-            # Bind actual accepted carry to its persisted evidence at tick 1.
-            for i,(sink,_,_) in enumerate(self.parts):
-                from .lf1_p1_chain import read_wp5_packet
+                # These stored transitions were checked during live edge acceptance.
+                transitions.extend(sink.receipts['transition_%02d.leaf'%tick]['sha256']
+                                   for tick in range(profile['controls']))
                 raw=read_wp5_packet(sink.out/'post_01.leaf',sink.receipts['post_01.leaf'],sink.cap)
                 need(sha(raw)==end[i],'WP5 profile successor carry hash')
             self.check_resources()
@@ -2454,7 +2461,7 @@ class WP5Rollout:
                 backward_compile=dict(minibatch_rows=BATCH*UNROLL,compile_seconds=time.monotonic()-begin,
                     memory_analysis=memory,executed=False,adam_executed=False),
                 initial_carry_sha256=[bytes(row).hex() for row in initial_hashes],
-                successor_carry_sha256=end,learner_samples_sha256=samples,
+                successor_carry_sha256=end,transition_artifact_sha256=transitions,
                 shared_learner_sha256=identity,ticks=self._hardware_ticks,
                 optimizer_updates=0,backward_attempts=0,training_rows=0,
                 actual_physical_controls=self.lanes*profile['controls'],

@@ -8050,8 +8050,9 @@ def read_wp5_hardware_profile(slot,auth,seal,child,contract,argv):
     part=slot/'physical_00';n=plan['lanes']//plan['shard_lanes'];ticks=profile['controls']
     need(ticks==2 and n==128 and {p.name for p in part.iterdir()}=={'shard_%03d'%i for i in range(n)},
          'WP5 hardware profile shard inventory')
-    for key in ('initial_carry_sha256','successor_carry_sha256','learner_samples_sha256'):
-        need(type(record[key]) is list and len(record[key])==n and
+    for key,count in (('initial_carry_sha256',n),('successor_carry_sha256',n),
+                      ('transition_artifact_sha256',n*ticks)):
+        need(type(record[key]) is list and len(record[key])==count and
              all(type(x) is str and len(x)==64 and all(c in '0123456789abcdef' for c in x) for x in record[key]),
              'WP5 hardware profile hash inventory')
     actual=0;reset_lanes=0;integrations=0;transitions=[]
@@ -8061,8 +8062,10 @@ def read_wp5_hardware_profile(slot,auth,seal,child,contract,argv):
         other='initial_reset_post_-1.leaf' if restored else 'initial_restore_post_-1.leaf'
         need(not (shard/other).exists() and not (shard/'wp5_stop.json').exists(),
              'WP5 hardware profile carry origin')
-        def packet(name):
+        def packet(name,expected_sha=None):
             receipt=json.loads(t._stop_log_bytes(shard/(name+'.receipt')))
+            if expected_sha is not None:
+                need(receipt['sha256']==expected_sha,'WP5 hardware profile transition identity')
             return read_wp5_packet(shard/name,receipt,plan['packet_cap'])
         need(sha(packet(origin))==record['initial_carry_sha256'][i] and
              sha(packet('post_01.leaf'))==record['successor_carry_sha256'][i],
@@ -8079,7 +8082,8 @@ def read_wp5_hardware_profile(slot,auth,seal,child,contract,argv):
             need(op['operation_sequence_complete'] and op['pending'] is None,
                  'WP5 hardware profile complete control')
             actual+=64;integrations+=op['lane_integrations']
-            transitions.append(sha(packet('transition_%02d.leaf'%tick)))
+            transitions.append(sha(packet('transition_%02d.leaf'%tick,
+                                          record['transition_artifact_sha256'][i*ticks+tick])))
         for j,name in enumerate(resets):
             _,leaves=decode_leaf_packet(np,packet('reset_key_%02d.leaf'%j))
             keys=leaves["['key']"]
