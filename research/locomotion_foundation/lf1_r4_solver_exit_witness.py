@@ -8046,6 +8046,134 @@ def read_wp5_stop(slot,plan_sha256,*,c2_held=False,scan_held=False,pilot_native=
         runtime_authorized=False,retry_allowed=False,committed=False)
 
 
+def read_wp5_stage1_first_solve_stop(slot,plan_sha256,*,shard=11):
+    """Read-only attribution of a retained profile's first-solve stage-1 STOP.
+
+    The source slot remains consumed. No JAX import, reset, forward, Euler,
+    optimizer or new acceptance. Reconstruct the failing lane predicates
+    from the raw unsigned failure packet and immutable pre-control operands.
+    A model mean-inertia comparison is not inferred from the failed solve.
+    """
+    import json
+    from pathlib import Path
+    from .lf1_p0 import digest
+    from .lf1_p1_chain import read_wp5_packet
+    from .lf1_p1_transaction import _stop_log_bytes
+    from .lf1_r4_diagnostic_binding import canon,sha
+    from .fullstate import decode_leaf_packet
+    slot=Path(slot)
+    need(digest(plan_sha256) and slot.resolve()==slot and
+         slot.name=='lf1_wp5_continuation_'+plan_sha256 and
+         type(shard) is int and 0<=shard<128,'WP5 stage1 retained scope')
+    def read_json(path):
+        raw=_stop_log_bytes(path);value=json.loads(raw)
+        need(canon(value)==raw,'WP5 stage1 canonical receipt')
+        return value
+    plan_raw=_stop_log_bytes(slot/'plan.json');plan=json.loads(plan_raw)
+    claim=read_json(slot/'claim.json')['auth'];stop=read_json(slot/'stop.json')
+    marker=read_json(slot/'physical_00'/'wp5_stop.json')
+    need(sha(plan_raw)==plan_sha256 and claim==stop['auth'] and
+         claim['plan_sha256']==plan_sha256 and claim['head']==plan['source'] and
+         claim.get('hardware_profile') is True and stop['child']['group_quiescent'] is True and
+         stop['child']['status']=='STOP' and marker['current']==[shard,0] and
+         marker['plan_sha256']==plan_sha256 and marker['committed'] is False,
+         'WP5 stage1 consumed STOP identity')
+    out=slot/'physical_00'/('shard_%03d'%shard)
+    need(out.is_dir() and not out.is_symlink(),'WP5 stage1 retained shard')
+    receipts={p.name[:-8]:read_json(p) for p in out.glob('*.leaf.receipt')}
+    def packet(name):
+        return read_wp5_packet(out/name,receipts[name],plan['contract']['packet_cap'])
+    ops=read_wp2_operations(out/'control_00.operations',plan_sha256,0,full_control=True,
+        wp5_lanes=64,c2_held=True,scan_held=True,lane_local=True)
+    need(ops['pending'] is None,'WP5 stage1 incomplete journal')
+    record=decode_wp2_packet(packet('physical_packet_00.leaf'),batch=True,wp5_batch=True,
+        c2_held=True,segment_context=(out,0,receipts),lane_local=True)
+    need(int(record['stage'])==1 and int(record['forwards'])==1 and
+         int(record['integrations'])==0 and not record['prefix'],
+         'WP5 stage1 first-solve-only scope')
+    _,pre=decode_leaf_packet(np,packet('physical_pre_00.leaf'))
+    raw={};solver={}
+    for key,bits in record['failed'].items():
+        path,sep,typestr=key.partition('|');dt=np.dtype(typestr)
+        need(sep=='|' and dt.str==typestr and dt.kind in 'biuf' and
+             isinstance(bits,np.ndarray) and bits.dtype==(np.dtype('u'+str(dt.itemsize)) if dt.kind=='f' else dt),
+             'WP5 stage1 raw failure dtype')
+        value=bits.view(dt) if dt.kind=='f' else bits
+        if path.startswith("['data']"):
+            raw[path[len("['data']"):]]=value
+        elif path.startswith("['solver']"):
+            node=ast.parse('root'+path,mode='eval').body;keys=[]
+            while isinstance(node,ast.Subscript):
+                need(isinstance(node.slice,ast.Constant) and type(node.slice.value) is str,
+                     'WP5 stage1 solver path')
+                keys.append(node.slice.value);node=node.value
+            keys.reverse()
+            need(isinstance(node,ast.Name) and node.id=='root' and keys[0]=='solver' and len(keys)>=3,
+                 'WP5 stage1 solver inventory')
+            dst=solver
+            for k in keys[1:-1]:dst=dst.setdefault(k,{})
+            need(keys[-1] not in dst,'WP5 stage1 duplicate solver field')
+            dst[keys[-1]]=value
+        else:need(False,'WP5 stage1 unexpected failure field')
+    solver.setdefault('metadata',{})
+    old={k[len("['state']"):]:v for k,v in pre.items() if k.startswith("['state']")}
+    schema_ok=set(old)==set(raw) and all(old[k].shape==v.shape and old[k].dtype==v.dtype
+                                        for k,v in raw.items())
+    need(all(x.shape[:1]==(64,) for x in raw.values()),'WP5 stage1 failed Data lane axis')
+    ex,h=solver['exit'],solver['history']
+    requested=pre["['proposal']['applied']"]
+    binding=read_json(slot/'binding.json')
+    tolerance=binding['identity']['model_copy']['options']['tolerance']
+    scans=[s for s in ops.get('scan_segments',()) if s['blocking']==(0,1)]
+    need(len(scans)==1,'WP5 stage1 initial scan disposition')
+    codes=scans[0]['lane_codes'][0]
+    rows=[]
+    def pick(tree,i):
+        if isinstance(tree,dict):return {k:pick(v,i) for k,v in tree.items()}
+        need(isinstance(tree,np.ndarray) and tree.shape[:1]==(64,),'WP5 stage1 solver lane axis')
+        return np.asarray(tree[i])
+    for i in range(64):
+        a,z=old['.qpos'][i],raw['.qpos'][i]
+        finite_q=all(np.isfinite(x).all() and abs(float(np.linalg.norm(x[3:7].astype(np.float64)))-1.)<=1e-5
+                     for x in (a,z))
+        flags=dict(qpos_identity=finite_q and (a.tobytes()==z.tobytes() or read_wp3_normalized_carry(a,z)),
+            qvel_identity=old['.qvel'][i].tobytes()==raw['.qvel'][i].tobytes(),
+            model_tolerance=bool(ex['tolerance'][i]==tolerance),
+            termination=bool(h['termination'][i]==1),status=bool(h['status'][i] in (0,1)),
+            gradient_stop=bool(ex['gradient_stop'][i]),
+            gradient_finite=bool(np.isfinite(ex['scaled_gradient'][i])),
+            gradient_below_tolerance=bool(ex['scaled_gradient'][i]<ex['tolerance'][i]),
+            finite_data=all(np.isfinite(v[i]).all() for v in raw.values()),
+            warmstart_identity=np.array_equal(raw['.qacc'][i],raw['.qacc_warmstart'][i]),
+            control_identity=np.array_equal(raw['.ctrl'][i],requested[i]))
+        failures=[k for k,v in flags.items() if not v]
+        if codes[i]==1 or failures:
+            def number(x):return float(x) if np.isfinite(x) else None
+            row=dict(shard_lane=i,logical_lane=shard*64+i,scan_code=codes[i],failed_predicates=failures,
+                termination=int(h['termination'][i]),status=int(h['status'][i]),attempts=int(h['attempts'][i]),
+                scaled_gradient=number(ex['scaled_gradient'][i]),tolerance=number(ex['tolerance'][i]),
+                meaninertia=number(ex['meaninertia'][i]))
+            try:
+                trace={k:raw['.'+k][i] for k in ('qacc','qacc_smooth','qfrc_smooth','efc_force',
+                    'qfrc_constraint','efc_J','efc_aref')}
+                result=read_wp2_solve(pick(solver,i),raw['.qM'][i],trace,research_cap=12,
+                    research_wide=True,vectorized=True,search_rule=WP5_R5_SEARCH_RULE)
+                row['independent_solve_review']={k:result.get(k) for k in ('measurement_valid',
+                    'decision_agreement','frozen_gradient_comparison','frozen_returned_balance_comparison',
+                    'independent_scaled_gradient','boundary_residual_max')}
+            except (ValueError,KeyError,TypeError,FloatingPointError,OverflowError) as exc:
+                row['independent_reader_error']=type(exc).__name__+': '+str(exc)[:1024]
+            rows.append(row)
+    return dict(schema='LF1_STAGE1_FIRST_SOLVE_ATTRIBUTION_1',plan_sha256=plan_sha256,
+        source=plan['source'],shard=shard,control=0,substep=0,stage=1,
+        failed_scan_lanes=[i for i,c in enumerate(codes) if c==1],data_schema_ok=schema_ok,
+        rows=rows,meaninertia_model_identity_verified=False,
+        physical_pre_sha256=receipts['physical_pre_00.leaf']['sha256'],
+        physical_packet_sha256=receipts['physical_packet_00.leaf']['sha256'],
+        new_forward_calls=0,new_integrations=0,optimizer_updates=0,
+        runtime_authorized=False,retry_allowed=False)
+
+
 def read_wp5_hardware_profile(slot,auth,seal,child,contract,argv):
     """Cold read of a bounded zero-update hardware screening session.
 
