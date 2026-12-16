@@ -476,58 +476,8 @@ def read_restored_carry(out,receipts,expected,*,cap=PACKET_CAP):
     return raw
 
 
-def continuation_boundary_manifest(path,np,receipt,boundary_raw,boundary_sha256,*,rollout,plan,parent):
-    """Cold verify checkpoint bytes against the independently pinned index.
-
-    Does not allocate a second device carry. Native typed restore remains a
-    separate check at admission/restart. No runtime or deletion authority.
-    """
-    path=directory(path)
-    expected=_continuation_layout(LANES,rollout)
-    need(digest(plan) and digest(parent) and digest(boundary_sha256),
-         'continuation checkpoint boundary pin')
-    m=manifest(path/'manifest.json',receipt,MANIFEST_CAP)
-    need(set(m)=={'schema','plan','parent','lanes','counters','learner','shards',
-                 'logical_bytes','stored_bytes'} and m['schema']==CONTINUATION_SCHEMA and
-         (m['plan'],m['parent'],m['lanes'],m['counters'])==(plan,parent,LANES,expected)
-         and type(m['shards']) is list and len(m['shards'])==LANES//CONTINUATION_SHARD,
-         'continuation checkpoint boundary manifest')
-    _,_,groups=read_state(np,boundary_raw,boundary_sha256,rollout,continuation=True)
-    env=groups['environment']
-    index=env["['environment']['shard_sha256']"];plan_id=env["['environment']['plan_sha256']"]
-    need(index.shape==(LANES//CONTINUATION_SHARD,32) and index.dtype==np.uint8 and
-         plan_id.shape==(32,) and plan_id.dtype==np.uint8 and plan_id.tobytes()==bytes.fromhex(plan),
-         'continuation boundary hash index')
-    names={'manifest.json','learner.leaf'}|{'carry_%03d.leaf'%i for i in range(len(index))}
-    need({p.name for p in path.iterdir()}==names,'continuation checkpoint boundary inventory')
-    logical=stored=0
-    def get(name,row):
-        nonlocal logical,stored
-        need(type(row) is dict and set(row)=={'receipt','logical_bytes','logical_sha256'} and
-             type(row['logical_bytes']) is int and 0<row['logical_bytes']<=PACKET_CAP and
-             digest(row['logical_sha256']),'continuation checkpoint packet metadata')
-        raw=read_wp5_packet(path/name,row['receipt'],PACKET_CAP)
-        need(len(raw)==row['logical_bytes'] and sha(raw)==row['logical_sha256'],
-             'continuation checkpoint packet identity')
-        logical+=len(raw);stored+=row['receipt']['bytes']
-        return raw
-    _,leaves=decode_leaf_packet(np,get('learner.leaf',m['learner']))
-    exact({k:v for group,items in groups.items() if group!='environment'
-           for k,v in items.items()},leaves,'continuation accepted learner bytes')
-    for i,row in enumerate(m['shards']):
-        need(type(row) is dict and set(row)=={'offset','lanes','receipt','logical_bytes','logical_sha256'} and
-             (row['offset'],row['lanes'])==(i*CONTINUATION_SHARD,CONTINUATION_SHARD) and
-             row['logical_sha256']==bytes(index[i]).hex(),'continuation accepted carry index')
-        get('carry_%03d.leaf'%i,{k:v for k,v in row.items() if k not in ('offset','lanes')})
-    need((logical,stored)==(m['logical_bytes'],m['stored_bytes']),'continuation checkpoint byte accounting')
-    return dict(counters=expected,boundary_sha256=boundary_sha256,checkpoint=receipt,
-                plan=plan,parent=parent,logical_bytes=logical,stored_bytes=stored,
-                full_carry_hashes_verified=True,shared_learner_exact=True,
-                typed_device_restore_verified=False,committed=False,runtime_authorized=False)
-
-
 def restore_continuation_state(path,jax,np,receipt,learner_template,shard_template,device,
-                               *,lanes,rollout,plan,parent,boundary_raw=None,boundary_sha256=None):
+                               *,lanes,rollout,plan,parent,boundary_raw=None,boundary_sha256=None,verify_only=False):
     """Cold typed restore, requiring independently pinned manifest/lineage.
 
     Returns shared learner and ordered device shards, never a giant packet.
@@ -548,8 +498,10 @@ def restore_continuation_state(path,jax,np,receipt,learner_template,shard_templa
     need({p.name for p in path.iterdir()}==names,'continuation checkpoint file inventory')
     # When admitting a real successor, bind the full checkpoint to the
     # independently reviewed indexed transaction boundary, not just counters.
-    need((boundary_raw is None)==(boundary_sha256 is None),
-         'continuation checkpoint boundary argument pair')
+    need((boundary_raw is None)==(boundary_sha256 is None) and type(verify_only) is bool
+         and (not verify_only or (boundary_raw is not None and
+              learner_template is None and shard_template is None and device is None)),
+         'continuation checkpoint boundary/verification scope')
     boundary=None
     if boundary_raw is not None:
         need(lanes==LANES and digest(boundary_sha256),'continuation production boundary scope')
@@ -577,9 +529,10 @@ def restore_continuation_state(path,jax,np,receipt,learner_template,shard_templa
             _,leaves=decode_leaf_packet(np,raw)
             exact({k:v for group,items in boundary.items() if group!='environment'
                    for k,v in items.items()},leaves,'continuation accepted learner bytes')
-        return restore_continuation_packet(jax,np,raw,template,device)
+        return None if verify_only else restore_continuation_packet(jax,np,raw,template,device)
     learner=get('learner.leaf',m['learner'],learner_template)
-    need(continuation_learner_identity(jax,np,learner)==expected,'continuation restored counters')
+    if not verify_only:
+        need(continuation_learner_identity(jax,np,learner)==expected,'continuation restored counters')
     parts=[];keys=set()
     for i,row in enumerate(m['shards']):
         need(type(row) is dict and set(row)=={'offset','lanes','receipt','logical_bytes','logical_sha256'} and
@@ -587,9 +540,15 @@ def restore_continuation_state(path,jax,np,receipt,learner_template,shard_templa
              'continuation checkpoint shard order')
         shard=get('carry_%03d.leaf'%i,{k:v for k,v in row.items() if k not in ('offset','lanes')},
                   shard_template)
-        ids=continuation_shard_keys(np,shard)
-        need(len(set(ids))==len(ids) and not keys.intersection(ids),
-             'continuation restored duplicate reset key')
-        keys.update(ids);parts.append(shard)
+        if not verify_only:
+            ids=continuation_shard_keys(np,shard)
+            need(len(set(ids))==len(ids) and not keys.intersection(ids),
+                 'continuation restored duplicate reset key')
+            keys.update(ids);parts.append(shard)
     need(logical==m['logical_bytes'] and stored==m['stored_bytes'],'continuation byte accounting')
+    if verify_only:
+        return dict(counters=expected,boundary_sha256=boundary_sha256,checkpoint=receipt,
+                    plan=plan,parent=parent,logical_bytes=logical,stored_bytes=stored,
+                    full_carry_hashes_verified=True,shared_learner_exact=True,
+                    typed_device_restore_verified=False,committed=False,runtime_authorized=False)
     return learner,tuple(parts)
