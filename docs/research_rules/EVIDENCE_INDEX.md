@@ -1875,3 +1875,6 @@ B3 CPU bridge STOP /data/nguyenbui/iarl/iarl_v1_b3_integration_bMKmH1DT/bank.log
 
 ### B3-R2 independent archive review
 Owner archive SHA256 e47b8c502d3a8e91c49ae6aa30298de08bb3c87f7b1e811ff877035d18463eb6, integration.log cc405146525499b18523ecfb75f24d63ff4b4243b8109bb55863516e19595b1c, bank.log fb3e5f9e68aa6020299434448758a47e528f18069b70fe349ec5b1ead2af6a01, bank_attribution.json c5af258a546d10218f2cf2a0b13e6b8505f0914733cbeb66e1d79b697487e578, final_projection.log f70efb8a7d749d51af5ee91e4f22e4097876cff6d6ec297b81c4808585dd0db1; plan.log 1254a889bd2e6e248160576643f3a11646549c26e5d2cde8bdfd5d46eaaf69df. All 384 rows independently parsed. Physical STOP retained; no new empirical admission.
+
+### B3-R2 archive independent readback
+Archive 745608b9acb8cacd96c2c32033caf0dcb44a3795117fcdbc44bbf1f19d2cc4e1; qualification.log 6de8d27f1205182f778eab1dbceffb0f111306e450ad7ed7618f988e99e5ff7d; abi.json 1771eb045490e0ded30b71af201b32354d0b5ae3cab4bea816a43bd2c5414118; bank_attribution.json b83a42d4c39338d01fe868c64b4fbe097c6a1f59ab31140db0154214cd7f03b1. All 384 rows independently parsed; retained physical STOP, no training.

@@ -813,6 +813,38 @@ class TerrainRecoveryTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError,'B3_BRIDGE_BALANCE'):
                 b3_bridge_order(sides)
 
+    def test_b3_static_target_affine_inverse_and_no_mutation(self):
+        from .terrain_recovery import b3_static_target
+        rng=np.random.default_rng(2602180)
+        gear=rng.choice([-2.,-1.,1.,2.],29)
+        gain=rng.uniform(30.,200.,29)
+        bias=np.column_stack((rng.uniform(-2.,2.,29),-gain,rng.uniform(-5.,0.,29)))
+        length=rng.uniform(-.20,.20,29);velocity=rng.uniform(-.1,.1,29)
+        desired=rng.uniform(-.6,.6,29)
+        tau=gear*(gain*desired+bias[:,0]+bias[:,1]*length+bias[:,2]*velocity)
+        lo=np.full(29,-1.);hi=np.full(29,1.);copy=tau.copy()
+        target=b3_static_target(np,tau,gear,gain,bias,length,velocity,lo,hi)
+        np.testing.assert_allclose(target,desired,rtol=0,atol=1e-12)
+        np.testing.assert_array_equal(tau,copy)
+        np.testing.assert_array_equal(lo,np.full(29,-1.))
+        np.testing.assert_array_equal(hi,np.full(29,1.))
+
+    def test_b3_static_target_saturation_and_fail_closed(self):
+        from .terrain_recovery import b3_static_target
+        g=np.ones(29);gain=np.full(29,50.)
+        bias=np.column_stack((np.zeros(29),-gain,np.zeros(29)))
+        zero=np.zeros(29);lo=np.full(29,-1.);hi=np.full(29,1.)
+        target=b3_static_target(np,np.where(np.arange(29)%2,1e4,-1e4),
+                                g,gain,bias,zero,zero,lo,hi)
+        np.testing.assert_allclose(target,np.where(np.arange(29)%2,.94,-.94),rtol=0,atol=1e-12)
+        for bad in (np.zeros(29),np.full(29,np.nan)):
+            with self.assertRaisesRegex(ValueError,'B3_STATIC_ACTUATOR_OPERANDS'):
+                b3_static_target(np,zero,bad,gain,bias,zero,zero,lo,hi)
+        with self.assertRaisesRegex(ValueError,'B3_STATIC_ACTUATOR_OPERANDS'):
+            b3_static_target(np,zero,g,np.zeros(29),bias,zero,zero,lo,hi)
+        with self.assertRaisesRegex(ValueError,'B3_STATIC_ACTUATOR_OPERANDS'):
+            b3_static_target(np,zero,g,gain,bias,zero,zero,lo,lo+.10)
+
 
 if __name__=="__main__":
     unittest.main()

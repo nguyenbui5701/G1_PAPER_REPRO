@@ -869,6 +869,14 @@ def make_b3_plan():
             bank_poses=4,bank_attempt_cap=384,bank_settle_seconds=.8,
             bank_side_attempt_cap=192,bank_seed_method='bounded COM/sole/opposite-shin FK fit',
             bank_fk_max_nfev=32,bank_seed_margin_cap_rad=.12,
+            bank_static_method='native inverse statics; bounded affine PD preload; native forward readback',
+            bank_static_max_nfev=24,bank_static_target_margin_rad=.06,
+            bank_r2_stop=dict(archive_sha256='745608b9acb8cacd96c2c32033caf0dcb44a3795117fcdbc44bbf1f19d2cc4e1',
+                source='85466cd3bbbe9ff9409792ccb5ff0a7ae0065501',
+                qualification_sha256='6de8d27f1205182f778eab1dbceffb0f111306e450ad7ed7618f988e99e5ff7d',
+                abi_sha256='1771eb045490e0ded30b71af201b32354d0b5ae3cab4bea816a43bd2c5414118',
+                attribution_sha256='b83a42d4c39338d01fe868c64b4fbe097c6a1f59ab31140db0154214cd7f03b1',
+                attempted=384,admitted=0,matching_side=9,zero_sgd=True),
             prior_bank_stop=dict(archive_sha256='e47b8c502d3a8e91c49ae6aa30298de08bb3c87f7b1e811ff877035d18463eb6',
                 source='46ed97941db78b7df38317b41fc340724573d6e7',
                 integration_head='67d87a657f730ee5e67d20304017aefdec22da83',
@@ -1665,6 +1673,26 @@ def b3_read_bank(slot,plan,name,pin):
          np.all(x['ctrl']>=lo+.05-1e-6) and np.all(x['ctrl']<=hi-.05+1e-6),'B3_BANK_ACTUAL_MARGIN')
     for i,w in enumerate(x['contact_witnesses']):
         bw=w['bodyweight_n']
+        for key,size in (('static_initial_root_wrench',6),('static_root_wrench',6),
+                         ('static_inverse_loads_n',3),('static_forward_qacc_root',6),
+                         ('static_seed_qpos',36),('static_seed_ctrl',29),
+                         ('settled_qpos',36),('settled_qvel',35),('settled_ctrl',29)):
+            a=np.asarray(w[key])
+            need(a.shape==(size,) and np.isfinite(a).all(),'B3_STATIC_WITNESS_'+key)
+        need(np.array_equal(np.asarray(w['settled_qpos'],np.float32)[2:],x['qpos'][i,2:]) and
+             np.array_equal(np.asarray(w['settled_qvel'],np.float32),x['qvel'][i]) and
+             np.array_equal(np.asarray(w['settled_ctrl'],np.float32),x['ctrl'][i]) and
+             np.array_equal(np.asarray(w['static_seed_ctrl'],np.float32),x['ctrl'][i]) and
+             np.array_equal(np.asarray(w['static_seed_ctrl']),np.asarray(w['settled_ctrl'])),
+             'B3_STATIC_SETTLED_BINDING')
+        vv=np.asarray(w['settled_qvel'])
+        need(abs(float(np.linalg.norm(vv[:6]))-w['root_speed'])<=1e-9 and
+             abs(float(np.max(np.abs(vv[6:])))-w['max_joint_speed'])<=1e-9,
+             'B3_STATIC_SPEED_READBACK')
+        sq=np.asarray(w['static_seed_qpos'][7:]);sc=np.asarray(w['static_seed_ctrl'])
+        need(abs(float(np.min(np.minimum(sq-lo,hi-sq)))-w['static_seed_position_margin'])<=1e-6 and
+             abs(float(np.min(np.minimum(sc-lo,hi-sc)))-w['static_seed_control_margin'])<=1e-6,
+             'B3_STATIC_SEED_MARGIN_READBACK')
         need(w['accepted'] is True and w['posture']=='bridge' and
              0<=w['attempt']<c['bank_attempt_cap'] and w['attempt']%2==i%2 and
              w['requested_side']==w['measured_side']==i%2 and
@@ -1673,6 +1701,14 @@ def b3_read_bank(slot,plan,name,pin):
                  w['fk_foot_up'],w['fk_estimated_pelvis_z'],w['initial_margin_rad'],
                  w['position_margin_rad'],w['control_margin_rad']]).all() and
              w['initial_margin_rad']>=.05-1e-6 and
+             1<=w['static_nfev']<=c['bank_static_max_nfev'] and
+             w['static_nfev']<=w['static_calls']<=17*c['bank_static_max_nfev']+2 and
+             np.isfinite([w['static_initial_cost'],w['static_cost'],w['static_joint_torque_error_max'],
+                 w['static_forward_qacc_joint_max'],w['static_seed_position_margin'],
+                 w['static_seed_control_margin']]).all() and
+             w['static_cost']<=w['static_initial_cost']+1e-6 and
+             w['static_seed_position_margin']>=.05-1e-6 and
+             w['static_seed_control_margin']>=c['bank_static_target_margin_rad']-1e-6 and
              0<=w['position_margin_joint']<29 and 0<=w['control_margin_joint']<29 and
              abs(w['min_target_position_margin_rad']-min(w['position_margin_rad'],w['control_margin_rad']))<=1e-12 and
              abs(w['position_margin_rad']-float(np.min(np.minimum(x['qpos'][i,7:]-lo,hi-x['qpos'][i,7:]))))<=1e-6 and
@@ -2893,7 +2929,7 @@ def main():
         import unittest
         suite=unittest.defaultTestLoader.loadTestsFromName('research.active_recovery.test_terrain_recovery.TerrainRecoveryTest')
         tests=unittest.TextTestRunner(verbosity=2).run(suite)
-        need(tests.wasSuccessful() and tests.testsRun>=49,'B3_FOCUSED_REGRESSIONS')
+        need(tests.wasSuccessful() and tests.testsRun>=51,'B3_FOCUSED_REGRESSIONS')
         plan=make_b3_plan()
         raw=canonical(plan);digest=sha(raw)
         path=STORAGE/('iarl_v1_terrain_plan_'+digest+'.json')

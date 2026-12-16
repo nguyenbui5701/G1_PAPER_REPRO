@@ -1717,6 +1717,124 @@ def b3_balanced_bridge_seed(mujoco,model,d,q,lo,hi,feet,shins,plant,rng):
                 initial_margin_rad=float(min(np.min(d.qpos[7:]-lo),np.min(hi-d.qpos[7:]))))
 
 
+def b3_static_target(np,tau,gear,gain,bias,length,velocity,lo,hi):
+    """Invert the pinned affine joint actuator, with interior control bounds.
+
+    No force is applied directly. Saturation is accounted for separately by
+    native mj_fwdActuation, not assumed absent from the analytical target.
+    """
+    tau,gear,gain,length,velocity,lo,hi=map(np.asarray,(tau,gear,gain,length,velocity,lo,hi))
+    bias=np.asarray(bias)
+    if (any(v.shape!=(29,) for v in (tau,gear,gain,length,velocity,lo,hi)) or
+        bias.shape!=(29,3) or not all(np.isfinite(v).all() for v in
+            (tau,gear,gain,bias,length,velocity,lo,hi)) or
+        np.any(np.abs(gear)<1e-12) or np.any(gain<=0) or np.any(hi-lo<=.12)):
+        raise ValueError('B3_STATIC_ACTUATOR_OPERANDS')
+    raw=(tau/gear-bias[:,0]-bias[:,1]*length-bias[:,2]*velocity)/gain
+    return np.clip(raw,lo+.06,hi-.06)
+
+
+def b3_static_actuator_abi(mujoco,model):
+    import numpy as np
+    if not (model.nu==29 and model.nq==36 and model.nv==35 and model.na==0 and
+        np.array_equal(model.jnt_qposadr[1:],np.arange(7,36)) and
+        np.array_equal(model.jnt_dofadr[1:],np.arange(6,35)) and
+        np.array_equal(model.actuator_trnid[:,0],np.arange(1,30)) and
+        np.all(model.actuator_trntype==int(mujoco.mjtTrn.mjTRN_JOINT)) and
+        np.all(model.actuator_dyntype==int(mujoco.mjtDyn.mjDYN_NONE)) and
+        np.all(model.actuator_gaintype==int(mujoco.mjtGain.mjGAIN_FIXED)) and
+        np.all(model.actuator_biastype==int(mujoco.mjtBias.mjBIAS_AFFINE)) and
+        np.all(model.actuator_gear[:,1:]==0)):
+        raise RuntimeError('B3_STATIC_ACTUATOR_ABI')
+    return (model.actuator_gear[:,0].copy(),model.actuator_gainprm[:,0].copy(),
+            model.actuator_biasprm[:,:3].copy())
+
+
+def b3_static_bridge_seed(mujoco,model,d,lo,hi,feet,shins,plant,actuator):
+    """Fit a contact-aware approximate static equilibrium at the FK seed.
+
+    Inverse dynamics requests zero acceleration; unactuated root wrench and
+    unrealizable joint torques are residuals, never externally applied.
+    Only seed pose/PD target change before native settling. Contact topology
+    and solver regularization can make this fit imperfect; no PASS is inferred.
+    """
+    import numpy as np
+    from scipy.optimize import least_squares
+    gear,gain,bias=actuator
+    low,high=b3_seed_bounds(np,lo,hi)
+    q0=d.qpos.copy()
+    # Start near the actual contact plane, not above it. Bounded seed-only
+    # displacement; the unchanged forward settle determines admissibility.
+    q0[2]-=.003
+    ids=np.r_[np.arange(7,19),21]
+    if any(int(model.jnt_qposadr[i])!=i+6 for i in range(1,30)):
+        raise RuntimeError('B3_STATIC_JOINT_ABI')
+    n=len(ids)
+    lower=np.r_[q0[2]-.025,[-.12,-.12],np.maximum(low[ids-7],q0[ids]-.18)]
+    upper=np.r_[q0[2]+.020,[.12,.12],np.minimum(high[ids-7],q0[ids]+.18)]
+    if np.any(lower>=upper):
+        raise RuntimeError('B3_STATIC_SEED_BOUNDS')
+    x0=np.clip(np.r_[q0[2],0.,0.,q0[ids]],lower,upper)
+    bw=float(model.body_mass.sum()*abs(model.opt.gravity[2]))
+    foot,shin=feet[plant],shins[1-plant]
+    floor=model.geom('floor').id
+    calls=0
+    def evaluate(x):
+        nonlocal calls
+        calls+=1
+        d.qpos[:]=q0;d.qpos[2]=x[0];d.qpos[ids]=x[3:]
+        # Compose a small roll/pitch correction with the FK seed quaternion.
+        cr,sr=np.cos(x[1]*.5),np.sin(x[1]*.5)
+        cp,sp=np.cos(x[2]*.5),np.sin(x[2]*.5)
+        dq=np.array([cr*cp,sr*cp,cr*sp,-sr*sp])
+        mujoco.mju_mulQuat(d.qpos[3:7],q0[3:7],dq)
+        d.qvel[:]=0.;d.qacc[:]=0.;d.qacc_warmstart[:]=0.
+        d.ctrl[:]=d.qpos[7:]
+        mujoco.mj_inverse(model,d)
+        required=d.qfrc_inverse.copy()
+        loads=np.zeros(3)
+        for i,c in enumerate(d.contact):
+            if floor not in (c.geom1,c.geom2) or c.efc_address<0:continue
+            g=c.geom2 if c.geom1==floor else c.geom1
+            force=np.zeros(6);mujoco.mj_contactForce(model,d,i,force)
+            loads[0 if g==foot else 1 if g==shin else 2]+=max(0.,float(force[0]))
+        d.ctrl[:]=b3_static_target(np,required[6:],gear,gain,bias,d.actuator_length,
+                                  d.actuator_velocity,lo,hi)
+        mujoco.mj_fwdActuation(model,d)
+        actual=d.qfrc_actuator.copy()
+        residual=required-actual
+        normal=d.geom_xmat[foot].reshape(3,3)[:,2]
+        r=np.r_[4.*residual[:3]/bw,4.*residual[3:6]/(.25*bw),
+                residual[6:]/10.,2.*(loads[:2]/bw-np.array([.65,.35])),
+                4.*loads[2]/bw,normal[:2]/.15,max(0.,.95-normal[2])/.1,
+                max(0.,.32-x[0])/.04,max(0.,x[0]-.52)/.04,
+                .10*(x-x0)/np.r_[.025,.12,.12,np.full(n,.18)]]
+        if not np.isfinite(r).all():raise RuntimeError('B3_STATIC_NONFINITE')
+        return r,required,actual,loads
+    r0,required0,_,_=evaluate(x0)
+    fit=least_squares(lambda x:evaluate(x)[0],x0,bounds=(lower,upper),
+                      max_nfev=24,ftol=1e-5,xtol=1e-5,gtol=1e-5)
+    r,required,actual,loads=evaluate(fit.x)
+    # Validate the actual forward acceleration of the seed using only native
+    # control. This is a diagnostic, not a replacement for physical settling.
+    if np.any(d.qfrc_applied!=0) or np.any(d.xfrc_applied!=0):
+        raise RuntimeError('B3_STATIC_EXTERNAL_FORCE')
+    d.qacc_warmstart[:]=0.
+    mujoco.mj_forward(model,d)
+    if not np.isfinite(d.qacc).all():raise RuntimeError('B3_STATIC_FORWARD_NONFINITE')
+    return dict(static_nfev=int(fit.nfev),static_calls=calls,
+        static_initial_cost=float(.5*r0@r0),static_cost=float(.5*r@r),
+        static_initial_root_wrench=required0[:6].tolist(),
+        static_root_wrench=required[:6].tolist(),
+        static_joint_torque_error_max=float(np.max(np.abs(required[6:]-actual[6:]))),
+        static_inverse_loads_n=loads.tolist(),
+        static_forward_qacc_root=d.qacc[:6].tolist(),
+        static_forward_qacc_joint_max=float(np.max(np.abs(d.qacc[6:]))),
+        static_seed_position_margin=float(np.min(np.minimum(d.qpos[7:]-lo,hi-d.qpos[7:]))),
+        static_seed_control_margin=float(np.min(np.minimum(d.ctrl-lo,hi-d.ctrl))),
+        static_seed_qpos=d.qpos.tolist(),static_seed_ctrl=d.ctrl.tolist())
+
+
 def build_crouch_bank(mujoco,model,*,seed,model_sha256,per_posture=4,posture='crouch'):
     """Physical crouch or bilateral shin-supported kneel starts.
     Same native PD settling; no reference motion or reset earns success."""
@@ -1735,6 +1853,7 @@ def build_crouch_bank(mujoco,model,*,seed,model_sha256,per_posture=4,posture='cr
     lo=np.maximum(model.jnt_range[1:,0],model.actuator_ctrlrange[:,0])
     hi=np.minimum(model.jnt_range[1:,1],model.actuator_ctrlrange[:,1])
     if np.any(lo>=hi):raise RuntimeError('CROUCH_TARGET_BOUNDS')
+    actuator=b3_static_actuator_abi(mujoco,model) if bridge else None
     joints={name:model.joint(name).qposadr[0] for name in
         [side+'_'+part+'_joint' for side in ('left','right') for part in ('hip_pitch','knee','ankle_pitch')]}
     qs=[];vs=[];ctrls=[];rows=[];bridge_sides=[]
@@ -1787,7 +1906,9 @@ def build_crouch_bank(mujoco,model,*,seed,model_sha256,per_posture=4,posture='cr
                 low=float(d.geom_xpos[g,2]-model.geom_size[g,0]-abs(d.geom_xmat[g].reshape(3,3)[2,2])*model.geom_size[g,1])
                 clearance=min(clearance,low)
         d.qpos[2]+=.002-clearance
-        mujoco.mj_forward(model,d)
+        if bridge:
+            seed_fit.update(b3_static_bridge_seed(mujoco,model,d,lo,hi,feet,shins,plant,actuator))
+        else:mujoco.mj_forward(model,d)
         for _ in range(round(.8/model.opt.timestep)):mujoco.mj_step(model,d)
         mujoco.mj_forward(model,d)
         loads={g:0. for g in feet};shin_loads={g:0. for g in shins}
@@ -1831,7 +1952,8 @@ def build_crouch_bank(mujoco,model,*,seed,model_sha256,per_posture=4,posture='cr
             ctrl_margin=np.minimum(d.ctrl-lo,hi-d.ctrl)
             row.update(requested_side=plant,measured_side=int(side),**seed_fit,
                 position_margin_rad=float(np.min(q_margin)),position_margin_joint=int(np.argmin(q_margin)),
-                control_margin_rad=float(np.min(ctrl_margin)),control_margin_joint=int(np.argmin(ctrl_margin)))
+                control_margin_rad=float(np.min(ctrl_margin)),control_margin_joint=int(np.argmin(ctrl_margin)),
+                settled_qpos=d.qpos.tolist(),settled_qvel=d.qvel.tolist(),settled_ctrl=d.ctrl.tolist())
         print('RECOVERY_INTERMEDIATE_ATTEMPT',seed,row,flush=True)
         if ok:
             q=d.qpos.copy();q[:2]=0.
