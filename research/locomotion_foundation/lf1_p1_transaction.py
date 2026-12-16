@@ -1096,13 +1096,13 @@ def make_bound_collector(jax,jp,types,env,ledger,*,reset_failure=None,contact_fa
                              operation=ledger,reset_failure=reset_failure,contact_failure=contact_failure)
 
 
-def _stop_log_bytes(path):
+def _stop_log_bytes(path,*,cap=MANIFEST_CAP):
     """Bounded regular-file read including zero-byte journals; no repair."""
     fd=os.open(path,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK)
     with os.fdopen(fd,'rb') as f:
         a=os.fstat(f.fileno())
-        need(stat.S_ISREG(a.st_mode) and 0<=a.st_size<=MANIFEST_CAP,'STOP log type/bound')
-        raw=f.read(MANIFEST_CAP+1)
+        need(type(cap) is int and 0<cap<=128<<20 and stat.S_ISREG(a.st_mode) and 0<=a.st_size<=cap,'STOP log type/bound')
+        raw=f.read(cap+1)
         b=os.fstat(f.fileno())
         need(len(raw)==a.st_size and
              (a.st_dev,a.st_ino,a.st_size,a.st_mtime_ns,a.st_ctime_ns)==
@@ -3422,7 +3422,7 @@ def _scientific_worker_candidate(root,c,out,*,block,snapshot,seed_plan,snapshot_
 
 
 def _run_monitored_child(out,argv,*,cwd,environ,sample,deadline_seconds,
-                         interval_seconds,log_cap,deadline_at=None,exit_grace_seconds=0.):
+                         interval_seconds,log_cap,deadline_at=None,exit_grace_seconds=0.,resource_cap=MANIFEST_CAP):
     """Host process primitive for future supervisor, no native authorization.
 
     All resource inputs must be bound to the frozen production contract by
@@ -3442,6 +3442,7 @@ def _run_monitored_child(out,argv,*,cwd,environ,sample,deadline_seconds,
     need(all(type(x) in (int,float) and math.isfinite(x) and x>0
              for x in (deadline_seconds,interval_seconds)) and
          type(log_cap) is int and 0<log_cap<=MANIFEST_CAP and
+         type(resource_cap) is int and MANIFEST_CAP<=resource_cap<=128<<20 and
          type(exit_grace_seconds) in (int,float) and math.isfinite(exit_grace_seconds)
          and 0<=exit_grace_seconds<=2.,'child resource bounds')
     out=directory(out)
@@ -3469,7 +3470,7 @@ def _run_monitored_child(out,argv,*,cwd,environ,sample,deadline_seconds,
                 row=sample()
                 need(type(row) is dict,'resource sample schema')
                 raw=canonical(dict(elapsed=time.monotonic()-start,sample=row))+b'\n'
-                need(len(raw)<=65536 and resource.tell()+len(raw)<=MANIFEST_CAP,
+                need(len(raw)<=65536 and resource.tell()+len(raw)<=resource_cap,
                      'resource evidence cap')
                 need(resource.write(raw)==len(raw),'resource evidence write')
                 resource.flush();os.fsync(resource.fileno());samples+=1
@@ -3548,7 +3549,7 @@ def _run_monitored_child(out,argv,*,cwd,environ,sample,deadline_seconds,
         for name in ('worker.log','resource.jsonl'):
             path=out/name
             if path.exists():
-                raw=_stop_log_bytes(path)
+                raw=_stop_log_bytes(path,cap=resource_cap if name=='resource.jsonl' else MANIFEST_CAP)
                 logs[name]=dict(bytes=len(raw),sha256=sha(raw))
         # Zero exit is insufficient if final log/reap/hash exceeded deadline.
         if error is None and time.monotonic()>=deadline:
@@ -4154,7 +4155,12 @@ def gradient_resource_reader(raw,contract,*,wp5=False,pilot_plan=None):
     if wp5:
         from .lf1_r4_candidate import wp5_contract
         deadline=wp5_contract()['deadline_seconds']
-    need(type(raw) is bytes and 0<len(raw)<=res['log_bytes'] and raw.endswith(b'\n'),
+    cap=res['log_bytes']
+    if pilot_plan is not None and pilot_plan.get('scope')=='LF1_WP5_TRAINED_PARENT_CONTINUATION_1':
+        from .lf1_r4_candidate import wp5_contract
+        need(pilot_plan==wp5_contract(continuation=True),'WP5 continuation resource reader contract')
+        deadline=pilot_plan['deadline_seconds'];cap=pilot_plan['monitor_resource_bytes']
+    need(type(raw) is bytes and 0<len(raw)<=cap and raw.endswith(b'\n'),
          'gradient resource evidence bound')
     elapsed=[];used=[];host=[]
     for line in raw.splitlines():
@@ -4405,7 +4411,8 @@ def read_gradient_monitor(out,argv,contract,dispatch_sha,child_sha,*,wp5=False,p
          supervisor_pid=d['supervisor_pid'],runtime_authorized=False)),'gradient dispatch identity')
     artifacts={}
     for name in ('resource.jsonl','worker.log'):
-        raw=_stop_log_bytes(out/name)
+        cap=(pilot_plan.get('monitor_resource_bytes',MANIFEST_CAP) if pilot_plan is not None and name=='resource.jsonl' else MANIFEST_CAP)
+        raw=_stop_log_bytes(out/name,cap=cap)
         artifacts[name]=dict(bytes=len(raw),sha256=sha(raw))
         if name=='resource.jsonl':resources=gradient_resource_reader(raw,contract,wp5=wp5,pilot_plan=pilot_plan)
         else:warnings=gradient_warning_attribution(raw)
