@@ -37,6 +37,24 @@ class TerrainRecoveryTest(unittest.TestCase):
         self.assertEqual(loads['terrain_nonfoot_normal_n'],26.)
         self.assertEqual(loads['terrain_bodyweight_n'],30.)
 
+    def test_b_other_ground_metric_float_and_reset_gate(self):
+        from types import SimpleNamespace as NS
+        env=NS(_floor_geom_id=0,_feet_geom_id=[1,2],_left_shin_geom_id=3,_right_shin_geom_id=4,
+            mjx_model=NS(body_mass=np.array([0.,3.]),opt=NS(gravity=np.array([0.,0.,-10.]))))
+        c=NS(geom=np.array([[0,3],[0,4],[0,5]]),efc_address=np.array([0,4,-1]),
+            dim=np.array([3,3,3]),dist=np.zeros(3),includemargin=np.zeros(3))
+        d=NS(contact=c,efc_force=np.ones(12,np.float32))
+        clean=recovery_contact_loads(np,env,d,kneel=True)['terrain_other_ground_active']
+        c.efc_address[2]=8
+        blocked=recovery_contact_loads(np,env,d,kneel=True)['terrain_other_ground_active']
+        self.assertEqual(clean.dtype,np.float32)
+        self.assertEqual(blocked.dtype,np.float32)
+        self.assertEqual(clean,0.)
+        self.assertEqual(blocked,1.)
+        self.assertTrue(clean==0.)
+        self.assertFalse(blocked==0.)
+        self.assertEqual((np.zeros_like(clean)+blocked*np.float32(1.)).dtype,np.float32)
+
     def test_progressive_mapping_bounded_and_nominal_exact(self):
         default=np.array([0.,.4,-.3],np.float32)
         action=np.array([1.,1.,-1.],np.float32)
