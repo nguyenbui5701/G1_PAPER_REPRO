@@ -2379,7 +2379,7 @@ class WP5Rollout:
         """Use for initial write_state before collection and for both later edges."""
         return dict(state,environment=self.boundary_index(end,state['environment']))
 
-    def audit(self,api,state,path,*,journal=None):
+    def audit(self,api,state,path,*,journal=None,local_rollout=0):
         """Connect the same candidate policy, actual capture and transaction inputs."""
         need(not self.pilot_held or (self.pilot_native and journal is not None),'WP5 pilot learning audit HOLD')
         from .lf1_p1 import PreSGDCapture
@@ -2388,7 +2388,19 @@ class WP5Rollout:
             from .lf1_r4_candidate import wp5_live_worker
             wp5_live_worker(capture=self.parts[0][0],plan_sha256=self.plan)
             need(hasattr(self,'_learner'),'WP5 scratch learner initialization required')
-        need(self.phase=='ready' and state['rollouts']==0,'WP5 fresh audit only')
+        continuation=getattr(self,'continuation_held',False)
+        need(type(local_rollout) is int and 0<=local_rollout<ROLLOUTS and
+             (continuation or local_rollout==0),'WP5 audit local rollout')
+        if continuation:
+            from .lf1_p1_state import continuation_learner_identity
+            continuation_learner_identity(self.jax,self.np,{k:v for k,v in state.items() if k!='environment'})
+            need(journal is not None and hasattr(self,'_learner'),
+                 'WP5 continuation requires bound persistent learner and journal')
+            h=journal.expected_header
+            need(state['rollouts']==1+(h['block']-1)*ROLLOUTS+local_rollout,
+                 'WP5 continuation audit counters')
+        else:need(state['rollouts']==0,'WP5 fresh audit only')
+        need(self.phase=='ready','WP5 audit phase')
         from .lf1_r4_solver_exit_witness import wp5_reader_group
         try:
             with wp5_reader_group(live=True):
@@ -2400,8 +2412,9 @@ class WP5Rollout:
                 capture=PreSGDCapture(path,self.jax,self.np,self.inputs['model'],self.limits,
                                       lanes=self.lanes,research_projection=True,wp5=self)
                 if self.parts[0][0].external:
-                    need(Path(path).resolve()==self.parts[0][0].out.parent/'rollout_00',
-                         'WP5 reserved pre-SGD output')
+                    expected=(self.parts[0][0].out.parent.parent/('rollout_%02d'%local_rollout)
+                              if continuation else self.parts[0][0].out.parent/'rollout_00')
+                    need(Path(path).resolve()==expected,'WP5 reserved pre-SGD output')
                 result=audit(state,self.collect,capture=capture)
                 self.check_resources()
                 path=Path(path)
@@ -2422,12 +2435,16 @@ class WP5Rollout:
                 return _candidate_rollout(self.jax,self.jp,self.np,api['optax'],api['stats'],
                     api['losses'],network,state,result,root=path.parent,rollout_path=path,
                     manifest_receipt=receipt,model=self.inputs['model'],limits=self.limits,
-                    journal=journal,local_rollout=0,wp5=self)
+                    journal=journal,local_rollout=local_rollout,wp5=self)
         except BaseException as exc:
             self.stop(exc)
             raise
 
-    def transaction(self,api,state,header):
+    def transaction(self,api,state,header,*,journal=None,local_rollout=0,previous=None):
+        if getattr(self,'continuation_held',False):
+            return self._continuation_transaction(api,state,header,journal,local_rollout,previous)
+        need(journal is None and local_rollout==0 and previous is None,
+             'WP5 legacy transaction arguments')
         """Held single fresh rollout. Reopen the journal and independently
         replay the candidate outside the live reader group before returning.
         """
@@ -2461,6 +2478,113 @@ class WP5Rollout:
             self.check_resources()
             self.phase='reviewed'
             return candidate,dict(result,independent_review=review,committed=False)
+        except BaseException as exc:
+            self.stop(exc)
+            raise
+
+    def _continuation_transaction(self,api,state,header,journal,local_rollout,previous):
+        """One persistent-worker edge, using the existing audit and PPO body.
+
+        Still held until the distinct native continuation context is implemented.
+        A checkpoint sealed here is a reviewed worker boundary, not final
+        monitored supervisor acceptance or a grant for another invocation.
+        """
+        import time
+        from .lf1_p0 import CONTINUATION_JOURNAL,JournalWriter,read_journal,replay
+        from .lf1_p1_state import continuation_counters,PILOT_PARENT_FULLSTATE
+        from .lf1_p1_chain import write_continuation_state,restore_continuation_state
+        from .lf1_r4_candidate import wp5_live_worker,WP5_CONTINUATION_SCOPE
+        ctx=wp5_live_worker()
+        root=directory(ctx[2]);contract=ctx[3]['contract']
+        need(ctx[4]['scope']==WP5_CONTINUATION_SCOPE and
+             self.continuation_held and self.phase=='ready' and
+             self.plan==ctx[4]['plan_sha256']==header['contract'] and
+             header['schema']==CONTINUATION_JOURNAL and
+             type(journal) is JournalWriter and journal.expected_header==header and
+             journal.path==root/'journal.jsonl' and not journal.out.closed and
+             type(local_rollout) is int and 0<=local_rollout<ROLLOUTS and
+             self.parts[0][0].out.parent==root/('physical_%02d'%local_rollout)
+             and hasattr(self,'_learner'),'WP5 continuation live transaction')
+        started=time.monotonic()
+        try:
+            jax,np=self.jax,self.np
+            r=1+(header['block']-1)*ROLLOUTS+local_rollout
+            need(state['rollouts']==r,'WP5 continuation parent count')
+            before=pack(jax,np,self.boundary(state,False),CAP)
+            status=replay(header,journal.records)
+            need(status['completed_rollouts']==local_rollout and status['pending']=='collect'
+                 and read_journal(journal.path)==journal.records,'WP5 continuation journal prefix')
+            if local_rollout==0:
+                need(previous is None and header['block']==1 and header['lineage']==PILOT_PARENT_FULLSTATE['sha256']
+                     and header['initial']==sha(before),'WP5 exact initial continuation lineage')
+                parent=header['lineage']
+                states=_exclusive_directory(root/'states')
+                checkpoints=_exclusive_directory(root/'checkpoints')
+                first=write_state(states/'boundary_00.leaf',jax,np,self.boundary(state,False),r,continuation=True)
+            else:
+                states=directory(root/'states');checkpoints=directory(root/'checkpoints')
+                prev=manifest(checkpoints/('reviewed_%02d.json'%local_rollout),previous,MANIFEST_CAP)
+                need(prev['schema']=='LF1_CONTINUATION_REVIEWED_BOUNDARY_1' and prev['plan']==self.plan
+                     and prev['local_rollout']==local_rollout and prev['counters']==continuation_counters(r)
+                     and prev['journal_sha256']==status['journal_sha256'] and
+                     prev['boundary']['sha256']==sha(before),
+                     'WP5 preceding reviewed checkpoint continuity')
+                first=prev['boundary'];parent=prev['checkpoint']['sha256']
+                need(read_packet(states/('boundary_%02d.leaf'%local_rollout),first,CAP)==before,
+                     'WP5 previous accepted boundary bytes')
+                manifest(checkpoints/('rollout_%02d'%local_rollout)/'manifest.json',prev['checkpoint'],MANIFEST_CAP)
+            def space():
+                _,_,allocated,serialized=WP5EvidenceCapture.allocation(root)
+                fs=os.statvfs(root);free=fs.f_bavail*fs.f_frsize
+                need(max(allocated,serialized)+contract['stop_bytes']<=contract['attempt_bytes'] and
+                     free>=contract['reserve_bytes']+contract['stop_bytes'],
+                     'WP5 continuation block allocation STOP')
+                return dict(allocated_bytes=allocated,serialized_bytes=serialized,free_bytes=free)
+            space();self.check_resources()
+            journal.append(dict(kind='collect_begin',rollout=local_rollout,before=first['sha256']))
+            candidate,result=self.audit(api,state,root/('rollout_%02d'%local_rollout),
+                                        journal=journal,local_rollout=local_rollout)
+            records=read_journal(journal.path)
+            need(records==journal.records,'WP5 continuation durable journal drift')
+            chain={'boundary_%02d.leaf'%local_rollout:first,
+                   'collected_%02d.leaf'%local_rollout:result['collected'],
+                   'boundary_%02d.leaf'%(local_rollout+1):result['candidate']}
+            review=read_transaction(jax,np,root,local_rollout,header,records,result['transaction'],
+                                    chain,self.inputs['model'],self.limits,wp5=self)
+            counters=continuation_counters(r+1)
+            need(all(candidate[k]==v for k,v in counters.items()),'WP5 continuation candidate counters')
+            boundary=read_packet(states/('boundary_%02d.leaf'%(local_rollout+1)),result['candidate'],CAP)
+            learner={k:v for k,v in candidate.items() if k!='environment'}
+            shards=tuple(jax.tree_util.tree_map(lambda x:x[i:i+self.size],candidate['environment'])
+                         for i in range(0,self.lanes,self.size))
+            checkpoint_path=checkpoints/('rollout_%02d'%(local_rollout+1))
+            checkpoint=write_continuation_state(checkpoint_path,jax,np,learner,shards,
+                lanes=self.lanes,plan=self.plan,parent=parent,
+                storage_cap=contract['checkpoint_bytes'],reserve_bytes=contract['reserve_bytes'])
+            proof=restore_continuation_state(checkpoint_path,jax,np,checkpoint,None,None,None,
+                lanes=self.lanes,rollout=r+1,plan=self.plan,parent=parent,
+                boundary_raw=boundary,boundary_sha256=result['candidate']['sha256'],verify_only=True)
+            storage=space();self.check_resources()
+            if local_rollout+1==ROLLOUTS:
+                journal.append(dict(kind='snapshot',sha256=result['candidate']['sha256'],
+                    env_steps=counters['env_steps'],optimizer_updates=counters['optimizer_updates']))
+            status=replay(header,journal.records)
+            elapsed=time.monotonic()-started
+            need(elapsed>0,'WP5 continuation measured clock')
+            # The receipt is published only after independent transaction and
+            # lossless checkpoint verification; an interrupted edge has none.
+            record=dict(schema='LF1_CONTINUATION_REVIEWED_BOUNDARY_1',plan=self.plan,
+                local_rollout=local_rollout+1,counters=counters,parent=parent,
+                transaction=result['transaction'],boundary=result['candidate'],
+                checkpoint=checkpoint,checkpoint_proof=proof,journal_sha256=status['journal_sha256'],
+                elapsed_seconds=elapsed,transitions_per_second=ROWS/elapsed,storage=storage,
+                independent_transaction_review=True,committed=False,runtime_authorized=False)
+            pin=write_packet(checkpoints/('reviewed_%02d.json'%(local_rollout+1)),canonical(record),MANIFEST_CAP)
+            self.check_resources();space()
+            self.phase='reviewed'
+            print('LF1_CONTINUATION_REVIEWED_BOUNDARY '+canonical(dict(receipt=pin,**record)).decode(),flush=True)
+            return candidate,dict(result,independent_review=review,reviewed_boundary=pin,
+                                  checkpoint=checkpoint,committed=False)
         except BaseException as exc:
             self.stop(exc)
             raise
