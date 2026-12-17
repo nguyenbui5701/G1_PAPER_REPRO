@@ -84,4 +84,34 @@ class StageBConsolidatedTest(unittest.TestCase):
         branch=next(x for x in tree.body if isinstance(x,ast.If) and ast.unparse(x.test)=="mode == 'check'")
         self.assertIsInstance(branch.body[-1],ast.Return)
         self.assertFalse(any(isinstance(x,ast.Call) and isinstance(x.func,ast.Attribute) and x.func.attr=='train_recovery' for x in ast.walk(branch)))
+    def test_r3_retained_actual(self):
+        path=os.environ.get('BCL_R2_RUN')
+        if not path:self.skipTest('R2 archive not supplied')
+        x,raw,report=b.retained_r2_run(path)
+        self.assertTrue(x['accepted']);self.assertFalse(x['historical_r2_accepted']);self.assertEqual(x['new_authority_controls'],0)
+        self.assertEqual(len(report),4);self.assertTrue(all(len(v['first_confirmed_loss_tick'])==8 and all(v['first_confirmed_loss_tick']) for v in report.values()))
+    def test_r3_admission_not_retroactive(self):
+        a=summary(support=.79296875);c=summary(support=.78125,loaded=.15)
+        old=dict(b.authority_decision(a,c),clock_verified=True,dispatched_controls=512)
+        self.assertFalse(old['use_exploration']);self.assertTrue(b.r3_exploratory_admission(old)['accepted'])
+        c['support']=.76;old=dict(b.authority_decision(a,c),clock_verified=True,dispatched_controls=512)
+        with self.assertRaisesRegex(RuntimeError,'R3_EXPLORATORY_ADMISSION'):b.r3_exploratory_admission(old)
+    def test_r3_opportunity_confirmation(self):
+        import numpy as np
+        n=np.int32(0);seen=np.bool_(False)
+        for i in range(12):
+            n,seen,pulse,ph=b.opportunity_step(np,n,seen,np.bool_(True),np.bool_(True),.20,np.bool_(False))
+            self.assertEqual(bool(pulse),i==9);self.assertEqual(bool(seen),i>=9);self.assertEqual(sum(ph),1)
+        n,seen,pulse,ph=b.opportunity_step(np,n,seen,np.bool_(True),np.bool_(True),.50,np.bool_(True))
+        self.assertTrue(seen);self.assertEqual(n,0);self.assertEqual(tuple(ph),(False,False,True))
+    def test_r3_opportunity_interruption_and_nominal(self):
+        import numpy as np
+        n,seen,pulse,ph=b.opportunity_step(np,np.int32(9),np.bool_(False),np.bool_(True),np.bool_(True),.5,np.bool_(True))
+        self.assertEqual(n,0);self.assertFalse(pulse);self.assertEqual(tuple(ph),(True,False,False))
+        n,seen,pulse,ph=b.opportunity_step(np,np.int32(0),np.bool_(False),np.bool_(False),np.bool_(True),.2,np.bool_(False))
+        self.assertEqual(sum(ph),0);self.assertFalse(seen)
+    def test_r3_fixed_authority_no_full_reprobe(self):
+        import ast,inspect
+        t=ast.parse(inspect.getsource(b.main));calls=[x for x in ast.walk(t) if isinstance(x,ast.Call) and isinstance(x.func,ast.Name) and x.func.id=='authority_probe']
+        self.assertEqual(len(calls),1);self.assertTrue(any(k.arg=='check_only' and isinstance(k.value,ast.Constant) and k.value.value is True for k in calls[0].keywords))
 if __name__=='__main__':unittest.main(verbosity=2)

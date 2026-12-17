@@ -2291,6 +2291,13 @@ def b_native_smoke(api,slot,plan,make_env,parent,generated):
     exact(jax,np,subset(init.obs),subset(after.obs),'B_AUTORESET_OBS')
     for k in ('terrain_recovery','terrain_a3_gait','terrain_a5_window','terrain_b_kneel','terrain_b_potential','terrain_desired_command','command')+(('terrain_b2_anchor',) if plan.get('b2_mapping') else ())+(('terrain_b3_bridge',) if plan.get('b3_support') else ()):
         exact(jax,np,subset(init.info[k]),subset(after.info[k]),'B_AUTORESET_'+k)
+    if plan.get('b_consolidated'):
+        for k in ('terrain_bcl_loss_streak','terrain_bcl_loss_seen'):
+            exact(jax,np,subset(init.info[k]),subset(after.info[k]),'B_AUTORESET_'+k)
+        for z in (mid,after):
+            for g,control in (('bridge','b3_bridge_control'),('kneel','b3_bilateral_control')):
+                vals=[np.asarray(z.info['getup_bcl_'+g+'_'+k]) for k in ('before_loss_supported','before_loss_other','after_loss')]
+                need(np.array_equal(sum(vals),np.asarray(z.info['getup_'+control])),'B_OPPORTUNITY_SMOKE_CONSERVATION')
     need(not np.array_equal(np.asarray(init.info['rng']),np.asarray(after.info['rng'])),'B_AUTORESET_RNG')
     record(slot/'b_smoke.json',dict(schema='IARL_V1_B_MIXED_SMOKE_1',lanes=n,controls=2*n,
         kneel=int(kneel.sum()),crouch=int((seeded&~kneel).sum()),nominal=int((~seeded).sum()),
@@ -2383,6 +2390,9 @@ def train_recovery(api,slot,plan):
             groups=('bridge','kneel','original_crouch','deep_crouch','nominal')
             need(abs(sum(last_metrics['training/bcl_'+g+'_rows'] for g in groups)-steps_per_rollout)<.1 and abs(sum(last_metrics['training/bcl_'+g+'_sample_rows'] for g in groups)-128*32)<.1,'B_CONSOLIDATED_EXPOSURE_ACCOUNTING')
             jax.clear_caches()
+            for g,control in (('bridge','b3_bridge_control'),('kneel','b3_bilateral_control')):
+                phase=sum(last_metrics['training/getup_bcl_'+g+'_'+k+'_per_rollout'] for k in ('before_loss_supported','before_loss_other','after_loss'))
+                need(abs(phase-last_metrics['training/getup_'+control+'_per_rollout'])<.1,'B_OPPORTUNITY_ROLLOUT_CONSERVATION')
             if not pilot_review(sys.modules[__name__],api,slot,plan,original,pair):
                 raise PilotHold('PILOT_NO_CONTINUATION')
             pilot_pair=None

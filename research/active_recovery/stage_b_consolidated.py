@@ -1,7 +1,7 @@
 """Stage B consolidated learning: one bounded on-policy run, no reference controller.
 Existing B4 trainer and scientific evaluator are reused. Owner invocation only.
 """
-import json, hashlib, io, tarfile, sys
+import json, hashlib, io, tarfile, sys, os
 from pathlib import Path
 import numpy as np
 
@@ -59,6 +59,66 @@ def retained_deep_failure(path):
     need(term['exit_code']==1 and not term['worker_complete'] and not term['training_report_present'] and not term['partial_updates_unknown'] and b'PTR_WRAPPED_CLOCK_REQUIRED' in a['runtime.log'],'PRIOR_TECHNICAL_STOP')
     need(deep==dict(accepted=False,fallback='original banks only',reason='MISSING_PHYSICAL_CROUCH'),'PRIOR_DEEP_FAILURE')
     return dict(accepted=False,fallback='original banks only',reason='RETAINED_MEASURED_FAILURE',prior_archive_sha256=PRIOR_SHA,prior_plan_sha256=PRIOR_DIGEST,new_bank_attempts=0,prior_attempts=128)
+
+
+R2_RUN_SHA='68d50bf6a0409163c00f60c2cd22a74913aa65352aca13f023c65aa648ac7151'
+R2_RUN_NAME='iarl_v1_stage_b_r2_run_rWhToe3y'
+R2_RUN_DIGEST='1fe152a8eb696c6d1baa0628454f3f752f1fb7e2e591ff1f1eb0fe3587d325d1'
+R2_RUN_COMMIT='c0f88f9e3a29af2e3abeeb457b61f0e94915724f'
+PHASES=('before_loss_supported','before_loss_other','after_loss')
+
+def opportunity_step(xp,streak,seen,hard,valid,height,support):
+    # Observer only. Confirmation is the tenth consecutive low unsupported
+    # control; no retroactive labeling, reward, termination or reset change.
+    low=hard&valid&(height<.25)&~support
+    n=xp.where(low,xp.minimum(streak+1,10),0).astype(xp.int32)
+    pulse=hard&valid&~seen&(n>=10)
+    seen=seen|pulse
+    return n,seen,pulse,(hard&~seen&support,hard&~seen&~support,hard&seen)
+
+def r3_exploratory_admission(old):
+    a,b=old['baseline'],old['candidate']
+    previous=authority_decision(a,b)
+    need(previous['gates']==old['gates'] and previous['use_exploration'] is False and old['use_exploration'] is False and [k for k,v in previous['gates'].items() if not v]==['support'],'R2_HISTORICAL_SCORE')
+    need(old['clock_verified'] and old['dispatched_controls']==512 and a['controls']==b['controls']==256,'R2_EXPOSURE')
+    # New prospective exploratory admission only, not retrospective R2 PASS.
+    gates={k:v for k,v in previous['gates'].items() if k!='support'}
+    gates.update(support_absolute=b['support']>=.75,support_drop_bounded=b['support']>=a['support']-.02,loaded_gain=b['loaded']>=a['loaded']+.02,zero_terminal=b['fatal']==b['done']==0)
+    need(all(gates.values()),'R3_EXPLORATORY_ADMISSION')
+    return dict(accepted=True,selected='explore',historical_r2_accepted=False,gates=gates,baseline=a,candidate=b,scope='simulation-only exploratory PPO, no scientific acceptance',support_floor=.75,support_drop_cap=.02)
+
+def retained_r2_run(path):
+    names=['development_plan.txt','owner_approval.txt','source_commit.txt','terminal.json','authority_decision.json','authority_probe.npz','training.json','pilot_decision.json','checkpoint_001310720.json','active_plan.json','evaluation.json']
+    for i in (0,5):
+        for arm in ('B_R5','B_CONSOLIDATED_FINAL'):
+            names.extend([f'a4_trace_{i:02}_{arm}.npy',f'b4_trace_{i:02}_{arm}.npy'])
+    a=archive_members(path,R2_RUN_SHA,R2_RUN_NAME,names)
+    r=lambda n:json.loads(a[n]);t=r('terminal.json');train=r('training.json');old=r('authority_decision.json');active=r('active_plan.json')
+    need(digest(a['development_plan.txt'])==a['owner_approval.txt'].decode().strip()==R2_RUN_DIGEST and a['source_commit.txt'].decode().strip()==R2_RUN_COMMIT,'R2_PLAN_BINDING')
+    need(t['exit_code']==0 and t['worker_complete'] and t['training_report_present'] and train['new_training_steps']==PILOT and train['actual_adam_updates']==200 and train['pilot_hold'] and not r('pilot_decision.json')['continue_training'] and train['checkpoints']==[r('checkpoint_001310720.json')] and active['b_consolidated_authority'] is False,'R2_PILOT_BINDING')
+    raw=a['authority_probe.npz'];need(old['trace']==dict(bytes=len(raw),sha256=digest(raw)),'R2_AUTHORITY_TRACE')
+    with np.load(io.BytesIO(raw),allow_pickle=False) as z:
+        for label,key in (('r5','baseline'),('explore','candidate')):
+            get=lambda k:z[label+'_'+k];live=get('live');ok=live&get('valid');need(live.shape==(64,4) and np.all(live&ok) and np.all(get('clock')==np.arange(1,65)[:,None]) and not np.any(get('truncation')),'R2_TRACE_CLOCK')
+            need(all(np.isfinite(get(k)).all() for k in ('qpos','qvel','action','target','height','joint','ctrl','feet','shins')),'R2_TRACE_FINITE')
+            summary=dict(controls=int(live.sum()),finite=True,valid=True,done=int(np.sum(live&(get('done')!=0))),fatal=int(np.sum(live&(get('fatal')!=0))),joint_max=float(np.max(get('joint'))),joint_mean=float(np.sum(get('joint'))/live.sum()),target_max=float(np.max(get('ctrl'))),height=float(np.mean(get('height'))),support=float(np.mean(ok&get('support'))),loaded=float(np.mean(ok&get('loaded'))))
+            need(all(abs(v-old[key][k])<=1e-8 for k,v in summary.items()),'R2_TRACE_SCORE')
+        need(np.array_equal(z['r5_action'][0],z['explore_action'][0]) and np.array_equal(z['r5_target'][0],z['initial_ctrl']) and np.array_equal(z['explore_target'][0],z['initial_ctrl']),'R2_TRACE_ANCHOR')
+    result=r3_exploratory_admission(old)
+    result.update(prior_archive_sha256=R2_RUN_SHA,prior_plan_sha256=R2_RUN_DIGEST,prior_trace=old['trace'],new_authority_controls=0)
+    ev=r('evaluation.json');need(ev['trace_fields'][0]=='valid' and ev['b4_science_fields']==['height_m','support_bw','other_ground_bw','other_ground_active'],'R2_PHASE_FIELDS')
+    report={}
+    for i,case in ((0,'kneel_heldout'),(5,'bridge_heldout')):
+        for arm in ('B_R5','B_CONSOLIDATED_FINAL'):
+            x=np.load(io.BytesIO(a[f'a4_trace_{i:02}_{arm}.npy']),allow_pickle=False);y=np.load(io.BytesIO(a[f'b4_trace_{i:02}_{arm}.npy']),allow_pickle=False)
+            need(x.shape[:2]==y.shape[:2]==(600,8) and y.shape[-1]==4 and np.isfinite(x).all() and np.isfinite(y).all(),'R2_PHASE_SHAPE')
+            v=x[:,:,0]==1;sup=(y[:,:,1]>=.5)&(y[:,:,2]<=.01)&(y[:,:,3]==0)
+            streak=np.zeros(8,np.int32);seen=np.zeros(8,bool);counts=np.zeros(3,np.int64);first=np.zeros(8,np.int32);regain=0
+            for k in range(600):
+                streak,seen,pulse,ph=opportunity_step(np,streak,seen,v[k],v[k],y[k,:,0],sup[k]);first=np.where(pulse,k+1,first);counts+=np.array([m.sum() for m in ph]);regain+=int((v[k]&seen&sup[k]).sum())
+            need(counts.sum()==v.sum(),'R2_PHASE_CONSERVATION')
+            report[case+'_'+arm]=dict(active_controls=int(v.sum()),phase_rows=dict(zip(PHASES,map(int,counts))),first_confirmed_loss_tick=first.tolist(),supported_after_loss=regain)
+    return result,raw,report
 
 def group_draws(has_deep):
     # Within the seeded flat half, 2/8 original crouch, 1/8 bilateral,
@@ -237,8 +297,11 @@ def main(slot,r1,r4,prior,mode):
     if mode=='run':
         approval=(slot/'owner_approval.txt').read_text().strip()
         need(digest((slot/'development_plan.txt').read_bytes())==approval,'R2_OWNER_APPROVAL')
-        claim=rt.STORAGE/('iarl_v1_stage_b_consolidated_r2_once_'+approval)
+        claim=rt.STORAGE/('iarl_v1_stage_b_consolidated_r3_once_'+approval)
         need((claim/'result_directory.txt').read_text().strip()==str(slot) and (claim/'plan.txt').read_bytes()==(slot/'development_plan.txt').read_bytes(),'R2_CLAIM')
+    decision,retained_trace,phase_report=retained_r2_run(os.environ['BCL_R2_RUN'])
+    rt.record(slot/'r3_exploratory_admission.json',decision)
+    rt.record(slot/'r2_opportunity_readback.json',phase_report)
     evidence=authenticate(r1,r4);rt.record(slot/'consolidation_receipt.json',evidence)
     rt.record(slot/'deep_decision.json',retained_deep_failure(prior))
     plan=rt.make_b4_plan();oldslot=rt.STORAGE/('iarl_v1_terrain_once_'+B4)
@@ -249,26 +312,29 @@ def main(slot,r1,r4,prior,mode):
     for row in training['checkpoints']:
         for k in ('policy','fullstate'):
             pin=row[k];need(Path(pin['name']).name==pin['name'],'CHECKPOINT_PATH');rt.read_pinned(oldslot/pin['name'],pin)
-    rt.record(slot/'worker.json',dict(scope='STAGE_B_CONSOLIDATED_R2_'+mode.upper(),owner_approval=(slot/'owner_approval.txt').read_text().strip() if mode=='run' else None,zero_sgd_check=(mode=='check')))
+    rt.record(slot/'worker.json',dict(scope='STAGE_B_CONSOLIDATED_R3_'+mode.upper(),owner_approval=(slot/'owner_approval.txt').read_text().strip() if mode=='run' else None,zero_sgd_check=(mode=='check')))
     api=rt.prepare_native(plan);parent=rt.load_recovery_parent(api,plan)
     # Original eight retained bank poses, original R5 probe, existing historical B4 admission. No R1–R4 simulation repeated.
     plan=rt.b4_admission(api,slot,plan)
     admission=json.loads((slot/'b4_admission.json').read_bytes())
     bridge=rt.b3_read_bank(slot,plan,'bridge_train.json',admission['banks']['bridge_train.json'])
     deep=None  # authenticated R1 deep failure; never rebuild in R2
-    explore=authority_probe(rt,api,slot,plan,bridge,parent,check_only=(mode=='check'))
-    active=dict(plan,operation='STAGE_B_CONSOLIDATED_DIRECT_PPO',train_seed=TRAIN_SEED,eval_seed=EVAL_SEED,policies=['B_R5','B_CONSOLIDATED_FINAL'],b_consolidated=True,b_consolidated_authority=explore,b_consolidated_deep=deep,b_training_mix=curriculum(deep is not None),b_smoke=dict(plan['b_smoke'],lanes=128),curriculum_stage='B_CONSOLIDATED_FIXED_INITIAL_MIX',b_consolidated_contract=dict(pilot_steps=PILOT,cap_steps=CAP,pilot_dev_episodes=32,pilot_dev_controls=19200,final_eval_episodes=96,authority_controls=512,optional_deep=False,new_bank_attempts=0,scientific_promotion=False))
+    if mode=='run':
+        rt.write(slot/'authority_probe.npz',retained_trace)
+    explore=True  # separate fixed R3 treatment; historical R2 gate remains false
+    active=dict(plan,operation='STAGE_B_CONSOLIDATED_R3_DIRECT_PPO',train_seed=TRAIN_SEED,eval_seed=EVAL_SEED,policies=['B_R5','B_CONSOLIDATED_FINAL'],b_consolidated=True,b_consolidated_authority=explore,b_consolidated_deep=deep,b_training_mix=curriculum(deep is not None),b_smoke=dict(plan['b_smoke'],lanes=128),curriculum_stage='B_CONSOLIDATED_FIXED_INITIAL_MIX',b_consolidated_contract=dict(pilot_steps=PILOT,cap_steps=CAP,pilot_dev_episodes=32,pilot_dev_controls=19200,final_eval_episodes=96,authority_controls=0,retained_authority_controls=512,opportunity_observer=dict(height_lt=.25,consecutive_controls=10,physical_support_bw=.5,other_ground_bw=.01,termination_changed=False),optional_deep=False,new_bank_attempts=0,scientific_promotion=False))
     need(active['task']['envs']==8192 and active['task']['unroll']==32 and active['task']['proposed_steps_per_stage']==CAP and active['expected_adam_updates']==800 and active['checkpoint_rollouts']==[5,10,15,20] and active['training_resets_per_eval']==0,'TRAIN_CONTRACT')
     rt.record(slot/'active_plan.json',active)
     if mode=='check':
+        authority_probe(rt,api,slot,plan,bridge,parent,check_only=True)
         generated=rt.generated_ppo_source(api['raw'],api['add_fullstate_hooks'],recovery=True,resume_learning=True,kneel_learning=True,b3_support=True,consolidated=True)
         rt.write(slot/'terrain_brax_generated.py',generated.encode())
         bank=rt.b_mixed_bank(active,slot=slot)
         env_factory=rt.environment_factory(api,active,slot,'worker.json',fallen_bank=bank)
         rt.b_native_smoke(api,slot,active,env_factory,parent,generated)
         gae=gae_precheck(rt,api,slot,active,parent,generated)
-        rt.record(slot/'worker_complete.json',dict(scope='R2_NATIVE_CHECK',authority=rt.receipt(slot/'authority_precheck.json'),smoke=rt.receipt(slot/'b_smoke.json'),gae=gae,training_steps=0,optimizer_updates=0,deep_attempts=0,training_not_called=True))
-        print('STAGE_B_R2_NATIVE_CHECK_PASS ZERO_SGD',flush=True)
+        rt.record(slot/'worker_complete.json',dict(scope='R3_NATIVE_CHECK',authority=rt.receipt(slot/'authority_precheck.json'),smoke=rt.receipt(slot/'b_smoke.json'),gae=gae,training_steps=0,optimizer_updates=0,deep_attempts=0,training_not_called=True))
+        print('STAGE_B_R3_NATIVE_CHECK_PASS ZERO_SGD',flush=True)
         return
     rt.train_recovery(api,slot,active)
 if __name__=='__main__':

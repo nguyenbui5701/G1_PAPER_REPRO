@@ -923,7 +923,8 @@ def b2_state_potential(xp,w,loads,*,kneel=True):
 
 B3_EVENTS=('b3_bridge_control','b3_bilateral_control','b3_bridge_stabilized','b3_bilateral_stabilized',
            'b3_bridge_handoff','b3_bilateral_handoff')
-BCL_EVENTS=('bcl_original_crouch_control','bcl_deep_crouch_control','bcl_bridge_supported','bcl_kneel_supported','bcl_bridge_loaded','bcl_kneel_loaded','bcl_bridge_unloaded','bcl_kneel_unloaded')
+BCL_OPPORTUNITY_EVENTS=tuple('bcl_'+g+'_'+k for g in ('bridge','kneel') for k in ('before_loss_supported','before_loss_other','after_loss','loss_confirmed','supported_after_loss','first_control'))
+BCL_EVENTS=('bcl_original_crouch_control','bcl_deep_crouch_control','bcl_bridge_supported','bcl_kneel_supported','bcl_bridge_loaded','bcl_kneel_loaded','bcl_bridge_unloaded','bcl_kneel_unloaded')+BCL_OPPORTUNITY_EVENTS
 
 
 def b3_bridge_side(xp,feet,shins,bw):
@@ -1307,7 +1308,9 @@ def build_native_environment(root,config,claim,*,recovery=False,evaluation=None,
                         bridge=kneeling&(jp.asarray(bridge_sides)[jp.maximum(s.info['terrain_seed_index'],0)]>=0)
                         s=s.replace(info={**s.info,'terrain_b3_bridge':bridge})
                         events.update({k:jp.asarray(0.,jp.float32) for k in B3_EVENTS})
-                        if b_consolidated:events.update({k:jp.asarray(0.,jp.float32) for k in BCL_EVENTS})
+                        if b_consolidated:
+                            events.update({k:jp.asarray(0.,jp.float32) for k in BCL_EVENTS})
+                            s=s.replace(info={**s.info,'terrain_bcl_loss_streak':jp.asarray(0,jp.int32),'terrain_bcl_loss_seen':jp.asarray(False)})
                     metrics['terrain_valid']*=((metrics['terrain_ctrl_excess']<=1e-6)&
                         (metrics['terrain_joint_excess']<=1e-6)).astype(jp.float32) if recovery_mode=='mixed' else 1.
                 ev=recovery_metrics(jp,events)
@@ -1518,6 +1521,12 @@ def build_native_environment(root,config,claim,*,recovery=False,evaluation=None,
                                 bcl_bridge_supported=bridge&support,bcl_kneel_supported=bilateral&support,
                                 bcl_bridge_loaded=bridge&loaded,bcl_kneel_loaded=bilateral&loaded,
                                 bcl_bridge_unloaded=bridge&unloaded,bcl_kneel_unloaded=bilateral&unloaded)
+                            from .stage_b_consolidated import opportunity_step, PHASES
+                            streak,seen,pulse,phases=opportunity_step(jp,state.info['terrain_bcl_loss_streak'],state.info['terrain_bcl_loss_seen'],kneel,metrics['terrain_valid']==1,post['height'],support)
+                            s=s.replace(info={**s.info,'terrain_bcl_loss_streak':streak,'terrain_bcl_loss_seen':seen})
+                            for group,mask in (('bridge',bridge),('kneel',bilateral)):
+                                events.update({'bcl_'+group+'_'+k:mask&v for k,v in zip(PHASES,phases)})
+                                events.update({'bcl_'+group+'_loss_confirmed':mask&pulse,'bcl_'+group+'_supported_after_loss':mask&seen&support,'bcl_'+group+'_first_control':mask&(tick==0)})
                 ev=recovery_metrics(jp,events)
                 s=s.replace(reward=reward,done=terminal.astype(s.done.dtype),obs=next_obs,
                     info={**s.info,'command':next_cmd,'terrain_recovery':carry,
