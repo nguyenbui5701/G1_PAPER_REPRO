@@ -1604,7 +1604,7 @@ def generated_ppo_source(raw,add_fullstate_hooks,*,recovery=False,resume_learnin
 def environment_factory(api,plan,slot,claim_name,*,fallen_bank=None):
     locomotion=api['locomotion'];ENV=api['ENV']
     seen=[]
-    def make_env(evaluation=None,recovery_mode='mixed',expanded=True,bounded_nominal=False):
+    def make_env(evaluation=None,recovery_mode='mixed',expanded=True,bounded_nominal=False,training_lifecycle=False):
         cfg=locomotion.get_default_config(ENV)
         need(cfg.reward_config.to_dict()==plan['parent_reward'] and bool(cfg.push_config.enable)
              and float(cfg.action_scale)==.5,'ORIGINAL_CONFIG')
@@ -1624,7 +1624,8 @@ def environment_factory(api,plan,slot,claim_name,*,fallen_bank=None):
             b3_support=plan.get('b3_support',False),b3_limit_guard=plan.get('b3_limit_guard',False),
             b3_transfer_guard=plan.get('b3_transfer_guard',False),
             b_consolidated=plan.get('b_consolidated',False),
-            b_consolidated_authority=plan.get('b_consolidated_authority',False))
+            b_consolidated_authority=plan.get('b_consolidated_authority',False),
+            b_consolidated_failure=bool(training_lifecycle and plan.get('b_consolidated_failure',False)))
         need(seen[-1] is env,'ENVIRONMENT_ID')
         if fallen_bank is not None and 'recovery_check' in plan:
             need(env._recovery_contact_receipt['model_sha256']==plan['recovery_check']['model_sha256'],
@@ -2233,7 +2234,7 @@ def b_constraint_review(api,slot,env,plan):
 def b_native_smoke(api,slot,plan,make_env,parent,generated):
     """One short in-worker mixed AutoReset check; no optimizer."""
     jax,jp,np=api['jax'],api['jp'],api['np']
-    env=make_env(bounded_nominal=True)
+    env=make_env(bounded_nominal=True,training_lifecycle=bool(plan.get('b_consolidated_failure')))
     b_constraint_review(api,slot,env,plan)
     n=plan['b_smoke']['lanes']
     keys=jax.random.split(jax.random.PRNGKey(plan['train_seed']+1),n)
@@ -2292,7 +2293,7 @@ def b_native_smoke(api,slot,plan,make_env,parent,generated):
     for k in ('terrain_recovery','terrain_a3_gait','terrain_a5_window','terrain_b_kneel','terrain_b_potential','terrain_desired_command','command')+(('terrain_b2_anchor',) if plan.get('b2_mapping') else ())+(('terrain_b3_bridge',) if plan.get('b3_support') else ()):
         exact(jax,np,subset(init.info[k]),subset(after.info[k]),'B_AUTORESET_'+k)
     if plan.get('b_consolidated'):
-        for k in ('terrain_bcl_loss_streak','terrain_bcl_loss_seen'):
+        for k in ('terrain_bcl_loss_streak','terrain_bcl_loss_seen','terrain_bcl_stall_streak','terrain_bcl_stall_bottom'):
             exact(jax,np,subset(init.info[k]),subset(after.info[k]),'B_AUTORESET_'+k)
         for z in (mid,after):
             for g,control in (('bridge','b3_bridge_control'),('kneel','b3_bilateral_control')):
@@ -2334,8 +2335,8 @@ def train_recovery(api,slot,plan):
     train_bank=b_mixed_bank(plan,slot=slot)
     make_env=environment_factory(api,plan,slot,'worker.json',fallen_bank=train_bank)
     b_native_smoke(api,slot,plan,make_env,original,generated)
-    env=make_env(bounded_nominal=True)
-    eval_env=make_env(bounded_nominal=True)
+    env=make_env(bounded_nominal=True,training_lifecycle=bool(plan.get('b_consolidated_failure')))
+    eval_env=make_env(bounded_nominal=True)  # R4 failure termination disabled in all evaluators
     floor=env._floor_geom_id
     original_randomizer=registry.get_domain_randomizer(ENV)
     need(original_randomizer is not None,'ORIGINAL_DOMAIN_RANDOMIZER')
@@ -2393,6 +2394,12 @@ def train_recovery(api,slot,plan):
             for g,control in (('bridge','b3_bridge_control'),('kneel','b3_bilateral_control')):
                 phase=sum(last_metrics['training/getup_bcl_'+g+'_'+k+'_per_rollout'] for k in ('before_loss_supported','before_loss_other','after_loss'))
                 need(abs(phase-last_metrics['training/getup_'+control+'_per_rollout'])<.1,'B_OPPORTUNITY_ROLLOUT_CONSERVATION')
+            if plan.get('b_consolidated_failure'):
+                counts={}
+                for g in ('bridge','kneel'):
+                    counts[g]={k:float(last_metrics['training/getup_bcl_'+g+'_'+k+'_per_rollout'])*5 for k in ('first_control','after_loss','before_loss_other','before_loss_supported','failure_terminal','supported_after_loss')}
+                need(all(0<=v['failure_terminal']<=v['first_control']+1e-6 and v['failure_terminal']<=v['after_loss']+1e-6 for v in counts.values()),'R4_FAILURE_ACCOUNTING')
+                record(slot/'r4_pilot_lifecycle.json',dict(counts=counts,observed_failure_terminals=sum(v['failure_terminal'] for v in counts.values()),scientific_acceptance=False))
             if not pilot_review(sys.modules[__name__],api,slot,plan,original,pair):
                 raise PilotHold('PILOT_NO_CONTINUATION')
             pilot_pair=None

@@ -66,6 +66,58 @@ R2_RUN_NAME='iarl_v1_stage_b_r2_run_rWhToe3y'
 R2_RUN_DIGEST='1fe152a8eb696c6d1baa0628454f3f752f1fb7e2e591ff1f1eb0fe3587d325d1'
 R2_RUN_COMMIT='c0f88f9e3a29af2e3abeeb457b61f0e94915724f'
 PHASES=('before_loss_supported','before_loss_other','after_loss')
+R3_RUN_NAME='iarl_v1_stage_b_r3_run_ukyVEYe2'
+R3_RUN_SHA='7bd7bcb4d578327dc83bd9017fad026a857f37bab361ed0be029c460d1d74d6a'
+R3_RUN_DIGEST='ad5cc176e2aa8ed360673e27da4ed4335b62edfb854017950e4dea9c3007f8ad'
+R3_RUN_COMMIT='c6dddf3775c79228dcfb9d3c61cba6f5835867f5'
+STALL_CONTROLS=50
+RISE_M=.03
+
+def failure_step(xp,streak,bottom,eligible,valid,height,support,*,limit=STALL_CONTROLS):
+    # Reset on support, height recovery, or >=3cm upward progress from
+    # the running minimum. Invalid transitions remain the original fatal path.
+    low=eligible&valid&(height<.25)&xp.logical_not(support)
+    floor=xp.where(streak>0,xp.minimum(bottom,height),height)
+    rise=low&(streak>0)&(height>=floor+RISE_M)
+    n=xp.where(low&~rise,xp.minimum(streak+1,limit),0).astype(xp.int32)
+    bottom=xp.where(n>0,floor,0.).astype(xp.float32)
+    return n,bottom,low&~rise&(n>=limit)
+
+def retained_r3_lifecycle(path):
+    names=['development_plan.txt','owner_approval.txt','source_commit.txt','terminal.json','training.json','pilot_decision.json','active_plan.json','b4_science.json','pilot_development/evaluation.json']
+    for i in (0,1):
+        for arm in ('B_R5','PILOT_R5'):
+            names += [f'pilot_development/{prefix}_trace_{i:02}_{arm}.npy' for prefix in ('a4','b4')]
+    a=archive_members(path,R3_RUN_SHA,R3_RUN_NAME,names);r=lambda n:json.loads(a[n])
+    t=r('terminal.json');train=r('training.json');plan=r('active_plan.json')
+    need(digest(a['development_plan.txt'])==a['owner_approval.txt'].decode().strip()==R3_RUN_DIGEST and a['source_commit.txt'].decode().strip()==R3_RUN_COMMIT,'R3_PIN')
+    need(t['exit_code']==0 and t['worker_complete'] and train['new_training_steps']==PILOT and train['actual_adam_updates']==200 and train['pilot_hold'] and not r('pilot_decision.json')['continue_training'] and plan['b_consolidated_authority'] is True,'R3_PILOT')
+    m=train['metrics'];counts={}
+    for g in ('bridge','kneel'):
+        n=round(5*m['training/bcl_'+g+'_rows']);q={k:round(5*m['training/getup_bcl_'+g+'_'+k+'_per_rollout']) for k in (*PHASES,'first_control','loss_confirmed','supported_after_loss')}
+        need(sum(q[k] for k in PHASES)==n,'R3_PHASE_ACCOUNTING');counts[g]=dict(rows=n,**q)
+    need(sum(q['after_loss'] for q in counts.values())==144594 and sum(q['rows'] for q in counts.values())==239680,'R3_PHASE_TOTAL')
+    e=r('pilot_development/evaluation.json'); comparisons={}
+    # Development traces only for this threshold assessment; heldout excluded.
+    for limit in (30,40,50):
+        rows=[]
+        for rec in e['rows']:
+            if rec['case'] not in ('bridge_development','kneel_development'):continue
+            lane=rec['gait_cycle']['trace_lane'];arrays=[]
+            for pin in (rec['gait_cycle']['trace'],rec['b4_physical_trace']):
+                raw=a['pilot_development/'+pin['name']];need(len(raw)==pin['bytes'] and digest(raw)==pin['sha256'],'R3_DEV_TRACE_PIN');arrays.append(np.load(io.BytesIO(raw),allow_pickle=False)[:,lane,:])
+            x,y=arrays;need(x.shape[0]==y.shape[0]==600 and y.shape[1]==4 and np.isfinite(x).all() and np.isfinite(y).all(),'R3_DEV_TRACE_SHAPE')
+            valid=x[:,0]==1;support=valid&(y[:,1]>=.5)&(y[:,2]<=.01)&(y[:,3]==0)
+            streak=np.int32(0);bottom=np.float32(0);cut=None
+            for i in range(len(x)):
+                streak,bottom,hit=failure_step(np,streak,bottom,np.bool_(True),valid[i],y[i,0],support[i],limit=limit)
+                if hit:cut=i;break
+            rows.append(dict(case=rec['case'],policy=rec['policy'],lane=lane,cut_tick=None if cut is None else cut+1,discarded_controls=0 if cut is None else int(valid[cut+1:].sum()),later_supported=0 if cut is None else int(support[cut+1:].sum()),episode_stabilized=bool(rec['events']['stabilized']),episode_handoff=bool(rec['functional_handoff'])))
+        need(len(rows)==16,'R3_DEV_COVERAGE');comparisons[str(limit)]=dict(rows=rows,cut_episodes=sum(z['cut_tick'] is not None for z in rows),discarded_controls=sum(z['discarded_controls'] for z in rows),later_supported=sum(z['later_supported'] for z in rows))
+    chosen=comparisons[str(STALL_CONTROLS)]
+    need(chosen['cut_episodes']==16 and chosen['later_supported']==0 and not any(z['episode_stabilized'] or z['episode_handoff'] for z in chosen['rows']),'R4_DEV_GRACE_ADMISSION')
+    return dict(accepted=True,prior_sha256=R3_RUN_SHA,prior_digest=R3_RUN_DIGEST,counts=counts,development_comparisons=comparisons,selected_limit=STALL_CONTROLS,rise_m=RISE_M,heldout_used=False,scope='observational replay only, not counterfactual policy success')
+
 
 def opportunity_step(xp,streak,seen,hard,valid,height,support):
     # Observer only. Confirmation is the tenth consecutive low unsupported
@@ -281,13 +333,63 @@ def gae_precheck(rt,api,slot,plan,parent,generated):
     keys=('getup_b3_bridge_control','getup_b3_bilateral_control','getup_bcl_original_crouch_control','getup_bcl_deep_crouch_control','getup_b_nominal_control')
     extras={k:jp.broadcast_to((jp.arange(n)[:,None]%4==i).astype(jp.float32),(n,h)) if i<3 else jp.zeros((n,h),jp.float32) if i==3 else jp.broadcast_to((jp.arange(n)[:,None]%4==3).astype(jp.float32),(n,h)) for i,k in enumerate(keys)}
     extras['truncation']=jp.zeros((n,h),jp.float32)
-    data=types.Transition(observation=obs,action=jp.zeros((n,h,29)),reward=jp.ones((n,h),jp.float32)*.01,discount=jp.ones((n,h),jp.float32),next_observation=obs,extras={'state_extras':extras})
+    discount=jp.ones((n,h),jp.float32).at[:64,15].set(0.)
+    data=types.Transition(observation=obs,action=jp.zeros((n,h,29)),reward=jp.ones((n,h),jp.float32)*.01,discount=discount,next_observation=obs,extras={'state_extras':extras})
     cfg=plan['parent_config'];space=dict(jax=jax,jnp=jp,data=data,ppo_network=api['nets'],normalizer_params=parent[0],training_state=SimpleNamespace(params=parent[1]),ppo_losses=api['losses'],reward_scaling=cfg['reward_scaling'],gae_lambda=cfg.get('gae_lambda',.95),discounting=cfg['discounting'])
     exec(compile(ast.Module(body=fn.body[start:end+1],type_ignores=[]),'<exact generated GAE precheck>','exec'),space)
     audit=rt.numeric_json(np,jax.device_get(space['bcl_audit']))
     groups=('bridge','kneel','original_crouch','deep_crouch','nominal')
     need(audit['bcl_gae_nonfinite']==0 and sum(audit['bcl_'+g+'_rows'] for g in groups)==n*h and sum(audit['bcl_'+g+'_sample_rows'] for g in groups)==n*h and audit['bcl_deep_crouch_rows']==0,'GAE_PREFLIGHT')
-    return rt.record(slot/'gae_precheck.json',dict(accepted=True,scope='synthetic 128x32, exact generated audit, actual frozen critic',metrics=audit,zero_sgd=True))
+    # Independent one-step terminal/no-terminal witness in pinned Brax GAE.
+    def adv(terminal,boot):
+        _,a=api['losses'].compute_gae(truncation=jp.zeros((1,1)),termination=jp.full((1,1),terminal),rewards=jp.full((1,1),.2),values=jp.full((1,1),.1),bootstrap_value=jp.full((1,),boot),lambda_=.95,discount=.98)
+        return float(np.asarray(a)[0,0])
+    ta,tb,ca,cb=adv(1.,1.),adv(1.,100.),adv(0.,1.),adv(0.,100.)
+    need(abs(ta-.1)<1e-6 and abs(tb-ta)<1e-6 and cb>ca+1.,'R4_GAE_TERMINAL_BOOTSTRAP')
+    return rt.record(slot/'gae_precheck.json',dict(accepted=True,scope='synthetic 128x32, exact generated audit, actual frozen critic',metrics=audit,zero_sgd=True,synthetic_true_terminals=64,terminal_bootstrap_verified=True,terminal_advantages=[ta,tb],continuing_advantages=[ca,cb]))
+
+def lifecycle_native_check(rt,api,slot,plan,make_env,parent):
+    import functools
+    from brax.training import acting
+    from . import terrain_recovery as tr
+    jax,jp=api['jax'],api['jp'];n=128;h=256
+    keys=jax.random.split(jax.random.PRNGKey(plan['train_seed']+1),n)
+    mk=jax.random.split(jax.random.PRNGKey(plan['train_seed']+2),n)
+    policy=api['networks'].make_inference_fn(api['nets'])((parent[0],parent[1].policy),deterministic=True)
+    results={};starts={}
+    for label,enabled in (('reference',False),('failure',True)):
+        env=make_env(bounded_nominal=True,training_lifecycle=enabled)
+        rand=tr.slope_randomizer(jax,jp,api['registry'].get_domain_randomizer(api['ENV']),env._floor_geom_id,recovery=True)
+        wrapped=rt.training_wrapper(api,plan,env,episode_length=1000,action_repeat=1,randomization_fn=functools.partial(rand,rng=mk))
+        init=jax.jit(wrapped.reset)(keys);jax.block_until_ready(init)
+        start=dict(qpos=np.asarray(init.data.qpos),ctrl=np.asarray(init.data.ctrl),obs=np.asarray(init.obs['state']),privileged=np.asarray(init.obs['privileged_state']),index=np.asarray(init.info['terrain_seed_index']),kneel=np.asarray(init.info['terrain_b_kneel']),bridge=np.asarray(init.info['terrain_b3_bridge']))
+        need(np.any(start['bridge']) and np.any(start['kneel']&~start['bridge']) and np.any(~start['kneel']),'R4_NATIVE_STRATA')
+        starts[label]=start
+        fields=('truncation','terrain_valid','getup_bcl_bridge_failure_terminal','getup_bcl_kneel_failure_terminal','getup_success','getup_functional_handoff','getup_fatal','getup_timeout')
+        def scan(state):
+            def body(c,_):
+                after,transition=acting.actor_step(wrapped,c,policy,jax.random.PRNGKey(0),extra_fields=fields)
+                x=transition.extras['state_extras'];cut=(x['getup_bcl_bridge_failure_terminal']+x['getup_bcl_kneel_failure_terminal'])>0
+                # AutoReset restores cached data/history; getup events remain terminal transition witnesses.
+                row=dict(done=after.done,discount=transition.discount,reward=transition.reward,truncation=x['truncation'],valid=x['terrain_valid'],cut=cut,bridge_cut=x['getup_bcl_bridge_failure_terminal'],kneel_cut=x['getup_bcl_kneel_failure_terminal'],success=x['getup_success'],handoff=x['getup_functional_handoff'],fatal=x['getup_fatal'],timeout=x['getup_timeout'],tick=after.info['terrain_recovery_tick'],clock=after.info['steps'],pre_streak=c.info['terrain_bcl_stall_streak'],height=after.metrics['getup_pelvis_height'],support=(after.metrics['terrain_ground_normal_n']>=.5*after.metrics['terrain_bodyweight_n'])&(after.metrics['terrain_other_ground_n']<=.01*after.metrics['terrain_bodyweight_n'])&(after.metrics['terrain_other_ground_active']==0),streak=after.info['terrain_bcl_stall_streak'],bottom=after.info['terrain_bcl_stall_bottom'],qpos=after.data.qpos,obs=after.obs['state'],action=transition.action,reset_data=jp.all(after.data.qpos==state.data.qpos,axis=-1),reset_obs=jp.all(after.obs['state']==state.obs['state'],axis=-1),reset_privileged=jp.all(after.obs['privileged_state']==state.obs['privileged_state'],axis=-1))
+                return after,row
+            return jax.lax.scan(body,state,None,length=h)[1]
+        results[label]={k:np.asarray(v) for k,v in jax.device_get(jax.jit(scan)(init)).items()}
+        del env,wrapped,init;jax.clear_caches()
+    need(all(np.array_equal(v,starts['reference'][k]) for k,v in starts['failure'].items()),'R4_NATIVE_MATCHED_RESET')
+    a,b=results['reference'],results['failure'];cut=b['cut'];first=np.cumsum(cut,axis=0);before=(first==0);edge=cut&(first==1);through=before|edge
+    need(all(np.isfinite(x).all() for arm in results.values() for x in arm.values()) and all(np.all(arm['valid']==1) for arm in results.values()),'R4_NATIVE_FINITE')
+    need(not a['cut'].any() and b['bridge_cut'].sum()>0 and b['kneel_cut'].sum()>0,'R4_NATIVE_CUT_WITNESSES')
+    need(np.all(b['pre_streak'][cut]==STALL_CONTROLS-1) and np.all(b['height'][cut]<.25) and not np.any(b['support'][cut]) and not np.any(cut[:,~starts['failure']['kneel']]),'R4_STALL_WITNESS')
+    need(np.all(b['done'][cut]==1) and np.all(b['discount'][cut]==0) and np.all(b['truncation'][cut]==0) and not any(np.any(b[k][cut]) for k in ('success','handoff','fatal','timeout')),'R4_TERMINAL_SEMANTICS')
+    need(all(np.all(b[k][cut]) for k in ('reset_data','reset_obs','reset_privileged')) and not any(np.any(b[k][cut]) for k in ('streak','bottom','tick')),'R4_CACHED_RESET')
+    need(np.all(b['tick'][1:][cut[:-1]]==1) and np.all(b['clock'][1:][cut[:-1]]==1) and not np.any(b['cut'][1:]&cut[:-1]),'R4_POST_RESET_FIRST_CONTROL')
+    need(np.array_equal(a['done'][before],b['done'][before]) and np.array_equal(a['truncation'][before],b['truncation'][before]) and np.array_equal(a['clock'][through],b['clock'][through]),'R4_PRE_CUT_CLOCK')
+    for k,mask in (('reward',through),('action',through),('qpos',before),('obs',before)):
+        need(np.allclose(a[k][mask],b[k][mask],rtol=0,atol=2e-6),'R4_PRE_CUT_PARITY_'+k)
+    need(np.all(a['done'][edge]==0) and np.all(a['discount'][edge]==1),'R4_NEW_TERMINAL_ONLY')
+    out=io.BytesIO();np.savez_compressed(out,**{label+'_'+k:v for label,arm in results.items() for k,v in arm.items()},**{'initial_'+k:v for k,v in starts['reference'].items()});pin=rt.write(slot/'lifecycle_trace.npz',out.getvalue())
+    rt.record(slot/'lifecycle_check.json',dict(accepted=True,zero_sgd=True,lanes=n,horizon=h,dispatched_controls=2*n*h,bridge_cut=int(b['bridge_cut'].sum()),kneel_cut=int(b['kneel_cut'].sum()),reference_cut=0,matched_initial=True,pre_cut_parity=True,terminal_discount_zero=True,truncation_zero=True,autoreset_verified=True,trace=pin))
 
 def main(slot,r1,r4,prior,mode):
     from . import terrain_runtime as rt
@@ -297,8 +399,9 @@ def main(slot,r1,r4,prior,mode):
     if mode=='run':
         approval=(slot/'owner_approval.txt').read_text().strip()
         need(digest((slot/'development_plan.txt').read_bytes())==approval,'R2_OWNER_APPROVAL')
-        claim=rt.STORAGE/('iarl_v1_stage_b_consolidated_r3_once_'+approval)
+        claim=rt.STORAGE/('iarl_v1_stage_b_consolidated_r4_once_'+approval)
         need((claim/'result_directory.txt').read_text().strip()==str(slot) and (claim/'plan.txt').read_bytes()==(slot/'development_plan.txt').read_bytes(),'R2_CLAIM')
+    rt.record(slot/'r4_lifecycle_admission.json',retained_r3_lifecycle(os.environ['BCL_R3_RUN']))
     decision,retained_trace,phase_report=retained_r2_run(os.environ['BCL_R2_RUN'])
     rt.record(slot/'r3_exploratory_admission.json',decision)
     rt.record(slot/'r2_opportunity_readback.json',phase_report)
@@ -312,7 +415,7 @@ def main(slot,r1,r4,prior,mode):
     for row in training['checkpoints']:
         for k in ('policy','fullstate'):
             pin=row[k];need(Path(pin['name']).name==pin['name'],'CHECKPOINT_PATH');rt.read_pinned(oldslot/pin['name'],pin)
-    rt.record(slot/'worker.json',dict(scope='STAGE_B_CONSOLIDATED_R3_'+mode.upper(),owner_approval=(slot/'owner_approval.txt').read_text().strip() if mode=='run' else None,zero_sgd_check=(mode=='check')))
+    rt.record(slot/'worker.json',dict(scope='STAGE_B_CONSOLIDATED_R4_'+mode.upper(),owner_approval=(slot/'owner_approval.txt').read_text().strip() if mode=='run' else None,zero_sgd_check=(mode=='check')))
     api=rt.prepare_native(plan);parent=rt.load_recovery_parent(api,plan)
     # Original eight retained bank poses, original R5 probe, existing historical B4 admission. No R1–R4 simulation repeated.
     plan=rt.b4_admission(api,slot,plan)
@@ -322,7 +425,7 @@ def main(slot,r1,r4,prior,mode):
     if mode=='run':
         rt.write(slot/'authority_probe.npz',retained_trace)
     explore=True  # separate fixed R3 treatment; historical R2 gate remains false
-    active=dict(plan,operation='STAGE_B_CONSOLIDATED_R3_DIRECT_PPO',train_seed=TRAIN_SEED,eval_seed=EVAL_SEED,policies=['B_R5','B_CONSOLIDATED_FINAL'],b_consolidated=True,b_consolidated_authority=explore,b_consolidated_deep=deep,b_training_mix=curriculum(deep is not None),b_smoke=dict(plan['b_smoke'],lanes=128),curriculum_stage='B_CONSOLIDATED_FIXED_INITIAL_MIX',b_consolidated_contract=dict(pilot_steps=PILOT,cap_steps=CAP,pilot_dev_episodes=32,pilot_dev_controls=19200,final_eval_episodes=96,authority_controls=0,retained_authority_controls=512,opportunity_observer=dict(height_lt=.25,consecutive_controls=10,physical_support_bw=.5,other_ground_bw=.01,termination_changed=False),optional_deep=False,new_bank_attempts=0,scientific_promotion=False))
+    active=dict(plan,operation='STAGE_B_CONSOLIDATED_R4_DIRECT_PPO',train_seed=TRAIN_SEED,eval_seed=EVAL_SEED,policies=['B_R5','B_CONSOLIDATED_FINAL'],b_consolidated=True,b_consolidated_authority=explore,b_consolidated_failure=True,b_consolidated_deep=deep,b_training_mix=curriculum(deep is not None),b_smoke=dict(plan['b_smoke'],lanes=128),curriculum_stage='B_CONSOLIDATED_FIXED_INITIAL_MIX',b_consolidated_contract=dict(pilot_steps=PILOT,cap_steps=CAP,pilot_dev_episodes=32,pilot_dev_controls=19200,final_eval_episodes=96,authority_controls=0,retained_authority_controls=512,opportunity_observer=dict(height_lt=.25,consecutive_controls=10,physical_support_bw=.5,other_ground_bw=.01,termination_changed=False),failure_lifecycle=dict(training_only=True,stall_controls=STALL_CONTROLS,rise_m=RISE_M,reward_unchanged_on_cut=True,terminal_not_truncation=True),optional_deep=False,new_bank_attempts=0,scientific_promotion=False))
     need(active['task']['envs']==8192 and active['task']['unroll']==32 and active['task']['proposed_steps_per_stage']==CAP and active['expected_adam_updates']==800 and active['checkpoint_rollouts']==[5,10,15,20] and active['training_resets_per_eval']==0,'TRAIN_CONTRACT')
     rt.record(slot/'active_plan.json',active)
     if mode=='check':
@@ -332,9 +435,10 @@ def main(slot,r1,r4,prior,mode):
         bank=rt.b_mixed_bank(active,slot=slot)
         env_factory=rt.environment_factory(api,active,slot,'worker.json',fallen_bank=bank)
         rt.b_native_smoke(api,slot,active,env_factory,parent,generated)
+        lifecycle_native_check(rt,api,slot,active,env_factory,parent)
         gae=gae_precheck(rt,api,slot,active,parent,generated)
-        rt.record(slot/'worker_complete.json',dict(scope='R3_NATIVE_CHECK',authority=rt.receipt(slot/'authority_precheck.json'),smoke=rt.receipt(slot/'b_smoke.json'),gae=gae,training_steps=0,optimizer_updates=0,deep_attempts=0,training_not_called=True))
-        print('STAGE_B_R3_NATIVE_CHECK_PASS ZERO_SGD',flush=True)
+        rt.record(slot/'worker_complete.json',dict(scope='R4_NATIVE_CHECK',lifecycle=rt.receipt(slot/'lifecycle_check.json'),authority=rt.receipt(slot/'authority_precheck.json'),smoke=rt.receipt(slot/'b_smoke.json'),gae=gae,training_steps=0,optimizer_updates=0,deep_attempts=0,training_not_called=True))
+        print('STAGE_B_R4_NATIVE_CHECK_PASS ZERO_SGD',flush=True)
         return
     rt.train_recovery(api,slot,active)
 if __name__=='__main__':

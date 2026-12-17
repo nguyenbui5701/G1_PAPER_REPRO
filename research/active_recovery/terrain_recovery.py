@@ -924,7 +924,8 @@ def b2_state_potential(xp,w,loads,*,kneel=True):
 B3_EVENTS=('b3_bridge_control','b3_bilateral_control','b3_bridge_stabilized','b3_bilateral_stabilized',
            'b3_bridge_handoff','b3_bilateral_handoff')
 BCL_OPPORTUNITY_EVENTS=tuple('bcl_'+g+'_'+k for g in ('bridge','kneel') for k in ('before_loss_supported','before_loss_other','after_loss','loss_confirmed','supported_after_loss','first_control'))
-BCL_EVENTS=('bcl_original_crouch_control','bcl_deep_crouch_control','bcl_bridge_supported','bcl_kneel_supported','bcl_bridge_loaded','bcl_kneel_loaded','bcl_bridge_unloaded','bcl_kneel_unloaded')+BCL_OPPORTUNITY_EVENTS
+BCL_FAILURE_EVENTS=('bcl_bridge_failure_terminal','bcl_kneel_failure_terminal')
+BCL_EVENTS=('bcl_original_crouch_control','bcl_deep_crouch_control','bcl_bridge_supported','bcl_kneel_supported','bcl_bridge_loaded','bcl_kneel_loaded','bcl_bridge_unloaded','bcl_kneel_unloaded')+BCL_OPPORTUNITY_EVENTS+BCL_FAILURE_EVENTS
 
 
 def b3_bridge_side(xp,feet,shins,bw):
@@ -964,7 +965,7 @@ def b3_sample_bank_index(jax,xp,k3,k4):
     return 4*group+jax.random.randint(k3,(),0,4)
 
 
-def build_native_environment(root,config,claim,*,recovery=False,evaluation=None,fallen_bank=None,recovery_mode='mixed',progressive=False,expanded=True,phase_commands=False,resume_learning=False,objective_alignment=False,functional_handoff=False,bounded_nominal=False,kneel_learning=False,b2_mapping=False,b2_reward=False,b2_probe_mode=False,b2_wrist_authority=False,b3_support=False,b3_limit_guard=False,b3_transfer_guard=False,b_consolidated=False,b_consolidated_authority=False):
+def build_native_environment(root,config,claim,*,recovery=False,evaluation=None,fallen_bank=None,recovery_mode='mixed',progressive=False,expanded=True,phase_commands=False,resume_learning=False,objective_alignment=False,functional_handoff=False,bounded_nominal=False,kneel_learning=False,b2_mapping=False,b2_reward=False,b2_probe_mode=False,b2_wrist_authority=False,b3_support=False,b3_limit_guard=False,b3_transfer_guard=False,b_consolidated=False,b_consolidated_authority=False,b_consolidated_failure=False):
     """Original V1 call chain with isolated, reversible slope task projection.
 
     Construct only in the new authorized runtime; preserve all historical
@@ -996,6 +997,7 @@ def build_native_environment(root,config,claim,*,recovery=False,evaluation=None,
     h.require(not b3_limit_guard or b3_support,'B3_LIMIT_SCOPE')
     h.require(not b3_transfer_guard or (b3_support and b3_limit_guard),'B3_TRANSFER_SCOPE')
     h.require(not (b_consolidated or b_consolidated_authority) or (b3_support and b3_transfer_guard),'B_CONSOLIDATED_SCOPE')
+    h.require(not b_consolidated_failure or (b_consolidated and recovery and recovery_mode=='mixed' and evaluation is None),'BCL_FAILURE_TRAIN_SCOPE')
     if recovery:
         import numpy as np
         qbank,vbank=map(np.asarray,(fallen_bank['qpos'],fallen_bank['qvel']))
@@ -1310,7 +1312,7 @@ def build_native_environment(root,config,claim,*,recovery=False,evaluation=None,
                         events.update({k:jp.asarray(0.,jp.float32) for k in B3_EVENTS})
                         if b_consolidated:
                             events.update({k:jp.asarray(0.,jp.float32) for k in BCL_EVENTS})
-                            s=s.replace(info={**s.info,'terrain_bcl_loss_streak':jp.asarray(0,jp.int32),'terrain_bcl_loss_seen':jp.asarray(False)})
+                            s=s.replace(info={**s.info,'terrain_bcl_loss_streak':jp.asarray(0,jp.int32),'terrain_bcl_loss_seen':jp.asarray(False),'terrain_bcl_stall_streak':jp.asarray(0,jp.int32),'terrain_bcl_stall_bottom':jp.asarray(0.,jp.float32)})
                     metrics['terrain_valid']*=((metrics['terrain_ctrl_excess']<=1e-6)&
                         (metrics['terrain_joint_excess']<=1e-6)).astype(jp.float32) if recovery_mode=='mixed' else 1.
                 ev=recovery_metrics(jp,events)
@@ -1527,6 +1529,17 @@ def build_native_environment(root,config,claim,*,recovery=False,evaluation=None,
                             for group,mask in (('bridge',bridge),('kneel',bilateral)):
                                 events.update({'bcl_'+group+'_'+k:mask&v for k,v in zip(PHASES,phases)})
                                 events.update({'bcl_'+group+'_loss_confirmed':mask&pulse,'bcl_'+group+'_supported_after_loss':mask&seen&support,'bcl_'+group+'_first_control':mask&(tick==0)})
+                            from .stage_b_consolidated import failure_step
+                            # Only unsuccessful seeded kneel/bridge attempts; never cut a
+                            # stabilized/paid/handoff state or an original terminal.
+                            can_fail=stand&~carry['stabilized_once']&~carry['paid']&~events['functional_handoff']&~events['success']&~terminal
+                            n,bottom,cut=failure_step(jp,state.info['terrain_bcl_stall_streak'],state.info['terrain_bcl_stall_bottom'],can_fail,metrics['terrain_valid']==1,post['height'],support)
+                            cut=cut&b_consolidated_failure
+                            s=s.replace(info={**s.info,'terrain_bcl_stall_streak':n,'terrain_bcl_stall_bottom':bottom})
+                            events.update(bcl_bridge_failure_terminal=bridge&cut,bcl_kneel_failure_terminal=bilateral&cut)
+                            # Training-MDP terminal; keep this transition's delivered reward
+                            # exactly as R3. No fake success, fatal, timeout or invalid flag.
+                            terminal=terminal|cut
                 ev=recovery_metrics(jp,events)
                 s=s.replace(reward=reward,done=terminal.astype(s.done.dtype),obs=next_obs,
                     info={**s.info,'command':next_cmd,'terrain_recovery':carry,
