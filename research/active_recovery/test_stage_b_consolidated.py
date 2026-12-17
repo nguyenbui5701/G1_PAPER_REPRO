@@ -1,0 +1,64 @@
+"""Host regression fixtures for consolidated Stage B, no native / SGD."""
+import sys,unittest,copy,math,os
+from pathlib import Path
+try:
+    from . import stage_b_consolidated as b
+except ImportError:
+    import stage_b_consolidated as b
+
+def summary(**kw):
+    d=dict(finite=True,valid=True,controls=256,fatal=0,done=0,joint_max=.01,joint_mean=.001,target_max=0.,height=.40,support=.70,loaded=.1);d.update(kw);return d
+
+def rows():
+    ans=[]
+    for c in ('bridge_development','kneel_development','crouch_development','flat_development'):
+        for p in ('B_R5','PILOT_R5'):
+            for i in range(4):
+                ans.append(dict(case=c,policy=p,finite=True,survived=True,events=dict(command_protocol_fault=0,fatal=0,stabilized=0,b_kneel_loaded_feet=60),functional_handoff=False,durable_functional=False,gait_cycle=dict(primary_functional=True),b4_physical=dict(fixed_window_height_m=.4,support_coverage=.7,max_joint_excess_rad=.01,mean_joint_excess_rad=.001,active_controls=600,max_ctrl_excess_rad=0.)))
+    return ans
+
+def candidate(a,case):return [r for r in a if r['policy']=='PILOT_R5' and r['case']==case]
+class StageBConsolidatedTest(unittest.TestCase):
+    def test_curriculum_full(self):
+        self.assertEqual(b.group_draws(True),(0,0,1,2,2,3,3,3));self.assertAlmostEqual(sum(b.curriculum(True).values()),1.)
+        self.assertEqual(b.curriculum(True)['deep_crouch'],.1875)
+    def test_curriculum_fallback(self):
+        self.assertEqual(b.curriculum(False)['crouch'],.3125);self.assertEqual(b.curriculum(False)['deep_crouch'],0);self.assertAlmostEqual(sum(b.curriculum(False).values()),1.)
+    def test_hard_exposure_retained(self):
+        for deep in (True,False):self.assertEqual((b.curriculum(deep)['bridge'],b.curriculum(deep)['kneel']),(.125,.0625))
+    def test_authority_gain(self):self.assertTrue(b.authority_decision(summary(),summary(loaded=.13))['use_exploration'])
+    def test_authority_no_gain(self):self.assertFalse(b.authority_decision(summary(),summary())['use_exploration'])
+    def test_authority_joint_fail(self):self.assertFalse(b.authority_decision(summary(),summary(loaded=.2,joint_max=.02))['use_exploration'])
+    def test_authority_support_fail(self):self.assertFalse(b.authority_decision(summary(),summary(loaded=.2,support=.69))['use_exploration'])
+    def test_authority_exposure_fail(self):self.assertFalse(b.authority_decision(summary(),summary(loaded=.2,controls=255))['use_exploration'])
+    def test_authority_invalid_base(self):
+        with self.assertRaisesRegex(RuntimeError,'BASELINE_TECHNICAL'):b.authority_decision(summary(valid=False),summary())
+    def test_pilot_no_gain_hold(self):self.assertFalse(b.pilot_decision(rows())['continue_training'])
+    def test_pilot_stabilize_continue(self):
+        r=rows();candidate(r,'bridge_development')[0]['events']['stabilized']=1;self.assertTrue(b.pilot_decision(r)['continue_training'])
+    def test_pilot_progress_continue(self):
+        r=rows()
+        for x in candidate(r,'kneel_development'):x['b4_physical']['fixed_window_height_m']=.44;x['events']['b_kneel_loaded_feet']=100
+        self.assertTrue(b.pilot_decision(r)['continue_training'])
+    def test_pilot_single_progress_signal_not_enough(self):
+        r=rows()
+        for x in candidate(r,'kneel_development'):x['b4_physical']['fixed_window_height_m']=.44
+        self.assertFalse(b.pilot_decision(r)['continue_training'])
+    def test_pilot_unsafe_reject(self):
+        r=rows();candidate(r,'bridge_development')[0]['events']['stabilized']=1;candidate(r,'flat_development')[0]['b4_physical']['max_ctrl_excess_rad']=.01
+        self.assertFalse(b.pilot_decision(r)['continue_training'])
+    def test_pilot_retention_reject(self):
+        r=rows();candidate(r,'bridge_development')[0]['events']['stabilized']=1
+        for x in candidate(r,'crouch_development')[:2]:x['gait_cycle']['primary_functional']=False
+        self.assertFalse(b.pilot_decision(r)['continue_training'])
+    def test_pilot_terminal_reject(self):
+        r=rows();candidate(r,'bridge_development')[0]['events']['stabilized']=1;candidate(r,'kneel_development')[0]['survived']=False
+        self.assertFalse(b.pilot_decision(r)['continue_training'])
+    def test_pilot_missing_rows(self):
+        with self.assertRaisesRegex(RuntimeError,'PILOT_COVERAGE'):b.pilot_decision(rows()[:-1])
+    def test_exact_budget(self):self.assertEqual((b.PILOT,b.CAP),(8192*32*5,8192*32*20))
+    def test_actual_archive(self):
+        a=os.environ.get('BCL_R1');c=os.environ.get('BCL_R4')
+        if not a or not c:self.skipTest('owner archive paths not supplied')
+        result=b.authenticate(a,c);self.assertEqual(result['selected'],'B_R5');self.assertEqual(result['near_bridge']['physical_candidates'],3)
+if __name__=='__main__':unittest.main(verbosity=2)

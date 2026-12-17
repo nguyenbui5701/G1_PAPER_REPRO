@@ -864,7 +864,7 @@ def b3_bridge_limit_target(xp,target,anchor,previous,qpos,qvel,joint_range,ctrl_
 
 
 def b3_support_transfer_target(xp,default,anchor,previous,action,qpos,qvel,joint_range,ctrl_range,
-                               height,up,tick,feet,shins,bw,root_lin,root_ang):
+                               height,up,tick,feet,shins,bw,root_lin,root_ang,*,exploration=False):
     """Bridge-only residual authority about the inverse-static PD preload.
 
     The nonzero residual remains learnable after the first control. Reduce
@@ -883,7 +883,8 @@ def b3_support_transfer_target(xp,default,anchor,previous,action,qpos,qvel,joint
     quality=xp.clip(support*planted*motion,0.,1.)
     progress=xp.clip((height-.55)/.10,0.,1.)*bilateral
     time=xp.clip(tick/50.,0.,1.)
-    cap=.12+.23*time+(.88-.23*time)*progress
+    cap=(.12+.48*time+(.88-.48*time)*progress if exploration else
+         .12+.23*time+(.88-.23*time)*progress)
     authority=.04+(cap-.04)*quality
     blend=xp.clip((.65-height)/.10,0.,1.)
     center=xp.clip(default+blend*(anchor-default),lo,hi)
@@ -892,7 +893,7 @@ def b3_support_transfer_target(xp,default,anchor,previous,action,qpos,qvel,joint
     desired=xp.clip(anchor+authority*(raw-anchor),lo,hi)
     guarded=b3_bridge_limit_target(xp,desired,anchor,previous,qpos,qvel,
                                   joint_range,ctrl_range,tick)
-    slew=.02+.08*progress*quality
+    slew=.02+.08*(xp.maximum(progress,.5*time) if exploration else progress)*quality
     result=xp.clip(previous+xp.clip(guarded-previous,-slew,slew),lo,hi)
     return xp.where(tick==0,xp.clip(anchor,lo,hi),result)
 
@@ -922,6 +923,7 @@ def b2_state_potential(xp,w,loads,*,kneel=True):
 
 B3_EVENTS=('b3_bridge_control','b3_bilateral_control','b3_bridge_stabilized','b3_bilateral_stabilized',
            'b3_bridge_handoff','b3_bilateral_handoff')
+BCL_EVENTS=('bcl_original_crouch_control','bcl_deep_crouch_control','bcl_bridge_supported','bcl_kneel_supported','bcl_bridge_loaded','bcl_kneel_loaded','bcl_bridge_unloaded','bcl_kneel_unloaded')
 
 
 def b3_bridge_side(xp,feet,shins,bw):
@@ -961,7 +963,7 @@ def b3_sample_bank_index(jax,xp,k3,k4):
     return 4*group+jax.random.randint(k3,(),0,4)
 
 
-def build_native_environment(root,config,claim,*,recovery=False,evaluation=None,fallen_bank=None,recovery_mode='mixed',progressive=False,expanded=True,phase_commands=False,resume_learning=False,objective_alignment=False,functional_handoff=False,bounded_nominal=False,kneel_learning=False,b2_mapping=False,b2_reward=False,b2_probe_mode=False,b2_wrist_authority=False,b3_support=False,b3_limit_guard=False,b3_transfer_guard=False):
+def build_native_environment(root,config,claim,*,recovery=False,evaluation=None,fallen_bank=None,recovery_mode='mixed',progressive=False,expanded=True,phase_commands=False,resume_learning=False,objective_alignment=False,functional_handoff=False,bounded_nominal=False,kneel_learning=False,b2_mapping=False,b2_reward=False,b2_probe_mode=False,b2_wrist_authority=False,b3_support=False,b3_limit_guard=False,b3_transfer_guard=False,b_consolidated=False,b_consolidated_authority=False):
     """Original V1 call chain with isolated, reversible slope task projection.
 
     Construct only in the new authorized runtime; preserve all historical
@@ -992,6 +994,7 @@ def build_native_environment(root,config,claim,*,recovery=False,evaluation=None,
     h.require(not b3_support or (recovery and kneel_learning and b2_mapping and b2_wrist_authority),'B3_SCOPE')
     h.require(not b3_limit_guard or b3_support,'B3_LIMIT_SCOPE')
     h.require(not b3_transfer_guard or (b3_support and b3_limit_guard),'B3_TRANSFER_SCOPE')
+    h.require(not (b_consolidated or b_consolidated_authority) or (b3_support and b3_transfer_guard),'B_CONSOLIDATED_SCOPE')
     if recovery:
         import numpy as np
         qbank,vbank=map(np.asarray,(fallen_bank['qpos'],fallen_bank['qvel']))
@@ -1020,8 +1023,9 @@ def build_native_environment(root,config,claim,*,recovery=False,evaluation=None,
         kneel_bank=np.asarray([p=='kneel' for p in postures],dtype=bool)
         if kneel_learning and recovery_mode=='mixed':
             if b3_support:
-                h.require(postures==['crouch']*4+['kneel']*8 and
-                    np.array_equal(bridge_sides,[-1]*8+[0,1,0,1]),'B3_MIXED_TRAIN_BANK')
+                extra=4 if b_consolidated and len(postures)==16 else 0
+                h.require(postures==['crouch']*4+['kneel']*8+['crouch']*extra and
+                    np.array_equal(bridge_sides,[-1]*8+[0,1,0,1]+[-1]*extra),'B3_MIXED_TRAIN_BANK')
             else:h.require(postures==['crouch']*4+['kneel']*4,'B_MIXED_TRAIN_BANK')
     h.require(evaluation is None or (type(evaluation) is tuple and len(evaluation)==2 and
               evaluation[0] in (0.,math.pi) and evaluation[1] in (.2,.6)),'TERRAIN_EVAL_SCOPE')
@@ -1187,7 +1191,8 @@ def build_native_environment(root,config,claim,*,recovery=False,evaluation=None,
                             w['height'],w['up'],state.info['terrain_recovery_tick'],
                             jp.stack((m['terrain_left_normal_n'],m['terrain_right_normal_n'])),
                             jp.stack((m['terrain_left_shin_n'],m['terrain_right_shin_n'])),
-                            m['terrain_bodyweight_n'],state.data.qvel[:3],state.data.qvel[3:6])
+                            m['terrain_bodyweight_n'],state.data.qvel[:3],state.data.qvel[3:6],
+                            exploration=b_consolidated_authority)
                     else:
                         guarded=b3_bridge_limit_target(jp,corrected,state.info['terrain_b2_anchor'],
                             state.data.ctrl,state.data.qpos[7:],state.data.qvel[6:],
@@ -1209,8 +1214,13 @@ def build_native_environment(root,config,claim,*,recovery=False,evaluation=None,
                 # Expectations, not exact realized reset counts.
                 k3,k4=jax.random.split(k2)
                 seeded=jax.random.bernoulli(k1,2/3)&flat
-                ix=(b3_sample_bank_index(jax,jp,k3,k4) if b3_support else
-                    jax.random.randint(k3,(),0,4)+4*jax.random.bernoulli(k4,.75).astype(jp.int32))
+                if b_consolidated:
+                    from .stage_b_consolidated import group_draws
+                    group=jp.asarray(group_draws(len(qbank)==16),jp.int32)[jax.random.randint(k4,(),0,8)]
+                    ix=4*group+jax.random.randint(k3,(),0,4)
+                else:
+                    ix=(b3_sample_bank_index(jax,jp,k3,k4) if b3_support else
+                        jax.random.randint(k3,(),0,4)+4*jax.random.bernoulli(k4,.75).astype(jp.int32))
             else:ix=jax.random.randint(k2,(),0,len(qbank))
             fallen=jp.asarray(qbank)[ix].at[:2].add(qpos[:2])
             # MJX kinematics uses qpos - qpos0. Transport the settled CPU
@@ -1297,6 +1307,7 @@ def build_native_environment(root,config,claim,*,recovery=False,evaluation=None,
                         bridge=kneeling&(jp.asarray(bridge_sides)[jp.maximum(s.info['terrain_seed_index'],0)]>=0)
                         s=s.replace(info={**s.info,'terrain_b3_bridge':bridge})
                         events.update({k:jp.asarray(0.,jp.float32) for k in B3_EVENTS})
+                        if b_consolidated:events.update({k:jp.asarray(0.,jp.float32) for k in BCL_EVENTS})
                     metrics['terrain_valid']*=((metrics['terrain_ctrl_excess']<=1e-6)&
                         (metrics['terrain_joint_excess']<=1e-6)).astype(jp.float32) if recovery_mode=='mixed' else 1.
                 ev=recovery_metrics(jp,events)
@@ -1498,6 +1509,15 @@ def build_native_environment(root,config,claim,*,recovery=False,evaluation=None,
                             b3_bilateral_stabilized=bilateral&events['stabilized'],
                             b3_bridge_handoff=bridge&events['functional_handoff'],
                             b3_bilateral_handoff=bilateral&events['functional_handoff'])
+                        if b_consolidated:
+                            deep=seeded&~kneel&(state.info['terrain_seed_index']>=12)&(recovery_mode=='mixed')
+                            support=(metrics['terrain_ground_normal_n']>=.5*bw)&(metrics['terrain_other_ground_n']<=.01*bw)&(metrics['terrain_other_ground_active']==0)
+                            loaded=(metrics['terrain_left_normal_n']>.01*bw)&(metrics['terrain_right_normal_n']>.01*bw)
+                            unloaded=loaded&(metrics['terrain_left_shin_n']+metrics['terrain_right_shin_n']<=.01*bw)
+                            events.update(bcl_original_crouch_control=seeded&~kneel&~deep,bcl_deep_crouch_control=deep,
+                                bcl_bridge_supported=bridge&support,bcl_kneel_supported=bilateral&support,
+                                bcl_bridge_loaded=bridge&loaded,bcl_kneel_loaded=bilateral&loaded,
+                                bcl_bridge_unloaded=bridge&unloaded,bcl_kneel_unloaded=bilateral&unloaded)
                 ev=recovery_metrics(jp,events)
                 s=s.replace(reward=reward,done=terminal.astype(s.done.dtype),obs=next_obs,
                     info={**s.info,'command':next_cmd,'terrain_recovery':carry,
@@ -1922,13 +1942,16 @@ def b3_static_bridge_seed(mujoco,model,d,lo,hi,feet,shins,plant,actuator):
         static_seed_qpos=d.qpos.tolist(),static_seed_ctrl=d.ctrl.tolist())
 
 
-def build_crouch_bank(mujoco,model,*,seed,model_sha256,per_posture=4,posture='crouch'):
+def build_crouch_bank(mujoco,model,*,seed,model_sha256,per_posture=4,posture='crouch',
+                      crouch_bend_range=(.16,.60),crouch_height_range=(.38,.65),strict_settle=False):
     """Physical crouch or bilateral shin-supported kneel starts.
     Same native PD settling; no reference motion or reset earns success."""
     import numpy as np
     if posture not in ('crouch','kneel','bridge'):raise ValueError('INTERMEDIATE_POSTURE')
     bridge=posture=='bridge'
     if bridge and per_posture!=4:raise ValueError('B3_BRIDGE_COUNT')
+    if strict_settle and posture!='crouch':raise ValueError('STRICT_SETTLE_SCOPE')
+    if not (0<crouch_bend_range[0]<crouch_bend_range[1]<=1.0 and .38<=crouch_height_range[0]<crouch_height_range[1]<=.65):raise ValueError('CROUCH_SEARCH_RANGE')
     kneel=posture in ('kneel','bridge')
     rng=np.random.default_rng(seed)
     floor=model.geom('floor').id
@@ -1948,12 +1971,13 @@ def build_crouch_bank(mujoco,model,*,seed,model_sha256,per_posture=4,posture='cr
     waist=model.joint('waist_pitch_joint').qposadr[0]
     shoulders=[model.joint(side+'_shoulder_pitch_joint').qposadr[0] for side in ('left','right')]
     reference_jitter=.05  # Maximum offset from the pinned V1 randomizer.
+    seen_seed=set()
     for attempt in range(per_posture*(96 if kneel else 32)):
         # Equal independent search budget per side; one failure cannot starve the other.
         plant=attempt%2 if bridge else -1
         if bridge and bridge_sides.count(plant)>=2:continue
         q=base.copy()
-        bend=rng.uniform(.16,.60) if not kneel else rng.uniform(1.45,2.20)
+        bend=rng.uniform(*crouch_bend_range) if not kneel else rng.uniform(1.45,2.20)
         q[waist]+=rng.uniform(0.,.28)
         q[shoulders]-=.65
         d=mujoco.MjData(model)
@@ -1996,7 +2020,23 @@ def build_crouch_bank(mujoco,model,*,seed,model_sha256,per_posture=4,posture='cr
         if bridge:
             seed_fit.update(b3_static_bridge_seed(mujoco,model,d,lo,hi,feet,shins,plant,actuator))
         else:mujoco.mj_forward(model,d)
-        for _ in range(round(.8/model.opt.timestep)):mujoco.mj_step(model,d)
+        if strict_settle:
+            key=d.qpos.tobytes()+d.qvel.tobytes()+d.ctrl.tobytes()
+            if key in seen_seed:continue
+            seen_seed.add(key)
+        settle_ok=True;substeps=0
+        for _ in range(round(.8/model.opt.timestep)):
+            mujoco.mj_step(model,d);substeps+=1
+            if strict_settle:
+                qj=d.qpos[7:];jr=model.jnt_range[1:];cr=model.actuator_ctrlrange;fr=model.actuator_forcerange
+                violation=lambda a,r,mask:np.any(mask&((a<r[:,0]-1e-6)|(a>r[:,1]+1e-6)))
+                if (not all(np.isfinite(a).all() for a in (d.qpos,d.qvel,d.ctrl,d.actuator_force)) or
+                    violation(qj,jr,model.jnt_limited[1:].astype(bool)) or
+                    violation(d.ctrl,cr,model.actuator_ctrllimited.astype(bool)) or
+                    violation(d.actuator_force,fr,model.actuator_forcelimited.astype(bool)) or any(w.number for w in d.warning)):
+                    settle_ok=False;break
+        if not settle_ok:
+            print('RECOVERY_INTERMEDIATE_STRICT_REJECT',seed,attempt,substeps,flush=True);continue
         mujoco.mj_forward(model,d)
         loads={g:0. for g in feet};shin_loads={g:0. for g in shins}
         other=0.;total=0.;dist=0.;nonfoot_active=False;other_active=False;other_ground=0.
@@ -2020,7 +2060,7 @@ def build_crouch_bank(mujoco,model,*,seed,model_sha256,per_posture=4,posture='cr
                                np.min(d.ctrl-lo),np.min(hi-d.ctrl)))
         posture_ok=(.20<=z<.55 and up>=.70 and min(shin_loads.values())>.01*bw and
                      not other_active and other_ground<=.01*bw) if kneel else (
-                    .38<=z<.65 and up>=.80 and min(loads.values())>.01*bw and
+                    crouch_height_range[0]<=z<crouch_height_range[1] and up>=.80 and min(loads.values())>.01*bw and
                     not nonfoot_active and other<=.01*bw)
         if bridge:
             side=b3_bridge_side(np,np.asarray(list(loads.values())),np.asarray(list(shin_loads.values())),bw)

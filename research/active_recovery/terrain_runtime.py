@@ -1233,9 +1233,18 @@ def b_mixed_bank(plan,slot=None):
         need(slot is not None,'B3_TRAIN_BANK_SLOT')
         admission=json.loads((slot/(b_admission_name(plan)+'.json')).read_bytes())
         bridge=b3_read_bank(slot,plan,'bridge_train.json',admission['banks']['bridge_train.json'])
-        return dict(model_sha256=RECOVERY_PRIOR_MODEL,posture=c['posture']+k['posture']+bridge['posture'],
+        bank=dict(model_sha256=RECOVERY_PRIOR_MODEL,posture=c['posture']+k['posture']+bridge['posture'],
             bridge_side=[-1]*8+bridge['bridge_side'],
             **{x:np.concatenate((c[x],k[x],bridge[x]),axis=0) for x in ('qpos','qvel','ctrl')})
+        if plan.get('b_consolidated') and plan.get('b_consolidated_deep') is not None:
+            deep=json.loads(read_pinned(slot/'deep_crouch_bank.json',plan['b_consolidated_deep']))
+            need(deep['posture']==['crouch']*4 and deep['model_sha256']==RECOVERY_PRIOR_MODEL and deep['physical_settle'] is True,'B_CONSOLIDATED_DEEP_BANK')
+            for x,n in (('qpos',36),('qvel',35),('ctrl',29)):
+                d=np.asarray(deep[x],np.float32);need(d.shape==(4,n) and np.isfinite(d).all(),'B_CONSOLIDATED_DEEP_ARRAY')
+                bank[x]=np.concatenate((bank[x],d),axis=0)
+            bank['posture']+=['crouch']*4;bank['bridge_side'] += [-1]*4
+            need(len({q.tobytes() for q in bank['qpos']})==16,'B_CONSOLIDATED_BANK_DUPLICATE')
+        return bank
     return dict(model_sha256=RECOVERY_PRIOR_MODEL,posture=c['posture']+k['posture'],
                 **{x:np.concatenate((c[x],k[x]),axis=0) for x in ('qpos','qvel','ctrl')})
 
@@ -1533,7 +1542,7 @@ def prepare_native(plan):
                 raw=raw,add_fullstate_hooks=_add_m470_fullstate_hooks)
 
 
-def generated_ppo_source(raw,add_fullstate_hooks,*,recovery=False,resume_learning=False,kneel_learning=False,b3_support=False):
+def generated_ppo_source(raw,add_fullstate_hooks,*,recovery=False,resume_learning=False,kneel_learning=False,b3_support=False,consolidated=False):
     # Reuse M470 exact reset-edge checkpoint hook and the pinned PPO algorithm.
     generated=add_fullstate_hooks(raw.decode())
     generated=h.once(generated,'    m470_state_checkpoint_fn: Callable[..., None] = lambda *args: None,',
@@ -1572,6 +1581,7 @@ def generated_ppo_source(raw,add_fullstate_hooks,*,recovery=False,resume_learnin
                 tr.A3_GAIT_EVENTS+('resume_reward_delta','linear_error2','yaw_error2','resume_slip'))
         if kneel_learning:keys+=tuple('getup_'+k for k in tr.A5_EVENTS+tr.B_EVENTS+tr.B_VALUES)
         if b3_support:keys+=tuple('getup_'+k for k in tr.B3_EVENTS)
+        if consolidated:keys+=tuple('getup_'+k for k in tr.BCL_EVENTS)
         fields=('truncation','terrain_valid')+keys
         generated=h.once(generated,"extra_fields=('truncation','terrain_valid'),",
                          "extra_fields="+repr(fields)+",")
@@ -1581,6 +1591,12 @@ def generated_ppo_source(raw,add_fullstate_hooks,*,recovery=False,resume_learnin
         generated=h.once(generated,line,
             "    metrics = {**metrics, **{k+'_per_rollout': jnp.sum(data.extras['state_extras'][k]) for k in "+
             repr(keys)+"}}\n"+line)
+    if consolidated:
+        from .stage_b_consolidated import need as bcl_need
+        bcl_need(recovery and kneel_learning and b3_support,'GAE_SCOPE')
+        gae_anchor='    (optimizer_state, params, _), metrics = jax.lax.scan(\n        functools.partial(\n            sgd_step, data=data, normalizer_params=normalizer_params\n        ),\n'
+        generated=h.once(generated,gae_anchor,"    # Passive raw GAE audit: exact first-update critic/normalizer/reward and\n    # original Brax compute_gae; 128 deterministic unrolls, no RNG or loss input change.\n    bcl_idx=jnp.arange(128)*(data.reward.shape[0]//128)\n    bcl_data=jax.tree_util.tree_map(lambda x:jnp.swapaxes(x[bcl_idx],0,1),data)\n    bcl_values=ppo_network.value_network.apply(normalizer_params,training_state.params.value,bcl_data.observation)\n    bcl_boot=ppo_network.value_network.apply(normalizer_params,training_state.params.value,jax.tree_util.tree_map(lambda x:x[-1],bcl_data.next_observation))\n    bcl_trunc=bcl_data.extras['state_extras']['truncation']\n    _,bcl_adv=ppo_losses.compute_gae(truncation=bcl_trunc,termination=(1-bcl_data.discount)*(1-bcl_trunc),rewards=bcl_data.reward*reward_scaling,values=bcl_values,bootstrap_value=bcl_boot,lambda_=gae_lambda,discount=discounting)\n    bcl_audit={}\n    for bcl_name,bcl_key in (('bridge','getup_b3_bridge_control'),('kneel','getup_b3_bilateral_control'),('original_crouch','getup_bcl_original_crouch_control'),('deep_crouch','getup_bcl_deep_crouch_control'),('nominal','getup_b_nominal_control')):\n      bcl_mask=bcl_data.extras['state_extras'][bcl_key]>0\n      bcl_full=data.extras['state_extras'][bcl_key]>0\n      bcl_audit['bcl_'+bcl_name+'_sample_rows']=jnp.sum(bcl_mask)\n      bcl_audit['bcl_'+bcl_name+'_raw_adv_sum']=jnp.sum(jnp.where(bcl_mask,bcl_adv,0.))\n      bcl_audit['bcl_'+bcl_name+'_positive_adv_rows']=jnp.sum(bcl_mask&(bcl_adv>0))\n      bcl_audit['bcl_'+bcl_name+'_reward_sum']=jnp.sum(jnp.where(bcl_full,data.reward,0.))\n      bcl_audit['bcl_'+bcl_name+'_rows']=jnp.sum(bcl_full)\n    bcl_audit['bcl_gae_nonfinite']=jnp.sum(~jnp.isfinite(bcl_adv))\n"+gae_anchor)
+        generated=h.once(generated,line,'    metrics = {**metrics, **bcl_audit}\n'+line)
     compile(generated,'<V1 terrain PPO>','exec')
     return generated
 
@@ -1606,7 +1622,9 @@ def environment_factory(api,plan,slot,claim_name,*,fallen_bank=None):
             b2_reward=plan.get('b2_reward',False),b2_probe_mode=plan.get('b2_probe_mode',False),
             b2_wrist_authority=plan.get('b2_wrist_authority',False),
             b3_support=plan.get('b3_support',False),b3_limit_guard=plan.get('b3_limit_guard',False),
-            b3_transfer_guard=plan.get('b3_transfer_guard',False))
+            b3_transfer_guard=plan.get('b3_transfer_guard',False),
+            b_consolidated=plan.get('b_consolidated',False),
+            b_consolidated_authority=plan.get('b_consolidated_authority',False))
         need(seen[-1] is env,'ENVIRONMENT_ID')
         if fallen_bank is not None and 'recovery_check' in plan:
             need(env._recovery_contact_receipt['model_sha256']==plan['recovery_check']['model_sha256'],
@@ -2237,7 +2255,12 @@ def b_native_smoke(api,slot,plan,make_env,parent,generated):
         need(np.array_equal(bridge,kneel&(ix>=8)) and
              np.any(bridge&(ix%2==0)) and np.any(bridge&(ix%2==1)) and
              np.any(kneel&~bridge),'B3_MIXED_RESET_STRATA')
-        bridge_counts=dict(bridge=int(bridge.sum()),bilateral=int((kneel&~bridge).sum()),
+        if plan.get('b_consolidated'):
+            deep=seeded&~kneel&(ix>=12)
+            need(bool(np.any(deep))==bool(plan.get('b_consolidated_deep')) and np.any(seeded&~kneel&(ix<4)),'B_CONSOLIDATED_SMOKE_STRATA')
+            bridge_counts['deep_crouch']=int(deep.sum())
+            bridge_counts['original_crouch']=int((seeded&~kneel&(ix<4)).sum())
+        bridge_counts.update(bridge=int(bridge.sum()),bilateral=int((kneel&~bridge).sum()),
                            bridge_left=int((bridge&(ix%2==0)).sum()),bridge_right=int((bridge&(ix%2==1)).sum()))
     need(np.any(kneel) and np.any(seeded&~kneel) and np.any(~seeded) and
          np.all(np.asarray(init.info['terrain_recovery']['curriculum'])==seeded),'B_MIXED_RESET')
@@ -2291,7 +2314,7 @@ def train_recovery(api,slot,plan):
     orbax.save(str(staged),item=original)
     exact(jax,np,original,orbax.restore(str(staged),item=original),'ORIGINAL_ORBAX')
     generated=generated_ppo_source(api['raw'],api['add_fullstate_hooks'],recovery=recovery,
-        resume_learning=True,kneel_learning=True,b3_support=plan.get('b3_support',False))
+        resume_learning=True,kneel_learning=True,b3_support=plan.get('b3_support',False),consolidated=plan.get('b_consolidated',False))
     need(generated.count('env_state = reset_fn(key_envs) if num_resets_per_eval > 0 else env_state')==1,
          'B_CONTINUOUS_COLLECTOR_SOURCE')
     gen_path=slot/'terrain_brax_generated.py'
@@ -2318,6 +2341,9 @@ def train_recovery(api,slot,plan):
               if isinstance(x,optax.ScaleByAdamState)]
         need(len(vals)==1,'ADAM_LAYOUT')
         return int(np.asarray(jax.device_get(vals[0].count)))
+    from .stage_b_consolidated import PilotHold,pilot_review,PILOT
+    consolidated=plan.get('b_consolidated',False)
+    pilot_pair=None;last_metrics={}
     checkpoints=[];started=time.monotonic()
     task=plan['task']
     steps_per_rollout=task['steps_per_rollout']
@@ -2331,6 +2357,7 @@ def train_recovery(api,slot,plan):
         record(slot/'initial.json',dict(policy_exact=True,steps=0,adam=0,
                                       normalizer_count=float(ts.normalizer_params.count)))
     def save(step,payload):
+        nonlocal pilot_pair
         ts=payload['training_state'];step=int(step);count=adam_count(ts)
         need(float(ts.normalizer_params.count)==float(original[0].count)+step,'CHECKPOINT_NORMALIZER_COUNT')
         need(len(checkpoints)<len(checkpoint_steps) and step==checkpoint_steps[len(checkpoints)]
@@ -2350,8 +2377,20 @@ def train_recovery(api,slot,plan):
                   checkpoint_kind='policy_optimizer_rng_snapshot_without_collector',
                   historical_steps=historical_steps,new_training_steps=step)
         record(slot/('checkpoint_%09d.json'%step),info);checkpoints.append(info)
+        if consolidated and step==PILOT:
+            pilot_pair=pair
+            need(last_metrics.get('training/bcl_gae_nonfinite')==0,'B_CONSOLIDATED_GAE_AUDIT')
+            groups=('bridge','kneel','original_crouch','deep_crouch','nominal')
+            need(abs(sum(last_metrics['training/bcl_'+g+'_rows'] for g in groups)-steps_per_rollout)<.1 and abs(sum(last_metrics['training/bcl_'+g+'_sample_rows'] for g in groups)-128*32)<.1,'B_CONSOLIDATED_EXPOSURE_ACCOUNTING')
+            jax.clear_caches()
+            if not pilot_review(sys.modules[__name__],api,slot,plan,original,pair):
+                raise PilotHold('PILOT_NO_CONTINUATION')
+            pilot_pair=None
     def progress(step,metrics):
         clean=numeric_json(np,metrics)
+        if consolidated:
+            last_metrics.clear();last_metrics.update(clean)
+            record(slot/('training_progress_%09d.json'%int(step)),dict(step=int(step),metrics=clean))
         elapsed=max(time.monotonic()-started,1e-9)
         print('V1_TERRAIN_PROGRESS',json.dumps(dict(new_steps=int(step),target=total_steps,
               elapsed_seconds=elapsed,end_to_end_sps=int(step)/elapsed,
@@ -2372,20 +2411,29 @@ def train_recovery(api,slot,plan):
                randomization_fn=randomizer,restore_checkpoint_path=str(staged),
                progress_fn=progress,m470_state_checkpoint_fn=save,terrain_initial_fn=initial)
     need(set(cfg)<=set(inspect.signature(module.train).parameters),'PPO_CONFIG_KEYS')
-    _,(normalizer,actor,critic),metrics=module.train(**cfg)
-    candidate=(normalizer,losses.PPONetworkParams(policy=actor,value=critic))
-    need(len(checkpoints)==len(checkpoint_steps) and checkpoints[-1]['steps']==total_steps
-         and checkpoints[-1]['adam']==plan['expected_adam_updates'],'PPO_COMPLETION')
+    pilot_hold=False
+    try:
+        _,(normalizer,actor,critic),metrics=module.train(**cfg)
+        candidate=(normalizer,losses.PPONetworkParams(policy=actor,value=critic))
+    except PilotHold:
+        need(consolidated and pilot_pair is not None,'B_CONSOLIDATED_PILOT_HOLD_SCOPE')
+        candidate=pilot_pair;metrics=last_metrics;pilot_hold=True
+    actual_steps=PILOT if pilot_hold else total_steps
+    need(len(checkpoints)==(1 if pilot_hold else len(checkpoint_steps)) and checkpoints[-1]['steps']==actual_steps
+         and checkpoints[-1]['adam']==actual_steps//steps_per_rollout*task['updates_per_rollout']
+         and (pilot_hold or checkpoints[-1]['adam']==plan['expected_adam_updates']),'PPO_COMPLETION')
     final_raw=(slot/checkpoints[-1]['policy']['name']).read_bytes()
     exact(jax,np,candidate,serialization.from_bytes(candidate,final_raw),'FINAL_POLICY')
     training_elapsed=time.monotonic()-started
-    report=dict(schema='IARL_V1_RECOVERY_TRAIN_1' if recovery else 'IARL_V1_TERRAIN_TRAIN_1',new_training_steps=total_steps,
+    report=dict(schema='IARL_V1_RECOVERY_TRAIN_1' if recovery else 'IARL_V1_TERRAIN_TRAIN_1',new_training_steps=actual_steps,
                 actual_adam_updates=checkpoints[-1]['adam'],historical_steps=historical_steps,
                 checkpoints=checkpoints,generated=gen_receipt,elapsed_seconds=training_elapsed,
-                end_to_end_sps=total_steps/training_elapsed,metrics=numeric_json(np,metrics),
+                end_to_end_sps=actual_steps/training_elapsed,metrics=numeric_json(np,metrics),
                 scientific_acceptance=False,collector_continuous=True,
                 forced_epoch_resets=plan['training_resets_per_eval'],b_smoke=receipt(slot/'b_smoke.json'),
                 constraint_review=receipt(slot/'b_constraint_review.json'))
+    if consolidated:
+        report.update(consolidated=True,pilot_hold=pilot_hold,planned_step_cap=total_steps,pilot_decision=receipt(slot/'pilot_decision.json'),elapsed_includes_pilot_evaluation=True,exact_resume_supported=False)
     record(slot/'training.json',report)
     jax.clear_caches()
     # Independent banks only after PPO; no evaluation feedback to trainer.
