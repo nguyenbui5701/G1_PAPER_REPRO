@@ -61,4 +61,27 @@ class StageBConsolidatedTest(unittest.TestCase):
         a=os.environ.get('BCL_R1');c=os.environ.get('BCL_R4')
         if not a or not c:self.skipTest('owner archive paths not supplied')
         result=b.authenticate(a,c);self.assertEqual(result['selected'],'B_R5');self.assertEqual(result['near_bridge']['physical_candidates'],3)
+    def test_prior_deep_failure_archive(self):
+        path=os.environ.get('BCL_PRIOR')
+        if not path:self.skipTest('prior archive path not supplied')
+        x=b.retained_deep_failure(path);self.assertFalse(x['accepted']);self.assertEqual(x['new_bank_attempts'],0);self.assertEqual(x['prior_attempts'],128)
+    def test_authority_wrapped_interface(self):
+        import inspect,ast
+        tree=ast.parse(inspect.getsource(b.authority_probe))
+        calls=[ast.unparse(x) for x in ast.walk(tree) if isinstance(x,ast.Call)]
+        self.assertIn('EpisodeWrapper(VmapWrapper(env), episode_length=horizon + 1, action_repeat=1)',calls)
+        self.assertIn('jax.jit(task.reset)(keys)',calls)
+        self.assertIn('task.step(safe, action)',calls)
+        self.assertIn("rt.b2_verify_probe_clock(np, live, out['clock'], out['truncation'], horizon, 4)",calls)
+        self.assertNotIn('jax.vmap(env.step)(safe, action)',calls)
+    def test_main_no_bank_regeneration(self):
+        import inspect,ast
+        tree=ast.parse(inspect.getsource(b.main))
+        self.assertFalse(any(isinstance(x,ast.Call) and isinstance(x.func,ast.Name) and x.func.id=='deep_bank' for x in ast.walk(tree)))
+    def test_check_mode_returns_before_trainer(self):
+        import inspect,ast
+        tree=ast.parse(inspect.getsource(b.main)).body[0]
+        branch=next(x for x in tree.body if isinstance(x,ast.If) and ast.unparse(x.test)=="mode == 'check'")
+        self.assertIsInstance(branch.body[-1],ast.Return)
+        self.assertFalse(any(isinstance(x,ast.Call) and isinstance(x.func,ast.Attribute) and x.func.attr=='train_recovery' for x in ast.walk(branch)))
 if __name__=='__main__':unittest.main(verbosity=2)
