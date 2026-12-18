@@ -2759,3 +2759,7 @@ HOLD additional PPO and GPU dispatch. Early flexion alone fails the geometric ch
 ## 2026-12-18 ICT — CP3 coordinated stance and landing
 
 Hold B3-R2 PPO. Test simultaneous clearance between waypoints, stance support and PD target feasibility before any dynamic transfer claim. Keep CP3, physical gates, budgets, reward, termination and the pilot mapping unchanged. No execution authorization.
+
+## 2026-12-18 ICT — CP3 simultaneous path feasibility
+
+Keep B3-R2 PPO held. The assumed unloading schedule cannot supply a reaction across a gap. Require contact-consistent transfer and inter-knot clearance and target feasibility before claiming a viable trajectory. No new dispatch authority.

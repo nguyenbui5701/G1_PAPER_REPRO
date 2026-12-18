@@ -1709,3 +1709,7 @@ Tested whether earlier knee flexion reduces floor overlap on matched free-leg pa
 ## 2026-12-18 ICT — CP3 coordinated stance and landing
 
 Anchored the planted foot and tested pelvis, waist and bilateral leg coordination, then included shoulder and elbow pitch/flexion and whole-body floor clearance together. Compared 101 samples per pose per treatment on four train and four held-out starts. The second treatment followed inspection of both splits and is exploratory. Maximum static torque fraction 0.7161 or lower on the 524 geometrically screened samples. Largest target excess at stance ankle roll in 138 samples and hip roll in 77. No physical stepping, GPU or learning.
+
+## 2026-12-18 ICT — CP3 simultaneous path feasibility
+
+Fixed planted foot, 41 knots and 401 samples per CP3 path, four train and four previously inspected evaluation poses. Tested simultaneous whole-body clearance, projected support, torque and PD target bounds. Swing geometry 2219/2232, balance 2231/2232, static actuation 2209/2232. All 23 target violations peaked at stance ankle roll. Worst foot crossing 38.889 mm on eval 3 at sample 365. Static contact schedule is an assumption. No dynamic or learning claims.

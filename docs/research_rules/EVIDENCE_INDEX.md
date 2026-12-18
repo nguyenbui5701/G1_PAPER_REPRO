@@ -1942,3 +1942,7 @@ Source 5bfd3959547c13efb57db9eefdeb3f5756848819. Input iarl_v1_b3_cp3_ppo_WXEAQg
 ## 2026-12-18 ICT — CP3 coordinated stance and landing
 
 Source 18bfa41f16e55e7bacf44121c2295291a2dbbc24. Input iarl_v1_b3_cp3_ppo_WXEAQgQi.tar.gz SHA256 b8d93ed4c318a06bec9610cf68ad60f56620a8764fa8a6d01b776377c70df962. CP3 model 740b857f83d386bb3333d03007a065a3f824f058188d13d3ee1383e57e6d6643. /data/nguyenbui/iarl/b3_cp3_whole_ytA2d2Oe.tar.gz SHA256 3575503babd0732cc8ac8eb482e29273446f211e992625b25279b62f6ea26ae1. Includes both methods and 16 traces. Static single vertical reaction through projected COM assumes zero velocities and accelerations. Only samples 31 through 99 with projected COM inside stance and no additional contacts enter static counts. No trajectory or dynamic admission.
+
+## 2026-12-18 ICT — CP3 simultaneous path feasibility
+
+Source 959c65c5d193eeef6648d217d1a52a0a84d4d8fd. Input iarl_v1_b3_cp3_ppo_WXEAQgQi.tar.gz SHA256 b8d93ed4c318a06bec9610cf68ad60f56620a8764fa8a6d01b776377c70df962. Model 740b857f83d386bb3333d03007a065a3f824f058188d13d3ee1383e57e6d6643. Output /data/nguyenbui/iarl/b3_cp3_joint_sPAY5W8h.tar.gz SHA256 ddc66221b1864def641be2c6c4b458a1c30ab311672e1738257d481a8ba5b2ec. Methods, eight traces, summary and readback. Assumed positive shin load at indices 0 to 119. Swing indices 121 to 399 exclude release and landing. MuJoCo contact inventory and mj_applyFT cross-check on stored poses. No physics steps or SGD.

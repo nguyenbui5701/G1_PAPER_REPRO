@@ -1630,3 +1630,7 @@ Recorded paired CP3 FK measurements and held training. No runtime, scientific co
 ## 2026-12-18 ICT — CP3 coordinated stance and landing
 
 Recorded paired CP3 whole-body kinematic and static load analysis. No production code or model changes. Revert this documentation commit to roll back the record.
+
+## 2026-12-18 ICT — CP3 simultaneous path feasibility
+
+Recorded simultaneous CP3 path check and independent contact readback. No changes to implementation, PD, physics, banks, reward, termination or PPO. Revert this record commit for documentation rollback.

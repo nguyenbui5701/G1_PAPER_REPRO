@@ -1765,3 +1765,7 @@ Fixed-pelvis CPU FK on CP3/PD10 found flat free-foot endpoints in all eight join
 ## 2026-12-18 ICT — CP3 coordinated stance and landing
 
 CPU whole-body FK reduced maximum floor overlap on all eight CP3 paths relative to early knee flexion. Six free feet still crossed the plane near landing. The other two paths lost projected COM containment during planned single support. Static inverse PD targets exceeded the joint/control intersection at 215 of 524 isolated stance samples with projected COM inside the foot. No dynamic or policy claim.
+
+## 2026-12-18 ICT — CP3 simultaneous path feasibility
+
+Simultaneous clearance, support and inverse PD fitting met all three sampled swing checks at 2196/2232 points. Only train 3 and eval 0 met all 279 interior swing points. No complete path established. CPU contact readback found predicted shin load without contact on every approach, with projected COM outside the planted foot in 166 of those 205 samples.
