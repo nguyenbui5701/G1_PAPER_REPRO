@@ -1677,3 +1677,7 @@ R3 COMPLETE 1310720/200, HOLD, 30/39 science, no promotion, archive SHA256 7bd7b
 ## 2026-12-18 ICT — B3 CP3 host compatibility review
 
 Tested whether retained bridge/kneel coordinates fit the compiled PD10 joint and control intersection. 96/96 host tests passed. B_CONSOLIDATED_CP3_BANK_LIMITS stopped before native execution. Train and eval target excess reached 0.18246 and 0.45825 rad. No new simulation or SGD. Preserve prior launcher pins and R4 STOP. Revert the scoped integration and snapshot together if rolled back.
+
+## 2026-12-18 ICT — B3 CP3 CPU bridge banks
+
+Checked whether the original bounded bridge builder can settle new poses on CP3/PD10 without changing limits. 97/97 host tests passed. One CPU invocation used seeds 2602150 and 2602151. Train accepted attempts 0,1,2,3 and eval accepted 10,1,20,3 in alternating-side order. 4 and 13 candidates actually simulated. No overlap detected. Total normal load ranged from 0.99062 to 1.00010 bodyweights, with zero other ground load. No retry or historical bank overwrite.

@@ -1598,3 +1598,7 @@ B3 PPO projection collects the emitted bridge/bilateral control, stabilization a
 ## 2026-12-18 ICT — B3 CP3 host compatibility review
 
 Imported the authenticated B2 lab snapshot 9012d253. Scoped generator, training lifecycle and comparator bindings for legacy callers. Added a host-only CP3 checkpoint, retention and bank margin check in 9dc9fbc6. No new runtime authority or tolerance change.
+
+## 2026-12-18 ICT — B3 CP3 CPU bridge banks
+
+Bound configure_recovery_contact and b3_read_bank to the authenticated CP3 model for CPU bridge generation only. Reused build_crouch_bank and existing physical witnesses. Historical default behavior preserved. Revert 34cb3eb5 to remove this opt-in route while keeping evidence.

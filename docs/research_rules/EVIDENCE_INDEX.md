@@ -1910,3 +1910,7 @@ R3 COMPLETE 1310720/200, HOLD, 30/39 science, no promotion, archive SHA256 7bd7b
 ## 2026-12-18 ICT — B3 CP3 host compatibility review
 
 Source 9dc9fbc6147ae7c2ef49793b69b424603584973e. /data/nguyenbui/iarl/iarl_v1_cp3_host_kajjg443/cp3_host.json SHA256 4d948c14560e8462a43fd4e42df37bb7c826cb8bcbc7e8903995244e8c12ea2a. Input iarl_v1_b2_final_confirm_check_kjVVDLTY.tar.gz SHA256 fc607ccc65e5f2af928e5652612e239adbe7689f63d7475d9256a11f962a76c1. iarl_v1_b2_rootcause_check_MYFeMR9L.tar.gz SHA256 96b89e11f24aabcce8c3f4945342337fd505c8fb44b363dd514c615e2aa40255. Only two downhill forks interpretable. Uphill control did not reproduce its historical failure.
+
+## 2026-12-18 ICT — B3 CP3 CPU bridge banks
+
+/data/nguyenbui/iarl/iarl_v1_cp3_bridge_cXucdTYX/complete.json SHA256 9cb3eaff4697cc3f44321fa6b785f92ed1871a88caac4b4be5d143e9b20c5c8e. bridge_train.json 89dc598f7aefbb5bcc9be851b301da864243672680c599615b60acf2b3ef57ca. bridge_eval.json b103130650e1381e40f1a7195d35b9418e8421287c8e36edb20e60a5685dc577. Compiled model 740b857f83d386bb3333d03007a065a3f824f058188d13d3ee1383e57e6d6643. Same directory retains attempts.log, inputs.json, model.json and status.txt.

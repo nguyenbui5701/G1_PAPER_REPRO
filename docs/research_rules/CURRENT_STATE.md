@@ -1733,3 +1733,7 @@ R3 COMPLETE 1310720/200, HOLD, 30/39 science, no promotion, archive SHA256 7bd7b
 ## 2026-12-18 ICT — B3 CP3 host compatibility review
 
 B2 CP3 remains on scientific HOLD. Recount of 224 retained episodes confirmed five failed gates across near-crouch and both slopes. The CP3 host check rejected bridge train index 3 and eval index 1 against the right hip roll limits. Kneel 8/8 and bridge 6/8 passed static margins only.
+
+## 2026-12-18 ICT — B3 CP3 CPU bridge banks
+
+CP3_CPU_BRIDGE_ONLY_PASS on source 34cb3eb5f33806ebb419e8e9e5e5c4c30ed464a2. New PD10 bridge train and held-out banks each passed 4/4 with two poses per side. Historical bank incompatibility remains recorded. No MJX execution, native load admission, policy evaluation or SGD.

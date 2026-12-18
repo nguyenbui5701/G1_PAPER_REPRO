@@ -2727,3 +2727,7 @@ R3 COMPLETE 1310720/200, HOLD, 30/39 science, no promotion, archive SHA256 7bd7b
 ## 2026-12-18 ICT — B3 CP3 host compatibility review
 
 B3 engineering only. Reuse of all original bridge coordinates on CP3/PD10 is ruled out. Do not clip or relabel them. A separate decision on model-compatible settled banks and native load validation is required before any pilot. No PPO, promotion or historical retry.
+
+## 2026-12-18 ICT — B3 CP3 CPU bridge banks
+
+The Owner-approved single CPU bank generation is complete. Retain these eight starts for separate native load and lifecycle review. Train index 0 has root speed norm 0.38467 against the existing 0.5 limit. Kneel coordinates have only a destination bounds check. B2 scientific HOLD and B3 training HOLD continue.
