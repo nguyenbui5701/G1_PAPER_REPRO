@@ -1300,5 +1300,113 @@ class TerrainRecoveryTest(unittest.TestCase):
             directional_report(a,horizon=h)
 
 
+    def test_r3_signed_action_bracket_and_handoff(self):
+        from .stage_b_consolidated import directional_action,R3_PERMUTE,R3_MIRROR
+        rng=np.random.default_rng(26031841)
+        a=rng.uniform(-1,1,(16,29)).astype(np.float32)
+        ref=rng.uniform(-1,1,(16,15)).astype(np.float32)
+        for t in (0,1,4,12,18,23,24,95):
+            p=directional_action(np,a,ref,t,'toward')
+            q=directional_action(np,a,ref,t,'away')
+            m=directional_action(np,a,ref,t,'attenuated')
+            np.testing.assert_allclose((p+q)/2,m,atol=1e-7,rtol=0)
+            for x in (p,q,m):
+                np.testing.assert_array_equal(x[:,15:],a[:,15:])
+                self.assertLessEqual(abs(x).max(),1.)
+                if t==0 or t>=24:np.testing.assert_array_equal(x,a)
+            np.testing.assert_array_equal(p,directional_action(np,a,ref,t,'toward_shadow'))
+        mirror=lambda x:x[:,R3_PERMUTE]*np.array(R3_MIRROR,np.float32)
+        np.testing.assert_array_equal(mirror(mirror(ref)),ref)
+
+    def test_r3_shadow_retreat_requires_shift_and_sustained_com_loss(self):
+        from .terrain_recovery import b3_transfer_credit,B3_RETREAT_CAP
+        for plant in (0,1):
+            origin=(np.zeros(2),.16,.1,np.zeros((4,3)),.50,np.array([0.,1.]),0.,.03)
+            initial=(.5,-.8,np.zeros((2,9),np.float32),np.zeros(9,np.float32),np.array([.7,.3]),origin,np.full(2,.16))
+            for mode in ('bad','no_shift','toward_com','second_contact','transient','tip_slip'):
+                old=shadow=initial;total=0.
+                for i in range(6):
+                    args=dict(active=True,height=.5,previous_height=.5,up=.95,
+                        feet=np.roll([.4,0. if mode!='second_contact' else .1],plant),
+                        shins=np.roll([0.,.6],plant),foot_up=np.roll([1.,1.],plant),plant=plant,
+                        support=(mode!='transient' or i%2==0),shin_gap=0.,shin_radius=.08,
+                        shin_speed=0.,com_xy=np.array([.22,0.]),stance_xy=np.zeros(2),knee_z=.1,
+                        dt=.02,free_xyz=np.array([-.45,0.,0.]))
+                    if mode=='no_shift':args.update(feet=np.roll([.7,0.],plant),shins=np.roll([0.,.3],plant))
+                    if mode=='toward_com':args['com_xy']=np.array([.12,0.])
+                    if mode=='tip_slip':args['stance_xy']=np.array([.06,0.])
+                    old,(p,c)=b3_transfer_credit(np,old,**args)
+                    shadow,(ps,cs)=b3_transfer_credit(np,shadow,com_first=True,**args)
+                    np.testing.assert_array_equal(p,ps)
+                    self.assertEqual(float(c),0.)
+                    if mode!='bad' or i!=2:self.assertEqual(float(cs),0.)
+                    else:self.assertGreater(float(cs),0.)
+                    total+=float(cs)
+                self.assertLessEqual(total,B3_RETREAT_CAP)
+
+    def test_r3_reader_keeps_shadow_offpolicy_and_rejects_tamper(self):
+        from .stage_b_consolidated import directional_report,directional_action,R3_ARMS,R3_PERMUTE,R3_MIRROR
+        from .terrain_recovery import B3_CREDIT_CAPS
+        h,n=96,16; shape=(h,n)
+        seed=np.repeat(np.arange(16,20),4);plant=np.repeat([0,1,0,1],4)
+        a=dict(initial_seed_index=seed,initial_plant=plant,initial_anchor=np.zeros((n,29)))
+        spec=dict(reference_action=np.linspace(-.5,.5,15).tolist())
+        ref=np.array(spec['reference_action'],np.float32)
+        target=np.where(plant[:,None]==0,ref,ref[list(R3_PERMUTE)]*np.array(R3_MIRROR,np.float32))
+        def arm(k):
+            actor=np.zeros(shape+(29,),np.float32)
+            z=dict(live=np.ones(shape,bool),valid=np.ones(shape,bool),done=np.zeros(shape),
+                fatal=np.zeros(shape),protocol=np.zeros(shape),clock=np.broadcast_to(np.arange(1,h+1)[:,None],shape).copy(),
+                truncation=np.zeros(shape),bw=np.ones(shape),feet=np.full(shape+(2,),.25),
+                shins=np.full(shape+(2,),.25),other=np.zeros(shape),other_active=np.zeros(shape),
+                joint_excess=np.zeros(shape),ctrl_excess=np.zeros(shape),com_gain=np.zeros(shape),
+                foot_gain=np.zeros(shape),reward=np.zeros(shape),bonus=np.zeros(shape),cost=np.zeros(shape),
+                parts=np.zeros(shape+(len(B3_CREDIT_CAPS),)),advantage=np.zeros(shape),
+                actor_action=actor,action=np.stack([directional_action(np,actor[t],target,t,k) for t in range(h)]),
+                qpos=np.zeros(shape+(36,)),qvel=np.zeros(shape+(35,)),target=np.zeros(shape+(29,)),
+                actuator_force=np.zeros(shape+(29,)),com=np.zeros(shape+(2,)),foot_xyz=np.zeros(shape+(2,3)),
+                height=np.full(shape,.5),slip=np.zeros(shape),
+                value=np.zeros(shape),next_value=np.zeros(shape),legacy_reward=np.zeros(shape),
+                stand_delta=np.zeros(shape),joint_penalty=np.zeros(shape))
+            if k.startswith('toward'):
+                z['com_gain'][7:48,12]=.004;z['foot_gain'][24:48,12]=.004
+                z['reward'][26,12]=.002;z['advantage'][26,12]=.01
+            return z
+        for k in R3_ARMS:a.update({k+'_'+key:value for key,value in arm(k).items()})
+        r=directional_report(a,horizon=h,spec=spec)
+        self.assertEqual(r['recommended'],'REVIEW_PPO_ADMISSION')
+        self.assertEqual(r['per_pose']['4']['continuation_lanes'],1)
+        self.assertFalse(r['training_authorized'])
+        # A physical shadow mismatch or an altered applied action is not
+        # reward-only evidence. Independently reject both.
+        a['toward_shadow_qpos'][0,0,0]=.01
+        with self.assertRaisesRegex(RuntimeError,'R3_SHADOW_PHYSICS_qpos'):
+            directional_report(a,horizon=h,spec=spec)
+        a['toward_shadow_qpos'][0,0,0]=0.
+        a['away_action'][30,0,0]=.01
+        with self.assertRaisesRegex(RuntimeError,'R3_ACTION_BINDING'):
+            directional_report(a,horizon=h,spec=spec)
+        a['away_action'][30,0,0]=0.
+        a['toward_shadow_reward'][5,1]=.03
+        with self.assertRaisesRegex(RuntimeError,'R3_SHADOW_REWARD'):
+            directional_report(a,horizon=h,spec=spec)
+        a['toward_shadow_reward'][5,1]=0.
+        # Reward-only shadow may change the decision but cannot authorize SGD.
+        # Base candidate margin negative; matched old reward and cost remain
+        # unchanged; shadow penalty of wrong load distinguishes the two.
+        for k in ('toward','toward_shadow'):a[k+'_reward'][26,12]=-.002
+        a['stochastic_shadow_cost'][26,12]=.004
+        a['stochastic_shadow_reward'][26,12]=-.004
+        r=directional_report(a,horizon=h,spec=spec)
+        self.assertEqual(r['recommended'],'REVIEW_SHADOW_OBJECTIVE')
+        self.assertFalse(r['training_authorized'])
+        # A direction that loses support before the witness must not get
+        # credit again after returning to a clean state.
+        for k in ('toward','toward_shadow'):a[k+'_other'][5,12]=.2
+        r=directional_report(a,horizon=h,spec=spec)
+        self.assertEqual(r['recommended'],'HOLD_ROOTCAUSE_REVIEW')
+        self.assertEqual(r['per_pose']['4']['continuation_lanes'],0)
+
+
 if __name__=="__main__":
     unittest.main()
