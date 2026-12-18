@@ -1707,3 +1707,7 @@ Source 8236ba988 and test b805c0c3: frozen matched native exploration check and 
 ### B3 Directional-R2 mixed reset repair — 2026-12-18
 
 8030ca8c and 3b98683a: fix diagnostic-only constructor mode, not HARD30_CP3_TRANSFER_TRAIN_ONLY. Select bridge reset keys through actual mixed sampler; verify full 20-row bank, actual global pose, command/clock and contact. Save measured reset and partial arms before further gates. Preserve existing reward, PD physics, trainer and prior check evidence. Fresh native check digest only, no SGD.
+
+### B3 Directional-R2 completed native review — 2026-12-18
+
+Documents only: native check receipt, independent trace/GAE/mapping review and scoped physical/reward attribution. No source, trainer, checkpoint, bank, physics, reward, PD, gates, governance version or authority changed. PPO HOLD.
