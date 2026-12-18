@@ -1059,7 +1059,7 @@ B3_RETREAT_CAP=.025
 
 
 def b3_transfer_credit(xp,history,*,active,height,previous_height,up,feet,shins,foot_up,plant,support,
-                       shin_gap,shin_radius,shin_speed,com_xy,stance_xy,knee_z,dt,free_xyz):
+                       shin_gap,shin_radius,shin_speed,com_xy,stance_xy,knee_z,dt,free_xyz,com_first=False):
     """Return separate increments of sustained records, in bodyweight units for loads."""
     initial,start_up,previous,peak,baseline,origin,last_dist=history
     start_xy,start_dist,start_knee,targets,start_error,lateral,start_lat,width=origin
@@ -1124,6 +1124,15 @@ def b3_transfer_credit(xp,history,*,active,height,previous_height,up,feet,shins,
     # landing. A moving support foot alone cannot create this cost.
     retreat=xp.maximum(0.,xp.minimum(xp.min(dist)-start_dist,xp.min(fixed)-start_error))
     exposed=active&support&oriented&(feet[plant]>.01)&(feet[free]<=.01)
+    # Optional R3 shadow only: a closer free foot must not conceal COM
+    # recession accompanied by load moving FROM stance TO the free shin.
+    # A transient outward excursion, pure foot slip or unloaded shin
+    # without stance loss does not add this term. Same three-row record
+    # and absolute .025 cap; default production path is unchanged.
+    if com_first:
+        wrong_load=xp.clip(xp.minimum(start_foot-feet[plant],shins[free]-start_shin)
+                           /xp.maximum(start_foot,.01),0.,1.)
+        retreat=xp.maximum(retreat,xp.maximum(xp.min(dist)-start_dist,0.)*wrong_load)
     cost=xp.where(exposed,retreat/(width+retreat),0.)
     score=xp.concatenate((score,xp.asarray([cost],xp.float32)))
     best=xp.maximum(peak,xp.minimum(score,xp.min(previous,axis=0)))
