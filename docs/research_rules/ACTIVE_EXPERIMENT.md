@@ -2751,3 +2751,7 @@ The B3 slot is consumed. No retry or extension. Prioritize clean transfer before
 ## 2026-12-18 ICT — Bridge orientation and return attribution
 
 Keep CP3 and B3_R5 held. Do not turn on the historical stall cut unchanged. It would improve discounted return on every recorded B3 timeout by omitting the remaining negative rewards. Any revised termination or reward contract needs separate review. No new runtime authority.
+
+## 2026-12-18 ICT — CP3 free-leg approach geometry
+
+HOLD additional PPO and GPU dispatch. Early flexion alone fails the geometric check. A credible transfer needs a collision-free approach and subsequent evidence of load transfer under dynamics. Preserve reward, termination, action mapping and CP3.

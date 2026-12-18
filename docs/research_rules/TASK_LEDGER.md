@@ -1701,3 +1701,7 @@ Checked archive bytes against slot, nested hashes, optimizer state, both paramet
 ## 2026-12-18 ICT — Bridge orientation and return attribution
 
 Analyzed all 16 matched bridge pairs at gamma 0.98. Maximum absolute paired difference in discounted B-stage potential after separating the joint penalty was 9.04e-8. Identical starts and failed terminals cancel potential terms. Truncating historical B3 rewards at the unmodified stall cut gives +0.02808 to +0.05954 before reward scaling. These are retrospective arithmetic results, not estimated retraining gains.
+
+## 2026-12-18 ICT — CP3 free-leg approach geometry
+
+Tested whether earlier knee flexion reduces floor overlap on matched free-leg paths at fixed pelvis. Used 101 samples per path on four train and four held-out poses. Mean maximum overlap fell from 84.75 to 48.78 mm on train and 105.45 to 46.74 mm on held-out. All eight improved but all still intersected. No simulation steps, GPU or SGD. Local fits and frozen preload approximations cannot exclude other paths.

@@ -1757,3 +1757,7 @@ Owner B3_R5 training COMPLETE at b0c645a3c7155cc122b83cb4f0346e80e7553ba2. Verif
 ## 2026-12-18 ICT — Bridge orientation and return attribution
 
 B3_R5 held-out bridge review found no supported bilateral control with both local foot Z axes pointing upward in either arm. Only poses 1 and 3 produced bilateral load. This is a measurement limitation and observed failure, not proof that the motion is mechanically impossible.
+
+## 2026-12-18 ICT — CP3 free-leg approach geometry
+
+Fixed-pelvis CPU FK on CP3/PD10 found flat free-foot endpoints in all eight joint/control boxes at full range. One endpoint penetrates the floor with the shin by 6.93 mm. Straight joint interpolation and early knee flexion both intersect the floor on every tested path. No dynamic reachability or policy improvement established.

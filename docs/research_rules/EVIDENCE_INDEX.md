@@ -1934,3 +1934,7 @@ Pilot inputs are the retained CPU bank receipt 9cb3eaff4697cc3f44321fa6b785f92ed
 ## 2026-12-18 ICT — Bridge orientation and return attribution
 
 Derived from iarl_v1_b3_cp3_ppo_WXEAQgQi.tar.gz SHA256 b8d93ed4c318a06bec9610cf68ad60f56620a8764fa8a6d01b776377c70df962. Paired a4_trace_00 and b4_trace_00 arrays give 0/313 CP3 and 0/312 B3 bilateral controls with both foot-up components positive. Matched B3 nominal groups give 13033/13033 on the same descriptive screen. No archive mutation or new simulation.
+
+## 2026-12-18 ICT — CP3 free-leg approach geometry
+
+Source 5bfd3959547c13efb57db9eefdeb3f5756848819. Input iarl_v1_b3_cp3_ppo_WXEAQgQi.tar.gz SHA256 b8d93ed4c318a06bec9610cf68ad60f56620a8764fa8a6d01b776377c70df962. Model 740b857f83d386bb3333d03007a065a3f824f058188d13d3ee1383e57e6d6643. Output /data/nguyenbui/iarl/b3_cp3_fk_XD9eNITS.tar.gz SHA256 f3d68ca70eb4889c0077119eb0f2f2caa3b1e5586d9db799209b742f0ff14613 includes methods, result.json, straight.json and flex.json. True_50 uses the pilot exploration flag with reset state frozen. The full box is a geometric comparator only.
