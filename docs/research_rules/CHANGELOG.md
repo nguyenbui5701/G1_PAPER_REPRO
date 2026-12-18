@@ -1711,3 +1711,7 @@ Source 8236ba988 and test b805c0c3: frozen matched native exploration check and 
 ### B3 Directional-R2 completed native review — 2026-12-18
 
 Documents only: native check receipt, independent trace/GAE/mapping review and scoped physical/reward attribution. No source, trainer, checkpoint, bank, physics, reward, PD, gates, governance version or authority changed. PPO HOLD.
+
+### B3 Directional-R3 — 2026-12-18
+
+Existing stage_b_consolidated.py runner extended opt-in R3, new shared bounded diagnostic action helper, same-state shadow report; terrain_recovery.py optional com_first cost default false. Three tests. Preserve existing R2 output and production paths, no governance or authority change; fresh exact native check only. Revert cf1001fe8 then 31a98eea then f0f831ac for rollback.
