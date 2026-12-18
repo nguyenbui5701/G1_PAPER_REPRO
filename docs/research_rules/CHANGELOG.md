@@ -1758,3 +1758,7 @@ Append-only R1 consumed evidence and new optional online contact-response resear
 
 ### B3-CONTACT-R3 — Hierarchical Contact-Constrained Dynamic Controller (2026-12-19 ICT)
 B3-CONTACT-R3 opt-in existing contact module and existing focused tests. Replace R3 local model/preview selection only. Preserve R1/R2 behavior, model/PD/reward, actor, reset, training and original physical gates. No governance version or marker edits. New one-use R3 plan/check; revert exact reviewed source commit for rollback.
+
+
+### B3-CONTACT-R3 consumed / solver tie-break correction — 2026-12-19 ICT
+Fix R3 optional LP tie-break numerical false infeasible, not physical gate failure. No change to controller objectives, row locks, target trust, actuator, physics, reward or other experiments. Keep certified priority incumbent if optional L1 fails; persist numerical diagnostics and exact bounds. R2/R3 retained receipts independently reviewed. Rollback by reviewed revert.

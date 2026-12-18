@@ -967,7 +967,8 @@ def r3_solve_linear(base,jac,lo,hi,goals,scales,groups):
         rhs=np.r_[B,-b[ix]]
         res=linprog(np.r_[np.zeros(n),1.],A_ub=mat,b_ub=rhs,bounds=bounds+[(0,None)],method='highs')
         if not res.success:
-            return z,dict(solver_success=False,failed_level=level,stages=stages)
+            return z,dict(solver_success=False,failed_level=level,solver_status=int(res.status),
+                          solver_message=str(res.message),stages=stages)
         z=res.x[:n];r=b[ix]+J[ix]@z
         # Keep each row's attained upper-bound, not only sum/max slack.
         A.extend(J[ix]);B.extend(np.maximum(r,0.)-b[ix]+R3_LEX_TOL)
@@ -976,12 +977,24 @@ def r3_solve_linear(base,jac,lo,hi,goals,scales,groups):
     # Minimal target motion within all lexicographic locks.
     eye=np.eye(n);mat=np.vstack([np.c_[np.asarray(A),np.zeros((len(A),n))],
         np.c_[eye,-eye],np.c_[-eye,-eye]])
+    # The L1 tie-break is not a physical feasibility level. Retain the
+    # last hierarchical solution, independently certified against every
+    # bound and row lock. R3 native receipts reproduced false infeasibility
+    # of HiGHS presolve at this final LP on all four poses.
+    A=np.asarray(A);B=np.asarray(B)
+    def certified(x):
+        return bool(np.isfinite(x).all() and np.all(x>=lo-1e-8) and np.all(x<=hi+1e-8)
+                    and np.all(A@x<=B+1e-7))
+    need(certified(z),'R3_LP_LOCK')
     res=linprog(np.r_[np.zeros(n),np.ones(n)],A_ub=mat,b_ub=np.r_[B,np.zeros(2*n)],
-        bounds=bounds+[(0,None)]*n,method='highs')
-    if res.success:z=res.x[:n]
-    need(np.isfinite(z).all() and np.all(z>=lo-1e-8) and np.all(z<=hi+1e-8)
-         and np.all(np.asarray(A)@z<=np.asarray(B)+1e-7),'R3_LP_LOCK')
-    return z,dict(solver_success=bool(res.success),stages=stages)
+        bounds=bounds+[(0,None)]*n,method='highs',options={'presolve':False})
+    used=bool(res.success and res.x is not None and certified(res.x[:n])
+              and np.linalg.norm(res.x[:n],ord=1)<=np.linalg.norm(z,ord=1)+1e-8)
+    if used:z=res.x[:n]
+    need(certified(z),'R3_LP_LOCK')
+    return z,dict(solver_success=True,stages=stages,tie_break_used=used,
+                  tie_break_status=int(res.status),tie_break_message=str(res.message),
+                  max_lock_excess=float(max(0.,np.max(A@z-B))))
 
 
 def r3_proposal(cm,d,scratch,snapshot,origin,plant,phase,anchor):
@@ -1037,7 +1050,7 @@ def r3_proposal(cm,d,scratch,snapshot,origin,plant,phase,anchor):
         raw=dict(baseline=vals,jacobian=J,goals=goals,scales=scales,kinds=groups,
                  probe_steps=steps,probe_substeps=durations,delta=np.zeros(29),common_substeps=common,
                  probe_actuator_delta=actuator_delta,probe_qvel_delta=velocity_delta,probe_com_delta=com_delta,
-                 probe_clean=probe_clean)
+                 probe_clean=probe_clean,delta_lo=lo-prev,delta_hi=hi-prev)
         if response>R3_RESPONSE_FLOOR and com_response>R3_RESPONSE_FLOOR:break
     if response<=R3_RESPONSE_FLOOR:return finish(prev,raw,'HOLD_RESPONSE_UNOBSERVABLE')
     # When CoM has no observable response even with the wider probe, do
@@ -1282,6 +1295,7 @@ def r2_plan(ctx,boot,launcher,r1,*,r3_receipt=None):
             max_native_linear_forward=R3_MAX_LINEAR_SUBSTEPS,max_fk_forecasts=0,
             prediction_seconds=[DT],brake_seconds=R3_BRAKE_SECONDS,fd_retry_rad=R3_EPS_RETRY,
             lex_tol=R3_LEX_TOL,response_floor=R3_RESPONSE_FLOOR,
+            tie_break='highs_no_presolve_or_certified_hierarchy_incumbent',
             hierarchy=['joint_contact_viability','fixed_live_com_velocity_and_distance','stance_load','maintained_shin_release'],
             scope='CPU-only same-full-state native substep response; no Actor, mapping, training or standing claim')
         spec.pop('max_solver_nfev')

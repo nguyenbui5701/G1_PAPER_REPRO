@@ -305,6 +305,64 @@ class ContactHierarchyTest(unittest.TestCase):
         self.assertTrue(info['solver_success'])
         self.assertAlmostEqual(x[0],.08,places=6)
 
+    def test_tie_break_failure_keeps_certified_hierarchy_only(self):
+        from unittest.mock import patch
+        from scipy.optimize import linprog
+        def fail_final(c,*args,**kwargs):
+            if len(c)==2 and kwargs.get('options')=={'presolve':False}:
+                return SimpleNamespace(success=False,status=2,message='injected false infeasible',x=None)
+            return linprog(c,*args,**kwargs)
+        with patch('scipy.optimize.linprog',side_effect=fail_final):
+            x,info=b.r3_solve_linear(np.array([.08,0.,.10]),np.array([[-1.],[1.],[-1.]]),
+                np.zeros(1),np.array([.10]),np.zeros(3),np.ones(3),np.arange(3))
+        self.assertTrue(info['solver_success'])
+        self.assertFalse(info['tie_break_used'])
+        self.assertEqual(info['tie_break_status'],2)
+        self.assertAlmostEqual(x[0],.08,places=6)
+        self.assertLessEqual(info['max_lock_excess'],1e-7)
+
+    def test_failed_primary_lp_does_not_admit(self):
+        from unittest.mock import patch
+        with patch('scipy.optimize.linprog',return_value=SimpleNamespace(
+                success=False,status=2,message='injected primary failure',x=None)):
+            _,info=b.r3_solve_linear(np.array([0.]),np.array([[1.]]),
+                np.zeros(1),np.ones(1),np.zeros(1),np.ones(1),np.zeros(1))
+        self.assertFalse(info['solver_success'])
+        self.assertEqual(info['failed_level'],0)
+
+    def test_real_r3_failure_archive(self):
+        # The old archive did not persist the exact ctrlrange values.
+        # Reconstruct joint ranges from the recorded feature goals and
+        # trust bound, confirm replayed tier violations against receipt.
+        import hashlib,io,json,tarfile
+        path=os.environ.get('B3_CONTACT_R3_ARCHIVE')
+        if not path:self.skipTest('Owner R3 archive not provided')
+        blob=Path(path).read_bytes()
+        self.assertEqual(hashlib.sha256(blob).hexdigest(),
+            '5b550c072c564efeb333e600b3bdcba50dc55dceeb8b20e63a7ea990c72d9dfa')
+        with tarfile.open(fileobj=io.BytesIO(blob)) as t:
+            inner=t.extractfile(next(m for m in t if m.name.endswith('.tar.gz'))).read()
+        with tarfile.open(fileobj=io.BytesIO(inner)) as t:
+            files={m.name.split('/')[-1]:t.extractfile(m).read() for m in t if m.isfile()}
+        for lane in b.DISCOVERY:
+            with self.subTest(lane=lane):
+                root=f'lane{lane}_online'
+                with np.load(io.BytesIO(files[root+'_linear.npz']),allow_pickle=False) as f:
+                    z={k:v[0] for k,v in f.items()}
+                with np.load(io.BytesIO(files[root+'.npz']),allow_pickle=False) as f:
+                    ctrl=f['ctrl'][-1]
+                old=json.loads(files[root+'_decisions.json'])[-1]
+                self.assertEqual(old['response_hold'],'HOLD_HIERARCHICAL_SOLVER')
+                self.assertEqual(len(old['stages']),3)
+                lo=np.maximum(-z['goals'][29:58]-.0015-ctrl,-b.R2_TRUST)
+                hi=np.minimum(z['goals'][:29]+.0015-ctrl,b.R2_TRUST)
+                x,info=b.r3_solve_linear(z['baseline'],z['jacobian'],lo,hi,z['goals'],z['scales'],z['kinds'])
+                self.assertTrue(info['solver_success'])
+                self.assertLessEqual(info['max_lock_excess'],1e-7)
+                self.assertLessEqual(np.linalg.norm(x,ord=1),np.linalg.norm(z['delta'],ord=1)+1e-7)
+                for a,c in zip(old['stages'],info['stages']):
+                    self.assertAlmostEqual(a['max_violation'],c['max_violation'],places=7)
+
     def test_preview_no_weighted_trade(self):
         groups=np.arange(4)
         def score(e):return tuple(np.repeat(e,2)),np.asarray(e,float),groups
