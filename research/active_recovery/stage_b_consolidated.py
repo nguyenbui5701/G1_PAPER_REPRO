@@ -923,6 +923,12 @@ def directional_report(arrays, *, horizon=96, spec=None):
 def cp3_directional_check(digest_arg=None, *, r3=False):
     """Single frozen native check; separate digest from the historical PPO route."""
     from . import terrain_runtime as rt
+    if r3:
+        # Reuse the established terrain bootstrap identity. Check the
+        # exact interpreter, overlays, pinned Playground/Brax and env
+        # before constructing the plan or reserving a one-use slot.
+        from m463_push_ppo_train import ssrpc_bootstrap_identity
+        bootstrap=ssrpc_bootstrap_identity(rt.ROOT)
     plan=cp3_host_check(bridge_check='ppo')
     spec=dict(schema='B3_DIRECTIONAL_R2_NATIVE_CHECK_2',source=plan['source'],
         retry_of='9dbbb20d5a62e53b84e51d16e2caf6e6747671dfff4f30df8d95ed74b5c8020c',
@@ -957,7 +963,7 @@ def cp3_directional_check(digest_arg=None, *, r3=False):
             pick=z['initial_seed_index']==18
             reference=z['deterministic_action'][1:15,pick,:15].mean(axis=(0,1),dtype=np.float64).astype(np.float32)
             need(reference.shape==(15,) and np.isfinite(reference).all() and np.max(np.abs(reference))<=1,'R3_REFERENCE_ACTION')
-        spec.update(schema='B3_DIRECTIONAL_R3_NATIVE_CHECK_1',retry_of=R3_PRIOR.rsplit('_',1)[1],
+        spec.update(schema='B3_DIRECTIONAL_R3_NATIVE_CHECK_1',retry_of=R3_PRIOR.rsplit('_',1)[1],bootstrap=bootstrap,
             retained=R3_PRIOR_PINS,reference_action=reference.tolist(),reference_controls=[2,15],
             reference_pose=3,arms=list(R3_ARMS),directional_controls_cap=len(R3_ARMS)*spec['controls']*spec['lanes'],
             dispatched_controls_cap=len(R3_ARMS)*spec['controls']*spec['lanes']+spec['conditional_mixed_smoke_controls'],
