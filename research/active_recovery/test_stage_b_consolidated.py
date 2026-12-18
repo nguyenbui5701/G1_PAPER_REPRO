@@ -179,4 +179,107 @@ class StageBConsolidatedTest(unittest.TestCase):
     def test_r4_real_actor_step_probe(self):
         import ast,inspect
         t=ast.parse(inspect.getsource(b.lifecycle_native_check));self.assertTrue(any(isinstance(n,ast.Call) and isinstance(n.func,ast.Attribute) and n.func.attr=='actor_step' for n in ast.walk(t)))
+
+class LoadedB0B1Test(unittest.TestCase):
+    def test_actual_directional_r4_archive(self):
+        import numpy as np
+        location=os.environ.get('B3_R4_ARCHIVE_DIR')
+        if not location:self.skipTest('R4 archive dir not supplied')
+        plan,reset,raw=b.loaded_retained(location)
+        self.assertEqual(plan['schema'],'B3_DIRECTIONAL_R4_NATIVE_CHECK_1')
+        self.assertEqual(plan['model'],'740b857f83d386bb3333d03007a065a3f824f058188d13d3ee1383e57e6d6643')
+        self.assertTrue(np.all(raw['joint_excess'][:7]==0))
+        self.assertTrue(np.all(raw['joint_excess'][7,:4]>0))
+        self.assertEqual(raw['action'].shape,(96,16,29))
+        self.assertEqual(reset['initial_seed_index'].tolist(),[16]*4+[17]*4+[18]*4+[19]*4)
+    def test_loaded_target_pair_no_asymmetric_clip(self):
+        import numpy as np
+        base=np.zeros((16,29),np.float32);plant=np.repeat([0,1,0,1],4)
+        lo=np.full(29,-1.);hi=np.full(29,1.)
+        base[0,4]=.998
+        target,delta=b.loaded_targets(base,base.copy(),lo,hi,plant)
+        self.assertAlmostEqual(delta['pitch'][0],.002,places=6)
+        self.assertAlmostEqual(delta['roll'][0],.01)
+        for name,j in (('pitch',4),('roll',5)):
+            p=target[name+'_positive'];m=target[name+'_negative']
+            np.testing.assert_allclose((p+m)/2,base,atol=1e-7)
+            self.assertEqual(np.count_nonzero(p-base),16)
+            self.assertTrue(np.all(np.argmax(np.abs(p-base),axis=1)==6*plant+j))
+    def test_loaded_target_zero_margin_and_slew(self):
+        import numpy as np
+        base=np.zeros((16,29),np.float32);prev=base.copy()
+        lo=np.full(29,-1.);hi=np.full(29,1.);plant=np.zeros(16,int)
+        base[0,4]=1.;prev[0,4]=1.
+        base[1,4]=.1
+        target,delta=b.loaded_targets(base,prev,lo,hi,plant)
+        self.assertEqual(delta['pitch'][0],0)
+        self.assertLess(delta['pitch'][1],1e-6)
+        self.assertTrue(np.all(np.abs(target['pitch_positive']-prev)<=.100001))
+    def test_loaded_target_reject_unsafe_baseline(self):
+        import numpy as np
+        base=np.zeros((16,29));prev=base.copy();prev[0,4]=.11
+        with self.assertRaisesRegex(RuntimeError,'LOADED_TARGET_BASE'):
+            b.loaded_targets(base,prev,np.full(29,-1.),np.ones(29),np.zeros(16,int))
+    def test_loaded_null_same_exact_permuted_and_production(self):
+        import numpy as np
+        a={k:np.zeros((10,16,2)) for k in b.LOADED_NULL};a['ctrl']=np.zeros((10,16,29))
+        prod={k:v[-1].copy() for k,v in a.items()}
+        self.assertTrue(b.loaded_null(a,copy.deepcopy(a),copy.deepcopy(a),prod)['passed'])
+        diff=copy.deepcopy(a);diff['qvel'][1,0,0]=.002
+        self.assertFalse(b.loaded_null(a,a,diff,prod)['passed'])
+        tiny=copy.deepcopy(a);tiny['ctrl'][0,0,0]=1e-9
+        self.assertFalse(b.loaded_null(a,tiny,a,prod)['passed'])
+        prod['com'][0,0]=.002
+        self.assertFalse(b.loaded_null(a,a,a,prod)['passed'])
+    def test_loaded_response_signed_and_unsafe(self):
+        import numpy as np
+        n=16;plant=np.repeat([0,1,0,1],4);ix=6*plant+5
+        a={k:np.zeros((10,n,d)) for k,d in [('qpos',36),('qvel',35),('pre_qpos',36),('pre_qvel',35),
+            ('ctrl',29),('pre_com',2),('com',2),('integrated_accel',35),('loads_bw',6)]}
+        for k in ('qfrc_actuator','qfrc_passive','qfrc_bias','qfrc_constraint','qfrc_contact','qfrc_limit','qfrc_other_constraint'):
+            a[k]=np.zeros((10,n,35))
+        a['loads_bw'][:,:,4]=.7;a['other_active']=np.zeros((10,n))
+        p=copy.deepcopy(a);m=copy.deepcopy(a)
+        p['ctrl'][:,np.arange(n),ix]=.01;m['ctrl'][:,np.arange(n),ix]=-.01
+        p['qfrc_actuator'][0,np.arange(n),ix+6]=.1;m['qfrc_actuator'][0,np.arange(n),ix+6]=-.1
+        p['qpos'][-1,0,7+ix[0]]=1.01
+        p['com'][-1,1,0]=.01
+        rows=b.loaded_response(a,p,m,np.full(n,.01),plant,5,np.full(29,-1.),np.ones(29),
+                np.tile([1.,0.],(n,1)),dict(com=.001))
+        self.assertFalse(rows[0]['clean_pair'])
+        self.assertTrue(rows[1]['clean_pair']);self.assertTrue(rows[1]['com_above_null'])
+        self.assertAlmostEqual(rows[1]['signed_force_nm']['qfrc_actuator'],.2)
+        self.assertEqual(len(rows),16)
+    def test_loaded_host_plan_no_native(self):
+        import contextlib,io,json,sys,types
+        from unittest.mock import patch
+        from . import terrain_runtime as rt
+        location=os.environ.get('B3_R4_ARCHIVE_DIR')
+        if not location:self.skipTest('R4 archive dir not supplied')
+        old,_,_=b.loaded_retained(location)
+        fake=dict(source='source_under_test',recovery_parent=dict(policy=old['parent']),
+                  cp3_pd=dict(model_sha256=old['model']),b_smoke=dict(lanes=128))
+        boot=types.SimpleNamespace(ssrpc_bootstrap_identity=lambda _: 'test_bootstrap')
+        stream=io.StringIO()
+        with (patch.object(rt,'STORAGE',Path(location)),patch.object(rt,'prepare_native',side_effect=AssertionError),
+              patch.object(b,'cp3_host_check',return_value=fake),
+              patch.dict(sys.modules,{'m463_push_ppo_train':boot}),contextlib.redirect_stdout(stream)):
+            b.cp3_directional_check(loaded=True)
+        lines=stream.getvalue().splitlines();spec=json.loads(lines[0].split('=',1)[1])
+        self.assertEqual(lines[1].split('=',1)[1],b.digest(rt.canonical(spec)))
+        self.assertEqual(spec['dispatched_controls_cap'],352)
+        self.assertEqual(spec['conditional_mixed_smoke_controls'],0)
+        self.assertFalse(spec['training_authorized']);self.assertNotIn('proposed_training',spec)
+
+    def test_loaded_budget_and_scope(self):
+        import ast,inspect
+        self.assertEqual(8*16+len(b.LOADED_TICKS)*16*len(b.LOADED_ARMS),352)
+        self.assertEqual(b.LOADED_TICKS,(3,7))
+        tree=ast.parse(inspect.getsource(b.loaded_native))
+        calls=[ast.unparse(x.func) for x in ast.walk(tree) if isinstance(x,ast.Call)]
+        self.assertIn('mjx.step',calls)
+        self.assertNotIn('mjx.make_data',calls)
+        self.assertNotIn('rt.train_recovery',calls)
+        self.assertNotIn('task.reset',calls)
+
 if __name__=='__main__':unittest.main(verbosity=2)

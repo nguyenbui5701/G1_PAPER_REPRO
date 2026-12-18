@@ -1129,11 +1129,306 @@ def directional_report(arrays, *, horizon=96, spec=None, retain_shadow_stop=Fals
         optimizer_updates=0,training_authorized=False)
 
 
-def cp3_directional_check(digest_arg=None, *, r3=False, r4=False):
+LOADED_PRIOR='b3_directional_r4_048f299d84beb123f04b8f4e83c3321190e8e889d75622329c153ccb8cf1dc83'
+LOADED_ARCHIVE_SHA='898f69c021f79baa923c2bf328d3d8655f546e7f35a31c50363688e245081b99'
+LOADED_PINS={
+    'plan.json':dict(bytes=2284,sha256=LOADED_PRIOR.rsplit('_',1)[1]),
+    'complete.json':dict(bytes=546,sha256='d8cb36d3895ba421bf8d58d616238f4e766ef85998ae027bce5c37bc8d9f8133'),
+    'directional_report.json':dict(bytes=176036,sha256='e0f20f67aa52a342dd8257395d38859228bd16c9b4d5685e7849b1ca341b9102'),
+    'directional_reset.npz':dict(bytes=59199,sha256='009874e573b16517adc3e2dd28a20ced6a0b7b627a067e085138ae9c6f7f0f52'),
+    'stochastic_native.npz':dict(bytes=1372239,sha256='b0ea37305dee7a1b7d456ffee2d6ef23229c1b77528649dd7e9776b8682a2e4e')}
+LOADED_TICKS=(3,7)
+LOADED_ARMS=('baseline','null_same','null_rotated','pitch_positive','pitch_negative','roll_positive','roll_negative')
+# These are NEW short fixed-target diagnostic tolerances, not replacements
+# for the consumed R4 96-control action/COM null or any science gate.
+LOADED_NULL=dict(qpos=1e-5,qvel=1e-3,com=1e-3,loads_bw=1e-3)
+LOADED_PREFIX=dict(qpos=1e-3,qvel=.02,target=1e-3,com=1e-3,loads_bw=.01)
+
+
+def loaded_retained(storage):
+    """Bind R4, not B5-R4. Read the exact raw stochastic arm, no old rollout."""
+    base=Path(storage)/LOADED_PRIOR
+    if base.is_dir():
+        a={k:(base/k).read_bytes() for k in LOADED_PINS}
+    else:
+        a=archive_members(Path(storage)/(LOADED_PRIOR+'.tar.gz'),LOADED_ARCHIVE_SHA,
+                          LOADED_PRIOR,LOADED_PINS)
+    need(all(dict(bytes=len(a[k]),sha256=digest(a[k]))==p for k,p in LOADED_PINS.items()),
+         'LOADED_RETAINED_PIN')
+    plan,end,report=(json.loads(a[k]) for k in ('plan.json','complete.json','directional_report.json'))
+    need(plan['schema']=='B3_DIRECTIONAL_R4_NATIVE_CHECK_1' and
+         plan['source']=='ae4dde7e11fa7595e28f271b5fed73511b74a9d2' and
+         plan['seed']==26031841 and plan['lanes']==16 and plan['controls']==96 and
+         end['status']==report['recommended']=='HOLD_NULL_REPLAY' and
+         end['report']==LOADED_PINS['directional_report.json'] and
+         report['raw_arms']['stochastic']==LOADED_PINS['stochastic_native.npz'] and
+         report['active_controls']==12288 and report['technical_fault_arm_lanes']==0 and
+         end['optimizer_updates']==end['new_training_steps']==0 and
+         end['conditional_mixed_smoke'] is None and not end['training_authorized'],'LOADED_R4_SCOPE')
+    with np.load(io.BytesIO(a['directional_reset.npz']),allow_pickle=False) as z:reset=dict(z)
+    with np.load(io.BytesIO(a['stochastic_native.npz']),allow_pickle=False) as z:raw=dict(z)
+    need(np.array_equal(reset['initial_seed_index'],np.repeat(np.arange(16,20),4)) and
+         np.array_equal(reset['initial_plant'],np.repeat([0,1,0,1],4)) and
+         raw['action'].shape==(96,16,29) and raw['qpos'].shape==(96,16,36) and
+         raw['qvel'].shape==(96,16,35) and np.all(raw['live'][:8]&raw['valid'][:8]) and
+         np.all(raw['done'][:8]==0) and np.all(raw['fatal'][:8]==0) and
+         np.all(raw['ctrl_excess'][:8]==0) and np.all(raw['joint_excess'][:7]==0) and
+         np.all(raw['joint_excess'][7,:4]>0) and all(np.isfinite(x).all() for x in raw.values()),
+         'LOADED_RAW_SCOPE')
+    return plan,reset,raw
+
+
+def loaded_targets(base,previous,lo,hi,plant):
+    """Diagnostic target-space symmetric pair, never a production mapping edit."""
+    base=np.asarray(base);previous=np.asarray(previous);lo=np.asarray(lo);hi=np.asarray(hi)
+    need(base.shape==previous.shape==(16,29) and lo.shape==hi.shape==(29,) and
+         np.isfinite(base).all() and np.isfinite(previous).all() and
+         np.all(base>=lo-1e-6) and np.all(base<=hi+1e-6) and
+         np.all(np.abs(base-previous)<=.100001),'LOADED_TARGET_BASE')
+    targets={};steps={}
+    for name,j in (('pitch',4),('roll',5)):
+        ix=6*np.asarray(plant)+j;lane=np.arange(16)
+        b=base[lane,ix];p=previous[lane,ix]
+        delta=np.maximum(0.,np.minimum.reduce((np.full(16,.01),b-lo[ix],hi[ix]-b,.1-np.abs(b-p))))
+        # No asymmetric clipping / no larger budget for one sign. Report no authority explicitly.
+        for label,sign in (('positive',1),('negative',-1)):
+            q=base.copy();q[lane,ix]+=sign*delta
+            need(np.all(q>=lo-1e-6) and np.all(q<=hi+1e-6) and
+                 np.all(np.abs(q-previous)<=.100001),'LOADED_TARGET_LIMIT')
+            targets[name+'_'+label]=q
+        steps[name]=delta
+    return targets,steps
+
+
+def loaded_residual(a,b):
+    """Both inputs are aligned to the original lane ordering."""
+    keys=('qpos','qvel','com','loads_bw')
+    need(all(a[k].shape==b[k].shape and np.isfinite(a[k]).all() and np.isfinite(b[k]).all()
+             for k in keys),'LOADED_RESIDUAL_ABI')
+    return {k:float(np.max(np.abs(a[k].astype(np.float64)-b[k].astype(np.float64)))) for k in keys}
+
+
+def loaded_null(a,same,rotated,production):
+    # Production is the end of the same one-control archived-action step.
+    exact=all(np.array_equal(a[k],same[k]) for k in a)
+    rot=loaded_residual(a,rotated)
+    env=loaded_residual({k:a[k][-1] for k in LOADED_NULL},production)
+    return dict(same_slot_exact=exact,rotated_max_abs=rot,production_max_abs=env,
+                passed=exact and all(rot[k]<=v and env[k]<=v for k,v in LOADED_NULL.items()))
+
+
+def loaded_response(a,p,m,delta,plant,j,lo,hi,origin,noise):
+    """Per lane signed contrasts; descriptive if any physical gate is violated."""
+    rows=[]
+    for i,side in enumerate(plant):
+        ix=6*int(side)+j;v=6+ix
+        actual=float(p['ctrl'][0,i,ix]-m['ctrl'][0,i,ix])
+        direction=origin[i]-a['pre_com'][0,i]
+        direction=direction/max(float(np.linalg.norm(direction)),1e-8)
+        cp=p['com'][-1,i]-m['com'][-1,i]
+        q=p['qpos'][:,i,7:];r=m['qpos'][:,i,7:]
+        excess=float(max(np.maximum(lo-q,q-hi).max(),np.maximum(lo-r,r-hi).max(),0))
+        clean=bool(excess<=1e-6 and np.all(p['loads_bw'][:,i,4]>=.5) and np.all(m['loads_bw'][:,i,4]>=.5)
+                   and np.all(p['loads_bw'][:,i,5]<=.01) and np.all(m['loads_bw'][:,i,5]<=.01)
+                   and not np.any(p['other_active'][:,i]) and not np.any(m['other_active'][:,i]))
+        fields=('qfrc_actuator','qfrc_passive','qfrc_bias','qfrc_constraint','qfrc_contact','qfrc_limit','qfrc_other_constraint')
+        force={k:float(p[k][0,i,v]-m[k][0,i,v]) for k in fields}
+        base={k:float(a[k][0,i,v]) for k in fields}
+        rows.append(dict(lane=i,pose=1+i//4,joint=ix,stance=int(side),target_half_delta_rad=float(delta[i]),
+            signed_target_rad=actual,local_valid=bool(delta[i]>=.001 and actual>=.002-1e-6),clean_pair=clean,
+            baseline_force_nm=base,baseline_qvel_rad_s=float(a['pre_qvel'][0,i,v]),
+            baseline_integrated_accel_rad_s2=float(a['integrated_accel'][0,i,v]),
+            baseline_target_rad=float(a['ctrl'][0,i,ix]),baseline_joint_rad=float(a['pre_qpos'][0,i,7+ix]),
+            signed_force_nm=force,signed_accel_first_rad_s2=float(p['integrated_accel'][0,i,v]-m['integrated_accel'][0,i,v]),
+            signed_qvel_last_rad_s=float(p['qvel'][-1,i,v]-m['qvel'][-1,i,v]),
+            signed_qpos_last_rad=float(p['qpos'][-1,i,7+ix]-m['qpos'][-1,i,7+ix]),
+            signed_com_xy_m=cp.tolist(),signed_com_toward_m=float(cp@direction),
+            signed_stance_bw=float(p['loads_bw'][-1,i,int(side)]-m['loads_bw'][-1,i,int(side)]),
+            signed_shin_bw=float(p['loads_bw'][-1,i,2+1-int(side)]-m['loads_bw'][-1,i,2+1-int(side)]),
+            max_joint_excess_rad=excess,com_above_null=bool(np.linalg.norm(cp)>2*np.sqrt(2)*noise['com'])))
+    return rows
+
+
+def loaded_native(rt,api,slot,plan,spec,env,task,init,arrays,reference):
+    """Live full-state forks at 3 and 7. Only fixed-target physics, no Actor/SGD.
+
+    mjx.step returns solver fields evaluated at the pre-integration pose;
+    qpos/qvel are post-integration. Keep both, with actual integrated accel.
+    """
+    import mujoco
+    from mujoco import mjx
+    from m462_ppo_warmstart_run import sample_gpu
+    jax,jp=api['jax'],api['jp'];model=env.mjx_model
+    _,old,raw=reference;n=16
+    need(spec['controls']==96 and spec['episode_wrapper_horizon']==97 and spec['prefix_controls']==8 and
+         spec['snapshot_ticks']==list(LOADED_TICKS) and spec['probe_controls']==1 and
+         spec['dispatched_controls_cap']==352,'LOADED_HORIZON')
+    need(int(env.n_substeps)==10 and abs(float(model.opt.timestep)-.002)<1e-8 and
+         int(model.opt.integrator)==int(mujoco.mjtIntegrator.mjINT_EULER) and
+         int(model.opt.cone)==int(mujoco.mjtCone.mjCONE_PYRAMIDAL),'LOADED_PHYSICS_ABI')
+    m=env.mj_model
+    need(np.array_equal(m.jnt_qposadr[1:],np.arange(7,36)) and
+         np.array_equal(m.jnt_dofadr[1:],np.arange(6,35)) and
+         np.array_equal(m.actuator_trnid[:,0],np.arange(1,30)) and
+         np.all(m.actuator_gear[:,0]==1),'LOADED_JOINT_ABI')
+    plant=np.asarray(arrays['initial_plant']);lane=np.arange(n)
+    need(np.array_equal(plant,old['initial_plant']),'LOADED_PLANT')
+    for k in ('initial_seed_index','initial_rng','initial_anchor','initial_qpos','initial_qvel','initial_ctrl'):
+        need(np.allclose(arrays[k],old[k],atol=0 if k in ('initial_seed_index','initial_rng') else 1e-6,rtol=0),
+             'LOADED_RESET_'+k)
+    lo=np.maximum(m.jnt_range[1:,0],m.actuator_ctrlrange[:,0])
+    hi=np.minimum(m.jnt_range[1:,1],m.actuator_ctrlrange[:,1])
+    dt=float(model.opt.timestep);ns=int(env.n_substeps)
+    files={};prefix=[];snap={};state=init
+    def save(name,z):
+        need(all(np.isfinite(x).all() for x in z.values()),'LOADED_NONFINITE_'+name)
+        out=io.BytesIO();np.savez_compressed(out,**z)
+        need(sum(p['bytes'] for p in files.values())+len(out.getvalue())<=min(plan['output_cap_bytes']//2,128*1024**2),
+             'LOADED_OUTPUT_CAP')
+        files[name]=rt.write(slot/name,out.getvalue())
+        need(sample_gpu()['used_mib']<plan['sampled_gpu_mib_cap'],'LOADED_GPU')
+    def read(name):
+        raw=rt.read_pinned(slot/name,files[name])
+        with np.load(io.BytesIO(raw),allow_pickle=False) as z:return dict(z)
+    def state_hash(s):
+        return [dict(shape=list(x.shape),dtype=str(x.dtype),sha256=digest(x.tobytes()))
+                for x in (np.asarray(x) for x in jax.tree_util.tree_leaves(s))]
+    def loads(metrics):
+        bw=metrics['terrain_bodyweight_n']
+        return jp.stack(tuple(metrics['terrain_'+k+'_n']/bw for k in
+            ('left_normal','right_normal','left_shin','right_shin'))+
+            ((metrics['terrain_left_normal_n']+metrics['terrain_right_normal_n']+
+              metrics['terrain_left_shin_n']+metrics['terrain_right_shin_n'])/bw,
+             metrics['terrain_other_ground_n']/bw),-1)
+    def record_state(s):
+        return dict(qpos=s.data.qpos,qvel=s.data.qvel,target=s.data.ctrl,
+                    com=s.data.subtree_com[:,0,:2],loads_bw=loads(s.metrics),
+                    valid=s.metrics['terrain_valid'],done=s.done,fatal=s.metrics['getup_fatal'],
+                    clock=s.info['steps'],joint_excess=s.metrics['terrain_joint_excess'],
+                    ctrl_excess=s.metrics['terrain_ctrl_excess'])
+    step=jax.jit(task.step)
+    for t in range(8):
+        state=step(state,jp.asarray(raw['action'][t]));jax.block_until_ready(state)
+        r={k:np.asarray(v) for k,v in record_state(state).items()}
+        hist=dict(qpos=raw['qpos'][t],qvel=raw['qvel'][t],target=raw['target'][t],com=raw['com'][t])
+        f=raw['feet'][t];s=raw['shins'][t];bw=raw['bw'][t]
+        hist['loads_bw']=np.column_stack((f,s,f.sum(-1)+s.sum(-1),raw['other'][t]))/bw[:,None]
+        residual={k:float(np.max(np.abs(r[k]-hist[k]))) for k in LOADED_PREFIX}
+        prefix.append(dict(control=t+1,residual=residual,valid=bool(np.all(r['valid']==1)),
+                           done=int(np.count_nonzero(r['done'])),fatal=int(np.count_nonzero(r['fatal']))))
+        if t+1 in LOADED_TICKS:
+            snap[t+1]=(state,state_hash(state),r)
+        save('prefix_%02d.npz'%(t+1),r)
+        need(np.all(r['clock']==t+1) and np.all(r['valid']==1) and np.all(r['done']==0) and
+             np.all(r['fatal']==0) and np.all(r['ctrl_excess']<=1e-6) and
+             (t==7 or np.all(r['joint_excess']<=1e-6)) and
+             all(residual[k]<=v for k,v in LOADED_PREFIX.items()),'LOADED_PREFIX_DRIFT')
+    rt.record(slot/'prefix.json',dict(rows=prefix,scope='archived delivered actions, fresh live state; not restored R4 hidden leaves'))
+    # Serialize only raw witness arrays; hash every actual full state leaf.
+    rt.record(slot/'loaded_fork.json',dict(snapshots={str(t):h for t,(_,h,_) in snap.items()},
+        lane_seed_index=arrays['initial_seed_index'].tolist(),plant=plant.tolist(),
+        qpos_adr=m.jnt_qposadr.tolist(),dof_adr=m.jnt_dofadr.tolist(),
+        joint_names=[m.joint(i).name for i in range(1,30)],geom_names=[m.geom(i).name for i in range(m.ngeom)],
+        joint_range=m.jnt_range[1:].tolist(),ctrl_range=m.actuator_ctrlrange.tolist(),
+        force_range=m.actuator_forcerange.tolist(),joint_force_range=m.jnt_actfrcrange[1:].tolist(),
+        joint_force_limited=m.jnt_actfrclimited[1:].tolist(),
+        actuator_gain=m.actuator_gainprm.tolist(),actuator_bias=m.actuator_biasprm.tolist(),
+        passive_damping=m.dof_damping.tolist(),dof_parentid=m.dof_parentid.tolist(),
+        dof_Madr=m.dof_Madr.tolist(),dt=dt,n_substeps=ns))
+    def substep(d,target):
+        before=d
+        after=mjx.step(model,d.replace(ctrl=target))
+        c=after.contact
+        # Decode pyramidal dim3 contact; all other dimensions have raw EFC data,
+        # not misleading three-axis reconstructions.
+        adr=jp.asarray(c.efc_address);dim=jp.asarray(c.dim)
+        ix=jp.clip(adr,0,after.efc_force.shape[0]-4)
+        edge=after.efc_force[ix[:,None]+jp.arange(4)]
+        active=(adr>=0)&(adr<=after.efc_force.shape[0]-4)&(dim==3)&(c.dist<=c.includemargin)
+        f=jp.stack((jp.sum(edge,-1),(edge[:,0]-edge[:,1])*c.friction[:,0],
+                    (edge[:,2]-edge[:,3])*c.friction[:,1]),-1)
+        f=jp.where(active[:,None],f,0.)
+        world=jp.einsum('ni,nij->nj',f,c.frame.reshape(-1,3,3))
+        typ=after.efc_type
+        contact=(typ==int(mujoco.mjtConstraint.mjCNSTR_CONTACT_PYRAMIDAL))|(typ==int(mujoco.mjtConstraint.mjCNSTR_CONTACT_FRICTIONLESS))|(typ==int(mujoco.mjtConstraint.mjCNSTR_CONTACT_ELLIPTIC))
+        limit=typ==int(mujoco.mjtConstraint.mjCNSTR_LIMIT_JOINT)
+        force=lambda mask:after.efc_J.T@jp.where(mask,after.efc_force,0.)
+        fc,fl,fo=force(contact),force(limit),force(~(contact|limit))
+        l=rt.tr.recovery_contact_loads(jp,env,after,kneel=True,shin_gap=True)
+        row=dict(pre_qpos=before.qpos,pre_qvel=before.qvel,pre_com=before.subtree_com[0,:2],
+            qpos=after.qpos,qvel=after.qvel,ctrl=after.ctrl,com=after.subtree_com[0,:2],
+            integrated_accel=(after.qvel-before.qvel)/dt,qacc=after.qacc,qacc_smooth=after.qacc_smooth,
+            joint_anchor=after.xanchor[1:],qM=after.qM,
+            actuator_force=after.actuator_force,qfrc_actuator=after.qfrc_actuator,
+            qfrc_passive=after.qfrc_passive,qfrc_bias=after.qfrc_bias,qfrc_constraint=after.qfrc_constraint,
+            qfrc_contact=fc,qfrc_limit=fl,qfrc_other_constraint=fo,qfrc_smooth=after.qfrc_smooth,
+            qfrc_applied=after.qfrc_applied,xfrc_applied=after.xfrc_applied,
+            contact_geom=c.geom,contact_pos=c.pos,contact_frame=c.frame,contact_dist=c.dist,
+            contact_friction=c.friction,contact_dim=dim,contact_efc_address=adr,
+            contact_margin=c.includemargin,contact_dim3_active=active,contact_force_local=f,contact_force_world=world,
+            efc_type=typ,efc_force=after.efc_force,loads_bw=loads(l),contact_valid=l['terrain_contact_load_valid'],
+            other_active=l['terrain_other_ground_active'])
+        return after,row
+    def one(d,target):
+        return jax.lax.scan(lambda c,_:substep(c,target),d,None,length=ns)[1]
+    # Single batched executable with explicit operands; target and state vary, shapes do not.
+    run=jax.jit(jax.vmap(one))
+    perm=np.roll(lane,1)
+    def evaluate(s,target,order=lane):
+        d=jax.tree_util.tree_map(lambda x:x[order],s.data)
+        batch=jax.device_get(run(d,jp.asarray(target[order])))
+        z={k:np.swapaxes(np.asarray(v),0,1)[:,np.argsort(order)] for k,v in batch.items()}
+        need(np.array_equal(z['pre_qpos'][0],np.asarray(s.data.qpos)) and
+             np.array_equal(z['pre_qvel'][0],np.asarray(s.data.qvel)) and
+             np.array_equal(z['ctrl'],np.broadcast_to(target,z['ctrl'].shape)) and
+             np.all(z['contact_valid']==1) and
+             np.max(np.abs(z['qfrc_constraint']-z['qfrc_contact']-z['qfrc_limit']-z['qfrc_other_constraint']))<=.01,
+             'LOADED_SUBSTEP_ABI')
+        return z
+    nulls={};baselines={};response={};counts=dict(prefix=128,b0=0,b1=0)
+    for t,(s,h,r) in snap.items():
+        # Target is taken from a regular task.step of this very same state,
+        # already captured as prefix t+1. No second production rollout.
+        with np.load(slot/('prefix_%02d.npz'%(t+1)),allow_pickle=False) as q:production=dict(q)
+        base=production['target']
+        a=evaluate(s,base);save('t%d_baseline.npz'%t,a)
+        same=evaluate(s,base);save('t%d_null_same.npz'%t,same)
+        rotated=evaluate(s,base,perm);save('t%d_null_rotated.npz'%t,rotated)
+        counts['b0']+=3*n
+        # Score the durable raw arrays, not an unpersisted device result.
+        a=read('t%d_baseline.npz'%t)
+        nulls[str(t)]=loaded_null(a,read('t%d_null_same.npz'%t),read('t%d_null_rotated.npz'%t),production)
+        baselines[t]=a
+        need(h==state_hash(s),'LOADED_FORK_MUTATION')
+    rt.record(slot/'b0_null.json',dict(tolerances=LOADED_NULL,checks=nulls,
+        permutation=perm.tolist(),passed=all(x['passed'] for x in nulls.values())))
+    if all(x['passed'] for x in nulls.values()):
+        for t,(s,h,r) in snap.items():
+            a=baselines[t];base=a['ctrl'][0]
+            targets,deltas=loaded_targets(base,r['target'],lo,hi,plant)
+            rows={}
+            origin=np.asarray(s.data.geom_xpos)[lane,np.asarray(env._feet_geom_id)[plant],:2]
+            for name,j in (('pitch',4),('roll',5)):
+                p=evaluate(s,targets[name+'_positive']);save('t%d_%s_positive.npz'%(t,name),p)
+                m1=evaluate(s,targets[name+'_negative']);save('t%d_%s_negative.npz'%(t,name),m1)
+                counts['b1']+=2*n
+                rows[name]=loaded_response(a,read('t%d_%s_positive.npz'%(t,name)),
+                    read('t%d_%s_negative.npz'%(t,name)),deltas[name],plant,j,
+                    m.jnt_range[1:,0],m.jnt_range[1:,1],origin,nulls[str(t)]['rotated_max_abs'])
+            response[str(t)]=rows
+            need(h==state_hash(s),'LOADED_FORK_MUTATION')
+    need(sum(counts.values())<=spec['dispatched_controls_cap'],'LOADED_BUDGET')
+    rt.record(slot/'directional_report.json',dict(recommended='REVIEW_LOADED_RESPONSE' if response else 'HOLD_B0_NULL',
+        b0=nulls,b1=response,counts=counts,raw=files,trace=rt.receipt(slot/'loaded_fork.json'),
+        scientific_acceptance=False,training_authorized=False,optimizer_updates=0,
+        scope='physics-only fixed-target local fork, not policy outperformance; no reward, PD, or solver change'))
+
+
+def cp3_directional_check(digest_arg=None, *, r3=False, r4=False, loaded=False):
     """Single frozen native check; separate digest from the historical PPO route."""
     from . import terrain_runtime as rt
-    need(not (r3 and r4),'DIRECTION_REVISION')
-    if r3 or r4:
+    need(sum((r3,r4,loaded))<=1,'DIRECTION_REVISION')
+    if r3 or r4 or loaded:
         # Reuse the established terrain bootstrap identity. Check the
         # exact interpreter, overlays, pinned Playground/Brax and env
         # before constructing the plan or reserving a one-use slot.
@@ -1206,13 +1501,28 @@ def cp3_directional_check(digest_arg=None, *, r3=False, r4=False):
             gae_config=dict(discounting=plan['parent_config']['discounting'],gae_lambda=plan['parent_config'].get('gae_lambda',.95),
                 reward_scaling=plan['parent_config']['reward_scaling']),
             shadow_reward=False,production_reward_unchanged=True,training_authorized=False)
+    if loaded:
+        reference=loaded_retained(rt.STORAGE)
+        old=reference[0]
+        need(old['parent']==spec['parent'] and old['model']==spec['model'] and old['seed']==spec['seed'],
+             'LOADED_PARENT_BINDING')
+        spec.pop('proposed_training')
+        spec.update(schema='B3_LOADED_B0_B1_1',bootstrap=bootstrap,retry_of=None,
+            prior_stop=LOADED_PRIOR.rsplit('_',1)[1],retained=LOADED_PINS,
+            arms=list(LOADED_ARMS),prefix_controls=8,snapshot_ticks=list(LOADED_TICKS),
+            episode_wrapper_horizon=97,probe_controls=1,substeps_per_control=10,conditional_mixed_smoke_controls=0,
+            directional_controls_cap=352,dispatched_controls_cap=352,
+            prefix_tolerances=LOADED_PREFIX,b0_tolerances=LOADED_NULL,
+            target_half_delta_rad=.01,minimum_reportable_half_delta_rad=.001,
+            lab_timeout_seconds=900,
+            physics_only=True,production_reward_unchanged=True,training_authorized=False)
     raw=rt.canonical(spec);key=digest(raw)
     if digest_arg is None:
         print('B3_DIRECTIONAL_CHECK_PLAN='+raw.decode().strip(),flush=True)
         print('B3_DIRECTIONAL_CHECK_SHA256='+key,flush=True);return
     need(digest_arg==key,'DIRECTION_PLAN_DRIFT')
     need(os.environ.get('JAX_PLATFORMS')=='cuda','DIRECTION_CUDA_AUTHORITY')
-    slot=rt.STORAGE/(('b3_directional_r4_' if r4 else 'b3_directional_r3_' if r3 else 'b3_directional_r2_')+key)
+    slot=rt.STORAGE/(('b3_loaded_b0b1_' if loaded else 'b3_directional_r4_' if r4 else 'b3_directional_r3_' if r3 else 'b3_directional_r2_')+key)
     slot.mkdir(mode=0o700)
     rt.write(slot/'plan.json',raw)
     print('B3_DIRECTIONAL_SLOT='+str(slot),flush=True)
@@ -1240,11 +1550,17 @@ def cp3_directional_check(digest_arg=None, *, r3=False, r4=False):
             need(digest(generated.encode())==plan['r4_generated_sha256'] and
                  generated.count('env_state = reset_fn(key_envs) if num_resets_per_eval > 0 else env_state')==1,
                  'DIRECTION_PPO_SOURCE')
-            rt.record(slot/'ppo_preparation.json',dict(generated_sha256=digest(generated.encode()),
-                continuous_collector_source=True,normalizer_count=float(parent[0].count),
-                proposed_training=spec['proposed_training'],optimizer_updates=0,training_authorized=False))
+            if loaded:
+                rt.record(slot/'parent_binding.json',dict(policy=row['policy'],model=spec['model'],
+                    normalizer_count=float(parent[0].count),optimizer_updates=0,training_authorized=False,
+                    sampled_actor=False,archived_delivered_action_prefix=True))
+            else:
+                rt.record(slot/'ppo_preparation.json',dict(generated_sha256=digest(generated.encode()),
+                    continuous_collector_source=True,normalizer_count=float(parent[0].count),
+                    proposed_training=spec['proposed_training'],optimizer_updates=0,training_authorized=False))
             bank=rt.b_mixed_bank(plan,slot=slot)
-            directional_native(rt,api,slot,plan,spec,bank,parent)
+            if loaded:directional_native(rt,api,slot,plan,spec,bank,parent,loaded_reference=reference)
+            else:directional_native(rt,api,slot,plan,spec,bank,parent)
             if r3 or r4:
                 with np.load(io.BytesIO(retained['directional_trace.npz']),allow_pickle=False) as old_trace, np.load(slot/'directional_trace.npz',allow_pickle=False) as new_trace:
                     keys=('initial_seed_index','initial_qpos','initial_qvel','initial_ctrl','initial_anchor','initial_rng')
@@ -1255,7 +1571,7 @@ def cp3_directional_check(digest_arg=None, *, r3=False, r4=False):
                     rt.record(slot/('r3_baseline_replay.json' if r4 else 'r2_baseline_replay.json'),dict(reset_max_abs=reset,stochastic_max_abs=replay,
                         matched_current_arms_authoritative=True,prior_trace=(R4_PRIOR_PINS if r4 else R3_PRIOR_PINS)['directional_trace.npz']))
             report=json.loads((slot/'directional_report.json').read_bytes())
-            if report['recommended']=='REVIEW_PPO_ADMISSION':
+            if not loaded and report['recommended']=='REVIEW_PPO_ADMISSION':
                 make=rt.environment_factory(api,plan,slot,'worker.json',fallen_bank=bank)
                 rt.b_native_smoke(api,slot,plan,make,parent,generated)
     finally:
@@ -1263,6 +1579,12 @@ def cp3_directional_check(digest_arg=None, *, r3=False, r4=False):
     need(usage['samples']>0 and not usage['sampler_errors'] and usage['peak_used_mib']<cap
          and sample_gpu()['used_mib']<cap,'DIRECTION_GPU_SAMPLES')
     result=json.loads((slot/'directional_report.json').read_bytes())
+    if loaded:
+        rt.record(slot/'complete.json',dict(status=result['recommended'],report=rt.receipt(slot/'directional_report.json'),
+            fork=rt.receipt(slot/'loaded_fork.json'),null=rt.receipt(slot/'b0_null.json'),gpu=rt.receipt(slot/'gpu.json'),
+            counts=result['counts'],optimizer_updates=0,new_training_steps=0,training_authorized=False))
+        print('B3_LOADED_B0_B1_'+result['recommended']+' ZERO_SGD',flush=True)
+        return
     rt.record(slot/'complete.json',dict(status=result['recommended'],report=rt.receipt(slot/'directional_report.json'),
         trace=rt.receipt(slot/'directional_trace.npz'),gpu=rt.receipt(slot/'gpu.json'),
         conditional_mixed_smoke=rt.receipt(slot/'b_smoke.json') if (slot/'b_smoke.json').is_file() else None,
@@ -1272,7 +1594,7 @@ def cp3_directional_check(digest_arg=None, *, r3=False, r4=False):
     print(('B3_DIRECTIONAL_R4_' if r4 else 'B3_DIRECTIONAL_R3_' if r3 else 'B3_DIRECTIONAL_R2_')+result['recommended']+' ZERO_SGD',flush=True)
 
 
-def directional_native(rt,api,slot,plan,spec,bank,parent):
+def directional_native(rt,api,slot,plan,spec,bank,parent,*,loaded_reference=None):
     """One materialized full-state fork for all three arms on pinned CP3 physics."""
     from brax.envs.wrappers.training import EpisodeWrapper,VmapWrapper
     from m462_ppo_warmstart_run import sample_gpu
@@ -1302,7 +1624,7 @@ def directional_native(rt,api,slot,plan,spec,bank,parent):
         selector='actual _terrain_seed_pose; four native pre-sampler RNG splits; no physical reset or pose injection in selection'))
     init=jax.jit(task.reset)(keys);jax.block_until_ready(init)
     arrays={k:np.asarray(v) for k,v in rt.b2_probe_initial_arrays(init).items()}
-    if r3 or r4:arrays['initial_plant']=np.asarray(bank['bridge_side'])[expected]
+    if r3 or r4 or loaded_reference is not None:arrays['initial_plant']=np.asarray(bank['bridge_side'])[expected]
     # Persist measured reset even if subsequent binding fails, without
     # relabeling indices or retrying individual physical lanes.
     stream=io.BytesIO();np.savez_compressed(stream,**arrays)
@@ -1330,6 +1652,8 @@ def directional_native(rt,api,slot,plan,spec,bank,parent):
         policy_seed=spec['seed']+1,shared_materialized_state=True,randomized_physics=False,
         selection=rt.receipt(slot/'reset_selection.json'),reset=rt.receipt(slot/'directional_reset.npz'),
         **(dict(scheduled_grouped_vmapped_executable=True,physical_batch_lanes=len(R4_ARMS)*n) if r4 else {})))
+    if loaded_reference is not None:
+        return loaded_native(rt,api,slot,plan,spec,env,task,init,arrays,loaded_reference)
     ids=jp.asarray(env._feet_geom_id);plant=jp.asarray(np.asarray(bank['bridge_side'])[expected])
     if r3:
         # The sign/permutation is based on axial reflection across y;
@@ -1501,6 +1825,10 @@ def directional_native(rt,api,slot,plan,spec,bank,parent):
 
 
 if __name__=='__main__':
+    if sys.argv[1:]==['--cp3-loaded-b0b1-plan']:
+        cp3_directional_check(loaded=True);sys.exit(0)
+    if len(sys.argv)==3 and sys.argv[1]=='--cp3-loaded-b0b1-check':
+        cp3_directional_check(sys.argv[2],loaded=True);sys.exit(0)
     if sys.argv[1:]==['--cp3-directional-r4-plan']:
         cp3_directional_check(r4=True);sys.exit(0)
     if len(sys.argv)==3 and sys.argv[1]=='--cp3-directional-r4-check':
