@@ -2027,3 +2027,7 @@ Owner archive b3_directional_r2_f923c41f36fcea3d88f7e1d0fe379af02976cdf7e98b46d8
 ### B3 Directional-R3 preparation — 2026-12-18
 
 Pinned exact R2 trace/report/plan/complete from indexed f923c41f... archive SHA256 8a68c0525ea69083b34a6c589932f95f3f7bd17e2274150486bae0966d6ee3b7. complete.json SHA256 3c64bb9d1e688f0fb8001fa2b06f773abd8391bb99fa38cd56edabbcba347faf. Source blobs terrain_recovery.py f3bd82ea6ef24701709e6464bc83ca20c9a890fc, stage_b_consolidated.py feb586481baa3ad3eafb4e82b94ca6f0c4fb69b9, test_terrain_recovery.py d74215c71586afb521627ecba98df0b88cd3f525; terrain_runtime.py unchanged a131998fcb6f71d257a4af4a84bdd5d44117d2d6. Local 71/71 NumPy, compile and R2 reader, stub host plan PASS. Await b3_directional_r3_<digest>/plan.json, directional_reset.npz, fork.json, six per-arm native.npz files, directional_trace.npz/report, r2_baseline_replay.json, gpu.json, ppo_preparation.json, complete.json (conditional smoke if admitted); partial logs/arrays retained on STOP. No fresh native receipt yet.
+
+### B3 Directional-R3 bootstrap repair — 2026-12-18
+
+Owner pasted pre-native import traceback (not archive-verified). Bootstrap block of four retained B2 shell launchers SHA256 7906e209f47c7e669361e5bf3e7bbbcf5ab5d68cd6ea4542f2d78bfc2bb817ad; source/test blobs 100ec23a0882a96d5a4140847f8121d58ec998bf / 3ceb5e8787f648320d410dd33ee1920f7c3cb4a8. Reuse source m463_push_ppo_train.py ssrpc_bootstrap_identity, unchanged blob 1b9dbbeb5720ef74d48f2999c724d88f5dee767c. Pending lab bootstrap identity and R3 actual receipt.
