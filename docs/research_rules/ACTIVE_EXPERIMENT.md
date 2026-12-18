@@ -2767,3 +2767,7 @@ Keep B3-R2 PPO held. The assumed unloading schedule cannot supply a reaction acr
 ## 2026-12-18 ICT — CP3 contact-consistent unloading
 
 Hold PPO and deployment. The release slice is exploratory on previously inspected poses. The initial train 0 vertical-only load interval is empty. Actual reset has tangential forces. Static fits do not demonstrate time continuity, closed-loop PD tracking or safe landing. Preserve CP3/PD10 and all gates.
+
+## 2026-12-18 ICT — CP3 continuous PD dynamics
+
+B3-R2 PPO remains held. Neither constant preload nor the tested open-loop PD target sequence maintained support. Distinguish initial drift and closed-loop balance needs from endpoint reachability. No inference of impossibility or approval to change PD, reward or policy. No retry.

@@ -1638,3 +1638,7 @@ Recorded simultaneous CP3 path check and independent contact readback. No change
 ## 2026-12-18 ICT — CP3 contact-consistent unloading
 
 Recorded contact-aware unloading and interpolation limitations. Documentation rollback by reverting this commit. No runtime authority.
+
+## 2026-12-18 ICT — CP3 continuous PD dynamics
+
+Recorded paired CP3 CPU continuous dynamics failure. No production edits or scientific changes. Documentation-only rollback via revert.

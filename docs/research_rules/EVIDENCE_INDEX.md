@@ -1950,3 +1950,7 @@ Source 959c65c5d193eeef6648d217d1a52a0a84d4d8fd. Input iarl_v1_b3_cp3_ppo_WXEAQg
 ## 2026-12-18 ICT — CP3 contact-consistent unloading
 
 Source 1b20cc3a6095751d14ebf76db61aef073d366501. CP3 model 740b857f83d386bb3333d03007a065a3f824f058188d13d3ee1383e57e6d6643. Input b3_cp3_joint_sPAY5W8h.tar.gz SHA256 ddc66221b1864def641be2c6c4b458a1c30ab311672e1738257d481a8ba5b2ec. Output /data/nguyenbui/iarl/b3_cp3_contact_TAI8RkRr.tar.gz SHA256 a2c1e79fb2778b67fe9a75c1b02e83c024bc641f5ebc4e630a8d6f2c3dd76cd3. Use summary_verified.txt generated in the evidence directory, dense.txt and result.txt. Initial summary ran from wrong directory. Methods and traces retained. Indices are geometric samples, not times.
+
+## 2026-12-18 ICT — CP3 continuous PD dynamics
+
+Source 32dae04253990a689e816cf68e89a601185908a6. Model 740b857f83d386bb3333d03007a065a3f824f058188d13d3ee1383e57e6d6643. Input b3_cp3_contact_TAI8RkRr.tar.gz SHA256 a2c1e79fb2778b67fe9a75c1b02e83c024bc641f5ebc4e630a8d6f2c3dd76cd3. Output /data/nguyenbui/iarl/b3_cp3_dynamic_mNcoiIIU.tar.gz SHA256 ca1ba6c0b6b92cc053d4e87b63bde4b7cdd1e9af2fbe69c4036e146c08bbe97c. See schema.txt, method.txt, metrics.txt, events.txt and 16 traces. Assumed one integer geometric index per 20 ms plus final 0.5 s hold. Direct PD targets without PPO action mapping. Only initial state assigned.

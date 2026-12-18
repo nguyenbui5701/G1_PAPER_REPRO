@@ -1773,3 +1773,7 @@ Simultaneous clearance, support and inverse PD fitting met all three sampled swi
 ## 2026-12-18 ICT — CP3 contact-consistent unloading
 
 Contact-aware CP3 CPU review. On retained approach poses 753/960 admit static vertical reactions with actual contact and bounded PD. Refitting contact gives 959/960, but 42 additional interpolated samples failed. Separating unloading from clearance and projecting the shin gap gave 488/488 feasible sampled release states over indices 109 through 121. No full path or learning acceptance.
+
+## 2026-12-18 ICT — CP3 continuous PD dynamics
+
+Continuous MuJoCo CPU test on CP3/PD10. All eight scheduled inverse PD trajectories and eight bank-command holds lost balance. Positive ground force outside feet and shins first occurred at median 1.216 s and 1.671 s respectively, before scheduled unloading at 2.32 s. Over the next 100 ms from 2.32 s the moving arm median stance load was 8.21 percent BW and other-body load 87.29 percent BW. The earlier 488 static samples did not establish dynamic transfer.

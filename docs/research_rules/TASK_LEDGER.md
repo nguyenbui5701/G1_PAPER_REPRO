@@ -1717,3 +1717,7 @@ Fixed planted foot, 41 knots and 401 samples per CP3 path, four train and four p
 ## 2026-12-18 ICT — CP3 contact-consistent unloading
 
 Compared retained poses against constrained approach with the same CPU model and eight starts. Used actual contact inventory and a vertical support interval. For the release variant assumed zero shin share at 116 and projected gaps between knots. MuJoCo forward normal force at 116 still measured 0.10 to 1.00 percent of weight on the shin. At first separation 116.4 it was zero and the stance foot carried 98.67 to 99.19 percent. No physics stepping, GPU, SGD or production edits.
+
+## 2026-12-18 ICT — CP3 continuous PD dynamics
+
+CPU dynamics check. Eight matched CP3 bank starts, 147 controls each arm, 23520 integrated 2 ms steps total. First ten substeps bitwise paired. Median stance slip before other-body load 20.54 mm moving versus 18.93 mm hold, joint posture RMS 0.05682 versus 0.05116 rad. Moving had earlier other-body load in seven pairs. Median slip before first initial shin unloading 2.28 mm moving, pelvis position error then 150.84 mm. Continued after loss for diagnostic readout only. No GPU or SGD.
