@@ -1305,12 +1305,12 @@ class TerrainRecoveryTest(unittest.TestCase):
         from unittest.mock import patch,Mock
         from . import stage_b_consolidated as sc,terrain_runtime as rt
         import sys
-        for digest_arg in (None,'0'*64):
+        for r4,digest_arg in ((r4,d) for r4 in (False,True) for d in (None,'0'*64)):
             preflight=Mock(side_effect=RuntimeError('SSRPC_BOOT_PATHS'))
             plan=Mock()
             with patch.dict(sys.modules,{'m463_push_ppo_train':SimpleNamespace(ssrpc_bootstrap_identity=preflight)}),patch.object(sc,'cp3_host_check',plan):
                 with self.assertRaisesRegex(RuntimeError,'SSRPC_BOOT_PATHS'):
-                    sc.cp3_directional_check(digest_arg,r3=True)
+                    sc.cp3_directional_check(digest_arg,r3=not r4,r4=r4)
             preflight.assert_called_once_with(rt.ROOT)
             plan.assert_not_called()
 
@@ -1434,6 +1434,100 @@ class TerrainRecoveryTest(unittest.TestCase):
         r=directional_report(a,horizon=h,spec=spec)
         self.assertEqual(r['recommended'],'HOLD_ROOTCAUSE_REVIEW')
         self.assertEqual(r['per_pose']['4']['continuation_lanes'],0)
+
+
+    def test_r4_steering_masks_signed_brackets_and_handoff(self):
+        from .stage_b_consolidated import steering_templates,steering_action,R4_ARMS
+        rng=np.random.default_rng(26031841);n=16
+        plant=np.repeat([0,1,0,1],4);enable=np.arange(n)>=4
+        jac=rng.normal(0,.2,(n,2,15));rel=rng.uniform(-.2,.2,(n,2))
+        ref,mask=steering_templates(jac,rel,plant,enabled=enable)
+        self.assertFalse(mask[:4].any())
+        for i in range(4,n):
+            self.assertEqual(mask[i].sum(),7)
+            for k in (2,4,6):
+                np.testing.assert_array_equal(ref[k+1,i],-ref[k,i])
+                self.assertAlmostEqual(float(np.linalg.norm(ref[k,i])),1.,places=6)
+                np.testing.assert_array_equal(ref[k,i,~mask[i]],0.)
+            self.assertGreater(float(-np.sign(rel[i,0])*(jac[i,0]@ref[2,i])),0.)
+            self.assertGreater(float(-np.sign(rel[i,1])*(jac[i,1]@ref[4,i])),0.)
+        a=rng.uniform(-1,1,(n,29)).astype(np.float32)
+        for t in (0,4,12,23,24,95):
+            b=[steering_action(np,a,ref[k],mask,t,k) for k in range(len(R4_ARMS))]
+            np.testing.assert_array_equal(b[0],a)
+            for k in (2,4,6):np.testing.assert_allclose((b[k]+b[k+1])/2,b[1],atol=1e-7,rtol=0)
+            for x in b:
+                np.testing.assert_array_equal(x[:4],a[:4]);np.testing.assert_array_equal(x[:,15:],a[:,15:])
+                np.testing.assert_array_equal(x[:,:15][~mask],a[:,:15][~mask])
+                self.assertLessEqual(abs(x).max(),1.)
+                if t in (0,24,95):np.testing.assert_array_equal(x,a)
+
+    def test_r4_reader_requires_realized_two_lane_witness_and_reward(self):
+        from .stage_b_consolidated import directional_report,steering_templates,steering_action,R4_ARMS
+        from .terrain_recovery import B3_CREDIT_CAPS
+        h,n=96,16;shape=(h,n);plant=np.repeat([0,1,0,1],4);seed=np.repeat(np.arange(16,20),4)
+        jac=np.zeros((n,2,15));jac[:,0,14]=.2;jac[:,1,13]=.2
+        rel=np.full((n,2),.1);ref,sel=steering_templates(jac,rel,plant,enabled=seed!=16)
+        a=dict(initial_seed_index=seed,initial_plant=plant,initial_anchor=np.zeros((n,29)),
+            initial_steering_jac=jac,initial_steering_relative=rel,initial_steering_templates=ref,initial_steering_mask=sel,
+            initial_steering_basis=np.broadcast_to(np.eye(2),(n,2,2)),initial_steering_origin=np.zeros((n,2)),
+            initial_steering_com=rel,initial_joint_limits=np.broadcast_to([-3.,3.],(29,2)),initial_joint_names=np.array([str(i) for i in range(29)]),initial_joint_limited=np.ones(29,bool))
+        spec=dict(schema='B3_DIRECTIONAL_R4_NATIVE_CHECK_1',gae_config=dict(discounting=.98,gae_lambda=.95,reward_scaling=.1))
+        for ai,k in enumerate(R4_ARMS):
+            actor=np.zeros(shape+(29,),np.float32)
+            z=dict(live=np.ones(shape,bool),valid=np.ones(shape,bool),done=np.zeros(shape),fatal=np.zeros(shape),
+                protocol=np.zeros(shape),clock=np.broadcast_to(np.arange(1,h+1)[:,None],shape).copy(),
+                truncation=np.zeros(shape),bw=np.ones(shape),feet=np.full(shape+(2,),.3),shins=np.full(shape+(2,),.2),
+                other=np.zeros(shape),other_active=np.zeros(shape),joint_excess=np.zeros(shape),ctrl_excess=np.zeros(shape),
+                com_gain=np.zeros(shape),foot_gain=np.zeros(shape),reward=np.zeros(shape),bonus=np.zeros(shape),cost=np.zeros(shape),
+                parts=np.zeros(shape+(len(B3_CREDIT_CAPS),)),advantage=np.zeros(shape),value=np.zeros(shape),next_value=np.zeros(shape),actor_action=actor,actor_raw_action=actor.copy(),
+                action=np.stack([steering_action(np,actor[t],ref[ai],sel,t,ai) for t in range(h)]),qpos=np.zeros(shape+(36,)),
+                qvel=np.zeros(shape+(35,)),target=np.zeros(shape+(29,)),actuator_force=np.zeros(shape+(29,)),
+                com=np.broadcast_to(rel,(h,n,2)).copy(),foot_xyz=np.zeros(shape+(2,3)),height=np.full(shape,.5),slip=np.zeros(shape))
+            if k=='coupled':
+                z['com'][7:48,12:14]-=.005;z['com_gain'][7:48,12:14]=.007;z['foot_gain'][24:48,12:14]=.004
+                z['target'][7:24,12:14,:15]=.01*ref[ai,12:14];z['reward'][26,12:14]=.003
+                z['advantage'][26,12:14]=.0003
+                for t in range(26):z['advantage'][t,12:14]=.98*(.98*.95)**(25-t)*.0003
+            a.update({k+'_'+key:v for key,v in z.items()})
+        r=directional_report(a,horizon=h,spec=spec)
+        self.assertEqual(r['recommended'],'REVIEW_PPO_ADMISSION')
+        self.assertEqual(r['useful_coupled_lanes'],2)
+        self.assertFalse(r['training_authorized'])
+        # Pose1 remains a matched untreated attribution even when truly terminal.
+        for k in R4_ARMS:
+            a[k+'_joint_excess'][7,0]=.002
+            a[k+'_qpos'][7,0,7]=3.002
+            a[k+'_qvel'][7,0,6]=.2
+            a[k+'_done'][7,0]=1
+            a[k+'_live'][8:,0]=False
+        r=directional_report(a,horizon=h,spec=spec)
+        self.assertEqual(r['recommended'],'REVIEW_PPO_ADMISSION')
+        self.assertEqual(r['pose1_joint_attribution'][0]['first_control'],8)
+        self.assertEqual(r['pose1_joint_attribution'][0]['joint'],'0')
+        # Missing aligned reward: never teach counterfactual actions as PPO.
+        a['coupled_reward'][26,13]=-.003;a['coupled_advantage'][:,13]*=-1
+        self.assertEqual(directional_report(a,horizon=h,spec=spec)['recommended'],'HOLD_OBJECTIVE_ALIGNMENT')
+        a['coupled_reward'][26,13]=.003;a['coupled_advantage'][:,13]*=-1
+        a['coupled_advantage'][26,13]=.1
+        with self.assertRaisesRegex(RuntimeError,'R4_GAE_READBACK'):directional_report(a,horizon=h,spec=spec)
+        a['coupled_advantage'][26,13]=.0003
+        # Erased target perturbation cannot certify mechanical feasibility.
+        a['coupled_target'][7:24,13,:15]=0
+        self.assertEqual(directional_report(a,horizon=h,spec=spec)['recommended'],'HOLD_ROOTCAUSE_REVIEW')
+        a['coupled_target'][7:24,13,:15]=.01*ref[6,13]
+        # Support loss before a later apparent gain cannot count as a witness.
+        a['coupled_other'][5,13]=.1
+        self.assertEqual(directional_report(a,horizon=h,spec=spec)['recommended'],'HOLD_ROOTCAUSE_REVIEW')
+        a['coupled_other'][5,13]=0.
+        a['lateral_com'][20,0,0]+=.002
+        self.assertEqual(directional_report(a,horizon=h,spec=spec)['recommended'],'HOLD_NULL_REPLAY')
+        a['lateral_com'][20,0,0]-=.002
+        a['coupled_action'][30,12,0]=.01
+        with self.assertRaisesRegex(RuntimeError,'R4_ACTION_BINDING'):directional_report(a,horizon=h,spec=spec)
+        a['coupled_action'][30,12,0]=0.
+        a['initial_steering_templates'][6,12,0]=.1
+        with self.assertRaisesRegex(RuntimeError,'R4_TEMPLATE_BINDING'):directional_report(a,horizon=h,spec=spec)
 
 
 if __name__=="__main__":
