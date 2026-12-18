@@ -1715,3 +1715,7 @@ Documents only: native check receipt, independent trace/GAE/mapping review and s
 ### B3 Directional-R3 — 2026-12-18
 
 Existing stage_b_consolidated.py runner extended opt-in R3, new shared bounded diagnostic action helper, same-state shadow report; terrain_recovery.py optional com_first cost default false. Three tests. Preserve existing R2 output and production paths, no governance or authority change; fresh exact native check only. Revert cf1001fe8 then 31a98eea then f0f831ac for rollback.
+
+### B3 Directional-R3 bootstrap repair — 2026-12-18
+
+R3-only bootstrap preflight and plan identity reuse; no new launcher, no model/reward/physics/optimizer changes. Corrected SA-provided shell invocation by reusing exact existing B2 bootstrap. 72/72 local tests. No retry on consumed digest.
