@@ -2832,3 +2832,7 @@ Retain CP3. Review coordinated foot translation relative to support alongside CO
 ### B3 supported movement toward CP3 training placements — 2026-12-18
 
 CP3 remains parent. Training-only bridge coordination now rewards same-side foot progress and discounts lateral COM drift and stance slip. Existing recovery handles bilateral handoff, stabilization and resume. No hard phase order, policy switch or new physical gate. HOLD native and PPO. Sparse coverage across poses remains a risk. Do not tune targets to evaluation traces.
+
+### B3 directional feedback and pose accounting — 2026-12-18
+
+HOLD native and PPO. Case-specific weights and heldout tuning excluded. Cost distinguishes sustained simultaneous retreat but may favor inaction. Positive credit remains concentrated. Check per-pose exposure, reach, cost and physical outcomes separately before claiming improvement. No new policy, physics, curriculum or evaluation changes.

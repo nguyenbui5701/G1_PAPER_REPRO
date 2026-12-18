@@ -1695,3 +1695,7 @@ Recorded pose-dependent B3 coordination evidence only. Existing reward, physical
 ### B3 supported movement toward CP3 training placements — 2026-12-18
 
 48465ab2 edits terrain_recovery.py, stage_b_consolidated.py and test_terrain_recovery.py. Allocate 0.05 from turn to reach within 0.50. Use pinned B2 train rows 8:16 via FK and fixed reset yaw, live stance translation and geometry. Preserve CP3, PD, physics, evaluation, PPO and three-control records. Revert source commit for prior credit.
+
+### B3 directional feedback and pose accounting — 2026-12-18
+
+B3 bridge training now splits 0.05 shift into 0.025 supported shift and 0.025 maximum retreat cost, combined absolute budget 0.50. No stacking rise, turn and shift for foot gain during COM drift. Three-control worst sustained simultaneous retreat before landing charged once per record. Report and reconcile rows, total bonus, reach and cost by training pose. Revert e5a202eb then 8006648c for previous behavior.

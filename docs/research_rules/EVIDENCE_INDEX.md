@@ -2007,3 +2007,7 @@ B3 offline handoff at /data/nguyenbui/iarl/b3_handoff_gOg2K6pA/SHA256SUMS SHA256
 ### B3 supported movement toward CP3 training placements — 2026-12-18
 
 Source 48465ab2044ff3c8b1e3e2b328f9319c41d33e62. /data/nguyenbui/iarl/b3_transfer_ggrO0Pbo/SHA256SUMS SHA256 62c6798bf9b59f96e258f1414f68f4a2a3aca4c31db9ae85dd351ac2a28e52df. tests.log, binding.log, train_offsets.npy, replay.log and jax.log. Inputs indexed b3_joint_evidence_FmUrOWgJ with lane masses, reset metrics roCFbTvQ, b2_train.json via existing pinned bank reader. Retained reconstruction only. Initial fixture errors retained separately.
+
+### B3 directional feedback and pose accounting — 2026-12-18
+
+Source e5a202eb6f2a8317a1463daa2c5de7cdf2111f72. /data/nguyenbui/iarl/b3_direction_334pzZyW/SHA256SUMS SHA256 c6ccb80d91bccc4764dc00e19168b0753a64bf983ee5fd249326e13aa7c9983c. Matched replay uses indexed b3_joint_evidence_FmUrOWgJ and roCFbTvQ with pinned B2 training offsets. train.log uses b3_cp3_dynamic_mNcoiIIU archive ca1ba6c0b6b92cc053d4e87b63bde4b7cdd1e9af2fbe69c4036e146c08bbe97c. Diagnostic prefixes stop at other load, joint excess, low upright or insufficient support. No runtime approval.

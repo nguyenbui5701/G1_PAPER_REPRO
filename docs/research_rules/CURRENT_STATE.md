@@ -1830,3 +1830,7 @@ At control 15 CP3 and B3_R2_R5 reduced 29-joint RMS to the fixed nearest leg ref
 ### B3 supported movement toward CP3 training placements — 2026-12-18
 
 Source 48465ab2. Recomputed bridge bonus on 2 × 16 × 80 retained controls. Reach paid on 10/16 lanes per actor, only 4/16 nearer the training placements at control 15. No sustained COM approach, clearance or bilateral placement. Pose 2 received 98–99% of incremental bridge credit, pose 4 zero. No new behavior observed.
+
+### B3 directional feedback and pose accounting — 2026-12-18
+
+Matched retained CP3 and B3_R2_R5 at 80 controls. Pose 2 share of positive bridge credit 98.93/98.25% to 94.64/92.35%. All 16 lanes got some signed signal by control 15, pose 4 only cost. Meanings differ from advantage and learning. Historical CPU training-bank move pose 4 scored +0.005252 gross vs zero hold. Diagnostic commands and unequal supported prefixes are not policy comparisons.

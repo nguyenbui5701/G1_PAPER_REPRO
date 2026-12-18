@@ -1774,3 +1774,7 @@ Reused B1/CP3 skill extraction, B3 B4 traces and matched q/v. New offline work o
 ### B3 supported movement toward CP3 training placements — 2026-12-18
 
 48465ab2 at base 45195af7. Hypothesis that isolated lift and rotation can pay while both objectives regress. With COM receding and no net foot gain vs reset, recomputed extra bridge credit CP3 0.14762 → 0 and B3_R2_R5 0.14304 → 0. No claim about total reward or learning. 101 CPU tests passed after correcting fixture expectations for slip, radial speed and record increments. Abstract wrappers passed with existing test receipt after initial fixture referenced missing env.log. Generated PPO compiled. CPU JIT/vmap/scan max absolute difference vs NumPy 4.82e-8. No new simulation or SGD.
+
+### B3 directional feedback and pose accounting — 2026-12-18
+
+8006648c and e5a202eb on base 093cd02c. Tested whether credit stacking and zero response to simultaneous retreat masked direction. Retained training hold/move diagnostics and two frozen actors only. 102 tests passed, generated PPO compiled, abstract mixed and kneel bindings passed, synthetic pose sums 4/4 and reader rejected four mutations. Initial isolated reduction fixture lacked bcl_audit, supplied empty audit for isolated check. JAX CPU cost and bonus max absolute error <6.3e-8 vs NumPy. Zero new physics or SGD.
