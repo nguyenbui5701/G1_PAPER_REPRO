@@ -333,7 +333,26 @@ def recovery_proxy(points,kind):
     return dict(type='capsule',fromto=fmt(np.r_[center-v,center+v]),size=fmt([radius]))
 
 
-def configure_recovery_contact(env,*,to_mjx=True):
+def redesign_hip_roll_model(mujoco,m,gain):
+    """Opt-in R2 correction after original model invariants, before MJX conversion."""
+    import numpy as np
+    def need(ok,label):
+        if not bool(ok):raise RuntimeError('REDESIGN_MODEL_'+label)
+    need(gain in (2,40),'GAIN')
+    l=m.joint('left_hip_roll_joint').id;r=m.joint('right_hip_roll_joint').id
+    need((l,r)==(2,8) and m.nu==29 and np.array_equal(m.actuator_trnid[:,0],np.arange(1,30)),'ABI')
+    old=np.array([-.5236,2.9671]);need(np.allclose(m.jnt_range[[l,r]],old,atol=1e-6,rtol=0),'OLD_RANGE')
+    # Preserve the actual left actuator interval, reflect it for the right.
+    lc,rc=l-1,r-1;before=m.actuator_ctrlrange[[lc,rc]].copy()
+    need(np.allclose(before[0],before[1],atol=1e-6,rtol=0) and np.all(m.jnt_limited[[l,r]]) and np.all(m.actuator_ctrllimited[[lc,rc]]),'CTRL_ABI')
+    need(np.allclose(m.jnt_axis[l],m.jnt_axis[r],atol=1e-8,rtol=0) and abs(m.jnt_axis[l,0])>.999,'AXIS')
+    g=np.array([m.joint(n+'_ankle_roll_joint').id-1 for n in ('left','right')]);need(np.array_equal(g,[5,11]) and np.all(m.actuator_gainprm[g,0]==2) and np.all(m.actuator_biasprm[g,1]==-2),'ANKLE_ABI')
+    m.jnt_range[r]=-m.jnt_range[l,::-1];m.actuator_ctrlrange[rc]=-before[0,::-1]
+    m.actuator_gainprm[g,0]=gain;m.actuator_biasprm[g,1]=-gain
+    return dict(scope='derived_recovery_model_only',joint='right_hip_roll_joint',old_joint_range=old.tolist(),new_joint_range=m.jnt_range[r].tolist(),old_ctrl_range=before[1].tolist(),new_ctrl_range=m.actuator_ctrlrange[rc].tolist(),ankle_roll_kp=gain)
+
+
+def configure_recovery_contact(env,*,to_mjx=True,redesign_gain=None):
     """Compile an isolated derived model; never mutate original assets/model.
 
     Existing explicit pair semantics, body/joint/actuator/sensor ABI and
@@ -470,6 +489,16 @@ def configure_recovery_contact(env,*,to_mjx=True):
         pair_inventory=[dict(name=k,geoms=sorted(g),index=i) for k,(i,g) in sorted(now.items())],
         array_pins=array_pins,mass_and_abi_exact=True)
     receipt['model_sha256']=digest(json.dumps(receipt,sort_keys=True,separators=(',',':')).encode())
+    if redesign_gain is not None:
+        legacy_sha=receipt['model_sha256']
+        correction=redesign_hip_roll_model(mujoco,m,redesign_gain)
+        correction['vendor_joint_range_attribute']=next((j.get('range') for j in tree.iter('joint') if j.get('name')=='right_hip_roll_joint'),None)
+        correction['original_compiled_joint_range']=original.jnt_range[m.joint('right_hip_roll_joint').id].tolist()
+        receipt.update(base_model_sha256=legacy_sha,redesign_correction=correction)
+        for key in ('jnt_range','actuator_ctrlrange','actuator_gainprm','actuator_biasprm'):
+            a=np.asarray(getattr(m,key));receipt['array_pins'][key]=dict(shape=list(a.shape),dtype=str(a.dtype),sha256=digest(a.tobytes()))
+        del receipt['model_sha256']
+        receipt['model_sha256']=digest(json.dumps(receipt,sort_keys=True,separators=(',',':')).encode())
     env._mj_model=m
     if to_mjx:
         env._mjx_model=mjx.put_model(m)
@@ -749,6 +778,44 @@ def a5_window_step(xp,old,*,start,valid,terminal,upright,nonfoot,command,
     new={k:(v if k=='started' else xp.where(collecting,v,old[k])) for k,v in new.items()}
     return new,pulse
 
+def retry_window_step(xp,old,*,start,valid,terminal,upright,nonfoot,command,
+                   errors2,dx,forward,slip,excess,loads_bw,support_side):
+    """Fixed first two A4 windows, online. No strict success credit.
+    Start event is not itself a walking control. Failed windows cannot retry."""
+    i=xp.int32
+    collecting=old['started']&~old['finished']
+    eligible=(valid&~terminal&upright&~nonfoot&
+              xp.all(xp.abs(command-xp.asarray([.2,0.,0.],xp.float32))<=1e-6))
+    operands=xp.concatenate((errors2,xp.stack((dx,forward,slip)),excess,loads_bw))
+    good=eligible&xp.all(xp.isfinite(operands))&xp.all(excess<=1e-6)&xp.all(excess>=0)&xp.all(loads_bw>=0)
+    loaded=loads_bw>.01
+    side=xp.where(loaded[0]&~loaded[1],1,xp.where(loaded[1]&~loaded[0],2,0)).astype(i)
+    single=eligible&(side>0)&(support_side==side)
+    dwell=xp.where(single,xp.where(old['dwell_side']==side,old['dwell']+1,1),0).astype(i)
+    confirmed=single&(dwell>=3)
+    last=xp.where(eligible&(support_side>=0),xp.where(confirmed,side,old['last']),0).astype(i)
+    switches=old['switches']+(confirmed&(old['last']>0)&(side!=old['last'])).astype(i)
+    sums=old['sums']+xp.concatenate((errors2,xp.stack((dx,forward,slip))))
+    coverage=old['loaded']+xp.any(loaded).astype(i)
+    tick=old['tick']+1
+    complete=collecting&(tick==100)
+    window_ok=(old['good']&good&xp.all(xp.isfinite(sums))&
+        xp.all(sums[:3]<=xp.asarray([2.25,2.25,9.],xp.float32))&
+        (sums[3]>=.20)&(sums[4]>=10.)&(sums[5]<=15.)&(coverage>=95)&(switches>=2))
+    passed=window_ok
+    finished=complete&(old['windows']>=1)&old['passed']&window_ok
+    pulse=finished
+    new=dict(started=old['started']|start,finished=old['finished']|finished,
+        accepted=old['accepted']|pulse,tick=xp.where(complete,0,tick).astype(i),
+        windows=old['windows']+complete.astype(i),
+        passed=xp.where(complete,passed,old['passed']),
+        good=xp.where(complete,True,old['good']&good),
+        sums=xp.where(complete,xp.zeros_like(sums),sums),loaded=xp.where(complete,0,coverage).astype(i),
+        last=xp.where(complete,0,last).astype(i),dwell_side=xp.where(complete|~single,0,side).astype(i),
+        dwell=xp.where(complete,0,dwell).astype(i),switches=xp.where(complete,0,switches).astype(i))
+    new={k:(v if k=='started' else xp.where(collecting,v,old[k])) for k,v in new.items()}
+    return new,pulse
+
 
 B_EVENTS=('b_kneel_control','b_crouch_control','b_nominal_control','b_kneel_stabilized',
           'b_kneel_handoff','b_joint_excess_control','b_kneel_joint_excess_control',
@@ -925,7 +992,7 @@ B3_EVENTS=('b3_bridge_control','b3_bilateral_control','b3_bridge_stabilized','b3
            'b3_bridge_handoff','b3_bilateral_handoff')
 BCL_OPPORTUNITY_EVENTS=tuple('bcl_'+g+'_'+k for g in ('bridge','kneel') for k in ('before_loss_supported','before_loss_other','after_loss','loss_confirmed','supported_after_loss','first_control'))
 BCL_FAILURE_EVENTS=('bcl_bridge_failure_terminal','bcl_kneel_failure_terminal')
-BCL_EVENTS=('bcl_original_crouch_control','bcl_deep_crouch_control','bcl_bridge_supported','bcl_kneel_supported','bcl_bridge_loaded','bcl_kneel_loaded','bcl_bridge_unloaded','bcl_kneel_unloaded')+BCL_OPPORTUNITY_EVENTS+BCL_FAILURE_EVENTS
+BCL_EVENTS=('bcl_original_crouch_control','bcl_deep_crouch_control','bcl_bridge_supported','bcl_kneel_supported','bcl_bridge_loaded','bcl_kneel_loaded','bcl_bridge_unloaded','bcl_kneel_unloaded')+BCL_OPPORTUNITY_EVENTS+BCL_FAILURE_EVENTS+('b2r_asymmetric_control','b2r_near_control','b2r_left_control','b2r_right_control')
 
 
 def b3_bridge_side(xp,feet,shins,bw):
@@ -965,7 +1032,16 @@ def b3_sample_bank_index(jax,xp,k3,k4):
     return 4*group+jax.random.randint(k3,(),0,4)
 
 
-def build_native_environment(root,config,claim,*,recovery=False,evaluation=None,fallen_bank=None,recovery_mode='mixed',progressive=False,expanded=True,phase_commands=False,resume_learning=False,objective_alignment=False,functional_handoff=False,bounded_nominal=False,kneel_learning=False,b2_mapping=False,b2_reward=False,b2_probe_mode=False,b2_wrist_authority=False,b3_support=False,b3_limit_guard=False,b3_transfer_guard=False,b_consolidated=False,b_consolidated_authority=False,b_consolidated_failure=False):
+def r4_resume_bonus(xp,mode,*,active,forward,tracking,slip):
+    progress=xp.clip(forward/.20,0.,1.)
+    track=xp.clip(1.-tracking/.20,0.,1.)
+    traction=xp.clip(1.-slip/.15,0.,1.)
+    quality={'forward':progress,'tracking':progress*track,'slip':progress*traction,'combined':progress*track*traction,'forward_005':progress,'forward_010':progress,'forward_020':progress}[mode]
+    beta={'forward_005':.005,'forward_010':.01,'forward_020':.02}.get(mode,.02)
+    return xp.where(active,beta*quality,0.)
+
+
+def build_native_environment(root,config,claim,*,recovery=False,evaluation=None,fallen_bank=None,recovery_mode='mixed',progressive=False,expanded=True,phase_commands=False,resume_learning=False,objective_alignment=False,functional_handoff=False,bounded_nominal=False,kneel_learning=False,b2_mapping=False,b2_reward=False,b2_probe_mode=False,b2_wrist_authority=False,b3_support=False,b3_limit_guard=False,b3_transfer_guard=False,b_consolidated=False,b_consolidated_authority=False,b_consolidated_failure=False,redesign_gain=None,redesign_legacy_bank=False,redesign_b1=False,redesign_b2=False,redesign_b2_handoff=False,redesign_a5_retry=False,redesign_a5_dual_probe=False,redesign_r4_reward=None):
     """Original V1 call chain with isolated, reversible slope task projection.
 
     Construct only in the new authorized runtime; preserve all historical
@@ -998,6 +1074,9 @@ def build_native_environment(root,config,claim,*,recovery=False,evaluation=None,
     h.require(not b3_transfer_guard or (b3_support and b3_limit_guard),'B3_TRANSFER_SCOPE')
     h.require(not (b_consolidated or b_consolidated_authority) or (b3_support and b3_transfer_guard),'B_CONSOLIDATED_SCOPE')
     h.require(not b_consolidated_failure or (b_consolidated and recovery and recovery_mode=='mixed' and evaluation is None),'BCL_FAILURE_TRAIN_SCOPE')
+    h.require(not redesign_b1 or (redesign_gain is not None and b_consolidated and kneel_learning),'REDESIGN_B1_SCOPE')
+    h.require(not redesign_b2 or redesign_b1,'REDESIGN_B2_SCOPE')
+    h.require(not redesign_legacy_bank or (redesign_gain is not None and evaluation is not None),'REDESIGN_LEGACY_EVAL_ONLY')
     if recovery:
         import numpy as np
         qbank,vbank=map(np.asarray,(fallen_bank['qpos'],fallen_bank['qvel']))
@@ -1008,6 +1087,8 @@ def build_native_environment(root,config,claim,*,recovery=False,evaluation=None,
                        progressive and set(fallen_bank['posture']) in ({'crouch'},{'kneel'},{'crouch','kneel'},{'prone','supine','left','right','crouch'}))
                   and len(fallen_bank['posture'])==len(qbank),'RECOVERY_BANK_SCHEMA')
         postures=list(fallen_bank['posture'])
+        handoff_bank=np.asarray(fallen_bank.get('b2_handoff_mask',[False]*len(postures)),bool)
+        h.require(handoff_bank.shape==(len(postures),),'B2_HANDOFF_BANK_MASK')
         bridge_sides=np.asarray(fallen_bank.get('bridge_side',[-1]*len(postures)),np.int32)
         h.require(bridge_sides.shape==(len(postures),) and np.all(np.isin(bridge_sides,[-1,0,1]))
                   and all(v<0 or p=='kneel' for v,p in zip(bridge_sides,postures))
@@ -1021,11 +1102,14 @@ def build_native_environment(root,config,claim,*,recovery=False,evaluation=None,
             qbank,vbank=qbank[idx],vbank[idx]
             ctrl_bank=ctrl_bank[idx]
             bridge_sides=bridge_sides[idx]
+            handoff_bank=handoff_bank[idx]
             postures=[postures[i] for i in idx]
         crouch_bank=np.asarray([p=='crouch' for p in postures],dtype=bool)
         kneel_bank=np.asarray([p=='kneel' for p in postures],dtype=bool)
         if kneel_learning and recovery_mode=='mixed':
-            if b3_support:
+            if redesign_b1:
+                h.require(postures==['crouch']*(16 if redesign_b2 else 8) and np.all(bridge_sides<0),'REDESIGN_B1_BANK')
+            elif b3_support:
                 extra=4 if b_consolidated and len(postures)==16 else 0
                 h.require(postures==['crouch']*4+['kneel']*8+['crouch']*extra and
                     np.array_equal(bridge_sides,[-1]*8+[0,1,0,1]+[-1]*extra),'B3_MIXED_TRAIN_BANK')
@@ -1138,8 +1222,10 @@ def build_native_environment(root,config,claim,*,recovery=False,evaluation=None,
                 and self.action_size==29 and float(self.dt)==.02,
                 'TERRAIN_ORIGINAL_MODEL')
             if recovery:
-                model_receipt=configure_recovery_contact(self)
-                h.require(fallen_bank.get('model_sha256')==model_receipt['model_sha256'],
+                model_receipt=configure_recovery_contact(self,redesign_gain=redesign_gain)
+                bank_match=fallen_bank.get('model_sha256')==model_receipt['model_sha256']
+                if redesign_legacy_bank:bank_match=bank_match or fallen_bank.get('model_sha256')==model_receipt.get('base_model_sha256')
+                h.require(bank_match,
                           'RECOVERY_BANK_MODEL_DRIFT')
             if b2_wrist_authority:
                 m=self.mj_model
@@ -1203,6 +1289,16 @@ def build_native_environment(root,config,claim,*,recovery=False,evaluation=None,
                             state.info['terrain_recovery_tick'])
                     corrected=jp.where(state.info['terrain_b3_bridge'],guarded,corrected)
                 target=jp.where(kneel,corrected,target)
+            if redesign_b2_handoff and recovery:
+                tick=state.info['terrain_recovery_tick']
+                ix=jp.maximum(state.info['terrain_seed_index'],0)
+                use=state.info['terrain_seeded_start']&jp.asarray(handoff_bank)[ix]&(tick<12)&active
+                lo=jp.maximum(self.mjx_model.jnt_range[1:,0],self.mjx_model.actuator_ctrlrange[:,0])
+                hi=jp.minimum(self.mjx_model.jnt_range[1:,1],self.mjx_model.actuator_ctrlrange[:,1])
+                # Only B2 reset handoff; gradually introduce Actor target with a bounded slew.
+                ramp=jp.minimum(1.,(tick+1)/12.)
+                limited=jp.clip(state.data.ctrl+jp.clip(ramp*(target-state.data.ctrl),-.12,.12),lo,hi)
+                target=jp.where(use,limited,target)
             return target
 
         def _terrain_seed_pose(self,qpos,qvel,rng):
@@ -1217,7 +1313,15 @@ def build_native_environment(root,config,claim,*,recovery=False,evaluation=None,
                 # Expectations, not exact realized reset counts.
                 k3,k4=jax.random.split(k2)
                 seeded=jax.random.bernoulli(k1,2/3)&flat
-                if b_consolidated:
+                if redesign_b2:
+                    seeded=jax.random.bernoulli(k1,14/15)&flat  # keep 5% flat nominal, 25% slope nominal
+                    u=jax.random.uniform(k4)
+                    ix=jp.where(u<1/7,jax.random.randint(k3,(),0,4),jp.where(u<.5,4+jax.random.randint(k3,(),0,4),8+jax.random.randint(k3,(),0,8)))
+                elif redesign_b1:
+                    seeded=jax.random.bernoulli(k1,14/15)&flat
+                    group=jax.random.bernoulli(k4,5/7).astype(jp.int32)
+                    ix=4*group+jax.random.randint(k3,(),0,4)
+                elif b_consolidated:
                     from .stage_b_consolidated import group_draws
                     group=jp.asarray(group_draws(len(qbank)==16),jp.int32)[jax.random.randint(k4,(),0,8)]
                     ix=4*group+jax.random.randint(k3,(),0,4)
@@ -1297,6 +1401,8 @@ def build_native_environment(root,config,claim,*,recovery=False,evaluation=None,
                          'a4_vx_error','a4_vy_error','a4_yaw_error')})
                 if functional_handoff:
                     s=s.replace(info={**s.info,'terrain_a5_window':a5_window_initial(jp)})
+                    if redesign_a5_dual_probe:
+                        s=s.replace(info={**s.info,'terrain_a5_fixed_shadow':a5_window_initial(jp),'terrain_a5_retry_shadow':a5_window_initial(jp),'terrain_a5_retry_mode':jp.asarray(False)})
                     events.update({k:jp.asarray(0.,jp.float32) for k in A5_EVENTS})
                 if kneel_learning:
                     phi=(b3_state_potential(jp,w,loads,kneel=kneeling) if b2_reward and b3_support else
@@ -1461,8 +1567,7 @@ def build_native_environment(root,config,claim,*,recovery=False,evaluation=None,
                         a4_yaw_error=yaw-command[2])
                 if functional_handoff:
                     bw=metrics['terrain_bodyweight_n']
-                    window,pulse=a5_window_step(jp,state.info['terrain_a5_window'],
-                        start=events['stabilized']&state.info['terrain_seeded_start'],
+                    a5kw=dict(start=events['stabilized']&state.info['terrain_seeded_start'],
                         valid=(metrics['terrain_valid']==1)&jp.isfinite(reward),terminal=terminal,
                         upright=events['upright'],nonfoot=post['nonfoot_ground_contact'],command=command,
                         errors2=jp.stack(tuple(metrics[k] for k in ('terrain_tracking_x2','terrain_tracking_y2','terrain_tracking_yaw2'))),
@@ -1470,6 +1575,22 @@ def build_native_environment(root,config,claim,*,recovery=False,evaluation=None,
                         excess=jp.stack((metrics['terrain_ctrl_excess'],metrics['terrain_joint_excess'])),
                         loads_bw=jp.stack((metrics['terrain_left_normal_n'],metrics['terrain_right_normal_n']))/bw,
                         support_side=post['support_side'])
+                    prior_window=state.info['terrain_a5_window']
+                    if redesign_a5_dual_probe:
+                        fixed,fp=a5_window_step(jp,state.info['terrain_a5_fixed_shadow'],**a5kw)
+                        retry,rp=retry_window_step(jp,state.info['terrain_a5_retry_shadow'],**a5kw)
+                        mode=state.info['terrain_a5_retry_mode']
+                        window={k:jp.where(mode,retry[k],v) for k,v in fixed.items()}
+                        pulse=jp.where(mode,rp,fp)
+                        s=s.replace(info={**s.info,'terrain_a5_fixed_shadow':fixed,'terrain_a5_retry_shadow':retry,'terrain_a5_retry_mode':mode})
+                    elif redesign_a5_retry and recovery_mode=='mixed':
+                        fixed,fp=a5_window_step(jp,prior_window,**a5kw)
+                        retry,rp=retry_window_step(jp,prior_window,**a5kw)
+                        mode=state.info['terrain_seeded_start']&(state.info['terrain_seed_index']>=8)
+                        window={k:jp.where(mode,retry[k],v) for k,v in fixed.items()}
+                        pulse=jp.where(mode,rp,fp)
+                    else:
+                        window,pulse=a5_window_step(jp,prior_window,**a5kw)
                     events.update(functional_handoff=pulse,post_handoff_control=post_functional,
                                   post_handoff_fall=post_functional&relapsed)
                     s=s.replace(info={**s.info,'terrain_a5_window':window})
@@ -1515,7 +1636,7 @@ def build_native_environment(root,config,claim,*,recovery=False,evaluation=None,
                             b3_bridge_handoff=bridge&events['functional_handoff'],
                             b3_bilateral_handoff=bilateral&events['functional_handoff'])
                         if b_consolidated:
-                            deep=seeded&~kneel&(state.info['terrain_seed_index']>=12)&(recovery_mode=='mixed')
+                            deep=seeded&~kneel&(state.info['terrain_seed_index']>=(4 if redesign_b1 else 12))&(recovery_mode=='mixed')
                             support=(metrics['terrain_ground_normal_n']>=.5*bw)&(metrics['terrain_other_ground_n']<=.01*bw)&(metrics['terrain_other_ground_active']==0)
                             loaded=(metrics['terrain_left_normal_n']>.01*bw)&(metrics['terrain_right_normal_n']>.01*bw)
                             unloaded=loaded&(metrics['terrain_left_shin_n']+metrics['terrain_right_shin_n']<=.01*bw)
@@ -1523,6 +1644,8 @@ def build_native_environment(root,config,claim,*,recovery=False,evaluation=None,
                                 bcl_bridge_supported=bridge&support,bcl_kneel_supported=bilateral&support,
                                 bcl_bridge_loaded=bridge&loaded,bcl_kneel_loaded=bilateral&loaded,
                                 bcl_bridge_unloaded=bridge&unloaded,bcl_kneel_unloaded=bilateral&unloaded)
+                            asym=deep&(state.info['terrain_seed_index']>=8)&redesign_b2
+                            events.update(b2r_asymmetric_control=asym,b2r_near_control=deep&~asym,b2r_left_control=asym&(state.info['terrain_seed_index']<12),b2r_right_control=asym&(state.info['terrain_seed_index']>=12))
                             from .stage_b_consolidated import opportunity_step, PHASES
                             streak,seen,pulse,phases=opportunity_step(jp,state.info['terrain_bcl_loss_streak'],state.info['terrain_bcl_loss_seen'],kneel,metrics['terrain_valid']==1,post['height'],support)
                             s=s.replace(info={**s.info,'terrain_bcl_loss_streak':streak,'terrain_bcl_loss_seen':seen})
@@ -1540,6 +1663,15 @@ def build_native_environment(root,config,claim,*,recovery=False,evaluation=None,
                             # Training-MDP terminal; keep this transition's delivered reward
                             # exactly as R3. No fake success, fatal, timeout or invalid flag.
                             terminal=terminal|cut
+                if redesign_r4_reward is not None:
+                    # No change to command, contact model, lifecycle, terminal or evaluator.
+                    active=(state.info['terrain_seeded_start'] & (state.info['terrain_seed_index']>=8) & (events['resume_controls']|post_functional)
+                            & events['upright'] & ~terminal & (metrics['terrain_valid']==1)
+                            & ~post['nonfoot_ground_contact'] & (metrics['terrain_joint_excess']<=1e-6)
+                            & (metrics['terrain_ctrl_excess']<=1e-6)
+                            & jp.all(jp.abs(command-jp.asarray([.2,0.,0.],jp.float32))<=1e-6))
+                    reward=(reward+r4_resume_bonus(jp,redesign_r4_reward,active=active,
+                        forward=post['forward_progress'],tracking=post['tracking_error'],slip=metrics['terrain_slip'])).astype(s.reward.dtype)
                 ev=recovery_metrics(jp,events)
                 s=s.replace(reward=reward,done=terminal.astype(s.done.dtype),obs=next_obs,
                     info={**s.info,'command':next_cmd,'terrain_recovery':carry,
@@ -1879,7 +2011,7 @@ def b3_static_actuator_abi(mujoco,model):
             model.actuator_biasprm[:,:3].copy())
 
 
-def b3_static_bridge_seed(mujoco,model,d,lo,hi,feet,shins,plant,actuator):
+def b3_static_bridge_seed(mujoco,model,d,lo,hi,feet,shins,plant,actuator,*,height_target=None,height_sigma=.006,height_weight=1.5,load_target=None,foot_delta_target=None,com_target=None):
     """Fit a contact-aware approximate static equilibrium at the FK seed.
 
     Inverse dynamics requests zero acceleration; unactuated root wrench and
@@ -1903,10 +2035,20 @@ def b3_static_bridge_seed(mujoco,model,d,lo,hi,feet,shins,plant,actuator):
     upper=np.r_[q0[2]+.020,[.12,.12],np.minimum(high[ids-7],q0[ids]+.18)]
     if np.any(lower>=upper):
         raise RuntimeError('B3_STATIC_SEED_BOUNDS')
+    if height_target is not None:
+        if plant is not None or not (.40<=height_target<=.66 and height_sigma>0 and height_weight>0):raise ValueError('R3_HEIGHT_SCOPE')
+        lower[0]=max(lower[0],height_target-.010)
+        upper[0]=min(upper[0],height_target+.010)
+        if lower[0]>=upper[0]:raise RuntimeError('R3_HEIGHT_BOUNDS')
     x0=np.clip(np.r_[q0[2],0.,0.,q0[ids]],lower,upper)
     bw=float(model.body_mass.sum()*abs(model.opt.gravity[2]))
-    foot,shin=feet[plant],shins[1-plant]
+    foot,shin=feet if plant is None else (feet[plant],shins[1-plant])
     floor=model.geom('floor').id
+    root=int(model.jnt_bodyid[0])
+    if load_target is not None:
+        if plant is not None or height_target is None:raise ValueError('B2_STATIC_SCOPE')
+        load_target=np.asarray(load_target,float);foot_delta_target=np.asarray(foot_delta_target,float);com_target=np.asarray(com_target,float)
+        if load_target.shape!=(2,) or foot_delta_target.shape!=(2,) or com_target.shape!=(2,):raise ValueError('B2_STATIC_TARGET')
     calls=0
     def evaluate(x):
         nonlocal calls
@@ -1933,16 +2075,25 @@ def b3_static_bridge_seed(mujoco,model,d,lo,hi,feet,shins,plant,actuator):
         actual=d.qfrc_actuator.copy()
         residual=required-actual
         normal=d.geom_xmat[foot].reshape(3,3)[:,2]
-        r=np.r_[4.*residual[:3]/bw,4.*residual[3:6]/(.25*bw),
+        if plant is None:
+            peer=d.geom_xmat[shin].reshape(3,3)[:,2]
+            r=np.r_[4.*residual[:3]/bw,4.*residual[3:6]/(.25*bw),residual[6:]/10.,2.*(loads[:2]/bw-(np.array([.5,.5]) if load_target is None else load_target)),4.*loads[2]/bw,normal[:2]/.15,peer[:2]/.15,max(0.,.95-normal[2])/.1,max(0.,.95-peer[2])/.1,.10*(x-x0)/np.r_[.025,.12,.12,np.full(n,.18)]]
+        else:r=np.r_[4.*residual[:3]/bw,4.*residual[3:6]/(.25*bw),
                 residual[6:]/10.,2.*(loads[:2]/bw-np.array([.65,.35])),
                 4.*loads[2]/bw,normal[:2]/.15,max(0.,.95-normal[2])/.1,
                 max(0.,.32-x[0])/.04,max(0.,x[0]-.52)/.04,
                 .10*(x-x0)/np.r_[.025,.12,.12,np.full(n,.18)]]
+        if height_target is not None:r=np.r_[r,height_weight*(x[0]-height_target)/height_sigma]
+        if load_target is not None:
+            # Actual inverse-contact load and support geometry; COM goal is only a soft guide.
+            centers=d.geom_xpos[list(feet),:2];delta=centers[1]-centers[0]
+            com_rel=d.subtree_com[root,:2]-centers.mean(0)
+            r=np.r_[r,6.*(loads[:2]/bw-load_target),(delta-foot_delta_target)/.025,.5*(com_rel-com_target)/.035]
         if not np.isfinite(r).all():raise RuntimeError('B3_STATIC_NONFINITE')
         return r,required,actual,loads
     r0,required0,_,_=evaluate(x0)
     fit=least_squares(lambda x:evaluate(x)[0],x0,bounds=(lower,upper),
-                      max_nfev=24,ftol=1e-5,xtol=1e-5,gtol=1e-5)
+                      max_nfev=96 if load_target is not None else 64 if height_target is not None else 24,ftol=1e-5,xtol=1e-5,gtol=1e-5)
     r,required,actual,loads=evaluate(fit.x)
     # Validate the actual forward acceleration of the seed using only native
     # control. This is a diagnostic, not a replacement for physical settling.
@@ -1965,7 +2116,7 @@ def b3_static_bridge_seed(mujoco,model,d,lo,hi,feet,shins,plant,actuator):
 
 
 def build_crouch_bank(mujoco,model,*,seed,model_sha256,per_posture=4,posture='crouch',
-                      crouch_bend_range=(.16,.60),crouch_height_range=(.38,.65),strict_settle=False):
+                      crouch_bend_range=(.16,.60),crouch_height_range=(.38,.65),strict_settle=False,redesign_b1=False):
     """Physical crouch or bilateral shin-supported kneel starts.
     Same native PD settling; no reference motion or reset earns success."""
     import numpy as np
@@ -1973,6 +2124,7 @@ def build_crouch_bank(mujoco,model,*,seed,model_sha256,per_posture=4,posture='cr
     bridge=posture=='bridge'
     if bridge and per_posture!=4:raise ValueError('B3_BRIDGE_COUNT')
     if strict_settle and posture!='crouch':raise ValueError('STRICT_SETTLE_SCOPE')
+    if redesign_b1 and not strict_settle:raise ValueError('REDESIGN_STRICT_SETTLE')
     if not (0<crouch_bend_range[0]<crouch_bend_range[1]<=1.0 and .38<=crouch_height_range[0]<crouch_height_range[1]<=.65):raise ValueError('CROUCH_SEARCH_RANGE')
     kneel=posture in ('kneel','bridge')
     rng=np.random.default_rng(seed)
@@ -1985,7 +2137,7 @@ def build_crouch_bank(mujoco,model,*,seed,model_sha256,per_posture=4,posture='cr
     lo=np.maximum(model.jnt_range[1:,0],model.actuator_ctrlrange[:,0])
     hi=np.minimum(model.jnt_range[1:,1],model.actuator_ctrlrange[:,1])
     if np.any(lo>=hi):raise RuntimeError('CROUCH_TARGET_BOUNDS')
-    actuator=b3_static_actuator_abi(mujoco,model) if bridge else None
+    actuator=b3_static_actuator_abi(mujoco,model) if bridge or redesign_b1 else None
     joints={name:model.joint(name).qposadr[0] for name in
         [side+'_'+part+'_joint' for side in ('left','right') for part in ('hip_pitch','knee','ankle_pitch')]}
     qs=[];vs=[];ctrls=[];rows=[];bridge_sides=[]
@@ -2039,20 +2191,23 @@ def build_crouch_bank(mujoco,model,*,seed,model_sha256,per_posture=4,posture='cr
                 low=float(d.geom_xpos[g,2]-model.geom_size[g,0]-abs(d.geom_xmat[g].reshape(3,3)[2,2])*model.geom_size[g,1])
                 clearance=min(clearance,low)
         d.qpos[2]+=.002-clearance
-        if bridge:
-            seed_fit.update(b3_static_bridge_seed(mujoco,model,d,lo,hi,feet,shins,plant,actuator))
+        if bridge or redesign_b1:
+            try:seed_fit.update(b3_static_bridge_seed(mujoco,model,d,lo,hi,feet,shins,plant if bridge else None,actuator))
+            except (RuntimeError,ValueError,FloatingPointError) as exc:
+                if not redesign_b1:raise
+                print('REDESIGN_STATIC_REJECT',seed,attempt,str(exc),flush=True);continue
         else:mujoco.mj_forward(model,d)
         if strict_settle:
             key=d.qpos.tobytes()+d.qvel.tobytes()+d.ctrl.tobytes()
             if key in seen_seed:continue
             seen_seed.add(key)
         settle_ok=True;substeps=0
-        for _ in range(round(.8/model.opt.timestep)):
+        for _ in range(round((1.6 if redesign_b1 else .8)/model.opt.timestep)):
             mujoco.mj_step(model,d);substeps+=1
             if strict_settle:
                 qj=d.qpos[7:];jr=model.jnt_range[1:];cr=model.actuator_ctrlrange;fr=model.actuator_forcerange
                 violation=lambda a,r,mask:np.any(mask&((a<r[:,0]-1e-6)|(a>r[:,1]+1e-6)))
-                if (not all(np.isfinite(a).all() for a in (d.qpos,d.qvel,d.ctrl,d.actuator_force)) or
+                if (redesign_b1 and violation(d.qfrc_actuator[6:],model.jnt_actfrcrange[1:],model.jnt_actfrclimited[1:].astype(bool))) or (not all(np.isfinite(a).all() for a in (d.qpos,d.qvel,d.ctrl,d.actuator_force)) or
                     violation(qj,jr,model.jnt_limited[1:].astype(bool)) or
                     violation(d.ctrl,cr,model.actuator_ctrllimited.astype(bool)) or
                     violation(d.actuator_force,fr,model.actuator_forcelimited.astype(bool)) or any(w.number for w in d.warning)):
@@ -2091,6 +2246,8 @@ def build_crouch_bank(mujoco,model,*,seed,model_sha256,per_posture=4,posture='cr
         ok=bool(posture_ok and total>.5*bw and range_margin>=reference_jitter and
                 dist>=-.08 and gap>.005 and np.isfinite(d.qpos).all() and
                 np.isfinite(d.qvel).all() and np.isfinite(d.ctrl).all() and root_speed<=.5 and joint_speed<=2.)
+        if redesign_b1:
+            ok=ok and root_speed<=.12 and joint_speed<=.5 and min(loads.values())>=.1*bw and .85*bw<=total<=1.15*bw and min(d.geom_xmat[g].reshape(3,3)[2,2] for g in feet)>=.95
         row=dict(posture=posture,attempt=attempt,pelvis_z=z,up=up,normal_n=total,
                  nonfoot_normal_n=other,min_dist=dist,min_forbidden_gap_m=float(gap),
                  foot_normal_n=list(loads.values()),shin_normal_n=list(shin_loads.values()),

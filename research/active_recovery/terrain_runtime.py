@@ -48,6 +48,7 @@ B3_SCHEMA='IARL_V1_STAGE_B3_SUPPORT_TRANSFER_CONDITIONAL_PPO_1'
 B4_SCHEMA='IARL_V1_STAGE_B4_BOUNDED_SUPPORT_TRANSFER_PPO_1'
 B4_REQUIRED_GATES=('valid_both','initial_continuity','no_worse_terminal','no_worse_excess','loaded_streak','support_retention')
 B4_SCIENCE_FIELDS=('height_m','support_bw','other_ground_bw','other_ground_active')
+B2_CONTACT_FIELDS=('left_foot_x','left_foot_y','left_foot_z','right_foot_x','right_foot_y','right_foot_z','left_foot_up','right_foot_up','left_shin_bw','right_shin_bw')
 B2_PRIOR='44bb2c457b5c2826d7e2a4f9c344c076176b7b6c6a384d5475a9c64c8b102fe8'
 B2_SCREENING_PLAN='b0bcd879cb6d23772844f3f465350c2f2a8a14e584f388df4b9c64d42c9349b1'
 B_A5_PLAN='dd4eedf2538779dd3786a5557789b1f5edc1fc8f7be5f9d8857b103ca84d7acc'
@@ -1189,9 +1190,15 @@ def b4_scientific_report(rows,plan):
                     (name!='bridge_heldout' or b['support_coverage']>=c['minimum_bridge_support_coverage']),
                 stand_stabilize_resume=all(b[k]>=max(1,a[k]) for k in ('stood','stabilized','resumed','functional_handoff')),
                 strict_durable_recovery=b['strict_durable']>=max(a['strict_durable'],c['minimum_strict_durable_episodes_per_recovery_case']))
-        elif name=='crouch_retention':
+        elif name in ('crouch_retention','near_crouch_heldout','asymmetric_left_heldout','asymmetric_right_heldout'):
             gates['recovery_retention']=all(b[k]>=a[k] for k in ('stabilized','functional_handoff','durable_functional','strict_durable'))
+            if (name=='near_crouch_heldout' and not plan.get('redesign_b2')):gates['learning_gain']=any(b[k]>a[k] for k in ('functional_handoff','durable_functional','strict_durable'))
         cases[name]=dict(parent=a,candidate=b,gates=gates,all_gates_met=all(gates.values()))
+    if plan.get('redesign_b2'):
+        pair=[cases[n] for n in ('asymmetric_left_heldout','asymmetric_right_heldout')]
+        gain=any(sum(c['candidate'][k] for c in pair)>sum(c['parent'][k] for c in pair) for k in ('functional_handoff','durable_functional','strict_durable'))
+        for case_review in pair:
+            case_review['gates']['paired_asymmetric_learning_gain']=gain;case_review['all_gates_met']=all(case_review['gates'].values())
     need(sum(x['parent']['episodes']+x['candidate']['episodes'] for x in cases.values())==len(rows),
          'B4_SCIENCE_CASE_IDENTITY')
     return dict(schema='IARL_V1_B4_SCIENTIFIC_REVIEW_1',cases=cases,
@@ -1226,8 +1233,21 @@ def b_bank(plan,name):
     return data
 
 
+def redesign_b1_bank(plan,slot,name,count):
+    import numpy as np
+    b=json.loads(read_pinned(slot/name,plan['redesign_banks'][name]))
+    need(b['model_sha256']==plan['redesign_model_sha256'] and b['posture']==['crouch']*count,'REDESIGN_BANK_MODEL')
+    for k,n in (('qpos',36),('qvel',35),('ctrl',29)):
+        b[k]=np.asarray(b[k],np.float32);need(b[k].shape==(count,n) and np.isfinite(b[k]).all(),'REDESIGN_BANK_ARRAY')
+    need(len({q.tobytes() for q in b['qpos']})==count,'REDESIGN_BANK_DISTINCT')
+    return b
+
+
 def b_mixed_bank(plan,slot=None):
     import numpy as np
+    if plan.get('redesign_b1'):
+        need(slot is not None,'REDESIGN_BANK_SLOT')
+        return redesign_b1_bank(plan,slot,'b2_train.json',16) if plan.get('redesign_b2') else redesign_b1_bank(plan,slot,'b1_train.json',8)
     c=read_bank(plan,'train_bank.json');k=b_bank(plan,'kneel_train.json')
     if plan.get('b3_support'):
         need(slot is not None,'B3_TRAIN_BANK_SLOT')
@@ -1293,7 +1313,7 @@ def numeric_json(np,values):
     return result
 
 
-def evaluation_scan(jax,jp,env,policy,params,init,horizon,*,recovery=False,resume_learning=False,gait_cycle=False,functional_handoff=False,kneel_learning=False,b3_support=False,b4_science=False):
+def evaluation_scan(jax,jp,env,policy,params,init,horizon,*,recovery=False,resume_learning=False,gait_cycle=False,functional_handoff=False,kneel_learning=False,b3_support=False,b4_science=False,b2_foot_ids=None):
     """One no-AutoReset evaluation scan; mask all rows after first terminal.
 
     Inactive lanes use the original initial state as a computational dummy;
@@ -1342,6 +1362,10 @@ def evaluation_scan(jax,jp,env,policy,params,init,horizon,*,recovery=False,resum
                    m['terrain_left_shin_n']+m['terrain_right_shin_n'])/bw
             physical=jp.stack((m['terrain_height'],total,m['terrain_other_ground_n']/bw,
                                m['terrain_other_ground_active']),axis=-1).astype(jp.float32)
+            if b2_foot_ids is not None:
+                ids=jp.asarray(b2_foot_ids);xyz=after.data.geom_xpos[:,ids,:];rot=after.data.geom_xmat[:,ids].reshape(n,2,3,3)
+                extra=jp.concatenate((xyz.reshape(n,6),rot[:,:,2,2],jp.stack((m['terrain_left_shin_n']/bw,m['terrain_right_shin_n']/bw),axis=-1)),axis=-1)
+                physical=jp.concatenate((physical,extra),axis=-1).astype(jp.float32)
             good=good&jp.all(jp.isfinite(physical),axis=-1)
         proposed=sums+values
         good=good&jp.all(jp.isfinite(proposed),axis=-1)
@@ -1625,10 +1649,17 @@ def environment_factory(api,plan,slot,claim_name,*,fallen_bank=None):
             b3_transfer_guard=plan.get('b3_transfer_guard',False),
             b_consolidated=plan.get('b_consolidated',False),
             b_consolidated_authority=plan.get('b_consolidated_authority',False),
-            b_consolidated_failure=bool(training_lifecycle and plan.get('b_consolidated_failure',False)))
+            b_consolidated_failure=bool(training_lifecycle and plan.get('b_consolidated_failure',False)),
+            redesign_gain=plan.get('redesign_gain'),redesign_legacy_bank=bool(plan.get('redesign_legacy_bank',False)),redesign_b1=bool(plan.get('redesign_b1',False)),redesign_b2=bool(plan.get('redesign_b2',False)),redesign_b2_handoff=bool(plan.get('redesign_b2',False) and plan.get('redesign_b2_handoff',False)),
+            redesign_a5_retry=bool(training_lifecycle and plan.get('redesign_a5_retry',False)),
+            redesign_a5_dual_probe=bool(plan.get('redesign_a5_dual_probe',False)),
+            redesign_r4_reward=plan.get('redesign_r4_reward') if training_lifecycle else None)
         need(seen[-1] is env,'ENVIRONMENT_ID')
         if fallen_bank is not None and 'recovery_check' in plan:
-            need(env._recovery_contact_receipt['model_sha256']==plan['recovery_check']['model_sha256'],
+            expected=plan.get('redesign_model_sha256',plan['recovery_check']['model_sha256'])
+            receipt_model=env._recovery_contact_receipt
+            actual=receipt_model.get('base_model_sha256') if plan.get('redesign_legacy_bank') else receipt_model['model_sha256']
+            need(actual==expected,
                  'RECOVERY_RUNTIME_MODEL_DRIFT')
         seen.clear() # do not retain compiled evaluation envs between groups
         return env
@@ -1657,6 +1688,7 @@ def checked_reset(api,plan,environment):
                             left_shin_n=np.ravel(left)[ix].tolist(),right_shin_n=np.ravel(right)[ix].tolist(),
                             bodyweight_n=np.ravel(bw)[ix].tolist())),flush=True)
                     check(valid,dist)
+                    if plan.get('redesign_b1'):need(np.all(ctrl<=1e-6) and np.all(joint<=1e-6),'B1_RESET_LIMITS')
                 jax.debug.callback(check_b,state.metrics['terrain_valid'],state.metrics['terrain_min_plane_dist'],
                     state.info['terrain_seed_index'],state.info['terrain_b_kneel'],state.metrics['terrain_ctrl_excess'],
                     state.metrics['terrain_joint_excess'],state.metrics['terrain_left_shin_n'],
@@ -2209,32 +2241,35 @@ def b_constraint_review(api,slot,env,plan):
     for k in ('jnt_range','jnt_limited','actuator_ctrlrange','actuator_ctrllimited','actuator_forcelimited','actuator_forcerange'):
         actual=np.asarray(getattr(x,k));expected=np.asarray(getattr(m,k)).astype(actual.dtype)
         need(np.array_equal(actual,expected),'B_NATIVE_CONSTRAINT_'+k)
-    prior=json.loads(read_pinned(Path(plan['b_retained']['slot'])/'evaluation.json',
-                                 plan['b_retained']['pins']['evaluation.json']))
-    kneel=[r for r in prior['rows'] if r['mode']=='kneel']
-    ext=np.asarray([r['joint_extrema'] for r in kneel],np.float64)
-    need(ext.shape==(16,5,29) and np.isfinite(ext).all(),'B_A5_JOINT_EXTREMA')
-    lo=m.jnt_range[1:,0];hi=m.jnt_range[1:,1]
-    e=np.maximum(np.maximum(lo+ext[:,2,:],ext[:,3,:]-hi),0.)
-    # CPU joint ranges are the nominal reference; this is attribution of
-    # saved extrema, not a substep constraint/force verification.
-    attribution=[dict(joint=name,max_saved_position_excess_rad=float(e[:,i].max()),
-                      peak_saved_actuator_force=float(ext[:,4,i].max()))
-                 for i,name in enumerate(names)]
+    if plan.get('redesign_b2'):
+        attribution=None
+    else:
+        prior=json.loads(read_pinned(Path(plan['b_retained']['slot'])/'evaluation.json',
+                                     plan['b_retained']['pins']['evaluation.json']))
+        kneel=[r for r in prior['rows'] if r['mode']=='kneel']
+        ext=np.asarray([r['joint_extrema'] for r in kneel],np.float64)
+        need(ext.shape==(16,5,29) and np.isfinite(ext).all(),'B_A5_JOINT_EXTREMA')
+        lo=m.jnt_range[1:,0];hi=m.jnt_range[1:,1]
+        e=np.maximum(np.maximum(lo+ext[:,2,:],ext[:,3,:]-hi),0.)
+        # CPU joint ranges are the nominal reference; this is attribution of
+        # saved extrema, not a substep constraint/force verification.
+        attribution=[dict(joint=name,max_saved_position_excess_rad=float(e[:,i].max()),
+                          peak_saved_actuator_force=float(ext[:,4,i].max()))
+                     for i,name in enumerate(names)]
     report=dict(schema='IARL_V1_B_CONSTRAINT_REVIEW_1',model_sha256=env._recovery_contact_receipt['model_sha256'],
         joint_names=names,cpu=cpu,mjx=native,solver=dict(**{k:float(getattr(m.opt,k)) for k in
             ('timestep','tolerance','ls_tolerance','iterations','ls_iterations','solver','integrator','disableflags','enableflags')}),
         joint_limits_enabled=True,actuator_force_limited_count=int(np.sum(m.actuator_forcelimited)),
         joint_force_limited_count=(int(np.sum(m.jnt_actfrclimited[1:])) if hasattr(m,'jnt_actfrclimited') else None),
         joint_force_limit_mjx_fields_present=all(hasattr(x,k) for k in ('jnt_actfrclimited','jnt_actfrcrange')),
-        a5_kneel_extrema=attribution,force_safety_certified=False,physics_changed=False)
+        a5_kneel_extrema=attribution if not plan.get('redesign_b1') else None,force_safety_certified=False,physics_changed=bool(plan.get('redesign_b1') and not plan.get('redesign_b2')),historical_extrema_scope='old model only' if plan.get('redesign_b1') else 'same model')
     record(slot/'b_constraint_review.json',report)
 
 
 def b_native_smoke(api,slot,plan,make_env,parent,generated):
     """One short in-worker mixed AutoReset check; no optimizer."""
     jax,jp,np=api['jax'],api['jp'],api['np']
-    env=make_env(bounded_nominal=True,training_lifecycle=bool(plan.get('b_consolidated_failure')))
+    env=make_env(bounded_nominal=True,training_lifecycle=bool(plan.get('b_consolidated_failure') or plan.get('redesign_a5_retry') or plan.get('redesign_r4_reward')))
     b_constraint_review(api,slot,env,plan)
     n=plan['b_smoke']['lanes']
     keys=jax.random.split(jax.random.PRNGKey(plan['train_seed']+1),n)
@@ -2253,17 +2288,25 @@ def b_native_smoke(api,slot,plan,make_env,parent,generated):
     if plan.get('b3_support'):
         ix=np.asarray(init.info['terrain_seed_index'])
         bridge=np.asarray(init.info['terrain_b3_bridge'])
-        need(np.array_equal(bridge,kneel&(ix>=8)) and
+        if plan.get('redesign_b1'):
+            need(not np.any(kneel|bridge) and np.any(seeded&(ix<4)) and np.any(seeded&(ix>=4)),'REDESIGN_B1_RESET_STRATA')
+        else:need(np.array_equal(bridge,kneel&(ix>=8)) and
              np.any(bridge&(ix%2==0)) and np.any(bridge&(ix%2==1)) and
              np.any(kneel&~bridge),'B3_MIXED_RESET_STRATA')
         if plan.get('b_consolidated'):
-            deep=seeded&~kneel&(ix>=12)
-            need(bool(np.any(deep))==bool(plan.get('b_consolidated_deep')) and np.any(seeded&~kneel&(ix<4)),'B_CONSOLIDATED_SMOKE_STRATA')
+            deep=seeded&~kneel&(ix>=(4 if plan.get('redesign_b1') else 12))
+            need(bool(np.any(deep))==bool(plan.get('b_consolidated_deep') or plan.get('redesign_b1')) and np.any(seeded&~kneel&(ix<4)),'B_CONSOLIDATED_SMOKE_STRATA')
             bridge_counts['deep_crouch']=int(deep.sum())
             bridge_counts['original_crouch']=int((seeded&~kneel&(ix<4)).sum())
+            if plan.get('redesign_b2'):
+                bridge_counts.update(asymmetric=int((seeded&(ix>=8)).sum()),near_crouch=int((seeded&(ix>=4)&(ix<8)).sum()),asymmetric_left=int((seeded&(ix>=8)&(ix<12)).sum()),asymmetric_right=int((seeded&(ix>=12)).sum()))
+                need(all(bridge_counts[k]>0 for k in ('asymmetric_left','asymmetric_right','near_crouch','original_crouch')),'B2_SMOKE_STRATA')
+                left=np.asarray(init.metrics['terrain_left_normal_n']);right=np.asarray(init.metrics['terrain_right_normal_n']);bw=np.asarray(init.metrics['terrain_bodyweight_n']);lmask=seeded&(ix>=8)&(ix<12);rmask=seeded&(ix>=12);fraction=left/np.maximum(left+right,1e-9)
+                record(slot/'b2_smoke_loads.json',dict(seed_index=ix.tolist(),left_bw=(left/bw).tolist(),right_bw=(right/bw).tolist(),left_fraction=fraction.tolist()))
+                need(np.all(fraction[lmask]>.55) and np.all(fraction[rmask]<.45) and np.all((np.minimum(left,right)/bw)[lmask|rmask]>=.05),'B2_RANDOMIZED_LOAD_SIDE')
         bridge_counts.update(bridge=int(bridge.sum()),bilateral=int((kneel&~bridge).sum()),
                            bridge_left=int((bridge&(ix%2==0)).sum()),bridge_right=int((bridge&(ix%2==1)).sum()))
-    need(np.any(kneel) and np.any(seeded&~kneel) and np.any(~seeded) and
+    need((np.any(kneel) or plan.get('redesign_b1')) and np.any(seeded&~kneel) and np.any(~seeded) and
          np.all(np.asarray(init.info['terrain_recovery']['curriculum'])==seeded),'B_MIXED_RESET')
     policy=api['networks'].make_inference_fn(api['nets'])((parent[0],parent[1].policy),deterministic=True)
     def one(state):
@@ -2281,7 +2324,7 @@ def b_native_smoke(api,slot,plan,make_env,parent,generated):
     need(start_metrics.keys()==end_metrics.keys() and all(start_metrics[k].dtype==end_metrics[k].dtype
         and start_metrics[k].shape==end_metrics[k].shape for k in start_metrics),'B_EVAL_METRIC_CARRY')
     continuing=np.asarray(mid.done)==0;done=np.asarray(after.done)==1
-    need(np.any(continuing&kneel) and np.all(done[continuing]) and
+    need(np.any(continuing&(seeded if plan.get('redesign_b1') else kneel)) and np.all(done[continuing]) and
          np.all(np.asarray(mid.info['terrain_valid'])==1) and np.all(np.asarray(after.info['terrain_valid'])==1) and
          not np.any(np.asarray(mid.info['getup_command_protocol_fault'])) and
          not np.any(np.asarray(after.info['getup_command_protocol_fault'])) and
@@ -2312,6 +2355,12 @@ def b_native_smoke(api,slot,plan,make_env,parent,generated):
 def train_recovery(api,slot,plan):
     """Reuse the A3 PPO route for bounded Stage B; no second trainer."""
     recovery=True
+    if plan.get('redesign_b1'):
+        if plan.get('redesign_b2_full_horizon'):
+            task=plan['task']
+            need(plan.get('redesign_owner_authorized') is True and plan.get('redesign_b2') and not plan.get('redesign_legacy_bank') and task['envs']==8192 and task['unroll']==32 and task['minibatch_lanes']==1024 and task['minibatches']==8 and task['epochs']==5 and task['steps_per_rollout']==262144 and task['updates_per_rollout']==40 and task['proposed_rollouts_per_stage']==20 and task['proposed_steps_per_stage']==5242880 and plan['new_training_steps_cap']==5242880 and plan['expected_adam_updates']==800 and plan['checkpoint_rollouts']==[5,10,15,20] and plan['training_eval_count']==5 and plan['training_resets_per_eval']==0,'REDESIGN_B2_FULL_HORIZON_AUTHORITY')
+        else:
+            need(plan.get('redesign_owner_authorized') is True and not plan.get('redesign_legacy_bank') and plan['task']['proposed_steps_per_stage']==1310720 and plan['checkpoint_rollouts']==[5],'REDESIGN_B1_AUTHORITY')
     api['original']=load_recovery_parent(api,plan)
     jax,jp,np,optax=api['jax'],api['jp'],api['np'],api['optax']
     serialization,networks,losses=api['serialization'],api['networks'],api['losses']
@@ -2326,6 +2375,7 @@ def train_recovery(api,slot,plan):
     need(generated.count('env_state = reset_fn(key_envs) if num_resets_per_eval > 0 else env_state')==1,
          'B_CONTINUOUS_COLLECTOR_SOURCE')
     gen_path=slot/'terrain_brax_generated.py'
+    need(sha(generated.encode())==plan['r4_generated_sha256'],'R4_GENERATOR_PIN')
     gen_receipt=write(gen_path,generated.encode())
     import importlib.util
     module_name='research.active_recovery._terrain_brax_generated'
@@ -2335,7 +2385,7 @@ def train_recovery(api,slot,plan):
     train_bank=b_mixed_bank(plan,slot=slot)
     make_env=environment_factory(api,plan,slot,'worker.json',fallen_bank=train_bank)
     b_native_smoke(api,slot,plan,make_env,original,generated)
-    env=make_env(bounded_nominal=True,training_lifecycle=bool(plan.get('b_consolidated_failure')))
+    env=make_env(bounded_nominal=True,training_lifecycle=True)
     eval_env=make_env(bounded_nominal=True)  # R4 failure termination disabled in all evaluators
     floor=env._floor_geom_id
     original_randomizer=registry.get_domain_randomizer(ENV)
@@ -2364,6 +2414,19 @@ def train_recovery(api,slot,plan):
         need(json.loads((slot/'b_smoke.json').read_bytes())['projected_ppo_sha256']==sha(generated.encode()),'B_SMOKE_PPO_DRIFT')
         record(slot/'initial.json',dict(policy_exact=True,steps=0,adam=0,
                                       normalizer_count=float(ts.normalizer_params.count)))
+    def milestone_report(path,obj,step):
+        # Each milestone is immutable; only its latest view is atomically replaced.
+        path=Path(path)
+        archive=path.with_name(path.stem+'_%09d'%step+path.suffix)
+        raw=canonical(obj)
+        write(archive,raw)
+        tmp=path.with_name(path.name+'.next')
+        write(tmp,raw)
+        os.replace(tmp,path)
+        need(path.read_bytes()==raw,'MILESTONE_LATEST_READBACK')
+        fd=os.open(path.parent,os.O_RDONLY)
+        try:os.fsync(fd)
+        finally:os.close(fd)
     def save(step,payload):
         nonlocal pilot_pair
         ts=payload['training_state'];step=int(step);count=adam_count(ts)
@@ -2385,7 +2448,25 @@ def train_recovery(api,slot,plan):
                   checkpoint_kind='policy_optimizer_rng_snapshot_without_collector',
                   historical_steps=historical_steps,new_training_steps=step)
         record(slot/('checkpoint_%09d.json'%step),info);checkpoints.append(info)
-        if consolidated and step==PILOT:
+        if plan.get('redesign_b2_full_horizon'):
+            need(consolidated and last_metrics.get('training/bcl_gae_nonfinite')==0,'B2_R3_GAE_AUDIT')
+            groups=('bridge','kneel','original_crouch','deep_crouch','nominal')
+            # Epoch means are float32. Use the original numerical tolerances.
+            need(abs(sum(last_metrics['training/bcl_'+g+'_rows'] for g in groups)-steps_per_rollout)<.1 and abs(sum(last_metrics['training/bcl_'+g+'_sample_rows'] for g in groups)-128*32)<.1,'B2_R3_EXPOSURE_ACCOUNTING')
+            exposure={k:last_metrics['training/getup_b2r_'+k+'_control_per_rollout'] for k in ('asymmetric','near','left','right')}
+            need(all(v>0 for v in exposure.values()) and abs(exposure['left']+exposure['right']-exposure['asymmetric'])<.1 and abs(exposure['near']+exposure['asymmetric']-last_metrics['training/bcl_deep_crouch_rows'])<.1,'B2_R3_EXPOSURE_CONSERVATION')
+            prev=checkpoints[-2]['steps'] if len(checkpoints)>1 else 0
+            rollouts=(step-prev)//steps_per_rollout
+            need(rollouts==5,'B2_R3_INTERVAL')
+            keys=('stabilized','resume_controls','resume_tracking_error','resume_low_speed','tracking_streak_break','loaded_switch','functional_handoff','post_handoff_control','post_handoff_fall','timeout','fatal','fatal_invalid','command_protocol_fault','success','b_joint_excess_control')
+            counters={k:float(last_metrics['training/getup_'+k+'_per_rollout']) for k in keys}
+            row=dict(steps=step,rollouts=step//steps_per_rollout,controls_per_lane=step//task['envs'],adam=count,interval_rollouts=rollouts,interval_steps=step-prev,mean_per_rollout=counters,interval_event_totals={k:v*rollouts for k,v in counters.items()},mean_exposure_per_rollout=exposure,interval_exposure={k:v*rollouts for k,v in exposure.items()},gae_nonfinite=last_metrics['training/bcl_gae_nonfinite'],training_sps=last_metrics.get('training/sps'),eval_reward=last_metrics.get('eval/episode_reward'),eval_functional_handoff=last_metrics.get('eval/episode_getup_functional_handoff'),eval_timeout=last_metrics.get('eval/episode_getup_timeout'),checkpoint=info,progress=receipt(slot/('training_progress_%09d.json'%step)),metric_scope='five-rollout interval mean; built-in mixed-bank evaluation is development, not independent held-out')
+            curve_path=slot/'b2_full_horizon_curve.json'
+            curve=json.loads(curve_path.read_bytes()) if curve_path.exists() else []
+            need(len(curve)==len(checkpoints)-1,'B2_R3_CURVE_ORDER');curve.append(row);milestone_report(curve_path,curve,step)
+            milestone_report(slot/'b2_exposure.json',exposure,step)
+            milestone_report(slot/'pilot_decision.json',dict(reason='R4 continuous full-horizon schedule',continue_training=step<total_steps,completed_steps=step,planned_steps=total_steps,scientific_acceptance=False),step)
+        elif consolidated and step==PILOT:
             pilot_pair=pair
             need(last_metrics.get('training/bcl_gae_nonfinite')==0,'B_CONSOLIDATED_GAE_AUDIT')
             groups=('bridge','kneel','original_crouch','deep_crouch','nominal')
@@ -2400,6 +2481,13 @@ def train_recovery(api,slot,plan):
                     counts[g]={k:float(last_metrics['training/getup_bcl_'+g+'_'+k+'_per_rollout'])*5 for k in ('first_control','after_loss','before_loss_other','before_loss_supported','failure_terminal','supported_after_loss')}
                 need(all(0<=v['failure_terminal']<=v['first_control']+1e-6 and v['failure_terminal']<=v['after_loss']+1e-6 for v in counts.values()),'R4_FAILURE_ACCOUNTING')
                 record(slot/'r4_pilot_lifecycle.json',dict(counts=counts,observed_failure_terminals=sum(v['failure_terminal'] for v in counts.values()),scientific_acceptance=False))
+            if plan.get('redesign_b1'):
+                if plan.get('redesign_b2'):
+                    exposure={k:last_metrics['training/getup_b2r_'+k+'_control_per_rollout'] for k in ('asymmetric','near','left','right')}
+                    need(all(v>0 for v in exposure.values()) and abs(exposure['left']+exposure['right']-exposure['asymmetric'])<.1 and abs(exposure['near']+exposure['asymmetric']-last_metrics['training/bcl_deep_crouch_rows'])<.1,'B2_EXPOSURE_CONSERVATION')
+                    record(slot/'b2_exposure.json',exposure)
+                record(slot/'pilot_decision.json',dict(reason='Bounded redesign pilot finished; independent evaluation follows',continue_training=False,scientific_acceptance=False))
+                raise PilotHold('REDESIGN_B1_REVIEW')
             if not pilot_review(sys.modules[__name__],api,slot,plan,original,pair):
                 raise PilotHold('PILOT_NO_CONTINUATION')
             pilot_pair=None
@@ -2433,7 +2521,7 @@ def train_recovery(api,slot,plan):
         _,(normalizer,actor,critic),metrics=module.train(**cfg)
         candidate=(normalizer,losses.PPONetworkParams(policy=actor,value=critic))
     except PilotHold:
-        need(consolidated and pilot_pair is not None,'B_CONSOLIDATED_PILOT_HOLD_SCOPE')
+        need(not plan.get('redesign_b2_full_horizon') and consolidated and pilot_pair is not None,'B_CONSOLIDATED_PILOT_HOLD_SCOPE')
         candidate=pilot_pair;metrics=last_metrics;pilot_hold=True
     actual_steps=PILOT if pilot_hold else total_steps
     need(len(checkpoints)==(1 if pilot_hold else len(checkpoint_steps)) and checkpoints[-1]['steps']==actual_steps
@@ -2454,23 +2542,29 @@ def train_recovery(api,slot,plan):
     record(slot/'training.json',report)
     jax.clear_caches()
     # Independent banks only after PPO; no evaluation feedback to trainer.
-    held=b_bank(plan,'kneel_eval.json');crouch=read_bank(plan,'eval_bank.json')
+    if plan.get('redesign_b1'):
+        held=redesign_b1_bank(plan,slot,'b1_eval.json',4);crouch=redesign_b1_bank(plan,slot,'a_eval.json',4)
+    else:held=b_bank(plan,'kneel_eval.json');crouch=read_bank(plan,'eval_bank.json')
     def eval_factory(evaluation=None,recovery_mode='mixed',case=None):
-        bank=held if recovery_mode=='kneel' else crouch
+        bank=held if recovery_mode=='kneel' or (plan.get('redesign_b1') and case and case['label']=='near_crouch_heldout') else crouch
+        if plan.get('redesign_b2') and case and case['label'] in ('asymmetric_left_heldout','asymmetric_right_heldout'):
+            bank=redesign_b1_bank(plan,slot,'b2_left_eval.json' if case['label']=='asymmetric_left_heldout' else 'b2_right_eval.json',4)
         if plan.get('b3_support') and case and case.get('bank')=='bridge_eval.json':
             admission=json.loads((slot/(b_admission_name(plan)+'.json')).read_bytes())
             bank=b3_read_bank(slot,plan,'bridge_eval.json',admission['banks']['bridge_eval.json'])
         return environment_factory(api,plan,slot,'worker.json',fallen_bank=bank)(
             evaluation=evaluation,recovery_mode=recovery_mode,bounded_nominal=True)
-    ev=evaluate_recovery(api,eval_factory,nets,original,candidate,slot,plan,
-        arms=((plan['policies'][0],original),(plan['policies'][1],candidate)))
+    baseline=load_recovery_parent(api,plan,row=plan['r4_b1_comparator'],slot=str(slot/'B1_PILOT'))
+    ev=evaluate_recovery(api,eval_factory,nets,baseline,candidate,slot,plan,
+        arms=((plan['policies'][0],baseline),(plan['policies'][1],candidate)))
     ev.update(trace_fields=list(tr.A4_TRACE_FIELDS),gait_contract=plan['gait_contract'],b_retained=plan['b_retained'])
     if plan['schema']==B2_SCHEMA:ev.update(b2_admission=receipt(slot/'b2_admission.json'))
     if plan['schema']==B3_SCHEMA:ev.update(b3_admission=receipt(slot/'b3_admission.json'))
     if plan['schema']==B4_SCHEMA:
-        ev.update(b4_admission=receipt(slot/'b4_admission.json'))
+        if plan.get('redesign_b2'):ev.update(b2_redesign_admission=receipt(slot/'b2_check_admission.json'))
+        else:ev.update(b4_admission=receipt(slot/'b4_admission.json'))
         science=b4_scientific_report(ev['rows'],plan)
-        ev['b4_science_fields']=list(B4_SCIENCE_FIELDS)
+        ev['b4_science_fields']=list(B4_SCIENCE_FIELDS)+(list(B2_CONTACT_FIELDS) if plan.get('redesign_b2') else [])
         ev['b4_science']=record(slot/'b4_science.json',science)
     record(slot/'evaluation.json',ev)
     record(slot/'worker_complete.json',dict(training=receipt(slot/'training.json'),
@@ -2576,6 +2670,10 @@ def evaluate_recovery(api,make_env,nets,original,candidate,slot,plan,*,arms=None
                 qpos=np.asarray(init.data.qpos).tolist(),qvel=np.asarray(init.data.qvel).tolist(),
                 ctrl=np.asarray(init.data.ctrl).tolist())
             record(slot/('reset_group_%02d.json'%group),reset_data)
+            if plan.get('redesign_b2') and case['label'].startswith('asymmetric_'):
+                lm=np.asarray(init.metrics['terrain_left_normal_n']);rm=np.asarray(init.metrics['terrain_right_normal_n']);bw=np.asarray(init.metrics['terrain_bodyweight_n']);fraction=lm/np.maximum(lm+rm,1e-9)
+                need(np.all(fraction>.55 if case['label']=='asymmetric_left_heldout' else fraction<.45) and np.all(np.minimum(lm,rm)/bw>=.05),'B2_EVAL_LOAD_SIDE')
+                need(np.all(np.asarray(init.metrics['terrain_ctrl_excess'])<=1e-6) and np.all(np.asarray(init.metrics['terrain_joint_excess'])<=1e-6),'B2_EVAL_RESET_LIMITS')
             if mode=='kneel':
                 need(np.all(np.asarray(init.metrics['terrain_ctrl_excess'])<=1e-6) and
                      np.all(np.asarray(init.metrics['terrain_joint_excess'])<=1e-6),'A5_KNEEL_RESET_LIMITS')
@@ -2583,7 +2681,7 @@ def evaluate_recovery(api,make_env,nets,original,candidate,slot,plan,*,arms=None
              and np.all(np.asarray(init.metrics['terrain_valid'])==1)
              and float(np.min(np.asarray(init.metrics['terrain_min_plane_dist'])))>=
                 -plan['reset_penetration_limit_m'],'RECOVERY_EVAL_RESET')
-        run=jax.jit(lambda pair,state:evaluation_scan(jax,jp,task,policy,pair,state,horizon,recovery=True,resume_learning=a3,gait_cycle=a4,functional_handoff=a5,kneel_learning=stage_b,b3_support=plan.get('b3_support',False),b4_science=b4_science))
+        run=jax.jit(lambda pair,state:evaluation_scan(jax,jp,task,policy,pair,state,horizon,recovery=True,resume_learning=a3,gait_cycle=a4,functional_handoff=a5,kneel_learning=stage_b,b3_support=plan.get('b3_support',False),b4_science=b4_science,b2_foot_ids=(int(env._left_foot_geom_id),int(env._right_foot_geom_id)) if plan.get('redesign_b2') else None))
         group_rows=[]
         for name,pair in arms:
             out=jax.device_get(run(pair,init))
@@ -2599,7 +2697,7 @@ def evaluate_recovery(api,make_env,nets,original,candidate,slot,plan,*,arms=None
                 trace_pin=dict(name=trace_name,**receipt(slot/trace_name))
             if b4_science:
                 physical=np.asarray(out['b4_trace'],np.float32)
-                need(physical.shape==(horizon,n,len(B4_SCIENCE_FIELDS)) and np.isfinite(physical).all(),'B4_SCIENCE_TRACE')
+                need(physical.shape==(horizon,n,len(B4_SCIENCE_FIELDS)+(len(B2_CONTACT_FIELDS) if plan.get('redesign_b2') else 0)) and np.isfinite(physical).all(),'B4_SCIENCE_TRACE')
                 stream=io.BytesIO();np.save(stream,physical,allow_pickle=False)
                 name4='b4_trace_%02d_%s.npy'%(group,name)
                 physical_pin=dict(name=name4,**write(slot/name4,stream.getvalue()))
@@ -2676,7 +2774,7 @@ def evaluate_recovery(api,make_env,nets,original,candidate,slot,plan,*,arms=None
                         joint_extrema=[[float(v) if np.isfinite(v) else None for v in rr]
                                        for rr in out['joint_extrema'][i]])
                 if b4_science:
-                    extra['b4_physical']=b4_episode_physical(np,trace[:,i,:],physical[:,i,:],plan['b4_contract'])
+                    extra['b4_physical']=b4_episode_physical(np,trace[:,i,:],physical[:,i,:len(B4_SCIENCE_FIELDS)],plan['b4_contract'])
                     extra['b4_physical_trace']=physical_pin
                 group_rows.append(dict(policy=name,mode=mode,slope_deg=float(grade),**extra,
                     seed_index=i%repeats,seeded=bool(seeded[i]),bank_index=int(out['seed_index'][i]),

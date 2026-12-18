@@ -329,9 +329,13 @@ def gae_precheck(rt,api,slot,plan,parent,generated):
     with np.load(slot/'authority_probe.npz',allow_pickle=False) as z:
         obs={k:jp.asarray(z[n]) for k,n in (('state','initial_obs'),('privileged_state','initial_privileged'))}
     n=128;h=32
-    obs=jax.tree_util.tree_map(lambda x:jp.broadcast_to(x[jp.arange(n)%4,None],(n,h)+x.shape[1:]),obs)
+    obs=jax.tree_util.tree_map(lambda x:jp.broadcast_to(x[jp.where(jp.arange(n)%3==1,4+jp.arange(n)%(12 if plan.get("redesign_b2") else 4),jp.arange(n)%4)[:,None]] if plan.get("redesign_b1") else x[jp.arange(n)%4,None],(n,h)+x.shape[1:]),obs)
     keys=('getup_b3_bridge_control','getup_b3_bilateral_control','getup_bcl_original_crouch_control','getup_bcl_deep_crouch_control','getup_b_nominal_control')
     extras={k:jp.broadcast_to((jp.arange(n)[:,None]%4==i).astype(jp.float32),(n,h)) if i<3 else jp.zeros((n,h),jp.float32) if i==3 else jp.broadcast_to((jp.arange(n)[:,None]%4==3).astype(jp.float32),(n,h)) for i,k in enumerate(keys)}
+    if plan.get('redesign_b1'):
+        # Separate original-crouch, near-crouch and nominal strata. Actual critic
+        # sees retained reset observations; synthetic transitions, not rollouts.
+        extras={k:jp.broadcast_to((jp.arange(n)[:,None]%3==i-2).astype(jp.float32),(n,h)) if i>=2 else jp.zeros((n,h),jp.float32) for i,k in enumerate(keys)}
     extras['truncation']=jp.zeros((n,h),jp.float32)
     discount=jp.ones((n,h),jp.float32).at[:64,15].set(0.)
     data=types.Transition(observation=obs,action=jp.zeros((n,h,29)),reward=jp.ones((n,h),jp.float32)*.01,discount=discount,next_observation=obs,extras={'state_extras':extras})
@@ -339,7 +343,7 @@ def gae_precheck(rt,api,slot,plan,parent,generated):
     exec(compile(ast.Module(body=fn.body[start:end+1],type_ignores=[]),'<exact generated GAE precheck>','exec'),space)
     audit=rt.numeric_json(np,jax.device_get(space['bcl_audit']))
     groups=('bridge','kneel','original_crouch','deep_crouch','nominal')
-    need(audit['bcl_gae_nonfinite']==0 and sum(audit['bcl_'+g+'_rows'] for g in groups)==n*h and sum(audit['bcl_'+g+'_sample_rows'] for g in groups)==n*h and audit['bcl_deep_crouch_rows']==0,'GAE_PREFLIGHT')
+    need(audit['bcl_gae_nonfinite']==0 and sum(audit['bcl_'+g+'_rows'] for g in groups)==n*h and sum(audit['bcl_'+g+'_sample_rows'] for g in groups)==n*h and ((audit['bcl_bridge_rows']==audit['bcl_kneel_rows']==0 and all(audit['bcl_'+g+'_rows']>0 for g in ('original_crouch','deep_crouch','nominal'))) if plan.get('redesign_b1') else audit['bcl_deep_crouch_rows']==0),'GAE_PREFLIGHT')
     # Independent one-step terminal/no-terminal witness in pinned Brax GAE.
     def adv(terminal,boot):
         _,a=api['losses'].compute_gae(truncation=jp.zeros((1,1)),termination=jp.full((1,1),terminal),rewards=jp.full((1,1),.2),values=jp.full((1,1),.1),bootstrap_value=jp.full((1,),boot),lambda_=.95,discount=.98)
