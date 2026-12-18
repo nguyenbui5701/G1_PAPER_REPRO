@@ -132,6 +132,27 @@ class StageBConsolidatedTest(unittest.TestCase):
         p=os.environ.get('BCL_R3_RUN')
         if not p:self.skipTest('R3 archive not supplied')
         r=b.retained_r3_lifecycle(p);self.assertEqual(r['selected_limit'],50);self.assertEqual(r['development_comparisons']['50']['later_supported'],0);self.assertEqual(r['development_comparisons']['50']['cut_episodes'],16)
+    def test_cp3_destination_limits_without_clipping(self):
+        from . import terrain_runtime as rt
+        import numpy as np
+        bank={k:np.zeros((4,n),np.float32) for k,n in [('qpos',36),('ctrl',29),('qvel',35)]}
+        names=list(map(str,range(29)))
+        names[7]='right_hip_roll_joint'
+        joint=np.tile([-1.,1.],(29,1))
+        ctrl=joint.copy()
+        joint[7,1]=.5236
+        ctrl[3,0]=-.5
+        bank['qpos'][3,14]=.62607247
+        bank['ctrl'][3,7]=.70606011
+        bank['ctrl'][1,3]=-.445
+        before={k:v.copy() for k,v in bank.items()}
+        rows=rt.b3_bank_margins(bank,names,joint,ctrl,.06)
+        self.assertEqual([len(r['violations']) for r in rows],[0,1,0,2])
+        self.assertEqual([v['joint'] for v in rows[3]['violations']],[names[7]]*2)
+        for k in bank:np.testing.assert_array_equal(bank[k],before[k])
+        bank['qvel'][0,0]=np.nan
+        with self.assertRaisesRegex(RuntimeError,'B3_DEST_qvel'):
+            rt.b3_bank_margins(bank,names,joint,ctrl,.06)
     def test_r4_scoped_train_factory(self):
         from pathlib import Path
         import ast

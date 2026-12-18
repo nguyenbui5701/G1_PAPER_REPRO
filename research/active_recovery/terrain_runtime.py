@@ -2032,6 +2032,29 @@ def b2_admission(api,slot,plan):
         history_steps=row['historical_steps']+row['steps'])
 
 
+def b3_bank_margins(bank,names,joint,ctrl,target_margin):
+    """Check retained coordinates against the destination model without clipping."""
+    import numpy as np
+    need(len(names)==len(set(names))==29 and joint.shape==ctrl.shape==(29,2),'B3_DEST_ABI')
+    lo=np.maximum(joint[:,0],ctrl[:,0])
+    hi=np.minimum(joint[:,1],ctrl[:,1])
+    need(np.isfinite([lo,hi]).all() and np.all(lo<hi) and target_margin>=.05,'B3_DEST_RANGE')
+    rows=[dict(index=i,violations=[]) for i in range(4)]
+    for key,width in (('qvel',35),('qpos',36),('ctrl',29)):
+        a=bank[key]
+        need(a.shape==(4,width) and np.isfinite(a).all(),'B3_DEST_'+key)
+        if key=='qvel':continue
+        values=a[:,-29:]
+        margins=np.minimum(values-lo,hi-values)
+        required=target_margin if key=='ctrl' else .05
+        for i,row in enumerate(rows):
+            row[key+'_margin_rad']=float(margins[i].min())
+            for j in np.flatnonzero(margins[i]<required-1e-6):
+                row['violations'].append(dict(field=key,joint=names[j],value=float(values[i,j]),
+                    bounds=[float(lo[j]),float(hi[j])],required_rad=required,margin_rad=float(margins[i,j])))
+    return rows
+
+
 def b3_read_bank(slot,plan,name,pin):
     import numpy as np
     need(name in ('bridge_train.json','bridge_eval.json'),'B3_BANK_NAME')
@@ -2375,7 +2398,8 @@ def train_recovery(api,slot,plan):
     need(generated.count('env_state = reset_fn(key_envs) if num_resets_per_eval > 0 else env_state')==1,
          'B_CONTINUOUS_COLLECTOR_SOURCE')
     gen_path=slot/'terrain_brax_generated.py'
-    need(sha(generated.encode())==plan['r4_generated_sha256'],'R4_GENERATOR_PIN')
+    if plan.get('redesign_b1') or 'r4_generated_sha256' in plan:
+        need(sha(generated.encode())==plan.get('r4_generated_sha256'),'R4_GENERATOR_PIN')
     gen_receipt=write(gen_path,generated.encode())
     import importlib.util
     module_name='research.active_recovery._terrain_brax_generated'
@@ -2385,7 +2409,10 @@ def train_recovery(api,slot,plan):
     train_bank=b_mixed_bank(plan,slot=slot)
     make_env=environment_factory(api,plan,slot,'worker.json',fallen_bank=train_bank)
     b_native_smoke(api,slot,plan,make_env,original,generated)
-    env=make_env(bounded_nominal=True,training_lifecycle=True)
+    if plan.get('redesign_b1'):
+        env=make_env(bounded_nominal=True,training_lifecycle=True)
+    else:
+        env=make_env(bounded_nominal=True,training_lifecycle=bool(plan.get('b_consolidated_failure')))
     eval_env=make_env(bounded_nominal=True)  # R4 failure termination disabled in all evaluators
     floor=env._floor_geom_id
     original_randomizer=registry.get_domain_randomizer(ENV)
@@ -2554,7 +2581,8 @@ def train_recovery(api,slot,plan):
             bank=b3_read_bank(slot,plan,'bridge_eval.json',admission['banks']['bridge_eval.json'])
         return environment_factory(api,plan,slot,'worker.json',fallen_bank=bank)(
             evaluation=evaluation,recovery_mode=recovery_mode,bounded_nominal=True)
-    baseline=load_recovery_parent(api,plan,row=plan['r4_b1_comparator'],slot=str(slot/'B1_PILOT'))
+    baseline=(load_recovery_parent(api,plan,row=plan['r4_b1_comparator'],slot=str(slot/'B1_PILOT'))
+              if plan.get('redesign_b2') else original)
     ev=evaluate_recovery(api,eval_factory,nets,baseline,candidate,slot,plan,
         arms=((plan['policies'][0],baseline),(plan['policies'][1],candidate)))
     ev.update(trace_fields=list(tr.A4_TRACE_FIELDS),gait_contract=plan['gait_contract'],b_retained=plan['b_retained'])

@@ -445,6 +445,78 @@ def main(slot,r1,r4,prior,mode):
         print('STAGE_B_R4_NATIVE_CHECK_PASS ZERO_SGD',flush=True)
         return
     rt.train_recovery(api,slot,active)
+def cp3_host_check():
+    """Read-only comparison of historical starts with CP3's compiled PD10 bounds."""
+    import tempfile
+    from . import terrain_runtime as rt
+    name='iarl_v1_b2_final_confirm_check_kjVVDLTY'
+    pin='fc607ccc65e5f2af928e5652612e239adbe7689f63d7475d9256a11f962a76c1'
+    files=['confirmation_plan.json','parent_review.json','complete.json',
+           'pd_model_receipt.json','confirmation_evaluation.json']
+    for folder,steps in [('selected_parent',3932160),('B1_PILOT',1310720)]:
+        files.extend(f'{folder}/{key}_{steps:09d}.msgpack' for key in ('policy','fullstate'))
+    a=archive_members(rt.STORAGE/(name+'.tar.gz'),pin,name,files)
+    plan,parent,end,pd,ev=[json.loads(a[k]) for k in files[:5]]
+    need(end['status']=='B2_CP3_CONFIRM_HOLD_REVIEW' and end['selected']==parent['selected']=='CP3'
+         and not end['confirmation']['eligible'] and pd==parent['pd_model']
+         and pd['model_sha256']=='740b857f83d386bb3333d03007a065a3f824f058188d13d3ee1383e57e6d6643','CP3_IDENTITY')
+    checkpoints={'selected_parent':parent['checkpoint'],'B1_PILOT':plan['r4_b1_comparator']}
+    for folder,row in checkpoints.items():
+        need(row['exact_resume_supported'] is False,'CP3_SNAPSHOT')
+        for k in ('policy','fullstate'):
+            meta=row[k]
+            raw=a[folder+'/'+meta['name']]
+            need(len(raw)==meta['bytes'] and digest(raw)==meta['sha256'],'CP3_CHECKPOINT')
+    review=rt.b4_scientific_report(ev['rows'],plan)
+    failed=[case+':'+gate for case,x in review['cases'].items() for gate,v in x['gates'].items() if not v]
+    need(sorted(failed)==sorted(end['confirmation']['failed_science_gates']),'CP3_SCIENCE')
+    for case,x in review['cases'].items():
+        x['episode_means']={}
+        for arm in plan['policies']:
+            rows=[r for r in ev['rows'] if r['case']==case and r['policy']==arm]
+            x['episode_means'][arm]={k:float(np.mean([r['b4_physical']['support_coverage']
+                if k=='support_coverage' else r[k] for r in rows])) for k in ('support_coverage','mean_slip_mps')}
+    c=json.loads(rt.read_pinned(Path(plan['b2_prior']['slot'])/'b_constraint_review.json',
+                                plan['b2_r3_evidence']['constraint_pin']))
+    correction=pd['redesign_correction']
+    names=c['joint_names']
+    need(names[7]==correction['joint']=='right_hip_roll_joint','CP3_HIP_ABI')
+    bounds=[]
+    for key,index,new in [('jnt_range',8,'new_joint_range'),('actuator_ctrlrange',7,'new_ctrl_range')]:
+        arr=np.asarray(c['cpu'][key],np.float64)
+        arr[index]=correction[new]
+        need(digest(arr.tobytes())==pd['array_pins'][key]['sha256'],'CP3_'+key)
+        bounds.append(arr[-29:].astype(np.float32))
+    b=plan['b3_retained_banks']
+    banks={}
+    for split in ('train','eval'):
+        key='bridge_'+split+'.json'
+        banks[key]=rt.b3_read_bank(Path(b['slot']),plan,key,b['banks'][key])
+        key='kneel_'+split+'.json'
+        banks[key]=rt.b_bank(plan,key)
+    rt.b3_check_bank_overlap(np,plan,banks['bridge_train.json'],banks['bridge_eval.json'])
+    results={}
+    for key,bank in banks.items():
+        need(bank['model_sha256']==rt.RECOVERY_PRIOR_MODEL and bank['physical_settle'] is True
+             and bank['posture']==['kneel']*4,'CP3_BANK')
+        margin=plan['b3_contract']['bank_static_target_margin_rad'] if key.startswith('bridge') else .05
+        results[key]=rt.b3_bank_margins(bank,names,*bounds,margin)
+        for row in results[key]:
+            if 'bridge_side' in bank:row['bridge_side']=bank['bridge_side'][row['index']]
+    rejected=sum(bool(r['violations']) for rows in results.values() for r in rows)
+    slot=Path(tempfile.mkdtemp(dir=rt.STORAGE,prefix='iarl_v1_cp3_host_'))
+    rt.record(slot/'cp3_host.json',dict(scope='STATIC_BOUNDS_ONLY',head=rt.git('rev-parse','HEAD'),
+        source={f.name:digest(f.read_bytes()) for f in map(Path,(__file__,rt.__file__))},
+        archive_sha256=pin,checkpoints=checkpoints,science=review,failed=failed,
+        origin_model=rt.RECOVERY_PRIOR_MODEL,destination_model=pd['model_sha256'],
+        bank_pins={k:(b['banks'] if k.startswith('bridge') else plan['b_retained']['pins'])[k] for k in banks},
+        banks=results,rejected=rejected,physical_admission=False,training_authorized=False,optimizer_updates=0))
+    print('CP3_HOST_DIR='+str(slot),flush=True)
+    need(not rejected,'CP3_BANK_LIMITS')
+
 if __name__=='__main__':
+    if sys.argv[1:]==['--cp3-host-check']:
+        cp3_host_check()
+        sys.exit(0)
     need(len(sys.argv)==6,'CLI')
     main(*map(Path,sys.argv[1:5]),sys.argv[5])
