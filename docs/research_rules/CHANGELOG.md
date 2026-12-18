@@ -1699,3 +1699,7 @@ Recorded pose-dependent B3 coordination evidence only. Existing reward, physical
 ### B3 directional feedback and pose accounting — 2026-12-18
 
 B3 bridge training now splits 0.05 shift into 0.025 supported shift and 0.025 maximum retreat cost, combined absolute budget 0.50. No stacking rise, turn and shift for foot gain during COM drift. Three-control worst sustained simultaneous retreat before landing charged once per record. Report and reconcile rows, total bonus, reach and cost by training pose. Revert e5a202eb then 8006648c for previous behavior.
+
+### B3 Directional-R2 — 2026-12-18
+
+Source 8236ba988 and test b805c0c3: frozen matched native exploration check and cold reader, no new launcher. Optional balanced_keys repeats preserve default key selection. No physics, reward, PPO bank distribution, CP3 or optimizer change. Conditional mixed smoke after review recommendation. Separate check-only one-use digest; no PPO dispatch. Revert test then source for previous behavior.
