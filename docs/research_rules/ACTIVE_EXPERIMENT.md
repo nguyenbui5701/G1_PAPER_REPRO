@@ -2791,3 +2791,7 @@ Compare CP3 and candidate on eight groups of 16 shared starts each. Check sustai
 ## 2026-12-18 ICT — B3-R2 pilot review
 
 HOLD B3-R2. Retain CP3. The hypothesis that mixed resets and supported rise/placement credit suffice within five rollouts failed on held-out bridge. Candidate lane 15 at zero-based controls 63–64 unloaded the shins as height fell from 0.4924 to 0.4858 m with left foot up component below −0.32. Shin load returned at 65. No promotion or automatic retry. Separate rise and placement training contributions cannot be recovered from aggregate bonus alone.
+
+## 2026-12-18 ICT — B3-R2 failure attribution
+
+Keep CP3 and existing implementation. The missing signal is progress rotating the opposite foot before it carries load. Current placement credit requires completed bilateral loading, shin unloading and positive orientation for three controls. No isolated causal estimate of reward versus sampling or action authority. Hold changes and further runs.

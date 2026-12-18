@@ -1733,3 +1733,7 @@ Extended existing bank reader, sampling, bridge reward, cached history, PPO tele
 ## 2026-12-18 ICT — B3-R2 pilot review
 
 Reproduced supervisor digest shadowing offline using retained groups 04–07. Corrected loop preserved plan digest and rejected changed ctrl. Three focused CPU tests passed. No new rollout or SGD. Consumed authority remains closed.
+
+## 2026-12-18 ICT — B3-R2 failure attribution
+
+Compared exposure-normalized bridge reward. Previous −0.019451 per row, R2 −0.019264, R2 after arithmetic subtraction of measured bonus −0.019466. This accounting comparison cannot predict a policy trained without the bonus.

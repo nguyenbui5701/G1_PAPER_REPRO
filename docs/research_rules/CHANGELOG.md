@@ -1654,3 +1654,7 @@ B3-R2 source 5834cb574229ae8578c966c6140da2da44b182bf. Reuse CP3 launcher and tr
 ## 2026-12-18 ICT — B3-R2 pilot review
 
 Use a separate reset_digest in terrain_runtime.supervise to preserve plan identity in future terminal records. No changes to physics, gates, rewards or training. Roll back by reverting this change only.
+
+## 2026-12-18 ICT — B3-R2 failure attribution
+
+Documented B3-R2 contact and reward attribution from retained evidence. No algorithm, gate or runtime change.
