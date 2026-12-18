@@ -1710,7 +1710,7 @@ def generated_ppo_source(raw,add_fullstate_hooks,*,recovery=False,resume_learnin
         if b3_support:keys+=tuple('getup_'+k for k in tr.B3_EVENTS)
         if consolidated:keys+=tuple('getup_'+k for k in tr.BCL_EVENTS)
         if transfer:keys+=('getup_b3_transfer_bonus','getup_b3_retreat_cost')+tuple('getup_b3_'+k+'_bonus' for k in tr.B3_CREDIT_CAPS)
-        fields=('truncation','terrain_valid')+keys
+        fields=('truncation','terrain_valid')+keys+(('getup_b3_pose',) if transfer else ())
         generated=h.once(generated,"extra_fields=('truncation','terrain_valid'),",
                          "extra_fields="+repr(fields)+",")
         # Counts are actual pre-AutoReset transitions; existing epoch
@@ -1719,6 +1719,15 @@ def generated_ppo_source(raw,add_fullstate_hooks,*,recovery=False,resume_learnin
         generated=h.once(generated,line,
             "    metrics = {**metrics, **{k+'_per_rollout': jnp.sum(data.extras['state_extras'][k]) for k in "+
             repr(keys)+"}}\n"+line)
+        if transfer:
+            generated=h.once(generated,line,"""    b3_rows = data.extras['state_extras']
+    for pose in range(1, 5):
+      mask = b3_rows['getup_b3_pose'] == pose
+      prefix = f'b3_pose_{pose}_'
+      metrics[prefix+'rows'] = jnp.sum(mask)
+      for field in ('transfer_bonus', 'reach_bonus', 'retreat_cost'):
+        metrics[prefix+field] = jnp.sum(jnp.where(mask, b3_rows['getup_b3_'+field], 0.))
+"""+line)
     if consolidated:
         from .stage_b_consolidated import need as bcl_need
         bcl_need(recovery and kneel_learning and b3_support,'GAE_SCOPE')
@@ -2727,8 +2736,11 @@ def train_recovery(api,slot,plan):
                     cost=float(last_metrics['training/getup_b3_retreat_cost_per_rollout'])*5
                     starts=round(5*last_metrics['training/getup_bcl_bridge_first_control_per_rollout'])
                     need(0<=cost<=starts*tr.B3_RETREAT_CAP+1e-4,'TRANSFER_RETREAT_COST')
+                    poses={str(i):{key:float(last_metrics[f'training/b3_pose_{i}_{key}'])*5
+                                   for key in ('rows','transfer_bonus','reach_bonus','retreat_cost')}
+                           for i in range(1,5)}
                     details=dict(strata=strata,bridge_bonus_total=bonus,bridge_bonus_parts=parts,
-                                 bridge_retreat_cost=cost)
+                                 bridge_retreat_cost=cost,bridge_poses=poses)
                 else:need(rows['nominal']+rows['bridge']==PILOT,'CP3_ORIGINAL_ROWS')
                 need(sum(rows.values())==PILOT==step==total_steps and rows['bridge']>0 and
                      rows['nominal']>0 and rows['kneel']==0,'CP3_EXPOSURE')
@@ -3573,6 +3585,15 @@ def supervise(digest):
                     parts=decision['bridge_bonus_parts']
                     starts=round(5*train['metrics']['training/getup_bcl_bridge_first_control_per_rollout'])
                     cost=decision['bridge_retreat_cost']
+                    poses=decision['bridge_poses']
+                    need(set(poses)=={'1','2','3','4'},'TRANSFER_POSE_KEYS')
+                    for key,total in [('rows',counts['bridge']),('transfer_bonus',decision['bridge_bonus_total']),
+                                      ('reach_bonus',parts['reach']),('retreat_cost',cost)]:
+                        need(all(0<=v[key]==5*train['metrics'][f'training/b3_pose_{i}_{key}']
+                                 for i,v in poses.items()) and
+                             math.isclose(sum(v[key] for v in poses.values()),total,
+                                          rel_tol=0 if key=='rows' else 1e-5,
+                                          abs_tol=.1 if key=='rows' else 1e-6),'TRANSFER_POSE_'+key)
                     need(plan['cp3_transfer']['retreat_cap']==tr.B3_RETREAT_CAP and
                          cost==5*train['metrics']['training/getup_b3_retreat_cost_per_rollout'] and
                          0<=cost<=starts*tr.B3_RETREAT_CAP+1e-4 and

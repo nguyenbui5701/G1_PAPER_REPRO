@@ -1599,6 +1599,7 @@ def build_native_environment(root,config,claim,*,recovery=False,evaluation=None,
                             s=s.replace(info={**s.info,'terrain_transfer_credit':credit})
                             events['b3_transfer_bonus']=jp.asarray(0.,jp.float32)
                             events['b3_retreat_cost']=jp.asarray(0.,jp.float32)
+                            events['b3_pose']=jp.asarray(0.,jp.float32)
                         if b_consolidated:
                             events.update({k:jp.asarray(0.,jp.float32) for k in BCL_EVENTS})
                             s=s.replace(info={**s.info,'terrain_bcl_loss_streak':jp.asarray(0,jp.int32),'terrain_bcl_loss_seen':jp.asarray(False),'terrain_bcl_stall_streak':jp.asarray(0,jp.int32),'terrain_bcl_stall_bottom':jp.asarray(0.,jp.float32)})
@@ -1856,6 +1857,7 @@ def build_native_environment(root,config,claim,*,recovery=False,evaluation=None,
                                 s=s.replace(info={**s.info,'terrain_transfer_credit':credit})
                                 events['b3_transfer_bonus']=bonus
                                 events['b3_retreat_cost']=cost
+                                events['b3_pose']=jp.where(bridge,state.info['terrain_seed_index']-15,0)
                                 reward=(reward+bonus-cost).astype(s.reward.dtype)
                             events.update(b2r_asymmetric_control=asym,b2r_near_control=deep&~asym,b2r_left_control=asym&(state.info['terrain_seed_index']<12),b2r_right_control=asym&(state.info['terrain_seed_index']>=12))
                             from .stage_b_consolidated import opportunity_step, PHASES
