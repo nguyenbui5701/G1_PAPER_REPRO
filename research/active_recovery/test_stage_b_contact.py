@@ -126,4 +126,120 @@ class ContactGateTest(unittest.TestCase):
         self.assertAlmostEqual(trace['qpos'][-1,0],.00013)
 
 
+class ContactOnlineTest(unittest.TestCase):
+    def test_r2_receipts_exact(self):
+        path=os.environ.get('B3_CONTACT_R1_DIR');search=os.environ.get('B3_CONTACT_SEARCH_DIR')
+        if not path or not search:self.skipTest('owner archives required')
+        r1=b.r2_read_r1(Path(path));_,_,z,_=b.read_search(Path(search).resolve())
+        b.r2_validate_starts(z,r1[2])
+        self.assertEqual(list(r1[2]),list(b.DISCOVERY))
+        z['initial_qpos']=z['initial_qpos'].copy();z['initial_qpos'][0,0]+=.01
+        with self.assertRaisesRegex(RuntimeError,'R2_SEARCH_START'):b.r2_validate_starts(z,r1[2])
+
+    def test_r2_invalid_receipt(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaisesRegex(RuntimeError,'R2_R1_MISSING'):b.r2_read_r1(Path(tmp))
+
+    def test_r2_bounds_and_budget(self):
+        cm=SimpleNamespace(lo=np.full(29,-1.),hi=np.ones(29))
+        prev=np.zeros(29);prev[20]=.49
+        lo,hi=b.r2_bounds(cm,prev,np.zeros(29))
+        self.assertEqual(hi[20],.5);self.assertAlmostEqual(lo[20],.39)
+        self.assertEqual(b.R2_MAX_MAIN,720)
+        self.assertEqual(b.R2_MAX_PREVIEW,1440)
+        self.assertEqual(b.R2_MAX_FORWARD,21600)
+
+    def test_r2_convex_response(self):
+        base=np.array([0.,0.,0.]);J=np.array([[1.,0.],[0.,1.],[1.,1.]])
+        delta,info=b.r2_solve_linear(base,J,np.array([-.1,-.1]),np.array([.1,.1]),
+            np.array([.05,.03,.06]),np.full(3,.001),np.array([0.,-1.,1.]))
+        self.assertGreater(delta[0],0);self.assertGreater(delta[1],0)
+        self.assertLess(info['linear_cost_after'],info['linear_cost_before'])
+        self.assertLessEqual(abs(delta).max(),.100000001)
+
+    def test_r2_frozen_dimension(self):
+        x,_=b.r2_solve_linear(np.array([0.]),np.array([[1.,1.]]),np.zeros(2),np.array([0.,.10]),
+            np.array([.05]),np.array([.001]),np.array([0.]))
+        self.assertEqual(x[0],0.);self.assertGreater(x[1],.04)
+
+    def test_r2_maintain_transfer_during_release(self):
+        z=ContactGateTest().fixture()
+        # Stance gain is retained only during shift then lost during clearance.
+        z['loads'][25:70,0]=.65
+        phase,g=b.r2_phase(z,0)
+        self.assertEqual(phase,1)
+        self.assertIsNotNone(g['clearance_control'])
+        self.assertIsNone(g['maintained_clearance_control'])
+        self.assertEqual(b.r2_phase(ContactGateTest().fixture(),0)[0],2)
+
+    def test_r2_no_release_from_dirty_trace(self):
+        z=ContactGateTest().fixture();z['clean'][4]=False
+        self.assertEqual(b.r2_phase(z,0)[0],0)
+
+    def test_r2_safety_support_and_slip(self):
+        row=dict(clean=True,loads=np.array([.7,0.,0.,.3,0.]),foot=np.zeros((2,3)))
+        start=dict(foot=row['foot'].copy())
+        self.assertTrue(b.r2_safe(row,start,0))
+        row['foot'][0,0]=.0051
+        self.assertFalse(b.r2_safe(row,start,0))
+        row['foot'][0,0]=0.;row['loads'][:]=0.
+        self.assertFalse(b.r2_safe(row,start,0))
+
+    def test_r2_full_mock_controller(self):
+        # Mock algebra/integration ABI, not humanoid physics or qualification.
+        from unittest.mock import patch
+        class Fake:
+            lo=np.full(29,-1.);hi=np.ones(29);force=np.tile([-100.,100.],(29,1))
+            ground=np.arange(4);m=SimpleNamespace(jnt_range=np.tile([-1.,1.],(30,1)))
+            def __init__(self):
+                self.mj=SimpleNamespace(mjtState=SimpleNamespace(mjSTATE_INTEGRATION=1),
+                    mj_stateSize=lambda m,s:101,mj_getState=self.get,mj_setState=self.set,
+                    mj_resetData=self.reset,MjData=lambda m:self.data(),mj_step=self.step,
+                    mj_forward=self.forward,mj_integratePos=self.integrate)
+            def data(self):
+                return SimpleNamespace(qpos=np.zeros(36),qvel=np.zeros(35),ctrl=np.zeros(29),time=0.,
+                       qacc=np.zeros(35),qfrc_actuator=np.zeros(35),qfrc_applied=np.zeros(35),xfrc_applied=np.zeros((2,6)))
+            def get(self,m,d,x,s):x[:]=np.r_[d.time,d.qpos,d.qvel,d.ctrl]
+            def set(self,m,d,x,s):d.time=x[0];d.qpos[:]=x[1:37];d.qvel[:]=x[37:72];d.ctrl[:]=x[72:]
+            def reset(self,m,d):self.set(m,d,np.zeros(101),1)
+            def forward(self,m,d):d.qacc[6:]=d.ctrl*10;d.qacc[0]=d.ctrl[0]*2
+            def step(self,m,d):
+                self.forward(m,d);d.qvel+=.002*d.qacc;self.integrate(m,d.qpos,d.qvel,.002);d.time+=.002
+            def integrate(self,m,q,v,dt):q[:3]+=dt*v[:3];q[7:]+=dt*v[6:]
+            def gap(self,d,ids):return np.zeros(len(ids))
+            def fk(self,d,q):
+                return dict(com=np.array([-.15+q[0],0.,.4+q[2]]),foot=np.zeros((2,3)),
+                    rot=np.stack([np.eye(3)]*2),fg=np.zeros(2),sg=np.zeros(2),other=np.zeros(4),forbidden_gap=.02)
+            def measure(self,d):
+                return dict(qpos=d.qpos.copy(),qvel=d.qvel.copy(),ctrl=d.ctrl.copy(),actuator=np.zeros(29),
+                    loads=np.array([.65,0.,0.,.35,0.]),foot=np.zeros((2,3)),gap=np.zeros(2),foot_gap=np.zeros(2),
+                    com=self.fk(d,d.qpos)['com'],joint_excess=0.,ctrl_excess=0.,force_excess=0.,ground_gap=0.,
+                    other_active=False,forbidden=False,forbidden_gap=.02,friction_ratio=0.,warnings=0,clean=True)
+            def initial(self,state):
+                d=self.data();d.qpos[:],d.qvel[:],d.ctrl[:]=state;return d,self.measure(d)
+        cm=Fake();state=(np.zeros(36),np.zeros(35),np.zeros(29))
+        with patch.object(b,'R2_HORIZON',4):
+            trace,preview,lin,r=b.r2_run(cm,state,0)
+        self.assertEqual(r['counts']['main_controls'],4);self.assertEqual(r['counts']['main_substeps'],40)
+        self.assertEqual(r['counts']['linear_forward'],90)
+        self.assertTrue(all(d['main_preview_exact'] for d in r['decisions']))
+        self.assertEqual(r['phase'],0);self.assertEqual(trace['ctrl'].shape,(5,29))
+        self.assertTrue(np.array_equal(trace['ctrl'][1],state[2]))
+        self.assertEqual(len(lin),3);self.assertEqual(len(preview),r['counts']['preview_substeps'])
+        self.assertEqual(state[0][0],0.)
+        # Phase-dependent residual layout must remain stackable in telemetry.
+        d,_=cm.initial(state);snap=b.r2_snapshot(cm,d)
+        out=b.r2_feature_model(cm,d,cm.data(),cm.data(),snap,state[2])
+        first=b.r2_readback(cm,d)
+        self.assertEqual(b.r2_features(cm,first,first,0,0,out)[0].shape,
+                         b.r2_features(cm,first,first,0,1,out)[0].shape)
+        # Unsafe previews must never advance main state.
+        with patch.object(b,'r2_safe',side_effect=lambda row,origin,p:row['time']==0.):
+            trace,preview,lin,r=b.r2_run(cm,state,0)
+        self.assertEqual(r['status'],'HOLD_NATIVE_PREVIEW')
+        self.assertEqual(r['counts']['main_controls'],0)
+        self.assertEqual(r['counts']['preview_substeps'],1)
+        self.assertEqual(len(trace['qpos']),1)
+
+
 if __name__=='__main__':unittest.main()

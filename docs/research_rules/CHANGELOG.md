@@ -1750,3 +1750,7 @@ Read-only exact-owner archive review and mapping replay; no governance revision,
 
 ### 2026-12-18 — B3-CONTACT-R1 isolated CPU planner
 Owner source GO, new bounded contact-trajectory diagnostic and tests, no governance version change or legacy marker/runtime change. CPU execution subject to separate owner digest; no automatic SGD.
+
+
+### B3-CONTACT-R2 held implementation — 2026-12-18 ICT
+Append-only R1 consumed evidence and new optional online contact-response research CLI/test route, no governance threshold relaxation or legacy marker change. Source-only Owner GO. R1 geometry/ID and all previous native evidence unchanged. Native and PPO authority separate; rollback by reviewed revert.
