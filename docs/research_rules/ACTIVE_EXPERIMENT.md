@@ -2755,3 +2755,7 @@ Keep CP3 and B3_R5 held. Do not turn on the historical stall cut unchanged. It w
 ## 2026-12-18 ICT — CP3 free-leg approach geometry
 
 HOLD additional PPO and GPU dispatch. Early flexion alone fails the geometric check. A credible transfer needs a collision-free approach and subsequent evidence of load transfer under dynamics. Preserve reward, termination, action mapping and CP3.
+
+## 2026-12-18 ICT — CP3 coordinated stance and landing
+
+Hold B3-R2 PPO. Test simultaneous clearance between waypoints, stance support and PD target feasibility before any dynamic transfer claim. Keep CP3, physical gates, budgets, reward, termination and the pilot mapping unchanged. No execution authorization.

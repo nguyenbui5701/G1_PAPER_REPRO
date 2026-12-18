@@ -1938,3 +1938,7 @@ Derived from iarl_v1_b3_cp3_ppo_WXEAQgQi.tar.gz SHA256 b8d93ed4c318a06bec9610cf6
 ## 2026-12-18 ICT — CP3 free-leg approach geometry
 
 Source 5bfd3959547c13efb57db9eefdeb3f5756848819. Input iarl_v1_b3_cp3_ppo_WXEAQgQi.tar.gz SHA256 b8d93ed4c318a06bec9610cf68ad60f56620a8764fa8a6d01b776377c70df962. Model 740b857f83d386bb3333d03007a065a3f824f058188d13d3ee1383e57e6d6643. Output /data/nguyenbui/iarl/b3_cp3_fk_XD9eNITS.tar.gz SHA256 f3d68ca70eb4889c0077119eb0f2f2caa3b1e5586d9db799209b742f0ff14613 includes methods, result.json, straight.json and flex.json. True_50 uses the pilot exploration flag with reset state frozen. The full box is a geometric comparator only.
+
+## 2026-12-18 ICT — CP3 coordinated stance and landing
+
+Source 18bfa41f16e55e7bacf44121c2295291a2dbbc24. Input iarl_v1_b3_cp3_ppo_WXEAQgQi.tar.gz SHA256 b8d93ed4c318a06bec9610cf68ad60f56620a8764fa8a6d01b776377c70df962. CP3 model 740b857f83d386bb3333d03007a065a3f824f058188d13d3ee1383e57e6d6643. /data/nguyenbui/iarl/b3_cp3_whole_ytA2d2Oe.tar.gz SHA256 3575503babd0732cc8ac8eb482e29273446f211e992625b25279b62f6ea26ae1. Includes both methods and 16 traces. Static single vertical reaction through projected COM assumes zero velocities and accelerations. Only samples 31 through 99 with projected COM inside stance and no additional contacts enter static counts. No trajectory or dynamic admission.

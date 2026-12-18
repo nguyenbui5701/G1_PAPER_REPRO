@@ -1761,3 +1761,7 @@ B3_R5 held-out bridge review found no supported bilateral control with both loca
 ## 2026-12-18 ICT — CP3 free-leg approach geometry
 
 Fixed-pelvis CPU FK on CP3/PD10 found flat free-foot endpoints in all eight joint/control boxes at full range. One endpoint penetrates the floor with the shin by 6.93 mm. Straight joint interpolation and early knee flexion both intersect the floor on every tested path. No dynamic reachability or policy improvement established.
+
+## 2026-12-18 ICT — CP3 coordinated stance and landing
+
+CPU whole-body FK reduced maximum floor overlap on all eight CP3 paths relative to early knee flexion. Six free feet still crossed the plane near landing. The other two paths lost projected COM containment during planned single support. Static inverse PD targets exceeded the joint/control intersection at 215 of 524 isolated stance samples with projected COM inside the foot. No dynamic or policy claim.

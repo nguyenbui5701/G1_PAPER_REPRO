@@ -1705,3 +1705,7 @@ Analyzed all 16 matched bridge pairs at gamma 0.98. Maximum absolute paired diff
 ## 2026-12-18 ICT — CP3 free-leg approach geometry
 
 Tested whether earlier knee flexion reduces floor overlap on matched free-leg paths at fixed pelvis. Used 101 samples per path on four train and four held-out poses. Mean maximum overlap fell from 84.75 to 48.78 mm on train and 105.45 to 46.74 mm on held-out. All eight improved but all still intersected. No simulation steps, GPU or SGD. Local fits and frozen preload approximations cannot exclude other paths.
+
+## 2026-12-18 ICT — CP3 coordinated stance and landing
+
+Anchored the planted foot and tested pelvis, waist and bilateral leg coordination, then included shoulder and elbow pitch/flexion and whole-body floor clearance together. Compared 101 samples per pose per treatment on four train and four held-out starts. The second treatment followed inspection of both splits and is exploratory. Maximum static torque fraction 0.7161 or lower on the 524 geometrically screened samples. Largest target excess at stance ankle roll in 138 samples and hip roll in 77. No physical stepping, GPU or learning.

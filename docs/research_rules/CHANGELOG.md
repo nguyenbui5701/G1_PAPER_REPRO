@@ -1626,3 +1626,7 @@ Added descriptive bilateral and transfer counts with both foot Z projections pos
 ## 2026-12-18 ICT — CP3 free-leg approach geometry
 
 Recorded paired CP3 FK measurements and held training. No runtime, scientific contract, bank or authority changes. Documentation-only rollback by reverting this entry and related records.
+
+## 2026-12-18 ICT — CP3 coordinated stance and landing
+
+Recorded paired CP3 whole-body kinematic and static load analysis. No production code or model changes. Revert this documentation commit to roll back the record.
