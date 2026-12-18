@@ -1300,6 +1300,20 @@ class TerrainRecoveryTest(unittest.TestCase):
             directional_report(a,horizon=h)
 
 
+    def test_r3_bootstrap_failure_precedes_plan_and_slot(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch,Mock
+        from . import stage_b_consolidated as sc,terrain_runtime as rt
+        import sys
+        for digest_arg in (None,'0'*64):
+            preflight=Mock(side_effect=RuntimeError('SSRPC_BOOT_PATHS'))
+            plan=Mock()
+            with patch.dict(sys.modules,{'m463_push_ppo_train':SimpleNamespace(ssrpc_bootstrap_identity=preflight)}),patch.object(sc,'cp3_host_check',plan):
+                with self.assertRaisesRegex(RuntimeError,'SSRPC_BOOT_PATHS'):
+                    sc.cp3_directional_check(digest_arg,r3=True)
+            preflight.assert_called_once_with(rt.ROOT)
+            plan.assert_not_called()
+
     def test_r3_signed_action_bracket_and_handoff(self):
         from .stage_b_consolidated import directional_action,R3_PERMUTE,R3_MIRROR
         rng=np.random.default_rng(26031841)
