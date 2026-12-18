@@ -1594,3 +1594,7 @@ B3 PPO projection collects the emitted bridge/bilateral control, stabilization a
 - v2.6.17-V1 (2026-12-16 ICT): B3-R5 bridge-local support-conditioned authority and slew, retain R4 predictive guard, exact historical evidence and seven gates, same conditional PPO budget.
 
 - v2.6.18-V1 (2026-12-16 ICT): B4 Owner-approved learning-only admission from unchanged R5 retained probe; defer height retention to separate heldout scientific review. Same physical gates/resources/training budget. No auto promotion.
+
+## 2026-12-18 ICT — B3 CP3 host compatibility review
+
+Imported the authenticated B2 lab snapshot 9012d253. Scoped generator, training lifecycle and comparator bindings for legacy callers. Added a host-only CP3 checkpoint, retention and bank margin check in 9dc9fbc6. No new runtime authority or tolerance change.
