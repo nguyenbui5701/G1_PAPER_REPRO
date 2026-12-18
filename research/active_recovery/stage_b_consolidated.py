@@ -705,8 +705,13 @@ def directional_action(xp,actor,template,t,arm):
     return xp.concatenate((legs,actor[...,15:]),axis=-1)
 
 
-def directional_report(arrays, *, horizon=96, spec=None):
-    """Cold readback of matched native traces; no post-terminal dummy credit."""
+def directional_report(arrays, *, horizon=96, spec=None, retain_shadow_stop=False):
+    """Cold readback; optional forensic output after shadow failure, never admission.
+
+    Default native strict checks are unchanged. The forensic path keeps the
+    measured base-arm results, but invalidates every shadow contrast and
+    returns HOLD even if the base-arm physical witness would pass.
+    """
     poses=np.asarray(arrays['initial_seed_index'])-15
     n=len(poses)
     need(n==16 and np.array_equal(np.bincount(poses,minlength=5),[0,4,4,4,4]),'DIRECTION_POSES')
@@ -780,7 +785,7 @@ def directional_report(arrays, *, horizon=96, spec=None):
             need(np.allclose(z('target')[0],arrays['initial_anchor'],atol=1e-6,rtol=0),'R3_ANCHOR')
         # Reward-only shadow is a same-action physical trajectory, not
         # extra policy learning or a changed state/observation treatment.
-        parity={}
+        parity={};shadow_failures=[]
         for base,shadow in (('stochastic','stochastic_shadow'),('toward','toward_shadow')):
             errors={}
             for key in ('live','valid','clock','done','fatal','protocol','action','actor_action','qpos','qvel',
@@ -793,12 +798,17 @@ def directional_report(arrays, *, horizon=96, spec=None):
                      'value':1e-5,'next_value':1e-5}.get(key,1e-6)
                 if key in ('live','valid','clock','done','fatal','protocol'):tol=0.
                 errors[key]=float(np.max(np.abs(x.astype(np.float64)-y.astype(np.float64))))
-                need(errors[key]<=tol,'R3_SHADOW_PHYSICS_'+key)
+                if errors[key]>tol:
+                    if not retain_shadow_stop:need(False,'R3_SHADOW_PHYSICS_'+key)
+                    shadow_failures.append(dict(arm=shadow,field=key,max_abs=errors[key],tolerance=tol))
             parity[shadow]=errors
             z=lambda k:arrays[base+'_'+k];ss=lambda k:arrays[shadow+'_'+k]
-            need(np.allclose(z('reward')-ss('reward'),ss('cost')-z('cost'),atol=2e-6,rtol=0)
-                 and np.all(np.cumsum(ss('cost'),axis=0)+1e-7>=np.cumsum(z('cost'),axis=0)),
-                 'R3_SHADOW_REWARD')
+            reward_ok=(np.allclose(z('reward')-ss('reward'),ss('cost')-z('cost'),atol=2e-6,rtol=0)
+                 and np.all(np.cumsum(ss('cost'),axis=0)+1e-7>=np.cumsum(z('cost'),axis=0)))
+            if not reward_ok:
+                if not retain_shadow_stop:need(False,'R3_SHADOW_REWARD')
+                shadow_failures.append(dict(arm=shadow,field='reward_reconciliation'))
+        shadow_valid=not shadow_failures
         base='stochastic';candidate='toward';controls=(base,'attenuated','away')
         pref=np.logical_and.accumulate(np.logical_and.reduce([mask[k] for k in (*controls,candidate)]),axis=0)
         def field(k,key):return arrays[k+'_'+key]
@@ -827,13 +837,13 @@ def directional_report(arrays, *, horizon=96, spec=None):
             row=dict(lane=i,pose=int(poses[i]),early_witness_rows=int(ee[:,i].sum()),
                      continuation_rows=int(ll[:,i].sum()),matched_clean_prefix=int(common.sum()),
                      reward_margin=margin(candidate,base,'reward'),
-                     shadow_reward_margin=margin('toward_shadow','stochastic_shadow','reward'),
+                     shadow_reward_margin=margin('toward_shadow','stochastic_shadow','reward') if shadow_valid else None,
                      legacy_margin=margin(candidate,base,'legacy_reward'),stand_margin=margin(candidate,base,'stand_delta'),
-                     shadow_cost_delta_base=margin('stochastic_shadow',base,'cost'),
-                     shadow_cost_delta_toward=margin('toward_shadow',candidate,'cost'),
+                     shadow_cost_delta_base=margin('stochastic_shadow',base,'cost') if shadow_valid else None,
+                     shadow_cost_delta_toward=margin('toward_shadow',candidate,'cost') if shadow_valid else None,
                      bonus_margin=margin(candidate,base,'bonus'),
                      diagnostic_positive_adv_rows=int(np.sum(ll[:,i]&(advantages[candidate][:,i]>0))),
-                     shadow_diagnostic_positive_adv_rows=int(np.sum(ll[:,i]&(advantages['toward_shadow'][:,i]>0))))
+                     shadow_diagnostic_positive_adv_rows=int(np.sum(ll[:,i]&(advantages['toward_shadow'][:,i]>0))) if shadow_valid else None)
             # No new fatal or material increase in state-excess magnitude
             # from intervention; not a strict mastery/locomotion gate.
             row['regression']=bool(out[candidate][i]['fatal']>out[base][i]['fatal'] or
@@ -842,7 +852,7 @@ def directional_report(arrays, *, horizon=96, spec=None):
         per_pose={str(p):dict(lanes=4,early_witness_lanes=sum(r['pose']==p and r['early_witness_rows']>0 for r in rows),
             continuation_lanes=sum(r['pose']==p and r['early_witness_rows']>0 and r['continuation_rows']>0 for r in rows),
             reward_margin=sum(r['reward_margin'] for r in rows if r['pose']==p),
-            shadow_reward_margin=sum(r['shadow_reward_margin'] for r in rows if r['pose']==p),
+            shadow_reward_margin=sum(r['shadow_reward_margin'] for r in rows if r['pose']==p) if shadow_valid else None,
             regressions=sum(r['pose']==p and r['regression'] for r in rows)) for p in range(1,5)}
         timing={}
         # Fixed control checkpoints; no selecting the best-looking time
@@ -870,8 +880,8 @@ def directional_report(arrays, *, horizon=96, spec=None):
         useful=[r for r in rows if r['pose'] in (2,4) and r['early_witness_rows'] and r['continuation_rows'] and not r['regression']]
         # A diagnostic treatment is NOT on-policy exploration. A physical
         # witness authorizes review only, never automatic SGD or promotion.
-        recommended='HOLD_ROOTCAUSE_REVIEW'
-        if useful and technical_faults==0 and not any(out[candidate][i]['fatal']>out[base][i]['fatal'] for i in range(n)):
+        recommended='HOLD_ROOTCAUSE_REVIEW' if shadow_valid else 'HOLD_SHADOW_PARITY'
+        if shadow_valid and useful and technical_faults==0 and not any(out[candidate][i]['fatal']>out[base][i]['fatal'] for i in range(n)):
             recommended=('REVIEW_PPO_ADMISSION' if any(r['reward_margin']>0 and r['diagnostic_positive_adv_rows'] for r in useful)
                 else 'REVIEW_SHADOW_OBJECTIVE' if any(r['shadow_reward_margin']>0 and r['shadow_diagnostic_positive_adv_rows'] for r in useful)
                 else 'HOLD_OBJECTIVE_ALIGNMENT')
@@ -880,6 +890,7 @@ def directional_report(arrays, *, horizon=96, spec=None):
             early_controls=[8,24],continuation_controls=[25,48],streak_controls=3,diagnostic_threshold_m=.001,
             load_tolerance_bw=.02,additional_joint_excess_tolerance_rad=.005,
             shadow_scope='same policy draw and physical parity within declared float tolerances; diagnostic cost only',shadow_parity_max_abs=parity,
+            shadow_valid=shadow_valid,shadow_failures=shadow_failures,forensic_shadow_stop=bool(retain_shadow_stop and not shadow_valid),
             scientific_acceptance=False,optimizer_updates=0,training_authorized=False)
     # Compare only on the identical, clean opportunity prefix. Do not allow
     # a longer fallen trajectory or recontact after loss to inflate a margin.
