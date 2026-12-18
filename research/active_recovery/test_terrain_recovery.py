@@ -983,20 +983,21 @@ class TerrainRecoveryTest(unittest.TestCase):
 
     def test_transfer_credit_sustained_and_nonrepeatable(self):
         from .terrain_recovery import b3_transfer_credit
-        initial=(.50,-.8,np.zeros((2,7),np.float32),np.zeros(7,np.float32),np.array([.7,.3]),
-                 (np.zeros(2),.16,.10),np.array([.16,.16]))
+        initial=(.50,-.8,np.zeros((2,8),np.float32),np.zeros(8,np.float32),np.array([.7,.3]),
+                 (np.zeros(2),.16,.10,np.zeros((4,3)),.50,np.array([0.,1.]),0.,.03),np.array([.16,.16]))
         def step(history,**changes):
             args=dict(active=True,height=.65,previous_height=.50,up=.95,feet=np.array([.6,.4]),
                       shins=np.zeros(2),foot_up=np.ones(2),plant=0,support=True,shin_gap=0.,shin_radius=.08,
-                      shin_speed=0.,com_xy=np.array([.16,0.]),stance_xy=np.zeros(2),knee_z=.25,dt=.02)
+                      shin_speed=0.,free_xyz=np.array([-.50,0.,0.]),com_xy=np.array([.16,0.]),stance_xy=np.zeros(2),knee_z=.25,dt=.02)
             return b3_transfer_credit(np,history,**dict(args,**changes))
+        # Sustained inward movement permits rise and turn, with separate approach credit.
         history=initial
         for i in range(3):
-            history,r=step(history,feet=np.array([.7,0.]),shins=np.array([0.,.3]))
-            np.testing.assert_allclose(r,[.10,.10,0.,0.,0.,0.,0.] if i==2 else np.zeros(7))
+            history,r=step(history,com_xy=np.array([.12,0.]),feet=np.array([.7,0.]),shins=np.array([0.,.3]))
+            np.testing.assert_allclose(r,[.10,.05,0.,0.,0.,0.,.00625,0.] if i==2 else np.zeros(8))
         for i in range(3):
             history,r=step(history)
-            np.testing.assert_allclose(r,[0.,0.,.10,.05,0.,0.,0.] if i==2 else np.zeros(7))
+            np.testing.assert_allclose(r,[0.,0.,.10,.05,0.,0.,0.,0.] if i==2 else np.zeros(8))
         for ok in (False,True,True,True):
             history,r=step(history,support=ok)
             np.testing.assert_array_equal(r,0.)
@@ -1013,7 +1014,7 @@ class TerrainRecoveryTest(unittest.TestCase):
             for i in range(3):
                 history,r=step(history,plant=plant,height=.50,feet=np.roll([1.,0.],plant),
                     foot_up=np.roll([1.,-.8],plant))
-                np.testing.assert_allclose(r,[0.,0.,0.,0.,.05 if i==2 else 0.,0.,0.])
+                np.testing.assert_allclose(r,[0.,0.,0.,0.,.05 if i==2 else 0.,0.,0.,0.])
             history=initial
             # A transient zero or a zero without clearance is not knee lift.
             for i,(load,shin,gap) in enumerate([(.85,.15,0.)]*3+[(.85,0.,.01),(.85,.15,0.)]+
@@ -1021,7 +1022,7 @@ class TerrainRecoveryTest(unittest.TestCase):
                 history,r=step(history,plant=plant,height=.50,shin_gap=gap,
                     feet=np.roll([load,0.],plant),shins=np.roll([0.,shin],plant),
                     foot_up=np.roll([1.,-.8],plant))
-                np.testing.assert_allclose(r,[0.,0.,0.,0.,.025 if i==2 else 0.,.025 if i==10 else 0.,0.])
+                np.testing.assert_allclose(r,[0.,0.,0.,0.,.025 if i==2 else 0.,.025 if i==10 else 0.,0.,0.])
             history=initial
             # Contact with shin support, interrupted unloading, then stable
             # transfer. Repeating the same landing cannot pay again.
@@ -1029,22 +1030,22 @@ class TerrainRecoveryTest(unittest.TestCase):
                 history,r=step(history,plant=plant,height=.50,
                     feet=np.roll([.55,.20],plant),shins=np.roll([0.,shin],plant),
                     foot_up=np.roll([1.,.75],plant))
-                np.testing.assert_allclose(r,[0.,0.,.06 if i==2 else 0.,.03 if i==8 else 0.,0.,0.,0.])
+                np.testing.assert_allclose(r,[0.,0.,.06 if i==2 else 0.,.03 if i==8 else 0.,0.,0.,0.,0.])
             history=initial
             for angle,expected in ((-.6,.2),(-.3,.3),(-.6,0.),(-.3,0.)):
                 for _ in range(3):
                     history,r=step(history,plant=plant,height=.50,
                         feet=np.roll([.7,0.],plant),shins=np.roll([0.,.3],plant),
-                        foot_up=np.roll([1.,angle],plant))
+                        com_xy=np.array([.12,0.]),foot_up=np.roll([1.,angle],plant))
                 self.assertEqual(r[0]+r[2]+r[3],0.)
-                self.assertAlmostEqual(float(r[1]),.10*expected/1.8)
+                self.assertAlmostEqual(float(r[1]),.05*expected/1.8)
             self.assertEqual(r[1],0.)
             self.assertAlmostEqual(float(history[3][1]),.5/1.8)
         for load in (.05,.25):
             history=initial
             for _ in range(3):
-                history,r=step(history,feet=np.array([load,0.]),shins=np.array([0.,1-load]))
-            np.testing.assert_allclose(r,[.10*load/.7,.10*load/.25,0.,0.,0.,0.,0.])
+                history,r=step(history,com_xy=np.array([.12,0.]),feet=np.array([load,0.]),shins=np.array([0.,1-load]))
+            np.testing.assert_allclose(r,[.10*load/.7,.05*load/.25,0.,0.,0.,0.,.00625*load/.7,0.])
 
         # Compare genuine closure with a sliding stance foot and outward drift.
         for plant in (0,1):
@@ -1058,11 +1059,28 @@ class TerrainRecoveryTest(unittest.TestCase):
                         feet=np.roll([.85,0.],plant),shins=np.roll([0.,.15],plant),knee_z=.10)
                 self.assertEqual(r[0],0.)  # pelvis rise alone
                 self.assertAlmostEqual(float(r[6]),.05*.004/.16*.75 if mode=='inward' else 0.)
-                self.assertAlmostEqual(float(r[4]),.0125 if mode=='outward' else .025)
+                self.assertAlmostEqual(float(r[4]),dict(inward=.025,slide=.025*.03/.042,outward=0.)[mode])
+            # Isolated rotation/rise and stance slip do not advance the free foot.
+            for x,slip,lat in ((-.50,0.,0.),(-.55,0.,0.),(-.50,-.05,0.),
+                               (-.45,.05,0.),(-.45,0.,0.),(-.45,0.,.03)):
+                history=initial
+                for i in range(6):
+                    history,r=step(history,plant=plant,free_xyz=np.array([x,0.,0.]),
+                        stance_xy=np.array([slip,0.]),com_xy=np.array([.16,lat]),
+                        feet=np.roll([.7,0.],plant),shins=np.roll([0.,.3],plant))
+                    if x<=-.50 or slip or (i!=2 and not (i==3 and lat)):
+                        np.testing.assert_allclose(r,0.,atol=1e-8)
+                    else:
+                        # The first window includes outward velocity. Once it
+                        # stops, only the improvement to the record can pay.
+                        first=.005*.03/(.03+lat+np.hypot(.16,lat)-.16)
+                        self.assertAlmostEqual(float(r[7]),first if i==2 else .0025-first)
+                        self.assertGreater(r[0],0.)
+                        self.assertGreater(r[1],0.)
             for speed,expected in ((-.5,0.),(0.,.00625),(.5,.0125)):
                 history=initial
                 for _ in range(3):
-                    history,r=step(history,plant=plant,shin_gap=.01,shin_speed=speed,
+                    history,r=step(history,plant=plant,com_xy=np.array([.12,0.]),shin_gap=.01,shin_speed=speed,
                                    feet=np.roll([1.,0.],plant),knee_z=.115)
                 self.assertAlmostEqual(float(r[0]),.01)
                 self.assertAlmostEqual(float(r[5]),expected)

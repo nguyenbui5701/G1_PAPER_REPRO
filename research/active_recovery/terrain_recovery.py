@@ -1054,14 +1054,14 @@ def b3_state_potential(xp,w,loads,*,kneel=True,foot_up=None):
         loads['terrain_bodyweight_n'],kneel=kneel,foot_up=foot_up)
 
 
-B3_CREDIT_CAPS=dict(rise=.10,turn=.10,placement=.10,unloading=.05,shift=.05,clearance=.05,approach=.05)
+B3_CREDIT_CAPS=dict(rise=.10,turn=.05,placement=.10,unloading=.05,shift=.05,clearance=.05,approach=.05,reach=.05)
 
 
 def b3_transfer_credit(xp,history,*,active,height,previous_height,up,feet,shins,foot_up,plant,support,
-                       shin_gap,shin_radius,shin_speed,com_xy,stance_xy,knee_z,dt):
+                       shin_gap,shin_radius,shin_speed,com_xy,stance_xy,knee_z,dt,free_xyz):
     """Return separate increments of sustained records, in bodyweight units for loads."""
     initial,start_up,previous,peak,baseline,origin,last_dist=history
-    start_xy,start_dist,start_knee=origin
+    start_xy,start_dist,start_knee,targets,start_error,lateral,start_lat,width=origin
     # Both distances must improve. Sliding the foot under a stationary COM
     # cannot earn approach credit. Positive rate means closing in m/s.
     dist=xp.stack((xp.linalg.norm(com_xy-start_xy),xp.linalg.norm(com_xy-stance_xy)))
@@ -1076,7 +1076,20 @@ def b3_transfer_credit(xp,history,*,active,height,previous_height,up,feet,shins,
     stance=xp.clip(feet[plant]/.25,0.,1.)
     start_foot,start_shin=baseline
     maintained=xp.clip(feet[plant]/xp.maximum(start_foot,.01),0.,1.)
-    approach=approach*maintained
+    # A sliding stance foot cannot drag the target toward the other foot.
+    # Use the same training reference for the fixed and live distances.
+    slip=stance_xy-start_xy
+    delta=free_xyz-targets
+    live=delta-xp.concatenate((slip,xp.zeros_like(slip[:1])))
+    error=xp.min(xp.maximum(xp.linalg.norm(delta,axis=1),xp.linalg.norm(live,axis=1)))
+    gain=xp.maximum(start_error-error,0.)
+    # Use the foot half-width as a length scale, not a contact threshold.
+    drift=xp.maximum(xp.abs((com_xy-start_xy)@lateral)-start_lat,0.)
+    balance=width/(width+drift+xp.linalg.norm(slip)+dt*xp.maximum(-inward,0.))
+    approach=approach*maintained*balance
+    reach=maintained*balance*xp.clip(gain/xp.maximum(start_error,width),0.,1.)
+    progress=xp.maximum(gain,xp.maximum(start_dist-xp.max(dist),0.))
+    coordination=balance*xp.clip(progress/width,0.,1.)
     # A rising pelvis alone can rotate the thigh over a stationary knee.
     common_lift=xp.minimum(height-initial,knee_z-start_knee)
     rise=maintained*xp.clip(common_lift/xp.maximum(.65-initial,.01),0.,1.)
@@ -1091,9 +1104,12 @@ def b3_transfer_credit(xp,history,*,active,height,previous_height,up,feet,shins,
     # original stance foot as well as unloading of the opposite shin.
     shifted=xp.minimum(feet[plant]-start_foot,start_shin-shins[free])
     shift=xp.where(shins[plant]<=.01,xp.clip(shifted/xp.maximum(start_shin,.01),0.,1.),0.)
-    # Discount load spikes during outward drift. Keep shift distinct from
-    # approach so that stable weight transfer still has a learning signal.
-    shift=shift*xp.clip(1.+xp.minimum(inward,0.)/.40,0.,1.)
+    # Load alone can earn credit during a stable transfer. During drift
+    # require actual foot advance. Neither rotation nor rise pays in isolation.
+    shift=shift*balance*xp.where((inward>=0)&(xp.max(dist)<=start_dist),1.,
+                                xp.clip(gain/width,0.,1.))
+    rise=rise*coordination
+    turn=turn*coordination
     # Require real separation. Limit the speed term to the measured gap,
     # so a fast near-contact transient cannot substitute for lifting.
     gap=xp.maximum(shin_gap,0.)
@@ -1101,7 +1117,7 @@ def b3_transfer_credit(xp,history,*,active,height,previous_height,up,feet,shins,
     clearance=xp.where((xp.sum(shins)<=.01)&(xp.sum(feet)>=.5),
                        stance*xp.clip(lift/shin_radius,0.,1.),0.)
     score=xp.where(valid&oriented&(height>=previous_height),
-                   xp.stack((rise,turn,placement,unloading,shift,clearance,approach)),0.).astype(xp.float32)
+                   xp.stack((rise,turn,placement,unloading,shift,clearance,approach,reach)),0.).astype(xp.float32)
     best=xp.maximum(peak,xp.minimum(score,xp.min(previous,axis=0)))
     increments=(best-peak)*xp.asarray(tuple(B3_CREDIT_CAPS.values()),xp.float32)
     return (initial,start_up,xp.stack((previous[1],score)),best,baseline,origin,dist),increments
@@ -1331,6 +1347,22 @@ def build_native_environment(root,config,claim,*,recovery=False,evaluation=None,
                 if transfer_reward:
                     self._bridge_knees=jp.asarray([self.mj_model.joint(side+'_knee_joint').id
                                                    for side in ('left','right')])
+                    # Same-side asymmetric starts from the pinned mixed training bank.
+                    model=self.mj_model
+                    ref=mujoco.MjData(model)
+                    ids=np.asarray(self._feet_geom_id)
+                    offsets=np.empty((2,4,3),np.float32)
+                    for i,q in enumerate(qbank[8:16]):
+                        side=i//4
+                        ref.qpos[:]=q
+                        mujoco.mj_kinematics(model,ref)
+                        delta=ref.geom_xpos[ids[1-side]]-ref.geom_xpos[ids[side]]
+                        axis=ref.geom_xmat[ids[side]].reshape(3,3)[:2,0]
+                        x,y=axis/np.linalg.norm(axis)
+                        offsets[side,i%4]=(x*delta[0]+y*delta[1],x*delta[1]-y*delta[0],delta[2])
+                    h.require(np.isfinite(offsets).all() and np.all(offsets[0,:,1]<0)
+                              and np.all(offsets[1,:,1]>0),'CP3_TRAIN_FOOT_OFFSETS')
+                    self._bridge_offsets=jp.asarray(offsets)
                 bank_match=fallen_bank.get('model_sha256')==model_receipt['model_sha256']
                 if cp3_transfer and recovery_mode=='crouch':
                     bank_match=fallen_bank.get('model_sha256')==model_receipt['pd_reference_model_sha256']
@@ -1539,9 +1571,19 @@ def build_native_environment(root,config,claim,*,recovery=False,evaluation=None,
                                 jp.stack((loads['terrain_left_normal_n'],loads['terrain_right_normal_n']))[1-free],
                                 jp.stack((loads['terrain_left_shin_n'],loads['terrain_right_shin_n']))[free]
                             ))/loads['terrain_bodyweight_n']
-                            stance_xy=s.data.geom_xpos[jp.asarray(self._feet_geom_id)[1-free],:2]
-                            distance=jp.linalg.norm(s.data.subtree_com[0,:2]-stance_xy)
-                            origin=(stance_xy,distance,s.data.xanchor[self._bridge_knees[free],2])
+                            ids=jp.asarray(self._feet_geom_id)
+                            stance=ids[1-free]
+                            anchor=s.data.geom_xpos[stance]
+                            axis=s.data.geom_xmat[stance].reshape(3,3)[:2,0]
+                            x,y=axis/jp.maximum(jp.linalg.norm(axis),1e-6)
+                            lateral=jp.stack((-y,x))
+                            ref=self._bridge_offsets[1-free]
+                            targets=anchor+jp.stack((x*ref[:,0]-y*ref[:,1],y*ref[:,0]+x*ref[:,1],ref[:,2]),axis=1)
+                            error=jp.min(jp.linalg.norm(s.data.geom_xpos[ids[free]]-targets,axis=1))
+                            rel=s.data.subtree_com[0,:2]-anchor[:2]
+                            distance=jp.linalg.norm(rel)
+                            origin=(anchor[:2],distance,s.data.xanchor[self._bridge_knees[free],2],
+                                    targets,error,lateral,jp.abs(rel@lateral),self.mjx_model.geom_size[stance,1])
                             n_credit=len(B3_CREDIT_CAPS)
                             credit=(w['height'],foot_up[free],jp.zeros((2,n_credit),jp.float32),
                                     jp.zeros(n_credit,jp.float32),baseline,origin,jp.stack((distance,distance)))
@@ -1792,6 +1834,7 @@ def build_native_environment(root,config,claim,*,recovery=False,evaluation=None,
                                     plant=jp.maximum(plant,0),
                                     feet=jp.stack((metrics['terrain_left_normal_n'],metrics['terrain_right_normal_n']))/bw,
                                     shins=jp.stack((metrics['terrain_left_shin_n'],metrics['terrain_right_shin_n']))/bw,
+                                    free_xyz=s.data.geom_xpos[jp.asarray(self._feet_geom_id)[free]],
                                     com_xy=s.data.subtree_com[0,:2],
                                     stance_xy=s.data.geom_xpos[jp.asarray(self._feet_geom_id)[1-free],:2],
                                     knee_z=s.data.xanchor[self._bridge_knees[free],2],
