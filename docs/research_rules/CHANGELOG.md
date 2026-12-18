@@ -1746,3 +1746,7 @@ Evidence-only source preparation; no governance revision, marker issuance, numer
 
 ### 2026-12-18 — B2-SEARCH evidence closure and proposed contact curriculum
 Read-only exact-owner archive review and mapping replay; no governance revision, numerical treatment, marker, native or training authority; historical diagnostic and training routes untouched.
+
+
+### 2026-12-18 — B3-CONTACT-R1 isolated CPU planner
+Owner source GO, new bounded contact-trajectory diagnostic and tests, no governance version change or legacy marker/runtime change. CPU execution subject to separate owner digest; no automatic SGD.
