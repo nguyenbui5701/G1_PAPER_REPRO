@@ -1918,3 +1918,7 @@ Source 9dc9fbc6147ae7c2ef49793b69b424603584973e. /data/nguyenbui/iarl/iarl_v1_cp
 ## 2026-12-18 ICT — CP3 frozen native check preparation
 
 CP3 bridge preflight uses CPU receipt 9cb3eaff4697cc3f44321fa6b785f92ed1871a88caac4b4be5d143e9b20c5c8e and policy e5aa45d274b5b4b0bfd187287613d5bcfba37d86f73f9ff2c9a2dc8efbc2940f from confirmation archive fc607ccc65e5f2af928e5652612e239adbe7689f63d7475d9256a11f962a76c1. Await Owner B3_CP3_RESULT_ARCHIVE.
+
+## 2026-12-18 ICT — CP3 native lifecycle result
+
+/data/nguyenbui/iarl/iarl_v1_cp3_native_e5f10639ef22ef1a73df58a4e225a6ee13fec78b.tar.gz SHA256 76d4c31d725029fa948a979646a931ecfdd85efceecec3c409ef5200082b6220. reset.npz ad66b465b84070c230bb0dc455be152aecfafbe0ada5fd729bc8c88acb84f423. controls.npz 5730986aa66766971ba8325c9a84115749e2b87e27cbf6b3c6cc70b3ac96880f. Post-AutoReset state equality was checked in the worker and is not independently reconstructible from these traces.

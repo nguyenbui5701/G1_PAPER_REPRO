@@ -1685,3 +1685,7 @@ Checked whether the original bounded bridge builder can settle new poses on CP3/
 ## 2026-12-18 ICT — CP3 frozen native check preparation
 
 Reused configure_recovery_contact, environment_factory, balanced_keys and b_native_smoke. The CPU receipt and frozen policy are pinned. Fail closed on model drift, mismatched starts, invalid support, excess, early terminal or history restoration error. Preserve the archive on STOP. Roll back this scoped commit without modifying old banks.
+
+## 2026-12-18 ICT — CP3 native lifecycle result
+
+Reviewed the Owner archive against the pinned plan, original slot, CP3 weights, CPU banks and nested file digests. The check took 85 s. Forty-one VRAM samples peaked at 879 MiB, with 907 MiB at exit. All stored arrays finite despite two JAX cast overflow warnings of unresolved origin. Train lane 0 lost 1.567 mm height but maintained correct support. No runtime retry.
