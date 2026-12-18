@@ -1821,3 +1821,7 @@ Verified B2 archive and source blob 903dfc75eff94ee03832e24059cfe33d07e071f5 aga
 
 ### B2-DYNAMIC evidence closure / SEARCH held (2026-12-18)
 Dynamic archive exact 47607450d45d5f8607a091ab45401ba700e914cf535f1d02cf4ea2bc0fb25ca2; source b9c80f28fc01f7e26c3fe80cb7c603f0baabc681; physical HOLD, no replay. Source delta existing stage_b_consolidated.py and focused test file; 51 PASS / 16 SKIP of 67 discovered (historical archives absent), real dynamic retained slot and outer archive readback PASS; no JAX installed locally, no native or PPO or GitHub push by SA; launcher mock is not native proof. Owner reviews exact source patch/one-use plan before any native. Historical source/marker ABI unchanged.
+
+
+### B2-SEARCH receipt review / held B3-CONTACT proposal — 2026-12-18
+Read-only owner archive reader and independent NumPy re-evaluation implemented in existing stage_b_consolidated.py and focused tests. No new launcher/native/SGD; no changes to policy, terrain_recovery.py, runtime, reward, mapping, PD, physics, bank, root governance or old gates. Exact search plus dynamic and B2 receipt regression run locally: 70 discovered, 54 passed, 16 skipped (unavailable historical owner archives); Python compile PASS. Decision HOLD CP3 PPO, no additional blind search; owner review required for contact-trajectory/curriculum design and separate numerical/native authority. Source patch relative to actual 9b356be82a82e2d1910791045bff780548240e03; no remote push by SA. Rollback reviewed revert, not source reset or force push.

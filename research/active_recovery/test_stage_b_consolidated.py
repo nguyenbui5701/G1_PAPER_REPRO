@@ -774,4 +774,38 @@ class LoadedSearchTest(unittest.TestCase):
 
 
 
+class SearchRetainedReviewTest(unittest.TestCase):
+    def test_reject_wrong_archive_pin(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            p=Path(tmp)/'invalid.tar.gz';p.write_bytes(b'not owner bytes')
+            with self.assertRaisesRegex(RuntimeError,'REVIEW_OUTER_SHA'):
+                b.search_review_members(p,b.SEARCH_RESULT_OUTER_SHA,b.SEARCH_RESULT_INNER,
+                    b.SEARCH_RESULT_INNER_SHA,{'plan.json'})
+
+    def test_nonfinite_npz_rejected(self):
+        import numpy as np,io
+        f=io.BytesIO();np.savez(f,value=np.array([np.inf]))
+        with self.assertRaisesRegex(RuntimeError,'REVIEW_NONFINITE'):
+            b.search_review_npz(f.getvalue())
+
+    def test_exact_owner_search_review(self):
+        import numpy as np
+        a=os.environ.get('B2_SEARCH_ARCHIVE');d=os.environ.get('B2_DYNAMIC_ARCHIVE')
+        if not a or not d:self.skipTest('owner archives not configured')
+        r=b.review_search_receipt(a,d)
+        self.assertTrue(r['receipt_valid']);self.assertEqual(r['new_native_controls'],0)
+        self.assertEqual(r['counts'],dict(search_initial=1280,search_refine=1280,validation=0))
+        self.assertFalse(r['training_authorized']);self.assertEqual(r['discovery_null'],[False,False])
+        self.assertEqual([m['rows'] for m in r['mapping_replay']],[626,761])
+        self.assertTrue(all(m['max_error_rad']<1e-6 for m in r['mapping_replay']))
+        self.assertEqual([x['plant'] for x in r['physical']],[1,1])
+        self.assertEqual([x['clean_clearance_endpoint_count'] for x in r['physical']],[0,0])
+        self.assertEqual([x['best_fixed_approach_from_control1_mm'] for x in r['physical']],[0.,0.])
+        np.testing.assert_allclose([x['chosen_trace'][3]['live_recession_mm'] for x in r['physical']],
+            [61.615,66.898],atol=.002,rtol=0)
+        self.assertEqual([x['first_exceed_control'] for x in r['numerical_null'] if x['metric']=='qvel'],[[21,29]])
+        self.assertEqual(r['decision'],'HOLD_CP3_PPO_REDESIGN_CONTACT_CURRICULUM')
+
+
 if __name__=='__main__':unittest.main(verbosity=2)

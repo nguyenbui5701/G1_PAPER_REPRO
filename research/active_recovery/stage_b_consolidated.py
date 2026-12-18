@@ -2656,6 +2656,194 @@ def search_native(rt,api,slot,plan,spec,env,task,init,arrays,parent,reference):
         scope='closed-loop frozen deterministic Actor, bounded action residual only, two discovery/four distinct training repeats; simulator only'))
 
 
+# Read-only evidence closure. These are the exact consumed owner receipts,
+# not a generic launcher or an authorization to run another search.
+SEARCH_RESULT_OUTER_SHA='717e2c577f7f168565f87cdfcf4581388264f04e59847c40344e5d1a9d15789d'
+SEARCH_RESULT_INNER='iarl_v1_loaded_b2_search_check_SMnRgetg.tar.gz'
+SEARCH_RESULT_INNER_SHA='2fab89178b0c4860a8c7a4afceb233f6a9130461a6c11573c9a1eb64ca858382'
+SEARCH_RESULT_DIGEST='b88c9c12b89f0c4ca625d260028b44c90213b4e6060d2a4b8d2caf75b3b5dbf2'
+SEARCH_RESULT_SOURCE='9b356be82a82e2d1910791045bff780548240e03'
+
+
+def search_review_members(path,outer_sha,inner_name,inner_sha,paths):
+    """Exact archived bytes, selected regular members only; never extract."""
+    path=Path(path)
+    need(path.is_file() and not path.is_symlink() and path.stat().st_size<128*1024**2,'REVIEW_ARCHIVE')
+    blob=path.read_bytes()
+    need(digest(blob)==outer_sha,'REVIEW_OUTER_SHA')
+    def members(blob,paths,cap):
+        out={}
+        with tarfile.open(fileobj=io.BytesIO(blob),mode='r:gz') as t:
+            for m in t:
+                if m.name not in paths:continue
+                need(m.isfile() and m.name not in out and 0<m.size<=cap,'REVIEW_MEMBER')
+                out[m.name]=t.extractfile(m).read()
+        need(set(out)==set(paths),'REVIEW_MEMBERS')
+        return out
+    inner=members(blob,{inner_name},128*1024**2)[inner_name]
+    need(digest(inner)==inner_sha,'REVIEW_INNER_SHA')
+    return members(inner,paths,8*1024**2)
+
+
+def search_review_npz(data):
+    with np.load(io.BytesIO(data),allow_pickle=False) as z:
+        out={k:z[k] for k in z.files}
+    need(all(np.isfinite(v).all() for v in out.values()),'REVIEW_NONFINITE')
+    return out
+
+
+def search_mapping_replay(z,reset,model):
+    """Exact low-height mapping replay, same-state actor counterfactual only.
+    For pre-state height <= .53 m, center=anchor and span=1.25 regardless
+    of torso up; no nominal/default pose or unrecorded IMU reconstruction.
+    No dynamic counterfactual integration or action-authority intervention.
+    """
+    from .terrain_recovery import b3_support_transfer_target
+    jr=np.asarray(model['joint_range'],np.float32)
+    cr=np.asarray(model['ctrl_range'],np.float32)
+    need(jr.shape==cr.shape==(29,2),'REVIEW_MAPPING_ABI')
+    rows=[]
+    for l,i in enumerate(z['lanes']):
+        i=int(i);bw=float(reset['initial_metric__terrain_bodyweight_n'][i])
+        anchor=reset['initial_anchor'][i];errors=[];delta=[];ratio=[];zero=[];envelope=[]
+        for c in range(len(z['action'])):
+            for t in range(SEARCH_PULSE):
+                q=reset['initial_qpos'][i] if t==0 else z['qpos'][c,t-1,l]
+                v=reset['initial_qvel'][i] if t==0 else z['qvel'][c,t-1,l]
+                if q[2]>.53:continue
+                prev=reset['initial_ctrl'][i] if t==0 else z['target'][c,t-1,l]
+                if t==0:
+                    feet=np.array([reset['initial_metric__terrain_'+s+'_normal_n'][i] for s in ('left','right')])
+                    sh=np.array([reset['initial_metric__terrain_'+s+'_shin_n'][i] for s in ('left','right')])
+                else:
+                    feet=z['loads_bw'][c,t-1,l,:2]*bw;sh=z['loads_bw'][c,t-1,l,2:4]*bw
+                def mapped(action):
+                    return b3_support_transfer_target(np,anchor,anchor,prev,action,q[7:],v[6:],jr,cr,
+                        q[2],1.,t,feet,sh,bw,v[:3],v[3:6],exploration=True)
+                delivered=mapped(z['action'][c,t,l]);base=mapped(z['actor'][c,t,l])
+                errors.append(float(np.max(abs(delivered-z['target'][c,t,l]))))
+                if c in (0,16):
+                    # Per-joint independent target map at this recorded state.
+                    # Full normalized action interval is an algebraic envelope,
+                    # not a proposed action or physical rollout.
+                    lo=mapped(-np.ones(29));hi=mapped(np.ones(29))
+                    need(np.all(lo<=hi+1e-9),'REVIEW_MAPPING_MONOTONE')
+                    envelope.append(dict(candidate=c,pre_control=t,
+                        full_target_span_rad=(hi[:15]-lo[:15]).tolist()))
+                a=abs(z['action'][c,t,l]-z['actor'][c,t,l]);mask=a>1e-5
+                d=abs(delivered-base)[mask]
+                delta.extend(d.tolist());ratio.extend((d/a[mask]).tolist());zero.extend((d<1e-6).tolist())
+        need(errors and delta and max(errors)<=1e-6,'REVIEW_MAPPING_REPLAY')
+        rows.append(dict(lane=i,rows=len(errors),max_error_rad=max(errors),joint_action_samples=len(delta),
+            same_state_target_rad_percentiles=np.percentile(delta,[50,95,100]).tolist(),
+            target_rad_per_action_percentiles=np.percentile(ratio,[50,95,100]).tolist(),
+            zero_target_fraction=float(np.mean(zero)),baseline_full_action_envelope=envelope))
+    return rows
+
+
+def search_review_physical(z,reset,model,chosen):
+    """Descriptive trajectory endpoints, explicitly relative to control 1.
+    Initial foot/CoM geometry not retained by SEARCH, so do not relabel as
+    exact reset-relative gains or pass a technically unqualified witness.
+    """
+    limit=np.asarray(model['joint_force_range'])
+    rows=[]
+    for l,i in enumerate(z['lanes']):
+        i=int(i);p=int(reset['initial_plant'][i]);f=1-p;c=int(chosen[l])
+        com=z['com'][:,:,l];foot=z['foot_xyz'][:,:,l,p,:2]
+        fixed=np.linalg.norm(com-foot[0,0],axis=-1)
+        live=np.linalg.norm(com-foot,axis=-1)
+        load=z['loads_bw'][:,:,l];gap=z['shin_gap'][:,:,l,f]
+        root=z['qpos'][:,:,l,2]-reset['initial_qpos'][i,2]
+        force=z['actuator_nm'][:,:,l]
+        clean=(z['live'][:,:,l]&z['valid'][:,:,l]&(z['done'][:,:,l]==0)&(z['fatal'][:,:,l]==0)&
+            (z['joint_excess'][:,:,l]<=1e-6)&(z['ctrl_excess'][:,:,l]<=1e-6)&(load[:,:,4]>=.5)&
+            (load[:,:,5]<=.01)&~z['other_active'][:,:,l].astype(bool)&
+            np.all((force>=limit[:,0]-.01)&(force<=limit[:,1]+.01),axis=-1))
+        clean=np.logical_and.accumulate(clean,axis=1)
+        def at(j,t):
+            return dict(control=t+1,fixed_recession_mm=float(1000*(fixed[j,t]-fixed[0,0])),
+                live_recession_mm=float(1000*(live[j,t]-live[0,0])),root_rise_mm=float(1000*root[j,t]),
+                stance_bw=float(load[j,t,p]),free_shin_bw=float(load[j,t,2+f]),
+                gap_mm=float(1000*gap[j,t]),stance_displacement_mm=float(1000*np.linalg.norm(foot[j,t]-foot[0,0])),
+                endpoint_clean_prefix=bool(clean[j,t]))
+        rows.append(dict(lane=i,pose=i//4+1,plant=p,candidates=len(com),chosen=c,
+            best_fixed_approach_from_control1_mm=float(1000*np.max(fixed[0,0]-fixed)),
+            best_live_approach_from_control1_mm=float(1000*np.max(live[0,0]-live)),
+            max_clean_shin_gap_mm=float(1000*np.max(np.where(clean,gap,-1.))),
+            clean_clearance_endpoint_count=int(np.count_nonzero(clean&(gap>.001)&(load[:,:,2+f]<=.01)&(load[:,:,p]>=.1))),
+            clean_prefix_counts={str(t+1):int(clean[:,t].sum()) for t in (7,15,23,29,39)},
+            baseline=[at(0,t) for t in (0,7,15,23,29,39)],
+            chosen_trace=[at(c,t) for t in (0,7,15,23,29,39)]))
+    return rows
+
+
+def review_search_receipt(search_archive,dynamic_archive):
+    """Independent CPU/NumPy evidence closure; never invokes native or SGD."""
+    s='b3_loaded_b2_search_'+SEARCH_RESULT_DIGEST+'/'
+    d=SEARCH_PRIOR+'/'
+    meta=('plan.json','complete.json','directional_report.json','loaded_fork.json','gpu.json','b0_null.json',
+          'directional_reset.npz','parent_binding.json','policy_003932160.msgpack')
+    raw=('search_initial.npz','search_refine.npz')
+    worker='iarl_v1_loaded_b2_search_check_SMnRgetg/'
+    worker_names=('source_head.txt','status.txt','process_status.txt','check_receipt.txt')
+    got=search_review_members(search_archive,SEARCH_RESULT_OUTER_SHA,SEARCH_RESULT_INNER,SEARCH_RESULT_INNER_SHA,
+        {s+k for k in meta+raw}|{worker+k for k in worker_names})
+    x={k:got[s+k] for k in meta+raw}
+    old=search_review_members(dynamic_archive,SEARCH_ARCHIVE_SHA,SEARCH_INNER,SEARCH_INNER_SHA,
+        {d+k for k in ('plan.json','loaded_fork.json','directional_reset.npz')})
+    pin=lambda b:dict(bytes=len(b),sha256=digest(b))
+    plan,end,rep,binding,gpu,fork=(json.loads(x[k]) for k in ('plan.json','complete.json','directional_report.json','parent_binding.json','gpu.json','loaded_fork.json'))
+    need(digest(x['plan.json'])==SEARCH_RESULT_DIGEST and plan['source']==SEARCH_RESULT_SOURCE and
+         plan['schema']=='B3_LOADED_B2_SEARCH_1' and got[worker+'source_head.txt'].decode().strip()==SEARCH_RESULT_SOURCE and
+         'EXIT_CODE=0' in got[worker+'status.txt'].decode() and 'worker_rc=0' in got[worker+'process_status.txt'].decode() and
+         'PLAN_DIGEST='+SEARCH_RESULT_DIGEST in got[worker+'status.txt'].decode() and
+         'HOLD_SEARCH_NO_WITNESS ZERO_SGD' in got[worker+'check_receipt.txt'].decode(),'REVIEW_RECEIPT')
+    need(end['status']==rep['recommended']=='HOLD_SEARCH_NO_WITNESS' and
+         end['counts']==rep['counts']==dict(search_initial=1280,search_refine=1280,validation=0) and
+         end['optimizer_updates']==end['new_training_steps']==rep['optimizer_updates']==0 and
+         not end['training_authorized'] and not rep['training_authorized'] and not rep['scientific_acceptance'] and
+         not rep['validation'] and end['report']==pin(x['directional_report.json']) and
+         end['fork']==rep['trace']==pin(x['loaded_fork.json']) and end['gpu']==pin(x['gpu.json']) and
+         end['null']==pin(x['b0_null.json']) and set(rep['raw'])==set(raw) and
+         all(pin(x[k])==rep['raw'][k] for k in raw),'REVIEW_SCOPE')
+    need(all(pin(old[d+k])==SEARCH_PINS[k] for k in ('plan.json','loaded_fork.json','directional_reset.npz')) and
+         plan['parent']==binding['policy']==json.loads(old[d+'plan.json'])['parent'] and
+         pin(x['policy_003932160.msgpack'])=={k:plan['parent'][k] for k in ('bytes','sha256')} and
+         plan['model']==binding['model']==json.loads(old[d+'plan.json'])['model'],'REVIEW_ANCESTRY')
+    model=json.loads(old[d+'loaded_fork.json'])
+    reset=search_review_npz(x['directional_reset.npz']);prev=search_review_npz(old[d+'directional_reset.npz'])
+    need(all(np.array_equal(reset[k],prev[k]) for k in ('initial_seed_index','initial_rng','initial_anchor','initial_qpos','initial_qvel','initial_ctrl')) and
+         fork['joint_names']==model['joint_names'] and fork['plant']==reset['initial_plant'].tolist(),'REVIEW_RESET')
+    zz=[search_review_npz(x[k]) for k in raw]
+    for z in zz:
+        need(z['qpos'].shape==(16,40,2,36) and z['action'].shape==(16,40,2,29) and
+             z['lanes'].tolist()==list(SEARCH_DISCOVERY) and z['permutation'].tolist()==[0,1] and
+             np.all(z['coeff'][0]==0) and np.array_equal(z['action'][:,24:],z['actor'][:,24:]) and
+             np.max(abs(z['action']-z['actor']))<=SEARCH_AMPLITUDE+1e-6,'REVIEW_TRACE')
+    null=[]
+    for k,cap in LOADED_R2_NULL.items():
+        spread=abs(zz[0][k][0].astype(float)-zz[1][k][0].astype(float)).reshape(40,2,-1).max(-1)
+        null.append(dict(metric=k,cap=cap,peak=spread.max(0).tolist(),
+            first_exceed_control=[int(ix[0]+1) if len(ix) else None for ix in (np.flatnonzero(spread[:,l]>cap) for l in range(2))]))
+    null_ok=search_null([{k:v[0] for k,v in z.items() if k not in ('coeff','lanes','permutation')} for z in zz])
+    need(null_ok.tolist()==rep['search']['discovery_null']==[False,False] and rep['search']['discovery_witness']==[False,False],
+         'REVIEW_NULL')
+    z={k:np.concatenate([a[k] for a in zz],axis=0) if k not in ('lanes','permutation') else zz[0][k] for k in zz[0]}
+    # The first 32 traces contain two exact baseline requests, not 32 independent tests.
+    mapping=search_mapping_replay(z,reset,model)
+    physical=search_review_physical(z,reset,model,rep['search']['chosen_index'])
+    return dict(schema='B2_SEARCH_RETAINED_REVIEW_1',source=SEARCH_RESULT_SOURCE,digest=SEARCH_RESULT_DIGEST,
+        receipt_valid=True,counts=end['counts'],gpu=gpu,raw_verified=len(raw),npz_finite=3,
+        numerical_null=null,discovery_null=null_ok.tolist(),mapping_replay=mapping,physical=physical,
+        scientific_acceptance=False,training_authorized=False,optimizer_updates=0,new_native_controls=0,
+        decision='HOLD_CP3_PPO_REDESIGN_CONTACT_CURRICULUM',
+        qualification='descriptive control endpoints only; no reset-relative COM proof, no numerical null relaxation',
+        caveats=['both discovery lanes right stance; pose and side confounded','no independent validation dispatched',
+            'same-state actor target contrast is not a simulated alternative trajectory',
+            'no claim of global uncontrollability or hardware feasibility'])
+
+
 def cp3_directional_check(digest_arg=None, *, r3=False, r4=False, loaded=False, loaded_r2=False, loaded_r3=False, loaded_b2=False, loaded_dynamic=False, loaded_search=False):
     """Single frozen native check; separate digest from the historical PPO route."""
     from . import terrain_runtime as rt
@@ -3133,6 +3321,8 @@ def directional_native(rt,api,slot,plan,spec,bank,parent,*,loaded_reference=None
 
 
 if __name__=='__main__':
+    if len(sys.argv)==4 and sys.argv[1]=='--review-b2-search':
+        print(json.dumps(review_search_receipt(sys.argv[2],sys.argv[3]),indent=2,sort_keys=True));sys.exit(0)
     if sys.argv[1:]==['--cp3-loaded-b2-search-plan']:
         cp3_directional_check(loaded_search=True);sys.exit(0)
     if len(sys.argv)==3 and sys.argv[1]=='--cp3-loaded-b2-search-check':
