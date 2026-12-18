@@ -1990,3 +1990,8 @@ Read-only comparison of roCFbTvQ and WXEAQgQi training.json, reset_group_00 and 
 ## 2026-12-18 ICT — Frozen knee recontact verification
 
 /data/nguyenbui/iarl/b3_joint_evidence_FmUrOWgJ.tar.gz SHA256 4d2fc0c8b1847df805d9eddf88a233e19bfcef7cfb7fa927990ddbcbdea2194d. Input roCFbTvQ SHA256 712c51012cc41d91c52a6729e64fa20e4ffbd0d500b87af0467c38f342e7a5dd. Projection method 19abce5302d7d922a5db183646f3f8b6817be86e929aa1235538e9495b7aaea0. See contact, detail, mechanism, jac and hip logs. No old authority reused.
+
+
+### B3 CP3 supported transfer, rise and clearance — 2026-12-18
+
+/data/nguyenbui/iarl/b3_coord_qDqqNNzF/SHA256SUMS SHA256 2fa5b366631f4aa499f8e747fc2d625b6ae025a4bac59e72dd77cbb7a3b71e19. Input b3_joint_evidence_FmUrOWgJ.tar.gz SHA256 4d2fc0c8b1847df805d9eddf88a233e19bfcef7cfb7fa927990ddbcbdea2194d. Use corrected.log and *_corrected.npz with per-lane masses, superseding nominal-mass comparison.log. Maximum COM error 1.85e-7 m, gap error 2.22e-7 m and capsule speed vs point Jacobian error below 1.1e-15 m/s on reconstructed states. Retained scoring only.

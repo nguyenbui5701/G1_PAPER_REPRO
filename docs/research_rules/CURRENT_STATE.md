@@ -1813,3 +1813,8 @@ Owner requested joint review of shin unloading and knee release. Source 03cede5f
 ## 2026-12-18 ICT — Frozen knee recontact verification
 
 Frozen CP3 and B3_R2_R5 matched 16 resets. All six early B3-R2 zero-load samples at controls 10–14 recurred. Measured 0.0022–0.0344 mm clearance at those samples with recontact 2 ms later. The COM projection was 130–165 mm from the stance box center and moving away. No leg torque saturation. Later trajectories diverged from the original archive.
+
+
+### B3 CP3 supported transfer, rise and clearance — 2026-12-18
+
+Source 821e591a. On retained CP3 and B3_R2_R5, supported simultaneous rise credit reached 12/16 each. Approach and sustained clearance reached 0/16 each. Old trajectories drift outward. No behavioral improvement established.

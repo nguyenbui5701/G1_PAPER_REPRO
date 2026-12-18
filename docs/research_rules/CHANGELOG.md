@@ -1678,3 +1678,8 @@ Edited existing CP3 bridge reward, contact measurements, plan, evaluation trace 
 ## 2026-12-18 ICT — Frozen knee recontact verification
 
 Recorded one matched knee verification and attribution. No production source, launcher, training or acceptance changes.
+
+
+### B3 CP3 supported transfer, rise and clearance — 2026-12-18
+
+Edited existing B3 transfer history and credit in 821e591a. Allocate 0.05 from turn to COM approach relative to both fixed and live stance foot, discount outward shift, couple rise to knee and retained load, use signed lower shin capsule speed with positive gap. Revert source commit for previous behavior.

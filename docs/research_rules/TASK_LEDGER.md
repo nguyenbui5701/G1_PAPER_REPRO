@@ -1757,3 +1757,8 @@ First regression expected zero for a full stance transfer without clearance. Cor
 ## 2026-12-18 ICT — Frozen knee recontact verification
 
 Owner-approved matched CUDA verification on 21f7f37c570b1cd54cac69bb0bf474654fb16637. 2 x 16 x 80 controls, 25600 physics substeps, 53 seconds, zero SGD. Shared reset identity matched. Passive substep outputs, no policy or physics edits. CPU kinematic cross-check of gap and first-order displacement. XLA cast warning, finite outputs. Historical later lane 15 tick 64 zero did not reproduce.
+
+
+### B3 CP3 supported transfer, rise and clearance — 2026-12-18
+
+821e591a tests whether stance load alone overstates transfer. Recomputed old/new credit on 2 × 16 × 80 retained controls. Mean rise credit fell from 0.00929/0.00932 to 0.000399/0.000395. Before support loss only 3/16 and 4/16 had any positive kneeling shin gap with shins unloaded and feet carrying at least half bodyweight. None sustained three samples. 101 CPU tests, generated PPO compilation and abstract mixed train/eval and kneel eval shapes passed. No new rollout or SGD.

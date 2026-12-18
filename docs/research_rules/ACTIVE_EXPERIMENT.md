@@ -2815,3 +2815,8 @@ Keep CP3. Test whether matching original stance load gain to the kneeling shin l
 ## 2026-12-18 ICT — Frozen knee recontact verification
 
 One-use Owner verification consumed. No further runtime or promotion. Hip pitch motion on the initially kneeling side contributed downward at all six early releases. This explains immediate recontact together with measured base and other joint motion. Mapping attenuates commands, but its causal effect on recovery has not been isolated. Preserve CP3 and avoid inferring a need for higher torque limits.
+
+
+### B3 CP3 supported transfer, rise and clearance — 2026-12-18
+
+Owner requested three coordinated bridge signals. Keep CP3, 0.50 cap, physics, PD, mapping, admission, success and termination fixed. Host checks complete. HOLD native and PPO pending separate authority. Sparse sustained approach and clearance remain a learning risk.
