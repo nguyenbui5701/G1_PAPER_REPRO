@@ -1838,3 +1838,7 @@ Matched retained CP3 and B3_R2_R5 at 80 controls. Pose 2 share of positive bridg
 ### B3 Directional-R2 — 2026-12-18
 
 Owner design GO: source preparation for matched frozen native learning admission. CP3, current directional reward, absolute budget 0.50, PD10, physics, banks and handoff unchanged. 16 training-bank resets (four per pose), 96 controls per arm, deterministic CP3, sampled CP3 and diagnostic anchor PD hold. Local 66 focused terrain tests and Python compile PASS; no native JAX/MJX/Brax, GPU or SGD. Historical coordinated PD trajectories do not establish dynamic reachability and are not a matched native policy arm. PPO HOLD pending owner-run check and separate authority.
+
+### B3 Directional-R2 native STOP and mixed-reset correction — 2026-12-18
+
+Owner archive ef476f27025164c65e8e35e0ddfc5e284ef5bc3f5dab6510d153b02590da8d0a verifies exact plan 9dbbb20d5a62e53b84e51d16e2caf6e6747671dfff4f30df8d95ed74b5c8020c, CP3 policy/model pins and generated PPO preparation. JAX backend gpu/cuda,cpu verified; peak sampled 770 MiB. STOP HARD30_CP3_TRANSFER_TRAIN_ONLY at constructor; zero physical resets, directional controls or optimizer updates. No hypothesis about Actor or reward tested. Repair 8030ca8c, tests 3b98683a: use mixed training environment and actual seed index sampler to select global bridge ids 16:19, four per id, no physics injection or guard relaxation. 68/68 focused local tests and compile passed; native retry not yet executed. PPO HOLD.
