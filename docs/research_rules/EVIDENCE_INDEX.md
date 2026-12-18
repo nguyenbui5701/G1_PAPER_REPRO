@@ -2011,3 +2011,7 @@ Source 48465ab2044ff3c8b1e3e2b328f9319c41d33e62. /data/nguyenbui/iarl/b3_transfe
 ### B3 directional feedback and pose accounting — 2026-12-18
 
 Source e5a202eb6f2a8317a1463daa2c5de7cdf2111f72. /data/nguyenbui/iarl/b3_direction_334pzZyW/SHA256SUMS SHA256 c6ccb80d91bccc4764dc00e19168b0753a64bf983ee5fd249326e13aa7c9983c. Matched replay uses indexed b3_joint_evidence_FmUrOWgJ and roCFbTvQ with pinned B2 training offsets. train.log uses b3_cp3_dynamic_mNcoiIIU archive ca1ba6c0b6b92cc053d4e87b63bde4b7cdd1e9af2fbe69c4036e146c08bbe97c. Diagnostic prefixes stop at other load, joint excess, low upright or insufficient support. No runtime approval.
+
+### B3 Directional-R2 — 2026-12-18
+
+Preparation only, base 8488616a15ce6f0d5b9028ecdf6a9a4e088fd735; source 8236ba988, test b805c0c3. 66 focused tests and compile PASS; no native receipt. Await /data/nguyenbui/iarl/b3_directional_r2_<check_sha256> containing plan, fork hashes, directional_trace.npz, directional_report.json, ppo_preparation.json, GPU and conditional mixed smoke receipt; complete.json only after checks pass. Parent/bank pins inherited from authenticated CP3 route. Previous b3_direction_334pzZyW and CPU coordinated trajectories are retained evidence, not new matched native runs.
