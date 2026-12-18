@@ -1687,3 +1687,7 @@ Edited existing B3 transfer history and credit in 821e591a. Allocate 0.05 from t
 ### B3 sparse credit review — 2026-12-18
 
 Documented lateral drift and bridge credit timing from retained states only. No implementation or authority changes.
+
+### B3 whole-body handoff review — 2026-12-18
+
+Recorded pose-dependent B3 coordination evidence only. Existing reward, physical controls, checkpoints and authorities preserved.

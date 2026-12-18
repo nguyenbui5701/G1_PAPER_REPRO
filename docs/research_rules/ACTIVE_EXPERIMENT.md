@@ -2824,3 +2824,7 @@ Owner requested three coordinated bridge signals. Keep CP3, 0.50 cap, physics, P
 ### B3 sparse credit review — 2026-12-18
 
 Hold PPO. Preserve sustained clearance as a milestone. Review direction of early credit before optimizing on sparse bridge rewards. No change to scientific gates.
+
+### B3 whole-body handoff review — 2026-12-18
+
+Retain CP3. Review coordinated foot translation relative to support alongside COM and loaded knee release. Joint convergence alone is insufficient. Nominal placements from 25 CP3 durable asymmetric starts are descriptive, not a gate. HOLD PPO and native.

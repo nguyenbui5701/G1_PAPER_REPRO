@@ -1766,3 +1766,7 @@ Owner-approved matched CUDA verification on 21f7f37c570b1cd54cac69bb0bf474654fb1
 ### B3 sparse credit review — 2026-12-18
 
 Offline dcb741bc, same matched 2 × 16 × 80 frozen traces. Tested whether three-control persistence alone hid release. Even one control with positive gap and support occurred on only 3/16 and 4/16 before support loss, never two consecutive. No native or SGD.
+
+### B3 whole-body handoff review — 2026-12-18
+
+Reused B1/CP3 skill extraction, B3 B4 traces and matched q/v. New offline work on 71213925 linked 29 joint changes to foot displacement, checked all reference placements, isolated static waist/arm COM effects and decomposed foot motion by Jacobian. Max longitudinal reconstruction error 0.124 mm. No new physics, policy evaluation or optimizer.

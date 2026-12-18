@@ -1999,3 +1999,7 @@ Read-only comparison of roCFbTvQ and WXEAQgQi training.json, reset_group_00 and 
 ### B3 sparse credit review — 2026-12-18
 
 Retained b3_joint_evidence_FmUrOWgJ, analysis /data/nguyenbui/iarl/b3_sparse_B5rUShUx/trace.log SHA256 4f2cdb69fa9b36d9ce69743d1dbdd93f46ae2784781408b400c3ef501e6b5c11 and credit.log SHA256 921e9e0b4e464c119febedaa5f9b4d7a711ede74e21a82391d0464ca7f485229. Substep counts use support at control boundaries.
+
+### B3 whole-body handoff review — 2026-12-18
+
+B3 offline handoff at /data/nguyenbui/iarl/b3_handoff_gOg2K6pA/SHA256SUMS SHA256 53fb6845a5a3233c7d28d22af400b27dff1b589d4c4bb212c74a15ed66af79fc. See method.txt, joined.log, parts.log, handoff.log. Reuses indexed b3_skill_egjoU97x, b3_joint_evidence_FmUrOWgJ, WXEAQgQi and roCFbTvQ.
