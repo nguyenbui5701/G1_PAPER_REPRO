@@ -230,13 +230,21 @@ def authority_decision(a,b):
     gates=dict(valid=b['finite'] and b['valid'],terminal=b['fatal']<=a['fatal'] and b['done']<=a['done'],exposure=b['controls']>=a['controls'],target=b['target_max']<=1e-6,joint=b['joint_max']<=a['joint_max']+1e-6 and b['joint_mean']<=a['joint_mean']+1e-6,support=b['support']>=a['support']-1e-6,height=b['height']>=a['height']-1e-6,benefit=b['loaded']>=a['loaded']+.02 or b['height']>=a['height']+.01)
     return dict(use_exploration=bool(all(gates.values())),gates=gates,baseline=a,candidate=b,scope='short matched development probe, no SGD; not recovery proof')
 
-def balanced_keys(jax,seed,*,size=4,repeats=1):
+def balanced_keys(jax,seed,*,size=4,repeats=1,seed_index_fn=None,required_indices=None):
+    # Legacy callers use the original fixed-posture reset index. The CP3
+    # directional check must instead query the actual mixed-training sampler
+    # (including its seeded Bernoulli and global bank indices).
+    requested=tuple(range(size)) if required_indices is None else tuple(required_indices)
+    need(repeats>=1 and requested and len(set(requested))==len(requested)
+         and all(0<=i<size for i in requested),'KEY_REQUEST')
     pool=jax.random.split(jax.random.PRNGKey(seed),256 if repeats==1 else 4096)
     def index(key):
         for _ in range(4):key,_=jax.random.split(key)
+        if seed_index_fn is not None:return seed_index_fn(key)
         _,k2=jax.random.split(jax.random.fold_in(key,2601603));return jax.random.randint(k2,(),0,size)
-    ids=np.asarray(jax.vmap(index)(pool));need(all(np.sum(ids==i)>=repeats for i in range(size)),'KEY_COVERAGE')
-    return pool[np.concatenate([np.flatnonzero(ids==i)[:repeats] for i in range(size)])]
+    ids=np.asarray(jax.vmap(index)(pool))
+    need(all(np.sum(ids==i)>=repeats for i in requested),'KEY_COVERAGE')
+    return pool[np.concatenate([np.flatnonzero(ids==i)[:repeats] for i in requested])]
 
 def authority_probe(rt,api,slot,plan,bridge,parent,*,check_only=False):
     from brax.envs.wrappers.training import EpisodeWrapper,VmapWrapper
@@ -771,7 +779,9 @@ def cp3_directional_check(digest_arg=None):
     """Single frozen native check; separate digest from the historical PPO route."""
     from . import terrain_runtime as rt
     plan=cp3_host_check(bridge_check='ppo')
-    spec=dict(schema='B3_DIRECTIONAL_R2_NATIVE_CHECK_1',source=plan['source'],
+    spec=dict(schema='B3_DIRECTIONAL_R2_NATIVE_CHECK_2',source=plan['source'],
+        retry_of='9dbbb20d5a62e53b84e51d16e2caf6e6747671dfff4f30df8d95ed74b5c8020c',
+        reset_mode='mixed',evaluation=None,randomized_physics=False,required_seed_indices=[16,17,18,19],
         parent=plan['recovery_parent']['policy'],model=plan['cp3_pd']['model_sha256'],
         parent_plan_sha256=digest(rt.canonical(plan)),seed=26031841,
         lanes=16,controls=96,arms=['deterministic','stochastic','hold'],
@@ -839,19 +849,44 @@ def directional_native(rt,api,slot,plan,spec,bank,parent):
     from brax.envs.wrappers.training import EpisodeWrapper,VmapWrapper
     from m462_ppo_warmstart_run import sample_gpu
     jax,jp=api['jax'],api['jp'];n=spec['lanes'];h=spec['controls']
+    # Keep HARD30_CP3_TRANSFER_TRAIN_ONLY intact. A 'kneel' constructor
+    # filters out the 16 reference rows required by the transfer reward.
+    # Use the actual mixed training environment, no domain randomization,
+    # and select bridge keys from its production index sampler, not a
+    # reimplementation or an injected physical pose.
+    need(spec['reset_mode']=='mixed' and spec['evaluation'] is None and not spec['randomized_physics']
+         and spec['required_seed_indices']==[16,17,18,19] and len(bank['qpos'])==20,'DIRECTION_RESET_SCOPE')
     env=rt.environment_factory(api,plan,slot,'worker.json',fallen_bank=bank)(
-        evaluation=(0.,.2),recovery_mode='kneel',bounded_nominal=True,training_lifecycle=True)
+        evaluation=None,recovery_mode='mixed',bounded_nominal=True,training_lifecycle=True)
     task=EpisodeWrapper(VmapWrapper(env),episode_length=h+1,action_repeat=1)
-    keys=balanced_keys(jax,spec['seed'],size=len(bank['qpos']),repeats=4)[16*4:]
+    q0=env.mjx_model.qpos0
+    v0=jp.zeros((bank['qvel'].shape[1],),dtype=q0.dtype)
+    def seed_index(key):
+        return env._terrain_seed_pose(q0,v0,key)[3]
+    keys=balanced_keys(jax,spec['seed'],size=len(bank['qpos']),repeats=4,
+                       seed_index_fn=seed_index,required_indices=spec['required_seed_indices'])
+    expected=np.repeat(spec['required_seed_indices'],4)
+    rt.record(slot/'reset_selection.json',dict(reset_mode='mixed',evaluation=None,randomized_physics=False,
+        seed=int(spec['seed']),selected_keys=np.asarray(keys).tolist(),expected_seed_indices=expected.tolist(),
+        selector='actual _terrain_seed_pose; four native pre-sampler RNG splits; no physical reset or pose injection in selection'))
     init=jax.jit(task.reset)(keys);jax.block_until_ready(init)
-    expected=np.repeat(np.arange(16,20),4)
+    arrays={k:np.asarray(v) for k,v in rt.b2_probe_initial_arrays(init).items()}
+    # Persist measured reset even if subsequent binding fails, without
+    # relabeling indices or retrying individual physical lanes.
+    stream=io.BytesIO();np.savez_compressed(stream,**arrays)
+    rt.write(slot/'directional_reset.npz',stream.getvalue())
     need(np.array_equal(np.asarray(init.info['terrain_seed_index']),expected)
+         and np.all(np.asarray(init.info['terrain_seeded_start']))
          and np.all(np.asarray(init.info['terrain_b3_bridge']))
+         and np.all(np.asarray(init.info['terrain_b_kneel']))
          and np.all(np.asarray(init.metrics['terrain_valid'])==1)
          and np.all(np.asarray(init.metrics['terrain_min_plane_dist'])>=-plan['reset_penetration_limit_m'])
-         and np.all(np.asarray(init.info['steps'])==0),'DIRECTION_RESET')
+         and np.all(np.asarray(init.info['steps'])==0)
+         and np.all(np.asarray(init.info['terrain_recovery_tick'])==0),'DIRECTION_RESET')
+    if plan.get('phase_commands'):
+        need(np.all(np.asarray(init.info['command'])==0) and
+             np.allclose(np.asarray(init.info['terrain_desired_command']),[.2,0.,0.],atol=1e-7,rtol=0),'DIRECTION_RESET_COMMAND')
     rt.b3_native_bridge_loads(np,init.metrics,expected-16)
-    arrays={k:np.asarray(v) for k,v in rt.b2_probe_initial_arrays(init).items()}
     need(np.array_equal(arrays['initial_anchor'],arrays['initial_ctrl'])
          and np.allclose(arrays['initial_qpos'][:,2:],bank['qpos'][expected,2:],atol=1e-6,rtol=0)
          and np.allclose(arrays['initial_qvel'],bank['qvel'][expected],atol=1e-6,rtol=0)
@@ -860,7 +895,8 @@ def directional_native(rt,api,slot,plan,spec,bank,parent):
     hashes=[digest(np.asarray(x).tobytes()) for x in leaves]
     need(all(np.isfinite(np.asarray(x)).all() for x in leaves),'DIRECTION_FULLSTATE_FINITE')
     rt.record(slot/'fork.json',dict(full_state_leaf_sha256=hashes,leaf_count=len(leaves),seed_indices=expected.tolist(),
-        policy_seed=spec['seed']+1,shared_materialized_state=True,randomized_physics=False))
+        policy_seed=spec['seed']+1,shared_materialized_state=True,randomized_physics=False,
+        selection=rt.receipt(slot/'reset_selection.json'),reset=rt.receipt(slot/'directional_reset.npz')))
     ids=jp.asarray(env._feet_geom_id);plant=jp.asarray(np.asarray(bank['bridge_side'])[expected])
     free=1-plant;lane=jp.arange(n)
     start_xy,start_dist,_,targets,start_error,_,_,_=init.info['terrain_transfer_credit'][5]
@@ -908,6 +944,8 @@ def directional_native(rt,api,slot,plan,spec,bank,parent):
             z={k:np.asarray(v) for k,v in jax.device_get(jax.jit(scan)(init)).items()}
         finally:
             if arm=='hold':env._progressive_target=original
+        stream=io.BytesIO();np.savez_compressed(stream,**z)
+        rt.write(slot/(arm+'_native.npz'),stream.getvalue())
         rt.b2_verify_probe_clock(np,z['live'],z['clock'],z['truncation'],h,n)
         if arm=='hold':
             need(np.allclose(z['target'][z['live']],np.broadcast_to(arrays['initial_anchor'],z['target'].shape)[z['live']],atol=1e-6,rtol=0),'DIRECTION_HOLD_TARGET')
