@@ -1713,3 +1713,7 @@ Anchored the planted foot and tested pelvis, waist and bilateral leg coordinatio
 ## 2026-12-18 ICT — CP3 simultaneous path feasibility
 
 Fixed planted foot, 41 knots and 401 samples per CP3 path, four train and four previously inspected evaluation poses. Tested simultaneous whole-body clearance, projected support, torque and PD target bounds. Swing geometry 2219/2232, balance 2231/2232, static actuation 2209/2232. All 23 target violations peaked at stance ankle roll. Worst foot crossing 38.889 mm on eval 3 at sample 365. Static contact schedule is an assumption. No dynamic or learning claims.
+
+## 2026-12-18 ICT — CP3 contact-consistent unloading
+
+Compared retained poses against constrained approach with the same CPU model and eight starts. Used actual contact inventory and a vertical support interval. For the release variant assumed zero shin share at 116 and projected gaps between knots. MuJoCo forward normal force at 116 still measured 0.10 to 1.00 percent of weight on the shin. At first separation 116.4 it was zero and the stance foot carried 98.67 to 99.19 percent. No physics stepping, GPU, SGD or production edits.

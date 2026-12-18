@@ -2763,3 +2763,7 @@ Hold B3-R2 PPO. Test simultaneous clearance between waypoints, stance support an
 ## 2026-12-18 ICT — CP3 simultaneous path feasibility
 
 Keep B3-R2 PPO held. The assumed unloading schedule cannot supply a reaction across a gap. Require contact-consistent transfer and inter-knot clearance and target feasibility before claiming a viable trajectory. No new dispatch authority.
+
+## 2026-12-18 ICT — CP3 contact-consistent unloading
+
+Hold PPO and deployment. The release slice is exploratory on previously inspected poses. The initial train 0 vertical-only load interval is empty. Actual reset has tangential forces. Static fits do not demonstrate time continuity, closed-loop PD tracking or safe landing. Preserve CP3/PD10 and all gates.

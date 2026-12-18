@@ -1634,3 +1634,7 @@ Recorded paired CP3 whole-body kinematic and static load analysis. No production
 ## 2026-12-18 ICT — CP3 simultaneous path feasibility
 
 Recorded simultaneous CP3 path check and independent contact readback. No changes to implementation, PD, physics, banks, reward, termination or PPO. Revert this record commit for documentation rollback.
+
+## 2026-12-18 ICT — CP3 contact-consistent unloading
+
+Recorded contact-aware unloading and interpolation limitations. Documentation rollback by reverting this commit. No runtime authority.

@@ -1769,3 +1769,7 @@ CPU whole-body FK reduced maximum floor overlap on all eight CP3 paths relative 
 ## 2026-12-18 ICT — CP3 simultaneous path feasibility
 
 Simultaneous clearance, support and inverse PD fitting met all three sampled swing checks at 2196/2232 points. Only train 3 and eval 0 met all 279 interior swing points. No complete path established. CPU contact readback found predicted shin load without contact on every approach, with projected COM outside the planted foot in 166 of those 205 samples.
+
+## 2026-12-18 ICT — CP3 contact-consistent unloading
+
+Contact-aware CP3 CPU review. On retained approach poses 753/960 admit static vertical reactions with actual contact and bounded PD. Refitting contact gives 959/960, but 42 additional interpolated samples failed. Separating unloading from clearance and projecting the shin gap gave 488/488 feasible sampled release states over indices 109 through 121. No full path or learning acceptance.
