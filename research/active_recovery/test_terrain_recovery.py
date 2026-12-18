@@ -1396,14 +1396,28 @@ class TerrainRecoveryTest(unittest.TestCase):
         a['toward_shadow_qpos'][0,0,0]=.01
         with self.assertRaisesRegex(RuntimeError,'R3_SHADOW_PHYSICS_qpos'):
             directional_report(a,horizon=h,spec=spec)
+        forensic=directional_report(a,horizon=h,spec=spec,retain_shadow_stop=True)
+        self.assertEqual(forensic['recommended'],'HOLD_SHADOW_PARITY')
+        self.assertTrue(forensic['forensic_shadow_stop'])
+        self.assertFalse(forensic['shadow_valid'])
+        self.assertFalse(forensic['training_authorized'])
+        self.assertEqual(forensic['per_pose']['4']['continuation_lanes'],1)
+        self.assertIsNone(forensic['matched'][12]['shadow_reward_margin'])
+        self.assertIsNone(forensic['matched'][12]['shadow_diagnostic_positive_adv_rows'])
+        self.assertEqual(forensic['shadow_failures'][0]['field'],'qpos')
         a['toward_shadow_qpos'][0,0,0]=0.
         a['away_action'][30,0,0]=.01
         with self.assertRaisesRegex(RuntimeError,'R3_ACTION_BINDING'):
             directional_report(a,horizon=h,spec=spec)
+        with self.assertRaisesRegex(RuntimeError,'R3_ACTION_BINDING'):
+            directional_report(a,horizon=h,spec=spec,retain_shadow_stop=True)
         a['away_action'][30,0,0]=0.
         a['toward_shadow_reward'][5,1]=.03
         with self.assertRaisesRegex(RuntimeError,'R3_SHADOW_REWARD'):
             directional_report(a,horizon=h,spec=spec)
+        forensic=directional_report(a,horizon=h,spec=spec,retain_shadow_stop=True)
+        self.assertEqual(forensic['recommended'],'HOLD_SHADOW_PARITY')
+        self.assertIsNone(forensic['per_pose']['4']['shadow_reward_margin'])
         a['toward_shadow_reward'][5,1]=0.
         # Reward-only shadow may change the decision but cannot authorize SGD.
         # Base candidate margin negative; matched old reward and cost remain
