@@ -1745,3 +1745,7 @@ Compared the 162dfa4d and ab57aaf8 reward functions on stored a4/b4 traces. Miss
 ## 2026-12-18 ICT — Bridge placement before unloading
 
 Compared e1cf0faa and f5ed11b7 on three pinned archives and eight mirrored CPU fixtures. All previously observed bilateral bridge loads had a reversed foot. Nonbridge potential and bonus matched across 320453 valid controls. 101 host tests passed. Abstract eight-lane trees and projected PPO compilation passed. Zero new physics or SGD.
+
+## 2026-12-18 ICT — Knee unloading during supported rise
+
+Compared the initial kneeling shin separately from the stance-side shin in CP3 and B3-R2, using the original support prefix. Median stance load around six early B3-R2 zeros was 84.04%, 84.22%, 83.66% BW. No evidence of a matching increase when shin force vanished. No inference of actual lift or actuator saturation.

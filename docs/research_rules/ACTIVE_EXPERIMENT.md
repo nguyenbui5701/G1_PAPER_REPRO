@@ -2803,3 +2803,7 @@ Bridge training only. Test whether rewarding supported pre-contact rotation and 
 ## 2026-12-18 ICT — Bridge placement before unloading
 
 Supported placement and shin unloading each earn up to 0.10. Keep the 0.15 rise and turn caps each, sustained record rules and evaluation criteria. Risk of partial credit for incomplete transfer. CP3 remains parent. Native and PPO remain held. Revert f5ed11b7 to restore the previous split.
+
+## 2026-12-18 ICT — Knee unloading during supported rise
+
+Focus on weight shift, supported rise and sustained knee release. A zero shin normal sample cannot establish knee clearance. Distinguish a persistent gap from contact with zero force and from loss of support. Keep CP3, hold native execution, reward changes and training.

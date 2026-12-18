@@ -1801,3 +1801,7 @@ Owner steps 1–2 only. Source ab57aaf85a758d6c91d353d468939ce550c9efb5. CPU reg
 ## 2026-12-18 ICT — Bridge placement before unloading
 
 CP3 bridge source f5ed11b7118d3aa05ae42ce88636cdc79b52991b. Splitting credit advances payment in all eight synthetic placement sequences. No new payment on retained CP3, B3-R5 or B3-R2 bridge episodes. No improvement in actual movement established.
+
+## 2026-12-18 ICT — Knee unloading during supported rise
+
+In 16 B3-R2 starts, four lanes briefly unloaded the initially kneeling shin before first support loss. Six isolated zero samples during rise at ticks 10–14 were followed by immediate reloading. The two consecutive zeros at ticks 63–64 in lane 15 occurred during descent below reset height.

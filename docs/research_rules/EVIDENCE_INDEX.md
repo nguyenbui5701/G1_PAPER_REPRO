@@ -1978,3 +1978,7 @@ Read-only comparison of roCFbTvQ and WXEAQgQi training.json, reset_group_00 and 
 ## 2026-12-18 ICT — Bridge placement before unloading
 
 /data/nguyenbui/iarl/b3_placement_D98Bc2t0/paired.log SHA256 5fd4e74d390cb0449b18567cdd7f1839fe28232f05e649c2be51e8d421d81ad4 lists input pins. Same first-frame orientation and assumed torso up 0.70/1.0 as preceding comparison. Initial retained.log exact check stopped on unchanged potential in joint JIT comparison, max absolute difference 5.96e-8. Isolated JIT matched exactly on 19200 array entries including padding, isolated.log fdefb1942009e2fcb21d7b782139a189ae8ee3ccfa08962fba7869e1f1f3f48d. No gate changes.
+
+## 2026-12-18 ICT — Knee unloading during supported rise
+
+/data/nguyenbui/iarl/b3_knee_030BH2dA/phase123.log SHA256 30c1c3dc74836634643fc9ad490a5e8627c29cdb1e18bbff990846b8682b1c2c. Source roCFbTvQ archive 712c51012cc41d91c52a6729e64fa20e4ffbd0d500b87af0467c38f342e7a5dd, reset_group_00 and both matched a4/b4 traces. Zero-based control samples.

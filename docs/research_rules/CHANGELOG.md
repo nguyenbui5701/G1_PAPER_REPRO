@@ -1666,3 +1666,7 @@ Edited existing transfer credit, orientation-weighted kneel potential, reset sta
 ## 2026-12-18 ICT — Bridge placement before unloading
 
 Split placement from unloading in b3_transfer_credit and derive reset history width from component caps. Updated existing metadata and tests. No new module, launcher or runtime authorization.
+
+## 2026-12-18 ICT — Knee unloading during supported rise
+
+Recorded phase 1–3 knee attribution on retained data only. No runtime or implementation change.
