@@ -1050,7 +1050,26 @@ def b3_state_potential(xp,w,loads,*,kneel=True):
         loads['terrain_bodyweight_n'],kneel=kneel)
 
 
-def b3_sample_bank_index(jax,xp,k3,k4):
+def b3_transfer_credit(xp,history,*,active,height,up,feet,shins,foot_up,plant,support):
+    """Pay only new three-control minima. Loads are fractions of bodyweight."""
+    initial,previous,peak=history
+    valid=active&support&(feet[plant]>.01)&(foot_up[plant]>0)&(up>=.70)&(height>=initial)
+    oriented=xp.all((feet<=.01)|(foot_up>0))
+    rise=xp.clip((height-initial)/xp.maximum(.65-initial,.01),0.,1.)
+    # Local +Z is an orientation witness, not a contact-area estimate.
+    placement=xp.where((xp.min(feet)>.01)&(xp.sum(shins)<=.01),
+        xp.clip(xp.min(feet)/.25,0.,1.)*xp.clip(xp.min(foot_up),0.,1.),0.)
+    score=xp.where(valid&oriented,xp.stack((rise,placement)),0.).astype(xp.float32)
+    best=xp.maximum(peak,xp.minimum(score,xp.min(previous,axis=0)))
+    reward=xp.sum((best-peak)*xp.asarray([.20,.30],xp.float32))
+    return (initial,xp.stack((previous[1],score)),best),reward
+
+
+def b3_sample_bank_index(jax,xp,k3,k4,*,transfer=False):
+    if transfer:
+        # 0:4 crouch, 4:8 near, 8:16 asymmetric, 16:20 bridge.
+        group=jax.random.randint(k4,(),0,8)
+        return 4*xp.minimum(group,4)+jax.random.randint(k3,(),0,4)
     # Cached resets: fixed 1:1:2 stratification of the seeded flat lanes.
     group=xp.minimum(jax.random.randint(k4,(),0,4),2)
     return 4*group+jax.random.randint(k3,(),0,4)
@@ -1065,7 +1084,7 @@ def r4_resume_bonus(xp,mode,*,active,forward,tracking,slip):
     return xp.where(active,beta*quality,0.)
 
 
-def build_native_environment(root,config,claim,*,recovery=False,evaluation=None,fallen_bank=None,recovery_mode='mixed',progressive=False,expanded=True,phase_commands=False,resume_learning=False,objective_alignment=False,functional_handoff=False,bounded_nominal=False,kneel_learning=False,b2_mapping=False,b2_reward=False,b2_probe_mode=False,b2_wrist_authority=False,b3_support=False,b3_limit_guard=False,b3_transfer_guard=False,b_consolidated=False,b_consolidated_authority=False,b_consolidated_failure=False,redesign_gain=None,redesign_legacy_bank=False,redesign_b1=False,redesign_b2=False,redesign_b2_handoff=False,redesign_a5_retry=False,redesign_a5_dual_probe=False,redesign_r4_reward=None,cp3_pd=None):
+def build_native_environment(root,config,claim,*,recovery=False,evaluation=None,fallen_bank=None,recovery_mode='mixed',progressive=False,expanded=True,phase_commands=False,resume_learning=False,objective_alignment=False,functional_handoff=False,bounded_nominal=False,kneel_learning=False,b2_mapping=False,b2_reward=False,b2_probe_mode=False,b2_wrist_authority=False,b3_support=False,b3_limit_guard=False,b3_transfer_guard=False,b_consolidated=False,b_consolidated_authority=False,b_consolidated_failure=False,redesign_gain=None,redesign_legacy_bank=False,redesign_b1=False,redesign_b2=False,redesign_b2_handoff=False,redesign_a5_retry=False,redesign_a5_dual_probe=False,redesign_r4_reward=None,cp3_pd=None,cp3_transfer=False,transfer_reward=False):
     """Original V1 call chain with isolated, reversible slope task projection.
 
     Construct only in the new authorized runtime; preserve all historical
@@ -1101,6 +1120,10 @@ def build_native_environment(root,config,claim,*,recovery=False,evaluation=None,
     h.require(not redesign_b1 or (redesign_gain is not None and b_consolidated and kneel_learning),'REDESIGN_B1_SCOPE')
     h.require(not redesign_b2 or redesign_b1,'REDESIGN_B2_SCOPE')
     h.require(not redesign_legacy_bank or (redesign_gain is not None and evaluation is not None),'REDESIGN_LEGACY_EVAL_ONLY')
+    h.require(not cp3_transfer or (cp3_pd is not None and b_consolidated and b3_transfer_guard
+              and redesign_b2_handoff and not b_consolidated_failure),'CP3_TRANSFER_SCOPE')
+    h.require(not transfer_reward or (cp3_transfer and recovery_mode=='mixed' and evaluation is None),
+              'CP3_TRANSFER_TRAIN_ONLY')
     if recovery:
         import numpy as np
         qbank,vbank=map(np.asarray,(fallen_bank['qpos'],fallen_bank['qvel']))
@@ -1131,7 +1154,12 @@ def build_native_environment(root,config,claim,*,recovery=False,evaluation=None,
         crouch_bank=np.asarray([p=='crouch' for p in postures],dtype=bool)
         kneel_bank=np.asarray([p=='kneel' for p in postures],dtype=bool)
         if kneel_learning and recovery_mode=='mixed':
-            if cp3_pd is not None:
+            if cp3_transfer:
+                h.require(fallen_bank['reference_model_sha256']==cp3_pd['pd_reference_model_sha256'] and
+                          postures==['crouch']*16+['kneel']*4 and
+                          np.array_equal(bridge_sides,[-1]*16+[0,1,0,1]) and
+                          np.array_equal(handoff_bank,[False]*8+[True]*8+[False]*4),'CP3_TRANSFER_BANK')
+            elif cp3_pd is not None:
                 h.require(postures==['kneel']*4 and np.array_equal(bridge_sides,[0,1,0,1]),'CP3_TRAIN_BANK')
             elif redesign_b1:
                 h.require(postures==['crouch']*(16 if redesign_b2 else 8) and np.all(bridge_sides<0),'REDESIGN_B1_BANK')
@@ -1249,7 +1277,7 @@ def build_native_environment(root,config,claim,*,recovery=False,evaluation=None,
                 'TERRAIN_ORIGINAL_MODEL')
             if recovery:
                 if cp3_pd is not None:
-                    h.require(((evaluation==(0.,.2) and recovery_mode in ('kneel','upright')) or
+                    h.require(((evaluation==(0.,.2) and (recovery_mode in ('kneel','upright') or (cp3_transfer and recovery_mode=='crouch'))) or
                                (evaluation is None and recovery_mode=='mixed')) and b3_support
                               and not redesign_legacy_bank and not b2_probe_mode,'CP3_BRIDGE_SCOPE')
                 model_receipt=configure_recovery_contact(self,redesign_gain=redesign_gain,cp3_pd=cp3_pd)
@@ -1259,6 +1287,8 @@ def build_native_environment(root,config,claim,*,recovery=False,evaluation=None,
                         h.require(np.array_equal(device,getattr(self.mj_model,key).astype(device.dtype)),
                                   'CP3_MJX_'+key)
                 bank_match=fallen_bank.get('model_sha256')==model_receipt['model_sha256']
+                if cp3_transfer and recovery_mode=='crouch':
+                    bank_match=fallen_bank.get('model_sha256')==model_receipt['pd_reference_model_sha256']
                 if redesign_legacy_bank:bank_match=bank_match or fallen_bank.get('model_sha256')==model_receipt.get('base_model_sha256')
                 h.require(bank_match,
                           'RECOVERY_BANK_MODEL_DRIFT')
@@ -1348,7 +1378,9 @@ def build_native_environment(root,config,claim,*,recovery=False,evaluation=None,
                 # Expectations, not exact realized reset counts.
                 k3,k4=jax.random.split(k2)
                 seeded=jax.random.bernoulli(k1,2/3)&flat
-                if cp3_pd is not None:
+                if cp3_transfer:
+                    ix=b3_sample_bank_index(jax,jp,k3,k4,transfer=True)
+                elif cp3_pd is not None:
                     ix=jax.random.randint(k3,(),0,4)
                 elif redesign_b2:
                     seeded=jax.random.bernoulli(k1,14/15)&flat  # keep 5% flat nominal, 25% slope nominal
@@ -1453,6 +1485,10 @@ def build_native_environment(root,config,claim,*,recovery=False,evaluation=None,
                         bridge=kneeling&(jp.asarray(bridge_sides)[jp.maximum(s.info['terrain_seed_index'],0)]>=0)
                         s=s.replace(info={**s.info,'terrain_b3_bridge':bridge})
                         events.update({k:jp.asarray(0.,jp.float32) for k in B3_EVENTS})
+                        if transfer_reward:
+                            credit=(w['height'],jp.zeros((2,2),jp.float32),jp.zeros(2,jp.float32))
+                            s=s.replace(info={**s.info,'terrain_transfer_credit':credit})
+                            events['b3_transfer_bonus']=jp.asarray(0.,jp.float32)
                         if b_consolidated:
                             events.update({k:jp.asarray(0.,jp.float32) for k in BCL_EVENTS})
                             s=s.replace(info={**s.info,'terrain_bcl_loss_streak':jp.asarray(0,jp.int32),'terrain_bcl_loss_seen':jp.asarray(False),'terrain_bcl_stall_streak':jp.asarray(0,jp.int32),'terrain_bcl_stall_bottom':jp.asarray(0.,jp.float32)})
@@ -1673,7 +1709,7 @@ def build_native_environment(root,config,claim,*,recovery=False,evaluation=None,
                             b3_bridge_handoff=bridge&events['functional_handoff'],
                             b3_bilateral_handoff=bilateral&events['functional_handoff'])
                         if b_consolidated:
-                            deep=seeded&~kneel&(state.info['terrain_seed_index']>=(4 if redesign_b1 else 12))&(recovery_mode=='mixed')
+                            deep=seeded&~kneel&(state.info['terrain_seed_index']>=(4 if redesign_b1 or cp3_transfer else 12))&(recovery_mode=='mixed')
                             support=(metrics['terrain_ground_normal_n']>=.5*bw)&(metrics['terrain_other_ground_n']<=.01*bw)&(metrics['terrain_other_ground_active']==0)
                             loaded=(metrics['terrain_left_normal_n']>.01*bw)&(metrics['terrain_right_normal_n']>.01*bw)
                             unloaded=loaded&(metrics['terrain_left_shin_n']+metrics['terrain_right_shin_n']<=.01*bw)
@@ -1681,7 +1717,20 @@ def build_native_environment(root,config,claim,*,recovery=False,evaluation=None,
                                 bcl_bridge_supported=bridge&support,bcl_kneel_supported=bilateral&support,
                                 bcl_bridge_loaded=bridge&loaded,bcl_kneel_loaded=bilateral&loaded,
                                 bcl_bridge_unloaded=bridge&unloaded,bcl_kneel_unloaded=bilateral&unloaded)
-                            asym=deep&(state.info['terrain_seed_index']>=8)&redesign_b2
+                            asym=deep&(state.info['terrain_seed_index']>=8)&(redesign_b2 or cp3_transfer)
+                            if transfer_reward:
+                                plant=jp.asarray(bridge_sides)[jp.maximum(state.info['terrain_seed_index'],0)]
+                                clean=stand&bridge&~terminal&(metrics['terrain_valid']==1)&(
+                                    metrics['terrain_joint_excess']<=1e-6)&(metrics['terrain_ctrl_excess']<=1e-6)
+                                credit,bonus=b3_transfer_credit(jp,state.info['terrain_transfer_credit'],
+                                    active=clean,height=post['height'],up=post['up'],support=support,
+                                    plant=jp.maximum(plant,0),
+                                    feet=jp.stack((metrics['terrain_left_normal_n'],metrics['terrain_right_normal_n']))/bw,
+                                    shins=jp.stack((metrics['terrain_left_shin_n'],metrics['terrain_right_shin_n']))/bw,
+                                    foot_up=s.data.geom_xmat[jp.asarray(self._feet_geom_id)].reshape(2,3,3)[:,2,2])
+                                s=s.replace(info={**s.info,'terrain_transfer_credit':credit})
+                                events['b3_transfer_bonus']=bonus
+                                reward=(reward+bonus).astype(s.reward.dtype)
                             events.update(b2r_asymmetric_control=asym,b2r_near_control=deep&~asym,b2r_left_control=asym&(state.info['terrain_seed_index']<12),b2r_right_control=asym&(state.info['terrain_seed_index']>=12))
                             from .stage_b_consolidated import opportunity_step, PHASES
                             streak,seen,pulse,phases=opportunity_step(jp,state.info['terrain_bcl_loss_streak'],state.info['terrain_bcl_loss_seen'],kneel,metrics['terrain_valid']==1,post['height'],support)

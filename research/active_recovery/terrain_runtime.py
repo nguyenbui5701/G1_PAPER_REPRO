@@ -1147,7 +1147,15 @@ def b4_episode_physical(np,trace,physical,contract,*,transfer=False):
         both_up=(p[:,fields.index('left_foot_up')]>0)&(p[:,fields.index('right_foot_up')]>0)
         edges=np.diff(np.r_[0,transferred,0].astype(int))
         lengths=np.flatnonzero(edges==-1)-np.flatnonzero(edges==1)
+        oriented=transferred&both_up
+        edges_up=np.diff(np.r_[0,oriented,0].astype(int))
+        lengths_up=np.flatnonzero(edges_up==-1)-np.flatnonzero(edges_up==1)
+        loss=np.flatnonzero(valid&~support)
+        prefix=int(loss[0]) if loss.size else int(valid.sum())
         extra=dict(bilateral_controls=int(loaded.sum()),transfer_controls=int(transferred.sum()),
+                   longest_oriented_transfer=int(lengths_up.max(initial=0)),
+                   first_support_loss=prefix if loss.size else None,
+                   peak_height_before_loss=float(p[:prefix,0].max()) if prefix else None,
                    bilateral_both_up_controls=int((loaded&both_up).sum()),
                    transfer_both_up_controls=int((transferred&both_up).sum()),
                    longest_transfer=int(lengths.max(initial=0)),
@@ -1227,11 +1235,24 @@ def b4_scientific_report(rows,plan):
                         present=[key in r['b4_physical'] for r in z]
                         need(all(present) or not any(present),'CP3_ORIENTATION_COVERAGE')
                         if all(present):summary[key]=sum(r['b4_physical'][key] for r in z)
+                    if plan.get('cp3_transfer'):
+                        summary['oriented_by_plant']={}
+                        for side,key in enumerate(('left','right')):
+                            group=[r for r in z if r['bank_index']%2==side]
+                            need(len(group)==n//2,'TRANSFER_SIDE_COUNT')
+                            summary['oriented_by_plant'][key]=dict(
+                                sustained=sum(r['b4_physical']['longest_oriented_transfer']>=3 for r in group),
+                                stabilized=sum(bool(r['events']['stabilized']) for r in group),
+                                original_success=sum(bool(r['events']['success']) for r in group))
                     summary['longest_transfer']=max(r['b4_physical']['longest_transfer'] for r in z)
                     summary['transfer_episodes']=sum(r['b4_physical']['transfer_controls']>0 for r in z)
             if name=='bridge_heldout':
                 gates['transfer_gain']=b['transfer_controls']>a['transfer_controls'] and b['transfer_episodes']>=a['transfer_episodes']
                 gates['durable_learning_gain']=b['strict_durable']>a['strict_durable']
+                if plan.get('cp3_transfer'):
+                    gates['sustained_oriented_transfer']=all(
+                        b['oriented_by_plant'][side]['sustained']>=max(1,a['oriented_by_plant'][side]['sustained'])
+                        for side in ('left','right'))
             else:
                 gates['support_retention']=b['support_coverage']+c['science_comparison_tolerance']>=a['support_coverage']
                 gates['joint_exposure_retention']=b['joint_exceed_controls']<=a['joint_exceed_controls']
@@ -1282,18 +1303,34 @@ def b_bank(plan,name):
 def redesign_b1_bank(plan,slot,name,count):
     import numpy as np
     b=json.loads(read_pinned(slot/name,plan['redesign_banks'][name]))
-    need(b['model_sha256']==plan['redesign_model_sha256'] and b['posture']==['crouch']*count,'REDESIGN_BANK_MODEL')
+    transfer=plan.get('cp3_transfer')
+    source=plan['cp3_pd']['pd_reference_model_sha256'] if transfer else plan['redesign_model_sha256']
+    need(b['model_sha256']==source and b['posture']==['crouch']*count,'REDESIGN_BANK_MODEL')
     for k,n in (('qpos',36),('qvel',35),('ctrl',29)):
         b[k]=np.asarray(b[k],np.float32);need(b[k].shape==(count,n) and np.isfinite(b[k]).all(),'REDESIGN_BANK_ARRAY')
     need(len({q.tobytes() for q in b['qpos']})==count,'REDESIGN_BANK_DISTINCT')
+    if transfer:
+        constraint=json.loads(read_pinned(Path(plan['b2_prior']['slot'])/'b_constraint_review.json',
+                                           plan['b2_r3_evidence']['constraint_pin']))
+        joint,ctrl=cp3_bank_bounds(constraint,plan['cp3_pd'])
+        for x,bounds in ((b['qpos'][:,7:],joint),(b['ctrl'],ctrl)):
+            need(np.all(x>=bounds[:,0]) and np.all(x<=bounds[:,1]),'TRANSFER_RESET_RANGE')
+        expected=([False]*8+[True]*8 if count==16 else [name.startswith('b2_')]*4)
+        need(b.get('b2_handoff_mask',[False]*count)==expected,'TRANSFER_HANDOFF_MASK')
     return b
 
 
 def b_mixed_bank(plan,slot=None):
     import numpy as np
     if plan.get('cp3_pd'):
-        return b3_read_bank(Path(plan['cp3_bank_dir']),plan,'bridge_train.json',
+        bridge=b3_read_bank(Path(plan['cp3_bank_dir']),plan,'bridge_train.json',
                             plan['b_retained']['banks']['bridge_train.json'],cp3_pd=plan['cp3_pd'])
+        if not plan.get('cp3_transfer'):return bridge
+        base=redesign_b1_bank(plan,slot,plan['cp3_transfer']['training_bank'],16)
+        mixed={k:np.concatenate((base[k],bridge[k])) for k in ('qpos','qvel','ctrl')}
+        return dict(mixed,posture=base['posture']+bridge['posture'],bridge_side=[-1]*16+bridge['bridge_side'],
+                    b2_handoff_mask=base['b2_handoff_mask']+[False]*4,model_sha256=bridge['model_sha256'],
+                    reference_model_sha256=base['model_sha256'])
     if plan.get('redesign_b1'):
         need(slot is not None,'REDESIGN_BANK_SLOT')
         return redesign_b1_bank(plan,slot,'b2_train.json',16) if plan.get('redesign_b2') else redesign_b1_bank(plan,slot,'b1_train.json',8)
@@ -1618,7 +1655,7 @@ def prepare_native(plan):
                 raw=raw,add_fullstate_hooks=_add_m470_fullstate_hooks)
 
 
-def generated_ppo_source(raw,add_fullstate_hooks,*,recovery=False,resume_learning=False,kneel_learning=False,b3_support=False,consolidated=False):
+def generated_ppo_source(raw,add_fullstate_hooks,*,recovery=False,resume_learning=False,kneel_learning=False,b3_support=False,consolidated=False,transfer=False):
     # Reuse M470 exact reset-edge checkpoint hook and the pinned PPO algorithm.
     generated=add_fullstate_hooks(raw.decode())
     generated=h.once(generated,'    m470_state_checkpoint_fn: Callable[..., None] = lambda *args: None,',
@@ -1658,6 +1695,7 @@ def generated_ppo_source(raw,add_fullstate_hooks,*,recovery=False,resume_learnin
         if kneel_learning:keys+=tuple('getup_'+k for k in tr.A5_EVENTS+tr.B_EVENTS+tr.B_VALUES)
         if b3_support:keys+=tuple('getup_'+k for k in tr.B3_EVENTS)
         if consolidated:keys+=tuple('getup_'+k for k in tr.BCL_EVENTS)
+        if transfer:keys+=('getup_b3_transfer_bonus',)
         fields=('truncation','terrain_valid')+keys
         generated=h.once(generated,"extra_fields=('truncation','terrain_valid'),",
                          "extra_fields="+repr(fields)+",")
@@ -1703,7 +1741,8 @@ def environment_factory(api,plan,slot,claim_name,*,fallen_bank=None,cp3_pd=None)
             b_consolidated=plan.get('b_consolidated',False),
             b_consolidated_authority=plan.get('b_consolidated_authority',False),
             b_consolidated_failure=bool(training_lifecycle and plan.get('b_consolidated_failure',False)),
-            redesign_gain=plan.get('redesign_gain'),redesign_legacy_bank=bool(plan.get('redesign_legacy_bank',False)),redesign_b1=bool(plan.get('redesign_b1',False)),redesign_b2=bool(plan.get('redesign_b2',False)),redesign_b2_handoff=bool(plan.get('redesign_b2',False) and plan.get('redesign_b2_handoff',False)),
+            redesign_gain=plan.get('redesign_gain'),redesign_legacy_bank=bool(plan.get('redesign_legacy_bank',False)),redesign_b1=bool(plan.get('redesign_b1',False)),redesign_b2=bool(plan.get('redesign_b2',False)),redesign_b2_handoff=bool((plan.get('redesign_b2') or plan.get('cp3_transfer')) and plan.get('redesign_b2_handoff')),
+            cp3_transfer=bool(plan.get('cp3_transfer')),transfer_reward=bool(training_lifecycle and plan.get('cp3_transfer')),
             redesign_a5_retry=bool(training_lifecycle and plan.get('redesign_a5_retry',False)),
             redesign_a5_dual_probe=bool(plan.get('redesign_a5_dual_probe',False)),
             redesign_r4_reward=plan.get('redesign_r4_reward') if training_lifecycle else None,cp3_pd=cp3_pd)
@@ -1809,8 +1848,11 @@ def worker(slot,digest):
         name='iarl_v1_b2_final_confirm_check_kjVVDLTY'
         policy=plan['recovery_parent']['policy']
         key='selected_parent/'+policy['name']
-        raw=archive_members(STORAGE/(name+'.tar.gz'),plan['parent_archive_sha256'],name,[key])[key]
-        write(slot/policy['name'],raw)
+        parts=archive_members(STORAGE/(name+'.tar.gz'),plan['parent_archive_sha256'],name,
+                              [key,*plan.get('redesign_banks',{})])
+        for filename,pin in plan.get('redesign_banks',{}).items():
+            need(write(slot/filename,parts[filename])==pin,'TRANSFER_ARCHIVE_BANK')
+        write(slot/policy['name'],parts[key])
         record(slot/'b4_admission.json',dict(banks=plan['b_retained']['banks'],
             native=plan['native_archive_sha256'],parent=policy,model=tr.CP3_PD_SHA))
         return train_recovery(prepare_native(plan),slot,dict(plan,recovery_parent_slot=str(slot)))
@@ -2381,7 +2423,7 @@ def b_native_smoke(api,slot,plan,make_env,parent,generated,*,cp3_banks=None):
         keys=balanced_keys(jax,plan['eval_seed'],size=n)
         wrapped=recovery_autoreset(api,api['wrapper'].wrap_for_brax_training(env,episode_length=2,action_repeat=1))
     else:
-        env=make_env(bounded_nominal=True,training_lifecycle=bool(plan.get('b_consolidated_failure') or plan.get('redesign_a5_retry') or plan.get('redesign_r4_reward')))
+        env=make_env(bounded_nominal=True,training_lifecycle=bool(plan.get('b_consolidated_failure') or plan.get('redesign_a5_retry') or plan.get('redesign_r4_reward') or plan.get('cp3_transfer')))
         b_constraint_review(api,slot,env,plan)
         n=plan['b_smoke']['lanes']
         keys=jax.random.split(jax.random.PRNGKey(plan['train_seed']+1),n)
@@ -2422,12 +2464,15 @@ def b_native_smoke(api,slot,plan,make_env,parent,generated,*,cp3_banks=None):
         if plan.get('cp3_pd'):
             ix=np.asarray(init.info['terrain_seed_index'])
             bridge=np.asarray(init.info['terrain_b3_bridge'])
-            need(np.array_equal(bridge,seeded) and np.array_equal(kneel,seeded) and
-                 set(ix.tolist())=={-1,0,1,2,3} and
-                 np.all(np.asarray(init.info['terrain_recovery']['curriculum'])==seeded),'CP3_MIXED_RESET')
-            loads={k:np.asarray(v)[seeded] for k,v in init.metrics.items() if k.startswith('terrain_')}
-            b3_native_bridge_loads(np,loads,ix[seeded])
-            bridge_counts=dict(bridge=int(seeded.sum()),per_pose=np.bincount(ix[seeded],minlength=4).tolist())
+            offset=16 if plan.get('cp3_transfer') else 0
+            need(np.array_equal(bridge,seeded&(ix>=offset)) and np.array_equal(kneel,bridge)
+                 and set(ix[bridge].tolist())==set(range(offset,offset+4)) and np.any(~seeded)
+                 and np.all(np.asarray(init.info['terrain_recovery']['curriculum'])==seeded),'CP3_MIXED_RESET')
+            if offset:
+                need(all(np.any((ix>=k)&(ix<k+4)) for k in range(0,16,4)),'TRANSFER_SMOKE_STRATA')
+            loads={k:np.asarray(v)[bridge] for k,v in init.metrics.items() if k.startswith('terrain_')}
+            b3_native_bridge_loads(np,loads,ix[bridge]-offset)
+            bridge_counts=dict(bridge=int(bridge.sum()),per_pose=np.bincount(ix[seeded],minlength=offset+4).tolist())
         elif plan.get('b3_support'):
             ix=np.asarray(init.info['terrain_seed_index'])
             bridge=np.asarray(init.info['terrain_b3_bridge'])
@@ -2496,6 +2541,9 @@ def b_native_smoke(api,slot,plan,make_env,parent,generated,*,cp3_banks=None):
     exact(jax,np,subset(init.obs),subset(after.obs),'B_AUTORESET_OBS')
     for k in ('terrain_recovery','terrain_a3_gait','terrain_a5_window','terrain_b_kneel','terrain_b_potential','terrain_desired_command','command')+(('terrain_b2_anchor',) if plan.get('b2_mapping') else ())+(('terrain_b3_bridge',) if plan.get('b3_support') else ()):
         exact(jax,np,subset(init.info[k]),subset(after.info[k]),'B_AUTORESET_'+k)
+    if plan.get('cp3_transfer'):
+        exact(jax,np,subset(init.info['terrain_transfer_credit']),subset(after.info['terrain_transfer_credit']),
+              'TRANSFER_AUTORESET_CREDIT')
     if plan.get('b_consolidated'):
         for k in ('terrain_bcl_loss_streak','terrain_bcl_loss_seen','terrain_bcl_stall_streak','terrain_bcl_stall_bottom'):
             exact(jax,np,subset(init.info[k]),subset(after.info[k]),'B_AUTORESET_'+k)
@@ -2537,7 +2585,7 @@ def train_recovery(api,slot,plan):
     orbax.save(str(staged),item=original)
     exact(jax,np,original,orbax.restore(str(staged),item=original),'ORIGINAL_ORBAX')
     generated=generated_ppo_source(api['raw'],api['add_fullstate_hooks'],recovery=recovery,
-        resume_learning=True,kneel_learning=True,b3_support=plan.get('b3_support',False),consolidated=plan.get('b_consolidated',False))
+        resume_learning=True,kneel_learning=True,b3_support=plan.get('b3_support',False),consolidated=plan.get('b_consolidated',False),transfer=bool(plan.get('cp3_transfer')))
     need(generated.count('env_state = reset_fn(key_envs) if num_resets_per_eval > 0 else env_state')==1,
          'B_CONTINUOUS_COLLECTOR_SOURCE')
     gen_path=slot/'terrain_brax_generated.py'
@@ -2552,7 +2600,7 @@ def train_recovery(api,slot,plan):
     train_bank=b_mixed_bank(plan,slot=slot)
     make_env=environment_factory(api,plan,slot,'worker.json',fallen_bank=train_bank)
     b_native_smoke(api,slot,plan,make_env,original,generated)
-    if plan.get('redesign_b1'):
+    if plan.get('redesign_b1') or plan.get('cp3_transfer'):
         env=make_env(bounded_nominal=True,training_lifecycle=True)
     else:
         env=make_env(bounded_nominal=True,training_lifecycle=bool(plan.get('b_consolidated_failure')))
@@ -2653,9 +2701,18 @@ def train_recovery(api,slot,plan):
                 record(slot/'r4_pilot_lifecycle.json',dict(counts=counts,observed_failure_terminals=sum(v['failure_terminal'] for v in counts.values()),scientific_acceptance=False))
             if plan.get('cp3_pd'):
                 rows={g:round(5*last_metrics['training/bcl_'+g+'_rows']) for g in groups}
+                details={}
+                if plan.get('cp3_transfer'):
+                    strata={k:round(5*last_metrics['training/getup_b2r_'+k+'_control_per_rollout'])
+                            for k in ('near','left','right')}
+                    bonus=float(last_metrics['training/getup_b3_transfer_bonus_per_rollout'])*5
+                    need(min(strata.values())>0 and sum(strata.values())==rows['deep_crouch'] and
+                         rows['original_crouch']>0 and math.isfinite(bonus) and bonus>=0,'TRANSFER_EXPOSURE')
+                    details=dict(strata=strata,bridge_bonus_total=bonus)
+                else:need(rows['nominal']+rows['bridge']==PILOT,'CP3_ORIGINAL_ROWS')
                 need(sum(rows.values())==PILOT==step==total_steps and rows['bridge']>0 and
-                     rows['nominal']>0 and rows['nominal']+rows['bridge']==PILOT,'CP3_EXPOSURE')
-                record(slot/'pilot_decision.json',dict(rows=rows,continue_training=False,scientific_acceptance=False))
+                     rows['nominal']>0 and rows['kneel']==0,'CP3_EXPOSURE')
+                record(slot/'pilot_decision.json',dict(rows=rows,continue_training=False,scientific_acceptance=False,**details))
                 return
             if plan.get('redesign_b1'):
                 if plan.get('redesign_b2'):
@@ -2733,6 +2790,8 @@ def train_recovery(api,slot,plan):
     else:held=b_bank(plan,'kneel_eval.json');crouch=read_bank(plan,'eval_bank.json')
     def eval_factory(evaluation=None,recovery_mode='mixed',case=None):
         bank=held if recovery_mode=='kneel' or (plan.get('redesign_b1') and case and case['label']=='near_crouch_heldout') else crouch
+        if plan.get('cp3_transfer') and recovery_mode=='crouch':
+            bank=redesign_b1_bank(plan,slot,case['bank'],4)
         if plan.get('redesign_b2') and case and case['label'] in ('asymmetric_left_heldout','asymmetric_right_heldout'):
             bank=redesign_b1_bank(plan,slot,'b2_left_eval.json' if case['label']=='asymmetric_left_heldout' else 'b2_right_eval.json',4)
         if not plan.get('cp3_pd') and plan.get('b3_support') and case and case.get('bank')=='bridge_eval.json':
@@ -2810,6 +2869,7 @@ def evaluate_recovery(api,make_env,nets,original,candidate,slot,plan,*,arms=None
     for group,mode in enumerate(plan['recovery_modes']):
         case=plan['a5_cases'][group] if a5 else None
         seed_group=case['seed_group'] if a5 else group
+        eval_seed=case.get('seed',plan['eval_seed']) if plan.get('cp3_transfer') else plan['eval_seed']
         angles=np.repeat(np.array([case.get('angle',0.)] if plan.get('kneel_learning') else
             ([0.,5.,-5.] if mode=='upright' and not a4 else [0.]),np.float32),repeats)
         n=len(angles)
@@ -2817,13 +2877,13 @@ def evaluate_recovery(api,make_env,nets,original,candidate,slot,plan,*,arms=None
         rand=tr.slope_randomizer(jax,jp,registry.get_domain_randomizer(api['ENV']),
                                  env._floor_geom_id,angles=angles,recovery=True,cp3_pd=plan.get('cp3_pd'))
         keys=lambda offset:jax.random.split(jax.random.fold_in(
-            jax.random.PRNGKey(plan['eval_seed']+offset),seed_group),n)
+            jax.random.PRNGKey(eval_seed+offset),seed_group),n)
         task=EpisodeWrapper(wrapper.BraxDomainRandomizationVmapWrapper(env,
             functools.partial(rand,rng=keys(1))),episode_length=horizon,action_repeat=1)
         reset_keys=keys(0)
         if plan.get('balanced_bank_repeats') and mode in ('crouch','prone','supine','left','right','kneel'):
             # Select keys by the exact existing reset-index draw, before physics.
-            pool=jax.random.split(jax.random.fold_in(jax.random.PRNGKey(plan['eval_seed']),100+seed_group),256)
+            pool=jax.random.split(jax.random.fold_in(jax.random.PRNGKey(eval_seed),100+seed_group),256)
             def bank_index(key):
                 # Exact pinned Joystick.reset consumes four splits before
                 # the injected _terrain_seed_pose call. The Vmap wrapper
@@ -2857,7 +2917,7 @@ def evaluate_recovery(api,make_env,nets,original,candidate,slot,plan,*,arms=None
                 qpos=np.asarray(init.data.qpos).tolist(),qvel=np.asarray(init.data.qvel).tolist(),
                 ctrl=np.asarray(init.data.ctrl).tolist())
             record(slot/('reset_group_%02d.json'%group),reset_data)
-            if plan.get('redesign_b2') and case['label'].startswith('asymmetric_'):
+            if (plan.get('redesign_b2') or plan.get('cp3_transfer')) and case['label'].startswith('asymmetric_'):
                 lm=np.asarray(init.metrics['terrain_left_normal_n']);rm=np.asarray(init.metrics['terrain_right_normal_n']);bw=np.asarray(init.metrics['terrain_bodyweight_n']);fraction=lm/np.maximum(lm+rm,1e-9)
                 need(np.all(fraction>.55 if case['label']=='asymmetric_left_heldout' else fraction<.45) and np.all(np.minimum(lm,rm)/bw>=.05),'B2_EVAL_LOAD_SIDE')
                 need(np.all(np.asarray(init.metrics['terrain_ctrl_excess'])<=1e-6) and np.all(np.asarray(init.metrics['terrain_joint_excess'])<=1e-6),'B2_EVAL_RESET_LIMITS')
@@ -3482,8 +3542,17 @@ def supervise(digest):
                      and cp['policy']['sha256']!=plan['recovery_parent']['policy']['sha256'] and
                      train['actor_delta_l2']>0 and train['critic_delta_l2']>0,'CP3_LEARNING')
                 decision=json.loads(read_pinned(slot/'pilot_decision.json',train['pilot_decision']))
-                need(decision['rows']['bridge']>0 and decision['rows']['nominal']>0 and
-                     decision['rows']['bridge']+decision['rows']['nominal']==cp['steps'],'CP3_PILOT_ROWS')
+                counts=decision['rows']
+                need(counts['bridge']>0 and counts['nominal']>0 and counts['kneel']==0 and
+                     sum(counts.values())==cp['steps'],'CP3_PILOT_ROWS')
+                if plan.get('cp3_transfer'):
+                    for filename,pin in plan['redesign_banks'].items():read_pinned(slot/filename,pin)
+                    strata=decision['strata']
+                    need(set(strata)=={'near','left','right'} and min(strata.values())>0 and
+                         sum(strata.values())==counts['deep_crouch'] and counts['original_crouch']>0 and
+                         all(round(5*train['metrics']['training/bcl_'+k+'_rows'])==v for k,v in counts.items()),
+                         'TRANSFER_PILOT_ROWS')
+                else:need(counts['bridge']+counts['nominal']==cp['steps'],'CP3_ORIGINAL_ROWS')
             elif plan['schema']==B4_SCHEMA:
                 admission=json.loads((slot/'b4_admission.json').read_bytes())
                 retained=plan['b3_retained_banks'];evidence=plan['b4_r5_probe_evidence']
@@ -3581,7 +3650,19 @@ def supervise(digest):
                     need(g['case']==reset['case']==case['label'] and g['mode']==reset['mode']==case['mode']
                          and g['initial_sha256']==reset['initial_sha256'] and
                          g['initial_ctrl_sha256']==reset['initial_ctrl_sha256'],'CP3_SHARED_RESET')
-                    expected=[i//4 for i in range(width)] if group==0 else [-1]*width
+                    if plan.get('cp3_transfer') and case['mode']=='crouch':
+                        for k in ('qpos','qvel','ctrl'):
+                            digest=reset['initial_ctrl_sha256'] if k=='ctrl' else reset['initial_sha256']['initial_'+k]
+                            need(sha(np.asarray(reset[k],np.float32).tobytes())==digest,'TRANSFER_RESET_'+k)
+                        if g['case'].startswith('asymmetric_'):
+                            loads=reset['metrics']
+                            left,right,bw=[np.asarray(loads['terrain_'+k]) for k in
+                                ('left_normal_n','right_normal_n','bodyweight_n')]
+                            fraction=left/np.maximum(left+right,1e-9)
+                            need(np.all(np.minimum(left,right)>=.05*bw) and
+                                 np.all(fraction>.55 if g['case']=='asymmetric_left_heldout' else fraction<.45),
+                                 'TRANSFER_SIDE_READBACK')
+                    expected=[i//4 for i in range(width)] if case['mode'] in ('kneel','crouch') else [-1]*width
                     need(reset['bank_index']==expected and all(r['bank_index']==expected[r['gait_cycle']['trace_lane']]
                         and r['slope_deg']==case.get('angle',0.) and r['case']==g['case'] for r in g['rows']),
                         'CP3_MATCHED_CASE')

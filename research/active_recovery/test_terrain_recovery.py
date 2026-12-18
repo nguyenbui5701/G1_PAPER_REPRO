@@ -978,6 +978,38 @@ class TerrainRecoveryTest(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError,'B4_PHYSICAL_MASK'):
             b4_episode_physical(np,a,p,c)
 
+    def test_transfer_credit_sustained_and_nonrepeatable(self):
+        from .terrain_recovery import b3_transfer_credit
+        initial=(.50,np.zeros((2,2),np.float32),np.zeros(2,np.float32))
+        def step(history,**changes):
+            args=dict(active=True,height=.65,up=.95,feet=np.array([.6,.4]),
+                      shins=np.zeros(2),foot_up=np.ones(2),plant=0,support=True)
+            return b3_transfer_credit(np,history,**dict(args,**changes))
+        history=initial
+        for i in range(3):
+            history,r=step(history,feet=np.array([.7,0.]),shins=np.array([0.,.3]))
+            self.assertAlmostEqual(float(r),.2 if i==2 else 0.)
+        for i in range(3):
+            history,r=step(history)
+            self.assertAlmostEqual(float(r),.3 if i==2 else 0.)
+        for ok in (False,True,True,True):
+            history,r=step(history,support=ok)
+            self.assertEqual(r,0.)
+        for changes in [dict(active=False),dict(support=False),dict(up=.45),dict(height=.49),
+                        dict(foot_up=np.array([1.,-.1])),dict(feet=np.array([0.,1.])),
+                        dict(feet=np.array([1.,0.]),height=.50)]:
+            history=initial
+            for _ in range(4):
+                history,r=step(history,**changes)
+                self.assertEqual(r,0.)
+
+    def test_transfer_bank_draws(self):
+        from .terrain_recovery import b3_sample_bank_index
+        from types import SimpleNamespace
+        rng=SimpleNamespace(random=SimpleNamespace(randint=lambda key,shape,lo,hi:key))
+        ids=[b3_sample_bank_index(rng,np,i,g,transfer=True) for g in range(8) for i in range(4)]
+        self.assertEqual(ids,list(range(16))+list(range(16,20))*4)
+
     def test_cp3_transfer_requires_clean_bilateral_support(self):
         from .terrain_runtime import b4_episode_physical
         c=dict(scientific_height_window_controls=8,support_minimum_bw=.5,other_ground_cap_bw=.01,
@@ -999,6 +1031,8 @@ class TerrainRecoveryTest(unittest.TestCase):
         report=b4_episode_physical(np,a,p,c,transfer=True)
         self.assertEqual((report['transfer_controls'],report['longest_transfer'],report['first_transfer']),(3,2,2))
         self.assertEqual(report['transfer_both_up_controls'],1)
+        self.assertEqual(report['longest_oriented_transfer'],1)
+        self.assertEqual(report['first_support_loss'],4)
         self.assertEqual(report['bilateral_both_up_controls'],report['bilateral_controls']-2)
         p[2,-1]=.2
         with self.assertRaisesRegex(RuntimeError,'CP3_LOAD_ACCOUNTING'):

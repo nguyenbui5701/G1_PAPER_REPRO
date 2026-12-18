@@ -517,13 +517,20 @@ def cp3_host_check(*,cpu_bridge=False,bridge_check=None):
             raw=brax.read_bytes()
             need(digest(raw)==plan['brax_train_sha256'],'CP3_BRAX')
             generated=rt.generated_ppo_source(raw,_add_m470_fullstate_hooks,recovery=True,
-                resume_learning=True,kneel_learning=True,b3_support=True,consolidated=True)
+                resume_learning=True,kneel_learning=True,b3_support=True,consolidated=True,transfer=True)
             cases=[dict(label='bridge_heldout',bounded=True,mode='kneel',bank='bridge_eval.json',seed_group=53)]
             cases.extend(c for c in plan['a5_cases'] if c['mode']=='upright')
             need([(c['label'],c['angle']) for c in cases[1:]]==[('flat_retention',0),('uphill_retention',5),
                  ('downhill_retention',-5)],'CP3_GRADES')
+            crouches={'asymmetric_left_heldout':'b2_left_eval.json','asymmetric_right_heldout':'b2_right_eval.json',
+                      'near_crouch_heldout':'b1_eval.json','crouch_retention':'a_eval.json'}
+            cases.extend(dict(c,bank=crouches[c['label']],seed=plan['eval_seed'])
+                         for c in plan['a5_cases'] if c['mode']=='crouch')
+            need(len(cases)==8 and set(plan['redesign_banks'])==set(crouches.values())|{'b2_train.json'}
+                 and plan['redesign_model_sha256']==pd['pd_reference_model_sha256']
+                 and plan['redesign_b2_handoff'],'CP3_TRANSFER_SOURCE')
             history=row['historical_steps']+row['new_training_steps']
-            task=dict(plan['task'],schema='CP3_BRIDGE_PILOT',parent=row['policy']['name'],
+            task=dict(plan['task'],schema='CP3_B3_R2_TRANSFER_PILOT',parent=row['policy']['name'],
                       policy_sha256=row['policy']['sha256'],fullstate_sha256=row['fullstate']['sha256'],
                       historical_steps=history,optimizer_policy='fresh Adam',proposed_rollouts_per_stage=5,
                       proposed_steps_per_stage=PILOT,slope_eval_deg=[0,5,-5])
@@ -537,10 +544,21 @@ def cp3_host_check(*,cpu_bridge=False,bridge_check=None):
                 cp3_bank_dir=str(base),b_retained=dict(banks=result['banks'],cpu_receipt=receipt),
                 r4_generated_sha256=digest(generated.encode()),new_training_steps_cap=PILOT,expected_adam_updates=200,
                 checkpoint_rollouts=[5],training_eval_count=2,training_resets_per_eval=0,train_seed=2603181,
-                eval_seed=2603182,flat_seeded_probability=2/3,policies=['CP3','B3_R5'],a5_cases=cases,
+                eval_seed=2603182,flat_seeded_probability=2/3,policies=['CP3','B3_R2_R5'],a5_cases=cases,
                 recovery_modes=[c['mode'] for c in cases],balanced_bank_repeats=True,recovery_eval_repeats=16,
-                eval_episodes=128,eval_dispatched_controls_cap=76800,automatic_promotion=False,
+                eval_episodes=2*16*len(cases),eval_dispatched_controls_cap=2*16*len(cases)*plan['eval_horizon'],
+                automatic_promotion=False,redesign_banks=plan['redesign_banks'],redesign_b2_handoff=True,
+                cp3_transfer=dict(training_bank='b2_train.json',seeded_eighths=dict(bridge=4,asymmetric=2,near=1,crouch=1),
+                    credit='training only, 3-control sustained record, original stance and oriented landing',
+                    rise_cap=.2,placement_cap=.3,previous_pilot='b8d93ed4c318a06bec9610cf68ad60f56620a8764fa8a6d01b776377c70df962'),
                 b4_contract={k:v for k,v in plan['b4_contract'].items() if 'probe' not in k and k!='required_anchored_controls'})
+            prior=rt.STORAGE/name
+            train=rt.b_mixed_bank(active,prior)
+            seen={q.tobytes() for q in train['qpos']}
+            need(len(seen)==20,'TRANSFER_TRAIN_UNIQUE')
+            for key in crouches.values():
+                held=rt.redesign_b1_bank(active,prior,key,4)
+                need(not any(q.tobytes() in seen for q in held['qpos']),'TRANSFER_LEAK')
             return active
         print(rt.canonical(spec).decode(),flush=True)
         if bridge_check=='plan':return
