@@ -1054,12 +1054,12 @@ def b3_state_potential(xp,w,loads,*,kneel=True,foot_up=None):
         loads['terrain_bodyweight_n'],kneel=kneel,foot_up=foot_up)
 
 
-B3_CREDIT_CAPS=dict(rise=.15,turn=.15,placement=.10,unloading=.10)
+B3_CREDIT_CAPS=dict(rise=.10,turn=.15,placement=.10,unloading=.05,shift=.05,clearance=.05)
 
 
-def b3_transfer_credit(xp,history,*,active,height,previous_height,up,feet,shins,foot_up,plant,support):
+def b3_transfer_credit(xp,history,*,active,height,previous_height,up,feet,shins,foot_up,plant,support,shin_gap,shin_radius):
     """Return separate increments of sustained records, in bodyweight units for loads."""
-    initial,start_up,previous,peak=history
+    initial,start_up,previous,peak,baseline=history
     free=1-plant
     valid=active&support&(feet[plant]>.01)&(foot_up[plant]>0)&(up>=.70)&(height>=initial)
     oriented=xp.all((feet<=.01)|(foot_up>0))
@@ -1074,11 +1074,20 @@ def b3_transfer_credit(xp,history,*,active,height,previous_height,up,feet,shins,
     placement=xp.where(xp.min(feet)>.01,
         xp.clip(xp.min(feet)/.25,0.,1.)*xp.clip(xp.min(foot_up),0.,1.),0.)
     unloading=xp.where(xp.sum(shins)<=.01,placement,0.)
+    # Before the second foot lands, require a measured increase on the
+    # original stance foot as well as unloading of the opposite shin.
+    start_foot,start_shin=baseline
+    shifted=xp.minimum(feet[plant]-start_foot,start_shin-shins[free])
+    shift=xp.where(shins[plant]<=.01,xp.clip(shifted/xp.maximum(start_shin,.01),0.,1.),0.)
+    # A zero-force sample alone cannot establish geometric separation.
+    # Normalize by the actual capsule radius, with no change to contact gates.
+    clearance=xp.where((xp.sum(shins)<=.01)&(xp.sum(feet)>=.5),
+                       stance*xp.clip(shin_gap/shin_radius,0.,1.),0.)
     score=xp.where(valid&oriented&(height>=previous_height),
-                   xp.stack((rise,turn,placement,unloading)),0.).astype(xp.float32)
+                   xp.stack((rise,turn,placement,unloading,shift,clearance)),0.).astype(xp.float32)
     best=xp.maximum(peak,xp.minimum(score,xp.min(previous,axis=0)))
     increments=(best-peak)*xp.asarray(tuple(B3_CREDIT_CAPS.values()),xp.float32)
-    return (initial,start_up,xp.stack((previous[1],score)),best),increments
+    return (initial,start_up,xp.stack((previous[1],score)),best,baseline),increments
 
 
 def b3_sample_bank_index(jax,xp,k3,k4,*,transfer=False):
@@ -1451,7 +1460,7 @@ def build_native_environment(root,config,claim,*,recovery=False,evaluation=None,
                     curriculum_seed=intermediate,kneel_seed=kneeling)
                 seeded_ok=~s.info['terrain_seeded_start']|carry['seeded_fall']|carry['curriculum']
                 seeded_ok=seeded_ok&(~s.info['terrain_seeded_start']|~self._get_termination(s.data))
-                loads=recovery_contact_loads(jp,self,s.data,kneel=functional_handoff)
+                loads=recovery_contact_loads(jp,self,s.data,kneel=functional_handoff,shin_gap=cp3_transfer)
                 if functional_handoff:
                     bw=loads['terrain_bodyweight_n']
                     shin_ok=(loads['terrain_left_shin_n']>.01*bw)&(loads['terrain_right_shin_n']>.01*bw)
@@ -1506,9 +1515,13 @@ def build_native_environment(root,config,claim,*,recovery=False,evaluation=None,
                         events.update({k:jp.asarray(0.,jp.float32) for k in B3_EVENTS})
                         if transfer_reward:
                             free=1-jp.maximum(expected_side,0)
+                            baseline=jp.stack((
+                                jp.stack((loads['terrain_left_normal_n'],loads['terrain_right_normal_n']))[1-free],
+                                jp.stack((loads['terrain_left_shin_n'],loads['terrain_right_shin_n']))[free]
+                            ))/loads['terrain_bodyweight_n']
                             n_credit=len(B3_CREDIT_CAPS)
                             credit=(w['height'],foot_up[free],jp.zeros((2,n_credit),jp.float32),
-                                    jp.zeros(n_credit,jp.float32))
+                                    jp.zeros(n_credit,jp.float32),baseline)
                             events.update({'b3_'+k+'_bonus':jp.asarray(0.,jp.float32) for k in B3_CREDIT_CAPS})
                             s=s.replace(info={**s.info,'terrain_transfer_credit':credit})
                             events['b3_transfer_bonus']=jp.asarray(0.,jp.float32)
@@ -1546,7 +1559,7 @@ def build_native_environment(root,config,claim,*,recovery=False,evaluation=None,
             s=vn['terrain_v1_step'](self,state,action)
             metrics=terrain_metrics(jp,self,s,command)
             if recovery:
-                metrics.update(recovery_contact_loads(jp,self,s.data,kneel=functional_handoff))
+                metrics.update(recovery_contact_loads(jp,self,s.data,kneel=functional_handoff,shin_gap=cp3_transfer))
                 metrics['terrain_valid']*=metrics['terrain_contact_load_valid']
                 if phase_commands:metrics['terrain_valid']*=coherent.astype(jp.float32)
                 post=recovery_witness(jp,self,s,command)
@@ -1748,13 +1761,16 @@ def build_native_environment(root,config,claim,*,recovery=False,evaluation=None,
                                 plant=jp.asarray(bridge_sides)[jp.maximum(state.info['terrain_seed_index'],0)]
                                 clean=stand&bridge&~terminal&(metrics['terrain_valid']==1)&(
                                     metrics['terrain_joint_excess']<=1e-6)&(metrics['terrain_ctrl_excess']<=1e-6)
+                                free=1-jp.maximum(plant,0)
+                                shin_id=jp.asarray((self._left_shin_geom_id,self._right_shin_geom_id))[free]
                                 credit,parts=b3_transfer_credit(jp,state.info['terrain_transfer_credit'],
                                     active=clean,height=post['height'],previous_height=pre['height'],
                                     up=post['up'],support=support,
                                     plant=jp.maximum(plant,0),
                                     feet=jp.stack((metrics['terrain_left_normal_n'],metrics['terrain_right_normal_n']))/bw,
                                     shins=jp.stack((metrics['terrain_left_shin_n'],metrics['terrain_right_shin_n']))/bw,
-                                    foot_up=foot_up)
+                                    foot_up=foot_up,shin_radius=self.mjx_model.geom_size[shin_id,0],
+                                    shin_gap=jp.stack((metrics['terrain_left_shin_gap'],metrics['terrain_right_shin_gap']))[free])
                                 bonus=jp.sum(parts)
                                 events.update({'b3_'+k+'_bonus':parts[i] for i,k in enumerate(B3_CREDIT_CAPS)})
                                 s=s.replace(info={**s.info,'terrain_transfer_credit':credit})
@@ -1832,7 +1848,7 @@ def terrain_metrics(xp,env,state,command):
                 terrain_valid=finite.astype(xp.float32))
 
 
-def recovery_contact_loads(xp,env,data,*,kneel=False):
+def recovery_contact_loads(xp,env,data,*,kneel=False,shin_gap=False):
     """Same pyramidal dim3 normal-load reduction as the pinned R11 reader."""
     c=data.contact;m=env.mjx_model;floor=env._floor_geom_id
     g=xp.asarray(c.geom);adr=xp.asarray(c.efc_address);dim=xp.asarray(c.dim)
@@ -1859,6 +1875,15 @@ def recovery_contact_loads(xp,env,data,*,kneel=False):
                    terrain_right_shin_n=xp.sum(xp.where(shin[1],normal,0.)),
                    terrain_other_ground_n=xp.sum(xp.where(other,normal,0.)),
                    terrain_other_ground_active=xp.any(pair&(adr>=0)&(c.dist<=c.includemargin)&other).astype(xp.float32))
+        if shin_gap:
+            # Use geometry from the same forward pass as the contact forces.
+            ids=xp.asarray((env._left_shin_geom_id,env._right_shin_geom_id))
+            n=plane_normal(xp,m.geom_quat[floor])
+            axis=data.geom_xmat[ids].reshape(2,3,3)[:,:,2]
+            radius,half=m.geom_size[ids,0],m.geom_size[ids,1]
+            gap=(data.geom_xpos[ids]-m.geom_pos[floor])@n-half*xp.abs(axis@n)-radius
+            out.update(terrain_left_shin_gap=gap[0],terrain_right_shin_gap=gap[1])
+            out['terrain_contact_load_valid']=(good&xp.all(xp.isfinite(gap))&xp.all(radius>0)).astype(xp.float32)
     return out
 
 

@@ -549,9 +549,9 @@ def cp3_host_check(*,cpu_bridge=False,bridge_check=None):
                 eval_episodes=2*16*len(cases),eval_dispatched_controls_cap=2*16*len(cases)*plan['eval_horizon'],
                 automatic_promotion=False,redesign_banks=plan['redesign_banks'],redesign_b2_handoff=True,
                 cp3_transfer=dict(training_bank='b2_train.json',seeded_eighths=dict(bridge=4,asymmetric=2,near=1,crouch=1),
-                    credit='training only, 3-control sustained record, supported rise, unloaded foot rotation, oriented loading and bilateral load with shins unloaded',
+                    credit='training only, 3-control sustained record, supported rise, stance load gain matched to kneeling shin unloading, capsule clearance, rotation and landing',
                     caps=rt.tr.B3_CREDIT_CAPS,previous_pilot='712c51012cc41d91c52a6729e64fa20e4ffbd0d500b87af0467c38f342e7a5dd'),
-                b4_contract={k:v for k,v in plan['b4_contract'].items() if 'probe' not in k and k!='required_anchored_controls'})
+                b4_contract=dict({k:v for k,v in plan['b4_contract'].items() if 'probe' not in k and k!='required_anchored_controls'},shin_gap=True))
             prior=rt.STORAGE/name
             train=rt.b_mixed_bank(active,prior)
             seen={q.tobytes() for q in train['qpos']}

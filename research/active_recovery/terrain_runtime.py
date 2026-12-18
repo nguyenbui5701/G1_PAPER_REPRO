@@ -49,6 +49,7 @@ CP3_SCHEMA='IARL_V1_CP3_BRIDGE_PILOT_1'
 B4_SCHEMA='IARL_V1_STAGE_B4_BOUNDED_SUPPORT_TRANSFER_PPO_1'
 B4_REQUIRED_GATES=('valid_both','initial_continuity','no_worse_terminal','no_worse_excess','loaded_streak','support_retention')
 B4_SCIENCE_FIELDS=('height_m','support_bw','other_ground_bw','other_ground_active')
+SHIN_GAP_FIELDS=('left_shin_gap_m','right_shin_gap_m')
 B2_CONTACT_FIELDS=('left_foot_x','left_foot_y','left_foot_z','right_foot_x','right_foot_y','right_foot_z','left_foot_up','right_foot_up','left_shin_bw','right_shin_bw')
 B2_PRIOR='44bb2c457b5c2826d7e2a4f9c344c076176b7b6c6a384d5475a9c64c8b102fe8'
 B2_SCREENING_PLAN='b0bcd879cb6d23772844f3f465350c2f2a8a14e584f388df4b9c64d42c9349b1'
@@ -1117,7 +1118,9 @@ def b4_episode_physical(np,trace,physical,contract,*,transfer=False):
     """Read full fixed-window height/support and absolute excess from actual traces."""
     a=np.asarray(trace);p=np.asarray(physical)
     h=contract['scientific_height_window_controls']
-    need(a.shape==(h,len(tr.A4_TRACE_FIELDS)) and p.shape==(h,len(B4_SCIENCE_FIELDS)+(len(B2_CONTACT_FIELDS) if transfer else 0)) and
+    gaps=contract.get('shin_gap',False)
+    width=len(B4_SCIENCE_FIELDS)+(len(B2_CONTACT_FIELDS) if transfer else 0)+(len(SHIN_GAP_FIELDS) if gaps else 0)
+    need(a.shape==(h,len(tr.A4_TRACE_FIELDS)) and p.shape==(h,width) and
          np.isfinite(a).all() and np.isfinite(p).all(),'B4_PHYSICAL_SHAPE')
     col={k:i for i,k in enumerate(tr.A4_TRACE_FIELDS)}
     valid=a[:,col['valid']]==1
@@ -1133,7 +1136,7 @@ def b4_episode_physical(np,trace,physical,contract,*,transfer=False):
     extra={}
     if transfer:
         feet=a[:,[col['left_load_bw'],col['right_load_bw']]]
-        shins=p[:,-2:]
+        shins=p[:,12:14]
         need(np.all(feet[valid]>=0) and np.all(shins[valid]>=0) and
              np.allclose(feet[valid].sum(1)+shins[valid].sum(1),p[valid,1],rtol=1e-6,atol=1e-6),
              'CP3_LOAD_ACCOUNTING')
@@ -1160,6 +1163,15 @@ def b4_episode_physical(np,trace,physical,contract,*,transfer=False):
                    transfer_both_up_controls=int((transferred&both_up).sum()),
                    longest_transfer=int(lengths.max(initial=0)),
                    first_transfer=int(np.argmax(transferred)) if transferred.any() else None)
+        if gaps:
+            # Report each side independently. The reset fixes which side knelt.
+            for side,key in enumerate(SHIN_GAP_FIELDS):
+                unloaded=(np.arange(h)<prefix)&(shins[:,side]<=.01)
+                clear=unloaded&(p[:,14+side]>0)
+                edges=np.diff(np.r_[0,clear,0].astype(int))
+                runs=np.flatnonzero(edges==-1)-np.flatnonzero(edges==1)
+                extra[key]=dict(unloaded_samples=int(unloaded.sum()),clear_samples=int(clear.sum()),
+                                longest_clear=int(runs.max(initial=0)))
     return dict(active_controls=int(valid.sum()),**extra,
         fixed_window_height_m=float(np.where(valid,p[:,0],0.).astype(np.float64).mean()),
         support_coverage=float(support.mean()),
@@ -1454,6 +1466,8 @@ def evaluation_scan(jax,jp,env,policy,params,init,horizon,*,recovery=False,resum
             if b2_foot_ids is not None:
                 ids=jp.asarray(b2_foot_ids);xyz=after.data.geom_xpos[:,ids,:];rot=after.data.geom_xmat[:,ids].reshape(n,2,3,3)
                 extra=jp.concatenate((xyz.reshape(n,6),rot[:,:,2,2],jp.stack((m['terrain_left_shin_n']/bw,m['terrain_right_shin_n']/bw),axis=-1)),axis=-1)
+                if 'terrain_left_shin_gap' in m:
+                    extra=jp.concatenate((extra,jp.stack((m['terrain_left_shin_gap'],m['terrain_right_shin_gap']),axis=-1)),axis=-1)
                 physical=jp.concatenate((physical,extra),axis=-1).astype(jp.float32)
             good=good&jp.all(jp.isfinite(physical),axis=-1)
         proposed=sums+values
@@ -2813,6 +2827,7 @@ def train_recovery(api,slot,plan):
         else:ev.update(b4_admission=receipt(slot/'b4_admission.json'))
         science=b4_scientific_report(ev['rows'],plan)
         ev['b4_science_fields']=list(B4_SCIENCE_FIELDS)+(list(B2_CONTACT_FIELDS) if plan.get('redesign_b2') or plan.get('cp3_pd') else [])
+        if plan['b4_contract'].get('shin_gap'):ev['b4_science_fields'].extend(SHIN_GAP_FIELDS)
         ev['b4_science']=record(slot/'b4_science.json',science)
     record(slot/'evaluation.json',ev)
     record(slot/'worker_complete.json',dict(training=receipt(slot/'training.json'),
@@ -2946,7 +2961,9 @@ def evaluate_recovery(api,make_env,nets,original,candidate,slot,plan,*,arms=None
                 trace_pin=dict(name=trace_name,**receipt(slot/trace_name))
             if b4_science:
                 physical=np.asarray(out['b4_trace'],np.float32)
-                need(physical.shape==(horizon,n,len(B4_SCIENCE_FIELDS)+(len(B2_CONTACT_FIELDS) if plan.get('redesign_b2') or plan.get('cp3_pd') else 0)) and np.isfinite(physical).all(),'B4_SCIENCE_TRACE')
+                width=len(B4_SCIENCE_FIELDS)+(len(B2_CONTACT_FIELDS) if plan.get('redesign_b2') or plan.get('cp3_pd') else 0)
+                if plan['b4_contract'].get('shin_gap'):width+=len(SHIN_GAP_FIELDS)
+                need(physical.shape==(horizon,n,width) and np.isfinite(physical).all(),'B4_SCIENCE_TRACE')
                 stream=io.BytesIO();np.save(stream,physical,allow_pickle=False)
                 name4='b4_trace_%02d_%s.npy'%(group,name)
                 physical_pin=dict(name=name4,**write(slot/name4,stream.getvalue()))
@@ -3653,6 +3670,7 @@ def supervise(digest):
                  [r for g in groups for r in g['rows']]==result['rows'],'B_GROUP_IDENTITY')
             width=16 if cp3 else 8
             fields=list(B4_SCIENCE_FIELDS)+(list(B2_CONTACT_FIELDS) if cp3 else [])
+            if cp3 and plan['b4_contract'].get('shin_gap'):fields.extend(SHIN_GAP_FIELDS)
             for group,g in enumerate(groups):
                 reset=json.loads(read_pinned(slot/('reset_group_%02d.json'%group),g['reset_receipt']))
                 if cp3:
