@@ -230,13 +230,13 @@ def authority_decision(a,b):
     gates=dict(valid=b['finite'] and b['valid'],terminal=b['fatal']<=a['fatal'] and b['done']<=a['done'],exposure=b['controls']>=a['controls'],target=b['target_max']<=1e-6,joint=b['joint_max']<=a['joint_max']+1e-6 and b['joint_mean']<=a['joint_mean']+1e-6,support=b['support']>=a['support']-1e-6,height=b['height']>=a['height']-1e-6,benefit=b['loaded']>=a['loaded']+.02 or b['height']>=a['height']+.01)
     return dict(use_exploration=bool(all(gates.values())),gates=gates,baseline=a,candidate=b,scope='short matched development probe, no SGD; not recovery proof')
 
-def balanced_keys(jax,seed):
+def balanced_keys(jax,seed,*,size=4):
     pool=jax.random.split(jax.random.PRNGKey(seed),256)
     def index(key):
         for _ in range(4):key,_=jax.random.split(key)
-        _,k2=jax.random.split(jax.random.fold_in(key,2601603));return jax.random.randint(k2,(),0,4)
-    ids=np.asarray(jax.vmap(index)(pool));need(all(np.any(ids==i) for i in range(4)),'KEY_COVERAGE')
-    return pool[np.asarray([np.flatnonzero(ids==i)[0] for i in range(4)])]
+        _,k2=jax.random.split(jax.random.fold_in(key,2601603));return jax.random.randint(k2,(),0,size)
+    ids=np.asarray(jax.vmap(index)(pool));need(all(np.any(ids==i) for i in range(size)),'KEY_COVERAGE')
+    return pool[np.asarray([np.flatnonzero(ids==i)[0] for i in range(size)])]
 
 def authority_probe(rt,api,slot,plan,bridge,parent,*,check_only=False):
     from brax.envs.wrappers.training import EpisodeWrapper,VmapWrapper
@@ -445,8 +445,10 @@ def main(slot,r1,r4,prior,mode):
         print('STAGE_B_R4_NATIVE_CHECK_PASS ZERO_SGD',flush=True)
         return
     rt.train_recovery(api,slot,active)
-def cp3_host_check(*,cpu_bridge=False):
-    """Read-only comparison of historical starts with CP3's compiled PD10 bounds."""
+
+
+def cp3_host_check(*,cpu_bridge=False,bridge_check=None):
+    """Authenticate CP3 before the selected, isolated bridge check."""
     import tempfile
     from . import terrain_runtime as rt
     name='iarl_v1_b2_final_confirm_check_kjVVDLTY'
@@ -467,6 +469,63 @@ def cp3_host_check(*,cpu_bridge=False):
             meta=row[k]
             raw=a[folder+'/'+meta['name']]
             need(len(raw)==meta['bytes'] and digest(raw)==meta['sha256'],'CP3_CHECKPOINT')
+    if bridge_check is not None:
+        need(not cpu_bridge and bridge_check in ('plan','check'),'CP3_MODE')
+        base=rt.STORAGE/'iarl_v1_cp3_bridge_cXucdTYX'
+        receipt=dict(bytes=517,sha256='9cb3eaff4697cc3f44321fa6b785f92ed1871a88caac4b4be5d143e9b20c5c8e')
+        result=json.loads(rt.read_pinned(base/'complete.json',receipt))
+        need(result['status']=='CP3_CPU_BRIDGE_ONLY_PASS' and
+             json.loads(rt.read_pinned(base/'model.json',result['model']))==pd and
+             json.loads(rt.read_pinned(base/'inputs.json',result['inputs']))['archive_sha256']==pin,'CP3_CPU_BINDING')
+        banks=[rt.b3_read_bank(base,plan,k,result['banks'][k],cp3_pd=pd)
+               for k in ('bridge_train.json','bridge_eval.json')]
+        rt.b3_check_bank_overlap(np,plan,*banks)
+        bank={k:np.concatenate([x[k] for x in banks]) for k in ('qpos','qvel','ctrl')}
+        bank.update(posture=['kneel']*8,bridge_side=[0,1,0,1]*2,model_sha256=rt.tr.CP3_PD_SHA)
+        row=parent['checkpoint']
+        active={k:plan[k] for k in ('worker_jax_platforms','nvcc','brax_train_sha256','parent_config',
+            'parent_reward','reset_penetration_limit_m','progressive','phase_commands','resume_learning',
+            'objective_alignment','functional_handoff','kneel_learning','b2_mapping','b2_reward',
+            'b2_wrist_authority','b3_support','b3_limit_guard','b3_transfer_guard','b_consolidated',
+            'b_consolidated_authority','redesign_gain')}
+        active.update(eval_seed=plan['eval_seed']+260318,redesign_model_sha256=rt.tr.CP3_PD_SHA,
+                      recovery_check=dict(model_sha256=rt.tr.CP3_PD_SHA))
+        need(active['redesign_gain']==2 and active['reset_penetration_limit_m']==.08 and
+             active['b3_transfer_guard'] and active['b_consolidated_authority'],'CP3_SCOPE')
+        spec=dict(scope='CP3_FROZEN_BRIDGE_LIFECYCLE_1',head=rt.git('rev-parse','HEAD'),
+            archive_sha256=pin,model=rt.tr.CP3_PD_SHA,bank_receipt=receipt,policy=row['policy'],
+            seed=active['eval_seed'],lanes=8,controls=16,episode_length=2,randomization=False,
+            training_authorized=False,optimizer_updates=0,gpu_cap_mib=plan['sampled_gpu_mib_cap'])
+        print(rt.canonical(spec).decode(),flush=True)
+        if bridge_check=='plan':return
+        slot=Path(os.environ['CP3_CHECK_DIR']).resolve()
+        need(slot.parent==rt.STORAGE and slot.name.startswith('iarl_v1_cp3_native_'),'CP3_OUTPUT')
+        rt.record(slot/'worker.json',spec)
+        from m462_ppo_warmstart_run import sample_gpu,GPUMonitor
+        before=sample_gpu()
+        need(before['total_mib']==12288 and '3060' in before['name'] and
+             before['used_mib']<spec['gpu_cap_mib'],'CP3_GPU')
+        monitor=GPUMonitor()
+        try:
+            with monitor:
+                api=rt.prepare_native(active)
+                policy=row['policy']['name']
+                rt.write(slot/policy,a['selected_parent/'+policy])
+                pair=rt.load_recovery_parent(api,active,row=row,slot=str(slot))
+                make=rt.environment_factory(api,active,slot,'worker.json',fallen_bank=bank,cp3_pd=pd)
+                rt.b_native_smoke(api,slot,active,make,pair,None,cp3_banks=banks)
+        finally:
+            usage=monitor.snapshot()
+            rt.record(slot/'gpu.json',usage)
+        need(usage['samples']>0 and not usage['sampler_errors'] and
+             usage['peak_used_mib']<spec['gpu_cap_mib'],'CP3_GPU_SAMPLES')
+        after=sample_gpu()
+        need(after['used_mib']<spec['gpu_cap_mib'],'CP3_GPU_END')
+        rt.record(slot/'complete.json',dict(status='CP3_NATIVE_BRIDGE_LIFECYCLE_PASS',gpu_before=before,
+            gpu_after=after,gpu=rt.receipt(slot/'gpu.json'),smoke=rt.receipt(slot/'b_smoke.json'),worker=rt.receipt(slot/'worker.json'),
+            optimizer_updates=0,new_training_steps=0,training_authorized=False))
+        print('CP3_NATIVE_BRIDGE_LIFECYCLE_PASS ZERO_SGD',flush=True)
+        return
     review=rt.b4_scientific_report(ev['rows'],plan)
     failed=[case+':'+gate for case,x in review['cases'].items() for gate,v in x['gates'].items() if not v]
     need(sorted(failed)==sorted(end['confirmation']['failed_science_gates']),'CP3_SCIENCE')
@@ -547,6 +606,9 @@ def cp3_host_check(*,cpu_bridge=False):
     need(not rejected,'CP3_BANK_LIMITS')
 
 if __name__=='__main__':
+    if sys.argv[1:] in (['--cp3-bridge-plan'],['--cp3-bridge-check']):
+        cp3_host_check(bridge_check=sys.argv[1].rsplit('-',1)[-1])
+        sys.exit(0)
     if sys.argv[1:] in (['--cp3-host-check'],['--cp3-cpu-bridge']):
         cp3_host_check(cpu_bridge=sys.argv[1]=='--cp3-cpu-bridge')
         sys.exit(0)

@@ -1681,3 +1681,7 @@ Tested whether retained bridge/kneel coordinates fit the compiled PD10 joint and
 ## 2026-12-18 ICT — B3 CP3 CPU bridge banks
 
 Checked whether the original bounded bridge builder can settle new poses on CP3/PD10 without changing limits. 97/97 host tests passed. One CPU invocation used seeds 2602150 and 2602151. Train accepted attempts 0,1,2,3 and eval accepted 10,1,20,3 in alternating-side order. 4 and 13 candidates actually simulated. No overlap detected. Total normal load ranged from 0.99062 to 1.00010 bodyweights, with zero other ground load. No retry or historical bank overwrite.
+
+## 2026-12-18 ICT — CP3 frozen native check preparation
+
+Reused configure_recovery_contact, environment_factory, balanced_keys and b_native_smoke. The CPU receipt and frozen policy are pinned. Fail closed on model drift, mismatched starts, invalid support, excess, early terminal or history restoration error. Preserve the archive on STOP. Roll back this scoped commit without modifying old banks.

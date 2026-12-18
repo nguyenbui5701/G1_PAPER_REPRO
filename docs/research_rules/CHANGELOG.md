@@ -1602,3 +1602,7 @@ Imported the authenticated B2 lab snapshot 9012d253. Scoped generator, training 
 ## 2026-12-18 ICT — B3 CP3 CPU bridge banks
 
 Bound configure_recovery_contact and b3_read_bank to the authenticated CP3 model for CPU bridge generation only. Reused build_crouch_bank and existing physical witnesses. Historical default behavior preserved. Revert 34cb3eb5 to remove this opt-in route while keeping evidence.
+
+## 2026-12-18 ICT — CP3 frozen native check preparation
+
+Added an isolated CP3 bridge plan and native check to the existing Stage B module. A separate Owner launcher in Downloads preserves historical B2 and B3 launcher pins. The new host regression verifies that plan mode never calls native setup or training.

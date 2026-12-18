@@ -1625,7 +1625,7 @@ def generated_ppo_source(raw,add_fullstate_hooks,*,recovery=False,resume_learnin
     return generated
 
 
-def environment_factory(api,plan,slot,claim_name,*,fallen_bank=None):
+def environment_factory(api,plan,slot,claim_name,*,fallen_bank=None,cp3_pd=None):
     locomotion=api['locomotion'];ENV=api['ENV']
     seen=[]
     def make_env(evaluation=None,recovery_mode='mixed',expanded=True,bounded_nominal=False,training_lifecycle=False):
@@ -1653,7 +1653,7 @@ def environment_factory(api,plan,slot,claim_name,*,fallen_bank=None):
             redesign_gain=plan.get('redesign_gain'),redesign_legacy_bank=bool(plan.get('redesign_legacy_bank',False)),redesign_b1=bool(plan.get('redesign_b1',False)),redesign_b2=bool(plan.get('redesign_b2',False)),redesign_b2_handoff=bool(plan.get('redesign_b2',False) and plan.get('redesign_b2_handoff',False)),
             redesign_a5_retry=bool(training_lifecycle and plan.get('redesign_a5_retry',False)),
             redesign_a5_dual_probe=bool(plan.get('redesign_a5_dual_probe',False)),
-            redesign_r4_reward=plan.get('redesign_r4_reward') if training_lifecycle else None)
+            redesign_r4_reward=plan.get('redesign_r4_reward') if training_lifecycle else None,cp3_pd=cp3_pd)
         need(seen[-1] is env,'ENVIRONMENT_ID')
         if fallen_bank is not None and 'recovery_check' in plan:
             expected=plan.get('redesign_model_sha256',plan['recovery_check']['model_sha256'])
@@ -2308,18 +2308,25 @@ def b_constraint_review(api,slot,env,plan):
     record(slot/'b_constraint_review.json',report)
 
 
-def b_native_smoke(api,slot,plan,make_env,parent,generated):
+def b_native_smoke(api,slot,plan,make_env,parent,generated,*,cp3_banks=None):
     """One short in-worker mixed AutoReset check; no optimizer."""
     jax,jp,np=api['jax'],api['jp'],api['np']
-    env=make_env(bounded_nominal=True,training_lifecycle=bool(plan.get('b_consolidated_failure') or plan.get('redesign_a5_retry') or plan.get('redesign_r4_reward')))
-    b_constraint_review(api,slot,env,plan)
-    n=plan['b_smoke']['lanes']
-    keys=jax.random.split(jax.random.PRNGKey(plan['train_seed']+1),n)
-    mk=jax.random.split(jax.random.PRNGKey(plan['train_seed']+2),n)
-    rand=tr.slope_randomizer(jax,jp,api['registry'].get_domain_randomizer(api['ENV']),
-                             env._floor_geom_id,recovery=True)
-    wrapped=training_wrapper(api,plan,env,episode_length=2,action_repeat=1,
-                             randomization_fn=functools.partial(rand,rng=mk))
+    if cp3_banks is not None:
+        n=8
+        env=make_env(evaluation=(0.,.2),recovery_mode='kneel',bounded_nominal=True)
+        from .stage_b_consolidated import balanced_keys
+        keys=balanced_keys(jax,plan['eval_seed'],size=n)
+        wrapped=recovery_autoreset(api,api['wrapper'].wrap_for_brax_training(env,episode_length=2,action_repeat=1))
+    else:
+        env=make_env(bounded_nominal=True,training_lifecycle=bool(plan.get('b_consolidated_failure') or plan.get('redesign_a5_retry') or plan.get('redesign_r4_reward')))
+        b_constraint_review(api,slot,env,plan)
+        n=plan['b_smoke']['lanes']
+        keys=jax.random.split(jax.random.PRNGKey(plan['train_seed']+1),n)
+        mk=jax.random.split(jax.random.PRNGKey(plan['train_seed']+2),n)
+        rand=tr.slope_randomizer(jax,jp,api['registry'].get_domain_randomizer(api['ENV']),
+                                 env._floor_geom_id,recovery=True)
+        wrapped=training_wrapper(api,plan,env,episode_length=2,action_repeat=1,
+                                 randomization_fn=functools.partial(rand,rng=mk))
     # Exercise the same Brax metric accumulator that the initial PPO evaluation uses.
     from brax.envs.wrappers.training import EvalWrapper
     wrapped=EvalWrapper(wrapped)
@@ -2327,29 +2334,51 @@ def b_native_smoke(api,slot,plan,make_env,parent,generated):
     seeded=np.asarray(init.info['terrain_seeded_start'])
     kneel=np.asarray(init.info['terrain_b_kneel'])
     bridge_counts={}
-    if plan.get('b3_support'):
-        ix=np.asarray(init.info['terrain_seed_index'])
-        bridge=np.asarray(init.info['terrain_b3_bridge'])
-        if plan.get('redesign_b1'):
-            need(not np.any(kneel|bridge) and np.any(seeded&(ix<4)) and np.any(seeded&(ix>=4)),'REDESIGN_B1_RESET_STRATA')
-        else:need(np.array_equal(bridge,kneel&(ix>=8)) and
-             np.any(bridge&(ix%2==0)) and np.any(bridge&(ix%2==1)) and
-             np.any(kneel&~bridge),'B3_MIXED_RESET_STRATA')
-        if plan.get('b_consolidated'):
-            deep=seeded&~kneel&(ix>=(4 if plan.get('redesign_b1') else 12))
-            need(bool(np.any(deep))==bool(plan.get('b_consolidated_deep') or plan.get('redesign_b1')) and np.any(seeded&~kneel&(ix<4)),'B_CONSOLIDATED_SMOKE_STRATA')
-            bridge_counts['deep_crouch']=int(deep.sum())
-            bridge_counts['original_crouch']=int((seeded&~kneel&(ix<4)).sum())
-            if plan.get('redesign_b2'):
-                bridge_counts.update(asymmetric=int((seeded&(ix>=8)).sum()),near_crouch=int((seeded&(ix>=4)&(ix<8)).sum()),asymmetric_left=int((seeded&(ix>=8)&(ix<12)).sum()),asymmetric_right=int((seeded&(ix>=12)).sum()))
-                need(all(bridge_counts[k]>0 for k in ('asymmetric_left','asymmetric_right','near_crouch','original_crouch')),'B2_SMOKE_STRATA')
-                left=np.asarray(init.metrics['terrain_left_normal_n']);right=np.asarray(init.metrics['terrain_right_normal_n']);bw=np.asarray(init.metrics['terrain_bodyweight_n']);lmask=seeded&(ix>=8)&(ix<12);rmask=seeded&(ix>=12);fraction=left/np.maximum(left+right,1e-9)
-                record(slot/'b2_smoke_loads.json',dict(seed_index=ix.tolist(),left_bw=(left/bw).tolist(),right_bw=(right/bw).tolist(),left_fraction=fraction.tolist()))
-                need(np.all(fraction[lmask]>.55) and np.all(fraction[rmask]<.45) and np.all((np.minimum(left,right)/bw)[lmask|rmask]>=.05),'B2_RANDOMIZED_LOAD_SIDE')
-        bridge_counts.update(bridge=int(bridge.sum()),bilateral=int((kneel&~bridge).sum()),
-                           bridge_left=int((bridge&(ix%2==0)).sum()),bridge_right=int((bridge&(ix%2==1)).sum()))
-    need((np.any(kneel) or plan.get('redesign_b1')) and np.any(seeded&~kneel) and np.any(~seeded) and
-         np.all(np.asarray(init.info['terrain_recovery']['curriculum'])==seeded),'B_MIXED_RESET')
+    if cp3_banks is not None:
+        import io
+        arrays={'reset_'+k:np.asarray(v) for k,v in b2_probe_initial_arrays(init).items()}
+        stream=io.BytesIO()
+        np.savez_compressed(stream,**arrays)
+        write(slot/'reset.npz',stream.getvalue())
+        ix=arrays['reset_initial_seed_index']
+        need(np.all(arrays['reset_initial_metric__terrain_valid']==1) and
+             np.all(arrays['reset_initial_metric__terrain_min_plane_dist']>=-plan['reset_penetration_limit_m']) and
+             np.array_equal(ix,np.arange(n)) and np.all(seeded&kneel) and
+             np.all(np.asarray(init.info['terrain_b3_bridge'])) and
+             np.all(np.asarray(init.info['terrain_recovery']['curriculum'])) and
+             all(np.isfinite(v).all() for v in arrays.values()),'CP3_RESET')
+        for split,bank in enumerate(cp3_banks):
+            part={k:v[4*split:4*split+4] for k,v in arrays.items() if k in
+                  ('reset_initial_qpos','reset_initial_qvel','reset_initial_ctrl','reset_initial_seed_index')}
+            part['reset_initial_seed_index']=part['reset_initial_seed_index']-4*split
+            b3_verify_probe_bank(np,part,bank)
+        b3_native_bridge_loads(np,init.metrics,ix%4)
+        need(all(np.all(np.asarray(init.metrics[k])<=1e-6) for k in
+                 ('terrain_ctrl_excess','terrain_joint_excess')),'CP3_RESET_LIMITS')
+    else:
+        if plan.get('b3_support'):
+            ix=np.asarray(init.info['terrain_seed_index'])
+            bridge=np.asarray(init.info['terrain_b3_bridge'])
+            if plan.get('redesign_b1'):
+                need(not np.any(kneel|bridge) and np.any(seeded&(ix<4)) and np.any(seeded&(ix>=4)),'REDESIGN_B1_RESET_STRATA')
+            else:need(np.array_equal(bridge,kneel&(ix>=8)) and
+                 np.any(bridge&(ix%2==0)) and np.any(bridge&(ix%2==1)) and
+                 np.any(kneel&~bridge),'B3_MIXED_RESET_STRATA')
+            if plan.get('b_consolidated'):
+                deep=seeded&~kneel&(ix>=(4 if plan.get('redesign_b1') else 12))
+                need(bool(np.any(deep))==bool(plan.get('b_consolidated_deep') or plan.get('redesign_b1')) and np.any(seeded&~kneel&(ix<4)),'B_CONSOLIDATED_SMOKE_STRATA')
+                bridge_counts['deep_crouch']=int(deep.sum())
+                bridge_counts['original_crouch']=int((seeded&~kneel&(ix<4)).sum())
+                if plan.get('redesign_b2'):
+                    bridge_counts.update(asymmetric=int((seeded&(ix>=8)).sum()),near_crouch=int((seeded&(ix>=4)&(ix<8)).sum()),asymmetric_left=int((seeded&(ix>=8)&(ix<12)).sum()),asymmetric_right=int((seeded&(ix>=12)).sum()))
+                    need(all(bridge_counts[k]>0 for k in ('asymmetric_left','asymmetric_right','near_crouch','original_crouch')),'B2_SMOKE_STRATA')
+                    left=np.asarray(init.metrics['terrain_left_normal_n']);right=np.asarray(init.metrics['terrain_right_normal_n']);bw=np.asarray(init.metrics['terrain_bodyweight_n']);lmask=seeded&(ix>=8)&(ix<12);rmask=seeded&(ix>=12);fraction=left/np.maximum(left+right,1e-9)
+                    record(slot/'b2_smoke_loads.json',dict(seed_index=ix.tolist(),left_bw=(left/bw).tolist(),right_bw=(right/bw).tolist(),left_fraction=fraction.tolist()))
+                    need(np.all(fraction[lmask]>.55) and np.all(fraction[rmask]<.45) and np.all((np.minimum(left,right)/bw)[lmask|rmask]>=.05),'B2_RANDOMIZED_LOAD_SIDE')
+            bridge_counts.update(bridge=int(bridge.sum()),bilateral=int((kneel&~bridge).sum()),
+                               bridge_left=int((bridge&(ix%2==0)).sum()),bridge_right=int((bridge&(ix%2==1)).sum()))
+        need((np.any(kneel) or plan.get('redesign_b1')) and np.any(seeded&~kneel) and np.any(~seeded) and
+             np.all(np.asarray(init.info['terrain_recovery']['curriculum'])==seeded),'B_MIXED_RESET')
     policy=api['networks'].make_inference_fn(api['nets'])((parent[0],parent[1].policy),deterministic=True)
     def one(state):
         action,_=policy(state.obs,jax.random.PRNGKey(0))
@@ -2366,6 +2395,23 @@ def b_native_smoke(api,slot,plan,make_env,parent,generated):
     need(start_metrics.keys()==end_metrics.keys() and all(start_metrics[k].dtype==end_metrics[k].dtype
         and start_metrics[k].shape==end_metrics[k].shape for k in start_metrics),'B_EVAL_METRIC_CARRY')
     continuing=np.asarray(mid.done)==0;done=np.asarray(after.done)==1
+    if cp3_banks is not None:
+        trace={k:np.asarray(history.info[k]) for k in ('steps','truncation','terrain_valid',
+               'getup_success','getup_functional_handoff','getup_command_protocol_fault','getup_fatal')}
+        trace.update(done=np.asarray(history.done),reward=np.asarray(history.reward))
+        trace.update({k:np.asarray(v) for k,v in history.metrics.items() if k.startswith('terrain_')})
+        stream=io.BytesIO()
+        np.savez_compressed(stream,**trace)
+        write(slot/'controls.npz',stream.getvalue())
+        need(np.all(continuing) and np.all(done) and np.all(trace['steps']==np.array([[1],[2]]))
+             and np.all(trace['truncation']==np.array([[0],[1]])) and not np.any(trace['getup_fatal'])
+             and all(np.isfinite(v).all() for v in trace.values()),'CP3_EPISODE_CLOCK')
+        for key in ('terrain_joint_excess','terrain_ctrl_excess'):
+            need(np.max(trace[key])<=1e-6,'CP3_'+key)
+        for key in ('qvel','ctrl'):
+            exact(jax,np,getattr(init.data,key),getattr(after.data,key),'CP3_AUTORESET_'+key)
+        for key in ('terrain_seed_index','terrain_recovery_tick','terrain_seeded_start'):
+            exact(jax,np,init.info[key],after.info[key],'CP3_AUTORESET_'+key)
     need(np.any(continuing&(seeded if plan.get('redesign_b1') else kneel)) and np.all(done[continuing]) and
          np.all(np.asarray(mid.info['terrain_valid'])==1) and np.all(np.asarray(after.info['terrain_valid'])==1) and
          not np.any(np.asarray(mid.info['getup_command_protocol_fault'])) and
@@ -2385,6 +2431,11 @@ def b_native_smoke(api,slot,plan,make_env,parent,generated):
                 vals=[np.asarray(z.info['getup_bcl_'+g+'_'+k]) for k in ('before_loss_supported','before_loss_other','after_loss')]
                 need(np.array_equal(sum(vals),np.asarray(z.info['getup_'+control])),'B_OPPORTUNITY_SMOKE_CONSERVATION')
     need(not np.array_equal(np.asarray(init.info['rng']),np.asarray(after.info['rng'])),'B_AUTORESET_RNG')
+    if cp3_banks is not None:
+        record(slot/'b_smoke.json',dict(schema='CP3_FROZEN_BRIDGE_LIFECYCLE_1',lanes=n,controls=2*n,
+            verified_autoresets=int(done.sum()),reset=receipt(slot/'reset.npz'),controls_trace=receipt(slot/'controls.npz'),
+            new_training_steps=0,optimizer_updates=0))
+        return
     record(slot/'b_smoke.json',dict(schema='IARL_V1_B_MIXED_SMOKE_1',lanes=n,controls=2*n,
         kneel=int(kneel.sum()),crouch=int((seeded&~kneel).sum()),nominal=int((~seeded).sum()),
         mixed_autoreset_verified=True,evalwrapper_scan_verified=True,**bridge_counts,

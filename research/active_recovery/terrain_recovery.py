@@ -502,7 +502,7 @@ def configure_recovery_contact(env,*,to_mjx=True,redesign_gain=None,cp3_pd=None)
         del receipt['model_sha256']
         receipt['model_sha256']=digest(json.dumps(receipt,sort_keys=True,separators=(',',':')).encode())
     if cp3_pd is not None:
-        need(not to_mjx and redesign_gain==2 and
+        need(redesign_gain==2 and
              receipt['model_sha256']==cp3_pd['pd_reference_model_sha256'],'CP3_REFERENCE')
         pd=cp3_pd['pd_correction']
         ids=pd['ankle_ids']
@@ -1059,7 +1059,7 @@ def r4_resume_bonus(xp,mode,*,active,forward,tracking,slip):
     return xp.where(active,beta*quality,0.)
 
 
-def build_native_environment(root,config,claim,*,recovery=False,evaluation=None,fallen_bank=None,recovery_mode='mixed',progressive=False,expanded=True,phase_commands=False,resume_learning=False,objective_alignment=False,functional_handoff=False,bounded_nominal=False,kneel_learning=False,b2_mapping=False,b2_reward=False,b2_probe_mode=False,b2_wrist_authority=False,b3_support=False,b3_limit_guard=False,b3_transfer_guard=False,b_consolidated=False,b_consolidated_authority=False,b_consolidated_failure=False,redesign_gain=None,redesign_legacy_bank=False,redesign_b1=False,redesign_b2=False,redesign_b2_handoff=False,redesign_a5_retry=False,redesign_a5_dual_probe=False,redesign_r4_reward=None):
+def build_native_environment(root,config,claim,*,recovery=False,evaluation=None,fallen_bank=None,recovery_mode='mixed',progressive=False,expanded=True,phase_commands=False,resume_learning=False,objective_alignment=False,functional_handoff=False,bounded_nominal=False,kneel_learning=False,b2_mapping=False,b2_reward=False,b2_probe_mode=False,b2_wrist_authority=False,b3_support=False,b3_limit_guard=False,b3_transfer_guard=False,b_consolidated=False,b_consolidated_authority=False,b_consolidated_failure=False,redesign_gain=None,redesign_legacy_bank=False,redesign_b1=False,redesign_b2=False,redesign_b2_handoff=False,redesign_a5_retry=False,redesign_a5_dual_probe=False,redesign_r4_reward=None,cp3_pd=None):
     """Original V1 call chain with isolated, reversible slope task projection.
 
     Construct only in the new authorized runtime; preserve all historical
@@ -1240,7 +1240,15 @@ def build_native_environment(root,config,claim,*,recovery=False,evaluation=None,
                 and self.action_size==29 and float(self.dt)==.02,
                 'TERRAIN_ORIGINAL_MODEL')
             if recovery:
-                model_receipt=configure_recovery_contact(self,redesign_gain=redesign_gain)
+                if cp3_pd is not None:
+                    h.require(evaluation==(0.,.2) and recovery_mode=='kneel' and b3_support
+                              and not redesign_legacy_bank and not b2_probe_mode,'CP3_BRIDGE_SCOPE')
+                model_receipt=configure_recovery_contact(self,redesign_gain=redesign_gain,cp3_pd=cp3_pd)
+                if cp3_pd is not None:
+                    for key in ('actuator_gainprm','actuator_biasprm','jnt_range','actuator_ctrlrange'):
+                        device=np.asarray(getattr(self.mjx_model,key))
+                        h.require(np.array_equal(device,getattr(self.mj_model,key).astype(device.dtype)),
+                                  'CP3_MJX_'+key)
                 bank_match=fallen_bank.get('model_sha256')==model_receipt['model_sha256']
                 if redesign_legacy_bank:bank_match=bank_match or fallen_bank.get('model_sha256')==model_receipt.get('base_model_sha256')
                 h.require(bank_match,

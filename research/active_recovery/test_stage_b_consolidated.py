@@ -132,6 +132,20 @@ class StageBConsolidatedTest(unittest.TestCase):
         p=os.environ.get('BCL_R3_RUN')
         if not p:self.skipTest('R3 archive not supplied')
         r=b.retained_r3_lifecycle(p);self.assertEqual(r['selected_limit'],50);self.assertEqual(r['development_comparisons']['50']['later_supported'],0);self.assertEqual(r['development_comparisons']['50']['cut_episodes'],16)
+    def test_cp3_native_bridge_plan_is_host_only(self):
+        import contextlib,io,json
+        from unittest.mock import patch
+        from . import terrain_runtime as rt
+        if not (rt.STORAGE/'iarl_v1_cp3_bridge_cXucdTYX/complete.json').is_file():
+            self.skipTest('CP3 CPU bridge receipt unavailable')
+        stream=io.StringIO()
+        with (patch.object(rt,'prepare_native',side_effect=AssertionError),
+              patch.object(rt,'train_recovery',side_effect=AssertionError),contextlib.redirect_stdout(stream)):
+            b.cp3_host_check(bridge_check='plan')
+        spec=json.loads(stream.getvalue())
+        self.assertEqual((spec['lanes'],spec['controls'],spec['optimizer_updates']),(8,16,0))
+        self.assertFalse(spec['training_authorized'])
+        self.assertEqual(spec['model'],rt.tr.CP3_PD_SHA)
     def test_cp3_model_label_cannot_replace_pinned_arrays(self):
         from . import terrain_runtime as rt
         forged=dict(model_sha256=rt.tr.CP3_PD_SHA,pd_correction=dict(kp=2),array_pins={})

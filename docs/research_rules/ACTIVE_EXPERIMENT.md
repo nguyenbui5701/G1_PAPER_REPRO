@@ -2731,3 +2731,7 @@ B3 engineering only. Reuse of all original bridge coordinates on CP3/PD10 is rul
 ## 2026-12-18 ICT — B3 CP3 CPU bridge banks
 
 The Owner-approved single CPU bank generation is complete. Retain these eight starts for separate native load and lifecycle review. Train index 0 has root speed norm 0.38467 against the existing 0.5 limit. Kneel coordinates have only a destination bounds check. B2 scientific HOLD and B3 training HOLD continue.
+
+## 2026-12-18 ICT — CP3 frozen native check preparation
+
+Owner check only, eight flat bridge resets and two deterministic controls each with cached AutoReset. No mixed training, randomization, promotion, B2 repeat, SGD or automatic retry. This short lifecycle check cannot establish recovery reachability or slope retention.

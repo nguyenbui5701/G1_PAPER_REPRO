@@ -1737,3 +1737,7 @@ B2 CP3 remains on scientific HOLD. Recount of 224 retained episodes confirmed fi
 ## 2026-12-18 ICT — B3 CP3 CPU bridge banks
 
 CP3_CPU_BRIDGE_ONLY_PASS on source 34cb3eb5f33806ebb419e8e9e5e5c4c30ed464a2. New PD10 bridge train and held-out banks each passed 4/4 with two poses per side. Historical bank incompatibility remains recorded. No MJX execution, native load admission, policy evaluation or SGD.
+
+## 2026-12-18 ICT — CP3 frozen native check preparation
+
+Prepared the frozen CP3 native bridge check. 98/98 host regressions passed. Typed CP3 restoration and predicted indices 0 through 7 verified on CPU. No GPU dispatch. Native loads, clock and AutoReset remain unverified.

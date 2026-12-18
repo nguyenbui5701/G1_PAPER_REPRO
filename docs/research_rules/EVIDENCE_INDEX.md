@@ -1914,3 +1914,7 @@ Source 9dc9fbc6147ae7c2ef49793b69b424603584973e. /data/nguyenbui/iarl/iarl_v1_cp
 ## 2026-12-18 ICT — B3 CP3 CPU bridge banks
 
 /data/nguyenbui/iarl/iarl_v1_cp3_bridge_cXucdTYX/complete.json SHA256 9cb3eaff4697cc3f44321fa6b785f92ed1871a88caac4b4be5d143e9b20c5c8e. bridge_train.json 89dc598f7aefbb5bcc9be851b301da864243672680c599615b60acf2b3ef57ca. bridge_eval.json b103130650e1381e40f1a7195d35b9418e8421287c8e36edb20e60a5685dc577. Compiled model 740b857f83d386bb3333d03007a065a3f824f058188d13d3ee1383e57e6d6643. Same directory retains attempts.log, inputs.json, model.json and status.txt.
+
+## 2026-12-18 ICT — CP3 frozen native check preparation
+
+CP3 bridge preflight uses CPU receipt 9cb3eaff4697cc3f44321fa6b785f92ed1871a88caac4b4be5d143e9b20c5c8e and policy e5aa45d274b5b4b0bfd187287613d5bcfba37d86f73f9ff2c9a2dc8efbc2940f from confirmation archive fc607ccc65e5f2af928e5652612e239adbe7689f63d7475d9256a11f962a76c1. Await Owner B3_CP3_RESULT_ARCHIVE.
