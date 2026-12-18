@@ -2015,3 +2015,7 @@ Source e5a202eb6f2a8317a1463daa2c5de7cdf2111f72. /data/nguyenbui/iarl/b3_directi
 ### B3 Directional-R2 — 2026-12-18
 
 Preparation only, base 8488616a15ce6f0d5b9028ecdf6a9a4e088fd735; source 8236ba988, test b805c0c3. 66 focused tests and compile PASS; no native receipt. Await /data/nguyenbui/iarl/b3_directional_r2_<check_sha256> containing plan, fork hashes, directional_trace.npz, directional_report.json, ppo_preparation.json, GPU and conditional mixed smoke receipt; complete.json only after checks pass. Parent/bank pins inherited from authenticated CP3 route. Previous b3_direction_334pzZyW and CPU coordinated trajectories are retained evidence, not new matched native runs.
+
+### B3 Directional-R2 native STOP — 2026-12-18
+
+Archive b3_directional_r2_9dbbb20d5a62e53b84e51d16e2caf6e6747671dfff4f30df8d95ed74b5c8020c.tar.gz SHA256 ef476f27025164c65e8e35e0ddfc5e284ef5bc3f5dab6510d153b02590da8d0a. Plan SHA256 matches slot; CP3 policy SHA256 e5aa45d274b5b4b0bfd187287613d5bcfba37d86f73f9ff2c9a2dc8efbc2940f. Seven files, no fork, directional trace, report or completion. Console records HARD30_CP3_TRANSFER_TRAIN_ONLY at constructor, backend GPU ready, 770 MiB peak. No new physics/SGD. Repair 8030ca8c/test 3b98683a, 68 focused local tests/compile PASS. Await distinct owner-run schema v2 check; additionally retain reset_selection.json, directional_reset.npz and per-arm native.npz.
