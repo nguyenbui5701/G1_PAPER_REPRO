@@ -2799,3 +2799,7 @@ Keep CP3 and existing implementation. The missing signal is progress rotating th
 ## 2026-12-18 ICT — CP3 bridge reward source and retained comparison
 
 Bridge training only. Test whether rewarding supported pre-contact rotation and excluding reversed load from potential supplies earlier feedback. Proposed split of the existing 0.50 record budget is rise 0.15, turn 0.15 and placement 0.20. Three consecutive non-descending controls required. Scale rise and turn by original stance load up to 0.25 BW. Track component totals separately. Risk of credit for initial passive rotation and suppression of useful temporary descent remains. Physics, PD, mapping, curriculum, gates, termination and evaluator unchanged. HOLD native and PPO. Rollback by reviewed revert of ab57aaf8.
+
+## 2026-12-18 ICT — Bridge placement before unloading
+
+Supported placement and shin unloading each earn up to 0.10. Keep the 0.15 rise and turn caps each, sustained record rules and evaluation criteria. Risk of partial credit for incomplete transfer. CP3 remains parent. Native and PPO remain held. Revert f5ed11b7 to restore the previous split.

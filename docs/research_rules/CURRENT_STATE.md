@@ -1797,3 +1797,7 @@ Of 2,054 bridge training starts, all reached the ten-control low unsupported con
 ## 2026-12-18 ICT — CP3 bridge reward source and retained comparison
 
 Owner steps 1–2 only. Source ab57aaf85a758d6c91d353d468939ce550c9efb5. CPU regressions 101/101, generated PPO compile and abstract mixed train/eval state trees passed. No new simulation, native dispatch or SGD. CP3 remains parent. Retained conditional scoring showed an earlier signal on failed trajectories, with no evidence yet of improved learning.
+
+## 2026-12-18 ICT — Bridge placement before unloading
+
+CP3 bridge source f5ed11b7118d3aa05ae42ce88636cdc79b52991b. Splitting credit advances payment in all eight synthetic placement sequences. No new payment on retained CP3, B3-R5 or B3-R2 bridge episodes. No improvement in actual movement established.

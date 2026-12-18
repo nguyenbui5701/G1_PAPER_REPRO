@@ -1662,3 +1662,7 @@ Documented B3-R2 contact and reward attribution from retained evidence. No algor
 ## 2026-12-18 ICT — CP3 bridge reward source and retained comparison
 
 Edited existing transfer credit, orientation-weighted kneel potential, reset state, PPO metric transport, plan metadata and supervisor accounting. Extended existing regression methods. No new production function, module or launcher.
+
+## 2026-12-18 ICT — Bridge placement before unloading
+
+Split placement from unloading in b3_transfer_credit and derive reset history width from component caps. Updated existing metadata and tests. No new module, launcher or runtime authorization.

@@ -1974,3 +1974,7 @@ Read-only comparison of roCFbTvQ and WXEAQgQi training.json, reset_group_00 and 
 ## 2026-12-18 ICT — CP3 bridge reward source and retained comparison
 
 /data/nguyenbui/iarl/b3_credit_review_hKm4I9vG/ retained.log SHA256 01dcd6a628f4965e6e7935f256dc611364565f9c4e37f4e42999de619fe5ea5a includes authenticated roCFbTvQ, WXEAQgQi and kjVVDLTY archive pins. tests.log cd1618651259f9d96f39947895064457f0ec004697d66634925673e78f8afd37. shapes.log fb879ad10df4c67069e57c52b4b21d3cba28c6cea7c9021bdb83420ce9741535. Generated source f0ff1662ab9d2f369c2267cbee87404527f0491a499bc97994ad3161b7aee66f. Abstract shapes only.
+
+## 2026-12-18 ICT — Bridge placement before unloading
+
+/data/nguyenbui/iarl/b3_placement_D98Bc2t0/paired.log SHA256 5fd4e74d390cb0449b18567cdd7f1839fe28232f05e649c2be51e8d421d81ad4 lists input pins. Same first-frame orientation and assumed torso up 0.70/1.0 as preceding comparison. Initial retained.log exact check stopped on unchanged potential in joint JIT comparison, max absolute difference 5.96e-8. Isolated JIT matched exactly on 19200 array entries including padding, isolated.log fdefb1942009e2fcb21d7b782139a189ae8ee3ccfa08962fba7869e1f1f3f48d. No gate changes.
