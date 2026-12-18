@@ -2739,3 +2739,7 @@ Owner check only, eight flat bridge resets and two deterministic controls each w
 ## 2026-12-18 ICT — CP3 native lifecycle result
 
 Close the two-control flat CP3 bridge lifecycle check. Do not repeat. The 40 ms window includes an anchored initial target and one early residual action. No conclusion about transfer to both feet, genuine get-up, randomized training readiness or slope retention. B2 scientific HOLD continues. No training authority.
+
+## 2026-12-18 ICT — B3 CP3 bounded pilot preparation
+
+Test whether CP3 learns clean bilateral foot support and sustained shin unloading with the current B3 reward and mapping while retaining flat and ±5 degree locomotion. Five continuous 8192 × 32 rollouts, 1310720 training steps, 200 Adam updates. On flat lanes the seeded probability is 2/3. Only the four training bridge starts can be seeded. No historical kneel or held-out coordinates in PPO. Owner digest needed for the one-use run. No automatic continuation.

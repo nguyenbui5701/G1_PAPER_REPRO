@@ -1139,7 +1139,8 @@ def b4_episode_physical(np,trace,physical,contract,*,transfer=False):
              'CP3_LOAD_ACCOUNTING')
         # Same bilateral and shin thresholds as the existing BCL signals.
         loaded=support & (feet.min(1)>.01)
-        transferred=loaded & (shins.sum(1)<=.01) & (joint<=tol) & (ctrl<=tol) & (a[:,col['fatal']]==0)
+        terminal=(a[:,col['done']]>0)&(a[:,col['truncation']]==0)
+        transferred=loaded & (shins.sum(1)<=.01) & (joint<=tol) & (ctrl<=tol) & ~terminal & (a[:,col['fatal']]==0)
         edges=np.diff(np.r_[0,transferred,0].astype(int))
         lengths=np.flatnonzero(edges==-1)-np.flatnonzero(edges==1)
         extra=dict(bilateral_controls=int(loaded.sum()),transfer_controls=int(transferred.sum()),
@@ -1223,6 +1224,8 @@ def b4_scientific_report(rows,plan):
             else:
                 gates['support_retention']=b['support_coverage']+c['science_comparison_tolerance']>=a['support_coverage']
                 gates['joint_exposure_retention']=b['joint_exceed_controls']<=a['joint_exceed_controls']
+                gates['slip_retention']=all(x['mean_slip_mps'] is not None for x in (a,b)) and (
+                    b['mean_slip_mps']<=a['mean_slip_mps']+c['science_comparison_tolerance'])
                 gates['tracking_retention']=all(x['mean_tracking_rmse'] is not None for x in (a,b)) and all(
                     y<=x+c['science_comparison_tolerance'] for x,y in zip(a['mean_tracking_rmse'],b['mean_tracking_rmse']))
         cases[name]=dict(parent=a,candidate=b,gates=gates,all_gates_met=all(gates.values()))
@@ -2435,8 +2438,9 @@ def b_native_smoke(api,slot,plan,make_env,parent,generated,*,cp3_banks=None):
                     need(np.all(fraction[lmask]>.55) and np.all(fraction[rmask]<.45) and np.all((np.minimum(left,right)/bw)[lmask|rmask]>=.05),'B2_RANDOMIZED_LOAD_SIDE')
             bridge_counts.update(bridge=int(bridge.sum()),bilateral=int((kneel&~bridge).sum()),
                                bridge_left=int((bridge&(ix%2==0)).sum()),bridge_right=int((bridge&(ix%2==1)).sum()))
-        if not plan.get('cp3_pd'):need((np.any(kneel) or plan.get('redesign_b1')) and np.any(seeded&~kneel) and np.any(~seeded) and
-             np.all(np.asarray(init.info['terrain_recovery']['curriculum'])==seeded),'B_MIXED_RESET')
+        if not plan.get('cp3_pd'):
+            need((np.any(kneel) or plan.get('redesign_b1')) and np.any(seeded&~kneel) and np.any(~seeded) and
+                 np.all(np.asarray(init.info['terrain_recovery']['curriculum'])==seeded),'B_MIXED_RESET')
     policy=api['networks'].make_inference_fn(api['nets'])((parent[0],parent[1].policy),deterministic=True)
     def one(state):
         action,_=policy(state.obs,jax.random.PRNGKey(0))
@@ -3134,7 +3138,7 @@ def a3_plan_check(plan):
     n=32
     keys=jax.random.split(jax.random.PRNGKey(2601962),n)
     mk=jax.random.split(jax.random.PRNGKey(2601963),n)
-    rand=tr.slope_randomizer(jax,jp,registry.get_domain_randomizer(api['ENV']),env._floor_geom_id,recovery=True,cp3_pd=plan.get('cp3_pd'))
+    rand=tr.slope_randomizer(jax,jp,registry.get_domain_randomizer(api['ENV']),env._floor_geom_id,recovery=True)
     mixed=training_wrapper(api,plan,env,episode_length=2,action_repeat=1,
                            randomization_fn=functools.partial(rand,rng=mk))
     init=jax.jit(mixed.reset)(keys);jax.block_until_ready(init)
@@ -3561,6 +3565,15 @@ def supervise(digest):
             fields=list(B4_SCIENCE_FIELDS)+(list(B2_CONTACT_FIELDS) if cp3 else [])
             for group,g in enumerate(groups):
                 reset=json.loads(read_pinned(slot/('reset_group_%02d.json'%group),g['reset_receipt']))
+                if cp3:
+                    case=plan['a5_cases'][group]
+                    need(g['case']==reset['case']==case['label'] and g['mode']==reset['mode']==case['mode']
+                         and g['initial_sha256']==reset['initial_sha256'] and
+                         g['initial_ctrl_sha256']==reset['initial_ctrl_sha256'],'CP3_SHARED_RESET')
+                    expected=[i//4 for i in range(width)] if group==0 else [-1]*width
+                    need(reset['bank_index']==expected and all(r['bank_index']==expected[r['gait_cycle']['trace_lane']]
+                        and r['slope_deg']==case.get('angle',0.) and r['case']==g['case'] for r in g['rows']),
+                        'CP3_MATCHED_CASE')
                 if plan['schema'] in (B3_SCHEMA,B4_SCHEMA,CP3_SCHEMA) and g['case']=='bridge_heldout':
                     b3_native_bridge_loads(np,reset['metrics'],reset['bank_index'])
                 for label in plan['policies']:
@@ -3579,12 +3592,21 @@ def supervise(digest):
                             need(row['b4_physical_trace']==pp and row['b4_physical']==
                                  b4_episode_physical(np,trace[:,lane,:],physical[:,lane,:],plan['b4_contract'],transfer=cp3),
                                  'B4_TRACE_READBACK')
+                        if cp3:
+                            valid=trace[:row['active_controls'],lane].astype(np.float64)
+                            need(len(valid)>0 and np.allclose(np.sqrt(np.mean(valid[:,13:16]**2,axis=0)),
+                                 row['tracking_rmse'],rtol=2e-6,atol=2e-6) and
+                                 np.isclose(valid[:,17].mean(),row['mean_slip_mps'],rtol=2e-6,atol=2e-6),
+                                 'CP3_TRACKING_READBACK')
                         need(rep['trace']==pin and tr.a4_trace_report(np,trace[:,lane,:],row['mode'])==
                              {k:v for k,v in rep.items() if k not in ('trace','trace_lane')},'B_TRACE_READBACK')
             if plan['schema'] in (B4_SCHEMA,CP3_SCHEMA):
                 science=json.loads(read_pinned(slot/'b4_science.json',result['b4_science']))
                 need(result['b4_science_fields']==fields and
                      science==b4_scientific_report(result['rows'],plan),'B4_SCIENCE_READBACK')
+                if cp3:
+                    failed=[name+':'+k for name,v in science['cases'].items() for k,ok in v['gates'].items() if not ok]
+                    print('CP3_SCIENCE_REVIEW',json.dumps(dict(failed=failed,automatic_promotion=False)),flush=True)
         elif plan['schema']==A5_SCHEMA:
             need(complete['retained']==plan['a5_retained'] and complete['new_training_steps']==complete['optimizer_updates']==0
                  and not (slot/'training.json').exists(),'A5_ZERO_SGD')

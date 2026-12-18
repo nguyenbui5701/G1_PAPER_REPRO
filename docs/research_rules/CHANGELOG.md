@@ -1610,3 +1610,7 @@ Added an isolated CP3 bridge plan and native check to the existing Stage B modul
 ## 2026-12-18 ICT — CP3 native lifecycle result
 
 Recorded Owner CP3 native lifecycle review. No change to source, model, thresholds, training budget or launch authority.
+
+## 2026-12-18 ICT — B3 CP3 bounded pilot preparation
+
+Extended the existing Stage B plan, mixed reset, PPO, physical trace reader and supervisor for CP3. Preserved prior routes, PD10, limits, rewards, loss and solver. The separate Downloads launcher keeps the historical frozen-only launcher intact. Source-only release, no dispatch.

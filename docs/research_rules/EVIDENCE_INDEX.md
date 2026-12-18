@@ -1922,3 +1922,7 @@ CP3 bridge preflight uses CPU receipt 9cb3eaff4697cc3f44321fa6b785f92ed1871a88ca
 ## 2026-12-18 ICT — CP3 native lifecycle result
 
 /data/nguyenbui/iarl/iarl_v1_cp3_native_e5f10639ef22ef1a73df58a4e225a6ee13fec78b.tar.gz SHA256 76d4c31d725029fa948a979646a931ecfdd85efceecec3c409ef5200082b6220. reset.npz ad66b465b84070c230bb0dc455be152aecfafbe0ada5fd729bc8c88acb84f423. controls.npz 5730986aa66766971ba8325c9a84115749e2b87e27cbf6b3c6cc70b3ac96880f. Post-AutoReset state equality was checked in the worker and is not independently reconstructible from these traces.
+
+## 2026-12-18 ICT — B3 CP3 bounded pilot preparation
+
+Pilot inputs are the retained CPU bank receipt 9cb3eaff4697cc3f44321fa6b785f92ed1871a88caac4b4be5d143e9b20c5c8e and native archive 76d4c31d725029fa948a979646a931ecfdd85efceecec3c409ef5200082b6220. Generated PPO SHA256 929391822eaed8e214a73fb2ff36829596b0bc75d5c3ddbfe5472a9e8c2f5b38 matches the retained B2 projection. Plan files are under /data/nguyenbui/iarl/iarl_v1_terrain_plan_<digest>.json. Await Owner B3_CP3_PPO_RESULT_ARCHIVE.
