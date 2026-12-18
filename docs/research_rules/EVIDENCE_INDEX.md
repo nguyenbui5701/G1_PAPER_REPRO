@@ -1930,3 +1930,7 @@ Pilot inputs are the retained CPU bank receipt 9cb3eaff4697cc3f44321fa6b785f92ed
 ## 2026-12-18 ICT — CP3 bounded bridge pilot result
 
 /data/nguyenbui/iarl/iarl_v1_b3_cp3_ppo_WXEAQgQi.tar.gz SHA256 b8d93ed4c318a06bec9610cf68ad60f56620a8764fa8a6d01b776377c70df962. Consumed plan 4c0da9063ad90949d5fb5cd75466e5bba4eec8e75b799aa3aed63744539a2818. Candidate policy SHA256 827b693f525daed017c75e8d70415d76c1ce90f59cd7b36b20e360e839fdfb8f. Fullstate df78591a00a7db6cd95656c8263bceed29b7864b97afa1c4bdec1168404c9fce excludes the collector. Supervisor 779.74 seconds, sampled GPU peak 9460 MiB.
+
+## 2026-12-18 ICT — Bridge orientation and return attribution
+
+Derived from iarl_v1_b3_cp3_ppo_WXEAQgQi.tar.gz SHA256 b8d93ed4c318a06bec9610cf68ad60f56620a8764fa8a6d01b776377c70df962. Paired a4_trace_00 and b4_trace_00 arrays give 0/313 CP3 and 0/312 B3 bilateral controls with both foot-up components positive. Matched B3 nominal groups give 13033/13033 on the same descriptive screen. No archive mutation or new simulation.

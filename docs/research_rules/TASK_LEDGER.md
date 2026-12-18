@@ -1697,3 +1697,7 @@ A randomized mixed 128 × 2 smoke gates the existing trainer within the Owner in
 ## 2026-12-18 ICT — CP3 bounded bridge pilot result
 
 Checked archive bytes against slot, nested hashes, optimizer state, both parameter deltas and all 128 evaluation traces. Training contained 658080 bridge rows and 652640 nominal rows. 353065 bridge rows after confirmed loss and zero supported thereafter. B3 achieved 312 supported bilateral controls, but shins remained loaded in 311. Eight lanes never exceeded joint limits and still failed. No supported control after 1.5 seconds. All three locomotion cases survived 16/16 in each arm. Downhill functional episodes fell from 3 to 2. JAX cast warnings remain unattributed. No new GPU work.
+
+## 2026-12-18 ICT — Bridge orientation and return attribution
+
+Analyzed all 16 matched bridge pairs at gamma 0.98. Maximum absolute paired difference in discounted B-stage potential after separating the joint penalty was 9.04e-8. Identical starts and failed terminals cancel potential terms. Truncating historical B3 rewards at the unmodified stall cut gives +0.02808 to +0.05954 before reward scaling. These are retrospective arithmetic results, not estimated retraining gains.

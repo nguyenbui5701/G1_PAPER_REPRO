@@ -1753,3 +1753,7 @@ Prepared a single five-rollout pilot from CP3 policy e5aa45d274b5b4b0bfd18728761
 ## 2026-12-18 ICT — CP3 bounded bridge pilot result
 
 Owner B3_R5 training COMPLETE at b0c645a3c7155cc122b83cb4f0346e80e7553ba2. Verified 1310720 steps, 200 Adam updates and actor/critic L2 changes 0.533933/0.847276. 25/38 gates passed. Scientific HOLD. Both policies timed out on all 16 bridge starts. Preserve CP3 as comparator. No promotion.
+
+## 2026-12-18 ICT — Bridge orientation and return attribution
+
+B3_R5 held-out bridge review found no supported bilateral control with both local foot Z axes pointing upward in either arm. Only poses 1 and 3 produced bilateral load. This is a measurement limitation and observed failure, not proof that the motion is mechanically impossible.

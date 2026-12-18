@@ -993,8 +993,13 @@ class TerrainRecoveryTest(unittest.TestCase):
         p[1,1]=1.02
         p[4,3]=1
         a[5,A4_TRACE_FIELDS.index('joint_excess')]=.02
+        p[:7,10:12]=1
+        p[2,10]=-.32
+        p[3,11]=0.
         report=b4_episode_physical(np,a,p,c,transfer=True)
         self.assertEqual((report['transfer_controls'],report['longest_transfer'],report['first_transfer']),(3,2,2))
+        self.assertEqual(report['transfer_both_up_controls'],1)
+        self.assertEqual(report['bilateral_both_up_controls'],report['bilateral_controls']-2)
         p[2,-1]=.2
         with self.assertRaisesRegex(RuntimeError,'CP3_LOAD_ACCOUNTING'):
             b4_episode_physical(np,a,p,c,transfer=True)
@@ -1024,7 +1029,8 @@ class TerrainRecoveryTest(unittest.TestCase):
         self.assertFalse(report['stage_c_authorized'])
         for i,r in enumerate(rows):
             r['mean_slip_mps']=.01
-            r['b4_physical'].update(bilateral_controls=3,transfer_controls=i,longest_transfer=i)
+            r['b4_physical'].update(bilateral_controls=3,transfer_controls=i,longest_transfer=i,
+                                    bilateral_both_up_controls=0,transfer_both_up_controls=0)
         pilot=dict(plan,cp3_pd=True)
         self.assertTrue(b4_scientific_report(rows,pilot)['all_review_gates_met'])
         paired=rows+[dict(r,gait_cycle=dict(r['gait_cycle'],trace_lane=1)) for r in rows]

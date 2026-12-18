@@ -1618,3 +1618,7 @@ Extended the existing Stage B plan, mixed reset, PPO, physical trace reader and 
 ## 2026-12-18 ICT — CP3 bounded bridge pilot result
 
 Corrected b4_scientific_report to take the maximum per-episode transfer streak. The archived CP3 aggregate was 2 and the true maximum was 1. The B3 maximum remained 1. Two focused regressions and retained readback passed. No gate outcome changed. Archive untouched. Revert this change to reproduce the old summary.
+
+## 2026-12-18 ICT — Bridge orientation and return attribution
+
+Added descriptive bilateral and transfer counts with both foot Z projections positive to b4_episode_physical and b4_scientific_report. Legacy rows remain readable. Two focused tests passed. All 128 retained episodes reproduce prior metrics and all 38 gates. No reward, action, termination, gate or physics change. Revert this scoped commit to remove the extra counts.

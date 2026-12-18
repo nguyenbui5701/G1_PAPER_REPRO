@@ -2747,3 +2747,7 @@ Test whether CP3 learns clean bilateral foot support and sustained shin unloadin
 ## 2026-12-18 ICT — CP3 bounded bridge pilot result
 
 The B3 slot is consumed. No retry or extension. Prioritize clean transfer before the first loss of support. Any change to episode termination, reward or action mapping needs separate review. On retained B3 traces the existing 50-control stall predicate would have excluded 6061 of 8000 active bridge controls with zero later support. This retrospective estimate does not establish the effect on training.
+
+## 2026-12-18 ICT — Bridge orientation and return attribution
+
+Keep CP3 and B3_R5 held. Do not turn on the historical stall cut unchanged. It would improve discounted return on every recorded B3 timeout by omitting the remaining negative rewards. Any revised termination or reward contract needs separate review. No new runtime authority.

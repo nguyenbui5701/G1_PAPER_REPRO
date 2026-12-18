@@ -1141,9 +1141,15 @@ def b4_episode_physical(np,trace,physical,contract,*,transfer=False):
         loaded=support & (feet.min(1)>.01)
         terminal=(a[:,col['done']]>0)&(a[:,col['truncation']]==0)
         transferred=loaded & (shins.sum(1)<=.01) & (joint<=tol) & (ctrl<=tol) & ~terminal & (a[:,col['fatal']]==0)
+        # Descriptive orientation split only. A positive world-Z component
+        # does not establish sole contact, pressure distribution or stability.
+        fields=B4_SCIENCE_FIELDS+B2_CONTACT_FIELDS
+        both_up=(p[:,fields.index('left_foot_up')]>0)&(p[:,fields.index('right_foot_up')]>0)
         edges=np.diff(np.r_[0,transferred,0].astype(int))
         lengths=np.flatnonzero(edges==-1)-np.flatnonzero(edges==1)
         extra=dict(bilateral_controls=int(loaded.sum()),transfer_controls=int(transferred.sum()),
+                   bilateral_both_up_controls=int((loaded&both_up).sum()),
+                   transfer_both_up_controls=int((transferred&both_up).sum()),
                    longest_transfer=int(lengths.max(initial=0)),
                    first_transfer=int(np.argmax(transferred)) if transferred.any() else None)
     return dict(active_controls=int(valid.sum()),**extra,
@@ -1217,6 +1223,10 @@ def b4_scientific_report(rows,plan):
                 if name=='bridge_heldout':
                     for key in ('bilateral_controls','transfer_controls'):
                         summary[key]=sum(r['b4_physical'][key] for r in z)
+                    for key in ('bilateral_both_up_controls','transfer_both_up_controls'):
+                        present=[key in r['b4_physical'] for r in z]
+                        need(all(present) or not any(present),'CP3_ORIENTATION_COVERAGE')
+                        if all(present):summary[key]=sum(r['b4_physical'][key] for r in z)
                     summary['longest_transfer']=max(r['b4_physical']['longest_transfer'] for r in z)
                     summary['transfer_episodes']=sum(r['b4_physical']['transfer_controls']>0 for r in z)
             if name=='bridge_heldout':
