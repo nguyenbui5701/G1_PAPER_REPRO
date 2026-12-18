@@ -1785,3 +1785,7 @@ CP3 stabilized on 32/32 asymmetric resets. A5 strict_durable 25/32 versus B1 20/
 ## 2026-12-18 ICT — B3-R2 CP3 learning preparation
 
 CP3 B3-R2 source prepared. 101 focused CPU tests passed. Eight-lane abstract reset and step trees match in training, mixed evaluation, crouch evaluation and kneel evaluation. No GPU execution, physical rollout or SGD in preparation. Runtime and learning remain unverified.
+
+## 2026-12-18 ICT — B3-R2 pilot review
+
+Owner pilot completed 1,310,720 steps and 200 Adam updates. 256 matched episodes, 52/80 gates. Both arms timed out 16/16 from bridge, zero oriented bilateral controls. Candidate strict_durable from left/right asymmetric starts was 14/16 and 10/16 versus concurrent CP3 15/16 and 8/16. No transfer established. See EVIDENCE_INDEX for terminal receipt defect.

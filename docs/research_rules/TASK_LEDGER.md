@@ -1729,3 +1729,7 @@ Verified original archives and read 160 matched episode rows with reset and meas
 ## 2026-12-18 ICT — B3-R2 CP3 learning preparation
 
 Extended existing bank reader, sampling, bridge reward, cached history, PPO telemetry and independent side/retention review. Existing R4 factory assertion caught a changed caller shape, corrected by routing transfer through the training branch. Initial direct abstract step omitted wrapper clock. Corrected the fixture to use the actual wrappers. Original lifecycle and frozen physics unchanged. The one-use supervisor runs mixed native smoke before PPO.
+
+## 2026-12-18 ICT — B3-R2 pilot review
+
+Reproduced supervisor digest shadowing offline using retained groups 04–07. Corrected loop preserved plan digest and rejected changed ctrl. Three focused CPU tests passed. No new rollout or SGD. Consumed authority remains closed.

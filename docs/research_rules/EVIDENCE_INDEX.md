@@ -1962,3 +1962,7 @@ Source e9269faff395eb8cabceea756a9301dcfe55da53. Inputs B2 confirmation fc607ccc
 ## 2026-12-18 ICT — B3-R2 CP3 learning preparation
 
 B3-R2 CPU preparation /data/nguyenbui/iarl/b3_r2_prepare_KPV28Jnz, tests3.log and wrapped.log. Generated PPO SHA256 6a93d01a3320adc747058e6905768d79796aee6d7295e6c29bd3fa16f3bd4ca3. CP3 Actor/Critic and normalizer policy e5aa45d274b5b4b0bfd187287613d5bcfba37d86f73f9ff2c9a2dc8efbc2940f from B2 confirmation fc607ccc65e5f2af928e5652612e239adbe7689f63d7475d9256a11f962a76c1. Final launcher digest and plan-only receipt stored with preparation evidence.
+
+## 2026-12-18 ICT — B3-R2 pilot review
+
+/data/nguyenbui/iarl/iarl_v1_b3_cp3_ppo_roCFbTvQ.tar.gz SHA256 712c51012cc41d91c52a6729e64fa20e4ffbd0d500b87af0467c38f342e7a5dd. All 78 files matched disk. Source 69fe471f83148404ed408842e20ac4a3e2136de7. Raw plan, claim and worker agree on 7bc46b56f955f75faa780f22e1535046c47d6cb5bdff67bd312754260a38713e. Original terminal.plan_sha256 incorrectly records group 07 initial_ctrl_sha256 fb58acab6437f3a91309012e00cda334c1ed94be580373b2d4567eaae3e60e54. Archive preserved unchanged. Candidate policy SHA256 105c54fccfaa65c063a3768343078bb7875f2f4c81efbc6b94b2ed38625cfaf3.

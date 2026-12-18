@@ -1650,3 +1650,7 @@ Added held B3-R2 skill-transfer design and indexed historical comparison. Docume
 ## 2026-12-18 ICT — B3-R2 CP3 learning preparation
 
 B3-R2 source 5834cb574229ae8578c966c6140da2da44b182bf. Reuse CP3 launcher and trainer. Owner-approved experiment change only. No change to the master rules or earlier experiment authority.
+
+## 2026-12-18 ICT — B3-R2 pilot review
+
+Use a separate reset_digest in terrain_runtime.supervise to preserve plan identity in future terminal records. No changes to physics, gates, rewards or training. Roll back by reverting this change only.

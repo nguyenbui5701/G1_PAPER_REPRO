@@ -3652,8 +3652,8 @@ def supervise(digest):
                          g['initial_ctrl_sha256']==reset['initial_ctrl_sha256'],'CP3_SHARED_RESET')
                     if plan.get('cp3_transfer') and case['mode']=='crouch':
                         for k in ('qpos','qvel','ctrl'):
-                            digest=reset['initial_ctrl_sha256'] if k=='ctrl' else reset['initial_sha256']['initial_'+k]
-                            need(sha(np.asarray(reset[k],np.float32).tobytes())==digest,'TRANSFER_RESET_'+k)
+                            reset_digest=reset['initial_ctrl_sha256'] if k=='ctrl' else reset['initial_sha256']['initial_'+k]
+                            need(sha(np.asarray(reset[k],np.float32).tobytes())==reset_digest,'TRANSFER_RESET_'+k)
                         if g['case'].startswith('asymmetric_'):
                             loads=reset['metrics']
                             left,right,bw=[np.asarray(loads['terrain_'+k]) for k in
