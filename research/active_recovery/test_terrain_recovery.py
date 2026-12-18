@@ -1200,5 +1200,49 @@ class TerrainRecoveryTest(unittest.TestCase):
         self.assertFalse(b4_scientific_report(rows,plan)['all_review_gates_met'])
 
 
+    def test_directional_r2_reader_matched_prefix_and_pose_conditioning(self):
+        from .stage_b_consolidated import directional_report
+        from .terrain_recovery import B3_CREDIT_CAPS
+        h,n=8,16
+        shape=(h,n)
+        def arm():
+            return dict(live=np.ones(shape,bool),valid=np.ones(shape,bool),done=np.zeros(shape),
+                fatal=np.zeros(shape),protocol=np.zeros(shape),clock=np.broadcast_to(np.arange(1,h+1)[:,None],shape).copy(),
+                truncation=np.zeros(shape),bw=np.ones(shape),feet=np.full(shape+(2,),.25),
+                shins=np.full(shape+(2,),.25),other=np.zeros(shape),other_active=np.zeros(shape),
+                joint_excess=np.zeros(shape),ctrl_excess=np.zeros(shape),com_gain=np.zeros(shape),
+                foot_gain=np.zeros(shape),reward=np.zeros(shape),bonus=np.zeros(shape),cost=np.zeros(shape),
+                parts=np.zeros(shape+(len(B3_CREDIT_CAPS),)),advantage=np.zeros(shape))
+        arms={k:arm() for k in ('deterministic','stochastic','hold')}
+        st=arms['stochastic'];hold=arms['hold'];hold.pop('advantage')
+        for i in (0,12):
+            st['com_gain'][0:3,i]=.002;st['foot_gain'][0:3,i]=.003
+            st['bonus'][2,i]=.002;st['parts'][2,i,0]=.002;st['advantage'][2,i]=.1
+        a={'initial_seed_index':np.repeat(np.arange(16,20),4)}
+        a.update({k+'_'+x:y for k,z in arms.items() for x,y in z.items()})
+        r=directional_report(a,horizon=h)
+        self.assertEqual(r['recommended'],'REVIEW_PPO_ADMISSION')
+        self.assertEqual(r['pose4_signal_lanes'],1)
+        self.assertFalse(r['training_authorized'])
+        # Lose support before the useful window, then regain: do not use
+        # recontact as a matched-prefix benefit or as proof of mastery.
+        hold['other'][1,12]=.2
+        r=directional_report(a,horizon=h)
+        self.assertEqual(r['recommended'],'HOLD_ROOTCAUSE_REVIEW')
+        self.assertEqual(r['matched']['stochastic'][12]['matched_clean_prefix'],1)
+        # A lane-local technical fault stays in the report and blocks PPO.
+        st['valid'][-1,1]=False
+        r=directional_report(a,horizon=h)
+        self.assertEqual(r['technical_fault_arm_lanes'],1)
+        self.assertEqual(r['arms']['stochastic'][1]['invalid_rows'],1)
+        # Tampered clock and reward composition must fail closed.
+        st['clock'][0,0]=2
+        with self.assertRaisesRegex(RuntimeError,'DIRECTION_CLOCK'):
+            directional_report(a,horizon=h)
+        st['clock'][0,0]=1;st['bonus'][2,0]=.005
+        with self.assertRaisesRegex(RuntimeError,'DIRECTION_REWARD_CAP'):
+            directional_report(a,horizon=h)
+
+
 if __name__=="__main__":
     unittest.main()
