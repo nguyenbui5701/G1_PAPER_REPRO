@@ -1054,7 +1054,8 @@ def b3_state_potential(xp,w,loads,*,kneel=True,foot_up=None):
         loads['terrain_bodyweight_n'],kneel=kneel,foot_up=foot_up)
 
 
-B3_CREDIT_CAPS=dict(rise=.10,turn=.05,placement=.10,unloading=.05,shift=.05,clearance=.05,approach=.05,reach=.05)
+B3_CREDIT_CAPS=dict(rise=.10,turn=.05,placement=.10,unloading=.05,shift=.025,clearance=.05,approach=.05,reach=.05)
+B3_RETREAT_CAP=.025
 
 
 def b3_transfer_credit(xp,history,*,active,height,previous_height,up,feet,shins,foot_up,plant,support,
@@ -1081,7 +1082,8 @@ def b3_transfer_credit(xp,history,*,active,height,previous_height,up,feet,shins,
     slip=stance_xy-start_xy
     delta=free_xyz-targets
     live=delta-xp.concatenate((slip,xp.zeros_like(slip[:1])))
-    error=xp.min(xp.maximum(xp.linalg.norm(delta,axis=1),xp.linalg.norm(live,axis=1)))
+    fixed=xp.linalg.norm(delta,axis=1)
+    error=xp.min(xp.maximum(fixed,xp.linalg.norm(live,axis=1)))
     gain=xp.maximum(start_error-error,0.)
     # Use the foot half-width as a length scale, not a contact threshold.
     drift=xp.maximum(xp.abs((com_xy-start_xy)@lateral)-start_lat,0.)
@@ -1104,12 +1106,12 @@ def b3_transfer_credit(xp,history,*,active,height,previous_height,up,feet,shins,
     # original stance foot as well as unloading of the opposite shin.
     shifted=xp.minimum(feet[plant]-start_foot,start_shin-shins[free])
     shift=xp.where(shins[plant]<=.01,xp.clip(shifted/xp.maximum(start_shin,.01),0.,1.),0.)
-    # Load alone can earn credit during a stable transfer. During drift
-    # require actual foot advance. Neither rotation nor rise pays in isolation.
-    shift=shift*balance*xp.where((inward>=0)&(xp.max(dist)<=start_dist),1.,
-                                xp.clip(gain/width,0.,1.))
-    rise=rise*coordination
-    turn=turn*coordination
+    # During outward drift pay only actual reach, not three more bonuses
+    # for the same small foot displacement.
+    steady=(inward>=0)&(xp.max(dist)<=start_dist)
+    shift=shift*balance*steady
+    rise=rise*coordination*steady
+    turn=turn*coordination*steady
     # Require real separation. Limit the speed term to the measured gap,
     # so a fast near-contact transient cannot substitute for lifting.
     gap=xp.maximum(shin_gap,0.)
@@ -1118,9 +1120,15 @@ def b3_transfer_credit(xp,history,*,active,height,previous_height,up,feet,shins,
                        stance*xp.clip(lift/shin_radius,0.,1.),0.)
     score=xp.where(valid&oriented&(height>=previous_height),
                    xp.stack((rise,turn,placement,unloading,shift,clearance,approach,reach)),0.).astype(xp.float32)
+    # Charge only new sustained records of simultaneous retreat before
+    # landing. A moving support foot alone cannot create this cost.
+    retreat=xp.maximum(0.,xp.minimum(xp.min(dist)-start_dist,xp.min(fixed)-start_error))
+    exposed=active&support&oriented&(feet[plant]>.01)&(feet[free]<=.01)
+    cost=xp.where(exposed,retreat/(width+retreat),0.)
+    score=xp.concatenate((score,xp.asarray([cost],xp.float32)))
     best=xp.maximum(peak,xp.minimum(score,xp.min(previous,axis=0)))
-    increments=(best-peak)*xp.asarray(tuple(B3_CREDIT_CAPS.values()),xp.float32)
-    return (initial,start_up,xp.stack((previous[1],score)),best,baseline,origin,dist),increments
+    increments=(best-peak)*xp.asarray((*B3_CREDIT_CAPS.values(),B3_RETREAT_CAP),xp.float32)
+    return (initial,start_up,xp.stack((previous[1],score)),best,baseline,origin,dist),(increments[:-1],increments[-1])
 
 
 def b3_sample_bank_index(jax,xp,k3,k4,*,transfer=False):
@@ -1584,12 +1592,13 @@ def build_native_environment(root,config,claim,*,recovery=False,evaluation=None,
                             distance=jp.linalg.norm(rel)
                             origin=(anchor[:2],distance,s.data.xanchor[self._bridge_knees[free],2],
                                     targets,error,lateral,jp.abs(rel@lateral),self.mjx_model.geom_size[stance,1])
-                            n_credit=len(B3_CREDIT_CAPS)
+                            n_credit=len(B3_CREDIT_CAPS)+1
                             credit=(w['height'],foot_up[free],jp.zeros((2,n_credit),jp.float32),
                                     jp.zeros(n_credit,jp.float32),baseline,origin,jp.stack((distance,distance)))
                             events.update({'b3_'+k+'_bonus':jp.asarray(0.,jp.float32) for k in B3_CREDIT_CAPS})
                             s=s.replace(info={**s.info,'terrain_transfer_credit':credit})
                             events['b3_transfer_bonus']=jp.asarray(0.,jp.float32)
+                            events['b3_retreat_cost']=jp.asarray(0.,jp.float32)
                         if b_consolidated:
                             events.update({k:jp.asarray(0.,jp.float32) for k in BCL_EVENTS})
                             s=s.replace(info={**s.info,'terrain_bcl_loss_streak':jp.asarray(0,jp.int32),'terrain_bcl_loss_seen':jp.asarray(False),'terrain_bcl_stall_streak':jp.asarray(0,jp.int32),'terrain_bcl_stall_bottom':jp.asarray(0.,jp.float32)})
@@ -1828,7 +1837,7 @@ def build_native_environment(root,config,claim,*,recovery=False,evaluation=None,
                                     metrics['terrain_joint_excess']<=1e-6)&(metrics['terrain_ctrl_excess']<=1e-6)
                                 free=1-jp.maximum(plant,0)
                                 shin_id=jp.asarray((self._left_shin_geom_id,self._right_shin_geom_id))[free]
-                                credit,parts=b3_transfer_credit(jp,state.info['terrain_transfer_credit'],
+                                credit,(parts,cost)=b3_transfer_credit(jp,state.info['terrain_transfer_credit'],
                                     active=clean,height=post['height'],previous_height=pre['height'],
                                     up=post['up'],support=support,
                                     plant=jp.maximum(plant,0),
@@ -1846,7 +1855,8 @@ def build_native_environment(root,config,claim,*,recovery=False,evaluation=None,
                                 events.update({'b3_'+k+'_bonus':parts[i] for i,k in enumerate(B3_CREDIT_CAPS)})
                                 s=s.replace(info={**s.info,'terrain_transfer_credit':credit})
                                 events['b3_transfer_bonus']=bonus
-                                reward=(reward+bonus).astype(s.reward.dtype)
+                                events['b3_retreat_cost']=cost
+                                reward=(reward+bonus-cost).astype(s.reward.dtype)
                             events.update(b2r_asymmetric_control=asym,b2r_near_control=deep&~asym,b2r_left_control=asym&(state.info['terrain_seed_index']<12),b2r_right_control=asym&(state.info['terrain_seed_index']>=12))
                             from .stage_b_consolidated import opportunity_step, PHASES
                             streak,seen,pulse,phases=opportunity_step(jp,state.info['terrain_bcl_loss_streak'],state.info['terrain_bcl_loss_seen'],kneel,metrics['terrain_valid']==1,post['height'],support)

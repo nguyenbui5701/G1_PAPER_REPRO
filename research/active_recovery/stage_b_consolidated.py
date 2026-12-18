@@ -550,7 +550,9 @@ def cp3_host_check(*,cpu_bridge=False,bridge_check=None):
                 automatic_promotion=False,redesign_banks=plan['redesign_banks'],redesign_b2_handoff=True,
                 cp3_transfer=dict(training_bank='b2_train.json',seeded_eighths=dict(bridge=4,asymmetric=2,near=1,crouch=1),
                     credit='training only, 3-control sustained record, B2 train rows 8:12 left and 12:16 right, fixed and live stance reach, lateral COM and slip, coordinated rise and rotation, load transfer, capsule clearance and landing',
-                    caps=rt.tr.B3_CREDIT_CAPS,previous_pilot='712c51012cc41d91c52a6729e64fa20e4ffbd0d500b87af0467c38f342e7a5dd'),
+                    caps=rt.tr.B3_CREDIT_CAPS,retreat_cap=rt.tr.B3_RETREAT_CAP,
+                    retreat='three-control record of simultaneous COM and free foot retreat before landing',
+                    previous_pilot='712c51012cc41d91c52a6729e64fa20e4ffbd0d500b87af0467c38f342e7a5dd'),
                 b4_contract=dict({k:v for k,v in plan['b4_contract'].items() if 'probe' not in k and k!='required_anchored_controls'},shin_gap=True))
             prior=rt.STORAGE/name
             train=rt.b_mixed_bank(active,prior)
