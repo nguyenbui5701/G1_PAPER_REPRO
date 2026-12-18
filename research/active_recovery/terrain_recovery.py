@@ -352,7 +352,9 @@ def redesign_hip_roll_model(mujoco,m,gain):
     return dict(scope='derived_recovery_model_only',joint='right_hip_roll_joint',old_joint_range=old.tolist(),new_joint_range=m.jnt_range[r].tolist(),old_ctrl_range=before[1].tolist(),new_ctrl_range=m.actuator_ctrlrange[rc].tolist(),ankle_roll_kp=gain)
 
 
-def configure_recovery_contact(env,*,to_mjx=True,redesign_gain=None):
+CP3_PD_SHA='740b857f83d386bb3333d03007a065a3f824f058188d13d3ee1383e57e6d6643'
+
+def configure_recovery_contact(env,*,to_mjx=True,redesign_gain=None,cp3_pd=None):
     """Compile an isolated derived model; never mutate original assets/model.
 
     Existing explicit pair semantics, body/joint/actuator/sensor ABI and
@@ -499,6 +501,22 @@ def configure_recovery_contact(env,*,to_mjx=True,redesign_gain=None):
             a=np.asarray(getattr(m,key));receipt['array_pins'][key]=dict(shape=list(a.shape),dtype=str(a.dtype),sha256=digest(a.tobytes()))
         del receipt['model_sha256']
         receipt['model_sha256']=digest(json.dumps(receipt,sort_keys=True,separators=(',',':')).encode())
+    if cp3_pd is not None:
+        need(not to_mjx and redesign_gain==2 and
+             receipt['model_sha256']==cp3_pd['pd_reference_model_sha256'],'CP3_REFERENCE')
+        pd=cp3_pd['pd_correction']
+        ids=pd['ankle_ids']
+        need(ids==[5,11] and pd['kp']==10 and pd['kd']==.185198 and
+             np.all(m.actuator_gear[ids,0]==1) and np.all(m.actuator_biasprm[ids,2]==0),'CP3_PD_ABI')
+        m.actuator_gainprm[ids,0]=pd['kp']
+        m.actuator_biasprm[ids,1]=-pd['kp']
+        m.actuator_biasprm[ids,2]=-pd['kd']
+        receipt['pd_reference_model_sha256']=receipt.pop('model_sha256')
+        receipt['pd_correction']=pd
+        for key,pin in receipt['array_pins'].items():
+            pin['sha256']=digest(np.asarray(getattr(m,key)).tobytes())
+        receipt['model_sha256']=digest(json.dumps(receipt,sort_keys=True,separators=(',',':')).encode())
+        need(json.loads(json.dumps(receipt))==cp3_pd and receipt['model_sha256']==CP3_PD_SHA,'CP3_PD_PIN')
     env._mj_model=m
     if to_mjx:
         env._mjx_model=mjx.put_model(m)

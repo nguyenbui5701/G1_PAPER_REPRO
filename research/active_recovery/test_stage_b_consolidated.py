@@ -132,6 +132,11 @@ class StageBConsolidatedTest(unittest.TestCase):
         p=os.environ.get('BCL_R3_RUN')
         if not p:self.skipTest('R3 archive not supplied')
         r=b.retained_r3_lifecycle(p);self.assertEqual(r['selected_limit'],50);self.assertEqual(r['development_comparisons']['50']['later_supported'],0);self.assertEqual(r['development_comparisons']['50']['cut_episodes'],16)
+    def test_cp3_model_label_cannot_replace_pinned_arrays(self):
+        from . import terrain_runtime as rt
+        forged=dict(model_sha256=rt.tr.CP3_PD_SHA,pd_correction=dict(kp=2),array_pins={})
+        with self.assertRaisesRegex(RuntimeError,'CP3_MODEL_PIN'):
+            rt.cp3_bank_bounds({},forged)
     def test_cp3_destination_limits_without_clipping(self):
         from . import terrain_runtime as rt
         import numpy as np

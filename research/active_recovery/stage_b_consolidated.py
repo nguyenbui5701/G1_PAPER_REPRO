@@ -445,7 +445,7 @@ def main(slot,r1,r4,prior,mode):
         print('STAGE_B_R4_NATIVE_CHECK_PASS ZERO_SGD',flush=True)
         return
     rt.train_recovery(api,slot,active)
-def cp3_host_check():
+def cp3_host_check(*,cpu_bridge=False):
     """Read-only comparison of historical starts with CP3's compiled PD10 bounds."""
     import tempfile
     from . import terrain_runtime as rt
@@ -459,7 +459,7 @@ def cp3_host_check():
     plan,parent,end,pd,ev=[json.loads(a[k]) for k in files[:5]]
     need(end['status']=='B2_CP3_CONFIRM_HOLD_REVIEW' and end['selected']==parent['selected']=='CP3'
          and not end['confirmation']['eligible'] and pd==parent['pd_model']
-         and pd['model_sha256']=='740b857f83d386bb3333d03007a065a3f824f058188d13d3ee1383e57e6d6643','CP3_IDENTITY')
+         and pd['model_sha256']==rt.tr.CP3_PD_SHA,'CP3_IDENTITY')
     checkpoints={'selected_parent':parent['checkpoint'],'B1_PILOT':plan['r4_b1_comparator']}
     for folder,row in checkpoints.items():
         need(row['exact_resume_supported'] is False,'CP3_SNAPSHOT')
@@ -478,15 +478,47 @@ def cp3_host_check():
                 if k=='support_coverage' else r[k] for r in rows])) for k in ('support_coverage','mean_slip_mps')}
     c=json.loads(rt.read_pinned(Path(plan['b2_prior']['slot'])/'b_constraint_review.json',
                                 plan['b2_r3_evidence']['constraint_pin']))
-    correction=pd['redesign_correction']
     names=c['joint_names']
-    need(names[7]==correction['joint']=='right_hip_roll_joint','CP3_HIP_ABI')
-    bounds=[]
-    for key,index,new in [('jnt_range',8,'new_joint_range'),('actuator_ctrlrange',7,'new_ctrl_range')]:
-        arr=np.asarray(c['cpu'][key],np.float64)
-        arr[index]=correction[new]
-        need(digest(arr.tobytes())==pd['array_pins'][key]['sha256'],'CP3_'+key)
-        bounds.append(arr[-29:].astype(np.float32))
+    bounds=rt.cp3_bank_bounds(c,pd)
+    if cpu_bridge:
+        from types import SimpleNamespace
+        need(os.environ.get('JAX_PLATFORMS')=='cpu' and os.environ.get('CUDA_VISIBLE_DEVICES')==''
+             and 'jax' not in sys.modules,'CP3_CPU_ONLY')
+        nv=plan['nvcc']
+        sys.path.insert(0,str(Path(nv['path']).parent))
+        import nvcc_compat
+        need(rt.receipt(nvcc_compat.__file__)=={k:nv[k] for k in ('bytes','sha256')},'NVCC_PIN')
+        nvcc_compat.apply()
+        import mujoco
+        from mujoco_playground._src.locomotion.g1 import base
+        from mujoco_playground._src.locomotion.g1.joystick import default_config
+        cfg=default_config()
+        need(mujoco.__version__=='3.2.7' and cfg.sim_dt==.002 and not cfg.restricted_joint_range,'CP3_CPU_CONFIG')
+        scene=Path(base.consts.ROOT_PATH)/'xmls'/'scene_mjx_feetonly_flat_terrain.xml'
+        original=mujoco.MjModel.from_xml_string(scene.read_text(),assets=base.get_assets())
+        original.opt.timestep=cfg.sim_dt
+        env=SimpleNamespace(xml_path=scene,mj_model=original)
+        model=rt.tr.configure_recovery_contact(env,to_mjx=False,redesign_gain=2,cp3_pd=pd)
+        contract=plan['b3_contract']
+        need(contract['bank_attempt_cap']==384 and contract['bank_seeds']==[2602150,2602151],'CP3_BUDGET')
+        slot=Path(os.environ['CP3_BANK_DIR']).resolve()
+        need(slot.parent==rt.STORAGE and slot.name.startswith('iarl_v1_cp3_bridge_'),'CP3_OUTPUT')
+        rt.record(slot/'model.json',model)
+        rt.record(slot/'inputs.json',dict(head=rt.git('rev-parse','HEAD'),archive_sha256=pin,
+            seeds=contract['bank_seeds'],cap_per_bank=384,model_sha256=model['model_sha256'],
+            physics_dt=cfg.sim_dt,scope='CPU_BRIDGE_ONLY',training_authorized=False))
+        pins={};banks={}
+        for key,seed in zip(('bridge_train.json','bridge_eval.json'),contract['bank_seeds']):
+            bank=rt.tr.build_crouch_bank(mujoco,env._mj_model,seed=seed,posture='bridge',
+                model_sha256=model['model_sha256'],per_posture=4)
+            pins[key]=rt.record(slot/key,{**bank,**{k:bank[k].tolist() for k in ('qpos','qvel','ctrl')}})
+            banks[key]=rt.b3_read_bank(slot,plan,key,pins[key],cp3_pd=pd)
+        rt.b3_check_bank_overlap(np,plan,banks['bridge_train.json'],banks['bridge_eval.json'])
+        rt.record(slot/'complete.json',dict(status='CP3_CPU_BRIDGE_ONLY_PASS',banks=pins,
+            model=rt.receipt(slot/'model.json'),inputs=rt.receipt(slot/'inputs.json'),
+            native_admission=False,optimizer_updates=0))
+        print('CP3_CPU_BRIDGE_ONLY_PASS',flush=True)
+        return
     b=plan['b3_retained_banks']
     banks={}
     for split in ('train','eval'):
@@ -515,8 +547,8 @@ def cp3_host_check():
     need(not rejected,'CP3_BANK_LIMITS')
 
 if __name__=='__main__':
-    if sys.argv[1:]==['--cp3-host-check']:
-        cp3_host_check()
+    if sys.argv[1:] in (['--cp3-host-check'],['--cp3-cpu-bridge']):
+        cp3_host_check(cpu_bridge=sys.argv[1]=='--cp3-cpu-bridge')
         sys.exit(0)
     need(len(sys.argv)==6,'CLI')
     main(*map(Path,sys.argv[1:5]),sys.argv[5])

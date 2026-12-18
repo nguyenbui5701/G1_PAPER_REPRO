@@ -2032,6 +2032,21 @@ def b2_admission(api,slot,plan):
         history_steps=row['historical_steps']+row['steps'])
 
 
+def cp3_bank_bounds(constraint,pd):
+    import numpy as np
+    raw=json.dumps({k:v for k,v in pd.items() if k!='model_sha256'},sort_keys=True,separators=(',',':')).encode()
+    need(sha(raw)==pd['model_sha256']==tr.CP3_PD_SHA,'CP3_MODEL_PIN')
+    correction=pd['redesign_correction']
+    need(constraint['joint_names'][7]==correction['joint']=='right_hip_roll_joint','CP3_HIP_ABI')
+    bounds=[]
+    for key,index,new in [('jnt_range',8,'new_joint_range'),('actuator_ctrlrange',7,'new_ctrl_range')]:
+        arr=np.array(constraint['cpu'][key],np.float64,copy=True)
+        arr[index]=correction[new]
+        need(sha(arr.tobytes())==pd['array_pins'][key]['sha256'],'CP3_'+key)
+        bounds.append(arr[-29:].astype(np.float32))
+    return bounds
+
+
 def b3_bank_margins(bank,names,joint,ctrl,target_margin):
     """Check retained coordinates against the destination model without clipping."""
     import numpy as np
@@ -2055,13 +2070,13 @@ def b3_bank_margins(bank,names,joint,ctrl,target_margin):
     return rows
 
 
-def b3_read_bank(slot,plan,name,pin):
+def b3_read_bank(slot,plan,name,pin,*,cp3_pd=None):
     import numpy as np
     need(name in ('bridge_train.json','bridge_eval.json'),'B3_BANK_NAME')
     x=json.loads(read_pinned(slot/name,pin))
     c=plan['b3_contract']
     need(x['seed']==c['bank_seeds'][int(name=='bridge_eval.json')] and
-         x['model_sha256']==RECOVERY_PRIOR_MODEL and x['physical_settle'] is True and
+         x['model_sha256']==(tr.CP3_PD_SHA if cp3_pd is not None else RECOVERY_PRIOR_MODEL) and x['physical_settle'] is True and
          x['posture']==['kneel']*4 and x['bridge_side']==[0,1,0,1] and
          len(x['contact_witnesses'])==4,'B3_BANK_SCHEMA')
     for k,n in (('qpos',36),('qvel',35),('ctrl',29)):
@@ -2071,6 +2086,10 @@ def b3_read_bank(slot,plan,name,pin):
                                      plan['b2_r3_evidence']['constraint_pin']))
     ranges=np.asarray(constraint['mjx']['jnt_range'][1:],np.float32)
     ctrl_range=np.asarray(constraint['mjx']['actuator_ctrlrange'],np.float32)
+    if cp3_pd is not None:
+        ranges,ctrl_range=cp3_bank_bounds(constraint,cp3_pd)
+        margins=b3_bank_margins(x,constraint['joint_names'],ranges,ctrl_range,c['bank_static_target_margin_rad'])
+        need(not any(row['violations'] for row in margins),'CP3_BANK_MARGIN')
     lo=np.maximum(ranges[:,0],ctrl_range[:,0]);hi=np.minimum(ranges[:,1],ctrl_range[:,1])
     need(ranges.shape==ctrl_range.shape==(29,2) and np.all(lo<hi) and
          np.all(x['qpos'][:,7:]>=lo+.05-1e-6) and np.all(x['qpos'][:,7:]<=hi-.05+1e-6) and
