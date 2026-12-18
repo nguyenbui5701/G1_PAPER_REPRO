@@ -1729,3 +1729,8 @@ R3 retained forensic review and opt-in readback in existing stage_b_consolidated
 ### B3 Directional-R4 — Posture-Conditioned CoM Steering & Direct Learning Admission — 2026-12-18
 
 Existing stage_b_consolidated opt-in R4 plan/native/report and tests only. Uses single compiled arm batch, local geometry directions instead of fixed pose3 action, strict retained provenance and null arm. No production reward/physics/PD/action/trainer/checkpoint change, no new launcher/module or governance version change. Native check-only; separate explicit training GO after causal evidence. Revert e62c28d7 then 7bd8c142 for rollback.
+
+
+### B3 Directional-R4 native receipt and loaded joint-response attribution — 2026-12-18
+
+Documents-only R4 complete native review: technical execution complete, scientific HOLD_NULL_REPLAY and independently no useful physical witness. No executable, gate, reward, bank or PD change; no new runtime/SGD authority.
