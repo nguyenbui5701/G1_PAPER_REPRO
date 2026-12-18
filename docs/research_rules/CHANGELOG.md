@@ -1724,3 +1724,8 @@ R3-only bootstrap preflight and plan identity reuse; no new launcher, no model/r
 ### B3 Directional-R3 native STOP and retained forensic review — 2026-12-18
 
 R3 retained forensic review and opt-in readback in existing stage_b_consolidated.directional_report; strict native default unchanged. Existing regression test extended. No reward/physics/PD/action/trainer/checkpoint change, no new runtime authority or governance version change. Revert 0b194ffe then e51c8913 for rollback. PPO HOLD.
+
+
+### B3 Directional-R4 — Posture-Conditioned CoM Steering & Direct Learning Admission — 2026-12-18
+
+Existing stage_b_consolidated opt-in R4 plan/native/report and tests only. Uses single compiled arm batch, local geometry directions instead of fixed pose3 action, strict retained provenance and null arm. No production reward/physics/PD/action/trainer/checkpoint change, no new launcher/module or governance version change. Native check-only; separate explicit training GO after causal evidence. Revert e62c28d7 then 7bd8c142 for rollback.
