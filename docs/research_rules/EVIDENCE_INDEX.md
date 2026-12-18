@@ -1995,3 +1995,7 @@ Read-only comparison of roCFbTvQ and WXEAQgQi training.json, reset_group_00 and 
 ### B3 CP3 supported transfer, rise and clearance — 2026-12-18
 
 /data/nguyenbui/iarl/b3_coord_qDqqNNzF/SHA256SUMS SHA256 2fa5b366631f4aa499f8e747fc2d625b6ae025a4bac59e72dd77cbb7a3b71e19. Input b3_joint_evidence_FmUrOWgJ.tar.gz SHA256 4d2fc0c8b1847df805d9eddf88a233e19bfcef7cfb7fa927990ddbcbdea2194d. Use corrected.log and *_corrected.npz with per-lane masses, superseding nominal-mass comparison.log. Maximum COM error 1.85e-7 m, gap error 2.22e-7 m and capsule speed vs point Jacobian error below 1.1e-15 m/s on reconstructed states. Retained scoring only.
+
+### B3 sparse credit review — 2026-12-18
+
+Retained b3_joint_evidence_FmUrOWgJ, analysis /data/nguyenbui/iarl/b3_sparse_B5rUShUx/trace.log SHA256 4f2cdb69fa9b36d9ce69743d1dbdd93f46ae2784781408b400c3ef501e6b5c11 and credit.log SHA256 921e9e0b4e464c119febedaa5f9b4d7a711ede74e21a82391d0464ca7f485229. Substep counts use support at control boundaries.

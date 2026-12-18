@@ -1683,3 +1683,7 @@ Recorded one matched knee verification and attribution. No production source, la
 ### B3 CP3 supported transfer, rise and clearance — 2026-12-18
 
 Edited existing B3 transfer history and credit in 821e591a. Allocate 0.05 from turn to COM approach relative to both fixed and live stance foot, discount outward shift, couple rise to knee and retained load, use signed lower shin capsule speed with positive gap. Revert source commit for previous behavior.
+
+### B3 sparse credit review — 2026-12-18
+
+Documented lateral drift and bridge credit timing from retained states only. No implementation or authority changes.

@@ -2820,3 +2820,7 @@ One-use Owner verification consumed. No further runtime or promotion. Hip pitch 
 ### B3 CP3 supported transfer, rise and clearance — 2026-12-18
 
 Owner requested three coordinated bridge signals. Keep CP3, 0.50 cap, physics, PD, mapping, admission, success and termination fixed. Host checks complete. HOLD native and PPO pending separate authority. Sparse sustained approach and clearance remain a learning risk.
+
+### B3 sparse credit review — 2026-12-18
+
+Hold PPO. Preserve sustained clearance as a milestone. Review direction of early credit before optimizing on sparse bridge rewards. No change to scientific gates.

@@ -1762,3 +1762,7 @@ Owner-approved matched CUDA verification on 21f7f37c570b1cd54cac69bb0bf474654fb1
 ### B3 CP3 supported transfer, rise and clearance — 2026-12-18
 
 821e591a tests whether stance load alone overstates transfer. Recomputed old/new credit on 2 × 16 × 80 retained controls. Mean rise credit fell from 0.00929/0.00932 to 0.000399/0.000395. Before support loss only 3/16 and 4/16 had any positive kneeling shin gap with shins unloaded and feet carrying at least half bodyweight. None sustained three samples. 101 CPU tests, generated PPO compilation and abstract mixed train/eval and kneel eval shapes passed. No new rollout or SGD.
+
+### B3 sparse credit review — 2026-12-18
+
+Offline dcb741bc, same matched 2 × 16 × 80 frozen traces. Tested whether three-control persistence alone hid release. Even one control with positive gap and support occurred on only 3/16 and 4/16 before support loss, never two consecutive. No native or SGD.

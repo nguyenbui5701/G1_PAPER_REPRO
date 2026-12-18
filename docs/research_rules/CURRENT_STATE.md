@@ -1818,3 +1818,7 @@ Frozen CP3 and B3_R2_R5 matched 16 resets. All six early B3-R2 zero-load samples
 ### B3 CP3 supported transfer, rise and clearance — 2026-12-18
 
 Source 821e591a. On retained CP3 and B3_R2_R5, supported simultaneous rise credit reached 12/16 each. Approach and sustained clearance reached 0/16 each. Old trajectories drift outward. No behavioral improvement established.
+
+### B3 sparse credit review — 2026-12-18
+
+At control 15, median lateral error increased ~21 mm vs ~9 mm longitudinally for both actors in the initial stance foot frame. All positive replayed shift, rise and turn increments occurred while both COM distances increased. This is an attribution of reward timing, not proof of what PPO learned.
