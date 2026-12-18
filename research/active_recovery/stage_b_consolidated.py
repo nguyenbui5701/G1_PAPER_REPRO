@@ -2334,11 +2334,333 @@ def loaded_native(rt,api,slot,plan,spec,env,task,init,arrays,reference,*,b2_refe
         scope='physics-only fixed-target local fork, not policy outperformance; no reward, PD, or solver change'))
 
 
-def cp3_directional_check(digest_arg=None, *, r3=False, r4=False, loaded=False, loaded_r2=False, loaded_r3=False, loaded_b2=False, loaded_dynamic=False):
+# B2-SEARCH: bounded action-space trajectory discovery through production mapping.
+# Neither a new controller nor a training admission; do not consume trajectories in PPO.
+SEARCH_PRIOR='b3_loaded_b2_dynamic_c3d629d5fa0f6f7cf79a3b231868f1da2a3081481b6220404c8361bf29f23cd8'
+SEARCH_ARCHIVE='iarl_v1_b2_dynamic_outer_check_Sir1MsE5.tar.gz'
+SEARCH_ARCHIVE_SHA='47607450d45d5f8607a091ab45401ba700e914cf535f1d02cf4ea2bc0fb25ca2'
+SEARCH_INNER='iarl_v1_loaded_b2_dynamic_check_bAOSAkzW.tar.gz'
+SEARCH_INNER_SHA='efa04386a345ec0087630e3be72dccba6b7d7dc63d7a52ef53258f3a9680bbde'
+SEARCH_PINS={
+ 'plan.json':dict(bytes=22177,sha256=SEARCH_PRIOR.rsplit('_',1)[1]),
+ 'complete.json':dict(bytes=587,sha256='05fbfecfffbc6d24058f6bb0a7edc06e65cc275c47afb2659ae00413e3f78339'),
+ 'directional_report.json':dict(bytes=761414,sha256='c93b316fa7be9a2cf1277afa54f95bd7aefe3b6133f96fb2deb3dab3c236e529'),
+ 'b0_null.json':dict(bytes=30676,sha256='8a1c3506fc8b1212bab6cb1d20adc6f93f868e2132fe89bdffb14098e56bd280'),
+ 'loaded_fork.json':dict(bytes=162243,sha256='5df304a28116e91f2d15dd53a542872dc2b2fbe073b6521f8bc8f59e613daf47'),
+ 'gpu.json':dict(bytes=110,sha256='1498e87f6b46a8f96952a7660ba1b685a33f7233b9c3cd05fc844cc8237c9f5d'),
+ 'fork.json':dict(bytes=48167,sha256='a87e4f463ea90d9e7fd63107176aae5ef6a84e627e7dbe03577b08c8a91d7b90'),
+ 'directional_reset.npz':dict(bytes=59201,sha256='d897a8d8fb9258401f6e1ac52c7e15e0883501cde985d3740bb944631e12da0b'),
+ 'parent_binding.json':dict(bytes=357,sha256='3c1f33846d8bf1ddcc44c5bea3f6fb2eed075efb7c8d1ca58a7bacbbfb83114f')}
+SEARCH_HORIZON=40
+SEARCH_PULSE=24
+SEARCH_BATCH=16
+SEARCH_DISCOVERY=(4,12)
+SEARCH_VALIDATION=(5,6,13,14)
+SEARCH_AMPLITUDE=.65
+SEARCH_SEED=26031843
+SEARCH_CAP=2*SEARCH_BATCH*len(SEARCH_DISCOVERY)*SEARCH_HORIZON+8*len(SEARCH_VALIDATION)*SEARCH_HORIZON
+SEARCH_GATES=dict(com_m=.001,load_bw=.02,root_loss_m=.001,slip_m=.005,
+                  shin_gap_m=.001,shin_unloaded_bw=.01,release_dwell=3)
+
+
+def search_prior(storage,parent,model):
+    """Read-only exact dynamic STOP; verify all 36 raw operands and finite reset."""
+    storage=Path(storage);base=storage/SEARCH_PRIOR
+    pin=lambda x:dict(bytes=len(x),sha256=digest(x))
+    if base.is_dir():
+        need(not base.is_symlink(),'SEARCH_PRIOR_PATH')
+        def get(k):
+            p=base/k
+            need(p.is_file() and not p.is_symlink(),'SEARCH_PRIOR_MEMBER')
+            return p.read_bytes()
+        meta={k:get(k) for k in SEARCH_PINS}
+        need(all(pin(meta[k])==v for k,v in SEARCH_PINS.items()),'SEARCH_PRIOR_PIN')
+        raw={k:get(k) for k in json.loads(meta['directional_report.json'])['raw']}
+    else:
+        archive=storage/SEARCH_ARCHIVE
+        inner=storage/SEARCH_INNER
+        if inner.is_file() and not inner.is_symlink():
+            blob=inner.read_bytes()
+        else:
+            need(archive.is_file() and not archive.is_symlink(),'SEARCH_ARCHIVE_MISSING')
+            outer=archive.read_bytes();need(digest(outer)==SEARCH_ARCHIVE_SHA,'SEARCH_ARCHIVE_PIN')
+            with tarfile.open(fileobj=io.BytesIO(outer),mode='r:gz') as tar:
+                member=tar.getmember(SEARCH_INNER)
+                need(member.isfile() and member.size<=128*1024**2,'SEARCH_INNER_MEMBER')
+                blob=tar.extractfile(member).read()
+        need(digest(blob)==SEARCH_INNER_SHA,'SEARCH_INNER_PIN')
+        items={}
+        with tarfile.open(fileobj=io.BytesIO(blob),mode='r:gz') as tar:
+            for member in tar:
+                if member.isdir():continue
+                need(member.isfile() and member.size<=128*1024**2,'SEARCH_MEMBER')
+                parts=member.name.split('/')
+                if parts[0]==SEARCH_PRIOR:
+                    need(len(parts)==2 and parts[1] not in items,'SEARCH_LAYOUT')
+                    items[parts[1]]=tar.extractfile(member).read()
+        meta={k:items[k] for k in SEARCH_PINS}
+        need(all(pin(meta[k])==v for k,v in SEARCH_PINS.items()),'SEARCH_PRIOR_PIN')
+        raw={k:items[k] for k in json.loads(meta['directional_report.json'])['raw']}
+    old,end,rep,binding=(json.loads(meta[k]) for k in ('plan.json','complete.json','directional_report.json','parent_binding.json'))
+    need(old['schema']=='B3_LOADED_B2_DYNAMIC_1' and old['source']=='b9c80f28fc01f7e26c3fe80cb7c603f0baabc681'
+         and old['parent']==parent==binding['policy'] and old['model']==model==binding['model'] and old['seed']==26031841
+         and end['status']==rep['recommended']=='HOLD_DYNAMIC_TRANSFER' and not rep['witness_poses'] and not rep['clearance_poses']
+         and end['counts']==rep['counts']==dict(prefix=128,local_null=96,dynamic_null=1152,dynamic_signed=3072)
+         and end['optimizer_updates']==end['new_training_steps']==rep['optimizer_updates']==0
+         and not end['training_authorized'] and not rep['training_authorized'] and not rep['scientific_acceptance']
+         and end['report']==SEARCH_PINS['directional_report.json'] and end['null']==SEARCH_PINS['b0_null.json']
+         and end['fork']==SEARCH_PINS['loaded_fork.json'] and end['gpu']==SEARCH_PINS['gpu.json']
+         and len(raw)==36 and all(pin(raw[k])==v for k,v in rep['raw'].items()),'SEARCH_PRIOR_SCOPE')
+    for k,data in {**raw,'directional_reset.npz':meta['directional_reset.npz']}.items():
+        with np.load(io.BytesIO(data),allow_pickle=False) as z:
+            need(all(np.isfinite(z[v]).all() for v in z.files),'SEARCH_PRIOR_FINITE_'+k)
+    need(set(SEARCH_DISCOVERY+SEARCH_VALIDATION)<=set(rep['dynamic_null']['3']['eligible_lanes'])
+         and not set(SEARCH_DISCOVERY)&set(SEARCH_VALIDATION),'SEARCH_PRIOR_SELECTION')
+    return dict(raw_pins=rep['raw'],prior_null=rep['dynamic_null'])
+
+
+def search_basis(plant):
+    """Six action-space directions; no direct torques or target override."""
+    p=np.asarray(plant,dtype=int);n=len(p);out=np.zeros((n,6,29),np.float32)
+    lane=np.arange(n);s=6*p;f=6*(1-p);mirror=1-2*p
+    out[lane,0,s+4]=-1.;out[:,0,14]=-.5  # stance steering
+    out[lane,1,s]=1.                     # stance hip rise
+    out[lane,2,s+1]=mirror;out[lane,2,s+5]=-.5*mirror
+    out[lane,2,f+1]=-.5*mirror;out[:,2,13]=.5*mirror  # signed lateral combination
+    out[lane,3,f]=1.;out[lane,4,f+3]=1.;out[lane,5,f+4]=1.  # initially kneeling leg
+    return out
+
+
+def search_initial(n):
+    """One shared zero, twelve signed single primitives, three phased mixes."""
+    x=np.zeros((SEARCH_BATCH,n,2,6),np.float32)
+    for i in range(6):
+        x[1+2*i,:,:,i]=1.;x[2+2*i,:,:,i]=-1.
+    x[13,:,0]=[1,.5,0,0,0,0];x[13,:,1]=[.7,.6,0,1,-1,.5]
+    x[14,:,0]=[1,.5,1,0,0,0];x[14,:,1]=[.5,1,.5,-1,1,-.5]
+    x[15,:,0]=[1,.5,-1,0,0,0];x[15,:,1]=[.5,1,-.5,1,1,.5]
+    return x
+
+
+def search_refine(best):
+    """Exactly one fixed-seed refinement; no automatic retry."""
+    b=np.asarray(best,np.float32);rng=np.random.default_rng(SEARCH_SEED)
+    x=np.clip(b[None]+rng.uniform(-.5,.5,size=(SEARCH_BATCH,)+b.shape),-1.,1.).astype(np.float32)
+    x[0]=0.;x[1]=b
+    return x
+
+
+def search_action(xp,actor,basis,coeff,t):
+    # First target remains the exact settled anchor. Smooth phase transition;
+    # t>=24 restores unmodified Actor (closed-loop on the perturbed state).
+    blend=xp.clip((t-8)/8.,0.,1.)
+    cv=(1-blend)*coeff[:,0]+blend*coeff[:,1]
+    d=xp.einsum('ni,nij->nj',cv,basis)
+    d=d/xp.maximum(1.,xp.max(xp.abs(d),axis=-1,keepdims=True))
+    envelope=xp.minimum(xp.minimum(t/4.,(SEARCH_PULSE-t)/4.),1.)
+    envelope=xp.maximum(envelope,0.)
+    return xp.where(t>=SEARCH_PULSE,actor,xp.clip(actor+SEARCH_AMPLITUDE*envelope*d,-1.,1.))
+
+
+def search_metrics(z,plant,origin,start_com,start_root,force_lo,force_hi):
+    """Independent endpoint scoring. No policy reward is an optimization objective."""
+    n=len(plant);lane=np.arange(n);plant=np.asarray(plant);free=1-plant
+    start_dist=np.linalg.norm(start_com-origin,axis=-1)
+    fixed=start_dist-np.linalg.norm(z['com']-origin,axis=-1)
+    live=start_dist-np.linalg.norm(z['com']-z['foot_xyz'][:,lane,plant,:2],axis=-1)
+    loads=z['loads_bw']
+    clean=(z['live'].astype(bool)&z['valid'].astype(bool)&(z['done']==0)&(z['fatal']==0)&
+           (z['joint_excess']<=1e-6)&(z['ctrl_excess']<=1e-6)&(loads[...,4]>=.5)&(loads[...,5]<=.01)&
+           (~z['other_active'].astype(bool))&np.all((z['actuator_nm']>=force_lo-.01)&(z['actuator_nm']<=force_hi+.01),axis=-1))
+    return dict(com=np.minimum(fixed,live),stance=loads[:,lane,plant],shin=loads[:,lane,2+free],
+        root=z['qpos'][...,2]-start_root,gap=z['shin_gap'][:,lane,free],
+        slip=np.linalg.norm(z['foot_xyz'][:,lane,plant,:2]-origin,axis=-1),
+        clean=np.logical_and.accumulate(clean,axis=0))
+
+
+def search_gate(p,b,*,noise=None,reverse=None):
+    """Three consecutive unmodified-Actor controls; require true absolute and relative approach."""
+    n=p['com'].shape[1];noise={} if noise is None else noise
+    threshold=lambda k,f:np.maximum(f,2*np.asarray(noise.get(k,0.)))
+    c=threshold('com',SEARCH_GATES['com_m'])
+    load=threshold('stance',SEARCH_GATES['load_bw'])
+    shin=threshold('shin',SEARCH_GATES['load_bw'])
+    good=(p['clean']&b['clean']&(p['com']>=c)&(p['com']-b['com']>=c)&
+          (np.diff(p['com'],axis=0,prepend=np.zeros((1,n)))>0)&
+          (p['stance']-b['stance']>=load)&(b['shin']-p['shin']>=shin)&
+          (p['root']>=0)&(p['root']-b['root']>=-SEARCH_GATES['root_loss_m'])&(p['slip']<=SEARCH_GATES['slip_m']))
+    if reverse is not None:good &= reverse['clean']&(p['com']-reverse['com']>=c)
+    clearance=good&(p['gap']>SEARCH_GATES['shin_gap_m'])&(p['shin']<=SEARCH_GATES['shin_unloaded_bw'])&(p['stance']>=.1)
+    return good,clearance
+
+
+def search_dwell(mask):
+    d=SEARCH_GATES['release_dwell']
+    return np.logical_or.reduce([np.all(mask[t:t+d],axis=0) for t in range(SEARCH_PULSE,SEARCH_HORIZON-d+1)])
+
+
+def search_rank(metrics,base):
+    """Rank clean pulse paths by bottleneck task progress, not delivered reward.
+    The score is not a scientific gate. Absolute progress and load must later pass.
+    """
+    end=slice(SEARCH_PULSE-4,SEARCH_PULSE)
+    a=np.stack([metrics['com'][end]/.001,(metrics['com'][end]-base['com'][end])/.001,
+                (metrics['stance'][end]-base['stance'][end])/.02,(base['shin'][end]-metrics['shin'][end])/.02,
+                metrics['root'][end]/.001],axis=-1).mean(axis=0)
+    score=np.min(np.clip(a,-50,50),axis=-1)+.01*np.mean(np.clip(a,-50,50),axis=-1)
+    clean=metrics['clean'][SEARCH_PULSE-1]&base['clean'][SEARCH_PULSE-1]&(metrics['slip'][end].max(axis=0)<=.005)
+    return np.where(clean,score,-1e9)
+
+
+def search_delivered(z,baseline,reverse=None):
+    """Require applied action and actual delivered target contrast during intervention."""
+    a=np.max(np.abs(z['action'][:SEARCH_PULSE]-z['actor'][:SEARCH_PULSE]),axis=(0,2))>1e-4
+    a &= np.max(np.abs(z['target'][:SEARCH_PULSE]-baseline['target'][:SEARCH_PULSE]),axis=(0,2))>1e-4
+    if reverse is not None:a &= np.max(np.abs(z['target'][:SEARCH_PULSE]-reverse['target'][:SEARCH_PULSE]),axis=(0,2))>1e-4
+    return a
+
+
+def search_null(traces):
+    """Unchanged B2 numerical caps across matched valid common prefixes.
+    Later invalid/terminal rows cannot establish a null pass.
+    """
+    n=traces[0]['com'].shape[1];ok=np.ones(n,bool)
+    for k,cap in LOADED_R2_NULL.items():
+        spread=np.ptp(np.stack([z[k].astype(float) for z in traces]),axis=0)
+        ok &= np.max(spread.reshape(SEARCH_HORIZON,n,-1),axis=(0,2))<=cap
+    for z in traces:
+        ok &= np.all(z['live']&z['valid']&(z['done']==0)&(z['fatal']==0),axis=0)
+    return ok
+
+
+def search_native(rt,api,slot,plan,spec,env,task,init,arrays,parent,reference):
+    """Simulation-only discovery on two training lanes, independent repeated validation on four.
+    Reuse actual CP3 Actor, EpisodeWrapper and production action/target mapping.
+    """
+    from m462_ppo_warmstart_run import sample_gpu
+    jax,jp=api['jax'],api['jp'];h=SEARCH_HORIZON
+    _,old,_=reference
+    for k in ('initial_seed_index','initial_rng','initial_anchor','initial_qpos','initial_qvel','initial_ctrl'):
+        need(np.allclose(arrays[k],old[k],atol=0 if k in ('initial_seed_index','initial_rng') else 1e-6,rtol=0),'SEARCH_RESET_'+k)
+    names=[env.mj_model.joint(i).name for i in range(1,30)]
+    expect=[side+'_'+j+'_joint' for side in ('left','right') for j in
+            ('hip_pitch','hip_roll','hip_yaw','knee','ankle_pitch','ankle_roll')]+['waist_yaw_joint','waist_roll_joint','waist_pitch_joint']
+    need(names[:15]==expect and np.array_equal(env.mj_model.jnt_qposadr[1:],np.arange(7,36))
+         and np.array_equal(env.mj_model.jnt_dofadr[1:],np.arange(6,35)) and
+         np.array_equal(env.mj_model.actuator_trnid[:,0],np.arange(1,30)) and np.all(env.mj_model.actuator_gear[:,0]==1),'SEARCH_JOINT_ABI')
+    limits=np.asarray(env.mj_model.jnt_actfrcrange[1:]);need(np.all(env.mj_model.jnt_actfrclimited[1:]),'SEARCH_FORCE_ABI')
+    plant=np.asarray(arrays['initial_plant']);ids=jp.asarray(env._feet_geom_id)
+    need(np.array_equal(plant,np.repeat([0,1,0,1],4)),'SEARCH_PLANT')
+    policy=api['networks'].make_inference_fn(api['nets'])((parent[0],parent[1].policy),deterministic=True)
+    init_hash=[digest(np.asarray(x).tobytes()) for x in jax.tree_util.tree_leaves(init)]
+    files={};counts=dict(search_initial=0,search_refine=0,validation=0)
+    rt.record(slot/'loaded_fork.json',dict(initial_leaf_sha256=init_hash,plant=plant.tolist(),joint_names=names,
+        scope='actual native reset, no pose injection; two discovery and four validation repeats',discovery=list(SEARCH_DISCOVERY),validation=list(SEARCH_VALIDATION)))
+    def choose(mask,a,b):
+        return jax.tree_util.tree_map(lambda x,y:jp.where(mask.reshape(mask.shape+(1,)*(x.ndim-1)),x,y),a,b)
+    def scan(s,coeff,basis):
+        n=coeff.shape[0]
+        def body(c,t):
+            state,live=c;safe=choose(live,state,s)
+            actor,_=policy(safe.obs,jax.random.fold_in(jax.random.PRNGKey(spec['seed']+1),t))
+            action=search_action(jp,actor,basis,coeff,t)
+            after=task.step(safe,action);m=after.metrics;bw=m['terrain_bodyweight_n']
+            feet=jp.stack((m['terrain_left_normal_n'],m['terrain_right_normal_n']),-1)/bw[:,None]
+            shins=jp.stack((m['terrain_left_shin_n'],m['terrain_right_shin_n']),-1)/bw[:,None]
+            load=jp.concatenate((feet,shins,(feet.sum(-1)+shins.sum(-1))[:,None],(m['terrain_other_ground_n']/bw)[:,None]),axis=-1)
+            valid=(m['terrain_valid']==1)&(m['getup_command_protocol_fault']==0)&jp.all(jp.isfinite(action),axis=-1)&jp.isfinite(after.reward)
+            row=dict(live=live,valid=valid,done=after.done,fatal=m['getup_fatal'],clock=after.info['steps'],truncation=after.info['truncation'],
+                qpos=after.data.qpos,qvel=after.data.qvel,com=after.data.subtree_com[:,0,:2],foot_xyz=after.data.geom_xpos[:,ids,:],
+                loads_bw=load,other_active=m['terrain_other_ground_active'],joint_excess=m['terrain_joint_excess'],
+                ctrl_excess=m['terrain_ctrl_excess'],shin_gap=jp.stack((m['terrain_left_shin_gap'],m['terrain_right_shin_gap']),-1),
+                actuator_nm=after.data.qfrc_actuator[:,6:],action=action,actor=actor,target=after.data.ctrl,reward=after.reward)
+            return (choose(live&valid,after,state),live&valid&(after.done==0)),row
+        return jax.lax.scan(body,(s,jp.ones(n,jp.bool_)),jp.arange(h))[1]
+    run=jax.jit(jax.vmap(scan,in_axes=(None,0,None)))
+    def dispatch(label,indices,coeff,kind,*,order=None):
+        indices=np.asarray(indices);n=len(indices);order=np.arange(n) if order is None else np.asarray(order)
+        state=jax.tree_util.tree_map(lambda x:x[indices[order]],init)
+        basis=jp.asarray(search_basis(plant[indices[order]]))
+        batch=jax.device_get(run(state,jp.asarray(coeff[:,order]),basis))
+        z={k:np.asarray(v)[:,:,np.argsort(order)] for k,v in batch.items()}
+        need(all(np.isfinite(v).all() for v in z.values()),'SEARCH_NONFINITE_'+label)
+        need(np.allclose(z['target'][:,0],arrays['initial_anchor'][indices][None],atol=1e-6,rtol=0),'SEARCH_FIRST_ANCHOR')
+        need(np.max(np.abs(z['action']))<=1.000001 and np.max(np.abs(z['action'][:,:,]-z['actor']))<=SEARCH_AMPLITUDE+1e-6
+             and np.array_equal(z['action'][:,SEARCH_PULSE:],z['actor'][:,SEARCH_PULSE:]),'SEARCH_ACTION_BIND')
+        for i in range(len(coeff)):rt.b2_verify_probe_clock(np,z['live'][i],z['clock'][i],z['truncation'][i],h,n)
+        stream=io.BytesIO();np.savez_compressed(stream,**z,coeff=coeff,lanes=indices,permutation=order)
+        name=label+'.npz';files[name]=rt.write(slot/name,stream.getvalue())
+        counts[kind]+=len(coeff)*n*h
+        need(sum(counts.values())<=SEARCH_CAP and sum(x['bytes'] for x in files.values())<=min(plan['output_cap_bytes']//2,128*1024**2),'SEARCH_BUDGET')
+        need(sample_gpu()['used_mib']<plan['sampled_gpu_mib_cap'],'SEARCH_GPU')
+        with np.load(io.BytesIO(rt.read_pinned(slot/name,files[name])),allow_pickle=False) as buf:
+            return [{k:buf[k][i] for k in z} for i in range(len(coeff))]
+    def score(z,indices):
+        ix=np.asarray(indices);p=plant[ix]
+        origin=np.asarray(init.data.geom_xpos)[ix,np.asarray(ids)[p],:2]
+        return search_metrics(z,p,origin,np.asarray(init.data.subtree_com)[ix,0,:2],np.asarray(init.data.qpos)[ix,2],limits[:,0],limits[:,1])
+    d=np.asarray(SEARCH_DISCOVERY);v=np.asarray(SEARCH_VALIDATION)
+    coeff1=search_initial(len(d));round1=dispatch('search_initial',d,coeff1,'search_initial')
+    m1=[score(z,d) for z in round1];base=m1[0]
+    rank1=np.stack([search_rank(m,base) for m in m1]);first=np.argmax(rank1,axis=0)
+    seed_best=coeff1[first,np.arange(len(d))]
+    coeff2=search_refine(seed_best);round2=dispatch('search_refine',d,coeff2,'search_refine')
+    m2=[score(z,d) for z in round2]
+    rank2=np.stack([search_rank(m,base) for m in m2])
+    # Prefer candidates with a prospective physical witness; if absent retain
+    # best clean diagnostic rank, but never launch validation on a failed pose.
+    coeff=np.concatenate((coeff1,coeff2));metrics=m1+m2;ranks=np.concatenate((rank1,rank2))
+    discovery_null=search_null([round1[0],round2[0]])
+    witness=np.stack([search_dwell(search_gate(m,base)[0])&search_delivered(z,round1[0])
+                      for m,z in zip(metrics,round1+round2)])&discovery_null[None]
+    chosen=np.argmax(np.where(witness,ranks+1e6,ranks),axis=0)
+    accepted=witness[chosen,np.arange(len(d))]
+    chosen_coeff=coeff[chosen,np.arange(len(d))]
+    decision=dict(discovery_lanes=d.tolist(),chosen_index=chosen.tolist(),ranks=ranks.tolist(),
+        discovery_witness=accepted.tolist(),discovery_null=discovery_null.tolist(),chosen_coeff=chosen_coeff.tolist())
+    null_result=dict(dispatched=False,eligible_lanes=[],held_lanes=v.tolist())
+    rows=[];status='HOLD_SEARCH_NO_WITNESS'
+    if np.any(accepted):
+        # The selected coefficients transfer without retuning to distinct
+        # repeats of both training poses; non-witness pose remains baseline.
+        sel=np.array([0,0,1,1]);c=chosen_coeff[sel]*accepted[sel,None,None]
+        zero=np.zeros_like(c);coeffv=np.stack((zero,zero,c,-c),axis=0)
+        order=np.arange(len(v));rot=np.roll(order,1)
+        primary=dispatch('validation_same',v,coeffv,'validation')
+        rotated=dispatch('validation_rotated',v,coeffv,'validation',order=rot)
+        nulls=[primary[0],primary[1],rotated[0],rotated[1]]
+        ok=search_null(nulls);a=[score(z,v) for z in nulls]
+        noise={k:np.ptp(np.stack([x[k] for x in a]),axis=0) for k in ('com','stance','shin')}
+        p=[score(primary[2],v),score(rotated[2],v)];rev=[score(primary[3],v),score(rotated[3],v)]
+        g=[];cl=[]
+        for x,y,b in zip(p,rev,(a[0],a[2])):
+            q,w=search_gate(x,b,noise=noise,reverse=y);g.append(q);cl.append(w)
+        delivered=search_delivered(primary[2],primary[0],primary[3])&search_delivered(rotated[2],rotated[0],rotated[3])
+        passes=ok&accepted[sel]&delivered&search_dwell(g[0]&g[1])
+        clear=ok&accepted[sel]&delivered&search_dwell(cl[0]&cl[1])
+        null_result=dict(dispatched=True,eligible_lanes=v[ok].tolist(),held_lanes=v[~ok].tolist())
+        for i,lane_id in enumerate(v):
+            rows.append(dict(lane=int(lane_id),pose=int(lane_id//4+1),eligible=bool(ok[i]),delivered=bool(delivered[i]),witness=bool(passes[i]),
+                clearance=bool(clear[i]),candidate=[{k:x[k][:,i].tolist() for k in x} for x in p],
+                baseline=[{k:x[k][:,i].tolist() for k in x} for x in (a[0],a[2])],
+                reverse=[{k:x[k][:,i].tolist() for k in x} for x in rev]))
+        poses={x['pose'] for x in rows if x['witness']}
+        status='REVIEW_SEARCH_TRANSFER' if {2,4}<=poses else 'HOLD_SEARCH_VALIDATION'
+    need(init_hash==[digest(np.asarray(x).tobytes()) for x in jax.tree_util.tree_leaves(init)],'SEARCH_FORK_MUTATION')
+    need(counts['search_initial']==counts['search_refine']==SEARCH_BATCH*len(d)*h and
+         counts['validation'] in (0,8*len(v)*h) and sum(counts.values())<=SEARCH_CAP,'SEARCH_ACCOUNTING')
+    rt.record(slot/'b0_null.json',null_result)
+    rt.record(slot/'directional_report.json',dict(recommended=status,counts=counts,search=decision,validation=rows,
+        raw=files,trace=rt.receipt(slot/'loaded_fork.json'),retained_dynamic=SEARCH_PINS['directional_report.json'],
+        scientific_acceptance=False,training_authorized=False,optimizer_updates=0,
+        scope='closed-loop frozen deterministic Actor, bounded action residual only, two discovery/four distinct training repeats; simulator only'))
+
+
+def cp3_directional_check(digest_arg=None, *, r3=False, r4=False, loaded=False, loaded_r2=False, loaded_r3=False, loaded_b2=False, loaded_dynamic=False, loaded_search=False):
     """Single frozen native check; separate digest from the historical PPO route."""
     from . import terrain_runtime as rt
-    need(sum((r3,r4,loaded,loaded_r2,loaded_r3,loaded_b2,loaded_dynamic))<=1,'DIRECTION_REVISION')
-    loaded=loaded or loaded_r2 or loaded_r3 or loaded_b2 or loaded_dynamic
+    need(sum((r3,r4,loaded,loaded_r2,loaded_r3,loaded_b2,loaded_dynamic,loaded_search))<=1,'DIRECTION_REVISION')
+    loaded=loaded or loaded_r2 or loaded_r3 or loaded_b2 or loaded_dynamic or loaded_search
     if r3 or r4 or loaded:
         # Reuse the established terrain bootstrap identity. Check the
         # exact interpreter, overlays, pinned Playground/Brax and env
@@ -2481,13 +2803,29 @@ def cp3_directional_check(digest_arg=None, *, r3=False, r4=False, loaded=False, 
             numerical_scope='fresh local null + complete 12-control dynamic null; held lanes never inferred as clean',
             dynamic_scope='archived R4 target stream, same live full-state fork, no Actor or optimizer',
             dynamic_review='replicated absolute inward + relative motion, matched load transfer and root rise over 3 release controls; both pose2 and pose4')
+    if loaded_search:
+        prior_search=search_prior(rt.STORAGE,spec['parent'],spec['model'])
+        launcher_sha=os.environ.get('IARL_SEARCH_LAUNCHER_SHA256','')
+        need(len(launcher_sha)==64 and all(c in '0123456789abcdef' for c in launcher_sha),'SEARCH_LAUNCHER_PIN')
+        for k in ('snapshot_ticks','prefix_controls','probe_controls','target_half_delta_rad','minimum_reportable_half_delta_rad','physics_only'):
+            spec.pop(k,None)
+        spec.update(schema='B3_LOADED_B2_SEARCH_1',launcher_sha256=launcher_sha,
+            prior_dynamic=SEARCH_PRIOR.rsplit('_',1)[1],prior_dynamic_pins=SEARCH_PINS,
+            prior_dynamic_archive_sha256=SEARCH_ARCHIVE_SHA,prior_dynamic_raw_pins=prior_search['raw_pins'],
+            prior_dynamic_null=prior_search['prior_null'],controls=SEARCH_HORIZON,episode_wrapper_horizon=SEARCH_HORIZON+1,
+            search_discovery=list(SEARCH_DISCOVERY),search_validation=list(SEARCH_VALIDATION),search_batch=SEARCH_BATCH,
+            search_pulse_controls=SEARCH_PULSE,search_action_amplitude=SEARCH_AMPLITUDE,search_seed=SEARCH_SEED,
+            search_gates=SEARCH_GATES,arms=['search_initial','search_refine','conditional_validation'],
+            directional_controls_cap=SEARCH_CAP,dispatched_controls_cap=SEARCH_CAP,b0_tolerances=LOADED_R2_NULL,
+            search_scope='bounded action-space shooting from actual reset; frozen deterministic Actor, production action mapping, no direct target/physics override',
+            lab_timeout_seconds=900)
     raw=rt.canonical(spec);key=digest(raw)
     if digest_arg is None:
         print('B3_DIRECTIONAL_CHECK_PLAN='+raw.decode().strip(),flush=True)
         print('B3_DIRECTIONAL_CHECK_SHA256='+key,flush=True);return
     need(digest_arg==key,'DIRECTION_PLAN_DRIFT')
     need(os.environ.get('JAX_PLATFORMS')=='cuda','DIRECTION_CUDA_AUTHORITY')
-    slot=rt.STORAGE/(('b3_loaded_b2_dynamic_' if loaded_dynamic else 'b3_loaded_b2_' if loaded_b2 else 'b3_loaded_b0b1_r3_' if loaded_r3 else 'b3_loaded_b0b1_r2_' if loaded_r2 else 'b3_loaded_b0b1_' if loaded else 'b3_directional_r4_' if r4 else 'b3_directional_r3_' if r3 else 'b3_directional_r2_')+key)
+    slot=rt.STORAGE/(('b3_loaded_b2_search_' if loaded_search else 'b3_loaded_b2_dynamic_' if loaded_dynamic else 'b3_loaded_b2_' if loaded_b2 else 'b3_loaded_b0b1_r3_' if loaded_r3 else 'b3_loaded_b0b1_r2_' if loaded_r2 else 'b3_loaded_b0b1_' if loaded else 'b3_directional_r4_' if r4 else 'b3_directional_r3_' if r3 else 'b3_directional_r2_')+key)
     slot.mkdir(mode=0o700)
     rt.write(slot/'plan.json',raw)
     print('B3_DIRECTIONAL_SLOT='+str(slot),flush=True)
@@ -2518,7 +2856,8 @@ def cp3_directional_check(digest_arg=None, *, r3=False, r4=False, loaded=False, 
             if loaded:
                 rt.record(slot/'parent_binding.json',dict(policy=row['policy'],model=spec['model'],
                     normalizer_count=float(parent[0].count),optimizer_updates=0,training_authorized=False,
-                    sampled_actor=False,archived_delivered_action_prefix=True))
+                    sampled_actor=False,archived_delivered_action_prefix=not loaded_search,
+                    **(dict(deterministic_actor=True) if loaded_search else {})))
             else:
                 rt.record(slot/'ppo_preparation.json',dict(generated_sha256=digest(generated.encode()),
                     continuous_collector_source=True,normalizer_count=float(parent[0].count),
@@ -2549,7 +2888,7 @@ def cp3_directional_check(digest_arg=None, *, r3=False, r4=False, loaded=False, 
         rt.record(slot/'complete.json',dict(status=result['recommended'],report=rt.receipt(slot/'directional_report.json'),
             fork=rt.receipt(slot/'loaded_fork.json'),null=rt.receipt(slot/'b0_null.json'),gpu=rt.receipt(slot/'gpu.json'),
             counts=result['counts'],optimizer_updates=0,new_training_steps=0,training_authorized=False))
-        print(('B3_LOADED_B2_DYNAMIC_' if loaded_dynamic else 'B3_LOADED_B2_' if loaded_b2 else 'B3_LOADED_B0_B1_R3_' if loaded_r3 else 'B3_LOADED_B0_B1_R2_' if loaded_r2 else 'B3_LOADED_B0_B1_')+result['recommended']+' ZERO_SGD',flush=True)
+        print(('B3_LOADED_B2_SEARCH_' if loaded_search else 'B3_LOADED_B2_DYNAMIC_' if loaded_dynamic else 'B3_LOADED_B2_' if loaded_b2 else 'B3_LOADED_B0_B1_R3_' if loaded_r3 else 'B3_LOADED_B0_B1_R2_' if loaded_r2 else 'B3_LOADED_B0_B1_')+result['recommended']+' ZERO_SGD',flush=True)
         return
     rt.record(slot/'complete.json',dict(status=result['recommended'],report=rt.receipt(slot/'directional_report.json'),
         trace=rt.receipt(slot/'directional_trace.npz'),gpu=rt.receipt(slot/'gpu.json'),
@@ -2618,6 +2957,8 @@ def directional_native(rt,api,slot,plan,spec,bank,parent,*,loaded_reference=None
         policy_seed=spec['seed']+1,shared_materialized_state=True,randomized_physics=False,
         selection=rt.receipt(slot/'reset_selection.json'),reset=rt.receipt(slot/'directional_reset.npz'),
         **(dict(scheduled_grouped_vmapped_executable=True,physical_batch_lanes=len(R4_ARMS)*n) if r4 else {})))
+    if spec['schema']=='B3_LOADED_B2_SEARCH_1':
+        return search_native(rt,api,slot,plan,spec,env,task,init,arrays,parent,loaded_reference)
     if loaded_reference is not None:
         if b2_reference is not None:return loaded_native(rt,api,slot,plan,spec,env,task,init,arrays,loaded_reference,b2_reference=b2_reference)
         return loaded_native(rt,api,slot,plan,spec,env,task,init,arrays,loaded_reference)
@@ -2792,6 +3133,10 @@ def directional_native(rt,api,slot,plan,spec,bank,parent,*,loaded_reference=None
 
 
 if __name__=='__main__':
+    if sys.argv[1:]==['--cp3-loaded-b2-search-plan']:
+        cp3_directional_check(loaded_search=True);sys.exit(0)
+    if len(sys.argv)==3 and sys.argv[1]=='--cp3-loaded-b2-search-check':
+        cp3_directional_check(sys.argv[2],loaded_search=True);sys.exit(0)
     if sys.argv[1:]==['--cp3-loaded-b2-dynamic-plan']:
         cp3_directional_check(loaded_dynamic=True);sys.exit(0)
     if len(sys.argv)==3 and sys.argv[1]=='--cp3-loaded-b2-dynamic-check':

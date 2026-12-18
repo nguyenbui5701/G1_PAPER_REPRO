@@ -1817,3 +1817,7 @@ R4 native archive reviewed without rerun. Rehashed exact plan/trace/report/paren
 
 ### Loaded B2 review / DYNAMIC held implementation (2026-12-18)
 Verified B2 archive and source blob 903dfc75eff94ee03832e24059cfe33d07e071f5 against launcher. 16/16 mix witnesses, 0/16 absolute approach. Held source and test changes only; CPU/offline unittest 46 PASS / 16 SKIP of 62 discovered (missing historical archive paths), B2 tar and retained-slot verification PASS; no CUDA, PPO, push or lab run by assistant. Owner must apply source patch to exact base, commit/push, verify launcher plan digest; run check only on distinct Owner GO. No legacy marker edits.
+
+
+### B2-DYNAMIC evidence closure / SEARCH held (2026-12-18)
+Dynamic archive exact 47607450d45d5f8607a091ab45401ba700e914cf535f1d02cf4ea2bc0fb25ca2; source b9c80f28fc01f7e26c3fe80cb7c603f0baabc681; physical HOLD, no replay. Source delta existing stage_b_consolidated.py and focused test file; 51 PASS / 16 SKIP of 67 discovered (historical archives absent), real dynamic retained slot and outer archive readback PASS; no JAX installed locally, no native or PPO or GitHub push by SA; launcher mock is not native proof. Owner reviews exact source patch/one-use plan before any native. Historical source/marker ABI unchanged.

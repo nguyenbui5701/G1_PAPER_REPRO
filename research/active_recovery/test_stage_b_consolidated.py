@@ -671,4 +671,107 @@ class LoadedDynamicTest(unittest.TestCase):
         self.assertFalse(score(pairs=[(p,m),(q,m)])[3]['witness'])
 
 
+class LoadedSearchTest(unittest.TestCase):
+    def test_real_dynamic_prior(self):
+        import json
+        path=os.environ.get('IARL_DYNAMIC_RESULT_DIR')
+        if not path:self.skipTest('dynamic result archive path not supplied')
+        folder=Path(path)
+        old=dict(parent=dict(bytes=1836606,name='policy_003932160.msgpack',sha256='e5aa45d274b5b4b0bfd187287613d5bcfba37d86f73f9ff2c9a2dc8efbc2940f'),
+                 model='740b857f83d386bb3333d03007a065a3f824f058188d13d3ee1383e57e6d6643')
+        result=b.search_prior(folder,old['parent'],old['model'])
+        self.assertEqual(len(result['raw_pins']),36)
+        self.assertEqual(len(result['prior_null']['3']['eligible_lanes']),13)
+        with self.assertRaisesRegex(RuntimeError,'SEARCH_PRIOR_SCOPE'):
+            b.search_prior(folder,old['parent'],'wrong-model')
+
+    def test_action_space_budget_and_release(self):
+        import numpy as np
+        self.assertEqual(b.SEARCH_CAP,3840)
+        plant=np.array([0,1]);basis=b.search_basis(plant);self.assertEqual(basis.shape,(2,6,29))
+        self.assertEqual(basis[0,0,4],-1.);self.assertEqual(basis[1,0,10],-1.)
+        self.assertEqual(basis[0,3,6],1.);self.assertEqual(basis[1,3,0],1.)
+        self.assertEqual(basis[0,4,9],1.);self.assertEqual(basis[1,4,3],1.)
+        init=b.search_initial(2);self.assertEqual(init.shape,(16,2,2,6))
+        self.assertTrue(np.all(init[0]==0))
+        refined=b.search_refine(init[13]);np.testing.assert_array_equal(refined,b.search_refine(init[13]))
+        np.testing.assert_array_equal(refined[1],init[13])
+        actor=np.full((2,29),.7,np.float32)
+        for t in range(b.SEARCH_HORIZON):
+            action=b.search_action(np,actor,basis,refined[4],t)
+            self.assertLessEqual(float(np.max(np.abs(action))),1.)
+            self.assertLessEqual(float(np.max(abs(action-actor))),b.SEARCH_AMPLITUDE+1e-6)
+            if t==0 or t>=b.SEARCH_PULSE:np.testing.assert_array_equal(action,actor)
+        self.assertFalse(np.all(b.search_action(np,actor,basis,init[13],12)==actor))
+
+    def fixture(self):
+        import numpy as np
+        h,n=b.SEARCH_HORIZON,2;plant=np.array([0,1])
+        z={k:np.zeros((h,n,d)) for k,d in [('qpos',36),('qvel',35),('com',2),('loads_bw',6),
+            ('shin_gap',2),('actuator_nm',29),('action',29),('actor',29),('target',29)]}
+        for k in ('live','valid'):z[k]=np.ones((h,n),bool)
+        for k in ('done','fatal','other_active','joint_excess','ctrl_excess'):z[k]=np.zeros((h,n))
+        z['foot_xyz']=np.zeros((h,n,2,3));z['foot_xyz'][...,0]=1.
+        z['loads_bw'][:,np.arange(n),plant]=.5;z['loads_bw'][:,np.arange(n),3-plant]=.2;z['loads_bw'][...,4]=.7
+        return z,plant,np.tile([1.,0.],(n,1))
+
+    def test_physical_witness_vs_relative_only_and_invalid(self):
+        import numpy as np
+        z,plant,origin=self.fixture();p=copy.deepcopy(z);rev=copy.deepcopy(z)
+        p['com'][...,0]=np.arange(1,b.SEARCH_HORIZON+1)[:,None]*.001
+        p['qpos'][...,2]=.01;p['loads_bw'][:,np.arange(2),plant]=.7
+        p['loads_bw'][:,np.arange(2),3-plant]=0
+        p['shin_gap'][:,np.arange(2),1-plant]=.002
+        get=lambda x:b.search_metrics(x,plant,origin,np.zeros((2,2)),np.zeros(2),-50*np.ones(29),50*np.ones(29))
+        base=get(z)
+        good,clear=b.search_gate(get(p),base,reverse=get(rev))
+        self.assertTrue(np.all(b.search_dwell(good)&b.search_dwell(clear)))
+        p['com'][...,0]=-np.arange(1,b.SEARCH_HORIZON+1)[:,None]*.001
+        z['com'][...,0]=p['com'][...,0]-.005
+        self.assertFalse(np.any(b.search_dwell(b.search_gate(get(p),get(z))[0])))
+        p['com'][...,0]=np.arange(1,b.SEARCH_HORIZON+1)[:,None]*.001
+        p['other_active'][4,0]=1
+        good,clear=b.search_gate(get(p),base)
+        self.assertFalse(b.search_dwell(good)[0]);self.assertTrue(b.search_dwell(good)[1])
+        p['other_active'][4,0]=0;p['joint_excess'][3,1]=.001
+        self.assertFalse(b.search_dwell(b.search_gate(get(p),base)[0])[1])
+        self.assertLess(b.search_rank(get(p),base)[1],-1e8)
+
+    def test_numeric_parity_and_actual_target_contrast(self):
+        import numpy as np
+        z,_,_=self.fixture();p=copy.deepcopy(z);null=copy.deepcopy(z)
+        self.assertTrue(np.all(b.search_null([z,p])))
+        null['qvel'][20,0,0]=.02
+        self.assertEqual(b.search_null([z,null]).tolist(),[False,True])
+        p['action'][1,0,0]=.1
+        self.assertFalse(np.any(b.search_delivered(p,z)))
+        p['target'][1,0,0]=.01
+        self.assertEqual(b.search_delivered(p,z).tolist(),[True,False])
+        self.assertFalse(np.any(b.search_delivered(p,z,p)))
+
+    def test_search_plan_only(self):
+        import contextlib,io,json,sys,types
+        from unittest.mock import patch
+        from . import terrain_runtime as rt
+        fake=dict(source='search_source',recovery_parent=dict(policy='parent'),cp3_pd=dict(model_sha256='model'),b_smoke=dict(lanes=128))
+        reference=(dict(parent='parent',model='model',seed=26031841),{}, {})
+        boot=types.SimpleNamespace(ssrpc_bootstrap_identity=lambda _: 'test_bootstrap')
+        stream=io.StringIO()
+        with (patch.object(b,'cp3_host_check',return_value=fake),patch.object(b,'loaded_retained',return_value=reference),
+              patch.object(b,'search_prior',return_value=dict(raw_pins={},prior_null={})),
+              patch.object(rt,'prepare_native',side_effect=AssertionError),
+              patch.dict(sys.modules,{'m463_push_ppo_train':boot}),patch.dict(os.environ,{'IARL_SEARCH_LAUNCHER_SHA256':'b'*64}),
+              contextlib.redirect_stdout(stream)):
+            b.cp3_directional_check(loaded_search=True)
+            with self.assertRaisesRegex(RuntimeError,'DIRECTION_PLAN_DRIFT'):
+                b.cp3_directional_check('0'*64,loaded_search=True)
+        lines=stream.getvalue().splitlines();plan=json.loads(lines[0].split('=',1)[1])
+        self.assertEqual(lines[1].split('=',1)[1],b.digest(rt.canonical(plan)))
+        self.assertEqual(plan['schema'],'B3_LOADED_B2_SEARCH_1')
+        self.assertEqual(plan['controls'],40);self.assertEqual(plan['dispatched_controls_cap'],3840)
+        self.assertNotIn('proposed_training',plan);self.assertNotIn('physics_only',plan)
+        self.assertFalse(plan['training_authorized']);self.assertEqual(plan['conditional_mixed_smoke_controls'],0)
+
+
+
 if __name__=='__main__':unittest.main(verbosity=2)
