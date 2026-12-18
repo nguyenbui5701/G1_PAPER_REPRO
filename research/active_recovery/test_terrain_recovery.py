@@ -1027,6 +1027,10 @@ class TerrainRecoveryTest(unittest.TestCase):
             r['b4_physical'].update(bilateral_controls=3,transfer_controls=i,longest_transfer=i)
         pilot=dict(plan,cp3_pd=True)
         self.assertTrue(b4_scientific_report(rows,pilot)['all_review_gates_met'])
+        paired=rows+[dict(r,gait_cycle=dict(r['gait_cycle'],trace_lane=1)) for r in rows]
+        summary=b4_scientific_report(paired,dict(pilot,recovery_eval_repeats=2,eval_episodes=4))
+        candidate=summary['cases']['bridge_heldout']['candidate']
+        self.assertEqual((candidate['transfer_controls'],candidate['longest_transfer']),(2,1))
         for label in ('uphill_retention','downhill_retention'):
             slope=[dict(r,case=label) for r in rows]
             slope[1]['tracking_rmse']=[.3,0.,0.]

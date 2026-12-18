@@ -1926,3 +1926,7 @@ CP3 bridge preflight uses CPU receipt 9cb3eaff4697cc3f44321fa6b785f92ed1871a88ca
 ## 2026-12-18 ICT — B3 CP3 bounded pilot preparation
 
 Pilot inputs are the retained CPU bank receipt 9cb3eaff4697cc3f44321fa6b785f92ed1871a88caac4b4be5d143e9b20c5c8e and native archive 76d4c31d725029fa948a979646a931ecfdd85efceecec3c409ef5200082b6220. Generated PPO SHA256 929391822eaed8e214a73fb2ff36829596b0bc75d5c3ddbfe5472a9e8c2f5b38 matches the retained B2 projection. Plan files are under /data/nguyenbui/iarl/iarl_v1_terrain_plan_<digest>.json. Await Owner B3_CP3_PPO_RESULT_ARCHIVE.
+
+## 2026-12-18 ICT — CP3 bounded bridge pilot result
+
+/data/nguyenbui/iarl/iarl_v1_b3_cp3_ppo_WXEAQgQi.tar.gz SHA256 b8d93ed4c318a06bec9610cf68ad60f56620a8764fa8a6d01b776377c70df962. Consumed plan 4c0da9063ad90949d5fb5cd75466e5bba4eec8e75b799aa3aed63744539a2818. Candidate policy SHA256 827b693f525daed017c75e8d70415d76c1ce90f59cd7b36b20e360e839fdfb8f. Fullstate df78591a00a7db6cd95656c8263bceed29b7864b97afa1c4bdec1168404c9fce excludes the collector. Supervisor 779.74 seconds, sampled GPU peak 9460 MiB.

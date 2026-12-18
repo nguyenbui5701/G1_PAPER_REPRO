@@ -1215,8 +1215,9 @@ def b4_scientific_report(rows,plan):
                 z=[r for r in rows if r['case']==name and r['policy']==arm]
                 summary['mean_slip_mps']=sum(r['mean_slip_mps'] for r in z)/n if all(r['mean_slip_mps'] is not None for r in z) else None
                 if name=='bridge_heldout':
-                    for key in ('bilateral_controls','transfer_controls','longest_transfer'):
+                    for key in ('bilateral_controls','transfer_controls'):
                         summary[key]=sum(r['b4_physical'][key] for r in z)
+                    summary['longest_transfer']=max(r['b4_physical']['longest_transfer'] for r in z)
                     summary['transfer_episodes']=sum(r['b4_physical']['transfer_controls']>0 for r in z)
             if name=='bridge_heldout':
                 gates['transfer_gain']=b['transfer_controls']>a['transfer_controls'] and b['transfer_episodes']>=a['transfer_episodes']

@@ -2743,3 +2743,7 @@ Close the two-control flat CP3 bridge lifecycle check. Do not repeat. The 40 ms 
 ## 2026-12-18 ICT — B3 CP3 bounded pilot preparation
 
 Test whether CP3 learns clean bilateral foot support and sustained shin unloading with the current B3 reward and mapping while retaining flat and ±5 degree locomotion. Five continuous 8192 × 32 rollouts, 1310720 training steps, 200 Adam updates. On flat lanes the seeded probability is 2/3. Only the four training bridge starts can be seeded. No historical kneel or held-out coordinates in PPO. Owner digest needed for the one-use run. No automatic continuation.
+
+## 2026-12-18 ICT — CP3 bounded bridge pilot result
+
+The B3 slot is consumed. No retry or extension. Prioritize clean transfer before the first loss of support. Any change to episode termination, reward or action mapping needs separate review. On retained B3 traces the existing 50-control stall predicate would have excluded 6061 of 8000 active bridge controls with zero later support. This retrospective estimate does not establish the effect on training.

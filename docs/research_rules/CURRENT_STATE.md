@@ -1749,3 +1749,7 @@ Owner native check at e5f10639ef22ef1a73df58a4e225a6ee13fec78b passed 8 PD10 bri
 ## 2026-12-18 ICT — B3 CP3 bounded pilot preparation
 
 Prepared a single five-rollout pilot from CP3 policy e5aa45d274b5b4b0bfd187287613d5bcfba37d86f73f9ff2c9a2dc8efbc2940f with new Adam. 99/99 host regressions passed. Rechecked physical, gait, tracking and slip accounting from 224 retained B2 episodes. No new native run, SGD, checkpoint or improvement claim.
+
+## 2026-12-18 ICT — CP3 bounded bridge pilot result
+
+Owner B3_R5 training COMPLETE at b0c645a3c7155cc122b83cb4f0346e80e7553ba2. Verified 1310720 steps, 200 Adam updates and actor/critic L2 changes 0.533933/0.847276. 25/38 gates passed. Scientific HOLD. Both policies timed out on all 16 bridge starts. Preserve CP3 as comparator. No promotion.

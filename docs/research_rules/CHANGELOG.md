@@ -1614,3 +1614,7 @@ Recorded Owner CP3 native lifecycle review. No change to source, model, threshol
 ## 2026-12-18 ICT — B3 CP3 bounded pilot preparation
 
 Extended the existing Stage B plan, mixed reset, PPO, physical trace reader and supervisor for CP3. Preserved prior routes, PD10, limits, rewards, loss and solver. The separate Downloads launcher keeps the historical frozen-only launcher intact. Source-only release, no dispatch.
+
+## 2026-12-18 ICT — CP3 bounded bridge pilot result
+
+Corrected b4_scientific_report to take the maximum per-episode transfer streak. The archived CP3 aggregate was 2 and the true maximum was 1. The B3 maximum remained 1. Two focused regressions and retained readback passed. No gate outcome changed. Archive untouched. Revert this change to reproduce the old summary.

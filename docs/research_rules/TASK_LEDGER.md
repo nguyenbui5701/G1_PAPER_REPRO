@@ -1693,3 +1693,7 @@ Reviewed the Owner archive against the pinned plan, original slot, CP3 weights, 
 ## 2026-12-18 ICT — B3 CP3 bounded pilot preparation
 
 A randomized mixed 128 × 2 smoke gates the existing trainer within the Owner invocation. Compare CP3 and B3_R5 on identical resets across 16 lanes per policy per case, 600 controls maximum, 128 episodes. On bridge require gains in clean transfer controls and strict durable successes while preserving the existing physical and functional gates. For flat and each slope separately review survival, fatal events, gait, support, joint exposure, tracking RMSE and slip. A failed comparison holds the candidate. No automatic promotion or Stage C. No proof of generalization from four held-out poses. Revert scoped pilot edits together if necessary.
+
+## 2026-12-18 ICT — CP3 bounded bridge pilot result
+
+Checked archive bytes against slot, nested hashes, optimizer state, both parameter deltas and all 128 evaluation traces. Training contained 658080 bridge rows and 652640 nominal rows. 353065 bridge rows after confirmed loss and zero supported thereafter. B3 achieved 312 supported bilateral controls, but shins remained loaded in 311. Eight lanes never exceeded joint limits and still failed. No supported control after 1.5 seconds. All three locomotion cases survived 16/16 in each arm. Downhill functional episodes fell from 3 to 2. JAX cast warnings remain unattributed. No new GPU work.
