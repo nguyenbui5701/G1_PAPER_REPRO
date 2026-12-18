@@ -435,4 +435,127 @@ class LoadedR3Test(unittest.TestCase):
         self.assertEqual(spec['conditional_mixed_smoke_controls'],0)
 
 
+
+class LoadedB2Test(unittest.TestCase):
+    def old(self):
+        import json,tarfile
+        location=os.environ.get('B3_R4_ARCHIVE_DIR')
+        if not location:self.skipTest('retained B1-R3 archive not supplied')
+        with tarfile.open(Path(location)/b.LOADED_B2_ARCHIVE) as t:
+            return location,json.load(t.extractfile(b.LOADED_B2_PRIOR+'/plan.json'))
+
+    def test_actual_prior_pins_and_ankle_comparison(self):
+        import numpy as np
+        location,old=self.old()
+        r=b.loaded_b2_prior(location,old['parent'],old['model'])
+        self.assertEqual(r['held'],{'3':[],'7':[2]})
+        self.assertEqual(len(r['raw_null_pins']),6)
+        for tick in ('3','7'):
+            for name,half in (('pitch',.2),('roll',.1)):
+                rows=r['benchmark'][tick][name]
+                good=[x for x in rows if x['local_valid']]
+                self.assertEqual(len(good),16 if tick=='3' else 15)
+                np.testing.assert_allclose([x['signals']['actuator_nm']['contrast'] for x in good],2*half,atol=1e-5)
+            for row in r['history'][tick].values():
+                self.assertTrue(all(np.asarray(x).shape==(16,) and np.min(x)>=0 for x in row.values()))
+        with self.assertRaisesRegex(RuntimeError,'PRIOR_SCOPE'):
+            b.loaded_b2_prior(location,old['parent'],'wrong_model')
+
+    def test_equal_torque_and_margin_mask(self):
+        import numpy as np
+        plant=np.repeat([0,1,0,1],4);kp=np.full(29,75.)
+        base=np.zeros((16,29),np.float32);previous=base.copy()
+        base[1,0]=.999;previous[1,0]=.999
+        base[3,13]=.099
+        elig=np.ones(16,bool);elig[2]=False
+        targets,deltas,idx=b.loaded_b2_targets(base,previous,-np.ones(29),np.ones(29),plant,kp,elig)
+        for axis,(j,h) in b.LOADED_B2_AXES.items():
+            p=targets[axis+'_positive'];m=targets[axis+'_negative']
+            np.testing.assert_allclose((p+m)/2,base,atol=1e-7)
+            np.testing.assert_array_equal(p[2],base[2]);np.testing.assert_array_equal(m[2],base[2])
+            valid=deltas[axis]>0
+            np.testing.assert_allclose((p-m)[np.arange(16),idx[axis]][valid]*75,2*h,atol=1e-5)
+            self.assertTrue(np.all(np.count_nonzero(p-base,axis=1)<=1))
+        self.assertEqual(deltas['hip_pitch'][1],0)
+        self.assertEqual(deltas['waist_roll'][3],0)
+        self.assertEqual(idx['hip_pitch'][4],6);self.assertEqual(idx['waist_pitch'][4],14)
+
+    def fixture(self):
+        import numpy as np
+        n=16
+        a={k:np.zeros((10,n,d)) for k,d in [('qpos',36),('pre_qpos',36),('qvel',35),
+             ('pre_qvel',35),('ctrl',29),('pre_com',2),('com',2),('integrated_accel',35),('loads_bw',6),
+             ('qfrc_actuator',35),('qfrc_contact',35),('qfrc_passive',35),('qfrc_bias',35),
+             ('qfrc_limit',35),('qfrc_other_constraint',35),('shin_gap_m',2)]}
+        a['com_z']=a['pre_com_z']=np.zeros((10,n))
+        a['loads_bw'][:,:,4]=.8;a['other_active']=np.zeros((10,n))
+        return a,np.repeat([0,1,0,1],4),np.tile([1.,0.],(16,1))
+
+    def test_signal_torque_noise_and_unsafe(self):
+        import numpy as np
+        a,plant,origin=self.fixture();ix=b.loaded_b2_indices(plant,0);n=np.arange(16)
+        p=copy.deepcopy(a);m=copy.deepcopy(a)
+        p['qfrc_actuator'][:,n,ix+6]=.2;m['qfrc_actuator'][:,n,ix+6]=-.2
+        p['com'][-1,:,0]=2e-5;m['com'][-1,:,0]=-2e-5
+        p['qpos'][-1,1,7]=1.01;p['qfrc_actuator'][0,2,ix[2]+6]=.1
+        hist={'com_toward_m':np.zeros(16)};hist['com_toward_m'][3]=3e-5
+        rows=b.loaded_b2_signal([(p,m),(p,m)],[a,a,a],plant,ix,origin,hist,np.full(16,.2/75),.2,
+                                -np.ones(29),np.ones(29),-50*np.ones(29),50*np.ones(29))
+        self.assertTrue(rows[0]['signals']['com_toward_m']['clean_resolved'])
+        self.assertFalse(rows[1]['clean_pair']);self.assertFalse(rows[2]['torque_matched'])
+        self.assertFalse(rows[3]['signals']['com_toward_m']['resolved'])
+        self.assertAlmostEqual(rows[0]['arm_effect_vs_null']['com_toward_m']['positive'][0],2e-5)
+
+    def test_conditional_mix_two_segments_and_matched_readback(self):
+        import numpy as np
+        a,plant,origin=self.fixture();base=a['ctrl'][0]
+        elig=np.ones(16,bool);elig[2]=False;lo=-np.ones(29);hi=np.ones(29)
+        targets,deltas,idx=b.loaded_b2_targets(base,base,lo,hi,plant,np.full(29,75.),elig)
+        rows={}
+        for axis,(j,tau) in b.LOADED_B2_AXES.items():
+            p=copy.deepcopy(a);m=copy.deepcopy(a)
+            p['qfrc_actuator'][:,np.arange(16),idx[axis]+6]=tau
+            m['qfrc_actuator'][:,np.arange(16),idx[axis]+6]=-tau
+            # hip/knee pitch alone useful; no lateral improvement => sagittal fallback.
+            if axis in ('hip_pitch','knee_pitch'):
+                p['com'][-1,:,0]=2e-5;m['com'][-1,:,0]=-2e-5
+            rows[axis]=b.loaded_b2_signal([(p,m),(p,m)],[a,a,a],plant,idx[axis],origin,{},deltas[axis],tau,lo,hi,lo*50,hi*50)
+        mix,choice=b.loaded_b2_select_mix(rows,targets,base,elig)
+        self.assertEqual([x['axis'] for x in choice[0]['components']],['hip_pitch','knee_pitch'])
+        self.assertEqual(choice[2]['components'],[])
+        self.assertLessEqual(float(np.max(np.sum(abs(mix-base)*75,axis=1))),.200001)
+        p=copy.deepcopy(a);m=copy.deepcopy(a);p['com'][-1,:,0]=2e-5;m['com'][-1,:,0]=-2e-5
+        p['qfrc_actuator'][:,:,6:]=mix[None,:,:]*75;m['qfrc_actuator'][:,:,6:]=-mix[None,:,:]*75
+        mixed=b.loaded_b2_mix_review([(p,m),(p,m)],[a,a,a],choice,plant,origin,lo,hi,lo*50,hi*50,{})
+        self.assertTrue(mixed[0]['local_coordination_witness'])
+        self.assertTrue(mixed[0]['absolute_approach'])
+        self.assertFalse(mixed[2]['local_coordination_witness'])
+        p['loads_bw'][:,0,5]=.02
+        self.assertFalse(b.loaded_b2_mix_review([(p,m),(p,m)],[a,a,a],choice,plant,origin,lo,hi,lo*50,hi*50,{})[0]['local_coordination_witness'])
+
+    def test_new_plan_digest_and_no_native(self):
+        import contextlib,io,json,sys,types
+        from unittest.mock import patch
+        from . import terrain_runtime as rt
+        location,old=self.old()
+        fake=dict(source='new_b2_source',recovery_parent=dict(policy=old['parent']),
+                  cp3_pd=dict(model_sha256=old['model']),b_smoke=dict(lanes=128))
+        boot=types.SimpleNamespace(ssrpc_bootstrap_identity=lambda _: 'test_bootstrap')
+        stream=io.StringIO()
+        with (patch.object(rt,'STORAGE',Path(location)),patch.object(rt,'prepare_native',side_effect=AssertionError),
+              patch.object(b,'cp3_host_check',return_value=fake),
+              patch.dict(sys.modules,{'m463_push_ppo_train':boot}),contextlib.redirect_stdout(stream)):
+            b.cp3_directional_check(loaded_b2=True)
+            with self.assertRaisesRegex(RuntimeError,'DIRECTION_PLAN_DRIFT'):b.cp3_directional_check('0'*64,loaded_b2=True)
+        lines=stream.getvalue().splitlines();spec=json.loads(lines[0].split('=',1)[1])
+        self.assertEqual(lines[1].split('=',1)[1],b.digest(rt.canonical(spec)))
+        self.assertEqual(spec['schema'],'B3_LOADED_B2_1')
+        self.assertEqual(spec['dispatched_controls_cap'],992)
+        self.assertEqual(128+32*(len(spec['arms'])+len(spec['conditional_mix_arms'])),992)
+        self.assertEqual(spec['prior_held_lanes'],{'3':[],'7':[2]})
+        self.assertFalse(spec['training_authorized']);self.assertNotIn('proposed_training',spec)
+        self.assertEqual(spec['conditional_mixed_smoke_controls'],0)
+        self.assertNotIn('pitch_positive_1',spec['arms'])
+
+
 if __name__=='__main__':unittest.main(verbosity=2)

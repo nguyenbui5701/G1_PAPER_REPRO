@@ -1504,7 +1504,267 @@ def loaded_response(a,p,m,delta,plant,j,lo,hi,origin,noise):
     return rows
 
 
-def loaded_native(rt,api,slot,plan,spec,env,task,init,arrays,reference):
+# B2 consumes the exact successful B1-R3 receipt, not the earlier B0 STOP.
+LOADED_B2_PRIOR='b3_loaded_b0b1_r3_8f8cbe3d51956d9eab42643ab7d4d1204689f460a2beb5be8d321f0a06986deb'
+LOADED_B2_ARCHIVE='iarl_v1_b0b1_loaded_r3_check_3XrP8CSn.tar.gz'
+LOADED_B2_ARCHIVE_SHA='24ac36153fb727e5120e0be7e6c4120ee7f59aa15318dc28e0299be30c7109fa'
+LOADED_B2_PINS={
+    'plan.json':dict(bytes=13764,sha256=LOADED_B2_PRIOR.rsplit('_',1)[1]),
+    'complete.json':dict(bytes=547,sha256='c75dd65f36bed12bea07038498e68d6b7f32b277ff1cda75e8f53ca7532537c1'),
+    'b0_null.json':dict(bytes=31534,sha256='aefe1a6e23d14b8826a121f12358ef412bf17a4a2eb0cdf84025854ca1470d5b'),
+    'directional_report.json':dict(bytes=275268,sha256='1aa88744112f055e8058f5cb4704cde239a3b767d3574ba5e66341c8f98294bd'),
+    'loaded_fork.json':dict(bytes=162243,sha256='8bdfee72507b3b4ab02cc167583f795af52c7844d82ba1a993b31d4e45efb489'),
+    'gpu.json':dict(bytes=110,sha256='dd3b46ac25064810b3594e513338a394fcf8ffa1e002c6ce5f8f9ad82a97d281')}
+# Stance-local leg indices; waist axes are shared. Match B1 first-substep
+# signed torque contrasts (0.4 Nm pitch, 0.2 Nm roll), NOT target radians.
+LOADED_B2_AXES={'hip_pitch':(0,.2),'hip_roll':(1,.1),'knee_pitch':(3,.2),
+                'waist_pitch':(14,.2),'waist_roll':(13,.1)}
+LOADED_B2_FLOORS={**LOADED_R2_SIGNAL_FLOOR,'root_rise_m':1e-6,'com_rise_m':1e-6,'shin_gap_m':1e-6}
+LOADED_B2_TASK_FIELDS=('com_toward_m','root_rise_m','com_rise_m','stance_bw','shin_bw','shin_gap_m')
+LOADED_B2_ARMS=LOADED_R3_NULL_ARMS+tuple(
+    f'{axis}_{sign}_{rep}' for axis in LOADED_B2_AXES for rep in (1,2) for sign in ('positive','negative'))
+LOADED_B2_MIX_ARMS=tuple(f'mix_{sign}_{rep}' for rep in (1,2) for sign in ('positive','negative'))
+LOADED_B2_CAP=128+32*(len(LOADED_B2_ARMS)+len(LOADED_B2_MIX_ARMS))
+
+
+def loaded_b2_indices(plant,j):
+    return 6*np.asarray(plant)+j if j<6 else np.full(len(plant),j,dtype=int)
+
+
+def loaded_b2_prior(storage,parent,model):
+    """Authenticate historical B1 results and all six short raw nulls."""
+    base=Path(storage)/LOADED_B2_PRIOR
+    null_names=[f't{t}_{a}.npz' for t in LOADED_TICKS for a in LOADED_R3_NULL_ARMS]
+    wants=set(LOADED_B2_PINS)|set(null_names)
+    a={}
+    if base.is_dir():
+        need(not base.is_symlink(),'LOADED_B2_PRIOR_PATH')
+        for k in wants:
+            p=base/k
+            need(p.is_file() and not p.is_symlink(),'LOADED_B2_PRIOR_MEMBER')
+            a[k]=p.read_bytes()
+    else:
+        p=Path(storage)/LOADED_B2_ARCHIVE
+        need(p.is_file() and not p.is_symlink(),'LOADED_B2_ARCHIVE_PATH')
+        raw=p.read_bytes()
+        need(digest(raw)==LOADED_B2_ARCHIVE_SHA,'LOADED_B2_ARCHIVE_PIN')
+        with tarfile.open(fileobj=io.BytesIO(raw),mode='r:gz') as tar:
+            for m in tar:
+                if m.isdir():continue
+                need(m.isfile() and m.name.split('/')[0] in
+                     (LOADED_B2_PRIOR,LOADED_B2_ARCHIVE[:-7]),'LOADED_B2_ARCHIVE_MEMBER')
+                prefix=LOADED_B2_PRIOR+'/'
+                if m.name.startswith(prefix) and m.name[len(prefix):] in wants:
+                    k=m.name[len(prefix):]
+                    need(k not in a and m.size<=128*1024**2,'LOADED_B2_MEMBER_SIZE')
+                    a[k]=tar.extractfile(m).read()
+    need(set(a)==wants and all(dict(bytes=len(a[k]),sha256=digest(a[k]))==v
+         for k,v in LOADED_B2_PINS.items()),'LOADED_B2_PRIOR_PIN')
+    plan,end,report,null,fork=(json.loads(a[k]) for k in
+        ('plan.json','complete.json','directional_report.json','b0_null.json','loaded_fork.json'))
+    need(plan['schema']=='B3_LOADED_B0_B1_R3_1' and
+         plan['source']=='5ac9eb9587b23e587063053d3a282a4816e852ac' and
+         plan['parent']==parent and plan['model']==model and plan['seed']==26031841 and
+         plan['prior_stop']==LOADED_PRIOR.rsplit('_',1)[1] and
+         end['status']==report['recommended']=='REVIEW_LOADED_RESPONSE' and
+         end['counts']==report['counts']==dict(prefix=128,b0=96,b1=256) and
+         end['report']==LOADED_B2_PINS['directional_report.json'] and
+         end['null']==LOADED_B2_PINS['b0_null.json'] and end['fork']==LOADED_B2_PINS['loaded_fork.json'] and
+         end['gpu']==LOADED_B2_PINS['gpu.json'] and null['passed'] and
+         end['optimizer_updates']==end['new_training_steps']==report['optimizer_updates']==0 and
+         not end['training_authorized'] and not report['training_authorized'] and not report['scientific_acceptance'],
+         'LOADED_B2_PRIOR_SCOPE')
+    plant=np.asarray(fork['plant'])
+    need(np.array_equal(plant,np.repeat([0,1,0,1],4)) and
+         all(dict(bytes=len(a[k]),sha256=digest(a[k]))==report['raw'][k] for k in null_names),
+         'LOADED_B2_RAW_PIN')
+    history={};benchmark={};held={}
+    for t in LOADED_TICKS:
+        key=str(t);h=null['checks'][key]
+        held[key]=[r['lane'] for r in h['lanes'] if not r['eligible']]
+        need(held[key]==LOADED_R3_HELD[key],'LOADED_B2_PRIOR_MASK')
+        reps=[]
+        for arm in LOADED_R3_NULL_ARMS:
+            with np.load(io.BytesIO(a[f't{t}_{arm}.npz']),allow_pickle=False) as z:reps.append(dict(z))
+        need(all(np.isfinite(v).all() for z in reps for v in z.values()),'LOADED_B2_PRIOR_FINITE')
+        # Bound projected COM noise by the XY Euclidean diameter, independent
+        # of minor changes in foot-to-COM direction between runs.
+        com=np.stack([z['com'][-1].astype(float)-z['pre_com'][0].astype(float) for z in reps])
+        com_noise=np.maximum.reduce([np.linalg.norm(com[i]-com[j],axis=1) for i in range(3) for j in range(i)])
+        history[key]={}
+        for axis,(j,_) in LOADED_B2_AXES.items():
+            obs=[loaded_b2_observables(z,plant,loaded_b2_indices(plant,j),np.ones((16,2)),vertical=False) for z in reps]
+            row={k:np.ptp(np.stack([o[k] for o in obs]).astype(float),axis=0) for k in obs[0]}
+            row['com_toward_m']=np.maximum(com_noise,np.maximum(
+                h['per_lane_noise']['pitch']['com_toward_m'],h['per_lane_noise']['roll']['com_toward_m']))
+            for k in ('stance_bw','shin_bw'):
+                row[k]=np.maximum(row[k],np.maximum(h['per_lane_noise']['pitch'][k],h['per_lane_noise']['roll'][k]))
+            history[key][axis]={k:v.tolist() for k,v in row.items()}
+        benchmark[key]={axis:report['b1'][key][axis]['paired'] for axis in ('pitch','roll')}
+    return dict(history=history,ankle_noise={t:r['per_lane_noise'] for t,r in null['checks'].items()},
+                held=held,benchmark=benchmark,raw_null_pins={k:report['raw'][k] for k in null_names})
+
+
+def loaded_b2_observables(z,plant,idx,origin,*,vertical=True):
+    n=np.arange(len(plant));v=idx+6
+    direction=origin-z['pre_com'][0]
+    direction=direction/np.maximum(np.linalg.norm(direction,axis=1,keepdims=True),1e-8)
+    out=dict(actuator_nm=z['qfrc_actuator'][0,n,v],contact_nm=z['qfrc_contact'][0,n,v],
+        accel_rad_s2=z['integrated_accel'][0,n,v],qvel_rad_s=z['qvel'][-1,n,v],
+        qpos_rad=z['qpos'][-1,n,idx+7],com_toward_m=np.sum((z['com'][-1]-z['pre_com'][0])*direction,axis=1),
+        stance_bw=z['loads_bw'][-1,n,plant],shin_bw=z['loads_bw'][-1,n,3-np.asarray(plant)],
+        root_rise_m=z['qpos'][-1,:,2]-z['pre_qpos'][0,:,2])
+    if vertical:
+        out['com_rise_m']=z['com_z'][-1]-z['pre_com_z'][0]
+        out['shin_gap_m']=z['shin_gap_m'][-1,n,1-np.asarray(plant)]
+    return out
+
+
+def loaded_b2_targets(base,previous,lo,hi,plant,kp,eligible):
+    # Reuse existing base sanity, bounds, slew; no asymmetric clipping.
+    loaded_targets(base,previous,lo,hi,plant)
+    targets={};deltas={};indices={}
+    for axis,(j,torque) in LOADED_B2_AXES.items():
+        idx=loaded_b2_indices(plant,j);n=np.arange(16);b=base[n,idx];p=previous[n,idx]
+        need(np.all(kp[idx]>0),'LOADED_B2_KP')
+        requested=torque/kp[idx]
+        margin=np.minimum.reduce((b-lo[idx],hi[idx]-b,.1-np.abs(b-p)))
+        # No smaller, misleadingly "matched" dose; mask insufficient margin.
+        delta=np.where(eligible&(margin>=requested)&(requested>=.001)&(requested<=.01),requested,0.)
+        for label,sgn in (('positive',1),('negative',-1)):
+            q=base.copy();q[n,idx]+=sgn*delta
+            need(np.all(q>=lo-1e-6) and np.all(q<=hi+1e-6) and
+                 np.all(np.abs(q-previous)<=.100001),'LOADED_B2_TARGET_LIMIT')
+            targets[axis+'_'+label]=q
+        deltas[axis]=delta;indices[axis]=idx
+    return targets,deltas,indices
+
+
+def loaded_b2_clean(z,i,lo,hi):
+    q=z['qpos'][:,i,7:]
+    excess=float(max(np.maximum(lo-q,q-hi).max(),0))
+    clean=bool(excess<=1e-6 and np.all(z['loads_bw'][:,i,4]>=.5) and
+        np.all(z['loads_bw'][:,i,5]<=.01) and not np.any(z['other_active'][:,i]))
+    return clean,excess
+
+
+def loaded_b2_signal(pairs,reps,plant,idx,origin,history,delta,torque,lo,hi,force_lo,force_hi,benchmark=None):
+    """Same-order and rotated paired contrasts + signed arm vs corresponding null."""
+    obs=[(loaded_b2_observables(p,plant,idx,origin),loaded_b2_observables(m,plant,idx,origin)) for p,m in pairs]
+    nul=[loaded_b2_observables(z,plant,idx,origin) for z in reps]
+    rows=[]
+    for i in range(16):
+        j=int(idx[i]);v=j+6
+        force=[]
+        for p,m in pairs:
+            force.append(dict(positive=float(p['qfrc_actuator'][0,i,v]),negative=float(m['qfrc_actuator'][0,i,v]),
+                signed=float(p['qfrc_actuator'][0,i,v]-m['qfrc_actuator'][0,i,v]),
+                min_nm=float(min(p['qfrc_actuator'][:,i,v].min(),m['qfrc_actuator'][:,i,v].min())),
+                max_nm=float(max(p['qfrc_actuator'][:,i,v].max(),m['qfrc_actuator'][:,i,v].max()))))
+        match=bool(delta[i]>0 and all(abs(r['signed']-2*torque)<=.01 and
+            r['min_nm']>force_lo[j]+.01 and r['max_nm']<force_hi[j]-.01 for r in force))
+        clean_info=[loaded_b2_clean(z,i,lo,hi) for pair in pairs for z in pair]
+        clean=all(x[0] for x in clean_info)
+        fields={};arm_effects={}
+        for k,floor in LOADED_B2_FLOORS.items():
+            fresh=float(np.ptp([float(o[k][i]) for o in nul]))
+            hist=float(history[k][i]) if k in history else 0.
+            noise=max(fresh,hist);threshold=max(floor,2*noise)
+            x,y=[float(p[k][i])-float(m[k][i]) for p,m in obs]
+            coherent=bool(x*y>0 and min(abs(x),abs(y))>threshold and abs(x-y)<=max(threshold,.25*max(abs(x),abs(y))))
+            fields[k]=dict(contrast=[x,y],fresh_null_range=fresh,retained_null_range=hist,threshold=threshold,
+                resolved=bool(match and coherent),clean_resolved=bool(match and clean and coherent))
+            if k in LOADED_B2_TASK_FIELDS:
+                arm_effects[k]={label:[float(o[pos][k][i])-float(nul[rep][k][i])
+                    for o,rep in zip(obs,(0,2))] for label,pos in (('positive',0),('negative',1))}
+                if k in ('com_toward_m','root_rise_m','com_rise_m'):
+                    arm_effects[k]['absolute']={label:[float(o[pos][k][i]) for o in obs]
+                        for label,pos in (('positive',0),('negative',1))}
+        row=dict(lane=i,pose=i//4+1,joint=j,target_half_delta_rad=float(delta[i]),torque_matched=match,
+            first_and_peak_actuator_nm=force,clean_pair=clean,max_joint_excess_rad=max(x[1] for x in clean_info),
+            signals=fields,arm_effect_vs_null=arm_effects,
+            signed_target_rad=[float(p['ctrl'][0,i,j]-m['ctrl'][0,i,j]) for p,m in pairs],
+            signed_all_joint_qpos_rad=[(p['qpos'][-1,i,7:]-m['qpos'][-1,i,7:]).tolist() for p,m in pairs],
+            signed_first_force_nm=[{k:float(p[k][0,i,v]-m[k][0,i,v]) for k in
+                ('qfrc_actuator','qfrc_contact','qfrc_passive','qfrc_bias','qfrc_limit','qfrc_other_constraint')} for p,m in pairs])
+        if benchmark is not None:
+            b=benchmark[i];tor=[abs(x) for x in b['signals']['actuator_nm']['contrast']]
+            ct=b['signals']['com_toward_m']['contrast']
+            row['retained_ankle']=dict(clean_pair=b['clean_pair'],local_valid=b['local_valid'],
+                clean_resolved=b['signals']['com_toward_m']['clean_resolved'],signed_com_m=ct,signed_torque_nm=tor,
+                com_gain_m_per_nm=[float(x/t) if t>0 else None for x,t in zip(ct,tor)],
+                scope='cross-run reference only; current same-state nulls authoritative')
+            row['proximal_com_gain_m_per_nm']=[float(x/r['signed']) if abs(r['signed'])>1e-8 else None
+                for x,r in zip(fields['com_toward_m']['contrast'],force)]
+        rows.append(row)
+    return rows
+
+
+def loaded_b2_select_mix(rows,targets,base,eligible):
+    """Select two independently useful axes, prefer distinct segments and
+    sagittal+lateral when available. Half-dose each, <= B1 pitch L1 torque.
+    No qualifying combination is a retained result, not an error/retry.
+    """
+    mix=base.copy();chosen=[]
+    for i in range(16):
+        candidates=[]
+        for axis in LOADED_B2_AXES:
+            r=rows[axis][i];f=r['signals'];e=r['arm_effect_vs_null']
+            if not (eligible[i] and r['torque_matched'] and r['clean_pair'] and f['com_toward_m']['clean_resolved']):continue
+            for sign in ('positive','negative'):
+                gain=min(e['com_toward_m'][sign])
+                if gain<=f['com_toward_m']['threshold']:continue
+                if min(e['root_rise_m'][sign]) < -max(1e-5,f['root_rise_m']['threshold']):continue
+                if min(e['stance_bw'][sign])<-.005 or max(e['shin_bw'][sign])>.005:continue
+                candidates.append((gain,axis,sign))
+        pairs=[(a,b) for j,a in enumerate(candidates) for b in candidates[j+1:]
+               if a[1].split('_')[0]!=b[1].split('_')[0]]
+        if pairs:
+            selected=max(pairs,key=lambda x:(('roll' in x[0][1])!=('roll' in x[1][1]),x[0][0]+x[1][0]))
+            for _,axis,sign in selected:mix[i]+=.5*(targets[axis+'_'+sign][i]-base[i])
+            chosen.append(dict(lane=i,components=[dict(axis=axis,sign=sign,min_com_gain_m=float(gain)) for gain,axis,sign in selected]))
+        else:chosen.append(dict(lane=i,components=[]))
+    return mix,chosen
+
+
+def loaded_b2_mix_review(pairs,reps,chosen,plant,origin,lo,hi,force_lo,force_hi,history):
+    """Independent re-execution of the selected two-axis combination, same snapshots."""
+    n=16;idx=np.zeros(n,dtype=int)
+    obs=[(loaded_b2_observables(p,plant,idx,origin),loaded_b2_observables(m,plant,idx,origin)) for p,m in pairs]
+    nul=[loaded_b2_observables(z,plant,idx,origin) for z in reps]
+    out=[]
+    for i,ch in enumerate(chosen):
+        fields={}
+        for k in LOADED_B2_TASK_FIELDS:
+            hist=max((row[k][i] for row in history.values() if k in row),default=0.)
+            threshold=max(LOADED_B2_FLOORS[k],2*max(hist,float(np.ptp([o[k][i] for o in nul]))))
+            gain=[float(pair[0][k][i]-nul[rep][k][i]) for pair,rep in zip(obs,(0,2))]
+            contrast=[float(pair[0][k][i]-pair[1][k][i]) for pair in obs]
+            fields[k]=dict(positive_vs_null=gain,signed_contrast=contrast,threshold=threshold,
+                absolute_positive=[float(pair[0][k][i]) for pair in obs])
+        clean=all(loaded_b2_clean(z,i,lo,hi)[0] for pair in pairs for z in pair)
+        actual=[];match=bool(ch['components'])
+        for r in ch['components']:
+            j=int(loaded_b2_indices(plant,LOADED_B2_AXES[r['axis']][0])[i]);v=j+6
+            nominal=LOADED_B2_AXES[r['axis']][1]*(1 if r['sign']=='positive' else -1)
+            measured=[float(p['qfrc_actuator'][0,i,v]-m['qfrc_actuator'][0,i,v]) for p,m in pairs]
+            match &= all(abs(x-nominal)<=.01 for x in measured) and all(
+                np.min(z['qfrc_actuator'][:,i,v])>force_lo[j]+.01 and np.max(z['qfrc_actuator'][:,i,v])<force_hi[j]-.01
+                for pair in pairs for z in pair)
+            actual.append(dict(joint=j,nominal_signed_nm=nominal,measured_signed_nm=measured))
+        f=fields['com_toward_m'];root=fields['root_rise_m'];stance=fields['stance_bw'];shin=fields['shin_bw']
+        gain=f['positive_vs_null'];signed=f['signed_contrast'];threshold=f['threshold']
+        coherent=lambda x: min(x)>threshold and abs(x[0]-x[1])<=max(threshold,.25*max(x))
+        witness=bool(match and clean and coherent(gain) and coherent(signed) and
+            min(root['positive_vs_null'])>=-max(1e-5,root['threshold']) and
+            min(stance['positive_vs_null'])>=-.005 and max(shin['positive_vs_null'])<=.005)
+        out.append(dict(**ch,torque_matched=bool(match),clean_pair=clean,fields=fields,
+            signed_actuator_nm=actual,local_coordination_witness=witness,
+            absolute_approach=bool(witness and min(f['absolute_positive'])>0)))
+    return out
+
+
+def loaded_native(rt,api,slot,plan,spec,env,task,init,arrays,reference,*,b2_reference=None):
     """Live full-state forks at 3 and 7. Only fixed-target physics, no Actor/SGD.
 
     mjx.step returns solver fields evaluated at the pre-integration pose;
@@ -1515,11 +1775,12 @@ def loaded_native(rt,api,slot,plan,spec,env,task,init,arrays,reference):
     from m462_ppo_warmstart_run import sample_gpu
     jax,jp=api['jax'],api['jp'];model=env.mjx_model
     _,old,raw=reference;n=16
-    r3local=spec['schema']=='B3_LOADED_B0_B1_R3_1'
+    b2=spec['schema']=='B3_LOADED_B2_1'
+    r3local=spec['schema']=='B3_LOADED_B0_B1_R3_1' or b2
     r2=spec['schema']=='B3_LOADED_B0_B1_R2_1' or r3local
     need(spec['controls']==96 and spec['episode_wrapper_horizon']==97 and spec['prefix_controls']==8 and
          spec['snapshot_ticks']==list(LOADED_TICKS) and spec['probe_controls']==1 and
-         spec['dispatched_controls_cap']==(480 if r3local else 544 if r2 else 352),'LOADED_HORIZON')
+         spec['dispatched_controls_cap']==(LOADED_B2_CAP if b2 else 480 if r3local else 544 if r2 else 352),'LOADED_HORIZON')
     need(int(env.n_substeps)==10 and abs(float(model.opt.timestep)-.002)<1e-8 and
          int(model.opt.integrator)==int(mujoco.mjtIntegrator.mjINT_EULER) and
          int(model.opt.cone)==int(mujoco.mjtCone.mjCONE_PYRAMIDAL),'LOADED_PHYSICS_ABI')
@@ -1535,6 +1796,18 @@ def loaded_native(rt,api,slot,plan,spec,env,task,init,arrays,reference):
              'LOADED_RESET_'+k)
     lo=np.maximum(m.jnt_range[1:,0],m.actuator_ctrlrange[:,0])
     hi=np.minimum(m.jnt_range[1:,1],m.actuator_ctrlrange[:,1])
+    if b2:
+        need(b2_reference is not None,'LOADED_B2_REFERENCE')
+        names=[m.joint(i).name for i in range(1,30)]
+        need(all(names[j]==side+'_'+joint+'_joint' for side,offset in (('left',0),('right',6))
+                 for j,joint in ((offset,'hip_pitch'),(offset+1,'hip_roll'),(offset+3,'knee'))) and
+             names[13:15]==['waist_roll_joint','waist_pitch_joint'],'LOADED_B2_JOINT_NAMES')
+        kp=np.asarray(m.actuator_gainprm[:,0])
+        proximal=[0,1,3,6,7,9,13,14]
+        need(np.all(kp[proximal]==75.) and np.all(kp[[4,10]]==20.) and np.all(kp[[5,11]]==10.) and
+             np.all(m.actuator_biasprm[proximal,1]==-kp[proximal]) and
+             np.all(m.jnt_actfrclimited[np.asarray(proximal)+1]),'LOADED_B2_ACTUATOR_ABI')
+        force_lo,force_hi=m.jnt_actfrcrange[1:].T
     dt=float(model.opt.timestep);ns=int(env.n_substeps)
     files={};prefix=[];snap={};state=init
     def save(name,z):
@@ -1625,6 +1898,11 @@ def loaded_native(rt,api,slot,plan,spec,env,task,init,arrays,reference):
             contact_margin=c.includemargin,contact_dim3_active=active,contact_force_local=f,contact_force_world=world,
             efc_type=typ,efc_force=after.efc_force,loads_bw=loads(l),contact_valid=l['terrain_contact_load_valid'],
             other_active=l['terrain_other_ground_active'])
+        if b2:
+            # As with XY, subtree_com is the solver/pre-integration pose;
+            # qpos[2] separately reports the integrated root height.
+            row.update(pre_com_z=before.subtree_com[0,2],com_z=after.subtree_com[0,2],
+                shin_gap_m=jp.stack((l['terrain_left_shin_gap'],l['terrain_right_shin_gap'])))
         return after,row
     def one(d,target):
         return jax.lax.scan(lambda c,_:substep(c,target),d,None,length=ns)[1]
@@ -1661,6 +1939,60 @@ def loaded_native(rt,api,slot,plan,spec,env,task,init,arrays,reference):
             need(h==state_hash(s),'LOADED_FORK_MUTATION')
         rt.record(slot/'b0_null.json',dict(tolerances=LOADED_R2_NULL,wrench_tolerances=LOADED_R2_WRENCH,
             checks=nulls,permutations=[x.tolist() for x in orders],passed=all(x['passed'] for x in nulls.values())))
+        if b2:
+            counts=dict(prefix=counts['prefix'],local_null=counts['b0'],proximal=0,mix=0)
+            for t,(state0,h,r) in snap.items():
+                eligible=np.asarray([x['eligible'] for x in nulls[str(t)]['lanes']],dtype=bool)
+                if not np.any(eligible):continue
+                a=baselines[t];base=a['ctrl'][0]
+                targets,deltas,indices=loaded_b2_targets(base,r['target'],lo,hi,plant,kp,eligible)
+                origin=np.asarray(state0.data.geom_xpos)[lane,np.asarray(env._feet_geom_id)[plant],:2]
+                reps=[read(f't{t}_{arm}.npz') for arm in LOADED_R3_NULL_ARMS]
+                def pair_run(name,positive,negative):
+                    pairs=[]
+                    for rep,order in enumerate((lane,perm),1):
+                        pf=f't{t}_{name}_positive_{rep}.npz';mf=f't{t}_{name}_negative_{rep}.npz'
+                        if rep==1:save(pf,evaluate(state0,positive,order));save(mf,evaluate(state0,negative,order))
+                        else:save(mf,evaluate(state0,negative,order));save(pf,evaluate(state0,positive,order))
+                        pairs.append((read(pf),read(mf)))
+                    return pairs
+                rows={}
+                for axis,(j,torque) in LOADED_B2_AXES.items():
+                    pairs=pair_run(axis,targets[axis+'_positive'],targets[axis+'_negative'])
+                    counts['proximal']+=4*n
+                    rows[axis]=loaded_b2_signal(pairs,reps,plant,indices[axis],origin,
+                        b2_reference['history'][str(t)][axis],deltas[axis],torque,
+                        m.jnt_range[1:,0],m.jnt_range[1:,1],force_lo,force_hi,
+                        b2_reference['benchmark'][str(t)]['roll' if 'roll' in axis else 'pitch'])
+                    for i,row in enumerate(rows[axis]):
+                        row.update(null_eligible=bool(eligible[i]),masked_baseline=bool(deltas[axis][i]==0))
+                    del pairs
+                mix,chosen=loaded_b2_select_mix(rows,targets,base,eligible)
+                mixed=[]
+                if any(x['components'] for x in chosen):
+                    reverse=base-(mix-base)
+                    need(all(np.all(x>=lo-1e-6) and np.all(x<=hi+1e-6) and
+                             np.all(np.abs(x-r['target'])<=.100001) for x in (mix,reverse)) and
+                         np.all(np.sum(np.abs((mix-base)*kp),axis=1)<=.20001),'LOADED_B2_MIX_BUDGET')
+                    pairs=pair_run('mix',mix,reverse);counts['mix']+=4*n
+                    mixed=loaded_b2_mix_review(pairs,reps,chosen,plant,origin,
+                        m.jnt_range[1:,0],m.jnt_range[1:,1],force_lo,force_hi,
+                        b2_reference['history'][str(t)])
+                    del pairs
+                baseline_obs=loaded_b2_observables(a,plant,np.zeros(n,dtype=int),origin)
+                response[str(t)]=dict(axes=rows,selection=chosen,mix=mixed,
+                    baseline={k:baseline_obs[k].tolist() for k in LOADED_B2_TASK_FIELDS})
+                need(h==state_hash(state0),'LOADED_B2_FORK_MUTATION')
+            need(counts['prefix']==128 and counts['local_null']==96 and counts['proximal']==320*len(response) and
+                 counts['mix']==64*sum(bool(r['mix']) for r in response.values()) and
+                 sum(counts.values())<=spec['dispatched_controls_cap'],'LOADED_B2_BUDGET')
+            rt.record(slot/'directional_report.json',dict(
+                recommended='REVIEW_PROXIMAL_RESPONSE' if response else 'HOLD_B2_LOCAL_NULL',
+                local_null=nulls,b2=response,counts=counts,raw=files,trace=rt.receipt(slot/'loaded_fork.json'),
+                retained_b1=LOADED_B2_PINS['directional_report.json'],
+                scientific_acceptance=False,training_authorized=False,optimizer_updates=0,
+                scope='one-control proximal and conditional two-axis coordinated target forks; selected on same snapshots, not a policy or recovery test'))
+            return
         if r3local or all(x['passed'] for x in nulls.values()):
             for t,(s,h,r) in snap.items():
                 eligible=np.asarray([x['eligible'] for x in nulls[str(t)]['lanes']],dtype=bool) if r3local else np.ones(n,dtype=bool)
@@ -1733,11 +2065,11 @@ def loaded_native(rt,api,slot,plan,spec,env,task,init,arrays,reference):
         scope='physics-only fixed-target local fork, not policy outperformance; no reward, PD, or solver change'))
 
 
-def cp3_directional_check(digest_arg=None, *, r3=False, r4=False, loaded=False, loaded_r2=False, loaded_r3=False):
+def cp3_directional_check(digest_arg=None, *, r3=False, r4=False, loaded=False, loaded_r2=False, loaded_r3=False, loaded_b2=False):
     """Single frozen native check; separate digest from the historical PPO route."""
     from . import terrain_runtime as rt
-    need(sum((r3,r4,loaded,loaded_r2,loaded_r3))<=1,'DIRECTION_REVISION')
-    loaded=loaded or loaded_r2 or loaded_r3
+    need(sum((r3,r4,loaded,loaded_r2,loaded_r3,loaded_b2))<=1,'DIRECTION_REVISION')
+    loaded=loaded or loaded_r2 or loaded_r3 or loaded_b2
     if r3 or r4 or loaded:
         # Reuse the established terrain bootstrap identity. Check the
         # exact interpreter, overlays, pinned Playground/Brax and env
@@ -1845,13 +2177,28 @@ def cp3_directional_check(digest_arg=None, *, r3=False, r4=False, loaded=False, 
                 directional_controls_cap=480,dispatched_controls_cap=480,retained_noise=hist,
                 prior_held_lanes=LOADED_R3_HELD,
                 numerical_scope='local lane-snapshot admission, same caps; held lanes masked to baseline; max fresh/retained noise')
+    b2_reference=None
+    if loaded_b2:
+        b2_reference=loaded_b2_prior(rt.STORAGE,spec['parent'],spec['model'])
+        spec.update(schema='B3_LOADED_B2_1',prior_b1=LOADED_B2_PRIOR.rsplit('_',1)[1],
+            prior_b1_pins=LOADED_B2_PINS,prior_b1_archive_sha256=LOADED_B2_ARCHIVE_SHA,
+            prior_b1_raw_null_pins=b2_reference['raw_null_pins'],retained_noise=b2_reference['ankle_noise'],
+            prior_held_lanes=b2_reference['held'],b0_tolerances=LOADED_R2_NULL,wrench_tolerances=LOADED_R2_WRENCH,
+            arms=list(LOADED_B2_ARMS),conditional_mix_arms=list(LOADED_B2_MIX_ARMS),
+            probe_axes={k:dict(joint=j,nominal_half_torque_nm=v) for k,(j,v) in LOADED_B2_AXES.items()},
+            directional_controls_cap=LOADED_B2_CAP,dispatched_controls_cap=LOADED_B2_CAP,
+            null_permutation_shifts=[0,0,1],signed_permutation_shifts=[0,1],
+            signed_signal_floors=LOADED_B2_FLOORS,signal_null_multiplier=2,signed_repeat_relative_tolerance=.25,
+            first_signed_torque_match_abs_nm=.01,mix_l1_half_torque_cap_nm=.2,
+            mix_rule='two distinct body segments with clean positive COM response; prefer sagittal+lateral; both signed arms vs matching nulls; root >= -10um or noise, stance loss/shin gain <=.005BW; half-dose pair; re-execute two signs twice',
+            numerical_scope='fresh local same-state null and max retained noise; no B1 repeat; held lanes masked to baseline')
     raw=rt.canonical(spec);key=digest(raw)
     if digest_arg is None:
         print('B3_DIRECTIONAL_CHECK_PLAN='+raw.decode().strip(),flush=True)
         print('B3_DIRECTIONAL_CHECK_SHA256='+key,flush=True);return
     need(digest_arg==key,'DIRECTION_PLAN_DRIFT')
     need(os.environ.get('JAX_PLATFORMS')=='cuda','DIRECTION_CUDA_AUTHORITY')
-    slot=rt.STORAGE/(('b3_loaded_b0b1_r3_' if loaded_r3 else 'b3_loaded_b0b1_r2_' if loaded_r2 else 'b3_loaded_b0b1_' if loaded else 'b3_directional_r4_' if r4 else 'b3_directional_r3_' if r3 else 'b3_directional_r2_')+key)
+    slot=rt.STORAGE/(('b3_loaded_b2_' if loaded_b2 else 'b3_loaded_b0b1_r3_' if loaded_r3 else 'b3_loaded_b0b1_r2_' if loaded_r2 else 'b3_loaded_b0b1_' if loaded else 'b3_directional_r4_' if r4 else 'b3_directional_r3_' if r3 else 'b3_directional_r2_')+key)
     slot.mkdir(mode=0o700)
     rt.write(slot/'plan.json',raw)
     print('B3_DIRECTIONAL_SLOT='+str(slot),flush=True)
@@ -1888,7 +2235,8 @@ def cp3_directional_check(digest_arg=None, *, r3=False, r4=False, loaded=False, 
                     continuous_collector_source=True,normalizer_count=float(parent[0].count),
                     proposed_training=spec['proposed_training'],optimizer_updates=0,training_authorized=False))
             bank=rt.b_mixed_bank(plan,slot=slot)
-            if loaded:directional_native(rt,api,slot,plan,spec,bank,parent,loaded_reference=reference)
+            if loaded_b2:directional_native(rt,api,slot,plan,spec,bank,parent,loaded_reference=reference,b2_reference=b2_reference)
+            elif loaded:directional_native(rt,api,slot,plan,spec,bank,parent,loaded_reference=reference)
             else:directional_native(rt,api,slot,plan,spec,bank,parent)
             if r3 or r4:
                 with np.load(io.BytesIO(retained['directional_trace.npz']),allow_pickle=False) as old_trace, np.load(slot/'directional_trace.npz',allow_pickle=False) as new_trace:
@@ -1912,7 +2260,7 @@ def cp3_directional_check(digest_arg=None, *, r3=False, r4=False, loaded=False, 
         rt.record(slot/'complete.json',dict(status=result['recommended'],report=rt.receipt(slot/'directional_report.json'),
             fork=rt.receipt(slot/'loaded_fork.json'),null=rt.receipt(slot/'b0_null.json'),gpu=rt.receipt(slot/'gpu.json'),
             counts=result['counts'],optimizer_updates=0,new_training_steps=0,training_authorized=False))
-        print(('B3_LOADED_B0_B1_R3_' if loaded_r3 else 'B3_LOADED_B0_B1_R2_' if loaded_r2 else 'B3_LOADED_B0_B1_')+result['recommended']+' ZERO_SGD',flush=True)
+        print(('B3_LOADED_B2_' if loaded_b2 else 'B3_LOADED_B0_B1_R3_' if loaded_r3 else 'B3_LOADED_B0_B1_R2_' if loaded_r2 else 'B3_LOADED_B0_B1_')+result['recommended']+' ZERO_SGD',flush=True)
         return
     rt.record(slot/'complete.json',dict(status=result['recommended'],report=rt.receipt(slot/'directional_report.json'),
         trace=rt.receipt(slot/'directional_trace.npz'),gpu=rt.receipt(slot/'gpu.json'),
@@ -1923,7 +2271,7 @@ def cp3_directional_check(digest_arg=None, *, r3=False, r4=False, loaded=False, 
     print(('B3_DIRECTIONAL_R4_' if r4 else 'B3_DIRECTIONAL_R3_' if r3 else 'B3_DIRECTIONAL_R2_')+result['recommended']+' ZERO_SGD',flush=True)
 
 
-def directional_native(rt,api,slot,plan,spec,bank,parent,*,loaded_reference=None):
+def directional_native(rt,api,slot,plan,spec,bank,parent,*,loaded_reference=None,b2_reference=None):
     """One materialized full-state fork for all three arms on pinned CP3 physics."""
     from brax.envs.wrappers.training import EpisodeWrapper,VmapWrapper
     from m462_ppo_warmstart_run import sample_gpu
@@ -1982,6 +2330,7 @@ def directional_native(rt,api,slot,plan,spec,bank,parent,*,loaded_reference=None
         selection=rt.receipt(slot/'reset_selection.json'),reset=rt.receipt(slot/'directional_reset.npz'),
         **(dict(scheduled_grouped_vmapped_executable=True,physical_batch_lanes=len(R4_ARMS)*n) if r4 else {})))
     if loaded_reference is not None:
+        if b2_reference is not None:return loaded_native(rt,api,slot,plan,spec,env,task,init,arrays,loaded_reference,b2_reference=b2_reference)
         return loaded_native(rt,api,slot,plan,spec,env,task,init,arrays,loaded_reference)
     ids=jp.asarray(env._feet_geom_id);plant=jp.asarray(np.asarray(bank['bridge_side'])[expected])
     if r3:
@@ -2154,6 +2503,10 @@ def directional_native(rt,api,slot,plan,spec,bank,parent,*,loaded_reference=None
 
 
 if __name__=='__main__':
+    if sys.argv[1:]==['--cp3-loaded-b2-plan']:
+        cp3_directional_check(loaded_b2=True);sys.exit(0)
+    if len(sys.argv)==3 and sys.argv[1]=='--cp3-loaded-b2-check':
+        cp3_directional_check(sys.argv[2],loaded_b2=True);sys.exit(0)
     if sys.argv[1:]==['--cp3-loaded-b0b1-r3-plan']:
         cp3_directional_check(loaded_r3=True);sys.exit(0)
     if len(sys.argv)==3 and sys.argv[1]=='--cp3-loaded-b0b1-r3-check':
