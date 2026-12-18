@@ -2828,3 +2828,7 @@ Hold PPO. Preserve sustained clearance as a milestone. Review direction of early
 ### B3 whole-body handoff review — 2026-12-18
 
 Retain CP3. Review coordinated foot translation relative to support alongside COM and loaded knee release. Joint convergence alone is insufficient. Nominal placements from 25 CP3 durable asymmetric starts are descriptive, not a gate. HOLD PPO and native.
+
+### B3 supported movement toward CP3 training placements — 2026-12-18
+
+CP3 remains parent. Training-only bridge coordination now rewards same-side foot progress and discounts lateral COM drift and stance slip. Existing recovery handles bilateral handoff, stabilization and resume. No hard phase order, policy switch or new physical gate. HOLD native and PPO. Sparse coverage across poses remains a risk. Do not tune targets to evaluation traces.

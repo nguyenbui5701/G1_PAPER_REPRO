@@ -1826,3 +1826,7 @@ At control 15, median lateral error increased ~21 mm vs ~9 mm longitudinally for
 ### B3 whole-body handoff review — 2026-12-18
 
 At control 15 CP3 and B3_R2_R5 reduced 29-joint RMS to the fixed nearest leg reference in 16/16 lanes. The kneeling foot moved closer to the nearest same-side CP3 placement in only 4/16 for CP3, B3_R5 and B3_R2_R5, all pose index 1. Earlier shorthand that the leg stayed still was inaccurate.
+
+### B3 supported movement toward CP3 training placements — 2026-12-18
+
+Source 48465ab2. Recomputed bridge bonus on 2 × 16 × 80 retained controls. Reach paid on 10/16 lanes per actor, only 4/16 nearer the training placements at control 15. No sustained COM approach, clearance or bilateral placement. Pose 2 received 98–99% of incremental bridge credit, pose 4 zero. No new behavior observed.

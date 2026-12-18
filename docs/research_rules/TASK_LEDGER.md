@@ -1770,3 +1770,7 @@ Offline dcb741bc, same matched 2 × 16 × 80 frozen traces. Tested whether three
 ### B3 whole-body handoff review — 2026-12-18
 
 Reused B1/CP3 skill extraction, B3 B4 traces and matched q/v. New offline work on 71213925 linked 29 joint changes to foot displacement, checked all reference placements, isolated static waist/arm COM effects and decomposed foot motion by Jacobian. Max longitudinal reconstruction error 0.124 mm. No new physics, policy evaluation or optimizer.
+
+### B3 supported movement toward CP3 training placements — 2026-12-18
+
+48465ab2 at base 45195af7. Hypothesis that isolated lift and rotation can pay while both objectives regress. With COM receding and no net foot gain vs reset, recomputed extra bridge credit CP3 0.14762 → 0 and B3_R2_R5 0.14304 → 0. No claim about total reward or learning. 101 CPU tests passed after correcting fixture expectations for slip, radial speed and record increments. Abstract wrappers passed with existing test receipt after initial fixture referenced missing env.log. Generated PPO compiled. CPU JIT/vmap/scan max absolute difference vs NumPy 4.82e-8. No new simulation or SGD.

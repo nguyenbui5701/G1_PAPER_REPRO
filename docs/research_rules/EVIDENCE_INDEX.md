@@ -2003,3 +2003,7 @@ Retained b3_joint_evidence_FmUrOWgJ, analysis /data/nguyenbui/iarl/b3_sparse_B5r
 ### B3 whole-body handoff review — 2026-12-18
 
 B3 offline handoff at /data/nguyenbui/iarl/b3_handoff_gOg2K6pA/SHA256SUMS SHA256 53fb6845a5a3233c7d28d22af400b27dff1b589d4c4bb212c74a15ed66af79fc. See method.txt, joined.log, parts.log, handoff.log. Reuses indexed b3_skill_egjoU97x, b3_joint_evidence_FmUrOWgJ, WXEAQgQi and roCFbTvQ.
+
+### B3 supported movement toward CP3 training placements — 2026-12-18
+
+Source 48465ab2044ff3c8b1e3e2b328f9319c41d33e62. /data/nguyenbui/iarl/b3_transfer_ggrO0Pbo/SHA256SUMS SHA256 62c6798bf9b59f96e258f1414f68f4a2a3aca4c31db9ae85dd351ac2a28e52df. tests.log, binding.log, train_offsets.npy, replay.log and jax.log. Inputs indexed b3_joint_evidence_FmUrOWgJ with lane masses, reset metrics roCFbTvQ, b2_train.json via existing pinned bank reader. Retained reconstruction only. Initial fixture errors retained separately.

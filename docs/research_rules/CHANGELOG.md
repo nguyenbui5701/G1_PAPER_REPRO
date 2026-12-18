@@ -1691,3 +1691,7 @@ Documented lateral drift and bridge credit timing from retained states only. No 
 ### B3 whole-body handoff review — 2026-12-18
 
 Recorded pose-dependent B3 coordination evidence only. Existing reward, physical controls, checkpoints and authorities preserved.
+
+### B3 supported movement toward CP3 training placements — 2026-12-18
+
+48465ab2 edits terrain_recovery.py, stage_b_consolidated.py and test_terrain_recovery.py. Allocate 0.05 from turn to reach within 0.50. Use pinned B2 train rows 8:16 via FK and fixed reset yaw, live stance translation and geometry. Preserve CP3, PD, physics, evaluation, PPO and three-control records. Revert source commit for prior credit.
