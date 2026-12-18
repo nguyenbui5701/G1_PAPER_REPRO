@@ -2031,3 +2031,8 @@ Pinned exact R2 trace/report/plan/complete from indexed f923c41f... archive SHA2
 ### B3 Directional-R3 bootstrap repair — 2026-12-18
 
 Owner pasted pre-native import traceback (not archive-verified). Bootstrap block of four retained B2 shell launchers SHA256 7906e209f47c7e669361e5bf3e7bbbcf5ab5d68cd6ea4542f2d78bfc2bb817ad; source/test blobs 100ec23a0882a96d5a4140847f8121d58ec998bf / 3ceb5e8787f648320d410dd33ee1920f7c3cb4a8. Reuse source m463_push_ppo_train.py ssrpc_bootstrap_identity, unchanged blob 1b9dbbeb5720ef74d48f2999c724d88f5dee767c. Pending lab bootstrap identity and R3 actual receipt.
+
+
+### B3 Directional-R3 native STOP and retained forensic review — 2026-12-18
+
+Archive b3_directional_r3_a61d35cf16fc2db5b56e5d758008c4b41b39c3da7f5bf4a07b578d7083b098e9.tar.gz SHA256 8e6c6581be784d09de60befee654d85853a42e468053c734424f7901090cd421, 18243246 bytes. Exact directional_trace.npz 8333676 bytes SHA256 c746cd2d5f81874cdb50372df78d2daa04b771c74ae1af8533108d0e8b08b80c; directional_reset.npz 59195 8fe92e979457c77d5680ef3d3b11d7107dffac4f9085bf7d5a409ed4986ff857; fork.json 48167 498258fa729db3ef66e41b24b51f22e93db6c2ba3416ef8185a473ebc5d75ba6; console.log 4359 216b0de0c4347407abcc748ae2d31ced5e6cc0c317c954299f8d90d86d366e81; parent 1836606 e5aa45d274b5b4b0bfd187287613d5bcfba37d86f73f9ff2c9a2dc8efbc2940f. gpu.json reports peak 902MiB, 113 samples, no errors. R3 report/completion/replay/smoke absent. Forensic source blob ec1cfd76f572e58d9f03e8f349e76d3d137ac4ef; test blob 40fefcb336b72f599b9774b6ce0f2333db5af204. Retained input only, original STOP immutable. Physical conclusions in CURRENT_STATE and ACTIVE_EXPERIMENT; no independent held-out or native rerun.
