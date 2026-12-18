@@ -363,4 +363,76 @@ class LoadedR2Test(unittest.TestCase):
         self.assertEqual(spec['conditional_mixed_smoke_controls'],0)
 
 
+class LoadedR3Test(unittest.TestCase):
+    def actual(self):
+        import tarfile,io,json,numpy as np
+        location=os.environ.get('B3_R4_ARCHIVE_DIR')
+        if not location:self.skipTest('retained B0 R2 archive not supplied')
+        with tarfile.open(Path(location)/b.LOADED_R3_ARCHIVE) as t:
+            raw={m.name.rsplit('/',1)[-1]:t.extractfile(m).read() for m in t if m.isfile() and m.name.startswith(b.LOADED_R3_PRIOR+'/')}
+        return json.loads(raw['loaded_fork.json']),{k:dict(np.load(io.BytesIO(v),allow_pickle=False)) for k,v in raw.items() if k.endswith('.npz')},json.loads(raw['plan.json'])
+
+    def test_actual_r2_r3_local_admission_and_noise(self):
+        import numpy as np
+        f,z,old=self.actual();plant=np.asarray(f['plant']);origin=np.tile([1.,0.],(16,1))
+        history=b.loaded_r3_prior(os.environ['B3_R4_ARCHIVE_DIR'],old['parent'],old['model'])
+        for t in (3,7):
+            reps=[z[f't{t}_{k}.npz'] for k in b.LOADED_R3_NULL_ARMS]
+            prod=z[f'prefix_{t+1:02d}.npz']
+            q=b.loaded_r3_local_null(reps,prod,plant,origin,history[str(t)],b.LOADED_R3_HELD[str(t)])
+            self.assertEqual(q['eligible_count'],16 if t==3 else 15)
+            self.assertEqual([x['lane'] for x in q['lanes'] if not x['eligible']],[] if t==3 else [2])
+            self.assertEqual(len(q['comparisons']),6)
+            for name in ('pitch','roll'):
+                for k,v in q['per_lane_noise'][name].items():
+                    self.assertTrue(np.all(np.asarray(v)>=np.asarray(history[str(t)][name][k])))
+                    self.assertTrue(np.all(np.asarray(v)>=np.asarray(q['fresh_per_lane_noise'][name][k])))
+
+    def test_r3_fresh_failure_only_affected_lane_and_targets_mask(self):
+        import numpy as np
+        f,z,old=self.actual();plant=np.asarray(f['plant']);origin=np.tile([1.,0.],(16,1))
+        hist=b.loaded_r3_prior(os.environ['B3_R4_ARCHIVE_DIR'],old['parent'],old['model'])['3']
+        a=z['t3_baseline.npz'];changed=copy.deepcopy(a);changed['qvel'][1,5,6]+=.025
+        prod=z['prefix_04.npz']
+        q=b.loaded_r3_local_null([a,a,changed],prod,plant,origin,hist,[2])
+        self.assertEqual([x['lane'] for x in q['lanes'] if not x['eligible']],[2,5])
+        base=prod['target'];prev=z['prefix_03.npz']['target']
+        lo,hi=np.asarray(f['joint_range']).T
+        targets,deltas=b.loaded_targets(base,prev,lo,hi,plant)
+        original=copy.deepcopy(targets)
+        eligible=np.array([x['eligible'] for x in q['lanes']])
+        b.loaded_r3_mask_targets(base,targets,deltas,eligible)
+        for k,x in targets.items():
+            np.testing.assert_array_equal(x[[2,5]],base[[2,5]])
+            np.testing.assert_array_equal(x[eligible],original[k][eligible])
+        for x in deltas.values():self.assertTrue(np.all(x[[2,5]]==0))
+        changed['ctrl'][0,0,0]+=.001
+        with self.assertRaisesRegex(RuntimeError,'INPUT_IDENTITY'):
+            b.loaded_r3_local_null([a,a,changed],prod,plant,origin,hist,[])
+
+    def test_r3_plan_new_one_use_scope(self):
+        import contextlib,io,json,sys,types
+        from unittest.mock import patch
+        from . import terrain_runtime as rt
+        _,_,old=self.actual();location=os.environ['B3_R4_ARCHIVE_DIR']
+        fake=dict(source='new_r3_source',recovery_parent=dict(policy=old['parent']),
+                  cp3_pd=dict(model_sha256=old['model']),b_smoke=dict(lanes=128))
+        boot=types.SimpleNamespace(ssrpc_bootstrap_identity=lambda _: 'test_bootstrap')
+        stream=io.StringIO()
+        with (patch.object(rt,'STORAGE',Path(location)),patch.object(rt,'prepare_native',side_effect=AssertionError),
+              patch.object(b,'cp3_host_check',return_value=fake),
+              patch.dict(sys.modules,{'m463_push_ppo_train':boot}),contextlib.redirect_stdout(stream)):
+            b.cp3_directional_check(loaded_r3=True)
+        lines=stream.getvalue().splitlines();spec=json.loads(lines[0].split('=',1)[1])
+        self.assertEqual(lines[1].split('=',1)[1],b.digest(rt.canonical(spec)))
+        self.assertEqual(spec['schema'],'B3_LOADED_B0_B1_R3_1')
+        self.assertEqual(spec['dispatched_controls_cap'],480)
+        self.assertEqual(128+32*len(spec['arms']),480)
+        self.assertEqual(spec['prior_held_lanes'],{'3':[],'7':[2]})
+        self.assertEqual(spec['b0_tolerances'],b.LOADED_R2_NULL)
+        self.assertEqual(spec['wrench_tolerances'],b.LOADED_R2_WRENCH)
+        self.assertFalse(spec['training_authorized'])
+        self.assertEqual(spec['conditional_mixed_smoke_controls'],0)
+
+
 if __name__=='__main__':unittest.main(verbosity=2)
