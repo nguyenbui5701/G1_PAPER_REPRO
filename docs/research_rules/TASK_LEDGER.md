@@ -1721,3 +1721,7 @@ Compared retained poses against constrained approach with the same CPU model and
 ## 2026-12-18 ICT — CP3 continuous PD dynamics
 
 CPU dynamics check. Eight matched CP3 bank starts, 147 controls each arm, 23520 integrated 2 ms steps total. First ten substeps bitwise paired. Median stance slip before other-body load 20.54 mm moving versus 18.93 mm hold, joint posture RMS 0.05682 versus 0.05116 rad. Moving had earlier other-body load in seven pairs. Median slip before first initial shin unloading 2.28 mm moving, pelvis position error then 150.84 mm. Continued after loss for diagnostic readout only. No GPU or SGD.
+
+## 2026-12-18 ICT — B1, CP3 and B3 skill comparison
+
+Verified original archives and read 160 matched episode rows with reset and measurement traces. Full joint replays diverge from original confirmation trajectories and remain separate. CPU frozen comparisons on 48 retained and 80 reconstructed inputs per Actor. Corrected diagnostic normalizer binding to include privileged_state. Max retained first action difference about 1.17e-6. Initial Actor differences do not establish movement or effective mapped authority. No simulation stepping, GPU, backward or SGD.

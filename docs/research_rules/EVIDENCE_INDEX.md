@@ -1954,3 +1954,7 @@ Source 1b20cc3a6095751d14ebf76db61aef073d366501. CP3 model 740b857f83d386bb3333d
 ## 2026-12-18 ICT — CP3 continuous PD dynamics
 
 Source 32dae04253990a689e816cf68e89a601185908a6. Model 740b857f83d386bb3333d03007a065a3f824f058188d13d3ee1383e57e6d6643. Input b3_cp3_contact_TAI8RkRr.tar.gz SHA256 a2c1e79fb2778b67fe9a75c1b02e83c024bc641f5ebc4e630a8d6f2c3dd76cd3. Output /data/nguyenbui/iarl/b3_cp3_dynamic_mNcoiIIU.tar.gz SHA256 ca1ba6c0b6b92cc053d4e87b63bde4b7cdd1e9af2fbe69c4036e146c08bbe97c. See schema.txt, method.txt, metrics.txt, events.txt and 16 traces. Assumed one integer geometric index per 20 ms plus final 0.5 s hold. Direct PD targets without PPO action mapping. Only initial state assigned.
+
+## 2026-12-18 ICT — B1, CP3 and B3 skill comparison
+
+Source e9269faff395eb8cabceea756a9301dcfe55da53. Inputs B2 confirmation fc607ccc65e5f2af928e5652612e239adbe7689f63d7475d9256a11f962a76c1, diagnostic replay 96b89e11f24aabcce8c3f4945342337fd505c8fb44b363dd514c615e2aa40255, B3 pilot b8d93ed4c318a06bec9610cf68ad60f56620a8764fa8a6d01b776377c70df962. /data/nguyenbui/iarl/b3_skill_egjoU97x.tar.gz SHA256 02557944ceb8b2a2cecf8d22abbd308972300a83d711fcf6e0a0dcb702c730a4. See inventory.txt, check.log, distance.log, episodes.json and method.txt for checkpoint pins and input distinctions.

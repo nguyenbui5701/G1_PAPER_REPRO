@@ -1777,3 +1777,7 @@ Contact-aware CP3 CPU review. On retained approach poses 753/960 admit static ve
 ## 2026-12-18 ICT — CP3 continuous PD dynamics
 
 Continuous MuJoCo CPU test on CP3/PD10. All eight scheduled inverse PD trajectories and eight bank-command holds lost balance. Positive ground force outside feet and shins first occurred at median 1.216 s and 1.671 s respectively, before scheduled unloading at 2.32 s. Over the next 100 ms from 2.32 s the moving arm median stance load was 8.21 percent BW and other-body load 87.29 percent BW. The earlier 488 static samples did not establish dynamic transfer.
+
+## 2026-12-18 ICT — B1, CP3 and B3 skill comparison
+
+CP3 stabilized on 32/32 asymmetric resets. A5 strict_durable 25/32 versus B1 20/32. Neither recorded original success on those resets. The CP3 durable subset started at 0.588 to 0.600 m with both feet loaded and no shin load. B3_R5 reached at most 0.5612 m on the 16 bridge episodes. This observed separation does not define a required height threshold or prove a basin of attraction.
