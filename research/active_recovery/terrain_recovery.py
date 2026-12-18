@@ -1054,19 +1054,32 @@ def b3_state_potential(xp,w,loads,*,kneel=True,foot_up=None):
         loads['terrain_bodyweight_n'],kneel=kneel,foot_up=foot_up)
 
 
-B3_CREDIT_CAPS=dict(rise=.10,turn=.15,placement=.10,unloading=.05,shift=.05,clearance=.05)
+B3_CREDIT_CAPS=dict(rise=.10,turn=.10,placement=.10,unloading=.05,shift=.05,clearance=.05,approach=.05)
 
 
-def b3_transfer_credit(xp,history,*,active,height,previous_height,up,feet,shins,foot_up,plant,support,shin_gap,shin_radius):
+def b3_transfer_credit(xp,history,*,active,height,previous_height,up,feet,shins,foot_up,plant,support,
+                       shin_gap,shin_radius,shin_speed,com_xy,stance_xy,knee_z,dt):
     """Return separate increments of sustained records, in bodyweight units for loads."""
-    initial,start_up,previous,peak,baseline=history
+    initial,start_up,previous,peak,baseline,origin,last_dist=history
+    start_xy,start_dist,start_knee=origin
+    # Both distances must improve. Sliding the foot under a stationary COM
+    # cannot earn approach credit. Positive rate means closing in m/s.
+    dist=xp.stack((xp.linalg.norm(com_xy-start_xy),xp.linalg.norm(com_xy-stance_xy)))
+    inward=xp.min(last_dist-dist)/dt
+    approach=xp.clip((start_dist-xp.max(dist))/xp.maximum(start_dist,.01),0.,1.)
+    # Use the same linear speed scale as b3_support_transfer_target.
+    approach=xp.where(inward>=0,approach*(.5+.5*xp.clip(inward/.40,0.,1.)),0.)
     free=1-plant
     valid=active&support&(feet[plant]>.01)&(foot_up[plant]>0)&(up>=.70)&(height>=initial)
     oriented=xp.all((feet<=.01)|(foot_up>0))
-    # Reuse the existing 0.25 BW load scale. The planted foot must carry
-    # the rise and swing, but need not carry a fixed fraction at landing.
+    # Keep the existing 0.25 BW stance scale for foot rotation and clearance.
     stance=xp.clip(feet[plant]/.25,0.,1.)
-    rise=stance*xp.clip((height-initial)/xp.maximum(.65-initial,.01),0.,1.)
+    start_foot,start_shin=baseline
+    maintained=xp.clip(feet[plant]/xp.maximum(start_foot,.01),0.,1.)
+    approach=approach*maintained
+    # A rising pelvis alone can rotate the thigh over a stationary knee.
+    common_lift=xp.minimum(height-initial,knee_z-start_knee)
+    rise=maintained*xp.clip(common_lift/xp.maximum(.65-initial,.01),0.,1.)
     turn=xp.where(feet[free]<=.01,stance*xp.clip(
         (foot_up[free]-start_up)/xp.maximum(1.-start_up,.01),0.,1.),0.)
     # The new foot can accept load while the opposite support pair still
@@ -1076,18 +1089,22 @@ def b3_transfer_credit(xp,history,*,active,height,previous_height,up,feet,shins,
     unloading=xp.where(xp.sum(shins)<=.01,placement,0.)
     # Before the second foot lands, require a measured increase on the
     # original stance foot as well as unloading of the opposite shin.
-    start_foot,start_shin=baseline
     shifted=xp.minimum(feet[plant]-start_foot,start_shin-shins[free])
     shift=xp.where(shins[plant]<=.01,xp.clip(shifted/xp.maximum(start_shin,.01),0.,1.),0.)
-    # A zero-force sample alone cannot establish geometric separation.
-    # Normalize by the actual capsule radius, with no change to contact gates.
+    # Discount load spikes during outward drift. Keep shift distinct from
+    # approach so that stable weight transfer still has a learning signal.
+    shift=shift*xp.clip(1.+xp.minimum(inward,0.)/.40,0.,1.)
+    # Require real separation. Limit the speed term to the measured gap,
+    # so a fast near-contact transient cannot substitute for lifting.
+    gap=xp.maximum(shin_gap,0.)
+    lift=gap+xp.clip(shin_speed*dt,-gap,gap)
     clearance=xp.where((xp.sum(shins)<=.01)&(xp.sum(feet)>=.5),
-                       stance*xp.clip(shin_gap/shin_radius,0.,1.),0.)
+                       stance*xp.clip(lift/shin_radius,0.,1.),0.)
     score=xp.where(valid&oriented&(height>=previous_height),
-                   xp.stack((rise,turn,placement,unloading,shift,clearance)),0.).astype(xp.float32)
+                   xp.stack((rise,turn,placement,unloading,shift,clearance,approach)),0.).astype(xp.float32)
     best=xp.maximum(peak,xp.minimum(score,xp.min(previous,axis=0)))
     increments=(best-peak)*xp.asarray(tuple(B3_CREDIT_CAPS.values()),xp.float32)
-    return (initial,start_up,xp.stack((previous[1],score)),best,baseline),increments
+    return (initial,start_up,xp.stack((previous[1],score)),best,baseline,origin,dist),increments
 
 
 def b3_sample_bank_index(jax,xp,k3,k4,*,transfer=False):
@@ -1311,6 +1328,9 @@ def build_native_environment(root,config,claim,*,recovery=False,evaluation=None,
                         device=np.asarray(getattr(self.mjx_model,key))
                         h.require(np.array_equal(device,getattr(self.mj_model,key).astype(device.dtype)),
                                   'CP3_MJX_'+key)
+                if transfer_reward:
+                    self._bridge_knees=jp.asarray([self.mj_model.joint(side+'_knee_joint').id
+                                                   for side in ('left','right')])
                 bank_match=fallen_bank.get('model_sha256')==model_receipt['model_sha256']
                 if cp3_transfer and recovery_mode=='crouch':
                     bank_match=fallen_bank.get('model_sha256')==model_receipt['pd_reference_model_sha256']
@@ -1519,9 +1539,12 @@ def build_native_environment(root,config,claim,*,recovery=False,evaluation=None,
                                 jp.stack((loads['terrain_left_normal_n'],loads['terrain_right_normal_n']))[1-free],
                                 jp.stack((loads['terrain_left_shin_n'],loads['terrain_right_shin_n']))[free]
                             ))/loads['terrain_bodyweight_n']
+                            stance_xy=s.data.geom_xpos[jp.asarray(self._feet_geom_id)[1-free],:2]
+                            distance=jp.linalg.norm(s.data.subtree_com[0,:2]-stance_xy)
+                            origin=(stance_xy,distance,s.data.xanchor[self._bridge_knees[free],2])
                             n_credit=len(B3_CREDIT_CAPS)
                             credit=(w['height'],foot_up[free],jp.zeros((2,n_credit),jp.float32),
-                                    jp.zeros(n_credit,jp.float32),baseline)
+                                    jp.zeros(n_credit,jp.float32),baseline,origin,jp.stack((distance,distance)))
                             events.update({'b3_'+k+'_bonus':jp.asarray(0.,jp.float32) for k in B3_CREDIT_CAPS})
                             s=s.replace(info={**s.info,'terrain_transfer_credit':credit})
                             events['b3_transfer_bonus']=jp.asarray(0.,jp.float32)
@@ -1769,6 +1792,11 @@ def build_native_environment(root,config,claim,*,recovery=False,evaluation=None,
                                     plant=jp.maximum(plant,0),
                                     feet=jp.stack((metrics['terrain_left_normal_n'],metrics['terrain_right_normal_n']))/bw,
                                     shins=jp.stack((metrics['terrain_left_shin_n'],metrics['terrain_right_shin_n']))/bw,
+                                    com_xy=s.data.subtree_com[0,:2],
+                                    stance_xy=s.data.geom_xpos[jp.asarray(self._feet_geom_id)[1-free],:2],
+                                    knee_z=s.data.xanchor[self._bridge_knees[free],2],
+                                    dt=jp.where(tick==0,self.dt-self.mjx_model.opt.timestep,self.dt),
+                                    shin_speed=jp.stack((metrics['terrain_left_shin_speed'],metrics['terrain_right_shin_speed']))[free],
                                     foot_up=foot_up,shin_radius=self.mjx_model.geom_size[shin_id,0],
                                     shin_gap=jp.stack((metrics['terrain_left_shin_gap'],metrics['terrain_right_shin_gap']))[free])
                                 bonus=jp.sum(parts)
@@ -1882,7 +1910,17 @@ def recovery_contact_loads(xp,env,data,*,kneel=False,shin_gap=False):
             axis=data.geom_xmat[ids].reshape(2,3,3)[:,:,2]
             radius,half=m.geom_size[ids,0],m.geom_size[ids,1]
             gap=(data.geom_xpos[ids]-m.geom_pos[floor])@n-half*xp.abs(axis@n)-radius
-            out.update(terrain_left_shin_gap=gap[0],terrain_right_shin_gap=gap[1])
+            # cvel is a world-frame twist about the root subtree COM.
+            # Differentiate the lower capsule endpoint along the floor normal.
+            bodies=xp.asarray(m.geom_bodyid)[ids]
+            twist=data.cvel[bodies]
+            offset=data.geom_xpos[ids]-data.subtree_com[xp.asarray(m.body_rootid)[bodies]]
+            center_rate=(twist[:,3:]+xp.cross(twist[:,:3],offset))@n
+            axis_rate=xp.cross(twist[:,:3],axis)@n
+            rate=center_rate-half*xp.where(axis@n==0,xp.abs(axis_rate),xp.sign(axis@n)*axis_rate)
+            good=good&xp.all(xp.isfinite(rate))
+            out.update(terrain_left_shin_gap=gap[0],terrain_right_shin_gap=gap[1],
+                       terrain_left_shin_speed=rate[0],terrain_right_shin_speed=rate[1])
             out['terrain_contact_load_valid']=(good&xp.all(xp.isfinite(gap))&xp.all(radius>0)).astype(xp.float32)
     return out
 
